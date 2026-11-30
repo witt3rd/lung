@@ -1,4 +1,4 @@
-import Lean.Data.Json
+import LeanJson.Compat
 import LungSpec.Stored
 import LungSpec.System
 import LungSpec.SpendRun
@@ -15,7 +15,7 @@ Proved, each beside a non-vacuity witness: `recentText_nil`, `recentText_text`, 
 
 Not proved: that the audit record's content or the judge's answers are right (those are the judge's and `LungSpec.JudgeRun`'s). -/
 namespace LungSpec.SpendRead
-open Lean LungSpec
+open LeanJson.Compat LungSpec
 
 /-! ## The text a checkpoint's judge reads -/
 

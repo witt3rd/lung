@@ -110,12 +110,13 @@ def selfTest : IO UInt32 := do
   if LogFile.tearText != "{\"k\":\"ev\",\"e\":{\"k\":\"ti" then fail "tear text"; bad := bad + 1
   -- the header: limits, not JSON, JSON that is not limits
   let good := (Lung.Limits.toJson {}).compress
+  let ofCompat := fun j => Lung.Limits.ofJson (LungSpec.JsonBridge.toLean j)
   for hj in [good, "not json", "{}", "[1]", ""] do
     n := n + 1
     let old := (Json.parse hj).toOption.bind Lung.Limits.ofJson
-    let new := limitsOfHeader Lung.Limits.ofJson hj
+    let new := limitsOfHeader ofCompat hj
     if (old.map fun l => (Lung.Limits.toJson l).compress) != (new.map fun l => (Lung.Limits.toJson l).compress) then fail s!"header {repr hj}"; bad := bad + 1
-  if (limitsOfHeader Lung.Limits.ofJson good).isNone || (limitsOfHeader Lung.Limits.ofJson "not json").isSome then fail "header values"; bad := bad + 1
+  if (limitsOfHeader ofCompat good).isNone || (limitsOfHeader ofCompat "not json").isSome then fail "header values"; bad := bad + 1
   if bad == 0 then IO.println s!"interp plans (poll, gate, call, file, header): {n} cases, byte-identical to the old handlers"
   pure bad.toUInt32
 

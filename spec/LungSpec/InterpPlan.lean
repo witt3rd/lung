@@ -1,4 +1,4 @@
-import Lean.Data.Json
+import LeanJson.Compat
 import LungSpec.HostDrive
 import LungSpec.InboxIntake
 /-! # What the interpreter's handlers decide, as functions (decision 0007: the driver performs, the spec decides; glue D1b)
@@ -21,7 +21,7 @@ jail) and write it (acknowledge, store, print), and do nothing else.
 What is **not** proved: that the handlers call these in the order given; the inbox, the store and the jail themselves. `Lung.InterpPlanCheck` pins every word and
 every case against the handler code they replaced. -/
 namespace LungSpec.InterpPlan
-open LungSpec LungSpec.System
+open LeanJson.Compat LungSpec LungSpec.System
 
 /-! ## The inbox -/
 
@@ -200,13 +200,13 @@ theorem callDone_failure (c : ToolCall) (ran : Bool) (k : FailureKind) : callDon
 /-! ## The header -/
 
 /-- The limits a journal's header text holds, by the record's own reader (`ofJson`); text that is not JSON holds none. -/
-def limitsOfHeader {L : Type} (ofJson : Lean.Json → Option L) (hj : String) : Option L := (Lean.Json.parse hj).toOption.bind ofJson
+def limitsOfHeader {L : Type} (ofJson : Json → Option L) (hj : String) : Option L := (Json.parse hj).toOption.bind ofJson
 
-theorem limitsOfHeader_unparseable {L : Type} (ofJson : Lean.Json → Option L) (hj : String) (e : String) (h : Lean.Json.parse hj = .error e) :
+theorem limitsOfHeader_unparseable {L : Type} (ofJson : Json → Option L) (hj : String) (e : String) (h : Json.parse hj = .error e) :
     limitsOfHeader ofJson hj = none := by
   simp [limitsOfHeader, h, Except.toOption]
 
-theorem limitsOfHeader_ok {L : Type} (ofJson : Lean.Json → Option L) (hj : String) (j : Lean.Json) (h : Lean.Json.parse hj = .ok j) :
+theorem limitsOfHeader_ok {L : Type} (ofJson : Json → Option L) (hj : String) (j : Json) (h : Json.parse hj = .ok j) :
     limitsOfHeader ofJson hj = ofJson j := by
   simp [limitsOfHeader, h, Except.toOption]
 

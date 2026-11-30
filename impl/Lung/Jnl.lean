@@ -1,4 +1,3 @@
-import Lean.Data.Json
 import LungSpec
 import VbmJournal
 import Lung.Sign
@@ -15,7 +14,7 @@ host's), the key.
 * **The signature file** is replaced atomically and durably (the library's `replace`: tmp, fsync, rename, fsync the directory); the old one was a rename with no fsync.
 * **A write that fails** ends the writer: the journal refuses every later append (the library's `crash`: a failed effect is a crash at that effect).
 * **A line is read only in the form the writer makes** (digest first, compact JSON, keys sorted): a journal whose lines are valid but written otherwise is refused. -/
-open LungSpec LungSpec.System Lean VbmJournal
+open LungSpec LungSpec.System VbmJournal
 
 namespace Lung.Jnl
 

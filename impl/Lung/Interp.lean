@@ -182,6 +182,6 @@ partial def drive (p : Profile) (e : Env) (h : Host) (report : IO.Ref (Option St
 /-- The state a journal holds: its limits, the stored texts, and the machine replayed over the recorded events. What a journal holds, and when it is
 refused, is `LungSpec.rebuild` (with `rebuild_of_write`); this only reads the header's text as the driver's `Limits`. -/
 def rebuild (entries : Array Lung.Jnl.Entry) : Except String (Lung.Limits × Array String × List SEvent × List String) :=
-  LungSpec.rebuild (LungSpec.InterpPlan.limitsOfHeader Lung.Limits.ofJson) entries
+  LungSpec.rebuild (LungSpec.InterpPlan.limitsOfHeader (fun j => Lung.Limits.ofJson (LungSpec.JsonBridge.toLean j))) entries
 
 end Lung.Interp
