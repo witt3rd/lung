@@ -20,7 +20,8 @@ export type ViewName =
   | "graveyard.v1"
   | "causality.v1"
   | "scope.v1"
-  | "worker-tail.v1";
+  | "worker-tail.v1"
+  | "kpi-detail.v1";
 
 export interface ViewEnvelope<V extends ViewName, D> {
   view: V;
@@ -160,6 +161,48 @@ export interface TodayInFlightItem {
 }
 
 export type FleetStatus = "Running" | "Hosts paused" | "Blocked on dependencies" | "Queue empty";
+
+export type KpiDetailKind = "landed" | "blocked" | "cost";
+
+export interface KpiDetailItem {
+  id: string;
+  project: string;
+  goal: string;
+  title: string;
+  host: string;
+  outcome: string;
+  outcome_kind: string;
+  landed_sha: string | null;
+  spent_pico: string | null;
+  spent_usd: string;
+  wall_seconds: number | null;
+  at: number;
+  incident_id: string | null;
+}
+
+export interface KpiFailureKindCount {
+  kind: string;
+  count: number;
+}
+
+export interface KpiSpendBucket {
+  key: string;
+  outcome?: string;
+  count: number;
+  spent_pico: string;
+  spent_usd: string;
+}
+
+export interface KpiDetailData {
+  kind: KpiDetailKind;
+  items: KpiDetailItem[];
+  failure_kinds: KpiFailureKindCount[];
+  total_spend_pico: string;
+  total_spend_usd: string;
+  spend_by_project: KpiSpendBucket[];
+  spend_by_goal: KpiSpendBucket[];
+  spend_by_outcome: KpiSpendBucket[];
+}
 
 export interface TodayData {
   kpis: {
@@ -1037,6 +1080,62 @@ function decodeFleetData(raw: unknown): FleetData {
     total: typeof raw.total === "number" ? raw.total : queue.length,
     limit: typeof raw.limit === "number" ? raw.limit : 20,
     offset: typeof raw.offset === "number" ? raw.offset : 0,
+  };
+}
+
+function decodeKpiSpendBuckets(raw: unknown, label: string): KpiSpendBucket[] {
+  return asArr(raw, label).map((entry, i) => {
+    if (!isObj(entry)) throw new GatewayError(502, "decode_error", `${label}[${i}] invalid`);
+    return {
+      key: asStr(entry.key, `${label}[${i}].key`),
+      outcome: entry.outcome === undefined ? undefined : asStr(entry.outcome, `${label}[${i}].outcome`),
+      count: asNum(entry.count, `${label}[${i}].count`),
+      spent_pico: asPico(entry.spent_pico, `${label}[${i}].spent_pico`),
+      spent_usd: asStr(entry.spent_usd, `${label}[${i}].spent_usd`),
+    };
+  });
+}
+
+function decodeKpiDetailData(raw: unknown): KpiDetailData {
+  if (!isObj(raw)) throw new GatewayError(502, "decode_error", "kpi-detail.v1 data must be object");
+  const kind = asStr(raw.kind, "kind");
+  if (kind !== "landed" && kind !== "blocked" && kind !== "cost") {
+    throw new GatewayError(502, "decode_error", `unknown kpi-detail kind: ${kind}`);
+  }
+  const items = asArr(raw.items ?? [], "items").map((entry, i) => {
+    if (!isObj(entry)) throw new GatewayError(502, "decode_error", `items[${i}] invalid`);
+    return {
+      id: asStr(entry.id, `items[${i}].id`),
+      project: asStr(entry.project, `items[${i}].project`),
+      goal: asStr(entry.goal, `items[${i}].goal`),
+      title: asStr(entry.title, `items[${i}].title`),
+      host: asStr(entry.host, `items[${i}].host`),
+      outcome: asStr(entry.outcome, `items[${i}].outcome`),
+      outcome_kind: asStr(entry.outcome_kind, `items[${i}].outcome_kind`),
+      landed_sha: entry.landed_sha === undefined ? null : asOptStr(entry.landed_sha, `items[${i}].landed_sha`),
+      spent_pico: entry.spent_pico === undefined ? null : asOptPico(entry.spent_pico, `items[${i}].spent_pico`),
+      spent_usd: asStr(entry.spent_usd, `items[${i}].spent_usd`),
+      wall_seconds: entry.wall_seconds === undefined ? null : asOptNum(entry.wall_seconds, `items[${i}].wall_seconds`),
+      at: asNum(entry.at, `items[${i}].at`),
+      incident_id: entry.incident_id === undefined ? null : asOptStr(entry.incident_id, `items[${i}].incident_id`),
+    };
+  });
+  const failure_kinds = asArr(raw.failure_kinds ?? [], "failure_kinds").map((entry, i) => {
+    if (!isObj(entry)) throw new GatewayError(502, "decode_error", `failure_kinds[${i}] invalid`);
+    return {
+      kind: asStr(entry.kind, `failure_kinds[${i}].kind`),
+      count: asNum(entry.count, `failure_kinds[${i}].count`),
+    };
+  });
+  return {
+    kind,
+    items,
+    failure_kinds,
+    total_spend_pico: asPico(raw.total_spend_pico, "total_spend_pico"),
+    total_spend_usd: asStr(raw.total_spend_usd, "total_spend_usd"),
+    spend_by_project: decodeKpiSpendBuckets(raw.spend_by_project ?? [], "spend_by_project"),
+    spend_by_goal: decodeKpiSpendBuckets(raw.spend_by_goal ?? [], "spend_by_goal"),
+    spend_by_outcome: decodeKpiSpendBuckets(raw.spend_by_outcome ?? [], "spend_by_outcome"),
   };
 }
 
@@ -2008,6 +2107,22 @@ export class GatewayClient {
 
   today(params?: { tenant?: string; project?: string }) {
     return this.fetchView("today.v1", decodeTodayData, params);
+  }
+  async kpiDetail(kind: KpiDetailKind, params?: { tenant?: string; project?: string }): Promise<ViewEnvelope<"kpi-detail.v1", KpiDetailData>> {
+    const qs = new URLSearchParams({ kind });
+    if (params?.tenant) qs.set("tenant", params.tenant);
+    if (params?.project) qs.set("project", params.project);
+    const res = await fetch(`${this.baseUrl}/v1/views/kpi-detail.v1?${qs.toString()}`, { headers: { Accept: "application/json" } });
+    const body = await res.json().catch(() => null);
+    if (!res.ok) {
+      const errObj = isObj(body) ? body : {};
+      throw new GatewayError(
+        res.status,
+        typeof errObj.error === "string" ? errObj.error : `http_${res.status}`,
+        typeof errObj.detail === "string" ? errObj.detail : `gateway returned ${res.status}`,
+      );
+    }
+    return decodeEnvelope(body, "kpi-detail.v1", decodeKpiDetailData);
   }
   fleet(params?: ListQueryParams) {
     return this.fetchView("fleet.v1", decodeFleetData, params);

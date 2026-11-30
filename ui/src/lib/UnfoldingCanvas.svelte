@@ -12,6 +12,7 @@
     type GraveyardData,
     type HealthzResult,
     type InitiativeRow,
+    type KpiDetailKind,
     type ProjectProviders,
     type QueueRow,
     type RegisterData,
@@ -29,6 +30,7 @@
   import GoalDetailView from "./GoalDetailView.svelte";
   import IncidentDrawer from "./IncidentDrawer.svelte";
   import InitiativeDrawer from "./InitiativeDrawer.svelte";
+  import KpiDetailDrawer from "./KpiDetailDrawer.svelte";
   import Markdown from "./Markdown.svelte";
   import QueueView from "./QueueView.svelte";
   import DecisionsView from "./DecisionsView.svelte";
@@ -163,6 +165,9 @@
   let drawerInitiative = $state<InitiativeRow | null>(null);
   let tailItem = $state<{ id: string; host: string | null } | null>(null);
   let confirmCancelId = $state<string | null>(null);
+  let kpiDetailKind = $state<KpiDetailKind | null>(null);
+  let inFlightSection = $state<HTMLElement | null>(null);
+  let needsYouSection = $state<HTMLElement | null>(null);
 
   const scopeNodes = $derived(scopeData?.nodes ?? []);
   const scopeEdges = $derived(scopeData?.edges ?? []);
@@ -320,6 +325,36 @@
   async function confirmCancel(id: string) {
     await onCancel(id);
     confirmCancelId = null;
+  }
+
+  function drillFleet() {
+    if (todayData && todayData.in_flight.length > 0 && !tailItem) {
+      const first = todayData.in_flight[0];
+      tailItem = { id: first.item, host: first.host };
+    }
+    inFlightSection?.scrollIntoView({ behavior: "smooth", block: "start" });
+  }
+
+  function drillNeedsYou() {
+    const firstAsk =
+      todayData?.needs_attention.find((it) => it.kind === "ask") ??
+      openAsks[0];
+    if (firstAsk) {
+      if ("ask_id" in firstAsk) {
+        selectedIncidentId = null;
+        selectedItemId = null;
+        selectedAsk = {
+          id: firstAsk.ask_id,
+          title: firstAsk.question,
+          reason_code: firstAsk.reason_code,
+          priority_rank: firstAsk.priority_rank,
+        };
+      } else {
+        openAttention(firstAsk);
+      }
+      return;
+    }
+    needsYouSection?.scrollIntoView({ behavior: "smooth", block: "start" });
   }
 
   const initiativesList = $derived(registerData?.initiatives ?? []);
@@ -493,41 +528,70 @@
     <!-- 1. 5-Second Telemetry Strip -->
     {#if todayData}
       <section class="kpi-grid" aria-label="Fleet status summary">
-        <div class="kpi-card">
-          <div class="kpi-label">Fleet</div>
+        <button type="button" class="kpi-card kpi-interactive" onclick={drillFleet}>
+          <div class="kpi-head-row">
+            <span class="kpi-label">Fleet</span>
+            <span class="kpi-drill-hint">In-Flight →</span>
+          </div>
           <div class="kpi-value">
             {todayData.kpis.fleet.total_slots !== null
               ? `${todayData.kpis.fleet.active} / ${todayData.kpis.fleet.total_slots} slots`
               : `${todayData.kpis.fleet.active} active`}
           </div>
           <div class="kpi-context">{todayData.kpis.fleet.status}</div>
-        </div>
+        </button>
 
-        <div class="kpi-card">
-          <div class="kpi-label">Progress (24h)</div>
-          <div class="kpi-value kpi-progress">{todayData.kpis.finished_24h.landed} landed</div>
-          <div class="kpi-context">
-            {#if todayData.kpis.finished_24h.blocked > 0}
-              <span class="kpi-failure">{todayData.kpis.finished_24h.blocked} blocked</span>
-            {:else}
-              0 blocked
-            {/if}
+        <div class="kpi-card kpi-progress-card">
+          <div class="kpi-head-row">
+            <span class="kpi-label">Progress (24h)</span>
+            <span class="kpi-drill-hint">24h Breakdown</span>
+          </div>
+          <div class="kpi-split-actions">
+            <button
+              type="button"
+              class="kpi-split-btn kpi-value kpi-progress"
+              onclick={() => (kpiDetailKind = "landed")}
+            >
+              {todayData.kpis.finished_24h.landed} landed
+            </button>
+            <button
+              type="button"
+              class="kpi-split-btn kpi-context"
+              class:kpi-failure-btn={todayData.kpis.finished_24h.blocked > 0}
+              onclick={() => (kpiDetailKind = "blocked")}
+            >
+              <span class:kpi-failure={todayData.kpis.finished_24h.blocked > 0}>
+                {todayData.kpis.finished_24h.blocked} blocked
+              </span>
+              <span class="kpi-inline-arrow">→</span>
+            </button>
           </div>
         </div>
 
-        <div class="kpi-card" class:kpi-warn-card={todayData.kpis.needs_you > 0}>
-          <div class="kpi-label">Needs You</div>
+        <button
+          type="button"
+          class="kpi-card kpi-interactive"
+          class:kpi-warn-card={todayData.kpis.needs_you > 0}
+          onclick={drillNeedsYou}
+        >
+          <div class="kpi-head-row">
+            <span class="kpi-label">Needs You</span>
+            <span class="kpi-drill-hint">Decisions →</span>
+          </div>
           <div class="kpi-value">{todayData.kpis.needs_you}</div>
           <div class="kpi-context">
             {todayData.kpis.needs_you === 1 ? "1 open decision" : `${todayData.kpis.needs_you} open decisions`}
           </div>
-        </div>
+        </button>
 
-        <div class="kpi-card">
-          <div class="kpi-label">Cost (24h)</div>
+        <button type="button" class="kpi-card kpi-interactive" onclick={() => (kpiDetailKind = "cost")}>
+          <div class="kpi-head-row">
+            <span class="kpi-label">Cost (24h)</span>
+            <span class="kpi-drill-hint">Breakdown →</span>
+          </div>
           <div class="kpi-value kpi-cost">{todayData.kpis.spend_24h_usd}</div>
           <div class="kpi-context">exact pico-USD spend</div>
-        </div>
+        </button>
       </section>
     {:else}
       <section class="panel"><p class="muted">Loading fleet overview…</p></section>
@@ -671,7 +735,7 @@
     <!-- 4. Needs You & Steward Insight -->
     {#if (todayData?.needs_attention.length ?? 0) > 0 || openAsks.length > 0 || stewardUpdate?.report}
       <div class="two-col-grid">
-        <section class="panel" aria-label="Needs you">
+        <section class="panel" aria-label="Needs you" bind:this={needsYouSection}>
           <div class="panel-head">
             <div>
               <h2>Needs You</h2>
@@ -768,7 +832,7 @@
 
     <!-- 5. In-Flight Work & Live Worker Tail -->
     {#if todayData}
-      <section class="panel" aria-label="In flight right now">
+      <section class="panel" aria-label="In flight right now" bind:this={inFlightSection}>
         <div class="panel-head">
           <div>
             <h2>In Flight &amp; Live Worker Tail</h2>
@@ -929,6 +993,24 @@
   }}
 />
 
+<KpiDetailDrawer
+  {client}
+  kind={kpiDetailKind}
+  onClose={() => (kpiDetailKind = null)}
+  onSelectKind={(next) => (kpiDetailKind = next)}
+  onSelectItem={(itemId) => {
+    kpiDetailKind = null;
+    selectedIncidentId = null;
+    selectedItemId = itemId;
+    onSelectWorkUnit(itemId);
+  }}
+  onSelectIncident={(incidentId) => {
+    kpiDetailKind = null;
+    selectedItemId = null;
+    selectedIncidentId = incidentId;
+  }}
+/>
+
 <style>
   .unfolding-canvas {
     display: grid;
@@ -994,10 +1076,75 @@
     display: grid;
     gap: 4px;
     min-width: 0;
+    text-align: left;
+    font: inherit;
+    color: var(--lung-text);
+  }
+  .kpi-interactive {
+    cursor: pointer;
+    transition: border-color 120ms ease, background-color 120ms ease;
+  }
+  .kpi-interactive:hover {
+    background: var(--lung-surface-muted);
+    border-color: var(--lung-border-strong);
+    opacity: 1;
+  }
+  .kpi-interactive:hover .kpi-drill-hint {
+    color: var(--lung-text);
+  }
+  .kpi-progress-card {
+    gap: 6px;
+  }
+  .kpi-head-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+  .kpi-drill-hint {
+    font-size: 11px;
+    font-weight: 500;
+    color: var(--lung-text-subtle);
+    white-space: nowrap;
+  }
+  .kpi-split-actions {
+    display: grid;
+    gap: 4px;
+    min-width: 0;
+  }
+  .kpi-split-btn {
+    background: transparent;
+    border: 1px solid transparent;
+    border-radius: var(--lung-radius-sm);
+    padding: 2px 6px;
+    margin: -2px -6px;
+    text-align: left;
+    display: inline-flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    width: calc(100% + 12px);
+    min-width: 0;
+  }
+  .kpi-split-btn:hover {
+    background: var(--lung-surface-muted);
+    border-color: var(--lung-border-strong);
+    opacity: 1;
+  }
+  .kpi-inline-arrow {
+    font-size: 11px;
+    color: var(--lung-text-subtle);
+  }
+  .kpi-split-btn:hover .kpi-inline-arrow {
+    color: var(--lung-text);
   }
   .kpi-warn-card {
     border-color: var(--lung-semantic-cost);
     background: var(--lung-semantic-cost-bg);
+  }
+  .kpi-warn-card:hover {
+    background: var(--lung-semantic-cost-bg);
+    border-color: var(--lung-semantic-cost);
   }
   .kpi-label {
     font-size: 11px;

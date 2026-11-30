@@ -518,6 +518,7 @@ function buildOfflineHarnessHtml() {
   const queueCss = extractScopedStyle("src/lib/QueueView.svelte");
   const graveyardCss = extractScopedStyle("src/lib/GraveyardView.svelte");
   const decisionDrawerCss = extractScopedStyle("src/lib/DecisionDrawer.svelte");
+  const kpiDrawerCss = extractScopedStyle("src/lib/KpiDetailDrawer.svelte");
   const decisionsCss = extractScopedStyle("src/lib/DecisionsView.svelte");
 
   return `<!doctype html>
@@ -537,6 +538,7 @@ ${todayCss}
 ${queueCss}
 ${graveyardCss}
 ${decisionDrawerCss}
+${kpiDrawerCss}
 ${decisionsCss}
   </style>
 </head>
@@ -584,26 +586,28 @@ ${decisionsCss}
             </div>
           </nav>
           <section class="kpi-grid" aria-label="Fleet status summary">
-            <div class="kpi-card">
-              <div class="kpi-label">Fleet</div>
+            <button type="button" class="kpi-card kpi-interactive">
+              <div class="kpi-head-row"><span class="kpi-label">Fleet</span><span class="kpi-drill-hint">In-Flight →</span></div>
               <div class="kpi-value">\${d.kpis.fleet.active} / \${d.kpis.fleet.total_slots} slots</div>
               <div class="kpi-context">\${esc(d.kpis.fleet.status)}</div>
+            </button>
+            <div class="kpi-card kpi-progress-card">
+              <div class="kpi-head-row"><span class="kpi-label">Progress (24h)</span><span class="kpi-drill-hint">24h Breakdown</span></div>
+              <div class="kpi-split-actions">
+                <button type="button" class="kpi-split-btn kpi-value kpi-progress" onclick="window.__openDrawer('kpi-landed')">\${d.kpis.finished_24h.landed} landed</button>
+                <button type="button" class="kpi-split-btn kpi-context" onclick="window.__openDrawer('kpi-blocked')"><span class="kpi-failure">\${d.kpis.finished_24h.blocked} blocked</span><span class="kpi-inline-arrow">→</span></button>
+              </div>
             </div>
-            <div class="kpi-card">
-              <div class="kpi-label">Finished (24h)</div>
-              <div class="kpi-value">\${d.kpis.finished_24h.landed} landed</div>
-              <div class="kpi-context">\${d.kpis.finished_24h.blocked} unresolved</div>
-            </div>
-            <button type="button" class="kpi-card kpi-interactive kpi-accent" onclick="window.__setView('needs-you')">
-              <div class="kpi-label">Needs you</div>
+            <button type="button" class="kpi-card kpi-interactive kpi-warn-card" onclick="window.__setView('needs-you')">
+              <div class="kpi-head-row"><span class="kpi-label">Needs You</span><span class="kpi-drill-hint">Decisions →</span></div>
               <div class="kpi-value">\${d.kpis.needs_you}</div>
               <div class="kpi-context">1 open decision</div>
             </button>
-            <div class="kpi-card">
-              <div class="kpi-label">Spend (24h)</div>
-              <div class="kpi-value">\${esc(d.kpis.spend_24h_usd)}</div>
-              <div class="kpi-context">dollars spent in last 24 hours</div>
-            </div>
+            <button type="button" class="kpi-card kpi-interactive" onclick="window.__openDrawer('kpi-cost')">
+              <div class="kpi-head-row"><span class="kpi-label">Cost (24h)</span><span class="kpi-drill-hint">Breakdown →</span></div>
+              <div class="kpi-value kpi-cost">\${esc(d.kpis.spend_24h_usd)}</div>
+              <div class="kpi-context">exact pico-USD spend</div>
+            </button>
           </section>
           <section class="panel steward-update-card">
             <div class="panel-head">

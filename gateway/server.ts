@@ -1115,6 +1115,241 @@ export function createGatewayServer(cfg: GatewayConfig): http.Server {
       });
     }
 
+    if (url.pathname === "/v1/views/kpi-detail.v1") {
+      if (req.method !== "GET") return sendJson(res, 405, headers, { error: "method_not_allowed" });
+      const kindParam = (url.searchParams.get("kind") ?? "").trim().toLowerCase();
+      if (kindParam !== "landed" && kindParam !== "blocked" && kindParam !== "cost") {
+        return sendJson(res, 400, headers, { error: "bad_request", view: "kpi-detail.v1", detail: "kind must be landed, blocked, or cost" });
+      }
+      const sql = `with out_24h as (
+  select
+    o.msg_id,
+    o.host,
+    floor(extract(epoch from o.at))::bigint as at,
+    o.body,
+    a.message as archived_message,
+    coalesce(nullif(a.message->>'id', ''), o.msg_id::text) as item_id_txt,
+    coalesce(nullif(o.body->>'project', ''), nullif(a.message->>'project', ''), '(unassigned)') as project,
+    coalesce(nullif(a.message->>'goal', ''), nullif(o.body->>'goal', ''), '') as msg_goal,
+    coalesce(nullif(a.message->>'initiative', ''), nullif(o.body->>'initiative', ''), '') as msg_ini,
+    coalesce(
+      nullif(a.message->>'title', ''),
+      split_part(coalesce(nullif(o.body->>'what', ''), nullif(o.body->>'intent', ''), a.message->>'intent', ''), E'\n', 1)
+    ) as title,
+    coalesce(nullif(o.body->>'outcome', ''), 'unknown') as outcome,
+    coalesce(nullif(o.body->>'kind', ''), nullif(o.body->>'outcome', ''), 'unknown') as outcome_kind,
+    case when o.body->>'outcome' = 'landed' then nullif(o.body->>'landedSha', '') else null end as landed_sha,
+    case when (o.body->>'spentPico') ~ '^[0-9]+$' then (o.body->>'spentPico')::numeric else 0 end as spent_num,
+    case when (o.body->>'spentPico') ~ '^[0-9]+$' then o.body->>'spentPico' else null end as spent_pico,
+    case when (o.body->>'wallS') ~ '^[0-9]+$' then (o.body->>'wallS')::bigint else null end as wall_seconds
+  from lung.outcome o
+  left join pgmq.a_pool a on a.msg_id = o.msg_id
+  where o.q = 'pool'
+    and o.at >= now() - interval '24 hours'
+),
+out_enriched as (
+  select
+    o.*,
+    coalesce(
+      nullif(o.msg_goal, ''),
+      (select g.slug from lung.items it join lung.initiatives i on i.initiative_id = it.initiative_id join lung.goals g on g.goal_id = i.goal_id where it.item_id::text = o.item_id_txt or it.slug = o.item_id_txt limit 1),
+      (select g.slug from lung.initiatives i join lung.goals g on g.goal_id = i.goal_id where o.msg_ini <> '' and i.slug = o.msg_ini limit 1),
+      'unassigned'
+    ) as goal_slug,
+    (
+      select io.incident_id::text
+      from lung.incident_occurrences io
+      where (io.q = 'pool' and io.msg_id = o.msg_id) or io.item_id = o.item_id_txt
+      order by io.created_at desc
+      limit 1
+    ) as incident_id,
+    exists (
+      select 1 from lung.item_lineage il
+      where il.supersedes_item_id::text = o.item_id_txt
+         or (il.item_id::text = o.item_id_txt and (il.resolved_by_item_id is not null or il.resolved_by_commit is not null))
+    ) as is_superseded,
+    exists (
+      select 1 from lung.incident_occurrences io
+      join lung.incidents inc on inc.incident_id = io.incident_id
+      where ((io.q = 'pool' and io.msg_id = o.msg_id) or io.item_id = o.item_id_txt)
+        and inc.status in ('investigating', 'fix_queued', 'resolved')
+    ) as is_incident_handled
+  from out_24h o
+),
+landed_rows as (
+  select * from out_enriched where outcome = 'landed' order by at desc, msg_id desc
+),
+blocked_rows as (
+  select * from out_enriched
+  where outcome in ('blocked', 'needsClarification')
+    and coalesce(outcome_kind, '') <> 'steward'
+    and not is_superseded
+    and not is_incident_handled
+  order by at desc, msg_id desc
+)
+select jsonb_build_object(
+  'kind', :'kind',
+  'items', case
+    when :'kind' = 'landed' then coalesce((
+      select jsonb_agg(jsonb_build_object(
+        'id', r.item_id_txt,
+        'project', r.project,
+        'goal', r.goal_slug,
+        'title', r.title,
+        'host', r.host,
+        'outcome', r.outcome,
+        'outcome_kind', r.outcome_kind,
+        'landed_sha', r.landed_sha,
+        'spent_pico', r.spent_pico,
+        'wall_seconds', r.wall_seconds,
+        'at', r.at,
+        'incident_id', r.incident_id
+      )) from landed_rows r
+    ), '[]'::jsonb)
+    when :'kind' = 'blocked' then coalesce((
+      select jsonb_agg(jsonb_build_object(
+        'id', r.item_id_txt,
+        'project', r.project,
+        'goal', r.goal_slug,
+        'title', r.title,
+        'host', r.host,
+        'outcome', r.outcome,
+        'outcome_kind', r.outcome_kind,
+        'landed_sha', r.landed_sha,
+        'spent_pico', r.spent_pico,
+        'wall_seconds', r.wall_seconds,
+        'at', r.at,
+        'incident_id', r.incident_id
+      )) from blocked_rows r
+    ), '[]'::jsonb)
+    else '[]'::jsonb
+  end,
+  'failure_kinds', case
+    when :'kind' = 'blocked' then coalesce((
+      select jsonb_agg(jsonb_build_object(
+        'kind', fk.outcome_kind,
+        'count', fk.cnt
+      ) order by fk.cnt desc, fk.outcome_kind asc)
+      from (
+        select outcome_kind, count(*)::int as cnt
+        from blocked_rows
+        group by outcome_kind
+      ) fk
+    ), '[]'::jsonb)
+    else '[]'::jsonb
+  end,
+  'total_spend_pico', coalesce((select sum(spent_num) from out_enriched), 0)::text,
+  'spend_by_project', case
+    when :'kind' = 'cost' then coalesce((
+      select jsonb_agg(jsonb_build_object(
+        'key', sp.project,
+        'count', sp.cnt,
+        'spent_pico', sp.spent::text
+      ) order by sp.spent desc, sp.project asc)
+      from (
+        select project, count(*)::int as cnt, sum(spent_num) as spent
+        from out_enriched
+        where spent_num > 0
+        group by project
+      ) sp
+    ), '[]'::jsonb)
+    else '[]'::jsonb
+  end,
+  'spend_by_goal', case
+    when :'kind' = 'cost' then coalesce((
+      select jsonb_agg(jsonb_build_object(
+        'key', sg.goal_slug,
+        'count', sg.cnt,
+        'spent_pico', sg.spent::text
+      ) order by sg.spent desc, sg.goal_slug asc)
+      from (
+        select goal_slug, count(*)::int as cnt, sum(spent_num) as spent
+        from out_enriched
+        where spent_num > 0
+        group by goal_slug
+      ) sg
+    ), '[]'::jsonb)
+    else '[]'::jsonb
+  end,
+  'spend_by_outcome', case
+    when :'kind' = 'cost' then coalesce((
+      select jsonb_agg(jsonb_build_object(
+        'key', so.outcome_kind,
+        'outcome', so.outcome,
+        'count', so.cnt,
+        'spent_pico', so.spent::text
+      ) order by so.spent desc, so.outcome asc, so.outcome_kind asc)
+      from (
+        select outcome, outcome_kind, count(*)::int as cnt, sum(spent_num) as spent
+        from out_enriched
+        where spent_num > 0
+        group by outcome, outcome_kind
+      ) so
+    ), '[]'::jsonb)
+    else '[]'::jsonb
+  end
+)::text`;
+      const r = await runCachedPsql(JSON.stringify(["kpi-detail.v1", kindParam]), sql, [["kind", kindParam]], refresh);
+      if (!r.ok) return failClosed(res, headers, "kpi-detail.v1", r);
+      const raw = objOf(r.json);
+      const totalSpendPico = asBigIntPico(raw.total_spend_pico);
+      const items = arrOf(raw.items).map((entry) => {
+        const it = objOf(entry);
+        const sp = it.spent_pico == null ? null : asBigIntPico(it.spent_pico);
+        return {
+          id: String(it.id ?? ""),
+          project: String(it.project ?? ""),
+          goal: String(it.goal ?? ""),
+          title: String(it.title ?? ""),
+          host: String(it.host ?? ""),
+          outcome: String(it.outcome ?? ""),
+          outcome_kind: String(it.outcome_kind ?? ""),
+          landed_sha: typeof it.landed_sha === "string" && it.landed_sha ? it.landed_sha : null,
+          spent_pico: sp !== null ? sp.toString() : null,
+          spent_usd: sp !== null ? formatPicoUsd(sp) : "—",
+          wall_seconds: typeof it.wall_seconds === "number" ? it.wall_seconds : null,
+          at: typeof it.at === "number" ? it.at : 0,
+          incident_id: typeof it.incident_id === "string" && it.incident_id ? it.incident_id : null,
+        };
+      });
+      const failureKinds = arrOf(raw.failure_kinds).map((entry) => {
+        const fk = objOf(entry);
+        return {
+          kind: String(fk.kind ?? "unknown"),
+          count: typeof fk.count === "number" ? fk.count : 0,
+        };
+      });
+      const mapSpendRows = (arr: unknown[], withOutcome = false) =>
+        arrOf(arr).map((entry) => {
+          const s = objOf(entry);
+          const sp = asBigIntPico(s.spent_pico);
+          return {
+            key: String(s.key ?? ""),
+            ...(withOutcome ? { outcome: String(s.outcome ?? "") } : {}),
+            count: typeof s.count === "number" ? s.count : 0,
+            spent_pico: sp.toString(),
+            spent_usd: formatPicoUsd(sp),
+          };
+        });
+      return sendJson(res, 200, headers, {
+        view: "kpi-detail.v1",
+        tenant,
+        project: project ?? null,
+        as_of_ms: nowMs,
+        freshness: "live",
+        data: {
+          kind: kindParam,
+          items,
+          failure_kinds: failureKinds,
+          total_spend_pico: totalSpendPico.toString(),
+          total_spend_usd: formatPicoUsd(totalSpendPico),
+          spend_by_project: mapSpendRows(arrOf(raw.spend_by_project)),
+          spend_by_goal: mapSpendRows(arrOf(raw.spend_by_goal)),
+          spend_by_outcome: mapSpendRows(arrOf(raw.spend_by_outcome), true),
+        },
+      });
+    }
+
     if (url.pathname === "/v1/views/register.v1") {
       if (req.method !== "GET") return sendJson(res, 405, headers, { error: "method_not_allowed" });
       const r = await runCachedView(["register", "--json"], refresh);

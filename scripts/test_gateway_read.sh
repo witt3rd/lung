@@ -146,6 +146,17 @@ case "\$q" in
   *lung.snapshot*) cat "$T/snapshot" ;;
   *lung.outcomes*) cat "$T/outcomes" ;;
   *lung.today_summary*) cat "$T/today_summary" ;;
+  *"'failure_kinds'"*) python3 - "$T/kpi_detail" "\$@" <<'PY'
+import json, sys
+db = json.load(open(sys.argv[1]))
+args = sys.argv[2:]
+kind = "landed"
+for i, a in enumerate(args):
+    if a == "-v" and i + 1 < len(args) and args[i + 1].startswith("kind="):
+        kind = args[i + 1].split("=", 1)[1]
+print(json.dumps(db[kind]))
+PY
+;;
   *lung.goals_overview*) python3 - "$T/goals_state" <<'PY'
 import json, sys
 goals = json.load(open(sys.argv[1]))
@@ -486,6 +497,9 @@ printf '{"msg_id":10,"id":"d","gen":1,"host":"h1","at":1000,"body":{"outcome":"l
 cat > "$T/today_summary" <<'JSON'
 {"active":0,"idle_paused":0,"total_slots":13,"fleet_status":"Queue empty","in_flight":[],"landed_24h":0,"blocked_24h":0,"spend_24h_pico":"0","open_asks_count":1,"open_asks":[{"kind":"ask","id":"A-1","title":"Approve?","reason_code":"clarification","priority_rank":0}],"recent_blocks":[{"kind":"block","id":"b-old","title":"Old raw block","project":"p","at":999,"block_kind":"runFailed"}],"self_healing":[{"kind":"incident","incident_id":"inc-1","pattern_key":"runFailed:leaseLapsed","title":"Worker lease lapses","status":"resolved","occurrence_count":1,"fix_item_id":"fix-1","resolved_by_commit":"abc9999","at":1020},{"kind":"auto_remediation","item_id":"00000000-0000-7000-8000-000000000102","item_slug":"fix-retry-1","item_title":"Retry build","supersedes_item_id":"00000000-0000-7000-8000-000000000101","supersedes_item_slug":"fix-orig-1","supersedes_item_title":"Original build","resolved_by_item_id":null,"resolved_by_commit":null,"remediation_note":"auto-retry runFailed","status":"queued","at":1015}],"portfolio":[{"key":"p","row":{"project":"p","ready":1,"held":0,"blocked":0,"running":0,"spent_pico":"0","budget_pico":null,"alerts":0}}]}
 JSON
+cat > "$T/kpi_detail" <<'JSON'
+{"landed":{"kind":"landed","items":[{"id":"d","project":"p","goal":"P0","title":"Shipped feature d","host":"h1","outcome":"landed","outcome_kind":"verified","landed_sha":"abc1234","spent_pico":"500000000000","wall_seconds":7,"at":1000,"incident_id":null}],"failure_kinds":[],"total_spend_pico":"1500000000000","spend_by_project":[],"spend_by_goal":[],"spend_by_outcome":[]},"blocked":{"kind":"blocked","items":[{"id":"a","project":"p","goal":"P0","title":"Blocked task a","host":"h1","outcome":"blocked","outcome_kind":"runFailed","landed_sha":null,"spent_pico":"1000000000000","wall_seconds":8,"at":1001,"incident_id":"inc-1"}],"failure_kinds":[{"kind":"runFailed","count":1}],"total_spend_pico":"1500000000000","spend_by_project":[],"spend_by_goal":[],"spend_by_outcome":[]},"cost":{"kind":"cost","items":[],"failure_kinds":[],"total_spend_pico":"1500000000000","spend_by_project":[{"key":"p","count":2,"spent_pico":"1500000000000"}],"spend_by_goal":[{"key":"P0","count":2,"spent_pico":"1500000000000"}],"spend_by_outcome":[{"key":"runFailed","outcome":"blocked","count":1,"spent_pico":"1000000000000"},{"key":"verified","outcome":"landed","count":1,"spent_pico":"500000000000"}]}}
+JSON
 cat > "$T/items_all" <<'JSON'
 [{"key":"a","row":{"id":"a","project":"p","title":"first","prompt":"first\n\n## Details\n- line","state":"ready","priority":5,"class":"impl","holder":null,"deps":[],"block_kind":null,"at":1000,"spent_pico":null,"wall_seconds":null,"landed_sha":null}},{"key":"d","row":{"id":"d","project":"p","title":"","prompt":null,"state":"landed","priority":0,"class":"","holder":null,"deps":[],"block_kind":null,"at":1000,"spent_pico":"5","wall_seconds":7,"landed_sha":"abc1234"}}]
 JSON
@@ -708,6 +722,19 @@ grep -q '^id: 3$' "$T/worker-remote-resume.sse" && ! grep -q '^id: 2$' "$T/worke
 # 6c. /v1/views/today.v1
 code=$(curl -sS -o "$T/body" -w '%{http_code}' "http://127.0.0.1:$PORT/v1/views/today.v1")
 [ "$code" = 200 ] && jq -e '.view == "today.v1" and .tenant == "loamis" and .freshness == "live" and .data.kpis.fleet.active == 0 and .data.kpis.fleet.idle_paused == 0 and .data.kpis.fleet.total_slots == 13 and .data.kpis.fleet.status == "Queue empty" and .data.kpis.needs_you == 1 and (.data.kpis.spend_24h_usd | startswith("$")) and (.data.needs_attention | length) == 1 and .data.needs_attention[0].kind == "ask" and .data.needs_attention[0].id == "A-1" and (.data.self_healing | length) == 2 and .data.self_healing[0].kind == "incident" and .data.self_healing[0].incident_id == "inc-1" and .data.self_healing[1].kind == "auto_remediation" and .data.self_healing[1].item_slug == "fix-retry-1" and .data.self_healing[1].item_title == "Retry build" and .data.self_healing[1].supersedes_item_slug == "fix-orig-1" and .data.self_healing[1].supersedes_item_title == "Original build" and (.data.in_flight | length) == 0' "$T/body" >/dev/null && ran_case || fail "today.v1 failed ($code): $(cat "$T/body")"
+
+# 6c1. /v1/views/kpi-detail.v1 (landed, blocked, cost, bad kind -> 400)
+code=$(curl -sS -o "$T/body" -w '%{http_code}' "http://127.0.0.1:$PORT/v1/views/kpi-detail.v1?kind=landed")
+[ "$code" = 200 ] && jq -e '.view == "kpi-detail.v1" and .data.kind == "landed" and (.data.items | length) == 1 and .data.items[0].id == "d" and .data.items[0].landed_sha == "abc1234"' "$T/body" >/dev/null && ran_case || fail "kpi-detail.v1 landed failed ($code): $(cat "$T/body")"
+
+code=$(curl -sS -o "$T/body" -w '%{http_code}' "http://127.0.0.1:$PORT/v1/views/kpi-detail.v1?kind=blocked")
+[ "$code" = 200 ] && jq -e '.view == "kpi-detail.v1" and .data.kind == "blocked" and (.data.items | length) == 1 and .data.items[0].incident_id == "inc-1" and .data.failure_kinds[0].kind == "runFailed" and .data.failure_kinds[0].count == 1' "$T/body" >/dev/null && ran_case || fail "kpi-detail.v1 blocked failed ($code): $(cat "$T/body")"
+
+code=$(curl -sS -o "$T/body" -w '%{http_code}' "http://127.0.0.1:$PORT/v1/views/kpi-detail.v1?kind=cost")
+[ "$code" = 200 ] && jq -e '.view == "kpi-detail.v1" and .data.kind == "cost" and .data.total_spend_usd == "$1.50" and (.data.spend_by_project | length) == 1 and (.data.spend_by_goal | length) == 1 and (.data.spend_by_outcome | length) == 2' "$T/body" >/dev/null && ran_case || fail "kpi-detail.v1 cost failed ($code): $(cat "$T/body")"
+
+code=$(curl -sS -o "$T/body" -w '%{http_code}' "http://127.0.0.1:$PORT/v1/views/kpi-detail.v1?kind=bogus")
+[ "$code" = 400 ] && jq -e '.error == "bad_request"' "$T/body" >/dev/null && ran_case || fail "kpi-detail.v1 invalid kind did not return 400 ($code)"
 
 # 6c2. /v1/views/steward-update.v1 (latest report + empty state)
 code=$(curl -sS -o "$T/body" -w '%{http_code}' "http://127.0.0.1:$PORT/v1/views/steward-update.v1")
@@ -956,7 +983,7 @@ cat > /dev/null; exit 2
 ' > "$T/bin/psql.down"; chmod +x "$T/bin/psql.down"
 start_gateway "$T/bin/psql.down"
 
-for ep in /healthz /v1/views/fleet.v1 /v1/views/today.v1 /v1/views/steward-update.v1 /v1/views/graveyard.v1 /v1/views/register.v1 /v1/views/decisions.v1 /v1/views/decisions-log.v1 /v1/views/providers.v1 "/v1/views/item.v1?id=a" "/v1/views/incident.v1?id=inc-1" "/v1/views/initiative.v1?slug=I-01" /v1/views/goals.v1 "/v1/views/goal.v1?id=g-1" /v1/views/causality.v1 /v1/views/scope.v1 "/v1/views/worker-tail.v1/stream?id=a"; do
+for ep in /healthz /v1/views/fleet.v1 /v1/views/today.v1 "/v1/views/kpi-detail.v1?kind=landed" /v1/views/steward-update.v1 /v1/views/graveyard.v1 /v1/views/register.v1 /v1/views/decisions.v1 /v1/views/decisions-log.v1 /v1/views/providers.v1 "/v1/views/item.v1?id=a" "/v1/views/incident.v1?id=inc-1" "/v1/views/initiative.v1?slug=I-01" /v1/views/goals.v1 "/v1/views/goal.v1?id=g-1" /v1/views/causality.v1 /v1/views/scope.v1 "/v1/views/worker-tail.v1/stream?id=a"; do
   code=$(curl -sS -o "$T/body" -w '%{http_code}' "http://127.0.0.1:$PORT$ep")
   [ "$code" = 503 ] || fail "unreachable DB on $ep did not return 503 (got $code)"
 done
