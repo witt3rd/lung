@@ -1,0 +1,48 @@
+{
+  "initiative_id": "daf76b5a-8ece-46cf-8498-57033e894a7c",
+  "initiative_slug": "I-04",
+  "assessment": {
+    "current_state": "Waves 0-4 and I-01-49 cover the initial 18+5 pure-Lean *Check deletions, all LungSpec umbrella imports, JailGolden/CopilotLoginCheck/InstancesCheck trims, dead spec deletions (Basic, MemberPlan, MeshMigration), and .land/areas.json assignments through wave 4. Remaining on disk outside those waves: three pure-Lean legacy oracle suites (LimitsCheck, InterpPlanCheck, RebuildCheck \u2014 369L total with zero IO.FS/IO.Process, queued in I-01-49 for LeanJson.Compat), the 43L InPlace List-helper duplicate (used only by Chief, Steward, and Fleetwork), and 14 area-owned spec modules still falling into agent-core in .land/areas.json (OrchestrateWorkspacePlan, ProtectedPlan/JailProtect/ShellGlob, 6 Provider* modules, JournalOpen/LogFile, Money, and Tenant).",
+    "rationale": "Deleting LimitsCheck, InterpPlanCheck, and RebuildCheck after I-01-49's Compat migration retires the last pure-Lean oracle suites in impl/Lung, replacing InPlace with core List operations removes a core/Std duplicate without touching in-flight files, and chaining one final .land/areas.json item after wave 4 moves the remaining 14 area-owned specs out of agent-core.",
+    "priorities": "P0: (1) delete LimitsCheck, InterpPlanCheck, and RebuildCheck after i01-binary-diet-p3-limits-compat, (2) delete spec/LungSpec/InPlace.lean and switch Chief, Steward, and Fleetwork to core List ops, and (3) assign the remaining 14 area-owned specs out of agent-core in .land/areas.json.",
+    "risks": "Deleting LimitsCheck/InterpPlanCheck/RebuildCheck or editing .land/areas.json concurrently with I-01-49 or wave 4 would cause merge conflicts; explicit deps on i01-binary-diet-p3-limits-compat and i04-areas-json-move-remaining-area-specs-and-checks serialize those files cleanly."
+  },
+  "items": [
+    {
+      "slug": "i04-delete-limits-interp-rebuild-checks",
+      "title": "Area split P0 (Limits/Interp/Rebuild): delete redundant pure-Lean legacy oracle suites impl/Lung/LimitsCheck.lean, impl/Lung/InterpPlanCheck.lean, and impl/Lung/RebuildCheck.lean",
+      "files": [
+        "impl/Lung/LimitsCheck.lean",
+        "impl/Lung/InterpPlanCheck.lean",
+        "impl/Lung/RebuildCheck.lean"
+      ],
+      "deps": [
+        "i01-binary-diet-p3-limits-compat"
+      ],
+      "priority": 0
+    },
+    {
+      "slug": "i04-delete-in-place",
+      "title": "Area split P0 (InPlace): delete duplicate spec/LungSpec/InPlace.lean and switch Chief, Steward, and Fleetwork to core List.map, append, and List.filter",
+      "files": [
+        "spec/LungSpec/InPlace.lean",
+        "spec/LungSpec/Chief.lean",
+        "spec/LungSpec/Steward.lean",
+        "spec/LungSpec/Fleetwork.lean"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i04-areas-json-move-remaining-specs",
+      "title": "Area split P0 (.land/areas.json): move OrchestrateWorkspacePlan (orchestrate), ProtectedPlan/JailProtect/ShellGlob (jail-protected), ProviderProfile/Resolve/Failover/Readers/Env/Launch (work-launch), JournalOpen/LogFile (provider-limits), Money (judge-route-spend), and Tenant (agent-memory-instructions) out of agent-core",
+      "files": [
+        ".land/areas.json"
+      ],
+      "deps": [
+        "i04-areas-json-move-remaining-area-specs-and-checks"
+      ],
+      "priority": 1
+    }
+  ]
+}
