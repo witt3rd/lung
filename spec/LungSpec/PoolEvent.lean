@@ -230,13 +230,16 @@ def stageFields : Option Stages → List (String × Json)
 /-- **No stages, no new member**: an event without them has exactly the members it had. -/
 theorem stageFields_none : stageFields none = [] := rfl
 
-/-- What a worker reports about itself, as whole numbers (the journal's exact spend in picodollars, and counts); the commit the agent made, when it made one. A number the worker did not report is `none` and the event says `null`: never a zero that looks like a measurement. -/
+/-- What a worker reports about itself, as whole numbers (the journal's exact spend in picodollars, and counts), whether the spend is exact (`spentExact`), and the commit the agent made, when it made one. A measurement the worker did not report is `none` and the event says `null`: never a zero or false that looks like a measurement. -/
 structure Telemetry where
   spent : Option Nat := none
   rounds : Option Nat := none
   calls : Option Nat := none
   promptTokens : Option Nat := none
   cachedTokens : Option Nat := none
+  completionTokens : Option Nat := none
+  reasoningTokens : Option Nat := none
+  spentExact : Option Bool := none
   commit : Option String := none
   /-- Where the wall time went, when the worker measured it (`Stages`): the event carries it as `stagesS`. -/
   stages : Option Stages := none
@@ -272,19 +275,175 @@ theorem causeOfReport_poolEnd (kind : String) (r : RunFailedCause.Recorded) :
   unfold causeOfReport
   simp [ho, hc, RunFailedCause.ofJson_toJson, Except.toOption]
 
-/-- **The event.** The static facts of `base` are carried as they are (an object; anything else carries nothing), except the keys this function decides or measures, which it overwrites: `outcome`, `kind`, `sha`, `landedSha`, `orchestrated`, `spentPico`, `rounds`,
-`calls`, `promptTokens`, `cachedTokens`, `wallS`, (only when the worker measured them) `stagesS`, and `cause` (only for a `runFailed`, from `rj`, the worker's report as JSON, when it carried one). `wallS` is the run's wall time in seconds, measured by the supervisor. -/
+/-- **The event.** The static facts of `base` are carried as they are (an object; anything else carries nothing), except the keys this function decides or measures, which it overwrites: `outcome`, `kind`, `sha`, `landedSha`, `orchestrated`, `spentPico`, `spentExact`, `rounds`,
+`calls`, `promptTokens`, `cachedTokens`, `completionTokens`, `reasoningTokens`, `wallS`, (only when the worker measured them) `stagesS`, and `cause` (only for a `runFailed`, from `rj`, the worker's report as JSON, when it carried one). `wallS` is the run's wall time in seconds, measured by the supervisor. -/
 def event (base : Json) (r : Report) (t : Telemetry) (wallS : Nat) (rj : Option Json := none) : Json :=
   let (o, k) := word r
   let num : Option Nat → Json := fun n => match n with | some v => toJson v | none => Json.null
+  let optBool : Option Bool → Json := fun b => match b with | some v => Json.bool v | none => Json.null
   let ours : List (String × Json) :=
     [("outcome", Json.str o), ("kind", Json.str k), ("sha", match t.commit with | some c => Json.str (short c) | none => Json.null),
      ("landedSha", match r.landed with | some c => Json.str (short c) | none => Json.null), ("orchestrated", Json.bool true),
-     ("spentPico", num t.spent), ("rounds", num t.rounds), ("calls", num t.calls), ("promptTokens", num t.promptTokens),
-     ("cachedTokens", num t.cachedTokens), ("wallS", (wallS : Json))] ++ stageFields t.stages ++ causeField k rj
+     ("spentPico", num t.spent), ("spentExact", optBool t.spentExact), ("rounds", num t.rounds), ("calls", num t.calls),
+     ("promptTokens", num t.promptTokens), ("cachedTokens", num t.cachedTokens),
+     ("completionTokens", num t.completionTokens), ("reasoningTokens", num t.reasoningTokens),
+     ("wallS", (wallS : Json))] ++ stageFields t.stages ++ causeField k rj
   let carried : List (String × Json) := match base with
     | .obj kvs => kvs.toList.filter fun (k, _) => !(ours.any fun (k', _) => k' == k)
     | _ => []
   Json.mkObj (carried ++ ours)
+
+private theorem lookup_insertEntry_ne {α : Type} {k k' : String} {v : α} (hne : k ≠ k') :
+    ∀ l : List (String × α), SMap.lookup k (SMap.insertEntry k' v l) = SMap.lookup k l
+  | [] => by simp [SMap.insertEntry, SMap.lookup, hne]
+  | (k'', v'') :: t => by
+    unfold SMap.insertEntry
+    split
+    · simp [SMap.lookup, hne]
+    · split
+      · rename_i heq; subst heq; simp [SMap.lookup, hne]
+      · by_cases h1 : k = k''
+        · subst h1; simp [SMap.lookup]
+        · simp [SMap.lookup, h1, lookup_insertEntry_ne hne t]
+
+private theorem mkObj_last_wins {l : List (String × Json)} {k : String} {v : Json}
+    (pre post : List (String × Json)) (hl : l = pre ++ (k, v) :: post)
+    (hpost : ∀ p ∈ post, p.1 ≠ k) :
+    (Json.mkObj l).getObjVal? k = .ok v := by
+  subst hl
+  change (Json.obj ((pre ++ (k, v) :: post).foldl (fun m p => m.insert p.1 p.2) SMap.empty)).getObjVal? k = .ok v
+  have hkey : ∀ (m : SMap Json) (rest : List (String × Json)),
+      (∀ p ∈ rest, p.1 ≠ k) →
+      (rest.foldl (fun acc p => acc.insert p.1 p.2) m).get? k = m.get? k := by
+    intro m rest
+    induction rest generalizing m with
+    | nil => intro _; rfl
+    | cons p t ih =>
+      intro hne
+      rw [List.foldl_cons, ih _ (fun q hq => hne q (List.mem_cons_of_mem _ hq))]
+      exact lookup_insertEntry_ne (Ne.symm (hne p (List.mem_cons_self ..))) m.entries
+  have h1 : ((pre ++ (k, v) :: post).foldl (fun acc p => acc.insert p.1 p.2) SMap.empty).get? k = some v := by
+    rw [List.foldl_append, List.foldl_cons, hkey _ post hpost]
+    exact SMap.get?_insert _ k v
+  exact Json.getObjVal?_obj _ k v h1
+
+private theorem stageFields_no_key (s : Option Stages) (k : String)
+    (hk : k ≠ "stagesS") : ∀ p ∈ stageFields s, p.1 ≠ k := by
+  cases s with
+  | none => simp [stageFields]
+  | some st => simp [stageFields, hk.symm]
+
+private theorem causeField_no_key (kind : String) (rj : Option Json) (k : String)
+    (hk : k ≠ "cause") : ∀ p ∈ causeField kind rj, p.1 ≠ k := by
+  intro p hp
+  unfold causeField at hp
+  split at hp
+  · simp at hp; rcases hp with ⟨_, _, rfl⟩; exact hk.symm
+  · simp at hp
+
+private theorem event_ours_get (base : Json) (r : Report) (t : Telemetry) (wallS : Nat) (rj : Option Json)
+    {k : String} {v : Json} (pre post : List (String × Json))
+    (hhead : [("outcome", Json.str (word r).1), ("kind", Json.str (word r).2),
+      ("sha", match t.commit with | some c => Json.str (short c) | none => Json.null),
+      ("landedSha", match r.landed with | some c => Json.str (short c) | none => Json.null),
+      ("orchestrated", Json.bool true),
+      ("spentPico", match t.spent with | some n => toJson n | none => Json.null),
+      ("spentExact", match t.spentExact with | some b => Json.bool b | none => Json.null),
+      ("rounds", match t.rounds with | some n => toJson n | none => Json.null),
+      ("calls", match t.calls with | some n => toJson n | none => Json.null),
+      ("promptTokens", match t.promptTokens with | some n => toJson n | none => Json.null),
+      ("cachedTokens", match t.cachedTokens with | some n => toJson n | none => Json.null),
+      ("completionTokens", match t.completionTokens with | some n => toJson n | none => Json.null),
+      ("reasoningTokens", match t.reasoningTokens with | some n => toJson n | none => Json.null),
+      ("wallS", (wallS : Json))] = pre ++ (k, v) :: post)
+    (hpost : ∀ p ∈ post, p.1 ≠ k) (hks : k ≠ "stagesS") (hkc : k ≠ "cause") :
+    (event base r t wallS rj).getObjVal? k = .ok v := by
+  unfold event
+  dsimp only
+  let ours : List (String × Json) :=
+    [("outcome", Json.str (word r).1), ("kind", Json.str (word r).2),
+     ("sha", match t.commit with | some c => Json.str (short c) | none => Json.null),
+     ("landedSha", match r.landed with | some c => Json.str (short c) | none => Json.null),
+     ("orchestrated", Json.bool true),
+     ("spentPico", match t.spent with | some n => toJson n | none => Json.null),
+     ("spentExact", match t.spentExact with | some b => Json.bool b | none => Json.null),
+     ("rounds", match t.rounds with | some n => toJson n | none => Json.null),
+     ("calls", match t.calls with | some n => toJson n | none => Json.null),
+     ("promptTokens", match t.promptTokens with | some n => toJson n | none => Json.null),
+     ("cachedTokens", match t.cachedTokens with | some n => toJson n | none => Json.null),
+     ("completionTokens", match t.completionTokens with | some n => toJson n | none => Json.null),
+     ("reasoningTokens", match t.reasoningTokens with | some n => toJson n | none => Json.null),
+     ("wallS", (wallS : Json))] ++ stageFields t.stages ++ causeField (word r).2 rj
+  let carried : List (String × Json) := match base with
+    | .obj kvs => kvs.toList.filter fun p => !(ours.any fun q => q.1 == p.1)
+    | _ => []
+  have h1 : carried ++ ours = (carried ++ pre) ++ (k, v) :: (post ++ stageFields t.stages ++ causeField (word r).2 rj) := by
+    simp only [ours]; rw [hhead]; simp [List.append_assoc]
+  refine mkObj_last_wins (carried ++ pre) (post ++ stageFields t.stages ++ causeField (word r).2 rj) h1 ?_
+  intro p hp
+  simp only [List.mem_append] at hp
+  rcases hp with (hp | hp) | hp
+  · exact hpost p hp
+  · exact stageFields_no_key _ _ hks p hp
+  · exact causeField_no_key _ _ _ hkc p hp
+
+private theorem event_completionTokens (base : Json) (r : Report) (t : Telemetry) (wallS : Nat) (rj : Option Json) :
+    (event base r t wallS rj).getObjVal? "completionTokens" =
+      .ok (match t.completionTokens with | some n => toJson n | none => Json.null) :=
+  event_ours_get base r t wallS rj
+    [("outcome", _), ("kind", _), ("sha", _), ("landedSha", _), ("orchestrated", _),
+     ("spentPico", _), ("spentExact", _), ("rounds", _), ("calls", _), ("promptTokens", _), ("cachedTokens", _)]
+    [("reasoningTokens", _), ("wallS", _)]
+    rfl (fun p hp => by simp at hp; rcases hp with rfl | rfl <;> simp) (by decide) (by decide)
+
+private theorem event_reasoningTokens (base : Json) (r : Report) (t : Telemetry) (wallS : Nat) (rj : Option Json) :
+    (event base r t wallS rj).getObjVal? "reasoningTokens" =
+      .ok (match t.reasoningTokens with | some n => toJson n | none => Json.null) :=
+  event_ours_get base r t wallS rj
+    [("outcome", _), ("kind", _), ("sha", _), ("landedSha", _), ("orchestrated", _),
+     ("spentPico", _), ("spentExact", _), ("rounds", _), ("calls", _), ("promptTokens", _), ("cachedTokens", _), ("completionTokens", _)]
+    [("wallS", _)]
+    rfl (fun p hp => by simp at hp; rcases hp with rfl; simp) (by decide) (by decide)
+
+private theorem event_spentExact (base : Json) (r : Report) (t : Telemetry) (wallS : Nat) (rj : Option Json) :
+    (event base r t wallS rj).getObjVal? "spentExact" =
+      .ok (match t.spentExact with | some b => Json.bool b | none => Json.null) :=
+  event_ours_get base r t wallS rj
+    [("outcome", _), ("kind", _), ("sha", _), ("landedSha", _), ("orchestrated", _), ("spentPico", _)]
+    [("rounds", _), ("calls", _), ("promptTokens", _), ("cachedTokens", _), ("completionTokens", _), ("reasoningTokens", _), ("wallS", _)]
+    rfl (fun p hp => by simp at hp; rcases hp with rfl | rfl | rfl | rfl | rfl | rfl | rfl <;> simp) (by decide) (by decide)
+
+/-- **Unreported telemetry is `null`, never 0 or false**: when `Telemetry` leaves `completionTokens`, `reasoningTokens`, and `spentExact` as `none`, `event` writes `Json.null` for each. -/
+theorem event_unreported_null (base : Json) (r : Report) (t : Telemetry) (wallS : Nat) (rj : Option Json)
+    (hc : t.completionTokens = none) (hr : t.reasoningTokens = none) (he : t.spentExact = none) :
+    (event base r t wallS rj).getObjVal? "completionTokens" = .ok Json.null ∧
+    (event base r t wallS rj).getObjVal? "reasoningTokens" = .ok Json.null ∧
+    (event base r t wallS rj).getObjVal? "spentExact" = .ok Json.null := by
+  simp [event_completionTokens, event_reasoningTokens, event_spentExact, hc, hr, he]
+
+/-- **Reported telemetry is carried**: when `completionTokens`, `reasoningTokens`, and `spentExact` are `some`, `event` writes their values. -/
+theorem event_reported_exact (base : Json) (r : Report) (t : Telemetry) (wallS : Nat) (rj : Option Json)
+    (c rtok : Nat) (ex : Bool)
+    (hc : t.completionTokens = some c) (hr : t.reasoningTokens = some rtok) (he : t.spentExact = some ex) :
+    (event base r t wallS rj).getObjVal? "completionTokens" = .ok (c : Json) ∧
+    (event base r t wallS rj).getObjVal? "reasoningTokens" = .ok (rtok : Json) ∧
+    (event base r t wallS rj).getObjVal? "spentExact" = .ok (Json.bool ex) := by
+  simp [event_completionTokens, event_reasoningTokens, event_spentExact, hc, hr, he]; exact ⟨rfl, rfl⟩
+
+/-- Non-vacuity: unreported fields produce `Json.null`, and reported fields carry their exact values. -/
+example :
+    let e := event (.obj ∅) ⟨.done [], some "abc1234"⟩ {} 5
+    e.getObjVal? "completionTokens" = .ok Json.null ∧
+    e.getObjVal? "reasoningTokens" = .ok Json.null ∧
+    e.getObjVal? "spentExact" = .ok Json.null :=
+  event_unreported_null (.obj ∅) ⟨.done [], some "abc1234"⟩ {} 5 none rfl rfl rfl
+
+example :
+    let t : Telemetry := { completionTokens := some 120, reasoningTokens := some 40, spentExact := some true }
+    let e := event (.obj ∅) ⟨.done [], some "abc1234"⟩ t 5
+    e.getObjVal? "completionTokens" = .ok (120 : Json) ∧
+    e.getObjVal? "reasoningTokens" = .ok (40 : Json) ∧
+    e.getObjVal? "spentExact" = .ok (Json.bool true) :=
+  event_reported_exact (.obj ∅) ⟨.done [], some "abc1234"⟩ _ 5 none 120 40 true rfl rfl rfl
 
 end LungSpec.PoolEvent
