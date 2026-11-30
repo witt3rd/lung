@@ -371,7 +371,45 @@ private def readDoctorHostId : IO (Option String) := do
     let out ← (do pure (some (← IO.Process.output { cmd := "hostname", args := #["-s"] }).stdout)) <|> pure none
     pure (out.bind fun s => LungSpec.QueueCli.nonEmpty (some s.trimAscii.toString))
 
-/-- The ports of `LungSpec.Doctor`: runs one read-only diagnostic SQL query and inspects credential env/OAuth existence. -/
+private def readPinnedPgImages : IO (List String) := do
+  let root := (LungSpec.QueueCli.nonEmpty (← IO.getEnv "LUNG_REPO")).getD "."
+  let mut imgs : List String := []
+  for rel in ["pool/PGIMAGE", "pool/PGIMAGE.plain"] do
+    let path := System.FilePath.mk s!"{root}/{rel}"
+    if ← path.pathExists then
+      let txt ← (try IO.FS.readFile path catch _ => pure "")
+      if let some img := LungSpec.QueueCli.nonEmpty (some txt.trimAscii.toString) then
+        imgs := imgs ++ [img]
+  pure imgs
+
+private def probeDoctorDockerImages : IO LungSpec.Doctor.DockerImageProbe := do
+  let expectedImages ← readPinnedPgImages
+  if expectedImages.isEmpty then
+    return { expectedImages := [] }
+  let infoOk ← (do
+    let out ← IO.Process.output { cmd := "docker", args := #["info"] }
+    pure (out.exitCode == 0)) <|> pure false
+  if !infoOk then
+    return { dockerAvailable := false, expectedImages }
+  let mut missingImages : List String := []
+  let mut pulledImages : List String := []
+  let mut pullFailures : List String := []
+  for img in expectedImages do
+    let hasImg ← (do
+      let out ← IO.Process.output { cmd := "docker", args := #["image", "inspect", img] }
+      pure (out.exitCode == 0)) <|> pure false
+    if !hasImg then
+      missingImages := missingImages ++ [img]
+      let pullOk ← (do
+        let out ← IO.Process.output { cmd := "docker", args := #["pull", "-q", img] }
+        pure (out.exitCode == 0)) <|> pure false
+      if pullOk then
+        pulledImages := pulledImages ++ [img]
+      else
+        pullFailures := pullFailures ++ [img]
+  pure { dockerAvailable := true, expectedImages, missingImages, pulledImages, pullFailures }
+
+/-- The ports of `LungSpec.Doctor`: runs one read-only diagnostic SQL query, inspects credential env/OAuth existence, and verifies/pulls pinned Docker images. -/
 def doctorPorts (c : Conn) : LungSpec.Doctor.Ports IO where
   probeDb := run c LungSpec.Doctor.probeSql []
   readCredEnv := do
@@ -380,6 +418,7 @@ def doctorPorts (c : Conn) : LungSpec.Doctor.Ports IO where
     let hasCopilot ← hasCopilotLoginFile
     pure (hasLung, hasOr, hasCopilot)
   readHostId := readDoctorHostId
+  probeDockerImages := probeDoctorDockerImages
   out := IO.println
   errLine := IO.eprintln
 

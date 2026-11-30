@@ -3,16 +3,17 @@ import LungSpec.QueueCli
 /-! # LungSpec.Doctor: golden-path preflight diagnostic (`lung-queue doctor [--json]`)
 
 Pure specification for `lung-queue doctor [--json]`:
-checks the six operational prerequisites of a lung deployment over a single typed DB snapshot + local credential probes,
+checks the seven operational prerequisites of a lung deployment over a single typed DB snapshot + local credential/docker probes,
 and produces typed check results with exact remediation hints.
 
-The six checks:
+The seven checks:
 1. `db_connectivity` (`DB connectivity`): `SELECT current_user, current_database()` succeeds.
 2. `pgroll_migrations` (`pgroll migrations`): `pgroll.migrations` exists and all required migrations (`0001_plan_init`..`0005_projects`, or expected set) are `done = true`.
 3. `role_grants` (`role grants`): `lung` schema exists, `lung` core functions (`send`, `claim`, `renew`, `finish`, `snapshot`, `outcomes`) exist, and the caller (`current_user`) has `EXECUTE` privilege on them (`has_function_privilege`).
 4. `required_queues` (`required queues`): `pgmq.meta` exists and both `pool` and `inbox_owner` queues exist.
 5. `host_profiles` (`host_profiles`): `lung.host_profiles` exists and has at least one row (plus optional `LUNG_HOST` / local hostname match check).
 6. `provider_credentials` (`provider credentials`): `lung.project_providers` has configured provider bindings and/or local provider credential environment/OAuth login is present (never reading or echoing secret values).
+7. `docker_images` (`docker images`): on hosts with Docker available, verifies and pulls pinned PG images from `pool/PGIMAGE` and `pool/PGIMAGE.plain`.
 
 Design rules:
 * Code decides; no prose heuristics, no regex over human-readable logs.
@@ -21,10 +22,10 @@ Design rules:
 * Uses `LeanJson.Compat` (never `Lean.Data.Json`).
 
 Proved (each beside a non-vacuity witness):
-* `evaluate_all_ok`: when all six probe inputs satisfy their preconditions, `evaluate` produces `ok = true`, `failCount = 0`, and `exitCode = 0`.
+* `evaluate_all_ok`: when all seven probe inputs satisfy their preconditions, `evaluate` produces `ok = true`, `failCount = 0`, and `exitCode = 0`.
 * `evaluate_fail_exits_nonzero`: if `dbReachable = true` and any check has `status = .fail`, `evaluate` produces `ok = false` and `exitCode = 1`.
 * `evaluate_db_down_exits_three`: when `dbReachable = false`, `evaluate` marks `ok = false` and `exitCode = 3` (`QueueCli.exitUnreachable`).
-* `evaluate_checks_length`: `evaluate` always returns all 6 named checks in deterministic order. -/
+* `evaluate_checks_length`: `evaluate` always returns all 7 named checks in deterministic order. -/
 namespace LungSpec.Doctor
 open LeanJson.Compat
 
@@ -74,6 +75,15 @@ def requiredFunctions : List String :=
   , "lung.snapshot(text)"
   , "lung.outcomes(text)" ]
 
+/-- Local Docker image preflight status for pinned images (`pool/PGIMAGE`, `pool/PGIMAGE.plain`). -/
+structure DockerImageProbe where
+  dockerAvailable    : Bool := false
+  expectedImages     : List String := []
+  missingImages      : List String := []
+  pulledImages       : List String := []
+  pullFailures       : List String := []
+  deriving DecidableEq, Repr
+
 /-- Typed probe inputs gathered by the boundary (`Lung.PoolQueue`). -/
 structure ProbeData where
   dbReachable        : Bool
@@ -98,10 +108,12 @@ structure ProbeData where
   hasLungApiKey      : Bool := false
   hasOpenRouterKey   : Bool := false
   hasCopilotLogin    : Bool := false
+  dockerImages       : DockerImageProbe := {}
   deriving DecidableEq, Repr
 
 /-- Typed DB snapshot decoded from the single SQL probe query. -/
-def decodeDbSnapshot (raw : String) (credEnv : Bool × Bool × Bool) (hostId : Option String) : Except String ProbeData := do
+def decodeDbSnapshot (raw : String) (credEnv : Bool × Bool × Bool) (hostId : Option String)
+    (dockerImages : DockerImageProbe := {}) : Except String ProbeData := do
   let j ← Json.parse raw
   let currentUser ← j.getObjValAs? String "current_user"
   let currentDb ← j.getObjValAs? String "current_db"
@@ -155,6 +167,7 @@ def decodeDbSnapshot (raw : String) (credEnv : Bool × Bool × Bool) (hostId : O
     hasLungApiKey := credEnv.1
     hasOpenRouterKey := credEnv.2.1
     hasCopilotLogin := credEnv.2.2
+    dockerImages
   }
 
 /-- Single read-only SQL query returning all DB-side diagnostic facts as one JSON object. -/
@@ -372,7 +385,40 @@ def checkProviderCredentials (p : ProbeData) : CheckResult :=
       , status := .pass
       , detail := s!"{p.providerCount} DB provider(s) (" ++ ", ".intercalate refs ++ s!"); local env: {localNote}" }
 
-/-- Evaluate all six golden-path checks in fixed order. -/
+def checkDockerImages (p : ProbeData) : CheckResult :=
+  let d := p.dockerImages
+  if d.expectedImages.isEmpty then
+    { name := "docker_images"
+    , status := .pass
+    , detail := "no pinned PG images configured" }
+  else if !d.dockerAvailable then
+    { name := "docker_images"
+    , status := .warn
+    , detail := "docker daemon not available (skipped pinned image check)"
+    , remediation := some "On docker hosts, ensure docker is running and pull pinned images from pool/PGIMAGE and pool/PGIMAGE.plain" }
+  else if !d.pullFailures.isEmpty then
+    let failed := ", ".intercalate d.pullFailures
+    { name := "docker_images"
+    , status := .fail
+    , detail := s!"missing pinned image(s) failed to pull: {failed}"
+    , remediation := some "Verify registry/network access on this docker host and run: docker pull <image> for pool/PGIMAGE and pool/PGIMAGE.plain" }
+  else if !d.pulledImages.isEmpty then
+    let pulled := ", ".intercalate d.pulledImages
+    { name := "docker_images"
+    , status := .pass
+    , detail := s!"all {d.expectedImages.length} pinned image(s) present (pulled missing: {pulled})" }
+  else if !d.missingImages.isEmpty then
+    let missing := ", ".intercalate d.missingImages
+    { name := "docker_images"
+    , status := .fail
+    , detail := s!"missing pinned image(s): {missing}"
+    , remediation := some "Pull missing pinned images from pool/PGIMAGE and pool/PGIMAGE.plain" }
+  else
+    { name := "docker_images"
+    , status := .pass
+    , detail := s!"all {d.expectedImages.length} pinned image(s) present" }
+
+/-- Evaluate all seven golden-path checks in fixed order. -/
 def evaluate (p : ProbeData) : Report :=
   let checks :=
     [ checkDbConnectivity p
@@ -380,7 +426,8 @@ def evaluate (p : ProbeData) : Report :=
     , checkRoleGrants p
     , checkRequiredQueues p
     , checkHostProfiles p
-    , checkProviderCredentials p ]
+    , checkProviderCredentials p
+    , checkDockerImages p ]
   let passCount := (checks.filter (·.status == .pass)).length
   let warnCount := (checks.filter (·.status == .warn)).length
   let failCount := (checks.filter (·.status == .fail)).length
@@ -435,15 +482,17 @@ def renderHuman (r : Report) : String :=
 /-! ## Pure program over ports -/
 
 structure Ports (m : Type → Type) where
-  probeDb        : m (Except QueueCli.Err String)
-  readCredEnv    : m (Bool × Bool × Bool)   -- (LUNG_API_KEY set, OPENROUTER_API_KEY set, copilot login exists)
-  readHostId     : m (Option String)
-  out            : String → m Unit
-  errLine        : String → m Unit
+  probeDb          : m (Except QueueCli.Err String)
+  readCredEnv      : m (Bool × Bool × Bool)   -- (LUNG_API_KEY set, OPENROUTER_API_KEY set, copilot login exists)
+  readHostId       : m (Option String)
+  probeDockerImages : m DockerImageProbe
+  out              : String → m Unit
+  errLine          : String → m Unit
 
 def runDoctor {m : Type → Type} [Monad m] (p : Ports m) (asJson : Bool) : m Nat := do
   let credEnv ← p.readCredEnv
   let hostId ← p.readHostId
+  let dockerImages ← p.probeDockerImages
   let probe ← match ← p.probeDb with
     | .error (.unreachable msg) =>
       pure { dbReachable := false
@@ -451,16 +500,18 @@ def runDoctor {m : Type → Type} [Monad m] (p : Ports m) (asJson : Bool) : m Na
            , currentHostId := hostId
            , hasLungApiKey := credEnv.1
            , hasOpenRouterKey := credEnv.2.1
-           , hasCopilotLogin := credEnv.2.2 : ProbeData }
+           , hasCopilotLogin := credEnv.2.2
+           , dockerImages : ProbeData }
     | .error (.refused msg) =>
       pure { dbReachable := false
            , dbError := some msg
            , currentHostId := hostId
            , hasLungApiKey := credEnv.1
            , hasOpenRouterKey := credEnv.2.1
-           , hasCopilotLogin := credEnv.2.2 : ProbeData }
+           , hasCopilotLogin := credEnv.2.2
+           , dockerImages : ProbeData }
     | .ok raw =>
-      match decodeDbSnapshot raw credEnv hostId with
+      match decodeDbSnapshot raw credEnv hostId dockerImages with
       | .ok pd => pure pd
       | .error msg =>
         pure { dbReachable := false
@@ -468,7 +519,8 @@ def runDoctor {m : Type → Type} [Monad m] (p : Ports m) (asJson : Bool) : m Na
              , currentHostId := hostId
              , hasLungApiKey := credEnv.1
              , hasOpenRouterKey := credEnv.2.1
-             , hasCopilotLogin := credEnv.2.2 : ProbeData }
+             , hasCopilotLogin := credEnv.2.2
+             , dockerImages : ProbeData }
   let report := evaluate probe
   if asJson then
     p.out (renderJson report)
@@ -478,19 +530,20 @@ def runDoctor {m : Type → Type} [Monad m] (p : Ports m) (asJson : Bool) : m Na
 
 /-! ## Theorems and Non-Vacuity Witnesses -/
 
-/-- `evaluate` always produces all 6 checks in fixed order. -/
+/-- `evaluate` always produces all 7 checks in fixed order. -/
 theorem evaluate_checks_length (p : ProbeData) :
-    (evaluate p).checks.length = 6 := by
+    (evaluate p).checks.length = 7 := by
   simp [evaluate]
 
-/-- When all 6 checks pass, `ok = true`, `failCount = 0`, and `exitCode = 0`. -/
+/-- When all 7 checks pass (or warn), `ok = true`, `failCount = 0`, and `exitCode = 0`. -/
 theorem evaluate_all_ok (p : ProbeData)
     (hdb : p.dbReachable = true)
     (hmig : (checkPgrollMigrations p).status ≠ .fail)
     (hgrant : (checkRoleGrants p).status ≠ .fail)
     (hq : (checkRequiredQueues p).status ≠ .fail)
     (hhp : (checkHostProfiles p).status ≠ .fail)
-    (hprov : (checkProviderCredentials p).status ≠ .fail) :
+    (hprov : (checkProviderCredentials p).status ≠ .fail)
+    (hdoc : (checkDockerImages p).status ≠ .fail) :
     (evaluate p).ok = true ∧ (evaluate p).failCount = 0 ∧ (evaluate p).exitCode p = 0 := by
   have h1 : (checkDbConnectivity p).status = .pass := by simp [checkDbConnectivity, hdb]
   simp only [evaluate, List.filter_cons]
@@ -500,7 +553,8 @@ theorem evaluate_all_ok (p : ProbeData)
   have hf4 : ((checkRequiredQueues p).status == .fail) = false := by cases h : (checkRequiredQueues p).status <;> simp_all
   have hf5 : ((checkHostProfiles p).status == .fail) = false := by cases h : (checkHostProfiles p).status <;> simp_all
   have hf6 : ((checkProviderCredentials p).status == .fail) = false := by cases h : (checkProviderCredentials p).status <;> simp_all
-  simp [hf1, hf2, hf3, hf4, hf5, hf6, Report.exitCode, hdb, QueueCli.exitOk]
+  have hf7 : ((checkDockerImages p).status == .fail) = false := by cases h : (checkDockerImages p).status <;> simp_all
+  simp [hf1, hf2, hf3, hf4, hf5, hf6, hf7, Report.exitCode, hdb, QueueCli.exitOk]
 
 /-- If `dbReachable = true` and any check fails, `evaluate` produces `ok = false` and `exitCode = 1`. -/
 theorem evaluate_fail_exits_nonzero (p : ProbeData) (hdb : p.dbReachable = true)
@@ -546,7 +600,10 @@ def sampleHealthyProbe : ProbeData :=
   , providerCredRefs := [("scope", "openrouter-dev-work")]
   , hasLungApiKey := false
   , hasOpenRouterKey := true
-  , hasCopilotLogin := false }
+  , hasCopilotLogin := false
+  , dockerImages :=
+    { dockerAvailable := true
+    , expectedImages := ["ghcr.io/pgmq/pg17-pgmq:v1.13.1@sha256:94138", "pgvector/pgvector:pg16"] } }
 
 example : (evaluate sampleHealthyProbe).ok = true := by decide +kernel
 example : (evaluate sampleHealthyProbe).failCount = 0 := by decide +kernel
@@ -569,6 +626,19 @@ def sampleBrokenProbe : ProbeData :=
 example : (evaluate sampleBrokenProbe).ok = false := by decide +kernel
 example : (evaluate sampleBrokenProbe).failCount = 4 := by decide +kernel
 example : (evaluate sampleBrokenProbe).exitCode sampleBrokenProbe = 1 := by decide +kernel
+
+/-- Non-vacuity witness: pull failure in `docker_images` causes `evaluate` to fail with exit 1. -/
+def sampleDockerPullFailProbe : ProbeData :=
+  { sampleHealthyProbe with
+    dockerImages :=
+      { dockerAvailable := true
+      , expectedImages := ["pgvector/pgvector:pg16"]
+      , missingImages := ["pgvector/pgvector:pg16"]
+      , pullFailures := ["pgvector/pgvector:pg16"] } }
+
+example : (evaluate sampleDockerPullFailProbe).ok = false := by decide +kernel
+example : (evaluate sampleDockerPullFailProbe).failCount = 1 := by decide +kernel
+example : (evaluate sampleDockerPullFailProbe).exitCode sampleDockerPullFailProbe = 1 := by decide +kernel
 
 /-- Non-vacuity witness: unreachable DB exits 3. -/
 example : (evaluate { dbReachable := false, dbError := some "connection refused" }).exitCode { dbReachable := false, dbError := some "connection refused" } = 3 := by decide +kernel

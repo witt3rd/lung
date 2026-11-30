@@ -447,3 +447,12 @@ vanishes only if that text is deleted, and then its entry covers nothing and fai
 - **Plan:** accept, because the safety argument does not rest on the provider (it is treated like the model provider: remote, possibly wrong, a data source and never an authority), and what is assumed of it is confidentiality only (a truthful bank, a truthful retention claim), written here and not checkable from our side.
 - **Operations:** what a deployment must provide and pass: `docs/memory-operations.md`.
 - **Covers:** `module:Lung.Memory`
+
+### T53. docker, run by `lung-queue doctor` to verify and pull pinned Postgres images
+- **What:** `lung-queue doctor` invokes `docker info`, `docker image inspect`, and `docker pull -q` on the pinned Postgres image references read from `pool/PGIMAGE` and `pool/PGIMAGE.plain`.
+- **Enters:** `impl/Lung/PoolQueue.lean` (`probeDoctorDockerImages`), `spec/LungSpec/Doctor.lean` (`checkDockerImages`).
+- **Assumes:** no written contract beyond Docker CLI exit codes: `docker info` exits 0 when the daemon is reachable, `docker image inspect REF` exits 0 when `REF` is present locally, and `docker pull -q REF` exits 0 when `REF` is pulled from the registry.
+- **Test:** `scripts/test_doctor.sh` (offline fake `docker` checking present images, self-healing pull on missing images, and fail-closed on pull failure).
+- **Owner:** the host (Docker engine); captain.
+- **Plan:** accept, because pinned Postgres images are container artifacts managed by the host's Docker daemon and pulled by digest/tag during preflight.
+- **Covers:** `tool:docker`

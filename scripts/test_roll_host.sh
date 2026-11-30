@@ -18,8 +18,9 @@ cat > "$T/home/.lung/host.json" <<'EOF'
 EOF
 git init -q --bare -b main "$T/origin.git"
 git clone -q "$T/origin.git" "$T/clone" 2>/dev/null
-mkdir -p "$T/clone/scripts"
+mkdir -p "$T/clone/scripts" "$T/clone/pool"
 cp "$R" "$T/clone/scripts/roll-host.sh"
+cp pool/PGIMAGE pool/PGIMAGE.plain "$T/clone/pool/"
 cat > "$T/clone/scripts/build-all.sh" <<'EOF'
 #!/usr/bin/env bash
 set -euo pipefail
@@ -51,7 +52,17 @@ fi
 [ -f "$TEST_LOG/hold_drain" ] && exit 0
 exit 1
 EOF
-chmod +x "$T/fbin/mise" "$T/fbin/systemctl" "$T/fbin/pgrep"
+cat > "$T/fbin/docker" <<'EOF'
+#!/bin/sh
+echo "$*" >> "$TEST_LOG/docker"
+case "$1" in
+  info) [ ! -f "$TEST_LOG/docker_down" ] ;;
+  image) [ -f "$TEST_LOG/docker_have" ] && grep -qxF "$3" "$TEST_LOG/docker_have" ;;
+  pull) [ ! -f "$TEST_LOG/docker_pull_fail" ] && echo "$3" >> "$TEST_LOG/docker_have" ;;
+  *) exit 1 ;;
+esac
+EOF
+chmod +x "$T/fbin/mise" "$T/fbin/systemctl" "$T/fbin/pgrep" "$T/fbin/docker"
 run_roll() {
   PATH="$T/fbin:$PATH" HOME="$T/home" TMPDIR="$T/tmp" TEST_LOG="$T/log" LUNG_HOME="$T/home/.lung/pgmq" \
     LUNG_HOST_PROFILE="$T/home/.lung/host.json" LUNG_POOL_BIN="$T/home/.lung/pool/bin" LUNG_ROLL_POLL_S=0.05 \
@@ -114,5 +125,18 @@ for _ in $(seq 100); do [ -e "$T/home/.lung/pgmq/pool.off" ] && break; sleep 0.0
 [ -e "$T/home/.lung/pgmq/pool.off" ] || fail "roll never set pool.off"
 kill -TERM "$rp"; wait "$rp" 2>/dev/null || true
 [ ! -e "$T/home/.lung/pgmq/pool.off" ] && [ "$(git -C "$T/clone" worktree list | wc -l)" = 1 ] && [ ! -e "$T/log/systemctl" ] && ran_case || fail "interrupted run left pool.off or worktree"
+
+# 6. Pinned Docker images: missing PGIMAGE/PGIMAGE.plain are pulled; failed pull stops roll before drain/install.
+reset_log
+: > "$T/log/docker_have"
+run_roll >/dev/null
+grep -q '^pull -q ' "$T/log/docker" && grep -qxF "$(tr -d '[:space:]' < pool/PGIMAGE)" "$T/log/docker_have" &&
+  grep -qxF "$(tr -d '[:space:]' < pool/PGIMAGE.plain)" "$T/log/docker_have" && ran_case || fail "roll-host did not pull missing pinned docker images"
+
+reset_log
+: > "$T/log/docker_have"
+: > "$T/log/docker_pull_fail"
+must_fail "docker pull failure" run_roll
+[ ! -e "$T/log/systemctl" ] && [ ! -e "$T/home/.lung/pgmq/pool.off" ] && ran_case || fail "docker pull failure proceeded to drain or restart"
 
 ran_done test_roll_host

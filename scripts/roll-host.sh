@@ -33,6 +33,7 @@ trap 'exit 143' TERM HUP
 if [ "$dry" = 1 ]; then
   echo "dry-run: (a) fetch origin/main in $clone, create throwaway worktree, run scripts/build-all.sh"
   echo "dry-run: (b) check binaries in .lake/build/bin: ${bins[*]}"
+  echo "dry-run: (b3) verify/pull pinned Docker images from pool/PGIMAGE and pool/PGIMAGE.plain on docker hosts"
   echo "dry-run: (c) touch $lung_home/pool.off (if absent) and wait until pgrep -x lung-work is 0"
   echo "dry-run: (d) install ${bins[*]} into $pool_bin atomically (keeping NAME.prev)"
   [ -n "$filter" ] && echo "dry-run: (e) apply jq ($filter) to copy of $profile, validate, keep ${profile}.prev, rename" || echo "dry-run: (e) profile $profile unchanged"
@@ -52,6 +53,21 @@ for b in "${bins[@]}"; do [ -x "$wt_dir/.lake/build/bin/$b" ] || { echo "roll-ho
 # (b2) optional schema migration step on the designated migration runner (LUNG_ROLL_MIGRATE=1 + pgroll installed)
 if [ "${LUNG_ROLL_MIGRATE:-0}" = "1" ] && command -v pgroll >/dev/null 2>&1 && [ -n "${LUNG_MIGRATE_URL:-}" ]; then
   pgroll migrate "$wt_dir/pool/migrations" --postgres-url "$LUNG_MIGRATE_URL" --schema lung --complete
+fi
+# (b3) verify and pull pinned Docker images from pool/PGIMAGE and pool/PGIMAGE.plain on docker hosts
+if command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1; then
+  for img_file in "$wt_dir/pool/PGIMAGE" "$wt_dir/pool/PGIMAGE.plain"; do
+    [ -f "$img_file" ] || continue
+    img=$(tr -d '[:space:]' < "$img_file")
+    [ -n "$img" ] || continue
+    if ! docker image inspect "$img" >/dev/null 2>&1; then
+      echo "roll-host: pulling pinned image $img"
+      docker pull -q "$img" >/dev/null || { echo "roll-host: failed to pull pinned image: $img" >&2; exit 1; }
+    fi
+  done
+elif [ -f "$profile" ] && jq -e '.labels // [] | index("docker") != null' "$profile" >/dev/null 2>&1; then
+  echo "roll-host: docker daemon not reachable on docker-labeled host" >&2
+  exit 1
 fi
 # (c) drain and wait until no lung-work process runs (exact name, no timeout); validate --profile-jq copy before mutating binaries
 mkdir -p "$lung_home"
