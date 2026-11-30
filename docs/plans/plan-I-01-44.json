@@ -1,0 +1,106 @@
+{
+  "initiative_id": "affacd6a-b02a-48a0-850d-156d82944825",
+  "initiative_slug": "I-01",
+  "items": [
+    {
+      "slug": "i01-area-split-select-tests-graph",
+      "title": "Area split P0: resolve umbrella/generated/vendor imports in scripts/select-tests.py so tree.ok is true and delta selection works",
+      "files": [
+        "scripts/select-tests.py",
+        "scripts/test_select_tests.sh"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i01-binary-diet-p3-spendread-interop-jnl",
+      "title": "Binary diet P0 (SpendRead/InterpPlan/Jnl): switch SpendRead and InterpPlan to LeanJson.Compat and drop dead Lean.Data.Json from Lung.Jnl",
+      "files": [
+        "spec/LungSpec/SpendRead.lean",
+        "spec/LungSpec/InterpPlan.lean",
+        "impl/Lung/Jnl.lean"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i01-binary-diet-p3-orchestrate-lander-read",
+      "title": "Binary diet P0 (OrchestrateLander): switch OrchestrateLanderRead and Lung.OrchestrateLander from Lean.Data.Json to LeanJson.Compat",
+      "files": [
+        "spec/LungSpec/OrchestrateLanderRead.lean",
+        "impl/Lung/OrchestrateLander.lean"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i01-binary-diet-p3-dispatch-run-cli-read",
+      "title": "Binary diet P0 (DispatchRunCli): switch DispatchRunCliRead and Lung.DispatchRunCli from Lean.Data.Json to LeanJson.Compat",
+      "files": [
+        "spec/LungSpec/DispatchRunCliRead.lean",
+        "impl/Lung/DispatchRunCli.lean"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i01-telemetry-g5-alerts-spec",
+      "title": "Telemetry P0 (G5): add LungSpec.Alerts pure predicates over Metrics and TickEvent (idle with ready work, hung tick, silent host)",
+      "files": [
+        "spec/LungSpec/Alerts.lean"
+      ],
+      "deps": [],
+      "priority": 1
+    },
+    {
+      "slug": "i01-telemetry-n2-exhausted-blocks-surface",
+      "title": "Telemetry P0 (N2): surface exhausted snapshot items in LungSpec.BlockDigest and Lung.PoolQueue blocks",
+      "files": [
+        "spec/LungSpec/BlockDigest.lean",
+        "impl/Lung/PoolQueue.lean"
+      ],
+      "deps": [],
+      "priority": 1
+    },
+    {
+      "slug": "i01-telemetry-g2-wire-tick-event",
+      "title": "Telemetry P0 (G2): emit typed TickEvent and hang JSON lines in Lung.DispatchTick and Lung.ServeMain",
+      "files": [
+        "impl/Lung/DispatchTick.lean",
+        "impl/Lung/ServeMain.lean"
+      ],
+      "deps": [],
+      "priority": 1
+    },
+    {
+      "slug": "i01-telemetry-n5-emit-run-events",
+      "title": "Telemetry P0 (N5): emit non-beat RunEvent JSON lines with delivery ids in Lung.DispatchRun",
+      "files": [
+        "impl/Lung/DispatchRun.lean"
+      ],
+      "deps": [],
+      "priority": 2
+    },
+    {
+      "slug": "i01-telemetry-g1-claim-times-spec",
+      "title": "Telemetry P0 (G1): add dbNow to DispatchTickPlan.claimLine and ServeRead.Claim and wire queue/enqAtS/claimedAtS into ServePlan.runSpecWith",
+      "files": [
+        "spec/LungSpec/DispatchTickPlan.lean",
+        "spec/LungSpec/ServeRead.lean",
+        "spec/LungSpec/ServePlan.lean",
+        "impl/Lung/ServePlanCheck.lean"
+      ],
+      "deps": [],
+      "priority": 2
+    },
+    {
+      "slug": "i01-binary-diet-p3-lean-free-gate",
+      "title": "Binary diet P0 (Gate): add --lean-free ROOT and --lean-free-selftest mode to scripts/ClosureGate.lean",
+      "files": [
+        "scripts/ClosureGate.lean"
+      ],
+      "deps": [],
+      "priority": 2
+    }
+  ]
+}
