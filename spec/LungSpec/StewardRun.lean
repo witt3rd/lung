@@ -333,9 +333,14 @@ def planTaskId (ini : InitiativeMeta) (existingCount : Nat) : String :=
 def isPlanTaskId (id : String) : Bool :=
   id.startsWith "plan-"
 
+/-- Strip trailing `-retry` suffix from a planning task id when locating its committed `docs/plans/<id>.json` file. -/
+def basePlanTaskId (taskId : String) : String :=
+  if taskId.endsWith Requeue.retrySuffix then (taskId.dropEnd Requeue.retrySuffix.length).toString
+  else taskId
+
 /-- Repository-relative path where a planning task writes its typed JSON plan file. -/
 def planFilePath (taskId : String) : String :=
-  s!"docs/plans/{taskId}.json"
+  s!"docs/plans/{basePlanTaskId taskId}.json"
 
 /-- Whether a planning task for `ini` is already pending or in-flight in `lung.snapshot`. -/
 def hasActivePlanTask (snapIds : List String) (ini : InitiativeMeta) : Bool :=
@@ -348,6 +353,7 @@ structure PlannedItem where
   files : List String := []
   deps : List String := []
   priority : Nat := 0
+  initiativeSlug : String := ""
   deriving DecidableEq, Repr
 
 /-- Typed JSON plan wave document written to `docs/plans/<taskId>.json` (or `body.plan` in outcome) by a planning task. -/
@@ -367,7 +373,8 @@ def decodePlannedItem (j : Json) : Except String PlannedItem := do
   let deps := decodeStringArr j "deps"
   if deps.contains slug then throw s!"planned item '{slug}' cannot depend on itself"
   let priority := natOr j "priority" 0
-  pure { slug, title, files, deps, priority }
+  let initiativeSlug := strOr j "initiative_slug" ""
+  pure { slug, title, files, deps, priority, initiativeSlug }
 
 private def hasDupStrings : List String → Bool
   | [] => false
@@ -395,6 +402,14 @@ def resolvePlanInitiativeId (taskId : String) (doc : PlanWaveDoc) (initiatives :
   else if doc.initiativeSlug != "" then (initiatives.find? (·.slug == doc.initiativeSlug)).map (·.initiativeId)
   else (initiatives.find? (fun ini => taskId.startsWith s!"plan-{ini.slug}-")).map (·.initiativeId)
 
+/-- Resolve the target `initiative_id` for one `PlannedItem`, preferring `it.initiativeSlug` when it matches a known initiative, otherwise falling back to `defaultInitId`. -/
+def resolvePlannedItemInitiativeId (it : PlannedItem) (defaultInitId : String) (initiatives : List InitiativeMeta) : String :=
+  if it.initiativeSlug != "" then
+    match initiatives.find? (·.slug == it.initiativeSlug) with
+    | some ini => ini.initiativeId
+    | none => defaultInitId
+  else defaultInitId
+
 /-- Extract optional inline `body.plan` and `landedSha` (or `sha`) for `msgId` from `lung.outcomes` JSON lines. -/
 def extractOutcomePlanInfo (outcomeJsons : List Json) (msgId : Nat) : Option Json × Option String :=
   match outcomeJsons.find? (fun j => (j.getObjValAs? Nat "msg_id").toOption == some msgId) with
@@ -415,23 +430,25 @@ def extractOutcomePlanInfo (outcomeJsons : List Json) (msgId : Nat) : Option Jso
     | .error _ => (none, none)
 
 /-- Merge newly imported `PlannedItem`s into `ItemMeta`s for immediate dispatch in the same wake. -/
-def mergePlannedItems (existing : List ItemMeta) (initId : String) (initiatives : List InitiativeMeta)
+def mergePlannedItems (existing : List ItemMeta) (defaultInitId : String) (initiatives : List InitiativeMeta)
     (projectId : String) (planned : List PlannedItem) : List ItemMeta :=
-  let iniOpt := initiatives.find? (·.initiativeId == initId)
-  let initActive := iniOpt.map (·.status == "active") |>.getD true
-  let initSlug := iniOpt.map (·.slug) |>.getD ""
-  let goalSlug := iniOpt.map (·.goalSlug) |>.getD ""
   let added := planned.filterMap fun it =>
     if existing.any (·.entry.id == it.slug) then none
-    else some {
-      entry := ⟨it.slug, it.title, it.files, it.deps, it.priority, "", "", ""⟩
-      itemId := uuidFromTag s!"item:{projectId}:{it.slug}"
-      status := "ready"
-      initiativeActive := initActive
-      initiativeId := initId
-      initiativeSlug := initSlug
-      goalSlug := goalSlug
-    }
+    else
+      let initId := resolvePlannedItemInitiativeId it defaultInitId initiatives
+      let iniOpt := initiatives.find? (·.initiativeId == initId)
+      let initActive := iniOpt.map (·.status == "active") |>.getD true
+      let initSlug := iniOpt.map (·.slug) |>.getD (if it.initiativeSlug != "" then it.initiativeSlug else "")
+      let goalSlug := iniOpt.map (·.goalSlug) |>.getD ""
+      some {
+        entry := ⟨it.slug, it.title, it.files, it.deps, it.priority, "", "", ""⟩
+        itemId := uuidFromTag s!"item:{projectId}:{it.slug}"
+        status := "ready"
+        initiativeActive := initActive
+        initiativeId := initId
+        initiativeSlug := initSlug
+        goalSlug := goalSlug
+      }
   existing ++ added
 
 /-- Candidate git repository paths for reading a committed plan file. -/
@@ -456,7 +473,7 @@ def encodePlanPoolBody (wi : WakeInput) (ini : InitiativeMeta) (taskId replyTo :
     s!"Plan the next wave of bite-sized (~150-line) ready items for active initiative '{ini.slug}' (initiative_id={ini.initiativeId}, project_id={wi.projectId}, goal='{ini.goalSlug}': {ini.goalTitle}). " ++
     s!"Initiative title: {ini.title}. Summary: {ini.summary}. Next step: {ini.nextStep} ({ini.nextStepNote}). " ++
     s!"Note: worker sandboxes are offline and cannot connect to Postgres directly. Inspect the repository, factor the next wave of small (~150-line), file-disjoint, single-outcome items, and write a typed JSON plan file at '{planPath}' committed to git with schema " ++
-    "{\"initiative_id\": \"<uuid>\", \"initiative_slug\": \"<slug>\", \"items\": [{\"slug\": \"<slug>\", \"title\": \"<title>\", \"files\": [\"<path>\"], \"deps\": [\"<dep-slug>\"], \"priority\": 0}]} so lung-steward imports them into lung.items on wake."
+    "{\"initiative_id\": \"<uuid>\", \"initiative_slug\": \"<slug>\", \"items\": [{\"slug\": \"<slug>\", \"title\": \"<title>\", \"files\": [\"<path>\"], \"deps\": [\"<dep-slug>\"], \"priority\": 0, \"initiative_slug\": \"<optional-item-initiative-slug>\"}]} so lung-steward imports them into lung.items on wake."
   let doneWhen := s!"Typed JSON plan file {planPath} written and committed for initiative {ini.slug}, zero warnings, Tier 1 green"
   let base : List (String × Json) := [
     ("project", .str projSlug),
@@ -743,14 +760,16 @@ def syncOutcomesAndHeal {m : Type → Type} [Monad m] (p : Ports m) (wi : WakeIn
       | none => syncOutcomesAndHeal p wi items allBlocked allLanded rest healed
     else syncOutcomesAndHeal p wi items allBlocked allLanded rest healed
 
-private def insertPlannedItems {m : Type → Type} [Monad m] (p : Ports m) (projectId initId : String) :
+private def insertPlannedItems {m : Type → Type} [Monad m] (p : Ports m) (projectId defaultInitId : String)
+    (initiatives : List InitiativeMeta) :
     List PlannedItem → m (Except (String × Nat) Unit)
   | [] => pure (.ok ())
   | it :: rest => do
     let itemUuid := uuidFromTag s!"item:{projectId}:{it.slug}"
+    let initId := resolvePlannedItemInitiativeId it defaultInitId initiatives
     match ← p.createPlannedItem projectId itemUuid initId it.slug it.title it.files it.priority with
     | .error e => pure (.error (e.message, e.exit))
-    | .ok () => insertPlannedItems p projectId initId rest
+    | .ok () => insertPlannedItems p projectId defaultInitId initiatives rest
 
 private def insertPlannedItemDeps {m : Type → Type} [Monad m] (p : Ports m) (projectId slug : String) :
     List String → m (Except (String × Nat) Unit)
@@ -787,14 +806,14 @@ def importLandedPlans {m : Type → Type} [Monad m] (p : Ports m) (wi : WakeInpu
       match docRes with
       | .error msg => pure (.error (s!"lung-steward: plan import {r.id}: {msg}", QueueCli.exitRefused))
       | .ok doc =>
-        let initId := (resolvePlanInitiativeId r.id doc initiatives).getD ""
-        match ← insertPlannedItems p wi.projectId initId doc.items with
+        let defaultInitId := (resolvePlanInitiativeId r.id doc initiatives).getD ""
+        match ← insertPlannedItems p wi.projectId defaultInitId initiatives doc.items with
         | .error err => pure (.error err)
         | .ok () =>
           match ← insertAllPlannedDeps p wi.projectId doc.items with
           | .error err => pure (.error err)
           | .ok () =>
-            let items' := mergePlannedItems items initId initiatives wi.projectId doc.items
+            let items' := mergePlannedItems items defaultInitId initiatives wi.projectId doc.items
             importLandedPlans p wi initiatives items' outcomeJsons rest (imported ++ [r.id])
     else
       importLandedPlans p wi initiatives items outcomeJsons rest imported
@@ -1406,7 +1425,7 @@ theorem decode_encodePlanPoolBody (wi : WakeInput) (ini : InitiativeMeta) (taskI
               s!"Plan the next wave of bite-sized (~150-line) ready items for active initiative '{ini.slug}' (initiative_id={ini.initiativeId}, project_id={wi.projectId}, goal='{ini.goalSlug}': {ini.goalTitle}). " ++
               s!"Initiative title: {ini.title}. Summary: {ini.summary}. Next step: {ini.nextStep} ({ini.nextStepNote}). " ++
               s!"Note: worker sandboxes are offline and cannot connect to Postgres directly. Inspect the repository, factor the next wave of small (~150-line), file-disjoint, single-outcome items, and write a typed JSON plan file at '{planFilePath taskId}' committed to git with schema " ++
-              "{\"initiative_id\": \"<uuid>\", \"initiative_slug\": \"<slug>\", \"items\": [{\"slug\": \"<slug>\", \"title\": \"<title>\", \"files\": [\"<path>\"], \"deps\": [\"<dep-slug>\"], \"priority\": 0}]} so lung-steward imports them into lung.items on wake."
+              "{\"initiative_id\": \"<uuid>\", \"initiative_slug\": \"<slug>\", \"items\": [{\"slug\": \"<slug>\", \"title\": \"<title>\", \"files\": [\"<path>\"], \"deps\": [\"<dep-slug>\"], \"priority\": 0, \"initiative_slug\": \"<optional-item-initiative-slug>\"}]} so lung-steward imports them into lung.items on wake."
           , doneWhen := s!"Typed JSON plan file {planFilePath taskId} written and committed for initiative {ini.slug}, zero warnings, Tier 1 green"
           , files := some (planFilePath taskId)
           , project := stewardProjectSlug wi.wake.steward
@@ -1421,7 +1440,7 @@ theorem decode_encodePlanPoolBody (wi : WakeInput) (ini : InitiativeMeta) (taskI
     s!"Plan the next wave of bite-sized (~150-line) ready items for active initiative '{ini.slug}' (initiative_id={ini.initiativeId}, project_id={wi.projectId}, goal='{ini.goalSlug}': {ini.goalTitle}). " ++
     s!"Initiative title: {ini.title}. Summary: {ini.summary}. Next step: {ini.nextStep} ({ini.nextStepNote}). " ++
     s!"Note: worker sandboxes are offline and cannot connect to Postgres directly. Inspect the repository, factor the next wave of small (~150-line), file-disjoint, single-outcome items, and write a typed JSON plan file at '{planPath}' committed to git with schema " ++
-    "{\"initiative_id\": \"<uuid>\", \"initiative_slug\": \"<slug>\", \"items\": [{\"slug\": \"<slug>\", \"title\": \"<title>\", \"files\": [\"<path>\"], \"deps\": [\"<dep-slug>\"], \"priority\": 0}]} so lung-steward imports them into lung.items on wake."
+    "{\"initiative_id\": \"<uuid>\", \"initiative_slug\": \"<slug>\", \"items\": [{\"slug\": \"<slug>\", \"title\": \"<title>\", \"files\": [\"<path>\"], \"deps\": [\"<dep-slug>\"], \"priority\": 0, \"initiative_slug\": \"<optional-item-initiative-slug>\"}]} so lung-steward imports them into lung.items on wake."
   let doneWhen := s!"Typed JSON plan file {planPath} written and committed for initiative {ini.slug}, zero warnings, Tier 1 green"
   let base : List (String × Json) := [
     ("project", .str projSlug),
@@ -1515,24 +1534,44 @@ theorem witness_decodePlanWave :
     (decodePlanWaveJson dupJ).toOption.isNone = true := by
   decide +kernel
 
-/-- Witness: `importLandedPlans` imports planned items and deps from inline `body.plan`, calls `readPlanFile` at `landedSha` when `body.plan` is absent, and fails closed when the plan file is missing. -/
+/-- `planFilePath` strips a trailing `-retry` suffix and preserves plain planning task ids. -/
+theorem planFilePath_strips_retry :
+    planFilePath "plan-I-01-28-retry" = "docs/plans/plan-I-01-28.json" ∧
+    planFilePath "plan-I-01-29" = "docs/plans/plan-I-01-29.json" := by
+  decide +kernel
+
+/-- `resolvePlannedItemInitiativeId` attributes an item with a matching `initiative_slug` to that initiative and falls back to `defaultInitId` otherwise. -/
+theorem resolvePlannedItemInitiativeId_overrides_or_defaults :
+    let ini1 : InitiativeMeta := ⟨"u1", "I-01", "Init 1", "", "active", "plan_items", "", 1, "g-1", "G1"⟩
+    let ini2 : InitiativeMeta := ⟨"u2", "I-02", "Binary diet", "", "active", "plan_items", "", 2, "g-2", "G2"⟩
+    let itOverride : PlannedItem := { slug := "s1", title := "T1", initiativeSlug := "I-02" }
+    let itDefault : PlannedItem := { slug := "s2", title := "T2" }
+    let itUnknown : PlannedItem := { slug := "s3", title := "T3", initiativeSlug := "I-99" }
+    resolvePlannedItemInitiativeId itOverride "u1" [ini1, ini2] = "u2" ∧
+    resolvePlannedItemInitiativeId itDefault "u1" [ini1, ini2] = "u1" ∧
+    resolvePlannedItemInitiativeId itUnknown "u1" [ini1, ini2] = "u1" := by
+  decide +kernel
+
+/-- Witness: `importLandedPlans` imports planned items and deps from inline `body.plan` (respecting per-item `initiative_slug`), strips `-retry` when calling `readPlanFile` at `landedSha`, and fails closed when the plan file is missing. -/
 theorem witness_importLandedPlans :
     let ini : InitiativeMeta := ⟨"u1", "init-1", "Init One", "Build it", "active", "plan_items", "", 1, "g-1", "Goal One"⟩
+    let ini2 : InitiativeMeta := ⟨"u2", "I-02", "Binary diet", "Shrink", "active", "plan_items", "", 2, "g-2", "Goal Two"⟩
     let planRow : BlockDigest.Row := ⟨10, "plan-init-1-0", "h1", "landed", "verified", "", 1, 1, 0, 5000⟩
+    let retryPlanRow : BlockDigest.Row := ⟨11, "plan-init-1-0-retry", "h1", "landed", "verified", "", 1, 1, 0, 5100⟩
     let planObj := Json.mkObj [
       ("initiative_slug", .str "init-1"),
       ("items", Json.arr #[
         Json.mkObj [("slug", .str "it-a"), ("title", .str "Item A"), ("files", Json.arr #[.str "a.lean"]), ("deps", Json.arr #[]), ("priority", toJson 1)],
-        Json.mkObj [("slug", .str "it-b"), ("title", .str "Item B"), ("files", Json.arr #[.str "b.lean"]), ("deps", Json.arr #[.str "it-a"]), ("priority", toJson 2)]
+        Json.mkObj [("slug", .str "it-b"), ("title", .str "Item B"), ("files", Json.arr #[.str "b.lean"]), ("deps", Json.arr #[.str "it-a"]), ("priority", toJson 2), ("initiative_slug", .str "I-02")]
       ])
     ]
     let outReport := Json.mkObj [("msg_id", toJson 10), ("body", Json.mkObj [("outcome", .str "landed"), ("plan", planObj)])]
-    let outGit := Json.mkObj [("msg_id", toJson 10), ("body", Json.mkObj [("outcome", .str "landed"), ("landedSha", .str "abc1234")])]
-    let rRep := (importLandedPlans (tracePorts) sampleWakeInput [ini] [] [outReport] [planRow] []).run []
-    let rMiss := (importLandedPlans (tracePorts (planFileRes := .ok none)) sampleWakeInput [ini] [] [outGit] [planRow] []).run []
-    (rRep.1.toOption.map (fun (ms, imps) => (ms.map (·.entry.id), imps)) = some (["it-a", "it-b"], ["plan-init-1-0"])) ∧
+    let outGitRetry := Json.mkObj [("msg_id", toJson 11), ("body", Json.mkObj [("outcome", .str "landed"), ("landedSha", .str "abc1234")])]
+    let rRep := (importLandedPlans (tracePorts) sampleWakeInput [ini, ini2] [] [outReport] [planRow] []).run []
+    let rMiss := (importLandedPlans (tracePorts (planFileRes := .ok none)) sampleWakeInput [ini, ini2] [] [outGitRetry] [retryPlanRow] []).run []
+    (rRep.1.toOption.map (fun (ms, imps) => (ms.map (fun m => (m.entry.id, m.initiativeId)), imps)) = some ([("it-a", "u1"), ("it-b", "u2")], ["plan-init-1-0"])) ∧
     Seen.createPlannedItem "it-a" "u1" ∈ rRep.2 ∧
-    Seen.createPlannedItem "it-b" "u1" ∈ rRep.2 ∧
+    Seen.createPlannedItem "it-b" "u2" ∈ rRep.2 ∧
     Seen.addPlannedItemDep "it-b" "it-a" ∈ rRep.2 ∧
     Seen.readPlanFile "lung" (some "abc1234") "docs/plans/plan-init-1-0.json" ∈ rMiss.2 ∧
     rMiss.1.toOption.isNone = true := by
