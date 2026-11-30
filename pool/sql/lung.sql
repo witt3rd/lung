@@ -229,7 +229,7 @@ begin
      select
        count(*) filter (where o.body->>''outcome'' = ''landed''),
        count(*) filter (
-         where o.body->>''outcome'' in (''blocked'', ''done'', ''needsClarification'')
+         where o.body->>''outcome'' in (''blocked'', ''needsClarification'') and coalesce(o.body->>''kind'', '''') <> ''steward''
            and not (
              $1 and exists (
                select 1 from lung.item_lineage il
@@ -414,7 +414,7 @@ begin
          ''project'', p.project,
          ''ready'', (select count(*) from live l where l.project = p.project and l.st = ''ready''),
          ''held'', (select count(*) from live l where l.project = p.project and l.st = ''held''),
-         ''blocked'', (select count(*) from live l where l.project = p.project and l.st = ''blocked'') + (select count(*) from fin f where f.project = p.project and f.outcome in (''blocked'', ''done'', ''needsClarification'')),
+         ''blocked'', (select count(*) from live l where l.project = p.project and l.st = ''blocked'') + (select count(*) from fin f where f.project = p.project and f.outcome in (''blocked'', ''needsClarification'')),
          ''running'', (select count(*) from live l where l.project = p.project and l.st = ''claimed''),
          ''spent_pico'', coalesce((select sum(f.spent) from fin f where f.project = p.project), 0)::text,
          ''budget_pico'', null,
