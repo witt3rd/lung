@@ -13,7 +13,7 @@ scripts/test_decisions.sh: .land/tool/lib/ran.sh bin:lung-queue docs/decisions/ 
 scripts/test_doctor.sh: .land/tool/lib/ran.sh bin:lung-queue
 scripts/test_fleet_publish.sh: .land/tool/lib/ran.sh bin:lung-queue scripts/mock-serve.sh
 scripts/test_fleet_view.sh: .land/tool/lib/ran.sh bin:lung-queue scripts/golden/ scripts/golden/fleet_view.json
-scripts/test_gateway_read.sh: .land/tool/lib/ran.sh bin:lung-agent bin:lung-queue gateway/server.ts
+scripts/test_gateway_read.sh: .land/tool/lib/ran.sh bin:lung-agent bin:lung-queue docs/plan.md gateway/server.ts
 scripts/test_heartbeat.sh: .land/tool/lib/ran.sh bin:lung-agent scripts/mock-serve.sh
 scripts/test_host.sh: .land/tool/lib/ran.sh bin:lung-agent scripts/mock-serve.sh
 scripts/test_hosts_db.sh: .land/tool/lib/ran.sh bin:lung-queue pool/PGIMAGE.plain pool/migrations/0002_host_profiles.json
@@ -21,6 +21,7 @@ scripts/test_inbox_envelope.sh: .land/tool/lib/ran.sh bin:lung-agent scripts/moc
 scripts/test_instructions.sh: .land/tool/lib/ran.sh AGENTS.md bin:lung-agent scripts/mock-serve.sh
 scripts/test_journal_sig.sh: .land/tool/lib/ran.sh bin:lung-agent scripts/mock-serve.sh
 scripts/test_judge.sh: .land/tool/lib/ran.sh bin:lung-agent scripts/mock-decisions.py
+scripts/test_lean_free.sh: .land/tool/lib/ran.sh lean:* scripts/ClosureGate.lean
 scripts/test_limits.sh: .land/tool/lib/ran.sh bin:lung-agent scripts/mock-serve.sh
 scripts/test_mesh_boot.sh: .land/tool/lib/ran.sh bin:lung-agent scripts/mock-serve.sh
 scripts/test_models.sh: .land/tool/lib/ran.sh bin:lung-agent scripts/mock-serve.sh
@@ -37,11 +38,12 @@ scripts/test_register.sh: .land/tool/lib/ran.sh bin:lung-queue docs/seed/registe
 scripts/test_review.sh: .land/tool/lib/ran.sh bin:lung-agent scripts/mock-serve.sh
 scripts/test_roll_host.sh: .land/tool/lib/ran.sh bin:lung-agent bin:lung-check bin:lung-dispatch bin:lung-footprint bin:lung-judge-report bin:lung-orchestrate bin:lung-protected bin:lung-queue bin:lung-serve bin:lung-sim bin:lung-steward bin:lung-telemetry bin:lung-work bin:skeleton lean:* scripts/build-all.sh scripts/git-hermetic.sh scripts/roll-host.sh
 scripts/test_route.sh: .land/tool/lib/ran.sh bin:lung-agent pool/enqueue pool/task scripts/mock-decisions.py scripts/task
+scripts/test_select_tests.sh: .gitignore .land/tool/lean/ .land/tool/lean/lakefile.toml .land/tool/lib/ran.sh AGENTS.md README.md bin:lung-check docs/decisions/0011-delta-selection.md impl/Lung/ impl/Lung/Check.lean impl/Lung/ProtectedExe.lean lakefile.lean scripts/git-hermetic.sh scripts/list-tests.sh scripts/select-tests.py scripts/tests-map.txt scripts/tier1.sh spec/LungSpec/ spec/LungSpec/Ledger.lean
 scripts/test_serve.sh: .land/tool/lib/ran.sh bin:lung-queue bin:lung-serve bin:lung-steward bin:lung-work
 scripts/test_session.sh: .land/tool/lib/ran.sh bin:lung-agent scripts/mock-serve.sh
 scripts/test_spend.sh: .land/tool/lib/ran.sh bin:lung-agent scripts/mock-decisions.py scripts/mock-serve.sh scripts/task
 scripts/test_steer.sh: .land/tool/lib/ran.sh bin:lung-agent scripts/mock-serve.sh
-scripts/test_steward_autonomy.sh: .land/tool/lib/ran.sh bin:lung-queue bin:lung-steward pool/PGIMAGE pool/PGIMAGE.plain pool/migrations/0002_host_profiles.json pool/migrations/0004_incidents_lineage.json pool/sql/lung.sql pool/sql/pgmq.sql pool/sql/plan.sql pool/sql/provider_config.sql pool/sql/steward_shadow.sql
+scripts/test_steward_autonomy.sh: .land/tool/lib/ran.sh bin:lung-queue bin:lung-steward docs/plans/ pool/PGIMAGE pool/PGIMAGE.plain pool/migrations/0002_host_profiles.json pool/migrations/0004_incidents_lineage.json pool/sql/lung.sql pool/sql/pgmq.sql pool/sql/plan.sql pool/sql/provider_config.sql pool/sql/steward_shadow.sql scripts/task
 scripts/test_steward_report.sh: .land/tool/lib/ran.sh bin:lung-queue
 scripts/test_steward_shadow.sh: .land/tool/lib/ran.sh bin:lung-queue bin:lung-steward pool/PGIMAGE pool/PGIMAGE.plain pool/migrations/0002_host_profiles.json pool/sql/lung.sql pool/sql/pgmq.sql pool/sql/plan.sql pool/sql/provider_config.sql pool/sql/steward_shadow.sql scripts/scoreboard/
 scripts/test_steward_wakes_wire.sh: .land/tool/lib/ran.sh bin:lung-queue bin:lung-steward pool/PGIMAGE pool/PGIMAGE.plain pool/migrations/0002_host_profiles.json pool/sql/lung.sql pool/sql/pgmq.sql pool/sql/plan.sql pool/sql/provider_config.sql pool/sql/steward_shadow.sql
