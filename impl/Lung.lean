@@ -1,5 +1,4 @@
 import Lung.Http
-import Lung.ClassifyTest
 import Lung.Durable
 import Lung.Admission
 import Lung.Breaker
