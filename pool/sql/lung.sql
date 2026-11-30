@@ -704,7 +704,8 @@ begin
 end $$;
 
 -- 6e. goals_overview: top-down "Why" projection for all goals (ordered by priority ASC, slug ASC),
--- including nested initiatives (status counts + summary list) and resource allocation (active workers, queued items, 24h & 7d spend).
+-- including nested initiatives (status counts + summary list), typed OKR key_results, landed/remaining/blocked item split,
+-- and resource allocation (active workers, queued items, 24h & 7d spend).
 -- Links live workers, pending queue items, and 7d outcomes to a goal via:
 --   1. lung.items -> lung.initiatives -> lung.goals, OR
 --   2. message->>'goal' = g.slug, OR
@@ -718,6 +719,7 @@ declare
   v_has_goals boolean := (to_regclass('lung.goals') is not null);
   v_has_initiatives boolean := (to_regclass('lung.initiatives') is not null);
   v_has_items boolean := (to_regclass('lung.items') is not null);
+  v_has_krs boolean := (to_regclass('lung.key_results') is not null);
 begin
   perform lung.qcheck(p_q);
   if not v_has_goals then
@@ -742,6 +744,11 @@ begin
        from lung.initiatives i
        where $1
      ),
+     kr_rows as (
+       select kr.kr_id, kr.goal_id, kr.metric_key, kr.label, kr.comparator, kr.target, kr.current, kr.unit, kr.status, kr.priority
+       from lung.key_results kr
+       where $3
+     ),
      goal_items as (
        select i.goal_id, it.item_id, it.slug as item_slug, it.status as item_status
        from lung.items it
@@ -755,7 +762,8 @@ begin
          nullif(q.message->>''goal'', '''') as msg_goal,
          nullif(q.message->>''initiative'', '''') as msg_ini,
          (h.host is not null and q.vt > clock_timestamp()) as is_active,
-         (q.vt <= clock_timestamp() and not (q.message ? ''retries'' and q.read_ct > (q.message->>''retries'')::int)) as is_pending
+         (q.vt <= clock_timestamp() and not (q.message ? ''retries'' and q.read_ct > (q.message->>''retries'')::int)) as is_pending,
+         (q.vt <= clock_timestamp() and q.message ? ''retries'' and q.read_ct > (q.message->>''retries'')::int) as is_exhausted
        from pgmq.%I q
        left join lung.hold h on h.q = %L and h.msg_id = q.msg_id and h.gen = q.read_ct
      ),
@@ -765,6 +773,7 @@ begin
          lm.msg_key,
          lm.is_active,
          lm.is_pending,
+         lm.is_exhausted,
          coalesce(
            (select gi.goal_id from goal_items gi where lm.msg_key = gi.item_id::text or lm.msg_key = gi.item_slug limit 1),
            (select gr.goal_id from goal_rows gr where lm.msg_goal is not null and gr.slug = lm.msg_goal limit 1),
@@ -780,6 +789,7 @@ begin
          coalesce(nullif(a.message->>''id'', ''''), o.msg_id::text) as msg_key,
          nullif(a.message->>''goal'', '''') as msg_goal,
          nullif(a.message->>''initiative'', '''') as msg_ini,
+         coalesce(o.body->>''outcome'', '''') as outcome_kind,
          case when (o.body->>''spentPico'') ~ ''^[0-9]+$'' then (o.body->>''spentPico'')::numeric else 0 end as spent
        from lung.outcome o
        left join pgmq.%I a on a.msg_id = o.msg_id
@@ -790,6 +800,7 @@ begin
        select
          o.msg_id,
          o.at,
+         o.outcome_kind,
          o.spent,
          coalesce(
            (select gi.goal_id from goal_items gi where o.msg_key = gi.item_id::text or o.msg_key = gi.item_slug limit 1),
@@ -807,6 +818,47 @@ begin
        ''metric'', gr.metric,
        ''horizon'', gr.horizon,
        ''priority'', gr.priority,
+       ''key_results'', coalesce((
+         select jsonb_agg(jsonb_build_object(
+           ''kr_id'', kr.kr_id::text,
+           ''metric_key'', kr.metric_key,
+           ''label'', kr.label,
+           ''comparator'', kr.comparator,
+           ''target'', kr.target,
+           ''current'', kr.current,
+           ''unit'', kr.unit,
+           ''status'', kr.status,
+           ''priority'', kr.priority
+         ) order by kr.priority asc, kr.metric_key asc)
+         from kr_rows kr
+         where kr.goal_id = gr.goal_id
+       ), ''[]''::jsonb),
+       ''items_split'', jsonb_build_object(
+         ''landed'', (
+           (select count(*)::bigint from goal_items gi where gi.goal_id = gr.goal_id and gi.item_status = ''landed'')
+           + (select count(*)::bigint from out_matched om where om.goal_id = gr.goal_id and om.outcome_kind = ''landed'')
+         ),
+         ''remaining'', (
+           (select count(*)::bigint from goal_items gi where gi.goal_id = gr.goal_id and gi.item_status in (''draft'', ''ready'', ''queued'', ''claimed''))
+           + (
+             select count(distinct lm.msg_id)::bigint
+             from live_matched lm
+             where (lm.is_pending or lm.is_active)
+               and lm.goal_id = gr.goal_id
+               and not exists (
+                 select 1 from goal_items gi
+                 where gi.goal_id = gr.goal_id
+                   and gi.item_status in (''draft'', ''ready'', ''queued'', ''claimed'')
+                   and (lm.msg_key = gi.item_id::text or lm.msg_key = gi.item_slug)
+               )
+           )
+         ),
+         ''blocked'', (
+           (select count(*)::bigint from goal_items gi where gi.goal_id = gr.goal_id and gi.item_status = ''blocked'')
+           + (select count(distinct lm.msg_id)::bigint from live_matched lm where lm.is_exhausted and lm.goal_id = gr.goal_id)
+           + (select count(*)::bigint from out_matched om where om.goal_id = gr.goal_id and om.outcome_kind in (''blocked'', ''needsClarification''))
+         )
+       ),
        ''initiatives'', jsonb_build_object(
          ''total'', (select count(*)::bigint from ini_rows ir where ir.goal_id = gr.goal_id),
          ''by_status'', jsonb_build_object(
@@ -867,7 +919,7 @@ begin
      ) order by gr.priority asc, gr.slug asc), ''[]''::jsonb)
      from goal_rows gr',
     'q_' || p_q, p_q, 'a_' || p_q, p_q
-  ) into v_goals using v_has_initiatives, v_has_items;
+  ) into v_goals using v_has_initiatives, v_has_items, v_has_krs;
 
   return jsonb_build_object('goals', coalesce(v_goals, '[]'::jsonb));
 end $$;
