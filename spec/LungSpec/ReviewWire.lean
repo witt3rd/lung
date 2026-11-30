@@ -1,4 +1,4 @@
-import Lean.Data.Json
+import LeanJson.Compat
 import VbmWork
 import VbmWorkProofs.Review
 /-! # ReviewWire: the typed contract of a reviewer (decision 0030)
@@ -29,6 +29,7 @@ namespace LungSpec.ReviewWire
 /-! ## The typed answer, the verdict and the decode error: the vocabulary package's (`VbmWork`, decision 0037)
 
 The severity, the finding, the review, the verdict and the table that decides it, with the proofs of the table, are `vbm-work`'s; this specification keeps the names it has always used and the wire below. -/
+open LeanJson.Compat
 open VbmWork (Severity Finding Review hasFix Verdict DecodeError verdict verdictOf hasFix_iff verdict_cases verdict_fix blocked_iff notes_not_blocked verdict_notes verdict_nil verdictOf_error verdictOf_ok unreviewed_not_clean error_not_clean verdict_of_review_ne_unreviewed)
 
 /-! ## The wire -/
@@ -119,20 +120,20 @@ def reviewKey : String := "findings"
 
 /-- The entries of a JSON object (its members), or `none` for any other value. The toolchain's object type is a
 **sorted** map: it holds each key once, so a reader of this list never resolves two values under one key. -/
-def asObject : Lean.Json → Option (List (String × Lean.Json))
+def asObject : Json → Option (List (String × Json))
   | .obj t => some t.toList
   | _ => none
 
 /-- **`null` has no members**: `asObject` is `none` on it. -/
-theorem asObject_null : asObject (Lean.Json.null : Lean.Json) = none := rfl
+theorem asObject_null : asObject (Json.null : Json) = none := rfl
 
 /-- **The entries `asObject` reads off an object are the map's, in its order** — so `asObject` names the members
 that `decodeFinding` checks for the three keys and `decode` counts. -/
-theorem asObject_obj (t : Std.TreeMap.Raw String Lean.Json compare) :
-    asObject (Lean.Json.obj t) = some t.toList := rfl
+theorem asObject_obj (t : SMap Json) :
+    asObject (Json.obj t) = some t.toList := rfl
 
 /-- A string field of a JSON object; `none` when it is absent or is no string. -/
-def field? (j : Lean.Json) (k : String) : Option String :=
+def field? (j : Json) (k : String) : Option String :=
   match j.getObjVal? k with
   | .ok (.str s) => some s
   | _ => none
@@ -146,7 +147,7 @@ def decodeSeverity (s : String) : Except DecodeError Severity :=
 /-- **Decoding a finding**: an object with exactly the three keys (`findingKeys`), a `severity` exactly `fix` or
 `note`, and nothing else — an extra key, a missing one or a value that is no string is `DecodeError.shape`; a
 `severity` that is a string and neither `fix` nor `note` is `DecodeError.severity`. Never a repair, never a default. -/
-def decodeFinding (j : Lean.Json) : Except DecodeError Finding :=
+def decodeFinding (j : Json) : Except DecodeError Finding :=
   match asObject j with
   | some kv =>
     if kv.map Prod.fst = findingKeys then
@@ -160,7 +161,7 @@ def decodeFinding (j : Lean.Json) : Except DecodeError Finding :=
 
 /-- **Decoding a review**: an object whose only key is `findings`, an array of findings, in the order they are
 written. -/
-def decode : Lean.Json → Except DecodeError Review
+def decode : Json → Except DecodeError Review
   | .obj t =>
     if t.size = 1 then
       match t.get? reviewKey with
@@ -171,34 +172,46 @@ def decode : Lean.Json → Except DecodeError Review
 
 /-- **A value that is not an object has no members, so `decodeFinding` answers `DecodeError.shape` for it**:
 `asObject` is `none` on it and there is no finding to read. -/
-theorem decodeFinding_of_not_object {j : Lean.Json} (hj : asObject j = none) :
+theorem decodeFinding_of_not_object {j : Json} (hj : asObject j = none) :
     decodeFinding j = .error DecodeError.shape := by
   unfold decodeFinding
   rw [hj]
   rfl
 
 /-- **`decode` answers `DecodeError.notObject` for a value that is not an object**, `null` named. -/
-theorem decode_null : decode (Lean.Json.null : Lean.Json) = .error DecodeError.notObject := rfl
+theorem decode_null : decode (Json.null : Json) = .error DecodeError.notObject := rfl
 
 /-- One finding, hand built: the object `schema` names. -/
-def oneJson (decl sev why : String) : Lean.Json :=
-  Lean.Json.mkObj [("declaration", .str decl), ("severity", .str sev), ("why", .str why)]
+def oneJson (decl sev why : String) : Json :=
+  Json.mkObj [("declaration", .str decl), ("severity", .str sev), ("why", .str why)]
 
 /-- The wire's object around a list of findings: its only key is `findings`. -/
-def reviewJson (xs : List Lean.Json) : Lean.Json :=
-  Lean.Json.obj (Std.TreeMap.Raw.ofList [(reviewKey, Lean.Json.arr xs.toArray)])
+def reviewJson (xs : List Json) : Json :=
+  Json.obj (SMap.ofList [(reviewKey, Json.arr xs.toArray)])
 
 /-- **A finding on the wire reads back as that finding**: the one finding `oneJson` writes — the three keys of
 `findingKeys`, in that order — decodes to its three fields, whole. -/
+private theorem finding_smap (decl sev why : String) :
+    SMap.ofList [("declaration", Json.str decl), ("severity", Json.str sev), ("why", Json.str why)] =
+      ⟨[("declaration", Json.str decl), ("severity", Json.str sev), ("why", Json.str why)]⟩ := by
+  simp [SMap.ofList, SMap.empty, SMap.insert, SMap.insertEntry]
+
 theorem decode_one (decl sev why : String) (s : Severity) (hs : sev = s.name) :
     decodeFinding (oneJson decl sev why) = .ok ⟨decl, s, why⟩ := by
   subst hs
-  cases s <;> rfl
+  have h : oneJson decl s.name why =
+      Json.obj ⟨[("declaration", Json.str decl), ("severity", Json.str s.name), ("why", Json.str why)]⟩ :=
+    congrArg Json.obj (finding_smap decl s.name why)
+  cases s <;> (rw [h]; rfl)
 
 /-- **A review of one finding reads back as that finding**. -/
 theorem decode_one_review (decl : String) (s : Severity) (why : String) :
     decode (reviewJson [oneJson decl s.name why]) = .ok [⟨decl, s, why⟩] := by
-  cases s <;> rfl
+  have h : reviewJson [oneJson decl s.name why] =
+      Json.obj ⟨[(reviewKey, Json.arr #[oneJson decl s.name why])]⟩ := rfl
+  rw [h]
+  simp [decode, SMap.size, SMap.get?, SMap.lookup, reviewKey, decode_one decl s.name why s rfl]
+  rfl
 
 /-- **A review of two findings reads back as those two findings, in the order they were written**: a `fix` then a
 `note`, hand built — the object is written by name, not parsed from text. -/
@@ -210,17 +223,17 @@ theorem decode_two :
 /-- **The JSON schema of a reviewer's answer**, the `response_format` a caller sends: an object whose only required key
 is `findings`, an array of objects whose only keys are `declaration`, `severity` (`fix` or `note`) and `why`, each a
 string. No other key is admitted, so a model that writes one is refused by the caller rather than read around. -/
-def schema : Lean.Json :=
-  Lean.Json.mkObj
+def schema : Json :=
+  Json.mkObj
     [("type", .str "object"),
-     ("properties", Lean.Json.mkObj [("findings", Lean.Json.mkObj
+     ("properties", Json.mkObj [("findings", Json.mkObj
        [("type", .str "array"),
-        ("items", Lean.Json.mkObj
+        ("items", Json.mkObj
           [("type", .str "object"),
-           ("properties", Lean.Json.mkObj
-             [("declaration", Lean.Json.mkObj [("type", .str "string")]),
-              ("severity", Lean.Json.mkObj [("type", .str "string"), ("enum", .arr #[.str "fix", .str "note"])]),
-              ("why", Lean.Json.mkObj [("type", .str "string")])]),
+           ("properties", Json.mkObj
+             [("declaration", Json.mkObj [("type", .str "string")]),
+              ("severity", Json.mkObj [("type", .str "string"), ("enum", .arr #[.str "fix", .str "note"])]),
+              ("why", Json.mkObj [("type", .str "string")])]),
            ("required", .arr #[.str "declaration", .str "severity", .str "why"]),
            ("additionalProperties", .bool false)])])]),
      ("required", .arr #[.str "findings"]),
@@ -260,8 +273,8 @@ theorem error_unreviewed_not_clean (d : DecodeError) :
 
 /-- A reply whose object is written by name: an empty array under `findings` and one second key beside it, which
 `schema` refuses. -/
-def extraKeyJson (extra : String) : Lean.Json :=
-  Lean.Json.obj (Std.TreeMap.Raw.ofList [(reviewKey, Lean.Json.arr #[]), (extra, Lean.Json.str "d")])
+def extraKeyJson (extra : String) : Json :=
+  Json.obj (SMap.ofList [(reviewKey, Json.arr #[]), (extra, Json.str "d")])
 
 /-- **(e) A reply whose object holds a second key is rejected**: `decode` reads an object of exactly one member,
 `findings`, and this object — written by name, with the key `findings` and one second key beside it — has two, so the
@@ -272,8 +285,8 @@ theorem extra_key_rejected :
   split
   next t h =>
     rw [ite_eq_right (by
-      have ht : t = (Std.TreeMap.Raw.ofList [(reviewKey, Lean.Json.arr #[]), ("declaration", Lean.Json.str "d")] :
-          Std.TreeMap.Raw String Lean.Json compare) := (Lean.Json.obj.injEq .. ▸ h).symm
+      have ht : t = (SMap.ofList [(reviewKey, Json.arr #[]), ("declaration", Json.str "d")] :
+          SMap Json) := (Json.obj.injEq .. ▸ h).symm
       subst ht
       decide)]
     rfl
@@ -282,7 +295,7 @@ theorem extra_key_rejected :
 /-- The claim of (e) is not vacuous: the object it rejects is what `extraKeyJson` writes, with the key `findings`
 `schema` names (an empty array under it) and one second key beside it. -/
 theorem extra_key_rejected_witness : extraKeyJson "declaration" =
-    Lean.Json.obj (Std.TreeMap.Raw.ofList [(reviewKey, Lean.Json.arr #[]), ("declaration", Lean.Json.str "d")]) :=
+    Json.obj (SMap.ofList [(reviewKey, Json.arr #[]), ("declaration", Json.str "d")]) :=
   rfl
 
 /-- (f) **A review of two findings reads back as those two findings, in the order they were written**. -/
@@ -302,41 +315,32 @@ theorem severity_rejected (t : String) (h : t ≠ "fix") (h' : t ≠ "note") :
   rfl
 
 /-- A finding written by name, key for key as `oneJson` writes one: `declaration`, `severity`, `why`. -/
-def findingOf (decl sev why : String) : Std.TreeMap.Raw String Lean.Json compare :=
-  Std.TreeMap.Raw.ofList [("declaration", Lean.Json.str decl), ("severity", Lean.Json.str sev), ("why", Lean.Json.str why)]
+def findingOf (decl sev why : String) : SMap Json :=
+  SMap.ofList [("declaration", Json.str decl), ("severity", Json.str sev), ("why", Json.str why)]
 
 /-- **`decodeFinding` on a finding written by name keeps its `severity` for `decodeSeverity`**: the three keys are
 there in order and the three fields are the ones written, so the severity's own decoding is the only thing left. -/
 theorem decodeFinding_findingOf (decl sev why : String) :
-    decodeFinding (Lean.Json.obj (findingOf decl sev why)) =
+    decodeFinding (Json.obj (findingOf decl sev why)) =
       (do let s ← decodeSeverity sev; pure (⟨decl, s, why⟩ : Finding)) := by
   unfold decodeFinding
-  rw [show asObject (Lean.Json.obj (findingOf decl sev why)) =
-      some [("declaration", Lean.Json.str decl), ("severity", Lean.Json.str sev), ("why", Lean.Json.str why)] from by
-    unfold asObject; rfl]
-  simp only
-  rw [show List.map Prod.fst [("declaration", Lean.Json.str decl), ("severity", Lean.Json.str sev), ("why", Lean.Json.str why)] =
-      ["declaration", "severity", "why"] from rfl]
-  rw [show (["declaration", "severity", "why"] : List String) = findingKeys from rfl]
-  simp only [ite_true]
-  rw [show field? (Lean.Json.obj (findingOf decl sev why)) "declaration" = some decl from by
-    unfold field? Lean.Json.getObjVal?; rfl]
-  rw [show field? (Lean.Json.obj (findingOf decl sev why)) "severity" = some sev from by
-    unfold field? Lean.Json.getObjVal?; rfl]
-  rw [show field? (Lean.Json.obj (findingOf decl sev why)) "why" = some why from by
-    unfold field? Lean.Json.getObjVal?; rfl]
+  have hf : findingOf decl sev why =
+      ⟨[("declaration", Json.str decl), ("severity", Json.str sev), ("why", Json.str why)]⟩ :=
+    finding_smap decl sev why
+  rw [hf]
+  rfl
 
 /-- **(g) `decodeFinding` rejects a finding whose severity is not one of the two names**, with
 `DecodeError.severity`: never a repair, never another severity. -/
 theorem severity_rejected_in_finding (t : String) (h : t ≠ "fix") (h' : t ≠ "note") (decl why : String) :
-    decodeFinding (Lean.Json.obj (findingOf decl t why)) = .error DecodeError.severity := by
+    decodeFinding (Json.obj (findingOf decl t why)) = .error DecodeError.severity := by
   rw [decodeFinding_findingOf decl t why, severity_rejected t h h']
   rfl
 
 /-- The claim of (g) is not vacuous: `high` is neither name, and the finding carrying it is written by name with the
 three keys, a `d` and a `w` around it. -/
 theorem severity_rejected_in_finding_witness :
-    decodeFinding (Lean.Json.obj (findingOf "d" "high" "w")) = .error DecodeError.severity :=
+    decodeFinding (Json.obj (findingOf "d" "high" "w")) = .error DecodeError.severity :=
   severity_rejected_in_finding "high" (by decide) (by decide) "d" "w"
 
 /-- (h) **Adding a finding never improves the verdict**: `clean ≤ notes ≤ blocked`. -/

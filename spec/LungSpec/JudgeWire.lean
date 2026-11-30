@@ -336,7 +336,7 @@ def readProbabilities :
   | k :: ks, t =>
       match t.get? k with
       | some (.num n) =>
-          match Permille.permilleOf n with
+          match Permille.permilleOf (JsonBridge.numOfLean n) with
           | some p =>
               match readProbabilities ks t with
               | .ok ps => .ok ((k, p) :: ps)
@@ -348,7 +348,7 @@ def readProbabilities :
 clamped or defaulted one. (`(b)`'s two statements about the whole decode are `decode_rejects_noul_probability` and
 `decode_rejects_choice_probability`.) -/
 theorem readProbabilities_none {ks : List String} {t : Std.TreeMap.Raw String Lean.Json compare} {k : String}
-    {n : JsonNumber} (hget : t.get? k = some (.num n)) (h : Permille.permilleOf n = none) :
+    {n : JsonNumber} (hget : t.get? k = some (.num n)) (h : Permille.permilleOf (JsonBridge.numOfLean n) = none) :
     readProbabilities (k :: ks) t = .error DecodeError.probability := by
   simp only [readProbabilities, hget, h]
 
@@ -367,7 +367,7 @@ def decodeNoul (j : Lean.Json) : Except DecodeError Answer :=
   if hasType j "noul" then
     match numberField? j "noul" with
     | some n =>
-        match Permille.permilleOf n with
+        match Permille.permilleOf (JsonBridge.numOfLean n) with
         | some p => .ok (.noul p)
         | none => .error DecodeError.probability
     | none => .error DecodeError.shape
@@ -376,7 +376,7 @@ def decodeNoul (j : Lean.Json) : Except DecodeError Answer :=
 /-- A rejected number in a `noul` answer makes that answer's decoding fail, with `DecodeError.probability`. -/
 theorem decodeNoul_probability {j : Lean.Json} {n : JsonNumber}
     (ht : hasType j "noul" = true) (hn : numberField? j "noul" = some n)
-    (h : Permille.permilleOf n = none) : decodeNoul j = .error DecodeError.probability := by
+    (h : Permille.permilleOf (JsonBridge.numOfLean n) = none) : decodeNoul j = .error DecodeError.probability := by
   unfold decodeNoul
   rw [ite_eq_left ht, hn]
   simp only
@@ -412,7 +412,7 @@ theorem decodeChoice_key {options : List (String × String)} {j : Lean.Json} {k 
 
 /-- A `choice` answer offering the two keys `a` and `b`, whose `a` probability the number rule refuses, does not
 decode: `DecodeError.probability`, never a clamped entry. -/
-theorem decodeChoice_probability {v : JsonNumber} (h : Permille.permilleOf v = none) :
+theorem decodeChoice_probability {v : JsonNumber} (h : Permille.permilleOf (JsonBridge.numOfLean v) = none) :
     decodeChoice [("a", "A"), ("b", "B")] (choiceJson "a" [("a", .num v), ("b", .num ⟨1, 0⟩)])
       = .error DecodeError.probability := by
   have ht : hasType (choiceJson "a" [("a", .num v), ("b", .num ⟨1, 0⟩)]) "choice" = true := rfl
@@ -602,7 +602,7 @@ theorem decode_rejects_noul_probability {r : Request} {reply : Lean.Json}
     (ha : answersOf reply = some t) (hm : namesMatch (objectNames t) (Request.names r) = true)
     (hqs : r.questions = (name, .noul i tf ff) :: rest) (hget : t.get? name = some a)
     (ht : hasType a "noul" = true) (hn : numberField? a "noul" = some n)
-    (h : Permille.permilleOf n = none) :
+    (h : Permille.permilleOf (JsonBridge.numOfLean n) = none) :
     decode r reply = .error DecodeError.probability := by
   refine decode_answer_fails ha hm hqs ?_
   unfold answerFor
@@ -614,7 +614,7 @@ theorem decode_rejects_noul_probability {r : Request} {reply : Lean.Json}
 two keys `a` and `b` and gives `a` a number `Permille.permilleOf` refuses does not decode — it is
 `DecodeError.probability`, never a clamped entry, and the other entry's 1 cannot save it. -/
 theorem decode_rejects_choice_probability {name i : String} {v : JsonNumber}
-    (h : Permille.permilleOf v = none) :
+    (h : Permille.permilleOf (JsonBridge.numOfLean v) = none) :
     decode (oneRequest name (.choice i [("a", "A"), ("b", "B")]))
         (replyWith [(name, choiceJson "a" [("a", .num v), ("b", .num ⟨1, 0⟩)])])
       = .error DecodeError.probability := by
@@ -760,9 +760,9 @@ def notProbability : JsonNumber := ⟨-1, 0⟩
 def aboveOne : JsonNumber := ⟨15, 1⟩
 
 /-- The rule refuses the negative mantissa `-1`: it is not a probability. -/
-theorem notProbability_refused : Permille.permilleOf notProbability = none := by decide
+theorem notProbability_refused : Permille.permilleOf (JsonBridge.numOfLean notProbability) = none := by decide
 /-- The rule refuses 1.5: a number above a whole is not a probability, and it is not clamped to a whole. -/
-theorem aboveOne_refused : Permille.permilleOf aboveOne = none := by decide
+theorem aboveOne_refused : Permille.permilleOf (JsonBridge.numOfLean aboveOne) = none := by decide
 
 /-! ### Witnesses for the hypotheses above -/
 
@@ -891,7 +891,7 @@ theorem decodeChoice_key_witness :
 /-- A witness that `decodeChoice_probability`'s hypothesis can hold: the number 1.5 is `none` and a `choice` answer
 carrying it for the offered key `a` does not decode. -/
 theorem decodeChoice_probability_witness :
-    Permille.permilleOf aboveOne = none ∧
+    Permille.permilleOf (JsonBridge.numOfLean aboveOne) = none ∧
       decodeChoice [("a", "A"), ("b", "B")] (choiceJson "a" [("a", .num aboveOne), ("b", .num ⟨1, 0⟩)])
         = .error DecodeError.probability :=
   ⟨aboveOne_refused, decodeChoice_probability aboveOne_refused⟩
@@ -967,7 +967,7 @@ theorem decode_rejects_noul_probability_witness :
 /-- A witness that `decode_rejects_choice_probability`'s hypothesis can hold: a `choice` answer whose `a` probability
 is 1.5 — a number above a whole — does not decode. -/
 theorem decode_rejects_choice_probability_witness :
-    Permille.permilleOf aboveOne = none ∧
+    Permille.permilleOf (JsonBridge.numOfLean aboveOne) = none ∧
       decode (oneRequest "team" (.choice "Which team?" [("a", "A"), ("b", "B")]))
         (replyWith [("team", choiceJson "a" [("a", .num aboveOne), ("b", .num ⟨1, 0⟩)])])
       = .error DecodeError.probability :=

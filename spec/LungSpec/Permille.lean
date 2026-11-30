@@ -1,4 +1,4 @@
-import Lean.Data.Json
+import LeanJson.Compat
 /-! # Permille: the NUMBER RULE of the Judge wire
 
 Decision 0026: a Judge is a model asked one typed question, and the code turns its answer into the decision. The
@@ -24,7 +24,7 @@ Pure: no I/O. -/
 namespace LungSpec
 namespace Permille
 
-open Lean (JsonNumber)
+open LeanJson.Compat (JsonNumber)
 
 /-! ## Scale: the millionth, and the powers of ten it is read with -/
 

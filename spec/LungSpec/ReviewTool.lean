@@ -77,14 +77,14 @@ def description : String :=
 def functionKeys : List String := ["name", "description", "parameters"]
 
 /-- The function object of the declaration: the tool's name, its description, and the wire's schema as its parameters. -/
-def functionObj : Json := Json.mkObj [("name", reportName), ("description", description), ("parameters", ReviewWire.schema)]
+def functionObj : Json := Json.mkObj [("name", reportName), ("description", description), ("parameters", JsonBridge.toLean ReviewWire.schema)]
 
 /-- The tool's declaration: a function tool whose parameters ARE the wire's schema. -/
 def schema : Json := Json.mkObj [("type", "function"), ("function", functionObj)]
 
 /-- **The declaration's parameters are the wire's schema**: the same value, not a copy, so the shape the model is sent and the shape `decode` accepts cannot
 drift apart. -/
-theorem schema_parameters : functionObj.getObjVal? "parameters" = .ok ReviewWire.schema :=
+theorem schema_parameters : functionObj.getObjVal? "parameters" = .ok (JsonBridge.toLean ReviewWire.schema) :=
   LungSpec.LeanRecords.mkObj_get _ functionKeys rfl (by decide) (by simp)
 
 /-- **The declaration names `report_findings`**: the name the reader looks for is the name the model is given. -/
@@ -101,10 +101,10 @@ theorem argsJson_eq {args : String} {j : Json} (h : Json.parse args = .ok j) : a
   unfold argsJson; rw [h]; rfl
 
 /-- The review a call's arguments hold: `none` when they are no JSON, or when `decode` refuses them. -/
-def argsReview (args : String) : Option VbmWork.Review := (argsJson args).bind fun j => (ReviewWire.decode j).toOption
+def argsReview (args : String) : Option VbmWork.Review := (argsJson args).bind fun j => (ReviewWire.decode (JsonBridge.ofLean j)).toOption
 
 /-- The tool's verdict on a value that is already JSON: a port is handed the parsed arguments, so this is `validArgs` after the parse. -/
-def validJson (j : Json) : Bool := (ReviewWire.decode j).toOption.isSome
+def validJson (j : Json) : Bool := (ReviewWire.decode (JsonBridge.ofLean j)).toOption.isSome
 
 /-- **The tool's validity over the arguments as the model sent them**: they parse as JSON and `decode` accepts them. -/
 def validArgs (args : String) : Bool := (argsReview args).isSome
@@ -115,23 +115,23 @@ theorem validArgs_iff_argsReview (args : String) : validArgs args = true ↔ ∃
   cases argsReview args <;> simp
 
 /-- A value the wire accepts is exactly a value `decode` answers `ok` for. -/
-theorem validJson_iff (j : Json) : validJson j = true ↔ ∃ r, ReviewWire.decode j = .ok r := by
+theorem validJson_iff (j : Json) : validJson j = true ↔ ∃ r, ReviewWire.decode (JsonBridge.ofLean j) = .ok r := by
   unfold validJson
-  cases ReviewWire.decode j <;> simp [Except.toOption]
+  cases ReviewWire.decode (JsonBridge.ofLean j) <;> simp [Except.toOption]
 
 /-- A value the wire rejected is not valid. -/
-theorem validJson_false_of_error {j : Json} {e : VbmWork.DecodeError} (h : ReviewWire.decode j = .error e) : validJson j = false := by
+theorem validJson_false_of_error {j : Json} {e : VbmWork.DecodeError} (h : ReviewWire.decode (JsonBridge.ofLean j) = .error e) : validJson j = false := by
   unfold validJson; rw [h]; rfl
 
 /-- **(d) `validArgs` holds exactly when `decode` is `ok`**: the arguments parse to a value, and `decode` answers a review for that value. A `DecodeError` is
 never "almost a report", and a text that is no JSON is never one either. -/
-theorem validArgs_iff (args : String) : validArgs args = true ↔ ∃ j, Json.parse args = .ok j ∧ ∃ r, ReviewWire.decode j = .ok r := by
+theorem validArgs_iff (args : String) : validArgs args = true ↔ ∃ j, Json.parse args = .ok j ∧ ∃ r, ReviewWire.decode (JsonBridge.ofLean j) = .ok r := by
   unfold validArgs argsReview argsJson
   cases hp : Json.parse args with
   | error e => simp [Except.toOption]
   | ok j =>
     simp only [Except.toOption]
-    cases hd : ReviewWire.decode j <;> simp [hd]
+    cases hd : ReviewWire.decode (JsonBridge.ofLean j) <;> simp [hd]
 
 /-- **(d) over the parsed value** (the form a port uses): on the value the parser read, `validArgs` is the wire's own verdict. -/
 theorem validArgs_of_parse {args : String} {j : Json} (h : Json.parse args = .ok j) : validArgs args = validJson j := by
@@ -152,13 +152,13 @@ JSON at all. `none` when they are a review. -/
 def refusalOf (args : String) : Option VbmWork.DecodeError :=
   match argsJson args with
   | none => some ReviewWire.DecodeError.notObject
-  | some j => match ReviewWire.decode j with
+  | some j => match ReviewWire.decode (JsonBridge.ofLean j) with
     | .ok _ => none
     | .error e => some e
 
 /-- The refusal of a value the wire rejected is the wire's own reason. -/
 theorem refusalOf_of_error {args : String} {j : Json} {e : VbmWork.DecodeError}
-    (hj : argsJson args = some j) (hd : ReviewWire.decode j = .error e) : refusalOf args = some e := by
+    (hj : argsJson args = some j) (hd : ReviewWire.decode (JsonBridge.ofLean j) = .error e) : refusalOf args = some e := by
   unfold refusalOf; rw [hj]; simp [hd]
 
 /-- The words an invalid call is answered with: the reason the wire named, and what to do about it. -/
@@ -485,10 +485,10 @@ def verdictName : VbmWork.Verdict → String
   | .clean => "clean" | .notes => "notes" | .blocked => "blocked" | .unreviewed => "unreviewed"
 
 /-- A finding on the wire, hand built: the object `schema` names, with its severity's own name. -/
-def findingJson (f : VbmWork.Finding) : Json := ReviewWire.oneJson f.declaration f.severity.name f.why
+def findingJson (f : VbmWork.Finding) : Json := JsonBridge.toLean (ReviewWire.oneJson f.declaration f.severity.name f.why)
 
 /-- A review on the wire (or an empty list): the object `ReviewWire.schema` names. -/
-def reviewJsonOf (r : Option VbmWork.Review) : Json := ReviewWire.reviewJson ((r.getD []).map findingJson)
+def reviewJsonOf (r : Option VbmWork.Review) : Json := JsonBridge.toLean (ReviewWire.reviewJson ((r.getD []).map (fun f => ReviewWire.oneJson f.declaration f.severity.name f.why)))
 
 /-- The findings field of the line: the findings of the journal's review, as the wire's array, or an empty list when it records none. -/
 def findingsJson (es : List Entry) : Json := Json.arr (((reportedReview es).getD []).map findingJson).toArray
@@ -522,15 +522,48 @@ def fixReport : VbmWork.Review :=
 def noteReport : VbmWork.Review := [⟨"verdict_mono_of_add", .note, "the name could say where the order comes from"⟩]
 
 /-- A candidate whose severity is no severity: what an invalid report carries. -/
-def badJson : Json := ReviewWire.reviewJson [ReviewWire.oneJson "d" "high" "w"]
+def badJson : Json := JsonBridge.toLean (ReviewWire.reviewJson [ReviewWire.oneJson "d" "high" "w"])
 
 /-- **The wire's own answer on the three reports and on the candidate it rejects** — computed, so every witness below is about values that exist. -/
 theorem witness_values :
-    ReviewWire.decode (reviewJsonOf (some fixReport)) = .ok fixReport ∧
-      ReviewWire.decode (reviewJsonOf (some noteReport)) = .ok noteReport ∧
-      ReviewWire.decode (reviewJsonOf none) = .ok ([] : VbmWork.Review) ∧
-      ReviewWire.decode badJson = .error ReviewWire.DecodeError.severity :=
-  ⟨rfl, rfl, rfl, rfl⟩
+    ReviewWire.decode (JsonBridge.ofLean (reviewJsonOf (some fixReport))) = .ok fixReport ∧
+      ReviewWire.decode (JsonBridge.ofLean (reviewJsonOf (some noteReport))) = .ok noteReport ∧
+      ReviewWire.decode (JsonBridge.ofLean (reviewJsonOf none)) = .ok ([] : VbmWork.Review) ∧
+      ReviewWire.decode (JsonBridge.ofLean badJson) = .error ReviewWire.DecodeError.severity :=
+  by
+    refine ⟨?_, ?_, ?_, ?_⟩
+    · have h : (match ReviewWire.decode (JsonBridge.ofLean (reviewJsonOf (some fixReport))) with
+          | .ok [f] => f == ⟨"delivery_reopens", .fix, "the docstring says a run end reopens a session; the code never does"⟩
+          | _ => false) = true := by decide +kernel
+      cases hd : ReviewWire.decode (JsonBridge.ofLean (reviewJsonOf (some fixReport))) with
+      | error _ => simp [hd] at h
+      | ok xs => cases xs with
+        | nil => simp [hd] at h
+        | cons f tl => cases tl with
+          | cons _ _ => simp [hd] at h
+          | nil => simp only [hd, beq_iff_eq] at h; subst h; rfl
+    · have h : (match ReviewWire.decode (JsonBridge.ofLean (reviewJsonOf (some noteReport))) with
+          | .ok [f] => f == ⟨"verdict_mono_of_add", .note, "the name could say where the order comes from"⟩
+          | _ => false) = true := by decide +kernel
+      cases hd : ReviewWire.decode (JsonBridge.ofLean (reviewJsonOf (some noteReport))) with
+      | error _ => simp [hd] at h
+      | ok xs => cases xs with
+        | nil => simp [hd] at h
+        | cons f tl => cases tl with
+          | cons _ _ => simp [hd] at h
+          | nil => simp only [hd, beq_iff_eq] at h; subst h; rfl
+    · have h : (match ReviewWire.decode (JsonBridge.ofLean (reviewJsonOf none)) with | .ok [] => true | _ => false) = true := by decide +kernel
+      cases hd : ReviewWire.decode (JsonBridge.ofLean (reviewJsonOf none)) with
+      | error _ => simp [hd] at h
+      | ok xs => cases xs with
+        | nil => rfl
+        | cons _ _ => simp [hd] at h
+    · have h : (match ReviewWire.decode (JsonBridge.ofLean badJson) with
+          | .error e => e == ReviewWire.DecodeError.severity
+          | _ => false) = true := by decide +kernel
+      cases hd : ReviewWire.decode (JsonBridge.ofLean badJson) with
+      | ok _ => simp [hd] at h
+      | error e => simp only [hd, beq_iff_eq] at h; subst h; rfl
 
 /-- **(d)'s hypothesis can hold**: an argument text the parser read as the `fix` report is valid, and one it read as the bad-severity candidate is not —
 `validArgs` is neither vacuously true nor vacuously false. -/
@@ -665,9 +698,9 @@ theorem witness_superseded {noteArgs fixArgs : String}
         verdictOfJournal (replyEntry 0 "" (reportCalls fixArgs)) ∧
       verdictOfJournal (replyEntry 0 "" (reportCalls fixArgs)) = VbmWork.Verdict.blocked := by
   have hnp : argsReview noteArgs = some noteReport := by
-    unfold argsReview; rw [argsJson_eq hn]; rfl
+    unfold argsReview; rw [argsJson_eq hn]; simp [Option.bind, witness_values.2.1, Except.toOption]
   have hfp : argsReview fixArgs = some fixReport := by
-    unfold argsReview; rw [argsJson_eq hf]; rfl
+    unfold argsReview; rw [argsJson_eq hf]; simp [Option.bind, witness_values.1, Except.toOption]
   have h2 : reportsOf (replyEntry 0 "" (twoCalls noteArgs fixArgs)) = [noteReport] ++ [fixReport] := by
     rw [reportsOf_oneReply 0 "" _ hd2, reportsIn_twoCalls hnp hfp]
     rfl
