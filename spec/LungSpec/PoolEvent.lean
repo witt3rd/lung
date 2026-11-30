@@ -230,6 +230,83 @@ def stageFields : Option Stages → List (String × Json)
 /-- **No stages, no new member**: an event without them has exactly the members it had. -/
 theorem stageFields_none : stageFields none = [] := rfl
 
+/-! ## The routing decision carried in the worker's report (`route` object) -/
+
+/-- The routing decision as the worker's report carries it (`"route": {"class", "reasoning", "model"}`): `none` is written as `null`, never a guessed default. -/
+structure RouteInfo where
+  routeClass : Option String := none
+  routeReasoning : Option String := none
+  model : Option String := none
+  deriving DecidableEq, Repr
+
+private def RouteInfo.optStr : Option String → Json
+  | some s => Json.str s
+  | none => Json.null
+
+private def jstr (j : Json) (k : String) : Option String :=
+  match j.getObjVal? k with
+  | .ok (.str s) => some s
+  | _ => none
+
+private theorem jstr_optStr (j : Json) (k : String) (v : Option String) (h : j.getObjVal? k = .ok (RouteInfo.optStr v)) :
+    jstr j k = v := by
+  cases v with
+  | none => simp [RouteInfo.optStr] at h; simp [jstr, h]
+  | some s => simp [RouteInfo.optStr] at h; simp [jstr, h]
+
+/-- The members of the `route` object: always the three keys. -/
+def RouteInfo.fields (r : RouteInfo) : List (String × Json) :=
+  [("class", RouteInfo.optStr r.routeClass), ("reasoning", RouteInfo.optStr r.routeReasoning), ("model", RouteInfo.optStr r.model)]
+
+def RouteInfo.toJson (r : RouteInfo) : Json := Json.mkObj r.fields
+
+/-- **The decoder**: each of `class`, `reasoning`, `model` is a string if present as a string, else `none`. -/
+def RouteInfo.ofJson (j : Json) : RouteInfo :=
+  { routeClass := jstr j "class"
+    routeReasoning := jstr j "reasoning"
+    model := jstr j "model" }
+
+/-- **A body's route**: its `route` member read by the decoder; a body without one (every outcome written before this field) has all three `none`. -/
+def RouteInfo.ofBody (body : Json) : RouteInfo :=
+  match body.getObjVal? "route" with
+  | .ok v => RouteInfo.ofJson v
+  | .error _ => {}
+
+theorem RouteInfo.get (r : RouteInfo) {k : String} {v : Json} (hm : (k, v) ∈ r.fields) : r.toJson.getObjVal? k = .ok v :=
+  mkObj_get_compat r.fields ["class", "reasoning", "model"] rfl (by decide) hm
+
+/-- **The encoding round-trips**: what `toJson` writes, `ofJson` reads back as the same `RouteInfo`. -/
+theorem RouteInfo.roundtrip (r : RouteInfo) : RouteInfo.ofJson r.toJson = r := by
+  obtain ⟨c, re, m⟩ := r
+  have e1 : (RouteInfo.toJson ⟨c, re, m⟩).getObjVal? "class" = .ok (RouteInfo.optStr c) := RouteInfo.get _ (by simp [RouteInfo.fields])
+  have e2 : (RouteInfo.toJson ⟨c, re, m⟩).getObjVal? "reasoning" = .ok (RouteInfo.optStr re) := RouteInfo.get _ (by simp [RouteInfo.fields])
+  have e3 : (RouteInfo.toJson ⟨c, re, m⟩).getObjVal? "model" = .ok (RouteInfo.optStr m) := RouteInfo.get _ (by simp [RouteInfo.fields])
+  simp [RouteInfo.ofJson, jstr_optStr _ _ c e1, jstr_optStr _ _ re e2, jstr_optStr _ _ m e3]
+
+/-- **An old report still decodes**: a body with no `route` has all three fields `none`. -/
+theorem RouteInfo.ofBody_absent (body : Json) (e : String) (h : body.getObjVal? "route" = .error e) : RouteInfo.ofBody body = {} := by
+  simp [RouteInfo.ofBody, h]
+
+/-- A body that carries `route` is read back as it. -/
+theorem RouteInfo.ofBody_present (body : Json) (r : RouteInfo) (h : body.getObjVal? "route" = .ok r.toJson) : RouteInfo.ofBody body = r := by
+  simp [RouteInfo.ofBody, h, RouteInfo.roundtrip]
+
+/-- The report with `route` set (an object only; any other value is left as it is, since it is no report). -/
+def RouteInfo.into (report : Json) (r : RouteInfo) : Json :=
+  match report with
+  | .obj m => .obj (m.insert "route" r.toJson)
+  | other => other
+
+/-- **The route is set on a report**, and read back as written. -/
+theorem RouteInfo.into_get (m : SMap Json) (r : RouteInfo) : RouteInfo.ofBody (RouteInfo.into (.obj m) r) = r := by
+  apply RouteInfo.ofBody_present
+  exact Json.getObjVal?_obj _ _ _ (SMap.get?_insert m "route" r.toJson)
+
+/-- Non-vacuity: an old report without `route` decodes to empty; a routed report decodes back to its exact `RouteInfo`. -/
+example : RouteInfo.ofBody (Json.mkObj [("outcome", "landed"), ("wallS", 7)]) = {} := by decide
+example : RouteInfo.ofBody (RouteInfo.into (.obj ∅) ⟨some "fast", some "low", some "m1"⟩) = ⟨some "fast", some "low", some "m1"⟩ :=
+  RouteInfo.into_get _ _
+
 /-- What a worker reports about itself, as whole numbers (the journal's exact spend in picodollars, and counts), whether the spend is exact (`spentExact`), and the commit the agent made, when it made one. A measurement the worker did not report is `none` and the event says `null`: never a zero or false that looks like a measurement. -/
 structure Telemetry where
   spent : Option Nat := none
@@ -243,6 +320,9 @@ structure Telemetry where
   commit : Option String := none
   /-- Where the wall time went, when the worker measured it (`Stages`): the event carries it as `stagesS`. -/
   stages : Option Stages := none
+  routeClass : Option String := none
+  routeReasoning : Option String := none
+  model : Option String := none
   deriving DecidableEq, Repr
 
 /-- The first seven characters of a commit, as the pool has always written one. -/
@@ -276,17 +356,19 @@ theorem causeOfReport_poolEnd (kind : String) (r : RunFailedCause.Recorded) :
   simp [ho, hc, RunFailedCause.ofJson_toJson, Except.toOption]
 
 /-- **The event.** The static facts of `base` are carried as they are (an object; anything else carries nothing), except the keys this function decides or measures, which it overwrites: `outcome`, `kind`, `sha`, `landedSha`, `orchestrated`, `spentPico`, `spentExact`, `rounds`,
-`calls`, `promptTokens`, `cachedTokens`, `completionTokens`, `reasoningTokens`, `wallS`, (only when the worker measured them) `stagesS`, and `cause` (only for a `runFailed`, from `rj`, the worker's report as JSON, when it carried one). `wallS` is the run's wall time in seconds, measured by the supervisor. -/
+`calls`, `promptTokens`, `cachedTokens`, `completionTokens`, `reasoningTokens`, `routeClass`, `routeReasoning`, `model`, `wallS`, (only when the worker measured them) `stagesS`, and `cause` (only for a `runFailed`, from `rj`, the worker's report as JSON, when it carried one). `wallS` is the run's wall time in seconds, measured by the supervisor. -/
 def event (base : Json) (r : Report) (t : Telemetry) (wallS : Nat) (rj : Option Json := none) : Json :=
   let (o, k) := word r
   let num : Option Nat → Json := fun n => match n with | some v => toJson v | none => Json.null
   let optBool : Option Bool → Json := fun b => match b with | some v => Json.bool v | none => Json.null
+  let optStr : Option String → Json := fun s => match s with | some v => Json.str v | none => Json.null
   let ours : List (String × Json) :=
     [("outcome", Json.str o), ("kind", Json.str k), ("sha", match t.commit with | some c => Json.str (short c) | none => Json.null),
      ("landedSha", match r.landed with | some c => Json.str (short c) | none => Json.null), ("orchestrated", Json.bool true),
      ("spentPico", num t.spent), ("spentExact", optBool t.spentExact), ("rounds", num t.rounds), ("calls", num t.calls),
      ("promptTokens", num t.promptTokens), ("cachedTokens", num t.cachedTokens),
      ("completionTokens", num t.completionTokens), ("reasoningTokens", num t.reasoningTokens),
+     ("routeClass", optStr t.routeClass), ("routeReasoning", optStr t.routeReasoning), ("model", optStr t.model),
      ("wallS", (wallS : Json))] ++ stageFields t.stages ++ causeField k rj
   let carried : List (String × Json) := match base with
     | .obj kvs => kvs.toList.filter fun (k, _) => !(ours.any fun (k', _) => k' == k)
@@ -355,6 +437,9 @@ private theorem event_ours_get (base : Json) (r : Report) (t : Telemetry) (wallS
       ("cachedTokens", match t.cachedTokens with | some n => toJson n | none => Json.null),
       ("completionTokens", match t.completionTokens with | some n => toJson n | none => Json.null),
       ("reasoningTokens", match t.reasoningTokens with | some n => toJson n | none => Json.null),
+      ("routeClass", match t.routeClass with | some s => Json.str s | none => Json.null),
+      ("routeReasoning", match t.routeReasoning with | some s => Json.str s | none => Json.null),
+      ("model", match t.model with | some s => Json.str s | none => Json.null),
       ("wallS", (wallS : Json))] = pre ++ (k, v) :: post)
     (hpost : ∀ p ∈ post, p.1 ≠ k) (hks : k ≠ "stagesS") (hkc : k ≠ "cause") :
     (event base r t wallS rj).getObjVal? k = .ok v := by
@@ -373,6 +458,9 @@ private theorem event_ours_get (base : Json) (r : Report) (t : Telemetry) (wallS
      ("cachedTokens", match t.cachedTokens with | some n => toJson n | none => Json.null),
      ("completionTokens", match t.completionTokens with | some n => toJson n | none => Json.null),
      ("reasoningTokens", match t.reasoningTokens with | some n => toJson n | none => Json.null),
+     ("routeClass", match t.routeClass with | some s => Json.str s | none => Json.null),
+     ("routeReasoning", match t.routeReasoning with | some s => Json.str s | none => Json.null),
+     ("model", match t.model with | some s => Json.str s | none => Json.null),
      ("wallS", (wallS : Json))] ++ stageFields t.stages ++ causeField (word r).2 rj
   let carried : List (String × Json) := match base with
     | .obj kvs => kvs.toList.filter fun p => !(ours.any fun q => q.1 == p.1)
@@ -393,8 +481,8 @@ private theorem event_completionTokens (base : Json) (r : Report) (t : Telemetry
   event_ours_get base r t wallS rj
     [("outcome", _), ("kind", _), ("sha", _), ("landedSha", _), ("orchestrated", _),
      ("spentPico", _), ("spentExact", _), ("rounds", _), ("calls", _), ("promptTokens", _), ("cachedTokens", _)]
-    [("reasoningTokens", _), ("wallS", _)]
-    rfl (fun p hp => by simp at hp; rcases hp with rfl | rfl <;> simp) (by decide) (by decide)
+    [("reasoningTokens", _), ("routeClass", _), ("routeReasoning", _), ("model", _), ("wallS", _)]
+    rfl (fun p hp => by simp at hp; rcases hp with rfl | rfl | rfl | rfl | rfl <;> simp) (by decide) (by decide)
 
 private theorem event_reasoningTokens (base : Json) (r : Report) (t : Telemetry) (wallS : Nat) (rj : Option Json) :
     (event base r t wallS rj).getObjVal? "reasoningTokens" =
@@ -402,16 +490,47 @@ private theorem event_reasoningTokens (base : Json) (r : Report) (t : Telemetry)
   event_ours_get base r t wallS rj
     [("outcome", _), ("kind", _), ("sha", _), ("landedSha", _), ("orchestrated", _),
      ("spentPico", _), ("spentExact", _), ("rounds", _), ("calls", _), ("promptTokens", _), ("cachedTokens", _), ("completionTokens", _)]
-    [("wallS", _)]
-    rfl (fun p hp => by simp at hp; rcases hp with rfl; simp) (by decide) (by decide)
+    [("routeClass", _), ("routeReasoning", _), ("model", _), ("wallS", _)]
+    rfl (fun p hp => by simp at hp; rcases hp with rfl | rfl | rfl | rfl <;> simp) (by decide) (by decide)
 
 private theorem event_spentExact (base : Json) (r : Report) (t : Telemetry) (wallS : Nat) (rj : Option Json) :
     (event base r t wallS rj).getObjVal? "spentExact" =
       .ok (match t.spentExact with | some b => Json.bool b | none => Json.null) :=
   event_ours_get base r t wallS rj
     [("outcome", _), ("kind", _), ("sha", _), ("landedSha", _), ("orchestrated", _), ("spentPico", _)]
-    [("rounds", _), ("calls", _), ("promptTokens", _), ("cachedTokens", _), ("completionTokens", _), ("reasoningTokens", _), ("wallS", _)]
-    rfl (fun p hp => by simp at hp; rcases hp with rfl | rfl | rfl | rfl | rfl | rfl | rfl <;> simp) (by decide) (by decide)
+    [("rounds", _), ("calls", _), ("promptTokens", _), ("cachedTokens", _), ("completionTokens", _), ("reasoningTokens", _),
+     ("routeClass", _), ("routeReasoning", _), ("model", _), ("wallS", _)]
+    rfl (fun p hp => by simp at hp; rcases hp with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl <;> simp) (by decide) (by decide)
+
+private theorem event_routeClass (base : Json) (r : Report) (t : Telemetry) (wallS : Nat) (rj : Option Json) :
+    (event base r t wallS rj).getObjVal? "routeClass" =
+      .ok (match t.routeClass with | some s => Json.str s | none => Json.null) :=
+  event_ours_get base r t wallS rj
+    [("outcome", _), ("kind", _), ("sha", _), ("landedSha", _), ("orchestrated", _),
+     ("spentPico", _), ("spentExact", _), ("rounds", _), ("calls", _), ("promptTokens", _), ("cachedTokens", _),
+     ("completionTokens", _), ("reasoningTokens", _)]
+    [("routeReasoning", _), ("model", _), ("wallS", _)]
+    rfl (fun p hp => by simp at hp; rcases hp with rfl | rfl | rfl <;> simp) (by decide) (by decide)
+
+private theorem event_routeReasoning (base : Json) (r : Report) (t : Telemetry) (wallS : Nat) (rj : Option Json) :
+    (event base r t wallS rj).getObjVal? "routeReasoning" =
+      .ok (match t.routeReasoning with | some s => Json.str s | none => Json.null) :=
+  event_ours_get base r t wallS rj
+    [("outcome", _), ("kind", _), ("sha", _), ("landedSha", _), ("orchestrated", _),
+     ("spentPico", _), ("spentExact", _), ("rounds", _), ("calls", _), ("promptTokens", _), ("cachedTokens", _),
+     ("completionTokens", _), ("reasoningTokens", _), ("routeClass", _)]
+    [("model", _), ("wallS", _)]
+    rfl (fun p hp => by simp at hp; rcases hp with rfl | rfl <;> simp) (by decide) (by decide)
+
+private theorem event_model (base : Json) (r : Report) (t : Telemetry) (wallS : Nat) (rj : Option Json) :
+    (event base r t wallS rj).getObjVal? "model" =
+      .ok (match t.model with | some s => Json.str s | none => Json.null) :=
+  event_ours_get base r t wallS rj
+    [("outcome", _), ("kind", _), ("sha", _), ("landedSha", _), ("orchestrated", _),
+     ("spentPico", _), ("spentExact", _), ("rounds", _), ("calls", _), ("promptTokens", _), ("cachedTokens", _),
+     ("completionTokens", _), ("reasoningTokens", _), ("routeClass", _), ("routeReasoning", _)]
+    [("wallS", _)]
+    rfl (fun p hp => by simp at hp; rcases hp with rfl; simp) (by decide) (by decide)
 
 /-- **Unreported telemetry is `null`, never 0 or false**: when `Telemetry` leaves `completionTokens`, `reasoningTokens`, and `spentExact` as `none`, `event` writes `Json.null` for each. -/
 theorem event_unreported_null (base : Json) (r : Report) (t : Telemetry) (wallS : Nat) (rj : Option Json)
@@ -430,6 +549,23 @@ theorem event_reported_exact (base : Json) (r : Report) (t : Telemetry) (wallS :
     (event base r t wallS rj).getObjVal? "spentExact" = .ok (Json.bool ex) := by
   simp [event_completionTokens, event_reasoningTokens, event_spentExact, hc, hr, he]; exact ⟨rfl, rfl⟩
 
+/-- **Unreported route is `null`**: when `Telemetry` leaves `routeClass`, `routeReasoning`, and `model` as `none`, `event` writes `Json.null` for each. -/
+theorem event_route_unreported_null (base : Json) (r : Report) (t : Telemetry) (wallS : Nat) (rj : Option Json)
+    (hc : t.routeClass = none) (hr : t.routeReasoning = none) (hm : t.model = none) :
+    (event base r t wallS rj).getObjVal? "routeClass" = .ok Json.null ∧
+    (event base r t wallS rj).getObjVal? "routeReasoning" = .ok Json.null ∧
+    (event base r t wallS rj).getObjVal? "model" = .ok Json.null := by
+  simp [event_routeClass, event_routeReasoning, event_model, hc, hr, hm]
+
+/-- **Reported route is carried**: when `routeClass`, `routeReasoning`, and `model` are `some`, `event` writes their values. -/
+theorem event_route_reported_exact (base : Json) (r : Report) (t : Telemetry) (wallS : Nat) (rj : Option Json)
+    (cls reas mod : String)
+    (hc : t.routeClass = some cls) (hr : t.routeReasoning = some reas) (hm : t.model = some mod) :
+    (event base r t wallS rj).getObjVal? "routeClass" = .ok (Json.str cls) ∧
+    (event base r t wallS rj).getObjVal? "routeReasoning" = .ok (Json.str reas) ∧
+    (event base r t wallS rj).getObjVal? "model" = .ok (Json.str mod) := by
+  simp [event_routeClass, event_routeReasoning, event_model, hc, hr, hm]
+
 /-- Non-vacuity: unreported fields produce `Json.null`, and reported fields carry their exact values. -/
 example :
     let e := event (.obj ∅) ⟨.done [], some "abc1234"⟩ {} 5
@@ -445,5 +581,20 @@ example :
     e.getObjVal? "reasoningTokens" = .ok (40 : Json) ∧
     e.getObjVal? "spentExact" = .ok (Json.bool true) :=
   event_reported_exact (.obj ∅) ⟨.done [], some "abc1234"⟩ _ 5 none 120 40 true rfl rfl rfl
+
+example :
+    let e := event (.obj ∅) ⟨.done [], some "abc1234"⟩ {} 5
+    e.getObjVal? "routeClass" = .ok Json.null ∧
+    e.getObjVal? "routeReasoning" = .ok Json.null ∧
+    e.getObjVal? "model" = .ok Json.null :=
+  event_route_unreported_null (.obj ∅) ⟨.done [], some "abc1234"⟩ {} 5 none rfl rfl rfl
+
+example :
+    let t : Telemetry := { routeClass := some "fast", routeReasoning := some "low", model := some "m1" }
+    let e := event (.obj ∅) ⟨.done [], some "abc1234"⟩ t 5
+    e.getObjVal? "routeClass" = .ok (Json.str "fast") ∧
+    e.getObjVal? "routeReasoning" = .ok (Json.str "low") ∧
+    e.getObjVal? "model" = .ok (Json.str "m1") :=
+  event_route_reported_exact (.obj ∅) ⟨.done [], some "abc1234"⟩ _ 5 none "fast" "low" "m1" rfl rfl rfl
 
 end LungSpec.PoolEvent

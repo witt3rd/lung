@@ -79,9 +79,12 @@ def telemetryOf (j : Option Json) : LungSpec.PoolEvent.Telemetry :=
   match j with
   | none => {}
   | some j =>
+    let lj := LungSpec.JsonBridge.ofLean j
+    let rt := LungSpec.PoolEvent.RouteInfo.ofBody lj
     { spent := numField j "spent", rounds := numField j "rounds", calls := numField j "calls", promptTokens := numField j "promptTokens",
       cachedTokens := numField j "cachedTokens", commit := match j.getObjVal? "commit" with | .ok (.str s) => some s | _ => none,
-      stages := LungSpec.PoolEvent.Stages.ofBody (LungSpec.JsonBridge.ofLean j) }
+      stages := LungSpec.PoolEvent.Stages.ofBody lj,
+      routeClass := rt.routeClass, routeReasoning := rt.routeReasoning, model := rt.model }
 
 /-- **The event a finished item is recorded as**: the static facts, the worker's report, its own numbers and its `cause` (`PoolEvent.event`), from the report's JSON as the supervisor read it. -/
 def eventOf (base : Json) (r : VbmDispatcher.Report) (tj : Option Json) (wall : Nat) : Json :=
@@ -200,6 +203,19 @@ theorem telemetryOf_absent (j : Json) (e : String) (h : j.getObjVal? "spent" = .
   show numField j "spent" = none
   exact numField_absent j "spent" e h
 
+/-- A worker report without `route` has none for `routeClass`, `routeReasoning`, and `model`. -/
+theorem telemetryOf_route_absent (j : Json) (e : String) (h : (LungSpec.JsonBridge.ofLean j).getObjVal? "route" = .error e) :
+    let t := telemetryOf (some j)
+    t.routeClass = none ∧ t.routeReasoning = none ∧ t.model = none := by
+  simp [telemetryOf, LungSpec.PoolEvent.RouteInfo.ofBody_absent _ e h]
+
+/-- A worker report with `route` carries `routeClass`, `routeReasoning`, and `model`. -/
+theorem telemetryOf_route_present (j : Json) (ri : LungSpec.PoolEvent.RouteInfo)
+    (h : (LungSpec.JsonBridge.ofLean j).getObjVal? "route" = .ok ri.toJson) :
+    let t := telemetryOf (some j)
+    t.routeClass = ri.routeClass ∧ t.routeReasoning = ri.routeReasoning ∧ t.model = ri.model := by
+  simp [telemetryOf, LungSpec.PoolEvent.RouteInfo.ofBody_present _ ri h]
+
 /-! ### Non-vacuity: concrete specs -/
 
 /-- A complete spec. -/
@@ -220,5 +236,8 @@ example : refusalOf (Json.mkObj [("worker", Json.num 1)]) = some (.missing "env"
 
 example : (telemetryOf (some (Json.mkObj [("rounds", 2), ("calls", "x")]))) = { rounds := some 2 } := by decide +kernel
 example : (telemetryOf (some (Json.mkObj []))).spent = none := by decide
+example :
+    let rj := Json.mkObj [("rounds", 2), ("route", Json.mkObj [("class", "fast"), ("reasoning", "low"), ("model", "m1")])]
+    telemetryOf (some rj) = { rounds := some 2, routeClass := some "fast", routeReasoning := some "low", model := some "m1" } := by decide +kernel
 
 end LungSpec.RunSpecRead

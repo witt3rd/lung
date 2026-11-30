@@ -378,11 +378,12 @@ def run (c : Ctx) : IO UInt32 := do
         | .error e => say c s!"escalation ask failed for {c.id}: {e.message}"
         | .ok _ => say c s!"escalation ask opened for {c.id}: {askId}"
       rep := rep.map (fun j => JsonBridge.ofLean (Spend.attachEscalation (JsonBridge.toLean j) esc))
-    -- the stages (`PoolEvent.stagedReport`): the trace is read before the scratch is destroyed, the report is written after the cleanup it times
+    -- the stages (`PoolEvent.stagedReport`) and route (`PoolEvent.RouteInfo.into`): the trace is read before the scratch is destroyed, the report is written after the cleanup it times
     let trace ← readOpt (OrchestrateMainRead.tracePath scratch)
     let tEnd ← nowMs
     finish c made
-    if let some r := rep then writeReport c (PoolEvent.stagedReport r setupMs prebuildMs ((← nowMs) - tEnd) trace)
+    let routeInfo : PoolEvent.RouteInfo := { routeClass := some rr.cls, routeReasoning := rte.reasoning, model := some rte.model }
+    if let some r := rep then writeReport c (PoolEvent.RouteInfo.into (PoolEvent.stagedReport r setupMs prebuildMs ((← nowMs) - tEnd) trace) routeInfo)
     pure 0
 
 /-- Load the host profile: when `LUNG_HOST_PROFILE` is set and non-empty, read that file;
