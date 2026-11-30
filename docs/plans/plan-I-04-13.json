@@ -1,0 +1,36 @@
+{
+  "initiative_id": "daf76b5a-8ece-46cf-8498-57033e894a7c",
+  "initiative_slug": "I-04",
+  "assessment": {
+    "current_state": "Waves 0-4, 6-8, and 10-12 plus I-01-49 cover all pure-Lean *Check deletions, LungSpec umbrella removals, JailGolden/CopilotLoginCheck/InstancesCheck trims, dead/duplicate spec deletions (Basic, MemberPlan, MeshMigration, InPlace, Roles, RoleQueue, JnlRead), and .land/areas.json splits through Calls, CallGuard, test_reasoning_log.sh, IdentityCheck, and MemoryCheck. Remaining in agent-core: (1) seven area-owned specs/ports with zero agent-core reverse-importers (Money for judge-route-spend; Metrics for dispatch-serve; ProviderReaders for work-launch; InstructionsSuite and MemoryObs for agent-memory-instructions; TelemetrySpool for telemetry; OrchestrateResume for orchestrate), and (2) spec/LungSpec/RoleGuard.lean importing spec/LungSpec/Fleetwork.lean solely for `kidsOf`, pulling the retired Fleetwork/Chief/Steward/Calls/CallGuard closure into RoleGuard and downstream judge-route-spend/provider-limits modules.",
+    "rationale": "Moving the seven area-owned specs/ports out of agent-core in .land/areas.json (serialized after wave 12's i04-areas-json-move-identity-memory-checks) and moving `kidsOf` from Fleetwork.lean to Topology.lean so RoleGuard.lean drops its Fleetwork import (serialized after wave 7's i04-retire-unused-roles-spec) cleanly shrink agent-core and decouple downstream areas from legacy fleetwork specs in small, file-disjoint commits.",
+    "priorities": "P0: (1) move `kidsOf` (+ its 3 theorems) from spec/LungSpec/Fleetwork.lean to spec/LungSpec/Topology.lean and drop `import LungSpec.Fleetwork` from spec/LungSpec/RoleGuard.lean, and (2) assign Money, Metrics, ProviderReaders, InstructionsSuite, MemoryObs, TelemetrySpool, and OrchestrateResume to their respective areas out of agent-core in .land/areas.json.",
+    "risks": "Editing .land/areas.json concurrently with wave 12 or editing Fleetwork.lean concurrently with wave 7 would cause merge conflicts; explicit deps on i04-areas-json-move-identity-memory-checks and i04-retire-unused-roles-spec serialize both edges cleanly."
+  },
+  "items": [
+    {
+      "slug": "i04-role-guard-decouple-fleetwork",
+      "title": "Area split P0 (RoleGuard): move `kidsOf` from spec/LungSpec/Fleetwork.lean to spec/LungSpec/Topology.lean and drop `import LungSpec.Fleetwork` from spec/LungSpec/RoleGuard.lean",
+      "files": [
+        "spec/LungSpec/Topology.lean",
+        "spec/LungSpec/Fleetwork.lean",
+        "spec/LungSpec/RoleGuard.lean"
+      ],
+      "deps": [
+        "i04-retire-unused-roles-spec"
+      ],
+      "priority": 0
+    },
+    {
+      "slug": "i04-areas-json-move-area-specs-and-ports",
+      "title": "Area split P0 (.land/areas.json): move Money (judge-route-spend), Metrics (dispatch-serve), ProviderReaders (work-launch), InstructionsSuite/MemoryObs (agent-memory-instructions), TelemetrySpool (telemetry), and OrchestrateResume (orchestrate) out of agent-core",
+      "files": [
+        ".land/areas.json"
+      ],
+      "deps": [
+        "i04-areas-json-move-identity-memory-checks"
+      ],
+      "priority": 1
+    }
+  ]
+}
