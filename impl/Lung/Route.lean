@@ -1,5 +1,5 @@
 
-import LungSpec
+import LungSpec.CliPlan
 import LungSpec.RouteRead
 import LungSpec.JsonBridge
 import Lung.Judge

@@ -1,5 +1,4 @@
 import LeanJson.Compat
-import LungSpec.JsonBridge
 import LungSpec.CliPlan
 import LungSpec.RouteRun
 import LungSpec.JudgeRun
