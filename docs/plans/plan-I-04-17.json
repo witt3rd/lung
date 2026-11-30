@@ -1,0 +1,43 @@
+{
+  "initiative_id": "daf76b5a-8ece-46cf-8498-57033e894a7c",
+  "initiative_slug": "I-04",
+  "assessment": {
+    "current_state": "Waves 0-4, 6-8, and 10-16 cover all pure-Lean *Check deletions, LungSpec umbrella removals (including impl/Lung/Env.lean), dead/duplicate spec deletions (Basic, MemberPlan, MeshMigration, InPlace, Roles, RoleQueue, JnlRead, LogFile), RoleGuard/Fleetwork decoupling, pure-Lean selfTest removals from Native.lean, Llm.lean, and Ports.lean, and .land/areas.json splits through Durable, SubstrateCheck, and JsonBridge. Remaining in agent-core: (1) one more pure-Lean `selfTest` embedded in a production module (`impl/Lung/Verifier.lean` lines 46-74, testing `Lung.Verifier.check` over pure in-memory stubs with zero OS/FS/process/network I/O and re-asserting `LungSpec.FinishCheck` theorems while `impl/Lung/FinishCheck.lean` already covers the golden handler traces), and (2) 27 area-owned specs, ports, boundary *Check suites, and `scripts/test_roll_host.sh` that still fall into `agent-core` in `.land/areas.json` despite having zero `agent-core` reverse-importers (`dispatch-serve`, `telemetry`, `work-launch`, `orchestrate`).",
+    "rationale": "Removing the pure-Lean `selfTest` from `impl/Lung/Verifier.lean` is a small, file-disjoint, zero-dependency cleanup that drops redundant test code from `lung-agent` and `lung-check`. Moving the remaining `dispatch-serve` (18 files), `telemetry` (2 files), `work-launch` (5 files), and `orchestrate` (2 files) modules out of `agent-core` in `.land/areas.json` in two serialized items (chained after wave 16's `i04-areas-json-move-json-bridge`) keeps each `.land/areas.json` diff under ~150 lines and prevents edits to those areas from triggering full `agent-core` rebuilds.",
+    "priorities": "P0: (1) drop pure-Lean `selfTest` from `impl/Lung/Verifier.lean`, (2) move remaining `dispatch-serve` and `telemetry` modules out of `agent-core` in `.land/areas.json`, and (3) move remaining `work-launch` provider specs and `orchestrate` workspace modules out of `agent-core` in `.land/areas.json`.",
+    "risks": "Editing `.land/areas.json` concurrently with wave 16 would cause a merge conflict; the explicit dep chain (`i04-areas-json-move-json-bridge` -> `i04-areas-json-move-dispatch-and-telemetry-checks` -> `i04-areas-json-move-work-providers-and-orchestrate-ws`) serializes it cleanly. Removing `selfTest` from `impl/Lung/Verifier.lean` is safe because `scripts/gen-aggregates.sh` regenerates `impl/Lung/Registry.lean` automatically and `impl/Lung/FinishCheck.lean` already tests the golden byte-for-byte verifier traces."
+  },
+  "items": [
+    {
+      "slug": "i04-verifier-drop-pure-selftest",
+      "title": "Area split P0 (Verifier): remove pure-Lean selfTest from impl/Lung/Verifier.lean",
+      "files": [
+        "impl/Lung/Verifier.lean"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i04-areas-json-move-dispatch-and-telemetry-checks",
+      "title": "Area split P0 (.land/areas.json): move remaining dispatch-serve specs/ports/checks and telemetry checks out of agent-core",
+      "files": [
+        ".land/areas.json"
+      ],
+      "deps": [
+        "i04-areas-json-move-json-bridge"
+      ],
+      "priority": 1
+    },
+    {
+      "slug": "i04-areas-json-move-work-providers-and-orchestrate-ws",
+      "title": "Area split P0 (.land/areas.json): move work-launch provider specs and orchestrate workspace modules out of agent-core",
+      "files": [
+        ".land/areas.json"
+      ],
+      "deps": [
+        "i04-areas-json-move-dispatch-and-telemetry-checks"
+      ],
+      "priority": 1
+    }
+  ]
+}
