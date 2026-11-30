@@ -3,6 +3,7 @@ import Std.Time
 import VbmDispatcherWire
 import Lung.Dispatch
 import Lung.PoolQueue
+import LungSpec.JsonBridge
 import LungSpec.DispatchRunRead
 import LungSpec.DispatchRunWorld
 /-! # The run supervisor's ports: the worker as a process, the lease as the queue's renewal

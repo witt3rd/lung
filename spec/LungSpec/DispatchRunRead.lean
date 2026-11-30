@@ -1,6 +1,5 @@
 import LeanJson.Compat
-import LungSpec.JsonBridge
-import VbmDispatcherWire
+import VbmDispatcher
 /-! # DispatchRunRead: what the run supervisor's ports decide, as proved functions (decision 0042, 0043; roadmap section 3, decision 0047)
 
 `impl/Lung/DispatchRun.lean` makes the ports of `Lung.Dispatch.driveRun` real: it starts the worker, reads its report, signals it, raises the clock's events and maps the queue's answers to events. Every decision it made inline lives here as a pure
@@ -15,13 +14,40 @@ function of typed data, and the impl only reads the file, runs the process, slee
 
 Not proved: that `Json.parse` reads the file as the grammar says, that `setsid` and `kill` do what their names say, and the I/O around them (the suite runs them against fake workers). -/
 namespace LungSpec.DispatchRunRead
-open LeanJson.Compat VbmDispatcher
+open LeanJson.Compat VbmDispatcher VbmWork
 
 /-! ## The report -/
 
+private def getStr (j : Json) (k : String) : Except String String := do (← j.getObjVal? k).getStr?
+private def getList (j : Json) (k : String) : Except String (List Json) := do pure (← (← j.getObjVal? k).getArr?).toList
+private def getOptStr (j : Json) (k : String) : Except String (Option String) := do
+  match ← j.getObjVal? k with
+  | .null => pure none
+  | .str s => pure (some s)
+  | _ => throw s!"{k} must be a string or null"
+private def strs (xs : List Json) : Except String (List String) := xs.mapM fun x => x.getStr?
+
+private def citationOf (j : Json) : Except String Citation := do pure ⟨← getStr j "call", ← getStr j "span"⟩
+private def outcomeOf (j : Json) : Except String VbmWork.Outcome := do
+  let cs ← (← getList j "citations").mapM citationOf
+  match ← getStr j "outcome" with
+  | "done" => pure (.done cs)
+  | "done_with_assumptions" => pure (.doneWithAssumptions (← strs (← getList j "assumptions")) cs)
+  | "blocked" =>
+    let kn ← getStr j "kind"
+    match Kind.ofName kn with
+    | some k => pure (.blocked k (← getStr j "reason") cs)
+    | none => throw s!"{kn} names no kind"
+  | "needs_clarification" => pure (.needsClarification (← getStr j "question") (← getStr j "default") cs)
+  | w => throw s!"{w} names no outcome"
+
+/-- Decode a worker `Report` from `LeanJson.Compat.Json` (matching `VbmDispatcher.Wire.reportOf`). -/
+def reportOf (j : Json) : Except String Report := do
+  pure ⟨← outcomeOf (← j.getObjVal? "outcome"), ← getOptStr j "landed"⟩
+
 /-- The report in parsed JSON, and the JSON itself (the worker's own numbers ride in it, report or not). -/
 def reportOfJson (j : Json) : Option Report × Option Json :=
-  ((VbmDispatcher.Wire.reportOf (JsonBridge.toLean j)).toOption, some j)
+  ((reportOf j).toOption, some j)
 
 /-- The typed report in a report file's text and the JSON it was read from: a missing file, or text that does not parse, is neither; JSON that is no report is no report but keeps its JSON (the worker's numbers ride in it). -/
 def reportRead (text : Option String) : Option Report × Option Json :=
@@ -106,12 +132,12 @@ theorem reportRead_noJson (t : String) (e : String) (h : Json.parse t = .error e
   simp [reportRead, h]
 
 /-- Text that parses but is no report: no report, and the JSON is still carried. -/
-theorem reportRead_noReport (t : String) (j : Json) (e : String) (h : Json.parse t = .ok j) (hr : VbmDispatcher.Wire.reportOf (JsonBridge.toLean j) = .error e) :
+theorem reportRead_noReport (t : String) (j : Json) (e : String) (h : Json.parse t = .ok j) (hr : reportOf j = .error e) :
     reportRead (some t) = (none, some j) := by
   simp [reportRead, reportOfJson, h, hr]; rfl
 
 /-- A report in a file is read, with its JSON. -/
-theorem reportRead_ok (t : String) (j : Json) (r : Report) (h : Json.parse t = .ok j) (hr : VbmDispatcher.Wire.reportOf (JsonBridge.toLean j) = .ok r) :
+theorem reportRead_ok (t : String) (j : Json) (r : Report) (h : Json.parse t = .ok j) (hr : reportOf j = .ok r) :
     reportRead (some t) = (some r, some j) := by
   simp [reportRead, reportOfJson, h, hr]; rfl
 
