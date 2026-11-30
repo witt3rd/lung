@@ -1,6 +1,10 @@
 import LeanJson.Compat
-import LungSpec
 import LungSpec.ToolPorts
+import LungSpec.MemoryWire
+import LungSpec.MemoryPlan
+import LungSpec.MemoryWiring
+import LungSpec.MemoryRun
+import LungSpec.JsonRead
 import LungSpec.InterpPlan
 import LungSpec.Policy
 import LungSpec.MemoryRetain
