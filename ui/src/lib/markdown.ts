@@ -12,7 +12,7 @@ function formatEmphasis(escaped: string): string {
     .replace(/\*\*([^*\n]+)\*\*/g, "<strong>$1</strong>")
     .replace(/__([^_\n]+)__/g, "<strong>$1</strong>")
     .replace(/(^|[^*])\*([^*\n]+)\*/g, "$1<em>$2</em>")
-    .replace(/(^|[^_])_([^_\n]+)_/g, "$1<em>$2</em>");
+    .replace(/(^|[\s(])_([^_\n]+?)_(?=[\s).,;:!?]|$)/g, "$1<em>$2</em>");
 }
 
 function renderInline(escaped: string): string {
@@ -115,6 +115,9 @@ export function renderMarkdown(src: string): string {
       !/^\s*[-*+]\s+/.test(lines[i]) &&
       !/^\s*\d+\.\s+/.test(lines[i])
     ) {
+      if (paraLines.length > 0 && /^\*\*[^*\n]+:\*\*/.test(lines[i].trim())) {
+        break;
+      }
       paraLines.push(renderInline(lines[i]));
       i += 1;
     }

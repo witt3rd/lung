@@ -2367,7 +2367,7 @@ left join lung.goals g on g.goal_id = ini.goal_id`;
     ) as project_slug,
     row_number() over (
       partition by sr.project_id, coalesce(nullif(sr.report_body->>'steward', ''), sr.steward_identity_id::text)
-      order by sr.reported_at desc, sr.report_id desc
+      order by (coalesce(btrim(sr.narrative_md), '') <> '') desc, sr.reported_at desc, sr.report_id desc
     ) as rn
   from lung.steward_reports sr
   where (
