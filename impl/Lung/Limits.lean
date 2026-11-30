@@ -1,5 +1,6 @@
 import Lean.Data.Json
 import LungSpec.RunLimits
+import LungSpec.JsonBridge
 import LungSpec.CacheMark
 import Lung.Http
 import Lung.Copilot
@@ -21,9 +22,9 @@ namespace Lung
 /-- The limits of a run: `LungSpec.RunLimits.Limits` (the fields, their defaults, the derived values and the header's text are the spec's). -/
 abbrev Limits := LungSpec.RunLimits.Limits
 
-def Limits.toJson (l : Limits) : Json := LungSpec.RunLimits.Limits.toJson l
+def Limits.toJson (l : Limits) : Json := LungSpec.JsonBridge.toLean (LungSpec.RunLimits.Limits.toJson l)
 
-def Limits.ofJson (j : Json) : Option Limits := LungSpec.RunLimits.Limits.ofJson j
+def Limits.ofJson (j : Json) : Option Limits := LungSpec.RunLimits.Limits.ofJson (LungSpec.JsonBridge.ofLean j)
 
 /-- **The money settings' line**: off, what the run's limit is (the cost units, unchanged), or — on — the dollar allowance,
 the fuse and the route's prices, as decimals (`LungSpec.Money.toDecimal`: exact, no float), with the harm each prevents.
