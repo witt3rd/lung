@@ -5,7 +5,7 @@ The queue is a fake psql that logs every query and answers `t` or `f` to renewal
 lease was renewed while it ran and the cleanup ran once; a worker that exits with no report finishes nothing; a refused renewal stops a worker that would otherwise run for six seconds (an honest stop takes a fraction of a second; the suite's broken supervisor, which never stops it, is shown up by the clock, so the worker runs six seconds and not sixty: sixty made this suite the one that held the whole gate for a minute) (the whole session, here a child of its own) and finishes nothing;
 the deadline stops it too. The suite shows it can fail: a supervisor that never cleans up and one that finishes a lost lease are caught. Test code: not part of what `lung-agent` executes. -/
 namespace Lung.DispatchRunCheck
-open Lean VbmDispatcher Lung.Dispatch Lung.DispatchRun
+open LeanJson.Compat VbmDispatcher Lung.Dispatch Lung.DispatchRun
 
 def has (s sub : String) : Bool := (s.splitOn sub).length > 1
 def count (s sub : String) : Nat := (s.splitOn sub).length - 1
