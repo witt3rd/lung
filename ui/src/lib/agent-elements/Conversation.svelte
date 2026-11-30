@@ -55,8 +55,11 @@
   .ae-conversation {
     display: flex;
     flex-direction: column;
+    min-width: 0;
+    max-width: 100%;
     min-height: 280px;
     max-height: 62vh;
+    overflow-x: hidden;
     overflow-y: auto;
     padding: 14px;
     background: var(--ui-bg, var(--lung-bg));

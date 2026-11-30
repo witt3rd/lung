@@ -859,8 +859,12 @@ async function readRemoteWorkerEvents(
   } catch (err: unknown) {
     const e = err as { code?: number | string; stderr?: string; message?: string };
     const code = typeof e.code === "number" ? e.code : 1;
-    const msg = (e.stderr && e.stderr.trim()) || e.message || "ssh journal read failed";
-    return { ok: false, pending: code === 3, error: msg };
+    if (code === 3) {
+      return { ok: false, pending: true, error: `Prebuilding worktree on ${host} — journal not yet created for ${itemId}.` };
+    }
+    const raw = (e.stderr && e.stderr.trim()) || e.message || "ssh journal read failed";
+    const clean = raw.startsWith("Command failed: ssh ") ? `SSH tail error on ${host} (exit ${code})` : raw;
+    return { ok: false, pending: false, error: clean };
   }
 }
 
