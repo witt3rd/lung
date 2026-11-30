@@ -1,0 +1,44 @@
+{
+  "initiative_id": "daf76b5a-8ece-46cf-8498-57033e894a7c",
+  "initiative_slug": "I-04",
+  "assessment": {
+    "current_state": "Waves 0-4, 6-8, and 10-19 cover all pure-Lean *Check.lean deletions, pure-Lean selfTest removals from Native, Llm, Ports, Verifier, and Store, LungSpec umbrella removals through Jnl.lean, dead/duplicate spec deletions (Basic, MemberPlan, MeshMigration, InPlace, Roles, RoleQueue, JnlRead, LogFile), RoleGuard/Fleetwork decoupling, and .land/areas.json splits. Remaining on disk: three production modules imported by `lung-agent` (`impl/Lung/InboxPort.lean`, `impl/Lung/Instances.lean`, `impl/Lung/Copilot.lean`) still embed boundary `selfTest` suites directly inside production code, forcing `Lung.Registry` to import production modules and linking test string literals into `lung-agent`.",
+    "rationale": "Extracting the embedded `selfTest` conformance suites out of `InboxPort.lean` (into `InboxPortCheck.lean`), `Instances.lean` (into existing `InstancesCheck.lean`), and `Copilot.lean` (into existing `CopilotLoginCheck.lean` in `provider-limits`) decouples `Lung.Registry` from production modules and eliminates test code from `lung-agent` in three small (~35-50L), file-disjoint commits.",
+    "priorities": "P0: (1) extract `conformance`/`selfTest` from `impl/Lung/InboxPort.lean` into `impl/Lung/InboxPortCheck.lean`, (2) move `conformance`/`selfTest` from `impl/Lung/Instances.lean` into `impl/Lung/InstancesCheck.lean` (after `i04-trim-instances-check-oracle`), and (3) move `selfTest` from `impl/Lung/Copilot.lean` into `impl/Lung/CopilotLoginCheck.lean`.",
+    "risks": "Editing `impl/Lung/InstancesCheck.lean` concurrently with wave 2's `i04-trim-instances-check-oracle` would cause a merge conflict; the explicit dep on `i04-trim-instances-check-oracle` serializes it cleanly. `scripts/gen-aggregates.sh` auto-discovers `def selfTest : IO UInt32` in `InboxPortCheck.lean`, `InstancesCheck.lean`, and `CopilotLoginCheck.lean`, so `impl/Lung/Registry.lean` updates automatically without hand edits, and both `Copilot.lean` and `CopilotLoginCheck.lean` already live in `provider-limits` in `.land/areas.json`."
+  },
+  "items": [
+    {
+      "slug": "i04-inbox-port-extract-conformance-check",
+      "title": "Area split P0 (InboxPort): extract conformance/selfTest from impl/Lung/InboxPort.lean into impl/Lung/InboxPortCheck.lean",
+      "files": [
+        "impl/Lung/InboxPort.lean",
+        "impl/Lung/InboxPortCheck.lean"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i04-instances-move-conformance-to-check",
+      "title": "Area split P0 (Instances): move conformance/selfTest from impl/Lung/Instances.lean into impl/Lung/InstancesCheck.lean",
+      "files": [
+        "impl/Lung/Instances.lean",
+        "impl/Lung/InstancesCheck.lean"
+      ],
+      "deps": [
+        "i04-trim-instances-check-oracle"
+      ],
+      "priority": 0
+    },
+    {
+      "slug": "i04-copilot-move-selftest-to-check",
+      "title": "Area split P0 (Copilot): move selfTest from impl/Lung/Copilot.lean into impl/Lung/CopilotLoginCheck.lean",
+      "files": [
+        "impl/Lung/Copilot.lean",
+        "impl/Lung/CopilotLoginCheck.lean"
+      ],
+      "deps": [],
+      "priority": 0
+    }
+  ]
+}
