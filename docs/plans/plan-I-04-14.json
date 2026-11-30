@@ -1,0 +1,46 @@
+{
+  "initiative_id": "daf76b5a-8ece-46cf-8498-57033e894a7c",
+  "initiative_slug": "I-04",
+  "assessment": {
+    "current_state": "Waves 0-4, 6-8, and 10-13 cover the earlier pure-Lean *Check deletions, umbrella removals in Judge/Spend/Llm/Checks/MemoryCheck, dead/duplicate spec deletions (Basic, MemberPlan, MeshMigration, InPlace, Roles, RoleQueue, JnlRead), RoleGuard/Fleetwork decoupling, and .land/areas.json splits through Money, Metrics, ProviderReaders, InstructionsSuite/MemoryObs, TelemetrySpool, and OrchestrateResume. Remaining on disk in agent-core: (1) five final pure-Lean *Check.lean suites with zero IO.Process/IO.FS (InboxFilesCheck, OffCheck, PreambleCheck, ToolPortsCheck, WireErrorCheck, 242L total, four of which still `import LungSpec`), (2) the last non-test `import LungSpec` umbrella importer in impl/Lung/ (impl/Lung/Env.lean, 80L), and (3) duplicate spec/LungSpec/LogFile.lean (43L, K20 in synthesis.md) whose 3 line-splitting/test-hook helpers are used only by impl/Lung/Jnl.lean.",
+    "rationale": "Deleting the remaining 5 pure-Lean *Check.lean suites and replacing the `import LungSpec` umbrella in impl/Lung/Env.lean are file-disjoint, zero-dependency cleanups that finish eliminating pure-Lean *Check suites and `import LungSpec` umbrella imports from impl/Lung/. Deleting duplicate spec/LungSpec/LogFile.lean after i04-delete-jnl-read-duplicate (wave 10) avoids merge conflicts on impl/Lung/Jnl.lean while removing another K20 duplicate.",
+    "priorities": "P0: (1) delete the 5 remaining pure-Lean *Check.lean suites (InboxFilesCheck, OffCheck, PreambleCheck, ToolPortsCheck, WireErrorCheck), (2) replace `import LungSpec` in impl/Lung/Env.lean with direct module imports, and (3) inline LogFile's 3 helpers into impl/Lung/Jnl.lean and delete spec/LungSpec/LogFile.lean after i04-delete-jnl-read-duplicate.",
+    "risks": "Editing impl/Lung/Jnl.lean concurrently with wave 10's i04-delete-jnl-read-duplicate would cause a merge conflict; the explicit dep on i04-delete-jnl-read-duplicate serializes it cleanly. Deleting WireErrorCheck is safe because spec/LungSpec/WireError.lean already pins all 24 recorded substrate error witnesses via native_decide."
+  },
+  "items": [
+    {
+      "slug": "i04-delete-pure-checks-batch-5",
+      "title": "Area split P0: delete remaining pure-Lean suites InboxFilesCheck, OffCheck, PreambleCheck, ToolPortsCheck, and WireErrorCheck",
+      "files": [
+        "impl/Lung/InboxFilesCheck.lean",
+        "impl/Lung/OffCheck.lean",
+        "impl/Lung/PreambleCheck.lean",
+        "impl/Lung/ToolPortsCheck.lean",
+        "impl/Lung/WireErrorCheck.lean"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i04-direct-imports-env",
+      "title": "Area split P0 (Env): replace LungSpec umbrella import in impl/Lung/Env.lean with direct module imports",
+      "files": [
+        "impl/Lung/Env.lean"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i04-delete-log-file-duplicate",
+      "title": "Area split P0 (LogFile): inline completeLines/tearText/corrupt helpers into impl/Lung/Jnl.lean and delete duplicate spec/LungSpec/LogFile.lean",
+      "files": [
+        "spec/LungSpec/LogFile.lean",
+        "impl/Lung/Jnl.lean"
+      ],
+      "deps": [
+        "i04-delete-jnl-read-duplicate"
+      ],
+      "priority": 1
+    }
+  ]
+}
