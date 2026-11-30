@@ -1,5 +1,6 @@
-import Lean.Data.Json
+import LeanJson.Compat
 import Lung.DispatchRun
+import LungSpec.JsonBridge
 import LungSpec.PoolEvent
 import LungSpec.DispatchRunCliRead
 import LungSpec.RunSpecRead
@@ -9,7 +10,7 @@ Reads one typed JSON spec, starts the item's work as a worker in a session of it
 worker's typed report (the file it was told to write), the numbers it reported about itself and the static facts the spec carries (`base`). The spec's every field is required; a worker that writes no typed report is `workerGone` and finishes nothing (the lease lapses and the queue offers the item
 again). Exit 0 when the run closed, 2 for a spec that does not decode. Not wired into `lung-agent`. Decision 0042. -/
 namespace Lung.DispatchRunCli
-open Lean VbmDispatcher
+open LeanJson.Compat VbmDispatcher
 
 /-- The worker's own numbers, as it printed them (the reading is `LungSpec.RunSpecRead.telemetryOf`). -/
 abbrev telemetryOf := LungSpec.RunSpecRead.telemetryOf
@@ -22,7 +23,7 @@ def bind (conn : Lung.PoolQueue.Conn) (d : LungSpec.RunSpecRead.RunSpec) (onEven
     onFinish := fun body => IO.FS.writeFile d.summaryFile (body ++ "\n") }
 
 def specOf (conn : Lung.PoolQueue.Conn) (j : Json) : Except String Lung.DispatchRun.Spec :=
-  match LungSpec.RunSpecRead.read j with
+  match LungSpec.RunSpecRead.read (LungSpec.JsonBridge.toLean j) with
   | .error r => .error r.text
   | .ok d => .ok (bind conn d)
 
