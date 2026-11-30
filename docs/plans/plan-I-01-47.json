@@ -1,0 +1,105 @@
+{
+  "initiative_id": "affacd6a-b02a-48a0-850d-156d82944825",
+  "initiative_slug": "I-01",
+  "items": [
+    {
+      "slug": "i01-binary-diet-p3-run-spec-read",
+      "title": "Binary diet P0 (RunSpecRead): switch LungSpec.RunSpecRead from Lean.Data.Json to LeanJson.Compat and drop JsonBridge in DispatchRunCliRead, DispatchRunCli, ServePlan, and ServePlanCheck",
+      "files": [
+        "spec/LungSpec/RunSpecRead.lean",
+        "spec/LungSpec/DispatchRunCliRead.lean",
+        "impl/Lung/DispatchRunCli.lean",
+        "spec/LungSpec/ServePlan.lean",
+        "impl/Lung/ServePlanCheck.lean"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i01-binary-diet-p3-dispatch-run-read",
+      "title": "Binary diet P0 (DispatchRunRead): drop JsonBridge from LungSpec.DispatchRunRead and bridge Lung.DispatchRun",
+      "files": [
+        "spec/LungSpec/DispatchRunRead.lean",
+        "impl/Lung/DispatchRun.lean"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i01-binary-diet-p3-fleet-view-run",
+      "title": "Binary diet P0 (FleetViewRun): drop JsonBridge from LungSpec.FleetViewRun and bridge Lung.PoolQueue",
+      "files": [
+        "spec/LungSpec/FleetViewRun.lean",
+        "impl/Lung/PoolQueue.lean"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i01-binary-diet-p3-host-profile-db",
+      "title": "Binary diet P0 (HostProfileDb): switch LungSpec.HostProfileDb and Lung.HostProfileDb to LeanJson.Compat while keeping loadRuntimeProfileFromDb bridged",
+      "files": [
+        "spec/LungSpec/HostProfileDb.lean",
+        "impl/Lung/HostProfileDb.lean"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i01-telemetry-n6-n9-orchestrate-report",
+      "title": "Telemetry P0 (N6/N9): carry completionTokens, reasoningTokens, and spentExact in OrchestrateMainRead.Tally, reportFields, and OrchestrateMain",
+      "files": [
+        "spec/LungSpec/OrchestrateMainRead.lean",
+        "impl/Lung/OrchestrateMain.lean"
+      ],
+      "deps": [],
+      "priority": 1
+    },
+    {
+      "slug": "i01-telemetry-n6-n9-telemetry-of",
+      "title": "Telemetry P0 (N6/N9): decode completionTokens, reasoningTokens, and spentExact in RunSpecRead.telemetryOf and verify in PoolEventCheck",
+      "files": [
+        "spec/LungSpec/RunSpecRead.lean",
+        "impl/Lung/PoolEventCheck.lean"
+      ],
+      "deps": [
+        "i01-binary-diet-p3-run-spec-read"
+      ],
+      "priority": 1
+    },
+    {
+      "slug": "i01-binary-diet-p3-run-limits",
+      "title": "Binary diet P0 (RunLimits): switch LungSpec.RunLimits from Lean.Data.Json to LeanJson.Compat and bridge Lung.Limits",
+      "files": [
+        "spec/LungSpec/RunLimits.lean",
+        "impl/Lung/Limits.lean"
+      ],
+      "deps": [],
+      "priority": 1
+    },
+    {
+      "slug": "i01-binary-diet-p3-memory-wire",
+      "title": "Binary diet P0 (MemoryWire): switch LungSpec.MemoryWire from Lean.Data.Json to LeanJson.Compat and drop JsonBridge in MemoryRun, MemoryTools, and MemoryWiring",
+      "files": [
+        "spec/LungSpec/MemoryWire.lean",
+        "spec/LungSpec/MemoryRun.lean",
+        "spec/LungSpec/MemoryTools.lean",
+        "spec/LungSpec/MemoryWiring.lean"
+      ],
+      "deps": [],
+      "priority": 1
+    },
+    {
+      "slug": "i01-area-split-retire-basic-and-logfile",
+      "title": "Area split P0: retire Lung.Basic and duplicated LungSpec.LogFile in favor of VbmJournal",
+      "files": [
+        "impl/Lung/Basic.lean",
+        "spec/LungSpec/LogFile.lean",
+        "impl/Lung/InterpPlanCheck.lean",
+        "impl/Lung/Jnl.lean"
+      ],
+      "deps": [],
+      "priority": 2
+    }
+  ]
+}
