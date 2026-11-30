@@ -186,6 +186,8 @@
     ),
   );
 
+  const activeNarrative = $derived(incidentDetail?.case_narrative ?? itemDetail?.case_narrative ?? null);
+
   function statusBadgeClass(status: string): string {
     if (status === "resolved" || status === "landed") return "ready";
     if (status === "investigating" || status === "fix_queued" || status === "claimed") return "running";
@@ -261,7 +263,6 @@
         <div class="banner-error" role="alert">{loadError}</div>
       {/if}
 
-      {@const activeNarrative = incidentDetail?.case_narrative ?? itemDetail?.case_narrative ?? null}
       {#if activeNarrative}
         <section class="drawer-section">
           <div class="section-label">Case narrative</div>
