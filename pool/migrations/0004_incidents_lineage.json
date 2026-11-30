@@ -1,5 +1,4 @@
 {
-  "name": "0004_incidents_lineage",
   "operations": [
     {
       "sql": {

@@ -49,6 +49,10 @@ sha=$(git -C "$wt_dir" rev-parse HEAD)
 # (b) check every binary we will install exists and runs
 for b in "${bins[@]}"; do [ -x "$wt_dir/.lake/build/bin/$b" ] || { echo "roll-host: missing built binary: $b" >&2; exit 1; }; done
 "$wt_dir/.lake/build/bin/lung-agent" --version >/dev/null
+# (b2) optional schema migration step on the designated migration runner (LUNG_ROLL_MIGRATE=1 + pgroll installed)
+if [ "${LUNG_ROLL_MIGRATE:-0}" = "1" ] && command -v pgroll >/dev/null 2>&1 && [ -n "${LUNG_MIGRATE_URL:-}" ]; then
+  pgroll migrate "$wt_dir/pool/migrations" --postgres-url "$LUNG_MIGRATE_URL" --schema lung --complete
+fi
 # (c) drain and wait until no lung-work process runs (exact name, no timeout); validate --profile-jq copy before mutating binaries
 mkdir -p "$lung_home"
 if [ ! -e "$lung_home/pool.off" ]; then touch "$lung_home/pool.off"; set_drain=1; fi

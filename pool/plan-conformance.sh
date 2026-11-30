@@ -5,6 +5,19 @@
 export LC_ALL=C
 set -uo pipefail
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+
+# Guard: refuse duplicate NNNN_ prefixes and unknown top-level "name" key in pool/migrations/*.json (pgroll v0.16+)
+dup_prefixes=$(ls "$HERE/migrations"/*.json 2>/dev/null | xargs -n1 basename | sed -E 's/^([0-9]+)_.*/\1/' | sort | uniq -d)
+if [ -n "$dup_prefixes" ]; then
+  echo "FAIL duplicate pgroll migration prefix(es) in pool/migrations/: $dup_prefixes" >&2
+  exit 1
+fi
+for mf in "$HERE/migrations"/*.json; do
+  if jq -e 'has("name")' "$mf" >/dev/null 2>&1; then
+    echo "FAIL pgroll v0.16+ rejects top-level 'name' field in $mf (remove it; pgroll uses filename)" >&2
+    exit 1
+  fi
+done
 LABEL=com.lung.plan-conformance=1
 IMG=${LUNGQ_IMAGE:-$(cat "$HERE/PGIMAGE.plain")}
 TAG=pl$(openssl rand -hex 3); ID=lung-plan-conf-$$; DB=lungplan_$TAG
