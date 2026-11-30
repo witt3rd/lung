@@ -1,0 +1,64 @@
+{
+  "initiative_id": "affacd6a-b02a-48a0-850d-156d82944825",
+  "initiative_slug": "I-01",
+  "items": [
+    {
+      "slug": "i01-area-split-select-tests-graph",
+      "title": "Area split P0: resolve umbrella/generated/vendor imports in scripts/select-tests.py so tree.ok is true and delta selection works",
+      "files": [
+        "scripts/select-tests.py",
+        "scripts/test_select_tests.sh"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i01-binary-diet-p3-sendtool-drop-bridge",
+      "title": "Binary diet P0 (SendTool): remove unused LungSpec.JsonBridge import from spec/LungSpec/SendTool.lean",
+      "files": [
+        "spec/LungSpec/SendTool.lean"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i01-telemetry-g5-alerts-spec",
+      "title": "Telemetry P0 (G5): add LungSpec.Alerts pure predicates over Metrics and TickEvent (idle with ready work, hung tick, silent host)",
+      "files": [
+        "spec/LungSpec/Alerts.lean"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i01-telemetry-n2-exhausted-blocks-surface",
+      "title": "Telemetry P0 (N2): surface exhausted snapshot items in LungSpec.BlockDigest and Lung.PoolQueue blocks",
+      "files": [
+        "spec/LungSpec/BlockDigest.lean",
+        "impl/Lung/PoolQueue.lean"
+      ],
+      "deps": [],
+      "priority": 1
+    },
+    {
+      "slug": "i01-fleet-roll-verify-installed-bins",
+      "title": "Fleet healthy P0 (Roll): verify installed binary executability and rollback hint in scripts/roll-host.sh",
+      "files": [
+        "scripts/roll-host.sh",
+        "scripts/test_roll_host.sh"
+      ],
+      "deps": [],
+      "priority": 1
+    },
+    {
+      "slug": "i01-telemetry-n9-n6-poolevent-exact",
+      "title": "Telemetry P0 (N9/N6): add completionTokens, reasoningTokens, and spentExact optional fields to PoolEvent.Telemetry",
+      "files": [
+        "spec/LungSpec/PoolEvent.lean",
+        "impl/Lung/PoolEventCheck.lean"
+      ],
+      "deps": [],
+      "priority": 1
+    }
+  ]
+}
