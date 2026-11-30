@@ -1,0 +1,23 @@
+{
+  "initiative_id": "daf76b5a-8ece-46cf-8498-57033e894a7c",
+  "initiative_slug": "I-04",
+  "assessment": {
+    "current_state": "Waves 0-3 and I-01-49 cover all remaining LungSpec umbrella imports (15 files on disk), pure-Lean *Check deletions (batches 1-4, I-01-49 batch 2, InstructionsCheck, PyStrikeCheck, ClassifyTest), JailGolden/CopilotLoginCheck/InstancesCheck trims, dead spec deletions (Basic, MemberPlan, MeshMigration), and .land/areas.json splits through jail-protected and dispatch-serve/orchestrate specs. Remaining in agent-core on disk outside those waves: 6 area-owned unwired specs (AgentProgress, MemoryObs, OneMoney, GoalsProjection, ScopeGraph, Gateway), impl/Lung/ReasoningCheck.lean, and scripts/test_roll_host.sh.",
+    "rationale": "Moving the remaining area-owned specs, ReasoningCheck, and test_roll_host.sh out of agent-core into their owning areas (work-launch, agent-memory-instructions, judge-route-spend, dispatch-serve, gateway, telemetry) in .land/areas.json completes the area split without colliding with in-flight wave 0-3 or I-01-49 items.",
+    "priorities": "P0: assign the remaining 6 area-owned unwired specs, ReasoningCheck, and test_roll_host.sh out of agent-core in .land/areas.json, serialized after wave 3's areas.json item.",
+    "risks": "Concurrent edits to .land/areas.json would conflict with wave 0-3 items; explicit dependency on i04-areas-json-move-dispatch-orch-jail-specs serializes it cleanly."
+  },
+  "items": [
+    {
+      "slug": "i04-areas-json-move-remaining-area-specs-and-checks",
+      "title": "Area split P0 (.land/areas.json): move AgentProgress (work-launch), MemoryObs (agent-memory-instructions), OneMoney (judge-route-spend), GoalsProjection/ScopeGraph/test_roll_host.sh (dispatch-serve), Gateway (gateway), and ReasoningCheck (telemetry) out of agent-core",
+      "files": [
+        ".land/areas.json"
+      ],
+      "deps": [
+        "i04-areas-json-move-dispatch-orch-jail-specs"
+      ],
+      "priority": 1
+    }
+  ]
+}
