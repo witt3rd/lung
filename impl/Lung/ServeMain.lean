@@ -1,4 +1,4 @@
-import Lean.Data.Json
+import LeanJson.Compat
 import Std.Time
 import LungSpec.Reattach
 import LungSpec.ServeReattach
@@ -29,7 +29,7 @@ run (`Lung.DispatchRunCli`, whose worker is `lung-work run`). It decides nothing
 
 `lung-serve PROFILE.json QUEUE LEASE_S BEAT_S`. Exit 0 when the tick ended (an item run to its end, nothing to claim, or the store away: the loop ticks again in 20 s). -/
 namespace Lung.ServeMain
-open Lean
+open LeanJson.Compat
 
 def say (me msg : String) : IO Unit := do
   let o ← IO.Process.output { cmd := "date", args := #["-u", "+%FT%TZ"] }
@@ -158,9 +158,8 @@ def buildLock (me : String) (slice : Option String) (live : List String) : IO Un
 
 /-- The sweep of the pool slice, performed as `LungSpec.ScopeSweep.plan` has it: list the scopes when the profile names the slice and the grace, then stop each unit the plan names (or say why the sweep is off). `claimed` is what the run records own. -/
 def sweep (me : String) (prof : Json) (claimed : List String) : IO Unit := do
-  let profC := LungSpec.JsonBridge.ofLean prof
-  let slice := LungSpec.ServeRun.sliceOfProfile profC
-  let grace := LungSpec.ServeRun.scopeGraceOfProfile profC
+  let slice := LungSpec.ServeRun.sliceOfProfile prof
+  let grace := LungSpec.ServeRun.scopeGraceOfProfile prof
   let scopes ← (LungSpec.ScopeSweep.wantsList slice grace).mapM fun _ => do
     let (code, out) ← systemctl LungSpec.ScopeSweep.listArgs
     pure (LungSpec.ScopeSweep.parseShow (LungSpec.ScopeSweep.listText code out))
@@ -178,12 +177,14 @@ otherwise read the file at `profilePath`. -/
 def loadServeProfile (profilePath : String) : IO (Except String (Json × String)) := do
   if profilePath.isEmpty || profilePath == "@db" then
     match ← Lung.HostProfileDb.loadRuntimeProfileFromDb with
-    | .ok prof => pure (.ok (prof, prof.compress))
+    | .ok prof =>
+      let profC := LungSpec.JsonBridge.ofLean prof
+      pure (.ok (profC, profC.compress))
     | .error err => pure (.error s!"dispatch: {err}")
   else
     let profText ← (try IO.FS.readFile profilePath catch _ => pure "")
     match LungSpec.ServeTick.parseJson profText with
-    | some prof => pure (.ok (LungSpec.JsonBridge.toLean prof, profText))
+    | some prof => pure (.ok (prof, profText))
     | none => pure (.error (LungSpec.ServeRun.profileNotJson profilePath))
 
 /-- Serve one tick. -/
@@ -192,11 +193,10 @@ def serve (conn : Lung.PoolQueue.Conn) (paths : Lung.DispatchHost.Paths) (profil
   let (prof, profText) ← match ← loadServeProfile profilePath with
     | .ok p => pure p
     | .error err => do IO.eprintln err; return 2
-  let profC := LungSpec.JsonBridge.ofLean prof
-  let me := LungSpec.ServeRun.meOf profC
+  let me := LungSpec.ServeRun.meOf prof
   let done ← IO.mkRef false
   let _ ← IO.asTask (prio := .dedicated) (watchdog home me (LungSpec.ServeWatch.deadline ((← IO.getEnv "LUNG_TICK_DEADLINE_S").bind natOf)) done)
-  let slice := LungSpec.ServeRun.sliceOfProfile profC
+  let slice := LungSpec.ServeRun.sliceOfProfile prof
   let (running, claimed, live) ← reattach conn queue home me profilePath slice
   buildLock me slice live
   sweep me prof claimed
@@ -215,7 +215,7 @@ def serve (conn : Lung.PoolQueue.Conn) (paths : Lung.DispatchHost.Paths) (profil
       | .error r => do IO.eprintln (LungSpec.ServeRun.refusalLine r); return 2
     let id := plan.id
     say me (LungSpec.ServeRun.claimedLine id plan.msg plan.gen lease)
-    let bodyJson := (j.getObjVal? "body").toOption.getD LeanJson.Compat.Json.null
+    let bodyJson := (j.getObjVal? "body").toOption.getD Json.null
     if LungSpec.ServeRead.isStewardWakeBody bodyJson then
       let wakeFile := s!"{home}/wake-{plan.msg}-{plan.gen}.json"
       IO.FS.writeFile wakeFile (bodyJson.compress ++ "\n")
@@ -236,14 +236,14 @@ def serve (conn : Lung.PoolQueue.Conn) (paths : Lung.DispatchHost.Paths) (profil
       IO.FS.writeFile s!"{runDir}/{name}" text
     let cwd ← IO.currentDir
     let keepRoot ← IO.getEnv "LUNG_KEEP_RUN"
-    let facts := LungSpec.ServeRun.factsOf home keepRoot cwd.toString lease beat (← nowSeconds) profC
+    let facts := LungSpec.ServeRun.factsOf home keepRoot cwd.toString lease beat (← nowSeconds) prof
     IO.FS.createDirAll (LungSpec.ServePlan.keepDir facts ++ "/" ++ id)
     -- the worker's scratch lives under the profile's `tmp` (the spec puts it in its environment): the directory must exist, as `pool/loop`'s `mkdir -p` made it
     if let some d := facts.tmp then IO.FS.createDirAll d
     let specFile := LungSpec.ServeRun.specFileOf home id
     IO.FS.writeFile specFile ((LungSpec.ServePlan.runSpec plan facts).compress ++ "\n")
     -- the run's telemetry (host profile key `telemetry`; absent = off, nothing is opened or written): the claim, then every event the supervisor takes
-    let spool ← Lung.TelemetrySpool.open? (LungSpec.JsonBridge.ofLean prof) id "supervisor"
+    let spool ← Lung.TelemetrySpool.open? prof id "supervisor"
     Lung.TelemetrySpool.emit spool (LungSpec.TelemetryLifecycle.mClaimed lease)
     let code ← Lung.DispatchRunCli.main conn [specFile] (Lung.TelemetrySpool.emitRun spool)
     say me (LungSpec.ServeRun.endedLine id code)
