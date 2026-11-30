@@ -58,18 +58,21 @@ def real (c : Case) : IO String := do
         | none => ""
         | some u => "\"-p\",\"BindsTo=" ++ u ++ "\",\"-p\",\"After=" ++ u ++ "\","
       "[\"systemd-run\",\"--user\",\"--scope\",\"--quiet\",\"--slice=" ++ s ++ "\",\"--unit=lung-" ++ cl.id ++ "-" ++ toString cl.msg ++ "-" ++ toString cl.gen ++ ".scope\"," ++ bind ++ "\"lung-work\",\"run\"]"
+  let enqAtS := match cl.enq with | some n => toString n | none => "null"
+  let claimedAtS := match cl.dbNow with | some n => toString n | none => "null"
   let raw ← runJq #["-n", "--argjson", "wcmd", wcmd, "--argjson", "msg", toString cl.msg, "--argjson", "gen", toString cl.gen, "--argjson", "lease", toString f.lease,
+      "--argjson", "enqAtS", enqAtS, "--argjson", "claimedAtS", claimedAtS,
       "--argjson", "beat", toString f.beatSeconds, "--argjson", "dl", toString dl, "--arg", "cwd", f.cwd, "--arg", "from", r ++ "/claimed.json", "--arg", "pidf", r ++ "/worker.pid",
       "--arg", "rptf", keepd ++ "/" ++ cl.id ++ "/report.json", "--arg", "id", cl.id, "--arg", "host", cl.host, "--arg", "project", cl.project, "--arg", "what", what,
       "--arg", "summary", keepd ++ "/" ++ cl.id ++ "/summary.json",
       "{queue:\"pool\", msg:$msg, gen:$gen, lease:$lease, beatMs:($beat*1000), pollMs:500, killAfterMs:20000, deadlineMs:$dl,
       worker:{command:$wcmd, cwd:$cwd, env:{LUNG_CLAIM_WORKER:\"1\", LUNG_CLAIM_FROM:$from}, pidFile:$pidf, reportFile:$rptf},
-      base:{id:$id, host:$host, project:$project, what:$what}, summaryFile:$summary}"] ""
+      base:{id:$id, host:$host, project:$project, what:$what, queue:\"pool\", enqAtS:$enqAtS, claimedAtS:$claimedAtS}, summaryFile:$summary}"] ""
   pure (dollarParen (← runJq #["-S", "-c", "."] raw))
 
 /-- One case. -/
-def mk (name : String) (intent : String) (keep : Option String) (id : String := "item-1") (now : Nat := 1794000000) (wall : Nat := 21600) (slice : Option String := none) (bindUnit : Option String := none) : Case :=
-  { name, claim := { id, msg := 41, gen := 3, project := "lung", intent, host := "roger" },
+def mk (name : String) (intent : String) (keep : Option String) (id : String := "item-1") (now : Nat := 1794000000) (wall : Nat := 21600) (slice : Option String := none) (bindUnit : Option String := none) (enq : Option Nat := none) (dbNow : Option Nat := none) : Case :=
+  { name, claim := { id, msg := 41, gen := 3, project := "lung", intent, host := "roger", enq, dbNow },
     facts := { home := "/home/dt/.lung", keepRoot := keep, cwd := "/work/lung", lease := 120, beatSeconds := 30, nowSeconds := now, orchestrateWallSeconds := wall, slice, bindUnit } }
 
 /-- A text of exactly `n` copies of one character. -/
@@ -102,7 +105,8 @@ def cases : List Case :=
    mk "big-wall" "p" none (now := 4102444800) (wall := 86400),
    mk "scoped" "p" none (slice := some "lung-pool.slice"),
    mk "scoped-odd-name" "p" none (slice := some "a-b.c_d.slice"),
-   mk "scoped-bound" "p" none (slice := some "lung-pool.slice") (bindUnit := some "a-b.c_d.service")]
+   mk "scoped-bound" "p" none (slice := some "lung-pool.slice") (bindUnit := some "a-b.c_d.service"),
+   mk "with-db-times" "p" none (enq := some 1793999000) (dbNow := some 1794000000)]
 
 /-- The cases on which a spec function differs from the real jq program. -/
 def check (g : Claim → Facts → Json) (c : Case) : IO (List String) := do

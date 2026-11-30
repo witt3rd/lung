@@ -366,37 +366,51 @@ theorem exitCode_cases (r : TickResult) :
 theorem exitCode_zero_iff (r : TickResult) : exitCode r = 0 ↔ ∃ i m g, r = .started i m g := by
   cases r <;> simp [exitCode, codeStarted, codeNothing, codeStore]
 
-/-- The claim line: the host, the item's name, the store's message and generation, when it was enqueued (`null` when unknown), and the item's body. -/
-def claimLine (host name : String) (msg gen : Nat) (enq : Option Nat) (body : Json) : Json :=
+/-- The claim line: the host, the item's name, the store's message and generation, when it was enqueued (`null` when unknown), the database clock (`dbNow`, `null` when unknown), and the item's body. -/
+def claimLine (host name : String) (msg gen : Nat) (enq : Option Nat) (body : Json) (dbNow : Option Nat := none) : Json :=
   Json.mkObj [("claimed", Json.str name), ("host", Json.str host), ("msg", toJson msg), ("gen", toJson gen),
-    ("enq", match enq with | some n => toJson n | none => Json.null), ("body", body)]
+    ("enq", match enq with | some n => toJson n | none => Json.null),
+    ("dbNow", match dbNow with | some n => toJson n | none => Json.null), ("body", body)]
 
-private theorem claimLine_get (host name : String) (msg gen : Nat) (enq : Option Nat) (body : Json) (k : String) (v : Json)
+private theorem claimLine_get (host name : String) (msg gen : Nat) (enq : Option Nat) (body : Json) (dbNow : Option Nat) (k : String) (v : Json)
     (hm : (k, v) ∈ [("claimed", Json.str name), ("host", Json.str host), ("msg", toJson msg), ("gen", toJson gen),
-      ("enq", match enq with | some n => toJson n | none => Json.null), ("body", body)]) :
-    (claimLine host name msg gen enq body).getObjVal? k = .ok v :=
-  LungSpec.Records.mkObj_get _ ["claimed", "host", "msg", "gen", "enq", "body"] rfl (by decide) hm
+      ("enq", match enq with | some n => toJson n | none => Json.null),
+      ("dbNow", match dbNow with | some n => toJson n | none => Json.null), ("body", body)]) :
+    (claimLine host name msg gen enq body dbNow).getObjVal? k = .ok v :=
+  LungSpec.Records.mkObj_get _ ["claimed", "host", "msg", "gen", "enq", "dbNow", "body"] rfl (by decide) hm
 
 /-- **The claim carries the item's name verbatim.** -/
-theorem claimLine_name (host name : String) (msg gen : Nat) (enq : Option Nat) (body : Json) :
-    (claimLine host name msg gen enq body).getObjVal? "claimed" = .ok (Json.str name) :=
-  claimLine_get _ _ _ _ _ _ _ _ (by simp)
+theorem claimLine_name (host name : String) (msg gen : Nat) (enq : Option Nat) (body : Json) (dbNow : Option Nat := none) :
+    (claimLine host name msg gen enq body dbNow).getObjVal? "claimed" = .ok (Json.str name) :=
+  claimLine_get _ _ _ _ _ _ _ _ _ (by simp)
 
 /-- **The claim carries the store's message verbatim.** -/
-theorem claimLine_msg (host name : String) (msg gen : Nat) (enq : Option Nat) (body : Json) :
-    (claimLine host name msg gen enq body).getObjVal? "msg" = .ok (toJson msg) :=
-  claimLine_get _ _ _ _ _ _ _ _ (by simp)
+theorem claimLine_msg (host name : String) (msg gen : Nat) (enq : Option Nat) (body : Json) (dbNow : Option Nat := none) :
+    (claimLine host name msg gen enq body dbNow).getObjVal? "msg" = .ok (toJson msg) :=
+  claimLine_get _ _ _ _ _ _ _ _ _ (by simp)
 
 /-- **The claim carries the generation (the fencing token) verbatim.** -/
-theorem claimLine_gen (host name : String) (msg gen : Nat) (enq : Option Nat) (body : Json) :
-    (claimLine host name msg gen enq body).getObjVal? "gen" = .ok (toJson gen) :=
-  claimLine_get _ _ _ _ _ _ _ _ (by simp)
+theorem claimLine_gen (host name : String) (msg gen : Nat) (enq : Option Nat) (body : Json) (dbNow : Option Nat := none) :
+    (claimLine host name msg gen enq body dbNow).getObjVal? "gen" = .ok (toJson gen) :=
+  claimLine_get _ _ _ _ _ _ _ _ _ (by simp)
 
 /-- **The claim carries the item's body and the host's name verbatim.** -/
-theorem claimLine_body (host name : String) (msg gen : Nat) (enq : Option Nat) (body : Json) :
-    (claimLine host name msg gen enq body).getObjVal? "body" = .ok body ∧
-    (claimLine host name msg gen enq body).getObjVal? "host" = .ok (Json.str host) :=
-  ⟨claimLine_get _ _ _ _ _ _ _ _ (by simp), claimLine_get _ _ _ _ _ _ _ _ (by simp)⟩
+theorem claimLine_body (host name : String) (msg gen : Nat) (enq : Option Nat) (body : Json) (dbNow : Option Nat := none) :
+    (claimLine host name msg gen enq body dbNow).getObjVal? "body" = .ok body ∧
+    (claimLine host name msg gen enq body dbNow).getObjVal? "host" = .ok (Json.str host) :=
+  ⟨claimLine_get _ _ _ _ _ _ _ _ _ (by simp), claimLine_get _ _ _ _ _ _ _ _ _ (by simp)⟩
+
+/-- **The claim carries `enq` and `dbNow` verbatim (or `null` when absent).** -/
+theorem claimLine_times (host name : String) (msg gen : Nat) (enq dbNow : Option Nat) (body : Json) :
+    (claimLine host name msg gen enq body dbNow).getObjVal? "enq" = .ok (match enq with | some n => toJson n | none => Json.null) ∧
+    (claimLine host name msg gen enq body dbNow).getObjVal? "dbNow" = .ok (match dbNow with | some n => toJson n | none => Json.null) :=
+  ⟨claimLine_get _ _ _ _ _ _ _ _ _ (by simp), claimLine_get _ _ _ _ _ _ _ _ _ (by simp)⟩
+
+theorem claimLine_times_witness :
+    (claimLine "h1" "i1" 9 1 (some 1000) Json.null (some 2000)).getObjVal? "enq" = .ok (toJson (1000 : Nat)) ∧
+    (claimLine "h1" "i1" 9 1 (some 1000) Json.null (some 2000)).getObjVal? "dbNow" = .ok (toJson (2000 : Nat)) ∧
+    (claimLine "h1" "i1" 9 1 none Json.null none).getObjVal? "dbNow" = .ok Json.null := by
+  exact ⟨claimLine_get _ _ _ _ _ _ _ _ _ (by simp), claimLine_get _ _ _ _ _ _ _ _ _ (by simp), claimLine_get _ _ _ _ _ _ _ _ _ (by simp)⟩
 
 /-- What the process does when the tick has ended: the exit code, the line on stdout, the line on stderr. -/
 structure Exit where
@@ -405,36 +419,36 @@ structure Exit where
   err : Option String
   deriving DecidableEq, Repr
 
-/-- **The end of a tick, as the process shows it.** `claimed` is the item's name and body as the store has them (empty when the tick started nothing); `enq` is when it was enqueued. -/
-def settle (host : String) (ended : TickResult) (claimed : Option (String × Json)) (enq : Option Nat) : Exit :=
+/-- **The end of a tick, as the process shows it.** `claimed` is the item's name and body as the store has them (empty when the tick started nothing); `enq` is when it was enqueued; `dbNow` is the database clock at claim. -/
+def settle (host : String) (ended : TickResult) (claimed : Option (String × Json)) (enq : Option Nat) (dbNow : Option Nat := none) : Exit :=
   match ended with
   | .started _ msg gen =>
     let c := claimed.getD ("", Json.null)
-    { code := exitCode ended, out := some (claimLine host c.1 msg gen enq c.2).compress, err := none }
+    { code := exitCode ended, out := some (claimLine host c.1 msg gen enq c.2 dbNow).compress, err := none }
   | .skipped => { code := exitCode ended, out := none, err := some "dispatch: skipped: this host has no headroom" }
   | .idle => { code := exitCode ended, out := none, err := some "dispatch: idle: nothing to claim" }
   | .storeUnreachable => { code := exitCode ended, out := none, err := some "dispatch: the queue is unreachable (nothing started)" }
 
-/-- **The exit code is a function of the end alone**: the host, the claim and the enqueue time do not move it. -/
-theorem settle_code (host : String) (r : TickResult) (c : Option (String × Json)) (enq : Option Nat) :
-    (settle host r c enq).code = exitCode r := by
+/-- **The exit code is a function of the end alone**: the host, the claim and the timestamps do not move it. -/
+theorem settle_code (host : String) (r : TickResult) (c : Option (String × Json)) (enq : Option Nat) (dbNow : Option Nat := none) :
+    (settle host r c enq dbNow).code = exitCode r := by
   cases r <;> rfl
 
 /-- **A started tick prints exactly the claim line**, built from the store's message and generation, and nothing on stderr; any other end prints nothing on stdout. -/
-theorem settle_started_out (host : String) (i : Pool.ItemId) (msg gen : Nat) (c : Option (String × Json)) (enq : Option Nat) :
-    settle host (.started i msg gen) c enq =
-      { code := 0, out := some (claimLine host (c.getD ("", Json.null)).1 msg gen enq (c.getD ("", Json.null)).2).compress, err := none } := rfl
+theorem settle_started_out (host : String) (i : Pool.ItemId) (msg gen : Nat) (c : Option (String × Json)) (enq : Option Nat) (dbNow : Option Nat := none) :
+    settle host (.started i msg gen) c enq dbNow =
+      { code := 0, out := some (claimLine host (c.getD ("", Json.null)).1 msg gen enq (c.getD ("", Json.null)).2 dbNow).compress, err := none } := rfl
 
-theorem settle_quiet (host : String) (r : TickResult) (c : Option (String × Json)) (enq : Option Nat) (h : ∀ i m g, r ≠ .started i m g) :
-    (settle host r c enq).out = none := by
+theorem settle_quiet (host : String) (r : TickResult) (c : Option (String × Json)) (enq : Option Nat) (dbNow : Option Nat := none) (h : ∀ i m g, r ≠ .started i m g) :
+    (settle host r c enq dbNow).out = none := by
   cases r with
   | started i m g => exact absurd rfl (h i m g)
   | _ => rfl
 
 /-- The witnesses: a won claim exits 0 and prints; no headroom and an empty queue exit 10; an unreachable store exits 3. -/
 theorem settle_witness :
-    (settle "h1" (.started 7 9 1) (some ("b", Json.null)) (some 1000)).code = 0 ∧
-    (settle "h1" (.started 7 9 1) (some ("b", Json.null)) (some 1000)).out.isSome ∧
+    (settle "h1" (.started 7 9 1) (some ("b", Json.null)) (some 1000) (some 2000)).code = 0 ∧
+    (settle "h1" (.started 7 9 1) (some ("b", Json.null)) (some 1000) (some 2000)).out.isSome ∧
     (settle "h1" .skipped none none).code = 10 ∧ (settle "h1" .idle none none).code = 10 ∧
     (settle "h1" .storeUnreachable none none).code = 3 := by decide
 
