@@ -226,7 +226,7 @@
           <h3>New Project</h3>
           <p class="muted">Admitted via <code>ProjectAdmission</code> (Problem → Goal → Initiative → Causal link) and persisted to Postgres.</p>
         </div>
-        <button type="button" class="btn-ghost btn-sm" onclick={handleClose} disabled={saving}>Close</button>
+        <button type="button" class="btn-ghost btn-sm close-btn" onclick={handleClose} disabled={saving} aria-label="Close">Close</button>
       </div>
 
       {#if formError}

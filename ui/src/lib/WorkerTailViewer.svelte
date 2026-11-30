@@ -217,7 +217,7 @@
         <h4>Live Worker Tail · <span class="mono">{itemId}</span></h4>
       </div>
       {#if onClose}
-        <button type="button" class="btn-ghost btn-sm" onclick={onClose}>Close tail</button>
+        <button type="button" class="btn-ghost btn-sm close-btn" onclick={onClose} aria-label="Close">Close</button>
       {/if}
     </div>
 

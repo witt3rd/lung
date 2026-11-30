@@ -357,7 +357,7 @@
           <h2>Edit {editingProject.project}</h2>
           <p class="muted">Validated via <code>POST /v1/commands/providers-import</code> before saving.</p>
         </div>
-        <button type="button" class="btn-ghost btn-sm" onclick={() => (editingProject = null)} disabled={saving}>Close</button>
+        <button type="button" class="btn-ghost btn-sm close-btn" onclick={() => (editingProject = null)} disabled={saving} aria-label="Close">Close</button>
       </div>
 
       {#if validationError}

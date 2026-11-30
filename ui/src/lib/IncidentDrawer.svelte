@@ -258,7 +258,7 @@
             <h3>{incidentId ? `Incident ${incidentId}` : `Task ${itemId}`}</h3>
           {/if}
         </div>
-        <button type="button" class="btn-ghost btn-sm" onclick={onClose}>Close</button>
+        <button type="button" class="btn-ghost btn-sm close-btn" onclick={onClose} aria-label="Close">Close</button>
       </div>
 
       {#if loading}

@@ -216,14 +216,32 @@ input, select {
   display: flex;
   justify-content: space-between;
   align-items: flex-start;
-  gap: 16px;
+  gap: 12px 16px;
   flex-wrap: wrap;
   min-width: 0;
   overflow-wrap: break-word;
   word-break: normal;
 }
 .panel-head > * { min-width: 0; }
+.panel-head > :first-child { flex: 1 1 auto; }
 .panel-head p { margin: 0; font-size: 13px; }
+/* Keep close buttons consistently anchored in the top-right corner of every drawer, modal, and panel */
+.panel-head:has(> .close-btn),
+.drawer > .panel-head,
+.modal-card > .panel-head,
+.tail-panel > .panel-head {
+  flex-wrap: nowrap;
+  align-items: flex-start;
+}
+.close-btn,
+.drawer > .panel-head > button:last-child,
+.modal-card > .panel-head > button:last-child,
+.tail-panel > .panel-head > button:last-child {
+  flex-shrink: 0;
+  margin-left: auto;
+  align-self: flex-start;
+  white-space: nowrap;
+}
 
 .filters {
   display: flex;

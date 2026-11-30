@@ -172,7 +172,7 @@
           <h3>{shortTaskTitle(selectedItem.title, 100)}</h3>
           <div class="muted mono">{selectedItem.id}</div>
         </div>
-        <button type="button" class="btn-ghost btn-sm" onclick={() => (selectedItem = null)}>Close</button>
+        <button type="button" class="btn-ghost btn-sm close-btn" onclick={() => (selectedItem = null)} aria-label="Close">Close</button>
       </div>
 
       {#if taskPromptBody(selectedItem.prompt, selectedItem.title)}

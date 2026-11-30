@@ -148,7 +148,7 @@
           <h3>{detail?.question ?? summary?.title ?? "Decision"}</h3>
           <div class="muted mono">{askId}</div>
         </div>
-        <button type="button" class="btn-ghost btn-sm" onclick={onClose}>Close</button>
+        <button type="button" class="btn-ghost btn-sm close-btn" onclick={onClose} aria-label="Close">Close</button>
       </div>
 
       {#if loading}

@@ -397,7 +397,7 @@
     <form class="modal-card" onsubmit={saveForm}>
       <div class="panel-head">
         <h3>{editingExisting ? "Edit Goal" : "New Goal"}</h3>
-        <button type="button" class="btn-ghost btn-sm" onclick={closeModal} disabled={savingForm}>Close</button>
+        <button type="button" class="btn-ghost btn-sm close-btn" onclick={closeModal} disabled={savingForm} aria-label="Close">Close</button>
       </div>
 
       {#if formError}

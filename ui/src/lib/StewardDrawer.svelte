@@ -34,7 +34,7 @@
           </div>
           <h3>Contextual Steward Chat</h3>
         </div>
-        <button type="button" class="btn-ghost btn-sm" onclick={onClose}>Close</button>
+        <button type="button" class="btn-ghost btn-sm close-btn" onclick={onClose} aria-label="Close">Close</button>
       </div>
 
       <StewardChat
