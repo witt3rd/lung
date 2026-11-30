@@ -1,7 +1,6 @@
 import Lung.Env
 import Lung.Spend
 import Lung.Instances
-import LungSpec.JsonBridge
 import Std.Time
 /-! # The model-call handler (decision 0007): one call, answered by events
 
@@ -18,7 +17,7 @@ namespace Lung.Interp
 tool list's names and each tool's own schema verdict; `replyCalls` numbers them; this asks the ports and stores the arguments that are to run, through `put`. -/
 def storeCalls (put : String → IO Payload) (tools : Array Lung.Ports.ToolPort) (base : Nat) (native : Array Lung.Native.Call) : IO (List ToolCall) := do
   let names := tools.toList.map (·.name)
-  let valid (slot : Nat) (j : LeanJson.Compat.Json) : Bool := (tools[slot]?.map (·.valid (LungSpec.JsonBridge.toLean j))).getD false
+  let valid (slot : Nat) (j : LeanJson.Compat.Json) : Bool := (tools[slot]?.map (·.valid j)).getD false
   let mut found : List (Nat × Bool × Option Nat) := []
   for c in native do
     let (tool, ok, text) := callCheck names valid c

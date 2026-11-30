@@ -27,8 +27,8 @@ def oldBody (model : String) (maxTokens : Option Nat) (msgs : Array (String × S
   (Json.mkObj (base ++ extra)).compress
 
 /-- The new body: the library's bytes through the pinned parser. -/
-def newBody (model : String) (maxTokens : Option Nat) (msgs : Array LungSpec.Stored.Msg) (tools : Option Json) (toolsOff stream : Bool) : String :=
-  LungSpec.WireRequest.body model maxTokens msgs (LungSpec.WireRequest.toolList Lung.Native.parseData (tools.map LungSpec.JsonBridge.ofLean)) toolsOff stream
+def newBody (model : String) (maxTokens : Option Nat) (msgs : Array LungSpec.Stored.Msg) (tools : Option LeanJson.Compat.Json) (toolsOff stream : Bool) : String :=
+  LungSpec.WireRequest.body model maxTokens msgs (LungSpec.WireRequest.toolList Lung.Native.parseData tools) toolsOff stream
 
 /-- Two bodies are the same request: the same JSON value. -/
 def sameJson (a b : String) : Bool :=
@@ -47,10 +47,14 @@ def contexts : List (Array LungSpec.Stored.Msg) :=
    #[.text "assistant" "é \"quoted\"\n", .text "system" ""]]
 
 /-- Every tool declaration lung ships (the python tool, the finish tool, recall; the fleet's and the chief's verbs were retired with their handlers: decision 0049), and the sets of them. -/
-def shipped : Array Json :=
-  ((LungSpec.JsonBridge.toLean Lung.Native.tools).getArr?.toOption.getD #[]) ++ #[(LungSpec.JsonBridge.toLean LungSpec.Outcome.schema), (LungSpec.JsonBridge.toLean LungSpec.ToolPorts.recallSchema)]
+def shipped : Array LeanJson.Compat.Json :=
+  (Lung.Native.tools.getArr?.toOption.getD #[]) ++ #[LungSpec.Outcome.schema, LungSpec.ToolPorts.recallSchema]
 
-def toolSets : List (Option Json) := [none, some (Json.arr shipped), some (Json.arr #[shipped[0]!]), some (LungSpec.JsonBridge.toLean Lung.Native.tools)]
+def shippedLean : Array Json := shipped.map LungSpec.JsonBridge.toLean
+
+def toolSets : List (Option LeanJson.Compat.Json) := [none, some (LeanJson.Compat.Json.arr shipped), some (LeanJson.Compat.Json.arr #[shipped[0]!]), some Lung.Native.tools]
+
+def toolSetsLean : List (Option Json) := [none, some (Json.arr shippedLean), some (Json.arr #[shippedLean[0]!]), some (LungSpec.JsonBridge.toLean Lung.Native.tools)]
 
 def oldRetry (e : String) : Bool :=
   let (f, msg) := WireError.classify e
@@ -68,22 +72,22 @@ def selfTest : IO UInt32 := do
     pure (if c then 0 else 1)
   for ctx in contexts do
     for mt in [none, some 0, some 4000] do
-      for t in toolSets do
+      for (tc, tl) in toolSets.zip toolSetsLean do
         for off in [true, false] do
           for s in [true, false] do
             n := n + 1
-            bad := bad + (← chk s!"body of {ctx.size} blocks, max {mt}, tools {t.isSome}, off {off}, stream {s}" (sameJson (newBody "m" mt ctx t off s) (oldBody "m" mt (ctx.map Lung.ReplyCheck.msgPair) t off s)))
+            bad := bad + (← chk s!"body of {ctx.size} blocks, max {mt}, tools {tc.isSome}, off {off}, stream {s}" (sameJson (newBody "m" mt ctx tc off s) (oldBody "m" mt (ctx.map Lung.ReplyCheck.msgPair) tl off s)))
   -- every tool lung ships is a declaration the library writes: none is left out
   n := n + 1
-  bad := bad + (← chk "every shipped tool is declared" ((LungSpec.WireRequest.toolList Lung.Native.parseData (some (LungSpec.JsonBridge.ofLean (Json.arr shipped)))).length == shipped.size))
+  bad := bad + (← chk "every shipped tool is declared" ((LungSpec.WireRequest.toolList Lung.Native.parseData (some (LeanJson.Compat.Json.arr shipped))).length == shipped.size))
   -- the order is the library's, fixed: the model, then the messages
   n := n + 1
   bad := bad + (← chk "the members come in the library's order" ((newBody "m" none contexts[1]! none false true).startsWith "{\"model\":\"m\",\"messages\":[{\"role\":\"system\",\"content\":\"sys\"}],\"stream\":true,\"stream_options\":{\"include_usage\":true}}"))
   -- the deliberate differences
-  let nt := newBody "m" none contexts[1]! (some (Json.arr #[Json.mkObj [("type", "function")], shipped[0]!])) true false
+  let nt := newBody "m" none contexts[1]! (some (LeanJson.Compat.Json.arr #[LeanJson.Compat.Json.mkObj [("type", "function")], shipped[0]!])) true false
   n := n + 1
   bad := bad + (← chk "a tool entry that is no declaration is left out, the rest declared, tool_choice none" ((nt.splitOn "\"name\":\"python\"").length == 2 && (nt.splitOn "\"tool_choice\":\"none\"").length == 2 && (nt.splitOn "\"type\":\"function\"").length == 2))
-  let ne := newBody "m" none contexts[1]! (some (Json.arr #[])) true false
+  let ne := newBody "m" none contexts[1]! (some (LeanJson.Compat.Json.arr #[])) true false
   n := n + 1
   bad := bad + (← chk "no tools: no tools member and no tool_choice" ((ne.splitOn "tools").length == 1 && (ne.splitOn "tool_choice").length == 1))
   let nc := newBody "m" none #[.asst "" #[]] none false false

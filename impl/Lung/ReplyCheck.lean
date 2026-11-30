@@ -109,7 +109,7 @@ def oldCalls (put : String → IO Payload) (tools : Array Lung.Ports.ToolPort) (
   for i in [0:native.size] do
     let c := native[i]!
     let idx? := tools.findIdx? (·.name == c.name)
-    let args ← match idx?, (Json.parse c.args).toOption with
+    let args ← match idx?, (LeanJson.Compat.Json.parse c.args).toOption with
       | some idx, some j =>
         if tools[idx]!.valid j then (match ← put c.args with | .ref h _ => pure h | .failure _ => pure 0) else pure 0
       | _, _ => pure 0
@@ -193,8 +193,8 @@ def selfTest : IO UInt32 := do
           for w in [0, 8, 64, 1000] do
             if LungSpec.Reply.replyText req w c != (if handoff then (c.take (3 * (w / 8) - 3)).toString else c) then bad := bad + 1; IO.eprintln s!"[reply check] replyText differs"
   -- the calls of a reply, over tool lists, argument texts and a store that sometimes refuses
-  let mk (name : String) (valid : Json → Bool) : Lung.Ports.ToolPort := { name, schema := Json.null, valid, run := fun _ => pure (false, "") }
-  let needsCode := fun (j : Json) => ((j.getObjVal? "code").toOption.bind (·.getStr?.toOption)).isSome
+  let mk (name : String) (valid : LeanJson.Compat.Json → Bool) : Lung.Ports.ToolPort := { name, schema := LeanJson.Compat.Json.null, valid, run := fun _ => pure (false, "") }
+  let needsCode := fun (j : LeanJson.Compat.Json) => ((j.getObjVal? "code").toOption.bind (·.getStr?.toOption)).isSome
   let toolLists : List (Array Lung.Ports.ToolPort) := [#[], #[mk "python" needsCode], #[mk "python" needsCode, mk "recall" (fun _ => true)],
     #[mk "a" (fun _ => false), mk "a" (fun _ => true), mk "b" needsCode]]
   let argTexts := ["{\"code\":\"1\"}", "{}", "not json", "", "{\"code\":1}", "[1]", "{\"handle\":2}"]
