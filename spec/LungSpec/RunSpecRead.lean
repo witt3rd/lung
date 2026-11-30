@@ -8,7 +8,7 @@ environment object becomes members, and how the worker's own numbers are read. T
 * **A required field is required.** `read` refuses a spec that lacks one with `Refusal.missing` naming it (`read_missing_worker` for the first read, `readWorker_missing_command` for the worker's own, `req_missing` for the step they
   all share) and a field of the wrong type with the matching typed refusal (`nat_notNat`, `str_notString`, `strs_notList`). `deadlineMs` is the one optional field: absent, or not a whole number, it is no deadline.
 * **The worker's environment** is the object's pairs, in the object's order, a string as `some`, `null` as `none` (`envVal_str`, `envVal_null`) and any other value a refusal naming the variable (`envVal_other`).
-* **A number the worker did not report is none, never 0** (`numField_absent`, `numField_notNumber`, `telemetryOf_none`, `telemetryOf_absent`); a number it did report is carried exactly (`numField_carried`).
+* **A number or boolean the worker did not report is none, never 0 or false** (`numField_absent`, `numField_notNumber`, `boolField_absent`, `boolField_notBool`, `telemetryOf_none`, `telemetryOf_absent`, `telemetryOf_tokens_exact_absent`); one it did report is carried exactly (`numField_carried`, `boolField_carried`, `telemetryOf_tokens_exact_carried`).
 * `Refusal.text` is the one place a refusal becomes the words the CLI prints (and exits 2 with).
 
 Not proved: that `LeanJson.Compat.Json.getObjVal?`/`getNat?` read JSON as the grammar says (the library's own contract), nor the CLI's binding of the result to the supervisor (the suite `Lung.DispatchRunCliCheck` runs it against fake workers). -/
@@ -73,6 +73,10 @@ def deadlineOf (j : Json) : Option Nat :=
 def numField (j : Json) (k : String) : Option Nat :=
   match j.getObjVal? k with | .ok v => v.getNat?.toOption | .error _ => none
 
+/-- A worker's boolean: the field when it is a boolean, none when it is absent or of another type. -/
+def boolField (j : Json) (k : String) : Option Bool :=
+  match j.getObjVal? k with | .ok v => v.getBool?.toOption | .error _ => none
+
 /-- The worker's own numbers, as it printed them: a field it did not print is none. -/
 def telemetryOf (j : Option Json) : LungSpec.PoolEvent.Telemetry :=
   match j with
@@ -80,7 +84,9 @@ def telemetryOf (j : Option Json) : LungSpec.PoolEvent.Telemetry :=
   | some j =>
     let rt := LungSpec.PoolEvent.RouteInfo.ofBody j
     { spent := numField j "spent", rounds := numField j "rounds", calls := numField j "calls", promptTokens := numField j "promptTokens",
-      cachedTokens := numField j "cachedTokens", commit := match j.getObjVal? "commit" with | .ok (.str s) => some s | _ => none,
+      cachedTokens := numField j "cachedTokens", completionTokens := numField j "completionTokens",
+      reasoningTokens := numField j "reasoningTokens", spentExact := boolField j "spentExact",
+      commit := match j.getObjVal? "commit" with | .ok (.str s) => some s | _ => none,
       stages := LungSpec.PoolEvent.Stages.ofBody j,
       routeClass := rt.routeClass, routeReasoning := rt.routeReasoning, model := rt.model }
 
@@ -196,10 +202,43 @@ theorem numField_carried (j : Json) (k : String) (v : Json) (n : Nat) (h : j.get
 /-- A worker that printed no numbers has none. -/
 theorem telemetryOf_none : telemetryOf none = {} := rfl
 
+/-- A boolean the worker did not report is none: never false. -/
+theorem boolField_absent (j : Json) (k : String) (e : String) (h : j.getObjVal? k = .error e) : boolField j k = none := by
+  simp [boolField, h]
+
+/-- A field that is not a boolean is none: never false. -/
+theorem boolField_notBool (j : Json) (k : String) (v : Json) (h : j.getObjVal? k = .ok v) (hn : ∀ b, v.getBool? ≠ .ok b) : boolField j k = none := by
+  simp only [boolField, h]
+  cases hv : v.getBool? with
+  | ok b => exact absurd hv (hn b)
+  | error e => rfl
+
+/-- A boolean the worker reported is carried exactly. -/
+theorem boolField_carried (j : Json) (k : String) (v : Json) (b : Bool) (h : j.getObjVal? k = .ok v) (hb : v.getBool? = .ok b) : boolField j k = some b := by
+  simp [boolField, h, hb]; rfl
+
 /-- A worker that printed an object without the field has none for it (spent, here; the others are read the same way). -/
 theorem telemetryOf_absent (j : Json) (e : String) (h : j.getObjVal? "spent" = .error e) : (telemetryOf (some j)).spent = none := by
   show numField j "spent" = none
   exact numField_absent j "spent" e h
+
+/-- An old worker report without `completionTokens`, `reasoningTokens`, or `spentExact` has `none` for each. -/
+theorem telemetryOf_tokens_exact_absent (j : Json) (ec er ee : String)
+    (hc : j.getObjVal? "completionTokens" = .error ec)
+    (hr : j.getObjVal? "reasoningTokens" = .error er)
+    (he : j.getObjVal? "spentExact" = .error ee) :
+    let t := telemetryOf (some j)
+    t.completionTokens = none ∧ t.reasoningTokens = none ∧ t.spentExact = none :=
+  ⟨numField_absent j "completionTokens" ec hc, numField_absent j "reasoningTokens" er hr, boolField_absent j "spentExact" ee he⟩
+
+/-- A worker report with `completionTokens`, `reasoningTokens`, and `spentExact` carries them exactly. -/
+theorem telemetryOf_tokens_exact_carried (j : Json) (vc vr ve : Json) (c r : Nat) (ex : Bool)
+    (hc : j.getObjVal? "completionTokens" = .ok vc) (hcn : vc.getNat? = .ok c)
+    (hr : j.getObjVal? "reasoningTokens" = .ok vr) (hrn : vr.getNat? = .ok r)
+    (he : j.getObjVal? "spentExact" = .ok ve) (heb : ve.getBool? = .ok ex) :
+    let t := telemetryOf (some j)
+    t.completionTokens = some c ∧ t.reasoningTokens = some r ∧ t.spentExact = some ex :=
+  ⟨numField_carried j "completionTokens" vc c hc hcn, numField_carried j "reasoningTokens" vr r hr hrn, boolField_carried j "spentExact" ve ex he heb⟩
 
 /-- A worker report without `route` has none for `routeClass`, `routeReasoning`, and `model`. -/
 theorem telemetryOf_route_absent (j : Json) (e : String) (h : j.getObjVal? "route" = .error e) :
@@ -237,5 +276,18 @@ example : (telemetryOf (some (Json.mkObj []))).spent = none := by decide
 example :
     let rj := Json.mkObj [("rounds", 2), ("route", Json.mkObj [("class", "fast"), ("reasoning", "low"), ("model", "m1")])]
     telemetryOf (some rj) = { rounds := some 2, routeClass := some "fast", routeReasoning := some "low", model := some "m1" } := by decide +kernel
+example :
+    let rj := Json.mkObj [("spent", 100), ("rounds", 2), ("calls", 4), ("promptTokens", 500), ("cachedTokens", 200),
+      ("completionTokens", 75), ("reasoningTokens", 25), ("spentExact", true)]
+    telemetryOf (some rj) =
+      { spent := some 100, rounds := some 2, calls := some 4, promptTokens := some 500,
+        cachedTokens := some 200, completionTokens := some 75, reasoningTokens := some 25, spentExact := some true } := by decide +kernel
+example :
+    let rj := Json.mkObj [("spent", 100), ("spentExact", false)]
+    telemetryOf (some rj) = { spent := some 100, spentExact := some false } := by decide +kernel
+example :
+    let rj := Json.mkObj [("completionTokens", "bad"), ("reasoningTokens", Json.null), ("spentExact", 1)]
+    let t := telemetryOf (some rj)
+    t.completionTokens = none ∧ t.reasoningTokens = none ∧ t.spentExact = none := by decide +kernel
 
 end LungSpec.RunSpecRead
