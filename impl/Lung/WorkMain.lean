@@ -347,13 +347,12 @@ def run (c : Ctx) : IO UInt32 := do
     say c s!"ORCH {c.id}: exit {code} in {((← nowMs) - t1) / 1000}s, landed {landed}"
     -- the telemetry of the orchestration (`LungSpec.TelemetryLifecycle`): the journal's projection, then the end's own events
     Lung.TelemetrySpool.emitJournal c.spool rte.model t1 journal
-    let reportL := report.map JsonBridge.toLean
     Lung.TelemetrySpool.emit c.spool (TelemetryLifecycle.mEnd report code.toNat)
     if landed then IO.FS.writeFile s!"{runDir c}/landed" "\n"
     made := { made with landed }
     let fusePico := (plan.spec.getObjValAs? Nat "fuse").toOption.getD 0
-    let escOpt := Spend.escalationOfReport c.id project fusePico reportL
-      (if Spend.isFuseReport reportL then some (RegisterView.deterministicUuid s!"hardcap:{project}:{c.id}") else none)
+    let escOpt := Spend.escalationOfReport c.id project fusePico report
+      (if Spend.isFuseReport report then some (RegisterView.deterministicUuid s!"hardcap:{project}:{c.id}") else none)
     let mut rep := WorkRun.passOn report
     if let some esc := escOpt then
       IO.FS.writeFile s!"{scratch}/escalation.json" (esc.toJson.compress ++ "\n")
@@ -377,7 +376,7 @@ def run (c : Ctx) : IO UInt32 := do
         match ← Lung.PoolQueue.run conn Spend.insertEscalationAskSql vars with
         | .error e => say c s!"escalation ask failed for {c.id}: {e.message}"
         | .ok _ => say c s!"escalation ask opened for {c.id}: {askId}"
-      rep := rep.map (fun j => JsonBridge.ofLean (Spend.attachEscalation (JsonBridge.toLean j) esc))
+      rep := rep.map (fun j => Spend.attachEscalation j esc)
     -- the stages (`PoolEvent.stagedReport`) and route (`PoolEvent.RouteInfo.into`): the trace is read before the scratch is destroyed, the report is written after the cleanup it times
     let trace ← readOpt (OrchestrateMainRead.tracePath scratch)
     let tEnd ← nowMs

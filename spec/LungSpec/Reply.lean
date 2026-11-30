@@ -1,4 +1,4 @@
-import Lean.Data.Json
+import LeanJson.Compat
 import LungSpec.Stored
 import LungSpec.RoleGuard
 import LungSpec.Turn
@@ -380,7 +380,7 @@ namespace LungSpec.ModelPlan
 open LungSpec LungSpec.System LungSpec.Reply
 open LungSpec.Stored (Call)
 open LungSpec.RoleGuard (profileOf)
-open Lean (Json)
+open LeanJson.Compat (Json)
 
 /-! ## The request -/
 

@@ -183,7 +183,7 @@ def selfTest : IO UInt32 := do
   if roleVar != "LUNG_ROLE" || agentKindVar != "LUNG_AGENT_KIND" || profileVar != "LUNG_AUTH_PROFILE" || providerVar != "LUNG_PROVIDER" || modelVar != "LUNG_MODEL"
       || modelVarOf .crew != "LUNG_MODEL_CREW" then fail "variable names"; bad := bad + 1
   -- the handler's tool check: a schema consulted only for a tool that exists
-  let valid : Nat → Json → Bool := fun _ _ => true
+  let valid : Nat → LeanJson.Compat.Json → Bool := fun _ _ => true
   if (callCheck ["a", "b"] valid ⟨"i", "b", "{}"⟩) != (2, true, some "{}") || (callCheck ["a"] valid ⟨"i", "z", "{}"⟩) != (0, false, none)
       || (callCheck ["a"] valid ⟨"i", "a", "nope"⟩) != (1, false, none) then fail "call check values"; bad := bad + 1
   if bad == 0 then IO.println s!"model plans (request, messages, outcomes, drift, route): {n} cases, byte-identical to the old handlers"

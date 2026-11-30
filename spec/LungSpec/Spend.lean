@@ -1,4 +1,4 @@
-import Lean.Data.Json
+import LeanJson.Compat
 import LungSpec.Judge
 /-! # Spend: money, exactly; an allowance that scales; a fuse nothing extends; and a judge that asks
 
@@ -553,7 +553,7 @@ theorem hardCapEscalation_witness :
 /-! ### Wiring helpers: typed JSON, `lung.asks` SQL, and fuse detection -/
 
 /-- Whether a worker report's outcome is a hard-cap stop (`outcome.outcome = "blocked"` and `outcome.kind = "fuse"`). -/
-def isFuseReport (report : Option Lean.Json) : Bool :=
+def isFuseReport (report : Option LeanJson.Compat.Json) : Bool :=
   match report with
   | some j =>
     match j.getObjVal? "outcome" with
@@ -565,11 +565,11 @@ def isFuseReport (report : Option Lean.Json) : Bool :=
   | none => false
 
 /-- Extract `spent` (in picodollars) from an orchestrator report, if present as a natural number. -/
-def reportSpent? (report : Option Lean.Json) : Option Pico :=
+def reportSpent? (report : Option LeanJson.Compat.Json) : Option Pico :=
   report.bind fun j => match j.getObjVal? "spent" with | .ok v => v.getNat?.toOption | _ => none
 
 /-- Build a `HardCapEscalation` when a report stopped on `fuse` (`isFuseReport report = true`), else `none`. -/
-def escalationOfReport (itemId projectId : String) (fusePico : Pico) (report : Option Lean.Json)
+def escalationOfReport (itemId projectId : String) (fusePico : Pico) (report : Option LeanJson.Compat.Json)
     (askId : Option String := none) : Option HardCapEscalation :=
   if isFuseReport report then
     some {
@@ -583,26 +583,26 @@ def escalationOfReport (itemId projectId : String) (fusePico : Pico) (report : O
   else none
 
 /-- The three owner choices offered in `lung.asks` when a run hits its hard ceiling (`LUNG_FUSE_USD`). -/
-def escalationOptionsJson : Lean.Json :=
-  Lean.Json.arr #[
-    Lean.Json.mkObj [("id", Lean.Json.str "approve_tranche"), ("label", Lean.Json.str "Approve another tranche")],
-    Lean.Json.mkObj [("id", Lean.Json.str "salvage_and_split"), ("label", Lean.Json.str "Salvage & split")],
-    Lean.Json.mkObj [("id", Lean.Json.str "abandon"), ("label", Lean.Json.str "Abandon")]
+def escalationOptionsJson : LeanJson.Compat.Json :=
+  LeanJson.Compat.Json.arr #[
+    LeanJson.Compat.Json.mkObj [("id", LeanJson.Compat.Json.str "approve_tranche"), ("label", LeanJson.Compat.Json.str "Approve another tranche")],
+    LeanJson.Compat.Json.mkObj [("id", LeanJson.Compat.Json.str "salvage_and_split"), ("label", LeanJson.Compat.Json.str "Salvage & split")],
+    LeanJson.Compat.Json.mkObj [("id", LeanJson.Compat.Json.str "abandon"), ("label", LeanJson.Compat.Json.str "Abandon")]
   ]
 
 /-- Canonical JSON encoding of a `HardCapEscalation` (written to `kept/<id>/escalation.json` and carried in the report). -/
-def HardCapEscalation.toJson (e : HardCapEscalation) : Lean.Json :=
-  Lean.Json.mkObj [
-    ("item_id", Lean.Json.str e.itemId),
-    ("project_id", Lean.Json.str e.projectId),
-    ("patch_dir", Lean.Json.str e.patchDir),
-    ("spent_pico", Lean.toJson e.spentPico),
-    ("fuse_pico", Lean.toJson e.fusePico),
-    ("ask_id", match e.askId with | some id => Lean.Json.str id | none => Lean.Json.null)
+def HardCapEscalation.toJson (e : HardCapEscalation) : LeanJson.Compat.Json :=
+  LeanJson.Compat.Json.mkObj [
+    ("item_id", LeanJson.Compat.Json.str e.itemId),
+    ("project_id", LeanJson.Compat.Json.str e.projectId),
+    ("patch_dir", LeanJson.Compat.Json.str e.patchDir),
+    ("spent_pico", LeanJson.Compat.toJson e.spentPico),
+    ("fuse_pico", LeanJson.Compat.toJson e.fusePico),
+    ("ask_id", match e.askId with | some id => LeanJson.Compat.Json.str id | none => LeanJson.Compat.Json.null)
   ]
 
 /-- Attach `escalation` to a report JSON object (for `lung-work`'s report when a hard-cap stop occurred). -/
-def attachEscalation (report : Lean.Json) (e : HardCapEscalation) : Lean.Json :=
+def attachEscalation (report : LeanJson.Compat.Json) (e : HardCapEscalation) : LeanJson.Compat.Json :=
   match report with
   | .obj m => .obj (m.insert "escalation" e.toJson)
   | other => other
@@ -618,17 +618,17 @@ def insertEscalationAskSql : String :=
 
 /-- **`isFuseReport` is true when the report carries `outcome.outcome = "blocked"` and `outcome.kind = "fuse"`.** -/
 theorem isFuseReport_fuse :
-    isFuseReport (some (Lean.Json.mkObj [
-      ("outcome", Lean.Json.mkObj [("outcome", Lean.Json.str "blocked"), ("kind", Lean.Json.str "fuse")]),
-      ("spent", Lean.toJson (25000000000000 : Pico))
+    isFuseReport (some (LeanJson.Compat.Json.mkObj [
+      ("outcome", LeanJson.Compat.Json.mkObj [("outcome", LeanJson.Compat.Json.str "blocked"), ("kind", LeanJson.Compat.Json.str "fuse")]),
+      ("spent", LeanJson.Compat.toJson (25000000000000 : Pico))
     ])) = true := by decide +kernel
 
 /-- **`isFuseReport` is false for a non-fuse block or `done`.** -/
 theorem isFuseReport_done :
-    isFuseReport (some (Lean.Json.mkObj [("outcome", Lean.Json.mkObj [("outcome", Lean.Json.str "done")])])) = false := by decide +kernel
+    isFuseReport (some (LeanJson.Compat.Json.mkObj [("outcome", LeanJson.Compat.Json.mkObj [("outcome", LeanJson.Compat.Json.str "done")])])) = false := by decide +kernel
 
 /-- **`escalationOfReport` produces a well-formed `HardCapEscalation`** whenever `fusePico > 0` and `isFuseReport report = true`. -/
-theorem escalationOfReport_wellFormed (itemId projectId : String) (fusePico : Pico) (report : Option Lean.Json)
+theorem escalationOfReport_wellFormed (itemId projectId : String) (fusePico : Pico) (report : Option LeanJson.Compat.Json)
     (askId : Option String) (hf : 0 < fusePico) (hr : isFuseReport report = true) :
     ∃ e, escalationOfReport itemId projectId fusePico report askId = some e ∧ e.WellFormed := by
   refine ⟨{ itemId, projectId, patchDir := "kept/" ++ itemId ++ "/",
@@ -638,9 +638,9 @@ theorem escalationOfReport_wellFormed (itemId projectId : String) (fusePico : Pi
 
 /-- Non-vacuity witness: a fuse report produces a well-formed escalation with `spentPico ≥ fusePico` and `kept/<id>/`. -/
 theorem escalationOfReport_witness :
-    let rep := Lean.Json.mkObj [
-      ("outcome", Lean.Json.mkObj [("outcome", Lean.Json.str "blocked"), ("kind", Lean.Json.str "fuse")]),
-      ("spent", Lean.toJson 30000000000000)
+    let rep := LeanJson.Compat.Json.mkObj [
+      ("outcome", LeanJson.Compat.Json.mkObj [("outcome", LeanJson.Compat.Json.str "blocked"), ("kind", LeanJson.Compat.Json.str "fuse")]),
+      ("spent", LeanJson.Compat.toJson 30000000000000)
     ]
     ∃ e, escalationOfReport "item-1" "proj" 25000000000000 (some rep) (some "ask-1") = some e ∧
       e.WellFormed ∧ e.spentPico = 30000000000000 := by
