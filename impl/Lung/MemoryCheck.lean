@@ -1,4 +1,11 @@
-import LungSpec
+import LungSpec.MemoryWire
+import LungSpec.MemoryPlan
+import LungSpec.MemoryRun
+import LungSpec.MemoryTools
+import LungSpec.MemoryRetain
+import LungSpec.MemoryWiring
+import LungSpec.ToolPorts
+import LungSpec.Policy
 import Lung.Memory
 /-! # The memory handler's conformance suite (`Lung.Memory`), against an in-process fake provider and four mutants
 
