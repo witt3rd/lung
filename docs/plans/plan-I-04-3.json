@@ -1,0 +1,36 @@
+{
+  "initiative_id": "daf76b5a-8ece-46cf-8498-57033e894a7c",
+  "initiative_slug": "I-04",
+  "assessment": {
+    "current_state": "Waves 0-2 and I-01-49 cover all remaining LungSpec umbrella imports (15 files still on disk), most pure-Lean *Check deletions (batches 1-4, I-01-49 batch 2, InstructionsCheck, PyStrikeCheck), JailGolden grid trim, MeshMigration/MemberPlan/Basic deletions, and the initial .land/areas.json splits through jail-protected. Remaining on disk outside those waves: impl/Lung/ClassifyTest.lean (46L pure-Lean error-classification table over LungSpec.WireError.classify with zero IO/C-substrate boundary), and 11 area-owned spec/check modules still falling into agent-core in .land/areas.json (6 dispatch-serve specs only reached by queue/steward/work/serve/dispatch, DeploymentManifest/DeploymentManifestCheck, OrchestrateResume, and JailProtectCheck/ShellGlobCheck).",
+    "rationale": "Retiring ClassifyTest by pinning its 24 witnesses directly in LungSpec.WireError removes the last pure-Lean table suite in impl/Lung without touching any in-flight file, and chaining one .land/areas.json item after wave 2 moves the remaining dispatch-serve, orchestrate, and jail-protected specs/checks out of agent-core and drops the deleted ClassifyTest entry.",
+    "priorities": "P0: (1) delete pure-Lean impl/Lung/ClassifyTest.lean and pin its 24 witnesses in spec/LungSpec/WireError.lean, and (2) assign the remaining dispatch-serve, orchestrate, and jail-protected modules out of agent-core in .land/areas.json.",
+    "risks": "Removing ClassifyTest.lean requires updating impl/Lung.lean and impl/Lung/Sim.lean together; editing .land/areas.json concurrently with wave 2 would conflict, so the areas.json item depends explicitly on i04-areas-json-split-jail-protected-and-core-files and i04-delete-classify-test."
+  },
+  "items": [
+    {
+      "slug": "i04-delete-classify-test",
+      "title": "Area split P0 (ClassifyTest): delete redundant pure-Lean suite impl/Lung/ClassifyTest.lean, pinning its 24 error-classification witnesses in spec/LungSpec/WireError.lean",
+      "files": [
+        "impl/Lung/ClassifyTest.lean",
+        "spec/LungSpec/WireError.lean",
+        "impl/Lung.lean",
+        "impl/Lung/Sim.lean"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i04-areas-json-move-dispatch-orch-jail-specs",
+      "title": "Area split P0 (.land/areas.json): move dispatch-serve specs (Addressing, BlocksProgram, Metrics, PlanState, StateVersion, TickEvent, DeploymentManifest, DeploymentManifestCheck), OrchestrateResume, and jail-protected checks (JailProtectCheck, ShellGlobCheck) out of agent-core, and drop deleted ClassifyTest",
+      "files": [
+        ".land/areas.json"
+      ],
+      "deps": [
+        "i04-areas-json-split-jail-protected-and-core-files",
+        "i04-delete-classify-test"
+      ],
+      "priority": 1
+    }
+  ]
+}
