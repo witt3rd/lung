@@ -1,0 +1,90 @@
+{
+  "initiative_id": "affacd6a-b02a-48a0-850d-156d82944825",
+  "initiative_slug": "I-01",
+  "items": [
+    {
+      "slug": "i01-binary-diet-p3-serve-main",
+      "title": "Binary diet P0 (ServeMain): switch Lung.ServeMain from Lean.Data.Json to LeanJson.Compat",
+      "files": [
+        "impl/Lung/ServeMain.lean"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i01-binary-diet-p3-spend-run-call",
+      "title": "Binary diet P0 (SpendRun/SpendCall): switch LungSpec.SpendRun and LungSpec.SpendCall to LeanJson.Compat and bridge Lung.Spend",
+      "files": [
+        "spec/LungSpec/SpendRun.lean",
+        "spec/LungSpec/SpendCall.lean",
+        "impl/Lung/Spend.lean"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i01-binary-diet-p3-ports-and-tools",
+      "title": "Binary diet P0 (Ports): switch Lung.Ports.ToolPort to LeanJson.Compat and drop JsonBridge across tool callers",
+      "files": [
+        "impl/Lung/Ports.lean",
+        "impl/Lung/Memory.lean",
+        "impl/Lung/MemoryCheck.lean",
+        "impl/Lung/ModelCall.lean",
+        "impl/Lung/Roles.lean",
+        "impl/Lung/ChatRequestCheck.lean",
+        "impl/Lung/ReplyCheck.lean"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i01-binary-diet-p3-memory-retain",
+      "title": "Binary diet P0 (MemoryRetain): switch LungSpec.MemoryRetain to LeanJson.Compat and drop LungSpec umbrella and JsonBridge",
+      "files": [
+        "spec/LungSpec/MemoryRetain.lean"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i01-binary-diet-p3-gate-report-telemetry",
+      "title": "Binary diet P0 (Gate): enforce --lean-free on Lung.JudgeReportExe and Lung.TelemetryExe in scripts/test_lean_free.sh",
+      "files": [
+        "scripts/test_lean_free.sh"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i01-area-split-ledger-direct-imports",
+      "title": "Area split P0 (Ledger): replace LungSpec umbrella import in spec/LungSpec/Ledger.lean with direct module imports",
+      "files": [
+        "spec/LungSpec/Ledger.lean"
+      ],
+      "deps": [],
+      "priority": 1
+    },
+    {
+      "slug": "i01-area-split-route-direct-imports",
+      "title": "Area split P0 (Route): drop unused JsonBridge import from LungSpec.RouteRead and replace LungSpec umbrella in Lung.Route",
+      "files": [
+        "spec/LungSpec/RouteRead.lean",
+        "impl/Lung/Route.lean"
+      ],
+      "deps": [],
+      "priority": 1
+    },
+    {
+      "slug": "i01-area-split-delete-pure-checks",
+      "title": "Area split P0: delete redundant pure-Lean suites PoolRowsCheck, WorkPlanCheck, RoleCheck, and RoleQueueCheck",
+      "files": [
+        "impl/Lung/PoolRowsCheck.lean",
+        "impl/Lung/WorkPlanCheck.lean",
+        "impl/Lung/RoleCheck.lean",
+        "impl/Lung/RoleQueueCheck.lean"
+      ],
+      "deps": [],
+      "priority": 2
+    }
+  ]
+}
