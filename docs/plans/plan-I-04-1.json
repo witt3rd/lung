@@ -1,0 +1,72 @@
+{
+  "initiative_id": "daf76b5a-8ece-46cf-8498-57033e894a7c",
+  "initiative_slug": "I-04",
+  "assessment": {
+    "current_state": "From plan-I-04-0, batch-1 (5 pure checks), batch-3 (4 pure oracle checks), and Llm direct imports have landed. Remaining in flight from plan-I-04-0/I-01-49: batches 2 & 4, Judge/Spend/Jnl/Env/MemoryCheck umbrella removals, boundary-check direct imports, and initial .land/areas.json check assignment. On disk, 18 *Check suites still import LungSpec, JailGolden retains its 9,720-config pure-Lean grid, MeshMigration (159L) has 0 external refs, and ~35 area-specific boundary *Check suites still fall into agent-core in .land/areas.json.",
+    "rationale": "Clearing the last untouched LungSpec umbrella import (MemoryCheck), trimming JailGolden's pure-Lean grid, deleting the unwired MeshMigration bridge, retiring PyStrikeCheck after boundary-check imports land, and sequentially moving the remaining area-owned *Check suites out of agent-core in .land/areas.json continues shrinking lung-check and decoupling areas without colliding with in-flight wave-0 or I-01-49 items.",
+    "priorities": "P0: (1) immediate file-disjoint cleanups (MemoryCheck direct imports, JailGolden grid trim, MeshMigration deletion), (2) delete pure-Lean PyStrikeCheck after i04-direct-imports-boundary-checks lands, and (3) sequentially move work-launch, orchestrate, dispatch-serve, telemetry, memory/instructions, judge, and provider-limits *Check suites out of agent-core in .land/areas.json.",
+    "risks": "Deleting PyStrikeCheck or editing .land/areas.json concurrently with plan-I-04-0 items would cause merge conflicts; explicit deps on i04-direct-imports-boundary-checks and i04-areas-json-assign-checks serialize those files cleanly."
+  },
+  "items": [
+    {
+      "slug": "i04-direct-imports-memory-check",
+      "title": "Area split P0 (MemoryCheck): replace LungSpec umbrella import in impl/Lung/MemoryCheck.lean with direct module imports",
+      "files": [
+        "impl/Lung/MemoryCheck.lean"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i04-jail-golden-trim-grid",
+      "title": "Area split P0 (JailGolden): delete legacyArgs and the 9,720-config pure-Lean grid from impl/Lung/JailGolden.lean, keeping the 3 literal bwrap argv pins",
+      "files": [
+        "impl/Lung/JailGolden.lean"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i04-delete-mesh-migration",
+      "title": "Area split P0 (MeshMigration): delete retired unwired spec/LungSpec/MeshMigration.lean bridge (0 external refs, contracted to LungSpec.Identity)",
+      "files": [
+        "spec/LungSpec/MeshMigration.lean"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i04-delete-pystrike-check",
+      "title": "Area split P0 (PyStrikeCheck): delete redundant pure-Lean oracle suite impl/Lung/PyStrikeCheck.lean",
+      "files": [
+        "impl/Lung/PyStrikeCheck.lean"
+      ],
+      "deps": [
+        "i04-direct-imports-boundary-checks"
+      ],
+      "priority": 1
+    },
+    {
+      "slug": "i04-areas-json-assign-work-orch-checks",
+      "title": "Area split P0 (.land/areas.json): move work-launch and orchestrate boundary *Check suites out of agent-core into their owning areas",
+      "files": [
+        ".land/areas.json"
+      ],
+      "deps": [
+        "i04-areas-json-assign-checks"
+      ],
+      "priority": 1
+    },
+    {
+      "slug": "i04-areas-json-assign-dispatch-telemetry-checks",
+      "title": "Area split P0 (.land/areas.json): move remaining dispatch-serve, telemetry, memory/instructions, judge, and provider-limits *Check suites out of agent-core into their owning areas",
+      "files": [
+        ".land/areas.json"
+      ],
+      "deps": [
+        "i04-areas-json-assign-work-orch-checks"
+      ],
+      "priority": 2
+    }
+  ]
+}
