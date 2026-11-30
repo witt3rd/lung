@@ -1,0 +1,106 @@
+{
+  "initiative_id": "affacd6a-b02a-48a0-850d-156d82944825",
+  "initiative_slug": "I-01",
+  "items": [
+    {
+      "slug": "i01-binary-diet-p3-host-profile-db-compat",
+      "title": "Binary diet P0 (HostProfileDb): switch loadRuntimeProfileFromDb to LeanJson.Compat.Json and drop JsonBridge from HostProfileDb, ServeMain, and WorkMain",
+      "files": [
+        "impl/Lung/HostProfileDb.lean",
+        "impl/Lung/ServeMain.lean",
+        "impl/Lung/WorkMain.lean"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i01-binary-diet-p3-dispatch-run-compat",
+      "title": "Binary diet P0 (DispatchRun): switch DispatchRun, DispatchRunCli, and DispatchRunCheck from Lean.Data.Json and JsonBridge to LeanJson.Compat",
+      "files": [
+        "impl/Lung/DispatchRun.lean",
+        "impl/Lung/DispatchRunCli.lean",
+        "impl/Lung/DispatchRunCheck.lean"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i01-area-split-work-main-drop-orchestrate-read",
+      "title": "Area split P0 (WorkMain): move tracePath to LungSpec.WorkRun and drop LungSpec.OrchestrateMainRead import from Lung.WorkMain",
+      "files": [
+        "spec/LungSpec/WorkRun.lean",
+        "impl/Lung/WorkMain.lean"
+      ],
+      "deps": [
+        "i01-binary-diet-p3-host-profile-db-compat"
+      ],
+      "priority": 0
+    },
+    {
+      "slug": "i01-binary-diet-p3-gate-work-dispatch-serve",
+      "title": "Binary diet P0 (Gate): enforce --lean-free on Lung.WorkExe, Lung.DispatchExe, and Lung.ServeExe in scripts/test_lean_free.sh",
+      "files": [
+        "scripts/test_lean_free.sh"
+      ],
+      "deps": [
+        "i01-binary-diet-p3-dispatch-run-compat",
+        "i01-area-split-work-main-drop-orchestrate-read"
+      ],
+      "priority": 0
+    },
+    {
+      "slug": "i01-binary-diet-p3-limits-compat",
+      "title": "Binary diet P0 (Limits): switch Lung.Limits, LimitsCheck, Interp, InterpPlanCheck, and RebuildCheck to LeanJson.Compat and drop JsonBridge",
+      "files": [
+        "impl/Lung/Limits.lean",
+        "impl/Lung/LimitsCheck.lean",
+        "impl/Lung/Interp.lean",
+        "impl/Lung/InterpPlanCheck.lean",
+        "impl/Lung/RebuildCheck.lean"
+      ],
+      "deps": [],
+      "priority": 1
+    },
+    {
+      "slug": "i01-area-split-delete-pure-checks-2",
+      "title": "Area split P0: delete redundant pure-Lean suites InboxFilesCheck, OffCheck, PreambleCheck, ToolPortsCheck, and WireErrorCheck",
+      "files": [
+        "impl/Lung/InboxFilesCheck.lean",
+        "impl/Lung/OffCheck.lean",
+        "impl/Lung/PreambleCheck.lean",
+        "impl/Lung/ToolPortsCheck.lean",
+        "impl/Lung/WireErrorCheck.lean"
+      ],
+      "deps": [],
+      "priority": 1
+    },
+    {
+      "slug": "i01-area-split-direct-imports-jnl-env",
+      "title": "Area split P0 (Jnl/Env): replace LungSpec umbrella imports in impl/Lung/Jnl.lean and impl/Lung/Env.lean with direct module imports",
+      "files": [
+        "impl/Lung/Jnl.lean",
+        "impl/Lung/Env.lean"
+      ],
+      "deps": [],
+      "priority": 1
+    },
+    {
+      "slug": "i01-area-split-memory-tools-direct-imports",
+      "title": "Area split P0 (MemoryTools): replace LungSpec umbrella import in spec/LungSpec/MemoryTools.lean with direct module imports",
+      "files": [
+        "spec/LungSpec/MemoryTools.lean"
+      ],
+      "deps": [],
+      "priority": 1
+    },
+    {
+      "slug": "i01-area-split-retire-lung-basic",
+      "title": "Area split P0 (Basic): delete redundant umbrella smoke test impl/Lung/Basic.lean",
+      "files": [
+        "impl/Lung/Basic.lean"
+      ],
+      "deps": [],
+      "priority": 2
+    }
+  ]
+}
