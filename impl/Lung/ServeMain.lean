@@ -8,6 +8,7 @@ import LungSpec.PoolRowsRead
 import LungSpec.ServePlan
 import LungSpec.ServeRead
 import LungSpec.ServeWatch
+import LungSpec.TickEvent
 import LungSpec.DispatchTickPlan
 import LungSpec.DispatchHostRead
 import Lung.DispatchTick
@@ -51,9 +52,12 @@ def watchdog (home me : String) (seconds : Nat) (done : IO.Ref Bool) : IO Unit :
     if ← done.get then return
     IO.sleep LungSpec.ServeWatch.pollMs.toUInt32
   unless ← done.get do
-    let pid := toString (← IO.Process.getPID)
+    let pidNum ← IO.Process.getPID
+    let pid := toString pidNum
     let o ← IO.Process.output { cmd := "sh", args := #["-c", LungSpec.ServeWatch.report, "sh", pid] }
     try IO.FS.writeFile s!"{home}/hang.{pid}.txt" (o.stdout ++ o.stderr) catch _ => pure ()
+    let tMs := (← Std.Time.Timestamp.now).toMillisecondsSinceUnixEpoch.val.toNat
+    IO.eprintln (LungSpec.ServeWatch.hangLine tMs me pidNum.toNat seconds)
     say me s!"the tick phase did not end in {seconds} s: killing this process (what it was doing is in {home}/hang.{pid}.txt)"
     -- not `IO.Process.exit`: the runtime waits for its reader tasks on exit, and a hung child's pipe is what those tasks are waiting on
     discard <| IO.Process.output { cmd := "kill", args := #["-KILL", pid] }
@@ -203,6 +207,7 @@ def serve (conn : Lung.PoolQueue.Conn) (paths : Lung.DispatchHost.Paths) (profil
     done.set true
     let x := LungSpec.DispatchTickPlan.settle profile.id r.ended r.claimed r.enq
     if let some e := x.err then IO.eprintln e
+    if let some ev := r.event then IO.eprintln ev.line
     let some line := x.out | pure 0
     let some j := LungSpec.ServeTick.parseJson line | IO.eprintln (LungSpec.ServeRun.claimNotJson line); pure 2
     let plan ← match LungSpec.ServeRead.claimOf me j with

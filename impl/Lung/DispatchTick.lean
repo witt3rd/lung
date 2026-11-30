@@ -3,6 +3,7 @@ import Std.Time
 import LungSpec.AddressedRows
 import LungSpec.DispatchTickPlan
 import LungSpec.DispatchTickRead
+import LungSpec.TickEvent
 import Lung.Dispatch
 import Lung.DispatchHost
 import Lung.PoolQueue
@@ -48,15 +49,20 @@ structure Env where
   /-- The claim's reading of the address (`LungSpec.AddressedRows.filter`, the flags being the profile's `identities` and `addressed`); a field only so that the suite can swap in a wrong one and see it caught. -/
   addressed : Bool → Bool → List String → List String × List (String × LungSpec.Addressing.Refusal) := LungSpec.AddressedRows.filter
 
-/-- What a tick leaves: how it ended, and when it started something, the item's name and body as the store has them. -/
+/-- What a tick leaves: how it ended, when it started something, the item's name and body, and the typed `TickEvent` facts. -/
 structure Result where
   ended : TickResult
   claimed : Option (String × Json)
   /-- When the item was enqueued, whole seconds of the database's clock (telemetry: the queue wait). -/
   enq : Option Nat := none
+  /-- The typed telemetry event of this tick, when `readHost` ran. -/
+  event : Option LungSpec.TickEvent.TickEvent := none
 
-def ports (e : Env) (rows : IO.Ref (Option Lung.PoolRows.Rows)) (won : IO.Ref (Option (String × Json))) (enq : IO.Ref (Option Nat)) (ended : IO.Ref (Option TickResult)) : TickPorts where
-  readHost := do pure (.readings (← Lung.DispatchHost.readLocal { e.paths with now := ← e.clock, reserveGb := some e.profile.claimReserveGb }))
+def ports (e : Env) (localR : IO.Ref (Option Pool.Local)) (rows : IO.Ref (Option Lung.PoolRows.Rows)) (won : IO.Ref (Option (String × Json))) (enq : IO.Ref (Option Nat)) (ended : IO.Ref (Option TickResult)) : TickPorts where
+  readHost := do
+    let lc ← Lung.DispatchHost.readLocal { e.paths with now := ← e.clock, reserveGb := some e.profile.claimReserveGb }
+    localR.set (some lc)
+    pure (.readings lc)
   readQueue := do
     match ← Lung.PoolQueue.snapshot e.conn e.queue with
     | .error _ => pure .storeDown
@@ -85,12 +91,18 @@ def ports (e : Env) (rows : IO.Ref (Option Lung.PoolRows.Rows)) (won : IO.Ref (O
 
 /-- One tick of this host. -/
 def tick (e : Env) : IO Result := do
+  let localR ← IO.mkRef none
   let rows ← IO.mkRef none
   let won ← IO.mkRef none
   let enq ← IO.mkRef none
   let ended ← IO.mkRef none
-  let _ ← runTick e.profile.tickConfig (ports e rows won enq ended)
-  pure { ended := (← ended.get).getD .storeUnreachable, claimed := ← won.get, enq := ← enq.get }
+  let _ ← runTick e.profile.tickConfig (ports e localR rows won enq ended)
+  let did := (← ended.get).getD .storeUnreachable
+  let tMs := (← Std.Time.Timestamp.now).toMillisecondsSinceUnixEpoch.val.toNat
+  let q := ((← rows.get).map (·.queue)).getD Pool.Queue.empty
+  let event := (← localR.get).map fun lc =>
+    LungSpec.TickEvent.build e.profile.id tMs e.profile.params e.profile.quals lc q did
+  pure { ended := did, claimed := ← won.get, enq := ← enq.get, event }
 
 /-- The command: `tick PROFILE.json QUEUE LEASE_S`. The command line, the profile and the exit are `LungSpec.DispatchTickPlan` (`parseArgs`, `profileOfText`, `settle`); this only reads the file, ticks and prints. -/
 def cli (conn : Lung.PoolQueue.Conn) (paths : Lung.DispatchHost.Paths) (args : List String) : IO UInt32 := do
@@ -105,6 +117,7 @@ def cli (conn : Lung.PoolQueue.Conn) (paths : Lung.DispatchHost.Paths) (args : L
       let x := LungSpec.DispatchTickPlan.settle profile.id r.ended r.claimed r.enq
       if let some o := x.out then IO.println o
       if let some e := x.err then IO.eprintln e
+      if let some ev := r.event then IO.eprintln ev.line
       pure x.code.toUInt32
 
 /-- The real command: the connection from the environment, the host's readings from `$LUNG_HOME` and the process's own cgroup. -/

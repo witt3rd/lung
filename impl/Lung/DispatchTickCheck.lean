@@ -1,5 +1,6 @@
 import Lung.DispatchTick
 import LeanJson.Compat
+import LungSpec.TickEvent
 /-! # The dispatcher's tick against a fake queue
 
 The queue is a fake psql that serves the snapshot, the outcomes and the claim by the query it reads (and logs every call), the host's readings come from fixture files, and the profile is real JSON. Checked: a tick claims exactly the item
@@ -74,6 +75,38 @@ def failures (run : Env → IO Result) : IO (List String) := do
   -- (e) nothing to choose
   withScratch [[]] [] claimed 0 fun dir => do
     if (← run (envOf dir)).ended != .idle then note "(e) an empty queue did not end idle"
+  badR.get
+
+/-- Typed TickEvent emission: started, skipped (off), idle and storeUnreachable each produce a round-trippable `TickEvent.line` whose decoded fields match the tick. -/
+def tickEventFailures (run : Env → IO Result) : IO (List String) := do
+  let badR ← IO.mkRef ([] : List String)
+  let note (m : String) : IO Unit := badR.modify (· ++ [m])
+  let claimed := "{\"msg_id\":9,\"gen\":1,\"body\":{\"id\":\"b\"}}\n"
+  let checkEvent (label : String) (r : Result) (wantEnd : TickResult) (wantFailing : List LungSpec.TickEvent.Guard) (wantClaimable wantClaimed : Nat) : IO Unit := do
+    match r.event with
+    | none => note s!"{label}: missing TickEvent"
+    | some ev =>
+      match LungSpec.TickEvent.TickEvent.ofLine ev.line with
+      | none => note s!"{label}: TickEvent.ofLine failed on {ev.line}"
+      | some dec =>
+        if dec != ev then note s!"{label}: round-trip mismatch"
+        if dec.did != wantEnd then note s!"{label}: did={repr dec.did}, want {repr wantEnd}"
+        if dec.failing != wantFailing then note s!"{label}: failing={repr dec.failing}, want {repr wantFailing}"
+        if dec.counts.claimable != wantClaimable || dec.counts.claimed != wantClaimed then
+          note s!"{label}: counts={repr dec.counts}, want claimable={wantClaimable} claimed={wantClaimed}"
+  withScratch [[row 1 "a" 1]] [] claimed 0 fun dir => do
+    let r ← run (envOf dir)
+    checkEvent "started" r (.started 1 9 1) [] 1 1
+  withScratch [[row 1 "a" 1]] [] claimed 0 fun dir => do
+    IO.FS.writeFile s!"{dir}/off" ""
+    let r ← run (envOf dir)
+    checkEvent "skipped" r .skipped [.off] 0 0
+  withScratch [[]] [] claimed 0 fun dir => do
+    let r ← run (envOf dir)
+    checkEvent "idle" r .idle [] 0 0
+  withScratch [[row 1 "a" 1]] [] claimed 2 fun dir => do
+    let r ← run (envOf dir)
+    checkEvent "storeUnreachable" r .storeUnreachable [] 0 0
   badR.get
 
 /-- The profile with the `addressed` switch on, and the env of a scratch directory under it. -/
@@ -241,6 +274,14 @@ def selfTest : IO UInt32 := do
   if (← failures ignoresOff).isEmpty then IO.eprintln "[dispatch-tick] a tick that ignores the off switch passes (the suite cannot fail)"; bad := bad + 1
   let wrongQueue (e : Env) : IO Result := tick { e with queue := "other" }
   if (← failures wrongQueue).isEmpty then IO.eprintln "[dispatch-tick] a tick that asks the wrong queue passes (the suite cannot fail)"; bad := bad + 1
+  let te ← tickEventFailures tick
+  unless te.isEmpty do
+    for l in te do IO.eprintln s!"[dispatch-tick] {l}"
+    bad := bad + 1
+  let dropsFailing (e : Env) : IO Result := do
+    let r ← tick e
+    pure { r with event := r.event.map fun ev => { ev with failing := [] } }
+  if (← tickEventFailures dropsFailing).isEmpty then IO.eprintln "[dispatch-tick] a TickEvent dropping failing guards passes (the suite cannot fail)"; bad := bad + 1
   pure (if bad == 0 then 0 else 1)
 
 end Lung.DispatchTickCheck

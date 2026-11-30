@@ -59,6 +59,7 @@ S="$T/kept/item9/summary.json"
 [ "$(jq -r '.what' "$S")" = "make the change" ] && ran_case || fail "the label is not the intent up to the discipline marker"
 [ "$(jq -r '(.deadlineMs / 1000 | floor) - (now | floor) | . > 4100 and . < 4300' "$T/spec.copy")" = true ] && ran_case || fail "the deadline is not now plus the wall plus slack: $(jq -r "(.deadlineMs / 1000 | floor) - (now | floor)" "$T/spec.copy")"
 grep -q "claimed item9" "$T/err" && ran_case || fail "the claim is not said"
+grep -E '"ev":"tick"' "$T/err" | jq -e '.ev == "tick" and .host == "h1" and .end == "started" and .item == 9 and .msg == 9 and .gen == 1 and .claimed == 1 and (.failing == [])' >/dev/null && ran_case || fail "the tick did not emit a structured TickEvent JSON line"
 # the profile's `tmp` is the worker's TMPDIR (and only the worker's: the tick keeps its own); a profile without one leaves the worker the tick's TMPDIR
 [ "$(cat "$T/worker.tmpdir")" = "$T/tmp" ] && ran_case || fail "a profile without tmp changed the worker's TMPDIR: $(cat "$T/worker.tmpdir")"
 jq --arg t "$T/scratch-tmp" '.tmp = $t' "$T/profile.json" > "$T/profile.tmp.json"
@@ -119,6 +120,7 @@ env -i PATH="$T/bin:$PATH" HOME="$T" TMPDIR="$T/tmp" LUNG_HOME="$T/home" LUNG_PO
 reset; cp "$T/snap.item" "$T/snapshot"; s=$(date +%s); rc=0; serve HANG=1 LUNG_TICK_DEADLINE_S=2 || rc=$?
 [ "$rc" = 137 ] && [ $(( $(date +%s) - s )) -lt 20 ] && ran_case || fail "a hung tick was not ended by the watchdog (killed: exit 137) within seconds (exit $rc after $(( $(date +%s) - s )) s)"
 grep -q "did not end in 2 s: killing this process" "$T/err" && ran_case || fail "the watchdog did not say what it did"
+grep -E '"ev":"hang"' "$T/err" | jq -e '.ev == "hang" and .host == "h1" and (.pid | type == "number") and .phaseS == 2 and (.t | type == "number")' >/dev/null && ran_case || fail "the watchdog did not emit a structured hang JSON line"
 f=$(ls "$T"/home/hang.*.txt 2>/dev/null | head -1); [ -n "$f" ] && grep -q "== threads" "$f" && grep -q "== fds" "$f" && ran_case || fail "the watchdog left no report of what the process was doing"
 rm -f "$T"/home/hang.*.txt
 # the connection comes from the profile's `queue` alone (no LUNG_POOL_* in the environment), the role being h_<id>
