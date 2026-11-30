@@ -4,6 +4,7 @@ import LungSpec.QueueConn
 import LungSpec.BlockDigest
 import LungSpec.Requeue
 import LungSpec.BlocksProgram
+import LungSpec.Alerts
 import LungSpec.FleetViewRun
 import LungSpec.FleetPublish
 import LungSpec.HealthRun
@@ -152,9 +153,37 @@ def blocksPorts (c : Conn) (out : String → IO Unit) (save : String → Nat × 
   alert := alertRun
   save := save
 
-/-- `lung-queue blocks`: the queue `pool`'s outcomes, digested since the cursor in `file` (`LungSpec.BlockDigest`: the pair (finish instant, message id); a missing file, or an old one-integer file that is migrated with one line, means from now). With `--requeue`, each new block is planned by `planner` (`LungSpec.Requeue.plan`) and an infrastructure block is sent again, its original body unchanged, under `retryId`. Exhausted live snapshot items (`exhausted = true`, which leave no outcome; telemetry audit N2) are also surfaced via `snapshot` and `LungSpec.BlockDigest.exhaustedRows`. The text goes to `out`; the alert command (`--alert`) runs when the exit code would be 10; only then, and only if the alert did not fail, the new cursor goes to `save` (`LungSpec.Requeue.settle`). The exit code is the spec's. -/
+/-- Format one operational alert from `LungSpec.Alerts.Alert` as a single line. -/
+def alertLine (a : LungSpec.Alerts.Alert) : String :=
+  s!"alert: {a.kind.name} host={a.host} at={a.atMs} detail={a.detail}"
+
+/-- Evaluate operational alerts (`LungSpec.Alerts.evaluate`: idle-with-ready, hung ticks, silent hosts) into lines. -/
+def operationalAlertLines (hosts : List String) (events : List LungSpec.TickEvent.TickEvent)
+    (hangs : List LungSpec.Alerts.HangEvent) (nowMs silencePeriodMs : Nat) : List String :=
+  (LungSpec.Alerts.evaluate hosts events hangs nowMs silencePeriodMs).map alertLine
+
+/-- Run operational alerts through `out` and the `--alert` command port: returns 0 when quiet, 10 when alerted, 11 when the alert command fails. -/
+def runOperationalAlerts (o : LungSpec.QueueCli.BlocksOpts) (hosts : List String)
+    (events : List LungSpec.TickEvent.TickEvent) (hangs : List LungSpec.Alerts.HangEvent)
+    (nowMs silencePeriodMs : Nat) (out : String → IO Unit := IO.println)
+    (alertRun : String → String → IO Bool := runAlert) : IO Nat := do
+  let lines := operationalAlertLines hosts events hangs nowMs silencePeriodMs
+  if lines.isEmpty then
+    pure 0
+  else
+    for l in lines do
+      out l
+    match o.alert with
+    | none => pure 10
+    | some cmd =>
+      let ok ← alertRun cmd (String.intercalate "\n" lines)
+      pure (if ok then 10 else 11)
+
+/-- `lung-queue blocks`: the queue `pool`'s outcomes, digested since the cursor in `file` (`LungSpec.BlockDigest`: the pair (finish instant, message id); a missing file, or an old one-integer file that is migrated with one line, means from now). With `--requeue`, each new block is planned by `planner` (`LungSpec.Requeue.plan`) and an infrastructure block is sent again, its original body unchanged, under `retryId`. Exhausted live snapshot items (`exhausted = true`, which leave no outcome; telemetry audit N2) are also surfaced via `snapshot` and `LungSpec.BlockDigest.exhaustedRows`. Operational alerts (`LungSpec.Alerts.evaluate`) are also surfaced and routed through the `--alert` port when telemetry inputs are supplied. The text goes to `out`; the alert command (`--alert`) runs when the exit code would be 10; only then, and only if the alert did not fail, the new cursor goes to `save` (`LungSpec.Requeue.settle`). The exit code is the spec's. -/
 def blocksWith (planner : List String → LungSpec.BlockDigest.Row → Bool → LungSpec.Requeue.Plan) (c : Conn) (file : String) (o : LungSpec.QueueCli.BlocksOpts)
-    (out : String → IO Unit := IO.println) (save : String → Nat × Nat → IO Unit := saveCursor) (alertRun : String → String → IO Bool := runAlert) : IO UInt32 := do
+    (out : String → IO Unit := IO.println) (save : String → Nat × Nat → IO Unit := saveCursor) (alertRun : String → String → IO Bool := runAlert)
+    (hosts : List String := []) (events : List LungSpec.TickEvent.TickEvent := [])
+    (hangs : List LungSpec.Alerts.HangEvent := []) (silencePeriodMs : Nat := 0) : IO UInt32 := do
   let baseCode ← LungSpec.BlocksProgram.Prog.run (blocksPorts c out save alertRun) (LungSpec.BlocksProgram.blocks planner file o)
   if baseCode == 2 || baseCode == 3 || baseCode == 11 then
     pure baseCode.toUInt32
@@ -164,7 +193,15 @@ def blocksWith (planner : List String → LungSpec.BlockDigest.Row → Bool → 
       | .ok lines => pure (LungSpec.BlockDigest.exhaustedRows (lines.map LungSpec.BlockDigest.ofLine))
     for r in exhausted do
       out (LungSpec.BlockDigest.exhaustedLine r)
-    pure (LungSpec.BlockDigest.exitWithExhausted baseCode exhausted).toUInt32
+    let afterExhausted := LungSpec.BlockDigest.exitWithExhausted baseCode exhausted
+    if hosts.isEmpty && events.isEmpty && hangs.isEmpty then
+      pure afterExhausted.toUInt32
+    else
+      let nowMs := (← Std.Time.Timestamp.now).toMillisecondsSinceUnixEpoch.val.toNat
+      let opCode ← runOperationalAlerts o hosts events hangs nowMs silencePeriodMs out alertRun
+      if opCode == 11 then pure 11
+      else if afterExhausted == 0 then pure opCode.toUInt32
+      else pure afterExhausted.toUInt32
 def blocks (c : Conn) (file : String) (o : LungSpec.QueueCli.BlocksOpts) (out : String → IO Unit := IO.println) (save : String → Nat × Nat → IO Unit := saveCursor)
     (alertRun : String → String → IO Bool := runAlert) : IO UInt32 :=
   blocksWith LungSpec.Requeue.plan c file o out save alertRun
