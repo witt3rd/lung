@@ -1,4 +1,3 @@
-import LungSpec.Calls
 /-! # The solo coder's standing instructions, as text the spec holds (decision 0007: the driver performs, the spec decides)
 
 `Lung.Llm` carried the solo coder's `python`-tool text as a constant string beside the I/O that sends it. It is spec data:
