@@ -1,0 +1,517 @@
+{
+  "version": 1,
+  "areas": [
+    {
+      "name": "ui",
+      "paths": [
+        "ui/*",
+        "scripts/test_ui_fixtures.sh"
+      ],
+      "steps": [
+        {
+          "run": ".land/tool/bin/run-tests-parallel scripts/test_ui_fixtures.sh"
+        }
+      ]
+    },
+    {
+      "name": "gateway",
+      "paths": [
+        "gateway/*",
+        "scripts/test_gateway_read.sh"
+      ],
+      "steps": [
+        {
+          "run": "TIER1_CLEAN_CMD=\"bash -c\" scripts/tier1-clean \"command -v lake >/dev/null 2>&1 || eval \\\"\\$(mise env -s bash)\\\"; scripts/gen-aggregates.sh && lake build VbmSimd:static LeanJson:static VbmLlm LandLedger && lake build lung-queue && .land/tool/bin/run-tests-parallel scripts/test_gateway_read.sh\""
+        }
+      ]
+    },
+    {
+      "name": "docs",
+      "paths": [
+        "docs/*",
+        "README.md",
+        "LICENSE",
+        "NOTICE",
+        "CODEOWNERS",
+        "review/*",
+        ".agents/*"
+      ],
+      "exclude": [
+        "docs/trust-ledger.md",
+        "docs/proof-ledger.md",
+        "docs/seed/register-seed.json"
+      ],
+      "steps": []
+    },
+    {
+      "name": "telemetry",
+      "paths": [
+        "spec/LungSpec/Telemetry*.lean",
+        "spec/LungSpec/SinkLaws.lean",
+        "spec/LungSpec/FlightRecord.lean",
+        "spec/LungSpec/CallNumbers.lean",
+        "spec/LungSpec/CallTotals.lean",
+        "spec/LungSpec/Reasoning*.lean",
+        "spec/LungSpec/JournalEvents.lean",
+        "spec/LungSpec/ChatTrace.lean",
+        "impl/Lung/SinkClickHouse.lean",
+        "impl/Lung/TelemetryExe.lean",
+        "impl/Lung/TelemetryMigrate.lean",
+        "impl/Lung/TelemetryShip.lean",
+        "scripts/test_telemetry_ship.sh"
+      ],
+      "steps": [
+        {
+          "run": "bad=$(grep -rnE '\\b(sorry|admit|axiom|unsafe|implemented_by|csimp)\\b' --include='*.lean' spec impl | grep -v 'tier1-allow' || true); [ -z \"$bad\" ] || { echo 'tier1: forbidden construct(s):' >&2; echo \"$bad\" >&2; exit 1; }"
+        },
+        {
+          "run": ".land/tool/bin/land-pin verify"
+        },
+        {
+          "run": "TIER1_CLEAN_CMD=\"bash -c\" scripts/tier1-clean \"command -v lake >/dev/null 2>&1 || eval \\\"$(mise env -s bash)\\\"; scripts/gen-aggregates.sh && lake build VbmSimd:static LeanJson:static VbmLlm LandLedger && lake build lung-telemetry && .land/tool/bin/run-tests-parallel scripts/test_telemetry_ship.sh\""
+        }
+      ]
+    },
+    {
+      "name": "orchestrate",
+      "paths": [
+        "spec/LungSpec/OrchestrateDrive.lean",
+        "spec/LungSpec/OrchestrateAgentRead.lean",
+        "spec/LungSpec/OrchestrateLanderRead.lean",
+        "spec/LungSpec/OrchestrateMainRead.lean",
+        "spec/LungSpec/AgentEnd.lean",
+        "spec/LungSpec/LanderSteps.lean",
+        "impl/Lung/Orchestrate.lean",
+        "impl/Lung/OrchestrateAgent.lean",
+        "impl/Lung/OrchestrateCommit.lean",
+        "impl/Lung/OrchestrateEnd.lean",
+        "impl/Lung/OrchestrateExe.lean",
+        "impl/Lung/OrchestrateJudge.lean",
+        "impl/Lung/OrchestrateLander.lean",
+        "impl/Lung/OrchestrateMain.lean",
+        "impl/Lung/OrchestrateTaskAgent.lean",
+        "scripts/test_work.sh"
+      ],
+      "steps": [
+        {
+          "run": "bad=$(grep -rnE '\\b(sorry|admit|axiom|unsafe|implemented_by|csimp)\\b' --include='*.lean' spec impl | grep -v 'tier1-allow' || true); [ -z \"$bad\" ] || { echo 'tier1: forbidden construct(s):' >&2; echo \"$bad\" >&2; exit 1; }"
+        },
+        {
+          "run": ".land/tool/bin/land-pin verify"
+        },
+        {
+          "run": "TIER1_CLEAN_CMD=\"bash -c\" scripts/tier1-clean \"command -v lake >/dev/null 2>&1 || eval \\\"$(mise env -s bash)\\\"; scripts/gen-aggregates.sh && lake build VbmSimd:static LeanJson:static VbmLlm LandLedger && lake build lung-orchestrate lung-work && .land/tool/bin/run-tests-parallel scripts/test_work.sh\""
+        }
+      ]
+    },
+    {
+      "name": "work-launch",
+      "paths": [
+        "spec/LungSpec/Work*.lean",
+        "spec/LungSpec/RepoUrl.lean",
+        "spec/LungSpec/MemoryBanks.lean",
+        "spec/LungSpec/RunFailedCause.lean",
+        "spec/LungSpec/JournalDrive.lean",
+        "spec/LungSpec/Identity.lean",
+        "spec/LungSpec/LaunchRoute.lean",
+        "impl/Lung/WorkExe.lean",
+        "impl/Lung/WorkMain.lean",
+        "impl/Lung/ProviderConfig.lean",
+        "scripts/test_work.sh"
+      ],
+      "steps": [
+        {
+          "run": "bad=$(grep -rnE '\\b(sorry|admit|axiom|unsafe|implemented_by|csimp)\\b' --include='*.lean' spec impl | grep -v 'tier1-allow' || true); [ -z \"$bad\" ] || { echo 'tier1: forbidden construct(s):' >&2; echo \"$bad\" >&2; exit 1; }"
+        },
+        {
+          "run": ".land/tool/bin/land-pin verify"
+        },
+        {
+          "run": "TIER1_CLEAN_CMD=\"bash -c\" scripts/tier1-clean \"command -v lake >/dev/null 2>&1 || eval \\\"$(mise env -s bash)\\\"; scripts/gen-aggregates.sh && lake build VbmSimd:static LeanJson:static VbmLlm LandLedger && lake build lung-orchestrate lung-work && .land/tool/bin/run-tests-parallel scripts/test_work.sh\""
+        }
+      ]
+    },
+    {
+      "name": "dispatch-serve",
+      "paths": [
+        "spec/LungSpec/Dispatch*.lean",
+        "spec/LungSpec/Pool*.lean",
+        "spec/LungSpec/Queue*.lean",
+        "spec/LungSpec/Serve*.lean",
+        "spec/LungSpec/Steward*.lean",
+        "spec/LungSpec/Reattach.lean",
+        "spec/LungSpec/Requeue.lean",
+        "spec/LungSpec/ScopeSweep.lean",
+        "spec/LungSpec/Fleet*.lean",
+        "spec/LungSpec/Backlog.lean",
+        "spec/LungSpec/Pace.lean",
+        "spec/LungSpec/Lanes.lean",
+        "spec/LungSpec/Scoreboard*.lean",
+        "spec/LungSpec/Strategy.lean",
+        "spec/LungSpec/Flow.lean",
+        "spec/LungSpec/Charter.lean",
+        "spec/LungSpec/BlockDigest.lean",
+        "spec/LungSpec/Health*.lean",
+        "spec/LungSpec/AddressedRows.lean",
+        "spec/LungSpec/Send*.lean",
+        "spec/LungSpec/Deployment.lean",
+        "spec/LungSpec/Decisions*.lean",
+        "spec/LungSpec/Doctor*.lean",
+        "spec/LungSpec/HostProfileDb*.lean",
+        "spec/LungSpec/ProviderConfig*.lean",
+        "spec/LungSpec/ProjectAdmission*.lean",
+        "spec/LungSpec/ProjectInit*.lean",
+        "spec/LungSpec/Register*.lean",
+        "spec/LungSpec/Alerts.lean",
+        "impl/Lung/Dispatch.lean",
+        "impl/Lung/DispatchExe.lean",
+        "impl/Lung/DispatchHost.lean",
+        "impl/Lung/DispatchMain.lean",
+        "impl/Lung/DispatchRun.lean",
+        "impl/Lung/DispatchRunCli.lean",
+        "impl/Lung/DispatchTick.lean",
+        "impl/Lung/PoolRows.lean",
+        "impl/Lung/QueueExe.lean",
+        "impl/Lung/ServeExe.lean",
+        "impl/Lung/ServeMain.lean",
+        "impl/Lung/Steward.lean",
+        "impl/Lung/StewardExe.lean",
+        "impl/Lung/StewardShadow.lean",
+        "impl/Lung/Decisions.lean",
+        "pool/*",
+        "docs/seed/register-seed.json",
+        "scripts/test_cleanroom_db_bootstrap.sh",
+        "scripts/test_decisions.sh",
+        "scripts/test_doctor.sh",
+        "scripts/test_fleet_publish.sh",
+        "scripts/test_fleet_view.sh",
+        "scripts/test_hosts_db.sh",
+        "scripts/test_project_init.sh",
+        "scripts/test_providers.sh",
+        "scripts/test_register.sh",
+        "scripts/test_serve.sh",
+        "scripts/test_steward_autonomy.sh",
+        "scripts/test_steward_report.sh",
+        "scripts/test_steward_shadow.sh",
+        "scripts/test_steward_wakes_wire.sh"
+      ],
+      "exclude": [
+        "spec/LungSpec/PoolSession.lean"
+      ],
+      "steps": [
+        {
+          "run": "bad=$(grep -rnE '\\b(sorry|admit|axiom|unsafe|implemented_by|csimp)\\b' --include='*.lean' spec impl | grep -v 'tier1-allow' || true); [ -z \"$bad\" ] || { echo 'tier1: forbidden construct(s):' >&2; echo \"$bad\" >&2; exit 1; }"
+        },
+        {
+          "run": ".land/tool/bin/land-pin verify"
+        },
+        {
+          "run": "TIER1_CLEAN_CMD=\"bash -c\" scripts/tier1-clean \"command -v lake >/dev/null 2>&1 || eval \\\"$(mise env -s bash)\\\"; scripts/gen-aggregates.sh && lake build VbmSimd:static LeanJson:static VbmLlm LandLedger && lake build lung-dispatch lung-queue lung-serve lung-steward && .land/tool/bin/run-tests-parallel scripts/test_cleanroom_db_bootstrap.sh scripts/test_decisions.sh scripts/test_doctor.sh scripts/test_fleet_publish.sh scripts/test_fleet_view.sh scripts/test_hosts_db.sh scripts/test_project_init.sh scripts/test_providers.sh scripts/test_register.sh scripts/test_serve.sh scripts/test_steward_autonomy.sh scripts/test_steward_report.sh scripts/test_steward_shadow.sh scripts/test_steward_wakes_wire.sh\""
+        }
+      ]
+    },
+    {
+      "name": "judge-route-spend",
+      "paths": [
+        "spec/LungSpec/OrchJudge.lean",
+        "spec/LungSpec/OrchWait.lean",
+        "spec/LungSpec/Judge*.lean",
+        "spec/LungSpec/Route*.lean",
+        "spec/LungSpec/ClaimPlan.lean",
+        "spec/LungSpec/PoolSession.lean",
+        "spec/LungSpec/Spend*.lean",
+        "spec/LungSpec/Permille.lean",
+        "spec/LungSpec/OrchestrateJudge*.lean",
+        "impl/Lung/JudgeReportExe.lean",
+        "impl/Lung/JudgeReportMain.lean",
+        "impl/Lung/Route.lean",
+        "impl/Lung/Spend.lean",
+        "scripts/test_judge.sh",
+        "scripts/test_route.sh",
+        "scripts/test_spend.sh",
+        "scripts/mock-decisions.py"
+      ],
+      "steps": [
+        {
+          "run": "bad=$(grep -rnE '\\b(sorry|admit|axiom|unsafe|implemented_by|csimp)\\b' --include='*.lean' spec impl | grep -v 'tier1-allow' || true); [ -z \"$bad\" ] || { echo 'tier1: forbidden construct(s):' >&2; echo \"$bad\" >&2; exit 1; }"
+        },
+        {
+          "run": ".land/tool/bin/land-pin verify"
+        },
+        {
+          "run": "TIER1_CLEAN_CMD=\"bash -c\" scripts/tier1-clean \"command -v lake >/dev/null 2>&1 || eval \\\"$(mise env -s bash)\\\"; scripts/gen-aggregates.sh && lake build VbmSimd:static LeanJson:static VbmLlm LandLedger && lake build lung-agent lung-judge-report && .land/tool/bin/run-tests-parallel scripts/test_judge.sh scripts/test_route.sh scripts/test_spend.sh\""
+        }
+      ]
+    },
+    {
+      "name": "agent-memory-instructions",
+      "paths": [
+        "spec/LungSpec/MemoryBlock.lean",
+        "spec/LungSpec/MemoryPlan.lean",
+        "spec/LungSpec/MemoryPort.lean",
+        "spec/LungSpec/MemoryRetain.lean",
+        "spec/LungSpec/MemoryRun.lean",
+        "spec/LungSpec/MemoryTools.lean",
+        "spec/LungSpec/MemoryWire.lean",
+        "spec/LungSpec/MemoryWiring.lean",
+        "spec/LungSpec/Instructions*.lean",
+        "impl/Lung/Memory.lean",
+        "impl/Lung/Instructions.lean",
+        "scripts/test_instructions.sh"
+      ],
+      "steps": [
+        {
+          "run": "bad=$(grep -rnE '\\b(sorry|admit|axiom|unsafe|implemented_by|csimp)\\b' --include='*.lean' spec impl | grep -v 'tier1-allow' || true); [ -z \"$bad\" ] || { echo 'tier1: forbidden construct(s):' >&2; echo \"$bad\" >&2; exit 1; }"
+        },
+        {
+          "run": ".land/tool/bin/land-pin verify"
+        },
+        {
+          "run": "TIER1_CLEAN_CMD=\"bash -c\" scripts/tier1-clean \"command -v lake >/dev/null 2>&1 || eval \\\"$(mise env -s bash)\\\"; scripts/gen-aggregates.sh && lake build VbmSimd:static LeanJson:static VbmLlm LandLedger && lake build lung-agent && .land/tool/bin/run-tests-parallel scripts/test_instructions.sh\""
+        }
+      ]
+    },
+    {
+      "name": "provider-limits",
+      "paths": [
+        "spec/LungSpec/Wire*.lean",
+        "spec/LungSpec/ChatRequest.lean",
+        "spec/LungSpec/Copilot*.lean",
+        "spec/LungSpec/DeviceFlow.lean",
+        "spec/LungSpec/Breaker.lean",
+        "spec/LungSpec/RunLimits.lean",
+        "spec/LungSpec/Limits.lean",
+        "spec/LungSpec/CacheMark.lean",
+        "spec/LungSpec/Models.lean",
+        "spec/LungSpec/Llm*.lean",
+        "spec/LungSpec/Http*.lean",
+        "spec/LungSpec/Jnl*.lean",
+        "spec/LungSpec/Sign*.lean",
+        "spec/LungSpec/Env*.lean",
+        "spec/LungSpec/Clock*.lean",
+        "spec/LungSpec/Durable*.lean",
+        "impl/Lung/Breaker.lean",
+        "impl/Lung/Clock.lean",
+        "impl/Lung/Copilot.lean",
+        "impl/Lung/CopilotNet.lean",
+        "impl/Lung/Env.lean",
+        "impl/Lung/Http.lean",
+        "impl/Lung/Jnl.lean",
+        "impl/Lung/Limits.lean",
+        "impl/Lung/Llm.lean",
+        "impl/Lung/Models.lean",
+        "impl/Lung/Sign.lean",
+        "impl/Lung/ClassifyTest.lean",
+        "scripts/test_breaker.sh",
+        "scripts/test_cache_mark.sh",
+        "scripts/test_journal_sig.sh",
+        "scripts/test_limits.sh",
+        "scripts/test_models.sh",
+        "scripts/test_off_switch.sh",
+        "scripts/test_percall.sh",
+        "scripts/test_provider_stall.sh",
+        "scripts/test_stream.sh"
+      ],
+      "steps": [
+        {
+          "run": "bad=$(grep -rnE '\\b(sorry|admit|axiom|unsafe|implemented_by|csimp)\\b' --include='*.lean' spec impl | grep -v 'tier1-allow' || true); [ -z \"$bad\" ] || { echo 'tier1: forbidden construct(s):' >&2; echo \"$bad\" >&2; exit 1; }"
+        },
+        {
+          "run": ".land/tool/bin/land-pin verify"
+        },
+        {
+          "run": "TIER1_CLEAN_CMD=\"bash -c\" scripts/tier1-clean \"command -v lake >/dev/null 2>&1 || eval \\\"$(mise env -s bash)\\\"; scripts/gen-aggregates.sh && lake build VbmSimd:static LeanJson:static VbmLlm LandLedger && lake build lung-agent && .land/tool/bin/run-tests-parallel scripts/test_breaker.sh scripts/test_cache_mark.sh scripts/test_journal_sig.sh scripts/test_limits.sh scripts/test_models.sh scripts/test_off_switch.sh scripts/test_percall.sh scripts/test_provider_stall.sh scripts/test_stream.sh\""
+        }
+      ]
+    },
+    {
+      "name": "agent-core",
+      "paths": [
+        "spec/*",
+        "impl/*",
+        "substrate/*",
+        "vendor/*",
+        "scripts/*",
+        "lakefile.lean",
+        "lake-manifest.json",
+        "lean-toolchain",
+        "mise.toml",
+        "AGENTS.md",
+        "docs/trust-ledger.md",
+        "docs/proof-ledger.md"
+      ],
+      "exclude": [
+        "spec/LungSpec/Telemetry*.lean",
+        "spec/LungSpec/SinkLaws.lean",
+        "spec/LungSpec/FlightRecord.lean",
+        "spec/LungSpec/CallNumbers.lean",
+        "spec/LungSpec/CallTotals.lean",
+        "spec/LungSpec/Reasoning*.lean",
+        "spec/LungSpec/JournalEvents.lean",
+        "spec/LungSpec/ChatTrace.lean",
+        "impl/Lung/SinkClickHouse.lean",
+        "impl/Lung/TelemetryExe.lean",
+        "impl/Lung/TelemetryMigrate.lean",
+        "impl/Lung/TelemetryShip.lean",
+        "spec/LungSpec/OrchestrateDrive.lean",
+        "spec/LungSpec/OrchestrateAgentRead.lean",
+        "spec/LungSpec/OrchestrateLanderRead.lean",
+        "spec/LungSpec/OrchestrateMainRead.lean",
+        "spec/LungSpec/AgentEnd.lean",
+        "spec/LungSpec/LanderSteps.lean",
+        "impl/Lung/Orchestrate.lean",
+        "impl/Lung/OrchestrateAgent.lean",
+        "impl/Lung/OrchestrateCommit.lean",
+        "impl/Lung/OrchestrateEnd.lean",
+        "impl/Lung/OrchestrateExe.lean",
+        "impl/Lung/OrchestrateJudge.lean",
+        "impl/Lung/OrchestrateLander.lean",
+        "impl/Lung/OrchestrateMain.lean",
+        "impl/Lung/OrchestrateTaskAgent.lean",
+        "spec/LungSpec/Work*.lean",
+        "spec/LungSpec/RepoUrl.lean",
+        "spec/LungSpec/MemoryBanks.lean",
+        "spec/LungSpec/RunFailedCause.lean",
+        "spec/LungSpec/JournalDrive.lean",
+        "spec/LungSpec/Identity.lean",
+        "spec/LungSpec/LaunchRoute.lean",
+        "impl/Lung/WorkExe.lean",
+        "impl/Lung/WorkMain.lean",
+        "impl/Lung/ProviderConfig.lean",
+        "spec/LungSpec/Dispatch*.lean",
+        "spec/LungSpec/Pool*.lean",
+        "spec/LungSpec/Queue*.lean",
+        "spec/LungSpec/Serve*.lean",
+        "spec/LungSpec/Steward*.lean",
+        "spec/LungSpec/Reattach.lean",
+        "spec/LungSpec/Requeue.lean",
+        "spec/LungSpec/ScopeSweep.lean",
+        "spec/LungSpec/Fleet*.lean",
+        "spec/LungSpec/Backlog.lean",
+        "spec/LungSpec/Pace.lean",
+        "spec/LungSpec/Lanes.lean",
+        "spec/LungSpec/Scoreboard*.lean",
+        "spec/LungSpec/Strategy.lean",
+        "spec/LungSpec/Flow.lean",
+        "spec/LungSpec/Charter.lean",
+        "spec/LungSpec/BlockDigest.lean",
+        "spec/LungSpec/Health*.lean",
+        "spec/LungSpec/AddressedRows.lean",
+        "spec/LungSpec/Send*.lean",
+        "spec/LungSpec/Deployment.lean",
+        "spec/LungSpec/Decisions*.lean",
+        "spec/LungSpec/Doctor*.lean",
+        "spec/LungSpec/HostProfileDb*.lean",
+        "spec/LungSpec/ProviderConfig*.lean",
+        "spec/LungSpec/ProjectAdmission*.lean",
+        "spec/LungSpec/ProjectInit*.lean",
+        "spec/LungSpec/Register*.lean",
+        "spec/LungSpec/Alerts.lean",
+        "impl/Lung/Dispatch.lean",
+        "impl/Lung/DispatchExe.lean",
+        "impl/Lung/DispatchHost.lean",
+        "impl/Lung/DispatchMain.lean",
+        "impl/Lung/DispatchRun.lean",
+        "impl/Lung/DispatchRunCli.lean",
+        "impl/Lung/DispatchTick.lean",
+        "impl/Lung/PoolRows.lean",
+        "impl/Lung/QueueExe.lean",
+        "impl/Lung/ServeExe.lean",
+        "impl/Lung/ServeMain.lean",
+        "impl/Lung/Steward.lean",
+        "impl/Lung/StewardExe.lean",
+        "impl/Lung/StewardShadow.lean",
+        "impl/Lung/Decisions.lean",
+        "spec/LungSpec/OrchJudge.lean",
+        "spec/LungSpec/OrchWait.lean",
+        "spec/LungSpec/Judge*.lean",
+        "spec/LungSpec/Route*.lean",
+        "spec/LungSpec/ClaimPlan.lean",
+        "spec/LungSpec/PoolSession.lean",
+        "spec/LungSpec/Spend*.lean",
+        "spec/LungSpec/Permille.lean",
+        "spec/LungSpec/OrchestrateJudge*.lean",
+        "impl/Lung/JudgeReportExe.lean",
+        "impl/Lung/JudgeReportMain.lean",
+        "impl/Lung/Route.lean",
+        "impl/Lung/Spend.lean",
+        "spec/LungSpec/MemoryBlock.lean",
+        "spec/LungSpec/MemoryPlan.lean",
+        "spec/LungSpec/MemoryPort.lean",
+        "spec/LungSpec/MemoryRetain.lean",
+        "spec/LungSpec/MemoryRun.lean",
+        "spec/LungSpec/MemoryTools.lean",
+        "spec/LungSpec/MemoryWire.lean",
+        "spec/LungSpec/MemoryWiring.lean",
+        "spec/LungSpec/Instructions*.lean",
+        "impl/Lung/Memory.lean",
+        "impl/Lung/Instructions.lean",
+        "spec/LungSpec/Wire*.lean",
+        "spec/LungSpec/ChatRequest.lean",
+        "spec/LungSpec/Copilot*.lean",
+        "spec/LungSpec/DeviceFlow.lean",
+        "spec/LungSpec/Breaker.lean",
+        "spec/LungSpec/RunLimits.lean",
+        "spec/LungSpec/Limits.lean",
+        "spec/LungSpec/CacheMark.lean",
+        "spec/LungSpec/Models.lean",
+        "spec/LungSpec/Llm*.lean",
+        "spec/LungSpec/Http*.lean",
+        "spec/LungSpec/Jnl*.lean",
+        "spec/LungSpec/Sign*.lean",
+        "spec/LungSpec/Env*.lean",
+        "spec/LungSpec/Clock*.lean",
+        "spec/LungSpec/Durable*.lean",
+        "impl/Lung/Breaker.lean",
+        "impl/Lung/Clock.lean",
+        "impl/Lung/Copilot.lean",
+        "impl/Lung/CopilotNet.lean",
+        "impl/Lung/Env.lean",
+        "impl/Lung/Http.lean",
+        "impl/Lung/Jnl.lean",
+        "impl/Lung/Limits.lean",
+        "impl/Lung/Llm.lean",
+        "impl/Lung/Models.lean",
+        "impl/Lung/Sign.lean",
+        "impl/Lung/ClassifyTest.lean",
+        "scripts/mock-decisions.py",
+        "scripts/test_breaker.sh",
+        "scripts/test_cache_mark.sh",
+        "scripts/test_cleanroom_db_bootstrap.sh",
+        "scripts/test_decisions.sh",
+        "scripts/test_doctor.sh",
+        "scripts/test_fleet_publish.sh",
+        "scripts/test_fleet_view.sh",
+        "scripts/test_gateway_read.sh",
+        "scripts/test_hosts_db.sh",
+        "scripts/test_instructions.sh",
+        "scripts/test_journal_sig.sh",
+        "scripts/test_judge.sh",
+        "scripts/test_limits.sh",
+        "scripts/test_models.sh",
+        "scripts/test_off_switch.sh",
+        "scripts/test_percall.sh",
+        "scripts/test_project_init.sh",
+        "scripts/test_provider_stall.sh",
+        "scripts/test_providers.sh",
+        "scripts/test_register.sh",
+        "scripts/test_route.sh",
+        "scripts/test_serve.sh",
+        "scripts/test_spend.sh",
+        "scripts/test_steward_autonomy.sh",
+        "scripts/test_steward_report.sh",
+        "scripts/test_steward_shadow.sh",
+        "scripts/test_steward_wakes_wire.sh",
+        "scripts/test_stream.sh",
+        "scripts/test_telemetry_ship.sh",
+        "scripts/test_ui_fixtures.sh",
+        "scripts/test_work.sh"
+      ],
+      "steps": [
+        {
+          "run": "scripts/tier1-clean"
+        }
+      ]
+    }
+  ]
+}
