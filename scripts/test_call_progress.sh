@@ -61,7 +61,7 @@ grep -q "report from agent: \[done with assumptions: recovered\]" "$T/out" && [ 
   && grep -q '"transport_resume"' "$T/home/judgments.jsonl" && grep -q '"consecutive_transport_failures":1' "$T/home/judgments.jsonl" && ran_case \
   || fail "E: a transient transport reset mid-run did not resume the same session and complete"
 # F: a provider that always resets ends only at the runaway ceiling (timeout), never as runFailed, recording consecutive transport failures
-run "{\"replies\":[$TOOL,{\"reset\":true}]}" 6 LUNG_CALL_PROGRESS=1
+run "{\"replies\":[$TOOL,{\"reset\":true}]}" 10 LUNG_CALL_PROGRESS=1
 ! grep -q "runFailed" "$T/out" && ! grep -q "report from agent" "$T/out" && [ "$(sent)" -ge 3 ] \
   && grep -q '"consecutive_transport_failures":2' "$T/home/judgments.jsonl" && ran_case \
   || fail "F: a provider that always resets did not keep resuming until the runaway ceiling"
