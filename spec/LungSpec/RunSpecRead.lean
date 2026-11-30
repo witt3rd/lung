@@ -1,6 +1,5 @@
-import Lean.Data.Json
+import LeanJson.Compat
 import LungSpec.PoolEvent
-import LungSpec.JsonBridge
 /-! # RunSpecRead: reading the run spec of `lung-dispatch run` (decision 0042; roadmap section 3, decision 0047)
 
 `lung-dispatch run SPEC.json` takes one typed JSON spec from the supervisor. Until now the CLI (`Lung.DispatchRunCli`) decoded it inline: which fields are required, which refusal a missing or ill-typed one earns, how the worker's
@@ -12,9 +11,9 @@ environment object becomes members, and how the worker's own numbers are read. T
 * **A number the worker did not report is none, never 0** (`numField_absent`, `numField_notNumber`, `telemetryOf_none`, `telemetryOf_absent`); a number it did report is carried exactly (`numField_carried`).
 * `Refusal.text` is the one place a refusal becomes the words the CLI prints (and exits 2 with).
 
-Not proved: that `Lean.Json.getObjVal?`/`getNat?` read JSON as the grammar says (the library's own contract), nor the CLI's binding of the result to the supervisor (the suite `Lung.DispatchRunCliCheck` runs it against fake workers). -/
+Not proved: that `LeanJson.Compat.Json.getObjVal?`/`getNat?` read JSON as the grammar says (the library's own contract), nor the CLI's binding of the result to the supervisor (the suite `Lung.DispatchRunCliCheck` runs it against fake workers). -/
 namespace LungSpec.RunSpecRead
-open Lean
+open LeanJson.Compat
 
 /-- Why a run spec is refused. -/
 inductive Refusal where
@@ -79,16 +78,15 @@ def telemetryOf (j : Option Json) : LungSpec.PoolEvent.Telemetry :=
   match j with
   | none => {}
   | some j =>
-    let lj := LungSpec.JsonBridge.ofLean j
-    let rt := LungSpec.PoolEvent.RouteInfo.ofBody lj
+    let rt := LungSpec.PoolEvent.RouteInfo.ofBody j
     { spent := numField j "spent", rounds := numField j "rounds", calls := numField j "calls", promptTokens := numField j "promptTokens",
       cachedTokens := numField j "cachedTokens", commit := match j.getObjVal? "commit" with | .ok (.str s) => some s | _ => none,
-      stages := LungSpec.PoolEvent.Stages.ofBody lj,
+      stages := LungSpec.PoolEvent.Stages.ofBody j,
       routeClass := rt.routeClass, routeReasoning := rt.routeReasoning, model := rt.model }
 
 /-- **The event a finished item is recorded as**: the static facts, the worker's report, its own numbers and its `cause` (`PoolEvent.event`), from the report's JSON as the supervisor read it. -/
 def eventOf (base : Json) (r : VbmDispatcher.Report) (tj : Option Json) (wall : Nat) : Json :=
-  LungSpec.JsonBridge.toLean (LungSpec.PoolEvent.event (LungSpec.JsonBridge.ofLean base) r (telemetryOf tj) wall (tj.map LungSpec.JsonBridge.ofLean))
+  LungSpec.PoolEvent.event base r (telemetryOf tj) wall tj
 
 /-- The worker's part of the spec: what to run, where, with what added to its environment, where its pid and typed report go. -/
 structure Worker where
@@ -204,14 +202,14 @@ theorem telemetryOf_absent (j : Json) (e : String) (h : j.getObjVal? "spent" = .
   exact numField_absent j "spent" e h
 
 /-- A worker report without `route` has none for `routeClass`, `routeReasoning`, and `model`. -/
-theorem telemetryOf_route_absent (j : Json) (e : String) (h : (LungSpec.JsonBridge.ofLean j).getObjVal? "route" = .error e) :
+theorem telemetryOf_route_absent (j : Json) (e : String) (h : j.getObjVal? "route" = .error e) :
     let t := telemetryOf (some j)
     t.routeClass = none ∧ t.routeReasoning = none ∧ t.model = none := by
   simp [telemetryOf, LungSpec.PoolEvent.RouteInfo.ofBody_absent _ e h]
 
 /-- A worker report with `route` carries `routeClass`, `routeReasoning`, and `model`. -/
 theorem telemetryOf_route_present (j : Json) (ri : LungSpec.PoolEvent.RouteInfo)
-    (h : (LungSpec.JsonBridge.ofLean j).getObjVal? "route" = .ok ri.toJson) :
+    (h : j.getObjVal? "route" = .ok ri.toJson) :
     let t := telemetryOf (some j)
     t.routeClass = ri.routeClass ∧ t.routeReasoning = ri.routeReasoning ∧ t.model = ri.model := by
   simp [telemetryOf, LungSpec.PoolEvent.RouteInfo.ofBody_present _ ri h]
@@ -230,8 +228,8 @@ def refusalOf (j : Json) : Option Refusal := match read j with | .error r => som
 example : ((read sample).toOption.map (fun s => (s.queue, s.msg, s.gen, s.deadlineMs, s.worker.env, s.worker.command, s.summaryFile))
     == some ("pool", 7, 2, none, #[("A", some "1"), ("B", none)], #["sh", "-c", "true"], "/tmp/s")) = true := by decide +kernel
 
-example : refusalOf (match sample with | .obj o => .obj (o.erase "queue") | j => j) = some (.missing "queue") := by decide +kernel
-example : refusalOf (match sample with | .obj o => .obj (o.erase "worker") | j => j) = some (.missing "worker") := by decide +kernel
+example : refusalOf (match sample with | .obj o => Json.mkObj (o.toList.filter (·.1 != "queue")) | j => j) = some (.missing "queue") := by decide +kernel
+example : refusalOf (match sample with | .obj o => Json.mkObj (o.toList.filter (·.1 != "worker")) | j => j) = some (.missing "worker") := by decide +kernel
 example : refusalOf (Json.mkObj [("worker", Json.num 1)]) = some (.missing "env") := by decide +kernel
 
 example : (telemetryOf (some (Json.mkObj [("rounds", 2), ("calls", "x")]))) = { rounds := some 2 } := by decide +kernel

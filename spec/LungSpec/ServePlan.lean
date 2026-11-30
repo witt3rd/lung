@@ -1,5 +1,4 @@
 import LeanJson.Compat
-import LungSpec.JsonBridge
 import LungSpec.JsonRead
 import LungSpec.RunSpecRead
 import LungSpec.WorkSpec
@@ -23,7 +22,7 @@ compares it with the real `jq` program of the claim on a fixed corpus.
 Proved: `runSpec_decodes` (for ALL claims and facts, `RunSpecRead.read` accepts the spec and reads the numbers, strings and command back), `deadline_eq`, `worker_command`, `worker_command_unbound_unchanged`, `worker_command_bound`, `scopeCommandBound_insert`, `scopeCommandBound_unit`, `workerCommand_unbound`, `workerEnv_tmp`, `workerEnv_none`, `workerEnv_tmpdir_iff`, `runSpec_tmpdir`, `carries` (id, host and project verbatim, msg and gen
 as numbers), `label_length`, `label_prefix` and `keepDir_unset`, each beside a non-vacuity witness.
 
-Not proved: that `Lean.Json.compress` and jq print a string alike (the suite compares them on the corpus), nor what `lung-dispatch run` does with the spec. -/
+Not proved: that `LeanJson.Compat.Json.compress` and jq print a string alike (the suite compares them on the corpus), nor what `lung-dispatch run` does with the spec. -/
 namespace LungSpec.ServePlan
 open LeanJson.Compat
 
@@ -195,7 +194,7 @@ private def workerKeys : List String :=
 private def baseKeys : List String :=
   ["id", "host", "project", "what", "queue", "enqAtS", "claimedAtS"]
 
-private theorem toLean_runSpec_get (c : Claim) (f : Facts) {k : String} {v : Json}
+private theorem runSpec_get (c : Claim) (f : Facts) {k : String} {v : Json}
     (hm : (k, v) ∈ [("queue", Json.str "pool"), ("msg", num c.msg), ("gen", num c.gen), ("lease", num f.lease), ("beatMs", num (f.beatSeconds * 1000)),
      ("pollMs", num pollMs), ("killAfterMs", num killAfterMs), ("deadlineMs", num ((f.nowSeconds + f.orchestrateWallSeconds + 600) * 1000)),
      ("worker", Json.mkObj
@@ -205,153 +204,147 @@ private theorem toLean_runSpec_get (c : Claim) (f : Facts) {k : String} {v : Jso
      ("base", Json.mkObj [("id", Json.str c.id), ("host", Json.str c.host), ("project", Json.str c.project), ("what", Json.str (labelWith 70 c.intent none)),
        ("queue", Json.str "pool"), ("enqAtS", optNum c.enq), ("claimedAtS", optNum c.dbNow)]),
      ("summaryFile", Json.str (keepDir f ++ "/" ++ c.id ++ "/summary.json"))]) :
-    (JsonBridge.toLean (runSpec c f)).getObjVal? k = .ok (JsonBridge.toLean v) :=
-  JsonBridge.toLean_mkObj_get _ runSpecKeys rfl (by decide) hm
+    (runSpec c f).getObjVal? k = .ok v :=
+  Records.mkObj_get _ runSpecKeys rfl (by decide) hm
 
-private theorem toLean_worker_get (c : Claim) (f : Facts) {k : String} {v : Json}
+private theorem worker_get (c : Claim) (f : Facts) {k : String} {v : Json}
     (hm : (k, v) ∈ [("command", Json.arr ((workerCommand f.slice f.bindUnit (scopeUnitOf c.id c.msg c.gen)).map Json.str)), ("cwd", Json.str f.cwd),
          ("env", Json.mkObj (workerEnv c f)),
          ("pidFile", Json.str (runDir c f ++ "/worker.pid")), ("reportFile", Json.str (keepDir f ++ "/" ++ c.id ++ "/report.json"))]) :
-    (JsonBridge.toLean (Json.mkObj
+    (Json.mkObj
         [("command", Json.arr ((workerCommand f.slice f.bindUnit (scopeUnitOf c.id c.msg c.gen)).map Json.str)), ("cwd", Json.str f.cwd),
          ("env", Json.mkObj (workerEnv c f)),
-         ("pidFile", Json.str (runDir c f ++ "/worker.pid")), ("reportFile", Json.str (keepDir f ++ "/" ++ c.id ++ "/report.json"))])).getObjVal? k = .ok (JsonBridge.toLean v) :=
-  JsonBridge.toLean_mkObj_get _ workerKeys rfl (by decide) hm
+         ("pidFile", Json.str (runDir c f ++ "/worker.pid")), ("reportFile", Json.str (keepDir f ++ "/" ++ c.id ++ "/report.json"))]).getObjVal? k = .ok v :=
+  Records.mkObj_get _ workerKeys rfl (by decide) hm
 
-
-
-private theorem toLean_base_get (c : Claim) {k : String} {v : Json}
+private theorem base_get (c : Claim) {k : String} {v : Json}
     (hm : (k, v) ∈ [("id", Json.str c.id), ("host", Json.str c.host), ("project", Json.str c.project), ("what", Json.str (labelWith 70 c.intent none)),
       ("queue", Json.str "pool"), ("enqAtS", optNum c.enq), ("claimedAtS", optNum c.dbNow)]) :
-    (JsonBridge.toLean (Json.mkObj [("id", Json.str c.id), ("host", Json.str c.host), ("project", Json.str c.project), ("what", Json.str (labelWith 70 c.intent none)),
-      ("queue", Json.str "pool"), ("enqAtS", optNum c.enq), ("claimedAtS", optNum c.dbNow)])).getObjVal? k = .ok (JsonBridge.toLean v) :=
-  JsonBridge.toLean_mkObj_get _ baseKeys rfl (by decide) hm
+    (Json.mkObj [("id", Json.str c.id), ("host", Json.str c.host), ("project", Json.str c.project), ("what", Json.str (labelWith 70 c.intent none)),
+      ("queue", Json.str "pool"), ("enqAtS", optNum c.enq), ("claimedAtS", optNum c.dbNow)]).getObjVal? k = .ok v :=
+  Records.mkObj_get _ baseKeys rfl (by decide) hm
 
 
 /-- **The spec is read.** For ALL claims and facts, `RunSpecRead.read` accepts it and reads back the queue, the numbers, the worker's command and files and the summary file. -/
 theorem runSpec_decodes (c : Claim) (f : Facts) :
-    (RunSpecRead.read (JsonBridge.toLean (runSpec c f))).toOption.map (fun s =>
+    (RunSpecRead.read (runSpec c f)).toOption.map (fun s =>
       (s.queue, s.msg, s.gen, s.lease, s.beatMs, s.pollMs, s.killAfterMs, s.deadlineMs, s.worker.command, s.worker.cwd, s.worker.pidFile, s.worker.reportFile, s.summaryFile))
     = some ("pool", c.msg, c.gen, f.lease, f.beatSeconds * 1000, 500, 20000, some ((f.nowSeconds + f.orchestrateWallSeconds + 600) * 1000), workerCommand f.slice f.bindUnit (scopeUnitOf c.id c.msg c.gen), f.cwd,
             runDir c f ++ "/worker.pid", keepDir f ++ "/" ++ c.id ++ "/report.json", keepDir f ++ "/" ++ c.id ++ "/summary.json") := by
-  have hw := toLean_runSpec_get c f (k := "worker") (v := Json.mkObj
+  have hw := runSpec_get c f (k := "worker") (v := Json.mkObj
         [("command", Json.arr ((workerCommand f.slice f.bindUnit (scopeUnitOf c.id c.msg c.gen)).map Json.str)), ("cwd", Json.str f.cwd),
          ("env", Json.mkObj (workerEnv c f)),
          ("pidFile", Json.str (runDir c f ++ "/worker.pid")), ("reportFile", Json.str (keepDir f ++ "/" ++ c.id ++ "/report.json"))]) (by simp)
-  have hbase := toLean_runSpec_get c f (k := "base") (v := Json.mkObj [("id", Json.str c.id), ("host", Json.str c.host), ("project", Json.str c.project), ("what", Json.str (labelWith 70 c.intent none)),
+  have hbase := runSpec_get c f (k := "base") (v := Json.mkObj [("id", Json.str c.id), ("host", Json.str c.host), ("project", Json.str c.project), ("what", Json.str (labelWith 70 c.intent none)),
     ("queue", Json.str "pool"), ("enqAtS", optNum c.enq), ("claimedAtS", optNum c.dbNow)]) (by simp)
-  have hsum := toLean_runSpec_get c f (k := "summaryFile") (v := Json.str (keepDir f ++ "/" ++ c.id ++ "/summary.json")) (by simp)
-  have hq := toLean_runSpec_get c f (k := "queue") (v := Json.str "pool") (by simp)
-  have hmsg := toLean_runSpec_get c f (k := "msg") (v := num c.msg) (by simp)
-  have hgen := toLean_runSpec_get c f (k := "gen") (v := num c.gen) (by simp)
-  have hlease := toLean_runSpec_get c f (k := "lease") (v := num f.lease) (by simp)
-  have hbeat := toLean_runSpec_get c f (k := "beatMs") (v := num (f.beatSeconds * 1000)) (by simp)
-  have hpoll := toLean_runSpec_get c f (k := "pollMs") (v := num pollMs) (by simp)
-  have hkill := toLean_runSpec_get c f (k := "killAfterMs") (v := num killAfterMs) (by simp)
-  have hdl := toLean_runSpec_get c f (k := "deadlineMs") (v := num ((f.nowSeconds + f.orchestrateWallSeconds + 600) * 1000)) (by simp)
-  have henv := toLean_worker_get c f (k := "env") (v := Json.mkObj (workerEnv c f)) (by simp)
-  have hcmd := toLean_worker_get c f (k := "command") (v := Json.arr ((workerCommand f.slice f.bindUnit (scopeUnitOf c.id c.msg c.gen)).map Json.str)) (by simp)
-  have hcwd := toLean_worker_get c f (k := "cwd") (v := Json.str f.cwd) (by simp)
-  have hpid := toLean_worker_get c f (k := "pidFile") (v := Json.str (runDir c f ++ "/worker.pid")) (by simp)
-  have hrpt := toLean_worker_get c f (k := "reportFile") (v := Json.str (keepDir f ++ "/" ++ c.id ++ "/report.json")) (by simp)
-  have hcmdArr : (RunSpecRead.strs (JsonBridge.toLean (Json.mkObj
+  have hsum := runSpec_get c f (k := "summaryFile") (v := Json.str (keepDir f ++ "/" ++ c.id ++ "/summary.json")) (by simp)
+  have hq := runSpec_get c f (k := "queue") (v := Json.str "pool") (by simp)
+  have hmsg := runSpec_get c f (k := "msg") (v := num c.msg) (by simp)
+  have hgen := runSpec_get c f (k := "gen") (v := num c.gen) (by simp)
+  have hlease := runSpec_get c f (k := "lease") (v := num f.lease) (by simp)
+  have hbeat := runSpec_get c f (k := "beatMs") (v := num (f.beatSeconds * 1000)) (by simp)
+  have hpoll := runSpec_get c f (k := "pollMs") (v := num pollMs) (by simp)
+  have hkill := runSpec_get c f (k := "killAfterMs") (v := num killAfterMs) (by simp)
+  have hdl := runSpec_get c f (k := "deadlineMs") (v := num ((f.nowSeconds + f.orchestrateWallSeconds + 600) * 1000)) (by simp)
+  have henv := worker_get c f (k := "env") (v := Json.mkObj (workerEnv c f)) (by simp)
+  have hcmd := worker_get c f (k := "command") (v := Json.arr ((workerCommand f.slice f.bindUnit (scopeUnitOf c.id c.msg c.gen)).map Json.str)) (by simp)
+  have hcwd := worker_get c f (k := "cwd") (v := Json.str f.cwd) (by simp)
+  have hpid := worker_get c f (k := "pidFile") (v := Json.str (runDir c f ++ "/worker.pid")) (by simp)
+  have hrpt := worker_get c f (k := "reportFile") (v := Json.str (keepDir f ++ "/" ++ c.id ++ "/report.json")) (by simp)
+  have hcmdArr : (RunSpecRead.strs (Json.mkObj
         [("command", Json.arr ((workerCommand f.slice f.bindUnit (scopeUnitOf c.id c.msg c.gen)).map Json.str)), ("cwd", Json.str f.cwd),
          ("env", Json.mkObj (workerEnv c f)),
-         ("pidFile", Json.str (runDir c f ++ "/worker.pid")), ("reportFile", Json.str (keepDir f ++ "/" ++ c.id ++ "/report.json"))])) "command") =
+         ("pidFile", Json.str (runDir c f ++ "/worker.pid")), ("reportFile", Json.str (keepDir f ++ "/" ++ c.id ++ "/report.json"))]) "command") =
       .ok (workerCommand f.slice f.bindUnit (scopeUnitOf c.id c.msg c.gen)) := by
-    rw [RunSpecRead.strs, RunSpecRead.req, hcmd, JsonBridge.toLean.eq_5, Array.toList_map, JsonBridge.toLeanArr_map_str]
+    rw [RunSpecRead.strs, RunSpecRead.req, hcmd]
     cases f.slice <;> cases f.bindUnit <;> simp only [workerCommand, scopeCommand, scopeCommandBound] <;> with_unfolding_all rfl
   have h1 : ("LUNG_CLAIM_FROM" < "LUNG_CLAIM_WORKER") := by decide
   have h2 : ¬ ("TMPDIR" < "LUNG_CLAIM_FROM") := by decide
   have h3 : ¬ ("TMPDIR" < "LUNG_CLAIM_WORKER") := by decide
   have h4 : "TMPDIR" ≠ "LUNG_CLAIM_FROM" := by decide
   have h5 : "TMPDIR" ≠ "LUNG_CLAIM_WORKER" := by decide
-  have henvOk : ∃ envArr, RunSpecRead.envOf (JsonBridge.toLean (Json.mkObj (workerEnv c f))) = .ok envArr := by
+  have henvOk : ∃ envArr, RunSpecRead.envOf (Json.mkObj (workerEnv c f)) = .ok envArr := by
     cases ht : f.tmp with
     | none =>
       have hp : Json.mkObj (workerEnv c f) = Json.obj ⟨[("LUNG_CLAIM_FROM", Json.str (runDir c f ++ "/claimed.json")), ("LUNG_CLAIM_WORKER", Json.str "1")]⟩ := by
         simp only [workerEnv, ht, List.append_nil, Json.mkObj, SMap.ofList, List.foldl, SMap.insert, SMap.insertEntry, SMap.empty, h1, ↓reduceIte]
-      rw [hp, JsonBridge.toLean.eq_6]
-      simp only [JsonBridge.toLeanObj.eq_2, JsonBridge.toLeanObj.eq_1, JsonBridge.toLean.eq_4]
+      rw [hp]
       exact ⟨_, by with_unfolding_all rfl⟩
     | some t =>
       have hp : Json.mkObj (workerEnv c f) = Json.obj ⟨[("LUNG_CLAIM_FROM", Json.str (runDir c f ++ "/claimed.json")), ("LUNG_CLAIM_WORKER", Json.str "1"), ("TMPDIR", Json.str t)]⟩ := by
         simp only [workerEnv, ht, List.cons_append, List.nil_append, Json.mkObj, SMap.ofList, List.foldl, SMap.insert, SMap.insertEntry, SMap.empty, h1, h2, h3, h4, h5, ↓reduceIte]
-      rw [hp, JsonBridge.toLean.eq_6]
-      simp only [JsonBridge.toLeanObj.eq_2, JsonBridge.toLeanObj.eq_1, JsonBridge.toLean.eq_4]
+      rw [hp]
       exact ⟨_, by with_unfolding_all rfl⟩
   obtain ⟨envArr, henvOk⟩ := henvOk
-  have hrw : RunSpecRead.readWorker (JsonBridge.toLean (Json.mkObj
+  have hrw : RunSpecRead.readWorker (Json.mkObj
         [("command", Json.arr ((workerCommand f.slice f.bindUnit (scopeUnitOf c.id c.msg c.gen)).map Json.str)), ("cwd", Json.str f.cwd),
          ("env", Json.mkObj (workerEnv c f)),
-         ("pidFile", Json.str (runDir c f ++ "/worker.pid")), ("reportFile", Json.str (keepDir f ++ "/" ++ c.id ++ "/report.json"))])) =
+         ("pidFile", Json.str (runDir c f ++ "/worker.pid")), ("reportFile", Json.str (keepDir f ++ "/" ++ c.id ++ "/report.json"))]) =
       .ok ⟨workerCommand f.slice f.bindUnit (scopeUnitOf c.id c.msg c.gen), f.cwd, envArr, runDir c f ++ "/worker.pid", keepDir f ++ "/" ++ c.id ++ "/report.json"⟩ := by
     simp [RunSpecRead.readWorker, RunSpecRead.req, RunSpecRead.str, henv, henvOk, hcmdArr, hcwd, hpid, hrpt,
-      JsonBridge.toLean.eq_4, Lean.Json.getStr?, bind, Except.bind, pure, Except.pure]
+      Json.getStr?, bind, Except.bind, pure, Except.pure]
   simp only [RunSpecRead.read, RunSpecRead.req, RunSpecRead.str, RunSpecRead.nat, RunSpecRead.deadlineOf,
     hw, hrw, hbase, hsum, hq, hmsg, hgen, hlease, hbeat, hpoll, hkill, hdl,
-    num, JsonBridge.toLean.eq_4, JsonBridge.toLean.eq_3, Lean.Json.getStr?, bind, Except.bind, pure, Except.pure, Except.toOption]
+    num, Json.getStr?, Json.getNat?, JsonNumber.fromNat, bind, Except.bind, pure, Except.pure, Except.toOption]
   rfl
 
-example : (RunSpecRead.read (JsonBridge.toLean (runSpec sampleClaim sampleFacts))).toOption.isSome = true := by decide +kernel
+example : (RunSpecRead.read (runSpec sampleClaim sampleFacts)).toOption.isSome = true := by decide +kernel
 
 /-- The deadline is `(now + orchestrate wall + 600) * 1000` milliseconds. -/
 theorem deadline_eq (c : Claim) (f : Facts) :
-    RunSpecRead.deadlineOf (JsonBridge.toLean (runSpec c f)) = some ((f.nowSeconds + f.orchestrateWallSeconds + 600) * 1000) := by
-  have hget := toLean_runSpec_get c f (k := "deadlineMs") (v := num ((f.nowSeconds + f.orchestrateWallSeconds + 600) * 1000)) (by simp)
+    RunSpecRead.deadlineOf (runSpec c f) = some ((f.nowSeconds + f.orchestrateWallSeconds + 600) * 1000) := by
+  have hget := runSpec_get c f (k := "deadlineMs") (v := num ((f.nowSeconds + f.orchestrateWallSeconds + 600) * 1000)) (by simp)
   rw [RunSpecRead.deadlineOf, hget]
-  rw [num, JsonBridge.toLean.eq_3]
   rfl
 
-example : RunSpecRead.deadlineOf (JsonBridge.toLean (runSpec sampleClaim sampleFacts)) = some ((1000 + 21600 + 600) * 1000) := deadline_eq _ _
+example : RunSpecRead.deadlineOf (runSpec sampleClaim sampleFacts) = some ((1000 + 21600 + 600) * 1000) := deadline_eq _ _
 
 /-- The worker's command is `workerCommand f.slice f.bindUnit` over the scope's name. -/
 theorem worker_command (c : Claim) (f : Facts) :
-    ((JsonBridge.toLean (runSpec c f)).getObjVal? "worker").toOption.bind (fun w => (RunSpecRead.strs w "command").toOption) = some (workerCommand f.slice f.bindUnit (scopeUnitOf c.id c.msg c.gen)) := by
-  have hw := toLean_runSpec_get c f (k := "worker") (v := Json.mkObj
+    ((runSpec c f).getObjVal? "worker").toOption.bind (fun w => (RunSpecRead.strs w "command").toOption) = some (workerCommand f.slice f.bindUnit (scopeUnitOf c.id c.msg c.gen)) := by
+  have hw := runSpec_get c f (k := "worker") (v := Json.mkObj
         [("command", Json.arr ((workerCommand f.slice f.bindUnit (scopeUnitOf c.id c.msg c.gen)).map Json.str)), ("cwd", Json.str f.cwd),
          ("env", Json.mkObj (workerEnv c f)),
          ("pidFile", Json.str (runDir c f ++ "/worker.pid")), ("reportFile", Json.str (keepDir f ++ "/" ++ c.id ++ "/report.json"))]) (by simp)
-  have hc := toLean_worker_get c f (k := "command") (v := Json.arr ((workerCommand f.slice f.bindUnit (scopeUnitOf c.id c.msg c.gen)).map Json.str)) (by simp)
+  have hc := worker_get c f (k := "command") (v := Json.arr ((workerCommand f.slice f.bindUnit (scopeUnitOf c.id c.msg c.gen)).map Json.str)) (by simp)
   rw [hw, Except.toOption, Option.bind_some, RunSpecRead.strs, RunSpecRead.req, hc]
-  rw [JsonBridge.toLean.eq_5, Array.toList_map, JsonBridge.toLeanArr_map_str]
   cases f.slice <;> cases f.bindUnit <;> simp only [workerCommand, scopeCommand, scopeCommandBound] <;> with_unfolding_all rfl
 
 /-- **With no slice the worker's command is exactly `["lung-work","run"]`** (today's). -/
 theorem worker_command_unscoped (c : Claim) (f : Facts) (h : f.slice = none) :
-    ((JsonBridge.toLean (runSpec c f)).getObjVal? "worker").toOption.bind (fun w => (RunSpecRead.strs w "command").toOption) = some #["lung-work", "run"] := by
+    ((runSpec c f).getObjVal? "worker").toOption.bind (fun w => (RunSpecRead.strs w "command").toOption) = some #["lung-work", "run"] := by
   rw [worker_command, h]; rfl
 
 /-- **With a slice the worker runs in its own scope under it**: the command is `systemd-run --user --scope --quiet --slice=S lung-work run` (with no `scope_bind_unit`). -/
 theorem worker_command_scoped (c : Claim) (f : Facts) (s : String) (h : f.slice = some s) (hb : f.bindUnit = none) :
-    ((JsonBridge.toLean (runSpec c f)).getObjVal? "worker").toOption.bind (fun w => (RunSpecRead.strs w "command").toOption) =
+    ((runSpec c f).getObjVal? "worker").toOption.bind (fun w => (RunSpecRead.strs w "command").toOption) =
       some #["systemd-run", "--user", "--scope", "--quiet", "--slice=" ++ s, "--unit=" ++ scopeUnitOf c.id c.msg c.gen, "lung-work", "run"] := by
   rw [worker_command, h, hb]; rfl
 
-example : ((JsonBridge.toLean (runSpec sampleClaim sampleFacts)).getObjVal? "worker").toOption.bind (fun w => (RunSpecRead.strs w "command").toOption) = some #["lung-work", "run"] := worker_command_unscoped _ _ rfl
+example : ((runSpec sampleClaim sampleFacts).getObjVal? "worker").toOption.bind (fun w => (RunSpecRead.strs w "command").toOption) = some #["lung-work", "run"] := worker_command_unscoped _ _ rfl
 
 /-- **Without `scope_bind_unit` the worker's command is today's, for every input** (every claim, every facts, slice or not). -/
 theorem worker_command_unbound_unchanged (c : Claim) (f : Facts) (h : f.bindUnit = none) :
-    ((JsonBridge.toLean (runSpec c f)).getObjVal? "worker").toOption.bind (fun w => (RunSpecRead.strs w "command").toOption) = some (scopeCommand f.slice (scopeUnitOf c.id c.msg c.gen)) := by
+    ((runSpec c f).getObjVal? "worker").toOption.bind (fun w => (RunSpecRead.strs w "command").toOption) = some (scopeCommand f.slice (scopeUnitOf c.id c.msg c.gen)) := by
   rw [worker_command, h, workerCommand_unbound]
 
 /-- **With the key set (and a slice) the command is the scoped command with exactly `-p BindsTo=U -p After=U` inserted before the worker's own `lung-work run`.** -/
 theorem worker_command_bound (c : Claim) (f : Facts) (s u : String) (hs : f.slice = some s) (hb : f.bindUnit = some u) :
-    ((JsonBridge.toLean (runSpec c f)).getObjVal? "worker").toOption.bind (fun w => (RunSpecRead.strs w "command").toOption) =
+    ((runSpec c f).getObjVal? "worker").toOption.bind (fun w => (RunSpecRead.strs w "command").toOption) =
       some #["systemd-run", "--user", "--scope", "--quiet", "--slice=" ++ s, "--unit=" ++ scopeUnitOf c.id c.msg c.gen, "-p", "BindsTo=" ++ u, "-p", "After=" ++ u, "lung-work", "run"] := by
   rw [worker_command, hs, hb]; rfl
 
 /-- Non-vacuity of the bound case: a sample with a slice and a unit whose name has a dot and a hyphen. -/
-example : ((JsonBridge.toLean (runSpec sampleClaim { sampleFacts with slice := some "lung-pool.slice", bindUnit := some "lung-pool-loop.service" })).getObjVal? "worker").toOption.bind (fun w => (RunSpecRead.strs w "command").toOption) =
+example : ((runSpec sampleClaim { sampleFacts with slice := some "lung-pool.slice", bindUnit := some "lung-pool-loop.service" }).getObjVal? "worker").toOption.bind (fun w => (RunSpecRead.strs w "command").toOption) =
     some #["systemd-run", "--user", "--scope", "--quiet", "--slice=lung-pool.slice", "--unit=lung-item-1-7-2.scope", "-p", "BindsTo=lung-pool-loop.service", "-p", "After=lung-pool-loop.service", "lung-work", "run"] :=
   worker_command_bound sampleClaim { sampleFacts with slice := some "lung-pool.slice", bindUnit := some "lung-pool-loop.service" } "lung-pool.slice" "lung-pool-loop.service" rfl rfl
 
 /-- Non-vacuity of the unbound case: a sample with a slice and no unit is today's scoped command. -/
-example : ((JsonBridge.toLean (runSpec sampleClaim { sampleFacts with slice := some "lung-pool.slice" })).getObjVal? "worker").toOption.bind (fun w => (RunSpecRead.strs w "command").toOption) =
+example : ((runSpec sampleClaim { sampleFacts with slice := some "lung-pool.slice" }).getObjVal? "worker").toOption.bind (fun w => (RunSpecRead.strs w "command").toOption) =
     some (scopeCommand (some "lung-pool.slice") "lung-item-1-7-2.scope") := worker_command_unbound_unchanged _ _ rfl
 
 /-- Non-vacuity of the scoped case: a sample with a slice. -/
-example : ((JsonBridge.toLean (runSpec sampleClaim { sampleFacts with slice := some "lung-pool.slice" })).getObjVal? "worker").toOption.bind (fun w => (RunSpecRead.strs w "command").toOption) =
+example : ((runSpec sampleClaim { sampleFacts with slice := some "lung-pool.slice" }).getObjVal? "worker").toOption.bind (fun w => (RunSpecRead.strs w "command").toOption) =
     some #["systemd-run", "--user", "--scope", "--quiet", "--slice=lung-pool.slice", "--unit=lung-item-1-7-2.scope", "lung-work", "run"] := by
   rw [worker_command_scoped sampleClaim { sampleFacts with slice := some "lung-pool.slice" } "lung-pool.slice" rfl rfl]; decide
 
@@ -416,50 +409,50 @@ example : ((runSpec sampleClaim sampleFacts).getObjVal? "worker").toOption.bind 
 
 /-- The item's id, host and project are carried verbatim, and the message and generation as numbers. -/
 theorem carries (c : Claim) (f : Facts) :
-    ((JsonBridge.toLean (runSpec c f)).getObjVal? "base").toOption.map (fun b => (RunSpecRead.str b "id" |>.toOption, RunSpecRead.str b "host" |>.toOption, RunSpecRead.str b "project" |>.toOption))
+    ((runSpec c f).getObjVal? "base").toOption.map (fun b => (RunSpecRead.str b "id" |>.toOption, RunSpecRead.str b "host" |>.toOption, RunSpecRead.str b "project" |>.toOption))
       = some (some c.id, some c.host, some c.project) ∧
-    RunSpecRead.nat (JsonBridge.toLean (runSpec c f)) "msg" = .ok c.msg ∧ RunSpecRead.nat (JsonBridge.toLean (runSpec c f)) "gen" = .ok c.gen := by
-  have hb := toLean_runSpec_get c f (k := "base") (v := Json.mkObj [("id", Json.str c.id), ("host", Json.str c.host), ("project", Json.str c.project), ("what", Json.str (labelWith 70 c.intent none)),
+    RunSpecRead.nat (runSpec c f) "msg" = .ok c.msg ∧ RunSpecRead.nat (runSpec c f) "gen" = .ok c.gen := by
+  have hb := runSpec_get c f (k := "base") (v := Json.mkObj [("id", Json.str c.id), ("host", Json.str c.host), ("project", Json.str c.project), ("what", Json.str (labelWith 70 c.intent none)),
     ("queue", Json.str "pool"), ("enqAtS", optNum c.enq), ("claimedAtS", optNum c.dbNow)]) (by simp)
-  have hm := toLean_runSpec_get c f (k := "msg") (v := num c.msg) (by simp)
-  have hg := toLean_runSpec_get c f (k := "gen") (v := num c.gen) (by simp)
-  have hid := toLean_base_get c (k := "id") (v := Json.str c.id) (by simp)
-  have hho := toLean_base_get c (k := "host") (v := Json.str c.host) (by simp)
-  have hpr := toLean_base_get c (k := "project") (v := Json.str c.project) (by simp)
+  have hm := runSpec_get c f (k := "msg") (v := num c.msg) (by simp)
+  have hg := runSpec_get c f (k := "gen") (v := num c.gen) (by simp)
+  have hid := base_get c (k := "id") (v := Json.str c.id) (by simp)
+  have hho := base_get c (k := "host") (v := Json.str c.host) (by simp)
+  have hpr := base_get c (k := "project") (v := Json.str c.project) (by simp)
   refine ⟨?_, ?_, ?_⟩
   · rw [hb, Except.toOption, Option.map_some]
-    simp [RunSpecRead.str, RunSpecRead.req, hid, hho, hpr, JsonBridge.toLean.eq_4, Lean.Json.getStr?, bind, Except.bind, pure, Except.pure, Except.toOption]
-  · rw [RunSpecRead.nat, RunSpecRead.req, hm, num, JsonBridge.toLean.eq_3]; rfl
-  · rw [RunSpecRead.nat, RunSpecRead.req, hg, num, JsonBridge.toLean.eq_3]; rfl
+    simp [RunSpecRead.str, RunSpecRead.req, hid, hho, hpr, Json.getStr?, bind, Except.bind, pure, Except.pure, Except.toOption]
+  · rw [RunSpecRead.nat, RunSpecRead.req, hm, num]; rfl
+  · rw [RunSpecRead.nat, RunSpecRead.req, hg, num]; rfl
 
 /-- **The spec's `base` carries `queue`, `enqAtS` and `claimedAtS`**: `null` when absent, never a zero. -/
 theorem base_times (c : Claim) (f : Facts) :
-    ((JsonBridge.toLean (runSpec c f)).getObjVal? "base").toOption.map (fun b =>
+    ((runSpec c f).getObjVal? "base").toOption.map (fun b =>
       (b.getObjVal? "queue" |>.toOption, b.getObjVal? "enqAtS" |>.toOption, b.getObjVal? "claimedAtS" |>.toOption))
-      = some (some (JsonBridge.toLean (Json.str "pool")), some (JsonBridge.toLean (optNum c.enq)), some (JsonBridge.toLean (optNum c.dbNow))) := by
-  have hb := toLean_runSpec_get c f (k := "base") (v := Json.mkObj [("id", Json.str c.id), ("host", Json.str c.host), ("project", Json.str c.project), ("what", Json.str (labelWith 70 c.intent none)),
+      = some (some (Json.str "pool"), some (optNum c.enq), some (optNum c.dbNow)) := by
+  have hb := runSpec_get c f (k := "base") (v := Json.mkObj [("id", Json.str c.id), ("host", Json.str c.host), ("project", Json.str c.project), ("what", Json.str (labelWith 70 c.intent none)),
     ("queue", Json.str "pool"), ("enqAtS", optNum c.enq), ("claimedAtS", optNum c.dbNow)]) (by simp)
-  have hq := toLean_base_get c (k := "queue") (v := Json.str "pool") (by simp)
-  have he := toLean_base_get c (k := "enqAtS") (v := optNum c.enq) (by simp)
-  have hc := toLean_base_get c (k := "claimedAtS") (v := optNum c.dbNow) (by simp)
+  have hq := base_get c (k := "queue") (v := Json.str "pool") (by simp)
+  have he := base_get c (k := "enqAtS") (v := optNum c.enq) (by simp)
+  have hc := base_get c (k := "claimedAtS") (v := optNum c.dbNow) (by simp)
   rw [hb, Except.toOption, Option.map_some, hq, he, hc]
   rfl
 
-example : ((JsonBridge.toLean (runSpec { sampleClaim with enq := some 1000, dbNow := some 2000 } sampleFacts)).getObjVal? "base").toOption.map (fun b =>
+example : ((runSpec { sampleClaim with enq := some 1000, dbNow := some 2000 } sampleFacts).getObjVal? "base").toOption.map (fun b =>
     (b.getObjVal? "queue" |>.toOption, b.getObjVal? "enqAtS" |>.toOption, b.getObjVal? "claimedAtS" |>.toOption))
-    = some (some (Lean.Json.str "pool"), some (Lean.Json.num 1000), some (Lean.Json.num 2000)) := by
+    = some (some (Json.str "pool"), some (Json.num 1000), some (Json.num 2000)) := by
   have h := base_times { sampleClaim with enq := some 1000, dbNow := some 2000 } sampleFacts
-  simpa [optNum, num, JsonBridge.toLean.eq_4, JsonBridge.toLean.eq_3, JsonBridge.numToLean, JsonNumber.fromNat,
-    show (Lean.Json.num 1000 : Lean.Json) = Lean.Json.num { mantissa := 1000, exponent := 0 } from rfl,
-    show (Lean.Json.num 2000 : Lean.Json) = Lean.Json.num { mantissa := 2000, exponent := 0 } from rfl] using h
+  simpa [optNum, num, JsonNumber.fromNat,
+    show (Json.num 1000 : Json) = Json.num { mantissa := 1000, exponent := 0 } from rfl,
+    show (Json.num 2000 : Json) = Json.num { mantissa := 2000, exponent := 0 } from rfl] using h
 
-example : ((JsonBridge.toLean (runSpec sampleClaim sampleFacts)).getObjVal? "base").toOption.map (fun b =>
+example : ((runSpec sampleClaim sampleFacts).getObjVal? "base").toOption.map (fun b =>
     (b.getObjVal? "queue" |>.toOption, b.getObjVal? "enqAtS" |>.toOption, b.getObjVal? "claimedAtS" |>.toOption))
-    = some (some (Lean.Json.str "pool"), some Lean.Json.null, some Lean.Json.null) := by
+    = some (some (Json.str "pool"), some Json.null, some Json.null) := by
   have h := base_times sampleClaim sampleFacts
-  simpa [sampleClaim, optNum, JsonBridge.toLean.eq_4, JsonBridge.toLean.eq_1] using h
+  simpa [sampleClaim, optNum] using h
 
-example : RunSpecRead.nat (JsonBridge.toLean (runSpec sampleClaim sampleFacts)) "msg" = .ok 7 := (carries sampleClaim sampleFacts).2.1
+example : RunSpecRead.nat (runSpec sampleClaim sampleFacts) "msg" = .ok 7 := (carries sampleClaim sampleFacts).2.1
 
 /-- A label is at most 70 characters, a title's too. -/
 theorem label_length (intent : String) (title : Option String) : (label intent title).length ≤ 70 := by

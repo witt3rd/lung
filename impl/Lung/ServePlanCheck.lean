@@ -1,5 +1,4 @@
 import LeanJson.Compat
-import LungSpec.JsonBridge
 import LungSpec.ServePlan
 /-! # ServePlan: the spec against the real `jq -n` program of `pool/claim`
 
@@ -130,7 +129,7 @@ def mutantNoScope (c : Claim) (f : Facts) : Json := runSpec c { f with slice := 
 def mutantNoBind (c : Claim) (f : Facts) : Json := runSpec c { f with bindUnit := none }
 
 /-- The decode the spec must pass: the spec's own reader accepts every case. -/
-def decodes (c : Case) : Bool := (LungSpec.RunSpecRead.read (LungSpec.JsonBridge.toLean (runSpec c.claim c.facts))).toOption.isSome
+def decodes (c : Case) : Bool := (LungSpec.RunSpecRead.read (runSpec c.claim c.facts)).toOption.isSome
 
 def selfTest : IO UInt32 := do
   let mut bad := 0

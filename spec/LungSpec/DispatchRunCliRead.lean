@@ -1,5 +1,4 @@
 import LeanJson.Compat
-import LungSpec.JsonBridge
 import LungSpec.RunSpecRead
 /-! # DispatchRunCliRead: what `lung-dispatch run SPEC.json` decides before and after it supervises (decision 0042; roadmap section 3, decision 0047)
 
@@ -23,7 +22,7 @@ def exitRefused : UInt32 := 2
 
 /-- A parsed spec, decoded: the refusal's words when it does not decode. -/
 def ofJson (j : Json) : Except String RunSpecRead.RunSpec :=
-  match RunSpecRead.read (JsonBridge.toLean j) with
+  match RunSpecRead.read j with
   | .error r => .error r.text
   | .ok d => .ok d
 
@@ -53,12 +52,12 @@ theorem readText_notJson (text e : String) (h : Json.parse text = .error e) : re
   simp [readText, h]
 
 /-- A spec that does not decode is refused with the refusal's words. -/
-theorem readText_refused (text : String) (j : Json) (r : RunSpecRead.Refusal) (hp : Json.parse text = .ok j) (hr : RunSpecRead.read (JsonBridge.toLean j) = .error r) :
+theorem readText_refused (text : String) (j : Json) (r : RunSpecRead.Refusal) (hp : Json.parse text = .ok j) (hr : RunSpecRead.read j = .error r) :
     readText text = .error r.text := by
   simp [readText, ofJson, hp, hr]
 
 /-- A spec that decodes is returned exactly as `read` decodes it. -/
-theorem readText_decoded (text : String) (j : Json) (d : RunSpecRead.RunSpec) (hp : Json.parse text = .ok j) (hr : RunSpecRead.read (JsonBridge.toLean j) = .ok d) :
+theorem readText_decoded (text : String) (j : Json) (d : RunSpecRead.RunSpec) (hp : Json.parse text = .ok j) (hr : RunSpecRead.read j = .ok d) :
     readText text = .ok d := by
   simp [readText, ofJson, hp, hr]
 
@@ -71,7 +70,7 @@ theorem refused_missing (k : String) : refused (RunSpecRead.Refusal.missing k).t
 /-! ### Non-vacuity -/
 
 /-- A complete spec decodes, and its summary file is its own. -/
-example : ((ofJson (JsonBridge.ofLean RunSpecRead.sample)).toOption.map (·.summaryFile) == some "/tmp/s") = true := by decide +kernel
+example : ((ofJson RunSpecRead.sample).toOption.map (·.summaryFile) == some "/tmp/s") = true := by decide +kernel
 
 /-- A spec without the worker is refused with the refusal's words. -/
 example : (match ofJson (Json.mkObj []) with | .error w => w == "the run spec has no worker" | .ok _ => false) = true := by decide +kernel
