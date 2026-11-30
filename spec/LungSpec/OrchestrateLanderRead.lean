@@ -1,4 +1,4 @@
-import Lean.Data.Json
+import LeanJson.Compat
 import VbmOrchestrator
 /-! # The orchestrator's lander port, read: what the lander's summary and exit code MEAN, as proved functions
 
@@ -16,7 +16,7 @@ suite: the real lander's summaries, fake landers that misbehave, mutants of the 
   `toPush_landed_nosha`), a moved base is `baseMoved` (`toPush_moved`), anything else is a refusal carrying the words (`toPush_other`).
 What is **not** proved: that the lander's summary is true; that the process exits when it says it does; that the log file holds what the lander wrote. -/
 namespace LungSpec.OrchestrateLanderRead
-open Lean VbmOrchestrator
+open LeanJson.Compat VbmOrchestrator
 
 /-! ## The closed set of results -/
 

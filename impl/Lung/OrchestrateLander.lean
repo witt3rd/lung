@@ -1,4 +1,4 @@
-import Lean.Data.Json
+import LeanJson.Compat
 import VbmOrchestrator
 import LungSpec.OrchestrateLanderRead
 import LungSpec.LanderSteps
@@ -9,7 +9,7 @@ module runs the lander and maps that summary to the machine's events; nothing in
 text of a report (a person or the agent reads them); no decision depends on a word of them. A summary that is missing, is not JSON, names an unknown result or disagrees with the process's exit
 code is the lander being unavailable, never guessed at. Not wired into `lung-agent`. -/
 namespace Lung.OrchestrateLander
-open Lean VbmOrchestrator
+open LeanJson.Compat VbmOrchestrator
 
 export LungSpec.OrchestrateLanderRead (LandResult LandResult.ofName? Summary Summary.ofJson optStr reportOf blank carried toValidate toPush)
 

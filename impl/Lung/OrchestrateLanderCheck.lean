@@ -1,3 +1,4 @@
+import LeanJson.Compat
 import Lung.OrchestrateLander
 /-! # The lander port against the lander's real summaries
 
@@ -6,7 +7,7 @@ The fixtures are summaries captured from the real lander (vbm-land v0.18.0) in e
 landers that misbehave in each way (no summary, not JSON, a result it does not document, an exit code that disagrees with the summary); and the suite shows it can fail by running mutants of the
 mapping. Test code: not part of what `lung-agent` executes. -/
 namespace Lung.OrchestrateLanderCheck
-open Lean VbmOrchestrator Lung.OrchestrateLander
+open LeanJson.Compat VbmOrchestrator Lung.OrchestrateLander
 
 def passed := "{\"sha\":\"d9a9ea5ce99b12516c44ff59c9a8325f357475b5\",\"commits\":1,\"tier1_seconds\":0,\"result\":\"validated\",\"exit\":0}"
 def landed := "{\"sha\":\"d9a9ea5ce99b12516c44ff59c9a8325f357475b5\",\"commits\":1,\"tier1_seconds\":null,\"result\":\"landed\",\"exit\":0}"
