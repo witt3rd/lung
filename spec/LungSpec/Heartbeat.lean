@@ -1,4 +1,3 @@
-import LungSpec.Basic
 import Std.Data.String.ToNat
 /-! # Liveness by heartbeat (decision 0010)
 

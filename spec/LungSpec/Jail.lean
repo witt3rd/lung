@@ -1,4 +1,3 @@
-import LungSpec.Basic
 /-! # The jail policy and its argv (glue inventory row 14)
 
 The Python executor runs the model's code inside a bubblewrap jail. Which paths are mounted, in what order, read-only or writable, whether the
