@@ -1,0 +1,72 @@
+{
+  "initiative_id": "daf76b5a-8ece-46cf-8498-57033e894a7c",
+  "initiative_slug": "I-04",
+  "assessment": {
+    "current_state": "From plan-I-04-0/I-04-1 and I-01-49, batches 1 & 3 (9 pure checks), Llm, MemoryTools, WorkMain, Basic, boundary-check direct imports (1f34166), and PyStrikeCheck deletion (ee893dd) have landed. Every remaining LungSpec umbrella import is already queued in-flight. On disk, InstructionsCheck (143L) duplicates InstructionsSuite, CopilotLoginCheck (147L) and InstancesCheck (96L) still carry pure-Lean old* oracle parity loops, Basic.lean (9L) and MemberPlan.lean (33L + retired 0049 fleetGate/chiefGate) remain unused, and .land/areas.json still leaves jail-protected (lung-protected) and several area-owned modules (TelemetrySpool, Judge, InstructionsSuite, PoolQueue, HostProfileDb, OrchestrateWorkspace*) inside agent-core.",
+    "rationale": "Retiring the remaining legacy old* oracle checks and dead 0049/placeholder specs shrinks lung-check and Spec closure without touching in-flight files, while chaining a single .land/areas.json item after i04-areas-json-assign-dispatch-telemetry-checks splits out jail-protected and moves the remaining area-owned modules out of agent-core.",
+    "priorities": "P0: (1) immediate file-disjoint deletions and oracle trims (InstructionsCheck, CopilotLoginCheck, InstancesCheck, LungSpec.Basic, MemberPlan/fleetGate/chiefGate), and (2) split jail-protected and assign remaining area-owned modules in .land/areas.json after wave-1's areas.json chain completes.",
+    "risks": "Concurrent edits to .land/areas.json would conflict with wave-0/1 items; explicit dependency on i04-areas-json-assign-dispatch-telemetry-checks serializes it cleanly. Deleting MemberPlan/fleetGate/chiefGate requires updating Off.lean and Ledger.lean together."
+  },
+  "items": [
+    {
+      "slug": "i04-delete-instructions-check",
+      "title": "Area split P0 (InstructionsCheck): delete redundant legacy parity suite impl/Lung/InstructionsCheck.lean (covered by InstructionsSuite and test_instructions.sh)",
+      "files": [
+        "impl/Lung/InstructionsCheck.lean"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i04-trim-copilot-login-oracle",
+      "title": "Area split P0 (CopilotLoginCheck): delete pure-Lean old* oracle functions and spec re-assertions from impl/Lung/CopilotLoginCheck.lean, keeping statusAtBoundary",
+      "files": [
+        "impl/Lung/CopilotLoginCheck.lean"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i04-trim-instances-check-oracle",
+      "title": "Area split P0 (InstancesCheck): delete pure-Lean oldToJson/oldOfJson/oldStop oracle checks from impl/Lung/InstancesCheck.lean, keeping Store.excerpt and Instances FS tests",
+      "files": [
+        "impl/Lung/InstancesCheck.lean"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i04-delete-spec-basic",
+      "title": "Area split P0 (Basic): delete unused spec/LungSpec/Basic.lean placeholder and remove unused imports from Heartbeat.lean and Jail.lean",
+      "files": [
+        "spec/LungSpec/Basic.lean",
+        "spec/LungSpec/Heartbeat.lean",
+        "spec/LungSpec/Jail.lean"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i04-delete-member-plan",
+      "title": "Area split P0 (MemberPlan): delete retired spec/LungSpec/MemberPlan.lean and unused fleetGate/chiefGate defs from Off.lean and Ledger.lean",
+      "files": [
+        "spec/LungSpec/MemberPlan.lean",
+        "spec/LungSpec/Off.lean",
+        "spec/LungSpec/Ledger.lean"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i04-areas-json-split-jail-protected-and-core-files",
+      "title": "Area split P0 (.land/areas.json): split jail-protected (lung-protected) area and move TelemetrySpool, Judge, InstructionsSuite, PoolQueue, HostProfileDb, and OrchestrateWorkspace* out of agent-core",
+      "files": [
+        ".land/areas.json"
+      ],
+      "deps": [
+        "i04-areas-json-assign-dispatch-telemetry-checks"
+      ],
+      "priority": 1
+    }
+  ]
+}
