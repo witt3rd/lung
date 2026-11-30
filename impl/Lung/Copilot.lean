@@ -2,15 +2,12 @@ import Lung.Clock
 import Lung.Http
 import LungSpec.CopilotLogin
 import LungSpec.Policy
-import Lean.Data.Json
 /-! GitHub Copilot as an OAuth credential source (the same approach as rung and pi).
 
 A login is a long-lived GitHub token (from a device-code login, or imported from pi). It is exchanged on
 demand for a short-lived Copilot bearer (renewed five minutes before expiry) that also names the API host.
 Everything past this seam is unchanged: the agent loop sees "an OpenAI-compatible route plus a bearer".
 Unverified: part of the trust boundary (docs/trust-boundary.md). A token is never printed or logged. -/
-open Lean
-
 namespace Lung.Copilot
 
 /-- The public editor-client app id (rung, pi use the same): `LungSpec.CopilotLogin.clientId`. -/
