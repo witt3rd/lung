@@ -1,5 +1,4 @@
 import LungSpec.HostProfileDb
-import LungSpec.JsonBridge
 import Lung.PoolQueue
 /-! # Lung.HostProfileDb: typed Postgres reader/writer port for `lung.host_profiles` (decision 0080)
 
@@ -61,7 +60,7 @@ def resolveHostId : IO (Except String String) := do
 /-- Load a host profile from Postgres `lung.host_profiles` using only the DB pointer
 (`LUNG_POOL_HOST` / `PGHOST` etc.) and `LUNG_HOST` (or `hostname -s`), returning its runtime JSON.
 Fails closed if the DB pointer is invalid, Postgres is unreachable, or the host row is missing. -/
-def loadRuntimeProfileFromDb : IO (Except String Lean.Json) := do
+def loadRuntimeProfileFromDb : IO (Except String LeanJson.Compat.Json) := do
   let conn ← match ← Lung.PoolQueue.connFromEnvOnly with
     | .error e => return .error e
     | .ok c => pure c
@@ -69,7 +68,6 @@ def loadRuntimeProfileFromDb : IO (Except String Lean.Json) := do
     | .error e => return .error e
     | .ok h => pure h
   let res ← readHost conn hostId
-  pure ((LungSpec.HostProfileDb.requireHostRow hostId res).map fun r =>
-    LungSpec.JsonBridge.toLean r.toRuntimeJson)
+  pure ((LungSpec.HostProfileDb.requireHostRow hostId res).map fun r => r.toRuntimeJson)
 
 end Lung.HostProfileDb

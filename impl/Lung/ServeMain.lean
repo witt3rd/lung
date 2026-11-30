@@ -17,7 +17,6 @@ import LungSpec.WorkRun
 import LungSpec.ServeRun
 import LungSpec.ServeTick
 import LungSpec.TelemetryLifecycle
-import LungSpec.JsonBridge
 import Lung.TelemetrySpool
 import Lung.HostProfileDb
 
@@ -177,9 +176,7 @@ otherwise read the file at `profilePath`. -/
 def loadServeProfile (profilePath : String) : IO (Except String (Json × String)) := do
   if profilePath.isEmpty || profilePath == "@db" then
     match ← Lung.HostProfileDb.loadRuntimeProfileFromDb with
-    | .ok prof =>
-      let profC := LungSpec.JsonBridge.ofLean prof
-      pure (.ok (profC, profC.compress))
+    | .ok prof => pure (.ok (prof, prof.compress))
     | .error err => pure (.error s!"dispatch: {err}")
   else
     let profText ← (try IO.FS.readFile profilePath catch _ => pure "")

@@ -1,5 +1,4 @@
 import LeanJson.Compat
-import LungSpec.JsonBridge
 import Std.Time
 import LungSpec.WorkItem
 import LungSpec.WorkProfile
@@ -396,7 +395,7 @@ def loadHostProfile : IO (Except String (Json × String)) := do
     | none => pure (.error s!"{profPath} is not JSON")
   | none =>
     match ← Lung.HostProfileDb.loadRuntimeProfileFromDb with
-    | .ok prof => pure (.ok (JsonBridge.ofLean prof, ""))
+    | .ok prof => pure (.ok (prof, ""))
     | .error err => pure (.error err)
 
 /-- Read the claim and the host profile, then run. -/
