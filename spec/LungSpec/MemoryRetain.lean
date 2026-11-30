@@ -1,5 +1,8 @@
-import LungSpec
+import LeanJson.Compat
 import LungSpec.MemoryWiring
+import LungSpec.Outcome
+import LungSpec.Policy
+import LungSpec.JsonRead
 /-! # MemoryRetain: automatic retain of the run's typed outcome, behind `LUNG_MEMORY=1` (slice 8 of the Prospecta-as-memory plan, decision 0073)
 
 `MemoryPlan` says WHAT is retained and in what order the journal's facts come (`retain_intent_before_post`, `replay_resends_only_pending`); `MemoryRun.retain` is one retain call. This module binds them to the run: which notes a finished run makes, how
@@ -20,10 +23,11 @@ the journal says what was intended and what came of it, what a recovery resends,
 NOT proved: that the interpreter performs this in this order (`scripts/test_core_recover.sh`, cases J-P, run the real binary against the mock provider), that the provider keeps what it acknowledges, that its retention attestation is true (the trust ledger, `module:Lung.Memory`).
 RESIDUAL, named: a process death in the instant between the first and the last intent record leaves the notes with no intent unmade (a lesson lost, never a duplicate and never a failure); a run whose process died before its outcome is recovered, ends in the recovery, and retains there.
 Pure: no I/O, no heuristic. -/
-open Lean
+open LeanJson.Compat
 
 namespace LungSpec.MemoryRetain
 open LungSpec LungSpec.MemoryWire LungSpec.MemoryPlan LungSpec.MemoryWiring LungSpec.MemoryRun
+open LungSpec.Records (mkObj_get)
 
 /-! ## The notes of a finished run -/
 
@@ -180,7 +184,7 @@ def noteIntentRec (n : Note) (h : Nat) : Entry := .record noteIntentKind (intent
 /-- The terminal record of a retain: what the provider answered (the id it stored the note under), or the typed reason it was not retained. -/
 def settledRec (key : String) : RetainOutcome → Entry
   | .retained id => .record retainedKind (Json.mkObj [("key", key), ("id", id)]).compress
-  | .unavailable r => .record unretainedKind (Json.mkObj (("key", Json.str key) :: r.fields.map (fun p => (p.1, JsonBridge.toLean p.2)))).compress
+  | .unavailable r => .record unretainedKind (Json.mkObj (("key", Json.str key) :: r.fields.map (fun p => (p.1, p.2)))).compress
 
 /-- An intent as the journal holds it. -/
 structure Intent where
@@ -216,11 +220,11 @@ def settledKey : Entry → Option String
 /-- **The write-ahead record reads back as written** (its JSON; the text round trip of `compress` and `parse` is the toolchain's, as everywhere in the journal's records). -/
 theorem intent_roundtrip (n : Note) (h : Nat) : Intent.ofJson (intentJson n h) = some ⟨n.key, n.bank, h⟩ := by
   have g : ∀ {k : String} {v : Json}, (k, v) ∈ ([("key", Json.str n.key), ("scope", Json.str n.bank), ("text", Json.num (JsonNumber.fromNat h))] : List (String × Json)) →
-      (intentJson n h).getObjVal? k = .ok v := fun hm => LungSpec.LeanRecords.mkObj_get _ ["key", "scope", "text"] rfl (by decide) hm
+      (intentJson n h).getObjVal? k = .ok v := fun hm => mkObj_get _ ["key", "scope", "text"] rfl (by decide) hm
   have e1 := getS_of (g (k := "key") (v := Json.str n.key) (by simp))
   have e2 := getS_of (g (k := "scope") (v := Json.str n.bank) (by simp))
   have e3 := g (k := "text") (v := Json.num (JsonNumber.fromNat h)) (by simp)
-  have e4 : getN (intentJson n h) "text" = some h := by simp only [getN, e3]; rfl
+  have e4 : getN (intentJson n h) "text" = some h := by simp [getN, e3]; rfl
   simp [Intent.ofJson, e1, e2, e4]
 
 /-- **The write-ahead record is found again** by the reader that a recovery uses (given the toolchain's round trip of `compress` and `parse` on that JSON). -/

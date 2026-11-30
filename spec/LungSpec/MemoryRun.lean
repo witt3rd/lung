@@ -1,5 +1,8 @@
 import LeanJson.Compat
-import LungSpec
+import LungSpec.MemoryWire
+import LungSpec.MemoryPlan
+import LungSpec.WireError
+import LungSpec.FleetPublish
 /-! # MemoryRun: what the memory handler does with the provider's bytes, as functions (slice 6 of the Prospecta-as-memory plan)
 
 `MemoryWire` is the protocol, `MemoryPlan` the lifecycle. This module is the middle: the plan EXECUTED. The handler (`Lung.Memory`) is `post` and nothing else (`ask`, `retain` take it as a parameter, in any monad), so

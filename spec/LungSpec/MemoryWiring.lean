@@ -1,8 +1,13 @@
-import LungSpec
 import LungSpec.MemoryRun
 import LungSpec.CoreMainRead
 import LungSpec.MemoryBanks
 import LungSpec.MemoryBlock
+import LungSpec.MemoryPlan
+import LungSpec.MemoryWire
+import LungSpec.Actor
+import LungSpec.Codec
+import LungSpec.HostDrive
+import LungSpec.Turn
 import LeanJson.Compat
 /-! # MemoryWiring: automatic recall, behind `LUNG_MEMORY=1` (slice 7 of the Prospecta-as-memory plan)
 
