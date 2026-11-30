@@ -1,13 +1,21 @@
 import LeanJson.Compat
-import LungSpec
 import Lung.Breaker
 import Lung.Http
 import Lung.Copilot
 import Lung.CopilotNet
+import LungSpec.Actor
+import LungSpec.Agent
+import LungSpec.CallProgress
 import LungSpec.Policy
 import LungSpec.ChatRequest
 import Lung.Native
 import LungSpec.JsonBridge
+import LungSpec.Judge
+import LungSpec.JudgeSteps
+import LungSpec.Stored
+import LungSpec.WireError
+import LungSpec.WireReply
+import LungSpec.WireRequest
 import Lung.Judge
 import Std.Internal.UV.Timer
 /-! The model-call plumbing shared by every driver: the chat-completions request body, the call (with the Copilot bearer
