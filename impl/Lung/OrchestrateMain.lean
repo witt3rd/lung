@@ -5,6 +5,7 @@ import Lung.OrchestrateLander
 import Lung.OrchestrateTaskAgent
 import Lung.OrchestrateJudge
 import Lung.Jnl
+import LungSpec.JsonBridge
 import LungSpec.OrchestrateMainRead
 import LungSpec.JudgeReport
 /-! # `lung-orchestrate`: one claimed task, driven by the orchestrator's machine
@@ -24,7 +25,7 @@ abbrev RunSpec := LungSpec.OrchestrateMainRead.Decoded
 
 /-- The decode is `LungSpec.OrchestrateMainRead.read`; this only binds its result to the ports' spec. -/
 def RunSpec.ofJson (j : Json) : Except String RunSpec :=
-  match LungSpec.OrchestrateMainRead.read j with
+  match LungSpec.OrchestrateMainRead.read (LungSpec.JsonBridge.ofLean j) with
   | .error r => .error r.text
   | .ok d => .ok d
 

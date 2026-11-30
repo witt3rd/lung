@@ -1,4 +1,5 @@
-import Lean.Data.Json
+import LeanJson.Compat
+import LungSpec.JsonBridge
 import VbmOrchestrator
 import VbmOrchestratorWire
 import LungSpec.CallTotals
@@ -21,10 +22,10 @@ interpreter only reads the file, asks the world (is the worktree a directory, wh
 * **The report and the trace** are composed here: the report carries the outcome, the landing, the spend, the rounds and the tally exactly as given, in the fixed set of keys (`reportFields_keys`, `reportFields_spent`, `reportFields_landed`,
   `reportFields_commit`, `reportFields_calls`); a trace line carries its number, its two clocks and its action, and an answer of `null` when the world intervened (`traceFields_keys`, `traceFields_event_none`, `traceFields_n`); the lines are the compact text of those fields (`reportLine_eq`, `traceLine_eq`); the trace goes to `SCRATCH/trace.jsonl` (`tracePath_eq`).
 
-Not proved: that `Lean.Json.getObjVal?`/`getNat?`/`parse` read JSON as the grammar says (the library's contract), that the filesystem says what a directory is, nor the binding of the ports to the machine (the suite `Lung.OrchestrateMainCheck`
+Not proved: that `LeanJson.Compat.Json.getObjVal?`/`getNat?`/`parse` read JSON as the grammar says (the library's contract), that the filesystem says what a directory is, nor the binding of the ports to the machine (the suite `Lung.OrchestrateMainCheck`
 runs the real entry point on a spec whose worktree does not exist). -/
 namespace LungSpec.OrchestrateMainRead
-open Lean
+open LeanJson.Compat
 open VbmOrchestrator (Action)
 abbrev Event := VbmOrchestrator.Event
 abbrev Outcome := VbmWork.Outcome
@@ -220,8 +221,8 @@ def stampOf (n t0 now : Nat) : Nat × Nat × Nat := (n, now - t0, n + 1)
 
 /-- The members of the one report line, every number as given. -/
 def reportFields (o : Outcome) (landed : Option String) (spent rounds : Nat) (t : Tally) (commit : Option String) : List (String × Json) :=
-  [("outcome", outcomeJ o), ("landed", optS landed), ("spent", toJson spent), ("rounds", toJson rounds),
-   ("calls", toJson t.calls), ("promptTokens", toJson t.prompt), ("cachedTokens", toJson t.cached), ("commit", optS commit)]
+  [("outcome", JsonBridge.ofLean (outcomeJ o)), ("landed", JsonBridge.ofLean (optS landed)), ("spent", toJson spent), ("rounds", toJson rounds),
+   ("calls", toJson t.calls), ("promptTokens", toJson t.prompt), ("cachedTokens", toJson t.cached), ("commit", JsonBridge.ofLean (optS commit))]
 
 /-- The report, as the line printed on stdout. -/
 def reportLine (o : Outcome) (landed : Option String) (spent rounds : Nat) (t : Tally) (commit : Option String) : String :=
@@ -229,8 +230,8 @@ def reportLine (o : Outcome) (landed : Option String) (spent rounds : Nat) (t : 
 
 /-- The members of one trace line: its number, the clock since the start, the action's own milliseconds, the action and what answered it (`null`: nothing did). -/
 def traceFields (n atMs ms : Nat) (a : Action) (e : Option Event) : List (String × Json) :=
-  [("n", toJson n), ("atMs", toJson atMs), ("ms", toJson ms), ("action", actionJ a),
-   ("event", match e with | some ev => eventJ ev | none => Json.null)]
+  [("n", toJson n), ("atMs", toJson atMs), ("ms", toJson ms), ("action", JsonBridge.ofLean (actionJ a)),
+   ("event", match e with | some ev => JsonBridge.ofLean (eventJ ev) | none => Json.null)]
 
 /-- A trace line, as written. -/
 def traceLine (n atMs ms : Nat) (a : Action) (e : Option Event) : String := (Json.mkObj (traceFields n atMs ms a e)).compress
@@ -391,11 +392,11 @@ theorem reportFields_spent (o : Outcome) (l : Option String) (s r : Nat) (t : Ta
   simp [reportFields]
 
 /-- The landing is reported exactly: its sha, or `null` when nothing landed. -/
-theorem reportFields_landed (o : Outcome) (l : Option String) (s r : Nat) (t : Tally) (c : Option String) : ("landed", optS l) ∈ reportFields o l s r t c := by
+theorem reportFields_landed (o : Outcome) (l : Option String) (s r : Nat) (t : Tally) (c : Option String) : ("landed", JsonBridge.ofLean (optS l)) ∈ reportFields o l s r t c := by
   simp [reportFields]
 
 /-- The commit is reported exactly. -/
-theorem reportFields_commit (o : Outcome) (l : Option String) (s r : Nat) (t : Tally) (c : Option String) : ("commit", optS c) ∈ reportFields o l s r t c := by
+theorem reportFields_commit (o : Outcome) (l : Option String) (s r : Nat) (t : Tally) (c : Option String) : ("commit", JsonBridge.ofLean (optS c)) ∈ reportFields o l s r t c := by
   simp [reportFields]
 
 /-- The call count is the tally's. -/
@@ -471,9 +472,9 @@ def refusalOf (j : Json) : Option Refusal := match read j with | .error r => som
 
 example : ((read sample).toOption.map (fun s => (s.cfg.fuse, s.agent.taskId, s.deadlineMs, s.agent.env, s.agent.command, s.lander, s.agent.session))
     == some (5000, "t-1", none, #[("A", some "1"), ("B", none)], #["bash", "-c", "true"], #["mise", "exec"], true)) = true := by decide +kernel
-example : refusalOf (match sample with | .obj o => .obj (o.erase "fuse") | j => j) = some (.missing "fuse") := by decide +kernel
-example : refusalOf (match sample with | .obj o => .obj (o.erase "agent") | j => j) = some (.missing "agent") := by decide +kernel
-example : refusalOf (match sample with | .obj o => .obj (o.erase "prompt") | j => j) = some (.missing "prompt") := by decide +kernel
+example : refusalOf (match sample with | .obj o => .obj ⟨o.entries.filter (·.1 != "fuse")⟩ | j => j) = some (.missing "fuse") := by decide +kernel
+example : refusalOf (match sample with | .obj o => .obj ⟨o.entries.filter (·.1 != "agent")⟩ | j => j) = some (.missing "agent") := by decide +kernel
+example : refusalOf (match sample with | .obj o => .obj ⟨o.entries.filter (·.1 != "prompt")⟩ | j => j) = some (.missing "prompt") := by decide +kernel
 example : refusalOf ((sample).setObjVal! "deadlineMs" (Json.str "soon")) = some (.notNat "deadlineMs") := by decide +kernel
 example : ((read ((sample).setObjVal! "deadlineMs" (Json.num 7))).toOption.map (·.deadlineMs)) = some (some 7) := by decide +kernel
 example : refusalOf ((sample).setObjVal! "agent" (Json.mkObj [("command", Json.arr #["x"]), ("cwd", "/"), ("session", true), ("env", Json.mkObj [("A", (3 : Nat))])])) = some (.envValue "A") := by decide +kernel
