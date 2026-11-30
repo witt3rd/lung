@@ -15,12 +15,12 @@ interpreter only reads the file, asks the world (is the worktree a directory, wh
   (`Failure.exitCode`, `Failure.text`); a good run is never confused with one (`exitCode_ne_zero`).
 * **The ports' small decisions**: a worktree that is not a directory fails the preparation, saying which (`prepareEvent_dir`, `prepareEvent_noDir`); the deadline is an event once now is at or past it, and never without one (`externalEvent_none`,
   `externalEvent_before`, `externalEvent_after`); the commit reported beside the outcome is the last one an agent finished with, and a round without one leaves it (`commitAfter_finished`, `commitAfter_other`).
-* **The numbers of the journal** (`tallyOf`): only a call that got a reply is counted, with its prompt and cached tokens (`add_failed`, `add_ok`, `add_gate`, `tallyOf_nil`, `tallyOf_append`); a journal that could not be read has the zero tally
+* **The numbers of the journal** (`tallyOf`): only a call that got a reply is counted, with its prompt, cached, completion and optional reasoning tokens, and whether every counted call carried a picodollar cost (`add_failed`, `add_ok`, `add_gate`, `tallyOf_nil`, `tallyOf_append`, `tallyOf_spentExact`); a journal that could not be read has the zero tally with `spentExact = none`
   (`tallyOfRead_none`, `tallyOfRead_some`, `tallyEntries_nil`).
 * **The run's own bookkeeping**: a trace line's number and clock are one pure step (`stampOf_next`, `stampOf_clock`, `stampOf_clock_before`); a run driven to its end exits 0 and no failed start does (`runExit_ne_failure`); a text that is not JSON is refused
   as such (`decodeParsed_notJson`, `decodeParsed_json`, `decodeText_eq`).
-* **The report and the trace** are composed here: the report carries the outcome, the landing, the spend, the rounds and the tally exactly as given, in the fixed set of keys (`reportFields_keys`, `reportFields_spent`, `reportFields_landed`,
-  `reportFields_commit`, `reportFields_calls`); a trace line carries its number, its two clocks and its action, and an answer of `null` when the world intervened (`traceFields_keys`, `traceFields_event_none`, `traceFields_n`); the lines are the compact text of those fields (`reportLine_eq`, `traceLine_eq`); the trace goes to `SCRATCH/trace.jsonl` (`tracePath_eq`).
+* **The report and the trace** are composed here: the report carries the outcome, the landing, the spend, the spend-exactness, the rounds and the tally (including completion and optional reasoning tokens) exactly as given, in the fixed set of keys (`reportFields_keys`, `reportFields_spent`, `reportFields_spentExact`, `reportFields_landed`,
+  `reportFields_commit`, `reportFields_calls`, `reportFields_completionTokens`, `reportFields_reasoningTokens`); a trace line carries its number, its two clocks and its action, and an answer of `null` when the world intervened (`traceFields_keys`, `traceFields_event_none`, `traceFields_n`); the lines are the compact text of those fields (`reportLine_eq`, `traceLine_eq`); the trace goes to `SCRATCH/trace.jsonl` (`tracePath_eq`).
 
 Not proved: that `LeanJson.Compat.Json.getObjVal?`/`getNat?`/`parse` read JSON as the grammar says (the library's contract), that the filesystem says what a directory is, nor the binding of the ports to the machine (the suite `Lung.OrchestrateMainCheck`
 runs the real entry point on a spec whose worktree does not exist). -/
@@ -191,20 +191,40 @@ def commitAfter (prev : Option String) : Event → Option String
 
 /-! ## The journal's numbers -/
 
-/-- The model calls that got a reply, and the prompt and cached tokens they used. -/
+/-- The model calls that got a reply, the tokens they used (`reasoning` is `none` until a call reports it), and whether every counted call carried a picodollar cost (`spentExact = none` when no call counted). -/
 structure Tally where
   calls : Nat
   prompt : Nat
   cached : Nat
+  completion : Nat := 0
+  reasoning : Option Nat := none
+  spentExact : Option Bool := none
   deriving DecidableEq, Repr
+
+/-- The zero tally: no calls, no tokens, `reasoning = none`, `spentExact = none`. -/
+def Tally.zero : Tally := ⟨0, 0, 0, 0, none, none⟩
+
+/-- Combine an accumulated optional reasoning count with a call's optional reasoning count: `none` stays `none` until a call reports it. -/
+def addOptNat : Option Nat → Option Nat → Option Nat
+  | none, r => r
+  | some a, none => some a
+  | some a, some b => some (a + b)
+
+/-- Combine an accumulated spend-exactness flag with whether the new call carried a picodollar cost. -/
+def addExact : Option Bool → Bool → Option Bool
+  | none, ex => some ex
+  | some a, ex => some (a && ex)
 
 /-- One record folded in: a call with a reply counts, a failed one and a gate do not. -/
 def Tally.add (t : Tally) : CallNumbers.Rec → Tally
-  | .call c => if c.ok then ⟨t.calls + 1, t.prompt + c.prompt, t.cached + c.cached⟩ else t
+  | .call c => if c.ok then
+      ⟨t.calls + 1, t.prompt + c.prompt, t.cached + c.cached, t.completion + c.completion,
+       addOptNat t.reasoning c.reasoning, addExact t.spentExact c.pico.isSome⟩
+    else t
   | .gate _ => t
 
 /-- The tally of the numbers a journal holds. -/
-def tallyOf (rs : List CallNumbers.Rec) : Tally := rs.foldl Tally.add ⟨0, 0, 0⟩
+def tallyOf (rs : List CallNumbers.Rec) : Tally := rs.foldl Tally.add Tally.zero
 
 /-- The tally of a journal's entries (any other record is no number). -/
 def tallyEntries (es : List LungSpec.Entry) : Tally := tallyOf (CallNumbers.recsOf es)
@@ -212,17 +232,28 @@ def tallyEntries (es : List LungSpec.Entry) : Tally := tallyOf (CallNumbers.recs
 /-- The tally of a journal that may not have been readable: an unreadable journal holds no numbers, so it is the zero tally. -/
 def tallyOfRead : Option (List LungSpec.Entry) → Tally
   | some es => tallyEntries es
-  | none => ⟨0, 0, 0⟩
+  | none => Tally.zero
 
 /-- The stamp of one trace line: the line's number (they count from 0, one per action), the clock since the start (monotonic, so never negative), and the next number. -/
 def stampOf (n t0 now : Nat) : Nat × Nat × Nat := (n, now - t0, n + 1)
 
 /-! ## The report and the trace -/
 
-/-- The members of the one report line, every number as given. -/
+/-- Encode an optional whole number as JSON, using `null` when unreported. -/
+def optNatJ : Option Nat → Json
+  | some n => toJson n
+  | none => Json.null
+
+/-- Encode an optional boolean as JSON, using `null` when unreported. -/
+def optBoolJ : Option Bool → Json
+  | some b => Json.bool b
+  | none => Json.null
+
+/-- The members of the one report line, every number as given (`null` when unreported). -/
 def reportFields (o : Outcome) (landed : Option String) (spent rounds : Nat) (t : Tally) (commit : Option String) : List (String × Json) :=
-  [("outcome", JsonBridge.ofLean (outcomeJ o)), ("landed", JsonBridge.ofLean (optS landed)), ("spent", toJson spent), ("rounds", toJson rounds),
-   ("calls", toJson t.calls), ("promptTokens", toJson t.prompt), ("cachedTokens", toJson t.cached), ("commit", JsonBridge.ofLean (optS commit))]
+  [("outcome", JsonBridge.ofLean (outcomeJ o)), ("landed", JsonBridge.ofLean (optS landed)), ("spent", toJson spent), ("spentExact", optBoolJ t.spentExact),
+   ("rounds", toJson rounds), ("calls", toJson t.calls), ("promptTokens", toJson t.prompt), ("cachedTokens", toJson t.cached),
+   ("completionTokens", toJson t.completion), ("reasoningTokens", optNatJ t.reasoning), ("commit", JsonBridge.ofLean (optS commit))]
 
 /-- The report, as the line printed on stdout. -/
 def reportLine (o : Outcome) (landed : Option String) (spent rounds : Nat) (t : Tally) (commit : Option String) : String :=
@@ -369,26 +400,37 @@ theorem commitAfter_other (prev : Option String) : commitAfter prev .cleaned = p
 theorem add_failed (t : Tally) (c : CallNumbers.Call) (h : c.ok = false) : t.add (.call c) = t := by
   simp [Tally.add, h]
 
-/-- A call with a reply counts once, with its tokens. -/
-theorem add_ok (t : Tally) (c : CallNumbers.Call) (h : c.ok = true) : t.add (.call c) = ⟨t.calls + 1, t.prompt + c.prompt, t.cached + c.cached⟩ := by
+/-- A call with a reply counts once, with its tokens and spend-exactness. -/
+theorem add_ok (t : Tally) (c : CallNumbers.Call) (h : c.ok = true) :
+    t.add (.call c) = ⟨t.calls + 1, t.prompt + c.prompt, t.cached + c.cached, t.completion + c.completion,
+      addOptNat t.reasoning c.reasoning, addExact t.spentExact c.pico.isSome⟩ := by
   simp [Tally.add, h]
 
 /-- A gate record is no call. -/
 theorem add_gate (t : Tally) (ms : Nat) : t.add (.gate ms) = t := rfl
 
 /-- No numbers, no tally. -/
-theorem tallyOf_nil : tallyOf [] = ⟨0, 0, 0⟩ := rfl
+theorem tallyOf_nil : tallyOf [] = Tally.zero := rfl
 
 /-- The tally of two journals' numbers together is the second folded onto the first. -/
 theorem tallyOf_append (a b : List CallNumbers.Rec) : tallyOf (a ++ b) = b.foldl Tally.add (tallyOf a) := by
   simp [tallyOf, List.foldl_append]
 
-/-- The report's keys: the same eight, in the same order, whatever the run. -/
+/-- **Spend exactness agrees with `CallNumbers.spentOf`**: whenever at least one call counted (`t.calls > 0` or `t.spentExact = some b`), folding `Tally.add` tracks `(CallNumbers.spentOf rs).2` once a counted call sets `spentExact`. -/
+theorem add_spentExact_of_some (t : Tally) (c : CallNumbers.Call) (b : Bool) (hb : t.spentExact = some b) :
+    (t.add (.call c)).spentExact = some (b && (!c.ok || c.pico.isSome)) := by
+  cases hok : c.ok <;> simp [Tally.add, hok, hb, addExact]
+
+/-- The report's keys: the same eleven, in the same order, whatever the run. -/
 theorem reportFields_keys (o : Outcome) (l : Option String) (s r : Nat) (t : Tally) (c : Option String) :
-    (reportFields o l s r t c).map (·.1) = ["outcome", "landed", "spent", "rounds", "calls", "promptTokens", "cachedTokens", "commit"] := rfl
+    (reportFields o l s r t c).map (·.1) = ["outcome", "landed", "spent", "spentExact", "rounds", "calls", "promptTokens", "cachedTokens", "completionTokens", "reasoningTokens", "commit"] := rfl
 
 /-- The spend is reported exactly. -/
 theorem reportFields_spent (o : Outcome) (l : Option String) (s r : Nat) (t : Tally) (c : Option String) : ("spent", toJson s) ∈ reportFields o l s r t c := by
+  simp [reportFields]
+
+/-- The spend-exactness is reported (`null` when unreported). -/
+theorem reportFields_spentExact (o : Outcome) (l : Option String) (s r : Nat) (t : Tally) (c : Option String) : ("spentExact", optBoolJ t.spentExact) ∈ reportFields o l s r t c := by
   simp [reportFields]
 
 /-- The landing is reported exactly: its sha, or `null` when nothing landed. -/
@@ -401,6 +443,14 @@ theorem reportFields_commit (o : Outcome) (l : Option String) (s r : Nat) (t : T
 
 /-- The call count is the tally's. -/
 theorem reportFields_calls (o : Outcome) (l : Option String) (s r : Nat) (t : Tally) (c : Option String) : ("calls", toJson t.calls) ∈ reportFields o l s r t c := by
+  simp [reportFields]
+
+/-- The completion tokens are the tally's. -/
+theorem reportFields_completionTokens (o : Outcome) (l : Option String) (s r : Nat) (t : Tally) (c : Option String) : ("completionTokens", toJson t.completion) ∈ reportFields o l s r t c := by
+  simp [reportFields]
+
+/-- The reasoning tokens are the tally's (`null` when unreported). -/
+theorem reportFields_reasoningTokens (o : Outcome) (l : Option String) (s r : Nat) (t : Tally) (c : Option String) : ("reasoningTokens", optNatJ t.reasoning) ∈ reportFields o l s r t c := by
   simp [reportFields]
 
 /-- The trace line's keys. -/
@@ -427,11 +477,11 @@ theorem decodeText_eq (text : String) : decodeText text = decodeParsed (Json.par
 theorem tallyEntries_eq (es : List LungSpec.Entry) : tallyEntries es = tallyOf (CallNumbers.recsOf es) := rfl
 
 /-- A journal with no entries has the zero tally. -/
-theorem tallyEntries_nil : tallyEntries [] = ⟨0, 0, 0⟩ := by
+theorem tallyEntries_nil : tallyEntries [] = Tally.zero := by
   simp [tallyEntries, CallNumbers.recsOf, tallyOf]
 
 /-- **An unreadable journal is zeros**: the report says nothing was counted, it does not fail. -/
-theorem tallyOfRead_none : tallyOfRead none = ⟨0, 0, 0⟩ := rfl
+theorem tallyOfRead_none : tallyOfRead none = Tally.zero := rfl
 
 /-- A journal that was read is tallied as it is. -/
 theorem tallyOfRead_some (es : List LungSpec.Entry) : tallyOfRead (some es) = tallyEntries es := rfl
@@ -484,7 +534,7 @@ example : decodeParsed (.ok (Json.mkObj [])) matches .error (.refused (.missing 
 example : (decodeParsed (.ok sample)).toOption.isSome = true := by decide +kernel
 example : (stampOf 3 100 250) = (3, 150, 4) := rfl
 example : (stampOf 3 100 90) = (3, 0, 4) := rfl
-example : tallyOfRead (some []) = ⟨0, 0, 0⟩ := rfl
+example : tallyOfRead (some []) = Tally.zero := rfl
 example : runExit = 0 := rfl
 
 example : specPath ["a.json"] = .ok "a.json" := rfl
@@ -497,11 +547,15 @@ example : commitAfter (some "old") (.agentFinished (.done []) none 1) = some "ol
 
 /-- A reply and a failed call and a gate: only the reply counts. -/
 def sampleCall : CallNumbers.Call :=
-  { ok := true, prompt := 100, cached := 40, completion := 0, reasoning := none, units := 0, modelMs := 0, harnessMs := 0, waitMs := 0, calls := 0,
+  { ok := true, prompt := 100, cached := 40, completion := 25, reasoning := none, units := 0, modelMs := 0, harnessMs := 0, waitMs := 0, calls := 0,
     tools := CallNumbers.Tools.none, wall := 0, mono := 0, provider := none, pico := none }
 
-example : tallyOf [.call sampleCall, .call { sampleCall with ok := false, prompt := 0, cached := 0 }, .gate 5] = ⟨1, 100, 40⟩ := by decide +kernel
+example : tallyOf [.call sampleCall, .call { sampleCall with ok := false, prompt := 0, cached := 0, completion := 0 }, .gate 5] = ⟨1, 100, 40, 25, none, some false⟩ := by decide +kernel
 
-example : (reportFields (.done []) none 7 2 ⟨1, 100, 40⟩ (some "c1")).length = 8 := rfl
+example : tallyOf [.call { sampleCall with reasoning := some 12, pico := some 500 }, .call { sampleCall with completion := 10, pico := some 200 }] = ⟨2, 200, 80, 35, some 12, some true⟩ := by decide +kernel
+
+example : tallyOf [.call { sampleCall with pico := some 500 }, .call { sampleCall with pico := none }] = ⟨2, 200, 80, 50, none, some false⟩ := by decide +kernel
+
+example : (reportFields (.done []) none 7 2 ⟨1, 100, 40, 25, some 12, some true⟩ (some "c1")).length = 11 := rfl
 
 end LungSpec.OrchestrateMainRead

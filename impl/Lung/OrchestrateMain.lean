@@ -29,7 +29,7 @@ def RunSpec.ofJson (j : Json) : Except String RunSpec :=
   | .error r => .error r.text
   | .ok d => .ok d
 
-/-- The journal's model calls that got a reply, and the prompt and cached tokens they used (the tally is `LungSpec.OrchestrateMainRead.tallyOfRead`: an unreadable journal is zeros, by that function). -/
+/-- The journal's model calls that got a reply, the tokens they used (prompt, cached, completion, optional reasoning), and whether every counted call carried a picodollar cost (the tally is `LungSpec.OrchestrateMainRead.tallyOfRead`: an unreadable journal is zeros with `spentExact = none`, by that function). -/
 def totals (journal : String) (keyHome : Option String := none) : IO LungSpec.OrchestrateMainRead.Tally := do
   let got ← (try pure (some (← Lung.Jnl.Journal.open (Lung.Jnl.fileLog journal) (some journal) (writer := false) (keyHome := keyHome))) catch _ => pure none)
   pure (LungSpec.OrchestrateMainRead.tallyOfRead (got.map (·.2.toList)))
