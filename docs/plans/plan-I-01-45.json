@@ -1,0 +1,112 @@
+{
+  "initiative_id": "affacd6a-b02a-48a0-850d-156d82944825",
+  "initiative_slug": "I-01",
+  "items": [
+    {
+      "slug": "i01-binary-diet-p3-spendread-interop-jnl",
+      "title": "Binary diet P0 (SpendRead/InterpPlan/Jnl): switch SpendRead and InterpPlan to LeanJson.Compat and drop dead Lean.Data.Json from Lung.Jnl",
+      "files": [
+        "spec/LungSpec/SpendRead.lean",
+        "spec/LungSpec/InterpPlan.lean",
+        "impl/Lung/Jnl.lean"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i01-binary-diet-p3-permille-review-wire",
+      "title": "Binary diet P0 (Permille/ReviewWire): switch LungSpec.Permille and LungSpec.ReviewWire from Lean.Data.Json to LeanJson.Compat",
+      "files": [
+        "spec/LungSpec/Permille.lean",
+        "spec/LungSpec/ReviewWire.lean"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i01-binary-diet-p3-copilot-login-impl",
+      "title": "Binary diet P0 (Copilot): switch LungSpec.CopilotLogin and Lung.Copilot from Lean.Data.Json to LeanJson.Compat",
+      "files": [
+        "spec/LungSpec/CopilotLogin.lean",
+        "impl/Lung/Copilot.lean"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i01-binary-diet-p3-telemetry-ship-compat",
+      "title": "Binary diet P0 (Telemetry): switch LungSpec.TelemetryShip, Lung.SinkClickHouse, and Lung.TelemetryShip from Lean.Data.Json to LeanJson.Compat",
+      "files": [
+        "spec/LungSpec/TelemetryShip.lean",
+        "impl/Lung/SinkClickHouse.lean",
+        "impl/Lung/TelemetryShip.lean"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i01-binary-diet-p3-lean-free-test",
+      "title": "Binary diet P0 (Gate): add scripts/test_lean_free.sh running ClosureGate --lean-free-selftest and --lean-free Lung.Skeleton Lung.ProtectedExe",
+      "files": [
+        "scripts/test_lean_free.sh"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i01-telemetry-n5-emit-run-events",
+      "title": "Telemetry P0 (N5): emit non-beat RunEvent JSON lines with delivery ids in Lung.DispatchRun",
+      "files": [
+        "impl/Lung/DispatchRun.lean"
+      ],
+      "deps": [],
+      "priority": 1
+    },
+    {
+      "slug": "i01-telemetry-g1-claim-times-spec",
+      "title": "Telemetry P0 (G1): add dbNow to DispatchTickPlan.claimLine and ServeRead.Claim and wire queue/enqAtS/claimedAtS into ServePlan.runSpecWith",
+      "files": [
+        "spec/LungSpec/DispatchTickPlan.lean",
+        "spec/LungSpec/ServeRead.lean",
+        "spec/LungSpec/ServePlan.lean",
+        "impl/Lung/ServePlanCheck.lean"
+      ],
+      "deps": [],
+      "priority": 1
+    },
+    {
+      "slug": "i01-telemetry-g1-wire-claim-times",
+      "title": "Telemetry P0 (G1): pass dbNow from DispatchTick through ServeMain into runSpecWith and assert enqAtS/claimedAtS in test_serve.sh",
+      "files": [
+        "impl/Lung/DispatchTick.lean",
+        "impl/Lung/ServeMain.lean",
+        "scripts/test_serve.sh"
+      ],
+      "deps": [
+        "i01-telemetry-g1-claim-times-spec"
+      ],
+      "priority": 1
+    },
+    {
+      "slug": "i01-telemetry-g4-route-in-outcome",
+      "title": "Telemetry P0 (G4): carry routeClass, routeReasoning, and model from WorkMain report through PoolEvent.Telemetry and RunSpecRead.telemetryOf",
+      "files": [
+        "spec/LungSpec/PoolEvent.lean",
+        "spec/LungSpec/RunSpecRead.lean",
+        "impl/Lung/WorkMain.lean"
+      ],
+      "deps": [],
+      "priority": 2
+    },
+    {
+      "slug": "i01-telemetry-g3-n7-scoreboard-series",
+      "title": "Telemetry P0 (G3/N7): emit typed scoreboard JSON lines in scripts/ClosureGate.lean and append series in scripts/scoreboard.sh",
+      "files": [
+        "scripts/ClosureGate.lean",
+        "scripts/scoreboard.sh"
+      ],
+      "deps": [],
+      "priority": 2
+    }
+  ]
+}
