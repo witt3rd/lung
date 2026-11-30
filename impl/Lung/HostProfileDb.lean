@@ -1,4 +1,5 @@
 import LungSpec.HostProfileDb
+import LungSpec.JsonBridge
 import Lung.PoolQueue
 /-! # Lung.HostProfileDb: typed Postgres reader/writer port for `lung.host_profiles` (decision 0080)
 
@@ -68,6 +69,7 @@ def loadRuntimeProfileFromDb : IO (Except String Lean.Json) := do
     | .error e => return .error e
     | .ok h => pure h
   let res ← readHost conn hostId
-  pure ((LungSpec.HostProfileDb.requireHostRow hostId res).map (·.toRuntimeJson))
+  pure ((LungSpec.HostProfileDb.requireHostRow hostId res).map fun r =>
+    LungSpec.JsonBridge.toLean r.toRuntimeJson)
 
 end Lung.HostProfileDb
