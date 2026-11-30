@@ -1,0 +1,24 @@
+{
+  "initiative_id": "daf76b5a-8ece-46cf-8498-57033e894a7c",
+  "initiative_slug": "I-04",
+  "assessment": {
+    "current_state": "Waves 0-4, 6-8, and 10-21 cover all pure-Lean *Check.lean deletions, pure-Lean selfTest removals from production modules (Native, Llm, Ports, Verifier, Store), LungSpec umbrella removals through Jnl.lean, dead/duplicate spec deletions (Basic, MemberPlan, MeshMigration, InPlace, Roles, RoleQueue, JnlRead, LogFile), RoleGuard/Fleetwork decoupling, boundary conformance extractions from InboxPort, Instances, Copilot, Python, and Jnl, and .land/areas.json splits through Metrics, TickEvent, Money, OneMoney, and OrchestrateResume. Remaining in agent-core on disk: (1) spec/LungSpec/KeyResults.lean (389L, landed in 0a8b2552 for typed OKR key results and live steward next_step derivation) still falls into agent-core despite having zero agent-core reverse-importers, and (2) impl/Lung/JnlCheck.lean (created by wave 21's i04-jnl-extract-conformance-to-check) will fall into agent-core because provider-limits lists impl/Lung/Jnl.lean explicitly without JnlCheck.lean.",
+    "rationale": "Moving spec/LungSpec/KeyResults.lean to dispatch-serve and impl/Lung/JnlCheck.lean to provider-limits in .land/areas.json (serialized after wave 21's i04-areas-json-move-metrics-money-resume and i04-jnl-extract-conformance-to-check) keeps both modules in their owning areas and prevents edits to OKR key-result specs or journal conformance checks from triggering full agent-core rebuilds.",
+    "priorities": "P0: assign spec/LungSpec/KeyResults.lean to dispatch-serve and impl/Lung/JnlCheck.lean to provider-limits out of agent-core in .land/areas.json.",
+    "risks": "Editing .land/areas.json concurrently with wave 21's i04-areas-json-move-metrics-money-resume or referencing impl/Lung/JnlCheck.lean before i04-jnl-extract-conformance-to-check lands would cause merge conflicts or missing-path issues; explicit deps on both serialize this item cleanly."
+  },
+  "items": [
+    {
+      "slug": "i04-areas-json-move-key-results-and-jnl-check",
+      "title": "Area split P0 (.land/areas.json): move KeyResults to dispatch-serve and JnlCheck to provider-limits out of agent-core",
+      "files": [
+        ".land/areas.json"
+      ],
+      "deps": [
+        "i04-areas-json-move-metrics-money-resume",
+        "i04-jnl-extract-conformance-to-check"
+      ],
+      "priority": 1
+    }
+  ]
+}
