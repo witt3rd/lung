@@ -1,0 +1,23 @@
+{
+  "initiative_id": "daf76b5a-8ece-46cf-8498-57033e894a7c",
+  "initiative_slug": "I-04",
+  "assessment": {
+    "current_state": "Waves 0-4 and 6-7 plus I-01-49 cover all pure-Lean *Check deletions, LungSpec umbrella removals, JailGolden/CopilotLoginCheck/InstancesCheck trims, dead spec deletions (Basic, MemberPlan, MeshMigration, InPlace, Roles), and .land/areas.json splits through CallProgress. Remaining on disk in agent-core outside those waves: spec/LungSpec/Chief.lean (imported only by dispatch-serve's Fleetwork.lean and Ledger.lean), impl/Lung/Decisions.lean (Postgres port for DecisionsRun, tested by dispatch-serve's scripts/test_decisions.sh), and scripts/test_call_progress.sh (tests CallProgress/Llm.chatReplyW using lung-agent, which provider-limits already builds).",
+    "rationale": "Moving Chief.lean and Decisions.lean to dispatch-serve and test_call_progress.sh to provider-limits in .land/areas.json (serialized after wave 7's areas.json item) finishes the area split for those three area-owned files without adding lung-agent builds to telemetry or colliding with in-flight waves.",
+    "priorities": "P0: assign spec/LungSpec/Chief.lean and impl/Lung/Decisions.lean to dispatch-serve, and scripts/test_call_progress.sh to provider-limits, out of agent-core in .land/areas.json after i04-areas-json-move-call-progress.",
+    "risks": "Editing .land/areas.json concurrently with wave 7 would cause merge conflicts; explicit dep on i04-areas-json-move-call-progress serializes it cleanly."
+  },
+  "items": [
+    {
+      "slug": "i04-areas-json-move-chief-decisions-call-progress-test",
+      "title": "Area split P0 (.land/areas.json): move spec/LungSpec/Chief.lean and impl/Lung/Decisions.lean to dispatch-serve, and scripts/test_call_progress.sh to provider-limits, out of agent-core",
+      "files": [
+        ".land/areas.json"
+      ],
+      "deps": [
+        "i04-areas-json-move-call-progress"
+      ],
+      "priority": 1
+    }
+  ]
+}
