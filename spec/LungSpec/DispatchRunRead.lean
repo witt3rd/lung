@@ -169,6 +169,44 @@ theorem clockStep_beat_keeps (now lastBeat beatMs : Nat) (deadline : Option Nat)
 theorem wallSeconds_lt (now start : Nat) : wallSeconds now start * 1000 ≤ now - start := by
   unfold wallSeconds; omega
 
+/-! ## Non-beat RunEvent JSON line (telemetry N5) -/
+
+/-- Wire name of a `RunEvent` (matching `VbmDispatcher.Wire.runEventJ`). -/
+def runEventName : RunEvent → String
+  | .beat => "beat"
+  | .renewed => "renewed"
+  | .renewRefused => "renewRefused"
+  | .renewUnreachable => "renewUnreachable"
+  | .workerReported _ => "workerReported"
+  | .workerGone => "workerGone"
+  | .workerStopped => "workerStopped"
+  | .finished => "finished"
+  | .finishRefused => "finishRefused"
+  | .finishUnreachable => "finishUnreachable"
+  | .cleaned => "cleaned"
+  | .deadline => "deadline"
+
+/-- One JSON line per non-beat `RunEvent` with delivery ids:
+`{"ev":"run","t":ms,"queue":q,"msg":msg,"gen":gen,"event":name}` (and `none` for `.beat`). -/
+def runEventLine (tMs : Nat) (queue : String) (msg gen : Nat) : RunEvent → Option String
+  | .beat => none
+  | e => some <| (Json.mkObj
+      [("ev", Json.str "run"),
+       ("t", (tMs : Json)),
+       ("queue", Json.str queue),
+       ("msg", (msg : Json)),
+       ("gen", (gen : Json)),
+       ("event", Json.str (runEventName e))]).compress
+
+theorem runEventLine_beat (tMs : Nat) (queue : String) (msg gen : Nat) :
+    runEventLine tMs queue msg gen .beat = none := rfl
+
+theorem runEventLine_nonBeat (tMs : Nat) (queue : String) (msg gen : Nat) {e : RunEvent} (h : e ≠ .beat) :
+    (runEventLine tMs queue msg gen e).isSome = true := by
+  cases e <;> simp_all [runEventLine]
+
+example : (runEventLine 1000 "pool" 7 2 .renewed).isSome = true := by decide +kernel
+
 theorem renewEvent_true {ε : Type} : renewEvent (ε := ε) (.ok true) = .renewed := rfl
 theorem renewEvent_false {ε : Type} : renewEvent (ε := ε) (.ok false) = .renewRefused := rfl
 theorem renewEvent_error {ε : Type} (e : ε) : renewEvent (.error e) = .renewUnreachable := rfl

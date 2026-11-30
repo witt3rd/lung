@@ -127,9 +127,15 @@ def portsOf (sp : Spec) (w : Live) : RunPorts where
   poll := worldEvent sp w
   wait := waitWorld sp w
 
+/-- Emit a non-beat `RunEvent` JSON line with delivery ids to stderr (`LungSpec.DispatchRunRead.runEventLine`). -/
+def emitRunEventLine (sp : Spec) (e : RunEvent) : IO Unit := do
+  if let some line := runEventLine (← nowMs) sp.queue sp.msg sp.gen e then
+    IO.eprintln line
+
 /-- Supervise one claimed item to the end: start the worker and drive the run machine. -/
 def supervise (sp : Spec) : IO RunPhase := do
   let w ← start sp
-  superviseRun (observe sp.onEvent (portsOf sp w))
+  let emit := fun e => do emitRunEventLine sp e; sp.onEvent e
+  superviseRun (observe emit (portsOf sp w))
 
 end Lung.DispatchRun

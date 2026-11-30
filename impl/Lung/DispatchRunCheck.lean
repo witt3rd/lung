@@ -81,6 +81,33 @@ def body (supervise : Spec → IO RunPhase) : IO (List String) := do
     if (← cleaned.get) != 1 then note "(g) cleanup did not run exactly once"
   badR.get
 
+def runEventLineFailures (lineOf : Spec → RunEvent → Option String) : IO (List String) := do
+  let badR ← IO.mkRef ([] : List String)
+  let note (m : String) : IO Unit := badR.modify (· ++ [m])
+  let sp : Spec :=
+    { conn := { psql := #["true"] }, queue := "pool", msg := 7, gen := 2, lease := 120,
+      beatMs := 150, pollMs := 20, killAfterMs := 2000, deadlineMs := none,
+      command := #["true"], cwd := "/tmp", pidFile := "/tmp/p", reportFile := "/tmp/r", cleanup := pure () }
+  let allEvents : List RunEvent :=
+    [.beat, .renewed, .renewRefused, .renewUnreachable,
+     .workerReported ⟨.done [], none⟩, .workerGone, .workerStopped,
+     .finished, .finishRefused, .finishUnreachable, .cleaned, .deadline]
+  for ev in allEvents do
+    match ev, lineOf sp ev with
+    | .beat, none => pure ()
+    | .beat, some l => note s!"beat emitted a line: {l}"
+    | _, none => note s!"non-beat event {repr ev} emitted no line"
+    | _, some l =>
+      match LeanJson.Compat.Json.parse l with
+      | .error e => note s!"invalid JSON for {repr ev}: {e}"
+      | .ok j =>
+        if (j.getObjVal? "ev").toOption != some (LeanJson.Compat.Json.str "run") then note s!"bad ev field in {l}"
+        if (j.getObjVal? "queue").toOption != some (LeanJson.Compat.Json.str "pool") then note s!"bad queue field in {l}"
+        if (j.getObjVal? "msg").toOption != some (7 : LeanJson.Compat.Json) then note s!"bad msg field in {l}"
+        if (j.getObjVal? "gen").toOption != some (2 : LeanJson.Compat.Json) then note s!"bad gen field in {l}"
+        if (j.getObjVal? "event").toOption != some (LeanJson.Compat.Json.str (LungSpec.DispatchRunRead.runEventName ev)) then note s!"bad event field in {l}"
+  badR.get
+
 def selfTest : IO UInt32 := do
   let mut bad := 0
   let honest ← body supervise
@@ -95,6 +122,15 @@ def selfTest : IO UInt32 := do
     let p := portsOf sp w
     superviseRun { p with renew := do let _ ← p.renew; pure .renewed }
   if (← body finishesLost).isEmpty then IO.eprintln "[dispatch-run] a supervisor that ignores a refused renewal passes (the suite cannot fail)"; bad := bad + 1
+  let rel ← runEventLineFailures fun sp ev => LungSpec.DispatchRunRead.runEventLine 1000 sp.queue sp.msg sp.gen ev
+  unless rel.isEmpty do
+    for l in rel do IO.eprintln s!"[dispatch-run] {l}"
+    bad := bad + 1
+  let emitsBeat (sp : Spec) (ev : RunEvent) : Option String :=
+    match ev with
+    | .beat => some (LeanJson.Compat.Json.mkObj [("ev", "run"), ("t", (1000 : Nat)), ("queue", "pool"), ("msg", (7 : Nat)), ("gen", (2 : Nat)), ("event", "beat")]).compress
+    | _ => LungSpec.DispatchRunRead.runEventLine 1000 sp.queue sp.msg sp.gen ev
+  if (← runEventLineFailures emitsBeat).isEmpty then IO.eprintln "[dispatch-run] a beat line emitted passes (the suite cannot fail)"; bad := bad + 1
   pure (if bad == 0 then 0 else 1)
 
 end Lung.DispatchRunCheck
