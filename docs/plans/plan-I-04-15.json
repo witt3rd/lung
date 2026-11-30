@@ -1,0 +1,41 @@
+{
+  "initiative_id": "daf76b5a-8ece-46cf-8498-57033e894a7c",
+  "initiative_slug": "I-04",
+  "assessment": {
+    "current_state": "Waves 0-4, 6-8, and 10-14 cover all pure-Lean *Check deletions, LungSpec umbrella removals (including impl/Lung/Env.lean), dead/duplicate spec deletions (Basic, MemberPlan, MeshMigration, InPlace, Roles, RoleQueue, JnlRead, LogFile), RoleGuard/Fleetwork decoupling, and .land/areas.json splits through Money, Metrics, ProviderReaders, InstructionsSuite/MemoryObs, TelemetrySpool, and OrchestrateResume. Remaining in agent-core: (1) two pure-Lean `selfTest` suites embedded inside production modules (`impl/Lung/Native.lean` lines 65-93 testing `WireReply.ofStream`/`RunLimits.limitsCost`, and `impl/Lung/Llm.lean` lines 173-209 testing `WireRequest.body`/`WireReply.decode` with zero I/O), and (2) `impl/Lung/Durable.lean` (56L) and `impl/Lung/SubstrateCheck.lean` (36L) whose `spec/LungSpec/Durable*.lean` specs already live in `provider-limits`.",
+    "rationale": "Deleting the pure-Lean `selfTest` functions from `impl/Lung/Native.lean` and `impl/Lung/Llm.lean` removes redundant test code from both `lung-agent` and `lung-check` in file-disjoint commits with zero dependencies. Moving `impl/Lung/Durable.lean` and `impl/Lung/SubstrateCheck.lean` from `agent-core` to `provider-limits` in `.land/areas.json` (serialized after wave 13's `i04-areas-json-move-area-specs-and-ports`) aligns the durable-substrate port and its boundary check with `spec/LungSpec/Durable*.lean`, `Jnl.lean`, and `Sign.lean`.",
+    "priorities": "P0: (1) drop pure-Lean `selfTest` from `impl/Lung/Native.lean`, (2) drop pure-Lean `selfTest` from `impl/Lung/Llm.lean`, and (3) move `impl/Lung/Durable.lean` and `impl/Lung/SubstrateCheck.lean` from `agent-core` to `provider-limits` in `.land/areas.json`.",
+    "risks": "Editing `.land/areas.json` concurrently with wave 13 would cause a merge conflict; the explicit dep on `i04-areas-json-move-area-specs-and-ports` serializes it cleanly. Removing `selfTest` from `Native.lean` and `Llm.lean` is safe because `scripts/gen-aggregates.sh` regenerates `impl/Lung/Registry.lean` automatically and the underlying wire/cost theorems are proved in `WireReply.lean`, `WireRequest.lean`, and `RunLimits.lean`."
+  },
+  "items": [
+    {
+      "slug": "i04-native-drop-pure-selftest",
+      "title": "Area split P0 (Native): remove pure-Lean selfTest from impl/Lung/Native.lean",
+      "files": [
+        "impl/Lung/Native.lean"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i04-llm-drop-pure-selftest",
+      "title": "Area split P0 (Llm): remove pure-Lean selfTest from impl/Lung/Llm.lean",
+      "files": [
+        "impl/Lung/Llm.lean"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i04-areas-json-move-durable-and-substrate-check",
+      "title": "Area split P0 (.land/areas.json): move impl/Lung/Durable.lean and impl/Lung/SubstrateCheck.lean from agent-core to provider-limits",
+      "files": [
+        ".land/areas.json"
+      ],
+      "deps": [
+        "i04-areas-json-move-area-specs-and-ports"
+      ],
+      "priority": 1
+    }
+  ]
+}
