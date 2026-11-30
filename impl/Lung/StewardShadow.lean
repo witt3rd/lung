@@ -53,6 +53,7 @@ def writeStewardReport (c : Conn) (r : StewardReportRow) : IO (Except String Uni
     ("recipient", r.recipient),
     ("report_body", r.reportBody.compress),
     ("summary_text", r.summaryText),
+    ("narrative_md", r.narrativeMd),
     ("cursor_outcome_at_us", toString r.cursorOutcomeAtUs),
     ("cursor_outcome_msg_id", toString r.cursorOutcomeMsgId),
     ("reported_at", r.reportedAt)

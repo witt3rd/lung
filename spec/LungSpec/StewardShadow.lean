@@ -100,6 +100,7 @@ structure StewardReportRow where
   recipient : String
   reportBody : Json
   summaryText : String
+  narrativeMd : String := ""
   cursorOutcomeAtUs : Nat
   cursorOutcomeMsgId : Nat
   reportedAt : String
@@ -163,6 +164,7 @@ def encodeStewardReport (r : StewardReportRow) : Json :=
     ("recipient", .str r.recipient),
     ("report_body", r.reportBody),
     ("summary_text", .str r.summaryText),
+    ("narrative_md", .str r.narrativeMd),
     ("cursor_outcome_at_us", toJson r.cursorOutcomeAtUs),
     ("cursor_outcome_msg_id", toJson r.cursorOutcomeMsgId),
     ("reported_at", .str r.reportedAt)
@@ -176,10 +178,13 @@ def decodeStewardReport (j : Json) : Except String StewardReportRow := do
   let recipient ← j.getObjValAs? String "recipient"
   let reportBody ← j.getObjVal? "report_body"
   let summaryText ← j.getObjValAs? String "summary_text"
+  let narrativeMd := match j.getObjValAs? String "narrative_md" with
+    | .ok s => s
+    | .error _ => ""
   let cursorOutcomeAtUs ← j.getObjValAs? Nat "cursor_outcome_at_us"
   let cursorOutcomeMsgId ← j.getObjValAs? Nat "cursor_outcome_msg_id"
   let reportedAt ← j.getObjValAs? String "reported_at"
-  pure { reportId, projectId, stewardIdentityId, recipient, reportBody, summaryText,
+  pure { reportId, projectId, stewardIdentityId, recipient, reportBody, summaryText, narrativeMd,
          cursorOutcomeAtUs, cursorOutcomeMsgId, reportedAt }
 
 /-- Parameterised SQL templates for `steward_shadow_proposals` and `steward_reports` (values bound via `-v`, never spliced). -/
@@ -202,16 +207,16 @@ def selectProposalsSql : String :=
 
 def insertReportSql : String :=
   "insert into lung.steward_reports " ++
-  "(report_id, project_id, steward_identity_id, recipient, report_body, summary_text, " ++
+  "(report_id, project_id, steward_identity_id, recipient, report_body, summary_text, narrative_md, " ++
   "cursor_outcome_at_us, cursor_outcome_msg_id, reported_at) " ++
   "values (:'report_id'::uuid, :'project_id'::uuid, :'steward_identity_id'::uuid, :'recipient', " ++
-  ":'report_body'::jsonb, :'summary_text', :'cursor_outcome_at_us'::bigint, :'cursor_outcome_msg_id'::bigint, " ++
+  ":'report_body'::jsonb, :'summary_text', :'narrative_md', :'cursor_outcome_at_us'::bigint, :'cursor_outcome_msg_id'::bigint, " ++
   ":'reported_at'::timestamptz) on conflict (report_id) do nothing"
 
 def selectReportsSql : String :=
   "select json_build_object('report_id', report_id::text, 'project_id', project_id::text, " ++
   "'steward_identity_id', steward_identity_id::text, 'recipient', recipient, 'report_body', report_body, " ++
-  "'summary_text', summary_text, 'cursor_outcome_at_us', cursor_outcome_at_us, " ++
+  "'summary_text', summary_text, 'narrative_md', narrative_md, 'cursor_outcome_at_us', cursor_outcome_at_us, " ++
   "'cursor_outcome_msg_id', cursor_outcome_msg_id, 'reported_at', reported_at::text)::text " ++
   "from lung.steward_reports where project_id = :'project_id'::uuid " ++
   "order by reported_at desc, report_id desc"
@@ -262,6 +267,7 @@ def sampleReport : StewardReportRow :=
   , recipient := "owner"
   , reportBody := Json.mkObj [("ready", toJson 1), ("blocked", toJson 0)]
   , summaryText := "scoreboard ok; 1 ready"
+  , narrativeMd := "### Steward Assessment\nScoreboard ok; 1 ready item queued."
   , cursorOutcomeAtUs := 1000000
   , cursorOutcomeMsgId := 7
   , reportedAt := "2026-11-24T00:00:00Z" }

@@ -1,0 +1,11 @@
+{
+  "name": "0006_steward_reports_narrative",
+  "operations": [
+    {
+      "sql": {
+        "up": "alter table lung.steward_reports add column if not exists narrative_md text not null default '';",
+        "down": "alter table lung.steward_reports drop column if exists narrative_md;"
+      }
+    }
+  ]
+}

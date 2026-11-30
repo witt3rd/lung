@@ -52,6 +52,7 @@ create table if not exists lung.steward_reports (
   recipient             text not null check (recipient <> ''),
   report_body           jsonb not null check (jsonb_typeof(report_body) = 'object'),
   summary_text          text not null check (summary_text <> ''),
+  narrative_md          text not null default '',
   cursor_outcome_at_us  bigint not null default 0 check (cursor_outcome_at_us >= 0),
   cursor_outcome_msg_id bigint not null default 0 check (cursor_outcome_msg_id >= 0),
   reported_at           timestamptz not null default now(),
@@ -59,6 +60,8 @@ create table if not exists lung.steward_reports (
 );
 create index if not exists idx_steward_reports_proj_time
   on lung.steward_reports (project_id, steward_identity_id, reported_at desc);
+
+alter table lung.steward_reports add column if not exists narrative_md text not null default '';
 
 drop trigger if exists steward_reports_append_only on lung.steward_reports;
 create trigger steward_reports_append_only

@@ -2115,6 +2115,7 @@ left join lung.goals g on g.goal_id = ini.goal_id`;
     sr.recipient,
     sr.report_body,
     sr.summary_text,
+    sr.narrative_md,
     floor(extract(epoch from sr.reported_at))::bigint as reported_at,
     coalesce(
       nullif(sr.report_body->>'steward', ''),
@@ -2144,6 +2145,7 @@ select jsonb_build_object(
       'recipient', tr.recipient,
       'summary_text', tr.summary_text,
       'narrative', coalesce(
+        nullif(tr.narrative_md, ''),
         nullif(tr.report_body->>'narrative', ''),
         nullif(tr.report_body->>'summary', ''),
         tr.summary_text

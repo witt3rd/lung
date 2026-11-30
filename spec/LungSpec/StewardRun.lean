@@ -356,10 +356,20 @@ structure PlannedItem where
   initiativeSlug : String := ""
   deriving DecidableEq, Repr
 
+/-- Concise human-readable verbal assessment included in a plan wave document. -/
+structure PlanAssessment where
+  currentState : String := ""
+  rationale : String := ""
+  priorities : String := ""
+  risks : String := ""
+  deriving DecidableEq, Repr
+
 /-- Typed JSON plan wave document written to `docs/plans/<taskId>.json` (or `body.plan` in outcome) by a planning task. -/
 structure PlanWaveDoc where
   initiativeId : String := ""
   initiativeSlug : String := ""
+  assessment : Option PlanAssessment := none
+  narrativeMd : String := ""
   items : List PlannedItem
   deriving DecidableEq, Repr
 
@@ -380,17 +390,48 @@ private def hasDupStrings : List String → Bool
   | [] => false
   | x :: xs => xs.contains x || hasDupStrings xs
 
+/-- Decode an optional `PlanAssessment` from `assessment` object (or top-level `narrative_md` / `assessment_md` string). -/
+def decodePlanAssessment (j : Json) : Option PlanAssessment :=
+  match j.getObjVal? "assessment" with
+  | .ok aj@(.obj _) =>
+    let currentState := strOr aj "current_state" ""
+    let rationale := strOr aj "rationale" ""
+    let priorities := strOr aj "priorities" ""
+    let risks := strOr aj "risks" ""
+    if currentState.isEmpty && rationale.isEmpty && priorities.isEmpty && risks.isEmpty then none
+    else some { currentState, rationale, priorities, risks }
+  | _ => none
+
+/-- Render a `PlanWaveDoc`'s verbal assessment as concise Markdown (empty if none supplied). -/
+def renderPlanAssessmentMd (doc : PlanWaveDoc) : String :=
+  if !doc.narrativeMd.isEmpty then doc.narrativeMd
+  else match doc.assessment with
+    | none => ""
+    | some a =>
+      let header := if doc.initiativeSlug.isEmpty then "### Steward Assessment" else s!"### Steward Assessment ({doc.initiativeSlug})"
+      let parts := [
+        if a.currentState.isEmpty then none else some s!"**Current state:** {a.currentState}",
+        if a.rationale.isEmpty then none else some s!"**Rationale:** {a.rationale}",
+        if a.priorities.isEmpty then none else some s!"**Priorities:** {a.priorities}",
+        if a.risks.isEmpty then none else some s!"**Risks:** {a.risks}"
+      ].filterMap id
+      if parts.isEmpty then "" else "\n".intercalate (header :: parts)
+
 /-- Decode a `PlanWaveDoc` from JSON, failing closed on invalid items or duplicate item slugs. -/
 def decodePlanWaveJson (j : Json) : Except String PlanWaveDoc := do
   let initiativeId := strOr j "initiative_id" ""
   let initiativeSlug := strOr j "initiative_slug" ""
+  let assessment := decodePlanAssessment j
+  let narrativeMd :=
+    let nm := strOr j "narrative_md" ""
+    if !nm.isEmpty then nm else strOr j "assessment_md" ""
   let arr ← match j.getObjVal? "items" with
     | .ok (.arr xs) => pure xs
     | _ => throw "plan wave must have an 'items' array"
   let items ← arr.toList.mapM decodePlannedItem
   if hasDupStrings (items.map (·.slug)) then
     throw "plan wave contains duplicate item slugs"
-  pure { initiativeId, initiativeSlug, items }
+  pure { initiativeId, initiativeSlug, assessment, narrativeMd, items }
 
 /-- Decode a `PlanWaveDoc` from raw JSON text. -/
 def decodePlanWave (raw : String) : Except String PlanWaveDoc :=
@@ -473,7 +514,7 @@ def encodePlanPoolBody (wi : WakeInput) (ini : InitiativeMeta) (taskId replyTo :
     s!"Plan the next wave of bite-sized (~150-line) ready items for active initiative '{ini.slug}' (initiative_id={ini.initiativeId}, project_id={wi.projectId}, goal='{ini.goalSlug}': {ini.goalTitle}). " ++
     s!"Initiative title: {ini.title}. Summary: {ini.summary}. Next step: {ini.nextStep} ({ini.nextStepNote}). " ++
     s!"Note: worker sandboxes are offline and cannot connect to Postgres directly. Inspect the repository, factor the next wave of small (~150-line), file-disjoint, single-outcome items, and write a typed JSON plan file at '{planPath}' committed to git with schema " ++
-    "{\"initiative_id\": \"<uuid>\", \"initiative_slug\": \"<slug>\", \"items\": [{\"slug\": \"<slug>\", \"title\": \"<title>\", \"files\": [\"<path>\"], \"deps\": [\"<dep-slug>\"], \"priority\": 0, \"initiative_slug\": \"<optional-item-initiative-slug>\"}]} so lung-steward imports them into lung.items on wake."
+    "{\"initiative_id\": \"<uuid>\", \"initiative_slug\": \"<slug>\", \"assessment\": {\"current_state\": \"<concise state>\", \"rationale\": \"<why this wave>\", \"priorities\": \"<what is prioritized>\", \"risks\": \"<key risks>\"}, \"items\": [{\"slug\": \"<slug>\", \"title\": \"<title>\", \"files\": [\"<path>\"], \"deps\": [\"<dep-slug>\"], \"priority\": 0, \"initiative_slug\": \"<optional-item-initiative-slug>\"}]} so lung-steward imports them into lung.items on wake."
   let doneWhen := s!"Typed JSON plan file {planPath} written and committed for initiative {ini.slug}, zero warnings, Tier 1 green"
   let base : List (String × Json) := [
     ("project", .str projSlug),
@@ -545,10 +586,10 @@ def healthStatusText : Health.Status → String
   | .unmeasured ms => s!"unmeasured ({", ".intercalate ms})"
   | .regressed ms => s!"regressed ({", ".intercalate ms})"
 
-/-- Render a Duty-10 report: scoreboard first, then what changed (landed, dispatched, healed), then what is open and what needs the owner. -/
+/-- Render a Duty-10 report: scoreboard first, then what changed (landed, dispatched, healed), then what is open and what needs the owner; includes verbal `narrative_md` when plan assessments were imported. -/
 def buildReport (wi : WakeInput) (healthSt : Health.Status) (dig : BlockDigest.Digest)
     (actions : List StewardPlan.Action) (readyCount blockedCount : Nat) (openAsks : List AskRow)
-    (dispatched : List String := []) (healed : List String := []) :
+    (dispatched : List String := []) (healed : List String := []) (narrativeMd : String := "") :
     String × Json :=
   let needsOwner := actions.filterMap fun a => match a with
     | .askOwner _ => some (encodeAction a)
@@ -560,8 +601,10 @@ def buildReport (wi : WakeInput) (healthSt : Health.Status) (dig : BlockDigest.D
     else
       s!"changed: {dig.landed} landed, {dispatched.length} dispatched, {healed.length} healed, {dig.blocked.length} blocked"
   let openLine := s!"open: {readyCount} ready, {blockedCount} blocked, {openAsks.length} asks, {needsOwner.length} needs_owner"
-  let summary := s!"{sbLine} | {chLine} | {openLine}"
-  let body := Json.mkObj [
+  let counterSummary := s!"{sbLine} | {chLine} | {openLine}"
+  let summary := if narrativeMd.isEmpty then counterSummary else narrativeMd
+  let narrativeF := if narrativeMd.isEmpty then [] else [("narrative", .str narrativeMd)]
+  let body := Json.mkObj ([
     ("project_id", .str wi.projectId),
     ("steward", .str wi.wake.steward),
     ("scoreboard", Json.mkObj [("status", .str (healthStatusText healthSt))]),
@@ -580,7 +623,7 @@ def buildReport (wi : WakeInput) (healthSt : Health.Status) (dig : BlockDigest.D
       ("needs_owner", Json.arr needsOwner.toArray)
     ]),
     ("summary", .str summary)
-  ]
+  ] ++ narrativeF)
   (summary, body)
 
 /-- Typed ports for `lung-steward`. -/
@@ -787,12 +830,12 @@ private def insertAllPlannedDeps {m : Type → Type} [Monad m] (p : Ports m) (pr
     | .error err => pure (.error err)
     | .ok () => insertAllPlannedDeps p projectId rest
 
-/-- Import typed JSON plans for any freshly landed `plan-*` tasks from `body.plan` or committed git plan file (`docs/plans/<taskId>.json`). -/
+/-- Import typed JSON plans for any freshly landed `plan-*` tasks from `body.plan` or committed git plan file (`docs/plans/<taskId>.json`), returning updated items, imported task ids, and any rendered verbal assessments. -/
 def importLandedPlans {m : Type → Type} [Monad m] (p : Ports m) (wi : WakeInput)
     (initiatives : List InitiativeMeta) (items : List ItemMeta) (outcomeJsons : List Json) :
-    List BlockDigest.Row → List String → m (Except (String × Nat) (List ItemMeta × List String))
-  | [], imported => pure (.ok (items, imported))
-  | r :: rest, imported => do
+    List BlockDigest.Row → List String → List String → m (Except (String × Nat) (List ItemMeta × List String × List String))
+  | [], imported, assessments => pure (.ok (items, imported, assessments))
+  | r :: rest, imported, assessments => do
     if BlockDigest.isLanded r && isPlanTaskId r.id then
       let (planJsonOpt, shaOpt) := extractOutcomePlanInfo outcomeJsons r.msgId
       let docRes ← match planJsonOpt with
@@ -814,9 +857,11 @@ def importLandedPlans {m : Type → Type} [Monad m] (p : Ports m) (wi : WakeInpu
           | .error err => pure (.error err)
           | .ok () =>
             let items' := mergePlannedItems items defaultInitId initiatives wi.projectId doc.items
-            importLandedPlans p wi initiatives items' outcomeJsons rest (imported ++ [r.id])
+            let md := renderPlanAssessmentMd doc
+            let assessments' := if md.isEmpty then assessments else assessments ++ [md]
+            importLandedPlans p wi initiatives items' outcomeJsons rest (imported ++ [r.id]) assessments'
     else
-      importLandedPlans p wi initiatives items outcomeJsons rest imported
+      importLandedPlans p wi initiatives items outcomeJsons rest imported assessments
 
 /-- Run one steward wake (default `.live`; `.shadow` writes proposals only). -/
 def run {m : Type → Type} [Monad m] (p : Ports m) (wakeRaw : String) (mode : StewardWakes.Mode := .live) : m Nat := do
@@ -886,16 +931,16 @@ def run {m : Type → Type} [Monad m] (p : Ports m) (wakeRaw : String) (mode : S
   let spend := allDecodedRows.map fun r =>
     ({ «at» := r.atUs / 1000000, project := wi.projectId, pico := r.spentPico } : Charter.Spend)
 
-  let (itemMetas, healed, importedPlans) ← match mode with
-    | .shadow => pure (itemMetas, [], [])
+  let (itemMetas, healed, importedPlans, planAssessments) ← match mode with
+    | .shadow => pure (itemMetas, [], [], [])
     | .live =>
       let hs ← match ← syncOutcomesAndHeal p wi itemMetas allBlocked allLanded freshRows [] with
         | .ok hs => pure hs
         | .error (msg, code) => do p.errLine msg; return code
-      let (metas', imps) ← match ← importLandedPlans p wi initiatives itemMetas outcomeJsons freshRows [] with
+      let (metas', imps, asms) ← match ← importLandedPlans p wi initiatives itemMetas outcomeJsons freshRows [] [] with
         | .ok res => pure res
         | .error (msg, code) => do p.errLine msg; return code
-      pure (metas', hs, imps)
+      pure (metas', hs, imps, asms)
 
   let landedEarlier := itemMetas.filterMap fun m => if m.status == "landed" then some m.entry.id else none
   let blockedEarlier := itemMetas.filterMap fun m => if m.status == "blocked" then some m.entry.id else none
@@ -954,8 +999,9 @@ def run {m : Type → Type} [Monad m] (p : Ports m) (wakeRaw : String) (mode : S
   let freshOutcomes := dig.landed + dig.blocked.length + dig.other
   let changed := !effects.isEmpty && (freshOutcomes > 0 || !effStats.dispatched.isEmpty || !effStats.planDispatched.isEmpty || !healed.isEmpty || statusKey != lastReportedStatus)
 
+  let narrativeMd := "\n\n".intercalate planAssessments
   let reportSent ← if !changed then pure false else do
-    let (summary, reportBody) := buildReport wi healthSt dig effStats.actions readyCount blockedCount openAsks effStats.dispatched healed
+    let (summary, reportBody) := buildReport wi healthSt dig effStats.actions readyCount blockedCount openAsks effStats.dispatched healed narrativeMd
     let repId := uuidFromTag s!"report:{wi.projectId}:{wi.wake.idempotencyKey}"
     let rep : StewardReportRow := {
       reportId := repId
@@ -964,6 +1010,7 @@ def run {m : Type → Type} [Monad m] (p : Ports m) (wakeRaw : String) (mode : S
       recipient := wi.recipient
       reportBody := reportBody
       summaryText := summary
+      narrativeMd := narrativeMd
       cursorOutcomeAtUs := dig.cursor.1
       cursorOutcomeMsgId := dig.cursor.2
       reportedAt := nowIso
@@ -1425,7 +1472,7 @@ theorem decode_encodePlanPoolBody (wi : WakeInput) (ini : InitiativeMeta) (taskI
               s!"Plan the next wave of bite-sized (~150-line) ready items for active initiative '{ini.slug}' (initiative_id={ini.initiativeId}, project_id={wi.projectId}, goal='{ini.goalSlug}': {ini.goalTitle}). " ++
               s!"Initiative title: {ini.title}. Summary: {ini.summary}. Next step: {ini.nextStep} ({ini.nextStepNote}). " ++
               s!"Note: worker sandboxes are offline and cannot connect to Postgres directly. Inspect the repository, factor the next wave of small (~150-line), file-disjoint, single-outcome items, and write a typed JSON plan file at '{planFilePath taskId}' committed to git with schema " ++
-              "{\"initiative_id\": \"<uuid>\", \"initiative_slug\": \"<slug>\", \"items\": [{\"slug\": \"<slug>\", \"title\": \"<title>\", \"files\": [\"<path>\"], \"deps\": [\"<dep-slug>\"], \"priority\": 0, \"initiative_slug\": \"<optional-item-initiative-slug>\"}]} so lung-steward imports them into lung.items on wake."
+              "{\"initiative_id\": \"<uuid>\", \"initiative_slug\": \"<slug>\", \"assessment\": {\"current_state\": \"<concise state>\", \"rationale\": \"<why this wave>\", \"priorities\": \"<what is prioritized>\", \"risks\": \"<key risks>\"}, \"items\": [{\"slug\": \"<slug>\", \"title\": \"<title>\", \"files\": [\"<path>\"], \"deps\": [\"<dep-slug>\"], \"priority\": 0, \"initiative_slug\": \"<optional-item-initiative-slug>\"}]} so lung-steward imports them into lung.items on wake."
           , doneWhen := s!"Typed JSON plan file {planFilePath taskId} written and committed for initiative {ini.slug}, zero warnings, Tier 1 green"
           , files := some (planFilePath taskId)
           , project := stewardProjectSlug wi.wake.steward
@@ -1440,7 +1487,7 @@ theorem decode_encodePlanPoolBody (wi : WakeInput) (ini : InitiativeMeta) (taskI
     s!"Plan the next wave of bite-sized (~150-line) ready items for active initiative '{ini.slug}' (initiative_id={ini.initiativeId}, project_id={wi.projectId}, goal='{ini.goalSlug}': {ini.goalTitle}). " ++
     s!"Initiative title: {ini.title}. Summary: {ini.summary}. Next step: {ini.nextStep} ({ini.nextStepNote}). " ++
     s!"Note: worker sandboxes are offline and cannot connect to Postgres directly. Inspect the repository, factor the next wave of small (~150-line), file-disjoint, single-outcome items, and write a typed JSON plan file at '{planPath}' committed to git with schema " ++
-    "{\"initiative_id\": \"<uuid>\", \"initiative_slug\": \"<slug>\", \"items\": [{\"slug\": \"<slug>\", \"title\": \"<title>\", \"files\": [\"<path>\"], \"deps\": [\"<dep-slug>\"], \"priority\": 0, \"initiative_slug\": \"<optional-item-initiative-slug>\"}]} so lung-steward imports them into lung.items on wake."
+    "{\"initiative_id\": \"<uuid>\", \"initiative_slug\": \"<slug>\", \"assessment\": {\"current_state\": \"<concise state>\", \"rationale\": \"<why this wave>\", \"priorities\": \"<what is prioritized>\", \"risks\": \"<key risks>\"}, \"items\": [{\"slug\": \"<slug>\", \"title\": \"<title>\", \"files\": [\"<path>\"], \"deps\": [\"<dep-slug>\"], \"priority\": 0, \"initiative_slug\": \"<optional-item-initiative-slug>\"}]} so lung-steward imports them into lung.items on wake."
   let doneWhen := s!"Typed JSON plan file {planPath} written and committed for initiative {ini.slug}, zero warnings, Tier 1 green"
   let base : List (String × Json) := [
     ("project", .str projSlug),
@@ -1510,11 +1557,17 @@ theorem witness_performEffects_plan_dispatch_and_dedup :
     logInFlight = [] := by
   decide +kernel
 
-/-- Witness: `decodePlanWaveJson` decodes a valid typed JSON plan and rejects self-dependencies and duplicate slugs. -/
+/-- Witness: `decodePlanWaveJson` decodes a valid typed JSON plan (with verbal assessment) and rejects self-dependencies and duplicate slugs. -/
 theorem witness_decodePlanWave :
     let validJ := Json.mkObj [
       ("initiative_id", .str "u1"),
       ("initiative_slug", .str "init-1"),
+      ("assessment", Json.mkObj [
+        ("current_state", .str "2 items ready"),
+        ("rationale", .str "Unblock wave 1"),
+        ("priorities", .str "it-a first"),
+        ("risks", .str "minimal")
+      ]),
       ("items", Json.arr #[
         Json.mkObj [("slug", .str "it-a"), ("title", .str "Item A"), ("files", Json.arr #[.str "a.lean"]), ("deps", Json.arr #[]), ("priority", toJson 1)],
         Json.mkObj [("slug", .str "it-b"), ("title", .str "Item B"), ("files", Json.arr #[.str "b.lean"]), ("deps", Json.arr #[.str "it-a"]), ("priority", toJson 2)]
@@ -1525,6 +1578,8 @@ theorem witness_decodePlanWave :
     decodePlanWaveJson validJ = .ok {
       initiativeId := "u1"
       initiativeSlug := "init-1"
+      assessment := some { currentState := "2 items ready", rationale := "Unblock wave 1", priorities := "it-a first", risks := "minimal" }
+      narrativeMd := ""
       items := [
         { slug := "it-a", title := "Item A", files := ["a.lean"], deps := [], priority := 1 },
         { slug := "it-b", title := "Item B", files := ["b.lean"], deps := ["it-a"], priority := 2 }
@@ -1560,6 +1615,7 @@ theorem witness_importLandedPlans :
     let retryPlanRow : BlockDigest.Row := ⟨11, "plan-init-1-0-retry", "h1", "landed", "verified", "", 1, 1, 0, 5100⟩
     let planObj := Json.mkObj [
       ("initiative_slug", .str "init-1"),
+      ("assessment", Json.mkObj [("current_state", .str "Init One active"), ("rationale", .str "Split A/B")]),
       ("items", Json.arr #[
         Json.mkObj [("slug", .str "it-a"), ("title", .str "Item A"), ("files", Json.arr #[.str "a.lean"]), ("deps", Json.arr #[]), ("priority", toJson 1)],
         Json.mkObj [("slug", .str "it-b"), ("title", .str "Item B"), ("files", Json.arr #[.str "b.lean"]), ("deps", Json.arr #[.str "it-a"]), ("priority", toJson 2), ("initiative_slug", .str "I-02")]
@@ -1567,9 +1623,9 @@ theorem witness_importLandedPlans :
     ]
     let outReport := Json.mkObj [("msg_id", toJson 10), ("body", Json.mkObj [("outcome", .str "landed"), ("plan", planObj)])]
     let outGitRetry := Json.mkObj [("msg_id", toJson 11), ("body", Json.mkObj [("outcome", .str "landed"), ("landedSha", .str "abc1234")])]
-    let rRep := (importLandedPlans (tracePorts) sampleWakeInput [ini, ini2] [] [outReport] [planRow] []).run []
-    let rMiss := (importLandedPlans (tracePorts (planFileRes := .ok none)) sampleWakeInput [ini, ini2] [] [outGitRetry] [retryPlanRow] []).run []
-    (rRep.1.toOption.map (fun (ms, imps) => (ms.map (fun m => (m.entry.id, m.initiativeId)), imps)) = some ([("it-a", "u1"), ("it-b", "u2")], ["plan-init-1-0"])) ∧
+    let rRep := (importLandedPlans (tracePorts) sampleWakeInput [ini, ini2] [] [outReport] [planRow] [] []).run []
+    let rMiss := (importLandedPlans (tracePorts (planFileRes := .ok none)) sampleWakeInput [ini, ini2] [] [outGitRetry] [retryPlanRow] [] []).run []
+    (rRep.1.toOption.map (fun (ms, imps, asms) => (ms.map (fun m => (m.entry.id, m.initiativeId)), imps, asms.length)) = some ([("it-a", "u1"), ("it-b", "u2")], ["plan-init-1-0"], 1)) ∧
     Seen.createPlannedItem "it-a" "u1" ∈ rRep.2 ∧
     Seen.createPlannedItem "it-b" "u2" ∈ rRep.2 ∧
     Seen.addPlannedItemDep "it-b" "it-a" ∈ rRep.2 ∧
