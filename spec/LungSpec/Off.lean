@@ -1,5 +1,4 @@
 import LungSpec.Handoff
-import LungSpec.MemberPlan
 import LungSpec.Turn
 import LungSpec.Instances
 import LungSpec.Provider
@@ -108,68 +107,6 @@ theorem spawnAllowed_none (off : Bool) : spawnAllowed off 0 = true := by simp [s
 theorem spawnRefusal_names (v : String) : ∃ x y, spawnRefusal v = x ++ v ++ y :=
   ⟨"[refused: the off switch is set (queue.off): ", " would start a member, so it did nothing; the owner lifts the switch]", by
     simp only [spawnRefusal, String.append_assoc]⟩
-
-/-! ### The spawn boundary, on the two plans that start members
-
-`spawnAllowed` says when a verb that would start members may go on. The two handlers that start processes (the steward's `Fleet.carry` and the chief's `Chief.call`) used to branch on
-it themselves; they now take the gated plan and carry it out as it stands, so the decision is the spec's and the handler has none to make.
-
-* **A steward's call** (`fleetGate`): a plan that would start a process is answered, when the switch is set, with the spec's refusal text instead (`fleetGate_off`): its save, sync, kills
-  and inbox note go with it, so nothing is recorded for a member that never started. Every other plan, and every text, is untouched (`fleetGate_on`, `fleetGate_no_start`).
-* **A chief's verb** (`chiefGate`): the same for a plan with a `start`: only its reply stays, shown as the refusal, and no effect remains (`chiefGate_off`, `chiefGate_on`), the reply
-  itself untouched (`chiefGate_reply`) and a plan that starts nothing left exactly as it is (`chiefGate_no_start`).
-
-Both gates read only how many processes a plan starts (`MemberPlan.Proc`) and the plan record itself (`MemberPlan.Plan`, generic in its reply, state, record and note priority):
-nothing the fleet proves about its own door or plan is used, so this module imports no fleet. -/
-
-/-- **A call, gated**: a plan that would start a process is answered, when the switch is set, with the spec's refusal text instead; every other plan, and every text, is
-whatever the call's own door made of it. What the gate is given: the words of a text, or the processes a plan starts (the door says which; a plan starts none when it is a text). -/
-def fleetGate (off : Bool) (name : String) (e : String ⊕ (List MemberPlan.Proc)) : String ⊕ (List MemberPlan.Proc) :=
-  match e with
-  | .inl s => .inl s
-  | .inr ps => if spawnAllowed off ps.length then e else .inl (spawnRefusal name)
-
-theorem fleetGate_off (name : String) (ps : List MemberPlan.Proc) (h : 0 < ps.length) : fleetGate true name (.inr ps) = .inl (spawnRefusal name) := by
-  simp [fleetGate, spawnAllowed_off _ h]
-
-theorem fleetGate_on (name : String) (e : String ⊕ (List MemberPlan.Proc)) : fleetGate false name e = e := by
-  cases e <;> simp [fleetGate, spawnAllowed_on]
-
-/-- Whatever the gate lets through as a plan starts nothing when the switch is set. -/
-theorem fleetGate_no_start (off : Bool) (name : String) (e : String ⊕ (List MemberPlan.Proc)) (ps : List MemberPlan.Proc)
-    (h : fleetGate off name e = .inr ps) : off = true → ps = [] := by
-  intro ho
-  subst ho
-  cases e with
-  | inl s => simp [fleetGate] at h
-  | inr qs =>
-    by_cases hq : qs = []
-    · simp [fleetGate, spawnAllowed, hq] at h
-      exact h
-    · simp [fleetGate, spawnAllowed, hq] at h
-
-variable {Reply State Rec Prio : Type}
-
-/-- The chief's verb, gated: a plan that starts a member is, when the switch is set, only its reply shown as the refusal. -/
-def chiefGate (off : Bool) (name : String) (p : MemberPlan.Plan Reply State Rec Prio) : MemberPlan.Plan Reply State Rec Prio :=
-  if spawnAllowed off p.start.isSome.toNat then p else { reply := p.reply, shown := some (spawnRefusal name) }
-
-theorem chiefGate_on (name : String) (p : MemberPlan.Plan Reply State Rec Prio) : chiefGate false name p = p := by
-  simp [chiefGate, spawnAllowed_on]
-
-theorem chiefGate_off (name : String) (p : MemberPlan.Plan Reply State Rec Prio) (h : p.start.isSome = true) :
-    (chiefGate true name p).start = none ∧ (chiefGate true name p).save = none ∧ (chiefGate true name p).sync = none ∧ (chiefGate true name p).inbox = none ∧
-    (chiefGate true name p).shown = some (spawnRefusal name) := by
-  have h1 : spawnAllowed true p.start.isSome.toNat = false := spawnAllowed_off _ (by simp [h])
-  simp [chiefGate, h1]
-
-/-- **The gate leaves the plan's reply alone**: a plan still carries the reply the verb gave (only what it shows changes). -/
-theorem chiefGate_reply (off : Bool) (name : String) (p : MemberPlan.Plan Reply State Rec Prio) : (chiefGate off name p).reply = p.reply := by
-  simp only [chiefGate]; split <;> rfl
-
-/-- **The gate adds nothing to a plan that starts nothing**, whatever the switch says. -/
-theorem chiefGate_no_start (off : Bool) (name : String) (p : MemberPlan.Plan Reply State Rec Prio) (h : p.start = none) : chiefGate off name p = p := by
-  simp [chiefGate, h, spawnAllowed_none]
 
 /-! ### `stop-all` -/
 
