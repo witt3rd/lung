@@ -1,0 +1,103 @@
+{
+  "initiative_id": "daf76b5a-8ece-46cf-8498-57033e894a7c",
+  "initiative_slug": "I-04",
+  "assessment": {
+    "current_state": "Placement studies 1-4 and synthesis are landed, .land/areas.json defines 11 areas, and plan-I-01-49 is queued for the first 5 pure-Lean *Check deletions and Jnl/Env/MemoryTools umbrella removals. Remaining: 18 pure-Lean *Check suites (not in plan-I-01-49), 9 non-plan-49 files still importing the LungSpec umbrella, and .land/areas.json placement of area-specific *Check suites.",
+    "rationale": "Deleting pure-Lean *Check suites that re-assert proved specs (moving any missing edge-case pins to spec/ example/decide witnesses) and eliminating remaining LungSpec umbrella imports shrinks lung-check and decouples areas so edits no longer pull the entire spec closure.",
+    "priorities": "P0: (1) delete remaining redundant pure-Lean *Check modules in small file-disjoint batches, (2) replace remaining LungSpec umbrella imports in impl/Lung/{Judge,Llm,Spend,CharterCheck,BacklogCheck,CopilotLoginCheck,PyStrikeCheck} with direct module imports, and (3) assign area-specific *Check suites (WorkStepsCheck, PoolEventCheck, CharterCheck, BacklogCheck, CopilotLoginCheck) to their owning areas in .land/areas.json.",
+    "risks": "Deleting a *Check module that is imported by another *Check module (e.g. ReplyCheck <- ChatRequestCheck/ModelPlanCheck, MailboxCheck <- JournalOpenCheck) or referenced by Lung.Sim (ClassifyTest) will break the build unless grouped or decoupled; each item is factored to be self-contained and file-disjoint."
+  },
+  "items": [
+    {
+      "slug": "i04-delete-pure-checks-batch-1",
+      "title": "Area split P0: delete redundant pure-Lean suites CallsCheck, CliPlanCheck, DeviceFlowCheck, InstancesReadCheck, and OutcomeCheck",
+      "files": [
+        "impl/Lung/CallsCheck.lean",
+        "impl/Lung/CliPlanCheck.lean",
+        "impl/Lung/DeviceFlowCheck.lean",
+        "impl/Lung/InstancesReadCheck.lean",
+        "impl/Lung/OutcomeCheck.lean"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i04-delete-pure-checks-batch-2",
+      "title": "Area split P0: delete redundant pure-Lean suites JournalOpenCheck, MailboxCheck, ProvenanceCheck, and WorkStepsCheck",
+      "files": [
+        "impl/Lung/JournalOpenCheck.lean",
+        "impl/Lung/MailboxCheck.lean",
+        "impl/Lung/ProvenanceCheck.lean",
+        "impl/Lung/WorkStepsCheck.lean"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i04-delete-pure-checks-batch-3",
+      "title": "Area split P0: delete redundant pure-Lean oracle suites ChatRequestCheck, ModelPlanCheck, ReplyCheck, and WireReplyCheck",
+      "files": [
+        "impl/Lung/ChatRequestCheck.lean",
+        "impl/Lung/ModelPlanCheck.lean",
+        "impl/Lung/ReplyCheck.lean",
+        "impl/Lung/WireReplyCheck.lean"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i04-delete-pure-checks-batch-4",
+      "title": "Area split P0: delete redundant pure-Lean suites PairingCheck, PoolEventCheck, SetupPlanCheck, and InstructionsPlanCheck",
+      "files": [
+        "impl/Lung/PairingCheck.lean",
+        "impl/Lung/PoolEventCheck.lean",
+        "impl/Lung/SetupPlanCheck.lean",
+        "impl/Lung/InstructionsPlanCheck.lean"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i04-direct-imports-judge-spend",
+      "title": "Area split P0 (Judge/Spend): replace LungSpec umbrella imports in impl/Lung/Judge.lean and impl/Lung/Spend.lean with direct module imports",
+      "files": [
+        "impl/Lung/Judge.lean",
+        "impl/Lung/Spend.lean"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i04-direct-imports-llm",
+      "title": "Area split P0 (Llm): replace LungSpec umbrella import in impl/Lung/Llm.lean with direct module imports",
+      "files": [
+        "impl/Lung/Llm.lean"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i04-direct-imports-boundary-checks",
+      "title": "Area split P0 (Checks): replace LungSpec umbrella imports in CharterCheck, BacklogCheck, CopilotLoginCheck, and PyStrikeCheck with direct module imports",
+      "files": [
+        "impl/Lung/CharterCheck.lean",
+        "impl/Lung/BacklogCheck.lean",
+        "impl/Lung/CopilotLoginCheck.lean",
+        "impl/Lung/PyStrikeCheck.lean"
+      ],
+      "deps": [],
+      "priority": 1
+    },
+    {
+      "slug": "i04-areas-json-assign-checks",
+      "title": "Area split P0 (.land/areas.json): move area-specific boundary *Check suites (CharterCheck, BacklogCheck, CopilotLoginCheck) out of agent-core into their owning areas",
+      "files": [
+        ".land/areas.json"
+      ],
+      "deps": [
+        "i04-direct-imports-boundary-checks"
+      ],
+      "priority": 1
+    }
+  ]
+}
