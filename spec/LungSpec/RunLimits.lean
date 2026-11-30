@@ -110,9 +110,9 @@ def spendJson (s : SpendRun.Settings) : Json :=
 /-- **The money settings of one `spend` object**: its allowance and fuse (in picodollars) and the route's three prices,
 when it carries any. A missing amount is `none` — a `spend` object that says nothing is no setting. -/
 def spendObj (o : Json) : Option SpendRun.Settings :=
-  match jreq o "allowance_pico", jreq o "fuse_pico" with
+  match LeanRecords.jreq o "allowance_pico", LeanRecords.jreq o "fuse_pico" with
   | some allowance, some fuse =>
-    let p (k : String) : Option Nat := jreq o k
+    let p (k : String) : Option Nat := LeanRecords.jreq o k
     let prices :=
       if (p "price_in").isNone ∧ (p "price_cached").isNone ∧ (p "price_out").isNone then none
       else some { inP := (p "price_in").getD 0, cachedP := (p "price_cached").getD 0, outP := (p "price_out").getD 0 }
@@ -130,7 +130,7 @@ def spendOf (j : Json) : Option SpendRun.Settings :=
 excerpt budget either: they read as the values that reproduce what that run did (half the window, so the limit is the window; the excerpt a quarter of the window, less the note's room). An older
 header has no cost weights either: they read as the defaults, the weights that run's `weightedCost` charged. -/
 def Limits.ofJson (j : Json) : Option Limits := do
-  let n (k : String) : Option Nat := jreq j k
+  let n (k : String) : Option Nat := LeanRecords.jreq j k
   let w ← n "window"
   pure { window := w, windowFrom := ((j.getObjVal? "window_from").toOption.bind (·.getStr?.toOption)).getD "journal",
          budget := ← n "budget", httpMs := ← n "http_ms", pyMs := ← n "py_ms", callsPerHour := ← n "calls_per_hour", followCap := (n "follow_cap").getD 16,
@@ -162,13 +162,13 @@ theorem Limits.get {l : Limits} {k : String} {v : Json} (hm : (k, v) ∈ l.field
 
 /-- **The header's allowance is the run's**: the number a `spend` object carries under `allowance_pico` reads back as
 exactly the picodollars the settings hold. -/
-theorem spendJson_allowance (s : SpendRun.Settings) : jreq (spendJson s) "allowance_pico" = some s.allowance := by
-  simp only [jreq, spendJson]
+theorem spendJson_allowance (s : SpendRun.Settings) : LeanRecords.jreq (spendJson s) "allowance_pico" = some s.allowance := by
+  simp only [LeanRecords.jreq, spendJson]
   rfl
 
 /-- **The header's fuse is the run's**. -/
-theorem spendJson_fuse (s : SpendRun.Settings) : jreq (spendJson s) "fuse_pico" = some s.fuse := by
-  simp only [jreq, spendJson]
+theorem spendJson_fuse (s : SpendRun.Settings) : LeanRecords.jreq (spendJson s) "fuse_pico" = some s.fuse := by
+  simp only [LeanRecords.jreq, spendJson]
   rfl
 
 /-- **A `spend` object reads back the settings it was written from**: the allowance, the fuse and the prices a header
@@ -199,14 +199,14 @@ theorem ofJson_toJson (l : Limits) : Limits.ofJson l.toJson = some l := by
   have h9 : l.toJson.getObjVal? "excerpt_bytes" = .ok (l.excerptBudget : Json) := Limits.get (by simp [Limits.fields])
   have h11 : l.toJson.getObjVal? "cost_cached_per_mille" = .ok (l.cachedPerMille : Json) := Limits.get (by simp [Limits.fields])
   have h12 : l.toJson.getObjVal? "cost_output_per_mille" = .ok (l.outputPerMille : Json) := Limits.get (by simp [Limits.fields])
-  have h7 : jreq l.toJson "max_tokens" = l.maxTokens := by
+  have h7 : LeanRecords.jreq l.toJson "max_tokens" = l.maxTokens := by
     cases hm : l.maxTokens with
     | none =>
       have : l.toJson.getObjVal? "max_tokens" = .ok Json.null := Limits.get (by simp [Limits.fields, hm])
-      simp only [jreq, this]; rfl
+      simp only [LeanRecords.jreq, this]; rfl
     | some n =>
       have : l.toJson.getObjVal? "max_tokens" = .ok (n : Json) := Limits.get (by simp [Limits.fields, hm])
-      exact jreq_of this
+      exact LeanRecords.jreq_of this
   have h10 : (l.toJson.getObjVal? "reasoning").toOption.bind (·.getStr?.toOption) = l.reasoning := by
     cases hr : l.reasoning with
     | none =>
@@ -232,7 +232,7 @@ theorem ofJson_toJson (l : Limits) : Limits.ofJson l.toJson = some l := by
     | some s =>
       have : l.toJson.getObjVal? "cache" = .ok (Json.str s) := Limits.get (by simp [Limits.fields, hc])
       simp only [this]; rfl
-  simp only [Limits.ofJson, jreq_of h0, jreq_of h2, jreq_of h3, jreq_of h4, jreq_of h5, jreq_of h6, jreq_of h8, jreq_of h9, jreq_of h11, jreq_of h12, h7, h10, h1, h13, h14]
+  simp only [Limits.ofJson, LeanRecords.jreq_of h0, LeanRecords.jreq_of h2, LeanRecords.jreq_of h3, LeanRecords.jreq_of h4, LeanRecords.jreq_of h5, LeanRecords.jreq_of h6, LeanRecords.jreq_of h8, LeanRecords.jreq_of h9, LeanRecords.jreq_of h11, LeanRecords.jreq_of h12, h7, h10, h1, h13, h14]
   simp [Except.toOption, Json.getStr?, pure, Except.pure]
 
 /-! ### Where the window comes from -/

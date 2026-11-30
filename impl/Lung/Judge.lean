@@ -110,7 +110,7 @@ def run (setName stateFile : String) : IO UInt32 := do
   let report ← readState stateFile
   let reply ← send cfg.url cfg.key bound (JudgeRead.requestFor cfg.model cfg.key (JudgeRead.stateOfText report.text) qs)
   let (js, usage) := JudgeRead.settleReply cfg.model qs (reply.map JsonBridge.ofLean)
-  appendRecord trail (JudgeRun.record setName report.hash js usage)
+  appendRecord trail (JsonBridge.toLean (JudgeRun.record setName report.hash js usage))
   emit (LungSpec.CliPlan.judgeSay setName js)
 
 end Lung.Judge

@@ -63,13 +63,14 @@ def askWith (combine : List (String × LungSpec.Judge.Judgment) → LungSpec.Jud
   let reply ← match LungSpec.JudgeSteps.callOf c.bound c.model c.key st wireQuestions with
     | none => pure none
     | some (b, body) => Lung.Judge.send c.url c.key b (some body)
-  let js := LungSpec.JudgeSteps.judgmentsOfReply reply wireQuestions
+  let replyC := reply.map LungSpec.JsonBridge.ofLean
+  let js := LungSpec.JudgeSteps.judgmentsOfReply replyC wireQuestions
   let h := Lung.sha256Hex st.compress
   let shadow ← shadowStep c ⟨task, fb.text, round, spent⟩
   let event := combine js (LungSpec.JudgeRound.decodedOf shadow)
   -- the trail: the Judge's record, the decision model's when it was asked, and ONE typed round record (`LungSpec.JudgeRound.trailOf`)
   c.trail.forM fun t =>
-    (LungSpec.JudgeRound.trailOf ⟨c.taskId, round, fb.kind, spent, h⟩ c.thresholds js (LungSpec.JudgeSteps.usageOfReply reply) shadow event).forM (fun j => Lung.Judge.appendRecord t (LungSpec.JsonBridge.toLean j))
+    (LungSpec.JudgeRound.trailOf ⟨c.taskId, round, fb.kind, spent, h⟩ c.thresholds js (LungSpec.JudgeSteps.usageOfReply replyC) shadow event).forM (fun j => Lung.Judge.appendRecord t (LungSpec.JsonBridge.toLean j))
   pure (.judged event)
 
 /-- **Ask the decision model**, and decide with the spec's table. `task` is the item's intent; `fb` the failure the last round was given (carried whole); `spent` the task's picodollars so far. The shadow, when the profile turns it on, is recorded and

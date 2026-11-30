@@ -44,14 +44,14 @@ example : callOf (some 5) = some 5 ∧ callOf (some 0) = none ∧ callOf none = 
 /-- **The judgements of a checkpoint**: the two answers of the reply, `failed` for each the reply did not give; with no reply at all, the same reading of a reply that carries nothing, which is `failed` for both. -/
 def judgments (reply : Option Json) : List (String × Judge.Judgment) :=
   match reply with
-  | none => JudgeRun.judgmentsOf "" (Json.mkObj []) SpendRun.questions
-  | some r => JudgeRun.judgmentsOf "" r SpendRun.questions
+  | none => JudgeRun.judgmentsOf "" (LeanJson.Compat.Json.mkObj []) SpendRun.questions
+  | some r => JudgeRun.judgmentsOf "" (JsonBridge.ofLean r) SpendRun.questions
 
 /-- No reply is the reading of an empty one. -/
-theorem judgments_none : judgments none = JudgeRun.judgmentsOf "" (Json.mkObj []) SpendRun.questions := rfl
+theorem judgments_none : judgments none = JudgeRun.judgmentsOf "" (LeanJson.Compat.Json.mkObj []) SpendRun.questions := rfl
 
 /-- A reply is read as it is. -/
-theorem judgments_some (r : Json) : judgments (some r) = JudgeRun.judgmentsOf "" r SpendRun.questions := rfl
+theorem judgments_some (r : Json) : judgments (some r) = JudgeRun.judgmentsOf "" (JsonBridge.ofLean r) SpendRun.questions := rfl
 
 /-- Whatever the reply, one entry per question of the checkpoint, none invented, none dropped. -/
 theorem judgments_names (reply : Option Json) : (judgments reply).map Prod.fst = ["progress", "success"] := by
@@ -65,29 +65,41 @@ example : (judgments none).map Prod.fst = ["progress", "success"] := judgments_n
 def auditUsage (reply : Option Json) : JudgeRun.Usage :=
   match reply with
   | none => {}
-  | some r => JudgeRun.usageOf r
+  | some r => JudgeRun.usageOf (JsonBridge.ofLean r)
 
 /-- A call with no reply reports no usage. -/
 theorem auditUsage_none : auditUsage none = {} := rfl
 
 /-- A reply reports its own usage. -/
-theorem auditUsage_some (r : Json) : auditUsage (some r) = JudgeRun.usageOf r := rfl
+theorem auditUsage_some (r : Json) : auditUsage (some r) = JudgeRun.usageOf (JsonBridge.ofLean r) := rfl
 
 /-- **The audit record of a checkpoint's call**: the set `spend`, the answers, the usage and the hash of the state (never the state itself). -/
 def auditRecord (stateHash : String) (js : List (String × Judge.Judgment)) (reply : Option Json) : Json :=
-  JudgeRun.record "spend" (some stateHash) js (auditUsage reply)
+  JsonBridge.toLean (JudgeRun.record "spend" (some stateHash) js (auditUsage reply))
 
 /-- The record names the set `spend`. -/
 theorem auditRecord_set (h : String) (js : List (String × Judge.Judgment)) (reply : Option Json) :
-    (auditRecord h js reply).getObjVal? "set" = .ok (Json.str "spend") := rfl
+    (auditRecord h js reply).getObjVal? "set" = .ok (Json.str "spend") := by
+  unfold auditRecord JudgeRun.record
+  rw [JsonBridge.toLean_mkObj_get _ ["set", "answers", "model", "cost_pico", "input_tokens", "output_tokens", "state_hash"]
+    rfl (by decide) (k := "set") (v := LeanJson.Compat.Json.str "spend") (by simp)]
+  simp [JsonBridge.toLean.eq_4]
 
 /-- The record carries the hash it was given. -/
 theorem auditRecord_hash (h : String) (js : List (String × Judge.Judgment)) (reply : Option Json) :
-    (auditRecord h js reply).getObjVal? "state_hash" = .ok (Json.str h) := rfl
+    (auditRecord h js reply).getObjVal? "state_hash" = .ok (Json.str h) := by
+  unfold auditRecord JudgeRun.record
+  rw [JsonBridge.toLean_mkObj_get _ ["set", "answers", "model", "cost_pico", "input_tokens", "output_tokens", "state_hash"]
+    rfl (by decide) (k := "state_hash") (v := LeanJson.Compat.Json.str h) (by simp)]
+  simp [JsonBridge.toLean.eq_4]
 
 /-- A call that made no reply records no cost: `null`, never `0`. -/
 example (h : String) (js : List (String × Judge.Judgment)) :
-    (auditRecord h js none).getObjVal? "cost_pico" = .ok Json.null := rfl
+    (auditRecord h js none).getObjVal? "cost_pico" = .ok Json.null := by
+  unfold auditRecord auditUsage JudgeRun.record
+  rw [JsonBridge.toLean_mkObj_get _ ["set", "answers", "model", "cost_pico", "input_tokens", "output_tokens", "state_hash"]
+    rfl (by decide) (k := "cost_pico") (v := LeanJson.Compat.Json.null) (by simp [JudgeRun.numOrNull])]
+  simp [JsonBridge.toLean.eq_1]
 
 /-! ## The decision after the answers -/
 

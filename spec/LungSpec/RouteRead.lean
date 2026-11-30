@@ -199,7 +199,7 @@ example : hostStageOf "h.json" (some RouteRun.wProfile) = .ok RouteRun.wHost := 
 nothing is asked and the judgement fails closed (decision 0026). -/
 def askBody (key model : String) (state : Json) : Option String :=
   if key = "" then none
-  else some (JudgeRun.requestBody (JudgeRun.requestOf model (JsonBridge.toLean state) RouteRun.questions))
+  else some (JudgeRun.requestBody (JudgeRun.requestOf model state RouteRun.questions))
 
 /-- **No key, nothing asked.** -/
 theorem askBody_no_key (model : String) (state : Json) : askBody "" model state = none := by
@@ -207,7 +207,7 @@ theorem askBody_no_key (model : String) (state : Json) : askBody "" model state 
 
 /-- **With a key, the request is the router's own**: the model, the state unchanged and the two questions. -/
 theorem askBody_key {key : String} (hk : key ≠ "") (model : String) (state : Json) :
-    askBody key model state = some (JudgeRun.requestBody (JudgeRun.requestOf model (JsonBridge.toLean state) RouteRun.questions)) := by
+    askBody key model state = some (JudgeRun.requestBody (JudgeRun.requestOf model state RouteRun.questions)) := by
   simp [askBody, hk]
 
 example : (askBody "k" "m" (Json.mkObj [])).isSome = true := by simp [askBody]

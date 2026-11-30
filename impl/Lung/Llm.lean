@@ -74,10 +74,10 @@ def judgeMoment (obs : LungSpec.CallProgress.Obs) (asked : Nat) (sess : LungSpec
   let st := LungSpec.CallProgress.stateOf obs (← latencies.get)
   let reply ← match cfg.deadline with
     | none => pure none
-    | some b => match LungSpec.JudgeSteps.callOf b cfg.model cfg.key (LungSpec.JsonBridge.toLean st) LungSpec.CallProgress.questions with
+    | some b => match LungSpec.JudgeSteps.callOf b cfg.model cfg.key st LungSpec.CallProgress.questions with
       | none => pure none
       | some (b', body) => Lung.Judge.send cfg.url cfg.key b' (some body)
-  let js := LungSpec.JudgeSteps.judgmentsOfReply reply LungSpec.CallProgress.questions
+  let js := LungSpec.JudgeSteps.judgmentsOfReply (reply.map LungSpec.JsonBridge.ofLean) LungSpec.CallProgress.questions
   let t := LungSpec.Judge.Thresholds.default
   Lung.Judge.appendRecord (← Lung.Judge.trailPath) (LungSpec.JsonBridge.toLean (LungSpec.CallProgress.recordOf t obs asked js sess).toJson)
   pure (LungSpec.CallProgress.move sess (.judged (LungSpec.CallProgress.answerOf t js)))

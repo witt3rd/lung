@@ -5,7 +5,6 @@ import LungSpec.JudgeRun
 import LungSpec.JudgeShadow
 import LungSpec.JudgeSteps
 import LungSpec.OrchJudge
-import LungSpec.JsonBridge
 import LungSpec.JsonRead
 /-! # JudgeRound: what a judged round WOULD decide, and the one typed record it leaves
 
@@ -241,13 +240,13 @@ theorem judgeJson_fields (t : Option Judge.Thresholds) (j : Judge.Judgment) (e :
 the port only appends it. -/
 def trailOf (f : Facts) (t : Option Judge.Thresholds) (js : List (String × Judge.Judgment)) (u : JudgeRun.Usage) (model : Option (String × JudgeShadow.Decoded)) (event : VbmOrchestrator.JudgeAnswer) : List Json :=
   let judge := JudgeSteps.answerOfJudgments js
-  [JsonBridge.ofLean (JudgeRun.record "orchestrator" (some f.stateHash) js u)]
+  [JudgeRun.record "orchestrator" (some f.stateHash) js u]
     ++ (model.map fun m => JudgeShadow.recordOf m.1 f.round judge (some f.stateHash) JudgeShadow.Thresholds.default m.2).toList
     ++ [roundJson f t (OrchJudge.judgmentOf js OrchJudge.progress.key) model event]
 
 /-- **The round record is the last of the trail, and the Judge's own record the first**: the shadow's, when there is one, is between. -/
 theorem trailOf_shape (f : Facts) (t : Option Judge.Thresholds) (js : List (String × Judge.Judgment)) (u : JudgeRun.Usage) (model : Option (String × JudgeShadow.Decoded)) (e : VbmOrchestrator.JudgeAnswer) :
-    (trailOf f t js u model e).head? = some (JsonBridge.ofLean (JudgeRun.record "orchestrator" (some f.stateHash) js u)) ∧
+    (trailOf f t js u model e).head? = some (JudgeRun.record "orchestrator" (some f.stateHash) js u) ∧
       (trailOf f t js u model e).getLast? = some (roundJson f t (OrchJudge.judgmentOf js OrchJudge.progress.key) model e) ∧
       (trailOf f t js u model e).length = 2 + model.isSome.toNat := by
   cases model <;> simp [trailOf, Bool.toNat]
@@ -303,7 +302,7 @@ example : (shadowReading none (.ok JudgeShadow.sampleAnswer)) = .unreached := rf
 def sampleFacts : Facts := ⟨"t1", 2, .checksFailed, 4495500000, "h"⟩
 example : (trailOf sampleFacts none [(OrchJudge.progress.key, .answer 330)] {} none .unavailable).length = 2 := by decide +kernel
 example : (trailOf sampleFacts none [(OrchJudge.progress.key, .answer 330)] {} (some ("m", .ok JudgeShadow.sampleAnswer)) .unavailable).length = 3 := by decide +kernel
-example : (trailOf sampleFacts none [(OrchJudge.progress.key, .answer 330)] {} none .unavailable).head? = some (JsonBridge.ofLean (JudgeRun.record "orchestrator" (some "h") [(OrchJudge.progress.key, .answer 330)] {})) :=
+example : (trailOf sampleFacts none [(OrchJudge.progress.key, .answer 330)] {} none .unavailable).head? = some (JudgeRun.record "orchestrator" (some "h") [(OrchJudge.progress.key, .answer 330)] {}) :=
   (trailOf_shape _ _ _ _ _ _).1
 example : (roundBody sampleFacts (some Judge.Thresholds.default) (.answer 330) none .unavailable).getObjVal? "feedback_kind" = .ok (Json.str "checksFailed") :=
   (roundBody_facts _ _ _ _ _).1

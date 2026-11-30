@@ -2,6 +2,8 @@ import LungSpec.SpendQuestions
 import LungSpec.JudgeRun
 import LungSpec.JudgeWire
 import LungSpec.Money
+import LungSpec.JsonRead
+import LeanJson.Compat
 import VbmOrchestrator
 /-! # OrchJudge: the orchestrator's progress question, and its truth table
 
@@ -121,19 +123,19 @@ def spentKey : StateKey :=
 def stateKeys : List StateKey := [taskKey, failureKey, roundKey, spentKey]
 
 /-- **The state the question is asked about**, as JSON: the four keys of `stateKeys`, each a string (the round as its digits, the spend as dollars). No code parses it back. -/
-def stateOf (task failure : String) (round spent : Nat) : Lean.Json :=
-  Lean.Json.mkObj
-    [ (taskKey.name, Lean.Json.str task), (failureKey.name, Lean.Json.str failure)
-    , (roundKey.name, Lean.Json.str (toString round)), (spentKey.name, Lean.Json.str (Money.toDecimal spent)) ]
+def stateOf (task failure : String) (round spent : Nat) : LeanJson.Compat.Json :=
+  LeanJson.Compat.Json.mkObj
+    [ (taskKey.name, LeanJson.Compat.Json.str task), (failureKey.name, LeanJson.Compat.Json.str failure)
+    , (roundKey.name, LeanJson.Compat.Json.str (toString round)), (spentKey.name, LeanJson.Compat.Json.str (Money.toDecimal spent)) ]
 
 /-- **The state carries the failure whole**, under `failure`. -/
 theorem stateOf_failure (task failure : String) (round spent : Nat) :
-    (stateOf task failure round spent).getObjVal? "failure" = .ok (Lean.Json.str failure) := by
-  have := LeanRecords.mkObj_get [(taskKey.name, Lean.Json.str task), (failureKey.name, Lean.Json.str failure), (roundKey.name, Lean.Json.str (toString round)), (spentKey.name, Lean.Json.str (Money.toDecimal spent))]
-    ["task", "failure", "round", "spent"] rfl (by decide) (k := "failure") (v := Lean.Json.str failure) (by simp [failureKey])
+    (stateOf task failure round spent).getObjVal? "failure" = .ok (LeanJson.Compat.Json.str failure) := by
+  have := Records.mkObj_get [(taskKey.name, LeanJson.Compat.Json.str task), (failureKey.name, LeanJson.Compat.Json.str failure), (roundKey.name, LeanJson.Compat.Json.str (toString round)), (spentKey.name, LeanJson.Compat.Json.str (Money.toDecimal spent))]
+    ["task", "failure", "round", "spent"] rfl (by decide) (k := "failure") (v := LeanJson.Compat.Json.str failure) (by simp [failureKey])
   exact this
 
-example : (stateOf "t" "f" 2 4495500000).getObjVal? "failure" = .ok (Lean.Json.str "f") := stateOf_failure _ _ _ _
+example : (stateOf "t" "f" 2 4495500000).getObjVal? "failure" = .ok (LeanJson.Compat.Json.str "f") := stateOf_failure _ _ _ _
 
 /-- **The question is `progress`**: the key the answer is filed under, as the table below reads it. -/
 theorem progress_key : progress.key = "progress" := rfl
@@ -402,14 +404,14 @@ theorem answerOf_cases (t : Judge.Thresholds) (js : List (String × Judge.Judgme
 `LungSpec.JudgeRun.judgmentsOf` hands back `failed` for the set's one question (here: a reply with no `answers` object) —
 and the table turns that into `unavailable`, which the machine reads as `stuck`. This is the whole fail-closed path from
 "the call did not answer" to "the task closes". -/
-def judgeReplyJudgments (reply : Lean.Json) : List (String × Judge.Judgment) :=
+def judgeReplyJudgments (reply : LeanJson.Compat.Json) : List (String × Judge.Judgment) :=
   JudgeRun.judgmentsOf "" reply [(progress.key, progressWire)]
 
 /-- **A reply that does not decode is `unavailable`**: the reading of the set's judgments for a reply with no `answers`
 object is nothing but `failed`, and the table turns that into `unavailable` (never a default `progressing`). -/
 theorem answerOf_unavailable (t : Judge.Thresholds) :
-    answerOf t (judgeReplyJudgments (Lean.Json.mkObj [])) = VbmOrchestrator.JudgeAnswer.unavailable := by
-  have h : judgeReplyJudgments (Lean.Json.mkObj []) = [(progress.key, .failed)] := by decide +kernel
+    answerOf t (judgeReplyJudgments (LeanJson.Compat.Json.mkObj [])) = VbmOrchestrator.JudgeAnswer.unavailable := by
+  have h : judgeReplyJudgments (LeanJson.Compat.Json.mkObj []) = [(progress.key, .failed)] := by decide +kernel
   rw [h]
   exact answerOf_failed_entry t []
 
@@ -487,8 +489,8 @@ example : answerOf Judge.Thresholds.default [(progress.key, .failed)]
   answerOf_cases _ _
 
 -- `answerOf_unavailable`: the reading of a reply that does not decode, and the table's answer to it
-example : judgeReplyJudgments (Lean.Json.mkObj []) = [(progress.key, .failed)] := by decide +kernel
-example : answerOf Judge.Thresholds.default (judgeReplyJudgments (Lean.Json.mkObj []))
+example : judgeReplyJudgments (LeanJson.Compat.Json.mkObj []) = [(progress.key, .failed)] := by decide +kernel
+example : answerOf Judge.Thresholds.default (judgeReplyJudgments (LeanJson.Compat.Json.mkObj []))
     = VbmOrchestrator.JudgeAnswer.unavailable := answerOf_unavailable _
 
 end OrchJudge

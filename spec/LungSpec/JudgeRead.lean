@@ -1,6 +1,5 @@
 import LeanJson.Compat
 import LungSpec.JudgeRun
-import LungSpec.JsonBridge
 import LungSpec.RoleGuard
 import Std.Data.String.ToNat
 /-! # LungSpec.JudgeRead: what `lung-agent judge` decides, as pure functions (decision 0043, roadmap section 3)
@@ -229,7 +228,7 @@ example : ({ model := "m", url := "u", key := "k", timeoutMs := 4294967296 } : C
 def requestFor (model key : String) (state : Option Json) (qs : List (String × JudgeWire.Question)) : Option String :=
   match state with
   | none => none
-  | some st => if key = "" then none else some (JudgeRun.requestBody (JudgeRun.requestOf model (JsonBridge.toLean st) qs))
+  | some st => if key = "" then none else some (JudgeRun.requestBody (JudgeRun.requestOf model st qs))
 
 /-- No state, no call. -/
 theorem requestFor_no_state (model key : String) (qs : List (String × JudgeWire.Question)) :
@@ -243,7 +242,7 @@ theorem requestFor_no_key (model : String) (st : Json) (qs : List (String × Jud
 
 /-- A state and a key: the call carries the set's request, the one encoder's body. -/
 theorem requestFor_some (model key : String) (st : Json) (qs : List (String × JudgeWire.Question)) (h : key ≠ "") :
-    requestFor model key (some st) qs = some (JudgeRun.requestBody (JudgeRun.requestOf model (JsonBridge.toLean st) qs)) := by
+    requestFor model key (some st) qs = some (JudgeRun.requestBody (JudgeRun.requestOf model st qs)) := by
   unfold requestFor
   simp [h]
 
@@ -269,7 +268,7 @@ theorem parseJson_ok {text : String} {j : Json} (h : Json.parse text = .ok j) : 
 
 /-- **Every question `failed`**: the spec's `judgmentsOf` on a reply with no `answers` object. -/
 def failedAll (qs : List (String × JudgeWire.Question)) : List (String × Judge.Judgment) :=
-  JudgeRun.judgmentsOf "" (Lean.Json.mkObj []) qs
+  JudgeRun.judgmentsOf "" (Json.mkObj []) qs
 
 /-- **Every entry of `failedAll` is `failed`**, whatever the set. -/
 theorem failedAll_every (qs : List (String × JudgeWire.Question)) {pair : String × Judge.Judgment}
@@ -287,7 +286,7 @@ def settleReply (model : String) (qs : List (String × JudgeWire.Question)) (rep
     List (String × Judge.Judgment) × JudgeRun.Usage :=
   match reply with
   | none => (failedAll qs, {})
-  | some r => (JudgeRun.judgmentsOf model (JsonBridge.toLean r) qs, JudgeRun.usageOf (JsonBridge.toLean r))
+  | some r => (JudgeRun.judgmentsOf model r qs, JudgeRun.usageOf r)
 
 /-- The same from the reply's body: an absent body or one that is not JSON is no reply. -/
 def settle (model : String) (qs : List (String × JudgeWire.Question)) (body : Option String) :
@@ -323,7 +322,7 @@ theorem settleReply_none (model : String) (qs : List (String × JudgeWire.Questi
 
 /-- A reply that is JSON is judged by the spec's `judgmentsOf`, its usage read by `usageOf`. -/
 theorem settleReply_some (model : String) (qs : List (String × JudgeWire.Question)) (r : Json) :
-    settleReply model qs (some r) = (JudgeRun.judgmentsOf model (JsonBridge.toLean r) qs, JudgeRun.usageOf (JsonBridge.toLean r)) := rfl
+    settleReply model qs (some r) = (JudgeRun.judgmentsOf model r qs, JudgeRun.usageOf r) := rfl
 
 /-- No reply body: every question `failed`, no usage. -/
 theorem settle_none (model : String) (qs : List (String × JudgeWire.Question)) :
@@ -338,7 +337,7 @@ theorem settle_unparsed (model : String) (qs : List (String × JudgeWire.Questio
 
 /-- A body that is JSON is judged by the spec's `judgmentsOf`, its usage read by `usageOf`. -/
 theorem settle_parsed (model : String) (qs : List (String × JudgeWire.Question)) {b : String} {r : Json}
-    (h : parseJson b = some r) : settle model qs (some b) = (JudgeRun.judgmentsOf model (JsonBridge.toLean r) qs, JudgeRun.usageOf (JsonBridge.toLean r)) := by
+    (h : parseJson b = some r) : settle model qs (some b) = (JudgeRun.judgmentsOf model r qs, JudgeRun.usageOf r) := by
   unfold settle
   simp only [Option.bind_some, h]
   rfl
@@ -347,8 +346,8 @@ theorem settle_parsed (model : String) (qs : List (String × JudgeWire.Question)
 theorem settleReply_names (model : String) (qs : List (String × JudgeWire.Question)) (reply : Option Json) :
     (settleReply model qs reply).1.map Prod.fst = qs.map Prod.fst := by
   cases reply with
-  | none => exact JudgeRun.judgmentsOf_names "" (Lean.Json.mkObj []) qs
-  | some r => exact JudgeRun.judgmentsOf_names model (JsonBridge.toLean r) qs
+  | none => exact JudgeRun.judgmentsOf_names "" (Json.mkObj []) qs
+  | some r => exact JudgeRun.judgmentsOf_names model r qs
 
 /-- The same from a body. -/
 theorem settle_names (model : String) (qs : List (String × JudgeWire.Question)) (body : Option String) :

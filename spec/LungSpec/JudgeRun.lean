@@ -2,8 +2,8 @@ import LungSpec.Judge
 import LungSpec.JudgeWire
 import LungSpec.Questions
 import LungSpec.Permille
-import LungSpec.JsonBridge
-import Lean.Data.Json
+import LungSpec.JsonRead
+import LeanJson.Compat
 /-! # JudgeRun: one call to the decision model, as the wire carries it
 
 `LungSpec.JudgeWire` is the wire contract (a `Request` out, a reply decoded); `LungSpec.Questions` is the wording and the
@@ -37,14 +37,14 @@ heuristic, no regex is in this module. The one number here, `Bounded.deadline`'s
 namespace LungSpec
 namespace JudgeRun
 
-open Lean (Json JsonNumber)
+open LeanJson.Compat (Json JsonNumber)
 
 /-! ## What is put in the request -/
 
 /-- **One request**: the model, the state (a `Json` object: the state file, as it was read) and the named questions of a
 set, in the set's order. -/
 def requestOf (model : String) (state : Json) (qs : List (String × JudgeWire.Question)) : JudgeWire.Request :=
-  ⟨model, JsonBridge.ofLean state, qs⟩
+  ⟨model, state, qs⟩
 
 /-- The request as the bytes the endpoint takes: `JudgeWire.Request.toJson`, the one encoder (`toJson_carries_question`). -/
 def requestBody (r : JudgeWire.Request) : String := r.toJson.compress
@@ -52,7 +52,7 @@ def requestBody (r : JudgeWire.Request) : String := r.toJson.compress
 /-- **The request carries the state object unchanged** (`JudgeWire.Request.toJson_state`), so what the state file said is
 what the questions are asked about. -/
 theorem requestOf_state {model : String} {qs : List (String × JudgeWire.Question)} {state : Json} :
-    ((requestOf model state qs).toJson).getObjVal? "state" = .ok (JsonBridge.ofLean state) := by
+    ((requestOf model state qs).toJson).getObjVal? "state" = .ok state := by
   unfold requestOf
   rw [JudgeWire.Request.toJson_state]
 
@@ -71,7 +71,7 @@ answer is `.answer p` in permille, and a decode error, an absent name or an answ
 0026). Nothing but that spec function decides here: this is a `map`, not a rule of its own. -/
 def judgmentsOf (model : String) (reply : Json) (qs : List (String × JudgeWire.Question)) :
     List (String × Judge.Judgment) :=
-  qs.map fun p => (p.1, JudgeWire.judgmentOf (JudgeWire.decode (requestOf model Json.null qs) (JsonBridge.ofLean reply)) p.1)
+  qs.map fun p => (p.1, JudgeWire.judgmentOf (JudgeWire.decode (requestOf model Json.null qs) reply) p.1)
 
 /-- **The set's entries are its questions, name for name**: one entry per question, none invented, none dropped. -/
 theorem judgmentsOf_names (model : String) (reply : Json) (qs : List (String × JudgeWire.Question)) :
@@ -81,30 +81,30 @@ theorem judgmentsOf_names (model : String) (reply : Json) (qs : List (String × 
 /-- **FAIL CLOSED, for the whole set**: when the reply does not decode, the answers of the set — its entries' second
 components — are `failed` for every question, whatever the reply held. -/
 theorem set_judgments_failed {model : String} {reply : Json} {qs : List (String × JudgeWire.Question)}
-    {e : JudgeWire.DecodeError} (h : JudgeWire.decode (requestOf model Json.null qs) (JsonBridge.ofLean reply) = .error e) :
+    {e : JudgeWire.DecodeError} (h : JudgeWire.decode (requestOf model Json.null qs) reply = .error e) :
     (judgmentsOf model reply qs).map Prod.snd = qs.map (fun _ => Judge.Judgment.failed) := by
   unfold judgmentsOf
   rw [List.map_map]
   apply List.map_congr_left
   intro p _
-  show JudgeWire.judgmentOf (JudgeWire.decode (requestOf model Json.null qs) (JsonBridge.ofLean reply)) p.1 = _
+  show JudgeWire.judgmentOf (JudgeWire.decode (requestOf model Json.null qs) reply) p.1 = _
   rw [h]
   rfl
 
 /-- **FAIL CLOSED, entry by entry**: when the reply does not decode, no entry of the set is anything but `failed`. -/
 theorem set_failed_every {model : String} {reply : Json} {qs : List (String × JudgeWire.Question)}
-    {e : JudgeWire.DecodeError} (h : JudgeWire.decode (requestOf model Json.null qs) (JsonBridge.ofLean reply) = .error e)
+    {e : JudgeWire.DecodeError} (h : JudgeWire.decode (requestOf model Json.null qs) reply = .error e)
     {pair : String × Judge.Judgment} (hm : pair ∈ judgmentsOf model reply qs) : pair.2 = .failed := by
   unfold judgmentsOf at hm
   obtain ⟨p, _, rfl⟩ := List.mem_map.mp hm
-  show JudgeWire.judgmentOf (JudgeWire.decode (requestOf model Json.null qs) (JsonBridge.ofLean reply)) p.1 = _
+  show JudgeWire.judgmentOf (JudgeWire.decode (requestOf model Json.null qs) reply) p.1 = _
   rw [h]
   rfl
 
 /-- **FAIL CLOSED: a reply that does not decode renders no question of the set as an `answer`** — decision 0026's "a
 failed call is an ERROR and never an answer", for every question of the set and every probability. -/
 theorem set_failed_is_not_answer {model : String} {reply : Json} {qs : List (String × JudgeWire.Question)}
-    {e : JudgeWire.DecodeError} (h : JudgeWire.decode (requestOf model Json.null qs) (JsonBridge.ofLean reply) = .error e)
+    {e : JudgeWire.DecodeError} (h : JudgeWire.decode (requestOf model Json.null qs) reply = .error e)
     {name : String} {p : Nat} : (name, Judge.Judgment.answer p) ∉ judgmentsOf model reply qs := by
   intro hm
   have he := set_failed_every h hm
@@ -115,12 +115,12 @@ theorem set_failed_is_not_answer {model : String} {reply : Json} {qs : List (Str
 entry `.answer p` is in the list — that is `JudgeWire.judgmentOf_answer_iff` read out of the set's `map`. -/
 theorem judgmentOf_mem_ok {model : String} {reply : Json} {qs : List (String × JudgeWire.Question)}
     {name : String} {q : JudgeWire.Question} (hq : (name, q) ∈ qs) {as : List (String × JudgeWire.Answer)}
-    (hdec : JudgeWire.decode (requestOf model Json.null qs) (JsonBridge.ofLean reply) = .ok as) {p : Nat} :
+    (hdec : JudgeWire.decode (requestOf model Json.null qs) reply = .ok as) {p : Nat} :
     (JudgeWire.lookupAnswer as name = some (.noul p) → (name, Judge.Judgment.answer p) ∈ judgmentsOf model reply qs) := by
   unfold judgmentsOf
   intro hlk
   refine List.mem_map.mpr ⟨(name, q), hq, ?_⟩
-  show (name, JudgeWire.judgmentOf (JudgeWire.decode (requestOf model Json.null qs) (JsonBridge.ofLean reply)) name)
+  show (name, JudgeWire.judgmentOf (JudgeWire.decode (requestOf model Json.null qs) reply) name)
     = (name, Judge.Judgment.answer p)
   rw [hdec]
   exact congrArg (Prod.mk name) (JudgeWire.judgmentOf_answer_iff.mpr hlk)
@@ -301,23 +301,31 @@ def record (setName : String) (stateHash : Option String) (js : List (String × 
 
 /-- **The record names the set that was asked**: the first thing a later calibration filters on. -/
 theorem record_set (setName : String) (stateHash : Option String) (js : List (String × Judge.Judgment)) (u : Usage) :
-    (record setName stateHash js u).getObjVal? "set" = .ok (Json.str setName) := rfl
+    (record setName stateHash js u).getObjVal? "set" = .ok (Json.str setName) :=
+  Records.mkObj_get _ ["set", "answers", "model", "cost_pico", "input_tokens", "output_tokens", "state_hash"]
+    rfl (by decide) (by simp)
 
 /-- **The record carries the state's hash**, when the state was read: so two calls about one state can be told from two
 about another without the state itself. -/
 theorem record_stateHash (setName hash : String) (js : List (String × Judge.Judgment)) (u : Usage) :
-    (record setName (some hash) js u).getObjVal? "state_hash" = .ok (Json.str hash) := rfl
+    (record setName (some hash) js u).getObjVal? "state_hash" = .ok (Json.str hash) :=
+  Records.mkObj_get _ ["set", "answers", "model", "cost_pico", "input_tokens", "output_tokens", "state_hash"]
+    rfl (by decide) (by simp)
 
 /-- **A call about no state records no state hash**: when the state file could not be read there is nothing to
 distinguish, so the record writes `null` — not the hash of any text, and in particular not the hash of the empty string (a
 genuinely empty state file's, `record_stateHash`), which the calls about no state would otherwise all share. -/
 theorem record_no_stateHash (setName : String) (js : List (String × Judge.Judgment)) (u : Usage) :
-    (record setName none js u).getObjVal? "state_hash" = .ok Json.null := rfl
+    (record setName none js u).getObjVal? "state_hash" = .ok Json.null :=
+  Records.mkObj_get _ ["set", "answers", "model", "cost_pico", "input_tokens", "output_tokens", "state_hash"]
+    rfl (by decide) (by simp)
 
 /-- **The record's `answers` member is `answersJson` of the entries it was given**: the entries as the record renders
 them, one member per entry. -/
 theorem record_answers (setName : String) (stateHash : Option String) (js : List (String × Judge.Judgment))
-    (u : Usage) : (record setName stateHash js u).getObjVal? "answers" = .ok (answersJson js) := rfl
+    (u : Usage) : (record setName stateHash js u).getObjVal? "answers" = .ok (answersJson js) :=
+  Records.mkObj_get _ ["set", "answers", "model", "cost_pico", "input_tokens", "output_tokens", "state_hash"]
+    rfl (by decide) (by simp)
 
 /-- **A `failed` entry says only that**: no probability beside it, because none was read. -/
 theorem answersJson_failed (name : String) :
@@ -332,13 +340,26 @@ theorem answersJson_answer (name : String) (n : Nat) :
 /-- **A call whose cost was not reported records no cost**: the cost is `null`, not `0` (decision 0032: an unpriceable call
 is never zero). A call that never happened, a reply with no `usage` and a cost finer than a picodollar all land here. -/
 theorem record_cost_absent (setName : String) (stateHash : Option String) (js : List (String × Judge.Judgment)) :
-    (record setName stateHash js {}).getObjVal? "cost_pico" = .ok Json.null := rfl
+    (record setName stateHash js {}).getObjVal? "cost_pico" = .ok Json.null :=
+  Records.mkObj_get _ ["set", "answers", "model", "cost_pico", "input_tokens", "output_tokens", "state_hash"]
+    rfl (by decide) (by simp [numOrNull])
 
 /-- **A reported cost of `some 0` is recorded as the number 0**: a provider that says the call was free said a price, and
 the record keeps it as one. It is a different member from `record_cost_absent`'s `null`, which is the absence of a price:
 the two can never be read as one another. -/
 theorem record_cost_zero (setName : String) (stateHash : Option String) (js : List (String × Judge.Judgment)) :
-    (record setName stateHash js { cost := some 0 }).getObjVal? "cost_pico" = .ok (Json.num 0) := rfl
+    (record setName stateHash js { cost := some 0 }).getObjVal? "cost_pico" = .ok (Json.num 0) := by
+  have h := Records.mkObj_get
+    [ ("set", Json.str setName)
+    , ("answers", answersJson js)
+    , ("model", Json.str (({ cost := some 0 } : Usage).model.getD ""))
+    , ("cost_pico", numOrNull (some 0))
+    , ("input_tokens", numOrNull none)
+    , ("output_tokens", numOrNull none)
+    , ("state_hash", stateHash.map Json.str |>.getD Json.null) ]
+    ["set", "answers", "model", "cost_pico", "input_tokens", "output_tokens", "state_hash"]
+    rfl (by decide) (k := "cost_pico") (v := Json.num 0) (by simp [numOrNull]; rfl)
+  exact h
 
 /-- **Absent is not `0` in the record itself**: a call with no reported cost records `null` where a reported cost of `0`
 records the number `0` (`record_cost_zero`), so the two records differ and a reader of the audit trail can tell an
@@ -356,7 +377,10 @@ theorem record_tokens_absent (setName : String) (stateHash : Option String)
     (js : List (String × Judge.Judgment)) :
     (record setName stateHash js {}).getObjVal? "input_tokens" = .ok Json.null ∧
       (record setName stateHash js {}).getObjVal? "output_tokens" = .ok Json.null :=
-  ⟨rfl, rfl⟩
+  ⟨Records.mkObj_get _ ["set", "answers", "model", "cost_pico", "input_tokens", "output_tokens", "state_hash"]
+    rfl (by decide) (by simp [numOrNull]),
+   Records.mkObj_get _ ["set", "answers", "model", "cost_pico", "input_tokens", "output_tokens", "state_hash"]
+    rfl (by decide) (by simp [numOrNull])⟩
 
 /-- **Reported token counts are recorded as reported**: a count `i` is the number `i` in the record (the `476` and the
 `70` of a measured reply, and a reported `0` as the number `0`, not `null`), where an unreported one is `null`
@@ -367,7 +391,10 @@ theorem record_tokens_reported (setName : String) (stateHash : Option String)
         = .ok (Json.num i) ∧
       (record setName stateHash js { inputTokens := some i, outputTokens := some o }).getObjVal? "output_tokens"
         = .ok (Json.num o) :=
-  ⟨rfl, rfl⟩
+  ⟨Records.mkObj_get _ ["set", "answers", "model", "cost_pico", "input_tokens", "output_tokens", "state_hash"]
+    rfl (by decide) (by simp [numOrNull]),
+   Records.mkObj_get _ ["set", "answers", "model", "cost_pico", "input_tokens", "output_tokens", "state_hash"]
+    rfl (by decide) (by simp [numOrNull])⟩
 
 /-- A witness that `record_cost_absent_ne_zero` is about two records a real call can produce: the measured usage — the
 cost the endpoint reported, 476 and 70 tokens — records the number 100000000 where a call with no reported cost records
@@ -512,12 +539,14 @@ def judgeLine (setName : String) (js : List (String × Judge.Judgment)) : String
 
 /-- **The object of a line names the set that was asked** — the member `judgeLine` compresses into the printed line. -/
 theorem judgeJson_set (setName : String) (js : List (String × Judge.Judgment)) :
-    (judgeJson setName js).getObjVal? "set" = .ok (Json.str setName) := rfl
+    (judgeJson setName js).getObjVal? "set" = .ok (Json.str setName) :=
+  Records.mkObj_get _ ["set", "answers"] rfl (by decide) (by simp)
 
 /-- **The object's `answers` member is `answersJson` of the entries**: the entries are what `answersJson` renders, one
 member per entry (and `judgmentsOf_names` says the entries are the set's questions, name for name). -/
 theorem judgeJson_answers (setName : String) (js : List (String × Judge.Judgment)) :
-    (judgeJson setName js).getObjVal? "answers" = .ok (answersJson js) := rfl
+    (judgeJson setName js).getObjVal? "answers" = .ok (answersJson js) :=
+  Records.mkObj_get _ ["set", "answers"] rfl (by decide) (by simp)
 
 /-- **The object's shape is two members**: it is built from exactly `set` and `answers` — no status, no sentence, no error
 field — and `judgeLine` is that object and nothing else, so a caller reads the two and the judgments inside them. -/
@@ -529,9 +558,9 @@ theorem judgeJson_shape (setName : String) (js : List (String × Judge.Judgment)
 theorem fidelity_judgments :
     judgmentsOf "m"
         (Json.mkObj [("answers", Json.mkObj
-          [ ("briefSatisfied", JsonBridge.toLean (JudgeWire.noulJson (0.03 : LeanJson.Compat.JsonNumber)))
-          , ("agentReportsIncomplete", JsonBridge.toLean (JudgeWire.noulJson (0.01 : LeanJson.Compat.JsonNumber)))
-          , ("scratchLeft", JsonBridge.toLean (JudgeWire.noulJson (0.02 : LeanJson.Compat.JsonNumber))) ])])
+          [ ("briefSatisfied", JudgeWire.noulJson (0.03 : JsonNumber))
+          , ("agentReportsIncomplete", JudgeWire.noulJson (0.01 : JsonNumber))
+          , ("scratchLeft", JudgeWire.noulJson (0.02 : JsonNumber)) ])])
         fidelitySet
       = [("briefSatisfied", Judge.Judgment.answer 30),
          ("agentReportsIncomplete", Judge.Judgment.answer 10),
@@ -542,9 +571,9 @@ model's numbers, one member each, in the `answers` object of the line the comman
 theorem fidelity_answers_rendered :
     answersJson (judgmentsOf "m"
         (Json.mkObj [("answers", Json.mkObj
-          [ ("briefSatisfied", JsonBridge.toLean (JudgeWire.noulJson (0.03 : LeanJson.Compat.JsonNumber)))
-          , ("agentReportsIncomplete", JsonBridge.toLean (JudgeWire.noulJson (0.01 : LeanJson.Compat.JsonNumber)))
-          , ("scratchLeft", JsonBridge.toLean (JudgeWire.noulJson (0.02 : LeanJson.Compat.JsonNumber))) ])])
+          [ ("briefSatisfied", JudgeWire.noulJson (0.03 : JsonNumber))
+          , ("agentReportsIncomplete", JudgeWire.noulJson (0.01 : JsonNumber))
+          , ("scratchLeft", JudgeWire.noulJson (0.02 : JsonNumber)) ])])
         fidelitySet)
       = Json.mkObj
         [ ("briefSatisfied", Json.mkObj [("judgment", Json.str "answer"), ("permille", (30 : Json))])
@@ -557,10 +586,10 @@ reply that also answers something nobody asked about is not read at all — ever
 theorem fidelity_extra_name_failed :
     judgmentsOf "m"
         (Json.mkObj [("answers", Json.mkObj
-          [ ("briefSatisfied", JsonBridge.toLean (JudgeWire.noulJson (0.03 : LeanJson.Compat.JsonNumber)))
-          , ("agentReportsIncomplete", JsonBridge.toLean (JudgeWire.noulJson (0.01 : LeanJson.Compat.JsonNumber)))
-          , ("scratchLeft", JsonBridge.toLean (JudgeWire.noulJson (0.02 : LeanJson.Compat.JsonNumber)))
-          , ("extra", JsonBridge.toLean (JudgeWire.noulJson (1 : LeanJson.Compat.JsonNumber))) ])])
+          [ ("briefSatisfied", JudgeWire.noulJson (0.03 : JsonNumber))
+          , ("agentReportsIncomplete", JudgeWire.noulJson (0.01 : JsonNumber))
+          , ("scratchLeft", JudgeWire.noulJson (0.02 : JsonNumber))
+          , ("extra", JudgeWire.noulJson (1 : JsonNumber)) ])])
         fidelitySet
       = [("briefSatisfied", Judge.Judgment.failed),
          ("agentReportsIncomplete", Judge.Judgment.failed),
@@ -570,8 +599,8 @@ theorem fidelity_extra_name_failed :
 theorem fidelity_missing_name_failed :
     judgmentsOf "m"
         (Json.mkObj [("answers", Json.mkObj
-          [ ("briefSatisfied", JsonBridge.toLean (JudgeWire.noulJson (0.03 : LeanJson.Compat.JsonNumber)))
-          , ("agentReportsIncomplete", JsonBridge.toLean (JudgeWire.noulJson (0.01 : LeanJson.Compat.JsonNumber))) ])])
+          [ ("briefSatisfied", JudgeWire.noulJson (0.03 : JsonNumber))
+          , ("agentReportsIncomplete", JudgeWire.noulJson (0.01 : JsonNumber)) ])])
         fidelitySet
       = [("briefSatisfied", Judge.Judgment.failed),
          ("agentReportsIncomplete", Judge.Judgment.failed),
@@ -582,9 +611,9 @@ read — every entry is `failed`, and no question of the set keeps its own answe
 theorem fidelity_wrong_type_failed :
     answersJson (judgmentsOf "m"
         (Json.mkObj [("answers", Json.mkObj
-          [ ("briefSatisfied", JsonBridge.toLean (JudgeWire.noulJson (0.03 : LeanJson.Compat.JsonNumber)))
-          , ("agentReportsIncomplete", JsonBridge.toLean (JudgeWire.noulJson (0.01 : LeanJson.Compat.JsonNumber)))
-          , ("scratchLeft", JsonBridge.toLean (JudgeWire.choiceJson "yes" [("yes", .num (1 : LeanJson.Compat.JsonNumber))])) ])])
+          [ ("briefSatisfied", JudgeWire.noulJson (0.03 : JsonNumber))
+          , ("agentReportsIncomplete", JudgeWire.noulJson (0.01 : JsonNumber))
+          , ("scratchLeft", JudgeWire.choiceJson "yes" [("yes", .num (1 : JsonNumber))]) ])])
         fidelitySet)
       = answersJson
         [("briefSatisfied", Judge.Judgment.failed),
@@ -592,9 +621,9 @@ theorem fidelity_wrong_type_failed :
          ("scratchLeft", Judge.Judgment.failed)] := by
   have h : judgmentsOf "m"
       (Json.mkObj [("answers", Json.mkObj
-        [ ("briefSatisfied", JsonBridge.toLean (JudgeWire.noulJson (0.03 : LeanJson.Compat.JsonNumber)))
-        , ("agentReportsIncomplete", JsonBridge.toLean (JudgeWire.noulJson (0.01 : LeanJson.Compat.JsonNumber)))
-        , ("scratchLeft", JsonBridge.toLean (JudgeWire.choiceJson "yes" [("yes", .num (1 : LeanJson.Compat.JsonNumber))])) ])])
+        [ ("briefSatisfied", JudgeWire.noulJson (0.03 : JsonNumber))
+        , ("agentReportsIncomplete", JudgeWire.noulJson (0.01 : JsonNumber))
+        , ("scratchLeft", JudgeWire.choiceJson "yes" [("yes", .num (1 : JsonNumber))]) ])])
       fidelitySet
     = [("briefSatisfied", Judge.Judgment.failed),
        ("agentReportsIncomplete", Judge.Judgment.failed),
@@ -621,41 +650,41 @@ theorem judgmentOf_mem_ok_witness :
     (("briefSatisfied", Judge.Judgment.answer 30) ∈
         judgmentsOf "m"
           (Json.mkObj [("answers", Json.mkObj
-            [ ("briefSatisfied", JsonBridge.toLean (JudgeWire.noulJson (0.03 : LeanJson.Compat.JsonNumber)))
-            , ("agentReportsIncomplete", JsonBridge.toLean (JudgeWire.noulJson (0.01 : LeanJson.Compat.JsonNumber)))
-            , ("scratchLeft", JsonBridge.toLean (JudgeWire.noulJson (0.02 : LeanJson.Compat.JsonNumber))) ])])
+            [ ("briefSatisfied", JudgeWire.noulJson (0.03 : JsonNumber))
+            , ("agentReportsIncomplete", JudgeWire.noulJson (0.01 : JsonNumber))
+            , ("scratchLeft", JudgeWire.noulJson (0.02 : JsonNumber)) ])])
           fidelitySet) ∧
       JudgeWire.decode (requestOf "m" Json.null fidelitySet)
-          (JsonBridge.ofLean (Json.mkObj [("answers", Json.mkObj
-            [ ("briefSatisfied", JsonBridge.toLean (JudgeWire.noulJson (0.03 : LeanJson.Compat.JsonNumber)))
-            , ("agentReportsIncomplete", JsonBridge.toLean (JudgeWire.noulJson (0.01 : LeanJson.Compat.JsonNumber)))
-            , ("scratchLeft", JsonBridge.toLean (JudgeWire.noulJson (0.02 : LeanJson.Compat.JsonNumber))) ])]))
+          (Json.mkObj [("answers", Json.mkObj
+            [ ("briefSatisfied", JudgeWire.noulJson (0.03 : JsonNumber))
+            , ("agentReportsIncomplete", JudgeWire.noulJson (0.01 : JsonNumber))
+            , ("scratchLeft", JudgeWire.noulJson (0.02 : JsonNumber)) ])])
         = .ok [("briefSatisfied", JudgeWire.Answer.noul 30),
                ("agentReportsIncomplete", JudgeWire.Answer.noul 10),
                ("scratchLeft", JudgeWire.Answer.noul 20)] :=
   by
   have hbool : (match JudgeWire.decode (requestOf "m" Json.null fidelitySet)
-      (JsonBridge.ofLean (Json.mkObj [("answers", Json.mkObj
-        [ ("briefSatisfied", JsonBridge.toLean (JudgeWire.noulJson (0.03 : LeanJson.Compat.JsonNumber)))
-        , ("agentReportsIncomplete", JsonBridge.toLean (JudgeWire.noulJson (0.01 : LeanJson.Compat.JsonNumber)))
-        , ("scratchLeft", JsonBridge.toLean (JudgeWire.noulJson (0.02 : LeanJson.Compat.JsonNumber))) ])])) with
+      (Json.mkObj [("answers", Json.mkObj
+        [ ("briefSatisfied", JudgeWire.noulJson (0.03 : JsonNumber))
+        , ("agentReportsIncomplete", JudgeWire.noulJson (0.01 : JsonNumber))
+        , ("scratchLeft", JudgeWire.noulJson (0.02 : JsonNumber)) ])]) with
       | .ok x => x == [("briefSatisfied", JudgeWire.Answer.noul 30),
                         ("agentReportsIncomplete", JudgeWire.Answer.noul 10),
                         ("scratchLeft", JudgeWire.Answer.noul 20)]
       | .error _ => false) = true := by decide +kernel
   have hdec : JudgeWire.decode (requestOf "m" Json.null fidelitySet)
-      (JsonBridge.ofLean (Json.mkObj [("answers", Json.mkObj
-        [ ("briefSatisfied", JsonBridge.toLean (JudgeWire.noulJson (0.03 : LeanJson.Compat.JsonNumber)))
-        , ("agentReportsIncomplete", JsonBridge.toLean (JudgeWire.noulJson (0.01 : LeanJson.Compat.JsonNumber)))
-        , ("scratchLeft", JsonBridge.toLean (JudgeWire.noulJson (0.02 : LeanJson.Compat.JsonNumber))) ])]))
+      (Json.mkObj [("answers", Json.mkObj
+        [ ("briefSatisfied", JudgeWire.noulJson (0.03 : JsonNumber))
+        , ("agentReportsIncomplete", JudgeWire.noulJson (0.01 : JsonNumber))
+        , ("scratchLeft", JudgeWire.noulJson (0.02 : JsonNumber)) ])])
       = .ok [("briefSatisfied", JudgeWire.Answer.noul 30),
              ("agentReportsIncomplete", JudgeWire.Answer.noul 10),
              ("scratchLeft", JudgeWire.Answer.noul 20)] := by
     cases hd : JudgeWire.decode (requestOf "m" Json.null fidelitySet)
-        (JsonBridge.ofLean (Json.mkObj [("answers", Json.mkObj
-          [ ("briefSatisfied", JsonBridge.toLean (JudgeWire.noulJson (0.03 : LeanJson.Compat.JsonNumber)))
-          , ("agentReportsIncomplete", JsonBridge.toLean (JudgeWire.noulJson (0.01 : LeanJson.Compat.JsonNumber)))
-          , ("scratchLeft", JsonBridge.toLean (JudgeWire.noulJson (0.02 : LeanJson.Compat.JsonNumber))) ])])) with
+        (Json.mkObj [("answers", Json.mkObj
+          [ ("briefSatisfied", JudgeWire.noulJson (0.03 : JsonNumber))
+          , ("agentReportsIncomplete", JudgeWire.noulJson (0.01 : JsonNumber))
+          , ("scratchLeft", JudgeWire.noulJson (0.02 : JsonNumber)) ])]) with
     | error e => rw [hd] at hbool; simp at hbool
     | ok x => rw [hd] at hbool; simp only [beq_iff_eq] at hbool; subst hbool; rfl
   exact ⟨judgmentOf_mem_ok (q := Questions.briefSatisfied) (by decide) hdec (by decide), hdec⟩
@@ -672,7 +701,7 @@ The two here do the same for the parameterised lemmas that take no hypothesis (`
 object unchanged, asks the set's three names in order, and the judged entries carry exactly those names. -/
 theorem requestOf_witness :
     (((requestOf "m" (Json.mkObj [("brief", Json.str "b")]) fidelitySet).toJson).getObjVal? "state"
-        = .ok (JsonBridge.ofLean (Json.mkObj [("brief", Json.str "b")]))) ∧
+        = .ok (Json.mkObj [("brief", Json.str "b")])) ∧
       JudgeWire.Request.names (requestOf "m" Json.null fidelitySet)
         = ["briefSatisfied", "agentReportsIncomplete", "scratchLeft"] ∧
       ((judgmentsOf "m" (Json.mkObj []) fidelitySet).map Prod.fst
