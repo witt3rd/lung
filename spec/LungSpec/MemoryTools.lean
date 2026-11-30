@@ -179,7 +179,7 @@ theorem searchReply_found (rs : List Record) :
 def toolUnavailableKind : String := "memory.tool_unavailable"
 
 /-- The record of a tool call that failed, with its typed reason: the model sees the fixed line, the operator and the journal see this (the provider's `detail` included). -/
-def toolUnavailableRec (tool : String) (r : Reason) : Entry := .record toolUnavailableKind (Json.mkObj (("tool", Json.str tool) :: r.fields.map (fun p => (p.1, JsonBridge.ofLean p.2)))).compress
+def toolUnavailableRec (tool : String) (r : Reason) : Entry := .record toolUnavailableKind (Json.mkObj (("tool", Json.str tool) :: r.fields)).compress
 
 /-- The one line on standard error for a failed tool call, the recall's `[memory] not consulted: <reason>[: <detail>]` with the tool named. -/
 def sayToolFailure (tool : String) (r : Reason) : String := s!"[memory] {tool} failed: {r.say}"
@@ -195,7 +195,7 @@ theorem toolFailure_unavailable (tool : String) (r : Reason) : toolFailure tool 
 /-- Words and fields: the provider's detail is in the line and in the record; no detail is the line and the fields of the reason alone. -/
 example : sayToolFailure searchName ⟨.scope, "unknown bank: nope"⟩ = "[memory] memory_search failed: scope: unknown bank: nope" := by decide +kernel
 example : sayToolFailure retainName .transport = "[memory] memory_retain failed: transport" := by decide +kernel
-example : (("tool", Json.str searchName) :: (Reason.transport).fields.map (fun p => (p.1, JsonBridge.ofLean p.2))).map Prod.fst = ["tool", "reason"] ∧ (("tool", Json.str searchName) :: (Reason.scope).fields.map (fun p => (p.1, JsonBridge.ofLean p.2))).length = 2 := by decide +kernel
+example : (("tool", Json.str searchName) :: (Reason.transport).fields).map Prod.fst = ["tool", "reason"] ∧ (("tool", Json.str searchName) :: (Reason.scope).fields).length = 2 := by decide +kernel
 
 /-- **A failed search is one fixed line**, typed, with no provider text in it. -/
 theorem searchReply_unavailable (r : Reason) : searchReply (MemoryWire.Outcome.unavailable r) = (false, s!"(memory was not consulted: {r.word})") := rfl

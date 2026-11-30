@@ -180,7 +180,7 @@ def noteIntentRec (n : Note) (h : Nat) : Entry := .record noteIntentKind (intent
 /-- The terminal record of a retain: what the provider answered (the id it stored the note under), or the typed reason it was not retained. -/
 def settledRec (key : String) : RetainOutcome → Entry
   | .retained id => .record retainedKind (Json.mkObj [("key", key), ("id", id)]).compress
-  | .unavailable r => .record unretainedKind (Json.mkObj (("key", Json.str key) :: r.fields)).compress
+  | .unavailable r => .record unretainedKind (Json.mkObj (("key", Json.str key) :: r.fields.map (fun p => (p.1, JsonBridge.toLean p.2)))).compress
 
 /-- An intent as the journal holds it. -/
 structure Intent where

@@ -47,7 +47,7 @@ def Fake.serve (f : Fake) : Lung.Memory.Transport := fun _ bearer body ms => do
   | .hang => IO.sleep ms; throw (IO.userError "lung:timeout:-1:no data")
   | .garbage => pure "this is not json"
   | m =>
-    match (Json.parse body).toOption.bind Request.ofJson with
+    match (LeanJson.Compat.Json.parse body).toOption.bind Request.ofJson with
     | none => throw (IO.userError "lung:http400:-1:bad request")
     | some (.retain b t s) =>
       let n ← f.seq.modifyGet fun n => (n, n + 1)

@@ -3,7 +3,7 @@ import LungSpec.MemoryRun
 import LungSpec.CoreMainRead
 import LungSpec.MemoryBanks
 import LungSpec.MemoryBlock
-import LungSpec.JsonBridge
+import LeanJson.Compat
 /-! # MemoryWiring: automatic recall, behind `LUNG_MEMORY=1` (slice 7 of the Prospecta-as-memory plan)
 
 `MemoryPlan` is WHEN and WHERE, `MemoryRun` is what the handler does with the provider's bytes, `MemoryBlock` is what the agent machine does with a recalled block (`memoryReply`). This module is what binds them in the
@@ -25,7 +25,7 @@ environment variables, asks the provider through `Lung.Memory`, stores the block
 
 What is NOT proved: that the interpreter performs this (the cases run the real binary against `scripts/mock_llm.py`'s provider, in `test_core_recover.sh`; the handler's suite is `Lung.MemoryCheck`); that
 the provider tells the truth about a bank or its retention (the trust ledger, `module:Lung.Memory`); that a model obeys a quotation as data. Pure: no I/O, no heuristic. A leaf like `MemoryRun`: it imports the umbrella, so the umbrella does not import it. -/
-open Lean
+open LeanJson.Compat
 
 namespace LungSpec.MemoryWiring
 open LungSpec LungSpec.System
@@ -104,7 +104,7 @@ structure Wiring where
 
 /-- The wiring of a profile: the first key that is wrong refuses. The write bank is the profile's, when it names one (slice 8). -/
 def wiringOf (prof : Json) : Except String Wiring := do
-  let settings ← settingsOf (JsonBridge.ofLean prof)
+  let settings ← settingsOf prof
   let banks ← banksOf prof
   let zdr ← zdrOf prof
   let writeBank ← writeBankOf prof banks
@@ -123,7 +123,7 @@ theorem writeBankOf_attached (prof : Json) (banks : List String) (b : String) (h
 /-- **A write bank is an attached bank**: whatever the profile, a wiring that was made has a write bank only among its banks. -/
 theorem wiringOf_write_attached (prof : Json) (w : Wiring) (h : wiringOf prof = .ok w) (b : String) (hb : w.config.writeBank = some b) : b ∈ w.config.banks := by
   unfold wiringOf at h
-  cases h1 : settingsOf (JsonBridge.ofLean prof) with
+  cases h1 : settingsOf prof with
   | error e => simp [h1, bind, Except.bind] at h
   | ok s =>
     cases h2 : banksOf prof with
@@ -324,45 +324,18 @@ theorem banks_keys_agree :
 /-- **The agent accepts what the pool builds** (witnesses): the documented rule, with and without a deadline and an identity bank, gives a wiring whose settings, banks, ZDR flag and write bank are the rule's, and whose
 write bank is the domain bank. -/
 theorem banks_profile_accepted :
-    ((MemoryBanks.attach MemoryBanks.witnessRule "lung").map fun a => (wiringOf (JsonBridge.toLean (MemoryBanks.profileJson MemoryBanks.witnessRule a))).map
+    ((MemoryBanks.attach MemoryBanks.witnessRule "lung").map fun a => (wiringOf (MemoryBanks.profileJson MemoryBanks.witnessRule a)).map
         fun w => (w.settings, w.config.banks, w.config.zdr, w.config.writeBank))
       = some (.ok (⟨"http://memory:8080/memory", "MEMORY_TOKEN", 30000⟩, ["lung-class-coder", "lung-domain-lung"], true, some "lung-domain-lung")) ∧
     ((MemoryBanks.attach { MemoryBanks.witnessRule with timeoutMs := none, identity := some "cookie", zdr := false } "lung").map fun a =>
-        (wiringOf (JsonBridge.toLean (MemoryBanks.profileJson { MemoryBanks.witnessRule with timeoutMs := none, identity := some "cookie", zdr := false } a))).map
+        (wiringOf (MemoryBanks.profileJson { MemoryBanks.witnessRule with timeoutMs := none, identity := some "cookie", zdr := false } a)).map
         fun w => (w.settings, w.config.banks, w.config.zdr, w.config.writeBank))
       = some (.ok (⟨"http://memory:8080/memory", "MEMORY_TOKEN", 30000⟩, ["lung-class-coder", "lung-domain-lung", "cookie"], false, some "lung-domain-lung")) := by
-  have ha1 : MemoryBanks.attach MemoryBanks.witnessRule "lung" = some ⟨["lung-class-coder", "lung-domain-lung"], "lung-domain-lung"⟩ := by decide +kernel
-  have ha2 : MemoryBanks.attach { MemoryBanks.witnessRule with timeoutMs := none, identity := some "cookie", zdr := false } "lung" =
-      some ⟨["lung-class-coder", "lung-domain-lung", "cookie"], "lung-domain-lung"⟩ := by decide +kernel
   constructor
-  · rw [ha1]
-    have hp : MemoryBanks.profileJson MemoryBanks.witnessRule ⟨["lung-class-coder", "lung-domain-lung"], "lung-domain-lung"⟩ =
-        LeanJson.Compat.Json.obj ⟨[
-          ("memory_banks", LeanJson.Compat.Json.arr #[LeanJson.Compat.Json.str "lung-class-coder", LeanJson.Compat.Json.str "lung-domain-lung"]),
-          ("memory_timeout_ms", LeanJson.Compat.Json.num 30000),
-          ("memory_token_env", LeanJson.Compat.Json.str "MEMORY_TOKEN"),
-          ("memory_url", LeanJson.Compat.Json.str "http://memory:8080/memory"),
-          ("memory_write_bank", LeanJson.Compat.Json.str "lung-domain-lung"),
-          ("memory_zdr", LeanJson.Compat.Json.bool true)]⟩ := by rfl
-    simp only [Option.map_some, hp]
-    rw [JsonBridge.toLean.eq_6]
-    simp only [JsonBridge.toLeanObj.eq_2, JsonBridge.toLeanObj.eq_1, JsonBridge.toLean.eq_5, JsonBridge.toLean.eq_4,
-      JsonBridge.toLean.eq_3, JsonBridge.toLean.eq_2, JsonBridge.toLeanArr.eq_2, JsonBridge.toLeanArr.eq_1,
-      JsonBridge.numToLean]
-    decide +kernel
-  · rw [ha2]
-    have hp : MemoryBanks.profileJson { MemoryBanks.witnessRule with timeoutMs := none, identity := some "cookie", zdr := false }
-          ⟨["lung-class-coder", "lung-domain-lung", "cookie"], "lung-domain-lung"⟩ =
-        LeanJson.Compat.Json.obj ⟨[
-          ("memory_banks", LeanJson.Compat.Json.arr #[LeanJson.Compat.Json.str "lung-class-coder", LeanJson.Compat.Json.str "lung-domain-lung", LeanJson.Compat.Json.str "cookie"]),
-          ("memory_token_env", LeanJson.Compat.Json.str "MEMORY_TOKEN"),
-          ("memory_url", LeanJson.Compat.Json.str "http://memory:8080/memory"),
-          ("memory_write_bank", LeanJson.Compat.Json.str "lung-domain-lung"),
-          ("memory_zdr", LeanJson.Compat.Json.bool false)]⟩ := by rfl
-    simp only [Option.map_some, hp]
-    rw [JsonBridge.toLean.eq_6]
-    simp only [JsonBridge.toLeanObj.eq_2, JsonBridge.toLeanObj.eq_1, JsonBridge.toLean.eq_5, JsonBridge.toLean.eq_4,
-      JsonBridge.toLean.eq_2, JsonBridge.toLeanArr.eq_2, JsonBridge.toLeanArr.eq_1]
-    decide +kernel
+  · have ha1 : MemoryBanks.attach MemoryBanks.witnessRule "lung" = some ⟨["lung-class-coder", "lung-domain-lung"], "lung-domain-lung"⟩ := by decide +kernel
+    rw [ha1]; decide +kernel
+  · have ha2 : MemoryBanks.attach { MemoryBanks.witnessRule with timeoutMs := none, identity := some "cookie", zdr := false } "lung" =
+        some ⟨["lung-class-coder", "lung-domain-lung", "cookie"], "lung-domain-lung"⟩ := by decide +kernel
+    rw [ha2]; decide +kernel
 
 end LungSpec.MemoryWiring

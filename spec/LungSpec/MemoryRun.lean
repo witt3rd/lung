@@ -140,7 +140,7 @@ def recallReplyOf : Except String String → RecallReply
 def retainReplyOf : Except String String → RetainReply
   | .ok body =>
     match Json.parse body with
-    | .ok j => decodeRetain (JsonBridge.toLean j)
+    | .ok j => decodeRetain j
     | .error _ => ⟨.unavailable .malformed, .unattested⟩
   | .error e => ⟨.unavailable (reasonOfError e), .unattested⟩
 
@@ -252,7 +252,7 @@ theorem askOutcome_error (c : Config) (rs : List (Except String String)) (e : St
   | some r => exact ⟨r, by simp⟩
 
 /-- **A body that is not JSON is `unavailable malformed`**, as a recall's only reply. -/
-theorem askOutcome_garbage (c : Config) (s e : String) (h : Lean.Json.parse s = .error e) : askOutcome c [.ok s] = MemoryWire.Outcome.unavailable .malformed := by
+theorem askOutcome_garbage (c : Config) (s e : String) (h : Json.parse s = .error e) : askOutcome c [.ok s] = MemoryWire.Outcome.unavailable .malformed := by
   simp [askOutcome, recallOutcome, MemoryPlan.combine, recallReplyOf, MemoryWire.decodeText_error s e h, MemoryWire.bad, lookupOf, MemoryPlan.settleLookup,
     MemoryWire.settle, MemoryPlan.Lookup.outcome, MemoryPlan.Lookup.reason?]
 
