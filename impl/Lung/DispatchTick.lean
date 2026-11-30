@@ -55,10 +55,12 @@ structure Result where
   claimed : Option (String × Json)
   /-- When the item was enqueued, whole seconds of the database's clock (telemetry: the queue wait). -/
   enq : Option Nat := none
+  /-- The database's clock when the item was claimed, whole seconds (telemetry: the queue wait). -/
+  dbNow : Option Nat := none
   /-- The typed telemetry event of this tick, when `readHost` ran. -/
   event : Option LungSpec.TickEvent.TickEvent := none
 
-def ports (e : Env) (localR : IO.Ref (Option Pool.Local)) (rows : IO.Ref (Option Lung.PoolRows.Rows)) (won : IO.Ref (Option (String × Json))) (enq : IO.Ref (Option Nat)) (ended : IO.Ref (Option TickResult)) : TickPorts where
+def ports (e : Env) (localR : IO.Ref (Option Pool.Local)) (rows : IO.Ref (Option Lung.PoolRows.Rows)) (won : IO.Ref (Option (String × Json))) (enq : IO.Ref (Option Nat)) (dbNow : IO.Ref (Option Nat)) (ended : IO.Ref (Option TickResult)) : TickPorts where
   readHost := do
     let lc ← Lung.DispatchHost.readLocal { e.paths with now := ← e.clock, reserveGb := some e.profile.claimReserveGb }
     localR.set (some lc)
@@ -85,7 +87,9 @@ def ports (e : Env) (localR : IO.Ref (Option Pool.Local)) (rows : IO.Ref (Option
     | .ok none => pure .claimLost
     | .ok (some cl) =>
       won.set (some (name, cl.body))
-      enq.set ((r.live.find? (·.1 == cl.msg)).map (·.2.enq))
+      let snap := (r.live.find? (·.1 == cl.msg)).map (·.2)
+      enq.set (snap.map (·.enq))
+      dbNow.set (snap.map (·.now))
       pure (.claimWon cl.msg cl.gen)
   endTick := fun r => ended.set (some r)
 
@@ -95,14 +99,15 @@ def tick (e : Env) : IO Result := do
   let rows ← IO.mkRef none
   let won ← IO.mkRef none
   let enq ← IO.mkRef none
+  let dbNow ← IO.mkRef none
   let ended ← IO.mkRef none
-  let _ ← runTick e.profile.tickConfig (ports e localR rows won enq ended)
+  let _ ← runTick e.profile.tickConfig (ports e localR rows won enq dbNow ended)
   let did := (← ended.get).getD .storeUnreachable
   let tMs := (← Std.Time.Timestamp.now).toMillisecondsSinceUnixEpoch.val.toNat
   let q := ((← rows.get).map (·.queue)).getD Pool.Queue.empty
   let event := (← localR.get).map fun lc =>
     LungSpec.TickEvent.build e.profile.id tMs e.profile.params e.profile.quals lc q did
-  pure { ended := did, claimed := ← won.get, enq := ← enq.get, event }
+  pure { ended := did, claimed := ← won.get, enq := ← enq.get, dbNow := ← dbNow.get, event }
 
 /-- The command: `tick PROFILE.json QUEUE LEASE_S`. The command line, the profile and the exit are `LungSpec.DispatchTickPlan` (`parseArgs`, `profileOfText`, `settle`); this only reads the file, ticks and prints. -/
 def cli (conn : Lung.PoolQueue.Conn) (paths : Lung.DispatchHost.Paths) (args : List String) : IO UInt32 := do
@@ -114,7 +119,7 @@ def cli (conn : Lung.PoolQueue.Conn) (paths : Lung.DispatchHost.Paths) (args : L
     | .error why => IO.eprintln s!"dispatch: {why}"; pure 2
     | .ok profile =>
       let r ← tick { profile, conn, queue, lease := l, paths, clock := do pure (← Std.Time.Timestamp.now).toSecondsSinceUnixEpoch.val.toNat }
-      let x := LungSpec.DispatchTickPlan.settle profile.id r.ended r.claimed r.enq
+      let x := LungSpec.DispatchTickPlan.settle profile.id r.ended r.claimed r.enq r.dbNow
       if let some o := x.out then IO.println o
       if let some e := x.err then IO.eprintln e
       if let some ev := r.event then IO.eprintln ev.line

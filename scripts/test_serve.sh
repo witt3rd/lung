@@ -58,6 +58,8 @@ S="$T/kept/item9/summary.json"
 [ "$(jq -r '.calls, .project, .host' "$S" | paste -sd,)" = "3,lung,h1" ] && ran_case || fail "the summary lacks the worker's numbers or the item's identity"
 [ "$(jq -r '.what' "$S")" = "make the change" ] && ran_case || fail "the label is not the intent up to the discipline marker"
 [ "$(jq -r '(.deadlineMs / 1000 | floor) - (now | floor) | . > 4100 and . < 4300' "$T/spec.copy")" = true ] && ran_case || fail "the deadline is not now plus the wall plus slack: $(jq -r "(.deadlineMs / 1000 | floor) - (now | floor)" "$T/spec.copy")"
+[ "$(jq -r '[.base.queue, (.base.enqAtS | tostring), (.base.claimedAtS | tostring)] | join(",")' "$T/spec.copy")" = "pool,1000,2000" ] && ran_case || fail "the run-spec base lacks queue, enqAtS or claimedAtS"
+[ "$(jq -r '[.queue, (.enqAtS | tostring), (.claimedAtS | tostring)] | join(",")' "$S")" = "pool,1000,2000" ] && ran_case || fail "the summary lacks queue, enqAtS or claimedAtS"
 grep -q "claimed item9" "$T/err" && ran_case || fail "the claim is not said"
 grep -E '"ev":"tick"' "$T/err" | jq -e '.ev == "tick" and .host == "h1" and .end == "started" and .item == 9 and .msg == 9 and .gen == 1 and .claimed == 1 and (.failing == [])' >/dev/null && ran_case || fail "the tick did not emit a structured TickEvent JSON line"
 # the profile's `tmp` is the worker's TMPDIR (and only the worker's: the tick keeps its own); a profile without one leaves the worker the tick's TMPDIR

@@ -205,7 +205,7 @@ def serve (conn : Lung.PoolQueue.Conn) (paths : Lung.DispatchHost.Paths) (profil
   | .ok profile =>
     let r ← Lung.DispatchTick.tick { profile, conn, queue, lease, paths := { paths with running }, clock := nowSeconds }
     done.set true
-    let x := LungSpec.DispatchTickPlan.settle profile.id r.ended r.claimed r.enq
+    let x := LungSpec.DispatchTickPlan.settle profile.id r.ended r.claimed r.enq r.dbNow
     if let some e := x.err then IO.eprintln e
     if let some ev := r.event then IO.eprintln ev.line
     let some line := x.out | pure 0
