@@ -1,5 +1,5 @@
 import LeanJson.Compat
-import LungSpec
+import LungSpec.PyStrike
 /-! # One strike of the Python executor as the handler decided it before the spec did (`LungSpec.PyStrike`)
 
 The theorems say only a strike over its limit kills the guest, a refused strike says why and the request carries the code. They do not say the words, the JSON and the paths are those

@@ -1,4 +1,5 @@
-import LungSpec
+import LeanJson.Compat
+import LungSpec.Backlog
 /-! # The backlog gate: every `docs/backlog/*.json` decodes, and the ids are unique across the files (decision 0053, duties 2 to 5)
 
 `LungSpec.Backlog.decode` refuses a duplicate id, a dependency on an unknown id and a dependency cycle, but only within the one document it is given. The steward's backlog is several files (one per area), and each file's

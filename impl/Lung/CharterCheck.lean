@@ -1,5 +1,5 @@
 import LeanJson.Compat
-import LungSpec
+import LungSpec.Charter
 /-! # The charter gate: every `docs/charters/*.json` decodes, and no two files name the same project (decision 0060)
 
 A steward reads its project's charter at every wake, and the charters are the owner's mutable data, so a charter broken by an edit must fail Tier 1 and not be found by a steward at its next wake. This suite reads every

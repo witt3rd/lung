@@ -1,4 +1,5 @@
-import LungSpec
+import Lean.Data.Json
+import LungSpec.CopilotLogin
 /-! # The Copilot credential store as the handler read it before the spec did (`LungSpec.CopilotLogin`)
 
 The theorems say a login reads back, a profile is a path component, a stored bearer is used only while good and a mint answer is read exactly. They do not say the file's words and fields, the host rule and
