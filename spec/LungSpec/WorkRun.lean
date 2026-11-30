@@ -11,7 +11,7 @@ asks them and does what they answer. Six groups:
    configured route and no class. Theorems: `routeOf_answered`, `routeOf_unanswered`, `routeOf_cache_read`, `routeOf_cache_class`.
 2. **The lander command** (`landCmd`): the host's `landers.<project>`, else `.land/land-direct` when that file is executable in the worktree, else `scripts/land-direct`. Theorems:
    `landCmd_host`, `landCmd_vendored`, `landCmd_default`.
-3. **The layout**: `foreignWork` (the worktree path of a foreign project), `taskIdOf` (the task id of a branch), `journalPath` (`journalPath_eq`: the writer's `PoolSession.journalName`), `toolPath` and `roPath` (the project's `PATH` and read-only list),
+3. **The layout**: `foreignWork` (the worktree path of a foreign project), `taskIdOf` (the task id of a branch), `journalPath` (`journalPath_eq`: the writer's `PoolSession.journalName`), `tracePath` (`tracePath_eq`: the orchestrator's `trace.jsonl`), `toolPath` and `roPath` (the project's `PATH` and read-only list),
    `pathPrefix` (the worker's `PATH` for a child), `ambientNames` (the variable names of `env -0`). Theorems: `taskIdOf_agent`, `toolPath_nil`, `toolPath_single`, `roPath_nil`,
    `pathPrefix_none`, `pathPrefix_some`, `mem_ambientNames`.
 4. **The report** (`lastLine`, `reportOf`, `passOn`, `landedOf`): the orchestrator's report is the LAST non-empty line of its stdout; it is passed on only when it parses as a JSON object; the item
@@ -221,6 +221,14 @@ theorem mem_ambientNames (envOut n : String) (h : n ∈ ambientNames envOut) : n
     by_cases hx : (!x.isEmpty) = true
     · simp [hx] at hk; subst hk; simpa using hx
     · simp [hx] at hk
+
+/-- Where the typed trace of a run is kept. -/
+def tracePath (scratch : String) : String := s!"{scratch}/trace.jsonl"
+
+/-- The trace is beside the run's evidence. -/
+theorem tracePath_eq (scratch : String) : tracePath scratch = s!"{scratch}/trace.jsonl" := rfl
+
+example : tracePath "/scratch" = "/scratch/trace.jsonl" := by decide
 
 /-- Non-vacuity: the project's tools, and the ambient names of a small `env -0`. -/
 example : toolPath ["/a", "/b"] = "/a/bin:/b/bin" ∧ roPath ["/a"] ["/r"] = "/a:/r" := by decide

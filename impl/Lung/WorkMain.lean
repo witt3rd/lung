@@ -14,7 +14,6 @@ import LungSpec.WorkSteps
 import LungSpec.WorkCalls
 import LungSpec.RepoUrl
 import LungSpec.PoolEvent
-import LungSpec.OrchestrateMainRead
 import LungSpec.TelemetryLifecycle
 import LungSpec.Spend
 import LungSpec.RegisterView
@@ -377,7 +376,7 @@ def run (c : Ctx) : IO UInt32 := do
         | .ok _ => say c s!"escalation ask opened for {c.id}: {askId}"
       rep := rep.map (fun j => Spend.attachEscalation j esc)
     -- the stages (`PoolEvent.stagedReport`) and route (`PoolEvent.RouteInfo.into`): the trace is read before the scratch is destroyed, the report is written after the cleanup it times
-    let trace ← readOpt (OrchestrateMainRead.tracePath scratch)
+    let trace ← readOpt (WorkRun.tracePath scratch)
     let tEnd ← nowMs
     finish c made
     let routeInfo : PoolEvent.RouteInfo := { routeClass := some rr.cls, routeReasoning := rte.reasoning, model := some rte.model }
