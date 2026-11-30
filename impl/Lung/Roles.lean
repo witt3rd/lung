@@ -8,7 +8,6 @@ import Lung.Memory
 import LungSpec.MemoryTools
 import LungSpec.MemoryRetain
 import LungSpec.RoleGuard
-import LungSpec.RoleQueue
 import LungSpec.SessionRound
 import LungSpec.Instances
 import LungSpec.RolesRead
@@ -40,9 +39,10 @@ def openQueue (dir : System.FilePath) : IO ((String → String → IO Unit) × A
   IO.FS.createDirAll dir
   let path := (dir / "queue.journal").toString
   let (jr, entries) ← Lung.Jnl.Journal.open (← Lung.Jnl.fileLogFenced path) (some path)
-  pure (fun kind j => jr.append (LungSpec.RoleQueue.recordEntry kind j), LungSpec.RoleQueue.records entries)
+  pure (fun kind j => jr.append (.record kind (Policy.redactText j)), entries.filterMap fun | .record k j => some (k, j) | _ => none)
 
-def ofKind (all : Array (String × String)) (kind : String) : Array String := LungSpec.RoleQueue.ofKind all kind
+def ofKind (all : Array (String × String)) (kind : String) : Array String :=
+  all.filterMap fun (k, j) => if k == kind then some j else none
 
 /-- What a role is built from: the spec's plan of the process (`LungSpec.RoleSetup.plan`: its refusal, or the one role it is, with every directory, number and default),
 and this performs the one role that is set: it opens the ledger, the queue, the port, the sandbox. -/
@@ -97,7 +97,7 @@ def printMetrics (env : Lung.Interp.Env) : IO Unit := do
   let x ← env.stats.get
   IO.eprintln s!"[metrics] model calls {x.calls}, prompt tokens {x.prompt}, cached {x.cached} ({LungSpec.RolesRead.cachedPercent x.prompt x.cached}%), explicit cache breaks {x.breaks}, model drift {x.drift}, store {(← env.store.get).size} records"
 
-def crashAfter : IO (Option Nat) := do pure (LungSpec.RoleQueue.parseNat (← IO.getEnv "LUNG_CRASH_AFTER"))
+def crashAfter : IO (Option Nat) := do pure ((← IO.getEnv "LUNG_CRASH_AFTER").bind String.toNat?)
 
 /-- The environment a run works in: the store, the tools, the journal, the limits and the switches. `intent` is the item's
 **INTENT** — the first message of the run, as it was given — which a money checkpoint hands to the decision model
