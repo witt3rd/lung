@@ -720,7 +720,76 @@ def run (args : List String) (cached : Bool) : IO UInt32 := do
     selfTests env p m
   | none => return r
 
+
+/-! `--lean-free ROOT` and `--lean-free-selftest`: checks that a module's transitive import closure
+contains no `Lean` / `Lean.*` modules (and no `LungSpec.JsonBridge`), using `env.header.moduleNames`
+and `env.header.moduleData[i]!.imports` after `importModules #[{ module := root }] {}`. -/
+def importsOf (env : Environment) (m : Name) : List Name :=
+  match env.header.moduleNames.findIdx? (· == m) with
+  | some i => (env.header.moduleData[i]!.imports.map (·.module)).toList
+  | none => []
+
+partial def importClosure (env : Environment) (todo : List Name) (seen : NameSet) : NameSet :=
+  match todo with
+  | [] => seen
+  | m :: rest => if seen.contains m then importClosure env rest seen else importClosure env (importsOf env m ++ rest) (seen.insert m)
+
+def leanFreeViolations (env : Environment) (root : Name) : List Name :=
+  let cl := importClosure env [root] {}
+  let bad := cl.toList.filter fun m => m == `Lean || m.getRoot == `Lean || m == `LungSpec.JsonBridge
+  (bad.toArray.qsort (·.toString < ·.toString)).toList
+
+def checkLeanFree (root : Name) : IO (UInt32 × List Name) := do
+  let env ← importModules #[{ module := root }] {}
+  let bad := leanFreeViolations env root
+  return (if bad.isEmpty then 0 else 1, bad)
+
+def runLeanFree (roots : List Name) : IO UInt32 := do
+  initSearchPath (← findSysroot)
+  if roots.isEmpty then
+    IO.eprintln "closure gate: --lean-free requires at least one ROOT module"
+    return 2
+  let mut rc : UInt32 := 0
+  for root in roots do
+    let (r, bad) ← checkLeanFree root
+    if r == 0 then
+      IO.println s!"closure gate: lean-free ok: {root}"
+    else
+      rc := 1
+      for m in bad do
+        IO.eprintln s!"closure gate: lean-free FAIL ({root}): forbidden module {m} in transitive import closure"
+  return rc
+
+def runLeanFreeSelftest : IO UInt32 := do
+  initSearchPath (← findSysroot)
+  let mut bad := 0
+  -- Positive: a known Lean-free executable root must pass
+  let (rOk, badOk) ← checkLeanFree `Lung.ProtectedExe
+  if rOk != 0 then
+    IO.eprintln s!"closure gate: lean-free selftest: Lung.ProtectedExe should pass, got {badOk}"
+    bad := bad + 1
+  -- Negative: a known Lean-importing root must fail (proving the gate can reject)
+  let (rFail, badFail) ← checkLeanFree `Lung.CoreMain
+  if rFail == 0 || badFail.isEmpty then
+    IO.eprintln "closure gate: lean-free selftest: Lung.CoreMain should fail (imports Lean.*), and did not"
+    bad := bad + 1
+  -- Pure check on synthetic/current env: leanFreeViolations detects Lean.* and LungSpec.JsonBridge
+  let env ← importModules #[{ module := `Lung.CoreMain }] {}
+  if (leanFreeViolations env `Lung.CoreMain).isEmpty then
+    IO.eprintln "closure gate: lean-free selftest: leanFreeViolations returned empty on Lung.CoreMain"
+    bad := bad + 1
+  if bad == 0 then
+    IO.println "closure gate: lean-free selftest ok (positive: Lung.ProtectedExe; negative: Lung.CoreMain)"
+  return if bad == 0 then 0 else 1
+
+def parseLeanFreeArgs (args : List String) : List Name :=
+  match args.dropWhile (· != "--lean-free") with
+  | _ :: rest => (rest.takeWhile (!·.startsWith "--")).map (·.toName)
+  | [] => []
+
 def main (args : List String) : IO UInt32 := do
+  if args.contains "--lean-free-selftest" then return ← runLeanFreeSelftest
+  if args.contains "--lean-free" then return ← runLeanFree (parseLeanFreeArgs args)
   let name := if args == ["--selftest"] then "closure" else if args == ["--emit"] then "closure-emit" else ""
   if name == "" then return ← run args false
   if let some out ← gateCache "lookup" name then IO.print out; return 0
