@@ -1,0 +1,86 @@
+{
+  "initiative_id": "affacd6a-b02a-48a0-850d-156d82944825",
+  "initiative_slug": "I-01",
+  "items": [
+    {
+      "slug": "i01-binary-diet-p3-poolrows-fleet-health",
+      "title": "Binary diet P0 (Fleet/Health): switch PoolRowsRead, FleetView, FleetProject, FleetViewRun, and HealthRun to LeanJson.Compat",
+      "files": [
+        "spec/LungSpec/PoolRowsRead.lean",
+        "spec/LungSpec/FleetView.lean",
+        "spec/LungSpec/FleetProject.lean",
+        "spec/LungSpec/FleetViewRun.lean",
+        "spec/LungSpec/HealthRun.lean"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i01-binary-diet-p3-runspec-dispatch-serveplan",
+      "title": "Binary diet P0 (Dispatch/ServePlan): switch RunSpecRead, DispatchRunCliRead, DispatchRunCli, DispatchRun, DispatchRunCliCheck, ServePlan, and ServePlanCheck to LeanJson.Compat",
+      "files": [
+        "spec/LungSpec/RunSpecRead.lean",
+        "spec/LungSpec/DispatchRunCliRead.lean",
+        "impl/Lung/DispatchRunCli.lean",
+        "impl/Lung/DispatchRun.lean",
+        "impl/Lung/DispatchRunCliCheck.lean",
+        "spec/LungSpec/ServePlan.lean",
+        "impl/Lung/ServePlanCheck.lean"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i01-binary-diet-p3-review-reply-ports",
+      "title": "Binary diet P0 (Review/Reply/Ports): switch ReviewWire, ReviewTool, Reply, Ports, ModelCall, ReplyCheck, and ModelPlanCheck to LeanJson.Compat and drop JsonBridge from Memory, MemoryCheck, ChatRequestCheck, and Roles",
+      "files": [
+        "spec/LungSpec/ReviewWire.lean",
+        "spec/LungSpec/ReviewTool.lean",
+        "spec/LungSpec/Reply.lean",
+        "impl/Lung/Ports.lean",
+        "impl/Lung/ModelCall.lean",
+        "impl/Lung/ReplyCheck.lean",
+        "impl/Lung/ModelPlanCheck.lean",
+        "impl/Lung/Memory.lean",
+        "impl/Lung/MemoryCheck.lean",
+        "impl/Lung/ChatRequestCheck.lean",
+        "impl/Lung/Roles.lean"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i01-binary-diet-p3-copilot-login-impl",
+      "title": "Binary diet P0 (Copilot): switch LungSpec.CopilotLogin and Lung.Copilot from Lean.Data.Json to LeanJson.Compat",
+      "files": [
+        "spec/LungSpec/CopilotLogin.lean",
+        "impl/Lung/Copilot.lean"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i01-binary-diet-p3-lean-free-gate",
+      "title": "Binary diet P0 (Gate): add --lean-free ROOT and --lean-free-selftest mode to scripts/ClosureGate.lean",
+      "files": [
+        "scripts/ClosureGate.lean"
+      ],
+      "deps": [],
+      "priority": 1
+    },
+    {
+      "slug": "i01-binary-diet-p3-hostprofiledb-servemain",
+      "title": "Binary diet P0 (HostProfileDb/ServeMain): switch LungSpec.HostProfileDb, Lung.HostProfileDb, and Lung.ServeMain to LeanJson.Compat and drop JsonBridge in Lung.WorkMain",
+      "files": [
+        "spec/LungSpec/HostProfileDb.lean",
+        "impl/Lung/HostProfileDb.lean",
+        "impl/Lung/ServeMain.lean",
+        "impl/Lung/WorkMain.lean"
+      ],
+      "deps": [
+        "i01-binary-diet-p3-runspec-dispatch-serveplan"
+      ],
+      "priority": 1
+    }
+  ]
+}
