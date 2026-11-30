@@ -1,0 +1,24 @@
+{
+  "initiative_id": "daf76b5a-8ece-46cf-8498-57033e894a7c",
+  "initiative_slug": "I-04",
+  "assessment": {
+    "current_state": "Waves 0-4, 6-8, and 10 plus I-01-49 cover all pure-Lean *Check deletions, LungSpec umbrella removals, JailGolden/CopilotLoginCheck/InstancesCheck trims, dead/duplicate spec deletions (Basic, MemberPlan, MeshMigration, InPlace, Roles, RoleQueue, JnlRead), and .land/areas.json splits through RunSpecRead and ScopeMinimal/HostCredentials/ProcProgress. With i04-preamble-drop-unused-calls-import (c1c0c1d) landed, spec/LungSpec/Calls.lean (328L) and its dependency spec/LungSpec/CallGuard.lean (193L) are now imported only by dispatch-serve's Steward.lean (and umbrella spec/LungSpec.lean), and scripts/test_reasoning_log.sh (50L, testing lung-agent reasoning log) still sits in agent-core alongside already-moved provider-limits tests.",
+    "rationale": "Moving spec/LungSpec/Calls.lean and spec/LungSpec/CallGuard.lean to dispatch-serve and scripts/test_reasoning_log.sh to provider-limits in .land/areas.json (serialized after wave 10's i04-areas-json-move-run-spec-and-work-specs) finishes the remaining area-split placements uncovered after Preamble's Calls decoupling without colliding with any in-flight wave.",
+    "priorities": "P0: assign spec/LungSpec/Calls.lean and spec/LungSpec/CallGuard.lean to dispatch-serve, and scripts/test_reasoning_log.sh to provider-limits, out of agent-core in .land/areas.json after i04-areas-json-move-run-spec-and-work-specs.",
+    "risks": "Editing .land/areas.json concurrently with wave 10 would cause merge conflicts; explicit dep on i04-areas-json-move-run-spec-and-work-specs serializes it cleanly."
+  },
+  "items": [
+    {
+      "slug": "i04-areas-json-move-calls-callguard-reasoning-test",
+      "title": "Area split P0 (.land/areas.json): move spec/LungSpec/Calls.lean and spec/LungSpec/CallGuard.lean to dispatch-serve, and scripts/test_reasoning_log.sh to provider-limits, out of agent-core",
+      "files": [
+        ".land/areas.json"
+      ],
+      "deps": [
+        "i04-areas-json-move-run-spec-and-work-specs",
+        "i04-preamble-drop-unused-calls-import"
+      ],
+      "priority": 1
+    }
+  ]
+}
