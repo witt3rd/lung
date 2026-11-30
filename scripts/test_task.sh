@@ -14,13 +14,14 @@ cp .lake/build/bin/lung-agent "$T/lung-agent-pinned"
 cp .lake/build/bin/lung-protected "$T/lung-protected"   # scripts/task reads the jail set through lung-protected, found next to the agent binary it is given
 R='{"replies":[{"tool_calls":[{"name":"python","arguments":{"code":"open(\"notes.txt\",\"a\").write(\"edited by the crew\\n\")"}}]},{"tool_calls":[{"name":"finish","arguments":{"outcome":"done"}}]}]}'
 crew() { # crew <task-id>: a fresh mock server per run (its script is one global order), then scripts/task on the scratch repo
+  rm -f "$T/port"
   MOCK_LOG="$T/mock.log" python3 scripts/mock_llm.py 0 "$R" > "$T/port" & srv=$!
   for _ in $(seq 50); do grep -q '^PORT ' "$T/port" 2>/dev/null && break; sleep 0.1; done
   port=$(sed -n 's/^PORT //p' "$T/port"); [ -n "$port" ] && ran_case || fail "mock server not ready"
   LUNG_TASK_REPO="$T/repo" LUNG_TASK_LAUNCH= LUNG_TASK_BIN="$T/lung-agent-pinned" LUNG_TASK_JOURNALS="$T" LUNG_TASK_VERIFY= LUNG_PROVIDER=mock \
     LUNG_HOME="$T/home" LUNG_BASE_URL="http://127.0.0.1:$port/v1" LUNG_MODEL=mock LUNG_API_KEY=x LUNG_CALLS_PER_HOUR=1000 \
     timeout 120 scripts/task "$1" "Append a line to notes.txt." > "$T/out" 2>&1 && ran_case || fail "scripts/task $1 failed"
-  kill $srv 2>/dev/null || true; srv=""
+  kill $srv 2>/dev/null || true; wait $srv 2>/dev/null || true; srv=""
 }
 crew 7-t1
 grep -q 'for review (worktree .*NOT verified: no verifier configured)' "$T/out" && ran_case || fail "with no verifier configured scripts/task must say the result is NOT verified"
@@ -39,24 +40,27 @@ done
 [ ! -e "$T/repo.wt/x" ] && [ "$(git -C "$T/repo" worktree list | grep -c 'agent-')" = 2 ] && ran_case || fail "an unsafe task id made a worktree"
 # the launcher is a prefix: here a recorder that then runs the command, so the agent still runs
 printf '#!/bin/sh\necho "$@" > %s/launch.args\nexec "$@"\n' "$T" > "$T/launch"; chmod +x "$T/launch"
+rm -f "$T/port"
 MOCK_LOG="$T/mock.log" python3 scripts/mock_llm.py 0 "$R" > "$T/port" & srv=$!
 for _ in $(seq 50); do grep -q '^PORT ' "$T/port" 2>/dev/null && break; sleep 0.1; done
 port=$(sed -n 's/^PORT //p' "$T/port")
 LUNG_TASK_REPO="$T/repo" LUNG_TASK_LAUNCH="$T/launch" LUNG_TASK_BIN="$T/lung-agent-pinned" LUNG_TASK_JOURNALS="$T" LUNG_TASK_VERIFY= LUNG_PROVIDER=mock \
   LUNG_HOME="$T/home" LUNG_BASE_URL="http://127.0.0.1:$port/v1" LUNG_MODEL=mock LUNG_API_KEY=x LUNG_CALLS_PER_HOUR=1000 \
   timeout 120 scripts/task 9-t1 "Append a line to notes.txt." > "$T/out" 2>&1 && ran_case || fail "scripts/task with a launcher failed"
+kill $srv 2>/dev/null || true; wait $srv 2>/dev/null || true; srv=""
 grep -q "lung-agent-pinned" "$T/launch.args" && ran_case || fail "the launcher did not wrap the agent command: $(cat "$T/launch.args" 2>&1)"
 # another repository's own FAST checks: the LAND_GATES_CMD its lander names (scripts/land.conf as of the base) is the verifier, in the jail and again by the harness; a repository naming none has its Tier 1 at landing
 mkdir -p "$T/repo2/scripts"; git init -q -b main "$T/repo2"; git -C "$T/repo2" config user.email t@t; git -C "$T/repo2" config user.name t
 printf 'hello\n' > "$T/repo2/notes.txt"; printf '# scratch\n' > "$T/repo2/AGENTS.md"; printf 'LAND_BASE=main\nLAND_GATES_CMD=grep -q "edited by the crew" notes.txt\n' > "$T/repo2/scripts/land.conf"; git -C "$T/repo2" add -A; git -C "$T/repo2" commit -qm init
 fast() { # fast <task-id> <repo>: scripts/task on that repo with the verifier left to the repository (LUNG_TASK_VERIFY unset); prints the exit
+  rm -f "$T/port"
   MOCK_LOG="$T/mock.log" python3 scripts/mock_llm.py 0 "$R" > "$T/port" & srv=$!
   for _ in $(seq 50); do grep -q '^PORT ' "$T/port" 2>/dev/null && break; sleep 0.1; done
   port=$(sed -n 's/^PORT //p' "$T/port"); [ -n "$port" ] && ran_case || fail "mock server not ready"
   local rc=0; LUNG_TASK_REPO="$2" LUNG_TASK_LAUNCH= LUNG_TASK_BIN="$T/lung-agent-pinned" LUNG_TASK_JOURNALS="$T" LUNG_PROVIDER=mock LUNG_VERIFY_ROUNDS=1 \
     LUNG_HOME="$T/home" LUNG_BASE_URL="http://127.0.0.1:$port/v1" LUNG_MODEL=mock LUNG_API_KEY=x LUNG_CALLS_PER_HOUR=1000 \
     timeout 120 scripts/task "$1" "Append a line to notes.txt." > "$T/out" 2>&1 || rc=$?
-  kill $srv 2>/dev/null || true; srv=""; echo "$rc"
+  kill $srv 2>/dev/null || true; wait $srv 2>/dev/null || true; srv=""; echo "$rc"
 }
 [ "$(fast 10-t1 "$T/repo2")" = 0 ] && grep -q "verified: the repository's own fast checks passed (grep -q" "$T/out" && ran_case || fail "the repository's own fast checks did not verify a good change"
 git -C "$T/repo2" show agent/10-t1:notes.txt | grep -q "edited by the crew" && ran_case || fail "the change of the fast-checked task is not committed"
@@ -69,13 +73,14 @@ gate() { # gate <task-id> <finish-json>: scripts/task on the scratch repo under 
   local R rc=0
   R=$(jq -nc --arg c 'open("notes.txt","a").write("edited by the crew\n")' --argjson f "$2" \
       '{replies:[{tool_calls:[{name:"python",arguments:{code:$c}}]},{tool_calls:[{name:"finish",arguments:$f}]}]}')
+  rm -f "$T/port"
   python3 scripts/mock_llm.py 0 "$R" > "$T/port" & srv=$!
   for _ in $(seq 50); do grep -q '^PORT ' "$T/port" 2>/dev/null && break; sleep 0.1; done
   port=$(sed -n 's/^PORT //p' "$T/port"); [ -n "$port" ] && ran_case || fail "mock server not ready"
   LUNG_TASK_REPO="$T/repo" LUNG_TASK_LAUNCH= LUNG_TASK_BIN="$T/lung-agent-pinned" LUNG_TASK_JOURNALS="$T" LUNG_TASK_VERIFY= LUNG_PROVIDER=mock \
     LUNG_HOME="$T/home" LUNG_BASE_URL="http://127.0.0.1:$port/v1" LUNG_MODEL=mock LUNG_API_KEY=x LUNG_CALLS_PER_HOUR=1000 \
     PATH="$T/bin:$PATH" MISE_PREFIX="$T/toolchain" timeout 120 scripts/task "$1" "Append a line to notes.txt." > "$T/out" 2>&1 || rc=$?
-  kill $srv 2>/dev/null || true; srv=""; echo "$rc"
+  kill $srv 2>/dev/null || true; wait $srv 2>/dev/null || true; srv=""; echo "$rc"
 }
 mkdir -p "$T/bin" "$T/toolchain/bin"
 printf '#!/bin/sh\n[ "$1" = exec ] || exit 0; shift; [ "$1" = -- ] && shift\nif [ "$1" = lean ] && [ "$2" = --print-prefix ]; then echo "$MISE_PREFIX"; exit 0; fi\nexec "$@"\n' > "$T/bin/mise"; chmod +x "$T/bin/mise"
@@ -93,6 +98,7 @@ base=$(git -C "$T/repo" rev-parse main)
 # through lung-agent). sess <mock-script-json> <scripts/task args...>: a fresh mock per round, its request bodies in $T/bodies-N (N counts the rounds); prints the exit.
 sess() { # sess <bodies-dir-name> <mock-script-json> <scripts/task args...>
   local d=$1 s=$2 rc=0; shift 2; mkdir -p "$T/$d"
+  rm -f "$T/port"
   MOCK_BODIES="$T/$d" python3 scripts/mock_llm.py 0 "$s" > "$T/port" & srv=$!
   for _ in $(seq 50); do grep -q '^PORT ' "$T/port" 2>/dev/null && break; sleep 0.1; done
   port=$(sed -n 's/^PORT //p' "$T/port"); [ -n "$port" ] && ran_case || fail "mock server not ready"
@@ -100,7 +106,7 @@ sess() { # sess <bodies-dir-name> <mock-script-json> <scripts/task args...>
     LUNG_HOME="$T/home" LUNG_BASE_URL="http://127.0.0.1:$port/v1" LUNG_MODEL=mock LUNG_API_KEY=x LUNG_CALLS_PER_HOUR=1000 \
     LUNG_TASK_SESSION=1 LUNG_SESSION=1 \
     PATH="$T/bin:$PATH" MISE_PREFIX="$T/toolchain" timeout 120 scripts/task "$@" > "$T/out" 2>&1 || rc=$?
-  kill $srv 2>/dev/null || true; srv=""; echo "$rc"
+  kill $srv 2>/dev/null || true; wait $srv 2>/dev/null || true; srv=""; echo "$rc"
 }
 sreplies() { # sreplies <finish-json> <text>: an edit, then a finish
   jq -nc --arg c "open(\"notes.txt\",\"a\").write(\"$2\\n\")" --argjson f "$1" \
