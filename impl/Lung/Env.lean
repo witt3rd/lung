@@ -1,4 +1,6 @@
-import LungSpec
+import LungSpec.System
+import LungSpec.CallNumbers
+import LungSpec.Outcome
 import Lung.Llm
 import Lung.Python
 import Lung.Limits
