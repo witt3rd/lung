@@ -18,7 +18,7 @@ open Lean LungSpec.HealthReport LungSpec.FleetProject LungSpec.PoolRowsRead
 /-- An outcome row as the report reads it. -/
 def rowOf (j : Json) : Except String Row := do
   let f ← finishedOf j
-  let b ← record j "body"
+  let b ← j.getObjVal? "body"
   return { tick := f.tick, host := f.host, project := f.project.getD "", fate := f.fate, spentPico := f.spentPico, wallS := f.wallS,
            rounds := ← number? b "rounds", calls := ← number? b "calls", promptTokens := ← number? b "promptTokens", cachedTokens := ← number? b "cachedTokens" }
 

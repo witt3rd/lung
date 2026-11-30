@@ -138,24 +138,27 @@ def number? (j : Json) (k : String) : Except String (Option Nat) :=
   match j.getObjVal? k with
   | .error _ => .ok none
   | .ok .null => .ok none
-  | .ok _ => (number j k).map some
+  | .ok _ => (number (JsonBridge.ofLean j) k).map some
 
 /-- A live row, typed: `PoolRowsRead.snapOf` and the body's `project` (required) and `intent` (display only: absent is empty). -/
 def liveOf (j : Json) : Except String Live := do
-  let s ← snapOf j
-  let b ← record j "body"
+  let cj := JsonBridge.ofLean j
+  let s ← snapOf cj
+  let b ← record cj "body"
   return { snap := s, project := ← text b "project", intent := (← text? b "intent").getD "" }
 
 /-- A finished row, typed: `PoolRowsRead.outOf` and the body's `kind`, `landedSha`, `project`, `spentPico`, `wallS` and `what` (or `intent`; optional). A landed outcome with no `landedSha` is a landed fate with no sha. -/
 def finishedOf (j : Json) : Except String Finished := do
-  let o ← outOf j
-  let b ← record j "body"
+  let cj := JsonBridge.ofLean j
+  let o ← outOf cj
+  let b ← record cj "body"
   let kind ← text? b "kind"
   let sha ← text? b "landedSha"
   let what ← text? b "what"
   let intent ← text? b "intent"
+  let bLean ← j.getObjVal? "body"
   return { msg := o.msg, id := o.id, host := o.host, tick := o.tick, fate := fateOfEnding o.ending kind sha, project := ← text? b "project",
-           spentPico := ← number? b "spentPico", wallS := ← number? b "wallS", intent := what.orElse fun _ => intent, stages := PoolEvent.Stages.ofBody (JsonBridge.ofLean b) }
+           spentPico := ← number? bLean "spentPico", wallS := ← number? bLean "wallS", intent := what.orElse fun _ => intent, stages := PoolEvent.Stages.ofBody b }
 
 /-- A landed ending carries exactly the sha the outcome named, present or absent: the reader refuses nothing for want of one. -/
 theorem fateOfEnding_landed (k : Option String) (sha : Option String) : fateOfEnding .landed k sha = .landed sha := rfl
@@ -1148,7 +1151,7 @@ def readLine {α : Type} (parse : Json → Except String α) (line : Except Stri
   | .error e => .error ⟨none, none, s!"not one JSON object: {e}"⟩
   | .ok j =>
     match parse j with
-    | .error e => .error ⟨(number j "msg_id").toOption, ((record j "body").toOption.bind fun b => (text b "project").toOption), s!"a field: {e}"⟩
+    | .error e => .error ⟨(number (JsonBridge.ofLean j) "msg_id").toOption, ((record (JsonBridge.ofLean j) "body").toOption.bind fun b => (text b "project").toOption), s!"a field: {e}"⟩
     | .ok a => .ok a
 
 /-- Every line, each read or refused (with its position): NOTHING is dropped and nothing aborts the rest. -/

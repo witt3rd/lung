@@ -1,5 +1,5 @@
 import VbmDispatcher.Pool
-import Lean.Data.Json
+import LeanJson.Compat
 /-! # Reading the pool's rows into the spec's types: the decoding and the choosing, as proved functions
 
 The store answers a host with two lists of JSON ROWS, one object per line (`Lung.PoolQueue.snapshot`, `Lung.PoolQueue.outcomes`). `impl/Lung/PoolRows.lean` used to read them itself; every decision it
@@ -15,7 +15,7 @@ that exists (`readRowsFrom_error`); a table of names holds every live row's name
 dependency resolves to a row that says that name, or to no id (`resolve_mem`, `resolve_none`).
 What is **not** proved: that the handler passes the store's lines in the order it read them; that `Json.parse` reads the line as the store meant it. -/
 namespace LungSpec.PoolRowsRead
-open Lean VbmDispatcher.Pool VbmWork
+open LeanJson.Compat VbmDispatcher.Pool VbmWork
 
 /-! ## Reading one field, by name -/
 

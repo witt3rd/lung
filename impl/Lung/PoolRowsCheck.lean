@@ -161,21 +161,21 @@ def selfTest : IO UInt32 := do
   | .ok (some "nu") => pure ()
   | other => run s!"a chosen id does not map back to its name: {toString (repr other)}" false
   -- an outcome word outside the five is refused, never read as done
-  match Json.parse (endedAt0 10 "eta" "finished") with
+  match LeanJson.Compat.Json.parse (endedAt0 10 "eta" "finished") with
   | .error _ => run "the fixture row for a word outside the five is not JSON" false
   | .ok j => match outOf j with
     | .error _ => pure ()
     | .ok o => run s!"an outcome word outside the five was read as {toString (repr o)}" false
   -- the store's times are fractional seconds (found by the first run against the live pool): read as whole seconds, truncated; a negative time is refused
   let real1 := "{\"msg_id\":325,\"gen\":1,\"visible\":false,\"exhausted\":false,\"host\":\"et\",\"enq_at\":1794640265.873649,\"vt_at\":1794645767.409551,\"db_now\":1794645660.550957,\"body\":" ++ bodyJ "x" ++ "}"
-  match Json.parse real1 >>= snapOf with
+  match LeanJson.Compat.Json.parse real1 >>= snapOf with
   | .ok s => run s!"fractional snapshot times were read as {s.enq}, {s.vt}, {s.now}" (s.enq == 1794640265 && s.vt == 1794645767 && s.now == 1794645660)
   | .error e => run s!"a snapshot row with fractional times was refused: {e}" false
   let real2 := "{\"msg_id\":1,\"id\":\"x\",\"gen\":1,\"host\":\"chef\",\"at\":1793981898.74249,\"body\":{\"outcome\":\"landed\",\"kind\":null,\"sha\":\"abc\"}}"
-  match Json.parse real2 >>= outOf with
+  match LeanJson.Compat.Json.parse real2 >>= outOf with
   | .ok o => run s!"a fractional outcome time was read as {o.tick}" (o.tick == 1793981898)
   | .error e => run s!"an outcome row with a fractional time was refused: {e}" false
-  match Json.parse (real2.replace "1793981898.74249" "-5.5") >>= outOf with
+  match LeanJson.Compat.Json.parse (real2.replace "1793981898.74249" "-5.5") >>= outOf with
   | .error _ => pure ()
   | .ok o => run s!"a negative time was read as {o.tick}" false
   -- the suite can fail: every mutant is caught by at least one fixture
