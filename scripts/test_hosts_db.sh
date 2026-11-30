@@ -133,13 +133,28 @@ cat > "$T/invalid_template.json" <<'EOF'
 }
 EOF
 
-if command -v docker >/dev/null 2>&1 && docker image inspect "$IMG" >/dev/null 2>&1; then
+USE_IMG=
+if command -v docker >/dev/null 2>&1; then
+  if docker image inspect "$IMG" >/dev/null 2>&1; then
+    USE_IMG="$IMG"
+  else
+    USE_IMG=$(docker images --digests --format '{{.Repository}}@{{.Digest}}' | grep -E '^(ghcr.io/pgmq/pg17-pgmq|pgvector/pgvector)@sha256:' | head -n1 || true)
+  fi
+fi
+
+if [ -n "$USE_IMG" ]; then
   pw=$(openssl rand -hex 16)
   umask 077; echo "POSTGRES_PASSWORD=$pw" > "$T/env"
   docker volume create "$ID-data" >/dev/null || fail "docker volume create failed"
-  docker run -d --name "$ID" --env-file "$T/env" --memory 512m --cpus 2 --shm-size 128m -v "$ID-data:/var/lib/postgresql/data" "$IMG" >/dev/null || fail "docker run failed"
+  docker run -d --name "$ID" --env-file "$T/env" --memory 512m --cpus 2 --shm-size 128m -v "$ID-data:/var/lib/postgresql/data" "$USE_IMG" >/dev/null || fail "docker run failed"
   CID=1
-  for _ in $(seq 120); do docker exec "$ID" psql -U postgres -qtAc 'select 1' >/dev/null 2>&1 && break; sleep 0.5; done
+  for _ in $(seq 120); do
+    if docker exec "$ID" psql -U postgres -qtAc 'select 1' >/dev/null 2>&1; then
+      sleep 0.5
+      docker exec "$ID" psql -U postgres -qtAc 'select 1' >/dev/null 2>&1 && break
+    fi
+    sleep 0.5
+  done
   docker exec "$ID" psql -U postgres -qtAc 'select 1' >/dev/null 2>&1 || fail "scratch postgres failed to become ready"
   docker exec -i "$ID" psql -X -qtA -U postgres -d postgres -v ON_ERROR_STOP=1 >/dev/null <<'SQL' || fail "failed to create lung.host_profiles"
 create schema if not exists lung;

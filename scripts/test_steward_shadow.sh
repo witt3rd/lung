@@ -52,7 +52,13 @@ if [ -n "$USE_IMG" ]; then
   docker volume create "$ID-data" >/dev/null || fail "docker volume create failed"
   docker run -d --name "$ID" --env-file "$T/env" --memory 512m --cpus 2 --shm-size 128m -v "$ID-data:/var/lib/postgresql/data" "$USE_IMG" >/dev/null || fail "docker run failed"
   CID=1
-  for _ in $(seq 120); do docker exec "$ID" psql -U postgres -qtAc 'select 1' >/dev/null 2>&1 && break; sleep 0.5; done
+  for _ in $(seq 120); do
+    if docker exec "$ID" psql -U postgres -qtAc 'select 1' >/dev/null 2>&1; then
+      sleep 0.5
+      docker exec "$ID" psql -U postgres -qtAc 'select 1' >/dev/null 2>&1 && break
+    fi
+    sleep 0.5
+  done
   docker exec "$ID" psql -U postgres -qtAc 'select 1' >/dev/null 2>&1 || fail "scratch postgres failed to become ready"
   if [ -n "$PLAIN" ]; then
     docker exec -i "$ID" psql -X -qtA -U postgres -d postgres -v ON_ERROR_STOP=1 < pool/sql/pgmq.sql >/dev/null || fail "pgmq.sql failed"
