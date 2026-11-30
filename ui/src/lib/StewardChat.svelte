@@ -38,13 +38,15 @@
   let {
     client,
     sessions,
-    projects,
+    scopes,
+    activeScope,
     seedContext = null,
     onSessionsRefresh,
   }: {
     client: GatewayClient;
     sessions: ChatSessionRow[] | null;
-    projects: string[];
+    scopes: Array<{ slug: string; label: string }>;
+    activeScope: string;
     seedContext?: { id: number; project?: string | null; prompt: string; label?: string } | null;
     onSessionsRefresh: () => Promise<void>;
   } = $props();
@@ -53,9 +55,25 @@
     return `chat-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
   }
 
+  function normalizeScope(raw: string | null | undefined, fallback: string): string {
+    const trimmed = (raw ?? "").trim();
+    if (!trimmed) return fallback || "fleet";
+    return trimmed.startsWith("steward:") ? trimmed.slice("steward:".length) : trimmed;
+  }
+
   let activeSessionId = $state(makeSessionId());
-  let stewardName = $state("steward");
-  let projectName = $state("");
+  let selectedScope = $state(normalizeScope(activeScope, scopes[0]?.slug ?? "fleet"));
+  const targetSteward = $derived(`steward:${selectedScope}`);
+  const effectiveScopes = $derived.by(() => {
+    const out = [...scopes];
+    if (selectedScope && !out.some((s) => s.slug === selectedScope)) {
+      out.unshift({ slug: selectedScope, label: selectedScope });
+    }
+    if (out.length === 0) {
+      out.push({ slug: "fleet", label: "fleet" });
+    }
+    return out;
+  });
   let events = $state.raw<ChatTraceEvent[]>([]);
   let lastSeq = $state(0);
   let turnInFlight = $state(false);
@@ -250,8 +268,7 @@
     pendingUserText = null;
     chatError = null;
     activeSessionId = row.session_id;
-    stewardName = row.steward ?? "steward";
-    projectName = row.project ?? "";
+    selectedScope = normalizeScope(row.project ?? row.steward, activeScope);
     events = [];
     lastSeq = 0;
     turnInFlight = row.in_flight;
@@ -272,6 +289,7 @@
     pendingUserText = null;
     chatError = null;
     activeSessionId = makeSessionId();
+    selectedScope = normalizeScope(activeScope, scopes[0]?.slug ?? "fleet");
     events = [];
     lastSeq = 0;
     turnInFlight = false;
@@ -279,10 +297,16 @@
   }
 
   $effect(() => {
+    if (events.length === 0 && !turnInFlight && !seedContext) {
+      selectedScope = normalizeScope(activeScope, scopes[0]?.slug ?? "fleet");
+    }
+  });
+
+  $effect(() => {
     if (seedContext && seedContext.id !== lastSeedId) {
       lastSeedId = seedContext.id;
       startNewSession();
-      projectName = seedContext.project ?? "";
+      selectedScope = normalizeScope(seedContext.project, activeScope);
       draft = seedContext.prompt;
       activeContextLabel = seedContext.label ?? null;
     }
@@ -300,8 +324,8 @@
     try {
       const res = await client.sendChat({
         session_id: activeSessionId,
-        steward: stewardName.trim() || "steward",
-        project: projectName.trim() || null,
+        steward: targetSteward,
+        project: selectedScope,
         text,
       });
       if (res.mode === "new" || !streamSource) {
@@ -362,7 +386,7 @@
               onclick={() => selectSession(s)}
             >
               <div class="row-between">
-                <span class="mono">{s.steward ?? "steward"}</span>
+                <span class="mono">{s.steward ?? `steward:${s.project ?? activeScope}`}</span>
                 {#if s.in_flight}
                   <span class="badge running">running</span>
                 {:else}
@@ -370,7 +394,7 @@
                 {/if}
               </div>
               <div class="muted session-meta">
-                <span>{s.project ?? "no project"}</span>
+                <span>{s.project ?? normalizeScope(s.steward, activeScope)}</span>
                 <span>· {s.session_id}</span>
               </div>
             </button>
@@ -391,18 +415,10 @@
       </div>
       <div class="filters">
         <label class="filter-field">
-          <span>Steward</span>
-          <input type="text" bind:value={stewardName} placeholder="steward" disabled={events.length > 0} />
-        </label>
-        <label class="filter-field">
-          <span>Project</span>
-          <select bind:value={projectName} disabled={events.length > 0 || turnInFlight}>
-            <option value="">(none)</option>
-            {#if projectName && !projects.includes(projectName)}
-              <option value={projectName}>{projectName}</option>
-            {/if}
-            {#each projects as p (p)}
-              <option value={p}>{p}</option>
+          <span>Scope</span>
+          <select bind:value={selectedScope} disabled={events.length > 0 || turnInFlight}>
+            {#each effectiveScopes as s (s.slug)}
+              <option value={s.slug}>{s.label}</option>
             {/each}
           </select>
         </label>
@@ -425,7 +441,7 @@
       itemCount={turns.length + (pendingUserText ? 1 : 0)}
       scrollKey={`${lastSeq}:${pendingUserText ?? ""}`}
       emptyTitle="Start a steward conversation"
-      emptyDescription="Choose a steward and optional project, then send a read-only question."
+      emptyDescription="Choose a scope, then send a read-only question to its steward."
     >
       {#each turns as t (t.turn)}
         {#if t.userText !== null}
@@ -447,7 +463,7 @@
           {:else if step.kind === "assistant"}
             <Message
               role="assistant"
-              author={stewardName || "Steward"}
+              author={targetSteward}
               content={step.text}
             />
           {/if}

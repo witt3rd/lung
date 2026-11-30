@@ -6,7 +6,8 @@
     client,
     open = false,
     sessions,
-    projects,
+    scopes,
+    activeScope,
     seedContext = null,
     scopeLabel = "Root Portfolio",
     onClose,
@@ -15,7 +16,8 @@
     client: GatewayClient;
     open: boolean;
     sessions: ChatSessionRow[] | null;
-    projects: string[];
+    scopes: Array<{ slug: string; label: string }>;
+    activeScope: string;
     seedContext?: { id: number; project?: string | null; prompt: string; label?: string } | null;
     scopeLabel?: string;
     onClose: () => void;
@@ -40,7 +42,8 @@
       <StewardChat
         {client}
         {sessions}
-        {projects}
+        {scopes}
+        {activeScope}
         {seedContext}
         {onSessionsRefresh}
       />

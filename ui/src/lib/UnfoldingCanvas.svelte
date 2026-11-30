@@ -359,6 +359,58 @@
 
   const initiativesList = $derived(registerData?.initiatives ?? []);
   const openAsks = $derived(asksData ?? []);
+  const needsYouCount = $derived(todayData ? todayData.needs_attention.length : openAsks.length);
+
+  const stewardBriefs = $derived.by(() => {
+    const all = stewardUpdate?.reports && stewardUpdate.reports.length > 0
+      ? stewardUpdate.reports
+      : stewardUpdate?.report
+        ? [stewardUpdate.report]
+        : [];
+    if (all.length === 0) return [];
+    const descendantProjects = new Set<string>();
+    const curId = activeScopeNode?.scope_id ?? scopeData?.root_scope_id ?? null;
+    if (curId && scopeNodes.length > 0) {
+      const queue = [curId];
+      const visited = new Set<string>();
+      while (queue.length > 0) {
+        const id = queue.shift()!;
+        if (visited.has(id)) continue;
+        visited.add(id);
+        const node = scopeNodes.find((n) => n.scope_id === id);
+        if (node?.project_id) descendantProjects.add(node.project_id);
+        if (node?.slug) descendantProjects.add(node.slug);
+        for (const edge of scopeEdges) {
+          if (edge.parent_scope_id === id && !visited.has(edge.child_scope_id)) {
+            queue.push(edge.child_scope_id);
+          }
+        }
+      }
+    }
+    const filtered = descendantProjects.size > 0
+      ? all.filter((r) => descendantProjects.has(r.project_id) || (r.project && descendantProjects.has(r.project)))
+      : all;
+    return filtered.length > 0 ? filtered : all;
+  });
+
+  function isCounterSummaryText(text: string): boolean {
+    const t = text.trim();
+    return t.startsWith("scoreboard:") && t.includes("|") && t.includes("changed:") && t.includes("open:");
+  }
+
+  function briefBodyMarkdown(rep: { narrative: string; summary_text: string; steward: string; project: string | null }): string {
+    const narrative = rep.narrative.trim();
+    if (narrative && !isCounterSummaryText(narrative)) return narrative;
+    const summary = rep.summary_text.trim();
+    if (summary && !isCounterSummaryText(summary)) return summary;
+    const target = rep.project ? `project \`${rep.project}\`` : "this scope";
+    return `Steward \`${rep.steward}\` is monitoring ${target}. No verbal plan assessment has been published for the latest cycle yet.`;
+  }
+
+  function formatBriefTime(ts: number): string {
+    if (!ts) return "";
+    return new Date(ts * 1000).toLocaleString();
+  }
 </script>
 
 <div class="unfolding-canvas">
@@ -732,103 +784,112 @@
       {/if}
     </section>
 
-    <!-- 4. Needs You & Steward Insight -->
-    {#if (todayData?.needs_attention.length ?? 0) > 0 || openAsks.length > 0 || stewardUpdate?.report}
-      <div class="two-col-grid">
-        <section class="panel" aria-label="Needs you" bind:this={needsYouSection}>
-          <div class="panel-head">
-            <div>
-              <h2>Needs You</h2>
-              <p class="muted">Open operator decisions.</p>
-            </div>
-            <span class="badge cost">{todayData?.needs_attention.length ?? openAsks.length} open</span>
+    <!-- 4a. Needs You (full-width band, hidden when 0) -->
+    {#if needsYouCount > 0}
+      <section class="panel" aria-label="Needs you" bind:this={needsYouSection}>
+        <div class="panel-head">
+          <div>
+            <h2>Needs You</h2>
+            <p class="muted">Open operator decisions.</p>
           </div>
-          {#if todayData && todayData.needs_attention.length > 0}
-            <ul class="attention-list">
-              {#each todayData.needs_attention as item (`${item.kind}:${item.id}`)}
-                <li>
-                  <button type="button" class="attention-row" onclick={() => openAttention(item)}>
-                    <span class="row-main">
-                      <span class="badge" class:cost={item.kind === "ask"} class:failure={item.kind !== "ask"}>
-                        {item.kind === "ask" ? item.reason_code || "ask" : item.kind}
-                      </span>
-                      <span class="attention-title">{shortTaskTitle(item.title)}</span>
+          <span class="badge cost">{needsYouCount} open</span>
+        </div>
+        {#if todayData && todayData.needs_attention.length > 0}
+          <ul class="attention-list">
+            {#each todayData.needs_attention as item (`${item.kind}:${item.id}`)}
+              <li>
+                <button type="button" class="attention-row" onclick={() => openAttention(item)}>
+                  <span class="row-main">
+                    <span class="badge" class:cost={item.kind === "ask"} class:failure={item.kind !== "ask"}>
+                      {item.kind === "ask" ? item.reason_code || "ask" : item.kind}
                     </span>
-                    <span class="muted mono">{item.id}</span>
-                  </button>
-                </li>
-              {/each}
-            </ul>
-          {:else if openAsks.length > 0}
-            <ul class="attention-list">
-              {#each openAsks as ask (ask.ask_id)}
-                <li>
-                  <button
-                    type="button"
-                    class="attention-row"
-                    onclick={() => (selectedAsk = { id: ask.ask_id, title: ask.question, reason_code: ask.reason_code, priority_rank: ask.priority_rank })}
-                  >
-                    <span class="row-main">
-                      <span class="badge cost">{ask.reason_code || "ask"}</span>
-                      <span class="attention-title">{ask.question}</span>
-                    </span>
-                    <span class="muted mono">{ask.ask_id}</span>
-                  </button>
-                </li>
-              {/each}
-            </ul>
-          {:else}
-            <p class="muted">No open decisions waiting on you.</p>
-          {/if}
-        </section>
-
-        <section class="panel" aria-label="Steward insight">
-          <div class="panel-head">
-            <div>
-              <h2>Steward Insight</h2>
-              <p class="muted">
-                {#if stewardUpdate?.report}
-                  {stewardUpdate.report.steward}{stewardUpdate.report.project ? ` · ${stewardUpdate.report.project}` : ""}
-                {:else}
-                  Periodic synthesis of fleet movement.
-                {/if}
-              </p>
-            </div>
-            {#if stewardUpdate?.report}
-              <button
-                type="button"
-                class="btn-ghost btn-sm"
-                onclick={() =>
-                  onAskSteward({
-                    project: stewardUpdate?.report?.project ?? null,
-                    label: "Steward insight",
-                    prompt: `Following up on the latest steward update: "${stewardUpdate?.report?.summary_text ?? ""}"`,
-                  })}
-              >
-                Ask Steward
-              </button>
-            {/if}
-          </div>
-          {#if stewardUpdate?.report}
-            <div class="insight-box">
-              <Markdown text={stewardUpdate.report.narrative} />
-            </div>
-            {#if stewardUpdate.report.mentioned_refs.length > 0}
-              <div class="mention-chips">
-                {#each stewardUpdate.report.mentioned_refs as ref (`${ref.kind}:${ref.id}`)}
-                  <button type="button" class="btn-ghost btn-sm" onclick={() => openMention(ref)}>
-                    <span class="badge insight">{ref.kind}</span>
-                    <span>{ref.label}</span>
-                  </button>
-                {/each}
-              </div>
-            {/if}
-          {:else}
-            <p class="muted">No steward update reported yet.</p>
-          {/if}
-        </section>
-      </div>
+                    <span class="attention-title">{shortTaskTitle(item.title)}</span>
+                  </span>
+                  <span class="muted mono">{item.id}</span>
+                </button>
+              </li>
+            {/each}
+          </ul>
+        {:else}
+          <ul class="attention-list">
+            {#each openAsks as ask (ask.ask_id)}
+              <li>
+                <button
+                  type="button"
+                  class="attention-row"
+                  onclick={() => (selectedAsk = { id: ask.ask_id, title: ask.question, reason_code: ask.reason_code, priority_rank: ask.priority_rank })}
+                >
+                  <span class="row-main">
+                    <span class="badge cost">{ask.reason_code || "ask"}</span>
+                    <span class="attention-title">{ask.question}</span>
+                  </span>
+                  <span class="muted mono">{ask.ask_id}</span>
+                </button>
+              </li>
+            {/each}
+          </ul>
+        {/if}
+      </section>
     {/if}
+
+    <!-- 4b. Steward Briefs (full-width band, one card per descendant steward) -->
+    <section class="panel" aria-label="Steward briefs">
+      <div class="panel-head">
+        <div>
+          <h2>Steward Briefs</h2>
+          <p class="muted">Verbal assessment, rationale, and priorities from descendant stewards.</p>
+        </div>
+        <span class="badge insight">{stewardBriefs.length} {stewardBriefs.length === 1 ? "steward" : "stewards"}</span>
+      </div>
+      {#if stewardBriefs.length === 0}
+        <p class="muted">No steward briefs reported yet.</p>
+      {:else}
+        <div class="briefs-grid">
+          {#each stewardBriefs as brief (brief.report_id)}
+            <article class="brief-card">
+              <div class="panel-head">
+                <div>
+                  <div class="brief-meta">
+                    <span class="badge insight mono">{brief.steward}</span>
+                    {#if brief.project}
+                      <span class="badge mono">{brief.project}</span>
+                    {/if}
+                    {#if brief.reported_at}
+                      <span class="muted">{formatBriefTime(brief.reported_at)}</span>
+                    {/if}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  class="btn-ghost btn-sm"
+                  onclick={() =>
+                    onAskSteward({
+                      project: brief.project ?? null,
+                      label: `Brief · ${brief.steward}`,
+                      prompt: `Following up on the latest brief from ${brief.steward}: "${briefBodyMarkdown(brief)}"`,
+                    })}
+                >
+                  Ask Steward
+                </button>
+              </div>
+              <div class="insight-box">
+                <Markdown text={briefBodyMarkdown(brief)} />
+              </div>
+              {#if brief.mentioned_refs.length > 0}
+                <div class="mention-chips">
+                  {#each brief.mentioned_refs as ref (`${ref.kind}:${ref.id}`)}
+                    <button type="button" class="btn-ghost btn-sm" onclick={() => openMention(ref)}>
+                      <span class="badge insight">{ref.kind}</span>
+                      <span>{ref.label}</span>
+                    </button>
+                  {/each}
+                </div>
+              {/if}
+            </article>
+          {/each}
+        </div>
+      {/if}
+    </section>
 
     <!-- 5. In-Flight Work & Live Worker Tail -->
     {#if todayData}
@@ -1291,11 +1352,27 @@
   .okr-ini-chip:hover {
     border-color: var(--lung-border-strong);
   }
-  .two-col-grid {
+  .briefs-grid {
     display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(320px, 1fr));
-    gap: 16px;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 340px), 1fr));
+    gap: 14px;
     min-width: 0;
+  }
+  .brief-card {
+    background: var(--lung-surface-muted);
+    border: 1px solid var(--lung-border);
+    border-radius: var(--lung-radius-sm);
+    padding: 14px;
+    display: grid;
+    gap: 10px;
+    min-width: 0;
+  }
+  .brief-meta {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+    font-size: 12px;
   }
   .attention-list {
     list-style: none;

@@ -454,7 +454,15 @@ for i, a in enumerate(args):
 if proj:
     reports = [r for r in reports if r.get("project") == proj or r.get("project_id") == proj]
 reports.sort(key=lambda r: (r.get("reported_at", 0), r.get("report_id", "")), reverse=True)
-print(json.dumps({"report": reports[0] if reports else None}))
+seen = set()
+dedup = []
+for r in reports:
+    key = (r.get("project_id"), r.get("steward"))
+    if key in seen:
+        continue
+    seen.add(key)
+    dedup.append(r)
+print(json.dumps({"report": dedup[0] if dedup else None, "reports": dedup}))
 PY
 ;;
   *"from lung.project_providers"*) cat "$T/providers" ;;
@@ -541,7 +549,7 @@ cat > "$T/goal_details" <<'JSON'
 {"g-1":{"initiatives":[{"initiative_id":"ini-1","slug":"I-01","title":"First","status":"active","next_step":"plan_items","waiting_on_kind":"none","waiting_ask_id":null,"priority":0}],"in_flight":[{"item_id":"it-run","slug":"it-run","title":"Running work item","host":"h1","age_seconds":42,"initiative_slug":"I-01"}],"waiting_items":[{"item_id":"it-wait","slug":"it-wait","title":"Waiting work item","status":"ready","priority":1,"initiative_slug":"I-01","rests_on":[{"item_id":"it-dep","slug":"it-dep","title":"Upstream dep","status":"claimed"}],"unlocks":[{"item_id":"it-next","slug":"it-next","title":"Downstream work","status":"draft"}]}]}}
 JSON
 cat > "$T/steward_reports" <<'JSON'
-[{"report_id":"rep-1","project_id":"00000000-0000-7000-8000-000000000001","project":"p","steward":"steward-alpha","steward_identity_id":"00000000-0000-7000-8000-000000000601","recipient":"owner","summary_text":"2 landed, 1 waiting on ask","narrative":"### Summary\n- Landed `d`\n- Waiting on **A-1**","reported_at":1700000100,"mentioned_refs":[{"kind":"initiative","id":"I-01","label":"First"},{"kind":"decision","id":"80","label":"#0080"},{"kind":"incident","id":"inc-1","label":"Worker lease lapses"}]}]
+[{"report_id":"rep-1","project_id":"00000000-0000-7000-8000-000000000001","project":"p","steward":"steward:p","steward_identity_id":"00000000-0000-7000-8000-000000000601","recipient":"owner","summary_text":"2 landed, 1 waiting on ask","narrative":"### Summary\n- Landed `d`\n- Waiting on **A-1**","reported_at":1700000100,"mentioned_refs":[{"kind":"initiative","id":"I-01","label":"First"},{"kind":"decision","id":"80","label":"#0080"},{"kind":"incident","id":"inc-1","label":"Worker lease lapses"}]},{"report_id":"rep-2","project_id":"00000000-0000-7000-8000-000000000002","project":"q","steward":"steward:q","steward_identity_id":"00000000-0000-7000-8000-000000000602","recipient":"owner","summary_text":"All quiet on q","narrative":"### Assessment\nScope `q` is healthy.","reported_at":1700000050,"mentioned_refs":[]}]
 JSON
 cat > "$T/graveyard" <<'JSON'
 [{"kind":"initiative","id":"ini-old","ref":"I-00","title":"Legacy polling loop","status":"abandoned","why":"Replaced by event-driven pgmq wakes","superseded_by":"I-01","project":"p","died_at":1700000050},{"kind":"decision","id":"dec-12","ref":"#0012","title":"Ephemeral PR branches","status":"superseded","why":"Topology B direct landing eliminated PR queue contention","superseded_by":"#0013","project":null,"died_at":1700000040},{"kind":"incident","id":"inc-1","ref":"runFailed:leaseLapsed","title":"Worker lease lapses","status":"resolved","why":"Resolved by commit abc9999","superseded_by":"abc9999","project":null,"died_at":1700000030}]
@@ -736,12 +744,12 @@ code=$(curl -sS -o "$T/body" -w '%{http_code}' "http://127.0.0.1:$PORT/v1/views/
 code=$(curl -sS -o "$T/body" -w '%{http_code}' "http://127.0.0.1:$PORT/v1/views/kpi-detail.v1?kind=bogus")
 [ "$code" = 400 ] && jq -e '.error == "bad_request"' "$T/body" >/dev/null && ran_case || fail "kpi-detail.v1 invalid kind did not return 400 ($code)"
 
-# 6c2. /v1/views/steward-update.v1 (latest report + empty state)
+# 6c2. /v1/views/steward-update.v1 (latest report + per-steward reports + empty state)
 code=$(curl -sS -o "$T/body" -w '%{http_code}' "http://127.0.0.1:$PORT/v1/views/steward-update.v1")
-[ "$code" = 200 ] && jq -e '.view == "steward-update.v1" and .data.report.report_id == "rep-1" and .data.report.steward == "steward-alpha" and (.data.report.mentioned_refs | length) == 3 and .data.report.mentioned_refs[0].kind == "initiative"' "$T/body" >/dev/null && ran_case || fail "steward-update.v1 failed ($code): $(cat "$T/body")"
+[ "$code" = 200 ] && jq -e '.view == "steward-update.v1" and .data.report.report_id == "rep-1" and .data.report.steward == "steward:p" and (.data.reports | length) == 2 and (.data.report.mentioned_refs | length) == 3 and .data.report.mentioned_refs[0].kind == "initiative"' "$T/body" >/dev/null && ran_case || fail "steward-update.v1 failed ($code): $(cat "$T/body")"
 
 code=$(curl -sS -o "$T/body" -w '%{http_code}' "http://127.0.0.1:$PORT/v1/views/steward-update.v1?project=other")
-[ "$code" = 200 ] && jq -e '.view == "steward-update.v1" and .data.report == null' "$T/body" >/dev/null && ran_case || fail "steward-update.v1 empty state failed ($code): $(cat "$T/body")"
+[ "$code" = 200 ] && jq -e '.view == "steward-update.v1" and .data.report == null and (.data.reports | length) == 0' "$T/body" >/dev/null && ran_case || fail "steward-update.v1 empty state failed ($code): $(cat "$T/body")"
 
 # 6c3. /v1/views/graveyard.v1 (list, pagination, kind & q filter, bad kind -> 400)
 code=$(curl -sS -o "$T/body" -w '%{http_code}' "http://127.0.0.1:$PORT/v1/views/graveyard.v1")
@@ -868,7 +876,7 @@ code=$(curl -sS -o "$T/body" -w '%{http_code}' -X POST -H "Content-Type: applica
 code=$(curl -sS -o "$T/body" -w '%{http_code}' "http://127.0.0.1:$PORT/v1/views/chat.v1?session_id=../bad")
 [ "$code" = 400 ] && jq -e '.error == "bad_request"' "$T/body" >/dev/null && ran_case || fail "invalid session_id on chat.v1 did not return 400 ($code)"
 
-code=$(curl -sS -o "$T/body" -w '%{http_code}' -X POST -H "Content-Type: application/json" -d '{"session_id":"sess-1","steward":"steward-alpha","project":"p","text":"Hello steward"}' "http://127.0.0.1:$PORT/v1/commands/send_chat")
+code=$(curl -sS -o "$T/body" -w '%{http_code}' -X POST -H "Content-Type: application/json" -d '{"session_id":"sess-1","steward":"steward:p","project":"p","text":"Hello steward"}' "http://127.0.0.1:$PORT/v1/commands/send_chat")
 [ "$code" = 202 ] && jq -e '.accepted == true and .status == "started" and .mode == "new" and .session_id == "sess-1"' "$T/body" >/dev/null && ran_case || fail "send_chat turn 1 failed ($code): $(cat "$T/body")"
 
 for _ in $(seq 60); do
@@ -877,9 +885,9 @@ for _ in $(seq 60); do
 done
 
 code=$(curl -sS -o "$T/body" -w '%{http_code}' "http://127.0.0.1:$PORT/v1/views/chat.v1?session_id=sess-1&after_seq=0")
-[ "$code" = 200 ] && jq -e '.view == "chat.v1" and .data.session_id == "sess-1" and .data.steward == "steward-alpha" and .data.project == "p" and .data.last_seq == 4 and (.data.events | length) == 4 and .data.messages[0].text == "Hello steward" and .data.usage.prompt_tokens == 150' "$T/body" >/dev/null && ran_case || fail "chat.v1 turn 1 failed ($code): $(cat "$T/body")"
+[ "$code" = 200 ] && jq -e '.view == "chat.v1" and .data.session_id == "sess-1" and .data.steward == "steward:p" and .data.project == "p" and .data.last_seq == 4 and (.data.events | length) == 4 and .data.messages[0].text == "Hello steward" and .data.usage.prompt_tokens == 150' "$T/body" >/dev/null && ran_case || fail "chat.v1 turn 1 failed ($code): $(cat "$T/body")"
 
-code=$(curl -sS -o "$T/body" -w '%{http_code}' -X POST -H "Content-Type: application/json" -d '{"session_id":"sess-1","steward":"steward-alpha","project":"p","text":"Follow up"}' "http://127.0.0.1:$PORT/v1/commands/send_chat")
+code=$(curl -sS -o "$T/body" -w '%{http_code}' -X POST -H "Content-Type: application/json" -d '{"session_id":"sess-1","steward":"steward:p","project":"p","text":"Follow up"}' "http://127.0.0.1:$PORT/v1/commands/send_chat")
 [ "$code" = 202 ] && jq -e '.accepted == true and .status == "continued" and .mode == "continue"' "$T/body" >/dev/null && ran_case || fail "send_chat turn 2 failed ($code): $(cat "$T/body")"
 
 for _ in $(seq 60); do
@@ -899,19 +907,19 @@ assert len(rows) == 2, f"expected 2 invocations, got {len(rows)}"
 assert rows[0]["args"] == ["Hello steward"]
 assert rows[0]["LUNG_SESSION"] == "1"
 assert rows[0]["LUNG_JOURNAL"] == jpath
-assert rows[0]["LUNG_IDENTITY"] == "steward-alpha"
+assert rows[0]["LUNG_IDENTITY"] == "steward:p"
 assert rows[0]["LUNG_ORIENT_FILES"] == opath
 assert rows[0]["LUNG_JAIL_WORK_RO"] == "1"
 assert os.path.exists(opath), f"missing orient file {opath}"
 orient_text = open(opath).read()
-assert "steward-alpha" in orient_text and "project `p`" in orient_text
+assert "steward:p" in orient_text and "project `p`" in orient_text
 assert rows[1]["args"] == ["--continue", jpath, "--message", "Follow up"]
 assert rows[1]["LUNG_JOURNAL"] == jpath
 assert rows[1]["LUNG_ORIENT_FILES"] == opath
 PY
 
 code=$(curl -sS -o "$T/body" -w '%{http_code}' "http://127.0.0.1:$PORT/v1/views/chat-sessions.v1")
-[ "$code" = 200 ] && jq -e '.view == "chat-sessions.v1" and (.data.sessions | length) == 1 and .data.sessions[0].session_id == "sess-1" and .data.sessions[0].steward == "steward-alpha" and .data.sessions[0].project == "p" and .data.sessions[0].message_count == 2 and .data.sessions[0].last_seq == 8' "$T/body" >/dev/null && ran_case || fail "chat-sessions.v1 failed ($code): $(cat "$T/body")"
+[ "$code" = 200 ] && jq -e '.view == "chat-sessions.v1" and (.data.sessions | length) == 1 and .data.sessions[0].session_id == "sess-1" and .data.sessions[0].steward == "steward:p" and .data.sessions[0].project == "p" and .data.sessions[0].message_count == 2 and .data.sessions[0].last_seq == 8' "$T/body" >/dev/null && ran_case || fail "chat-sessions.v1 failed ($code): $(cat "$T/body")"
 
 curl -s -N --max-time 1 "http://127.0.0.1:$PORT/v1/views/chat.v1/stream?session_id=sess-1&after_seq=6" > "$T/sse.out" || true
 grep -q '^id: 7$' "$T/sse.out" && grep -q '^id: 8$' "$T/sse.out" && ! grep -q '^id: 6$' "$T/sse.out" && grep -q '^event: chat-event$' "$T/sse.out" && ran_case || fail "chat.v1/stream SSE failed: $(cat "$T/sse.out")"

@@ -206,9 +206,14 @@ function arrOf(v: unknown): unknown[] {
 }
 
 const SAFE_IDENT_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
+const SAFE_STEWARD_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
 
 function isSafeIdent(v: unknown): v is string {
   return typeof v === "string" && SAFE_IDENT_RE.test(v) && !v.includes("..");
+}
+
+function isSafeStewardIdent(v: unknown): v is string {
+  return typeof v === "string" && SAFE_STEWARD_RE.test(v) && !v.includes("..");
 }
 
 interface ChatSessionMeta {
@@ -324,7 +329,7 @@ async function readSessionMeta(metaPath: string): Promise<ChatSessionMeta | null
   try {
     const raw = await readFile(metaPath, "utf8");
     const parsed = JSON.parse(raw) as Partial<ChatSessionMeta>;
-    if (!isSafeIdent(parsed.session_id) || !isSafeIdent(parsed.steward)) return null;
+    if (!isSafeIdent(parsed.session_id) || !isSafeStewardIdent(parsed.steward)) return null;
     return {
       session_id: parsed.session_id,
       steward: parsed.steward,
@@ -2342,7 +2347,7 @@ left join lung.goals g on g.goal_id = ini.goal_id`;
     if (url.pathname === "/v1/views/steward-update.v1") {
       if (req.method !== "GET") return sendJson(res, 405, headers, { error: "method_not_allowed" });
       const projParam = (project ?? "").trim();
-      const sql = `with target_report as (
+      const sql = `with ranked_reports as (
   select
     sr.report_id::text as report_id,
     sr.project_id::text as project_id,
@@ -2359,78 +2364,93 @@ left join lung.goals g on g.goal_id = ini.goal_id`;
     coalesce(
       (select h.payload->>'project' from lung.project_provider_history h where h.project_id = sr.project_id order by h.recorded_at desc, h.version desc limit 1),
       nullif(sr.report_body->>'project', '')
-    ) as project_slug
+    ) as project_slug,
+    row_number() over (
+      partition by sr.project_id, coalesce(nullif(sr.report_body->>'steward', ''), sr.steward_identity_id::text)
+      order by sr.reported_at desc, sr.report_id desc
+    ) as rn
   from lung.steward_reports sr
   where (
     nullif(:'project', '') is null
     or sr.report_body->>'project' = :'project'
     or sr.project_id::text = :'project'
   )
-  order by sr.reported_at desc, sr.report_id desc
-  limit 1
+),
+latest_per_steward as (
+  select *
+  from ranked_reports
+  where rn = 1
+  order by reported_at desc, report_id desc
+),
+report_rows as (
+  select jsonb_build_object(
+    'report_id', tr.report_id,
+    'project_id', tr.project_id,
+    'project', tr.project_slug,
+    'steward', tr.steward,
+    'steward_identity_id', tr.steward_identity_id,
+    'recipient', tr.recipient,
+    'summary_text', tr.summary_text,
+    'narrative', coalesce(
+      nullif(tr.narrative_md, ''),
+      nullif(tr.report_body->>'narrative', ''),
+      nullif(tr.report_body->>'summary', ''),
+      tr.summary_text
+    ),
+    'reported_at', tr.reported_at,
+    'mentioned_refs', coalesce(
+      case when jsonb_typeof(tr.report_body->'mentioned_refs') = 'array' then tr.report_body->'mentioned_refs' else null end,
+      '[]'::jsonb
+    )
+  ) as obj
+  from latest_per_steward tr
 )
 select jsonb_build_object(
-  'report', (
-    select jsonb_build_object(
-      'report_id', tr.report_id,
-      'project_id', tr.project_id,
-      'project', tr.project_slug,
-      'steward', tr.steward,
-      'steward_identity_id', tr.steward_identity_id,
-      'recipient', tr.recipient,
-      'summary_text', tr.summary_text,
-      'narrative', coalesce(
-        nullif(tr.narrative_md, ''),
-        nullif(tr.report_body->>'narrative', ''),
-        nullif(tr.report_body->>'summary', ''),
-        tr.summary_text
-      ),
-      'reported_at', tr.reported_at,
-      'mentioned_refs', coalesce(
-        case when jsonb_typeof(tr.report_body->'mentioned_refs') = 'array' then tr.report_body->'mentioned_refs' else null end,
-        '[]'::jsonb
-      )
-    )
-    from target_report tr
-  )
+  'report', (select obj from report_rows limit 1),
+  'reports', coalesce((select jsonb_agg(obj) from report_rows), '[]'::jsonb)
 )::text`;
       const r = await runCachedPsql(JSON.stringify(["steward-update.v1", projParam]), sql, [["project", projParam]], refresh);
       if (!r.ok) return failClosed(res, headers, "steward-update.v1", r);
       const raw = objOf(r.json);
-      const rawRep = raw.report && typeof raw.report === "object" && !Array.isArray(raw.report)
-        ? (raw.report as Record<string, unknown>)
-        : null;
       const validKinds = new Set(["initiative", "decision", "incident", "item"]);
-      const report = rawRep
-        ? {
-            report_id: String(rawRep.report_id ?? ""),
-            project_id: String(rawRep.project_id ?? ""),
-            project: typeof rawRep.project === "string" && rawRep.project ? rawRep.project : null,
-            steward: String(rawRep.steward ?? rawRep.steward_identity_id ?? "steward"),
-            steward_identity_id: String(rawRep.steward_identity_id ?? ""),
-            recipient: String(rawRep.recipient ?? "owner"),
-            summary_text: String(rawRep.summary_text ?? ""),
-            narrative: String(rawRep.narrative ?? rawRep.summary_text ?? ""),
-            reported_at: typeof rawRep.reported_at === "number" ? rawRep.reported_at : 0,
-            mentioned_refs: arrOf(rawRep.mentioned_refs)
-              .map((entry) => {
-                const m = objOf(entry);
-                const kind = String(m.kind ?? "");
-                const id = String(m.id ?? "").trim();
-                const label = String(m.label ?? id).trim();
-                if (!validKinds.has(kind) || !id) return null;
-                return { kind, id, label: label || id };
-              })
-              .filter((x): x is { kind: string; id: string; label: string } => x !== null),
-          }
-        : null;
+      const normalizeReport = (entry: unknown) => {
+        if (!entry || typeof entry !== "object" || Array.isArray(entry)) return null;
+        const rawRep = entry as Record<string, unknown>;
+        return {
+          report_id: String(rawRep.report_id ?? ""),
+          project_id: String(rawRep.project_id ?? ""),
+          project: typeof rawRep.project === "string" && rawRep.project ? rawRep.project : null,
+          steward: String(rawRep.steward ?? rawRep.steward_identity_id ?? "steward"),
+          steward_identity_id: String(rawRep.steward_identity_id ?? ""),
+          recipient: String(rawRep.recipient ?? "owner"),
+          summary_text: String(rawRep.summary_text ?? ""),
+          narrative: String(rawRep.narrative ?? rawRep.summary_text ?? ""),
+          reported_at: typeof rawRep.reported_at === "number" ? rawRep.reported_at : 0,
+          mentioned_refs: arrOf(rawRep.mentioned_refs)
+            .map((mEntry) => {
+              const m = objOf(mEntry);
+              const kind = String(m.kind ?? "");
+              const id = String(m.id ?? "").trim();
+              const label = String(m.label ?? id).trim();
+              if (!validKinds.has(kind) || !id) return null;
+              return { kind, id, label: label || id };
+            })
+            .filter((x): x is { kind: string; id: string; label: string } => x !== null),
+        };
+      };
+      const rawReports = arrOf(raw.reports)
+        .map(normalizeReport)
+        .filter((x): x is NonNullable<ReturnType<typeof normalizeReport>> => x !== null);
+      const single = normalizeReport(raw.report);
+      const reports = rawReports.length > 0 ? rawReports : (single ? [single] : []);
+      const report = single ?? reports[0] ?? null;
       return sendJson(res, 200, headers, {
         view: "steward-update.v1",
         tenant,
         project: project ?? null,
         as_of_ms: nowMs,
         freshness: "live",
-        data: { report },
+        data: { report, reports },
       });
     }
 
@@ -2795,7 +2815,7 @@ data: ${JSON.stringify({ session_id: sessionId, last_seq: cursor })}
       if (!isSafeIdent(b.session_id)) {
         return sendJson(res, 400, headers, { error: "bad_request", refusal: "wrongType", detail: "invalid session_id" });
       }
-      if (!isSafeIdent(b.steward)) {
+      if (!isSafeStewardIdent(b.steward)) {
         return sendJson(res, 400, headers, { error: "bad_request", refusal: "unknownIdentity", detail: "invalid steward" });
       }
       const text = typeof b.text === "string" ? b.text.trim() : "";

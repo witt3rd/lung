@@ -80,13 +80,39 @@
   const inFlightCount = $derived(todayData?.in_flight.length ?? 0);
   const knownProjects = $derived((projectsData ?? []).map((p) => p.project));
 
+  const activeScopeNode = $derived.by(() => {
+    if (selectedScopeId) {
+      return scopeData?.nodes.find((n) => n.scope_id === selectedScopeId || n.slug === selectedScopeId) ?? null;
+    }
+    return scopeData?.selected_scope ?? scopeData?.nodes[0] ?? null;
+  });
+
+  const activeScopeSlug = $derived.by(() => {
+    if (activeScopeNode?.slug) return activeScopeNode.slug;
+    if (knownProjects.length > 0) return knownProjects[0];
+    return "fleet";
+  });
+
+  const scopeOptions = $derived.by(() => {
+    const seen = new Set<string>();
+    const out: Array<{ slug: string; label: string }> = [];
+    for (const node of scopeData?.nodes ?? []) {
+      if (!node.slug || seen.has(node.slug)) continue;
+      seen.add(node.slug);
+      out.push({ slug: node.slug, label: node.title && node.title !== node.slug ? `${node.title} (${node.slug})` : node.slug });
+    }
+    for (const proj of knownProjects) {
+      if (!proj || seen.has(proj)) continue;
+      seen.add(proj);
+      out.push({ slug: proj, label: proj });
+    }
+    return out;
+  });
+
   const scopeLabel = $derived.by(() => {
     const parts = ["Root Portfolio"];
-    const activeNode = selectedScopeId
-      ? scopeData?.nodes.find((n) => n.scope_id === selectedScopeId || n.slug === selectedScopeId)
-      : scopeData?.selected_scope;
-    if (activeNode && activeNode.kind !== "portfolio") {
-      parts.push(activeNode.title || activeNode.slug);
+    if (activeScopeNode && activeScopeNode.kind !== "portfolio") {
+      parts.push(activeScopeNode.title || activeScopeNode.slug);
     }
     if (selectedGoal) parts.push(selectedGoal.slug);
     if (selectedInitiativeSlug) parts.push(selectedInitiativeSlug);
@@ -363,7 +389,8 @@
   {client}
   open={stewardOpen}
   sessions={chatSessionsData}
-  projects={knownProjects}
+  scopes={scopeOptions}
+  activeScope={activeScopeSlug}
   seedContext={chatSeed}
   {scopeLabel}
   onClose={() => (stewardOpen = false)}

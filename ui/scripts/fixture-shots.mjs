@@ -175,7 +175,7 @@ const FIXTURES = {
         report_id: "rep-1",
         project_id: "proj-1",
         project: "lung",
-        steward: "steward-alpha",
+        steward: "steward:lung",
         steward_identity_id: "st-1",
         recipient: "owner",
         summary_text: "14 landed, 1 open ask, 1 self-healed incident",
@@ -609,24 +609,35 @@ ${decisionsCss}
               <div class="kpi-context">exact pico-USD spend</div>
             </button>
           </section>
-          <section class="panel steward-update-card">
+          <section class="panel">
             <div class="panel-head">
-              <div>
-                <h2>Latest Update from the Steward</h2>
-                <p class="muted">\${esc(rep.steward)} · \${esc(rep.project)}</p>
-              </div>
-              <button type="button" class="btn-ghost btn-sm">Ask Steward</button>
+              <div><h2>Needs You</h2><p class="muted">Open operator decisions.</p></div>
+              <span class="badge cost">\${d.needs_attention.length} open</span>
             </div>
-            <div class="steward-narrative"><div class="markdown"><p>\${esc(rep.summary_text)}</p></div></div>
+            <ul class="attention-list">
+              \${d.needs_attention.map(it => \`<li><button type="button" class="attention-row" onclick="window.__openDrawer('decision')"><span class="row-main"><span class="badge cost">\${esc(it.reason_code)}</span><span class="attention-title">\${esc(it.title)}</span></span><span class="muted mono">\${esc(it.id)}</span></button></li>\`).join("")}
+            </ul>
           </section>
           <section class="panel">
             <div class="panel-head">
-              <div><h2>Needs You</h2><p class="muted">Open asks and escalations requiring your decision.</p></div>
-              <span class="muted">\${d.needs_attention.length} open</span>
+              <div>
+                <h2>Steward Briefs</h2>
+                <p class="muted">Verbal assessment, rationale, and priorities from descendant stewards.</p>
+              </div>
+              <span class="badge insight">1 steward</span>
             </div>
-            <ul class="attention-list">
-              \${d.needs_attention.map(it => \`<li><button type="button" class="attention-row" onclick="window.__openDrawer('decision')"><span class="row-main"><span class="badge warn">\${esc(it.reason_code)}</span><span class="attention-title">\${esc(it.title)}</span></span><span class="muted mono">\${esc(it.id)}</span></button></li>\`).join("")}
-            </ul>
+            <div class="briefs-grid">
+              <article class="brief-card">
+                <div class="panel-head">
+                  <div class="brief-meta">
+                    <span class="badge insight mono">\${esc(rep.steward)}</span>
+                    <span class="badge mono">\${esc(rep.project)}</span>
+                  </div>
+                  <button type="button" class="btn-ghost btn-sm">Ask Steward</button>
+                </div>
+                <div class="insight-box"><div class="markdown"><p>\${esc(rep.summary_text)}</p></div></div>
+              </article>
+            </div>
           </section>
           <section class="panel">
             <div class="panel-head"><h2>OKR Ladder &amp; Smells</h2><span class="badge failure">\${sc.smells.length} structural smells</span></div>
@@ -721,7 +732,7 @@ ${decisionsCss}
         return \`<div class="drawer-backdrop" role="dialog" aria-modal="true" aria-label="Contextual Steward Chat">
           <div class="steward-drawer">
             <div class="panel-head"><div><span class="badge insight">Steward</span><h3>Contextual Steward Chat</h3></div><button type="button" class="btn-ghost btn-sm" onclick="window.__openDrawer(null)">Close</button></div>
-            <p class="muted">Scope: Root Portfolio</p>
+            <div class="filters"><label class="filter-field"><span>Scope</span><select><option value="lung">lung</option></select></label></div>
           </div>
         </div>\`;
       }

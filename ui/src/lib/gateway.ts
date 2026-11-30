@@ -875,6 +875,7 @@ export interface StewardUpdateReport {
 
 export interface StewardUpdateData {
   report: StewardUpdateReport | null;
+  reports: StewardUpdateReport[];
 }
 
 export type GraveyardKind = "initiative" | "decision" | "incident";
@@ -1951,36 +1952,52 @@ function decodeAskDetailData(raw: unknown): AskDetailData {
   };
 }
 
-function decodeStewardUpdateData(raw: unknown): StewardUpdateData {
-  if (!isObj(raw)) throw new GatewayError(502, "decode_error", "steward-update.v1 data must be object");
-  if (raw.report == null) return { report: null };
-  if (!isObj(raw.report)) throw new GatewayError(502, "decode_error", "steward-update.v1 report invalid");
-  const r = raw.report;
-  const mentioned_refs = asArr(r.mentioned_refs ?? [], "mentioned_refs").map((entry, idx) => {
-    if (!isObj(entry)) throw new GatewayError(502, "decode_error", `mentioned_refs[${idx}] invalid`);
-    const kind = asStr(entry.kind, `mentioned_refs[${idx}].kind`);
+function decodeStewardUpdateReport(r: Record<string, unknown>, label: string): StewardUpdateReport {
+  const mentioned_refs = asArr(r.mentioned_refs ?? [], `${label}.mentioned_refs`).map((entry, idx) => {
+    if (!isObj(entry)) throw new GatewayError(502, "decode_error", `${label}.mentioned_refs[${idx}] invalid`);
+    const kind = asStr(entry.kind, `${label}.mentioned_refs[${idx}].kind`);
     if (kind !== "initiative" && kind !== "decision" && kind !== "incident" && kind !== "item") {
       throw new GatewayError(502, "decode_error", `unknown mentioned_refs kind: ${kind}`);
     }
     return {
       kind,
-      id: asStr(entry.id, `mentioned_refs[${idx}].id`),
-      label: asStr(entry.label, `mentioned_refs[${idx}].label`),
+      id: asStr(entry.id, `${label}.mentioned_refs[${idx}].id`),
+      label: asStr(entry.label, `${label}.mentioned_refs[${idx}].label`),
     };
   });
   return {
-    report: {
-      report_id: asStr(r.report_id, "report.report_id"),
-      project_id: asStr(r.project_id, "report.project_id"),
-      project: asOptStr(r.project, "report.project"),
-      steward: asStr(r.steward, "report.steward"),
-      steward_identity_id: asStr(r.steward_identity_id, "report.steward_identity_id"),
-      recipient: asStr(r.recipient, "report.recipient"),
-      summary_text: asStr(r.summary_text, "report.summary_text"),
-      narrative: asStr(r.narrative, "report.narrative"),
-      reported_at: asNum(r.reported_at, "report.reported_at"),
-      mentioned_refs,
-    },
+    report_id: asStr(r.report_id, `${label}.report_id`),
+    project_id: asStr(r.project_id, `${label}.project_id`),
+    project: asOptStr(r.project, `${label}.project`),
+    steward: asStr(r.steward, `${label}.steward`),
+    steward_identity_id: asStr(r.steward_identity_id, `${label}.steward_identity_id`),
+    recipient: asStr(r.recipient, `${label}.recipient`),
+    summary_text: asStr(r.summary_text, `${label}.summary_text`),
+    narrative: asStr(r.narrative, `${label}.narrative`),
+    reported_at: asNum(r.reported_at, `${label}.reported_at`),
+    mentioned_refs,
+  };
+}
+
+function decodeStewardUpdateData(raw: unknown): StewardUpdateData {
+  if (!isObj(raw)) throw new GatewayError(502, "decode_error", "steward-update.v1 data must be object");
+  const reportsRaw = Array.isArray(raw.reports)
+    ? raw.reports.map((entry, idx) => {
+        if (!isObj(entry)) throw new GatewayError(502, "decode_error", `steward-update.v1 reports[${idx}] invalid`);
+        return decodeStewardUpdateReport(entry, `reports[${idx}]`);
+      })
+    : null;
+  if (raw.report == null) {
+    return {
+      report: reportsRaw && reportsRaw.length > 0 ? reportsRaw[0] : null,
+      reports: reportsRaw ?? [],
+    };
+  }
+  if (!isObj(raw.report)) throw new GatewayError(502, "decode_error", "steward-update.v1 report invalid");
+  const report = decodeStewardUpdateReport(raw.report, "report");
+  return {
+    report,
+    reports: reportsRaw && reportsRaw.length > 0 ? reportsRaw : [report],
   };
 }
 
