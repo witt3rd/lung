@@ -1,9 +1,9 @@
+import LeanJson.Compat
 import LungSpec.FleetView
 import LungSpec.PoolRowsRead
 import LungSpec.Charter
 import LungSpec.Requeue
 import LungSpec.PoolEvent
-import LungSpec.JsonBridge
 /-! # LungSpec.FleetProject: the projection from the pool's rows to the console's `FleetView` sections (decisions 0054 principle 2, 0055 consequence 4), as a pure spec
 
 `FleetView` says what a view IS (keyed sections, a delta between two views); this module says what the pool's rows MAKE of it, as
@@ -43,7 +43,7 @@ other rows' keys or values: the accepted rows and the queue, workers and trend a
 Not proved: that the store's rows are the rows the readers are given, that the caller's `Run` is the host's run record, and `Faithful` (a hypothesis of `diff_apply`, true of any row built once). Honest gaps, each a typed field the store does not yet write:
 the snapshot has no claim time (`lung.hold.at`), so a claimed row's `at` and a worker's seconds since the claim fall back on the enqueue time unless a `Run` says; a finished item with no live row has no `class`, `priority`, `deps` or `title`. -/
 namespace LungSpec.FleetProject
-open Lean LungSpec.PoolRowsRead LungSpec.FleetView
+open LeanJson.Compat LungSpec.PoolRowsRead LungSpec.FleetView
 
 /-! ## The board's states and the mapping from the pool's -/
 
@@ -138,27 +138,24 @@ def number? (j : Json) (k : String) : Except String (Option Nat) :=
   match j.getObjVal? k with
   | .error _ => .ok none
   | .ok .null => .ok none
-  | .ok _ => (number (JsonBridge.ofLean j) k).map some
+  | .ok _ => (number j k).map some
 
 /-- A live row, typed: `PoolRowsRead.snapOf` and the body's `project` (required) and `intent` (display only: absent is empty). -/
 def liveOf (j : Json) : Except String Live := do
-  let cj := JsonBridge.ofLean j
-  let s ← snapOf cj
-  let b ← record cj "body"
+  let s ← snapOf j
+  let b ← record j "body"
   return { snap := s, project := ← text b "project", intent := (← text? b "intent").getD "" }
 
 /-- A finished row, typed: `PoolRowsRead.outOf` and the body's `kind`, `landedSha`, `project`, `spentPico`, `wallS` and `what` (or `intent`; optional). A landed outcome with no `landedSha` is a landed fate with no sha. -/
 def finishedOf (j : Json) : Except String Finished := do
-  let cj := JsonBridge.ofLean j
-  let o ← outOf cj
-  let b ← record cj "body"
+  let o ← outOf j
+  let b ← record j "body"
   let kind ← text? b "kind"
   let sha ← text? b "landedSha"
   let what ← text? b "what"
   let intent ← text? b "intent"
-  let bLean ← j.getObjVal? "body"
   return { msg := o.msg, id := o.id, host := o.host, tick := o.tick, fate := fateOfEnding o.ending kind sha, project := ← text? b "project",
-           spentPico := ← number? bLean "spentPico", wallS := ← number? bLean "wallS", intent := what.orElse fun _ => intent, stages := PoolEvent.Stages.ofBody b }
+           spentPico := ← number? b "spentPico", wallS := ← number? b "wallS", intent := what.orElse fun _ => intent, stages := PoolEvent.Stages.ofBody b }
 
 /-- A landed ending carries exactly the sha the outcome named, present or absent: the reader refuses nothing for want of one. -/
 theorem fateOfEnding_landed (k : Option String) (sha : Option String) : fateOfEnding .landed k sha = .landed sha := rfl
@@ -460,7 +457,7 @@ def QueueRow.toRow (r : QueueRow) : String × Json :=
   (r.id, Json.mkObj ([("id", Json.str r.id), ("project", Json.str r.project), ("title", Json.str r.title), ("state", Json.str r.state.name),
     ("priority", num r.priority), ("class", Json.str r.cls), ("holder", optStr r.holder),
     ("deps", Json.arr (r.deps.map Json.str).toArray), ("block_kind", optStr r.blockKind), ("at", num r.«at»),
-    ("spent_pico", optNum r.spentPico), ("wall_seconds", optNum r.wallSeconds), ("landed_sha", optStr r.landedSha)] ++ (PoolEvent.stageFields r.stages).map (fun p => (p.1, JsonBridge.toLean p.2))))
+    ("spent_pico", optNum r.spentPico), ("wall_seconds", optNum r.wallSeconds), ("landed_sha", optStr r.landedSha)] ++ PoolEvent.stageFields r.stages))
 
 /-- One line of the digest, per project. Key = `project`. -/
 structure DigestLine where
@@ -1151,7 +1148,7 @@ def readLine {α : Type} (parse : Json → Except String α) (line : Except Stri
   | .error e => .error ⟨none, none, s!"not one JSON object: {e}"⟩
   | .ok j =>
     match parse j with
-    | .error e => .error ⟨(number (JsonBridge.ofLean j) "msg_id").toOption, ((record (JsonBridge.ofLean j) "body").toOption.bind fun b => (text b "project").toOption), s!"a field: {e}"⟩
+    | .error e => .error ⟨(number j "msg_id").toOption, ((record j "body").toOption.bind fun b => (text b "project").toOption), s!"a field: {e}"⟩
     | .ok a => .ok a
 
 /-- Every line, each read or refused (with its position): NOTHING is dropped and nothing aborts the rest. -/

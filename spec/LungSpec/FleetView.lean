@@ -1,4 +1,4 @@
-import Lean.Data.Json
+import LeanJson.Compat
 import Std.Data.String.ToNat
 /-! # LungSpec.FleetView: the console's typed read model and the delta between two views (decisions 0055 consequences 4 to 6, 0054 principle 2), as a pure spec
 
@@ -23,7 +23,7 @@ project; which line comes first, and what a scoreboard ranks, is NOT decided her
 What is not proved here: that the events and the queue produce these rows (the projections are a later module, wired by 0054), and that a UI applies a delta in order (the transport's contract). -/
 namespace LungSpec.FleetView
 
-open Lean (Json toJson)
+open LeanJson.Compat (Json toJson)
 
 /-- A keyed section of a view: `(key, row)` pairs; keys are distinct in a well-formed section, order carries no meaning. -/
 abbrev Section := List (String × Json)
@@ -65,7 +65,7 @@ def canonN : Nat → Json → Option String
     | .str t => some (toString t.length ++ ":" ++ t)
     | .arr es => (es.toList.mapM (canonN n)).map (fun l => "[" ++ String.intercalate "," l ++ "]")
     | .obj kv =>
-      (kv.toList.mapM (fun p => (canonN n p.2).map (fun v => toString p.1.length ++ ":" ++ p.1 ++ "=" ++ v))).map
+      (kv.entries.mapM (fun p => (canonN n p.2).map (fun v => toString p.1.length ++ ":" ++ p.1 ++ "=" ++ v))).map
         (fun l => "{" ++ String.intercalate "," l ++ "}")
 
 /-- The canonical form of a row. -/

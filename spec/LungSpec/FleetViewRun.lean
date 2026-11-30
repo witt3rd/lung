@@ -1,5 +1,4 @@
 import LeanJson.Compat
-import LungSpec.JsonBridge
 import LungSpec.FleetProject
 import LungSpec.QueueCli
 import LungSpec.QueueConn
@@ -197,17 +196,17 @@ theorem sortSec_nodupKeys (s : Section) (h : nodupKeys s) : nodupKeys (sortSec s
   exact ((sortSec_perm s).map Prod.fst).nodup_iff.2 h
 
 theorem sortSec_sorted (s : Section) : (sortSec s).Pairwise (fun a b => a.1 ≤ b.1) := by
-  have h := List.pairwise_mergeSort (le := fun a b : String × Lean.Json => decide (a.1 ≤ b.1))
+  have h := List.pairwise_mergeSort (le := fun a b : String × Json => decide (a.1 ≤ b.1))
     (fun a b c hab hbc => by simp only [decide_eq_true_eq] at *; exact String.le_trans hab hbc)
     (fun a b => by simpa using String.le_total a.1 b.1) s
   exact h.imp (fun hab => by simpa using hab)
 
 /-- Non-vacuity of the sort lemmas: a section with two keys. -/
-example : nodupKeys [("a", Lean.Json.null), ("b", Lean.Json.null)] := by decide
+example : nodupKeys [("a", Json.null), ("b", Json.null)] := by decide
 
 /-- A section as the document shows it: one `{"key":K,"row":R}` per row, in key order. -/
 def sectionJson (s : Section) : Json :=
-  Json.arr ((sortSec s).map fun p => Json.mkObj [("key", Json.str p.1), ("row", JsonBridge.ofLean p.2)]).toArray
+  Json.arr ((sortSec s).map fun p => Json.mkObj [("key", Json.str p.1), ("row", p.2)]).toArray
 
 theorem sectionJson_size (s : Section) : ∃ a, sectionJson s = Json.arr a ∧ a.size = s.length := by
   refine ⟨_, rfl, ?_⟩

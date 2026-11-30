@@ -1,4 +1,4 @@
-import Lean.Data.Json
+import LeanJson.Compat
 import LungSpec.HealthReport
 import LungSpec.QueueCli
 import LungSpec.FleetViewRun
@@ -13,7 +13,7 @@ The same pattern as `LungSpec.FleetViewRun`: the PROGRAM is this function of its
 
 Proved (each with a witness): `readAll_count`, `windowOf_end`, `windowOf_none_covers`, `windowOf_days_len`, `windowOf_zero`, `run_unreachable`, `run_prints_once`; the figures themselves are `HealthReport`'s. -/
 namespace LungSpec.HealthRun
-open Lean LungSpec.HealthReport LungSpec.FleetProject LungSpec.PoolRowsRead
+open LeanJson.Compat LungSpec.HealthReport LungSpec.FleetProject LungSpec.PoolRowsRead
 
 /-- An outcome row as the report reads it. -/
 def rowOf (j : Json) : Except String Row := do
