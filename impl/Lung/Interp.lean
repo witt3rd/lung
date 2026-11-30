@@ -7,7 +7,7 @@ import LungSpec.InterpStep
 
 Run the proved machine and answer its actions. All ordering is `hostStep` (proved); this module performs the list in order: the verifier
 and tool handlers' connections, the inbox poll, the loop, and the rebuild of a state from a journal. -/
-open LungSpec LungSpec.System Lean
+open LungSpec LungSpec.System
 
 namespace Lung.Interp
 
@@ -182,6 +182,6 @@ partial def drive (p : Profile) (e : Env) (h : Host) (report : IO.Ref (Option St
 /-- The state a journal holds: its limits, the stored texts, and the machine replayed over the recorded events. What a journal holds, and when it is
 refused, is `LungSpec.rebuild` (with `rebuild_of_write`); this only reads the header's text as the driver's `Limits`. -/
 def rebuild (entries : Array Lung.Jnl.Entry) : Except String (Lung.Limits × Array String × List SEvent × List String) :=
-  LungSpec.rebuild (LungSpec.InterpPlan.limitsOfHeader (fun j => Lung.Limits.ofJson (LungSpec.JsonBridge.toLean j))) entries
+  LungSpec.rebuild (LungSpec.InterpPlan.limitsOfHeader Lung.Limits.ofJson) entries
 
 end Lung.Interp

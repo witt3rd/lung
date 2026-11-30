@@ -1,3 +1,4 @@
+import LeanJson.Compat
 import LungSpec
 import Lung.Limits
 /-! # The interpreter's decisions, as the handlers made them before the spec decided (`LungSpec.InterpPlan`, `LungSpec.LogFile`)
@@ -7,7 +8,7 @@ those of `Interp.poll`, `runGate`, `runCall` and `Jnl.fileLog` before. This suit
 every case that matters: listings with repeats, recorded ids, stop ids and empty text; every verdict and every store answer; every outcome of a call; files with and
 without a torn tail; headers that are and are not limits. Test code: not part of what `lung-agent` executes. -/
 namespace Lung.InterpPlanCheck
-open Lean LungSpec LungSpec.System LungSpec.InterpPlan
+open LeanJson.Compat LungSpec LungSpec.System LungSpec.InterpPlan
 
 /-- An event as its JSON line (the machine's events have no `BEq`; the codec is injective: `sevent_roundtrip`). -/
 def ev (e : SEvent) : String := (SEvent.toJson e).compress
@@ -110,13 +111,12 @@ def selfTest : IO UInt32 := do
   if LogFile.tearText != "{\"k\":\"ev\",\"e\":{\"k\":\"ti" then fail "tear text"; bad := bad + 1
   -- the header: limits, not JSON, JSON that is not limits
   let good := (Lung.Limits.toJson {}).compress
-  let ofCompat := fun j => Lung.Limits.ofJson (LungSpec.JsonBridge.toLean j)
   for hj in [good, "not json", "{}", "[1]", ""] do
     n := n + 1
     let old := (Json.parse hj).toOption.bind Lung.Limits.ofJson
-    let new := limitsOfHeader ofCompat hj
+    let new := limitsOfHeader Lung.Limits.ofJson hj
     if (old.map fun l => (Lung.Limits.toJson l).compress) != (new.map fun l => (Lung.Limits.toJson l).compress) then fail s!"header {repr hj}"; bad := bad + 1
-  if (limitsOfHeader ofCompat good).isNone || (limitsOfHeader ofCompat "not json").isSome then fail "header values"; bad := bad + 1
+  if (limitsOfHeader Lung.Limits.ofJson good).isNone || (limitsOfHeader Lung.Limits.ofJson "not json").isSome then fail "header values"; bad := bad + 1
   if bad == 0 then IO.println s!"interp plans (poll, gate, call, file, header): {n} cases, byte-identical to the old handlers"
   pure bad.toUInt32
 

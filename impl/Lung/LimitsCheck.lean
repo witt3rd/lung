@@ -1,3 +1,4 @@
+import LeanJson.Compat
 import LungSpec
 /-! # The limits of a run as `Limits.lean` decided them before the spec did (`LungSpec.RunLimits`)
 
@@ -5,7 +6,7 @@ The theorems say the environment's window wins, the provider is asked only when 
 defaults and the order are those of `resolveLimits`, `discoverWindow` and `Limits.ofJson` as they stood. This suite writes the old code out (`old*`: the oracle) and compares
 the spec's functions with it over the environments, headers and provider answers a run meets. Test code: not part of what `lung-agent` executes. -/
 namespace Lung.LimitsCheck
-open Lean LungSpec.RunLimits
+open LeanJson.Compat LungSpec.RunLimits
 
 /-- `Limits.ofJson` as it was, **plus the members later changes added**: the two cost weights (a header records them; an older one reads the defaults, `LungSpec.Policy.cachedPerMilleDefault`
 and `outputPerMilleDefault`), the cache marker's setting (`cache`, `LungSpec.CacheMark`: absent in an older header, so it reads as no marker) and the money settings
@@ -19,7 +20,7 @@ def oldOfJson (j : Json) : Option Limits := do
          cachedPerMille := (n "cost_cached_per_mille").getD LungSpec.Policy.cachedPerMilleDefault,
          outputPerMille := (n "cost_output_per_mille").getD LungSpec.Policy.outputPerMilleDefault,
          maxTokens := n "max_tokens", reasoning := (j.getObjVal? "reasoning").toOption.bind (·.getStr?.toOption),
-         cache := (j.getObjVal? "cache").toOption.bind (·.getStr?.toOption), spend := LungSpec.RunLimits.spendOf (LungSpec.JsonBridge.ofLean j) }
+         cache := (j.getObjVal? "cache").toOption.bind (·.getStr?.toOption), spend := LungSpec.RunLimits.spendOf j }
 
 /-- `Limits.toJson` as it was, **plus the members later changes added**: the header now says what a cached and an output token cost, and which cache marker the run's requests carry. -/
 def oldToJson (l : Limits) : Json :=
@@ -32,7 +33,7 @@ def oldToJson (l : Limits) : Json :=
     ("cache", match l.cache with | some s => Json.str s | none => Json.null),
     -- the money settings (decision 0032, this change's): allowance, fuse and prices, written as the spec's
     -- `LungSpec.RunLimits.spendJson` writes them and read back by `spendOf` (the oracle reads none: off is the old header)
-    ("spend", match l.spend with | some s => LungSpec.JsonBridge.toLean (LungSpec.RunLimits.spendJson s) | none => Json.null)]
+    ("spend", match l.spend with | some s => LungSpec.RunLimits.spendJson s | none => Json.null)]
 
 /-- `resolveLimits` as it was, over the environment and what the provider said when it was asked (`prov` is only read when no window was named, as the old code only asked then). -/
 def oldResolve (env : String → Option String) (prov : Option Nat) : Limits :=
@@ -115,8 +116,7 @@ def selfTest : IO UInt32 := do
     match Json.parse h with
     | .error _ => pure ()
     | .ok j =>
-      let jc := LungSpec.JsonBridge.ofLean j
-      if (oldOfJson j).map (·.toJson.compress) != (Limits.ofJson jc).map (·.toJson.compress) || ((oldOfJson j).isSome != (Limits.ofJson jc).isSome) then
+      if (oldOfJson j).map (·.toJson.compress) != (Limits.ofJson j).map (·.toJson.compress) || ((oldOfJson j).isSome != (Limits.ofJson j).isSome) then
         fail s!"header {h}: differs"; bad := bad + 1
   for l in [({} : Limits), { window := 1, budget := 0, maxTokens := some 0 }, { maxTokens := some 5, windowFrom := "the provider's model list", followCap := 0 }] do
     n := n + 1

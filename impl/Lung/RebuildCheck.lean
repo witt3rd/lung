@@ -1,3 +1,4 @@
+import LeanJson.Compat
 import Lung.Interp
 import Lung.Instances
 /-! # Rebuild and the inbox kind, pinned against the code they replaced (decision 0007: the deciding code moved into the spec)
@@ -8,7 +9,7 @@ the move, and a replay of an old journal must not change by accident. This suite
 what `lung-agent` executes) and compares it with the live `Lung.Interp.rebuild` over EVERY journal of up to four records drawn from every kind of record
 (good and bad headers, stored texts in order, gapped and repeated, events with and without an inbox id, queue records), and the inbox rules over every id shape. -/
 namespace Lung.RebuildCheck
-open LungSpec LungSpec.System Lean
+open LungSpec LungSpec.System LeanJson.Compat
 
 /-- The handler's `rebuild` as it was before the move, verbatim. -/
 def oldRebuild (entries : Array Lung.Jnl.Entry) : Except String (Lung.Limits × Array String × List SEvent × List String) := do
