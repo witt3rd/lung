@@ -786,34 +786,52 @@ async function resolveLocalWorkerJournal(lungHome: string, itemId: string): Prom
 }
 
 function buildRemoteJournalTailCmd(itemId: string, afterSeq: number): string {
-  // itemId is already validated by isSafeIdent, afterSeq by non-negative integer check
+  // itemId is already validated by isSafeIdent, afterSeq by non-negative integer check.
+  // Check both ~/.lung/pgmq/runs (pool/loop LUNG_HOME) and ~/.lung/runs, prefer ~/.lung/pool/bin/lung-agent,
+  // and pass LUNG_HOME="$scratch/home" when present so the run's own journal.key verifies the signature.
+  const py = [
+    "import json, os, re, sys",
+    "j = sys.argv[1]",
+    "rx = re.compile(r'^[0-9a-f]{64}$')",
+    "for l in sys.stdin:",
+    "    l = l.strip()",
+    "    if not l: continue",
+    "    ev = json.loads(l)",
+    "    if ev.get('kind') == 'thinking' and not ev.get('text'):",
+    "        d = ev.get('digest') or ev.get('sha256') or ''",
+    "        if rx.match(d):",
+    "            p = os.path.join(j + '.reasoning', d)",
+    "            if os.path.isfile(p): ev['text'] = open(p, encoding='utf-8').read()",
+    "    print(json.dumps(ev))",
+  ].join("\n");
+  const pyB64 = Buffer.from(py, "utf8").toString("base64");
   return [
     "sh -c '",
     `id="${itemId}"; after=${afterSeq}; `,
-    'home="${LUNG_HOME:-$HOME/.lung}"; ',
-    'rundir="$home/runs/$id"; ',
-    'scratch=""; [ -r "$rundir/scratch" ] && scratch=$(tr -d "\r\n" < "$rundir/scratch"); ',
-    'branch=""; [ -r "$rundir/branch" ] && branch=$(tr -d "\r\n" < "$rundir/branch"); ',
+    'rundir=""; ',
+    'for base in "${LUNG_HOME:-$HOME/.lung}" "$HOME/.lung/pgmq" "$HOME/.lung"; do ',
+    '[ -d "$base/runs/$id" ] && { rundir="$base/runs/$id"; break; }; ',
+    'done; ',
+    'scratch=""; [ -n "$rundir" ] && [ -r "$rundir/scratch" ] && scratch=$(tr -d "\r\n" < "$rundir/scratch"); ',
+    'branch=""; [ -n "$rundir" ] && [ -r "$rundir/branch" ] && branch=$(tr -d "\r\n" < "$rundir/branch"); ',
     'case "$branch" in agent/*) tid="${branch#agent/}" ;; *) tid="$id" ;; esac; ',
     'j=""; ',
     'for cand in ',
     '"${scratch:+$scratch/journals/task-$tid.journal}" ',
     '"${scratch:+$scratch/journals/task-$id.journal}" ',
-    '"$home/kept/$id/journals/task-$tid.journal" ',
-    '"$home/kept/$id/journals/task-$id.journal" ',
-    '"$home/journals/task-$id.journal"; do ',
+    '"$HOME/.lung/kept/$id/journals/task-$tid.journal" ',
+    '"$HOME/.lung/kept/$id/journals/task-$id.journal" ',
+    '"$HOME/.lung/pgmq/kept/$id/journals/task-$tid.journal" ',
+    '"$HOME/.lung/pgmq/kept/$id/journals/task-$id.journal" ',
+    '"$HOME/.lung/journals/task-$id.journal"; do ',
     '[ -n "$cand" ] && [ -f "$cand" ] && { j="$cand"; break; }; ',
     'done; ',
     '[ -n "$j" ] || exit 3; ',
     'bin="${LUNG_AGENT_BIN:-}"; ',
-    '[ -n "$bin" ] || { command -v lung-agent >/dev/null 2>&1 && bin="lung-agent" || bin="$HOME/.local/bin/lung-agent"; }; ',
-    '"$bin" chat-events "$j" --after "$after" | ',
-    'if command -v python3 >/dev/null 2>&1; then python3 -c ',
-    '"import json, os, re, sys; j=sys.argv[1]; rx=re.compile(r\"^[0-9a-f]{64}$\"); ',
-    'for l in sys.stdin:\n l=l.strip()\n if not l: continue\n ev=json.loads(l)\n ',
-    ' if ev.get(\"kind\")==\"thinking\" and not ev.get(\"text\"):\n  d=ev.get(\"digest\") or ev.get(\"sha256\") or \"\"\n  ',
-    'if rx.match(d):\n   p=os.path.join(j+\".reasoning\", d)\n   if os.path.isfile(p): ev[\"text\"]=open(p,encoding=\"utf-8\").read()\n ',
-    ' print(json.dumps(ev))" "$j"; else cat; fi',
+    '[ -n "$bin" ] || { [ -x "$HOME/.lung/pool/bin/lung-agent" ] && bin="$HOME/.lung/pool/bin/lung-agent" || { command -v lung-agent >/dev/null 2>&1 && bin="lung-agent" || bin="$HOME/.local/bin/lung-agent"; }; }; ',
+    'jhome=""; [ -n "$scratch" ] && [ -f "$scratch/home/journal.key" ] && jhome="$scratch/home"; ',
+    'if [ -n "$jhome" ]; then LUNG_HOME="$jhome" "$bin" chat-events "$j" --after "$after"; else "$bin" chat-events "$j" --after "$after"; fi | ',
+    `if command -v python3 >/dev/null 2>&1; then python3 -c "import base64,sys; exec(base64.b64decode('${pyB64}').decode())" "$j"; else cat; fi`,
     "'",
   ].join("");
 }
