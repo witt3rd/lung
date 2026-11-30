@@ -831,7 +831,7 @@ function buildRemoteJournalTailCmd(itemId: string, afterSeq: number): string {
     '[ -n "$bin" ] || { [ -x "$HOME/.lung/pool/bin/lung-agent" ] && bin="$HOME/.lung/pool/bin/lung-agent" || { command -v lung-agent >/dev/null 2>&1 && bin="lung-agent" || bin="$HOME/.local/bin/lung-agent"; }; }; ',
     'jhome=""; [ -n "$scratch" ] && [ -f "$scratch/home/journal.key" ] && jhome="$scratch/home"; ',
     'if [ -n "$jhome" ]; then LUNG_HOME="$jhome" "$bin" chat-events "$j" --after "$after"; else "$bin" chat-events "$j" --after "$after"; fi | ',
-    `if command -v python3 >/dev/null 2>&1; then python3 -c "import base64,sys; exec(base64.b64decode('${pyB64}').decode())" "$j"; else cat; fi`,
+    `if command -v python3 >/dev/null 2>&1; then python3 -c "import base64,sys; exec(base64.b64decode(sys.argv[2]).decode())" "$j" "${pyB64}"; else cat; fi`,
     "'",
   ].join("");
 }
