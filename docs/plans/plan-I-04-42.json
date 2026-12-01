@@ -1,0 +1,22 @@
+{
+  "initiative_id": "daf76b5a-8ece-46cf-8498-57033e894a7c",
+  "initiative_slug": "I-04",
+  "assessment": {
+    "current_state": "Waves 0-4, 6-8, and 10-41 cover pure-Lean *Check.lean deletions, pure-Lean selfTest removals/extractions, JailGolden grid trimming, Spend/Judge/Jnl umbrella removals, dead/duplicate Roles/LogFile spec deletions, FinishCheck verifierLines deletion (landed), CheckRunner extraction (landed), InstancesCheck pinned oracle deletion (landed), per-area Registry<Area>/lung-check-<area> splitting (pending wave 37), and .land/areas.json splits through wave 41. One delta-selection gap blocks wave 37's per-area check executables: in scripts/select-tests.py (176L), Tree.__init__ only synthesizes the gitignored `Lung.Registry` aggregate and not the per-area `Lung.Registry<Area>` roots that `i04-w37-lakefile-per-area-check-exes` adds to lakefile.lean. Because `impl/Lung/Registry<Area>.lean` is gitignored (`i04-w37-gen-aggregates-per-area-registries`), `all(r in self.mod for r in self.exes.values())` in Tree.__init__ will evaluate to False, breaking scripts/test_select_tests.sh (`Tree.ok is False on real repo`) and forcing delta selection to fall back to all tests.",
+    "rationale": "Updating scripts/select-tests.py to synthesize any gitignored `Lung.Registry*` executable root declared in lakefile.lean (and excluding `Registry*.lean` from `reg` discovery), alongside adding a scratch-repo regression case in scripts/test_select_tests.sh, prevents wave 37's `lung-check-<area>` executables from breaking `Tree.ok` and delta selection. Both files are file-disjoint from all pending waves 30-41.",
+    "priorities": "P0: synthesize gitignored `Lung.Registry*` exe roots in scripts/select-tests.py and verify `Tree.ok` with a gitignored per-area `RegistryFoo.lean` exe in scripts/test_select_tests.sh before wave 37's lakefile.lean change lands.",
+    "risks": "Minimal: scripts/select-tests.py and scripts/test_select_tests.sh are file-disjoint from all pending waves 30-41, and `scripts/test_select_tests.sh` tests both the real repo and a scratch repo with gitignored `RegistryFoo.lean`."
+  },
+  "items": [
+    {
+      "slug": "i04-w42-select-tests-synthesize-area-registries",
+      "title": "Area split P0 (select-tests): synthesize gitignored Lung.Registry* exe roots in scripts/select-tests.py and add per-area registry regression test in scripts/test_select_tests.sh",
+      "files": [
+        "scripts/select-tests.py",
+        "scripts/test_select_tests.sh"
+      ],
+      "deps": [],
+      "priority": 1
+    }
+  ]
+}
