@@ -6,6 +6,7 @@ import LungSpec.JudgeRun
 import LungSpec.JudgeWire
 import LungSpec.OrchJudge
 import LungSpec.JudgeSteps
+import LungSpec.Agent
 /-! # CallProgress: a provider that has gone quiet is a PROGRESS DECISION, not a timer
 
 **The measured cause (2026-11-22).** A run made 58 successful model calls and then a call of about 200,000 tokens got no first byte within a FIXED deadline, twice, and the run ended `blocked(providerStall)`: 26 minutes of good work
@@ -498,6 +499,140 @@ theorem bound_on (supplied : UInt32) : bound true supplied = JudgeRun.maxDeadlin
 
 /-- Non-vacuity: the two can differ (a 90 s deadline is not the largest word). -/
 example : bound true 90000 ≠ bound false 90000 := by decide +kernel
+
+/-! ## Handler-boundary decisions (all pure, total, proved) -/
+
+/-- **Initial session** for a watched model call. -/
+def Session.initial : Session := ⟨"", "", 0, 0, 0⟩
+
+/-- **Build an observation** from the elapsed time, request size, and kind (unobservable substrate fields stay `none`). -/
+def obsOf (sinceSendMs reqBytes : Nat) (kind : Kind) : Obs :=
+  { sinceSendMs, reqBytes, kind }
+
+/-- **Record a completed latency sample** at the end of the history. -/
+def appendSample (h : List Sample) (k : Kind) (ms : Nat) : List Sample :=
+  h ++ [⟨k, ms⟩]
+
+/-- Every previously observed sample stays in the extended history (for `moment_mono_history`). -/
+theorem appendSample_subset (h : List Sample) (k : Kind) (ms : Nat) :
+    ∀ s ∈ h, s ∈ appendSample h k ms := by
+  intro s hs
+  exact List.mem_append_left [⟨k, ms⟩] hs
+
+/-- **What `watch` does at a step**: `none` when no similar call was observed yet (wait for the task); `some (some dt)` to sleep `dt` ms until the moment; `some none` when the moment is due (ask the judge). -/
+def dueWait (h : List Sample) (k : Kind) (asked since : Nat) : Option (Option Nat) :=
+  match moment h k asked with
+  | none => none
+  | some m => if since < m then some (m - since) else some none
+
+/-- **No similar call observed yet: wait for the task.** -/
+theorem dueWait_empty (h : List Sample) (k : Kind) (a s : Nat) (he : similar k h = []) :
+    dueWait h k a s = none := by
+  simp [dueWait, moment_empty h k a he]
+
+/-- **Every wait duration returned by `dueWait` is strictly positive.** -/
+theorem dueWait_wait_pos (h : List Sample) (k : Kind) (a s dt : Nat)
+    (hw : dueWait h k a s = some (some dt)) : 0 < dt := by
+  unfold dueWait at hw
+  cases hm : moment h k a with
+  | none => simp [hm] at hw
+  | some m =>
+    simp only [hm] at hw
+    split at hw
+    · simp only [Option.some.injEq] at hw
+      subst hw
+      exact Nat.sub_pos_of_lt ‹s < m›
+    · simp at hw
+
+/-- **`dueWait` returns `some none` iff `due` is true.** -/
+theorem dueWait_due_iff (h : List Sample) (k : Kind) (a s : Nat) :
+    dueWait h k a s = some none ↔ due h k a s = true := by
+  unfold dueWait due
+  cases hm : moment h k a with
+  | none => simp
+  | some m =>
+    simp only
+    split
+    · rename_i hlt
+      simp [Nat.not_le.mpr hlt]
+    · rename_i hnlt
+      simp [Nat.le_of_not_lt hnlt]
+
+/-- **Whether a move resends the request** (abandons the current attempt and starts a fresh one on the returned session). -/
+def isResend : Move → Bool
+  | .resend _ => true
+  | _ => false
+
+theorem isResend_true_iff (m : Move) : isResend m = true ↔ ∃ s, m = .resend s := by
+  cases m <;> simp [isResend]
+
+theorem isResend_judged_iff (s : Session) (a : JudgeAnswer) :
+    isResend (move s (.judged a)) = true ↔ a = .stuck := by
+  cases a <;> simp [isResend, move, table]
+
+/-- **What a watched call does on a classified provider failure**: if `move` resumes (`isTransient f.cls`), returns `some (sess', record, delayMs)` with the updated session, the typed audit record, and the retry backoff in ms; otherwise `none` (the failure closes as before). -/
+def onFailure (sess : Session) (f : ProviderFailure) : Option (Session × Json × Nat) :=
+  match move sess (.failed f.cls) with
+  | .resend sess' => some (sess', transportRecord f.cls sess', retryDelay (sess'.transportFailures - 1) f)
+  | _ => none
+
+/-- **A transient failure resumes the session with its audit record and retry backoff.** -/
+theorem onFailure_transient (sess : Session) (f : ProviderFailure) (h : isTransient f.cls = true) :
+    onFailure sess f = some (resumeTransport sess, transportRecord f.cls (resumeTransport sess), retryDelay sess.transportFailures f) := by
+  simp [onFailure, move, h, resumeTransport]
+
+/-- **A non-transient failure returns `none` (never resumes).** -/
+theorem onFailure_non_transient (sess : Session) (f : ProviderFailure) (h : isTransient f.cls = false) :
+    onFailure sess f = none := by
+  simp [onFailure, move, h]
+
+/-- **Every retry delay from `onFailure` is bounded by `retryDelay`'s 120 s ceiling.** -/
+theorem onFailure_delay_le (sess : Session) (f : ProviderFailure) (s' : Session) (rec : Json) (ms : Nat)
+    (h : onFailure sess f = some (s', rec, ms)) : ms ≤ 120000 := by
+  unfold onFailure at h
+  cases hm : move sess (.failed f.cls) with
+  | resend s'' =>
+    simp only [hm, Option.some.injEq, Prod.mk.injEq] at h
+    rcases h with ⟨_, _, rfl⟩
+    exact retryDelay_le _ f
+  | waitMore => simp [hm] at h
+  | answered => simp [hm] at h
+  | stop _ => simp [hm] at h
+
+/-- **What a watched call does on a reply-decode error**: `"empty reply"` is a transient `.output` failure and resumes the session with backoff; any other decode error fails (`none`). -/
+def onDecodeError (sess : Session) (err : String) : Option (Session × Json × Nat) :=
+  if err == "empty reply" then onFailure sess ⟨.output, none⟩
+  else none
+
+/-- **An `"empty reply"` decode error resumes as a transient `.output` failure.** -/
+theorem onDecodeError_empty (sess : Session) :
+    onDecodeError sess "empty reply" =
+      some (resumeTransport sess, transportRecord .output (resumeTransport sess), retryDelay sess.transportFailures ⟨.output, none⟩) := by
+  simp [onDecodeError, onFailure_transient sess ⟨.output, none⟩ (by decide)]
+
+/-- **Any other decode error is not retried.** -/
+theorem onDecodeError_other (sess : Session) (err : String) (h : err ≠ "empty reply") :
+    onDecodeError sess err = none := by
+  simp [onDecodeError, h]
+
+/-- **How `chatReplyW` dispatches**: when `LUNG_CALL_PROGRESS=1`, `Except.ok Session.initial` (watched); otherwise `Except.error (bound false supplied)` (legacy deadline). -/
+def dispatch (v : Option String) (supplied : UInt32) : Except UInt32 Session :=
+  if enabledOf v then .ok Session.initial
+  else .error (bound false supplied)
+
+theorem dispatch_on (supplied : UInt32) : dispatch (some "1") supplied = .ok Session.initial := rfl
+
+theorem dispatch_off (v : Option String) (supplied : UInt32) (h : v ≠ some "1") :
+    dispatch v supplied = .error (bound false supplied) := by
+  simp [dispatch, enabledOf, h]
+
+/-- Non-vacuity witnesses for handler-boundary decisions. -/
+example : dueWait [⟨.turn, 45000⟩] .turn 0 10000 = some (some 35001) := by decide
+example : dueWait [⟨.turn, 45000⟩] .turn 0 45001 = some none := by decide
+example : isResend (move Session.initial (.judged .stuck)) = true ∧ isResend (move Session.initial (.judged .progressing)) = false := by decide
+example : (onFailure Session.initial ⟨.transport, none⟩).isSome = true ∧ onFailure Session.initial ⟨.auth, none⟩ = none := by decide
+example : (onDecodeError Session.initial "empty reply").isSome = true ∧ onDecodeError Session.initial "bad json" = none := by decide
+example : dispatch (some "1") 90000 = .ok Session.initial ∧ dispatch none 90000 = .error 90000 := ⟨rfl, rfl⟩
 
 end CallProgress
 end LungSpec
