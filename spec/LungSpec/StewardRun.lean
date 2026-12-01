@@ -1064,7 +1064,7 @@ def run {m : Type → Type} [Monad m] (p : Ports m) (wakeRaw : String) (mode : S
   let landedEarlier := itemMetas.filterMap fun m => if m.status == "landed" then some m.entry.id else none
   let blockedEarlier := itemMetas.filterMap fun m => if m.status == "blocked" then some m.entry.id else none
   let itemQueued := itemMetas.filterMap fun m => if m.status == "queued" || m.status == "claimed" then some m.entry.id else none
-  let queued := snapQueued ++ itemQueued ++ healed
+  let queued := (snapQueued ++ itemQueued ++ healed).eraseDups
   let activeEntries := itemMetas.filterMap fun m => if m.initiativeActive && m.status == "ready" then some m.entry else none
 
   let charter : Charter.Charter := ⟨wi.projectId, "db", some wi.wake.steward, budget, [], ⟨[]⟩, 1⟩
