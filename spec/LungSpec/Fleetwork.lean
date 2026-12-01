@@ -1,5 +1,4 @@
 import LungSpec.Chief
-import LungSpec.Roles
 /-! # The shape of the fleet, as theorems (rung-fleet props 2, 3 and 5)
 
 * the ladder's edges: a task moves only along declared edges, so a skipped transition is not a transition;
