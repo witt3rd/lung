@@ -1,0 +1,70 @@
+{
+  "initiative_id": "5496b870-d6bb-4038-87fc-55b8b1140678",
+  "initiative_slug": "I-06",
+  "assessment": {
+    "current_state": "All 8 items from plan-I-06-0 have landed or been superseded: pool/migrations/0011_limits_allowances.json, 0012_identities_profiles.json, and 0013_runs_holds_scoreboard.json are on main; LungSpec.Doctor.requiredMigrations and pool/plan-conformance.sh cover 0001..0013; unwired specs LungSpec.CharterDb and LungSpec.AllowanceLedger are landed; and docs/backlog/10-mesh-telemetry.json + impl/Lung/BacklogCheck.lean are deleted. Remaining offline conversion gaps on main: (1) LungSpec.CharterDb is unwired: no impl/Lung/CharterDb.lean port, no `lung-queue charters [--json | import]` CLI command, no DB-backed charter reader in FleetViewRun/FleetPublish, and docs/charters/*.json (17 files) + impl/Lung/CharterCheck.lean remain on disk; (2) no unwired LungSpec.IdentityDb spec exists yet to decode lung.agent_profiles / lung.identities / lung.scope_assignments and import mesh.json (impl/Lung/WorkMain.lean still reads LUNG_MESH / ~/.lung/mesh.json); (3) no unwired LungSpec.HoldsRunsDb spec exists yet to model lung.runs, lung.holds, and lung.publish_cursors (replacing pool.off/queue.off files, local run-dir markers, and fleet-published.json); (4) no unwired LungSpec.StatePort / StatePortCheck reference-model spec exists yet for unified fail-closed Postgres port contracts; and (5) impl/Lung/AllowanceLedgerDb.lean does not yet exist to bind LungSpec.AllowanceLedger CAS reserve/settle/release to Postgres (before retiring impl/Lung/Breaker.lean's calls.log).",
+    "rationale": "With 0011..0013 migrations, Doctor sync, CharterDb spec, and AllowanceLedger spec landed, the next ~150-line, file-disjoint, offline wave advances both remaining tracks (0080 conversion + config move): (a) wire LungSpec.CharterDb in two small steps\u2014first add the thin I/O port impl/Lung/CharterDb.lean, then wire `lung-queue charters [--json | import]` into QueueCli / PoolQueue (only after I-03's serialized PoolQueue.lean items or carefully scoped) and switch CharterCheck / docs/charters/*.json; WAIT: because I-03 owns impl/Lung/PoolQueue.lean in plan-I-03-2, we keep impl/Lung/CharterDb.lean and impl/Lung/AllowanceLedgerDb.lean decoupled or separate from PoolQueue.lean where possible, and serialize any PoolQueue.lean / QueueCli.lean wiring cleanly; (b) add the missing unwired specs from state-db/plan.md & everything-else.md: LungSpec.IdentityDb (for 0012_identities_profiles), LungSpec.HoldsRunsDb (for 0013_runs_holds_scoreboard: runs, holds, publish_cursors), and LungSpec.StatePort (typed fail-closed port contract + in-memory reference model); and (c) add thin DB port impl/Lung/CharterDb.lean (using Lung.PoolQueue.Conn / run) and impl/Lung/AllowanceLedgerDb.lean (CAS-fenced SQL over lung.allowance_ledger) plus a dedicated process-boundary test script `scripts/test_charters_db.sh` once wired. Applying plan.sql/pgroll to the live pool database and importing the live register remain host/operator actions outside offline worker sandboxes.",
+    "priorities": "P0: (1) add unwired LungSpec.IdentityDb spec (decodes lung.agent_profiles / lung.identities / lung.scope_assignments and imports mesh.json); (2) add unwired LungSpec.HoldsRunsDb spec (models lung.runs, lung.holds, lung.publish_cursors replacing pool.off/queue.off and fleet-published.json); (3) add unwired LungSpec.StatePort spec (typed fail-closed StatePort interface + pure in-memory reference model); (4) add thin I/O port impl/Lung/CharterDb.lean over LungSpec.CharterDb and impl/Lung/AllowanceLedgerDb.lean over LungSpec.AllowanceLedger; P1: (5) wire `lung-queue charters [--json | import]` into QueueCli.lean and PoolQueue.lean with scripts/test_charters_db.sh; (6) retire docs/charters/*.json and file-based impl/Lung/CharterCheck.lean after FleetViewRun switches to DB charters.",
+    "risks": "Worker sandboxes are offline and cannot connect to the live pool Postgres or run `lung-queue register import` against live data; all items in this wave are offline-verifiable via `lake build` + `lung-check` + `scripts/tier1.sh`. impl/Lung/PoolQueue.lean is also touched by I-03 (plan-I-03-2); keeping `i06-charters-cli-wire` focused on QueueCli.lean + PoolQueue.lean and independent of the unwired spec/port items avoids blocking the parallel unwired-spec and thin-port items. Deleting docs/charters/*.json is held out of this wave until `FleetViewRun` and `scripts/test_fleet_view.sh` switch from reading `docs/charters/` to DB charters, preventing Tier 1 test breakage."
+  },
+  "items": [
+    {
+      "slug": "i06-identity-db-spec",
+      "title": "State in DB (I-06): add unwired LungSpec.IdentityDb spec for decoding lung.agent_profiles, lung.identities, and lung.scope_assignments and importing mesh.json",
+      "files": [
+        "spec/LungSpec/IdentityDb.lean"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i06-holds-runs-db-spec",
+      "title": "State in DB (I-06): add unwired LungSpec.HoldsRunsDb spec for lung.runs, lung.holds, and lung.publish_cursors (replacing pool.off/queue.off and fleet-published.json)",
+      "files": [
+        "spec/LungSpec/HoldsRunsDb.lean"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i06-state-port-spec",
+      "title": "State in DB (I-06): add unwired LungSpec.StatePort spec with typed fail-closed port contract, error taxonomy, and pure in-memory reference model",
+      "files": [
+        "spec/LungSpec/StatePort.lean"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i06-charter-db-port",
+      "title": "State in DB (I-06): add thin Postgres I/O port impl/Lung/CharterDb.lean over LungSpec.CharterDb (readCharters, upsertCharters, importDir)",
+      "files": [
+        "impl/Lung/CharterDb.lean"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i06-allowance-ledger-db-port",
+      "title": "State in DB (I-06): add thin Postgres CAS port impl/Lung/AllowanceLedgerDb.lean over LungSpec.AllowanceLedger (reserve, settle, release with version fencing)",
+      "files": [
+        "impl/Lung/AllowanceLedgerDb.lean"
+      ],
+      "deps": [],
+      "priority": 1
+    },
+    {
+      "slug": "i06-charters-cli-wire",
+      "title": "State in DB (I-06): wire `lung-queue charters [--json | import]` into LungSpec.QueueCli, impl/Lung/PoolQueue.lean, and scripts/test_charters_db.sh",
+      "files": [
+        "spec/LungSpec/QueueCli.lean",
+        "impl/Lung/PoolQueue.lean",
+        "scripts/test_charters_db.sh"
+      ],
+      "deps": [
+        "i06-charter-db-port"
+      ],
+      "priority": 1
+    }
+  ]
+}
