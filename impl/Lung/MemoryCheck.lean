@@ -1,3 +1,4 @@
+import LeanJson.Compat
 import LungSpec.MemoryWire
 import LungSpec.MemoryPlan
 import LungSpec.MemoryRun
@@ -156,7 +157,7 @@ def toolClauses (m : Mutant) : IO (List String) := do
   let hookRuns ← IO.mkRef 0
   let search := Lung.Memory.searchPort conn (cfg) append
   let retain := Lung.Memory.retainPort conn (cfg) "run-t" count put append (hookRuns.modify (· + 1))
-  let q (k v : String) : String := (Json.mkObj [(k, v)]).compress
+  let q (k v : String) : String := (LeanJson.Compat.Json.mkObj [(k, v)]).compress
   let cobj (k v : String) : LeanJson.Compat.Json := LeanJson.Compat.Json.mkObj [(k, v)]
   -- declared names and arguments that fail closed
   bad := chk "tool-names" (search.name == "memory_search" && retain.name == "memory_retain" && LungSpec.ToolPorts.schemaName search.schema == search.name && LungSpec.ToolPorts.schemaName retain.schema == retain.name) bad
@@ -209,7 +210,7 @@ def toolClauses (m : Mutant) : IO (List String) := do
 def toolHandlerClauses : IO (List String) := do
   let mut bad : List String := []
   let chk (n : String) (c : Bool) (acc : List String) : List String := if c then acc else acc ++ [n]
-  let q (k v : String) : String := (Json.mkObj [(k, v)]).compress
+  let q (k v : String) : String := (LeanJson.Compat.Json.mkObj [(k, v)]).compress
   let texts ← IO.mkRef (#[] : Array String)
   let journal ← IO.mkRef (#[] : Array Entry)
   let put (t : String) : IO Payload := do

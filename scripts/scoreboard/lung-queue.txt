@@ -8,4 +8,4 @@
 # Re-banked on purpose (JournalEvents, unwired): this executable links the LungSpec aggregator and carries the initialiser of the new module; the unspecified mass did not rise (84965928 to 84973736 bytes).
 # Re-banked on purpose (ReportedUsage, unwired): this executable links the LungSpec aggregator and carries the initialiser of the new module; the unspecified mass did not rise (84973736 to 84976872 bytes).
 # Re-banked on purpose, approved by the captain via main (m10-rebank; slice 10 of the memory plan: LungSpec.MemoryBanks, WorkProfile.memoryOf, WorkPlan.memoryMembersOf, linked through the aggregator; spec only, no impl change): unspecified mass unchanged (9494, deciding 0), the executable grew 84981992 to 84982504 bytes (+512).
-lung-queue 9500 0 85029032
+lung-queue 9500 0 9731920

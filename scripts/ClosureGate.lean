@@ -799,17 +799,17 @@ def runLeanFreeSelftest : IO UInt32 := do
     IO.eprintln s!"closure gate: lean-free selftest: Lung.ProtectedExe should pass, got {badOk}"
     bad := bad + 1
   -- Negative: a known Lean-importing root must fail (proving the gate can reject)
-  let (rFail, badFail) ← checkLeanFree `Lung.CoreMain
+  let (rFail, badFail) ← checkLeanFree `Lung.Check
   if rFail == 0 || badFail.isEmpty then
-    IO.eprintln "closure gate: lean-free selftest: Lung.CoreMain should fail (imports Lean.*), and did not"
+    IO.eprintln "closure gate: lean-free selftest: Lung.Check should fail (imports Lean.*), and did not"
     bad := bad + 1
-  -- Pure check on synthetic/current env: leanFreeViolations detects Lean.* and LungSpec.JsonBridge
-  let env ← importModules #[{ module := `Lung.CoreMain }] {}
-  if (leanFreeViolations env `Lung.CoreMain).isEmpty then
-    IO.eprintln "closure gate: lean-free selftest: leanFreeViolations returned empty on Lung.CoreMain"
+  -- Pure check on synthetic/current env: leanFreeViolations detects Lean.*
+  let env ← importModules #[{ module := `Lung.Check }] {}
+  if (leanFreeViolations env `Lung.Check).isEmpty then
+    IO.eprintln "closure gate: lean-free selftest: leanFreeViolations returned empty on Lung.Check"
     bad := bad + 1
   if bad == 0 then
-    IO.println "closure gate: lean-free selftest ok (positive: Lung.ProtectedExe; negative: Lung.CoreMain)"
+    IO.println "closure gate: lean-free selftest ok (positive: Lung.ProtectedExe; negative: Lung.Check)"
   return if bad == 0 then 0 else 1
 
 def parseLeanFreeArgs (args : List String) : List Name :=

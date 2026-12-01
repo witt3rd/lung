@@ -1,7 +1,5 @@
 import LeanJson.Compat
-import LungSpec.JsonBridge
 import VbmOrchestrator
-import VbmOrchestratorWire
 import LungSpec.CallTotals
 /-! # OrchestrateMainRead: the entry and port wiring of `lung-orchestrate`, decided (decision 0043; roadmap section 3, decision 0047)
 
@@ -26,10 +24,63 @@ Not proved: that `LeanJson.Compat.Json.getObjVal?`/`getNat?`/`parse` read JSON a
 runs the real entry point on a spec whose worktree does not exist). -/
 namespace LungSpec.OrchestrateMainRead
 open LeanJson.Compat
-open VbmOrchestrator (Action)
+open VbmOrchestrator (Action Feedback JudgeAnswer PushResult ReviewAnswer ValidateResult AgentMode)
 abbrev Event := VbmOrchestrator.Event
 abbrev Outcome := VbmWork.Outcome
-open VbmOrchestrator.Wire (outcomeJ optS actionJ eventJ)
+
+private def optS : Option String → Json | some s => Json.str s | none => Json.null
+private def citationJ (c : VbmWork.Citation) : Json := Json.mkObj [("call", c.call), ("span", c.span)]
+private def outcomeJ : Outcome → Json
+  | .done cs => Json.mkObj [("outcome", "done"), ("citations", Json.arr (cs.map citationJ).toArray)]
+  | .doneWithAssumptions as cs => Json.mkObj [("outcome", "done_with_assumptions"), ("assumptions", Json.arr (as.map Json.str).toArray), ("citations", Json.arr (cs.map citationJ).toArray)]
+  | .blocked k r cs => Json.mkObj [("outcome", "blocked"), ("kind", k.name), ("reason", r), ("citations", Json.arr (cs.map citationJ).toArray)]
+  | .needsClarification q d cs => Json.mkObj [("outcome", "needs_clarification"), ("question", q), ("default", d), ("citations", Json.arr (cs.map citationJ).toArray)]
+private def findingJ (f : VbmWork.Finding) : Json := Json.mkObj [("declaration", f.declaration), ("severity", f.severity.name), ("why", f.why)]
+private def feedbackJ : Feedback → Json
+  | .checks r => Json.mkObj [("feedback", "checks"), ("report", r)]
+  | .conflict r => Json.mkObj [("feedback", "conflict"), ("report", r)]
+  | .findings fs => Json.mkObj [("feedback", "findings"), ("findings", Json.arr (fs.map findingJ).toArray)]
+private def validateJ : ValidateResult → Json
+  | .passed c => Json.mkObj [("result", "passed"), ("commit", c)]
+  | .failed r => Json.mkObj [("result", "failed"), ("report", r)]
+  | .conflict r => Json.mkObj [("result", "conflict"), ("report", r)]
+  | .refused w => Json.mkObj [("result", "refused"), ("words", w)]
+  | .moved => Json.mkObj [("result", "moved")]
+  | .unavailable w => Json.mkObj [("result", "unavailable"), ("why", w)]
+private def pushJ : PushResult → Json
+  | .landed s => Json.mkObj [("result", "landed"), ("sha", s)]
+  | .baseMoved => Json.mkObj [("result", "baseMoved")]
+  | .refused w => Json.mkObj [("result", "refused"), ("words", w)]
+private def answerJ : ReviewAnswer → Json
+  | .ok r => Json.mkObj [("findings", Json.arr (r.map findingJ).toArray)]
+  | .error e => Json.mkObj [("undecodable", e.detail)]
+private def judgeS : JudgeAnswer → String
+  | .progressing => "progressing"
+  | .stuck => "stuck"
+  | .unavailable => "unavailable"
+private def eventJ : Event → Json
+  | .preparedOk => Json.mkObj [("event", "preparedOk")]
+  | .preparedFailed w => Json.mkObj [("event", "preparedFailed"), ("words", w)]
+  | .agentFinished o c n => Json.mkObj [("event", "agentFinished"), ("outcome", outcomeJ o), ("commit", optS c), ("cost", toJson n)]
+  | .validated v => Json.mkObj [("event", "validated"), ("answer", validateJ v)]
+  | .reviewed as => Json.mkObj [("event", "reviewed"), ("answers", Json.arr (as.map answerJ).toArray)]
+  | .judged a => Json.mkObj [("event", "judged"), ("answer", judgeS a)]
+  | .pushed p => Json.mkObj [("event", "pushed"), ("answer", pushJ p)]
+  | .cleaned => Json.mkObj [("event", "cleaned")]
+  | .leaseLost => Json.mkObj [("event", "leaseLost")]
+  | .deadline => Json.mkObj [("event", "deadline")]
+private def modeJ : AgentMode → Json
+  | .first => Json.mkObj [("mode", "first")]
+  | .resume fb => Json.mkObj [("mode", "resume"), ("feedback", feedbackJ fb)]
+private def actionJ : Action → Json
+  | .prepare => Json.mkObj [("action", "prepare")]
+  | .runAgent r m => Json.mkObj [("action", "runAgent"), ("round", toJson r), ("session", modeJ m)]
+  | .askJudge r fb n => Json.mkObj [("action", "askJudge"), ("round", toJson r), ("feedback", feedbackJ fb), ("spent", toJson n)]
+  | .validate c => Json.mkObj [("action", "validate"), ("commit", c)]
+  | .review c => Json.mkObj [("action", "review"), ("commit", c)]
+  | .push c => Json.mkObj [("action", "push"), ("commit", c)]
+  | .cleanup => Json.mkObj [("action", "cleanup")]
+  | .report o l => Json.mkObj [("action", "report"), ("outcome", outcomeJ o), ("landed", optS l)]
 
 /-- Why a run spec is refused. -/
 inductive Refusal where
@@ -251,9 +302,9 @@ def optBoolJ : Option Bool → Json
 
 /-- The members of the one report line, every number as given (`null` when unreported). -/
 def reportFields (o : Outcome) (landed : Option String) (spent rounds : Nat) (t : Tally) (commit : Option String) : List (String × Json) :=
-  [("outcome", JsonBridge.ofLean (outcomeJ o)), ("landed", JsonBridge.ofLean (optS landed)), ("spent", toJson spent), ("spentExact", optBoolJ t.spentExact),
+  [("outcome", outcomeJ o), ("landed", optS landed), ("spent", toJson spent), ("spentExact", optBoolJ t.spentExact),
    ("rounds", toJson rounds), ("calls", toJson t.calls), ("promptTokens", toJson t.prompt), ("cachedTokens", toJson t.cached),
-   ("completionTokens", toJson t.completion), ("reasoningTokens", optNatJ t.reasoning), ("commit", JsonBridge.ofLean (optS commit))]
+   ("completionTokens", toJson t.completion), ("reasoningTokens", optNatJ t.reasoning), ("commit", optS commit)]
 
 /-- The report, as the line printed on stdout. -/
 def reportLine (o : Outcome) (landed : Option String) (spent rounds : Nat) (t : Tally) (commit : Option String) : String :=
@@ -261,8 +312,8 @@ def reportLine (o : Outcome) (landed : Option String) (spent rounds : Nat) (t : 
 
 /-- The members of one trace line: its number, the clock since the start, the action's own milliseconds, the action and what answered it (`null`: nothing did). -/
 def traceFields (n atMs ms : Nat) (a : Action) (e : Option Event) : List (String × Json) :=
-  [("n", toJson n), ("atMs", toJson atMs), ("ms", toJson ms), ("action", JsonBridge.ofLean (actionJ a)),
-   ("event", match e with | some ev => JsonBridge.ofLean (eventJ ev) | none => Json.null)]
+  [("n", toJson n), ("atMs", toJson atMs), ("ms", toJson ms), ("action", actionJ a),
+   ("event", match e with | some ev => eventJ ev | none => Json.null)]
 
 /-- A trace line, as written. -/
 def traceLine (n atMs ms : Nat) (a : Action) (e : Option Event) : String := (Json.mkObj (traceFields n atMs ms a e)).compress
@@ -434,11 +485,11 @@ theorem reportFields_spentExact (o : Outcome) (l : Option String) (s r : Nat) (t
   simp [reportFields]
 
 /-- The landing is reported exactly: its sha, or `null` when nothing landed. -/
-theorem reportFields_landed (o : Outcome) (l : Option String) (s r : Nat) (t : Tally) (c : Option String) : ("landed", JsonBridge.ofLean (optS l)) ∈ reportFields o l s r t c := by
+theorem reportFields_landed (o : Outcome) (l : Option String) (s r : Nat) (t : Tally) (c : Option String) : ("landed", optS l) ∈ reportFields o l s r t c := by
   simp [reportFields]
 
 /-- The commit is reported exactly. -/
-theorem reportFields_commit (o : Outcome) (l : Option String) (s r : Nat) (t : Tally) (c : Option String) : ("commit", JsonBridge.ofLean (optS c)) ∈ reportFields o l s r t c := by
+theorem reportFields_commit (o : Outcome) (l : Option String) (s r : Nat) (t : Tally) (c : Option String) : ("commit", optS c) ∈ reportFields o l s r t c := by
   simp [reportFields]
 
 /-- The call count is the tally's. -/

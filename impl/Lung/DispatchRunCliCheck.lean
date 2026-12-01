@@ -1,3 +1,4 @@
+import LeanJson.Compat
 import Lung.DispatchRunCli
 import Lung.DispatchRunCheck
 /-! # `lung-dispatch run` against a fake queue and fake workers
@@ -6,7 +7,7 @@ The spec is real JSON, the queue a fake psql that logs its calls (the finish's b
 commit and the landed commit as seven characters, the exact spend, the static facts of `base` carried) and the same event is kept as the summary; a typed stop keeps its kind and a number the worker did not print is `null`, not zero; a `base` that claims `landed` cannot make a blocked
 worker landed (the event's own keys overwrite it); a spec missing a field is refused with exit 2. Test code: not part of what `lung-agent` executes. -/
 namespace Lung.DispatchRunCliCheck
-open Lean Lung.DispatchRunCheck
+open LeanJson.Compat Lung.DispatchRunCheck
 
 def landedLine : String := "{\"outcome\":{\"outcome\":\"done\",\"citations\":[]},\"landed\":\"abcdef0123456789\",\"commit\":\"1234567890abcdef\",\"spent\":4495500000,\"rounds\":1,\"calls\":3,\"promptTokens\":39285,\"cachedTokens\":0}"
 def stopLine : String := "{\"outcome\":{\"outcome\":\"blocked\",\"kind\":\"unpriced\",\"reason\":\"a cost cannot be known\",\"citations\":[]},\"landed\":null}"
@@ -67,7 +68,7 @@ def selfTest : IO UInt32 := do
       if (field ev "outcome").bind (·.getStr?.toOption) != some "blocked" || (field ev "landedSha") != some Json.null then note s!"(c) a forged base changed the outcome: {ev.compress}"
   -- (d) a spec missing a field is refused
   withScratch fun dir => do
-    let bad := match specJson dir "true" with | .obj o => Json.obj (o.erase "queue") | j => j
+    let bad := match specJson dir "true" with | .obj o => Json.mkObj (o.toList.filter (·.1 ≠ "queue")) | j => j
     let (rc, _, _) ← run dir bad
     if rc != 2 then note s!"(d) a spec with no queue exited {rc}, not 2"
   let bad ← badR.get

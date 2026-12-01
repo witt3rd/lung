@@ -85,7 +85,7 @@ Entry format: **What** it is; **Enters** where it enters (files, extern declarat
 - **Test:** scripts/cgate.py (the emitted C reachable from the machine: allocation, indirect calls, refcounts, **no panic path**) and `lung-check` on the real header.
 - **Owner:** Lean FRO (upstream); captain pins the release (`lean-toolchain`, `mise.toml`).
 - **Plan:** accept, because rebuilding Lean's runtime is out of reach and it is pinned; shrink the exposure by reporting the toolchain-definition count in the closure gate and by the bare-metal item (T05) that replaces the allocator.
-- **Covers:** `lean-runtime` `toolchain:Init` `toolchain:Std` `toolchain:Lean` `lean-compiler` `clang-lld`
+- **Covers:** `lean-runtime` `toolchain:Init` `toolchain:Std` `lean-compiler` `clang-lld`
 
 ### T07. The Lean compiler, the C compiler and the build pins
 - **What:** Lean's translation (term to LCNF to IR to C) of everything we proved, the C compiler (`cc`, `-std=c2x -O2`) for the substrate and the emitted C, `lake`, and the release tarball `mise` installs. Nothing proves the emitted C agrees with the specification.

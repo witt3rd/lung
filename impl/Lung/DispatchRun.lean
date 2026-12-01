@@ -1,6 +1,5 @@
 import LeanJson.Compat
 import Std.Time
-import VbmDispatcherWire
 import Lung.Dispatch
 import Lung.PoolQueue
 import LungSpec.DispatchRunRead
@@ -37,7 +36,14 @@ structure Spec where
   /-- What cleanup does (the caller's: today the claim's own teardown). -/
   cleanup : IO Unit
   /-- The finish's body, from the worker's report, the last JSON line the worker printed (its own numbers) and the run's wall seconds. Default: the report itself. -/
-  finishBody : Report → Option Json → Nat → String := fun r _ _ => (VbmDispatcher.Wire.reportJ r).compress
+  finishBody : Report → Option Json → Nat → String := fun r _ _ =>
+    let citationJ (c : VbmWork.Citation) : Json := Json.mkObj [("call", c.call), ("span", c.span)]
+    let outcomeJ : VbmWork.Outcome → Json
+      | .done cs => Json.mkObj [("outcome", "done"), ("citations", Json.arr (cs.map citationJ).toArray)]
+      | .doneWithAssumptions as cs => Json.mkObj [("outcome", "done_with_assumptions"), ("assumptions", Json.arr (as.map Json.str).toArray), ("citations", Json.arr (cs.map citationJ).toArray)]
+      | .blocked k why cs => Json.mkObj [("outcome", "blocked"), ("kind", k.name), ("reason", why), ("citations", Json.arr (cs.map citationJ).toArray)]
+      | .needsClarification q d cs => Json.mkObj [("outcome", "needs_clarification"), ("question", q), ("default", d), ("citations", Json.arr (cs.map citationJ).toArray)]
+    (Json.mkObj [("outcome", outcomeJ r.outcome), ("landed", match r.landed with | some s => Json.str s | none => Json.null)]).compress
   /-- Told the body after the finish was attempted (the caller keeps it as evidence). -/
   onFinish : String → IO Unit := fun _ => pure ()
   /-- Told every event of the run as the machine takes it (the telemetry spool's feed; the default tells nobody). -/

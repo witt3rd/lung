@@ -103,7 +103,7 @@ def trail : IO String := Lung.Judge.trailPath
 (`LungSpec.JudgeRun.judgmentsOf`, the fail-closed reading of a whole set); and with no reply at all, the same reading of a
 reply that carries nothing, which is `failed` for both (`LungSpec.JudgeRun.set_judgments_failed`). Nothing here reads a
 reply's text: the answers are `JudgeWire.decode`'s. -/
-def judgments (reply : Option Json) : List (String × Judge.Judgment) := LungSpec.SpendCall.judgments (reply.map JsonBridge.toLean)
+def judgments (reply : Option Json) : List (String × Judge.Judgment) := LungSpec.SpendCall.judgments reply
 
 /-- **What the run does after one reply** (the spec's decision, performed): the reply's cost is recorded in the account,
 `Spend.plan` is consulted, and when it says `ask` the two questions go to the decision model and `Spend.resolve` turns
@@ -125,7 +125,7 @@ def afterReply (settings : Option LungSpec.SpendRun.Settings) (c : Ctx) (intent 
         -- the audit record of this call, as `lung-agent judge` writes it: the set's name, the answers, the usage and the
         -- hash of the state (never the state itself). A failed append is ignored (a read-only home must not turn a good
         -- judgement into a failed one), and the record is written whether the reply decoded or not
-        Lung.Judge.appendRecord (← trail) (JsonBridge.ofLean (LungSpec.SpendCall.auditRecord (Lung.sha256Hex st'.compress) (judgments reply) (reply.map JsonBridge.toLean)))
+        Lung.Judge.appendRecord (← trail) (LungSpec.SpendCall.auditRecord (Lung.sha256Hex st'.compress) (judgments reply) reply)
         pure (judgments reply)
     let (k, decided) := LungSpec.SpendCall.settle Judge.Thresholds.default st c.k step.account js
     return ({ account := step.account, k }, decided)

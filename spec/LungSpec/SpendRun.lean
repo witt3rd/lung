@@ -3,7 +3,6 @@ import LungSpec.Money
 import LungSpec.JudgeRun
 import LungSpec.SpendQuestions
 import LungSpec.Outcome
-import LungSpec.JsonBridge
 /-! # SpendRun: the run's money, as the machine's own step (decision 0032, part 3)
 
 `LungSpec.Spend` is the arithmetic of a run's money (the account, the allowance, the fuse, `plan`, the truth table
@@ -240,8 +239,8 @@ theorem questions_eq : questions.map Prod.fst = ["progress", "success"] := rfl
 /-- **The judgements of a checkpoint's reply, read**: the two answers of a decoded judge reply, `failed` for every one it
 did not answer (`LungSpec.JudgeRun.judgmentsOf`, the fail-closed reading) — a `map` over `questions`, which is the spec
 function and not a rule of this module's. -/
-def judgmentsOf (reply : Lean.Json) : List (String × Judge.Judgment) :=
-  JudgeRun.judgmentsOf "" (JsonBridge.ofLean reply) questions
+def judgmentsOf (reply : LeanJson.Compat.Json) : List (String × Judge.Judgment) :=
+  JudgeRun.judgmentsOf "" reply questions
 
 /-- **The judgement of one key**, `failed` when the reply did not answer it: the read is a lookup in the list
 `judgmentsOf` returns, so no text of the reply is ever parsed. -/
