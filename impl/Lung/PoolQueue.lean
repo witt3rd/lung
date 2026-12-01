@@ -202,9 +202,33 @@ def blocksWith (planner : List String → LungSpec.BlockDigest.Row → Bool → 
       if opCode == 11 then pure 11
       else if afterExhausted == 0 then pure opCode.toUInt32
       else pure afterExhausted.toUInt32
+private def readLines (path : String) : IO (List String) := do
+  match ← attempt (IO.FS.readFile path) with
+  | none => pure []
+  | some text => pure (text.splitOn "\n")
+
+private def hangEventOfLine (s : String) : Option LungSpec.Alerts.HangEvent := do
+  let j ← (Json.parse s).toOption
+  let ev ← LungSpec.TickEvent.reqStr j "ev"
+  if ev == "hang" then
+    let host ← LungSpec.TickEvent.reqStr j "host"
+    let t ← LungSpec.jreq j "t"
+    let pid ← LungSpec.jreq j "pid"
+    let phaseS ← LungSpec.jreq j "phaseS"
+    pure ⟨host, t, pid, phaseS⟩
+  else none
+
 def blocks (c : Conn) (file : String) (o : LungSpec.QueueCli.BlocksOpts) (out : String → IO Unit := IO.println) (save : String → Nat × Nat → IO Unit := saveCursor)
-    (alertRun : String → String → IO Bool := runAlert) : IO UInt32 :=
-  blocksWith LungSpec.Requeue.plan c file o out save alertRun
+    (alertRun : String → String → IO Bool := runAlert) : IO UInt32 := do
+  let events ← match o.tickEvents with
+    | none => pure []
+    | some p => pure ((← readLines p).filterMap LungSpec.TickEvent.TickEvent.ofLine)
+  let hangs ← match o.hangs with
+    | none => pure []
+    | some p => pure ((← readLines p).filterMap hangEventOfLine)
+  let hosts := (events.map (·.host)).eraseDups
+  let silencePeriodMs := o.silenceMs.getD 0
+  blocksWith LungSpec.Requeue.plan c file o out save alertRun hosts events hangs silencePeriodMs
 
 /-- The ports of `LungSpec.FleetViewRun`: an environment variable, a file's text, a directory's names, the queue's snapshot and outcomes (the readers `blocks` uses), the clock and the output. Each is one call against the world; the program (`LungSpec.FleetViewRun.run`) is the spec's. -/
 def fleetPorts (c : Conn) : LungSpec.FleetViewRun.Ports IO where
