@@ -1,0 +1,62 @@
+{
+  "initiative_id": "1eb8bf56-a6ca-472e-873a-60c76ec2dd57",
+  "initiative_slug": "I-07",
+  "assessment": {
+    "current_state": "Slice 0 parts 1-8 are landed on main (PlanState, plan.sql + 0001_plan_init.json, RegisterView + lung-queue register, StewardWakes, StewardShadow, StewardRun + Lung.Steward in both --shadow and --live modes with auto-heal/plan-import/work_deliverables, and StewardAgreement + lung-queue steward-report). All 5 unwired specs from plan-I-07-0 have also landed on main: LungSpec.StewardAskPersist (0bc7881), LungSpec.StewardRedMain (8adf9e5), LungSpec.HostRoll (ab1ba08), LungSpec.ServiceDecl (ce0566e), and LungSpec.AllowanceWire (7ee8486). Remaining gaps on main: (1) StewardRun / Lung.Steward still only summarizes askOwner and proposeGoalChange inside steward_reports without persisting deduplicated 7-part cards into lung.asks (StewardAskPersist is unwired); (2) Duty 4/9 red-main revert and kept-patch rescue (StewardRedMain) is not wired into StewardRun / Lung.Steward; (3) Duty 5 host rolling (HostRoll) has no StatePort I/O adapter or CLI subcommand yet; (4) Duty 8 one-command onboarding (ServiceDecl) has no StatePort/preflight I/O adapter (`impl/Lung/Onboard.lean` / `lung-onboard`) yet; and (5) Duty 11 AllowanceWire shadow `would_switch` logging and CAS reservation are not yet wired into an I/O port (`impl/Lung/AllowanceWireDb.lean`).",
+    "rationale": "With all 5 unwired I-07 specs landed from plan-I-07-0, this wave advances the handover duties via small (~150-line), file-disjoint, branch-by-abstraction slices: (a) wire `LungSpec.StewardAskPersist` into `LungSpec.StewardRun` + `impl/Lung/Steward.lean` so `askOwner` (`budgetMissing`, `circuitOpen`, `regressed`) and `proposeGoalChange` persist deduplicated 7-part cards into `lung.asks` (closing Duty 3 / Duty 12 ask persistence), and add an offline process-boundary test `scripts/test_steward_asks.sh` (disjoint from `test_steward_autonomy.sh` / `test_steward_report.sh`); (b) wire `LungSpec.StewardRedMain` into `LungSpec.StewardRun` + `impl/Lung/Steward.lean` (serialized after `i07-wire-ask-persist` so `StewardRun.lean` and `Steward.lean` never conflict in parallel) so red-main wakes emit `OutcomeFact` + `git revert` / fix-item actions without auto-reverting protected paths; (c) add thin I/O adapters `impl/Lung/HostRollPort.lean` (wrapping `HostRoll` over `PoolQueue.Conn` + `scripts/roll-host.sh --dry-run` / canary health checks) and `impl/Lung/AllowanceWireDb.lean` (binding `AllowanceWire` shadow `would_switch` logging and CAS reservation to `lung.allowance_ledger` / `lung.provider_switch`), both file-disjoint from I-03 (`PoolQueue.lean`, `ServeMain.lean`, `WorkMain.lean`, `Llm.lean`, `ModelCall.lean`), I-04 (`lakefile.lean`, `.land/areas.json`), and I-06 (`CharterDb.lean`, `AllowanceLedgerDb.lean`, `QueueCli.lean`); and (d) add thin onboarding port `impl/Lung/Onboard.lean` over `LungSpec.ServiceDecl` (`decode`, `planMigrations`, `planOnboard`, `onboardSql`, `deactivateSql`) without touching `lakefile.lean` (to avoid colliding with I-04's serialized `lakefile.lean` chain; `lung-onboard` executable wiring follows once `lakefile.lean` is free).",
+    "priorities": "P0: (1) `i07-wire-ask-persist` (wire `LungSpec.StewardAskPersist` into `StewardRun.lean`, `impl/Lung/Steward.lean`, and `scripts/test_steward_asks.sh`); (2) `i07-wire-red-main` (serialized on `i07-wire-ask-persist`: wire `LungSpec.StewardRedMain` into `StewardRun.lean` + `impl/Lung/Steward.lean` for Duty 4/9 red-main revert & kept-patch rescue). P1: (3) `i07-allowance-wire-db-port` (add `impl/Lung/AllowanceWireDb.lean` over `LungSpec.AllowanceWire` for Duty 11 shadow `would_switch` + CAS); (4) `i07-host-roll-port` (add `impl/Lung/HostRollPort.lean` over `LungSpec.HostRoll` for Duty 5 canary-first host roll); (5) `i07-onboard-port` (add `impl/Lung/Onboard.lean` over `LungSpec.ServiceDecl` for Duty 8 preflight + transactional SQL onboarding).",
+    "risks": "Worker sandboxes are offline and cannot run shadow-soak comparisons or host rolls against live Postgres/hosts; all 5 items are offline-verifiable via `lake build` + `lung-check` + `scripts/tier1.sh`. `StewardRun.lean` and `impl/Lung/Steward.lean` are shared by `i07-wire-ask-persist` and `i07-wire-red-main`, so `i07-wire-red-main` explicitly depends on `i07-wire-ask-persist` to serialize edits. None of the 5 items touch `PoolQueue.lean`, `QueueCli.lean`, `lakefile.lean`, `.land/areas.json`, `CharterDb.lean`, or `AllowanceLedgerDb.lean`, avoiding all collisions with active I-03, I-04, and I-06 items."
+  },
+  "items": [
+    {
+      "slug": "i07-wire-ask-persist",
+      "title": "The lung steward (I-07): wire LungSpec.StewardAskPersist into StewardRun, impl/Lung/Steward.lean, and scripts/test_steward_asks.sh to persist deduplicated 7-part lung.asks cards",
+      "files": [
+        "spec/LungSpec/StewardRun.lean",
+        "impl/Lung/Steward.lean",
+        "scripts/test_steward_asks.sh"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i07-wire-red-main",
+      "title": "The lung steward (I-07): wire LungSpec.StewardRedMain into StewardRun and impl/Lung/Steward.lean for Duty 4 red-main revert, fix-item submission, and kept-patch rescue",
+      "files": [
+        "spec/LungSpec/StewardRun.lean",
+        "impl/Lung/Steward.lean"
+      ],
+      "deps": [
+        "i07-wire-ask-persist"
+      ],
+      "priority": 0
+    },
+    {
+      "slug": "i07-allowance-wire-db-port",
+      "title": "The lung steward (I-07): add thin Postgres I/O port impl/Lung/AllowanceWireDb.lean over LungSpec.AllowanceWire for Duty 11 shadow would_switch logging and CAS reservation",
+      "files": [
+        "impl/Lung/AllowanceWireDb.lean"
+      ],
+      "deps": [],
+      "priority": 1
+    },
+    {
+      "slug": "i07-host-roll-port",
+      "title": "The lung steward (I-07): add thin StatePort + roll-host I/O adapter impl/Lung/HostRollPort.lean over LungSpec.HostRoll for Duty 5 canary-first fleet rolling",
+      "files": [
+        "impl/Lung/HostRollPort.lean"
+      ],
+      "deps": [],
+      "priority": 1
+    },
+    {
+      "slug": "i07-onboard-port",
+      "title": "The lung steward (I-07): add thin onboarding I/O port impl/Lung/Onboard.lean over LungSpec.ServiceDecl for Duty 8 preflight, additive migrations, and idempotent SQL upsert",
+      "files": [
+        "impl/Lung/Onboard.lean"
+      ],
+      "deps": [],
+      "priority": 1
+    }
+  ]
+}
