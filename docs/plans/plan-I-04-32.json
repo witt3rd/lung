@@ -1,0 +1,102 @@
+{
+  "initiative_id": "daf76b5a-8ece-46cf-8498-57033e894a7c",
+  "initiative_slug": "I-04",
+  "assessment": {
+    "current_state": "Waves 0-4, 6-8, and 10-31 cover pure-Lean *Check.lean deletions, pure-Lean selfTest removals from Native/Llm/Ports/Verifier/Store, JailGolden grid trimming, boundary conformance extractions from InboxPort/Copilot/Instances/Python/Jnl, Spend.lean and Judge.lean umbrella removals, and .land/areas.json splits through wave 31. Remaining on disk in agent-core: impl/Lung/Jnl.lean is the final production module in impl/Lung/ still importing the full `LungSpec` umbrella (`import LungSpec`), and its 8 reverse-importers (Env.lean, Instances.lean, JnlCheck.lean, OrchestrateEnd.lean, OrchestrateMain.lean, Roles.lean, Store.lean, CoreMain.lean) still rely transitively on that umbrella for some `LungSpec.*` references.",
+    "rationale": "Adding explicit direct `import LungSpec.*` imports to the 8 importers of `Lung.Jnl` first, then replacing `import LungSpec` in `impl/Lung/Jnl.lean` with direct module imports (`Codec`, `JnlRead`, `JournalDrive`, `JournalOpen`, `LogFile`, `System`), eliminates the last `LungSpec` umbrella import in `impl/Lung/` (decision 0067) without breaking downstream modules, cutting unnecessary rebuild fan-in across all areas when unrelated specs change.",
+    "priorities": "P0: (1) add missing direct `import LungSpec.*` imports to all 8 importers of `Lung.Jnl` (Env, Instances, JnlCheck, OrchestrateEnd, OrchestrateMain, Roles, Store, CoreMain); and (2) replace `import LungSpec` umbrella in `impl/Lung/Jnl.lean` with direct `LungSpec.*` module imports.",
+    "risks": "If `impl/Lung/Jnl.lean` drops `import LungSpec` before its 8 importers declare direct `import LungSpec.*` imports, those importers will fail to elaborate. Explicit `deps` on `i04-w32-jnl-drop-umbrella` serialize it after all 8 importer items. All 9 items are strictly file-disjoint."
+  },
+  "items": [
+    {
+      "slug": "i04-w32-env-add-direct-imports",
+      "title": "Area split P0 (Env): add direct `import LungSpec.*` imports in impl/Lung/Env.lean",
+      "files": [
+        "impl/Lung/Env.lean"
+      ],
+      "deps": [],
+      "priority": 1
+    },
+    {
+      "slug": "i04-w32-instances-add-direct-imports",
+      "title": "Area split P0 (Instances): add direct `import LungSpec.Provenance` in impl/Lung/Instances.lean",
+      "files": [
+        "impl/Lung/Instances.lean"
+      ],
+      "deps": [],
+      "priority": 1
+    },
+    {
+      "slug": "i04-w32-jnl-check-add-direct-imports",
+      "title": "Area split P0 (JnlCheck): add direct `import LungSpec.LogFile` and `import LungSpec.System` in impl/Lung/JnlCheck.lean",
+      "files": [
+        "impl/Lung/JnlCheck.lean"
+      ],
+      "deps": [],
+      "priority": 1
+    },
+    {
+      "slug": "i04-w32-orchestrate-end-add-direct-imports",
+      "title": "Area split P0 (OrchestrateEnd): add direct `import LungSpec.CallNumbers` in impl/Lung/OrchestrateEnd.lean",
+      "files": [
+        "impl/Lung/OrchestrateEnd.lean"
+      ],
+      "deps": [],
+      "priority": 1
+    },
+    {
+      "slug": "i04-w32-orchestrate-main-add-direct-imports",
+      "title": "Area split P0 (OrchestrateMain): add direct `import LungSpec.JudgeRound` and `import LungSpec.OrchJudge` in impl/Lung/OrchestrateMain.lean",
+      "files": [
+        "impl/Lung/OrchestrateMain.lean"
+      ],
+      "deps": [],
+      "priority": 1
+    },
+    {
+      "slug": "i04-w32-roles-add-direct-imports",
+      "title": "Area split P0 (Roles): add direct `import LungSpec.*` imports in impl/Lung/Roles.lean",
+      "files": [
+        "impl/Lung/Roles.lean"
+      ],
+      "deps": [],
+      "priority": 1
+    },
+    {
+      "slug": "i04-w32-store-add-direct-imports",
+      "title": "Area split P0 (Store): add direct `import LungSpec.ReasoningText` in impl/Lung/Store.lean",
+      "files": [
+        "impl/Lung/Store.lean"
+      ],
+      "deps": [],
+      "priority": 1
+    },
+    {
+      "slug": "i04-w32-core-main-add-direct-imports",
+      "title": "Area split P0 (CoreMain): add direct `import LungSpec.*` imports in impl/Lung/CoreMain.lean",
+      "files": [
+        "impl/Lung/CoreMain.lean"
+      ],
+      "deps": [],
+      "priority": 1
+    },
+    {
+      "slug": "i04-w32-jnl-drop-umbrella",
+      "title": "Area split P0 (Jnl): replace `import LungSpec` umbrella in impl/Lung/Jnl.lean with direct module imports",
+      "files": [
+        "impl/Lung/Jnl.lean"
+      ],
+      "deps": [
+        "i04-w32-env-add-direct-imports",
+        "i04-w32-instances-add-direct-imports",
+        "i04-w32-jnl-check-add-direct-imports",
+        "i04-w32-orchestrate-end-add-direct-imports",
+        "i04-w32-orchestrate-main-add-direct-imports",
+        "i04-w32-roles-add-direct-imports",
+        "i04-w32-store-add-direct-imports",
+        "i04-w32-core-main-add-direct-imports"
+      ],
+      "priority": 1
+    }
+  ]
+}
