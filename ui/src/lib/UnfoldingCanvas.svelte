@@ -260,10 +260,16 @@
     return sortedGoals.length > 0 ? Math.round(100 / sortedGoals.length) : 0;
   }
 
+  function scopeDisplayName(id: string): string {
+    const n = scopeNodes.find((x) => x.scope_id === id || x.slug === id);
+    return n ? `${n.title} (${n.slug})` : id;
+  }
+
   function smellLabel(s: ScopeSmell): string {
-    if (s.kind === "unlinked_scope") return `Unlinked scope: ${s.scope_id}`;
-    if (s.kind === "orphan_initiative") return `Orphan initiative: ${s.initiative_id ?? s.scope_id}`;
-    return `Misaligned allocation on ${s.scope_id}${s.reason ? ` (${s.reason})` : ""}`;
+    const label = scopeDisplayName(s.scope_id);
+    if (s.kind === "unlinked_scope") return `Unlinked scope: ${label}`;
+    if (s.kind === "orphan_initiative") return `Orphan initiative: ${s.initiative_id ?? label}`;
+    return `Misaligned allocation on ${label}${s.reason ? ` (${s.reason})` : ""}`;
   }
 
   function healingBadgeClass(status: string): string {

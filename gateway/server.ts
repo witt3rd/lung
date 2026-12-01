@@ -1845,9 +1845,13 @@ end`;
       const objectiveLinks = arrOf(raw.objective_links).map((l) => objOf(l));
       const rollups = arrOf(raw.rollups).map((rp) => objOf(rp));
       const deliverables = arrOf(raw.deliverables).map((d) => objOf(d));
+      const portfolioRoot =
+        nodes.find((n) => String(n.kind ?? "") === "portfolio" && typeof n.scope_id === "string" && n.scope_id) ??
+        null;
+      const smellRootId = (portfolioRoot ? String(portfolioRoot.scope_id) : null) ?? rootScopeId;
       const smells = Array.isArray(raw.smells)
         ? raw.smells.map((s) => objOf(s))
-        : computeScopeSmells(rootScopeId, nodes, edges, rollups);
+        : computeScopeSmells(smellRootId, nodes, edges, rollups);
       const selectedScope = idParam
         ? (nodes.find((n) => String(n.scope_id ?? "") === idParam || String(n.slug ?? "") === idParam) ?? null)
         : (rootScopeId ? (nodes.find((n) => String(n.scope_id ?? "") === rootScopeId) ?? null) : null);
