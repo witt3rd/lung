@@ -1,0 +1,90 @@
+{
+  "initiative_id": "5496b870-d6bb-4038-87fc-55b8b1140678",
+  "initiative_slug": "I-06",
+  "assessment": {
+    "current_state": "schema.md, everything-else.md, and plan.md (docs/studies/state-db/) are landed, along with pgroll decision 0082, pool/sql/plan.sql + pool/migrations/0001..0010, LungSpec.RegisterView + RegisterRun + `lung-queue register [--json | import]`, LungSpec.Decisions + DecisionsRun + `lung-queue decisions [--json | import]`, LungSpec.ProviderConfig + `lung-queue providers`, LungSpec.HostProfileDb + `lung-queue hosts [--json | import]`, and LungSpec.StateVersion. However: (1) pool/migrations/ lacks tables for `lung.limits` (with non-empty `harm_prevented`), `lung.allowances` / `lung.allowance_ledger`, `lung.agent_profiles` / `lung.identities` / `lung.scope_assignments`, `lung.runs`, `lung.holds`, and `lung.scoreboard_floors` / `lung.scoreboard_resets` (`0080` Part 2); (2) no Postgres charter/goal importer (`docs/charters/*.json` -> `lung.projects`/`lung.goals`) or `lung-queue fleet-view` DB-backed charter reader exists yet (`FleetViewRun` still reads `docs/charters/*.json`, and `docs/charters/*.json` + `docs/backlog/10-mesh-telemetry.json` remain on disk); (3) `impl/Lung/WorkMain.lean` still reads `LUNG_MESH` / `~/.lung/mesh.json` for `LaunchRoute`, `impl/Lung/Breaker.lean` still reads `$LUNG_HOME/calls.log`, and `impl/Lung/Instances.lean` / `ServeMain.lean` / `DispatchTick.lean` still check `queue.off` / `pool.off` files; and (4) `pool/db-bootstrap` and `LungSpec.Doctor.requiredMigrations` only apply/require migrations through `0005_projects` despite `0006`\u2013`0010` existing in `pool/migrations/`.",
+    "rationale": "With the plan-layer schema, RegisterView, DecisionsRun, ProviderConfig, and HostProfileDb already landed on main, the next offline, file-disjoint (~150-line) wave advances both remaining conversion tracks: (a) completing the missing `0080` Part 2 additive schema migrations (`0011_limits_allowances.json`, `0012_identities_profiles.json`, `0013_runs_holds_scoreboard.json`) and syncing `LungSpec.Doctor.requiredMigrations` with `0006`\u2013`0013` so live DBs converge cleanly; (b) adding unwired Lean specs first (branch-by-abstraction) for `LungSpec.CharterDb` (charter/goal import + DB projection to replace `docs/charters/*.json`), `LungSpec.IdentityDb` (DB-backed identity registry to replace `mesh.json`), and `LungSpec.AllowanceLedger` (CAS-fenced allowance ledger to replace `calls.log`); and (c) retiring `docs/backlog/10-mesh-telemetry.json` (its items are already superseded by Postgres `lung.items` / `lung.steward_shadow_proposals` / `StewardWake` / `StewardPlan` / `StewardReport`) alongside `impl/Lung/BacklogCheck.lean` once verified.",
+    "priorities": "P0: (1) add additive pgroll migrations 0011-0013 for limits, allowances/allowance_ledger, agent_profiles/identities/scope_assignments, runs/holds/scoreboard_floors; (2) add unwired specs `LungSpec.CharterDb`, `LungSpec.IdentityDb`, and `LungSpec.AllowanceLedger` with theorems and non-vacuity witnesses; (3) update `LungSpec.Doctor.requiredMigrations` and `pool/plan-conformance.sh` to cover `0006`\u2013`0013`. Note: applying `plan.sql` / `pgroll` and importing the live register (`lung-queue register import`) against the live pool database is an operator/host action outside offline worker sandboxes.",
+    "risks": "Worker sandboxes are offline and cannot connect to the live pool Postgres; schema migrations in `pool/migrations/0011..0013` must be validated against a scratch Postgres container (or `pool/plan-conformance.sh`) in environments with Docker, and `LungSpec.Doctor` must only require migrations already applied by `pool/db-bootstrap`. Keeping each spec module unwired and file-disjoint avoids collisions with I-03 (`PoolQueue.lean`, `StewardShadow.lean`, `StateVersion.lean`, `StewardRun.lean`, `ServeRun.lean`) and I-04 (`.land/areas.json`, `lakefile.lean`, `scripts/gen-aggregates.sh`)."
+  },
+  "items": [
+    {
+      "slug": "i06-pgroll-0011-limits-allowances",
+      "title": "State in DB (I-06): add pgroll migration pool/migrations/0011_limits_allowances.json for lung.limits, lung.allowances, and CAS-fenced append-only lung.allowance_ledger",
+      "files": [
+        "pool/migrations/0011_limits_allowances.json"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i06-pgroll-0012-identities-profiles",
+      "title": "State in DB (I-06): add pgroll migration pool/migrations/0012_identities_profiles.json for lung.agent_profiles, lung.identities, and lung.scope_assignments",
+      "files": [
+        "pool/migrations/0012_identities_profiles.json"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i06-pgroll-0013-runs-holds-scoreboard",
+      "title": "State in DB (I-06): add pgroll migration pool/migrations/0013_runs_holds_scoreboard.json for lung.runs, lung.holds, lung.publish_cursors, and lung.scoreboard_floors",
+      "files": [
+        "pool/migrations/0013_runs_holds_scoreboard.json"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i06-doctor-required-migrations-sync",
+      "title": "State in DB (I-06): update LungSpec.Doctor.requiredMigrations and pool/plan-conformance.sh to include migrations 0006 through 0013",
+      "files": [
+        "spec/LungSpec/Doctor.lean",
+        "pool/plan-conformance.sh"
+      ],
+      "deps": [
+        "i06-pgroll-0011-limits-allowances",
+        "i06-pgroll-0012-identities-profiles",
+        "i06-pgroll-0013-runs-holds-scoreboard"
+      ],
+      "priority": 1
+    },
+    {
+      "slug": "i06-charter-db-spec",
+      "title": "State in DB (I-06): add unwired LungSpec.CharterDb spec for decoding lung.projects/lung.goals/lung.charters rows and importing docs/charters/*.json",
+      "files": [
+        "spec/LungSpec/CharterDb.lean"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i06-identity-db-spec",
+      "title": "State in DB (I-06): add unwired LungSpec.IdentityDb spec for decoding lung.identities and lung.agent_profiles rows and importing mesh.json",
+      "files": [
+        "spec/LungSpec/IdentityDb.lean"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i06-allowance-ledger-spec",
+      "title": "State in DB (I-06): add unwired LungSpec.AllowanceLedger spec with CAS version-fenced reserve/settle/release transitions and witnesses",
+      "files": [
+        "spec/LungSpec/AllowanceLedger.lean"
+      ],
+      "deps": [],
+      "priority": 1
+    },
+    {
+      "slug": "i06-retire-legacy-backlog-json",
+      "title": "State in DB (I-06): delete superseded docs/backlog/10-mesh-telemetry.json and file-based impl/Lung/BacklogCheck.lean",
+      "files": [
+        "docs/backlog/10-mesh-telemetry.json",
+        "impl/Lung/BacklogCheck.lean"
+      ],
+      "deps": [],
+      "priority": 1
+    }
+  ]
+}
