@@ -1,0 +1,41 @@
+{
+  "initiative_id": "daf76b5a-8ece-46cf-8498-57033e894a7c",
+  "initiative_slug": "I-04",
+  "assessment": {
+    "current_state": "Waves 0-4, 6-8, and 10-30 cover pure-Lean *Check.lean deletions (through PreambleCheck, InstructionsPlanCheck, SetupPlanCheck, ToolPortsCheck, WorkStepsCheck), pure-Lean selfTest removals from Native/Llm/Ports/Verifier/Store, JailGolden grid trimming, boundary conformance extractions from InboxPort/Copilot/Instances/Python/Jnl, dead/duplicate spec deletions, and .land/areas.json splits through wave 30's ProcProgress, OrchestrateWorkspacePlan/OrchestrateResume, TelemetryShipCheck, and Dispatch*/Pool*Check modules. Remaining on disk in agent-core: (1) two production handler modules in impl/Lung/ still importing the full `LungSpec` umbrella (impl/Lung/Spend.lean and impl/Lung/Judge.lean), coupling judge-route-spend and agent-core builds to every spec module in `spec/LungSpec/`; and (2) 12 area-owned specs, handlers, and boundary checks with zero agent-core reverse-importers still falling into agent-core in .land/areas.json (spec/LungSpec/DeploymentManifest.lean, TickEvent.lean, Metrics.lean, GoalsProjection.lean, KeyResults.lean, ScopeGraph.lean, impl/Lung/HostProfileDb.lean, ReattachCheck.lean, ServePlanCheck.lean, and StewardShadowCheck.lean for dispatch-serve; spec/LungSpec/Money.lean and OneMoney.lean for judge-route-spend).",
+    "rationale": "Replacing `import LungSpec` with direct `LungSpec.*` module imports in impl/Lung/Spend.lean and impl/Lung/Judge.lean eliminates the last production-module umbrella imports in impl/Lung/ (decision 0067), cutting unnecessary rebuild fan-in when unrelated specs change. Moving the 10 remaining dispatch-serve modules/checks and 2 judge-route-spend specs out of agent-core in .land/areas.json (chained after wave 30's i04-w30-areas-json-move-dispatch-checks-and-area-specs) prevents edits to those area-owned files from triggering full agent-core rebuilds.",
+    "priorities": "P0: (1) replace `import LungSpec` umbrella in impl/Lung/Spend.lean with direct module imports; (2) replace `import LungSpec` umbrella in impl/Lung/Judge.lean with direct module imports; and (3) move DeploymentManifest, TickEvent, Metrics, GoalsProjection, KeyResults, ScopeGraph, HostProfileDb, ReattachCheck, ServePlanCheck, StewardShadowCheck (dispatch-serve) and Money, OneMoney (judge-route-spend) out of agent-core in .land/areas.json.",
+    "risks": "Editing .land/areas.json concurrently with wave 30's i04-w30-areas-json-move-dispatch-checks-and-area-specs would cause a merge conflict; the explicit dep serializes it cleanly. All 12 modules being moved in .land/areas.json have zero reverse-importers in agent-core (only dispatch-serve or judge-route-spend consumers, or zero reverse-importers). Spend.lean and Judge.lean are file-disjoint from each other and from all wave 28-30 items."
+  },
+  "items": [
+    {
+      "slug": "i04-w31-spend-drop-umbrella",
+      "title": "Area split P0 (Spend): replace `import LungSpec` umbrella in impl/Lung/Spend.lean with direct module imports",
+      "files": [
+        "impl/Lung/Spend.lean"
+      ],
+      "deps": [],
+      "priority": 1
+    },
+    {
+      "slug": "i04-w31-judge-drop-umbrella",
+      "title": "Area split P0 (Judge): replace `import LungSpec` umbrella in impl/Lung/Judge.lean with direct module imports",
+      "files": [
+        "impl/Lung/Judge.lean"
+      ],
+      "deps": [],
+      "priority": 1
+    },
+    {
+      "slug": "i04-w31-areas-json-move-dispatch-judge-specs-and-checks",
+      "title": "Area split P0 (.land/areas.json): move DeploymentManifest, TickEvent, Metrics, GoalsProjection, KeyResults, ScopeGraph, HostProfileDb, ReattachCheck, ServePlanCheck, StewardShadowCheck (dispatch-serve) and Money, OneMoney (judge-route-spend) out of agent-core",
+      "files": [
+        ".land/areas.json"
+      ],
+      "deps": [
+        "i04-w30-areas-json-move-dispatch-checks-and-area-specs"
+      ],
+      "priority": 1
+    }
+  ]
+}
