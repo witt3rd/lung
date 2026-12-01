@@ -60,7 +60,8 @@
         "impl/Lung/TelemetryShip.lean",
         "impl/Lung/ReasoningCheck.lean",
         "impl/Lung/TelemetryShipCheck.lean",
-        "scripts/test_telemetry_ship.sh"
+        "scripts/test_telemetry_ship.sh",
+        "impl/Lung/TelemetrySpool.lean"
       ],
       "steps": [
         {
@@ -101,7 +102,9 @@
         "impl/Lung/OrchestrateMainCheck.lean",
         "impl/Lung/OrchestrateTaskAgentCheck.lean",
         "impl/Lung/OrchestrateWorkspaceCheck.lean",
-        "scripts/test_work.sh"
+        "scripts/test_work.sh",
+        "spec/LungSpec/OrchestrateWorkspacePlan.lean",
+        "impl/Lung/OrchestrateWorkspace.lean"
       ],
       "steps": [
         {
@@ -139,7 +142,11 @@
         "impl/Lung/WorkSpecCheck.lean",
         "impl/Lung/WorkStepsCheck.lean",
         "impl/Lung/IdentityCheck.lean",
-        "scripts/test_work.sh"
+        "scripts/test_work.sh",
+        "impl/Lung/TelemetrySpool.lean",
+        "impl/Lung/PoolQueue.lean",
+        "impl/Lung/HostProfileDb.lean",
+        "impl/Lung/OrchestrateWorkspace.lean"
       ],
       "steps": [
         {
@@ -228,7 +235,10 @@
         "scripts/test_steward_autonomy.sh",
         "scripts/test_steward_report.sh",
         "scripts/test_steward_shadow.sh",
-        "scripts/test_steward_wakes_wire.sh"
+        "scripts/test_steward_wakes_wire.sh",
+        "impl/Lung/TelemetrySpool.lean",
+        "impl/Lung/PoolQueue.lean",
+        "impl/Lung/HostProfileDb.lean"
       ],
       "exclude": [
         "spec/LungSpec/PoolSession.lean"
@@ -264,7 +274,8 @@
         "scripts/test_judge.sh",
         "scripts/test_route.sh",
         "scripts/test_spend.sh",
-        "scripts/mock-decisions.py"
+        "scripts/mock-decisions.py",
+        "impl/Lung/Judge.lean"
       ],
       "steps": [
         {
@@ -362,6 +373,29 @@
         },
         {
           "run": "TIER1_CLEAN_CMD=\"bash -c\" scripts/tier1-clean \"command -v lake >/dev/null 2>&1 || eval \\\"$(mise env -s bash)\\\"; scripts/gen-aggregates.sh && lake build VbmSimd:static LeanJson:static VbmLlm LandLedger && lake build lung-agent && .land/tool/bin/run-tests-parallel scripts/test_breaker.sh scripts/test_cache_mark.sh scripts/test_journal_sig.sh scripts/test_limits.sh scripts/test_models.sh scripts/test_off_switch.sh scripts/test_percall.sh scripts/test_provider_stall.sh scripts/test_stream.sh\""
+        }
+      ]
+    },
+    {
+      "name": "jail-protected",
+      "paths": [
+        "spec/LungSpec/ProtectedPlan.lean",
+        "spec/LungSpec/JailProtect.lean",
+        "spec/LungSpec/ShellGlob.lean",
+        "impl/Lung/ProtectedExe.lean",
+        "impl/Lung/ProtectedMain.lean",
+        "impl/Lung/JailProtectCheck.lean",
+        "impl/Lung/ShellGlobCheck.lean"
+      ],
+      "steps": [
+        {
+          "run": "bad=$(grep -rnE '\\b(sorry|admit|axiom|unsafe|implemented_by|csimp)\\b' --include='*.lean' spec impl | grep -v 'tier1-allow' || true); [ -z \"$bad\" ] || { echo 'tier1: forbidden construct(s):' >&2; echo \"$bad\" >&2; exit 1; }"
+        },
+        {
+          "run": ".land/tool/bin/land-pin verify"
+        },
+        {
+          "run": "TIER1_CLEAN_CMD=\"bash -c\" scripts/tier1-clean \"command -v lake >/dev/null 2>&1 || eval \\\"$(mise env -s bash)\\\"; lake build lung-protected Lung.JailProtectCheck Lung.ShellGlobCheck\""
         }
       ]
     },
@@ -587,7 +621,20 @@
         "scripts/test_stream.sh",
         "scripts/test_telemetry_ship.sh",
         "scripts/test_ui_fixtures.sh",
-        "scripts/test_work.sh"
+        "scripts/test_work.sh",
+        "spec/LungSpec/ProtectedPlan.lean",
+        "spec/LungSpec/JailProtect.lean",
+        "spec/LungSpec/ShellGlob.lean",
+        "impl/Lung/ProtectedExe.lean",
+        "impl/Lung/ProtectedMain.lean",
+        "impl/Lung/JailProtectCheck.lean",
+        "impl/Lung/ShellGlobCheck.lean",
+        "impl/Lung/TelemetrySpool.lean",
+        "impl/Lung/Judge.lean",
+        "impl/Lung/PoolQueue.lean",
+        "impl/Lung/HostProfileDb.lean",
+        "spec/LungSpec/OrchestrateWorkspacePlan.lean",
+        "impl/Lung/OrchestrateWorkspace.lean"
       ],
       "steps": [
         {
