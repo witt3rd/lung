@@ -1,5 +1,4 @@
 import LungSpec.Codec
-import LungSpec.JnlRead
 import LungSpec.JournalDrive
 import LungSpec.JournalOpen
 import LungSpec.System
@@ -46,6 +45,28 @@ structure LogBackend where
   release : IO Unit := pure ()
   reset  : IO Unit := pure ()                       -- start a new, empty log (after the writer's place is taken, never before)
 
+/-- The file the writer's `flock` is taken on. -/
+def lockPath (journal : String) : String := journal ++ ".lock"
+
+/-- Another live process holds the journal's lock. -/
+def heldMsg (path : String) : String :=
+  s!"journal: another live process holds {path} (it is being written; recover only after it has stopped)"
+
+/-- A memory journal's writer place is taken. -/
+def memHeldMsg : String := "journal: another live writer holds this journal"
+
+/-- The writer is not live. -/
+def notLiveMsg : String :=
+  "journal: the writer is not live (an earlier write failed, or this journal was opened to read)"
+
+/-- A record's body holds a newline. -/
+def newlineMsg : String := "journal: a record's body holds a newline"
+
+/-- `JournalOpen.start` as a triple: (acquire the writer's place, reset the log, drop the signature file). -/
+def openPlan (writer fresh signed : Bool) : Bool × Bool × Bool :=
+  let s := LungSpec.JournalOpen.start writer fresh signed
+  (s.acquire, s.reset, s.dropSig)
+
 /-- A file: the library's real shims (the C shim table). -/
 def fileLog (path : String) : LogBackend := { name := "file", sh := Shims.real path }
 
@@ -56,17 +77,17 @@ def fileLogFenced (path : String) : IO LogBackend := do
   pure { fileLog path with
     fenced := true
     acquire := do
-      let h ← IO.FS.Handle.mk (LungSpec.JnlRead.lockPath path) .write
+      let h ← IO.FS.Handle.mk (lockPath path) .write
       unless ← h.tryLock (exclusive := true) do
-        throw (IO.userError (LungSpec.JnlRead.heldMsg path))
+        throw (IO.userError (heldMsg path))
       held.set (some h)
     release := do held.set none
     reset := do IO.FS.writeFile path "" }
 
 /-- Is a writer alive on this journal? It is when its `flock` is held; a crashed or finished writer has let go (the OS releases it). Reads only. -/
 def writerLive (path : String) : IO Bool := do
-  unless ← System.FilePath.pathExists (LungSpec.JnlRead.lockPath path) do return false
-  let h ← IO.FS.Handle.mk (LungSpec.JnlRead.lockPath path) .append
+  unless ← System.FilePath.pathExists (lockPath path) do return false
+  let h ← IO.FS.Handle.mk (lockPath path) .append
   if ← h.tryLock (exclusive := true) then
     h.unlock
     return false
@@ -99,7 +120,7 @@ how a record is read and what the signature's verdict means are the spec's (`Lun
 def Journal.open (raw : LogBackend) (signPath : Option String := none) (writer : Bool := true) (fresh : Bool := false) (requireSig : Bool := true)
     (keyHome : Option String := none) :
     IO (Journal × Array Entry) := do
-  let (acquire, reset, dropSig) := LungSpec.JnlRead.openPlan writer fresh signPath.isSome
+  let (acquire, reset, dropSig) := openPlan writer fresh signPath.isSome
   if acquire then raw.acquire        -- one live writer per journal
   if reset then raw.reset            -- only after the place is ours: a refused second process must not touch the live journal
   if dropSig then if let some sp := signPath then (IO.FS.removeFile (Lung.Sign.sigPath sp)).catchExceptions fun _ => pure ()
@@ -123,7 +144,7 @@ def Journal.open (raw : LogBackend) (signPath : Option String := none) (writer :
 def Journal.state (j : Journal) : IO (Digest × Nat) := do
   match LungSpec.JournalDrive.readyOf (← j.st.get) with
   | some x => pure x
-  | none => throw (IO.userError LungSpec.JnlRead.notLiveMsg)
+  | none => throw (IO.userError notLiveMsg)
 
 def Journal.head (j : Journal) : IO String := do
   pure (String.fromUTF8! (← j.state).1.toByteArray)
@@ -132,7 +153,7 @@ def Journal.count (j : Journal) : IO Nat := do pure (← j.state).2
 
 /-- Append a record durably and advance the head (and the signature, when the head is signed). Returns when the library has made the record, and its signature, durable. -/
 def Journal.append (j : Journal) (e : Entry) : IO Unit := do
-  let some b := LungSpec.JournalDrive.bodyEntry e | throw (IO.userError LungSpec.JnlRead.newlineMsg)
+  let some b := LungSpec.JournalDrive.bodyEntry e | throw (IO.userError newlineMsg)
   let (_, c) ← j.state
   let st ← j.st.get
   let (st', err) ← driveIO j.signed j.mac j.raw.sh st (.append st.gen b)
@@ -167,7 +188,7 @@ def memLog (store : IO.Ref ByteArray) (held : Option (IO.Ref Bool) := none) : Lo
       getSig := pure none }
   fenced := held.isSome
   acquire := match held with
-    | some h => do if ← h.get then throw (IO.userError LungSpec.JnlRead.memHeldMsg) else h.set true
+    | some h => do if ← h.get then throw (IO.userError memHeldMsg) else h.set true
     | none => pure ()
   release := match held with | some h => h.set false | none => pure ()
   reset := store.set ByteArray.empty
