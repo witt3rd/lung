@@ -7,6 +7,7 @@ import LungSpec.Instances
 import LungSpec.InstancesRead
 import LungSpec.RoleGuard
 import LungSpec.Off
+import LungSpec.Provenance
 /-! # The instance index (rung-fleet props 5.3, 7.1; decision 0007 addendum A.1)
 
 Every run records where it lives (its journal, its inbox, its role) under `$LUNG_HOME/instances/`. The index lists them with the lock read from the OS
