@@ -204,7 +204,9 @@
     const curId = activeScopeNode?.scope_id ?? scopeData?.root_scope_id ?? null;
     if (!curId) return scopeNodes.filter((n) => n.kind === "project" || n.kind === "org_unit");
     const childIds = new Set(
-      scopeEdges.filter((e) => e.parent_scope_id === curId).map((e) => e.child_scope_id),
+      scopeEdges
+        .filter((e) => e.parent_scope_id === curId && e.edge_kind === "contains")
+        .map((e) => e.child_scope_id),
     );
     return scopeNodes.filter((n) => childIds.has(n.scope_id));
   });
@@ -213,7 +215,9 @@
     if (!activeScopeNode) return [];
     const parentByChild = new Map<string, string>();
     for (const e of scopeEdges) {
-      parentByChild.set(e.child_scope_id, e.parent_scope_id);
+      if (e.edge_kind === "contains") {
+        parentByChild.set(e.child_scope_id, e.parent_scope_id);
+      }
     }
     const byId = new Map(scopeNodes.map((n) => [n.scope_id, n]));
     const chain: ScopeNode[] = [];
@@ -1000,8 +1004,13 @@
       </section>
     {/if}
 
-    <!-- 6. Self-Healing Narrative Cases -->
+    <!-- 6. Self-Healing Narrative Cases (collapsed by default so main story stays focused) -->
     {#if todayData && todayData.self_healing.length > 0}
+      <details class="story-disclosure">
+        <summary class="story-disclosure-summary">
+          <span><strong>System Self-Healing</strong> · {todayData.self_healing.length} recent cases handled automatically</span>
+          <span class="muted">Click to inspect</span>
+        </summary>
       <section class="panel" aria-label="Self-healing narrative cases">
         <div class="panel-head">
           <div>
@@ -1024,17 +1033,26 @@
           {/each}
         </ul>
       </section>
+      </details>
     {/if}
 
-    <!-- 7. Deliverable Viewer -->
-    <DeliverableViewer
-      {deliverables}
-      onSelectItem={(id) => {
-        selectedItemId = id;
-        onSelectWorkUnit(id);
-      }}
-      {onAskSteward}
-    />
+    <!-- 7. Deliverable Viewer (collapsed by default) -->
+    {#if deliverables.length > 0}
+      <details class="story-disclosure">
+        <summary class="story-disclosure-summary">
+          <span><strong>Completed Work &amp; Deliverables</strong> · {deliverables.length} recent verified commits</span>
+          <span class="muted">Click to browse</span>
+        </summary>
+        <DeliverableViewer
+          {deliverables}
+          onSelectItem={(id) => {
+            selectedItemId = id;
+            onSelectWorkUnit(id);
+          }}
+          {onAskSteward}
+        />
+      </details>
+    {/if}
   {/if}
 </div>
 
@@ -1519,5 +1537,26 @@
     color: var(--lung-text);
     text-decoration: underline;
     font-weight: 500;
+  }
+  .story-disclosure {
+    display: grid;
+    gap: 10px;
+  }
+  .story-disclosure-summary {
+    cursor: pointer;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 12px;
+    padding: 12px 16px;
+    background: var(--lung-surface);
+    border: 1px solid var(--lung-border);
+    border-radius: var(--lung-radius);
+    font-size: 13px;
+    color: var(--lung-text);
+    list-style: none;
+  }
+  .story-disclosure-summary:hover {
+    border-color: var(--lung-border-strong);
   }
 </style>

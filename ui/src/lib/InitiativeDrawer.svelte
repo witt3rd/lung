@@ -73,6 +73,15 @@
     };
   });
 
+  const inFlightItems = $derived((detail?.items ?? []).filter((i) => i.status === "claimed"));
+  const upNextItems = $derived((detail?.items ?? []).filter((i) => i.status === "ready" || i.status === "queued" || i.status === "draft"));
+  const blockedItems = $derived((detail?.items ?? []).filter((i) => i.status === "blocked"));
+  const completedItems = $derived((detail?.items ?? []).filter((i) => i.status === "landed"));
+  const donePct = $derived.by(() => {
+    const denom = completedItems.length + inFlightItems.length + upNextItems.length;
+    return denom > 0 ? Math.round((completedItems.length / denom) * 100) : 0;
+  });
+
   function statusBadgeClass(status: string): string {
     if (status === "done" || status === "landed" || status === "completed") return "ready";
     if (status === "active" || status === "in_progress" || status === "claimed") return "running";
@@ -181,19 +190,43 @@
         </section>
 
         <section class="drawer-section">
-          <div class="section-label">Linked queue items ({detail.items.length})</div>
-          {#if detail.items.length === 0}
-            <p class="muted">No queue items linked to this initiative yet.</p>
+          <div class="row-between">
+            <div class="section-label">Progress</div>
+            <span class="muted mono">{completedItems.length} done · {inFlightItems.length} running · {upNextItems.length} left ({donePct}%)</span>
+          </div>
+          <div class="ini-progress-track" aria-hidden="true">
+            <div class="ini-progress-fill" style={`width: ${donePct}%`}></div>
+          </div>
+        </section>
+
+        {#if inFlightItems.length > 0}
+          <section class="drawer-section">
+            <div class="section-label">In flight now ({inFlightItems.length})</div>
+            <ul class="item-list">
+              {#each inFlightItems as item (item.item_id)}
+                <li>
+                  <button type="button" class="item-row" onclick={() => onSelectItem?.(item.item_id)} disabled={!onSelectItem}>
+                    <span class="item-main">
+                      <span class="badge running">running</span>
+                      <span>{item.title}</span>
+                    </span>
+                    <span class="muted mono">{item.slug}</span>
+                  </button>
+                </li>
+              {/each}
+            </ul>
+          </section>
+        {/if}
+
+        <section class="drawer-section">
+          <div class="section-label">Up next ({upNextItems.length} remaining)</div>
+          {#if upNextItems.length === 0}
+            <p class="muted">No remaining work queued under this initiative.</p>
           {:else}
             <ul class="item-list">
-              {#each detail.items as item (item.item_id)}
+              {#each upNextItems.slice(0, 8) as item (item.item_id)}
                 <li>
-                  <button
-                    type="button"
-                    class="item-row"
-                    onclick={() => onSelectItem?.(item.item_id)}
-                    disabled={!onSelectItem}
-                  >
+                  <button type="button" class="item-row" onclick={() => onSelectItem?.(item.item_id)} disabled={!onSelectItem}>
                     <span class="item-main">
                       <span class="badge {statusBadgeClass(item.status)}">{item.status}</span>
                       <span>{item.title}</span>
@@ -203,8 +236,49 @@
                 </li>
               {/each}
             </ul>
+            {#if upNextItems.length > 8}
+              <p class="muted">+{upNextItems.length - 8} more queued items</p>
+            {/if}
           {/if}
         </section>
+
+        {#if blockedItems.length > 0}
+          <details class="drawer-details">
+            <summary class="section-label">Blocked ({blockedItems.length})</summary>
+            <ul class="item-list">
+              {#each blockedItems.slice(0, 15) as item (item.item_id)}
+                <li>
+                  <button type="button" class="item-row" onclick={() => onSelectItem?.(item.item_id)} disabled={!onSelectItem}>
+                    <span class="item-main">
+                      <span class="badge blocked">blocked</span>
+                      <span>{item.title}</span>
+                    </span>
+                    <span class="muted mono">{item.slug}</span>
+                  </button>
+                </li>
+              {/each}
+            </ul>
+          </details>
+        {/if}
+
+        {#if completedItems.length > 0}
+          <details class="drawer-details">
+            <summary class="section-label">Completed ({completedItems.length} landed)</summary>
+            <ul class="item-list">
+              {#each completedItems.slice(0, 20) as item (item.item_id)}
+                <li>
+                  <button type="button" class="item-row" onclick={() => onSelectItem?.(item.item_id)} disabled={!onSelectItem}>
+                    <span class="item-main">
+                      <span class="badge ready">landed</span>
+                      <span>{item.title}</span>
+                    </span>
+                    <span class="muted mono">{item.slug}</span>
+                  </button>
+                </li>
+              {/each}
+            </ul>
+          </details>
+        {/if}
       {/if}
 
       <div class="drawer-actions">
@@ -343,5 +417,24 @@
     border-top: 1px solid var(--lung-border);
     display: flex;
     justify-content: flex-end;
+  }
+  .ini-progress-track {
+    height: 6px;
+    background: var(--lung-surface-muted);
+    border-radius: 999px;
+    overflow: hidden;
+  }
+  .ini-progress-fill {
+    height: 100%;
+    background: var(--lung-status-ok);
+    border-radius: 999px;
+  }
+  .drawer-details {
+    display: grid;
+    gap: 8px;
+  }
+  .drawer-details > summary {
+    cursor: pointer;
+    user-select: none;
   }
 </style>

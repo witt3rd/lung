@@ -38,6 +38,7 @@
   let selectedInitiative = $state<InitiativeRow | null>(null);
   let selectedAskId = $state<string | null>(null);
   let selectedItemId = $state<string | null>(null);
+  let showAllWaiting = $state(false);
 
   async function loadDetail(id: string) {
     loading = true;
@@ -271,7 +272,7 @@
         <p class="muted">No active waiting or ready items queued under this priority.</p>
       {:else}
         <ul class="detail-list">
-          {#each activeWaitingItems as item (item.item_id)}
+          {#each (showAllWaiting ? activeWaitingItems : activeWaitingItems.slice(0, 5)) as item (item.item_id)}
             <li class="waiting-card">
               <button type="button" class="waiting-head" onclick={() => openItem(item.item_id)}>
                 <span class="row-left">
@@ -323,10 +324,23 @@
             </li>
           {/each}
         </ul>
+        {#if activeWaitingItems.length > 5}
+          <div class="pager">
+            <span class="muted">Showing {showAllWaiting ? activeWaitingItems.length : 5} of {activeWaitingItems.length} next items</span>
+            <button type="button" class="btn-ghost btn-sm" onclick={() => (showAllWaiting = !showAllWaiting)}>
+              {showAllWaiting ? "Show top 5" : `Show all ${activeWaitingItems.length}`}
+            </button>
+          </div>
+        {/if}
       {/if}
     </section>
 
     {#if historicalBlockedItems.length > 0}
+      <details class="blocked-disclosure">
+        <summary class="blocked-disclosure-summary">
+          <span><strong>Historical Blocked Items</strong> · {historicalBlockedItems.length} older blocked items (not active work)</span>
+          <span class="muted">Click to inspect</span>
+        </summary>
       <section class="panel" aria-label="Historical blocked items for this priority">
         <div class="panel-head">
           <div>
@@ -389,6 +403,7 @@
           {/each}
         </ul>
       </section>
+      </details>
     {/if}
   {/if}
 </div>
@@ -684,5 +699,23 @@
   .ini-bar {
     width: 84px;
     height: 3px;
+  }
+  .blocked-disclosure {
+    display: grid;
+    gap: 10px;
+  }
+  .blocked-disclosure-summary {
+    cursor: pointer;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 12px;
+    padding: 12px 16px;
+    background: var(--lung-surface);
+    border: 1px solid var(--lung-border);
+    border-radius: var(--lung-radius);
+    font-size: 13px;
+    color: var(--lung-text);
+    list-style: none;
   }
 </style>
