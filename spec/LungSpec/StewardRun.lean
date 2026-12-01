@@ -527,6 +527,23 @@ structure CommitMeta where
   filesChanged : List String := []
   deriving DecidableEq, Repr
 
+/-- Parse `git show -s --format=%s` and `git diff-tree --name-only` outputs into `CommitMeta`.
+Returns `none` when `sumExit != 0` or the trimmed summary is empty; ignores `filesOut` when `filesExit != 0`. -/
+def parseCommitMeta (sumExit : UInt32) (sumStdout : String)
+    (filesExit : UInt32) (filesStdout : String) : Option CommitMeta :=
+  if sumExit != 0 then none
+  else
+    let summary := sumStdout.trimAscii.toString
+    if summary.isEmpty then none
+    else
+      let filesChanged :=
+        if filesExit == 0 then
+          (filesStdout.splitOn "\n").filterMap fun s =>
+            let t := s.trimAscii.toString
+            if t.isEmpty then none else some t
+        else []
+      some { summary, filesChanged }
+
 /-- Typed deliverable record inserted into `lung.work_deliverables`. -/
 structure WorkDeliverable where
   itemId : Option String
@@ -1874,6 +1891,39 @@ theorem unlockedByLanding_sound (items : List ItemMeta) (landedSlugs : List Stri
     obtain ⟨⟨⟨⟨hne, hnl⟩, hnc⟩, hdep⟩, hall⟩ := cond
     exact ⟨m, hm, rfl, hne, hnl, hnc, hdep, hall⟩
   · cases hsome
+
+/-- `parseCommitMeta` fails closed when `sumExit ≠ 0` or the trimmed summary is empty. -/
+theorem parseCommitMeta_fail_closed (sumExit filesExit : UInt32) (sumStdout filesStdout : String)
+    (h : sumExit != 0 ∨ sumStdout.trimAscii.toString.isEmpty = true) :
+    parseCommitMeta sumExit sumStdout filesExit filesStdout = none := by
+  unfold parseCommitMeta
+  rcases h with hne | hempty
+  · simp [hne]
+  · by_cases hs : sumExit != 0
+    · simp [hs]
+    · have ht : sumStdout.trimAscii.isEmpty = true := by simpa using hempty
+      simp [hs, ht]
+
+/-- `parseCommitMeta` ignores `filesStdout` when `filesExit ≠ 0`. -/
+theorem parseCommitMeta_files_ignored_on_error (filesExit : UInt32) (sumStdout filesStdout : String)
+    (hs : sumStdout.trimAscii.toString.isEmpty = false) (hf : filesExit != 0) :
+    parseCommitMeta 0 sumStdout filesExit filesStdout =
+      some { summary := sumStdout.trimAscii.toString, filesChanged := [] } := by
+  have ht : sumStdout.trimAscii.isEmpty = false := by simpa using hs
+  have hfeq : (filesExit == 0) = false := by
+    cases h : filesExit == 0
+    · rfl
+    · simp_all
+  simp [parseCommitMeta, ht, hfeq]
+
+/- Non-vacuity witness (`trimAscii` and `splitOn` are well-founded so `#guard` runs the compiled parser):
+   trims summary/file lines, drops blank lines, ignores `filesStdout` on nonzero `filesExit`, and fails closed. -/
+#guard parseCommitMeta 0 "  Ship item 1\n" 0 "impl/A.lean\n\n  docs/design.md  \n" ==
+  some { summary := "Ship item 1", filesChanged := ["impl/A.lean", "docs/design.md"] }
+#guard parseCommitMeta 0 "  Ship item 1\n" 1 "ignored.lean\n" ==
+  some { summary := "Ship item 1", filesChanged := [] }
+#guard parseCommitMeta 1 "Ship item 1\n" 0 "impl/A.lean\n" == none
+#guard parseCommitMeta 0 "  \n" 0 "impl/A.lean\n" == none
 
 /-- Witness: `recordLandedDeliverables` inspects commit metadata, filters `docs_updated`, computes `unlocked_items`, and records deliverables only for landed outcomes with `landedSha`. -/
 theorem witness_recordLandedDeliverables :

@@ -46,21 +46,8 @@ private def readPlanFromRepos (relPath : String) (revs : List String) : List Str
 
 private def readCommitMetaFromRepo (repo sha : String) : IO (Option CommitMeta) := do
   let sumOut ← IO.Process.output { cmd := "git", args := #["-C", repo, "show", "-s", "--format=%s", sha] }
-  if sumOut.exitCode != 0 then
-    pure none
-  else
-    let summary := sumOut.stdout.trimAscii.toString
-    if summary.isEmpty then
-      pure none
-    else
-      let filesOut ← IO.Process.output { cmd := "git", args := #["-C", repo, "diff-tree", "--root", "--no-commit-id", "--name-only", "-r", "-m", "--first-parent", sha] }
-      let filesChanged :=
-        if filesOut.exitCode == 0 then
-          (filesOut.stdout.splitOn "\n").filterMap fun s =>
-            let t := s.trimAscii.toString
-            if t.isEmpty then none else some t
-        else []
-      pure (some { summary, filesChanged })
+  let filesOut ← IO.Process.output { cmd := "git", args := #["-C", repo, "diff-tree", "--root", "--no-commit-id", "--name-only", "-r", "-m", "--first-parent", sha] }
+  pure (parseCommitMeta sumOut.exitCode sumOut.stdout filesOut.exitCode filesOut.stdout)
 
 private def readCommitMetaFromRepos (sha : String) : List String → IO (Except String (Option CommitMeta))
   | [] => pure (.ok none)
