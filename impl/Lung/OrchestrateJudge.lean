@@ -1,4 +1,4 @@
-import Lean.Data.Json
+import LeanJson.Compat
 import VbmOrchestrator
 import LungSpec.OrchJudge
 import LungSpec.JudgeSteps
@@ -22,7 +22,7 @@ the decision model's whole answer and its would-be decision, and the event. The 
 
 This module decides nothing: it builds the request and performs it; what it would decide (whether a call is made, what a missing reply stands for, the answer) is `LungSpec.JudgeSteps`. Not wired into `lung-agent`. -/
 namespace Lung.OrchestrateJudge
-open Lean VbmOrchestrator
+open LeanJson.Compat VbmOrchestrator
 
 /-- Where the decision model is and how to reach it. -/
 structure Config where
@@ -52,25 +52,28 @@ def shadowStep (c : Config) (facts : LungSpec.JudgeShadow.Facts) : IO (Option (S
   | none => pure none
   | some call =>
     let d ← (do
-      let reply ← Lung.Judge.send c.url c.key call.bound (some call.body)
-      pure (LungSpec.JudgeShadow.decodeReply (reply.map LungSpec.JsonBridge.ofLean))) <|> pure LungSpec.JudgeShadow.noReply
+      let sent ← Lung.Judge.post c.url c.key call.body call.bound
+      pure (LungSpec.JudgeShadow.decodeReply (LungSpec.JudgeRead.replyOf sent))) <|> pure LungSpec.JudgeShadow.noReply
     pure (some (call.model, d))
 
 /-- **Ask the decision model**, with `combine` as the one place the Judge's judgments and the shadow's answer meet. `ask` is this with `LungSpec.JudgeShadow.decisionOf`; the suite runs it with a `combine` that lets the shadow decide, to see its cases fail. -/
 def askWith (combine : List (String × LungSpec.Judge.Judgment) → LungSpec.JudgeShadow.Decoded → JudgeAnswer)
     (c : Config) (task : String) (round : Nat) (fb : Feedback) (spent : Nat) : IO Event := do
   let st := LungSpec.OrchJudge.stateOf task fb.text round spent
-  let reply ← match LungSpec.JudgeSteps.callOf c.bound c.model c.key st wireQuestions with
+  let replyC ← match LungSpec.JudgeSteps.callOf c.bound c.model c.key st wireQuestions with
     | none => pure none
-    | some (b, body) => Lung.Judge.send c.url c.key b (some body)
-  let replyC := reply.map LungSpec.JsonBridge.ofLean
+    | some (b, body) => LungSpec.JudgeRead.replyOf <$> Lung.Judge.post c.url c.key body b
   let js := LungSpec.JudgeSteps.judgmentsOfReply replyC wireQuestions
   let h := Lung.sha256Hex st.compress
   let shadow ← shadowStep c ⟨task, fb.text, round, spent⟩
   let event := combine js (LungSpec.JudgeRound.decodedOf shadow)
   -- the trail: the Judge's record, the decision model's when it was asked, and ONE typed round record (`LungSpec.JudgeRound.trailOf`)
   c.trail.forM fun t =>
-    (LungSpec.JudgeRound.trailOf ⟨c.taskId, round, fb.kind, spent, h⟩ c.thresholds js (LungSpec.JudgeSteps.usageOfReply replyC) shadow event).forM (fun j => Lung.Judge.appendRecord t (LungSpec.JsonBridge.toLean j))
+    (LungSpec.JudgeRound.trailOf ⟨c.taskId, round, fb.kind, spent, h⟩ c.thresholds js (LungSpec.JudgeSteps.usageOfReply replyC) shadow event).forM fun j =>
+      try
+        IO.FS.createDirAll ((System.FilePath.mk t).parent.getD ".")
+        Lung.appendDurable t (j.compress ++ "\n").toUTF8
+      catch _ => pure ()
   pure (.judged event)
 
 /-- **Ask the decision model**, and decide with the spec's table. `task` is the item's intent; `fb` the failure the last round was given (carried whole); `spent` the task's picodollars so far. The shadow, when the profile turns it on, is recorded and
