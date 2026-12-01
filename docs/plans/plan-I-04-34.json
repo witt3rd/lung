@@ -1,0 +1,57 @@
+{
+  "initiative_id": "daf76b5a-8ece-46cf-8498-57033e894a7c",
+  "initiative_slug": "I-04",
+  "assessment": {
+    "current_state": "Waves 0-4, 6-8, and 10-33 cover pure-Lean *Check.lean deletions, pure-Lean selfTest removals/extractions, JailGolden grid trimming, Spend/Judge/Jnl umbrella removals, and .land/areas.json splits through wave 33's jail-protected area. Still remaining in agent-core on disk: (1) two dead/duplicate spec modules (spec/LungSpec/Roles.lean 45L, unused standing-design stub imported only by Fleetwork.lean; and spec/LungSpec/LogFile.lean 43L, VbmJournal duplicate used only by test-only helpers in impl/Lung/Jnl.lean and impl/Lung/JnlCheck.lean); and (2) 21 area-owned specs, handlers, checks, and test scripts with zero agent-core reverse-importers still falling into agent-core in .land/areas.json (7 in work-launch: ProviderProfile, ProviderReaders, ProviderResolve, ProviderFailover, ProviderEnv, ProviderLaunch, AgentProgress; 4 in dispatch-serve: RunSpecRead, PoolQueue, DeploymentManifestCheck, test_roll_host.sh; 2 in telemetry: TelemetrySpool, ReasoningCheck; 3 in agent-memory-instructions: MemoryObs, MemoryCheck, InstructionsSuite; 4 in provider-limits: CallProgress, JournalOpen, JnlCheck, test_call_progress.sh; and 1 in orchestrate: OrchestrateWorkspace).",
+    "rationale": "Deleting the dead Roles.lean stub and duplicate LogFile.lean spec shrinks agent-core's unreferenced spec mass, while moving the remaining 21 area-owned modules and scripts out of agent-core in .land/areas.json (serialized after wave 33's i04-w33-areas-json-add-jail-protected-area) ensures edits to work-launch, dispatch-serve, telemetry, agent-memory-instructions, provider-limits, and orchestrate files no longer trigger full agent-core rebuilds.",
+    "priorities": "P0: (1) delete dead spec/LungSpec/Roles.lean (dropping unused import from Fleetwork.lean); (2) delete duplicate spec/LungSpec/LogFile.lean (inlining the 3 test-only helpers into Jnl.lean and JnlCheck.lean, serialized after wave 32's Jnl umbrella removal); (3) move the 7 work-launch Provider*/AgentProgress specs out of agent-core in .land/areas.json; and (4) move the remaining 14 dispatch-serve, telemetry, agent-memory-instructions, provider-limits, and orchestrate files out of agent-core in .land/areas.json.",
+    "risks": "Editing .land/areas.json concurrently with wave 33 or between wave 34's two areas.json items would cause a merge conflict; explicit deps serialize both cleanly after i04-w33-areas-json-add-jail-protected-area. Editing Jnl.lean and JnlCheck.lean concurrently with wave 32's i04-w32-jnl-drop-umbrella would conflict; explicit dep on i04-w32-jnl-drop-umbrella serializes it. None of the 21 moved modules have any reverse-importers in agent-core."
+  },
+  "items": [
+    {
+      "slug": "i04-w34-delete-dead-roles-spec",
+      "title": "Area split P0 (specs): delete dead standing-design spec spec/LungSpec/Roles.lean",
+      "files": [
+        "spec/LungSpec/Roles.lean",
+        "spec/LungSpec/Fleetwork.lean"
+      ],
+      "deps": [],
+      "priority": 1
+    },
+    {
+      "slug": "i04-w34-delete-duplicate-logfile-spec",
+      "title": "Area split P0 (specs): delete duplicate spec/LungSpec/LogFile.lean and inline test-only helpers",
+      "files": [
+        "spec/LungSpec/LogFile.lean",
+        "impl/Lung/Jnl.lean",
+        "impl/Lung/JnlCheck.lean"
+      ],
+      "deps": [
+        "i04-w32-jnl-drop-umbrella"
+      ],
+      "priority": 1
+    },
+    {
+      "slug": "i04-w34-areas-json-move-work-launch-specs",
+      "title": "Area split P0 (.land/areas.json): move ProviderProfile, ProviderReaders, ProviderResolve, ProviderFailover, ProviderEnv, ProviderLaunch, and AgentProgress to work-launch",
+      "files": [
+        ".land/areas.json"
+      ],
+      "deps": [
+        "i04-w33-areas-json-add-jail-protected-area"
+      ],
+      "priority": 1
+    },
+    {
+      "slug": "i04-w34-areas-json-move-dispatch-telemetry-memory-provider-orchestrate",
+      "title": "Area split P0 (.land/areas.json): move remaining dispatch-serve, telemetry, agent-memory-instructions, provider-limits, and orchestrate files out of agent-core",
+      "files": [
+        ".land/areas.json"
+      ],
+      "deps": [
+        "i04-w34-areas-json-move-work-launch-specs"
+      ],
+      "priority": 1
+    }
+  ]
+}
