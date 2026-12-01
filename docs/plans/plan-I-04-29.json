@@ -1,0 +1,53 @@
+{
+  "initiative_id": "daf76b5a-8ece-46cf-8498-57033e894a7c",
+  "initiative_slug": "I-04",
+  "assessment": {
+    "current_state": "Waves 0-4, 6-8, and 10-28 cover pure-Lean *Check.lean deletions (through PairingCheck), pure-Lean selfTest removals from Native/Llm/Ports/Verifier/Store, LungSpec umbrella removals, dead/duplicate spec deletions (Basic, MemberPlan, MeshMigration, InPlace, Roles, RoleQueue, JnlRead, LogFile, Calls), RoleGuard/Fleetwork decoupling, boundary conformance extractions from InboxPort/Copilot/Instances, and .land/areas.json splits through ProviderEnv/ProviderLaunch/ProviderReaders/JournalOpen/CallProgress/MemoryObs. Still present on disk in agent-core: (1) impl/Lung/JailGolden.lean (92L) still retains legacyArgs and the 9,720-config pure-Lean grid comparison (marked for deletion in synthesis.md \u00a74 while keeping the 3 literal bwrap argv pins); (2) production modules impl/Lung/Python.lean (~155L selfTest/gitJailSelfTest/skillJailSelfTest/oauthJailSelfTest) and impl/Lung/Jnl.lean (~99L Hooks/conformance/selfTest) still embed boundary selfTest suites directly in lung-agent's link closure; and (3) 14 area-owned modules and test scripts with zero agent-core reverse-importers still fall into agent-core in .land/areas.json (Gateway in gateway; AgentProgress and ProviderProfile in work-launch; RunSpecRead, DeploymentManifestCheck, and test_roll_host.sh in dispatch-serve; TelemetrySpool, ReasoningCheck, and test_reasoning_log.sh in telemetry; OrchestrateWorkspace in orchestrate; MemoryCheck, InstructionsSuite, and Tenant in agent-memory-instructions; and test_call_progress.sh in provider-limits).",
+    "rationale": "Trimming legacyArgs and the 9,720-config grid from impl/Lung/JailGolden.lean deletes redundant pure-Lean oracle parity work while preserving the 3 literal OS argv pins. Extracting the embedded boundary selfTest suites from impl/Lung/Python.lean into impl/Lung/PythonCheck.lean and from impl/Lung/Jnl.lean into impl/Lung/JnlCheck.lean removes test fixtures and page-fault startup cost from lung-agent's production modules while keeping lung-check coverage intact (auto-registered by scripts/gen-aggregates.sh). Moving the remaining 14 area-owned modules and test scripts out of agent-core in .land/areas.json (chained after wave 28's i04-areas-json-move-provider-journal-memory-specs) prevents edits to those area-owned files from triggering full agent-core rebuilds.",
+    "priorities": "P0: (1) delete legacyArgs and the 9,720-config pure-Lean grid from impl/Lung/JailGolden.lean; (2) extract boundary selfTest suites from impl/Lung/Python.lean into impl/Lung/PythonCheck.lean and from impl/Lung/Jnl.lean into impl/Lung/JnlCheck.lean (plus JnlCheck.lean in provider-limits); and (3) move the 14 remaining area-owned modules and test scripts out of agent-core into their owning areas in .land/areas.json.",
+    "risks": "Editing .land/areas.json concurrently with wave 28's i04-areas-json-move-provider-journal-memory-specs would cause a merge conflict; the explicit dep serializes it cleanly. Keeping memLines/memLog in impl/Lung/Jnl.lean preserves impl/Lung/ReasoningCheck.lean without extra cross-file edits. scripts/gen-aggregates.sh auto-discovers def selfTest : IO UInt32 in PythonCheck.lean and JnlCheck.lean, updating impl/Lung/Registry.lean automatically."
+  },
+  "items": [
+    {
+      "slug": "i04-w29-jail-golden-trim-grid",
+      "title": "Area split P0 (JailGolden): delete legacyArgs and the 9,720-config pure-Lean grid from impl/Lung/JailGolden.lean, keeping the 3 literal bwrap argv pins",
+      "files": [
+        "impl/Lung/JailGolden.lean"
+      ],
+      "deps": [],
+      "priority": 1
+    },
+    {
+      "slug": "i04-w29-python-extract-selftest",
+      "title": "Area split P0 (Python): extract jail/executor selfTest from impl/Lung/Python.lean into impl/Lung/PythonCheck.lean",
+      "files": [
+        "impl/Lung/Python.lean",
+        "impl/Lung/PythonCheck.lean"
+      ],
+      "deps": [],
+      "priority": 1
+    },
+    {
+      "slug": "i04-w29-jnl-extract-conformance",
+      "title": "Area split P0 (Jnl): extract Hooks/conformance/selfTest from impl/Lung/Jnl.lean into impl/Lung/JnlCheck.lean",
+      "files": [
+        "impl/Lung/Jnl.lean",
+        "impl/Lung/JnlCheck.lean"
+      ],
+      "deps": [],
+      "priority": 1
+    },
+    {
+      "slug": "i04-w29-areas-json-move-remaining-area-modules",
+      "title": "Area split P0 (.land/areas.json): move Gateway, AgentProgress, ProviderProfile, RunSpecRead, DeploymentManifestCheck, TelemetrySpool, ReasoningCheck, OrchestrateWorkspace, MemoryCheck, InstructionsSuite, Tenant, JnlCheck, and 3 area test scripts out of agent-core",
+      "files": [
+        ".land/areas.json"
+      ],
+      "deps": [
+        "i04-areas-json-move-provider-journal-memory-specs",
+        "i04-w29-jnl-extract-conformance"
+      ],
+      "priority": 1
+    }
+  ]
+}
