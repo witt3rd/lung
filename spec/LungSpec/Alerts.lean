@@ -1,5 +1,7 @@
+import LeanJson.Compat
 import LungSpec.Metrics
 import LungSpec.TickEvent
+import LungSpec.JsonRead
 /-! # LungSpec.Alerts: pure predicates for operational alerts over Metrics and TickEvent (telemetry audit item 10, G5; UNWIRED)
 
 Telemetry audit gap G5: the existing alert port (`Requeue.alertOf`) covers blocks only. This module defines the three pure alert predicates over typed telemetry (`LungSpec.TickEvent`, `LungSpec.Metrics`) and typed parameters (no hardcoded thresholds, no prose parsing, no I/O):
@@ -11,6 +13,7 @@ Telemetry audit gap G5: the existing alert port (`Requeue.alertOf`) covers block
 Each predicate is combined into `Alert` / `evaluate` (returning all active alerts for a host or fleet, feeding the existing alert port when wired).
 Every theorem has a non-vacuity witness (`example`). -/
 namespace LungSpec.Alerts
+open LeanJson.Compat
 open LungSpec.TickEvent LungSpec.Metrics
 
 /-! ## Alert types -/
@@ -94,6 +97,93 @@ structure HangEvent where
   pid : Nat
   phaseS : Nat
   deriving Repr, DecidableEq
+
+def HangEvent.keys : List String := ["ev", "t", "host", "pid", "phaseS"]
+
+def HangEvent.fields (h : HangEvent) : List (String × Json) :=
+  [("ev", Json.str "hang"), ("t", (h.t : Json)), ("host", Json.str h.host),
+   ("pid", (h.pid : Json)), ("phaseS", (h.phaseS : Json))]
+
+def HangEvent.toJson (h : HangEvent) : Json := Json.mkObj h.fields
+
+def HangEvent.line (h : HangEvent) : String := h.toJson.compress
+
+/-- Strict decoder for a `HangEvent` JSON object (`{"ev":"hang","t":ms,"host":..,"pid":N,"phaseS":N}`). -/
+def HangEvent.ofJson (j : Json) : Option HangEvent := do
+  let ev ← LungSpec.TickEvent.reqStr j "ev"
+  if ev == "hang" then
+    let host ← LungSpec.TickEvent.reqStr j "host"
+    let t ← LungSpec.jreq j "t"
+    let pid ← LungSpec.jreq j "pid"
+    let phaseS ← LungSpec.jreq j "phaseS"
+    pure ⟨host, t, pid, phaseS⟩
+  else none
+
+/-- Parse one JSONL line into a `HangEvent`. -/
+def HangEvent.ofLine (s : String) : Option HangEvent :=
+  match Json.parse s with
+  | .ok j => HangEvent.ofJson j
+  | .error _ => none
+
+/-- Split file text (or `none` when unreadable) into lines. -/
+def linesOfOpt (text? : Option String) : List String :=
+  match text? with
+  | none => []
+  | some text => text.splitOn "\n"
+
+/-- Parse tick events from optional file text. -/
+def parseTickEvents (text? : Option String) : List TickEvent :=
+  (linesOfOpt text?).filterMap TickEvent.ofLine
+
+/-- Parse hang events from optional file text. -/
+def parseHangEvents (text? : Option String) : List HangEvent :=
+  (linesOfOpt text?).filterMap HangEvent.ofLine
+
+/-- Extract deduplicated host list from parsed tick events. -/
+def hostsOfEvents (events : List TickEvent) : List String :=
+  (events.map (·.host)).eraseDups
+
+theorem HangEvent.get {h : HangEvent} {k : String} {v : Json} (hm : (k, v) ∈ h.fields) :
+    h.toJson.getObjVal? k = .ok v :=
+  LungSpec.Records.mkObj_get h.fields HangEvent.keys rfl (by decide) hm
+
+theorem HangEvent.roundtrip (h : HangEvent) : HangEvent.ofJson h.toJson = some h := by
+  have h0 : h.toJson.getObjVal? "ev" = .ok (Json.str "hang") := HangEvent.get (by simp [HangEvent.fields])
+  have h1 : h.toJson.getObjVal? "t" = .ok (h.t : Json) := HangEvent.get (by simp [HangEvent.fields])
+  have h2 : h.toJson.getObjVal? "host" = .ok (Json.str h.host) := HangEvent.get (by simp [HangEvent.fields])
+  have h3 : h.toJson.getObjVal? "pid" = .ok (h.pid : Json) := HangEvent.get (by simp [HangEvent.fields])
+  have h4 : h.toJson.getObjVal? "phaseS" = .ok (h.phaseS : Json) := HangEvent.get (by simp [HangEvent.fields])
+  simp only [HangEvent.ofJson, LungSpec.TickEvent.reqStr_of h0, LungSpec.TickEvent.reqStr_of h2,
+    LungSpec.Records.jreq_of h1, LungSpec.Records.jreq_of h3, LungSpec.Records.jreq_of h4,
+    bind, Option.bind, pure]
+  obtain ⟨host, t, pid, phaseS⟩ := h
+  simp
+
+theorem HangEvent.line_eq (h : HangEvent) : h.line = h.toJson.compress := rfl
+
+theorem HangEvent.ofLine_eq (s : String) :
+    HangEvent.ofLine s = match Json.parse s with | .ok j => HangEvent.ofJson j | .error _ => none := rfl
+
+theorem linesOfOpt_none : linesOfOpt none = [] := rfl
+
+theorem linesOfOpt_some (s : String) : linesOfOpt (some s) = s.splitOn "\n" := rfl
+
+theorem parseTickEvents_none : parseTickEvents none = [] := rfl
+
+theorem parseTickEvents_some (s : String) :
+    parseTickEvents (some s) = (s.splitOn "\n").filterMap TickEvent.ofLine := rfl
+
+theorem parseHangEvents_none : parseHangEvents none = [] := rfl
+
+theorem parseHangEvents_some (s : String) :
+    parseHangEvents (some s) = (s.splitOn "\n").filterMap HangEvent.ofLine := rfl
+
+theorem hostsOfEvents_nil : hostsOfEvents [] = [] := rfl
+
+theorem hostsOfEvents_mem {e : TickEvent} {es : List TickEvent} (h : e ∈ es) :
+    e.host ∈ hostsOfEvents es := by
+  simp [hostsOfEvents, List.mem_eraseDups]
+  exact ⟨e, h, rfl⟩
 
 /-- A `HangEvent` is always a hung tick when `0 < phaseS`. -/
 def hangEventAlert (h : HangEvent) : Alert :=
@@ -251,5 +341,13 @@ example : silentHost "h2" [TickEvent.idleEvent] 1700000050000 60000 = true := by
 
 example : (evaluate ["h1", "h2"] [TickEvent.idleEvent] [⟨"h1", 1700000030000, 42, 120⟩] 1700000080000 60000).map (·.kind)
     = [.idleWithReadyWork, .hungTick, .silentHost, .silentHost] := by decide
+
+example : HangEvent.ofJson (HangEvent.toJson ⟨"h1", 1700000030000, 42, 120⟩) = some ⟨"h1", 1700000030000, 42, 120⟩ :=
+  HangEvent.roundtrip _
+
+example : HangEvent.ofJson (Json.mkObj [("ev", Json.str "tick"), ("t", (1700000030000 : Json)),
+    ("host", Json.str "h1"), ("pid", (42 : Json)), ("phaseS", (120 : Json))]) = none := by decide
+
+example : hostsOfEvents [TickEvent.idleEvent, TickEvent.claimedEvent] = ["h1"] := by decide
 
 end LungSpec.Alerts
