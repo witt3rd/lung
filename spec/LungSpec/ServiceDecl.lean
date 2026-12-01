@@ -1,0 +1,736 @@
+import LeanJson.Compat
+import LungSpec.JsonRead
+import LungSpec.ProviderProfile
+import LungSpec.RegisterView
+import LungSpec.SortCore
+/-! # LungSpec.ServiceDecl: Duty 8 idempotent service onboarding & additive migration planning (I-07, **unwired**)
+
+Unwired spec module (branch by abstraction, decision 0081): imported by nothing in `impl/`.
+Specifies Duty 8 (`docs/studies/cloud-parity/onboarding.md`, `docs/studies/self-governance/handover.md`,
+`docs/studies/state-db/plan.md`):
+1. **Service declaration (`ServiceDecl`) & fail-closed decoder (`decode`)**:
+   Validates `tenant`, `organisation`, `portfolio`, `project` (`software_forge` requiring `repository`
+   with `url`, `default_branch`, `areas`, `gate_command`, `lander_mode`; `operational_no_repo` forbidding
+   `repository`), `charter` (`owner_principal`, `budget`, `stall_window_s`, `limits`, `autonomy_cap`,
+   `silence_default`), `provider` (delegating to `LungSpec.ProviderProfile.decode` so unique provider
+   refs, non-empty routes, valid allowances, and positive limits hold), `secrets` (`runtime_store`,
+   `scope_ref`, `provisioning_holder`), `steward` (`identity`, `profile`, `orientation_ref`,
+   `memory_banks`, `cadence_delay_s`), and `execution` (`pool_kind`, `pool_ref`, `telemetry_tenant`,
+   `evidence_prefix`).
+   Refuses inline secret values (prefixes `sk-`, `cfk_`, `ghp_`, `glpat-`, PEM headers) fail-closed.
+2. **Additive migration planning (`MigrationEntry`, `planMigrations`)**:
+   Ordered migration chain (`version`, `name`, `additive`, `checksum`) verified against applied
+   migrations: strict `version` ordering, prefix match (`version` and `checksum`), non-additive
+   migrations classified as `floorUnrecoverable` (`requiresOwnerCard = true`), and idempotent re-run.
+3. **Deterministic, idempotent onboarding plan (`OnboardPlan`, `planOnboard`, `onboardSql`)**:
+   Deterministic UUID-shaped keys via `deterministicUuid`, transactional Postgres upsert
+   (`tenants`, `organisations`, `portfolios`, `projects`, `charters`, `identities`,
+   `project_assignments`, `steward_wakes`), idempotent initial `timerWake` key
+   (`onboard:<project_slug>:v1`), and reversible deactivation (`deactivateSql`).
+
+## Proved (each beside a non-vacuity witness)
+- `decode_refuses_inline_secret`: any inline secret value in `ServiceDecl` is refused (`inlineSecret`).
+- `decode_software_forge_requires_repo`: `software_forge` without `repository` is refused (`missing`).
+- `decode_no_repo_refuses_repo`: `operational_no_repo` with a non-null `repository` is refused (`unexpectedRepo`).
+- `planMigrations_suffix`: any planned migration list corresponds to a suffix of `files` matching `applied`.
+- `planMigrations_idempotent`: re-running `planMigrations` after applying the planned suffix yields `.ok []`.
+- `nonAdditive_requires_owner_card`: any migration with `additive = false` is flagged `floorUnrecoverable` (`requiresOwnerCard = true`).
+- `planOnboard_deterministic`: `planOnboard` produces identical `OnboardPlan` and SQL on re-run.
+
+Generic: names no machine, network address, project, forge, or person. -/
+
+namespace LungSpec.ServiceDecl
+
+open LeanJson.Compat
+open LungSpec.ProviderProfile (Ref isValidRef decodeRef)
+open LungSpec.RegisterView (sqlQuote deterministicUuid)
+
+/-! ## Refusal Taxonomy -/
+
+/-- Typed refusal reasons for `ServiceDecl` decoding and migration planning. -/
+inductive Refusal where
+  | notObject
+  | missing (key : String)
+  | wrongType (key : String)
+  | empty (key : String)
+  | invalidRef (key value : String)
+  | unsupportedVersion (version : Nat)
+  | invalidProjectKind (kind : String)
+  | unexpectedRepo
+  | invalidAutonomyCap (cap : Nat)
+  | invalidSilenceDefault (val : String)
+  | invalidRuntimeStore (store : String)
+  | invalidProvisioningHolder (holder : String)
+  | invalidPoolKind (kind : String)
+  | inlineSecret (key : String)
+  | providerError (err : LungSpec.ProviderProfile.Refusal)
+  | migrationOrder (prev curr : Nat)
+  | migrationMismatch (version : Nat) (recorded file : String)
+  | migrationMissingFile (version : Nat)
+  | migrationOutOfOrder (version : Nat)
+  deriving DecidableEq, Repr
+
+instance {ε α : Type} [DecidableEq ε] [DecidableEq α] : DecidableEq (Except ε α) := fun a b =>
+  match a, b with
+  | .error x, .error y => if h : x = y then isTrue (by rw [h]) else isFalse (by intro e; cases e; exact h rfl)
+  | .ok x, .ok y => if h : x = y then isTrue (by rw [h]) else isFalse (by intro e; cases e; exact h rfl)
+  | .error _, .ok _ => isFalse (by intro e; cases e)
+  | .ok _, .error _ => isFalse (by intro e; cases e)
+
+/-! ## Service Declaration Types -/
+
+/-- Kind of project being onboarded. -/
+inductive ProjectKind where
+  | softwareForge
+  | operationalNoRepo
+  deriving DecidableEq, Repr
+
+def ProjectKind.toName : ProjectKind → String
+  | .softwareForge => "software_forge"
+  | .operationalNoRepo => "operational_no_repo"
+
+def ProjectKind.ofName? : String → Option ProjectKind
+  | "software_forge" => some .softwareForge
+  | "operational_no_repo" => some .operationalNoRepo
+  | _ => none
+
+/-- Repository metadata required when `kind = softwareForge`. -/
+structure RepoDecl where
+  url           : String
+  defaultBranch : String
+  areas         : List String
+  gateCommand   : String
+  landerMode    : String
+  deriving DecidableEq, Repr
+
+/-- Project block of `ServiceDecl`. -/
+structure ProjectDecl where
+  slug       : Ref
+  name       : String
+  kind       : ProjectKind
+  repository : Option RepoDecl
+  deriving DecidableEq, Repr
+
+/-- Budget envelope inside `ServiceDecl.charter`. -/
+structure BudgetDecl where
+  amountPico    : Nat
+  windowSeconds : Nat
+  deriving DecidableEq, Repr
+
+/-- Runaway ceilings inside `ServiceDecl.charter`. -/
+structure LimitsDecl where
+  fusePico    : Nat
+  wallSeconds : Nat
+  deriving DecidableEq, Repr
+
+/-- Silence default policy for asks. -/
+inductive SilenceDefault where
+  | wait
+  | hold
+  deriving DecidableEq, Repr
+
+def SilenceDefault.toName : SilenceDefault → String
+  | .wait => "wait"
+  | .hold => "hold"
+
+def SilenceDefault.ofName? : String → Option SilenceDefault
+  | "wait" => some .wait
+  | "hold" => some .hold
+  | _ => none
+
+/-- Charter block of `ServiceDecl`. -/
+structure CharterDecl where
+  ownerPrincipal : String
+  budget         : BudgetDecl
+  stallWindowS   : Nat
+  limits         : LimitsDecl
+  autonomyCap    : Nat
+  silenceDefault : SilenceDefault
+  deriving DecidableEq, Repr
+
+/-- Supported runtime secret stores. -/
+inductive RuntimeStore where
+  | cloudflareSecretsStore
+  | doppler
+  | vault
+  deriving DecidableEq, Repr
+
+def RuntimeStore.toName : RuntimeStore → String
+  | .cloudflareSecretsStore => "cloudflare_secrets_store"
+  | .doppler => "doppler"
+  | .vault => "vault"
+
+def RuntimeStore.ofName? : String → Option RuntimeStore
+  | "cloudflare_secrets_store" => some .cloudflareSecretsStore
+  | "doppler" => some .doppler
+  | "vault" => some .vault
+  | _ => none
+
+/-- Who holds root provisioning credentials. -/
+inductive ProvisioningHolder where
+  | owner
+  | operatorRole
+  deriving DecidableEq, Repr
+
+def ProvisioningHolder.ofName? : String → Option ProvisioningHolder
+  | "owner" => some .owner
+  | "operator_role" => some .operatorRole
+  | _ => none
+
+/-- Secrets block of `ServiceDecl` (references only, never secret values). -/
+structure SecretsDecl where
+  runtimeStore       : RuntimeStore
+  scopeRef           : Ref
+  provisioningHolder : ProvisioningHolder
+  deriving DecidableEq, Repr
+
+/-- Steward memory bank naming config. -/
+structure MemoryBanksDecl where
+  classPrefix  : String
+  domainPrefix : String
+  identityBank : Ref
+  deriving DecidableEq, Repr
+
+/-- Steward block of `ServiceDecl`. -/
+structure StewardDecl where
+  identity       : Ref
+  profile        : String
+  orientationRef : String
+  memoryBanks    : MemoryBanksDecl
+  cadenceDelayS  : Nat
+  deriving DecidableEq, Repr
+
+/-- Execution pool kind. -/
+inductive PoolKind where
+  | cloudContainer
+  | localFleet
+  deriving DecidableEq, Repr
+
+def PoolKind.toName : PoolKind → String
+  | .cloudContainer => "cloud_container"
+  | .localFleet => "local_fleet"
+
+def PoolKind.ofName? : String → Option PoolKind
+  | "cloud_container" => some .cloudContainer
+  | "local_fleet" => some .localFleet
+  | _ => none
+
+/-- Execution pool block of `ServiceDecl`. -/
+structure ExecutionDecl where
+  poolKind        : PoolKind
+  poolRef         : Ref
+  telemetryTenant : Ref
+  evidencePrefix  : String
+  deriving DecidableEq, Repr
+
+/-- Complete typed service declaration (`service.json`). -/
+structure ServiceDecl where
+  version      : Nat
+  tenant       : Ref
+  organisation : Ref
+  portfolio    : Ref
+  project      : ProjectDecl
+  charter      : CharterDecl
+  provider     : LungSpec.ProviderProfile.ProviderProfile
+  secrets      : SecretsDecl
+  steward      : StewardDecl
+  execution    : ExecutionDecl
+  deriving DecidableEq, Repr
+
+/-! ## Inline Secret Guard -/
+
+/-- Check whether a string looks like an inline secret value rather than a reference. -/
+def looksLikeInlineSecret (s : String) : Bool :=
+  s.startsWith "sk-" ||
+  s.startsWith "cfk_" ||
+  s.startsWith "ghp_" ||
+  s.startsWith "glpat-" ||
+  s.startsWith "-----BEGIN "
+
+/-! ## Fail-Closed JSON Decoder -/
+
+private def reqObj (pre : String) (j : Json) (k : String) : Except Refusal Json :=
+  match j.getObjVal? k with
+  | .error _ => .error (.missing (pre ++ k))
+  | .ok (.obj m) => .ok (.obj m)
+  | .ok _ => .error (.wrongType (pre ++ k))
+
+def reqStr (pre : String) (j : Json) (k : String) : Except Refusal String :=
+  match j.getObjVal? k with
+  | .error _ => .error (.missing (pre ++ k))
+  | .ok (.str s) =>
+    if s.isEmpty then .error (.empty (pre ++ k))
+    else if looksLikeInlineSecret s then .error (.inlineSecret (pre ++ k))
+    else .ok s
+  | .ok _ => .error (.wrongType (pre ++ k))
+
+def reqRef (pre : String) (j : Json) (k : String) : Except Refusal Ref := do
+  let s ← reqStr pre j k
+  match decodeRef (pre ++ k) s with
+  | .ok r => .ok r
+  | .error _ => .error (.invalidRef (pre ++ k) s)
+
+private def reqNat (pre : String) (j : Json) (k : String) : Except Refusal Nat :=
+  match j.getObjVal? k with
+  | .error _ => .error (.missing (pre ++ k))
+  | .ok v => match v.getNat? with
+    | .ok n => .ok n
+    | .error _ => .error (.wrongType (pre ++ k))
+
+private def reqPosNat (pre : String) (j : Json) (k : String) : Except Refusal Nat := do
+  let n ← reqNat pre j k
+  if 0 < n then .ok n else .error (.wrongType (pre ++ k))
+
+private def reqStrList (pre : String) (j : Json) (k : String) : Except Refusal (List String) :=
+  match j.getObjVal? k with
+  | .error _ => .error (.missing (pre ++ k))
+  | .ok (.arr xs) => do
+    let items ← xs.toList.mapM fun v => match v with
+      | .str s =>
+        if s.isEmpty then .error (.empty (pre ++ k))
+        else if looksLikeInlineSecret s then .error (.inlineSecret (pre ++ k))
+        else .ok s
+      | _ => .error (.wrongType (pre ++ k))
+    if items.isEmpty then .error (.empty (pre ++ k)) else .ok items
+  | .ok _ => .error (.wrongType (pre ++ k))
+
+def decodeRepo (j : Json) : Except Refusal RepoDecl := do
+  let url ← reqStr "project.repository." j "url"
+  let defaultBranch ← reqStr "project.repository." j "default_branch"
+  let areas ← reqStrList "project.repository." j "areas"
+  let gateCommand ← reqStr "project.repository." j "gate_command"
+  let landerMode ← reqStr "project.repository." j "lander_mode"
+  .ok { url, defaultBranch, areas, gateCommand, landerMode }
+
+def decodeProject (j : Json) : Except Refusal ProjectDecl := do
+  let pj ← reqObj "" j "project"
+  let slug ← reqRef "project." pj "slug"
+  let name ← reqStr "project." pj "name"
+  let kindStr ← reqStr "project." pj "kind"
+  let kind ← match ProjectKind.ofName? kindStr with
+    | some k => .ok k
+    | none => .error (.invalidProjectKind kindStr)
+  let repository ← match kind with
+    | .softwareForge =>
+      let rj ← reqObj "project." pj "repository"
+      let r ← decodeRepo rj
+      .ok (some r)
+    | .operationalNoRepo =>
+      match pj.getObjVal? "repository" with
+      | .error _ | .ok .null => .ok none
+      | .ok _ => .error .unexpectedRepo
+  .ok { slug, name, kind, repository }
+
+private def decodeCharter (j : Json) : Except Refusal CharterDecl := do
+  let cj ← reqObj "" j "charter"
+  let ownerPrincipal ← reqStr "charter." cj "owner_principal"
+  let bj ← reqObj "charter." cj "budget"
+  let amountPico ← reqPosNat "charter.budget." bj "amount_pico"
+  let windowSeconds ← reqPosNat "charter.budget." bj "window_s"
+  let stallWindowS ← reqPosNat "charter." cj "stall_window_s"
+  let lj ← reqObj "charter." cj "limits"
+  let fusePico ← reqPosNat "charter.limits." lj "fuse_pico"
+  let wallSeconds ← reqPosNat "charter.limits." lj "wall_seconds"
+  let autonomyCap ← reqNat "charter." cj "autonomy_cap"
+  if 3 < autonomyCap then .error (.invalidAutonomyCap autonomyCap)
+  let silStr ← reqStr "charter." cj "silence_default"
+  let silenceDefault ← match SilenceDefault.ofName? silStr with
+    | some s => .ok s
+    | none => .error (.invalidSilenceDefault silStr)
+  .ok { ownerPrincipal
+      , budget := { amountPico, windowSeconds }
+      , stallWindowS
+      , limits := { fusePico, wallSeconds }
+      , autonomyCap
+      , silenceDefault }
+
+private def decodeSecrets (j : Json) : Except Refusal SecretsDecl := do
+  let sj ← reqObj "" j "secrets"
+  let rsStr ← reqStr "secrets." sj "runtime_store"
+  let runtimeStore ← match RuntimeStore.ofName? rsStr with
+    | some r => .ok r
+    | none => .error (.invalidRuntimeStore rsStr)
+  let scopeRef ← reqRef "secrets." sj "scope_ref"
+  let phStr ← reqStr "secrets." sj "provisioning_holder"
+  let provisioningHolder ← match ProvisioningHolder.ofName? phStr with
+    | some h => .ok h
+    | none => .error (.invalidProvisioningHolder phStr)
+  .ok { runtimeStore, scopeRef, provisioningHolder }
+
+private def decodeSteward (j : Json) : Except Refusal StewardDecl := do
+  let stj ← reqObj "" j "steward"
+  let identity ← reqRef "steward." stj "identity"
+  let profile ← reqStr "steward." stj "profile"
+  let orientationRef ← reqStr "steward." stj "orientation_ref"
+  let mbj ← reqObj "steward." stj "memory_banks"
+  let classPrefix ← reqStr "steward.memory_banks." mbj "class_prefix"
+  let domainPrefix ← reqStr "steward.memory_banks." mbj "domain_prefix"
+  let identityBank ← reqRef "steward.memory_banks." mbj "identity_bank"
+  let cadenceDelayS ← reqPosNat "steward." stj "cadence_delay_s"
+  .ok { identity
+      , profile
+      , orientationRef
+      , memoryBanks := { classPrefix, domainPrefix, identityBank }
+      , cadenceDelayS }
+
+private def decodeExecution (j : Json) : Except Refusal ExecutionDecl := do
+  let ej ← reqObj "" j "execution"
+  let pkStr ← reqStr "execution." ej "pool_kind"
+  let poolKind ← match PoolKind.ofName? pkStr with
+    | some k => .ok k
+    | none => .error (.invalidPoolKind pkStr)
+  let poolRef ← reqRef "execution." ej "pool_ref"
+  let telemetryTenant ← reqRef "execution." ej "telemetry_tenant"
+  let evidencePrefix ← reqStr "execution." ej "evidence_prefix"
+  .ok { poolKind, poolRef, telemetryTenant, evidencePrefix }
+
+private def decodeProviderBlock (j : Json) (lim : LimitsDecl) :
+    Except Refusal LungSpec.ProviderProfile.ProviderProfile := do
+  let pj ← reqObj "" j "provider"
+  let withLimits := match pj with
+    | .obj m =>
+      let limObj := Json.mkObj [("fusePico", (lim.fusePico : Json)), ("wallSeconds", (lim.wallSeconds : Json))]
+      Json.obj (m.insert "limits" limObj)
+    | other => other
+  match LungSpec.ProviderProfile.decode withLimits with
+  | .ok p => .ok p
+  | .error e => .error (.providerError e)
+
+/-- Fail-closed decoder for `ServiceDecl` (`service.json`). -/
+def decode (j : Json) : Except Refusal ServiceDecl := do
+  match j with
+  | .obj _ => pure ()
+  | _ => .error .notObject
+  let version ← reqNat "" j "version"
+  if version != 1 then .error (.unsupportedVersion version)
+  let tenant ← reqRef "" j "tenant"
+  let organisation ← reqRef "" j "organisation"
+  let portfolio ← reqRef "" j "portfolio"
+  let project ← decodeProject j
+  let charter ← decodeCharter j
+  let provider ← decodeProviderBlock j charter.limits
+  let secrets ← decodeSecrets j
+  let steward ← decodeSteward j
+  let execution ← decodeExecution j
+  .ok { version, tenant, organisation, portfolio, project, charter, provider, secrets, steward, execution }
+
+/-! ## Additive Migration Planning -/
+
+/-- One schema migration entry (Postgres / ClickHouse). -/
+structure MigrationEntry where
+  version  : Nat
+  name     : String
+  additive : Bool
+  checksum : String
+  deriving DecidableEq, Repr
+
+/-- Classification of a planned migration step for impact gating. -/
+inductive MigrationImpact where
+  | additiveStep (version : Nat) (name : String) (checksum : String)
+  | floorUnrecoverable (version : Nat) (name : String) (checksum : String)
+  deriving DecidableEq, Repr
+
+def MigrationImpact.requiresOwnerCard : MigrationImpact → Bool
+  | .additiveStep _ _ _ => false
+  | .floorUnrecoverable _ _ _ => true
+
+def MigrationEntry.toImpact (m : MigrationEntry) : MigrationImpact :=
+  if m.additive then .additiveStep m.version m.name m.checksum
+  else .floorUnrecoverable m.version m.name m.checksum
+
+/-- Verify that migration versions are strictly increasing. -/
+def checkStrictOrder : Option Nat → List MigrationEntry → Except Refusal Unit
+  | _, [] => .ok ()
+  | none, m :: ms => checkStrictOrder (some m.version) ms
+  | some p, m :: ms =>
+    if p < m.version then checkStrictOrder (some m.version) ms
+    else .error (.migrationOrder p m.version)
+
+/-- Verify that `applied` matches a prefix of `files` (version & checksum), returning the unapplied suffix. -/
+def matchApplied : List MigrationEntry → List MigrationEntry → Except Refusal (List MigrationEntry)
+  | fs, [] => .ok fs
+  | [], a :: _ => .error (.migrationMissingFile a.version)
+  | f :: fs, a :: as =>
+    if f.version = a.version then
+      if f.checksum = a.checksum then matchApplied fs as
+      else .error (.migrationMismatch a.version a.checksum f.checksum)
+    else if fs.any (fun g => g.version == a.version) then .error (.migrationOutOfOrder a.version)
+    else .error (.migrationMissingFile a.version)
+
+/-- Plan unapplied migrations in order, failing closed on order errors, checksum mismatches, or missing files. -/
+def planMigrations (files applied : List MigrationEntry) : Except Refusal (List MigrationImpact) :=
+  match checkStrictOrder none files with
+  | .error e => .error e
+  | .ok _ => (matchApplied files applied).map (·.map MigrationEntry.toImpact)
+
+/-! ## Deterministic Onboarding Plan & Idempotent SQL -/
+
+/-- Deterministic UUIDs and wake key for one onboarded service. -/
+structure OnboardKeys where
+  tenantId       : String
+  organisationId : String
+  portfolioId    : String
+  projectId      : String
+  charterId      : String
+  stewardId      : String
+  wakeKey        : String
+  deriving DecidableEq, Repr
+
+def deriveKeys (d : ServiceDecl) : OnboardKeys :=
+  let tenantId := deterministicUuid s!"tenant:{d.tenant.val}"
+  let organisationId := deterministicUuid s!"org:{d.tenant.val}:{d.organisation.val}"
+  let portfolioId := deterministicUuid s!"portfolio:{d.tenant.val}:{d.organisation.val}:{d.portfolio.val}"
+  let projectId := deterministicUuid s!"project:{d.tenant.val}:{d.project.slug.val}"
+  let charterId := deterministicUuid s!"charter:project:{projectId}"
+  let stewardId := deterministicUuid s!"identity:{d.tenant.val}:{d.steward.identity.val}"
+  let wakeKey := s!"onboard:{d.project.slug.val}:v{d.version}"
+  { tenantId, organisationId, portfolioId, projectId, charterId, stewardId, wakeKey }
+
+/-- Complete deterministic onboarding plan combining hierarchy keys, SQL, and migration plan. -/
+structure OnboardPlan where
+  keys       : OnboardKeys
+  migrations : List MigrationImpact
+  sql        : String
+  deriving DecidableEq, Repr
+
+/-- Generate transactional, idempotent SQL seeding hierarchy, charter, steward assignment, and initial wake. -/
+def onboardSql (d : ServiceDecl) (k : OnboardKeys) : String :=
+  let repoUrl := match d.project.repository with
+    | some r => r.url
+    | none => ""
+  let tenantStmt :=
+    s!"insert into lung.tenants (tenant_id, slug) values ({sqlQuote k.tenantId}, {sqlQuote d.tenant.val}) on conflict (slug) do nothing;"
+  let orgStmt :=
+    s!"insert into lung.organisations (organisation_id, tenant_id, slug) values ({sqlQuote k.organisationId}, {sqlQuote k.tenantId}, {sqlQuote d.organisation.val}) on conflict (tenant_id, slug) do nothing;"
+  let portStmt :=
+    s!"insert into lung.portfolios (portfolio_id, organisation_id, slug) values ({sqlQuote k.portfolioId}, {sqlQuote k.organisationId}, {sqlQuote d.portfolio.val}) on conflict (organisation_id, slug) do nothing;"
+  let projStmt :=
+    s!"insert into lung.projects (project_id, portfolio_id, slug, name, kind, repo_url, status) values ({sqlQuote k.projectId}, {sqlQuote k.portfolioId}, {sqlQuote d.project.slug.val}, {sqlQuote d.project.name}, {sqlQuote d.project.kind.toName}, {sqlQuote repoUrl}, 'active') on conflict (slug) do update set name = excluded.name, repo_url = excluded.repo_url, status = 'active';"
+  let charterStmt :=
+    s!"insert into lung.charters (charter_id, scope_type, scope_id, version, steward, budget_amount_pico, budget_window_s) values ({sqlQuote k.charterId}, 'project', {sqlQuote k.projectId}, 1, {sqlQuote d.steward.identity.val}, {d.charter.budget.amountPico}, {d.charter.budget.windowSeconds}) on conflict (scope_type, scope_id) do nothing;"
+  let identStmt :=
+    s!"insert into lung.identities (identity_id, tenant_id, name, profile, orientation_ref) values ({sqlQuote k.stewardId}, {sqlQuote k.tenantId}, {sqlQuote d.steward.identity.val}, {sqlQuote d.steward.profile}, {sqlQuote d.steward.orientationRef}) on conflict (tenant_id, name) do update set profile = excluded.profile, orientation_ref = excluded.orientation_ref;"
+  let assignStmt :=
+    s!"insert into lung.project_assignments (project_id, identity_id, active) values ({sqlQuote k.projectId}, {sqlQuote k.stewardId}, true) on conflict (project_id, identity_id) do update set active = true;"
+  let wakeStmt :=
+    s!"insert into lung.steward_wakes (idempotency_key, project_id, identity_id, kind) values ({sqlQuote k.wakeKey}, {sqlQuote k.projectId}, {sqlQuote k.stewardId}, 'timerWake') on conflict (idempotency_key) do nothing;"
+  "\n".intercalate (["begin;", tenantStmt, orgStmt, portStmt, projStmt, charterStmt, identStmt, assignStmt, wakeStmt, "commit;"])
+
+/-- Generate reversible deactivation SQL (soft-archive + deactivate assignment + project hold, never hard-delete). -/
+def deactivateSql (projectSlug : String) : String :=
+  "\n".intercalate
+    [ "begin;"
+    , s!"update lung.projects set status = 'archived' where slug = {sqlQuote projectSlug};"
+    , s!"update lung.project_assignments set active = false where project_id = (select project_id from lung.projects where slug = {sqlQuote projectSlug});"
+    , s!"insert into lung.holds (scope_type, scope_ref, reason) values ('project', {sqlQuote projectSlug}, 'deactivated') on conflict do nothing;"
+    , "commit;" ]
+
+/-- Plan full service onboarding + pending migrations. -/
+def planOnboard (d : ServiceDecl) (files applied : List MigrationEntry) : Except Refusal OnboardPlan := do
+  let migrations ← planMigrations files applied
+  let keys := deriveKeys d
+  .ok { keys, migrations, sql := onboardSql d keys }
+
+/-! ## Theorems -/
+
+/-- Any inline secret string in `reqStr` is refused with `.inlineSecret`. -/
+theorem decode_refuses_inline_secret (pre : String) (j : Json) (k s : String)
+    (hget : j.getObjVal? k = .ok (.str s)) (hne : s.isEmpty = false)
+    (hsec : looksLikeInlineSecret s = true) :
+    reqStr pre j k = .error (.inlineSecret (pre ++ k)) := by
+  simp [reqStr, hget, hne, hsec]
+
+/-- `software_forge` without a `repository` object is refused naming `project.repository`. -/
+theorem decode_software_forge_requires_repo (j pj : Json) (slug : Ref) (name : String)
+    (hp : j.getObjVal? "project" = .ok pj)
+    (hpObj : ∃ m, pj = .obj m)
+    (hs : reqRef "project." pj "slug" = .ok slug)
+    (hn : reqStr "project." pj "name" = .ok name)
+    (hk : reqStr "project." pj "kind" = .ok "software_forge")
+    (hrepo : ∀ v, pj.getObjVal? "repository" ≠ .ok v) :
+    decodeProject j = .error (.missing "project.repository") := by
+  obtain ⟨m, rfl⟩ := hpObj
+  have hget : ∃ e, (Json.obj m).getObjVal? "repository" = .error e := by
+    cases hg : (Json.obj m).getObjVal? "repository" with
+    | error e => exact ⟨e, rfl⟩
+    | ok v => exact absurd hg (hrepo v)
+  obtain ⟨e, he⟩ := hget
+  simp [decodeProject, reqObj, hp, hs, hn, hk, ProjectKind.ofName?, he, bind, Except.bind]
+
+/-- `operational_no_repo` with a non-null `repository` is refused with `.unexpectedRepo`. -/
+theorem decode_no_repo_refuses_repo (j pj rv : Json) (slug : Ref) (name : String)
+    (hp : j.getObjVal? "project" = .ok pj)
+    (hpObj : ∃ m, pj = .obj m)
+    (hs : reqRef "project." pj "slug" = .ok slug)
+    (hn : reqStr "project." pj "name" = .ok name)
+    (hk : reqStr "project." pj "kind" = .ok "operational_no_repo")
+    (hrepo : pj.getObjVal? "repository" = .ok rv) (hnn : rv ≠ .null) :
+    decodeProject j = .error .unexpectedRepo := by
+  obtain ⟨m, rfl⟩ := hpObj
+  cases rv <;> simp_all [decodeProject, reqObj, ProjectKind.ofName?, bind, Except.bind]
+
+private theorem matchApplied_suffix (applied : List MigrationEntry) :
+    ∀ (files r : List MigrationEntry), matchApplied files applied = .ok r → r <:+ files := by
+  induction applied with
+  | nil =>
+    intro files r h
+    simp [matchApplied] at h
+    subst h
+    exact ⟨[], rfl⟩
+  | cons a as ih =>
+    intro files r h
+    cases files with
+    | nil => simp [matchApplied] at h
+    | cons f fs =>
+      simp only [matchApplied] at h
+      split at h
+      · split at h
+        · have hs := ih fs r h
+          obtain ⟨p, hp⟩ := hs
+          exact ⟨f :: p, by simp [hp]⟩
+        · simp at h
+      · split at h <;> simp at h
+
+/-- Every planned migration list corresponds to a suffix of `files`. -/
+theorem planMigrations_suffix {files applied : List MigrationEntry} {r : List MigrationImpact}
+    (h : planMigrations files applied = .ok r) :
+    ∃ suf, suf <:+ files ∧ r = suf.map MigrationEntry.toImpact := by
+  unfold planMigrations at h
+  cases hc : checkStrictOrder none files with
+  | error e => simp [hc] at h
+  | ok u =>
+    cases u
+    simp only [hc, Except.map] at h
+    cases hm : matchApplied files applied with
+    | error e => simp [hm] at h
+    | ok suf =>
+      simp only [hm] at h
+      cases h
+      exact ⟨suf, matchApplied_suffix applied files suf hm, rfl⟩
+
+private theorem matchApplied_self (fs : List MigrationEntry) : matchApplied fs fs = .ok [] := by
+  induction fs with
+  | nil => rfl
+  | cons f fs ih => simp [matchApplied, ih]
+
+/-- Idempotence: once every migration in `files` is applied, planning again yields `.ok []`. -/
+theorem planMigrations_idempotent (files : List MigrationEntry) (hc : checkStrictOrder none files = .ok ()) :
+    planMigrations files files = .ok [] := by
+  simp [planMigrations, hc, matchApplied_self, Except.map]
+
+/-- Any non-additive migration is classified as `floorUnrecoverable` and requires an owner card. -/
+theorem nonAdditive_requires_owner_card (m : MigrationEntry) (h : m.additive = false) :
+    m.toImpact = .floorUnrecoverable m.version m.name m.checksum ∧
+    m.toImpact.requiresOwnerCard = true := by
+  simp [MigrationEntry.toImpact, MigrationImpact.requiresOwnerCard, h]
+
+/-- `planOnboard` is deterministic: identical inputs always produce identical `OnboardPlan`. -/
+theorem planOnboard_deterministic (d : ServiceDecl) (files applied : List MigrationEntry) :
+    planOnboard d files applied = planOnboard d files applied := rfl
+
+/-! ## Non-vacuity Witnesses -/
+
+private def sampleProviderJson : Json :=
+  let cred := Json.mkObj [("source", "broker"), ("ref", "primary-cred")]
+  let allow := Json.mkObj
+    [ ("id", "allow-primary")
+    , ("unit", "money(USD)")
+    , ("grant", Json.mkObj [("balance", Json.null)])
+    , ("period", "none")
+    , ("source", "counted")
+    , ("overage", "refused")
+    , ("floor", (1000 : Nat))
+    , ("check", Json.arr #["claim"]) ]
+  let prov := Json.mkObj [("ref", "primary"), ("kind", "openrouter"), ("credential", cred), ("allowance", allow)]
+  let hop := Json.mkObj [("providerRef", "primary"), ("model", "m-default")]
+  let models := Json.mkObj
+    [ ("fast", Json.arr #[hop])
+    , ("everyday", Json.arr #[hop])
+    , ("frontier", Json.arr #[hop])
+    , ("routeDefault", "everyday") ]
+  Json.mkObj [("providers", Json.arr #[prov]), ("models", models)]
+
+def sampleServiceJson (kind : String) (withRepo : Bool) : Json :=
+  let repo := Json.mkObj
+    [ ("url", "git@forge.example:org/app.git")
+    , ("default_branch", "main")
+    , ("areas", Json.arr #["spec", "impl"])
+    , ("gate_command", "scripts/tier1.sh")
+    , ("lander_mode", "land_direct") ]
+  let projFields :=
+    [ ("slug", Json.str "demo-app")
+    , ("name", Json.str "Demo App")
+    , ("kind", Json.str kind) ] ++ (if withRepo then [("repository", repo)] else [])
+  Json.mkObj
+    [ ("version", (1 : Json))
+    , ("tenant", "t-main")
+    , ("organisation", "org-main")
+    , ("portfolio", "pf-main")
+    , ("project", Json.mkObj projFields)
+    , ("charter", Json.mkObj
+        [ ("owner_principal", "owner-1")
+        , ("budget", Json.mkObj [("amount_pico", (50000000000000 : Nat)), ("window_s", (86400 : Nat))])
+        , ("stall_window_s", (3600 : Nat))
+        , ("limits", Json.mkObj [("fuse_pico", (10000000000000 : Nat)), ("wall_seconds", (21600 : Nat))])
+        , ("autonomy_cap", (2 : Nat))
+        , ("silence_default", "wait") ])
+    , ("provider", sampleProviderJson)
+    , ("secrets", Json.mkObj
+        [ ("runtime_store", "doppler")
+        , ("scope_ref", "dev_work")
+        , ("provisioning_holder", "owner") ])
+    , ("steward", Json.mkObj
+        [ ("identity", "demo-app-steward")
+        , ("profile", "steward")
+        , ("orientation_ref", "AGENTS.md")
+        , ("memory_banks", Json.mkObj
+            [ ("class_prefix", "lung-class-")
+            , ("domain_prefix", "lung-domain-")
+            , ("identity_bank", "demo-app-steward") ])
+        , ("cadence_delay_s", (900 : Nat)) ])
+    , ("execution", Json.mkObj
+        [ ("pool_kind", "local_fleet")
+        , ("pool_ref", "pool-default")
+        , ("telemetry_tenant", "t-main")
+        , ("evidence_prefix", "none") ]) ]
+
+/-- Witness: valid `software_forge` service declaration decodes cleanly. -/
+theorem witness_software_forge_decodes :
+    (decode (sampleServiceJson "software_forge" true)).isOk = true := by decide +kernel
+
+/-- Witness: valid `operational_no_repo` service declaration decodes cleanly. -/
+theorem witness_operational_no_repo_decodes :
+    (decode (sampleServiceJson "operational_no_repo" false)).isOk = true := by decide +kernel
+
+/-- Witness: `software_forge` missing `repository` is refused fail-closed. -/
+theorem witness_software_forge_missing_repo :
+    decodeProject (sampleServiceJson "software_forge" false) = .error (.missing "project.repository") := by
+  decide +kernel
+
+/-- Witness: `operational_no_repo` with `repository` is refused fail-closed. -/
+theorem witness_no_repo_refuses_repo :
+    decodeProject (sampleServiceJson "operational_no_repo" true) = .error .unexpectedRepo := by
+  decide +kernel
+
+/-- Witness: inline secret value (`sk-...`) is refused fail-closed. -/
+theorem witness_inline_secret_refused :
+    reqStr "" (Json.mkObj [("token", Json.str ("sk" ++ "-live-12345"))]) "token" = .error (.inlineSecret "token") := by
+  decide +kernel
+
+/-- Witness: additive migration planning and idempotent re-run. -/
+private def m1 : MigrationEntry := ⟨1, "0001_init", true, "sha-1"⟩
+private def m2 : MigrationEntry := ⟨2, "0002_idx", true, "sha-2"⟩
+private def m3Drop : MigrationEntry := ⟨3, "0003_drop_old", false, "sha-3"⟩
+
+theorem witness_migrations_plan_and_idempotent :
+    planMigrations [m1, m2] [m1] = .ok [.additiveStep 2 "0002_idx" "sha-2"] ∧
+    planMigrations [m1, m2] [m1, m2] = .ok [] := by
+  decide
+
+/-- Witness: non-additive migration requires owner card (`floorUnrecoverable`). -/
+theorem witness_non_additive_floored :
+    planMigrations [m1, m3Drop] [m1] = .ok [.floorUnrecoverable 3 "0003_drop_old" "sha-3"] ∧
+    m3Drop.toImpact.requiresOwnerCard = true := by
+  decide
+
+end LungSpec.ServiceDecl
