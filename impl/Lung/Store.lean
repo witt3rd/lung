@@ -3,6 +3,7 @@ import VbmContext.Excerpt
 import Lung.Jnl
 import Lung.Llm
 import Lung.Durable
+import LungSpec.ReasoningText
 import LungSpec.ReasoningLog
 /-! # The store: every text out of line (decision 0002, 0007)
 
