@@ -1,4 +1,6 @@
 import Lung.Jnl
+import LungSpec.LogFile
+import LungSpec.System
 /-! # Conformance suite for `Lung.Jnl` (`lung-check`)
 
 Verifies the `LungSpec.System.LogPort` contract (append order, writer fencing, durability,
