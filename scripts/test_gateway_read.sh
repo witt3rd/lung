@@ -23,7 +23,7 @@ trap 'exit 143' INT TERM HUP
 fail() { echo "tier1: gateway_read: $1" >&2; [ ! -f "$T/srv.err" ] || sed 's/^/     | /' "$T/srv.err" >&2; exit 1; }
 mkdir -p "$T/bin" "$T/home" "$T/charters" "$T/chat-sessions"
 
-cat > "$T/bin/mock-lung-agent" <<'AGENT'
+cat > "$T/bin/mock-agent" <<'AGENT'
 #!/usr/bin/env python3
 import json, os, sys, time
 
@@ -93,7 +93,7 @@ with open(journal, "a", encoding="utf-8") as f:
     for ev in new_events:
         f.write(json.dumps(ev) + "\n")
 AGENT
-chmod +x "$T/bin/mock-lung-agent"
+chmod +x "$T/bin/mock-agent"
 
 cat > "$T/bin/mock-ssh" <<'SSH'
 #!/usr/bin/env python3
@@ -563,7 +563,7 @@ jq -n '{id:"h1", queue:{host:"x", port:6000, db:"d"}, fleet_bucket_seconds:10000
 start_gateway() {
   local psql_bin=$1
   local agent_delay=${2:-0}
-  env -i PATH="$T/bin:/usr/bin:/bin" HOME="$T" LUNG_HOME="$T/home"     LUNG_HOST_PROFILE="$T/profile.json" LUNG_CHARTERS_DIR="$T/charters"     LUNG_POOL_PSQL="$psql_bin" LUNG_QUEUE_BIN="$Q"     LUNG_AGENT_BIN="$T/bin/mock-lung-agent" LUNG_SSH_BIN="$T/bin/mock-ssh" MOCK_SSH_LOG="$T/ssh.log" MOCK_SSH_JOURNALS="$T/remote-journals" LUNG_CHAT_SESSIONS_DIR="$T/chat-sessions"     MOCK_AGENT_LOG="$T/agent.log" MOCK_AGENT_DELAY="$agent_delay"     LUNG_GATEWAY_PORT=0 LUNG_GATEWAY_TENANT=loamis     node --experimental-strip-types gateway/server.ts > "$T/srv.out" 2> "$T/srv.err" &
+  env -i PATH="$T/bin:/usr/bin:/bin" HOME="$T" LUNG_HOME="$T/home"     LUNG_HOST_PROFILE="$T/profile.json" LUNG_CHARTERS_DIR="$T/charters"     LUNG_POOL_PSQL="$psql_bin" LUNG_QUEUE_BIN="$Q"     LUNG_AGENT_BIN="$T/bin/mock-agent" LUNG_SSH_BIN="$T/bin/mock-ssh" MOCK_SSH_LOG="$T/ssh.log" MOCK_SSH_JOURNALS="$T/remote-journals" LUNG_CHAT_SESSIONS_DIR="$T/chat-sessions"     MOCK_AGENT_LOG="$T/agent.log" MOCK_AGENT_DELAY="$agent_delay"     LUNG_GATEWAY_PORT=0 LUNG_GATEWAY_TENANT=loamis     node --experimental-strip-types gateway/server.ts > "$T/srv.out" 2> "$T/srv.err" &
   SRV_PID=$!
   for _ in $(seq 100); do grep -q '^PORT ' "$T/srv.out" && break; sleep 0.05; done
   PORT=$(sed -n 's/^PORT //p' "$T/srv.out")
@@ -898,7 +898,7 @@ done
 code=$(curl -sS -o "$T/body" -w '%{http_code}' "http://127.0.0.1:$PORT/v1/views/chat.v1?session_id=sess-1&after_seq=4")
 [ "$code" = 200 ] && jq -e '.data.last_seq == 8 and .data.after_seq == 4 and (.data.events | length) == 4 and .data.events[0].seq == 5 and .data.messages[0].text == "Follow up" and .data.messages[1].text == "Continued reply to: Follow up" and .data.usage.cached_tokens == 120' "$T/body" >/dev/null && ran_case || fail "chat.v1 incremental after_seq=4 failed ($code): $(cat "$T/body")"
 
-python3 - "$T/agent.log" "$T/chat-sessions/sess-1.journal" "$T/chat-sessions/sess-1.orient.md" <<'PY' && ran_case || fail "mock-lung-agent invocation args/env mismatch"
+python3 - "$T/agent.log" "$T/chat-sessions/sess-1.journal" "$T/chat-sessions/sess-1.orient.md" <<'PY' && ran_case || fail "mock-agent invocation args/env mismatch"
 import json, os, sys
 rows = [json.loads(l) for l in open(sys.argv[1])]
 jpath = sys.argv[2]
