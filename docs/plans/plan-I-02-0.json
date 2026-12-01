@@ -1,0 +1,11 @@
+{
+  "initiative_id": "251e9e77-e178-4017-8e8c-0d179345ded0",
+  "initiative_slug": "I-02",
+  "assessment": {
+    "current_state": "All Lean.Data.Json and LungSpec.JsonBridge references in spec/ and impl/ are already eliminated (0 bare `import LungSpec` or `import Lean` lines remain). ClosureGate --lean-free passes for all 13 non-Check executables (Skeleton, ProtectedExe, JudgeReportExe, TelemetryExe, WorkExe, ServeExe, DispatchExe, QueueExe, CoreMain, StewardExe, OrchestrateExe, Sim, Footprint), while scripts/test_lean_free.sh checks 9 of them (StewardExe, OrchestrateExe, Sim, and Footprint are queued in plan-I-01-53.json). The only remaining Lean.* imports in any executable closure are inside Lung.Check (86 MB), via vendor/vbm-dispatcher/VbmDispatcherWire.lean and vendor/vbm-orchestrator/VbmOrchestratorWire.lean (A5), which cannot be changed from lung because they live in the external vbm repository (released and re-pinned via land-pin).",
+    "rationale": "In this repository, all in-repo binary diet work (A1-A4, the Json-exchange component migrations, and JsonBridge deletion in 37eee95) is already complete. The remaining A5 step (switching VbmDispatcherWire and VbmOrchestratorWire off Lean.Data.Json) must land and be released in witt3rd/vbm first before lung can re-pin .land/pins.lock and enforce --lean-free on Lung.Check. Emitting an empty items list avoids duplicating plan-I-01-53's scripts/test_lean_free.sh item or emitting unbuildable cross-repo vendor edits.",
+    "priorities": "P0: wait on witt3rd/vbm to release LeanJson.Compat-based VbmOrchestratorWire and VbmDispatcherWire (A5), then re-pin vendor/vbm-orchestrator and vendor/vbm-dispatcher in lung and add Lung.Check to scripts/test_lean_free.sh; also let plan-I-01-53's i01-binary-diet-gate-remaining-exes land scripts/test_lean_free.sh coverage for StewardExe, OrchestrateExe, Sim, and Footprint.",
+    "risks": "None: an empty items list introduces no conflicts with pending I-01/I-04/I-05 waves. Once A5 releases are tagged in witt3rd/vbm and plan-I-01-53 drains, a follow-up wave can re-pin those two vendor libraries and close --lean-free on Lung.Check."
+  },
+  "items": []
+}
