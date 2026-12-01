@@ -145,6 +145,9 @@ def ports (c : Conn) (profJson : LeanJson.Compat.Json := .null) (home : String :
   updateItemStatus pid slug status := do
     let sql := "with upd as (update lung.items set status = :'status', updated_at = now(), version = version + 1 where project_id = :'project_id'::uuid and slug = :'slug' returning initiative_id) update lung.initiatives set updated_at = now() where initiative_id in (select initiative_id from upd where initiative_id is not null)"
     pure ((← run c sql [("project_id", pid), ("slug", slug), ("status", status)]).map fun _ => ())
+  completeInitiative pid initId := do
+    let sql := "update lung.initiatives set status = 'completed', next_step = 'none', updated_at = now(), version = version + 1 where project_id = :'project_id'::uuid and initiative_id = :'initiative_id'::uuid and status <> 'completed'"
+    pure ((← run c sql [("project_id", pid), ("initiative_id", initId)]).map fun _ => ())
   createRetryItem pid newId initId slug title files priority oldId note := do
     let filesJson := (LeanJson.Compat.Json.arr (files.map LeanJson.Compat.Json.str).toArray).compress
     let sql := "with ins as (insert into lung.items (item_id, project_id, initiative_id, slug, title, status, files, priority) values (:'new_id'::uuid, :'project_id'::uuid, nullif(:'initiative_id', '')::uuid, :'slug', :'title', 'queued', array(select jsonb_array_elements_text(:'files'::jsonb)), :'priority'::int) on conflict (project_id, slug) do nothing returning item_id, initiative_id), lin as (insert into lung.item_lineage (item_id, supersedes_item_id, remediation_note) select item_id, :'old_id'::uuid, :'note' from ins on conflict (item_id, supersedes_item_id) do nothing) update lung.initiatives set updated_at = now() where initiative_id in (select initiative_id from ins where initiative_id is not null)"

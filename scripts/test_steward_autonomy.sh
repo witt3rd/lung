@@ -295,4 +295,46 @@ plan_init0=$(runq snapshot pool | jq -s '[.[] | select(.body.initiative == "init
 plan_init1=$(runq snapshot pool | jq -s '[.[] | select(.body.initiative == "init-1" and .body.task_kind == "plan_wave")] | length')
 [ "$rc" = 0 ] && jq -e '.plan_dispatched == 1' "$T/out" >/dev/null && [ "$plan_init2" = "1" ] && [ "$plan_init0" = "0" ] && [ "$plan_init1" = "0" ] && ran_case || fail "anti-tunnel-vision failed: rc=$rc init2=$plan_init2 init1=$plan_init1 init0=$plan_init0 out=$(cat "$T/out")"
 
+# 9. Empty plan completion: landing plan-init-2-0 with items=[] and 0 remaining ready/queued/claimed items
+#    automatically transitions init-2 to status='completed', next_step='none'.
+cat > "$T/repo/docs/plans/plan-init-2-0.json" <<EOF
+{"initiative_id":"$INIT3","initiative_slug":"init-2","items":[]}
+EOF
+git -C "$T/repo" add docs/plans/plan-init-2-0.json
+git -C "$T/repo" commit -q -m "plan: init-2 empty wave"
+plan2_sha=$(git -C "$T/repo" rev-parse --short=7 HEAD)
+
+clp2=$(runq claim pool "plan-init-2-0" 30)
+mp2=$(jq -r '.msg_id' <<<"$clp2"); gp2=$(jq -r '.gen' <<<"$clp2")
+runq finish pool "$mp2" "$gp2" '{"outcome":"landed","kind":"verified","landedSha":"'"$plan2_sha"'"}' >/dev/null
+
+cat > "$T/wake11.json" <<EOF
+{"kind":"outcome_wake","steward":"steward_lung","project_id":"$PROJ","item_id":"plan-init-2-0","gen":1,"outcome_kind":"landed","at_us":11000,"period":60,"free_slots":4,"budget_amount_pico":1000000,"budget_window_s":3600}
+EOF
+rc=0; runs --wake-file "$T/wake11.json" || rc=$?
+init2_st=$(docker exec "$ID" psql -U postgres -d postgres -qtAc "select status || '|' || next_step from lung.initiatives where initiative_id = '$INIT3';")
+[ "$rc" = 0 ] && jq -e '.plans_imported == 1 and .plan_dispatched == 0' "$T/out" >/dev/null && [ "$init2_st" = "completed|none" ] && ran_case || fail "empty plan auto-complete failed: rc=$rc init2_st=$init2_st out=$(cat "$T/out")"
+
+# 10. Multi-plan parallelism: with 4 free slots (1 item-3-retry queued, 3 free) and 4 eligible active initiatives,
+#     steward dispatches up to 3 concurrent plan-* tasks across distinct active initiatives in one wake.
+INIT4="00000000-0000-7000-8000-000000000204"
+INIT5="00000000-0000-7000-8000-000000000205"
+INIT6="00000000-0000-7000-8000-000000000206"
+INIT7="00000000-0000-7000-8000-000000000207"
+docker exec -i "$ID" psql -X -qtA -U postgres -d postgres -v ON_ERROR_STOP=1 <<SQL >/dev/null
+insert into lung.initiatives (initiative_id, project_id, goal_id, slug, title, summary, status, next_step, priority)
+values
+  ('$INIT4', '$PROJ', '$GOAL2', 'init-3', 'Parallel 3', 'Plan 3', 'active', 'plan_items', 1),
+  ('$INIT5', '$PROJ', '$GOAL2', 'init-4', 'Parallel 4', 'Plan 4', 'active', 'plan_items', 2),
+  ('$INIT6', '$PROJ', '$GOAL2', 'init-5', 'Parallel 5', 'Plan 5', 'active', 'plan_items', 3),
+  ('$INIT7', '$PROJ', '$GOAL2', 'init-6', 'Parallel 6', 'Plan 6', 'active', 'plan_items', 4);
+SQL
+
+cat > "$T/wake12.json" <<EOF
+{"kind":"timer_wake","steward":"steward_lung","project_id":"$PROJ","period":60,"slot":12,"free_slots":4,"budget_amount_pico":1000000,"budget_window_s":3600}
+EOF
+rc=0; runs --wake-file "$T/wake12.json" || rc=$?
+multi_plans=$(runq snapshot pool | jq -cs '[.[] | select(.body.task_kind == "plan_wave") | .body.id] | sort')
+[ "$rc" = 0 ] && jq -e '.plan_dispatched == 3' "$T/out" >/dev/null && [ "$multi_plans" = '["plan-init-3-0","plan-init-4-0","plan-init-5-0"]' ] && ran_case || fail "multi-plan parallelism failed: rc=$rc multi_plans=$multi_plans out=$(cat "$T/out")"
+
 ran_done test_steward_autonomy

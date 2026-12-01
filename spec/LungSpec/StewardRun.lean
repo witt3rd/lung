@@ -300,14 +300,29 @@ def initiativeLt (a b : InitiativeMeta) : Bool :=
   (a.goalPriority == b.goalPriority &&
     (a.priority < b.priority || (a.priority == b.priority && a.slug < b.slug)))
 
+private def insertSortedIni (cur : InitiativeMeta) : List InitiativeMeta → List InitiativeMeta
+  | [] => [cur]
+  | x :: xs => if initiativeLt cur x then cur :: x :: xs else x :: insertSortedIni cur xs
+
+/-- Select up to `maxCount` eligible active initiatives ordered by `(goalPriority, priority, slug)` ascending that do not already have ready/queued/claimed/draft items, an unresolved stranded dep chain, or an active `plan-*` task in `snapIds`. -/
+def selectPlanningInitiatives (inis : List InitiativeMeta) (items : List ItemMeta := []) (landed : List String := [])
+    (snapIds : List String := []) (maxCount : Nat := 1) : List InitiativeMeta :=
+  let eligible := inis.filter fun ini =>
+    ini.status == "active" &&
+    !initiativeHasPendingOrStrandedWork items landed ini &&
+    !(snapIds.any fun id => id.startsWith s!"plan-{ini.slug}-")
+  let sorted := eligible.foldl (fun acc cur => insertSortedIni cur acc) []
+  sorted.take maxCount
+
 /-- Select the highest-priority (lowest `(goalPriority, priority, slug)`) active initiative that does not already have ready/queued/claimed/draft items or an unresolved stranded dep chain. -/
 def selectPlanningInitiative (inis : List InitiativeMeta) (items : List ItemMeta := []) (landed : List String := []) : Option InitiativeMeta :=
-  let eligible := inis.filter fun ini =>
-    ini.status == "active" && !initiativeHasPendingOrStrandedWork items landed ini
-  eligible.foldl (fun best cur =>
-    match best with
-    | none => some cur
-    | some b => if initiativeLt cur b then some cur else some b) none
+  (selectPlanningInitiatives inis items landed [] 1).head?
+
+/-- Whether an initiative has any remaining `ready`, `queued`, or `claimed` items. -/
+def initiativeHasOpenItems (items : List ItemMeta) (initId : String) : Bool :=
+  items.any fun m =>
+    m.initiativeId == initId &&
+    (m.status == "ready" || m.status == "queued" || m.status == "claimed")
 
 /-- Transient/mechanical block kinds that the steward automatically self-heals with a fresh attempt. -/
 def isMechanicalBlock (kind : String) : Bool :=
@@ -729,6 +744,7 @@ structure Ports (m : Type → Type) where
   sendInbox : String → String → String → Nat → m (Except QueueCli.Err (Option Nat))
   sendPool : String → String → String → Nat → m (Except QueueCli.Err (Option Nat))
   updateItemStatus : String → String → String → m (Except QueueCli.Err Unit)
+  completeInitiative : String → String → m (Except QueueCli.Err Unit)
   createRetryItem : String → String → String → String → String → List String → Nat → String → String → m (Except QueueCli.Err Unit)
   createPlannedItem : String → String → String → String → String → List String → Nat → m (Except QueueCli.Err Unit)
   addPlannedItemDep : String → String → String → m (Except QueueCli.Err Unit)
@@ -774,13 +790,31 @@ structure EffectStats where
   successorPosted : Bool := false
   deriving Repr
 
+/-- Maximum concurrent `plan-*` tasks dispatched on a single dry-queue wake when multiple fleet slots are free (`docs/limits.md`). -/
+def maxConcurrentPlanTasks : Nat := 3
+
+/-- Dispatch planning tasks sequentially for selected initiatives, tracking `planDispatched` in `st`. -/
+def dispatchPlanTasks {m : Type → Type} [Monad m] (p : Ports m) (wi : WakeInput)
+    (allOutcomeIds : List String) (st : EffectStats) :
+    List InitiativeMeta → m (Except (String × Nat) EffectStats)
+  | [] => pure (.ok st)
+  | ini :: rest => do
+    let priorCount := (allOutcomeIds.filter fun id => id.startsWith s!"plan-{ini.slug}-").length
+    let taskId := planTaskId ini priorCount
+    let body := encodePlanPoolBody wi ini taskId wi.wake.steward
+    match ← p.sendPool wi.poolQueue taskId body.compress 0 with
+    | .error e => pure (.error (e.message, e.exit))
+    | .ok _ =>
+      let st' := { st with planDispatched := st.planDispatched ++ [taskId] }
+      dispatchPlanTasks p wi allOutcomeIds st' rest
+
 /-- Perform steward effects sequentially (structurally recursive on `effects`). -/
 def performEffects {m : Type → Type} [Monad m] (p : Ports m) (wi : WakeInput) (nowIso : String)
     (items : List ItemMeta) (initiatives : List InitiativeMeta) (snapIds allOutcomeIds landed : List String)
     (planFacts queueFacts : Json) (idx : Nat) (st : EffectStats) :
-    List StewardWakes.Effect → m (Except (String × Nat) EffectStats)
-  | [] => pure (.ok st)
-  | .shadowProposal action :: rest => do
+    List StewardWakes.Effect → (planSlots : Nat := 1) → m (Except (String × Nat) EffectStats)
+  | [], _ => pure (.ok st)
+  | .shadowProposal action :: rest, planSlots => do
     let prop : ShadowProposal := {
       proposalId := uuidFromTag s!"proposal:{wi.projectId}:{wi.wake.idempotencyKey}:{idx}"
       projectId := wi.projectId
@@ -796,9 +830,9 @@ def performEffects {m : Type → Type} [Monad m] (p : Ports m) (wi : WakeInput) 
     match ← p.writeProposal prop with
     | .ok () =>
       let st' := { st with actions := st.actions ++ [action], proposalsWritten := st.proposalsWritten + 1 }
-      performEffects p wi nowIso items initiatives snapIds allOutcomeIds landed planFacts queueFacts (idx + 1) st' rest
+      performEffects p wi nowIso items initiatives snapIds allOutcomeIds landed planFacts queueFacts (idx + 1) st' rest planSlots
     | .error msg => pure (.error (s!"lung-steward: writeProposal: {msg}", QueueCli.exitRefused))
-  | .sendToPool entry files addr :: rest => do
+  | .sendToPool entry files addr :: rest, planSlots => do
     let replyTo := addr.replyTo.getD wi.wake.steward
     let body := match items.find? (·.entry.id == entry) with
       | some m => encodePoolBody wi m.itemId entry m.entry.title files m.entry.deps m.entry.priority m.goalSlug m.initiativeSlug replyTo none landed
@@ -810,29 +844,21 @@ def performEffects {m : Type → Type} [Monad m] (p : Ports m) (wi : WakeInput) 
       | .error e => pure (.error (e.message, e.exit))
       | .ok () =>
         let st' := { st with actions := st.actions ++ [.submit entry files], dispatched := st.dispatched ++ [entry] }
-        performEffects p wi nowIso items initiatives snapIds allOutcomeIds landed planFacts queueFacts (idx + 1) st' rest
-  | .stewardAction .plan :: rest => do
-    match selectPlanningInitiative initiatives items landed with
-    | none =>
-      performEffects p wi nowIso items initiatives snapIds allOutcomeIds landed planFacts queueFacts (idx + 1) { st with actions := st.actions ++ [.plan] } rest
-    | some ini =>
-      if hasActivePlanTask snapIds ini then
-        performEffects p wi nowIso items initiatives snapIds allOutcomeIds landed planFacts queueFacts (idx + 1) { st with actions := st.actions ++ [.plan] } rest
-      else
-        let priorCount := (allOutcomeIds.filter fun id => id.startsWith s!"plan-{ini.slug}-").length
-        let taskId := planTaskId ini priorCount
-        let body := encodePlanPoolBody wi ini taskId wi.wake.steward
-        match ← p.sendPool wi.poolQueue taskId body.compress 0 with
-        | .error e => pure (.error (e.message, e.exit))
-        | .ok _ =>
-          let st' := { st with actions := st.actions ++ [.plan], planDispatched := st.planDispatched ++ [taskId] }
-          performEffects p wi nowIso items initiatives snapIds allOutcomeIds landed planFacts queueFacts (idx + 1) st' rest
-  | .stewardAction action :: rest =>
-    performEffects p wi nowIso items initiatives snapIds allOutcomeIds landed planFacts queueFacts (idx + 1) { st with actions := st.actions ++ [action] } rest
-  | .postDelayedWake nextW delay :: rest => do
+        performEffects p wi nowIso items initiatives snapIds allOutcomeIds landed planFacts queueFacts (idx + 1) st' rest planSlots
+  | .stewardAction .plan :: rest, planSlots => do
+    let activePlanCount := (snapIds.filter isPlanTaskId).length
+    let maxNewPlans := min maxConcurrentPlanTasks planSlots - activePlanCount
+    let selected := selectPlanningInitiatives initiatives items landed snapIds maxNewPlans
+    match ← dispatchPlanTasks p wi allOutcomeIds { st with actions := st.actions ++ [.plan] } selected with
+    | .error err => pure (.error err)
+    | .ok st' =>
+      performEffects p wi nowIso items initiatives snapIds allOutcomeIds landed planFacts queueFacts (idx + 1) st' rest planSlots
+  | .stewardAction action :: rest, planSlots =>
+    performEffects p wi nowIso items initiatives snapIds allOutcomeIds landed planFacts queueFacts (idx + 1) { st with actions := st.actions ++ [action] } rest planSlots
+  | .postDelayedWake nextW delay :: rest, planSlots => do
     let wJson := encodeWake wi nextW
     match ← p.sendInbox wi.stewardInbox nextW.idempotencyKey wJson.compress delay with
-    | .ok _ => performEffects p wi nowIso items initiatives snapIds allOutcomeIds landed planFacts queueFacts idx { st with successorPosted := true } rest
+    | .ok _ => performEffects p wi nowIso items initiatives snapIds allOutcomeIds landed planFacts queueFacts idx { st with successorPosted := true } rest planSlots
     | .error e => pure (.error (e.message, e.exit))
 
 /-- Sync fresh pool outcomes into `lung.items`, self-heal mechanical blocks via `item_lineage`, and group repeated patterns in `lung.incidents`. -/
@@ -918,11 +944,11 @@ private def insertAllPlannedDeps {m : Type → Type} [Monad m] (p : Ports m) (pr
     | .error err => pure (.error err)
     | .ok () => insertAllPlannedDeps p projectId rest
 
-/-- Import typed JSON plans for any freshly landed `plan-*` tasks from `body.plan` or committed git plan file (`docs/plans/<taskId>.json`), returning updated items, imported task ids, and any rendered verbal assessments. -/
+/-- Import typed JSON plans for any freshly landed `plan-*` tasks from `body.plan` or committed git plan file (`docs/plans/<taskId>.json`), returning updated items, updated initiatives, imported task ids, and any rendered verbal assessments. When a landed `plan-*` has `items = []` and its initiative has 0 remaining `ready`/`queued`/`claimed` items, automatically completes that initiative (`status = completed`, `next_step = none`). -/
 def importLandedPlans {m : Type → Type} [Monad m] (p : Ports m) (wi : WakeInput)
     (initiatives : List InitiativeMeta) (items : List ItemMeta) (outcomeJsons : List Json) :
-    List BlockDigest.Row → List String → List String → m (Except (String × Nat) (List ItemMeta × List String × List String))
-  | [], imported, assessments => pure (.ok (items, imported, assessments))
+    List BlockDigest.Row → List String → List String → m (Except (String × Nat) (List ItemMeta × List InitiativeMeta × List String × List String))
+  | [], imported, assessments => pure (.ok (items, initiatives, imported, assessments))
   | r :: rest, imported, assessments => do
     if BlockDigest.isLanded r && isPlanTaskId r.id then
       let (planJsonOpt, shaOpt) := extractOutcomePlanInfo outcomeJsons r.msgId
@@ -945,9 +971,18 @@ def importLandedPlans {m : Type → Type} [Monad m] (p : Ports m) (wi : WakeInpu
           | .error err => pure (.error err)
           | .ok () =>
             let items' := mergePlannedItems items defaultInitId initiatives wi.projectId doc.items
-            let md := renderPlanAssessmentMd doc
-            let assessments' := if md.isEmpty then assessments else assessments ++ [md]
-            importLandedPlans p wi initiatives items' outcomeJsons rest (imported ++ [r.id]) assessments'
+            let shouldComplete := doc.items.isEmpty && defaultInitId != "" && !initiativeHasOpenItems items' defaultInitId
+            let completeRes ← if shouldComplete then p.completeInitiative wi.projectId defaultInitId else pure (.ok ())
+            match completeRes with
+            | .error e => pure (.error (e.message, e.exit))
+            | .ok () =>
+              let initiatives' := if shouldComplete then
+                  initiatives.map fun ini =>
+                    if ini.initiativeId == defaultInitId then { ini with status := "completed", nextStep := "none" } else ini
+                else initiatives
+              let md := renderPlanAssessmentMd doc
+              let assessments' := if md.isEmpty then assessments else assessments ++ [md]
+              importLandedPlans p wi initiatives' items' outcomeJsons rest (imported ++ [r.id]) assessments'
     else
       importLandedPlans p wi initiatives items outcomeJsons rest imported assessments
 
@@ -1047,19 +1082,19 @@ def run {m : Type → Type} [Monad m] (p : Ports m) (wakeRaw : String) (mode : S
   let spend := allDecodedRows.map fun r =>
     ({ «at» := r.atUs / 1000000, project := wi.projectId, pico := r.spentPico } : Charter.Spend)
 
-  let (itemMetas, healed, importedPlans, planAssessments, deliverablesRecorded) ← match mode with
-    | .shadow => pure (itemMetas, [], [], [], 0)
+  let (itemMetas, initiatives, healed, importedPlans, planAssessments, deliverablesRecorded) ← match mode with
+    | .shadow => pure (itemMetas, initiatives, [], [], [], 0)
     | .live =>
       let hs ← match ← syncOutcomesAndHeal p wi itemMetas allBlocked allLanded freshRows [] with
         | .ok hs => pure hs
         | .error (msg, code) => do p.errLine msg; return code
-      let (metas', imps, asms) ← match ← importLandedPlans p wi initiatives itemMetas outcomeJsons freshRows [] [] with
+      let (metas', inits', imps, asms) ← match ← importLandedPlans p wi initiatives itemMetas outcomeJsons freshRows [] [] with
         | .ok res => pure res
         | .error (msg, code) => do p.errLine msg; return code
       let delivCount ← match ← recordLandedDeliverables p wi metas' allLanded outcomeJsons freshRows 0 with
         | .ok n => pure n
         | .error (msg, code) => do p.errLine msg; return code
-      pure (metas', hs, imps, asms, delivCount)
+      pure (metas', inits', hs, imps, asms, delivCount)
 
   let landedEarlier := itemMetas.filterMap fun m => if m.status == "landed" then some m.entry.id else none
   let blockedEarlier := itemMetas.filterMap fun m => if m.status == "blocked" then some m.entry.id else none
@@ -1110,7 +1145,8 @@ def run {m : Type → Type} [Monad m] (p : Ports m) (wakeRaw : String) (mode : S
 
   let landedIds := StewardPlan.landedIds planInputs
   let allOutcomeIds := allDecodedRows.map (·.id)
-  let effStats ← match ← performEffects p wi nowIso itemMetas initiatives snapQueued allOutcomeIds landedIds planFacts queueFacts 0 {} effects with
+  let planSlots := freeSlots - queued.length
+  let effStats ← match ← performEffects p wi nowIso itemMetas initiatives snapQueued allOutcomeIds landedIds planFacts queueFacts 0 {} effects planSlots with
     | .error (msg, code) => do p.errLine msg; return code
     | .ok res => pure res
 
@@ -1170,6 +1206,7 @@ inductive Seen where
   | sendInbox (q id : String) (delay : Nat)
   | sendPool (q id : String)
   | updateItemStatus (slug status : String)
+  | completeInitiative (initId : String)
   | createRetryItem (slug oldId : String)
   | createPlannedItem (slug initId : String)
   | addPlannedItemDep (slug depSlug : String)
@@ -1209,6 +1246,7 @@ def tracePorts (goalsRes : Except QueueCli.Err (List String) := .ok [])
   sendInbox q id _ delay := do modify (· ++ [.sendInbox q id delay]); pure (.ok (some 1))
   sendPool q id _ _ := do modify (· ++ [.sendPool q id]); pure (.ok (some 1))
   updateItemStatus _ slug st := do modify (· ++ [.updateItemStatus slug st]); pure (.ok ())
+  completeInitiative _ initId := do modify (· ++ [.completeInitiative initId]); pure (.ok ())
   createRetryItem _ _ _ slug _ _ _ oldId _ := do modify (· ++ [.createRetryItem slug oldId]); pure (.ok ())
   createPlannedItem _ _ initId slug _ _ _ := do modify (· ++ [.createPlannedItem slug initId]); pure (.ok ())
   addPlannedItemDep _ slug depSlug := do modify (· ++ [.addPlannedItemDep slug depSlug]); pure (.ok ())
@@ -1541,46 +1579,77 @@ theorem witness_strip_landed_deps :
   · exact encodePoolBody_deps_empty_when_all_landed sampleWakeInput "u1" "it2" "Item 2" ["a.lean"] ["d1"] 1 "g1" "init1" "steward_lung" none ["d1"] (by simp)
   · rfl
 
+private theorem insertSortedIni_mem (cur : InitiativeMeta) (l : List InitiativeMeta) (y : InitiativeMeta)
+    (hy : y ∈ insertSortedIni cur l) : y = cur ∨ y ∈ l := by
+  induction l with
+  | nil =>
+    simp only [insertSortedIni, List.mem_singleton] at hy
+    exact Or.inl hy
+  | cons x xs ih =>
+    unfold insertSortedIni at hy
+    split at hy
+    · rcases List.mem_cons.1 hy with rfl | h
+      · exact Or.inl rfl
+      · exact Or.inr h
+    · rcases List.mem_cons.1 hy with rfl | h
+      · exact Or.inr (List.mem_cons_self ..)
+      · rcases ih h with rfl | hxs
+        · exact Or.inl rfl
+        · exact Or.inr (List.mem_cons_of_mem _ hxs)
+
+/-- Every initiative returned by `selectPlanningInitiatives` is `active`, has no pending/stranded work, has no active `plan-*` task in `snapIds`, and the list length is at most `maxCount`. -/
+theorem selectPlanningInitiatives_sound
+    (inis : List InitiativeMeta) (items : List ItemMeta) (landed snapIds : List String) (maxCount : Nat) :
+    let res := selectPlanningInitiatives inis items landed snapIds maxCount
+    res.length ≤ maxCount ∧
+    ∀ ini ∈ res, ini ∈ inis ∧ ini.status == "active" ∧
+      initiativeHasPendingOrStrandedWork items landed ini = false ∧
+      !(snapIds.any fun id => id.startsWith s!"plan-{ini.slug}-") = true := by
+  unfold selectPlanningInitiatives
+  dsimp only
+  refine ⟨List.length_take_le _ _, ?_⟩
+  intro ini hini
+  have hsorted : ini ∈ (inis.filter fun ini =>
+      ini.status == "active" &&
+      !initiativeHasPendingOrStrandedWork items landed ini &&
+      !(snapIds.any fun id => id.startsWith s!"plan-{ini.slug}-")).foldl (fun acc cur => insertSortedIni cur acc) [] :=
+    List.mem_of_mem_take hini
+  have hpred : ∀ (l acc : List InitiativeMeta),
+      (∀ z ∈ acc, z ∈ inis ∧ z.status == "active" ∧
+        initiativeHasPendingOrStrandedWork items landed z = false ∧
+        !(snapIds.any fun id => id.startsWith s!"plan-{z.slug}-") = true) →
+      (∀ z ∈ l, z ∈ inis ∧ z.status == "active" ∧
+        initiativeHasPendingOrStrandedWork items landed z = false ∧
+        !(snapIds.any fun id => id.startsWith s!"plan-{z.slug}-") = true) →
+      ∀ y ∈ l.foldl (fun acc cur => insertSortedIni cur acc) acc,
+        y ∈ inis ∧ y.status == "active" ∧
+        initiativeHasPendingOrStrandedWork items landed y = false ∧
+        !(snapIds.any fun id => id.startsWith s!"plan-{y.slug}-") = true := by
+    intro l
+    induction l with
+    | nil => intro acc hacc _ y hy; exact hacc y hy
+    | cons c cs ih =>
+      intro acc hacc hl y hy
+      apply ih (insertSortedIni c acc) _ (fun z hz => hl z (List.mem_cons_of_mem _ hz)) y hy
+      intro z hz
+      rcases insertSortedIni_mem c acc z hz with rfl | hmem
+      · exact hl z (List.mem_cons_self ..)
+      · exact hacc z hmem
+  apply hpred _ [] (fun _ h0 => by cases h0) _ ini hsorted
+  intro z hz
+  have hf := List.mem_filter.1 hz
+  simp only [Bool.and_eq_true] at hf
+  exact ⟨hf.1, hf.2.1.1, (Bool.not_eq_true' _).mp hf.2.1.2, hf.2.2⟩
+
 /-- `selectPlanningInitiative` picks an `active` initiative from `inis` that has no pending/queued/ready items or unresolved stranded dep chain. -/
 theorem selectPlanningInitiative_picks_highest_priority_active
     (inis : List InitiativeMeta) (items : List ItemMeta) (landed : List String) (best : InitiativeMeta)
     (h : selectPlanningInitiative inis items landed = some best) :
     best ∈ inis ∧ best.status == "active" ∧ initiativeHasPendingOrStrandedWork items landed best = false := by
   unfold selectPlanningInitiative at h
-  have step_inv : ∀ (l : List InitiativeMeta) (acc : Option InitiativeMeta),
-      (∀ b, acc = some b → b ∈ inis ∧ b.status == "active" ∧ initiativeHasPendingOrStrandedWork items landed b = false) →
-      (∀ x ∈ l, x ∈ inis ∧ x.status == "active" ∧ initiativeHasPendingOrStrandedWork items landed x = false) →
-      ∀ r, l.foldl (fun best cur =>
-        match best with
-        | none => some cur
-        | some b => if initiativeLt cur b then some cur else some b) acc = some r →
-      r ∈ inis ∧ r.status == "active" ∧ initiativeHasPendingOrStrandedWork items landed r = false := by
-    intro l
-    induction l with
-    | nil =>
-      intro acc hacc _ r hr
-      exact hacc r hr
-    | cons x xs ih =>
-      intro acc hacc hl r hr
-      apply ih _ _ (fun y hy => hl y (List.mem_cons_of_mem _ hy)) r hr
-      intro b hb
-      cases acc with
-      | none =>
-        simp at hb
-        subst hb
-        exact hl x (List.mem_cons_self ..)
-      | some b0 =>
-        dsimp only at hb
-        split at hb
-        · simp at hb; subst hb; exact hl x (List.mem_cons_self ..)
-        · simp at hb; subst hb; exact hacc b0 rfl
-  exact step_inv (inis.filter fun ini => ini.status == "active" && !initiativeHasPendingOrStrandedWork items landed ini) none
-    (fun _ h0 => by cases h0)
-    (fun x hx => by
-      have hf := List.mem_filter.1 hx
-      have hcond : (x.status == "active") = true ∧ (!initiativeHasPendingOrStrandedWork items landed x) = true := (Bool.and_eq_true _ _).mp hf.2
-      exact ⟨hf.1, hcond.1, (Bool.not_eq_true' _).mp hcond.2⟩)
-    best h
+  have hmem : best ∈ selectPlanningInitiatives inis items landed [] 1 := List.mem_of_head? h
+  have hs := (selectPlanningInitiatives_sound inis items landed [] 1).2 best hmem
+  exact ⟨hs.1, hs.2.1, hs.2.2.1⟩
 
 /-- Witness: `selectPlanningInitiative` skips `paused` priority-0, skips active initiatives with `ready`/`queued` items or unresolved stranded dep chains, and selects the next active initiative by `(goalPriority, priority, slug)`. -/
 theorem witness_selectPlanningInitiative :
@@ -1676,16 +1745,21 @@ theorem decode_encodePlanPoolBody (wi : WakeInput) (ini : InitiativeMeta) (taskI
   simp only [WorkItem.reqStr, WorkItem.reqProject, WorkItem.optStr, projSlug, hproj]
   rfl
 
-/-- Witness: `.stewardAction .plan` dispatches `plan-<slug>-<n>` when an active initiative exists and none is in-flight, and deduplicates when one is already in `snapIds`. -/
+/-- Witness: `.stewardAction .plan` dispatches `plan-<slug>-<n>` when an active initiative exists and none is in-flight, deduplicates when one is already in `snapIds`, and fans out up to `maxConcurrentPlanTasks` (3) concurrent `plan-*` tasks across distinct active initiatives when `planSlots` allows. -/
 theorem witness_performEffects_plan_dispatch_and_dedup :
-    let ini : InitiativeMeta := ⟨"u1", "init-1", "Init One", "Build it", "active", "plan_items", "", 1, "g-1", "Goal One", 0⟩
+    let ini1 : InitiativeMeta := ⟨"u1", "init-1", "Init One", "Build it", "active", "plan_items", "", 1, "g-1", "Goal One", 0⟩
+    let ini2 : InitiativeMeta := ⟨"u2", "init-2", "Init Two", "Build 2", "active", "plan_items", "", 2, "g-1", "Goal One", 0⟩
+    let ini3 : InitiativeMeta := ⟨"u3", "init-3", "Init Three", "Build 3", "active", "plan_items", "", 3, "g-1", "Goal One", 0⟩
+    let ini4 : InitiativeMeta := ⟨"u4", "init-4", "Init Four", "Build 4", "active", "plan_items", "", 4, "g-1", "Goal One", 0⟩
     let effs := [StewardWakes.Effect.stewardAction .plan]
-    let logFresh := ((performEffects (tracePorts) sampleWakeInput "2023-11-14T22:13:20Z" [] [ini] [] [] [] (.mkObj []) (.mkObj []) 0 {} effs).run []).2
-    let logNext := ((performEffects (tracePorts) sampleWakeInput "2023-11-14T22:13:20Z" [] [ini] [] ["plan-init-1-0"] [] (.mkObj []) (.mkObj []) 0 {} effs).run []).2
-    let logInFlight := ((performEffects (tracePorts) sampleWakeInput "2023-11-14T22:13:20Z" [] [ini] ["plan-init-1-0"] [] [] (.mkObj []) (.mkObj []) 0 {} effs).run []).2
+    let logFresh := ((performEffects (tracePorts) sampleWakeInput "2023-11-14T22:13:20Z" [] [ini1] [] [] [] (.mkObj []) (.mkObj []) 0 {} effs).run []).2
+    let logNext := ((performEffects (tracePorts) sampleWakeInput "2023-11-14T22:13:20Z" [] [ini1] [] ["plan-init-1-0"] [] (.mkObj []) (.mkObj []) 0 {} effs).run []).2
+    let logInFlight := ((performEffects (tracePorts) sampleWakeInput "2023-11-14T22:13:20Z" [] [ini1] ["plan-init-1-0"] [] [] (.mkObj []) (.mkObj []) 0 {} effs).run []).2
+    let logMulti := ((performEffects (tracePorts) sampleWakeInput "2023-11-14T22:13:20Z" [] [ini1, ini2, ini3, ini4] ["plan-init-1-0"] [] [] (.mkObj []) (.mkObj []) 0 {} effs 4).run []).2
     Seen.sendPool "pool" "plan-init-1-0" ∈ logFresh ∧
     Seen.sendPool "pool" "plan-init-1-1" ∈ logNext ∧
-    logInFlight = [] := by
+    logInFlight = [] ∧
+    logMulti = [Seen.sendPool "pool" "plan-init-2-0", Seen.sendPool "pool" "plan-init-3-0"] := by
   decide +kernel
 
 /-- Witness: `decodePlanWaveJson` decodes a valid typed JSON plan (with verbal assessment) and rejects self-dependencies and duplicate slugs. -/
@@ -1756,12 +1830,31 @@ theorem witness_importLandedPlans :
     let outGitRetry := Json.mkObj [("msg_id", toJson 11), ("body", Json.mkObj [("outcome", .str "landed"), ("landedSha", .str "abc1234")])]
     let rRep := (importLandedPlans (tracePorts) sampleWakeInput [ini, ini2] [] [outReport] [planRow] [] []).run []
     let rMiss := (importLandedPlans (tracePorts (planFileRes := .ok none)) sampleWakeInput [ini, ini2] [] [outGitRetry] [retryPlanRow] [] []).run []
-    (rRep.1.toOption.map (fun (ms, imps, asms) => (ms.map (fun m => (m.entry.id, m.initiativeId)), imps, asms.length)) = some ([("it-a", "u1"), ("it-b", "u2")], ["plan-init-1-0"], 1)) ∧
+    (rRep.1.toOption.map (fun (ms, _, imps, asms) => (ms.map (fun m => (m.entry.id, m.initiativeId)), imps, asms.length)) = some ([("it-a", "u1"), ("it-b", "u2")], ["plan-init-1-0"], 1)) ∧
     Seen.createPlannedItem "it-a" "u1" ∈ rRep.2 ∧
     Seen.createPlannedItem "it-b" "u2" ∈ rRep.2 ∧
     Seen.addPlannedItemDep "it-b" "it-a" ∈ rRep.2 ∧
     Seen.readPlanFile "lung" (some "abc1234") "docs/plans/plan-init-1-0.json" ∈ rMiss.2 ∧
     rMiss.1.toOption.isNone = true := by
+  decide +kernel
+
+/-- Witness: `importLandedPlans` automatically completes an initiative (`status = completed`, `next_step = none`) when a landed `plan-*` has `items = []` and 0 remaining `ready`/`queued`/`claimed` items, and does NOT complete it when an open item remains. -/
+theorem witness_importLandedPlans_empty_completes :
+    let ini1 : InitiativeMeta := ⟨"u1", "init-1", "Init One", "Build it", "active", "plan_items", "", 1, "g-1", "Goal One", 0⟩
+    let ini2 : InitiativeMeta := ⟨"u2", "init-2", "Init Two", "Build 2", "active", "plan_items", "", 2, "g-1", "Goal One", 0⟩
+    let landedItem : ItemMeta := ⟨⟨"it-1", "Item 1", ["a.lean"], [], 1, "", "", ""⟩, "i1", "landed", true, "u1", "init-1", "g-1"⟩
+    let openItem : ItemMeta := ⟨⟨"it-2", "Item 2", ["b.lean"], [], 1, "", "", ""⟩, "i2", "queued", true, "u2", "init-2", "g-1"⟩
+    let emptyPlanObj (slug : String) := Json.mkObj [("initiative_slug", .str slug), ("items", Json.arr #[])]
+    let row1 : BlockDigest.Row := ⟨10, "plan-init-1-0", "h1", "landed", "verified", "", 1, 1, 0, 5000⟩
+    let row2 : BlockDigest.Row := ⟨11, "plan-init-2-0", "h1", "landed", "verified", "", 1, 1, 0, 5100⟩
+    let out1 := Json.mkObj [("msg_id", toJson 10), ("body", Json.mkObj [("outcome", .str "landed"), ("plan", emptyPlanObj "init-1")])]
+    let out2 := Json.mkObj [("msg_id", toJson 11), ("body", Json.mkObj [("outcome", .str "landed"), ("plan", emptyPlanObj "init-2")])]
+    let rDone := (importLandedPlans (tracePorts) sampleWakeInput [ini1] [landedItem] [out1] [row1] [] []).run []
+    let rOpen := (importLandedPlans (tracePorts) sampleWakeInput [ini2] [openItem] [out2] [row2] [] []).run []
+    Seen.completeInitiative "u1" ∈ rDone.2 ∧
+    (rDone.1.toOption.map (fun (_, inis, _, _) => inis.map (fun i => (i.status, i.nextStep))) = some [("completed", "none")]) ∧
+    Seen.completeInitiative "u2" ∉ rOpen.2 ∧
+    (rOpen.1.toOption.map (fun (_, inis, _, _) => inis.map (fun i => (i.status, i.nextStep))) = some [("active", "plan_items")]) := by
   decide +kernel
 
 /-- `unlockedByLanding` returns only non-landed, non-cancelled items that depend on `landedSlug` and have all other dependencies in `landedSlugs`. -/
