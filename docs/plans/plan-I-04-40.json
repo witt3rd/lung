@@ -1,0 +1,32 @@
+{
+  "initiative_id": "daf76b5a-8ece-46cf-8498-57033e894a7c",
+  "initiative_slug": "I-04",
+  "assessment": {
+    "current_state": "Waves 0-4, 6-8, and 10-39 cover pure-Lean *Check.lean deletions, pure-Lean selfTest removals/extractions, JailGolden grid trimming, Spend/Judge/Jnl umbrella removals, dead/duplicate Roles/LogFile spec deletions, FinishCheck verifierLines deletion (landed), CheckRunner extraction (landed), per-area Registry<Area>/lung-check-<area> splitting (pending wave 37), .land/areas.json splits through wave 38, and InstancesCheck pinned oracle deletion (pending wave 39). Three gaps remain on disk in agent-core: (1) impl/Lung/JailGolden.lean (92L) still retains `legacyArgs` and the 9,720-config pure-Lean grid comparison (lines 8-23 and 62-88) alongside the 3 literal bwrap argv pins and `gitLiteral`; (2) `impl/Lung/TelemetrySpool.lean` (63L, imported only by dispatch-serve's `ServeMain` and work-launch's `WorkMain`) and `impl/Lung/OrchestrateWorkspace.lean` (imported only by orchestrate's `OrchestrateCommit`/`OrchestrateWorkspaceCheck` and work-launch's `WorkMain`) still fall into agent-core in `.land/areas.json`; and (3) `spec/LungSpec/ProviderEnv.lean` (132L) and `spec/LungSpec/ProviderLaunch.lean` (85L) (unwired work-launch provider-profile specs with zero reverse-importers), `spec/LungSpec/OneMoney.lean` (224L, unwired judge-route-spend dollar-fuse spec with zero reverse-importers), and `spec/LungSpec/GoalsProjection.lean` (400L), `spec/LungSpec/KeyResults.lean` (389L), and `spec/LungSpec/ScopeGraph.lean` (723L) (unwired dispatch-serve planning/OKR/scope specs with zero reverse-importers) still fall into agent-core in `.land/areas.json`.",
+    "rationale": "Deleting `legacyArgs` and the 9,720-config pure-Lean grid from impl/Lung/JailGolden.lean (~45L) removes the last pure-Lean oracle grid re-asserting `LungSpec.Jail` proofs while preserving the 3 literal bwrap argv pins and `gitLiteral`. Moving the remaining 2 impl modules (`TelemetrySpool`, `OrchestrateWorkspace`) and 6 unwired spec modules (`ProviderEnv`, `ProviderLaunch`, `OneMoney`, `GoalsProjection`, `KeyResults`, `ScopeGraph`) out of agent-core in `.land/areas.json` (serialized after wave 38's `i04-w38-areas-json-move-finishcheck-goldens-rollhost-tenant`) eliminates the last non-agent-core spec and impl modules from agent-core so edits to them no longer trigger full agent-core rebuilds.",
+    "priorities": "P0: (1) delete `legacyArgs` and the 9,720-config pure-Lean grid from impl/Lung/JailGolden.lean, keeping the 3 literal bwrap argv vectors and `gitLiteral`; and (2) move TelemetrySpool, OrchestrateWorkspace, ProviderEnv, ProviderLaunch, OneMoney, GoalsProjection, KeyResults, and ScopeGraph out of agent-core into their owning areas in `.land/areas.json`.",
+    "risks": "Editing `.land/areas.json` concurrently with wave 38 would cause a merge conflict; explicit dep on `i04-w38-areas-json-move-finishcheck-goldens-rollhost-tenant` serializes this item cleanly after wave 38. `JailGolden.lean` is file-disjoint from all pending waves 29-39."
+  },
+  "items": [
+    {
+      "slug": "i04-w40-jail-golden-drop-legacy-grid",
+      "title": "Area split P0 (tests): delete legacyArgs and 9,720-config pure-Lean grid from impl/Lung/JailGolden.lean, keeping 3 literal bwrap argv pins and gitLiteral",
+      "files": [
+        "impl/Lung/JailGolden.lean"
+      ],
+      "deps": [],
+      "priority": 1
+    },
+    {
+      "slug": "i04-w40-areas-json-move-unwired-specs-and-shared-impl",
+      "title": "Area split P0 (.land/areas.json): move TelemetrySpool, OrchestrateWorkspace, ProviderEnv/ProviderLaunch (work-launch), OneMoney (judge-route-spend), and GoalsProjection/KeyResults/ScopeGraph (dispatch-serve) out of agent-core",
+      "files": [
+        ".land/areas.json"
+      ],
+      "deps": [
+        "i04-w38-areas-json-move-finishcheck-goldens-rollhost-tenant"
+      ],
+      "priority": 1
+    }
+  ]
+}
