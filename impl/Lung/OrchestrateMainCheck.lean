@@ -1,3 +1,4 @@
+import LeanJson.Compat
 import Lung.OrchestrateMain
 import Lung.OrchestrateWorkspaceCheck
 /-! # The entry point's run spec, and the entry point itself on a task that cannot start
@@ -6,7 +7,7 @@ The spec decodes, and every way it can be wrong is refused by name (a missing fi
 spec whose worktree does not exist drives the real machine through its real ports (no network, no money): the machine closes the task, asks for cleanup and reports, and the trace records each of the three steps.
 Test code: not part of what `lung-agent` executes. -/
 namespace Lung.OrchestrateMainCheck
-open Lean Lung.OrchestrateMain Lung.OrchestrateWorkspaceCheck
+open LeanJson.Compat Lung.OrchestrateMain Lung.OrchestrateWorkspaceCheck
 
 def good (workdir : String) (scratch : String) : Json :=
   Json.mkObj [("fuse", 5000000000000), ("reviewers", Json.arr #[]), ("deadlineMs", Json.null), ("workdir", workdir), ("journal", s!"{scratch}/j"), ("scratch", scratch),
@@ -22,7 +23,7 @@ def selfTest : IO UInt32 := do
   | .ok s =>
     if s.cfg.fuse != 5000000000000 || s.agent.taskId != "t-1" || s.lander != #["mise", "exec", "--", ".land/land-direct"] || s.agent.env != #[("A", some "1"), ("B", none)] || s.agent.command != #["bash", "-c", "true"] || s.deadlineMs.isSome then
       fail "a good spec decoded to the wrong values"; bad := bad + 1
-  let drop (k : String) (j : Json) : Json := match j with | .obj o => .obj (o.erase k) | x => x
+  let drop (k : String) (j : Json) : Json := match j with | .obj o => Json.mkObj (o.toList.filter (·.1 ≠ k)) | x => x
   for k in ["fuse", "reviewers", "lander", "workdir", "journal", "scratch", "taskId", "prompt", "agent"] do
     if (RunSpec.ofJson (drop k (good "/w" "/s"))).toOption.isSome then fail s!"a spec with no {k} decoded"; bad := bad + 1
   let badEnv := (good "/w" "/s").setObjVal! "agent" (Json.mkObj [("command", Json.arr #["x"]), ("cwd", "/"), ("session", true), ("env", Json.mkObj [("A", (3 : Nat))])])

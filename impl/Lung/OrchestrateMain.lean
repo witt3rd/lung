@@ -1,11 +1,10 @@
-import Lean.Data.Json
+import LeanJson.Compat
 import VbmOrchestratorWire
 import Lung.Orchestrate
 import Lung.OrchestrateLander
 import Lung.OrchestrateTaskAgent
 import Lung.OrchestrateJudge
 import Lung.Jnl
-import LungSpec.JsonBridge
 import LungSpec.OrchestrateMainRead
 import LungSpec.JudgeReport
 import LungSpec.JudgeRound
@@ -20,14 +19,14 @@ TEMPORARY(until: the dispatcher's workspace port makes the worktree): `prepare` 
 The judge's report over these records is its own binary, `lung-judge-report` (`LungSpec.JudgeReport`).
 The judge is `Lung.OrchestrateJudge.ask`: after a failed round it asks the decision model whether the repairs are converging (`LungSpec.OrchJudge`), and only a confident `progressing` goes on; the money fuse and the deadline stay the hard stops. -/
 namespace Lung.OrchestrateMain
-open Lean VbmOrchestrator Lung.Orchestrate
+open LeanJson.Compat VbmOrchestrator Lung.Orchestrate
 
 /-- The run spec as the interpreter drives it: `LungSpec.OrchestrateMainRead.Decoded` itself (the decode already has the ports' shape). -/
 abbrev RunSpec := LungSpec.OrchestrateMainRead.Decoded
 
 /-- The decode is `LungSpec.OrchestrateMainRead.read`; this only binds its result to the ports' spec. -/
 def RunSpec.ofJson (j : Json) : Except String RunSpec :=
-  match LungSpec.OrchestrateMainRead.read (LungSpec.JsonBridge.ofLean j) with
+  match LungSpec.OrchestrateMainRead.read j with
   | .error r => .error r.text
   | .ok d => .ok d
 
@@ -59,7 +58,7 @@ def portsOf (sp : RunSpec) (prev : IO.Ref Nat) (rounds : IO.Ref Nat) (commit : I
     report := fun o l => do
       let spent ← prev.get
       -- the task's one end record, beside its round records (`LungSpec.JudgeRound.endJson`); a trail that cannot be written is not a reason to fail the report
-      judge.trail.forM (Lung.Judge.appendRecord · (LungSpec.JsonBridge.toLean (LungSpec.JudgeRound.endJson sp.agent.taskId o l (← rounds.get) spent)))
+      judge.trail.forM fun path => try IO.FS.createDirAll ((System.FilePath.mk path).parent.getD "."); Lung.appendDurable path ((LungSpec.JudgeRound.endJson sp.agent.taskId o l (← rounds.get) spent).compress ++ "\n").toUTF8 catch _ => pure ()
       IO.println (LungSpec.OrchestrateMainRead.reportLine o l spent (← rounds.get) (← totals sp.agent.journal (some s!"{sp.agent.scratch}/home")) (← commit.get))
     external := pure (LungSpec.OrchestrateMainRead.externalEvent sp.deadlineMs (← nowMs))
     trace := fun a e ms => do
