@@ -1,0 +1,50 @@
+{
+  "initiative_id": "affacd6a-b02a-48a0-850d-156d82944825",
+  "initiative_slug": "I-01",
+  "assessment": {
+    "current_state": "All Lean.Data.Json and LungSpec.JsonBridge references in spec/ and impl/ are eliminated (0 bare `import LungSpec` imports remain). scripts/test_lean_free.sh enforces --lean-free on 9 executables (Skeleton, ProtectedExe, JudgeReportExe, TelemetryExe, WorkExe, ServeExe, DispatchExe, QueueExe, CoreMain), while Lung.StewardExe, Lung.OrchestrateExe, Lung.Sim, and Lung.Footprint already pass ClosureGate --lean-free but are not yet in the gate. Telemetry producers (enqAtS/claimedAtS, TickEvent/hang, RunEvent, completionTokens/reasoningTokens/spentExact, routeClass/routeReasoning/model, ClosureGate JSON/scoreboard series, Alerts in PoolQueue.blocksWith) are landed, while LungSpec.Metrics.OutRow still lacks a JSON decoder from raw `lung-queue outcomes` rows and Lung.PoolQueue.blocks does not yet accept CLI inputs for operational alerts.",
+    "rationale": "Factor the remaining P0 diet release-path closure, telemetry consumer wiring, and fleet-healthy operational checks into small (~150-line), file-disjoint, single-outcome items that do not collide with I-04's pending gen-aggregates.sh / lakefile.lean / .land/areas.json area-split chain.",
+    "priorities": "P0: (1) lock down --lean-free enforcement across all remaining Lean-free executables (StewardExe, OrchestrateExe, Sim, Footprint) in scripts/test_lean_free.sh; (2) decode real `lung-queue outcomes` JSON rows into LungSpec.Metrics.OutRow with proofs and non-vacuity witnesses; (3) wire CLI flags for LungSpec.Alerts telemetry inputs into QueueCli/PoolQueue so `lung-queue blocks` can evaluate operational alerts at the process boundary.",
+    "risks": "File-disjointness with I-04's pending gen-aggregates.sh -> lakefile.lean -> .land/areas.json chain is preserved by avoiding those three files; no binary-affecting changes touch the same file across parallel items in this wave."
+  },
+  "items": [
+    {
+      "slug": "i01-binary-diet-gate-remaining-exes",
+      "title": "Binary diet P0 (Gate): enforce --lean-free on Lung.StewardExe, Lung.OrchestrateExe, Lung.Sim, and Lung.Footprint in scripts/test_lean_free.sh",
+      "files": [
+        "scripts/test_lean_free.sh"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i01-telemetry-metrics-outrow-decoder",
+      "title": "Telemetry P0 (G1/N6/N9): add LungSpec.Metrics.outRowOf JSON decoder from lung-queue outcomes rows with round-trip theorems and decide+kernel witnesses",
+      "files": [
+        "spec/LungSpec/Metrics.lean"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i01-telemetry-g5-alerts-cli-spec",
+      "title": "Telemetry P0 (G5): add optional tick-events, hangs, and silence-ms flags to QueueCli.BlocksOpts with parse theorems",
+      "files": [
+        "spec/LungSpec/QueueCli.lean"
+      ],
+      "deps": [],
+      "priority": 1
+    },
+    {
+      "slug": "i01-telemetry-g5-alerts-cli-wire",
+      "title": "Telemetry P0 (G5): read tick-events and hang files in Lung.PoolQueue.blocks and forward to blocksWith operational alerts",
+      "files": [
+        "impl/Lung/PoolQueue.lean"
+      ],
+      "deps": [
+        "i01-telemetry-g5-alerts-cli-spec"
+      ],
+      "priority": 1
+    }
+  ]
+}
