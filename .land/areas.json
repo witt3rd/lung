@@ -155,7 +155,10 @@
         "spec/LungSpec/ProviderFailover.lean",
         "spec/LungSpec/ProviderReaders.lean",
         "spec/LungSpec/ProviderEnv.lean",
-        "spec/LungSpec/ProviderLaunch.lean"
+        "spec/LungSpec/ProviderLaunch.lean",
+        "spec/LungSpec/ScopeMinimal.lean",
+        "spec/LungSpec/HostCredentials.lean",
+        "spec/LungSpec/ProcProgress.lean"
       ],
       "steps": [
         {
@@ -258,7 +261,8 @@
         "spec/LungSpec/GoalsProjection.lean",
         "spec/LungSpec/ScopeGraph.lean",
         "scripts/test_roll_host.sh",
-        "spec/LungSpec/Chief.lean"
+        "spec/LungSpec/Chief.lean",
+        "spec/LungSpec/RunSpecRead.lean"
       ],
       "exclude": [
         "spec/LungSpec/PoolSession.lean"
@@ -686,7 +690,11 @@
         "spec/LungSpec/Tenant.lean",
         "spec/LungSpec/CallProgress.lean",
         "spec/LungSpec/Chief.lean",
-        "scripts/test_call_progress.sh"
+        "scripts/test_call_progress.sh",
+        "spec/LungSpec/RunSpecRead.lean",
+        "spec/LungSpec/ScopeMinimal.lean",
+        "spec/LungSpec/HostCredentials.lean",
+        "spec/LungSpec/ProcProgress.lean"
       ],
       "steps": [
         {
