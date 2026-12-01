@@ -1,5 +1,4 @@
 import Lung.Jnl
-import LungSpec.LogFile
 import LungSpec.System
 /-! # Conformance suite for `Lung.Jnl` (`lung-check`)
 
@@ -17,10 +16,16 @@ structure Hooks where
 
 def countLines (b : ByteArray) : Nat := b.foldl (fun n x => if x == 10 then n + 1 else n) 0
 
+private def tearText : String := "{\"k\":\"ev\",\"e\":{\"k\":\"ti"
+
+private def corruptLine (s : String) (i : Nat) : String :=
+  let ls := (s.splitOn "\n").toArray
+  "\n".intercalate (ls.set! i (ls[i]! ++ "x")).toList
+
 def memHooks (store : IO.Ref ByteArray) : Hooks where
   lines := do pure (countLines (← store.get))
   corrupt := some fun i => do
-    store.set (LungSpec.LogFile.corrupt (String.fromUTF8! (← store.get)) i).toUTF8
+    store.set (corruptLine (String.fromUTF8! (← store.get)) i).toUTF8
 
 def fileHooks (path : String) : Hooks where
   lines := do
@@ -28,9 +33,9 @@ def fileHooks (path : String) : Hooks where
     pure (countLines (← IO.FS.readBinFile path))
   tear := some do
     let h ← IO.FS.Handle.mk path .append
-    h.putStr LungSpec.LogFile.tearText; h.flush
+    h.putStr tearText; h.flush
   corrupt := some fun i => do
-    IO.FS.writeFile path (LungSpec.LogFile.corrupt (← IO.FS.readFile path) i)
+    IO.FS.writeFile path (corruptLine (← IO.FS.readFile path) i)
 
 /-- `mk` opens a fresh, empty instance of a backend and returns a function that reopens the same storage. -/
 def conformance (name : String) (mk : IO (LogBackend × IO LogBackend × Hooks)) (quiet : Bool := false) : IO Bool := do

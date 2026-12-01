@@ -2,7 +2,6 @@ import LungSpec.Codec
 import LungSpec.JnlRead
 import LungSpec.JournalDrive
 import LungSpec.JournalOpen
-import LungSpec.LogFile
 import LungSpec.System
 import VbmJournal
 import Lung.Sign
@@ -153,7 +152,7 @@ def inspect (path : String) : IO (Array Entry × Option (Nat × Nat)) := do
 
 /-- The complete lines of a memory log (what a conformance suite looks at). -/
 def memLines (store : IO.Ref ByteArray) : IO (Array String) := do
-  pure (LungSpec.LogFile.completeLines (String.fromUTF8! (← store.get))).toArray
+  pure ((String.fromUTF8! (← store.get)).splitOn "\n").dropLast.toArray
 
 /-- Memory: a reference to the bytes. `reopen` shares the storage, as a restart of the process would find it. -/
 def memLog (store : IO.Ref ByteArray) (held : Option (IO.Ref Bool) := none) : LogBackend where
