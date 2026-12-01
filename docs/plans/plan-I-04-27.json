@@ -1,0 +1,62 @@
+{
+  "initiative_id": "daf76b5a-8ece-46cf-8498-57033e894a7c",
+  "initiative_slug": "I-04",
+  "assessment": {
+    "current_state": "Waves 0-4, 6-8, and 10-26 cover all early *Check.lean deletions, pure-Lean selfTest removals, LungSpec umbrella removals, dead/duplicate spec deletions (Basic, MemberPlan, MeshMigration, InPlace, Roles, RoleQueue, JnlRead, LogFile, Calls), RoleGuard/Fleetwork decoupling, boundary conformance extractions, gateway test_gateway_read.sh decoupling, and .land/areas.json splits through Metrics/Roles/Money/OneMoney/OrchestrateResume/OrchestrateWorkspacePlan/TelemetryShipCheck/SubstrateCheck. Remaining on disk in agent-core: (1) 7 pure-Lean *Check.lean oracle suites with zero IO.Process/IO.FS and zero reverse-importers outside Lung.Registry (JournalOpenCheck 111L + MailboxCheck 73L, PoolEventCheck 117L, ProvenanceCheck 96L, SetupPlanCheck 101L, WorkStepsCheck 91L, and WireErrorCheck 83L), and (2) 12 dispatch-serve boundary modules and *Check.lean suites still falling into agent-core in .land/areas.json despite zero agent-core reverse-importers (PoolQueue, HostProfileDb, DispatchCheck, DispatchHostCheck, DispatchRunCheck, DispatchRunCliCheck, DispatchTickCheck, PoolChooseCheck, PoolQueueCheck, ReattachCheck, ServePlanCheck, StewardShadowCheck).",
+    "rationale": "Deleting the 7 remaining pure-Lean oracle *Check.lean modules across four file-disjoint items removes unverified test mass that re-asserts proved Lean specs without exercising any process or filesystem boundary. Moving PoolQueue, HostProfileDb, and the 10 dispatch-serve *Check.lean suites out of agent-core into dispatch-serve in .land/areas.json (chained after wave 26's i04-areas-json-move-metrics-money-orch-resume) prevents edits to dispatch-serve code and tests from triggering full agent-core rebuilds.",
+    "priorities": "P0: (1) delete pure-Lean oracle checks JournalOpenCheck, MailboxCheck, PoolEventCheck, ProvenanceCheck, SetupPlanCheck, WorkStepsCheck, and WireErrorCheck across four file-disjoint items; and (2) move PoolQueue, HostProfileDb, and the 10 dispatch-serve *Check.lean suites out of agent-core into dispatch-serve in .land/areas.json.",
+    "risks": "Editing .land/areas.json concurrently with wave 26's i04-areas-json-move-metrics-money-orch-resume would cause a merge conflict; the explicit dep serializes it cleanly. JournalOpenCheck imports MailboxCheck, so both are grouped in one item; all 7 deleted *Check.lean modules have zero other reverse-importers (scripts/gen-aggregates.sh updates Lung.Registry automatically)."
+  },
+  "items": [
+    {
+      "slug": "i04-delete-pure-check-journal-open-and-mailbox",
+      "title": "Area split P0 (tests): delete pure-Lean oracle checks JournalOpenCheck.lean and MailboxCheck.lean",
+      "files": [
+        "impl/Lung/JournalOpenCheck.lean",
+        "impl/Lung/MailboxCheck.lean"
+      ],
+      "deps": [],
+      "priority": 1
+    },
+    {
+      "slug": "i04-delete-pure-check-pool-event-and-provenance",
+      "title": "Area split P0 (tests): delete pure-Lean oracle checks PoolEventCheck.lean and ProvenanceCheck.lean",
+      "files": [
+        "impl/Lung/PoolEventCheck.lean",
+        "impl/Lung/ProvenanceCheck.lean"
+      ],
+      "deps": [],
+      "priority": 1
+    },
+    {
+      "slug": "i04-delete-pure-check-setup-plan-and-work-steps",
+      "title": "Area split P0 (tests): delete pure-Lean oracle checks SetupPlanCheck.lean and WorkStepsCheck.lean",
+      "files": [
+        "impl/Lung/SetupPlanCheck.lean",
+        "impl/Lung/WorkStepsCheck.lean"
+      ],
+      "deps": [],
+      "priority": 1
+    },
+    {
+      "slug": "i04-delete-pure-check-wire-error",
+      "title": "Area split P0 (tests): delete pure-Lean oracle check WireErrorCheck.lean",
+      "files": [
+        "impl/Lung/WireErrorCheck.lean"
+      ],
+      "deps": [],
+      "priority": 1
+    },
+    {
+      "slug": "i04-areas-json-move-dispatch-checks-and-pool-queue",
+      "title": "Area split P0 (.land/areas.json): move PoolQueue, HostProfileDb, and 10 dispatch-serve *Check.lean suites from agent-core to dispatch-serve",
+      "files": [
+        ".land/areas.json"
+      ],
+      "deps": [
+        "i04-areas-json-move-metrics-money-orch-resume"
+      ],
+      "priority": 1
+    }
+  ]
+}
