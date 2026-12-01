@@ -1,0 +1,32 @@
+{
+  "initiative_id": "daf76b5a-8ece-46cf-8498-57033e894a7c",
+  "initiative_slug": "I-04",
+  "assessment": {
+    "current_state": "Waves 0-4, 6-8, and 10-24 cover all pure-Lean *Check.lean deletions, pure-Lean selfTest removals from production modules (Native, Llm, Ports, Verifier, Store), LungSpec umbrella removals through Jnl.lean, dead/duplicate spec deletions (Basic, MemberPlan, MeshMigration, InPlace, Roles, RoleQueue, JnlRead, LogFile), RoleGuard/Fleetwork decoupling, boundary conformance extractions from InboxPort, Instances, Copilot, Python, and Jnl, the gateway test_gateway_read.sh decoupling, and .land/areas.json splits through SortCore. Three remaining area-split gaps are visible on disk: (1) spec/LungSpec/Gateway.lean (171L, unwired pure spec) and spec/LungSpec/AgentProgress.lean (316L, unwired pure spec) still fall into agent-core in .land/areas.json despite having zero agent-core reverse-importers; (2) impl/Lung/OrchestrateWorkspace.lean (108L, imported only by orchestrate and work-launch) still falls into agent-core in .land/areas.json; and (3) scripts/test_route.sh and scripts/test_spend.sh (in judge-route-spend) both reference scripts/task in scripts/tests-map.txt, while scripts/test_task.sh (agent-core) exercises bin:lung-work alongside bin:lung-agent.",
+    "rationale": "Moving spec/LungSpec/Gateway.lean to gateway, spec/LungSpec/AgentProgress.lean to work-launch, and impl/Lung/OrchestrateWorkspace.lean to orchestrate in .land/areas.json (chained after wave 24's i04-areas-json-move-sort-core) prevents edits to those area-owned specs and ports from triggering full agent-core rebuilds. Removing the dead/unused spec/LungSpec/Calls.lean (328L, zero reverse-importers after RoleGuard/Preamble decoupling; its check CallsCheck.lean was already deleted in wave 0) eliminates remaining retired steward-tool spec mass in a small, file-disjoint commit.",
+    "priorities": "P0: (1) assign spec/LungSpec/Gateway.lean to gateway, spec/LungSpec/AgentProgress.lean to work-launch, and impl/Lung/OrchestrateWorkspace.lean to orchestrate out of agent-core in .land/areas.json; and (2) delete the unused retired spec spec/LungSpec/Calls.lean.",
+    "risks": "Editing .land/areas.json concurrently with wave 24's i04-areas-json-move-sort-core would cause a merge conflict; the explicit dep serializes it cleanly. Deleting spec/LungSpec/Calls.lean is safe because grep confirms zero reverse-importers across spec/ and impl/ (scripts/gen-aggregates.sh updates spec/LungSpec.lean automatically)."
+  },
+  "items": [
+    {
+      "slug": "i04-areas-json-move-gateway-agent-progress-orch-ws",
+      "title": "Area split P0 (.land/areas.json): move Gateway to gateway, AgentProgress to work-launch, and OrchestrateWorkspace to orchestrate out of agent-core",
+      "files": [
+        ".land/areas.json"
+      ],
+      "deps": [
+        "i04-areas-json-move-sort-core"
+      ],
+      "priority": 1
+    },
+    {
+      "slug": "i04-delete-unused-calls-spec",
+      "title": "Area split P0 (Calls): delete unused retired spec/LungSpec/Calls.lean (zero reverse-importers)",
+      "files": [
+        "spec/LungSpec/Calls.lean"
+      ],
+      "deps": [],
+      "priority": 1
+    }
+  ]
+}
