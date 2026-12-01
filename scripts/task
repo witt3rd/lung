@@ -93,6 +93,7 @@ fi
 # THE AGENT'S ARGUMENTS: a new prompt, or (a repair round of a session) the continuation of THIS task's journal with the failure read WHOLE from its file
 # (`LungSpec.Cli.contFile`). The journal is named explicitly on both: `--continue` reads the journal it is given, never a default name.
 aargs=("$prompt"); [ -z "$cont" ] || aargs=(--continue "$journal" --message-file "$msgfile")
+[ "${LUNG_TASK_SESSION:-0}" != 1 ] || aargs=(--session "${aargs[@]}")
 set +e
 env LUNG_WORKDIR="$work" LUNG_JAIL_RO="$toolchain${LUNG_TASK_RO:+:$LUNG_TASK_RO}$jail_ro" LUNG_JAIL_PATH="$toolchain/bin${LUNG_TASK_PATH:+:$LUNG_TASK_PATH}" \
   LUNG_JAIL_PROTECT="$protect" ${verify:+LUNG_VERIFY="$verify"} LUNG_REQUIRE_CHANGE=1 LUNG_VERIFY_ROUNDS="${LUNG_VERIFY_ROUNDS:-6}" \

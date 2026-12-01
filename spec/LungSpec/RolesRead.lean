@@ -29,19 +29,20 @@ theorem soloKit_iff (m s : Bool) : soloKit m s = true ↔ m = false ∧ s = true
 example : soloKit false true = true := by decide
 example : soloKit true true = false := by decide
 
-/-- The session switch of a run: `LUNG_SESSION` on a solo kit that is not a reviewer. -/
-def sessionOn (var : Option String) (reviewer hasMembers hasSandbox : Bool) : Bool :=
-  SessionRound.on var reviewer (soloKit hasMembers hasSandbox)
+/-- The session mode of a run: `--session` on a solo kit that is not a reviewer. -/
+def sessionOn (sessionFlag reviewer hasMembers hasSandbox : Bool) : Bool :=
+  SessionRound.on sessionFlag reviewer (soloKit hasMembers hasSandbox)
 
-theorem sessionOn_reviewer (var : Option String) (m s : Bool) : sessionOn var true m s = false := by
+theorem sessionOn_reviewer (sessionFlag m s : Bool) : sessionOn sessionFlag true m s = false := by
   simp [sessionOn, SessionRound.on, SessionRound.enabled]
 
-theorem sessionOn_iff (var : Option String) (reviewer m s : Bool) :
-    sessionOn var reviewer m s = true ↔ var = some "1" ∧ reviewer = false ∧ m = false ∧ s = true := by
-  cases reviewer <;> cases m <;> cases s <;> simp [sessionOn, SessionRound.on, SessionRound.enabled, soloKit]
+theorem sessionOn_iff (sessionFlag reviewer m s : Bool) :
+    sessionOn sessionFlag reviewer m s = true ↔ sessionFlag = true ∧ reviewer = false ∧ m = false ∧ s = true := by
+  cases sessionFlag <;> cases reviewer <;> cases m <;> cases s <;> simp [sessionOn, SessionRound.on, SessionRound.enabled, soloKit]
 
-example : sessionOn (some "1") false false true = true := by decide
-example : sessionOn (some "1") false true true = false := by decide
+example : sessionOn true false false true = true := by decide
+example : sessionOn true false true true = false := by decide
+example : sessionOn false false false true = false := by decide
 
 /-- The typed-outcome contract of a run: off for a reviewer, else on for a solo kit. -/
 def outcomesOf (reviewer hasMembers hasSandbox : Bool) : Bool :=

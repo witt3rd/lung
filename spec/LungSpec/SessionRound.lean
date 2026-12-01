@@ -7,7 +7,7 @@ A task is **one session** of the agent's context, hibernated and resumed (0030):
 CONTINUING its session, whose hibernation image is the journal (`Session.wake`). This module is what the driver needs for that, and the
 two ends it must not confuse:
 
-* **The switch** (`on`, `enabled`): `LUNG_SESSION=1`, solo agents only, and never a reviewer (`on_reviewer`), off by default. With it off
+* **The mode** (`on`, `enabled`): `--session`, solo agents only, and never a reviewer (`on_reviewer`), off by default. With it off
   the function the machine reads answers what it answered before, byte for byte (`endReportR_off`); a journal that is not
   at a round end has nothing to continue and is refused (`contVerdict_off` takes the switch as a parameter for exactly that reason: a log at a
   round end is continued only under the switch that wrote the round end).
@@ -43,32 +43,32 @@ open Lean LungSpec LungSpec.System
 
 /-! ## The switch -/
 
-/-- The session switch: `LUNG_SESSION=1`, solo agents only (the same shape as the outcome contract, `Outcome.enabled`). -/
-def enabled (var : Option String) (solo : Bool) : Bool := var == some "1" && solo
+/-- The session mode: `--session`, solo agents only (the same shape as the outcome contract, `Outcome.enabled`). -/
+def enabled (flag : Bool) (solo : Bool) : Bool := flag && solo
 
-theorem enabled_off (solo : Bool) : enabled none solo = false := rfl
+theorem enabled_off (solo : Bool) : enabled false solo = false := rfl
 
-theorem enabled_iff (var : Option String) (solo : Bool) : enabled var solo = true ↔ var = some "1" ∧ solo = true := by
+theorem enabled_iff (flag solo : Bool) : enabled flag solo = true ↔ flag = true ∧ solo = true := by
   simp [enabled]
 
-/-- **A run whose `solo` is false is never a session**, whatever the variable says. Which runs are `solo` is the handler's choice, not this
+/-- **A run whose `solo` is false is never a session**, whatever the flag says. Which runs are `solo` is the handler's choice, not this
 module's (`Lung.Roles.buildEnv` passes `setup.members.isNone && setup.sandbox.isSome`: a solo coder's kit alone). -/
-theorem enabled_solo (var : Option String) : enabled var false = false := by simp [enabled]
+theorem enabled_solo (flag : Bool) : enabled flag false = false := by simp [enabled]
 
-/-- **The switch as a run reads it**: `LUNG_SESSION=1` for a solo agent that is not a reviewer. A reviewer's run ends with its typed report
+/-- **The session mode as a run reads it**: `--session` for a solo agent that is not a reviewer. A reviewer's run ends with its typed report
 (`ReviewTool.outcomesOn`), so it is never a session (`on_reviewer`; the reviewer's own rounds are a later item, 0030). -/
-def on (var : Option String) (reviewer solo : Bool) : Bool := enabled var (solo && !reviewer)
+def on (flag reviewer solo : Bool) : Bool := enabled flag (solo && !reviewer)
 
-theorem on_off (solo : Bool) : on none false solo = false := rfl
+theorem on_off (solo : Bool) : on false false solo = false := rfl
 
-/-- **A reviewer is never a session**, whatever the environment says. -/
-theorem on_reviewer (var : Option String) (solo : Bool) : on var true solo = false := by simp [on, enabled]
+/-- **A reviewer is never a session**, whatever the flag says. -/
+theorem on_reviewer (flag solo : Bool) : on flag true solo = false := by simp [on, enabled]
 
 /-- **A run that is not a solo agent is never a session.** -/
-theorem on_not_solo (var : Option String) (reviewer : Bool) : on var reviewer false = false := by simp [on, enabled]
+theorem on_not_solo (flag reviewer : Bool) : on flag reviewer false = false := by simp [on, enabled]
 
-/-- **A solo coder that is not a reviewer is a session exactly when the variable is `1`.** -/
-theorem on_solo_iff (var : Option String) : on var false true = true ↔ var = some "1" := by simp [on, enabled]
+/-- **A solo coder that is not a reviewer is a session exactly when `--session` is passed.** -/
+theorem on_solo_iff (flag : Bool) : on flag false true = true ↔ flag = true := by simp [on, enabled]
 
 
 
@@ -623,7 +623,7 @@ def contSay (path : String) : ContVerdict → String
   | .ended o => refuseEnded path o
   | .notStarted => s!"[continue] {path} holds no round yet (no input event has been delivered): there is nothing to continue. Start it with a prompt. No model call was made."
   | .inFlight => s!"[continue] the session in {path} has a call in flight: settle it with `lung-agent --recover {path}` first. It is not continued; no model call was made."
-  | .offSwitch => s!"[continue] {path} is at a round end, and a round end is only recorded under LUNG_SESSION=1: set it, on the same host and in the same work tree. It is not continued; no model call was made."
+  | .offSwitch => s!"[continue] {path} is at a round end, and a round end is only continued under --session: pass --session, on the same host and in the same work tree. It is not continued; no model call was made."
 
 theorem contSay_ended (path : String) (o : VbmWork.Outcome) : contSay path (.ended o) = refuseEnded path o := rfl
 
@@ -749,8 +749,8 @@ theorem witness_roundOutcome (hp : Session.endReads (VbmWork.Outcome.done []))
 
 /-! ## Not vacuous: each conditional statement has a case where its hypothesis holds -/
 
-/-- The switch is on for a solo agent under `LUNG_SESSION=1` (its hypothesis can be met). -/
-theorem witness_enabled : enabled (some "1") true = true := rfl
+/-- The mode is on for a solo agent under `--session` (its hypothesis can be met). -/
+theorem witness_enabled : enabled true true = true := rfl
 
 /-- A turn of the machine as `agentInit` makes it under `Session.witnessProfile`, with one admitted input in its context: the shape a woken
 session has after `resume` (the witnesses below use it). -/

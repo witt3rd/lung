@@ -205,6 +205,18 @@ theorem stripNoSig_absent (args : List String) (h : "--no-sig" ∉ args) : strip
 example : stripNoSig ["--no-sig", "outcome", "j"] = (true, ["outcome", "j"]) := rfl
 example : stripNoSig ["outcome", "j"] = (false, ["outcome", "j"]) := rfl
 
+/-- Strip the explicit `--session` CLI mode flag from `args`, returning `(session, rest)`.
+Direct CLI runs omit `--session` and keep the non-session default (`session = false`). -/
+def stripSession (args : List String) : Bool × List String :=
+  (args.contains "--session", args.filter (· != "--session"))
+
+theorem stripSession_absent (args : List String) (h : "--session" ∉ args) : stripSession args = (false, args) := by
+  simp only [stripSession, List.contains_eq_mem, decide_eq_false h, Prod.mk.injEq, true_and]
+  exact List.filter_eq_self.mpr fun a ha => bne_iff_ne.mpr fun he => h (he ▸ ha)
+
+example : stripSession ["--session", "Fix it."] = (true, ["Fix it."]) := rfl
+example : stripSession ["Fix it."] = (false, ["Fix it."]) := rfl
+
 /-- The whole grammar: total. No arguments is the default prompt; anything that is not a verb is the prompt. -/
 def parse : List String → Command
   | [] => .run defaultPrompt

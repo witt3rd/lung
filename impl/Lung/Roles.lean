@@ -116,7 +116,7 @@ def crashAfter : IO (Option Nat) := do pure (LungSpec.RolesRead.crashAfterOf (�
 def buildEnv (lim : Lung.Limits) (route : Lung.Models.Route) (base key : String) (setup : Setup) (texts : Array String)
     (jr : Lung.Jnl.Journal) (jpath : String) (seen : List String) (crashN : Option Nat)
     (intent : String := "") (get : String → IO (Option String) := fun k => (IO.getEnv k : IO (Option String)))
-    (mem : Option LungSpec.MemoryWiring.Wiring := none) (priorNotes : Nat := 0) :
+    (mem : Option LungSpec.MemoryWiring.Wiring := none) (priorNotes : Nat := 0) (sessionFlag : Bool := false) :
     IO (Lung.Interp.Env × Profile) := do
   let (gateCfg, gateRounds) ← gateFromEnv (LungSpec.RolesRead.workdirOf (← IO.getEnv "LUNG_WORKDIR")) setup.members get
   let storeR ← IO.mkRef texts
@@ -124,9 +124,9 @@ def buildEnv (lim : Lung.Limits) (route : Lung.Models.Route) (base key : String)
   let callsR ← IO.mkRef #[]
   -- the typed-outcome contract (`LungSpec.Outcome.enabled`): on for every solo coder (off for a reviewer, whose run ends with `report_findings` instead,
   -- `LungSpec.ReviewTool.outcomesOn`); its `finish` is the last tool, after `recall`.
-  -- the session switch (`LungSpec.SessionRound.enabled`, `LUNG_SESSION=1`, solo agents only): under it this process's ROUND ends at `finish`, and the run's
+  -- the session mode (`LungSpec.SessionRound.enabled`, `--session`, solo agents only): under it this process's ROUND ends at `finish`, and the run's
   -- end is the harness's (`lung-agent close`).
-  let session := LungSpec.RolesRead.sessionOn (← IO.getEnv "LUNG_SESSION") setup.reviewer setup.members.isSome setup.sandbox.isSome
+  let session := LungSpec.RolesRead.sessionOn sessionFlag setup.reviewer setup.members.isSome setup.sandbox.isSome
   let outcomes := LungSpec.RolesRead.outcomesOf setup.reviewer setup.members.isSome setup.sandbox.isSome
   let persistedR ← IO.mkRef 0
   -- the memory tools (`LungSpec.MemoryTools.toolsOf`, slice 9): none unless `LUNG_MEMORY=1` made a wiring, so the tool list and the request bytes are today's. A tool's note is stored through the run's own store and journal; its hook counts the note and

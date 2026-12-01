@@ -46,13 +46,14 @@ def journalPathOf (var : Option String) : String := var.getD RoleSetup.defaultJo
 theorem journalPathOf_none : journalPathOf none = RoleSetup.defaultJournal := rfl
 example : journalPathOf (some "j") = "j" := rfl
 
-/-- The session switch as a run reads it: `LUNG_SESSION`, and `LUNG_REVIEWER=1` makes the run a reviewer (never a session); the run is solo. -/
-def sessionOn (var reviewer : Option String) : Bool := SessionRound.on var (reviewer == some "1") true
+/-- The session mode as a run reads it: `--session`, and `LUNG_REVIEWER=1` makes the run a reviewer (never a session); the run is solo. -/
+def sessionOn (sessionFlag : Bool) (reviewer : Option String) : Bool := SessionRound.on sessionFlag (reviewer == some "1") true
 
-theorem sessionOn_reviewer (var : Option String) : sessionOn var (some "1") = false := by
+theorem sessionOn_reviewer (sessionFlag : Bool) : sessionOn sessionFlag (some "1") = false := by
   simp [sessionOn, SessionRound.on, SessionRound.enabled]
 
-theorem sessionOn_solo : sessionOn (some "1") none = true := by decide
+theorem sessionOn_solo : sessionOn true none = true := by decide
+theorem sessionOn_default : sessionOn false none = false := by decide
 
 /-- The directory `stop-all` looks below: the one asked for, else the instance home. -/
 def stopAllBelow (asked : Option String) (home : String) : String := asked.getD home

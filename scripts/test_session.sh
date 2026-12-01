@@ -25,8 +25,8 @@ runs() { grep -c '"kind":"outcome"' "$T/j-$1" || true; }
 rm -rf "$T/work-A"; mkdir -p "$T/work-A/scripts" "$T/work-A/docs"; rm -rf "$T/bodies-A"; mkdir -p "$T/bodies-A"
 MOCK_BODIES="$T/bodies-A" MOCK_LOG="$T/mock-A.log" mock_serve "{\"replies\":[$(reply "$(py 'open("docs/one.md","w").write("one")')"),$(reply "$(fin '{"outcome":"done"}')"),\"never\"]}"
 rc=0; env LUNG_HOME="$T/home" LUNG_BASE_URL="http://127.0.0.1:$port/v1" LUNG_MODEL=mock LUNG_API_KEY=x LUNG_CALLS_PER_HOUR=1000 \
-  LUNG_JOURNAL="$T/j-A" LUNG_WORKDIR="$T/work-A" LUNG_PY_STATE="$T/state-A" LUNG_JAIL_PROTECT=scripts LUNG_SESSION=1 \
-  timeout 90 .lake/build/bin/lung-agent "Fix it." > "$T/out" 2>&1 || rc=$?
+  LUNG_JOURNAL="$T/j-A" LUNG_WORKDIR="$T/work-A" LUNG_PY_STATE="$T/state-A" LUNG_JAIL_PROTECT=scripts \
+  timeout 90 .lake/build/bin/lung-agent --session "Fix it." > "$T/out" 2>&1 || rc=$?
 [ "$rc" = 0 ] && [ "$(calls A)" = 2 ] && [ -f "$T/work-A/docs/one.md" ] && ran_case || fail "A: round 1 did not run (exit $rc, $(calls A) calls)"
 [ "$(rounds A)" = 1 ] && ran_case || fail "A: round 1 did not record a round end"
 [ "$(runs A)" = 0 ] && ran_case || fail "A: round 1 wrote the RUN's end (the round end is the agent's, the run end the harness's)"
@@ -36,7 +36,7 @@ grep -q "\[session\] round ended: " "$T/out" && ran_case || fail "A: the round's
 # A2: --recover of a journal at a ROUND END is NOT refused (a run end is; a round end is resumable). It runs with the session's own settings, which is the
 # limitation this item accepts and states (the profile is re-read from the environment: same host, same work tree, same switches).
 rc=0; env LUNG_HOME="$T/home" LUNG_BASE_URL="http://127.0.0.1:$port/v1" LUNG_MODEL=mock LUNG_API_KEY=x LUNG_WORKDIR="$T/work-A" LUNG_PY_STATE="$T/state-A" \
-  LUNG_JOURNAL="$T/j-A" LUNG_SESSION=1 timeout 60 .lake/build/bin/lung-agent --recover "$T/j-A" > "$T/rec" 2>&1 || rc=$?
+  LUNG_JOURNAL="$T/j-A" timeout 60 .lake/build/bin/lung-agent --session --recover "$T/j-A" > "$T/rec" 2>&1 || rc=$?
 [ "$rc" = 0 ] && grep -q "nothing in flight" "$T/rec" && ran_case || { cat "$T/rec" >&2; fail "A2: --recover of a round end was refused (exit $rc)"; }
 ! grep -q "already ended" "$T/rec" && ran_case || fail "A2: --recover treated a round end as the run's end"
 # B: (the mock REQUIRES the credential, as a real provider does: a resumed round once sent an EMPTY key, a 401 no offline test could see) ROUND 2 continues the SAME session: `--continue` with a message replays the journal, appends the message as ONE follow-up event, and runs on. The mock sees the
@@ -44,8 +44,8 @@ rc=0; env LUNG_HOME="$T/home" LUNG_BASE_URL="http://127.0.0.1:$port/v1" LUNG_MOD
 stopmock
 MOCK_REQUIRE_KEY=x MOCK_BODIES="$T/bodies-B" MOCK_LOG="$T/mock-B.log" mock_serve "{\"replies\":[$(reply "$(py 'open("docs/two.md","w").write("two")')"),$(reply "$(fin '{"outcome":"done_with_assumptions","assumptions":["round two"]}')"),\"never\"]}"
 rc=0; env LUNG_HOME="$T/home" LUNG_BASE_URL="http://127.0.0.1:$port/v1" LUNG_MODEL=mock LUNG_API_KEY=x LUNG_CALLS_PER_HOUR=1000 \
-  LUNG_JOURNAL="$T/j-A" LUNG_WORKDIR="$T/work-A" LUNG_PY_STATE="$T/state-A" LUNG_JAIL_PROTECT=scripts LUNG_SESSION=1 \
-  timeout 90 .lake/build/bin/lung-agent --continue "$T/j-A" --message "the review asked for two" > "$T/out" 2>&1 || rc=$?
+  LUNG_JOURNAL="$T/j-A" LUNG_WORKDIR="$T/work-A" LUNG_PY_STATE="$T/state-A" LUNG_JAIL_PROTECT=scripts \
+  timeout 90 .lake/build/bin/lung-agent --session --continue "$T/j-A" --message "the review asked for two" > "$T/out" 2>&1 || rc=$?
 [ "$rc" = 0 ] && [ "$(calls B)" = 2 ] && [ -f "$T/work-A/docs/two.md" ] && ran_case || fail "B: round 2 did not run (exit $rc, $(calls B) calls)"
 [ "$(rounds A)" = 2 ] && ran_case || fail "B: round 2 did not record a second round end"
 [ "$(runs A)" = 0 ] && ran_case || fail "B: round 2 wrote the run's end"
@@ -132,10 +132,10 @@ rc=0; CE "$T/j-none" > "$T/ce7" 2> "$T/ce7e" || rc=$?
 rm -rf "$T/work-N"; mkdir -p "$T/work-N/docs"; stopmock
 MOCK_LOG="$T/mock-N.log" mock_serve "{\"replies\":[\"The work is complete.\",$(reply "$(fin '{"outcome":"done"}')"),$(reply "$(fin '{"outcome":"done"}')"),\"never\"]}"
 rc=0; env LUNG_HOME="$T/home" LUNG_BASE_URL="http://127.0.0.1:$port/v1" LUNG_MODEL=mock LUNG_API_KEY=x LUNG_CALLS_PER_HOUR=1000 \
-  LUNG_JOURNAL="$T/j-N" LUNG_WORKDIR="$T/work-N" LUNG_PY_STATE="$T/state-N" LUNG_SESSION=1 timeout 90 .lake/build/bin/lung-agent "Say hello." > "$T/out" 2>&1 || rc=$?
+  LUNG_JOURNAL="$T/j-N" LUNG_WORKDIR="$T/work-N" LUNG_PY_STATE="$T/state-N" timeout 90 .lake/build/bin/lung-agent --session "Say hello." > "$T/out" 2>&1 || rc=$?
 [ "$rc" = 0 ] && grep -q "one reminder is given" "$T/out" && [ "$(grep -c '"kind":"reminder"' "$T/j-N")" = 1 ] && ran_case || fail "C1d: the reminder run did not give its one reminder (exit $rc)"
 rc=0; env LUNG_HOME="$T/home" LUNG_BASE_URL="http://127.0.0.1:$port/v1" LUNG_MODEL=mock LUNG_API_KEY=x LUNG_CALLS_PER_HOUR=1000 \
-  LUNG_JOURNAL="$T/j-N" LUNG_WORKDIR="$T/work-N" LUNG_PY_STATE="$T/state-N" LUNG_SESSION=1 timeout 90 .lake/build/bin/lung-agent --continue "$T/j-N" --message "and again" > "$T/out" 2>&1 || rc=$?
+  LUNG_JOURNAL="$T/j-N" LUNG_WORKDIR="$T/work-N" LUNG_PY_STATE="$T/state-N" timeout 90 .lake/build/bin/lung-agent --session --continue "$T/j-N" --message "and again" > "$T/out" 2>&1 || rc=$?
 [ "$rc" = 0 ] && ran_case || fail "C1d: the second round did not run (exit $rc)"
 CE "$T/j-N" > "$T/cn0" && ran_case || fail "C1d: chat-events of the reminder journal failed"
 cn_py() { python3 - "$@" <<'PY'
@@ -189,20 +189,20 @@ rc=0; env LUNG_HOME="$T/home" .lake/build/bin/lung-agent close "$T/j-A" '{"outco
 stopmock
 MOCK_ARRIVE="$T/arrive-D" MOCK_LOG="$T/mock-D.log" mock_serve '{"replies":["a continued run would have asked me"]}'
 rc=0; env LUNG_HOME="$T/home" LUNG_BASE_URL="http://127.0.0.1:$port/v1" LUNG_MODEL=mock LUNG_API_KEY=x LUNG_WORKDIR="$T/work-A" LUNG_PY_STATE="$T/state-A" \
-  LUNG_JOURNAL="$T/j-A" LUNG_SESSION=1 timeout 60 .lake/build/bin/lung-agent --continue "$T/j-A" --message "one more" > "$T/out" 2>&1 || rc=$?
+  LUNG_JOURNAL="$T/j-A" timeout 60 .lake/build/bin/lung-agent --session --continue "$T/j-A" --message "one more" > "$T/out" 2>&1 || rc=$?
 [ "$rc" = 1 ] && grep -q "\[continue\] the session in .* has ended: \[done with assumptions: two rounds\]" "$T/out" && ran_case || { cat "$T/out" >&2; fail "D: --continue of a closed journal was not refused (exit $rc)"; }
 grep -q "no model call was made" "$T/out" && ran_case || fail "D: the refusal does not say no model call was made"
 [ ! -e "$T/arrive-D" ] && [ "$(calls D)" = 0 ] && ran_case || fail "D: --continue of a closed journal called the model"
 # E: --continue on a journal with something in flight is refused (settling it is --recover's business)
 rm -rf "$T/work-E"; mkdir -p "$T/work-E"; stopmock; MOCK_LOG="$T/mock-E.log" mock_serve '{"replies":["never"]}'
 rc=0; env LUNG_HOME="$T/home" LUNG_BASE_URL="http://127.0.0.1:$port/v1" LUNG_MODEL=mock LUNG_API_KEY=x LUNG_CALLS_PER_HOUR=1000 LUNG_WORKDIR="$T/work-E" \
-  LUNG_PY_STATE="$T/state-E" LUNG_JOURNAL="$T/j-E" LUNG_CRASH_AFTER=1 LUNG_SESSION=1 timeout 60 .lake/build/bin/lung-agent "Compute." > "$T/out" 2>&1 || rc=$?
+  LUNG_PY_STATE="$T/state-E" LUNG_JOURNAL="$T/j-E" LUNG_CRASH_AFTER=1 timeout 60 .lake/build/bin/lung-agent --session "Compute." > "$T/out" 2>&1 || rc=$?
 rc=0; env LUNG_HOME="$T/home" LUNG_BASE_URL="http://127.0.0.1:$port/v1" LUNG_MODEL=mock LUNG_API_KEY=x LUNG_WORKDIR="$T/work-E" LUNG_PY_STATE="$T/state-E" \
-  LUNG_JOURNAL="$T/j-E" LUNG_SESSION=1 timeout 60 .lake/build/bin/lung-agent --continue "$T/j-E" --message "go on" > "$T/out" 2>&1 || rc=$?
+  LUNG_JOURNAL="$T/j-E" timeout 60 .lake/build/bin/lung-agent --session --continue "$T/j-E" --message "go on" > "$T/out" 2>&1 || rc=$?
 [ "$rc" = 1 ] && grep -q "has a call in flight" "$T/out" && [ "$(calls E)" = 0 ] && ran_case || { cat "$T/out" >&2; fail "E: --continue of a journal with a call in flight was not refused"; }
 # E2: --continue of a journal that never ran (no input event delivered, or no journal at all) is refused: there is no round to continue
 rc=0; env LUNG_HOME="$T/home" LUNG_BASE_URL="http://127.0.0.1:$port/v1" LUNG_MODEL=mock LUNG_API_KEY=x LUNG_WORKDIR="$T/work-E" LUNG_PY_STATE="$T/state-E" \
-  LUNG_JOURNAL="$T/j-nope" LUNG_SESSION=1 timeout 60 .lake/build/bin/lung-agent --continue "$T/j-nope" --message "go on" > "$T/out" 2>&1 || rc=$?
+  LUNG_JOURNAL="$T/j-nope" timeout 60 .lake/build/bin/lung-agent --session --continue "$T/j-nope" --message "go on" > "$T/out" 2>&1 || rc=$?
 [ "$rc" = 1 ] && grep -q "holds no round yet" "$T/out" && [ "$(calls E)" = 0 ] && ran_case || { cat "$T/out" >&2; fail "E2: --continue of a journal that never ran was not refused"; }
 # F: OFF (no LUNG_SESSION): `finish` ends the RUN exactly as before: one outcome record, no round end, no `[session]` line (scripts/test_outcome.sh pins the rest)
 rm -rf "$T/work-F"; mkdir -p "$T/work-F"; stopmock; MOCK_LOG="$T/mock-F.log" mock_serve "{\"replies\":[$(reply "$(fin '{"outcome":"done"}')"),\"never\"]}"
@@ -214,21 +214,21 @@ rc=0; env LUNG_HOME="$T/home" .lake/build/bin/lung-agent close "$T/j-F" '{"outco
 # G: LUNG_REPLY_ENDS_ROUND=1 (`LungSpec.SessionRound.replyEnds`, only with LUNG_SESSION=1): a PLAIN reply (no tool call, no `finish`) ends the round as `finish done` does, with no reminder, so a conversation
 # survives a forgotten `finish`. The journal is at a round end (`--continue` accepts it) and a second message gets a second round end. Off, the same mock reply still takes the old path (one reminder, then `blocked(noFinish)`).
 G_env() { env LUNG_HOME="$T/home" LUNG_BASE_URL="http://127.0.0.1:$port/v1" LUNG_MODEL=mock LUNG_API_KEY=x LUNG_CALLS_PER_HOUR=1000 \
-  LUNG_JOURNAL="$T/j-$1" LUNG_WORKDIR="$T/work-$1" LUNG_PY_STATE="$T/state-$1" LUNG_SESSION=1 "${@:2}"; }
+  LUNG_JOURNAL="$T/j-$1" LUNG_WORKDIR="$T/work-$1" LUNG_PY_STATE="$T/state-$1" "${@:2}"; }
 rm -rf "$T/work-G"; mkdir -p "$T/work-G/docs"; stopmock
 MOCK_LOG="$T/mock-G.log" mock_serve '{"replies":["Hello, here is my answer.","A second answer.","never"]}'
-rc=0; G_env G LUNG_REPLY_ENDS_ROUND=1 timeout 90 .lake/build/bin/lung-agent "Say hello." > "$T/out" 2>&1 || rc=$?
+rc=0; G_env G LUNG_REPLY_ENDS_ROUND=1 timeout 90 .lake/build/bin/lung-agent --session "Say hello." > "$T/out" 2>&1 || rc=$?
 [ "$rc" = 0 ] && [ "$(calls G)" = 1 ] && [ "$(rounds G)" = 1 ] && [ "$(runs G)" = 0 ] && [ "$(grep -c '"kind":"reminder"' "$T/j-G" || true)" = 0 ] && ran_case \
   || { cat "$T/out" >&2; fail "G: a plain reply did not end the round with one call, one round end, no run end and no reminder (exit $rc, $(calls G) calls)"; }
 grep -q "report from agent: \[done\]" "$T/out" && ran_case || fail "G: the plain reply's round did not report \`done\`"
 chk '{"evidence":[],"outcome":"done"}' "$(env LUNG_HOME="$T/home" .lake/build/bin/lung-agent round-end "$T/j-G" 2>/dev/null)" && ran_case \
   || fail "G: the round end is not finish done's payload: $(env LUNG_HOME="$T/home" .lake/build/bin/lung-agent round-end "$T/j-G" 2>/dev/null)"
-rc=0; G_env G LUNG_REPLY_ENDS_ROUND=1 timeout 90 .lake/build/bin/lung-agent --continue "$T/j-G" --message "and a second question" > "$T/out" 2>&1 || rc=$?
+rc=0; G_env G LUNG_REPLY_ENDS_ROUND=1 timeout 90 .lake/build/bin/lung-agent --session --continue "$T/j-G" --message "and a second question" > "$T/out" 2>&1 || rc=$?
 [ "$rc" = 0 ] && [ "$(calls G)" = 2 ] && [ "$(rounds G)" = 2 ] && [ "$(runs G)" = 0 ] && ran_case || { cat "$T/out" >&2; fail "G: --continue of the plain-reply journal did not give a second round end (exit $rc, $(calls G) calls, $(rounds G) round ends)"; }
 # OFF (the same mock replies, no LUNG_REPLY_ENDS_ROUND): the old path: the first plain reply is reminded, the second ends blocked(noFinish)
 rm -rf "$T/work-H"; mkdir -p "$T/work-H/docs"; stopmock
 MOCK_LOG="$T/mock-H.log" mock_serve '{"replies":["Hello, here is my answer.","A second answer.","never"]}'
-rc=0; G_env H timeout 90 .lake/build/bin/lung-agent "Say hello." > "$T/out" 2>&1 || rc=$?
+rc=0; G_env H timeout 90 .lake/build/bin/lung-agent --session "Say hello." > "$T/out" 2>&1 || rc=$?
 [ "$(calls H)" = 2 ] && [ "$(grep -c '"kind":"reminder"' "$T/j-H")" = 1 ] && ran_case || { cat "$T/out" >&2; fail "G-off: the old reminder path changed (exit $rc, $(calls H) calls)"; }
 env LUNG_HOME="$T/home" .lake/build/bin/lung-agent round-end "$T/j-H" 2>/dev/null | grep -q '"kind":"noFinish"' && ran_case || fail "G-off: the old path no longer ends blocked(noFinish)"
 # the test can fail: the switch-on expectation (a done round end, no reminder) is false of the off run
