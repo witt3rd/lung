@@ -1,0 +1,61 @@
+{
+  "initiative_id": "daf76b5a-8ece-46cf-8498-57033e894a7c",
+  "initiative_slug": "I-04",
+  "assessment": {
+    "current_state": "Waves 0-4, 6-8, and 10-25 cover all early *Check.lean deletions, pure-Lean selfTest removals, LungSpec umbrella removals, dead/duplicate spec deletions, RoleGuard/Fleetwork decoupling, boundary conformance extractions, gateway test_gateway_read.sh decoupling, Calls.lean deletion, and .land/areas.json splits through Gateway/AgentProgress/OrchestrateWorkspace. Remaining on disk in agent-core: (1) pure-Lean `old*` oracle *Check.lean modules with zero IO.Process/IO.FS and zero reverse-importers (InboxFilesCheck, OffCheck, InstructionsPlanCheck, PreambleCheck, ToolPortsCheck), (2) duplicate spec spec/LungSpec/LogFile.lean (43L, zero reverse-importers; duplicates VbmJournal.Basic/Scan per synthesis.md K20), and (3) 8 area-owned specs and boundary checks with zero agent-core reverse-importers still falling into agent-core in .land/areas.json (Metrics, Roles, Money, OneMoney, OrchestrateResume, OrchestrateWorkspacePlan, TelemetryShipCheck, SubstrateCheck).",
+    "rationale": "Deleting the redundant pure-Lean oracle *Check.lean suites and the duplicated LogFile.lean spec removes unverified test/spec mass that re-asserts proved or vendored behavior. Moving Metrics, Roles, Money, OneMoney, OrchestrateResume, OrchestrateWorkspacePlan, TelemetryShipCheck, and SubstrateCheck out of agent-core into their owning areas in .land/areas.json (chained after wave 25's i04-areas-json-move-gateway-agent-progress-orch-ws) prevents edits to those area-owned modules from triggering full agent-core rebuilds.",
+    "priorities": "P0: (1) delete pure-Lean oracle checks InboxFilesCheck, OffCheck, InstructionsPlanCheck, PreambleCheck, and ToolPortsCheck across three file-disjoint items; (2) delete duplicated spec/LungSpec/LogFile.lean; and (3) move Metrics, Roles, Money, OneMoney, OrchestrateResume, OrchestrateWorkspacePlan, TelemetryShipCheck, and SubstrateCheck out of agent-core in .land/areas.json.",
+    "risks": "Editing .land/areas.json concurrently with wave 25's i04-areas-json-move-gateway-agent-progress-orch-ws would cause a merge conflict; the explicit dep serializes it cleanly. All deleted *Check.lean and LogFile.lean modules have zero reverse-importers across spec/ and impl/ (scripts/gen-aggregates.sh updates Lung.Registry and LungSpec automatically)."
+  },
+  "items": [
+    {
+      "slug": "i04-delete-pure-check-inbox-files-and-off",
+      "title": "Area split P0 (tests): delete pure-Lean oracle checks InboxFilesCheck.lean and OffCheck.lean",
+      "files": [
+        "impl/Lung/InboxFilesCheck.lean",
+        "impl/Lung/OffCheck.lean"
+      ],
+      "deps": [],
+      "priority": 1
+    },
+    {
+      "slug": "i04-delete-pure-check-instructions-plan",
+      "title": "Area split P0 (tests): delete pure-Lean oracle check InstructionsPlanCheck.lean",
+      "files": [
+        "impl/Lung/InstructionsPlanCheck.lean"
+      ],
+      "deps": [],
+      "priority": 1
+    },
+    {
+      "slug": "i04-delete-pure-check-preamble-and-tool-ports",
+      "title": "Area split P0 (tests): delete pure-Lean oracle checks PreambleCheck.lean and ToolPortsCheck.lean",
+      "files": [
+        "impl/Lung/PreambleCheck.lean",
+        "impl/Lung/ToolPortsCheck.lean"
+      ],
+      "deps": [],
+      "priority": 1
+    },
+    {
+      "slug": "i04-delete-log-file-spec",
+      "title": "Area split P0 (LogFile): delete duplicated spec/LungSpec/LogFile.lean (covered by VbmJournal.Basic/Scan)",
+      "files": [
+        "spec/LungSpec/LogFile.lean"
+      ],
+      "deps": [],
+      "priority": 1
+    },
+    {
+      "slug": "i04-areas-json-move-metrics-money-orch-resume",
+      "title": "Area split P0 (.land/areas.json): move Metrics/Roles to dispatch-serve, Money/OneMoney to judge-route-spend, OrchestrateResume/OrchestrateWorkspacePlan to orchestrate, TelemetryShipCheck to telemetry, and SubstrateCheck to provider-limits",
+      "files": [
+        ".land/areas.json"
+      ],
+      "deps": [
+        "i04-areas-json-move-gateway-agent-progress-orch-ws"
+      ],
+      "priority": 1
+    }
+  ]
+}
