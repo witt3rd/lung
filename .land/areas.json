@@ -17,11 +17,12 @@
       "name": "gateway",
       "paths": [
         "gateway/*",
-        "scripts/test_gateway_read.sh"
+        "scripts/test_gateway_read.sh",
+        "spec/LungSpec/Gateway.lean"
       ],
       "steps": [
         {
-          "run": "TIER1_CLEAN_CMD=\"bash -c\" scripts/tier1-clean \"command -v lake >/dev/null 2>&1 || eval \\\"\\$(mise env -s bash)\\\"; scripts/gen-aggregates.sh && lake build VbmSimd:static LeanJson:static VbmLlm LandLedger && lake build lung-queue && .land/tool/bin/run-tests-parallel scripts/test_gateway_read.sh\""
+          "run": "TIER1_CLEAN_CMD=\"bash -c\" scripts/tier1-clean \"command -v lake >/dev/null 2>&1 || eval \\\"\\$(mise env -s bash)\\\"; scripts/gen-aggregates.sh && lake build VbmSimd:static LeanJson:static VbmLlm LandLedger && lake build lung-queue LungSpec.Gateway && .land/tool/bin/run-tests-parallel scripts/test_gateway_read.sh\""
         }
       ]
     },
@@ -147,7 +148,8 @@
         "impl/Lung/TelemetrySpool.lean",
         "impl/Lung/PoolQueue.lean",
         "impl/Lung/HostProfileDb.lean",
-        "impl/Lung/OrchestrateWorkspace.lean"
+        "impl/Lung/OrchestrateWorkspace.lean",
+        "spec/LungSpec/AgentProgress.lean"
       ],
       "steps": [
         {
@@ -246,7 +248,10 @@
         "spec/LungSpec/PlanState.lean",
         "spec/LungSpec/StateVersion.lean",
         "spec/LungSpec/TickEvent.lean",
-        "spec/LungSpec/DeploymentManifest.lean"
+        "spec/LungSpec/DeploymentManifest.lean",
+        "spec/LungSpec/GoalsProjection.lean",
+        "spec/LungSpec/ScopeGraph.lean",
+        "scripts/test_roll_host.sh"
       ],
       "exclude": [
         "spec/LungSpec/PoolSession.lean"
@@ -259,7 +264,7 @@
           "run": ".land/tool/bin/land-pin verify"
         },
         {
-          "run": "TIER1_CLEAN_CMD=\"bash -c\" scripts/tier1-clean \"command -v lake >/dev/null 2>&1 || eval \\\"$(mise env -s bash)\\\"; scripts/gen-aggregates.sh && lake build VbmSimd:static LeanJson:static VbmLlm LandLedger && lake build lung-dispatch lung-queue lung-serve lung-steward && .land/tool/bin/run-tests-parallel scripts/test_cleanroom_db_bootstrap.sh scripts/test_decisions.sh scripts/test_doctor.sh scripts/test_fleet_publish.sh scripts/test_fleet_view.sh scripts/test_hosts_db.sh scripts/test_project_init.sh scripts/test_providers.sh scripts/test_register.sh scripts/test_serve.sh scripts/test_steward_autonomy.sh scripts/test_steward_report.sh scripts/test_steward_shadow.sh scripts/test_steward_wakes_wire.sh\""
+          "run": "TIER1_CLEAN_CMD=\"bash -c\" scripts/tier1-clean \"command -v lake >/dev/null 2>&1 || eval \\\"$(mise env -s bash)\\\"; scripts/gen-aggregates.sh && lake build VbmSimd:static LeanJson:static VbmLlm LandLedger && lake build lung-dispatch lung-queue lung-serve lung-steward && .land/tool/bin/run-tests-parallel scripts/test_cleanroom_db_bootstrap.sh scripts/test_decisions.sh scripts/test_doctor.sh scripts/test_fleet_publish.sh scripts/test_fleet_view.sh scripts/test_hosts_db.sh scripts/test_project_init.sh scripts/test_providers.sh scripts/test_register.sh scripts/test_roll_host.sh scripts/test_serve.sh scripts/test_steward_autonomy.sh scripts/test_steward_report.sh scripts/test_steward_shadow.sh scripts/test_steward_wakes_wire.sh\""
         }
       ]
     },
@@ -283,7 +288,8 @@
         "scripts/test_route.sh",
         "scripts/test_spend.sh",
         "scripts/mock-decisions.py",
-        "impl/Lung/Judge.lean"
+        "impl/Lung/Judge.lean",
+        "spec/LungSpec/OneMoney.lean"
       ],
       "steps": [
         {
@@ -313,7 +319,8 @@
         "impl/Lung/Instructions.lean",
         "impl/Lung/MemoryCheck.lean",
         "impl/Lung/InstructionsSuite.lean",
-        "scripts/test_instructions.sh"
+        "scripts/test_instructions.sh",
+        "spec/LungSpec/MemoryObs.lean"
       ],
       "steps": [
         {
@@ -648,7 +655,14 @@
         "spec/LungSpec/StateVersion.lean",
         "spec/LungSpec/TickEvent.lean",
         "spec/LungSpec/DeploymentManifest.lean",
-        "spec/LungSpec/OrchestrateResume.lean"
+        "spec/LungSpec/OrchestrateResume.lean",
+        "spec/LungSpec/AgentProgress.lean",
+        "spec/LungSpec/MemoryObs.lean",
+        "spec/LungSpec/OneMoney.lean",
+        "spec/LungSpec/GoalsProjection.lean",
+        "spec/LungSpec/ScopeGraph.lean",
+        "scripts/test_roll_host.sh",
+        "spec/LungSpec/Gateway.lean"
       ],
       "steps": [
         {
