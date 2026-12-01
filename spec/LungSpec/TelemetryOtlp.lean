@@ -1,0 +1,311 @@
+import LeanJson.Compat
+import LungSpec.TelemetryEvent
+import LungSpec.TelemetryShip
+/-! # LungSpec.TelemetryOtlp: mapping `TelemetryEvent.Event` to OTLP/HTTP JSON `logRecords` (decision 0070, 0054 principle 4)
+
+UNWIRED: nothing in `impl/` imports this module yet (`Lung.SinkOtlp` wires it over `SinkClickHouse.Transport` in a subsequent step).
+
+OpenTelemetry (OTLP/HTTP JSON) is an export format at the edge, not lung's internal schema (decision 0070):
+* **Profile (`Cfg.ofProfile`)**: reads `telemetry.otlp` (`endpoint`, `service_name`, optional `bearer_env`, `timeout_ms`) from the host profile. Absent or `false` is OFF (`ok none`). No defaults of ours for any field (`docs/limits.md`: `timeout_ms` prevents a hung HTTP connection holding the exporter). `bearer_env`, when present and non-null, is validated with `TelemetryShip.isEnvVarName` (never a raw secret).
+* **OTLP/HTTP JSON `ExportLogsServiceRequest` (`exportLogsJson`, `encodeBatch`, `logsUrl`)**:
+  - `logsUrl c`: `TelemetryShip.trimSlash c.endpoint ++ "/v1/logs"`.
+  - `toLogRecord e`: maps one `TelemetryEvent.Event` to one OTLP `LogRecord` with `timeUnixNano` / `observedTimeUnixNano` (`e.env.at * 1000000` as decimal strings per OTLP ProtoJSON `fixed64`), `severityNumber` & `severityText`, `body` (`e.kind.name`), and typed `attributes` covering all 9 envelope+kind fields and all 18 `TelemetryEvent.Kind` constructors.
+  - **Unpriced is never zero (`modelCall_unpriced_omits_cost`)**: when `costPico = none` on `modelCall` or `memoryCall`, `lung.cost_pico` is omitted rather than emitted as `"0"`.
+  - **Batch conservation (`logRecords_length`)**: `buildScopeLogs` produces one `LogRecord` per input `TelemetryEvent.Event`, never dropping or duplicating records.
+
+Proved (each with a witness): `ofProfile_absent`, `ofProfile_tel_false`, `ofProfile_otlp_false`, `logsUrl_eq`, `msToNano_eq`, `severity_bounds`, `logRecords_length`, `envelope_attrs_complete`, `modelCall_unpriced_omits_cost`, `modelCall_priced_preserves_cost`.
+
+incubating: none (specific to lung's telemetry). -/
+namespace LungSpec.TelemetryOtlp
+open LeanJson.Compat
+
+/-- Operator settings under `telemetry.otlp` in the host profile: all data, no default of ours. -/
+structure Cfg where
+  endpoint : String
+  serviceName : String
+  bearerEnv : Option String
+  timeoutMs : Nat
+  deriving DecidableEq, BEq, Repr
+
+/-- Typed refusals of the OTLP profile reader and exporter configuration. -/
+inductive Refusal where
+  | missing (key : String)
+  | badValue (key : String)
+  | unsetEnv (varName : String)
+  deriving DecidableEq, BEq, Repr
+
+def Refusal.message : Refusal → String
+  | .missing k => s!"lung-telemetry: missing required profile key `{k}` (there is no default)"
+  | .badValue k => s!"lung-telemetry: invalid value for profile key `{k}`"
+  | .unsetEnv v => s!"lung-telemetry: credential environment variable `{v}` (named by `telemetry.otlp.bearer_env`) is unset or empty"
+
+private def reqStr (j : Json) (path k : String) : Except Refusal String :=
+  match j.getObjVal? k with
+  | .ok (.str s) => if s.isEmpty then .error (.badValue path) else .ok s
+  | .ok .null | .error _ => .error (.missing path)
+  | .ok _ => .error (.badValue path)
+
+private def optEnvName (j : Json) (path k : String) : Except Refusal (Option String) :=
+  match j.getObjVal? k with
+  | .error _ | .ok .null => .ok none
+  | .ok (.str s) =>
+    if s.isEmpty then .error (.badValue path)
+    else if !TelemetryShip.isEnvVarName s then .error (.badValue path)
+    else .ok (some s)
+  | .ok _ => .error (.badValue path)
+
+private def reqPosNat (j : Json) (path k : String) : Except Refusal Nat :=
+  match j.getObjVal? k with
+  | .ok .null => .error (.missing path)
+  | .ok v => match v.getNat? with
+    | .ok n => if 0 < n then .ok n else .error (.badValue path)
+    | .error _ => .error (.badValue path)
+  | .error _ => .error (.missing path)
+
+/-- Read `telemetry.otlp` from the host profile: absent or `false` is OFF (`ok none`). -/
+def Cfg.ofProfile (prof : Json) : Except Refusal (Option Cfg) := do
+  match prof.getObjVal? "telemetry" with
+  | .error _ | .ok .null | .ok (.bool false) => .ok none
+  | .ok (.obj _) =>
+    let tel := prof.getObjValD "telemetry"
+    match tel.getObjVal? "otlp" with
+    | .error _ | .ok .null | .ok (.bool false) => .ok none
+    | .ok o => do
+      let endpoint ← reqStr o "telemetry.otlp.endpoint" "endpoint"
+      let serviceName ← reqStr o "telemetry.otlp.service_name" "service_name"
+      let bearerEnv ← optEnvName o "telemetry.otlp.bearer_env" "bearer_env"
+      let timeoutMs ← reqPosNat o "telemetry.otlp.timeout_ms" "timeout_ms"
+      if timeoutMs > TelemetryShip.maxTimeoutMs then throw (.badValue "telemetry.otlp.timeout_ms")
+      pure (some { endpoint, serviceName, bearerEnv, timeoutMs })
+  | .ok _ => .error (.badValue "telemetry")
+
+theorem ofProfile_absent : Cfg.ofProfile (Json.mkObj []) = .ok none := rfl
+theorem ofProfile_tel_false : Cfg.ofProfile (Json.mkObj [("telemetry", Json.bool false)]) = .ok none := rfl
+theorem ofProfile_otlp_false : Cfg.ofProfile (Json.mkObj [("telemetry", Json.mkObj [("otlp", Json.bool false)])]) = .ok none := rfl
+
+def sampleProf : Json :=
+  Json.mkObj [("telemetry", Json.mkObj [
+    ("otlp", Json.mkObj [
+      ("endpoint", Json.str "http://127.0.0.1:4318"),
+      ("service_name", Json.str "lung-worker"),
+      ("bearer_env", Json.str "OTLP_BEARER_TOKEN"),
+      ("timeout_ms", Json.num 10000)
+    ])
+  ])]
+
+#guard (Cfg.ofProfile sampleProf).toOption == some (some ⟨"http://127.0.0.1:4318", "lung-worker", some "OTLP_BEARER_TOKEN", 10000⟩)
+#guard (match Cfg.ofProfile (Json.mkObj [("telemetry", Json.mkObj [("otlp", Json.mkObj [
+  ("endpoint", Json.str "http://127.0.0.1:4318"),
+  ("service_name", Json.str "lung-worker"),
+  ("bearer_env", Json.str "not-an-env-var"),
+  ("timeout_ms", Json.num 10000)
+])])]) with | .error r => some r | .ok _ => none) == some (.badValue "telemetry.otlp.bearer_env")
+
+/-- Build the OTLP/HTTP logs endpoint URL (`<endpoint>/v1/logs`). -/
+def logsUrl (c : Cfg) : String :=
+  TelemetryShip.trimSlash c.endpoint ++ "/v1/logs"
+
+theorem logsUrl_eq (c : Cfg) :
+    logsUrl c = TelemetryShip.trimSlash c.endpoint ++ "/v1/logs" := rfl
+
+#guard logsUrl ⟨"http://127.0.0.1:4318/", "lung-worker", none, 5000⟩ == "http://127.0.0.1:4318/v1/logs"
+
+/-- Build the HTTP `Authorization: Bearer <token>` header line from a resolved credential. -/
+def bearerHeader (token : String) : String :=
+  "Authorization: Bearer " ++ token
+
+/-! ## OTLP/HTTP JSON data model (`ExportLogsServiceRequest`) -/
+
+/-- OTLP `AnyValue` subset used for typed telemetry attributes (integers use OTLP ProtoJSON decimal strings). -/
+inductive AttrVal where
+  | str (v : String)
+  | int (v : Int)
+  | nat (v : Nat)
+  | bool (v : Bool)
+  deriving DecidableEq, BEq, Repr
+
+def AttrVal.toJson : AttrVal → Json
+  | .str s => Json.mkObj [("stringValue", Json.str s)]
+  | .int i => Json.mkObj [("intValue", Json.str (toString i))]
+  | .nat n => Json.mkObj [("intValue", Json.str (toString n))]
+  | .bool b => Json.mkObj [("boolValue", Json.bool b)]
+
+/-- One OTLP `KeyValue` attribute pair. -/
+abbrev Attr := String × AttrVal
+
+def attrToJson (a : Attr) : Json :=
+  Json.mkObj [("key", Json.str a.1), ("value", a.2.toJson)]
+
+/-- OTLP `SeverityNumber` and `severityText`. -/
+structure Severity where
+  number : Nat
+  text : String
+  deriving DecidableEq, BEq, Repr
+
+def severityOf : TelemetryEvent.Kind → Severity
+  | .leaseBeat => ⟨1, "TRACE"⟩
+  | .resourceSample .. => ⟨5, "DEBUG"⟩
+  | .leaseLapsed | .reaped _ | .blocked _ | .loss .. => ⟨13, "WARN"⟩
+  | .infraFailure _ => ⟨17, "ERROR"⟩
+  | _ => ⟨9, "INFO"⟩
+
+theorem severity_bounds (k : TelemetryEvent.Kind) :
+    1 ≤ (severityOf k).number ∧ (severityOf k).number ≤ 17 := by
+  cases k <;> simp [severityOf]
+
+#guard severityOf .leaseBeat == ⟨1, "TRACE"⟩
+#guard severityOf (.infraFailure .timedOut) == ⟨17, "ERROR"⟩
+
+/-- Convert epoch milliseconds to epoch nanoseconds. -/
+def msToNano (ms : Nat) : Nat := ms * 1000000
+
+theorem msToNano_eq (ms : Nat) : msToNano ms = ms * 1000000 := rfl
+#guard msToNano 1700000000000 == 1700000000000000000
+
+/-- Typed OTLP `LogRecord` corresponding to one `TelemetryEvent.Event`. -/
+structure LogRecord where
+  timeUnixNano : String
+  observedTimeUnixNano : String
+  severityNumber : Nat
+  severityText : String
+  body : String
+  attributes : List Attr
+  deriving DecidableEq, BEq, Repr
+
+def LogRecord.toJson (r : LogRecord) : Json :=
+  Json.mkObj [
+    ("timeUnixNano", Json.str r.timeUnixNano),
+    ("observedTimeUnixNano", Json.str r.observedTimeUnixNano),
+    ("severityNumber", (r.severityNumber : Json)),
+    ("severityText", Json.str r.severityText),
+    ("body", Json.mkObj [("stringValue", Json.str r.body)]),
+    ("attributes", Json.arr (r.attributes.map attrToJson).toArray)
+  ]
+
+/-- Envelope attributes shared by every `TelemetryEvent.Event`. -/
+def envelopeAttrs (e : TelemetryEvent.Event) : List Attr :=
+  [ ("lung.version", .nat e.env.version)
+  , ("lung.tenant", .str e.env.tenant)
+  , ("lung.run", .str e.env.run)
+  , ("lung.item", .str e.env.item)
+  , ("lung.instance", .str e.env.«instance»)
+  , ("lung.image", .str e.env.image)
+  , ("lung.commit", .str e.env.commit)
+  , ("lung.seq", .nat e.env.seq)
+  , ("lung.kind", .str e.kind.name)
+  ]
+
+/-- Kind-specific OTLP attributes for all 18 `TelemetryEvent.Kind` constructors. -/
+def kindAttrs : TelemetryEvent.Kind → List Attr
+  | .enqueued => []
+  | .claimed lease => [("lung.lease_s", .nat lease)]
+  | .prepared seconds => [("lung.prepared_s", .nat seconds)]
+  | .roundStarted n => [("lung.round", .nat n)]
+  | .roundEnded n outcome => [("lung.round", .nat n), ("lung.outcome", .str outcome)]
+  | .toolCall name ms ex rb =>
+    [("lung.tool.name", .str name), ("lung.duration_ms", .nat ms), ("lung.exit_code", .int ex), ("lung.result_bytes", .nat rb)]
+  | .modelCall model p c o cost ms =>
+    [ ("gen_ai.request.model", .str model)
+    , ("gen_ai.usage.input_tokens", .nat p)
+    , ("gen_ai.usage.cache_read_tokens", .nat c)
+    , ("gen_ai.usage.output_tokens", .nat o)
+    , ("lung.duration_ms", .nat ms)
+    ] ++ (match cost with | some s => [("lung.cost_pico", .str s)] | none => [])
+  | .gateStep name ms ex summary =>
+    [("lung.gate.name", .str name), ("lung.duration_ms", .nat ms), ("lung.exit_code", .int ex), ("lung.gate.summary", .str summary)]
+  | .leaseBeat => []
+  | .leaseLapsed => []
+  | .reaped scope => [("lung.reap.scope", .str scope)]
+  | .resourceSample mem cpu disk grp =>
+    [("lung.memory_bytes", .nat mem), ("lung.cpu_millis", .nat cpu), ("lung.disk_bytes", .nat disk), ("lung.resource_group", .str grp)]
+  | .infraFailure r =>
+    match r with
+    | .exited status => [("lung.infra.reason", .str "exited"), ("lung.exit_code", .int status)]
+    | other => [("lung.infra.reason", .str other.name)]
+  | .landed sha => [("lung.landed_sha", .str sha)]
+  | .blocked kind => [("lung.block_kind", .str kind)]
+  | .log stream n text => [("lung.log.stream", .str stream.name), ("lung.log.seq", .nat n), ("lung.log.text", .str text)]
+  | .loss count kind => [("lung.loss.count", .nat count), ("lung.loss.kind", .str kind)]
+  | .memoryCall op bank out rsn ret recs bytes ms cost =>
+    [ ("lung.memory.op", .str op.name)
+    , ("lung.memory.scope", .str bank)
+    , ("lung.memory.outcome", .str out.name)
+    ] ++
+    (match rsn with | some r => [("lung.memory.reason", .str r.name)] | none => []) ++
+    [ ("lung.memory.retention", .str ret.name)
+    , ("lung.memory.count", .nat recs)
+    , ("lung.result_bytes", .nat bytes)
+    , ("lung.duration_ms", .nat ms)
+    ] ++
+    (match cost with | some s => [("lung.cost_pico", .str s)] | none => [])
+
+/-- Map one `TelemetryEvent.Event` to one OTLP `LogRecord`. -/
+def toLogRecord (e : TelemetryEvent.Event) : LogRecord :=
+  let ns := toString (msToNano e.env.«at»)
+  let sev := severityOf e.kind
+  { timeUnixNano := ns
+  , observedTimeUnixNano := ns
+  , severityNumber := sev.number
+  , severityText := sev.text
+  , body := e.kind.name
+  , attributes := envelopeAttrs e ++ kindAttrs e.kind
+  }
+
+/-- Every `LogRecord` preserves all 9 envelope+kind attribute keys. -/
+theorem envelope_attrs_complete (e : TelemetryEvent.Event) :
+    ∀ k ∈ ["lung.version", "lung.tenant", "lung.run", "lung.item", "lung.instance", "lung.image", "lung.commit", "lung.seq", "lung.kind"],
+      k ∈ (toLogRecord e).attributes.map Prod.fst := by
+  intro k hk
+  simp only [toLogRecord, envelopeAttrs, List.map_append, List.mem_append, List.map_cons, List.map_nil]
+  simp only [List.mem_cons, List.mem_nil_iff, or_false] at hk
+  rcases hk with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl <;> simp
+
+/-- Unpriced `modelCall` never emits a `"lung.cost_pico"` attribute (unpriced is never zero). -/
+theorem modelCall_unpriced_omits_cost (m : String) (p c o ms : Nat) :
+    "lung.cost_pico" ∉ (kindAttrs (.modelCall m p c o none ms)).map Prod.fst := by
+  simp [kindAttrs]
+
+/-- Priced `modelCall` preserves its exact decimal `"lung.cost_pico"` attribute. -/
+theorem modelCall_priced_preserves_cost (m : String) (p c o ms : Nat) (s : String) :
+    ("lung.cost_pico", .str s) ∈ kindAttrs (.modelCall m p c o (some s) ms) := by
+  simp [kindAttrs]
+
+#guard !((kindAttrs (.modelCall "m0" 10 2 5 none 100)).map Prod.fst).contains "lung.cost_pico"
+#guard (kindAttrs (.modelCall "m0" 10 2 5 (some "42000") 100)).contains ("lung.cost_pico", .str "42000")
+
+/-- Build the `logRecords` list for a batch of events. -/
+def buildLogRecords (evs : List TelemetryEvent.Event) : List LogRecord :=
+  evs.map toLogRecord
+
+theorem logRecords_length (evs : List TelemetryEvent.Event) :
+    (buildLogRecords evs).length = evs.length := by
+  simp [buildLogRecords]
+
+/-- Build an OTLP/HTTP `ExportLogsServiceRequest` JSON payload for a batch of events. -/
+def exportLogsJson (serviceName : String) (evs : List TelemetryEvent.Event) : Json :=
+  let resAttrs : List Attr := [("service.name", .str serviceName), ("telemetry.sdk.name", .str "lung")]
+  let scope := Json.mkObj [("name", Json.str "lung.telemetry"), ("version", Json.str (toString TelemetryEvent.currentVersion))]
+  let records := Json.arr ((buildLogRecords evs).map LogRecord.toJson).toArray
+  let scopeLog := Json.mkObj [("scope", scope), ("logRecords", records)]
+  let resource := Json.mkObj [("attributes", Json.arr (resAttrs.map attrToJson).toArray)]
+  let resourceLog := Json.mkObj [("resource", resource), ("scopeLogs", Json.arr #[scopeLog])]
+  Json.mkObj [("resourceLogs", Json.arr #[resourceLog])]
+
+/-- Encode a batch of `TelemetryEvent.Event` as a compact OTLP/HTTP JSON request body. -/
+def encodeBatch (serviceName : String) (evs : List TelemetryEvent.Event) : String :=
+  (exportLogsJson serviceName evs).compress
+
+-- Non-vacuity witnesses across event kinds.
+private def sampleEvents : List TelemetryEvent.Event :=
+  [ ⟨TelemetryEvent.env0, .enqueued⟩
+  , ⟨{ TelemetryEvent.env0 with seq := 2 }, .modelCall "deepseek-v4" 100 50 25 (some "1500000") 320⟩
+  , ⟨{ TelemetryEvent.env0 with seq := 3 }, .infraFailure (.exited (-9))⟩
+  , ⟨{ TelemetryEvent.env0 with seq := 4 }, .memoryCall .recall "b0" .unavailable (some .timeout) .none 0 0 30000 none⟩
+  ]
+
+#guard (buildLogRecords sampleEvents).length == 4
+#guard (match (exportLogsJson "lung-worker" sampleEvents).getObjVal? "resourceLogs" with
+  | .ok (.arr a) => a.size == 1
+  | _ => false) == true
+
+end LungSpec.TelemetryOtlp
