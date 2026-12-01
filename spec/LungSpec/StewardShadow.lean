@@ -155,6 +155,44 @@ def decodeShadowProposal (j : Json) : Except String ShadowProposal := do
   pure { proposalId, projectId, stewardIdentityId, wakeId, wakeKind, actionKind,
          proposedAction, planFacts, queueFacts, proposedAt, actualOutcome, actualAt }
 
+/-- Validate a `ShadowProposal` and encode its SQL `-v` parameter bindings; refuses mismatched `actualOutcome` / `actualAt` pairs. -/
+def shadowProposalVars (p : ShadowProposal) : Except String (List (String × String)) := do
+  if p.actualOutcome.isSome != p.actualAt.isSome then
+    throw "actual_outcome and actual_at must both be present or both be none"
+  let actualOutcomeStr := match p.actualOutcome with
+    | some j => j.compress
+    | none => ""
+  let actualAtStr := p.actualAt.getD ""
+  pure [
+    ("proposal_id", p.proposalId),
+    ("project_id", p.projectId),
+    ("steward_identity_id", p.stewardIdentityId),
+    ("wake_id", p.wakeId),
+    ("wake_kind", p.wakeKind.toString),
+    ("action_kind", p.actionKind.toString),
+    ("proposed_action", p.proposedAction.compress),
+    ("plan_facts", p.planFacts.compress),
+    ("queue_facts", p.queueFacts.compress),
+    ("proposed_at", p.proposedAt),
+    ("actual_outcome", actualOutcomeStr),
+    ("actual_at", actualAtStr)
+  ]
+
+/-- Encode a `StewardReportRow` into its SQL `-v` parameter bindings. -/
+def stewardReportVars (r : StewardReportRow) : List (String × String) :=
+  [
+    ("report_id", r.reportId),
+    ("project_id", r.projectId),
+    ("steward_identity_id", r.stewardIdentityId),
+    ("recipient", r.recipient),
+    ("report_body", r.reportBody.compress),
+    ("summary_text", r.summaryText),
+    ("narrative_md", r.narrativeMd),
+    ("cursor_outcome_at_us", toString r.cursorOutcomeAtUs),
+    ("cursor_outcome_msg_id", toString r.cursorOutcomeMsgId),
+    ("reported_at", r.reportedAt)
+  ]
+
 /-- Encode a `StewardReportRow` as a JSON object. -/
 def encodeStewardReport (r : StewardReportRow) : Json :=
   Json.mkObj [
@@ -246,6 +284,13 @@ theorem actualPair_sound (p : ShadowProposal) (h : p.actualOutcome.isSome ≠ p.
     cases h1 : p.actualOutcome.isSome <;> cases h2 : p.actualAt.isSome <;> simp_all
   exact ⟨_, by simp [encodeShadowProposal, hb]; rfl⟩
 
+/-- `shadowProposalVars` refuses any proposal where `actualOutcome` and `actualAt` disagree on presence. -/
+theorem shadowProposalVars_actualPair_sound (p : ShadowProposal) (h : p.actualOutcome.isSome ≠ p.actualAt.isSome) :
+    ∃ err, shadowProposalVars p = .error err := by
+  have hb : (p.actualOutcome.isSome != p.actualAt.isSome) = true := by
+    cases h1 : p.actualOutcome.isSome <;> cases h2 : p.actualAt.isSome <;> simp_all
+  exact ⟨_, by simp [shadowProposalVars, hb]; rfl⟩
+
 /-! ## Non-vacuity witnesses -/
 
 def sampleProposal : ShadowProposal :=
@@ -284,6 +329,15 @@ example : (encodeShadowProposal { sampleProposal with actualOutcome := some (Jso
     decide
   obtain ⟨err, herr⟩ := actualPair_sound _ h
   simp [herr, Except.isOk, Except.toBool]
+
+example : (shadowProposalVars { sampleProposal with actualOutcome := some (Json.mkObj []) }).isOk = false := by
+  have h : ({ sampleProposal with actualOutcome := some (Json.mkObj []) } : ShadowProposal).actualOutcome.isSome ≠
+      ({ sampleProposal with actualOutcome := some (Json.mkObj []) } : ShadowProposal).actualAt.isSome := by
+    decide
+  obtain ⟨err, herr⟩ := shadowProposalVars_actualPair_sound _ h
+  simp [herr, Except.isOk, Except.toBool]
+
+#guard (shadowProposalVars sampleProposal).isOk
 
 #guard ((encodeShadowProposal sampleProposal).bind decodeShadowProposal).toOption.map (· == sampleProposal) == some true
 

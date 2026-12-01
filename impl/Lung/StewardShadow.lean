@@ -16,27 +16,10 @@ private def mapErr {α : Type} (r : Except Err α) : Except String α :=
 
 /-- Write one `ShadowProposal` row to `lung.steward_shadow_proposals` (append-only). -/
 def writeShadowProposal (c : Conn) (p : ShadowProposal) : IO (Except String Unit) := do
-  if p.actualOutcome.isSome != p.actualAt.isSome then
-    return .error "actual_outcome and actual_at must both be present or both be none"
-  let actualOutcomeStr := match p.actualOutcome with
-    | some j => j.compress
-    | none => ""
-  let actualAtStr := p.actualAt.getD ""
-  let vars := [
-    ("proposal_id", p.proposalId),
-    ("project_id", p.projectId),
-    ("steward_identity_id", p.stewardIdentityId),
-    ("wake_id", p.wakeId),
-    ("wake_kind", p.wakeKind.toString),
-    ("action_kind", p.actionKind.toString),
-    ("proposed_action", p.proposedAction.compress),
-    ("plan_facts", p.planFacts.compress),
-    ("queue_facts", p.queueFacts.compress),
-    ("proposed_at", p.proposedAt),
-    ("actual_outcome", actualOutcomeStr),
-    ("actual_at", actualAtStr)
-  ]
-  pure ((← run c insertProposalSql vars).map (fun _ => ()) |>.mapError (·.message))
+  match shadowProposalVars p with
+  | .error e => pure (.error e)
+  | .ok vars =>
+    pure ((← run c insertProposalSql vars).map (fun _ => ()) |>.mapError (·.message))
 
 /-- Read `ShadowProposal` rows for a project from `lung.steward_shadow_proposals`. -/
 def readShadowProposals (c : Conn) (projectId : String) : IO (Except String (List ShadowProposal)) := do
@@ -46,19 +29,7 @@ def readShadowProposals (c : Conn) (projectId : String) : IO (Except String (Lis
 
 /-- Write one `StewardReportRow` to `lung.steward_reports` (append-only). -/
 def writeStewardReport (c : Conn) (r : StewardReportRow) : IO (Except String Unit) := do
-  let vars := [
-    ("report_id", r.reportId),
-    ("project_id", r.projectId),
-    ("steward_identity_id", r.stewardIdentityId),
-    ("recipient", r.recipient),
-    ("report_body", r.reportBody.compress),
-    ("summary_text", r.summaryText),
-    ("narrative_md", r.narrativeMd),
-    ("cursor_outcome_at_us", toString r.cursorOutcomeAtUs),
-    ("cursor_outcome_msg_id", toString r.cursorOutcomeMsgId),
-    ("reported_at", r.reportedAt)
-  ]
-  pure ((← run c insertReportSql vars).map (fun _ => ()) |>.mapError (·.message))
+  pure ((← run c insertReportSql (stewardReportVars r)).map (fun _ => ()) |>.mapError (·.message))
 
 /-- Read `StewardReportRow` rows for a project from `lung.steward_reports`. -/
 def readStewardReports (c : Conn) (projectId : String) : IO (Except String (List StewardReportRow)) := do
