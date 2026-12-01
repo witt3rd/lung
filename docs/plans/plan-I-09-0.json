@@ -1,0 +1,74 @@
+{
+  "initiative_id": "1349c93b-e2ef-40f4-864d-f619710bf002",
+  "initiative_slug": "I-09",
+  "assessment": {
+    "current_state": "Three impact studies (docs/studies/impact/model.md, learning.md, libraries.md) and the generic ~900-line zero-sorry Lean source (docs/studies/impact/source/lean/ImpactGate/{Risk,Learn,Table}.lean) along with decision 0081-consequence-gated-autonomy.md are landed on main. However, no Impact or Card Lean modules exist yet in spec/LungSpec/ or impl/Lung/, vendor/ does not yet carry vbm-impact or vbm-card (which are new family libraries to be born in witt3rd/vbm/lib/ per decision 0062/0079 and then pinned), and pool/sql/ / pool/migrations/ have lung.asks and lung.ask_answers (in pool/sql/plan.sql) but no impact_policy, impact_assessment, impact_decision, impact_answer, impact_outcome, or impact_preference_event tables.",
+    "rationale": "Per docs/studies/impact/libraries.md and decision 0081, the generic risk/learning/shadow/explain core (`vbm-impact`) and 7-part decision card lifecycle (`vbm-card`) belong in witt3rd/vbm (`REPO=vbm`, `lib/vbm-impact/` and `lib/vbm-card/`), while lung's own repo (`spec/LungSpec/` and `pool/migrations/`) can immediately land the lung-specific, file-disjoint (~150-line) foundation in parallel using branch-by-abstraction (unwired spec/ modules + additive pgroll migration): (1) `LungSpec.ImpactClasses` (17-class closed ActionClass enum + constitutive floors); (2) `LungSpec.ImpactFloors` (deterministic rule extractors for protected paths, Spend.Limits/Pico, and git revert reversibility); (3) `LungSpec.ImpactJudge` (blind Judge request omitting cut/human + fail-closed unassessed rank 4); (4) `LungSpec.ImpactOutcomes` (independent OutcomeFact adapter enforcing recorder_id != acting_agent); (5) `LungSpec.ImpactShadow` (shadow-rating record + agreement/missed-must-ask scoring for proposed fixes and protected-path changes); and (6) `pool/migrations/0014_impact_tables.json` (additive pgroll migration for impact_policy, impact_assessment, impact_decision, impact_answer, impact_outcome, and append-only impact_preference_event, numbered 0014 to avoid colliding with I-06's 0013_runs_holds_scoreboard.json).",
+    "priorities": "P0: (1) land the 5 unwired lung-specific impact specs (`ImpactClasses`, `ImpactFloors`, `ImpactJudge`, `ImpactOutcomes`, `ImpactShadow`) with theorems and non-vacuity witnesses (`0 sorry`, `LeanJson.Compat` only \u2014 no `Lean.Data.Json`); (2) land additive pgroll migration `pool/migrations/0014_impact_tables.json` with exact DB constraints (`recorder_id <> acting_agent`, `silence_default IN ('wait','decline_and_park')`, append-only `impact_preference_event`); (3) track external/owner-gated steps separately: porting `lib/vbm-impact/` and `lib/vbm-card/` in `witt3rd/vbm`, re-pinning `.land/pins.lock` in lung, wiring shadow rating into `impl/Lung/`, and owner sign-off on `D-IMP1` (`autonomy_cap`, `card_budget`, `silence_default`).",
+    "risks": "Worker sandboxes in lung cannot push to `witt3rd/vbm` (`lib/vbm-impact/`, `lib/vbm-card/`), so these lung-repo specs must avoid importing `VbmImpact.*` / `VbmCard.*` until those libraries are born in `witt3rd/vbm` and pinned in `.land/pins.lock`; instead, each spec defines pure lung-side types/contracts (`incubating` or ready to bind to `VbmImpact` in the wiring wave). Using migration number `0014` avoids colliding with I-06's queued `0013_runs_holds_scoreboard.json`. All 6 items are file-disjoint from each other and from active I-03, I-04, I-05, and I-06 waves; no item touches `lakefile.lean`, `.land/areas.json`, or `scripts/gen-aggregates.sh`."
+  },
+  "items": [
+    {
+      "slug": "i09-impact-classes-spec",
+      "title": "Impact (I-09): add unwired LungSpec.ImpactClasses spec with 17-class ActionClass enum, constitutive floors, and witnesses",
+      "files": [
+        "spec/LungSpec/ImpactClasses.lean"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i09-impact-floors-spec",
+      "title": "Impact (I-09): add unwired LungSpec.ImpactFloors spec for rule-computed protected-path, Spend.Pico fuse, and git-revert reversibility floors",
+      "files": [
+        "spec/LungSpec/ImpactFloors.lean"
+      ],
+      "deps": [
+        "i09-impact-classes-spec"
+      ],
+      "priority": 0
+    },
+    {
+      "slug": "i09-impact-judge-spec",
+      "title": "Impact (I-09): add unwired LungSpec.ImpactJudge spec for blind Judge consequence requests (omitting cut/human) and fail-closed unassessed decoding",
+      "files": [
+        "spec/LungSpec/ImpactJudge.lean"
+      ],
+      "deps": [
+        "i09-impact-classes-spec"
+      ],
+      "priority": 0
+    },
+    {
+      "slug": "i09-impact-outcomes-spec",
+      "title": "Impact (I-09): add unwired LungSpec.ImpactOutcomes spec for independent OutcomeFact records enforcing recorder_id != acting_agent",
+      "files": [
+        "spec/LungSpec/ImpactOutcomes.lean"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i09-impact-shadow-spec",
+      "title": "Impact (I-09): add unwired LungSpec.ImpactShadow spec for shadow-rating proposed fixes, missed must-ask tracking, and kill-switch routing",
+      "files": [
+        "spec/LungSpec/ImpactShadow.lean"
+      ],
+      "deps": [
+        "i09-impact-classes-spec",
+        "i09-impact-floors-spec",
+        "i09-impact-outcomes-spec"
+      ],
+      "priority": 1
+    },
+    {
+      "slug": "i09-pgroll-0014-impact-tables",
+      "title": "Impact (I-09): add additive pgroll migration pool/migrations/0014_impact_tables.json for impact_policy, impact_assessment, impact_decision, impact_answer, impact_outcome, and append-only impact_preference_event",
+      "files": [
+        "pool/migrations/0014_impact_tables.json"
+      ],
+      "deps": [],
+      "priority": 0
+    }
+  ]
+}
