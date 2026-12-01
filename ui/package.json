@@ -3,6 +3,29 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
+  "exports": {
+    ".": {
+      "svelte": "./src/lib/index.ts",
+      "types": "./src/lib/index.ts",
+      "default": "./src/lib/index.ts"
+    },
+    "./styles": "./src/app.css",
+    "./app.css": "./src/app.css",
+    "./gateway": {
+      "types": "./src/lib/gateway.ts",
+      "default": "./src/lib/gateway.ts"
+    },
+    "./agent-elements": {
+      "svelte": "./src/lib/agent-elements/index.ts",
+      "types": "./src/lib/agent-elements/index.ts",
+      "default": "./src/lib/agent-elements/index.ts"
+    },
+    "./agent-elements/*": "./src/lib/agent-elements/*",
+    "./*": "./src/lib/*"
+  },
+  "peerDependencies": {
+    "svelte": "^5.0.0"
+  },
   "scripts": {
     "dev": "vite",
     "build": "vite build",

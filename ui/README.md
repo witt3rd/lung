@@ -24,3 +24,12 @@ LUNG_GATEWAY_PORT=8787 node --experimental-strip-types gateway/server.ts & (cd u
 ```
 
 Set `VITE_GATEWAY_URL` to override the gateway origin (defaults to `http://127.0.0.1:8787`, or uses Vite's `/v1` proxy when empty).
+
+## Workspace package (`@lung/ui`)
+
+`ui/package.json` exports `@lung/ui` directly from `ui/src/lib/index.ts` so sibling Svelte 5 / Vite / SvelteKit apps can mount the Lung App Framework UI without forking:
+
+- `@lung/ui`: `UnfoldingCanvas`, `DeliverableViewer`, `WorkerTailViewer`, `StewardDrawer`, `KpiDetailDrawer`, view & drawer components, agent elements (`Confirmation`, `ContextMeter`, `Conversation`, `Message`, `Reasoning`, `ToolCall`), `GatewayClient`, and gateway/OKR/markdown helpers
+- `@lung/ui/agent-elements`: agent element primitives (`Confirmation`, `ContextMeter`, `Conversation`, `Message`, `Reasoning`, `ToolCall`)
+- `@lung/ui/gateway`: `GatewayClient`, `GatewayError`, and typed view/command contracts
+- `@lung/ui/styles` (or `@lung/ui/app.css`): monochrome-quiet design tokens and base styles

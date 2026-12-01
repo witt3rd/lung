@@ -72,4 +72,48 @@ for vp in desktop mobile; do
 done
 ran_case
 
+# 6. @lung/ui package exports and index.ts entry points resolve to existing files
+if "$NODE_BIN" -e '
+const fs = require("node:fs"), path = require("node:path");
+const pkg = JSON.parse(fs.readFileSync("ui/package.json", "utf8"));
+if (pkg.name !== "@lung/ui") throw new Error("unexpected package name: " + pkg.name);
+if (!pkg.exports || !pkg.exports["."] || !pkg.exports["./styles"] || !pkg.exports["./agent-elements"] || !pkg.exports["./gateway"]) {
+  throw new Error("missing required package.json exports");
+}
+const checkTarget = (val) => {
+  if (typeof val === "string") {
+    if (val.includes("*")) return;
+    const full = path.join("ui", val);
+    if (!fs.existsSync(full)) throw new Error("missing export target: " + full);
+  } else if (val && typeof val === "object") {
+    for (const v of Object.values(val)) checkTarget(v);
+  }
+};
+for (const v of Object.values(pkg.exports)) checkTarget(v);
+for (const idx of ["ui/src/lib/index.ts", "ui/src/lib/agent-elements/index.ts"]) {
+  const dir = path.dirname(idx);
+  const src = fs.readFileSync(idx, "utf8");
+  const re = /from\s+"([^"]+)"/g;
+  let m, count = 0;
+  while ((m = re.exec(src)) !== null) {
+    count++;
+    const rel = m[1];
+    const candidates = [
+      path.join(dir, rel),
+      path.join(dir, rel + ".ts"),
+      path.join(dir, rel + ".svelte"),
+      path.join(dir, rel, "index.ts"),
+    ];
+    if (!candidates.some((c) => fs.existsSync(c))) {
+      throw new Error(idx + ": unresolved re-export " + rel);
+    }
+  }
+  if (count === 0) throw new Error(idx + ": no re-exports found");
+}
+'; then
+  ran_case
+else
+  fail "@lung/ui package exports or index.ts check failed"
+fi
+
 ran_done test_ui_fixtures
