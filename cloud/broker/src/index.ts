@@ -1,0 +1,583 @@
+/**
+ * Generic Credential Broker Worker (Cloud Factory S2).
+ *
+ * Bound to Cloudflare Secrets Store (zero ambient secret-manager CLI in production). Mints:
+ * 1. Ephemeral per-run OpenRouter API keys with a dollar fuse limit (`limit`) and
+ *    explicit expiry, and revokes them on run end (`POST /v1/openrouter/mint`,
+ *    `POST /v1/openrouter/revoke`).
+ * 2. Short-lived (<= 10 minute) single-repository GitHub App installation tokens
+ *    with `contents: write, metadata: read` (`POST /v1/github/mint`).
+ *
+ * All mint/revoke routes require constant-time bearer token authentication against
+ * the `BROKER_BEARER_TOKEN` Secrets Store binding. Zero project/host/org/repo
+ * hardcoding: every identifier is supplied as typed request data.
+ */
+
+export interface SecretsStoreSecret {
+  get(): Promise<string>;
+}
+
+export interface BrokerEnv {
+  BROKER_BEARER_TOKEN?: SecretsStoreSecret;
+  OPENROUTER_MGMT_KEY?: SecretsStoreSecret;
+  GITHUB_APP_PRIVATE_KEY_PEM?: SecretsStoreSecret;
+  OPENROUTER_API_BASE?: string;
+  GITHUB_API_BASE?: string;
+  GITHUB_TOKEN_MAX_TTL_SECONDS?: string;
+  OPENROUTER_KEY_DEFAULT_TTL_SECONDS?: string;
+}
+
+export interface BrokerDeps {
+  fetch?: typeof globalThis.fetch;
+  now?: () => number;
+}
+
+const DEFAULT_OPENROUTER_API_BASE = "https://openrouter.ai/api/v1";
+const DEFAULT_GITHUB_API_BASE = "https://api.github.com";
+const DEFAULT_GITHUB_MAX_TTL_S = 600; // 10 minutes max per security model
+const DEFAULT_OPENROUTER_TTL_S = 21600; // 6 hours fallback matching orchestrate_wall_s
+
+const SAFE_IDENT_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
+const SAFE_REPO_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/;
+
+function jsonResponse(status: number, body: unknown, extraHeaders: Record<string, string> = {}): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: {
+      "content-type": "application/json; charset=utf-8",
+      "cache-control": "no-store",
+      ...extraHeaders,
+    },
+  });
+}
+
+function isPlainObject(v: unknown): v is Record<string, unknown> {
+  return typeof v === "object" && v !== null && !Array.isArray(v);
+}
+
+function isSafeIdent(v: unknown): v is string {
+  return typeof v === "string" && SAFE_IDENT_RE.test(v) && !v.includes("..");
+}
+
+function isSafeRepoName(v: unknown): v is string {
+  return typeof v === "string" && SAFE_REPO_NAME_RE.test(v) && !v.includes("..") && !v.includes("/");
+}
+
+function normalizeBaseUrl(raw: string | undefined, fallback: string): string {
+  const s = (raw ?? "").trim();
+  const base = s.length > 0 ? s : fallback;
+  return base.replace(/\/+$/, "");
+}
+
+function parsePositiveInt(raw: string | undefined, fallback: number): number {
+  if (!raw) return fallback;
+  const trimmed = raw.trim();
+  if (!/^\d+$/.test(trimmed)) return fallback;
+  const n = Number(trimmed);
+  return Number.isSafeInteger(n) && n > 0 ? n : fallback;
+}
+
+function constantTimeEqual(a: string, b: string): boolean {
+  const enc = new TextEncoder();
+  const ab = enc.encode(a);
+  const bb = enc.encode(b);
+  const maxLen = Math.max(ab.length, bb.length);
+  let diff = ab.length ^ bb.length;
+  for (let i = 0; i < maxLen; i++) {
+    const x = i < ab.length ? ab[i] : 0;
+    const y = i < bb.length ? bb[i] : 0;
+    diff |= x ^ y;
+  }
+  return diff === 0;
+}
+
+async function readSecret(binding: SecretsStoreSecret | undefined, name: string): Promise<{ ok: true; value: string } | { ok: false; error: string }> {
+  if (!binding || typeof binding.get !== "function") {
+    return { ok: false, error: `missing Secrets Store binding: ${name}` };
+  }
+  try {
+    const value = (await binding.get()).trim();
+    if (!value) {
+      return { ok: false, error: `empty Secrets Store secret: ${name}` };
+    }
+    return { ok: true, value };
+  } catch (err: unknown) {
+    const msg = err instanceof Error ? err.message : String(err);
+    return { ok: false, error: `failed to read Secrets Store secret ${name}: ${msg}` };
+  }
+}
+
+async function authenticateBearer(req: Request, env: BrokerEnv): Promise<{ ok: true } | { ok: false; response: Response }> {
+  const secret = await readSecret(env.BROKER_BEARER_TOKEN, "BROKER_BEARER_TOKEN");
+  if (!secret.ok) {
+    return {
+      ok: false,
+      response: jsonResponse(503, { error: "broker_misconfigured", detail: secret.error }),
+    };
+  }
+  const authHeader = req.headers.get("authorization") ?? "";
+  const match = /^Bearer\s+(.+)$/i.exec(authHeader.trim());
+  if (!match || !match[1]) {
+    return {
+      ok: false,
+      response: jsonResponse(401, { error: "unauthorized", detail: "missing or malformed Bearer token" }, { "www-authenticate": "Bearer" }),
+    };
+  }
+  if (!constantTimeEqual(match[1].trim(), secret.value)) {
+    return {
+      ok: false,
+      response: jsonResponse(401, { error: "unauthorized", detail: "invalid Bearer token" }, { "www-authenticate": "Bearer" }),
+    };
+  }
+  return { ok: true };
+}
+
+function base64UrlEncodeBytes(bytes: Uint8Array): string {
+  let bin = "";
+  for (let i = 0; i < bytes.length; i++) {
+    bin += String.fromCharCode(bytes[i]);
+  }
+  return btoa(bin).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+}
+
+function base64UrlEncodeJson(obj: unknown): string {
+  return base64UrlEncodeBytes(new TextEncoder().encode(JSON.stringify(obj)));
+}
+
+function pemToDer(pem: string): Uint8Array {
+  const cleaned = pem
+    .replace(/-----BEGIN [A-Z0-9 ]+-----/g, "")
+    .replace(/-----END [A-Z0-9 ]+-----/g, "")
+    .replace(/\s+/g, "");
+  if (!cleaned) {
+    throw new Error("empty PEM body");
+  }
+  const bin = atob(cleaned);
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) {
+    out[i] = bin.charCodeAt(i);
+  }
+  return out;
+}
+
+function derLengthBytes(len: number): Uint8Array {
+  if (len < 0x80) return new Uint8Array([len]);
+  const bytes: number[] = [];
+  let n = len;
+  while (n > 0) {
+    bytes.unshift(n & 0xff);
+    n >>= 8;
+  }
+  return new Uint8Array([0x80 | bytes.length, ...bytes]);
+}
+
+function concatBytes(...parts: Uint8Array[]): Uint8Array {
+  let total = 0;
+  for (const p of parts) total += p.length;
+  const out = new Uint8Array(total);
+  let off = 0;
+  for (const p of parts) {
+    out.set(p, off);
+    off += p.length;
+  }
+  return out;
+}
+
+function wrapAsn1(tag: number, content: Uint8Array): Uint8Array {
+  return concatBytes(new Uint8Array([tag]), derLengthBytes(content.length), content);
+}
+
+/**
+ * GitHub Apps generate PKCS#1 (`BEGIN RSA PRIVATE KEY`) PEMs by default, while
+ * WebCrypto `importKey("pkcs8", ...)` requires PKCS#8 `PrivateKeyInfo`.
+ * If the PEM header is PKCS#1, wrap it with the standard RSA OID algorithm identifier.
+ */
+function normalizePrivateKeyToPkcs8(pem: string): Uint8Array {
+  const der = pemToDer(pem);
+  if (pem.includes("BEGIN RSA PRIVATE KEY")) {
+    // AlgorithmIdentifier ::= SEQUENCE { rsaEncryption OID 1.2.840.113549.1.1.1, NULL }
+    const rsaAlgId = new Uint8Array([
+      0x30, 0x0d,
+      0x06, 0x09, 0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x01,
+      0x05, 0x00,
+    ]);
+    const version = new Uint8Array([0x02, 0x01, 0x00]); // INTEGER 0
+    const octetKey = wrapAsn1(0x04, der);
+    return wrapAsn1(0x30, concatBytes(version, rsaAlgId, octetKey));
+  }
+  if (pem.includes("BEGIN PRIVATE KEY")) {
+    return der;
+  }
+  throw new Error("unsupported private key PEM format (expected PKCS#8 or PKCS#1 RSA)");
+}
+
+export async function signGitHubAppJwt(appId: string, privateKeyPem: string, nowSeconds: number, ttlSeconds: number): Promise<string> {
+  const pkcs8 = normalizePrivateKeyToPkcs8(privateKeyPem);
+  const key = await crypto.subtle.importKey(
+    "pkcs8",
+    pkcs8,
+    { name: "RSASSA-PKCS1-v1_5", hash: "SHA-256" },
+    false,
+    ["sign"],
+  );
+  // GitHub allows up to 60s clock skew backdate and <= 600s total JWT lifetime.
+  const iat = nowSeconds - 60;
+  const boundedTtl = Math.min(Math.max(1, ttlSeconds), 600);
+  const exp = nowSeconds + boundedTtl;
+  const headerB64 = base64UrlEncodeJson({ alg: "RS256", typ: "JWT" });
+  const payloadB64 = base64UrlEncodeJson({ iat, exp, iss: appId });
+  const signingInput = `${headerB64}.${payloadB64}`;
+  const sigBuf = await crypto.subtle.sign(
+    "RSASSA-PKCS1-v1_5",
+    key,
+    new TextEncoder().encode(signingInput),
+  );
+  const sigB64 = base64UrlEncodeBytes(new Uint8Array(sigBuf));
+  return `${signingInput}.${sigB64}`;
+}
+
+async function readJsonBody(req: Request): Promise<{ ok: true; value: Record<string, unknown> } | { ok: false; response: Response }> {
+  let raw: unknown;
+  try {
+    raw = await req.json();
+  } catch {
+    return { ok: false, response: jsonResponse(400, { error: "bad_request", detail: "invalid JSON body" }) };
+  }
+  if (!isPlainObject(raw)) {
+    return { ok: false, response: jsonResponse(400, { error: "bad_request", detail: "JSON body must be an object" }) };
+  }
+  return { ok: true, value: raw };
+}
+
+async function safeJsonFromResponse(res: Response): Promise<Record<string, unknown> | null> {
+  try {
+    const parsed = await res.json();
+    return isPlainObject(parsed) ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+async function handleOpenRouterMint(req: Request, env: BrokerEnv, deps: BrokerDeps): Promise<Response> {
+  const bodyRes = await readJsonBody(req);
+  if (!bodyRes.ok) return bodyRes.response;
+  const b = bodyRes.value;
+
+  if (!isSafeIdent(b.run_id)) {
+    return jsonResponse(400, { error: "bad_request", detail: "run_id must be a safe non-empty identifier" });
+  }
+  if (!isSafeIdent(b.project)) {
+    return jsonResponse(400, { error: "bad_request", detail: "project must be a safe non-empty identifier" });
+  }
+  if (typeof b.limit_usd !== "number" || !Number.isFinite(b.limit_usd) || b.limit_usd <= 0) {
+    return jsonResponse(400, { error: "bad_request", detail: "limit_usd must be a positive finite number" });
+  }
+
+  let limitReset: string | undefined;
+  if (b.limit_reset !== undefined && b.limit_reset !== null) {
+    if (b.limit_reset !== "daily" && b.limit_reset !== "weekly" && b.limit_reset !== "monthly") {
+      return jsonResponse(400, { error: "bad_request", detail: "limit_reset must be daily, weekly, or monthly when provided" });
+    }
+    limitReset = b.limit_reset;
+  }
+
+  const defaultTtl = parsePositiveInt(env.OPENROUTER_KEY_DEFAULT_TTL_SECONDS, DEFAULT_OPENROUTER_TTL_S);
+  let ttlSeconds = defaultTtl;
+  if (b.ttl_seconds !== undefined && b.ttl_seconds !== null) {
+    if (typeof b.ttl_seconds !== "number" || !Number.isInteger(b.ttl_seconds) || b.ttl_seconds <= 0) {
+      return jsonResponse(400, { error: "bad_request", detail: "ttl_seconds must be a positive integer" });
+    }
+    ttlSeconds = b.ttl_seconds;
+  }
+
+  const mgmt = await readSecret(env.OPENROUTER_MGMT_KEY, "OPENROUTER_MGMT_KEY");
+  if (!mgmt.ok) {
+    return jsonResponse(503, { error: "broker_misconfigured", detail: mgmt.error });
+  }
+
+  const nowMs = (deps.now ?? Date.now)();
+  const expiresAtIso = new Date(nowMs + ttlSeconds * 1000).toISOString();
+  const keyName = `${b.project}:${b.run_id}`;
+  const payload: Record<string, unknown> = {
+    name: keyName,
+    limit: b.limit_usd,
+    expires_at: expiresAtIso,
+  };
+  if (limitReset) payload.limit_reset = limitReset;
+  if (typeof b.include_byok_in_limit === "boolean") {
+    payload.include_byok_in_limit = b.include_byok_in_limit;
+  }
+
+  const apiBase = normalizeBaseUrl(env.OPENROUTER_API_BASE, DEFAULT_OPENROUTER_API_BASE);
+  const fetcher = deps.fetch ?? globalThis.fetch;
+  let upstream: Response;
+  try {
+    upstream = await fetcher(`${apiBase}/keys`, {
+      method: "POST",
+      headers: {
+        "authorization": `Bearer ${mgmt.value}`,
+        "content-type": "application/json",
+      },
+      body: JSON.stringify(payload),
+    });
+  } catch (err: unknown) {
+    const msg = err instanceof Error ? err.message : String(err);
+    return jsonResponse(502, { error: "upstream_unreachable", provider: "openrouter", detail: msg });
+  }
+
+  const data = await safeJsonFromResponse(upstream);
+  if (!upstream.ok) {
+    return jsonResponse(502, {
+      error: "upstream_error",
+      provider: "openrouter",
+      upstream_status: upstream.status,
+      detail: data?.error ?? data ?? `status ${upstream.status}`,
+    });
+  }
+
+  const key = typeof data?.key === "string" ? data.key : "";
+  const inner = isPlainObject(data?.data) ? data.data : {};
+  const hash = typeof inner.hash === "string" ? inner.hash : typeof data?.hash === "string" ? data.hash : "";
+  if (!key || !hash) {
+    return jsonResponse(502, {
+      error: "upstream_invalid_response",
+      provider: "openrouter",
+      detail: "response missing minted key or key hash",
+    });
+  }
+
+  return jsonResponse(201, {
+    ok: true,
+    provider: "openrouter",
+    run_id: b.run_id,
+    project: b.project,
+    name: keyName,
+    key,
+    hash,
+    limit_usd: b.limit_usd,
+    expires_at: expiresAtIso,
+  });
+}
+
+async function handleOpenRouterRevoke(req: Request, env: BrokerEnv, deps: BrokerDeps): Promise<Response> {
+  const bodyRes = await readJsonBody(req);
+  if (!bodyRes.ok) return bodyRes.response;
+  const b = bodyRes.value;
+
+  const keyHash = typeof b.key_hash === "string" ? b.key_hash.trim() : "";
+  if (!keyHash || !/^[A-Za-z0-9._-]{1,256}$/.test(keyHash) || keyHash.includes("..")) {
+    return jsonResponse(400, { error: "bad_request", detail: "key_hash must be a valid OpenRouter key hash" });
+  }
+
+  const mgmt = await readSecret(env.OPENROUTER_MGMT_KEY, "OPENROUTER_MGMT_KEY");
+  if (!mgmt.ok) {
+    return jsonResponse(503, { error: "broker_misconfigured", detail: mgmt.error });
+  }
+
+  const apiBase = normalizeBaseUrl(env.OPENROUTER_API_BASE, DEFAULT_OPENROUTER_API_BASE);
+  const fetcher = deps.fetch ?? globalThis.fetch;
+  let upstream: Response;
+  try {
+    upstream = await fetcher(`${apiBase}/keys/${encodeURIComponent(keyHash)}`, {
+      method: "DELETE",
+      headers: {
+        "authorization": `Bearer ${mgmt.value}`,
+      },
+    });
+  } catch (err: unknown) {
+    const msg = err instanceof Error ? err.message : String(err);
+    return jsonResponse(502, { error: "upstream_unreachable", provider: "openrouter", detail: msg });
+  }
+
+  if (upstream.status === 404) {
+    return jsonResponse(200, { ok: true, provider: "openrouter", key_hash: keyHash, deleted: false, already_absent: true });
+  }
+  const data = await safeJsonFromResponse(upstream);
+  if (!upstream.ok) {
+    return jsonResponse(502, {
+      error: "upstream_error",
+      provider: "openrouter",
+      upstream_status: upstream.status,
+      detail: data?.error ?? data ?? `status ${upstream.status}`,
+    });
+  }
+
+  return jsonResponse(200, {
+    ok: true,
+    provider: "openrouter",
+    key_hash: keyHash,
+    deleted: true,
+  });
+}
+
+async function handleGitHubMint(req: Request, env: BrokerEnv, deps: BrokerDeps): Promise<Response> {
+  const bodyRes = await readJsonBody(req);
+  if (!bodyRes.ok) return bodyRes.response;
+  const b = bodyRes.value;
+
+  const appId = typeof b.app_id === "string" ? b.app_id.trim() : typeof b.app_id === "number" && Number.isInteger(b.app_id) && b.app_id > 0 ? String(b.app_id) : "";
+  if (!appId || !/^\d+$/.test(appId)) {
+    return jsonResponse(400, { error: "bad_request", detail: "app_id must be a positive integer or numeric string" });
+  }
+  const installationId = typeof b.installation_id === "string" ? b.installation_id.trim() : typeof b.installation_id === "number" && Number.isInteger(b.installation_id) && b.installation_id > 0 ? String(b.installation_id) : "";
+  if (!installationId || !/^\d+$/.test(installationId)) {
+    return jsonResponse(400, { error: "bad_request", detail: "installation_id must be a positive integer or numeric string" });
+  }
+  if (!isSafeRepoName(b.repository)) {
+    return jsonResponse(400, { error: "bad_request", detail: "repository must be a single repo name without owner slash" });
+  }
+
+  const maxTtlS = Math.min(600, parsePositiveInt(env.GITHUB_TOKEN_MAX_TTL_SECONDS, DEFAULT_GITHUB_MAX_TTL_S));
+  let ttlSeconds = maxTtlS;
+  if (b.ttl_seconds !== undefined && b.ttl_seconds !== null) {
+    if (typeof b.ttl_seconds !== "number" || !Number.isInteger(b.ttl_seconds) || b.ttl_seconds <= 0) {
+      return jsonResponse(400, { error: "bad_request", detail: "ttl_seconds must be a positive integer" });
+    }
+    if (b.ttl_seconds > maxTtlS) {
+      return jsonResponse(400, {
+        error: "bad_request",
+        detail: `ttl_seconds (${b.ttl_seconds}) exceeds maximum allowed lifetime (${maxTtlS}s)`,
+      });
+    }
+    ttlSeconds = b.ttl_seconds;
+  }
+
+  let permissions: Record<string, "read" | "write"> = {
+    contents: "write",
+    metadata: "read",
+  };
+  if (b.permissions !== undefined && b.permissions !== null) {
+    if (!isPlainObject(b.permissions)) {
+      return jsonResponse(400, { error: "bad_request", detail: "permissions must be an object when provided" });
+    }
+    const nextPerms: Record<string, "read" | "write"> = {};
+    for (const [k, v] of Object.entries(b.permissions)) {
+      if (k !== "contents" && k !== "metadata") {
+        return jsonResponse(400, { error: "bad_request", detail: `unsupported GitHub permission scope: ${k}` });
+      }
+      if (v !== "read" && v !== "write") {
+        return jsonResponse(400, { error: "bad_request", detail: `permission ${k} must be read or write` });
+      }
+      if (k === "metadata" && v !== "read") {
+        return jsonResponse(400, { error: "bad_request", detail: "metadata permission may only be read" });
+      }
+      nextPerms[k] = v;
+    }
+    if (!nextPerms.metadata) nextPerms.metadata = "read";
+    permissions = nextPerms;
+  }
+
+  const pemSecret = await readSecret(env.GITHUB_APP_PRIVATE_KEY_PEM, "GITHUB_APP_PRIVATE_KEY_PEM");
+  if (!pemSecret.ok) {
+    return jsonResponse(503, { error: "broker_misconfigured", detail: pemSecret.error });
+  }
+
+  const nowMs = (deps.now ?? Date.now)();
+  const nowS = Math.floor(nowMs / 1000);
+  let jwt: string;
+  try {
+    jwt = await signGitHubAppJwt(appId, pemSecret.value, nowS, ttlSeconds);
+  } catch (err: unknown) {
+    const msg = err instanceof Error ? err.message : String(err);
+    return jsonResponse(503, { error: "broker_misconfigured", detail: `failed to sign GitHub App JWT: ${msg}` });
+  }
+
+  const apiBase = normalizeBaseUrl(env.GITHUB_API_BASE, DEFAULT_GITHUB_API_BASE);
+  const fetcher = deps.fetch ?? globalThis.fetch;
+  let upstream: Response;
+  try {
+    upstream = await fetcher(`${apiBase}/app/installations/${encodeURIComponent(installationId)}/access_tokens`, {
+      method: "POST",
+      headers: {
+        "authorization": `Bearer ${jwt}`,
+        "accept": "application/vnd.github+json",
+        "content-type": "application/json",
+        "user-agent": "lung-credential-broker/0.1",
+        "x-github-api-version": "2022-11-28",
+      },
+      body: JSON.stringify({
+        repositories: [b.repository],
+        permissions,
+      }),
+    });
+  } catch (err: unknown) {
+    const msg = err instanceof Error ? err.message : String(err);
+    return jsonResponse(502, { error: "upstream_unreachable", provider: "github", detail: msg });
+  }
+
+  const data = await safeJsonFromResponse(upstream);
+  if (!upstream.ok) {
+    return jsonResponse(502, {
+      error: "upstream_error",
+      provider: "github",
+      upstream_status: upstream.status,
+      detail: data?.message ?? data ?? `status ${upstream.status}`,
+    });
+  }
+
+  const token = typeof data?.token === "string" ? data.token : "";
+  if (!token) {
+    return jsonResponse(502, {
+      error: "upstream_invalid_response",
+      provider: "github",
+      detail: "response missing installation token",
+    });
+  }
+
+  // Enforce the <= 10 minute ceiling in the response metadata even if GitHub's own token expiry is 1h.
+  const brokerExpiresAtIso = new Date(nowMs + ttlSeconds * 1000).toISOString();
+  return jsonResponse(201, {
+    ok: true,
+    provider: "github",
+    app_id: appId,
+    installation_id: installationId,
+    repository: b.repository,
+    permissions,
+    token,
+    ttl_seconds: ttlSeconds,
+    expires_at: brokerExpiresAtIso,
+    github_expires_at: typeof data?.expires_at === "string" ? data.expires_at : null,
+  });
+}
+
+export async function handleBrokerRequest(req: Request, env: BrokerEnv, deps: BrokerDeps = {}): Promise<Response> {
+  const url = new URL(req.url);
+
+  if (url.pathname === "/healthz") {
+    if (req.method !== "GET") {
+      return jsonResponse(405, { error: "method_not_allowed" });
+    }
+    return jsonResponse(200, { ok: true, service: "lung-credential-broker" });
+  }
+
+  if (req.method !== "POST") {
+    if (
+      url.pathname === "/v1/openrouter/mint" ||
+      url.pathname === "/v1/openrouter/revoke" ||
+      url.pathname === "/v1/github/mint"
+    ) {
+      return jsonResponse(405, { error: "method_not_allowed" });
+    }
+    return jsonResponse(404, { error: "not_found", path: url.pathname });
+  }
+
+  const auth = await authenticateBearer(req, env);
+  if (!auth.ok) return auth.response;
+
+  switch (url.pathname) {
+    case "/v1/openrouter/mint":
+      return handleOpenRouterMint(req, env, deps);
+    case "/v1/openrouter/revoke":
+      return handleOpenRouterRevoke(req, env, deps);
+    case "/v1/github/mint":
+      return handleGitHubMint(req, env, deps);
+    default:
+      return jsonResponse(404, { error: "not_found", path: url.pathname });
+  }
+}
+
+export default {
+  async fetch(req: Request, env: BrokerEnv): Promise<Response> {
+    return handleBrokerRequest(req, env);
+  },
+};

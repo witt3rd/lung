@@ -707,6 +707,19 @@
           "run": "scripts/tier1-clean"
         }
       ]
+    },
+    {
+      "name": "cloud",
+      "paths": [
+        "cloud/**",
+        "scripts/test_cloud_broker.sh",
+        "scripts/test_cloud_worker.sh"
+      ],
+      "steps": [
+        {
+          "run": ".land/tool/bin/run-tests-parallel scripts/test_cloud_broker.sh scripts/test_cloud_worker.sh"
+        }
+      ]
     }
   ]
 }

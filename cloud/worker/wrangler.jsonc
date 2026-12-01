@@ -1,0 +1,54 @@
+{
+  "$schema": "https://raw.githubusercontent.com/cloudflare/workers-sdk/main/packages/wrangler/config-schema.json",
+  // Cloud Factory S3: generic Cloudflare Containers configuration for the lung worker.
+  // Pinned image tag drives smooth rolling updates (override LUNG_IMAGE_TAG / image URI in CI/deploy).
+  "name": "lung-worker",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-11-23",
+  "compatibility_flags": ["nodejs_compat"],
+
+  "vars": {
+    "LUNG_WORKER_MODE": "serve",
+    "LUNG_QUEUE": "pool",
+    "LUNG_POOL_LEASE": "120",
+    "LUNG_POOL_BEAT": "30",
+    "LUNG_POLL_INTERVAL_S": "20",
+    "LUNG_IMAGE_TAG": "v0.1.0"
+  },
+
+  // Secrets provisioned via `wrangler secret put` (never committed):
+  //   - LUNG_POSTGRES_URL (managed Postgres / Supabase direct or pooler TLS URL)
+  //   - LUNG_BROKER_URL   (Credential Broker Worker endpoint)
+  //   - LUNG_BROKER_TOKEN (Worker-scoped authentication token for Broker)
+
+  "containers": [
+    {
+      "class_name": "LungWorkerContainer",
+      // Pinned linux/amd64 image by immutable tag/digest; bump tag for smooth rolling updates.
+      "image": "./Dockerfile",
+      "image_vars": {
+        "LUNG_IMAGE_TAG": "v0.1.0"
+      },
+      "instance_type": "standard-4",
+      "max_instances": 8,
+      "rollout_step_percentage": 25,
+      "rollout_kind": "full_auto"
+    }
+  ],
+
+  "durable_objects": {
+    "bindings": [
+      {
+        "name": "LUNG_WORKER",
+        "class_name": "LungWorkerContainer"
+      }
+    ]
+  },
+
+  "migrations": [
+    {
+      "tag": "v1",
+      "new_sqlite_classes": ["LungWorkerContainer"]
+    }
+  ]
+}

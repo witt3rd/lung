@@ -1,0 +1,31 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "lung-credential-broker",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-11-01",
+  "compatibility_flags": ["nodejs_compat"],
+  "vars": {
+    "OPENROUTER_API_BASE": "https://openrouter.ai/api/v1",
+    "GITHUB_API_BASE": "https://api.github.com",
+    "GITHUB_TOKEN_MAX_TTL_SECONDS": "600",
+    "OPENROUTER_KEY_DEFAULT_TTL_SECONDS": "21600"
+  },
+  // Cloudflare Secrets Store bindings (write-only root secrets; never readable via API or worker env)
+  "secrets_store_secrets": [
+    {
+      "binding": "BROKER_BEARER_TOKEN",
+      "store_id": "REPLACE_WITH_SECRETS_STORE_ID",
+      "secret_name": "BROKER_BEARER_TOKEN"
+    },
+    {
+      "binding": "OPENROUTER_MGMT_KEY",
+      "store_id": "REPLACE_WITH_SECRETS_STORE_ID",
+      "secret_name": "OPENROUTER_MGMT_KEY"
+    },
+    {
+      "binding": "GITHUB_APP_PRIVATE_KEY_PEM",
+      "store_id": "REPLACE_WITH_SECRETS_STORE_ID",
+      "secret_name": "GITHUB_APP_PRIVATE_KEY_PEM"
+    }
+  ]
+}
