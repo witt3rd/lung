@@ -1,0 +1,52 @@
+{
+  "initiative_id": "b8cb0601-95e5-49c3-87d5-8f3c456e963c",
+  "initiative_slug": "I-05",
+  "assessment": {
+    "current_state": "Since plan-I-05-0.json, all six wave-0 items have landed: JournalEvents projection enrichment (9059214), LungSpec.TelemetryHealth (216a92b) + Lung.TelemetryHealth/TelemetryExe wiring (800ec6f), LungSpec.TelemetryBackup (918e4ca) + Lung.TelemetryBackup/TelemetryExe wiring (396e3f1), and LungSpec.TelemetryOtlp (3645cb1) + Lung.SinkOtlp (cc42c15). Remaining gaps in I-05: Lung.SinkOtlp is not yet wired into Lung.TelemetryShip (or any executable), neither 'lung-telemetry backup' nor OTLP export has an offline process-boundary test script in scripts/ (test_telemetry_health.sh is already queued in plan-I-01-53.json), and docs/pool-hosts.md does not yet document the telemetry.health, telemetry.backup, and telemetry.otlp profile keys.",
+    "rationale": "Factor the remaining I-05 wiring, offline boundary verification, and operator documentation into four small (~50-150 line), file-disjoint, single-outcome items. None of these items touch lakefile.lean, scripts/gen-aggregates.sh, .land/areas.json, or any file in plan-I-01-53.json (e.g. scripts/test_telemetry_health.sh), avoiding all conflicts with I-01 and I-04.",
+    "priorities": "P0: (1) wire Lung.SinkOtlp into Lung.TelemetryShip so configured hosts export OTLP/HTTP JSON logRecords alongside ClickHouse shipping; (2) add offline process-boundary tests scripts/test_telemetry_backup.sh and scripts/test_telemetry_otlp.sh exercising the real lung-telemetry binary over substrate/http.c; (3) document telemetry.health, telemetry.backup, and telemetry.otlp in docs/pool-hosts.md.",
+    "risks": "All four items are file-disjoint with each other and with pending I-01/I-04 waves. scripts/test_telemetry_backup.sh and scripts/test_telemetry_otlp.sh will be automatically picked up by scripts/list-tests.sh in Tier 1, so each must use mktemp, bind 127.0.0.1:0, clean up in an EXIT trap, and emit ran_done."
+  },
+  "items": [
+    {
+      "slug": "i05-telemetry-otlp-wire",
+      "title": "Telemetry P0 (OTLP): wire Lung.SinkOtlp into Lung.TelemetryShip to export decoded batches when telemetry.otlp is configured",
+      "files": [
+        "impl/Lung/TelemetryShip.lean"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i05-telemetry-backup-boundary-test",
+      "title": "Telemetry P0 (Backup): add offline process-boundary test scripts/test_telemetry_backup.sh for 'lung-telemetry backup'",
+      "files": [
+        "scripts/test_telemetry_backup.sh"
+      ],
+      "deps": [],
+      "priority": 1
+    },
+    {
+      "slug": "i05-telemetry-otlp-boundary-test",
+      "title": "Telemetry P0 (OTLP): add offline process-boundary test scripts/test_telemetry_otlp.sh for OTLP/HTTP JSON export",
+      "files": [
+        "scripts/test_telemetry_otlp.sh"
+      ],
+      "deps": [
+        "i05-telemetry-otlp-wire"
+      ],
+      "priority": 1
+    },
+    {
+      "slug": "i05-telemetry-docs-ops",
+      "title": "Telemetry P0 (Docs): document telemetry.health, telemetry.backup, and telemetry.otlp host profile keys in docs/pool-hosts.md",
+      "files": [
+        "docs/pool-hosts.md"
+      ],
+      "deps": [
+        "i05-telemetry-otlp-wire"
+      ],
+      "priority": 2
+    }
+  ]
+}
