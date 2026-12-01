@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Offline process-boundary test of `lung-queue doctor [--json]` (LungSpec.Doctor, Lung.PoolQueue):
-# - Healthy snapshot (DB reachable, pgroll 0001..0005 done, role grants, pool + inbox_owner queues,
+# - Healthy snapshot (DB reachable, pgroll 0001..0013 done, role grants, pool + inbox_owner queues,
 #   host_profiles populated, provider_credentials present, docker_images present/pulled): exits 0, all 7 checks pass.
 # - Missing pgroll / missing inbox_owner / missing host_profiles / missing provider_credentials / ungranted role:
 #   exits 1 with exact remediation hints.
@@ -63,7 +63,7 @@ jq -cn '{
   current_user: "h_worker01",
   current_db: "lung",
   pgroll_schema_exists: true,
-  applied_migrations: ["0001_plan_init", "0002_host_profiles", "0003_outcome_indexes", "0004_incidents_lineage", "0005_projects"],
+  applied_migrations: ["0001_plan_init", "0002_host_profiles", "0003_outcome_indexes", "0004_incidents_lineage", "0005_projects", "0006_fractal_scopes", "0007_steward_reports_narrative", "0008_key_results", "0009_scope_rollup_contains", "0010_work_deliverables_unique_sha", "0011_limits_allowances", "0012_identities_profiles", "0013_runs_holds_scoreboard"],
   pending_migrations: [],
   lung_schema_exists: true,
   missing_functions: [],
@@ -121,7 +121,7 @@ jq -cn '{
   current_user: "h_worker01",
   current_db: "lung",
   pgroll_schema_exists: true,
-  applied_migrations: ["0001_plan_init", "0002_host_profiles", "0003_outcome_indexes", "0004_incidents_lineage", "0005_projects"],
+  applied_migrations: ["0001_plan_init", "0002_host_profiles", "0003_outcome_indexes", "0004_incidents_lineage", "0005_projects", "0006_fractal_scopes", "0007_steward_reports_narrative", "0008_key_results", "0009_scope_rollup_contains", "0010_work_deliverables_unique_sha", "0011_limits_allowances", "0012_identities_profiles", "0013_runs_holds_scoreboard"],
   pending_migrations: [],
   lung_schema_exists: true,
   missing_functions: [],

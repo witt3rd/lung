@@ -8,7 +8,7 @@ and produces typed check results with exact remediation hints.
 
 The seven checks:
 1. `db_connectivity` (`DB connectivity`): `SELECT current_user, current_database()` succeeds.
-2. `pgroll_migrations` (`pgroll migrations`): `pgroll.migrations` exists and all required migrations (`0001_plan_init`..`0005_projects`, or expected set) are `done = true`.
+2. `pgroll_migrations` (`pgroll migrations`): `pgroll.migrations` exists and all required migrations (`0001_plan_init`..`0013_runs_holds_scoreboard`, or expected set) are `done = true`.
 3. `role_grants` (`role grants`): `lung` schema exists, `lung` core functions (`send`, `claim`, `renew`, `finish`, `snapshot`, `outcomes`) exist, and the caller (`current_user`) has `EXECUTE` privilege on them (`has_function_privilege`).
 4. `required_queues` (`required queues`): `pgmq.meta` exists and both `pool` and `inbox_owner` queues exist.
 5. `host_profiles` (`host_profiles`): `lung.host_profiles` exists and has at least one row (plus optional `LUNG_HOST` / local hostname match check).
@@ -60,7 +60,19 @@ structure Report where
 
 /-- Required `pgroll` migrations (from `pool/migrations/`). -/
 def requiredMigrations : List String :=
-  ["0001_plan_init", "0002_host_profiles", "0003_outcome_indexes", "0004_incidents_lineage", "0005_projects"]
+  [ "0001_plan_init"
+  , "0002_host_profiles"
+  , "0003_outcome_indexes"
+  , "0004_incidents_lineage"
+  , "0005_projects"
+  , "0006_fractal_scopes"
+  , "0007_steward_reports_narrative"
+  , "0008_key_results"
+  , "0009_scope_rollup_contains"
+  , "0010_work_deliverables_unique_sha"
+  , "0011_limits_allowances"
+  , "0012_identities_profiles"
+  , "0013_runs_holds_scoreboard" ]
 
 /-- Required `pgmq` queues. -/
 def requiredQueues : List String :=

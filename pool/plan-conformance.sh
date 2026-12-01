@@ -62,7 +62,7 @@ AU_SAVED=${AU:-postgres}; AU=$OWN
 if [ -z "$own" ]; then echo "*:*:*:$OWN:$op" >> "$T/pgpass"; fi
 
 say "applying plan schema as non-superuser $OWN (rolsuper=$(adm -c "select rolsuper from pg_roles where rolname='$OWN'"))"
-SCHEMA_VER="lung_0004_incidents_lineage"
+SCHEMA_VER="lung_0013_runs_holds_scoreboard"
 USE_PGROLL=0
 if command -v pgroll >/dev/null 2>&1; then
   USE_PGROLL=1
@@ -86,12 +86,12 @@ else
   adm < "$HERE/sql/steward_shadow.sql" >/dev/null || { echo "FAIL steward_shadow apply 2 (idempotence)"; exit 1; }
   adm < "$HERE/sql/decisions.sql" >/dev/null || { echo "FAIL decisions apply 1"; exit 1; }
   adm < "$HERE/sql/decisions.sql" >/dev/null || { echo "FAIL decisions apply 2 (idempotence)"; exit 1; }
-  python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["operations"][0]["sql"]["up"])' "$HERE/migrations/0002_host_profiles.json" | adm >/dev/null || { echo "FAIL 0002_host_profiles apply 1"; exit 1; }
-  python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["operations"][0]["sql"]["up"])' "$HERE/migrations/0002_host_profiles.json" | adm >/dev/null || { echo "FAIL 0002_host_profiles apply 2 (idempotence)"; exit 1; }
-  python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["operations"][0]["sql"]["up"])' "$HERE/migrations/0003_outcome_indexes.json" | adm >/dev/null || { echo "FAIL 0003_outcome_indexes apply 1"; exit 1; }
-  python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["operations"][0]["sql"]["up"])' "$HERE/migrations/0003_outcome_indexes.json" | adm >/dev/null || { echo "FAIL 0003_outcome_indexes apply 2 (idempotence)"; exit 1; }
-  python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["operations"][0]["sql"]["up"])' "$HERE/migrations/0004_incidents_lineage.json" | adm >/dev/null || { echo "FAIL 0004_incidents_lineage apply 1"; exit 1; }
-  python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["operations"][0]["sql"]["up"])' "$HERE/migrations/0004_incidents_lineage.json" | adm >/dev/null || { echo "FAIL 0004_incidents_lineage apply 2 (idempotence)"; exit 1; }
+  for mf in "$HERE"/migrations/000[2-9]_*.json "$HERE"/migrations/001[0-3]_*.json; do
+    [ -e "$mf" ] || continue
+    mname=$(basename "$mf" .json)
+    python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["operations"][0]["sql"]["up"])' "$mf" | adm >/dev/null || { echo "FAIL $mname apply 1"; exit 1; }
+    python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["operations"][0]["sql"]["up"])' "$mf" | adm >/dev/null || { echo "FAIL $mname apply 2 (idempotence)"; exit 1; }
+  done
 fi
 
 ok=0; bad=0
@@ -107,14 +107,14 @@ must_fail() {
   fi
 }
 
-# Read-back verification: 18 state tables in lung schema (7 plan + 3 provider_config + 2 steward_shadow + 2 decisions + 1 host_profiles + 3 incidents_lineage)
-chk "read-back: 18 tables in lung schema" "$(adm -c "select count(*) from information_schema.tables where table_schema='lung' and table_name in ('goals','initiatives','items','item_deps','asks','ask_answers','steward_cursors','project_providers','project_model_routes','project_provider_history','steward_shadow_proposals','steward_reports','decisions','decision_links','host_profiles','incidents','incident_occurrences','item_lineage')")" "18"
+# Read-back verification: 35 state tables in lung schema (18 base + 17 from migrations 0005..0013)
+chk "read-back: 35 tables in lung schema" "$(adm -c "select count(*) from information_schema.tables where table_schema='lung' and table_name in ('goals','initiatives','items','item_deps','asks','ask_answers','steward_cursors','project_providers','project_model_routes','project_provider_history','steward_shadow_proposals','steward_reports','decisions','decision_links','host_profiles','incidents','incident_occurrences','item_lineage','projects','scopes','scope_edges','objective_links','work_deliverables','key_results','limits','allowances','allowance_ledger','agent_profiles','identities','scope_assignments','runs','holds','publish_cursors','scoreboard_floors','scoreboard_resets')")" "35"
 chk "read-back: lung.plan_migrations deleted" "$(adm -c "select count(*) from information_schema.tables where table_schema='lung' and table_name='plan_migrations'")" "0"
 if [ "$USE_PGROLL" = 1 ]; then
-  chk "read-back: pgroll.migrations recorded 0001..0004" "$(adm -c "select count(*) from pgroll.migrations where name in ('0001_plan_init','0002_host_profiles','0003_outcome_indexes','0004_incidents_lineage') and done=true")" "4"
+  chk "read-back: pgroll.migrations recorded 0001..0013" "$(adm -c "select count(*) from pgroll.migrations where name in ('0001_plan_init','0002_host_profiles','0003_outcome_indexes','0004_incidents_lineage','0005_projects','0006_fractal_scopes','0007_steward_reports_narrative','0008_key_results','0009_scope_rollup_contains','0010_work_deliverables_unique_sha','0011_limits_allowances','0012_identities_profiles','0013_runs_holds_scoreboard') and done=true")" "13"
   chk "read-back: versioned schema access via search_path" "$(adm -c "select set_config('search_path', '$SCHEMA_VER, public', true); select count(*) from goals")" "0"
 else
-  chk "read-back: search_path set_config succeeds for lung" "$(adm -c "select set_config('search_path', 'lung, public', true); select count(*) from goals")" "0"
+  chk "read-back: search_path set_config succeeds for lung" "$(adm -c "select set_config('search_path', 'lung, public', true); select count(*) from goals" | tail -n1)" "0"
 fi
 
 # Seed valid baseline rows for FK tests
@@ -314,7 +314,7 @@ adm -c "
   insert into lung.incident_occurrences (incident_id, q, msg_id, item_id)
   values ('$INC1', 'pool', 101, '$IT1');
   insert into lung.item_lineage (item_id, supersedes_item_id, remediation_note, resolved_by_item_id, resolved_by_commit)
-  values ('$IT2', '$IT1', 'Retried with narrower scope', '$IT2', 'def5678');
+  values ('$IT2', '$IT1', 'Retried with narrower scope', '$IT3', 'def5678');
 " >/dev/null || { echo "FAIL seed incidents_lineage"; exit 1; }
 chk "incidents_lineage valid rows inserted" "1" "1"
 
