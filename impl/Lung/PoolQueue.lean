@@ -50,13 +50,7 @@ private def exec (cmd : String) (args : Array String) (env : Array (String × Op
 
 /-- Prepend transaction-local `set_config('search_path', ...)` when `c.schemaVersion` is set, failing closed on invalid schema names. -/
 def withSearchPath (c : Conn) (query : String) : Except Err String :=
-  match c.schemaVersion with
-  | none => .ok query
-  | some sv =>
-    match LungSpec.StateVersion.searchPathSql sv with
-    | .ok stmt => .ok (stmt ++ ";\n" ++ query)
-    | .error .emptySchema => .error (.refused "empty StatePort.schemaVersion")
-    | .error (.invalidSchema name) => .error (.refused s!"invalid StatePort.schemaVersion: {name}")
+  (LungSpec.StateVersion.withSearchPath c.schemaVersion query).mapError .refused
 
 /-- Run a query: the text on stdin, the values as psql variables. The answer is psql's stdout (one value per line, `-qtA`), typed by the exit code alone. -/
 def run (c : Conn) (query : String) (vars : List (String × String)) : IO (Except Err String) := do

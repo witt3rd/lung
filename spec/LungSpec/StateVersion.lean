@@ -2,7 +2,7 @@
 
 Pure specification of the binary's compiled-in schema version contract (`schemaVersion : String`, data rather than a feature flag)
 and the validated transaction-local `search_path` helper (`SELECT set_config('search_path', '<versioned_schema>, public', true)`).
-Invalid or empty schema names fail closed. Nothing imports it; no `impl/` binds it.
+Invalid or empty schema names fail closed.
 Generic: no project, host, person, or vendor is named. -/
 namespace LungSpec.StateVersion
 
@@ -39,6 +39,20 @@ def searchPathSql (schema : String) : Except Refusal String :=
   if schema.isEmpty then .error .emptySchema
   else if validSchemaName schema = false then .error (.invalidSchema schema)
   else .ok s!"SELECT set_config('search_path', '{schema}, public', true)"
+
+/-- Human-readable refusal message for `Refusal`. -/
+def Refusal.message : Refusal → String
+  | .emptySchema => "empty StatePort.schemaVersion"
+  | .invalidSchema name => s!"invalid StatePort.schemaVersion: {name}"
+
+/-- Prepend transaction-local `set_config('search_path', ...)` to `query` when `schema?` is `some sv`, failing closed on empty or invalid schema names. -/
+def withSearchPath (schema? : Option String) (query : String) : Except String String :=
+  match schema? with
+  | none => .ok query
+  | some sv =>
+    match searchPathSql sv with
+    | .ok stmt => .ok (stmt ++ ";\n" ++ query)
+    | .error r => .error r.message
 
 /-! ## Theorems -/
 
@@ -115,6 +129,35 @@ theorem schemaVersion_valid :
     searchPathSql schemaVersion = .ok "SELECT set_config('search_path', 'lung_0001_plan_init, public', true)" :=
   ⟨by decide, rfl⟩
 
+/-- Without a configured schema version, `withSearchPath` leaves the query unchanged. -/
+theorem withSearchPath_none (query : String) :
+    withSearchPath none query = .ok query :=
+  rfl
+
+/-- With a valid schema version, `withSearchPath` prepends the transaction-local `set_config` statement. -/
+theorem withSearchPath_some_valid (sv query : String) (h : validSchemaName sv = true) :
+    withSearchPath (some sv) query =
+      .ok (s!"SELECT set_config('search_path', '{sv}, public', true)" ++ ";\n" ++ query) := by
+  simp [withSearchPath, searchPathSql_ok sv h]
+
+/-- An empty schema version fails closed in `withSearchPath`. -/
+theorem withSearchPath_some_empty (query : String) :
+    withSearchPath (some "") query = .error "empty StatePort.schemaVersion" :=
+  rfl
+
+/-- A non-empty invalid schema version fails closed in `withSearchPath`. -/
+theorem withSearchPath_some_invalid (sv query : String) (hne : sv.isEmpty = false) (h : validSchemaName sv = false) :
+    withSearchPath (some sv) query = .error s!"invalid StatePort.schemaVersion: {sv}" := by
+  simp [withSearchPath, searchPathSql_invalid_refused sv hne h, Refusal.message]
+
+/-- `withSearchPath (some sv) query` succeeds only for valid schema names (fail-closed soundness). -/
+theorem withSearchPath_fail_closed (sv query out : String) (h : withSearchPath (some sv) query = .ok out) :
+    validSchemaName sv = true := by
+  dsimp [withSearchPath] at h
+  cases hs : searchPathSql sv with
+  | ok stmt => exact searchPathSql_fail_closed sv stmt hs
+  | error r => rw [hs] at h; cases h
+
 /-! ## Non-vacuity witnesses -/
 
 example : validSchemaName "lung_0001_plan_init" = true := by decide
@@ -125,5 +168,11 @@ example : searchPathSql "x'; DROP TABLE goals;--" = .error (.invalidSchema "x'; 
 example : searchPathSql "0001_init" = .error (.invalidSchema "0001_init") := by rfl
 example : searchPathSql "lung 0001" = .error (.invalidSchema "lung 0001") := by rfl
 example : (StatePort.mk schemaVersion).schemaVersion = "lung_0001_plan_init" := rfl
+example : withSearchPath none "select 1" = .ok "select 1" := rfl
+example : withSearchPath (some schemaVersion) "select 1" =
+    .ok "SELECT set_config('search_path', 'lung_0001_plan_init, public', true);\nselect 1" := rfl
+example : withSearchPath (some "") "select 1" = .error "empty StatePort.schemaVersion" := rfl
+example : withSearchPath (some "bad'; drop table goals;--") "select 1" =
+    .error "invalid StatePort.schemaVersion: bad'; drop table goals;--" := rfl
 
 end LungSpec.StateVersion
