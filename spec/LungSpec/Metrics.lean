@@ -1,4 +1,5 @@
 import LungSpec.PoolRowsRead
+import LungSpec.JsonRead
 /-! # Metrics: the queue's and the fleet's numbers, as proved functions over typed rows (decision 0054 principle 2; telemetry audit item 4)
 
 UNWIRED: nothing in `impl/` imports this module. A dashboard, an alert (`LungSpec.Alerts`, a later item) and a pace rule read these functions instead of each writing its own arithmetic.
@@ -13,9 +14,11 @@ The rows are typed. A SNAPSHOT row is `PoolRowsRead.Snap` (a live message; its c
 * **Cache hit.** `cacheHit` is cached over prompt tokens, summed over the rows that reported both with cached at most prompt (a row that says otherwise is not a measurement and is left out). `cacheHit_le`: cached never exceeds prompt, so the permille is at most 1000 (`Ratio.permille_le`). `cacheHit_nil`, `cacheHit_append`: additive.
 * **Exhausted items (audit N2).** `exhaustedItems` is exactly the snapshot rows marked exhausted (`mem_exhaustedItems`): an item that ran out of retries leaves no outcome, so no outcome count has it. `exhaustedItems_append`, `exhaustedIds`.
 
+* **Decoding (`outRowOf`, `OutRow.toJson`).** `outRowOf` decodes a `lung-queue outcomes` JSON row from its `body` object using `PoolRowsRead`'s fail-closed field readers: `outcome` is required (`endingOf`), `kind` is optional (`""` when absent or `null`), and the six numeric fields (`spentPico`, `wallS`, `promptTokens`, `cachedTokens`, `enqAtS`, `claimedAtS`) are `none` when absent or `null` and refused on non-whole-number values. `outRowOf_roundtrip` and `outRowOfBody_roundtrip` prove that `OutRow.toJson` and `OutRow.bodyJson` decode back to the exact `OutRow`.
+
 Each theorem has a witness (`example`) with a concrete hypothesis that holds. Not proved: that the caller's rows are the store's rows (the reading is `PoolRowsRead`'s). -/
 namespace LungSpec.Metrics
-open LungSpec.PoolRowsRead
+open LeanJson.Compat LungSpec.PoolRowsRead
 
 /-! ## Rows and ratios -/
 
@@ -434,5 +437,167 @@ example : cacheHit ([] ++ []) = ⟨0, 0⟩ ∧ (cacheHit ([] ++ [])).num = (cach
 example : exhaustedItems ([witSnap 1 "a" true] ++ [witSnap 2 "b" true]) = exhaustedItems [witSnap 1 "a" true] ++ exhaustedItems [witSnap 2 "b" true] :=
   exhaustedItems_append _ _
 example : (exhaustedItems [witSnap 1 "a" true, witSnap 2 "b" false]).length ≤ 2 := exhaustedItems_length_le _
+
+
+/-! ## Decoding from `lung-queue outcomes` rows -/
+
+/-- The canonical outcome word for a `PoolRowsRead.Ending` (inverse to `endingOf`). -/
+def endingName : Ending → String
+  | .landed => "landed"
+  | .blocked => "blocked"
+  | .done => "done"
+  | .needsClarification => "needsClarification"
+  | .cancelled => "cancelled"
+
+theorem endingOf_endingName (e : Ending) : endingOf (endingName e) = .ok e := by
+  cases e <;> rfl
+
+/-- An optional whole number as JSON: `none` is `null`. -/
+private def optNat : Option Nat → Json
+  | some n => (n : Json)
+  | none => Json.null
+
+/-- A whole number that may be absent or `null` (not reported); a present non-number or fractional/negative number is refused. -/
+def number? (j : Json) (k : String) : Except String (Option Nat) :=
+  match j.getObjVal? k with
+  | .error _ => .ok none
+  | .ok .null => .ok none
+  | .ok _ => (number j k).map some
+
+theorem number?_absent {j : Json} {k : String} {e : String} (h : j.getObjVal? k = .error e) : number? j k = .ok none := by
+  simp [number?, h]
+
+theorem number?_null {j : Json} {k : String} (h : j.getObjVal? k = .ok Json.null) : number? j k = .ok none := by
+  simp [number?, h]
+
+theorem number?_of {j : Json} {k : String} {n : Nat} (h : j.getObjVal? k = .ok (Json.num (JsonNumber.fromNat n))) :
+    number? j k = .ok (some n) := by
+  simp [number?, h, number_of h, Except.map]
+
+private theorem number?_optNat {j : Json} {k : String} {q : Option Nat} (h : j.getObjVal? k = .ok (optNat q)) :
+    number? j k = .ok q := by
+  cases q with
+  | none => exact number?_null h
+  | some n => exact number?_of h
+
+/-- Decode an `OutRow` from an outcome row's `body` JSON object. -/
+def outRowOfBody (b : Json) : Except String OutRow := do
+  let outcome ← endingOf (← text b "outcome")
+  let kind ← text? b "kind"
+  let spentPico ← number? b "spentPico"
+  let wallS ← number? b "wallS"
+  let promptTokens ← number? b "promptTokens"
+  let cachedTokens ← number? b "cachedTokens"
+  let enqAtS ← number? b "enqAtS"
+  let claimedAtS ← number? b "claimedAtS"
+  pure { outcome, kind := kind.getD "", spentPico, wallS, promptTokens, cachedTokens, enqAtS, claimedAtS }
+
+/-- Decode an `OutRow` from a `lung-queue outcomes` JSON row (reading its `body` object). -/
+def outRowOf (j : Json) : Except String OutRow := do
+  let b ← record j "body"
+  outRowOfBody b
+
+/-- The JSON members of an `OutRow`'s `body` object. -/
+def OutRow.bodyFields (r : OutRow) : List (String × Json) :=
+  [ ("outcome", Json.str (endingName r.outcome))
+  , ("kind", Json.str r.kind)
+  , ("spentPico", optNat r.spentPico)
+  , ("wallS", optNat r.wallS)
+  , ("promptTokens", optNat r.promptTokens)
+  , ("cachedTokens", optNat r.cachedTokens)
+  , ("enqAtS", optNat r.enqAtS)
+  , ("claimedAtS", optNat r.claimedAtS) ]
+
+/-- Encode an `OutRow` as its `body` JSON object. -/
+def OutRow.bodyJson (r : OutRow) : Json := Json.mkObj r.bodyFields
+
+/-- Encode an `OutRow` as a minimal `lung-queue outcomes` JSON row (`{"body": ...}`). -/
+def OutRow.toJson (r : OutRow) : Json := Json.mkObj [("body", r.bodyJson)]
+
+private theorem OutRow.bodyJson_get (r : OutRow) {k : String} {v : Json} (hm : (k, v) ∈ r.bodyFields) :
+    r.bodyJson.getObjVal? k = .ok v :=
+  LungSpec.Records.mkObj_get r.bodyFields
+    ["outcome", "kind", "spentPico", "wallS", "promptTokens", "cachedTokens", "enqAtS", "claimedAtS"] rfl (by decide) hm
+
+/-- **Body round-trip**: `outRowOfBody` reads back the exact `OutRow` written by `OutRow.bodyJson`. -/
+theorem outRowOfBody_roundtrip (r : OutRow) : outRowOfBody r.bodyJson = .ok r := by
+  obtain ⟨o, k, sp, ws, pt, ct, ea, ca⟩ := r
+  have ho : text ({ outcome := o, kind := k, spentPico := sp, wallS := ws, promptTokens := pt, cachedTokens := ct, enqAtS := ea, claimedAtS := ca } : OutRow).bodyJson "outcome"
+      = .ok (endingName o) := text_of (OutRow.bodyJson_get _ (by simp [OutRow.bodyFields]))
+  have hk : text? ({ outcome := o, kind := k, spentPico := sp, wallS := ws, promptTokens := pt, cachedTokens := ct, enqAtS := ea, claimedAtS := ca } : OutRow).bodyJson "kind"
+      = .ok (some k) := text?_of (OutRow.bodyJson_get _ (by simp [OutRow.bodyFields]))
+  have hsp : number? ({ outcome := o, kind := k, spentPico := sp, wallS := ws, promptTokens := pt, cachedTokens := ct, enqAtS := ea, claimedAtS := ca } : OutRow).bodyJson "spentPico"
+      = .ok sp := number?_optNat (OutRow.bodyJson_get _ (by simp [OutRow.bodyFields]))
+  have hws : number? ({ outcome := o, kind := k, spentPico := sp, wallS := ws, promptTokens := pt, cachedTokens := ct, enqAtS := ea, claimedAtS := ca } : OutRow).bodyJson "wallS"
+      = .ok ws := number?_optNat (OutRow.bodyJson_get _ (by simp [OutRow.bodyFields]))
+  have hpt : number? ({ outcome := o, kind := k, spentPico := sp, wallS := ws, promptTokens := pt, cachedTokens := ct, enqAtS := ea, claimedAtS := ca } : OutRow).bodyJson "promptTokens"
+      = .ok pt := number?_optNat (OutRow.bodyJson_get _ (by simp [OutRow.bodyFields]))
+  have hct : number? ({ outcome := o, kind := k, spentPico := sp, wallS := ws, promptTokens := pt, cachedTokens := ct, enqAtS := ea, claimedAtS := ca } : OutRow).bodyJson "cachedTokens"
+      = .ok ct := number?_optNat (OutRow.bodyJson_get _ (by simp [OutRow.bodyFields]))
+  have hea : number? ({ outcome := o, kind := k, spentPico := sp, wallS := ws, promptTokens := pt, cachedTokens := ct, enqAtS := ea, claimedAtS := ca } : OutRow).bodyJson "enqAtS"
+      = .ok ea := number?_optNat (OutRow.bodyJson_get _ (by simp [OutRow.bodyFields]))
+  have hca : number? ({ outcome := o, kind := k, spentPico := sp, wallS := ws, promptTokens := pt, cachedTokens := ct, enqAtS := ea, claimedAtS := ca } : OutRow).bodyJson "claimedAtS"
+      = .ok ca := number?_optNat (OutRow.bodyJson_get _ (by simp [OutRow.bodyFields]))
+  simp [outRowOfBody, ho, hk, hsp, hws, hpt, hct, hea, hca, endingOf_endingName, bind, Except.bind, pure, Except.pure]
+
+/-- **Row round-trip**: `outRowOf` reads back the exact `OutRow` written by `OutRow.toJson`. -/
+theorem outRowOf_roundtrip (r : OutRow) : outRowOf r.toJson = .ok r := by
+  have hb : record r.toJson "body" = .ok r.bodyJson := by
+    have hg : r.toJson.getObjVal? "body" = .ok r.bodyJson :=
+      LungSpec.Records.mkObj_get [("body", r.bodyJson)] ["body"] rfl (by decide) (by simp)
+    dsimp [OutRow.bodyJson, Json.mkObj] at hg
+    simp [record, OutRow.bodyJson, Json.mkObj, hg, Json.getObjValD, Except.toOption]
+  simp [outRowOf, hb, outRowOfBody_roundtrip, bind, Except.bind]
+
+/-- Any outcome row whose `body` decodes to `r` decodes via `outRowOf` to `r`. -/
+theorem outRowOf_of_fields {j b : Json} {r : OutRow} (hb : record j "body" = .ok b) (hr : outRowOfBody b = .ok r) :
+    outRowOf j = .ok r := by
+  simp [outRowOf, hb, hr, bind, Except.bind]
+
+/-- An outcome row with an unknown `outcome` word is refused with `endingOf`'s error. -/
+theorem outRowOf_refuses_bad_outcome {j b : Json} {w err : String} (hb : record j "body" = .ok b)
+    (ho : text b "outcome" = .ok w) (he : endingOf w = .error err) : outRowOf j = .error err := by
+  simp [outRowOf, outRowOfBody, hb, ho, he, bind, Except.bind]
+
+/-! ## `decide +kernel` witnesses for `outRowOf` -/
+
+private instance {ε α : Type} [DecidableEq ε] [DecidableEq α] : DecidableEq (Except ε α) := fun a b =>
+  match a, b with
+  | .error x, .error y => if h : x = y then isTrue (by rw [h]) else isFalse (by intro e; cases e; exact h rfl)
+  | .ok x, .ok y => if h : x = y then isTrue (by rw [h]) else isFalse (by intro e; cases e; exact h rfl)
+  | .error _, .ok _ => isFalse (by intro e; cases e)
+  | .ok _, .error _ => isFalse (by intro e; cases e)
+
+private def sampleFullOutRow : OutRow :=
+  { outcome := .landed, kind := "verified", spentPico := some 12500000, wallS := some 42,
+    promptTokens := some 8000, cachedTokens := some 6400, enqAtS := some 1700000100, claimedAtS := some 1700000112 }
+
+private def sampleFullOutcomeJson : Json :=
+  Json.mkObj [ ("msg_id", (7 : Json)), ("id", Json.str "item-7"), ("gen", (1 : Json)), ("host", Json.str "h1"),
+    ("at", Json.num ⟨170000015425, 2⟩), ("body", sampleFullOutRow.bodyJson) ]
+
+example : outRowOf sampleFullOutcomeJson = .ok sampleFullOutRow := by decide +kernel
+
+example : outRowOf (Json.mkObj [("msg_id", (1 : Json)), ("body", Json.mkObj [("outcome", Json.str "landed")])])
+    = .ok { outcome := .landed } := by decide +kernel
+
+example : outRowOf (Json.mkObj [("body", Json.mkObj [("outcome", Json.str "blocked"), ("kind", Json.null),
+    ("spentPico", Json.null), ("wallS", Json.null), ("promptTokens", Json.null),
+    ("cachedTokens", Json.null), ("enqAtS", Json.null), ("claimedAtS", Json.null)])])
+    = .ok { outcome := .blocked } := by decide +kernel
+
+example : outRowOf sampleFullOutRow.toJson = .ok sampleFullOutRow := by decide +kernel
+example : outRowOf ({ outcome := .needsClarification, kind := "agentAsked" } : OutRow).toJson
+    = .ok { outcome := .needsClarification, kind := "agentAsked" } := by decide +kernel
+
+example : (outRowOf (Json.mkObj [("msg_id", (1 : Json))])).toOption = none := by decide +kernel
+example : (outRowOf (Json.mkObj [("body", Json.mkObj [("outcome", Json.str "unknown")])])).toOption = none := by decide +kernel
+example : (outRowOf (Json.mkObj [("body", Json.mkObj [("outcome", Json.str "landed"), ("spentPico", Json.str "bad")])])).toOption = none := by decide +kernel
+example : (outRowOf (Json.mkObj [("body", Json.mkObj [("outcome", Json.str "landed"), ("wallS", Json.num ⟨15, 1⟩)])])).toOption = none := by decide +kernel
+
+example :
+    let row2 := Json.mkObj [("body", Json.mkObj [("outcome", Json.str "blocked"), ("kind", Json.str "redBase")])]
+    ([sampleFullOutcomeJson, row2].mapM outRowOf).map (fun rs => (blockRate rs, latencyReport rs, cacheHit rs))
+      = .ok (⟨1, 2⟩, ⟨[12], 1⟩, ⟨6400, 8000⟩) := by decide +kernel
 
 end LungSpec.Metrics
