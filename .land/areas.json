@@ -149,7 +149,13 @@
         "impl/Lung/PoolQueue.lean",
         "impl/Lung/HostProfileDb.lean",
         "impl/Lung/OrchestrateWorkspace.lean",
-        "spec/LungSpec/AgentProgress.lean"
+        "spec/LungSpec/AgentProgress.lean",
+        "spec/LungSpec/ProviderProfile.lean",
+        "spec/LungSpec/ProviderResolve.lean",
+        "spec/LungSpec/ProviderFailover.lean",
+        "spec/LungSpec/ProviderReaders.lean",
+        "spec/LungSpec/ProviderEnv.lean",
+        "spec/LungSpec/ProviderLaunch.lean"
       ],
       "steps": [
         {
@@ -289,7 +295,8 @@
         "scripts/test_spend.sh",
         "scripts/mock-decisions.py",
         "impl/Lung/Judge.lean",
-        "spec/LungSpec/OneMoney.lean"
+        "spec/LungSpec/OneMoney.lean",
+        "spec/LungSpec/Money.lean"
       ],
       "steps": [
         {
@@ -320,7 +327,8 @@
         "impl/Lung/MemoryCheck.lean",
         "impl/Lung/InstructionsSuite.lean",
         "scripts/test_instructions.sh",
-        "spec/LungSpec/MemoryObs.lean"
+        "spec/LungSpec/MemoryObs.lean",
+        "spec/LungSpec/Tenant.lean"
       ],
       "steps": [
         {
@@ -376,7 +384,8 @@
         "scripts/test_off_switch.sh",
         "scripts/test_percall.sh",
         "scripts/test_provider_stall.sh",
-        "scripts/test_stream.sh"
+        "scripts/test_stream.sh",
+        "spec/LungSpec/JournalOpen.lean"
       ],
       "steps": [
         {
@@ -662,7 +671,16 @@
         "spec/LungSpec/GoalsProjection.lean",
         "spec/LungSpec/ScopeGraph.lean",
         "scripts/test_roll_host.sh",
-        "spec/LungSpec/Gateway.lean"
+        "spec/LungSpec/Gateway.lean",
+        "spec/LungSpec/ProviderProfile.lean",
+        "spec/LungSpec/ProviderResolve.lean",
+        "spec/LungSpec/ProviderFailover.lean",
+        "spec/LungSpec/ProviderReaders.lean",
+        "spec/LungSpec/ProviderEnv.lean",
+        "spec/LungSpec/ProviderLaunch.lean",
+        "spec/LungSpec/JournalOpen.lean",
+        "spec/LungSpec/Money.lean",
+        "spec/LungSpec/Tenant.lean"
       ],
       "steps": [
         {
