@@ -1,5 +1,6 @@
 import Lean.Data.Json
-import LungSpec
+import LungSpec.SpendCall
+import LungSpec.JudgeRead
 import Lung.Judge
 import Lung.Durable
 import Lung.Breaker
