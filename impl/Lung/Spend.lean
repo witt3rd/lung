@@ -1,4 +1,4 @@
-import Lean.Data.Json
+import LeanJson.Compat
 import LungSpec.SpendCall
 import LungSpec.JudgeRead
 import Lung.Judge
@@ -37,7 +37,7 @@ before the run starts (`Lung.Limits.moneyRefusal`, exit 2).
 The environment this file reads, and nothing else: `LUNG_JUDGE_URL`, `LUNG_JUDGE_MODEL`, `OPENROUTER_API_KEY` and
 `LUNG_JUDGE_TIMEOUT_MS` (all four `impl/Lung/Judge.lean`'s, reused: one judge, one endpoint, one deadline) and `LUNG_HOME`
 (where the audit trail lives). -/
-open Lean LungSpec
+open LeanJson.Compat LungSpec
 
 namespace Lung.Spend
 
@@ -89,8 +89,8 @@ theorem state_keys (intent : String) (spent allowance : Nat) (recent : String) :
     (state intent spent allowance recent).getObjVal? LungSpec.SpendQuestions.allowanceKey.name
         = .ok (Json.str (LungSpec.Money.toDecimal allowance)) ∧
     (state intent spent allowance recent).getObjVal? LungSpec.SpendQuestions.recentKey.name
-        = .ok (Json.str recent) :=
-  ⟨rfl, rfl, rfl, rfl⟩
+        = .ok (Json.str recent) := by
+  refine ⟨?_, ?_, ?_, ?_⟩ <;> simp [state, SpendQuestions.taskKey, SpendQuestions.spentKey, SpendQuestions.allowanceKey, SpendQuestions.recentKey, Json.mkObj, Json.getObjVal?, SMap.ofList, SMap.insert, SMap.insertEntry, SMap.empty, SMap.get?, SMap.lookup, pure, Except.pure]
 
 /-- **The two questions a checkpoint asks**: `LungSpec.SpendRun.questions` — `progress` and `success`, each the wording of
 `LungSpec.SpendQuestions`. -/
@@ -103,7 +103,7 @@ def trail : IO String := Lung.Judge.trailPath
 (`LungSpec.JudgeRun.judgmentsOf`, the fail-closed reading of a whole set); and with no reply at all, the same reading of a
 reply that carries nothing, which is `failed` for both (`LungSpec.JudgeRun.set_judgments_failed`). Nothing here reads a
 reply's text: the answers are `JudgeWire.decode`'s. -/
-def judgments (reply : Option Json) : List (String × Judge.Judgment) := LungSpec.SpendCall.judgments reply
+def judgments (reply : Option Json) : List (String × Judge.Judgment) := LungSpec.SpendCall.judgments (reply.map JsonBridge.toLean)
 
 /-- **What the run does after one reply** (the spec's decision, performed): the reply's cost is recorded in the account,
 `Spend.plan` is consulted, and when it says `ask` the two questions go to the decision model and `Spend.resolve` turns
@@ -121,12 +121,13 @@ def afterReply (settings : Option LungSpec.SpendRun.Settings) (c : Ctx) (intent 
       | none => pure (judgments none)
       | some bound => do
         let st' := state intent step.account.spent st.allowance recent
-        let reply ← Lung.Judge.send cfg.url cfg.key bound (JudgeRead.requestFor cfg.model cfg.key (some (JsonBridge.ofLean st')) questions)
+        let reply ← Lung.Judge.send cfg.url cfg.key bound (JudgeRead.requestFor cfg.model cfg.key (some st') questions)
+        let replyC := reply.map JsonBridge.ofLean
         -- the audit record of this call, as `lung-agent judge` writes it: the set's name, the answers, the usage and the
         -- hash of the state (never the state itself). A failed append is ignored (a read-only home must not turn a good
         -- judgement into a failed one), and the record is written whether the reply decoded or not
-        Lung.Judge.appendRecord (← trail) (LungSpec.SpendCall.auditRecord (Lung.sha256Hex st'.compress) (judgments reply) reply)
-        pure (judgments reply)
+        Lung.Judge.appendRecord (← trail) (LungSpec.SpendCall.auditRecord (Lung.sha256Hex st'.compress) (judgments replyC) reply)
+        pure (judgments replyC)
     let (k, decided) := LungSpec.SpendCall.settle Judge.Thresholds.default st c.k step.account js
     return ({ account := step.account, k }, decided)
   | none => return ({ account := step.account, k := c.k }, step.plan)
