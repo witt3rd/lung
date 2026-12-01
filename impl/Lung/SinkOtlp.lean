@@ -5,10 +5,9 @@ import Lung.SinkClickHouse
 /-! # `Lung.SinkOtlp`: the OTLP/HTTP JSON log sink adapter (decision 0070, 0054 principle 4)
 
 A BOUNDARY over `LungSpec.TelemetryOtlp` and `Lung.SinkClickHouse.Transport`:
-* Reads `telemetry.otlp` (`endpoint`, `service_name`, optional `bearer_env`, `timeout_ms`) via `LungSpec.TelemetryOtlp.Cfg.ofProfile`; absent or `false` is OFF (`ok none`).
-* Resolves the optional `bearer_env` environment variable once in `openWith` (never embedding a secret value in `Cfg`, `Handle`, or `Refusal`, and failing closed with `Refusal.unsetEnv` when `bearer_env` is configured but unset/empty).
-* Posts batches of `LungSpec.TelemetryEvent.Event` as OTLP/HTTP JSON (`application/json`) `ExportLogsServiceRequest` payloads (`TelemetryOtlp.encodeBatch`) to `TelemetryOtlp.logsUrl cfg` (`<endpoint>/v1/logs`) with `Authorization: Bearer <token>` when a token is configured.
-* Decides nothing: profile parsing, URL construction, bearer header formatting, and OTLP JSON encoding live in `LungSpec.TelemetryOtlp`. -/
+* Reads `telemetry.otlp` and resolves optional `bearer_env` via `LungSpec.TelemetryOtlp.openPlanM` (absent or `false` is OFF; unset/empty `bearer_env` fails closed with `Refusal.unsetEnv`).
+* Prepares batch payloads via `LungSpec.TelemetryOtlp.prepareBatch` and posts them over `tr` (`application/json`).
+* Decides nothing (`deciding = 0` under G2): profile parsing, bearer resolution, URL construction, bearer header formatting, and OTLP JSON encoding live in `LungSpec.TelemetryOtlp`. -/
 namespace Lung.SinkOtlp
 open LeanJson.Compat LungSpec LungSpec.TelemetryOtlp
 
@@ -21,37 +20,21 @@ structure Handle where
 def mkHandle (tr : Lung.SinkClickHouse.Transport) (cfg : Cfg) (bearer : Option String) : Handle where
   cfg := cfg
   exportBatch := fun evs => do
-    if evs.isEmpty then
-      pure (.ok ())
-    else
-      let url := logsUrl cfg
-      let hdrs := match bearer with
-        | some tok => bearerHeader tok
-        | none => ""
-      let body := encodeBatch cfg.serviceName evs
+    match prepareBatch cfg bearer evs with
+    | none => pure (.ok ())
+    | some req =>
       try
-        discard <| tr "POST" url hdrs "application/json" body cfg.timeoutMs.toUInt32
+        discard <| tr "POST" req.url req.headers "application/json" req.body req.timeoutMs
         pure (.ok ())
       catch e =>
         pure (.error (toString e))
 
 /-- Open the OTLP sink from a host profile JSON: returns `.ok none` when `telemetry` or `telemetry.otlp` is absent/`false` (feature off by default), `.ok (some handle)` when configured (and any named `bearer_env` is set), or `.error refusal` (never containing a secret value). -/
 def openWith (tr : Lung.SinkClickHouse.Transport) (prof : Json) : IO (Except Refusal (Option Handle)) := do
-  match Cfg.ofProfile prof with
+  match ← openPlanM prof (fun k => IO.getEnv k) with
   | .error r => pure (.error r)
   | .ok none => pure (.ok none)
-  | .ok (some cfg) =>
-    match cfg.bearerEnv with
-    | none => pure (.ok (some (mkHandle tr cfg none)))
-    | some varName =>
-      match ← IO.getEnv varName with
-      | some tok =>
-        if tok.isEmpty then
-          pure (.error (.unsetEnv varName))
-        else
-          pure (.ok (some (mkHandle tr cfg (some tok))))
-      | none =>
-        pure (.error (.unsetEnv varName))
+  | .ok (some (cfg, bearer)) => pure (.ok (some (mkHandle tr cfg bearer)))
 
 /-- Open the OTLP sink over the real HTTP/TLS substrate. -/
 def open? (prof : Json) : IO (Except Refusal (Option Handle)) :=

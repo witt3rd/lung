@@ -3,8 +3,6 @@ import LungSpec.TelemetryEvent
 import LungSpec.TelemetryShip
 /-! # LungSpec.TelemetryOtlp: mapping `TelemetryEvent.Event` to OTLP/HTTP JSON `logRecords` (decision 0070, 0054 principle 4)
 
-UNWIRED: nothing in `impl/` imports this module yet (`Lung.SinkOtlp` wires it over `SinkClickHouse.Transport` in a subsequent step).
-
 OpenTelemetry (OTLP/HTTP JSON) is an export format at the edge, not lung's internal schema (decision 0070):
 * **Profile (`Cfg.ofProfile`)**: reads `telemetry.otlp` (`endpoint`, `service_name`, optional `bearer_env`, `timeout_ms`) from the host profile. Absent or `false` is OFF (`ok none`). No defaults of ours for any field (`docs/limits.md`: `timeout_ms` prevents a hung HTTP connection holding the exporter). `bearer_env`, when present and non-null, is validated with `TelemetryShip.isEnvVarName` (never a raw secret).
 * **OTLP/HTTP JSON `ExportLogsServiceRequest` (`exportLogsJson`, `encodeBatch`, `logsUrl`)**:
@@ -113,6 +111,64 @@ theorem logsUrl_eq (c : Cfg) :
 /-- Build the HTTP `Authorization: Bearer <token>` header line from a resolved credential. -/
 def bearerHeader (token : String) : String :=
   "Authorization: Bearer " ++ token
+
+/-- Build the optional HTTP `Authorization` header line from an optional resolved bearer token. -/
+def bearerHeaders (bearer : Option String) : String :=
+  match bearer with
+  | some tok => bearerHeader tok
+  | none => ""
+
+theorem bearerHeaders_none : bearerHeaders none = "" := rfl
+theorem bearerHeaders_some (tok : String) : bearerHeaders (some tok) = bearerHeader tok := rfl
+
+/-- Resolve the optional `bearer_env` credential from an environment lookup result, never embedding the secret value in a refusal. -/
+def resolveBearer (bearerEnv : Option String) (envVal : Option String) : Except Refusal (Option String) :=
+  match bearerEnv with
+  | none => .ok none
+  | some varName =>
+    match envVal with
+    | some tok =>
+      if tok.isEmpty then .error (.unsetEnv varName)
+      else .ok (some tok)
+    | none => .error (.unsetEnv varName)
+
+theorem resolveBearer_none (envVal : Option String) :
+    resolveBearer none envVal = .ok none := rfl
+
+theorem resolveBearer_no_secret (varName : String) (envVal : Option String) (r : Refusal)
+    (h : resolveBearer (some varName) envVal = .error r) :
+    r = .unsetEnv varName := by
+  unfold resolveBearer at h
+  cases envVal with
+  | none => injection h with h'; exact h'.symm
+  | some tok =>
+    by_cases ht : tok.isEmpty = true
+    · simp [ht] at h; exact h.symm
+    · simp [ht] at h
+
+#guard resolveBearer none none == .ok none
+#guard resolveBearer (some "OTLP_BEARER_TOKEN") none == .error (.unsetEnv "OTLP_BEARER_TOKEN")
+#guard resolveBearer (some "OTLP_BEARER_TOKEN") (some "") == .error (.unsetEnv "OTLP_BEARER_TOKEN")
+#guard resolveBearer (some "OTLP_BEARER_TOKEN") (some "secret") == .ok (some "secret")
+
+/-- Open plan for `Lung.SinkOtlp`: resolves `telemetry.otlp` from the host profile and any configured `bearer_env` via `getEnv` without deciding in `impl/`. -/
+def openPlanM {m : Type → Type} [Monad m] (prof : Json) (getEnv : String → m (Option String)) :
+    m (Except Refusal (Option (Cfg × Option String))) := do
+  match Cfg.ofProfile prof with
+  | .error r => pure (.error r)
+  | .ok none => pure (.ok none)
+  | .ok (some cfg) =>
+    let envVal ← match cfg.bearerEnv with
+      | none => pure none
+      | some varName => getEnv varName
+    match resolveBearer cfg.bearerEnv envVal with
+    | .error r => pure (.error r)
+    | .ok bearer => pure (.ok (some (cfg, bearer)))
+
+theorem openPlanM_absent {m : Type → Type} [Monad m] (getEnv : String → m (Option String)) :
+    openPlanM (Json.mkObj []) getEnv = pure (.ok none) := rfl
+
+
 
 /-! ## OTLP/HTTP JSON data model (`ExportLogsServiceRequest`) -/
 
@@ -294,6 +350,37 @@ def exportLogsJson (serviceName : String) (evs : List TelemetryEvent.Event) : Js
 /-- Encode a batch of `TelemetryEvent.Event` as a compact OTLP/HTTP JSON request body. -/
 def encodeBatch (serviceName : String) (evs : List TelemetryEvent.Event) : String :=
   (exportLogsJson serviceName evs).compress
+
+/-- Request payload prepared for a batch export; returns `none` when `evs` is empty. -/
+structure BatchRequest where
+  url : String
+  headers : String
+  body : String
+  timeoutMs : UInt32
+  deriving DecidableEq, BEq, Repr
+
+/-- Prepare an OTLP/HTTP JSON `POST` request for a batch of events, or `none` if the batch is empty. -/
+def prepareBatch (cfg : Cfg) (bearer : Option String) (evs : List TelemetryEvent.Event) : Option BatchRequest :=
+  if evs.isEmpty then
+    none
+  else
+    some {
+      url := logsUrl cfg
+      headers := bearerHeaders bearer
+      body := encodeBatch cfg.serviceName evs
+      timeoutMs := cfg.timeoutMs.toUInt32
+    }
+
+theorem prepareBatch_empty (cfg : Cfg) (bearer : Option String) :
+    prepareBatch cfg bearer [] = none := rfl
+
+theorem prepareBatch_nonempty (cfg : Cfg) (bearer : Option String) (e : TelemetryEvent.Event) (es : List TelemetryEvent.Event) :
+    prepareBatch cfg bearer (e :: es) = some {
+      url := logsUrl cfg
+      headers := bearerHeaders bearer
+      body := encodeBatch cfg.serviceName (e :: es)
+      timeoutMs := cfg.timeoutMs.toUInt32
+    } := rfl
 
 -- Non-vacuity witnesses across event kinds.
 private def sampleEvents : List TelemetryEvent.Event :=
