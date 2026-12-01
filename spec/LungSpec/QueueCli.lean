@@ -91,11 +91,14 @@ theorem exit_refused_example : (Err.refused "x").exit = 2 := rfl
 
 /-! ## The command line -/
 
-/-- The flags of `blocks`: resubmit an infrastructure block once (`--requeue`), the kinds that count as infrastructure (`--retry-kinds K1,K2`: none given means `Requeue.defaultRetryKinds`), and the operator's alert command (`--alert CMD`). All data: nothing here names a host, a project or a service. -/
+/-- The flags of `blocks`: resubmit an infrastructure block once (`--requeue`), the kinds that count as infrastructure (`--retry-kinds K1,K2`: none given means `Requeue.defaultRetryKinds`), the operator's alert command (`--alert CMD`), and optional operational-alert inputs (`--tick-events FILE`, `--hangs FILE`, `--silence-ms MS`). All data: nothing here names a host, a project or a service. -/
 structure BlocksOpts where
   requeue : Bool := false
   kinds : Option (List String) := none
   alert : Option String := none
+  tickEvents : Option String := none
+  hangs : Option String := none
+  silenceMs : Option Nat := none
   deriving Repr, DecidableEq
 
 /-- A command line read: one command, with its numbers already numbers. -/
@@ -138,7 +141,7 @@ def Cmd.word : Cmd → String
 /-- The verbs, in the usage text's order. -/
 def verbs : List String := ["send", "claim", "renew", "finish", "snapshot", "outcomes", "cancel", "release", "open", "close", "blocks", "fleet-view", "fleet-publish", "today-summary", "items-page", "health", "register", "providers", "steward-report", "decisions", "hosts", "project-init", "doctor", "ping"]
 
-def usageText : String := "usage: lung-queue send QUEUE ID [BODY_JSON] [DELAY_S] | claim QUEUE ID|- LEASE_S | renew QUEUE MSG GEN LEASE_S | finish QUEUE MSG GEN OUTCOME_JSON | snapshot QUEUE | outcomes QUEUE | cancel QUEUE ID | release QUEUE MSG | open QUEUE | close QUEUE | blocks CURSORFILE [--requeue] [--retry-kinds K1,K2] [--alert CMD] | fleet-view TENANT | fleet-publish TENANT | health [--human] [DAYS] | register [--json | import [SEED_JSON]] | providers [PROJECT | import FILE] | steward-report [PROJECT] | decisions [--json] [PROJECT] | decisions import FILE_OR_DIR | hosts [--json] [HOST_ID] | hosts import FILE | project-init FILE | doctor [--json] | ping (health: the fleet's health over the outcome rows of the last DAYS days (all of the record without DAYS) as one JSON document on standard output, or with --human as text: read-only; fleet-publish: the same view sent as one authenticated PUT to the host profile's fleet_ingest_url (the profile also names fleet_ingest_token_env, the NAME of the environment variable that holds the token, and fleet_publish_timeout_ms); an unchanged view is not sent again; exit 0 published or unchanged, 10 the edge refused it, 3 the edge is unreachable, 2 a refusal; fleet-view: the console's view of the live pool, one JSON document on standard output (the host profile must carry fleet_bucket_seconds, the trend bucket in seconds); blocks: the finished items of queue pool since the cursor in CURSORFILE, the blocked ones listed, exit 10 when there are any left for a person; a missing CURSORFILE means from now, so a first run is quiet; --requeue sends an infrastructure block again once; --alert runs CMD with the text on stdin when the exit would be 10, and a failed alert exits 11 and keeps the cursor)"
+def usageText : String := "usage: lung-queue send QUEUE ID [BODY_JSON] [DELAY_S] | claim QUEUE ID|- LEASE_S | renew QUEUE MSG GEN LEASE_S | finish QUEUE MSG GEN OUTCOME_JSON | snapshot QUEUE | outcomes QUEUE | cancel QUEUE ID | release QUEUE MSG | open QUEUE | close QUEUE | blocks CURSORFILE [--requeue] [--retry-kinds K1,K2] [--alert CMD] [--tick-events FILE] [--hangs FILE] [--silence-ms MS] | fleet-view TENANT | fleet-publish TENANT | health [--human] [DAYS] | register [--json | import [SEED_JSON]] | providers [PROJECT | import FILE] | steward-report [PROJECT] | decisions [--json] [PROJECT] | decisions import FILE_OR_DIR | hosts [--json] [HOST_ID] | hosts import FILE | project-init FILE | doctor [--json] | ping (health: the fleet's health over the outcome rows of the last DAYS days (all of the record without DAYS) as one JSON document on standard output, or with --human as text: read-only; fleet-publish: the same view sent as one authenticated PUT to the host profile's fleet_ingest_url (the profile also names fleet_ingest_token_env, the NAME of the environment variable that holds the token, and fleet_publish_timeout_ms); an unchanged view is not sent again; exit 0 published or unchanged, 10 the edge refused it, 3 the edge is unreachable, 2 a refusal; fleet-view: the console's view of the live pool, one JSON document on standard output (the host profile must carry fleet_bucket_seconds, the trend bucket in seconds); blocks: the finished items of queue pool since the cursor in CURSORFILE, the blocked ones listed, exit 10 when there are any left for a person; a missing CURSORFILE means from now, so a first run is quiet; --requeue sends an infrastructure block again once; --alert runs CMD with the text on stdin when the exit would be 10, and a failed alert exits 11 and keeps the cursor)"
 
 /-- A line the tool will not run. -/
 inductive Refusal where
@@ -160,18 +163,23 @@ theorem refusal_exit (r : Refusal) : r.exit = exitRefused := rfl
 /-- The words of a comma list, empty words dropped. -/
 def kindList (v : String) : List String := ((v.toList.splitOn ',').filter (· ≠ [])).map String.ofList
 
-/-- The flags of `blocks`, read left to right: each at most the way it is spelt, a flag that is not one of the three (or lacking its value) is a usage refusal. A later flag of the same name replaces an earlier one. -/
+def num (s : String) : Except Refusal Nat :=
+  match s.toNat? with
+  | some n => .ok n
+  | none => .error (.notNumber s)
+
+/-- The flags of `blocks`, read left to right: each at most the way it is spelt, a flag that is not one of the six (or lacking its value) is a usage refusal. A later flag of the same name replaces an earlier one. -/
 def parseBlocksFlags : List String → BlocksOpts → Except Refusal BlocksOpts
   | [], o => .ok o
   | "--requeue" :: rest, o => parseBlocksFlags rest { o with requeue := true }
   | "--retry-kinds" :: v :: rest, o => parseBlocksFlags rest { o with kinds := some (kindList v) }
   | "--alert" :: c :: rest, o => parseBlocksFlags rest { o with alert := some c }
+  | "--tick-events" :: p :: rest, o => parseBlocksFlags rest { o with tickEvents := some p }
+  | "--hangs" :: p :: rest, o => parseBlocksFlags rest { o with hangs := some p }
+  | "--silence-ms" :: n :: rest, o => do
+    let ms ← num n
+    parseBlocksFlags rest { o with silenceMs := some ms }
   | _, _ => .error .usage
-
-def num (s : String) : Except Refusal Nat :=
-  match s.toNat? with
-  | some n => .ok n
-  | none => .error (.notNumber s)
 
 /-- `hosts`'s words: `[--json] [HOST_ID] | import FILE`; anything else is a refusal. -/
 def parseHosts : List String → Except Refusal Cmd
@@ -448,11 +456,27 @@ theorem parse_open : parse ["open", "pool"] = .ok (.open_ "pool") := rfl
 theorem parse_close : parse ["close", "pool"] = .ok (.close "pool") := rfl
 theorem parse_blocks : parse ["blocks", "cur"] = .ok (.blocks "cur" {}) := rfl
 
-/-- The three flags, in any order. -/
-theorem parse_blocks_flags : parse ["blocks", "cur", "--alert", "notify", "--requeue", "--retry-kinds", "a,b"] = .ok (.blocks "cur" ⟨true, some ["a", "b"], some "notify"⟩) := rfl
+/-- The flags of `blocks`, in any order. -/
+theorem parse_blocks_flags : parse ["blocks", "cur", "--alert", "notify", "--requeue", "--retry-kinds", "a,b"] = .ok (.blocks "cur" ⟨true, some ["a", "b"], some "notify", none, none, none⟩) := rfl
 
-/-- A flag that is not one of the three, or lacks its value, is a usage refusal. -/
-theorem parse_blocks_bad : parse ["blocks", "cur", "--now"] = .error .usage ∧ parse ["blocks", "cur", "--alert"] = .error .usage := ⟨rfl, rfl⟩
+/-- The operational-alert flags (`--tick-events`, `--hangs`, `--silence-ms`), in any order alongside `--requeue`. -/
+theorem parse_blocks_telemetry_flags (n : Nat) (h : num "5000" = .ok n) :
+    parse ["blocks", "cur", "--silence-ms", "5000", "--hangs", "hangs.jsonl", "--tick-events", "ticks.jsonl", "--requeue"] =
+      .ok (.blocks "cur" ⟨true, none, none, some "ticks.jsonl", some "hangs.jsonl", some n⟩) := by
+  simp [parse, parseBlocksFlags, h, bind, Except.bind, pure, Except.pure]
+
+/-- A non-numeric `--silence-ms` value is refused, naming it. -/
+theorem parse_blocks_silence_not_number (h : "soon".toNat? = none) :
+    parse ["blocks", "cur", "--silence-ms", "soon"] = .error (.notNumber "soon") := by
+  simp [parse, parseBlocksFlags, num, h, bind, Except.bind]
+
+/-- A flag that is not one of the six, or lacks its value, is a usage refusal. -/
+theorem parse_blocks_bad :
+    parse ["blocks", "cur", "--now"] = .error .usage ∧
+    parse ["blocks", "cur", "--alert"] = .error .usage ∧
+    parse ["blocks", "cur", "--tick-events"] = .error .usage ∧
+    parse ["blocks", "cur", "--hangs"] = .error .usage ∧
+    parse ["blocks", "cur", "--silence-ms"] = .error .usage := ⟨rfl, rfl, rfl, rfl, rfl⟩
 /-- `fleet-view` takes exactly one word, the tenant. -/
 theorem parse_fleet_view : parse ["fleet-view", "t"] = .ok (.fleetView "t") ∧ parse ["fleet-view"] = .error .usage ∧ parse ["fleet-view", "a", "b"] = .error .usage := ⟨rfl, rfl, rfl⟩
 /-- `fleet-publish` takes exactly one word, the tenant. -/
