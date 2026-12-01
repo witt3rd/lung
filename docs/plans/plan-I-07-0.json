@@ -1,0 +1,57 @@
+{
+  "initiative_id": "1eb8bf56-a6ca-472e-873a-60c76ec2dd57",
+  "initiative_slug": "I-07",
+  "assessment": {
+    "current_state": "Slice 0 parts 1-8 are all landed on main: LungSpec.PlanState, pool/sql/plan.sql + pool/migrations/0001_plan_init.json, LungSpec.RegisterView + RegisterRun + lung-queue register, LungSpec.StewardWakes + enqueue_outcome_wake, pool/sql/steward_shadow.sql + LungSpec.StewardShadow + Lung.StewardShadow, LungSpec.StewardRun + Lung.Steward (lung-steward supporting both --shadow and live modes, plus auto-heal, plan import, and work_deliverables), and LungSpec.StewardAgreement + lung-queue steward-report + scripts/test_steward_report.sh. Looking across the remaining handover order in docs/studies/self-governance/handover.md: Duty 1 (register), Duty 2 (queue-feeding), Duty 3 (1x mechanical retry + incidents, though non-mechanical askOwner/circuitOpen card creation in asks is still only in shadow/report), and Duty 12 (steward_reports + owner inbox) are wired; Duty 4 (red_main revert/rescue), Duty 5 (HostRoll), Duty 7 (ScopeSweep wiring into steward), Duty 8 (ServiceDecl / onboard), and Duty 11 (ProviderFailover + AllowanceLedger wiring) remain unwired or un-specced.",
+    "rationale": "Advance the next handover duties after Slice 0 in small (~150-line), file-disjoint, branch-by-abstraction slices (unwired proved specs first, plus closing the remaining Slice 0 / Duty 3 gap on askOwner/circuitOpen persistence) without touching files owned by I-03 (PoolQueue.lean, StewardShadow.lean, StateVersion.lean, ServeRun.lean), I-04 (.land/areas.json, lakefile.lean), or I-06 (0011..0013 migrations, Doctor.lean, CharterDb, IdentityDb, AllowanceLedger). Specifically: (1) add unwired LungSpec.StewardAskPersist to turn StewardPlan.Ask (budgetMissing, circuitOpen, regressed) and proposeGoalChange into deduplicated 7-part lung.asks rows; (2) add unwired LungSpec.StewardRedMain for Duty 4 (triage red main / kept-patch rescue -> git revert + fix item + impact_outcome); (3) add unwired LungSpec.HostRoll for Duty 5 (canary-first host rolling over StatePort + cut=1 DecisionCard); (4) add unwired LungSpec.ServiceDecl for Duty 8 (idempotent lung-onboard project/charter/migration plan); (5) add unwired LungSpec.AllowanceWire for Duty 11 (bridging AllowanceLedger CAS + ProviderFailover.choose with shadow would_switch logging); and (6) add an offline process-boundary test scripts/test_steward_red_main.sh or unit conformance once wired (kept as unwired spec items first per decision 0081).",
+    "priorities": "P0: (1) LungSpec.StewardAskPersist (so Duty 3 circuitOpen / budgetMissing / regressed asks persist to lung.asks without duplicate re-asking); (2) LungSpec.StewardRedMain (Duty 4 red main revert + kept-patch rescue spec); (3) LungSpec.HostRoll (Duty 5 canary-first host roll spec). P1: (4) LungSpec.ServiceDecl (Duty 8 idempotent onboarding spec); (5) LungSpec.AllowanceWire (Duty 11 AllowanceLedger + ProviderFailover shadow-switch spec).",
+    "risks": "Worker sandboxes are offline and cannot run shadow-soak comparisons or roll hosts against live Postgres. All five items in this wave are new unwired spec modules in spec/LungSpec/ with zero file overlap against each other and zero overlap with active I-03/I-04/I-06 items; wiring them into Lung.Steward / Lung.PoolQueue / scripts/roll-host.sh follows in the next wave once these proved specs land."
+  },
+  "items": [
+    {
+      "slug": "i07-steward-ask-persist-spec",
+      "title": "The lung steward (I-07): add unwired LungSpec.StewardAskPersist spec to convert StewardPlan.Ask and proposeGoalChange into deduplicated 7-part lung.asks rows",
+      "files": [
+        "spec/LungSpec/StewardAskPersist.lean"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i07-steward-red-main-spec",
+      "title": "The lung steward (I-07): add unwired LungSpec.StewardRedMain spec for Duty 4 red-main revert, fix-item submission, and kept-patch rescue",
+      "files": [
+        "spec/LungSpec/StewardRedMain.lean"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i07-host-roll-spec",
+      "title": "The lung steward (I-07): add unwired LungSpec.HostRoll spec for Duty 5 canary-first fleet rolling with cut=1 DecisionCard and health verification",
+      "files": [
+        "spec/LungSpec/HostRoll.lean"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i07-service-decl-spec",
+      "title": "The lung steward (I-07): add unwired LungSpec.ServiceDecl spec for Duty 8 idempotent service onboarding and additive migration planning",
+      "files": [
+        "spec/LungSpec/ServiceDecl.lean"
+      ],
+      "deps": [],
+      "priority": 1
+    },
+    {
+      "slug": "i07-allowance-wire-spec",
+      "title": "The lung steward (I-07): add unwired LungSpec.AllowanceWire spec bridging AllowanceLedger CAS and ProviderFailover.choose with shadow would_switch logging",
+      "files": [
+        "spec/LungSpec/AllowanceWire.lean"
+      ],
+      "deps": [],
+      "priority": 1
+    }
+  ]
+}
