@@ -64,50 +64,30 @@ def callModel (e : Env) (req : LlmReq) : IO (List SEvent) := do
   let tEnd ← IO.monoNanosNow
   let wall := (← Std.Time.Timestamp.now).toMillisecondsSinceUnixEpoch.val.toNat
   e.stats.modify fun x => { x with lastEnd := tEnd, tools := .none, gateMs := 0 }
-  let numbers (reply : Option (Option VbmLlm.OpenAI.Usage × Nat)) (route : Option String) (pico : Option Nat) : IO Unit :=
-    note e (LungSpec.CallNumbers.callRec (Lung.Native.weigh e.lim) reply route pico sx.lastEnd tSend tEnd waitMs sx.gateMs wall sx.tools)
-  match result with
-  | .error err =>
-    numbers none none none
-    let (f, msg) := Lung.classifyError (toString err)
-    let out := providerFailed f msg
-    IO.eprintln out.say
-    pure out.events
-  | .ok parsed =>
-    match parsed with
-    | .error err =>
-      numbers none none none
-      let out := badReply (toString err)
-      IO.eprintln out.say
-      pure out.events
-    | .ok r =>
-      -- what the call cost, in picodollars, by the one function the money account uses (`SpendRun.callCost`); none where it cannot be known
-      let pico := match e.lim.spend with
-        | none => none
-        | some st => (LungSpec.SpendRun.callCost st (Lung.Spend.usageOf r.usage) r.reportedCost).toOption
-      numbers (some (r.usage, r.calls.size)) r.provider pico
-      -- the money account's own numbers (decision 0032): what the provider said the call used, and the cost it reported
-      e.stats.modify fun x => { x with lastUsage := r.usage, lastReported := r.reportedCost }
-      if let some line := driftNote e.model r.served then
-        e.stats.modify fun x => { x with drift := x.drift + 1 }
-        IO.eprintln line
-      if let some (pt, ct) := r.cache then
-        IO.eprintln (usageLine pt ct)
-        e.stats.modify fun x => { x with calls := x.calls + 1, prompt := x.prompt + pt, cached := x.cached + ct }
-      let cut := cutOff req r.finish
-      let native := admitCallsK e.outcomes req r.calls
-      -- the machine's calls: ids are its own; a call whose tool does not exist, or whose arguments do not parse or fit its schema, has args handle 0
-      -- (refused as bad arguments)
-      let base := (← e.calls.get).size
-      e.calls.modify (· ++ native)
-      let cs ← storeCalls (put e) e.tools base native
-      let payload ← put e (storedText (replyText req e.lim.ctxLimit r.content) native)
-      -- a reply the provider cut off is never a finish: the agent is told, as a steer ahead of the reply (`finish`), and carries on
-      let note ← (cutNote cut r.calls.size).mapM fun (line, text) => do IO.eprintln line; put e text
-      -- the model's reasoning, beside the chain and out of the context: a file by hash, then the record that names it (`LungSpec.ReasoningLog`); never a block, never read back
-      if let (some rc, some j) := (e.reasoning, e.journal) then Lung.Reasoning.record rc j r.reasoning (r.usage.bind (·.reasoningTokens))
-      -- the units the agent is charged are the units this call's record carries (`LungSpec.CallNumbers.acceptedWeight_reply`): the reply has no cost of its own
-      -- (`LungSpec.WireReply.Reply.cost`), so `finish` takes the weighing the record took, never the reply's zero
-      pure (finish payload (LungSpec.CallNumbers.acceptedWeight (Lung.Native.weigh e.lim) (some (r.usage, r.calls.size))) cs cut note)
+  let classified := result.mapError fun err => Lung.classifyError (toString err)
+  match planOutcome (Lung.Native.weigh e.lim) e.lim.spend e.model e.outcomes e.lim.ctxLimit req sx.lastEnd tSend tEnd waitMs sx.gateMs wall sx.tools classified with
+  | .failed callRecord say evs =>
+    note e callRecord
+    IO.eprintln say
+    pure evs
+  | .ok act =>
+    note e act.record
+    e.stats.modify fun x =>
+      { x with
+        lastUsage := act.lastUsage
+        lastReported := act.lastReported
+        drift := x.drift + if act.driftLine.isSome then 1 else 0
+        calls := x.calls + if act.cacheHit.isSome then 1 else 0
+        prompt := x.prompt + (act.cacheHit.map (·.1)).getD 0
+        cached := x.cached + (act.cacheHit.map (·.2)).getD 0 }
+    act.driftLine.forM IO.eprintln
+    act.usageLog.forM IO.eprintln
+    let base := (← e.calls.get).size
+    e.calls.modify (· ++ act.native)
+    let cs ← storeCalls (put e) e.tools base act.native
+    let payload ← put e act.storedText
+    let note ← act.cutNote.mapM fun (line, text) => do IO.eprintln line; put e text
+    if let (some rc, some j) := (e.reasoning, e.journal) then Lung.Reasoning.record rc j act.reasoning act.reasoningTokens
+    pure (finish payload act.weight cs act.cut note)
 
 end Lung.Interp
