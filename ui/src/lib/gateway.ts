@@ -575,12 +575,34 @@ export interface AskDetailData {
   updated_at: number;
 }
 
+export type KeyResultComparator = "<=" | ">=" | "==";
+export type KeyResultStatus = "met" | "on_track" | "at_risk" | "red";
+
+export interface GoalKeyResult {
+  kr_id: string;
+  metric_key: string;
+  label: string;
+  comparator: KeyResultComparator;
+  target: number;
+  current: number;
+  unit: string;
+  status: KeyResultStatus;
+  priority: number;
+}
+
+export interface ItemsCompletionSplit {
+  landed: number;
+  remaining: number;
+  blocked: number;
+}
+
 export interface GoalInitiativeSummary {
   initiative_id: string;
   slug: string;
   title: string;
   status: string;
   next_step: string;
+  items_split: ItemsCompletionSplit;
   priority: number;
 }
 
@@ -592,6 +614,8 @@ export interface GoalOverviewRow {
   metric: string;
   horizon: string;
   priority: number;
+  key_results: GoalKeyResult[];
+  items_split: ItemsCompletionSplit;
   initiatives: {
     total: number;
     by_status: Record<string, number>;
@@ -622,6 +646,7 @@ export interface GoalDetailInitiative {
   title: string;
   status: string;
   next_step: string;
+  items_split: ItemsCompletionSplit;
   waiting_on_kind: string;
   waiting_ask_id: string | null;
   priority: number;
@@ -657,6 +682,8 @@ export interface GoalDetailData {
     horizon: string;
     priority: number;
   };
+  key_results: GoalKeyResult[];
+  items_split: ItemsCompletionSplit;
   allocation: {
     active_workers: number;
     queued_items: number;
@@ -666,6 +693,7 @@ export interface GoalDetailData {
   initiatives: GoalDetailInitiative[];
   in_flight: GoalDetailInFlightItem[];
   waiting_items: GoalDetailWaitingItem[];
+  blocked_items: GoalDetailWaitingItem[];
 }
 
 export interface CausalityNodeRef {
@@ -1626,6 +1654,35 @@ function decodeAskOptions(raw: unknown): AskDetailOption[] {
   });
 }
 
+function decodeKeyResult(raw: unknown, label: string): GoalKeyResult {
+  if (!isObj(raw)) throw new GatewayError(502, "decode_error", `${label} invalid`);
+  const cmp = raw.comparator === ">=" || raw.comparator === "==" ? raw.comparator : "<=";
+  const st: KeyResultStatus =
+    raw.status === "met" || raw.status === "on_track" || raw.status === "at_risk" || raw.status === "red"
+      ? raw.status
+      : "at_risk";
+  return {
+    kr_id: typeof raw.kr_id === "string" ? raw.kr_id : asStr(raw.metric_key, `${label}.kr_id`),
+    metric_key: asStr(raw.metric_key, `${label}.metric_key`),
+    label: asStr(raw.label, `${label}.label`),
+    comparator: cmp,
+    target: asNum(raw.target, `${label}.target`),
+    current: asNum(raw.current, `${label}.current`),
+    unit: typeof raw.unit === "string" ? raw.unit : "",
+    status: st,
+    priority: typeof raw.priority === "number" ? raw.priority : 0,
+  };
+}
+
+function decodeItemsSplit(raw: unknown): ItemsCompletionSplit {
+  if (!isObj(raw)) return { landed: 0, remaining: 0, blocked: 0 };
+  return {
+    landed: typeof raw.landed === "number" && Number.isFinite(raw.landed) ? raw.landed : 0,
+    remaining: typeof raw.remaining === "number" && Number.isFinite(raw.remaining) ? raw.remaining : 0,
+    blocked: typeof raw.blocked === "number" && Number.isFinite(raw.blocked) ? raw.blocked : 0,
+  };
+}
+
 function decodeGoalsViewData(raw: unknown): GoalsViewData {
   if (!isObj(raw)) throw new GatewayError(502, "decode_error", "goals.v1 data must be object");
   const goals = asArr(raw.goals, "goals").map((entry, idx) => {
@@ -1647,9 +1704,13 @@ function decodeGoalsViewData(raw: unknown): GoalsViewData {
         title: asStr(it.title, "title"),
         status: asStr(it.status, "status"),
         next_step: asStr(it.next_step, "next_step"),
+        items_split: decodeItemsSplit(it.items_split),
         priority: asNum(it.priority, "priority"),
       };
     });
+    const key_results = Array.isArray(entry.key_results)
+      ? entry.key_results.map((kr, j) => decodeKeyResult(kr, `goals[${idx}].key_results[${j}]`))
+      : [];
     const alloc = entry.allocation;
     return {
       goal_id: asStr(entry.goal_id, `goals[${idx}].goal_id`),
@@ -1659,6 +1720,8 @@ function decodeGoalsViewData(raw: unknown): GoalsViewData {
       metric: typeof entry.metric === "string" ? entry.metric : "",
       horizon: typeof entry.horizon === "string" ? entry.horizon : "",
       priority: asNum(entry.priority, `goals[${idx}].priority`),
+      key_results,
+      items_split: decodeItemsSplit(entry.items_split),
       initiatives: {
         total: asNum(ini.total, `goals[${idx}].initiatives.total`),
         by_status,
@@ -1685,12 +1748,33 @@ function decodeGoalDepRef(raw: unknown, label: string): GoalDetailDependencyRef 
   };
 }
 
+function decodeGoalDetailItem(entry: unknown, label: string): GoalDetailWaitingItem {
+  if (!isObj(entry)) throw new GatewayError(502, "decode_error", `${label} invalid`);
+  return {
+    item_id: asStr(entry.item_id, `${label}.item_id`),
+    slug: asStr(entry.slug, `${label}.slug`),
+    title: typeof entry.title === "string" ? entry.title : "",
+    status: asStr(entry.status, `${label}.status`),
+    priority: asNum(entry.priority, `${label}.priority`),
+    initiative_slug: asOptStr(entry.initiative_slug, `${label}.initiative_slug`),
+    rests_on: asArr(entry.rests_on, `${label}.rests_on`).map((d, j) =>
+      decodeGoalDepRef(d, `${label}.rests_on[${j}]`),
+    ),
+    unlocks: asArr(entry.unlocks, `${label}.unlocks`).map((d, j) =>
+      decodeGoalDepRef(d, `${label}.unlocks[${j}]`),
+    ),
+  };
+}
+
 function decodeGoalDetailData(raw: unknown): GoalDetailData {
   if (!isObj(raw) || !isObj(raw.goal) || !isObj(raw.allocation)) {
     throw new GatewayError(502, "decode_error", "goal.v1 data malformed");
   }
   const g = raw.goal;
   const alloc = raw.allocation;
+  const key_results = Array.isArray(raw.key_results)
+    ? raw.key_results.map((kr, idx) => decodeKeyResult(kr, `key_results[${idx}]`))
+    : [];
   const initiatives = asArr(raw.initiatives, "initiatives").map((entry, idx) => {
     if (!isObj(entry)) throw new GatewayError(502, "decode_error", `initiatives[${idx}] invalid`);
     return {
@@ -1699,6 +1783,7 @@ function decodeGoalDetailData(raw: unknown): GoalDetailData {
       title: asStr(entry.title, `initiatives[${idx}].title`),
       status: asStr(entry.status, `initiatives[${idx}].status`),
       next_step: typeof entry.next_step === "string" ? entry.next_step : "",
+      items_split: decodeItemsSplit(entry.items_split),
       waiting_on_kind: typeof entry.waiting_on_kind === "string" ? entry.waiting_on_kind : "none",
       waiting_ask_id: asOptStr(entry.waiting_ask_id, `initiatives[${idx}].waiting_ask_id`),
       priority: asNum(entry.priority, `initiatives[${idx}].priority`),
@@ -1715,23 +1800,13 @@ function decodeGoalDetailData(raw: unknown): GoalDetailData {
       initiative_slug: asOptStr(entry.initiative_slug, `in_flight[${idx}].initiative_slug`),
     };
   });
-  const waiting_items = asArr(raw.waiting_items, "waiting_items").map((entry, idx) => {
-    if (!isObj(entry)) throw new GatewayError(502, "decode_error", `waiting_items[${idx}] invalid`);
-    return {
-      item_id: asStr(entry.item_id, `waiting_items[${idx}].item_id`),
-      slug: asStr(entry.slug, `waiting_items[${idx}].slug`),
-      title: typeof entry.title === "string" ? entry.title : "",
-      status: asStr(entry.status, `waiting_items[${idx}].status`),
-      priority: asNum(entry.priority, `waiting_items[${idx}].priority`),
-      initiative_slug: asOptStr(entry.initiative_slug, `waiting_items[${idx}].initiative_slug`),
-      rests_on: asArr(entry.rests_on, `waiting_items[${idx}].rests_on`).map((d, j) =>
-        decodeGoalDepRef(d, `waiting_items[${idx}].rests_on[${j}]`),
-      ),
-      unlocks: asArr(entry.unlocks, `waiting_items[${idx}].unlocks`).map((d, j) =>
-        decodeGoalDepRef(d, `waiting_items[${idx}].unlocks[${j}]`),
-      ),
-    };
-  });
+  const rawWaiting = asArr(raw.waiting_items, "waiting_items").map((entry, idx) =>
+    decodeGoalDetailItem(entry, `waiting_items[${idx}]`),
+  );
+  const waiting_items = rawWaiting.filter((item) => item.status !== "blocked");
+  const blocked_items = Array.isArray(raw.blocked_items)
+    ? raw.blocked_items.map((entry, idx) => decodeGoalDetailItem(entry, `blocked_items[${idx}]`))
+    : rawWaiting.filter((item) => item.status === "blocked");
   return {
     goal: {
       goal_id: asStr(g.goal_id, "goal.goal_id"),
@@ -1742,6 +1817,8 @@ function decodeGoalDetailData(raw: unknown): GoalDetailData {
       horizon: typeof g.horizon === "string" ? g.horizon : "",
       priority: asNum(g.priority, "goal.priority"),
     },
+    key_results,
+    items_split: decodeItemsSplit(raw.items_split),
     allocation: {
       active_workers: asNum(alloc.active_workers, "allocation.active_workers"),
       queued_items: asNum(alloc.queued_items, "allocation.queued_items"),
@@ -1751,6 +1828,7 @@ function decodeGoalDetailData(raw: unknown): GoalDetailData {
     initiatives,
     in_flight,
     waiting_items,
+    blocked_items,
   };
 }
 

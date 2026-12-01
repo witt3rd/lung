@@ -740,7 +740,7 @@ begin
        limit 1
      ),
      ini_rows as (
-       select i.initiative_id, i.goal_id, i.slug, i.title, i.status, i.next_step, i.priority
+       select i.initiative_id, i.goal_id, i.slug, i.title, i.status, i.next_step, i.waiting_on_kind, i.waiting_ask_id, i.priority
        from lung.initiatives i
        where $1
      ),
@@ -750,10 +750,24 @@ begin
        where $3
      ),
      goal_items as (
-       select i.goal_id, it.item_id, it.slug as item_slug, it.status as item_status
+       select i.goal_id, it.initiative_id, it.item_id, it.slug as item_slug, it.status as item_status
        from lung.items it
        join lung.initiatives i on i.initiative_id = it.initiative_id
        where $1 and $2
+     ),
+     ini_counts as (
+       select
+         gi.initiative_id,
+         count(*)::bigint as total_cnt,
+         count(*) filter (where gi.item_status = ''ready'')::bigint as ready_cnt,
+         count(*) filter (where gi.item_status = ''queued'')::bigint as queued_cnt,
+         count(*) filter (where gi.item_status = ''claimed'')::bigint as claimed_cnt,
+         count(*) filter (where gi.item_status = ''blocked'')::bigint as blocked_cnt,
+         count(*) filter (where gi.item_status = ''landed'')::bigint as landed_cnt,
+         count(*) filter (where gi.item_status = ''cancelled'')::bigint as cancelled_cnt,
+         count(*) filter (where gi.item_status in (''draft'', ''ready'', ''queued'', ''claimed''))::bigint as remaining_cnt
+       from goal_items gi
+       group by gi.initiative_id
      ),
      live_msgs as (
        select
@@ -876,10 +890,38 @@ begin
              ''slug'', ir.slug,
              ''title'', ir.title,
              ''status'', ir.status,
-             ''next_step'', ir.next_step,
+             ''next_step'', (
+               case
+                 when ir.status in (''completed'', ''abandoned'', ''paused'') then ''none''
+                 when ir.status = ''waiting_decision'' then ''wait_for_ask''
+                 when ir.status = ''blocked'' then
+                   case ir.waiting_on_kind
+                     when ''ask'' then ''wait_for_ask''
+                     when ''upstream_project'' then ''wait_for_upstream''
+                     else ''plan_items''
+                   end
+                 when ir.waiting_on_kind = ''ask'' or exists (
+                   select 1 from lung.asks a where a.ask_id = ir.waiting_ask_id and a.status = ''open''
+                 ) then ''wait_for_ask''
+                 when ir.waiting_on_kind = ''upstream_project'' then ''wait_for_upstream''
+                 when coalesce(ic.total_cnt, 0) = 0 then ''plan_items''
+                 when coalesce(ic.ready_cnt, 0) > 0 or coalesce(ic.queued_cnt, 0) > 0 then ''dispatch_ready''
+                 when coalesce(ic.claimed_cnt, 0) > 0 then ''verify_outcome''
+                 when coalesce(ic.blocked_cnt, 0) > 0 then ''plan_items''
+                 when (coalesce(ic.landed_cnt, 0) + coalesce(ic.cancelled_cnt, 0)) = coalesce(ic.total_cnt, 0) then
+                   case when coalesce(ic.landed_cnt, 0) > 0 then ''close'' else ''plan_items'' end
+                 else coalesce(nullif(ir.next_step, ''''), ''plan_items'')
+               end
+             ),
+             ''items_split'', jsonb_build_object(
+               ''landed'', coalesce(ic.landed_cnt, 0),
+               ''remaining'', coalesce(ic.remaining_cnt, 0),
+               ''blocked'', coalesce(ic.blocked_cnt, 0)
+             ),
              ''priority'', ir.priority
            ) order by ir.priority asc, ir.slug asc)
            from ini_rows ir
+           left join ini_counts ic on ic.initiative_id = ir.initiative_id
            where ir.goal_id = gr.goal_id
          ), ''[]''::jsonb)
        ),

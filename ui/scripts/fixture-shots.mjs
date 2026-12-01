@@ -140,6 +140,31 @@ const FIXTURES = {
           metric: "100% RC green",
           horizon: "Q4",
           priority: 0,
+          key_results: [
+            {
+              kr_id: "kr-1",
+              metric_key: "block_rate_pm",
+              label: "Block rate",
+              comparator: "<=",
+              target: 50,
+              current: 370,
+              unit: "permille",
+              status: "red",
+              priority: 0,
+            },
+            {
+              kr_id: "kr-2",
+              metric_key: "p50_tier1_seconds",
+              label: "Tier 1 p50",
+              comparator: "<=",
+              target: 60,
+              current: 18,
+              unit: "s",
+              status: "met",
+              priority: 1,
+            },
+          ],
+          items_split: { landed: 14, remaining: 3, blocked: 1 },
           initiatives: {
             total: 2,
             by_status: { active: 1, waiting_decision: 1 },
@@ -149,7 +174,8 @@ const FIXTURES = {
                 slug: "I-01",
                 title: "Monochrome quiet UI & fixture shots",
                 status: "active",
-                next_step: "Verify layout in headless Chromium",
+                next_step: "dispatch_ready",
+                items_split: { landed: 8, remaining: 2, blocked: 0 },
                 priority: 0,
               },
             ],
@@ -642,7 +668,12 @@ ${decisionsCss}
           <section class="panel">
             <div class="panel-head"><h2>OKR Ladder &amp; Smells</h2><span class="badge failure">\${sc.smells.length} structural smells</span></div>
             <div class="smells-strip"><button type="button" class="smell-chip"><span class="badge failure">unlinked_scope</span><span>Unlinked scope: scope-orphan</span></button></div>
-            <div class="okr-node"><div class="okr-goal-head"><span class="okr-goal-title">\${esc(g.title)}</span><span class="badge cost">$12.34 (24h)</span></div></div>
+            <div class="okr-node">
+              <div class="okr-goal-head"><span class="okr-goal-title">\${esc(g.title)}</span><span class="kpi-progress mono">\${g.items_split.landed} landed / \${g.items_split.remaining} remaining</span><span class="badge cost">$12.34 (24h)</span></div>
+              <div class="kr-pills">
+                \${(g.key_results || []).map(kr => \`<span class="badge \${kr.status === 'met' ? 'progress' : kr.status === 'on_track' ? 'running' : kr.status === 'at_risk' ? 'cost' : 'failure'}">\${esc(kr.label)} \${kr.unit === 'permille' ? Math.round(kr.current / 10) + '%' : kr.current + kr.unit} / &lt;\${kr.unit === 'permille' ? Math.round(kr.target / 10) + '%' : kr.target + kr.unit}</span>\`).join("")}
+              </div>
+            </div>
           </section>
           <section class="panel">
             <div class="panel-head"><h2>In Flight &amp; Live Worker Tail</h2><span class="badge running">\${d.in_flight.length} running</span></div>

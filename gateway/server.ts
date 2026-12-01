@@ -1471,10 +1471,24 @@ goal_inis as (
 ),
 goal_items as (
   select
-    it.item_id, it.slug, it.title, it.status, it.priority,
+    it.item_id, it.initiative_id, it.slug, it.title, it.status, it.priority,
     ini.slug as initiative_slug, ini.title as initiative_title
   from lung.items it
   join goal_inis ini on ini.initiative_id = it.initiative_id
+),
+ini_counts as (
+  select
+    gi.initiative_id,
+    count(*)::bigint as total_cnt,
+    count(*) filter (where gi.status = 'ready')::bigint as ready_cnt,
+    count(*) filter (where gi.status = 'queued')::bigint as queued_cnt,
+    count(*) filter (where gi.status = 'claimed')::bigint as claimed_cnt,
+    count(*) filter (where gi.status = 'blocked')::bigint as blocked_cnt,
+    count(*) filter (where gi.status = 'landed')::bigint as landed_cnt,
+    count(*) filter (where gi.status = 'cancelled')::bigint as cancelled_cnt,
+    count(*) filter (where gi.status in ('draft', 'ready', 'queued', 'claimed'))::bigint as remaining_cnt
+  from goal_items gi
+  group by gi.initiative_id
 ),
 live_q as (
   select
@@ -1540,7 +1554,41 @@ waiting_rows as (
       where d.depends_on_item_id = gi.item_id
     ), '[]'::jsonb) as unlocks
   from goal_items gi
-  where gi.status in ('draft', 'ready', 'queued', 'blocked')
+  where gi.status in ('draft', 'ready', 'queued')
+  order by gi.priority asc, gi.slug asc
+),
+blocked_rows as (
+  select
+    gi.item_id::text as item_id,
+    gi.slug,
+    split_part(gi.title, E'\n', 1) as title,
+    gi.status,
+    gi.priority,
+    gi.initiative_slug,
+    coalesce((
+      select jsonb_agg(jsonb_build_object(
+        'item_id', dep.item_id::text,
+        'slug', dep.slug,
+        'title', split_part(dep.title, E'\n', 1),
+        'status', dep.status
+      ) order by dep.priority asc, dep.slug asc)
+      from lung.item_deps d
+      join lung.items dep on dep.item_id = d.depends_on_item_id
+      where d.item_id = gi.item_id
+    ), '[]'::jsonb) as rests_on,
+    coalesce((
+      select jsonb_agg(jsonb_build_object(
+        'item_id', ds.item_id::text,
+        'slug', ds.slug,
+        'title', split_part(ds.title, E'\n', 1),
+        'status', ds.status
+      ) order by ds.priority asc, ds.slug asc)
+      from lung.item_deps d
+      join lung.items ds on ds.item_id = d.item_id
+      where d.depends_on_item_id = gi.item_id
+    ), '[]'::jsonb) as unlocks
+  from goal_items gi
+  where gi.status = 'blocked'
   order by gi.priority asc, gi.slug asc
 )
 select case
@@ -1555,6 +1603,26 @@ select case
         'metric', tg.metric,
         'horizon', tg.horizon,
         'priority', tg.priority
+      ),
+      'key_results', coalesce((
+        select jsonb_agg(jsonb_build_object(
+          'kr_id', kr.kr_id::text,
+          'metric_key', kr.metric_key,
+          'label', kr.label,
+          'comparator', kr.comparator,
+          'target', kr.target,
+          'current', kr.current,
+          'unit', kr.unit,
+          'status', kr.status,
+          'priority', kr.priority
+        ) order by kr.priority asc, kr.metric_key asc)
+        from lung.key_results kr
+        where kr.goal_id = tg.goal_id
+      ), '[]'::jsonb),
+      'items_split', jsonb_build_object(
+        'landed', (select count(*)::bigint from goal_items gi where gi.status = 'landed'),
+        'remaining', (select count(*)::bigint from goal_items gi where gi.status in ('draft', 'ready', 'queued', 'claimed')),
+        'blocked', (select count(*)::bigint from goal_items gi where gi.status = 'blocked')
       ),
       'allocation', jsonb_build_object(
         'active_workers', (select count(*)::bigint from in_flight_rows),
@@ -1575,15 +1643,44 @@ select case
           'slug', ini.slug,
           'title', ini.title,
           'status', ini.status,
-          'next_step', ini.next_step,
+          'next_step', (
+            case
+              when ini.status in ('completed', 'abandoned', 'paused') then 'none'
+              when ini.status = 'waiting_decision' then 'wait_for_ask'
+              when ini.status = 'blocked' then
+                case ini.waiting_on_kind
+                  when 'ask' then 'wait_for_ask'
+                  when 'upstream_project' then 'wait_for_upstream'
+                  else 'plan_items'
+                end
+              when ini.waiting_on_kind = 'ask' or exists (
+                select 1 from lung.asks a where a.ask_id = ini.waiting_ask_id and a.status = 'open'
+              ) then 'wait_for_ask'
+              when ini.waiting_on_kind = 'upstream_project' then 'wait_for_upstream'
+              when coalesce(ic.total_cnt, 0) = 0 then 'plan_items'
+              when coalesce(ic.ready_cnt, 0) > 0 or coalesce(ic.queued_cnt, 0) > 0 then 'dispatch_ready'
+              when coalesce(ic.claimed_cnt, 0) > 0 then 'verify_outcome'
+              when coalesce(ic.blocked_cnt, 0) > 0 then 'plan_items'
+              when (coalesce(ic.landed_cnt, 0) + coalesce(ic.cancelled_cnt, 0)) = coalesce(ic.total_cnt, 0) then
+                case when coalesce(ic.landed_cnt, 0) > 0 then 'close' else 'plan_items' end
+              else coalesce(nullif(ini.next_step, ''), 'plan_items')
+            end
+          ),
+          'items_split', jsonb_build_object(
+            'landed', coalesce(ic.landed_cnt, 0),
+            'remaining', coalesce(ic.remaining_cnt, 0),
+            'blocked', coalesce(ic.blocked_cnt, 0)
+          ),
           'waiting_on_kind', ini.waiting_on_kind,
           'waiting_ask_id', ini.waiting_ask_id::text,
           'priority', ini.priority
         ) order by ini.priority asc, ini.slug asc)
         from goal_inis ini
+        left join ini_counts ic on ic.initiative_id = ini.initiative_id
       ), '[]'::jsonb),
       'in_flight', coalesce((select jsonb_agg(to_jsonb(ifr)) from in_flight_rows ifr), '[]'::jsonb),
-      'waiting_items', coalesce((select jsonb_agg(to_jsonb(wr)) from waiting_rows wr), '[]'::jsonb)
+      'waiting_items', coalesce((select jsonb_agg(to_jsonb(wr)) from waiting_rows wr), '[]'::jsonb),
+      'blocked_items', coalesce((select jsonb_agg(to_jsonb(br)) from blocked_rows br), '[]'::jsonb)
     )
     from target_goal tg
   )

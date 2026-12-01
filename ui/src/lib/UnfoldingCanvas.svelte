@@ -40,6 +40,7 @@
   import MapRelView from "./MapRelView.svelte";
   import WorkerTailViewer from "./WorkerTailViewer.svelte";
   import { shortTaskTitle } from "./taskTitle";
+  import { completionPct, formatCompletionSummary, formatKrTarget, formatKrValue, formatNextStep, krStatusClass } from "./okr";
 
   export type ZoomLevel = "portfolio" | "project" | "initiative" | "work-unit";
   export type UtilitySection =
@@ -739,6 +740,7 @@
         <div class="okr-ladder">
           {#each sortedGoals as g (g.goal_id)}
             {@const pct = goalSharePct(g)}
+            {@const donePct = completionPct(g.items_split)}
             {@const linkedInis = initiativesList.filter((i) => i.goal_slug === g.slug)}
             <div class="okr-node">
               <div class="okr-goal-head">
@@ -748,20 +750,39 @@
                   <span class="okr-goal-title">{g.title}</span>
                 </button>
                 <div class="okr-goal-metrics muted">
-                  <span class="kpi-progress">{g.allocation.active_workers} workers ({pct}%)</span>
+                  <span class="kpi-progress mono">{formatCompletionSummary(g.items_split)}</span>
+                  <span>{g.allocation.active_workers} workers ({pct}%)</span>
                   <span class="kpi-cost mono">{formatPicoUsd(g.allocation.spend_24h_pico)} (24h)</span>
                   <span>{g.horizon || "ongoing"}</span>
                 </div>
               </div>
-              <div class="okr-bar" aria-label={`${pct}% share`}>
-                <div class="okr-bar-fill" style={`width: ${Math.max(0, Math.min(100, pct))}%`}></div>
+              {#if g.key_results.length > 0}
+                <div class="kr-pills" aria-label="Key Results">
+                  {#each g.key_results as kr (kr.kr_id)}
+                    <span
+                      class="badge kr-pill {krStatusClass(kr.status)}"
+                      title={`${kr.label}: ${formatKrValue(kr.current, kr.unit)} vs target ${formatKrTarget(kr)} (${kr.status})`}
+                    >
+                      <span class="kr-label">{kr.label}</span>
+                      <strong class="mono">{formatKrValue(kr.current, kr.unit)}</strong>
+                      <span class="kr-sep">/</span>
+                      <span class="mono">{formatKrTarget(kr)}</span>
+                    </span>
+                  {/each}
+                </div>
+              {/if}
+              <div class="okr-bar" aria-label={`${formatCompletionSummary(g.items_split)} (${donePct}%)`}>
+                <div class="okr-bar-fill" style={`width: ${donePct}%`}></div>
               </div>
               {#if g.initiatives.items.length > 0 || linkedInis.length > 0}
                 <div class="okr-children">
                   {#each g.initiatives.items as ini (ini.initiative_id)}
+                    {@const iniPct = completionPct(ini.items_split)}
+                    {@const nextLabel = formatNextStep(ini.next_step)}
                     <button
                       type="button"
                       class="okr-ini-chip"
+                      title={`${ini.title} — ${formatCompletionSummary(ini.items_split)}${nextLabel ? ` · Next: ${nextLabel}` : ""}`}
                       onclick={() => {
                         onSelectInitiative(ini.slug);
                         drawerInitiative = {
@@ -778,8 +799,21 @@
                       <span class="badge {ini.status === 'active' ? 'running' : ini.status === 'completed' ? 'progress' : 'cost'}">
                         {ini.status}
                       </span>
-                      <span>{ini.title}</span>
-                      <span class="muted mono">{ini.slug}</span>
+                      <span class="okr-ini-main">
+                        <span class="okr-ini-top">
+                          <span>{ini.title}</span>
+                          <span class="muted mono">{ini.slug}</span>
+                        </span>
+                        <span class="okr-ini-meta muted">
+                          <span class="mono">{formatCompletionSummary(ini.items_split)}</span>
+                          {#if nextLabel}
+                            <span>· next: {nextLabel}</span>
+                          {/if}
+                        </span>
+                        <span class="okr-ini-bar" aria-hidden="true">
+                          <span class="okr-ini-bar-fill" style={`width: ${iniPct}%`}></span>
+                        </span>
+                      </span>
                     </button>
                   {/each}
                 </div>
@@ -1357,6 +1391,56 @@
   }
   .okr-ini-chip:hover {
     border-color: var(--lung-border-strong);
+  }
+  .kr-pills {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+  .kr-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    font-size: 11px;
+    padding: 3px 9px;
+  }
+  .kr-label {
+    font-weight: 500;
+  }
+  .kr-sep {
+    opacity: 0.65;
+  }
+  .okr-ini-main {
+    display: grid;
+    gap: 3px;
+    text-align: left;
+    min-width: 0;
+  }
+  .okr-ini-top {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+  }
+  .okr-ini-meta {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+    font-size: 11px;
+    font-weight: 400;
+  }
+  .okr-ini-bar {
+    width: 100%;
+    height: 3px;
+    border-radius: 999px;
+    background: var(--lung-surface-muted);
+    overflow: hidden;
+  }
+  .okr-ini-bar-fill {
+    display: block;
+    height: 100%;
+    background: var(--lung-semantic-progress);
   }
   .briefs-grid {
     display: grid;

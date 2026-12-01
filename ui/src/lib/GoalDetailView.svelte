@@ -13,6 +13,7 @@
   import DecisionDrawer from "./DecisionDrawer.svelte";
   import IncidentDrawer from "./IncidentDrawer.svelte";
   import { shortTaskTitle } from "./taskTitle";
+  import { completionPct, formatCompletionSummary, formatKrTarget, formatKrValue, formatNextStep, krStatusClass } from "./okr";
 
   let {
     client,
@@ -88,6 +89,14 @@
 
   const headerGoal = $derived(detail?.goal ?? summary);
   const headerAlloc = $derived(detail?.allocation ?? summary?.allocation ?? null);
+  const headerKeyResults = $derived(detail?.key_results ?? summary?.key_results ?? []);
+  const headerSplit = $derived(detail?.items_split ?? summary?.items_split ?? null);
+  const activeWaitingItems = $derived((detail?.waiting_items ?? []).filter((item) => item.status !== "blocked"));
+  const historicalBlockedItems = $derived.by(() => {
+    if (!detail) return [];
+    if (detail.blocked_items.length > 0) return detail.blocked_items;
+    return detail.waiting_items.filter((item) => item.status === "blocked");
+  });
 </script>
 
 <div class="detail-stack">
@@ -120,6 +129,33 @@
             <p class="goal-metric"><span class="muted">Metric:</span> {headerGoal.metric}</p>
           {:else}
             <p class="goal-metric muted">No completion metric set.</p>
+          {/if}
+          {#if headerKeyResults.length > 0}
+            <div class="kr-pills" aria-label="Key Results">
+              {#each headerKeyResults as kr (kr.kr_id)}
+                <span
+                  class="badge kr-pill {krStatusClass(kr.status)}"
+                  title={`${kr.label}: ${formatKrValue(kr.current, kr.unit)} vs target ${formatKrTarget(kr)} (${kr.status})`}
+                >
+                  <span class="kr-label">{kr.label}</span>
+                  <strong class="mono">{formatKrValue(kr.current, kr.unit)}</strong>
+                  <span class="kr-sep">/</span>
+                  <span class="mono">{formatKrTarget(kr)}</span>
+                </span>
+              {/each}
+            </div>
+          {/if}
+          {#if headerSplit}
+            {@const goalDonePct = completionPct(headerSplit)}
+            <div class="goal-completion">
+              <div class="goal-completion-head">
+                <span class="muted">Completion</span>
+                <span class="kpi-progress mono">{formatCompletionSummary(headerSplit)} ({goalDonePct}%)</span>
+              </div>
+              <div class="completion-bar" aria-label={`${formatCompletionSummary(headerSplit)} (${goalDonePct}%)`}>
+                <div class="completion-bar-fill" style={`width: ${goalDonePct}%`}></div>
+              </div>
+            </div>
           {/if}
         </div>
         {#if headerAlloc}
@@ -162,6 +198,8 @@
       {:else}
         <ul class="detail-list">
           {#each detail.initiatives as ini (ini.initiative_id)}
+            {@const iniDonePct = completionPct(ini.items_split)}
+            {@const nextLabel = formatNextStep(ini.next_step)}
             <li>
               <button type="button" class="detail-row" onclick={() => openInitiative(ini)}>
                 <div class="row-left">
@@ -169,11 +207,17 @@
                   <div class="row-text">
                     <div class="row-title">{ini.title}</div>
                     <div class="muted mono">{ini.slug} · p{ini.priority}</div>
+                    <div class="ini-progress-wrap">
+                      <span class="muted mono">{formatCompletionSummary(ini.items_split)}</span>
+                      <span class="completion-bar ini-bar" aria-hidden="true">
+                        <span class="completion-bar-fill" style={`width: ${iniDonePct}%`}></span>
+                      </span>
+                    </div>
                   </div>
                 </div>
                 <div class="row-right muted">
-                  {#if ini.next_step && ini.next_step !== "none"}
-                    <span>Next: <strong class="next-val">{ini.next_step}</strong></span>
+                  {#if nextLabel}
+                    <span>Next: <strong class="next-val">{nextLabel}</strong></span>
                   {/if}
                   {#if ini.waiting_on_kind && ini.waiting_on_kind !== "none"}
                     <span class="badge warn">waiting: {ini.waiting_on_kind}</span>
@@ -219,15 +263,15 @@
       <div class="panel-head">
         <div>
           <h2>Waiting &amp; Ready Work</h2>
-          <p class="muted">Queued, ready, draft, or blocked work with upstream and downstream causality.</p>
+          <p class="muted">Active pending, ready, and draft work with upstream and downstream causality.</p>
         </div>
-        <span class="muted">{detail.waiting_items.length} items</span>
+        <span class="muted">{activeWaitingItems.length} items</span>
       </div>
-      {#if detail.waiting_items.length === 0}
-        <p class="muted">No waiting or ready items queued under this priority.</p>
+      {#if activeWaitingItems.length === 0}
+        <p class="muted">No active waiting or ready items queued under this priority.</p>
       {:else}
         <ul class="detail-list">
-          {#each detail.waiting_items as item (item.item_id)}
+          {#each activeWaitingItems as item (item.item_id)}
             <li class="waiting-card">
               <button type="button" class="waiting-head" onclick={() => openItem(item.item_id)}>
                 <span class="row-left">
@@ -281,6 +325,71 @@
         </ul>
       {/if}
     </section>
+
+    {#if historicalBlockedItems.length > 0}
+      <section class="panel" aria-label="Historical blocked items for this priority">
+        <div class="panel-head">
+          <div>
+            <h2>Historical Blocked Items</h2>
+            <p class="muted">Previously blocked work items separated from active waiting &amp; ready queues.</p>
+          </div>
+          <span class="badge failure">{historicalBlockedItems.length} blocked</span>
+        </div>
+        <ul class="detail-list">
+          {#each historicalBlockedItems as item (item.item_id)}
+            <li class="waiting-card">
+              <button type="button" class="waiting-head" onclick={() => openItem(item.item_id)}>
+                <span class="row-left">
+                  <span class="badge {iniBadgeClass(item.status)}">{item.status}</span>
+                  <span class="one-line">{shortTaskTitle(item.title) || item.slug}</span>
+                </span>
+                <span class="muted mono">{item.slug} · p{item.priority}</span>
+              </button>
+              {#if item.rests_on.length > 0 || item.unlocks.length > 0}
+                <div class="causality-rows">
+                  {#if item.rests_on.length > 0}
+                    <div class="causality-group">
+                      <span class="causality-label">Rests on</span>
+                      <div class="chip-wrap">
+                        {#each item.rests_on as dep (dep.item_id)}
+                          <button
+                            type="button"
+                            class="dep-chip"
+                            onclick={() => openItem(dep.item_id)}
+                            title={shortTaskTitle(dep.title) || dep.slug}
+                          >
+                            <span class="badge {iniBadgeClass(dep.status)}">{dep.status}</span>
+                            <span class="chip-title">{shortTaskTitle(dep.title) || dep.slug}</span>
+                          </button>
+                        {/each}
+                      </div>
+                    </div>
+                  {/if}
+                  {#if item.unlocks.length > 0}
+                    <div class="causality-group">
+                      <span class="causality-label">Unlocks</span>
+                      <div class="chip-wrap">
+                        {#each item.unlocks as ds (ds.item_id)}
+                          <button
+                            type="button"
+                            class="dep-chip"
+                            onclick={() => openItem(ds.item_id)}
+                            title={shortTaskTitle(ds.title) || ds.slug}
+                          >
+                            <span class="badge {iniBadgeClass(ds.status)}">{ds.status}</span>
+                            <span class="chip-title">{shortTaskTitle(ds.title) || ds.slug}</span>
+                          </button>
+                        {/each}
+                      </div>
+                    </div>
+                  {/if}
+                </div>
+              {/if}
+            </li>
+          {/each}
+        </ul>
+      </section>
+    {/if}
   {/if}
 </div>
 
@@ -520,5 +629,60 @@
     text-overflow: ellipsis;
     white-space: nowrap;
     max-width: 220px;
+  }
+  .kr-pills {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    margin-top: 2px;
+  }
+  .kr-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    font-size: 11px;
+    padding: 3px 9px;
+  }
+  .kr-label {
+    font-weight: 500;
+  }
+  .kr-sep {
+    opacity: 0.65;
+  }
+  .goal-completion {
+    display: grid;
+    gap: 4px;
+    margin-top: 4px;
+    max-width: 380px;
+  }
+  .goal-completion-head {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 10px;
+    font-size: 12px;
+  }
+  .completion-bar {
+    width: 100%;
+    height: 4px;
+    border-radius: 999px;
+    background: var(--lung-bg);
+    overflow: hidden;
+  }
+  .completion-bar-fill {
+    display: block;
+    height: 100%;
+    background: var(--lung-semantic-progress);
+  }
+  .ini-progress-wrap {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin-top: 2px;
+    font-size: 11px;
+  }
+  .ini-bar {
+    width: 84px;
+    height: 3px;
   }
 </style>
