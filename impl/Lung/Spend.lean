@@ -4,6 +4,7 @@ import LungSpec.JudgeRead
 import Lung.Judge
 import Lung.Durable
 import Lung.Breaker
+import VbmLlm.OpenAI.Response
 /-! # The run's money, enforced (decision 0032, part 3)
 
 `LungSpec.Spend` is the arithmetic (the account, the allowance, the fuse, `plan`, the truth table `resolve`),
