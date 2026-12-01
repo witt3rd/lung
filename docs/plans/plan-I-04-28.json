@@ -1,0 +1,51 @@
+{
+  "initiative_id": "daf76b5a-8ece-46cf-8498-57033e894a7c",
+  "initiative_slug": "I-04",
+  "assessment": {
+    "current_state": "Waves 0-4, 6-8, and 10-27 cover pure-Lean *Check.lean deletions (through JournalOpenCheck, MailboxCheck, PoolEventCheck, ProvenanceCheck, SetupPlanCheck, WorkStepsCheck, WireErrorCheck), pure-Lean selfTest removals from production modules (Native, Llm, Ports, Verifier, Store), LungSpec umbrella removals, dead/duplicate spec deletions (Basic, MemberPlan, MeshMigration, InPlace, Roles, RoleQueue, JnlRead, LogFile, Calls), RoleGuard/Fleetwork decoupling, boundary conformance extractions from InboxPort and Copilot, and .land/areas.json splits through dispatch-serve. Remaining on disk in agent-core: (1) pure-Lean oracle check impl/Lung/PairingCheck.lean (228L, zero IO.FS/IO.Process, zero reverse-importers outside Lung.Registry; compares LungSpec.Stored.render vs VbmLlm.OpenAI.render in memory); (2) inline conformance/selfTest definitions in production modules impl/Lung/Instances.lean (conformance + selfTest, 29L, while InstancesCheck.lean already exists) and impl/Lung/Native.lean (pure-Lean streamReply selfTest, 29L, zero IO.FS/IO.Process); and (3) 6 area-owned specs with zero agent-core reverse-importers still falling into agent-core in .land/areas.json (spec/LungSpec/ProviderEnv.lean, ProviderLaunch.lean, ProviderReaders.lean for work-launch; spec/LungSpec/JournalOpen.lean, CallProgress.lean for provider-limits; spec/LungSpec/MemoryObs.lean for agent-memory-instructions).",
+    "rationale": "Deleting PairingCheck.lean and Native.selfTest removes remaining pure-Lean oracle checks that re-assert proved/library render and stream-folding behavior without exercising any process or filesystem boundary. Moving Instances.conformance/selfTest out of production impl/Lung/Instances.lean into impl/Lung/InstancesCheck.lean finishes the boundary-conformance extraction from agent-core production modules alongside InboxPort and Copilot. Moving ProviderEnv/ProviderLaunch/ProviderReaders to work-launch, JournalOpen/CallProgress to provider-limits, and MemoryObs to agent-memory-instructions in .land/areas.json (chained after wave 27's i04-areas-json-move-dispatch-checks-and-pool-queue) prevents edits to those area-owned specs from triggering full agent-core rebuilds.",
+    "priorities": "P0: (1) delete pure-Lean oracle check impl/Lung/PairingCheck.lean; (2) remove pure-Lean selfTest from impl/Lung/Native.lean; (3) extract conformance/selfTest from impl/Lung/Instances.lean into impl/Lung/InstancesCheck.lean; and (4) move ProviderEnv, ProviderLaunch, ProviderReaders (work-launch), JournalOpen, CallProgress (provider-limits), and MemoryObs (agent-memory-instructions) out of agent-core in .land/areas.json.",
+    "risks": "Editing .land/areas.json concurrently with wave 27's i04-areas-json-move-dispatch-checks-and-pool-queue would cause a merge conflict; the explicit dep serializes it cleanly. PairingCheck.lean has zero reverse-importers outside Lung.Registry (scripts/gen-aggregates.sh updates Registry automatically); Native.selfTest has zero callers outside Lung.Registry; Instances.conformance/selfTest is self-contained and moves cleanly into InstancesCheck.lean."
+  },
+  "items": [
+    {
+      "slug": "i04-delete-pure-check-pairing",
+      "title": "Area split P0 (tests): delete pure-Lean oracle check impl/Lung/PairingCheck.lean",
+      "files": [
+        "impl/Lung/PairingCheck.lean"
+      ],
+      "deps": [],
+      "priority": 1
+    },
+    {
+      "slug": "i04-native-remove-selftest",
+      "title": "Area split P0 (Native): remove pure-Lean selfTest from impl/Lung/Native.lean",
+      "files": [
+        "impl/Lung/Native.lean"
+      ],
+      "deps": [],
+      "priority": 1
+    },
+    {
+      "slug": "i04-instances-extract-conformance",
+      "title": "Area split P0 (Instances): extract conformance/selfTest from impl/Lung/Instances.lean into impl/Lung/InstancesCheck.lean",
+      "files": [
+        "impl/Lung/Instances.lean",
+        "impl/Lung/InstancesCheck.lean"
+      ],
+      "deps": [],
+      "priority": 1
+    },
+    {
+      "slug": "i04-areas-json-move-provider-journal-memory-specs",
+      "title": "Area split P0 (.land/areas.json): move ProviderEnv/ProviderLaunch/ProviderReaders to work-launch, JournalOpen/CallProgress to provider-limits, and MemoryObs to agent-memory-instructions",
+      "files": [
+        ".land/areas.json"
+      ],
+      "deps": [
+        "i04-areas-json-move-dispatch-checks-and-pool-queue"
+      ],
+      "priority": 1
+    }
+  ]
+}
