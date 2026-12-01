@@ -1,0 +1,108 @@
+{
+  "initiative_id": "64e3d2f6-51b9-4263-880b-0726c9aa12e9",
+  "initiative_slug": "I-03",
+  "assessment": {
+    "current_state": "All 7 code-extraction items from plan-I-03-1.json (closure-debt prune, SinkOtlp, StewardShadow, PoolQueue.withSearchPath, Roles.crashAfter, Steward.readCommitMetaFromRepo, ServeMain.loadServeProfile) have landed on main. Current ClosureGate measurements show 0 deciding mass in lung-orchestrate, lung-dispatch, lung-steward, lung-protected, lung-judge-report, and lung-telemetry, leaving deciding glue in 4 shipped binaries: lung-queue (4339 deciding across 6 defs in impl/Lung/PoolQueue.lean: blocksWith 1043, providerPorts 640, probeDoctorDockerImages 1597, readDecisionPath 745, hangEventOfLine 211, readLines 103), lung-serve (4340 deciding across 2 defs in impl/Lung/ServeMain.lean: main 878, serve 3462), lung-work (9668 deciding: WorkMain.run 9028 + PoolQueue.providerPorts 640), and lung-agent (6976 deciding: Interp.callModel 3942 in impl/Lung/ModelCall.lean + 5 defs in impl/Lung/Llm.lean totaling 3034), plus skeleton (4504 deciding, non-shipped probe) and 16 trust-ledger gaps ('no written contract' / 'Test: none') in docs/trust-ledger.md + docs/trust-boundary.md.",
+    "rationale": "With 6 of 10 shipped binaries at 0 deciding mass and scripts/closure-deciding-debt.txt at 0 entries, the next wave burns down the remaining deciding glue in lung-queue, lung-serve, lung-work, and lung-agent plus the trust-ledger contract/test gaps in small (~150-line), file-disjoint, single-outcome slices. Note that I-06 owns spec/LungSpec/Doctor.lean (plan-I-06-0), so PoolQueue.lean's probeDoctorDockerImages is deferred or split cleanly without touching Doctor.lean; meanwhile HangEvent parsing, DecisionsRun path filtering, ProviderConfig SQL builders, PoolQueue.blocksWith exit/alert decision, ServeMain wake/profile decisions, ModelCall.callModel closing/numbers/result branching, Llm.watch/chatRawWatched/chatReplyWatched, and docs/trust-boundary.md + docs/trust-ledger.md are all disjoint from active I-04, I-06, I-07, I-08, and I-09 files. Also, scripts/scoreboard.sh cannot run offline if mise attempts a network check, so workers measure directly with `lake env lean --run scripts/ClosureGate.lean --module ... --entry ... --show DECIDING`.",
+    "priorities": "P0: (1) eliminate deciding glue in PoolQueue.lean (blocksWith, hangEventOfLine, readLines, readDecisionPath, providerPorts \u2014 dropping lung-queue from 4339 toward 0 deciding and removing PoolQueue.providerPorts from lung-work); (2) extract ServeMain.{main,serve} decisions into LungSpec.ServeRun / LungSpec.ServeRead (dropping lung-serve from 4340 to 0 deciding); (3) document the remaining written boundary contracts in docs/trust-boundary.md and docs/trust-ledger.md (closing the i03-trust-ledger-contracts gap). P1: (4) move Llm.{watch,chatRawWatched,chatReplyWatched,chatReplyW} decisions into LungSpec.CallProgress (3034 deciding in lung-agent); (5) move ModelCall.callModel decision branches into LungSpec.ModelPlan / LungSpec.Reply (3942 deciding in lung-agent); (6) decompose WorkMain.run decision branches into LungSpec.WorkRun / LungSpec.WorkSteps (9028 deciding in lung-work).",
+    "risks": "impl/Lung/PoolQueue.lean is touched by multiple PoolQueue items if not serialized, so the PoolQueue items use explicit `deps` chains to prevent merge conflicts across parallel workers. Similarly, LungSpec.Doctor.lean is owned by I-06 (i06-doctor-required-migrations-sync), so PoolQueue.probeDoctorDockerImages is excluded from this wave to avoid cross-initiative conflict. Moving impl/ decisions into LungSpec can slightly increase compiled exe-bytes via new initializers; workers report ClosureGate deciding/unspecified numbers and run `lake build` + Tier 1 without weakening any floor or gate."
+  },
+  "items": [
+    {
+      "slug": "i03-poolqueue-alerts-hang-spec",
+      "title": "Scores (I-03): move PoolQueue.hangEventOfLine and readLines parsing into LungSpec.Alerts (314 deciding nodes in lung-queue)",
+      "files": [
+        "spec/LungSpec/Alerts.lean",
+        "impl/Lung/PoolQueue.lean"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i03-poolqueue-decisions-path-spec",
+      "title": "Scores (I-03): move PoolQueue.readDecisionPath filtering into LungSpec.DecisionsRun (745 deciding nodes in lung-queue)",
+      "files": [
+        "spec/LungSpec/DecisionsRun.lean",
+        "impl/Lung/PoolQueue.lean"
+      ],
+      "deps": [
+        "i03-poolqueue-alerts-hang-spec"
+      ],
+      "priority": 0
+    },
+    {
+      "slug": "i03-poolqueue-provider-ports-spec",
+      "title": "Scores (I-03): move PoolQueue.providerPorts SQL query builders into LungSpec.ProviderConfig (640 deciding nodes in lung-queue and lung-work)",
+      "files": [
+        "spec/LungSpec/ProviderConfig.lean",
+        "impl/Lung/PoolQueue.lean"
+      ],
+      "deps": [
+        "i03-poolqueue-decisions-path-spec"
+      ],
+      "priority": 0
+    },
+    {
+      "slug": "i03-poolqueue-blocks-with-spec",
+      "title": "Scores (I-03): move PoolQueue.blocksWith exit/alert branching into LungSpec.BlocksProgram (1043 deciding nodes in lung-queue)",
+      "files": [
+        "spec/LungSpec/BlocksProgram.lean",
+        "impl/Lung/PoolQueue.lean"
+      ],
+      "deps": [
+        "i03-poolqueue-provider-ports-spec"
+      ],
+      "priority": 0
+    },
+    {
+      "slug": "i03-serve-main-decisions-spec",
+      "title": "Scores (I-03): move ServeMain.{main,serve} conn/wake/outcome decisions into LungSpec.ServeRun (4340 -> 0 deciding in lung-serve)",
+      "files": [
+        "spec/LungSpec/ServeRun.lean",
+        "impl/Lung/ServeMain.lean"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i03-trust-ledger-contracts",
+      "title": "Scores (I-03): document written boundary contracts for OS/CLI trust-ledger gaps in docs/trust-boundary.md and docs/trust-ledger.md",
+      "files": [
+        "docs/trust-boundary.md",
+        "docs/trust-ledger.md"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i03-llm-call-progress-spec",
+      "title": "Scores (I-03): move Llm.{watch,chatRawWatched,chatReplyWatched,chatReplyW} decisions into LungSpec.CallProgress (3034 deciding in lung-agent)",
+      "files": [
+        "spec/LungSpec/CallProgress.lean",
+        "impl/Lung/Llm.lean"
+      ],
+      "deps": [],
+      "priority": 1
+    },
+    {
+      "slug": "i03-model-call-plan-spec",
+      "title": "Scores (I-03): move Interp.callModel reply/error/cost branching into LungSpec.ModelPlan in spec/LungSpec/Reply.lean (3942 deciding in lung-agent)",
+      "files": [
+        "spec/LungSpec/Reply.lean",
+        "impl/Lung/ModelCall.lean"
+      ],
+      "deps": [],
+      "priority": 1
+    },
+    {
+      "slug": "i03-work-main-run-spec",
+      "title": "Scores (I-03): move WorkMain.run escalation/env/branching decisions into LungSpec.WorkRun (9028 deciding in lung-work)",
+      "files": [
+        "spec/LungSpec/WorkRun.lean",
+        "impl/Lung/WorkMain.lean"
+      ],
+      "deps": [],
+      "priority": 1
+    }
+  ]
+}
