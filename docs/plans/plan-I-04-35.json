@@ -1,0 +1,23 @@
+{
+  "initiative_id": "daf76b5a-8ece-46cf-8498-57033e894a7c",
+  "initiative_slug": "I-04",
+  "assessment": {
+    "current_state": "Waves 0-4, 6-8, and 10-34 cover pure-Lean *Check.lean deletions, pure-Lean selfTest removals/extractions, JailGolden grid trimming, Spend/Judge/Jnl umbrella removals, dead/duplicate Roles/LogFile spec deletions, and .land/areas.json splits through wave 34. Three area-owned spec modules with zero agent-core reverse-importers still fall into agent-core in .land/areas.json: (1) spec/LungSpec/Gateway.lean (171L, unwired gateway spec with zero reverse-importers, owned by gateway); (2) spec/LungSpec/ScopeMinimal.lean (57L, imported only by work-launch's ProviderResolve.lean); and (3) spec/LungSpec/HostCredentials.lean (106L, imported only by dispatch-serve's HostProfileDb.lean and work-launch's ProviderReaders.lean and ProviderResolve.lean).",
+    "rationale": "Moving Gateway.lean to gateway (and adding `LungSpec.Gateway` to gateway's lake build step so edits are still type-checked) and moving ScopeMinimal.lean and HostCredentials.lean out of agent-core (ScopeMinimal to work-launch; HostCredentials shared between dispatch-serve and work-launch, matching the existing test_work.sh shared-path pattern), serialized after wave 34's i04-w34-areas-json-move-dispatch-telemetry-memory-provider-orchestrate, eliminates the last area-owned spec modules from agent-core so edits to them no longer trigger full agent-core rebuilds.",
+    "priorities": "P0: move spec/LungSpec/Gateway.lean (to gateway) and spec/LungSpec/ScopeMinimal.lean / spec/LungSpec/HostCredentials.lean (to work-launch and dispatch-serve) out of agent-core in .land/areas.json.",
+    "risks": "Editing .land/areas.json concurrently with wave 34 would cause a merge conflict; explicit dep on i04-w34-areas-json-move-dispatch-telemetry-memory-provider-orchestrate serializes this item cleanly after wave 34. None of the 3 moved specs have any reverse-importers in agent-core once wave 34 lands."
+  },
+  "items": [
+    {
+      "slug": "i04-w35-areas-json-move-gateway-scope-hostcreds",
+      "title": "Area split P0 (.land/areas.json): move Gateway (gateway), ScopeMinimal (work-launch), and HostCredentials (dispatch-serve, work-launch) out of agent-core",
+      "files": [
+        ".land/areas.json"
+      ],
+      "deps": [
+        "i04-w34-areas-json-move-dispatch-telemetry-memory-provider-orchestrate"
+      ],
+      "priority": 1
+    }
+  ]
+}
