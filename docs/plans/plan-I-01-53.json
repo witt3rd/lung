@@ -1,0 +1,58 @@
+{
+  "initiative_id": "affacd6a-b02a-48a0-850d-156d82944825",
+  "initiative_slug": "I-01",
+  "assessment": {
+    "current_state": "All four hosts rolled on 2026-11-24. Since plan-I-01-50.json (16e00bf), LungSpec.Metrics.outRowOf (1c98f5d), QueueCli.BlocksOpts alert flags (875814a), Lung.PoolQueue.blocks alert wiring (2029caf), LungSpec.TelemetryHealth (216a92b), Lung.TelemetryHealth + Lung.TelemetryExe wiring (800ec6f), LungSpec.TelemetryBackup (918e4ca, unwired), and LungSpec.TelemetryOtlp (3645cb1, unwired) have landed. scripts/test_lean_free.sh still checks only 9 of the 13 Lean-free executables (omitting Lung.StewardExe, Lung.OrchestrateExe, Lung.Sim, and Lung.Footprint, which all pass ClosureGate --lean-free). Lung.TelemetryHealth has no offline process-boundary test script yet, Lung.PoolQueueCheck does not yet exercise blocks with --tick-events/--hangs/--silence-ms, and LungSpec.TelemetryBackup / LungSpec.TelemetryOtlp remain unwired.",
+    "rationale": "Factor the next wave of P0 diet release-path closure, telemetry implementation wiring, and offline process-boundary verification into five small (~150-line), file-disjoint, single-outcome items that do not touch scripts/gen-aggregates.sh, lakefile.lean, or .land/areas.json (preserving disjointness with I-04's pending waves 37-41 chain).",
+    "priorities": "P0: (1) lock down --lean-free enforcement across all remaining Lean-free executables (StewardExe, OrchestrateExe, Sim, Footprint) in scripts/test_lean_free.sh; (2) wire unwired telemetry specs into impl/ (Lung.TelemetryBackup + TelemetryExe, Lung.SinkOtlp); (3) add offline boundary verification for lung-telemetry health (scripts/test_telemetry_health.sh) and G5 operational alerts in Lung.PoolQueueCheck.",
+    "risks": "All five items touch completely disjoint file sets and avoid scripts/gen-aggregates.sh, lakefile.lean, and .land/areas.json. Note that impl/Lung/TelemetryBackup.lean and impl/Lung/SinkOtlp.lean will fall into agent-core until I-04's area-split chain lands and adds them to the telemetry area."
+  },
+  "items": [
+    {
+      "slug": "i01-binary-diet-gate-remaining-exes",
+      "title": "Binary diet P0 (Gate): enforce --lean-free on Lung.StewardExe, Lung.OrchestrateExe, Lung.Sim, and Lung.Footprint in scripts/test_lean_free.sh",
+      "files": [
+        "scripts/test_lean_free.sh"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i01-telemetry-backup-impl",
+      "title": "Telemetry P0 (Backup): implement Lung.TelemetryBackup and wire 'lung-telemetry backup' into Lung.TelemetryExe",
+      "files": [
+        "impl/Lung/TelemetryBackup.lean",
+        "impl/Lung/TelemetryExe.lean"
+      ],
+      "deps": [],
+      "priority": 1
+    },
+    {
+      "slug": "i01-telemetry-sink-otlp-impl",
+      "title": "Telemetry P0 (OTLP): implement Lung.SinkOtlp exporting TelemetryEvent batches over SinkClickHouse.Transport using LungSpec.TelemetryOtlp",
+      "files": [
+        "impl/Lung/SinkOtlp.lean"
+      ],
+      "deps": [],
+      "priority": 1
+    },
+    {
+      "slug": "i01-telemetry-health-boundary-test",
+      "title": "Telemetry P0 (Health): add offline process-boundary test scripts/test_telemetry_health.sh for 'lung-telemetry health'",
+      "files": [
+        "scripts/test_telemetry_health.sh"
+      ],
+      "deps": [],
+      "priority": 1
+    },
+    {
+      "slug": "i01-telemetry-g5-blocks-alerts-check",
+      "title": "Telemetry P0 (G5): exercise 'lung-queue blocks --tick-events --hangs --silence-ms' operational alerts in Lung.PoolQueueCheck",
+      "files": [
+        "impl/Lung/PoolQueueCheck.lean"
+      ],
+      "deps": [],
+      "priority": 2
+    }
+  ]
+}
