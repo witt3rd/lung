@@ -8,6 +8,8 @@ import Lung.Jnl
 import LungSpec.JsonBridge
 import LungSpec.OrchestrateMainRead
 import LungSpec.JudgeReport
+import LungSpec.JudgeRound
+import LungSpec.OrchJudge
 /-! # `lung-orchestrate`: one claimed task, driven by the orchestrator's machine
 
 The composition root of the orchestrated worker. It reads ONE typed JSON run spec (the claim writes it), builds the ports (the adopted worktree, the agent as `scripts/task`, the lander's two steps, no
