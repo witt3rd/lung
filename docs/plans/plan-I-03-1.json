@@ -1,0 +1,91 @@
+{
+  "initiative_id": "64e3d2f6-51b9-4263-880b-0726c9aa12e9",
+  "initiative_slug": "I-03",
+  "assessment": {
+    "current_state": "scripts/scoreboard.sh (11 binaries) and ClosureGate.lean are active in Tier 1 (reported, never gated per decision 0022). Current measurements on main show: lung-agent 69224 unspecified / 7063 deciding (7 defs: ModelCall.callModel, 5 in Llm, Roles.crashAfter), lung-orchestrate 12240 / 0 deciding, lung-dispatch 17658 / 297 deciding (PoolQueue.withSearchPath), lung-queue 18982 / 4636 deciding (7 defs in PoolQueue), lung-steward 12953 / 1423 deciding (PoolQueue.withSearchPath, StewardShadow.writeShadowProposal, Steward.readCommitMetaFromRepo), lung-work 28145 / 9965 deciding (WorkMain.run, PoolQueue.{withSearchPath,providerPorts}), lung-serve 31748 / 5180 deciding (ServeMain.{loadServeProfile,main,serve}, PoolQueue.withSearchPath), and lung-telemetry 3698 / 898 deciding (SinkOtlp.{mkHandle,openWith}). Meanwhile scripts/closure-deciding-debt.txt still holds 3 stale entries (Lung.CopilotNet.login, Lung.CopilotNet.mint, Lung.Verifier.observe), land-lean trust reports 16 gaps (mostly 'no written contract' OS/CLI entries), and land-lean ledger reports 30 proved / 35 partial / 8 open of 81 claims.",
+    "rationale": "With scripts/scoreboard.sh landed across all 11 shipped binaries, the highest-leverage G2 work is burning down deciding glue in impl/ modules and closing stale deciding-debt and trust-ledger gaps in small, file-disjoint (~150-line) slices. Factoring one spec-extraction item per impl/spec pair (SinkOtlp, StewardShadow, PoolQueue.withSearchPath, Roles.crashAfter, Steward.readCommitMetaFromRepo, ServeMain.loadServeProfile), plus pruning the 3 stale closure-deciding-debt.txt entries and writing the missing OS/CLI boundary contracts in docs/trust-boundary.md + docs/trust-ledger.md, lets all 8 items run in parallel without colliding with each other or with I-04's pending .land/areas.json / lakefile.lean / gen-aggregates.sh chain.",
+    "priorities": "P0: prune the 3 stale deciding-debt entries in scripts/closure-deciding-debt.txt (3 -> 0) and eliminate deciding glue in smaller/shared binaries first (SinkOtlp -> lung-telemetry to 0 deciding; StewardShadow.writeShadowProposal; PoolQueue.withSearchPath across 5 binaries). P1: extract deciding glue from Roles.crashAfter, Steward.readCommitMetaFromRepo, and ServeMain.loadServeProfile into LungSpec, and document the missing trust-boundary contracts in docs/trust-boundary.md / docs/trust-ledger.md.",
+    "risks": "Moving impl/ decisions into LungSpec can slightly increase compiled binary size (exe-bytes) via new LungSpec initializers; workers should check scripts/scoreboard.sh --check and only re-bank exe-bytes floors when approved or offset by removing deciding code. Keep edits strictly within each item's listed files to avoid colliding with I-04's pending area-split chain."
+  },
+  "items": [
+    {
+      "slug": "i03-closure-debt-prune-stale",
+      "title": "Scores (I-03): prune 3 stale entries in scripts/closure-deciding-debt.txt via ClosureGate --write-debt",
+      "files": [
+        "scripts/closure-deciding-debt.txt"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i03-sink-otlp-spec-decisions",
+      "title": "Scores (I-03): move SinkOtlp bearer/profile decisions into LungSpec.TelemetryOtlp (lung-telemetry 898 -> 0 deciding)",
+      "files": [
+        "spec/LungSpec/TelemetryOtlp.lean",
+        "impl/Lung/SinkOtlp.lean"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i03-steward-shadow-spec-decisions",
+      "title": "Scores (I-03): move ShadowProposal validation and var encoding into LungSpec.StewardShadow (539 deciding nodes)",
+      "files": [
+        "spec/LungSpec/StewardShadow.lean",
+        "impl/Lung/StewardShadow.lean"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i03-pool-queue-search-path-spec",
+      "title": "Scores (I-03): move PoolQueue.withSearchPath decision into LungSpec.StateVersion (297 deciding nodes across 5 binaries)",
+      "files": [
+        "spec/LungSpec/StateVersion.lean",
+        "impl/Lung/PoolQueue.lean"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i03-roles-crash-after-spec",
+      "title": "Scores (I-03): move Roles.crashAfter env parsing into LungSpec.RolesRead (87 deciding nodes in lung-agent)",
+      "files": [
+        "spec/LungSpec/RolesRead.lean",
+        "impl/Lung/Roles.lean"
+      ],
+      "deps": [],
+      "priority": 1
+    },
+    {
+      "slug": "i03-steward-commit-meta-spec",
+      "title": "Scores (I-03): move Steward.readCommitMetaFromRepo git output parsing into LungSpec.StewardRun (587 deciding nodes)",
+      "files": [
+        "spec/LungSpec/StewardRun.lean",
+        "impl/Lung/Steward.lean"
+      ],
+      "deps": [],
+      "priority": 1
+    },
+    {
+      "slug": "i03-serve-main-profile-spec",
+      "title": "Scores (I-03): move ServeMain.loadServeProfile path/JSON decision into LungSpec.ServeRun (543 deciding nodes)",
+      "files": [
+        "spec/LungSpec/ServeRun.lean",
+        "impl/Lung/ServeMain.lean"
+      ],
+      "deps": [],
+      "priority": 1
+    },
+    {
+      "slug": "i03-trust-ledger-contracts",
+      "title": "Scores (I-03): document written boundary contracts for OS/CLI trust-ledger gaps in docs/trust-boundary.md and docs/trust-ledger.md",
+      "files": [
+        "docs/trust-boundary.md",
+        "docs/trust-ledger.md"
+      ],
+      "deps": [],
+      "priority": 1
+    }
+  ]
+}
