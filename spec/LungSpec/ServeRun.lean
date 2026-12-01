@@ -577,6 +577,57 @@ def refusalLine (r : ServeRead.Refusal) : String := s!"dispatch: {r.text}"
 /-- A profile that does not decode. -/
 def profileRefusedLine (why : String) : String := s!"dispatch: {why}"
 
+/-! ## Loading the host profile -/
+
+/-- Which profile file to read, if any: `none` when the argument is empty or `"@db"` (load from the database), otherwise `some profilePath`. -/
+def profileFilePath? (profilePath : String) : Option String :=
+  if profilePath.isEmpty || profilePath == "@db" then none else some profilePath
+
+/-- Empty or `"@db"` selects database loading, never a file read. -/
+theorem profileFilePath?_db (p : String) (h : p = "" ∨ p = "@db") : profileFilePath? p = none := by
+  rcases h with rfl | rfl <;> simp [profileFilePath?]
+
+/-- Any non-empty path other than `"@db"` is read from disk verbatim. -/
+theorem profileFilePath?_file (p : String) (hne : p ≠ "") (hdb : p ≠ "@db") : profileFilePath? p = some p := by
+  simp [profileFilePath?, String.isEmpty, hne, hdb]
+
+example : profileFilePath? "" = none ∧ profileFilePath? "@db" = none ∧ profileFilePath? "/etc/host.json" = some "/etc/host.json" := by
+  decide +kernel
+
+/-- Format a database-loaded host profile (or its failure) for `lung-serve`. -/
+def dbProfileResult : Except String Json → Except String (Json × String)
+  | .ok prof => .ok (prof, prof.compress)
+  | .error err => .error (profileRefusedLine err)
+
+/-- A database profile keeps the decoded JSON alongside its compressed text. -/
+theorem dbProfileResult_ok (prof : Json) : dbProfileResult (.ok prof) = .ok (prof, prof.compress) := rfl
+
+/-- A database profile failure is formatted with `profileRefusedLine` (never silently turned into an empty profile). -/
+theorem dbProfileResult_error (err : String) : dbProfileResult (.error err) = .error (profileRefusedLine err) := rfl
+
+example : dbProfileResult (.ok (Json.mkObj [("id", "h1")])) = .ok (Json.mkObj [("id", "h1")], (Json.mkObj [("id", "h1")]).compress) := rfl
+example : dbProfileResult (.error "db down") = .error "dispatch: db down" := rfl
+
+/-- Decode a host profile read from `profilePath`; anything that is not JSON fails with `profileNotJson`. -/
+def fileProfileResult (profilePath profText : String) : Except String (Json × String) :=
+  match (Json.parse profText).toOption with
+  | some prof => .ok (prof, profText)
+  | none => .error (profileNotJson profilePath)
+
+/-- Valid JSON text from `path` returns the parsed JSON and the original text. -/
+theorem fileProfileResult_ok (path text : String) (prof : Json) (h : Json.parse text = .ok prof) :
+    fileProfileResult path text = .ok (prof, text) := by
+  simp [fileProfileResult, h, Except.toOption]
+
+/-- Invalid JSON text from `path` fails with `profileNotJson path` (never `null` or `{}`). -/
+theorem fileProfileResult_error (path text err : String) (h : Json.parse text = .error err) :
+    fileProfileResult path text = .error (profileNotJson path) := by
+  simp [fileProfileResult, h, Except.toOption]
+
+/-- Non-vacuity (`Json.parse` is a compiled parser the kernel does not unfold): `.ok` and `.error` both occur on `Except String Json`. -/
+example : (Except.ok Json.null : Except String Json).toOption = some Json.null := rfl
+example : (Except.error "bad" : Except String Json).toOption = none := rfl
+
 example : claimedLine "i9" 9 1 120 = "claimed i9 (message 9, delivery 1, lease 120s)" := rfl
 example : refusalLine (.missing "project") = "dispatch: the claim has no `project`" := rfl
 example : endedLine "i9" 0 = "SUPERVISED i9: the run ended (0)" := rfl

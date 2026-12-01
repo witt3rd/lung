@@ -170,19 +170,15 @@ def sweep (me : String) (prof : Json) (claimed : List String) : IO Unit := do
 def selfStart : IO String := do
   pure (LungSpec.ServeRun.startText (← readOpt "/proc/self/stat"))
 
-/-- Load the host profile for `lung-serve`: when `profilePath` is empty (or `"@db"`),
-load from Postgres `lung.host_profiles` via `Lung.HostProfileDb.loadRuntimeProfileFromDb` (fail closed);
-otherwise read the file at `profilePath`. -/
+/-- Load the host profile for `lung-serve`: `LungSpec.ServeRun.profileFilePath?` decides
+whether to load from Postgres `lung.host_profiles` (fail closed) or read `profilePath`,
+and `LungSpec.ServeRun.dbProfileResult` / `fileProfileResult` decode the result. -/
 def loadServeProfile (profilePath : String) : IO (Except String (Json × String)) := do
-  if profilePath.isEmpty || profilePath == "@db" then
-    match ← Lung.HostProfileDb.loadRuntimeProfileFromDb with
-    | .ok prof => pure (.ok (prof, prof.compress))
-    | .error err => pure (.error s!"dispatch: {err}")
-  else
-    let profText ← (try IO.FS.readFile profilePath catch _ => pure "")
-    match LungSpec.ServeTick.parseJson profText with
-    | some prof => pure (.ok (prof, profText))
-    | none => pure (.error (LungSpec.ServeRun.profileNotJson profilePath))
+  match LungSpec.ServeRun.profileFilePath? profilePath with
+  | none => pure (LungSpec.ServeRun.dbProfileResult (← Lung.HostProfileDb.loadRuntimeProfileFromDb))
+  | some path =>
+    let profText ← (try IO.FS.readFile path catch _ => pure "")
+    pure (LungSpec.ServeRun.fileProfileResult path profText)
 
 /-- Serve one tick. -/
 def serve (conn : Lung.PoolQueue.Conn) (paths : Lung.DispatchHost.Paths) (profilePath queue : String) (lease beat : Nat) : IO UInt32 := do
