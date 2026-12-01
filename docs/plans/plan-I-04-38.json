@@ -1,0 +1,23 @@
+{
+  "initiative_id": "daf76b5a-8ece-46cf-8498-57033e894a7c",
+  "initiative_slug": "I-04",
+  "assessment": {
+    "current_state": "Waves 0-4, 6-8, and 10-37 cover pure-Lean *Check.lean deletions, pure-Lean selfTest removals/extractions, JailGolden grid trimming, Spend/Judge/Jnl umbrella removals, dead/duplicate Roles/LogFile spec deletions, FinishCheck verifierLines deletion (landed), per-area Registry<Area>.lean / lung-check-<area> splitting, and .land/areas.json splits through wave 37. Six remaining area-owned files with zero agent-core consumers still fall into agent-core in .land/areas.json: (1) impl/Lung/FinishCheck.lean (55L, now purely testing provider-limits's Lung.Breaker.checkAt) and its golden scripts/golden/breaker.txt; (2) scripts/golden/openrouter-reasoning-plain.json and scripts/golden/openrouter-reasoning-stream.sse (read only by telemetry's impl/Lung/ReasoningCheck.lean); (3) scripts/golden/fleet_view.json and scripts/roll-host.sh (used only by dispatch-serve's test_fleet_view.sh and test_roll_host.sh); and (4) spec/LungSpec/Tenant.lean (200L, unwired tenant-isolation spec with zero reverse-importers).",
+    "rationale": "Moving FinishCheck.lean and scripts/golden/breaker.txt to provider-limits, the two openrouter-reasoning golden fixtures to telemetry, fleet_view.json and roll-host.sh to dispatch-serve, and Tenant.lean to agent-memory-instructions (chained after wave 37's i04-w37-areas-json-run-per-area-checks) completes the .land/areas.json partition for non-agent-core checks, goldens, scripts, and unwired specs so edits to them no longer trigger full agent-core rebuilds and FinishCheck runs in lung-check-provider-limits.",
+    "priorities": "P0: move impl/Lung/FinishCheck.lean, scripts/golden/breaker.txt, scripts/golden/openrouter-reasoning-plain.json, scripts/golden/openrouter-reasoning-stream.sse, scripts/golden/fleet_view.json, scripts/roll-host.sh, and spec/LungSpec/Tenant.lean out of agent-core into their owning areas in .land/areas.json.",
+    "risks": "Editing .land/areas.json concurrently with wave 37 would cause a merge conflict; explicit dep on i04-w37-areas-json-run-per-area-checks serializes this item cleanly after wave 37's per-area lung-check-<area> wiring."
+  },
+  "items": [
+    {
+      "slug": "i04-w38-areas-json-move-finishcheck-goldens-rollhost-tenant",
+      "title": "Area split P0 (.land/areas.json): move FinishCheck/breaker.txt (provider-limits), reasoning goldens (telemetry), fleet_view.json/roll-host.sh (dispatch-serve), and Tenant.lean (agent-memory-instructions) out of agent-core",
+      "files": [
+        ".land/areas.json"
+      ],
+      "deps": [
+        "i04-w37-areas-json-run-per-area-checks"
+      ],
+      "priority": 1
+    }
+  ]
+}
