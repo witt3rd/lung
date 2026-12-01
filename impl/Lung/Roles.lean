@@ -108,7 +108,7 @@ def printMetrics (env : Lung.Interp.Env) : IO Unit := do
   let x ← env.stats.get
   IO.eprintln s!"[metrics] model calls {x.calls}, prompt tokens {x.prompt}, cached {x.cached} ({LungSpec.RolesRead.cachedPercent x.prompt x.cached}%), explicit cache breaks {x.breaks}, model drift {x.drift}, store {(← env.store.get).size} records"
 
-def crashAfter : IO (Option Nat) := do pure ((← IO.getEnv "LUNG_CRASH_AFTER").bind String.toNat?)
+def crashAfter : IO (Option Nat) := do pure (LungSpec.RolesRead.crashAfterOf (← IO.getEnv "LUNG_CRASH_AFTER"))
 
 /-- The environment a run works in: the store, the tools, the journal, the limits and the switches. `intent` is the item's
 **INTENT** — the first message of the run, as it was given — which a money checkpoint hands to the decision model

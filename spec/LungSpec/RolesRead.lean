@@ -10,10 +10,11 @@ functions of typed data, so that the handler only reads the environment and move
 * `sessionOn`, `outcomesOf`: the session switch and the typed-outcome contract as one run reads them (on for every solo coder; a reviewer has neither);
 * `workdirOf`: the verifier's working directory (`LUNG_WORKDIR`, default `.`);
 * `initialReminders`: the no-finish reminder state a run starts in (none given);
-* `cachedPercent`: the share of the prompt tokens served from the cache, whole percent, 0 when there was no prompt.
+* `cachedPercent`: the share of the prompt tokens served from the cache, whole percent, 0 when there was no prompt;
+* `crashAfterOf`: the simulated-crash threshold (`LUNG_CRASH_AFTER`), `none` when unset or not a natural number.
 
 Proved, each beside a non-vacuity witness: `soloKit_iff`, `sessionOn_reviewer`, `sessionOn_iff`, `outcomesOf_reviewer`, `outcomesOf_solo`, `outcomesOf_off`, `workdirOf_unset`,
-`workdirOf_set`, `initialReminders_none`, `cachedPercent_zero_prompt`, `cachedPercent_le`.
+`workdirOf_set`, `initialReminders_none`, `cachedPercent_zero_prompt`, `cachedPercent_le`, `crashAfterOf_none`, `crashAfterOf_set`, `crashAfterOf_invalid`.
 
 Not proved: that `buildEnv` passes these values to the fields they are named for (`scripts/test_*.sh` runs the binary). -/
 namespace LungSpec.RolesRead
@@ -84,5 +85,24 @@ theorem cachedPercent_le (prompt cached : Nat) (h : cached ≤ prompt) : cachedP
   · omega
 
 example : cachedPercent 200 50 = 25 := by decide
+
+/-- The simulated-crash threshold from `LUNG_CRASH_AFTER`: a natural number when set and decimal, else `none`. -/
+def crashAfterOf (v : Option String) : Option Nat := v.bind String.toNat?
+
+theorem crashAfterOf_none : crashAfterOf none = none := rfl
+
+theorem crashAfterOf_set (s : String) (n : Nat) (h : s.toNat? = some n) :
+    crashAfterOf (some s) = some n := h
+
+theorem crashAfterOf_invalid (s : String) (h : s.toNat? = none) :
+    crashAfterOf (some s) = none := h
+
+example : crashAfterOf (some "3") = some 3 := crashAfterOf_set _ _ (Nat.toNat?_repr 3)
+example : crashAfterOf (some "x") = none := by
+  apply crashAfterOf_invalid
+  rw [← String.toNat?_toSlice, String.Slice.toNat?_eq_none_iff, Bool.eq_false_iff]
+  intro h
+  rw [String.Slice.isNat_iff] at h
+  simp at h
 
 end LungSpec.RolesRead
