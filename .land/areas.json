@@ -257,7 +257,8 @@
         "spec/LungSpec/DeploymentManifest.lean",
         "spec/LungSpec/GoalsProjection.lean",
         "spec/LungSpec/ScopeGraph.lean",
-        "scripts/test_roll_host.sh"
+        "scripts/test_roll_host.sh",
+        "spec/LungSpec/Chief.lean"
       ],
       "exclude": [
         "spec/LungSpec/PoolSession.lean"
@@ -386,7 +387,8 @@
         "scripts/test_provider_stall.sh",
         "scripts/test_stream.sh",
         "spec/LungSpec/JournalOpen.lean",
-        "spec/LungSpec/CallProgress.lean"
+        "spec/LungSpec/CallProgress.lean",
+        "scripts/test_call_progress.sh"
       ],
       "steps": [
         {
@@ -396,7 +398,7 @@
           "run": ".land/tool/bin/land-pin verify"
         },
         {
-          "run": "TIER1_CLEAN_CMD=\"bash -c\" scripts/tier1-clean \"command -v lake >/dev/null 2>&1 || eval \\\"$(mise env -s bash)\\\"; scripts/gen-aggregates.sh && lake build VbmSimd:static LeanJson:static VbmLlm LandLedger && lake build lung-agent && .land/tool/bin/run-tests-parallel scripts/test_breaker.sh scripts/test_cache_mark.sh scripts/test_journal_sig.sh scripts/test_limits.sh scripts/test_models.sh scripts/test_off_switch.sh scripts/test_percall.sh scripts/test_provider_stall.sh scripts/test_stream.sh\""
+          "run": "TIER1_CLEAN_CMD=\"bash -c\" scripts/tier1-clean \"command -v lake >/dev/null 2>&1 || eval \\\"$(mise env -s bash)\\\"; scripts/gen-aggregates.sh && lake build VbmSimd:static LeanJson:static VbmLlm LandLedger && lake build lung-agent && .land/tool/bin/run-tests-parallel scripts/test_breaker.sh scripts/test_cache_mark.sh scripts/test_call_progress.sh scripts/test_journal_sig.sh scripts/test_limits.sh scripts/test_models.sh scripts/test_off_switch.sh scripts/test_percall.sh scripts/test_provider_stall.sh scripts/test_stream.sh\""
         }
       ]
     },
@@ -682,7 +684,9 @@
         "spec/LungSpec/JournalOpen.lean",
         "spec/LungSpec/Money.lean",
         "spec/LungSpec/Tenant.lean",
-        "spec/LungSpec/CallProgress.lean"
+        "spec/LungSpec/CallProgress.lean",
+        "spec/LungSpec/Chief.lean",
+        "scripts/test_call_progress.sh"
       ],
       "steps": [
         {
