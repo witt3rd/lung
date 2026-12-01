@@ -1,0 +1,39 @@
+{
+  "initiative_id": "affacd6a-b02a-48a0-850d-156d82944825",
+  "initiative_slug": "I-01",
+  "assessment": {
+    "current_state": "All four hosts rolled on 2026-11-24. Since plan-I-01-53.json (d2a79c0), Lung.SinkOtlp (cc42c15), Lung.TelemetryBackup + Lung.TelemetryExe wiring (396e3f1), Lung.PoolQueueCheck G5 alerts check (2d23d6f), scripts/test_telemetry_health.sh (6ab2daa), Lung.TelemetryShip OTLP export wiring (b34c32a), and area moves for Calls/CallGuard (1ce6b29) have landed. Two gaps remain from the recent landings: (1) scripts/test_lean_free.sh still checks only 9 of the 13 Lean-free executables (omitting Lung.StewardExe, Lung.OrchestrateExe, Lung.Sim, and Lung.Footprint); (2) the newly landed 'lung-telemetry backup' and OTLP export in 'lung-telemetry ship' lack offline process-boundary test scripts in scripts/test_*.sh.",
+    "rationale": "Close out P0 diet release-path enforcement and offline process-boundary verification for the newly landed telemetry backup and OTLP export paths with three small (~150-line), file-disjoint, single-outcome items that do not touch scripts/gen-aggregates.sh, lakefile.lean, or .land/areas.json (preserving disjointness with I-04's pending waves 37-41 chain).",
+    "priorities": "P0: (1) enforce --lean-free on Lung.StewardExe, Lung.OrchestrateExe, Lung.Sim, and Lung.Footprint in scripts/test_lean_free.sh; (2) add offline process-boundary test scripts/test_telemetry_backup.sh for 'lung-telemetry backup'; (3) add offline process-boundary test scripts/test_telemetry_otlp.sh for OTLP export in 'lung-telemetry ship'.",
+    "risks": "All three items touch completely disjoint files and avoid scripts/gen-aggregates.sh, lakefile.lean, and .land/areas.json. Note that scripts/test_telemetry_backup.sh and scripts/test_telemetry_otlp.sh will fall into agent-core until I-04's area-split chain lands and moves them to the telemetry area."
+  },
+  "items": [
+    {
+      "slug": "i01-binary-diet-gate-remaining-exes",
+      "title": "Binary diet P0 (Gate): enforce --lean-free on Lung.StewardExe, Lung.OrchestrateExe, Lung.Sim, and Lung.Footprint in scripts/test_lean_free.sh",
+      "files": [
+        "scripts/test_lean_free.sh"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i01-telemetry-backup-boundary-test",
+      "title": "Telemetry P0 (Backup): add offline process-boundary test scripts/test_telemetry_backup.sh for 'lung-telemetry backup'",
+      "files": [
+        "scripts/test_telemetry_backup.sh"
+      ],
+      "deps": [],
+      "priority": 1
+    },
+    {
+      "slug": "i01-telemetry-otlp-boundary-test",
+      "title": "Telemetry P0 (OTLP): add offline process-boundary test scripts/test_telemetry_otlp.sh for OTLP export in 'lung-telemetry ship'",
+      "files": [
+        "scripts/test_telemetry_otlp.sh"
+      ],
+      "deps": [],
+      "priority": 1
+    }
+  ]
+}
