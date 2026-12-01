@@ -1,4 +1,9 @@
-import LungSpec
+import LungSpec.Codec
+import LungSpec.JnlRead
+import LungSpec.JournalDrive
+import LungSpec.JournalOpen
+import LungSpec.LogFile
+import LungSpec.System
 import VbmJournal
 import Lung.Sign
 /-! # The journal as a port, over the verified library (decision 0015, journal migration slice 3)
