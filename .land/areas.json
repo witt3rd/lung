@@ -385,7 +385,8 @@
         "scripts/test_percall.sh",
         "scripts/test_provider_stall.sh",
         "scripts/test_stream.sh",
-        "spec/LungSpec/JournalOpen.lean"
+        "spec/LungSpec/JournalOpen.lean",
+        "spec/LungSpec/CallProgress.lean"
       ],
       "steps": [
         {
@@ -680,7 +681,8 @@
         "spec/LungSpec/ProviderLaunch.lean",
         "spec/LungSpec/JournalOpen.lean",
         "spec/LungSpec/Money.lean",
-        "spec/LungSpec/Tenant.lean"
+        "spec/LungSpec/Tenant.lean",
+        "spec/LungSpec/CallProgress.lean"
       ],
       "steps": [
         {
