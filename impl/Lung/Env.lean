@@ -1,4 +1,5 @@
 import LungSpec.System
+import LungSpec.Actor
 import LungSpec.CallNumbers
 import LungSpec.Outcome
 import Lung.Llm
