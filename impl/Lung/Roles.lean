@@ -5,12 +5,23 @@ import Lung.Instructions
 import Lung.Jnl
 import Lung.CopilotNet
 import Lung.Memory
-import LungSpec.MemoryTools
-import LungSpec.MemoryRetain
-import LungSpec.RoleGuard
-import LungSpec.SessionRound
+import LungSpec.Actor
+import LungSpec.HostDrive
 import LungSpec.Instances
+import LungSpec.Instructions
+import LungSpec.MemoryRetain
+import LungSpec.MemoryTools
+import LungSpec.MemoryWiring
+import LungSpec.Outcome
+import LungSpec.Policy
+import LungSpec.Preamble
+import LungSpec.ReviewTool
+import LungSpec.RoleGuard
+import LungSpec.RoleSetup
 import LungSpec.RolesRead
+import LungSpec.SessionRound
+import LungSpec.System
+import LungSpec.WireRequest
 /-! # Roles are profiles (decision 0007)
 
 What a role is, built from the environment: its tool ports, its system text, its members, its door for messages from outside, the verifier's
