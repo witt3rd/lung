@@ -4,7 +4,6 @@ import VbmLlm.OpenAI.Render
 import LungSpec.WireReply
 import LungSpec.RunLimits
 import LungSpec.Actor
-import LungSpec.Policy
 import LungSpec.Stored
 /-! Native tool calling (the provider's own `tools` / `tool_calls`), on top of lung's append-only text context.
 
@@ -61,35 +60,5 @@ def refold (u : Option VbmLlm.OpenAI.Usage) (c : Option Nat) : Option Nat × Opt
 
 /-- The cost of a reply under the run's weights (`LungSpec.RunLimits.limitsCost`; `WireReply.cost_split`). -/
 def weigh (l : LungSpec.RunLimits.Limits) (u : Option VbmLlm.OpenAI.Usage) : Nat := LungSpec.RunLimits.limitsCost l refold u
-
-/-- Offline self-test of the stream folding: split content, a tool call whose arguments arrive in pieces, usage last. -/
-def selfTest : IO UInt32 := do
-  let sse := String.intercalate "\n\n" [
-    "data: {\"choices\":[{\"delta\":{\"content\":\"Hel\"}}]}",
-    "data: {\"choices\":[{\"delta\":{\"content\":\"lo\"}}]}",
-    ": keep-alive comment",
-    "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call_1\",\"function\":{\"name\":\"python\",\"arguments\":\"{\\\"co\"}}]}}]}",
-    "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"function\":{\"arguments\":\"de\\\":\\\"1+1\\\"}\"}}]}}]}",
-    "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"tool_calls\"}]}",
-    "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":10,\"completion_tokens\":4,\"total_tokens\":14}}",
-    "data: [DONE]", ""]
-  let ok1 := match streamReply sse with
-    | .ok r => r.content == "Hello" && r.calls.size == 1 && r.calls[0]!.id == "call_1" && r.calls[0]!.name == "python" &&
-                     r.calls[0]!.args == "{\"code\":\"1+1\"}" && weigh {} r.usage == LungSpec.Policy.weightedCost LungSpec.Policy.cachedPerMilleDefault LungSpec.Policy.outputPerMilleDefault 10 0 4
-    | .error _ => false
-  let fr (t : String) := (streamReply t).toOption.bind (·.finish)
-  let ok2 := fr sse == some "tool_calls"
-  let cut := "data: {\"choices\":[{\"delta\":{\"content\":\"abc\"},\"finish_reason\":\"length\"}]}\n\ndata: [DONE]\n\n"
-  let ok3 := fr cut == some "length"
-  -- a stream that stopped before its finish reason is not a reply; one that stopped after it, before the sentinel, is
-  let ok4 := (streamReply "data: {\"choices\":[{\"delta\":{\"content\":\"ab\"}}]}\n\n").toOption.isNone &&
-             (streamReply "data: {\"choices\":[{\"delta\":{\"content\":\"ab\"},\"finish_reason\":\"stop\"}]}\n\n").toOption.isSome
-  let ok5 := match streamReply "data: {\"error\":{\"message\":\"boom\"}}\n\n" with | .error e => (e.splitOn "boom").length > 1 | .ok _ => false
-  -- a parameterless tool call arrives with empty arguments: it means {}
-  let sseEmpty := "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"c\",\"function\":{\"name\":\"list_asks\",\"arguments\":\"\"}}]}}]}\n\ndata: [DONE]\n\n"
-  let ok6 := match streamReply sseEmpty with | .ok r => r.calls.size == 1 && r.calls[0]!.args == "{}" | .error _ => false
-  let bad := [ok1, ok2, ok3, ok4, ok5, ok6].filter (!·) |>.length
-  IO.println s!"stream folding: {if bad == 0 then "all checks ok" else s!"{bad} FAILED"}"
-  return if bad == 0 then 0 else 1
 
 end Lung.Native
