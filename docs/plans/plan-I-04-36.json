@@ -1,0 +1,23 @@
+{
+  "initiative_id": "daf76b5a-8ece-46cf-8498-57033e894a7c",
+  "initiative_slug": "I-04",
+  "assessment": {
+    "current_state": "Waves 0-4, 6-8, and 10-35 cover pure-Lean *Check.lean deletions, pure-Lean selfTest removals/extractions, JailGolden grid trimming, Spend/Judge/Jnl umbrella removals, dead/duplicate Roles/LogFile spec deletions, and .land/areas.json splits through wave 35. Five area-owned modules with zero agent-core reverse-importers still fall into agent-core in .land/areas.json: (1) impl/Lung/HostProfileDb.lean (73L, imported only by dispatch-serve's ServeMain.lean and work-launch's WorkMain.lean); (2) spec/LungSpec/BlocksProgram.lean (366L) and spec/LungSpec/StateVersion.lean (129L, both imported only by dispatch-serve's impl/Lung/PoolQueue.lean); (3) spec/LungSpec/PlanState.lean (1034L, imported only by dispatch-serve specs GoalsProjection, KeyResults, ProjectAdmission, ProjectInit, RegisterView, StewardAgreement, StewardRun, StewardWakes); and (4) spec/LungSpec/Addressing.lean (366L, imported only by dispatch-serve's AddressedRows/SendTool/StewardWakes, work-launch's LaunchRoute, and gateway's Gateway).",
+    "rationale": "Moving HostProfileDb.lean (shared between dispatch-serve and work-launch), BlocksProgram.lean, StateVersion.lean, and PlanState.lean (to dispatch-serve), and Addressing.lean (shared across dispatch-serve, work-launch, and gateway) out of agent-core in .land/areas.json, serialized after wave 35's i04-w35-areas-json-move-gateway-scope-hostcreds, eliminates the remaining non-agent-core spec and impl modules from agent-core so edits to them no longer trigger full agent-core rebuilds.",
+    "priorities": "P0: move impl/Lung/HostProfileDb.lean, spec/LungSpec/BlocksProgram.lean, spec/LungSpec/StateVersion.lean, spec/LungSpec/PlanState.lean, and spec/LungSpec/Addressing.lean out of agent-core in .land/areas.json.",
+    "risks": "Editing .land/areas.json concurrently with wave 35 would cause a merge conflict; explicit dep on i04-w35-areas-json-move-gateway-scope-hostcreds serializes this item cleanly after wave 35. None of the 5 moved modules have any reverse-importers in agent-core once waves 34-35 land."
+  },
+  "items": [
+    {
+      "slug": "i04-w36-areas-json-move-hostprofiledb-planstate-blocks-addressing",
+      "title": "Area split P0 (.land/areas.json): move HostProfileDb (dispatch-serve, work-launch), BlocksProgram/PlanState/StateVersion (dispatch-serve), and Addressing (dispatch-serve, work-launch, gateway) out of agent-core",
+      "files": [
+        ".land/areas.json"
+      ],
+      "deps": [
+        "i04-w35-areas-json-move-gateway-scope-hostcreds"
+      ],
+      "priority": 1
+    }
+  ]
+}
