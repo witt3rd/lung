@@ -4,7 +4,7 @@ import LungSpec.Requeue
 
 The client is a shell script that records its arguments and its stdin and answers with the stdout, stderr and exit code the test sets. Checked: the values go as `-v` variables and never into the SQL text; each verb reads its answer
 as the shell implementation did (`t`, `f` and nothing, a message id, the claim's JSON); the database being unreachable or refusing is decided by psql's EXIT CODE alone (an error text that says "could not connect" with exit 3 is a
-refusal, not an unreachable database); and the command line's exit codes are `pool/lung-q`'s. The suite shows it can fail: a port that flips a refused renewal, one that swaps the two kinds of failure, and a `blocks` that never advances the cursor, one that resubmits a retry again one whose alert never fails, one that still sends under `~retry`, and one that knows only one spelling of a retry are each caught. `blocks` (`LungSpec.BlockDigest`): a first run with no cursor file is quiet, a new block is exit 10 and named, the same look again is exit 0, a line that does not decode is counted and not fatal. `blocks --requeue` (`LungSpec.Requeue`): a `runFailed` block is sent again once, under `-retry` (a valid git reference component, checked by the real `git check-ref-format`), with its original body; the same run again sends nothing; a retry that blocks again under either spelling (`-retry`, and the old `~retry`), a `checksFailed` block and a block whose body cannot be read are left (exit 10); `--retry-kinds` replaces the kinds; `--alert` gets the text on stdin and a failing one is exit 11 with the cursor kept.
+refusal, not an unreachable database); and the command line's exit codes are `pool/lung-q`'s. The suite shows it can fail: a port that flips a refused renewal, one that swaps the two kinds of failure, and a `blocks` that never advances the cursor, one that resubmits a retry again one whose alert never fails, one that still sends under `~retry`, and one that knows only one spelling of a retry are each caught. `blocks` (`LungSpec.BlockDigest`): a first run with no cursor file is quiet, a new block is exit 10 and named, the same look again is exit 0, a line that does not decode is counted and not fatal. `blocks --requeue` (`LungSpec.Requeue`): a `runFailed` block is sent again once, under `-retry` (a valid git reference component, checked by the real `git check-ref-format`), with its original body; the same run again sends nothing; a retry that blocks again under either spelling (`-retry`, and the old `~retry`), a `checksFailed` block and a block whose body cannot be read are left (exit 10); `--retry-kinds` replaces the kinds; `--alert` gets the text on stdin and a failing one is exit 11 with the cursor kept; `--tick-events`, `--hangs`, and `--silence-ms` (`LungSpec.Alerts`) surface idle-with-ready-work, hung-tick, and silent-host alerts through `out` and `--alert` (exit 10 on alert, exit 11 on failing alert, exit 0 when quiet).
 The store's laws themselves (one winner, fencing, idempotent finish) are `pool/conformance.sh`'s, against a real Postgres. Test code: not part of what `lung-agent` executes. -/
 namespace Lung.PoolQueueCheck
 open Lean Lung.PoolQueue
@@ -268,6 +268,114 @@ def failures (blocks' : Conn → String → LungSpec.QueueCli.BlocksOpts → (St
     let (code, _) ← look c d { requeue := true, alert := some s!"touch {d}/ran" }
     if code != 0 || (← read s!"{d}/cursor") != "3500000 3" then note ("alert: failed on a digest that exits 0")
     if ← System.FilePath.pathExists s!"{d}/ran" then note ("alert: ran when nothing was left for a person")
+  -- operational alerts (G5): --tick-events, --hangs, --silence-ms
+  let tickLine (host : String) (t : Nat) (endKind : String) (claimable held claimed : Nat) : String :=
+    let itemFields := if endKind == "started" then "\"item\":1,\"msg\":7,\"gen\":1" else "\"item\":null,\"msg\":null,\"gen\":null"
+    s!"\{\"ev\":\"tick\",\"t\":{t},\"host\":\"{host}\",\"end\":\"{endKind}\",{itemFields},\"failing\":[],\"claimable\":{claimable},\"held\":{held},\"claimed\":{claimed}}"
+  let hangLine (host : String) (t pid phaseS : Nat) : String :=
+    s!"\{\"ev\":\"hang\",\"host\":\"{host}\",\"t\":{t},\"pid\":{pid},\"phaseS\":{phaseS}}"
+  -- 1. idleWithReadyWork via --tick-events
+  withFake quiet "" 0 fun c d => do
+    IO.FS.writeFile s!"{d}/cursor" "2500000 2"
+    IO.FS.writeFile s!"{d}/ticks.jsonl" (tickLine "h1" 1700000000000 "idle" 2 0 0 ++ "\n")
+    let (code, text) ← look c d { tickEvents := some s!"{d}/ticks.jsonl", alert := some s!"cat > {d}/op_alerted" }
+    if code != 10 then note (s!"op-alerts: idleWithReadyWork is not exit 10: {code}")
+    unless has text "alert: idleWithReadyWork host=h1 at=1700000000000 detail=2" do
+      note (s!"op-alerts: idleWithReadyWork line missing from output: {text}")
+    unless has (← read s!"{d}/op_alerted") "alert: idleWithReadyWork host=h1 at=1700000000000 detail=2" do
+      note ("op-alerts: idleWithReadyWork did not reach --alert stdin")
+  -- 2. hungTick via --hangs, and failing --alert exits 11
+  withFake quiet "" 0 fun c d => do
+    IO.FS.writeFile s!"{d}/cursor" "2500000 2"
+    IO.FS.writeFile s!"{d}/hangs.jsonl" (hangLine "h2" 1700000001000 42 120 ++ "\n")
+    let (code, text) ← look c d { hangs := some s!"{d}/hangs.jsonl" }
+    if code != 10 then note (s!"op-alerts: hungTick is not exit 10: {code}")
+    unless has text "alert: hungTick host=h2 at=1700000001000 detail=120" do
+      note (s!"op-alerts: hungTick line missing from output: {text}")
+    IO.FS.writeFile s!"{d}/cursor" "2500000 2"
+    let (codeFail, _) ← look c d { hangs := some s!"{d}/hangs.jsonl", alert := some "cat >/dev/null; exit 1" }
+    if codeFail != 11 then note (s!"op-alerts: failing --alert on hungTick is not exit 11: {codeFail}")
+  -- 3. silentHost via --tick-events + --silence-ms (old tick triggers; recent tick is quiet)
+  withFake quiet "" 0 fun c d => do
+    IO.FS.writeFile s!"{d}/cursor" "2500000 2"
+    IO.FS.writeFile s!"{d}/ticks_old.jsonl" (tickLine "h3" 1000 "started" 1 0 1 ++ "\n")
+    let (code, text) ← look c d { tickEvents := some s!"{d}/ticks_old.jsonl", silenceMs := some 60000 }
+    if code != 10 then note (s!"op-alerts: silentHost is not exit 10: {code}")
+    unless has text "alert: silentHost host=h3 at=" && has text "detail=1000" do
+      note (s!"op-alerts: silentHost line missing from output: {text}")
+    let nowMs := (← Std.Time.Timestamp.now).toMillisecondsSinceUnixEpoch.val.toNat
+    IO.FS.writeFile s!"{d}/cursor" "2500000 2"
+    IO.FS.writeFile s!"{d}/ticks_now.jsonl" (tickLine "h3" nowMs "started" 1 0 1 ++ "\n")
+    let (codeQuiet, textQuiet) ← look c d { tickEvents := some s!"{d}/ticks_now.jsonl", silenceMs := some 60000, alert := some s!"touch {d}/should_not_run" }
+    if codeQuiet != 0 then note (s!"op-alerts: recent tick with --silence-ms is not exit 0: {codeQuiet}")
+    if has textQuiet "alert:" then note (s!"op-alerts: recent tick emitted an alert: {textQuiet}")
+    if ← System.FilePath.pathExists s!"{d}/should_not_run" then note ("op-alerts: --alert ran when no operational alerts fired")
+  -- 4. CLI parsing and dispatch for --tick-events, --hangs, --silence-ms
+  withFake quiet "" 0 fun c d => do
+    IO.FS.writeFile s!"{d}/cursor" "2500000 2"
+    IO.FS.writeFile s!"{d}/ticks.jsonl" (tickLine "h1" 1000 "idle" 3 0 0 ++ "\n")
+    IO.FS.writeFile s!"{d}/hangs.jsonl" (hangLine "h2" 2000 99 75 ++ "\n")
+    let code ← cli c ["blocks", s!"{d}/cursor", "--tick-events", s!"{d}/ticks.jsonl", "--hangs", s!"{d}/hangs.jsonl", "--silence-ms", "60000", "--alert", s!"cat > {d}/cli_alerted"]
+    if code != 10 then note (s!"op-alerts cli: combined flags did not exit 10: {code}")
+    let alerted ← read s!"{d}/cli_alerted"
+    unless has alerted "idleWithReadyWork host=h1" && has alerted "hungTick host=h2" && has alerted "silentHost host=h1" do
+      note (s!"op-alerts cli: --alert did not receive all three alert kinds: {alerted}")
+    if (← cli c ["blocks", s!"{d}/cursor", "--silence-ms", "soon"]) != 2 then
+      note ("op-alerts cli: non-numeric --silence-ms is not exit 2")
+  -- operational alerts (G5): --tick-events, --hangs, --silence-ms
+  let tickLine (host : String) (t : Nat) (endKind : String) (claimable held claimed : Nat) : String :=
+    let itemFields := if endKind == "started" then "\"item\":1,\"msg\":7,\"gen\":1" else "\"item\":null,\"msg\":null,\"gen\":null"
+    s!"\{\"ev\":\"tick\",\"t\":{t},\"host\":\"{host}\",\"end\":\"{endKind}\",{itemFields},\"failing\":[],\"claimable\":{claimable},\"held\":{held},\"claimed\":{claimed}}"
+  let hangLine (host : String) (t pid phaseS : Nat) : String :=
+    s!"\{\"ev\":\"hang\",\"host\":\"{host}\",\"t\":{t},\"pid\":{pid},\"phaseS\":{phaseS}}"
+  -- 1. idleWithReadyWork via --tick-events
+  withFake quiet "" 0 fun c d => do
+    IO.FS.writeFile s!"{d}/cursor" "2500000 2"
+    IO.FS.writeFile s!"{d}/ticks.jsonl" (tickLine "h1" 1700000000000 "idle" 2 0 0 ++ "\n")
+    let (code, text) ← look c d { tickEvents := some s!"{d}/ticks.jsonl", alert := some s!"cat > {d}/op_alerted" }
+    if code != 10 then note (s!"op-alerts: idleWithReadyWork is not exit 10: {code}")
+    unless has text "alert: idleWithReadyWork host=h1 at=1700000000000 detail=2" do
+      note (s!"op-alerts: idleWithReadyWork line missing from output: {text}")
+    unless has (← read s!"{d}/op_alerted") "alert: idleWithReadyWork host=h1 at=1700000000000 detail=2" do
+      note ("op-alerts: idleWithReadyWork did not reach --alert stdin")
+  -- 2. hungTick via --hangs, and failing --alert exits 11
+  withFake quiet "" 0 fun c d => do
+    IO.FS.writeFile s!"{d}/cursor" "2500000 2"
+    IO.FS.writeFile s!"{d}/hangs.jsonl" (hangLine "h2" 1700000001000 42 120 ++ "\n")
+    let (code, text) ← look c d { hangs := some s!"{d}/hangs.jsonl" }
+    if code != 10 then note (s!"op-alerts: hungTick is not exit 10: {code}")
+    unless has text "alert: hungTick host=h2 at=1700000001000 detail=120" do
+      note (s!"op-alerts: hungTick line missing from output: {text}")
+    IO.FS.writeFile s!"{d}/cursor" "2500000 2"
+    let (codeFail, _) ← look c d { hangs := some s!"{d}/hangs.jsonl", alert := some "cat >/dev/null; exit 1" }
+    if codeFail != 11 then note (s!"op-alerts: failing --alert on hungTick is not exit 11: {codeFail}")
+  -- 3. silentHost via --tick-events + --silence-ms (old tick triggers; recent tick is quiet)
+  withFake quiet "" 0 fun c d => do
+    IO.FS.writeFile s!"{d}/cursor" "2500000 2"
+    IO.FS.writeFile s!"{d}/ticks_old.jsonl" (tickLine "h3" 1000 "started" 1 0 1 ++ "\n")
+    let (code, text) ← look c d { tickEvents := some s!"{d}/ticks_old.jsonl", silenceMs := some 60000 }
+    if code != 10 then note (s!"op-alerts: silentHost is not exit 10: {code}")
+    unless has text "alert: silentHost host=h3 at=" && has text "detail=1000" do
+      note (s!"op-alerts: silentHost line missing from output: {text}")
+    let nowMs := (← Std.Time.Timestamp.now).toMillisecondsSinceUnixEpoch.val.toNat
+    IO.FS.writeFile s!"{d}/cursor" "2500000 2"
+    IO.FS.writeFile s!"{d}/ticks_now.jsonl" (tickLine "h3" nowMs "started" 1 0 1 ++ "\n")
+    let (codeQuiet, textQuiet) ← look c d { tickEvents := some s!"{d}/ticks_now.jsonl", silenceMs := some 60000, alert := some s!"touch {d}/should_not_run" }
+    if codeQuiet != 0 then note (s!"op-alerts: recent tick with --silence-ms is not exit 0: {codeQuiet}")
+    if has textQuiet "alert:" then note (s!"op-alerts: recent tick emitted an alert: {textQuiet}")
+    if ← System.FilePath.pathExists s!"{d}/should_not_run" then note ("op-alerts: --alert ran when no operational alerts fired")
+  -- 4. CLI parsing and dispatch for --tick-events, --hangs, --silence-ms
+  withFake quiet "" 0 fun c d => do
+    IO.FS.writeFile s!"{d}/cursor" "2500000 2"
+    IO.FS.writeFile s!"{d}/ticks.jsonl" (tickLine "h1" 1000 "idle" 3 0 0 ++ "\n")
+    IO.FS.writeFile s!"{d}/hangs.jsonl" (hangLine "h2" 2000 99 75 ++ "\n")
+    let code ← cli c ["blocks", s!"{d}/cursor", "--tick-events", s!"{d}/ticks.jsonl", "--hangs", s!"{d}/hangs.jsonl", "--silence-ms", "60000", "--alert", s!"cat > {d}/cli_alerted"]
+    if code != 10 then note (s!"op-alerts cli: combined flags did not exit 10: {code}")
+    let alerted ← read s!"{d}/cli_alerted"
+    unless has alerted "idleWithReadyWork host=h1" && has alerted "hungTick host=h2" && has alerted "silentHost host=h1" do
+      note (s!"op-alerts cli: --alert did not receive all three alert kinds: {alerted}")
+    if (← cli c ["blocks", s!"{d}/cursor", "--silence-ms", "soon"]) != 2 then
+      note ("op-alerts cli: non-numeric --silence-ms is not exit 2")
   badR.get
 
 def sendF (c : Conn) (q id b : String) (d : Nat) : IO (Except Err (Option Nat)) := send c q id b d
@@ -305,6 +413,10 @@ def selfTest : IO UInt32 := do
   -- a verb that moves the cursor although the alert failed
   let lax (c : Conn) (f : String) (o : LungSpec.QueueCli.BlocksOpts) (out : String → IO Unit) : IO UInt32 := blocks c f o out (alertRun := fun _ _ => pure true)
   if (← failures lax renew sendF).isEmpty then IO.eprintln "[pool-queue] a blocks verb whose alert never fails passes (the suite cannot fail)"; bad := bad + 1
+  -- a verb that ignores operational-alert inputs (--tick-events / --hangs / --silence-ms)
+  let noOpAlerts (c : Conn) (f : String) (o : LungSpec.QueueCli.BlocksOpts) (out : String → IO Unit) : IO UInt32 :=
+    blocksWith LungSpec.Requeue.plan c f o out
+  if (← failures noOpAlerts renew sendF).isEmpty then IO.eprintln "[pool-queue] a blocks verb that ignores operational-alert inputs passes (the suite cannot fail)"; bad := bad + 1
   pure (if bad == 0 then 0 else 1)
 
 end Lung.PoolQueueCheck
