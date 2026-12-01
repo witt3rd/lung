@@ -49,6 +49,9 @@ scripts/test_steward_shadow.sh: .land/tool/lib/ran.sh bin:lung-queue bin:lung-st
 scripts/test_steward_wakes_wire.sh: .land/tool/lib/ran.sh bin:lung-queue bin:lung-steward pool/PGIMAGE pool/PGIMAGE.plain pool/migrations/0002_host_profiles.json pool/sql/lung.sql pool/sql/pgmq.sql pool/sql/plan.sql pool/sql/provider_config.sql pool/sql/steward_shadow.sql
 scripts/test_stream.sh: .land/tool/lib/ran.sh bin:lung-agent scripts/mock-serve.sh
 scripts/test_task.sh: .land/tool/lib/ran.sh AGENTS.md bin:lung-agent bin:lung-protected bin:lung-work scripts/git-hermetic.sh scripts/mock_llm.py scripts/task
+scripts/test_telemetry_backup.sh: .land/tool/lib/ran.sh bin:lung-telemetry
+scripts/test_telemetry_health.sh: .land/tool/lib/ran.sh bin:lung-telemetry
+scripts/test_telemetry_otlp.sh: .land/tool/lib/ran.sh bin:lung-telemetry bin:lung-work
 scripts/test_telemetry_ship.sh: .land/tool/lib/ran.sh bin:lung-telemetry
 scripts/test_ui_fixtures.sh: .land/tool/lib/ran.sh ui/STYLEGUIDE.md ui/UX_REVIEW_RUBRIC.md ui/scripts/fixture-shots.mjs ui/src/ ui/src/app.css
 scripts/test_work.sh: .land/tool/lib/ran.sh bin:lung-agent bin:lung-orchestrate bin:lung-work pool/repo-cache scripts/land-direct scripts/task scripts/validate
