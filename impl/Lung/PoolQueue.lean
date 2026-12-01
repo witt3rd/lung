@@ -320,10 +320,9 @@ private def readDecisionPath (path : String) : IO (Except String (List (String �
   let fp := System.FilePath.mk path
   if ← fp.isDir then
     try
-      let entries := ((← fp.readDir).qsort (·.fileName < ·.fileName)).toList
-      let wanted := entries.filter fun e => e.fileName.endsWith ".md" || e.fileName.endsWith ".json"
-      let pairs ← wanted.mapM fun e => do
-        let p := (fp / e.fileName).toString
+      let wanted := LungSpec.DecisionsRun.selectDecisionFiles ((← fp.readDir).toList.map (·.fileName))
+      let pairs ← wanted.mapM fun (name : String) => do
+        let p := (fp / name).toString
         pure (p, ← IO.FS.readFile p)
       pure (.ok pairs)
     catch _ => pure (.error s!"cannot read directory {path}")

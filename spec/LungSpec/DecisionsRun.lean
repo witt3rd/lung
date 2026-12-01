@@ -161,6 +161,14 @@ def parseMarkdownDecision (filePath content : String) (defaultScopeId : String :
   let _ ← encodeDecisionRecord r
   pure r
 
+/-- Whether a filename in a decisions directory is a supported decision file (`.md` or `.json`). -/
+def isDecisionFileName (name : String) : Bool :=
+  name.endsWith ".md" || name.endsWith ".json"
+
+/-- Filter and lexicographically sort decision filenames from a directory listing. -/
+def selectDecisionFiles (names : List String) : List String :=
+  sortBy (fun a b => decide (a ≤ b)) (names.filter isDecisionFileName)
+
 /-- Decode a list of `(filePath, content)` pairs (`.json` or `.md`) into a validated `ImportBundle`. -/
 def decodeImportFiles (files : List (String × String)) (defaultScopeId : String := projectUuid "default") : Except String ImportBundle := do
   if files.isEmpty then throw "no decision files found"
@@ -405,5 +413,41 @@ theorem witness_decisions_empty :
       (QueueCli.exitOk, [.queryDecisions none, .nowMs, .out (renderGatewayView "default" none 1763800000000 [])]) := by
   simp [runDecisions, decodeDbRows, tracePorts, StateT.run, bind, pure, StateT.bind, StateT.pure, modify, modifyGet, MonadStateOf.modifyGet, StateT.modifyGet]
   rfl
+
+/-- Every filename returned by `selectDecisionFiles` is a supported decision file (`.md` or `.json`). -/
+theorem selectDecisionFiles_all_supported (names : List String) :
+    ∀ f ∈ selectDecisionFiles names, isDecisionFileName f = true := by
+  intro f hf
+  rw [selectDecisionFiles, sortBy_mem] at hf
+  exact (List.mem_filter.1 hf).2
+
+private theorem string_le_totalPre : TotalPre (fun a b : String => decide (a ≤ b)) where
+  trans a b c hab hbc := by
+    simp only [decide_eq_true_eq] at *
+    exact String.le_trans hab hbc
+  total a b := by
+    simp only [Bool.or_eq_true, decide_eq_true_eq]
+    exact String.le_total a b
+
+/-- `selectDecisionFiles` is sorted lexicographically (`a ≤ b`). -/
+theorem selectDecisionFiles_sorted (names : List String) :
+    Sorted (fun a b : String => decide (a ≤ b)) (selectDecisionFiles names) :=
+  sortBy_sorted string_le_totalPre _
+
+/-- Witness for `selectDecisionFiles_all_supported` and `selectDecisionFiles_sorted`: non-decision files are dropped and `.md`/`.json` files are sorted. -/
+theorem witness_selectDecisionFiles :
+    selectDecisionFiles ["README.txt", "0002-b.md", "0001-a.json", "notes.org"] = ["0001-a.json", "0002-b.md"] := by
+  have hfilt : (["README.txt", "0002-b.md", "0001-a.json", "notes.org"].filter isDecisionFileName) =
+      ["0002-b.md", "0001-a.json"] := by decide +kernel
+  have hperm : (selectDecisionFiles ["README.txt", "0002-b.md", "0001-a.json", "notes.org"]).Perm
+      ["0001-a.json", "0002-b.md"] := by
+    rw [selectDecisionFiles, hfilt]
+    exact (sortBy_perm _ _).trans (by decide)
+  have hpair : (["0001-a.json", "0002-b.md"] : List String).Pairwise (fun a b => decide (a ≤ b) = true) := by decide
+  apply List.Perm.eq_of_pairwise (le := fun a b => decide (a ≤ b) = true) _
+    (selectDecisionFiles_sorted _) hpair hperm
+  intro x y _ _ hxy hyx
+  simp only [decide_eq_true_eq] at hxy hyx
+  exact String.le_antisymm hxy hyx
 
 end LungSpec.DecisionsRun
