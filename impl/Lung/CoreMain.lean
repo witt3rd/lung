@@ -10,10 +10,27 @@ import Lung.Instances
 import Lung.Judge
 import Lung.Route
 import Lung.Memory
+import LungSpec.System
+import LungSpec.Actor
+import LungSpec.Turn
+import LungSpec.Host
+import LungSpec.Codec
+import LungSpec.Policy
+import LungSpec.Outcome
+import LungSpec.CacheMark
+import LungSpec.Cli
+import LungSpec.CliPlan
+import LungSpec.RoleSetup
+import LungSpec.Instances
+import LungSpec.HostDrive
+import LungSpec.MemoryPlan
+import LungSpec.MemoryTools
 import LungSpec.MemoryWiring
 import LungSpec.MemoryRetain
+import LungSpec.RecoverPlan
 import LungSpec.SessionRound
 import LungSpec.CoreMainRead
+import LungSpec.CallTotals
 import LungSpec.ChatTrace
 /-! `lung-agent`: the interpreter over the proved machine, as an executable (decision 0007). One agent core; a role is a profile: a
 list of tool ports, a system text and a gate, chosen by `LUNG_ROLE` (`chief`, `steward`, or a solo coder). The machine is the same
