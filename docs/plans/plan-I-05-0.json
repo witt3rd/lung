@@ -1,0 +1,71 @@
+{
+  "initiative_id": "b8cb0601-95e5-49c3-87d5-8f3c456e963c",
+  "initiative_slug": "I-05",
+  "assessment": {
+    "current_state": "The telemetry spool (Lung.TelemetrySpool), ClickHouse HTTP sink (Lung.SinkClickHouse), shipper (lung-telemetry ship), and DDL/migrator (docs/telemetry/migrations/0001-events.sql, 0002-mv-definer.sql, lung-telemetry migrate) are built and active with the shipper on all four hosts, judge shadow on all four, and the ClickHouse store live. In spec/LungSpec/JournalEvents.lean, usage/roundEnd/outcome records project to typed events, while CallNumbers.Rec.gate (gatetime) and SEvent entries (gate_done, tool_done, llm_failed) still fall through to counted loss. Health reports (HealthReport/HealthRun) currently read only from Postgres lung.outcomes, and no spec or adapter exists yet for querying health from ClickHouse telemetry_run_rollups, running/verifying ClickHouse backups, or exporting via OTLP.",
+    "rationale": "Factor the four remaining I-05 deliverables (journal event kinds, health from the store, backup, OTLP) into small (~150-line), file-disjoint, single-outcome items following branch-by-abstraction (unwired spec/ modules first with proofs and witnesses, then impl/ adapters and CLI wiring). All new spec/LungSpec/Telemetry*.lean files match the existing telemetry area glob in .land/areas.json without touching lakefile.lean, scripts/gen-aggregates.sh, or .land/areas.json, avoiding any conflict with I-04 or I-01.",
+    "priorities": "P0: (1) enrich JournalEvents.lean to project gatetime, gate_done, tool_done, and llm_failed into typed TelemetryEvent kinds; (2) add unwired specs for TelemetryHealth (querying telemetry_run_rollups), TelemetryBackup (BACKUP/status), and TelemetryOtlp (OTLP/HTTP logRecords mapping); (3) wire SinkOtlp and 'lung-telemetry health' over SinkClickHouse.Transport.",
+    "risks": "File-disjointness is preserved across all 6 items and against pending I-01/I-04 waves. Adding new impl/ modules (SinkOtlp, TelemetryHealth) requires them to be imported by TelemetryExe.lean (for TelemetryHealth) or wired in a subsequent step so lake build lung-telemetry compiles them; schema compatibility with 0001-events.sql (e.g. telemetry_run_rollups columns and lung_reader SELECT-only privileges) must be preserved in TelemetryHealth."
+  },
+  "items": [
+    {
+      "slug": "i05-telemetry-journal-event-kinds",
+      "title": "Telemetry P0 (Journal): project gatetime, gate_done, tool_done, and llm_failed journal entries into typed TelemetryEvent kinds in LungSpec.JournalEvents",
+      "files": [
+        "spec/LungSpec/JournalEvents.lean"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i05-telemetry-health-store-spec",
+      "title": "Telemetry P0 (Health): add unwired LungSpec.TelemetryHealth spec for querying telemetry_run_rollups and decoding into HealthReport.Row",
+      "files": [
+        "spec/LungSpec/TelemetryHealth.lean"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i05-telemetry-backup-spec",
+      "title": "Telemetry P0 (Backup): add unwired LungSpec.TelemetryBackup spec for ClickHouse BACKUP statement planning and status decoding",
+      "files": [
+        "spec/LungSpec/TelemetryBackup.lean"
+      ],
+      "deps": [],
+      "priority": 1
+    },
+    {
+      "slug": "i05-telemetry-otlp-spec",
+      "title": "Telemetry P0 (OTLP): add unwired LungSpec.TelemetryOtlp spec mapping TelemetryEvent.Event to OTLP/HTTP JSON logRecords",
+      "files": [
+        "spec/LungSpec/TelemetryOtlp.lean"
+      ],
+      "deps": [],
+      "priority": 1
+    },
+    {
+      "slug": "i05-telemetry-otlp-adapter",
+      "title": "Telemetry P0 (OTLP): implement Lung.SinkOtlp HTTP/TLS adapter over LungSpec.TelemetryOtlp and SinkClickHouse.Transport",
+      "files": [
+        "impl/Lung/SinkOtlp.lean"
+      ],
+      "deps": [
+        "i05-telemetry-otlp-spec"
+      ],
+      "priority": 1
+    },
+    {
+      "slug": "i05-telemetry-health-store-wire",
+      "title": "Telemetry P0 (Health): implement Lung.TelemetryHealth and wire 'lung-telemetry health' subcommand in TelemetryExe",
+      "files": [
+        "impl/Lung/TelemetryHealth.lean",
+        "impl/Lung/TelemetryExe.lean"
+      ],
+      "deps": [
+        "i05-telemetry-health-store-spec"
+      ],
+      "priority": 1
+    }
+  ]
+}
