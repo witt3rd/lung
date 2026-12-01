@@ -104,7 +104,8 @@
         "impl/Lung/OrchestrateWorkspaceCheck.lean",
         "scripts/test_work.sh",
         "spec/LungSpec/OrchestrateWorkspacePlan.lean",
-        "impl/Lung/OrchestrateWorkspace.lean"
+        "impl/Lung/OrchestrateWorkspace.lean",
+        "spec/LungSpec/OrchestrateResume.lean"
       ],
       "steps": [
         {
@@ -238,7 +239,14 @@
         "scripts/test_steward_wakes_wire.sh",
         "impl/Lung/TelemetrySpool.lean",
         "impl/Lung/PoolQueue.lean",
-        "impl/Lung/HostProfileDb.lean"
+        "impl/Lung/HostProfileDb.lean",
+        "spec/LungSpec/Addressing.lean",
+        "spec/LungSpec/BlocksProgram.lean",
+        "spec/LungSpec/Metrics.lean",
+        "spec/LungSpec/PlanState.lean",
+        "spec/LungSpec/StateVersion.lean",
+        "spec/LungSpec/TickEvent.lean",
+        "spec/LungSpec/DeploymentManifest.lean"
       ],
       "exclude": [
         "spec/LungSpec/PoolSession.lean"
@@ -350,7 +358,6 @@
         "impl/Lung/Llm.lean",
         "impl/Lung/Models.lean",
         "impl/Lung/Sign.lean",
-        "impl/Lung/ClassifyTest.lean",
         "impl/Lung/FinishCheck.lean",
         "impl/Lung/JnlCheck.lean",
         "impl/Lung/SubstrateCheck.lean",
@@ -571,7 +578,6 @@
         "impl/Lung/Llm.lean",
         "impl/Lung/Models.lean",
         "impl/Lung/Sign.lean",
-        "impl/Lung/ClassifyTest.lean",
         "impl/Lung/DeploymentManifestCheck.lean",
         "impl/Lung/DispatchCheck.lean",
         "impl/Lung/DispatchHostCheck.lean",
@@ -634,7 +640,15 @@
         "impl/Lung/PoolQueue.lean",
         "impl/Lung/HostProfileDb.lean",
         "spec/LungSpec/OrchestrateWorkspacePlan.lean",
-        "impl/Lung/OrchestrateWorkspace.lean"
+        "impl/Lung/OrchestrateWorkspace.lean",
+        "spec/LungSpec/Addressing.lean",
+        "spec/LungSpec/BlocksProgram.lean",
+        "spec/LungSpec/Metrics.lean",
+        "spec/LungSpec/PlanState.lean",
+        "spec/LungSpec/StateVersion.lean",
+        "spec/LungSpec/TickEvent.lean",
+        "spec/LungSpec/DeploymentManifest.lean",
+        "spec/LungSpec/OrchestrateResume.lean"
       ],
       "steps": [
         {
