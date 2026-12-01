@@ -1,0 +1,21 @@
+{
+  "initiative_id": "daf76b5a-8ece-46cf-8498-57033e894a7c",
+  "initiative_slug": "I-04",
+  "assessment": {
+    "current_state": "Waves 0-4, 6-8, and 10-38 cover pure-Lean *Check.lean deletions, pure-Lean selfTest removals/extractions, JailGolden grid trimming, Spend/Judge/Jnl umbrella removals, dead/duplicate Roles/LogFile spec deletions, per-area Registry<Area>/lung-check-<area> splitting, and .land/areas.json splits through wave 38. One remaining pure-Lean oracle parity check sits inside impl/Lung/InstancesCheck.lean (123L): `oldToJson`, `oldOfJson`, `oldStop`, and `pinned` (lines 20-75) re-assert proved spec behaviour (`Instances.instance_roundtrip`, `Instances.stopVerdict_send_iff`, `VbmContext.excerpt`/`excerpt_fits`) against verbatim copies of old code, alongside the real filesystem/flock/inbox conformance suite (`collidingPair`, `conformance`, `selfTest`).",
+    "rationale": "Deleting `oldToJson`, `oldOfJson`, `oldStop`, and `pinned` from impl/Lung/InstancesCheck.lean (~56L) removes the remaining pure-Lean oracle parity check that re-asserts proved spec behaviour while preserving the real filesystem, OS flock, and directory inbox conformance tests (`collidingPair` and `conformance`).",
+    "priorities": "P0: delete `oldToJson`, `oldOfJson`, `oldStop`, and `pinned` from impl/Lung/InstancesCheck.lean, keeping `collidingPair`, `conformance`, and `selfTest`.",
+    "risks": "Minimal: `InstancesCheck.lean` was last modified in wave 28 (already landed on main) and is file-disjoint from all pending waves 29-38."
+  },
+  "items": [
+    {
+      "slug": "i04-w39-instances-check-drop-pinned-oracle",
+      "title": "Area split P0 (tests): delete pure-Lean pinned oracle parity check (oldToJson/oldOfJson/oldStop) from impl/Lung/InstancesCheck.lean, keeping FS conformance",
+      "files": [
+        "impl/Lung/InstancesCheck.lean"
+      ],
+      "deps": [],
+      "priority": 1
+    }
+  ]
+}
