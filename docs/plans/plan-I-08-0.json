@@ -1,0 +1,74 @@
+{
+  "initiative_id": "c6516f48-4288-4b36-8996-b8bdbb4edaf6",
+  "initiative_slug": "I-08",
+  "assessment": {
+    "current_state": "Self-healing design study (`docs/studies/self-healing/design.md`) and decision `docs/decisions/0078-failures-open-investigations.md` are landed on main, and `pool/migrations/0004_incidents_lineage.json` already provides baseline `lung.incidents` (4-status), `lung.incident_occurrences`, and `lung.item_lineage`. However, none of the six `0078` Lean specifications (`LungSpec.IncidentSignature`, `LungSpec.Incident`, `LungSpec.Triage`, `LungSpec.InvestigationBrief`, `LungSpec.AutonomyClass`, `LungSpec.Verify`) exist in `spec/LungSpec/` yet, and only manual `lung-queue blocks --requeue` (`LungSpec.Requeue` / `Lung.PoolQueue`) runs today. Note also that the transient transport failure (`CallProgress` / `RunFailedCause`) fix is already landed and deployed by I-01, while I-08 starts with the `0078` unwired spec-first slices (S1-S2) before Postgres/inbox wiring (S3).",
+    "rationale": "Per AGENTS.md (spec-first, branch-by-abstraction, no feature flags) and `docs/studies/self-healing/design.md` \u00a710.3 (Slices S1 and S2), the next offline, file-disjoint (~150-line) wave lands the six proved, unwired `LungSpec` modules with non-vacuity witnesses: S1 (`LungSpec.IncidentSignature` and `LungSpec.Incident`) and S2 (`LungSpec.Triage`, `LungSpec.InvestigationBrief`, `LungSpec.AutonomyClass`, and `LungSpec.Verify`). Keeping each module in its own new `spec/LungSpec/*.lean` file avoids touching `lakefile.lean` (since `LungSpec` globs `andSubmodules `LungSpec`), `.land/areas.json` (serialized under I-04), or `PoolQueue.lean` / `StewardRun.lean` (active under I-03), while giving S3 (Postgres 8-state incident schema + `outcomeWake` triage inbox wiring) a verified foundation.",
+    "priorities": "P0 (Wave 1, S1): land `LungSpec.IncidentSignature` (total deterministic `signatureOf` over typed fields, ignoring prose and per-instance ids) and `LungSpec.Incident` (8-state machine `step`, dedupe, `resolved` recurrence -> `reopened` with `suspectCommit`, and `meta_never_investigates`). P1 (Wave 1, S2, depending on S1): land `LungSpec.Triage` (truth table `decide` over typed facts + `Judge`, failing toward investigating repeats and never spending on a first transient occurrence), `LungSpec.InvestigationBrief` (pure typed brief renderer + `InvestigationOutcome`), `LungSpec.AutonomyClass` (consequence-gated `withinAutonomy` vs `mustAskOwner` with `protected_never_autonomous`), and `LungSpec.Verify` (exposure-based `assess` without fixed time windows).",
+    "risks": "Worker sandboxes are offline and cannot connect to Postgres, so this wave stays strictly in `spec/LungSpec/` (unwired); Postgres DDL evolution of `0004_incidents_lineage.json` to the 8-state `0078` schema and `outcomeWake` / `investigator` profile wiring (Slice S3) will follow in the next wave once S1-S2 land. Keeping each item to a single new `spec/LungSpec/*.lean` file keeps diffs ~150 lines, ensures zero merge conflicts across parallel workers, and avoids colliding with I-03, I-04, or I-06."
+  },
+  "items": [
+    {
+      "slug": "i08-s1-incident-signature-spec",
+      "title": "Self-healing (I-08 S1): add unwired LungSpec.IncidentSignature spec with total signatureOf, prose-independence, and outage-grouping witnesses",
+      "files": [
+        "spec/LungSpec/IncidentSignature.lean"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i08-s1-incident-state-machine-spec",
+      "title": "Self-healing (I-08 S1): add unwired LungSpec.Incident spec with 8-state machine, dedupe, reopen-on-recurrence, and meta-no-loop proofs",
+      "files": [
+        "spec/LungSpec/Incident.lean"
+      ],
+      "deps": [
+        "i08-s1-incident-signature-spec"
+      ],
+      "priority": 0
+    },
+    {
+      "slug": "i08-s2-triage-truth-table-spec",
+      "title": "Self-healing (I-08 S2): add unwired LungSpec.Triage spec with typed-facts + Judge truth table and repeat-always-investigates proofs",
+      "files": [
+        "spec/LungSpec/Triage.lean"
+      ],
+      "deps": [
+        "i08-s1-incident-state-machine-spec"
+      ],
+      "priority": 1
+    },
+    {
+      "slug": "i08-s2-investigation-brief-spec",
+      "title": "Self-healing (I-08 S2): add unwired LungSpec.InvestigationBrief spec for pure typed brief rendering and InvestigationOutcome",
+      "files": [
+        "spec/LungSpec/InvestigationBrief.lean"
+      ],
+      "deps": [
+        "i08-s1-incident-state-machine-spec"
+      ],
+      "priority": 1
+    },
+    {
+      "slug": "i08-s2-autonomy-class-spec",
+      "title": "Self-healing (I-08 S2): add unwired LungSpec.AutonomyClass spec with protected_never_autonomous and withinAutonomy non-vacuity witness",
+      "files": [
+        "spec/LungSpec/AutonomyClass.lean"
+      ],
+      "deps": [],
+      "priority": 1
+    },
+    {
+      "slug": "i08-s2-verify-exposure-spec",
+      "title": "Self-healing (I-08 S2): add unwired LungSpec.Verify spec with exposure-based post-fix assess, reopen, and resolve proofs",
+      "files": [
+        "spec/LungSpec/Verify.lean"
+      ],
+      "deps": [
+        "i08-s1-incident-state-machine-spec"
+      ],
+      "priority": 1
+    }
+  ]
+}
