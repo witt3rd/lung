@@ -71,6 +71,9 @@ docker exec -i "$ID" psql -X -qtA -U postgres -d postgres -v ON_ERROR_STOP=1 < p
 docker exec -i "$ID" psql -X -qtA -U postgres -d postgres -v ON_ERROR_STOP=1 < pool/sql/provider_config.sql >/dev/null || fail "provider_config.sql failed"
 python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["operations"][0]["sql"]["up"])' pool/migrations/0002_host_profiles.json | docker exec -i "$ID" psql -X -qtA -U postgres -d postgres -v ON_ERROR_STOP=1 >/dev/null || fail "0002_host_profiles failed"
 python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["operations"][0]["sql"]["up"])' pool/migrations/0004_incidents_lineage.json | docker exec -i "$ID" psql -X -qtA -U postgres -d postgres -v ON_ERROR_STOP=1 >/dev/null || fail "0004_incidents_lineage failed"
+python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["operations"][0]["sql"]["up"])' pool/migrations/0006_fractal_scopes.json | docker exec -i "$ID" psql -X -qtA -U postgres -d postgres -v ON_ERROR_STOP=1 >/dev/null || fail "0006_fractal_scopes failed"
+python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["operations"][0]["sql"]["up"])' pool/migrations/0009_scope_rollup_contains.json | docker exec -i "$ID" psql -X -qtA -U postgres -d postgres -v ON_ERROR_STOP=1 >/dev/null || fail "0009_scope_rollup_contains failed"
+python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["operations"][0]["sql"]["up"])' pool/migrations/0010_work_deliverables_unique_sha.json | docker exec -i "$ID" psql -X -qtA -U postgres -d postgres -v ON_ERROR_STOP=1 >/dev/null || fail "0010_work_deliverables_unique_sha failed"
 
 cat > "$T/bin/psql" <<PSQL
 #!/bin/sh
@@ -112,6 +115,8 @@ values
   ('$IT3', '$PROJ', '$INIT', 'item-3', 'Item Three', 'ready', array['b.lean'], 3);
 insert into lung.item_deps (project_id, item_id, depends_on_item_id)
 values ('$PROJ', '$IT2', '$IT1');
+insert into lung.scopes (scope_id, kind, slug, title, project_id)
+values ('00000000-0000-7000-8000-000000000801', 'project', 'lung', 'Lung', '$PROJ');
 SQL
 
 # 1. Timer wake dispatches ready items (item-1 and item-3, NOT item-2 which depends on item-1) + writes steward_reports
@@ -218,6 +223,45 @@ rc=0; runs --wake-file "$T/wake7.json" || rc=$?
 w1_st=$(docker exec "$ID" psql -U postgres -d postgres -qtAc "select status from lung.items where project_id = '$PROJ' and slug = 'wave-1';")
 w2_st=$(docker exec "$ID" psql -U postgres -d postgres -qtAc "select status from lung.items where project_id = '$PROJ' and slug = 'wave-2';")
 w_dep=$(docker exec "$ID" psql -U postgres -d postgres -qtAc "select count(*) from lung.item_deps d join lung.items i on i.item_id = d.item_id join lung.items dep on dep.item_id = d.depends_on_item_id where d.project_id = '$PROJ' and i.slug = 'wave-2' and dep.slug = 'wave-1';")
-[ "$rc" = 0 ] && jq -e '.plans_imported == 1 and .dispatched == 1' "$T/out" >/dev/null && [ "$w1_st" = "queued" ] && [ "$w2_st" = "ready" ] && [ "$w_dep" = "1" ] && ran_case || fail "plan import failed: rc=$rc w1=$w1_st w2=$w2_st dep=$w_dep out=$(cat "$T/out")"
+[ "$rc" = 0 ] && jq -e '.plans_imported == 1 and .dispatched == 1 and .deliverables_recorded == 1' "$T/out" >/dev/null && [ "$w1_st" = "queued" ] && [ "$w2_st" = "ready" ] && [ "$w_dep" = "1" ] && ran_case || fail "plan import failed: rc=$rc w1=$w1_st w2=$w2_st dep=$w_dep out=$(cat "$T/out")"
+
+# 7. Landing wave-1 (with landedSha) inspects git commit metadata (summary, files_changed, docs_updated) and unlocked downstream items (wave-2),
+#    records a row in lung.work_deliverables (idempotent on commit_sha), and updates lung.scope_projection() live.
+mkdir -p "$T/repo/docs"
+printf 'def wave1 := 1\n' > "$T/repo/w1.lean"
+printf '# Wave 1\n' > "$T/repo/docs/wave1.md"
+git -C "$T/repo" add w1.lean docs/wave1.md
+git -C "$T/repo" commit -q -m "feat: implement wave-1"
+w1_sha=$(git -C "$T/repo" rev-parse --short=7 HEAD)
+
+clw1=$(runq claim pool "wave-1" 30)
+mw1=$(jq -r '.msg_id' <<<"$clw1"); gw1=$(jq -r '.gen' <<<"$clw1")
+runq finish pool "$mw1" "$gw1" '{"outcome":"landed","kind":"verified","landedSha":"'"$w1_sha"'"}' >/dev/null
+
+cat > "$T/wake8.json" <<EOF
+{"kind":"outcome_wake","steward":"steward_lung","project_id":"$PROJ","item_id":"wave-1","gen":1,"outcome_kind":"landed","at_us":8000,"period":60,"free_slots":4,"budget_amount_pico":1000000,"budget_window_s":3600}
+EOF
+rc=0; runs --wake-file "$T/wake8.json" || rc=$?
+deliv_row=$(docker exec "$ID" psql -U postgres -d postgres -qtAc "select json_build_object('item_id', item_id::text, 'scope_id', scope_id::text, 'commit_sha', commit_sha, 'commit_summary', commit_summary, 'files_changed', files_changed, 'docs_updated', docs_updated, 'unlocked_items', unlocked_items)::text from lung.work_deliverables where commit_sha = '$w1_sha';")
+scope_delivs=$(docker exec "$ID" psql -U postgres -d postgres -qtAc "select jsonb_array_length(lung.scope_projection()->'deliverables')::text;")
+[ "$rc" = 0 ] && jq -e '.deliverables_recorded == 1 and .dispatched == 1' "$T/out" >/dev/null &&   jq -e --arg sha "$w1_sha" '
+    .scope_id == "00000000-0000-7000-8000-000000000801" and
+    .commit_sha == $sha and
+    .commit_summary == "feat: implement wave-1" and
+    (.files_changed | sort) == ["docs/wave1.md", "w1.lean"] and
+    .docs_updated == ["docs/wave1.md"] and
+    .unlocked_items == ["wave-2"]
+  ' <<<"$deliv_row" >/dev/null && [ "$scope_delivs" = "2" ] && ran_case || fail "deliverable recording failed: rc=$rc out=$(cat "$T/out") row=$deliv_row scope_delivs=$scope_delivs"
+
+# Idempotency on commit_sha: a duplicate landed outcome carrying the same landedSha does not create a second deliverable row
+clw2=$(runq claim pool "wave-2" 30)
+mw2=$(jq -r '.msg_id' <<<"$clw2"); gw2=$(jq -r '.gen' <<<"$clw2")
+runq finish pool "$mw2" "$gw2" '{"outcome":"landed","kind":"verified","landedSha":"'"$w1_sha"'"}' >/dev/null
+cat > "$T/wake9.json" <<EOF
+{"kind":"outcome_wake","steward":"steward_lung","project_id":"$PROJ","item_id":"wave-2","gen":1,"outcome_kind":"landed","at_us":9000,"period":60,"free_slots":4,"budget_amount_pico":1000000,"budget_window_s":3600}
+EOF
+rc=0; runs --wake-file "$T/wake9.json" || rc=$?
+sha_cnt=$(docker exec "$ID" psql -U postgres -d postgres -qtAc "select count(*) from lung.work_deliverables where commit_sha = '$w1_sha';")
+[ "$rc" = 0 ] && [ "$sha_cnt" = "1" ] && ran_case || fail "deliverable idempotency failed: rc=$rc sha_cnt=$sha_cnt out=$(cat "$T/out")"
 
 ran_done test_steward_autonomy

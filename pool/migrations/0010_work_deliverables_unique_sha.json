@@ -1,0 +1,10 @@
+{
+  "operations": [
+    {
+      "sql": {
+        "up": "do $$\nbegin\n  if to_regclass('lung.work_deliverables') is not null then\n    delete from lung.work_deliverables a\n    using lung.work_deliverables b\n    where a.commit_sha = b.commit_sha\n      and (a.created_at > b.created_at or (a.created_at = b.created_at and a.deliverable_id > b.deliverable_id));\n    create unique index if not exists idx_work_deliverables_commit_unique on lung.work_deliverables (commit_sha);\n  end if;\nend $$;",
+        "down": "drop index if exists lung.idx_work_deliverables_commit_unique;"
+      }
+    }
+  ]
+}

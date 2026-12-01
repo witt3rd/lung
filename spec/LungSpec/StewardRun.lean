@@ -470,6 +470,68 @@ def extractOutcomePlanInfo (outcomeJsons : List Json) (msgId : Nat) : Option Jso
       (planOpt, shaOpt)
     | .error _ => (none, none)
 
+/-- Extract optional `body.landedSha` for `msgId` from `lung.outcomes` JSON lines. -/
+def extractLandedSha (outcomeJsons : List Json) (msgId : Nat) : Option String :=
+  match outcomeJsons.find? (fun j => (j.getObjValAs? Nat "msg_id").toOption == some msgId) with
+  | none => none
+  | some j =>
+    match j.getObjVal? "body" with
+    | .ok b =>
+      match b.getObjValAs? String "landedSha" with
+      | .ok s => if s.isEmpty then none else some s
+      | .error _ => none
+    | .error _ => none
+
+/-- Git commit metadata inspected for a landed deliverable. -/
+structure CommitMeta where
+  summary : String
+  filesChanged : List String := []
+  deriving DecidableEq, Repr
+
+/-- Typed deliverable record inserted into `lung.work_deliverables`. -/
+structure WorkDeliverable where
+  itemId : Option String
+  projectId : String
+  commitSha : String
+  commitSummary : String
+  filesChanged : List String
+  docsUpdated : List String
+  unlockedItems : List String
+  deriving DecidableEq, Repr
+
+/-- Whether a repository-relative path is a documentation file (`docs/...` or `*.md`). -/
+def isDocPath (path : String) : Bool :=
+  path.startsWith "docs/" || path.endsWith ".md"
+
+/-- Filter changed files to documentation paths (`docs/...` or `*.md`). -/
+def docsFromFiles (files : List String) : List String :=
+  files.filter isDocPath
+
+/-- Downstream items in `lung.item_deps` directly unlocked when `landedSlug` lands (all deps now landed, item not landed/cancelled). -/
+def unlockedByLanding (items : List ItemMeta) (landedSlugs : List String) (landedSlug : String) : List String :=
+  items.filterMap fun m =>
+    if m.entry.id != landedSlug &&
+       m.status != "landed" &&
+       m.status != "cancelled" &&
+       m.entry.deps.contains landedSlug &&
+       m.entry.deps.all (fun d => d == landedSlug || landedSlugs.contains d)
+    then some m.entry.id
+    else none
+
+/-- Construct a typed `WorkDeliverable` when `commitSha` and trimmed `summary` are non-empty. -/
+def buildWorkDeliverable (projectId : String) (itemOpt : Option ItemMeta) (sha : String)
+    (cm : CommitMeta) (unlocked : List String) : Option WorkDeliverable :=
+  if sha.isEmpty || cm.summary.isEmpty then none
+  else some {
+    itemId := itemOpt.map (·.itemId)
+    projectId := projectId
+    commitSha := sha
+    commitSummary := cm.summary
+    filesChanged := cm.filesChanged
+    docsUpdated := docsFromFiles cm.filesChanged
+    unlockedItems := unlocked
+  }
+
 /-- Merge newly imported `PlannedItem`s into `ItemMeta`s for immediate dispatch in the same wake. -/
 def mergePlannedItems (existing : List ItemMeta) (defaultInitId : String) (initiatives : List InitiativeMeta)
     (projectId : String) (planned : List PlannedItem) : List ItemMeta :=
@@ -647,6 +709,8 @@ structure Ports (m : Type → Type) where
   createPlannedItem : String → String → String → String → String → List String → Nat → m (Except QueueCli.Err Unit)
   addPlannedItemDep : String → String → String → m (Except QueueCli.Err Unit)
   readPlanFile : String → Option String → String → m (Except String (Option String))
+  readCommitMeta : String → String → m (Except String (Option CommitMeta))
+  recordDeliverable : WorkDeliverable → m (Except QueueCli.Err Unit)
   recordIncident : String → String → String → String → Nat → String → m (Except QueueCli.Err Unit)
   saveCursor : String → String → Nat → Nat → String → m (Except QueueCli.Err Unit)
   nowMs : m Nat
@@ -863,6 +927,34 @@ def importLandedPlans {m : Type → Type} [Monad m] (p : Ports m) (wi : WakeInpu
     else
       importLandedPlans p wi initiatives items outcomeJsons rest imported assessments
 
+/-- Record deliverables into `lung.work_deliverables` for freshly landed outcomes carrying `landedSha`. -/
+def recordLandedDeliverables {m : Type → Type} [Monad m] (p : Ports m) (wi : WakeInput)
+    (items : List ItemMeta) (allLanded : List BlockDigest.Row) (outcomeJsons : List Json) :
+    List BlockDigest.Row → Nat → m (Except (String × Nat) Nat)
+  | [], recorded => pure (.ok recorded)
+  | r :: rest, recorded => do
+    if BlockDigest.isLanded r then
+      match extractLandedSha outcomeJsons r.msgId with
+      | none => recordLandedDeliverables p wi items allLanded outcomeJsons rest recorded
+      | some sha =>
+        let projSlug := stewardProjectSlug wi.wake.steward
+        match ← p.readCommitMeta projSlug sha with
+        | .error msg => pure (.error (s!"lung-steward: readCommitMeta {r.id}: {msg}", QueueCli.exitRefused))
+        | .ok none => recordLandedDeliverables p wi items allLanded outcomeJsons rest recorded
+        | .ok (some cm) =>
+          let itemOpt := items.find? (·.entry.id == r.id)
+          let landedSlugs := (items.filterMap fun m => if m.status == "landed" then some m.entry.id else none) ++
+            (allLanded.map (·.id))
+          let unlocked := unlockedByLanding items landedSlugs r.id
+          match buildWorkDeliverable wi.projectId itemOpt sha cm unlocked with
+          | none => recordLandedDeliverables p wi items allLanded outcomeJsons rest recorded
+          | some wd =>
+            match ← p.recordDeliverable wd with
+            | .error e => pure (.error (e.message, e.exit))
+            | .ok () => recordLandedDeliverables p wi items allLanded outcomeJsons rest (recorded + 1)
+    else
+      recordLandedDeliverables p wi items allLanded outcomeJsons rest recorded
+
 /-- Run one steward wake (default `.live`; `.shadow` writes proposals only). -/
 def run {m : Type → Type} [Monad m] (p : Ports m) (wakeRaw : String) (mode : StewardWakes.Mode := .live) : m Nat := do
   let wi ← match decodeWakeInput wakeRaw with
@@ -931,8 +1023,8 @@ def run {m : Type → Type} [Monad m] (p : Ports m) (wakeRaw : String) (mode : S
   let spend := allDecodedRows.map fun r =>
     ({ «at» := r.atUs / 1000000, project := wi.projectId, pico := r.spentPico } : Charter.Spend)
 
-  let (itemMetas, healed, importedPlans, planAssessments) ← match mode with
-    | .shadow => pure (itemMetas, [], [], [])
+  let (itemMetas, healed, importedPlans, planAssessments, deliverablesRecorded) ← match mode with
+    | .shadow => pure (itemMetas, [], [], [], 0)
     | .live =>
       let hs ← match ← syncOutcomesAndHeal p wi itemMetas allBlocked allLanded freshRows [] with
         | .ok hs => pure hs
@@ -940,7 +1032,10 @@ def run {m : Type → Type} [Monad m] (p : Ports m) (wakeRaw : String) (mode : S
       let (metas', imps, asms) ← match ← importLandedPlans p wi initiatives itemMetas outcomeJsons freshRows [] [] with
         | .ok res => pure res
         | .error (msg, code) => do p.errLine msg; return code
-      pure (metas', hs, imps, asms)
+      let delivCount ← match ← recordLandedDeliverables p wi metas' allLanded outcomeJsons freshRows 0 with
+        | .ok n => pure n
+        | .error (msg, code) => do p.errLine msg; return code
+      pure (metas', hs, imps, asms, delivCount)
 
   let landedEarlier := itemMetas.filterMap fun m => if m.status == "landed" then some m.entry.id else none
   let blockedEarlier := itemMetas.filterMap fun m => if m.status == "blocked" then some m.entry.id else none
@@ -1034,6 +1129,7 @@ def run {m : Type → Type} [Monad m] (p : Ports m) (wakeRaw : String) (mode : S
     ("dispatched", toJson effStats.dispatched.length),
     ("plan_dispatched", toJson effStats.planDispatched.length),
     ("plans_imported", toJson importedPlans.length),
+    ("deliverables_recorded", toJson deliverablesRecorded),
     ("healed", toJson healed.length),
     ("report_sent", toJson reportSent),
     ("successor_posted", toJson effStats.successorPosted)
@@ -1054,6 +1150,8 @@ inductive Seen where
   | createPlannedItem (slug initId : String)
   | addPlannedItemDep (slug depSlug : String)
   | readPlanFile (proj : String) (sha : Option String) (path : String)
+  | readCommitMeta (proj sha : String)
+  | recordDeliverable (sha : String) (unlocked : List String)
   | recordIncident (patternKey itemId : String)
   | saveCursor
   | out (t : String)
@@ -1070,7 +1168,8 @@ def tracePorts (goalsRes : Except QueueCli.Err (List String) := .ok [])
     (outRes : Except QueueCli.Err (List String) := .ok [])
     (budgetRes : Except QueueCli.Err (Option String) := .ok none)
     (freeSlotsRes : Except QueueCli.Err (Option String) := .ok none)
-    (planFileRes : Except String (Option String) := .ok none) : Ports (StateM (List Seen)) where
+    (planFileRes : Except String (Option String) := .ok none)
+    (commitMetaRes : Except String (Option CommitMeta) := .ok none) : Ports (StateM (List Seen)) where
   queryGoals _ := do modify (· ++ [.queryGoals]); pure goalsRes
   queryInitiatives _ := do modify (· ++ [.queryInitiatives]); pure initsRes
   queryItems _ := do modify (· ++ [.queryItems]); pure itemsRes
@@ -1090,6 +1189,8 @@ def tracePorts (goalsRes : Except QueueCli.Err (List String) := .ok [])
   createPlannedItem _ _ initId slug _ _ _ := do modify (· ++ [.createPlannedItem slug initId]); pure (.ok ())
   addPlannedItemDep _ slug depSlug := do modify (· ++ [.addPlannedItemDep slug depSlug]); pure (.ok ())
   readPlanFile proj sha path := do modify (· ++ [.readPlanFile proj sha path]); pure planFileRes
+  readCommitMeta proj sha := do modify (· ++ [.readCommitMeta proj sha]); pure commitMetaRes
+  recordDeliverable wd := do modify (· ++ [.recordDeliverable wd.commitSha wd.unlockedItems]); pure (.ok ())
   recordIncident _ pat _ _ _ itemId := do modify (· ++ [.recordIncident pat itemId]); pure (.ok ())
   saveCursor _ _ _ _ _ := do modify (· ++ [.saveCursor]); pure (.ok ())
   nowMs := pure 1700000000000
@@ -1631,6 +1732,42 @@ theorem witness_importLandedPlans :
     Seen.addPlannedItemDep "it-b" "it-a" ∈ rRep.2 ∧
     Seen.readPlanFile "lung" (some "abc1234") "docs/plans/plan-init-1-0.json" ∈ rMiss.2 ∧
     rMiss.1.toOption.isNone = true := by
+  decide +kernel
+
+/-- `unlockedByLanding` returns only non-landed, non-cancelled items that depend on `landedSlug` and have all other dependencies in `landedSlugs`. -/
+theorem unlockedByLanding_sound (items : List ItemMeta) (landedSlugs : List String) (landedSlug slug : String)
+    (h : slug ∈ unlockedByLanding items landedSlugs landedSlug) :
+    ∃ m ∈ items, m.entry.id = slug ∧ m.entry.id ≠ landedSlug ∧ m.status ≠ "landed" ∧ m.status ≠ "cancelled" ∧
+      landedSlug ∈ m.entry.deps ∧ ∀ d ∈ m.entry.deps, d = landedSlug ∨ d ∈ landedSlugs := by
+  unfold unlockedByLanding at h
+  rw [List.mem_filterMap] at h
+  obtain ⟨m, hm, hsome⟩ := h
+  split at hsome
+  · rename_i cond
+    simp at hsome
+    subst hsome
+    simp only [Bool.and_eq_true, bne_iff_ne, ne_eq, List.contains_eq_mem, decide_eq_true_eq,
+      List.all_eq_true, Bool.or_eq_true, beq_iff_eq] at cond
+    obtain ⟨⟨⟨⟨hne, hnl⟩, hnc⟩, hdep⟩, hall⟩ := cond
+    exact ⟨m, hm, rfl, hne, hnl, hnc, hdep, hall⟩
+  · cases hsome
+
+/-- Witness: `recordLandedDeliverables` inspects commit metadata, filters `docs_updated`, computes `unlocked_items`, and records deliverables only for landed outcomes with `landedSha`. -/
+theorem witness_recordLandedDeliverables :
+    let m1 : ItemMeta := ⟨⟨"item-1", "Item 1", ["impl/A.lean"], [], 1, "", "", ""⟩, "u-1", "queued", true, "", "", ""⟩
+    let m2 : ItemMeta := ⟨⟨"item-2", "Item 2", ["impl/B.lean"], ["item-1"], 2, "", "", ""⟩, "u-2", "ready", true, "", "", ""⟩
+    let m3 : ItemMeta := ⟨⟨"item-3", "Item 3", ["impl/C.lean"], ["item-1", "item-other"], 3, "", "", ""⟩, "u-3", "ready", true, "", "", ""⟩
+    let items := [m1, m2, m3]
+    let rLanded : BlockDigest.Row := ⟨10, "item-1", "h1", "landed", "verified", "", 1, 1, 0, 1000⟩
+    let rNoSha : BlockDigest.Row := ⟨11, "item-0", "h1", "landed", "verified", "", 1, 1, 0, 1100⟩
+    let out1 := Json.mkObj [("msg_id", toJson 10), ("body", Json.mkObj [("outcome", .str "landed"), ("landedSha", .str "abc1234")])]
+    let out2 := Json.mkObj [("msg_id", toJson 11), ("body", Json.mkObj [("outcome", .str "landed")])]
+    let cm : CommitMeta := { summary := "Ship item 1", filesChanged := ["impl/A.lean", "docs/design.md", "README.md"] }
+    let res := (recordLandedDeliverables (tracePorts (commitMetaRes := .ok (some cm))) sampleWakeInput items [rLanded, rNoSha] [out1, out2] [rLanded, rNoSha] 0).run []
+    res.1 = .ok 1 ∧
+    docsFromFiles cm.filesChanged = ["docs/design.md", "README.md"] ∧
+    Seen.readCommitMeta "lung" "abc1234" ∈ res.2 ∧
+    Seen.recordDeliverable "abc1234" ["item-2"] ∈ res.2 := by
   decide +kernel
 
 end LungSpec.StewardRun

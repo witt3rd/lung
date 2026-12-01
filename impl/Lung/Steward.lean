@@ -44,6 +44,38 @@ private def readPlanFromRepos (relPath : String) (revs : List String) : List Str
         | some txt => pure (.ok (some txt))
         | none => readPlanFromRepos relPath revs rest
 
+private def readCommitMetaFromRepo (repo sha : String) : IO (Option CommitMeta) := do
+  let sumOut ← IO.Process.output { cmd := "git", args := #["-C", repo, "show", "-s", "--format=%s", sha] }
+  if sumOut.exitCode != 0 then
+    pure none
+  else
+    let summary := sumOut.stdout.trimAscii.toString
+    if summary.isEmpty then
+      pure none
+    else
+      let filesOut ← IO.Process.output { cmd := "git", args := #["-C", repo, "diff-tree", "--root", "--no-commit-id", "--name-only", "-r", "-m", "--first-parent", sha] }
+      let filesChanged :=
+        if filesOut.exitCode == 0 then
+          (filesOut.stdout.splitOn "\n").filterMap fun s =>
+            let t := s.trimAscii.toString
+            if t.isEmpty then none else some t
+        else []
+      pure (some { summary, filesChanged })
+
+private def readCommitMetaFromRepos (sha : String) : List String → IO (Except String (Option CommitMeta))
+  | [] => pure (.ok none)
+  | repo :: rest => do
+    let ex ← System.FilePath.pathExists repo
+    if !ex then readCommitMetaFromRepos sha rest
+    else
+      match ← readCommitMetaFromRepo repo sha with
+      | some cm => pure (.ok (some cm))
+      | none =>
+        discard <| IO.Process.output { cmd := "git", args := #["-C", repo, "fetch", "origin", "main"] }
+        match ← readCommitMetaFromRepo repo sha with
+        | some cm => pure (.ok (some cm))
+        | none => readCommitMetaFromRepos sha rest
+
 /-- `LungSpec.StewardRun.Ports IO` backed by `Lung.PoolQueue.Conn`. -/
 def ports (c : Conn) (profJson : LeanJson.Compat.Json := .null) (home : String := "") : Ports IO where
   queryGoals pid := queryRows c
@@ -126,6 +158,32 @@ def ports (c : Conn) (profJson : LeanJson.Compat.Json := .null) (home : String :
     pure ((← run c sql [("project_id", pid), ("item_slug", itemSlug), ("dep_slug", depSlug)]).map fun _ => ())
   readPlanFile projSlug shaOpt relPath :=
     readPlanFromRepos relPath (gitRevCandidates shaOpt) (repoCandidates profJson home projSlug)
+  readCommitMeta projSlug sha :=
+    readCommitMetaFromRepos sha (repoCandidates profJson home projSlug)
+  recordDeliverable wd := do
+    let filesJson := (LeanJson.Compat.Json.arr (wd.filesChanged.map LeanJson.Compat.Json.str).toArray).compress
+    let docsJson := (LeanJson.Compat.Json.arr (wd.docsUpdated.map LeanJson.Compat.Json.str).toArray).compress
+    let unlockedJson := (LeanJson.Compat.Json.arr (wd.unlockedItems.map LeanJson.Compat.Json.str).toArray).compress
+    let sql :=
+      "insert into lung.work_deliverables (item_id, scope_id, project_id, commit_sha, commit_summary, files_changed, docs_updated, unlocked_items) " ++
+      "select nullif(:'item_id', '')::uuid, " ++
+      "(select s.scope_id from lung.scopes s where s.project_id = :'project_id'::uuid order by case when s.kind = 'project' then 0 else 1 end, s.created_at asc, s.scope_id asc limit 1), " ++
+      ":'project_id'::uuid, :'commit_sha', :'commit_summary', " ++
+      "array(select jsonb_array_elements_text(:'files_changed'::jsonb)), " ++
+      "array(select jsonb_array_elements_text(:'docs_updated'::jsonb)), " ++
+      "array(select jsonb_array_elements_text(:'unlocked_items'::jsonb)) " ++
+      "where not exists (select 1 from lung.work_deliverables where commit_sha = :'commit_sha') " ++
+      "on conflict do nothing"
+    let vars := [
+      ("item_id", wd.itemId.getD ""),
+      ("project_id", wd.projectId),
+      ("commit_sha", wd.commitSha),
+      ("commit_summary", wd.commitSummary),
+      ("files_changed", filesJson),
+      ("docs_updated", docsJson),
+      ("unlocked_items", unlockedJson)
+    ]
+    pure ((← run c sql vars).map fun _ => ())
   recordIncident incId patKey title q msgId itemSlug := do
     let sql := "with ins as (insert into lung.incidents (incident_id, pattern_key, title, status) values (:'incident_id'::uuid, :'pattern_key', :'title', 'open') on conflict (pattern_key) where status <> 'resolved' do nothing returning incident_id), inc as (select incident_id from ins union all select incident_id from lung.incidents where pattern_key = :'pattern_key' and status <> 'resolved' limit 1) insert into lung.incident_occurrences (incident_id, q, msg_id, item_id) select incident_id, :'q', :'msg_id'::bigint, :'item_id' from inc on conflict (incident_id, q, msg_id) do nothing"
     pure ((← run c sql [("incident_id", incId), ("pattern_key", patKey), ("title", title), ("q", q), ("msg_id", toString msgId), ("item_id", itemSlug)]).map fun _ => ())
