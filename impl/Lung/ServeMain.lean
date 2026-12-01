@@ -208,16 +208,12 @@ def serve (conn : Lung.PoolQueue.Conn) (paths : Lung.DispatchHost.Paths) (profil
       | .error r => do IO.eprintln (LungSpec.ServeRun.refusalLine r); return 2
     let id := plan.id
     say me (LungSpec.ServeRun.claimedLine id plan.msg plan.gen lease)
-    let bodyJson := (j.getObjVal? "body").toOption.getD Json.null
-    if LungSpec.ServeRead.isStewardWakeBody bodyJson then
-      let wakeFile := s!"{home}/wake-{plan.msg}-{plan.gen}.json"
+    if let some bodyJson := LungSpec.ServeRun.stewardWakeBody? j then
+      let wakeFile := LungSpec.ServeRun.wakeFilePath home plan.msg plan.gen
       IO.FS.writeFile wakeFile (bodyJson.compress ++ "\n")
-      let envArr := if profilePath.isEmpty || profilePath == "@db" then #[] else #[("LUNG_HOST_PROFILE", some profilePath)]
-      let out ← IO.Process.output { cmd := "lung-steward", args := #["--wake-file", wakeFile], env := envArr }
+      let out ← IO.Process.output { cmd := "lung-steward", args := #["--wake-file", wakeFile], env := LungSpec.ServeRun.stewardWakeEnv profilePath }
       try IO.FS.removeFile wakeFile catch _ => pure ()
-      let outcomeJson := if out.exitCode == 0 then "{\"outcome\":\"done\",\"kind\":\"steward\"}"
-        else (Json.mkObj [("outcome", Json.str "blocked"), ("kind", Json.str "stewardFailed"), ("what", Json.str out.stderr.trimAscii.toString)]).compress
-      discard <| Lung.PoolQueue.finish conn queue plan.msg plan.gen outcomeJson
+      discard <| Lung.PoolQueue.finish conn queue plan.msg plan.gen (LungSpec.ServeRun.stewardWakeOutcome out.exitCode out.stderr)
       say me (LungSpec.ServeRun.endedLine id out.exitCode)
       return 0
     let runDir := LungSpec.ServeRun.recordDir home id
@@ -244,12 +240,17 @@ def serve (conn : Lung.PoolQueue.Conn) (paths : Lung.DispatchHost.Paths) (profil
 
 def usage : IO UInt32 := do IO.eprintln LungSpec.ServeRun.usageText; pure 2
 
-/-- The real command: the connection from the host profile (or environment DB pointer when `profilePath` is empty/`@db`), the host's readings from `$LUNG_HOME` and the process's own cgroup (as `lung-dispatch tick`). -/
+/-- Open the queue connection for `lung-serve`: `LungSpec.ServeRun.profileFilePath?` selects database-env vs file profile. -/
+def openServeConn (profilePath : String) : IO (Except String Lung.PoolQueue.Conn) :=
+  match LungSpec.ServeRun.profileFilePath? profilePath with
+  | none => Lung.PoolQueue.connFromEnvOnly
+  | some path => Lung.PoolQueue.connFromProfile path
+
 def main (args : List String) : IO UInt32 := do
   let some (profilePath, queue, l, b) := LungSpec.ServeRun.parseArgs args | usage
-  let conn ← match ← (if profilePath.isEmpty || profilePath == "@db" then Lung.PoolQueue.connFromEnvOnly else Lung.PoolQueue.connFromProfile profilePath) with
+  let conn ← match ← openServeConn profilePath with
     | .ok c => pure c
-    | .error why => do IO.eprintln s!"dispatch: {why}"; return 2
+    | .error why => do IO.eprintln (LungSpec.ServeRun.profileRefusedLine why); return 2
   let home ← homeEnv
   let paths : Lung.DispatchHost.Paths :=
     { cgroupSlice := ← Lung.DispatchTick.sliceOf "/proc/self/cgroup", offSwitch := s!"{home}/pool.off", diskDir := home, now := 0 }

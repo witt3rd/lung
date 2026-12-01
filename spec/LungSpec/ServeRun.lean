@@ -659,4 +659,69 @@ theorem factsOf_carries (home keepRoot cwd lease beat now prof) :
     (factsOf home keepRoot cwd lease beat now prof).home = home ∧ (factsOf home keepRoot cwd lease beat now prof).lease = lease ∧
     (factsOf home keepRoot cwd lease beat now prof).beatSeconds = beat ∧ (factsOf home keepRoot cwd lease beat now prof).nowSeconds = now := ⟨rfl, rfl, rfl, rfl⟩
 
+/-! ## Steward wake dispatch -/
+
+/-- If `j`'s `"body"` is a steward wake message (`ServeRead.isStewardWakeBody`), return that body JSON; otherwise `none`. -/
+def stewardWakeBody? (j : Json) : Option Json :=
+  let body := (j.getObjVal? "body").toOption.getD Json.null
+  if ServeRead.isStewardWakeBody body then some body else none
+
+/-- A claim whose body is not a steward wake returns `none`. -/
+theorem stewardWakeBody?_none (j : Json)
+    (h : ServeRead.isStewardWakeBody ((j.getObjVal? "body").toOption.getD Json.null) = false) :
+    stewardWakeBody? j = none := by
+  simp [stewardWakeBody?, h]
+
+/-- A claim whose `"body"` is a steward wake returns `some body`. -/
+theorem stewardWakeBody?_some (j body : Json)
+    (hb : j.getObjVal? "body" = .ok body) (hw : ServeRead.isStewardWakeBody body = true) :
+    stewardWakeBody? j = some body := by
+  simp [stewardWakeBody?, hb, Except.toOption, hw]
+
+example : (stewardWakeBody? (Json.mkObj [("body", Json.mkObj [("kind", "outcome_wake"), ("project", "lung")])])).isSome = true := by decide +kernel
+example : (stewardWakeBody? (Json.mkObj [("body", Json.mkObj [("project", "lung"), ("intent", "x")])])).isNone = true := by decide +kernel
+
+/-- The wake payload file path for a message delivery. -/
+def wakeFilePath (home : String) (msg gen : Nat) : String :=
+  s!"{home}/wake-{msg}-{gen}.json"
+
+example : wakeFilePath "/h" 9 1 = "/h/wake-9-1.json" := rfl
+
+/-- Environment variables passed to `lung-steward --wake-file`: `LUNG_HOST_PROFILE` when loaded from a file, empty when loaded from the database. -/
+def stewardWakeEnv (profilePath : String) : Array (String × Option String) :=
+  match profileFilePath? profilePath with
+  | none => #[]
+  | some p => #[("LUNG_HOST_PROFILE", some p)]
+
+/-- Database-mode profile (`""` or `"@db"`) passes no `LUNG_HOST_PROFILE` environment override. -/
+theorem stewardWakeEnv_db (p : String) (h : p = "" ∨ p = "@db") : stewardWakeEnv p = #[] := by
+  simp [stewardWakeEnv, profileFilePath?_db p h]
+
+/-- File-mode profile passes `LUNG_HOST_PROFILE` verbatim. -/
+theorem stewardWakeEnv_file (p : String) (hne : p ≠ "") (hdb : p ≠ "@db") :
+    stewardWakeEnv p = #[("LUNG_HOST_PROFILE", some p)] := by
+  simp [stewardWakeEnv, profileFilePath?_file p hne hdb]
+
+example : stewardWakeEnv "" = #[] ∧ stewardWakeEnv "@db" = #[] ∧ stewardWakeEnv "/p.json" = #[("LUNG_HOST_PROFILE", some "/p.json")] := by
+  decide +kernel
+
+/-- Outcome JSON reported to the queue after `lung-steward --wake-file` exits: `done`/`steward` on exit code 0, `blocked`/`stewardFailed` with trimmed stderr otherwise. -/
+def stewardWakeOutcome (exitCode : UInt32) (stderr : String) : String :=
+  if exitCode == 0 then "{\"outcome\":\"done\",\"kind\":\"steward\"}"
+  else (Json.mkObj [("outcome", Json.str "blocked"), ("kind", Json.str "stewardFailed"), ("what", Json.str stderr.trimAscii.toString)]).compress
+
+/-- Exit code 0 reports a `done` steward outcome. -/
+theorem stewardWakeOutcome_ok (stderr : String) :
+    stewardWakeOutcome 0 stderr = "{\"outcome\":\"done\",\"kind\":\"steward\"}" := by
+  simp [stewardWakeOutcome]
+
+/-- Non-zero exit code reports a `blocked`/`stewardFailed` outcome carrying the trimmed stderr. -/
+theorem stewardWakeOutcome_err (code : UInt32) (stderr : String) (h : code ≠ 0) :
+    stewardWakeOutcome code stderr =
+      (Json.mkObj [("outcome", Json.str "blocked"), ("kind", Json.str "stewardFailed"), ("what", Json.str stderr.trimAscii.toString)]).compress := by
+  simp [stewardWakeOutcome, h]
+
+example : stewardWakeOutcome 0 "ignored" = "{\"outcome\":\"done\",\"kind\":\"steward\"}" := rfl
+example : stewardWakeOutcome 1 "boom" = (Json.mkObj [("outcome", Json.str "blocked"), ("kind", Json.str "stewardFailed"), ("what", Json.str ("boom".trimAscii.toString))]).compress := rfl
+
 end LungSpec.ServeRun
