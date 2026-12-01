@@ -1,6 +1,5 @@
-import Lean.Data.Json
+import LeanJson.Compat
 import LungSpec.CliPlan
-import LungSpec.JsonBridge
 import LungSpec.JudgeRead
 import LungSpec.JudgeRun
 import LungSpec.Questions
@@ -36,7 +35,7 @@ The environment names this file reads, and nothing else:
   usage on stderr and exit 2 (`LungSpec.JudgeRun.deadlineOf`): never wrapped into some other bound, never replaced by the
   substrate's 120 s default.
 * `LUNG_HOME` — where `judgments.jsonl` (the audit trail) is appended. -/
-open Lean LungSpec
+open LeanJson.Compat LungSpec
 
 namespace Lung.Judge
 
@@ -55,7 +54,7 @@ the spec chose to send (`JudgeRead.requestFor`, `none` when no call is made) pos
 reads it (`JudgeRead.replyOf`: a transport failure and a body that is not JSON are the same thing, no reply). -/
 def send (url key : String) (bound : UInt32) (body : Option String) : IO (Option Json) := do
   let sent ← body.mapM fun b => post url key b bound
-  pure ((sent.bind JudgeRead.replyOf).map JsonBridge.toLean)
+  pure (sent.bind JudgeRead.replyOf)
 
 /-- **The judge's configuration from the environment**: the four words (`LUNG_JUDGE_MODEL`, `LUNG_JUDGE_URL`,
 `OPENROUTER_API_KEY`, `LUNG_JUDGE_TIMEOUT_MS`) read once, and every default is the spec's (`JudgeRead.configOf`). -/
@@ -113,8 +112,8 @@ def run (setName stateFile : String) : IO UInt32 := do
   let trail ← trailPath
   let report ← readState stateFile
   let reply ← send cfg.url cfg.key bound (JudgeRead.requestFor cfg.model cfg.key (JudgeRead.stateOfText report.text) qs)
-  let (js, usage) := JudgeRead.settleReply cfg.model qs (reply.map JsonBridge.ofLean)
-  appendRecord trail (JsonBridge.toLean (JudgeRun.record setName report.hash js usage))
+  let (js, usage) := JudgeRead.settleReply cfg.model qs reply
+  appendRecord trail (JudgeRun.record setName report.hash js usage)
   emit (LungSpec.CliPlan.judgeSay setName js)
 
 end Lung.Judge

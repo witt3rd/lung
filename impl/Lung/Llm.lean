@@ -8,7 +8,6 @@ import LungSpec.CallProgress
 import LungSpec.Policy
 import LungSpec.ChatRequest
 import Lung.Native
-import LungSpec.JsonBridge
 import LungSpec.Judge
 import LungSpec.JudgeSteps
 import LungSpec.Stored
@@ -84,9 +83,9 @@ def judgeMoment (obs : LungSpec.CallProgress.Obs) (asked : Nat) (sess : LungSpec
     | some b => match LungSpec.JudgeSteps.callOf b cfg.model cfg.key st LungSpec.CallProgress.questions with
       | none => pure none
       | some (b', body) => Lung.Judge.send cfg.url cfg.key b' (some body)
-  let js := LungSpec.JudgeSteps.judgmentsOfReply (reply.map LungSpec.JsonBridge.ofLean) LungSpec.CallProgress.questions
+  let js := LungSpec.JudgeSteps.judgmentsOfReply reply LungSpec.CallProgress.questions
   let t := LungSpec.Judge.Thresholds.default
-  Lung.Judge.appendRecord (← Lung.Judge.trailPath) (LungSpec.JsonBridge.toLean (LungSpec.CallProgress.recordOf t obs asked js sess).toJson)
+  Lung.Judge.appendRecord (← Lung.Judge.trailPath) (LungSpec.CallProgress.recordOf t obs asked js sess).toJson
   pure (LungSpec.CallProgress.move sess (.judged (LungSpec.CallProgress.answerOf t js)))
 
 /-- Wait for the call's task, asking the judge at the spec's moments. `some r`: the call finished with `r`; `none`: the judge said `stuck` and the attempt was abandoned (the caller sends the same request again). -/
@@ -133,7 +132,7 @@ partial def chatRawWatched (cp : Option String) (base key body : String) (agentI
     let (f, _) := Lung.classifyError (toString e)
     match LungSpec.CallProgress.move sess (.failed f.cls) with
     | .resend sess' =>
-      Lung.Judge.appendRecord (← Lung.Judge.trailPath) (LungSpec.JsonBridge.toLean (LungSpec.CallProgress.transportRecord f.cls sess'))
+      Lung.Judge.appendRecord (← Lung.Judge.trailPath) (LungSpec.CallProgress.transportRecord f.cls sess')
       let ms := LungSpec.retryDelay (sess'.transportFailures - 1) f
       if ms > 0 then IO.sleep ms.toUInt32
       chatRawWatched cp base key body agentInit kind sess'
@@ -151,7 +150,7 @@ partial def chatReplyWatched (cp : Option String) (base key body : String) (agen
       let f : LungSpec.ProviderFailure := ⟨.output, none⟩
       match LungSpec.CallProgress.move sess (.failed f.cls) with
       | .resend sess' =>
-        Lung.Judge.appendRecord (← Lung.Judge.trailPath) (LungSpec.JsonBridge.toLean (LungSpec.CallProgress.transportRecord f.cls sess'))
+        Lung.Judge.appendRecord (← Lung.Judge.trailPath) (LungSpec.CallProgress.transportRecord f.cls sess')
         let ms := LungSpec.retryDelay (sess'.transportFailures - 1) f
         if ms > 0 then IO.sleep ms.toUInt32
         chatReplyWatched cp base key body agentInit kind sess'
