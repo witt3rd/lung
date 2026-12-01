@@ -264,4 +264,35 @@ rc=0; runs --wake-file "$T/wake9.json" || rc=$?
 sha_cnt=$(docker exec "$ID" psql -U postgres -d postgres -qtAc "select count(*) from lung.work_deliverables where commit_sha = '$w1_sha';")
 [ "$rc" = 0 ] && [ "$sha_cnt" = "1" ] && ran_case || fail "deliverable idempotency failed: rc=$rc sha_cnt=$sha_cnt out=$(cat "$T/out")"
 
+# 8. Anti-tunnel-vision planning:
+#    init-0 (goal priority 1, init priority 0) has a blocked item + unresolved stranded dep item (and no ready items).
+#    init-1 (goal priority 1, init priority 1) still has queued item-3-retry.
+#    init-2 (goal priority 2, init priority 0) has no ready/queued items and no stranded dep chain.
+#    Dry queue wake skips init-0 (stranded) and init-1 (queued item), advancing to init-2 by (goal.priority, initiative.priority).
+GOAL2="00000000-0000-7000-8000-000000000102"
+INIT3="00000000-0000-7000-8000-000000000203"
+IT4="00000000-0000-7000-8000-000000000304"
+IT5="00000000-0000-7000-8000-000000000305"
+docker exec -i "$ID" psql -X -qtA -U postgres -d postgres -v ON_ERROR_STOP=1 <<SQL >/dev/null
+insert into lung.goals (goal_id, project_id, slug, title, metric, target, priority)
+values ('$GOAL2', '$PROJ', 'g-later', 'Later Goal', 'later', 100, 2);
+insert into lung.initiatives (initiative_id, project_id, goal_id, slug, title, summary, status, next_step, priority)
+values ('$INIT3', '$PROJ', '$GOAL2', 'init-2', 'Lower Goal Initiative', 'Lower goal', 'active', 'plan_items', 0);
+insert into lung.items (item_id, project_id, initiative_id, slug, title, status, files, priority)
+values
+  ('$IT4', '$PROJ', '$INIT2', 'init0-blk', 'Init0 Blocked', 'blocked', array['z1.lean'], 1),
+  ('$IT5', '$PROJ', '$INIT2', 'init0-stranded', 'Init0 Stranded', 'blocked', array['z2.lean'], 2);
+insert into lung.item_deps (project_id, item_id, depends_on_item_id)
+values ('$PROJ', '$IT5', '$IT4');
+SQL
+
+cat > "$T/wake10.json" <<EOF
+{"kind":"timer_wake","steward":"steward_lung","project_id":"$PROJ","period":60,"slot":10,"free_slots":4,"budget_amount_pico":1000000,"budget_window_s":3600}
+EOF
+rc=0; runs --wake-file "$T/wake10.json" || rc=$?
+plan_init2=$(runq snapshot pool | jq -s '[.[] | select(.body.id == "plan-init-2-0" and .body.initiative == "init-2" and .body.task_kind == "plan_wave")] | length')
+plan_init0=$(runq snapshot pool | jq -s '[.[] | select(.body.initiative == "init-0" and .body.task_kind == "plan_wave")] | length')
+plan_init1=$(runq snapshot pool | jq -s '[.[] | select(.body.initiative == "init-1" and .body.task_kind == "plan_wave")] | length')
+[ "$rc" = 0 ] && jq -e '.plan_dispatched == 1' "$T/out" >/dev/null && [ "$plan_init2" = "1" ] && [ "$plan_init0" = "0" ] && [ "$plan_init1" = "0" ] && ran_case || fail "anti-tunnel-vision failed: rc=$rc init2=$plan_init2 init1=$plan_init1 init0=$plan_init0 out=$(cat "$T/out")"
+
 ran_done test_steward_autonomy

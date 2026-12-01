@@ -233,6 +233,7 @@ structure InitiativeMeta where
   priority : Nat
   goalSlug : String
   goalTitle : String
+  goalPriority : Nat := 0
   deriving DecidableEq, Repr
 
 /-- Decode one initiative row from `lung.initiatives` joined with `lung.goals`. -/
@@ -248,14 +249,8 @@ def decodeInitiativeRow (line : String) : Option InitiativeMeta := do
   let priority := natOr j "priority" 0
   let goalSlug := strOr j "goal_slug" ""
   let goalTitle := strOr j "goal_title" ""
-  pure { initiativeId, slug, title, summary, status, nextStep, nextStepNote, priority, goalSlug, goalTitle }
-
-/-- Select the highest-priority (lowest `priority` number, tie-broken by `slug`) active initiative. -/
-def selectPlanningInitiative (inis : List InitiativeMeta) : Option InitiativeMeta :=
-  (inis.filter (·.status == "active")).foldl (fun best cur =>
-    match best with
-    | none => some cur
-    | some b => if cur.priority < b.priority || (cur.priority == b.priority && cur.slug < b.slug) then some cur else some b) none
+  let goalPriority := natOr j "goal_priority" 0
+  pure { initiativeId, slug, title, summary, status, nextStep, nextStepNote, priority, goalSlug, goalTitle, goalPriority }
 
 /-- Typed item row from `lung.items` joined with `item_deps`, `initiatives`, and `goals`. -/
 structure ItemMeta where
@@ -284,6 +279,35 @@ def decodeItemRow (line : String) : Option ItemMeta := do
   let goalSlug := strOr j "goal_slug" ""
   pure { entry := ⟨id, title, files, deps, priority, "", "", ""⟩, itemId, status, initiativeActive := initActive,
          initiativeId, initiativeSlug, goalSlug }
+
+/-- Whether `ini` already has an unlanded/un-cancelled (`ready`, `queued`, `claimed`, or `draft`) item or a non-landed item dependency that is blocked/cancelled/missing (an unresolved stranded dep chain). -/
+def initiativeHasPendingOrStrandedWork (items : List ItemMeta) (landed : List String) (ini : InitiativeMeta) : Bool :=
+  let iniItems := items.filter fun m => m.initiativeId == ini.initiativeId
+  let hasActiveWork := iniItems.any fun m =>
+    m.status == "ready" || m.status == "queued" || m.status == "claimed" || m.status == "draft"
+  let hasStrandedDep := iniItems.any fun m =>
+    m.status != "landed" && m.status != "cancelled" &&
+    m.entry.deps.any fun d =>
+      !landed.contains d &&
+      match items.find? (·.entry.id == d) with
+      | none => true
+      | some dm => dm.status == "blocked" || dm.status == "cancelled"
+  hasActiveWork || hasStrandedDep
+
+/-- Key order for planning initiatives: `(goalPriority, priority, slug)` ascending. -/
+def initiativeLt (a b : InitiativeMeta) : Bool :=
+  a.goalPriority < b.goalPriority ||
+  (a.goalPriority == b.goalPriority &&
+    (a.priority < b.priority || (a.priority == b.priority && a.slug < b.slug)))
+
+/-- Select the highest-priority (lowest `(goalPriority, priority, slug)`) active initiative that does not already have ready/queued/claimed/draft items or an unresolved stranded dep chain. -/
+def selectPlanningInitiative (inis : List InitiativeMeta) (items : List ItemMeta := []) (landed : List String := []) : Option InitiativeMeta :=
+  let eligible := inis.filter fun ini =>
+    ini.status == "active" && !initiativeHasPendingOrStrandedWork items landed ini
+  eligible.foldl (fun best cur =>
+    match best with
+    | none => some cur
+    | some b => if initiativeLt cur b then some cur else some b) none
 
 /-- Transient/mechanical block kinds that the steward automatically self-heals with a fresh attempt. -/
 def isMechanicalBlock (kind : String) : Bool :=
@@ -788,7 +812,7 @@ def performEffects {m : Type → Type} [Monad m] (p : Ports m) (wi : WakeInput) 
         let st' := { st with actions := st.actions ++ [.submit entry files], dispatched := st.dispatched ++ [entry] }
         performEffects p wi nowIso items initiatives snapIds allOutcomeIds landed planFacts queueFacts (idx + 1) st' rest
   | .stewardAction .plan :: rest => do
-    match selectPlanningInitiative initiatives with
+    match selectPlanningInitiative initiatives items landed with
     | none =>
       performEffects p wi nowIso items initiatives snapIds allOutcomeIds landed planFacts queueFacts (idx + 1) { st with actions := st.actions ++ [.plan] } rest
     | some ini =>
@@ -1517,20 +1541,20 @@ theorem witness_strip_landed_deps :
   · exact encodePoolBody_deps_empty_when_all_landed sampleWakeInput "u1" "it2" "Item 2" ["a.lean"] ["d1"] 1 "g1" "init1" "steward_lung" none ["d1"] (by simp)
   · rfl
 
-/-- `selectPlanningInitiative` picks the lowest-priority `active` initiative (ignoring non-active ones). -/
+/-- `selectPlanningInitiative` picks an `active` initiative from `inis` that has no pending/queued/ready items or unresolved stranded dep chain. -/
 theorem selectPlanningInitiative_picks_highest_priority_active
-    (inis : List InitiativeMeta) (best : InitiativeMeta)
-    (h : selectPlanningInitiative inis = some best) :
-    best ∈ inis ∧ best.status == "active" := by
+    (inis : List InitiativeMeta) (items : List ItemMeta) (landed : List String) (best : InitiativeMeta)
+    (h : selectPlanningInitiative inis items landed = some best) :
+    best ∈ inis ∧ best.status == "active" ∧ initiativeHasPendingOrStrandedWork items landed best = false := by
   unfold selectPlanningInitiative at h
   have step_inv : ∀ (l : List InitiativeMeta) (acc : Option InitiativeMeta),
-      (∀ b, acc = some b → b ∈ inis ∧ b.status == "active") →
-      (∀ x ∈ l, x ∈ inis ∧ x.status == "active") →
+      (∀ b, acc = some b → b ∈ inis ∧ b.status == "active" ∧ initiativeHasPendingOrStrandedWork items landed b = false) →
+      (∀ x ∈ l, x ∈ inis ∧ x.status == "active" ∧ initiativeHasPendingOrStrandedWork items landed x = false) →
       ∀ r, l.foldl (fun best cur =>
         match best with
         | none => some cur
-        | some b => if cur.priority < b.priority || (cur.priority == b.priority && cur.slug < b.slug) then some cur else some b) acc = some r →
-      r ∈ inis ∧ r.status == "active" := by
+        | some b => if initiativeLt cur b then some cur else some b) acc = some r →
+      r ∈ inis ∧ r.status == "active" ∧ initiativeHasPendingOrStrandedWork items landed r = false := by
     intro l
     induction l with
     | nil =>
@@ -1550,19 +1574,25 @@ theorem selectPlanningInitiative_picks_highest_priority_active
         split at hb
         · simp at hb; subst hb; exact hl x (List.mem_cons_self ..)
         · simp at hb; subst hb; exact hacc b0 rfl
-  exact step_inv (inis.filter (·.status == "active")) none
+  exact step_inv (inis.filter fun ini => ini.status == "active" && !initiativeHasPendingOrStrandedWork items landed ini) none
     (fun _ h0 => by cases h0)
     (fun x hx => by
       have hf := List.mem_filter.1 hx
-      exact ⟨hf.1, hf.2⟩)
+      have hcond : (x.status == "active") = true ∧ (!initiativeHasPendingOrStrandedWork items landed x) = true := (Bool.and_eq_true _ _).mp hf.2
+      exact ⟨hf.1, hcond.1, (Bool.not_eq_true' _).mp hcond.2⟩)
     best h
 
-/-- Witness: `selectPlanningInitiative` skips `paused` priority-0 and selects `active` priority-1 over `active` priority-2. -/
+/-- Witness: `selectPlanningInitiative` skips `paused` priority-0, skips active initiatives with `ready`/`queued` items or unresolved stranded dep chains, and selects the next active initiative by `(goalPriority, priority, slug)`. -/
 theorem witness_selectPlanningInitiative :
-    let paused0 : InitiativeMeta := ⟨"u0", "init-0", "Paused", "", "paused", "plan_items", "", 0, "g1", "Goal"⟩
-    let active2 : InitiativeMeta := ⟨"u2", "init-2", "Second", "", "active", "plan_items", "", 2, "g1", "Goal"⟩
-    let active1 : InitiativeMeta := ⟨"u1", "init-1", "First", "", "active", "plan_items", "", 1, "g1", "Goal"⟩
-    selectPlanningInitiative [paused0, active2, active1] = some active1 := by
+    let paused0 : InitiativeMeta := ⟨"u0", "init-0", "Paused", "", "paused", "plan_items", "", 0, "g0", "Goal 0", 0⟩
+    let busy1 : InitiativeMeta := ⟨"u1", "init-1", "Busy", "", "active", "plan_items", "", 0, "g1", "Goal 1", 1⟩
+    let stranded2 : InitiativeMeta := ⟨"u2", "init-2", "Stranded", "", "active", "plan_items", "", 1, "g1", "Goal 1", 1⟩
+    let nextG1 : InitiativeMeta := ⟨"u3", "init-3", "Next Goal 1", "", "active", "plan_items", "", 5, "g1", "Goal 1", 1⟩
+    let lowG2 : InitiativeMeta := ⟨"u4", "init-4", "Goal 2", "", "active", "plan_items", "", 0, "g2", "Goal 2", 2⟩
+    let busyItem : ItemMeta := ⟨⟨"it-busy", "Busy item", ["a.lean"], [], 1, "", "", ""⟩, "i1", "ready", true, "u1", "init-1", "g1"⟩
+    let blockedDep : ItemMeta := ⟨⟨"it-blk", "Blocked dep", ["b.lean"], [], 1, "", "", ""⟩, "i2", "blocked", true, "u2", "init-2", "g1"⟩
+    let strandedItem : ItemMeta := ⟨⟨"it-str", "Stranded item", ["c.lean"], ["it-blk"], 2, "", "", ""⟩, "i3", "blocked", true, "u2", "init-2", "g1"⟩
+    selectPlanningInitiative [paused0, busy1, stranded2, lowG2, nextG1] [busyItem, blockedDep, strandedItem] [] = some nextG1 := by
   decide +kernel
 
 /-- Seam proof: `encodePlanPoolBody` always produces a JSON object accepted by `WorkItem.decode` with `files = some (planFilePath taskId)`. -/
@@ -1648,7 +1678,7 @@ theorem decode_encodePlanPoolBody (wi : WakeInput) (ini : InitiativeMeta) (taskI
 
 /-- Witness: `.stewardAction .plan` dispatches `plan-<slug>-<n>` when an active initiative exists and none is in-flight, and deduplicates when one is already in `snapIds`. -/
 theorem witness_performEffects_plan_dispatch_and_dedup :
-    let ini : InitiativeMeta := ⟨"u1", "init-1", "Init One", "Build it", "active", "plan_items", "", 1, "g-1", "Goal One"⟩
+    let ini : InitiativeMeta := ⟨"u1", "init-1", "Init One", "Build it", "active", "plan_items", "", 1, "g-1", "Goal One", 0⟩
     let effs := [StewardWakes.Effect.stewardAction .plan]
     let logFresh := ((performEffects (tracePorts) sampleWakeInput "2023-11-14T22:13:20Z" [] [ini] [] [] [] (.mkObj []) (.mkObj []) 0 {} effs).run []).2
     let logNext := ((performEffects (tracePorts) sampleWakeInput "2023-11-14T22:13:20Z" [] [ini] [] ["plan-init-1-0"] [] (.mkObj []) (.mkObj []) 0 {} effs).run []).2
@@ -1698,8 +1728,8 @@ theorem planFilePath_strips_retry :
 
 /-- `resolvePlannedItemInitiativeId` attributes an item with a matching `initiative_slug` to that initiative and falls back to `defaultInitId` otherwise. -/
 theorem resolvePlannedItemInitiativeId_overrides_or_defaults :
-    let ini1 : InitiativeMeta := ⟨"u1", "I-01", "Init 1", "", "active", "plan_items", "", 1, "g-1", "G1"⟩
-    let ini2 : InitiativeMeta := ⟨"u2", "I-02", "Binary diet", "", "active", "plan_items", "", 2, "g-2", "G2"⟩
+    let ini1 : InitiativeMeta := ⟨"u1", "I-01", "Init 1", "", "active", "plan_items", "", 1, "g-1", "G1", 0⟩
+    let ini2 : InitiativeMeta := ⟨"u2", "I-02", "Binary diet", "", "active", "plan_items", "", 2, "g-2", "G2", 0⟩
     let itOverride : PlannedItem := { slug := "s1", title := "T1", initiativeSlug := "I-02" }
     let itDefault : PlannedItem := { slug := "s2", title := "T2" }
     let itUnknown : PlannedItem := { slug := "s3", title := "T3", initiativeSlug := "I-99" }
@@ -1710,8 +1740,8 @@ theorem resolvePlannedItemInitiativeId_overrides_or_defaults :
 
 /-- Witness: `importLandedPlans` imports planned items and deps from inline `body.plan` (respecting per-item `initiative_slug`), strips `-retry` when calling `readPlanFile` at `landedSha`, and fails closed when the plan file is missing. -/
 theorem witness_importLandedPlans :
-    let ini : InitiativeMeta := ⟨"u1", "init-1", "Init One", "Build it", "active", "plan_items", "", 1, "g-1", "Goal One"⟩
-    let ini2 : InitiativeMeta := ⟨"u2", "I-02", "Binary diet", "Shrink", "active", "plan_items", "", 2, "g-2", "Goal Two"⟩
+    let ini : InitiativeMeta := ⟨"u1", "init-1", "Init One", "Build it", "active", "plan_items", "", 1, "g-1", "Goal One", 0⟩
+    let ini2 : InitiativeMeta := ⟨"u2", "I-02", "Binary diet", "Shrink", "active", "plan_items", "", 2, "g-2", "Goal Two", 0⟩
     let planRow : BlockDigest.Row := ⟨10, "plan-init-1-0", "h1", "landed", "verified", "", 1, 1, 0, 5000⟩
     let retryPlanRow : BlockDigest.Row := ⟨11, "plan-init-1-0-retry", "h1", "landed", "verified", "", 1, 1, 0, 5100⟩
     let planObj := Json.mkObj [
