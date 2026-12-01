@@ -84,7 +84,7 @@ def say (c : Ctx) (msg : String) : IO Unit := do
 /-- The run record the claim made for this item: `runs/<id>/`. -/
 def runDir (c : Ctx) : String := s!"{c.home}/runs/{c.id}"
 
-def keepRoot (c : Ctx) : IO String := do pure ((← IO.getEnv "LUNG_KEEP_RUN").getD s!"{c.home}/kept")
+def keepRoot (c : Ctx) : IO String := do pure (WorkRun.keepRootOf (← IO.getEnv "LUNG_KEEP_RUN") c.home)
 
 /-! ## Reporting: the one typed report of this delivery -/
 
@@ -152,7 +152,7 @@ def finish (c : Ctx) (m : Made) : IO Unit := do
 /-! ## The route at launch (mesh wiring step 2: flag `identities`, `LungSpec.LaunchRoute`) -/
 
 /-- The mesh file: `LUNG_MESH`, else `$HOME/.lung/mesh.json`. -/
-def meshPath : IO String := do pure ((← IO.getEnv "LUNG_MESH").getD s!"{(← IO.getEnv "HOME").getD ""}/.lung/mesh.json")
+def meshPath : IO String := do pure (WorkRun.meshPathOf (← IO.getEnv "LUNG_MESH") (← IO.getEnv "HOME"))
 
 /-- The route of an item: `LungSpec.LaunchRoute.decide` over the host profile's `identities` switch, the mesh file (read only for an item with a `to`; a file that is missing or not JSON is `null`, a registry with no identity) and the item. `dec` and `rt` are the
 decoder and the router (the suite swaps in wrong ones); the real ones are `Addressing.decode` and `Addressing.route`. -/
@@ -240,7 +240,7 @@ def run (c : Ctx) : IO UInt32 := do
   made := { made with branch }
   x := x.withBranch branch c.id
   -- the scratch: everything the run creates lives here or in the worktree
-  let tmp := (← IO.getEnv "TMPDIR").getD "/tmp"
+  let tmp := WorkRun.tmpDirOf (← IO.getEnv "TMPDIR")
   let (_, sOut, _) ← perform (WorkCalls.scratchCall tmp)
   let scratch := trimmed sOut
   made := { made with scratch }
@@ -301,7 +301,7 @@ def run (c : Ctx) : IO UInt32 := do
   let dbProfile ← match ← (if c.profPath.isEmpty then Lung.PoolQueue.connFromEnvOnly else Lung.PoolQueue.connFromProfile c.profPath) with
     | .error e => pure (.error e)
     | .ok conn => Lung.ProviderConfig.readProjectProfile conn project
-  let rr ← match WorkSteps.resolveForWork project c.prof answer dbProfile (fun _ => ⟨none, .ok⟩) (fun _ => none) with
+  let rr ← match WorkSteps.resolveForWork project c.prof answer dbProfile WorkRun.defaultObs (fun _ => none) with
     | .error err =>
       say c s!"provider config failed for {c.id}: {err}"
       return ← endWith c made (WorkEnd.endNoPlan c.item)
@@ -313,7 +313,7 @@ def run (c : Ctx) : IO UInt32 := do
   let owall := secondsOr c.prof "orchestrate_wall_s" 21600
   let deadlineMs := WorkRun.deadlineMs (← nowMs) owall
   let journal := WorkRun.journalPath scratch tid
-  let mesh := (← IO.getEnv "LUNG_MESH").getD s!"{(← IO.getEnv "HOME").getD ""}/.lung/mesh.json"
+  let mesh ← meshPath
   let lungBin := (WorkSteps.strKey c.prof "lung_bin").getD ""
   let wall := toString (secondsOr c.prof "wall_s" 900)
   let facts := WorkSteps.factsOf tid mesh scratch work journal lungBin landCmd toolDir wall taken rte deadlineMs
@@ -348,39 +348,25 @@ def run (c : Ctx) : IO UInt32 := do
     Lung.TelemetrySpool.emit c.spool (TelemetryLifecycle.mEnd report code.toNat)
     if landed then IO.FS.writeFile s!"{runDir c}/landed" "\n"
     made := { made with landed }
-    let fusePico := (plan.spec.getObjValAs? Nat "fuse").toOption.getD 0
-    let escOpt := Spend.escalationOfReport c.id project fusePico report
-      (if Spend.isFuseReport report then some (RegisterView.deterministicUuid s!"hardcap:{project}:{c.id}") else none)
-    let mut rep := WorkRun.passOn report
+    let fusePico := WorkRun.fusePicoOf plan.spec
+    let escOpt := WorkRun.escalationOf c.id project fusePico report
     if let some esc := escOpt then
       IO.FS.writeFile s!"{scratch}/escalation.json" (esc.toJson.compress ++ "\n")
-      let askId := esc.askId.getD (RegisterView.deterministicUuid s!"hardcap:{project}:{c.id}")
-      let tenantId := (TelemetryLifecycle.Cfg.ofProfile c.prof).map (fun tc => ProviderConfig.projectUuid tc.tenant)
-        |>.getD (RegisterView.deterministicUuid "tenant:default")
-      let projUuid := ProviderConfig.projectUuid project
-      let question := s!"Item {c.id} ({project}) reached hard spend ceiling ({esc.fusePico} pico; spent {esc.spentPico} pico). Patch preserved in {esc.patchDir}change.patch."
-      let whyYours := "Hard spend ceiling reached; owner decision required to grant another tranche, salvage & split, or abandon."
-      let worstConseq := (Json.mkObj [("summary", Json.str "Additional spend beyond fuse if another tranche is approved; silence waits without discarding patch")]).compress
-      let evRefs := (Json.mkObj [("item_id", Json.str c.id), ("patch_dir", Json.str esc.patchDir), ("spent_pico", toJson esc.spentPico), ("fuse_pico", toJson esc.fusePico)]).compress
-      let vars : List (String × String) := [
-        ("ask_id", askId), ("tenant_id", tenantId), ("project_id", projUuid),
-        ("question", question), ("why_yours", whyYours), ("worst_consequence", worstConseq),
-        ("options", Spend.escalationOptionsJson.compress), ("evidence_refs", evRefs),
-        ("thread_key", s!"hardcap:{c.id}")
-      ]
+      let vars := WorkRun.escalationAskVars c.id project ((TelemetryLifecycle.Cfg.ofProfile c.prof).map (·.tenant)) esc
+      let askId := esc.askId.getD (WorkRun.hardcapAskId project c.id)
       match ← (if c.profPath.isEmpty then Lung.PoolQueue.connFromEnvOnly else Lung.PoolQueue.connFromProfile c.profPath) with
       | .error e => say c s!"escalation ask skipped for {c.id} (DB unreachable): {e}"
       | .ok conn =>
         match ← Lung.PoolQueue.run conn Spend.insertEscalationAskSql vars with
         | .error e => say c s!"escalation ask failed for {c.id}: {e.message}"
         | .ok _ => say c s!"escalation ask opened for {c.id}: {askId}"
-      rep := rep.map (fun j => Spend.attachEscalation j esc)
     -- the stages (`PoolEvent.stagedReport`) and route (`PoolEvent.RouteInfo.into`): the trace is read before the scratch is destroyed, the report is written after the cleanup it times
     let trace ← readOpt (WorkRun.tracePath scratch)
     let tEnd ← nowMs
     finish c made
-    let routeInfo : PoolEvent.RouteInfo := { routeClass := some rr.cls, routeReasoning := rte.reasoning, model := some rte.model }
-    if let some r := rep then writeReport c (PoolEvent.RouteInfo.into (PoolEvent.stagedReport r setupMs prebuildMs ((← nowMs) - tEnd) trace) routeInfo)
+    let routeInfo := PoolEvent.RouteInfo.ofJson (WorkRun.routeInfoJson (some rr.cls) rte.reasoning (some rte.model))
+    if let some r := WorkRun.preparedReport report escOpt then
+      writeReport c (PoolEvent.RouteInfo.into (PoolEvent.stagedReport r setupMs prebuildMs ((← nowMs) - tEnd) trace) routeInfo)
     pure 0
 
 /-- Load the host profile: when `LUNG_HOST_PROFILE` is set and non-empty, read that file;
@@ -399,7 +385,7 @@ def loadHostProfile : IO (Except String (Json × String)) := do
 
 /-- Read the claim and the host profile, then run. -/
 def runFromEnv : IO UInt32 := do
-  let home := (← IO.getEnv "LUNG_HOME").getD s!"{(← IO.getEnv "HOME").getD ""}/.lung"
+  let home := WorkRun.homeOf (← IO.getEnv "LUNG_HOME") (← IO.getEnv "HOME")
   let some claimFile ← IO.getEnv "LUNG_CLAIM_FROM" | do IO.eprintln "lung-work: LUNG_CLAIM_FROM is not set"; pure 2
   let some reportFile ← IO.getEnv "LUNG_REPORT_FILE" | do IO.eprintln "lung-work: LUNG_REPORT_FILE is not set"; pure 2
   let (prof, profPath) ← match ← loadHostProfile with
@@ -414,7 +400,7 @@ def runFromEnv : IO UInt32 := do
 
 /-- `lung-work reap ID`: keep and destroy what a killed worker left. -/
 def reap (id : String) : IO UInt32 := do
-  let home := (← IO.getEnv "LUNG_HOME").getD s!"{(← IO.getEnv "HOME").getD ""}/.lung"
+  let home := WorkRun.homeOf (← IO.getEnv "LUNG_HOME") (← IO.getEnv "HOME")
   let (prof, profPath) ← match ← loadHostProfile with
     | .ok p => pure p
     | .error err => do IO.eprintln s!"lung-work: {err}"; return 2

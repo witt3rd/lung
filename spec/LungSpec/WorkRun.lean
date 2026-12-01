@@ -2,6 +2,10 @@ import LeanJson.Compat
 import LungSpec.WorkEnv
 import LungSpec.PoolSession
 import LungSpec.SortCore
+import LungSpec.Spend
+import LungSpec.RegisterView
+import LungSpec.ProviderConfig
+import LungSpec.ProviderFailover
 /-! # WorkRun: the pure decisions of `lung-work`, the pool worker's interpreter (decision 0043, slice 5; decision 0047)
 
 `Lung.WorkMain` reads files, runs processes and writes files; this module is everything it used to CHOOSE, as total functions with theorems and a witness beside each. The interpreter
@@ -492,5 +496,161 @@ theorem mem_words (s x : String) (h : x ∈ words s) : x.isEmpty = false := by
 example : words "a  b c" = ["a", "b", "c"] := by decide
 
 example : deadlineMs 5 2 = 2005 := by decide
+
+/-! ## 7. Environment defaults, failover, route info, and hard-cap escalation -/
+
+/-- The mesh registry file: `LUNG_MESH`, else `<HOME>/.lung/mesh.json`. -/
+def meshPathOf (envMesh envHome : Option String) : String :=
+  envMesh.getD s!"{envHome.getD ""}/.lung/mesh.json"
+
+theorem meshPathOf_some (m : String) (h : Option String) : meshPathOf (some m) h = m := rfl
+
+theorem meshPathOf_none (h : String) : meshPathOf none (some h) = s!"{h}/.lung/mesh.json" := rfl
+
+example : meshPathOf (some "/x/m.json") (some "/home/u") = "/x/m.json" ∧
+    meshPathOf none (some "/home/u") = "/home/u/.lung/mesh.json" := by decide
+
+/-- The worker's home directory: `LUNG_HOME`, else `<HOME>/.lung`. -/
+def homeOf (envLungHome envHome : Option String) : String :=
+  envLungHome.getD s!"{envHome.getD ""}/.lung"
+
+theorem homeOf_some (lh : String) (h : Option String) : homeOf (some lh) h = lh := rfl
+
+theorem homeOf_none (h : String) : homeOf none (some h) = s!"{h}/.lung" := rfl
+
+example : homeOf (some "/lh") (some "/home/u") = "/lh" ∧
+    homeOf none (some "/home/u") = "/home/u/.lung" := by decide
+
+/-- The evidence directory: `LUNG_KEEP_RUN`, else `<home>/kept`. -/
+def keepRootOf (envKeep : Option String) (home : String) : String :=
+  envKeep.getD s!"{home}/kept"
+
+theorem keepRootOf_some (k h : String) : keepRootOf (some k) h = k := rfl
+
+theorem keepRootOf_none (h : String) : keepRootOf none h = s!"{h}/kept" := rfl
+
+example : keepRootOf (some "/k") "/h" = "/k" ∧ keepRootOf none "/h" = "/h/kept" := by decide
+
+/-- The temporary directory: `TMPDIR`, else `/tmp`. -/
+def tmpDirOf (envTmp : Option String) : String := envTmp.getD "/tmp"
+
+theorem tmpDirOf_some (t : String) : tmpDirOf (some t) = t := rfl
+
+theorem tmpDirOf_none : tmpDirOf none = "/tmp" := rfl
+
+/-- Default provider observation state when no live failover ledger is supplied: no prior failure, allowance ok. -/
+def defaultObs : String → ProviderFailover.ProviderObs := fun _ => ⟨none, .ok⟩
+
+theorem defaultObs_eligible (p : String) : ProviderFailover.isEligible (defaultObs p) = true := rfl
+
+example : (defaultObs "or-primary").allowance = .ok := rfl
+
+/-- Encode `(class, reasoning, model)` as the JSON object `PoolEvent.RouteInfo.ofJson` decodes. -/
+def routeInfoJson (cls reasoning model : Option String) : Json :=
+  let opt : Option String → Json | some s => Json.str s | none => Json.null
+  Json.mkObj [("class", opt cls), ("reasoning", opt reasoning), ("model", opt model)]
+
+example : (routeInfoJson (some "everyday") (some "low") (some "m")).getObjVal? "class" = .ok (Json.str "everyday") ∧
+    (routeInfoJson none (some "low") (some "m")).getObjVal? "class" = .ok Json.null := ⟨rfl, rfl⟩
+
+/-- Extract the hard spend ceiling (`fuse`, in picodollars) from the orchestrator spec JSON, defaulting to `0`. -/
+def fusePicoOf (spec : Json) : Spend.Pico :=
+  (spec.getObjValAs? Nat "fuse").toOption.getD 0
+
+theorem fusePicoOf_missing : fusePicoOf (Json.mkObj []) = 0 := rfl
+
+example : fusePicoOf (Json.mkObj [("fuse", toJson (1500 : Nat))]) = 1500 := by decide
+
+/-- Deterministic ask UUID for a hard-cap escalation on `(project, id)`. -/
+def hardcapAskId (project id : String) : String :=
+  RegisterView.deterministicUuid s!"hardcap:{project}:{id}"
+
+theorem hardcapAskId_eq (project id : String) :
+    hardcapAskId project id = RegisterView.deterministicUuid s!"hardcap:{project}:{id}" := rfl
+
+/-- Derive a `HardCapEscalation` from the orchestrator's report when it stopped on `fuse`. -/
+def escalationOf (id project : String) (fusePico : Spend.Pico) (report : Option Json) :
+    Option Spend.HardCapEscalation :=
+  Spend.escalationOfReport id project fusePico report
+    (if Spend.isFuseReport report then some (hardcapAskId project id) else none)
+
+theorem escalationOf_none (id project : String) (fusePico : Spend.Pico) :
+    escalationOf id project fusePico none = none := rfl
+
+theorem escalationOf_fuse (id project : String) (fusePico : Spend.Pico) (r : Json)
+    (hr : Spend.isFuseReport (some r) = true) :
+    ∃ e, escalationOf id project fusePico (some r) = some e ∧ e.askId = some (hardcapAskId project id) := by
+  unfold escalationOf
+  simp [hr, Spend.escalationOfReport]
+
+example :
+    let rep := Json.mkObj [("outcome", Json.mkObj [("outcome", Json.str "blocked"), ("kind", Json.str "fuse")]), ("spent", toJson (200 : Nat))]
+    Spend.isFuseReport (some rep) = true ∧
+    (escalationOf "item-1" "proj" 100 (some rep)).isSome = true := by
+  refine ⟨by decide, ?_⟩
+  have hr : Spend.isFuseReport (some (Json.mkObj [("outcome", Json.mkObj [("outcome", Json.str "blocked"), ("kind", Json.str "fuse")]), ("spent", toJson (200 : Nat))])) = true := by decide
+  obtain ⟨e, he, _⟩ := escalationOf_fuse "item-1" "proj" 100 _ hr
+  simp [he]
+
+/-- Tenant UUID for `lung.asks`: the configured tenant's project UUID, or the deterministic default tenant UUID. -/
+def tenantUuidOf (tenant : Option String) : String :=
+  match tenant with
+  | some t => ProviderConfig.projectUuid t
+  | none => RegisterView.deterministicUuid "tenant:default"
+
+theorem tenantUuidOf_some (t : String) : tenantUuidOf (some t) = ProviderConfig.projectUuid t := rfl
+
+theorem tenantUuidOf_none : tenantUuidOf none = RegisterView.deterministicUuid "tenant:default" := rfl
+
+/-- Named psql `-v` bindings for `Spend.insertEscalationAskSql`. -/
+def escalationAskVars (id project : String) (tenant : Option String) (esc : Spend.HardCapEscalation) :
+    List (String × String) :=
+  let askId := esc.askId.getD (hardcapAskId project id)
+  let tenantId := tenantUuidOf tenant
+  let projUuid := ProviderConfig.projectUuid project
+  let question := s!"Item {id} ({project}) reached hard spend ceiling ({esc.fusePico} pico; spent {esc.spentPico} pico). Patch preserved in {esc.patchDir}change.patch."
+  let whyYours := "Hard spend ceiling reached; owner decision required to grant another tranche, salvage & split, or abandon."
+  let worstConseq := (Json.mkObj [("summary", Json.str "Additional spend beyond fuse if another tranche is approved; silence waits without discarding patch")]).compress
+  let evRefs := (Json.mkObj [("item_id", Json.str id), ("patch_dir", Json.str esc.patchDir), ("spent_pico", toJson esc.spentPico), ("fuse_pico", toJson esc.fusePico)]).compress
+  [ ("ask_id", askId), ("tenant_id", tenantId), ("project_id", projUuid),
+    ("question", question), ("why_yours", whyYours), ("worst_consequence", worstConseq),
+    ("options", Spend.escalationOptionsJson.compress), ("evidence_refs", evRefs),
+    ("thread_key", s!"hardcap:{id}") ]
+
+theorem escalationAskVars_keys (id project : String) (tenant : Option String) (esc : Spend.HardCapEscalation) :
+    (escalationAskVars id project tenant esc).map (·.1) =
+      ["ask_id", "tenant_id", "project_id", "question", "why_yours", "worst_consequence", "options", "evidence_refs", "thread_key"] := rfl
+
+theorem escalationAskVars_askId (id project : String) (tenant : Option String) (esc : Spend.HardCapEscalation) :
+    (escalationAskVars id project tenant esc).lookup "ask_id" = some (esc.askId.getD (hardcapAskId project id)) := rfl
+
+/-- Attach a hard-cap escalation record to a report JSON object when present. -/
+def applyEscalation (rep : Option Json) (esc : Option Spend.HardCapEscalation) : Option Json :=
+  match esc with
+  | some e => rep.map (fun j => Spend.attachEscalation j e)
+  | none => rep
+
+theorem applyEscalation_none (rep : Option Json) : applyEscalation rep none = rep := rfl
+
+theorem applyEscalation_some (rep : Option Json) (e : Spend.HardCapEscalation) :
+    applyEscalation rep (some e) = rep.map (fun j => Spend.attachEscalation j e) := rfl
+
+/-- Prepare the worker's report for staging: pass on only a JSON object and attach any hard-cap escalation. -/
+def preparedReport (report : Option Json) (esc : Option Spend.HardCapEscalation) : Option Json :=
+  applyEscalation (passOn report) esc
+
+theorem preparedReport_none (esc : Option Spend.HardCapEscalation) :
+    preparedReport none esc = none := by
+  cases esc <;> rfl
+
+theorem preparedReport_nonobj (x : Json) (hx : isObj x = false) (esc : Option Spend.HardCapEscalation) :
+    preparedReport (some x) esc = none := by
+  unfold preparedReport passOn
+  simp [Option.filter, hx, applyEscalation]
+  cases esc <;> simp
+
+example :
+    (preparedReport (some (Json.mkObj [("landed", Json.str "abc")])) none).isSome = true := by
+  decide
 
 end LungSpec.WorkRun
