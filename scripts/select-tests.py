@@ -28,10 +28,15 @@ class Tree:
         if "LungSpec" not in self.mod and (os.path.isfile(os.path.join(root, "spec/LungSpec.lean")) or any(m.startswith("LungSpec.") for m in self.mod)):
             self.mod["LungSpec"] = "spec/LungSpec.lean"
             self.imports["LungSpec"] = [m for m in sorted(self.mod) if m.startswith("LungSpec.") and "LungSpec" not in self.imports.get(m, [])]
-        reg = [m for m, f in sorted(self.mod.items()) if f.startswith("impl/Lung/") and f not in ("impl/Lung/Registry.lean", "impl/Lung/Check.lean") and re.search(r"^def selfTest : IO UInt32 :=", self.read(f), re.M)]
+        reg = [m for m, f in sorted(self.mod.items()) if f.startswith("impl/Lung/") and not (f.startswith("impl/Lung/Registry") and f.endswith(".lean")) and f != "impl/Lung/Check.lean" and re.search(r"^def selfTest : IO UInt32 :=", self.read(f), re.M)]
         if "Lung.Registry" not in self.mod and (os.path.isfile(os.path.join(root, "impl/Lung/Registry.lean")) or reg or "Lung.Check" in self.mod):
             self.mod["Lung.Registry"] = "impl/Lung/Registry.lean"
             self.imports["Lung.Registry"] = reg
+        runner = ["Lung.CheckRunner"] if "Lung.CheckRunner" in self.mod else []
+        for r in sorted(set(self.exes.values())):
+            if r.startswith("Lung.Registry") and r not in self.mod:
+                self.mod[r] = "impl/" + r.replace(".", "/") + ".lean"
+                self.imports[r] = runner + reg
         # external library roots: scripts/pin-roots.txt plus every lean_lib declared by packages required in lakefile.lean (e.g. *Wire, *Proofs, .land/tool/lean)
         pins = {l.split()[1] for l in self.read("scripts/pin-roots.txt").split("\n") if l.strip() and not l.lstrip().startswith("#") and len(l.split()) >= 2}
         for d in re.findall(r'require\s+«?[\w-]+»?\s+from\s+"([^"]+)"', self.read("lakefile.lean")):

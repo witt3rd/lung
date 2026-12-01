@@ -37,14 +37,14 @@ for f in AGENTS.md lakefile.lean scripts/select-tests.py; do
   [ "$(real "$f" | wc -w)" = "$nall" ] && ran_case || fail "unmapped/gate path $f did not select all $nall tests"
 done
 
-# 2. Scratch repository: exes ea (Lib.A) and eb (Lib.B) + Lung.Check (generated Lung.Registry) + generated LungSpec + vendored lib
+# 2. Scratch repository: exes ea (Lib.A) and eb (Lib.B) + Lung.Check (generated Lung.Registry) + lung-check-foo (generated Lung.RegistryFoo) + generated LungSpec + vendored lib
 S=$T/s
 mkdir -p "$S/impl/Lib" "$S/impl/Lung" "$S/spec/LungSpec" "$S/docs" "$S/scripts" "$S/vendor/vbm-x" "$S/.land/tool/lean"
 cd "$S"
 git init -q -b main .
 cat > .gitignore <<'EOF'
 /spec/LungSpec.lean
-/impl/Lung/Registry.lean
+/impl/Lung/Registry*.lean
 EOF
 cat > lakefile.lean <<'EOF'
 require «vbm-x» from "vendor/vbm-x"
@@ -57,6 +57,9 @@ lean_exe «eb» where
   srcDir := "impl"
 lean_exe «lung-check» where
   root := `Lung.Check
+  srcDir := "impl"
+lean_exe «lung-check-foo» where
+  root := `Lung.RegistryFoo
   srcDir := "impl"
 EOF
 cat > vendor/vbm-x/lakefile.lean <<'EOF'
@@ -104,6 +107,7 @@ EOF
 printf '.lake/build/bin/ea x\n' > scripts/test_a.sh
 printf '.lake/build/bin/eb x\n# .lake/build/bin/ea only in prose\n' > scripts/test_b.sh
 printf '.lake/build/bin/lung-check\n' > scripts/test_c.sh
+printf '.lake/build/bin/lung-check-foo\n' > scripts/test_foo.sh
 printf 'cat docs/x.md\n' > scripts/test_docs.sh
 printf 'scripts/outer.sh\n' > scripts/test_scr.sh
 printf 'bash scripts/inner.sh\n' > scripts/outer.sh
@@ -122,17 +126,17 @@ expect() {
   got=$(run "$@") && ran_case || fail "$* failed"
   [ "$got" = "$want" ] && ran_case || fail "changing '$*' selected [$got], wanted [$want]"
 }
-ALL="scripts/test_a.sh scripts/test_b.sh scripts/test_c.sh scripts/test_docs.sh scripts/test_scr.sh"
+ALL="scripts/test_a.sh scripts/test_b.sh scripts/test_c.sh scripts/test_docs.sh scripts/test_foo.sh scripts/test_scr.sh"
 ch() { git checkout -q -- .; git clean -fdq; for f in "$@"; do mkdir -p "$(dirname "$f")"; echo "change $RANDOM" >> "$f"; done; }
 
-# tree.ok must be True in scratch repo even though spec/LungSpec.lean and impl/Lung/Registry.lean are gitignored & absent
-python3 -c "import importlib.util, sys; s=importlib.util.spec_from_file_location('st', sys.argv[1]); m=importlib.util.module_from_spec(s); s.loader.exec_module(m); t=m.Tree('.'); assert t.ok" "$sel" && ran_case || fail "scratch Tree.ok was False"
+# tree.ok must be True in scratch repo even though spec/LungSpec.lean and impl/Lung/Registry*.lean are gitignored & absent
+python3 -c "import importlib.util, sys; s=importlib.util.spec_from_file_location('st', sys.argv[1]); m=importlib.util.module_from_spec(s); s.loader.exec_module(m); t=m.Tree('.'); assert t.ok; assert 'Lung.RegistryFoo' in t.mod and 'Lung.S1Check' in t.imports['Lung.RegistryFoo']" "$sel" && ran_case || fail "scratch Tree.ok or Lung.RegistryFoo was False"
 
 ch impl/Lib/Common.lean;      expect "scripts/test_a.sh scripts/test_b.sh"
 ch impl/Lib/A.lean;           expect "scripts/test_a.sh"
 ch impl/Lib/OnlyB.lean;       expect "scripts/test_b.sh"
 ch impl/Lib/Leaf.lean;        expect ""
-ch spec/LungSpec/S1.lean;     expect "scripts/test_c.sh"
+ch spec/LungSpec/S1.lean;     expect "scripts/test_c.sh scripts/test_foo.sh"
 ch spec/LungSpec/Ledger.lean; expect ""
 ch docs/x.md;                 expect "scripts/test_docs.sh"
 ch docs/other.md;             expect ""
