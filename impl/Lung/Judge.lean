@@ -1,5 +1,9 @@
 import Lean.Data.Json
-import LungSpec
+import LungSpec.CliPlan
+import LungSpec.JsonBridge
+import LungSpec.JudgeRead
+import LungSpec.JudgeRun
+import LungSpec.Questions
 import Lung.Http
 import Lung.Durable
 import Lung.Breaker
