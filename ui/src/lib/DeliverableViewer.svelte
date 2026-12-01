@@ -12,6 +12,16 @@
   } = $props();
 
   let expandedId = $state<string | null>(null);
+  let page = $state(0);
+  const pageSize = 5;
+  const totalPages = $derived(Math.max(1, Math.ceil(deliverables.length / pageSize)));
+  const pagedDeliverables = $derived(
+    deliverables.slice(page * pageSize, page * pageSize + pageSize),
+  );
+  $effect(() => {
+    void deliverables;
+    if (page >= totalPages) page = 0;
+  });
 
   function toggleDeliverable(id: string) {
     expandedId = expandedId === id ? null : id;
@@ -37,7 +47,7 @@
     <p class="muted">No deliverables recorded in this scope yet.</p>
   {:else}
     <ul class="deliverable-list">
-      {#each deliverables as d (d.deliverable_id)}
+      {#each pagedDeliverables as d (d.deliverable_id)}
         {@const isOpen = expandedId === d.deliverable_id}
         <li class="deliverable-card">
           <button
@@ -134,6 +144,16 @@
         </li>
       {/each}
     </ul>
+    {#if totalPages > 1}
+      <div class="pager">
+        <span class="muted">Showing {page * pageSize + 1}–{Math.min((page + 1) * pageSize, deliverables.length)} of {deliverables.length}</span>
+        <div class="pager-actions">
+          <button type="button" class="btn-ghost btn-sm" disabled={page === 0} onclick={() => (page = Math.max(0, page - 1))}>Previous</button>
+          <span class="muted">Page {page + 1} / {totalPages}</span>
+          <button type="button" class="btn-ghost btn-sm" disabled={page + 1 >= totalPages} onclick={() => (page = Math.min(totalPages - 1, page + 1))}>Next</button>
+        </div>
+      </div>
+    {/if}
   {/if}
 </section>
 
