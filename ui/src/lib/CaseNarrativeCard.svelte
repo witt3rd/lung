@@ -4,9 +4,11 @@
 
   let {
     narrative,
+    label = "Work Unit",
     onSelectMention,
   }: {
     narrative: CaseNarrative;
+    label?: string;
     onSelectMention?: (kind: "initiative" | "incident" | "item" | "commit", id: string) => void;
   } = $props();
 
@@ -56,7 +58,7 @@
 
 <section class="case-card" aria-label="Self-healing case narrative">
   <div class="case-head">
-    <span class="badge insight">Self-Healing Case</span>
+    <span class="badge insight">{label}</span>
     <span class="case-headline">{narrative.headline}</span>
   </div>
 

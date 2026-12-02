@@ -191,6 +191,14 @@
   );
 
   const activeNarrative = $derived(incidentDetail?.case_narrative ?? itemDetail?.case_narrative ?? null);
+  const narrativeKindLabel = $derived.by(() => {
+    if (incidentDetail || itemDetail?.incident) return "Self-Healing Case";
+    if ((itemDetail?.lineage?.length ?? 0) > 0) return "Self-Healing Case";
+    if (itemDetail?.item.status === "blocked" || itemDetail?.outcome?.outcome === "blocked") return "Blocked Case";
+    const idOrSlug = itemDetail?.item.slug || itemDetail?.item.id || itemId || "";
+    if (idOrSlug.startsWith("plan-")) return "Planning Run";
+    return "Work Unit";
+  });
 
   function statusBadgeClass(status: string): string {
     if (status === "resolved" || status === "landed") return "ready";
@@ -269,7 +277,7 @@
 
       {#if activeNarrative}
         <section class="drawer-section">
-          <CaseNarrativeCard narrative={activeNarrative} />
+          <CaseNarrativeCard narrative={activeNarrative} label={narrativeKindLabel} />
         </section>
       {:else if timelineSteps.length > 0}
         <section class="drawer-section">
