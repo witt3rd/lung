@@ -1,5 +1,6 @@
 import LeanJson.Compat
 import LungSpec.Codec
+import VbmJournal
 /-! # Opening a journal: the mode, the chain's verdict and the signature's, as data (decision 0007, the plan-record design)
 
 `Journal.open` decided, in the handler, three things: what opening does before it reads (take the writer's place, start a new log, remove the old signature),
@@ -206,5 +207,78 @@ theorem sigNote_unsigned_refused (count : Nat) (h : 0 < count) :
 
 theorem sigNote_unsigned_ok (required : Bool) (count : Nat) (h : required = false ∨ count = 0) : sigNote required count none = .ok none := by
   rcases h with rfl | rfl <;> simp [sigNote]
+
+/-! ## Parameters, paths, and refusal messages -/
+
+/-- UTF-8 bytes of a string as a byte list (for `VbmJournal` labels and keys). -/
+def asciiOf (s : String) : VbmJournal.Bytes := s.toUTF8.toList
+
+theorem asciiOf_length (s : String) : (asciiOf s).length = s.utf8ByteSize := by
+  simp [asciiOf, String.toUTF8]
+
+theorem asciiOf_nonempty : asciiOf "lung-journal-v1" ≠ [] := by
+  intro h
+  have hlen : (asciiOf "lung-journal-v1").length = 0 := by simp [h]
+  rw [asciiOf_length] at hlen
+  simp at hlen
+
+/-- **Lung's parameters**: the library's JSON-lines journal, its chain starting from `sha256("lung-journal-v1")`. -/
+def params : VbmJournal.Params := VbmJournal.Params.jsonl (asciiOf "lung-journal-v1")
+
+/-- The chain's first hash, as hex text. -/
+def genesis : String := String.fromUTF8! params.genesis.toByteArray
+
+theorem params_genesis_def : params.genesis = (VbmJournal.Params.jsonl (asciiOf "lung-journal-v1")).genesis := rfl
+
+theorem genesis_def : genesis = String.fromUTF8! params.genesis.toByteArray := rfl
+
+/-- The file the writer's `flock` is taken on. -/
+def lockPath (journal : String) : String := journal ++ ".lock"
+
+theorem lockPath_def (journal : String) : lockPath journal = journal ++ ".lock" := rfl
+
+example : lockPath "/tmp/run.journal" = "/tmp/run.journal.lock" := rfl
+
+/-- Another live process holds the journal's lock. -/
+def heldMsg (path : String) : String :=
+  s!"journal: another live process holds {path} (it is being written; recover only after it has stopped)"
+
+theorem heldMsg_ne_memHeldMsg (path : String) : heldMsg path ≠ "journal: another live writer holds this journal" := by
+  intro h
+  have hlen := congrArg String.utf8ByteSize h
+  simp only [heldMsg, String.utf8ByteSize_append, toString] at hlen
+  have h1 : " (it is being written; recover only after it has stopped)".utf8ByteSize = 57 := by decide
+  have h2 : "journal: another live writer holds this journal".utf8ByteSize = 47 := by decide
+  have h3 : "journal: another live process holds ".utf8ByteSize = 36 := by decide
+  omega
+
+/-- A memory journal's writer place is taken. -/
+def memHeldMsg : String := "journal: another live writer holds this journal"
+
+theorem memHeldMsg_nonempty : memHeldMsg ≠ "" := by decide
+
+/-- The writer is not live. -/
+def notLiveMsg : String :=
+  "journal: the writer is not live (an earlier write failed, or this journal was opened to read)"
+
+theorem notLiveMsg_nonempty : notLiveMsg ≠ "" := by decide
+
+/-- A record's body holds a newline. -/
+def newlineMsg : String := "journal: a record's body holds a newline"
+
+theorem newlineMsg_nonempty : newlineMsg ≠ "" := by decide
+
+/-- `start` as a triple: `(acquire, reset, dropSig)`. -/
+def openPlan (writer fresh signed : Bool) : Bool × Bool × Bool :=
+  let s := start writer fresh signed
+  (s.acquire, s.reset, s.dropSig)
+
+theorem openPlan_eq (writer fresh signed : Bool) :
+    openPlan writer fresh signed = (writer, fresh, fresh && signed) := rfl
+
+theorem openPlan_dropSig_implies_reset (writer fresh signed : Bool)
+    (h : (openPlan writer fresh signed).2.2 = true) : (openPlan writer fresh signed).2.1 = true := by
+  have h1 := start_dropSig_reset writer fresh signed h
+  simpa [openPlan] using h1
 
 end LungSpec.JournalOpen

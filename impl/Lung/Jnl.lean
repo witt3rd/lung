@@ -23,15 +23,13 @@ namespace Lung.Jnl
 
 abbrev Entry := LungSpec.Entry
 
-/-! ## The parameters: lung's chain on the library's JSON-lines format -/
+/-! ## The parameters: lung's chain on the library's JSON-lines format (`LungSpec.JournalOpen`) -/
 
-def asciiOf (s : String) : Bytes := s.toUTF8.toList
+abbrev asciiOf := LungSpec.JournalOpen.asciiOf
 
-/-- **Lung's parameters**: the library's JSON-lines journal, its chain starting from `sha256("lung-journal-v1")`. -/
-def params : Params := Params.jsonl (asciiOf "lung-journal-v1")
+abbrev params := LungSpec.JournalOpen.params
 
-/-- The chain's first hash, as the hex text. -/
-def genesis : String := String.fromUTF8! params.genesis.toByteArray
+abbrev genesis := LungSpec.JournalOpen.genesis
 
 /-! ## The medium: the library's table of shims, and the host's lock -/
 
@@ -45,27 +43,17 @@ structure LogBackend where
   release : IO Unit := pure ()
   reset  : IO Unit := pure ()                       -- start a new, empty log (after the writer's place is taken, never before)
 
-/-- The file the writer's `flock` is taken on. -/
-def lockPath (journal : String) : String := journal ++ ".lock"
+abbrev lockPath := LungSpec.JournalOpen.lockPath
 
-/-- Another live process holds the journal's lock. -/
-def heldMsg (path : String) : String :=
-  s!"journal: another live process holds {path} (it is being written; recover only after it has stopped)"
+abbrev heldMsg := LungSpec.JournalOpen.heldMsg
 
-/-- A memory journal's writer place is taken. -/
-def memHeldMsg : String := "journal: another live writer holds this journal"
+abbrev memHeldMsg := LungSpec.JournalOpen.memHeldMsg
 
-/-- The writer is not live. -/
-def notLiveMsg : String :=
-  "journal: the writer is not live (an earlier write failed, or this journal was opened to read)"
+abbrev notLiveMsg := LungSpec.JournalOpen.notLiveMsg
 
-/-- A record's body holds a newline. -/
-def newlineMsg : String := "journal: a record's body holds a newline"
+abbrev newlineMsg := LungSpec.JournalOpen.newlineMsg
 
-/-- `JournalOpen.start` as a triple: (acquire the writer's place, reset the log, drop the signature file). -/
-def openPlan (writer fresh signed : Bool) : Bool × Bool × Bool :=
-  let s := LungSpec.JournalOpen.start writer fresh signed
-  (s.acquire, s.reset, s.dropSig)
+abbrev openPlan := LungSpec.JournalOpen.openPlan
 
 /-- A file: the library's real shims (the C shim table). -/
 def fileLog (path : String) : LogBackend := { name := "file", sh := Shims.real path }
