@@ -1,5 +1,6 @@
 import Lung.BlockedDigestPort
 import Lung.PoolQueue
+import Lung.ShadowGatePort
 import Lung.StewardShadow
 import LungSpec.StewardRun
 import Std.Time
@@ -70,6 +71,20 @@ private def queryHead (c : Conn) (sql : String) (vars : List (String × String))
 private def execSql (c : Conn) (sql : String) (vars : List (String × String)) : IO (Except Err Unit) := do
   pure ((← run c sql vars).map fun _ => ())
 
+private def toGateDelivery : Lung.ShadowGatePort.DeliveryResult → GateTriggerDelivery
+  | .enqueued msgId => .enqueued msgId
+  | .deduplicated => .deduplicated
+  | .skipped => .skipped
+
+private def readShadowGateEnv (defaultSelfId : String) : IO (Except String (Option StewardShadowGateArgs)) := do
+  let floorsEnv := LungSpec.QueueCli.nonEmpty (← IO.getEnv "LUNG_STEWARD_GATE_FLOORS")
+  match floorsEnv with
+  | none => pure (.ok none)
+  | some rawFloors =>
+    let policyEnv := LungSpec.QueueCli.nonEmpty (← IO.getEnv "LUNG_STEWARD_GATE_POLICY")
+    let inboxEnv := LungSpec.QueueCli.nonEmpty (← IO.getEnv "LUNG_STEWARD_SHADOW_INBOX")
+    pure ((parseStewardShadowGateArgs rawFloors policyEnv inboxEnv defaultSelfId).map some)
+
 /-- `LungSpec.StewardRun.Ports IO` backed by `Lung.PoolQueue.Conn`. -/
 def ports (c : Conn) (profJson : LeanJson.Compat.Json := .null) (home : String := "") : Ports IO where
   queryGoals pid := queryRows c selectGoalsSql [("project_id", pid)]
@@ -103,6 +118,10 @@ def ports (c : Conn) (profJson : LeanJson.Compat.Json := .null) (home : String :
     execSql c recordIncidentSql [("incident_id", incId), ("pattern_key", patKey), ("title", title), ("q", q), ("msg_id", toString msgId), ("item_id", itemSlug)]
   saveCursor pid sid atUs msgId statusKey :=
     execSql c saveCursorSql [("project_id", pid), ("steward_id", sid), ("at_us", toString atUs), ("msg_id", toString msgId), ("status_key", statusKey)]
+  queryComparedProposals pid := queryRows c (LungSpec.StewardAgreement.selectComparedSql (some pid)) [("project_id", pid)]
+  readShadowGateArgs defaultSelfId := readShadowGateEnv defaultSelfId
+  sendShadowTrigger q msg := do
+    pure ((← Lung.ShadowGatePort.sendTrigger c q msg 0).map toGateDelivery)
   nowMs := do pure (← Std.Time.Timestamp.now).toMillisecondsSinceUnixEpoch.val.toNat
   out := IO.println
   errLine := IO.eprintln

@@ -8,6 +8,8 @@ import LungSpec.Requeue
 import LungSpec.WorkItem
 import LungSpec.StewardAskPersist
 import LungSpec.BlockedDigestSteward
+import LungSpec.StewardAgreement
+import LungSpec.StewardShadowGate
 /-! # LungSpec.StewardRun: `lung-steward` shadow-mode program (self-governance slice 0, part 7)
 
 Pure program over typed `Ports m` for the project steward in **shadow mode**:
@@ -81,6 +83,85 @@ private def parseBlockedDigestLoop (projectId stewardId recipient targetInbox po
 
 def parseBlockedDigestArgs (args : List String) : Except String BlockedDigestArgs :=
   parseBlockedDigestLoop "" "" "" "" "pool" false args
+
+/-- Optional owner-configured `StewardShadowGate` arguments parsed from `LUNG_STEWARD_GATE_FLOORS` / `LUNG_STEWARD_GATE_POLICY` / `LUNG_STEWARD_SHADOW_INBOX`. -/
+structure StewardShadowGateArgs where
+  cfg           : StewardShadowGate.StewardShadowConfig
+  enabledCycles : Nat := 0
+  zeroSignal    : Bool := false
+  evidenceRefs  : List String := []
+  selfIdentity  : String := ""
+  targetInbox   : String := ""
+  deriving DecidableEq, Repr
+
+/-- Decode a parsed JSON floors object (with optional parsed policy JSON) and `LUNG_STEWARD_SHADOW_INBOX` into `StewardShadowGateArgs`. -/
+def parseStewardShadowGateArgsJson (j : Json) (policyJsonOpt : Option Json)
+    (inboxOpt : Option String) (defaultSelfId : String) : Except String StewardShadowGateArgs := do
+  let policy ← match policyJsonOpt with
+    | some pj => StewardAgreement.decodePolicy pj
+    | none => StewardAgreement.decodePolicy j
+  let minCycles ← j.getObjValAs? Nat "min_cycles_for_uncollected"
+  let enabledCycles := (j.getObjValAs? Nat "enabled_cycles").toOption.getD 0
+  let zeroSignal := (j.getObjValAs? Bool "zero_signal").toOption.getD false
+  let sched := (j.getObjValAs? String "reminder_schedule").toOption.getD "owner-cadence"
+  let evRefs := (j.getObjValAs? (List String) "evidence_refs").toOption.getD []
+  let selfIdentity :=
+    ((j.getObjValAs? String "self_identity").toOption).filter ImpactKey.isNonEmpty
+      |>.getD (if ImpactKey.isNonEmpty defaultSelfId then defaultSelfId else "steward-shadow-gate")
+  let cfg : StewardShadowGate.StewardShadowConfig :=
+    { policy, minCyclesForUncollected := minCycles, reminderSchedule := sched }
+  if cfg.policy.minSamples == 0 || cfg.minCyclesForUncollected == 0 then
+    throw "zero floor"
+  if !ImpactKey.isNonEmpty cfg.reminderSchedule then
+    throw "blank reminder_schedule"
+  let targetInbox := (inboxOpt.filter ImpactKey.isNonEmpty).getD ""
+  pure { cfg, enabledCycles, zeroSignal, evidenceRefs := evRefs, selfIdentity, targetInbox }
+
+/-- Parse `LUNG_STEWARD_GATE_FLOORS` (with optional `LUNG_STEWARD_GATE_POLICY`) and `LUNG_STEWARD_SHADOW_INBOX` into `StewardShadowGateArgs`. -/
+def parseStewardShadowGateArgs (rawFloors : String) (policyRawOpt : Option String)
+    (inboxOpt : Option String) (defaultSelfId : String) : Except String StewardShadowGateArgs := do
+  let j ← Json.parse rawFloors
+  let policyJsonOpt ← match policyRawOpt with
+    | some raw => some <$> Json.parse raw
+    | none => pure none
+  parseStewardShadowGateArgsJson j policyJsonOpt inboxOpt defaultSelfId
+
+/-- Result of delivering a `ShadowGate.SelfTriggerMessage` into `pgmq`. -/
+inductive GateTriggerDelivery where
+  | enqueued (msgId : Nat)
+  | deduplicated
+  | skipped
+  deriving DecidableEq, Repr
+
+def GateTriggerDelivery.toName : GateTriggerDelivery → String
+  | .enqueued _ => "enqueued"
+  | .deduplicated => "deduplicated"
+  | .skipped => "skipped"
+
+def GateTriggerDelivery.msgId? : GateTriggerDelivery → Option Nat
+  | .enqueued msgId => some msgId
+  | .deduplicated | .skipped => none
+
+/-- Evaluate `StewardShadowGate` over compared proposal lines and optionally build a self-addressed `SelfTriggerMessage`. -/
+def evaluateStewardShadowGateLines (gateArgs : StewardShadowGateArgs) (comparedLines : List String)
+    (fallbackSelfId : String := "") :
+    Except String (ShadowGate.GateVerdict × Option ShadowGate.SelfTriggerMessage × Json) := do
+  let obs ← comparedLines.mapM (fun l => Json.parse l >>= StewardAgreement.decodeObservation)
+  let inp := StewardShadowGate.StewardShadowInput.ofObservations
+    obs gateArgs.enabledCycles gateArgs.zeroSignal gateArgs.evidenceRefs
+  let selfId := if ImpactKey.isNonEmpty gateArgs.selfIdentity then gateArgs.selfIdentity else fallbackSelfId
+  match StewardShadowGate.evaluate gateArgs.cfg inp with
+  | .error .zeroFloor => throw "zero floor"
+  | .error (.blankField f) => throw s!"blank field: {f}"
+  | .ok v =>
+    let trig? := StewardShadowGate.buildTrigger? selfId gateArgs.cfg inp
+    let gateJ := StewardShadowGate.reportJson selfId gateArgs.cfg inp
+    pure (v, trig?, gateJ)
+
+/-- Merge `shadow_gate` delivery status (`enqueued` / `deduplicated` / `skipped`) into the gate JSON object. -/
+def shadowGateReportWithDelivery (gateJ : Json) (deliv : GateTriggerDelivery) : Json :=
+  let msgIdJ := match deliv.msgId? with | some mid => toJson mid | none => Json.null
+  gateJ.mergeObj (Json.mkObj [("delivery", .str deliv.toName), ("msg_id", msgIdJ)])
 
 /-- Top-level `lung-steward` command: either handle an incoming wake or emit a `blocked_digest_wake`. -/
 inductive StewardCommand where
@@ -1020,6 +1101,9 @@ structure Ports (m : Type → Type) where
   recordDeliverable : WorkDeliverable → m (Except QueueCli.Err Unit)
   recordIncident : String → String → String → String → Nat → String → m (Except QueueCli.Err Unit)
   saveCursor : String → String → Nat → Nat → String → m (Except QueueCli.Err Unit)
+  queryComparedProposals : String → m (Except QueueCli.Err (List String))
+  readShadowGateArgs : String → m (Except String (Option StewardShadowGateArgs))
+  sendShadowTrigger : String → ShadowGate.SelfTriggerMessage → m (Except QueueCli.Err GateTriggerDelivery)
   nowMs : m Nat
   out : String → m Unit
   errLine : String → m Unit
@@ -1625,8 +1709,30 @@ def runWakeJson {m : Type → Type} [Monad m] (p : Ports m) (wakeRaw : String) (
   | .ok () => pure ()
   | .error e => do p.errLine e.message; return e.exit
 
+  let gateArgsOpt ← match ← p.readShadowGateArgs wi.wake.steward with
+    | .ok opt => pure opt
+    | .error msg => do p.errLine s!"lung-steward: invalid LUNG_STEWARD_GATE_FLOORS: {msg}"; return QueueCli.exitRefused
+
+  let shadowGateFields ← match gateArgsOpt with
+    | none => pure []
+    | some gateArgs =>
+      let comparedLines ← match ← p.queryComparedProposals wi.projectId with
+        | .ok ls => pure ls
+        | .error e => do p.errLine e.message; return e.exit
+      let (_, trig?, gateJ) ← match evaluateStewardShadowGateLines gateArgs comparedLines wi.wake.steward with
+        | .ok res => pure res
+        | .error msg => do p.errLine s!"lung-steward: shadow gate: {msg}"; return QueueCli.exitRefused
+      let targetQueue := if ImpactKey.isNonEmpty gateArgs.targetInbox then gateArgs.targetInbox else wi.stewardInbox
+      let deliv ← match trig? with
+        | none => pure .skipped
+        | some msg =>
+          match ← p.sendShadowTrigger targetQueue msg with
+          | .ok d => pure d
+          | .error e => do p.errLine e.message; return e.exit
+      pure [("shadow_gate", shadowGateReportWithDelivery gateJ deliv)]
+
   let modeStr := match mode with | .shadow => "shadow" | .live => "live"
-  let outJson := Json.mkObj [
+  let outJson := Json.mkObj ([
     ("mode", .str modeStr),
     ("wake_id", .str wi.wake.idempotencyKey),
     ("proposals_written", toJson effStats.proposalsWritten),
@@ -1638,7 +1744,7 @@ def runWakeJson {m : Type → Type} [Monad m] (p : Ports m) (wakeRaw : String) (
     ("healed", toJson healed.length),
     ("report_sent", toJson reportSent),
     ("successor_posted", toJson effStats.successorPosted)
-  ]
+  ] ++ shadowGateFields)
   p.out outJson.compress
   pure QueueCli.exitOk
 
@@ -1677,6 +1783,8 @@ inductive Seen where
   | recordDeliverable (sha : String) (unlocked : List String)
   | recordIncident (patternKey itemId : String)
   | saveCursor
+  | queryComparedProposals
+  | sendShadowTrigger (q id : String)
   | out (t : String)
   | errLine (t : String)
   deriving DecidableEq, Repr
@@ -1692,7 +1800,10 @@ def tracePorts (goalsRes : Except QueueCli.Err (List String) := .ok [])
     (budgetRes : Except QueueCli.Err (Option String) := .ok none)
     (freeSlotsRes : Except QueueCli.Err (Option String) := .ok none)
     (planFileRes : Except String (Option String) := .ok none)
-    (commitMetaRes : Except String (Option CommitMeta) := .ok none) : Ports (StateM (List Seen)) where
+    (commitMetaRes : Except String (Option CommitMeta) := .ok none)
+    (comparedRes : Except QueueCli.Err (List String) := .ok [])
+    (shadowGateArgsRes : Except String (Option StewardShadowGateArgs) := .ok none)
+    (shadowTriggerRes : Except QueueCli.Err GateTriggerDelivery := .ok (.enqueued 1)) : Ports (StateM (List Seen)) where
   queryGoals _ := do modify (· ++ [.queryGoals]); pure goalsRes
   queryInitiatives _ := do modify (· ++ [.queryInitiatives]); pure initsRes
   queryItems _ := do modify (· ++ [.queryItems]); pure itemsRes
@@ -1718,6 +1829,9 @@ def tracePorts (goalsRes : Except QueueCli.Err (List String) := .ok [])
   recordDeliverable wd := do modify (· ++ [.recordDeliverable wd.commitSha wd.unlockedItems]); pure (.ok ())
   recordIncident _ pat _ _ _ itemId := do modify (· ++ [.recordIncident pat itemId]); pure (.ok ())
   saveCursor _ _ _ _ _ := do modify (· ++ [.saveCursor]); pure (.ok ())
+  queryComparedProposals _ := do modify (· ++ [.queryComparedProposals]); pure comparedRes
+  readShadowGateArgs _ := pure shadowGateArgsRes
+  sendShadowTrigger q msg := do modify (· ++ [.sendShadowTrigger q msg.idempotencyKey]); pure shadowTriggerRes
   nowMs := pure 1700000000000
   out t := modify (· ++ [.out t])
   errLine t := modify (· ++ [.errLine t])
@@ -2561,5 +2675,39 @@ theorem witness_steward_sql_vars :
 
 #guard (createPlannedItemVars "p1" "it1" "i1" "s1" "Title" ["a.lean"] 3).lookup "files" == some "[\"a.lean\"]"
 #guard (recordDeliverableVars { itemId := none, projectId := "p1", commitSha := "abc1234", commitSummary := "Ship", filesChanged := ["a.lean"], docsUpdated := [], unlockedItems := ["it2"] }).lookup "unlocked_items" == some "[\"it2\"]"
+
+/-- `parseStewardShadowGateArgsJson` refuses zero `min_samples` or zero `min_cycles_for_uncollected` or blank `reminder_schedule`. -/
+theorem parseStewardShadowGateArgs_refuses_zero_floors :
+    (parseStewardShadowGateArgsJson (Json.mkObj [("min_samples", toJson 0), ("target_permille", toJson 800), ("margin_coeff", toJson 1000), ("min_cycles_for_uncollected", toJson 5)]) none none "steward_lung").isOk = false ∧
+    (parseStewardShadowGateArgsJson (Json.mkObj [("min_samples", toJson 10), ("target_permille", toJson 800), ("margin_coeff", toJson 1000), ("min_cycles_for_uncollected", toJson 0)]) none none "steward_lung").isOk = false ∧
+    (parseStewardShadowGateArgsJson (Json.mkObj [("min_samples", toJson 10), ("target_permille", toJson 800), ("margin_coeff", toJson 1000), ("min_cycles_for_uncollected", toJson 5), ("reminder_schedule", .str "   ")]) none none "steward_lung").isOk = false := by
+  decide +kernel
+
+/- Non-vacuity witness: `runWakeJson` with configured `StewardShadowGateArgs` evaluates `StewardShadowGate`, delivers a self-addressed `stewardShadowDecisive` trigger via `sendShadowTrigger` on a decisive verdict (`.futile_uncollected`), and skips `sendShadowTrigger` when `continue_sampling`. -/
+#guard
+  let raw := sampleWakeJson
+  let gateArgs : StewardShadowGateArgs := {
+    cfg := {
+      policy := { minSamples := 5, targetPermille := 800, marginCoeff := 1000, silenceDefault := .wait }
+      minCyclesForUncollected := 3
+      reminderSchedule := "owner-cadence"
+    }
+    enabledCycles := 3
+    zeroSignal := false
+    evidenceRefs := ["ev-1"]
+    selfIdentity := "steward_lung"
+    targetInbox := "inbox_steward_lung"
+  }
+  let continueArgs : StewardShadowGateArgs := { gateArgs with enabledCycles := 1 }
+  let resDecisive := (runWakeJson (tracePorts (shadowGateArgsRes := .ok (some gateArgs)) (shadowTriggerRes := .ok (.enqueued 77))) raw .shadow).run []
+  let resContinue := (runWakeJson (tracePorts (shadowGateArgsRes := .ok (some continueArgs))) raw .shadow).run []
+  let resBad := (runWakeJson (tracePorts (shadowGateArgsRes := .error "zero floor")) raw .shadow).run []
+  resDecisive.1 == QueueCli.exitOk &&
+  resDecisive.2.contains Seen.queryComparedProposals &&
+  resDecisive.2.contains (Seen.sendShadowTrigger "inbox_steward_lung" "shadow-gate:steward-shadow:futile_uncollected:0") &&
+  resContinue.1 == QueueCli.exitOk &&
+  resContinue.2.contains Seen.queryComparedProposals &&
+  !(resContinue.2.any fun s => match s with | .sendShadowTrigger _ _ => true | _ => false) &&
+  resBad.1 == QueueCli.exitRefused
 
 end LungSpec.StewardRun
