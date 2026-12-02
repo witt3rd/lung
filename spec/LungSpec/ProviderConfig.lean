@@ -11,6 +11,8 @@ and the typed Postgres state port (`Lung.ProviderConfig`):
   project through `ProviderProfile.decode` and fleet-wide uniqueness (`ProviderProfile.Fleet.wellFormed`).
 * `importSql`: emits transactional (`begin; ... commit;`), idempotent SQL upserting `lung.project_providers`,
   `lung.project_model_routes`, and appending to `lung.project_provider_history`.
+* `selectProvidersSql` / `selectRoutesSql`: SQL query builders for `lung.project_providers` and `lung.project_model_routes`
+  with optional project UUID filtering and SQL quoting.
 * `decodeDbRows`: decodes rows read from `lung.project_providers` and `lung.project_model_routes`, failing closed
   on any invalid `Ref`, unknown `credential_source`, empty route, or missing `routeDefault`.
 * `renderGatewayView`: projects decoded rows into the canonical `providers.v1` JSON envelope matching
@@ -139,6 +141,22 @@ def importStmts (doc : ImportDoc) (actor : String := "cli") : List String :=
 `lung.project_providers`, `lung.project_model_routes`, and `lung.project_provider_history`. -/
 def importSql (doc : ImportDoc) (actor : String := "cli") : String :=
   "\n".intercalate (["begin;"] ++ importStmts doc actor ++ ["commit;"])
+
+/-- SQL query selecting provider rows from `lung.project_providers` (with latest `project` slug from
+`lung.project_provider_history`), optionally filtered by `project_id`, ordered by `project_id, priority`. -/
+def selectProvidersSql (pidOpt : Option String) : String :=
+  let filter := match pidOpt with
+    | some pid => s!"where p.project_id = {sqlQuote pid}::uuid"
+    | none => ""
+  s!"select json_build_object('project_id', p.project_id::text, 'project', (select h.payload->>'project' from lung.project_provider_history h where h.project_id = p.project_id order by h.recorded_at desc, h.version desc limit 1), 'provider_ref', p.provider_ref, 'provider_kind', p.provider_kind, 'priority', p.priority, 'credential_source', p.credential_source, 'credential_ref', p.credential_ref, 'allowance_id', p.allowance_id, 'adapter', p.adapter, 'version', p.version) from lung.project_providers p {filter} order by p.project_id, p.priority"
+
+/-- SQL query selecting model route rows from `lung.project_model_routes`, optionally filtered by `project_id`,
+ordered by `project_id, model_class, hop_order`. -/
+def selectRoutesSql (pidOpt : Option String) : String :=
+  let filter := match pidOpt with
+    | some pid => s!"where r.project_id = {sqlQuote pid}::uuid"
+    | none => ""
+  s!"select json_build_object('project_id', r.project_id::text, 'model_class', r.model_class, 'hop_order', r.hop_order, 'provider_ref', r.provider_ref, 'model_id', r.model_id, 'reasoning', r.reasoning, 'cache_word', r.cache_word, 'is_default', r.is_default, 'version', r.version) from lung.project_model_routes r {filter} order by r.project_id, r.model_class, r.hop_order"
 
 /-- A decoded row from `lung.project_providers` (plus optional recovered project slug). -/
 structure DbProviderRow where
@@ -437,5 +455,33 @@ theorem rowsToProfile_empty (rs : List DbRouteRow) : rowsToProfile [] rs = .ok n
   simp [rowsToProfile, pure, Except.pure]
 
 example : rowsToProfile [] [] = .ok none := rowsToProfile_empty []
+
+/-- `selectProvidersSql (some pid)` embeds the SQL-quoted project UUID filter, whereas `none` omits it. -/
+theorem selectProvidersSql_some_ne_none (pid : String) :
+    selectProvidersSql (some pid) ≠ selectProvidersSql none := by
+  intro h
+  have hlen := congrArg String.length h
+  dsimp only [selectProvidersSql] at hlen
+  simp only [String.length_append, toString] at hlen
+  have h0 : ("" : String).length = 0 := rfl
+  have h1 : ("where p.project_id = " : String).length = 21 := rfl
+  omega
+
+/-- `selectRoutesSql (some pid)` embeds the SQL-quoted project UUID filter, whereas `none` omits it. -/
+theorem selectRoutesSql_some_ne_none (pid : String) :
+    selectRoutesSql (some pid) ≠ selectRoutesSql none := by
+  intro h
+  have hlen := congrArg String.length h
+  dsimp only [selectRoutesSql] at hlen
+  simp only [String.length_append, toString] at hlen
+  have h0 : ("" : String).length = 0 := rfl
+  have h1 : ("where r.project_id = " : String).length = 21 := rfl
+  omega
+
+example : selectProvidersSql (some "00000000-0000-7000-8000-000000000001") ≠ selectProvidersSql none :=
+  selectProvidersSql_some_ne_none "00000000-0000-7000-8000-000000000001"
+
+example : selectRoutesSql (some "00000000-0000-7000-8000-000000000001") ≠ selectRoutesSql none :=
+  selectRoutesSql_some_ne_none "00000000-0000-7000-8000-000000000001"
 
 end LungSpec.ProviderConfig
