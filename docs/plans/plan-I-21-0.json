@@ -1,0 +1,60 @@
+{
+  "initiative_id": "4d40fe35-da67-4623-83e6-c414a4442b74",
+  "initiative_slug": "I-21",
+  "assessment": {
+    "current_state": "The four-part framework design (`docs/framework/01-inventory.md`, `02-contract.md`, `03-architecture.md`, `04-roadmap.md`) and proposed decision `docs/decisions/0083-lung-is-an-application-framework.md` are landed on main. Several foundational pieces referenced in `04-roadmap.md` have since landed via sibling initiatives (`ServiceDecl` + `Onboard.lean`, `Impact*` specs + `0014_impact_tables`, `IncidentSignature`, `Gateway.lean` + `gateway/` + `ui/`, `RegisterView` + `RegisterRun`, `CharterDb`, `StewardAskPersist`, `StewardRedMain`, `HostRoll`). However, four concrete framework-packaging and onboarding gaps from `04-roadmap.md` Gap 11, Gap 12, and \u00a73.2 remain unbuilt on main: (1) `lung-protected` (`spec/LungSpec/ProtectedPlan.lean`, `impl/Lung/ProtectedMain.lean`, `impl/Lung/JailProtectCheck.lean`) still reads only `scripts/protected-paths.txt` and `scripts/land.conf` and ignores `.land/land.conf` (breaking foreign repos using `vbm-land` where `.land/land.conf` holds `LAND_PROTECTED`); (2) no unwired `LungSpec.ReleaseManifest` spec exists for `.lung/MANIFEST.sha256` + `VERSION` + `PIN` + platform binary digest/size verification (`vendoring-lung/README.md` \u00a72); (3) no `lung-onboard` CLI binary entrypoint (`impl/Lung/OnboardMain.lean` / `OnboardExe.lean`) exists yet over `impl/Lung/Onboard.lean` (`Duty 8` onboarding); and (4) the consumer-facing framework quickstart & `AGENTS.md`-split reference (`docs/framework/quickstart.md`, `docs/framework/agents-template.md`) called for in `04-roadmap.md` \u00a73.2\u2013\u00a73.3 does not exist yet.",
+    "rationale": "Per `04-roadmap.md` \u00a71\u2013\u00a72 (local fleet first, then first/second product; branch by abstraction with unwired proved specs before wiring per decision 0081; no feature flags; no arbitrary numeric caps; generic/open-source), we factor the next wave of I-21 into 5 small (~150-line), file-disjoint, offline-verifiable items that avoid all files touched by active waves in I-03, I-04, I-06, I-07 (`Onboard.lean`, `Steward.lean`), I-08, I-09, I-10 (`scripts/task`, `CoreMain.lean`), I-11, I-12, I-13, and I-19: (1) `i21-protected-plan-dotland`: extend `LungSpec.ProtectedPlan`, `impl/Lung/ProtectedMain.lean`, and `impl/Lung/JailProtectCheck.lean` so `lung-protected` reads `.land/land.conf` when `scripts/land.conf` is absent (deleting the `scripts/land.conf`-only assumption, fixing foreign-repo jail protection); (2) `i21-release-manifest-spec`: add unwired `spec/LungSpec/ReleaseManifest.lean` specifying `.lung/MANIFEST.sha256` parsing/rendering, `VERSION` SemVer validation, platform triple filtering, and fail-closed digest/size verification with non-vacuity witnesses (`0` `sorry`, `LeanJson.Compat` only); (3) `i21-onboard-cli-entrypoint`: add `impl/Lung/OnboardMain.lean` + `impl/Lung/OnboardExe.lean` (wrapping `Lung.Onboard` for `lung-onboard preflight|apply|deactivate` CLI parsing/exit codes, kept disjoint from `impl/Lung/Onboard.lean` and `lakefile.lean` until `I-07`'s `Onboard.lean` work lands); (4) `i21-framework-quickstart-doc`: author `docs/framework/quickstart.md` covering the 5-step day-1 app path with strict 6-state status candour (`SPECIFIED`..`MISSING`); and (5) `i21-framework-agents-template-doc`: author `docs/framework/agents-template.md` separating framework-inherited `AGENTS.md` rules from `lung`-self-hosting rules for app repositories (`02-contract.md` \u00a73.2, `04-roadmap.md` \u00a73.3).",
+    "priorities": "P0: (1) `i21-protected-plan-dotland` (fix `lung-protected` to read `.land/land.conf` for all `vbm-land` repos); (2) `i21-release-manifest-spec` (unwired `LungSpec.ReleaseManifest` for `.lung/MANIFEST.sha256` and `VERSION` verification). P1: (3) `i21-onboard-cli-entrypoint` (`OnboardMain.lean` + `OnboardExe.lean` CLI wrapper over `Lung.Onboard`, disjoint from `I-07`'s `Onboard.lean`); (4) `i21-framework-quickstart-doc` (`docs/framework/quickstart.md`); (5) `i21-framework-agents-template-doc` (`docs/framework/agents-template.md`).",
+    "risks": "Worker sandboxes are offline and cannot connect to Postgres, Supabase, or `witt3rd/vbm`. `i21-release-manifest-spec` stays unwired in `spec/LungSpec/` (`0` `sorry`, no `Lean.Data.Json`) with non-vacuity witnesses; `i21-protected-plan-dotland` touches only `jail-protected` area files (`ProtectedPlan.lean`, `ProtectedMain.lean`, `JailProtectCheck.lean`) and leaves `scripts/task` untouched (avoiding `I-10`); `i21-onboard-cli-entrypoint` adds `OnboardMain.lean`/`OnboardExe.lean` without modifying `impl/Lung/Onboard.lean` (avoiding `I-07`) or `lakefile.lean` (deferred to wiring). Note: decision `0083` itself and `vbm-land` destination-dir support (`land-pin vendor` -> `.lung/`) remain owner-gated."
+  },
+  "items": [
+    {
+      "slug": "i21-protected-plan-dotland",
+      "title": "Framework (I-21): extend LungSpec.ProtectedPlan and ProtectedMain to read .land/land.conf when scripts/land.conf is absent",
+      "files": [
+        "spec/LungSpec/ProtectedPlan.lean",
+        "impl/Lung/ProtectedMain.lean",
+        "impl/Lung/JailProtectCheck.lean"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i21-release-manifest-spec",
+      "title": "Framework (I-21): add unwired LungSpec.ReleaseManifest spec for .lung/MANIFEST.sha256, VERSION, and platform digest/size verification",
+      "files": [
+        "spec/LungSpec/ReleaseManifest.lean"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i21-onboard-cli-entrypoint",
+      "title": "Framework (I-21): add OnboardMain.lean and OnboardExe.lean CLI wrapper over Lung.Onboard (preflight, apply, deactivate)",
+      "files": [
+        "impl/Lung/OnboardMain.lean",
+        "impl/Lung/OnboardExe.lean"
+      ],
+      "deps": [],
+      "priority": 1
+    },
+    {
+      "slug": "i21-framework-quickstart-doc",
+      "title": "Framework (I-21): author docs/framework/quickstart.md for the day-1 app path with strict 6-state status candour",
+      "files": [
+        "docs/framework/quickstart.md"
+      ],
+      "deps": [],
+      "priority": 1
+    },
+    {
+      "slug": "i21-framework-agents-template-doc",
+      "title": "Framework (I-21): author docs/framework/agents-template.md separating framework AGENTS.md rules from lung-internal rules",
+      "files": [
+        "docs/framework/agents-template.md"
+      ],
+      "deps": [],
+      "priority": 1
+    }
+  ]
+}
