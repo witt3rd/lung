@@ -1282,5 +1282,87 @@ example : (sampleHostProfile.toRuntimeJson.getObjValAs? Nat "quantum") = .ok 600
     (sampleHostProfile.toRuntimeJson.getObjValAs? Nat "sysCpuCeil") = .ok 1000 ∧
     (sampleHostProfile.toRuntimeJson.getObjValAs? Nat "sysMemCeil") = .ok 1000 := by decide
 
+/-- Pure guard deciding whether `hostname -s` must be queried given `LUNG_HOST`:
+`true` only when `LUNG_HOST` is `none` or whitespace-only. -/
+def needsHostnameLookup (lungHost : Option String) : Bool :=
+  match lungHost with
+  | none => true
+  | some h => (trimStr h).isEmpty
+
+/-- `SpawnArgs` for `hostname -s` when `LUNG_HOST` is absent or whitespace-only, else `none`. -/
+def hostnameArgs? (lungHost : Option String) : Option IO.Process.SpawnArgs :=
+  if needsHostnameLookup lungHost then some { cmd := "hostname", args := #["-s"] } else none
+
+/-- Resolve the host identifier from `LUNG_HOST` and an optional `hostname -s` stdout reading. -/
+def resolveHostIdOpt (lungHost hostnameOut : Option String) : Except String String :=
+  resolveHostId lungHost (hostnameOut.getD "")
+
+/-- Pure decode of `readHosts` output: maps `QueueCli.Err` to `Err.message` and decodes JSON lines. -/
+def decodeHostsQueryResult : Except QueueCli.Err (List String) → Except String (List HostProfileRow)
+  | .error e => .error e.message
+  | .ok lines => decodeDbRows lines
+
+/-- Pure extraction of a single host row from a `readHosts` result. -/
+def headHostResult : Except String (List HostProfileRow) → Except String (Option HostProfileRow)
+  | .error e => .error e
+  | .ok rows => .ok rows.head?
+
+/-- Pure validation + transactional SQL preparation for `upsertHosts`.
+Fails closed on empty input or any row failing `HostProfileRow.ofJson ∘ HostProfileRow.toJson`. -/
+def prepareUpsertSql (rows : List HostProfileRow) : Except String String :=
+  if rows.isEmpty then
+    .error "no host profiles to upsert"
+  else
+    match rows.findSome? fun r =>
+      match HostProfileRow.ofJson r.toJson with
+      | .error msg => some (refusalMessage msg)
+      | .ok _ => none with
+    | some msg => .error msg
+    | none => .ok (importSql rows)
+
+/-- Pure runtime JSON projection for `loadRuntimeProfileFromDb`. -/
+def runtimeJsonResult (hostId : String) (res : Except String (Option HostProfileRow)) :
+    Except String Json :=
+  (requireHostRow hostId res).map HostProfileRow.toRuntimeJson
+
+/-- `needsHostnameLookup` skips `hostname -s` whenever `LUNG_HOST` is non-empty after trimming. -/
+theorem needsHostnameLookup_some_nonempty (h : String) (hne : (trimStr h).isEmpty = false) :
+    needsHostnameLookup (some h) = false := by
+  simp [needsHostnameLookup, hne]
+
+/-- `needsHostnameLookup` requests `hostname -s` when `LUNG_HOST` is absent. -/
+theorem needsHostnameLookup_none : needsHostnameLookup none = true := rfl
+
+/-- `hostnameArgs?` returns `none` when `LUNG_HOST` is non-empty after trimming. -/
+theorem hostnameArgs?_some_nonempty (h : String) (hne : (trimStr h).isEmpty = false) :
+    hostnameArgs? (some h) = none := by
+  simp [hostnameArgs?, needsHostnameLookup, hne]
+
+/-- `prepareUpsertSql` fails closed on empty input. -/
+theorem prepareUpsertSql_empty :
+    prepareUpsertSql [] = .error "no host profiles to upsert" := rfl
+
+/-- `decodeHostsQueryResult` preserves `QueueCli.Err.message` on error. -/
+theorem decodeHostsQueryResult_error (e : QueueCli.Err) :
+    decodeHostsQueryResult (.error e) = .error e.message := rfl
+
+/-- `headHostResult` returns `none` when no rows are present. -/
+theorem headHostResult_empty :
+    headHostResult (.ok []) = .ok none := rfl
+
+/-- `runtimeJsonResult` fails closed when the host row is missing. -/
+theorem runtimeJsonResult_missing (hostId : String) :
+    runtimeJsonResult hostId (.ok none) =
+      .error s!"host profile not found in lung.host_profiles for host_id={hostId}" := rfl
+
+-- Non-vacuity witnesses for HostProfileDb boundary helpers:
+example : needsHostnameLookup (some "  worker-01  ") = false := by decide
+example : needsHostnameLookup (some "   ") = true := by decide
+example : prepareUpsertSql [] = .error "no host profiles to upsert" := rfl
+example : (prepareUpsertSql [sampleHostProfile]).isOk = true := by decide
+example : runtimeJsonResult "w1" (.ok none) =
+    .error "host profile not found in lung.host_profiles for host_id=w1" := rfl
+example : (runtimeJsonResult "worker-01" (.ok (some sampleHostProfile))).isOk = true := by decide
+
 end LungSpec.HostProfileDb
 
