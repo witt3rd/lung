@@ -1,0 +1,68 @@
+{
+  "initiative_id": "4d40fe35-da67-4623-83e6-c414a4442b74",
+  "initiative_slug": "I-21",
+  "assessment": {
+    "current_state": "All 6 items from `plan-I-21-1.json` have landed on `main`: (1) unwired `spec/LungSpec/SchemaCompat.lean` (`bd32076`) specifies `[min, max]` pool-DB schema compatibility, expand-contract overlap theorems, and typed `Refusal`; (2) `impl/Lung/OnboardMainCheck.lean` (`9b22900`) verifies `Lung.OnboardMain` CLI parsing and fail-closed routing; (3) `scripts/test_protected.sh` (`14018b8`) verifies the real `lung-protected` binary at the process boundary across `.land/land.conf`-only, `scripts/land.conf`, `scripts/protected-paths.txt`, and `REV` shapes; and (4) `docs/framework/service-decl-reference.md` (`15ff388`) and `docs/framework/release-and-compat.md` (`0bff6f5`) are landed. Five concrete framework-packaging and onboarding gaps from `docs/framework/04-roadmap.md` (\u00a72 Gap 11, \u00a73.2) and `docs/studies/vendoring-lung/README.md` (\u00a75.4, \u00a76) remain unbuilt on `main`: (a) `impl/Lung/ReleaseManifestCheck.lean` (carried forward from `plan-I-21-1.json`, never landed) does not exist yet to exercise `LungSpec.ReleaseManifest` (`VERSION` SemVer, `MANIFEST.sha256` round-trip, completeness, fail-closed verification); (b) no `impl/Lung/SchemaCompatCheck.lean` suite exercises `LungSpec.SchemaCompat` (`accepts`, `check`, `Refusal`, `Range.toJson`/`ofJson?`, `bumpUpward`); (c) `pool/sql/lung.sql`, `pool/sql/grants.sql`, and `pool/conformance.sh` lack `lung.meta` (`schema_version int`, `lung.schema_version()`, upward-only idempotent update, and role grants per `vendoring-lung` \u00a75.4 and \u00a76 item 4); (d) `pool/loop` still hardcodes `git pull` (fails on vendored `.lung/`), `doppler run -p fleet -c dev_work`, and host-specific `LUNGPOOL_<HOST>_PASSWORD` (`vendoring-lung` \u00a75.5 item 2\u20133, `04-roadmap.md` \u00a71 Stage C); and (e) the remaining two consumer reference docs in `04-roadmap.md` \u00a73.2 (`docs/framework/ports-and-extensions.md` and `docs/framework/ops-and-safety.md`) do not exist yet.",
+    "rationale": "Per `04-roadmap.md` \u00a71\u2013\u00a72 (branch by abstraction with unwired proved specs/suites before wiring per decision 0081; no feature flags; no arbitrary numeric caps; generic/open-source; proofs/conformance suites over ad-hoc tests), we factor wave 2 of I-21 into 6 small (~150-line), file-disjoint, offline-verifiable items that avoid every file touched by active waves (`I-03`, `I-06`, `I-07` `Onboard.lean`/`Steward.lean`, `I-10` `scripts/task`/`CoreMain.lean`, `I-13`, `I-19`, `I-20`) as well as `lakefile.lean`: (1) `i21-release-manifest-check`: add `impl/Lung/ReleaseManifestCheck.lean` (`def selfTest : IO UInt32`, auto-registered by `scripts/gen-aggregates.sh`) testing `LungSpec.ReleaseManifest` parsing, `VERSION` SemVer validation, completeness, and fail-closed verification; (2) `i21-schema-compat-check`: add `impl/Lung/SchemaCompatCheck.lean` (`def selfTest : IO UInt32`, auto-registered by `scripts/gen-aggregates.sh`) testing `LungSpec.SchemaCompat` (`Range`, `accepts`, `check`, `Refusal` JSON/messages, `bumpUpward`); (3) `i21-lung-meta-schema-version`: add `lung.meta` (`schema_version int`) and `lung.schema_version()` (monotonically upward, idempotent) to `pool/sql/lung.sql`, grant `SELECT`/`EXECUTE` in `pool/sql/grants.sql`, and add the schema-version law to `pool/conformance.sh`; (4) `i21-pool-loop-vendorable`: update `pool/loop` so it skips `git pull` when `HERE/..` is not a git clone (`.git` absent, as in vendored `.lung/`), reads the secret-launcher command from `host.json`/env instead of hardcoding `doppler run -p fleet -c dev_work`, and avoids host-specific defaults; (5) `i21-ports-and-extensions-doc`: author `docs/framework/ports-and-extensions.md` covering the 5 closed extension points, port conformance suites, and `pgroll` expand-contract rules (`04-roadmap.md` \u00a73.2); and (6) `i21-ops-and-safety-doc`: author `docs/framework/ops-and-safety.md` covering the 7 constitutive floors (`vbm-impact`), `DecisionCard` (`vbm-card`), `impact_shadow_all`, credential broker security, and `flight.v1` debugging (`04-roadmap.md` \u00a73.2).",
+    "priorities": "P0: (1) `i21-release-manifest-check` (`lung-check` suite for `LungSpec.ReleaseManifest`, carried forward from wave 1); (2) `i21-schema-compat-check` (`lung-check` suite for `LungSpec.SchemaCompat`); (3) `i21-lung-meta-schema-version` (`lung.meta` + `lung.schema_version()` in `pool/sql/lung.sql`, `grants.sql`, and `pool/conformance.sh`). P1: (4) `i21-pool-loop-vendorable` (make `pool/loop` vendorable for `.lung/` without `git pull` or hardcoded `doppler`); (5) `i21-ports-and-extensions-doc` (`docs/framework/ports-and-extensions.md`); (6) `i21-ops-and-safety-doc` (`docs/framework/ops-and-safety.md`).",
+    "risks": "Worker sandboxes are offline and cannot connect to live Postgres, Supabase, or `witt3rd/vbm`. `i21-release-manifest-check` and `i21-schema-compat-check` run offline inside `lung-check` in Tier 1 (`scripts/gen-aggregates.sh` auto-discovers both without touching `lakefile.lean`). `i21-lung-meta-schema-version` modifies `pool/sql/lung.sql`, `pool/sql/grants.sql`, and `pool/conformance.sh` (disjoint from all active waves; `pool/conformance.sh` is Tier 2 so SQL syntax/idempotency must be carefully reviewed and checked offline). `i21-pool-loop-vendorable` touches only `pool/loop` (leaving `scripts/task` to `I-10`). Wiring `lung-onboard` into `lakefile.lean`/`scripts/scoreboard.sh`, wiring `SchemaCompat` into `lung-serve`/`lung-dispatch`/`lung-queue`, and `scripts/task` Lean-optional changes remain deferred until `I-07` (`Onboard.lean`) and `I-10` (`scripts/task`) clear those files."
+  },
+  "items": [
+    {
+      "slug": "i21-release-manifest-check",
+      "title": "Framework (I-21): add impl/Lung/ReleaseManifestCheck.lean selfTest suite for LungSpec.ReleaseManifest",
+      "files": [
+        "impl/Lung/ReleaseManifestCheck.lean"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i21-schema-compat-check",
+      "title": "Framework (I-21): add impl/Lung/SchemaCompatCheck.lean selfTest suite for LungSpec.SchemaCompat",
+      "files": [
+        "impl/Lung/SchemaCompatCheck.lean"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i21-lung-meta-schema-version",
+      "title": "Framework (I-21): add lung.meta schema_version row, lung.schema_version(), grants, and conformance law",
+      "files": [
+        "pool/sql/lung.sql",
+        "pool/sql/grants.sql",
+        "pool/conformance.sh"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i21-pool-loop-vendorable",
+      "title": "Framework (I-21): make pool/loop vendorable for .lung/ (skip git pull when non-clone, externalize secret launcher)",
+      "files": [
+        "pool/loop"
+      ],
+      "deps": [],
+      "priority": 1
+    },
+    {
+      "slug": "i21-ports-and-extensions-doc",
+      "title": "Framework (I-21): author docs/framework/ports-and-extensions.md for the 5 extension points and pgroll rules",
+      "files": [
+        "docs/framework/ports-and-extensions.md"
+      ],
+      "deps": [],
+      "priority": 1
+    },
+    {
+      "slug": "i21-ops-and-safety-doc",
+      "title": "Framework (I-21): author docs/framework/ops-and-safety.md for 7 floors, DecisionCard, kill switch, and flight.v1",
+      "files": [
+        "docs/framework/ops-and-safety.md"
+      ],
+      "deps": [],
+      "priority": 1
+    }
+  ]
+}
