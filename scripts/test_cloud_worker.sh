@@ -278,5 +278,154 @@ rc=0; env -i PATH="$T/bin:/usr/bin:/bin" HOME="$T/home" TMPDIR="$T/tmp"   LUNG_H
 kill "$R2_PID" 2>/dev/null || true
 wait "$R2_PID" 2>/dev/null || true
 
+# 11. Per-run Broker R2/ClickHouse mint + OpenRouter revoke lifecycle
+python3 - "$T/broker.port" "$T/broker.log" <<'PY' &
+import http.server, json, sys
+port_file, log_file = sys.argv[1:3]
+
+class Handler(http.server.BaseHTTPRequestHandler):
+    def log_message(self, fmt, *args):
+        pass
+
+    def do_POST(self):
+        n = int(self.headers.get("Content-Length", "0"))
+        body = json.loads(self.rfile.read(n).decode("utf-8"))
+        auth = self.headers.get("Authorization", "")
+        with open(log_file, "a") as lf:
+            lf.write(json.dumps({"path": self.path, "auth": auth, "body": body}) + "\n")
+        if auth != "Bearer brk-tok-mint":
+            self.send_response(401)
+            self.end_headers()
+            self.wfile.write(b'{"error":"unauthorized"}')
+            return
+        if self.path == "/v1/r2/mint":
+            resp = {
+                "ok": True,
+                "provider": "r2",
+                "run_id": body["run_id"],
+                "project": body["project"],
+                "bucket": body.get("bucket", "factory-artifacts"),
+                "permission": body.get("permission", "object-read-write"),
+                "access_key_id": "minted-r2-ak",
+                "secret_access_key": "minted-r2-sk",
+                "session_token": "minted-r2-st",
+                "expires_at": "2026-11-23T13:00:00.000Z",
+            }
+            code = 201
+        elif self.path == "/v1/clickhouse/mint":
+            resp = {
+                "ok": True,
+                "provider": "clickhouse",
+                "run_id": body["run_id"],
+                "project": body["project"],
+                "endpoint": "https://ch.example:8443",
+                "database": "telemetry",
+                "table": "telemetry_events",
+                "privileges": ["INSERT"],
+                "username": "ch_insert_worker",
+                "password": "ch-insert-pass",
+                "expires_at": "2026-11-23T13:00:00.000Z",
+            }
+            code = 201
+        elif self.path == "/v1/openrouter/revoke":
+            resp = {
+                "ok": True,
+                "provider": "openrouter",
+                "key_hash": body["key_hash"],
+                "deleted": True,
+            }
+            code = 200
+        else:
+            self.send_response(404)
+            self.end_headers()
+            return
+        raw = json.dumps(resp).encode("utf-8")
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(raw)))
+        self.end_headers()
+        self.wfile.write(raw)
+
+srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+with open(port_file, "w") as pf:
+    pf.write(str(srv.server_address[1]))
+srv.serve_forever()
+PY
+BRK_PID=$!
+for _ in $(seq 1 50); do [ -s "$T/broker.port" ] && break; sleep 0.05; done
+BRK_URL="http://127.0.0.1:$(cat "$T/broker.port")"
+
+cat > "$T/bin/lung-serve" <<SERVE
+#!/bin/sh
+printf '%s|%s|%s|%s|%s|%s|%s|%s\n' \
+  "\${LUNG_R2_ACCESS_KEY_ID:-}" "\${LUNG_R2_SECRET_ACCESS_KEY:-}" "\${LUNG_R2_SESSION_TOKEN:-}" \
+  "\${LUNG_R2_BUCKET:-}" "\${LUNG_CLICKHOUSE_ENDPOINT:-}" "\${LUNG_CLICKHOUSE_USER:-}" \
+  "\${LUNG_CLICKHOUSE_PASSWORD:-}" "\${LUNG_CLICKHOUSE_DATABASE:-}" > "$T/minted.env"
+exit 0
+SERVE
+chmod +x "$T/bin/lung-serve"
+
+rc=0; env -i PATH="$T/bin:/usr/bin:/bin" HOME="$T/home" TMPDIR="$T/tmp" \
+  LUNG_HOME="$T/home/.lung" LUNG_KEEP_RUN="$T/home/.lung/kept" \
+  LUNG_DISABLE_HEALTH_SERVER=1 \
+  LUNG_WORKER_MODE=once \
+  LUNG_POSTGRES_URL="postgres://u:p@db.example:5432/lung" \
+  LUNG_BROKER_URL="$BRK_URL" \
+  LUNG_BROKER_TOKEN="brk-tok-mint" \
+  LUNG_RUN_ID="run-77" \
+  LUNG_PROJECT="sample-proj" \
+  LUNG_R2_BUCKET="factory-artifacts" \
+  LUNG_OPENROUTER_KEY_HASH="or-hash-77" \
+  "$EP" > "$T/out" 2> "$T/err" || rc=$?
+
+[ "$rc" = 0 ] &&
+  [ "$(cat "$T/minted.env")" = "minted-r2-ak|minted-r2-sk|minted-r2-st|factory-artifacts|https://ch.example:8443|ch_insert_worker|ch-insert-pass|telemetry" ] &&
+  ran_case || { kill "$BRK_PID" 2>/dev/null || true; fail "per-run R2/ClickHouse mint env injection failed (rc=$rc, env=$(cat "$T/minted.env" 2>/dev/null), err=$(cat "$T/err"))"; }
+
+python3 - "$T/broker.log" <<'PY' && ran_case || { kill "$BRK_PID" 2>/dev/null || true; fail "broker mint/revoke lifecycle log mismatch: $(cat "$T/broker.log")"; }
+import json, sys
+rows = [json.loads(line) for line in open(sys.argv[1])]
+paths = [r["path"] for r in rows]
+assert paths == ["/v1/r2/mint", "/v1/clickhouse/mint", "/v1/openrouter/revoke"], paths
+assert all(r["auth"] == "Bearer brk-tok-mint" for r in rows)
+assert rows[0]["body"]["run_id"] == "run-77" and rows[0]["body"]["project"] == "sample-proj"
+assert rows[1]["body"]["privileges"] == ["INSERT"]
+assert rows[2]["body"]["key_hash"] == "or-hash-77"
+PY
+
+# Verify SIGTERM drain revokes OpenRouter key from LUNG_OPENROUTER_KEY_HASH_FILE exactly once
+: > "$T/broker.log"
+printf 'or-hash-file-88\n' > "$T/or.hash"
+cat > "$T/bin/lung-serve" <<'SERVE'
+#!/bin/sh
+sleep 30
+SERVE
+chmod +x "$T/bin/lung-serve"
+
+env -i PATH="$T/bin:/usr/bin:/bin" HOME="$T/home" TMPDIR="$T/tmp" \
+  LUNG_HOME="$T/home/.lung" LUNG_KEEP_RUN="$T/home/.lung/kept" \
+  LUNG_DISABLE_HEALTH_SERVER=1 \
+  LUNG_WORKER_MODE=serve \
+  LUNG_POSTGRES_URL="postgres://u:p@db.example:5432/lung" \
+  LUNG_BROKER_URL="$BRK_URL" \
+  LUNG_BROKER_TOKEN="brk-tok-mint" \
+  LUNG_OPENROUTER_KEY_HASH_FILE="$T/or.hash" \
+  "$EP" > "$T/out" 2> "$T/err" &
+EP_PID=$!
+sleep 0.5
+kill -TERM "$EP_PID"
+wait "$EP_PID" || true
+
+python3 - "$T/broker.log" <<'PY' && ran_case || { kill "$BRK_PID" 2>/dev/null || true; fail "SIGTERM drain OpenRouter revoke failed: $(cat "$T/broker.log")"; }
+import json, sys
+rows = [json.loads(line) for line in open(sys.argv[1])]
+assert len(rows) == 1, rows
+assert rows[0]["path"] == "/v1/openrouter/revoke"
+assert rows[0]["body"]["key_hash"] == "or-hash-file-88"
+PY
+
+kill "$BRK_PID" 2>/dev/null || true
+wait "$BRK_PID" 2>/dev/null || true
+
 ran_done test_cloud_worker
 echo "cloud/worker: pinned linux/amd64 container image + zero-host.json entrypoint + wrangler config + LungWorkerContainer DO: ok"

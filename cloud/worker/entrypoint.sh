@@ -120,6 +120,165 @@ case "$MODE" in
 esac
 
 # ---------------------------------------------------------------------------
+# 2a. Credential Broker per-run lifecycle (R2 / ClickHouse mint + OR revoke)
+# ---------------------------------------------------------------------------
+BROKER_BASE="${BROKER_URL%/}"
+BROKER_TIMEOUT_S="${LUNG_BROKER_TIMEOUT_S:-15}"
+OPENROUTER_REVOKED=0
+
+broker_post() {
+  local path="$1" body="$2" out_file="$3"
+  curl -fsS --connect-timeout 5 --max-time "$BROKER_TIMEOUT_S" \
+    -X POST \
+    -H "Authorization: Bearer $BROKER_TOKEN" \
+    -H "Content-Type: application/json" \
+    -d "$body" \
+    -o "$out_file" \
+    "${BROKER_BASE}${path}" 2>/dev/null
+}
+
+mint_r2_credentials() {
+  local run_id="$1" project="$2"
+  local req_json resp_tmp exports
+  req_json=$(python3 - "$run_id" "$project" <<'PY'
+import json, os, sys
+payload = {"run_id": sys.argv[1], "project": sys.argv[2]}
+if os.environ.get("LUNG_R2_BUCKET"):
+    payload["bucket"] = os.environ["LUNG_R2_BUCKET"]
+if os.environ.get("LUNG_R2_PERMISSION"):
+    payload["permission"] = os.environ["LUNG_R2_PERMISSION"]
+if os.environ.get("LUNG_R2_TTL_S", "").isdigit():
+    payload["ttl_seconds"] = int(os.environ["LUNG_R2_TTL_S"])
+print(json.dumps(payload))
+PY
+  )
+  resp_tmp=$(mktemp "${TMPDIR:-/tmp/lung-work}/broker-r2.XXXXXX.json")
+  if ! broker_post "/v1/r2/mint" "$req_json" "$resp_tmp"; then
+    rm -f "$resp_tmp"
+    log "warning: broker /v1/r2/mint failed for run_id=${run_id} project=${project}; continuing without minted R2 creds"
+    return 0
+  fi
+  if exports=$(python3 - "$resp_tmp" <<'PY'
+import json, shlex, sys
+d = json.load(open(sys.argv[1]))
+if not d.get("ok"):
+    sys.exit(1)
+ak = d.get("access_key_id", "")
+sk = d.get("secret_access_key", "")
+st = d.get("session_token", "")
+if not (ak and sk and st):
+    sys.exit(1)
+pairs = {
+    "LUNG_R2_ACCESS_KEY_ID": ak,
+    "LUNG_R2_SECRET_ACCESS_KEY": sk,
+    "LUNG_R2_SESSION_TOKEN": st,
+    "AWS_ACCESS_KEY_ID": ak,
+    "AWS_SECRET_ACCESS_KEY": sk,
+    "AWS_SESSION_TOKEN": st,
+}
+if d.get("bucket"):
+    pairs["LUNG_R2_BUCKET"] = str(d["bucket"])
+if d.get("expires_at"):
+    pairs["LUNG_R2_EXPIRES_AT"] = str(d["expires_at"])
+for k, v in pairs.items():
+    print(f"export {k}={shlex.quote(v)}")
+PY
+  ); then
+    eval "$exports"
+    log "minted per-run R2 credentials (run_id=${run_id}, project=${project}, bucket=${LUNG_R2_BUCKET:-unknown})"
+  else
+    log "warning: broker /v1/r2/mint returned invalid payload for run_id=${run_id}"
+  fi
+  rm -f "$resp_tmp"
+}
+
+mint_clickhouse_credentials() {
+  local run_id="$1" project="$2"
+  local req_json resp_tmp exports
+  req_json=$(python3 - "$run_id" "$project" <<'PY'
+import json, os, sys
+payload = {"run_id": sys.argv[1], "project": sys.argv[2], "privileges": ["INSERT"]}
+if os.environ.get("LUNG_CLICKHOUSE_ENDPOINT"):
+    payload["endpoint"] = os.environ["LUNG_CLICKHOUSE_ENDPOINT"]
+if os.environ.get("LUNG_CLICKHOUSE_DATABASE"):
+    payload["database"] = os.environ["LUNG_CLICKHOUSE_DATABASE"]
+if os.environ.get("LUNG_CLICKHOUSE_TABLE"):
+    payload["table"] = os.environ["LUNG_CLICKHOUSE_TABLE"]
+if os.environ.get("LUNG_CLICKHOUSE_TTL_S", "").isdigit():
+    payload["ttl_seconds"] = int(os.environ["LUNG_CLICKHOUSE_TTL_S"])
+print(json.dumps(payload))
+PY
+  )
+  resp_tmp=$(mktemp "${TMPDIR:-/tmp/lung-work}/broker-ch.XXXXXX.json")
+  if ! broker_post "/v1/clickhouse/mint" "$req_json" "$resp_tmp"; then
+    rm -f "$resp_tmp"
+    log "warning: broker /v1/clickhouse/mint failed for run_id=${run_id} project=${project}; continuing without minted ClickHouse creds"
+    return 0
+  fi
+  if exports=$(python3 - "$resp_tmp" <<'PY'
+import json, shlex, sys
+d = json.load(open(sys.argv[1]))
+if not d.get("ok"):
+    sys.exit(1)
+ep = d.get("endpoint", "")
+user = d.get("username", "")
+pw = d.get("password", "")
+if not (ep and user and pw):
+    sys.exit(1)
+pairs = {
+    "LUNG_CLICKHOUSE_ENDPOINT": ep,
+    "LUNG_CLICKHOUSE_USER": user,
+    "LUNG_CLICKHOUSE_PASSWORD": pw,
+    "CLICKHOUSE_URL": ep,
+    "CLICKHOUSE_USER": user,
+    "CLICKHOUSE_PASSWORD": pw,
+}
+if d.get("database"):
+    pairs["LUNG_CLICKHOUSE_DATABASE"] = str(d["database"])
+if d.get("table"):
+    pairs["LUNG_CLICKHOUSE_TABLE"] = str(d["table"])
+if d.get("expires_at"):
+    pairs["LUNG_CLICKHOUSE_EXPIRES_AT"] = str(d["expires_at"])
+for k, v in pairs.items():
+    print(f"export {k}={shlex.quote(v)}")
+PY
+  ); then
+    eval "$exports"
+    log "minted per-run ClickHouse INSERT credentials (run_id=${run_id}, project=${project}, endpoint=${LUNG_CLICKHOUSE_ENDPOINT:-unknown})"
+  else
+    log "warning: broker /v1/clickhouse/mint returned invalid payload for run_id=${run_id}"
+  fi
+  rm -f "$resp_tmp"
+}
+
+mint_run_credentials() {
+  local run_id="${LUNG_RUN_ID:-}"
+  local project="${LUNG_PROJECT:-}"
+  [ -n "$run_id" ] && [ -n "$project" ] || return 0
+  mint_r2_credentials "$run_id" "$project"
+  mint_clickhouse_credentials "$run_id" "$project"
+}
+
+revoke_openrouter_key() {
+  [ "$OPENROUTER_REVOKED" = "0" ] || return 0
+  local key_hash="${LUNG_OPENROUTER_KEY_HASH:-}"
+  if [ -z "$key_hash" ] && [ -n "${LUNG_OPENROUTER_KEY_HASH_FILE:-}" ] && [ -f "${LUNG_OPENROUTER_KEY_HASH_FILE}" ]; then
+    key_hash=$(tr -d '[:space:]' < "$LUNG_OPENROUTER_KEY_HASH_FILE" 2>/dev/null || true)
+  fi
+  [ -n "$key_hash" ] || return 0
+  OPENROUTER_REVOKED=1
+  local req_json resp_tmp
+  req_json=$(python3 -c 'import json, sys; print(json.dumps({"key_hash": sys.argv[1]}))' "$key_hash")
+  resp_tmp=$(mktemp "${TMPDIR:-/tmp/lung-work}/broker-or-revoke.XXXXXX.json")
+  if broker_post "/v1/openrouter/revoke" "$req_json" "$resp_tmp"; then
+    log "revoked OpenRouter key (${key_hash})"
+  else
+    log "warning: failed to revoke OpenRouter key (${key_hash})"
+  fi
+  rm -f "$resp_tmp"
+}
+
+# ---------------------------------------------------------------------------
 # 2b. LungSpec.CachePort (R2 content-addressed cache + self-refreshing bundle)
 # ---------------------------------------------------------------------------
 CACHE_ENDPOINT="${LUNG_CACHE_ENDPOINT:-${LUNG_R2_ENDPOINT:-}}"
@@ -337,7 +496,7 @@ try:
 except Exception:
     pass
 ' "$ptr_tmp" 2>/dev/null || true)
-    etag=$(awk 'BEGIN{IGNORECASE=1} /^etag:/ {gsub(//, "", $2); print $2; exit}' "$hdr_tmp")
+    etag=$(awk 'BEGIN{IGNORECASE=1} /^etag:/ {gsub(/\r/, "", $2); print $2; exit}' "$hdr_tmp")
   fi
   rm -f "$hdr_tmp" "$ptr_tmp"
 
@@ -451,6 +610,12 @@ start_health_server() {
 # ---------------------------------------------------------------------------
 CHILD_PID=""
 
+on_exit() {
+  if [ "${MODE:-}" != "health" ]; then
+    revoke_openrouter_key
+  fi
+}
+
 shutdown() {
   trap - TERM INT
   DRAINING=1
@@ -467,9 +632,11 @@ shutdown() {
     kill -TERM "$HEALTH_PID" 2>/dev/null || true
     wait "$HEALTH_PID" 2>/dev/null || true
   fi
+  revoke_openrouter_key
   exit 0
 }
 trap shutdown TERM INT
+trap on_exit EXIT
 
 # ---------------------------------------------------------------------------
 # 5. Dispatch mode
@@ -486,6 +653,7 @@ case "$MODE" in
     echo "ok"
     ;;
   work)
+    mint_run_credentials
     hydrate_caches
     rc=0
     lung-work "$@" || rc=$?
@@ -493,10 +661,14 @@ case "$MODE" in
     exit "$rc"
     ;;
   steward)
+    mint_run_credentials
     hydrate_caches
-    exec lung-steward "$@"
+    rc=0
+    lung-steward "$@" || rc=$?
+    exit "$rc"
     ;;
   once)
+    mint_run_credentials
     hydrate_caches
     # Single lung-serve tick against Postgres (@db loads host profile from lung.host_profiles)
     rc=0
@@ -505,6 +677,7 @@ case "$MODE" in
     exit "$rc"
     ;;
   serve)
+    mint_run_credentials
     hydrate_caches
     start_health_server
     log "starting serve loop (host=${LUNG_HOST}, queue=${QUEUE}, image_tag=${LUNG_IMAGE_TAG:-unknown})"
