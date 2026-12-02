@@ -46,8 +46,6 @@ def sh (cmd : String) (args : Array String) (cwd : Option String := none) (env :
 /-- Run a `LungSpec.WorkCalls.Call`: the spec names the process, this starts it. -/
 def perform (c : WorkCalls.Call) : IO (UInt32 × String × String) := sh c.cmd c.args.toArray c.cwd c.env.toArray
 
-def trimmed (s : String) : String := s.trimAscii.toString
-
 def nowMs : IO Nat := do pure (← Std.Time.Timestamp.now).toMillisecondsSinceUnixEpoch.val.toNat
 
 def exists? (p : String) : IO Bool := System.FilePath.pathExists p
@@ -56,15 +54,10 @@ def readOpt (p : String) : IO (Option String) := do
   try pure (some (← IO.FS.readFile p)) catch _ => pure none
 
 /-- A file's text without its newline, or empty. -/
-def readLine (p : String) : IO String := do pure (trimmed ((← readOpt p).getD ""))
+def readLine (p : String) : IO String := do pure (WorkSteps.trim ((← readOpt p).getD ""))
 
 /-- Is the path an executable file? (`test -x`) -/
 def executable? (p : String) : IO Bool := do pure ((← sh "test" #["-x", p]).1 == 0)
-
-/-! ## The host profile and the claim: read by `LungSpec.WorkSteps` (`strKey`, `natKey`, `listOf`, ...) -/
-
-/-- A seconds setting of the host profile that guards the machine from a hung process (docs/limits.md): the profile's own value, else the one the shell has always used. -/
-def secondsOr (j : Json) (k : String) (dflt : Nat) : Nat := WorkRun.secondsOr (WorkSteps.natKey j k) dflt
 
 structure Ctx where
   prof : Json
@@ -81,10 +74,7 @@ structure Ctx where
 
 def say (c : Ctx) (msg : String) : IO Unit := do
   let (_, ts, _) ← sh "date" #["-u", "+%FT%TZ"]
-  IO.eprintln s!"{trimmed ts} {c.me}: {msg}"
-
-/-- The run record the claim made for this item: `runs/<id>/`. -/
-def runDir (c : Ctx) : String := s!"{c.home}/runs/{c.id}"
+  IO.eprintln s!"{WorkSteps.trim ts} {c.me}: {msg}"
 
 def keepRoot (c : Ctx) : IO String := do pure (WorkRun.keepRootOf (← IO.getEnv "LUNG_KEEP_RUN") c.home)
 
@@ -101,7 +91,6 @@ abbrev PoolEnd := WorkEnd.PoolEnd
 
 /-! ## What a run leaves, and its end: keep the evidence, destroy what was made -/
 
-/-- Everything cleanup needs, kept in the run record so a killed worker's leftovers can be reaped by the next tick. -/
 structure Made where
   project : String := ""
   repo : String := ""
@@ -112,39 +101,40 @@ structure Made where
   landed : Bool := false
 
 def recordMade (c : Ctx) (m : Made) : IO Unit := do
-  let d := runDir c
+  let d := WorkSteps.runDir c.home c.id
   IO.FS.createDirAll d
-  for (f, v) in [("project", m.project), ("repo", m.repo), ("work", m.work), ("branch", m.branch), ("scratch", m.scratch), ("base", m.base)] do
-    unless v.isEmpty do IO.FS.writeFile s!"{d}/{f}" (v ++ "\n")
+  for (f, v) in WorkSteps.madeFiles m.project m.repo m.work m.branch m.scratch m.base do
+    IO.FS.writeFile s!"{d}/{f}" (v ++ "\n")
 
 def loadMade (home id : String) : IO Made := do
-  let d := s!"{home}/runs/{id}"
-  pure { project := ← readLine s!"{d}/project", repo := ← readLine s!"{d}/repo", work := ← readLine s!"{d}/work", branch := ← readLine s!"{d}/branch",
-         scratch := ← readLine s!"{d}/scratch", base := ← readLine s!"{d}/base", landed := ← exists? s!"{d}/landed" }
+  let d := WorkSteps.runDir home id
+  pure { project := ← readLine s!"{d}/project", repo := ← readLine s!"{d}/repo", work := ← readLine s!"{d}/work",
+         branch := ← readLine s!"{d}/branch", scratch := ← readLine s!"{d}/scratch", base := ← readLine s!"{d}/base",
+         landed := ← exists? (WorkSteps.landedFlagPath home id) }
 
 /-- Copy each of the run's evidence files that exists into `keep/<id>/` (each on its own: a missing file never stops the others). -/
 def keepEvidence (keep id scratch : String) : IO Unit := do
-  let dest := s!"{keep}/{id}"
+  let dest := WorkSteps.keepDest keep id
   IO.FS.createDirAll dest
-  for f in WorkRun.evidenceFiles do
-    if ← exists? s!"{scratch}/{f}" then discard <| sh "cp" #["-a", s!"{scratch}/{f}", dest]
-  if ← exists? s!"{scratch}/journals" then
+  for (src, dst) in WorkSteps.evidenceCopies keep id scratch do
+    if ← exists? src then discard <| sh "cp" #["-a", src, dst]
+  let jsrc := WorkSteps.scratchPath scratch "journals"
+  if ← exists? jsrc then
     discard <| sh "rm" #["-rf", "--", s!"{dest}/journals"]
-    discard <| sh "cp" #["-a", s!"{scratch}/journals", dest]
+    discard <| sh "cp" #["-a", jsrc, dest]
 
 /-- Remove the runs `WorkRun.toPrune` names from the evidence directory (the directories' modification times are what this reads). -/
 def pruneKept (keep runId : String) : IO Unit := do
   let entries ← (try (← System.FilePath.readDir keep).toList.mapM (fun e => do
       let md ← e.path.metadata; pure (some ((md.modified.sec : Int), e.path.toString))) catch _ => pure [])
-  for p in WorkRun.toPrune (entries.filterMap id) s!"{keep}/{runId}" do discard <| sh "rm" #["-rf", "--", p]
+  for p in WorkRun.toPrune (entries.filterMap id) (WorkSteps.keepDest keep runId) do discard <| sh "rm" #["-rf", "--", p]
 
-/-- Keep the evidence and destroy what the run made: the acts and their order are `WorkSteps.endActs`, each run here. Idempotent. -/
+/-- Keep the evidence and destroy what the run made: the acts and their order are `WorkSteps.finishActs`, each run here. Idempotent. -/
 def finish (c : Ctx) (m : Made) : IO Unit := do
   let keep ← keepRoot c
   let ws : Lung.OrchestrateWorkspace.Workspace := { repo := m.repo, path := m.work, branch := m.branch, scratch := m.scratch, base := m.base }
   let workExists ← if m.work.isEmpty then pure false else exists? m.work
-  let e := WorkSteps.endIn m.project m.repo m.work m.base m.scratch keep c.home workExists m.landed
-  for a in WorkSteps.endActs e m.repo m.work m.branch m.scratch (runDir c) do
+  for a in WorkSteps.finishActs m.project m.repo m.work m.branch m.scratch m.base m.landed keep c.home c.id workExists do
     match a with
     | .inl 0 => Lung.OrchestrateWorkspace.keepPatch ws
     | .inl 1 => keepEvidence keep c.id m.scratch
@@ -161,8 +151,7 @@ decoder and the router (the suite swaps in wrong ones); the real ones are `Addre
 def launchRoute (prof item : Json) (mesh : String) (dec : LaunchRoute.Decoder := Addressing.decode) (rt : LaunchRoute.Router := Addressing.route) : IO LaunchRoute.Verdict := do
   let on := LaunchRoute.switchOn prof
   let text ← if on then readOpt mesh else pure none
-  let registry := (WorkSteps.parseJson (text.getD "")).getD Json.null
-  pure (LaunchRoute.decideWith dec rt on registry item)
+  pure (WorkSteps.launchRouteFromText dec rt prof item text)
 
 /-- Stop the item without a report when the route refused it (`LaunchRoute.stopLine`): say why, clean up what exists, leave the lease to lapse; nothing when the run goes on. -/
 def refuseAt (c : Ctx) (made : Made) (line : Option String) : IO (Option UInt32) := do
@@ -184,15 +173,13 @@ def endWith (c : Ctx) (m : Made) (e : PoolEnd) : IO UInt32 := do
 Uses broker-minted per-run key (`LUNG_CREDENTIAL_FILE`, zero Doppler) when the project has a `.broker` binding,
 else the host profile's `default_launcher` when present, else runs `lungBin` directly. -/
 def askRouter (c : Ctx) (scratch : String) : IO (Option Json) := do
-  let file := s!"{scratch}/route.item.json"
+  let file := WorkSteps.routerItemFile scratch
   IO.FS.writeFile file (WorkSteps.routerFile c.item).compress
-  let lungBin := (WorkSteps.strKey c.prof "lung_bin").getD ""
-  let (cmd, argsList) := WorkSteps.routerLaunchOf c.prof c.project lungBin file
+  let (cmd, argsList) := WorkSteps.routerLaunchOf c.prof c.project (WorkSteps.lungBinOf c.prof) file
   match WorkSteps.hostBrokerBinding c.prof c.project with
   | some (endpoint, _) =>
     let bearer := (← IO.getEnv "LUNG_BROKER_TOKEN").getD ""
-    let nowS := (← nowMs) / 1000
-    let req := WorkSteps.routerMintReq c.project c.id nowS
+    let req := WorkSteps.routerMintReq c.project c.id ((← nowMs) / 1000)
     match ← Lung.ScopePreflight.mintKey endpoint bearer req (some 120) with
     | .ok (mk, secret) =>
       let keyFile := WorkSteps.routerCredFile scratch
@@ -202,17 +189,16 @@ def askRouter (c : Ctx) (scratch : String) : IO (Option Json) := do
       if let some rev := WorkSteps.routerRevokeOf mk then
         discard <| Lung.ScopePreflight.revokeKey endpoint bearer rev
       if code != 0 then
-        say c s!"route {c.id}: the router refused ({WorkSteps.firstLine err}): the host's configured route is used, recorded as default"
+        say c (WorkSteps.routerRefusedLine c.id err)
         return none
       pure (WorkSteps.routerAnswer out)
     | .error detail =>
-      say c s!"route {c.id}: broker mint failed ({detail}): the host's configured route is used, recorded as default"
+      say c (WorkSteps.routerMintFailedLine c.id detail)
       return none
   | none =>
-    let (code, out, err) ← sh cmd argsList.toArray none
-      #[("LUNG_MODEL", none), ("LUNG_REASONING", none), ("LUNG_HOST_PROFILE", if c.profPath.isEmpty then none else some c.profPath)]
+    let (code, out, err) ← sh cmd argsList.toArray none (WorkSteps.routerDefaultEnv c.profPath).toArray
     if code != 0 then
-      say c s!"route {c.id}: the router refused ({WorkSteps.firstLine err}): the host's configured route is used, recorded as default"
+      say c (WorkSteps.routerRefusedLine c.id err)
       return none
     pure (WorkSteps.routerAnswer out)
 
@@ -224,16 +210,14 @@ and a gate that names a kind ends the item with it. Which steps run, what each f
 def run (c : Ctx) : IO UInt32 := do
   let tStart ← nowMs
   let project := c.project
-  let tool := WorkSteps.repoPath c.prof "lung"
-  let foreign := WorkRun.isForeign project
-  let own := WorkSteps.runsPrebuild foreign
-  let checkTool := WorkSteps.runsTool foreign
-  let supplied := WorkSteps.repoPath c.prof project
-  let askCache := WorkSteps.runsCache foreign supplied
-  let prep := WorkSteps.prepOf c.prof project
+  let sp := WorkSteps.setupPrepOf c.prof project
+  let checkTool := sp.checkTool
+  let askCache := sp.askCache
+  let own := sp.own
+  let foreign := sp.foreign
   let mut prebuildMs := 0
   let mut made : Made := { project }
-  let mut x := WorkCalls.Setup.start foreign project tool prep
+  let mut x := sp.setup
   -- the project, the tool, the clone
   if let some r ← stopAt c made WorkEnd.stepProject (WorkSteps.okCode (WorkItem.validProject project)) then return r
   -- the route at launch (flag `identities`, absent = off = today's launch): a refused address or identity starts nothing, writes no report and leaves the lease to lapse
@@ -241,7 +225,7 @@ def run (c : Ctx) : IO UInt32 := do
   if let some r ← refuseAt c made (LaunchRoute.stopLine c.id route) then return r
   if checkTool then
     if let some r ← stopAt c made WorkEnd.stepTool (← perform (WorkCalls.toolCall x)).1.toNat then return r
-  let mut repo := supplied
+  let mut repo := sp.supplied
   if askCache then
     -- the clone URL is the host profile's data (`LungSpec.RepoUrl`): a refusal ends the item like a clone that failed, saying which key is wrong
     match RepoUrl.ofProfile c.prof project with
@@ -251,8 +235,8 @@ def run (c : Ctx) : IO UInt32 := do
     | .ok url =>
       x := x.withUrl url
       let (code, out, err) ← perform (WorkCalls.cacheCall x)
-      if let some r ← stopAt c made WorkEnd.stepCache code.toNat (some s!"repo-cache {project}: {trimmed err}") then return r
-      repo := trimmed out
+      if let some r ← stopAt c made WorkEnd.stepCache code.toNat (some s!"repo-cache {project}: {WorkSteps.trim err}") then return r
+      repo := WorkSteps.trim out
   if let some r ← stopAt c made WorkEnd.stepRepo (WorkSteps.foundCode repo) then return r
   made := { made with repo }
   x := x.withRepo repo
@@ -268,35 +252,32 @@ def run (c : Ctx) : IO UInt32 := do
   -- the scratch: everything the run creates lives here or in the worktree
   let tmp := WorkRun.tmpDirOf (← IO.getEnv "TMPDIR")
   let (_, sOut, _) ← perform (WorkCalls.scratchCall tmp)
-  let scratch := trimmed sOut
+  let scratch := WorkSteps.trim sOut
   made := { made with scratch }
   recordMade c made
   -- the worktree
   let mut work := ""
   if own then
     let (code, out, err) ← perform (WorkCalls.worktreeCall x)
-    if let some r ← stopAt c made WorkEnd.stepWorktree code.toNat (some s!"worktree failed: {trimmed out} {trimmed err}") then return r
+    if let some r ← stopAt c made WorkEnd.stepWorktree code.toNat (some s!"worktree failed: {WorkSteps.trim out} {WorkSteps.trim err}") then return r
     work := WorkSteps.worktreePath out
     discard <| perform (WorkCalls.claimVarCall x)
   else
     work := WorkRun.foreignWork repo tid
     x := x.withWork work
     let (code, _, err) ← perform (WorkCalls.worktreeCall x)
-    if let some r ← stopAt c made WorkEnd.stepWorktree code.toNat (some s!"worktree failed: {trimmed err}") then return r
-  let toolDir := WorkRun.toolDir project work tool
-  let base := trimmed (← perform (WorkCalls.headCall work)).2.1
+    if let some r ← stopAt c made WorkEnd.stepWorktree code.toNat (some s!"worktree failed: {WorkSteps.trim err}") then return r
+  let toolDir := WorkRun.toolDir project work sp.tool
+  let base := WorkSteps.trim (← perform (WorkCalls.headCall work)).2.1
   made := { made with work, base }
   x := x.withWork work
   recordMade c made
   say c s!"worktree {work} (project {project}, branch {branch}, base {WorkSteps.short base})"
   for d in ["home", "journals", "tmp"] do IO.FS.createDirAll s!"{scratch}/{d}"
   -- the project's toolchain on PATH (host profile tools.<project>)
-  let xtools := WorkSteps.listOf c.prof "tools" project
-  let xpath := WorkRun.toolPath xtools
-  let xro := WorkRun.roPath xtools (WorkSteps.listOf c.prof "ro" project)
-  let oldPath := (← IO.getEnv "PATH").getD ""
-  let penv : Env := (WorkSteps.pathEnv xpath oldPath).toArray
-  x := x.withEnv penv.toList (secondsOr c.prof "prep_s" 900) (secondsOr c.prof "build_s" 900)
+  let tc := WorkSteps.toolchainPrepOf c.prof project ((← IO.getEnv "PATH").getD "")
+  let penv : Env := tc.penv.toArray
+  x := x.withEnv tc.penv tc.prepS tc.buildS
   -- THE REPOSITORY'S OWN HOOK (`.land/land.d/prepare`), for ANY project that has it: outside the jail, harness time, before the profile's prep; its exit is no verdict (`WorkSetup.next_hook`, `WorkSteps.gate_hook`)
   if let some call := WorkCalls.hookCallIf x (← executable? s!"{work}/.land/land.d/prepare") then
     discard <| perform call
@@ -304,19 +285,19 @@ def run (c : Ctx) : IO UInt32 := do
   if let some call := WorkCalls.prepCall x then
     let tp ← nowMs
     let (code, out, err) ← perform call
-    IO.FS.writeFile s!"{scratch}/prep.log" (out ++ err)
+    IO.FS.writeFile (WorkSteps.scratchPath scratch "prep.log") (out ++ err)
     say c s!"prep: exit {code}"
     Lung.TelemetrySpool.emit c.spool (TelemetryLifecycle.mGate "prep" ((← nowMs) - tp) code.toNat)
     if let some r ← stopAt c made WorkEnd.stepPrep code.toNat then return r
   -- PREBUILD: bring the worktree's build up to date with the targets the finish gate names, outside the jail
   if own then
     let (_, targets, _) ← perform (WorkCalls.targetsCall work)
-    let ts := WorkRun.words (trimmed targets)
+    let ts := WorkRun.words (WorkSteps.trim targets)
     x := x.withTargets ts
     if let some call := WorkCalls.buildCall x then
       let t0 ← nowMs
       let (code, out, err) ← perform call
-      IO.FS.writeFile s!"{scratch}/build.log" (out ++ err)
+      IO.FS.writeFile (WorkSteps.scratchPath scratch "build.log") (out ++ err)
       prebuildMs := (← nowMs) - t0
       say c s!"prebuild: {" ".intercalate ts}: exit {code} in {prebuildMs / 1000}s"
       Lung.TelemetrySpool.emit c.spool (TelemetryLifecycle.mGate "prebuild" prebuildMs code.toNat)
@@ -337,14 +318,14 @@ def run (c : Ctx) : IO UInt32 := do
     | .ok rr => pure rr
   let rte := rr.route
   let cls := some rr.cls
-  say c s!"route {c.id}: class {rr.cls}, model {rte.model}{rte.reasoning.map (", reasoning " ++ ·) |>.getD ""}"
+  say c (WorkSteps.routeLogLine c.id rr)
   let landCmd := WorkRun.landCmd (WorkSteps.landerOf c.prof project) (← executable? s!"{work}/.land/land-direct")
-  let owall := secondsOr c.prof "orchestrate_wall_s" 21600
+  let owall := WorkSteps.owallOf c.prof
   let deadlineMs := WorkRun.deadlineMs (← nowMs) owall
   let journal := WorkRun.journalPath scratch tid
   let mesh ← meshPath
-  let lungBin := (WorkSteps.strKey c.prof "lung_bin").getD ""
-  let wall := toString (secondsOr c.prof "wall_s" 900)
+  let lungBin := WorkSteps.lungBinOf c.prof
+  let wall := WorkSteps.wallStrOf c.prof
   let facts := WorkSteps.factsOf tid mesh scratch work journal lungBin landCmd toolDir wall taken rte deadlineMs
   -- the agent's own LUNG_ and MOCK_ variables are stripped from its environment (`WorkLaunch.strip`), the harness seams set (`WorkLaunch.seams`)
   let (_, envOut, _) ← sh "env" #["-0"]
@@ -364,26 +345,26 @@ def run (c : Ctx) : IO UInt32 := do
     | .error detail =>
       say c s!"broker mint failed for {c.id}: {detail}"
       return ← endWith c made (WorkEnd.endNoAccess c.item)
-  let launchEnv := fun _ => WorkSteps.launchEnv delivery ambient scratch lungBin foreign repo xro xpath wall (LaunchRoute.withMembers route resolvedMembers ++ [("LUNG_PROVIDER", rr.resolved.kind)])
+  let launchEnv := fun _ => WorkSteps.launchEnv delivery ambient scratch lungBin foreign repo tc.xro tc.xpath wall (WorkSteps.launchMembers route resolvedMembers rr.resolved.kind)
   match WorkPlan.planWith launchEnv c.item c.prof cls facts with
   | .error r =>
     say c s!"no plan for {c.id}: {repr r}"
     endWith c made (WorkEnd.endNoPlan c.item)
   | .ok plan =>
-    IO.FS.writeFile s!"{scratch}/orch-spec.json" (plan.spec.compress ++ "\n")
+    IO.FS.writeFile (WorkSteps.scratchPath scratch "orch-spec.json") (plan.spec.compress ++ "\n")
     let lenv : Env := (WorkSteps.reviewEnv scratch c.home foreign).toArray
     let t1 ← nowMs
     let setupMs := t1 - tStart
     Lung.TelemetrySpool.emit c.spool TelemetryLifecycle.mStarted
     -- the orchestrator stays in this worker's session: the supervisor's group kill reaches it
-    let child ← IO.Process.spawn { cmd := "timeout", args := #["--kill-after=60", toString owall, "lung-orchestrate", s!"{scratch}/orch-spec.json"], env := penv ++ lenv,
+    let child ← IO.Process.spawn { cmd := "timeout", args := (WorkSteps.orchestrateArgs scratch owall).toArray, env := penv ++ lenv,
                                     stdin := .null, stdout := .piped, stderr := .piped }
     let errTask ← IO.asTask child.stderr.readToEnd
     let out ← child.stdout.readToEnd
     let code ← child.wait
     let err ← IO.ofExcept errTask.get
-    IO.FS.writeFile s!"{scratch}/orch-report.json" out
-    IO.FS.writeFile s!"{scratch}/orch.err" err
+    IO.FS.writeFile (WorkSteps.scratchPath scratch "orch-report.json") out
+    IO.FS.writeFile (WorkSteps.scratchPath scratch "orch.err") err
     let report := WorkRun.reportOf out
     let landed := WorkRun.landedOf report
     say c s!"ORCH {c.id}: exit {code} in {((← nowMs) - t1) / 1000}s, landed {landed}"
@@ -395,12 +376,12 @@ def run (c : Ctx) : IO UInt32 := do
     -- the telemetry of the orchestration (`LungSpec.TelemetryLifecycle`): the journal's projection, then the end's own events
     Lung.TelemetrySpool.emitJournal c.spool rte.model t1 journal
     Lung.TelemetrySpool.emit c.spool (TelemetryLifecycle.mEnd report code.toNat)
-    if landed then IO.FS.writeFile s!"{runDir c}/landed" "\n"
+    if landed then IO.FS.writeFile (WorkSteps.landedFlagPath c.home c.id) "\n"
     made := { made with landed }
     let fusePico := WorkRun.fusePicoOf plan.spec
     let escOpt := WorkRun.escalationOf c.id project fusePico report
     if let some esc := escOpt then
-      IO.FS.writeFile s!"{scratch}/escalation.json" (esc.toJson.compress ++ "\n")
+      IO.FS.writeFile (WorkSteps.scratchPath scratch "escalation.json") (esc.toJson.compress ++ "\n")
       let vars := WorkRun.escalationAskVars c.id project ((TelemetryLifecycle.Cfg.ofProfile c.prof).map (·.tenant)) esc
       let askId := esc.askId.getD (WorkRun.hardcapAskId project c.id)
       match ← (if c.profPath.isEmpty then Lung.PoolQueue.connFromEnvOnly else Lung.PoolQueue.connFromProfile c.profPath) with
@@ -421,12 +402,10 @@ def run (c : Ctx) : IO UInt32 := do
 /-- Load the host profile: when `LUNG_HOST_PROFILE` is set and non-empty, read that file;
 otherwise load the host row from Postgres `lung.host_profiles` (fail closed if unreachable/missing). -/
 def loadHostProfile : IO (Except String (Json × String)) := do
-  match (← IO.getEnv "LUNG_HOST_PROFILE").filter (fun s => !s.isEmpty) with
+  match WorkSteps.envNonEmpty (← IO.getEnv "LUNG_HOST_PROFILE") with
   | some profPath =>
     let raw ← try IO.FS.readFile profPath catch _ => pure ""
-    match WorkSteps.parseJson raw with
-    | some prof => pure (.ok (prof, profPath))
-    | none => pure (.error s!"{profPath} is not JSON")
+    pure (WorkSteps.decodeHostProfile profPath raw)
   | none =>
     match ← Lung.HostProfileDb.loadRuntimeProfileFromDb with
     | .ok prof => pure (.ok (prof, ""))

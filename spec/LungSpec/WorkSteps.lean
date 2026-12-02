@@ -10,6 +10,8 @@ import LungSpec.ProviderReaders
 import LungSpec.ProviderLaunch
 import LungSpec.ProviderEnv
 import LungSpec.BrokerMint
+import LungSpec.WorkCalls
+import LungSpec.LaunchRoute
 /-! # WorkSteps: what `lung-work` asks of the spec between its effects (decision 0043, slice 5; decision 0047, second pass)
 
 `Lung.WorkMain.run` is an interpreter of a plan: each setup step is an effect (a process, a file), its exit code goes through the spec, and the spec says what comes next. This module is the part of
@@ -703,5 +705,235 @@ def hostBrokerBinding (profJson : Json) (project : String) : Option (String × S
   match ProviderReaders.hostFactsOf profJson with
   | .ok host => brokerBindingFor project host
   | .error _ => none
+
+/-! ## 10. Profile, router, launch, finish and reap prep helpers -/
+
+/-- A seconds setting of the host profile that guards the machine from a hung process (`docs/limits.md`):
+the profile's own value, else the default. -/
+def secondsOr (j : Json) (k : String) (dflt : Nat) : Nat := WorkRun.secondsOr (natKey j k) dflt
+
+theorem secondsOr_missing (j : Json) (k : String) (dflt : Nat) (h : natKey j k = none) :
+    secondsOr j k dflt = dflt := by
+  simp [secondsOr, h, WorkRun.secondsOr]
+
+example : secondsOr (Json.mkObj []) "prep_s" 900 = 900 := by decide
+
+/-- The `lung_bin` path from the host profile JSON, or empty when absent. -/
+def lungBinOf (prof : Json) : String := (strKey prof "lung_bin").getD ""
+
+theorem lungBinOf_empty : lungBinOf (Json.mkObj []) = "" := rfl
+
+example : lungBinOf (Json.mkObj [("lung_bin", Json.str "/usr/bin/lung-agent")]) = "/usr/bin/lung-agent" := by decide
+
+/-- Filter an optional string, keeping only non-empty values. -/
+def envNonEmpty (v : Option String) : Option String := v.filter (fun s => !s.isEmpty)
+
+theorem envNonEmpty_none : envNonEmpty none = none := rfl
+
+theorem envNonEmpty_empty : envNonEmpty (some "") = none := rfl
+
+example : envNonEmpty (some "/etc/host.json") = some "/etc/host.json" := by decide
+
+/-- Decode a host profile file's text into `(prof, profPath)`, failing closed when not JSON. -/
+def decodeHostProfile (profPath raw : String) : Except String (Json × String) :=
+  match parseJson raw with
+  | some prof => .ok (prof, profPath)
+  | none => .error s!"{profPath} is not JSON"
+
+theorem decodeHostProfile_bad (profPath raw : String) (h : parseJson raw = none) :
+    decodeHostProfile profPath raw = .error s!"{profPath} is not JSON" := by
+  simp [decodeHostProfile, h]
+
+theorem decodeHostProfile_ok (profPath raw : String) (prof : Json) (h : parseJson raw = some prof) :
+    decodeHostProfile profPath raw = .ok (prof, profPath) := by
+  simp [decodeHostProfile, h]
+
+/-- Pure setup preparation derived from the host profile and project name. -/
+structure SetupPrep where
+  tool : String
+  foreign : Bool
+  own : Bool
+  checkTool : Bool
+  supplied : String
+  askCache : Bool
+  prep : Option String
+  setup : WorkCalls.Setup
+
+/-- Compute `SetupPrep` from the host profile JSON and `project`. -/
+def setupPrepOf (prof : Json) (project : String) : SetupPrep :=
+  let tool := repoPath prof "lung"
+  let foreign := WorkRun.isForeign project
+  let own := runsPrebuild foreign
+  let checkTool := runsTool foreign
+  let supplied := repoPath prof project
+  let askCache := runsCache foreign supplied
+  let prep := prepOf prof project
+  { tool, foreign, own, checkTool, supplied, askCache, prep,
+    setup := WorkCalls.Setup.start foreign project tool prep }
+
+theorem setupPrepOf_own (prof : Json) :
+    (setupPrepOf prof "lung").foreign = false ∧
+    (setupPrepOf prof "lung").own = true ∧
+    (setupPrepOf prof "lung").checkTool = false := by
+  simp [setupPrepOf, WorkRun.isForeign, runsPrebuild, runsTool]
+
+theorem setupPrepOf_foreign (prof : Json) (project : String) (h : project ≠ "lung") :
+    (setupPrepOf prof project).foreign = true ∧
+    (setupPrepOf prof project).own = false ∧
+    (setupPrepOf prof project).checkTool = true := by
+  have hf : WorkRun.isForeign project = true := by simp [WorkRun.isForeign, h]
+  simp [setupPrepOf, hf, runsPrebuild, runsTool]
+
+example : (setupPrepOf (Json.mkObj []) "other").askCache = true := by decide
+
+/-- Pure toolchain and timeout preparation derived from the host profile, project, and `PATH`. -/
+structure ToolchainPrep where
+  xpath : String
+  xro : String
+  penv : List (String × Option String)
+  prepS : Nat
+  buildS : Nat
+  deriving DecidableEq, Repr
+
+/-- Compute `ToolchainPrep` from the host profile JSON, `project`, and ambient `PATH`. -/
+def toolchainPrepOf (prof : Json) (project oldPath : String) : ToolchainPrep :=
+  let xtools := listOf prof "tools" project
+  let xpath := WorkRun.toolPath xtools
+  let xro := WorkRun.roPath xtools (listOf prof "ro" project)
+  let penv := pathEnv xpath oldPath
+  { xpath, xro, penv, prepS := secondsOr prof "prep_s" 900, buildS := secondsOr prof "build_s" 900 }
+
+theorem toolchainPrepOf_defaults (prof : Json) (project oldPath : String)
+    (h1 : natKey prof "prep_s" = none) (h2 : natKey prof "build_s" = none) :
+    (toolchainPrepOf prof project oldPath).prepS = 900 ∧
+    (toolchainPrepOf prof project oldPath).buildS = 900 := by
+  simp [toolchainPrepOf, secondsOr, h1, h2, WorkRun.secondsOr]
+
+example : (toolchainPrepOf (Json.mkObj [("prep_s", Json.num 120)]) "p" "/bin").prepS = 120 := by decide
+
+/-- Orchestrator wall-clock limit in seconds (`orchestrate_wall_s`, default 21600). -/
+def owallOf (prof : Json) : Nat := secondsOr prof "orchestrate_wall_s" 21600
+
+/-- Agent step wall-clock limit as a decimal string (`wall_s`, default 900). -/
+def wallStrOf (prof : Json) : String := toString (secondsOr prof "wall_s" 900)
+
+theorem owallOf_empty : owallOf (Json.mkObj []) = 21600 := rfl
+
+theorem wallStrOf_empty : wallStrOf (Json.mkObj []) = "900" := rfl
+
+/-- Decide the launch route from the host profile, item, and optional mesh file text. -/
+def launchRouteFromText (dec : LaunchRoute.Decoder) (rt : LaunchRoute.Router)
+    (prof item : Json) (text : Option String) : LaunchRoute.Verdict :=
+  let on := LaunchRoute.switchOn prof
+  let registry := (parseJson (text.getD "")).getD Json.null
+  LaunchRoute.decideWith dec rt on registry item
+
+theorem launchRouteFromText_off (dec : LaunchRoute.Decoder) (rt : LaunchRoute.Router)
+    (prof item : Json) (text : Option String) (h : LaunchRoute.switchOn prof = false) :
+    launchRouteFromText dec rt prof item text = .today := by
+  simp [launchRouteFromText, LaunchRoute.decideWith, h]
+
+example : launchRouteFromText Addressing.decode Addressing.route (Json.mkObj []) (Json.mkObj []) none = .today := by decide
+
+/-- Assemble the agent's launch members from the route verdict, resolved members, and provider kind. -/
+def launchMembers (route : LaunchRoute.Verdict) (resolvedMembers : List (String × String))
+    (kind : String) : List (String × String) :=
+  LaunchRoute.withMembers route resolvedMembers ++ [("LUNG_PROVIDER", kind)]
+
+theorem launchMembers_provider (route : LaunchRoute.Verdict) (resolvedMembers : List (String × String))
+    (kind : String) : ("LUNG_PROVIDER", kind) ∈ launchMembers route resolvedMembers kind := by
+  simp [launchMembers]
+
+example : launchMembers .today [("A", "1")] "openai" = [("A", "1"), ("LUNG_PROVIDER", "openai")] := by decide
+
+/-- Arguments to `timeout` for launching `lung-orchestrate`. -/
+def orchestrateArgs (scratch : String) (owall : Nat) : List String :=
+  ["--kill-after=60", toString owall, "lung-orchestrate", scratch ++ "/orch-spec.json"]
+
+theorem orchestrateArgs_len (scratch : String) (owall : Nat) :
+    (orchestrateArgs scratch owall).length = 4 := rfl
+
+/-- Log line summarizing the resolved route for a worker run. -/
+def routeLogLine (id : String) (rr : ResolvedRoute) : String :=
+  s!"route {id}: class {rr.cls}, model {rr.route.model}{rr.route.reasoning.map (", reasoning " ++ ·) |>.getD ""}"
+
+theorem routeLogLine_no_reasoning (id : String) (rr : ResolvedRoute) (h : rr.route.reasoning = none) :
+    routeLogLine id rr = s!"route {id}: class {rr.cls}, model {rr.route.model}" := by
+  simp [routeLogLine, h]
+  rfl
+
+/-- Path to a named file inside `scratch`. -/
+def scratchPath (scratch name : String) : String := scratch ++ "/" ++ name
+
+theorem scratchPath_eq (scratch name : String) : scratchPath scratch name = scratch ++ "/" ++ name := rfl
+
+/-- Scratch file path for the router input JSON. -/
+def routerItemFile (scratch : String) : String := scratch ++ "/route.item.json"
+
+theorem routerItemFile_eq (scratch : String) : routerItemFile scratch = scratch ++ "/route.item.json" := rfl
+
+/-- Default environment overrides for `lung-agent route`. -/
+def routerDefaultEnv (profPath : String) : List (String × Option String) :=
+  [("LUNG_MODEL", none), ("LUNG_REASONING", none),
+   ("LUNG_HOST_PROFILE", if profPath.isEmpty then none else some profPath)]
+
+theorem routerDefaultEnv_empty :
+    routerDefaultEnv "" = [("LUNG_MODEL", none), ("LUNG_REASONING", none), ("LUNG_HOST_PROFILE", none)] := rfl
+
+theorem routerDefaultEnv_nonempty (p : String) (h : p.isEmpty = false) :
+    routerDefaultEnv p = [("LUNG_MODEL", none), ("LUNG_REASONING", none), ("LUNG_HOST_PROFILE", some p)] := by
+  simp [routerDefaultEnv, h]
+
+/-- Log message when `lung-agent route` exits non-zero. -/
+def routerRefusedLine (id err : String) : String :=
+  s!"route {id}: the router refused ({firstLine err}): the host's configured route is used, recorded as default"
+
+/-- Log message when broker minting for the router fails. -/
+def routerMintFailedLine (id detail : String) : String :=
+  s!"route {id}: broker mint failed ({detail}): the host's configured route is used, recorded as default"
+
+theorem routerRefusedLine_eq (id err : String) :
+    routerRefusedLine id err =
+      s!"route {id}: the router refused ({firstLine err}): the host's configured route is used, recorded as default" := rfl
+
+/-- The run record directory for an item: `<home>/runs/<id>`. -/
+def runDir (home id : String) : String := home ++ "/runs/" ++ id
+
+/-- The landed marker file path inside the run record directory. -/
+def landedFlagPath (home id : String) : String := runDir home id ++ "/landed"
+
+/-- The evidence destination directory for a run: `<keep>/<id>`. -/
+def keepDest (keep id : String) : String := keep ++ "/" ++ id
+
+theorem runDir_eq (home id : String) : runDir home id = home ++ "/runs/" ++ id := rfl
+
+/-- Non-empty `(filename, value)` pairs written to the run record directory. -/
+def madeFiles (project repo work branch scratch base : String) : List (String × String) :=
+  [("project", project), ("repo", repo), ("work", work), ("branch", branch),
+   ("scratch", scratch), ("base", base)].filter (fun kv => !kv.2.isEmpty)
+
+theorem madeFiles_empty : madeFiles "" "" "" "" "" "" = [] := rfl
+
+example : madeFiles "p" "" "" "agent/1" "" "" = [("project", "p"), ("branch", "agent/1")] := by decide
+
+/-- The ordered cleanup acts for `finish` and `reap`. -/
+def finishActs (project repo work branch scratch base : String) (landed : Bool)
+    (keep home id : String) (workExists : Bool) : List (Sum Nat Proc) :=
+  let e := endIn project repo work base scratch keep home workExists landed
+  endActs e repo work branch scratch (runDir home id)
+
+theorem finishActs_last (project repo work branch scratch base : String) (landed : Bool)
+    (keep home id : String) (workExists : Bool) :
+    (finishActs project repo work branch scratch base landed keep home id workExists).getLast? =
+      some (.inr ("rm", ["-rf", "--", runDir home id], none)) := by
+  exact endActs_last _ _ _ _ _ _
+
+/-- `(source, destDir)` pairs for copying evidence files into `keep/<id>/`. -/
+def evidenceCopies (keep id scratch : String) : List (String × String) :=
+  WorkRun.evidenceFiles.map fun f => (scratch ++ "/" ++ f, keepDest keep id)
+
+theorem evidenceCopies_length (keep id scratch : String) :
+    (evidenceCopies keep id scratch).length = WorkRun.evidenceFiles.length := by
+  simp [evidenceCopies]
 
 end LungSpec.WorkSteps
