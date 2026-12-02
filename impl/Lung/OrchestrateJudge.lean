@@ -5,7 +5,6 @@ import LungSpec.JudgeSteps
 import LungSpec.JudgeShadow
 import LungSpec.JudgeRead
 import LungSpec.JudgeRound
-import LungSpec.RouteRead
 import Lung.Spend
 /-! # The orchestrator's judge port: is the repair loop converging?
 
@@ -41,9 +40,9 @@ structure Config where
   /-- The host profile's `judge_thresholds` (`LungSpec.JudgeRound.thresholdsOfProfile`): used only to READ the answers into the round record; the machine's event still comes from `LungSpec.JudgeSteps.answerOfJudgments`. -/
   thresholds : Option LungSpec.Judge.Thresholds := some LungSpec.Judge.Thresholds.default
 
-/-- The orchestrator's question set as the wire carries it. -/
-def wireQuestions : List (String × LungSpec.JudgeWire.Question) :=
-  [(LungSpec.OrchJudge.progress.key, LungSpec.OrchJudge.progressWire)]
+/-- The orchestrator's question set as the wire carries it (`LungSpec.JudgeSteps.wireQuestions`). -/
+abbrev wireQuestions : List (String × LungSpec.JudgeWire.Question) :=
+  LungSpec.JudgeSteps.wireQuestions
 
 /-- **The shadow step**: what the plan says to call (`LungSpec.JudgeShadow.callPlan`: no model, no key, no trail or a zero bound is no call), the call, the typed decode of its reply, and the record appended to the trail. Any failure is a refusal in
 the record; this never throws and returns the decoded answer only so that the caller can hand it to `decisionOf`, which ignores it. -/
@@ -60,10 +59,10 @@ def shadowStep (c : Config) (facts : LungSpec.JudgeShadow.Facts) : IO (Option (S
 def askWith (combine : List (String × LungSpec.Judge.Judgment) → LungSpec.JudgeShadow.Decoded → JudgeAnswer)
     (c : Config) (task : String) (round : Nat) (fb : Feedback) (spent : Nat) : IO Event := do
   let st := LungSpec.OrchJudge.stateOf task fb.text round spent
-  let replyC ← match LungSpec.JudgeSteps.callOf c.bound c.model c.key st wireQuestions with
+  let replyC ← match LungSpec.JudgeSteps.orchCallOf c.bound c.model c.key st with
     | none => pure none
     | some (b, body) => LungSpec.JudgeRead.replyOf <$> Lung.Judge.post c.url c.key body b
-  let js := LungSpec.JudgeSteps.judgmentsOfReply replyC wireQuestions
+  let js := LungSpec.JudgeSteps.orchJudgmentsOfReply replyC
   let h := Lung.sha256Hex st.compress
   let shadow ← shadowStep c ⟨task, fb.text, round, spent⟩
   let event := combine js (LungSpec.JudgeRound.decodedOf shadow)
@@ -71,8 +70,8 @@ def askWith (combine : List (String × LungSpec.Judge.Judgment) → LungSpec.Jud
   c.trail.forM fun t =>
     (LungSpec.JudgeRound.trailOf ⟨c.taskId, round, fb.kind, spent, h⟩ c.thresholds js (LungSpec.JudgeSteps.usageOfReply replyC) shadow event).forM fun j =>
       try
-        IO.FS.createDirAll ((System.FilePath.mk t).parent.getD ".")
-        Lung.appendDurable t (j.compress ++ "\n").toUTF8
+        IO.FS.createDirAll (LungSpec.JudgeSteps.trailParent t)
+        Lung.appendDurable t (LungSpec.JudgeSteps.trailLine j)
       catch _ => pure ()
   pure (.judged event)
 
@@ -83,8 +82,8 @@ def ask (c : Config) (task : String) (round : Nat) (fb : Feedback) (spent : Nat)
 
 /-- The host profile's JSON, or none when it cannot be read or is not JSON (then the shadow is OFF). -/
 def readProfile : IO (Option LeanJson.Compat.Json) := do
-  let path := LungSpec.RouteRead.profilePath (← IO.getEnv "LUNG_HOST_PROFILE") (← IO.getEnv "LUNG_HOME") (← IO.getEnv "HOME")
-  pure ((← Lung.Judge.readText? path).bind LungSpec.JudgeRead.parseJson)
+  let path := LungSpec.JudgeSteps.hostProfilePath (← IO.getEnv "LUNG_HOST_PROFILE") (← IO.getEnv "LUNG_HOME") (← IO.getEnv "HOME")
+  pure (LungSpec.JudgeSteps.profileOfText (← Lung.Judge.readText? path))
 
 /-- The configuration from the environment, as the money step reads it (`LUNG_JUDGE_MODEL`, `LUNG_JUDGE_URL`, the provider key) and the judge's own deadline. -/
 def configFromEnv (taskId : String) : IO Config := do

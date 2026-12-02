@@ -1,6 +1,7 @@
 import LungSpec.OrchJudge
 import LungSpec.OrchWait
 import LungSpec.JudgeRead
+import LungSpec.RouteRead
 import LeanJson.Compat
 /-! # JudgeSteps: what the orchestrator's judge port decides, as small pure functions
 
@@ -92,6 +93,67 @@ theorem callOf_some (b : UInt32) (hb : (b == 0) = false) (model key : String) (s
     callOf b model key st qs = some (b, JudgeRun.requestBody (JudgeRun.requestOf model st qs)) := by
   simp [callOf, callBound_pos hb, JudgeRead.requestFor_some model key st qs hk]
 
+/-- **The orchestrator's question set as the wire carries it.** -/
+def wireQuestions : List (String × JudgeWire.Question) :=
+  [(OrchJudge.progress.key, OrchJudge.progressWire)]
+
+/-- `wireQuestions` carries exactly the `progress` question. -/
+theorem wireQuestions_eq : wireQuestions = [(OrchJudge.progress.key, OrchJudge.progressWire)] := rfl
+
+/-- **The call for the orchestrator's progress question**: `callOf` specialized to `wireQuestions`. -/
+def orchCallOf (bound : UInt32) (model key : String) (st : LeanJson.Compat.Json) : Option (UInt32 × String) :=
+  callOf bound model key st wireQuestions
+
+/-- A zero deadline or empty key makes no orchestrator call. -/
+theorem orchCallOf_none (model key : String) (st : LeanJson.Compat.Json) :
+    orchCallOf 0 model key st = none ∧ orchCallOf 5 model "" st = none :=
+  callOf_none model key st wireQuestions
+
+/-- A deadline, a key and a state make the orchestrator call with `wireQuestions`. -/
+theorem orchCallOf_some (b : UInt32) (hb : (b == 0) = false) (model key : String) (st : LeanJson.Compat.Json) (hk : key ≠ "") :
+    orchCallOf b model key st = some (b, JudgeRun.requestBody (JudgeRun.requestOf model st wireQuestions)) :=
+  callOf_some b hb model key st wireQuestions hk
+
+/-- **The judgments of a reply for the orchestrator's progress question.** -/
+def orchJudgmentsOfReply (reply : Option LeanJson.Compat.Json) : List (String × Judge.Judgment) :=
+  judgmentsOfReply reply wireQuestions
+
+/-- No reply gives the failed reading for `wireQuestions`. -/
+theorem orchJudgmentsOfReply_none :
+    orchJudgmentsOfReply none = OrchJudge.judgeReplyJudgments (LeanJson.Compat.Json.mkObj []) := rfl
+
+/-- **The trail line bytes** for one JSON record, ready to append durably. -/
+def trailLine (j : LeanJson.Compat.Json) : ByteArray :=
+  (j.compress ++ "\n").toUTF8
+
+/-- `trailLine` encodes the compressed JSON followed by a newline. -/
+theorem trailLine_eq (j : LeanJson.Compat.Json) : trailLine j = (j.compress ++ "\n").toUTF8 := rfl
+
+/-- **The parent directory of a trail file**, defaulting to `.` when the path has no parent. -/
+def trailParent (path : String) : System.FilePath :=
+  (System.FilePath.mk path).parent.getD "."
+
+/-- A trail path with a directory component uses that parent directory. -/
+theorem trailParent_eq (path : String) : trailParent path = (System.FilePath.mk path).parent.getD "." := rfl
+
+/-- **Read the host profile's JSON** from its optional file text (`none` when unreadable or not valid JSON). -/
+def profileOfText (text : Option String) : Option LeanJson.Compat.Json :=
+  text.bind JudgeRead.parseJson
+
+/-- Unreadable profile text produces `none`. -/
+theorem profileOfText_none : profileOfText none = none := rfl
+
+/-- Readable profile text is parsed by `JudgeRead.parseJson`. -/
+theorem profileOfText_some (text : String) : profileOfText (some text) = JudgeRead.parseJson text := rfl
+
+/-- **Where the host profile lives**, from `LUNG_HOST_PROFILE`, `LUNG_HOME`, and `HOME`. -/
+def hostProfilePath (profile lungHome homeEnv : Option String) : String :=
+  RouteRead.profilePath profile lungHome homeEnv
+
+/-- `hostProfilePath` delegates to `RouteRead.profilePath`. -/
+theorem hostProfilePath_eq (profile lungHome homeEnv : Option String) :
+    hostProfilePath profile lungHome homeEnv = RouteRead.profilePath profile lungHome homeEnv := rfl
+
 /-! ## Non-vacuity -/
 
 example : callOf 0 "m" "k" (LeanJson.Compat.Json.mkObj []) [] = none := (callOf_none _ _ _ _).1
@@ -109,6 +171,15 @@ example : answerOfJudgments [(OrchJudge.progress.key, .answer 50)] = VbmOrchestr
 example : answerOfJudgments [(OrchJudge.progress.key, .answer 500)] = VbmOrchestrator.JudgeAnswer.progressing := rfl
 example : answerOfJudgments (judgmentsOfReply none []) = VbmOrchestrator.JudgeAnswer.progressing :=
   no_reply_resumes []
+example : wireQuestions.length = 1 := rfl
+example : orchCallOf 0 "m" "k" (LeanJson.Compat.Json.mkObj []) = none := (orchCallOf_none _ _ _).1
+example : (orchCallOf 5 "m" "k" (LeanJson.Compat.Json.mkObj [])).isSome = true := by
+  rw [orchCallOf_some 5 (by decide) _ _ _ (by decide)]; rfl
+example : orchJudgmentsOfReply none = [(OrchJudge.progress.key, .failed)] := by decide +kernel
+example : trailLine (LeanJson.Compat.Json.mkObj []) = ((LeanJson.Compat.Json.mkObj []).compress ++ "\n").toUTF8 := rfl
+example : trailParent "a/b.jsonl" = (System.FilePath.mk "a/b.jsonl").parent.getD "." := rfl
+example : profileOfText none = none := profileOfText_none
+example : hostProfilePath (some "/p.json") none none = "/p.json" := rfl
 
 end JudgeSteps
 end LungSpec
