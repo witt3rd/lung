@@ -7,6 +7,9 @@
  *    `POST /v1/openrouter/revoke`).
  * 2. Short-lived (<= 10 minute) single-repository GitHub App installation tokens
  *    with `contents: write, metadata: read` (`POST /v1/github/mint`).
+ * 3. Scoped R2 temporary prefix credentials restricted to `runs/<run_id>/*` and
+ *    `cache/<project>/*` (`POST /v1/r2/mint`).
+ * 4. Scoped ClickHouse `INSERT`-only telemetry credentials (`POST /v1/clickhouse/mint`).
  *
  * All mint/revoke routes require constant-time bearer token authentication against
  * the `BROKER_BEARER_TOKEN` Secrets Store binding. Zero project/host/org/repo
@@ -21,10 +24,23 @@ export interface BrokerEnv {
   BROKER_BEARER_TOKEN?: SecretsStoreSecret;
   OPENROUTER_MGMT_KEY?: SecretsStoreSecret;
   GITHUB_APP_PRIVATE_KEY_PEM?: SecretsStoreSecret;
+  R2_API_TOKEN?: SecretsStoreSecret;
+  R2_PARENT_ACCESS_KEY_ID?: SecretsStoreSecret;
+  CLICKHOUSE_INSERT_USER?: SecretsStoreSecret;
+  CLICKHOUSE_INSERT_PASSWORD?: SecretsStoreSecret;
   OPENROUTER_API_BASE?: string;
   GITHUB_API_BASE?: string;
+  CLOUDFLARE_API_BASE?: string;
+  CLOUDFLARE_ACCOUNT_ID?: string;
+  R2_BUCKET?: string;
+  CLICKHOUSE_ENDPOINT?: string;
+  CLICKHOUSE_DATABASE?: string;
+  CLICKHOUSE_TABLE?: string;
   GITHUB_TOKEN_MAX_TTL_SECONDS?: string;
   OPENROUTER_KEY_DEFAULT_TTL_SECONDS?: string;
+  R2_DEFAULT_TTL_SECONDS?: string;
+  R2_MAX_TTL_SECONDS?: string;
+  CLICKHOUSE_DEFAULT_TTL_SECONDS?: string;
 }
 
 export interface BrokerDeps {
@@ -34,8 +50,11 @@ export interface BrokerDeps {
 
 const DEFAULT_OPENROUTER_API_BASE = "https://openrouter.ai/api/v1";
 const DEFAULT_GITHUB_API_BASE = "https://api.github.com";
+const DEFAULT_CLOUDFLARE_API_BASE = "https://api.cloudflare.com/client/v4";
 const DEFAULT_GITHUB_MAX_TTL_S = 600; // 10 minutes max per security model
 const DEFAULT_OPENROUTER_TTL_S = 21600; // 6 hours fallback matching orchestrate_wall_s
+const DEFAULT_R2_TTL_S = 21600; // 6 hours fallback matching orchestrate_wall_s
+const DEFAULT_CLICKHOUSE_TTL_S = 21600; // 6 hours fallback matching orchestrate_wall_s
 
 const SAFE_IDENT_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
 const SAFE_REPO_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/;
@@ -540,6 +559,208 @@ async function handleGitHubMint(req: Request, env: BrokerEnv, deps: BrokerDeps):
   });
 }
 
+async function handleR2Mint(req: Request, env: BrokerEnv, deps: BrokerDeps): Promise<Response> {
+  const bodyRes = await readJsonBody(req);
+  if (!bodyRes.ok) return bodyRes.response;
+  const b = bodyRes.value;
+
+  if (!isSafeIdent(b.run_id)) {
+    return jsonResponse(400, { error: "bad_request", detail: "run_id must be a safe non-empty identifier" });
+  }
+  if (!isSafeIdent(b.project)) {
+    return jsonResponse(400, { error: "bad_request", detail: "project must be a safe non-empty identifier" });
+  }
+
+  const bucket = typeof b.bucket === "string" && b.bucket.trim().length > 0
+    ? b.bucket.trim()
+    : (env.R2_BUCKET ?? "").trim();
+  if (!isSafeIdent(bucket)) {
+    return jsonResponse(400, { error: "bad_request", detail: "bucket must be a safe non-empty identifier (or configured via R2_BUCKET)" });
+  }
+
+  const accountId = typeof b.account_id === "string" && b.account_id.trim().length > 0
+    ? b.account_id.trim()
+    : (env.CLOUDFLARE_ACCOUNT_ID ?? "").trim();
+  if (!isSafeIdent(accountId)) {
+    return jsonResponse(503, { error: "broker_misconfigured", detail: "missing CLOUDFLARE_ACCOUNT_ID for R2 mint" });
+  }
+
+  let permission: "object-read-write" | "object-read-only" = "object-read-write";
+  if (b.permission !== undefined && b.permission !== null) {
+    if (b.permission !== "object-read-write" && b.permission !== "object-read-only") {
+      return jsonResponse(400, { error: "bad_request", detail: "permission must be object-read-write or object-read-only" });
+    }
+    permission = b.permission;
+  }
+
+  const defaultTtl = parsePositiveInt(env.R2_DEFAULT_TTL_SECONDS, DEFAULT_R2_TTL_S);
+  const maxTtl = env.R2_MAX_TTL_SECONDS ? parsePositiveInt(env.R2_MAX_TTL_SECONDS, defaultTtl) : undefined;
+  let ttlSeconds = defaultTtl;
+  if (b.ttl_seconds !== undefined && b.ttl_seconds !== null) {
+    if (typeof b.ttl_seconds !== "number" || !Number.isInteger(b.ttl_seconds) || b.ttl_seconds <= 0) {
+      return jsonResponse(400, { error: "bad_request", detail: "ttl_seconds must be a positive integer" });
+    }
+    if (maxTtl !== undefined && b.ttl_seconds > maxTtl) {
+      return jsonResponse(400, {
+        error: "bad_request",
+        detail: `ttl_seconds (${b.ttl_seconds}) exceeds maximum allowed lifetime (${maxTtl}s)`,
+      });
+    }
+    ttlSeconds = b.ttl_seconds;
+  }
+
+  const apiToken = await readSecret(env.R2_API_TOKEN, "R2_API_TOKEN");
+  if (!apiToken.ok) {
+    return jsonResponse(503, { error: "broker_misconfigured", detail: apiToken.error });
+  }
+  const parentKeyId = await readSecret(env.R2_PARENT_ACCESS_KEY_ID, "R2_PARENT_ACCESS_KEY_ID");
+  if (!parentKeyId.ok) {
+    return jsonResponse(503, { error: "broker_misconfigured", detail: parentKeyId.error });
+  }
+
+  const runPrefix = `runs/${b.run_id}/`;
+  const cachePrefix = `cache/${b.project}/`;
+  const prefixes = [runPrefix, cachePrefix];
+  const nowMs = (deps.now ?? Date.now)();
+  const expiresAtIso = new Date(nowMs + ttlSeconds * 1000).toISOString();
+
+  const cfBase = normalizeBaseUrl(env.CLOUDFLARE_API_BASE, DEFAULT_CLOUDFLARE_API_BASE);
+  const fetcher = deps.fetch ?? globalThis.fetch;
+  let upstream: Response;
+  try {
+    upstream = await fetcher(`${cfBase}/accounts/${encodeURIComponent(accountId)}/r2/temp-access-credentials`, {
+      method: "POST",
+      headers: {
+        "authorization": `Bearer ${apiToken.value}`,
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({
+        bucket,
+        parentAccessKeyId: parentKeyId.value,
+        permission,
+        ttlSeconds,
+        prefixes,
+      }),
+    });
+  } catch (err: unknown) {
+    const msg = err instanceof Error ? err.message : String(err);
+    return jsonResponse(502, { error: "upstream_unreachable", provider: "r2", detail: msg });
+  }
+
+  const data = await safeJsonFromResponse(upstream);
+  if (!upstream.ok || data?.success === false) {
+    return jsonResponse(502, {
+      error: "upstream_error",
+      provider: "r2",
+      upstream_status: upstream.status,
+      detail: data?.errors ?? data?.error ?? data ?? `status ${upstream.status}`,
+    });
+  }
+
+  const result = isPlainObject(data?.result) ? data.result : data;
+  const accessKeyId = typeof result?.accessKeyId === "string" ? result.accessKeyId : "";
+  const secretAccessKey = typeof result?.secretAccessKey === "string" ? result.secretAccessKey : "";
+  const sessionToken = typeof result?.sessionToken === "string" ? result.sessionToken : "";
+  if (!accessKeyId || !secretAccessKey || !sessionToken) {
+    return jsonResponse(502, {
+      error: "upstream_invalid_response",
+      provider: "r2",
+      detail: "response missing accessKeyId, secretAccessKey, or sessionToken",
+    });
+  }
+
+  return jsonResponse(201, {
+    ok: true,
+    provider: "r2",
+    run_id: b.run_id,
+    project: b.project,
+    bucket,
+    permission,
+    prefixes,
+    access_key_id: accessKeyId,
+    secret_access_key: secretAccessKey,
+    session_token: sessionToken,
+    ttl_seconds: ttlSeconds,
+    expires_at: expiresAtIso,
+  });
+}
+
+async function handleClickHouseMint(req: Request, env: BrokerEnv, deps: BrokerDeps): Promise<Response> {
+  const bodyRes = await readJsonBody(req);
+  if (!bodyRes.ok) return bodyRes.response;
+  const b = bodyRes.value;
+
+  if (!isSafeIdent(b.run_id)) {
+    return jsonResponse(400, { error: "bad_request", detail: "run_id must be a safe non-empty identifier" });
+  }
+  if (!isSafeIdent(b.project)) {
+    return jsonResponse(400, { error: "bad_request", detail: "project must be a safe non-empty identifier" });
+  }
+
+  const endpoint = typeof b.endpoint === "string" && b.endpoint.trim().length > 0
+    ? b.endpoint.trim().replace(/\/+$/, "")
+    : (env.CLICKHOUSE_ENDPOINT ?? "").trim().replace(/\/+$/, "");
+  if (!endpoint || !/^https:\/\/[^\s]+$/i.test(endpoint)) {
+    return jsonResponse(400, { error: "bad_request", detail: "endpoint must be an https:// URL (or configured via CLICKHOUSE_ENDPOINT)" });
+  }
+
+  const database = typeof b.database === "string" && b.database.trim().length > 0
+    ? b.database.trim()
+    : (env.CLICKHOUSE_DATABASE ?? "").trim();
+  if (!isSafeIdent(database)) {
+    return jsonResponse(400, { error: "bad_request", detail: "database must be a safe non-empty identifier (or configured via CLICKHOUSE_DATABASE)" });
+  }
+
+  const table = typeof b.table === "string" && b.table.trim().length > 0
+    ? b.table.trim()
+    : (env.CLICKHOUSE_TABLE ?? "").trim();
+  if (!isSafeIdent(table)) {
+    return jsonResponse(400, { error: "bad_request", detail: "table must be a safe non-empty identifier (or configured via CLICKHOUSE_TABLE)" });
+  }
+
+  if (b.privileges !== undefined && b.privileges !== null) {
+    if (!Array.isArray(b.privileges) || b.privileges.length !== 1 || b.privileges[0] !== "INSERT") {
+      return jsonResponse(400, { error: "bad_request", detail: "ClickHouse worker credentials are strictly INSERT-only" });
+    }
+  }
+
+  const defaultTtl = parsePositiveInt(env.CLICKHOUSE_DEFAULT_TTL_SECONDS, DEFAULT_CLICKHOUSE_TTL_S);
+  let ttlSeconds = defaultTtl;
+  if (b.ttl_seconds !== undefined && b.ttl_seconds !== null) {
+    if (typeof b.ttl_seconds !== "number" || !Number.isInteger(b.ttl_seconds) || b.ttl_seconds <= 0) {
+      return jsonResponse(400, { error: "bad_request", detail: "ttl_seconds must be a positive integer" });
+    }
+    ttlSeconds = b.ttl_seconds;
+  }
+
+  const chUser = await readSecret(env.CLICKHOUSE_INSERT_USER, "CLICKHOUSE_INSERT_USER");
+  if (!chUser.ok) {
+    return jsonResponse(503, { error: "broker_misconfigured", detail: chUser.error });
+  }
+  const chPass = await readSecret(env.CLICKHOUSE_INSERT_PASSWORD, "CLICKHOUSE_INSERT_PASSWORD");
+  if (!chPass.ok) {
+    return jsonResponse(503, { error: "broker_misconfigured", detail: chPass.error });
+  }
+
+  const nowMs = (deps.now ?? Date.now)();
+  const expiresAtIso = new Date(nowMs + ttlSeconds * 1000).toISOString();
+
+  return jsonResponse(201, {
+    ok: true,
+    provider: "clickhouse",
+    run_id: b.run_id,
+    project: b.project,
+    endpoint,
+    database,
+    table,
+    privileges: ["INSERT"],
+    username: chUser.value,
+    password: chPass.value,
+    ttl_seconds: ttlSeconds,
+    expires_at: expiresAtIso,
+  });
+}
+
 export async function handleBrokerRequest(req: Request, env: BrokerEnv, deps: BrokerDeps = {}): Promise<Response> {
   const url = new URL(req.url);
 
@@ -554,7 +775,9 @@ export async function handleBrokerRequest(req: Request, env: BrokerEnv, deps: Br
     if (
       url.pathname === "/v1/openrouter/mint" ||
       url.pathname === "/v1/openrouter/revoke" ||
-      url.pathname === "/v1/github/mint"
+      url.pathname === "/v1/github/mint" ||
+      url.pathname === "/v1/r2/mint" ||
+      url.pathname === "/v1/clickhouse/mint"
     ) {
       return jsonResponse(405, { error: "method_not_allowed" });
     }
@@ -571,6 +794,10 @@ export async function handleBrokerRequest(req: Request, env: BrokerEnv, deps: Br
       return handleOpenRouterRevoke(req, env, deps);
     case "/v1/github/mint":
       return handleGitHubMint(req, env, deps);
+    case "/v1/r2/mint":
+      return handleR2Mint(req, env, deps);
+    case "/v1/clickhouse/mint":
+      return handleClickHouseMint(req, env, deps);
     default:
       return jsonResponse(404, { error: "not_found", path: url.pathname });
   }

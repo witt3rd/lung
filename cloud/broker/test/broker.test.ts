@@ -31,8 +31,18 @@ function baseEnv(overrides: Partial<BrokerEnv> = {}): BrokerEnv {
     BROKER_BEARER_TOKEN: makeSecret("test-bearer-secret"),
     OPENROUTER_MGMT_KEY: makeSecret("or-mgmt-secret"),
     GITHUB_APP_PRIVATE_KEY_PEM: makeSecret(pkcs8Pem),
+    R2_API_TOKEN: makeSecret("r2-api-token-secret"),
+    R2_PARENT_ACCESS_KEY_ID: makeSecret("r2-parent-key-id"),
+    CLICKHOUSE_INSERT_USER: makeSecret("ch_insert_worker"),
+    CLICKHOUSE_INSERT_PASSWORD: makeSecret("ch-insert-pass-secret"),
     OPENROUTER_API_BASE: "https://openrouter.example/api/v1",
     GITHUB_API_BASE: "https://github.example",
+    CLOUDFLARE_API_BASE: "https://cf.example/client/v4",
+    CLOUDFLARE_ACCOUNT_ID: "cf-acct-123",
+    R2_BUCKET: "factory-artifacts",
+    CLICKHOUSE_ENDPOINT: "https://ch.example:8443",
+    CLICKHOUSE_DATABASE: "telemetry",
+    CLICKHOUSE_TABLE: "telemetry_events",
     ...overrides,
   };
 }
@@ -353,4 +363,236 @@ test("POST /v1/github/mint enforces <=600s TTL, single repo name, and narrow per
     baseEnv(),
   );
   assert.equal(badPerm.status, 400);
+});
+
+test("POST /v1/r2/mint mints prefix-scoped R2 temp credentials and fails closed on missing Secrets Store bindings", async () => {
+  const fixedNow = Date.UTC(2026, 10, 23, 12, 0, 0);
+  let capturedUrl = "";
+  let capturedAuth = "";
+  let capturedBody: Record<string, unknown> | null = null;
+
+  const mockFetch: typeof fetch = async (input, init) => {
+    capturedUrl = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+    const headers = new Headers(init?.headers);
+    capturedAuth = headers.get("authorization") ?? "";
+    capturedBody = typeof init?.body === "string" ? JSON.parse(init.body) : null;
+    return new Response(
+      JSON.stringify({
+        success: true,
+        result: {
+          accessKeyId: "temp-r2-ak-1",
+          secretAccessKey: "temp-r2-sk-1",
+          sessionToken: "temp-r2-st-1",
+        },
+      }),
+      { status: 200, headers: { "content-type": "application/json" } },
+    );
+  };
+
+  const res = await handleBrokerRequest(
+    new Request("https://broker.example/v1/r2/mint", {
+      method: "POST",
+      headers: {
+        "authorization": "Bearer test-bearer-secret",
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({
+        run_id: "run-99",
+        project: "sample-proj",
+        ttl_seconds: 1800,
+      }),
+    }),
+    baseEnv(),
+    { fetch: mockFetch, now: () => fixedNow },
+  );
+
+  assert.equal(res.status, 201);
+  const json = await res.json();
+  assert.equal(json.ok, true);
+  assert.equal(json.provider, "r2");
+  assert.equal(json.bucket, "factory-artifacts");
+  assert.equal(json.permission, "object-read-write");
+  assert.deepEqual(json.prefixes, ["runs/run-99/", "cache/sample-proj/"]);
+  assert.equal(json.access_key_id, "temp-r2-ak-1");
+  assert.equal(json.secret_access_key, "temp-r2-sk-1");
+  assert.equal(json.session_token, "temp-r2-st-1");
+  assert.equal(json.ttl_seconds, 1800);
+  assert.equal(json.expires_at, "2026-11-23T12:30:00.000Z");
+
+  assert.equal(capturedUrl, "https://cf.example/client/v4/accounts/cf-acct-123/r2/temp-access-credentials");
+  assert.equal(capturedAuth, "Bearer r2-api-token-secret");
+  assert.deepEqual(capturedBody, {
+    bucket: "factory-artifacts",
+    parentAccessKeyId: "r2-parent-key-id",
+    permission: "object-read-write",
+    ttlSeconds: 1800,
+    prefixes: ["runs/run-99/", "cache/sample-proj/"],
+  });
+
+  // Fails closed when Secrets Store bindings are absent
+  const missingToken = await handleBrokerRequest(
+    new Request("https://broker.example/v1/r2/mint", {
+      method: "POST",
+      headers: {
+        "authorization": "Bearer test-bearer-secret",
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({ run_id: "run-99", project: "sample-proj" }),
+    }),
+    baseEnv({ R2_API_TOKEN: undefined }),
+  );
+  assert.equal(missingToken.status, 503);
+
+  const missingParent = await handleBrokerRequest(
+    new Request("https://broker.example/v1/r2/mint", {
+      method: "POST",
+      headers: {
+        "authorization": "Bearer test-bearer-secret",
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({ run_id: "run-99", project: "sample-proj" }),
+    }),
+    baseEnv({ R2_PARENT_ACCESS_KEY_ID: undefined }),
+  );
+  assert.equal(missingParent.status, 503);
+
+  // Rejects path traversal and invalid permission
+  const badRun = await handleBrokerRequest(
+    new Request("https://broker.example/v1/r2/mint", {
+      method: "POST",
+      headers: {
+        "authorization": "Bearer test-bearer-secret",
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({ run_id: "../escape", project: "sample-proj" }),
+    }),
+    baseEnv(),
+  );
+  assert.equal(badRun.status, 400);
+
+  const badPerm = await handleBrokerRequest(
+    new Request("https://broker.example/v1/r2/mint", {
+      method: "POST",
+      headers: {
+        "authorization": "Bearer test-bearer-secret",
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({ run_id: "run-99", project: "sample-proj", permission: "admin" }),
+    }),
+    baseEnv(),
+  );
+  assert.equal(badPerm.status, 400);
+
+  // GET /v1/r2/mint returns 405
+  const wrongMethod = await handleBrokerRequest(
+    new Request("https://broker.example/v1/r2/mint", { method: "GET" }),
+    baseEnv(),
+  );
+  assert.equal(wrongMethod.status, 405);
+});
+
+test("POST /v1/clickhouse/mint returns INSERT-only telemetry credentials and fails closed on missing secrets or non-INSERT privileges", async () => {
+  const fixedNow = Date.UTC(2026, 10, 23, 12, 0, 0);
+
+  const res = await handleBrokerRequest(
+    new Request("https://broker.example/v1/clickhouse/mint", {
+      method: "POST",
+      headers: {
+        "authorization": "Bearer test-bearer-secret",
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({
+        run_id: "run-99",
+        project: "sample-proj",
+        ttl_seconds: 3600,
+      }),
+    }),
+    baseEnv(),
+    { now: () => fixedNow },
+  );
+
+  assert.equal(res.status, 201);
+  const json = await res.json();
+  assert.equal(json.ok, true);
+  assert.equal(json.provider, "clickhouse");
+  assert.equal(json.run_id, "run-99");
+  assert.equal(json.project, "sample-proj");
+  assert.equal(json.endpoint, "https://ch.example:8443");
+  assert.equal(json.database, "telemetry");
+  assert.equal(json.table, "telemetry_events");
+  assert.deepEqual(json.privileges, ["INSERT"]);
+  assert.equal(json.username, "ch_insert_worker");
+  assert.equal(json.password, "ch-insert-pass-secret");
+  assert.equal(json.ttl_seconds, 3600);
+  assert.equal(json.expires_at, "2026-11-23T13:00:00.000Z");
+
+  // Rejects SELECT or broader privileges
+  const badPriv = await handleBrokerRequest(
+    new Request("https://broker.example/v1/clickhouse/mint", {
+      method: "POST",
+      headers: {
+        "authorization": "Bearer test-bearer-secret",
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({
+        run_id: "run-99",
+        project: "sample-proj",
+        privileges: ["INSERT", "SELECT"],
+      }),
+    }),
+    baseEnv(),
+  );
+  assert.equal(badPriv.status, 400);
+
+  // Rejects non-HTTPS endpoint
+  const insecureEndpoint = await handleBrokerRequest(
+    new Request("https://broker.example/v1/clickhouse/mint", {
+      method: "POST",
+      headers: {
+        "authorization": "Bearer test-bearer-secret",
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({
+        run_id: "run-99",
+        project: "sample-proj",
+        endpoint: "http://ch.example:8123",
+      }),
+    }),
+    baseEnv(),
+  );
+  assert.equal(insecureEndpoint.status, 400);
+
+  // Fails closed when Secrets Store bindings are absent
+  const missingUser = await handleBrokerRequest(
+    new Request("https://broker.example/v1/clickhouse/mint", {
+      method: "POST",
+      headers: {
+        "authorization": "Bearer test-bearer-secret",
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({ run_id: "run-99", project: "sample-proj" }),
+    }),
+    baseEnv({ CLICKHOUSE_INSERT_USER: undefined }),
+  );
+  assert.equal(missingUser.status, 503);
+
+  const missingPass = await handleBrokerRequest(
+    new Request("https://broker.example/v1/clickhouse/mint", {
+      method: "POST",
+      headers: {
+        "authorization": "Bearer test-bearer-secret",
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({ run_id: "run-99", project: "sample-proj" }),
+    }),
+    baseEnv({ CLICKHOUSE_INSERT_PASSWORD: undefined }),
+  );
+  assert.equal(missingPass.status, 503);
+
+  // GET /v1/clickhouse/mint returns 405
+  const wrongMethod = await handleBrokerRequest(
+    new Request("https://broker.example/v1/clickhouse/mint", { method: "GET" }),
+    baseEnv(),
+  );
+  assert.equal(wrongMethod.status, 405);
 });
