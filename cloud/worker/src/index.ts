@@ -1,14 +1,20 @@
 /**
  * Generic Lung Worker Container entrypoint (Cloud Factory S3).
  *
- * Implements the `LungWorkerContainer` Durable Object / Cloudflare Container class
- * referenced by `cloud/worker/wrangler.jsonc` (`main = "src/index.ts"`), plus the
- * top-level Worker fetch router for health, status, wake, and graceful drain.
+ * Implements:
+ * 1. `LungWorkerContainer` Durable Object / Cloudflare Container class referenced by
+ *    `cloud/worker/wrangler.jsonc` (`main = "src/index.ts"`), supporting ephemeral
+ *    per-item execution in `LUNG_WORKER_MODE=once` with clean teardown on exit, plus
+ *    health, status, wake, and graceful drain routes.
+ * 2. Event-driven 1-container-per-item dispatcher (`POST /v1/dispatch` and `scheduled`):
+ *    queries Supabase `pgmq.q_pool` for ready items (`vt <= now`, not exhausted).
+ *    If empty, 0 containers are started; if N items are ready, dispatches up to
+ *    `max_instances` ephemeral DO containers keyed by `msg_id`.
  *
  * Security & config invariants:
  * - Zero project, host, repo, or secret literals.
  * - Fails closed (503) if required boot secrets (`LUNG_POSTGRES_URL` / `DATABASE_URL`,
- *   `LUNG_BROKER_URL`, `LUNG_BROKER_TOKEN`) or the `LUNG_WORKER` binding are absent.
+ *   `LUNG_BROKER_URL`, `LUNG_BROKER_TOKEN`), Supabase config, or `LUNG_WORKER` are absent.
  * - Never echoes secrets in HTTP responses or logs.
  */
 
@@ -20,6 +26,8 @@ export interface ContainerControlLike {
   running?: boolean;
   start?: () => Promise<void> | void;
   signal?: (sig: number) => Promise<void> | void;
+  destroy?: () => Promise<void> | void;
+  monitor?: () => Promise<void>;
   getTcpPort?: (port: number) => TcpPortLike;
 }
 
@@ -30,6 +38,7 @@ export interface DurableObjectIdLike {
 export interface DurableObjectStorageLike {
   get<T = unknown>(key: string): Promise<T | undefined>;
   put<T = unknown>(key: string, value: T): Promise<void>;
+  deleteAll?: () => Promise<void>;
 }
 
 export interface DurableObjectStateLike {
@@ -37,6 +46,7 @@ export interface DurableObjectStateLike {
   storage?: DurableObjectStorageLike;
   container?: ContainerControlLike;
   blockConcurrencyWhile?: <T>(fn: () => Promise<T>) => Promise<T>;
+  waitUntil?: (promise: Promise<unknown>) => void;
 }
 
 export interface FetcherLike {
@@ -48,6 +58,15 @@ export interface DurableObjectNamespaceLike {
   get(id: DurableObjectIdLike): FetcherLike;
 }
 
+export interface ScheduledEventLike {
+  cron?: string;
+  scheduledTime?: number;
+}
+
+export interface ExecutionContextLike {
+  waitUntil?(promise: Promise<unknown>): void;
+}
+
 export interface WorkerEnv {
   LUNG_WORKER?: DurableObjectNamespaceLike;
   LUNG_WORKER_MODE?: string;
@@ -56,21 +75,62 @@ export interface WorkerEnv {
   LUNG_POOL_BEAT?: string;
   LUNG_POLL_INTERVAL_S?: string;
   LUNG_IMAGE_TAG?: string;
+  LUNG_MAX_INSTANCES?: string;
   LUNG_POSTGRES_URL?: string;
   DATABASE_URL?: string;
   LUNG_BROKER_URL?: string;
   LUNG_BROKER_TOKEN?: string;
   LUNG_WORKER_AUTH_TOKEN?: string;
+  LUNG_SUPABASE_URL?: string;
+  SUPABASE_URL?: string;
+  LUNG_SUPABASE_KEY?: string;
+  LUNG_SUPABASE_SERVICE_ROLE_KEY?: string;
+  SUPABASE_SERVICE_ROLE_KEY?: string;
 }
 
 export interface WorkerDeps {
+  fetch?: typeof globalThis.fetch;
   now?: () => number;
+}
+
+export interface PgmqRow {
+  msg_id: number;
+  read_ct?: number;
+  enqueued_at?: string;
+  vt?: string;
+  message?: Record<string, unknown> | null;
+}
+
+export interface DispatchItemResult {
+  msg_id: number;
+  container_name: string;
+  ok: boolean;
+  status: number;
+  state?: string;
+  error?: string;
+}
+
+export interface DispatchResult {
+  ok: boolean;
+  status: number;
+  queue: string;
+  ready: number;
+  dispatched: number;
+  running_containers: number;
+  max_instances: number;
+  items: DispatchItemResult[];
+  error?: string;
+  detail?: string;
+  missing?: string[];
+  upstream_status?: number;
 }
 
 const DEFAULT_CONTAINER_PORT = 8080;
 const DEFAULT_SLEEP_AFTER = "10m";
+const DEFAULT_MAX_INSTANCES = 8;
 const SIGTERM = 15;
 const SAFE_IDENT_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
+const SAFE_QUEUE_RE = /^[A-Za-z0-9_]{1,63}$/;
 
 function jsonResponse(status: number, body: unknown, extraHeaders: Record<string, string> = {}): Response {
   return new Response(JSON.stringify(body), {
@@ -87,6 +147,18 @@ function isSafeIdent(v: unknown): v is string {
   return typeof v === "string" && SAFE_IDENT_RE.test(v) && !v.includes("..");
 }
 
+function isSafeQueueName(v: unknown): v is string {
+  return typeof v === "string" && SAFE_QUEUE_RE.test(v);
+}
+
+function parseMaxInstances(raw: string | undefined): number {
+  if (!raw) return DEFAULT_MAX_INSTANCES;
+  const trimmed = raw.trim();
+  if (!/^\d+$/.test(trimmed)) return DEFAULT_MAX_INSTANCES;
+  const n = Number(trimmed);
+  return Number.isSafeInteger(n) && n > 0 ? n : DEFAULT_MAX_INSTANCES;
+}
+
 function constantTimeEqual(a: string, b: string): boolean {
   const enc = new TextEncoder();
   const ab = enc.encode(a);
@@ -101,11 +173,19 @@ function constantTimeEqual(a: string, b: string): boolean {
   return diff === 0;
 }
 
+export function itemContainerName(queue: string, msgId: number): string {
+  return `${queue}-msg-${msgId}`;
+}
+
 export type ContainerEnvResult =
   | { ok: true; envVars: Record<string, string> }
   | { ok: false; missing: string[] };
 
-export function buildContainerEnv(env: WorkerEnv, hostId: string): ContainerEnvResult {
+export function buildContainerEnv(
+  env: WorkerEnv,
+  hostId: string,
+  overrides: { mode?: string; msgId?: number | string; queue?: string } = {},
+): ContainerEnvResult {
   const missing: string[] = [];
   const pgUrl = (env.LUNG_POSTGRES_URL ?? env.DATABASE_URL ?? "").trim();
   const brokerUrl = (env.LUNG_BROKER_URL ?? "").trim();
@@ -119,21 +199,25 @@ export function buildContainerEnv(env: WorkerEnv, hostId: string): ContainerEnvR
     return { ok: false, missing };
   }
 
-  return {
-    ok: true,
-    envVars: {
-      LUNG_POSTGRES_URL: pgUrl,
-      LUNG_BROKER_URL: brokerUrl,
-      LUNG_BROKER_TOKEN: brokerToken,
-      LUNG_WORKER_MODE: (env.LUNG_WORKER_MODE ?? "serve").trim() || "serve",
-      LUNG_QUEUE: (env.LUNG_QUEUE ?? "pool").trim() || "pool",
-      LUNG_POOL_LEASE: (env.LUNG_POOL_LEASE ?? "120").trim() || "120",
-      LUNG_POOL_BEAT: (env.LUNG_POOL_BEAT ?? "30").trim() || "30",
-      LUNG_POLL_INTERVAL_S: (env.LUNG_POLL_INTERVAL_S ?? "20").trim() || "20",
-      LUNG_IMAGE_TAG: (env.LUNG_IMAGE_TAG ?? "").trim(),
-      LUNG_HOST: hostId,
-    },
+  const mode = (overrides.mode ?? env.LUNG_WORKER_MODE ?? "serve").trim() || "serve";
+  const queue = (overrides.queue ?? env.LUNG_QUEUE ?? "pool").trim() || "pool";
+  const envVars: Record<string, string> = {
+    LUNG_POSTGRES_URL: pgUrl,
+    LUNG_BROKER_URL: brokerUrl,
+    LUNG_BROKER_TOKEN: brokerToken,
+    LUNG_WORKER_MODE: mode,
+    LUNG_QUEUE: queue,
+    LUNG_POOL_LEASE: (env.LUNG_POOL_LEASE ?? "120").trim() || "120",
+    LUNG_POOL_BEAT: (env.LUNG_POOL_BEAT ?? "30").trim() || "30",
+    LUNG_POLL_INTERVAL_S: (env.LUNG_POLL_INTERVAL_S ?? "20").trim() || "20",
+    LUNG_IMAGE_TAG: (env.LUNG_IMAGE_TAG ?? "").trim(),
+    LUNG_HOST: hostId,
   };
+  if (overrides.msgId !== undefined && overrides.msgId !== null) {
+    envVars.LUNG_MSG_ID = String(overrides.msgId);
+  }
+
+  return { ok: true, envVars };
 }
 
 export class LungWorkerContainer {
@@ -148,6 +232,8 @@ export class LungWorkerContainer {
   private draining = false;
   private drainRequestedAt: string | null = null;
   private lastError: string | null = null;
+  private activeMsgId: number | null = null;
+  private teardownPromise: Promise<void> | null = null;
 
   constructor(ctx: DurableObjectStateLike, env: WorkerEnv, deps: WorkerDeps = {}) {
     this.ctx = ctx;
@@ -167,18 +253,64 @@ export class LungWorkerContainer {
   }
 
   onStop(): void {
-    // Lifecycle hook invoked by Cloudflare Containers when the VM stops.
+    this.activeMsgId = null;
   }
 
   onError(error: unknown): void {
     this.lastError = error instanceof Error ? error.message : String(error);
   }
 
+  async teardown(): Promise<void> {
+    if (this.teardownPromise) {
+      return this.teardownPromise;
+    }
+    const runTeardown = async () => {
+      try {
+        if (this.ctx.container?.running && typeof this.ctx.container?.signal === "function") {
+          await this.ctx.container.signal(SIGTERM);
+        }
+        if (typeof this.ctx.container?.destroy === "function") {
+          await this.ctx.container.destroy();
+        }
+        if (typeof this.ctx.storage?.deleteAll === "function") {
+          await this.ctx.storage.deleteAll();
+        }
+      } finally {
+        this.activeMsgId = null;
+        this.draining = false;
+        this.drainRequestedAt = null;
+        this.teardownPromise = null;
+      }
+    };
+    this.teardownPromise = runTeardown();
+    return this.teardownPromise;
+  }
+
+  private monitorAndTeardown(): void {
+    const monitor = this.ctx.container?.monitor;
+    if (typeof monitor !== "function") return;
+
+    const lifecycle = (async () => {
+      try {
+        await monitor.call(this.ctx.container);
+      } catch (err: unknown) {
+        this.onError(err);
+      } finally {
+        await this.teardown();
+      }
+    })();
+
+    if (typeof this.ctx.waitUntil === "function") {
+      this.ctx.waitUntil(lifecycle);
+    }
+  }
+
   private metadata(): Record<string, unknown> {
     return {
       image_tag: (this.env.LUNG_IMAGE_TAG ?? "").trim(),
-      mode: (this.env.LUNG_WORKER_MODE ?? "serve").trim() || "serve",
-      queue: (this.env.LUNG_QUEUE ?? "pool").trim() || "pool",
+      mode: this.envVars.LUNG_WORKER_MODE || (this.env.LUNG_WORKER_MODE ?? "serve").trim() || "serve",
+      queue: this.envVars.LUNG_QUEUE || (this.env.LUNG_QUEUE ?? "pool").trim() || "pool",
+      msg_id: this.activeMsgId,
     };
   }
 
@@ -288,10 +420,79 @@ export class LungWorkerContainer {
     });
   }
 
+  private async handleRunOnce(req: Request): Promise<Response> {
+    if (this.draining) {
+      return jsonResponse(409, {
+        error: "container_draining",
+        detail: "cannot run item while container is draining",
+        drain_requested_at: this.drainRequestedAt,
+      });
+    }
+
+    let payload: Record<string, unknown> = {};
+    try {
+      const raw = await req.json();
+      if (typeof raw === "object" && raw !== null && !Array.isArray(raw)) {
+        payload = raw as Record<string, unknown>;
+      }
+    } catch {
+      return jsonResponse(400, { error: "bad_request", detail: "invalid JSON body" });
+    }
+
+    const msgId = payload.msg_id;
+    if (typeof msgId !== "number" || !Number.isInteger(msgId) || msgId <= 0) {
+      return jsonResponse(400, { error: "bad_request", detail: "msg_id must be a positive integer" });
+    }
+
+    const queue = typeof payload.queue === "string" && payload.queue.trim() ? payload.queue.trim() : undefined;
+    if (queue !== undefined && !isSafeQueueName(queue)) {
+      return jsonResponse(400, { error: "bad_request", detail: "invalid queue name" });
+    }
+
+    const built = buildContainerEnv(this.env, this.ctx.id.toString(), {
+      mode: "once",
+      msgId,
+      queue,
+    });
+    if (!built.ok) {
+      return jsonResponse(503, {
+        error: "worker_misconfigured",
+        missing: built.missing,
+      });
+    }
+    this.envVars = built.envVars;
+
+    if (this.activeMsgId === msgId && this.ctx.container?.running) {
+      return jsonResponse(200, {
+        ok: true,
+        state: "running",
+        already_running: true,
+        ...this.metadata(),
+      });
+    }
+
+    this.activeMsgId = msgId;
+    if (this.ctx.storage) {
+      await this.ctx.storage.put("msg_id", msgId);
+      await this.ctx.storage.put("mode", "once");
+    }
+
+    if (typeof this.ctx.container?.start === "function") {
+      await this.ctx.container.start();
+    }
+    this.monitorAndTeardown();
+
+    return jsonResponse(202, {
+      ok: true,
+      state: "dispatched",
+      ...this.metadata(),
+    });
+  }
+
   private handleStatus(): Response {
     return jsonResponse(200, {
       ok: !this.draining,
-      state: this.draining ? "draining" : "ready",
+      state: this.draining ? "draining" : this.activeMsgId !== null ? "running" : "ready",
       draining: this.draining,
       drain_requested_at: this.drainRequestedAt,
       last_error: this.lastError,
@@ -307,7 +508,9 @@ export class LungWorkerContainer {
         missing: built.missing,
       });
     }
-    this.envVars = built.envVars;
+    if (!this.envVars.LUNG_WORKER_MODE) {
+      this.envVars = built.envVars;
+    }
 
     const url = new URL(req.url);
     switch (url.pathname) {
@@ -332,10 +535,243 @@ export class LungWorkerContainer {
           return jsonResponse(405, { error: "method_not_allowed" });
         }
         return this.handleWake();
+      case "/run":
+        if (req.method !== "POST") {
+          return jsonResponse(405, { error: "method_not_allowed" });
+        }
+        return this.handleRunOnce(req);
+      case "/teardown":
+        if (req.method !== "POST") {
+          return jsonResponse(405, { error: "method_not_allowed" });
+        }
+        await this.teardown();
+        return jsonResponse(200, { ok: true, state: "torndown" });
       default:
         return jsonResponse(404, { error: "not_found", path: url.pathname });
     }
   }
+}
+
+function isItemReady(row: unknown, nowMs: number): row is PgmqRow {
+  if (typeof row !== "object" || row === null || Array.isArray(row)) return false;
+  const r = row as Record<string, unknown>;
+  if (typeof r.msg_id !== "number" || !Number.isInteger(r.msg_id) || r.msg_id <= 0) {
+    return false;
+  }
+  if (typeof r.vt === "string" && r.vt.trim().length > 0) {
+    const vtMs = Date.parse(r.vt);
+    if (!Number.isFinite(vtMs) || vtMs > nowMs) {
+      return false;
+    }
+  }
+  if (typeof r.read_ct === "number" && typeof r.message === "object" && r.message !== null && !Array.isArray(r.message)) {
+    const retries = (r.message as Record<string, unknown>).retries;
+    if (typeof retries === "number" && Number.isInteger(retries) && r.read_ct > retries) {
+      return false;
+    }
+  }
+  return true;
+}
+
+export async function dispatchReadyItems(env: WorkerEnv, deps: WorkerDeps = {}): Promise<DispatchResult> {
+  const queue = (env.LUNG_QUEUE ?? "pool").trim() || "pool";
+  const maxInstances = parseMaxInstances(env.LUNG_MAX_INSTANCES);
+
+  if (!isSafeQueueName(queue)) {
+    return {
+      ok: false,
+      status: 400,
+      queue,
+      ready: 0,
+      dispatched: 0,
+      running_containers: 0,
+      max_instances: maxInstances,
+      items: [],
+      error: "bad_request",
+      detail: "invalid queue name",
+    };
+  }
+
+  const supabaseUrl = (env.LUNG_SUPABASE_URL ?? env.SUPABASE_URL ?? "").trim().replace(/\/+$/, "");
+  const supabaseKey = (
+    env.LUNG_SUPABASE_KEY ??
+    env.LUNG_SUPABASE_SERVICE_ROLE_KEY ??
+    env.SUPABASE_SERVICE_ROLE_KEY ??
+    ""
+  ).trim();
+  const missing: string[] = [];
+  if (!supabaseUrl) missing.push("LUNG_SUPABASE_URL");
+  if (!supabaseKey) missing.push("LUNG_SUPABASE_KEY");
+  if (!env.LUNG_WORKER) missing.push("LUNG_WORKER");
+
+  if (missing.length > 0) {
+    return {
+      ok: false,
+      status: 503,
+      queue,
+      ready: 0,
+      dispatched: 0,
+      running_containers: 0,
+      max_instances: maxInstances,
+      items: [],
+      error: "worker_misconfigured",
+      missing,
+    };
+  }
+
+  const nowMs = (deps.now ?? Date.now)();
+  const nowIso = new Date(nowMs).toISOString();
+  const fetcher = deps.fetch ?? globalThis.fetch;
+  const queryUrl =
+    `${supabaseUrl}/rest/v1/q_${encodeURIComponent(queue)}` +
+    `?select=msg_id,read_ct,enqueued_at,vt,message` +
+    `&vt=lte.${encodeURIComponent(nowIso)}` +
+    `&order=msg_id.asc&limit=${maxInstances}`;
+
+  let upstream: Response;
+  try {
+    upstream = await fetcher(queryUrl, {
+      method: "GET",
+      headers: {
+        "accept": "application/json",
+        "accept-profile": "pgmq",
+        "apikey": supabaseKey,
+        "authorization": `Bearer ${supabaseKey}`,
+      },
+    });
+  } catch (err: unknown) {
+    const msg = err instanceof Error ? err.message : String(err);
+    return {
+      ok: false,
+      status: 502,
+      queue,
+      ready: 0,
+      dispatched: 0,
+      running_containers: 0,
+      max_instances: maxInstances,
+      items: [],
+      error: "upstream_unreachable",
+      detail: msg,
+    };
+  }
+
+  if (!upstream.ok) {
+    return {
+      ok: false,
+      status: 502,
+      queue,
+      ready: 0,
+      dispatched: 0,
+      running_containers: 0,
+      max_instances: maxInstances,
+      items: [],
+      error: "upstream_error",
+      upstream_status: upstream.status,
+    };
+  }
+
+  let rows: unknown;
+  try {
+    rows = await upstream.json();
+  } catch {
+    return {
+      ok: false,
+      status: 502,
+      queue,
+      ready: 0,
+      dispatched: 0,
+      running_containers: 0,
+      max_instances: maxInstances,
+      items: [],
+      error: "upstream_invalid_response",
+      detail: "pgmq query response is not valid JSON",
+    };
+  }
+
+  if (!Array.isArray(rows)) {
+    return {
+      ok: false,
+      status: 502,
+      queue,
+      ready: 0,
+      dispatched: 0,
+      running_containers: 0,
+      max_instances: maxInstances,
+      items: [],
+      error: "upstream_invalid_response",
+      detail: "pgmq query response must be an array",
+    };
+  }
+
+  const readyItems = rows.filter((row): row is PgmqRow => isItemReady(row, nowMs));
+  if (readyItems.length === 0) {
+    return {
+      ok: true,
+      status: 200,
+      queue,
+      ready: 0,
+      dispatched: 0,
+      running_containers: 0,
+      max_instances: maxInstances,
+      items: [],
+    };
+  }
+
+  const batch = readyItems.slice(0, maxInstances);
+  const namespace = env.LUNG_WORKER!;
+  const items = await Promise.all(
+    batch.map(async (item): Promise<DispatchItemResult> => {
+      const containerName = itemContainerName(queue, item.msg_id);
+      try {
+        const id = namespace.idFromName(containerName);
+        const stub = namespace.get(id);
+        const res = await stub.fetch(
+          new Request("https://worker.internal/run", {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({ msg_id: item.msg_id, queue, mode: "once" }),
+          }),
+        );
+        let body: Record<string, unknown> = {};
+        try {
+          const parsed = await res.json();
+          if (typeof parsed === "object" && parsed !== null && !Array.isArray(parsed)) {
+            body = parsed as Record<string, unknown>;
+          }
+        } catch {
+          body = {};
+        }
+        return {
+          msg_id: item.msg_id,
+          container_name: containerName,
+          ok: res.ok,
+          status: res.status,
+          state: typeof body.state === "string" ? body.state : undefined,
+          error: typeof body.error === "string" ? body.error : undefined,
+        };
+      } catch (err: unknown) {
+        return {
+          msg_id: item.msg_id,
+          container_name: containerName,
+          ok: false,
+          status: 500,
+          error: err instanceof Error ? err.message : String(err),
+        };
+      }
+    }),
+  );
+
+  const dispatched = items.filter((it) => it.ok).length;
+  return {
+    ok: dispatched > 0 || items.length === 0,
+    status: 200,
+    queue,
+    ready: readyItems.length,
+    dispatched,
+    running_containers: dispatched,
+    max_instances: maxInstances,
+    items,
+  };
 }
 
 function authenticateControlRequest(req: Request, env: WorkerEnv): Response | null {
@@ -361,7 +797,7 @@ function authenticateControlRequest(req: Request, env: WorkerEnv): Response | nu
   return null;
 }
 
-export async function handleWorkerRequest(req: Request, env: WorkerEnv): Promise<Response> {
+export async function handleWorkerRequest(req: Request, env: WorkerEnv, deps: WorkerDeps = {}): Promise<Response> {
   const url = new URL(req.url);
 
   if (url.pathname === "/healthz") {
@@ -372,7 +808,18 @@ export async function handleWorkerRequest(req: Request, env: WorkerEnv): Promise
       ok: true,
       service: "lung-worker",
       image_tag: (env.LUNG_IMAGE_TAG ?? "").trim(),
+      max_instances: parseMaxInstances(env.LUNG_MAX_INSTANCES),
     });
+  }
+
+  if (url.pathname === "/v1/dispatch") {
+    if (req.method !== "POST") {
+      return jsonResponse(405, { error: "method_not_allowed" });
+    }
+    const authErr = authenticateControlRequest(req, env);
+    if (authErr) return authErr;
+    const result = await dispatchReadyItems(env, deps);
+    return jsonResponse(result.status, result);
   }
 
   const segments = url.pathname.split("/").filter((s) => s.length > 0);
@@ -385,7 +832,7 @@ export async function handleWorkerRequest(req: Request, env: WorkerEnv): Promise
     if (!isSafeIdent(workerId)) {
       return jsonResponse(400, { error: "bad_request", detail: "invalid worker id" });
     }
-    if (action !== "healthz" && action !== "status" && action !== "drain" && action !== "wake") {
+    if (action !== "healthz" && action !== "status" && action !== "drain" && action !== "wake" && action !== "teardown") {
       return jsonResponse(404, { error: "not_found", path: url.pathname });
     }
 
@@ -409,5 +856,13 @@ export async function handleWorkerRequest(req: Request, env: WorkerEnv): Promise
 export default {
   async fetch(req: Request, env: WorkerEnv): Promise<Response> {
     return handleWorkerRequest(req, env);
+  },
+  async scheduled(_event: ScheduledEventLike, env: WorkerEnv, ctx?: ExecutionContextLike): Promise<void> {
+    const run = dispatchReadyItems(env);
+    if (ctx && typeof ctx.waitUntil === "function") {
+      ctx.waitUntil(run);
+    } else {
+      await run;
+    }
   },
 };
