@@ -1,0 +1,59 @@
+{
+  "initiative_id": "58f61b21-6453-41c3-862c-1eebaeca5b73",
+  "initiative_slug": "I-15",
+  "assessment": {
+    "current_state": "All four other items from plan-I-15-6.json have landed on main: cloudLanderConfigOfEnv moved into LungSpec.OrchestrateMainRead (22e7954), impl/Lung/TelemetryTrace.lean wired FlightRead + EvidenceStore into lung-telemetry trace (41b83b2), impl/Lung/GatewayPort.lean added the thin gateway adapter over LungSpec.Gateway (3c6aa20), and scripts/test_cloud_lander.sh added offline process-boundary coverage for two-phase CloudLander in lung-orchestrate (2c4bf11). S0 cloud provisioning (D-CH1 ClickHouse user/sizing, D-CF1 Cloudflare account/token, D-SB1 Supabase ref, D-OR1 OpenRouter workspace/key, D-GH1 GitHub App on Loamis/loamis) remains owner-gated outside offline worker sandboxes. Five concrete offline-verifiable software gaps remain on main across S0-S6: (1) impl/Lung/StatePortDb.lean (carried forward from waves 2-6, still absent on main) does not yet exist as a thin Postgres I/O adapter over LungSpec.StatePort; (2) no unwired spec/LungSpec/BroadcastConfig.lean exists yet for idempotent OpenRouter Broadcast destination payload construction, inline-secret refusal, and redaction (S0/S6, decision 0070 Am. 2 / onboarding.md section 2.6); (3) no thin HTTP I/O port impl/Lung/BroadcastClient.lean exists over BroadcastConfig to list/register destinations via POST /api/v1/observability/destinations; (4) no offline process-boundary test script scripts/test_telemetry_trace.sh exercises the real lung-telemetry trace binary against mock ClickHouse and R2 HTTP servers; and (5) no offline process-boundary test script scripts/test_onboard.sh exercises lung-onboard preflight, apply, apply --dry-run, and deactivate against a mock psql runner.",
+    "rationale": "While owner-gated S0 cloud provisioning (D-CH1, D-CF1, D-SB1, D-OR1, D-GH1) proceeds outside offline worker sandboxes, wave 8 of I-15 advances S0-S6 cloud-parity readiness in five small (~150-line), file-disjoint, offline-verifiable items that avoid all files touched by active waves (I-03, I-06, I-07, I-08, I-09, I-10, I-11, I-12, I-13, I-19, I-20, I-21), lakefile.lean, and .land/areas.json: (1) i15-state-port-db-impl: add thin Postgres I/O adapter impl/Lung/StatePortDb.lean over LungSpec.StatePort (using PoolQueue.Conn / psql runner seam, transaction-local RLS session context, StateVersion check, CAS fencing, and idempotency keys) with def selfTest : IO UInt32 over a mock psql runner; (2) i15-broadcast-config-spec: add unwired spec/LungSpec/BroadcastConfig.lean (0 sorry, LeanJson.Compat only, non-vacuity witnesses) modeling OpenRouter Broadcast destination request encoding, inline-secret refusal, and idempotent match-before-create planning; (3) i15-broadcast-client-port (depends on i15-broadcast-config-spec): add thin HTTP I/O port impl/Lung/BroadcastClient.lean over BroadcastConfig using Transport/Lung.httpRequest with def selfTest : IO UInt32 (auto-registered in lung-check); (4) i15-test-telemetry-trace-boundary: add scripts/test_telemetry_trace.sh exercising the real lung-telemetry trace binary over substrate/http.c against local Python mock ClickHouse and R2 HTTP servers (complete run, V8 orphan gap, intact/tampered evidence chain, missing/unset credential refusal); and (5) i15-test-onboard-boundary: add scripts/test_onboard.sh exercising Lung.OnboardMain preflight, apply, apply --dry-run, and deactivate against a mock psql runner (idempotent plan, inline-secret refusal exit 2, migration checksum mismatch exit 2, --json output).",
+    "priorities": "P0: (1) i15-state-port-db-impl (thin StatePortDb Postgres adapter + lung-check selfTest over StatePort, carried forward from waves 2-6); (2) i15-broadcast-config-spec (unwired LungSpec.BroadcastConfig for S0/S6 OpenRouter Broadcast destination registration). P1: (3) i15-broadcast-client-port (thin BroadcastClient HTTP adapter + lung-check selfTest, depends on i15-broadcast-config-spec); (4) i15-test-telemetry-trace-boundary (offline process-boundary test scripts/test_telemetry_trace.sh for lung-telemetry trace); (5) i15-test-onboard-boundary (offline process-boundary test scripts/test_onboard.sh for lung-onboard).",
+    "risks": "Worker sandboxes are offline and cannot provision or probe live Supabase, ClickHouse Cloud, Cloudflare Secrets Store/R2, OpenRouter, or GitHub Apps (S0 owner gates D-CH1, D-CF1, D-SB1, D-OR1, D-GH1). All 5 items are strictly offline-verifiable via lake build, lung-check (auto-discovered via def selfTest : IO UInt32), scripts/test_telemetry_trace.sh, and scripts/test_onboard.sh. New specs stay unwired in spec/LungSpec/ (0 sorry, LeanJson.Compat only, non-vacuity witnesses), and none of the 5 items touch lakefile.lean, .land/areas.json, Onboard.lean, OnboardMain.lean, TelemetryTrace.lean, TelemetryExe.lean, PoolQueue.lean, Steward.lean, JudgeReportMain.lean, ServeMain.lean, DispatchTick.lean, WorkMain.lean, or any file held by active waves."
+  },
+  "items": [
+    {
+      "slug": "i15-state-port-db-impl",
+      "title": "Lung in the cloud (I-15 S1): add thin Postgres I/O adapter impl/Lung/StatePortDb.lean over LungSpec.StatePort with lung-check selfTest",
+      "files": [
+        "impl/Lung/StatePortDb.lean"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i15-broadcast-config-spec",
+      "title": "Lung in the cloud (I-15 S0/S6): add unwired LungSpec.BroadcastConfig spec for idempotent OpenRouter Broadcast destination registration",
+      "files": [
+        "spec/LungSpec/BroadcastConfig.lean"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i15-broadcast-client-port",
+      "title": "Lung in the cloud (I-15 S0/S6): add thin HTTP I/O port impl/Lung/BroadcastClient.lean over LungSpec.BroadcastConfig with lung-check selfTest",
+      "files": [
+        "impl/Lung/BroadcastClient.lean"
+      ],
+      "deps": [
+        "i15-broadcast-config-spec"
+      ],
+      "priority": 1
+    },
+    {
+      "slug": "i15-test-telemetry-trace-boundary",
+      "title": "Lung in the cloud (I-15 S2): add offline process-boundary test scripts/test_telemetry_trace.sh for lung-telemetry trace",
+      "files": [
+        "scripts/test_telemetry_trace.sh"
+      ],
+      "deps": [],
+      "priority": 1
+    },
+    {
+      "slug": "i15-test-onboard-boundary",
+      "title": "Lung in the cloud (I-15 S6): add offline process-boundary test scripts/test_onboard.sh for lung-onboard preflight, apply, and deactivate",
+      "files": [
+        "scripts/test_onboard.sh"
+      ],
+      "deps": [],
+      "priority": 1
+    }
+  ]
+}
