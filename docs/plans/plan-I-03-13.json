@@ -1,0 +1,61 @@
+{
+  "initiative_id": "64e3d2f6-51b9-4263-880b-0726c9aa12e9",
+  "initiative_slug": "I-03",
+  "assessment": {
+    "current_state": "All 6 items from plan-I-03-12.json (ModelCall zero-deciding, Skeleton zero-deciding, trust-ledger written contracts, CopilotNet spec extract, TelemetrySpool spec extract, and scoreboard banking) have landed on main. Current ClosureGate measurements on main show: (1) trust ledger is at 0 gaps (44 entries, 131 required items covered); (2) 7 of 11 binaries are at 0 deciding mass: lung-agent (67360 unspec, 83.40%), lung-orchestrate (12240, 90.61%), lung-dispatch (17382, 85.26%), lung-protected (1201, 90.06%), lung-judge-report (541, 98.43%), lung-telemetry (3604, 95.34%), and skeleton (2365 unspec down from 4666, 0 deciding); (3) 4 binaries have deciding glue remaining: lung-work has 860 deciding mass (3 defs in newly wired Lung.ScopePreflight: parseNamesStdout, scopeNamesMapOf, scopeNamesMapOf._sparseCasesOn_1), lung-serve has 2493 deciding mass (2 defs in newly wired Lung.ScratchSweepPort: readCandidate, sweepWith), lung-queue has 1597 deciding mass (1 def: PoolQueue.probeDoctorDockerImages), and lung-steward has 3800 deciding mass (1 def: Steward.ports); and (4) land-lean ledger reports 30 proved, 35 partial, 8 open, 8 limit of 81 claims (77 of 242 cited theorems unreached, 13 demoted).",
+    "rationale": "With trust-ledger gaps at 0 and lung-agent/skeleton at 0 deciding mass, the highest-leverage offline G2 work for I-03 is eliminating the newly introduced deciding glue in lung-work (Lung.ScopePreflight, 860 nodes) and lung-serve (Lung.ScratchSweepPort, 2493 nodes), banking the major unspecified-mass improvement in skeleton (4666 -> 2365) without colliding with active waves, and shrinking high-mass unverified/handler modules or unreached proof-ledger obligations in small (~150-line), file-disjoint slices. Specifically: (1) move ScopePreflight's pure stdout line parsing and credential-entry lookup construction (parseNamesStdout, scopeNamesMapOf) into LungSpec.ScopeMinimal (making lung-work 860 -> 0 deciding); (2) move ScratchSweepPort's pure candidate/mtime/active-pid assembly and sweep-result formatting (readCandidate, sweepWith) into LungSpec.ScratchSweep (making lung-serve 2493 -> 0 deciding); (3) bank skeleton's unspecified-mass improvement (4666 -> 2365) in scripts/scoreboard/skeleton.txt; (4) extract pure JSON/env/path/query-building helpers from Lung.CopilotNet (remaining 652 UNVERIFIED nodes in lung-agent) or Lung.DispatchHost/DispatchRunCli into LungSpec; and (5) extract pure SQL/row formatting or reachability wiring for demoted/partial proof-ledger claims without touching PoolQueue.lean (I-06), Steward.lean/StewardRun.lean (I-07), Doctor.lean (I-09), CoreMain.lean/Roles.lean/WorkLaunch/WorkEnv/WorkPlan/WorkSteps (I-10), or substrate/http.c (I-11). Note: PoolQueue.probeDoctorDockerImages (1597) and Steward.ports (3800) remain deferred until I-06 and I-07 release PoolQueue.lean and Steward.lean.",
+    "priorities": "P0: (1) i03-scope-preflight-zero-deciding (move parseNamesStdout and scopeNamesMapOf lookup construction from impl/Lung/ScopePreflight.lean into LungSpec.ScopeMinimal, bringing lung-work 860 -> 0 deciding); (2) i03-scratch-sweep-port-zero-deciding (move readCandidate and sweepWith pure candidate/plan construction from impl/Lung/ScratchSweepPort.lean into LungSpec.ScratchSweep, bringing lung-serve 2493 -> 0 deciding). P1: (3) i03-skeleton-scoreboard-bank (bank skeleton's 4666 -> 2365 unspecified-mass improvement in scripts/scoreboard/skeleton.txt); (4) i03-dispatch-host-spec-extract (extract remaining pure path/env/reader helpers from impl/Lung/DispatchHost.lean into LungSpec.DispatchHostRead, shrinking 1075 unverified nodes across lung-dispatch/lung-serve); (5) i03-dispatch-run-cli-spec-extract (extract pure CLI/spec-binding helpers from impl/Lung/DispatchRunCli.lean into LungSpec.DispatchRunCliRead, shrinking 1412 unverified nodes across lung-dispatch/lung-serve).",
+    "risks": "Worker sandboxes are offline and cannot connect to Postgres, so every item is offline-verifiable via `lake env lean --run scripts/ClosureGate.lean --module ... --entry ... --show DECIDING`, `lake build`, and `scripts/tier1.sh`. PoolQueue.probeDoctorDockerImages (1597 deciding in lung-queue) and Steward.ports (3800 deciding in lung-steward) are intentionally deferred because PoolQueue.lean and Steward.lean are owned by active I-06 and I-07 waves. None of the 5 items touch PoolQueue.lean, QueueCli.lean, Steward.lean, StewardRun.lean, Doctor.lean, CoreMain.lean, Roles.lean, WorkLaunch.lean, WorkEnv.lean, WorkPlan.lean, WorkSteps.lean, WorkMain.lean, ServeMain.lean, lakefile.lean, .land/areas.json, or substrate/http.c."
+  },
+  "items": [
+    {
+      "slug": "i03-scope-preflight-zero-deciding",
+      "title": "Scores (I-03): move ScopePreflight parseNamesStdout and scopeNamesMapOf lookup decisions into LungSpec.ScopeMinimal (lung-work 860 -> 0 deciding)",
+      "files": [
+        "spec/LungSpec/ScopeMinimal.lean",
+        "impl/Lung/ScopePreflight.lean"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i03-scratch-sweep-port-zero-deciding",
+      "title": "Scores (I-03): move ScratchSweepPort readCandidate and sweepWith pure candidate/plan decisions into LungSpec.ScratchSweep (lung-serve 2493 -> 0 deciding)",
+      "files": [
+        "spec/LungSpec/ScratchSweep.lean",
+        "impl/Lung/ScratchSweepPort.lean"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i03-skeleton-scoreboard-bank",
+      "title": "Scores (I-03): verify ClosureGate and bank improved unspecified-mass floor (4666 -> 2365) in scripts/scoreboard/skeleton.txt",
+      "files": [
+        "scripts/scoreboard/skeleton.txt"
+      ],
+      "deps": [],
+      "priority": 1
+    },
+    {
+      "slug": "i03-dispatch-host-spec-extract",
+      "title": "Scores (I-03): extract DispatchHost path/offSwitch/slice pure helpers into LungSpec.DispatchHostRead (shrink 1075 unverified nodes in lung-dispatch/serve)",
+      "files": [
+        "spec/LungSpec/DispatchHostRead.lean",
+        "impl/Lung/DispatchHost.lean"
+      ],
+      "deps": [],
+      "priority": 1
+    },
+    {
+      "slug": "i03-dispatch-run-cli-spec-extract",
+      "title": "Scores (I-03): extract DispatchRunCli specOf/bind pure helpers into LungSpec.DispatchRunCliRead (shrink 1412 unverified nodes in lung-dispatch/serve)",
+      "files": [
+        "spec/LungSpec/DispatchRunCliRead.lean",
+        "impl/Lung/DispatchRunCli.lean"
+      ],
+      "deps": [],
+      "priority": 1
+    }
+  ]
+}
