@@ -20,8 +20,10 @@ import LungSpec.RegisterView
 import LungSpec.ProviderConfig
 import Lung.OrchestrateWorkspace
 import Lung.TelemetrySpool
+import LungSpec.ProviderReaders
 import Lung.ProviderConfig
 import Lung.HostProfileDb
+import Lung.ScopePreflight
 
 /-! # `lung-work`: the pool's supervised worker, as a program (decision 0043, slices 4 and 5)
 
@@ -178,12 +180,19 @@ def endWith (c : Ctx) (m : Made) (e : PoolEnd) : IO UInt32 := do
   finish c m
   pure 0
 
-/-- The router's line, or nothing: a non-zero exit is a refusal and the host's configured route stands (decision 0030). -/
+/-- The router's line, or nothing: a non-zero exit is a refusal and the host's configured route stands (decision 0030).
+Uses the host profile's `default_launcher` when present (no hardcoded secret-manager launcher), else runs `lungBin` directly. -/
 def askRouter (c : Ctx) (scratch : String) : IO (Option Json) := do
   let file := s!"{scratch}/route.item.json"
   IO.FS.writeFile file (WorkSteps.routerFile c.item).compress
   let lungBin := (WorkSteps.strKey c.prof "lung_bin").getD ""
-  let (code, out, err) ← sh "doppler" #["run", "-p", "fleet", "-c", "dev_work", "--", lungBin, "route", file] none
+  let (cmd, args) := match ProviderReaders.hostFactsOf c.prof with
+    | .ok host =>
+      match host.defaultLauncher with
+      | some (lcmd :: largs) => (lcmd, (largs ++ [lungBin, "route", file]).toArray)
+      | _ => (lungBin, #["route", file])
+    | .error _ => (lungBin, #["route", file])
+  let (code, out, err) ← sh cmd args none
     #[("LUNG_MODEL", none), ("LUNG_REASONING", none), ("LUNG_HOST_PROFILE", if c.profPath.isEmpty then none else some c.profPath)]
   if code != 0 then
     say c s!"route {c.id}: the router refused ({WorkSteps.firstLine err}): the host's configured route is used, recorded as default"
@@ -301,7 +310,10 @@ def run (c : Ctx) : IO UInt32 := do
   let dbProfile ← match ← (if c.profPath.isEmpty then Lung.PoolQueue.connFromEnvOnly else Lung.PoolQueue.connFromProfile c.profPath) with
     | .error e => pure (.error e)
     | .ok conn => Lung.ProviderConfig.readProjectProfile conn project
-  let rr ← match WorkSteps.resolveForWork project c.prof answer dbProfile WorkRun.defaultObs (fun _ => none) with
+  let scopeNames ← match ProviderReaders.hostFactsOf c.prof with
+    | .ok host => Lung.ScopePreflight.scopeNamesMapOf host
+    | .error _ => pure (fun _ => none)
+  let rr ← match WorkSteps.resolveForWork project c.prof answer dbProfile WorkRun.defaultObs scopeNames with
     | .error err =>
       say c s!"provider config failed for {c.id}: {err}"
       return ← endWith c made (WorkEnd.endNoPlan c.item)
