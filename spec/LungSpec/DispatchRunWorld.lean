@@ -166,6 +166,92 @@ theorem waitStep_exited : waitStep none true = some none := rfl
 
 theorem waitStep_again : waitStep none false = none := rfl
 
+/-- Generic monadic grace-period polling loop over `graceLook`, `graceNext`, and `hardStop`.
+Each poll advances `waited` by at least 1 ms (`max pollMs 1`) so the grace always terminates. -/
+def stopGraceLoopM {m : Type → Type} [Monad m] (killAfterMs pollMs : Nat)
+    (tryWait : m Bool) (sleep : m Unit) (waited : Nat := 0) : m Bool :=
+  if _h : waited < killAfterMs then do
+    if ← tryWait then pure true
+    else
+      sleep
+      stopGraceLoopM killAfterMs pollMs tryWait sleep (graceNext waited (max pollMs 1))
+  else pure false
+termination_by killAfterMs - waited
+decreasing_by
+  simp [graceNext]; omega
+
+/-- Generic monadic session stop: TERM, grace polling (`stopGraceLoopM`), then KILL and reap when still alive. -/
+def stopSessionM {m : Type → Type} [Monad m]
+    (pid : String) (killAfterMs pollMs : Nat)
+    (sendKill : IO.Process.SpawnArgs → m Unit)
+    (tryWait : m Bool) (sleep : m Unit) (waitReap : m Unit) : m Unit := do
+  if let some args := termSpawnArgs pid then
+    sendKill args
+  let gone ← stopGraceLoopM killAfterMs pollMs tryWait sleep
+  if let some _ := hardStop gone then
+    if let some args := killNowSpawnArgs pid then
+      sendKill args
+    waitReap
+
+/-- Generic monadic world-event look over `worldStep`, reading `World` and `gone` only when not exited. -/
+def worldEventM {m : Type → Type} [Monad m]
+    (readWorld : m World) (writeWorld : World → m Unit)
+    (tryGone : m (Option (Option Report × Option Json)))
+    (writeJson : Option Json → m Unit) (nowMs : m Nat)
+    (deadlineMs : Option Nat) (beatMs : Nat) : m (Option RunEvent) := do
+  let s ← readWorld
+  let gone ← if s.exited then pure none else tryGone
+  let l := worldStep s gone (← nowMs) deadlineMs beatMs
+  writeWorld l.world
+  if let some j := l.json then writeJson j
+  pure l.event
+
+/-- Generic monadic renew port step. -/
+def renewPortM {m : Type → Type} [Monad m] {ε : Type} (doRenew : m (Except ε Bool)) : m RunEvent := do
+  pure (renewEvent (← doRenew))
+
+/-- Generic monadic stopWorker port step. -/
+def stopWorkerPortM {m : Type → Type} [Monad m] (doStop : m Unit) (markExited : m Unit) : m RunEvent := do
+  doStop
+  markExited
+  pure .workerStopped
+
+/-- Generic monadic finish port step. -/
+def finishPortM {m : Type → Type} [Monad m] {ε : Type}
+    (finishBody : Report → Option Json → Nat → String)
+    (r : Report) (readJson : m (Option Json)) (nowMs : m Nat) (startMs : Nat)
+    (doFinish : String → m (Except ε Bool)) (onFinish : String → m Unit) : m RunEvent := do
+  let body := finishBody r (← readJson) (wallSeconds (← nowMs) startMs)
+  let ev := finishEvent (← doFinish body)
+  onFinish body
+  pure ev
+
+/-- Generic monadic cleanup port step. -/
+def cleanupPortM {m : Type → Type} [Monad m] (doCleanup : m Unit) : m RunEvent := do
+  doCleanup
+  pure .cleaned
+
+theorem stopGraceLoopM_zero {m : Type → Type} [Monad m] (pollMs : Nat)
+    (tryWait : m Bool) (sleep : m Unit) :
+    stopGraceLoopM 0 pollMs tryWait sleep = pure false := by
+  simp [stopGraceLoopM]
+
+theorem worldEventM_exited {m : Type → Type} [Monad m] [LawfulMonad m]
+    (s : World) (h : s.exited = true)
+    (writeWorld : World → m Unit) (tryGone : m (Option (Option Report × Option Json)))
+    (writeJson : Option Json → m Unit) (nowMs : m Nat) (deadlineMs : Option Nat) (beatMs : Nat) :
+    worldEventM (pure s) writeWorld tryGone writeJson nowMs deadlineMs beatMs =
+      (do let _ ← nowMs; writeWorld s; pure none) := by
+  simp [worldEventM, h, worldStep]
+
+theorem stopWorkerPortM_eq {m : Type → Type} [Monad m] [LawfulMonad m]
+    (doStop markExited : m Unit) :
+    stopWorkerPortM doStop markExited = (do doStop; markExited; pure .workerStopped) := rfl
+
+theorem cleanupPortM_eq {m : Type → Type} [Monad m] [LawfulMonad m]
+    (doCleanup : m Unit) :
+    cleanupPortM doCleanup = (do doCleanup; pure .cleaned) := rfl
+
 example : (worldStep ⟨false, false, 0⟩ none 1000 (some 900) 150).event = some .deadline := by decide +kernel
 example : (worldStep ⟨false, true, 0⟩ none 1000 (some 900) 150).event = some .beat := by decide +kernel
 example : (worldStep ⟨false, false, 0⟩ (some (none, none)) 0 none 150).event = some .workerGone := by decide +kernel

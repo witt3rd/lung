@@ -143,6 +143,23 @@ def killArgs (sig : Signal) (pid : String) : Option (Array String) :=
 def termArgs (pid : String) : Option (Array String) := killArgs .term pid
 def killNowArgs (pid : String) : Option (Array String) := killArgs .kill pid
 
+/-- Build `IO.Process.SpawnArgs` for spawning the worker from `spawnPlan`. -/
+def spawnArgs (command : Array String) (env : Array (String × Option String))
+    (cwd pidFile reportFile : String) : IO.Process.SpawnArgs :=
+  let plan := spawnPlan command env pidFile reportFile
+  { cmd := plan.cmd, args := plan.args, cwd := some cwd, env := plan.env,
+    stdin := .null, stdout := .inherit, stderr := .inherit }
+
+/-- Build `IO.Process.SpawnArgs` for `kill` with optional argument vector. -/
+def killSpawnArgs (args? : Option (Array String)) : Option IO.Process.SpawnArgs :=
+  args?.map fun args => { cmd := "kill", args }
+
+/-- Build `IO.Process.SpawnArgs` for polite (`-TERM`) or hard (`-KILL`) session stop. -/
+def termSpawnArgs (pid : String) : Option IO.Process.SpawnArgs :=
+  killSpawnArgs (termArgs pid)
+def killNowSpawnArgs (pid : String) : Option IO.Process.SpawnArgs :=
+  killSpawnArgs (killNowArgs pid)
+
 /-! ## What is proved -/
 
 theorem reportRead_missing : reportRead none = (none, none) := rfl
@@ -243,12 +260,28 @@ def runEventLine (tMs : Nat) (queue : String) (msg gen : Nat) : RunEvent → Opt
        ("gen", (gen : Json)),
        ("event", Json.str (runEventName e))]).compress
 
+/-- Build a `RunEvent` emitter that passes `e` to `emit` and `onEvent` in order. -/
+def emitEventWith {m : Type → Type} [Monad m] (emit onEvent : RunEvent → m Unit) (e : RunEvent) : m Unit := do
+  emit e
+  onEvent e
+
+/-- Emit a `runEventLine` via `say` when `runEventLine` returns `some line`. -/
+def emitRunEventLineWith {m : Type → Type} [Monad m] (say : String → m Unit)
+    (tMs : Nat) (queue : String) (msg gen : Nat) (e : RunEvent) : m Unit :=
+  match runEventLine tMs queue msg gen e with
+  | some line => say line
+  | none => pure ()
+
 theorem runEventLine_beat (tMs : Nat) (queue : String) (msg gen : Nat) :
     runEventLine tMs queue msg gen .beat = none := rfl
 
 theorem runEventLine_nonBeat (tMs : Nat) (queue : String) (msg gen : Nat) {e : RunEvent} (h : e ≠ .beat) :
     (runEventLine tMs queue msg gen e).isSome = true := by
   cases e <;> simp_all [runEventLine]
+
+theorem emitRunEventLineWith_beat {m : Type → Type} [Monad m] (say : String → m Unit)
+    (tMs : Nat) (queue : String) (msg gen : Nat) :
+    emitRunEventLineWith say tMs queue msg gen .beat = pure () := rfl
 
 example : (runEventLine 1000 "pool" 7 2 .renewed).isSome = true := by decide +kernel
 
@@ -310,6 +343,19 @@ theorem killNowArgs_flag (pid : String) (a : Array String) (h : killNowArgs pid 
   unfold killNowArgs killArgs at h
   split at h <;> simp_all [Signal.flag]
   rw [← h]; rfl
+
+theorem spawnArgs_cmd (c : Array String) (e : Array (String × Option String)) (cwd p r : String) :
+    (spawnArgs c e cwd p r).cmd = "setsid" := rfl
+
+theorem spawnArgs_cwd (c : Array String) (e : Array (String × Option String)) (cwd p r : String) :
+    (spawnArgs c e cwd p r).cwd = some cwd := rfl
+
+theorem termSpawnArgs_blank : termSpawnArgs "" = none := by
+  simp [termSpawnArgs, killSpawnArgs, termArgs, killArgs]
+
+theorem killNowSpawnArgs_pid (pid : String) (h : pid.isEmpty = false) :
+    killNowSpawnArgs pid = some { cmd := "kill", args := #["-KILL", "--", s!"-{pid}"] } := by
+  simp [killNowSpawnArgs, killSpawnArgs, killNowArgs, killArgs, Signal.flag, h]
 
 /-- `defaultFinishBody` compresses `reportJson r`. -/
 theorem defaultFinishBody_eq (r : Report) (j : Option Json) (w : Nat) :
