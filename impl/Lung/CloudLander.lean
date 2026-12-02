@@ -3,35 +3,29 @@ import VbmOrchestrator
 import LungSpec.LandAuthPort
 import LungSpec.OrchestrateLanderRead
 import LungSpec.LanderSteps
+import LungSpec.CloudLanderPlan
 import Lung.LandAuth
 import Lung.OrchestrateLander
 
 /-! # `Lung.CloudLander`: thin two-phase cloud lander adapter (I-15 S3, **unwired**)
 
-Composes `Lung.LandAuth` and `Lung.OrchestrateLander` to enforce two-phase landing
-authentication for cloud workers:
-* **Phase 1 (`validateWith` / `validatePort`)**: runs `land-direct --validate COMMIT` without
-  minting or exposing any push token, explicitly unsetting `tokenEnvVar`, `GITHUB_TOKEN`, and
-  `GH_TOKEN` in the child process environment.
-* **Phase 2 (`pushWith` / `pushPort`)**: requests a single-repo, ≤600s (`Contents: RW`,
-  `Metadata: RO`) GitHub App installation token via `Lung.LandAuth.mintWith` in `.lander` phase
-  only, injects it into the child lander's environment (never argv), sets bot commit identity
-  (`GIT_AUTHOR_NAME` / `GIT_COMMITTER_NAME`), and redacts the token from any error output.
-* **Fail closed**: any `LandAuthRefusal`, missing bearer env var, or spawn error maps to a typed
-  `VbmOrchestrator.Event` (`validated (.unavailable _)` or `pushed (.refused _)`), never falling
-  back to ambient credentials.
+Composes `Lung.LandAuth`, `Lung.OrchestrateLander`, and `LungSpec.CloudLanderPlan` to enforce
+two-phase landing authentication for cloud workers. Every pure decision (environment overrides,
+token redaction, `.lander` token request construction, and bearer env validation) lives in
+`LungSpec.CloudLanderPlan`; this module only runs processes, reads env/logs, and calls the broker.
 * **`selfTest`**: offline conformance suite over mock `Transport` and `SpawnRunner` seams
   (auto-registered in `lung-check`).
 
-Unwired (`Lung.lean` and `OrchestrateMain.lean` do not import this module yet; wiring follows in
-a later slice per decision 0081). Generic: no machine, network address, project, forge, or person
-is named. -/
+Generic: no machine, network address, project, forge, or person is named. -/
 
 namespace Lung.CloudLander
 
 open LeanJson.Compat VbmOrchestrator
 open LungSpec.LandAuthPort
 open LungSpec.OrchestrateLanderRead
+open LungSpec.CloudLanderPlan
+
+export LungSpec.CloudLanderPlan (Config validateEnv redactToken landerTokenRequest)
 
 /-- Injectable process-runner seam for `IO.Process.SpawnArgs`. -/
 abbrev SpawnRunner := IO.Process.SpawnArgs → IO IO.Process.Output
@@ -42,56 +36,14 @@ def ioSpawnRunner : SpawnRunner := IO.Process.output
 /-- Injectable log-reader seam for `--validate` failure logs. -/
 abbrev LogReader := String → IO (Option String)
 
-/-- Configuration for two-phase cloud landing (all data; zero secrets). -/
-structure Config where
-  appConfig    : AppConfig
-  project      : String
-  runId        : String
-  repo         : String
-  ttlSeconds   : Nat := maxLandingTokenTtlSeconds
-  botEmail     : String := ""
-  command      : Array String := defaultCommandArgs
-  tokenEnvVar  : String := "LUNG_LAND_TOKEN"
-  bearerEnvVar : String := "LUNG_BROKER_TOKEN"
-  timeoutMs    : UInt32 := 15000
-  deriving DecidableEq, Repr
-
-/-- Environment overrides for Phase 1 (`--validate`): explicitly strip push tokens. -/
-def validateEnv (cfg : Config) : Array (String × Option String) :=
-  #[ (cfg.tokenEnvVar, none)
-   , ("GITHUB_TOKEN", none)
-   , ("GH_TOKEN", none) ]
-
 /-- Environment overrides for Phase 2 (`--push`): pass minted short-lived token and bot identity. -/
-def pushEnv (cfg : Config) (issued : Lung.LandAuth.IssuedToken) : Array (String × Option String) :=
-  let base : Array (String × Option String) :=
-    #[ (cfg.tokenEnvVar, some issued.token)
-     , ("GIT_AUTHOR_NAME", some issued.metadata.botIdentity)
-     , ("GIT_COMMITTER_NAME", some issued.metadata.botIdentity) ]
-  if cfg.botEmail.trimAscii.toString.isEmpty then base
-  else base ++ #[ ("GIT_AUTHOR_EMAIL", some cfg.botEmail)
-                , ("GIT_COMMITTER_EMAIL", some cfg.botEmail) ]
-
-/-- Redact a non-empty secret token from text so it never appears in a `PushResult` or log. -/
-def redactToken (tok s : String) : String :=
-  if tok.isEmpty then s else s.replace tok "<redacted>"
-
-/-- Construct the `.lander`-phase single-repo `LandTokenRequest` for `cfg`. -/
-def landerTokenRequest (cfg : Config) : LandTokenRequest :=
-  { phase       := .lander
-  , project     := cfg.project
-  , runId       := cfg.runId
-  , repo        := cfg.repo
-  , ttlSeconds  := cfg.ttlSeconds
-  , contentsRW  := true
-  , metadataRO  := true
-  , extraScopes := [] }
+abbrev pushEnv (cfg : Config) (issued : Lung.LandAuth.IssuedToken) : Array (String × Option String) :=
+  LungSpec.CloudLanderPlan.pushEnv cfg issued.metadata.botIdentity issued.token
 
 /-- Phase 1 (`validate`): run `land-direct --validate COMMIT` without any push token. -/
 def validateWith (runner : SpawnRunner) (logReader : LogReader) (cfg : Config)
     (dir commit : String) : IO Event := do
-  let baseSa := landerSpawnArgs dir (validateArgs commit) cfg.command
-  let sa : IO.Process.SpawnArgs := { baseSa with env := validateEnv cfg }
+  let sa := validateSpawnArgs cfg dir commit
   try
     let out ← runner sa
     let res := outputSummary out
@@ -114,33 +66,24 @@ def pushWith (tr : Lung.LandAuth.Transport) (runner : SpawnRunner) (bearer : Str
   | .error refusal =>
     pure (.pushed (.refused (Lung.LandAuth.refusalMessage refusal)))
   | .ok issued =>
-    let baseSa := landerSpawnArgs dir (pushArgs sha) cfg.command
-    let sa : IO.Process.SpawnArgs := { baseSa with env := pushEnv cfg issued }
+    let sa := pushSpawnArgs cfg dir sha issued.metadata.botIdentity issued.token
     try
       let out ← runner sa
-      let safeOut : IO.Process.Output :=
-        { exitCode := out.exitCode
-        , stdout   := redactToken issued.token out.stdout
-        , stderr   := redactToken issued.token out.stderr }
-      pure (pushEvent (outputSummary safeOut))
+      pure (pushEventOfOutput issued.token out)
     catch e =>
-      pure (.pushed (.refused (redactToken issued.token (toString e))))
+      pure (pushExceptionEvent issued.token (toString e))
 
 /-- Phase 2 (`push`) resolving the broker bearer token from `cfg.bearerEnvVar`. Fails closed
 if the env var is unset or empty. -/
 def pushFromEnvWith (tr : Lung.LandAuth.Transport) (runner : SpawnRunner)
     (cfg : Config) (dir sha : String) : IO Event := do
-  let envName := cfg.bearerEnvVar.trimAscii.toString
-  if envName.isEmpty then
-    return .pushed (.refused (Lung.LandAuth.refusalMessage (.emptyField "bearerEnvVar")))
-  match ← IO.getEnv envName with
-  | none =>
-    pure (.pushed (.refused (Lung.LandAuth.refusalMessage (.brokerUnavailable s!"unset bearer env var: {envName}"))))
-  | some bearer =>
-    if bearer.trimAscii.toString.isEmpty then
-      pure (.pushed (.refused (Lung.LandAuth.refusalMessage (.brokerUnavailable s!"empty bearer env var: {envName}"))))
-    else
-      pushWith tr runner bearer cfg dir sha
+  match bearerEnvName cfg with
+  | .error r => pure (.pushed (.refused (Lung.LandAuth.refusalMessage r)))
+  | .ok envName =>
+    let val ← IO.getEnv envName
+    match bearerFromEnvValue envName val with
+    | .error r => pure (.pushed (.refused (Lung.LandAuth.refusalMessage r)))
+    | .ok bearer => pushWith tr runner bearer cfg dir sha
 
 /-- Phase 2 (`push`) over `Lung.httpRequest` and `IO.Process.output` using `cfg.bearerEnvVar`. -/
 def pushPort (cfg : Config) (dir sha : String) : IO Event :=
