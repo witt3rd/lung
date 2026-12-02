@@ -1,0 +1,75 @@
+{
+  "initiative_id": "1349c93b-e2ef-40f4-864d-f619710bf002",
+  "initiative_slug": "I-09",
+  "assessment": {
+    "current_state": "All 6 items from plan-I-09-0 have landed on main: unwired specs LungSpec.ImpactClasses (272 lines), LungSpec.ImpactFloors (402 lines), LungSpec.ImpactJudge (475 lines), LungSpec.ImpactOutcomes (362 lines), and LungSpec.ImpactShadow (347 lines), plus additive pgroll migration pool/migrations/0014_impact_tables.json (impact_policy, impact_assessment, impact_decision, impact_answer, impact_outcome, impact_preference_event). External/owner-gated steps\u2014creating witt3rd/vbm/lib/vbm-impact and lib/vbm-card, pinning them in .land/pins.lock, and owner sign-off on D-IMP1\u2014remain outside offline lung worker sandboxes. Meanwhile inside lung, four lung-side gaps remain before Slice 2/4/6 wiring: (1) LungSpec.Doctor.requiredMigrations and pool/plan-conformance.sh only check 0001..0013 and do not yet verify 0014_impact_tables (nor the 6 impact_* tables); (2) no unwired LungSpec.ImpactKey spec exists yet for hierarchical key resolution (accountable_human, project, class, profile_level) and effectiveCutHierarchy; (3) no unwired LungSpec.ImpactCard / ImpactWindow / ImpactExplain specs exist yet for 7-part decision cards (0081 \u00a710), windowed anti-splitting over Spend.Pico, and deterministic preference-event explanation; and (4) no thin Postgres state port impl/Lung/ImpactDb.lean or shadow-rating wiring exists yet for 0014_impact_tables.",
+    "rationale": "Per docs/studies/impact/libraries.md (\u00a71.3, \u00a72.3, \u00a73.1, \u00a74) and decision 0081, while witt3rd/vbm/lib/{vbm-impact,vbm-card} birth and .land/pins.lock re-pinning happen in the vbm repo, lung can immediately advance offline in small (~150-line), file-disjoint, branch-by-abstraction slices: (a) sync LungSpec.Doctor.requiredMigrations and pool/plan-conformance.sh to include 0014_impact_tables and its 6 tables (since I-06's plan-I-06-1 no longer touches Doctor.lean or plan-conformance.sh); (b) land the remaining unwired LungSpec impact specs\u2014LungSpec.ImpactKey (key hierarchy + effectiveCutHierarchy), LungSpec.ImpactLearn (event-sourced cut/cap/streak fold, delegate_never_frontier, floor_survives_learning, deterministic explain), LungSpec.ImpactCard (7-part DecisionCard, SilenceDefault wait|declineAndPark, rubber-stamp exclusion, card-budget batching), and LungSpec.ImpactWindow (windowed Spend.Pico + Reach accumulation defeating action splitting)\u2014each incubating cleanly for VbmImpact/VbmCard without importing unpinned vendor modules; (c) add thin Postgres I/O port impl/Lung/ImpactDb.lean over PoolQueue.Conn for 0014_impact_tables (append-only assessment/decision/answer/outcome/preference_event + policy upsert, with recorder_id <> acting_agent and seq CAS checks); and (d) wire shadow-rating evaluation for self-healing proposed fixes (ImpactShadow + ImpactFloors + ImpactDb) behind an explicit unwired/thin adapter or StewardRedMain follow-up without touching PoolQueue.lean, lakefile.lean, or .land/areas.json.",
+    "priorities": "P0: (1) i09-doctor-0014-sync (add 0014_impact_tables to LungSpec.Doctor.requiredMigrations and pool/plan-conformance.sh); (2) i09-impact-key-spec (unwired LungSpec.ImpactKey for hierarchical effectiveCutHierarchy); (3) i09-impact-learn-spec (unwired LungSpec.ImpactLearn for event-sourced cut/cap/streak fold, delegate_never_frontier, and deterministic explanation); (4) i09-impact-card-spec (unwired LungSpec.ImpactCard for 7-part DecisionCard, non-approval-by-silence, rubber-stamp flag, and card-budget batching). P1: (5) i09-impact-window-spec (unwired LungSpec.ImpactWindow for windowed Spend.Pico + Reach anti-splitting); (6) i09-impact-db-port (thin Postgres I/O port impl/Lung/ImpactDb.lean for 0014_impact_tables, depending on ImpactKey + ImpactLearn + ImpactCard + ImpactOutcomes).",
+    "risks": "Worker sandboxes are offline and cannot push to witt3rd/vbm or connect to live Postgres; therefore, all new Lean specs stay unwired in spec/LungSpec/*.lean (0 sorry, LeanJson.Compat only, no Lean.Data.Json, with non-vacuity witnesses for every conditional theorem) and do not import VbmImpact.* / VbmCard.* until those libraries are born in witt3rd/vbm and pinned in .land/pins.lock. None of the 6 items touch PoolQueue.lean, QueueCli.lean, ServeMain.lean, WorkMain.lean, Llm.lean, ModelCall.lean, StewardRun.lean, Steward.lean, lakefile.lean, .land/areas.json, or scripts/gen-aggregates.sh, avoiding all collisions with active I-03, I-04, I-06, I-07, I-08, I-10, and I-12 waves."
+  },
+  "items": [
+    {
+      "slug": "i09-doctor-0014-sync",
+      "title": "Impact (I-09): add 0014_impact_tables to LungSpec.Doctor.requiredMigrations and pool/plan-conformance.sh",
+      "files": [
+        "spec/LungSpec/Doctor.lean",
+        "pool/plan-conformance.sh"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i09-impact-key-spec",
+      "title": "Impact (I-09): add unwired LungSpec.ImpactKey spec for hierarchical (human, project, class, profile_level) key and effectiveCutHierarchy proofs",
+      "files": [
+        "spec/LungSpec/ImpactKey.lean"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i09-impact-learn-spec",
+      "title": "Impact (I-09): add unwired LungSpec.ImpactLearn spec for event-sourced (cut, cap, streak, start) fold, delegate_never_frontier, and deterministic explanation",
+      "files": [
+        "spec/LungSpec/ImpactLearn.lean"
+      ],
+      "deps": [
+        "i09-impact-key-spec"
+      ],
+      "priority": 0
+    },
+    {
+      "slug": "i09-impact-card-spec",
+      "title": "Impact (I-09): add unwired LungSpec.ImpactCard spec for 7-part DecisionCard, non-approval-by-silence, rubber-stamp exclusion, and card-budget batching",
+      "files": [
+        "spec/LungSpec/ImpactCard.lean"
+      ],
+      "deps": [
+        "i09-impact-key-spec"
+      ],
+      "priority": 0
+    },
+    {
+      "slug": "i09-impact-window-spec",
+      "title": "Impact (I-09): add unwired LungSpec.ImpactWindow spec for windowed Spend.Pico and Reach accumulation defeating action splitting",
+      "files": [
+        "spec/LungSpec/ImpactWindow.lean"
+      ],
+      "deps": [],
+      "priority": 1
+    },
+    {
+      "slug": "i09-impact-db-port",
+      "title": "Impact (I-09): add thin Postgres I/O port impl/Lung/ImpactDb.lean over PoolQueue.Conn for 0014_impact_tables (policy, assessment, decision, answer, outcome, preference_event)",
+      "files": [
+        "impl/Lung/ImpactDb.lean"
+      ],
+      "deps": [
+        "i09-impact-key-spec",
+        "i09-impact-learn-spec",
+        "i09-impact-card-spec"
+      ],
+      "priority": 1
+    }
+  ]
+}
