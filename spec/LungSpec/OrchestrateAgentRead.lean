@@ -25,6 +25,11 @@ def argsOf (prompt journal : String) : Option String → Array String
   | none => #[prompt]
   | some f => #["--continue", journal, "--message-file", f]
 
+/-- `scripts/task`'s arguments: the id and the prompt; or `--continue ID MESSAGE-FILE` (the same session, the failure read whole from the file). -/
+def taskArgsOf (taskId prompt : String) : Option String → Array String
+  | none => #[taskId, prompt]
+  | some f => #["--continue", taskId, f]
+
 /-- The argument vector: the launcher prefix, the agent binary (none when it is empty: the prefix is the whole command, the task adapter), then the arguments. -/
 def argv (launch : Array String) (bin : String) (args : Array String) : Array String :=
   launch ++ (if bin.isEmpty then #[] else #[bin]) ++ args
@@ -125,6 +130,14 @@ def afterEnd (code : Nat) (outcome : Option VbmWork.Outcome) (cost : Nat) : Exce
 def finished (cost : Nat) (o : VbmWork.Outcome) (r : Except String (Option String)) : Event :=
   .agentFinished (LungSpec.AgentEnd.afterCommit o r).1 (LungSpec.AgentEnd.afterCommit o r).2 cost
 
+/-- The outcome of a `scripts/task` round: the journal's typed outcome, or `noEnd` when the run left none. -/
+def taskOutcome (code : Nat) (outcome : Option VbmWork.Outcome) : VbmWork.Outcome :=
+  outcome.getD (LungSpec.AgentEnd.noEnd code)
+
+/-- The machine's event for a `scripts/task` round: the typed outcome (`taskOutcome`), the commit (`roundCommit`), and the round's cost. -/
+def taskFinished (code : Nat) (outcome : Option VbmWork.Outcome) (mode : AgentMode) (headBefore head : Option String) (cost : Nat) : Event :=
+  .agentFinished (taskOutcome code outcome) (roundCommit mode headBefore head) cost
+
 /-- One step of the copy of the agent's output: `none` when the stream ended (flush and stop); `some nl` for a chunk to write, `nl` saying the file is flushed after it (the chunk starts with a newline: it is read one byte at a time). -/
 def pumpStep (bytes : ByteArray) : Option Bool :=
   if bytes.isEmpty then none else some (bytes.get! 0 == 10)
@@ -140,6 +153,17 @@ theorem argsOf_resume (prompt journal f : String) : argsOf prompt journal (some 
 /-- A resume's arguments carry the journal and the file verbatim, and not the prompt. -/
 theorem argsOf_resume_file (prompt journal f : String) : journal ∈ (argsOf prompt journal (some f)).toList ∧ f ∈ (argsOf prompt journal (some f)).toList := by
   simp [argsOf]
+
+/-- A first `scripts/task` run is given the task id and the prompt. -/
+theorem taskArgsOf_first (taskId prompt : String) : taskArgsOf taskId prompt none = #[taskId, prompt] := rfl
+
+/-- A `scripts/task` resume continues the task id with the feedback file named. -/
+theorem taskArgsOf_resume (taskId prompt f : String) : taskArgsOf taskId prompt (some f) = #["--continue", taskId, f] := rfl
+
+/-- A `scripts/task` resume's arguments carry the task id and the file verbatim, and not the prompt. -/
+theorem taskArgsOf_resume_file (taskId prompt f : String) :
+    taskId ∈ (taskArgsOf taskId prompt (some f)).toList ∧ f ∈ (taskArgsOf taskId prompt (some f)).toList := by
+  simp [taskArgsOf]
 
 /-- With no binary the launcher prefix is the whole command. -/
 theorem argv_noBin (launch args : Array String) : argv launch "" args = launch ++ args := by
@@ -220,6 +244,20 @@ theorem finished_ok (cost : Nat) (o : VbmWork.Outcome) (c : Option String) : fin
 theorem finished_error (cost : Nat) (o : VbmWork.Outcome) (e : String) :
     ∃ r, finished cost o (.error e) = .agentFinished (.blocked .runFailed r []) none cost := ⟨_, rfl⟩
 
+/-- A `scripts/task` round that left no typed end is reported as `noEnd`. -/
+theorem taskOutcome_none (code : Nat) : taskOutcome code none = LungSpec.AgentEnd.noEnd code := rfl
+
+/-- A `scripts/task` round that left a typed end reports it verbatim. -/
+theorem taskOutcome_some (code : Nat) (o : VbmWork.Outcome) : taskOutcome code (some o) = o := rfl
+
+/-- A `scripts/task` round with no typed end reports `noEnd` and the round's commit and cost. -/
+theorem taskFinished_none (code cost : Nat) (mode : AgentMode) (headBefore head : Option String) :
+    taskFinished code none mode headBefore head cost = .agentFinished (LungSpec.AgentEnd.noEnd code) (roundCommit mode headBefore head) cost := rfl
+
+/-- A `scripts/task` round with a typed end reports it verbatim with the round's commit and cost. -/
+theorem taskFinished_some (code cost : Nat) (o : VbmWork.Outcome) (mode : AgentMode) (headBefore head : Option String) :
+    taskFinished code (some o) mode headBefore head cost = .agentFinished o (roundCommit mode headBefore head) cost := rfl
+
 /-- The end of the stream stops the copy. -/
 theorem pumpStep_empty : pumpStep ByteArray.empty = none := by
   decide
@@ -240,6 +278,11 @@ theorem pumpStep_other : pumpStep (ByteArray.mk #[97]) = some false := by
 
 example : argsOf "p" "j" none = #["p"] := rfl
 example : argsOf "p" "j" (some "/s/f") = #["--continue", "j", "--message-file", "/s/f"] := rfl
+example : taskArgsOf "t-1" "p" none = #["t-1", "p"] := rfl
+example : taskArgsOf "t-1" "p" (some "/s/f") = #["--continue", "t-1", "/s/f"] := rfl
+example : taskOutcome 137 none = LungSpec.AgentEnd.noEnd 137 := rfl
+example : taskOutcome 0 (some (.done [])) = .done [] := rfl
+example : taskFinished 0 (some (.done [])) .first (some "a") (some "b") 5 = .agentFinished (.done []) (some "b") 5 := rfl
 example : argv #["doppler", "run"] "agent" #["p"] = #["doppler", "run", "agent", "p"] := by decide
 example : argv #["scripts/task"] "" #["id", "p"] = #["scripts/task", "id", "p"] := by decide
 example : command #[] "a" #["p"] = #["-c", "exec \"$@\" 2>&1", "sh", "a", "p"] := by decide

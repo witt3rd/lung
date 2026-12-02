@@ -17,12 +17,6 @@ open VbmOrchestrator Lung.OrchestrateAgent
 /-- The agent step's spec: the decoded run spec's agent part (`LungSpec.OrchestrateMainRead.AgentSpec`: command, cwd, environment, worktree, journal, scratch, task id, prompt, session). -/
 abbrev Spec := LungSpec.OrchestrateMainRead.AgentSpec
 
-/-- `scripts/task`'s arguments: the id and the prompt; or `--continue ID MESSAGE-FILE` (the same session, the failure read whole from the file). -/
-def argsOf (sp : Spec) (feedbackFile : Option String) : Array String :=
-  match feedbackFile with
-  | none => #[sp.taskId, sp.prompt]
-  | some f => #["--continue", sp.taskId, f]
-
 def headOf (workdir : String) : IO (Option String) := do
   match ← Lung.OrchestrateWorkspace.git workdir #["rev-parse", "HEAD"] with
   | .ok s => pure (some (Lung.OrchestrateWorkspace.trimmed s))
@@ -31,24 +25,19 @@ def headOf (workdir : String) : IO (Option String) := do
 /-- One round of the worker, as the machine's event. `prev` holds the journal's spend after the previous round. -/
 def runPort (sp : Spec) (prev : IO.Ref Nat) (round : Nat) (mode : AgentMode) : IO Event := do
   IO.FS.createDirAll sp.scratch
-  let feedback ← match mode with
-    | .first => pure none
-    | .resume fb =>
-      let p := s!"{sp.scratch}/feedback-{round}.txt"
-      IO.FS.writeFile p (LungSpec.OrchestrateAgentRead.framed fb)
-      pure (some p)
+  let feedback ← match LungSpec.OrchestrateAgentRead.feedbackOf sp.scratch round mode with
+    | none => pure none
+    | some (p, text) => do IO.FS.writeFile p text; pure (some p)
   let asAgent : Lung.OrchestrateAgent.Spec :=
     { launch := sp.command, bin := "", cwd := sp.cwd, env := sp.env, workdir := sp.workdir, journal := sp.journal, scratch := sp.scratch, prompt := sp.prompt,
       session := sp.session, taskId := sp.taskId, subject := sp.prompt }
   let headBefore ← headOf sp.workdir
-  let code ← runProcess asAgent (argsOf sp feedback) s!"{sp.scratch}/agent.out"
+  let code ← runProcess asAgent (LungSpec.OrchestrateAgentRead.taskArgsOf sp.taskId sp.prompt feedback) (LungSpec.OrchestrateAgentRead.outFile sp.scratch)
   let e ← Lung.OrchestrateEnd.readEnd sp.journal sp.session (some s!"{sp.scratch}/home")
   let before ← prev.get
-  prev.set (max before e.spent)
-  let cost := e.spent - before
-  let o := e.outcome.getD (LungSpec.AgentEnd.noEnd code.toNat)
+  let (after, cost) := LungSpec.OrchestrateAgentRead.roundCost before e.spent
+  prev.set after
   let head ← headOf sp.workdir
-  let commit := LungSpec.OrchestrateAgentRead.roundCommit mode headBefore head
-  pure (.agentFinished o commit cost)
+  pure (LungSpec.OrchestrateAgentRead.taskFinished code.toNat e.outcome mode headBefore head cost)
 
 end Lung.OrchestrateTaskAgent
