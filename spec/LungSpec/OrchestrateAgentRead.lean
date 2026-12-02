@@ -17,6 +17,7 @@ interpreter only starts the process, copies bytes, reads the journal and calls g
 Not proved: that the shell runs `exec "$@"` as written, that the stream is read one byte at a time (the suite `Lung.OrchestrateAgentCheck` runs the port against fake agents and real journals), nor git's commit. -/
 namespace LungSpec.OrchestrateAgentRead
 open VbmOrchestrator
+private abbrev Event := VbmOrchestrator.Event
 
 /-! ## The agent's arguments and the command line -/
 

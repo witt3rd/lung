@@ -1,4 +1,8 @@
 import VbmWork
+import LungSpec.CallNumbers
+import LungSpec.CallTotals
+import LungSpec.Outcome
+import LungSpec.SessionRound
 /-! # What the harness does with a finished run, decided from its typed end alone (the orchestrator's agent port)
 
 A run ends with a typed outcome in its journal, or with none (a wall kill, a crash, a route that never answered). The harness commits the change of a done-type end and of nothing else
@@ -82,5 +86,77 @@ theorem afterCommit_error (o : Outcome) (e : String) :
 /-- Non-vacuity: a done end is committed, a blocked one is not, a missing one is `noFinish`. -/
 example : planOf 0 (some (.done [])) = .commit (.done []) ∧ planOf 0 (some (.blocked .budget "spent" [])) = .report (.blocked .budget "spent" []) ∧
     planOf 137 none = .report (noEnd 137) := ⟨rfl, rfl, rfl⟩
+
+/-! ## Reading a run's end from its journal entries -/
+
+/-- What a run's journal says about its end: the typed outcome (`none`: the journal holds no end that reads — a run still going, or one killed before it
+recorded its end, a defined state and not a guess), what it spent in picodollars, and whether that is all of it (else a lower bound). -/
+structure End where
+  outcome : Option Outcome
+  spent : Nat
+  spentKnown : Bool
+  deriving Repr, DecidableEq
+
+/-- **Select a run's outcome from its journal entries.** A run end (`Outcome.outcomeOf`) is final whether or not rounds are one session (nothing follows
+it): the agent writes one itself when its money stops it (`blocked(unpriced)`, `blocked(fuse)`), and ignoring it would turn a typed stop into `noFinish`.
+Under the session switch (`round = true`), the last round end (`SessionRound.roundOutcomeOf`) answers when the run has not ended; without the switch,
+round ends are ignored. -/
+def selectOutcome (round : Bool) (es : List LungSpec.Entry) : Option Outcome :=
+  if round then (LungSpec.Outcome.outcomeOf es <|> LungSpec.SessionRound.roundOutcomeOf es)
+  else LungSpec.Outcome.outcomeOf es
+
+/-- **Read a run's end (`End`) from its journal entries.** Combines `selectOutcome` with the picodollar spend and exactness from `CallNumbers.spentOf`. -/
+def endOf (round : Bool) (es : List LungSpec.Entry) : End :=
+  let (spent, spentKnown) := LungSpec.CallNumbers.spentOf (LungSpec.CallNumbers.recsOf es)
+  { outcome := selectOutcome round es, spent, spentKnown }
+
+/-- Without the session switch, `selectOutcome` reads only the run's own end (round ends are ignored). -/
+theorem selectOutcome_false (es : List LungSpec.Entry) :
+    selectOutcome false es = LungSpec.Outcome.outcomeOf es := rfl
+
+/-- **A run end is final in both modes**: when the journal holds a run end, `selectOutcome` returns it regardless of `round`. -/
+theorem selectOutcome_runEnd (round : Bool) (es : List LungSpec.Entry) (o : Outcome)
+    (h : LungSpec.Outcome.outcomeOf es = some o) : selectOutcome round es = some o := by
+  cases round <;> simp [selectOutcome, h]
+
+/-- Under the session switch with no run end, `selectOutcome` returns the last round end. -/
+theorem selectOutcome_true_none (es : List LungSpec.Entry)
+    (h : LungSpec.Outcome.outcomeOf es = none) :
+    selectOutcome true es = LungSpec.SessionRound.roundOutcomeOf es := by
+  simp [selectOutcome, h]
+
+/-- An empty journal has no outcome in either mode. -/
+theorem selectOutcome_nil (round : Bool) : selectOutcome round [] = none := by
+  cases round <;> rfl
+
+/-- An empty journal has no outcome, zero spend, and a known total. -/
+theorem endOf_nil (round : Bool) :
+    endOf round [] = { outcome := none, spent := 0, spentKnown := true } := by
+  cases round <;> rfl
+
+/-- `endOf`'s outcome is `selectOutcome`. -/
+theorem endOf_outcome (round : Bool) (es : List LungSpec.Entry) :
+    (endOf round es).outcome = selectOutcome round es := rfl
+
+/-- `endOf`'s spend and exactness are `CallNumbers.spentOf (CallNumbers.recsOf es)`. -/
+theorem endOf_spent (round : Bool) (es : List LungSpec.Entry) :
+    ((endOf round es).spent, (endOf round es).spentKnown) =
+      LungSpec.CallNumbers.spentOf (LungSpec.CallNumbers.recsOf es) := rfl
+
+/-- Non-vacuity: `selectOutcome_runEnd` and `selectOutcome_true_none` hypotheses can hold (under `Session.endReads`, as in `SessionRound`). -/
+example (hp : LungSpec.Session.endReads (.done [])) :
+    LungSpec.Outcome.outcomeOf [LungSpec.Outcome.record (.done [])] = some (.done []) ∧
+    selectOutcome true [LungSpec.Outcome.record (.done [])] = some (.done []) := by
+  have h : LungSpec.Outcome.outcomeOf [LungSpec.Outcome.record (.done [])] = some (.done []) :=
+    LungSpec.Outcome.outcomeOf_record (.done []) rfl hp []
+  exact ⟨h, selectOutcome_runEnd true _ _ h⟩
+
+example (hp : LungSpec.Session.endReads (.done [])) :
+    LungSpec.Outcome.outcomeOf [LungSpec.Session.roundRecord (.done [])] = none ∧
+    selectOutcome true [LungSpec.Session.roundRecord (.done [])] = some (.done []) := by
+  have h1 : LungSpec.Outcome.outcomeOf [LungSpec.Session.roundRecord (.done [])] = none := rfl
+  have h2 : LungSpec.SessionRound.roundOutcomeOf [LungSpec.Session.roundRecord (.done [])] = some (.done []) :=
+    LungSpec.SessionRound.plain_roundOutcome hp rfl
+  exact ⟨h1, by rw [selectOutcome_true_none _ h1, h2]⟩
 
 end LungSpec.AgentEnd
