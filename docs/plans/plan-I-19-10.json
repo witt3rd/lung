@@ -1,0 +1,41 @@
+{
+  "initiative_id": "585392d4-3e27-4562-8eee-62faa4425f54",
+  "initiative_slug": "I-19",
+  "assessment": {
+    "current_state": "Plan waves I-19-8 and I-19-9 have all landed on main: (1) scratch cleanup is wired end-to-end (LungSpec.ScratchSweep d3a4f45, Lung.ScratchSweepPort 9b9918a / 3b64209, ServeMain.lean 7d18048, and docs/pool-hosts.md + docs/fleet-operations.md 15ed0d8); and (2) for blocked-digest wake conversion, LungSpec.BlockedDigestWake (a461bbe) and the thin Postgres/pgmq I/O port impl/Lung/BlockedDigestPort.lean (2cac5e8) are landed, leaving `BlockedDigestPort.runWake` unwired from `StewardRun.lean` / `impl/Lung/Steward.lean` and the legacy `lung-queue blocks CURSORFILE` timer habit still present in `PoolQueue.lean` / `QueueCli.lean` / `docs/pool-hosts.md`. Additionally, `impl/Lung/BlockedDigestPort.lean` has not yet been tested at a process boundary or checked for zero deciding glue. Note that `impl/Lung/PoolQueue.lean` / `spec/LungSpec/QueueCli.lean` (I-06 `i06-charters-cli-wire`) and `spec/LungSpec/StewardRun.lean` / `impl/Lung/Steward.lean` (I-07 `i07-wire-red-main`) remain owned by active waves.",
+    "rationale": "Per AGENTS.md (spec-first, branch-by-abstraction with no feature flags per decision 0081, generic/open-source with no machine or host names, no hardcoded numeric caps per docs/limits.md, and all state in Postgres/pgmq per decision 0080), we factor the next wave into small (~150-line), file-disjoint, offline-verifiable items that avoid all files owned by active waves in I-03, I-06 (`PoolQueue.lean`, `QueueCli.lean`), I-07 (`StewardRun.lean`, `Steward.lean`), I-13, I-20, and I-21: (1) `i19-blocked-digest-port-wire-spec`: add unwired `spec/LungSpec/BlockedDigestSteward.lean` defining how a steward wake handles incoming `blocked_digest_wake` messages (decoding `BlockedDigestWake.WakeHeader`, deduplicating via `StewardWakes` idempotency, and preventing wake loops without touching `StewardRun.lean` yet); (2) `i19-blocked-digest-port-test`: add offline process-boundary test `scripts/test_blocked_digest_port.sh` (using fake `psql`, verifying `BlockedDigestPort.runWake` quiet-on-empty, `blocked_digest_wake` enqueue + `steward_cursors` upsert transaction, and cursor-advance idempotency, plus `ClosureGate` 0-deciding check on `Lung.BlockedDigestPort`); and (3) `i19-docs-blocked-digest-wake`: update `docs/pool-hosts.md` to document the `blocked_digest_wake` Postgres/pgmq replacement for the legacy `CURSORFILE` timer once wired (and note `lung-queue blocks` deprecation). Wiring `BlockedDigestPort.runWake` + `BlockedDigestSteward` into `StewardRun.lean` / `impl/Lung/Steward.lean` and deleting the legacy `CURSORFILE` / `blocks` timer path from `PoolQueue.lean` / `QueueCli.lean` in the same commit per decision 0081 will follow once I-06 and I-07 release those files.",
+    "priorities": "P0: (1) `i19-blocked-digest-port-wire-spec` (unwired `LungSpec.BlockedDigestSteward` spec for steward consumption and non-looping of `blocked_digest_wake`); (2) `i19-blocked-digest-port-test` (offline fake-`psql` process-boundary test `scripts/test_blocked_digest_port.sh` for `Lung.BlockedDigestPort`). P1: (3) `i19-docs-blocked-digest-wake` (document `blocked_digest_wake` inbox-message model alongside `blocks` in `docs/pool-hosts.md`).",
+    "risks": "Worker sandboxes are offline and cannot connect to live Postgres or production hosts. `i19-blocked-digest-port-wire-spec` is verified offline via `lake build LungSpec.BlockedDigestSteward` and `scripts/tier1.sh` (0 `sorry`, non-vacuity witnesses for all conditional theorems). `i19-blocked-digest-port-test` uses a fake `psql` script in `$T` (matching `scripts/test_serve.sh` / `scripts/test_steward_asks.sh`), requiring no live Postgres or Docker. Keeping all three items disjoint from `PoolQueue.lean`, `QueueCli.lean`, `StewardRun.lean`, `Steward.lean`, and `lakefile.lean` eliminates merge conflicts with active I-06, I-07, I-03, and I-21 waves."
+  },
+  "items": [
+    {
+      "slug": "i19-blocked-digest-port-wire-spec",
+      "title": "Housekeeping (I-19): add unwired LungSpec.BlockedDigestSteward spec for steward handling and non-looping of blocked_digest_wake",
+      "files": [
+        "spec/LungSpec/BlockedDigestSteward.lean"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i19-blocked-digest-port-test",
+      "title": "Housekeeping (I-19): add offline process-boundary test scripts/test_blocked_digest_port.sh for Lung.BlockedDigestPort",
+      "files": [
+        "scripts/test_blocked_digest_port.sh"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i19-docs-blocked-digest-wake",
+      "title": "Housekeeping (I-19): document blocked_digest_wake inbox message replacement for CURSORFILE timer in docs/pool-hosts.md",
+      "files": [
+        "docs/pool-hosts.md"
+      ],
+      "deps": [
+        "i19-blocked-digest-port-wire-spec"
+      ],
+      "priority": 1
+    }
+  ]
+}
