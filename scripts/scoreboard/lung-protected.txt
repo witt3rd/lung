@@ -1,3 +1,4 @@
 # Re-banked on purpose: the new spec modules' initialisers link into this executable (the executable-size ratchet is re-banked with this reason until the JSON diet removes the toolchain from it).
 # lung-protected: name  unspecified-mass(refined+handler+boundary+UNVERIFIED expression nodes; lower is better)  deciding-nodes(always 0)  exe-bytes(size of .lake/build/bin/<name>; lower is better)   (a floor: it moves only toward better; decision 0064; scripts/scoreboard.sh --write)
-lung-protected 1086 0 2843576
+# Re-banked down (I-03): unspecified mass 1086 -> 1038 (-48 nodes, deciding 0, specified share 91.44%); exe-bytes floor kept at 2843576 (current build is 2844280, not regressed here).
+lung-protected 1038 0 2843576
