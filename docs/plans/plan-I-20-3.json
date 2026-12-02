@@ -1,0 +1,51 @@
+{
+  "initiative_id": "9593faac-65fb-422a-8df3-38287ea78f96",
+  "initiative_slug": "I-20",
+  "assessment": {
+    "current_state": "Waves 1-2 landed ShadowGate, JudgeShadowGate, StewardShadowGate, ShadowGatePort (unwired pgmq I/O port with offline selfTest), and wired JudgeShadowGate into JudgeReportMain (lung-judge-report). Still open in docs/studies/shadow-gates.md: (1) CallProgressReport (spec/LungSpec/CallProgressReport.lean, from plan-I-20-1/2, still absent on main) joining {\"call_progress\": ...} records (CallProgress) with {\"end\": ...} outcomes (providerStall / landed) to measure providerStall drops and false-stuck retry rates; (2) MemoryShadowGate (still waiting on I-12's unlanded MemoryMeasure.lean); (3) wiring ShadowGatePort + StewardShadowGate into lung-steward / PoolQueue (StewardRun.lean / Steward.lean / PoolQueue.lean); (4) an offline process-boundary test for lung-judge-report's shadow_gate JSON output and refusal path; and (5) a CLI/report entrypoint or JudgeShadowGate/CallProgressReport runner wiring ShadowGatePort for continuous evaluation.",
+    "rationale": "Per AGENTS.md (spec-first, branch-by-abstraction with unwired proved modules before wiring per decision 0081, generic/open-source, no hardcoded numeric caps per docs/limits.md, and all state/triggers in Postgres/pgmq per decision 0080), wave 3 factors four small (~150-line), file-disjoint, offline-verifiable items that close the remaining typed comparison (CallProgressReport), add offline process-boundary coverage for the newly wired JudgeShadowGate CLI, and wire StewardShadowGate + ShadowGatePort into lung-queue steward-report and lung-steward without colliding with active waves (I-03, I-08, I-09, I-10, I-11, I-12, I-13, I-15, I-21) or editing lakefile.lean / .land/areas.json: (1) i20-call-progress-report-spec: add unwired spec/LungSpec/CallProgressReport.lean (carrying forward the unstarted CallProgressReport spec) joining CallProgress.Record and JudgeReport.End records on task, computing watched calls, providerStall drops, false-stuck retry rate in permille, and evaluating ShadowGate with callProgressDecisive self-addressed inbox triggers; (2) i20-test-judge-report-gate: add scripts/test_judge_report.sh (offline process-boundary test of lung-judge-report covering baseline report output, LUNG_JUDGE_GATE_FLOORS decisive_promote / futile_uncollected / continue_sampling verdicts with judgeShadowDecisive trigger emission, and zero-floor / malformed JSON exit-2 refusal); (3) i20-wire-steward-shadow-gate: wire LungSpec.StewardShadowGate and Lung.ShadowGatePort into PoolQueue.lean's steward-report path (when LUNG_STEWARD_GATE_FLOORS / LUNG_STEWARD_SHADOW_INBOX are configured, emitting gate verdict & delivering self-addressed stewardShadowDecisive trigger via ShadowGatePort.sendTrigger?); and (4) i20-wire-shadow-gate-steward: wire ShadowGatePort into Lung.Steward / StewardRun.lean so steward wakes can evaluate StewardShadowGate and deliver self-addressed DecisionCard triggers idempotently into pgmq via ShadowGatePort.",
+    "priorities": "P0: (1) i20-call-progress-report-spec (unwired LungSpec.CallProgressReport spec, closing the last missing typed comparison in docs/studies/shadow-gates.md that does not depend on I-12); (2) i20-test-judge-report-gate (offline binary test for lung-judge-report's wired JudgeShadowGate path). P1: (3) i20-wire-steward-shadow-gate (wire StewardShadowGate + ShadowGatePort into PoolQueue.lean steward-report); (4) i20-wire-shadow-gate-steward (wire StewardShadowGate + ShadowGatePort into StewardRun.lean + Steward.lean).",
+    "risks": "Worker sandboxes are offline and cannot connect to Postgres, pgmq, or live judgments.jsonl trails; PoolQueue and Steward wiring must be verified offline via fake psql / Check suites. MemoryShadowGate remains intentionally deferred until I-12 lands spec/LungSpec/MemoryMeasure.lean. Note: scripts/test_judge_report.sh is a new test script (or if tests-map.txt registration is needed, keep it standalone or register cleanly without conflicting with other waves), and i20-wire-steward-shadow-gate / i20-wire-shadow-gate-steward touch disjoint files (PoolQueue.lean vs StewardRun.lean/Steward.lean)."
+  },
+  "items": [
+    {
+      "slug": "i20-call-progress-report-spec",
+      "title": "Shadow gates (I-20): add unwired LungSpec.CallProgressReport spec joining call_progress and end records for providerStall/false-stuck gating",
+      "files": [
+        "spec/LungSpec/CallProgressReport.lean"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i20-test-judge-report-gate",
+      "title": "Shadow gates (I-20): add offline process-boundary test scripts/test_judge_report.sh for lung-judge-report shadow_gate verdicts and triggers",
+      "files": [
+        "scripts/test_judge_report.sh"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i20-wire-steward-shadow-gate",
+      "title": "Shadow gates (I-20): wire StewardShadowGate and ShadowGatePort into PoolQueue steward-report",
+      "files": [
+        "impl/Lung/PoolQueue.lean"
+      ],
+      "deps": [],
+      "priority": 1
+    },
+    {
+      "slug": "i20-wire-shadow-gate-steward",
+      "title": "Shadow gates (I-20): wire StewardShadowGate and ShadowGatePort delivery into StewardRun and Steward",
+      "files": [
+        "spec/LungSpec/StewardRun.lean",
+        "impl/Lung/Steward.lean"
+      ],
+      "deps": [
+        "i20-wire-steward-shadow-gate"
+      ],
+      "priority": 1
+    }
+  ]
+}
