@@ -54,43 +54,12 @@ structure Ctx where
 /-- **The money a run starts with**: nothing spent, no call yet, no extension. -/
 def Ctx.initial : Ctx := ⟨⟨0, 0, 0, false⟩, 0⟩
 
-/-- **One call's usage as the spec reads it**: the prompt and cached tokens and the completion tokens the provider
-reported. The reported cost is handed to `LungSpec.SpendRun.callCost` separately (it is the provider's own number); the
-counts are what the route's prices are applied to when it reported none. `none` — no usage report at all — stays `none`:
-a provider that reported neither a cost nor a token count has priced nothing, and `callCost` makes that `unpriced`
-(`LungSpec.SpendRun.callCost_no_usage`) rather than a zero. A count the provider left out of a report it did make is `0`
-for that arithmetic (it reported the call and not the count). -/
-def usageOf (u : Option VbmLlm.OpenAI.Usage) : Option LungSpec.Spend.Usage :=
-  match u with
-  | none => none
-  | some x =>
-    some { prompt := x.promptTokens.getD 0
-           cached := x.cachedTokens.getD 0
-           completion := x.completionTokens.getD 0
-           reported := none }
+/-- **One call's usage as the spec reads it**: delegates to `LungSpec.SpendCall.usageOf`. -/
+def usageOf (u : Option VbmLlm.OpenAI.Usage) : Option LungSpec.Spend.Usage := LungSpec.SpendCall.usageOf u
 
-/-- **The state a checkpoint's questions are asked about** (`LungSpec.SpendQuestions.stateKeys`): the item's intent (the
-first message of the run, verbatim), what the run has spent and the allowance, as dollars the model reads, and `recent` —
-the last events of the run as text. No code parses `recent`; it is what the judge reads (AGENTS.md: a decision never comes
-from reading prose, and here the prose is the model's to read). -/
+/-- **The state a checkpoint's questions are asked about** (`LungSpec.SpendCall.state`). -/
 def state (intent : String) (spent allowance : Nat) (recent : String) : Json :=
-  Json.mkObj
-    [ (LungSpec.SpendQuestions.taskKey.name, Json.str intent)
-    , (LungSpec.SpendQuestions.spentKey.name, Json.str (LungSpec.Money.toDecimal spent))
-    , (LungSpec.SpendQuestions.allowanceKey.name, Json.str (LungSpec.Money.toDecimal allowance))
-    , (LungSpec.SpendQuestions.recentKey.name, Json.str recent) ]
-
-/-- **The state carries exactly the four keys** `LungSpec.SpendQuestions.stateKeys` names, each with what it says it
-carries: the intent as it was given, and the two amounts as dollars. -/
-theorem state_keys (intent : String) (spent allowance : Nat) (recent : String) :
-    (state intent spent allowance recent).getObjVal? LungSpec.SpendQuestions.taskKey.name = .ok (Json.str intent) ∧
-    (state intent spent allowance recent).getObjVal? LungSpec.SpendQuestions.spentKey.name
-        = .ok (Json.str (LungSpec.Money.toDecimal spent)) ∧
-    (state intent spent allowance recent).getObjVal? LungSpec.SpendQuestions.allowanceKey.name
-        = .ok (Json.str (LungSpec.Money.toDecimal allowance)) ∧
-    (state intent spent allowance recent).getObjVal? LungSpec.SpendQuestions.recentKey.name
-        = .ok (Json.str recent) := by
-  refine ⟨?_, ?_, ?_, ?_⟩ <;> simp [state, SpendQuestions.taskKey, SpendQuestions.spentKey, SpendQuestions.allowanceKey, SpendQuestions.recentKey, Json.mkObj, Json.getObjVal?, SMap.ofList, SMap.insert, SMap.insertEntry, SMap.empty, SMap.get?, SMap.lookup, pure, Except.pure]
+  LungSpec.SpendCall.state intent spent allowance recent
 
 /-- **The two questions a checkpoint asks**: `LungSpec.SpendRun.questions` — `progress` and `success`, each the wording of
 `LungSpec.SpendQuestions`. -/
@@ -138,10 +107,8 @@ the run's own window is the only ceiling (AGENTS.md, `docs/limits.md`), and what
 0032's open question, calibrated on our history and not cut here by a number nobody chose. -/
 def recentText (msgs : Array LungSpec.Stored.Msg) : String := LungSpec.SpendRead.recentText msgs
 
-/-- **The line a stop prints**, once: the harness's own words for the end it is recording, on stderr with the other
-diagnostics (the run's end itself is the journal's typed outcome, `LungSpec.SpendRun.stopOutcome`). -/
-def stopSay (r : LungSpec.Spend.StopReason) : String :=
-  s!"[spend] the run stops: {LungSpec.SpendRun.stopReason r}"
+/-- **The line a stop prints**, once: delegates to `LungSpec.SpendCall.stopSay`. -/
+def stopSay (r : LungSpec.Spend.StopReason) : String := LungSpec.SpendCall.stopSay r
 
 /-- **The item's intent, as a run's own journal holds it**: the text of the first delivery (the commission), whole, or `""`
 when the run's journal holds none (a run with no commission is not a run). A recovered run hands the checkpoint the same

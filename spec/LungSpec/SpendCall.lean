@@ -1,19 +1,91 @@
 import LeanJson.Compat
 import LungSpec.SpendRead
+import VbmLlm.OpenAI.Response
 /-! # LungSpec.SpendCall: what `Lung.Spend.afterReply` decides at a checkpoint, as pure functions (decision 0043, 0047)
 
 `Lung.Spend.afterReply` is the interpreter of the money step: it reads the environment, makes one HTTP call and appends one audit record. What it still chose by itself at a checkpoint is here, as total functions of typed data:
 
+* **One call's usage** (`usageOf`): the prompt, cached and completion token counts the provider reported (`0` for a count left out of a report it did make; `none` when no usage report at all).
+* **The checkpoint state** (`state`): the four-key JSON object (`task`, `spent`, `allowance`, `recent`) handed to the judge.
+* **The line a stop prints** (`stopSay`): the harness's diagnostic line for a typed stop reason.
 * **Whether the call is made** (`callOf`): the substrate's deadline when it fits and is not zero, and `none` otherwise (the call is not made, and the judgement is `failed`, which extends the run). A bound that cannot be had is a typed `none`, never a default number.
 * **The judgements of a reply** (`judgments`): the two answers of a decoded reply; with no reply, the reading of a reply that carries nothing (every question `failed`).
 * **The usage the audit record carries** (`auditUsage`) and **the audit record itself** (`auditRecord`): the set `spend`, the answers, the usage of the reply (none, when no reply) and the hash of the state.
 * **The decision after the answers** (`settle`): the extensions taken and the decision, from the two answers of the set.
 
-Proved, each beside a non-vacuity witness: `callOf_none`, `callOf_zero`, `callOf_some`, `callOf_none_iff`, `judgments_none`, `judgments_some`, `judgments_names`, `auditUsage_none`, `auditUsage_some`, `auditRecord_set`, `auditRecord_hash`, `settle_fst`, `settle_snd`, `settle_empty`, `settle_fuse`.
+Proved, each beside a non-vacuity witness: `usageOf_none`, `usageOf_some`, `state_keys`, `stopSay_eq`, `callOf_none`, `callOf_zero`, `callOf_some`, `callOf_none_iff`, `judgments_none`, `judgments_some`, `judgments_names`, `auditUsage_none`, `auditUsage_some`, `auditRecord_set`, `auditRecord_hash`, `settle_fst`, `settle_snd`, `settle_empty`, `settle_fuse`.
 
 Not proved: that the audit record's content or the judge's answers are right (those are the judge's and `LungSpec.JudgeRun`'s). -/
 namespace LungSpec.SpendCall
 open LeanJson.Compat LungSpec
+
+/-! ## One call's usage, checkpoint state, and stop line -/
+
+/-- **One call's usage as the spec reads it**: the prompt and cached tokens and the completion tokens the provider
+reported. The reported cost is handed to `LungSpec.SpendRun.callCost` separately (it is the provider's own number); the
+counts are what the route's prices are applied to when it reported none. `none` — no usage report at all — stays `none`:
+a provider that reported neither a cost nor a token count has priced nothing, and `callCost` makes that `unpriced`
+(`LungSpec.SpendRun.callCost_no_usage`) rather than a zero. A count the provider left out of a report it did make is `0`
+for that arithmetic (it reported the call and not the count). -/
+def usageOf (u : Option VbmLlm.OpenAI.Usage) : Option Spend.Usage :=
+  match u with
+  | none => none
+  | some x =>
+    some { prompt := x.promptTokens.getD 0
+           cached := x.cachedTokens.getD 0
+           completion := x.completionTokens.getD 0
+           reported := none }
+
+/-- No usage report stays `none`. -/
+theorem usageOf_none : usageOf none = none := rfl
+
+/-- A usage report maps its token counts (with `0` for omitted counts) and leaves `reported` as `none`. -/
+theorem usageOf_some (x : VbmLlm.OpenAI.Usage) :
+    usageOf (some x) = some
+      { prompt := x.promptTokens.getD 0
+        cached := x.cachedTokens.getD 0
+        completion := x.completionTokens.getD 0
+        reported := none } := rfl
+
+example : usageOf none = none ∧
+    usageOf (some ⟨some 10, some 5, none, some 2, none, none⟩) = some ⟨10, 2, 5, none⟩ := ⟨rfl, rfl⟩
+
+/-- **The state a checkpoint's questions are asked about** (`LungSpec.SpendQuestions.stateKeys`): the item's intent (the
+first message of the run, verbatim), what the run has spent and the allowance, as dollars the model reads, and `recent` —
+the last events of the run as text. No code parses `recent`; it is what the judge reads (AGENTS.md: a decision never comes
+from reading prose, and here the prose is the model's to read). -/
+def state (intent : String) (spent allowance : Nat) (recent : String) : Json :=
+  Json.mkObj
+    [ (SpendQuestions.taskKey.name, Json.str intent)
+    , (SpendQuestions.spentKey.name, Json.str (Money.toDecimal spent))
+    , (SpendQuestions.allowanceKey.name, Json.str (Money.toDecimal allowance))
+    , (SpendQuestions.recentKey.name, Json.str recent) ]
+
+/-- **The state carries exactly the four keys** `LungSpec.SpendQuestions.stateKeys` names, each with what it says it
+carries: the intent as it was given, and the two amounts as dollars. -/
+theorem state_keys (intent : String) (spent allowance : Nat) (recent : String) :
+    (state intent spent allowance recent).getObjVal? SpendQuestions.taskKey.name = .ok (Json.str intent) ∧
+    (state intent spent allowance recent).getObjVal? SpendQuestions.spentKey.name
+        = .ok (Json.str (Money.toDecimal spent)) ∧
+    (state intent spent allowance recent).getObjVal? SpendQuestions.allowanceKey.name
+        = .ok (Json.str (Money.toDecimal allowance)) ∧
+    (state intent spent allowance recent).getObjVal? SpendQuestions.recentKey.name
+        = .ok (Json.str recent) := by
+  refine ⟨?_, ?_, ?_, ?_⟩ <;> simp [state, SpendQuestions.taskKey, SpendQuestions.spentKey, SpendQuestions.allowanceKey, SpendQuestions.recentKey, Json.mkObj, Json.getObjVal?, SMap.ofList, SMap.insert, SMap.insertEntry, SMap.empty, SMap.get?, SMap.lookup, pure, Except.pure]
+
+example : (state "fix bug" 0 1000000000000 "user: hi").getObjVal? "task" = .ok (Json.str "fix bug") :=
+  (state_keys "fix bug" 0 1000000000000 "user: hi").1
+
+/-- **The line a stop prints**, once: the harness's own words for the end it is recording, on stderr with the other
+diagnostics (the run's end itself is the journal's typed outcome, `LungSpec.SpendRun.stopOutcome`). -/
+def stopSay (r : Spend.StopReason) : String :=
+  s!"[spend] the run stops: {SpendRun.stopReason r}"
+
+/-- Each stop line carries the spec's `SpendRun.stopReason`. -/
+theorem stopSay_eq (r : Spend.StopReason) :
+    stopSay r = "[spend] the run stops: " ++ SpendRun.stopReason r := rfl
+
+example : stopSay .fuse = "[spend] the run stops: the run reached its fuse: the money ceiling nothing extends (LUNG_FUSE_USD)" := by decide +kernel
 
 /-! ## Whether the call is made -/
 
