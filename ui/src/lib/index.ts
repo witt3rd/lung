@@ -2,7 +2,7 @@
 
 // Core framework shell & primary views
 export { default as UnfoldingCanvas } from "./UnfoldingCanvas.svelte";
-export type { UtilitySection, ZoomLevel } from "./UnfoldingCanvas.svelte";
+export type { UtilitySection, ZoomLevel } from "./gateway";
 export { default as OversightBreadcrumbs } from "./OversightBreadcrumbs.svelte";
 export { default as OversightKpiStrip } from "./OversightKpiStrip.svelte";
 export { default as OversightDrawers } from "./OversightDrawers.svelte";

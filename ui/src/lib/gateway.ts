@@ -2183,10 +2183,11 @@ function decodeGraveyardData(raw: unknown): GraveyardData {
   if (!isObj(raw)) throw new GatewayError(502, "decode_error", "graveyard.v1 data must be object");
   const entries = asArr(raw.entries, "entries").map((entry, idx) => {
     if (!isObj(entry)) throw new GatewayError(502, "decode_error", `entries[${idx}] invalid`);
-    const kind = asStr(entry.kind, `entries[${idx}].kind`);
-    if (kind !== "initiative" && kind !== "decision" && kind !== "incident") {
-      throw new GatewayError(502, "decode_error", `unknown graveyard kind: ${kind}`);
+    const rawKind = asStr(entry.kind, `entries[${idx}].kind`);
+    if (rawKind !== "initiative" && rawKind !== "decision" && rawKind !== "incident") {
+      throw new GatewayError(502, "decode_error", `unknown graveyard kind: ${rawKind}`);
     }
+    const kind: GraveyardKind = rawKind;
     return {
       kind,
       id: asStr(entry.id, `entries[${idx}].id`),
@@ -2978,3 +2979,6 @@ export class GatewayClient {
     return decodeAuthPrincipal(raw.principal, 0);
   }
 }
+
+export type ZoomLevel = "portfolio" | "project" | "initiative" | "work-unit";
+export type UtilitySection = "none" | "queue" | "map" | "decisions" | "graveyard" | "providers" | "users" | "hood";
