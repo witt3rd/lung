@@ -1,0 +1,70 @@
+{
+  "initiative_id": "64e3d2f6-51b9-4263-880b-0726c9aa12e9",
+  "initiative_slug": "I-03",
+  "assessment": {
+    "current_state": "All 6 items from plan-I-03-17.json (PoolQueue.parseStewardGateArgs -> LungSpec.StewardRun.parseStewardShadowGateArgs, JudgeReportMain -> LungSpec.JudgeShadowGate, ProtectedMain -> LungSpec.ProtectedPlan, OrchestrateLander -> LungSpec.OrchestrateLanderRead, OrchestrateTaskAgent -> LungSpec.OrchestrateAgentRead, and TelemetrySpool -> LungSpec.TelemetrySpoolPlan) have landed on main. Current offline ClosureGate measurements across all 11 binaries show: (1) all 11 of 11 binaries are now at 0 deciding mass (0 decidingDefs across the entire repository): lung-agent (67816 unspec, 83.31%), lung-orchestrate (11808 unspec down from floor 12121, 90.96%), lung-dispatch (16755, 85.86%), lung-queue (14192, 93.56%), lung-steward (13390, 91.37%), lung-work (30531, 84.94%), lung-serve (35054, 83.89%), lung-protected (1038 unspec down from floor 1086, 91.44%), lung-judge-report (657, 98.45%), lung-telemetry (2728, 96.51%), and skeleton (2365, 56.58%); (2) two binaries improved below their recorded unspecified-mass floors and are ready to bank: lung-orchestrate (12121 -> 11808, -313 nodes) and lung-protected (1086 -> 1038, -48 nodes); and (3) remaining unverified mass in modules disjoint from active waves includes Lung.ScratchSweepPort (5257 nodes in lung-serve), Lung.ScopePreflight (1722 nodes in lung-work), Lung.HostProfileDb (1517 nodes in lung-work/lung-serve), and Lung.StewardShadow (365 nodes in lung-steward).",
+    "rationale": "With all 11 binaries at 0 deciding mass, the highest-leverage offline G2 work for I-03 is: (1) banking the two newly improved unspecified-mass floors in scripts/scoreboard/ (lung-orchestrate 12121 -> 11808 and lung-protected 1086 -> 1038), noting that exe-bytes floors should be kept or updated only if within/improved; and (2) shrinking unverified mass in impl/ boundary modules that are completely disjoint from all active waves (I-06, I-07, I-08, I-09, I-10, I-11, I-12, I-13, I-15, I-20, I-21): (a) impl/Lung/ScratchSweepPort.lean (5257 unverified nodes in lung-serve: move pure trim/active-PID-state/entryKind/SweepResult accumulation helpers into LungSpec.ScratchSweep); (b) impl/Lung/ScopePreflight.lean (1722 unverified nodes in lung-work: move pure names-command planning/exit-check and key-file formatting helpers into LungSpec.ScopeMinimal); (c) impl/Lung/HostProfileDb.lean (1517 unverified nodes in lung-work and lung-serve: move upsert validation/SQL preparation and hostname-lookup guard into LungSpec.HostProfileDb); and (d) impl/Lung/StewardShadow.lean (365 unverified nodes in lung-steward: move parseRows and error-mapping helpers into LungSpec.StewardShadow). Note: scripts/score parts 1-2/3 live in another repo or are not in this repository (scripts/ has only scripts/scoreboard.sh); all items here are offline Lean/scoreboard improvements verifiable with ClosureGate and Tier 1.",
+    "priorities": "P0: (1) i03-orchestrate-scoreboard-bank (verify ClosureGate and bank lung-orchestrate 12121 -> 11808 in scripts/scoreboard/lung-orchestrate.txt); (2) i03-protected-scoreboard-bank (verify ClosureGate and bank lung-protected 1086 -> 1038 in scripts/scoreboard/lung-protected.txt). P1: (3) i03-scratch-sweep-port-thin-boundary (move ScratchSweepPort pure trim/pid-state/kind/result helpers into LungSpec.ScratchSweep, shrinking 5257 unverified nodes in lung-serve); (4) i03-scope-preflight-thin-boundary (move ScopePreflight pure names-cmd/key-file helpers into LungSpec.ScopeMinimal, shrinking 1722 unverified nodes in lung-work); (5) i03-host-profile-db-thin-boundary (move HostProfileDb upsert validation/SQL prep and host-id lookup guard into LungSpec.HostProfileDb, shrinking 1517 unverified nodes in lung-work/serve); (6) i03-steward-shadow-thin-boundary (move StewardShadow parseRows and error-mapping helpers into LungSpec.StewardShadow, shrinking 365 unverified nodes in lung-steward).",
+    "risks": "Worker sandboxes are offline and cannot connect to Postgres, so all 6 items are offline-verifiable via `lake env lean --run scripts/ClosureGate.lean --module ... --entry ... --show DECIDING`, `lake build`, and `scripts/tier1.sh`. Current executables for lung-orchestrate (8309976 vs floor 8306456) and lung-protected (2844280 vs floor 2843576) are slightly larger due to linked LungSpec initialisers, so the scoreboard-banking items should bank unspecified mass downward while preserving or noting exe-bytes per scripts/scoreboard/ convention. None of the 6 items touch PoolQueue.lean, Steward.lean, Doctor.lean, ServeMain.lean, DispatchTick.lean, WorkMain.lean, CoreMain.lean, Roles.lean, JudgeReportMain.lean, lakefile.lean, .land/areas.json, or substrate/http.c."
+  },
+  "items": [
+    {
+      "slug": "i03-orchestrate-scoreboard-bank",
+      "title": "Scores (I-03): verify ClosureGate and bank improved unspecified-mass floor (12121 -> 11808) in scripts/scoreboard/lung-orchestrate.txt",
+      "files": [
+        "scripts/scoreboard/lung-orchestrate.txt"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i03-protected-scoreboard-bank",
+      "title": "Scores (I-03): verify ClosureGate and bank improved unspecified-mass floor (1086 -> 1038) in scripts/scoreboard/lung-protected.txt",
+      "files": [
+        "scripts/scoreboard/lung-protected.txt"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i03-scratch-sweep-port-thin-boundary",
+      "title": "Scores (I-03): move ScratchSweepPort pure trim/pid-state/kind/result helpers into LungSpec.ScratchSweep (shrink 5257 unverified nodes in lung-serve)",
+      "files": [
+        "spec/LungSpec/ScratchSweep.lean",
+        "impl/Lung/ScratchSweepPort.lean"
+      ],
+      "deps": [],
+      "priority": 1
+    },
+    {
+      "slug": "i03-scope-preflight-thin-boundary",
+      "title": "Scores (I-03): move ScopePreflight pure names-cmd/key-file helpers into LungSpec.ScopeMinimal (shrink 1722 unverified nodes in lung-work)",
+      "files": [
+        "spec/LungSpec/ScopeMinimal.lean",
+        "impl/Lung/ScopePreflight.lean"
+      ],
+      "deps": [],
+      "priority": 1
+    },
+    {
+      "slug": "i03-host-profile-db-thin-boundary",
+      "title": "Scores (I-03): move HostProfileDb upsert validation/SQL prep and host-id lookup guard into LungSpec.HostProfileDb (shrink 1517 unverified nodes in lung-work/serve)",
+      "files": [
+        "spec/LungSpec/HostProfileDb.lean",
+        "impl/Lung/HostProfileDb.lean"
+      ],
+      "deps": [],
+      "priority": 1
+    },
+    {
+      "slug": "i03-steward-shadow-thin-boundary",
+      "title": "Scores (I-03): move StewardShadow parseRows and error-mapping helpers into LungSpec.StewardShadow (shrink 365 unverified nodes in lung-steward)",
+      "files": [
+        "spec/LungSpec/StewardShadow.lean",
+        "impl/Lung/StewardShadow.lean"
+      ],
+      "deps": [],
+      "priority": 1
+    }
+  ]
+}
