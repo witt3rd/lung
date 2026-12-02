@@ -2,6 +2,7 @@ import LungSpec.FlightRecord
 import LungSpec.CallNumbers
 import LungSpec.Outcome
 import LungSpec.Session
+import LungSpec.ProviderSwitch
 /-! # LungSpec.JournalEvents: the journal projected into typed telemetry events (decision 0070 V1, V2, V9; 0054 principle 1)
 
 The journal already records every model call, round end and outcome, but with no correlation field and no per-run sequence (`docs/studies/telemetry-audit`, rows 1 to 4). `project` is the PURE function from a run's context
@@ -9,7 +10,7 @@ The journal already records every model call, round end and outcome, but with no
 `at` the entries' own time (a `usage` record's wall clock; an entry with no time of its own carries the last one, the first the `start`). No clock, no randomness, no text decides anything: an entry is read by its TYPE (`classify`).
 **Nothing calls it** (the wiring is the next item, behind a flag that defaults off).
 
-* A `usage` record is a `modelCall` (`cost` is `null` when the record has no price, NEVER zero: `unpriced_null`); a `gatetime` record is a `gateStep` with its wall ms; a `roundEnd` record is `roundEnded` (numbered by counting round ends); an `outcome` record is `blocked` (its closed kind) or a final `roundEnded` carrying its tag.
+* A `usage` record is a `modelCall` (`cost` is `null` when the record has no price, NEVER zero: `unpriced_null`); a `gatetime` record is a `gateStep` with its wall ms; a `provider_switch` record (`ProviderSwitch.SwitchRecord`) is a `gateStep` (`"provider_switch"`, `0` ms, `exitCode` `0` when `cacheInvalidated` is false or `1` when true, summary `"from->to:reason"`); a `roundEnd` record is `roundEnded` (numbered by counting round ends); an `outcome` record is `blocked` (its closed kind) or a final `roundEnded` carrying its tag.
 * Machine events: `gate_done` is a `gateStep` (`exitCode` `0` on pass, `1` on refusal), `tool_done` is a `toolCall` (carrying its `ToolOutcome` exit code and result size, `0` ms and `"tool"` name until the journal records them), and `llm_failed` is an `infraFailure` (`timedOut` for `.timeout`, `unknown` for other provider classes).
 * Every other entry (a stored text, the header, other machine events, a record of another kind or one that does not read) is a COUNTED `loss 1 "journal:NAME"` (`step_other`): never dropped, never invented (`length_project`). A stored text is not copied (0054 principle 7).
 * Proved: `seq_project` (exactly 1..n), `length_project`, `project_ok` and `project_roundtrip` (well formed, survives `decode (encode e)`), `project_append` and `project_prefix` (a prefix of a journal gives a prefix of the events: a live run is emitted incrementally),
@@ -39,6 +40,7 @@ structure Ctx where
 inductive Seen where
   | usage (c : CallNumbers.Call)
   | gate (ms : Nat)
+  | providerSwitch (r : ProviderSwitch.SwitchRecord)
   | gateDone (pass : Bool) (size : Nat)
   | toolDone (r : ToolResult) (size : Nat)
   | llmFailed (f : ProviderFailure)
@@ -50,16 +52,19 @@ def evName : System.SEvent → String
   | .deliver .. => "deliver" | .llmReply .. => "llm_reply" | .llmFailed _ => "llm_failed" | .toolDone .. => "tool_done"
   | .memoryReply .. => "memory_reply" | .tick _ => "tick" | .gateDone .. => "gate_done" | .cancel => "cancel"
 
-/-- **An entry read by its type** (a `usage` or `gatetime` number, a typed outcome under its record kind, `gate_done`/`tool_done`/`llm_failed` machine events, or the name of what it is). The text of a stored `put` is not read. -/
+/-- **An entry read by its type** (a `usage` or `gatetime` number, a typed `provider_switch` record, a typed outcome under its record kind, `gate_done`/`tool_done`/`llm_failed` machine events, or the name of what it is). The text of a stored `put` is not read. -/
 def classify : Entry → Seen
   | .record k j =>
     match CallNumbers.Rec.ofEntry (.record k j) with
     | some (.call c) => .usage c
     | some (.gate ms) => .gate ms
     | none =>
-      match (LeanJson.Compat.Json.parse j).toOption.bind Outcome.decode with
-      | some o => if k == Session.roundKind then .roundEnd o else if k == "outcome" then .outcome o else .other ("rec:" ++ k)
-      | none => .other ("rec:" ++ k)
+      match ProviderSwitch.SwitchRecord.ofEntry (.record k j) with
+      | some r => .providerSwitch r
+      | none =>
+        match (LeanJson.Compat.Json.parse j).toOption.bind Outcome.decode with
+        | some o => if k == Session.roundKind then .roundEnd o else if k == "outcome" then .outcome o else .other ("rec:" ++ k)
+        | none => .other ("rec:" ++ k)
   | .put .. => .other "put"
   | .header _ => .other "meta"
   | .ev (.gateDone pass _ sz) _ => .gateDone pass sz
@@ -90,6 +95,7 @@ def providerInfraReason : ProviderClass → TelemetryEvent.InfraReason
 def step (c : Ctx) (s : St) : Seen → TKind × St
   | .usage cl => (.modelCall c.model cl.prompt cl.cached cl.completion (cl.pico.map Nat.repr) cl.modelMs, { s with clock := cl.wall })
   | .gate ms => (.gateStep "gate" ms 0 "", s)
+  | .providerSwitch r => (.gateStep ProviderSwitch.switchKind 0 (if r.cacheInvalidated then 1 else 0) (r.fromRef ++ "->" ++ r.toRef ++ ":" ++ r.reason.toString), s)
   | .gateDone pass _ => (.gateStep "gate" 0 (if pass then 0 else 1) "", s)
   | .toolDone r sz => (.toolCall "tool" 0 (toolOutcomeCode r.outcome) sz, s)
   | .llmFailed f => (.infraFailure (providerInfraReason f.cls), s)
@@ -161,7 +167,7 @@ theorem isDecimal_repr (p : Nat) : TelemetryEvent.isDecimal (Nat.repr p) = true 
 theorem costOk_step (c : Ctx) (s : St) (x : Seen) : (step c s x).1.costOk = true := by
   cases x with
   | usage cl => cases h : cl.pico <;> simp [step, h, TelemetryEvent.Kind.costOk, isDecimal_repr]
-  | gate _ | gateDone _ _ | toolDone _ _ | llmFailed _ => simp [step, TelemetryEvent.Kind.costOk]
+  | gate _ | providerSwitch _ | gateDone _ _ | toolDone _ _ | llmFailed _ => simp [step, TelemetryEvent.Kind.costOk]
   | roundEnd o => simp [step, TelemetryEvent.Kind.costOk]
   | outcome o => cases o <;> simp [step, TelemetryEvent.Kind.costOk]
   | other n => simp [step, TelemetryEvent.Kind.costOk]
@@ -218,7 +224,7 @@ theorem project_isPrefix (c : Ctx) (es fs : List Entry) : project c es <+: proje
 theorem clock_step (c : Ctx) (s : St) (x : Seen) : (step c s x).2.clock = s.clock ∨ ∃ cl, x = .usage cl ∧ (step c s x).2.clock = cl.wall := by
   cases x with
   | usage cl => exact Or.inr ⟨cl, rfl, rfl⟩
-  | gate _ | gateDone _ _ | toolDone _ _ | llmFailed _ => exact Or.inl rfl
+  | gate _ | providerSwitch _ | gateDone _ _ | toolDone _ _ | llmFailed _ => exact Or.inl rfl
   | roundEnd o => exact Or.inl rfl
   | outcome o => cases o <;> exact Or.inl rfl
   | other n => exact Or.inl rfl
@@ -321,7 +327,7 @@ theorem costs_go (c : Ctx) : ∀ (xs : List Seen) (n : Nat) (s : St),
     have ih := costs_go c xs (n + 1) (step c s x).2
     cases x with
     | usage cl => simp only [costsOf, go, mk, step, List.filterMap_cons] at ih ⊢; rw [ih]
-    | gate _ | gateDone _ _ | toolDone _ _ | llmFailed _ => simp only [costsOf, go, mk, step, List.filterMap_cons] at ih ⊢; rw [ih]
+    | gate _ | providerSwitch _ | gateDone _ _ | toolDone _ _ | llmFailed _ => simp only [costsOf, go, mk, step, List.filterMap_cons] at ih ⊢; rw [ih]
     | roundEnd o => simp only [costsOf, go, mk, step, List.filterMap_cons] at ih ⊢; rw [ih]
     | outcome o => cases o <;> simp only [costsOf, go, mk, step, List.filterMap_cons] at ih ⊢ <;> rw [ih]
     | other n' => simp only [costsOf, go, mk, step, List.filterMap_cons] at ih ⊢; rw [ih]
@@ -402,6 +408,25 @@ example : (step ctx0 ⟨0, 0⟩ (.gate 5000)).1 = .gateStep "gate" 5000 0 "" := 
 
 example : ∀ e ∈ project ctx0 [CallNumbers.Rec.toEntry (.gate 5000), .ev (.gateDone true 0 0) none,
     .ev (.toolDone ⟨1, .ok 23⟩ 4 23) none, .ev (.llmFailed ⟨.timeout, none⟩) none],
+    TelemetryEvent.decode (TelemetryEvent.encode e) = .ok e := project_roundtrip _ ctx0_ok _
+
+/-- `provider_switch` records project to typed `gateStep` events with cache-invalidation exit code and round-trip; malformed `provider_switch` records remain counted losses. -/
+private def switchRec0 : ProviderSwitch.SwitchRecord :=
+  { fromRef := "primary-sub", toRef := "fallback-api", reason := .persistentFailure .quota, cacheInvalidated := true }
+
+private def switchRec1 : ProviderSwitch.SwitchRecord :=
+  { fromRef := "primary-sub", toRef := "fallback-api", reason := .allowanceBelowFloor, cacheInvalidated := false }
+
+example : (step ctx0 ⟨0, 0⟩ (.providerSwitch switchRec0)).1 =
+    .gateStep "provider_switch" 0 1 "primary-sub->fallback-api:quota" := rfl
+
+example : (step ctx0 ⟨0, 0⟩ (.providerSwitch switchRec1)).1 =
+    .gateStep "provider_switch" 0 0 "primary-sub->fallback-api:allowance_below_floor" := rfl
+
+example : (project ctx0 [.record "provider_switch" "not-json"]).map (·.kind) =
+    [.loss 1 "journal:rec:provider_switch"] := by native_decide
+
+example : ∀ e ∈ project ctx0 [ProviderSwitch.SwitchRecord.toEntry switchRec0, ProviderSwitch.SwitchRecord.toEntry switchRec1],
     TelemetryEvent.decode (TelemetryEvent.encode e) = .ok e := project_roundtrip _ ctx0_ok _
 
 end LungSpec.JournalEvents
