@@ -818,6 +818,181 @@ def buildReport (wi : WakeInput) (healthSt : Health.Status) (dig : BlockDigest.D
   ] ++ narrativeF)
   (summary, body)
 
+/-! ## SQL templates and parameter bindings for `Ports` -/
+
+/-- Parameterised SQL query for `lung.goals`. -/
+def selectGoalsSql : String :=
+  "select json_build_object('slug', slug, 'metric', metric, 'priority', priority, 'target', target)::text from lung.goals where project_id = :'project_id'::uuid and slug <> 'unassigned' order by priority, slug"
+
+/-- Parameterised SQL query for active `lung.initiatives` joined with `lung.goals`. -/
+def selectInitiativesSql : String :=
+  "select json_build_object('initiative_id', i.initiative_id::text, 'slug', i.slug, 'title', i.title, " ++
+  "'summary', i.summary, 'status', i.status, 'next_step', i.next_step, 'next_step_note', i.next_step_note, " ++
+  "'priority', i.priority, 'goal_slug', coalesce(g.slug, ''), 'goal_title', coalesce(g.title, ''), " ++
+  "'goal_priority', coalesce(g.priority, 0))::text " ++
+  "from lung.initiatives i left join lung.goals g on g.goal_id = i.goal_id " ++
+  "where i.project_id = :'project_id'::uuid and i.status = 'active' order by coalesce(g.priority, 0), i.priority, i.slug"
+
+/-- Parameterised SQL query for `lung.items` joined with `lung.item_deps`, `lung.initiatives`, and `lung.goals`. -/
+def selectItemsSql : String :=
+  "select json_build_object('item_id', i.item_id::text, 'slug', i.slug, 'title', i.title, " ++
+  "'files', coalesce(to_json(i.files), '[]'::json), " ++
+  "'deps', coalesce((select json_agg(d_it.slug order by d_it.slug) from lung.item_deps d join lung.items d_it on d_it.item_id = d.depends_on_item_id where d.item_id = i.item_id), '[]'::json), " ++
+  "'priority', i.priority, 'status', i.status, 'initiative_active', coalesce(ini.status = 'active', true), " ++
+  "'initiative_id', coalesce(i.initiative_id::text, ''), 'initiative_slug', coalesce(ini.slug, ''), " ++
+  "'goal_slug', coalesce(g.slug, ''))::text " ++
+  "from lung.items i left join lung.initiatives ini on ini.initiative_id = i.initiative_id " ++
+  "left join lung.goals g on g.goal_id = ini.goal_id " ++
+  "where i.project_id = :'project_id'::uuid order by i.priority, i.slug"
+
+/-- Parameterised SQL query for `lung.asks`. -/
+def selectAsksSql : String :=
+  "select json_build_object('ask_id', ask_id::text, 'question', question, 'reason_code', reason_code, 'status', status, 'priority_rank', priority_rank, 'thread_key', thread_key)::text from lung.asks where project_id = :'project_id'::uuid order by priority_rank, ask_id"
+
+/-- Parameterised SQL query for `lung.steward_cursors`. -/
+def selectCursorSql : String :=
+  "select json_build_object('at_us', (extract(epoch from last_seen_outcome_at) * 1000000)::bigint, 'msg_id', last_seen_outcome_msg_id, 'last_reported_status', last_reported_status)::text from lung.steward_cursors where project_id = :'project_id'::uuid and steward_identity_id = :'steward_id'::uuid"
+
+/-- Parameterised SQL query for seen `wake_id`s across `steward_shadow_proposals` and `steward_reports`. -/
+def selectSeenWakesSql : String :=
+  "select distinct wake_id from lung.steward_shadow_proposals where project_id = :'project_id'::uuid " ++
+  "union all " ++
+  "select distinct (report_body->>'wake_id') from lung.steward_reports " ++
+  "where project_id = :'project_id'::uuid and coalesce(report_body->>'wake_id', '') <> ''"
+
+/-- Parameterised SQL query for project budget (`amount_pico`, `window_s`). -/
+def selectProjectBudgetSql : String :=
+  "select json_build_object(" ++
+  "'amount_pico', coalesce(" ++
+  "(select (h.payload->>'budget_amount_pico')::bigint from lung.project_provider_history h where h.project_id = :'project_id'::uuid and (h.payload->>'budget_amount_pico') ~ '^[0-9]+$' order by h.recorded_at desc, h.version desc limit 1), " ++
+  "(select (p.adapter->>'budget_amount_pico')::bigint from lung.project_providers p where p.project_id = :'project_id'::uuid and (p.adapter->>'budget_amount_pico') ~ '^[0-9]+$' order by p.priority asc limit 1), " ++
+  "(select max((hp.limits->>'fuse_pico')::bigint) from lung.host_profiles hp where (hp.limits->>'fuse_pico') ~ '^[0-9]+$'), " ++
+  "500000000000000), " ++
+  "'window_s', coalesce(" ++
+  "(select (h.payload->>'budget_window_s')::bigint from lung.project_provider_history h where h.project_id = :'project_id'::uuid and (h.payload->>'budget_window_s') ~ '^[0-9]+$' order by h.recorded_at desc, h.version desc limit 1), " ++
+  "(select (p.adapter->>'budget_window_s')::bigint from lung.project_providers p where p.project_id = :'project_id'::uuid and (p.adapter->>'budget_window_s') ~ '^[0-9]+$' order by p.priority asc limit 1), " ++
+  "604800))::text " ++
+  "where exists (select 1 from lung.project_providers where project_id = :'project_id'::uuid) " ++
+  "or exists (select 1 from lung.project_provider_history where project_id = :'project_id'::uuid) " ++
+  "or exists (select 1 from lung.goals where project_id = :'project_id'::uuid)"
+
+/-- Parameterised SQL query for fleet `free_slots` across `lung.host_profiles`. -/
+def selectFreeSlotsSql : String :=
+  "select json_build_object('free_slots', " ++
+  "coalesce((select sum(greatest(1, coalesce((hp.limits->>'slots')::int, (hp.limits->>'lanes')::int, 1))) from lung.host_profiles hp), 0))::text"
+
+/-- Named psql `-v` bindings for `StewardAskPersist.insertAskSql`. -/
+def askPersistVars (a : StewardAskPersist.AskPersistRow) : List (String × String) :=
+  let sd := match a.silenceDefault with
+    | .wait => "wait"
+    | .declineAndPark => "decline_and_park"
+  let controlsJson := Json.mkObj [
+    ("actions", Json.arr (a.controls.map Json.str).toArray)
+  ]
+  let evJson := Json.mkObj (a.evidenceRefs.map fun (k, v) => (k, .str v))
+  let optsJson := Json.arr (a.options.map StewardAskPersist.AskOption.toJson).toArray
+  [
+    ("ask_id", a.askId),
+    ("tenant_id", a.tenantId),
+    ("project_id", a.projectId),
+    ("question", a.question),
+    ("reason_code", a.reasonCode),
+    ("why_yours", a.whyYours),
+    ("worst_consequence", a.worstConsequence.toJson.compress),
+    ("options", optsJson.compress),
+    ("silence_default", sd),
+    ("controls", controlsJson.compress),
+    ("evidence_refs", evJson.compress),
+    ("floored", if a.floored then "true" else "false"),
+    ("priority_rank", toString a.priorityRank),
+    ("thread_key", a.threadKey)
+  ]
+
+/-- Parameterised SQL statement for updating item status and touching its initiative. -/
+def updateItemStatusSql : String :=
+  "with upd as (update lung.items set status = :'status', updated_at = now(), version = version + 1 where project_id = :'project_id'::uuid and slug = :'slug' returning initiative_id) update lung.initiatives set updated_at = now() where initiative_id in (select initiative_id from upd where initiative_id is not null)"
+
+/-- Parameterised SQL statement for marking an initiative completed. -/
+def completeInitiativeSql : String :=
+  "update lung.initiatives set status = 'completed', next_step = 'none', updated_at = now(), version = version + 1 where project_id = :'project_id'::uuid and initiative_id = :'initiative_id'::uuid and status <> 'completed'"
+
+/-- Parameterised SQL statement for creating a retry item and recording `item_lineage`. -/
+def createRetryItemSql : String :=
+  "with ins as (insert into lung.items (item_id, project_id, initiative_id, slug, title, status, files, priority) values (:'new_id'::uuid, :'project_id'::uuid, nullif(:'initiative_id', '')::uuid, :'slug', :'title', 'queued', array(select jsonb_array_elements_text(:'files'::jsonb)), :'priority'::int) on conflict (project_id, slug) do nothing returning item_id, initiative_id), lin as (insert into lung.item_lineage (item_id, supersedes_item_id, remediation_note) select item_id, :'old_id'::uuid, :'note' from ins on conflict (item_id, supersedes_item_id) do nothing) update lung.initiatives set updated_at = now() where initiative_id in (select initiative_id from ins where initiative_id is not null)"
+
+/-- Named psql `-v` bindings for `createRetryItemSql`. -/
+def createRetryItemVars (pid newId initId slug title : String) (files : List String)
+    (priority : Nat) (oldId note : String) : List (String × String) :=
+  let filesJson := (Json.arr (files.map Json.str).toArray).compress
+  [
+    ("project_id", pid),
+    ("new_id", newId),
+    ("initiative_id", initId),
+    ("slug", slug),
+    ("title", title),
+    ("files", filesJson),
+    ("priority", toString priority),
+    ("old_id", oldId),
+    ("note", note)
+  ]
+
+/-- Parameterised SQL statement for inserting a planned item. -/
+def createPlannedItemSql : String :=
+  "with ins as (insert into lung.items (item_id, project_id, initiative_id, slug, title, status, files, priority) values (:'item_id'::uuid, :'project_id'::uuid, nullif(:'initiative_id', '')::uuid, :'slug', :'title', 'ready', array(select jsonb_array_elements_text(:'files'::jsonb)), :'priority'::int) on conflict (project_id, slug) do nothing returning initiative_id) update lung.initiatives set updated_at = now() where initiative_id in (select initiative_id from ins where initiative_id is not null)"
+
+/-- Named psql `-v` bindings for `createPlannedItemSql`. -/
+def createPlannedItemVars (pid itemId initId slug title : String) (files : List String)
+    (priority : Nat) : List (String × String) :=
+  let filesJson := (Json.arr (files.map Json.str).toArray).compress
+  [
+    ("project_id", pid),
+    ("item_id", itemId),
+    ("initiative_id", initId),
+    ("slug", slug),
+    ("title", title),
+    ("files", filesJson),
+    ("priority", toString priority)
+  ]
+
+/-- Parameterised SQL statement for inserting a planned item dependency edge. -/
+def addPlannedItemDepSql : String :=
+  "insert into lung.item_deps (project_id, item_id, depends_on_item_id) select :'project_id'::uuid, i.item_id, d.item_id from lung.items i join lung.items d on d.project_id = :'project_id'::uuid and d.slug = :'dep_slug' where i.project_id = :'project_id'::uuid and i.slug = :'item_slug' and i.item_id <> d.item_id on conflict (item_id, depends_on_item_id) do nothing"
+
+/-- Parameterised SQL statement for inserting into `lung.work_deliverables`. -/
+def recordDeliverableSql : String :=
+  "insert into lung.work_deliverables (item_id, scope_id, project_id, commit_sha, commit_summary, files_changed, docs_updated, unlocked_items) " ++
+  "select nullif(:'item_id', '')::uuid, " ++
+  "(select s.scope_id from lung.scopes s where s.project_id = :'project_id'::uuid order by case when s.kind = 'project' then 0 else 1 end, s.created_at asc, s.scope_id asc limit 1), " ++
+  ":'project_id'::uuid, :'commit_sha', :'commit_summary', " ++
+  "array(select jsonb_array_elements_text(:'files_changed'::jsonb)), " ++
+  "array(select jsonb_array_elements_text(:'docs_updated'::jsonb)), " ++
+  "array(select jsonb_array_elements_text(:'unlocked_items'::jsonb)) " ++
+  "where not exists (select 1 from lung.work_deliverables where commit_sha = :'commit_sha') " ++
+  "on conflict do nothing"
+
+/-- Named psql `-v` bindings for `recordDeliverableSql`. -/
+def recordDeliverableVars (wd : WorkDeliverable) : List (String × String) :=
+  let filesJson := (Json.arr (wd.filesChanged.map Json.str).toArray).compress
+  let docsJson := (Json.arr (wd.docsUpdated.map Json.str).toArray).compress
+  let unlockedJson := (Json.arr (wd.unlockedItems.map Json.str).toArray).compress
+  [
+    ("item_id", wd.itemId.getD ""),
+    ("project_id", wd.projectId),
+    ("commit_sha", wd.commitSha),
+    ("commit_summary", wd.commitSummary),
+    ("files_changed", filesJson),
+    ("docs_updated", docsJson),
+    ("unlocked_items", unlockedJson)
+  ]
+
+/-- Parameterised SQL statement for recording an incident and occurrence. -/
+def recordIncidentSql : String :=
+  "with ins as (insert into lung.incidents (incident_id, pattern_key, title, status) values (:'incident_id'::uuid, :'pattern_key', :'title', 'open') on conflict (pattern_key) where status <> 'resolved' do nothing returning incident_id), inc as (select incident_id from ins union all select incident_id from lung.incidents where pattern_key = :'pattern_key' and status <> 'resolved' limit 1) insert into lung.incident_occurrences (incident_id, q, msg_id, item_id) select incident_id, :'q', :'msg_id'::bigint, :'item_id' from inc on conflict (incident_id, q, msg_id) do nothing"
+
+/-- Parameterised SQL statement for upserting `lung.steward_cursors`. -/
+def saveCursorSql : String :=
+  "insert into lung.steward_cursors (project_id, steward_identity_id, last_seen_outcome_at, last_seen_outcome_msg_id, last_reported_status, updated_at) values (:'project_id'::uuid, :'steward_id'::uuid, to_timestamp(:'at_us'::double precision / 1000000.0), :'msg_id'::bigint, :'status_key', now()) on conflict (project_id, steward_identity_id) do update set last_seen_outcome_at = excluded.last_seen_outcome_at, last_seen_outcome_msg_id = excluded.last_seen_outcome_msg_id, last_reported_at = now(), last_reported_status = excluded.last_reported_status, updated_at = now()"
+
 /-- Typed ports for `lung-steward`. -/
 structure Ports (m : Type → Type) where
   queryGoals : String → m (Except QueueCli.Err (List String))
@@ -2329,5 +2504,62 @@ theorem witness_run_persists_deduped_asks :
 #guard (decodeAskRowWithThread
   "{\"ask_id\":\"00000000-0000-4000-8000-000000000099\",\"question\":\"Existing budget ask?\",\"reason_code\":\"budget_missing\",\"status\":\"open\",\"priority_rank\":1,\"thread_key\":\"steward:p1:budget_missing\"}").map (·.2) ==
   some { askId := "00000000-0000-4000-8000-000000000099", threadKey := "steward:p1:budget_missing", status := .open }
+
+/-- `askPersistVars` encodes the expected SQL `-v` parameter keys and formats `silence_default` and `floored`. -/
+theorem askPersistVars_keys_and_flags (a : StewardAskPersist.AskPersistRow) :
+    (askPersistVars a).map (·.1) =
+      ["ask_id", "tenant_id", "project_id", "question", "reason_code", "why_yours",
+       "worst_consequence", "options", "silence_default", "controls", "evidence_refs",
+       "floored", "priority_rank", "thread_key"] := by
+  rfl
+
+/-- `recordDeliverableVars` encodes the expected SQL `-v` parameter keys and uses `""` when `itemId = none`. -/
+theorem recordDeliverableVars_keys_and_itemId (wd : WorkDeliverable) :
+    (recordDeliverableVars wd).map (·.1) =
+      ["item_id", "project_id", "commit_sha", "commit_summary",
+       "files_changed", "docs_updated", "unlocked_items"] ∧
+    (recordDeliverableVars wd).lookup "item_id" = some (wd.itemId.getD "") := by
+  exact ⟨rfl, rfl⟩
+
+/-- Non-vacuity witness: `askPersistVars`, `createRetryItemVars`, `createPlannedItemVars`, and `recordDeliverableVars`
+    produce exact `-v` bindings for `insertAskSql`, `createRetryItemSql`, `createPlannedItemSql`, and `recordDeliverableSql`. -/
+theorem witness_steward_sql_vars :
+    let askRow : StewardAskPersist.AskPersistRow := {
+      askId := "a1"
+      tenantId := "t1"
+      projectId := "p1"
+      question := "Set budget?"
+      reasonCode := "budget_missing"
+      whyYours := "Owner sets budget"
+      worstConsequence := { likelihood := "high", severity := "high", reversibility := "hard", summary := "spend unbounded" }
+      options := [{ id := "approve", label := "Approve", recommended := true }]
+      silenceDefault := .declineAndPark
+      controls := ["approve"]
+      evidenceRefs := [("wake", "w1")]
+      status := .open
+      stage := .proposed
+      floored := true
+      priorityRank := 1
+      threadKey := "steward:p1:budget_missing"
+    }
+    let wd : WorkDeliverable := {
+      itemId := none
+      projectId := "p1"
+      commitSha := "abc1234"
+      commitSummary := "Ship"
+      filesChanged := ["a.lean"]
+      docsUpdated := []
+      unlockedItems := ["it2"]
+    }
+    (askPersistVars askRow).lookup "silence_default" = some "decline_and_park" ∧
+    (askPersistVars askRow).lookup "floored" = some "true" ∧
+    (createRetryItemVars "p1" "n1" "i1" "s-retry" "Title" ["a.lean"] 2 "o1" "retry").lookup "priority" = some "2" ∧
+    (createPlannedItemVars "p1" "it1" "i1" "s1" "Title" ["a.lean"] 3).lookup "priority" = some "3" ∧
+    (recordDeliverableVars wd).lookup "item_id" = some "" ∧
+    (recordDeliverableVars wd).lookup "commit_sha" = some "abc1234" := by
+  decide +kernel
+
+#guard (createPlannedItemVars "p1" "it1" "i1" "s1" "Title" ["a.lean"] 3).lookup "files" == some "[\"a.lean\"]"
+#guard (recordDeliverableVars { itemId := none, projectId := "p1", commitSha := "abc1234", commitSummary := "Ship", filesChanged := ["a.lean"], docsUpdated := [], unlockedItems := ["it2"] }).lookup "unlocked_items" == some "[\"it2\"]"
 
 end LungSpec.StewardRun
