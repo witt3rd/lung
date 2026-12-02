@@ -31,12 +31,21 @@ fail() {
 mkdir -p "$T/bin" "$T/state"
 
 # Build Lung.OnboardExe and link a temporary `lung-onboard` binary (unwired in lakefile.lean, so Tier 1's build-all leaves no .lake/build/bin/lung-onboard)
-lake build Lung.OnboardExe:c.o.export Lung.OnboardMain:c.o.export Lung.Onboard:c.o.export Lung.CloudProbe:c.o.export LungSpec.CloudProbe:c.o.export LungSpec.ServiceDecl:c.o.export LungSpec.ProviderProfile:c.o.export LungSpec.HostProfileDb:c.o.export > "$T/build.out" 2> "$T/err" || { cat "$T/build.out" >&2; fail "lake build Lung.OnboardExe failed"; }
-grep -vE '/Lung/Check\.c\.o' .lake/build/bin/lung-check.rsp > "$T/link.rsp"
-{
-  printf '"%s"\n' "$PWD/.lake/build/ir/Lung/OnboardExe.c.o.export"
-  cat "$T/link.rsp"
-} > "$T/link2.rsp"
+lake build Lung.OnboardExe:c.o.export > "$T/build.out" 2> "$T/err" || { cat "$T/build.out" >&2; fail "lake build Lung.OnboardExe:c.o.export failed"; }
+# Rewrite any foreign worktree prefix in lung-check.rsp (from warm-cache seeding) to $PWD, and drop Lung/Check.c.o
+python3 - "$PWD" .lake/build/bin/lung-check.rsp "$PWD/.lake/build/ir/Lung/OnboardExe.c.o.export" "$T/link2.rsp" <<'PY'
+import re, sys
+pwd, rsp_path, exe_obj, out_path = sys.argv[1:]
+out = [f'"{exe_obj}"']
+for line in open(rsp_path):
+    s = line.rstrip('\n')
+    if '/Lung/Check.c.o' in s:
+        continue
+    s = re.sub(r'^"[^"]+?(/(\.lake|vendor)/)', f'"{pwd}\\1', s)
+    out.append(s)
+with open(out_path, 'w') as f:
+    f.write('\n'.join(out) + '\n')
+PY
 leanc -Wl,--allow-multiple-definition -o "$T/lung-onboard" @"$T/link2.rsp" > "$T/link.out" 2> "$T/err" || { cat "$T/link.out" >&2; fail "leanc link of lung-onboard failed"; }
 
 # Fake psql script
