@@ -853,19 +853,18 @@
     {/if}
 
     {#if todayData && todayData.self_healing.length > 0}
-      <details class="story-disclosure">
-        <summary class="story-disclosure-summary">
-          <span><strong>System Self-Healing</strong> · {todayData.self_healing.length} recent cases handled automatically</span>
-          <span class="muted">Click to inspect</span>
+      <details class="panel story-disclosure" aria-label="Self-healing narrative cases">
+        <summary class="story-disclosure-head">
+          <span>
+            <strong>System Self-Healing</strong>
+            <span class="muted"> · {todayData.self_healing.length} recent cases handled automatically</span>
+          </span>
+          <span class="badge insight">{todayData.self_healing.length} cases</span>
         </summary>
-        <section class="panel" aria-label="Self-healing narrative cases">
-          <div class="panel-head">
-            <div>
-              <h2>Self-Healing Cases</h2>
-              <p class="muted">Symptom → Root Cause → Action → Prevention. Click any case to inspect full narrative.</p>
-            </div>
-            <span class="badge insight">{todayData.self_healing.length} cases</span>
-          </div>
+        <div class="story-disclosure-body">
+          <p class="muted" style="margin: 0 0 10px; font-size: 12px;">
+            Symptom → Root Cause → Action → Prevention. Click any case to inspect full narrative.
+          </p>
           <ul class="attention-list">
             {#each todayData.self_healing as entry (entry.kind === "incident" ? `inc:${entry.incident_id}` : `rem:${entry.item_id}:${entry.at}`)}
               <li>
@@ -879,7 +878,7 @@
               </li>
             {/each}
           </ul>
-        </section>
+        </div>
       </details>
     {/if}
 
@@ -1215,5 +1214,22 @@
   }
   .story-disclosure-summary:hover {
     border-color: var(--lung-border-strong);
+  }
+  .story-disclosure-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    cursor: pointer;
+    list-style: none;
+    outline: none;
+  }
+  .story-disclosure-head::-webkit-details-marker {
+    display: none;
+  }
+  .story-disclosure-body {
+    margin-top: 12px;
+    padding-top: 12px;
+    border-top: 1px solid var(--lung-border);
   }
 </style>
