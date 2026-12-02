@@ -220,6 +220,17 @@ def decodeText (text : String) : Except Failure Decoded := decodeParsed (Json.pa
 /-- Where the typed trace of a run is kept. -/
 def tracePath (scratch : String) : String := s!"{scratch}/trace.jsonl"
 
+/-- Where the agent's own home directory (holding its key material, if any) lives under `scratch`. -/
+def agentKeyHome (scratch : String) : String := s!"{scratch}/home"
+
+/-- The parent directory of a judge trail path, defaulting to `"."` when the path has no directory component. -/
+def trailDir (path : String) : System.FilePath :=
+  (System.FilePath.mk path).parent.getD "."
+
+/-- The one end record line as UTF-8 bytes (`LungSpec.JudgeRound.endJson` compressed with a trailing newline). -/
+def endLineBytes (endJson : Json) : ByteArray :=
+  (endJson.compress ++ "\n").toUTF8
+
 /-- A run that was driven to its end exits 0 whatever its outcome: the outcome is in the report line, which is what the caller reads (a failed start is `Failure.exitCode`). -/
 def runExit : UInt32 := 0
 
@@ -418,6 +429,15 @@ theorem unreadable_text (p : String) : (Failure.unreadable p).text = s!"lung-orc
 /-- The trace is beside the run's evidence. -/
 theorem tracePath_eq (scratch : String) : tracePath scratch = s!"{scratch}/trace.jsonl" := rfl
 
+/-- The agent's key home is `SCRATCH/home`. -/
+theorem agentKeyHome_eq (scratch : String) : agentKeyHome scratch = s!"{scratch}/home" := rfl
+
+/-- A trail path with a directory component uses its parent; a bare filename uses `"."`. -/
+theorem trailDir_eq (path : String) : trailDir path = (System.FilePath.mk path).parent.getD "." := rfl
+
+/-- The end record line is the compact JSON followed by a newline, encoded as UTF-8. -/
+theorem endLineBytes_eq (endJson : Json) : endLineBytes endJson = (endJson.compress ++ "\n").toUTF8 := rfl
+
 /-- A worktree that is a directory is prepared. -/
 theorem prepareEvent_dir (w : String) : match prepareEvent w true with | .preparedOk => True | _ => False := by
   simp [prepareEvent]
@@ -590,6 +610,9 @@ example : runExit = 0 := rfl
 
 example : specPath ["a.json"] = .ok "a.json" := rfl
 example : specPath [] = .error .usage := rfl
+example : agentKeyHome "/s" = "/s/home" := rfl
+example : trailDir "/a/b/trail.jsonl" = (System.FilePath.mk "/a/b/trail.jsonl").parent.getD "." := rfl
+example : endLineBytes Json.null = (Json.null.compress ++ "\n").toUTF8 := rfl
 example : prepareEvent "/w" true matches .preparedOk := rfl
 example : externalEvent (some 10) 10 matches some .deadline := rfl
 example : externalEvent (some 10) 9 matches none := rfl
