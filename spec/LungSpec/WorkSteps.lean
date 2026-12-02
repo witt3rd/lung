@@ -9,6 +9,7 @@ import LungSpec.ProviderResolve
 import LungSpec.ProviderReaders
 import LungSpec.ProviderLaunch
 import LungSpec.ProviderEnv
+import LungSpec.BrokerMint
 /-! # WorkSteps: what `lung-work` asks of the spec between its effects (decision 0043, slice 5; decision 0047, second pass)
 
 `Lung.WorkMain.run` is an interpreter of a plan: each setup step is an effect (a process, a file), its exit code goes through the spec, and the spec says what comes next. This module is the part of
@@ -224,6 +225,58 @@ theorem routerAnswer_obj (out : String) (j : Json) (h : routerAnswer out = some 
 def routerFile (item : Json) : Json :=
   Json.mkObj [("intent", Json.str ((strKey item "intent").getD "")), ("route_class", (WorkRun.member item "route_class").getD Json.null),
               ("route_reasoning", (WorkRun.member item "route_reasoning").getD Json.null)]
+
+/-- Lookup a `.broker` credential binding `(endpoint, identity)` for `project` in `HostFacts`. -/
+def brokerBindingFor (project : String) (host : HostCredentials.HostFacts) : Option (String × String) :=
+  host.credentials.findSome? fun b =>
+    if b.project == project then
+      match b.kind with
+      | .broker endpoint identity => some (endpoint, identity)
+      | _ => none
+    else none
+
+theorem brokerBindingFor_empty (project : String) (repos : List String) (dl : Option (List String)) :
+    brokerBindingFor project { repos := repos, defaultLauncher := dl, credentials := [] } = none := rfl
+
+example : brokerBindingFor "p"
+    { repos := ["p"], defaultLauncher := none, credentials := [⟨"b1", "p", .broker "http://b" "w1"⟩] } =
+    some ("http://b", "w1") := by decide
+
+/-- **How `askRouter` launches `lung-agent route`** (decision 0070: zero Doppler in cloud):
+when `project` has a `.broker` binding on the host, runs `lungBin` directly (no `default_launcher` wrapper);
+otherwise wraps with `default_launcher` when present, or runs `lungBin` directly. -/
+def routerLaunchOf (profJson : Json) (project lungBin file : String) : String × List String :=
+  match ProviderReaders.hostFactsOf profJson with
+  | .ok host =>
+    match brokerBindingFor project host with
+    | some _ => (lungBin, ["route", file])
+    | none =>
+      match host.defaultLauncher with
+      | some (lcmd :: largs) => (lcmd, largs ++ [lungBin, "route", file])
+      | _ => (lungBin, ["route", file])
+  | .error _ => (lungBin, ["route", file])
+
+theorem routerLaunchOf_broker_direct (profJson : Json) (project lungBin file : String)
+    (host : HostCredentials.HostFacts) (ep id : String)
+    (hh : ProviderReaders.hostFactsOf profJson = .ok host)
+    (hb : brokerBindingFor project host = some (ep, id)) :
+    routerLaunchOf profJson project lungBin file = (lungBin, ["route", file]) := by
+  simp [routerLaunchOf, hh, hb]
+
+theorem routerLaunchOf_default_launcher (profJson : Json) (project lungBin file : String)
+    (host : HostCredentials.HostFacts) (lcmd : String) (largs : List String)
+    (hh : ProviderReaders.hostFactsOf profJson = .ok host)
+    (hnb : brokerBindingFor project host = none)
+    (hdl : host.defaultLauncher = some (lcmd :: largs)) :
+    routerLaunchOf profJson project lungBin file = (lcmd, largs ++ [lungBin, "route", file]) := by
+  simp [routerLaunchOf, hh, hnb, hdl]
+
+example : routerLaunchOf
+    (Json.mkObj [("repos", Json.arr #[Json.str "p"]),
+                 ("default_launcher", Json.arr #[Json.str "doppler", Json.str "run", Json.str "--"]),
+                 ("credentials", Json.mkObj [("b1", Json.mkObj [("project", Json.str "p"),
+                   ("broker", Json.mkObj [("endpoint", Json.str "https://localhost"), ("identity", Json.str "w1")])])])])
+    "p" "/bin/lung-agent" "/s/route.json" = ("/bin/lung-agent", ["route", "/s/route.json"]) := by decide
 
 /-! ## 5. The orchestrator's launch -/
 
@@ -578,5 +631,77 @@ example :
     resolveForWork "lung" (Json.mkObj []) none (.ok none) (fun _ => ⟨none, .ok⟩) (fun _ => none) =
       .error "no provider profile in database for project: lung" := by
   decide +kernel
+
+/-- Scratch file path for a broker-minted per-run API key (`0600`). -/
+def brokerCredFile (scratch : String) : String := scratch ++ "/credential.key"
+
+/-- Scratch file path for a broker-minted router API key (`0600`). -/
+def routerCredFile (scratch : String) : String := scratch ++ "/router.key"
+
+/-- Replace any `LUNG_CREDENTIAL_FILE` placeholder with the minted `0600` credential file path. -/
+def withCredFile (credFile : String) (members : List (String × String)) : List (String × String) :=
+  members.filter (fun kv => kv.1 != "LUNG_CREDENTIAL_FILE") ++ [("LUNG_CREDENTIAL_FILE", credFile)]
+
+theorem withCredFile_mem (credFile : String) (members : List (String × String)) :
+    ("LUNG_CREDENTIAL_FILE", credFile) ∈ withCredFile credFile members := by
+  simp [withCredFile]
+
+example : withCredFile "/s/credential.key" [("LUNG_CREDENTIAL_FILE", "https://b"), ("A", "1")] =
+    [("A", "1"), ("LUNG_CREDENTIAL_FILE", "/s/credential.key")] := by decide
+
+/-- Extract the broker endpoint if a binding is `.broker`, else `none`. -/
+def brokerEndpointOf : HostCredentials.BindingKind → Option String
+  | .broker ep _ => some ep
+  | _ => none
+
+theorem brokerEndpointOf_broker (ep id : String) : brokerEndpointOf (.broker ep id) = some ep := rfl
+
+theorem brokerEndpointOf_login (s : String) : brokerEndpointOf (.login s) = none := rfl
+
+/-- Construct a `BrokerMint.MintRequest` with a positive USD integer limit (`max 1 limit`). -/
+def brokerMintReq (project runId allowanceId : String) (limit expiresBy : Nat) : BrokerMint.MintRequest :=
+  { project, runId, allowanceId, unit := .money "USD", limit := max 1 limit, expiresBy }
+
+theorem brokerMintReq_pos (project runId allowanceId : String) (limit expiresBy : Nat) :
+    0 < (brokerMintReq project runId allowanceId limit expiresBy).limit := by
+  simp [brokerMintReq]; omega
+
+/-- Whole-dollar ceiling (`≥ 1`) from `WorkProfile.profileOfClass` `fuseUsd` for `MintRequest.limit`. -/
+def brokerLimitUsd (prof : Json) (cls : Option String) : Nat :=
+  match WorkProfile.profileOfClass prof cls with
+  | .error _ => 1
+  | .ok pr =>
+    match WorkPrompt.picoOfUsd pr.fuseUsd with
+    | none => 1
+    | some pico => max 1 ((pico + 999999999999) / 1000000000000)
+
+/-- Map run completion status to `BrokerMint.RunEndEvent` for `endRevokes`. -/
+def brokerRevokeReason (landed : Bool) (code : Nat) : BrokerMint.RunEndEvent :=
+  if landed then .completed "done"
+  else if code == 0 then .completed "ended"
+  else .workerFailed code
+
+theorem brokerRevokeReason_landed (code : Nat) :
+    brokerRevokeReason true code = .completed "done" := rfl
+
+/-- Broker mint request for the router (`1` USD ceiling, `120` s TTL). -/
+def routerMintReq (project id : String) (nowS : Nat) : BrokerMint.MintRequest :=
+  brokerMintReq project (id ++ "-route") "router" 1 (nowS + 120)
+
+/-- Revocation request for the router's minted key. -/
+def routerRevokeOf (mk : BrokerMint.MintedKey) : Option BrokerMint.RevokeRequest :=
+  BrokerMint.endRevokes mk (.completed "route")
+
+/-- Environment overrides for `lung-agent route` when launched with a broker-minted credential file. -/
+def routerCredEnv (profPath keyFile : String) : List (String × Option String) :=
+  [("LUNG_MODEL", none), ("LUNG_REASONING", none),
+   ("LUNG_HOST_PROFILE", if profPath.isEmpty then none else some profPath),
+   ("LUNG_CREDENTIAL_FILE", some keyFile)]
+
+/-- Broker binding `(endpoint, identity)` for `project` from host profile JSON, if any. -/
+def hostBrokerBinding (profJson : Json) (project : String) : Option (String × String) :=
+  match ProviderReaders.hostFactsOf profJson with
+  | .ok host => brokerBindingFor project host
+  | .error _ => none
 
 end LungSpec.WorkSteps

@@ -26,7 +26,9 @@ case "$q" in
       *7050fb6f-cd3e-4b14-85e2-3616b29bf13e*) p=other ;;
       *) p=proj ;;
     esac
-    printf '{"project_id":"00000000-0000-0000-0000-000000000001","project":"%s","provider_ref":"or-primary","provider_kind":"openrouter","priority":0,"credential_source":"login","credential_ref":"%s-login","allowance_id":"%s-usd","adapter":{},"version":1}\n' "$p" "$p" "$p"
+    src=${PG_CRED_SRC:-login}
+    cref=${PG_CRED_REF:-${p}-login}
+    printf '{"project_id":"00000000-0000-0000-0000-000000000001","project":"%s","provider_ref":"or-primary","provider_kind":"openrouter","priority":0,"credential_source":"%s","credential_ref":"%s","allowance_id":"%s-usd","adapter":{},"version":1}\n' "$p" "$src" "$cref" "$p"
     ;;
   *lung.project_model_routes*)
     [ -z "${PG_EMPTY:-}" ] || exit 0
@@ -232,5 +234,84 @@ rc=0; env -i PATH="$T/bin:$PATH" HOME="$T" TMPDIR="$T/tmp" LUNG_HOME="$T/home" L
 [ "$rc" = 2 ] && grep -q "host profile DB unreachable" "$T/out.dbdown" && ran_case || fail "zero-config unreachable DB did not fail closed (exit $rc): $(cat "$T/out.dbdown")"
 rc=0; env -i PATH="$T/bin:$PATH" HOME="$T" TMPDIR="$T/tmp" LUNG_HOME="$T/home" LUNG_POOL_PSQL="$T/bin/psql" PGHOST=localhost PGPORT=5432 PGDATABASE=lung PGUSER=h_dbhost LUNG_HOST=db-host-01 HP_EMPTY=1 LUNG_CLAIM_FROM="$T/claim.dbhost1.json" LUNG_REPORT_FILE="$T/report.dbhost1.json" LUNG_KEEP_RUN="$T/kept" "$W" run > "$T/out.dbmiss" 2>&1 || rc=$?
 [ "$rc" = 2 ] && grep -q "host profile not found in lung.host_profiles" "$T/out.dbmiss" && ran_case || fail "zero-config missing host row did not fail closed (exit $rc): $(cat "$T/out.dbmiss")"
+# broker-backed launch (decision 0070, zero Doppler in cloud): askRouter and run mint+revoke per-run keys, write 0600 LUNG_CREDENTIAL_FILE, and emit empty launch tail even if default_launcher is present or absent
+cat > "$T/mock_broker.py" <<'PY'
+import http.server, json, sys
+
+LOG = sys.argv[1]
+PORT_FILE = sys.argv[2]
+seq = 0
+
+class H(http.server.BaseHTTPRequestHandler):
+    def log_message(self, *a): pass
+    def do_POST(self):
+        global seq
+        ln = int(self.headers.get("content-length", "0"))
+        body = json.loads(self.rfile.read(ln) or "{}")
+        auth = self.headers.get("authorization", "")
+        with open(LOG, "a") as f:
+            f.write(json.dumps({"path": self.path, "auth": auth, "body": body}) + "\n")
+        if auth != "Bearer brk-tok-123":
+            self.send_response(401)
+            self.end_headers()
+            self.wfile.write(b'{"ok":false,"error":"unauthorized"}')
+            return
+        if self.path == "/v1/openrouter/mint":
+            seq += 1
+            resp = {"ok": True, "key": f"sk-minted-{seq}", "hash": f"hash-{seq}", "name": f"{body.get('project')}:{body.get('run_id')}"}
+            self.send_response(201)
+            self.end_headers()
+            self.wfile.write(json.dumps(resp).encode())
+        elif self.path == "/v1/openrouter/revoke":
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(b'{"ok":true}')
+        else:
+            self.send_response(404)
+            self.end_headers()
+
+srv = http.server.HTTPServer(("127.0.0.1", 0), H)
+with open(PORT_FILE, "w") as f:
+    f.write(str(srv.server_address[1]))
+srv.serve_forever()
+PY
+python3 "$T/mock_broker.py" "$T/broker.log" "$T/broker.port" &
+BRK_PID=$!
+trap 'kill "$BRK_PID" 2>/dev/null || true; rm -rf "$T"' EXIT
+for _ in $(seq 1 50); do [ -s "$T/broker.port" ] && break; sleep 0.05; done
+BRK_URL="http://127.0.0.1:$(cat "$T/broker.port")"
+cat > "$T/bin/doppler" <<'DOP'
+#!/bin/sh
+echo "doppler must not be called for broker" >&2
+exit 99
+DOP
+chmod +x "$T/bin/doppler"
+cat > "$T/bin/lung-agent" <<LA
+#!/bin/sh
+[ "\$1" = route ] || exit 3
+jq -c . "\$2" >> "$T/route.log"
+printf '%s|%s
+' "\${LUNG_CREDENTIAL_FILE:-}" "\$(cat "\${LUNG_CREDENTIAL_FILE:-/dev/null}" 2>/dev/null || true)" > "$T/router.cred"
+echo '{"class":"everyday","level":"normal","model":"routed/m","reasoning":"low","classSource":"router","levelSource":"router"}'
+LA
+chmod +x "$T/bin/lung-agent"
+jq -n --arg tool "$T/tool" --arg clone "$T/clone" --arg lb "$T/bin/lung-agent" --arg ep "$BRK_URL"   '{id:"cloud1", model:"base/m", lung_bin:$lb, calls_per_hour:60, verify_rounds:6, orchestrate_fuse_usd:"2", route:1, sessions:1, orchestrate:1,
+    default_launcher:["doppler","run","-p","fleet","-c","dev_work","--"],
+    queue:{host:"localhost", port:5432, db:"lung"},
+    credentials:{"proj-broker":{project:"proj", broker:{endpoint:$ep, identity:"w-cloud-1"}}},
+    classes:{everyday:{fuse_usd:"1.5"}}, repos:{lung:$tool, proj:$clone}}' > "$T/home/host.broker.json"
+claim brk1 proj; mkdir -p "$T/home/runs/brk1"; rm -f "$T/report.brk1.json"
+env -i PATH="$T/bin:$PATH" HOME="$T" TMPDIR="$T/tmp" LUNG_HOME="$T/home" LUNG_HOST_PROFILE="$T/home/host.broker.json" LUNG_POOL_PSQL="$T/bin/psql" PG_CRED_SRC=broker PG_CRED_REF=proj-broker LUNG_BROKER_TOKEN=brk-tok-123 LUNG_CLAIM_FROM="$T/claim.brk1.json" LUNG_REPORT_FILE="$T/report.brk1.json" LUNG_KEEP_RUN="$T/kept" "$W" run > "$T/out.brk1" 2>&1 && ran_case || fail "broker-backed run failed: $(cat "$T/out.brk1")"
+[ "$(jq -r .landed "$T/report.brk1.json")" = 0123456789abcdef ] && ran_case || fail "broker-backed run did not land"
+[ "$(cat "$T/router.cred")" = "$(jq -r .scratch "$T/kept/brk1/orch-spec.json")/router.key|sk-minted-1" ] && ran_case || fail "askRouter did not receive broker-minted key file: $(cat "$T/router.cred")"
+SB="$T/kept/brk1/orch-spec.json"
+[ "$(jq -r '.agent.env.LUNG_TASK_LAUNCH | contains("LUNG_CREDENTIAL_FILE=") and (contains("doppler") | not) and (endswith("/credential.key") | not)' "$SB")" = true ] && ran_case || fail "broker launch string invalid: $(jq -r .agent.env.LUNG_TASK_LAUNCH "$SB")"
+jq -r '.agent.env.LUNG_TASK_LAUNCH' "$SB" | grep -q "LUNG_CREDENTIAL_FILE=$(jq -r .scratch "$SB")/credential.key" && ran_case || fail "LUNG_CREDENTIAL_FILE did not point to scratch/credential.key"
+[ "$(jq -s '[.[].path] | {mint: (map(select(. == "/v1/openrouter/mint")) | length), revoke: (map(select(. == "/v1/openrouter/revoke")) | length)}' "$T/broker.log" | jq -c '[.mint, .revoke]')" = '[2,2]' ] && ran_case || fail "expected 2 mints and 2 revokes (router + run), got: $(cat "$T/broker.log")"
+# fail closed with noAccess when broker token is missing (never falls back to doppler)
+claim brk2 proj; mkdir -p "$T/home/runs/brk2"; rm -f "$T/report.brk2.json"
+env -i PATH="$T/bin:$PATH" HOME="$T" TMPDIR="$T/tmp" LUNG_HOME="$T/home" LUNG_HOST_PROFILE="$T/home/host.broker.json" LUNG_POOL_PSQL="$T/bin/psql" PG_CRED_SRC=broker PG_CRED_REF=proj-broker LUNG_CLAIM_FROM="$T/claim.brk2.json" LUNG_REPORT_FILE="$T/report.brk2.json" LUNG_KEEP_RUN="$T/kept" "$W" run > "$T/out.brk2" 2>&1 && [ "$(jq -r '.outcome.kind' "$T/report.brk2.json")" = runFailed ] && grep -q "ended by the pool: noAccess" "$T/out.brk2"  && ran_case || fail "missing LUNG_BROKER_TOKEN did not fail closed with noAccess: $(cat "$T/out.brk2") $(cat "$T/report.brk2.json" 2>/dev/null)"
+kill "$BRK_PID" 2>/dev/null || true
+
 ran_done test_work
 echo "lung-work: the worker is a program: a landed item reports the orchestrator's line and leaves nothing; a taken branch is made unique; a refusing router is the host's route; a silent run writes no report; the pool's own words are typed; reap cleans a killed worker's leavings: ok"

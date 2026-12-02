@@ -152,6 +152,18 @@ def envNames : List String := ["LUNG_JUDGE_MODEL", "LUNG_JUDGE_URL", "OPENROUTER
 def configOfEnv (vs : List (Option String)) : Config :=
   configOf (vs.getD 0 none) (vs.getD 1 none) (vs.getD 2 none) (vs.getD 3 none)
 
+/-- Fallback to `LUNG_CREDENTIAL_FILE` contents when `cfg.key` is empty (decision 0070: broker-minted key file). -/
+def withFileKey (cfg : Config) (fileText : Option String) : Config :=
+  if cfg.key.isEmpty then { cfg with key := (fileText.map (fun s => s.trimAscii.toString)).getD "" } else cfg
+
+theorem withFileKey_nonempty (cfg : Config) (ft : Option String) (h : cfg.key.isEmpty = false) :
+    withFileKey cfg ft = cfg := by simp [withFileKey, h]
+
+theorem withFileKey_empty (cfg : Config) (s : String) (h : cfg.key = "") :
+    (withFileKey cfg (some s)).key = s.trimAscii.toString := by simp [withFileKey, h]
+
+example : (withFileKey { model := "m", url := "u", key := "", timeoutMs := 1 } none).key = "" := rfl
+
 /-- **The bound to hand the substrate, or the refusal**: the configured bound when it fits the substrate's 32-bit word
 (`JudgeRun.deadlineOf`), `none` when it does not (never wrapped). -/
 def Config.deadline (c : Config) : Option UInt32 := JudgeRun.deadlineOf c.timeoutMs

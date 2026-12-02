@@ -12,7 +12,7 @@ in an environment of its own (`env -i`, so the ambient `LUNG_*`/`MOCK_*` names a
 The corpus has fixed cases: no ambient variables, one, many in unsorted order and in byte order (upper before lower case, digits, the bare prefix), `MOCK_` names, a name that does not match (`LUNGX`, `lung_a`, `MY_LUNG_A`), an ambient name that is also a seam
 (`LUNG_TASK_BIN`, `LUNG_PROVIDER`, `TMPDIR`), a foreign project with repo, read-only paths and path, each alone, empty ones (not given), members with spaces and quotes, no members, and an odd wall.
 
-Two mutants must be caught (the suite fails when they are not): the nulls assigned AFTER the seams (an ambient name that is also a seam is then null), and a launch string without the doppler tail. Test code: not part of what `lung-agent` executes. -/
+Two mutants must be caught (the suite fails when they are not): the nulls assigned AFTER the seams (an ambient name that is also a seam is then null), and a launch string without the delivery tail. Test code: not part of what `lung-agent` executes. -/
 namespace Lung.WorkLaunchCheck
 open LungSpec.WorkLaunch LungSpec.WorkSpec LungSpec.ProviderLaunch LeanJson.Compat
 
@@ -114,6 +114,7 @@ def cases : List Case :=
    mk "no-members" ["LUNG_A"] [],
    mk "copilot-spec" ["LUNG_PROVIDER"] [("LUNG_MODEL", "m/x"), ("LUNG_MODEL", "copilot:claude-x"), ("LUNG_OAUTH_DIR", "/o")] (delivery := .file "/o"),
    mk "openrouter-spec" [] [("LUNG_MODEL", "openrouter:m/x"), ("LUNG_OAUTH_DIR", "/o")] (delivery := .file "/o"),
+   mk "broker-file" [] [("LUNG_MODEL", "openrouter:m/x"), ("LUNG_CREDENTIAL_FILE", "/s/x/credential.key")] (delivery := .file "/s/x/credential.key"),
    mk "copilot-then-plain" [] [("LUNG_MODEL", "copilot:c"), ("LUNG_MODEL", "plain/m")],
    mk "members-spaces-quotes" ["MOCK_A"] [("LUNG_X", "a b"), ("LUNG_Y", "it's \"q\""), ("LUNG_Z", ""), ("LUNG_X", "last")] none none none "21600",
    mk "odd-wall" [] plain none none none "0"]
@@ -133,7 +134,7 @@ def selfTest : IO UInt32 := do
   for d in (← check envList) do IO.eprintln s!"[work-launch] {d}"; bad := bad + 1
   -- the suite can fail: the two mutants must be caught
   if (← check nullsAfter).isEmpty then IO.eprintln "[work-launch] nulls after the seams pass (the suite cannot fail)"; bad := bad + 1
-  if (← check noTail).isEmpty then IO.eprintln "[work-launch] a launch without the doppler tail passes (the suite cannot fail)"; bad := bad + 1
+  if (← check noTail).isEmpty then IO.eprintln "[work-launch] a launch without the delivery tail passes (the suite cannot fail)"; bad := bad + 1
   pure (if bad == 0 then 0 else 1)
 
 end Lung.WorkLaunchCheck

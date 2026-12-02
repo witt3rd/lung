@@ -40,6 +40,20 @@ theorem keyOf_fallback (f : String) : keyOf none (some f) = f := rfl
 theorem keyOf_none : keyOf none none = "" := rfl
 example : keyOf (some "a") (some "b") = "a" ∧ keyOf none (some "b") = "b" := ⟨rfl, rfl⟩
 
+/-- Fallback to `LUNG_CREDENTIAL_FILE` contents when environment key is empty (decision 0070: broker-minted key file). -/
+def keyOrFile (envKey : String) (fileText : Option String) : String :=
+  if envKey.isEmpty then (fileText.map (fun s => s.trimAscii.toString)).getD "" else envKey
+
+theorem keyOrFile_env (envKey : String) (ft : Option String) (h : envKey.isEmpty = false) :
+    keyOrFile envKey ft = envKey := by simp [keyOrFile, h]
+
+theorem keyOrFile_file (s : String) :
+    keyOrFile "" (some s) = s.trimAscii.toString := rfl
+
+theorem keyOrFile_none : keyOrFile "" none = "" := rfl
+
+example : keyOrFile "sk-1" (some "sk-2") = "sk-1" ∧ keyOrFile "" none = "" := ⟨rfl, rfl⟩
+
 /-- The journal of a fresh run: `LUNG_JOURNAL`, else the default name. -/
 def journalPathOf (var : Option String) : String := var.getD RoleSetup.defaultJournal
 

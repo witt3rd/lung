@@ -16,7 +16,7 @@ functions, and `Lung.WorkLaunchCheck` compares it with a bash replica of the cla
 * `agentCommand tooldir wall`: `["bash","-c",wrapper,"_",tooldir,wall]` (its cwd is the tool directory, the caller's).
 * `wrapper`: the claim's fixed two-line bash text, verbatim.
 
-Proved: `launch_prefix_suffix` (starts with `env `, ends with the doppler tail), `launch_members` (every member appears as `KEY=VALUE`) and `launch_members_order` (two members appear in their order), `strip_sound`
+Proved: `launch_prefix_suffix` (starts with `env `, ends with the delivery tail `t`), `launch_members` (every member appears as `KEY=VALUE`) and `launch_members_order` (two members appear in their order), `strip_sound`
 (every stripped name matches the pattern and is an input), `strip_sorted` and `strip_perm` (sorted, and a permutation of the filtered input),
 `seams_last_wins` (a seam's value is what the environment object holds after the nulls), `seams_order` (the first five keys are the fixed ones in the fixed order, then the given optional ones) with `seams_optional`
 (an optional key is present exactly when its value is given and non-empty), and `agentCommand_shape`. Each beside a non-vacuity witness.

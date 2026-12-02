@@ -46,7 +46,12 @@ def emit (o : LungSpec.CliPlan.Output) : IO UInt32 := do
 /-- The provider key of this process: `LUNG_API_KEY`, else `OPENROUTER_API_KEY`. EVERY path that calls the provider takes it from here: a resumed run (`--continue`) passed a hard-coded EMPTY key, so its
 first call was a 401 on the real provider (the one repair round the orchestrated pool ever ran died with `No cookie auth credentials found`; an offline test with a provider that ignores credentials
 could not see it: `scripts/mock_llm.py` now can require one). -/
-def apiKey : IO String := do pure (LungSpec.CoreMainRead.keyOf (← IO.getEnv "LUNG_API_KEY") (← IO.getEnv "OPENROUTER_API_KEY"))
+def apiKey : IO String := do
+  let k := LungSpec.CoreMainRead.keyOf (← IO.getEnv "LUNG_API_KEY") (← IO.getEnv "OPENROUTER_API_KEY")
+  let fileText ← match ← IO.getEnv "LUNG_CREDENTIAL_FILE" with
+    | some p => try pure (some (← IO.FS.readFile p)) catch _ => pure none
+    | none => pure none
+  pure (LungSpec.CoreMainRead.keyOrFile k fileText)
 
 /-- The memory switch and profile of this process (`LungSpec.MemoryWiring.ofEnv`): off is `none`; a switch that is on with a profile that cannot be read is the spec's one refusal line. -/
 def memoryWiring : IO (Except String (Option LungSpec.MemoryWiring.Wiring)) := do

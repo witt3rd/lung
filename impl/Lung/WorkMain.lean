@@ -181,23 +181,40 @@ def endWith (c : Ctx) (m : Made) (e : PoolEnd) : IO UInt32 := do
   pure 0
 
 /-- The router's line, or nothing: a non-zero exit is a refusal and the host's configured route stands (decision 0030).
-Uses the host profile's `default_launcher` when present (no hardcoded secret-manager launcher), else runs `lungBin` directly. -/
+Uses broker-minted per-run key (`LUNG_CREDENTIAL_FILE`, zero Doppler) when the project has a `.broker` binding,
+else the host profile's `default_launcher` when present, else runs `lungBin` directly. -/
 def askRouter (c : Ctx) (scratch : String) : IO (Option Json) := do
   let file := s!"{scratch}/route.item.json"
   IO.FS.writeFile file (WorkSteps.routerFile c.item).compress
   let lungBin := (WorkSteps.strKey c.prof "lung_bin").getD ""
-  let (cmd, args) := match ProviderReaders.hostFactsOf c.prof with
-    | .ok host =>
-      match host.defaultLauncher with
-      | some (lcmd :: largs) => (lcmd, (largs ++ [lungBin, "route", file]).toArray)
-      | _ => (lungBin, #["route", file])
-    | .error _ => (lungBin, #["route", file])
-  let (code, out, err) ← sh cmd args none
-    #[("LUNG_MODEL", none), ("LUNG_REASONING", none), ("LUNG_HOST_PROFILE", if c.profPath.isEmpty then none else some c.profPath)]
-  if code != 0 then
-    say c s!"route {c.id}: the router refused ({WorkSteps.firstLine err}): the host's configured route is used, recorded as default"
-    return none
-  pure (WorkSteps.routerAnswer out)
+  let (cmd, argsList) := WorkSteps.routerLaunchOf c.prof c.project lungBin file
+  match WorkSteps.hostBrokerBinding c.prof c.project with
+  | some (endpoint, _) =>
+    let bearer := (← IO.getEnv "LUNG_BROKER_TOKEN").getD ""
+    let nowS := (← nowMs) / 1000
+    let req := WorkSteps.routerMintReq c.project c.id nowS
+    match ← Lung.ScopePreflight.mintKey endpoint bearer req (some 120) with
+    | .ok (mk, secret) =>
+      let keyFile := WorkSteps.routerCredFile scratch
+      Lung.ScopePreflight.writeKeyFile keyFile secret
+      let (code, out, err) ← sh cmd argsList.toArray none (WorkSteps.routerCredEnv c.profPath keyFile).toArray
+      try IO.FS.removeFile keyFile catch _ => pure ()
+      if let some rev := WorkSteps.routerRevokeOf mk then
+        discard <| Lung.ScopePreflight.revokeKey endpoint bearer rev
+      if code != 0 then
+        say c s!"route {c.id}: the router refused ({WorkSteps.firstLine err}): the host's configured route is used, recorded as default"
+        return none
+      pure (WorkSteps.routerAnswer out)
+    | .error detail =>
+      say c s!"route {c.id}: broker mint failed ({detail}): the host's configured route is used, recorded as default"
+      return none
+  | none =>
+    let (code, out, err) ← sh cmd argsList.toArray none
+      #[("LUNG_MODEL", none), ("LUNG_REASONING", none), ("LUNG_HOST_PROFILE", if c.profPath.isEmpty then none else some c.profPath)]
+    if code != 0 then
+      say c s!"route {c.id}: the router refused ({WorkSteps.firstLine err}): the host's configured route is used, recorded as default"
+      return none
+    pure (WorkSteps.routerAnswer out)
 
 /-- Stop the item at a step whose gate named a kind (`WorkSteps.gate`); nothing when the run goes on. -/
 def stopAt (c : Ctx) (made : Made) (st : WorkSetup.Step) (code : Nat) (line : Option String := none) : IO (Option UInt32) := (WorkEnd.gateEndFor c.item st code line).mapM (endWith c made)
@@ -333,7 +350,20 @@ def run (c : Ctx) : IO UInt32 := do
   let (_, envOut, _) ← sh "env" #["-0"]
   let ambient := WorkRun.ambientNames envOut
   let delivery := WorkSteps.deliveryOf rr.resolved.binding
-  let resolvedMembers := WorkSteps.agentEnvFor (some rr.resolved) c.prof cls project tid mesh scratch (some rte)
+  let mut resolvedMembers := WorkSteps.agentEnvFor (some rr.resolved) c.prof cls project tid mesh scratch (some rte)
+  let mut mintedBroker : Option (String × String × BrokerMint.MintedKey) := none
+  if let some endpoint := WorkSteps.brokerEndpointOf rr.resolved.binding then
+    let bearer := (← IO.getEnv "LUNG_BROKER_TOKEN").getD ""
+    let req := WorkSteps.brokerMintReq project tid rr.resolved.allowanceId (WorkSteps.brokerLimitUsd c.prof cls) (deadlineMs / 1000)
+    match ← Lung.ScopePreflight.mintKey endpoint bearer req (some owall) with
+    | .ok (mk, secret) =>
+      let credFile := WorkSteps.brokerCredFile scratch
+      Lung.ScopePreflight.writeKeyFile credFile secret
+      mintedBroker := some (endpoint, bearer, mk)
+      resolvedMembers := WorkSteps.withCredFile credFile resolvedMembers
+    | .error detail =>
+      say c s!"broker mint failed for {c.id}: {detail}"
+      return ← endWith c made (WorkEnd.endNoAccess c.item)
   let launchEnv := fun _ => WorkSteps.launchEnv delivery ambient scratch lungBin foreign repo xro xpath wall (LaunchRoute.withMembers route resolvedMembers ++ [("LUNG_PROVIDER", rr.resolved.kind)])
   match WorkPlan.planWith launchEnv c.item c.prof cls facts with
   | .error r =>
@@ -357,6 +387,11 @@ def run (c : Ctx) : IO UInt32 := do
     let report := WorkRun.reportOf out
     let landed := WorkRun.landedOf report
     say c s!"ORCH {c.id}: exit {code} in {((← nowMs) - t1) / 1000}s, landed {landed}"
+    if let some (ep, tok, mk) := mintedBroker then
+      if let some rev := BrokerMint.endRevokes mk (WorkSteps.brokerRevokeReason landed code.toNat) then
+        match ← Lung.ScopePreflight.revokeKey ep tok rev with
+        | .ok () => pure ()
+        | .error e => say c s!"broker revoke failed for {c.id}: {e}"
     -- the telemetry of the orchestration (`LungSpec.TelemetryLifecycle`): the journal's projection, then the end's own events
     Lung.TelemetrySpool.emitJournal c.spool rte.model t1 journal
     Lung.TelemetrySpool.emit c.spool (TelemetryLifecycle.mEnd report code.toNat)

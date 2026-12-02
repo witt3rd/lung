@@ -55,6 +55,9 @@ def endUrlRefused (item : Json) : PoolEnd := endFor item ((WorkSteps.gCache 2).g
 /-- An item with no plan. -/
 def endNoPlan (item : Json) : PoolEnd := endFor item WorkSteps.badItem RunFailedCause.noPlan
 
+/-- A run whose broker credential minting failed or was unreachable (`noAccess`). -/
+def endNoAccess (item : Json) : PoolEnd := endFor item "noAccess" RunFailedCause.noPlan
+
 example : (endProjectOf (Json.mkObj []) "bad/name").map (·.kind) = some "badProject" := by decide
 example : (endProjectOf (Json.mkObj []) "lung").isNone := by decide
 

@@ -58,7 +58,12 @@ def send (url key : String) (bound : UInt32) (body : Option String) : IO (Option
 
 /-- **The judge's configuration from the environment**: the four words (`LUNG_JUDGE_MODEL`, `LUNG_JUDGE_URL`,
 `OPENROUTER_API_KEY`, `LUNG_JUDGE_TIMEOUT_MS`) read once, and every default is the spec's (`JudgeRead.configOf`). -/
-def config : IO JudgeRead.Config := JudgeRead.configOfEnv <$> JudgeRead.envNames.mapM fun n => (IO.getEnv n : IO (Option String))
+def config : IO JudgeRead.Config := do
+  let cfg := JudgeRead.configOfEnv (← JudgeRead.envNames.mapM fun n => (IO.getEnv n : IO (Option String)))
+  let fileText ← match ← IO.getEnv "LUNG_CREDENTIAL_FILE" with
+    | some p => readText? p
+    | none => pure none
+  pure (JudgeRead.withFileKey cfg fileText)
 
 /-- Where the audit trail lives: `$LUNG_HOME/judgments.jsonl`, else `~/.lung/judgments.jsonl` (the directory is made
 first; a trail that cannot be written is not a reason to fail a judgment, so a failed append is ignored). -/

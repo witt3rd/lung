@@ -157,6 +157,80 @@ def RevokeRequest.toJson (req : RevokeRequest) : Json :=
     , ("run_id", Json.str req.runId)
     , ("key_hash", Json.str req.keyHash) ]
 
+/-- Normalize broker base URL by stripping trailing slashes. -/
+def normalizeEndpoint (endpoint : String) : String :=
+  let rec strip (cs : List Char) : List Char :=
+    match cs with
+    | '/' :: rest => strip rest
+    | other => other
+  String.ofList (strip endpoint.trimAscii.toString.toList.reverse).reverse
+
+/-- Mint payload matching `POST /v1/openrouter/mint` alongside `MintRequest` fields. -/
+def mintRequestBody (req : MintRequest) (ttlSeconds : Option Nat := none) : Json :=
+  let base :=
+    [ ("project", Json.str req.project)
+    , ("run_id", Json.str req.runId)
+    , ("allowance_id", Json.str req.allowanceId)
+    , ("limit", (req.limit : Json))
+    , ("limit_usd", (req.limit : Json))
+    , ("expires_by", (req.expiresBy : Json)) ]
+  let withTtl := match ttlSeconds with
+    | some ttl => base ++ [("ttl_seconds", (ttl : Json))]
+    | none => base
+  Json.mkObj withTtl
+
+/-- Mint request URL & compressed body, or fail-closed `.blockedNoAccess` when endpoint/bearer is empty. -/
+def prepareMint (endpoint bearer : String) (req : MintRequest) (ttlSeconds : Option Nat := none) :
+    Except BrokerOutcome (String × String) :=
+  let base := normalizeEndpoint endpoint
+  if base.isEmpty then .error (.blockedNoAccess "empty broker endpoint")
+  else if bearer.trimAscii.toString.isEmpty then .error (.blockedNoAccess "empty broker bearer token")
+  else .ok (base ++ "/v1/openrouter/mint", (mintRequestBody req ttlSeconds).compress)
+
+/-- Decode a broker `/v1/openrouter/mint` JSON response into `(BrokerOutcome × String)` (key metadata + secret). -/
+def decodeMintOutcome (req : MintRequest) (raw : String) : BrokerOutcome × String :=
+  match Json.parse raw with
+  | .error e => (.blockedNoAccess e, "")
+  | .ok j =>
+    let okFlag := (j.getObjValAs? Bool "ok").toOption.getD false
+    if !okFlag then (.blockedNoAccess "broker mint response ok != true", "")
+    else
+      match j.getObjValAs? String "key", j.getObjValAs? String "hash" with
+      | .ok key, .ok hash =>
+        if key.isEmpty || hash.isEmpty then (.blockedNoAccess "broker mint response missing key or hash", "")
+        else
+          let keyName := (j.getObjValAs? String "name").toOption.getD (mintedKeyName req)
+          let meta_ : MintedKey :=
+            { project := req.project, runId := req.runId, allowanceId := req.allowanceId,
+              keyHash := hash, keyName := keyName, limit := req.limit, expiresBy := req.expiresBy }
+          (.minted meta_, key)
+      | .error e, _ => (.blockedNoAccess e, "")
+      | _, .error e => (.blockedNoAccess e, "")
+
+/-- Revoke request URL & compressed body, or fail-closed error when endpoint/bearer is empty. -/
+def prepareRevoke (endpoint bearer : String) (req : RevokeRequest) : Except String (String × String) :=
+  let base := normalizeEndpoint endpoint
+  if base.isEmpty then .error "empty broker endpoint"
+  else if bearer.trimAscii.toString.isEmpty then .error "empty broker bearer token"
+  else .ok (base ++ "/v1/openrouter/revoke", req.toJson.compress)
+
+/-- Decode a broker `/v1/openrouter/revoke` JSON response. -/
+def decodeRevokeOutcome (raw : String) : Except String Unit :=
+  match Json.parse raw with
+  | .error e => .error s!"broker revoke response invalid JSON: {e}"
+  | .ok j =>
+    if (j.getObjValAs? Bool "ok").toOption.getD false then .ok ()
+    else .error "broker revoke response ok != true"
+
+/-- Project a `(BrokerOutcome × String)` into `Except String (MintedKey × String)` so I/O callers branch only on `Except`. -/
+def mintResult : BrokerOutcome × String → Except String (MintedKey × String)
+  | (.minted mk, secret) => .ok (mk, secret)
+  | (.blockedNoAccess detail, _) => .error detail
+
+/-- Prepare and decode into `Except String (MintedKey × String)`. -/
+def mintOutcomeOf (raw : String) (req : MintRequest) : Except String (MintedKey × String) :=
+  mintResult (decodeMintOutcome req raw)
+
 /-! ## Theorems -/
 
 private theorem mintRequestOf_ok_inv {project runId itemId : String} {entry : ProviderEntry}

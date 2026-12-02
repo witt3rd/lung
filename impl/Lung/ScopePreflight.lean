@@ -61,99 +61,32 @@ def checkScopeMinimal (namesCmd requiredKeys : List String) : IO Bool := do
 
 /-! ## 2. Broker HTTP client port (`BrokerMint`) -/
 
-/-- Normalize broker base URL by stripping trailing slashes. -/
-private def normalizeEndpoint (endpoint : String) : String :=
-  let rec strip (cs : List Char) : List Char :=
-    match cs with
-    | '/' :: rest => strip rest
-    | other => other
-  String.ofList (strip endpoint.trimAscii.toString.toList.reverse).reverse
-
-/-- Result of a broker mint call: the minted key metadata plus the secret key value to write
-to the run's `0600` credential file (never logged or placed in `Env`). -/
-structure MintedCredential where
-  meta_  : MintedKey
-  secret : String
-  deriving Repr
-
-/-- Mint payload matching `cloud/broker/src/index.ts` `POST /v1/openrouter/mint` alongside
-`MintRequest` fields (`project`, `run_id`, `allowance_id`, `limit`, `expires_by`). -/
-def mintRequestBody (req : MintRequest) (ttlSeconds : Option Nat := none) : Json :=
-  let base :=
-    [ ("project", Json.str req.project)
-    , ("run_id", Json.str req.runId)
-    , ("allowance_id", Json.str req.allowanceId)
-    , ("limit", (req.limit : Json))
-    , ("limit_usd", (req.limit : Json))
-    , ("expires_by", (req.expiresBy : Json)) ]
-  let withTtl := match ttlSeconds with
-    | some ttl => base ++ [("ttl_seconds", (ttl : Json))]
-    | none => base
-  Json.mkObj withTtl
-
-/-- Decode a broker `/v1/openrouter/mint` JSON response into `MintedCredential`. -/
-def decodeMintResponse (req : MintRequest) (raw : String) : Except String MintedCredential := do
-  let j ← Json.parse raw
-  let okFlag := (j.getObjValAs? Bool "ok").toOption.getD false
-  if !okFlag then
-    throw "broker mint response ok != true"
-  let key ← j.getObjValAs? String "key"
-  let hash ← j.getObjValAs? String "hash"
-  if key.isEmpty || hash.isEmpty then
-    throw "broker mint response missing key or hash"
-  let keyName := (j.getObjValAs? String "name").toOption.getD (LungSpec.BrokerMint.mintedKeyName req)
-  let meta_ : MintedKey :=
-    { project     := req.project
-    , runId       := req.runId
-    , allowanceId := req.allowanceId
-    , keyHash     := hash
-    , keyName     := keyName
-    , limit       := req.limit
-    , expiresBy   := req.expiresBy }
-  pure { meta_ := meta_, secret := key }
-
 /-- Call `POST <endpoint>/v1/openrouter/mint` with bearer token `bearer` over `Lung.httpRequest`.
-Fails closed to `Except.error` (caller maps to `BrokerOutcome.blockedNoAccess`) on any
-empty endpoint/token, transport error, HTTP refusal, or undecodable response. -/
+Fails closed to `BrokerOutcome.blockedNoAccess` on any empty endpoint/token, transport error, HTTP refusal, or undecodable response. -/
 def mintKey (endpoint bearer : String) (req : MintRequest)
     (ttlSeconds : Option Nat := none) (timeoutMs : UInt32 := 15000) :
-    IO (Except String (BrokerOutcome × String)) := do
-  let base := normalizeEndpoint endpoint
-  if base.isEmpty then
-    return .ok (.blockedNoAccess "empty broker endpoint", "")
-  if bearer.trimAscii.toString.isEmpty then
-    return .ok (.blockedNoAccess "empty broker bearer token", "")
-  let url := s!"{base}/v1/openrouter/mint"
-  let body := (mintRequestBody req ttlSeconds).compress
-  try
-    let resp ← Lung.httpRequest "POST" url bearer "" "application/json" body timeoutMs
-    match decodeMintResponse req resp with
-    | .ok mc => pure (.ok (.minted mc.meta_, mc.secret))
-    | .error e => pure (.ok (.blockedNoAccess e, ""))
-  catch e =>
-    pure (.ok (.blockedNoAccess (toString e), ""))
+    IO (Except String (MintedKey × String)) := do
+  match LungSpec.BrokerMint.prepareMint endpoint bearer req ttlSeconds with
+  | .error b => pure (LungSpec.BrokerMint.mintResult (b, ""))
+  | .ok (url, body) =>
+    try
+      let resp ← Lung.httpRequest "POST" url bearer "" "application/json" body timeoutMs
+      pure (LungSpec.BrokerMint.mintOutcomeOf resp req)
+    catch e =>
+      pure (.error (toString e))
 
 /-- Call `POST <endpoint>/v1/openrouter/revoke` with bearer token `bearer` over `Lung.httpRequest`.
 Returns `.ok ()` on 2xx response (`ok: true`) or `.error detail` on transport/HTTP failure. -/
 def revokeKey (endpoint bearer : String) (req : RevokeRequest)
     (timeoutMs : UInt32 := 15000) : IO (Except String Unit) := do
-  let base := normalizeEndpoint endpoint
-  if base.isEmpty then
-    return .error "empty broker endpoint"
-  if bearer.trimAscii.toString.isEmpty then
-    return .error "empty broker bearer token"
-  let url := s!"{base}/v1/openrouter/revoke"
-  let body := req.toJson.compress
-  try
-    let resp ← Lung.httpRequest "POST" url bearer "" "application/json" body timeoutMs
-    let j ← match Json.parse resp with
-      | .ok v => pure v
-      | .error e => return .error s!"broker revoke response invalid JSON: {e}"
-    let okFlag := (j.getObjValAs? Bool "ok").toOption.getD false
-    if okFlag then pure (.ok ())
-    else pure (.error "broker revoke response ok != true")
-  catch e =>
-    pure (.error (toString e))
+  match LungSpec.BrokerMint.prepareRevoke endpoint bearer req with
+  | .error e => pure (.error e)
+  | .ok (url, body) =>
+    try
+      let resp ← Lung.httpRequest "POST" url bearer "" "application/json" body timeoutMs
+      pure (LungSpec.BrokerMint.decodeRevokeOutcome resp)
+    catch e =>
+      pure (.error (toString e))
 
 /-- Write a minted secret key to `path` with mode `0600` (owner read/write only),
 creating parent directories if needed. -/
