@@ -1,0 +1,353 @@
+import LeanJson.Compat
+
+/-! # LungSpec.JailPort: host bwrap+systemd vs cloud microVM isolation port (I-15 S3, **unwired**)
+
+Unwired specification module: imported by nothing in `impl/` (branch by abstraction, decision 0081).
+Companion to `docs/studies/cloud-parity/inventory.md` (§2 row 2, §3) and `docs/decisions/0070`.
+
+Specifies the pure isolation port contract across the two worker execution backends:
+* **Host adapter (`JailBackend.hostBwrap`)**:
+  Delegates workspace mounts, read-only protected paths, hidden `$HOME`/`oauthDir`, and network
+  unsharing to the host `bwrap` jail policy (`HostJailPolicy`) inside a `systemd --user` cgroup
+  slice (`systemdSlice`, e.g. `lung-pool.slice`).
+* **Cloud adapter (`JailBackend.cloudMicroVm`)**:
+  Runs the agent as an unprivileged user inside an ephemeral Firecracker microVM (`MicroVmSpec`)
+  holding only per-run short-lived scoped tokens—never a GitHub push token (`cloud_forbids_push_token`),
+  never root secrets (`cloud_forbids_root_secrets`), and never as `root` (`cloud_forbids_root_user`).
+* **Fail-closed validation (`validateConfig`, `admitRun`)**:
+  Every invalid or non-compliant configuration is refused with a typed `JailRefusal`.
+
+Generic: no machine, network address, project, forge, cloud vendor, or person is named. -/
+
+namespace LungSpec.JailPort
+
+open LeanJson.Compat
+
+/-- Execution isolation backend for worker tool runs. -/
+inductive JailBackend where
+  | hostBwrap
+  | cloudMicroVm
+  deriving DecidableEq, Repr
+
+/-- Host `bwrap` + `systemd --user` jail policy parameters. -/
+structure HostJailPolicy where
+  store        : String
+  workdir      : String
+  systemdSlice : String
+  protect      : List String := []
+  network      : Bool := false
+  oauthDir     : String := ""
+  workReadOnly : Bool := false
+  deriving DecidableEq, Repr
+
+/-- Cloud ephemeral Firecracker microVM isolation parameters. -/
+structure MicroVmSpec where
+  vmId             : String
+  imageDigest      : String
+  unprivilegedUser : String
+  nestedBwrap      : Bool := false
+  hasPushToken     : Bool := false
+  hasRootSecrets   : Bool := false
+  scopedTokenRefs  : List String := []
+  wallSeconds      : Nat
+  deriving DecidableEq, Repr
+
+/-- Unified jail configuration over host `bwrap` or cloud `microVM`. -/
+inductive JailConfig where
+  | host (policy : HostJailPolicy)
+  | cloud (vm : MicroVmSpec)
+  deriving DecidableEq, Repr
+
+/-- Typed fail-closed refusals for jail configuration and execution. -/
+inductive JailRefusal where
+  | emptyField (field : String)
+  | rootUserForbidden
+  | pushTokenForbiddenInCloudVm
+  | rootSecretsForbiddenInCloudVm
+  | zeroWallSeconds
+  | backendUnavailable (detail : String)
+  | executionFailed (detail : String)
+  deriving DecidableEq, Repr
+
+instance {ε α : Type} [DecidableEq ε] [DecidableEq α] : DecidableEq (Except ε α) := fun a b =>
+  match a, b with
+  | .error x, .error y => if h : x = y then isTrue (by rw [h]) else isFalse (by intro e; cases e; exact h rfl)
+  | .ok x, .ok y => if h : x = y then isTrue (by rw [h]) else isFalse (by intro e; cases e; exact h rfl)
+  | .error _, .ok _ => isFalse (by intro e; cases e)
+  | .ok _, .error _ => isFalse (by intro e; cases e)
+
+/-- Request to execute a command inside the configured jail. -/
+structure JailRunRequest where
+  command : String
+  args    : List String := []
+  workdir : String
+  deriving DecidableEq, Repr
+
+/-- Outcome of a jailed command execution. -/
+structure JailRunResult where
+  exitCode      : Nat
+  stdout        : String
+  stderr        : String
+  teardownClean : Bool
+  deriving DecidableEq, Repr
+
+/-- Normalized isolation guarantees established by validating a `JailConfig`. -/
+structure IsolationGuarantees where
+  backend               : JailBackend
+  processBoundary       : String
+  unprivileged          : Bool
+  homeHidden            : Bool
+  networkUnshared       : Bool
+  pushTokenPresent      : Bool
+  rootSecretsPresent    : Bool
+  delegatesToHostPolicy : Option HostJailPolicy
+  protectedPaths        : List String
+  systemdSlice          : Option String
+  deriving DecidableEq, Repr
+
+/-- Abstract port contract for running commands inside an isolated worker jail. -/
+structure JailPort (m : Type → Type) where
+  run      : JailConfig → JailRunRequest → m (Except JailRefusal JailRunResult)
+  teardown : JailConfig → m (Except JailRefusal Unit)
+
+/-- Validate a `HostJailPolicy` and lift it into `IsolationGuarantees`. -/
+def validateHost (p : HostJailPolicy) : Except JailRefusal IsolationGuarantees :=
+  if p.store.isEmpty then
+    .error (.emptyField "store")
+  else if p.workdir.isEmpty then
+    .error (.emptyField "workdir")
+  else if p.systemdSlice.isEmpty then
+    .error (.emptyField "systemdSlice")
+  else
+    .ok { backend               := .hostBwrap
+          processBoundary       := "bwrap+systemd"
+          unprivileged          := true
+          homeHidden            := true
+          networkUnshared       := !p.network
+          pushTokenPresent      := false
+          rootSecretsPresent    := false
+          delegatesToHostPolicy := some p
+          protectedPaths        := p.protect
+          systemdSlice          := some p.systemdSlice }
+
+/-- Validate a `MicroVmSpec`, refusing `root`, push tokens, root secrets, and zero wallSeconds. -/
+def validateCloud (vm : MicroVmSpec) : Except JailRefusal IsolationGuarantees :=
+  if vm.vmId.isEmpty then
+    .error (.emptyField "vmId")
+  else if vm.imageDigest.isEmpty then
+    .error (.emptyField "imageDigest")
+  else if vm.unprivilegedUser.isEmpty then
+    .error (.emptyField "unprivilegedUser")
+  else if vm.unprivilegedUser == "root" then
+    .error .rootUserForbidden
+  else if vm.hasPushToken then
+    .error .pushTokenForbiddenInCloudVm
+  else if vm.hasRootSecrets then
+    .error .rootSecretsForbiddenInCloudVm
+  else if vm.wallSeconds == 0 then
+    .error .zeroWallSeconds
+  else
+    .ok { backend               := .cloudMicroVm
+          processBoundary       := "firecracker-microvm"
+          unprivileged          := true
+          homeHidden            := true
+          networkUnshared       := false
+          pushTokenPresent      := false
+          rootSecretsPresent    := false
+          delegatesToHostPolicy := none
+          protectedPaths        := []
+          systemdSlice          := none }
+
+/-- Validate either backend's configuration fail-closed. -/
+def validateConfig : JailConfig → Except JailRefusal IsolationGuarantees
+  | .host p  => validateHost p
+  | .cloud v => validateCloud v
+
+/-- Validate both `JailConfig` and `JailRunRequest` before any execution port call. -/
+def admitRun (cfg : JailConfig) (req : JailRunRequest) : Except JailRefusal IsolationGuarantees := do
+  let g ← validateConfig cfg
+  if req.command.isEmpty then
+    .error (.emptyField "command")
+  else if req.workdir.isEmpty then
+    .error (.emptyField "workdir")
+  else
+    .ok g
+
+/-- Encode `JailBackend` as JSON. -/
+def JailBackend.toJson : JailBackend → Json
+  | .hostBwrap    => Json.str "host_bwrap"
+  | .cloudMicroVm => Json.str "cloud_microvm"
+
+/-- Encode `IsolationGuarantees` as JSON for boundary adapters and telemetry. -/
+def IsolationGuarantees.toJson (g : IsolationGuarantees) : Json :=
+  Json.mkObj
+    [ ("backend", g.backend.toJson)
+    , ("process_boundary", Json.str g.processBoundary)
+    , ("unprivileged", Json.bool g.unprivileged)
+    , ("home_hidden", Json.bool g.homeHidden)
+    , ("network_unshared", Json.bool g.networkUnshared)
+    , ("push_token_present", Json.bool g.pushTokenPresent)
+    , ("root_secrets_present", Json.bool g.rootSecretsPresent) ]
+
+/-! ## Theorems -/
+
+/-- **Cloud microVM forbids push tokens**: a `MicroVmSpec` with `hasPushToken = true` is never
+accepted by `validateConfig`. -/
+theorem cloud_forbids_push_token (vm : MicroVmSpec) (hpush : vm.hasPushToken = true) :
+    ∀ g, validateConfig (.cloud vm) ≠ .ok g := by
+  intro g hok
+  simp only [validateConfig, validateCloud] at hok
+  repeat (split at hok <;> try cases hok)
+
+/-- When earlier fields are valid, `hasPushToken = true` is refused specifically with
+`.pushTokenForbiddenInCloudVm`. -/
+theorem cloud_forbids_push_token_explicit (vm : MicroVmSpec)
+    (h1 : vm.vmId.isEmpty = false) (h2 : vm.imageDigest.isEmpty = false)
+    (h3 : vm.unprivilegedUser.isEmpty = false) (h4 : (vm.unprivilegedUser == "root") = false)
+    (hpush : vm.hasPushToken = true) :
+    validateConfig (.cloud vm) = .error .pushTokenForbiddenInCloudVm := by
+  simp [validateConfig, validateCloud, h1, h2, h3, h4, hpush]
+
+/-- **Cloud microVM forbids root secrets**: a `MicroVmSpec` with `hasRootSecrets = true` is never
+accepted by `validateConfig`. -/
+theorem cloud_forbids_root_secrets (vm : MicroVmSpec) (hsec : vm.hasRootSecrets = true) :
+    ∀ g, validateConfig (.cloud vm) ≠ .ok g := by
+  intro g hok
+  simp only [validateConfig, validateCloud] at hok
+  repeat (split at hok <;> try cases hok)
+
+/-- When earlier fields are valid and `hasPushToken = false`, `hasRootSecrets = true` is refused
+specifically with `.rootSecretsForbiddenInCloudVm`. -/
+theorem cloud_forbids_root_secrets_explicit (vm : MicroVmSpec)
+    (h1 : vm.vmId.isEmpty = false) (h2 : vm.imageDigest.isEmpty = false)
+    (h3 : vm.unprivilegedUser.isEmpty = false) (h4 : (vm.unprivilegedUser == "root") = false)
+    (hpush : vm.hasPushToken = false) (hsec : vm.hasRootSecrets = true) :
+    validateConfig (.cloud vm) = .error .rootSecretsForbiddenInCloudVm := by
+  simp [validateConfig, validateCloud, h1, h2, h3, h4, hpush, hsec]
+
+/-- **Cloud microVM forbids root user**: running as `"root"` inside the microVM is never accepted. -/
+theorem cloud_forbids_root_user (vm : MicroVmSpec) (hroot : vm.unprivilegedUser = "root") :
+    ∀ g, validateConfig (.cloud vm) ≠ .ok g := by
+  intro g hok
+  simp only [validateConfig, validateCloud] at hok
+  repeat (split at hok <;> try cases hok)
+  simp_all
+
+/-- **Host adapter delegates to `HostJailPolicy`**: a validated host config records
+`.hostBwrap`, delegates to `some p`, preserves `p.protect`, binds `systemdSlice`, and
+mirrors `!p.network` and `homeHidden = true`. -/
+theorem host_delegates_to_jail_policy (p : HostJailPolicy) (g : IsolationGuarantees)
+    (h : validateConfig (.host p) = .ok g) :
+    g.backend = .hostBwrap ∧
+    g.delegatesToHostPolicy = some p ∧
+    g.protectedPaths = p.protect ∧
+    g.systemdSlice = some p.systemdSlice ∧
+    g.networkUnshared = !p.network ∧
+    g.homeHidden = true := by
+  simp only [validateConfig, validateHost] at h
+  repeat (split at h <;> try cases h)
+  exact ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩
+
+/-- **Global isolation invariant**: any accepted `JailConfig` (host or cloud) is unprivileged,
+hides `$HOME`, holds no push token, and holds no root secrets. -/
+theorem validated_never_holds_push_or_root_secrets (cfg : JailConfig) (g : IsolationGuarantees)
+    (h : validateConfig cfg = .ok g) :
+    g.pushTokenPresent = false ∧ g.rootSecretsPresent = false ∧ g.unprivileged = true ∧ g.homeHidden = true := by
+  cases cfg with
+  | host p =>
+    simp only [validateConfig, validateHost] at h
+    repeat (split at h <;> try cases h)
+    exact ⟨rfl, rfl, rfl, rfl⟩
+  | cloud vm =>
+    simp only [validateConfig, validateCloud] at h
+    repeat (split at h <;> try cases h)
+    exact ⟨rfl, rfl, rfl, rfl⟩
+
+/-- **Run admission preserves config validation**: `admitRun cfg req = .ok g` implies
+`validateConfig cfg = .ok g`. -/
+theorem admitRun_requires_valid_config (cfg : JailConfig) (req : JailRunRequest)
+    (g : IsolationGuarantees) (h : admitRun cfg req = .ok g) :
+    validateConfig cfg = .ok g := by
+  unfold admitRun at h
+  cases hv : validateConfig cfg with
+  | error e => simp [hv, bind, Except.bind] at h
+  | ok g0 =>
+    simp only [hv, bind, Except.bind] at h
+    repeat (split at h <;> try cases h)
+    rfl
+
+/-! ## Non-Vacuity Witnesses -/
+
+private def sampleHostPolicy : HostJailPolicy :=
+  { store := "/var/tmp/py-store"
+  , workdir := "/var/tmp/worktree-a"
+  , systemdSlice := "lung-pool.slice"
+  , protect := ["/var/tmp/worktree-a/.land", "/var/tmp/worktree-a/.git"]
+  , network := false
+  , oauthDir := "/var/tmp/oauth"
+  , workReadOnly := false }
+
+private def sampleMicroVm : MicroVmSpec :=
+  { vmId := "vm-001"
+  , imageDigest := "sha256:abcdef0123456789"
+  , unprivilegedUser := "worker"
+  , nestedBwrap := false
+  , hasPushToken := false
+  , hasRootSecrets := false
+  , scopedTokenRefs := ["run-token:openrouter", "run-token:r2"]
+  , wallSeconds := 1800 }
+
+private def sampleRunReq : JailRunRequest :=
+  { command := "/usr/bin/python3"
+  , args := ["guest.py"]
+  , workdir := "/var/tmp/worktree-a" }
+
+-- Witness: valid host config delegates to HostJailPolicy.
+example :
+    validateConfig (.host sampleHostPolicy) =
+      .ok { backend := .hostBwrap
+            processBoundary := "bwrap+systemd"
+            unprivileged := true
+            homeHidden := true
+            networkUnshared := true
+            pushTokenPresent := false
+            rootSecretsPresent := false
+            delegatesToHostPolicy := some sampleHostPolicy
+            protectedPaths := ["/var/tmp/worktree-a/.land", "/var/tmp/worktree-a/.git"]
+            systemdSlice := some "lung-pool.slice" } := by decide +kernel
+
+-- Witness: valid cloud microVM config succeeds.
+example :
+    admitRun (.cloud sampleMicroVm) sampleRunReq =
+      .ok { backend := .cloudMicroVm
+            processBoundary := "firecracker-microvm"
+            unprivileged := true
+            homeHidden := true
+            networkUnshared := false
+            pushTokenPresent := false
+            rootSecretsPresent := false
+            delegatesToHostPolicy := none
+            protectedPaths := []
+            systemdSlice := none } := by decide +kernel
+
+-- Witness: cloud microVM with push token is refused.
+example :
+    validateConfig (.cloud { sampleMicroVm with hasPushToken := true }) =
+      .error .pushTokenForbiddenInCloudVm := by decide +kernel
+
+-- Witness: cloud microVM with root secrets is refused.
+example :
+    validateConfig (.cloud { sampleMicroVm with hasRootSecrets := true }) =
+      .error .rootSecretsForbiddenInCloudVm := by decide +kernel
+
+-- Witness: cloud microVM running as root is refused.
+example :
+    validateConfig (.cloud { sampleMicroVm with unprivilegedUser := "root" }) =
+      .error .rootUserForbidden := by decide +kernel
+
+-- Witness: host policy missing systemdSlice is refused.
+example :
+    validateConfig (.host { sampleHostPolicy with systemdSlice := "" }) =
+      .error (.emptyField "systemdSlice") := by decide +kernel
+
+end LungSpec.JailPort
