@@ -32,6 +32,7 @@ scripts/test_outcome.sh: .land/tool/lib/ran.sh bin:lung-agent scripts/mock-serve
 scripts/test_overflow.sh: .land/tool/lib/ran.sh bin:lung-agent scripts/mock-serve.sh
 scripts/test_percall.sh: .land/tool/lib/ran.sh bin:lung-agent scripts/mock-serve.sh
 scripts/test_project_init.sh: .land/tool/lib/ran.sh bin:lung-queue
+scripts/test_protected.sh: .land/tool/lib/ran.sh bin:lung-protected scripts/git-hermetic.sh
 scripts/test_provider_stall.sh: .land/tool/lib/ran.sh bin:lung-agent scripts/mock-serve.sh
 scripts/test_providers.sh: .land/tool/lib/ran.sh bin:lung-queue pool/PGIMAGE.plain pool/sql/provider_config.sql
 scripts/test_read_many.sh: .land/tool/lib/ran.sh impl/Lung/Native.lean impl/Lung/guest.py spec/LungSpec/Preamble.lean
