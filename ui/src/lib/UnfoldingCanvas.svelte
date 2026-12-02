@@ -786,7 +786,7 @@
                     <button
                       type="button"
                       class="okr-ini-chip"
-                      title={`${ini.title} — ${formatCompletionSummary(ini.items_split)}${nextLabel ? ` · Next: ${nextLabel}` : ""}`}
+                      title={`${ini.title} — ${formatCompletionSummary(ini.items_split)}${nextBadge?.label ? ` · Next: ${nextBadge?.label}` : ""}`}
                       onclick={() => {
                         onSelectInitiative(ini.slug);
                         drawerInitiative = {
