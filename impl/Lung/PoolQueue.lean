@@ -13,6 +13,7 @@ import LungSpec.HostProfileDb
 import LungSpec.ProjectInit
 import LungSpec.Doctor
 import LungSpec.StateVersion
+import LungSpec.SchemaCompat
 import Lung.Http
 import Std.Time
 /-! # The pool's queue port: the store's verbs over `psql`
@@ -62,6 +63,26 @@ def run (c : Conn) (query : String) (vars : List (String × String)) : IO (Excep
 /-- A store answer read by a spec reader: the reader's own refusal is a refusal. -/
 private def reading {α : Type} (r : Except Err String) (f : String → Except String α) : Except Err α :=
   r.bind fun s => (f s).mapError .refused
+
+/-- Supported pool-DB schema version range `[1, 1]` for `lung.schema_version()` compatibility checks. -/
+def supportedSchemaRange : LungSpec.SchemaCompat.Range := { min := 1, max := 1 }
+
+/-- Query `select lung.schema_version()` and parse the schema version integer via `LungSpec.ServeRun.natOfText`, failing closed on empty/non-numeric output. -/
+def querySchemaVersion (c : Conn) : IO (Except Err Nat) := do
+  let r ← run c "select lung.schema_version()" []
+  pure (reading r fun s =>
+    match LungSpec.ServeRun.natOfText s with
+    | some n => .ok n
+    | none => .error s!"schema_version: invalid response '{s}'")
+
+/-- Check `lung.schema_version()` against `range` using `LungSpec.SchemaCompat.check`, failing closed with `Err.refused` on out-of-range or invalid range. -/
+def checkSchemaVersion (c : Conn) (range : LungSpec.SchemaCompat.Range := supportedSchemaRange) : IO (Except Err Nat) := do
+  match ← querySchemaVersion c with
+  | .error e => pure (.error e)
+  | .ok observed =>
+    match range.check observed with
+    | .ok () => pure (.ok observed)
+    | .error refusal => pure (.error (.refused refusal.message))
 
 /-- `lung.send`: the message id, or none when this id was sent before (an id is sent once, ever). -/
 def send (c : Conn) (q id : String) (body : String := "{}") (delay : Nat := 0) : IO (Except Err (Option Nat)) := do
