@@ -1,10 +1,6 @@
 import LeanJson.Compat
 import LungSpec.QueueCli
 import LungSpec.QueueConn
-import LungSpec.BlockDigest
-import LungSpec.Requeue
-import LungSpec.BlocksProgram
-import LungSpec.Alerts
 import LungSpec.FleetViewRun
 import LungSpec.FleetPublish
 import LungSpec.HealthRun
@@ -37,16 +33,6 @@ structure Conn where
 abbrev Err := LungSpec.QueueCli.Err
 
 private def trimmed (s : String) : String := s.trimAscii.toString
-
-/-- Run a command with the text on its standard input, all three streams piped: its exit code, its standard output and its standard error (the alert command's spawn; `run` below spawns `psql` inline: sharing this helper with it added 224 unspecified nodes to every binary that reaches `run`, `lung-dispatch` and `lung-serve`). -/
-private def exec (cmd : String) (args : Array String) (env : Array (String × Option String)) (input : String) : IO (UInt32 × String × String) := do
-  let child ← IO.Process.spawn { cmd, args, env, stdin := .piped, stdout := .piped, stderr := .piped }
-  let (stdin, child) ← child.takeStdin
-  stdin.putStr input
-  stdin.flush
-  let out ← child.stdout.readToEnd
-  let err ← child.stderr.readToEnd
-  pure (← child.wait, out, err)
 
 /-- Prepend transaction-local `set_config('search_path', ...)` when `c.schemaVersion` is set, failing closed on invalid schema names. -/
 def withSearchPath (c : Conn) (query : String) : Except Err String :=
@@ -115,66 +101,16 @@ def outcomesRecent (c : Conn) (q : String) (windowSecs : Nat := 604800) (limit :
   let sql := "select json_build_object('msg_id', msg_id, 'id', id, 'gen', gen, 'host', host, 'at', at, 'body', body) from lung.outcomes_recent(:'q', :'w'::bigint, :'n'::int)"
   pure ((← run c sql [("q", q), ("w", toString windowSecs), ("n", toString limit)]).map LungSpec.QueueCli.rows)
 
-/-- Saves the cursor: the pair `AT_MICROSECONDS MSGID` (`LungSpec.BlockDigest.cursorText`) to a temp file beside the cursor file, then a rename (a reader never sees half a cursor). -/
-def saveCursor (file : String) (c : Nat × Nat) : IO Unit := do
-  let tmp := file ++ ".tmp"
-  IO.FS.writeFile tmp (LungSpec.BlockDigest.cursorText c)
-  IO.FS.rename tmp file
-
-/-- `lung.original`: the body an item was sent with, read from the queue's archive of finished items by the message id of its outcome (an empty answer: none). -/
-def original (c : Conn) (q : String) (msg : Nat) : IO (Except Err String) :=
-  run c "select lung.original(:'q', :'m'::bigint)" [("q", q), ("m", toString msg)]
-
-/-- The operator's alert command: `sh -c CMD` with the text on its standard input; true when it exited 0. -/
-def runAlert (cmd text : String) : IO Bool :=
-  (do
-    let (code, out, err) ← exec "sh" #["-c", cmd] #[] (text ++ "\n")
-    IO.print out
-    IO.eprint err
-    pure (code == 0)) <|> pure false
-
 /-- A call against the world that answers, or none when it fails (a file that cannot be read, a path with no metadata). -/
 private def attempt {α : Type} (x : IO α) : IO (Option α) := (do pure (some (← x))) <|> pure none
 
-/-- The ports of `LungSpec.BlocksProgram`: each is one call against the store, the cursor file, the output, the clock or the operator's alert command. The program (`LungSpec.BlocksProgram.blocksWith`) and its performance (`Prog.run`) are the spec's. -/
-def blocksPorts (c : Conn) (out : String → IO Unit) (save : String → Nat × Nat → IO Unit) (alertRun : String → String → IO Bool) : LungSpec.BlocksProgram.Ports IO where
-  outcomes := outcomes c LungSpec.BlocksProgram.queueName
-  snapshot := snapshot c LungSpec.BlocksProgram.queueName
-  readCursor file := attempt (IO.FS.readFile file)
-  original m := original c LungSpec.BlocksProgram.queueName m
-  send id body := send c LungSpec.BlocksProgram.queueName id body
-  out := out
-  errLine := IO.eprintln
-  alert := alertRun
-  save := save
-  nowMs := do pure (← Std.Time.Timestamp.now).toMillisecondsSinceUnixEpoch.val.toNat
-
-/-- `lung-queue blocks`: the queue `pool`'s outcomes, digested since the cursor in `file` (`LungSpec.BlockDigest`: the pair (finish instant, message id); a missing file, or an old one-integer file that is migrated with one line, means from now). With `--requeue`, each new block is planned by `planner` (`LungSpec.Requeue.plan`) and an infrastructure block is sent again, its original body unchanged, under `retryId`. Exhausted live snapshot items (`exhausted = true`, which leave no outcome; telemetry audit N2) are also surfaced via `snapshot` and `LungSpec.BlockDigest.exhaustedRows`. Operational alerts (`LungSpec.Alerts.evaluate`) are also surfaced and routed through the `--alert` port when telemetry inputs are supplied. The text goes to `out`; the alert command (`--alert`) runs when the exit code would be 10; only then, and only if the alert did not fail, the new cursor goes to `save` (`LungSpec.Requeue.settle`). The exit code is the spec's. -/
-def blocksWith (planner : List String → LungSpec.BlockDigest.Row → Bool → LungSpec.Requeue.Plan) (c : Conn) (file : String) (o : LungSpec.QueueCli.BlocksOpts)
-    (out : String → IO Unit := IO.println) (save : String → Nat × Nat → IO Unit := saveCursor) (alertRun : String → String → IO Bool := runAlert)
-    (hosts : List String := []) (events : List LungSpec.TickEvent.TickEvent := [])
-    (hangs : List LungSpec.Alerts.HangEvent := []) (silencePeriodMs : Nat := 0) : IO UInt32 := do
-  pure (← LungSpec.BlocksProgram.Prog.run (blocksPorts c out save alertRun)
-    (LungSpec.BlocksProgram.blocksWith planner file o hosts events hangs silencePeriodMs)).toUInt32
-def blocks (c : Conn) (file : String) (o : LungSpec.QueueCli.BlocksOpts) (out : String → IO Unit := IO.println) (save : String → Nat × Nat → IO Unit := saveCursor)
-    (alertRun : String → String → IO Bool := runAlert) : IO UInt32 := do
-  let events ← match o.tickEvents with
-    | none => pure []
-    | some p => pure (LungSpec.Alerts.parseTickEvents (← attempt (IO.FS.readFile p)))
-  let hangs ← match o.hangs with
-    | none => pure []
-    | some p => pure (LungSpec.Alerts.parseHangEvents (← attempt (IO.FS.readFile p)))
-  let hosts := LungSpec.Alerts.hostsOfEvents events
-  let silencePeriodMs := o.silenceMs.getD 0
-  blocksWith LungSpec.Requeue.plan c file o out save alertRun hosts events hangs silencePeriodMs
-
-/-- The ports of `LungSpec.FleetViewRun`: an environment variable, a file's text, a directory's names, the queue's snapshot and outcomes (the readers `blocks` uses), the clock and the output. Each is one call against the world; the program (`LungSpec.FleetViewRun.run`) is the spec's. -/
+/-- The ports of `LungSpec.FleetViewRun`: an environment variable, a file's text, a directory's names, the queue's snapshot and outcomes, the clock and the output. Each is one call against the world; the program (`LungSpec.FleetViewRun.run`) is the spec's. -/
 def fleetPorts (c : Conn) : LungSpec.FleetViewRun.Ports IO where
   env k := IO.getEnv k
   readFile path := attempt (IO.FS.readFile path)
   listDir dir := attempt (do pure ((← (System.FilePath.mk dir).readDir).toList.map (·.fileName)))
-  snapshot := snapshot c LungSpec.BlocksProgram.queueName
-  outcomes := outcomesRecent c LungSpec.BlocksProgram.queueName
+  snapshot := snapshot c "pool"
+  outcomes := outcomesRecent c "pool"
   mtime path := attempt (do pure (← System.FilePath.metadata path).modified.sec)
   nowMs := do pure (← Std.Time.Timestamp.now).toMillisecondsSinceUnixEpoch.val.toNat
   out := IO.println
@@ -199,7 +135,7 @@ def publishPorts (c : Conn) : LungSpec.FleetPublish.Ports IO where
 /-- `lung.today_summary`: lightweight KPIs, active workers, open asks, and top 10 recent blocks in Postgres. -/
 def todaySummary (c : Conn) (asJson : Bool) : IO UInt32 := do
   let sql := "select lung.today_summary(:'q')::text"
-  match ← run c sql [("q", LungSpec.BlocksProgram.queueName)] with
+  match ← run c sql [("q", "pool")] with
   | .error e => do IO.eprintln e.message; pure e.exit.toUInt32
   | .ok raw =>
     let _ := asJson
@@ -210,7 +146,7 @@ def todaySummary (c : Conn) (asJson : Bool) : IO UInt32 := do
 def itemsPage (c : Conn) (limit offset : Nat) (status q project : Option String) : IO UInt32 := do
   let sql := "select lung.items_page(:'q', :'limit'::int, :'offset'::int, nullif(:'status', ''), nullif(:'q_filter', ''), nullif(:'project', ''))::text"
   let vars := [
-    ("q", LungSpec.BlocksProgram.queueName),
+    ("q", "pool"),
     ("limit", toString limit),
     ("offset", toString offset),
     ("status", status.getD ""),
@@ -444,12 +380,11 @@ def handlers (c : Conn) : LungSpec.QueueCli.Handlers (IO UInt32) where
   release q m := do yesNo (← release c q m)
   open_ q := do report (← openQueue c q) fun _ => pure 0
   close q := do yesNo (← closeQueue c q)
-  blocks f o := blocks c f o
   fleetView t := fleetView c t
   fleetPublish t := fleetPublish c t
   todaySummary j := todaySummary c j
   itemsPage l o s q p := itemsPage c l o s q p
-  health := LungSpec.HealthRun.exit { fleetPorts c with outcomes := outcomes c LungSpec.BlocksProgram.queueName }
+  health := LungSpec.HealthRun.exit { fleetPorts c with outcomes := outcomes c "pool" }
   register asJson := (LungSpec.RegisterRun.runRegister (registerPorts c) asJson).map Nat.toUInt32
   registerImport p := (LungSpec.RegisterRun.runImport (registerPorts c) p).map Nat.toUInt32
   providers proj := (LungSpec.ProviderConfig.runProviders (providerPorts c) proj).map Nat.toUInt32
