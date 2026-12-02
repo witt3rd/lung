@@ -1202,7 +1202,8 @@ def resolveHostId (lungHost : Option String) (hostnameOut : String) : Except Str
 
 /-- Convert a `HostProfileRow` into the legacy `Json` shape expected by `WorkSteps` / `ServeRun` / `DispatchTickPlan`,
 preserving `id`, `labels`, `repos` (object of `name -> ""` when no URL or `name -> url`), `repo_urls`, `repo_url`,
-`credentials`, `calls_per_hour`, `http_ms`, `py_ms`, `fuse_pico`, `claim_reserve_gb`, `telemetry_sink`, `judge`, and `updated_at`. -/
+`credentials`, `calls_per_hour`, `http_ms`, `py_ms`, `fuse_pico`, `claim_reserve_gb`, `quantum`, `patience`,
+`pressureCeil`, `memCeil`, `diskFloorGB`, `memFloorGB`, `sysCpuCeil`, `sysMemCeil`, `telemetry_sink`, `judge`, and `updated_at`. -/
 def HostProfileRow.toRuntimeJson (r : HostProfileRow) : Json :=
   let urlMap := r.repoUrls
   let reposObj := Json.mkObj (r.repos.map fun name =>
@@ -1221,6 +1222,14 @@ def HostProfileRow.toRuntimeJson (r : HostProfileRow) : Json :=
     , ("http_ms", (r.limits.httpMs : Json))
     , ("py_ms", (r.limits.pyMs : Json))
     , ("claim_reserve_gb", (r.limits.claimReserveGb : Json))
+    , ("quantum", (600 : Json))
+    , ("patience", (120 : Json))
+    , ("pressureCeil", (250 : Json))
+    , ("memCeil", (750 : Json))
+    , ("diskFloorGB", (20 : Json))
+    , ("memFloorGB", (8 : Json))
+    , ("sysCpuCeil", (1000 : Json))
+    , ("sysMemCeil", (1000 : Json))
     , ("limits", limitsToJson r.limits)
     , ("updated_at", Json.str r.updatedAt) ]
   let withTmpl := match r.repoUrlTemplate with
@@ -1264,6 +1273,14 @@ example : resolveHostId (some "") "" = .error "cannot determine host id (set LUN
 example : requireHostRow "w1" (.ok none) = .error "host profile not found in lung.host_profiles for host_id=w1" := rfl
 example : (sampleHostProfile.toRuntimeJson.getObjValAs? String "id") = .ok "worker-01" := by decide
 example : (sampleHostProfile.toRuntimeJson.getObjValAs? Nat "calls_per_hour") = .ok 300 := by decide
+example : (sampleHostProfile.toRuntimeJson.getObjValAs? Nat "quantum") = .ok 600 ∧
+    (sampleHostProfile.toRuntimeJson.getObjValAs? Nat "patience") = .ok 120 ∧
+    (sampleHostProfile.toRuntimeJson.getObjValAs? Nat "pressureCeil") = .ok 250 ∧
+    (sampleHostProfile.toRuntimeJson.getObjValAs? Nat "memCeil") = .ok 750 ∧
+    (sampleHostProfile.toRuntimeJson.getObjValAs? Nat "diskFloorGB") = .ok 20 ∧
+    (sampleHostProfile.toRuntimeJson.getObjValAs? Nat "memFloorGB") = .ok 8 ∧
+    (sampleHostProfile.toRuntimeJson.getObjValAs? Nat "sysCpuCeil") = .ok 1000 ∧
+    (sampleHostProfile.toRuntimeJson.getObjValAs? Nat "sysMemCeil") = .ok 1000 := by decide
 
 end LungSpec.HostProfileDb
 

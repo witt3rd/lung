@@ -316,7 +316,9 @@ cp "$T/claim.item.orig" "$T/claim.item"
 # an off host reads no queue at all
 reset; cp "$T/snap.item" "$T/snapshot"; touch "$T/home/pool.off"; serve && ran_case || fail "an off host: serve failed"
 [ ! -e "$T/log" ] && ran_case || fail "an off host read the queue"
-# zero-config DB host profile lookup (@db): loads from lung.host_profiles and fails closed if unreachable or missing
+# zero-config DB host profile lookup (@db): loads from lung.host_profiles, passes DispatchTickPlan.profileOfText, and fails closed if unreachable or missing
+reset; rc=0; env -i PATH="$T/bin:$PATH" HOME="$T" TMPDIR="$T/tmp" LUNG_HOME="$T/home" LUNG_POOL_PSQL="$T/bin/psql" PGHOST=localhost PGPORT=5432 PGDATABASE=lung PGUSER=h_dbh1 LUNG_HOST=db-h1 "$D" @db pool 120 30 > "$T/out" 2> "$T/err" || rc=$?
+[ "$rc" = 0 ] && ! grep -q "host profile has no" "$T/err" && ran_case || fail "serve @db with valid host row failed (exit $rc): $(cat "$T/err")"
 rc=0; env -i PATH="$PATH" HOME="$T" TMPDIR="$T/tmp" LUNG_HOME="$T/home" LUNG_POOL_PSQL="$T/bin/psql" PGHOST=localhost PGPORT=5432 PGDATABASE=lung PGUSER=h_dbh1 LUNG_HOST=db-h1 DB_DOWN=1 "$D" @db pool 120 30 > "$T/out" 2> "$T/err" || rc=$?
 [ "$rc" = 2 ] && grep -q "host profile DB unreachable" "$T/err" && ran_case || fail "serve @db with unreachable DB did not fail closed (exit $rc)"
 rc=0; env -i PATH="$PATH" HOME="$T" TMPDIR="$T/tmp" LUNG_HOME="$T/home" LUNG_POOL_PSQL="$T/bin/psql" PGHOST=localhost PGPORT=5432 PGDATABASE=lung PGUSER=h_dbh1 LUNG_HOST=db-h1 DB_EMPTY=1 "$D" @db pool 120 30 > "$T/out" 2> "$T/err" || rc=$?
