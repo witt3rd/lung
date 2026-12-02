@@ -189,4 +189,78 @@ theorem commonDir_text (t r : String) (h : commonDir true false t = some r) :
   · simp at h
   · rename_i hn; simpa using hn
 
+/-! ### Recognising Python in a model reply (rung's rule: the guest never sees bash waffle) -/
+
+/-- Split a fenced block's content into its trimmed language tag and body. -/
+def fenceLangBody (p : String) : String × String :=
+  match p.splitOn "\n" with
+  | [] => ("", "")
+  | l :: bs => (l.trimAscii.toString, "\n".intercalate bs)
+
+/-- Whether a trimmed fence language tag selects Python (`python` or `py`). -/
+def isPythonTag (lang : String) : Bool :=
+  lang == "python" || lang == "py"
+
+/-- Walk fence-split pieces (`text.splitOn "```"`): odd-indexed pieces are fenced blocks,
+returning the body of the first block tagged `python` or `py`. -/
+def extractPythonAux : List String → Nat → Option String
+  | [], _ => none
+  | p :: rest, i =>
+    if i % 2 == 1 then
+      let (lang, body) := fenceLangBody p
+      if isPythonTag lang then some body else extractPythonAux rest (i + 1)
+    else extractPythonAux rest (i + 1)
+
+/-- The first fenced ```` ```python ```` or ```` ```py ```` block of a reply, if any. -/
+def extractPython (text : String) : Option String :=
+  extractPythonAux (text.splitOn "```") 0
+
+theorem isPythonTag_iff (lang : String) :
+    isPythonTag lang = true ↔ lang = "python" ∨ lang = "py" := by
+  simp [isPythonTag]
+
+theorem isPythonTag_python : isPythonTag "python" = true := rfl
+
+theorem isPythonTag_py : isPythonTag "py" = true := rfl
+
+theorem isPythonTag_bash : isPythonTag "bash" = false := rfl
+
+theorem fenceLangBody_cons (l : String) (bs : List String) (p : String)
+    (h : p.splitOn "\n" = l :: bs) :
+    fenceLangBody p = (l.trimAscii.toString, "\n".intercalate bs) := by
+  simp [fenceLangBody, h]
+
+theorem extractPythonAux_nil (i : Nat) : extractPythonAux [] i = none := rfl
+
+theorem extractPythonAux_even (p : String) (rest : List String) (i : Nat) (h : i % 2 ≠ 1) :
+    extractPythonAux (p :: rest) i = extractPythonAux rest (i + 1) := by
+  have hb : (i % 2 == 1) = false := beq_false_of_ne h
+  simp [extractPythonAux, hb]
+
+theorem extractPythonAux_odd_match (p : String) (rest : List String) (i : Nat)
+    (hi : i % 2 = 1) (ht : isPythonTag (fenceLangBody p).1 = true) :
+    extractPythonAux (p :: rest) i = some (fenceLangBody p).2 := by
+  have hb : (i % 2 == 1) = true := beq_iff_eq.mpr hi
+  simp [extractPythonAux, hb, ht]
+
+theorem extractPythonAux_odd_skip (p : String) (rest : List String) (i : Nat)
+    (hi : i % 2 = 1) (ht : isPythonTag (fenceLangBody p).1 = false) :
+    extractPythonAux (p :: rest) i = extractPythonAux rest (i + 1) := by
+  have hb : (i % 2 == 1) = true := beq_iff_eq.mpr hi
+  simp [extractPythonAux, hb, ht]
+
+theorem extractPython_empty : extractPython "" = none := by
+  have h : "".splitOn "```" = [""] := by
+    unfold String.splitOn; rw [String.splitOnAux]; rfl
+  simp [extractPython, h, extractPythonAux]
+
+/- Non-vacuity witnesses (`String.splitOn` and `trimAscii` are well-founded so `#guard` runs the compiled parser):
+   empty text, plain text, skipping non-python fence to `py`, first `python` wins over later `py`, unclosed fence, and whitespace-padded tag. -/
+#guard extractPython "" == none
+#guard extractPython "plain text without fences" == none
+#guard extractPython "```bash\necho hi\n```\n```py\nx = 1\n```" == some "x = 1\n"
+#guard extractPython "```python\na = 1\n```\n```py\nb = 2\n```" == some "a = 1\n"
+#guard extractPython "```python\na = 1" == some "a = 1"
+#guard extractPython "```  python  \nz = 3\n```" == some "z = 3\n" 
+
 end LungSpec.PyStrike

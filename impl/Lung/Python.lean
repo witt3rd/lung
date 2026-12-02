@@ -141,20 +141,7 @@ def Sandbox.strike (sb : Sandbox) (code : String) : IO Reply := do
 
 /-! ### Recognising Python in a model reply (rung's rule: the guest never sees bash waffle) -/
 
-/-- The first fenced ```python block of a reply, if any. -/
-def extractPython (text : String) : Option String :=
-  let parts := text.splitOn "```"
-  -- parts: [before, fence1, between, fence2, ...]; fenced bodies are the odd-indexed pieces
-  let rec go (ps : List String) (i : Nat) : Option String :=
-    match ps with
-    | [] => none
-    | p :: rest =>
-      if i % 2 == 1 then
-        let (lang, body) := match p.splitOn "\n" with
-          | [] => ("", "")
-          | l :: bs => (l.trimAscii.toString, "\n".intercalate bs)
-        if (lang == "python" || lang == "py") then some body else go rest (i + 1)
-      else go rest (i + 1)
-  go parts 0
+/-- The first fenced ```python block of a reply, if any (`LungSpec.PyStrike.extractPython`). -/
+abbrev extractPython := LungSpec.PyStrike.extractPython
 
 end Lung.Py
