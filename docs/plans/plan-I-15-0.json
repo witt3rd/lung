@@ -1,0 +1,59 @@
+{
+  "initiative_id": "58f61b21-6453-41c3-862c-1eebaeca5b73",
+  "initiative_slug": "I-15",
+  "assessment": {
+    "current_state": "Cloud-parity study docs (docs/studies/cloud-parity/{inventory,onboarding,slices}.md, 88ccd0a), generic Cloudflare Credential Broker Worker (cloud/broker/, 71dd078), Cloud Worker Container image/entrypoint/wrangler config (cloud/worker/{Dockerfile,entrypoint.sh,wrangler.jsonc}, 71dd078), and unwired core specs (LungSpec.FlightRecord, LungSpec.SinkLaws, LungSpec.BrokerMint, LungSpec.ServiceDecl, LungSpec.StatePort, LungSpec.Tenant, LungSpec.Deployment) plus Lung.Onboard / Lung.OnboardMain / Lung.OnboardMainCheck are landed on main. However, S0 provisioning (D-CH1 ClickHouse user/sizing, D-CF1 Cloudflare account/token, D-SB1 Supabase ref, D-OR1 OpenRouter workspace/key, D-GH1 GitHub App on Loamis/loamis) remains owner-gated outside offline worker sandboxes, and five concrete offline-verifiable software gaps remain on main for S2-S6 readiness: (1) cloud/worker/wrangler.jsonc sets main = src/index.ts (LungWorkerContainer), which does not exist yet; (2) no unwired LungSpec.LandAuthPort spec exists for two-phase landing token isolation (worker has no push token; lander mints <=600s single-repo token); (3) no unwired LungSpec.CachePort spec exists for content-addressed remote Lake/build artifact caching (S3/R2 digest verification); (4) no thin I/O port impl/Lung/EvidenceStore.lean exists over LungSpec.SinkLaws.EvidenceImpl for chunked object-store evidence upload/verify; and (5) no thin I/O port impl/Lung/FlightRead.lean exists over LungSpec.FlightRecord for reconstructing runs and naming V1/V8 gaps from analytical storage.",
+    "rationale": "While owner-gated S0 cloud provisioning (D-CH1, D-CF1, D-SB1, D-OR1, D-GH1) proceeds outside offline worker sandboxes, lung can advance S2-S6 cloud-parity readiness in five small (~150-line), file-disjoint, offline-verifiable items that avoid all files touched by active waves (I-03, I-04, I-06, I-07, I-08, I-09, I-10, I-11, I-12, I-13, I-19, I-20, I-21) as well as lakefile.lean and .land/areas.json: (1) i15-cloud-worker-container-do: add cloud/worker/src/index.ts (LungWorkerContainer Durable Object/Container class + health/drain routes) with unit tests in cloud/worker/test/worker.test.ts and wire node --test into scripts/test_cloud_worker.sh; (2) i15-land-auth-port-spec: add unwired spec/LungSpec/LandAuthPort.lean (<=600s single-repo GitHub App token contract, worker_has_no_push_token, refuses_inline_pem, 0 sorry, LeanJson.Compat only, non-vacuity witnesses); (3) i15-cache-port-spec: add unwired spec/LungSpec/CachePort.lean (content-addressed object-store cache contract with digest verification, read_after_put, tamper_refused, 0 sorry, LeanJson.Compat only); (4) i15-evidence-store-port: add thin I/O boundary impl/Lung/EvidenceStore.lean implementing object-store HTTP chunked append/read/verify over LungSpec.SinkLaws with def selfTest : IO UInt32 (auto-registered in lung-check); and (5) i15-flight-record-reader: add thin I/O boundary impl/Lung/FlightRead.lean querying typed TelemetryEvent rows and running LungSpec.FlightRecord.reconstruct/gaps with def selfTest : IO UInt32 over a mock HTTP Transport.",
+    "priorities": "P0: (1) i15-cloud-worker-container-do (complete cloud/worker/src/index.ts referenced by cloud/worker/wrangler.jsonc); (2) i15-land-auth-port-spec (unwired LungSpec.LandAuthPort for two-phase S3 landing isolation). P1: (3) i15-cache-port-spec (unwired LungSpec.CachePort for S3 remote Lake cache); (4) i15-evidence-store-port (thin EvidenceStore I/O port + lung-check suite over SinkLaws); (5) i15-flight-record-reader (thin FlightRead I/O port + lung-check suite over FlightRecord).",
+    "risks": "Worker sandboxes are offline and cannot provision or probe live Supabase, ClickHouse Cloud, Cloudflare Secrets Store/R2, OpenRouter, or GitHub Apps (S0 owner gates D-CH1, D-CF1, D-SB1, D-OR1, D-GH1). All 5 items are strictly offline-verifiable via lake build, lung-check (auto-discovered via def selfTest : IO UInt32), and scripts/test_cloud_worker.sh. New specs stay unwired in spec/LungSpec/ (0 sorry, LeanJson.Compat only, non-vacuity witnesses), and none of the 5 items touch lakefile.lean, .land/areas.json, Onboard.lean, SinkClickHouse.lean, StatePort.lean, PoolQueue.lean, Steward.lean, or any file held by active waves."
+  },
+  "items": [
+    {
+      "slug": "i15-cloud-worker-container-do",
+      "title": "Lung in the cloud (I-15 S3): add cloud/worker/src/index.ts LungWorkerContainer entrypoint, unit tests, and wire into scripts/test_cloud_worker.sh",
+      "files": [
+        "cloud/worker/src/index.ts",
+        "cloud/worker/test/worker.test.ts",
+        "scripts/test_cloud_worker.sh"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i15-land-auth-port-spec",
+      "title": "Lung in the cloud (I-15 S3): add unwired LungSpec.LandAuthPort spec for two-phase <=600s single-repo landing token isolation",
+      "files": [
+        "spec/LungSpec/LandAuthPort.lean"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i15-cache-port-spec",
+      "title": "Lung in the cloud (I-15 S3): add unwired LungSpec.CachePort spec for content-addressed remote build artifact caching",
+      "files": [
+        "spec/LungSpec/CachePort.lean"
+      ],
+      "deps": [],
+      "priority": 1
+    },
+    {
+      "slug": "i15-evidence-store-port",
+      "title": "Lung in the cloud (I-15 S2): add thin object-store I/O port impl/Lung/EvidenceStore.lean over LungSpec.SinkLaws with lung-check selfTest",
+      "files": [
+        "impl/Lung/EvidenceStore.lean"
+      ],
+      "deps": [],
+      "priority": 1
+    },
+    {
+      "slug": "i15-flight-record-reader",
+      "title": "Lung in the cloud (I-15 S2): add thin FlightRecord reader impl/Lung/FlightRead.lean over LungSpec.FlightRecord with lung-check selfTest",
+      "files": [
+        "impl/Lung/FlightRead.lean"
+      ],
+      "deps": [],
+      "priority": 1
+    }
+  ]
+}
