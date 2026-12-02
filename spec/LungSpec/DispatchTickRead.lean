@@ -1,4 +1,6 @@
 import LungSpec.DispatchTickPlan
+import LungSpec.DispatchHostRead
+import LungSpec.PoolRowsRead
 /-! # DispatchTickRead: what `lung-dispatch tick` still read and chose in its interpreter, as proved functions (decision 0043, second pass)
 
 `Lung.DispatchTick` was left with two functions that decided: `cli` matched the typed command (`DispatchTickPlan.Command`) and `sliceOf` read the process's cgroup file by splitting its text. Both are stated here, total and pure:
@@ -104,5 +106,66 @@ theorem poolSlice_witness :
   have e : "".splitOn "\n" = [""] := by
     unfold String.splitOn; rw [String.splitOnAux]; rfl
   simp [cgroupLine, e]
+
+/-! ## Tick environment & queue-row reading helpers -/
+
+/-- Build `PoolRowsRead.Labels` from a host profile using `DispatchTickPlan.hostIdOf`. -/
+def labelsOf (p : Profile) : LungSpec.PoolRowsRead.Labels :=
+  { hostId := fun n => some (hostIdOf n), all := p.labels }
+
+theorem labelsOf_hostId (p : Profile) (n : String) :
+    (labelsOf p).hostId n = some (hostIdOf n) := rfl
+
+theorem labelsOf_all (p : Profile) :
+    (labelsOf p).all = p.labels := rfl
+
+/-- Specialize `DispatchHostRead.Paths` for one tick reading with its clock timestamp and claim reserve. -/
+def localPathsForTick (paths : LungSpec.DispatchHostRead.Paths) (now : Nat) (p : Profile) :
+    LungSpec.DispatchHostRead.Paths :=
+  { paths with now := now, reserveGb := some p.claimReserveGb }
+
+theorem localPathsForTick_now (paths : LungSpec.DispatchHostRead.Paths) (now : Nat) (p : Profile) :
+    (localPathsForTick paths now p).now = now := rfl
+
+theorem localPathsForTick_reserveGb (paths : LungSpec.DispatchHostRead.Paths) (now : Nat) (p : Profile) :
+    (localPathsForTick paths now p).reserveGb = some p.claimReserveGb := rfl
+
+/-- Extract `(enq, dbNow)` from `Rows.live` for a claimed message id. -/
+def claimTimes (r : LungSpec.PoolRowsRead.Rows) (msg : Nat) : Option Nat × Option Nat :=
+  let snap := (r.live.find? (·.1 == msg)).map (·.2)
+  (snap.map (·.enq), snap.map (·.now))
+
+theorem claimTimes_empty (msg : Nat) :
+    claimTimes { queue := VbmDispatcher.Pool.Queue.empty, names := [], live := [], out := [], ambiguous := [] } msg = (none, none) := rfl
+
+/-- Resolve `$LUNG_HOME` from `LUNG_HOME` and `HOME` environment variables. -/
+def homeDirOf (lungHome? home? : Option String) : String :=
+  lungHome?.getD s!"{home?.getD ""}/.lung"
+
+theorem homeDirOf_some (h : String) (home? : Option String) :
+    homeDirOf (some h) home? = h := rfl
+
+theorem homeDirOf_none (home? : Option String) :
+    homeDirOf none home? = s!"{home?.getD ""}/.lung" := rfl
+
+/-- Build `DispatchHostRead.Paths` from the resolved home directory and cgroup slice. -/
+def hostPathsOf (home : String) (cgroupSlice : Option String) : LungSpec.DispatchHostRead.Paths :=
+  { cgroupSlice, offSwitch := s!"{home}/pool.off", diskDir := home, now := 0 }
+
+theorem hostPathsOf_offSwitch (home : String) (cgroupSlice : Option String) :
+    (hostPathsOf home cgroupSlice).offSwitch = s!"{home}/pool.off" := rfl
+
+/-- Format a dispatch error/refusal line with the standard `dispatch: ` prefix. -/
+def dispatchErrorLine (why : String) : String :=
+  s!"dispatch: {why}"
+
+/-- Format the store-rows decode error line. -/
+def rowsErrorLine (why : String) : String :=
+  s!"dispatch: the store's rows cannot be read: {why}"
+
+example : homeDirOf (some "/custom") (some "/home/u") = "/custom" := rfl
+example : homeDirOf none (some "/home/u") = "/home/u/.lung" := rfl
+example : (hostPathsOf "/h" (some "/cg")).offSwitch = "/h/pool.off" := rfl
+example : dispatchErrorLine "bad" = "dispatch: bad" := rfl
 
 end LungSpec.DispatchTickRead

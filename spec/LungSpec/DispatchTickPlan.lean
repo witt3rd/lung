@@ -2,6 +2,7 @@ import LeanJson.Compat
 import Std.Data.String.ToNat
 import VbmDispatcher
 import LungSpec.JsonRead
+import LungSpec.TickEvent
 /-! # DispatchTickPlan: what `lung-dispatch tick` decides, as proved functions (decision 0043, roadmap section 3)
 
 `Lung.DispatchTick` binds the dispatcher machine (`VbmDispatcher.Tick.step`) to the host's readings and the queue. What was still decided there, in hand-written Lean, is stated here and proved:
@@ -451,5 +452,88 @@ theorem settle_witness :
     (settle "h1" (.started 7 9 1) (some ("b", Json.null)) (some 1000) (some 2000)).out.isSome ∧
     (settle "h1" .skipped none none).code = 10 ∧ (settle "h1" .idle none none).code = 10 ∧
     (settle "h1" .storeUnreachable none none).code = 3 := by decide
+
+/-! ## Host identity, qualifiers, tick config, and tick result -/
+
+/-- The profile read from JSON, with its typed refusal told in words (the key is named). -/
+def Profile.ofJson (j : Json) : Except String Profile :=
+  (readProfile j).mapError (·.text)
+
+theorem Profile.ofJson_ok (j : Json) (p : Profile) (h : readProfile j = .ok p) :
+    Profile.ofJson j = .ok p := by
+  simp [Profile.ofJson, Except.mapError, h]
+
+theorem Profile.ofJson_error (j : Json) (r : Refusal) (h : readProfile j = .error r) :
+    Profile.ofJson j = .error r.text := by
+  simp [Profile.ofJson, Except.mapError, h]
+
+/-- A host's `HostId`: the hash of its name (ids are only ever compared for equality). -/
+def hostIdOf (name : String) : Nat := name.hash.toNat
+
+theorem hostIdOf_eq (name : String) : hostIdOf name = name.hash.toNat := rfl
+
+/-- The host's pool qualifiers derived from its profile (`draining` is `false`). -/
+def Profile.quals (p : Profile) : Pool.Quals := ⟨hostIdOf p.id, p.labels, false⟩
+
+theorem Profile.quals_id (p : Profile) : p.quals.id = hostIdOf p.id := rfl
+theorem Profile.quals_labels (p : Profile) : p.quals.labels = p.labels := rfl
+theorem Profile.quals_draining (p : Profile) : p.quals.draining = false := rfl
+
+/-- The dispatcher tick configuration derived from the host profile. -/
+def Profile.tickConfig (p : Profile) : TickConfig := ⟨p.params, p.quals⟩
+
+theorem Profile.tickConfig_params (p : Profile) : p.tickConfig.params = p.params := rfl
+theorem Profile.tickConfig_me (p : Profile) : p.tickConfig.me = p.quals := rfl
+
+/-- What a tick leaves: how it ended, when it started something, the item's name and body, and the typed `TickEvent` facts. -/
+structure Result where
+  ended : TickResult
+  claimed : Option (String × Json)
+  /-- When the item was enqueued, whole seconds of the database's clock (telemetry: the queue wait). -/
+  enq : Option Nat := none
+  /-- The database's clock when the item was claimed, whole seconds (telemetry: the queue wait). -/
+  dbNow : Option Nat := none
+  /-- The typed telemetry event of this tick, when `readHost` ran. -/
+  event : Option LungSpec.TickEvent.TickEvent := none
+
+/-- Assemble the tick's `Result` from the observed refs and timestamp, failing closed to `.storeUnreachable` when `ended?` is absent. -/
+def mkResult (p : Profile) (ended? : Option TickResult) (local? : Option Pool.Local)
+    (queue? : Option Pool.Queue) (claimed : Option (String × Json))
+    (enq dbNow : Option Nat) (tMs : Nat) : Result :=
+  let did := ended?.getD .storeUnreachable
+  let q := queue?.getD Pool.Queue.empty
+  let event := local?.map fun lc =>
+    LungSpec.TickEvent.build p.id tMs p.params p.quals lc q did
+  { ended := did, claimed, enq, dbNow, event }
+
+theorem mkResult_ended_none (p : Profile) (local? : Option Pool.Local) (queue? : Option Pool.Queue)
+    (claimed : Option (String × Json)) (enq dbNow : Option Nat) (tMs : Nat) :
+    (mkResult p none local? queue? claimed enq dbNow tMs).ended = .storeUnreachable := rfl
+
+theorem mkResult_ended_some (p : Profile) (did : TickResult) (local? : Option Pool.Local) (queue? : Option Pool.Queue)
+    (claimed : Option (String × Json)) (enq dbNow : Option Nat) (tMs : Nat) :
+    (mkResult p (some did) local? queue? claimed enq dbNow tMs).ended = did := rfl
+
+theorem mkResult_event_none (p : Profile) (ended? : Option TickResult) (queue? : Option Pool.Queue)
+    (claimed : Option (String × Json)) (enq dbNow : Option Nat) (tMs : Nat) :
+    (mkResult p ended? none queue? claimed enq dbNow tMs).event = none := rfl
+
+theorem mkResult_event_some (p : Profile) (ended? : Option TickResult) (lc : Pool.Local) (queue? : Option Pool.Queue)
+    (claimed : Option (String × Json)) (enq dbNow : Option Nat) (tMs : Nat) :
+    (mkResult p ended? (some lc) queue? claimed enq dbNow tMs).event =
+      some (LungSpec.TickEvent.build p.id tMs p.params p.quals lc (queue?.getD Pool.Queue.empty) (ended?.getD .storeUnreachable)) := rfl
+
+private def sampleProfile : Profile :=
+  { id := "h1", labels := ["lean"], params := ⟨600, 120, 250, 750, 0, 0, 300, 100⟩, claimReserveGb := 0 }
+
+example : (Profile.ofJson (Json.mkObj [("id", "h1"), ("labels", Json.arr #[]), ("quantum", 1)])).isOk = false := by
+  decide
+
+example : sampleProfile.quals.draining = false ∧ sampleProfile.tickConfig.me = sampleProfile.quals :=
+  ⟨rfl, rfl⟩
+
+example : (mkResult sampleProfile none none none none none none 1000).ended = .storeUnreachable ∧
+    (mkResult sampleProfile none none none none none none 1000).event.isNone := by
+  decide
 
 end LungSpec.DispatchTickPlan
