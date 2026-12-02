@@ -34,21 +34,24 @@ export function krStatusClass(status: KeyResultStatus): "progress" | "running" |
   }
 }
 
-/** Compute real completion percentage from landed vs remaining items (0 when no items). */
+/** Compute real completion percentage from landed vs remaining + blocked items (never 100% while blocked > 0). */
 export function completionPct(split: ItemsCompletionSplit | null | undefined): number {
   if (!split) return 0;
-  const total = split.landed + split.remaining;
+  const blocked = split.blocked ?? 0;
+  const total = split.landed + split.remaining + blocked;
   if (total <= 0) return 0;
   return Math.max(0, Math.min(100, Math.round((split.landed / total) * 100)));
 }
 
-/** Format completion summary matching InitiativeDrawer ("X done · Y running · Z left (P%)"). */
+/** Format completion summary matching InitiativeDrawer ("X done · Y running · Z left [· B blocked] (P%)"). */
 export function formatCompletionSummary(split: ItemsCompletionSplit | null | undefined): string {
   const done = split?.landed ?? 0;
   const running = split?.running ?? 0;
   const left = split?.left ?? Math.max(0, (split?.remaining ?? 0) - running);
+  const blocked = split?.blocked ?? 0;
   const pct = completionPct(split);
-  return `${done} done · ${running} running · ${left} left (${pct}%)`;
+  const blockedPart = blocked > 0 ? ` · ${blocked} blocked` : "";
+  return `${done} done · ${running} running · ${left} left${blockedPart} (${pct}%)`;
 }
 
 export type NextStepBadgeTone = "insight" | "running" | "cost" | "progress" | "";
@@ -97,6 +100,9 @@ export function initiativeBadge(
   if (st === "paused") return { label: "Paused", tone: "cost" };
   if (st === "proposed") return { label: "Proposed", tone: "insight" };
   if ((split?.running ?? 0) > 0) return { label: "Running", tone: "running" };
+  if ((split?.remaining ?? 0) === 0 && (split?.blocked ?? 0) > 0) {
+    return { label: "Blocked", tone: "cost" };
+  }
   const nb = nextStepBadge(nextStep);
   if (nb) return nb;
   if (st === "blocked") return { label: "Blocked", tone: "cost" };

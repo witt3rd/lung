@@ -79,7 +79,7 @@
   const blockedItems = $derived((detail?.items ?? []).filter((i) => i.status === "blocked"));
   const completedItems = $derived((detail?.items ?? []).filter((i) => i.status === "landed"));
   const donePct = $derived.by(() => {
-    const denom = completedItems.length + inFlightItems.length + upNextItems.length;
+    const denom = completedItems.length + inFlightItems.length + upNextItems.length + blockedItems.length;
     return denom > 0 ? Math.round((completedItems.length / denom) * 100) : 0;
   });
 
@@ -200,7 +200,7 @@
         <section class="drawer-section">
           <div class="row-between">
             <div class="section-label">Progress</div>
-            <span class="muted mono">{completedItems.length} done · {inFlightItems.length} running · {upNextItems.length} left ({donePct}%)</span>
+            <span class="muted mono">{completedItems.length} done · {inFlightItems.length} running · {upNextItems.length} left{#if blockedItems.length > 0} · {blockedItems.length} blocked{/if} ({donePct}%)</span>
           </div>
           <div class="ini-progress-track" aria-hidden="true">
             <div class="ini-progress-fill" style={`width: ${donePct}%`}></div>
