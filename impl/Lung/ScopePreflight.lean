@@ -23,17 +23,11 @@ Generic: no machine, network address, project, vendor, or secret store is named.
 namespace Lung.ScopePreflight
 
 open LeanJson.Compat
-open LungSpec.HostCredentials (HostFacts BindingKind)
-open LungSpec.ScopeMinimal (scopeOk)
+open LungSpec.HostCredentials (HostFacts)
+open LungSpec.ScopeMinimal (scopeOk parseNamesStdout scopeCommandsOf lookupScopeNames)
 open LungSpec.BrokerMint (MintRequest MintedKey RevokeRequest BrokerOutcome)
 
 /-! ## 1. Scope-names inspection port (`ScopeMinimal`) -/
-
-/-- Parse stdout of a scope `names` command into a deduplicated/trimmed list of secret names. -/
-def parseNamesStdout (stdout : String) : List String :=
-  stdout.splitOn "\n"
-    |>.map (fun line => line.trimAscii.toString)
-    |>.filter (fun line => !line.isEmpty)
 
 /-- Execute a host scope `names` command (`namesCmd`) and return its secret names, or `none`
 on empty command, process spawn failure, or non-zero exit code (fail closed). -/
@@ -54,14 +48,10 @@ def runNamesCmd (namesCmd : List String) : IO (Option (List String)) := do
 `binding.ref`), returning a lookup function `String → Option (List String)` suitable for
 `LungSpec.ProviderResolve.resolve` and `LungSpec.WorkSteps.resolveForWork`. -/
 def scopeNamesMapOf (host : HostFacts) : IO (String → Option (List String)) := do
-  let mut entries : List (String × Option (List String)) := []
-  for b in host.credentials do
-    match b.kind with
-    | .scope _ namesCmd =>
-      let names ← runNamesCmd namesCmd
-      entries := entries ++ [(b.ref, names)]
-    | _ => pure ()
-  pure (fun ref => (entries.find? (fun kv => kv.1 == ref)).bind (·.2))
+  let entries ← (scopeCommandsOf host).mapM fun (ref, namesCmd) => do
+    let names ← runNamesCmd namesCmd
+    pure (ref, names)
+  pure (lookupScopeNames entries)
 
 /-- Run the host's `names` command for a `.scope` binding and verify `ScopeMinimal.scopeOk`. -/
 def checkScopeMinimal (namesCmd requiredKeys : List String) : IO Bool := do
