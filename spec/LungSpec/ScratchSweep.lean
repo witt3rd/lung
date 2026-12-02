@@ -1,4 +1,6 @@
 import LeanJson.Compat
+import LungSpec.Reattach
+import LungSpec.ServeRun
 /-! # LungSpec.ScratchSweep: grace-gated cleanup of stale scratch clones and directories (I-19)
 
 Worker runs and gate scripts create scratch directories under the host profile's `tmp` root
@@ -390,5 +392,187 @@ theorem entries_witness :
       [{ say := some (sweepLine "/var/tmp/lung-run.abc123"), remove := some "/var/tmp/lung-run.abc123" }] ∧
     entries (some "/var/tmp") none 1000 [] none = [{ say := some refusal, remove := none }] ∧
     entries none (some 60) 1000 [] none = [] := by decide +kernel
+
+
+/-- Trim ASCII whitespace from an optional file text, returning `none` when missing or blank. -/
+def trimNonEmpty (s : Option String) : Option String :=
+  s.bind fun raw =>
+    let t := raw.trimAscii.toString
+    if t.isEmpty then none else some t
+
+theorem trimNonEmpty_none : trimNonEmpty none = none := rfl
+
+theorem trimNonEmpty_empty (raw : String) (h : raw.trimAscii.isEmpty = true) :
+    trimNonEmpty (some raw) = none := by
+  simp [trimNonEmpty, h]
+
+theorem trimNonEmpty_nonempty (raw : String) (h : raw.trimAscii.isEmpty = false) :
+    trimNonEmpty (some raw) = some raw.trimAscii.toString := by
+  simp [trimNonEmpty, h]
+
+#guard trimNonEmpty (some "  \n\t ") == none
+#guard trimNonEmpty (some " /var/tmp/lung-run.1 \n") == some "/var/tmp/lung-run.1"
+
+/-- Whether `/proc/<pid>/stat` text indicates an active (present, non-zombie) process. -/
+def pidActiveOfStat (txt : Option String) : Bool :=
+  match txt with
+  | none => false
+  | some s =>
+    match LungSpec.Reattach.statOf s with
+    | some p => p.state != 'Z'
+    | none => true
+
+theorem pidActiveOfStat_none : pidActiveOfStat none = false := rfl
+theorem pidActiveOfStat_zombie :
+    pidActiveOfStat (some (LungSpec.Reattach.statText "sleep" 'Z' 1)) = false := by decide
+theorem pidActiveOfStat_alive :
+    pidActiveOfStat (some (LungSpec.Reattach.statText "sleep" 'S' 1)) = true := by decide
+theorem pidActiveOfStat_unparsed : pidActiveOfStat (some "unparsed") = true := by decide
+
+/-- Map `IO.FS.FileType` to `EntryKind` (non-directory, non-symlink entries become `.other`). -/
+def entryKindOfFileType (t : IO.FS.FileType) : EntryKind :=
+  match t with
+  | .dir => .dir
+  | .symlink => .symlink
+  | _ => .other
+
+/-- Project optional `symlinkMetadata` into `(EntryKind, modSec)` for `readCandidateWith`. -/
+def metaOfMetadata (mdOpt : Option IO.FS.Metadata) : Option (EntryKind × Int) :=
+  mdOpt.map fun md => (entryKindOfFileType md.type, md.modified.sec)
+
+theorem entryKindOfFileType_cases :
+    entryKindOfFileType .dir = .dir ∧
+    entryKindOfFileType .symlink = .symlink ∧
+    entryKindOfFileType .file = .other ∧
+    entryKindOfFileType .other = .other := ⟨rfl, rfl, rfl, rfl⟩
+
+theorem metaOfMetadata_none : metaOfMetadata none = none := rfl
+theorem metaOfMetadata_some (md : IO.FS.Metadata) :
+    metaOfMetadata (some md) = some (entryKindOfFileType md.type, md.modified.sec) := rfl
+
+/-- Sort directory entries deterministically by `fileName`. -/
+def sortDirEntries (xs : Array IO.FS.DirEntry) : List IO.FS.DirEntry :=
+  (xs.qsort (·.fileName < ·.fileName)).toList
+
+theorem sortDirEntries_empty : sortDirEntries #[] = [] := rfl
+
+/-- Path to the `scratch` file inside a run record directory. -/
+def scratchFilePath (runDir : String) : String := s!"{runDir}/scratch"
+
+/-- Candidate PID files inside a scratch directory. -/
+def entryPidPaths (root name : String) : List String :=
+  let full := entryPath root name
+  [s!"{full}/pid", s!"{full}/worker.pid"]
+
+/-- Whether a scratch entry is associated with an active PID path from run records. -/
+def hasActivePidPath (root name : String) (activePidPaths : List String) : Bool :=
+  activePidPaths.contains (entryPath root name) || activePidPaths.contains name
+
+/-- Accumulate a run record's `scratch` path into `(claimed, activePidPaths)`. -/
+def recordClaimStep (acc : List String × List String) (scratch? : Option String) (active : Bool) :
+    List String × List String :=
+  match scratch? with
+  | none => acc
+  | some p => (acc.1 ++ [p], if active then acc.2 ++ [p] else acc.2)
+
+theorem scratchFilePath_eq (d : String) : scratchFilePath d = s!"{d}/scratch" := rfl
+theorem entryPidPaths_eq (root name : String) :
+    entryPidPaths root name = [s!"{entryPath root name}/pid", s!"{entryPath root name}/worker.pid"] := rfl
+
+theorem hasActivePidPath_witness :
+    hasActivePidPath "/var/tmp" "lung-run.1" ["/var/tmp/lung-run.1"] = true ∧
+    hasActivePidPath "/var/tmp" "lung-run.1" ["lung-run.1"] = true ∧
+    hasActivePidPath "/var/tmp" "lung-run.1" ["/var/tmp/other"] = false := by decide
+
+theorem recordClaimStep_witness :
+    recordClaimStep ([], []) none true = ([], []) ∧
+    recordClaimStep ([], []) (some "/var/tmp/a") false = (["/var/tmp/a"], []) ∧
+    recordClaimStep (["/var/tmp/a"], []) (some "/var/tmp/b") true =
+      (["/var/tmp/a", "/var/tmp/b"], ["/var/tmp/b"]) := by decide
+
+/-- Result of executing a scratch sweep. -/
+structure SweepResult where
+  said : List String := []
+  removed : List String := []
+  failed : List (String × String) := []
+  deriving Repr, DecidableEq
+
+/-- Pure state transition for one `Entry` execution in `SweepResult`. -/
+def stepSweepResult (acc : SweepResult) (said? : Option String)
+    (removeOutcome? : Option (String × Except String Unit)) : SweepResult :=
+  let said := match said? with
+    | some msg => acc.said ++ [msg]
+    | none => acc.said
+  let (removed, failed) := match removeOutcome? with
+    | some (path, .ok ()) => (acc.removed ++ [path], acc.failed)
+    | some (path, .error err) => (acc.removed, acc.failed ++ [(path, err)])
+    | none => (acc.removed, acc.failed)
+  { said, removed, failed }
+
+theorem stepSweepResult_ok (acc : SweepResult) (said? : Option String) (path : String) :
+    (stepSweepResult acc said? (some (path, .ok ()))).removed = acc.removed ++ [path] ∧
+    (stepSweepResult acc said? (some (path, .ok ()))).failed = acc.failed := ⟨rfl, rfl⟩
+
+theorem stepSweepResult_err (acc : SweepResult) (said? : Option String) (path err : String) :
+    (stepSweepResult acc said? (some (path, .error err))).removed = acc.removed ∧
+    (stepSweepResult acc said? (some (path, .error err))).failed = acc.failed ++ [(path, err)] :=
+  ⟨rfl, rfl⟩
+
+theorem stepSweepResult_witness :
+    stepSweepResult {} (some "hi") (some ("/var/tmp/a", .ok ())) =
+      { said := ["hi"], removed := ["/var/tmp/a"], failed := [] } ∧
+    stepSweepResult { said := ["hi"], removed := ["/var/tmp/a"], failed := [] }
+      (some "bye") (some ("/var/tmp/b", .error "boom")) =
+      { said := ["hi", "bye"], removed := ["/var/tmp/a"], failed := [("/var/tmp/b", "boom")] } := by
+  decide
+
+
+/-- Candidate PID files inside a run record directory. -/
+def recordPidPaths (runDir : String) : List String :=
+  [LungSpec.ServeRun.pidPath runDir, LungSpec.ServeRun.workerPidPath runDir]
+
+theorem recordPidPaths_eq (d : String) :
+    recordPidPaths d = [LungSpec.ServeRun.pidPath d, LungSpec.ServeRun.workerPidPath d] := rfl
+
+/-- Probe a list of PID files in order, returning `true` on the first active PID. -/
+def hasAnyActivePid {m : Type → Type} [Monad m] (pidFiles : List String)
+    (readFile : String → m (Option String)) (pidActive : Nat → m Bool) : m Bool :=
+  match pidFiles with
+  | [] => pure false
+  | pidFile :: rest => do
+    match LungSpec.ServeRun.natOfFile (← readFile pidFile) with
+    | some pid => if ← pidActive pid then pure true else hasAnyActivePid rest readFile pidActive
+    | none => hasAnyActivePid rest readFile pidActive
+
+theorem hasAnyActivePid_nil {m : Type → Type} [Monad m]
+    (readFile : String → m (Option String)) (pidActive : Nat → m Bool) :
+    hasAnyActivePid [] readFile pidActive = pure false := rfl
+
+#guard Id.run (hasAnyActivePid (m := Id) ["/a/pid", "/a/worker.pid"]
+  (fun p => pure (if p == "/a/worker.pid" then some "42" else none)) (fun pid => pure (pid == 42))) == true
+#guard Id.run (hasAnyActivePid (m := Id) ["/a/pid"] (fun _ => pure (some "42")) (fun _ => pure false)) == false
+
+/-- Whether a candidate entry under `root` has an active PID either via `activePidPaths`
+or via its own `pid` / `worker.pid` files. -/
+def entryHasActivePidWith {m : Type → Type} [Monad m] (root name : String)
+    (activePidPaths : List String) (readFile : String → m (Option String))
+    (pidActive : Nat → m Bool) : m Bool := do
+  if hasActivePidPath root name activePidPaths then return true
+  hasAnyActivePid (entryPidPaths root name) readFile pidActive
+
+theorem entryHasActivePidWith_claimed_path {m : Type → Type} [Monad m] [LawfulMonad m]
+    (root name : String) (activePidPaths : List String)
+    (readFile : String → m (Option String)) (pidActive : Nat → m Bool)
+    (h : hasActivePidPath root name activePidPaths = true) :
+    entryHasActivePidWith root name activePidPaths readFile pidActive = pure true := by
+  simp [entryHasActivePidWith, h]
+
+#guard Id.run (entryHasActivePidWith (m := Id) "/var/tmp" "lung-run.1" ["/var/tmp/lung-run.1"]
+  (fun _ => pure none) (fun _ => pure false)) == true
+#guard Id.run (entryHasActivePidWith (m := Id) "/var/tmp" "lung-run.1" []
+  (fun p => pure (if p == "/var/tmp/lung-run.1/pid" then some "99" else none))
+  (fun pid => pure (pid == 99))) == true
+#guard Id.run (entryHasActivePidWith (m := Id) "/var/tmp" "lung-run.1" []
+  (fun _ => pure none) (fun _ => pure false)) == false
 
 end LungSpec.ScratchSweep
