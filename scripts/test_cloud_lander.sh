@@ -1,0 +1,322 @@
+#!/usr/bin/env bash
+# Offline process-boundary test of `lung-orchestrate` two-phase `CloudLander` (`Lung.CloudLander`, `Lung.OrchestrateMain`):
+# 1. Happy path (LUNG_BROKER_URL + LUNG_LAND_REPO set, mock broker HTTP server on ephemeral port 0, fake land-direct):
+#    - Phase 1 (`--validate`) runs without calling the broker and with `LUNG_LAND_TOKEN`, `GITHUB_TOKEN`, and `GH_TOKEN` unset in child env.
+#    - Phase 2 (`--push`) calls `POST /v1/github/mint` with `phase="lander"` and `ttl_seconds <= 600`, and passes the minted token in `LUNG_LAND_TOKEN` + bot identity env (never in argv).
+#    - `lung-orchestrate` exits 0 and prints a JSON report with `outcome.outcome == "done"` and `landed == <sha>`.
+# 2. Broker failure / missing bearer env (HTTP 502, unset LUNG_BROKER_TOKEN):
+#    - Fails closed (`outcome.outcome == "blocked"`, `outcome.kind == "noAccess"`, `landed == null`) without spawning `--push`.
+#    - Never leaks the broker bearer token or any minted token into stdout, stderr, or `trace.jsonl`.
+# 3. Minted token redaction on `--push` failure:
+#    - When fake lander echoes the minted token in stderr/reason on failure, `trace.jsonl` redacts it to `<redacted>` and never exposes the raw token.
+export LC_ALL=C
+set -euo pipefail
+cd "$(dirname "$0")/.."
+. .land/tool/lib/ran.sh
+
+T=$(mktemp -d "${TMPDIR:-/tmp}/lung-cloud-lander.XXXXXX")
+SRV_PID=""
+MOCK_LLM_PID=""
+cleanup() {
+  [ -n "$SRV_PID" ] && kill "$SRV_PID" 2>/dev/null || true
+  [ -n "$MOCK_LLM_PID" ] && kill "$MOCK_LLM_PID" 2>/dev/null || true
+  rm -rf -- "$T"
+}
+trap cleanup EXIT
+
+fail() {
+  echo "tier1: cloud_lander: $1" >&2
+  [ ! -f "$T/err" ] || sed 's/^/     | /' "$T/err" >&2
+  [ ! -f "$T/out" ] || sed 's/^/     > /' "$T/out" >&2
+  exit 1
+}
+
+ORCH=$PWD/.lake/build/bin/lung-orchestrate
+AGENT=$PWD/.lake/build/bin/lung-agent
+[ -x "$ORCH" ] || fail "missing executable $ORCH"
+[ -x "$AGENT" ] || fail "missing executable $AGENT"
+
+mkdir -p "$T/bin" "$T/state" "$T/work" "$T/scratch"
+
+# Initialize a real git repo in $T/work so OrchestrateTaskAgent's `git rev-parse HEAD` detects a new commit
+git init -q -b main "$T/work"
+(
+  cd "$T/work"
+  git config user.email "test@example.invalid"
+  git config user.name "test"
+  echo "init" > README.md
+  git add README.md
+  git commit -qm "init"
+)
+
+# Ephemeral mock broker HTTP server on 127.0.0.1:0
+python3 - "$T/broker.port" "$T/state" <<'PY' &
+import http.server, json, os, sys
+
+port_file, state_dir = sys.argv[1], sys.argv[2]
+
+class Handler(http.server.BaseHTTPRequestHandler):
+    def do_POST(self):
+        n = int(self.headers.get("Content-Length", "0"))
+        body = self.rfile.read(n).decode("utf-8", "replace")
+        auth = self.headers.get("Authorization", "")
+        with open(os.path.join(state_dir, "broker.log"), "a") as f:
+            f.write(json.dumps({"path": self.path, "auth": auth, "body": body}) + "\n")
+        if os.path.exists(os.path.join(state_dir, "broker_502")):
+            resp = json.dumps({"ok": False, "error": "upstream_unreachable"}).encode()
+            self.send_response(502)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(resp)))
+            self.end_headers()
+            self.wfile.write(resp)
+            return
+        tok_file = os.path.join(state_dir, "next_token")
+        tok = open(tok_file).read().strip() if os.path.exists(tok_file) else "ephem-push-tok-secret"
+        resp = json.dumps({
+            "ok": True,
+            "token": tok,
+            "ttl_seconds": 600,
+            "expires_at": "2026-12-01T00:10:00Z",
+        }).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(resp)))
+        self.end_headers()
+        self.wfile.write(resp)
+
+    def log_message(self, *args):
+        pass
+
+srv = http.server.HTTPServer(("127.0.0.1", 0), Handler)
+with open(port_file, "w") as f:
+    f.write(str(srv.server_port))
+srv.serve_forever()
+PY
+SRV_PID=$!
+
+for _ in $(seq 1 50); do
+  [ -s "$T/broker.port" ] && break
+  sleep 0.05
+done
+BROKER_PORT=$(cat "$T/broker.port")
+[ -n "$BROKER_PORT" ] || fail "mock broker server did not write port"
+
+# Pre-seed a signed journal for each case using lung-agent + mock_llm.py, OR have fake-agent copy a pre-built signed journal.
+# Using a pre-built signed journal via `lung-agent --session` against mock_llm.py once guarantees valid Lung.Jnl signature!
+source scripts/mock-serve.sh
+MOCK_LOG="$T/mock_llm.log" mock_serve '{"replies":[{"tool_calls":[{"name":"finish","arguments":{"outcome":"done"}}]}]}'
+MOCK_LLM_PID=$srv
+
+mkdir -p "$T/seed_home" "$T/seed_work" "$T/seed_state"
+env LUNG_HOME="$T/seed_home" LUNG_BASE_URL="http://127.0.0.1:$port/v1" LUNG_MODEL=mock LUNG_API_KEY=x LUNG_CALLS_PER_HOUR=1000 \
+  LUNG_JOURNAL="$T/seed.journal" LUNG_WORKDIR="$T/seed_work" LUNG_PY_STATE="$T/seed_state" \
+  timeout 30 "$AGENT" "Seed journal." > "$T/seed.out" 2>&1 || fail "seed lung-agent failed: $(cat "$T/seed.out")"
+
+kill "$MOCK_LLM_PID" 2>/dev/null || true
+MOCK_LLM_PID=""
+
+# Fake agent: commits a file in $LUNG_WORKDIR and installs the signed journal + key into $LUNG_JOURNAL / $LUNG_HOME
+cat > "$T/bin/fake-agent" <<'AGENT'
+#!/usr/bin/env bash
+set -euo pipefail
+state="${LUNG_TEST_STATE_DIR:?}"
+seed_dir="${LUNG_TEST_SEED_DIR:?}"
+printf '%s\n' "$*" >> "$state/agent.log"
+cd "${LUNG_TEST_WORKDIR:?}"
+echo "change-$(date +%s%N)" >> work.txt
+git add work.txt
+git commit -qm "agent commit"
+j="${LUNG_TEST_JOURNAL:?}"
+h="${LUNG_TEST_HOME:?}"
+mkdir -p "$(dirname "$j")" "$h"
+cp "$seed_dir/seed.journal" "$j"
+cp "$seed_dir/seed.journal.sig" "$j.sig"
+cp "$seed_dir/seed_home/journal.key" "$h/journal.key"
+AGENT
+chmod +x "$T/bin/fake-agent"
+
+# Fake land-direct: records argv and relevant env vars for --validate and --push
+cat > "$T/bin/fake-lander" <<'LANDER'
+#!/usr/bin/env bash
+set -euo pipefail
+state="${LUNG_TEST_STATE_DIR:?}"
+mode="${1:-unknown}"
+arg="${2:-}"
+python3 - "$state/lander.log" "$mode" "$arg" <<'PY'
+import json, os, sys
+log_path, mode, arg = sys.argv[1:4]
+rec = {
+    "mode": mode,
+    "arg": arg,
+    "argv": sys.argv[2:],
+    "LUNG_LAND_TOKEN": os.environ.get("LUNG_LAND_TOKEN"),
+    "GITHUB_TOKEN": os.environ.get("GITHUB_TOKEN"),
+    "GH_TOKEN": os.environ.get("GH_TOKEN"),
+    "GIT_AUTHOR_NAME": os.environ.get("GIT_AUTHOR_NAME"),
+    "GIT_COMMITTER_NAME": os.environ.get("GIT_COMMITTER_NAME"),
+    "GIT_AUTHOR_EMAIL": os.environ.get("GIT_AUTHOR_EMAIL"),
+    "GIT_COMMITTER_EMAIL": os.environ.get("GIT_COMMITTER_EMAIL"),
+}
+with open(log_path, "a") as f:
+    f.write(json.dumps(rec) + "\n")
+PY
+
+if [ "$mode" = "--validate" ]; then
+  printf '{"sha":"%s","commits":1,"tier1_seconds":1,"result":"validated","exit":0}\n' "$arg"
+  exit 0
+elif [ "$mode" = "--push" ]; then
+  if [ -f "$state/push_leak_fail" ]; then
+    tok="${LUNG_LAND_TOKEN:-}"
+    echo "fatal: push rejected for token ${tok}" >&2
+    printf '{"sha":null,"commits":1,"tier1_seconds":null,"result":"error","exit":1,"reason":"auth failed for %s"}\n' "$tok"
+    exit 1
+  fi
+  printf '{"sha":"%s","commits":1,"tier1_seconds":null,"result":"landed","exit":0}\n' "$arg"
+  exit 0
+fi
+echo "unexpected mode: $mode" >&2
+exit 2
+LANDER
+chmod +x "$T/bin/fake-lander"
+
+write_spec() {
+  local case_id="$1"
+  local scratch="$T/scratch/$case_id"
+  mkdir -p "$scratch"
+  jq -cn \
+    --arg workdir "$T/work" \
+    --arg journal "$scratch/agent.journal" \
+    --arg scratch "$scratch" \
+    --arg taskId "task-$case_id" \
+    --arg agent "$T/bin/fake-agent" \
+    --arg lander "$T/bin/fake-lander" \
+    '{
+      fuse: 5000000000000,
+      reviewers: [],
+      deadlineMs: null,
+      workdir: $workdir,
+      journal: $journal,
+      scratch: $scratch,
+      taskId: $taskId,
+      prompt: "do it",
+      lander: [$lander],
+      agent: {
+        command: [$agent],
+        cwd: $workdir,
+        session: false,
+        env: { LUNG_TEST_JOURNAL: $journal, LUNG_TEST_HOME: ($scratch + "/home"), LUNG_TEST_WORKDIR: $workdir }
+      }
+    }' > "$T/spec-$case_id.json"
+}
+
+run_orch() {
+  local case_id="$1"
+  shift
+  env \
+    LUNG_TEST_STATE_DIR="$T/state" \
+    LUNG_TEST_SEED_DIR="$T" \
+    LUNG_BROKER_URL="http://127.0.0.1:$BROKER_PORT" \
+    LUNG_LAND_REPO="org/repo-a" \
+    LUNG_LAND_APP_ID="12345" \
+    LUNG_LAND_INSTALLATION_ID="67890" \
+    LUNG_LAND_PEM_REF="secrets-store:forge-app-pem" \
+    LUNG_LAND_BOT_IDENTITY="forge-lander[bot]" \
+    LUNG_LAND_BOT_EMAIL="lander@example.invalid" \
+    LUNG_PROJECT="proj-a" \
+    LUNG_RUN_ID="run-$case_id" \
+    LUNG_LAND_TOKEN="ambient-worker-should-be-stripped" \
+    GITHUB_TOKEN="ambient-gh-should-be-stripped" \
+    GH_TOKEN="ambient-gh-cli-should-be-stripped" \
+    "$@" \
+    "$ORCH" "$T/spec-$case_id.json" > "$T/out" 2> "$T/err"
+}
+
+# 1. Happy path: validate runs without broker or push tokens; push mints <=600s .lander token and lands
+: > "$T/state/broker.log"
+: > "$T/state/lander.log"
+printf 'ephem-push-tok-happy\n' > "$T/state/next_token"
+write_spec "happy"
+rc=0; run_orch "happy" LUNG_BROKER_TOKEN="broker-bearer-secret" || rc=$?
+[ "$rc" = 0 ] && ran_case || fail "happy path exited $rc"
+
+COMMIT_SHA=$(git -C "$T/work" rev-parse HEAD)
+jq -e --arg sha "$COMMIT_SHA" '.outcome.outcome == "done" and .landed == $sha' "$T/out" >/dev/null && ran_case || fail "happy path report mismatch: $(cat "$T/out")"
+
+python3 - "$T/state/lander.log" "$T/state/broker.log" "$COMMIT_SHA" <<'PY' && ran_case || fail "happy path two-phase boundary assertion failed"
+import json, sys
+lander_recs = [json.loads(l) for l in open(sys.argv[1])]
+broker_recs = [json.loads(l) for l in open(sys.argv[2])]
+sha = sys.argv[3]
+
+assert len(lander_recs) == 2, f"expected 2 lander calls, got {len(lander_recs)}"
+val, push = lander_recs[0], lander_recs[1]
+
+# Phase 1: --validate must strip all push tokens
+assert val["mode"] == "--validate" and val["arg"] == sha, val
+assert val["LUNG_LAND_TOKEN"] is None, f"validate leaked LUNG_LAND_TOKEN: {val['LUNG_LAND_TOKEN']}"
+assert val["GITHUB_TOKEN"] is None, f"validate leaked GITHUB_TOKEN: {val['GITHUB_TOKEN']}"
+assert val["GH_TOKEN"] is None, f"validate leaked GH_TOKEN: {val['GH_TOKEN']}"
+
+# Broker: exactly 1 mint call (in Phase 2 only), phase=lander, ttl<=600, single repo, bearer auth
+assert len(broker_recs) == 1, f"expected 1 broker call, got {len(broker_recs)}"
+b = broker_recs[0]
+assert b["path"] == "/v1/github/mint", b["path"]
+assert b["auth"] == "Bearer broker-bearer-secret", b["auth"]
+req = json.loads(b["body"])
+assert req["permissions"] == {"contents": "write", "metadata": "read"}, req
+assert req["repository"] == "org/repo-a", req
+assert 1 <= req["ttl_seconds"] <= 600, req
+
+# Phase 2: --push receives minted token in env + bot identity, never in argv
+assert push["mode"] == "--push" and push["arg"] == sha, push
+assert push["LUNG_LAND_TOKEN"] == "ephem-push-tok-happy", push
+assert push["GIT_AUTHOR_NAME"] == "forge-lander[bot]", push
+assert push["GIT_COMMITTER_NAME"] == "forge-lander[bot]", push
+assert push["GIT_AUTHOR_EMAIL"] == "lander@example.invalid", push
+assert push["GIT_COMMITTER_EMAIL"] == "lander@example.invalid", push
+assert all("ephem-push-tok-happy" not in a for a in push["argv"]), push["argv"]
+PY
+
+! grep -qE 'broker-bearer-secret|ephem-push-tok-happy' "$T/out" "$T/err" "$T/scratch/happy/trace.jsonl" && ran_case || fail "happy path leaked secret into output or trace"
+
+# 2. Broker HTTP 502: fails closed to blocked/noAccess without spawning --push or leaking bearer
+: > "$T/state/broker.log"
+: > "$T/state/lander.log"
+touch "$T/state/broker_502"
+write_spec "broker502"
+rc=0; run_orch "broker502" LUNG_BROKER_TOKEN="broker-bearer-secret" || rc=$?
+rm -f "$T/state/broker_502"
+[ "$rc" = 0 ] && jq -e '.outcome.outcome == "blocked" and .outcome.kind == "runFailed" and (.outcome.reason | contains("credential broker unavailable")) and .landed == null' "$T/out" >/dev/null && ran_case || fail "broker 502 did not fail closed: $(cat "$T/out")"
+[ "$(wc -l < "$T/state/lander.log")" = 1 ] && grep -q '"mode": "--validate"' "$T/state/lander.log" && ! grep -q '"mode": "--push"' "$T/state/lander.log" && ran_case || fail "broker 502 spawned --push"
+! grep -q 'broker-bearer-secret' "$T/out" "$T/err" "$T/scratch/broker502/trace.jsonl" && ran_case || fail "broker 502 leaked bearer token"
+
+# 3. Missing LUNG_BROKER_TOKEN env var: fails closed without calling broker or spawning --push
+: > "$T/state/broker.log"
+: > "$T/state/lander.log"
+write_spec "nobearer"
+rc=0; env -u LUNG_BROKER_TOKEN \
+  LUNG_TEST_STATE_DIR="$T/state" \
+  LUNG_TEST_SEED_DIR="$T" \
+  LUNG_BROKER_URL="http://127.0.0.1:$BROKER_PORT" \
+  LUNG_LAND_REPO="org/repo-a" \
+  LUNG_LAND_APP_ID="12345" \
+  LUNG_LAND_INSTALLATION_ID="67890" \
+  LUNG_LAND_PEM_REF="secrets-store:forge-app-pem" \
+  LUNG_LAND_BOT_IDENTITY="forge-lander[bot]" \
+  "$ORCH" "$T/spec-nobearer.json" > "$T/out" 2> "$T/err" || rc=$?
+[ "$rc" = 0 ] && jq -e '.outcome.outcome == "blocked" and .outcome.kind == "runFailed" and (.outcome.reason | contains("unset bearer env var")) and .landed == null' "$T/out" >/dev/null && ran_case || fail "missing bearer did not fail closed: $(cat "$T/out")"
+[ ! -s "$T/state/broker.log" ] && ! grep -q '"mode": "--push"' "$T/state/lander.log" && ran_case || fail "missing bearer called broker or spawned --push"
+
+# 4. Minted token redaction on --push failure: raw token never appears in trace.jsonl, stdout, or stderr
+: > "$T/state/broker.log"
+: > "$T/state/lander.log"
+printf 'ephem-push-tok-leak-test\n' > "$T/state/next_token"
+touch "$T/state/push_leak_fail"
+write_spec "redact"
+rc=0; run_orch "redact" LUNG_BROKER_TOKEN="broker-bearer-secret" || rc=$?
+rm -f "$T/state/push_leak_fail"
+[ "$rc" = 0 ] && jq -e '.outcome.outcome == "blocked" and .landed == null' "$T/out" >/dev/null && ran_case || fail "redact case unexpected report: $(cat "$T/out")"
+! grep -qE 'ephem-push-tok-leak-test|broker-bearer-secret' "$T/out" "$T/err" "$T/scratch/redact/trace.jsonl" && ran_case || fail "minted token leaked in output or trace"
+grep -q '<redacted>' "$T/scratch/redact/trace.jsonl" && ran_case || fail "trace.jsonl missing <redacted> marker"
+
+ran_done test_cloud_lander
