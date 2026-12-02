@@ -2018,8 +2018,9 @@ function decodeScopeViewData(raw: unknown): ScopeViewData {
     if (!isObj(s)) throw new GatewayError(502, "decode_error", `smells[${idx}] invalid`);
     const kind = asStr(s.kind, `smells[${idx}].kind`);
     if (kind !== "unlinked_scope" && kind !== "orphan_initiative" && kind !== "misaligned_allocation") {
-      throw new GatewayError(502, "decode_error", `unknown smell kind: ${kind}`);
+      throw new GatewayError(502, "decode_error", `unknown smell kind: ${rawKind}`);
     }
+    const kind: ScopeSmell["kind"] = rawKind;
     return {
       kind,
       scope_id: asStr(s.scope_id, `smells[${idx}].scope_id`),
