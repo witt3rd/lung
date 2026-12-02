@@ -1,0 +1,314 @@
+import LeanJson.Compat
+/-! # LungSpec.ScratchSweep: grace-gated cleanup of stale scratch clones and directories (I-19)
+
+Worker runs and gate scripts create scratch directories under the host profile's `tmp` root
+(`lung-run.*`, `lung-tier1.*`, `lung-instr-*`, `lung-ledger-*`, `trust-keys.*`, `tier1-clean.*`,
+`tmp.*`). When a run is interrupted or a script exits abnormally, those directories accumulate on
+disk. This module specifies the pure, fail-closed sweep plan over that scratch root:
+
+* **Profile configuration** (`tmpOfProfile`, `scratchGraceOfProfile`): reads `tmp` and
+  `scratch_grace_s` from the host profile JSON. There is NO default grace number (`docs/limits.md`):
+  without `scratch_grace_s` the sweep is OFF and emits a typed `refusal`; without `tmp` there is
+  no scratch root to sweep and it is silently off. `wantsList` returns `some ()` only when both
+  are present.
+* **Fail-closed eligibility** (`eligible`): a candidate entry directly under `tmp` is removed ONLY
+  when all of the following hold:
+  1. `safeName`: non-empty, not `.` or `..`, and contains no `/` (never escapes the scratch root);
+  2. `ours`: matches one of the known scratch prefixes (`scratchPrefixes`);
+  3. `isDir` and `!isSymlink`: a real directory, never a symlink or regular file;
+  4. `!hasActivePid`: no active process is associated with it;
+  5. `!isClaimed`: not claimed by any live run record's `scratch` path;
+  6. `mtime = some t` with `grace < now - t`: has a readable modification time strictly older
+     than the grace (unreadable `mtime` is kept).
+* **Soundness, completeness, and safety**: `plan_removes_iff` characterizes the exact set of
+  removed paths; `plan_never_claimed`, `eligible_symlink_kept`, `eligible_non_dir_kept`,
+  `eligible_active_pid_kept`, `eligible_young_kept`, `eligible_unaged_kept`,
+  `eligible_foreign_kept`, `eligible_unsafe_kept`, `plan_off_without_grace`,
+  `plan_off_without_root`, `plan_nodup`, `entries_removes`, and `entries_off_no_remove` prove the
+  invariants, each beside a non-vacuity witness.
+
+Unwired (`impl/` does not import this module yet; wiring follows in the port/wiring commits per
+decision 0081). -/
+namespace LungSpec.ScratchSweep
+open LeanJson.Compat
+
+/-- Read the host profile's `tmp` root (`none` when absent, not a string, or empty). -/
+def tmpOfProfile (prof : Json) : Option String :=
+  match (prof.getObjVal? "tmp").toOption.bind (·.getStr?.toOption) with
+  | some "" => none
+  | r => r
+
+/-- Read the host profile's `scratch_grace_s` in seconds (`none` when absent or not a natural number;
+there is no default). -/
+def scratchGraceOfProfile (prof : Json) : Option Nat :=
+  (prof.getObjVal? "scratch_grace_s").toOption.bind (·.getNat?.toOption)
+
+theorem tmpOfProfile_empty : tmpOfProfile (Json.mkObj [("tmp", "")]) = none := by decide +kernel
+theorem tmpOfProfile_some : tmpOfProfile (Json.mkObj [("tmp", "/var/tmp")]) = some "/var/tmp" := by decide +kernel
+theorem scratchGraceOfProfile_none : scratchGraceOfProfile (Json.mkObj []) = none := by decide +kernel
+theorem scratchGraceOfProfile_some : scratchGraceOfProfile (Json.mkObj [("scratch_grace_s", 3600)]) = some 3600 := by decide +kernel
+
+/-- Known scratch directory prefixes created by lung workers, gates, and housekeeping scripts. -/
+def scratchPrefixes : List String :=
+  ["lung-", "trust-keys.", "tier1-clean.", "tmp."]
+
+/-- Whether `name` is a safe single path component (non-empty, not `.` or `..`, no `/`). -/
+def safeName (name : String) : Bool :=
+  !name.isEmpty && name != "." && name != ".." && !name.toList.contains '/'
+
+/-- Whether `name` matches one of the known scratch prefixes. -/
+def ours (name : String) : Bool :=
+  scratchPrefixes.any fun p => p.toList.isPrefixOf name.toList
+
+/-- Full path of a candidate entry under `root`. -/
+def entryPath (root name : String) : String :=
+  root ++ "/" ++ name
+
+/-- One observed entry directly under the host profile's `tmp` root. -/
+structure Candidate where
+  /-- Basename of the entry under `tmp`. -/
+  name : String
+  /-- Whether the entry is a directory. -/
+  isDir : Bool
+  /-- Whether the entry is a symbolic link (always kept). -/
+  isSymlink : Bool
+  /-- Whether an active process / PID is associated with this entry (always kept). -/
+  hasActivePid : Bool
+  /-- Modification time in seconds since the epoch (`none` when unreadable; always kept). -/
+  mtime : Option Nat
+  deriving Repr, DecidableEq
+
+/-- Whether a candidate is claimed by a live run record (matching either full path or basename). -/
+def isClaimed (root : String) (claimed : List String) (c : Candidate) : Bool :=
+  claimed.contains (entryPath root c.name) || claimed.contains c.name
+
+/-- Fail-closed eligibility: `true` iff `c` is a safe-named, matching, non-symlink directory with
+no active PID, not claimed by any live run record, and with a readable `mtime` older than `grace`. -/
+def eligible (root : String) (grace now : Nat) (claimed : List String) (c : Candidate) : Bool :=
+  safeName c.name && ours c.name && c.isDir && !c.isSymlink && !c.hasActivePid &&
+    !isClaimed root claimed c &&
+    (match c.mtime with | some t => decide (grace < now - t) | none => false)
+
+/-- Fail-closed directory listing gate: if reading the directory failed (`ok = false`),
+yields no candidates so nothing is removed. -/
+def listCandidates (ok : Bool) (candidates : List Candidate) : List Candidate :=
+  if ok then candidates else []
+
+theorem listCandidates_failed (candidates : List Candidate) :
+    listCandidates false candidates = [] := rfl
+
+/-- The sweep plan: either `off` (with an optional refusal message) or `remove` with the list of
+full paths to delete. -/
+inductive Sweep
+  | off (why : Option String)
+  | remove (paths : List String)
+  deriving Repr, DecidableEq
+
+/-- Typed refusal emitted when `tmp` is configured but `scratch_grace_s` is absent. -/
+def refusal : String :=
+  "sweep of stale scratch directories is off: the host profile has no `scratch_grace_s`"
+
+/-- Whether the `tmp` directory should be listed at all: only when both `tmp` and
+`scratch_grace_s` are configured. -/
+def wantsList (root : Option String) (grace : Option Nat) : Option Unit :=
+  if root.isSome && grace.isSome then some () else none
+
+theorem wantsList_iff (root : Option String) (grace : Option Nat) :
+    wantsList root grace = some () ↔ root.isSome ∧ grace.isSome := by
+  unfold wantsList
+  by_cases h : (root.isSome && grace.isSome) = true <;> simp_all
+
+theorem wantsList_witness :
+    wantsList (some "/var/tmp") (some 3600) = some () ∧
+    wantsList (some "/var/tmp") none = none ∧
+    wantsList none (some 3600) = none := by decide
+
+/-- **The sweep plan**: pure function of the profile's `tmp` root, `scratch_grace_s`, current
+clock `now`, claimed scratch paths, and observed candidates. -/
+def plan (root : Option String) (grace : Option Nat) (now : Nat)
+    (claimed : List String) (candidates : List Candidate) : Sweep :=
+  match root, grace with
+  | some r, some g => .remove ((candidates.filter (eligible r g now claimed)).map (fun c => entryPath r c.name))
+  | some _, none => .off (some refusal)
+  | none, _ => .off none
+
+/-- **Soundness and completeness**: a path is in the removal plan iff some candidate in `candidates`
+maps to that path and satisfies `eligible`. -/
+theorem plan_removes_iff (r : String) (g now : Nat) (claimed : List String)
+    (candidates : List Candidate) (p : String) :
+    p ∈ (match plan (some r) (some g) now claimed candidates with | .remove ps => ps | .off _ => []) ↔
+      ∃ c ∈ candidates, entryPath r c.name = p ∧ eligible r g now claimed c = true := by
+  simp [plan, List.mem_map, List.mem_filter]
+  constructor
+  · rintro ⟨c, ⟨hc, he⟩, rfl⟩; exact ⟨c, hc, rfl, he⟩
+  · rintro ⟨c, hc, rfl, he⟩; exact ⟨c, ⟨hc, he⟩, rfl⟩
+
+/-- Sample candidates for non-vacuity witnesses. -/
+def staleDir : Candidate :=
+  { name := "lung-run.abc123", isDir := true, isSymlink := false, hasActivePid := false, mtime := some 100 }
+def youngDir : Candidate :=
+  { staleDir with name := "lung-tier1.xyz", mtime := some 990 }
+def symlinkEntry : Candidate :=
+  { staleDir with name := "lung-instr-1", isSymlink := true }
+def nonDirEntry : Candidate :=
+  { staleDir with name := "trust-keys.1", isDir := false }
+def activePidDir : Candidate :=
+  { staleDir with name := "lung-ledger-1", hasActivePid := true }
+def unagedDir : Candidate :=
+  { staleDir with name := "tier1-clean.1", mtime := none }
+def foreignDir : Candidate :=
+  { staleDir with name := "systemd-private-123" }
+def unsafeDir : Candidate :=
+  { staleDir with name := "../lung-run.bad" }
+
+/-- **A claimed scratch directory is never removed**, whatever its age. -/
+theorem plan_never_claimed (r : String) (g now : Nat) (claimed : List String)
+    (candidates : List Candidate) (p : String) (h : p ∈ claimed) :
+    p ∉ (match plan (some r) (some g) now claimed candidates with | .remove ps => ps | .off _ => []) := by
+  intro hm
+  obtain ⟨c, _, hp, he⟩ := (plan_removes_iff r g now claimed candidates p).1 hm
+  subst hp
+  simp [eligible, isClaimed, h] at he
+
+theorem plan_claimed_witness :
+    plan (some "/var/tmp") (some 60) 1000 ["/var/tmp/lung-run.abc123"] [staleDir] = .remove [] ∧
+    plan (some "/var/tmp") (some 60) 1000 [] [staleDir] = .remove ["/var/tmp/lung-run.abc123"] := by decide +kernel
+
+/-- **A symlink is never removed.** -/
+theorem eligible_symlink_kept (r : String) (g now : Nat) (claimed : List String) (c : Candidate)
+    (h : c.isSymlink = true) : eligible r g now claimed c = false := by
+  simp [eligible, h]
+
+theorem eligible_symlink_witness :
+    plan (some "/var/tmp") (some 60) 1000 [] [symlinkEntry] = .remove [] := by decide +kernel
+
+/-- **A non-directory entry is never removed.** -/
+theorem eligible_non_dir_kept (r : String) (g now : Nat) (claimed : List String) (c : Candidate)
+    (h : c.isDir = false) : eligible r g now claimed c = false := by
+  simp [eligible, h]
+
+theorem eligible_non_dir_witness :
+    plan (some "/var/tmp") (some 60) 1000 [] [nonDirEntry] = .remove [] := by decide +kernel
+
+/-- **A directory with an active PID is never removed.** -/
+theorem eligible_active_pid_kept (r : String) (g now : Nat) (claimed : List String) (c : Candidate)
+    (h : c.hasActivePid = true) : eligible r g now claimed c = false := by
+  simp [eligible, h]
+
+theorem eligible_active_pid_witness :
+    plan (some "/var/tmp") (some 60) 1000 [] [activePidDir] = .remove [] := by decide +kernel
+
+/-- **A young directory is kept**: one modified within `grace` seconds is not removed. -/
+theorem eligible_young_kept (r : String) (g now : Nat) (claimed : List String) (c : Candidate)
+    (t : Nat) (h : c.mtime = some t) (hy : now - t ≤ g) :
+    eligible r g now claimed c = false := by
+  simp [eligible, h, Nat.not_lt.2 hy]
+
+theorem eligible_young_witness :
+    plan (some "/var/tmp") (some 60) 1000 [] [youngDir] = .remove [] := by decide +kernel
+
+/-- **An entry with no readable `mtime` is kept.** -/
+theorem eligible_unaged_kept (r : String) (g now : Nat) (claimed : List String) (c : Candidate)
+    (h : c.mtime = none) : eligible r g now claimed c = false := by
+  simp [eligible, h]
+
+theorem eligible_unaged_witness :
+    plan (some "/var/tmp") (some 60) 1000 [] [unagedDir] = .remove [] := by decide +kernel
+
+/-- **A non-matching path is kept.** -/
+theorem eligible_foreign_kept (r : String) (g now : Nat) (claimed : List String) (c : Candidate)
+    (h : ours c.name = false) : eligible r g now claimed c = false := by
+  simp [eligible, h]
+
+theorem eligible_foreign_witness :
+    plan (some "/var/tmp") (some 60) 1000 [] [foreignDir] = .remove [] := by decide +kernel
+
+/-- **A disallowed name (e.g. `..` or containing `/`) is kept.** -/
+theorem eligible_unsafe_kept (r : String) (g now : Nat) (claimed : List String) (c : Candidate)
+    (h : safeName c.name = false) : eligible r g now claimed c = false := by
+  simp [eligible, h]
+
+theorem eligible_unsafe_witness :
+    plan (some "/var/tmp") (some 60) 1000 [] [unsafeDir] = .remove [] := by decide +kernel
+
+/-- **Without `scratch_grace_s`, the sweep is off and emits the typed refusal.** -/
+theorem plan_off_without_grace (r : String) (now : Nat) (claimed : List String)
+    (candidates : List Candidate) :
+    plan (some r) none now claimed candidates = .off (some refusal) := rfl
+
+/-- **Without `tmp`, there is no scratch root to sweep: off, and silent.** -/
+theorem plan_off_without_root (g : Option Nat) (now : Nat) (claimed : List String)
+    (candidates : List Candidate) :
+    plan none g now claimed candidates = .off none := rfl
+
+theorem plan_off_witness :
+    plan (some "/var/tmp") none 1000 [] [staleDir] = .off (some refusal) ∧
+    plan none (some 60) 1000 [] [staleDir] = .off none := ⟨rfl, rfl⟩
+
+private theorem entryPath_inj (r : String) {a b : String} (h : entryPath r a = entryPath r b) : a = b := by
+  unfold entryPath at h
+  have h1 : (r ++ "/") ++ a = (r ++ "/") ++ b := by simpa [String.append_assoc] using h
+  have h2 : (r ++ "/").toList ++ a.toList = (r ++ "/").toList ++ b.toList := by
+    simpa [String.toList_append] using congrArg String.toList h1
+  exact String.ext_iff.mpr (List.append_cancel_left h2)
+
+/-- **Each path is removed at most once** when candidate basenames are distinct. -/
+theorem plan_nodup (r : String) (g now : Nat) (claimed : List String)
+    (candidates : List Candidate) (h : (candidates.map (·.name)).Nodup) :
+    (match plan (some r) (some g) now claimed candidates with | .remove ps => ps | .off _ => []).Nodup := by
+  simp only [plan]
+  have hsub : ((candidates.filter (eligible r g now claimed)).map (·.name)).Nodup :=
+    h.sublist (List.filter_sublist.map _)
+  have hmap : (candidates.filter (eligible r g now claimed)).map (fun c => entryPath r c.name) =
+      ((candidates.filter (eligible r g now claimed)).map (·.name)).map (entryPath r) := by
+    simp [List.map_map, Function.comp_def]
+  rw [hmap, List.Nodup, List.pairwise_map]
+  exact hsub.imp (fun {a b} hne he => hne (entryPath_inj r he))
+
+theorem plan_nodup_witness :
+    plan (some "/var/tmp") (some 60) 1000 [] [staleDir, { staleDir with name := "tmp.xyz" }] =
+      .remove ["/var/tmp/lung-run.abc123", "/var/tmp/tmp.xyz"] := by decide +kernel
+
+/-- Log line emitted before removing a stale scratch directory. -/
+def sweepLine (path : String) : String :=
+  s!"sweep: scratch {path} is unclaimed and has outlived the grace: removing it"
+
+/-- One action for the interpreter to perform: an optional log line and an optional path to remove. -/
+structure Entry where
+  say : Option String
+  remove : Option String
+  deriving Repr, DecidableEq
+
+/-- **Interpreter entries**: log the refusal once when off, or log then remove each selected path. -/
+def entries (root : Option String) (grace : Option Nat) (now : Nat)
+    (claimed : List String) (candidates : Option (List Candidate)) : List Entry :=
+  match plan root grace now claimed (candidates.getD []) with
+  | .off why => why.toList.map fun w => { say := some w, remove := none }
+  | .remove ps => ps.map fun p => { say := some (sweepLine p), remove := some p }
+
+/-- The paths removed by `entries` match `plan`. -/
+theorem entries_removes (r : String) (g now : Nat) (claimed : List String)
+    (candidates : List Candidate) :
+    (entries (some r) (some g) now claimed (some candidates)).filterMap (·.remove) =
+      (candidates.filter (eligible r g now claimed)).map (fun c => entryPath r c.name) := by
+  simp [entries, plan, List.filterMap_map, Function.comp_def]
+
+/-- **A sweep without `scratch_grace_s` removes nothing.** -/
+theorem entries_off_no_remove (root : Option String) (now : Nat) (claimed : List String)
+    (candidates : Option (List Candidate)) (e : Entry)
+    (h : e ∈ entries root none now claimed candidates) : e.remove = none := by
+  cases root <;> simp [entries, plan] at h <;> (try subst h) <;> rfl
+
+/-- **A sweep without `tmp` produces no entries.** -/
+theorem entries_no_root_empty (grace : Option Nat) (now : Nat) (claimed : List String)
+    (candidates : Option (List Candidate)) :
+    entries none grace now claimed candidates = [] := by
+  simp [entries, plan]
+
+theorem entries_witness :
+    entries (some "/var/tmp") (some 60) 1000 [] (some [staleDir, youngDir]) =
+      [{ say := some (sweepLine "/var/tmp/lung-run.abc123"), remove := some "/var/tmp/lung-run.abc123" }] ∧
+    entries (some "/var/tmp") none 1000 [] none = [{ say := some refusal, remove := none }] ∧
+    entries none (some 60) 1000 [] none = [] := by decide +kernel
+
+end LungSpec.ScratchSweep
