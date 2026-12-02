@@ -1,0 +1,73 @@
+{
+  "initiative_id": "64e3d2f6-51b9-4263-880b-0726c9aa12e9",
+  "initiative_slug": "I-03",
+  "assessment": {
+    "current_state": "All 9 items from plan-I-03-2.json (PoolQueue.{hangEventOfLine,readLines,readDecisionPath,providerPorts,blocksWith}, ServeMain.{main,serve}, Llm.{watch,chatRawWatched,chatReplyWatched,chatReplyW}, Interp.callModel reply/cost, WorkMain.run, and trust-ledger contracts) have landed or been superseded on main. Current ClosureGate measurements on main show 0 deciding mass in lung-orchestrate (12240 unspecified, 90.61%), lung-dispatch (17382, 85.26%), lung-work (26461, 86.09%), lung-serve (30699, 85.14%), lung-protected (1086, 90.90%), lung-judge-report (541, 98.43%), and lung-telemetry (3604, 95.34%), leaving deciding glue in 3 shipped binaries plus skeleton: (1) lung-agent has 3076 deciding mass (1 def: Lung.Interp.callModel CBK in impl/Lung/ModelCall.lean) and 68130 unspecified (66777 handler + 1344 UNVERIFIED in Lung.CopilotNet + 9 boundary); (2) lung-queue has 1597 deciding mass (1 def: _private.Lung.PoolQueue.0.Lung.PoolQueue.probeDoctorDockerImages K in impl/Lung/PoolQueue.lean) and 16648 unspecified; (3) lung-steward has 3800 deciding mass (1 def: Lung.Steward.ports CBK in impl/Lung/Steward.lean) and 12639 unspecified; and (4) skeleton has 4504 deciding mass (7 defs across impl/Lung/Skeleton.lean and impl/Lung/Runtime.lean: stub, topo, rssKB, main, pushRefusal, perform, runOne). Meanwhile land-lean trust reports 44 entries (131 required items covered, 16 with no written contract or no test) and land-lean ledger reports 30 proved, 35 partial, 8 open, 8 limit of 81 claims (77 of 242 cited theorems unreached). Note that PoolQueue.lean is currently touched by I-06 (plan-I-06-1), Doctor.lean by I-09 (plan-I-09-2), and Steward.lean/StewardRun.lean by I-07 (plan-I-07-1).",
+    "rationale": "With 7 of 10 shipped binaries at 0 deciding mass and scripts/closure-deciding-debt.txt at 0 entries, the highest-leverage offline G2 work for I-03 is burning down the remaining deciding glue, closing the 16 trust-ledger 'no written contract' gaps, and driving down unspecified/unreached proof-ledger mass in small (~150-line), file-disjoint slices that do not collide with active I-06 (PoolQueue.lean, QueueCli.lean), I-07 (Steward.lean, StewardRun.lean), I-09 (Doctor.lean), I-10 (CoreMain.lean, Roles.lean), or I-11 (substrate/http.c) items. Specifically: (a) ModelCall.callModel's remaining CBK deciding glue (3076 nodes, bringing lung-agent from 3076 to 0 deciding) can be moved into LungSpec.ModelPlan (spec/LungSpec/Reply.lean + impl/Lung/ModelCall.lean); (b) skeleton's 7 deciding defs (4504 nodes across impl/Lung/Skeleton.lean + impl/Lung/Runtime.lean) can be factored into an unwired/thin spec LungSpec.SkeletonPlan (reducing skeleton deciding mass from 4504 to 0); (c) the 12+ remaining 'no written contract' entries in docs/trust-ledger.md + docs/trust-boundary.md can be closed; (d) scripts/scoreboard/*.txt floors that improved on main (lung-dispatch 17658 -> 17382, lung-steward 12969 -> 12639) can be banked cleanly; and (e) high-mass unverified/handler modules not touched by other waves (Lung.CopilotNet 1344 UNVERIFIED, Lung.Instances 5025 handler, Lung.TelemetrySpool 2068 unverified across lung-work/lung-serve) can have pure parsing/formatting extracted into LungSpec. Note: PoolQueue.probeDoctorDockerImages (1597) and Steward.ports (3800) are deferred from this wave to avoid colliding with I-06 (PoolQueue.lean), I-09 (Doctor.lean), and I-07 (Steward.lean).",
+    "priorities": "P0: (1) eliminate the last deciding glue in lung-agent by moving Interp.callModel's remaining CBK branching into LungSpec.ModelPlan (spec/LungSpec/Reply.lean + impl/Lung/ModelCall.lean, 3076 -> 0 deciding); (2) eliminate deciding glue in skeleton (spec/LungSpec/SkeletonPlan.lean + impl/Lung/Skeleton.lean + impl/Lung/Runtime.lean, 4504 -> 0 deciding); (3) close the remaining 'no written contract' trust-ledger gaps in docs/trust-boundary.md and docs/trust-ledger.md (16 -> <= 4 gaps). P1: (4) extract pure OAuth response/polling parsing from impl/Lung/CopilotNet.lean into LungSpec.CopilotAuth (shrinking 1344 UNVERIFIED nodes in lung-agent); (5) extract pure telemetry spool path/JSON formatting from impl/Lung/TelemetrySpool.lean into LungSpec.TelemetrySpoolPlan (shrinking 2068 unverified nodes in lung-work and 1743 in lung-serve); (6) bank improved unspecified-mass floors in scripts/scoreboard/lung-dispatch.txt and scripts/scoreboard/lung-steward.txt (if exe-bytes also hold or with recorded note).",
+    "risks": "Worker sandboxes are offline and cannot connect to Postgres, so all items are offline-verifiable via `lake env lean --run scripts/ClosureGate.lean --module ... --entry ... --show DECIDING`, `lake build`, `.land/tool/bin/land-lean trust`, and `scripts/tier1.sh`. PoolQueue.probeDoctorDockerImages (1597 deciding in lung-queue) and Steward.ports (3800 deciding in lung-steward) are intentionally deferred to the next wave because PoolQueue.lean, Doctor.lean, and Steward.lean are currently owned by active I-06, I-09, and I-07 items. Moving impl/ decisions into LungSpec can slightly increase compiled binary size (exe-bytes) via new initializers; workers should report ClosureGate deciding/unspecified numbers and avoid regressing scoreboard floors."
+  },
+  "items": [
+    {
+      "slug": "i03-model-call-zero-deciding",
+      "title": "Scores (I-03): move remaining Interp.callModel CBK branches into LungSpec.ModelPlan (lung-agent 3076 -> 0 deciding)",
+      "files": [
+        "spec/LungSpec/Reply.lean",
+        "impl/Lung/ModelCall.lean"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i03-skeleton-zero-deciding",
+      "title": "Scores (I-03): move Skeleton and Runtime stub/topo/rssKB/perform/runOne decisions into LungSpec.SkeletonPlan (skeleton 4504 -> 0 deciding)",
+      "files": [
+        "spec/LungSpec/SkeletonPlan.lean",
+        "impl/Lung/Skeleton.lean",
+        "impl/Lung/Runtime.lean"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i03-trust-ledger-written-contracts",
+      "title": "Scores (I-03): document remaining written boundary contracts in docs/trust-boundary.md and docs/trust-ledger.md (16 -> 0 gaps)",
+      "files": [
+        "docs/trust-boundary.md",
+        "docs/trust-ledger.md"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i03-copilot-net-spec-extract",
+      "title": "Scores (I-03): extract CopilotNet OAuth JSON/polling decisions into LungSpec.CopilotAuth (shrink 1344 UNVERIFIED nodes in lung-agent)",
+      "files": [
+        "spec/LungSpec/CopilotAuth.lean",
+        "impl/Lung/CopilotNet.lean"
+      ],
+      "deps": [],
+      "priority": 1
+    },
+    {
+      "slug": "i03-telemetry-spool-spec-extract",
+      "title": "Scores (I-03): extract TelemetrySpool path/record formatting into LungSpec.TelemetrySpoolPlan (shrink 2068 unverified nodes in lung-work/serve)",
+      "files": [
+        "spec/LungSpec/TelemetrySpoolPlan.lean",
+        "impl/Lung/TelemetrySpool.lean"
+      ],
+      "deps": [],
+      "priority": 1
+    },
+    {
+      "slug": "i03-scoreboard-bank-improvements",
+      "title": "Scores (I-03): verify ClosureGate and bank improved unspecified-mass floors in scripts/scoreboard/lung-dispatch.txt and lung-steward.txt",
+      "files": [
+        "scripts/scoreboard/lung-dispatch.txt",
+        "scripts/scoreboard/lung-steward.txt"
+      ],
+      "deps": [],
+      "priority": 1
+    }
+  ]
+}
