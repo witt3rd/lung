@@ -1,6 +1,6 @@
 <script lang="ts">
   import { GatewayClient, type GraveyardData, type GraveyardEntry } from "./gateway";
-  import IncidentDrawer from "./IncidentDrawer.svelte";
+  import IncidentCaseDrawer from "./IncidentCaseDrawer.svelte";
   import InitiativeDrawer from "./InitiativeDrawer.svelte";
 
   let {
@@ -141,7 +141,7 @@
   {/if}
 </section>
 
-<IncidentDrawer
+<IncidentCaseDrawer
   {client}
   incidentId={selectedIncidentId}
   onClose={() => (selectedIncidentId = null)}

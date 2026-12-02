@@ -11,6 +11,7 @@
     type GoalsViewData,
     type GraveyardData,
     type HealthzResult,
+    type OversightViewData,
     type ProjectProviders,
     type RegisterData,
     type ScopeViewData,
@@ -47,6 +48,7 @@
   let lastViewName = $state("scope.v1");
   let lastRawPayload = $state.raw<unknown>(null);
 
+  let oversightData = $state.raw<OversightViewData | null>(null);
   let scopeData = $state.raw<ScopeViewData | null>(null);
   let todayData = $state.raw<TodayData | null>(null);
   let goalsData = $state.raw<GoalsViewData | null>(null);
@@ -150,7 +152,8 @@
     loading = true;
     errorMsg = null;
     try {
-      const [scopeRes, todayRes, goalsRes, updateRes, regRes, decRes] = await Promise.all([
+      const [oversightRes, scopeRes, todayRes, goalsRes, updateRes, regRes, decRes] = await Promise.all([
+        client.oversight(selectedScopeId ?? undefined).catch(() => null),
         client.scopeView(selectedScopeId ?? undefined).catch(() => null),
         client.today(),
         client.goals().catch(() => null),
@@ -159,6 +162,7 @@
         client.decisions().catch(() => null),
       ]);
       todayData = todayRes.data;
+      if (oversightRes) oversightData = oversightRes.data;
       if (scopeRes) scopeData = scopeRes.data;
       if (goalsRes) goalsData = goalsRes.data;
       if (updateRes) stewardUpdateData = updateRes.data;
@@ -440,6 +444,7 @@
   <main class="content">
     <UnfoldingCanvas
       {client}
+      {oversightData}
       {scopeData}
       {todayData}
       {goalsData}

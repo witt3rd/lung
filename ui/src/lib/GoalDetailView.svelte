@@ -11,7 +11,7 @@
   } from "./gateway";
   import InitiativeDrawer from "./InitiativeDrawer.svelte";
   import DecisionDrawer from "./DecisionDrawer.svelte";
-  import IncidentDrawer from "./IncidentDrawer.svelte";
+  import WorkUnitDrawer from "./WorkUnitDrawer.svelte";
   import { shortTaskTitle } from "./taskTitle";
   import { completionPct, formatCompletionSummary, formatKrTarget, formatKrValue, krStatusClass, nextStepBadge } from "./okr";
 
@@ -441,7 +441,7 @@
   }}
 />
 
-<IncidentDrawer
+<WorkUnitDrawer
   {client}
   itemId={selectedItemId}
   onClose={() => (selectedItemId = null)}

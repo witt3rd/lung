@@ -807,6 +807,251 @@ function computeScopeSmells(
   return smells;
 }
 
+type OversightWorkUnitState = "running" | "queued" | "landed" | "planning";
+type OversightNextStep = "plan_items" | "dispatch_ready" | "wait_for_ask" | "wait_for_upstream" | "verify_outcome" | "close" | "none";
+type OversightNextStepTone = "insight" | "running" | "cost" | "progress";
+
+interface OversightNextStepBadge {
+  step: OversightNextStep;
+  label: string;
+  tone: OversightNextStepTone;
+}
+
+interface OversightScopeCrumb {
+  scope_id: string;
+  slug: string;
+  title: string;
+  kind: "portfolio" | "org_unit" | "project" | "shared_lib";
+  active: boolean;
+}
+
+interface OversightWorkUnitRecord {
+  kind: "work_unit";
+  item_id: string;
+  slug: string;
+  title: string;
+  state: OversightWorkUnitState;
+  state_label: string;
+  priority: number;
+  initiative_slug?: string;
+  host?: string;
+  landed_sha?: string;
+  spent_pico?: number;
+}
+
+interface OversightIncidentCaseRecord {
+  kind: "incident_case";
+  incident_id: string;
+  pattern_key: string;
+  title: string;
+  status: "open" | "investigating" | "remediated" | "blocked" | "resolved";
+  occurrence_count: number;
+  symptom: string;
+  root_cause: string;
+  action: string;
+  prevention: string;
+  stages: Array<{ slot: "symptom" | "root_cause" | "action" | "prevention"; slot_label: string; title: string; detail: string }>;
+  fix_item_id?: string;
+  resolved_commit?: string;
+}
+
+type OversightRecord = OversightWorkUnitRecord | OversightIncidentCaseRecord;
+
+function projectOversightNextStepBadge(rawStep: unknown): OversightNextStepBadge | null {
+  const s = typeof rawStep === "string" ? rawStep.trim() : "";
+  switch (s) {
+    case "plan_items":
+      return { step: "plan_items", label: "Needs plan", tone: "insight" };
+    case "dispatch_ready":
+      return { step: "dispatch_ready", label: "Queued to run", tone: "running" };
+    case "verify_outcome":
+      return { step: "verify_outcome", label: "In flight", tone: "running" };
+    case "wait_for_ask":
+      return { step: "wait_for_ask", label: "Needs decision", tone: "cost" };
+    case "wait_for_upstream":
+      return { step: "wait_for_upstream", label: "Waiting upstream", tone: "cost" };
+    case "close":
+      return { step: "close", label: "Ready to close", tone: "progress" };
+    default:
+      return null;
+  }
+}
+
+function projectOversightBreadcrumbs(
+  nodes: Array<Record<string, unknown>>,
+  edges: Array<Record<string, unknown>>,
+  targetScopeId: string | null,
+): OversightScopeCrumb[] {
+  if (!targetScopeId) return [];
+  const byId = new Map<string, Record<string, unknown>>();
+  for (const n of nodes) {
+    const sid = String(n.scope_id ?? "");
+    if (sid) byId.set(sid, n);
+  }
+  const parentByChild = new Map<string, string>();
+  for (const e of edges) {
+    if (String(e.edge_kind ?? "contains") !== "contains") continue;
+    const pid = String(e.parent_scope_id ?? "");
+    const cid = String(e.child_scope_id ?? "");
+    if (pid && cid && !parentByChild.has(cid)) parentByChild.set(cid, pid);
+  }
+  const chain: OversightScopeCrumb[] = [];
+  const visited = new Set<string>();
+  let curId: string | undefined = targetScopeId;
+  while (curId && !visited.has(curId) && chain.length < nodes.length + 1) {
+    visited.add(curId);
+    const node = byId.get(curId);
+    if (!node) break;
+    const rawKind = String(node.kind ?? "project");
+    const kind: OversightScopeCrumb["kind"] =
+      rawKind === "portfolio" || rawKind === "org_unit" || rawKind === "shared_lib" ? rawKind : "project";
+    chain.unshift({
+      scope_id: curId,
+      slug: String(node.slug ?? curId),
+      title: String(node.title ?? node.slug ?? curId),
+      kind,
+      active: curId === targetScopeId,
+    });
+    const pid = parentByChild.get(curId);
+    curId = pid && byId.has(pid) ? pid : undefined;
+  }
+  return chain;
+}
+
+function projectOversightScorecards(goals: Array<Record<string, unknown>>) {
+  return goals.map((g) => {
+    const rawKrs = arrOf(g.key_results).map((k) => objOf(k));
+    const krs = rawKrs.map((kr) => {
+      const cmp = kr.comparator === ">=" || kr.comparator === "==" ? kr.comparator : "<=";
+      const st = kr.status === "met" || kr.status === "on_track" || kr.status === "at_risk" || kr.status === "red" ? kr.status : "at_risk";
+      return {
+        metric_key: String(kr.metric_key ?? ""),
+        label: String(kr.label ?? ""),
+        comparator: cmp,
+        target: typeof kr.target === "number" ? kr.target : 0,
+        current: typeof kr.current === "number" ? kr.current : 0,
+        unit: String(kr.unit ?? ""),
+        status: st,
+      };
+    });
+    const krCounts = { total: krs.length, met: 0, on_track: 0, at_risk: 0, red: 0 };
+    for (const k of krs) {
+      if (k.status === "met") krCounts.met++;
+      else if (k.status === "on_track") krCounts.on_track++;
+      else if (k.status === "at_risk") krCounts.at_risk++;
+      else krCounts.red++;
+    }
+    const splitObj = objOf(g.items_split);
+    const landed = typeof splitObj.landed === "number" ? splitObj.landed : 0;
+    const remaining = typeof splitObj.remaining === "number" ? splitObj.remaining : 0;
+    const total = landed + remaining;
+    return {
+      objective_id: String(g.goal_id ?? ""),
+      scope_id: String(g.project_id ?? ""),
+      slug: String(g.slug ?? ""),
+      title: String(g.title ?? ""),
+      priority: typeof g.priority === "number" ? g.priority : 0,
+      krs,
+      kr_counts: krCounts,
+      items_split: { landed, remaining, total },
+      total_items: total,
+    };
+  });
+}
+
+function projectOversightRecords(
+  inFlight: Array<Record<string, unknown>>,
+  selfHealing: Array<Record<string, unknown>>,
+): OversightRecord[] {
+  const records: OversightRecord[] = [];
+  for (const w of inFlight) {
+    const itemId = String(w.item ?? "");
+    if (!itemId) continue;
+    const isPlan = itemId.startsWith("plan-");
+    const state: OversightWorkUnitState = isPlan ? "planning" : "running";
+    records.push({
+      kind: "work_unit",
+      item_id: itemId,
+      slug: itemId,
+      title: itemId,
+      state,
+      state_label: isPlan ? "Planning Run" : "Running",
+      priority: 0,
+      ...(typeof w.host === "string" && w.host ? { host: w.host } : {}),
+    });
+  }
+  for (const s of selfHealing) {
+    const rawKind = String(s.kind ?? "incident");
+    if (rawKind === "auto_remediation") {
+      const itemId = String(s.item_id ?? "");
+      const title = String(s.item_title ?? s.item_slug ?? itemId);
+      const rawStatus = String(s.status ?? "remediated");
+      const status: OversightIncidentCaseRecord["status"] =
+        rawStatus === "resolved" || rawStatus === "landed" ? "resolved" : rawStatus === "blocked" ? "blocked" : "remediated";
+      const symptom = String(s.supersedes_item_title ?? s.supersedes_item_slug ?? "Previous run failed");
+      const rootCause = String(s.remediation_note ?? "Auto-remediated failure");
+      const action = String(s.item_slug ?? itemId);
+      const prevention = s.resolved_by_commit ? `Commit ${String(s.resolved_by_commit)}` : "Verified retry";
+      records.push({
+        kind: "incident_case",
+        incident_id: itemId,
+        pattern_key: String(s.item_slug ?? "auto_remediation"),
+        title,
+        status,
+        occurrence_count: 1,
+        symptom,
+        root_cause: rootCause,
+        action,
+        prevention,
+        stages: [
+          { slot: "symptom", slot_label: "Symptom", title: symptom, detail: "" },
+          { slot: "root_cause", slot_label: "Root Cause", title: rootCause, detail: "" },
+          { slot: "action", slot_label: "Action", title: action, detail: "" },
+          { slot: "prevention", slot_label: "Prevention", title: prevention, detail: "" },
+        ],
+        ...(itemId ? { fix_item_id: itemId } : {}),
+        ...(typeof s.resolved_by_commit === "string" && s.resolved_by_commit ? { resolved_commit: s.resolved_by_commit } : {}),
+      });
+    } else {
+      const incId = String(s.incident_id ?? "");
+      const pattern = String(s.pattern_key ?? "");
+      const title = String(s.title ?? pattern);
+      const rawStatus = String(s.status ?? "open");
+      const status: OversightIncidentCaseRecord["status"] =
+        rawStatus === "resolved" ? "resolved"
+        : rawStatus === "investigating" ? "investigating"
+        : rawStatus === "fix_queued" ? "remediated"
+        : rawStatus === "blocked" ? "blocked"
+        : "open";
+      const symptom = `${String(typeof s.occurrence_count === "number" ? s.occurrence_count : 1)} occurrence(s) · ${pattern}`;
+      const rootCause = pattern || title;
+      const action = s.fix_item_id ? `Fix item ${String(s.fix_item_id)}` : status;
+      const prevention = s.resolved_by_commit ? `Resolved in ${String(s.resolved_by_commit)}` : "Pending verification";
+      records.push({
+        kind: "incident_case",
+        incident_id: incId,
+        pattern_key: pattern,
+        title,
+        status,
+        occurrence_count: typeof s.occurrence_count === "number" ? s.occurrence_count : 1,
+        symptom,
+        root_cause: rootCause,
+        action,
+        prevention,
+        stages: [
+          { slot: "symptom", slot_label: "Symptom", title: symptom, detail: "" },
+          { slot: "root_cause", slot_label: "Root Cause", title: rootCause, detail: "" },
+          { slot: "action", slot_label: "Action", title: action, detail: "" },
+          { slot: "prevention", slot_label: "Prevention", title: prevention, detail: "" },
+        ],
+        ...(typeof s.fix_item_id === "string" && s.fix_item_id ? { fix_item_id: s.fix_item_id } : {}),
+        ...(typeof s.resolved_by_commit === "string" && s.resolved_by_commit ? { resolved_commit: s.resolved_by_commit } : {}),
+      });
+    }
+  }
+  return records;
+}
+
 function isLocalWorkerHost(host: string): boolean {
   if (process.env.LUNG_FORCE_SSH === "1") return false;
   const h = host.trim().toLowerCase();
@@ -2267,6 +2512,80 @@ end`;
           deliverables,
           smells,
           pgmq_attached: Boolean(raw.pgmq_attached),
+        },
+      });
+    }
+
+
+    if (url.pathname === "/v1/views/oversight.v1") {
+      if (req.method !== "GET") return sendJson(res, 405, headers, { error: "method_not_allowed" });
+      const rawId = url.searchParams.get("scope_id");
+      const idParam = rawId === null ? "" : rawId.trim();
+      const scopeSql = `with target_scope as (
+  select s.scope_id
+  from lung.scopes s
+  where nullif(:'id', '') is not null
+    and (s.scope_id::text = :'id' or s.slug = :'id')
+  limit 1
+)
+select case
+  when nullif(:'id', '') is not null and not exists (select 1 from target_scope) then null
+  else (
+    select lung.scope_projection(
+      case when nullif(:'id', '') is not null then (select scope_id from target_scope) else null end,
+      'pool'
+    )::text
+  )
+end`;
+      const [scopeRes, todayRes, goalsRes] = await Promise.all([
+        runCachedPsql(JSON.stringify(["oversight.scope", idParam]), scopeSql, [["id", idParam]], refresh),
+        runCachedView(["today-summary", "--json"], refresh),
+        runCachedPsql(JSON.stringify(["goals.v1"]), "select lung.goals_overview('pool')::text", [], refresh),
+      ]);
+      if (!todayRes.ok) return failClosed(res, headers, "oversight.v1", todayRes);
+      if (!scopeRes.ok) return failClosed(res, headers, "oversight.v1", scopeRes);
+      if (scopeRes.json === null) {
+        return sendJson(res, 404, headers, { error: "not_found", view: "oversight.v1", detail: "scope not found" });
+      }
+      const scopeRaw = objOf(scopeRes.json);
+      const nodes = arrOf(scopeRaw.nodes).map((n) => objOf(n));
+      const edges = arrOf(scopeRaw.edges).map((e) => objOf(e));
+      const rootScopeId = typeof scopeRaw.root_scope_id === "string" && scopeRaw.root_scope_id ? scopeRaw.root_scope_id : null;
+      const selectedScope = idParam
+        ? (nodes.find((n) => String(n.scope_id ?? "") === idParam || String(n.slug ?? "") === idParam) ?? null)
+        : (rootScopeId ? (nodes.find((n) => String(n.scope_id ?? "") === rootScopeId) ?? null) : null);
+      const targetScopeId = selectedScope ? String(selectedScope.scope_id ?? "") : rootScopeId;
+
+      const todayRaw = objOf(todayRes.json);
+      const inFlight = arrOf(todayRaw.in_flight).map((w) => objOf(w));
+      const selfHealing = arrOf(todayRaw.self_healing).map((s) => objOf(s));
+      const goalsRaw = goalsRes.ok ? arrOf(objOf(goalsRes.json).goals).map((g) => objOf(g)) : [];
+
+      const nextBadges: OversightNextStepBadge[] = [];
+      for (const g of goalsRaw) {
+        const inis = arrOf(objOf(g.initiatives).items).map((i) => objOf(i));
+        for (const ini of inis) {
+          const badge = projectOversightNextStepBadge(ini.next_step);
+          if (badge) nextBadges.push(badge);
+        }
+      }
+
+      const breadcrumbs = projectOversightBreadcrumbs(nodes, edges, targetScopeId);
+      const scorecards = projectOversightScorecards(goalsRaw);
+      const records = projectOversightRecords(inFlight, selfHealing);
+
+      return sendJson(res, 200, headers, {
+        view: "oversight.v1",
+        tenant,
+        project: project ?? null,
+        as_of_ms: nowMs,
+        freshness: "live",
+        data: {
+          breadcrumbs,
+          scorecards,
+          records,
+          next_badges: nextBadges,
+          drawer: { drawer: "closed" },
         },
       });
     }

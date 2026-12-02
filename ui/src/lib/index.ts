@@ -3,13 +3,11 @@
 // Core framework shell & primary views
 export { default as UnfoldingCanvas } from "./UnfoldingCanvas.svelte";
 export type { UtilitySection, ZoomLevel } from "./UnfoldingCanvas.svelte";
-export { default as TodayView } from "./TodayView.svelte";
-export type { NavTarget } from "./TodayView.svelte";
-export { default as GoalsView } from "./GoalsView.svelte";
+export { default as OversightBreadcrumbs } from "./OversightBreadcrumbs.svelte";
+export { default as OversightKpiStrip } from "./OversightKpiStrip.svelte";
+export { default as OversightDrawers } from "./OversightDrawers.svelte";
 export { default as GoalDetailView } from "./GoalDetailView.svelte";
-export { default as InitiativesView } from "./InitiativesView.svelte";
 export { default as QueueView } from "./QueueView.svelte";
-export { default as NeedsYouView } from "./NeedsYouView.svelte";
 export { default as DecisionsView } from "./DecisionsView.svelte";
 export { default as GraveyardView } from "./GraveyardView.svelte";
 export { default as ProvidersView } from "./ProvidersView.svelte";
@@ -25,7 +23,8 @@ export { default as StewardDrawer } from "./StewardDrawer.svelte";
 export { default as StewardChat } from "./StewardChat.svelte";
 export { default as KpiDetailDrawer } from "./KpiDetailDrawer.svelte";
 export { default as DecisionDrawer } from "./DecisionDrawer.svelte";
-export { default as IncidentDrawer } from "./IncidentDrawer.svelte";
+export { default as WorkUnitDrawer } from "./WorkUnitDrawer.svelte";
+export { default as IncidentCaseDrawer } from "./IncidentCaseDrawer.svelte";
 export { default as InitiativeDrawer } from "./InitiativeDrawer.svelte";
 export { default as CaseNarrativeCard } from "./CaseNarrativeCard.svelte";
 export { default as NewProjectModal } from "./NewProjectModal.svelte";

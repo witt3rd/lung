@@ -836,6 +836,10 @@ code=$(curl -sS -o "$T/body" -w '%{http_code}' "http://127.0.0.1:$PORT/v1/views/
 code=$(curl -sS -o "$T/body" -w '%{http_code}' "http://127.0.0.1:$PORT/v1/views/scope.v1?id=missing")
 [ "$code" = 404 ] && jq -e '.error == "not_found"' "$T/body" >/dev/null && ran_case || fail "scope.v1 missing did not return 404 ($code)"
 
+# 6b5b. /v1/views/oversight.v1 (LungSpec.Ui.Oversight view model: contains-only breadcrumbs, scorecards, disjoint records, next_badges, closed drawer)
+code=$(curl -sS -o "$T/body" -w '%{http_code}' "http://127.0.0.1:$PORT/v1/views/oversight.v1?scope_id=p")
+[ "$code" = 200 ] && jq -e '.view == "oversight.v1" and (.data.breadcrumbs | length) == 2 and .data.breadcrumbs[0].scope_id == "sc-root" and .data.breadcrumbs[1].scope_id == "sc-proj" and .data.breadcrumbs[1].active == true and (.data.scorecards | length) == 1 and .data.scorecards[0].kr_counts.total == 2 and (.data.records | length) == 2 and (.data.records | all(.kind == "incident_case")) and .data.next_badges[0].step == "dispatch_ready" and .data.drawer.drawer == "closed"' "$T/body" >/dev/null && ran_case || fail "oversight.v1 failed ($code): $(cat "$T/body")"
+
 # 6b6. /v1/views/worker-tail.v1/stream (400/404 validation, local journal SSE + reasoning hydration + spend, remote SSH SSE)
 code=$(curl -sS -o "$T/body" -w '%{http_code}' "http://127.0.0.1:$PORT/v1/views/worker-tail.v1/stream?id=../bad")
 [ "$code" = 400 ] && jq -e '.error == "bad_request"' "$T/body" >/dev/null && ran_case || fail "worker-tail.v1 bad id did not return 400 ($code)"
@@ -1143,7 +1147,7 @@ cat > /dev/null; exit 2
 ' > "$T/bin/psql.down"; chmod +x "$T/bin/psql.down"
 start_gateway "$T/bin/psql.down"
 
-for ep in /healthz /v1/views/fleet.v1 /v1/views/today.v1 "/v1/views/kpi-detail.v1?kind=landed" /v1/views/steward-update.v1 /v1/views/graveyard.v1 /v1/views/register.v1 /v1/views/decisions.v1 /v1/views/decisions-log.v1 /v1/views/providers.v1 "/v1/views/item.v1?id=a" "/v1/views/incident.v1?id=inc-1" "/v1/views/initiative.v1?slug=I-01" /v1/views/goals.v1 "/v1/views/goal.v1?id=g-1" /v1/views/causality.v1 /v1/views/scope.v1 "/v1/views/worker-tail.v1/stream?id=a"; do
+for ep in /healthz /v1/views/fleet.v1 /v1/views/today.v1 "/v1/views/kpi-detail.v1?kind=landed" /v1/views/steward-update.v1 /v1/views/graveyard.v1 /v1/views/register.v1 /v1/views/decisions.v1 /v1/views/decisions-log.v1 /v1/views/providers.v1 "/v1/views/item.v1?id=a" "/v1/views/incident.v1?id=inc-1" "/v1/views/initiative.v1?slug=I-01" /v1/views/goals.v1 "/v1/views/goal.v1?id=g-1" /v1/views/causality.v1 /v1/views/scope.v1 /v1/views/oversight.v1 "/v1/views/worker-tail.v1/stream?id=a"; do
   code=$(curl -sS -o "$T/body" -w '%{http_code}' "http://127.0.0.1:$PORT$ep")
   [ "$code" = 503 ] || fail "unreachable DB on $ep did not return 503 (got $code)"
 done

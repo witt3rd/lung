@@ -540,7 +540,10 @@ function buildOfflineHarnessHtml() {
   const caseCss = extractScopedStyle("src/lib/CaseNarrativeCard.svelte");
   const tailCss = extractScopedStyle("src/lib/WorkerTailViewer.svelte");
   const stewardDrawerCss = extractScopedStyle("src/lib/StewardDrawer.svelte");
-  const todayCss = extractScopedStyle("src/lib/TodayView.svelte");
+  const breadcrumbsCss = extractScopedStyle("src/lib/OversightBreadcrumbs.svelte");
+  const kpiStripCss = extractScopedStyle("src/lib/OversightKpiStrip.svelte");
+  const workUnitDrawerCss = extractScopedStyle("src/lib/WorkUnitDrawer.svelte");
+  const incidentCaseDrawerCss = extractScopedStyle("src/lib/IncidentCaseDrawer.svelte");
   const queueCss = extractScopedStyle("src/lib/QueueView.svelte");
   const graveyardCss = extractScopedStyle("src/lib/GraveyardView.svelte");
   const decisionDrawerCss = extractScopedStyle("src/lib/DecisionDrawer.svelte");
@@ -560,7 +563,10 @@ ${deliverableCss}
 ${caseCss}
 ${tailCss}
 ${stewardDrawerCss}
-${todayCss}
+${breadcrumbsCss}
+${kpiStripCss}
+${workUnitDrawerCss}
+${incidentCaseDrawerCss}
 ${queueCss}
 ${graveyardCss}
 ${decisionDrawerCss}

@@ -13,8 +13,10 @@
     type HealthzResult,
     type InitiativeRow,
     type KpiDetailKind,
+    type OversightDrawerModel,
+    type OversightScopeCrumb,
+    type OversightViewData,
     type ProjectProviders,
-    type QueueRow,
     type RegisterData,
     type ScopeNode,
     type ScopeSmell,
@@ -26,13 +28,12 @@
     type TodaySelfHealingItem,
     type UsersViewData,
   } from "./gateway";
-  import DecisionDrawer from "./DecisionDrawer.svelte";
   import DeliverableViewer from "./DeliverableViewer.svelte";
   import GoalDetailView from "./GoalDetailView.svelte";
-  import IncidentDrawer from "./IncidentDrawer.svelte";
-  import InitiativeDrawer from "./InitiativeDrawer.svelte";
-  import KpiDetailDrawer from "./KpiDetailDrawer.svelte";
   import Markdown from "./Markdown.svelte";
+  import OversightBreadcrumbs, { type UtilitySection } from "./OversightBreadcrumbs.svelte";
+  import OversightDrawers from "./OversightDrawers.svelte";
+  import OversightKpiStrip from "./OversightKpiStrip.svelte";
   import QueueView from "./QueueView.svelte";
   import DecisionsView from "./DecisionsView.svelte";
   import GraveyardView from "./GraveyardView.svelte";
@@ -45,18 +46,11 @@
   import { completionPct, formatCompletionSummary, formatKrTarget, formatKrValue, krStatusClass, nextStepBadge } from "./okr";
 
   export type ZoomLevel = "portfolio" | "project" | "initiative" | "work-unit";
-  export type UtilitySection =
-    | "none"
-    | "causality"
-    | "queue"
-    | "decisions"
-    | "graveyard"
-    | "providers"
-    | "users"
-    | "under-hood";
+  export type { UtilitySection };
 
   let {
     client,
+    oversightData = null,
     scopeData,
     todayData,
     goalsData,
@@ -111,6 +105,7 @@
     onRefreshHealth,
   }: {
     client: GatewayClient;
+    oversightData?: OversightViewData | null;
     scopeData: ScopeViewData | null;
     todayData: TodayData | null;
     goalsData: GoalsViewData | null;
@@ -216,32 +211,18 @@
     return scopeNodes.filter((n) => childIds.has(n.scope_id));
   });
 
-  const scopePath = $derived.by((): ScopeNode[] => {
+  const breadcrumbs = $derived.by((): OversightScopeCrumb[] => {
+    if (oversightData?.breadcrumbs && oversightData.breadcrumbs.length > 0) {
+      return oversightData.breadcrumbs;
+    }
     if (!activeScopeNode) return [];
-    const parentByChild = new Map<string, string>();
-    for (const e of scopeEdges) {
-      if (e.edge_kind === "contains") {
-        parentByChild.set(e.child_scope_id, e.parent_scope_id);
-      }
-    }
-    const byId = new Map(scopeNodes.map((n) => [n.scope_id, n]));
-    const chain: ScopeNode[] = [];
-    const seen = new Set<string>();
-    let cur: ScopeNode | undefined = activeScopeNode;
-    while (cur && !seen.has(cur.scope_id)) {
-      seen.add(cur.scope_id);
-      chain.unshift(cur);
-      const pid = parentByChild.get(cur.scope_id);
-      cur = pid ? byId.get(pid) : undefined;
-    }
-    return chain;
-  });
-
-  const zoomLevel = $derived.by((): ZoomLevel => {
-    if (selectedWorkUnitId) return "work-unit";
-    if (selectedInitiativeSlug) return "initiative";
-    if (selectedScopeId && activeScopeNode && activeScopeNode.kind !== "portfolio") return "project";
-    return "portfolio";
+    return [{
+      scope_id: activeScopeNode.scope_id,
+      slug: activeScopeNode.slug,
+      title: activeScopeNode.title,
+      kind: activeScopeNode.kind,
+      active: true,
+    }];
   });
 
   const sortedGoals = $derived.by(() => {
@@ -298,10 +279,19 @@
     return `${target}${commit}: ${entry.remediation_note || "auto-remediated"}`;
   }
 
+  function closeAllDrawers() {
+    selectedAsk = null;
+    selectedIncidentId = null;
+    selectedItemId = null;
+    drawerInitiative = null;
+    kpiDetailKind = null;
+    onSelectInitiative(null);
+    onSelectWorkUnit(null);
+  }
+
   function openAttention(item: TodayAttentionItem) {
+    closeAllDrawers();
     if (item.kind === "ask") {
-      selectedIncidentId = null;
-      selectedItemId = null;
       selectedAsk = {
         id: item.id,
         title: item.title,
@@ -310,28 +300,26 @@
       };
       return;
     }
-    selectedAsk = null;
-    selectedIncidentId = null;
     selectedItemId = item.id;
   }
 
   function openSelfHealing(entry: TodaySelfHealingItem) {
-    selectedAsk = null;
+    closeAllDrawers();
     if (entry.kind === "incident") {
-      selectedItemId = null;
       selectedIncidentId = entry.incident_id;
     } else {
-      selectedIncidentId = null;
       selectedItemId = entry.item_id;
     }
   }
 
   function openMention(ref: StewardMentionRef) {
+    closeAllDrawers();
     if (ref.kind === "initiative") {
       onSelectInitiative(ref.id);
     } else if (ref.kind === "incident") {
       selectedIncidentId = ref.id;
     } else if (ref.kind === "item") {
+      selectedItemId = ref.id;
       onSelectWorkUnit(ref.id);
     } else {
       onSetUtility("decisions");
@@ -357,8 +345,7 @@
       openAsks[0];
     if (firstAsk) {
       if ("ask_id" in firstAsk) {
-        selectedIncidentId = null;
-        selectedItemId = null;
+        closeAllDrawers();
         selectedAsk = {
           id: firstAsk.ask_id,
           title: firstAsk.question,
@@ -376,6 +363,7 @@
   const initiativesList = $derived(registerData?.initiatives ?? []);
   const openAsks = $derived(asksData ?? []);
   const needsYouCount = $derived(todayData ? todayData.needs_attention.length : openAsks.length);
+  const activeDrawer = $derived<OversightDrawerModel>(oversightData?.drawer ?? { drawer: "closed" });
 
   const stewardBriefs = $derived.by(() => {
     const all = stewardUpdate?.reports && stewardUpdate.reports.length > 0
@@ -430,101 +418,34 @@
 </script>
 
 <div class="unfolding-canvas">
-  <!-- Breadcrumb Scope Zoom Bar -->
-  <nav class="scope-breadcrumbs" aria-label="Scope zoom breadcrumbs">
-    <button
-      type="button"
-      class="crumb-btn"
-      class:active={zoomLevel === "portfolio" && activeUtility === "none" && !selectedGoal}
-      onclick={() => {
-        onSelectScope(null);
-        onSelectGoal(null);
-        onSelectInitiative(null);
-        onSelectWorkUnit(null);
-        onSetUtility("none");
-      }}
-    >
-      Root Portfolio
-    </button>
+  <OversightBreadcrumbs
+    {breadcrumbs}
+    queueTotal={queueData?.total ?? 0}
+    {activeUtility}
+    selectedGoalSlug={selectedGoal?.slug ?? null}
+    {selectedInitiativeSlug}
+    {selectedWorkUnitId}
+    onSelectRoot={() => {
+      onSelectScope(null);
+      onSelectGoal(null);
+      onSelectInitiative(null);
+      onSelectWorkUnit(null);
+      onSetUtility("none");
+    }}
+    onSelectCrumb={(scopeId) => {
+      onSelectScope(scopeId);
+      onSelectGoal(null);
+      onSelectInitiative(null);
+      onSelectWorkUnit(null);
+      onSetUtility("none");
+    }}
+    onClearInitiative={() => {
+      onSelectInitiative(null);
+      onSelectWorkUnit(null);
+    }}
+    {onSetUtility}
+  />
 
-    {#each scopePath as node (node.scope_id)}
-      {#if node.kind !== "portfolio"}
-        <span class="crumb-sep" aria-hidden="true">→</span>
-        <button
-          type="button"
-          class="crumb-btn"
-          class:active={zoomLevel === "project" && activeScopeNode?.scope_id === node.scope_id}
-          onclick={() => {
-            onSelectScope(node.scope_id);
-            onSelectGoal(null);
-            onSelectInitiative(null);
-            onSelectWorkUnit(null);
-            onSetUtility("none");
-          }}
-        >
-          {node.title || node.slug}
-        </button>
-      {/if}
-    {/each}
-
-    {#if selectedGoal}
-      <span class="crumb-sep" aria-hidden="true">→</span>
-      <button
-        type="button"
-        class="crumb-btn"
-        class:active={!selectedInitiativeSlug && !selectedWorkUnitId}
-        onclick={() => {
-          onSelectInitiative(null);
-          onSelectWorkUnit(null);
-        }}
-      >
-        {selectedGoal.slug}
-      </button>
-    {/if}
-
-    {#if selectedInitiativeSlug}
-      <span class="crumb-sep" aria-hidden="true">→</span>
-      <button
-        type="button"
-        class="crumb-btn"
-        class:active={zoomLevel === "initiative"}
-        onclick={() => onSelectWorkUnit(null)}
-      >
-        {selectedInitiativeSlug}
-      </button>
-    {/if}
-
-    {#if selectedWorkUnitId}
-      <span class="crumb-sep" aria-hidden="true">→</span>
-      <span class="crumb-btn active mono">{selectedWorkUnitId}</span>
-    {/if}
-
-    <div class="utility-pills">
-      <button type="button" class="btn-ghost btn-sm" class:pill-active={activeUtility === "causality"} onclick={() => onSetUtility(activeUtility === "causality" ? "none" : "causality")}>
-        Causality
-      </button>
-      <button type="button" class="btn-ghost btn-sm" class:pill-active={activeUtility === "queue"} onclick={() => onSetUtility(activeUtility === "queue" ? "none" : "queue")}>
-        Queue ({queueData?.total ?? 0})
-      </button>
-      <button type="button" class="btn-ghost btn-sm" class:pill-active={activeUtility === "decisions"} onclick={() => onSetUtility(activeUtility === "decisions" ? "none" : "decisions")}>
-        Decisions
-      </button>
-      <button type="button" class="btn-ghost btn-sm" class:pill-active={activeUtility === "graveyard"} onclick={() => onSetUtility(activeUtility === "graveyard" ? "none" : "graveyard")}>
-        Graveyard
-      </button>
-      <button type="button" class="btn-ghost btn-sm" class:pill-active={activeUtility === "providers"} onclick={() => onSetUtility(activeUtility === "providers" ? "none" : "providers")}>
-        Providers
-      </button>
-      <button type="button" class="btn-ghost btn-sm" class:pill-active={activeUtility === "users"} onclick={() => onSetUtility(activeUtility === "users" ? "none" : "users")}>
-        Users
-      </button>
-      <button type="button" class="btn-ghost btn-sm" class:pill-active={activeUtility === "under-hood"} onclick={() => onSetUtility(activeUtility === "under-hood" ? "none" : "under-hood")}>
-        Hood
-      </button>
-    </div>
-  </nav>
-
-  <!-- Selective Utility Lens (when toggled) -->
   {#if activeUtility === "causality"}
     <MapRelView
       {client}
@@ -596,81 +517,13 @@
       {onAskSteward}
     />
   {:else}
-    <!-- Primary Unfolding Canvas -->
+    <OversightKpiStrip
+      {todayData}
+      onDrillFleet={drillFleet}
+      onDrillNeedsYou={drillNeedsYou}
+      onSelectKpiDetail={(kind) => (kpiDetailKind = kind)}
+    />
 
-    <!-- 1. 5-Second Telemetry Strip -->
-    {#if todayData}
-      <section class="kpi-grid" aria-label="Fleet status summary">
-        <button type="button" class="kpi-card kpi-interactive" onclick={drillFleet}>
-          <div class="kpi-head-row">
-            <span class="kpi-label">Fleet</span>
-            <span class="kpi-drill-hint">In-Flight →</span>
-          </div>
-          <div class="kpi-value">
-            {todayData.kpis.fleet.total_slots !== null
-              ? `${todayData.kpis.fleet.active} / ${todayData.kpis.fleet.total_slots} slots`
-              : `${todayData.kpis.fleet.active} active`}
-          </div>
-          <div class="kpi-context">{todayData.kpis.fleet.status}</div>
-        </button>
-
-        <div class="kpi-card kpi-progress-card">
-          <div class="kpi-head-row">
-            <span class="kpi-label">Progress (24h)</span>
-            <span class="kpi-drill-hint">24h Breakdown</span>
-          </div>
-          <div class="kpi-split-actions">
-            <button
-              type="button"
-              class="kpi-split-btn kpi-value kpi-progress"
-              onclick={() => (kpiDetailKind = "landed")}
-            >
-              {todayData.kpis.finished_24h.landed} landed
-            </button>
-            <button
-              type="button"
-              class="kpi-split-btn kpi-context"
-              class:kpi-failure-btn={todayData.kpis.finished_24h.blocked > 0}
-              onclick={() => (kpiDetailKind = "blocked")}
-            >
-              <span class:kpi-failure={todayData.kpis.finished_24h.blocked > 0}>
-                {todayData.kpis.finished_24h.blocked} blocked
-              </span>
-              <span class="kpi-inline-arrow">→</span>
-            </button>
-          </div>
-        </div>
-
-        <button
-          type="button"
-          class="kpi-card kpi-interactive"
-          class:kpi-warn-card={todayData.kpis.needs_you > 0}
-          onclick={drillNeedsYou}
-        >
-          <div class="kpi-head-row">
-            <span class="kpi-label">Needs You</span>
-            <span class="kpi-drill-hint">Decisions →</span>
-          </div>
-          <div class="kpi-value">{todayData.kpis.needs_you}</div>
-          <div class="kpi-context">
-            {todayData.kpis.needs_you === 1 ? "1 open decision" : `${todayData.kpis.needs_you} open decisions`}
-          </div>
-        </button>
-
-        <button type="button" class="kpi-card kpi-interactive" onclick={() => (kpiDetailKind = "cost")}>
-          <div class="kpi-head-row">
-            <span class="kpi-label">Cost (24h)</span>
-            <span class="kpi-drill-hint">Breakdown →</span>
-          </div>
-          <div class="kpi-value kpi-cost">{todayData.kpis.spend_24h_usd}</div>
-          <div class="kpi-context">exact pico-USD spend</div>
-        </button>
-      </section>
-    {:else}
-      <section class="panel"><p class="muted">Loading fleet overview…</p></section>
-    {/if}
-
-    <!-- 2. Scope Zoom Grid & Structural Smells -->
     {#if scopeNodes.length > 0 || scopeSmells.length > 0}
       <section class="panel" aria-label="Scope hierarchy and structural smells">
         <div class="panel-head">
@@ -695,11 +548,7 @@
         {#if scopeSmells.length > 0}
           <div class="smells-strip" role="region" aria-label="Structural smells">
             {#each scopeSmells as smell, idx (`${smell.kind}-${smell.scope_id}-${idx}`)}
-              <button
-                type="button"
-                class="smell-chip"
-                onclick={() => onSelectScope(smell.scope_id)}
-              >
+              <button type="button" class="smell-chip" onclick={() => onSelectScope(smell.scope_id)}>
                 <span class="badge failure">{smell.kind}</span>
                 <span>{smellLabel(smell)}</span>
               </button>
@@ -711,11 +560,7 @@
           <div class="scope-grid">
             {#each childScopes as node (node.scope_id)}
               {@const rollup = rollupByScope.get(node.scope_id)}
-              <button
-                type="button"
-                class="scope-card"
-                onclick={() => onSelectScope(node.scope_id)}
-              >
+              <button type="button" class="scope-card" onclick={() => onSelectScope(node.scope_id)}>
                 <div class="row-between">
                   <span class="badge">{node.kind}</span>
                   <span class="muted mono">{node.slug}</span>
@@ -736,7 +581,6 @@
       </section>
     {/if}
 
-    <!-- 3. OKR Ladder (Goals + Objective Links + Initiatives) -->
     <section class="panel" aria-label="OKR ladder">
       <div class="panel-head">
         <div>
@@ -842,7 +686,6 @@
       {/if}
     </section>
 
-    <!-- 4a. Needs You (full-width band, hidden when 0) -->
     {#if needsYouCount > 0}
       <section class="panel" aria-label="Needs you" bind:this={needsYouSection}>
         <div class="panel-head">
@@ -890,7 +733,6 @@
       </section>
     {/if}
 
-    <!-- 4b. Steward Briefs (full-width band, one card per descendant steward) -->
     <section class="panel" aria-label="Steward briefs">
       <div class="panel-head">
         <div>
@@ -906,16 +748,14 @@
           {#each stewardBriefs as brief (brief.report_id)}
             <article class="brief-card">
               <div class="panel-head">
-                <div>
-                  <div class="brief-meta">
-                    <span class="badge insight mono">{brief.steward}</span>
-                    {#if brief.project}
-                      <span class="badge mono">{brief.project}</span>
-                    {/if}
-                    {#if brief.reported_at}
-                      <span class="muted">{formatBriefTime(brief.reported_at)}</span>
-                    {/if}
-                  </div>
+                <div class="brief-meta">
+                  <span class="badge insight mono">{brief.steward}</span>
+                  {#if brief.project}
+                    <span class="badge mono">{brief.project}</span>
+                  {/if}
+                  {#if brief.reported_at}
+                    <span class="muted">{formatBriefTime(brief.reported_at)}</span>
+                  {/if}
                 </div>
                 <button
                   type="button"
@@ -949,7 +789,6 @@
       {/if}
     </section>
 
-    <!-- 5. In-Flight Work & Live Worker Tail -->
     {#if todayData}
       <section class="panel" aria-label="In flight right now" bind:this={inFlightSection}>
         <div class="panel-head">
@@ -1018,39 +857,37 @@
       </section>
     {/if}
 
-    <!-- 6. Self-Healing Narrative Cases (collapsed by default so main story stays focused) -->
     {#if todayData && todayData.self_healing.length > 0}
       <details class="story-disclosure">
         <summary class="story-disclosure-summary">
           <span><strong>System Self-Healing</strong> · {todayData.self_healing.length} recent cases handled automatically</span>
           <span class="muted">Click to inspect</span>
         </summary>
-      <section class="panel" aria-label="Self-healing narrative cases">
-        <div class="panel-head">
-          <div>
-            <h2>Self-Healing Cases</h2>
-            <p class="muted">Symptom → Root Cause → Action → Prevention. Click any case to inspect full narrative.</p>
+        <section class="panel" aria-label="Self-healing narrative cases">
+          <div class="panel-head">
+            <div>
+              <h2>Self-Healing Cases</h2>
+              <p class="muted">Symptom → Root Cause → Action → Prevention. Click any case to inspect full narrative.</p>
+            </div>
+            <span class="badge insight">{todayData.self_healing.length} cases</span>
           </div>
-          <span class="badge insight">{todayData.self_healing.length} cases</span>
-        </div>
-        <ul class="attention-list">
-          {#each todayData.self_healing as entry (entry.kind === "incident" ? `inc:${entry.incident_id}` : `rem:${entry.item_id}:${entry.at}`)}
-            <li>
-              <button type="button" class="attention-row" onclick={() => openSelfHealing(entry)}>
-                <span class="row-main">
-                  <span class="badge {healingBadgeClass(entry.status)}">{entry.status}</span>
-                  <span class="attention-title">{healingTitle(entry)}</span>
-                </span>
-                <span class="muted mono">{entry.kind === "incident" ? entry.pattern_key : (entry.item_slug || "auto-retry")}</span>
-              </button>
-            </li>
-          {/each}
-        </ul>
-      </section>
+          <ul class="attention-list">
+            {#each todayData.self_healing as entry (entry.kind === "incident" ? `inc:${entry.incident_id}` : `rem:${entry.item_id}:${entry.at}`)}
+              <li>
+                <button type="button" class="attention-row" onclick={() => openSelfHealing(entry)}>
+                  <span class="row-main">
+                    <span class="badge {healingBadgeClass(entry.status)}">{entry.status}</span>
+                    <span class="attention-title">{healingTitle(entry)}</span>
+                  </span>
+                  <span class="muted mono">{entry.kind === "incident" ? entry.pattern_key : (entry.item_slug || "auto-retry")}</span>
+                </button>
+              </li>
+            {/each}
+          </ul>
+        </section>
       </details>
     {/if}
 
-    <!-- 7. Deliverable Viewer (collapsed by default) -->
     {#if deliverables.length > 0}
       <details class="story-disclosure">
         <summary class="story-disclosure-summary">
@@ -1070,78 +907,34 @@
   {/if}
 </div>
 
-<DecisionDrawer
+<OversightDrawers
   {client}
-  askId={selectedAsk?.id ?? null}
-  summary={selectedAsk}
-  onClose={() => (selectedAsk = null)}
-  onAnswered={onRefresh}
-  onAskSteward={(ctx) => {
-    selectedAsk = null;
-    onAskSteward(ctx);
-  }}
-/>
-
-<IncidentDrawer
-  {client}
-  incidentId={selectedIncidentId}
-  itemId={selectedItemId}
+  drawer={activeDrawer}
+  {selectedAsk}
+  {selectedIncidentId}
+  {selectedItemId}
+  {selectedInitiativeSlug}
+  {drawerInitiative}
+  {kpiDetailKind}
   {cancellingId}
-  onClose={() => {
-    selectedIncidentId = null;
-    selectedItemId = null;
-    onSelectWorkUnit(null);
-  }}
+  onCloseDrawer={closeAllDrawers}
+  {onRefresh}
   {onCancel}
-  onAskSteward={(ctx) => {
-    selectedIncidentId = null;
-    selectedItemId = null;
-    onAskSteward(ctx);
-  }}
-/>
-
-<InitiativeDrawer
-  {client}
-  slug={selectedInitiativeSlug}
-  summary={drawerInitiative}
-  onClose={() => {
-    drawerInitiative = null;
-    onSelectInitiative(null);
-  }}
-  onSelectAsk={(askId) => {
-    drawerInitiative = null;
-    onSelectInitiative(null);
-    selectedAsk = { id: askId, title: "", reason_code: "" };
-  }}
-  onSelectItem={(itemId) => {
-    drawerInitiative = null;
-    onSelectInitiative(null);
-    selectedItemId = itemId;
-    onSelectWorkUnit(itemId);
-  }}
-  onAskSteward={(ctx) => {
-    drawerInitiative = null;
-    onSelectInitiative(null);
-    onAskSteward(ctx);
-  }}
-/>
-
-<KpiDetailDrawer
-  {client}
-  kind={kpiDetailKind}
-  onClose={() => (kpiDetailKind = null)}
-  onSelectKind={(next) => (kpiDetailKind = next)}
-  onSelectItem={(itemId) => {
-    kpiDetailKind = null;
-    selectedIncidentId = null;
+  {onAskSteward}
+  onSelectWorkUnit={(itemId) => {
+    closeAllDrawers();
     selectedItemId = itemId;
     onSelectWorkUnit(itemId);
   }}
   onSelectIncident={(incidentId) => {
-    kpiDetailKind = null;
-    selectedItemId = null;
+    closeAllDrawers();
     selectedIncidentId = incidentId;
   }}
+  onSelectAsk={(askId) => {
+    closeAllDrawers();
+    selectedAsk = { id: askId, title: "", reason_code: "" };
+  }}
+  onSelectKpiKind={(kind) => (kpiDetailKind = kind)}
 />
 
 <style>
@@ -1150,155 +943,8 @@
     gap: 18px;
     min-width: 0;
   }
-  .scope-breadcrumbs {
-    display: flex;
-    align-items: center;
-    flex-wrap: wrap;
-    gap: 6px;
-    padding: 10px 14px;
-    background: var(--lung-surface);
-    border: 1px solid var(--lung-border);
-    border-radius: var(--lung-radius);
-    min-width: 0;
-  }
-  .crumb-btn {
-    background: transparent;
-    color: var(--lung-text-muted);
-    border: 1px solid transparent;
-    padding: 4px 8px;
-    border-radius: var(--lung-radius-sm);
-    font-size: 13px;
-    font-weight: 500;
-  }
-  .crumb-btn:hover {
-    background: var(--lung-surface-muted);
-    color: var(--lung-text);
-  }
-  .crumb-btn.active {
-    background: var(--lung-surface-muted);
-    border-color: var(--lung-border-strong);
-    color: var(--lung-text);
-    font-weight: 600;
-  }
-  .crumb-sep {
-    color: var(--lung-text-subtle);
-    font-size: 12px;
-  }
-  .utility-pills {
-    margin-left: auto;
-    display: flex;
-    flex-wrap: wrap;
-    gap: 6px;
-    align-items: center;
-  }
-  .pill-active {
-    background: var(--lung-surface-muted);
-    border-color: var(--lung-border-strong);
-    color: var(--lung-text);
-  }
-  .kpi-grid {
-    display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
-    gap: 14px;
-  }
-  .kpi-card {
-    background: var(--lung-surface);
-    border: 1px solid var(--lung-border);
-    border-radius: var(--lung-radius);
-    padding: 16px 18px;
-    display: grid;
-    gap: 4px;
-    min-width: 0;
-    text-align: left;
-    font: inherit;
-    color: var(--lung-text);
-  }
-  .kpi-interactive {
-    cursor: pointer;
-    transition: border-color 120ms ease, background-color 120ms ease;
-  }
-  .kpi-interactive:hover {
-    background: var(--lung-surface-muted);
-    border-color: var(--lung-border-strong);
-    opacity: 1;
-  }
-  .kpi-interactive:hover .kpi-drill-hint {
-    color: var(--lung-text);
-  }
-  .kpi-progress-card {
-    gap: 6px;
-  }
-  .kpi-head-row {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 8px;
-  }
-  .kpi-drill-hint {
-    font-size: 11px;
-    font-weight: 500;
-    color: var(--lung-text-subtle);
-    white-space: nowrap;
-  }
-  .kpi-split-actions {
-    display: grid;
-    gap: 4px;
-    min-width: 0;
-  }
-  .kpi-split-btn {
-    background: transparent;
-    border: 1px solid transparent;
-    border-radius: var(--lung-radius-sm);
-    padding: 2px 6px;
-    margin: -2px -6px;
-    text-align: left;
-    display: inline-flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 6px;
-    width: calc(100% + 12px);
-    min-width: 0;
-  }
-  .kpi-split-btn:hover {
-    background: var(--lung-surface-muted);
-    border-color: var(--lung-border-strong);
-    opacity: 1;
-  }
-  .kpi-inline-arrow {
-    font-size: 11px;
-    color: var(--lung-text-subtle);
-  }
-  .kpi-split-btn:hover .kpi-inline-arrow {
-    color: var(--lung-text);
-  }
-  .kpi-warn-card {
-    border-color: var(--lung-semantic-cost);
-    background: var(--lung-semantic-cost-bg);
-  }
-  .kpi-warn-card:hover {
-    background: var(--lung-semantic-cost-bg);
-    border-color: var(--lung-semantic-cost);
-  }
-  .kpi-label {
-    font-size: 11px;
-    font-weight: 650;
-    color: var(--lung-text-muted);
-    text-transform: uppercase;
-    letter-spacing: 0.05em;
-  }
-  .kpi-value {
-    font-size: 26px;
-    font-weight: 650;
-    line-height: 1.15;
-    color: var(--lung-text);
-  }
-  .kpi-context {
-    font-size: 12px;
-    color: var(--lung-text-muted);
-  }
   .kpi-progress { color: var(--lung-semantic-progress); }
   .kpi-cost { color: var(--lung-semantic-cost); }
-  .kpi-failure { color: var(--lung-semantic-failure); }
   .scope-meta-badges {
     display: flex;
     flex-wrap: wrap;

@@ -20,6 +20,7 @@ export type ViewName =
   | "graveyard.v1"
   | "causality.v1"
   | "scope.v1"
+  | "oversight.v1"
   | "worker-tail.v1"
   | "kpi-detail.v1"
   | "users.v1";
@@ -805,6 +806,101 @@ export interface ScopeSmell {
   scope_id: string;
   initiative_id?: string;
   reason?: string;
+}
+
+
+export type OversightWorkUnitState = "running" | "queued" | "landed" | "planning";
+export type OversightIncidentSlot = "symptom" | "root_cause" | "action" | "prevention";
+export type OversightIncidentCaseStatus = "open" | "investigating" | "remediated" | "blocked" | "resolved";
+export type OversightNextStepTone = "insight" | "running" | "cost" | "progress";
+
+export interface OversightWorkUnit {
+  kind: "work_unit";
+  item_id: string;
+  slug: string;
+  title: string;
+  state: OversightWorkUnitState;
+  state_label: string;
+  priority: number;
+  initiative_slug?: string;
+  host?: string;
+  landed_sha?: string;
+  spent_pico?: number;
+}
+
+export interface OversightIncidentStage {
+  slot: OversightIncidentSlot;
+  slot_label: string;
+  title: string;
+  detail: string;
+}
+
+export interface OversightIncidentCase {
+  kind: "incident_case";
+  incident_id: string;
+  pattern_key: string;
+  title: string;
+  status: OversightIncidentCaseStatus;
+  occurrence_count: number;
+  symptom: string;
+  root_cause: string;
+  action: string;
+  prevention: string;
+  stages: OversightIncidentStage[];
+  fix_item_id?: string;
+  resolved_commit?: string;
+}
+
+export type OversightRecord = OversightWorkUnit | OversightIncidentCase;
+
+export interface OversightScopeCrumb {
+  scope_id: string;
+  slug: string;
+  title: string;
+  kind: "portfolio" | "org_unit" | "project" | "shared_lib";
+  active: boolean;
+}
+
+export interface OversightNextStepBadge {
+  step: string;
+  label: string;
+  tone: OversightNextStepTone;
+}
+
+export interface OversightObjectiveScorecard {
+  objective_id: string;
+  scope_id: string;
+  slug: string;
+  title: string;
+  priority: number;
+  krs: Array<{
+    metric_key: string;
+    label: string;
+    comparator: "<=" | ">=" | "==";
+    target: number;
+    current: number;
+    unit: string;
+    status: "met" | "on_track" | "at_risk" | "red";
+  }>;
+  kr_counts: { total: number; met: number; on_track: number; at_risk: number; red: number };
+  items_split: { landed: number; remaining: number; total: number };
+  total_items: number;
+}
+
+export type OversightDrawerModel =
+  | { drawer: "closed" }
+  | { drawer: "work_unit"; payload: OversightWorkUnit }
+  | { drawer: "incident_case"; payload: OversightIncidentCase }
+  | { drawer: "initiative"; payload: { initiative_id: string; slug: string; title: string; next_step: string; badge?: OversightNextStepBadge } }
+  | { drawer: "decision_ask"; payload: { ask_id: string; title: string; reason_code: string; priority_rank: number } }
+  | { drawer: "kpi_detail"; payload: { kpi: "fleet" | "finished_24h" | "needs_you" | "spend_24h" } };
+
+export interface OversightViewData {
+  breadcrumbs: OversightScopeCrumb[];
+  scorecards: OversightObjectiveScorecard[];
+  records: OversightRecord[];
+  next_badges: OversightNextStepBadge[];
+  drawer: OversightDrawerModel;
 }
 
 export interface ScopeViewData {
@@ -2315,6 +2411,126 @@ export function decodeUsersViewData(raw: unknown): UsersViewData {
   return { principals, scopes, audit };
 }
 
+
+function decodeOversightRecord(raw: unknown, label: string): OversightRecord {
+  if (!isObj(raw)) throw new GatewayError(502, "decode_error", `${label} must be object`);
+  const kind = asStr(raw.kind, `${label}.kind`);
+  if (kind === "work_unit") {
+    const state = asStr(raw.state, `${label}.state`) as OversightWorkUnitState;
+    return {
+      kind: "work_unit",
+      item_id: asStr(raw.item_id, `${label}.item_id`),
+      slug: asStr(raw.slug, `${label}.slug`),
+      title: asStr(raw.title, `${label}.title`),
+      state,
+      state_label: asStr(raw.state_label, `${label}.state_label`),
+      priority: asNum(raw.priority, `${label}.priority`),
+      initiative_slug: typeof raw.initiative_slug === "string" ? raw.initiative_slug : undefined,
+      host: typeof raw.host === "string" ? raw.host : undefined,
+      landed_sha: typeof raw.landed_sha === "string" ? raw.landed_sha : undefined,
+      spent_pico: typeof raw.spent_pico === "number" ? raw.spent_pico : undefined,
+    };
+  }
+  if (kind === "incident_case") {
+    const stages = asArr(raw.stages ?? [], `${label}.stages`).map((st, idx) => {
+      if (!isObj(st)) throw new GatewayError(502, "decode_error", `${label}.stages[${idx}] invalid`);
+      return {
+        slot: asStr(st.slot, `${label}.stages[${idx}].slot`) as OversightIncidentSlot,
+        slot_label: asStr(st.slot_label, `${label}.stages[${idx}].slot_label`),
+        title: asStr(st.title, `${label}.stages[${idx}].title`),
+        detail: typeof st.detail === "string" ? st.detail : "",
+      };
+    });
+    return {
+      kind: "incident_case",
+      incident_id: asStr(raw.incident_id, `${label}.incident_id`),
+      pattern_key: asStr(raw.pattern_key, `${label}.pattern_key`),
+      title: asStr(raw.title, `${label}.title`),
+      status: asStr(raw.status, `${label}.status`) as OversightIncidentCaseStatus,
+      occurrence_count: asNum(raw.occurrence_count, `${label}.occurrence_count`),
+      symptom: asStr(raw.symptom, `${label}.symptom`),
+      root_cause: asStr(raw.root_cause, `${label}.root_cause`),
+      action: asStr(raw.action, `${label}.action`),
+      prevention: asStr(raw.prevention, `${label}.prevention`),
+      stages,
+      fix_item_id: typeof raw.fix_item_id === "string" ? raw.fix_item_id : undefined,
+      resolved_commit: typeof raw.resolved_commit === "string" ? raw.resolved_commit : undefined,
+    };
+  }
+  throw new GatewayError(502, "decode_error", `unknown oversight record kind: ${kind}`);
+}
+
+export function decodeOversightViewData(raw: unknown): OversightViewData {
+  if (!isObj(raw)) throw new GatewayError(502, "decode_error", "oversight.v1 data must be object");
+  const breadcrumbs = asArr(raw.breadcrumbs, "breadcrumbs").map((c, idx) => {
+    if (!isObj(c)) throw new GatewayError(502, "decode_error", `breadcrumbs[${idx}] invalid`);
+    return {
+      scope_id: asStr(c.scope_id, `breadcrumbs[${idx}].scope_id`),
+      slug: asStr(c.slug, `breadcrumbs[${idx}].slug`),
+      title: asStr(c.title, `breadcrumbs[${idx}].title`),
+      kind: asStr(c.kind, `breadcrumbs[${idx}].kind`) as OversightScopeCrumb["kind"],
+      active: Boolean(c.active),
+    };
+  });
+  const scorecards = asArr(raw.scorecards ?? [], "scorecards").map((sc, idx) => {
+    if (!isObj(sc)) throw new GatewayError(502, "decode_error", `scorecards[${idx}] invalid`);
+    const krs = asArr(sc.krs ?? [], `scorecards[${idx}].krs`).map((k, j) => {
+      if (!isObj(k)) throw new GatewayError(502, "decode_error", `scorecards[${idx}].krs[${j}] invalid`);
+      const cmp = k.comparator === ">=" || k.comparator === "==" ? k.comparator : "<=";
+      return {
+        metric_key: asStr(k.metric_key, "metric_key"),
+        label: asStr(k.label, "label"),
+        comparator: cmp as "<=" | ">=" | "==",
+        target: asNum(k.target, "target"),
+        current: asNum(k.current, "current"),
+        unit: typeof k.unit === "string" ? k.unit : "",
+        status: asStr(k.status, "status") as "met" | "on_track" | "at_risk" | "red",
+      };
+    });
+    const kc = isObj(sc.kr_counts) ? sc.kr_counts : {};
+    const split = isObj(sc.items_split) ? sc.items_split : {};
+    return {
+      objective_id: asStr(sc.objective_id, `scorecards[${idx}].objective_id`),
+      scope_id: asStr(sc.scope_id, `scorecards[${idx}].scope_id`),
+      slug: asStr(sc.slug, `scorecards[${idx}].slug`),
+      title: asStr(sc.title, `scorecards[${idx}].title`),
+      priority: asNum(sc.priority, `scorecards[${idx}].priority`),
+      krs,
+      kr_counts: {
+        total: typeof kc.total === "number" ? kc.total : krs.length,
+        met: typeof kc.met === "number" ? kc.met : 0,
+        on_track: typeof kc.on_track === "number" ? kc.on_track : 0,
+        at_risk: typeof kc.at_risk === "number" ? kc.at_risk : 0,
+        red: typeof kc.red === "number" ? kc.red : 0,
+      },
+      items_split: {
+        landed: typeof split.landed === "number" ? split.landed : 0,
+        remaining: typeof split.remaining === "number" ? split.remaining : 0,
+        total: typeof split.total === "number" ? split.total : 0,
+      },
+      total_items: typeof sc.total_items === "number" ? sc.total_items : 0,
+    };
+  });
+  const records = asArr(raw.records ?? [], "records").map((r, idx) => decodeOversightRecord(r, `records[${idx}]`));
+  const next_badges = asArr(raw.next_badges ?? [], "next_badges").map((b, idx) => {
+    if (!isObj(b)) throw new GatewayError(502, "decode_error", `next_badges[${idx}] invalid`);
+    return {
+      step: asStr(b.step, `next_badges[${idx}].step`),
+      label: asStr(b.label, `next_badges[${idx}].label`),
+      tone: asStr(b.tone, `next_badges[${idx}].tone`) as OversightNextStepTone,
+    };
+  });
+  const dObj = isObj(raw.drawer) ? raw.drawer : { drawer: "closed" };
+  const drawerKind = typeof dObj.drawer === "string" ? dObj.drawer : "closed";
+  let drawer: OversightDrawerModel = { drawer: "closed" };
+  if (drawerKind === "work_unit" && isObj(dObj.payload)) {
+    drawer = { drawer: "work_unit", payload: decodeOversightRecord({ ...dObj.payload, kind: "work_unit" }, "drawer.payload") as OversightWorkUnit };
+  } else if (drawerKind === "incident_case" && isObj(dObj.payload)) {
+    drawer = { drawer: "incident_case", payload: decodeOversightRecord({ ...dObj.payload, kind: "incident_case" }, "drawer.payload") as OversightIncidentCase };
+  }
+  return { breadcrumbs, scorecards, records, next_badges, drawer };
+}
+
 export class GatewayClient {
   private readonly baseUrl: string;
   private accessToken: string | null = null;
@@ -2716,6 +2932,23 @@ export class GatewayClient {
 
   users(params?: { tenant?: string; project?: string }) {
     return this.fetchView("users.v1", decodeUsersViewData, params);
+  }
+
+  async oversight(scopeId?: string): Promise<ViewEnvelope<"oversight.v1", OversightViewData>> {
+    const qs = new URLSearchParams();
+    if (scopeId) qs.set("scope_id", scopeId);
+    const suffix = qs.toString() ? `?${qs.toString()}` : "";
+    const res = await fetch(`${this.baseUrl}/v1/views/oversight.v1${suffix}`, { headers: this.authHeaders({ Accept: "application/json" }) });
+    const body = await res.json().catch(() => null);
+    if (!res.ok) {
+      const errObj = isObj(body) ? body : {};
+      throw new GatewayError(
+        res.status,
+        typeof errObj.error === "string" ? errObj.error : `http_${res.status}`,
+        typeof errObj.detail === "string" ? errObj.detail : `gateway returned ${res.status}`,
+      );
+    }
+    return decodeEnvelope(body, "oversight.v1", decodeOversightViewData);
   }
 
   async inviteUser(payload: AuthInvitePayload): Promise<AuthPrincipalRow> {

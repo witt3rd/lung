@@ -10,7 +10,7 @@
   } from "./gateway";
   import InitiativeDrawer from "./InitiativeDrawer.svelte";
   import DecisionDrawer from "./DecisionDrawer.svelte";
-  import IncidentDrawer from "./IncidentDrawer.svelte";
+  import WorkUnitDrawer from "./WorkUnitDrawer.svelte";
   import { shortTaskTitle } from "./taskTitle";
 
   let {
@@ -572,7 +572,7 @@
   }}
 />
 
-<IncidentDrawer
+<WorkUnitDrawer
   {client}
   itemId={drawerItemId}
   onClose={() => (drawerItemId = null)}
