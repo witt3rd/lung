@@ -2981,4 +2981,4 @@ export class GatewayClient {
 }
 
 export type ZoomLevel = "portfolio" | "project" | "initiative" | "work-unit";
-export type UtilitySection = "none" | "queue" | "map" | "decisions" | "graveyard" | "providers" | "users" | "hood";
+export type UtilitySection = "none" | "causality" | "queue" | "decisions" | "graveyard" | "providers" | "users" | "under-hood";

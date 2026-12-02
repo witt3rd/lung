@@ -1,15 +1,7 @@
 <script lang="ts">
-  import type { OversightScopeCrumb } from "./gateway";
+  import type { OversightScopeCrumb, UtilitySection } from "./gateway";
 
-  export type UtilitySection =
-    | "none"
-    | "causality"
-    | "queue"
-    | "decisions"
-    | "graveyard"
-    | "providers"
-    | "users"
-    | "under-hood";
+  export type { UtilitySection };
 
   let {
     breadcrumbs,
