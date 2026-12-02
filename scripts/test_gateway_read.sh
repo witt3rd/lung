@@ -568,7 +568,11 @@ start_gateway() {
   local agent_delay=${2:-0}
   env -i PATH="$T/bin:/usr/bin:/bin" HOME="$T" LUNG_HOME="$T/home"     LUNG_HOST_PROFILE="$T/profile.json" LUNG_CHARTERS_DIR="$T/charters"     LUNG_POOL_PSQL="$psql_bin" LUNG_QUEUE_BIN="$Q"     LUNG_AGENT_BIN="$T/bin/mock-agent" LUNG_SSH_BIN="$T/bin/mock-ssh" MOCK_SSH_LOG="$T/ssh.log" MOCK_SSH_JOURNALS="$T/remote-journals" LUNG_CHAT_SESSIONS_DIR="$T/chat-sessions"     MOCK_AGENT_LOG="$T/agent.log" MOCK_AGENT_DELAY="$agent_delay"     LUNG_GATEWAY_PORT=0 LUNG_GATEWAY_TENANT=loamis     node --experimental-strip-types gateway/server.ts > "$T/srv.out" 2> "$T/srv.err" &
   SRV_PID=$!
-  for _ in $(seq 100); do grep -q '^PORT ' "$T/srv.out" && break; sleep 0.05; done
+  for _ in $(seq 400); do
+    grep -q '^PORT ' "$T/srv.out" && break
+    kill -0 "$SRV_PID" 2>/dev/null || break
+    sleep 0.05
+  done
   PORT=$(sed -n 's/^PORT //p' "$T/srv.out")
   [ -n "$PORT" ] || fail "gateway did not print PORT"
 }
