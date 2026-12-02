@@ -91,16 +91,6 @@ theorem exit_refused_example : (Err.refused "x").exit = 2 := rfl
 
 /-! ## The command line -/
 
-/-- The flags of `blocks`: resubmit an infrastructure block once (`--requeue`), the kinds that count as infrastructure (`--retry-kinds K1,K2`: none given means `Requeue.defaultRetryKinds`), the operator's alert command (`--alert CMD`), and optional operational-alert inputs (`--tick-events FILE`, `--hangs FILE`, `--silence-ms MS`). All data: nothing here names a host, a project or a service. -/
-structure BlocksOpts where
-  requeue : Bool := false
-  kinds : Option (List String) := none
-  alert : Option String := none
-  tickEvents : Option String := none
-  hangs : Option String := none
-  silenceMs : Option Nat := none
-  deriving Repr, DecidableEq
-
 /-- A command line read: one command, with its numbers already numbers. -/
 inductive Cmd where
   | send (q id body : String) (delay : Nat)

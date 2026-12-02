@@ -1,5 +1,4 @@
 import LungSpec.BlockDigest
-import LungSpec.QueueCli
 import LungSpec.RunFailedCause
 import LeanJson.Compat
 /-! # Requeue: an infrastructure block is resubmitted once, every other block is left for a person
@@ -23,8 +22,6 @@ Theorems:
 * `exitPlanned_ten_iff`, `exitPlanned_resubmitted`: exit 10 exactly when some block is left for a person; all resubmitted exits 0.
 * `sends_sound`: every send is a retryable kind's first-time item, under `retryId` of its id.
 * `readBody_null`: no answer (an empty or undecodable one reads as `null`) is no body (the plan is then `noBody`).
-* `wanted_off`, `sendsOf_off`: without `--requeue` nothing is read and nothing is sent.
-* `alertOf_sound`: the alert runs only the operator's command, and only when the exit would be 10.
 * `alertDue_iff`, `settle_failed`, `settle_cursor_iff`: the alert runs only when the exit would be 10; a failed alert exits 11 and leaves the cursor, anything else keeps the exit and advances it.
 Each has a witness over small concrete rows (`witness_*`). -/
 namespace LungSpec
@@ -286,28 +283,6 @@ theorem sends_sound (kinds : List String) (rows : List Row) (bodies : List (Opti
         · obtain ⟨r, hr, e⟩ := ih _ e
           exact ⟨r, List.mem_cons_of_mem _ hr, e⟩
 
-/-! ## What a run does, from the verb's flags -/
-
-/-- The message ids whose original bodies the run reads: the new blocks with `--requeue`, none without it. -/
-def wanted (o : QueueCli.BlocksOpts) (d : Digest) : List Nat := if o.requeue then d.blocked.map (·.msgId) else []
-
-/-- What the run sends: the planned resubmissions with `--requeue`, nothing without it. -/
-def sendsOf (f : Row → Bool → Plan) (o : QueueCli.BlocksOpts) (d : Digest) (bodies : List (Option String)) : List (String × String) :=
-  if o.requeue then sendsBy f d.blocked bodies else []
-
-theorem wanted_off (o : QueueCli.BlocksOpts) (d : Digest) (h : o.requeue = false) : wanted o d = [] := by simp [wanted, h]
-theorem sendsOf_off (f : Row → Bool → Plan) (o : QueueCli.BlocksOpts) (d : Digest) (bodies : List (Option String)) (h : o.requeue = false) : sendsOf f o d bodies = [] := by
-  simp [sendsOf, h]
-
-/-- The alert command to run: the operator's, and only when the exit code would be 10. -/
-def alertOf (o : QueueCli.BlocksOpts) (code : Nat) : Option String := if code == 10 then o.alert else none
-
-theorem alertOf_sound (o : QueueCli.BlocksOpts) (code : Nat) (c : String) (h : alertOf o code = some c) : o.alert = some c ∧ code = 10 := by
-  unfold alertOf at h
-  split at h
-  · rename_i e; exact ⟨h, by simpa using e⟩
-  · cases h
-
 /-! ## The alert and the cursor -/
 
 /-- The alert runs when there is one and the exit code would be 10. -/
@@ -368,10 +343,6 @@ theorem witness_render : renderPlanned (sampleDigest [row 1 "a" "runFailed", row
 theorem witness_sends : (sends defaultRetryKinds [row 1 "a" "runFailed", row 2 "b" "checksFailed", row 3 "c" "noAccess", row 4 "d" "runFailed"] [some "{\"p\":1}", some "{}", none, some "{\"q\":2}"]).map Prod.fst = ["a-retry", "d-retry"] := by decide +kernel
 
 theorem witness_kinds : kindsOf none = ["runFailed", "noAccess"] ∧ kindsOf (some ["fuse"]) = ["fuse"] := by decide +kernel
-
-theorem witness_alertOf : alertOf { alert := some "n" } 10 = some "n" ∧ alertOf { alert := some "n" } 0 = none ∧ alertOf {} 10 = none := by decide +kernel
-
-theorem witness_wanted : wanted { requeue := true } (sampleDigest [row 4 "a" "runFailed"]) = [4] ∧ wanted {} (sampleDigest [row 4 "a" "runFailed"]) = [] := by decide +kernel
 
 theorem witness_alert : alertDue true 10 = true ∧ alertDue true 0 = false ∧ alertDue false 10 = false := by decide +kernel
 theorem witness_settle : settle 10 none = (10, true) ∧ settle 10 (some true) = (10, true) ∧ settle 10 (some false) = (11, false) := by decide +kernel
