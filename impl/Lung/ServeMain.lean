@@ -19,6 +19,7 @@ import LungSpec.ServeTick
 import LungSpec.TelemetryLifecycle
 import Lung.TelemetrySpool
 import Lung.HostProfileDb
+import Lung.ScratchSweepPort
 
 /-! # `lung-dispatch serve`: one tick of a pool host, end to end (decision 0043 slice 5)
 
@@ -193,6 +194,7 @@ def serve (conn : Lung.PoolQueue.Conn) (paths : Lung.DispatchHost.Paths) (profil
   let (running, claimed, live) ← reattach conn queue home me profilePath slice
   buildLock me slice live
   sweep me prof claimed
+  discard <| Lung.ScratchSweepPort.sweepWith prof home (say me)
   match LungSpec.DispatchTickPlan.profileOfText profText with
   | .error why => IO.eprintln (LungSpec.ServeRun.profileRefusedLine why); pure 2
   | .ok profile =>

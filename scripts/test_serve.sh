@@ -295,6 +295,23 @@ sreset; cp "$T/show.sweep" "$T/show.out"; : > "$T/snapshot"; tick_as "$T/profile
 sreset; cp "$T/show.sweep" "$T/show.out"; touch "$T/show.fail"; : > "$T/snapshot"; tick_as "$T/profile.sweep.json" && ran_case || fail "a failed listing: serve failed"
 ! grep -q ' stop ' "$T/sysctl.log" && ran_case || fail "a listing that failed stopped a scope"
 for p in $WPIDS; do kill -KILL -- -$p 2>/dev/null || true; done; WPIDS=""
+# (8) the SCRATCH SWEEP: with `tmp` and `scratch_grace_s`, stale scratch directories matching known prefixes are removed; without `scratch_grace_s` the sweep is off and emits the typed refusal; young, claimed, active-PID, symlink, non-dir, and foreign entries are kept
+mkdir -p "$T/scratch-sweep" "$T/scratch-target"
+jq --arg t "$T/scratch-sweep" '.tmp = $t' "$T/profile.json" > "$T/profile.scratch-nograce.json"
+jq --arg t "$T/scratch-sweep" '.tmp = $t | .scratch_grace_s = 600' "$T/profile.json" > "$T/profile.scratch.json"
+mkdir -p "$T/scratch-sweep/lung-run.stale1" "$T/scratch-sweep/lung-tier1.young1" "$T/scratch-sweep/lung-run.claimed1" "$T/scratch-sweep/lung-run.activepid1" "$T/scratch-sweep/foreign-dir1"
+: > "$T/scratch-sweep/trust-keys.file1"
+ln -s "$T/scratch-target" "$T/scratch-sweep/lung-instr-sym1"
+echo $$ > "$T/scratch-sweep/lung-run.activepid1/pid"
+stale_ts=$((now - 5000))
+touch -d "@$stale_ts" "$T/scratch-sweep/lung-run.stale1" "$T/scratch-sweep/lung-run.claimed1" "$T/scratch-sweep/lung-run.activepid1" "$T/scratch-sweep/foreign-dir1" "$T/scratch-sweep/trust-keys.file1"
+sreset; : > "$T/snapshot"; tick_as "$T/profile.scratch-nograce.json" && ran_case || fail "scratch sweep without grace: serve failed"
+[ -d "$T/scratch-sweep/lung-run.stale1" ] && grep -q 'sweep of stale scratch directories is off: the host profile has no `scratch_grace_s`' "$T/err" && ran_case || fail "scratch sweep without scratch_grace_s was not refused by name, or removed a directory"
+sreset; mkworker claimedS1 65 1; echo "$T/scratch-sweep/lung-run.claimed1" > "$T/home/runs/claimedS1/scratch"; held_row 65 1 h1 > "$T/snapshot"
+tick_as "$T/profile.scratch.json" && ran_case || fail "scratch sweep with grace: serve failed"
+[ ! -e "$T/scratch-sweep/lung-run.stale1" ] && grep -q "sweep: scratch $T/scratch-sweep/lung-run.stale1 is unclaimed and has outlived the grace: removing it" "$T/err" && ran_case || fail "scratch sweep did not remove stale directory or did not log it"
+[ -d "$T/scratch-sweep/lung-tier1.young1" ] && [ -d "$T/scratch-sweep/lung-run.claimed1" ] && [ -d "$T/scratch-sweep/lung-run.activepid1" ] && [ -L "$T/scratch-sweep/lung-instr-sym1" ] && [ -d "$T/scratch-target" ] && [ -f "$T/scratch-sweep/trust-keys.file1" ] && [ -d "$T/scratch-sweep/foreign-dir1" ] && ran_case || fail "scratch sweep removed a kept entry (young, claimed, active-PID, symlink, non-dir, or foreign)"
+for p in $WPIDS; do kill -KILL -- -$p 2>/dev/null || true; done; WPIDS=""
 # a steward wake item (`kind = "outcome_wake"`) is claimed by any host and invokes `lung-steward --wake-file`, then finishes the wake
 cat > "$T/bin/lung-steward" <<STW
 #!/bin/sh
