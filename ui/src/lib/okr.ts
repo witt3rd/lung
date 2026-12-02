@@ -42,11 +42,13 @@ export function completionPct(split: ItemsCompletionSplit | null | undefined): n
   return Math.max(0, Math.min(100, Math.round((split.landed / total) * 100)));
 }
 
-/** Format completion summary ("X landed / Y remaining"). */
+/** Format completion summary matching InitiativeDrawer ("X done · Y running · Z left (P%)"). */
 export function formatCompletionSummary(split: ItemsCompletionSplit | null | undefined): string {
-  const landed = split?.landed ?? 0;
-  const remaining = split?.remaining ?? 0;
-  return `${landed} landed / ${remaining} remaining`;
+  const done = split?.landed ?? 0;
+  const running = split?.running ?? 0;
+  const left = split?.left ?? Math.max(0, (split?.remaining ?? 0) - running);
+  const pct = completionPct(split);
+  return `${done} done · ${running} running · ${left} left (${pct}%)`;
 }
 
 export type NextStepBadgeTone = "insight" | "running" | "cost" | "progress" | "";

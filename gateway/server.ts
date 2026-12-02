@@ -2210,6 +2210,14 @@ select case
           ),
           'items_split', jsonb_build_object(
             'landed', coalesce(ic.landed_cnt, 0),
+            'running', coalesce(ic.claimed_cnt, 0) + (
+              select count(*)::bigint from in_flight_rows ifr
+              where ifr.initiative_slug = ini.slug
+            ),
+            'left', greatest(0, coalesce(ic.remaining_cnt, 0) - coalesce(ic.claimed_cnt, 0) - (
+              select count(*)::bigint from in_flight_rows ifr
+              where ifr.initiative_slug = ini.slug
+            )),
             'remaining', coalesce(ic.remaining_cnt, 0),
             'blocked', coalesce(ic.blocked_cnt, 0)
           ),

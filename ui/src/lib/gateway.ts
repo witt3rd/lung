@@ -594,6 +594,8 @@ export interface GoalKeyResult {
 
 export interface ItemsCompletionSplit {
   landed: number;
+  running?: number;
+  left?: number;
   remaining: number;
   blocked: number;
 }
@@ -1772,12 +1774,13 @@ function decodeKeyResult(raw: unknown, label: string): GoalKeyResult {
 }
 
 function decodeItemsSplit(raw: unknown): ItemsCompletionSplit {
-  if (!isObj(raw)) return { landed: 0, remaining: 0, blocked: 0 };
-  return {
-    landed: typeof raw.landed === "number" && Number.isFinite(raw.landed) ? raw.landed : 0,
-    remaining: typeof raw.remaining === "number" && Number.isFinite(raw.remaining) ? raw.remaining : 0,
-    blocked: typeof raw.blocked === "number" && Number.isFinite(raw.blocked) ? raw.blocked : 0,
-  };
+  if (!isObj(raw)) return { landed: 0, running: 0, left: 0, remaining: 0, blocked: 0 };
+  const landed = typeof raw.landed === "number" && Number.isFinite(raw.landed) ? raw.landed : 0;
+  const remaining = typeof raw.remaining === "number" && Number.isFinite(raw.remaining) ? raw.remaining : 0;
+  const running = typeof raw.running === "number" && Number.isFinite(raw.running) ? raw.running : 0;
+  const left = typeof raw.left === "number" && Number.isFinite(raw.left) ? raw.left : Math.max(0, remaining - running);
+  const blocked = typeof raw.blocked === "number" && Number.isFinite(raw.blocked) ? raw.blocked : 0;
+  return { landed, running, left, remaining, blocked };
 }
 
 function decodeGoalsViewData(raw: unknown): GoalsViewData {

@@ -922,6 +922,23 @@ begin
              ),
              ''items_split'', jsonb_build_object(
                ''landed'', coalesce(ic.landed_cnt, 0),
+               ''running'', (
+                 select count(*)::bigint from goal_items gi
+                 where gi.initiative_id = ir.initiative_id
+                   and (gi.item_status = ''claimed'' or exists (
+                     select 1 from live_msgs lm
+                     where lm.is_active and (lm.msg_key = gi.item_id::text or lm.msg_key = gi.item_slug)
+                   ))
+               ),
+               ''left'', (
+                 select count(*)::bigint from goal_items gi
+                 where gi.initiative_id = ir.initiative_id
+                   and gi.item_status in (''draft'', ''ready'', ''queued'')
+                   and not exists (
+                     select 1 from live_msgs lm
+                     where lm.is_active and (lm.msg_key = gi.item_id::text or lm.msg_key = gi.item_slug)
+                   )
+               ),
                ''remaining'', coalesce(ic.remaining_cnt, 0),
                ''blocked'', coalesce(ic.blocked_cnt, 0)
              ),
