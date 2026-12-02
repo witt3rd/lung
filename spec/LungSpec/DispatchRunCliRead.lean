@@ -45,6 +45,32 @@ def usage : String := "usage: lung-dispatch run SPEC.json"
 def endedWithout (msg gen : Nat) (reportFile : String) : String :=
   s!"dispatch: the run ended without finishing item {msg} (delivery {gen}): its worker left no typed report at {reportFile}, or was stopped or past the deadline; nothing was finished and the lease will lapse"
 
+/-- The CLI arguments, read: a single spec path, or the usage message. -/
+def specPathOf : List String → Except String String
+  | [path] => .ok path
+  | _ => .error usage
+
+/-- The spec file's text, read: an unreadable file is refused with `unreadable`, a non-JSON or ill-typed spec with `refused`, and a valid spec is returned. -/
+def readFileResult (path : String) (text? : Option String) : Except String RunSpecRead.RunSpec :=
+  match text? with
+  | none => .error (unreadable path)
+  | some text =>
+    match readText text with
+    | .error why => .error (refused why)
+    | .ok d => .ok d
+
+/-- What the CLI prints and exits with after `supervise` returns, from whether the summary file exists. -/
+def afterSupervise (d : RunSpecRead.RunSpec) (summaryExists : Bool) : Option String × UInt32 :=
+  (if summaryExists then none else some (endedWithout d.msg d.gen d.worker.reportFile), exitClosed)
+
+/-- The JSON line body passed to `finish` and written to `summaryFile`. -/
+def finishBody (d : RunSpecRead.RunSpec) (r : VbmDispatcher.Report) (tj : Option Json) (wall : Nat) : String :=
+  (RunSpecRead.eventOf d.base r tj wall).compress
+
+/-- The line written to `summaryFile` on finish. -/
+def summaryLine (body : String) : String :=
+  body ++ "\n"
+
 /-! ## What is proved -/
 
 /-- A text that is not JSON is refused with the parser's words. -/
@@ -66,6 +92,42 @@ theorem exit_distinct : exitClosed ≠ exitRefused := by decide
 
 /-- The refusal of a missing field reaches the CLI as the words of `Refusal.text`, behind `dispatch: `. -/
 theorem refused_missing (k : String) : refused (RunSpecRead.Refusal.missing k).text = s!"dispatch: the run spec has no {k}" := rfl
+
+/-- A single CLI argument selects that path. -/
+theorem specPathOf_one (path : String) : specPathOf [path] = .ok path := rfl
+
+/-- Zero or two+ CLI arguments are refused with `usage`. -/
+theorem specPathOf_empty : specPathOf [] = .error usage := rfl
+
+theorem specPathOf_two (a b : String) (rest : List String) : specPathOf (a :: b :: rest) = .error usage := rfl
+
+/-- An unreadable spec file is refused with `unreadable path`. -/
+theorem readFileResult_none (path : String) : readFileResult path none = .error (unreadable path) := rfl
+
+/-- A spec file whose text fails `readText` is refused with `refused why`. -/
+theorem readFileResult_err (path text why : String) (h : readText text = .error why) :
+    readFileResult path (some text) = .error (refused why) := by
+  simp [readFileResult, h]
+
+/-- A spec file whose text decodes returns the decoded `RunSpec`. -/
+theorem readFileResult_ok (path text : String) (d : RunSpecRead.RunSpec) (h : readText text = .ok d) :
+    readFileResult path (some text) = .ok d := by
+  simp [readFileResult, h]
+
+/-- When the summary file exists after `supervise`, nothing is printed and the exit is `exitClosed`. -/
+theorem afterSupervise_exists (d : RunSpecRead.RunSpec) :
+    afterSupervise d true = (none, exitClosed) := rfl
+
+/-- When the summary file is absent after `supervise`, `endedWithout` is printed and the exit is `exitClosed`. -/
+theorem afterSupervise_missing (d : RunSpecRead.RunSpec) :
+    afterSupervise d false = (some (endedWithout d.msg d.gen d.worker.reportFile), exitClosed) := rfl
+
+/-- `finishBody` compresses `RunSpecRead.eventOf d.base r tj wall`. -/
+theorem finishBody_eq (d : RunSpecRead.RunSpec) (r : VbmDispatcher.Report) (tj : Option Json) (wall : Nat) :
+    finishBody d r tj wall = (RunSpecRead.eventOf d.base r tj wall).compress := rfl
+
+/-- `summaryLine` appends one newline to the finish body. -/
+theorem summaryLine_eq (body : String) : summaryLine body = body ++ "\n" := rfl
 
 /-! ### Non-vacuity -/
 
