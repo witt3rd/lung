@@ -1,0 +1,39 @@
+{
+  "initiative_id": "9593faac-65fb-422a-8df3-38287ea78f96",
+  "initiative_slug": "I-20",
+  "assessment": {
+    "current_state": "Wave 1 landed ShadowGate (generic decisive/futile evaluator, 7-part DecisionCard builder, and SelfTriggerMessage), JudgeShadowGate (sequential evaluator over JudgeReport), and StewardShadowGate (futility + inbox card triggers over StewardAgreement). Still missing from docs/studies/shadow-gates.md: (1) CallProgressReport (spec/LungSpec/CallProgressReport.lean, from plan-I-20-1) joining {\"call_progress\": ...} records (CallProgress) with {\"end\": ...} outcomes (providerStall / landed) to measure providerStall drops and false-stuck retry rates; (2) a shared pgmq/Postgres inbox trigger port for ShadowGate.SelfTriggerMessage (posting decisive DecisionCard triggers idempotently into pgmq without touching PoolQueue.lean or Steward.lean); (3) wiring JudgeShadowGate into lung-judge-report (JudgeReportMain / JudgeReport) or providing a typed JudgeShadowReport CLI/exit path; and (4) MemoryShadowGate (still blocked on I-12's unlanded MemoryMeasure.lean).",
+    "rationale": "Per AGENTS.md (spec-first, branch-by-abstraction with unwired proved modules before wiring per decision 0081, generic/open-source, no hardcoded numeric caps per docs/limits.md, and all state/triggers in Postgres/pgmq per decision 0080), wave 2 factors three small (~150-line), file-disjoint, offline-verifiable items that avoid all files touched by active waves (I-07, I-08, I-09, I-10, I-11, I-12, I-13, I-19, I-21) and leave lakefile.lean and .land/areas.json untouched: (1) i20-call-progress-report-spec: add unwired spec/LungSpec/CallProgressReport.lean (carrying forward the missing wave-1 spec) joining CallProgress.Record and JudgeReport.End records on task, computing watched calls, providerStall drops, false-stuck retry rate in permille, and evaluating ShadowGate with callProgressDecisive self-addressed inbox triggers; (2) i20-shadow-gate-trigger-port: add unwired impl/Lung/ShadowGatePort.lean implementing a parameterised psql/pgmq writer (enqueueSelfTriggerSql / sendTrigger via lung.send with idempotency_key dedup, reusing PoolQueue.Conn without editing PoolQueue.lean) and offline check suite; and (3) i20-wire-judge-shadow-gate: wire LungSpec.JudgeShadowGate into impl/Lung/JudgeReportMain.lean (emitting optional gate verdict & self-trigger JSON alongside the report when gate floors are configured) with offline test coverage in scripts/test_judge.sh (or a dedicated check).",
+    "priorities": "P0: (1) i20-call-progress-report-spec (unwired LungSpec.CallProgressReport spec, closing the remaining typed-comparison gap for Call Progress Watch in shadow-gates.md); (2) i20-shadow-gate-trigger-port (unwired Lung.ShadowGatePort thin pgmq I/O boundary for SelfTriggerMessage). P1: (3) i20-wire-judge-shadow-gate (wire JudgeShadowGate into JudgeReportMain.lean for offline/CLI gate evaluation).",
+    "risks": "Worker sandboxes are offline and cannot connect to Postgres, pgmq, or live judgments.jsonl trails; ShadowGatePort must follow BlockedDigestPort/StewardShadow patterns (parameterised -v psql vars, checked with fake psql or unit checks). MemoryShadowGate remains intentionally deferred until I-12 lands spec/LungSpec/MemoryMeasure.lean. Wiring ShadowGatePort into lung-steward (Steward.lean) and PoolQueue.lean is deferred to wave 3 after ShadowGatePort lands, avoiding conflicts with active I-07/I-19 items."
+  },
+  "items": [
+    {
+      "slug": "i20-call-progress-report-spec",
+      "title": "Shadow gates (I-20): add unwired LungSpec.CallProgressReport spec joining call_progress and end records for providerStall/false-stuck gating",
+      "files": [
+        "spec/LungSpec/CallProgressReport.lean"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i20-shadow-gate-trigger-port",
+      "title": "Shadow gates (I-20): add unwired Lung.ShadowGatePort Postgres/pgmq I/O port for SelfTriggerMessage delivery",
+      "files": [
+        "impl/Lung/ShadowGatePort.lean"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i20-wire-judge-shadow-gate",
+      "title": "Shadow gates (I-20): wire JudgeShadowGate evaluation into impl/Lung/JudgeReportMain.lean",
+      "files": [
+        "impl/Lung/JudgeReportMain.lean"
+      ],
+      "deps": [],
+      "priority": 1
+    }
+  ]
+}
