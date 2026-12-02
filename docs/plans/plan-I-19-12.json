@@ -1,0 +1,43 @@
+{
+  "initiative_id": "585392d4-3e27-4562-8eee-62faa4425f54",
+  "initiative_slug": "I-19",
+  "assessment": {
+    "current_state": "All items from waves I-19-8, I-19-9, I-19-10, and I-19-11 have landed on main: (1) scratch clone/directory sweeping under the host profile's `tmp` root (`scratch_grace_s`) is wired end-to-end (`LungSpec.ScratchSweep`, `Lung.ScratchSweepPort`, `impl/Lung/ServeMain.lean`, `scripts/test_serve.sh`, `docs/pool-hosts.md`, `docs/fleet-operations.md`); (2) `blocked_digest_wake` is wired end-to-end (`LungSpec.BlockedDigestWake`, `Lung.BlockedDigestPort`, `LungSpec.BlockedDigestSteward`, `spec/LungSpec/StewardRun.lean`, `impl/Lung/Steward.lean` via `3384d17`, `scripts/test_blocked_digest_port.sh`, `scripts/test_blocked_digest_steward.sh`, `docs/pool-hosts.md`); and (3) the legacy `lung-queue blocks CURSORFILE` command and `CURSORFILE` helpers were deleted from `spec/LungSpec/QueueCli.lean`, `impl/Lung/PoolQueue.lean`, `impl/Lung/PoolQueueCheck.lean`, and `docs/pool-hosts.md` (`9e1e683`). However, four small post-cutover cleanup items remain in the tree: (a) `spec/LungSpec/BlocksProgram.lean` (561 lines, the legacy `lung-queue blocks CURSORFILE` program spec) has zero remaining callers in `spec/` or `impl/`, yet is still listed in `spec/LungSpec.lean`, `.land/areas.json` (`dispatch-serve` and `agent-core` exclude), and `QueueCli.BlocksOpts` / `Requeue.{wanted,sendsOf,alertOf}` still carry dead `blocks` CLI option plumbing; (b) `scripts/tests-map.txt` has drifted because `scripts/test_blocked_digest_port.sh` and `scripts/test_blocked_digest_steward.sh` are not registered in it (`scripts/select-tests.py --check-map` fails); and (c) `docs/fleet-operations.md` line 14 still lists `blocks` under `lung-queue (blocks, status, fleet-view, health)` even though `lung-queue blocks` was deleted.",
+    "rationale": "Per AGENTS.md (delete dead code and stale references rather than leaving orphaned modules behind, keep `scripts/tests-map.txt` in sync with `scripts/test_*.sh`, and avoid files held by active waves in I-03, I-04, I-06, I-07, I-10, I-13, I-15, I-20, I-21), we factor the final I-19 cleanup wave into three small (~150-line), file-disjoint, offline-verifiable items: (1) `i19-delete-dead-blocks-program`: delete orphaned `spec/LungSpec/BlocksProgram.lean`, remove `QueueCli.BlocksOpts` from `spec/LungSpec/QueueCli.lean` and the dead `BlocksOpts` helpers (`wanted`, `sendsOf`, `alertOf`, `wanted_off`, `sendsOf_off`, `alertOf_sound`, `witness_wanted`, `witness_alertOf`) from `spec/LungSpec/Requeue.lean`, remove `spec/LungSpec/BlocksProgram.lean` from `.land/areas.json`, and regenerate `spec/LungSpec.lean` via `scripts/gen-aggregates.sh`; (2) `i19-regen-blocked-digest-tests-map`: run `scripts/select-tests.sh --write-map` so `scripts/tests-map.txt` includes `scripts/test_blocked_digest_port.sh` and `scripts/test_blocked_digest_steward.sh` (and passes `scripts/select-tests.py --check-map`); and (3) `i19-docs-fleet-ops-remove-blocks`: update `docs/fleet-operations.md` to drop `blocks` from the `lung-queue` subcommand list (line 14).",
+    "priorities": "P0: (1) `i19-delete-dead-blocks-program` (delete orphaned `spec/LungSpec/BlocksProgram.lean`, `QueueCli.BlocksOpts`, dead `Requeue` `BlocksOpts` helpers, and `.land/areas.json` entries); (2) `i19-regen-blocked-digest-tests-map` (update `scripts/tests-map.txt` via `scripts/select-tests.sh --write-map` so `--check-map` passes). P1: (3) `i19-docs-fleet-ops-remove-blocks` (remove stale `blocks` mention in `docs/fleet-operations.md`).",
+    "risks": "Worker sandboxes are offline and cannot connect to Postgres or production hosts; all three items are verified offline. `i19-delete-dead-blocks-program` edits `.land/areas.json` (adjacent to `I-04` wave 36, which also proposes moving `BlocksProgram.lean` in `.land/areas.json`\u2014deleting `BlocksProgram.lean` in I-19 supersedes moving it, and `.land/areas.json` is validated via `.land/tool/bin/land-areas validate --file .land/areas.json` and `scripts/tier1.sh`). `i19-regen-blocked-digest-tests-map` touches only `scripts/tests-map.txt` (a generated file in `scripts/generated-paths.txt`, which `land-direct` auto-regenerates on conflict). `i19-docs-fleet-ops-remove-blocks` is inert (`docs/fleet-operations.md`)."
+  },
+  "items": [
+    {
+      "slug": "i19-delete-dead-blocks-program",
+      "title": "Housekeeping (I-19): delete orphaned spec/LungSpec/BlocksProgram.lean, QueueCli.BlocksOpts, and dead Requeue.BlocksOpts helpers",
+      "files": [
+        "spec/LungSpec/BlocksProgram.lean",
+        "spec/LungSpec/QueueCli.lean",
+        "spec/LungSpec/Requeue.lean",
+        "spec/LungSpec.lean",
+        ".land/areas.json"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i19-regen-blocked-digest-tests-map",
+      "title": "Housekeeping (I-19): regenerate scripts/tests-map.txt for test_blocked_digest_port.sh and test_blocked_digest_steward.sh",
+      "files": [
+        "scripts/tests-map.txt"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i19-docs-fleet-ops-remove-blocks",
+      "title": "Housekeeping (I-19): remove deleted lung-queue blocks reference from docs/fleet-operations.md",
+      "files": [
+        "docs/fleet-operations.md"
+      ],
+      "deps": [],
+      "priority": 1
+    }
+  ]
+}
