@@ -1,4 +1,4 @@
-import LungSpec.Actor
+import LungSpec.SkeletonPlan
 /-! Array-backed runtime and its refinement of the spec's `runOne`
 (`LungSpec.Actor`). The proofs here show the implementation computes exactly what the
 specification computes, so spec theorems (e.g. `runOne_sound`) transfer. -/
@@ -22,19 +22,16 @@ def Rt.abs {S : Type} (d : S) (rt : Rt S) : World S where
   cancel i := rt.cancel.getD i false
 
 def pushRefusal {S : Type} (cap : Nat) (rt : Rt S) (a : ActorId) (s : SysEvent) : Rt S :=
-  if (rt.sys.getD a []).length + 1 < cap then
-    { rt with sys := rt.sys.modify a (· ++ [s]) }
-  else rt
+  { rt with sys := rt.sys.modify a (LungSpec.SkeletonPlan.pushRefusalSys cap · s) }
 
-def perform {S : Type} (t : Topology) (cap : Nat) (a : ActorId) (rt : Rt S) : Effect → Rt S
-  | .send to p =>
-    if MayTalk t a to ∧ (rt.mail.getD to []).length < cap then
-      { rt with mail := rt.mail.modify to (· ++ [⟨a, p⟩]) }
-    else pushRefusal cap rt a (.refused to p (if MayTalk t a to then .full else .noChannel))
-  | .callLlm p =>
-    match rt.llm.getD a none with
-    | none => { rt with llm := rt.llm.set! a (some p) }
-    | some _ => pushRefusal cap rt a (.llmFailed ⟨.config, none⟩)
+def perform {S : Type} (t : Topology) (cap : Nat) (a : ActorId) (rt : Rt S) (eff : Effect) : Rt S :=
+  LungSpec.SkeletonPlan.performStep t cap a
+    (fun to => rt.mail.getD to [])
+    (rt.llm.getD a none)
+    (fun to env => { rt with mail := rt.mail.modify to (· ++ [env]) })
+    (fun req => { rt with llm := rt.llm.set! a (some req) })
+    (fun s => pushRefusal cap rt a s)
+    eff
 
 /-- The outside world finishes `a`'s LLM call (mirrors `LungSpec.llmComplete`). -/
 def llmComplete {S : Type} (cap : Nat) (rt : Rt S) (a : ActorId) (r : Completion) : Rt S :=
@@ -49,18 +46,15 @@ def llmComplete {S : Type} (cap : Nat) (rt : Rt S) (a : ActorId) (r : Completion
 
 def runOne {S : Type} [Inhabited S] (step : S → Event → S × List Effect) (t : Topology)
     (cap : Nat) (rt : Rt S) (a : ActorId) : Rt S :=
-  if rt.cancel.getD a false = true then
-    let r := step rt.st[a]! .cancel
-    r.2.foldl (perform t cap a) { rt with st := rt.st.set! a r.1, cancel := rt.cancel.set! a false }
-  else
-    match rt.sys.getD a [], rt.mail.getD a [] with
-    | s :: rest, _ =>
-      let r := step rt.st[a]! (.sys s)
-      r.2.foldl (perform t cap a) { rt with st := rt.st.set! a r.1, sys := rt.sys.set! a rest }
-    | [], e :: rest =>
-      let r := step rt.st[a]! (.deliver e)
-      r.2.foldl (perform t cap a) { rt with st := rt.st.set! a r.1, mail := rt.mail.set! a rest }
-    | [], [] => rt
+  LungSpec.SkeletonPlan.runOneStep step rt.st[a]! (rt.cancel.getD a false)
+    (rt.sys.getD a []) (rt.mail.getD a [])
+    (fun st' effs => effs.foldl (perform t cap a)
+      { rt with st := rt.st.set! a st', cancel := rt.cancel.set! a false })
+    (fun rest st' effs => effs.foldl (perform t cap a)
+      { rt with st := rt.st.set! a st', sys := rt.sys.set! a rest })
+    (fun rest st' effs => effs.foldl (perform t cap a)
+      { rt with st := rt.st.set! a st', mail := rt.mail.set! a rest })
+    rt
 
 /-- Ask `a` to stop (mirrors `LungSpec.requestCancel`). -/
 def requestCancel {S : Type} (rt : Rt S) (a : ActorId) : Rt S :=
@@ -90,39 +84,39 @@ theorem getD_modify {α : Type} (arr : Array α) (i j : Nat) (f : α → α) (d 
   · simp [Array.getElem?_modify, hj, Ne.symm hj]
 
 theorem pushRefusal_inv {S : Type} {t : Topology} {cap n : Nat} {rt : Rt S}
-    (hi : Inv t n rt) (a : ActorId) (s : SysEvent) : Inv t n (pushRefusal cap rt a s) := by
-  unfold pushRefusal
-  split
-  · exact ⟨hi.st_size, hi.mail_size, by simpa [Array.size_modify] using hi.sys_size,
-      hi.llm_size, hi.cancel_size, hi.range⟩
-  · exact hi
+    (hi : Inv t n rt) (a : ActorId) (s : SysEvent) : Inv t n (pushRefusal cap rt a s) :=
+  ⟨hi.st_size, hi.mail_size, by simpa [pushRefusal, Array.size_modify] using hi.sys_size,
+   hi.llm_size, hi.cancel_size, hi.range⟩
 
 theorem pushRefusal_refines {S : Type} (d : S) {t : Topology} {cap n : Nat} {rt : Rt S}
     (hi : Inv t n rt) {a : ActorId} (ha : a < n) (s : SysEvent) :
     (pushRefusal cap rt a s).abs d = LungSpec.pushRefusal cap (rt.abs d) a s := by
   have has : a < rt.sys.size := hi.sys_size ▸ ha
   by_cases c : (rt.sys.getD a []).length + 1 < cap
-  · have c' : ((rt.abs d).sys a).length + 1 < cap := c
-    simp only [pushRefusal, LungSpec.pushRefusal, c, ite_true, Rt.abs, World.mk.injEq,
+  · simp only [pushRefusal, LungSpec.pushRefusal, Rt.abs, c, ite_true, World.mk.injEq,
       true_and, and_true]
     funext j
     rw [getD_modify _ _ _ _ _ has]
-    simp [upd]
-  · have c' : ¬ ((rt.abs d).sys a).length + 1 < cap := c
-    simp only [pushRefusal, LungSpec.pushRefusal, c, c', ite_false]
+    simp only [LungSpec.SkeletonPlan.pushRefusalSys, c, ite_true, upd]
+  · simp only [pushRefusal, LungSpec.pushRefusal, Rt.abs, c, ite_false, World.mk.injEq,
+      true_and, and_true]
+    funext j
+    rw [getD_modify _ _ _ _ _ has]
+    simp only [LungSpec.SkeletonPlan.pushRefusalSys, c, ite_false]
+    split <;> simp_all
 
 theorem perform_inv {S : Type} {t : Topology} {cap n : Nat} {a : ActorId} {rt : Rt S}
     (hi : Inv t n rt) (eff : Effect) : Inv t n (perform t cap a rt eff) := by
   cases eff with
   | send to p =>
     by_cases h : MayTalk t a to ∧ (rt.mail.getD to []).length < cap
-    · simp only [perform, h.1, h.2, and_self, ite_true]
+    · simp only [perform, LungSpec.SkeletonPlan.performStep, h.1, h.2, and_self, ite_true]
       exact ⟨hi.st_size, by simpa [Array.size_modify] using hi.mail_size, hi.sys_size,
         hi.llm_size, hi.cancel_size, hi.range⟩
-    · simp only [perform, h, ite_false]
+    · simp only [perform, LungSpec.SkeletonPlan.performStep, h, ite_false]
       exact pushRefusal_inv hi _ _
   | callLlm p =>
-    simp only [perform]
+    simp only [perform, LungSpec.SkeletonPlan.performStep]
     split
     · exact ⟨hi.st_size, hi.mail_size, hi.sys_size,
         by simpa [Array.set!_eq_setIfInBounds] using hi.llm_size, hi.cancel_size, hi.range⟩
@@ -135,24 +129,24 @@ theorem perform_refines {S : Type} (d : S) {t : Topology} {cap n : Nat} {a : Act
   | send to p =>
     by_cases h : MayTalk t a to ∧ (rt.mail.getD to []).length < cap
     · have hto : to < rt.mail.size := hi.mail_size ▸ hi.range a to h.1
-      simp only [perform, LungSpec.perform, Rt.abs, h.1, h.2, and_self, ite_true,
-        World.mk.injEq, true_and, and_true]
+      simp only [perform, LungSpec.SkeletonPlan.performStep, LungSpec.perform, Rt.abs,
+        h.1, h.2, and_self, ite_true, World.mk.injEq, true_and, and_true]
       funext j
       rw [getD_modify _ _ _ _ _ hto]
       simp [upd]
     · have h' : ¬ (MayTalk t a to ∧ ((rt.abs d).mail to).length < cap) := h
-      simp only [perform, LungSpec.perform, h, h', ite_false]
+      simp only [perform, LungSpec.SkeletonPlan.performStep, LungSpec.perform, h, h', ite_false]
       exact pushRefusal_refines d hi ha _
   | callLlm p =>
     have hl : a < rt.llm.size := hi.llm_size ▸ ha
     have hd : (rt.abs d).llm a = rt.llm.getD a none := rfl
     rcases hL : rt.llm.getD a none with _ | q
-    · simp only [perform, LungSpec.perform, hd, hL]
+    · simp only [perform, LungSpec.SkeletonPlan.performStep, LungSpec.perform, hd, hL]
       simp only [Rt.abs, World.mk.injEq, true_and, and_true]
       funext j
       rw [getD_set _ _ _ _ _ hl]
       simp [upd]
-    · simp only [perform, LungSpec.perform, hd, hL]
+    · simp only [perform, LungSpec.SkeletonPlan.performStep, LungSpec.perform, hd, hL]
       exact pushRefusal_refines d hi ha _
 
 theorem foldl_refines {S : Type} (d : S) {t : Topology} {cap n : Nat} {a : ActorId}
@@ -217,7 +211,7 @@ theorem runOne_refines {S : Type} [Inhabited S] (step : S → Event → S × Lis
   have hs' : (rt.abs default).state a = rt.st.getD a default := rfl
   have hc' : (rt.abs default).cancel a = rt.cancel.getD a false := rfl
   have hcl : a < rt.cancel.size := hi.cancel_size ▸ ha
-  unfold runOne LungSpec.runOne
+  unfold runOne LungSpec.SkeletonPlan.runOneStep LungSpec.runOne
   rw [hc', hy', hm']
   by_cases hcn : rt.cancel.getD a false = true
   · simp only [hcn, ite_true, hs, hs']
