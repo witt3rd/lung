@@ -1,0 +1,62 @@
+{
+  "initiative_id": "64e3d2f6-51b9-4263-880b-0726c9aa12e9",
+  "initiative_slug": "I-03",
+  "assessment": {
+    "current_state": "All 4 items from plan-I-03-22.json have landed on main (LandAuth -> LungSpec.LandAuthPort d3eeefe, CloudLander -> LungSpec.CloudLanderPlan 4c3c6d7, JailPort -> LungSpec.JailPort 3f417a8, and Python.extractPython -> LungSpec.PyStrike 1ede0a1), and I-15 also moved cloudLanderConfigOfEnv into LungSpec.OrchestrateMainRead (22e7954). Current offline ClosureGate measurements across all 11 binaries show: (1) 10 of 11 binaries are at 0 deciding mass (0 decidingDefs): lung-agent (65953 unspec vs floor 65488, 83.89%), lung-orchestrate (13107 unspec vs floor 11563, 90.46% \u2014 cleared from 2052 deciding to 0), lung-dispatch (14936 vs floor 14936, 87.47%), lung-queue (14192 vs floor 9500, 93.56%), lung-steward (13346 vs floor 12639, 91.40%), lung-serve (30363 vs floor 27787, 86.08%), lung-protected (1038 vs floor 1038, 91.44%), lung-judge-report (657 vs floor 541, 98.45%), lung-telemetry (2728 vs floor 2178, 96.51%), and skeleton (2365 vs floor 2365, 56.58%); (2) only lung-work remains with deciding mass (1046 nodes, 1 def: Lung.WorkMain.finish in impl/Lung/WorkMain.lean, currently held by I-13's i13-wire-provider-launch-env); and (3) remaining unverified/handler modules disjoint from all active waves include Lung.OrchestrateCommit (pure commit message/add-args/status checks in lung-orchestrate), Lung.OrchestrateEnd (pure outcome selection in lung-orchestrate), Lung.OrchestrateTaskAgent (pure AgentSpec conversion and keyHome path in lung-orchestrate, 994 unverified nodes), Lung.DispatchRunCli (inline bind + pure arg helpers in lung-dispatch/lung-serve, 1109 unverified nodes), and Lung.TelemetryHealth (pure Cli/parseFlags/window/lines helpers in lung-telemetry).",
+    "rationale": "With lung-orchestrate cleared to 0 deciding mass and WorkMain.lean held by I-13, the highest-leverage offline G2 work for I-03 is five small (~150-line), file-disjoint items completely disjoint from all active waves (I-04, I-06, I-07, I-09, I-10, I-11, I-12, I-13, I-15, I-19, I-20, I-21) \u2014 avoiding WorkMain.lean, OrchestrateMain.lean, PoolQueue.lean, ServeMain.lean, Steward.lean, DispatchTick.lean, CoreMain.lean, Roles.lean, JudgeReportMain.lean, TelemetryExe.lean, lakefile.lean, and .land/areas.json: (1) i03-orchestrate-commit-to-spec: move pure message, addArgs, commitArgs, and emptyStatus check from impl/Lung/OrchestrateCommit.lean into spec/LungSpec/OrchestrateWorkspacePlan.lean with theorems and non-vacuity examples, shrinking unverified mass in lung-orchestrate; (2) i03-orchestrate-end-to-spec: move pure selectOutcome (run-end vs round-end selection over Outcome.outcomeOf and SessionRound.roundOutcomeOf) and End construction from impl/Lung/OrchestrateEnd.lean into spec/LungSpec/AgentEnd.lean with theorems, shrinking unverified mass in lung-orchestrate; (3) i03-orchestrate-task-agent-keyhome-to-spec: move pure keyHomeOf and Spec-to-AgentSpec field mapping (asAgentArgs / taskCommandArgs) from impl/Lung/OrchestrateTaskAgent.lean into spec/LungSpec/OrchestrateAgentRead.lean with theorems, shrinking Lung.OrchestrateTaskAgent (994 unverified nodes) in lung-orchestrate; (4) i03-telemetry-health-cli-to-spec: move pure Cli, parseFlags, parseCli, timeWindow, and splitLines from impl/Lung/TelemetryHealth.lean into spec/LungSpec/TelemetryHealth.lean with theorems and non-vacuity examples, shrinking unverified mass in TelemetryHealth; and (5) i03-dispatch-host-slice-check-to-spec: move pure readIf/listing/existsIn result combinators and DispatchRunCli.bind field wiring helpers into spec/LungSpec/DispatchRunCliRead.lean with theorems, shrinking Lung.DispatchRunCli (1109 unverified nodes) in lung-dispatch and lung-serve. Note: scripts/score parts 1-2/3 live outside this repository (scripts/ has only scripts/scoreboard.sh); all 5 items are offline Lean spec/proof improvements verifiable with ClosureGate and Tier 1.",
+    "priorities": "P0: (1) i03-orchestrate-commit-to-spec (move OrchestrateCommit pure message/addArgs/status helpers into LungSpec.OrchestrateWorkspacePlan with theorems, shrinking lung-orchestrate unverified mass); (2) i03-orchestrate-end-to-spec (move OrchestrateEnd pure outcome selection into LungSpec.AgentEnd with theorems, shrinking lung-orchestrate unverified mass); (3) i03-orchestrate-task-agent-keyhome-to-spec (move OrchestrateTaskAgent pure keyHomeOf/mapping into LungSpec.OrchestrateAgentRead with theorems, shrinking 994 unverified nodes in lung-orchestrate). P1: (4) i03-telemetry-health-cli-to-spec (move TelemetryHealth pure Cli/parseFlags/parseCli/timeWindow into LungSpec.TelemetryHealth with theorems); (5) i03-dispatch-run-cli-bind-to-spec (move DispatchRunCli pure bind/env helpers into LungSpec.DispatchRunCliRead with theorems, shrinking 1109 unverified nodes in lung-dispatch and lung-serve).",
+    "risks": "Worker sandboxes are offline and cannot connect to Postgres, so all 5 items are offline-verifiable via `lake env lean --run scripts/ClosureGate.lean --module ... --entry ... --show DECIDING`, `lake build`, `lung-check` (including OrchestrateCommitCheck, OrchestrateEndCheck, OrchestrateTaskAgentCheck, DispatchRunCliCheck), and `scripts/tier1.sh`. Remaining deciding def in WorkMain.lean (Lung.WorkMain.finish, 1046 nodes) is intentionally deferred while I-13 holds WorkMain.lean. None of the 5 items touch WorkMain.lean, OrchestrateMain.lean, PoolQueue.lean, ServeMain.lean, Steward.lean, DispatchTick.lean, CoreMain.lean, Roles.lean, JudgeReportMain.lean, TelemetryExe.lean, lakefile.lean, .land/areas.json, or substrate/http.c."
+  },
+  "items": [
+    {
+      "slug": "i03-orchestrate-commit-to-spec",
+      "title": "Scores (I-03): move OrchestrateCommit pure message, addArgs, and status helpers into LungSpec.OrchestrateWorkspacePlan with theorems (shrink unverified mass in lung-orchestrate)",
+      "files": [
+        "spec/LungSpec/OrchestrateWorkspacePlan.lean",
+        "impl/Lung/OrchestrateCommit.lean"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i03-orchestrate-end-to-spec",
+      "title": "Scores (I-03): move OrchestrateEnd pure outcome selection into LungSpec.AgentEnd with theorems (shrink unverified mass in lung-orchestrate)",
+      "files": [
+        "spec/LungSpec/AgentEnd.lean",
+        "impl/Lung/OrchestrateEnd.lean"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i03-orchestrate-task-agent-keyhome-to-spec",
+      "title": "Scores (I-03): move OrchestrateTaskAgent pure keyHomeOf and arg-mapping helpers into LungSpec.OrchestrateAgentRead with theorems (shrink 994 unverified nodes in lung-orchestrate)",
+      "files": [
+        "spec/LungSpec/OrchestrateAgentRead.lean",
+        "impl/Lung/OrchestrateTaskAgent.lean"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i03-telemetry-health-cli-to-spec",
+      "title": "Scores (I-03): move TelemetryHealth pure Cli, parseFlags, parseCli, and window helpers into LungSpec.TelemetryHealth with theorems",
+      "files": [
+        "spec/LungSpec/TelemetryHealth.lean",
+        "impl/Lung/TelemetryHealth.lean"
+      ],
+      "deps": [],
+      "priority": 1
+    },
+    {
+      "slug": "i03-dispatch-run-cli-bind-to-spec",
+      "title": "Scores (I-03): move DispatchRunCli pure bind/env helpers into LungSpec.DispatchRunCliRead with theorems (shrink 1109 unverified nodes in lung-dispatch and lung-serve)",
+      "files": [
+        "spec/LungSpec/DispatchRunCliRead.lean",
+        "impl/Lung/DispatchRunCli.lean"
+      ],
+      "deps": [],
+      "priority": 1
+    }
+  ]
+}
