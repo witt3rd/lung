@@ -491,20 +491,87 @@ def renderHuman (r : Report) : String :=
   "
 ".intercalate (["# Lung Doctor"] ++ lines ++ [summary])
 
-/-! ## Pure program over ports -/
+/-! ## Pure Docker-image probe logic and program over ports -/
+
+/-- Relative paths of the pinned Postgres image files inside a repository root. -/
+def pinnedImageFiles : List String :=
+  ["pool/PGIMAGE", "pool/PGIMAGE.plain"]
+
+/-- Paths to check for pinned Postgres image files under `repoRoot` (defaulting to `.`). -/
+def pinnedImagePaths (repoRoot : Option String) : List String :=
+  let root := (QueueCli.nonEmpty repoRoot).getD "."
+  pinnedImageFiles.map fun rel => s!"{root}/{rel}"
+
+/-- Parse trimmed, non-empty image names from the contents of pinned image files. -/
+def expectedImagesOfContents (contents : List (Option String)) : List String :=
+  contents.filterMap fun opt =>
+    opt.bind fun txt => QueueCli.nonEmpty (some txt.trimAscii.toString)
+
+/-- Pure classification of inspected/pulled image outcomes into a `DockerImageProbe` (for `expectedImages` non-empty, docker available). -/
+def classifyDockerImages (expectedImages : List String)
+    (inspectOk : String → Bool) (pullOk : String → Bool) : DockerImageProbe :=
+  let rec loop (rest : List String)
+      (missing pulled pullFailures : List String) : DockerImageProbe :=
+    match rest with
+    | [] =>
+      { dockerAvailable := true
+      , expectedImages
+      , missingImages := missing
+      , pulledImages := pulled
+      , pullFailures }
+    | img :: tail =>
+      if inspectOk img then
+        loop tail missing pulled pullFailures
+      else if pullOk img then
+        loop tail (missing ++ [img]) (pulled ++ [img]) pullFailures
+      else
+        loop tail (missing ++ [img]) pulled (pullFailures ++ [img])
+  loop expectedImages [] [] []
+
+/-- Probe Docker daemon availability, inspect each expected image, and pull missing ones via ports. -/
+def probeDockerImagesM {m : Type → Type} [Monad m]
+    (readMaybeFile : String → m (Option String))
+    (dockerInfoOk : m Bool)
+    (dockerInspectOk : String → m Bool)
+    (dockerPullOk : String → m Bool)
+    (repoRoot : Option String) : m DockerImageProbe := do
+  let contents ← (pinnedImagePaths repoRoot).mapM readMaybeFile
+  let expectedImages := expectedImagesOfContents contents
+  if expectedImages.isEmpty then
+    return { expectedImages := [] }
+  if !(← dockerInfoOk) then
+    return { dockerAvailable := false, expectedImages }
+  let rec loop (rest : List String)
+      (missing pulled pullFailures : List String) : m (List String × List String × List String) := do
+    match rest with
+    | [] => pure (missing, pulled, pullFailures)
+    | img :: tail =>
+      if ← dockerInspectOk img then
+        loop tail missing pulled pullFailures
+      else if ← dockerPullOk img then
+        loop tail (missing ++ [img]) (pulled ++ [img]) pullFailures
+      else
+        loop tail (missing ++ [img]) pulled (pullFailures ++ [img])
+  let (missingImages, pulledImages, pullFailures) ← loop expectedImages [] [] []
+  pure { dockerAvailable := true, expectedImages, missingImages, pulledImages, pullFailures }
 
 structure Ports (m : Type → Type) where
   probeDb          : m (Except QueueCli.Err String)
   readCredEnv      : m (Bool × Bool × Bool)   -- (LUNG_API_KEY set, OPENROUTER_API_KEY set, copilot login exists)
   readHostId       : m (Option String)
-  probeDockerImages : m DockerImageProbe
+  readMaybeFile    : String → m (Option String)
+  dockerInfoOk     : m Bool
+  dockerInspectOk  : String → m Bool
+  dockerPullOk     : String → m Bool
+  repoRoot         : m (Option String)
   out              : String → m Unit
   errLine          : String → m Unit
 
 def runDoctor {m : Type → Type} [Monad m] (p : Ports m) (asJson : Bool) : m Nat := do
   let credEnv ← p.readCredEnv
   let hostId ← p.readHostId
-  let dockerImages ← p.probeDockerImages
+  let repoRoot ← p.repoRoot
+  let dockerImages ← probeDockerImagesM p.readMaybeFile p.dockerInfoOk p.dockerInspectOk p.dockerPullOk repoRoot
   let probe ← match ← p.probeDb with
     | .error (.unreachable msg) =>
       pure { dbReachable := false
@@ -654,5 +721,28 @@ example : (evaluate sampleDockerPullFailProbe).exitCode sampleDockerPullFailProb
 
 /-- Non-vacuity witness: unreachable DB exits 3. -/
 example : (evaluate { dbReachable := false, dbError := some "connection refused" }).exitCode { dbReachable := false, dbError := some "connection refused" } = 3 := by decide +kernel
+
+/-- `pinnedImagePaths` defaults to `.` when `repoRoot` is `none` or empty. -/
+theorem pinnedImagePaths_default :
+    pinnedImagePaths none = ["./pool/PGIMAGE", "./pool/PGIMAGE.plain"] ∧
+    pinnedImagePaths (some "") = ["./pool/PGIMAGE", "./pool/PGIMAGE.plain"] := by
+  decide
+
+/-- `classifyDockerImages` records missing, pulled, and failed-pull images cleanly. -/
+theorem classifyDockerImages_records_outcomes :
+    classifyDockerImages ["img-a", "img-b", "img-c"]
+      (fun img => img == "img-a")
+      (fun img => img == "img-b") =
+    { dockerAvailable := true
+    , expectedImages := ["img-a", "img-b", "img-c"]
+    , missingImages := ["img-b", "img-c"]
+    , pulledImages := ["img-b"]
+    , pullFailures := ["img-c"] } := by
+  decide
+
+/-- `expectedImagesOfContents` drops `none` entries. -/
+theorem expectedImagesOfContents_nil :
+    expectedImagesOfContents [none, none] = [] := by
+  rfl
 
 end LungSpec.Doctor
