@@ -25,8 +25,10 @@ fail() { echo "tier1: cloud_worker: $1" >&2; [ ! -f "$T/err" ] || sed 's/^/     
 EP="$PWD/cloud/worker/entrypoint.sh"
 DF="$PWD/cloud/worker/Dockerfile"
 WR="$PWD/cloud/worker/wrangler.jsonc"
+IDX="$PWD/cloud/worker/src/index.ts"
+TST="$PWD/cloud/worker/test/worker.test.ts"
 
-[ -f "$DF" ] && [ -x "$EP" ] && [ -f "$WR" ] && ran_case || fail "missing cloud/worker/{Dockerfile,entrypoint.sh,wrangler.jsonc}"
+[ -f "$DF" ] && [ -x "$EP" ] && [ -f "$WR" ] && [ -f "$IDX" ] && [ -f "$TST" ] && ran_case || fail "missing cloud/worker/{Dockerfile,entrypoint.sh,wrangler.jsonc,src/index.ts,test/worker.test.ts}"
 
 # 1. Dockerfile sanity: pinned linux/amd64, required tools, zero doppler/host.json
 grep -q -- '--platform=linux/amd64' "$DF" &&
@@ -124,5 +126,11 @@ kill -TERM "$EP_PID"
 wait "$EP_PID" || rc=$?
 [ -f "$T/home/.lung/pool.off" ] && ran_case || fail "SIGTERM drain did not create pool.off (err=$(cat "$T/err"))"
 
+# 9. Unit tests for cloud/worker/src/index.ts (LungWorkerContainer DO + worker router)
+! grep -qi 'doppler' "$IDX" && ran_case || fail "cloud/worker/src/index.ts references doppler"
+NODE_BIN=$(command -v /usr/bin/node || command -v node)
+node_out=$("$NODE_BIN" --test --experimental-strip-types "$TST") || { echo "$node_out" >&2; fail "worker.test.ts failed"; }
+echo "$node_out" | grep -q 'fail 0' && ran_case || fail "unexpected node --test output: $node_out"
+
 ran_done test_cloud_worker
-echo "cloud/worker: pinned linux/amd64 container image + zero-host.json entrypoint + wrangler config: ok"
+echo "cloud/worker: pinned linux/amd64 container image + zero-host.json entrypoint + wrangler config + LungWorkerContainer DO: ok"
