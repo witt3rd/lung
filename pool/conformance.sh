@@ -206,6 +206,24 @@ if need restart "L17 durability across a server restart"; then
   docker restart -t 5 "$ID" >/dev/null 2>&1; for _ in $(seq 120); do adm -c 'select 1' >/dev/null 2>&1 && break; sleep 0.5; done
   chk "L17 after a restart the pending item is claimable, the held one is still held (its lease survived), and the outcomes are intact" "$(rc as b claim $QP dur1 30),$(rc as b claim $QP dur2 30),$(as b outcomes $QP | wc -l | tr -d ' ')" "0,10,$(adm -c "select count(*) from lung.outcome where q='$QP'")"
 fi
+# ---- L21 lung.meta schema_version: every role can call lung.schema_version(), host/door cannot read lung.meta directly, and re-running lung.sql is idempotent and monotonic upward
+sv_a=$(raw a -c 'select lung.schema_version()')
+sv_adm=$(adm -c 'select lung.schema_version()')
+chk "L21 lung.schema_version() returns a positive integer to host and admin roles" "$(grep -Ec '^[1-9][0-9]*$' <<<"$sv_a"),$sv_a" "1,$sv_adm"
+if need privileges "L21 lung.schema_version() grants and lung.meta direct-select isolation"; then
+  if need doorrole "L21 door role can call lung.schema_version()"; then
+    sv_door=$(raw door -c 'select lung.schema_version()')
+    chk "L21 door role can call lung.schema_version()" "$sv_door" "$sv_adm"
+  fi
+  chk "L21 host role cannot select directly from lung.meta" "$(raw a -c 'select schema_version from lung.meta' | grep -c 'permission denied')" 1
+fi
+if [ -z "$LIVE" ]; then
+  adm -c "update lung.meta set schema_version = greatest(schema_version, 99) where id = 1" >/dev/null
+  adm -f "$LSQL" >/dev/null
+  sv_after=$(adm -c 'select lung.schema_version()')
+  chk "L21 re-applying lung.sql is idempotent and never lowers schema_version" "$sv_after,$(adm -c 'select count(*) from lung.meta')" "99,1"
+  adm -c "update lung.meta set schema_version = $sv_adm where id = 1" >/dev/null
+fi
 # ---- L20 goals_overview: goal/initiative/unassigned rollup from queued/active/finished messages (disposable DB only)
 if [ -z "$LIVE" ]; then
   adm -f "$HERE/sql/plan.sql" >/dev/null || { echo "FAIL L20 plan.sql apply"; bad=$((bad+1)); }

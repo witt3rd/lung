@@ -9,6 +9,13 @@ create table if not exists lung.outcome (q text, msg_id bigint, gen int not null
 create index if not exists idx_outcome_q_at on lung.outcome (q, at desc);
 create index if not exists idx_outcome_at on lung.outcome (at desc);
 create table if not exists lung.project_stewards (project text primary key check (project <> ''), project_id uuid not null, steward text not null check (steward <> ''), active boolean not null default true, updated_at timestamptz not null default now());
+create table if not exists lung.meta (id int primary key check (id = 1), schema_version int not null check (schema_version >= 1), updated_at timestamptz not null default now());
+insert into lung.meta (id, schema_version) values (1, 1)
+  on conflict (id) do update set schema_version = greatest(lung.meta.schema_version, excluded.schema_version),
+    updated_at = case when excluded.schema_version > lung.meta.schema_version then now() else lung.meta.updated_at end;
+
+-- the current schema version from lung.meta (monotonically upward)
+create or replace function lung.schema_version() returns int language sql stable security definer set search_path = lung, pg_temp as $$ select schema_version from lung.meta where id = 1 $$;
 
 -- the calling host: the LOGIN role (session_user, never a field the caller wrote), without its `h_` prefix
 create or replace function lung.host() returns text language sql stable as $$ select regexp_replace(session_user::text, '^h_', '') $$;
