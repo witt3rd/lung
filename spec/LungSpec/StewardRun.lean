@@ -6,6 +6,7 @@ import LungSpec.StewardShadow
 import LungSpec.QueueCli
 import LungSpec.Requeue
 import LungSpec.WorkItem
+import LungSpec.StewardAskPersist
 /-! # LungSpec.StewardRun: `lung-steward` shadow-mode program (self-governance slice 0, part 7)
 
 Pure program over typed `Ports m` for the project steward in **shadow mode**:
@@ -64,6 +65,7 @@ def readWakeM {m : Type → Type} [Monad m] (args : List String)
 structure WakeInput where
   wake : WakeMessage
   projectId : String
+  tenantId : String := "c7b8876d-6e7e-4821-835f-000000000001"
   stewardIdentityId : String
   stewardInbox : String
   ownerInbox : String
@@ -130,6 +132,7 @@ def decodeWakeInputJson (j : Json) : Except String WakeInput := do
   if steward == "" then throw "steward must be non-empty"
   let projectId ← j.getObjValAs? String "project_id"
   if projectId == "" then throw "project_id must be non-empty"
+  let tenantId := strOr j "tenant_id" (uuidFromTag "tenant:default")
   let wake ← match kind with
     | "outcome_wake" | "outcomeWake" => do
       let itemId ← j.getObjValAs? String "item_id"
@@ -166,7 +169,7 @@ def decodeWakeInputJson (j : Json) : Except String WakeInput := do
     | _, _ => none
   let floors := decodeObjArray j "floors" decodeFloor
   let readings := decodeObjArray j "readings" decodeReading
-  pure { wake, projectId, stewardIdentityId, stewardInbox, ownerInbox, recipient, poolQueue,
+  pure { wake, projectId, tenantId, stewardIdentityId, stewardInbox, ownerInbox, recipient, poolQueue,
          period, freeSlots, deliberateQuiet, budget, stallWindow, floors, readings }
 
 /-- Decode a wake JSON string into `WakeInput`. -/
@@ -178,6 +181,7 @@ def encodeWake (wi : WakeInput) (w : WakeMessage) : Json :=
   let base : List (String × Json) := [
     ("steward", .str wi.wake.steward),
     ("project_id", .str wi.projectId),
+    ("tenant_id", .str wi.tenantId),
     ("steward_identity_id", .str wi.stewardIdentityId),
     ("steward_inbox", .str wi.stewardInbox),
     ("owner_inbox", .str wi.ownerInbox),
@@ -655,10 +659,16 @@ def encodePlanPoolBody (wi : WakeInput) (ini : InitiativeMeta) (taskId replyTo :
   let initF := [("initiative", .str ini.slug)]
   Json.mkObj (base ++ goalF ++ initF)
 
-/-- Decode one ask row from `lung.asks`. -/
-def decodeAskRow (line : String) : Option AskRow := do
+/-- Decode one ask row from `lung.asks` (carrying `thread_key` when present for deduplication). -/
+def decodeAskRowWithThread (line : String) : Option (AskRow × StewardAskPersist.ExistingAsk) := do
   let j ← (Json.parse line).toOption
-  askRowOfJson j |>.toOption
+  let ar ← (askRowOfJson j).toOption
+  let threadKey := strOr j "thread_key" ""
+  pure (ar, { askId := ar.askId, threadKey := threadKey, status := ar.status })
+
+/-- Decode one ask row from `lung.asks`. -/
+def decodeAskRow (line : String) : Option AskRow :=
+  (decodeAskRowWithThread line).map (·.1)
 
 /-- Decode cursor row `(last_seen_outcome_at_us, last_seen_outcome_msg_id, last_reported_status)`. -/
 def decodeCursorRow (line : String) : Nat × Nat × String :=
@@ -757,6 +767,7 @@ structure Ports (m : Type → Type) where
   snapshot : String → m (Except QueueCli.Err (List String))
   outcomes : String → m (Except QueueCli.Err (List String))
   writeProposal : ShadowProposal → m (Except String Unit)
+  writeAsk : StewardAskPersist.AskPersistRow → m (Except QueueCli.Err Unit)
   writeReport : StewardReportRow → m (Except String Unit)
   sendInbox : String → String → String → Nat → m (Except QueueCli.Err (Option Nat))
   sendPool : String → String → String → Nat → m (Except QueueCli.Err (Option Nat))
@@ -1003,6 +1014,23 @@ def importLandedPlans {m : Type → Type} [Monad m] (p : Ports m) (wi : WakeInpu
     else
       importLandedPlans p wi initiatives items outcomeJsons rest imported assessments
 
+/-- Persist deduplicated 7-part `lung.asks` rows sequentially, failing closed on any store error. -/
+def persistAsks {m : Type → Type} [Monad m] (p : Ports m) :
+    List StewardAskPersist.AskPersistRow → Nat → m (Except (String × Nat) Nat)
+  | [], written => pure (.ok written)
+  | r :: rest, written => do
+    match ← p.writeAsk r with
+    | .error e => pure (.error (e.message, e.exit))
+    | .ok () => persistAsks p rest (written + 1)
+
+/-- Convert a persisted `StewardAskPersist.AskPersistRow` to `RegisterView.AskRow` for report/status accounting. -/
+def askPersistToAskRow (r : StewardAskPersist.AskPersistRow) : AskRow :=
+  { askId := r.askId
+    question := r.question
+    reasonCode := r.reasonCode
+    status := r.status
+    priorityRank := r.priorityRank }
+
 /-- Record deliverables into `lung.work_deliverables` for freshly landed outcomes carrying `landedSha`. -/
 def recordLandedDeliverables {m : Type → Type} [Monad m] (p : Ports m) (wi : WakeInput)
     (items : List ItemMeta) (allLanded : List BlockDigest.Row) (outcomeJsons : List Json) :
@@ -1080,7 +1108,9 @@ def run {m : Type → Type} [Monad m] (p : Ports m) (wakeRaw : String) (mode : S
   let goals := goalLines.filterMap decodeGoalRow
   let initiatives := initLines.filterMap decodeInitiativeRow
   let itemMetas := itemLines.filterMap decodeItemRow
-  let asks := askLines.filterMap decodeAskRow
+  let askPairs := askLines.filterMap decodeAskRowWithThread
+  let asks := askPairs.map (·.1)
+  let existingAsks := askPairs.map (·.2)
   let openAsks := asks.filter fun a => a.status == .open
   let (curAtUs, curMsgId, lastReportedStatus) := match cursorOpt with
     | some line => decodeCursorRow line
@@ -1167,9 +1197,23 @@ def run {m : Type → Type} [Monad m] (p : Ports m) (wakeRaw : String) (mode : S
     | .error (msg, code) => do p.errLine msg; return code
     | .ok res => pure res
 
+  let askCtx : StewardAskPersist.AskContext := {
+    tenantId := wi.tenantId
+    projectId := wi.projectId
+    stewardIdentityId := wi.stewardIdentityId
+    wakeId := wi.wake.idempotencyKey
+  }
+  let newAsks := match mode with
+    | .shadow => []
+    | .live => StewardAskPersist.persistPlanAsks askCtx existingAsks effStats.actions
+  let asksWritten ← match ← persistAsks p newAsks 0 with
+    | .ok n => pure n
+    | .error (msg, code) => do p.errLine msg; return code
+  let openAsks := openAsks ++ newAsks.map askPersistToAskRow
+
   let statusKey := s!"{healthStatusText healthSt}|ready={readyCount}|blocked={blockedCount}|asks={openAsks.length}"
   let freshOutcomes := dig.landed + dig.blocked.length + dig.other
-  let changed := !effects.isEmpty && (freshOutcomes > 0 || !effStats.dispatched.isEmpty || !effStats.planDispatched.isEmpty || !healed.isEmpty || statusKey != lastReportedStatus)
+  let changed := !effects.isEmpty && (freshOutcomes > 0 || !effStats.dispatched.isEmpty || !effStats.planDispatched.isEmpty || !healed.isEmpty || asksWritten > 0 || statusKey != lastReportedStatus)
 
   let narrativeMd := "\n\n".intercalate planAssessments
   let reportSent ← if !changed then pure false else do
@@ -1203,6 +1247,7 @@ def run {m : Type → Type} [Monad m] (p : Ports m) (wakeRaw : String) (mode : S
     ("mode", .str modeStr),
     ("wake_id", .str wi.wake.idempotencyKey),
     ("proposals_written", toJson effStats.proposalsWritten),
+    ("asks_written", toJson asksWritten),
     ("dispatched", toJson effStats.dispatched.length),
     ("plan_dispatched", toJson effStats.planDispatched.length),
     ("plans_imported", toJson importedPlans.length),
@@ -1219,6 +1264,7 @@ def run {m : Type → Type} [Monad m] (p : Ports m) (wakeRaw : String) (mode : S
 inductive Seen where
   | queryGoals | queryInitiatives | queryItems | queryAsks | queryCursor | querySeenWakes | queryProjectBudget | queryFreeSlots | snapshot | outcomes
   | writeProposal (kind : ActionKind)
+  | writeAsk (threadKey reasonCode : String)
   | writeReport (recipient : String)
   | sendInbox (q id : String) (delay : Nat)
   | sendPool (q id : String)
@@ -1259,6 +1305,7 @@ def tracePorts (goalsRes : Except QueueCli.Err (List String) := .ok [])
   snapshot _ := do modify (· ++ [.snapshot]); pure snapRes
   outcomes _ := do modify (· ++ [.outcomes]); pure outRes
   writeProposal p := do modify (· ++ [.writeProposal p.actionKind]); pure (.ok ())
+  writeAsk a := do modify (· ++ [.writeAsk a.threadKey a.reasonCode]); pure (.ok ())
   writeReport r := do modify (· ++ [.writeReport r.recipient]); pure (.ok ())
   sendInbox q id _ delay := do modify (· ++ [.sendInbox q id delay]); pure (.ok (some 1))
   sendPool q id _ _ := do modify (· ++ [.sendPool q id]); pure (.ok (some 1))
@@ -1294,6 +1341,7 @@ def sampleItemJson : String :=
 def sampleWakeInput : WakeInput :=
   { wake := .outcomeWake "steward_lung" "i0" 1 "landed" 100
   , projectId := "00000000-0000-7000-8000-000000000001"
+  , tenantId := "00000000-0000-7000-8000-000000000010"
   , stewardIdentityId := "00000000-0000-7000-8000-000000000601"
   , stewardInbox := "inbox_steward_lung"
   , ownerInbox := "inbox_owner"
@@ -1942,5 +1990,62 @@ theorem witness_recordLandedDeliverables :
     Seen.readCommitMeta "lung" "abc1234" ∈ res.2 ∧
     Seen.recordDeliverable "abc1234" ["item-2"] ∈ res.2 := by
   decide +kernel
+
+/-- Theorem: `persistAsks` writes every row produced by `StewardAskPersist.persistPlanAsks` and returns its exact count,
+    so in `.live` mode deduplicated 7-part `lung.asks` cards are persisted and open asks are never re-asked. -/
+theorem persistAsks_writes_all_deduped
+    (ctx : StewardAskPersist.AskContext) (existing : List StewardAskPersist.ExistingAsk)
+    (actions : List StewardPlan.Action) :
+    let rows := StewardAskPersist.persistPlanAsks ctx existing actions
+    let res := (persistAsks (tracePorts) rows 0).run []
+    res.1 = .ok rows.length ∧
+    res.2 = rows.map (fun r => Seen.writeAsk r.threadKey r.reasonCode) := by
+  have hgo : ∀ (rs : List StewardAskPersist.AskPersistRow) (n : Nat) (log : List Seen),
+      (persistAsks (tracePorts) rs n).run log =
+        (.ok (n + rs.length), log ++ rs.map (fun r => Seen.writeAsk r.threadKey r.reasonCode)) := by
+    intro rs
+    induction rs with
+    | nil =>
+      intro n log
+      simp [persistAsks, StateT.run, pure, StateT.pure]
+    | cons r rest ih =>
+      intro n log
+      have hih := ih (n + 1) (log ++ [Seen.writeAsk r.threadKey r.reasonCode])
+      simp only [persistAsks, tracePorts, StateT.run, bind, StateT.bind, pure, StateT.pure,
+        modify, modifyGet, MonadStateOf.modifyGet, StateT.modifyGet] at hih ⊢
+      rw [hih]
+      simp [List.append_assoc, show n + 1 + rest.length = n + (rest.length + 1) by omega]
+  have h := hgo (StewardAskPersist.persistPlanAsks ctx existing actions) 0 []
+  simp at h
+  exact ⟨congrArg Prod.fst h, congrArg Prod.snd h⟩
+
+/-- Non-vacuity witness: `StewardAskPersist.persistPlanAsks` + `persistAsks` with missing budget and an unmeasured goal
+    persists deduplicated 7-part `lung.asks` cards (`budget_missing` and `goal_change`), and skips any `thread_key` already present with `status = 'open'`. -/
+theorem witness_run_persists_deduped_asks :
+    let openAsk : StewardAskPersist.ExistingAsk := {
+      askId := "00000000-0000-4000-8000-000000000099"
+      threadKey := "steward:00000000-0000-7000-8000-000000000001:budget_missing"
+      status := .open
+    }
+    let ctx : StewardAskPersist.AskContext := {
+      tenantId := "00000000-0000-7000-8000-000000000010"
+      projectId := "00000000-0000-7000-8000-000000000001"
+      stewardIdentityId := "00000000-0000-7000-8000-000000000601"
+      wakeId := "timer:steward_lung:60:1"
+    }
+    let actions : List StewardPlan.Action := [.askOwner .budgetMissing, .proposeGoalChange "cover" .metricUnmeasured]
+    let rFresh := (persistAsks (tracePorts) (StewardAskPersist.persistPlanAsks ctx [] actions) 0).run []
+    let rDedup := (persistAsks (tracePorts) (StewardAskPersist.persistPlanAsks ctx [openAsk] actions) 0).run []
+    rFresh.1 = .ok 2 ∧
+    Seen.writeAsk "steward:00000000-0000-7000-8000-000000000001:budget_missing" "budget_missing" ∈ rFresh.2 ∧
+    Seen.writeAsk "steward:00000000-0000-7000-8000-000000000001:goal_change:cover:metric_unmeasured" "goal_change" ∈ rFresh.2 ∧
+    rDedup.1 = .ok 1 ∧
+    Seen.writeAsk "steward:00000000-0000-7000-8000-000000000001:budget_missing" "budget_missing" ∉ rDedup.2 ∧
+    Seen.writeAsk "steward:00000000-0000-7000-8000-000000000001:goal_change:cover:metric_unmeasured" "goal_change" ∈ rDedup.2 := by
+  decide +kernel
+
+#guard (decodeAskRowWithThread
+  "{\"ask_id\":\"00000000-0000-4000-8000-000000000099\",\"question\":\"Existing budget ask?\",\"reason_code\":\"budget_missing\",\"status\":\"open\",\"priority_rank\":1,\"thread_key\":\"steward:p1:budget_missing\"}").map (·.2) ==
+  some { askId := "00000000-0000-4000-8000-000000000099", threadKey := "steward:p1:budget_missing", status := .open }
 
 end LungSpec.StewardRun

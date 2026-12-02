@@ -88,7 +88,7 @@ def ports (c : Conn) (profJson : LeanJson.Compat.Json := .null) (home : String :
      "where i.project_id = :'project_id'::uuid order by i.priority, i.slug")
     [("project_id", pid)]
   queryAsks pid := queryRows c
-    "select json_build_object('ask_id', ask_id::text, 'question', question, 'reason_code', reason_code, 'status', status, 'priority_rank', priority_rank)::text from lung.asks where project_id = :'project_id'::uuid order by priority_rank, ask_id"
+    "select json_build_object('ask_id', ask_id::text, 'question', question, 'reason_code', reason_code, 'status', status, 'priority_rank', priority_rank, 'thread_key', thread_key)::text from lung.asks where project_id = :'project_id'::uuid order by priority_rank, ask_id"
     [("project_id", pid)]
   queryCursor pid sid := do
     let sql := "select json_build_object('at_us', (extract(epoch from last_seen_outcome_at) * 1000000)::bigint, 'msg_id', last_seen_outcome_msg_id, 'last_reported_status', last_reported_status)::text from lung.steward_cursors where project_id = :'project_id'::uuid and steward_identity_id = :'steward_id'::uuid"
@@ -126,6 +126,32 @@ def ports (c : Conn) (profJson : LeanJson.Compat.Json := .null) (home : String :
   snapshot q := snapshot c q
   outcomes q := outcomes c q
   writeProposal p := writeShadowProposal c p
+  writeAsk a := do
+    let sd := match a.silenceDefault with
+      | .wait => "wait"
+      | .declineAndPark => "decline_and_park"
+    let controlsJson := LeanJson.Compat.Json.mkObj [
+      ("actions", LeanJson.Compat.Json.arr (a.controls.map LeanJson.Compat.Json.str).toArray)
+    ]
+    let evJson := LeanJson.Compat.Json.mkObj (a.evidenceRefs.map fun (k, v) => (k, .str v))
+    let optsJson := LeanJson.Compat.Json.arr (a.options.map LungSpec.StewardAskPersist.AskOption.toJson).toArray
+    let vars := [
+      ("ask_id", a.askId),
+      ("tenant_id", a.tenantId),
+      ("project_id", a.projectId),
+      ("question", a.question),
+      ("reason_code", a.reasonCode),
+      ("why_yours", a.whyYours),
+      ("worst_consequence", a.worstConsequence.toJson.compress),
+      ("options", optsJson.compress),
+      ("silence_default", sd),
+      ("controls", controlsJson.compress),
+      ("evidence_refs", evJson.compress),
+      ("floored", if a.floored then "true" else "false"),
+      ("priority_rank", toString a.priorityRank),
+      ("thread_key", a.threadKey)
+    ]
+    pure ((← run c LungSpec.StewardAskPersist.insertAskSql vars).map fun _ => ())
   writeReport r := writeStewardReport c r
   sendInbox q id body delay := send c q id body delay
   sendPool q id body delay := send c q id body delay
