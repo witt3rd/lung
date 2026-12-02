@@ -5,7 +5,7 @@ import LungSpec.JailProtect
 (`listArgs`), how git's listing becomes the file list (`fileList`), and the printed answer (`render`, the `LUNG_JAIL_PROTECT` form of `JailProtect.protectedSet`).
 
 Theorems: `parseArgs_one`, `parseArgs_two`, `parseArgs_none` (the usage cases), `listArgs_rev`, `listArgs_tree`, `mem_fileList` (a file of the list is a non-empty line of the listing), `fileList_of_mem` (the converse),
-`fileList_empty`, `render_nil` (no file, no answer), and the sequence `main` runs: `inputPaths_eq` (the two files it reads, in order), `usage_out`, `listFailed_out` (both exit 2 and print nothing on stdout),
+`fileList_empty`, `render_nil` (no file, no answer), and the sequence `main` runs: `inputPaths_eq` (the files it reads, in order), `chooseConf_scripts`, `chooseConf_dotLand`, `usage_out`, `listFailed_out` (both exit 2 and print nothing on stdout),
 `print_out` (the printed answer is `render`, exit 0, nothing on stderr), `out_code_zero` (only a printed answer exits 0), with a witness for each.
 -/
 namespace LungSpec.ProtectedPlan
@@ -71,8 +71,17 @@ def ownPath : String := "scripts/protected-paths.txt"
 /-- The repository file whose lander setting is the list's fallback. -/
 def confPath : String := "scripts/land.conf"
 
+/-- The vendored-lander settings file read when `scripts/land.conf` is absent. -/
+def dotLandConfPath : String := ".land/land.conf"
+
 /-- **The files `main` reads, and only after git has listed the tree.** -/
-def inputPaths : List String := [ownPath, confPath]
+def inputPaths : List String := [ownPath, confPath, dotLandConfPath]
+
+/-- **Which `land.conf` is used**: `scripts/land.conf` when present, else `.land/land.conf`. -/
+def chooseConf (scriptsConf dotLandConf : Option String) : Option String :=
+  match scriptsConf with
+  | some c => some c
+  | none => dotLandConf
 
 /-- The usage line (to stderr). -/
 def usageLine : String := "usage: lung-protected ROOT [REV]\n"
@@ -99,8 +108,18 @@ def Outcome.out : Outcome → Out
   | .listFailed root => ⟨"", listFailedLine root, 2⟩
   | .print own conf text => ⟨render own conf text, "", 0⟩
 
-/-- **The two files read are the own list, then the lander's settings.** Rules out another path, or another order. -/
-theorem inputPaths_eq : inputPaths = ["scripts/protected-paths.txt", "scripts/land.conf"] := rfl
+/-- **The files read are the own list, then `scripts/land.conf`, then `.land/land.conf` when it is absent.** Rules out another path, or another order. -/
+theorem inputPaths_eq : inputPaths = ["scripts/protected-paths.txt", "scripts/land.conf", ".land/land.conf"] := rfl
+
+/-- **When `scripts/land.conf` is present, it wins over `.land/land.conf`.** Rules out `.land/land.conf` overriding `scripts/land.conf`. -/
+theorem chooseConf_scripts (c : String) (d : Option String) : chooseConf (some c) d = some c := rfl
+
+/-- **When `scripts/land.conf` is absent, `.land/land.conf` is used.** Rules out ignoring `.land/land.conf`. -/
+theorem chooseConf_dotLand (d : Option String) : chooseConf none d = d := rfl
+
+/-- Non-vacuity of `chooseConf_scripts` and `chooseConf_dotLand`. -/
+example : chooseConf (some "LAND_PROTECTED=a\n") (some "LAND_PROTECTED=b\n") = some "LAND_PROTECTED=a\n" := rfl
+example : chooseConf none (some "LAND_PROTECTED=.land/*\n") = some "LAND_PROTECTED=.land/*\n" := rfl
 
 /-- **A usage error is exit 2 and prints nothing on stdout.** Rules out a half answer on a bad command line. -/
 theorem usage_out : Outcome.usage.out = ⟨"", "usage: lung-protected ROOT [REV]\n", 2⟩ := rfl

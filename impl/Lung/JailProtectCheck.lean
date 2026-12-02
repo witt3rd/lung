@@ -1,4 +1,5 @@
 import LungSpec.JailProtect
+import LungSpec.ProtectedPlan
 /-! # `lung-protected` against `LungSpec.JailProtect`
 
 `LungSpec.JailProtect.protectedSet` is the crew jail's read-only set as a pure function. `lung-protected ROOT [REV]` is the product binary that reads the two files and the file list and
@@ -79,8 +80,10 @@ structure Shape where
 /-- Form one repository's record from what is on disk. -/
 def shapeOf (sh : String) (root : String) (name : String) : IO Shape := do
   let out ← runIn root sh [root]
-  let own ← fileOpt root "scripts/protected-paths.txt"
-  let conf ← fileOpt root "scripts/land.conf"
+  let own ← fileOpt root LungSpec.ProtectedPlan.ownPath
+  let scriptsConf ← fileOpt root LungSpec.ProtectedPlan.confPath
+  let dotLandConf ← fileOpt root LungSpec.ProtectedPlan.dotLandConfPath
+  let conf := LungSpec.ProtectedPlan.chooseConf scriptsConf dotLandConf
   let fl ← repoFiles root
   let muts : List (String × List String) :=
     [("keeps the ? prefix", mutantQuestion own conf fl), ("* does not match /", mutantNoSlash own conf fl)]
@@ -106,7 +109,16 @@ def shapeFiles : List (String × List (String × String)) := [
     (".land/land-direct", "#!/usr/bin/env bash\n"), ("scripts/protected-paths.txt", "scripts/land-direct\n"),
     ("keys/a.pub", "p\n"), ("impl/X.lean", "x\n")]),
   -- 3. neither file: the default lander and the key globs (a .pub file and a .signers file are the ones the default protects)
-  ("bare", [("scripts/task", "#!/usr/bin/env bash\n"), ("keys/a.pub", "p\n"), ("keys/b.signers", "s\n"), ("docs/notes.md", "n\n")])]
+  ("bare", [("scripts/task", "#!/usr/bin/env bash\n"), ("keys/a.pub", "p\n"), ("keys/b.signers", "s\n"), ("docs/notes.md", "n\n")]),
+  -- 4. .land/land.conf when scripts/protected-paths.txt and scripts/land.conf are absent
+  ("dotland", [
+    (".land/land.conf", "# settings\nLAND_BASE=main\nLAND_PROTECTED=.land/* ?scripts/absent.pub\n"),
+    (".land/land-direct", "#!/usr/bin/env bash\n"), ("keys/a.pub", "p\n"), ("impl/X.lean", "x\n")]),
+  -- 5. scripts/land.conf wins over .land/land.conf when both are present and scripts/protected-paths.txt is absent
+  ("scripts-wins", [
+    ("scripts/land.conf", "LAND_PROTECTED=scripts/land-direct\n"),
+    (".land/land.conf", "LAND_PROTECTED=.land/*\n"),
+    ("scripts/land-direct", "#!/usr/bin/env bash\n"), (".land/land-direct", "#!/usr/bin/env bash\n")])]
 
 /-- The suite: the script against the spec on the three shapes and on this repository, then the mutants. It fails when a shape disagrees, when this repository's own list does not come
 out as the own-list branch (its lander files must be there), or when a mutant is not caught by any shape. -/
@@ -152,7 +164,7 @@ def selfTest : IO UInt32 := do
       IO.eprintln s!"[jail protect] a mutant is caught nowhere (the ? mutant on {caughtQ}, the / mutant on {caughtS} shapes)"
       bad := bad + 1
     if bad == 0 then
-      IO.println s!"jail protect: {shapes.length} repositories (three shapes and this one), the binary, the spec and the deleted script's answers agree, and both mutants are caught ({caughtQ} and {caughtS} shapes)"
+      IO.println s!"jail protect: {shapes.length} repositories ({shapes.length - 1} shapes and this one), the binary, the spec and the deleted script's answers agree, and both mutants are caught ({caughtQ} and {caughtS} shapes)"
       return 0
     else
       IO.eprintln s!"[jail protect] FAILED: {bad} disagreement(s)"

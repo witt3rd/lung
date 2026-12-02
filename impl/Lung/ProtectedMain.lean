@@ -32,7 +32,10 @@ def main (args : List String) : IO UInt32 := do
   let listing ← git root (LungSpec.ProtectedPlan.listArgs rev)
   let some text := listing | run (.listFailed root)
   let own ← readAt root rev LungSpec.ProtectedPlan.ownPath
-  let conf ← readAt root rev LungSpec.ProtectedPlan.confPath
-  run (.print own conf text)
+  let scriptsConf ← readAt root rev LungSpec.ProtectedPlan.confPath
+  let dotLandConf ← match scriptsConf with
+    | some _ => pure none
+    | none => readAt root rev LungSpec.ProtectedPlan.dotLandConfPath
+  run (.print own (LungSpec.ProtectedPlan.chooseConf scriptsConf dotLandConf) text)
 
 end Lung.ProtectedMain
