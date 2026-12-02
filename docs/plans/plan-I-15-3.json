@@ -1,0 +1,50 @@
+{
+  "initiative_id": "58f61b21-6453-41c3-862c-1eebaeca5b73",
+  "initiative_slug": "I-15",
+  "assessment": {
+    "current_state": "Four of the five items from plan-I-15-2.json have landed on main: impl/Lung/LandAuth.lean (f165289), cloud/broker/src/index.ts + cloud/broker/test/broker.test.ts POST /v1/r2/mint and POST /v1/clickhouse/mint routes (e2c15ee), impl/Lung/CacheClient.lean (bc7a92d), and spec/LungSpec/JailPort.lean (69ad172). S0 cloud provisioning (D-CH1 ClickHouse user/sizing, D-CF1 Cloudflare account/token, D-SB1 Supabase ref, D-OR1 OpenRouter workspace/key, D-GH1 GitHub App on Loamis/loamis) remains owner-gated outside offline worker sandboxes. Four concrete offline-verifiable software gaps remain on main for S1-S3 readiness: (1) impl/Lung/StatePortDb.lean (from plan-I-15-2, still absent on main) does not yet exist as a thin Postgres I/O adapter over LungSpec.StatePort; (2) no thin I/O adapter impl/Lung/JailPort.lean exists yet over the newly landed LungSpec.JailPort spec (69ad172); (3) cloud/worker/entrypoint.sh does not yet call the Credential Broker's /v1/r2/mint, /v1/clickhouse/mint, and /v1/openrouter/revoke lifecycle routes when LUNG_RUN_ID and LUNG_PROJECT are set; and (4) cloud/worker/src/index.ts does not yet surface image_digest/lung_commit telemetry metadata (inventory.md \u00a72 row 9 V9) or strip push/admin token env keys (GITHUB_TOKEN, GH_TOKEN, SSH_AUTH_SOCK, DOPPLER_TOKEN) before container launch.",
+    "rationale": "While owner-gated S0 cloud provisioning (D-CH1, D-CF1, D-SB1, D-OR1, D-GH1) proceeds outside offline worker sandboxes, wave 3 of I-15 advances S1-S3 cloud-parity readiness in four small (~150-line), file-disjoint, offline-verifiable items that avoid all files touched by active waves (I-03, I-06, I-07, I-08, I-09, I-10, I-11, I-12, I-13, I-20, I-21), lakefile.lean, and .land/areas.json: (1) i15-state-port-db-impl: add thin Postgres I/O adapter impl/Lung/StatePortDb.lean over LungSpec.StatePort (using PoolQueue.Conn / psql runner seam, transaction-local RLS session context, StateVersion check, CAS fencing, and idempotency keys) with def selfTest : IO UInt32 over a mock psql runner; (2) i15-jail-port-impl: add thin I/O adapter impl/Lung/JailPort.lean over LungSpec.JailPort enforcing validateConfig/admitRun for host bwrap+systemd vs cloud microVM isolation over an injectable process-runner seam with def selfTest : IO UInt32; (3) i15-cloud-worker-broker-mint: update cloud/worker/entrypoint.sh to optionally mint per-run R2/ClickHouse creds and revoke minted OpenRouter keys on exit/drain when LUNG_RUN_ID/LUNG_PROJECT are set, with offline mock-HTTP boundary cases in scripts/test_cloud_worker.sh; and (4) i15-cloud-worker-container-env: update cloud/worker/src/index.ts and cloud/worker/test/worker.test.ts to expose image_digest/lung_commit on /health and /status and strip push/admin token keys before forwarding env into LungWorkerContainer.",
+    "priorities": "P0: (1) i15-state-port-db-impl (thin StatePortDb Postgres adapter + lung-check selfTest over StatePort, carried forward from wave 2); (2) i15-jail-port-impl (thin JailPort I/O adapter + lung-check selfTest over JailPort). P1: (3) i15-cloud-worker-broker-mint (cloud/worker/entrypoint.sh broker mint/revoke lifecycle + scripts/test_cloud_worker.sh offline boundary tests); (4) i15-cloud-worker-container-env (cloud/worker/src/index.ts image_digest/lung_commit metadata + push-token env stripping + worker.test.ts).",
+    "risks": "Worker sandboxes are offline and cannot provision or probe live Supabase, ClickHouse Cloud, Cloudflare Secrets Store/R2, OpenRouter, or GitHub Apps (S0 owner gates D-CH1, D-CF1, D-SB1, D-OR1, D-GH1). All 4 items are strictly offline-verifiable via lake build, lung-check (auto-discovered via def selfTest : IO UInt32), and scripts/test_cloud_worker.sh. None of the 4 items touch lakefile.lean, .land/areas.json, PoolQueue.lean, Steward.lean, JudgeReportMain.lean, ServeMain.lean, DispatchTick.lean, WorkMain.lean, or any file held by active waves."
+  },
+  "items": [
+    {
+      "slug": "i15-state-port-db-impl",
+      "title": "Lung in the cloud (I-15 S1): add thin Postgres I/O adapter impl/Lung/StatePortDb.lean over LungSpec.StatePort with lung-check selfTest",
+      "files": [
+        "impl/Lung/StatePortDb.lean"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i15-jail-port-impl",
+      "title": "Lung in the cloud (I-15 S3): add thin I/O adapter impl/Lung/JailPort.lean over LungSpec.JailPort with lung-check selfTest",
+      "files": [
+        "impl/Lung/JailPort.lean"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i15-cloud-worker-broker-mint",
+      "title": "Lung in the cloud (I-15 S2/S3): wire per-run broker R2/ClickHouse mint and OpenRouter revoke lifecycle into cloud/worker/entrypoint.sh",
+      "files": [
+        "cloud/worker/entrypoint.sh",
+        "scripts/test_cloud_worker.sh"
+      ],
+      "deps": [],
+      "priority": 1
+    },
+    {
+      "slug": "i15-cloud-worker-container-env",
+      "title": "Lung in the cloud (I-15 S3): expose image_digest/lung_commit metadata and strip push/admin tokens in cloud/worker/src/index.ts",
+      "files": [
+        "cloud/worker/src/index.ts",
+        "cloud/worker/test/worker.test.ts"
+      ],
+      "deps": [],
+      "priority": 1
+    }
+  ]
+}
