@@ -14,9 +14,20 @@
 
   const SLOTS = ["Symptom", "Root Cause", "Action", "Prevention"] as const;
 
+  const isIncidentCase = $derived(label === "Self-Healing Case" || label === "Blocked Case");
+
   const caseSteps = $derived.by(() => {
     const stages = narrative.stages ?? [];
     if (stages.length === 0) return [];
+    if (!isIncidentCase) {
+      return stages.map((st) => ({
+        slot: st.stage,
+        tone: st.tone,
+        title: st.title || "—",
+        detail: st.detail ?? "",
+        rawStage: st.stage,
+      }));
+    }
     const bySlot = new Map<string, typeof stages[number]>();
     const unmatched: typeof stages = [];
     for (const st of stages) {
