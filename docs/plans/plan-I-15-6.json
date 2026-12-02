@@ -1,0 +1,59 @@
+{
+  "initiative_id": "58f61b21-6453-41c3-862c-1eebaeca5b73",
+  "initiative_slug": "I-15",
+  "assessment": {
+    "current_state": "Four of the five items from plan-I-15-5.json have landed on main: cloud-probe wired into impl/Lung/OnboardMain.lean + scripts/test_cloud_probe.sh (72d8e3b), impl/Lung/DeploymentPort.lean (a522924), impl/Lung/TenantPort.lean (0c20325), and two-phase Lung.CloudLander wired into impl/Lung/OrchestrateMain.lean + OrchestrateMainCheck.lean (ea51c8c); plus I-03 eliminated deciding mass in LandAuth, CloudLander, JailPort, and Python (d3eeefe, 4c3c6d7, 3f417a8, 1ede0a1). S0 cloud provisioning (D-CH1 ClickHouse user/sizing, D-CF1 Cloudflare account/token, D-SB1 Supabase ref, D-OR1 OpenRouter workspace/key, D-GH1 GitHub App on Loamis/loamis) remains owner-gated outside offline worker sandboxes. Five concrete offline-verifiable software gaps remain on main across S1-S4: (1) impl/Lung/StatePortDb.lean (carried forward from waves 2-5, still absent on main) does not yet exist as a thin Postgres I/O adapter over LungSpec.StatePort; (2) impl/Lung/OrchestrateMain.lean still holds cloudLanderConfigOfEnv (252 deciding nodes reported by ClosureGate in plan-I-03-22.json) instead of delegating to a proved helper in spec/LungSpec/OrchestrateMainRead.lean; (3) impl/Lung/TelemetryShip.lean / impl/Lung/TelemetryExe.lean do not yet expose a `trace` subcommand (`lung-telemetry trace <run_id>` / `lung-trace`) wiring Lung.FlightRead + Lung.EvidenceStore for S2 run reconstruction; (4) no thin I/O gateway adapter impl/Lung/GatewayPort.lean exists over the unwired spec/LungSpec/Gateway.lean spec (S4, decision 0038); and (5) no offline process-boundary test script scripts/test_cloud_lander.sh exercises lung-orchestrate's two-phase CloudLander mode end-to-end against a mock broker HTTP server and fake git/land-direct runner.",
+    "rationale": "While owner-gated S0 cloud provisioning (D-CH1, D-CF1, D-SB1, D-OR1, D-GH1) proceeds outside offline worker sandboxes, wave 6 of I-15 advances S1-S4 cloud-parity readiness in five small (~150-line), file-disjoint, offline-verifiable items that avoid all files touched by active waves (I-03, I-04, I-06, I-07, I-08, I-09, I-10, I-11, I-12, I-13, I-19, I-20, I-21), lakefile.lean, and .land/areas.json: (1) i15-state-port-db-impl: add thin Postgres I/O adapter impl/Lung/StatePortDb.lean over LungSpec.StatePort (using PoolQueue.Conn / psql runner seam, transaction-local RLS session context, StateVersion check, CAS fencing, and idempotency keys) with def selfTest : IO UInt32 over a mock psql runner; (2) i15-orchestrate-cloud-lander-spec: move cloudLanderConfigOfEnv pure env-parsing & config-assembly into spec/LungSpec/OrchestrateMainRead.lean (with theorems + non-vacuity witness) and switch impl/Lung/OrchestrateMain.lean to delegate to it, eliminating lung-orchestrate's remaining 252 deciding nodes; (3) i15-wire-flight-read-telemetry: add impl/Lung/TelemetryTrace.lean (`lung-telemetry trace` boundary wiring Lung.FlightRead + Lung.EvidenceStore for S2 run reconstruction & V1/V8 gap reporting) and dispatch `trace` in impl/Lung/TelemetryExe.lean with def selfTest : IO UInt32 (auto-registered in lung-check); (4) i15-gateway-port-impl: add thin I/O adapter impl/Lung/GatewayPort.lean over LungSpec.Gateway (inbound deduplication over seen-key store + outbound addressing resolution) with def selfTest : IO UInt32 (auto-registered in lung-check); and (5) i15-test-cloud-lander-boundary: add scripts/test_cloud_lander.sh testing lung-orchestrate in two-phase CloudLander mode against a mock broker HTTP server (local Python HTTP server on ephemeral port 0) and fake git/land-direct runner (verifying worker validation has no push token, push mints <=600s token, and broker failure blocks with noAccess without leaking secrets).",
+    "priorities": "P0: (1) i15-state-port-db-impl (thin StatePortDb Postgres adapter + lung-check selfTest over StatePort, carried forward from waves 2-5); (2) i15-orchestrate-cloud-lander-spec (move cloudLanderConfigOfEnv into LungSpec.OrchestrateMainRead to clear lung-orchestrate's remaining 252 deciding nodes). P1: (3) i15-wire-flight-read-telemetry (wire Lung.FlightRead + Lung.EvidenceStore into lung-telemetry trace via TelemetryTrace.lean + TelemetryExe.lean); (4) i15-gateway-port-impl (thin GatewayPort adapter + lung-check selfTest over LungSpec.Gateway); (5) i15-test-cloud-lander-boundary (offline process-boundary test scripts/test_cloud_lander.sh for two-phase CloudLander in lung-orchestrate).",
+    "risks": "Worker sandboxes are offline and cannot provision or probe live Supabase, ClickHouse Cloud, Cloudflare Secrets Store/R2, OpenRouter, or GitHub Apps (S0 owner gates D-CH1, D-CF1, D-SB1, D-OR1, D-GH1). All 5 items are strictly offline-verifiable via lake build, lung-check (auto-discovered via def selfTest : IO UInt32), ClosureGate, and scripts/test_cloud_lander.sh. None of the 5 items touch lakefile.lean, .land/areas.json, LandAuth.lean, CloudLander.lean, JailPort.lean, Python.lean, Onboard.lean, PoolQueue.lean, Steward.lean, JudgeReportMain.lean, ServeMain.lean, DispatchTick.lean, WorkMain.lean, or any file held by active waves."
+  },
+  "items": [
+    {
+      "slug": "i15-state-port-db-impl",
+      "title": "Lung in the cloud (I-15 S1): add thin Postgres I/O adapter impl/Lung/StatePortDb.lean over LungSpec.StatePort with lung-check selfTest",
+      "files": [
+        "impl/Lung/StatePortDb.lean"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i15-orchestrate-cloud-lander-spec",
+      "title": "Lung in the cloud (I-15 S3): move cloudLanderConfigOfEnv into LungSpec.OrchestrateMainRead and wire in OrchestrateMain.lean",
+      "files": [
+        "spec/LungSpec/OrchestrateMainRead.lean",
+        "impl/Lung/OrchestrateMain.lean"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i15-wire-flight-read-telemetry",
+      "title": "Lung in the cloud (I-15 S2): add impl/Lung/TelemetryTrace.lean (FlightRead + EvidenceStore) and wire `trace` in TelemetryExe.lean",
+      "files": [
+        "impl/Lung/TelemetryTrace.lean",
+        "impl/Lung/TelemetryExe.lean"
+      ],
+      "deps": [],
+      "priority": 1
+    },
+    {
+      "slug": "i15-gateway-port-impl",
+      "title": "Lung in the cloud (I-15 S4): add thin gateway adapter impl/Lung/GatewayPort.lean over LungSpec.Gateway with lung-check selfTest",
+      "files": [
+        "impl/Lung/GatewayPort.lean"
+      ],
+      "deps": [],
+      "priority": 1
+    },
+    {
+      "slug": "i15-test-cloud-lander-boundary",
+      "title": "Lung in the cloud (I-15 S3): add offline process-boundary test scripts/test_cloud_lander.sh for lung-orchestrate two-phase CloudLander",
+      "files": [
+        "scripts/test_cloud_lander.sh"
+      ],
+      "deps": [],
+      "priority": 1
+    }
+  ]
+}
