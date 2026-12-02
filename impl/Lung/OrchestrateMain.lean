@@ -36,51 +36,16 @@ def readJournalEntries (journal : String) (keyHome : Option String := none) : IO
 
 def nowMs : IO Nat := LungSpec.OrchestrateMainRead.timestampToMs <$> Std.Time.Timestamp.now
 
-/-- Resolve two-phase cloud lander configuration from a pure `String → Option String` env reader
-when `LUNG_BROKER_URL` and `LUNG_LAND_REPO` are both set and non-empty; otherwise `none`
-(local `OrchestrateLander`). Required alongside `LUNG_BROKER_URL` and `LUNG_LAND_REPO` in cloud mode:
-`LUNG_LAND_APP_ID`, `LUNG_LAND_INSTALLATION_ID`, `LUNG_LAND_PEM_REF`, `LUNG_LAND_BOT_IDENTITY`
-(plus optional `LUNG_PROJECT`, `LUNG_RUN_ID`, `LUNG_LAND_BOT_EMAIL`, `LUNG_LAND_TOKEN_ENV`,
-`LUNG_BROKER_TOKEN_ENV`). Empty/missing required app fields fail closed inside `CloudLander.pushPort`. -/
-def cloudLanderConfigOfEnv (getEnv : String → Option String) (sp : RunSpec) : Option Lung.CloudLander.Config :=
-  let envTrim (k : String) : String := ((getEnv k).getD "").trimAscii.toString
-  let brokerUrl := envTrim "LUNG_BROKER_URL"
-  let repo := envTrim "LUNG_LAND_REPO"
-  if brokerUrl.isEmpty || repo.isEmpty then
-    none
-  else
-    let projectRaw := envTrim "LUNG_PROJECT"
-    let runIdRaw := envTrim "LUNG_RUN_ID"
-    let tokEnvRaw := envTrim "LUNG_LAND_TOKEN_ENV"
-    let bearerEnvRaw := envTrim "LUNG_BROKER_TOKEN_ENV"
-    some
-      { appConfig :=
-          { appId          := envTrim "LUNG_LAND_APP_ID"
-          , installationId := envTrim "LUNG_LAND_INSTALLATION_ID"
-          , pemSecretRef   := envTrim "LUNG_LAND_PEM_REF"
-          , botIdentity    := envTrim "LUNG_LAND_BOT_IDENTITY"
-          , brokerEndpoint := brokerUrl }
-      , project      := if projectRaw.isEmpty then "default" else projectRaw
-      , runId        := if runIdRaw.isEmpty then sp.agent.taskId else runIdRaw
-      , repo         := repo
-      , botEmail     := envTrim "LUNG_LAND_BOT_EMAIL"
-      , command      := sp.lander
-      , tokenEnvVar  := if tokEnvRaw.isEmpty then "LUNG_LAND_TOKEN" else tokEnvRaw
-      , bearerEnvVar := if bearerEnvRaw.isEmpty then "LUNG_BROKER_TOKEN" else bearerEnvRaw }
+export LungSpec.OrchestrateMainRead (cloudLanderConfigOfEnv)
 
 /-- Resolve two-phase cloud lander configuration from the process environment (`IO.getEnv`). -/
 def cloudLanderConfigFromEnv (sp : RunSpec) : IO (Option Lung.CloudLander.Config) := do
-  let keys := #[
-    "LUNG_BROKER_URL", "LUNG_LAND_REPO", "LUNG_LAND_APP_ID", "LUNG_LAND_INSTALLATION_ID",
-    "LUNG_LAND_PEM_REF", "LUNG_LAND_BOT_IDENTITY", "LUNG_LAND_BOT_EMAIL",
-    "LUNG_PROJECT", "LUNG_RUN_ID", "LUNG_LAND_TOKEN_ENV", "LUNG_BROKER_TOKEN_ENV"
-  ]
   let mut pairs : Array (String × Option String) := #[]
-  for k in keys do
+  for k in LungSpec.OrchestrateMainRead.cloudLanderEnvKeys do
     pairs := pairs.push (k, ← IO.getEnv k)
   let lookup (k : String) : Option String :=
     (pairs.find? (·.1 == k)).bind (·.2)
-  pure (cloudLanderConfigOfEnv lookup sp)
+  pure (LungSpec.OrchestrateMainRead.cloudLanderConfigOfEnv lookup sp)
 
 /-- The ports of the first deployment (using two-phase `Lung.CloudLander` when `LUNG_BROKER_URL`
 and `LUNG_LAND_REPO` are configured, else `Lung.OrchestrateLander`). -/

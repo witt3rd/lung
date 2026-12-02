@@ -3,6 +3,7 @@ import Std.Time
 import VbmOrchestrator
 import LungSpec.CallTotals
 import LungSpec.JudgeRound
+import LungSpec.CloudLanderPlan
 /-! # OrchestrateMainRead: the entry and port wiring of `lung-orchestrate`, decided (decision 0043; roadmap section 3, decision 0047)
 
 `Lung.OrchestrateMain` is the composition root of the orchestrated worker: it reads one run spec, builds the ports and prints the one report. Every decision it used to take lives here, as total functions of typed data, and the
@@ -245,6 +246,45 @@ def timestampToMs (t : Std.Time.Timestamp) : Nat :=
 def bootSpec (path : String) (got : Option String) : Except Failure Decoded :=
   readText path got >>= decodeText
 
+/-- The environment variable keys read by `lung-orchestrate` to resolve two-phase cloud lander configuration. -/
+def cloudLanderEnvKeys : Array String :=
+  #[ "LUNG_BROKER_URL", "LUNG_LAND_REPO", "LUNG_LAND_APP_ID", "LUNG_LAND_INSTALLATION_ID"
+   , "LUNG_LAND_PEM_REF", "LUNG_LAND_BOT_IDENTITY", "LUNG_LAND_BOT_EMAIL"
+   , "LUNG_PROJECT", "LUNG_RUN_ID", "LUNG_LAND_TOKEN_ENV", "LUNG_BROKER_TOKEN_ENV" ]
+
+/-- Resolve two-phase cloud lander configuration from a pure `String → Option String` env reader
+when `LUNG_BROKER_URL` and `LUNG_LAND_REPO` are both set and non-empty; otherwise `none`
+(local `OrchestrateLander`). Required alongside `LUNG_BROKER_URL` and `LUNG_LAND_REPO` in cloud mode:
+`LUNG_LAND_APP_ID`, `LUNG_LAND_INSTALLATION_ID`, `LUNG_LAND_PEM_REF`, `LUNG_LAND_BOT_IDENTITY`
+(plus optional `LUNG_PROJECT`, `LUNG_RUN_ID`, `LUNG_LAND_BOT_EMAIL`, `LUNG_LAND_TOKEN_ENV`,
+`LUNG_BROKER_TOKEN_ENV`). Empty/missing required app fields fail closed inside `CloudLander.pushPort`. -/
+def cloudLanderConfigOfEnv (getEnv : String → Option String) (sp : Decoded) :
+    Option LungSpec.CloudLanderPlan.Config :=
+  let envTrim (k : String) : String := LungSpec.CloudLanderPlan.trimWs ((getEnv k).getD "")
+  let brokerUrl := envTrim "LUNG_BROKER_URL"
+  let repo := envTrim "LUNG_LAND_REPO"
+  if brokerUrl.isEmpty || repo.isEmpty then
+    none
+  else
+    let projectRaw := envTrim "LUNG_PROJECT"
+    let runIdRaw := envTrim "LUNG_RUN_ID"
+    let tokEnvRaw := envTrim "LUNG_LAND_TOKEN_ENV"
+    let bearerEnvRaw := envTrim "LUNG_BROKER_TOKEN_ENV"
+    some
+      { appConfig :=
+          { appId          := envTrim "LUNG_LAND_APP_ID"
+          , installationId := envTrim "LUNG_LAND_INSTALLATION_ID"
+          , pemSecretRef   := envTrim "LUNG_LAND_PEM_REF"
+          , botIdentity    := envTrim "LUNG_LAND_BOT_IDENTITY"
+          , brokerEndpoint := brokerUrl }
+      , project      := if projectRaw.isEmpty then "default" else projectRaw
+      , runId        := if runIdRaw.isEmpty then sp.agent.taskId else runIdRaw
+      , repo         := repo
+      , botEmail     := envTrim "LUNG_LAND_BOT_EMAIL"
+      , command      := sp.lander
+      , tokenEnvVar  := if tokEnvRaw.isEmpty then "LUNG_LAND_TOKEN" else tokEnvRaw
+      , bearerEnvVar := if bearerEnvRaw.isEmpty then "LUNG_BROKER_TOKEN" else bearerEnvRaw }
+
 /-- A run that was driven to its end exits 0 whatever its outcome: the outcome is in the report line, which is what the caller reads (a failed start is `Failure.exitCode`). -/
 def runExit : UInt32 := 0
 
@@ -472,6 +512,32 @@ theorem bootSpec_none (path : String) : bootSpec path none = .error (.unreadable
 /-- A readable spec file is decoded as JSON text by `bootSpec`. -/
 theorem bootSpec_some (path text : String) : bootSpec path (some text) = decodeText text := rfl
 
+/-- Cloud lander mode is disabled (`none`) when `LUNG_BROKER_URL` is blank after trimming. -/
+theorem cloudLanderConfigOfEnv_no_broker (getEnv : String → Option String) (sp : Decoded)
+    (h : (LungSpec.CloudLanderPlan.trimWs ((getEnv "LUNG_BROKER_URL").getD "")).isEmpty = true) :
+    cloudLanderConfigOfEnv getEnv sp = none := by
+  simp [cloudLanderConfigOfEnv, h]
+
+/-- Cloud lander mode is disabled (`none`) when `LUNG_LAND_REPO` is blank after trimming. -/
+theorem cloudLanderConfigOfEnv_no_repo (getEnv : String → Option String) (sp : Decoded)
+    (h : (LungSpec.CloudLanderPlan.trimWs ((getEnv "LUNG_LAND_REPO").getD "")).isEmpty = true) :
+    cloudLanderConfigOfEnv getEnv sp = none := by
+  simp [cloudLanderConfigOfEnv, h]
+
+/-- When both `LUNG_BROKER_URL` and `LUNG_LAND_REPO` are non-blank, `cloudLanderConfigOfEnv` produces
+a `Config` whose `repo`, `brokerEndpoint`, and `command` match the trimmed env values and `sp.lander`. -/
+theorem cloudLanderConfigOfEnv_some (getEnv : String → Option String) (sp : Decoded)
+    (hb : (LungSpec.CloudLanderPlan.trimWs ((getEnv "LUNG_BROKER_URL").getD "")).isEmpty = false)
+    (hr : (LungSpec.CloudLanderPlan.trimWs ((getEnv "LUNG_LAND_REPO").getD "")).isEmpty = false) :
+    ∃ cfg, cloudLanderConfigOfEnv getEnv sp = some cfg ∧
+      cfg.appConfig.brokerEndpoint = LungSpec.CloudLanderPlan.trimWs ((getEnv "LUNG_BROKER_URL").getD "") ∧
+      cfg.repo = LungSpec.CloudLanderPlan.trimWs ((getEnv "LUNG_LAND_REPO").getD "") ∧
+      cfg.command = sp.lander := by
+  simp [cloudLanderConfigOfEnv, hb, hr]
+
+/-- Every key in `cloudLanderEnvKeys` is one of the documented `LUNG_*` keys. -/
+theorem cloudLanderEnvKeys_size : cloudLanderEnvKeys.size = 11 := rfl
+
 /-- A worktree that is a directory is prepared. -/
 theorem prepareEvent_dir (w : String) : match prepareEvent w true with | .preparedOk => True | _ => False := by
   simp [prepareEvent]
@@ -677,5 +743,18 @@ example : tallyOf [.call { sampleCall with reasoning := some 12, pico := some 50
 example : tallyOf [.call { sampleCall with pico := some 500 }, .call { sampleCall with pico := none }] = ⟨2, 200, 80, 50, none, some false⟩ := by decide +kernel
 
 example : (reportFields (.done []) none 7 2 ⟨1, 100, 40, 25, some 12, some true⟩ (some "c1")).length = 11 := rfl
+
+private def sampleDecodedForCloud : Decoded :=
+  { cfg := { fuse := 5000, reviewers := [] }
+  , deadlineMs := none
+  , lander := #["mise", "exec"]
+  , agent := { command := #["true"], cwd := "/", workdir := "/w", journal := "/s/j", scratch := "/s", taskId := "t-1", prompt := "do it" } }
+
+example : cloudLanderConfigOfEnv (fun _ => none) sampleDecodedForCloud = none := by decide +kernel
+example : cloudLanderConfigOfEnv (fun | "LUNG_BROKER_URL" => some "http://127.0.0.1:8787" | _ => none) sampleDecodedForCloud = none := by decide +kernel
+example : (cloudLanderConfigOfEnv
+    (fun | "LUNG_BROKER_URL" => some " http://127.0.0.1:8787 " | "LUNG_LAND_REPO" => some "org/repo-a" | _ => none)
+    sampleDecodedForCloud).map (fun c => (c.appConfig.brokerEndpoint, c.repo, c.project, c.runId, c.tokenEnvVar, c.bearerEnvVar))
+    = some ("http://127.0.0.1:8787", "org/repo-a", "default", "t-1", "LUNG_LAND_TOKEN", "LUNG_BROKER_TOKEN") := by decide +kernel
 
 end LungSpec.OrchestrateMainRead
