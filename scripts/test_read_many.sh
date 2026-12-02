@@ -57,8 +57,8 @@ check("an explicit limit is honoured", len(strike("read(%r, 3, 2)" % str(long)).
 back = strike("recall(9)")
 check("a stored text comes back whole", [back.count("\n"), "  2500\tH2500" in back], [2499, True])
 # the text the model reads names the helpers it has: read_many is announced, and no helper of it is announced with a page limit the code does not
-# have (impl/Lung/Native.lean's tool declaration and spec/LungSpec/Preamble.lean's system text)
-for src, in [("impl/Lung/Native.lean",), ("spec/LungSpec/Preamble.lean",)]:
+# have (spec/LungSpec/NativeTools.lean's tool declaration and spec/LungSpec/Preamble.lean's system text)
+for src, in [("spec/LungSpec/NativeTools.lean",), ("spec/LungSpec/Preamble.lean",)]:
     text = Path(src).read_text()
     check("%s announces read_many" % src, "read_many(items)" in text, True)
     check("%s announces no page limit" % src, ("limit=2000" in text, "limit=None" in text), (False, True))
