@@ -49,24 +49,36 @@ export function formatCompletionSummary(split: ItemsCompletionSplit | null | und
   return `${landed} landed / ${remaining} remaining`;
 }
 
-/** Format initiative next_step for display; never surface raw static "plan_items" when real state is known. */
-export function formatNextStep(nextStep: string | null | undefined): string {
+export type NextStepBadgeTone = "insight" | "running" | "cost" | "progress" | "";
+
+export interface NextStepBadge {
+  label: string;
+  tone: NextStepBadgeTone;
+}
+
+/** Map the closed NextStep enum to a human-readable label and semantic badge tone (never raw snake_case constants). */
+export function nextStepBadge(nextStep: string | null | undefined): NextStepBadge | null {
   const s = (nextStep ?? "").trim();
-  if (!s || s === "none") return "";
+  if (!s || s === "none") return null;
   switch (s) {
     case "plan_items":
-      return "plan items";
+      return { label: "Needs plan", tone: "insight" };
     case "dispatch_ready":
-      return "dispatch ready";
-    case "wait_for_ask":
-      return "wait for decision";
-    case "wait_for_upstream":
-      return "wait for upstream";
+      return { label: "Queued to run", tone: "running" };
     case "verify_outcome":
-      return "verify outcome";
+      return { label: "In flight", tone: "running" };
+    case "wait_for_ask":
+      return { label: "Needs decision", tone: "cost" };
+    case "wait_for_upstream":
+      return { label: "Waiting upstream", tone: "cost" };
     case "close":
-      return "ready to close";
+      return { label: "Ready to close", tone: "progress" };
     default:
-      return s.replace(/_/g, " ");
+      return { label: s.replace(/_/g, " "), tone: "" };
   }
+}
+
+/** Format initiative next_step as a plain human label. */
+export function formatNextStep(nextStep: string | null | undefined): string {
+  return nextStepBadge(nextStep)?.label ?? "";
 }

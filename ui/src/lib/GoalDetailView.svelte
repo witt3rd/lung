@@ -13,7 +13,7 @@
   import DecisionDrawer from "./DecisionDrawer.svelte";
   import IncidentDrawer from "./IncidentDrawer.svelte";
   import { shortTaskTitle } from "./taskTitle";
-  import { completionPct, formatCompletionSummary, formatKrTarget, formatKrValue, formatNextStep, krStatusClass } from "./okr";
+  import { completionPct, formatCompletionSummary, formatKrTarget, formatKrValue, krStatusClass, nextStepBadge } from "./okr";
 
   let {
     client,
@@ -200,7 +200,7 @@
         <ul class="detail-list">
           {#each detail.initiatives as ini (ini.initiative_id)}
             {@const iniDonePct = completionPct(ini.items_split)}
-            {@const nextLabel = formatNextStep(ini.next_step)}
+            {@const nextBadge = nextStepBadge(ini.next_step)}
             <li>
               <button type="button" class="detail-row" onclick={() => openInitiative(ini)}>
                 <div class="row-left">
@@ -217,8 +217,8 @@
                   </div>
                 </div>
                 <div class="row-right muted">
-                  {#if nextLabel}
-                    <span>Next: <strong class="next-val">{nextLabel}</strong></span>
+                  {#if nextBadge}
+                    <span class="badge {nextBadge.tone}">{nextBadge.label}</span>
                   {/if}
                   {#if ini.waiting_on_kind && ini.waiting_on_kind !== "none"}
                     <span class="badge warn">waiting: {ini.waiting_on_kind}</span>

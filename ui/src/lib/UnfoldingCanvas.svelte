@@ -40,7 +40,7 @@
   import MapRelView from "./MapRelView.svelte";
   import WorkerTailViewer from "./WorkerTailViewer.svelte";
   import { shortTaskTitle } from "./taskTitle";
-  import { completionPct, formatCompletionSummary, formatKrTarget, formatKrValue, formatNextStep, krStatusClass } from "./okr";
+  import { completionPct, formatCompletionSummary, formatKrTarget, formatKrValue, krStatusClass, nextStepBadge } from "./okr";
 
   export type ZoomLevel = "portfolio" | "project" | "initiative" | "work-unit";
   export type UtilitySection =
@@ -782,7 +782,7 @@
                 <div class="okr-children">
                   {#each g.initiatives.items as ini (ini.initiative_id)}
                     {@const iniPct = completionPct(ini.items_split)}
-                    {@const nextLabel = formatNextStep(ini.next_step)}
+                    {@const nextBadge = nextStepBadge(ini.next_step)}
                     <button
                       type="button"
                       class="okr-ini-chip"
@@ -810,8 +810,8 @@
                         </span>
                         <span class="okr-ini-meta muted">
                           <span class="mono">{formatCompletionSummary(ini.items_split)}</span>
-                          {#if nextLabel}
-                            <span>· next: {nextLabel}</span>
+                          {#if nextBadge}
+                            <span class="badge {nextBadge.tone}">{nextBadge.label}</span>
                           {/if}
                         </span>
                         <span class="okr-ini-bar" aria-hidden="true">

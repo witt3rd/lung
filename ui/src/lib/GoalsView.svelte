@@ -9,6 +9,7 @@
     type InitiativeRow,
   } from "./gateway";
   import InitiativeDrawer from "./InitiativeDrawer.svelte";
+  import { formatNextStep } from "./okr";
   import DecisionDrawer from "./DecisionDrawer.svelte";
   import IncidentDrawer from "./IncidentDrawer.svelte";
 
@@ -376,7 +377,7 @@
                     type="button"
                     class="ini-chip"
                     onclick={() => openInitiative(goal.slug, ini)}
-                    title={ini.next_step ? `${ini.title} — Next: ${ini.next_step}` : ini.title}
+                    title={formatNextStep(ini.next_step) ? `${ini.title} — ${formatNextStep(ini.next_step)}` : ini.title}
                   >
                     <span class="badge {iniBadgeClass(ini.status)}">{ini.status}</span>
                     <span class="ini-chip-title">{ini.title}</span>

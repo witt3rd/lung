@@ -8,6 +8,7 @@
     type InitiativeRow,
   } from "./gateway";
   import Markdown from "./Markdown.svelte";
+  import { nextStepBadge } from "./okr";
 
   let {
     client,
@@ -146,7 +147,14 @@
             <dt>Status</dt>
             <dd>{detail.initiative.status}</dd>
             <dt>Next step</dt>
-            <dd><Markdown text={detail.initiative.next_step || "—"} /></dd>
+            <dd>
+              {#if nextStepBadge(detail.initiative.next_step)}
+                {@const nb = nextStepBadge(detail.initiative.next_step)!}
+                <span class="badge {nb.tone}">{nb.label}</span>
+              {:else}
+                <span class="muted">—</span>
+              {/if}
+            </dd>
             {#if detail.initiative.next_step_note}
               <dt>Note</dt>
               <dd><Markdown text={detail.initiative.next_step_note} /></dd>
