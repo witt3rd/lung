@@ -7,6 +7,7 @@ import LungSpec.QueueCli
 import LungSpec.Requeue
 import LungSpec.WorkItem
 import LungSpec.StewardAskPersist
+import LungSpec.BlockedDigestSteward
 /-! # LungSpec.StewardRun: `lung-steward` shadow-mode program (self-governance slice 0, part 7)
 
 Pure program over typed `Ports m` for the project steward in **shadow mode**:
@@ -29,7 +30,7 @@ Proved, each beside a non-vacuity witness:
 * `shadow_writes_proposals_and_report_on_change`: when something changed, proposals, report, and owner inbox message are written.
 -/
 namespace LungSpec.StewardRun
-open LeanJson.Compat LungSpec.PlanState LungSpec.RegisterView LungSpec.StewardWakes LungSpec.StewardShadow
+open LeanJson.Compat LungSpec.PlanState LungSpec.RegisterView LungSpec.StewardWakes LungSpec.StewardShadow LungSpec.BlockedDigestSteward
 
 /-- How the wake payload is supplied on the command line. -/
 inductive WakeSource where
@@ -51,6 +52,69 @@ def parseStewardArgsMode : List String → Except String (WakeSource × StewardW
 
 def parseStewardArgs (args : List String) : Except String WakeSource :=
   (parseStewardArgsMode args).map (·.1)
+
+/-- CLI arguments for `lung-steward blocked-digest` (`BlockedDigestPort.runWake`). -/
+structure BlockedDigestArgs where
+  projectId : String
+  stewardIdentityId : String
+  recipient : String
+  targetInbox : String
+  poolQueue : String := "pool"
+  requeue : Bool := false
+  deriving DecidableEq, Repr
+
+private def parseBlockedDigestLoop (projectId stewardId recipient targetInbox poolQueue : String)
+    (requeue : Bool) : List String → Except String BlockedDigestArgs
+  | [] =>
+    if projectId.isEmpty then .error "blocked-digest: --project-id is required"
+    else if stewardId.isEmpty then .error "blocked-digest: --steward-id is required"
+    else if recipient.isEmpty then .error "blocked-digest: --recipient is required"
+    else if targetInbox.isEmpty then .error "blocked-digest: --target-inbox is required"
+    else .ok { projectId, stewardIdentityId := stewardId, recipient, targetInbox, poolQueue, requeue }
+  | "--project-id" :: v :: rest => parseBlockedDigestLoop v stewardId recipient targetInbox poolQueue requeue rest
+  | "--steward-id" :: v :: rest => parseBlockedDigestLoop projectId v recipient targetInbox poolQueue requeue rest
+  | "--recipient" :: v :: rest => parseBlockedDigestLoop projectId stewardId v targetInbox poolQueue requeue rest
+  | "--target-inbox" :: v :: rest => parseBlockedDigestLoop projectId stewardId recipient v poolQueue requeue rest
+  | "--pool-queue" :: v :: rest => parseBlockedDigestLoop projectId stewardId recipient targetInbox v requeue rest
+  | "--requeue" :: rest => parseBlockedDigestLoop projectId stewardId recipient targetInbox poolQueue true rest
+  | arg :: _ => .error s!"blocked-digest: unknown or incomplete argument '{arg}'"
+
+def parseBlockedDigestArgs (args : List String) : Except String BlockedDigestArgs :=
+  parseBlockedDigestLoop "" "" "" "" "pool" false args
+
+/-- Top-level `lung-steward` command: either handle an incoming wake or emit a `blocked_digest_wake`. -/
+inductive StewardCommand where
+  | wake (source : WakeSource) (mode : StewardWakes.Mode)
+  | blockedDigest (cfg : BlockedDigestArgs)
+  deriving DecidableEq, Repr
+
+def parseStewardCommand : List String → Except String StewardCommand
+  | "blocked-digest" :: rest => .blockedDigest <$> parseBlockedDigestArgs rest
+  | args => (fun (src, mode) => .wake src mode) <$> parseStewardArgsMode args
+
+/-- Run `main` logic over typed ports (`readFile`, `readStdin`, `runBlockedDigest`, `runWake`),
+    so `Lung.Steward.main` carries zero deciding glue. -/
+def runMainM {m : Type → Type} [Monad m]
+    (args : List String)
+    (readFile : String → m (Except String String))
+    (readStdin : m String)
+    (runBlockedDigest : BlockedDigestArgs → m UInt32)
+    (runWake : String → StewardWakes.Mode → m UInt32)
+    (errLine : String → m Unit) : m UInt32 := do
+  let cmd ← match parseStewardCommand args with
+    | .ok c => pure c
+    | .error msg => do errLine s!"lung-steward: {msg}"; return 2
+  match cmd with
+  | .blockedDigest cfg => runBlockedDigest cfg
+  | .wake src mode =>
+    let wakeRaw ← match src with
+      | .file p =>
+        match ← readFile p with
+        | .ok s => pure s
+        | .error msg => do errLine s!"lung-steward: {msg}"; return 2
+      | .json r => pure r
+      | .stdin => readStdin
+    runWake wakeRaw mode
 
 def readWakeM {m : Type → Type} [Monad m] (args : List String)
     (readFile : String → m (Except String String)) (readStdin : m String) :
@@ -1059,8 +1123,152 @@ def recordLandedDeliverables {m : Type → Type} [Monad m] (p : Ports m) (wi : W
     else
       recordLandedDeliverables p wi items allLanded outcomeJsons rest recorded
 
-/-- Run one steward wake (default `.live`; `.shadow` writes proposals only). -/
-def run {m : Type → Type} [Monad m] (p : Ports m) (wakeRaw : String) (mode : StewardWakes.Mode := .live) : m Nat := do
+/-- Map `BlockedDigestSteward.DecodeError` to a human-readable refusal message. -/
+def blockedDigestErrorMsg : BlockedDigestSteward.DecodeError → String
+  | .notBlockedDigestWake => "not a blocked_digest_wake"
+  | .invalidHeader => "blocked_digest_wake: invalid header"
+  | .emptyRecipient => "blocked_digest_wake: recipient must be non-empty"
+
+/-- Execute `BlockedDigestSteward.DigestEffect`s sequentially via `Ports m` (never submits to `pool`,
+    never emits another `blocked_digest_wake`, and never chains `replyTo`). -/
+def performDigestEffects {m : Type → Type} [Monad m] (p : Ports m)
+    (wi : WakeInput) (nowIso : String) (mode : StewardWakes.Mode) :
+    List BlockedDigestSteward.DigestEffect → Bool → Bool → m (Except (String × Nat) (Bool × Bool))
+  | [], notified, successorPosted => pure (.ok (notified, successorPosted))
+  | .recordDigestNotice hdr _ :: rest, notified, successorPosted => do
+    match mode with
+    | .shadow =>
+      let prop : ShadowProposal := {
+        proposalId := uuidFromTag s!"proposal:{wi.projectId}:{hdr.id}:digest"
+        projectId := wi.projectId
+        stewardIdentityId := wi.stewardIdentityId
+        wakeId := hdr.id
+        wakeKind := .outcomeWake
+        actionKind := .alert
+        proposedAction := encodeAction (.alert "blocked_digest")
+        planFacts := Json.mkObj [("blocked_count", toJson hdr.blockedCount), ("exhausted_count", toJson hdr.exhaustedCount)]
+        queueFacts := Json.mkObj [("landed", toJson hdr.landed), ("other", toJson hdr.other), ("skipped", toJson hdr.skipped)]
+        proposedAt := nowIso
+      }
+      match ← p.writeProposal prop with
+      | .ok () => performDigestEffects p wi nowIso mode rest notified successorPosted
+      | .error msg => pure (.error (s!"lung-steward: writeProposal: {msg}", QueueCli.exitRefused))
+    | .live =>
+      let body := Json.mkObj [
+        ("kind", .str "blocked_digest_notice"),
+        ("wake_id", .str hdr.id),
+        ("project_id", .str wi.projectId),
+        ("recipient", .str hdr.recipient),
+        ("blocked_count", toJson hdr.blockedCount),
+        ("exhausted_count", toJson hdr.exhaustedCount),
+        ("landed", toJson hdr.landed),
+        ("other", toJson hdr.other),
+        ("skipped", toJson hdr.skipped),
+        ("summary", .str hdr.reportText)
+      ]
+      let rep : StewardReportRow := {
+        reportId := uuidFromTag s!"report:{wi.projectId}:{hdr.id}"
+        projectId := wi.projectId
+        stewardIdentityId := wi.stewardIdentityId
+        recipient := hdr.recipient
+        reportBody := body
+        summaryText := if hdr.reportText.isEmpty then "blocked digest: empty" else hdr.reportText
+        narrativeMd := ""
+        cursorOutcomeAtUs := hdr.toCursor.1
+        cursorOutcomeMsgId := hdr.toCursor.2
+        reportedAt := nowIso
+      }
+      match ← p.writeReport rep with
+      | .ok () => performDigestEffects p wi nowIso mode rest notified successorPosted
+      | .error msg => pure (.error (s!"lung-steward: writeReport: {msg}", QueueCli.exitRefused))
+  | .notifyRecipient recipient reportText _ :: rest, _, successorPosted => do
+    let msgJson := Json.mkObj [
+      ("kind", .str "blocked_digest_notice"),
+      ("to", .str recipient),
+      ("project_id", .str wi.projectId),
+      ("summary", .str reportText)
+    ]
+    match ← p.sendInbox wi.ownerInbox s!"blocked-digest-notice:{wi.projectId}:{wi.wake.idempotencyKey}" msgJson.compress 0 with
+    | .ok _ => performDigestEffects p wi nowIso mode rest true successorPosted
+    | .error e => pure (.error (e.message, e.exit))
+  | .postDelayedTimer nextW delay :: rest, notified, _ => do
+    let wJson := encodeWake wi nextW
+    match ← p.sendInbox wi.stewardInbox nextW.idempotencyKey wJson.compress delay with
+    | .ok _ => performDigestEffects p wi nowIso mode rest notified true
+    | .error e => pure (.error (e.message, e.exit))
+
+/-- Handle an incoming `blocked_digest_wake` JSON message using `BlockedDigestSteward.handleBlockedDigestWake`
+    (deduplicated against `seenWakes` by `WakeHeader.id`, non-chaining, and non-looping). -/
+def runBlockedDigestWake {m : Type → Type} [Monad m] (p : Ports m) (j : Json)
+    (hdr : BlockedDigestWake.WakeHeader) (mode : StewardWakes.Mode := .live) : m Nat := do
+  let projectId := strOr j "project_id" (uuidFromTag s!"project:{hdr.recipient}")
+  let tenantId := strOr j "tenant_id" (uuidFromTag "tenant:default")
+  let stewardIdentityId := strOr j "steward_identity_id" (uuidFromTag s!"steward:{projectId}:{hdr.recipient}")
+  let stewardInbox := strOr j "steward_inbox" s!"inbox_{hdr.recipient}"
+  let ownerInbox := strOr j "owner_inbox" "inbox_owner"
+  let poolQueue := strOr j "pool_queue" "pool"
+  let period := natOr j "period" 0
+  let deliberateQuiet := boolOr j "deliberate_quiet" false
+  let seenWakes ← match ← p.querySeenWakes projectId with
+    | .ok ls => pure ls
+    | .error e => do p.errLine e.message; return e.exit
+  let nowSec := (← p.nowMs) / 1000
+  let nowIso := isoNow nowSec
+  let ctx : BlockedDigestSteward.WakeContext := {
+    mode := mode
+    period := period
+    now := nowSec
+    deliberateQuiet := deliberateQuiet
+  }
+  let (seenAfter, effs) ← match BlockedDigestSteward.handleBlockedDigestWake ctx seenWakes j with
+    | .error err => do p.errLine s!"lung-steward: {blockedDigestErrorMsg err}"; return QueueCli.exitRefused
+    | .ok res => pure res
+  let wi : WakeInput := {
+    wake := .timerWake hdr.recipient period 0
+    projectId := projectId
+    tenantId := tenantId
+    stewardIdentityId := stewardIdentityId
+    stewardInbox := stewardInbox
+    ownerInbox := ownerInbox
+    recipient := hdr.recipient
+    poolQueue := poolQueue
+    period := period
+    freeSlots := none
+    deliberateQuiet := deliberateQuiet
+    budget := none
+    stallWindow := 0
+    floors := []
+    readings := []
+  }
+  let (notified, successorPosted) ← match ← performDigestEffects p wi nowIso mode effs false false with
+    | .error (msg, code) => do p.errLine msg; return code
+    | .ok res => pure res
+  let duplicate := effs.isEmpty
+  if !duplicate then
+    let statusKey := s!"blocked_digest|blocked={hdr.blockedCount}|exhausted={hdr.exhaustedCount}"
+    match ← p.saveCursor projectId stewardIdentityId hdr.toCursor.1 hdr.toCursor.2 statusKey with
+    | .ok () => pure ()
+    | .error e => do p.errLine e.message; return e.exit
+  let modeStr := match mode with | .shadow => "shadow" | .live => "live"
+  let outJson := Json.mkObj [
+    ("mode", .str modeStr),
+    ("kind", .str BlockedDigestWake.wakeKind),
+    ("wake_id", .str hdr.id),
+    ("recipient", .str hdr.recipient),
+    ("blocked_count", toJson hdr.blockedCount),
+    ("exhausted_count", toJson hdr.exhaustedCount),
+    ("duplicate", toJson duplicate),
+    ("notified", toJson notified),
+    ("successor_posted", toJson successorPosted),
+    ("seen_count", toJson seenAfter.length)
+  ]
+  p.out outJson.compress
+  pure QueueCli.exitOk
+
+/-- Run one steward wake (default `.live`; `.shadow` writes proposals only).
+    Dispatches `blocked_digest_wake` messages through `BlockedDigestSteward.decodeBlockedDigestWake`
+    and `handleBlockedDigestWake` before standard `WakeMessage` decoding. -/
+def runWakeJson {m : Type → Type} [Monad m] (p : Ports m) (wakeRaw : String) (mode : StewardWakes.Mode := .live) : m Nat := do
   let wi ← match decodeWakeInput wakeRaw with
     | .ok w => pure w
     | .error msg => do p.errLine s!"lung-steward: {msg}"; return QueueCli.exitRefused
@@ -1259,6 +1467,22 @@ def run {m : Type → Type} [Monad m] (p : Ports m) (wakeRaw : String) (mode : S
   p.out outJson.compress
   pure QueueCli.exitOk
 
+/-- Run one steward wake (default `.live`; `.shadow` writes proposals only).
+    Dispatches `blocked_digest_wake` messages through `BlockedDigestSteward.decodeBlockedDigestWake`
+    and `handleBlockedDigestWake` before standard `WakeMessage` decoding. -/
+def run {m : Type → Type} [Monad m] (p : Ports m) (wakeRaw : String) (mode : StewardWakes.Mode := .live) : m Nat := do
+  match Json.parse wakeRaw with
+  | .ok j =>
+    if BlockedDigestWake.isBlockedDigestWake j then
+      match BlockedDigestSteward.decodeBlockedDigestWake j with
+      | .ok hdr => runBlockedDigestWake p j hdr mode
+      | .error err => do
+        p.errLine s!"lung-steward: {blockedDigestErrorMsg err}"
+        pure QueueCli.exitRefused
+    else
+      runWakeJson p wakeRaw mode
+  | .error _ => runWakeJson p wakeRaw mode
+
 /-! ## Theorems & Non-vacuity witnesses -/
 
 inductive Seen where
@@ -1326,8 +1550,8 @@ def tracePorts (goalsRes : Except QueueCli.Err (List String) := .ok [])
 /-- Unreachable store on `queryGoals` fails closed with `e.exit` and writes nothing. -/
 theorem shadow_unreachable_fails_closed (e : QueueCli.Err) (raw : String) (wi : WakeInput)
     (hdec : decodeWakeInput raw = .ok wi) :
-    (run (tracePorts (.error e)) raw).run [] = (e.exit, [.queryGoals, .errLine e.message]) := by
-  simp [run, hdec, tracePorts, StateT.run, bind, pure, StateT.bind, StateT.pure, modify, modifyGet, MonadStateOf.modifyGet, StateT.modifyGet]
+    (runWakeJson (tracePorts (.error e)) raw).run [] = (e.exit, [.queryGoals, .errLine e.message]) := by
+  simp [runWakeJson, hdec, tracePorts, StateT.run, bind, pure, StateT.bind, StateT.pure, modify, modifyGet, MonadStateOf.modifyGet, StateT.modifyGet]
 
 def sampleWakeJson : String :=
   "{\"kind\":\"outcome_wake\",\"steward\":\"steward_lung\",\"project_id\":\"00000000-0000-7000-8000-000000000001\",\"item_id\":\"i0\",\"gen\":1,\"outcome_kind\":\"landed\",\"at_us\":100,\"period\":60,\"free_slots\":2,\"budget_amount_pico\":1000,\"budget_window_s\":60}"
@@ -1354,6 +1578,64 @@ def sampleWakeInput : WakeInput :=
   , stallWindow := 0
   , floors := []
   , readings := [] }
+
+/-- Theorem: `run` dispatches a valid `blocked_digest_wake` JSON idempotently (first arrival writes report,
+    notifies `ownerInbox`, saves cursor; second arrival with `hdr.id ∈ seen` is a duplicate with no writes). -/
+theorem run_blocked_digest_idempotent (raw : String) (j : Json) (hdr : BlockedDigestWake.WakeHeader)
+    (hparse : Json.parse raw = .ok j)
+    (hkind : BlockedDigestWake.isBlockedDigestWake j = true)
+    (hdec : BlockedDigestSteward.decodeBlockedDigestWake j = .ok hdr) :
+    (run (tracePorts (seenRes := .ok [hdr.id])) raw).run [] =
+      (QueueCli.exitOk,
+        [ Seen.querySeenWakes
+        , Seen.out (Json.mkObj [
+            ("mode", .str "live"),
+            ("kind", .str BlockedDigestWake.wakeKind),
+            ("wake_id", .str hdr.id),
+            ("recipient", .str hdr.recipient),
+            ("blocked_count", toJson hdr.blockedCount),
+            ("exhausted_count", toJson hdr.exhaustedCount),
+            ("duplicate", toJson true),
+            ("notified", toJson false),
+            ("successor_posted", toJson false),
+            ("seen_count", toJson 1)
+          ]).compress
+        ]) := by
+  have hhandle : ∀ ctx, BlockedDigestSteward.handleBlockedDigestWake ctx [hdr.id] j = .ok ([hdr.id], []) := by
+    intro ctx
+    simp [BlockedDigestSteward.handleBlockedDigestWake, hdec]
+  simp [run, hparse, hkind, hdec, runBlockedDigestWake, tracePorts]
+  rw [hhandle]
+  simp only [performDigestEffects, StateT.run, Functor.map, bind, StateT.bind, pure, StateT.pure,
+    modify, modifyGet, MonadStateOf.modifyGet, List.isEmpty_nil, List.length_singleton]
+  rfl
+
+/- Non-vacuity witness (`Json.parse` is well-founded so `#guard` runs the compiled path):
+   `run` handles a fresh `blocked_digest_wake` (writes report, notifies owner, saves cursor,
+   never calls `sendPool`), deduplicates on replay, and refuses an empty-recipient `blocked_digest_wake`. -/
+#guard
+  let w := BlockedDigestSteward.sampleWake
+  let raw := (BlockedDigestWake.encodeWake w).compress
+  let resFresh := (run (tracePorts) raw).run []
+  let resDup := (run (tracePorts (seenRes := .ok [w.idempotencyKey])) raw).run []
+  let badRaw := (BlockedDigestWake.encodeWake { recipient := "", notice := BlockedDigestSteward.sampleNotice }).compress
+  let resBad := (run (tracePorts) badRaw).run []
+  resFresh.1 == QueueCli.exitOk &&
+  resFresh.2.contains (Seen.writeReport "steward:proj") &&
+  resFresh.2.contains (Seen.sendInbox "inbox_owner" s!"blocked-digest-notice:{uuidFromTag "project:steward:proj"}:timer:steward:proj:0:0" 0) &&
+  resFresh.2.contains Seen.saveCursor &&
+  resFresh.2.all (fun s => match s with | .sendPool _ _ => false | _ => true) &&
+  resDup.1 == QueueCli.exitOk &&
+  !resDup.2.contains (Seen.writeReport "steward:proj") &&
+  resBad.1 == QueueCli.exitRefused
+
+/-- Witness: `parseStewardCommand` parses `blocked-digest` subcommand and `wake` options, and refuses missing required flags. -/
+theorem witness_parseStewardCommand :
+    parseStewardCommand ["blocked-digest", "--project-id", "p1", "--steward-id", "s1", "--recipient", "steward:p1", "--target-inbox", "inbox_s1", "--requeue"] =
+      .ok (.blockedDigest { projectId := "p1", stewardIdentityId := "s1", recipient := "steward:p1", targetInbox := "inbox_s1", poolQueue := "pool", requeue := true }) ∧
+    (parseStewardCommand ["blocked-digest", "--project-id", "p1"]).isOk = false ∧
+    parseStewardCommand ["--shadow", "--wake-file", "/tmp/w.json"] = .ok (.wake (.file "/tmp/w.json") .shadow) := by
+  decide +kernel
 
 /-- Witness: `decodeWakeInputJson` decodes `outcome_wake` and `timer_wake` cleanly, and refuses `{}`. -/
 theorem witness_decode_wake :

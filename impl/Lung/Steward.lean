@@ -1,3 +1,4 @@
+import Lung.BlockedDigestPort
 import Lung.PoolQueue
 import Lung.StewardShadow
 import LungSpec.StewardRun
@@ -96,7 +97,10 @@ def ports (c : Conn) (profJson : LeanJson.Compat.Json := .null) (home : String :
     | .error e => pure (.error e)
     | .ok out => pure (.ok (LungSpec.QueueCli.rows out).head?)
   querySeenWakes pid := queryRows c
-    "select distinct wake_id from lung.steward_shadow_proposals where project_id = :'project_id'::uuid"
+    ("select distinct wake_id from lung.steward_shadow_proposals where project_id = :'project_id'::uuid " ++
+     "union all " ++
+     "select distinct (report_body->>'wake_id') from lung.steward_reports " ++
+     "where project_id = :'project_id'::uuid and coalesce(report_body->>'wake_id', '') <> ''")
     [("project_id", pid)]
   queryProjectBudget pid := do
     let sql :=
@@ -214,10 +218,39 @@ private def readFileE (path : String) : IO (Except String String) := do
   try pure (.ok (← IO.FS.readFile path))
   catch e => pure (.error s!"cannot read wake file {path}: {e}")
 
+private def runBlockedDigestCmd (c : Conn) (cfg : BlockedDigestArgs) : IO UInt32 := do
+  let portCfg : Lung.BlockedDigestPort.Config := {
+    projectId := cfg.projectId
+    stewardIdentityId := cfg.stewardIdentityId
+    recipient := cfg.recipient
+    targetInbox := cfg.targetInbox
+    poolQueue := cfg.poolQueue
+    requeue := cfg.requeue
+  }
+  match ← Lung.BlockedDigestPort.runWake c portCfg with
+  | .error e =>
+    IO.eprintln e.message
+    pure e.exit.toUInt32
+  | .ok (.quiet (atUs, msgId)) =>
+    IO.println (LeanJson.Compat.Json.mkObj [
+      ("status", .str "quiet"),
+      ("at_us", LeanJson.Compat.toJson atUs),
+      ("msg_id", LeanJson.Compat.toJson msgId)
+    ]).compress
+    pure 0
+  | .ok (.woken wake (atUs, msgId) sentId) =>
+    IO.println (LeanJson.Compat.Json.mkObj [
+      ("status", .str "woken"),
+      ("idempotency_key", .str wake.idempotencyKey),
+      ("next_at_us", LeanJson.Compat.toJson atUs),
+      ("next_msg_id", LeanJson.Compat.toJson msgId),
+      ("sent_msg_id", LeanJson.Compat.toJson sentId),
+      ("blocked_count", LeanJson.Compat.toJson wake.notice.blocked.length),
+      ("exhausted_count", LeanJson.Compat.toJson wake.notice.exhausted.length)
+    ]).compress
+    pure 0
+
 def main (args : List String) : IO UInt32 := do
-  let (wakeRaw, mode) ← match ← readWakeM args readFileE (do (← IO.getStdin).readToEnd) with
-    | .ok r => pure r
-    | .error msg => do IO.eprintln s!"lung-steward: {msg}"; return 2
   let home := LungSpec.ServeRun.homeOf (LungSpec.QueueCli.nonEmpty (← IO.getEnv "LUNG_HOME")) (← IO.getEnv "HOME")
   let profPath := LungSpec.QueueConn.profilePathOf (← IO.getEnv "LUNG_HOST_PROFILE") home
   let profText ← (try IO.FS.readFile profPath catch _ => pure "")
@@ -225,6 +258,9 @@ def main (args : List String) : IO UInt32 := do
   let conn ← match ← connFromHost with
     | .ok c => pure c
     | .error why => do IO.eprintln s!"lung-steward: {why}"; return 2
-  pure (← run (ports conn profJson home) wakeRaw mode).toUInt32
+  runMainM args readFileE (do (← IO.getStdin).readToEnd)
+    (runBlockedDigestCmd conn)
+    (fun wakeRaw mode => do pure (← run (ports conn profJson home) wakeRaw mode).toUInt32)
+    IO.eprintln
 
 end Lung.Steward
