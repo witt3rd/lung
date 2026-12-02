@@ -1,0 +1,41 @@
+{
+  "initiative_id": "585392d4-3e27-4562-8eee-62faa4425f54",
+  "initiative_slug": "I-19",
+  "assessment": {
+    "current_state": "Housekeeping initiative I-19 covers two concrete cleanup items from docs/seed/register-seed.json: (1) stale scratch directories and clones accumulating under the host scratch root (e.g., `/var/tmp` / `tmp` profile dir, such as `lung-tier1.*`, `lung-instr-*`, `lung-ledger-*`, `trust-keys.*`, `tier1-clean.*`, `tmp.*`, and dead `lung-run.*` outside active run records), whereas `ScopeSweep.lean` today only sweeps orphaned systemd scopes (`*.scope`) and `ServeMain.lean` does not sweep dead scratch directories; and (2) `lung-queue blocks` (`BlockDigest` / `BlocksProgram`) is still invoked as a host-local timer with `CURSORFILE` and `--alert CMD`, whereas `StewardWakes` / `StewardRun` already model `outcomeWake` and `timerWake` over `pgmq` without a typed blocked-digest message wake or `BlocksProgram` inbox-message emitter.",
+    "rationale": "Per AGENTS.md (spec-first, branch-by-abstraction with unwired proved specs before wiring per decision 0081, generic/open-source with no machine or host names, no hardcoded numeric caps per docs/limits.md, and all state in Postgres/pgmq per decision 0080), we factor the next wave into three small (~150-line), file-disjoint, offline-verifiable items that avoid all files touched by active waves in I-04, I-06, I-07 (`StewardRun.lean`, `Steward.lean`), I-09, I-10 (`WorkLaunch.lean`, `WorkEnv.lean`, `WorkSteps.lean`, `CoreMain.lean`, `Roles.lean`), I-11, I-12, and I-13: (1) `i19-scratch-sweep-spec`: add unwired `spec/LungSpec/ScratchSweep.lean` specifying fail-closed scratch directory/clone sweeping over the host profile's `tmp` root and `scratch_grace_s` (required data, off without it), keeping live run records' scratch dirs, active PIDs, symlinks, and non-matching paths untouched, with soundness/completeness theorems and non-vacuity witnesses; (2) `i19-blocked-digest-wake-spec`: add unwired `spec/LungSpec/BlockedDigestWake.lean` specifying conversion of the periodic blocked-digest timer into a typed `pgmq` inbox message (`blocked_digest_wake` / `BlockedDigestNotice`) addressed to the project steward or operator inbox with idempotent `(atUs, msgId)` cursor deduplication and quiet-on-empty behavior; and (3) `i19-scratch-sweep-port`: add thin I/O port `impl/Lung/ScratchSweepPort.lean` (depending on `i19-scratch-sweep-spec`, disjoint from `ServeMain.lean` and `lakefile.lean`) that lists the profile's `tmp` directory, checks live run-record `scratch` files and PIDs, and removes only the entries `ScratchSweep.plan` selects.",
+    "priorities": "P0: (1) `i19-scratch-sweep-spec` (unwired `LungSpec.ScratchSweep` for safe, grace-gated scratch clone/dir sweeping); (2) `i19-blocked-digest-wake-spec` (unwired `LungSpec.BlockedDigestWake` for replacing the blocked-digest timer with a typed `pgmq` inbox message). P1: (3) `i19-scratch-sweep-port` (thin I/O boundary `impl/Lung/ScratchSweepPort.lean` executing `ScratchSweep.plan` over the host's `tmp` directory).",
+    "risks": "Worker sandboxes are offline and cannot connect to Postgres, systemd, or `/var/tmp` on production hosts. Keeping `ScratchSweep` and `BlockedDigestWake` as unwired `spec/LungSpec/*.lean` modules (0 `sorry`, `LeanJson.Compat` only, with non-vacuity witnesses for every conditional theorem) and keeping `impl/Lung/ScratchSweepPort.lean` decoupled from `ServeMain.lean` and `StewardRun.lean` prevents all merge conflicts with active I-06/I-07/I-10/I-11/I-12/I-13 waves. Wiring `ScratchSweepPort` into `ServeMain.lean` and `BlockedDigestWake` into `StewardRun.lean` / `PoolQueue.lean` (deleting the legacy `CURSORFILE`/timer habit in the same commit per decision 0081) will follow in the next wave."
+  },
+  "items": [
+    {
+      "slug": "i19-scratch-sweep-spec",
+      "title": "Housekeeping (I-19): add unwired LungSpec.ScratchSweep spec for grace-gated scratch clone and directory cleanup",
+      "files": [
+        "spec/LungSpec/ScratchSweep.lean"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i19-blocked-digest-wake-spec",
+      "title": "Housekeeping (I-19): add unwired LungSpec.BlockedDigestWake spec for converting the blocked-digest timer into a typed pgmq inbox message",
+      "files": [
+        "spec/LungSpec/BlockedDigestWake.lean"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i19-scratch-sweep-port",
+      "title": "Housekeeping (I-19): add thin I/O port impl/Lung/ScratchSweepPort.lean executing ScratchSweep.plan over the host tmp root",
+      "files": [
+        "impl/Lung/ScratchSweepPort.lean"
+      ],
+      "deps": [
+        "i19-scratch-sweep-spec"
+      ],
+      "priority": 1
+    }
+  ]
+}
