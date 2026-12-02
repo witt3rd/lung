@@ -1,9 +1,9 @@
 import LeanJson.Compat
 import LungSpec.JudgeReport
 import LungSpec.ShadowGate
-/-! # LungSpec.JudgeShadowGate: sequential shadow-gate evaluation over JudgeReport (I-20), **unwired**
+/-! # LungSpec.JudgeShadowGate: sequential shadow-gate evaluation over JudgeReport (I-20)
 
-Unwired spec module (branch by abstraction, decision 0081): imported by nothing in `impl/` yet.
+Wired into `Lung.JudgeReportMain` (`lung-judge-report`) for offline gate evaluation.
 Implements the **Judge Progress Shadow** gate (`docs/studies/shadow-gates.md` §2):
 - Joins `{"round": ...}` (`JudgeReport.Row`) and `{"end": ...}` (`JudgeReport.End`) via
   `LungSpec.JudgeReport.sourceReport` for both `judgeSource` and `modelSource`.
@@ -145,6 +145,59 @@ def evaluateAndTrigger (selfIdentity : String) (floors : GateFloors) (inp : Judg
   let m := toGateMetrics (compare inp) inp.evidenceRefs
   let v ← evaluateGate floors m
   pure (v, buildTrigger? selfIdentity judgeGateSpec floors m v)
+
+/-- Parse newline-delimited JSON lines from a trail's text; non-JSON lines are ignored. -/
+def linesJson (text : String) : List Json :=
+  (text.splitOn "\n").filterMap fun l => (Json.parse l).toOption
+
+/-- Evaluate the Judge Progress shadow gate from raw trail text and `LUNG_JUDGE_GATE_FLOORS` JSON. -/
+def evalGateJson (text rawFloors : String) (hostOpt : Option String) : Except String Json := do
+  let j ← Json.parse rawFloors
+  let minSamples ← j.getObjValAs? Nat "min_samples"
+  let minCycles ← j.getObjValAs? Nat "min_cycles_for_uncollected"
+  let enabledCycles := (j.getObjValAs? Nat "enabled_cycles").toOption.getD 0
+  let bandResolved := (j.getObjValAs? Bool "band_resolved").toOption.getD true
+  let sched := (j.getObjValAs? String "reminder_schedule").toOption.getD "owner-cadence"
+  let silence :=
+    ((j.getObjValAs? String "silence_default").toOption.bind SilenceDefault.ofName?).getD .wait
+  let evRefs := (j.getObjValAs? (List String) "evidence_refs").toOption.getD []
+  let selfId :=
+    ((j.getObjValAs? String "self_identity").toOption).getD (hostOpt.getD "judge-shadow-gate")
+  let floors ←
+    match mkGateFloors? minSamples minCycles silence sched with
+    | .ok f => .ok f
+    | .error _ => .error "zero floor or blank reminder_schedule"
+  let inp := ofLines (linesJson text) enabledCycles bandResolved evRefs
+  let cmp := compare inp
+  let (verdict, trig?) ←
+    match evaluateAndTrigger selfId floors inp with
+    | .ok res => .ok res
+    | .error _ => .error "gate evaluation refused"
+  let trigJson :=
+    match trig? with
+    | some msg => msg.toJson
+    | none => Json.null
+  pure <| Json.mkObj
+    [ ("verdict", verdict.toJson)
+    , ("decisive", Json.bool verdict.isDecisive)
+    , ("paired_samples", (cmp.pairedSamples : Json))
+    , ("disagreements", (cmp.disagreements : Json))
+    , ("shadow_records", (cmp.shadowRecords : Json))
+    , ("enabled_cycles", (cmp.enabledCycles : Json))
+    , ("judge_wrong_stops", (cmp.judgeWrongStops : Json))
+    , ("judge_right_stops", (cmp.judgeRightStops : Json))
+    , ("shadow_wrong_stops", (cmp.shadowWrongStops : Json))
+    , ("shadow_right_stops", (cmp.shadowRightStops : Json))
+    , ("band_resolved", Json.bool cmp.bandResolved)
+    , ("trigger", trigJson) ]
+
+/-- CLI output when `LUNG_JUDGE_GATE_FLOORS` is configured: merges `shadow_gate` into `JudgeReport`, or exits 2 on invalid floors. -/
+def sayWithGate (text rawFloors : String) (hostOpt : Option String) : CliPlan.Output :=
+  match evalGateJson text rawFloors hostOpt with
+  | .error msg => { err := ["judge-report: invalid LUNG_JUDGE_GATE_FLOORS: " ++ msg], exit := 2 }
+  | .ok gateJ =>
+    let rep := JudgeReport.reportOfText text
+    { out := [(rep.mergeObj (Json.mkObj [("shadow_gate", gateJ)])).compress] }
 
 /-! ## Theorems -/
 
@@ -354,5 +407,60 @@ example :
       decisive_emits_judge_trigger "steward:proj" sampleFloors samplePromoteInput .decisive_promote hEval rfl (by decide)
     exact ⟨msg, hTrig, hKind, hValid⟩
   · exact continue_emits_no_trigger "steward:proj" sampleFloors sampleUnresolvedBandInput rfl
+
+/-- **Malformed `LUNG_JUDGE_GATE_FLOORS` JSON is refused by `evalGateJson` and exits 2 in `sayWithGate`.** -/
+theorem evalGateJson_bad_json (text rawFloors : String) (hostOpt : Option String) (e : String)
+    (hParse : Json.parse rawFloors = .error e) :
+    evalGateJson text rawFloors hostOpt = .error e ∧
+    (sayWithGate text rawFloors hostOpt).exit = 2 ∧
+    (sayWithGate text rawFloors hostOpt).out = [] := by
+  simp [evalGateJson, sayWithGate, bind, Except.bind, hParse]
+
+/-- **Valid `evalGateJson` output exits 0 and emits the merged `shadow_gate` line in `sayWithGate`.** -/
+theorem sayWithGate_ok (text rawFloors : String) (hostOpt : Option String) (gateJ : Json)
+    (hOk : evalGateJson text rawFloors hostOpt = .ok gateJ) :
+    (sayWithGate text rawFloors hostOpt).exit = 0 ∧
+    (sayWithGate text rawFloors hostOpt).err = [] ∧
+    (sayWithGate text rawFloors hostOpt).out = [((JudgeReport.reportOfText text).mergeObj (Json.mkObj [("shadow_gate", gateJ)])).compress] := by
+  simp [sayWithGate, hOk]
+
+/-- **A zero floor or invalid `GateFloors` in `evalGateJson` is refused and exits 2 in `sayWithGate`.** -/
+theorem evalGateJson_bad_floors (text rawFloors : String) (hostOpt : Option String)
+    (j : Json) (minSamples minCycles : Nat)
+    (hParse : Json.parse rawFloors = .ok j)
+    (hMinS : j.getObjValAs? Nat "min_samples" = .ok minSamples)
+    (hMinC : j.getObjValAs? Nat "min_cycles_for_uncollected" = .ok minCycles)
+    (hZero : minSamples = 0 ∨ minCycles = 0) :
+    ∃ err, evalGateJson text rawFloors hostOpt = .error err ∧
+      (sayWithGate text rawFloors hostOpt).exit = 2 ∧
+      (sayWithGate text rawFloors hostOpt).out = [] := by
+  have hMk : mkGateFloors? minSamples minCycles
+      (((j.getObjValAs? String "silence_default").toOption.bind SilenceDefault.ofName?).getD .wait)
+      ((j.getObjValAs? String "reminder_schedule").toOption.getD "owner-cadence") = .error .zeroFloor := by
+    rcases hZero with h0 | h0 <;> simp [mkGateFloors?, h0]
+  refine ⟨"zero floor or blank reminder_schedule", ?_, ?_, ?_⟩ <;>
+    simp [evalGateJson, sayWithGate, bind, Except.bind, hParse, hMinS, hMinC, hMk]
+
+/-- Non-vacuity witness for `evalGateJson_bad_json`: a concrete `.error` from `Json.parse` exits 2 with empty stdout. -/
+example (e : String) (hP : Json.parse "not-json" = .error e) :
+    (sayWithGate "" "not-json" none).exit = 2 ∧
+    (sayWithGate "" "not-json" none).out = [] :=
+  ⟨(evalGateJson_bad_json "" "not-json" none e hP).2.1,
+   (evalGateJson_bad_json "" "not-json" none e hP).2.2⟩
+
+/-- Non-vacuity witness for `evalGateJson_bad_floors`: a zero floor exits 2 with empty stdout. -/
+example (hP : Json.parse "{\"min_samples\":0,\"min_cycles_for_uncollected\":2}" =
+      .ok (Json.mkObj [("min_samples", (0 : Json)), ("min_cycles_for_uncollected", (2 : Json))])) :
+    ∃ err, evalGateJson "" "{\"min_samples\":0,\"min_cycles_for_uncollected\":2}" none = .error err ∧
+      (sayWithGate "" "{\"min_samples\":0,\"min_cycles_for_uncollected\":2}" none).exit = 2 ∧
+      (sayWithGate "" "{\"min_samples\":0,\"min_cycles_for_uncollected\":2}" none).out = [] :=
+  evalGateJson_bad_floors "" "{\"min_samples\":0,\"min_cycles_for_uncollected\":2}" none
+    (Json.mkObj [("min_samples", (0 : Json)), ("min_cycles_for_uncollected", (2 : Json))]) 0 2
+    hP rfl rfl (Or.inl rfl)
+
+example (text rawFloors : String) (hostOpt : Option String) (gateJ : Json)
+    (h : evalGateJson text rawFloors hostOpt = .ok gateJ) :
+    (sayWithGate text rawFloors hostOpt).exit = 0 :=
+  (sayWithGate_ok text rawFloors hostOpt gateJ h).1
 
 end LungSpec.JudgeShadowGate
