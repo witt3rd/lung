@@ -142,6 +142,69 @@ def liveCount (vs : List Reattach.Verdict) : Nat := (vs.filter (· != Reattach.V
 /-- **The guard's input**: `localOf`, whose `off` is also raised when the reserve is not met (`Pool.ready` is the vendored guard and has no input for a count; its `off` is the one refusal that reads nothing else). -/
 def guardOf (r : Raw) : Local := { localOf r with off := (localOf r).off || !reserveOk r }
 
+/-- Where the readings come from. `cgroupSlice` is the pool slice's directory, already decided by the caller (`none` outside it); `offSwitch` is the host profile's off file; `now` is the tick as the caller reads it. -/
+structure Paths where
+  cgroupSlice : Option String
+  meminfo     : String := "/proc/meminfo"
+  procPressure : String := "/proc/pressure"   -- the kernel's pressure files for the WHOLE machine: `cpu` and `memory` under it
+  offSwitch   : String
+  diskDir     : String
+  now         : Nat
+  /-- The host profile's `claim_reserve_gb` (`none`: absent, the guard is what it was) and the number of this host's run records that are live (`liveCount`, counted by the caller from the run records it already reads to re-attach). -/
+  reserveGb   : Option Nat := none
+  running     : Nat := 0
+
+/-- The three cgroup files read inside a pool slice directory. -/
+structure SlicePaths where
+  cpuPressure   : System.FilePath
+  memoryCurrent : System.FilePath
+  memoryMax     : System.FilePath
+
+/-- Construct the three cgroup file paths under a slice directory `sl`. -/
+def slicePaths (sl : String) : SlicePaths :=
+  let dir : System.FilePath := sl
+  { cpuPressure := dir / "cpu.pressure", memoryCurrent := dir / "memory.current", memoryMax := dir / "memory.max" }
+
+/-- The two kernel PSI files read for the whole machine. -/
+structure ProcPaths where
+  cpu    : System.FilePath
+  memory : System.FilePath
+
+/-- Construct the machine CPU and memory PSI file paths under `procPressure`. -/
+def procPaths (procPressure : String) : ProcPaths :=
+  let dir : System.FilePath := procPressure
+  { cpu := dir / "cpu", memory := dir / "memory" }
+
+/-- Split an off-switch file path into `(parentDir, fileName)` for directory-listing existence checks (`"."` when no parent, `""` when no filename). -/
+def offSwitchParts (offSwitch : String) : String × String :=
+  let fp := System.FilePath.mk offSwitch
+  ((fp.parent.getD ".").toString, fp.fileName.getD "")
+
+/-- `df --output=avail -BG DIR` spawn arguments. -/
+def dfSpawnArgs (dir : String) : IO.Process.SpawnArgs :=
+  { cmd := "df", args := #["--output=avail", "-BG", dir] }
+
+/-- Interpret `df`'s exit code and stdout: `some stdout` on exit 0, `none` otherwise. -/
+def dfOutputOf (exitCode : UInt32) (stdout : String) : Option String :=
+  if exitCode == 0 then some stdout else none
+
+/-- Extract the entry file names from a directory listing. -/
+def dirFileNames (entries : Array IO.FS.DirEntry) : List String :=
+  (entries.map (·.fileName)).toList
+
+/-- Whether `file` is among the directory's entry names. -/
+def hasEntry (entries : List String) (file : String) : Bool :=
+  entries.contains file
+
+/-- Assemble `Raw` from `Paths` and the I/O readings. -/
+def rawOf (p : Paths) (slice : Option SliceText) (sysCpu sysMem meminfo dfOut : Option String) (off : Bool) : Raw :=
+  { slice, sysCpu, sysMem, meminfo, dfOut, off, now := p.now, reserveGb := p.reserveGb, running := p.running }
+
+/-- Assemble `Local` (with reserve check) directly from `Paths` and the I/O readings. -/
+def guardFromReadings (p : Paths) (slice : Option SliceText) (sysCpu sysMem meminfo dfOut : Option String) (off : Bool) : Local :=
+  guardOf (rawOf p slice sysCpu sysMem meminfo dfOut off)
+
+
 /-- With no `claim_reserve_gb` the guard's input is `localOf`, field for field. -/
 theorem guardOf_absent (r : Raw) (h : r.reserveGb = none) : guardOf r = localOf r := by
   simp [guardOf, reserveOk, h]
@@ -361,5 +424,68 @@ example : verdict { quantum := 1, patience := 1, pressureCeil := 1, memCeil := 1
 example : verdict { quantum := 1, patience := 1, pressureCeil := 1, memCeil := 1, diskFloor := 0, memFloor := 0, sysCpuCeil := 1, sysMemCeil := 1 }
     { id := default, labels := [], draining := false } { rawNone with off := true } = false :=
   verdict_off _ _ _ rfl
+
+
+/-- An empty string has an empty numeric prefix. -/
+theorem numericPrefix_empty : numericPrefix "" = [] := by
+  have a : "".toSlice.trimAsciiStart = "".toSlice := by
+    unfold String.Slice.trimAsciiStart; exact String.Slice.dropWhile_eq_self (by decide)
+  have b : "".toSlice.trimAsciiEnd = "".toSlice := by
+    unfold String.Slice.trimAsciiEnd; exact String.Slice.dropEndWhile_eq_self (by decide)
+  have h : "".trimAscii.copy = "" := by
+    simp [String.trimAscii, String.Slice.trimAscii, a, b]
+  simp [numericPrefix, h]
+
+/-- The three cgroup paths under `sl` end with `cpu.pressure`, `memory.current`, and `memory.max`. -/
+theorem slicePaths_names (sl : String) :
+    (slicePaths sl).cpuPressure = System.FilePath.mk sl / "cpu.pressure" ∧
+    (slicePaths sl).memoryCurrent = System.FilePath.mk sl / "memory.current" ∧
+    (slicePaths sl).memoryMax = System.FilePath.mk sl / "memory.max" :=
+  ⟨rfl, rfl, rfl⟩
+
+/-- The two machine PSI paths under `d` end with `cpu` and `memory`. -/
+theorem procPaths_names (d : String) :
+    (procPaths d).cpu = System.FilePath.mk d / "cpu" ∧
+    (procPaths d).memory = System.FilePath.mk d / "memory" :=
+  ⟨rfl, rfl⟩
+
+/-- `dfSpawnArgs` runs `df` with `--output=avail -BG DIR`. -/
+theorem dfSpawnArgs_cmd (dir : String) :
+    (dfSpawnArgs dir).cmd = "df" ∧ (dfSpawnArgs dir).args = #["--output=avail", "-BG", dir] :=
+  ⟨rfl, rfl⟩
+
+/-- `dfOutputOf` returns `some out` on exit 0. -/
+theorem dfOutputOf_zero (out : String) : dfOutputOf 0 out = some out := rfl
+
+/-- `dfOutputOf` returns `none` on any non-zero exit code. -/
+theorem dfOutputOf_nonzero (c : UInt32) (out : String) (h : c ≠ 0) : dfOutputOf c out = none := by
+  simp [dfOutputOf, h]
+
+/-- An empty directory listing contains no file. -/
+theorem hasEntry_nil (file : String) : hasEntry [] file = false := rfl
+
+/-- `rawOf` preserves `Paths`'s `now`, `reserveGb`, `running`, and `off`. -/
+theorem rawOf_fields (p : Paths) (slice : Option SliceText) (sysCpu sysMem meminfo dfOut : Option String) (off : Bool) :
+    (rawOf p slice sysCpu sysMem meminfo dfOut off).now = p.now ∧
+    (rawOf p slice sysCpu sysMem meminfo dfOut off).reserveGb = p.reserveGb ∧
+    (rawOf p slice sysCpu sysMem meminfo dfOut off).running = p.running ∧
+    (rawOf p slice sysCpu sysMem meminfo dfOut off).off = off :=
+  ⟨rfl, rfl, rfl, rfl⟩
+
+/-- `guardFromReadings` is `guardOf` on `rawOf`. -/
+theorem guardFromReadings_eq (p : Paths) (slice : Option SliceText) (sysCpu sysMem meminfo dfOut : Option String) (off : Bool) :
+    guardFromReadings p slice sysCpu sysMem meminfo dfOut off = guardOf (rawOf p slice sysCpu sysMem meminfo dfOut off) :=
+  rfl
+
+/-- Concrete witnesses for path splitting, `dfOutputOf`, `hasEntry`, and `guardFromReadings`. -/
+theorem offSwitchParts_eq (s : String) :
+    offSwitchParts s = (((System.FilePath.mk s).parent.getD ".").toString, (System.FilePath.mk s).fileName.getD "") :=
+  rfl
+
+example : (offSwitchParts "/var/run/pool.off").2 = ((System.FilePath.mk "/var/run/pool.off").fileName.getD "") := rfl
+example : dfOutputOf 1 "err" = none := dfOutputOf_nonzero 1 "err" (by decide)
+example : hasEntry ["a", "pool.off"] "pool.off" = true ∧ hasEntry ["a"] "pool.off" = false := by decide
+example : guardFromReadings { cgroupSlice := none, offSwitch := "off", diskDir := ".", now := 7 } none none none none none false =
+    localOf rawNone := rfl
 
 end LungSpec.DispatchHostRead
