@@ -1,0 +1,73 @@
+{
+  "initiative_id": "64e3d2f6-51b9-4263-880b-0726c9aa12e9",
+  "initiative_slug": "I-03",
+  "assessment": {
+    "current_state": "All 6 items from plan-I-03-18.json have landed on main (ScratchSweepPort -> LungSpec.ScratchSweep, ScopePreflight -> LungSpec.ScopeMinimal, HostProfileDb -> LungSpec.HostProfileDb, StewardShadow -> LungSpec.StewardShadow, and lung-protected scoreboard bank 1086 -> 1038; the earlier lung-orchestrate bank landed at 12121 while current head is now 11808). Current offline ClosureGate measurements across all 11 binaries show: (1) all 11 of 11 binaries are at 0 deciding mass (0 decidingDefs across the entire repository): lung-agent (67816 unspec, 83.31%), lung-orchestrate (11808 unspec vs floor 12121, 90.96%), lung-dispatch (16755 vs floor 16755, 85.86%), lung-queue (14192 vs floor 9500, 93.56%), lung-steward (13346 vs floor 12639, 91.40%), lung-work (29266 vs floor 17827, 85.52%), lung-serve (32024 vs floor 27787, 85.26%), lung-protected (1038 vs floor 1038, 91.44%), lung-judge-report (657 vs floor 541, 98.45%), lung-telemetry (2728 vs floor 2178, 96.51%), and skeleton (2365 vs floor 2365, 56.58%); (2) lung-orchestrate is 313 unspecified nodes below its recorded floor (12121 -> 11808) and ready to bank; and (3) remaining unverified mass in boundary modules disjoint from active I-15/I-21 files includes Lung.ServeMain (10963 nodes in lung-serve), Lung.DispatchTick (4817 in lung-dispatch / 3375 in lung-serve), Lung.DispatchRun (4161 in lung-dispatch and lung-serve), Lung.OrchestrateMain (2457 unverified + 4402 handler in lung-orchestrate), Lung.OrchestrateJudge (1263 in lung-orchestrate), and Lung.WorkMain (18828 in lung-work).",
+    "rationale": "With all 11 binaries at 0 deciding mass, the highest-leverage offline G2 work for I-03 is: (1) banking the improved lung-orchestrate unspecified-mass floor (12121 -> 11808, -313 nodes) in scripts/scoreboard/lung-orchestrate.txt; and (2) shrinking unverified mass in impl/ boundary modules that are completely disjoint from active I-15/I-21/I-20 waves: (a) impl/Lung/DispatchRun.lean (4161 unverified nodes in lung-dispatch and lung-serve: move pure start/stopSession/worldEvent/portsOf/supervise helpers into LungSpec.DispatchRunRead / LungSpec.DispatchRunWorld); (b) impl/Lung/DispatchTick.lean (4817 unverified nodes in lung-dispatch, 3375 in lung-serve: move pure profile/quals/tickConfig/result-assembly helpers into LungSpec.DispatchTickPlan / LungSpec.DispatchTickRead); (c) impl/Lung/OrchestrateJudge.lean (1263 unverified nodes in lung-orchestrate: move pure askWith/configFromEnv/trail-dispatch helpers into LungSpec.JudgeSteps / LungSpec.JudgeRound); (d) impl/Lung/OrchestrateMain.lean (2457 unverified + 4402 handler nodes in lung-orchestrate: move pure portsOf/main path & report helpers into LungSpec.OrchestrateMainRead); and (e) impl/Lung/WorkMain.lean (18828 unverified nodes in lung-work: move pure loadHostProfile/runFromEnv/reap/askRouter/finish pure prep helpers into LungSpec.WorkSteps / LungSpec.WorkRun). Note: scripts/score parts 1-2/3 live in another repo or are not in this repository (scripts/ has only scripts/scoreboard.sh); all items here are offline Lean/scoreboard improvements verifiable with ClosureGate and Tier 1.",
+    "priorities": "P0: (1) i03-orchestrate-scoreboard-bank-11808 (verify ClosureGate and bank lung-orchestrate 12121 -> 11808 in scripts/scoreboard/lung-orchestrate.txt). P1: (2) i03-dispatch-run-thin-boundary (move DispatchRun pure start/stopSession/worldEvent/portsOf helpers into LungSpec.DispatchRunRead / LungSpec.DispatchRunWorld, shrinking 4161 unverified nodes in lung-dispatch and lung-serve); (3) i03-dispatch-tick-thin-boundary (move DispatchTick pure quals/tickConfig/result-assembly helpers into LungSpec.DispatchTickPlan / LungSpec.DispatchTickRead, shrinking 4817 unverified nodes in lung-dispatch and 3375 in lung-serve); (4) i03-orchestrate-judge-thin-boundary (move OrchestrateJudge pure askWith/configFromEnv/trail helpers into LungSpec.JudgeSteps, shrinking 1263 unverified nodes in lung-orchestrate); (5) i03-orchestrate-main-thin-boundary (move OrchestrateMain pure portsOf/main prep helpers into LungSpec.OrchestrateMainRead, shrinking 2457 unverified + 4402 handler nodes in lung-orchestrate); (6) i03-work-main-thin-boundary (move WorkMain pure loadHostProfile/askRouter/finish/reap prep helpers into LungSpec.WorkSteps, shrinking 18828 unverified nodes in lung-work).",
+    "risks": "Worker sandboxes are offline and cannot connect to Postgres, so all 6 items are offline-verifiable via `lake env lean --run scripts/ClosureGate.lean --module ... --entry ... --show DECIDING`, `lake build`, and `scripts/tier1.sh`. Current lung-orchestrate executable (8309976 vs floor 8306456) is slightly larger due to linked LungSpec initialisers, so i03-orchestrate-scoreboard-bank-11808 banks unspecified mass downward (12121 -> 11808) while preserving the exe-bytes floor (8306456) per scripts/scoreboard/ convention. None of the 6 items touch PoolQueue.lean, ServeMain.lean, Steward.lean, JailPort.lean, StatePortDb.lean, OnboardMain.lean, ProtectedMain.lean, ReleaseManifestCheck.lean, SchemaCompatCheck.lean, lakefile.lean, .land/areas.json, or substrate/http.c."
+  },
+  "items": [
+    {
+      "slug": "i03-orchestrate-scoreboard-bank-11808",
+      "title": "Scores (I-03): verify ClosureGate and bank improved unspecified-mass floor (12121 -> 11808) in scripts/scoreboard/lung-orchestrate.txt",
+      "files": [
+        "scripts/scoreboard/lung-orchestrate.txt"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i03-dispatch-run-thin-boundary",
+      "title": "Scores (I-03): move DispatchRun pure world/stop/ports helpers into LungSpec.DispatchRunRead and LungSpec.DispatchRunWorld (shrink 4161 unverified nodes in lung-dispatch/serve)",
+      "files": [
+        "spec/LungSpec/DispatchRunRead.lean",
+        "spec/LungSpec/DispatchRunWorld.lean",
+        "impl/Lung/DispatchRun.lean"
+      ],
+      "deps": [],
+      "priority": 1
+    },
+    {
+      "slug": "i03-dispatch-tick-thin-boundary",
+      "title": "Scores (I-03): move DispatchTick pure quals/config/result helpers into LungSpec.DispatchTickPlan and LungSpec.DispatchTickRead (shrink 4817 unverified nodes in lung-dispatch)",
+      "files": [
+        "spec/LungSpec/DispatchTickPlan.lean",
+        "spec/LungSpec/DispatchTickRead.lean",
+        "impl/Lung/DispatchTick.lean"
+      ],
+      "deps": [],
+      "priority": 1
+    },
+    {
+      "slug": "i03-orchestrate-judge-thin-boundary",
+      "title": "Scores (I-03): move OrchestrateJudge pure request/trail/config helpers into LungSpec.JudgeSteps (shrink 1263 unverified nodes in lung-orchestrate)",
+      "files": [
+        "spec/LungSpec/JudgeSteps.lean",
+        "impl/Lung/OrchestrateJudge.lean"
+      ],
+      "deps": [],
+      "priority": 1
+    },
+    {
+      "slug": "i03-orchestrate-main-thin-boundary",
+      "title": "Scores (I-03): move OrchestrateMain pure ports/report/boot helpers into LungSpec.OrchestrateMainRead (shrink 2457 unverified + 4402 handler nodes in lung-orchestrate)",
+      "files": [
+        "spec/LungSpec/OrchestrateMainRead.lean",
+        "impl/Lung/OrchestrateMain.lean"
+      ],
+      "deps": [],
+      "priority": 1
+    },
+    {
+      "slug": "i03-work-main-thin-boundary",
+      "title": "Scores (I-03): move WorkMain pure profile/router/finish/reap prep helpers into LungSpec.WorkSteps (shrink 18828 unverified nodes in lung-work)",
+      "files": [
+        "spec/LungSpec/WorkSteps.lean",
+        "impl/Lung/WorkMain.lean"
+      ],
+      "deps": [],
+      "priority": 1
+    }
+  ]
+}
