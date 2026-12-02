@@ -74,7 +74,8 @@
         itemDetail &&
         (itemDetail.item.status === "ready" ||
           itemDetail.item.status === "queued" ||
-          itemDetail.item.status === "claimed"),
+          itemDetail.item.status === "claimed" ||
+          itemDetail.item.status === "running"),
     ),
   );
 

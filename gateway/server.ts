@@ -2855,7 +2855,7 @@ select case
       (select jsonb_build_object(
         'id', ti.item_id::text, 'slug', ti.slug,
         'title', coalesce((select nullif(lm.message->>'title', '') from live_msg lm), (select nullif(lo.archived_message->>'title', '') from latest_out lo), ti.title),
-        'status', ti.status,
+        'status', case when exists (select 1 from live_msg lm where lm.live_status = 'claimed') then 'running' else ti.status end,
         'priority', ti.priority, 'files', ti.files,
         'project', coalesce(nullif(ti.project_slug, ''), (select nullif(lm.message->>'project', '') from live_msg lm), (select nullif(lo.body->>'project', '') from latest_out lo)),
         'initiative_slug', ti.initiative_slug, 'initiative_title', ti.initiative_title,
