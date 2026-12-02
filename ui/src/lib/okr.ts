@@ -66,7 +66,7 @@ export function nextStepBadge(nextStep: string | null | undefined): NextStepBadg
     case "plan_items":
       return { label: "Needs plan", tone: "insight" };
     case "dispatch_ready":
-      return { label: "Queued to run", tone: "running" };
+      return { label: "Queued", tone: "running" };
     case "verify_outcome":
       return { label: "In flight", tone: "running" };
     case "wait_for_ask":
@@ -83,4 +83,23 @@ export function nextStepBadge(nextStep: string | null | undefined): NextStepBadg
 /** Format initiative next_step as a plain human label. */
 export function formatNextStep(nextStep: string | null | undefined): string {
   return nextStepBadge(nextStep)?.label ?? "";
+}
+
+/** Collapse initiative status + next_step into a single crisp badge (never two redundant badges). */
+export function initiativeBadge(
+  status: string | null | undefined,
+  nextStep: string | null | undefined,
+  split?: ItemsCompletionSplit | null,
+): NextStepBadge {
+  const st = (status ?? "").trim().toLowerCase();
+  if (st === "completed" || st === "done") return { label: "Completed", tone: "progress" };
+  if (st === "abandoned") return { label: "Abandoned", tone: "" };
+  if (st === "paused") return { label: "Paused", tone: "cost" };
+  if (st === "proposed") return { label: "Proposed", tone: "insight" };
+  if ((split?.running ?? 0) > 0) return { label: "Running", tone: "running" };
+  const nb = nextStepBadge(nextStep);
+  if (nb) return nb;
+  if (st === "blocked") return { label: "Blocked", tone: "cost" };
+  if (st === "waiting_decision") return { label: "Needs decision", tone: "cost" };
+  return { label: "Active", tone: "running" };
 }

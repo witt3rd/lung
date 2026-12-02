@@ -43,7 +43,7 @@
   import MapRelView from "./MapRelView.svelte";
   import WorkerTailViewer from "./WorkerTailViewer.svelte";
   import { shortTaskTitle } from "./taskTitle";
-  import { completionPct, formatCompletionSummary, formatKrTarget, formatKrValue, krStatusClass, nextStepBadge } from "./okr";
+  import { completionPct, formatCompletionSummary, formatKrTarget, formatKrValue, initiativeBadge, krStatusClass } from "./okr";
 
   export type ZoomLevel = "portfolio" | "project" | "initiative" | "work-unit";
   export type { UtilitySection };
@@ -636,11 +636,11 @@
                 <div class="okr-children">
                   {#each g.initiatives.items as ini (ini.initiative_id)}
                     {@const iniPct = completionPct(ini.items_split)}
-                    {@const nextBadge = nextStepBadge(ini.next_step)}
+                    {@const badge = initiativeBadge(ini.status, ini.next_step, ini.items_split)}
                     <button
                       type="button"
                       class="okr-ini-chip"
-                      title={`${ini.title} — ${formatCompletionSummary(ini.items_split)}${nextBadge?.label ? ` · Next: ${nextBadge?.label}` : ""}`}
+                      title={`${ini.title} — ${formatCompletionSummary(ini.items_split)} · ${badge.label}`}
                       onclick={() => {
                         onSelectInitiative(ini.slug);
                         drawerInitiative = {
@@ -654,9 +654,7 @@
                         };
                       }}
                     >
-                      <span class="badge {ini.status === 'active' ? 'running' : ini.status === 'completed' ? 'progress' : 'cost'}">
-                        {ini.status}
-                      </span>
+                      <span class="badge {badge.tone}">{badge.label}</span>
                       <span class="okr-ini-main">
                         <span class="okr-ini-top">
                           <span>{ini.title}</span>
@@ -667,9 +665,6 @@
                             <span class="mono">{formatCompletionSummary(ini.items_split)}</span>
                           {:else}
                             <span class="mono muted">p{ini.priority}</span>
-                          {/if}
-                          {#if nextBadge}
-                            <span class="badge {nextBadge.tone}">{nextBadge.label}</span>
                           {/if}
                         </span>
                         <span class="okr-ini-bar" aria-hidden="true">
