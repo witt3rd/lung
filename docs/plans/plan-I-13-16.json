@@ -1,0 +1,72 @@
+{
+  "initiative_id": "df7fd44f-2bd6-41e8-8389-61c64a1630c6",
+  "initiative_slug": "I-13",
+  "assessment": {
+    "current_state": "Slices 1-4 of 0072 + Addendum (ProviderProfile, ProviderFailover, HostCredentials, ScopeMinimal, ProviderResolve, ProviderLaunch, ProviderEnv, ProviderReaders, ProviderConfig + impl/Lung/ProviderConfig.lean) and WorkMain.lean DB-backed route resolution (WorkSteps.resolveForWork) are landed on main. Four gaps remain to complete slice 5 (wire it, replacing the host model/classes keys with no flag): (1) the spec foundations from plan-I-13-0 (ProviderSwitch for mid-run Failover.choose + typed provider_switch journal record, BrokerMint for per-run MintRequest/endRevokes, DispatchProviderGate for claim-time host binding + allowance eligibility, and ScopePreflight port) have not landed yet; (2) WorkLaunch.tail (\" doppler run -p fleet -c dev_work --\") and LUNG_PROVIDER=openrouter are still hardcoded in WorkLaunch.lean / WorkSteps.launchEnv instead of deriving tailOf delivery from rr.resolved.binding via ProviderLaunch and filtering credential keys via ProviderEnv (currently in I-10's active wave on WorkLaunch/WorkEnv/WorkSteps, so wiring those waits on I-10); (3) WorkMain.lean still passes (fun _ => none) for scopeNames in resolveForWork and hardcodes doppler run -p fleet -c dev_work -- in askRouter instead of using the host's credential binding / scope preflight; and (4) DispatchTick.lean does not yet enforce DispatchProviderGate at claim time, and no scripts/test_provider_isolation.sh boundary test exists.",
+    "rationale": "Per AGENTS.md (spec-first, branch-by-abstraction, no feature flags per decision 0081) and docs/studies/provider-profile/fallbacks.md, we advance I-13 slice 5 in small (~150-line), file-disjoint, offline-verifiable items while avoiding collisions with active waves in I-06 (PoolQueue.lean, QueueCli.lean, CharterDb.lean), I-07 (StewardRun.lean, Steward.lean, AllowanceWireDb.lean), I-08 (AutonomyClass, Incident, Triage), I-09 (Doctor.lean, ImpactDb.lean), I-10 (WorkLaunch.lean, WorkEnv.lean, WorkPlan.lean, WorkSteps.lean, WorkLaunchCheck.lean, WorkEnvCheck.lean, scripts/task, scripts/test_work.sh), I-11 (GateProgress, RetryPace, FollowSpill, CauseChange, substrate/http.c), and I-12 (Memory*). Specifically: (1) land unwired spec/LungSpec/ProviderSwitch.lean for mid-run Failover.choose re-evaluation on persistent FailureKind / allowance exhaustion and typed provider_switch journal records (cache_invalidated: true); (2) land unwired spec/LungSpec/BrokerMint.lean for per-run MintRequest, broker_limit_eq_reservation, and endRevokes totality; (3) land unwired spec/LungSpec/DispatchProviderGate.lean for claim-time host credential binding & allowance eligibility checks; (4) add thin I/O port impl/Lung/ScopePreflight.lean for ScopeMinimal scope-names inspection and BrokerMint HTTP requests; (5) wire ScopePreflight into impl/Lung/WorkMain.lean (replacing (fun _ => none) for scopeNames in resolveForWork and removing the hardcoded dev_work doppler call in askRouter); and (6) wire DispatchProviderGate into impl/Lung/DispatchTick.lean so hosts without matching credential bindings or with exhausted allowances decline claims cleanly (leaving ready in queue). Wiring ProviderLaunch.tailOf / ProviderEnv.agentEnvWith into WorkLaunch/WorkSteps and adding scripts/test_provider_isolation.sh are sequenced right after I-10 lands on WorkLaunch.lean/WorkSteps.lean/scripts/test_work.sh.",
+    "priorities": "P0: (1) i13-provider-switch-spec (unwired LungSpec.ProviderSwitch for mid-run Failover.choose + provider_switch journal record with cache_invalidated: true); (2) i13-dispatch-provider-gate-spec (unwired LungSpec.DispatchProviderGate for claim-time host binding & allowance eligibility gating); (3) i13-broker-mint-spec (unwired LungSpec.BrokerMint for per-run MintRequest, broker_limit_eq_reservation, and revoke_total). P1: (4) i13-scope-preflight-port (thin I/O port impl/Lung/ScopePreflight.lean for ScopeMinimal names check + BrokerMint HTTP client); (5) i13-wire-workmain-scope-preflight (wire ScopePreflight into impl/Lung/WorkMain.lean for resolveForWork scopeNames and askRouter); (6) i13-wire-dispatch-provider-gate (wire DispatchProviderGate into impl/Lung/DispatchTick.lean to decline unservable/exhausted claims).",
+    "risks": "Worker sandboxes are offline and cannot call live OpenRouter (deepseek v4.1 flash / gemini-4-hydrogen), Doppler scopes, or live Postgres; all new specs stay unwired in spec/LungSpec/*.lean (0 sorry, LeanJson.Compat only, no Lean.Data.Json, with non-vacuity witnesses for every conditional theorem), and I/O wiring in WorkMain.lean / DispatchTick.lean must fail closed when DB or scope commands are unreachable. None of the 6 items touch WorkLaunch.lean, WorkEnv.lean, WorkPlan.lean, WorkSteps.lean, WorkLaunchCheck.lean, WorkEnvCheck.lean, PoolQueue.lean, QueueCli.lean, StewardRun.lean, Steward.lean, lakefile.lean, .land/areas.json, or scripts/test_work.sh, avoiding all collisions with active I-06, I-07, I-08, I-09, I-10, I-11, and I-12 waves."
+  },
+  "items": [
+    {
+      "slug": "i13-provider-switch-spec",
+      "title": "Provider fallbacks (I-13 slice 5): add unwired LungSpec.ProviderSwitch spec for mid-run Failover.choose switching and typed provider_switch journal records",
+      "files": [
+        "spec/LungSpec/ProviderSwitch.lean"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i13-dispatch-provider-gate-spec",
+      "title": "Provider fallbacks (I-13 slice 5): add unwired LungSpec.DispatchProviderGate spec for claim-time host credential binding and allowance eligibility gating",
+      "files": [
+        "spec/LungSpec/DispatchProviderGate.lean"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i13-broker-mint-spec",
+      "title": "Provider fallbacks (I-13 slice 5): add unwired LungSpec.BrokerMint spec for per-run MintRequest, broker_limit_eq_reservation, and endRevokes totality",
+      "files": [
+        "spec/LungSpec/BrokerMint.lean"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i13-scope-preflight-port",
+      "title": "Provider fallbacks (I-13 slice 5): add thin I/O port impl/Lung/ScopePreflight.lean for ScopeMinimal scope-names inspection and BrokerMint HTTP calls",
+      "files": [
+        "impl/Lung/ScopePreflight.lean"
+      ],
+      "deps": [
+        "i13-broker-mint-spec"
+      ],
+      "priority": 1
+    },
+    {
+      "slug": "i13-wire-workmain-scope-preflight",
+      "title": "Provider fallbacks (I-13 slice 5): wire ScopePreflight into impl/Lung/WorkMain.lean for resolveForWork scopeNames and non-hardcoded router launch",
+      "files": [
+        "impl/Lung/WorkMain.lean"
+      ],
+      "deps": [
+        "i13-scope-preflight-port"
+      ],
+      "priority": 1
+    },
+    {
+      "slug": "i13-wire-dispatch-provider-gate",
+      "title": "Provider fallbacks (I-13 slice 5): wire DispatchProviderGate into impl/Lung/DispatchTick.lean to decline claims lacking host credential bindings or allowance",
+      "files": [
+        "impl/Lung/DispatchTick.lean"
+      ],
+      "deps": [
+        "i13-dispatch-provider-gate-spec"
+      ],
+      "priority": 1
+    }
+  ]
+}
