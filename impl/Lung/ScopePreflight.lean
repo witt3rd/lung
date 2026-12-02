@@ -24,7 +24,9 @@ namespace Lung.ScopePreflight
 
 open LeanJson.Compat
 open LungSpec.HostCredentials (HostFacts)
-open LungSpec.ScopeMinimal (scopeOk parseNamesStdout scopeCommandsOf lookupScopeNames)
+open LungSpec.ScopeMinimal
+  (scopeCommandsOf lookupScopeNames namesSpawnArgs? namesFromOutput scopeOkOpt
+   keyFilePath keyFileParent? keyFileContents keyFileRights)
 open LungSpec.BrokerMint (MintRequest MintedKey RevokeRequest BrokerOutcome)
 
 /-! ## 1. Scope-names inspection port (`ScopeMinimal`) -/
@@ -32,32 +34,20 @@ open LungSpec.BrokerMint (MintRequest MintedKey RevokeRequest BrokerOutcome)
 /-- Execute a host scope `names` command (`namesCmd`) and return its secret names, or `none`
 on empty command, process spawn failure, or non-zero exit code (fail closed). -/
 def runNamesCmd (namesCmd : List String) : IO (Option (List String)) := do
-  match namesCmd with
-  | [] => pure none
-  | cmd :: args =>
-    try
-      let out ← IO.Process.output { cmd := cmd, args := args.toArray }
-      if out.exitCode != 0 then
-        pure none
-      else
-        pure (some (parseNamesStdout out.stdout))
-    catch _ =>
-      pure none
+  (namesSpawnArgs? namesCmd).bindM fun sa =>
+    (namesFromOutput <$> IO.Process.output sa) <|> pure none
 
 /-- Query the `names` command for every `.scope` credential binding in `host` (keyed by
 `binding.ref`), returning a lookup function `String → Option (List String)` suitable for
 `LungSpec.ProviderResolve.resolve` and `LungSpec.WorkSteps.resolveForWork`. -/
 def scopeNamesMapOf (host : HostFacts) : IO (String → Option (List String)) := do
   let entries ← (scopeCommandsOf host).mapM fun (ref, namesCmd) => do
-    let names ← runNamesCmd namesCmd
-    pure (ref, names)
+    pure (ref, ← runNamesCmd namesCmd)
   pure (lookupScopeNames entries)
 
 /-- Run the host's `names` command for a `.scope` binding and verify `ScopeMinimal.scopeOk`. -/
 def checkScopeMinimal (namesCmd requiredKeys : List String) : IO Bool := do
-  match ← runNamesCmd namesCmd with
-  | none => pure false
-  | some names => pure (scopeOk names requiredKeys)
+  pure (scopeOkOpt (← runNamesCmd namesCmd) requiredKeys)
 
 /-! ## 2. Broker HTTP client port (`BrokerMint`) -/
 
@@ -91,10 +81,9 @@ def revokeKey (endpoint bearer : String) (req : RevokeRequest)
 /-- Write a minted secret key to `path` with mode `0600` (owner read/write only),
 creating parent directories if needed. -/
 def writeKeyFile (path secret : String) : IO Unit := do
-  let fp : System.FilePath := path
-  if let some parent := fp.parent then
-    IO.FS.createDirAll parent
-  IO.FS.writeFile fp (secret ++ "\n")
-  IO.setAccessRights fp { user := { read := true, write := true } }
+  (keyFileParent? path).forM IO.FS.createDirAll
+  let fp := keyFilePath path
+  IO.FS.writeFile fp (keyFileContents secret)
+  IO.setAccessRights fp keyFileRights
 
 end Lung.ScopePreflight

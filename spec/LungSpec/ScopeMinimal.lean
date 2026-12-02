@@ -7,9 +7,12 @@ and `docs/studies/provider-profile/fallbacks.md` (§8 slice 3).
 
 `scopeOk names requiredKeys` holds iff `names` is a permutation of `requiredKeys`:
 no missing key and no extra key (e.g., a scope holding `OPENROUTER_API_KEY` and nothing else).
-Also provides pure helpers for parsing scope `names` stdout (`parseNamesStdout`), extracting
-`.scope` bindings from `HostCredentials.HostFacts` (`scopeCommandsOf`), and building the
-`String → Option (List String)` lookup (`lookupScopeNames`).
+Also provides pure helpers for parsing scope `names` stdout (`parseNamesStdout`), planning
+`IO.Process.SpawnArgs` (`namesSpawnArgs?`), interpreting command output (`namesFromOutput`),
+checking scope minimalism from optional names (`scopeOkOpt`), extracting `.scope` bindings
+from `HostCredentials.HostFacts` (`scopeCommandsOf`), building the
+`String → Option (List String)` lookup (`lookupScopeNames`), and formatting minted key files
+(`keyFilePath`, `keyFileParent?`, `keyFileContents`, `keyFileRights`).
 -/
 namespace LungSpec
 namespace ScopeMinimal
@@ -42,6 +45,38 @@ def scopeCommandsOf (host : HostFacts) : List (String × List String) :=
 def lookupScopeNames (entries : List (String × Option (List String))) (ref : String) :
     Option (List String) :=
   (entries.find? (fun kv => kv.1 == ref)).bind (·.2)
+
+/-- Build `IO.Process.SpawnArgs` for a non-empty scope `names` command, or `none` when empty. -/
+def namesSpawnArgs? (namesCmd : List String) : Option IO.Process.SpawnArgs :=
+  match namesCmd with
+  | [] => none
+  | cmd :: args => some { cmd := cmd, args := args.toArray }
+
+/-- Decode process output of a scope `names` command: `none` on non-zero exit, otherwise
+`some (parseNamesStdout out.stdout)`. -/
+def namesFromOutput (out : IO.Process.Output) : Option (List String) :=
+  if out.exitCode != 0 then none else some (parseNamesStdout out.stdout)
+
+/-- Check `scopeOk` against an optional names list, failing closed (`false`) on `none`. -/
+def scopeOkOpt (names? : Option (List String)) (requiredKeys : List String) : Bool :=
+  match names? with
+  | none => false
+  | some names => scopeOk names requiredKeys
+
+/-- Convert a raw key file path string into a `System.FilePath`. -/
+def keyFilePath (path : String) : System.FilePath := path
+
+/-- Return the parent directory of a key file path, if any. -/
+def keyFileParent? (path : String) : Option System.FilePath :=
+  (keyFilePath path).parent
+
+/-- Format a minted secret key for writing to a key file (trailing newline). -/
+def keyFileContents (secret : String) : String :=
+  secret ++ "\n"
+
+/-- Owner-only `0600` access rights for a minted key file. -/
+def keyFileRights : IO.FileRight :=
+  { user := { read := true, write := true } }
 
 /-- **Exactness**: if `scopeOk names requiredKeys = true`, then every required key is in `names`
 and every name in `names` is a required key. -/
@@ -100,6 +135,30 @@ theorem lookupScopeNames_cons_eq (ref : String) (v : Option (List String))
     lookupScopeNames ((ref, v) :: rest) ref = v := by
   simp [lookupScopeNames]
 
+theorem namesSpawnArgs?_nil : namesSpawnArgs? [] = none := rfl
+
+theorem namesSpawnArgs?_cons (cmd : String) (args : List String) :
+    namesSpawnArgs? (cmd :: args) = some { cmd := cmd, args := args.toArray } := rfl
+
+theorem namesFromOutput_zero (out err : String) :
+    namesFromOutput ⟨0, out, err⟩ = some (parseNamesStdout out) := rfl
+
+theorem namesFromOutput_nonzero (c : UInt32) (out err : String) (h : c ≠ 0) :
+    namesFromOutput ⟨c, out, err⟩ = none := by
+  simp [namesFromOutput, h]
+
+theorem scopeOkOpt_none (requiredKeys : List String) :
+    scopeOkOpt none requiredKeys = false := rfl
+
+theorem scopeOkOpt_some (names requiredKeys : List String) :
+    scopeOkOpt (some names) requiredKeys = scopeOk names requiredKeys := rfl
+
+theorem keyFileContents_eq (secret : String) :
+    keyFileContents secret = secret ++ "\n" := rfl
+
+theorem keyFileRights_owner_only :
+    keyFileRights = { user := { read := true, write := true } } := rfl
+
 /-! ## Non-vacuity witnesses (with OpenRouter `dev_work` key `OPENROUTER_API_KEY`) -/
 
 example : scopeOk ["OPENROUTER_API_KEY"] ["OPENROUTER_API_KEY"] = true := by decide
@@ -118,6 +177,20 @@ example : (scopeCommandsOf {
       [ { ref := "s1", project := "lung", kind := .scope ["doppler"] ["doppler", "secrets"] }
       , { ref := "l1", project := "lung", kind := .login "codex" } ]
   }) = [("s1", ["doppler", "secrets"])] := by decide
+
+example : namesSpawnArgs? [] = none := rfl
+
+example : (namesSpawnArgs? ["doppler", "secrets"]).isSome = true := rfl
+
+example : namesFromOutput ⟨0, "OPENROUTER_API_KEY\n", ""⟩ = some (parseNamesStdout "OPENROUTER_API_KEY\n") := rfl
+
+example : namesFromOutput ⟨1, "OPENROUTER_API_KEY\n", "err"⟩ = none := by decide
+
+example : scopeOkOpt none ["OPENROUTER_API_KEY"] = false := rfl
+
+example : scopeOkOpt (some ["OPENROUTER_API_KEY"]) ["OPENROUTER_API_KEY"] = true := by decide
+
+example : keyFileContents "sk-test" = "sk-test\n" := rfl
 
 end ScopeMinimal
 end LungSpec
