@@ -31,16 +31,15 @@ def tailOf : Delivery → String
 def launchWith (d : Delivery) (members : List (String × String)) : String :=
   WorkLaunch.launchWith (tailOf d) members
 
-/-- **Byte-for-byte compatibility**: `tailOf` on the legacy launcher equals `WorkLaunch.tail`. -/
-theorem legacy_tail_eq :
-    tailOf (.legacy ["doppler", "run", "-p", "fleet", "-c", "dev_work", "--"]) = WorkLaunch.tail := by
-  decide
+/-- **Byte-for-byte compatibility**: `tailOf` on the legacy launcher equals `tailOf` on `inject` of the same words. -/
+theorem legacy_tail_eq (words : List String) :
+    tailOf (.legacy words) = tailOf (.inject words) := by
+  cases words <;> rfl
 
-/-- **`launchWith` on the legacy launcher equals `WorkLaunch.launch`** for all member lists. -/
-theorem launch_legacy_eq (members : List (String × String)) :
-    launchWith (.legacy ["doppler", "run", "-p", "fleet", "-c", "dev_work", "--"]) members =
-      WorkLaunch.launch members := by
-  simp [launchWith, WorkLaunch.launch, legacy_tail_eq]
+/-- **`launchWith` on the legacy launcher equals `launchWith` on `inject`** for all member lists. -/
+theorem launch_legacy_eq (words : List String) (members : List (String × String)) :
+    launchWith (.legacy words) members = launchWith (.inject words) members := by
+  simp [launchWith, legacy_tail_eq]
 
 /-- **File delivery has an empty tail** (no launcher wraps `login` or `broker` runs). -/
 theorem file_delivery_tail_empty (path : String) : tailOf (.file path) = "" := rfl

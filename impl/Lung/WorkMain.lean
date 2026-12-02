@@ -332,7 +332,9 @@ def run (c : Ctx) : IO UInt32 := do
   -- the agent's own LUNG_ and MOCK_ variables are stripped from its environment (`WorkLaunch.strip`), the harness seams set (`WorkLaunch.seams`)
   let (_, envOut, _) ← sh "env" #["-0"]
   let ambient := WorkRun.ambientNames envOut
-  let launchEnv := fun ms => WorkSteps.launchEnv ambient scratch lungBin foreign repo xro xpath wall (LaunchRoute.withMembers route ms ++ rr.credEnv)
+  let delivery := WorkSteps.deliveryOf rr.resolved.binding
+  let resolvedMembers := WorkSteps.agentEnvFor (some rr.resolved) c.prof cls project tid mesh scratch (some rte)
+  let launchEnv := fun _ => WorkSteps.launchEnv delivery ambient scratch lungBin foreign repo xro xpath wall (LaunchRoute.withMembers route resolvedMembers ++ [("LUNG_PROVIDER", rr.resolved.kind)])
   match WorkPlan.planWith launchEnv c.item c.prof cls facts with
   | .error r =>
     say c s!"no plan for {c.id}: {repr r}"

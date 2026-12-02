@@ -7,6 +7,8 @@ import LungSpec.WorkItem
 import LungSpec.ProviderProfile
 import LungSpec.ProviderResolve
 import LungSpec.ProviderReaders
+import LungSpec.ProviderLaunch
+import LungSpec.ProviderEnv
 /-! # WorkSteps: what `lung-work` asks of the spec between its effects (decision 0043, slice 5; decision 0047, second pass)
 
 `Lung.WorkMain.run` is an interpreter of a plan: each setup step is an effect (a process, a file), its exit code goes through the spec, and the spec says what comes next. This module is the part of
@@ -225,21 +227,53 @@ def routerFile (item : Json) : Json :=
 
 /-! ## 5. The orchestrator's launch -/
 
-/-- **The agent's environment** (`WorkLaunch.envList`) for this run: the foreign project's clone is a seam, the toolchain's read-only list and `PATH` only when non-empty. -/
-def launchEnv (ambient : List String) (scratch lungBin : String) (foreign : Bool) (repo xro xpath wall : String) (members : List (String × String)) :
+/-- Map a host credential binding to its `ProviderLaunch.Delivery` (`scope` injects launcher words; `login`/`broker` deliver by file with empty tail). -/
+def deliveryOf : HostCredentials.BindingKind → ProviderLaunch.Delivery
+  | .scope launcher _ => .inject launcher
+  | .login store => .file store
+  | .broker endpoint _ => .file endpoint
+
+theorem deliveryOf_login (s : String) : ProviderLaunch.tailOf (deliveryOf (.login s)) = "" := rfl
+
+theorem deliveryOf_broker (e i : String) : ProviderLaunch.tailOf (deliveryOf (.broker e i)) = "" := rfl
+
+theorem deliveryOf_scope_nonempty (w : String) (ws n : List String) :
+    ProviderLaunch.tailOf (deliveryOf (.scope (w :: ws) n)) = " " ++ " ".intercalate (w :: ws) := rfl
+
+/-- **The agent's environment** (`WorkLaunch.envList`) for this run: the delivery's tail (`ProviderLaunch.tailOf`), the foreign project's clone as a seam, the toolchain's read-only list and `PATH` only when non-empty. -/
+def launchEnv (delivery : ProviderLaunch.Delivery) (ambient : List String) (scratch lungBin : String) (foreign : Bool) (repo xro xpath wall : String) (members : List (String × String)) :
     List (String × Option String) :=
-  WorkLaunch.envList ambient
+  WorkLaunch.envList (ProviderLaunch.tailOf delivery) ambient
     { scratch, lungBin, members, repo := if foreign then some repo else none, ro := WorkRun.nonEmpty xro, path := WorkRun.nonEmpty xpath, wall }
 
 /-- **A foreign project's clone is a seam of the agent's environment.** -/
-theorem launchEnv_foreign (ambient : List String) (scratch lungBin repo xro xpath wall : String) (members : List (String × String)) :
-    launchEnv ambient scratch lungBin true repo xro xpath wall members =
-      WorkLaunch.envList ambient { scratch, lungBin, members, repo := some repo, ro := WorkRun.nonEmpty xro, path := WorkRun.nonEmpty xpath, wall } := rfl
+theorem launchEnv_foreign (delivery : ProviderLaunch.Delivery) (ambient : List String) (scratch lungBin repo xro xpath wall : String) (members : List (String × String)) :
+    launchEnv delivery ambient scratch lungBin true repo xro xpath wall members =
+      WorkLaunch.envList (ProviderLaunch.tailOf delivery) ambient { scratch, lungBin, members, repo := some repo, ro := WorkRun.nonEmpty xro, path := WorkRun.nonEmpty xpath, wall } := rfl
 
 /-- **The tool's own project names no clone.** -/
-theorem launchEnv_own (ambient : List String) (scratch lungBin repo xro xpath wall : String) (members : List (String × String)) :
-    launchEnv ambient scratch lungBin false repo xro xpath wall members =
-      WorkLaunch.envList ambient { scratch, lungBin, members, repo := none, ro := WorkRun.nonEmpty xro, path := WorkRun.nonEmpty xpath, wall } := rfl
+theorem launchEnv_own (delivery : ProviderLaunch.Delivery) (ambient : List String) (scratch lungBin repo xro xpath wall : String) (members : List (String × String)) :
+    launchEnv delivery ambient scratch lungBin false repo xro xpath wall members =
+      WorkLaunch.envList (ProviderLaunch.tailOf delivery) ambient { scratch, lungBin, members, repo := none, ro := WorkRun.nonEmpty xro, path := WorkRun.nonEmpty xpath, wall } := rfl
+
+/-- Build the agent's environment members from a resolved provider (`ProviderEnv.agentEnvWith`) plus the profile's memory members (`WorkPlan.memoryMembersOf`).
+Filters host `agent_env` credential keys (`ProviderEnv.filterCredentialKeys`) and attaches `LUNG_OAUTH_DIR` or `LUNG_CREDENTIAL_FILE` from the resolved binding. -/
+def agentEnvFor (resolved : Option ProviderResolve.ResolvedProvider) (prof : Json) (cls : Option String)
+    (project tid mesh scratch : String) (route : Option WorkEnv.Route) : List (String × String) :=
+  match WorkProfile.profileOfClass prof cls with
+  | .error _ => []
+  | .ok pr =>
+    let mem := (WorkPlan.memoryMembersOf prof project).toOption.getD []
+    ProviderEnv.agentEnvWith resolved
+      { profile := pr, tid, mesh, scratch, orchestrated := true, route } ++ mem
+
+theorem agentEnvFor_error (resolved : Option ProviderResolve.ResolvedProvider) (prof : Json) (cls : Option String)
+    (project tid mesh scratch : String) (route : Option WorkEnv.Route) (e : WorkProfile.Refusal)
+    (herr : WorkProfile.profileOfClass prof cls = .error e) :
+    agentEnvFor resolved prof cls project tid mesh scratch route = [] := by
+  simp [agentEnvFor, herr]
+
+example : agentEnvFor none (Json.mkObj []) none "p" "t" "m" "/s" none = [] := by decide
 
 /-- **The orchestrator's own environment**: the lander's deadline and attempts, the review output; a foreign project also trusts the pool's `repos` for `mise`. -/
 def reviewEnv (scratch home : String) (foreign : Bool) : List (String × Option String) :=

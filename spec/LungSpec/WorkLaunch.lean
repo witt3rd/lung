@@ -7,7 +7,7 @@ import LungSpec.Policy
 TODAY `pool/claim` (the orchestrated block, from `launch="env ${aenv[*]}$ltail"` to `agent:{command:["bash","-c",$wrapper,"_",$tooldir,$wall], ...}`) builds the agent's launch in shell. This module STATES it as pure
 functions, and `Lung.WorkLaunchCheck` compares it with a bash replica of the claim's own lines (and the claim's own wrapper text) on a fixed corpus.
 
-* `launch members`: `"env "`, the members `KEY=VALUE` joined by single spaces, then `tail` (`" doppler run -p fleet -c dev_work --"`, the real worker's `ltail`; the orchestrated worker is always the real one).
+* `launchWith t members`: `"env "`, the members `KEY=VALUE` joined by single spaces, then the delivery tail `t` (from `ProviderLaunch.tailOf`: empty for `file`, `" "`-prefixed launcher words for `inject`).
 * `strip names`: the ambient variable names the claim removes (`cleanenv`: `compgen -e | grep -E '^(LUNG_|MOCK_)' | LC_ALL=C sort`), sorted in byte order.
   The sort is a function WE define (`SortCore.sortBy` on `≤` of strings, which for UTF-8 is codepoint order, the byte order `LC_ALL=C sort` uses).
 * `seams s`: the harness's own members, assigned AFTER the nulls: `TMPDIR`, `LUNG_TASK_JOURNALS`, `LUNG_TASK_BIN`, `LUNG_PROVIDER` (a FUNCTION OF THE MODEL SPEC, `providerOf`: never fixed by the launcher), `LUNG_TASK_LAUNCH`, then each of
@@ -31,9 +31,6 @@ Not proved: that bash's `compgen -e`, `grep` and `sort` list the names as the su
 namespace LungSpec.WorkLaunch
 open LeanJson.Compat LungSpec.WorkSpec
 
-/-- The launcher's tail for the real worker (`ltail`, with its leading space): the key is Doppler's. -/
-def tail : String := " doppler run -p fleet -c dev_work --"
-
 /-- The fixed two-line bash text the agent's command runs (`wrapper` in the claim, verbatim, the second line indented by two spaces). -/
 def wrapper : String :=
   "cd \"$1\" && timeout --kill-after=20 \"$2\" mise exec -- scripts/task \"${@:3}\" 2>&1 | while IFS= read -r l; do printf \"%s %s\\n\" \"$EPOCHREALTIME\" \"$l\"; done\n  exit \"${PIPESTATUS[0]}\""
@@ -52,22 +49,22 @@ def providerOf (ms : List (String × String)) : String := providerOfSpec (modelO
 /-- One member as the launcher's word: `KEY=VALUE`. -/
 def item (kv : String × String) : String := kv.1 ++ "=" ++ kv.2
 
-/-- The launch with its tail open (the suite's mutant drops it). -/
+/-- **The launch string** (`launch="env ${aenv[*]}$ltail"`), parameterized by the delivery tail `t`. -/
 def launchWith (t : String) (members : List (String × String)) : String :=
   "env " ++ " ".intercalate (members.map item) ++ t
 
-/-- **The launch string** (`launch="env ${aenv[*]}$ltail"`). -/
-def launch (members : List (String × String)) : String := launchWith tail members
+/-- The launch starts with `env ` and ends with the delivery tail `t`. -/
+theorem launch_prefix_suffix (t : String) (m : List (String × String)) :
+    (∃ p, launchWith t m = "env " ++ p) ∧ (∃ p, launchWith t m = p ++ t) :=
+  ⟨⟨" ".intercalate (m.map item) ++ t, by simp [launchWith, String.append_assoc]⟩,
+   ⟨"env " ++ " ".intercalate (m.map item), by simp [launchWith]⟩⟩
 
-/-- The launch starts with `env ` and ends with the doppler tail. -/
-theorem launch_prefix_suffix (m : List (String × String)) :
-    (∃ t, launch m = "env " ++ t) ∧ (∃ t, launch m = t ++ " doppler run -p fleet -c dev_work --") :=
-  ⟨⟨" ".intercalate (m.map item) ++ tail, by simp [launch, launchWith, String.append_assoc]⟩,
-   ⟨"env " ++ " ".intercalate (m.map item), by simp [launch, launchWith, tail]⟩⟩
+example : launchWith "" [] = "env " := rfl
 
-example : launch [] = "env  doppler run -p fleet -c dev_work --" := rfl
+example : launchWith " launcher --" [] = "env  launcher --" := rfl
 
-example : (∃ t, launch [("A", "1")] = "env " ++ t) ∧ (∃ t, launch [("A", "1")] = t ++ " doppler run -p fleet -c dev_work --") := launch_prefix_suffix _
+example : (∃ p, launchWith " launcher --" [("A", "1")] = "env " ++ p) ∧ (∃ p, launchWith " launcher --" [("A", "1")] = p ++ " launcher --") :=
+  launch_prefix_suffix _ _
 
 /-- A word of a list joined by single spaces is somewhere in the result. -/
 theorem intercalate_mem (L : List String) (x : String) (h : x ∈ L) : ∃ p q, " ".intercalate L = p ++ x ++ q := by
@@ -104,27 +101,27 @@ theorem intercalate_order (A C D : List String) (a b : String) :
     simp [String.append_assoc]
 
 /-- **Every member appears in the launch as `KEY=VALUE`.** -/
-theorem launch_members (m : List (String × String)) (kv : String × String) (h : kv ∈ m) :
-    ∃ p q, launch m = p ++ (kv.1 ++ "=" ++ kv.2) ++ q := by
+theorem launch_members (t : String) (m : List (String × String)) (kv : String × String) (h : kv ∈ m) :
+    ∃ p q, launchWith t m = p ++ (kv.1 ++ "=" ++ kv.2) ++ q := by
   obtain ⟨p, q, hp⟩ := intercalate_mem (m.map item) (item kv) (List.mem_map_of_mem h)
-  exact ⟨"env " ++ p, q ++ tail, by simp [launch, launchWith, hp, item, String.append_assoc]⟩
+  exact ⟨"env " ++ p, q ++ t, by simp [launchWith, hp, item, String.append_assoc]⟩
 
 /-- **The members keep their order**: a member that comes before another in the list comes before it in the launch. -/
-theorem launch_members_order (m1 m2 m3 : List (String × String)) (a b : String × String) :
-    ∃ p q r, launch (m1 ++ a :: (m2 ++ b :: m3)) = p ++ (a.1 ++ "=" ++ a.2) ++ q ++ (b.1 ++ "=" ++ b.2) ++ r := by
+theorem launch_members_order (t : String) (m1 m2 m3 : List (String × String)) (a b : String × String) :
+    ∃ p q r, launchWith t (m1 ++ a :: (m2 ++ b :: m3)) = p ++ (a.1 ++ "=" ++ a.2) ++ q ++ (b.1 ++ "=" ++ b.2) ++ r := by
   obtain ⟨p, q, r, hp⟩ := intercalate_order (m1.map item) (m2.map item) (m3.map item) (item a) (item b)
   have hm : (m1 ++ a :: (m2 ++ b :: m3)).map item = m1.map item ++ item a :: (m2.map item ++ item b :: m3.map item) := by simp
-  refine ⟨"env " ++ p, q, r ++ tail, ?_⟩
-  unfold launch launchWith
+  refine ⟨"env " ++ p, q, r ++ t, ?_⟩
+  unfold launchWith
   rw [hm, hp]
   simp [item, String.append_assoc]
 
-example : launch [("A", "1"), ("B", "2")] = "env A=1 B=2 doppler run -p fleet -c dev_work --" := by decide
+example : launchWith " launcher --" [("A", "1"), ("B", "2")] = "env A=1 B=2 launcher --" := by decide
 
-example : ∃ p q, launch [("A", "1"), ("B", "2")] = p ++ ("B" ++ "=" ++ "2") ++ q := launch_members _ ("B", "2") (by simp)
+example : ∃ p q, launchWith "" [("A", "1"), ("B", "2")] = p ++ ("B" ++ "=" ++ "2") ++ q := launch_members "" _ ("B", "2") (by simp)
 
-example : ∃ p q r, launch ([("A", "1")] ++ ("B", "2") :: ([("C", "3")] ++ ("D", "4") :: [])) = p ++ ("B" ++ "=" ++ "2") ++ q ++ ("D" ++ "=" ++ "4") ++ r :=
-  launch_members_order _ _ _ _ _
+example : ∃ p q r, launchWith "" ([("A", "1")] ++ ("B", "2") :: ([("C", "3")] ++ ("D", "4") :: [])) = p ++ ("B" ++ "=" ++ "2") ++ q ++ ("D" ++ "=" ++ "4") ++ r :=
+  launch_members_order "" _ _ _ _ _
 
 /-! ## The ambient variables the launch strips -/
 
@@ -198,12 +195,12 @@ def seamsWith (lf : List (String × String) → String) (s : Seams) : List (Stri
    ("LUNG_PROVIDER", providerOf s.members), ("LUNG_TASK_LAUNCH", lf s.members)]
   ++ opt "LUNG_TASK_REPO" s.repo ++ opt "LUNG_TASK_RO" s.ro ++ opt "LUNG_TASK_PATH" s.path
 
-/-- **The seams** (`setkv`). -/
-def seams (s : Seams) : List (String × String) := seamsWith launch s
+/-- **The seams** (`setkv`) for a delivery tail `t`. -/
+def seams (t : String) (s : Seams) : List (String × String) := seamsWith (launchWith t) s
 
 /-- The environment pairs: a null for each stripped name, in sorted order, then the seams (assigned after, so a seam of the same key wins). -/
-def envList (names : List String) (s : Seams) : List (String × Option String) :=
-  (strip names).map (fun n => (n, none)) ++ (seams s).map (fun kv => (kv.1, some kv.2))
+def envList (t : String) (names : List String) (s : Seams) : List (String × Option String) :=
+  (strip names).map (fun n => (n, none)) ++ (seams t s).map (fun kv => (kv.1, some kv.2))
 
 /-- The keys of the five fixed seams, in order. -/
 def fixedKeys : List String :=
@@ -214,12 +211,12 @@ def optKeys (s : Seams) : List String :=
   (opt "LUNG_TASK_REPO" s.repo ++ opt "LUNG_TASK_RO" s.ro ++ opt "LUNG_TASK_PATH" s.path).map Prod.fst
 
 /-- **The order of the seams**: the first five keys are the fixed ones in the fixed order, and what follows is the optional ones that are given, in the order repo, ro, path. -/
-theorem seams_order (s : Seams) :
-    ((seams s).map Prod.fst).take 5 = fixedKeys ∧ ((seams s).map Prod.fst).drop 5 = optKeys s := by
+theorem seams_order (t : String) (s : Seams) :
+    ((seams t s).map Prod.fst).take 5 = fixedKeys ∧ ((seams t s).map Prod.fst).drop 5 = optKeys s := by
   simp [seams, seamsWith, fixedKeys, optKeys]
 
 /-- **The provider follows the model**: the seam `LUNG_PROVIDER` is the provider of the model spec the launch carries, and nothing else decides it. -/
-theorem seams_provider (s : Seams) : ("LUNG_PROVIDER", providerOfSpec (modelOfMembers s.members)) ∈ seams s := by
+theorem seams_provider (t : String) (s : Seams) : ("LUNG_PROVIDER", providerOfSpec (modelOfMembers s.members)) ∈ seams t s := by
   simp [seams, seamsWith, providerOf]
 
 /-- **An `openrouter:` spec (and a plain id) keeps the old value**: the vectors that held one are what they were. -/
@@ -241,12 +238,12 @@ example : providerOf [("LUNG_MODEL", "m/x"), ("A", "1"), ("LUNG_MODEL", "copilot
 
 /-- **A launched member also receives the login directory** (a login is per host, not per task): a member `LUNG_OAUTH_DIR=<dir>` of the agent's environment is in the launch string, as the path text
 the profile named and nothing read from it. -/
-theorem launch_oauth_dir (m : List (String × String)) (d : String) (h : ("LUNG_OAUTH_DIR", d) ∈ m) :
-    ∃ p q, launch m = p ++ ("LUNG_OAUTH_DIR=" ++ d) ++ q := by
-  obtain ⟨p, q, hp⟩ := launch_members m ("LUNG_OAUTH_DIR", d) h
+theorem launch_oauth_dir (t : String) (m : List (String × String)) (d : String) (h : ("LUNG_OAUTH_DIR", d) ∈ m) :
+    ∃ p q, launchWith t m = p ++ ("LUNG_OAUTH_DIR=" ++ d) ++ q := by
+  obtain ⟨p, q, hp⟩ := launch_members t m ("LUNG_OAUTH_DIR", d) h
   exact ⟨p, q, hp⟩
 
-example : ∃ p q, launch [("LUNG_OAUTH_DIR", "/o")] = p ++ ("LUNG_OAUTH_DIR=" ++ "/o") ++ q := launch_oauth_dir _ _ (by simp)
+example : ∃ p q, launchWith "" [("LUNG_OAUTH_DIR", "/o")] = p ++ ("LUNG_OAUTH_DIR=" ++ "/o") ++ q := launch_oauth_dir "" _ _ (by simp)
 
 /-- A key of an optional member is its own name, and it is there exactly when the value is given and non-empty. -/
 theorem opt_keys_mem (k k' : String) (o : Option String) :
@@ -263,34 +260,34 @@ theorem opt_keys_shape (k : String) (o : Option String) : (opt k o).map Prod.fst
 
 /-- **No seam names the login**: the seams carry no `LUNG_OAUTH_DIR` of their own (it reaches a launched member only through the agent's members, `launch_oauth_dir`), so the harness never sets, overrides or
 nulls it by a seam, and none of the seven fixed keys or an optional one is a login key. -/
-theorem seams_no_oauth (s : Seams) : "LUNG_OAUTH_DIR" ∉ (seams s).map Prod.fst := by
-  have e : (seams s).map Prod.fst = fixedKeys ++ optKeys s := by
-    have h := seams_order s
+theorem seams_no_oauth (t : String) (s : Seams) : "LUNG_OAUTH_DIR" ∉ (seams t s).map Prod.fst := by
+  have e : (seams t s).map Prod.fst = fixedKeys ++ optKeys s := by
+    have h := seams_order t s
     rw [← h.1, ← h.2, List.take_append_drop]
   rw [e]
   simp only [optKeys, List.mem_append, List.map_append, opt_keys_mem]
   simp [fixedKeys]
 
 /-- **An optional key is present exactly when its value is given and non-empty.** -/
-theorem seams_optional (s : Seams) :
-    ("LUNG_TASK_REPO" ∈ (seams s).map Prod.fst ↔ ∃ v, s.repo = some v ∧ v ≠ "") ∧
-    ("LUNG_TASK_RO" ∈ (seams s).map Prod.fst ↔ ∃ v, s.ro = some v ∧ v ≠ "") ∧
-    ("LUNG_TASK_PATH" ∈ (seams s).map Prod.fst ↔ ∃ v, s.path = some v ∧ v ≠ "") := by
-  have e : (seams s).map Prod.fst = fixedKeys ++ optKeys s := by
-    have h := seams_order s
+theorem seams_optional (t : String) (s : Seams) :
+    ("LUNG_TASK_REPO" ∈ (seams t s).map Prod.fst ↔ ∃ v, s.repo = some v ∧ v ≠ "") ∧
+    ("LUNG_TASK_RO" ∈ (seams t s).map Prod.fst ↔ ∃ v, s.ro = some v ∧ v ≠ "") ∧
+    ("LUNG_TASK_PATH" ∈ (seams t s).map Prod.fst ↔ ∃ v, s.path = some v ∧ v ≠ "") := by
+  have e : (seams t s).map Prod.fst = fixedKeys ++ optKeys s := by
+    have h := seams_order t s
     rw [← h.1, ← h.2, List.take_append_drop]
   rw [e]
   simp only [optKeys, List.mem_append, List.map_append, opt_keys_mem]
   refine ⟨?_, ?_, ?_⟩ <;> simp [fixedKeys]
 
-example : "LUNG_TASK_REPO" ∈ (seams ⟨"/s", "/b", [], some "/r", none, none, "900"⟩).map Prod.fst := by decide
+example : "LUNG_TASK_REPO" ∈ (seams "" ⟨"/s", "/b", [], some "/r", none, none, "900"⟩).map Prod.fst := by decide
 
-example : "LUNG_TASK_RO" ∉ (seams ⟨"/s", "/b", [], some "/r", some "", none, "900"⟩).map Prod.fst := by decide
+example : "LUNG_TASK_RO" ∉ (seams "" ⟨"/s", "/b", [], some "/r", some "", none, "900"⟩).map Prod.fst := by decide
 
 /-- The keys of the seams are distinct. -/
-theorem seams_nodup (s : Seams) : ((seams s).map Prod.fst).Nodup := by
-  have e : (seams s).map Prod.fst = fixedKeys ++ optKeys s := by
-    have h := seams_order s
+theorem seams_nodup (t : String) (s : Seams) : ((seams t s).map Prod.fst).Nodup := by
+  have e : (seams t s).map Prod.fst = fixedKeys ++ optKeys s := by
+    have h := seams_order t s
     rw [← h.1, ← h.2, List.take_append_drop]
   rw [e]
   simp only [optKeys, List.map_append]
@@ -298,14 +295,14 @@ theorem seams_nodup (s : Seams) : ((seams s).map Prod.fst).Nodup := by
     rcases opt_keys_shape "LUNG_TASK_PATH" s.path with h3 | h3 <;> simp [h1, h2, h3, fixedKeys]
 
 /-- **The seam wins**: the value of a seam is what the environment object holds at its key, whatever the ambient names (the nulls come first). -/
-theorem seams_last_wins (names : List String) (s : Seams) (k v : String) (h : (k, v) ∈ seams s) :
-    (envObject (envList names s)).getObjVal? k = .ok (Json.str v) := by
+theorem seams_last_wins (t : String) (names : List String) (s : Seams) (k v : String) (h : (k, v) ∈ seams t s) :
+    (envObject (envList t names s)).getObjVal? k = .ok (Json.str v) := by
   obtain ⟨pre, post, hs⟩ := List.append_of_mem h
-  have hnd := seams_nodup s
+  have hnd := seams_nodup t s
   rw [hs] at hnd
   simp only [List.map_append, List.map_cons, List.nodup_append, List.nodup_cons] at hnd
   have hk : k ∉ post.map Prod.fst := hnd.2.1.1
-  have hl : envList names s =
+  have hl : envList t names s =
       ((strip names).map (fun n => (n, none)) ++ pre.map (fun kv => (kv.1, some kv.2))) ++ (k, some v) :: post.map (fun kv => (kv.1, some kv.2)) := by
     simp [envList, hs, List.append_assoc]
   rw [hl]
@@ -318,8 +315,8 @@ theorem seams_last_wins (names : List String) (s : Seams) (k v : String) (h : (k
   simpa [envValue] using this
 
 /-- Witness: an ambient `LUNG_TASK_BIN` (stripped to a null first) is overridden by the seam. -/
-example : (envObject (envList ["LUNG_TASK_BIN", "HOME"] ⟨"/s", "/b", [], none, none, none, "900"⟩)).getObjVal? "LUNG_TASK_BIN" = .ok (Json.str "/b") :=
-  seams_last_wins _ _ _ _ (by simp [seams, seamsWith, opt, launch, launchWith])
+example : (envObject (envList "" ["LUNG_TASK_BIN", "HOME"] ⟨"/s", "/b", [], none, none, none, "900"⟩)).getObjVal? "LUNG_TASK_BIN" = .ok (Json.str "/b") :=
+  seams_last_wins "" _ _ _ _ (by simp [seams, seamsWith, opt, launchWith])
 
 /-! ## The agent's command -/
 

@@ -1,5 +1,6 @@
 import LeanJson.Compat
 import LungSpec.WorkLaunch
+import LungSpec.ProviderLaunch
 /-! # WorkLaunch: the spec against the claim's own lines for the agent's launch
 
 `pool/claim` (the orchestrated block) builds the agent's launch from `launch="env ${aenv[*]}$ltail"`, the line `cleanenv=(); for v in $(compgen -e | grep -E '^(LUNG_|MOCK_)' | LC_ALL=C sort); ...`, the `wrapper='...'` assignment,
@@ -13,9 +14,9 @@ The corpus has fixed cases: no ambient variables, one, many in unsorted order an
 
 Two mutants must be caught (the suite fails when they are not): the nulls assigned AFTER the seams (an ambient name that is also a seam is then null), and a launch string without the doppler tail. Test code: not part of what `lung-agent` executes. -/
 namespace Lung.WorkLaunchCheck
-open LungSpec.WorkLaunch LungSpec.WorkSpec LeanJson.Compat
+open LungSpec.WorkLaunch LungSpec.WorkSpec LungSpec.ProviderLaunch LeanJson.Compat
 
-/-- One case: the ambient variable names of the claim's own environment, the seams' inputs, and the tool directory. -/
+/-- One case: the ambient variable names of the claim's own environment, the seams' inputs, the delivery mode, and the tool directory. -/
 structure Case where
   /-- The name, for the report. -/
   name : String
@@ -23,6 +24,8 @@ structure Case where
   ambient : List String
   /-- The seams' inputs (`members` is `aenv`). -/
   seams : Seams
+  /-- The delivery mode (determines the launch tail via `ProviderLaunch.tailOf`). -/
+  delivery : Delivery
   /-- The tool directory (`$tooldir`). -/
   tooldir : String
 
@@ -30,7 +33,7 @@ structure Case where
 def bashScript : String := r##"aenv=(); [ -z "$T_AENV" ] || mapfile -t aenv <<<"$T_AENV"
 scratch=$T_SCRATCH; repo=$T_REPO; xro=$T_RO; xpath=$T_PATH; tooldir=$T_TOOLDIR
 foreign=; [ -z "$repo" ] || foreign=1
-ltail=" doppler run -p fleet -c dev_work --"
+ltail=$T_TAIL
 launch="env ${aenv[*]}$ltail"
 model=; for m in "${aenv[@]}"; do case $m in LUNG_MODEL=*) model=${m#LUNG_MODEL=};; esac; done
 provider=openrouter; case $model in copilot:*) provider=github-copilot;; esac
@@ -64,28 +67,29 @@ def real (c : Case) : IO String := do
   let path := (← IO.getEnv "PATH").getD "/usr/bin:/bin"
   let s := c.seams
   let vars := #[s!"PATH={path}", s!"T_AENV={"\n".intercalate (s.members.map item)}", s!"T_SCRATCH={s.scratch}",
-    s!"T_REPO={s.repo.getD ""}", s!"T_RO={s.ro.getD ""}", s!"T_PATH={s.path.getD ""}", s!"T_TOOLDIR={c.tooldir}", s!"T_LUNGBIN={s.lungBin}", s!"T_WALL={s.wall}"]
+    s!"T_REPO={s.repo.getD ""}", s!"T_RO={s.ro.getD ""}", s!"T_PATH={s.path.getD ""}", s!"T_TOOLDIR={c.tooldir}",
+    s!"T_LUNGBIN={s.lungBin}", s!"T_WALL={s.wall}", s!"T_TAIL={tailOf c.delivery}"]
   let amb := (c.ambient.map fun n => s!"{n}=ambient").toArray
   let out ← run "env" (#["-i"] ++ vars ++ amb ++ #["bash", "-c", bashScript]) ""
   pure (out.dropEndWhile (· == '\n')).toString
 
 /-- The spec's agent member for a case, through an environment builder (the mutants replace it). -/
-def specMember (envf : List String → Seams → List (String × Option String)) (c : Case) : IO String :=
+def specMember (envf : String → List String → Seams → List (String × Option String)) (c : Case) : IO String :=
   normalise (Json.mkObj [("command", strArr (agentCommand c.tooldir c.seams.wall)), ("cwd", Json.str c.tooldir),
-    ("env", envObject (envf c.ambient c.seams))]).compress
+    ("env", envObject (envf (tailOf c.delivery) c.ambient c.seams))]).compress
 
 /-- Mutant 1: the nulls assigned AFTER the seams. -/
-def nullsAfter (names : List String) (s : Seams) : List (String × Option String) :=
-  (seams s).map (fun kv => (kv.1, some kv.2)) ++ (strip names).map (fun n => (n, none))
+def nullsAfter (t : String) (names : List String) (s : Seams) : List (String × Option String) :=
+  (seams t s).map (fun kv => (kv.1, some kv.2)) ++ (strip names).map (fun n => (n, none))
 
-/-- Mutant 2: a launch string without the doppler tail. -/
-def noTail (names : List String) (s : Seams) : List (String × Option String) :=
-  (strip names).map (fun n => (n, none)) ++ (seamsWith (launchWith "") s).map (fun kv => (kv.1, some kv.2))
+/-- Mutant 2: a launch string that drops the delivery tail. -/
+def noTail (_ : String) (names : List String) (s : Seams) : List (String × Option String) :=
+  (strip names).map (fun n => (n, none)) ++ (seamsWith (LungSpec.WorkLaunch.launchWith "") s).map (fun kv => (kv.1, some kv.2))
 
 /-- A case with the common inputs. -/
 def mk (name : String) (ambient : List String) (members : List (String × String)) (repo ro path : Option String := none)
-    (wall : String := "900") : Case :=
-  { name, ambient, tooldir := "/tools/lung",
+    (wall : String := "900") (delivery : Delivery := .inject ["doppler", "run", "-p", "fleet", "-c", "dev_work", "--"]) : Case :=
+  { name, ambient, delivery, tooldir := "/tools/lung",
     seams := { scratch := "/s/x", lungBin := "/bin/lung", members, repo, ro, path, wall } }
 
 /-- The members of a plain worker. -/
@@ -108,14 +112,14 @@ def cases : List Case :=
    mk "empty-optionals" [] plain (some "") (some "") (some ""),
    mk "ro-with-space" [] plain (some "/r") (some "/a b:/c") none,
    mk "no-members" ["LUNG_A"] [],
-   mk "copilot-spec" ["LUNG_PROVIDER"] [("LUNG_MODEL", "m/x"), ("LUNG_MODEL", "copilot:claude-x"), ("LUNG_OAUTH_DIR", "/o")],
-   mk "openrouter-spec" [] [("LUNG_MODEL", "openrouter:m/x"), ("LUNG_OAUTH_DIR", "/o")],
+   mk "copilot-spec" ["LUNG_PROVIDER"] [("LUNG_MODEL", "m/x"), ("LUNG_MODEL", "copilot:claude-x"), ("LUNG_OAUTH_DIR", "/o")] (delivery := .file "/o"),
+   mk "openrouter-spec" [] [("LUNG_MODEL", "openrouter:m/x"), ("LUNG_OAUTH_DIR", "/o")] (delivery := .file "/o"),
    mk "copilot-then-plain" [] [("LUNG_MODEL", "copilot:c"), ("LUNG_MODEL", "plain/m")],
    mk "members-spaces-quotes" ["MOCK_A"] [("LUNG_X", "a b"), ("LUNG_Y", "it's \"q\""), ("LUNG_Z", ""), ("LUNG_X", "last")] none none none "21600",
    mk "odd-wall" [] plain none none none "0"]
 
 /-- The cases on which a spec's environment builder differs from the claim's lines. -/
-def check (envf : List String → Seams → List (String × Option String)) : IO (List String) := do
+def check (envf : String → List String → Seams → List (String × Option String)) : IO (List String) := do
   let mut out := []
   for c in cases do
     let want ← real c
