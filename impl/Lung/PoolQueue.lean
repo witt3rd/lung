@@ -7,6 +7,7 @@ import LungSpec.HealthRun
 import LungSpec.RegisterRun
 import LungSpec.ProviderConfig
 import LungSpec.StewardAgreement
+import LungSpec.StewardShadowGate
 import LungSpec.DecisionsRun
 import LungSpec.HostProfileDb
 import LungSpec.ProjectInit
@@ -204,6 +205,86 @@ def stewardReportPorts (c : Conn) : LungSpec.StewardAgreement.Ports IO where
   out := IO.println
   errLine := IO.eprintln
 
+private structure StewardGateArgs where
+  cfg           : LungSpec.StewardShadowGate.StewardShadowConfig
+  enabledCycles : Nat
+  zeroSignal    : Bool
+  evidenceRefs  : List String
+  selfIdentity  : String
+
+private def parseStewardGateArgs (rawFloors : String) (policyOpt : Option LungSpec.StewardAgreement.GatePolicy)
+    (projOpt : Option String) : Except String StewardGateArgs := do
+  let j ← Json.parse rawFloors
+  let policy ← match policyOpt with
+    | some p => pure p
+    | none => LungSpec.StewardAgreement.decodePolicy j
+  let minCycles ← j.getObjValAs? Nat "min_cycles_for_uncollected"
+  let enabledCycles := (j.getObjValAs? Nat "enabled_cycles").toOption.getD 0
+  let zeroSignal := (j.getObjValAs? Bool "zero_signal").toOption.getD false
+  let sched := (j.getObjValAs? String "reminder_schedule").toOption.getD "owner-cadence"
+  let evRefs := (j.getObjValAs? (List String) "evidence_refs").toOption.getD []
+  let selfIdentity :=
+    ((j.getObjValAs? String "self_identity").toOption).filter LungSpec.ImpactKey.isNonEmpty
+      |>.getD (projOpt.getD "steward-shadow-gate")
+  let cfg : LungSpec.StewardShadowGate.StewardShadowConfig :=
+    { policy, minCyclesForUncollected := minCycles, reminderSchedule := sched }
+  if cfg.policy.minSamples == 0 || cfg.minCyclesForUncollected == 0 then
+    throw "zero floor"
+  if !LungSpec.ImpactKey.isNonEmpty cfg.reminderSchedule then
+    throw "blank reminder_schedule"
+  pure { cfg, enabledCycles, zeroSignal, evidenceRefs := evRefs, selfIdentity }
+
+/-- `lung-queue steward-report [PROJECT]` with optional `LungSpec.StewardShadowGate` evaluation (`LUNG_STEWARD_GATE_FLOORS`) and `pgmq` trigger delivery (`LUNG_STEWARD_SHADOW_INBOX`). -/
+def runStewardReport (c : Conn) (projOpt : Option String) : IO UInt32 := do
+  let ports := stewardReportPorts c
+  let floorsEnv := LungSpec.QueueCli.nonEmpty (← IO.getEnv "LUNG_STEWARD_GATE_FLOORS")
+  match floorsEnv with
+  | none => (LungSpec.StewardAgreement.runReport ports projOpt).map Nat.toUInt32
+  | some rawFloors =>
+    let policyRes ← match ← ports.readPolicyEnv with
+      | none => pure (Except.ok none)
+      | some raw => pure ((Json.parse raw >>= LungSpec.StewardAgreement.decodePolicy).map some)
+    let policyOpt ← match policyRes with
+      | .error msg =>
+        ports.errLine s!"lung-queue: steward-report: invalid policy: {msg}"
+        return LungSpec.QueueCli.exitRefused.toUInt32
+      | .ok p => pure p
+    let gateArgs ← match parseStewardGateArgs rawFloors policyOpt projOpt with
+      | .error msg =>
+        ports.errLine s!"lung-queue: steward-report: invalid LUNG_STEWARD_GATE_FLOORS: {msg}"
+        return LungSpec.QueueCli.exitRefused.toUInt32
+      | .ok a => pure a
+    match ← ports.queryCompared projOpt with
+    | .error e =>
+      ports.errLine e.message
+      pure e.exit.toUInt32
+    | .ok lines =>
+      match lines.mapM (fun l => Json.parse l >>= LungSpec.StewardAgreement.decodeObservation) with
+      | .error msg =>
+        ports.errLine s!"lung-queue: steward-report: {msg}"
+        pure LungSpec.QueueCli.exitRefused.toUInt32
+      | .ok obs =>
+        let baseJ := LungSpec.StewardAgreement.reportJson obs (some gateArgs.cfg.policy)
+        let inp := LungSpec.StewardShadowGate.StewardShadowInput.ofObservations
+          obs gateArgs.enabledCycles gateArgs.zeroSignal gateArgs.evidenceRefs
+        let gateJ := LungSpec.StewardShadowGate.reportJson gateArgs.selfIdentity gateArgs.cfg inp
+        let inboxOpt := LungSpec.QueueCli.nonEmpty (← IO.getEnv "LUNG_STEWARD_SHADOW_INBOX")
+        let deliveryFields ← match inboxOpt, LungSpec.StewardShadowGate.buildTrigger? gateArgs.selfIdentity gateArgs.cfg inp with
+          | some inbox, some msg =>
+            match ← send c inbox msg.idempotencyKey msg.toJson.compress 0 with
+            | .error e =>
+              ports.errLine e.message
+              return e.exit.toUInt32
+            | .ok (some msgId) =>
+              pure [("delivery", Json.str "enqueued"), ("msg_id", toJson msgId)]
+            | .ok none =>
+              pure [("delivery", Json.str "deduplicated"), ("msg_id", Json.null)]
+          | _, _ =>
+            pure [("delivery", Json.str "skipped"), ("msg_id", Json.null)]
+        let shadowGateJ := gateJ.mergeObj (Json.mkObj deliveryFields)
+        ports.out (baseJ.mergeObj (Json.mkObj [("shadow_gate", shadowGateJ)])).compress
+        pure LungSpec.QueueCli.exitOk.toUInt32
+
 private def readDecisionPath (path : String) : IO (Except String (List (String × String))) := do
   let fp := System.FilePath.mk path
   if ← fp.isDir then
@@ -389,7 +470,7 @@ def handlers (c : Conn) : LungSpec.QueueCli.Handlers (IO UInt32) where
   registerImport p := (LungSpec.RegisterRun.runImport (registerPorts c) p).map Nat.toUInt32
   providers proj := (LungSpec.ProviderConfig.runProviders (providerPorts c) proj).map Nat.toUInt32
   providersImport p := (LungSpec.ProviderConfig.runImport (providerPorts c) p).map Nat.toUInt32
-  stewardReport proj := (LungSpec.StewardAgreement.runReport (stewardReportPorts c) proj).map Nat.toUInt32
+  stewardReport proj := runStewardReport c proj
   decisions asJson proj := (LungSpec.DecisionsRun.runDecisions (decisionsPorts c) asJson proj).map Nat.toUInt32
   decisionsImport p := (LungSpec.DecisionsRun.runImport (decisionsPorts c) p).map Nat.toUInt32
   hosts asJson hid := (LungSpec.HostProfileDb.runHosts (hostsPorts c) asJson hid).map Nat.toUInt32
