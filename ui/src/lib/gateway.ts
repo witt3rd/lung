@@ -2014,10 +2014,10 @@ function decodeScopeViewData(raw: unknown): ScopeViewData {
       recorded_at: asStr(d.recorded_at, `deliverables[${idx}].recorded_at`),
     };
   });
-  const smells = asArr(raw.smells ?? [], "smells").map((s, idx) => {
+  const smells: ScopeSmell[] = asArr(raw.smells ?? [], "smells").map((s, idx) => {
     if (!isObj(s)) throw new GatewayError(502, "decode_error", `smells[${idx}] invalid`);
-    const kind = asStr(s.kind, `smells[${idx}].kind`);
-    if (kind !== "unlinked_scope" && kind !== "orphan_initiative" && kind !== "misaligned_allocation") {
+    const rawKind = asStr(s.kind, `smells[${idx}].kind`);
+    if (rawKind !== "unlinked_scope" && rawKind !== "orphan_initiative" && rawKind !== "misaligned_allocation") {
       throw new GatewayError(502, "decode_error", `unknown smell kind: ${rawKind}`);
     }
     const kind: ScopeSmell["kind"] = rawKind;
@@ -2132,12 +2132,13 @@ function decodeAskDetailData(raw: unknown): AskDetailData {
 }
 
 function decodeStewardUpdateReport(r: Record<string, unknown>, label: string): StewardUpdateReport {
-  const mentioned_refs = asArr(r.mentioned_refs ?? [], `${label}.mentioned_refs`).map((entry, idx) => {
+  const mentioned_refs: StewardMentionRef[] = asArr(r.mentioned_refs ?? [], `${label}.mentioned_refs`).map((entry, idx) => {
     if (!isObj(entry)) throw new GatewayError(502, "decode_error", `${label}.mentioned_refs[${idx}] invalid`);
-    const kind = asStr(entry.kind, `${label}.mentioned_refs[${idx}].kind`);
-    if (kind !== "initiative" && kind !== "decision" && kind !== "incident" && kind !== "item") {
-      throw new GatewayError(502, "decode_error", `unknown mentioned_refs kind: ${kind}`);
+    const rawKind = asStr(entry.kind, `${label}.mentioned_refs[${idx}].kind`);
+    if (rawKind !== "initiative" && rawKind !== "decision" && rawKind !== "incident" && rawKind !== "item") {
+      throw new GatewayError(502, "decode_error", `unknown mentioned_refs kind: ${rawKind}`);
     }
+    const kind: StewardMentionKind = rawKind;
     return {
       kind,
       id: asStr(entry.id, `${label}.mentioned_refs[${idx}].id`),
