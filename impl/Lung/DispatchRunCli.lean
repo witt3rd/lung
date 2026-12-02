@@ -16,21 +16,15 @@ open LeanJson.Compat VbmDispatcher
   { conn, onEvent, queue := d.queue, msg := d.msg, gen := d.gen, lease := d.lease, beatMs := d.beatMs, pollMs := d.pollMs, killAfterMs := d.killAfterMs, deadlineMs := d.deadlineMs,
     command := d.worker.command, cwd := d.worker.cwd, env := d.worker.env, pidFile := d.worker.pidFile, reportFile := d.worker.reportFile, cleanup := pure (),
     finishBody := LungSpec.DispatchRunCliRead.finishBody d,
-    onFinish := fun body => IO.FS.writeFile d.summaryFile (LungSpec.DispatchRunCliRead.summaryLine body) }
+    onFinish := LungSpec.DispatchRunCliRead.writeSummaryM (fun p s => IO.FS.writeFile p s) d }
 
-def main (conn : Lung.PoolQueue.Conn) (args : List String) (onEvent : RunEvent → IO Unit := fun _ => pure ()) : IO UInt32 := do
-  let path ← match LungSpec.DispatchRunCliRead.specPathOf args with
-    | .error msg => IO.eprintln msg; return LungSpec.DispatchRunCliRead.exitRefused
-    | .ok p => pure p
-  let text? ← try pure (some (← IO.FS.readFile path)) catch _ => pure none
-  let d ← match LungSpec.DispatchRunCliRead.readFileResult path text? with
-    | .error msg => IO.eprintln msg; return LungSpec.DispatchRunCliRead.exitRefused
-    | .ok d => pure d
-  -- the summary is written only by a finish: its absence afterwards is how this says the run ended WITHOUT one (a worker that left no typed report, was stopped, or passed the deadline: the machine finishes nothing then and the lease lapses)
-  try IO.FS.removeFile d.summaryFile catch _ => pure ()
-  let _ ← Lung.DispatchRun.supervise (bind conn d onEvent)
-  let (msg?, rc) := LungSpec.DispatchRunCliRead.afterSupervise d (← System.FilePath.pathExists d.summaryFile)
-  if let some msg := msg? then IO.eprintln msg
-  pure rc
+def main (conn : Lung.PoolQueue.Conn) (args : List String) (onEvent : RunEvent → IO Unit := fun _ => pure ()) : IO UInt32 :=
+  LungSpec.DispatchRunCliRead.runM args
+    (fun path => try pure (some (← IO.FS.readFile path)) catch _ => pure none)
+    -- the summary is written only by a finish: its absence afterwards is how this says the run ended WITHOUT one (a worker that left no typed report, was stopped, or passed the deadline: the machine finishes nothing then and the lease lapses)
+    (fun path => try IO.FS.removeFile path catch _ => pure ())
+    (fun d => do let _ ← Lung.DispatchRun.supervise (bind conn d onEvent))
+    (fun path => System.FilePath.pathExists path)
+    IO.eprintln
 
 end Lung.DispatchRunCli

@@ -71,6 +71,31 @@ def finishBody (d : RunSpecRead.RunSpec) (r : VbmDispatcher.Report) (tj : Option
 def summaryLine (body : String) : String :=
   body ++ "\n"
 
+/-- Write the summary line for a finished run to `d.summaryFile`. -/
+def writeSummaryM {m : Type → Type} (writeFile : String → String → m Unit) (d : RunSpecRead.RunSpec) (body : String) : m Unit :=
+  writeFile d.summaryFile (summaryLine body)
+
+/-- The CLI's decision flow over effect ports: parse args, read the spec file, decode it, clear any stale summary, supervise, and report whether a summary was written. -/
+def runM {m : Type → Type} [Monad m]
+    (args : List String)
+    (readFile : String → m (Option String))
+    (removeFile : String → m Unit)
+    (supervise : RunSpecRead.RunSpec → m Unit)
+    (fileExists : String → m Bool)
+    (eprintln : String → m Unit) : m UInt32 := do
+  let path ← match specPathOf args with
+    | .error msg => eprintln msg; return exitRefused
+    | .ok p => pure p
+  let text? ← readFile path
+  let d ← match readFileResult path text? with
+    | .error msg => eprintln msg; return exitRefused
+    | .ok d => pure d
+  removeFile d.summaryFile
+  supervise d
+  let (msg?, rc) := afterSupervise d (← fileExists d.summaryFile)
+  if let some msg := msg? then eprintln msg
+  pure rc
+
 /-! ## What is proved -/
 
 /-- A text that is not JSON is refused with the parser's words. -/
@@ -129,6 +154,55 @@ theorem finishBody_eq (d : RunSpecRead.RunSpec) (r : VbmDispatcher.Report) (tj :
 /-- `summaryLine` appends one newline to the finish body. -/
 theorem summaryLine_eq (body : String) : summaryLine body = body ++ "\n" := rfl
 
+/-- `writeSummaryM` writes `summaryLine body` to `d.summaryFile`. -/
+theorem writeSummaryM_eq {m : Type → Type} (writeFile : String → String → m Unit) (d : RunSpecRead.RunSpec) (body : String) :
+    writeSummaryM writeFile d body = writeFile d.summaryFile (summaryLine body) := rfl
+
+/-- Wrong CLI arguments print `usage` and return `exitRefused` without touching files or supervising. -/
+theorem runM_badArgs {m : Type → Type} [Monad m] [LawfulMonad m]
+    (args : List String) (h : specPathOf args = .error usage)
+    (readFile : String → m (Option String)) (removeFile : String → m Unit)
+    (supervise : RunSpecRead.RunSpec → m Unit) (fileExists : String → m Bool)
+    (eprintln : String → m Unit) :
+    runM args readFile removeFile supervise fileExists eprintln = (do eprintln usage; pure exitRefused) := by
+  simp [runM, h]
+
+/-- An unreadable spec file prints `unreadable path` and returns `exitRefused`. -/
+theorem runM_unreadable {m : Type → Type} [Monad m] [LawfulMonad m]
+    (path : String) (removeFile : String → m Unit)
+    (supervise : RunSpecRead.RunSpec → m Unit) (fileExists : String → m Bool)
+    (eprintln : String → m Unit) :
+    runM [path] (fun _ => pure none) removeFile supervise fileExists eprintln =
+      (do eprintln (unreadable path); pure exitRefused) := by
+  simp [runM, specPathOf, readFileResult]
+
+/-- A spec file whose text fails `readText` prints `refused why` and returns `exitRefused`. -/
+theorem runM_refused {m : Type → Type} [Monad m] [LawfulMonad m]
+    (path text why : String) (h : readText text = .error why)
+    (removeFile : String → m Unit) (supervise : RunSpecRead.RunSpec → m Unit)
+    (fileExists : String → m Bool) (eprintln : String → m Unit) :
+    runM [path] (fun _ => pure (some text)) removeFile supervise fileExists eprintln =
+      (do eprintln (refused why); pure exitRefused) := by
+  simp [runM, specPathOf, readFileResult, h]
+
+/-- A valid spec removes any prior summary, supervises, and when the summary exists afterwards prints nothing and exits `exitClosed`. -/
+theorem runM_ok_exists {m : Type → Type} [Monad m] [LawfulMonad m]
+    (path text : String) (d : RunSpecRead.RunSpec) (h : readText text = .ok d)
+    (removeFile : String → m Unit) (supervise : RunSpecRead.RunSpec → m Unit)
+    (eprintln : String → m Unit) :
+    runM [path] (fun _ => pure (some text)) removeFile supervise (fun _ => pure true) eprintln =
+      (do removeFile d.summaryFile; supervise d; pure exitClosed) := by
+  simp [runM, specPathOf, readFileResult, h, afterSupervise]
+
+/-- A valid spec removes any prior summary, supervises, and when the summary is absent afterwards prints `endedWithout` and exits `exitClosed`. -/
+theorem runM_ok_missing {m : Type → Type} [Monad m] [LawfulMonad m]
+    (path text : String) (d : RunSpecRead.RunSpec) (h : readText text = .ok d)
+    (removeFile : String → m Unit) (supervise : RunSpecRead.RunSpec → m Unit)
+    (eprintln : String → m Unit) :
+    runM [path] (fun _ => pure (some text)) removeFile supervise (fun _ => pure false) eprintln =
+      (do removeFile d.summaryFile; supervise d; eprintln (endedWithout d.msg d.gen d.worker.reportFile); pure exitClosed) := by
+  simp [runM, specPathOf, readFileResult, h, afterSupervise]
+
 /-! ### Non-vacuity -/
 
 /-- A complete spec decodes, and its summary file is its own. -/
@@ -140,5 +214,34 @@ example : (match ofJson (Json.mkObj []) with | .error w => w == "the run spec ha
 example : endedWithout 7 2 "/r" = "dispatch: the run ended without finishing item 7 (delivery 2): its worker left no typed report at /r, or was stopped or past the deadline; nothing was finished and the lease will lapse" := by decide +kernel
 
 example : unreadable "p" = "dispatch: cannot read p" := by decide +kernel
+
+example :
+    (Id.run (StateT.run
+      (runM [] (fun _ => pure none) (fun _ => pure ()) (fun _ => pure ()) (fun _ => pure false)
+        (fun msg => modify (· ++ [msg]))) []) == (exitRefused, [usage])) = true := by decide +kernel
+
+example :
+    (Id.run (StateT.run
+      (runM ["spec.json"] (fun _ => pure none)
+        (fun p => modify (· ++ [s!"rm:{p}"]))
+        (fun d => modify (· ++ [s!"sup:{d.msg}"]))
+        (fun _ => pure false)
+        (fun msg => modify (· ++ [s!"err:{msg}"]))) []) ==
+      (exitRefused, [s!"err:{unreadable "spec.json"}"])) = true := by decide +kernel
+
+example (text : String) (d : RunSpecRead.RunSpec) (h : readText text = .ok d) :
+    Id.run (StateT.run
+      (runM ["spec.json"] (fun _ => pure (some text))
+        (fun p => modify (· ++ [s!"rm:{p}"]))
+        (fun d => modify (· ++ [s!"sup:{d.msg}"]))
+        (fun _ => pure false)
+        (fun msg => modify (· ++ [s!"err:{msg}"]))) []) =
+      (exitClosed, [s!"rm:{d.summaryFile}", s!"sup:{d.msg}", s!"err:{endedWithout d.msg d.gen d.worker.reportFile}"]) := by
+  rw [runM_ok_missing "spec.json" text d h]; rfl
+
+example :
+    (match ofJson RunSpecRead.sample with
+      | .ok d => (StateT.run (m := Id) (writeSummaryM (fun p s => modify (· ++ [(p, s)])) d "ok") []).2
+      | .error _ => []) = [("/tmp/s", "ok\n")] := by decide +kernel
 
 end LungSpec.DispatchRunCliRead
