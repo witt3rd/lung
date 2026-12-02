@@ -1,4 +1,5 @@
 import LeanJson.Compat
+import LungSpec.Jail
 
 /-! # LungSpec.JailPort: host bwrap+systemd vs cloud microVM isolation port (I-15 S3, **unwired**)
 
@@ -200,6 +201,49 @@ def guestEnvList (store agentsSeen pathExtra pathVal : String) : List (String ×
     , ("GIT_TERMINAL_PROMPT", some "0") ]
   if pathExtra.isEmpty then base else base ++ [("PATH", some pathVal)]
 
+/-- Adapter configuration for host `bwrap+systemd` and cloud `microVM` execution. -/
+structure AdapterConfig where
+  home         : String := "/tmp"
+  systemdCmd   : String := "systemd-run"
+  bwrapCmd     : String := "bwrap"
+  cloudExecCmd : String := "cloud-vm-exec"
+  deriving DecidableEq, Repr
+
+/-- Convert `HostJailPolicy` to `LungSpec.Jail.Policy` (plumbing only). -/
+def toJailPolicy (p : HostJailPolicy) : LungSpec.Jail.Policy :=
+  { store := p.store
+  , workdir := p.workdir
+  , workReadOnly := p.workReadOnly
+  , protect := p.protect
+  , network := p.network
+  , oauthDir := p.oauthDir }
+
+/-- Build the `systemd-run --user --scope` + `bwrap` command and argv for a host run. -/
+def hostRunCmd (acfg : AdapterConfig) (p : HostJailPolicy) (req : JailRunRequest) :
+    String × Array String :=
+  let bwrapArgs := LungSpec.Jail.argv (toJailPolicy p) acfg.home
+  let scopeArgs :=
+    ["--user", "--scope", "--quiet", s!"--slice={p.systemdSlice}", "--", acfg.bwrapCmd] ++
+      bwrapArgs ++ ["--", req.command] ++ req.args
+  (acfg.systemdCmd, scopeArgs.toArray)
+
+/-- Build the cloud microVM execution command and argv for a cloud run. -/
+def cloudRunCmd (acfg : AdapterConfig) (vm : MicroVmSpec) (req : JailRunRequest) :
+    String × Array String :=
+  let vmArgs :=
+    ["run", "--vm-id", vm.vmId, "--image", vm.imageDigest,
+      "--user", vm.unprivilegedUser, "--wall-seconds", toString vm.wallSeconds,
+      "--workdir", req.workdir] ++
+      (if vm.nestedBwrap then ["--nested-bwrap"] else []) ++
+      (vm.scopedTokenRefs.flatMap fun ref => ["--token-ref", ref]) ++
+      ["--", req.command] ++ req.args
+  (acfg.cloudExecCmd, vmArgs.toArray)
+
+/-- Build the teardown command and argv for either backend. -/
+def teardownCmd (acfg : AdapterConfig) : JailConfig → String × Array String
+  | .host p => ("systemctl", #["--user", "reset-failed", p.systemdSlice])
+  | .cloud vm => (acfg.cloudExecCmd, #["teardown", "--vm-id", vm.vmId])
+
 /-- Human-readable refusal message for `JailRefusal`. -/
 def JailRefusal.message : JailRefusal → String
   | .emptyField f => s!"empty required field: {f}"
@@ -354,6 +398,52 @@ theorem planGuestSpawn_requires_admitRun (cfg : JailConfig) (req : JailRunReques
   | error e => simp [ha, bind, Except.bind] at h
   | ok g => exact ⟨g, rfl⟩
 
+/-- **`toJailPolicy` preserves all `HostJailPolicy` fields verbatim.** -/
+theorem toJailPolicy_preserves_fields (p : HostJailPolicy) :
+    (toJailPolicy p).store = p.store ∧
+    (toJailPolicy p).workdir = p.workdir ∧
+    (toJailPolicy p).workReadOnly = p.workReadOnly ∧
+    (toJailPolicy p).protect = p.protect ∧
+    (toJailPolicy p).network = p.network ∧
+    (toJailPolicy p).oauthDir = p.oauthDir :=
+  ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩
+
+/-- **`hostRunCmd` invokes `acfg.systemdCmd`.** -/
+theorem hostRunCmd_uses_systemdCmd (acfg : AdapterConfig) (p : HostJailPolicy) (req : JailRunRequest) :
+    (hostRunCmd acfg p req).1 = acfg.systemdCmd := rfl
+
+/-- **`hostRunCmd` includes `--user`, `--scope`, the `--slice=` flag, `acfg.bwrapCmd`, and `req.command`.** -/
+theorem hostRunCmd_includes_slice_and_bwrap (acfg : AdapterConfig) (p : HostJailPolicy) (req : JailRunRequest) :
+    let args := (hostRunCmd acfg p req).2.toList
+    "--user" ∈ args ∧ "--scope" ∈ args ∧ s!"--slice={p.systemdSlice}" ∈ args ∧
+    acfg.bwrapCmd ∈ args ∧ req.command ∈ args := by
+  simp [hostRunCmd]
+
+/-- **`cloudRunCmd` invokes `acfg.cloudExecCmd`.** -/
+theorem cloudRunCmd_uses_cloudExecCmd (acfg : AdapterConfig) (vm : MicroVmSpec) (req : JailRunRequest) :
+    (cloudRunCmd acfg vm req).1 = acfg.cloudExecCmd := rfl
+
+/-- **`cloudRunCmd` includes `run`, `vmId`, `imageDigest`, `unprivilegedUser`, `workdir`, and `command`.** -/
+theorem cloudRunCmd_includes_vm_and_user (acfg : AdapterConfig) (vm : MicroVmSpec) (req : JailRunRequest) :
+    let args := (cloudRunCmd acfg vm req).2.toList
+    "run" ∈ args ∧ vm.vmId ∈ args ∧ vm.imageDigest ∈ args ∧
+    vm.unprivilegedUser ∈ args ∧ req.workdir ∈ args ∧ req.command ∈ args := by
+  simp [cloudRunCmd]
+
+/-- **`cloudRunCmd` passes `--nested-bwrap` when `vm.nestedBwrap = true`.** -/
+theorem cloudRunCmd_nestedBwrap_flag (acfg : AdapterConfig) (vm : MicroVmSpec) (req : JailRunRequest)
+    (h : vm.nestedBwrap = true) :
+    "--nested-bwrap" ∈ (cloudRunCmd acfg vm req).2.toList := by
+  simp [cloudRunCmd, h]
+
+/-- **`teardownCmd` resets the host systemd slice via `systemctl`.** -/
+theorem teardownCmd_host (acfg : AdapterConfig) (p : HostJailPolicy) :
+    teardownCmd acfg (.host p) = ("systemctl", #["--user", "reset-failed", p.systemdSlice]) := rfl
+
+/-- **`teardownCmd` tears down the cloud microVM via `acfg.cloudExecCmd`.** -/
+theorem teardownCmd_cloud (acfg : AdapterConfig) (vm : MicroVmSpec) :
+    teardownCmd acfg (.cloud vm) = (acfg.cloudExecCmd, #["teardown", "--vm-id", vm.vmId]) := rfl
+
 /-! ## Non-Vacuity Witnesses -/
 
 private def sampleHostPolicy : HostJailPolicy :=
@@ -439,5 +529,23 @@ example :
 -- Witness: host config never plans direct guest execution.
 example :
     planGuestSpawn (.host sampleHostPolicy) sampleRunReq = .ok false := by decide +kernel
+
+-- Witness: hostRunCmd builds systemd-run with slice and bwrap.
+example :
+    (hostRunCmd {} sampleHostPolicy sampleRunReq).1 = "systemd-run" ∧
+    "--slice=lung-pool.slice" ∈ (hostRunCmd {} sampleHostPolicy sampleRunReq).2.toList := by
+  decide +kernel
+
+-- Witness: cloudRunCmd builds cloud-vm-exec with nested-bwrap when requested.
+example :
+    "--nested-bwrap" ∈
+      (cloudRunCmd {} { sampleMicroVm with nestedBwrap := true } sampleRunReq).2.toList := by
+  decide +kernel
+
+-- Witness: teardownCmd dispatches per backend.
+example :
+    teardownCmd {} (.host sampleHostPolicy) = ("systemctl", #["--user", "reset-failed", "lung-pool.slice"]) ∧
+    teardownCmd {} (.cloud sampleMicroVm) = ("cloud-vm-exec", #["teardown", "--vm-id", "vm-001"]) := by
+  decide +kernel
 
 end LungSpec.JailPort

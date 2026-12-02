@@ -42,49 +42,6 @@ def ioProcRunner : ProcRunner := fun cmd args cwd => do
   catch e =>
     pure (.error (toString e))
 
-/-- Adapter configuration for host `bwrap+systemd` and cloud `microVM` execution. -/
-structure AdapterConfig where
-  home         : String := "/tmp"
-  systemdCmd   : String := "systemd-run"
-  bwrapCmd     : String := "bwrap"
-  cloudExecCmd : String := "cloud-vm-exec"
-  deriving DecidableEq, Repr
-
-/-- Convert `HostJailPolicy` to `LungSpec.Jail.Policy` (plumbing only). -/
-def toJailPolicy (p : HostJailPolicy) : LungSpec.Jail.Policy :=
-  { store := p.store
-  , workdir := p.workdir
-  , workReadOnly := p.workReadOnly
-  , protect := p.protect
-  , network := p.network
-  , oauthDir := p.oauthDir }
-
-/-- Build the `systemd-run --user --scope` + `bwrap` command and argv for a host run. -/
-def hostRunCmd (acfg : AdapterConfig) (p : HostJailPolicy) (req : JailRunRequest) :
-    String × Array String :=
-  let bwrapArgs := LungSpec.Jail.argv (toJailPolicy p) acfg.home
-  let scopeArgs :=
-    ["--user", "--scope", "--quiet", s!"--slice={p.systemdSlice}", "--", acfg.bwrapCmd] ++
-      bwrapArgs ++ ["--", req.command] ++ req.args
-  (acfg.systemdCmd, scopeArgs.toArray)
-
-/-- Build the cloud microVM execution command and argv for a cloud run. -/
-def cloudRunCmd (acfg : AdapterConfig) (vm : MicroVmSpec) (req : JailRunRequest) :
-    String × Array String :=
-  let vmArgs :=
-    ["run", "--vm-id", vm.vmId, "--image", vm.imageDigest,
-      "--user", vm.unprivilegedUser, "--wall-seconds", toString vm.wallSeconds,
-      "--workdir", req.workdir] ++
-      (if vm.nestedBwrap then ["--nested-bwrap"] else []) ++
-      (vm.scopedTokenRefs.flatMap fun ref => ["--token-ref", ref]) ++
-      ["--", req.command] ++ req.args
-  (acfg.cloudExecCmd, vmArgs.toArray)
-
-/-- Build the teardown command and argv for either backend. -/
-def teardownCmd (acfg : AdapterConfig) : JailConfig → String × Array String
-  | .host p => ("systemctl", #["--user", "reset-failed", p.systemdSlice])
-  | .cloud vm => (acfg.cloudExecCmd, #["teardown", "--vm-id", vm.vmId])
-
 /-- Human-readable refusal message for `LungSpec.JailPort.JailRefusal`. -/
 abbrev refusalMessage : JailRefusal → String := JailRefusal.message
 
