@@ -7,8 +7,11 @@
   "vars": {
     "OPENROUTER_API_BASE": "https://openrouter.ai/api/v1",
     "GITHUB_API_BASE": "https://api.github.com",
+    "CLOUDFLARE_API_BASE": "https://api.cloudflare.com/client/v4",
     "GITHUB_TOKEN_MAX_TTL_SECONDS": "600",
-    "OPENROUTER_KEY_DEFAULT_TTL_SECONDS": "21600"
+    "OPENROUTER_KEY_DEFAULT_TTL_SECONDS": "21600",
+    "R2_DEFAULT_TTL_SECONDS": "21600",
+    "CLICKHOUSE_DEFAULT_TTL_SECONDS": "21600"
   },
   // Cloudflare Secrets Store bindings (write-only root secrets; never readable via API or worker env)
   "secrets_store_secrets": [
@@ -26,6 +29,26 @@
       "binding": "GITHUB_APP_PRIVATE_KEY_PEM",
       "store_id": "REPLACE_WITH_SECRETS_STORE_ID",
       "secret_name": "GITHUB_APP_PRIVATE_KEY_PEM"
+    },
+    {
+      "binding": "R2_API_TOKEN",
+      "store_id": "REPLACE_WITH_SECRETS_STORE_ID",
+      "secret_name": "R2_API_TOKEN"
+    },
+    {
+      "binding": "R2_PARENT_ACCESS_KEY_ID",
+      "store_id": "REPLACE_WITH_SECRETS_STORE_ID",
+      "secret_name": "R2_PARENT_ACCESS_KEY_ID"
+    },
+    {
+      "binding": "CLICKHOUSE_INSERT_USER",
+      "store_id": "REPLACE_WITH_SECRETS_STORE_ID",
+      "secret_name": "CLICKHOUSE_INSERT_USER"
+    },
+    {
+      "binding": "CLICKHOUSE_INSERT_PASSWORD",
+      "store_id": "REPLACE_WITH_SECRETS_STORE_ID",
+      "secret_name": "CLICKHOUSE_INSERT_PASSWORD"
     }
   ]
 }
