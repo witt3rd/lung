@@ -66,9 +66,9 @@ fast() { # fast <task-id> <repo>: scripts/task on that repo with the verifier le
 git -C "$T/repo2" show agent/10-t1:notes.txt | grep -q "edited by the crew" && ran_case || fail "the change of the fast-checked task is not committed"
 printf 'LAND_BASE=main\nLAND_GATES_CMD=grep -q "a line the crew never writes" notes.txt\n' > "$T/repo2/scripts/land.conf"; git -C "$T/repo2" commit -qam "stricter fast checks"
 [ "$(fast 11-t1 "$T/repo2")" = 1 ] && grep -q "NOT verified: the repository's own fast checks FAILED" "$T/out" && ran_case || fail "a change failing the repository's own fast checks was verified (or the exit is not 1)"
-# The typed-outcome gate (LUNG_TASK_OUTCOME=1, which lung-work sets): the harness commits ONLY a run whose typed outcome is done or done_with_assumptions, read
-# from the journal by `lung-agent outcome`; a blocked run is committed NOTHING and its work stays in the worktree (issue #143: a leftover scratch file is never the
-# item's change). Off, the commit is held behind the finish check alone, as every case above shows. A stubbed mise keeps this offline.
+# The typed-outcome gate: the harness commits ONLY a run whose typed outcome is done or done_with_assumptions, read
+# from the journal by `lung-agent round-end` (every solo task runs under `--session`); a blocked run is committed NOTHING and its work stays in the worktree (issue #143: a leftover scratch file is never the
+# item's change). A stubbed mise keeps this offline.
 gate() { # gate <task-id> <finish-json>: scripts/task on the scratch repo under the contract; prints the exit, leaves $T/out
   local R rc=0
   R=$(jq -nc --arg c 'open("notes.txt","a").write("edited by the crew\n")' --argjson f "$2" \
@@ -93,9 +93,8 @@ base=$(git -C "$T/repo" rev-parse main)
   || fail "a blocked run under the contract did not exit 2 with its typed kind named"
 [ "$(git -C "$T/repo" rev-parse agent/21-t1)" = "$base" ] && [ -n "$(git -C "$T/repo.wt/agent-21-t1" status --porcelain)" ] && ran_case \
   || fail "a blocked run's work was committed (or its worktree was emptied): issue #143"
-# The SESSION seam, as the live launch sets it (lung-work's launcher: LUNG_TASK_SESSION=1, and LUNG_SESSION=1 for the agent): the round's typed end is
-# `round-end`, not `outcome` (scripts/task reads the one the caller declared), and `--continue` is a repair round of the SAME journal (test_session.sh B is the same property
-# through lung-agent). sess <mock-script-json> <scripts/task args...>: a fresh mock per round, its request bodies in $T/bodies-N (N counts the rounds); prints the exit.
+# Every solo task runs as a session (`--session`), so the round's typed end is `round-end` and `--continue` is a repair round of the SAME journal
+# (test_session.sh B is the same property through lung-agent). sess <mock-script-json> <scripts/task args...>: a fresh mock per round, its request bodies in $T/bodies-N (N counts the rounds); prints the exit.
 sess() { # sess <bodies-dir-name> <mock-script-json> <scripts/task args...>
   local d=$1 s=$2 rc=0; shift 2; mkdir -p "$T/$d"
   rm -f "$T/port"
@@ -104,7 +103,6 @@ sess() { # sess <bodies-dir-name> <mock-script-json> <scripts/task args...>
   port=$(sed -n 's/^PORT //p' "$T/port"); [ -n "$port" ] && ran_case || fail "mock server not ready"
   LUNG_TASK_REPO="$T/repo" LUNG_TASK_LAUNCH= LUNG_TASK_BIN="$T/lung-agent-pinned" LUNG_TASK_JOURNALS="$T" LUNG_TASK_VERIFY= LUNG_PROVIDER=mock \
     LUNG_HOME="$T/home" LUNG_BASE_URL="http://127.0.0.1:$port/v1" LUNG_MODEL=mock LUNG_API_KEY=x LUNG_CALLS_PER_HOUR=1000 \
-    LUNG_TASK_SESSION=1 LUNG_SESSION=1 \
     PATH="$T/bin:$PATH" MISE_PREFIX="$T/toolchain" timeout 120 scripts/task "$@" > "$T/out" 2>&1 || rc=$?
   kill $srv 2>/dev/null || true; wait $srv 2>/dev/null || true; srv=""; echo "$rc"
 }

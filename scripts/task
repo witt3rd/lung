@@ -4,12 +4,11 @@
 #   scripts/task <task-id> "<prompt>" [--land]
 #   scripts/task --continue <task-id> <message-file>
 #
-# The second form is a REPAIR ROUND of the SAME session (decision 0030, the pool's `sessions` key): the agent is NOT started on a new prompt but
-# woken with `lung-agent --continue JOURNAL --message-file PATH` (LungSpec.SessionRound, `LungSpec.Cli.contFile`), so the round extends the context
+# The second form is a REPAIR ROUND of the SAME session (decision 0030): the agent is NOT started on a new prompt but
+# woken with `lung-agent --session --continue JOURNAL --message-file PATH` (LungSpec.SessionRound, `LungSpec.Cli.contFile`), so the round extends the context
 # the journal replayed (`LungSpec.PoolSession.session_extend`) and the message is the failure WHOLE (the lander's complete output, never a digest).
 # Everything else is the same: the same worktree (a rework reuses its existing one), the same jail, the same outcome contract and commit, the same
-# exit codes. Under it LUNG_SESSION=1 must be set by the caller (`lung-work`'s configured launcher does, with its session on): the journal is at a
-# round end, which only a session writes, and --continue refuses it otherwise (`contVerdict_off`) before any model is called.
+# exit codes. Every solo task runs as a session (`--session`), so its typed end is a round end (`round-end`) and `--continue` resumes it.
 #
 # What happens (docs/worktrees.md):
 #   1. `scripts/wt switch -c agent/<task-id>`: a fresh branch + worktree with a warm .lake cache.
@@ -27,8 +26,6 @@
 # Seams: LUNG_TASK_LAUNCH is the launcher prefix (default `doppler run -p fleet -c dev_work --`; empty = none), LUNG_TASK_BIN the
 # agent binary (default .lake/build/bin/lung-agent). The steward passes the id `<request>-t<n>`, so two asks never share a branch.
 # Env: LUNG_BUDGET (default 1500000), LUNG_VERIFY_ROUNDS, LUNG_PY_TIMEOUT_MS, LUNG_JAIL_PROTECT, LUNG_TASK_RO / LUNG_TASK_PATH (colon lists: more read-only paths and PATH entries in the jail, which hides HOME: a repository's node, a database bundle).
-#      LUNG_TASK_SESSION (off unless the caller sets it; `lung-work` sets it to 1 with its host profile key `sessions` 1): this round is a SESSION round, so its
-#      typed end is the round's (`round-end`) and the run's end is the harness's (`close`), and `--continue` runs a repair round of the same session.
 #
 # Another repository: LUNG_TASK_REPO=/path/to/repo scripts/task <id> "<prompt>". The worktree is a plain
 # `git worktree` at <repo>.wt/agent-<id> (the fleet-git layout), the agent is oriented by that repo's AGENTS.md (plus
@@ -92,8 +89,7 @@ else
 fi
 # THE AGENT'S ARGUMENTS: a new prompt, or (a repair round of a session) the continuation of THIS task's journal with the failure read WHOLE from its file
 # (`LungSpec.Cli.contFile`). The journal is named explicitly on both: `--continue` reads the journal it is given, never a default name.
-aargs=("$prompt"); [ -z "$cont" ] || aargs=(--continue "$journal" --message-file "$msgfile")
-[ "${LUNG_TASK_SESSION:-0}" != 1 ] || aargs=(--session "${aargs[@]}")
+aargs=(--session "$prompt"); [ -z "$cont" ] || aargs=(--session --continue "$journal" --message-file "$msgfile")
 set +e
 env LUNG_WORKDIR="$work" LUNG_JAIL_RO="$toolchain${LUNG_TASK_RO:+:$LUNG_TASK_RO}$jail_ro" LUNG_JAIL_PATH="$toolchain/bin${LUNG_TASK_PATH:+:$LUNG_TASK_PATH}" \
   LUNG_JAIL_PROTECT="$protect" ${verify:+LUNG_VERIFY="$verify"} LUNG_REQUIRE_CHANGE=1 LUNG_VERIFY_ROUNDS="${LUNG_VERIFY_ROUNDS:-6}" \
@@ -108,13 +104,11 @@ echo "task: agent exit $rc; journal $journal"
 # are committed nothing. issue #143: a leftover scratch file is never made into the item's change. A reader that fails holds the commit: a run whose
 # end cannot be read is not a done run.
 outcome=
-# ONE reader, chosen by the kind of run the caller declared: a session round ends its ROUND (`finish` writes a round end, not the run's end: the harness closes the
-# run, `lung-agent close`), so its typed end is `round-end` (`LungSpec.SessionRound.roundOutcomeOf`). Off, the run's end, exactly as before.
-sessionreader=outcome; [ "${LUNG_TASK_SESSION:-0}" != 1 ] || sessionreader=round-end
+# A solo task runs under `--session`, so `finish` writes a round end (not the run's end: the harness closes the run with `lung-agent close`),
+# and its typed end is read with `round-end` (`LungSpec.SessionRound.roundOutcomeOf`).
 jhome=; for a in "${launch[@]}"; do case "$a" in LUNG_HOME=*) jhome=${a#LUNG_HOME=};; esac; done
-outcome=$(env ${jhome:+LUNG_HOME="$jhome"} "$bin" $sessionreader "$journal" 2>/dev/null | jq -r '.outcome // empty' 2>/dev/null) || outcome=
+outcome=$(env ${jhome:+LUNG_HOME="$jhome"} "$bin" round-end "$journal" 2>/dev/null | jq -r '.outcome // empty' 2>/dev/null) || outcome=
 [ "$outcome" = done ] || [ "$outcome" = done_with_assumptions ] || held=1
-unset LUNG_TASK_SESSION LUNG_SESSION   # the seams are the harness's own and are dropped at once (the finish check below starts tests that start agents); LUNG_SESSION too, which a SESSION round set for the agent alone: a nested run must not inherit the switch
 if [ -n "${held:-}" ]; then
   echo "task: the run's typed outcome is ${outcome:-unreadable} (not done, not done_with_assumptions): nothing was committed; its work stays in $work for inspection (journal $(basename "$journal"))" >&2
   git -C "$work" status --porcelain >&2

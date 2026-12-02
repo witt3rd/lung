@@ -117,7 +117,7 @@ private def copilotResolved : ResolvedProvider :=
 private def sampleInput : WorkEnv.Input :=
   { profile := { model := "legacy-m", callsPerHour := 60, verifyRounds := 6,
                  agentEnv := [("OPENROUTER_API_KEY", "sk-leak"), ("LUNG_REASONING", "low")] }
-  , tid := "t1", mesh := "m", scratch := "/tmp/s", session := false, orchestrated := false }
+  , tid := "t1", mesh := "m", scratch := "/tmp/s", orchestrated := false }
 
 example : ("LUNG_OAUTH_DIR", "/var/lib/lung/copilot-oauth") ∈
     agentEnvWith (some copilotResolved) sampleInput := by decide

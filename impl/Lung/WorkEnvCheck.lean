@@ -1,10 +1,10 @@
 import LungSpec.WorkEnv
 /-! # WorkEnv: the spec's environment against the bash `pool/claim` builds
 
-`pool/claim` builds the agent's environment in shell: `aenv=(...)` after the comment "TWO environments (S1 finding)", the router's members, the class's cache word, the
-session switch and the fuse members, up to `launch="env ${aenv[*]}$ltail"`. This suite compares `LungSpec.WorkEnv.agentEnv` with a bash replica of exactly that assignment
+`pool/claim` builds the agent's environment in shell: `aenv=(...)` after the comment "TWO environments (S1 finding)", the router's members, the class's cache word,
+and the fuse members, up to `launch="env ${aenv[*]}$ltail"`. This suite compares `LungSpec.WorkEnv.agentEnv` with a bash replica of exactly that assignment
 sequence (minus the two pieces decision 0043 deletes: the "budget follows the route" block and the mock worker's members), on a fixed corpus of inputs covering route
-none/some, session on/off, orchestrated on/off, window none/some, agent_env entries admitted / rejected by the pattern / naming a harness LUNG_TASK_ key, cache words
+none/some, orchestrated on/off, window none/some, agent_env entries admitted / rejected by the pattern / naming a harness LUNG_TASK_ key, cache words
 breakpoint / another / none, and prices present/absent.
 
 The bash script prints KEY=VALUE per assignment, in order, so the comparison is byte for byte on what `env` would receive. ONE difference is intended and is expected: a profile
@@ -33,7 +33,6 @@ if [ \"$route_on\" = 1 ]; then
   [ -z \"$rreason\" ] || aenv+=(LUNG_REASONING=\"$rreason\")
   case \"${rcach:-}\" in \"\") : ;; breakpoint) aenv+=(LUNG_CACHE=\"$rcach\") ;; *) : ;; esac
 fi
-[ \"$ses\" != 1 ] || aenv+=(LUNG_SESSION=1)
 [ \"$orch\" != 1 ] || { aenv+=(LUNG_ALLOWANCE_USD=\"$fuse\" LUNG_FUSE_USD=\"$fuse\"); [ -z \"$pin\" ] || aenv+=(LUNG_PRICE_IN=\"$pin\"); [ -z \"$pcached\" ] || aenv+=(LUNG_PRICE_CACHED=\"$pcached\"); [ -z \"$pout\" ] || aenv+=(LUNG_PRICE_OUT=\"$pout\"); }
 for m in \"${aenv[@]}\"; do printf '%s\n' \"$m\"; done
 "
@@ -55,7 +54,7 @@ def shellEnv (c : Case) : Array (String × Option String) :=
 " envvars),
     ("route_on", if c.input.route.isSome then "1" else "0"), ("rmodel", r.model),
     ("rreason", r.reasoning.getD ""), ("rcach", r.cache.getD ""),
-    ("ses", if c.input.session then "1" else "0"), ("orch", if c.input.orchestrated then "1" else "0"),
+    ("orch", if c.input.orchestrated then "1" else "0"),
     ("fuse", p.fuseUsd), ("pin", p.priceIn.getD ""), ("pcached", p.priceCached.getD ""), ("pout", p.priceOut.getD "")]
 
 /-- Run the bash replica for a case. -/
@@ -82,37 +81,36 @@ def profiles : List (String × Profile) :=
 def profileAt (n : String) : Profile :=
   (profiles.find? (fun p => p.1 == n)).map (fun p => p.2) |>.getD { model := "p-model", callsPerHour := 60, verifyRounds := 6 }
 
-/-- One case per combination the decision names (route none/some, session on/off, orchestrated on/off, window none/some, admitted/rejected/task agent_env entries, cache words, prices). -/
+/-- One case per combination the decision names (route none/some, orchestrated on/off, window none/some, admitted/rejected/task agent_env entries, cache words, prices). -/
 def cases : List Case :=
-  [⟨"plain", { profile := profileAt "plain", tid := "item-1", mesh := "/m/mesh.json", scratch := "/s/x", session := false, orchestrated := false }, false⟩,
-   ⟨"session", { profile := profileAt "plain", tid := "item-1", mesh := "/m/mesh.json", scratch := "/s/x", session := true, orchestrated := false }, false⟩,
-   ⟨"orchestrated", { profile := profileAt "fuse-prices", tid := "item-2", mesh := "/m/mesh.json", scratch := "/s/y", session := false, orchestrated := true }, false⟩,
-   ⟨"session-orchestrated", { profile := profileAt "fuse-only", tid := "item-3", mesh := "/m/mesh.json", scratch := "/s/z", session := true, orchestrated := true }, false⟩,
-   ⟨"window", { profile := profileAt "window", tid := "item-4", mesh := "/m/mesh.json", scratch := "/s/w", session := false, orchestrated := false }, false⟩,
-   ⟨"env-admitted", { profile := profileAt "env-admitted", tid := "item-5", mesh := "/m/mesh.json", scratch := "/s/v", session := false, orchestrated := false }, false⟩,
-   ⟨"env-task", { profile := profileAt "env-task", tid := "item-6", mesh := "/m/mesh.json", scratch := "/s/u", session := false, orchestrated := false }, true⟩,
-   ⟨"route-breakpoint", { profile := profileAt "plain", tid := "item-8", mesh := "/m/mesh.json", scratch := "/s/s", session := false, orchestrated := false,
+  [⟨"plain", { profile := profileAt "plain", tid := "item-1", mesh := "/m/mesh.json", scratch := "/s/x", orchestrated := false }, false⟩,
+   ⟨"orchestrated", { profile := profileAt "fuse-prices", tid := "item-2", mesh := "/m/mesh.json", scratch := "/s/y", orchestrated := true }, false⟩,
+   ⟨"fuse-only", { profile := profileAt "fuse-only", tid := "item-3", mesh := "/m/mesh.json", scratch := "/s/z", orchestrated := true }, false⟩,
+   ⟨"window", { profile := profileAt "window", tid := "item-4", mesh := "/m/mesh.json", scratch := "/s/w", orchestrated := false }, false⟩,
+   ⟨"env-admitted", { profile := profileAt "env-admitted", tid := "item-5", mesh := "/m/mesh.json", scratch := "/s/v", orchestrated := false }, false⟩,
+   ⟨"env-task", { profile := profileAt "env-task", tid := "item-6", mesh := "/m/mesh.json", scratch := "/s/u", orchestrated := false }, true⟩,
+   ⟨"route-breakpoint", { profile := profileAt "plain", tid := "item-8", mesh := "/m/mesh.json", scratch := "/s/s", orchestrated := false,
                           route := some { model := "r-model", reasoning := some "high", cache := some "breakpoint" } }, false⟩,
-   ⟨"route-othercache", { profile := profileAt "plain", tid := "item-9", mesh := "/m/mesh.json", scratch := "/s/r", session := false, orchestrated := false,
+   ⟨"route-othercache", { profile := profileAt "plain", tid := "item-9", mesh := "/m/mesh.json", scratch := "/s/r", orchestrated := false,
                           route := some { model := "r-model", reasoning := some "low", cache := some "on" } }, false⟩,
-   ⟨"route-nocache", { profile := profileAt "plain", tid := "item-10", mesh := "/m/mesh.json", scratch := "/s/q", session := false, orchestrated := false,
+   ⟨"route-nocache", { profile := profileAt "plain", tid := "item-10", mesh := "/m/mesh.json", scratch := "/s/q", orchestrated := false,
                        route := some { model := "r-model", reasoning := none, cache := none } }, false⟩,
-   ⟨"route-session-fuse", { profile := profileAt "fuse-prices", tid := "item-11", mesh := "/m/mesh.json", scratch := "/s/p", session := true, orchestrated := true,
-                            route := some { model := "r-model", reasoning := some "medium", cache := some "breakpoint" } }, false⟩,
-   ⟨"route-window", { profile := profileAt "window", tid := "item-12", mesh := "/m/mesh.json", scratch := "/s/o", session := false, orchestrated := false,
+   ⟨"route-fuse", { profile := profileAt "fuse-prices", tid := "item-11", mesh := "/m/mesh.json", scratch := "/s/p", orchestrated := true,
+                    route := some { model := "r-model", reasoning := some "medium", cache := some "breakpoint" } }, false⟩,
+   ⟨"route-window", { profile := profileAt "window", tid := "item-12", mesh := "/m/mesh.json", scratch := "/s/o", orchestrated := false,
                       route := some { model := "r-model", reasoning := some "high", cache := none } }, false⟩,
-   ⟨"route-prices-no-reasoning", { profile := profileAt "fuse-prices", tid := "item-13", mesh := "/m/mesh.json", scratch := "/s/n", session := false, orchestrated := true,
+   ⟨"route-prices-no-reasoning", { profile := profileAt "fuse-prices", tid := "item-13", mesh := "/m/mesh.json", scratch := "/s/n", orchestrated := true,
                                    route := some { model := "r-model", reasoning := none, cache := some "breakpoint" } }, false⟩]
 
 /-- A variant of the spec that appends the route's members BEFORE the profile's model: the mutant the suite must catch. -/
 def mutantRouteBefore (i : Input) : List (String × String) :=
   baseHead i ++ windowMembers i.profile ++ agentEnvOf i.profile ++ (match i.route with | some r => routeMembers r | none => []) ++
-    [("LUNG_MODEL", i.profile.model)] ++ sessionMembers i.session ++ (if i.orchestrated then fuseMembers i else [])
+    [("LUNG_MODEL", i.profile.model)] ++ (if i.orchestrated then fuseMembers i else [])
 
 /-- A variant that emits the fuse members whether or not the run is orchestrated: the second mutant. -/
 def mutantAlwaysFuse (i : Input) : List (String × String) :=
   baseHead i ++ windowMembers i.profile ++ agentEnvOf i.profile ++ [("LUNG_MODEL", i.profile.model)] ++
-    (match i.route with | some r => routeMembers r | none => []) ++ sessionMembers i.session ++ fuseMembers i
+    (match i.route with | some r => routeMembers r | none => []) ++ fuseMembers i
 
 /-- Compare the spec (and a variant) with bash on one case: the disagreements, and whether a deliberate difference was seen. -/
 def check (f : Input → List (String × String)) (c : Case) : IO (List String) := do
@@ -130,7 +128,7 @@ def exactCases : List Case := cases.filter (fun c => !c.intendedDiff)
 
 /-- The one intended difference, stated: the shell keeps the profile entry that names a harness key, and the spec drops it. -/
 def intendedDifference : IO (List String) := do
-  let c := cases.find? (fun c => c.intendedDiff) |>.getD ⟨"none", { profile := profileAt "plain", tid := "t", mesh := "m", scratch := "s", session := false, orchestrated := false }, true⟩
+  let c := cases.find? (fun c => c.intendedDiff) |>.getD ⟨"none", { profile := profileAt "plain", tid := "t", mesh := "m", scratch := "s", orchestrated := false }, true⟩
   let want ← bashRuns c
   let got := (render (agentEnv c.input)).splitOn "
 " |>.filter (fun l => !l.isEmpty)
@@ -140,7 +138,7 @@ def intendedDifference : IO (List String) := do
 
 def selfTest : IO UInt32 := do
   let mut bad := 0
-  if exactCases.length < 12 then IO.eprintln s!"[work-env] {exactCases.length} exact cases: fewer than 12"; bad := bad + 1
+  if exactCases.length < 10 then IO.eprintln s!"[work-env] {exactCases.length} exact cases: fewer than 10"; bad := bad + 1
   for c in exactCases do
     for d in (← check agentEnv c) do IO.eprintln s!"[work-env] {d}"; bad := bad + 1
   for d in (← intendedDifference) do IO.eprintln s!"[work-env] {d}"; bad := bad + 1

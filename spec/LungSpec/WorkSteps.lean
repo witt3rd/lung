@@ -228,18 +228,18 @@ def routerFile (item : Json) : Json :=
 /-- **The agent's environment** (`WorkLaunch.envList`) for this run: the foreign project's clone is a seam, the toolchain's read-only list and `PATH` only when non-empty. -/
 def launchEnv (ambient : List String) (scratch lungBin : String) (foreign : Bool) (repo xro xpath wall : String) (members : List (String × String)) :
     List (String × Option String) :=
-  WorkLaunch.envList ambient true
+  WorkLaunch.envList ambient
     { scratch, lungBin, members, repo := if foreign then some repo else none, ro := WorkRun.nonEmpty xro, path := WorkRun.nonEmpty xpath, wall }
 
 /-- **A foreign project's clone is a seam of the agent's environment.** -/
 theorem launchEnv_foreign (ambient : List String) (scratch lungBin repo xro xpath wall : String) (members : List (String × String)) :
     launchEnv ambient scratch lungBin true repo xro xpath wall members =
-      WorkLaunch.envList ambient true { scratch, lungBin, members, repo := some repo, ro := WorkRun.nonEmpty xro, path := WorkRun.nonEmpty xpath, wall } := rfl
+      WorkLaunch.envList ambient { scratch, lungBin, members, repo := some repo, ro := WorkRun.nonEmpty xro, path := WorkRun.nonEmpty xpath, wall } := rfl
 
 /-- **The tool's own project names no clone.** -/
 theorem launchEnv_own (ambient : List String) (scratch lungBin repo xro xpath wall : String) (members : List (String × String)) :
     launchEnv ambient scratch lungBin false repo xro xpath wall members =
-      WorkLaunch.envList ambient true { scratch, lungBin, members, repo := none, ro := WorkRun.nonEmpty xro, path := WorkRun.nonEmpty xpath, wall } := rfl
+      WorkLaunch.envList ambient { scratch, lungBin, members, repo := none, ro := WorkRun.nonEmpty xro, path := WorkRun.nonEmpty xpath, wall } := rfl
 
 /-- **The orchestrator's own environment**: the lander's deadline and attempts, the review output; a foreign project also trusts the pool's `repos` for `mise`. -/
 def reviewEnv (scratch home : String) (foreign : Bool) : List (String × Option String) :=
@@ -252,10 +252,10 @@ theorem reviewEnv_own (scratch home : String) : (reviewEnv scratch home false).l
 theorem reviewEnv_foreign (scratch home : String) : (reviewEnv scratch home true).getLast? = some ("MISE_TRUSTED_CONFIG_PATHS", some (home ++ "/repos")) := by
   simp [reviewEnv]
 
-/-- **The plan's facts** for this run: the agent runs in the tool directory under its wall, with a session, on the route the router gave. -/
+/-- **The plan's facts** for this run: the agent runs in the tool directory under its wall, on the route the router gave. -/
 def factsOf (tid mesh scratch work journal lungBin landCmd toolDir wall : String) (taken : List String) (route : WorkEnv.Route) (deadlineMs : Nat) : WorkPlan.Facts :=
   { taskId := tid, host := mesh, scratch, workdir := work, journal, lungBin, landCmd, agentCommand := WorkLaunch.agentCommand toolDir wall, agentCwd := toolDir, taken,
-    session := true, route := some route, deadlineMs }
+    route := some route, deadlineMs }
 
 /-- **The agent's command is the launch wrapper in the tool directory.** -/
 theorem factsOf_agentCommand (tid mesh scratch work journal lungBin landCmd toolDir wall : String) (taken : List String) (route : WorkEnv.Route) (d : Nat) :

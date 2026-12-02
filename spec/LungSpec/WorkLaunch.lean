@@ -8,17 +8,17 @@ TODAY `pool/claim` (the orchestrated block, from `launch="env ${aenv[*]}$ltail"`
 functions, and `Lung.WorkLaunchCheck` compares it with a bash replica of the claim's own lines (and the claim's own wrapper text) on a fixed corpus.
 
 * `launch members`: `"env "`, the members `KEY=VALUE` joined by single spaces, then `tail` (`" doppler run -p fleet -c dev_work --"`, the real worker's `ltail`; the orchestrated worker is always the real one).
-* `strip names session`: the ambient variable names the claim removes (`cleanenv`: `compgen -e | grep -E '^(LUNG_|MOCK_)' | LC_ALL=C sort`, without `LUNG_SESSION` when the session switch is on), sorted in byte order.
+* `strip names`: the ambient variable names the claim removes (`cleanenv`: `compgen -e | grep -E '^(LUNG_|MOCK_)' | LC_ALL=C sort`), sorted in byte order.
   The sort is a function WE define (`SortCore.sortBy` on `≤` of strings, which for UTF-8 is codepoint order, the byte order `LC_ALL=C sort` uses).
-* `seams s`: the harness's own members, assigned AFTER the nulls: `TMPDIR`, `LUNG_TASK_JOURNALS`, `LUNG_TASK_BIN`, `LUNG_PROVIDER` (a FUNCTION OF THE MODEL SPEC, `providerOf`: never fixed by the launcher), `LUNG_TASK_LAUNCH`, `LUNG_TASK_SESSION`, then each of
+* `seams s`: the harness's own members, assigned AFTER the nulls: `TMPDIR`, `LUNG_TASK_JOURNALS`, `LUNG_TASK_BIN`, `LUNG_PROVIDER` (a FUNCTION OF THE MODEL SPEC, `providerOf`: never fixed by the launcher), `LUNG_TASK_LAUNCH`, then each of
   `LUNG_TASK_REPO`, `LUNG_TASK_RO`, `LUNG_TASK_PATH` ONLY when its value is given and non-empty (the claim's `${xro:+...}`; for the repo, `${foreign:+...}`: the caller passes `none` for a project of this tree).
-* `envList names session s`: the environment as `WorkSpec.specWith` takes it: a null per stripped name, in sorted order, then the seams; `WorkSpec.envObject` gives the later-wins semantics.
+* `envList names s`: the environment as `WorkSpec.specWith` takes it: a null per stripped name, in sorted order, then the seams; `WorkSpec.envObject` gives the later-wins semantics.
 * `agentCommand tooldir wall`: `["bash","-c",wrapper,"_",tooldir,wall]` (its cwd is the tool directory, the caller's).
 * `wrapper`: the claim's fixed two-line bash text, verbatim.
 
 Proved: `launch_prefix_suffix` (starts with `env `, ends with the doppler tail), `launch_members` (every member appears as `KEY=VALUE`) and `launch_members_order` (two members appear in their order), `strip_sound`
-(every stripped name matches the pattern and is an input; `LUNG_SESSION` is stripped exactly when it is ambient and the switch is off), `strip_sorted` and `strip_perm` (sorted, and a permutation of the filtered input),
-`seams_last_wins` (a seam's value is what the environment object holds after the nulls), `seams_order` (the first six keys are the fixed ones in the fixed order, then the given optional ones) with `seams_optional`
+(every stripped name matches the pattern and is an input), `strip_sorted` and `strip_perm` (sorted, and a permutation of the filtered input),
+`seams_last_wins` (a seam's value is what the environment object holds after the nulls), `seams_order` (the first five keys are the fixed ones in the fixed order, then the given optional ones) with `seams_optional`
 (an optional key is present exactly when its value is given and non-empty), and `agentCommand_shape`. Each beside a non-vacuity witness.
 
 **The provider follows the model** (`providerOf`, `seams_provider`, `provider_openrouter_spec`, `provider_copilot_spec`). The seam used to be the constant `openrouter`. A mock run (`lung-agent models`, `LUNG_PROVIDER=openrouter`) shows the agent
@@ -134,9 +134,6 @@ def hasPrefix (p n : String) : Bool := p.toList.isPrefixOf n.toList
 /-- The claim's `grep -E '^(LUNG_|MOCK_)'`. -/
 def matchesPattern (n : String) : Bool := hasPrefix "LUNG_" n || hasPrefix "MOCK_" n
 
-/-- The names the claim removes: the pattern, and not `LUNG_SESSION` while the session switch is on. -/
-def keep (session : Bool) (n : String) : Bool := matchesPattern n && !(session && n == "LUNG_SESSION")
-
 /-- Byte order of names (`LC_ALL=C sort`). -/
 def byteLe (a b : String) : Bool := decide (a ≤ b)
 
@@ -147,40 +144,28 @@ theorem byteLe_totalPre : SortCore.TotalPre byteLe where
   total a b := by
     simp only [byteLe, Bool.or_eq_true, decide_eq_true_eq]; exact String.le_total a b
 
-/-- **The names to strip**: the kept ones, sorted in byte order. -/
-def strip (names : List String) (session : Bool) : List String := SortCore.sortBy byteLe (names.filter (keep session))
+/-- **The names to strip**: every matching ambient variable, sorted in byte order. -/
+def strip (names : List String) : List String := SortCore.sortBy byteLe (names.filter matchesPattern)
 
 /-- `strip` is a permutation of the filtered input. -/
-theorem strip_perm (names : List String) (session : Bool) : (strip names session).Perm (names.filter (keep session)) :=
+theorem strip_perm (names : List String) : (strip names).Perm (names.filter matchesPattern) :=
   SortCore.sortBy_perm _ _
 
 /-- `strip` is sorted in byte order. -/
-theorem strip_sorted (names : List String) (session : Bool) : (strip names session).Pairwise (fun a b => byteLe a b = true) :=
+theorem strip_sorted (names : List String) : (strip names).Pairwise (fun a b => byteLe a b = true) :=
   SortCore.sortBy_sorted byteLe_totalPre _
 
-/-- **Sound**: a stripped name is an input that matches the pattern, and `LUNG_SESSION` is stripped exactly when it is an input and the switch is off. -/
-theorem strip_sound (names : List String) (session : Bool) :
-    (∀ n ∈ strip names session, n ∈ names ∧ matchesPattern n = true) ∧
-    ("LUNG_SESSION" ∈ strip names session ↔ "LUNG_SESSION" ∈ names ∧ session = false) := by
-  have mem : ∀ n, n ∈ strip names session ↔ n ∈ names ∧ keep session n = true := by
-    intro n; unfold strip; rw [SortCore.sortBy_mem, List.mem_filter]
-  refine ⟨fun n hn => ?_, ?_⟩
-  · have h := (mem n).1 hn
-    refine ⟨h.1, ?_⟩
-    have h2 := h.2
-    unfold keep at h2
-    exact (Bool.and_eq_true_iff.1 h2).1
-  · rw [mem]
-    have hm : matchesPattern "LUNG_SESSION" = true := by decide
-    cases session <;> simp [keep, hm]
+/-- **Sound**: a stripped name is an input that matches the pattern, and every matching input is stripped. -/
+theorem strip_sound (names : List String) :
+    ∀ n, n ∈ strip names ↔ n ∈ names ∧ matchesPattern n = true := by
+  intro n; unfold strip; rw [SortCore.sortBy_mem, List.mem_filter]
 
-example : strip ["MOCK_B", "HOME", "LUNG_SESSION", "LUNG_A", "LUNGX", "lung_a"] false = ["LUNG_A", "LUNG_SESSION", "MOCK_B"] := by simp [strip, SortCore.sortBy, List.mergeSort, byteLe, keep, matchesPattern, hasPrefix]
+example : strip ["MOCK_B", "HOME", "LUNG_SESSION", "LUNG_A", "LUNGX", "lung_a"] = ["LUNG_A", "LUNG_SESSION", "MOCK_B"] := by
+  simp [strip, SortCore.sortBy, List.mergeSort, byteLe, matchesPattern, hasPrefix]
 
-example : strip ["MOCK_B", "HOME", "LUNG_SESSION", "LUNG_A"] true = ["LUNG_A", "MOCK_B"] := by simp [strip, SortCore.sortBy, byteLe, keep, matchesPattern, hasPrefix]
+example : (strip ["LUNG_B", "LUNG_A"]).Pairwise (fun a b => byteLe a b = true) := strip_sorted _
 
-example : (strip ["LUNG_SESSION", "LUNG_A"] false).Pairwise (fun a b => byteLe a b = true) := strip_sorted _ _
-
-example : "LUNG_SESSION" ∈ strip ["LUNG_SESSION"] false ↔ "LUNG_SESSION" ∈ ["LUNG_SESSION"] ∧ false = false := (strip_sound _ _).2
+example : "LUNG_A" ∈ strip ["LUNG_A"] ↔ "LUNG_A" ∈ ["LUNG_A"] ∧ matchesPattern "LUNG_A" = true := strip_sound _ _
 
 /-! ## The harness's seams and the environment -/
 
@@ -210,27 +195,27 @@ def opt (k : String) : Option String → List (String × String)
 /-- The seams with the launch builder open (the suite's mutant uses one without the tail). -/
 def seamsWith (lf : List (String × String) → String) (s : Seams) : List (String × String) :=
   [("TMPDIR", s.scratch ++ "/tmp"), ("LUNG_TASK_JOURNALS", s.scratch ++ "/journals"), ("LUNG_TASK_BIN", s.lungBin),
-   ("LUNG_PROVIDER", providerOf s.members), ("LUNG_TASK_LAUNCH", lf s.members), ("LUNG_TASK_SESSION", "1")]
+   ("LUNG_PROVIDER", providerOf s.members), ("LUNG_TASK_LAUNCH", lf s.members)]
   ++ opt "LUNG_TASK_REPO" s.repo ++ opt "LUNG_TASK_RO" s.ro ++ opt "LUNG_TASK_PATH" s.path
 
 /-- **The seams** (`setkv`). -/
 def seams (s : Seams) : List (String × String) := seamsWith launch s
 
 /-- The environment pairs: a null for each stripped name, in sorted order, then the seams (assigned after, so a seam of the same key wins). -/
-def envList (names : List String) (session : Bool) (s : Seams) : List (String × Option String) :=
-  (strip names session).map (fun n => (n, none)) ++ (seams s).map (fun kv => (kv.1, some kv.2))
+def envList (names : List String) (s : Seams) : List (String × Option String) :=
+  (strip names).map (fun n => (n, none)) ++ (seams s).map (fun kv => (kv.1, some kv.2))
 
-/-- The keys of the six fixed seams, in order. -/
+/-- The keys of the five fixed seams, in order. -/
 def fixedKeys : List String :=
-  ["TMPDIR", "LUNG_TASK_JOURNALS", "LUNG_TASK_BIN", "LUNG_PROVIDER", "LUNG_TASK_LAUNCH", "LUNG_TASK_SESSION"]
+  ["TMPDIR", "LUNG_TASK_JOURNALS", "LUNG_TASK_BIN", "LUNG_PROVIDER", "LUNG_TASK_LAUNCH"]
 
 /-- The keys of the optional seams that are given, in order. -/
 def optKeys (s : Seams) : List String :=
   (opt "LUNG_TASK_REPO" s.repo ++ opt "LUNG_TASK_RO" s.ro ++ opt "LUNG_TASK_PATH" s.path).map Prod.fst
 
-/-- **The order of the seams**: the first six keys are the fixed ones in the fixed order, and what follows is the optional ones that are given, in the order repo, ro, path. -/
+/-- **The order of the seams**: the first five keys are the fixed ones in the fixed order, and what follows is the optional ones that are given, in the order repo, ro, path. -/
 theorem seams_order (s : Seams) :
-    ((seams s).map Prod.fst).take 6 = fixedKeys ∧ ((seams s).map Prod.fst).drop 6 = optKeys s := by
+    ((seams s).map Prod.fst).take 5 = fixedKeys ∧ ((seams s).map Prod.fst).drop 5 = optKeys s := by
   simp [seams, seamsWith, fixedKeys, optKeys]
 
 /-- **The provider follows the model**: the seam `LUNG_PROVIDER` is the provider of the model spec the launch carries, and nothing else decides it. -/
@@ -313,18 +298,18 @@ theorem seams_nodup (s : Seams) : ((seams s).map Prod.fst).Nodup := by
     rcases opt_keys_shape "LUNG_TASK_PATH" s.path with h3 | h3 <;> simp [h1, h2, h3, fixedKeys]
 
 /-- **The seam wins**: the value of a seam is what the environment object holds at its key, whatever the ambient names (the nulls come first). -/
-theorem seams_last_wins (names : List String) (session : Bool) (s : Seams) (k v : String) (h : (k, v) ∈ seams s) :
-    (envObject (envList names session s)).getObjVal? k = .ok (Json.str v) := by
+theorem seams_last_wins (names : List String) (s : Seams) (k v : String) (h : (k, v) ∈ seams s) :
+    (envObject (envList names s)).getObjVal? k = .ok (Json.str v) := by
   obtain ⟨pre, post, hs⟩ := List.append_of_mem h
   have hnd := seams_nodup s
   rw [hs] at hnd
   simp only [List.map_append, List.map_cons, List.nodup_append, List.nodup_cons] at hnd
   have hk : k ∉ post.map Prod.fst := hnd.2.1.1
-  have hl : envList names session s =
-      ((strip names session).map (fun n => (n, none)) ++ pre.map (fun kv => (kv.1, some kv.2))) ++ (k, some v) :: post.map (fun kv => (kv.1, some kv.2)) := by
+  have hl : envList names s =
+      ((strip names).map (fun n => (n, none)) ++ pre.map (fun kv => (kv.1, some kv.2))) ++ (k, some v) :: post.map (fun kv => (kv.1, some kv.2)) := by
     simp [envList, hs, List.append_assoc]
   rw [hl]
-  have := env_last_wins ((strip names session).map (fun n => (n, none)) ++ pre.map (fun kv => (kv.1, some kv.2))) (post.map (fun kv => (kv.1, some kv.2))) k (some v)
+  have := env_last_wins ((strip names).map (fun n => (n, none)) ++ pre.map (fun kv => (kv.1, some kv.2))) (post.map (fun kv => (kv.1, some kv.2))) k (some v)
     (by
       intro q hq hqk
       simp only [List.mem_map] at hq
@@ -333,8 +318,8 @@ theorem seams_last_wins (names : List String) (session : Bool) (s : Seams) (k v 
   simpa [envValue] using this
 
 /-- Witness: an ambient `LUNG_TASK_BIN` (stripped to a null first) is overridden by the seam. -/
-example : (envObject (envList ["LUNG_TASK_BIN", "HOME"] false ⟨"/s", "/b", [], none, none, none, "900"⟩)).getObjVal? "LUNG_TASK_BIN" = .ok (Json.str "/b") :=
-  seams_last_wins _ _ _ _ _ (by simp [seams, seamsWith, opt, launch, launchWith])
+example : (envObject (envList ["LUNG_TASK_BIN", "HOME"] ⟨"/s", "/b", [], none, none, none, "900"⟩)).getObjVal? "LUNG_TASK_BIN" = .ok (Json.str "/b") :=
+  seams_last_wins _ _ _ _ (by simp [seams, seamsWith, opt, launch, launchWith])
 
 /-! ## The agent's command -/
 

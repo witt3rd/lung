@@ -12,7 +12,7 @@ TODAY `pool/claim` holds the worker's plan in a few hundred lines of shell: it r
 with a loop, builds the agent's environment, the prompt and the orchestrator's spec. Each piece is now a landed pure function; this module is the ONE place that composes them, and `Lung.WorkPlanCheck` compares it, case by case, with the same functions called one by one.
 
 * `Facts`: what only the host knows and no JSON holds: the task id, the host (the mesh the agent's `LUNG_MESH` names), the scratch, workdir and journal paths, the `lung` binary path, the lander command,
-  the agent's command and its working directory, plus the four things the pieces need that the shell reads off the machine: the branch names already taken (`taken`), the session switch, the router's
+  the agent's command and its working directory, plus the three things the pieces need that the shell reads off the machine: the branch names already taken (`taken`), the router's
   answer (`route`) and the deadline in milliseconds. The `lung` binary path is the caller's, for building the agent's command; `plan` does not read it.
 * `Plan`: the branch (`WorkBranch.pick` over `agent/<task id>`), the agent's environment (`WorkEnv.agentEnv`, orchestrated), the prompt (`WorkPrompt.prompt` of the decoded item) and the orchestrator's input
   (`WorkSpec.spec`, its fuse the exact picodollars of the profile's fuse text).
@@ -54,8 +54,6 @@ structure Facts where
   agentCwd : String
   /-- The branch names the repository already has. -/
   taken : List String
-  /-- The host profile's `sessions` switch. -/
-  session : Bool
   /-- The router's answer, when the router ran. -/
   route : Option WorkEnv.Route
   /-- The deadline, in milliseconds since the epoch. -/
@@ -111,7 +109,7 @@ def planWith (envOf : List (String × String) → List (String × Option String)
         | .error r => .error (.profile r)
         | .ok mem =>
           let env := WorkEnv.agentEnv
-            { profile := pr, tid := f.taskId, mesh := f.host, scratch := f.scratch, session := f.session, orchestrated := true, route := f.route } ++ mem
+            { profile := pr, tid := f.taskId, mesh := f.host, scratch := f.scratch, orchestrated := true, route := f.route } ++ mem
           let prompt := WorkPrompt.prompt it.intent it.doneWhen it.files
           .ok { branch := branchOf f.taken f.taskId, env, prompt
                 spec := WorkSpec.spec
@@ -202,7 +200,7 @@ theorem memoryMembersOf_no_harness (profile : Json) (project : String) (ms : Lis
 /-- **What the plan's environment is**: for every plan that was made, the item decoded, the profile was read for the class, the memory members were read, and the environment is `WorkEnv.agentEnv` followed by them. -/
 theorem plan_env (item profile : Json) (cls : Option String) (f : Facts) (p : Plan) (h : plan item profile cls f = .ok p) :
     ∃ it pr mem, WorkItem.decode item = .ok it ∧ WorkProfile.profileOfClass profile cls = .ok pr ∧ memoryMembersOf profile it.project = .ok mem ∧
-      p.env = WorkEnv.agentEnv { profile := pr, tid := f.taskId, mesh := f.host, scratch := f.scratch, session := f.session, orchestrated := true, route := f.route } ++ mem := by
+      p.env = WorkEnv.agentEnv { profile := pr, tid := f.taskId, mesh := f.host, scratch := f.scratch, orchestrated := true, route := f.route } ++ mem := by
   unfold plan planWith at h
   split at h
   · cases h
@@ -222,7 +220,7 @@ theorem plan_env (item profile : Json) (cls : Option String) (f : Facts) (p : Pl
 theorem plan_env_off (item profile : Json) (cls : Option String) (f : Facts) (p : Plan) (h : plan item profile cls f = .ok p)
     (hm : WorkProfile.fieldOf profile "memory" = none) :
     ∃ pr, WorkProfile.profileOfClass profile cls = .ok pr ∧
-      p.env = WorkEnv.agentEnv { profile := pr, tid := f.taskId, mesh := f.host, scratch := f.scratch, session := f.session, orchestrated := true, route := f.route } := by
+      p.env = WorkEnv.agentEnv { profile := pr, tid := f.taskId, mesh := f.host, scratch := f.scratch, orchestrated := true, route := f.route } := by
   obtain ⟨it, pr, mem, _, hpr, hmem, he⟩ := plan_env item profile cls f p h
   rw [memoryMembersOf_absent profile it.project hm] at hmem
   cases hmem
@@ -257,7 +255,7 @@ def witnessProfile : Json :=
 /-- The host's facts for the witnesses: `agent/t1` is already taken. -/
 def witnessFacts : Facts :=
   { taskId := "t1", host := "/h/mesh.json", scratch := "/s", workdir := "/w", journal := "/s/j.jsonl", lungBin := "/b/lung",
-    landCmd := ".land/land-direct", agentCommand := ["bash", "-c", "x"], agentCwd := "/w", taken := ["agent/t1"], session := true,
+    landCmd := ".land/land-direct", agentCommand := ["bash", "-c", "x"], agentCwd := "/w", taken := ["agent/t1"],
     route := none, deadlineMs := 1000 }
 
 /-- `plan` answers on the witness inputs. -/
