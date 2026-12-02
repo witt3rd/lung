@@ -199,6 +199,19 @@ def sayWithGate (text rawFloors : String) (hostOpt : Option String) : CliPlan.Ou
     let rep := JudgeReport.reportOfText text
     { out := [(rep.mergeObj (Json.mkObj [("shadow_gate", gateJ)])).compress] }
 
+/-- Normalize an optional env var string by filtering out empty strings (`isNonEmpty`). -/
+def nonEmptyEnv (v : Option String) : Option String :=
+  v.filter isNonEmpty
+
+/-- Pure CLI output dispatch for `lung-judge-report` after reading the trail text and env vars (`LUNG_JUDGE_GATE_FLOORS`, `LUNG_HOST`). -/
+def runOutput (path : String) (textOpt : Option String) (floorsEnv hostEnv : Option String) : CliPlan.Output :=
+  match textOpt with
+  | none => JudgeReport.say path none
+  | some text =>
+    match nonEmptyEnv floorsEnv with
+    | none => JudgeReport.say path (some text)
+    | some rawFloors => sayWithGate text rawFloors (nonEmptyEnv hostEnv)
+
 /-! ## Theorems -/
 
 /-- **Zero floor refused**: `minSamples = 0` or `minCyclesForUncollected = 0` is refused. -/
@@ -462,5 +475,29 @@ example (text rawFloors : String) (hostOpt : Option String) (gateJ : Json)
     (h : evalGateJson text rawFloors hostOpt = .ok gateJ) :
     (sayWithGate text rawFloors hostOpt).exit = 0 :=
   (sayWithGate_ok text rawFloors hostOpt gateJ h).1
+
+/-- **Unreadable trail in `runOutput` emits `JudgeReport.say path none` (exit 2, empty stdout).** -/
+theorem runOutput_unreadable (path : String) (floorsEnv hostEnv : Option String) :
+    runOutput path none floorsEnv hostEnv = JudgeReport.say path none := rfl
+
+/-- **Absent or blank `LUNG_JUDGE_GATE_FLOORS` in `runOutput` emits baseline `JudgeReport.say path (some text)`.** -/
+theorem runOutput_no_floors (path text : String) (floorsEnv hostEnv : Option String)
+    (hEmpty : nonEmptyEnv floorsEnv = none) :
+    runOutput path (some text) floorsEnv hostEnv = JudgeReport.say path (some text) := by
+  simp [runOutput, hEmpty]
+
+/-- **Configured `LUNG_JUDGE_GATE_FLOORS` in `runOutput` dispatches to `sayWithGate` with normalized `LUNG_HOST`.** -/
+theorem runOutput_with_floors (path text rawFloors : String) (floorsEnv hostEnv : Option String)
+    (hFloors : nonEmptyEnv floorsEnv = some rawFloors) :
+    runOutput path (some text) floorsEnv hostEnv = sayWithGate text rawFloors (nonEmptyEnv hostEnv) := by
+  simp [runOutput, hFloors]
+
+/-- Non-vacuity witnesses for `runOutput_unreadable`, `runOutput_no_floors`, and `runOutput_with_floors`. -/
+example :
+    runOutput "/missing" none (some "{}") (some "h1") = JudgeReport.say "/missing" none ∧
+    runOutput "/trail" (some "") none (some "h1") = JudgeReport.say "/trail" (some "") ∧
+    runOutput "/trail" (some "") (some "") (some "h1") = JudgeReport.say "/trail" (some "") ∧
+    runOutput "/trail" (some "") (some "not-json") (some "") = sayWithGate "" "not-json" none :=
+  ⟨rfl, rfl, rfl, rfl⟩
 
 end LungSpec.JudgeShadowGate

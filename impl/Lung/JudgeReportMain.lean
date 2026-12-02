@@ -24,14 +24,7 @@ def main (args : List String) : IO UInt32 := do
   match LungSpec.JudgeReport.pathOf args trail with
   | none => emit LungSpec.JudgeReport.usage
   | some p =>
-    match ← readText? p with
-    | none => emit (LungSpec.JudgeReport.say p none)
-    | some text =>
-      let floorsEnv := (← IO.getEnv "LUNG_JUDGE_GATE_FLOORS").filter LungSpec.ImpactKey.isNonEmpty
-      match floorsEnv with
-      | none => emit (LungSpec.JudgeReport.say p (some text))
-      | some rawFloors =>
-        let hostOpt := (← IO.getEnv "LUNG_HOST").filter LungSpec.ImpactKey.isNonEmpty
-        emit (LungSpec.JudgeShadowGate.sayWithGate text rawFloors hostOpt)
+    emit (LungSpec.JudgeShadowGate.runOutput p (← readText? p)
+      (← IO.getEnv "LUNG_JUDGE_GATE_FLOORS") (← IO.getEnv "LUNG_HOST"))
 
 end Lung.JudgeReportMain
