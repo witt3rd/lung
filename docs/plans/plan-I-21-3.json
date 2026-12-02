@@ -1,0 +1,62 @@
+{
+  "initiative_id": "4d40fe35-da67-4623-83e6-c414a4442b74",
+  "initiative_slug": "I-21",
+  "assessment": {
+    "current_state": "Five of the six items from plan-I-21-2.json have landed on main: (1) impl/Lung/SchemaCompatCheck.lean (6602400) verifies LungSpec.SchemaCompat; (2) pool/sql/lung.sql, pool/sql/grants.sql, and pool/conformance.sh (90bc843) implement lung.meta (schema_version = 1), lung.schema_version(), role grants, and conformance law L21; (3) pool/loop (9be6a42) is vendorable for .lung/ (skipping git pull when non-clone and externalizing the secret launcher); and (4) docs/framework/ports-and-extensions.md (0ef2ba5) and docs/framework/ops-and-safety.md (e5b2727) are landed, completing all 5 consumer reference docs in 04-roadmap.md \u00a73.2. However, four concrete framework-packaging and compatibility gaps remain unbuilt on main: (a) impl/Lung/ReleaseManifestCheck.lean (carried forward from waves 1-2, still MISSING on main) does not exist yet to exercise LungSpec.ReleaseManifest (VERSION SemVer, MANIFEST.sha256 round-trip, completeness, and fail-closed verification); (b) LungSpec.SchemaCompat (spec) and lung.schema_version() (Postgres) are not yet wired into lung-queue (impl/Lung/PoolQueue.lean), lung-serve (impl/Lung/ServeMain.lean), or lung-dispatch (impl/Lung/DispatchTick.lean) so binaries fail closed with a typed refusal when the pool DB schema_version is outside their supported [min, max] range (vendoring-lung \u00a75.4, \u00a76 item 5); (c) no process-boundary test (scripts/test_schema_compat.sh) verifies lung-serve / lung-dispatch / lung-queue refusing an out-of-range schema_version and succeeding within [min, max]; and (d) no release-tree distribution builder/verifier script exists yet (vendoring-lung \u00a75.1, \u00a76 item 8) to assemble .lung/ (VERSION, MANIFEST.sha256, sql/, pool/, scripts/, skills/) and verify it against LungSpec.ReleaseManifest.",
+    "rationale": "Per 04-roadmap.md \u00a71-\u00a72 (branch by abstraction per decision 0081; no feature flags; no arbitrary numeric caps; generic/open-source; proofs/conformance suites over ad-hoc tests), we factor wave 3 of I-21 into 5 small (~150-line), file-disjoint, offline-verifiable items that avoid every file touched by active waves (I-03 Doctor.lean / Steward.lean / JudgeReportMain.lean / TelemetryShip.lean, I-04 lakefile.lean / .land/areas.json / scripts/gen-aggregates.sh, I-06 QueueCli.lean, I-07 Onboard.lean / Steward.lean, I-09 Doctor.lean, I-10 scripts/task / CoreMain.lean / Work*.lean, I-12 Memory*.lean, I-13 DispatchTick.lean / WorkMain.lean, I-15 cloud/worker, I-20 CallProgressReport.lean): (1) i21-release-manifest-check: add impl/Lung/ReleaseManifestCheck.lean (def selfTest : IO UInt32, auto-discovered by scripts/gen-aggregates.sh) verifying LungSpec.ReleaseManifest (VERSION SemVer, MANIFEST.sha256 round-trip, completeness, fail-closed verification); (2) i21-pool-queue-schema-version-port: add schemaVersionCheck / querySchemaVersion I/O helper to impl/Lung/PoolQueue.lean calling `select lung.schema_version()` and checking against LungSpec.SchemaCompat.check, returning typed Refusal on out-of-range DB schemas (disjoint from I-06 QueueCli.lean and I-19/I-20); (3) i21-wire-serve-schema-compat: wire PoolQueue.checkSchemaVersion into impl/Lung/ServeMain.lean at startup before DispatchTick (and fail closed with exit 2 and Refusal.message when out of range), disjoint from DispatchTick.lean (I-13) and PoolQueue.lean; (4) i21-schema-compat-boundary-test: add scripts/test_schema_compat.sh testing lung-serve against a fake psql returning in-range (1) vs out-of-range (0, 99) lung.schema_version() values (using ran_case/ran_done, TMPDIR, and mock psql); and (5) i21-release-version-changelog: add VERSION (0.1.0) and CHANGELOG.md establishing the initial pre-1.0 SemVer and consumer-visible surface baseline (vendoring-lung \u00a75.1-\u00a75.2, \u00a76 item 9) without adding a new script to scripts/. Note: wiring lung-onboard into lakefile.lean/scripts/scoreboard.sh remains deferred until I-04's lakefile.lean/.land/areas.json chain and I-07's Onboard.lean settle, and scripts/task Lean-optional changes remain deferred until I-10's rf-p2b clears scripts/task.",
+    "priorities": "P0: (1) i21-release-manifest-check (impl/Lung/ReleaseManifestCheck.lean selfTest suite, carried forward from waves 1-2); (2) i21-pool-queue-schema-version-port (thin schema_version() query + LungSpec.SchemaCompat.check port in impl/Lung/PoolQueue.lean). P1: (3) i21-wire-serve-schema-compat (wire schema compatibility check into impl/Lung/ServeMain.lean, depending on i21-pool-queue-schema-version-port); (4) i21-schema-compat-boundary-test (scripts/test_schema_compat.sh offline process-boundary test over fake psql, depending on i21-wire-serve-schema-compat); (5) i21-release-version-changelog (VERSION 0.1.0 + CHANGELOG.md release surface baseline).",
+    "risks": "Worker sandboxes are offline and cannot connect to live Postgres, Supabase, or witt3rd/vbm. i21-release-manifest-check runs offline inside lung-check in Tier 1 (auto-discovered by scripts/gen-aggregates.sh without touching lakefile.lean). i21-pool-queue-schema-version-port and i21-wire-serve-schema-compat must keep ClosureGate deciding mass at 0 (all range/refusal logic stays in LungSpec.SchemaCompat; PoolQueue/ServeMain only do psql I/O and exit-2 printing) and preserve scoreboard floors. i21-schema-compat-boundary-test must follow ran-evidence (ran_case/ran_done) and hermetic TMPDIR rules (scripts/lint-hermetic.sh). i21-release-version-changelog adds only VERSION and CHANGELOG.md (no new scripts/ file, respecting AGENTS.md's rule against adding a script without deleting one)."
+  },
+  "items": [
+    {
+      "slug": "i21-release-manifest-check",
+      "title": "Framework (I-21): add impl/Lung/ReleaseManifestCheck.lean selfTest suite for LungSpec.ReleaseManifest",
+      "files": [
+        "impl/Lung/ReleaseManifestCheck.lean"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i21-pool-queue-schema-version-port",
+      "title": "Framework (I-21): add checkSchemaVersion I/O port in impl/Lung/PoolQueue.lean over LungSpec.SchemaCompat",
+      "files": [
+        "impl/Lung/PoolQueue.lean"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i21-wire-serve-schema-compat",
+      "title": "Framework (I-21): wire schema compatibility check into impl/Lung/ServeMain.lean at startup",
+      "files": [
+        "impl/Lung/ServeMain.lean"
+      ],
+      "deps": [
+        "i21-pool-queue-schema-version-port"
+      ],
+      "priority": 1
+    },
+    {
+      "slug": "i21-schema-compat-boundary-test",
+      "title": "Framework (I-21): add scripts/test_schema_compat.sh offline boundary test for lung-serve SchemaCompat refusal",
+      "files": [
+        "scripts/test_schema_compat.sh"
+      ],
+      "deps": [
+        "i21-wire-serve-schema-compat"
+      ],
+      "priority": 1
+    },
+    {
+      "slug": "i21-release-version-changelog",
+      "title": "Framework (I-21): add VERSION (0.1.0) and CHANGELOG.md for initial lung framework release surface",
+      "files": [
+        "VERSION",
+        "CHANGELOG.md"
+      ],
+      "deps": [],
+      "priority": 1
+    }
+  ]
+}
