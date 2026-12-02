@@ -21,25 +21,7 @@ private def nowS : IO Nat := do
 private def readOpt (p : String) : IO (Option String) :=
   (do pure (some (← IO.FS.readFile p))) <|> pure none
 
-private structure Cli where
-  profile : Option String := none
-  days : Option Nat := none
-  human : Bool := false
-
-private def parseFlags (c : Cli) : List String → Option Cli
-  | [] => some c
-  | "--human" :: r => if c.human then none else parseFlags { c with human := true } r
-  | x :: r =>
-    if x.startsWith "-" then none
-    else match x.toNat? with
-    | some d => if c.days.isSome then none else parseFlags { c with days := some d } r
-    | none => if c.profile.isSome then none else parseFlags { c with profile := some x } r
-
-private def parseCli : List String → Option Cli
-  | "health" :: r => parseFlags {} r
-  | _ => none
-
-private def usage : String := "usage: lung-telemetry health [PROFILE.json] [--human] [DAYS]"
+-- `Cli`, `parseFlags`, `parseCli`, `usage`, `timeWindow`, `splitLines`, `renderReport` live in `LungSpec.TelemetryHealth`.
 
 /-- Run `lung-telemetry health` against a given `SinkClickHouse.Transport`. -/
 def mainWith (tr : Lung.SinkClickHouse.Transport) (args : List String) : IO UInt32 := do
@@ -59,12 +41,7 @@ def mainWith (tr : Lung.SinkClickHouse.Transport) (args : List String) : IO UInt
     | .error _ => do IO.eprintln (Refusal.unsetEnv cfg.passwordEnv).message; return 2
     | .ok s => pure s
   let now ← nowS
-  let (startS, endS) :=
-    match cli.days with
-    | some d =>
-      let w := HealthRun.windowOf (some d) now []
-      (w.start, w.start + w.len)
-    | none => (0, now + 1)
+  let (startS, endS) := timeWindow cli.days now
   let url := queryUrl cfg startS endS
   let hdrs := Lung.SinkClickHouse.authHeaders cfg.user pw
   let body ← try
@@ -72,12 +49,10 @@ def mainWith (tr : Lung.SinkClickHouse.Transport) (args : List String) : IO UInt
   catch e => do
     IO.eprintln s!"lung-telemetry: the store refused: {e}"
     return 3
-  let lines := body.splitOn "
-"
-  let (rows, bad) := readAll lines
+  let (rows, bad) := readAll (splitLines body)
   let w := HealthRun.windowOf cli.days now rows
   let r := report w rows
-  IO.println (if cli.human then HealthRun.human r bad else HealthRun.render r bad)
+  IO.println (renderReport cli.human r bad)
   return 0
 
 def main (args : List String) : IO UInt32 :=

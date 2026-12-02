@@ -1,5 +1,6 @@
 import LeanJson.Compat
 import LungSpec.HealthReport
+import LungSpec.HealthRun
 import LungSpec.TelemetryShip
 /-! # LungSpec.TelemetryHealth: querying `telemetry_run_rollups` and decoding into `HealthReport.Row` (decision 0070 V5; 0054 principles 1, 2)
 
@@ -349,5 +350,91 @@ private def sampleRollupJson : Json :=
     calls := some 3
     promptTokens := some 1500
     cachedTokens := some 600 }
+
+/-! ## CLI parsing, query window, and response line splitting (`lung-telemetry health`) -/
+
+/-- Parsed `lung-telemetry health [PROFILE.json] [--human] [DAYS]` arguments. -/
+structure Cli where
+  profile : Option String := none
+  days : Option Nat := none
+  human : Bool := false
+  deriving DecidableEq, BEq, Repr
+
+/-- Parse flags after `health`: `--human`, an optional `DAYS` natural number, and an optional profile path (at most one of each, no unknown flags). -/
+def parseFlags (c : Cli) : List String → Option Cli
+  | [] => some c
+  | "--human" :: r => if c.human then none else parseFlags { c with human := true } r
+  | x :: r =>
+    if x.startsWith "-" then none
+    else match x.toNat? with
+    | some d => if c.days.isSome then none else parseFlags { c with days := some d } r
+    | none => if c.profile.isSome then none else parseFlags { c with profile := some x } r
+
+/-- Parse `lung-telemetry health` CLI arguments. -/
+def parseCli : List String → Option Cli
+  | "health" :: r => parseFlags {} r
+  | _ => none
+
+/-- Usage line printed when `parseCli` rejects the arguments. -/
+def usage : String := "usage: lung-telemetry health [PROFILE.json] [--human] [DAYS]"
+
+/-- Half-open `[startS, endS)` query window sent to `telemetry_run_rollups`:
+with `some d`, `HealthRun.windowOf (some d) now []`; with `none`, `[0, now + 1)`. -/
+def timeWindow (days : Option Nat) (now : Nat) : Nat × Nat :=
+  match days with
+  | some d =>
+    let w := HealthRun.windowOf (some d) now []
+    (w.start, w.start + w.len)
+  | none => (0, now + 1)
+
+/-- Split an HTTP response body into lines for `readAll`. -/
+def splitLines (body : String) : List String :=
+  body.splitOn "\n"
+
+/-- Render the `HealthReport.Report` as JSON (`HealthRun.render`) or human text (`HealthRun.human`). -/
+def renderReport (human : Bool) (r : Report) (bad : Nat) : String :=
+  if human then HealthRun.human r bad else HealthRun.render r bad
+
+theorem parseCli_empty : parseCli [] = none := rfl
+
+theorem parseCli_other (cmd : String) (r : List String) (h : cmd ≠ "health") :
+    parseCli (cmd :: r) = none := by
+  simp [parseCli, h]
+
+theorem parseFlags_human_dup (c : Cli) (r : List String) (h : c.human = true) :
+    parseFlags c ("--human" :: r) = none := by
+  simp [parseFlags, h]
+
+theorem splitLines_eq (body : String) : splitLines body = body.splitOn "\n" := rfl
+
+theorem renderReport_eq (h : Bool) (r : Report) (bad : Nat) :
+    renderReport h r bad = if h then HealthRun.human r bad else HealthRun.render r bad := rfl
+
+theorem timeWindow_none (now : Nat) : timeWindow none now = (0, now + 1) := rfl
+
+theorem timeWindow_some_end (d now : Nat) :
+    (timeWindow (some d) now).2 = now + 1 := by
+  simp only [timeWindow]
+  exact HealthRun.windowOf_end (some d) now []
+
+theorem timeWindow_some_le (d now : Nat) :
+    (timeWindow (some d) now).1 ≤ (timeWindow (some d) now).2 := by
+  simp only [timeWindow]
+  exact Nat.le_add_right _ _
+
+theorem timeWindow_some_len (d now : Nat) :
+    (timeWindow (some d) now).2 - (timeWindow (some d) now).1 ≤ d * daySeconds := by
+  simp only [timeWindow]
+  have h := HealthRun.windowOf_days_len d now []
+  omega
+
+#guard parseCli ["health"] == some {}
+#guard parseCli ["health", "p.json", "--human", "7"] == some { profile := some "p.json", days := some 7, human := true }
+#guard parseCli ["health", "--human", "--human"] == none
+#guard parseCli ["health", "--bogus"] == none
+#guard parseCli ["ship"] == none
+example : timeWindow none 100 = (0, 101) := rfl
+example : timeWindow (some 1) 100000 = (100001 - 86400, 100001) := by decide
+#guard splitLines "a\nb\n" == ["a", "b", ""]
 
 end LungSpec.TelemetryHealth
