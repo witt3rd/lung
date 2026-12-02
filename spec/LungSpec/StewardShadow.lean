@@ -1,4 +1,5 @@
 import LeanJson.Compat
+import LungSpec.QueueCli
 import LungSpec.StewardPlan
 import LungSpec.StewardWakes
 /-! # LungSpec.StewardShadow: typed shadow proposals and steward reports for the state port (self-governance slice 0, part 5), **unwired**
@@ -259,6 +260,33 @@ def selectReportsSql : String :=
   "from lung.steward_reports where project_id = :'project_id'::uuid " ++
   "order by reported_at desc, report_id desc"
 
+/-- Decode newline-separated JSON rows with `decode`. -/
+def parseRows {α : Type} (decode : Json → Except String α) (lines : List String) : Except String (List α) :=
+  lines.mapM fun line => Json.parse line >>= decode
+
+/-- Decode raw `psql` stdout lines into `ShadowProposal`s. -/
+def parseShadowProposalRows (out : String) : Except String (List ShadowProposal) :=
+  parseRows decodeShadowProposal (LungSpec.QueueCli.rows out)
+
+/-- Decode raw `psql` stdout lines into `StewardReportRow`s. -/
+def parseStewardReportRows (out : String) : Except String (List StewardReportRow) :=
+  parseRows decodeStewardReport (LungSpec.QueueCli.rows out)
+
+/-- Map a `QueueCli.Err` result to `Except String α`. -/
+def mapQueueErr {α : Type} (r : Except LungSpec.QueueCli.Err α) : Except String α :=
+  r.mapError (·.message)
+
+/-- Map a `QueueCli.Err` result to `Except String Unit` for write queries. -/
+def mapQueueWriteErr {α : Type} (r : Except LungSpec.QueueCli.Err α) : Except String Unit :=
+  mapQueueErr (r.map fun _ => ())
+
+/-- Map a `QueueCli.Err` stdout result and decode rows with `decode`. -/
+def mapQueueRows {α : Type} (decode : Json → Except String α)
+    (r : Except LungSpec.QueueCli.Err String) : Except String (List α) :=
+  match mapQueueErr r with
+  | .error e => .error e
+  | .ok out => parseRows decode (LungSpec.QueueCli.rows out)
+
 /-- Typed state port for steward shadow proposals and reports. -/
 structure Ports (m : Type → Type) where
   writeShadowProposal : ShadowProposal → m (Except String Unit)
@@ -290,6 +318,22 @@ theorem shadowProposalVars_actualPair_sound (p : ShadowProposal) (h : p.actualOu
   have hb : (p.actualOutcome.isSome != p.actualAt.isSome) = true := by
     cases h1 : p.actualOutcome.isSome <;> cases h2 : p.actualAt.isSome <;> simp_all
   exact ⟨_, by simp [shadowProposalVars, hb]; rfl⟩
+
+/-- `parseRows` on empty lines returns the empty list. -/
+theorem parseRows_nil {α : Type} (decode : Json → Except String α) :
+    parseRows decode [] = .ok [] := rfl
+
+/-- `mapQueueWriteErr` preserves errors via `Err.message`. -/
+theorem mapQueueWriteErr_error {α : Type} (e : LungSpec.QueueCli.Err) :
+    mapQueueWriteErr (α := α) (.error e) = .error e.message := rfl
+
+/-- `mapQueueWriteErr` turns any `.ok` value into `.ok ()`. -/
+theorem mapQueueWriteErr_ok {α : Type} (x : α) :
+    mapQueueWriteErr (.ok x) = .ok () := rfl
+
+/-- `mapQueueRows` propagates queue errors without parsing. -/
+theorem mapQueueRows_error {α : Type} (decode : Json → Except String α) (e : LungSpec.QueueCli.Err) :
+    mapQueueRows decode (.error e) = .error e.message := rfl
 
 /-! ## Non-vacuity witnesses -/
 
@@ -342,5 +386,10 @@ example : (shadowProposalVars { sampleProposal with actualOutcome := some (Json.
 #guard ((encodeShadowProposal sampleProposal).bind decodeShadowProposal).toOption.map (· == sampleProposal) == some true
 
 #guard (decodeStewardReport (encodeStewardReport sampleReport)).toOption.map (· == sampleReport) == some true
+
+#guard (parseShadowProposalRows "").toOption == some []
+#guard (mapQueueWriteErr (α := String) (.error (.unreachable "down"))).isOk == false
+#guard (mapQueueWriteErr (.ok "ok")).toOption == some ()
+#guard (mapQueueRows decodeShadowProposal (.error (.refused "bad"))).isOk == false
 
 end LungSpec.StewardShadow
