@@ -45,6 +45,25 @@ private def outcomeOf (j : Json) : Except String VbmWork.Outcome := do
 def reportOf (j : Json) : Except String Report := do
   pure ⟨← outcomeOf (← j.getObjVal? "outcome"), ← getOptStr j "landed"⟩
 
+/-- Encode a `Citation` as `LeanJson.Compat.Json` (inverse of `citationOf`). -/
+def citationJson (c : Citation) : Json :=
+  Json.mkObj [("call", c.call), ("span", c.span)]
+
+/-- Encode a `VbmWork.Outcome` as `LeanJson.Compat.Json` (inverse of `outcomeOf`). -/
+def outcomeJson : VbmWork.Outcome → Json
+  | .done cs => Json.mkObj [("outcome", "done"), ("citations", Json.arr (cs.map citationJson).toArray)]
+  | .doneWithAssumptions as cs => Json.mkObj [("outcome", "done_with_assumptions"), ("assumptions", Json.arr (as.map Json.str).toArray), ("citations", Json.arr (cs.map citationJson).toArray)]
+  | .blocked k why cs => Json.mkObj [("outcome", "blocked"), ("kind", k.name), ("reason", why), ("citations", Json.arr (cs.map citationJson).toArray)]
+  | .needsClarification q d cs => Json.mkObj [("outcome", "needs_clarification"), ("question", q), ("default", d), ("citations", Json.arr (cs.map citationJson).toArray)]
+
+/-- Encode a worker `Report` as `LeanJson.Compat.Json` (inverse of `reportOf`). -/
+def reportJson (r : Report) : Json :=
+  Json.mkObj [("outcome", outcomeJson r.outcome), ("landed", match r.landed with | some s => Json.str s | none => Json.null)]
+
+/-- Default finish body: the worker's `Report` compressed as JSON. -/
+def defaultFinishBody (r : Report) (_ : Option Json) (_ : Nat) : String :=
+  (reportJson r).compress
+
 /-- The report in parsed JSON, and the JSON itself (the worker's own numbers ride in it, report or not). -/
 def reportOfJson (j : Json) : Option Report × Option Json :=
   ((reportOf j).toOption, some j)
@@ -291,6 +310,34 @@ theorem killNowArgs_flag (pid : String) (a : Array String) (h : killNowArgs pid 
   unfold killNowArgs killArgs at h
   split at h <;> simp_all [Signal.flag]
   rw [← h]; rfl
+
+/-- `defaultFinishBody` compresses `reportJson r`. -/
+theorem defaultFinishBody_eq (r : Report) (j : Option Json) (w : Nat) :
+    defaultFinishBody r j w = (reportJson r).compress := rfl
+
+/-- `reportJson` sets the `"outcome"` field to `outcomeJson r.outcome` and `"landed"` to `r.landed`. -/
+theorem reportJson_outcome (r : Report) :
+    (reportJson r).getObjVal? "outcome" = .ok (outcomeJson r.outcome) := by
+  simp [reportJson, Json.getObjVal?, Json.mkObj, SMap.ofList, SMap.insert, SMap.insertEntry, SMap.empty, SMap.get?, SMap.lookup, pure, Except.pure]
+
+theorem reportJson_landed_none (o : VbmWork.Outcome) :
+    (reportJson ⟨o, none⟩).getObjVal? "landed" = .ok .null := by
+  simp [reportJson, Json.getObjVal?, Json.mkObj, SMap.ofList, SMap.insert, SMap.insertEntry, SMap.empty, SMap.get?, SMap.lookup, pure, Except.pure]
+
+theorem reportJson_landed_some (o : VbmWork.Outcome) (s : String) :
+    (reportJson ⟨o, some s⟩).getObjVal? "landed" = .ok (Json.str s) := by
+  simp [reportJson, Json.getObjVal?, Json.mkObj, SMap.ofList, SMap.insert, SMap.insertEntry, SMap.empty, SMap.get?, SMap.lookup, pure, Except.pure]
+
+/-- `citationJson` carries the citation's `call` and `span`. -/
+theorem citationJson_fields (c : Citation) :
+    (citationJson c).getObjVal? "call" = .ok (Json.str c.call) ∧
+    (citationJson c).getObjVal? "span" = .ok (Json.str c.span) := by
+  constructor <;> simp [citationJson, Json.getObjVal?, Json.mkObj, SMap.ofList, SMap.insert, SMap.insertEntry, SMap.empty, SMap.get?, SMap.lookup, pure, Except.pure]
+
+/-- `outcomeJson` preserves the outcome tag for every constructor. -/
+theorem outcomeJson_tag (o : VbmWork.Outcome) :
+    (outcomeJson o).getObjVal? "outcome" = .ok (Json.str o.tag.name) := by
+  cases o <;> simp [outcomeJson, VbmWork.Outcome.tag, VbmWork.Tag.name, Json.getObjVal?, Json.mkObj, SMap.ofList, SMap.insert, SMap.insertEntry, SMap.empty, SMap.get?, SMap.lookup, pure, Except.pure]
 
 /-! ### Non-vacuity: concrete runs -/
 
