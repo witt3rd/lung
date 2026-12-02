@@ -17,10 +17,8 @@ abbrev Transport := String → String → String → String → String → UInt3
 def httpTransport : Transport := fun method url headers ctype body timeoutMs =>
   Lung.httpRequest method url "" headers ctype body timeoutMs
 
-/-- ClickHouse HTTP `JSONEachRow` insert URL with synchronous `insert_deduplication_token` and MV block deduplication. -/
-def insertUrl (cfg : SinkCfg) (token : String) : String :=
-  let q := s!"INSERT INTO {cfg.database}.telemetry_events FORMAT JSONEachRow"
-  s!"{trimSlash cfg.endpoint}/?database={pctEncode cfg.database}&insert_deduplication_token={pctEncode token}&deduplicate_blocks_in_dependent_materialized_views=1&query={pctEncode q}"
+/-- ClickHouse HTTP `JSONEachRow` insert URL (`LungSpec.TelemetryShip.insertUrl`). -/
+abbrev insertUrl := LungSpec.TelemetryShip.insertUrl
 
 /-- ClickHouse HTTP authentication headers (`X-ClickHouse-User`, `X-ClickHouse-Key`). -/
 def authHeaders (user password : String) : String :=

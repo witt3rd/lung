@@ -208,12 +208,30 @@ def pctEncode (s : String) : String :=
 def authHeadersOf (userHdr keyHdr user password : String) : String :=
   s!"{userHdr}: {user}\n{keyHdr}: {password}"
 
+/-- SQL `INSERT ... FORMAT JSONEachRow` statement for `database.telemetry_events`. -/
+def insertQuery (database : String) : String :=
+  s!"INSERT INTO {database}.telemetry_events FORMAT JSONEachRow"
+
+/-- ClickHouse HTTP `JSONEachRow` insert URL with synchronous `insert_deduplication_token` and MV block deduplication. -/
+def insertUrl (cfg : SinkCfg) (token : String) : String :=
+  s!"{trimSlash cfg.endpoint}/?database={pctEncode cfg.database}&insert_deduplication_token={pctEncode token}&deduplicate_blocks_in_dependent_materialized_views=1&query={pctEncode (insertQuery cfg.database)}"
+
 /-- Newline-delimited JSON payload: one `Event.line` per row. -/
 def batchBody (evs : List TelEvent) : String :=
   String.join (evs.map fun e => e.line ++ "\n")
 
 theorem batchBody_nil : batchBody [] = "" := rfl
 theorem authHeadersOf_eq (uh kh u p : String) : authHeadersOf uh kh u p = uh ++ ": " ++ u ++ "\n" ++ kh ++ ": " ++ p := rfl
+theorem insertQuery_eq (db : String) : insertQuery db = "INSERT INTO " ++ db ++ ".telemetry_events FORMAT JSONEachRow" := rfl
+theorem insertUrl_eq (cfg : SinkCfg) (tok : String) :
+    insertUrl cfg tok =
+      trimSlash cfg.endpoint ++ "/?database=" ++ pctEncode cfg.database ++
+        "&insert_deduplication_token=" ++ pctEncode tok ++
+        "&deduplicate_blocks_in_dependent_materialized_views=1&query=" ++
+        pctEncode (insertQuery cfg.database) := rfl
+
+#guard insertUrl ⟨"http://127.0.0.1:8123/", "tel_db", "u", "PW", 1000, 10, 2, 100⟩ "lung:r0:1:2" ==
+  "http://127.0.0.1:8123/?database=tel_db&insert_deduplication_token=lung:r0:1:2&deduplicate_blocks_in_dependent_materialized_views=1&query=INSERT%20INTO%20tel_db.telemetry_events%20FORMAT%20JSONEachRow" 
 
 /-! ## Retry classification and backoff (`WireError.classify` + `Agent.retryDelay`) -/
 
