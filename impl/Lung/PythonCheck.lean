@@ -211,6 +211,40 @@ def selfTest : IO UInt32 := do
   bad := bad + (← gitJailSelfTest tmp)
   bad := bad + (← skillJailSelfTest tmp)
   bad := bad + (← oauthJailSelfTest tmp)
+  -- Cloud microVM direct guest execution (without nested bwrap) via Lung.JailPort
+  let vmSpec : LungSpec.JailPort.MicroVmSpec :=
+    { vmId := "vm-test-01"
+    , imageDigest := "sha256:testdigest"
+    , unprivilegedUser := "worker"
+    , nestedBwrap := false
+    , hasPushToken := false
+    , hasRootSecrets := false
+    , scopedTokenRefs := ["run-token:r2"]
+    , wallSeconds := 600 }
+  let sbVm ← Sandbox.new { cfg with store := tmp / "store-vm", workdir := tmp / "work-vm", jail := some (.cloud vmSpec) }
+  let vmVal := (← sbVm.strike "vm_x = 40
+vm_x + 2").render
+  sbVm.close
+  let vmSurvives := (← sbVm.strike "vm_x").render
+  let vmFile := (tmp / "work-vm" / "vm_out.txt").toString
+  let vmWrite := (← sbVm.strike s!"write({repr vmFile}, 'microvm-ok')").render
+  let vmRead := (← sbVm.strike s!"read({repr vmFile})").render
+  sbVm.close
+  bad := bad + (← check "cloud microVM runs code tools directly without nested bwrap"
+    (vmVal == "42" && vmSurvives == "40" && vmWrite.contains "wrote" && vmRead.contains "microvm-ok"))
+  let refused (label : String) (badVm : LungSpec.JailPort.MicroVmSpec) : IO Nat := do
+    let sbBad ← Sandbox.new { cfg with store := tmp / "store-vm-bad", workdir := tmp / "work-vm-bad", jail := some (.cloud badVm) }
+    let ok ← try
+      discard <| sbBad.strike "1 + 1"
+      sbBad.close
+      pure false
+    catch _ =>
+      pure true
+    check label ok
+  bad := bad + (← refused "cloud microVM refuses root user" { vmSpec with unprivilegedUser := "root" })
+  bad := bad + (← refused "cloud microVM refuses push token" { vmSpec with hasPushToken := true })
+  bad := bad + (← refused "cloud microVM refuses root secrets" { vmSpec with hasRootSecrets := true })
+  bad := bad + (← refused "cloud microVM refuses zero wallSeconds" { vmSpec with wallSeconds := 0 })
   IO.println s!"python executor: {if bad == 0 then "all checks ok" else s!"{bad} FAILED"}"
   return if bad == 0 then 0 else 1
 

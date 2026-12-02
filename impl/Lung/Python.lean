@@ -1,5 +1,6 @@
 import LungSpec.Jail
 import LungSpec.PyStrike
+import Lung.JailPort
 /-! The Python executor: the agent's general-purpose hand (the idea, and the guest protocol, are rung's).
 
 The model writes Python; a stock CPython *guest* runs it inside a bubblewrap jail and returns stdout, the last
@@ -30,6 +31,7 @@ structure Config where
   network  : Bool := false
   oauthDir : String := ""            -- the host's login store (`LUNG_OAUTH_DIR`): covered by an empty tmpfs inside the jail (LungSpec.Jail.oauthOps)
   timeoutMs : Nat := 120000
+  jail     : Option LungSpec.JailPort.JailConfig := none
 
 /-- What the model sees of a strike: the spec's (`LungSpec.PyStrike.Reply`: how the guest's answer is read and worded is its too). -/
 abbrev Reply := LungSpec.PyStrike.Reply
@@ -71,13 +73,32 @@ def Sandbox.jailPolicy (cfg : Config) : IO LungSpec.Jail.Policy := do
   let p := LungSpec.Jail.withGit cfg.policy ((← gitCommonDir cfg.workdir).map (·.toString))
   pure { p with protect := ← p.protect.filterM fun q => (System.FilePath.mk q).pathExists }
 
-/-- Start (or restart) the guest. The guest source is written into the state dir. -/
+/-- Start (or restart) the guest. The guest source is written into the state dir.
+When `JailConfig` selects an ephemeral cloud microVM without nested `bwrap`, `Lung.JailPort`
+validates the microVM invariants fail-closed and runs `guest.py` directly inside the microVM boundary. -/
 def Sandbox.spawn (sb : Sandbox) : IO Child := do
   let script := sb.cfg.store / "guest.py"
   IO.FS.writeFile script guestSource
-  let home := (← IO.getEnv "HOME").getD ""
-  let args := (LungSpec.Jail.invocation (← Sandbox.jailPolicy sb.cfg) home script.toString).toArray
-  let c ← IO.Process.spawn { cmd := "bwrap", args, stdin := .piped, stdout := .piped, stderr := .null }
+  let cfgOpt ← match sb.cfg.jail with
+    | some j => pure (some j)
+    | none => Lung.JailPort.cloudConfigFromEnv
+  let direct ← match cfgOpt with
+    | some j =>
+      Lung.JailPort.prepareGuestSpawn j LungSpec.Jail.guestCmd [script.toString] sb.cfg.workdir.toString
+    | none => pure false
+  let c ← if direct then
+    IO.Process.spawn
+      { cmd := LungSpec.Jail.guestCmd
+      , args := #[script.toString]
+      , cwd := some sb.cfg.workdir
+      , env := Lung.JailPort.guestEnv sb.cfg.policy
+      , stdin := .piped
+      , stdout := .piped
+      , stderr := .null }
+  else
+    let home := (← IO.getEnv "HOME").getD ""
+    let args := (LungSpec.Jail.invocation (← Sandbox.jailPolicy sb.cfg) home script.toString).toArray
+    IO.Process.spawn { cmd := "bwrap", args, stdin := .piped, stdout := .piped, stderr := .null }
   sb.child.set (some c)
   pure c
 

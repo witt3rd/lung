@@ -115,7 +115,7 @@ Entry format: **What** it is; **Enters** where it enters (files, extern declarat
 - **What survives a restart** (`namespace.pkl`, format 2, one pickle per value): after every strike that names a variable, binds, imports, deletes or defines (`_may_change`), and at exit, the whole namespace as it then is (atomic temp file and rename; a value that cannot be pickled is dropped and said once; a value that no longer loads is dropped alone). Lost: what the strike in flight changed when the host killed the guest (as before); a change made behind a strike's back (a thread) after the last such strike, unless the guest exits cleanly; which parts of two *different* values were one shared object (two names for one object are kept as one).
 - **Owner:** captain; `python3` is the host's.
 - **Plan:** sandbox. Contained by T10; shrink by moving the framing and result bounding into Lean (the guest keeps only `exec`), and keep the workspace a throwaway worktree.
-- **Covers:** `file:impl/Lung/guest.py` `module:Lung.Python` `tool:python3`
+- **Covers:** `file:impl/Lung/guest.py` `module:Lung.Python` `module:Lung.JailPort` `tool:python3`
 
 ### T10. bubblewrap and the kernel's namespaces (the jail)
 - **What:** `bwrap` 0.13 plus Linux user and mount namespaces: the host read-only, `$HOME` an empty tmpfs, a cleared environment, no network unless `LUNG_JAIL_NET` is set.

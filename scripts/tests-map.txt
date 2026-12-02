@@ -8,7 +8,7 @@ scripts/test_cleanroom_db_bootstrap.sh: .land/tool/lib/ran.sh bin:lung-dispatch 
 scripts/test_cli.sh: .land/tool/lib/ran.sh bin:lung-agent
 scripts/test_cli_golden.sh: .land/tool/lib/ran.sh bin:lung-agent scripts/cli_golden.sh scripts/golden/ scripts/golden/cli.txt
 scripts/test_cloud_broker.sh: .land/tool/lib/ran.sh cloud/broker/ cloud/broker/src/index.ts cloud/broker/test/broker.test.ts cloud/broker/wrangler.jsonc
-scripts/test_cloud_worker.sh: .land/tool/lib/ran.sh bin:lung-serve bin:lung-steward bin:lung-work cloud/worker/ cloud/worker/Dockerfile cloud/worker/entrypoint.sh cloud/worker/src/index.ts cloud/worker/test/worker.test.ts cloud/worker/wrangler.jsonc
+scripts/test_cloud_worker.sh: .land/tool/lib/ran.sh README.md bin:lung-serve bin:lung-steward bin:lung-work cloud/worker/ cloud/worker/Dockerfile cloud/worker/entrypoint.sh cloud/worker/src/index.ts cloud/worker/test/worker.test.ts cloud/worker/wrangler.jsonc lean:*
 scripts/test_core.sh: .land/tool/lib/ran.sh bin:lung-agent scripts/mock-serve.sh
 scripts/test_core_gate.sh: .land/tool/lib/ran.sh bin:lung-agent scripts/mock-serve.sh
 scripts/test_core_recover.sh: .land/tool/lib/ran.sh bin:lung-agent scripts/mock-serve.sh
@@ -25,6 +25,7 @@ scripts/test_inbox_envelope.sh: .land/tool/lib/ran.sh bin:lung-agent scripts/moc
 scripts/test_instructions.sh: .land/tool/lib/ran.sh AGENTS.md bin:lung-agent scripts/mock-serve.sh
 scripts/test_journal_sig.sh: .land/tool/lib/ran.sh bin:lung-agent scripts/mock-serve.sh
 scripts/test_judge.sh: .land/tool/lib/ran.sh bin:lung-agent scripts/mock-decisions.py
+scripts/test_judge_report.sh: .land/tool/lib/ran.sh bin:lung-judge-report scripts/task
 scripts/test_lean_free.sh: .land/tool/lib/ran.sh lean:* scripts/ClosureGate.lean
 scripts/test_limits.sh: .land/tool/lib/ran.sh bin:lung-agent scripts/mock-serve.sh
 scripts/test_mesh_boot.sh: .land/tool/lib/ran.sh bin:lung-agent scripts/mock-serve.sh

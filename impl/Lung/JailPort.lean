@@ -86,14 +86,7 @@ def teardownCmd (acfg : AdapterConfig) : JailConfig → String × Array String
   | .cloud vm => (acfg.cloudExecCmd, #["teardown", "--vm-id", vm.vmId])
 
 /-- Human-readable refusal message for `LungSpec.JailPort.JailRefusal`. -/
-def refusalMessage : JailRefusal → String
-  | .emptyField f => s!"empty required field: {f}"
-  | .rootUserForbidden => "root user is forbidden in cloud microVM"
-  | .pushTokenForbiddenInCloudVm => "push token is forbidden in cloud microVM"
-  | .rootSecretsForbiddenInCloudVm => "root secrets are forbidden in cloud microVM"
-  | .zeroWallSeconds => "wallSeconds must be positive"
-  | .backendUnavailable detail => s!"jail backend unavailable: {detail}"
-  | .executionFailed detail => s!"jail execution failed: {detail}"
+abbrev refusalMessage : JailRefusal → String := JailRefusal.message
 
 private def runCmdWith (runner : ProcRunner) (cmd : String) (args : Array String)
     (cwd : Option String) : IO (Except JailRefusal JailRunResult) := do
@@ -133,6 +126,35 @@ def portWith (runner : ProcRunner) (acfg : AdapterConfig := {}) : JailPort IO wh
 /-- Construct a `LungSpec.JailPort.JailPort IO` over `IO.Process.output`. -/
 def port (acfg : AdapterConfig := {}) : JailPort IO :=
   portWith ioProcRunner acfg
+
+/-- Validate a `JailConfig` and `JailRunRequest` for a persistent code-tool guest spawn.
+Returns `true` when the guest should run directly inside a cloud microVM without nested `bwrap`,
+`false` when `bwrap` should be used, or throws `IO.userError` on a fail-closed `JailRefusal`. -/
+def prepareGuestSpawn (cfg : JailConfig) (command : String) (args : List String) (workdir : String) : IO Bool := do
+  match planGuestSpawnFor cfg command args workdir with
+  | .ok direct => pure direct
+  | .error r => throw (IO.userError (refusalMessage r))
+
+/-- Read optional cloud microVM jail configuration from the process environment. -/
+def cloudConfigFromEnv : IO (Option JailConfig) := do
+  let vmId ← IO.getEnv "LUNG_MICROVM_ID"
+  let imageDigest ← IO.getEnv "LUNG_IMAGE_DIGEST"
+  let user ← match ← IO.getEnv "LUNG_MICROVM_USER" with
+    | some u => pure (some u)
+    | none => IO.getEnv "USER"
+  let wallSec ← IO.getEnv "LUNG_MICROVM_WALL_SECONDS"
+  let nestedBwrap := (← IO.getEnv "LUNG_MICROVM_NESTED_BWRAP").isSome
+  let nonEmpty (k : String) : IO Bool := do
+    match ← IO.getEnv k with
+    | some v => pure (!v.isEmpty)
+    | none => pure false
+  let hasPushToken := (← nonEmpty "GITHUB_TOKEN") || (← nonEmpty "GH_TOKEN") || (← nonEmpty "LUNG_PUSH_TOKEN")
+  let hasRootSecrets := (← nonEmpty "DOPPLER_TOKEN") || (← nonEmpty "LUNG_ADMIN_TOKEN") || (← nonEmpty "LUNG_SUPABASE_SERVICE_ROLE_KEY")
+  pure (cloudConfigOfEnv vmId imageDigest user wallSec nestedBwrap hasPushToken hasRootSecrets)
+
+/-- Environment overrides for running `guest.py` directly inside an ephemeral cloud microVM. -/
+def guestEnv (p : LungSpec.Jail.Policy) : Array (String × Option String) :=
+  (guestEnvList p.store p.agentsSeen p.pathExtra (LungSpec.Jail.pathValue p)).toArray
 
 private def hasSub (s sub : String) : Bool := (s.splitOn sub).length > 1
 

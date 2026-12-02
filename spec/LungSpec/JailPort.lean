@@ -173,6 +173,61 @@ def admitRun (cfg : JailConfig) (req : JailRunRequest) : Except JailRefusal Isol
   else
     .ok g
 
+/-- Whether a `JailConfig` runs the code guest directly inside the microVM boundary without nested `bwrap`. -/
+def usesDirectGuest : JailConfig → Bool
+  | .host _  => false
+  | .cloud v => !v.nestedBwrap
+
+/-- Validate `cfg` and `req` fail-closed and decide whether to run the code guest directly without nested `bwrap`. -/
+def planGuestSpawn (cfg : JailConfig) (req : JailRunRequest) : Except JailRefusal Bool := do
+  let _ ← admitRun cfg req
+  pure (usesDirectGuest cfg)
+
+/-- Convenience wrapper for `planGuestSpawn` taking raw command, args, and workdir strings. -/
+def planGuestSpawnFor (cfg : JailConfig) (command : String) (args : List String) (workdir : String) :
+    Except JailRefusal Bool :=
+  planGuestSpawn cfg { command, args, workdir }
+
+/-- Environment overrides for running the code guest directly inside an ephemeral cloud microVM. -/
+def guestEnvList (store agentsSeen pathExtra pathVal : String) : List (String × Option String) :=
+  let base : List (String × Option String) :=
+    [ ("PYTHONUNBUFFERED", some "1")
+    , ("LANG", some "C.UTF-8")
+    , ("LUNG_PY_STORE", some store)
+    , ("LUNG_AGENTS_SEEN", some agentsSeen)
+    , ("GIT_CONFIG_GLOBAL", some "/dev/null")
+    , ("GIT_OPTIONAL_LOCKS", some "0")
+    , ("GIT_TERMINAL_PROMPT", some "0") ]
+  if pathExtra.isEmpty then base else base ++ [("PATH", some pathVal)]
+
+/-- Human-readable refusal message for `JailRefusal`. -/
+def JailRefusal.message : JailRefusal → String
+  | .emptyField f => s!"empty required field: {f}"
+  | .rootUserForbidden => "root user is forbidden in cloud microVM"
+  | .pushTokenForbiddenInCloudVm => "push token is forbidden in cloud microVM"
+  | .rootSecretsForbiddenInCloudVm => "root secrets are forbidden in cloud microVM"
+  | .zeroWallSeconds => "wallSeconds must be positive"
+  | .backendUnavailable detail => s!"jail backend unavailable: {detail}"
+  | .executionFailed detail => s!"jail execution failed: {detail}"
+
+/-- Construct an optional cloud `JailConfig` from environment values (`LUNG_MICROVM_ID` presence selects cloud).
+Invalid or missing required fields remain empty/0 so `validateCloud` / `admitRun` fails closed. -/
+def cloudConfigOfEnv (vmId imageDigest user wallSecStr : Option String)
+    (nestedBwrap hasPushToken hasRootSecrets : Bool) : Option JailConfig :=
+  match vmId with
+  | some id =>
+    if id.isEmpty then none
+    else
+      some (.cloud
+        { vmId := id
+        , imageDigest := imageDigest.getD ""
+        , unprivilegedUser := user.getD ""
+        , nestedBwrap := nestedBwrap
+        , hasPushToken := hasPushToken
+        , hasRootSecrets := hasRootSecrets
+        , wallSeconds := (wallSecStr.bind String.toNat?).getD 0 })
+  | none => none
+
 /-- Encode `JailBackend` as JSON. -/
 def JailBackend.toJson : JailBackend → Json
   | .hostBwrap    => Json.str "host_bwrap"
@@ -276,6 +331,29 @@ theorem admitRun_requires_valid_config (cfg : JailConfig) (req : JailRunRequest)
     repeat (split at h <;> try cases h)
     rfl
 
+/-- **Cloud microVM without nested `bwrap` runs the guest directly inside the microVM boundary.** -/
+theorem cloud_no_nested_bwrap_uses_direct (vm : MicroVmSpec) (h : vm.nestedBwrap = false) :
+    usesDirectGuest (.cloud vm) = true := by
+  simp [usesDirectGuest, h]
+
+/-- **Cloud microVM with `nestedBwrap = true` keeps `bwrap` enabled.** -/
+theorem cloud_nested_bwrap_uses_bwrap (vm : MicroVmSpec) (h : vm.nestedBwrap = true) :
+    usesDirectGuest (.cloud vm) = false := by
+  simp [usesDirectGuest, h]
+
+/-- **Host backend never bypasses `bwrap`.** -/
+theorem host_never_uses_direct (p : HostJailPolicy) :
+    usesDirectGuest (.host p) = false := rfl
+
+/-- **Guest spawn planning preserves `admitRun`**: `planGuestSpawn cfg req = .ok d` implies `admitRun cfg req` succeeded. -/
+theorem planGuestSpawn_requires_admitRun (cfg : JailConfig) (req : JailRunRequest)
+    (d : Bool) (h : planGuestSpawn cfg req = .ok d) :
+    ∃ g, admitRun cfg req = .ok g := by
+  unfold planGuestSpawn at h
+  cases ha : admitRun cfg req with
+  | error e => simp [ha, bind, Except.bind] at h
+  | ok g => exact ⟨g, rfl⟩
+
 /-! ## Non-Vacuity Witnesses -/
 
 private def sampleHostPolicy : HostJailPolicy :=
@@ -349,5 +427,17 @@ example :
 example :
     validateConfig (.host { sampleHostPolicy with systemdSlice := "" }) =
       .error (.emptyField "systemdSlice") := by decide +kernel
+
+-- Witness: cloud microVM without nested bwrap plans direct guest execution.
+example :
+    planGuestSpawn (.cloud sampleMicroVm) sampleRunReq = .ok true := by decide +kernel
+
+-- Witness: cloud microVM with nested bwrap plans bwrap execution.
+example :
+    planGuestSpawn (.cloud { sampleMicroVm with nestedBwrap := true }) sampleRunReq = .ok false := by decide +kernel
+
+-- Witness: host config never plans direct guest execution.
+example :
+    planGuestSpawn (.host sampleHostPolicy) sampleRunReq = .ok false := by decide +kernel
 
 end LungSpec.JailPort
