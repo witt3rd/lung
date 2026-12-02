@@ -293,4 +293,70 @@ theorem leftover_names_path (path : String) : leftover path true = [s!"the workt
 example : leftover "/wt/t1" false = [] := by decide
 example : branchGoes true = true ∧ branchGoes false = false := by decide
 
+/-! ## Committing the worktree -/
+
+/-- The arguments that inspect whether the worktree has anything to commit. -/
+def commitStatusArgs : Array String := #["status", "--porcelain"]
+
+theorem commitStatusArgs_eq : commitStatusArgs = #["status", "--porcelain"] := rfl
+
+/-- Whether `git status --porcelain` reported nothing to commit. -/
+def commitEmptyStatus (status : String) : Bool := (trimmed status).isEmpty
+
+theorem commitEmptyStatus_iff {status : String} : commitEmptyStatus status = true ↔ (trimmed status).isEmpty = true := Iff.rfl
+
+theorem commitEmptyStatus_false_iff {status : String} : commitEmptyStatus status = false ↔ (trimmed status).isEmpty = false := by
+  simp [commitEmptyStatus]
+
+/-- The arguments that stage every edit and untracked file, honouring an optional excludes file. -/
+def commitAddArgs (excludesFile : Option String) : Array String :=
+  match excludesFile with
+  | some f => #["-c", s!"core.excludesFile={f}", "add", "-A"]
+  | none => addAllArgs
+
+theorem commitAddArgs_none : commitAddArgs none = addAllArgs := rfl
+
+theorem commitAddArgs_some (f : String) : commitAddArgs (some f) = #["-c", s!"core.excludesFile={f}", "add", "-A"] := rfl
+
+theorem commitAddArgs_some_mem (f : String) : s!"core.excludesFile={f}" ∈ commitAddArgs (some f) := by
+  simp [commitAddArgs]
+
+/-- The commit message: the subject's first line whole under `feat: `, then `Task-ID:`, then `Agent-Run:` only when there is a run to name. -/
+def commitMessage (taskId subject : String) (agentRun : Option String) : String :=
+  let firstLine := (subject.splitOn "\n").headD ""
+  let run := match agentRun with
+    | some r => "\nAgent-Run: " ++ r
+    | none => ""
+  "feat: " ++ firstLine ++ "\n\nTask-ID: " ++ taskId ++ run
+
+theorem commitMessage_none (taskId subject : String) :
+    commitMessage taskId subject none = "feat: " ++ (subject.splitOn "\n").headD "" ++ "\n\nTask-ID: " ++ taskId := by
+  simp [commitMessage]
+
+theorem commitMessage_some (taskId subject r : String) :
+    commitMessage taskId subject (some r) = "feat: " ++ (subject.splitOn "\n").headD "" ++ "\n\nTask-ID: " ++ taskId ++ "\nAgent-Run: " ++ r := by
+  simp [commitMessage, String.append_assoc]
+
+/-- The arguments that commit the staged worktree with the formatted message. -/
+def commitArgs (taskId subject : String) (agentRun : Option String) : Array String :=
+  #["commit", "-q", "-m", commitMessage taskId subject agentRun]
+
+theorem commitArgs_eq (taskId subject : String) (agentRun : Option String) :
+    commitArgs taskId subject agentRun = #["commit", "-q", "-m", commitMessage taskId subject agentRun] := rfl
+
+theorem commitArgs_mem_message (taskId subject : String) (agentRun : Option String) :
+    commitMessage taskId subject agentRun ∈ commitArgs taskId subject agentRun := by
+  simp [commitArgs]
+
+/-- The arguments that read the new HEAD commit sha. -/
+def revParseHeadArgs : Array String := #["rev-parse", "HEAD"]
+
+theorem revParseHeadArgs_eq : revParseHeadArgs = #["rev-parse", "HEAD"] := rfl
+
+example : commitStatusArgs = #["status", "--porcelain"] := by decide
+example : commitAddArgs none = #["add", "-A"] := by decide
+example : commitAddArgs (some "/ex") = #["-c", "core.excludesFile=/ex", "add", "-A"] := by decide
+example : revParseHeadArgs = #["rev-parse", "HEAD"] := by decide
+example : commitArgs "t1" "subj" none = #["commit", "-q", "-m", commitMessage "t1" "subj" none] := rfl
+
 end LungSpec.OrchestrateWorkspacePlan
