@@ -6,7 +6,6 @@ import Lung.OrchestrateJudge
 import Lung.Jnl
 import LungSpec.OrchestrateMainRead
 import LungSpec.JudgeReport
-import LungSpec.JudgeRound
 import LungSpec.OrchJudge
 /-! # `lung-orchestrate`: one claimed task, driven by the orchestrator's machine
 
@@ -29,12 +28,12 @@ def RunSpec.ofJson (j : Json) : Except String RunSpec :=
   | .error r => .error r.text
   | .ok d => .ok d
 
-/-- The journal's model calls that got a reply, the tokens they used (prompt, cached, completion, optional reasoning), and whether every counted call carried a picodollar cost (the tally is `LungSpec.OrchestrateMainRead.tallyOfRead`: an unreadable journal is zeros with `spentExact = none`, by that function). -/
-def totals (journal : String) (keyHome : Option String := none) : IO LungSpec.OrchestrateMainRead.Tally := do
+/-- Read the journal's entries if readable; an unreadable journal is `none`. -/
+def readJournalEntries (journal : String) (keyHome : Option String := none) : IO (Option (List LungSpec.Entry)) := do
   let got ← (try pure (some (← Lung.Jnl.Journal.open (Lung.Jnl.fileLog journal) (some journal) (writer := false) (keyHome := keyHome))) catch _ => pure none)
-  pure (LungSpec.OrchestrateMainRead.tallyOfRead (got.map (·.2.toList)))
+  pure (got.map (·.2.toList))
 
-def nowMs : IO Nat := do pure (← Std.Time.Timestamp.now).toMillisecondsSinceUnixEpoch.val.toNat
+def nowMs : IO Nat := LungSpec.OrchestrateMainRead.timestampToMs <$> Std.Time.Timestamp.now
 
 /-- The ports of the first deployment. -/
 def portsOf (sp : RunSpec) (prev : IO.Ref Nat) (rounds : IO.Ref Nat) (commit : IO.Ref (Option String)) (trace : IO.FS.Handle) : IO Ports := do
@@ -56,9 +55,11 @@ def portsOf (sp : RunSpec) (prev : IO.Ref Nat) (rounds : IO.Ref Nat) (commit : I
     cleanup := pure .cleaned
     report := fun o l => do
       let spent ← prev.get
+      let r ← rounds.get
       -- the task's one end record, beside its round records (`LungSpec.JudgeRound.endJson`); a trail that cannot be written is not a reason to fail the report
-      judge.trail.forM fun path => try IO.FS.createDirAll (LungSpec.OrchestrateMainRead.trailDir path); Lung.appendDurable path (LungSpec.OrchestrateMainRead.endLineBytes (LungSpec.JudgeRound.endJson sp.agent.taskId o l (← rounds.get) spent)) catch _ => pure ()
-      IO.println (LungSpec.OrchestrateMainRead.reportLine o l spent (← rounds.get) (← totals sp.agent.journal (some (LungSpec.OrchestrateMainRead.agentKeyHome sp.agent.scratch))) (← commit.get))
+      judge.trail.forM fun path => try IO.FS.createDirAll (LungSpec.OrchestrateMainRead.trailDir path); Lung.appendDurable path (LungSpec.OrchestrateMainRead.taskEndLineBytes sp.agent.taskId o l r spent) catch _ => pure ()
+      let entries ← readJournalEntries sp.agent.journal (some (LungSpec.OrchestrateMainRead.agentKeyHome sp.agent.scratch))
+      IO.println (LungSpec.OrchestrateMainRead.reportLineOfRead o l spent r entries (← commit.get))
     external := pure (LungSpec.OrchestrateMainRead.externalEvent sp.deadlineMs (← nowMs))
     trace := fun a e ms => do
       let now ← IO.monoMsNow
@@ -75,10 +76,9 @@ def main (args : List String) : IO UInt32 := do
   | .error f => refuse f
   | .ok path =>
     let got ← (try pure (some (← IO.FS.readFile path)) catch _ => pure none)
-    match readText path got >>= decodeText with
+    match bootSpec path got with
     | .error f => refuse f
-    | .ok d =>
-      let sp : RunSpec := d
+    | .ok sp =>
       IO.FS.createDirAll sp.agent.scratch
       let trace ← IO.FS.Handle.mk (tracePath sp.agent.scratch) .append
       let prev ← IO.mkRef 0

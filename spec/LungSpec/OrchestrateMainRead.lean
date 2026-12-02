@@ -1,6 +1,8 @@
 import LeanJson.Compat
+import Std.Time
 import VbmOrchestrator
 import LungSpec.CallTotals
+import LungSpec.JudgeRound
 /-! # OrchestrateMainRead: the entry and port wiring of `lung-orchestrate`, decided (decision 0043; roadmap section 3, decision 0047)
 
 `Lung.OrchestrateMain` is the composition root of the orchestrated worker: it reads one run spec, builds the ports and prints the one report. Every decision it used to take lives here, as total functions of typed data, and the
@@ -231,6 +233,18 @@ def trailDir (path : String) : System.FilePath :=
 def endLineBytes (endJson : Json) : ByteArray :=
   (endJson.compress ++ "\n").toUTF8
 
+/-- The task's end record line as UTF-8 bytes, built directly from the task id, outcome, landing, rounds, and spend. -/
+def taskEndLineBytes (taskId : String) (o : Outcome) (landed : Option String) (rounds spent : Nat) : ByteArray :=
+  endLineBytes (LungSpec.JudgeRound.endJson taskId o landed rounds spent)
+
+/-- Convert a `Std.Time.Timestamp` to milliseconds since the Unix epoch (`Nat`). -/
+def timestampToMs (t : Std.Time.Timestamp) : Nat :=
+  t.toMillisecondsSinceUnixEpoch.val.toNat
+
+/-- Pure entry-point decision for `main`: decode the spec text read for `path`, or return `Failure`. -/
+def bootSpec (path : String) (got : Option String) : Except Failure Decoded :=
+  readText path got >>= decodeText
+
 /-- A run that was driven to its end exits 0 whatever its outcome: the outcome is in the report line, which is what the caller reads (a failed start is `Failure.exitCode`). -/
 def runExit : UInt32 := 0
 
@@ -328,6 +342,10 @@ def traceFields (n atMs ms : Nat) (a : Action) (e : Option Event) : List (String
 
 /-- A trace line, as written. -/
 def traceLine (n atMs ms : Nat) (a : Action) (e : Option Event) : String := (Json.mkObj (traceFields n atMs ms a e)).compress
+
+/-- Format the report line for stdout from the outcome, optional landing, spend, rounds, optional journal entries, and optional commit. -/
+def reportLineOfRead (o : Outcome) (landed : Option String) (spent rounds : Nat) (entries : Option (List LungSpec.Entry)) (commit : Option String) : String :=
+  reportLine o landed spent rounds (tallyOfRead entries) commit
 
 /-! ## What is proved -/
 
@@ -437,6 +455,22 @@ theorem trailDir_eq (path : String) : trailDir path = (System.FilePath.mk path).
 
 /-- The end record line is the compact JSON followed by a newline, encoded as UTF-8. -/
 theorem endLineBytes_eq (endJson : Json) : endLineBytes endJson = (endJson.compress ++ "\n").toUTF8 := rfl
+
+/-- The task end record line encodes `JudgeRound.endJson` as compact UTF-8 bytes with a trailing newline. -/
+theorem taskEndLineBytes_eq (taskId : String) (o : Outcome) (landed : Option String) (rounds spent : Nat) :
+    taskEndLineBytes taskId o landed rounds spent = endLineBytes (LungSpec.JudgeRound.endJson taskId o landed rounds spent) := rfl
+
+/-- `timestampToMs` extracts milliseconds since the Unix epoch as a `Nat`. -/
+theorem timestampToMs_eq (t : Std.Time.Timestamp) :
+    timestampToMs t = t.toMillisecondsSinceUnixEpoch.val.toNat := rfl
+
+
+
+/-- An unreadable spec file is refused by `bootSpec`, naming the path. -/
+theorem bootSpec_none (path : String) : bootSpec path none = .error (.unreadable path) := rfl
+
+/-- A readable spec file is decoded as JSON text by `bootSpec`. -/
+theorem bootSpec_some (path text : String) : bootSpec path (some text) = decodeText text := rfl
 
 /-- A worktree that is a directory is prepared. -/
 theorem prepareEvent_dir (w : String) : match prepareEvent w true with | .preparedOk => True | _ => False := by
@@ -580,6 +614,14 @@ theorem reportLine_eq (o : Outcome) (l : Option String) (s r : Nat) (t : Tally) 
 theorem traceLine_eq (n a m : Nat) (x : Action) (e : Option Event) :
     traceLine n a m x e = (Json.mkObj (traceFields n a m x e)).compress := rfl
 
+/-- `reportLineOfRead` tallies the optional journal entries with `tallyOfRead` and formats `reportLine`. -/
+theorem reportLineOfRead_eq (o : Outcome) (landed : Option String) (spent rounds : Nat) (entries : Option (List LungSpec.Entry)) (commit : Option String) :
+    reportLineOfRead o landed spent rounds entries commit = reportLine o landed spent rounds (tallyOfRead entries) commit := rfl
+
+/-- An unreadable journal produces the zero tally in `reportLineOfRead`. -/
+theorem reportLineOfRead_none (o : Outcome) (landed : Option String) (spent rounds : Nat) (commit : Option String) :
+    reportLineOfRead o landed spent rounds none commit = reportLine o landed spent rounds Tally.zero commit := rfl
+
 /-! ### Non-vacuity: concrete specs and values -/
 
 /-- A complete spec. -/
@@ -613,6 +655,10 @@ example : specPath [] = .error .usage := rfl
 example : agentKeyHome "/s" = "/s/home" := rfl
 example : trailDir "/a/b/trail.jsonl" = (System.FilePath.mk "/a/b/trail.jsonl").parent.getD "." := rfl
 example : endLineBytes Json.null = (Json.null.compress ++ "\n").toUTF8 := rfl
+example : taskEndLineBytes "t-1" (.done []) none 1 0 = endLineBytes (LungSpec.JudgeRound.endJson "t-1" (.done []) none 1 0) := rfl
+example : reportLineOfRead (.done []) none 7 2 none (some "c1") = reportLine (.done []) none 7 2 Tally.zero (some "c1") := rfl
+example : bootSpec "/nope.json" none = .error (.unreadable "/nope.json") := rfl
+example : bootSpec "/ok.json" (some "t") = decodeText "t" := rfl
 example : prepareEvent "/w" true matches .preparedOk := rfl
 example : externalEvent (some 10) 10 matches some .deadline := rfl
 example : externalEvent (some 10) 9 matches none := rfl
