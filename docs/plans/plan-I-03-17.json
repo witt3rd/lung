@@ -1,0 +1,72 @@
+{
+  "initiative_id": "64e3d2f6-51b9-4263-880b-0726c9aa12e9",
+  "initiative_slug": "I-03",
+  "assessment": {
+    "current_state": "All 6 items from plan-I-03-16.json (PoolQueue.probeDoctorDockerImages -> LungSpec.Doctor, Steward.ports -> LungSpec.StewardRun, lung-orchestrate scoreboard bank 12198 -> 12121, BlockedDigestPort -> LungSpec.BlockedDigestWake, JudgeReportMain -> LungSpec.JudgeShadowGate, and TelemetryShip -> LungSpec.TelemetryShip) have landed on main. Current offline ClosureGate measurements across all 11 binaries show: (1) trust ledger has 0 gaps; (2) 10 of 11 binaries are at 0 deciding mass: lung-agent (67360 unspec, 83.40%), lung-orchestrate (12121, 90.70%), lung-dispatch (16755, 85.86%), lung-steward (13390, 91.37%), lung-work (27805, 85.79%), lung-serve (35243, 83.78%), lung-protected (1201, 90.06%), lung-judge-report (731, 98.27%), lung-telemetry (2728, 96.51%), and skeleton (2365, 56.58%); (3) only 1 binary still carries deciding glue: lung-queue has 703 deciding mass (1 def: private PoolQueue.parseStewardGateArgs in impl/Lung/PoolQueue.lean, introduced when I-20 wired StewardShadowGate into runStewardReport instead of calling LungSpec.StewardRun.parseStewardShadowGateArgs); (4) 3 binaries already sit at their exact unspecified-mass floors (lung-orchestrate 12121, lung-dispatch 16755, skeleton 2365), while the remaining binaries still sit above their floors due to recently wired DB/shadow-gate/telemetry code; and (5) land-lean ledger reports 30 proved, 35 partial, 8 open, 8 limit of 81 claims (77 of 242 cited theorems unreached, 13 demoted).",
+    "rationale": "With 10 of 11 binaries at 0 deciding mass and PoolQueue.parseStewardGateArgs as the sole remaining deciding-glue definition in the entire repository (703 nodes in lung-queue), the highest-leverage offline G2 work for I-03 is: (1) eliminating PoolQueue.parseStewardGateArgs by switching PoolQueue.runStewardReport to LungSpec.StewardRun.parseStewardShadowGateArgs / evaluateStewardShadowGateLines (already proved in LungSpec.StewardRun, bringing lung-queue to 0 deciding mass; note that I-21's wave 3 item on PoolQueue.lean already landed in 547c231b); (2) shrinking unverified mass in impl/ modules that are completely disjoint from all active waves (I-06, I-07, I-08, I-09, I-10, I-11, I-12, I-13, I-15, I-20, I-21): (a) impl/Lung/JudgeReportMain.lean (731 unverified nodes in lung-judge-report, moving env-var filtering and trail-or-gate dispatch into LungSpec.JudgeShadowGate); (b) impl/Lung/ProtectedMain.lean (1201 unverified nodes in lung-protected, moving readAt fallback / scriptsConf-vs-dotLandConf selection into LungSpec.ProtectedPlan); (c) impl/Lung/OrchestrateLander.lean (977 unverified nodes in lung-orchestrate, moving runLander/validatePort/pushPort pure assembly into LungSpec.OrchestrateLanderRead); (d) impl/Lung/OrchestrateTaskAgent.lean (1085 unverified nodes in lung-orchestrate, moving argsOf, cost delta, and fallback outcome assembly into LungSpec.OrchestrateAgentRead); and (e) impl/Lung/TelemetrySpool.lean (1934 unverified nodes in lung-work, 1609 in lung-serve, moving open?/write/emitJournal pure path/plan helpers into LungSpec.TelemetrySpoolPlan). Note: scripts/score parts 1-2/3 live in another repo or are not in this repository (scripts/ has only scripts/scoreboard.sh); all items here are offline Lean spec/impl improvements verifiable with ClosureGate and Tier 1.",
+    "priorities": "P0: (1) i03-pool-queue-steward-gate-zero-deciding (replace private PoolQueue.parseStewardGateArgs in impl/Lung/PoolQueue.lean with LungSpec.StewardRun.parseStewardShadowGateArgs / StewardShadowGateArgs, bringing lung-queue 703 -> 0 deciding and all 11 binaries to 0 deciding mass). P1: (2) i03-judge-report-main-thin-boundary (move JudgeReportMain env-filtering and gate/report dispatch into LungSpec.JudgeShadowGate, shrinking 731 unverified nodes in lung-judge-report toward its 541 floor); (3) i03-protected-main-thin-boundary (move ProtectedMain conf-selection/outcome assembly into LungSpec.ProtectedPlan, shrinking 1201 unverified nodes in lung-protected toward its 1086 floor); (4) i03-orchestrate-lander-thin-boundary (move OrchestrateLander pure command/log-read helpers into LungSpec.OrchestrateLanderRead, shrinking 977 unverified nodes in lung-orchestrate); (5) i03-orchestrate-task-agent-thin-boundary (move OrchestrateTaskAgent argsOf/cost/outcome assembly into LungSpec.OrchestrateAgentRead, shrinking 1085 unverified nodes in lung-orchestrate); (6) i03-telemetry-spool-thin-boundary (move TelemetrySpool open?/write/emitJournal pure helpers into LungSpec.TelemetrySpoolPlan, shrinking unverified nodes in lung-work and lung-serve).",
+    "risks": "Worker sandboxes are offline and cannot connect to Postgres, so all 6 items are offline-verifiable via `lake env lean --run scripts/ClosureGate.lean --module ... --entry ... --show DECIDING`, `lake build`, and `scripts/tier1.sh`. PoolQueue.lean was touched by I-20 (plan-I-20-3) and I-21 (547c231b already landed); i03-pool-queue-steward-gate-zero-deciding aligns PoolQueue.runStewardReport with LungSpec.StewardRun.parseStewardShadowGateArgs (the exact spec helper Steward.lean already uses). None of the 6 items touch Steward.lean, Doctor.lean, ServeMain.lean, DispatchTick.lean, DispatchRun.lean, WorkMain.lean, CoreMain.lean, Roles.lean, lakefile.lean, .land/areas.json, or substrate/http.c."
+  },
+  "items": [
+    {
+      "slug": "i03-pool-queue-steward-gate-zero-deciding",
+      "title": "Scores (I-03): replace PoolQueue.parseStewardGateArgs with LungSpec.StewardRun.parseStewardShadowGateArgs (lung-queue 703 -> 0 deciding)",
+      "files": [
+        "spec/LungSpec/StewardRun.lean",
+        "impl/Lung/PoolQueue.lean"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i03-judge-report-main-thin-boundary",
+      "title": "Scores (I-03): move JudgeReportMain env/gate dispatch into LungSpec.JudgeShadowGate (shrink 731 unverified nodes in lung-judge-report)",
+      "files": [
+        "spec/LungSpec/JudgeShadowGate.lean",
+        "impl/Lung/JudgeReportMain.lean"
+      ],
+      "deps": [],
+      "priority": 1
+    },
+    {
+      "slug": "i03-protected-main-thin-boundary",
+      "title": "Scores (I-03): move ProtectedMain conf-selection/outcome assembly into LungSpec.ProtectedPlan (shrink 1201 unverified nodes in lung-protected)",
+      "files": [
+        "spec/LungSpec/ProtectedPlan.lean",
+        "impl/Lung/ProtectedMain.lean"
+      ],
+      "deps": [],
+      "priority": 1
+    },
+    {
+      "slug": "i03-orchestrate-lander-thin-boundary",
+      "title": "Scores (I-03): move OrchestrateLander pure command/validate/push helpers into LungSpec.OrchestrateLanderRead (shrink 977 unverified nodes in lung-orchestrate)",
+      "files": [
+        "spec/LungSpec/OrchestrateLanderRead.lean",
+        "impl/Lung/OrchestrateLander.lean"
+      ],
+      "deps": [],
+      "priority": 1
+    },
+    {
+      "slug": "i03-orchestrate-task-agent-thin-boundary",
+      "title": "Scores (I-03): move OrchestrateTaskAgent argsOf/cost/outcome helpers into LungSpec.OrchestrateAgentRead (shrink 1085 unverified nodes in lung-orchestrate)",
+      "files": [
+        "spec/LungSpec/OrchestrateAgentRead.lean",
+        "impl/Lung/OrchestrateTaskAgent.lean"
+      ],
+      "deps": [],
+      "priority": 1
+    },
+    {
+      "slug": "i03-telemetry-spool-thin-boundary",
+      "title": "Scores (I-03): move TelemetrySpool pure open?/write/emitJournal helpers into LungSpec.TelemetrySpoolPlan (shrink unverified nodes in lung-work/serve)",
+      "files": [
+        "spec/LungSpec/TelemetrySpoolPlan.lean",
+        "impl/Lung/TelemetrySpool.lean"
+      ],
+      "deps": [],
+      "priority": 1
+    }
+  ]
+}
