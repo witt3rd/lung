@@ -1,0 +1,66 @@
+{
+  "initiative_id": "4d40fe35-da67-4623-83e6-c414a4442b74",
+  "initiative_slug": "I-21",
+  "assessment": {
+    "current_state": "All 5 items from `plan-I-21-0.json` have landed on `main`: (1) `LungSpec.ProtectedPlan` + `ProtectedMain` now read `.land/land.conf` when `scripts/land.conf` is absent (`774475a`); (2) unwired `LungSpec.ReleaseManifest` (`37425ff`) specifies `.lung/MANIFEST.sha256` + `VERSION` + platform digest/size verification; (3) `impl/Lung/OnboardMain.lean` + `OnboardExe.lean` (`70ee610`) wrap `Lung.Onboard` for `lung-onboard preflight|apply|deactivate` (not yet in `lakefile.lean`, waiting on `I-07`'s `Onboard.lean` port); and (4) `docs/framework/quickstart.md` (`1fe8642`) and `docs/framework/agents-template.md` (`b1788e1`) are landed. However, five concrete framework-packaging and documentation gaps from `docs/framework/04-roadmap.md` \u00a73.2, Gap 11, and `docs/studies/vendoring-lung/README.md` \u00a75.4\u2013\u00a76 remain unbuilt on `main`: (a) no unwired `LungSpec.SchemaCompat` spec exists for `[min, max]` pool-DB schema version checking and expand-contract theorem (`vendoring-lung` \u00a75.4, \u00a76 item 3); (b) no `lung-check` conformance suite (`impl/Lung/ReleaseManifestCheck.lean`) exercises `LungSpec.ReleaseManifest` (`VERSION` SemVer, `MANIFEST.sha256` round-trip, completeness, fail-closed verification); (c) no `lung-check` conformance suite (`impl/Lung/OnboardMainCheck.lean`) exercises `Lung.OnboardMain.parseArgs` / `usageText` / fail-closed CLI routing; (d) no process-boundary test (`scripts/test_protected.sh`) exercises the real `lung-protected` binary on a repo with only `.land/land.conf` vs. `scripts/land.conf` vs. `scripts/protected-paths.txt` (`vendoring-lung` \u00a76 item 6); and (e) the remaining consumer reference docs in `04-roadmap.md` \u00a73.2 (`docs/framework/service-decl-reference.md` and `docs/framework/release-and-compat.md`) do not exist yet.",
+    "rationale": "Per `04-roadmap.md` \u00a71\u2013\u00a72 (branch by abstraction with unwired proved specs first per decision 0081; no feature flags; no arbitrary numeric caps; generic/open-source; proofs/conformance suites over ad-hoc tests), we factor wave 1 of I-21 into 6 small (~150-line), file-disjoint, offline-verifiable items that avoid all files touched by active waves (`I-03`, `I-06`, `I-07` `Onboard.lean`, `I-09`, `I-10` `scripts/task`, `I-11`, `I-12`, `I-13`, `I-19`, `I-20`) as well as `lakefile.lean` and `pool/sql/lung.sql`: (1) `i21-schema-compat-spec`: add unwired `spec/LungSpec/SchemaCompat.lean` specifying `[min, max]` schema compatibility, the 2-release expand-contract overlap theorem (`accepts (N-1) N` and `accepts N (N+1)`), and typed refusal naming both versions (`0` `sorry`, `LeanJson.Compat` only, non-vacuity witnesses); (2) `i21-release-manifest-check`: add `impl/Lung/ReleaseManifestCheck.lean` (`def selfTest : IO UInt32`, auto-registered by `scripts/gen-aggregates.sh`) testing `LungSpec.ReleaseManifest` parsing, `VERSION` SemVer validation, completeness, and fail-closed verification; (3) `i21-onboard-main-check`: add `impl/Lung/OnboardMainCheck.lean` (`def selfTest : IO UInt32`) testing `Lung.OnboardMain` CLI flag parsing and fail-closed refusal without touching `Onboard.lean` or `lakefile.lean`; (4) `i21-protected-dotland-test`: add `scripts/test_protected.sh` testing the real `lung-protected` binary at the process boundary across `.land/land.conf`-only, `scripts/land.conf`, `scripts/protected-paths.txt`, and `REV` shapes; (5) `i21-service-decl-reference-doc`: author `docs/framework/service-decl-reference.md` documenting every field and refusal code of `LungSpec.ServiceDecl` (`04-roadmap.md` \u00a73.2); and (6) `i21-release-and-compat-doc`: author `docs/framework/release-and-compat.md` covering `.land/` + `.lung/` pinning, `MANIFEST.sha256` verification, and `[min, max]` schema compatibility (`04-roadmap.md` \u00a73.2).",
+    "priorities": "P0: (1) `i21-schema-compat-spec` (unwired `LungSpec.SchemaCompat` for `[min, max]` DB compatibility); (2) `i21-release-manifest-check` (`lung-check` suite for `LungSpec.ReleaseManifest`). P1: (3) `i21-onboard-main-check` (`lung-check` suite for `Lung.OnboardMain` CLI parsing); (4) `i21-protected-dotland-test` (`scripts/test_protected.sh` process-boundary test for `.land/land.conf`); (5) `i21-service-decl-reference-doc` (`docs/framework/service-decl-reference.md`); (6) `i21-release-and-compat-doc` (`docs/framework/release-and-compat.md`).",
+    "risks": "Worker sandboxes are offline and cannot connect to Postgres, Supabase, or `witt3rd/vbm`. `i21-schema-compat-spec` stays unwired in `spec/LungSpec/` (`0` `sorry`, `LeanJson.Compat` only, non-vacuity witnesses); `i21-onboard-main-check` tests only `Lung.OnboardMain.parseArgs`/`usageText` without modifying `impl/Lung/Onboard.lean` (avoiding `I-07`) or `lakefile.lean`; `i21-protected-dotland-test` adds a new `scripts/test_protected.sh` (must use `ran_case`/`ran_done`, `TMPDIR`, and `scripts/git-hermetic.sh` so Tier 1's `ran-evidence` and `lint-hermetic.sh` pass). Note: wiring `lung-onboard` into `lakefile.lean`/`scripts/scoreboard.sh`, adding `lung.meta` to `pool/sql/lung.sql`, and modifying `scripts/task`/`pool/loop` remain deferred until `I-07`/`I-10` clear those files."
+  },
+  "items": [
+    {
+      "slug": "i21-schema-compat-spec",
+      "title": "Framework (I-21): add unwired LungSpec.SchemaCompat spec for [min, max] schema compatibility and expand-contract theorems",
+      "files": [
+        "spec/LungSpec/SchemaCompat.lean"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i21-release-manifest-check",
+      "title": "Framework (I-21): add impl/Lung/ReleaseManifestCheck.lean selfTest suite for LungSpec.ReleaseManifest",
+      "files": [
+        "impl/Lung/ReleaseManifestCheck.lean"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i21-onboard-main-check",
+      "title": "Framework (I-21): add impl/Lung/OnboardMainCheck.lean selfTest suite for Lung.OnboardMain CLI parsing",
+      "files": [
+        "impl/Lung/OnboardMainCheck.lean"
+      ],
+      "deps": [],
+      "priority": 1
+    },
+    {
+      "slug": "i21-protected-dotland-test",
+      "title": "Framework (I-21): add scripts/test_protected.sh testing lung-protected on .land/land.conf-only and scripts/land.conf repos",
+      "files": [
+        "scripts/test_protected.sh"
+      ],
+      "deps": [],
+      "priority": 1
+    },
+    {
+      "slug": "i21-service-decl-reference-doc",
+      "title": "Framework (I-21): author docs/framework/service-decl-reference.md for ServiceDecl fields and refusal codes",
+      "files": [
+        "docs/framework/service-decl-reference.md"
+      ],
+      "deps": [],
+      "priority": 1
+    },
+    {
+      "slug": "i21-release-and-compat-doc",
+      "title": "Framework (I-21): author docs/framework/release-and-compat.md for .land/.lung pinning, MANIFEST.sha256, and schema compat",
+      "files": [
+        "docs/framework/release-and-compat.md"
+      ],
+      "deps": [],
+      "priority": 1
+    }
+  ]
+}
