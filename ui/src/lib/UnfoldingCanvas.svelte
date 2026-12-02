@@ -809,7 +809,11 @@
                           <span class="muted mono">{ini.slug}</span>
                         </span>
                         <span class="okr-ini-meta muted">
-                          <span class="mono">{formatCompletionSummary(ini.items_split)}</span>
+                          {#if ini.items_split}
+                            <span class="mono">{formatCompletionSummary(ini.items_split)}</span>
+                          {:else}
+                            <span class="mono muted">p{ini.priority}</span>
+                          {/if}
                           {#if nextBadge}
                             <span class="badge {nextBadge.tone}">{nextBadge.label}</span>
                           {/if}
@@ -1390,19 +1394,20 @@
     background: var(--lung-semantic-progress);
   }
   .okr-children {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 6px;
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(290px, 1fr));
+    gap: 8px;
   }
   .okr-ini-chip {
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
+    display: flex;
+    align-items: flex-start;
+    gap: 8px;
+    width: 100%;
     background: var(--lung-bg);
     color: var(--lung-text);
     border: 1px solid var(--lung-border);
     border-radius: var(--lung-radius-sm);
-    padding: 4px 8px;
+    padding: 8px 10px;
     font-size: 12px;
     font-weight: 500;
   }
@@ -1429,23 +1434,25 @@
   }
   .okr-ini-main {
     display: grid;
-    gap: 3px;
+    gap: 4px;
     text-align: left;
     min-width: 0;
+    flex: 1 1 auto;
   }
   .okr-ini-top {
     display: flex;
-    align-items: center;
-    gap: 6px;
-    flex-wrap: wrap;
+    justify-content: space-between;
+    align-items: baseline;
+    gap: 8px;
+    min-width: 0;
   }
   .okr-ini-meta {
     display: flex;
+    justify-content: space-between;
     align-items: center;
-    gap: 6px;
-    flex-wrap: wrap;
+    gap: 8px;
     font-size: 11px;
-    font-weight: 400;
+    flex-wrap: wrap;
   }
   .okr-ini-bar {
     width: 100%;
