@@ -4,8 +4,9 @@ import LungSpec.TelemetryLifecycle
 
 `impl/Lung/TelemetrySpool.lean` is a pure I/O boundary: it runs the clock, pid, environment,
 git command, filesystem locking, and `IO.Ref`. Every pure construction—access rights,
-git `SpawnArgs`, initial account, `Who`/path assembly, batch text formatting, and
-error messages—lives here as total functions with theorems and non-vacuity witnesses.
+git `SpawnArgs`, initial account, `SpoolPlan`/`Who`/path assembly, `Except` path guard,
+batch text formatting, journal read wrapping, and error messages—lives here as total
+functions with theorems and non-vacuity witnesses.
 
 incubating: none (specific to lung's telemetry spool). -/
 
@@ -49,6 +50,39 @@ def openPlan (cfg : Cfg) (prof : Json) (id role : String) (pid : Nat)
 /-- Combine a git process's exit code and stdout into an optional commit string. -/
 def gitCommitOf (exitCode : UInt32) (stdout : String) : Option String :=
   commitOf exitCode.toNat stdout
+
+/-- Extract the optional commit string from a nested optional git process output. -/
+def gitCommitFromOutput (o : Option (Option IO.Process.Output)) : Option String :=
+  match o with
+  | some (some out) => gitCommitOf out.exitCode out.stdout
+  | _ => none
+
+/-- Pure plan assembled by `open?`: the validated config, envelope `Who`, and optional run file path. -/
+structure SpoolPlan where
+  cfg : Cfg
+  who : Who
+  path : Option String
+
+/-- Assemble a `SpoolPlan` from the profile, run/role identity, OS `pid`, env readings, and optional git output. -/
+def mkSpoolPlan (cfg : Cfg) (prof : Json) (id role : String) (pid : UInt32)
+    (image commit : Option String) (gitOut : Option (Option IO.Process.Output)) : SpoolPlan :=
+  let (who, path) := openPlan cfg prof id role pid.toNat image commit (gitCommitFromOutput gitOut)
+  { cfg, who, path }
+
+/-- Validate the spool's run file path, returning `invalidRunPathErr` when the run id was invalid. -/
+def pathOrErr (p : Option String) : Except IO.Error String :=
+  match p with
+  | some s => .ok s
+  | none => .error invalidRunPathErr
+
+/-- Journal file state when the file does not exist. -/
+def journalMissing : Option (Option ByteArray) := none
+
+/-- Journal file state when the file exists but could not be read. -/
+def journalReadErr : Option (Option ByteArray) := some none
+
+/-- Journal file state when the file was read into bytes. -/
+def journalReadOk (bs : ByteArray) : Option (Option ByteArray) := some (some bs)
 
 /-- Select the journal payload `Mark` given whether the path exists and the result of reading it. -/
 def journalMark (model : String) (start : Nat) (file : Option (Option ByteArray)) : Mark :=
@@ -118,6 +152,43 @@ theorem gitCommitOf_nonzero (c : UInt32) (out : String) (h : c.toNat ≠ 0) :
   commitOf_fail c.toNat out h
 
 example : gitCommitOf 1 "err" = none := gitCommitOf_nonzero 1 "err" (by decide)
+
+theorem gitCommitFromOutput_none : gitCommitFromOutput none = none := rfl
+
+theorem gitCommitFromOutput_some_none : gitCommitFromOutput (some none) = none := rfl
+
+theorem gitCommitFromOutput_zero (out err : String) :
+    gitCommitFromOutput (some (some ⟨0, out, err⟩)) = some out.trimAscii.toString := rfl
+
+theorem gitCommitFromOutput_nonzero (c : UInt32) (out err : String) (h : c.toNat ≠ 0) :
+    gitCommitFromOutput (some (some ⟨c, out, err⟩)) = none :=
+  gitCommitOf_nonzero c out h
+
+example : gitCommitFromOutput (some (some ⟨0, "abc", ""⟩)) = some ("abc".trimAscii.toString) := rfl
+
+theorem mkSpoolPlan_fields (cfg : Cfg) (prof : Json) (id role : String) (pid : UInt32)
+    (image commit : Option String) (gitOut : Option (Option IO.Process.Output)) :
+    (mkSpoolPlan cfg prof id role pid image commit gitOut).cfg = cfg ∧
+    (mkSpoolPlan cfg prof id role pid image commit gitOut).path = cfg.file id ∧
+    (mkSpoolPlan cfg prof id role pid image commit gitOut).who =
+      mkWho cfg prof id role pid.toNat image commit (gitCommitFromOutput gitOut) :=
+  ⟨rfl, rfl, rfl⟩
+
+example :
+    let p := mkSpoolPlan ⟨"/s", "t0"⟩ (Json.mkObj [("id", Json.str "h0")]) "r1" "worker" 7 (some "img1") (some "c1") none
+    p.path = some "/s/r1.jsonl" ∧ p.who.commit = "c1" ∧ p.who.«instance» = "h0-worker-7" := by
+  simp [mkSpoolPlan, openPlan, Cfg.file, mkWho, Who.of, WorkSteps.meOf, WorkSteps.strKey, instanceName, pick, gitCommitFromOutput]
+  decide +kernel
+
+theorem pathOrErr_some (s : String) : pathOrErr (some s) = .ok s := rfl
+
+theorem pathOrErr_none : pathOrErr none = .error invalidRunPathErr := rfl
+
+example : pathOrErr (some "/s/r1.jsonl") = .ok "/s/r1.jsonl" := rfl
+
+theorem journalMissing_eq : journalMissing = none := rfl
+theorem journalReadErr_eq : journalReadErr = some none := rfl
+theorem journalReadOk_eq (bs : ByteArray) : journalReadOk bs = some (some bs) := rfl
 
 theorem journalMark_eq (model : String) (start : Nat) (file : Option (Option ByteArray)) :
     journalMark model start file = .journal model start file := rfl
