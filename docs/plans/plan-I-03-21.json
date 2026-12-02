@@ -1,0 +1,71 @@
+{
+  "initiative_id": "64e3d2f6-51b9-4263-880b-0726c9aa12e9",
+  "initiative_slug": "I-03",
+  "assessment": {
+    "current_state": "Five of the six items from plan-I-03-20.json have landed on main: lung-orchestrate floor bank 11808 -> 11563 (6a57c0e), lung-dispatch floor bank 16755 -> 14936 (5d0f2bc), Spend -> LungSpec.SpendCall (8dbc561), Roles -> LungSpec.RolesRead (e15b024), and Limits -> LungSpec.RunLimits (eed21b3); OrchestrateTaskAgent's Spec-to-AgentSpec mapping and head/trim prep remain open. Current offline ClosureGate measurements across all 11 binaries show: (1) all 11 of 11 binaries remain at 0 deciding mass (0 decidingDefs across the entire repository): lung-agent (65488 unspec down from floor 66607, 83.88%), lung-orchestrate (11563 vs floor 11563, 91.21%), lung-dispatch (14936 vs floor 14936, 87.47%), lung-queue (14192 vs floor 9500, 93.56%), lung-steward (13346 vs floor 12639, 91.40%), lung-work (27300 vs floor 17827, 86.46%), lung-serve (30363 vs floor 27787, 86.08%), lung-protected (1038 vs floor 1038, 91.44%), lung-judge-report (657 vs floor 541, 98.45%), lung-telemetry (2728 vs floor 2178, 96.51%), and skeleton (2365 vs floor 2365, 56.58%); (2) lung-agent is 1119 unspecified nodes below its recorded floor (66607 -> 65488) and ready to bank; and (3) remaining pure helpers in handler/unverified modules disjoint from active I-04/I-06/I-07/I-08/I-09/I-10/I-11/I-12/I-13/I-15/I-19/I-20/I-21 waves include Lung.Native (940 handler nodes in lung-agent: pure tools JSON, refold, and weigh), Lung.Sign (977 handler nodes in both lung-agent and lung-orchestrate: pure keyPath/keyFor/sigPath and 32-byte hex formatting), Lung.Jnl (4251 handler nodes in lung-agent and 2381 in lung-orchestrate: pure asciiOf, params, genesis, lockPath, openPlan, and refusal messages), Lung.OrchestrateTaskAgent (994 unverified nodes in lung-orchestrate: pure Spec-to-AgentSpec mapping, keyHomeOf, and head/trim prep), and Lung.OrchestrateWorkspace (422 unverified nodes in lung-orchestrate and 1172 in lung-work: pure Spec.workspace, keepPatch fallback plan, and cleanup helpers).",
+    "rationale": "With all 11 binaries at 0 deciding mass, the highest-leverage offline G2 work for I-03 is: (1) banking the newly improved lung-agent unspecified-mass floor in scripts/scoreboard/lung-agent.txt (66607 -> 65488, -1119 nodes), preserving its exe-bytes floor (9581528) per scripts/scoreboard/ convention; and (2) shrinking handler and unverified mass in impl/ modules completely disjoint from active waves (I-04, I-06, I-07, I-08, I-09, I-10, I-11, I-12, I-13, I-15, I-19, I-20, I-21): (a) impl/Lung/Native.lean -> spec/LungSpec/NativeTools.lean (move pure tools JSON, refold, and weigh into NativeTools with theorems, shrinking lung-agent handler mass); (b) impl/Lung/Sign.lean -> spec/LungSpec/SignRead.lean (move pure keyPath, keyFor, sigPath, and hexOfBytes formatting into SignRead with theorems, shrinking handler mass in both lung-agent and lung-orchestrate); (c) impl/Lung/Jnl.lean -> spec/LungSpec/JournalOpen.lean (move pure asciiOf, params, genesis, lockPath, openPlan, and message constants into JournalOpen with theorems, shrinking handler mass in both lung-agent and lung-orchestrate); (d) impl/Lung/OrchestrateTaskAgent.lean -> spec/LungSpec/OrchestrateAgentRead.lean (move pure Spec-to-AgentSpec mapping, keyHomeOf, and head/trim prep into OrchestrateAgentRead, shrinking 994 unverified nodes in lung-orchestrate); and (e) impl/Lung/OrchestrateWorkspace.lean -> spec/LungSpec/OrchestrateWorkspacePlan.lean (move pure Spec.workspace, keepPatch decision/fallback, and cleanup helpers into OrchestrateWorkspacePlan with theorems, shrinking unverified mass in lung-orchestrate and lung-work). Note: scripts/score parts 1-2/3 live outside this repository (scripts/ has only scripts/scoreboard.sh); all 6 items here are offline Lean/scoreboard improvements verifiable with ClosureGate and Tier 1.",
+    "priorities": "P0: (1) i03-agent-scoreboard-bank-65488 (verify ClosureGate and bank lung-agent 66607 -> 65488 in scripts/scoreboard/lung-agent.txt). P1: (2) i03-native-tools-to-spec (move Native.tools, refold, and weigh into LungSpec.NativeTools with theorems, shrinking handler mass in lung-agent); (3) i03-sign-paths-to-spec (move Sign.keyPath, keyFor, sigPath, and hex formatting into LungSpec.SignRead with theorems, shrinking handler mass in lung-agent and lung-orchestrate); (4) i03-jnl-params-to-spec (move Jnl pure params/openPlan/lockPath/message helpers into LungSpec.JournalOpen with theorems, shrinking handler mass in lung-agent and lung-orchestrate); (5) i03-orchestrate-task-agent-thin-boundary (move OrchestrateTaskAgent pure Spec-to-AgentSpec mapping, keyHomeOf, and head/trim prep into LungSpec.OrchestrateAgentRead, shrinking 994 unverified nodes in lung-orchestrate); (6) i03-orchestrate-workspace-thin-boundary (move OrchestrateWorkspace pure workspace/keepPatch/cleanup helpers into LungSpec.OrchestrateWorkspacePlan, shrinking unverified mass in lung-orchestrate and lung-work).",
+    "risks": "Worker sandboxes are offline and cannot connect to Postgres, so all 6 items are offline-verifiable via `lake env lean --run scripts/ClosureGate.lean --module ... --entry ... --show DECIDING`, `lake build`, and `scripts/tier1.sh`. Current lung-agent executable (9601688 vs floor 9581528) is slightly larger due to linked LungSpec initialisers, so i03-agent-scoreboard-bank-65488 banks unspecified mass downward (66607 -> 65488) while preserving the exe-bytes floor (9581528) per scripts/scoreboard/ convention. None of the 6 items touch PoolQueue.lean, ServeMain.lean, Steward.lean, StewardRun.lean, DispatchTick.lean, WorkMain.lean, WorkSteps.lean, WorkLaunch.lean, WorkLaunchCheck.lean, CoreMain.lean, Roles.lean, JudgeReportMain.lean, StatePortDb.lean, CloudProbe.lean, CloudLander.lean, JailPort.lean, lakefile.lean, .land/areas.json, or substrate/http.c."
+  },
+  "items": [
+    {
+      "slug": "i03-agent-scoreboard-bank-65488",
+      "title": "Scores (I-03): verify ClosureGate and bank improved unspecified-mass floor (66607 -> 65488) in scripts/scoreboard/lung-agent.txt",
+      "files": [
+        "scripts/scoreboard/lung-agent.txt"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i03-native-tools-to-spec",
+      "title": "Scores (I-03): move Native.tools, refold, and weigh into LungSpec.NativeTools with theorems (shrink handler mass in lung-agent)",
+      "files": [
+        "spec/LungSpec/NativeTools.lean",
+        "impl/Lung/Native.lean"
+      ],
+      "deps": [],
+      "priority": 1
+    },
+    {
+      "slug": "i03-sign-paths-to-spec",
+      "title": "Scores (I-03): move Sign.keyPath, keyFor, sigPath, and hex formatting into LungSpec.SignRead with theorems (shrink handler mass in lung-agent and lung-orchestrate)",
+      "files": [
+        "spec/LungSpec/SignRead.lean",
+        "impl/Lung/Sign.lean"
+      ],
+      "deps": [],
+      "priority": 1
+    },
+    {
+      "slug": "i03-jnl-params-to-spec",
+      "title": "Scores (I-03): move Jnl pure params, openPlan, lockPath, and message helpers into LungSpec.JournalOpen with theorems (shrink handler mass in lung-agent and lung-orchestrate)",
+      "files": [
+        "spec/LungSpec/JournalOpen.lean",
+        "impl/Lung/Jnl.lean"
+      ],
+      "deps": [],
+      "priority": 1
+    },
+    {
+      "slug": "i03-orchestrate-task-agent-thin-boundary",
+      "title": "Scores (I-03): move OrchestrateTaskAgent pure Spec-to-AgentSpec mapping, keyHomeOf, and head/trim prep into LungSpec.OrchestrateAgentRead (shrink unverified mass in lung-orchestrate)",
+      "files": [
+        "spec/LungSpec/OrchestrateAgentRead.lean",
+        "impl/Lung/OrchestrateTaskAgent.lean"
+      ],
+      "deps": [],
+      "priority": 1
+    },
+    {
+      "slug": "i03-orchestrate-workspace-thin-boundary",
+      "title": "Scores (I-03): move OrchestrateWorkspace pure workspace, keepPatch, and cleanup helpers into LungSpec.OrchestrateWorkspacePlan (shrink unverified mass in lung-orchestrate and lung-work)",
+      "files": [
+        "spec/LungSpec/OrchestrateWorkspacePlan.lean",
+        "impl/Lung/OrchestrateWorkspace.lean"
+      ],
+      "deps": [],
+      "priority": 1
+    }
+  ]
+}
