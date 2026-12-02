@@ -1627,9 +1627,9 @@ function decodeCaseNarrative(raw: unknown): CaseNarrative {
       at: asOptNum(s.at, `case_narrative.stages[${idx}].at`),
     };
   });
-  const mentions = asArr(raw.mentions ?? [], "case_narrative.mentions").map((m, idx) => {
+  const mentions: CaseNarrativeMention[] = asArr(raw.mentions ?? [], "case_narrative.mentions").map((m, idx) => {
     if (!isObj(m)) throw new GatewayError(502, "decode_error", `case_narrative.mentions[${idx}] invalid`);
-    const kind = asStr(m.kind, `case_narrative.mentions[${idx}].kind`);
+    const kind = asStr(m.kind: kind as CaseNarrativeMention["kind"], `case_narrative.mentions[${idx}].kind`);
     if (kind !== "initiative" && kind !== "incident" && kind !== "item" && kind !== "commit") {
       throw new GatewayError(502, "decode_error", `unknown case_narrative mention kind: ${kind}`);
     }
