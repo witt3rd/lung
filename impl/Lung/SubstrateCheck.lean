@@ -1,4 +1,5 @@
 import Lung.Durable
+import Lung.Http
 /-! The durable file operations the harness uses (`Lung.appendDurable`, `Lung.truncateDurable`, `Lung.sha256Hex`) against the contract of the library's shim table
 (`vbm-journal`'s `native/vbm_journal.c`, trust ledger T33; the library tests its shims against their models, this checks that lung's use of them keeps what lung relies on): the
 bytes are written verbatim, an error is reported and never acknowledged, a truncate does not create. Test code: lives in `lung-check`, not in the agent. -/
@@ -30,6 +31,8 @@ def selfTest : IO UInt32 := do
     check "failsWith rejects a success" (!(← failsWith "journal" (Lung.appendDurable p "c\n".toUTF8)))
     check "failsWith rejects the wrong error" (!(← failsWith "journal open" (Lung.appendDurable "/dev/full" "x\n".toUTF8)))
     check "sha256 known answer" (Lung.sha256Hex "abc" == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")
+    check "httpPost refuses timeoutMs = 0" (← failsWith "lung:http400:-1:timeout_ms must be positive" (do let _ ← Lung.httpPost "http://127.0.0.1:1" "" "{}" 0; pure ()))
+    check "httpRequest refuses timeoutMs = 0" (← failsWith "lung:http400:-1:timeout_ms must be positive" (do let _ ← Lung.httpRequest "GET" "http://127.0.0.1:1" "" "" "application/json" "" 0; pure ()))
   if ← good.get then IO.println "substrate contract: lung's durable append/truncate and its digest keep their contract over the library's shims (verbatim bytes, errors reported, no create on truncate): ok"; return 0
   else return 1
 

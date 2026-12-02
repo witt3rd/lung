@@ -266,7 +266,7 @@ LEAN_EXPORT lean_obj_res lung_http_request(b_lean_obj_arg method, b_lean_obj_arg
                                            b_lean_obj_arg body, uint32_t timeout_ms, uint32_t cancel_fd,
                                            lean_obj_arg w) {
   (void)w;
-  conn_t c = { .fd = -1, .cancel_fd = cancel_fd == 0xFFFFFFFFu ? -1 : (int)cancel_fd, .retry_ms = -1, .idle_ms = timeout_ms ? timeout_ms : 120000 };
+  conn_t c = { .fd = -1, .cancel_fd = cancel_fd == 0xFFFFFFFFu ? -1 : (int)cancel_fd, .retry_ms = -1, .idle_ms = timeout_ms };
   c.deadline = now_ms() + c.idle_ms;
   buf_t raw = {0}, dec = {0};
   char *req = NULL;
@@ -280,6 +280,7 @@ LEAN_EXPORT lean_obj_res lung_http_request(b_lean_obj_arg method, b_lean_obj_arg
   const char *xh = lean_string_cstr(headers);   // extra header lines, separated by '\n'
   char *xhc = NULL;                              // the same with CRLF separators
 
+  if (timeout_ms == 0) { fail_t(&c, "http400", "timeout_ms must be positive"); goto out; }
   if (strcmp(meth, "GET") != 0 && strcmp(meth, "POST") != 0 && strcmp(meth, "PUT") != 0) { fail(&c, "unsupported method"); goto out; }
   if (parse_url(lean_string_cstr(url), &u) != 0) { fail(&c, "unsupported or malformed url"); goto out; }
   if (has_ctl(u.host) || has_ctl(u.path) || has_ctl(tok) || has_ctl(ct)) { fail(&c, "control character in url or credential"); goto out; }
