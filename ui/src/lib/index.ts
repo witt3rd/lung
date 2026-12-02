@@ -14,6 +14,8 @@ export { default as DecisionsView } from "./DecisionsView.svelte";
 export { default as GraveyardView } from "./GraveyardView.svelte";
 export { default as ProvidersView } from "./ProvidersView.svelte";
 export { default as UnderHoodView } from "./UnderHoodView.svelte";
+export { default as UsersView } from "./UsersView.svelte";
+export { default as AuthGateView } from "./AuthGateView.svelte";
 export { default as MapRelView } from "./MapRelView.svelte";
 
 // Drawers, viewers, modals & shared display primitives
@@ -38,6 +40,7 @@ export { default as Reasoning } from "./agent-elements/Reasoning.svelte";
 export { default as ToolCall } from "./agent-elements/ToolCall.svelte";
 
 // Gateway client, types & helpers
+export * from "./auth";
 export * from "./gateway";
 export * from "./markdown";
 export * from "./okr";

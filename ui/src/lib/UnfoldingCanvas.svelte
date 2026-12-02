@@ -24,6 +24,7 @@
     type TodayAttentionItem,
     type TodayData,
     type TodaySelfHealingItem,
+    type UsersViewData,
   } from "./gateway";
   import DecisionDrawer from "./DecisionDrawer.svelte";
   import DeliverableViewer from "./DeliverableViewer.svelte";
@@ -37,6 +38,7 @@
   import GraveyardView from "./GraveyardView.svelte";
   import ProvidersView from "./ProvidersView.svelte";
   import UnderHoodView from "./UnderHoodView.svelte";
+  import UsersView from "./UsersView.svelte";
   import MapRelView from "./MapRelView.svelte";
   import WorkerTailViewer from "./WorkerTailViewer.svelte";
   import { shortTaskTitle } from "./taskTitle";
@@ -50,6 +52,7 @@
     | "decisions"
     | "graveyard"
     | "providers"
+    | "users"
     | "under-hood";
 
   let {
@@ -64,6 +67,7 @@
     decisionsLogData,
     graveyardData,
     projectsData,
+    usersData,
     causalityData,
     healthData,
     asOfMs,
@@ -117,6 +121,7 @@
     decisionsLogData: DecisionsLogData | null;
     graveyardData: GraveyardData | null;
     projectsData: ProjectProviders[] | null;
+    usersData: UsersViewData | null;
     causalityData: CausalityData | null;
     healthData: HealthzResult | null;
     asOfMs: number | null;
@@ -510,6 +515,9 @@
       <button type="button" class="btn-ghost btn-sm" class:pill-active={activeUtility === "providers"} onclick={() => onSetUtility(activeUtility === "providers" ? "none" : "providers")}>
         Providers
       </button>
+      <button type="button" class="btn-ghost btn-sm" class:pill-active={activeUtility === "users"} onclick={() => onSetUtility(activeUtility === "users" ? "none" : "users")}>
+        Users
+      </button>
       <button type="button" class="btn-ghost btn-sm" class:pill-active={activeUtility === "under-hood"} onclick={() => onSetUtility(activeUtility === "under-hood" ? "none" : "under-hood")}>
         Hood
       </button>
@@ -567,6 +575,8 @@
     />
   {:else if activeUtility === "providers"}
     <ProvidersView {client} projects={projectsData} onUpdated={onProjectsUpdated} />
+  {:else if activeUtility === "users"}
+    <UsersView {client} data={usersData} {onRefresh} />
   {:else if activeUtility === "under-hood"}
     <UnderHoodView
       health={healthData}

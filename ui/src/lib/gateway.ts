@@ -21,7 +21,8 @@ export type ViewName =
   | "causality.v1"
   | "scope.v1"
   | "worker-tail.v1"
-  | "kpi-detail.v1";
+  | "kpi-detail.v1"
+  | "users.v1";
 
 export interface ViewEnvelope<V extends ViewName, D> {
   view: V;
@@ -2172,10 +2173,162 @@ export function formatDuration(seconds: number | null): string {
   return `${h}h ${m}m`;
 }
 
+
+export type PrincipalKind = "human" | "agent" | "service";
+export type PrincipalStatus = "invited" | "active" | "suspended" | "revoked";
+export type ScopedRoleName = "viewer" | "operator" | "admin" | "owner";
+
+export interface AuthScopeMembership {
+  membership_id: string;
+  scope_id: string;
+  scope_slug: string;
+  scope_title: string;
+  role: ScopedRoleName;
+}
+
+export interface AuthPrincipalRow {
+  principal_id: string;
+  tenant_id: string;
+  kind: PrincipalKind;
+  status: PrincipalStatus;
+  display_name: string;
+  email: string | null;
+  provider: string | null;
+  created_at: string;
+  updated_at: string;
+  memberships: AuthScopeMembership[];
+}
+
+export interface AuthAuditRow {
+  audit_id: string;
+  tenant_id: string;
+  actor_id: string | null;
+  actor_name: string | null;
+  target_id: string | null;
+  target_name: string | null;
+  scope_id: string | null;
+  scope_slug: string | null;
+  action_kind: string;
+  decision: "allow" | "deny" | "grant" | "revoke";
+  reason: string;
+  created_at: string;
+}
+
+export interface AuthScopeOption {
+  scope_id: string;
+  slug: string;
+  title: string;
+  kind: string;
+}
+
+export interface UsersViewData {
+  principals: AuthPrincipalRow[];
+  scopes: AuthScopeOption[];
+  audit: AuthAuditRow[];
+}
+
+export interface AuthMeResult {
+  auth_required: boolean;
+  approved: boolean;
+  reason?: string;
+  supabase_url: string | null;
+  supabase_anon_key: string | null;
+  principal: AuthPrincipalRow | null;
+}
+
+export interface AuthInvitePayload {
+  display_name: string;
+  email: string;
+  kind?: PrincipalKind;
+  scope_id?: string;
+  role?: ScopedRoleName;
+}
+
+export interface AuthSetRolePayload {
+  principal_id: string;
+  scope_id: string;
+  role: ScopedRoleName;
+}
+
+export interface AuthSetStatusPayload {
+  principal_id: string;
+  status: PrincipalStatus;
+  reason?: string;
+}
+
+function decodeAuthMembership(raw: unknown, idx: number): AuthScopeMembership {
+  if (!isObj(raw)) throw new GatewayError(502, "decode_error", `memberships[${idx}] must be object`);
+  return {
+    membership_id: asStr(raw.membership_id, `memberships[${idx}].membership_id`),
+    scope_id: asStr(raw.scope_id, `memberships[${idx}].scope_id`),
+    scope_slug: typeof raw.scope_slug === "string" ? raw.scope_slug : "",
+    scope_title: typeof raw.scope_title === "string" ? raw.scope_title : "",
+    role: asStr(raw.role, `memberships[${idx}].role`) as ScopedRoleName,
+  };
+}
+
+function decodeAuthPrincipal(raw: unknown, idx: number): AuthPrincipalRow {
+  if (!isObj(raw)) throw new GatewayError(502, "decode_error", `principals[${idx}] must be object`);
+  return {
+    principal_id: asStr(raw.principal_id, `principals[${idx}].principal_id`),
+    tenant_id: asStr(raw.tenant_id, `principals[${idx}].tenant_id`),
+    kind: asStr(raw.kind, `principals[${idx}].kind`) as PrincipalKind,
+    status: asStr(raw.status, `principals[${idx}].status`) as PrincipalStatus,
+    display_name: asStr(raw.display_name, `principals[${idx}].display_name`),
+    email: typeof raw.email === "string" ? raw.email : null,
+    provider: typeof raw.provider === "string" ? raw.provider : null,
+    created_at: typeof raw.created_at === "string" ? raw.created_at : "",
+    updated_at: typeof raw.updated_at === "string" ? raw.updated_at : "",
+    memberships: Array.isArray(raw.memberships) ? raw.memberships.map((m, j) => decodeAuthMembership(m, j)) : [],
+  };
+}
+
+export function decodeUsersViewData(raw: unknown): UsersViewData {
+  if (!isObj(raw)) throw new GatewayError(502, "decode_error", "users.v1 data must be object");
+  const principals = asArr(raw.principals, "principals").map((p, i) => decodeAuthPrincipal(p, i));
+  const scopes = asArr(raw.scopes, "scopes").map((s, i) => {
+    if (!isObj(s)) throw new GatewayError(502, "decode_error", `scopes[${i}] must be object`);
+    return {
+      scope_id: asStr(s.scope_id, `scopes[${i}].scope_id`),
+      slug: asStr(s.slug, `scopes[${i}].slug`),
+      title: typeof s.title === "string" ? s.title : asStr(s.slug, `scopes[${i}].slug`),
+      kind: typeof s.kind === "string" ? s.kind : "project",
+    };
+  });
+  const audit = asArr(raw.audit, "audit").map((a, i) => {
+    if (!isObj(a)) throw new GatewayError(502, "decode_error", `audit[${i}] must be object`);
+    return {
+      audit_id: asStr(a.audit_id, `audit[${i}].audit_id`),
+      tenant_id: asStr(a.tenant_id, `audit[${i}].tenant_id`),
+      actor_id: typeof a.actor_id === "string" ? a.actor_id : null,
+      actor_name: typeof a.actor_name === "string" ? a.actor_name : null,
+      target_id: typeof a.target_id === "string" ? a.target_id : null,
+      target_name: typeof a.target_name === "string" ? a.target_name : null,
+      scope_id: typeof a.scope_id === "string" ? a.scope_id : null,
+      scope_slug: typeof a.scope_slug === "string" ? a.scope_slug : null,
+      action_kind: asStr(a.action_kind, `audit[${i}].action_kind`),
+      decision: asStr(a.decision, `audit[${i}].decision`) as AuthAuditRow["decision"],
+      reason: typeof a.reason === "string" ? a.reason : "",
+      created_at: typeof a.created_at === "string" ? a.created_at : "",
+    };
+  });
+  return { principals, scopes, audit };
+}
+
 export class GatewayClient {
   private readonly baseUrl: string;
+  private accessToken: string | null = null;
   constructor(baseUrl = "") {
     this.baseUrl = baseUrl.replace(/\/+$/, "");
+  }
+
+  setAccessToken(token: string | null): void {
+    this.accessToken = token && token.trim() ? token.trim() : null;
+  }
+
+  private authHeaders(extra: Record<string, string> = {}): Record<string, string> {
+    if (!this.accessToken) return extra;
+    return { ...extra, Authorization: `Bearer ${this.accessToken}` };
   }
 
   private async fetchView<V extends ViewName, D>(view: V, decodeData: (d: unknown) => D, params?: ListQueryParams): Promise<ViewEnvelope<V, D>> {
@@ -2187,7 +2340,7 @@ export class GatewayClient {
     if (params?.status) qs.set("status", params.status);
     if (params?.q) qs.set("q", params.q);
     const suffix = qs.toString() ? `?${qs.toString()}` : "";
-    const res = await fetch(`${this.baseUrl}/v1/views/${view}${suffix}`, { headers: { Accept: "application/json" } });
+    const res = await fetch(`${this.baseUrl}/v1/views/${view}${suffix}`, { headers: this.authHeaders({ Accept: "application/json" }) });
     const body = await res.json().catch(() => null);
     if (!res.ok) {
       const errObj = isObj(body) ? body : {};
@@ -2207,7 +2360,7 @@ export class GatewayClient {
     const qs = new URLSearchParams({ kind });
     if (params?.tenant) qs.set("tenant", params.tenant);
     if (params?.project) qs.set("project", params.project);
-    const res = await fetch(`${this.baseUrl}/v1/views/kpi-detail.v1?${qs.toString()}`, { headers: { Accept: "application/json" } });
+    const res = await fetch(`${this.baseUrl}/v1/views/kpi-detail.v1?${qs.toString()}`, { headers: this.authHeaders({ Accept: "application/json" }) });
     const body = await res.json().catch(() => null);
     if (!res.ok) {
       const errObj = isObj(body) ? body : {};
@@ -2240,7 +2393,7 @@ export class GatewayClient {
     if (params?.project) qs.set("project", params.project);
     if (params?.goal) qs.set("goal", params.goal);
     const suffix = qs.toString() ? `?${qs.toString()}` : "";
-    const res = await fetch(`${this.baseUrl}/v1/views/causality.v1${suffix}`, { headers: { Accept: "application/json" } });
+    const res = await fetch(`${this.baseUrl}/v1/views/causality.v1${suffix}`, { headers: this.authHeaders({ Accept: "application/json" }) });
     const body = await res.json().catch(() => null);
     if (!res.ok) {
       const errObj = isObj(body) ? body : {};
@@ -2267,7 +2420,7 @@ export class GatewayClient {
     if (params?.kind) qs.set("kind", params.kind);
     if (params?.q) qs.set("q", params.q);
     const suffix = qs.toString() ? `?${qs.toString()}` : "";
-    const res = await fetch(`${this.baseUrl}/v1/views/graveyard.v1${suffix}`, { headers: { Accept: "application/json" } });
+    const res = await fetch(`${this.baseUrl}/v1/views/graveyard.v1${suffix}`, { headers: this.authHeaders({ Accept: "application/json" }) });
     const body = await res.json().catch(() => null);
     if (!res.ok) {
       const errObj = isObj(body) ? body : {};
@@ -2281,7 +2434,7 @@ export class GatewayClient {
   }
   async goalDetail(id: string): Promise<ViewEnvelope<"goal.v1", GoalDetailData>> {
     const qs = new URLSearchParams({ id });
-    const res = await fetch(`${this.baseUrl}/v1/views/goal.v1?${qs.toString()}`, { headers: { Accept: "application/json" } });
+    const res = await fetch(`${this.baseUrl}/v1/views/goal.v1?${qs.toString()}`, { headers: this.authHeaders({ Accept: "application/json" }) });
     const body = await res.json().catch(() => null);
     if (!res.ok) {
       const errObj = isObj(body) ? body : {};
@@ -2295,7 +2448,7 @@ export class GatewayClient {
   }
   async itemDetail(id: string): Promise<ViewEnvelope<"item.v1", ItemDetailData>> {
     const qs = new URLSearchParams({ id });
-    const res = await fetch(`${this.baseUrl}/v1/views/item.v1?${qs.toString()}`, { headers: { Accept: "application/json" } });
+    const res = await fetch(`${this.baseUrl}/v1/views/item.v1?${qs.toString()}`, { headers: this.authHeaders({ Accept: "application/json" }) });
     const body = await res.json().catch(() => null);
     if (!res.ok) {
       const errObj = isObj(body) ? body : {};
@@ -2309,7 +2462,7 @@ export class GatewayClient {
   }
   async incidentDetail(id: string): Promise<ViewEnvelope<"incident.v1", IncidentDetailData>> {
     const qs = new URLSearchParams({ id });
-    const res = await fetch(`${this.baseUrl}/v1/views/incident.v1?${qs.toString()}`, { headers: { Accept: "application/json" } });
+    const res = await fetch(`${this.baseUrl}/v1/views/incident.v1?${qs.toString()}`, { headers: this.authHeaders({ Accept: "application/json" }) });
     const body = await res.json().catch(() => null);
     if (!res.ok) {
       const errObj = isObj(body) ? body : {};
@@ -2323,7 +2476,7 @@ export class GatewayClient {
   }
   async askDetail(id: string): Promise<ViewEnvelope<"ask.v1", AskDetailData>> {
     const qs = new URLSearchParams({ id });
-    const res = await fetch(`${this.baseUrl}/v1/views/ask.v1?${qs.toString()}`, { headers: { Accept: "application/json" } });
+    const res = await fetch(`${this.baseUrl}/v1/views/ask.v1?${qs.toString()}`, { headers: this.authHeaders({ Accept: "application/json" }) });
     const body = await res.json().catch(() => null);
     if (!res.ok) {
       const errObj = isObj(body) ? body : {};
@@ -2337,7 +2490,7 @@ export class GatewayClient {
   }
   async initiativeDetail(slug: string): Promise<ViewEnvelope<"initiative.v1", InitiativeDetailData>> {
     const qs = new URLSearchParams({ slug });
-    const res = await fetch(`${this.baseUrl}/v1/views/initiative.v1?${qs.toString()}`, { headers: { Accept: "application/json" } });
+    const res = await fetch(`${this.baseUrl}/v1/views/initiative.v1?${qs.toString()}`, { headers: this.authHeaders({ Accept: "application/json" }) });
     const body = await res.json().catch(() => null);
     if (!res.ok) {
       const errObj = isObj(body) ? body : {};
@@ -2354,7 +2507,7 @@ export class GatewayClient {
   }
   async chat(sessionId: string, afterSeq = 0): Promise<ViewEnvelope<"chat.v1", ChatViewData>> {
     const qs = new URLSearchParams({ session_id: sessionId, after_seq: String(afterSeq) });
-    const res = await fetch(`${this.baseUrl}/v1/views/chat.v1?${qs.toString()}`, { headers: { Accept: "application/json" } });
+    const res = await fetch(`${this.baseUrl}/v1/views/chat.v1?${qs.toString()}`, { headers: this.authHeaders({ Accept: "application/json" }) });
     const body = await res.json().catch(() => null);
     if (!res.ok) {
       const errObj = isObj(body) ? body : {};
@@ -2370,7 +2523,7 @@ export class GatewayClient {
     const qs = new URLSearchParams();
     if (id) qs.set("id", id);
     const suffix = qs.toString() ? `?${qs.toString()}` : "";
-    const res = await fetch(`${this.baseUrl}/v1/views/scope.v1${suffix}`, { headers: { Accept: "application/json" } });
+    const res = await fetch(`${this.baseUrl}/v1/views/scope.v1${suffix}`, { headers: this.authHeaders({ Accept: "application/json" }) });
     const body = await res.json().catch(() => null);
     if (!res.ok) {
       const errObj = isObj(body) ? body : {};
@@ -2405,7 +2558,7 @@ export class GatewayClient {
   }
 
   async healthz(): Promise<HealthzResult> {
-    const res = await fetch(`${this.baseUrl}/healthz`, { headers: { Accept: "application/json" } });
+    const res = await fetch(`${this.baseUrl}/healthz`, { headers: this.authHeaders({ Accept: "application/json" }) });
     const body = await res.json().catch(() => null);
     if (!res.ok) {
       const errObj = isObj(body) ? body : {};
@@ -2426,7 +2579,7 @@ export class GatewayClient {
   private async postCommand(path: string, payload: unknown): Promise<unknown> {
     const res = await fetch(`${this.baseUrl}${path}`, {
       method: "POST",
-      headers: { "Content-Type": "application/json", Accept: "application/json" },
+      headers: this.authHeaders({ "Content-Type": "application/json", Accept: "application/json" }),
       body: JSON.stringify(payload),
     });
     const body = await res.json().catch(() => null);
@@ -2535,5 +2688,57 @@ export class GatewayClient {
         }),
       },
     };
+  }
+
+  async authMe(): Promise<AuthMeResult> {
+    const res = await fetch(`${this.baseUrl}/v1/auth/me`, {
+      headers: this.authHeaders({ Accept: "application/json" }),
+    });
+    const body = await res.json().catch(() => null);
+    if (!res.ok && res.status !== 401 && res.status !== 403) {
+      const errObj = isObj(body) ? body : {};
+      throw new GatewayError(
+        res.status,
+        typeof errObj.error === "string" ? errObj.error : `http_${res.status}`,
+        typeof errObj.detail === "string" ? errObj.detail : `gateway returned ${res.status}`,
+      );
+    }
+    if (!isObj(body)) throw new GatewayError(502, "decode_error", "auth/me must be object");
+    return {
+      auth_required: Boolean(body.auth_required),
+      approved: Boolean(body.approved),
+      reason: typeof body.reason === "string" ? body.reason : undefined,
+      supabase_url: typeof body.supabase_url === "string" ? body.supabase_url : null,
+      supabase_anon_key: typeof body.supabase_anon_key === "string" ? body.supabase_anon_key : null,
+      principal: isObj(body.principal) ? decodeAuthPrincipal(body.principal, 0) : null,
+    };
+  }
+
+  users(params?: { tenant?: string; project?: string }) {
+    return this.fetchView("users.v1", decodeUsersViewData, params);
+  }
+
+  async inviteUser(payload: AuthInvitePayload): Promise<AuthPrincipalRow> {
+    const raw = await this.postCommand("/v1/commands/auth-invite", payload);
+    if (!isObj(raw) || !isObj(raw.principal)) {
+      throw new GatewayError(502, "decode_error", "auth-invite response must contain principal");
+    }
+    return decodeAuthPrincipal(raw.principal, 0);
+  }
+
+  async setUserRole(payload: AuthSetRolePayload): Promise<AuthScopeMembership> {
+    const raw = await this.postCommand("/v1/commands/auth-set-role", payload);
+    if (!isObj(raw) || !isObj(raw.membership)) {
+      throw new GatewayError(502, "decode_error", "auth-set-role response must contain membership");
+    }
+    return decodeAuthMembership(raw.membership, 0);
+  }
+
+  async setUserStatus(payload: AuthSetStatusPayload): Promise<AuthPrincipalRow> {
+    const raw = await this.postCommand("/v1/commands/auth-set-status", payload);
+    if (!isObj(raw) || !isObj(raw.principal)) {
+      throw new GatewayError(502, "decode_error", "auth-set-status response must contain principal");
+    }
+    return decodeAuthPrincipal(raw.principal, 0);
   }
 }

@@ -495,6 +495,146 @@ else:
     print(json.dumps(db))
 PY
 ;;
+  *"from lung.principals p"*) LUNG_MOCK_SQL="\$q" python3 - "$T/principals_db" "$T/rls_log" "\$@" <<'PY'
+import json, sys
+db = json.load(open(sys.argv[1]))
+rls_log = sys.argv[2]
+import os
+sql = os.environ.get("LUNG_MOCK_SQL", "")
+if "set_config('app.principal_id'" in sql:
+    with open(rls_log, "a") as lf:
+        lf.write(sql + "\n---\n")
+args = sys.argv[3:]
+vars_map = {}
+for i, a in enumerate(args):
+    if a == "-v" and i + 1 < len(args) and "=" in args[i + 1]:
+        k, v = args[i + 1].split("=", 1)
+        vars_map[k] = v
+if "supabase_uid" in sql:
+    sub = vars_map.get("sub", "")
+    email = vars_map.get("email", "").lower()
+    hit = None
+    for p in db["principals"]:
+        if p.get("supabase_uid") == sub or (email and (p.get("email") or "").lower() == email):
+            hit = p
+            break
+    print(json.dumps(hit) if hit else "")
+else:
+    print(json.dumps({"principals": db["principals"], "scopes": db["scopes"], "audit": db["audit"]}))
+PY
+;;
+  *"insert into lung.principals"*) LUNG_MOCK_SQL="\$q" python3 - "$T/principals_db" "$T/rls_log" "\$@" <<'PY'
+import json, sys, uuid
+db = json.load(open(sys.argv[1]))
+rls_log = sys.argv[2]
+import os
+sql = os.environ.get("LUNG_MOCK_SQL", "")
+with open(rls_log, "a") as lf:
+    lf.write(sql + "\n---\n")
+args = sys.argv[3:]
+vars_map = {}
+for i, a in enumerate(args):
+    if a == "-v" and i + 1 < len(args) and "=" in args[i + 1]:
+        k, v = args[i + 1].split("=", 1)
+        vars_map[k] = v
+pid = str(uuid.uuid4())
+scope_id = vars_map.get("scope_id", "")
+role = vars_map.get("role", "viewer")
+mems = []
+if scope_id:
+    sc = next((s for s in db["scopes"] if s["scope_id"] == scope_id), {"slug": scope_id, "title": scope_id})
+    mems.append({"membership_id": str(uuid.uuid4()), "scope_id": scope_id, "scope_slug": sc["slug"], "scope_title": sc["title"], "role": role})
+p = {
+    "principal_id": pid,
+    "tenant_id": vars_map.get("tenant_id", "00000000-0000-0000-0000-000000000000"),
+    "kind": vars_map.get("kind", "human"),
+    "status": "invited",
+    "display_name": vars_map.get("display_name", "User"),
+    "email": vars_map.get("email", "") or None,
+    "provider": None,
+    "created_at": "2026-12-01T00:00:00Z",
+    "updated_at": "2026-12-01T00:00:00Z",
+    "memberships": mems,
+}
+db["principals"].append(p)
+db["audit"].insert(0, {"audit_id": str(uuid.uuid4()), "tenant_id": p["tenant_id"], "actor_id": vars_map.get("actor_id") or None, "actor_name": "Owner", "target_id": pid, "target_name": p["display_name"], "scope_id": scope_id or None, "scope_slug": None, "action_kind": "invite", "decision": "grant", "reason": "principal invited", "created_at": "2026-12-01T00:00:00Z"})
+json.dump(db, open(sys.argv[1], "w"))
+print(json.dumps({"principal": p}))
+PY
+;;
+  *"insert into lung.scope_memberships"*) LUNG_MOCK_SQL="\$q" python3 - "$T/principals_db" "$T/rls_log" "\$@" <<'PY'
+import json, sys, uuid
+db = json.load(open(sys.argv[1]))
+rls_log = sys.argv[2]
+import os
+sql = os.environ.get("LUNG_MOCK_SQL", "")
+with open(rls_log, "a") as lf:
+    lf.write(sql + "\n---\n")
+args = sys.argv[3:]
+vars_map = {}
+for i, a in enumerate(args):
+    if a == "-v" and i + 1 < len(args) and "=" in args[i + 1]:
+        k, v = args[i + 1].split("=", 1)
+        vars_map[k] = v
+pid = vars_map["principal_id"]
+sid = vars_map["scope_id"]
+role = vars_map["role"]
+p = next((x for x in db["principals"] if x["principal_id"] == pid), None)
+if not p:
+    print(json.dumps({"found": False, "last_owner_protected": False, "membership": None}))
+    sys.exit(0)
+cur_m = next((m for m in p["memberships"] if m["scope_id"] == sid), None)
+other_owners = sum(1 for op in db["principals"] if op["principal_id"] != pid and op["status"] == "active" and any(m["scope_id"] == sid and m["role"] == "owner" for m in op["memberships"]))
+if cur_m and cur_m["role"] == "owner" and role != "owner" and other_owners == 0:
+    print(json.dumps({"found": True, "last_owner_protected": True, "membership": None}))
+    sys.exit(0)
+sc = next((s for s in db["scopes"] if s["scope_id"] == sid), {"slug": sid, "title": sid})
+if cur_m:
+    cur_m["role"] = role
+    mem = cur_m
+else:
+    mem = {"membership_id": str(uuid.uuid4()), "scope_id": sid, "scope_slug": sc["slug"], "scope_title": sc["title"], "role": role}
+    p["memberships"].append(mem)
+json.dump(db, open(sys.argv[1], "w"))
+print(json.dumps({"found": True, "last_owner_protected": False, "membership": mem}))
+PY
+;;
+  *"update lung.principals p"*) LUNG_MOCK_SQL="\$q" python3 - "$T/principals_db" "$T/rls_log" "\$@" <<'PY'
+import json, sys, uuid
+db = json.load(open(sys.argv[1]))
+rls_log = sys.argv[2]
+import os
+sql = os.environ.get("LUNG_MOCK_SQL", "")
+with open(rls_log, "a") as lf:
+    lf.write(sql + "\n---\n")
+args = sys.argv[3:]
+vars_map = {}
+for i, a in enumerate(args):
+    if a == "-v" and i + 1 < len(args) and "=" in args[i + 1]:
+        k, v = args[i + 1].split("=", 1)
+        vars_map[k] = v
+pid = vars_map["principal_id"]
+status = vars_map["status"]
+p = next((x for x in db["principals"] if x["principal_id"] == pid), None)
+if not p:
+    print(json.dumps({"found": False, "last_owner_protected": False, "principal": None}))
+    sys.exit(0)
+sole_owner = False
+for m in p["memberships"]:
+    if m["role"] == "owner":
+        sid = m["scope_id"]
+        other_owners = sum(1 for op in db["principals"] if op["principal_id"] != pid and op["status"] == "active" and any(om["scope_id"] == sid and om["role"] == "owner" for om in op["memberships"]))
+        if other_owners == 0:
+            sole_owner = True
+if status != "active" and sole_owner:
+    print(json.dumps({"found": True, "last_owner_protected": True, "principal": None}))
+    sys.exit(0)
+p["status"] = status
+db["audit"].insert(0, {"audit_id": str(uuid.uuid4()), "tenant_id": p["tenant_id"], "actor_id": vars_map.get("actor_id") or None, "actor_name": "Owner", "target_id": pid, "target_name": p["display_name"], "scope_id": None, "scope_slug": None, "action_kind": "set_status", "decision": "allow" if status == "active" else "revoke", "reason": f"status set to {status}", "created_at": "2026-12-01T00:00:00Z"})
+json.dump(db, open(sys.argv[1], "w"))
+print(json.dumps({"found": True, "last_owner_protected": False, "principal": p}))
+PY
+;;
   *"lung.cancel("*) cat "$T/cancel_ans" ;;
   *"begin;"*) cat "$T/sql_log" >/dev/null 2>&1 || true; echo "COMMIT" ;;
 esac
@@ -557,6 +697,11 @@ JSON
 cat > "$T/graveyard" <<'JSON'
 [{"kind":"initiative","id":"ini-old","ref":"I-00","title":"Legacy polling loop","status":"abandoned","why":"Replaced by event-driven pgmq wakes","superseded_by":"I-01","project":"p","died_at":1700000050},{"kind":"decision","id":"dec-12","ref":"#0012","title":"Ephemeral PR branches","status":"superseded","why":"Topology B direct landing eliminated PR queue contention","superseded_by":"#0013","project":null,"died_at":1700000040},{"kind":"incident","id":"inc-1","ref":"runFailed:leaseLapsed","title":"Worker lease lapses","status":"resolved","why":"Resolved by commit abc9999","superseded_by":"abc9999","project":null,"died_at":1700000030}]
 JSON
+cat > "$T/principals_db" <<'JSON'
+{"principals":[{"principal_id":"00000000-0000-7000-8000-000000002001","tenant_id":"00000000-0000-7000-8000-000000000001","kind":"human","status":"active","display_name":"Owner User","email":"owner@example.com","provider":"google","supabase_uid":"sub-owner-1","created_at":"2026-12-01T00:00:00Z","updated_at":"2026-12-01T00:00:00Z","memberships":[{"membership_id":"00000000-0000-7000-8000-000000003001","scope_id":"00000000-0000-7000-8000-000000000101","scope_slug":"fleet","scope_title":"Fleet Portfolio","role":"owner"}]},{"principal_id":"00000000-0000-7000-8000-000000002002","tenant_id":"00000000-0000-7000-8000-000000000001","kind":"human","status":"invited","display_name":"Invited User","email":"invited@example.com","provider":"github","supabase_uid":"sub-invited-1","created_at":"2026-12-01T00:00:00Z","updated_at":"2026-12-01T00:00:00Z","memberships":[{"membership_id":"00000000-0000-7000-8000-000000003002","scope_id":"00000000-0000-7000-8000-000000000101","scope_slug":"fleet","scope_title":"Fleet Portfolio","role":"viewer"}]}],"scopes":[{"scope_id":"00000000-0000-7000-8000-000000000101","slug":"fleet","title":"Fleet Portfolio","kind":"portfolio"}],"audit":[]}
+JSON
+: > "$T/rls_log"
+
 cat > "$T/scope_data" <<'JSON'
 {"root_scope_id":"sc-root","nodes":[{"scope_id":"sc-root","kind":"portfolio","slug":"fleet","title":"Fleet Portfolio","project_id":null,"budget_pico":"10000000000000","slot_cap":12,"status":"active"},{"scope_id":"sc-proj","kind":"project","slug":"p","title":"Project P","project_id":"00000000-0000-7000-8000-000000000001","budget_pico":"5000000000000","slot_cap":6,"status":"active"},{"scope_id":"sc-orphan","kind":"shared_lib","slug":"orphan-lib","title":"Orphan Lib","project_id":null,"budget_pico":null,"slot_cap":null,"status":"active"}],"edges":[{"parent_scope_id":"sc-root","child_scope_id":"sc-proj","edge_kind":"contains"}],"objective_links":[{"child_goal_id":"g-1","parent_goal_id":"g-root","child_scope_id":"sc-proj","parent_scope_id":"sc-root","link_kind":"contributes_to","weight":1.0}],"rollups":[{"scope_id":"sc-root","reachable_count":2,"queued_items":3,"active_slots":1,"deliverables_count":1},{"scope_id":"sc-proj","reachable_count":1,"queued_items":3,"active_slots":1,"deliverables_count":1},{"scope_id":"sc-orphan","reachable_count":1,"queued_items":0,"active_slots":0,"deliverables_count":0}],"deliverables":[{"deliverable_id":"del-1","item_id":"d","scope_id":"sc-proj","project_id":"00000000-0000-7000-8000-000000000001","commit_sha":"abc1234","commit_summary":"Shipped feature d","files_changed":["impl/Main.lean"],"docs_updated":["docs/plan.md"],"unlocked_items":["e"],"recorded_at":"2026-11-25T00:00:00Z"}],"pgmq_attached":true}
 JSON
@@ -1003,6 +1148,82 @@ for ep in /healthz /v1/views/fleet.v1 /v1/views/today.v1 "/v1/views/kpi-detail.v
   [ "$code" = 503 ] || fail "unreachable DB on $ep did not return 503 (got $code)"
 done
 ran_case
+
+stop_gateway
+
+# 9. Supabase JWT auth, fail-closed approved-only gate, RLS actor binding, and Users & Roles endpoints
+start_auth_gateway() {
+  env -i PATH="$T/bin:/usr/bin:/bin" HOME="$T" LUNG_HOME="$T/home" \
+    LUNG_HOST_PROFILE="$T/profile.json" LUNG_CHARTERS_DIR="$T/charters" \
+    LUNG_POOL_PSQL="$T/bin/psql" LUNG_QUEUE_BIN="$Q" \
+    LUNG_AGENT_BIN="$T/bin/mock-agent" LUNG_SSH_BIN="$T/bin/mock-ssh" \
+    LUNG_CHAT_SESSIONS_DIR="$T/chat-sessions" \
+    LUNG_GATEWAY_PORT=0 LUNG_GATEWAY_TENANT=loamis \
+    LUNG_SUPABASE_URL="https://example.supabase.co" \
+    LUNG_SUPABASE_ANON_KEY="anon-test-key" \
+    LUNG_SUPABASE_JWT_SECRET="test-jwt-secret-key" \
+    node --experimental-strip-types gateway/server.ts > "$T/srv.out" 2> "$T/srv.err" &
+  SRV_PID=$!
+  PORT=""
+  for _ in $(seq 100); do
+    if [ -s "$T/srv.out" ]; then
+      PORT=$(sed -n 's/^PORT //p' "$T/srv.out" | head -n1)
+      [ -n "$PORT" ] && break
+    fi
+    sleep 0.05
+  done
+  [ -n "$PORT" ] || fail "auth gateway did not print PORT"
+}
+
+mint_jwt() {
+  python3 - "$1" "$2" <<'PY'
+import base64, hashlib, hmac, json, sys, time
+sub, email = sys.argv[1], sys.argv[2]
+def b64u(b): return base64.urlsafe_b64encode(b).rstrip(b"=").decode()
+hdr = b64u(json.dumps({"alg": "HS256", "typ": "JWT"}).encode())
+pay = b64u(json.dumps({"sub": sub, "email": email, "exp": int(time.time()) + 3600}).encode())
+sig = b64u(hmac.new(b"test-jwt-secret-key", f"{hdr}.{pay}".encode(), hashlib.sha256).digest())
+print(f"{hdr}.{pay}.{sig}")
+PY
+}
+
+start_auth_gateway
+OWNER_JWT=$(mint_jwt "sub-owner-1" "owner@example.com")
+INVITED_JWT=$(mint_jwt "sub-invited-1" "invited@example.com")
+STRANGER_JWT=$(mint_jwt "sub-stranger-1" "stranger@example.com")
+
+# Unauthenticated request fails closed 401
+code=$(curl -sS -o "$T/body" -w '%{http_code}' "http://127.0.0.1:$PORT/v1/views/users.v1")
+[ "$code" = 401 ] && ran_case || fail "unauthenticated request did not return 401 ($code)"
+
+# Invited (not active) user fails closed 403 on /v1/auth/me and /v1/views/today.v1
+code=$(curl -sS -o "$T/body" -w '%{http_code}' -H "Authorization: Bearer $INVITED_JWT" "http://127.0.0.1:$PORT/v1/auth/me")
+[ "$code" = 403 ] && jq -e '.approved == false and .reason == "principal_status_invited"' "$T/body" >/dev/null && ran_case || fail "invited user /v1/auth/me did not fail closed ($code): $(cat "$T/body")"
+
+# Stranger (uninvited) fails closed 403 with not_invited
+code=$(curl -sS -o "$T/body" -w '%{http_code}' -H "Authorization: Bearer $STRANGER_JWT" "http://127.0.0.1:$PORT/v1/auth/me")
+[ "$code" = 403 ] && jq -e '.approved == false and .reason == "not_invited"' "$T/body" >/dev/null && ran_case || fail "stranger /v1/auth/me did not fail closed ($code): $(cat "$T/body")"
+
+# Active owner passes /v1/auth/me and /v1/views/users.v1
+code=$(curl -sS -o "$T/body" -w '%{http_code}' -H "Authorization: Bearer $OWNER_JWT" "http://127.0.0.1:$PORT/v1/auth/me")
+[ "$code" = 200 ] && jq -e '.approved == true and .principal.status == "active"' "$T/body" >/dev/null && ran_case || fail "owner /v1/auth/me failed ($code): $(cat "$T/body")"
+
+code=$(curl -sS -o "$T/body" -w '%{http_code}' -H "Authorization: Bearer $OWNER_JWT" "http://127.0.0.1:$PORT/v1/views/users.v1")
+[ "$code" = 200 ] && jq -e '(.data.principals | length) == 2 and (.data.scopes | length) == 1' "$T/body" >/dev/null && ran_case || fail "owner users.v1 failed ($code): $(cat "$T/body")"
+
+# Invite + set-role + last-owner protection + RLS actor binding check
+code=$(curl -sS -o "$T/body" -w '%{http_code}' -X POST -H "Authorization: Bearer $OWNER_JWT" -H "Content-Type: application/json" -d '{"display_name":"New Op","email":"op@example.com","kind":"human","scope_id":"00000000-0000-7000-8000-000000000101","role":"operator"}' "http://127.0.0.1:$PORT/v1/commands/auth-invite")
+[ "$code" = 200 ] && jq -e '.principal.status == "invited" and .principal.memberships[0].role == "operator"' "$T/body" >/dev/null && ran_case || fail "auth-invite failed ($code): $(cat "$T/body")"
+
+# Last-owner protection refuses revoking or demoting the sole active owner
+code=$(curl -sS -o "$T/body" -w '%{http_code}' -X POST -H "Authorization: Bearer $OWNER_JWT" -H "Content-Type: application/json" -d '{"principal_id":"00000000-0000-7000-8000-000000002001","status":"revoked"}' "http://127.0.0.1:$PORT/v1/commands/auth-set-status")
+[ "$code" = 409 ] && jq -e '.error == "last_owner_protected"' "$T/body" >/dev/null && ran_case || fail "last-owner revoke protection failed ($code): $(cat "$T/body")"
+
+code=$(curl -sS -o "$T/body" -w '%{http_code}' -X POST -H "Authorization: Bearer $OWNER_JWT" -H "Content-Type: application/json" -d '{"principal_id":"00000000-0000-7000-8000-000000002001","scope_id":"00000000-0000-7000-8000-000000000101","role":"viewer"}' "http://127.0.0.1:$PORT/v1/commands/auth-set-role")
+[ "$code" = 409 ] && jq -e '.error == "last_owner_protected"' "$T/body" >/dev/null && ran_case || fail "last-owner demote protection failed ($code): $(cat "$T/body")"
+
+# Verify transaction-local RLS actor binding was emitted in psql SQL
+grep -q "set_config('app.principal_id', '00000000-0000-7000-8000-000000002001', true)" "$T/rls_log" &&   grep -q "set_config('app.actor_role', 'owner', true)" "$T/rls_log" && ran_case || fail "transaction-local RLS actor binding missing in rls_log"
 
 stop_gateway
 ran_done test_gateway_read

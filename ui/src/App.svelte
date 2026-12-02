@@ -15,8 +15,21 @@
     type RegisterData,
     type ScopeViewData,
     type StewardUpdateData,
+    type AuthMeResult,
     type TodayData,
+    type UsersViewData,
   } from "./lib/gateway";
+  import {
+    clearStoredSession,
+    exchangePkceCode,
+    loadStoredSession,
+    logoutSupabase,
+    parseImplicitHash,
+    refreshAuthSession,
+    startOAuthLogin,
+    type OAuthProvider,
+  } from "./lib/auth";
+  import AuthGateView from "./lib/AuthGateView.svelte";
   import UnfoldingCanvas, { type UtilitySection } from "./lib/UnfoldingCanvas.svelte";
   import StewardDrawer from "./lib/StewardDrawer.svelte";
   import NewProjectModal from "./lib/NewProjectModal.svelte";
@@ -45,7 +58,12 @@
   let queueData = $state.raw<FleetData | null>(null);
   let decisionsLogData = $state.raw<DecisionsLogData | null>(null);
   let projectsData = $state.raw<ProjectProviders[] | null>(null);
+  let usersData = $state.raw<UsersViewData | null>(null);
   let healthData = $state.raw<HealthzResult | null>(null);
+  let authState = $state<"checking" | "sign-in" | "not-approved" | "ready">("checking");
+  let authMeData = $state.raw<AuthMeResult | null>(null);
+  let authError = $state<string | null>(null);
+  let authBusy = $state(false);
   let chatSessionsData = $state.raw<ChatSessionRow[] | null>(null);
 
   let selectedScopeId = $state<string | null>(null);
@@ -188,6 +206,10 @@
         const res = await client.providers();
         projectsData = res.data.projects;
         setEnvelopeMeta(res.view, res.tenant, res.as_of_ms, res.freshness, res);
+      } else if (activeUtility === "users") {
+        const res = await client.users();
+        usersData = res.data;
+        setEnvelopeMeta(res.view, res.tenant, res.as_of_ms, res.freshness, res);
       } else if (activeUtility === "under-hood") {
         healthData = await client.healthz();
         if (healthData.as_of_ms !== null) asOfMs = healthData.as_of_ms;
@@ -244,7 +266,93 @@
     void refreshChatSessions();
   }
 
+  async function bootstrapAuth() {
+    authBusy = true;
+    authError = null;
+    try {
+      const stored = loadStoredSession();
+      if (stored) {
+        client.setAccessToken(stored.access_token);
+      }
+      let me = await client.authMe();
+
+      if (me.auth_required && me.supabase_url && me.supabase_anon_key && typeof window !== "undefined") {
+        const params = new URLSearchParams(window.location.search);
+        const code = params.get("code");
+        if (code) {
+          const exchanged = await exchangePkceCode(me.supabase_url, me.supabase_anon_key, code);
+          client.setAccessToken(exchanged.access_token);
+          window.history.replaceState({}, document.title, window.location.pathname);
+          me = await client.authMe();
+        } else if (window.location.hash.includes("access_token=")) {
+          const parsed = parseImplicitHash(window.location.hash);
+          if (parsed) {
+            client.setAccessToken(parsed.access_token);
+            window.history.replaceState({}, document.title, window.location.pathname + window.location.search);
+            me = await client.authMe();
+          }
+        } else if (!me.approved && stored?.refresh_token) {
+          const refreshed = await refreshAuthSession(me.supabase_url, me.supabase_anon_key, stored.refresh_token);
+          if (refreshed) {
+            client.setAccessToken(refreshed.access_token);
+            me = await client.authMe();
+          }
+        }
+      }
+
+      authMeData = me;
+      if (!me.auth_required) {
+        authState = "ready";
+      } else if (!client["accessToken"]) {
+        authState = "sign-in";
+      } else if (!me.approved) {
+        authState = "not-approved";
+      } else {
+        authState = "ready";
+      }
+    } catch (err) {
+      authError = err instanceof GatewayError ? `${err.code}: ${err.message}` : String(err);
+      authState = "sign-in";
+    } finally {
+      authBusy = false;
+    }
+  }
+
+  async function handleOAuthLogin(provider: OAuthProvider) {
+    if (!authMeData?.supabase_url) {
+      authError = "Supabase Auth URL is not configured.";
+      return;
+    }
+    authBusy = true;
+    authError = null;
+    try {
+      await startOAuthLogin(authMeData.supabase_url, provider, window.location.origin + window.location.pathname);
+    } catch (err) {
+      authError = err instanceof Error ? err.message : String(err);
+      authBusy = false;
+    }
+  }
+
+  async function handleLogout() {
+    authBusy = true;
+    const stored = loadStoredSession();
+    await logoutSupabase(
+      authMeData?.supabase_url ?? "",
+      authMeData?.supabase_anon_key ?? "",
+      stored?.access_token ?? null,
+    );
+    clearStoredSession();
+    client.setAccessToken(null);
+    authState = "sign-in";
+    authBusy = false;
+  }
+
   $effect(() => {
+    void bootstrapAuth();
+  });
+
+  $effect(() => {
+    if (authState !== "ready") return;
     void selectedScopeId;
     void activeUtility;
     void queueStatus;
@@ -265,6 +373,19 @@
   });
 </script>
 
+{#if authState === "checking"}
+  <main class="auth-checking muted" style="min-height:100vh;display:grid;place-items:center;">Checking session…</main>
+{:else if authState === "sign-in" || authState === "not-approved"}
+  <AuthGateView
+    mode={authState}
+    reason={authMeData?.reason ?? null}
+    supabaseUrl={authMeData?.supabase_url ?? null}
+    busy={authBusy}
+    {authError}
+    onLogin={handleOAuthLogin}
+    onLogout={handleLogout}
+  />
+{:else}
 <div class="canvas-shell">
   <header class="topbar">
     <div class="brand-group">
@@ -289,6 +410,10 @@
     </div>
 
     <div class="controls">
+      {#if authMeData?.auth_required && authMeData.principal}
+        <span class="badge mono">{authMeData.principal.display_name}</span>
+        <button type="button" class="btn-ghost btn-sm" onclick={handleLogout}>Sign out</button>
+      {/if}
       <button type="button" class="btn-ghost" onclick={() => openStewardWithContext()}>
         Steward Chat
       </button>
@@ -325,6 +450,7 @@
       {decisionsLogData}
       {graveyardData}
       {projectsData}
+      {usersData}
       {causalityData}
       {healthData}
       {asOfMs}
@@ -411,6 +537,8 @@
     if (provRes) projectsData = provRes.data.projects;
   }}
 />
+
+{/if}
 
 <style>
   .canvas-shell {

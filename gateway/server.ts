@@ -1,3 +1,5 @@
+import { AsyncLocalStorage } from "node:async_hooks";
+import crypto from "node:crypto";
 import http from "node:http";
 import { execFile, spawn } from "node:child_process";
 import { createWriteStream } from "node:fs";
@@ -19,6 +21,9 @@ export interface GatewayConfig {
   chatWorkdir: string;
   defaultTenant: string;
   allowedOriginPrefix: string;
+  supabaseUrl: string;
+  supabaseAnonKey: string;
+  supabaseJwtSecret: string;
 }
 
 export function configFromEnv(argv: string[] = process.argv.slice(2)): GatewayConfig {
@@ -41,6 +46,9 @@ export function configFromEnv(argv: string[] = process.argv.slice(2)): GatewayCo
     chatWorkdir: process.env.LUNG_CHAT_WORKDIR ?? process.cwd(),
     defaultTenant: process.env.LUNG_GATEWAY_TENANT ?? "default",
     allowedOriginPrefix: process.env.LUNG_GATEWAY_CORS_ORIGIN ?? "http://localhost",
+    supabaseUrl: (process.env.LUNG_SUPABASE_URL ?? process.env.SUPABASE_URL ?? "").trim().replace(/\/+$/, ""),
+    supabaseAnonKey: (process.env.LUNG_SUPABASE_ANON_KEY ?? process.env.SUPABASE_ANON_KEY ?? "").trim(),
+    supabaseJwtSecret: (process.env.LUNG_SUPABASE_JWT_SECRET ?? process.env.SUPABASE_JWT_SECRET ?? "").trim(),
   };
 }
 
@@ -70,7 +78,47 @@ async function runLungQueue(bin: string, args: string[], parseJson = true): Prom
   }
 }
 
-async function runPsql(sql: string, vars: Array<[string, string]>): Promise<CmdResult> {
+interface RlsActorContext {
+  principalId: string;
+  tenantId: string;
+  role: string;
+  scopeIdsCsv: string;
+}
+
+const rlsActorStorage = new AsyncLocalStorage<RlsActorContext>();
+
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const ROLE_RANK: Record<string, number> = { viewer: 0, operator: 1, admin: 2, owner: 3 };
+const VALID_ROLES = new Set(["viewer", "operator", "admin", "owner"]);
+const VALID_KINDS = new Set(["human", "agent", "service"]);
+const VALID_STATUSES = new Set(["invited", "active", "suspended", "revoked"]);
+
+function rlsPrefixSql(actor: RlsActorContext): string {
+  const safePrincipal = UUID_RE.test(actor.principalId) ? actor.principalId : "";
+  const safeTenant = UUID_RE.test(actor.tenantId) ? actor.tenantId : "";
+  const safeRole = VALID_ROLES.has(actor.role) ? actor.role : "viewer";
+  const safeScopes = actor.scopeIdsCsv
+    .split(",")
+    .map((s) => s.trim())
+    .filter((s) => UUID_RE.test(s))
+    .join(",");
+  return [
+    "BEGIN;",
+    `SELECT set_config('app.principal_id', '${safePrincipal}', true);`,
+    `SELECT set_config('app.tenant_id', '${safeTenant}', true);`,
+    `SELECT set_config('app.actor_role', '${safeRole}', true);`,
+    `SELECT set_config('app.scope_ids', '${safeScopes}', true);`,
+  ].join("\n");
+}
+
+function wrapSqlWithRls(sql: string): string {
+  const actor = rlsActorStorage.getStore();
+  if (!actor) return sql;
+  const trimmed = sql.trim().replace(/;+$/, "");
+  return `${rlsPrefixSql(actor)}\n${trimmed};\nCOMMIT;`;
+}
+
+async function runPsql(sql: string, vars: Array<[string, string]>, skipRlsWrap = false): Promise<CmdResult> {
   const rawBin = (process.env.LUNG_POOL_PSQL || "psql").trim();
   const parts = rawBin.split(/\s+/).filter(Boolean);
   const cmd = parts[0] || "psql";
@@ -97,13 +145,16 @@ async function runPsql(sql: string, vars: Array<[string, string]>): Promise<CmdR
         resolve({ ok: true, code: 0, json: null });
         return;
       }
+      const lines = trimmed.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+      const candidate = lines.length > 1 && !skipRlsWrap && rlsActorStorage.getStore() ? lines[lines.length - 1] : trimmed;
       try {
-        resolve({ ok: true, code: 0, json: JSON.parse(trimmed) });
+        resolve({ ok: true, code: 0, json: JSON.parse(candidate) });
       } catch {
         resolve({ ok: false, code: 2, error: "invalid JSON from store" });
       }
     });
-    child.stdin?.end(`${sql}\n`);
+    const finalSql = skipRlsWrap ? sql : wrapSqlWithRls(sql);
+    child.stdin?.end(`${finalSql}\n`);
   });
 }
 
@@ -894,6 +945,167 @@ async function readWorkerTailEvents(
   return readRemoteWorkerEvents(cfg.sshBin, host, itemId, afterSeq);
 }
 
+
+interface VerifiedJwtIdentity {
+  sub: string;
+  email: string | null;
+  provider: string | null;
+}
+
+interface PrincipalRecord {
+  principal_id: string;
+  tenant_id: string;
+  kind: string;
+  status: string;
+  display_name: string;
+  email: string | null;
+  provider: string | null;
+  created_at: string;
+  updated_at: string;
+  memberships: Array<{
+    membership_id: string;
+    scope_id: string;
+    scope_slug: string;
+    scope_title: string;
+    role: string;
+  }>;
+}
+
+function base64UrlToBuffer(s: string): Buffer {
+  const pad = s.length % 4 === 0 ? "" : "=".repeat(4 - (s.length % 4));
+  return Buffer.from(s.replace(/-/g, "+").replace(/_/g, "/") + pad, "base64");
+}
+
+function extractJwtClaims(payload: Record<string, unknown>): VerifiedJwtIdentity | null {
+  const sub = typeof payload.sub === "string" ? payload.sub.trim() : "";
+  if (!sub) return null;
+  const exp = typeof payload.exp === "number" ? payload.exp : null;
+  if (exp !== null && Math.floor(Date.now() / 1000) >= exp) {
+    return null;
+  }
+  const email = typeof payload.email === "string" ? payload.email.trim().toLowerCase() : null;
+  const appMeta = objOf(payload.app_metadata);
+  const provider = typeof appMeta.provider === "string" ? appMeta.provider : null;
+  return { sub, email, provider };
+}
+
+function verifyHs256Jwt(token: string, secret: string): VerifiedJwtIdentity | null {
+  const parts = token.split(".");
+  if (parts.length !== 3) return null;
+  const [hdrB64, payB64, sigB64] = parts;
+  try {
+    const hdr = JSON.parse(base64UrlToBuffer(hdrB64).toString("utf8")) as Record<string, unknown>;
+    if (hdr.alg !== "HS256") return null;
+    const expected = crypto.createHmac("sha256", secret).update(`${hdrB64}.${payB64}`).digest();
+    const actual = base64UrlToBuffer(sigB64);
+    if (expected.length !== actual.length || !crypto.timingSafeEqual(expected, actual)) {
+      return null;
+    }
+    const payload = JSON.parse(base64UrlToBuffer(payB64).toString("utf8")) as Record<string, unknown>;
+    return extractJwtClaims(payload);
+  } catch {
+    return null;
+  }
+}
+
+async function verifyBearerToken(cfg: GatewayConfig, token: string): Promise<VerifiedJwtIdentity | null> {
+  if (cfg.supabaseJwtSecret) {
+    const hs = verifyHs256Jwt(token, cfg.supabaseJwtSecret);
+    if (hs) return hs;
+  }
+  if (cfg.supabaseUrl) {
+    try {
+      const headers: Record<string, string> = { Authorization: `Bearer ${token}` };
+      if (cfg.supabaseAnonKey) headers.apikey = cfg.supabaseAnonKey;
+      const res = await fetch(`${cfg.supabaseUrl}/auth/v1/user`, { headers });
+      if (!res.ok) return null;
+      const u = (await res.json().catch(() => null)) as Record<string, unknown> | null;
+      if (!u || typeof u.id !== "string" || !u.id.trim()) return null;
+      const appMeta = objOf(u.app_metadata);
+      return {
+        sub: u.id.trim(),
+        email: typeof u.email === "string" ? u.email.trim().toLowerCase() : null,
+        provider: typeof appMeta.provider === "string" ? appMeta.provider : null,
+      };
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
+
+function isAuthConfigured(cfg: GatewayConfig): boolean {
+  return Boolean(cfg.supabaseUrl || cfg.supabaseJwtSecret);
+}
+
+function extractBearerToken(req: http.IncomingMessage): string | null {
+  const raw = req.headers.authorization;
+  if (typeof raw !== "string") return null;
+  const m = raw.match(/^Bearer\s+(.+)$/i);
+  return m && m[1].trim() ? m[1].trim() : null;
+}
+
+async function lookupPrincipalByIdentity(id: VerifiedJwtIdentity): Promise<CmdResult> {
+  const sql = `select jsonb_build_object(
+  'principal_id', p.principal_id::text,
+  'tenant_id', p.tenant_id::text,
+  'kind', p.kind,
+  'status', p.status,
+  'display_name', p.display_name,
+  'email', nullif(p.metadata->>'email', ''),
+  'provider', nullif(p.metadata->>'provider', ''),
+  'created_at', to_char(p.created_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"'),
+  'updated_at', to_char(p.updated_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"'),
+  'memberships', coalesce((
+    select jsonb_agg(jsonb_build_object(
+      'membership_id', sm.membership_id::text,
+      'scope_id', sm.scope_id::text,
+      'scope_slug', coalesce(sc.slug, ''),
+      'scope_title', coalesce(sc.title, ''),
+      'role', sm.role
+    ) order by sc.slug asc, sm.membership_id asc)
+    from lung.scope_memberships sm
+    left join lung.scopes sc on sc.scope_id = sm.scope_id
+    where sm.principal_id = p.principal_id
+  ), '[]'::jsonb)
+)::text
+from lung.principals p
+where (p.metadata->>'supabase_uid' = :'sub')
+   or (nullif(:'email', '') is not null and lower(coalesce(p.metadata->>'email', '')) = lower(:'email'))
+order by case when p.metadata->>'supabase_uid' = :'sub' then 0 else 1 end, p.created_at asc
+limit 1`;
+  return runPsql(sql, [["sub", id.sub], ["email", id.email ?? ""]], true);
+}
+
+function highestRoleOfPrincipal(p: PrincipalRecord): string {
+  let best = "viewer";
+  let bestRank = -1;
+  for (const m of p.memberships ?? []) {
+    const r = ROLE_RANK[m.role] ?? -1;
+    if (r > bestRank) {
+      bestRank = r;
+      best = m.role;
+    }
+  }
+  return best;
+}
+
+function buildActorContext(p: PrincipalRecord): RlsActorContext {
+  return {
+    principalId: p.principal_id,
+    tenantId: p.tenant_id,
+    role: highestRoleOfPrincipal(p),
+    scopeIdsCsv: (p.memberships ?? []).map((m) => m.scope_id).filter(Boolean).join(","),
+  };
+}
+
+function principalMeetsRole(p: PrincipalRecord | null, minRole: string): boolean {
+  if (!p) return true; // auth not configured (local mode)
+  const reqRank = ROLE_RANK[minRole] ?? 99;
+  const heldRank = ROLE_RANK[highestRoleOfPrincipal(p)] ?? -1;
+  return heldRank >= reqRank;
+}
+
 export function createGatewayServer(cfg: GatewayConfig): http.Server {
   const readCache = new Map<string, ReadCacheEntry>();
   const inFlightTurns = new Map<string, { pid: number | undefined; started_at_ms: number }>();
@@ -917,11 +1129,15 @@ export function createGatewayServer(cfg: GatewayConfig): http.Server {
   }
 
   async function runCachedView(args: string[], refresh: boolean): Promise<CmdResult> {
-    return runCachedWith(JSON.stringify(args), () => runLungQueue(cfg.lungQueueBin, args, true), refresh);
+    const actor = rlsActorStorage.getStore();
+    const scopeKey = actor ? `${actor.principalId}:${JSON.stringify(args)}` : JSON.stringify(args);
+    return runCachedWith(scopeKey, () => runLungQueue(cfg.lungQueueBin, args, true), refresh);
   }
 
   async function runCachedPsql(key: string, sql: string, vars: Array<[string, string]>, refresh: boolean): Promise<CmdResult> {
-    return runCachedWith(key, () => runPsql(sql, vars), refresh);
+    const actor = rlsActorStorage.getStore();
+    const scopeKey = actor ? `${actor.principalId}:${key}` : key;
+    return runCachedWith(scopeKey, () => runPsql(sql, vars), refresh);
   }
 
   return http.createServer(async (req, res) => {
@@ -956,6 +1172,87 @@ export function createGatewayServer(cfg: GatewayConfig): http.Server {
       sendJson(res, 200, headers, { ok: true, status: "ok", as_of_ms: nowMs });
       return;
     }
+
+    const authRequired = isAuthConfigured(cfg);
+    let currentPrincipal: PrincipalRecord | null = null;
+
+    if (url.pathname === "/v1/auth/me") {
+      if (req.method !== "GET") return sendJson(res, 405, headers, { error: "method_not_allowed" });
+      if (!authRequired) {
+        return sendJson(res, 200, headers, {
+          auth_required: false,
+          approved: true,
+          supabase_url: null,
+          supabase_anon_key: null,
+          principal: null,
+        });
+      }
+      const token = extractBearerToken(req);
+      if (!token) {
+        return sendJson(res, 401, headers, {
+          auth_required: true,
+          approved: false,
+          reason: "missing_bearer_token",
+          supabase_url: cfg.supabaseUrl || null,
+          supabase_anon_key: cfg.supabaseAnonKey || null,
+          principal: null,
+        });
+      }
+      const verified = await verifyBearerToken(cfg, token);
+      if (!verified) {
+        return sendJson(res, 401, headers, {
+          auth_required: true,
+          approved: false,
+          reason: "invalid_or_expired_token",
+          supabase_url: cfg.supabaseUrl || null,
+          supabase_anon_key: cfg.supabaseAnonKey || null,
+          principal: null,
+        });
+      }
+      const pr = await lookupPrincipalByIdentity(verified);
+      if (!pr.ok) return failClosed(res, headers, "auth.me", pr);
+      const p = pr.json ? (pr.json as PrincipalRecord) : null;
+      if (!p || p.status !== "active") {
+        return sendJson(res, 403, headers, {
+          auth_required: true,
+          approved: false,
+          reason: p ? `principal_status_${p.status}` : "not_invited",
+          supabase_url: cfg.supabaseUrl || null,
+          supabase_anon_key: cfg.supabaseAnonKey || null,
+          principal: p,
+        });
+      }
+      return sendJson(res, 200, headers, {
+        auth_required: true,
+        approved: true,
+        supabase_url: cfg.supabaseUrl || null,
+        supabase_anon_key: cfg.supabaseAnonKey || null,
+        principal: p,
+      });
+    }
+
+    if (authRequired) {
+      const token = extractBearerToken(req);
+      if (!token) {
+        return sendJson(res, 401, headers, { error: "unauthorized", detail: "missing bearer token" });
+      }
+      const verified = await verifyBearerToken(cfg, token);
+      if (!verified) {
+        return sendJson(res, 401, headers, { error: "unauthorized", detail: "invalid or expired token" });
+      }
+      const pr = await lookupPrincipalByIdentity(verified);
+      if (!pr.ok) return failClosed(res, headers, "auth", pr);
+      const p = pr.json ? (pr.json as PrincipalRecord) : null;
+      if (!p || p.status !== "active") {
+        return sendJson(res, 403, headers, {
+          error: "not_approved",
+          detail: p ? `principal status is ${p.status}` : "principal is not invited",
+        });
+      }
+      currentPrincipal = p;
+    }
+
+    const handleAuthed = async (): Promise<void> => {
 
     if (url.pathname === "/v1/views/fleet.v1") {
       if (req.method !== "GET") return sendJson(res, 405, headers, { error: "method_not_allowed" });
@@ -3335,11 +3632,402 @@ select jsonb_build_object(
       }
     }
 
+    if (url.pathname === "/v1/views/users.v1") {
+      if (req.method !== "GET") return sendJson(res, 405, headers, { error: "method_not_allowed" });
+      if (!principalMeetsRole(currentPrincipal, "admin")) {
+        return sendJson(res, 403, headers, { error: "forbidden", detail: "admin or owner role required" });
+      }
+      const sql = `select jsonb_build_object(
+  'principals', coalesce((
+    select jsonb_agg(jsonb_build_object(
+      'principal_id', p.principal_id::text,
+      'tenant_id', p.tenant_id::text,
+      'kind', p.kind,
+      'status', p.status,
+      'display_name', p.display_name,
+      'email', nullif(p.metadata->>'email', ''),
+      'provider', nullif(p.metadata->>'provider', ''),
+      'created_at', to_char(p.created_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"'),
+      'updated_at', to_char(p.updated_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"'),
+      'memberships', coalesce((
+        select jsonb_agg(jsonb_build_object(
+          'membership_id', sm.membership_id::text,
+          'scope_id', sm.scope_id::text,
+          'scope_slug', coalesce(sc.slug, ''),
+          'scope_title', coalesce(sc.title, ''),
+          'role', sm.role
+        ) order by sc.slug asc, sm.membership_id asc)
+        from lung.scope_memberships sm
+        left join lung.scopes sc on sc.scope_id = sm.scope_id
+        where sm.principal_id = p.principal_id
+      ), '[]'::jsonb)
+    ) order by p.created_at asc, p.principal_id asc)
+    from lung.principals p
+  ), '[]'::jsonb),
+  'scopes', coalesce((
+    select jsonb_agg(jsonb_build_object(
+      'scope_id', s.scope_id::text,
+      'slug', s.slug,
+      'title', s.title,
+      'kind', s.kind
+    ) order by s.kind asc, s.slug asc)
+    from lung.scopes s
+    where s.status = 'active'
+  ), '[]'::jsonb),
+  'audit', coalesce((
+    select jsonb_agg(jsonb_build_object(
+      'audit_id', a.audit_id::text,
+      'tenant_id', a.tenant_id::text,
+      'actor_id', a.actor_id::text,
+      'actor_name', ap.display_name,
+      'target_id', a.target_id::text,
+      'target_name', tp.display_name,
+      'scope_id', a.scope_id::text,
+      'scope_slug', sc.slug,
+      'action_kind', a.action_kind,
+      'decision', a.decision,
+      'reason', a.reason,
+      'created_at', to_char(a.created_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"')
+    ) order by a.created_at desc, a.audit_id asc)
+    from (
+      select * from lung.auth_audit order by created_at desc, audit_id asc limit 50
+    ) a
+    left join lung.principals ap on ap.principal_id = a.actor_id
+    left join lung.principals tp on tp.principal_id = a.target_id
+    left join lung.scopes sc on sc.scope_id = a.scope_id
+  ), '[]'::jsonb)
+)::text`;
+      const r = await runCachedPsql(`users.v1:${tenant}`, sql, [], refresh);
+      if (!r.ok) return failClosed(res, headers, "users.v1", r);
+      const data = objOf(r.json);
+      return sendJson(res, 200, headers, {
+        view: "users.v1",
+        tenant,
+        project: null,
+        as_of_ms: nowMs,
+        freshness: "live",
+        data: {
+          principals: arrOf(data.principals),
+          scopes: arrOf(data.scopes),
+          audit: arrOf(data.audit),
+        },
+      });
+    }
+
+    if (url.pathname === "/v1/commands/auth-invite") {
+      if (req.method !== "POST") return sendJson(res, 405, headers, { error: "method_not_allowed" });
+      if (!principalMeetsRole(currentPrincipal, "admin")) {
+        return sendJson(res, 403, headers, { error: "forbidden", detail: "admin or owner role required" });
+      }
+      let body: unknown;
+      try { body = await readJsonBody(req); } catch {
+        return sendJson(res, 400, headers, { error: "bad_request", detail: "invalid JSON body" });
+      }
+      if (typeof body !== "object" || body === null || Array.isArray(body)) {
+        return sendJson(res, 400, headers, { error: "bad_request", detail: "body must be a JSON object" });
+      }
+      const b = body as Record<string, unknown>;
+      if (!isNonEmptyParam(b.display_name)) {
+        return sendJson(res, 400, headers, { error: "bad_request", detail: "display_name must be a non-empty string" });
+      }
+      const kind = typeof b.kind === "string" && VALID_KINDS.has(b.kind) ? b.kind : "human";
+      const email = typeof b.email === "string" ? b.email.trim().toLowerCase() : "";
+      if (kind === "human" && !isNonEmptyParam(email)) {
+        return sendJson(res, 400, headers, { error: "bad_request", detail: "email is required for human principals" });
+      }
+      const scopeId = typeof b.scope_id === "string" ? b.scope_id.trim() : "";
+      const role = typeof b.role === "string" ? b.role.trim() : "viewer";
+      if (scopeId && !VALID_ROLES.has(role)) {
+        return sendJson(res, 400, headers, { error: "bad_request", detail: "invalid role" });
+      }
+      if (currentPrincipal && scopeId) {
+        const actorRank = ROLE_RANK[highestRoleOfPrincipal(currentPrincipal)] ?? -1;
+        if ((ROLE_RANK[role] ?? 99) > actorRank) {
+          return sendJson(res, 403, headers, { error: "privilege_escalation", detail: "cannot grant role above actor's own rank" });
+        }
+      }
+      const actorId = currentPrincipal ? currentPrincipal.principal_id : "";
+      const tenantId = currentPrincipal ? currentPrincipal.tenant_id : "00000000-0000-0000-0000-000000000000";
+      const sql = `with ins_p as (
+  insert into lung.principals (tenant_id, kind, status, display_name, metadata)
+  values (
+    :'tenant_id'::uuid,
+    :'kind',
+    'invited',
+    :'display_name',
+    case when :'email' <> '' then jsonb_build_object('email', :'email') else '{}'::jsonb end
+  )
+  returning principal_id, tenant_id, kind, status, display_name, metadata, created_at, updated_at
+),
+ins_m as (
+  insert into lung.scope_memberships (tenant_id, principal_id, scope_id, role, granted_by)
+  select
+    p.tenant_id,
+    p.principal_id,
+    :'scope_id'::uuid,
+    :'role',
+    nullif(:'actor_id', '')::uuid
+  from ins_p p
+  where :'scope_id' <> ''
+  returning membership_id, scope_id, role
+),
+ins_audit as (
+  insert into lung.auth_audit (tenant_id, actor_id, target_id, scope_id, action_kind, decision, reason)
+  select
+    p.tenant_id,
+    nullif(:'actor_id', '')::uuid,
+    p.principal_id,
+    nullif(:'scope_id', '')::uuid,
+    'invite',
+    'grant',
+    'principal invited'
+  from ins_p p
+)
+select jsonb_build_object(
+  'principal', (
+    select jsonb_build_object(
+      'principal_id', p.principal_id::text,
+      'tenant_id', p.tenant_id::text,
+      'kind', p.kind,
+      'status', p.status,
+      'display_name', p.display_name,
+      'email', nullif(p.metadata->>'email', ''),
+      'provider', nullif(p.metadata->>'provider', ''),
+      'created_at', to_char(p.created_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"'),
+      'updated_at', to_char(p.updated_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"'),
+      'memberships', coalesce((
+        select jsonb_agg(jsonb_build_object(
+          'membership_id', m.membership_id::text,
+          'scope_id', m.scope_id::text,
+          'scope_slug', coalesce(sc.slug, ''),
+          'scope_title', coalesce(sc.title, ''),
+          'role', m.role
+        ))
+        from ins_m m
+        left join lung.scopes sc on sc.scope_id = m.scope_id
+      ), '[]'::jsonb)
+    )
+    from ins_p p
+  )
+)::text`;
+      const r = await runPsql(sql, [
+        ["tenant_id", tenantId],
+        ["kind", kind],
+        ["display_name", b.display_name.trim()],
+        ["email", email],
+        ["scope_id", scopeId],
+        ["role", role],
+        ["actor_id", actorId],
+      ]);
+      if (!r.ok) return failClosed(res, headers, "auth-invite", r);
+      return sendJson(res, 200, headers, objOf(r.json));
+    }
+
+    if (url.pathname === "/v1/commands/auth-set-role") {
+      if (req.method !== "POST") return sendJson(res, 405, headers, { error: "method_not_allowed" });
+      if (!principalMeetsRole(currentPrincipal, "admin")) {
+        return sendJson(res, 403, headers, { error: "forbidden", detail: "admin or owner role required" });
+      }
+      let body: unknown;
+      try { body = await readJsonBody(req); } catch {
+        return sendJson(res, 400, headers, { error: "bad_request", detail: "invalid JSON body" });
+      }
+      if (typeof body !== "object" || body === null || Array.isArray(body)) {
+        return sendJson(res, 400, headers, { error: "bad_request", detail: "body must be a JSON object" });
+      }
+      const b = body as Record<string, unknown>;
+      if (!isNonEmptyParam(b.principal_id) || !isNonEmptyParam(b.scope_id) || typeof b.role !== "string" || !VALID_ROLES.has(b.role)) {
+        return sendJson(res, 400, headers, { error: "bad_request", detail: "principal_id, scope_id, and valid role are required" });
+      }
+      if (currentPrincipal) {
+        const actorRank = ROLE_RANK[highestRoleOfPrincipal(currentPrincipal)] ?? -1;
+        if ((ROLE_RANK[b.role] ?? 99) > actorRank) {
+          return sendJson(res, 403, headers, { error: "privilege_escalation", detail: "cannot grant role above actor's own rank" });
+        }
+      }
+      const actorId = currentPrincipal ? currentPrincipal.principal_id : "";
+      const sql = `with target as (
+  select principal_id, tenant_id from lung.principals where principal_id::text = :'principal_id'
+),
+existing_owner as (
+  select sm.role
+  from lung.scope_memberships sm
+  where sm.principal_id::text = :'principal_id'
+    and sm.scope_id::text = :'scope_id'
+),
+other_owners as (
+  select count(*)::bigint as cnt
+  from lung.scope_memberships sm
+  join lung.principals p on p.principal_id = sm.principal_id
+  where sm.scope_id::text = :'scope_id'
+    and sm.role = 'owner'
+    and sm.principal_id::text <> :'principal_id'
+    and p.status = 'active'
+),
+blocked as (
+  select exists(select 1 from existing_owner where role = 'owner')
+     and :'role' <> 'owner'
+     and (select cnt from other_owners) = 0 as is_last_owner
+),
+upserted as (
+  insert into lung.scope_memberships (tenant_id, principal_id, scope_id, role, granted_by)
+  select t.tenant_id, t.principal_id, :'scope_id'::uuid, :'role', nullif(:'actor_id', '')::uuid
+  from target t, blocked bl
+  where not bl.is_last_owner
+  on conflict (principal_id, scope_id) do update
+    set role = excluded.role,
+        granted_by = excluded.granted_by,
+        updated_at = now()
+  returning membership_id, scope_id, role
+),
+ins_audit as (
+  insert into lung.auth_audit (tenant_id, actor_id, target_id, scope_id, action_kind, decision, reason)
+  select
+    t.tenant_id,
+    nullif(:'actor_id', '')::uuid,
+    t.principal_id,
+    :'scope_id'::uuid,
+    'set_role',
+    case when bl.is_last_owner then 'deny' else 'grant' end,
+    case when bl.is_last_owner then 'last_owner_protected' else 'role updated to ' || :'role' end
+  from target t, blocked bl
+)
+select jsonb_build_object(
+  'found', exists(select 1 from target),
+  'last_owner_protected', coalesce((select is_last_owner from blocked), false),
+  'membership', (
+    select jsonb_build_object(
+      'membership_id', u.membership_id::text,
+      'scope_id', u.scope_id::text,
+      'scope_slug', coalesce(sc.slug, ''),
+      'scope_title', coalesce(sc.title, ''),
+      'role', u.role
+    )
+    from upserted u
+    left join lung.scopes sc on sc.scope_id = u.scope_id
+  )
+)::text`;
+      const r = await runPsql(sql, [
+        ["principal_id", b.principal_id.trim()],
+        ["scope_id", b.scope_id.trim()],
+        ["role", b.role],
+        ["actor_id", actorId],
+      ]);
+      if (!r.ok) return failClosed(res, headers, "auth-set-role", r);
+      const ans = objOf(r.json);
+      if (!ans.found) return sendJson(res, 404, headers, { error: "not_found", detail: "principal not found" });
+      if (ans.last_owner_protected) {
+        return sendJson(res, 409, headers, { error: "last_owner_protected", detail: "cannot demote the sole active owner of a scope" });
+      }
+      return sendJson(res, 200, headers, { ok: true, membership: ans.membership });
+    }
+
+    if (url.pathname === "/v1/commands/auth-set-status") {
+      if (req.method !== "POST") return sendJson(res, 405, headers, { error: "method_not_allowed" });
+      if (!principalMeetsRole(currentPrincipal, "admin")) {
+        return sendJson(res, 403, headers, { error: "forbidden", detail: "admin or owner role required" });
+      }
+      let body: unknown;
+      try { body = await readJsonBody(req); } catch {
+        return sendJson(res, 400, headers, { error: "bad_request", detail: "invalid JSON body" });
+      }
+      if (typeof body !== "object" || body === null || Array.isArray(body)) {
+        return sendJson(res, 400, headers, { error: "bad_request", detail: "body must be a JSON object" });
+      }
+      const b = body as Record<string, unknown>;
+      if (!isNonEmptyParam(b.principal_id) || typeof b.status !== "string" || !VALID_STATUSES.has(b.status)) {
+        return sendJson(res, 400, headers, { error: "bad_request", detail: "principal_id and valid status are required" });
+      }
+      const actorId = currentPrincipal ? currentPrincipal.principal_id : "";
+      const reason = typeof b.reason === "string" ? b.reason.trim() : "";
+      const sql = `with target as (
+  select principal_id, tenant_id, status from lung.principals where principal_id::text = :'principal_id'
+),
+sole_owner_scopes as (
+  select count(*)::bigint as cnt
+  from lung.scope_memberships sm
+  where sm.principal_id::text = :'principal_id'
+    and sm.role = 'owner'
+    and not exists (
+      select 1
+      from lung.scope_memberships other
+      join lung.principals op on op.principal_id = other.principal_id
+      where other.scope_id = sm.scope_id
+        and other.role = 'owner'
+        and other.principal_id <> sm.principal_id
+        and op.status = 'active'
+    )
+),
+blocked as (
+  select :'status' <> 'active' and (select cnt from sole_owner_scopes) > 0 as is_last_owner
+),
+updated as (
+  update lung.principals p
+  set status = :'status',
+      updated_at = now()
+  from target t, blocked bl
+  where p.principal_id = t.principal_id
+    and not bl.is_last_owner
+  returning p.principal_id, p.tenant_id, p.kind, p.status, p.display_name, p.metadata, p.created_at, p.updated_at
+),
+ins_audit as (
+  insert into lung.auth_audit (tenant_id, actor_id, target_id, scope_id, action_kind, decision, reason)
+  select
+    t.tenant_id,
+    nullif(:'actor_id', '')::uuid,
+    t.principal_id,
+    null,
+    'set_status',
+    case when bl.is_last_owner then 'deny' when :'status' = 'active' then 'allow' else 'revoke' end,
+    case when bl.is_last_owner then 'last_owner_protected' when :'reason' <> '' then :'reason' else 'status set to ' || :'status' end
+  from target t, blocked bl
+)
+select jsonb_build_object(
+  'found', exists(select 1 from target),
+  'last_owner_protected', coalesce((select is_last_owner from blocked), false),
+  'principal', (
+    select jsonb_build_object(
+      'principal_id', p.principal_id::text,
+      'tenant_id', p.tenant_id::text,
+      'kind', p.kind,
+      'status', p.status,
+      'display_name', p.display_name,
+      'email', nullif(p.metadata->>'email', ''),
+      'provider', nullif(p.metadata->>'provider', ''),
+      'created_at', to_char(p.created_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"'),
+      'updated_at', to_char(p.updated_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"'),
+      'memberships', '[]'::jsonb
+    )
+    from updated p
+  )
+)::text`;
+      const r = await runPsql(sql, [
+        ["principal_id", b.principal_id.trim()],
+        ["status", b.status],
+        ["actor_id", actorId],
+        ["reason", reason],
+      ]);
+      if (!r.ok) return failClosed(res, headers, "auth-set-status", r);
+      const ans = objOf(r.json);
+      if (!ans.found) return sendJson(res, 404, headers, { error: "not_found", detail: "principal not found" });
+      if (ans.last_owner_protected) {
+        return sendJson(res, 409, headers, { error: "last_owner_protected", detail: "cannot suspend or revoke the sole active owner of a scope" });
+      }
+      return sendJson(res, 200, headers, { ok: true, principal: ans.principal });
+    }
+
     if (req.method !== "GET") {
       return sendJson(res, 405, headers, { error: "method_not_allowed" });
     }
 
     sendJson(res, 404, headers, { error: "not_found", path: url.pathname });
+    };
+
+    if (currentPrincipal) {
+      await rlsActorStorage.run(buildActorContext(currentPrincipal), handleAuthed);
+    } else {
+      await handleAuthed();
+    }
   });
 }
 
