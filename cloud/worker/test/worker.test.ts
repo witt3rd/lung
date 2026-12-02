@@ -2,10 +2,12 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import workerEntry, {
   LungWorkerContainer,
+  STRIPPED_CONTAINER_ENV_KEYS,
   buildContainerEnv,
   dispatchReadyItems,
   handleWorkerRequest,
   itemContainerName,
+  stripPushAndAdminTokens,
   type DurableObjectStateLike,
   type WorkerEnv,
 } from "../src/index.ts";
@@ -18,6 +20,8 @@ function makeEnv(overrides: Partial<WorkerEnv> = {}): WorkerEnv {
     LUNG_POOL_BEAT: "30",
     LUNG_POLL_INTERVAL_S: "20",
     LUNG_IMAGE_TAG: "v0.1.0",
+    LUNG_IMAGE_DIGEST: "sha256:deadbeef1234",
+    LUNG_COMMIT: "abc1234def",
     LUNG_MAX_INSTANCES: "8",
     LUNG_POSTGRES_URL: "postgres://user:pass@db.example:5432/lung?sslmode=require",
     LUNG_BROKER_URL: "https://broker.example",
@@ -122,13 +126,43 @@ test("buildContainerEnv fails closed when required boot variables are missing an
     assert.deepEqual(missingAll.missing, ["LUNG_POSTGRES_URL", "LUNG_BROKER_URL", "LUNG_BROKER_TOKEN"]);
   }
 
-  const ok = buildContainerEnv(makeEnv(), "h1");
+  const ok = buildContainerEnv(
+    makeEnv({
+      GITHUB_TOKEN: "ghp_secret",
+      GH_TOKEN: "gho_secret",
+      SSH_AUTH_SOCK: "/tmp/ssh-agent.sock",
+      LUNG_ADMIN_TOKEN: "admin-secret",
+      LUNG_PUSH_TOKEN: "push-secret",
+      LUNG_WORKER_AUTH_TOKEN: "ctrl-secret",
+    }),
+    "h1",
+  );
   assert.equal(ok.ok, true);
   if (ok.ok) {
     assert.equal(ok.envVars.LUNG_HOST, "h1");
     assert.equal(ok.envVars.LUNG_QUEUE, "pool");
     assert.equal(ok.envVars.LUNG_IMAGE_TAG, "v0.1.0");
+    assert.equal(ok.envVars.LUNG_IMAGE_DIGEST, "sha256:deadbeef1234");
+    assert.equal(ok.envVars.LUNG_COMMIT, "abc1234def");
+    for (const key of STRIPPED_CONTAINER_ENV_KEYS) {
+      assert.equal(ok.envVars[key], undefined);
+    }
   }
+
+  const stripped = stripPushAndAdminTokens({
+    LUNG_HOST: "h1",
+    GITHUB_TOKEN: "ghp_secret",
+    GH_TOKEN: "gho_secret",
+    SSH_AUTH_SOCK: "/tmp/agent.sock",
+    LUNG_ADMIN_TOKEN: "admin-secret",
+    LUNG_PUSH_TOKEN: "push-secret",
+    LUNG_WORKER_AUTH_TOKEN: "ctrl-secret",
+    LUNG_SUPABASE_KEY: "sb-key",
+    LUNG_SUPABASE_SERVICE_ROLE_KEY: "sb-sr-key",
+    SUPABASE_SERVICE_ROLE_KEY: "sr-key",
+    github_token: "lower-secret",
+  });
+  assert.deepEqual(stripped, { LUNG_HOST: "h1" });
 
   const once = buildContainerEnv(makeEnv(), "pool-msg-42", { mode: "once", msgId: 42 });
   assert.equal(once.ok, true);
@@ -162,6 +196,8 @@ test("LungWorkerContainer healthz proxies container port 8080 and returns 503 wh
   assert.equal(healthyJson.ok, true);
   assert.equal(healthyJson.state, "healthy");
   assert.equal(healthyJson.image_tag, "v0.1.0");
+  assert.equal(healthyJson.image_digest, "sha256:deadbeef1234");
+  assert.equal(healthyJson.lung_commit, "abc1234def");
 
   const { state: unhealthyState } = makeDoState({
     healthStatus: 503,
@@ -206,6 +242,8 @@ test("LungWorkerContainer POST /drain sends SIGTERM, persists draining state, an
   const statusJson = await statusAfterStart.json();
   assert.equal(statusJson.draining, false);
   assert.equal(statusJson.state, "ready");
+  assert.equal(statusJson.image_digest, "sha256:deadbeef1234");
+  assert.equal(statusJson.lung_commit, "abc1234def");
 });
 
 test("LungWorkerContainer POST /run starts ephemeral once-mode container and cleanly tears down on exit", async () => {
@@ -365,7 +403,15 @@ test("handleWorkerRequest routes /healthz, /v1/dispatch, validates worker ids, e
   const topJson = await topHealth.json();
   assert.equal(topJson.ok, true);
   assert.equal(topJson.service, "lung-worker");
+  assert.equal(topJson.image_digest, "sha256:deadbeef1234");
+  assert.equal(topJson.lung_commit, "abc1234def");
   assert.equal(topJson.max_instances, 8);
+
+  const topHealthAlias = await handleWorkerRequest(new Request("https://worker.example/health"), env);
+  assert.equal(topHealthAlias.status, 200);
+  const topAliasJson = await topHealthAlias.json();
+  assert.equal(topAliasJson.image_digest, "sha256:deadbeef1234");
+  assert.equal(topAliasJson.lung_commit, "abc1234def");
 
   const unauthDispatch = await handleWorkerRequest(
     new Request("https://worker.example/v1/dispatch", { method: "POST" }),

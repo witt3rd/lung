@@ -75,6 +75,9 @@ export interface WorkerEnv {
   LUNG_POOL_BEAT?: string;
   LUNG_POLL_INTERVAL_S?: string;
   LUNG_IMAGE_TAG?: string;
+  LUNG_IMAGE_DIGEST?: string;
+  LUNG_IMAGE?: string;
+  LUNG_COMMIT?: string;
   LUNG_MAX_INSTANCES?: string;
   LUNG_POSTGRES_URL?: string;
   DATABASE_URL?: string;
@@ -86,6 +89,7 @@ export interface WorkerEnv {
   LUNG_SUPABASE_KEY?: string;
   LUNG_SUPABASE_SERVICE_ROLE_KEY?: string;
   SUPABASE_SERVICE_ROLE_KEY?: string;
+  [key: string]: unknown;
 }
 
 export interface WorkerDeps {
@@ -173,6 +177,37 @@ function constantTimeEqual(a: string, b: string): boolean {
   return diff === 0;
 }
 
+export const STRIPPED_CONTAINER_ENV_KEYS = [
+  "GITHUB_TOKEN",
+  "GH_TOKEN",
+  "SSH_AUTH_SOCK",
+  "LUNG_ADMIN_TOKEN",
+  "LUNG_PUSH_TOKEN",
+  "LUNG_WORKER_AUTH_TOKEN",
+  "LUNG_SUPABASE_KEY",
+  "LUNG_SUPABASE_SERVICE_ROLE_KEY",
+  "SUPABASE_SERVICE_ROLE_KEY",
+] as const;
+
+export function stripPushAndAdminTokens(envVars: Record<string, string>): Record<string, string> {
+  const blocked = new Set<string>(STRIPPED_CONTAINER_ENV_KEYS);
+  const cleaned: Record<string, string> = {};
+  for (const [key, value] of Object.entries(envVars)) {
+    if (!blocked.has(key) && !blocked.has(key.toUpperCase())) {
+      cleaned[key] = value;
+    }
+  }
+  return cleaned;
+}
+
+function resolveImageDigest(env: WorkerEnv): string {
+  return (env.LUNG_IMAGE_DIGEST ?? env.LUNG_IMAGE ?? "").trim();
+}
+
+function resolveLungCommit(env: WorkerEnv): string {
+  return (env.LUNG_COMMIT ?? "").trim();
+}
+
 export function itemContainerName(queue: string, msgId: number): string {
   return `${queue}-msg-${msgId}`;
 }
@@ -211,13 +246,15 @@ export function buildContainerEnv(
     LUNG_POOL_BEAT: (env.LUNG_POOL_BEAT ?? "30").trim() || "30",
     LUNG_POLL_INTERVAL_S: (env.LUNG_POLL_INTERVAL_S ?? "20").trim() || "20",
     LUNG_IMAGE_TAG: (env.LUNG_IMAGE_TAG ?? "").trim(),
+    LUNG_IMAGE_DIGEST: resolveImageDigest(env),
+    LUNG_COMMIT: resolveLungCommit(env),
     LUNG_HOST: hostId,
   };
   if (overrides.msgId !== undefined && overrides.msgId !== null) {
     envVars.LUNG_MSG_ID = String(overrides.msgId);
   }
 
-  return { ok: true, envVars };
+  return { ok: true, envVars: stripPushAndAdminTokens(envVars) };
 }
 
 export class LungWorkerContainer {
@@ -308,6 +345,8 @@ export class LungWorkerContainer {
   private metadata(): Record<string, unknown> {
     return {
       image_tag: (this.env.LUNG_IMAGE_TAG ?? "").trim(),
+      image_digest: resolveImageDigest(this.env),
+      lung_commit: resolveLungCommit(this.env),
       mode: this.envVars.LUNG_WORKER_MODE || (this.env.LUNG_WORKER_MODE ?? "serve").trim() || "serve",
       queue: this.envVars.LUNG_QUEUE || (this.env.LUNG_QUEUE ?? "pool").trim() || "pool",
       msg_id: this.activeMsgId,
@@ -408,6 +447,7 @@ export class LungWorkerContainer {
       });
     }
 
+    this.envVars = stripPushAndAdminTokens(this.envVars);
     if (typeof this.ctx.container?.start === "function") {
       await this.ctx.container.start();
     }
@@ -477,6 +517,7 @@ export class LungWorkerContainer {
       await this.ctx.storage.put("mode", "once");
     }
 
+    this.envVars = stripPushAndAdminTokens(this.envVars);
     if (typeof this.ctx.container?.start === "function") {
       await this.ctx.container.start();
     }
@@ -800,7 +841,7 @@ function authenticateControlRequest(req: Request, env: WorkerEnv): Response | nu
 export async function handleWorkerRequest(req: Request, env: WorkerEnv, deps: WorkerDeps = {}): Promise<Response> {
   const url = new URL(req.url);
 
-  if (url.pathname === "/healthz") {
+  if (url.pathname === "/healthz" || url.pathname === "/health") {
     if (req.method !== "GET") {
       return jsonResponse(405, { error: "method_not_allowed" });
     }
@@ -808,6 +849,8 @@ export async function handleWorkerRequest(req: Request, env: WorkerEnv, deps: Wo
       ok: true,
       service: "lung-worker",
       image_tag: (env.LUNG_IMAGE_TAG ?? "").trim(),
+      image_digest: resolveImageDigest(env),
+      lung_commit: resolveLungCommit(env),
       max_instances: parseMaxInstances(env.LUNG_MAX_INSTANCES),
     });
   }
