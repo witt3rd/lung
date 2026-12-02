@@ -21,31 +21,22 @@ private def nowMs : IO Nat := do
 private def readOpt (p : String) : IO (Option String) :=
   (do pure (some (← IO.FS.readFile p))) <|> pure none
 
-private def readCursor (spoolDir run : String) : IO Cursor := do
-  match ← readOpt (cursorPath spoolDir run) with
-  | some s => pure (Cursor.decode s)
-  | none => pure {}
+private def readCursor (spoolDir run : String) : IO Cursor :=
+  readCursorM readOpt spoolDir run
 
-private def writeCursor (spoolDir run : String) (c : Cursor) : IO Unit := do
-  let dir := cursorDir spoolDir
-  let existed ← System.FilePath.pathExists dir
-  IO.FS.createDirAll dir
-  unless existed do
-    IO.setAccessRights dir { user := { read := true, write := true, execution := true } }
-  let dst := cursorPath spoolDir run
-  let tmp := cursorTmpPath spoolDir run
-  IO.FS.writeFile tmp c.encode
-  IO.setAccessRights tmp { user := { read := true, write := true } }
-  IO.FS.rename tmp dst
+private def writeCursor (spoolDir run : String) (c : Cursor) : IO Unit :=
+  writeCursorM
+    (fun p => System.FilePath.pathExists p)
+    (fun d => IO.FS.createDirAll d)
+    (fun dir => IO.setAccessRights dir { user := { read := true, write := true, execution := true } })
+    (fun p s => IO.FS.writeFile p s)
+    (fun tmp => IO.setAccessRights tmp { user := { read := true, write := true } })
+    (fun a b => IO.FS.rename a b)
+    spoolDir run c
 
 private def postToSinks (snk : Lung.SinkClickHouse.Handle) (otlp? : Option Lung.SinkOtlp.Handle)
-    (evs : List TelemetryEvent.Event) : IO (Except String Unit) := do
-  match ← snk.insertBatch evs with
-  | .error e => pure (.error e)
-  | .ok () =>
-    match otlp? with
-    | none => pure (.ok ())
-    | some otlp => otlp.exportBatch evs
+    (evs : List TelemetryEvent.Event) : IO (Except String Unit) :=
+  postToSinksM snk.insertBatch (otlp?.map (·.exportBatch)) evs
 
 /-- Drain all currently available complete slices of one `<run>.jsonl` file; stops early on transient/auth sink failure (preserving cursor). -/
 def drainFile (snk : Lung.SinkClickHouse.Handle) (spoolDir tenant inst image commit name run : String)
@@ -63,28 +54,30 @@ def drainFile (snk : Lung.SinkClickHouse.Handle) (spoolDir tenant inst image com
 
 /-- One pass across every `<run>.jsonl` in `ready.spoolDir` using an open `snk` and optional OTLP sink. -/
 def shipReady (snk : Lung.SinkClickHouse.Handle) (prof : Json) (ready : ShipReady)
-    (otlp? : Option Lung.SinkOtlp.Handle := none) : IO UInt32 := do
-  unless ← System.FilePath.pathExists ready.spoolDir do return 0
-  let entries ← (System.FilePath.mk ready.spoolDir).readDir
-  let names := entries.toList.map (·.fileName)
-  let (inst, image, commit) := shipperMeta prof (← IO.Process.getPID).toNat (← IO.getEnv imageVar) (← IO.getEnv commitVar)
-  shipPassM names (fun name run => drainFile snk ready.spoolDir ready.tenant inst image commit name run otlp?)
+    (otlp? : Option Lung.SinkOtlp.Handle := none) : IO UInt32 :=
+  shipReadyM
+    (fun p => System.FilePath.pathExists p)
+    (fun d => do pure ((← (System.FilePath.mk d).readDir).toList.map (·.fileName)))
+    (do pure (← IO.Process.getPID).toNat)
+    (fun k => IO.getEnv k)
+    (fun inst image commit name run => drainFile snk ready.spoolDir ready.tenant inst image commit name run otlp?)
+    prof ready
 
 /-- One pass from a parsed host profile JSON (used by the conformance suite and `--once`). -/
-def shipOnceWith (tr : Lung.SinkClickHouse.Transport) (prof : Json) : IO UInt32 := do
-  let some sc := Cfg.ofProfile prof | return 0
-  match ← Lung.SinkClickHouse.openWith tr prof with
-  | .error r =>
-    IO.eprintln r.message
-    return 2
-  | .ok none => return 0
-  | .ok (some snk) =>
-    match ← Lung.SinkOtlp.openWith tr prof with
-    | .error r =>
-      IO.eprintln r.message
-      return 2
-    | .ok otlp? =>
-      shipReady snk prof { spoolDir := sc.dir, tenant := sc.tenant, cfg := snk.cfg, password := "", once := true } otlp?
+def shipOnceWith (tr : Lung.SinkClickHouse.Transport) (prof : Json) : IO UInt32 :=
+  shipOnceM
+    (fun p => do
+      match ← Lung.SinkClickHouse.openWith tr p with
+      | .error r => pure (.error r.message)
+      | .ok none => pure (.ok none)
+      | .ok (some snk) => pure (.ok (some (snk, snk.cfg))))
+    (fun p => do
+      match ← Lung.SinkOtlp.openWith tr p with
+      | .error r => pure (.error r.message)
+      | .ok otlp? => pure (.ok otlp?))
+    IO.eprintln
+    (fun snk p ready otlp? => shipReady snk p ready otlp?)
+    prof
 
 partial def loopShip (snk : Lung.SinkClickHouse.Handle) (prof : Json) (ready : ShipReady)
     (otlp? : Option Lung.SinkOtlp.Handle := none) : IO UInt32 := do
@@ -96,20 +89,20 @@ partial def loopShip (snk : Lung.SinkClickHouse.Handle) (prof : Json) (ready : S
 def mainWith (tr : Lung.SinkClickHouse.Transport) (args : List String) : IO UInt32 := do
   let b ← bootM args (fun k => IO.getEnv k) readOpt
   runBootM b IO.eprintln
-    (fun prof ready => do
-      match ← Lung.SinkOtlp.openWith tr prof with
-      | .error r =>
-        IO.eprintln r.message
-        return 2
-      | .ok otlp? =>
-        shipReady (Lung.SinkClickHouse.mkHandle tr ready.cfg ready.password) prof ready otlp?)
-    (fun prof ready => do
-      match ← Lung.SinkOtlp.openWith tr prof with
-      | .error r =>
-        IO.eprintln r.message
-        return 2
-      | .ok otlp? =>
-        loopShip (Lung.SinkClickHouse.mkHandle tr ready.cfg ready.password) prof ready otlp?)
+    (fun prof ready =>
+      withOtlpM
+        (do match ← Lung.SinkOtlp.openWith tr prof with
+            | .error r => pure (.error r.message)
+            | .ok otlp? => pure (.ok otlp?))
+        IO.eprintln
+        (fun otlp? => shipReady (Lung.SinkClickHouse.mkHandle tr ready.cfg ready.password) prof ready otlp?))
+    (fun prof ready =>
+      withOtlpM
+        (do match ← Lung.SinkOtlp.openWith tr prof with
+            | .error r => pure (.error r.message)
+            | .ok otlp? => pure (.ok otlp?))
+        IO.eprintln
+        (fun otlp? => loopShip (Lung.SinkClickHouse.mkHandle tr ready.cfg ready.password) prof ready otlp?))
 
 def main (args : List String) : IO UInt32 :=
   mainWith Lung.SinkClickHouse.httpTransport args

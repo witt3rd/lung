@@ -658,6 +658,137 @@ theorem runBootM_err_none {m : Type → Type} [Monad m]
     (ep : String → m Unit) (o1 o2 : Json → ShipReady → m UInt32) (c : UInt32) :
     runBootM (.error (none, c)) ep o1 o2 = pure c := rfl
 
+
+/-- Decode an optional cursor file string, defaulting to the empty cursor when absent. -/
+def cursorOfOpt (opt : Option String) : Cursor :=
+  match opt with
+  | some s => Cursor.decode s
+  | none => {}
+
+theorem cursorOfOpt_none : cursorOfOpt none = {} := rfl
+theorem cursorOfOpt_some (s : String) : cursorOfOpt (some s) = Cursor.decode s := rfl
+
+/-- Monadic cursor read over an optional file-reader port. -/
+def readCursorM {m : Type → Type} [Monad m]
+    (readOpt : String → m (Option String)) (spoolDir run : String) : m Cursor := do
+  pure (cursorOfOpt (← readOpt (cursorPath spoolDir run)))
+
+/-- Monadic atomic cursor write over directory/file/permission/rename ports. -/
+def writeCursorM {m : Type → Type} [Monad m]
+    (pathExists : String → m Bool)
+    (createDirAll : String → m Unit)
+    (chmodDir : String → m Unit)
+    (writeFile : String → String → m Unit)
+    (chmodFile : String → m Unit)
+    (renameFile : String → String → m Unit)
+    (spoolDir run : String) (c : Cursor) : m Unit := do
+  let dir := cursorDir spoolDir
+  let existed ← pathExists dir
+  createDirAll dir
+  if !existed then
+    chmodDir dir
+  let dst := cursorPath spoolDir run
+  let tmp := cursorTmpPath spoolDir run
+  writeFile tmp c.encode
+  chmodFile tmp
+  renameFile tmp dst
+
+/-- Post a batch to ClickHouse and, on success, optionally to OTLP. -/
+def postToSinksM {m : Type → Type} [Monad m]
+    (insertClickHouse : List TelEvent → m (Except String Unit))
+    (exportOtlp? : Option (List TelEvent → m (Except String Unit)))
+    (evs : List TelEvent) : m (Except String Unit) := do
+  match ← insertClickHouse evs with
+  | .error e => pure (.error e)
+  | .ok () =>
+    match exportOtlp? with
+    | none => pure (.ok ())
+    | some exportOtlp => exportOtlp evs
+
+theorem postToSinksM_none_ok {m : Type → Type} [Monad m] [LawfulMonad m] (evs : List TelEvent) :
+    postToSinksM (m := m) (fun _ => pure (.ok ())) none evs = pure (.ok ()) := by
+  simp [postToSinksM]
+
+theorem postToSinksM_err {m : Type → Type} [Monad m] [LawfulMonad m]
+    (e : String) (otlp : Option (List TelEvent → m (Except String Unit))) (evs : List TelEvent) :
+    postToSinksM (m := m) (fun _ => pure (.error e)) otlp evs = pure (.error e) := by
+  simp [postToSinksM]
+
+/-- Monadic `shipReady` over directory/env/pid/drain ports: skips when `spoolDir` does not exist. -/
+def shipReadyM {m : Type → Type} [Monad m]
+    (pathExists : String → m Bool)
+    (readDirNames : String → m (List String))
+    (getPid : m Nat)
+    (getEnv : String → m (Option String))
+    (drainOne : String → String → String → String → String → m ShipResult)
+    (prof : Json) (ready : ShipReady) : m UInt32 := do
+  if !(← pathExists ready.spoolDir) then
+    pure 0
+  else
+    let names ← readDirNames ready.spoolDir
+    let pid ← getPid
+    let img ← getEnv TelemetryLifecycle.imageVar
+    let com ← getEnv TelemetryLifecycle.commitVar
+    let (inst, image, commit) := shipperMeta prof pid img com
+    shipPassM names (fun name run => drainOne inst image commit name run)
+
+theorem shipReadyM_absent {m : Type → Type} [Monad m] [LawfulMonad m]
+    (readDirNames : String → m (List String))
+    (getPid : m Nat)
+    (getEnv : String → m (Option String))
+    (drainOne : String → String → String → String → String → m ShipResult)
+    (prof : Json) (ready : ShipReady) :
+    shipReadyM (fun _ => pure false) readDirNames getPid getEnv drainOne prof ready = pure 0 := by
+  simp [shipReadyM]
+
+/-- Monadic `shipOnceWith`: builds a `ShipReady` from `TelemetryLifecycle.Cfg.ofProfile` and runs `shipOne` when enabled. -/
+def shipOnceM {m : Type → Type} [Monad m] {H O : Type}
+    (openCh : Json → m (Except String (Option (H × SinkCfg))))
+    (openOtlp : Json → m (Except String (Option O)))
+    (eprintln : String → m Unit)
+    (shipOne : H → Json → ShipReady → Option O → m UInt32)
+    (prof : Json) : m UInt32 := do
+  match TelemetryLifecycle.Cfg.ofProfile prof with
+  | none => pure 0
+  | some sc =>
+    match ← openCh prof with
+    | .error msg =>
+      eprintln msg
+      pure 2
+    | .ok none => pure 0
+    | .ok (some (snk, cfg)) =>
+      match ← openOtlp prof with
+      | .error msg =>
+        eprintln msg
+        pure 2
+      | .ok otlp? =>
+        shipOne snk prof { spoolDir := sc.dir, tenant := sc.tenant, cfg, password := "", once := true } otlp?
+
+theorem shipOnceM_off {m : Type → Type} [Monad m] {H O : Type}
+    (openCh : Json → m (Except String (Option (H × SinkCfg))))
+    (openOtlp : Json → m (Except String (Option O)))
+    (eprintln : String → m Unit)
+    (shipOne : H → Json → ShipReady → Option O → m UInt32) :
+    shipOnceM openCh openOtlp eprintln shipOne (Json.mkObj []) = pure 0 := by
+  have h : TelemetryLifecycle.Cfg.ofProfile (Json.mkObj []) = none := by decide +kernel
+  simp [shipOnceM, h]
+
+/-- Open OTLP and dispatch to `run` on success or print `msg` and return `2` on error. -/
+def withOtlpM {m : Type → Type} [Monad m] {O : Type}
+    (openOtlp : m (Except String (Option O)))
+    (eprintln : String → m Unit)
+    (run : Option O → m UInt32) : m UInt32 := do
+  match ← openOtlp with
+  | .error msg =>
+    eprintln msg
+    pure 2
+  | .ok otlp? => run otlp?
+
+theorem withOtlpM_err {m : Type → Type} [Monad m] [LawfulMonad m] {O : Type}
+    (msg : String) (eprintln : String → m Unit) (run : Option O → m UInt32) :
+    withOtlpM (pure (.error msg)) eprintln run = (do eprintln msg; pure 2) := by
+  simp [withOtlpM]
+
 end LungSpec.TelemetryShip
 
 
