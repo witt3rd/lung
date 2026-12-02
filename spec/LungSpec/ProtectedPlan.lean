@@ -108,6 +108,20 @@ def Outcome.out : Outcome → Out
   | .listFailed root => ⟨"", listFailedLine root, 2⟩
   | .print own conf text => ⟨render own conf text, "", 0⟩
 
+/-- **The git arguments for a repository**: `-C root` followed by the subcommand arguments. -/
+def gitArgs (root : String) (args : List String) : List String := ["-C", root] ++ args
+
+/-- **Git's output**: `some stdout` when exit code is 0, else `none`. -/
+def gitStdout (exitCode : UInt32) (stdout : String) : Option String :=
+  if exitCode == 0 then some stdout else none
+
+/-- **The git arguments to read a file at a revision.** -/
+def showArgs (rev path : String) : List String := ["show", rev ++ ":" ++ path]
+
+/-- **The print outcome assembled from the own list, both `land.conf` candidates, and the file listing.** -/
+def printOutcome (own scriptsConf dotLandConf : Option String) (text : String) : Outcome :=
+  .print own (chooseConf scriptsConf dotLandConf) text
+
 /-- **The files read are the own list, then `scripts/land.conf`, then `.land/land.conf` when it is absent.** Rules out another path, or another order. -/
 theorem inputPaths_eq : inputPaths = ["scripts/protected-paths.txt", "scripts/land.conf", ".land/land.conf"] := rfl
 
@@ -147,5 +161,37 @@ example : (Outcome.listFailed "/r").out.stderr = "lung-protected: git cannot lis
 
 example : (Outcome.print none none "").out = ⟨"", "", 0⟩ := by
   rw [print_out, render_nil]
+
+/-- **Every `git` call targets `-C root` before `args`.** Rules out omitting `-C` or the root path. -/
+theorem gitArgs_eq (root : String) (args : List String) : gitArgs root args = ["-C", root] ++ args := rfl
+
+/-- **Git exit 0 returns `some stdout`.** Rules out dropping stdout on success. -/
+theorem gitStdout_ok (stdout : String) : gitStdout 0 stdout = some stdout := rfl
+
+/-- **Non-zero git exit returns `none`.** Rules out returning partial output on git failure. -/
+theorem gitStdout_err (code : UInt32) (stdout : String) (h : code ≠ 0) : gitStdout code stdout = none := by
+  simp [gitStdout, h]
+
+/-- Non-vacuity of `gitStdout_err`. -/
+example : gitStdout 1 "err" = none := rfl
+
+/-- **At a revision, `showArgs` asks git for `rev:path`.** Rules out reading the working tree path at a revision. -/
+theorem showArgs_eq (rev path : String) : showArgs rev path = ["show", rev ++ ":" ++ path] := rfl
+
+/-- **`printOutcome` selects `scripts/land.conf` when present, ignoring `.land/land.conf`.** -/
+theorem printOutcome_scripts (own : Option String) (c : String) (d : Option String) (text : String) :
+    printOutcome own (some c) d text = .print own (some c) text := rfl
+
+/-- **`printOutcome` falls back to `.land/land.conf` when `scripts/land.conf` is absent.** -/
+theorem printOutcome_dotLand (own : Option String) (d : Option String) (text : String) :
+    printOutcome own none d text = .print own d text := rfl
+
+/-- **`printOutcome` always exits 0 with `render` on stdout.** -/
+theorem printOutcome_out (own s d : Option String) (text : String) :
+    (printOutcome own s d text).out = ⟨render own (chooseConf s d) text, "", 0⟩ := rfl
+
+/-- Non-vacuity of `printOutcome_scripts`, `printOutcome_dotLand`, and `printOutcome_out`. -/
+example : (printOutcome none (some "LAND_PROTECTED=a\n") (some "LAND_PROTECTED=b\n") "").out = ⟨"", "", 0⟩ := by
+  simp [printOutcome_out, chooseConf_scripts, render, fileList_empty]; decide +kernel
 
 end LungSpec.ProtectedPlan
