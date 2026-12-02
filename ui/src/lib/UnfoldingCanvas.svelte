@@ -1352,10 +1352,9 @@
   }
   .okr-goal-head {
     display: flex;
-    justify-content: space-between;
-    align-items: center;
-    flex-wrap: wrap;
-    gap: 10px;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 6px;
   }
   .okr-goal-btn {
     background: transparent;
