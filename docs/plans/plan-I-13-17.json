@@ -1,0 +1,54 @@
+{
+  "initiative_id": "df7fd44f-2bd6-41e8-8389-61c64a1630c6",
+  "initiative_slug": "I-13",
+  "assessment": {
+    "current_state": "Slices 1-4 of 0072 + Addendum (ProviderProfile, ProviderFailover, HostCredentials, ScopeMinimal, ProviderResolve, ProviderLaunch, ProviderEnv, ProviderReaders, ProviderConfig + impl/Lung/ProviderConfig.lean) and four slice-5 items from plan-I-13-16 are landed on main: unwired specs LungSpec.ProviderSwitch (9a40db02), LungSpec.DispatchProviderGate (2f810de8), LungSpec.BrokerMint (e69de50f), thin I/O port impl/Lung/ScopePreflight.lean (c00b11a1), and WorkMain.lean scope preflight + default_launcher askRouter wiring (da030435). Five concrete gaps remain to complete slice 5 (wire it, replacing the host model/classes keys with no flag): (1) impl/Lung/DispatchTick.lean does not yet wire LungSpec.DispatchProviderGate (evaluateClaim) to decline claims lacking host credential bindings or allowance before claiming; (2) spec/LungSpec/JournalEvents.lean does not yet classify/project provider_switch journal records (LungSpec.ProviderSwitch) into typed telemetry events; (3) WorkLaunch.tail (\" doppler run -p fleet -c dev_work --\") and WorkSteps.launchEnv still hardcode the static doppler tail instead of deriving ProviderLaunch.tailOf from rr.resolved.binding and filtering credential keys via ProviderEnv.agentEnvWith (waiting on I-10's WorkLaunch/WorkEnv/WorkPlan/WorkSteps/test_work.sh wave); (4) mid-run ProviderSwitch evaluation on persistent FailureKind / allowance exhaustion is not yet wired into the orchestrator/LLM call boundary; and (5) no scripts/test_provider_isolation.sh boundary test exists yet.",
+    "rationale": "Per AGENTS.md (spec-first, branch-by-abstraction, no feature flags per decision 0081) and docs/studies/provider-profile/fallbacks.md, we advance I-13 slice 5 in small (~150-line), file-disjoint, offline-verifiable items while avoiding collisions with active waves in I-03 (ScopePreflight.lean, ScratchSweepPort.lean, DispatchHost.lean, DispatchRunCli.lean, PoolQueue.lean), I-04 (lakefile.lean, .land/areas.json), I-06 (QueueCli.lean, PoolQueue.lean), I-07 (StewardRun.lean, Steward.lean), I-09 (Doctor.lean), I-10 (WorkLaunch.lean, WorkEnv.lean, WorkPlan.lean, WorkSteps.lean, WorkLaunchCheck.lean, WorkEnvCheck.lean, scripts/task, scripts/test_work.sh), I-19 (ServeMain.lean, BlockedDigestPort.lean), I-20 (ShadowGate/*), and I-21 (ProtectedPlan.lean, ProtectedMain.lean, Onboard*). Specifically: (1) i13-wire-dispatch-provider-gate: wire LungSpec.DispatchProviderGate.evaluateClaim into impl/Lung/DispatchTick.lean (with a thin DB profile/ledger reader helper) so hosts lacking matching credential bindings or with exhausted allowances decline claims cleanly before claiming; (2) i13-journal-provider-switch: extend spec/LungSpec/JournalEvents.lean to classify/project provider_switch records (LungSpec.ProviderSwitch) as typed telemetry events while keeping length_project/seq_project/project_ok intact; (3) i13-wire-provider-launch-env: wire ProviderLaunch.tailOf / ProviderEnv.agentEnvWith into WorkLaunch.lean, WorkSteps.lean, WorkLaunchCheck.lean, and WorkMain.lean (deleting the hardcoded WorkLaunch.tail constant in the same change per decision 0081; sequenced cleanly as a separate item if I-10 rf-p2b has not yet landed); and (4) i13-provider-isolation-boundary-test: add scripts/test_provider_isolation.sh proving offline per-project credential isolation, missing-binding claim decline in lung-dispatch, and delivery tail behavior.",
+    "priorities": "P0: (1) i13-wire-dispatch-provider-gate (wire DispatchProviderGate into impl/Lung/DispatchTick.lean to decline claims lacking host credential bindings or allowance); (2) i13-journal-provider-switch (extend spec/LungSpec/JournalEvents.lean to project provider_switch records). P1: (3) i13-wire-provider-launch-env (replace hardcoded WorkLaunch.tail with ProviderLaunch.tailOf and ProviderEnv.agentEnvWith in WorkLaunch/WorkSteps/WorkLaunchCheck/WorkMain); (4) i13-provider-isolation-boundary-test (add scripts/test_provider_isolation.sh for offline dispatch-gate and launch-isolation verification).",
+    "risks": "Worker sandboxes are offline and cannot connect to live Postgres, live OpenRouter (deepseek v4.1 flash / gemini-4-hydrogen), or live Doppler scopes; all items are offline-verifiable via lake build, lung-check, and mock-DB/subprocess boundary tests, and DispatchTick.lean / WorkMain.lean must fail closed when DB or scope commands are unreachable. Note that i13-wire-provider-launch-env touches WorkLaunch.lean, WorkSteps.lean, WorkLaunchCheck.lean, and WorkMain.lean (shared with I-10 rf-p2b on WorkLaunch/WorkSteps/WorkLaunchCheck), so if I-10 rf-p2b is still in flight in the queue, only i13-wire-dispatch-provider-gate and i13-journal-provider-switch should dispatch immediately in parallel. None of the 4 items touch ScopePreflight.lean, PoolQueue.lean, StewardRun.lean, Steward.lean, lakefile.lean, or .land/areas.json."
+  },
+  "items": [
+    {
+      "slug": "i13-wire-dispatch-provider-gate",
+      "title": "Provider fallbacks (I-13 slice 5): wire DispatchProviderGate into impl/Lung/DispatchTick.lean to decline claims lacking host credential bindings or allowance",
+      "files": [
+        "impl/Lung/DispatchTick.lean"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i13-journal-provider-switch",
+      "title": "Provider fallbacks (I-13 slice 5): extend spec/LungSpec/JournalEvents.lean to classify and project typed provider_switch records",
+      "files": [
+        "spec/LungSpec/JournalEvents.lean"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i13-wire-provider-launch-env",
+      "title": "Provider fallbacks (I-13 slice 5): replace WorkLaunch.tail with ProviderLaunch.tailOf and ProviderEnv.agentEnvWith across WorkLaunch, WorkSteps, WorkLaunchCheck, and WorkMain",
+      "files": [
+        "spec/LungSpec/WorkLaunch.lean",
+        "spec/LungSpec/WorkSteps.lean",
+        "impl/Lung/WorkLaunchCheck.lean",
+        "impl/Lung/WorkMain.lean"
+      ],
+      "deps": [],
+      "priority": 1
+    },
+    {
+      "slug": "i13-provider-isolation-boundary-test",
+      "title": "Provider fallbacks (I-13 slice 5): add scripts/test_provider_isolation.sh boundary test for dispatch gate declines and delivery-driven launch isolation",
+      "files": [
+        "scripts/test_provider_isolation.sh"
+      ],
+      "deps": [
+        "i13-wire-dispatch-provider-gate",
+        "i13-wire-provider-launch-env"
+      ],
+      "priority": 1
+    }
+  ]
+}
