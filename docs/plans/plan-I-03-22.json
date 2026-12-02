@@ -1,0 +1,52 @@
+{
+  "initiative_id": "64e3d2f6-51b9-4263-880b-0726c9aa12e9",
+  "initiative_slug": "I-03",
+  "assessment": {
+    "current_state": "All 6 items from plan-I-03-21.json have landed on main: lung-agent floor bank 66607 -> 65488 (199aa44), Native -> LungSpec.NativeTools (8b914d1), Sign -> LungSpec.SignRead (b5fbb21), Jnl -> LungSpec.JournalOpen (ef9b2e5), OrchestrateTaskAgent -> LungSpec.OrchestrateAgentRead (1124edf / 2bf2ceb), and OrchestrateWorkspace -> LungSpec.OrchestrateWorkspacePlan (cad5ca9). However, recent I-15 S3 wiring commits (566b60d wiring Lung.JailPort into Lung.Python, and ea51c8c wiring Lung.CloudLander and Lung.LandAuth into Lung.OrchestrateMain) introduced new deciding and handler/unverified mass on main. Current offline ClosureGate measurements across all 11 binaries show: (1) lung-orchestrate now has 2052 deciding mass (7 defs across 3 modules: Lung.LandAuth 1398 [4 defs: decodeMintResponse 746, mintWith 345, refusalMessage 286, trimSlash 21], Lung.CloudLander 402 [2 defs: pushFromEnvWith 351, redactToken 51], and Lung.OrchestrateMain 252 [1 def: cloudLanderConfigOfEnv 252]) and 15766 unspecified mass (vs floor 11563, 88.51%); (2) lung-work has 1046 deciding mass (1 def: Lung.WorkMain.finish 1046) and 27401 unspecified mass (vs floor 17827, 86.42%); (3) lung-agent has 0 deciding mass and 65953 unspecified mass (vs floor 65488, 83.89%), with Lung.JailPort contributing 995 newly wired handler nodes and Lung.Python holding pure extractPython fence parsing; and (4) the other 8 binaries remain at 0 deciding mass (lung-dispatch 14936 vs floor 14936, lung-queue 14192 vs floor 9500, lung-steward 13346 vs floor 12639, lung-serve 30363 vs floor 27787, lung-protected 1038 vs floor 1038, lung-judge-report 657 vs floor 541, lung-telemetry 2728 vs floor 2178, skeleton 2365 vs floor 2365).",
+    "rationale": "With deciding mass newly introduced in lung-orchestrate (1800 of 2052 deciding nodes in Lung.LandAuth and Lung.CloudLander) and new handler mass wired into lung-agent (995 nodes in Lung.JailPort), the highest-leverage offline G2 work for I-03 is four small (~150-line), file-disjoint items completely disjoint from active waves (I-04, I-06, I-07, I-08, I-09, I-10, I-11, I-12, I-13, I-15, I-19, I-20, I-21) \u2014 avoiding OrchestrateMain.lean (held by I-15) and WorkMain.lean (held by I-13): (1) i03-land-auth-decide-to-spec: move trimSlash, mintUrl, bearerHeaders, refusalMessage, toOutcome, decodeMintResponse, and pure bearer/request pre-flight into spec/LungSpec/LandAuthPort.lean with theorems, eliminating all 4 deciding defs (1398 deciding mass) in Lung.LandAuth and shrinking unverified mass in lung-orchestrate; (2) i03-cloud-lander-decide-to-spec: add spec/LungSpec/CloudLanderPlan.lean and move Config, validateEnv, pushEnv, redactToken, landerTokenRequest, and pure bearer-env validation into LungSpec.CloudLanderPlan with theorems, eliminating both deciding defs (402 deciding mass) in Lung.CloudLander and shrinking unverified mass in lung-orchestrate; (3) i03-jail-port-cmds-to-spec: move AdapterConfig, toJailPolicy, hostRunCmd, cloudRunCmd, teardownCmd, and runResultOf into spec/LungSpec/JailPort.lean with theorems, shrinking Lung.JailPort handler mass (995 nodes) in lung-agent; and (4) i03-python-extract-to-spec: move pure extractPython (fenced python/py block extraction) into spec/LungSpec/PyStrike.lean with theorems, shrinking Lung.Python handler mass in lung-agent. Note: scripts/score parts 1-2/3 live outside this repository (scripts/ has only scripts/scoreboard.sh); all 4 items are offline Lean spec/proof improvements verifiable with ClosureGate and Tier 1.",
+    "priorities": "P0: (1) i03-land-auth-decide-to-spec (eliminate 1398 deciding mass across 4 defs in Lung.LandAuth -> LungSpec.LandAuthPort, shrinking lung-orchestrate); (2) i03-cloud-lander-decide-to-spec (eliminate 402 deciding mass across 2 defs in Lung.CloudLander -> LungSpec.CloudLanderPlan, shrinking lung-orchestrate). P1: (3) i03-jail-port-cmds-to-spec (move JailPort pure command/policy builders into LungSpec.JailPort with theorems, shrinking 995 handler nodes in lung-agent); (4) i03-python-extract-to-spec (move Python.extractPython into LungSpec.PyStrike with theorems, shrinking handler mass in lung-agent).",
+    "risks": "Worker sandboxes are offline and cannot connect to Postgres, so all 4 items are offline-verifiable via `lake env lean --run scripts/ClosureGate.lean --module ... --entry ... --show DECIDING`, `lake build`, `lung-check` (including LandAuth.selfTest, CloudLander.selfTest, JailPort.selfTest, PythonCheck), and `scripts/tier1.sh`. Remaining deciding defs in OrchestrateMain.lean (252 nodes, held by I-15) and WorkMain.lean (1046 nodes, held by I-13) are intentionally deferred to avoid file conflicts with those active waves. None of the 4 items touch OrchestrateMain.lean, WorkMain.lean, PoolQueue.lean, ServeMain.lean, Steward.lean, DispatchTick.lean, CoreMain.lean, Roles.lean, JudgeReportMain.lean, StatePortDb.lean, CloudProbe.lean, lakefile.lean, .land/areas.json, or substrate/http.c."
+  },
+  "items": [
+    {
+      "slug": "i03-land-auth-decide-to-spec",
+      "title": "Scores (I-03): move LandAuth pure URL, refusalMessage, decodeMintResponse, and bearer pre-flight into LungSpec.LandAuthPort with theorems (eliminate 1398 deciding mass in lung-orchestrate)",
+      "files": [
+        "spec/LungSpec/LandAuthPort.lean",
+        "impl/Lung/LandAuth.lean"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i03-cloud-lander-decide-to-spec",
+      "title": "Scores (I-03): move CloudLander pure env builders, redactToken, and bearer-env validation into LungSpec.CloudLanderPlan with theorems (eliminate 402 deciding mass in lung-orchestrate)",
+      "files": [
+        "spec/LungSpec/CloudLanderPlan.lean",
+        "impl/Lung/CloudLander.lean"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i03-jail-port-cmds-to-spec",
+      "title": "Scores (I-03): move JailPort pure AdapterConfig, toJailPolicy, hostRunCmd, cloudRunCmd, and teardownCmd into LungSpec.JailPort with theorems (shrink handler mass in lung-agent)",
+      "files": [
+        "spec/LungSpec/JailPort.lean",
+        "impl/Lung/JailPort.lean"
+      ],
+      "deps": [],
+      "priority": 1
+    },
+    {
+      "slug": "i03-python-extract-to-spec",
+      "title": "Scores (I-03): move Python.extractPython fenced block parser into LungSpec.PyStrike with theorems (shrink handler mass in lung-agent)",
+      "files": [
+        "spec/LungSpec/PyStrike.lean",
+        "impl/Lung/Python.lean"
+      ],
+      "deps": [],
+      "priority": 1
+    }
+  ]
+}
