@@ -454,4 +454,95 @@ theorem plainWindow_mem (model : String) (data : Array Json) (n : Nat) (h : plai
     exact this
   · by_cases hi : idIs model m = true <;> simp_all
 
+/-! ### Describing a run's limits and refusing unreadable money settings -/
+
+/-- **The money settings' line**: off, what the run's limit is (the cost units, unchanged), or — on — the dollar allowance,
+the fuse and the route's prices, as decimals (`LungSpec.Money.toDecimal`: exact, no float), with the harm each prevents.
+Decision 0032: the allowance is what a task is expected to need (a checkpoint, not a kill), the fuse is the ceiling nothing
+extends, and with them on the cost units are not enforced. A price is held per token and printed per MILLION tokens, which
+is the unit `LUNG_PRICE_*` is given in. -/
+def Limits.describeMoney (l : Limits) : String :=
+  match l.spend with
+  | none => "off (no LUNG_ALLOWANCE_USD / LUNG_FUSE_USD / LUNG_PRICE_* supplied: the cost units above are the limit)"
+  | some s =>
+    -- a price is held in picodollars PER TOKEN (a price in micro-dollars per million tokens is numerically one in
+    -- picodollars per token); the line prints the dollars per MILLION tokens, which is what the setting is given in
+    let perMillion (p : Nat) : String := LungSpec.Money.toDecimal (p * 1000000)
+    let prices := match s.prices with
+      | none => "none given (a provider that reports no cost stops the run: unpriced)"
+      | some p => s!"LUNG_PRICE_IN {perMillion p.inP}, LUNG_PRICE_CACHED {perMillion p.cachedP}, LUNG_PRICE_OUT {perMillion p.outP} per million tokens"
+    s!"ON: allowance {LungSpec.Money.toDecimal s.allowance} USD (a checkpoint asks the decision model; a confident low answer stops the run), fuse {LungSpec.Money.toDecimal s.fuse} USD (nothing extends it; a call may overshoot by at most its own cost), prices {prices}; the cost units are not enforced"
+
+/-- **When money accounting is off, `describeMoney` says so.** -/
+theorem Limits.describeMoney_off (l : Limits) (h : l.spend = none) :
+    l.describeMoney = "off (no LUNG_ALLOWANCE_USD / LUNG_FUSE_USD / LUNG_PRICE_* supplied: the cost units above are the limit)" := by
+  simp [Limits.describeMoney, h]
+
+/-- **When money accounting is on, `describeMoney` includes the allowance and fuse.** -/
+theorem Limits.describeMoney_on (l : Limits) (s : SpendRun.Settings) (h : l.spend = some s) :
+    l.describeMoney =
+      let perMillion (p : Nat) : String := LungSpec.Money.toDecimal (p * 1000000)
+      let prices := match s.prices with
+        | none => "none given (a provider that reports no cost stops the run: unpriced)"
+        | some p => s!"LUNG_PRICE_IN {perMillion p.inP}, LUNG_PRICE_CACHED {perMillion p.cachedP}, LUNG_PRICE_OUT {perMillion p.outP} per million tokens"
+      s!"ON: allowance {LungSpec.Money.toDecimal s.allowance} USD (a checkpoint asks the decision model; a confident low answer stops the run), fuse {LungSpec.Money.toDecimal s.fuse} USD (nothing extends it; a call may overshoot by at most its own cost), prices {prices}; the cost units are not enforced" := by
+  simp [Limits.describeMoney, h]
+
+/-- **When money accounting is on with no prices, `describeMoney` notes unpriced runs.** -/
+theorem Limits.describeMoney_on_unpriced (l : Limits) (s : SpendRun.Settings) (h : l.spend = some s) (hp : s.prices = none) :
+    l.describeMoney =
+      let prices := "none given (a provider that reports no cost stops the run: unpriced)"
+      s!"ON: allowance {LungSpec.Money.toDecimal s.allowance} USD (a checkpoint asks the decision model; a confident low answer stops the run), fuse {LungSpec.Money.toDecimal s.fuse} USD (nothing extends it; a call may overshoot by at most its own cost), prices {prices}; the cost units are not enforced" := by
+  simp [Limits.describeMoney, h, hp]
+
+/-- **The 13 lines of a run's limits summary** (`lung-agent limits`). -/
+def Limits.describeLines (l : Limits) : List String :=
+  let mt := match l.maxTokens with | some n => s!"{n} (LUNG_MAX_TOKENS)" | none => "none sent: the model decides"
+  let rs := match l.reasoning with | some s => s!"{s} (LUNG_REASONING)" | none => "none sent: the model's own default"
+  let cache := match l.cache with
+    | some w => s!"{w} (LUNG_CACHE: the last markable message of each request's history carries the marker)"
+    | none => "off (LUNG_CACHE unset: no request carries a cache marker)"
+  [ s!"max output tokens : {mt}"
+  , s!"reasoning effort  : {rs}"
+  , s!"cache marker      : {cache}"
+  , s!"context window    : {l.window} tokens ({l.windowFrom}); only a ceiling: nothing below is derived from it"
+  , s!"working context   : {l.ctxBudget} tokens (LUNG_CTX_BUDGET: past it old blocks are elided to store handles; the prompt limit is {l.ctxLimit}, compaction past three quarters of it)"
+  , s!"admission cap     : {l.admitCap} tokens per input (a quarter of the prompt limit; a tool result is excerpted to the fixed size below long before, the whole is kept)"
+  , s!"excerpt size      : {l.excerptBytes} bytes of head and tail per tool output (LUNG_EXCERPT_BYTES, fixed; the whole is stored and read back with recall)"
+  , s!"budget            : {l.budget} cost units, reserve {l.reserve} for the final call"
+  , s!"money             : {l.describeMoney}"
+  , s!"http deadline     : {l.httpMs / 1000} s per model call"
+  , s!"python strike     : {l.pyMs / 1000} s"
+  , s!"model calls/hour  : {l.callsPerHour} on this machine (the breaker)"
+  , s!"follow-up queue   : {l.followCap} at once, a fixed ring (a full queue refuses with queueFull, journaled; steers have their own bound; at most {l.followCap * l.admitCap} tokens held)" ]
+
+/-- **Human-readable summary of a run's limits** (`lung-agent limits`). -/
+def Limits.describe (l : Limits) : String :=
+  "\n".intercalate l.describeLines
+
+theorem Limits.describeLines_length (l : Limits) : l.describeLines.length = 13 := rfl
+
+theorem Limits.describeLines_head_none (l : Limits) (h : l.maxTokens = none) :
+    l.describeLines.head? = some "max output tokens : none sent: the model decides" := by
+  simp [Limits.describeLines, h]; rfl
+
+theorem Limits.describe_eq_intercalate (l : Limits) :
+    l.describe = "\n".intercalate l.describeLines := rfl
+
+/-- **A money setting that cannot be read, as the refusal it is**: the usage error's one line (`LungSpec.SpendRun.refusal`),
+or `none` when the settings read (or none are supplied). Pure over the captured environment pairs. -/
+def moneyRefusalOfEnv (env : Env) : Option String :=
+  match spendOfEnv env with
+  | .error e => some e
+  | .ok _ => none
+
+/-- **No money variables set means no refusal.** -/
+theorem moneyRefusalOfEnv_nil : moneyRefusalOfEnv [] = none := rfl
+
+/-- **An unreadable money variable produces its exact refusal.** -/
+theorem moneyRefusalOfEnv_eq_some_iff (env : Env) (e : String) :
+    moneyRefusalOfEnv env = some e ↔ spendOfEnv env = .error e := by
+  unfold moneyRefusalOfEnv
+  cases spendOfEnv env <;> simp
+
 end LungSpec.RunLimits
