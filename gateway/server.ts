@@ -2954,11 +2954,10 @@ data: ${JSON.stringify({ session_id: sessionId, last_seq: cursor })}
         await writeFile(orientPath, buildStewardOrientMarkdown(steward, nextMeta.project), "utf8");
       }
 
-      const args = isContinue ? ["--continue", journalPath, "--message", text] : [text];
+      const args = isContinue ? ["--session", "--continue", journalPath, "--message", text] : ["--session", text];
       const existingOrient = process.env.LUNG_ORIENT_FILES?.trim();
       const childEnv: NodeJS.ProcessEnv = {
         ...process.env,
-        LUNG_SESSION: "1",
         LUNG_REPLY_ENDS_ROUND: "1",
         LUNG_JOURNAL: journalPath,
         LUNG_IDENTITY: steward,
