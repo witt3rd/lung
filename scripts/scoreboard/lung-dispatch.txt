@@ -8,4 +8,5 @@
 # Re-banked on purpose (ReportedUsage, unwired): this executable links the LungSpec aggregator and carries the initialiser of the new module; the unspecified mass did not rise (79522496 to 79525696 bytes).
 # Re-banked on purpose, approved by the captain via main (m10-rebank; slice 10 of the memory plan: LungSpec.MemoryBanks, WorkProfile.memoryOf, WorkPlan.memoryMembersOf, linked through the aggregator; spec only, no impl change): unspecified mass unchanged (17726, deciding 0), the executable grew 79531072 to 79531648 bytes (+576).
 # Re-banked on purpose (telemetry emitter wiring, behind the host profile key `telemetry`): +270 nodes, `DispatchRun.observe` (it tells each event the run machine took to the caller, answers unchanged: a port wrapper that decides nothing) and the optional `onEvent` argument; the spool itself is not linked into lung-dispatch.
-lung-dispatch 17658 0 3703576
+# Re-banked down (I-03): unspecified mass 17658 -> 17382 (-276 nodes, deciding 0, specified share 85.26%); exe-bytes 3703576 -> 3757784 (+54208 bytes from new LungSpec module initialisers linked since 37eee95a).
+lung-dispatch 17382 0 3757784

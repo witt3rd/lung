@@ -1,2 +1,3 @@
 # lung-steward: unspecified-mass(refined+handler+boundary+UNVERIFIED expression nodes; lower is better)  deciding-nodes(always 0)  exe-bytes(size of .lake/build/bin/lung-steward; lower is better). A floor: it moves only toward better (decision 0064; scripts/scoreboard.sh --write). Record why a floor is re-banked on purpose as a comment line here.
-lung-steward 12969 0 3755544
+# Re-banked down (I-03): unspecified mass 12969 -> 12639 (-330 nodes, deciding floor 0, specified share 89.73%); exe-bytes 3755544 -> 3853080 (+97536 bytes from new LungSpec module initialisers linked since 37eee95a).
+lung-steward 12639 0 3853080
