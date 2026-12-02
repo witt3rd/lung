@@ -1,6 +1,7 @@
 import LeanJson.Compat
 import Lung.Orchestrate
 import Lung.OrchestrateLander
+import Lung.CloudLander
 import Lung.OrchestrateTaskAgent
 import Lung.OrchestrateJudge
 import Lung.Jnl
@@ -35,8 +36,56 @@ def readJournalEntries (journal : String) (keyHome : Option String := none) : IO
 
 def nowMs : IO Nat := LungSpec.OrchestrateMainRead.timestampToMs <$> Std.Time.Timestamp.now
 
-/-- The ports of the first deployment. -/
-def portsOf (sp : RunSpec) (prev : IO.Ref Nat) (rounds : IO.Ref Nat) (commit : IO.Ref (Option String)) (trace : IO.FS.Handle) : IO Ports := do
+/-- Resolve two-phase cloud lander configuration from a pure `String → Option String` env reader
+when `LUNG_BROKER_URL` and `LUNG_LAND_REPO` are both set and non-empty; otherwise `none`
+(local `OrchestrateLander`). Required alongside `LUNG_BROKER_URL` and `LUNG_LAND_REPO` in cloud mode:
+`LUNG_LAND_APP_ID`, `LUNG_LAND_INSTALLATION_ID`, `LUNG_LAND_PEM_REF`, `LUNG_LAND_BOT_IDENTITY`
+(plus optional `LUNG_PROJECT`, `LUNG_RUN_ID`, `LUNG_LAND_BOT_EMAIL`, `LUNG_LAND_TOKEN_ENV`,
+`LUNG_BROKER_TOKEN_ENV`). Empty/missing required app fields fail closed inside `CloudLander.pushPort`. -/
+def cloudLanderConfigOfEnv (getEnv : String → Option String) (sp : RunSpec) : Option Lung.CloudLander.Config :=
+  let envTrim (k : String) : String := ((getEnv k).getD "").trimAscii.toString
+  let brokerUrl := envTrim "LUNG_BROKER_URL"
+  let repo := envTrim "LUNG_LAND_REPO"
+  if brokerUrl.isEmpty || repo.isEmpty then
+    none
+  else
+    let projectRaw := envTrim "LUNG_PROJECT"
+    let runIdRaw := envTrim "LUNG_RUN_ID"
+    let tokEnvRaw := envTrim "LUNG_LAND_TOKEN_ENV"
+    let bearerEnvRaw := envTrim "LUNG_BROKER_TOKEN_ENV"
+    some
+      { appConfig :=
+          { appId          := envTrim "LUNG_LAND_APP_ID"
+          , installationId := envTrim "LUNG_LAND_INSTALLATION_ID"
+          , pemSecretRef   := envTrim "LUNG_LAND_PEM_REF"
+          , botIdentity    := envTrim "LUNG_LAND_BOT_IDENTITY"
+          , brokerEndpoint := brokerUrl }
+      , project      := if projectRaw.isEmpty then "default" else projectRaw
+      , runId        := if runIdRaw.isEmpty then sp.agent.taskId else runIdRaw
+      , repo         := repo
+      , botEmail     := envTrim "LUNG_LAND_BOT_EMAIL"
+      , command      := sp.lander
+      , tokenEnvVar  := if tokEnvRaw.isEmpty then "LUNG_LAND_TOKEN" else tokEnvRaw
+      , bearerEnvVar := if bearerEnvRaw.isEmpty then "LUNG_BROKER_TOKEN" else bearerEnvRaw }
+
+/-- Resolve two-phase cloud lander configuration from the process environment (`IO.getEnv`). -/
+def cloudLanderConfigFromEnv (sp : RunSpec) : IO (Option Lung.CloudLander.Config) := do
+  let keys := #[
+    "LUNG_BROKER_URL", "LUNG_LAND_REPO", "LUNG_LAND_APP_ID", "LUNG_LAND_INSTALLATION_ID",
+    "LUNG_LAND_PEM_REF", "LUNG_LAND_BOT_IDENTITY", "LUNG_LAND_BOT_EMAIL",
+    "LUNG_PROJECT", "LUNG_RUN_ID", "LUNG_LAND_TOKEN_ENV", "LUNG_BROKER_TOKEN_ENV"
+  ]
+  let mut pairs : Array (String × Option String) := #[]
+  for k in keys do
+    pairs := pairs.push (k, ← IO.getEnv k)
+  let lookup (k : String) : Option String :=
+    (pairs.find? (·.1 == k)).bind (·.2)
+  pure (cloudLanderConfigOfEnv lookup sp)
+
+/-- The ports of the first deployment (using two-phase `Lung.CloudLander` when `LUNG_BROKER_URL`
+and `LUNG_LAND_REPO` are configured, else `Lung.OrchestrateLander`). -/
+def portsOf (sp : RunSpec) (prev : IO.Ref Nat) (rounds : IO.Ref Nat) (commit : IO.Ref (Option String)) (trace : IO.FS.Handle)
+    (cloudLander : Option Lung.CloudLander.Config := none) : IO Ports := do
   let t0 ← IO.monoMsNow
   let n ← IO.mkRef 0
   let judge ← Lung.OrchestrateJudge.configFromEnv sp.agent.taskId
@@ -49,9 +98,13 @@ def portsOf (sp : RunSpec) (prev : IO.Ref Nat) (rounds : IO.Ref Nat) (commit : I
       commit.modify (LungSpec.OrchestrateMainRead.commitAfter · e)   -- the commit the agent made, reported beside the outcome
       pure e
     askJudge := fun r fb spent => Lung.OrchestrateJudge.ask judge sp.agent.prompt r fb spent
-    validate := fun c => Lung.OrchestrateLander.validatePort sp.agent.workdir c sp.lander
+    validate := fun c => match cloudLander with
+      | some cfg => Lung.CloudLander.validatePort cfg sp.agent.workdir c
+      | none => Lung.OrchestrateLander.validatePort sp.agent.workdir c sp.lander
     review := fun _ => pure (.reviewed [])
-    push := fun c => Lung.OrchestrateLander.pushPort sp.agent.workdir c sp.lander
+    push := fun c => match cloudLander with
+      | some cfg => Lung.CloudLander.pushPort cfg sp.agent.workdir c
+      | none => Lung.OrchestrateLander.pushPort sp.agent.workdir c sp.lander
     cleanup := pure .cleaned
     report := fun o l => do
       let spent ← prev.get
@@ -84,7 +137,8 @@ def main (args : List String) : IO UInt32 := do
       let prev ← IO.mkRef 0
       let rounds ← IO.mkRef 0
       let commit ← IO.mkRef none
-      let ports ← portsOf sp prev rounds commit trace
+      let cloudLander ← cloudLanderConfigFromEnv sp
+      let ports ← portsOf sp prev rounds commit trace cloudLander
       let _ ← Lung.Orchestrate.run sp.cfg ports
       pure runExit
 
