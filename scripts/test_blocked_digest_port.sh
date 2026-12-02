@@ -19,6 +19,9 @@ trap 'rm -rf -- "$T"' EXIT
 fail() { echo "tier1: blocked-digest-port: $1" >&2; [ ! -f "$T/err" ] || sed 's/^/     | /' "$T/err" >&2; exit 1; }
 mkdir -p "$T/bin" "$T/home"
 
+# 0. Ensure Lung.BlockedDigestPort is built (unwired module: not imported by Lung.lean or any exe yet)
+lake build Lung.BlockedDigestPort > "$T/build.out" 2> "$T/err" || { cat "$T/build.out" >&2; fail "lake build Lung.BlockedDigestPort failed"; }
+
 # 1. ClosureGate 0-deciding check on Lung.BlockedDigestPort
 lake env lean --run scripts/ClosureGate.lean --module Lung.BlockedDigestPort --entry Lung.BlockedDigestPort.runWake --json > "$T/gate.out" 2> "$T/err"   || fail "ClosureGate failed on Lung.BlockedDigestPort"
 gate_json=$(grep '^{' "$T/gate.out" | head -n1 || true)
