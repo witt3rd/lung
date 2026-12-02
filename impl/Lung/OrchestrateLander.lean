@@ -13,21 +13,26 @@ open LeanJson.Compat VbmOrchestrator
 
 export LungSpec.OrchestrateLanderRead (LandResult LandResult.ofName? Summary Summary.ofJson optStr reportOf blank carried toValidate toPush)
 
+/-- Read a file if present and readable, returning `none` otherwise. -/
+def readLogOpt (p : String) : IO (Option String) :=
+  (do pure (some (← IO.FS.readFile p))) <|> pure none
+
 /-- Run the lander in `dir` and read its typed summary; the process's stderr rides along as text. -/
-def runLander (dir : String) (args : Array String) (command : Array String := #[".land/land-direct"]) : IO (Except String Summary × String) := do
-  let (cmd, pre) := LungSpec.OrchestrateLanderRead.commandOf command
-  let out ← IO.Process.output { cmd, args := pre ++ args, cwd := some dir }
-  pure (LungSpec.OrchestrateLanderRead.readOutput out.stdout out.exitCode.toNat, out.stderr)
+def runLander (dir : String) (args : Array String) (command : Array String := LungSpec.OrchestrateLanderRead.defaultCommandArgs) : IO (Except String Summary × String) := do
+  let out ← IO.Process.output (LungSpec.OrchestrateLanderRead.landerSpawnArgs dir args command)
+  pure (LungSpec.OrchestrateLanderRead.outputSummary out)
 
 /-- The validate port: `land-direct --validate COMMIT` in the worktree. -/
-def validatePort (dir : String) (commit : String) (command : Array String := #[".land/land-direct"]) : IO Event := do
-  let (r, err) ← runLander dir (LungSpec.OrchestrateLanderRead.validateArgs commit) command
-  let log ← if let some p := LungSpec.LanderSteps.logPathOf r then (do pure (some (← IO.FS.readFile p))) <|> pure none else pure none
-  pure (.validated (LungSpec.OrchestrateLanderRead.validateOf r log err))
+def validatePort (dir : String) (commit : String) (command : Array String := LungSpec.OrchestrateLanderRead.defaultCommandArgs) : IO Event := do
+  let res ← runLander dir (LungSpec.OrchestrateLanderRead.validateArgs commit) command
+  let log ← match LungSpec.LanderSteps.logPathOf res.1 with
+    | some p => readLogOpt p
+    | none => pure none
+  pure (LungSpec.OrchestrateLanderRead.validateEvent res log)
 
 /-- The push port: `land-direct --push SHA`, exactly the commit validate returned. -/
-def pushPort (dir : String) (sha : String) (command : Array String := #[".land/land-direct"]) : IO Event := do
-  let (r, err) ← runLander dir (LungSpec.OrchestrateLanderRead.pushArgs sha) command
-  pure (.pushed (LungSpec.OrchestrateLanderRead.pushOf r err))
+def pushPort (dir : String) (sha : String) (command : Array String := LungSpec.OrchestrateLanderRead.defaultCommandArgs) : IO Event := do
+  let res ← runLander dir (LungSpec.OrchestrateLanderRead.pushArgs sha) command
+  pure (LungSpec.OrchestrateLanderRead.pushEvent res)
 
 end Lung.OrchestrateLander

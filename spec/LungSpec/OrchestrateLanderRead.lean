@@ -178,6 +178,11 @@ theorem toPush_other (s : Summary) (e : String)
 /-- The lander's place when no command is given. -/
 def defaultCommand : String := ".land/land-direct"
 
+/-- The default lander command vector. -/
+def defaultCommandArgs : Array String := #[defaultCommand]
+
+theorem defaultCommandArgs_eq : defaultCommandArgs = #[defaultCommand] := rfl
+
 /-- A command as the program to run and its leading arguments; an empty command is the lander at its default place. -/
 def commandOf (command : Array String) : String × Array String :=
   match command.toList with
@@ -201,6 +206,23 @@ theorem pushArgs_carries (c : String) : pushArgs c = #["--push", c] := rfl
 
 /-- The whole argument vector: the command's leading arguments, then the lander's own. -/
 def argvOf (command args : Array String) : Array String := (commandOf command).2 ++ args
+
+/-- Process spawn arguments for running the lander in `dir` with `args`. -/
+def landerSpawnArgs (dir : String) (args : Array String) (command : Array String := defaultCommandArgs) : IO.Process.SpawnArgs :=
+  { cmd := (commandOf command).1, args := argvOf command args, cwd := some dir }
+
+theorem landerSpawnArgs_cmd (dir : String) (args command : Array String) :
+    (landerSpawnArgs dir args command).cmd = (commandOf command).1 := rfl
+
+theorem landerSpawnArgs_args (dir : String) (args command : Array String) :
+    (landerSpawnArgs dir args command).args = argvOf command args := rfl
+
+theorem landerSpawnArgs_cwd (dir : String) (args command : Array String) :
+    (landerSpawnArgs dir args command).cwd = some dir := rfl
+
+theorem landerSpawnArgs_nil (dir : String) (args : Array String) :
+    (landerSpawnArgs dir args #[]).cmd = defaultCommand ∧ (landerSpawnArgs dir args #[]).args = args :=
+  ⟨rfl, by simp [landerSpawnArgs, argvOf, commandOf_nil]⟩
 
 /-- The last non-empty line of the lander's stdout: where its summary is. -/
 def lastLine (stdout : String) : Option String := ((stdout.toList.splitOn '\n').filter (· ≠ [])).getLast?.map String.ofList
@@ -249,6 +271,21 @@ theorem checkExit_mismatch (s : Summary) (code : Nat) (hne : s.exit ≠ code) :
 
 theorem checkExit_ok (s : Summary) : checkExit s s.exit = .ok s := by simp [checkExit]
 
+/-- Decode the lander's process output into its summary (or unavailability reason) paired with stderr. -/
+def outputSummary (out : IO.Process.Output) : Except String Summary × String :=
+  (readOutput out.stdout out.exitCode.toNat, out.stderr)
+
+theorem outputSummary_fst (out : IO.Process.Output) :
+    (outputSummary out).1 = readOutput out.stdout out.exitCode.toNat := rfl
+
+theorem outputSummary_snd (out : IO.Process.Output) :
+    (outputSummary out).2 = out.stderr := rfl
+
+theorem outputSummary_empty (err : String) (code : UInt32) :
+    outputSummary { exitCode := code, stdout := "", stderr := err } =
+      (.error s!"the lander printed no summary (exit {code.toNat})", err) := by
+  simp [outputSummary, readOutput_empty]
+
 /-- The text of the lander being unavailable: the reason it gives, then its stderr. -/
 def unavailableText (why err : String) : String := withErr why err
 
@@ -266,6 +303,14 @@ def pushOf (r : Except String Summary) (err : String) : PushResult :=
   | .error why => .refused (unavailableText why err)
   | .ok s => toPush s err
 
+/-- Build the `Event.validated` from a lander run's `(summary, stderr)` pair and optional log text. -/
+def validateEvent (res : Except String Summary × String) (log : Option String) : Event :=
+  .validated (validateOf res.1 log res.2)
+
+/-- Build the `Event.pushed` from a lander run's `(summary, stderr)` pair. -/
+def pushEvent (res : Except String Summary × String) : Event :=
+  .pushed (pushOf res.1 res.2)
+
 theorem validateOf_error (why log err) : validateOf (.error why) log err = .unavailable (withErr why err) := rfl
 
 theorem pushOf_error (why err) : pushOf (.error why) err = .refused (withErr why err) := rfl
@@ -273,6 +318,18 @@ theorem pushOf_error (why err) : pushOf (.error why) err = .refused (withErr why
 theorem validateOf_ok (s log err) : validateOf (.ok s) log err = toValidate s log err := rfl
 
 theorem pushOf_ok (s err) : pushOf (.ok s) err = toPush s err := rfl
+
+theorem validateEvent_ok (s : Summary) (err : String) (log : Option String) :
+    validateEvent (.ok s, err) log = .validated (toValidate s log err) := rfl
+
+theorem validateEvent_error (why err : String) (log : Option String) :
+    validateEvent (.error why, err) log = .validated (.unavailable (withErr why err)) := rfl
+
+theorem pushEvent_ok (s : Summary) (err : String) :
+    pushEvent (.ok s, err) = .pushed (toPush s err) := rfl
+
+theorem pushEvent_error (why err : String) :
+    pushEvent (.error why, err) = .pushed (.refused (withErr why err)) := rfl
 
 /-! ### Non-vacuity: concrete summaries -/
 
@@ -292,6 +349,9 @@ example : (Summary.ofJson (Json.mkObj [("result", "banana"), ("exit", 1)])).toOp
 example : ((Summary.ofJson (Json.mkObj [("result", "held"), ("exit", 14)])).toOption.map (·.result)) = some .held := by decide +kernel
 example : commandOf #["sh", "-c", "x"] = ("sh", #["-c", "x"]) := by decide +kernel
 example : argvOf #["sh", "-c"] (validateArgs "c1") = #["-c", "--validate", "c1"] := by decide +kernel
+example : (landerSpawnArgs "/w" (validateArgs "c1") #["sh", "-c"]).cmd = "sh" ∧
+    (landerSpawnArgs "/w" (validateArgs "c1") #["sh", "-c"]).args = #["-c", "--validate", "c1"] ∧
+    (landerSpawnArgs "/w" (validateArgs "c1") #["sh", "-c"]).cwd = some "/w" := by decide +kernel
 example : (checkExit sampleHeld 14).toOption.isSome = true := by decide +kernel
 example : (checkExit sampleHeld 0).toOption.isNone = true := by decide +kernel
 
