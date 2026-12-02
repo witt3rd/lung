@@ -33,88 +33,20 @@ abbrev Transport := String → String → String → String → String → UInt3
 def httpTransport : Transport := fun method url headers ctype body timeoutMs =>
   Lung.httpRequest method url "" headers ctype body timeoutMs
 
-/-- Minted short-lived landing token together with its validated `LandToken` metadata. -/
-structure IssuedToken where
-  token     : String
-  metadata  : LandToken
-  expiresAt : String := ""
-  deriving DecidableEq
-
-instance : Repr IssuedToken where
-  reprPrec t _ :=
-    s!"IssuedToken(repo={t.metadata.repo}, ttl={t.metadata.ttlSeconds}, expiresAt={t.expiresAt}, token=<redacted>)"
-
-private def trimSlash (s : String) : String :=
-  let rec strip (cs : List Char) : List Char :=
-    match cs with
-    | '/' :: rest => strip rest
-    | other => other
-  String.ofList (strip s.trimAscii.toString.toList.reverse).reverse
-
-/-- Broker endpoint URL for `POST /v1/github/mint`. -/
-def mintUrl (cfg : AppConfig) : String :=
-  s!"{trimSlash cfg.brokerEndpoint}/v1/github/mint"
-
-private def bearerHeaders (bearer : String) : String :=
-  s!"Authorization: Bearer {bearer.trimAscii.toString}"
-
-/-- Human-readable refusal description (never embeds any secret value). -/
-def refusalMessage : LandAuthRefusal → String
-  | .workerPhaseForbidden => "worker phase is forbidden from minting landing tokens"
-  | .inlinePemForbidden => "inline PEM or token literal is forbidden in pemSecretRef"
-  | .emptyField f => s!"empty required field: {f}"
-  | .zeroTtl => "ttlSeconds must be positive"
-  | .ttlExceedsLimit req maxAllowed => s!"ttlSeconds {req} exceeds limit {maxAllowed}"
-  | .invalidPermissions => "landing token requires contentsRW=true, metadataRO=true, extraScopes=[]"
-  | .multiRepoForbidden => "landing token must be scoped to a single repository"
-  | .brokerUnavailable detail => s!"credential broker unavailable: {detail}"
-
-/-- Map a `mintWith` result to `LungSpec.LandAuthPort.LandAuthOutcome`. -/
-def toOutcome : Except LandAuthRefusal IssuedToken → LandAuthOutcome
-  | .ok issued => .granted issued.metadata
-  | .error r => .blockedNoAccess (refusalMessage r)
-
-/-- Decode a broker `POST /v1/github/mint` JSON response, failing closed on any invalid or
-out-of-bounds payload. -/
-def decodeMintResponse (expected : LandToken) (raw : String) :
-    Except LandAuthRefusal IssuedToken := do
-  let j ← match Json.parse raw with
-    | .ok j => .ok j
-    | .error e => .error (.brokerUnavailable s!"invalid JSON response: {e}")
-  let okFlag := (j.getObjValAs? Bool "ok").toOption.getD false
-  if !okFlag then
-    .error (.brokerUnavailable "broker mint response ok != true")
-  else
-    let tok ← match j.getObjValAs? String "token" with
-      | .ok t => if t.isEmpty then .error (.brokerUnavailable "empty token in broker response") else .ok t
-      | .error e => .error (.brokerUnavailable s!"missing token in broker response: {e}")
-    let ttl := (j.getObjValAs? Nat "ttl_seconds").toOption.getD expected.ttlSeconds
-    if ttl == 0 || maxLandingTokenTtlSeconds < ttl then
-      .error (.brokerUnavailable s!"broker returned out-of-bounds ttl_seconds: {ttl}")
-    else
-      let exp := (j.getObjValAs? String "expires_at").toOption.getD ""
-      .ok { token := tok
-            metadata := { expected with ttlSeconds := ttl }
-            expiresAt := exp }
+export LungSpec.LandAuthPort (IssuedToken mintUrl refusalMessage toOutcome decodeMintResponse)
 
 /-- Request a short-lived single-repo landing token from `<brokerEndpoint>/v1/github/mint`
-over `tr`. Enforces `LungSpec.LandAuthPort.mintRequest` before any HTTP call. -/
+over `tr`. Enforces `LungSpec.LandAuthPort.prepareMintCall` before any HTTP call. -/
 def mintWith (tr : Transport) (bearer : String) (cfg : AppConfig) (req : LandTokenRequest)
     (timeoutMs : UInt32 := 15000) : IO (Except LandAuthRefusal IssuedToken) := do
-  match mintRequest cfg req with
+  match prepareMintCall bearer cfg req with
   | .error r => pure (.error r)
-  | .ok expected =>
-    if bearer.trimAscii.toString.isEmpty then
-      pure (.error (.brokerUnavailable "empty broker bearer token"))
-    else
-      let url := mintUrl cfg
-      let hdrs := bearerHeaders bearer
-      let body := (LandTokenRequest.toJson cfg req).compress
-      try
-        let resp ← tr "POST" url hdrs "application/json" body timeoutMs
-        pure (decodeMintResponse expected resp)
-      catch e =>
-        pure (.error (.brokerUnavailable (toString e)))
+  | .ok plan =>
+    try
+      let resp ← tr "POST" plan.url plan.headers "application/json" plan.body timeoutMs
+      pure (decodeMintResponse plan.expected resp)
+    catch e =>
+      pure (.error (.brokerUnavailable (toString e)))
 
 /-- Request a short-lived single-repo landing token over the real HTTP/TLS substrate (`Lung.httpRequest`). -/
 def mint (bearer : String) (cfg : AppConfig) (req : LandTokenRequest)

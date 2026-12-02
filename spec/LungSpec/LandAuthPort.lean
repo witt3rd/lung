@@ -149,10 +149,53 @@ def mintRequest (cfg : AppConfig) (req : LandTokenRequest) : Except LandAuthRefu
             botIdentity := validCfg.botIdentity
             runId       := req.runId }
 
+/-- Minted short-lived landing token together with its validated `LandToken` metadata. -/
+structure IssuedToken where
+  token     : String
+  metadata  : LandToken
+  expiresAt : String := ""
+  deriving DecidableEq
+
+instance : Repr IssuedToken where
+  reprPrec t _ :=
+    s!"IssuedToken(repo={t.metadata.repo}, ttl={t.metadata.ttlSeconds}, expiresAt={t.expiresAt}, token=<redacted>)"
+
 /-- Map a `LandAuthOutcome` to an infrastructure block kind (`"noAccess"` on refusal/unreachable). -/
 def brokerBlockKind : LandAuthOutcome → Option String
   | .granted _ => none
   | .blockedNoAccess _ => some "noAccess"
+
+/-- Trim leading/trailing whitespace and trailing `/` characters from an endpoint URL. -/
+def trimSlash (s : String) : String :=
+  let rec strip (cs : List Char) : List Char :=
+    match cs with
+    | '/' :: rest => strip rest
+    | other => other
+  String.ofList (strip s.trimAscii.toString.toList.reverse).reverse
+
+/-- Broker endpoint URL for `POST /v1/github/mint`. -/
+def mintUrl (cfg : AppConfig) : String :=
+  s!"{trimSlash cfg.brokerEndpoint}/v1/github/mint"
+
+/-- Authorization header for the credential broker bearer token. -/
+def bearerHeaders (bearer : String) : String :=
+  s!"Authorization: Bearer {bearer.trimAscii.toString}"
+
+/-- Human-readable refusal description (never embeds any secret value). -/
+def refusalMessage : LandAuthRefusal → String
+  | .workerPhaseForbidden => "worker phase is forbidden from minting landing tokens"
+  | .inlinePemForbidden => "inline PEM or token literal is forbidden in pemSecretRef"
+  | .emptyField f => s!"empty required field: {f}"
+  | .zeroTtl => "ttlSeconds must be positive"
+  | .ttlExceedsLimit req maxAllowed => s!"ttlSeconds {req} exceeds limit {maxAllowed}"
+  | .invalidPermissions => "landing token requires contentsRW=true, metadataRO=true, extraScopes=[]"
+  | .multiRepoForbidden => "landing token must be scoped to a single repository"
+  | .brokerUnavailable detail => s!"credential broker unavailable: {detail}"
+
+/-- Map a mint result to `LandAuthOutcome`. -/
+def toOutcome : Except LandAuthRefusal IssuedToken → LandAuthOutcome
+  | .ok issued => .granted issued.metadata
+  | .error r => .blockedNoAccess (refusalMessage r)
 
 /-- Encode a `LandTokenRequest` as JSON for the credential broker HTTP port. -/
 def LandTokenRequest.toJson (cfg : AppConfig) (req : LandTokenRequest) : Json :=
@@ -166,6 +209,51 @@ def LandTokenRequest.toJson (cfg : AppConfig) (req : LandTokenRequest) : Json :=
     , ("permissions", Json.mkObj
         [ ("contents", Json.str (if req.contentsRW then "write" else "none"))
         , ("metadata", Json.str (if req.metadataRO then "read" else "none")) ]) ]
+
+/-- Pre-flight validated broker HTTP call plan (contains no raw PEMs; bearer checked non-empty). -/
+structure MintCallPlan where
+  expected : LandToken
+  url      : String
+  headers  : String
+  body     : String
+  deriving DecidableEq, Repr
+
+/-- Pure pre-flight validation and request construction for `POST /v1/github/mint`.
+Refuses `.worker` phase, inline secrets, invalid TTL/scopes, and empty bearer tokens
+before any HTTP transport call is made. -/
+def prepareMintCall (bearer : String) (cfg : AppConfig) (req : LandTokenRequest) :
+    Except LandAuthRefusal MintCallPlan := do
+  let expected ← mintRequest cfg req
+  if bearer.trimAscii.toString.isEmpty then
+    .error (.brokerUnavailable "empty broker bearer token")
+  else
+    .ok { expected := expected
+          url      := mintUrl cfg
+          headers  := bearerHeaders bearer
+          body     := (LandTokenRequest.toJson cfg req).compress }
+
+/-- Decode a broker `POST /v1/github/mint` JSON response, failing closed on any invalid or
+out-of-bounds payload. -/
+def decodeMintResponse (expected : LandToken) (raw : String) :
+    Except LandAuthRefusal IssuedToken := do
+  let j ← match Json.parse raw with
+    | .ok j => .ok j
+    | .error e => .error (.brokerUnavailable s!"invalid JSON response: {e}")
+  let okFlag := (j.getObjValAs? Bool "ok").toOption.getD false
+  if !okFlag then
+    .error (.brokerUnavailable "broker mint response ok != true")
+  else
+    let tok ← match j.getObjValAs? String "token" with
+      | .ok t => if t.isEmpty then .error (.brokerUnavailable "empty token in broker response") else .ok t
+      | .error e => .error (.brokerUnavailable s!"missing token in broker response: {e}")
+    let ttl := (j.getObjValAs? Nat "ttl_seconds").toOption.getD expected.ttlSeconds
+    if ttl == 0 || maxLandingTokenTtlSeconds < ttl then
+      .error (.brokerUnavailable s!"broker returned out-of-bounds ttl_seconds: {ttl}")
+    else
+      let exp := (j.getObjValAs? String "expires_at").toOption.getD ""
+      .ok { token := tok
+            metadata := { expected with ttlSeconds := ttl }
+            expiresAt := exp }
 
 /-! ## Theorems -/
 
@@ -264,6 +352,92 @@ theorem narrow_permissions_required (cfg : AppConfig) (req : LandTokenRequest)
 theorem broker_unreachable_noAccess (detail : String) :
     brokerBlockKind (.blockedNoAccess detail) = some "noAccess" := rfl
 
+/-- **Pre-flight bearer fail-closed**: an empty or whitespace-only bearer token is always
+refused by `prepareMintCall` (either by `mintRequest` or with `.brokerUnavailable`). -/
+theorem prepareMintCall_empty_bearer (bearer : String) (cfg : AppConfig) (req : LandTokenRequest)
+    (hb : bearer.trimAscii.isEmpty = true) :
+    ∃ e, prepareMintCall bearer cfg req = .error e := by
+  unfold prepareMintCall
+  cases hm : mintRequest cfg req with
+  | error e => exact ⟨e, by simp [bind, Except.bind]⟩
+  | ok tok => exact ⟨.brokerUnavailable "empty broker bearer token", by simp [hb, bind, Except.bind]⟩
+
+/-- **Pre-flight URL & expected-token invariant**: when `prepareMintCall` succeeds, the
+resulting `MintCallPlan` uses `mintUrl cfg`, `bearerHeaders bearer`, and a valid `expected`
+token with `0 < expected.ttlSeconds ≤ 600`. -/
+theorem prepareMintCall_ok_inv (bearer : String) (cfg : AppConfig) (req : LandTokenRequest)
+    (plan : MintCallPlan) (h : prepareMintCall bearer cfg req = .ok plan) :
+    plan.url = mintUrl cfg ∧
+    plan.headers = bearerHeaders bearer ∧
+    plan.body = (LandTokenRequest.toJson cfg req).compress ∧
+    0 < plan.expected.ttlSeconds ∧
+    plan.expected.ttlSeconds ≤ maxLandingTokenTtlSeconds := by
+  unfold prepareMintCall at h
+  cases hm : mintRequest cfg req with
+  | error e => simp [hm, bind, Except.bind] at h
+  | ok tok =>
+    simp only [hm, bind, Except.bind] at h
+    split at h
+    · cases h
+    · cases h
+      obtain ⟨hpos, hle⟩ := ttl_bounded_600 cfg req tok hm
+      exact ⟨rfl, rfl, rfl, hpos, hle⟩
+
+/-- **Decode fail-closed & TTL invariant**: every `IssuedToken` returned by `decodeMintResponse`
+has a non-empty token string, `0 < metadata.ttlSeconds ≤ 600`, and preserves `expected.repo`. -/
+theorem decodeMintResponse_ok_inv (expected : LandToken) (raw : String) (issued : IssuedToken)
+    (h : decodeMintResponse expected raw = .ok issued) :
+    !issued.token.isEmpty = true ∧
+    0 < issued.metadata.ttlSeconds ∧
+    issued.metadata.ttlSeconds ≤ maxLandingTokenTtlSeconds ∧
+    issued.metadata.repo = expected.repo := by
+  unfold decodeMintResponse at h
+  cases hp : Json.parse raw with
+  | error e => simp [hp, bind, Except.bind] at h
+  | ok j =>
+    simp only [hp, bind, Except.bind] at h
+    cases hok : !(j.getObjValAs? Bool "ok").toOption.getD false with
+    | true => simp [hok] at h
+    | false =>
+      simp only [hok] at h
+      cases htok : j.getObjValAs? String "token" with
+      | error e => simp [htok] at h
+      | ok t =>
+        simp only [htok] at h
+        cases hte : t.isEmpty with
+        | true => simp [hte] at h
+        | false =>
+          simp only [hte] at h
+          cases httl : ((j.getObjValAs? Nat "ttl_seconds").toOption.getD expected.ttlSeconds == 0 ||
+              decide (maxLandingTokenTtlSeconds <
+                (j.getObjValAs? Nat "ttl_seconds").toOption.getD expected.ttlSeconds)) with
+          | true => simp [httl] at h
+          | false =>
+            simp only [httl] at h
+            cases h
+            simp only [Bool.or_eq_false_iff, decide_eq_false_iff_not] at httl
+            have hnz : (j.getObjValAs? Nat "ttl_seconds").toOption.getD expected.ttlSeconds ≠ 0 := by
+              intro hz; simp [hz] at httl
+            have hpos : 0 < ((j.getObjValAs? Nat "ttl_seconds").toOption.getD expected.ttlSeconds) :=
+              Nat.pos_of_ne_zero hnz
+            have hle : (j.getObjValAs? Nat "ttl_seconds").toOption.getD expected.ttlSeconds ≤
+                maxLandingTokenTtlSeconds := Nat.le_of_not_lt httl.2
+            exact ⟨by simp [hte], hpos, hle, rfl⟩
+
+/-- **`toOutcome` error maps to `"noAccess"`**: any refusal turned into an outcome via
+`toOutcome` carries `refusalMessage r` and maps to `brokerBlockKind = some "noAccess"`. -/
+theorem toOutcome_error_noAccess (r : LandAuthRefusal) :
+    toOutcome (.error r) = .blockedNoAccess (refusalMessage r) ∧
+    brokerBlockKind (toOutcome (.error r)) = some "noAccess" := ⟨rfl, rfl⟩
+
+/-- **`mintUrl` ends with `/v1/github/mint` and uses `trimSlash`**. -/
+theorem mintUrl_suffix (cfg : AppConfig) :
+    mintUrl cfg = s!"{trimSlash cfg.brokerEndpoint}/v1/github/mint" := rfl
+
+/-- **`trimSlash` strips trailing slashes via `trimSlash.strip`**. -/
+theorem trimSlash_strip_slash (cs : List Char) :
+    trimSlash.strip ('/' :: cs) = trimSlash.strip cs := rfl
+
 /-! ## Non-vacuity witnesses -/
 
 private def sampleConfig : AppConfig :=
@@ -324,5 +498,22 @@ example :
 -- Witness: broker unavailability maps to "noAccess".
 example :
     brokerBlockKind (.blockedNoAccess "timeout") = some "noAccess" := rfl
+
+-- Witness: empty bearer is refused by prepareMintCall (via theorem).
+example (b : String) (hb : b.trimAscii.isEmpty = true) :
+    ∃ e, prepareMintCall b sampleConfig sampleLanderReq = .error e :=
+  prepareMintCall_empty_bearer b sampleConfig sampleLanderReq hb
+
+-- Witness: mintRequest succeeds on valid config & lander request (non-vacuity for prepareMintCall_ok_inv).
+example :
+    (mintRequest sampleConfig sampleLanderReq).isOk = true := by decide +kernel
+
+-- Witness: toOutcome maps refusal to blockedNoAccess "noAccess".
+example :
+    brokerBlockKind (toOutcome (.error .workerPhaseForbidden)) = some "noAccess" := rfl
+
+-- Witness: refusalMessage produces non-empty text for workerPhaseForbidden.
+example :
+    refusalMessage .workerPhaseForbidden = "worker phase is forbidden from minting landing tokens" := rfl
 
 end LungSpec.LandAuthPort
