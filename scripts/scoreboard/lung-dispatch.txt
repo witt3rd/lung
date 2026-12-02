@@ -10,4 +10,5 @@
 # Re-banked on purpose (telemetry emitter wiring, behind the host profile key `telemetry`): +270 nodes, `DispatchRun.observe` (it tells each event the run machine took to the caller, answers unchanged: a port wrapper that decides nothing) and the optional `onEvent` argument; the spool itself is not linked into lung-dispatch.
 # Re-banked down (I-03): unspecified mass 17658 -> 17382 (-276 nodes, deciding 0, specified share 85.26%); exe-bytes 3703576 -> 3757784 (+54208 bytes from new LungSpec module initialisers linked since 37eee95a).
 # Re-banked down (I-03): unspecified mass 17382 -> 16755 (-627 nodes, deciding 0, specified share 85.86%); exe-bytes floor kept at 3757784 (current build is 3760728, not regressed here).
-lung-dispatch 16755 0 3757784
+# Re-banked down (I-03): unspecified mass 16755 -> 14936 (-1819 nodes, deciding 0, specified share 87.47%); exe-bytes floor kept at 3757784 (current build is 3784600, not regressed here).
+lung-dispatch 14936 0 3757784
