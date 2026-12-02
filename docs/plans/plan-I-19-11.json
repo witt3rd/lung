@@ -1,0 +1,37 @@
+{
+  "initiative_id": "585392d4-3e27-4562-8eee-62faa4425f54",
+  "initiative_slug": "I-19",
+  "assessment": {
+    "current_state": "Waves I-19-8, I-19-9, and I-19-10 are all landed on main: (1) scratch cleanup under the host profile's `tmp` root (`scratch_grace_s`) is wired end-to-end (`LungSpec.ScratchSweep`, `Lung.ScratchSweepPort`, `impl/Lung/ServeMain.lean`, `scripts/test_serve.sh`, `docs/pool-hosts.md`, `docs/fleet-operations.md`), with I-03 also removing `ScratchSweepPort` deciding glue (`3b64209`); and (2) for converting the blocked-digest timer to a typed `pgmq` inbox message, `LungSpec.BlockedDigestWake`, `Lung.BlockedDigestPort`, `LungSpec.BlockedDigestSteward`, `scripts/test_blocked_digest_port.sh`, and `docs/pool-hosts.md` are all landed on main. Two final wiring/deletion gaps remain to complete I-19: (a) `BlockedDigestSteward` and `BlockedDigestPort.runWake` are still unwired from `spec/LungSpec/StewardRun.lean` and `impl/Lung/Steward.lean`; and (b) the legacy host-local `lung-queue blocks CURSORFILE` timer path (`BlockDigest`, `BlocksProgram`, `blocksPorts`, `blocksWith`, `blocks`, `saveCursor`) is still present in `spec/LungSpec/QueueCli.lean`, `impl/Lung/PoolQueue.lean`, and `impl/Lung/PoolQueueCheck.lean` (note `PoolQueue.lean` and `QueueCli.lean` are also targeted by I-06 `i06-charters-cli-wire`, and `StewardRun.lean`/`Steward.lean` by I-07 `i07-wire-red-main`).",
+    "rationale": "Per AGENTS.md (spec-first, branch-by-abstraction with no feature flags per decision 0081, all state in Postgres/pgmq per decision 0080, and zero deciding glue in `impl/`), the final I-19 cutover requires wiring `BlockedDigestSteward` + `BlockedDigestPort.runWake` into `StewardRun.lean` + `Steward.lean` (with an offline process-boundary test `scripts/test_blocked_digest_steward.sh`) and deleting the legacy `lung-queue blocks CURSORFILE` timer path in `QueueCli.lean` + `PoolQueue.lean` + `PoolQueueCheck.lean` + `docs/pool-hosts.md` once the active I-06 (`PoolQueue.lean`, `QueueCli.lean`) and I-07 (`StewardRun.lean`, `Steward.lean`) waves clear those files. We serialize this wave cleanly into two small (~150-line), file-disjoint items: (1) `i19-wire-steward-blocked-digest`: wire `LungSpec.BlockedDigestSteward` (`decodeBlockedDigestWake`, `wakeForSafe`, `handleBlockedDigestWake`) and `Lung.BlockedDigestPort.runWake` into `spec/LungSpec/StewardRun.lean` and `impl/Lung/Steward.lean`, and add an offline fake-`psql` process-boundary test `scripts/test_blocked_digest_steward.sh` verifying `blocked_digest_wake` handling, idempotency, and non-looping without touching `PoolQueue.lean`; and (2) `i19-delete-legacy-blocks-cursorfile` (depending on `i19-wire-steward-blocked-digest` so the replacement is live before deletion per decision 0081): delete the legacy `lung-queue blocks CURSORFILE` command and `CURSORFILE` helpers from `spec/LungSpec/QueueCli.lean`, `impl/Lung/PoolQueue.lean`, `impl/Lung/PoolQueueCheck.lean`, and the deprecated legacy paragraph in `docs/pool-hosts.md`.",
+    "priorities": "P0: (1) `i19-wire-steward-blocked-digest` (wire `BlockedDigestSteward` + `BlockedDigestPort.runWake` into `StewardRun.lean` and `impl/Lung/Steward.lean`, with offline boundary test `scripts/test_blocked_digest_steward.sh`); (2) `i19-delete-legacy-blocks-cursorfile` (depends on `i19-wire-steward-blocked-digest`; delete legacy `lung-queue blocks CURSORFILE` from `QueueCli.lean`, `PoolQueue.lean`, `PoolQueueCheck.lean`, and `docs/pool-hosts.md`).",
+    "risks": "Worker sandboxes are offline and cannot connect to live Postgres or production hosts; both items are verified offline via `lake build`, `lung-check`, `ClosureGate` (0 deciding glue in `Lung.Steward` and `Lung.PoolQueue`), and fake-`psql` boundary tests (`scripts/test_blocked_digest_steward.sh`, `scripts/test_blocked_digest_port.sh`). Because `StewardRun.lean`/`Steward.lean` (I-07) and `QueueCli.lean`/`PoolQueue.lean` (I-06) have active items in adjacent waves, `i19-wire-steward-blocked-digest` and `i19-delete-legacy-blocks-cursorfile` are strictly serialized (`deps` chain) and kept file-disjoint from each other and from `ServeMain.lean`, `BlockedDigestPort.lean`, `lakefile.lean`, and `.land/areas.json`."
+  },
+  "items": [
+    {
+      "slug": "i19-wire-steward-blocked-digest",
+      "title": "Housekeeping (I-19): wire BlockedDigestSteward and BlockedDigestPort.runWake into StewardRun.lean, impl/Lung/Steward.lean, and scripts/test_blocked_digest_steward.sh",
+      "files": [
+        "spec/LungSpec/StewardRun.lean",
+        "impl/Lung/Steward.lean",
+        "scripts/test_blocked_digest_steward.sh"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i19-delete-legacy-blocks-cursorfile",
+      "title": "Housekeeping (I-19): delete legacy lung-queue blocks CURSORFILE timer path from QueueCli.lean, PoolQueue.lean, PoolQueueCheck.lean, and docs/pool-hosts.md",
+      "files": [
+        "spec/LungSpec/QueueCli.lean",
+        "impl/Lung/PoolQueue.lean",
+        "impl/Lung/PoolQueueCheck.lean",
+        "docs/pool-hosts.md"
+      ],
+      "deps": [
+        "i19-wire-steward-blocked-digest"
+      ],
+      "priority": 1
+    }
+  ]
+}
