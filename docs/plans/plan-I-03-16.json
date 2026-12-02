@@ -1,0 +1,71 @@
+{
+  "initiative_id": "64e3d2f6-51b9-4263-880b-0726c9aa12e9",
+  "initiative_slug": "I-03",
+  "assessment": {
+    "current_state": "All 5 items from plan-I-03-14.json (Dispatch scoreboard bank, DispatchRun inline finishBody extraction, SinkClickHouse insertUrl extraction, OrchestrateMain pure helper extraction, and OrchestrateJudge wireQuestions extraction) have landed on main. Current offline ClosureGate measurements across all 11 binaries show: (1) trust ledger is at 0 gaps (44 entries, 131 required items covered); (2) 9 of 11 binaries are at 0 deciding mass: lung-agent (67360 unspec, 83.40%), lung-orchestrate (12121 unspec down from floor 12198, 90.70%), lung-dispatch (16755, 85.86%), lung-work (27805, 85.79%), lung-serve (35243, 83.78%), lung-protected (1201, 90.06%), lung-judge-report (2598, 93.93%), lung-telemetry (3395, 95.61%), and skeleton (2365, 56.58%); (3) only 2 binaries still carry deciding glue: lung-queue has 1597 deciding mass (1 def: PoolQueue.probeDoctorDockerImages in impl/Lung/PoolQueue.lean) and lung-steward has 3848 deciding mass (1 def: Steward.ports in impl/Lung/Steward.lean); (4) lung-orchestrate's unspecified mass improved (12198 -> 12121) and is ready to bank in scripts/scoreboard/lung-orchestrate.txt; and (5) land-lean ledger reports 30 proved, 35 partial, 8 open, 8 limit of 81 claims (77 of 242 cited theorems unreached, 13 demoted).",
+    "rationale": "With 9 of 11 binaries at 0 deciding mass and trust-ledger gaps at 0, the highest-leverage offline G2 work for I-03 is: (1) eliminating the last two deciding-glue definitions in the entire repository\u2014PoolQueue.probeDoctorDockerImages (1597 deciding nodes in lung-queue, moving the pure PGIMAGE path/docker-inspect/pull assembly into LungSpec.Doctor) and Steward.ports (3848 deciding nodes in lung-steward, moving the pure SQL query builders and writeAsk/recordDeliverable variable-list construction into LungSpec.StewardRun)\u2014noting that neither PoolQueue.lean nor Steward.lean is touched by the latest landed waves of I-06 (plan-I-06-1), I-07 (plan-I-07-1), I-09 (plan-I-09-2), or I-19 (plan-I-19-12); (2) banking lung-orchestrate's improved unspecified-mass floor (12198 -> 12121) in scripts/scoreboard/lung-orchestrate.txt; and (3) extracting pure helpers from unverified modules disjoint from active waves: impl/Lung/BlockedDigestPort.lean (2855 unverified nodes in lung-steward: cursor JSON decode, vars/SQL builders, and RunResult formatting -> LungSpec.BlockedDigestWake) and impl/Lung/JudgeReportMain.lean (2598 unverified nodes in lung-judge-report: linesJson, evalGateJson, and output merge -> LungSpec.JudgeShadowGate), plus impl/Lung/TelemetryShip.lean (2206 unverified nodes in lung-telemetry: cursor read/write/postToSinks pure helpers -> LungSpec.TelemetryShip).",
+    "priorities": "P0: (1) i03-pool-queue-zero-deciding (move PoolQueue.probeDoctorDockerImages pure PGIMAGE/docker-probe logic into LungSpec.Doctor, bringing lung-queue 1597 -> 0 deciding); (2) i03-steward-ports-zero-deciding (move Steward.ports SQL query strings and writeAsk/recordDeliverable variable construction into LungSpec.StewardRun, bringing lung-steward 3848 -> 0 deciding); (3) i03-orchestrate-scoreboard-bank (verify ClosureGate and bank lung-orchestrate 12198 -> 12121 in scripts/scoreboard/lung-orchestrate.txt). P1: (4) i03-blocked-digest-port-spec-extract (extract BlockedDigestPort cursor decode and SQL/vars builders into LungSpec.BlockedDigestWake, shrinking 2855 unverified nodes in lung-steward); (5) i03-judge-report-main-spec-extract (extract JudgeReportMain linesJson and evalGateJson into LungSpec.JudgeShadowGate, shrinking 2598 unverified nodes in lung-judge-report); (6) i03-telemetry-ship-spec-extract (extract TelemetryShip pure batch/cursor helpers into LungSpec.TelemetryShip, shrinking 2206 unverified nodes in lung-telemetry).",
+    "risks": "Worker sandboxes are offline and cannot connect to Postgres, so all 6 items are offline-verifiable via `lake env lean --run scripts/ClosureGate.lean --module ... --entry ... --show DECIDING`, `lake build`, and `scripts/tier1.sh`. Because Doctor.lean is also touched by I-09 (i09-doctor-0014-sync) and BlockedDigestPort.lean is recently touched by I-19 (landed), items are file-disjoint within this wave and avoid CoreMain.lean, Roles.lean, WorkLaunch.lean, WorkEnv.lean, WorkMain.lean, ServeMain.lean, DispatchTick.lean, DispatchRun.lean, DispatchHost.lean, DispatchRunCli.lean, lakefile.lean, .land/areas.json, and substrate/http.c. Moving SQL/JSON builders into LungSpec can slightly increase compiled binary size (exe-bytes) via new initializers; workers should report ClosureGate deciding/unspecified numbers and preserve scoreboard floors."
+  },
+  "items": [
+    {
+      "slug": "i03-pool-queue-zero-deciding",
+      "title": "Scores (I-03): move PoolQueue.probeDoctorDockerImages pure PGIMAGE/docker-probe logic into LungSpec.Doctor (lung-queue 1597 -> 0 deciding)",
+      "files": [
+        "spec/LungSpec/Doctor.lean",
+        "impl/Lung/PoolQueue.lean"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i03-steward-ports-zero-deciding",
+      "title": "Scores (I-03): move Steward.ports SQL builders and writeAsk/recordDeliverable var construction into LungSpec.StewardRun (lung-steward 3848 -> 0 deciding)",
+      "files": [
+        "spec/LungSpec/StewardRun.lean",
+        "impl/Lung/Steward.lean"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i03-orchestrate-scoreboard-bank",
+      "title": "Scores (I-03): verify ClosureGate and bank improved unspecified-mass floor (12198 -> 12121) in scripts/scoreboard/lung-orchestrate.txt",
+      "files": [
+        "scripts/scoreboard/lung-orchestrate.txt"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i03-blocked-digest-port-spec-extract",
+      "title": "Scores (I-03): move BlockedDigestPort cursor decode and SQL/vars builders into LungSpec.BlockedDigestWake (shrink 2855 unverified nodes in lung-steward)",
+      "files": [
+        "spec/LungSpec/BlockedDigestWake.lean",
+        "impl/Lung/BlockedDigestPort.lean"
+      ],
+      "deps": [],
+      "priority": 1
+    },
+    {
+      "slug": "i03-judge-report-main-spec-extract",
+      "title": "Scores (I-03): move JudgeReportMain linesJson and evalGateJson into LungSpec.JudgeShadowGate (shrink 2598 unverified nodes in lung-judge-report)",
+      "files": [
+        "spec/LungSpec/JudgeShadowGate.lean",
+        "impl/Lung/JudgeReportMain.lean"
+      ],
+      "deps": [],
+      "priority": 1
+    },
+    {
+      "slug": "i03-telemetry-ship-spec-extract",
+      "title": "Scores (I-03): move TelemetryShip pure cursor/sink helpers into LungSpec.TelemetryShip (shrink 2206 unverified nodes in lung-telemetry)",
+      "files": [
+        "spec/LungSpec/TelemetryShip.lean",
+        "impl/Lung/TelemetryShip.lean"
+      ],
+      "deps": [],
+      "priority": 1
+    }
+  ]
+}
