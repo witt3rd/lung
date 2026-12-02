@@ -1,0 +1,43 @@
+{
+  "initiative_id": "585392d4-3e27-4562-8eee-62faa4425f54",
+  "initiative_slug": "I-19",
+  "assessment": {
+    "current_state": "All three items from plan-I-19-8.json have landed on main: unwired spec/LungSpec/ScratchSweep.lean (d3a4f45), unwired spec/LungSpec/BlockedDigestWake.lean (a461bbe), and thin I/O port impl/Lung/ScratchSweepPort.lean (9b9918a). Two concrete wiring/migration steps remain for I-19: (1) impl/Lung/ServeMain.lean still only runs LungSpec.ScopeSweep (systemd scopes) and does not yet invoke Lung.ScratchSweepPort.sweepWith to clean stale scratch directories/clones under the host profile's `tmp` root (e.g. `/var/tmp` / `lung-tier1.*`, `lung-run.*`, `lung-instr-*`, `lung-ledger-*`, `trust-keys.*`, `tier1-clean.*`, `tmp.*`), nor is `scratch_grace_s` exercised in `scripts/test_serve.sh` or documented in `docs/pool-hosts.md`; and (2) `LungSpec.BlockedDigestWake` is still unwired: there is no `impl/Lung/BlockedDigestPort.lean` (or `BlocksProgram` / `StewardRun` wiring) to read/advance the `(at_us, msg_id)` cursor in Postgres and emit a typed `blocked_digest_wake` `pgmq` inbox message instead of invoking `lung-queue blocks` as a host-local timer with `CURSORFILE` and `--alert CMD`. Note that `impl/Lung/PoolQueue.lean` / `spec/LungSpec/QueueCli.lean` (I-06 `i06-charters-cli-wire`) and `spec/LungSpec/StewardRun.lean` / `impl/Lung/Steward.lean` (I-07 `i07-wire-red-main`) are currently owned by active waves.",
+    "rationale": "Per AGENTS.md (spec-first, branch-by-abstraction with no feature flags per decision 0081, generic/open-source with no machine or host names, no hardcoded numeric caps per docs/limits.md, and all state in Postgres/pgmq per decision 0080), we factor the next wave into three small (~150-line), file-disjoint, offline-verifiable items that avoid all files owned by active waves in I-03, I-04, I-06 (`PoolQueue.lean`, `QueueCli.lean`), I-07 (`StewardRun.lean`, `Steward.lean`), I-09, I-10, I-11, I-12, and I-13: (1) `i19-wire-serve-scratch-sweep`: wire `Lung.ScratchSweepPort.sweepWith` into `impl/Lung/ServeMain.lean` (calling it in `serve` alongside `sweep`, with zero deciding glue added to `ServeMain.lean`) and add offline process-boundary tests in `scripts/test_serve.sh` covering missing `scratch_grace_s` refusal, stale scratch removal, and keeping live/claimed/young/symlink/foreign entries; (2) `i19-docs-scratch-grace`: document the `scratch_grace_s` host profile key (required when sweeping `tmp`, absent = off with refusal, no default) in `docs/pool-hosts.md` and `docs/fleet-operations.md`; and (3) `i19-blocked-digest-port`: add thin Postgres/pgmq I/O port `impl/Lung/BlockedDigestPort.lean` over `LungSpec.BlockedDigestWake` and `Lung.PoolQueue.Conn` (disjoint from `PoolQueue.lean`, `StewardRun.lean`, and `Steward.lean`) that reads `lung.outcomes` + `lung.snapshot` + `lung.steward_cursors`, runs `BlockedDigestWake.planWake`, and atomically enqueues `blocked_digest_wake` (`BlockedDigestWake.encodeWake`) to the target inbox via `pgmq.send` while advancing `lung.steward_cursors`. Wiring `BlockedDigestPort` into `StewardRun.lean` / `PoolQueue.lean` (and deleting the legacy `CURSORFILE`/timer habit in the same commit per decision 0081) will follow once I-06 (`PoolQueue.lean`) and I-07 (`StewardRun.lean`, `Steward.lean`) finish their active waves.",
+    "priorities": "P0: (1) `i19-wire-serve-scratch-sweep` (wire `ScratchSweepPort.sweepWith` into `impl/Lung/ServeMain.lean` + offline boundary coverage in `scripts/test_serve.sh`); (2) `i19-blocked-digest-port` (add thin Postgres/pgmq I/O port `impl/Lung/BlockedDigestPort.lean` over `LungSpec.BlockedDigestWake`). P1: (3) `i19-docs-scratch-grace` (document `scratch_grace_s` in `docs/pool-hosts.md` and `docs/fleet-operations.md`).",
+    "risks": "Worker sandboxes are offline and cannot connect to Postgres, systemd, or `/var/tmp` on production hosts. `i19-wire-serve-scratch-sweep` is verified offline via `lake build lung-serve`, `ClosureGate.lean --module Lung.ServeMain --entry Lung.ServeMain.serve --show DECIDING` (must remain 0 deciding), and `scripts/test_serve.sh` (using a fake `psql` and temporary `$T/scratch-tmp` root). Keeping `impl/Lung/BlockedDigestPort.lean` separate from `PoolQueue.lean`, `QueueCli.lean`, `StewardRun.lean`, and `Steward.lean` avoids all merge conflicts with active I-06 and I-07 items."
+  },
+  "items": [
+    {
+      "slug": "i19-wire-serve-scratch-sweep",
+      "title": "Housekeeping (I-19): wire Lung.ScratchSweepPort.sweepWith into impl/Lung/ServeMain.lean and add scratch_grace_s coverage to scripts/test_serve.sh",
+      "files": [
+        "impl/Lung/ServeMain.lean",
+        "scripts/test_serve.sh"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i19-blocked-digest-port",
+      "title": "Housekeeping (I-19): add thin Postgres/pgmq I/O port impl/Lung/BlockedDigestPort.lean executing LungSpec.BlockedDigestWake",
+      "files": [
+        "impl/Lung/BlockedDigestPort.lean"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i19-docs-scratch-grace",
+      "title": "Housekeeping (I-19): document host profile key scratch_grace_s in docs/pool-hosts.md and docs/fleet-operations.md",
+      "files": [
+        "docs/pool-hosts.md",
+        "docs/fleet-operations.md"
+      ],
+      "deps": [
+        "i19-wire-serve-scratch-sweep"
+      ],
+      "priority": 1
+    }
+  ]
+}
