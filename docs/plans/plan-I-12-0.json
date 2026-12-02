@@ -1,0 +1,89 @@
+{
+  "initiative_id": "c1607982-42d7-4395-8bc3-de3937f56e26",
+  "initiative_slug": "I-12",
+  "assessment": {
+    "current_state": "Memory integration foundation (MemoryWire, MemoryRun, MemoryBanks, MemoryBlock, MemoryPlan, MemoryPort, MemoryRetain with S0 postText, MemoryTools, MemoryWiring, impl/Lung/Memory.lean) plus S1 (unwired spec/LungSpec/MemoryObs.lean) and S2 (TelemetryEvent.Kind.memoryCall + TelemetryOtlp) are landed on main, with memory OFF everywhere (no host profile carries a memory object). Design documents (decision 0076-memory-is-judged-and-reflective.md with admission test + per-note recall accounting, docs/studies/memory-integration/redesign.md, docs/memory-rollout.md, docs/studies/memory/dreaming-and-hierarchy.md) and skills in .agents/skills/ are landed, with NO seeds per owner decision. However, NONE of the judged-recall and reflective-retain Lean specifications exist yet in spec/LungSpec/: MemoryNote.lean, MemoryRecallJudge.lean, MemoryMeasure.lean, MemoryRoute.lean, MemoryReflect.lean, MemoryStage.lean, and MemoryPromote.lean are all absent on main.",
+    "rationale": "Per AGENTS.md (spec-first, branch-by-abstraction, no feature flags per decision 0081) and docs/studies/memory-integration/redesign.md \u00a75 & \u00a78, the next offline, file-disjoint (~150-line) wave lands the seven proved, unwired LungSpec modules for judged recall and reflective retain with staging: (1) MemoryNote (Evidence, EvidenceRef, Kind = Fact | Observation | Preference, Decay, non-empty appliesWhen/targetRole/doDifferently, Note.render/decode round-trip, ofRaw? evidence resolution, state_not_storable); (2) MemoryRecallJudge (RecallTask, taskOf, 2*N noul questions, Judge.decide2 fail-closed truth table, inject_iff, injected_sublist, no_judge_no_injection, empty_no_event, record_injected_eq, thresholdsOfProfile); (3) MemoryMeasure (recall precision Tally over memory.recall_judged + memory.helped plus per-note NoteTally {considered, recalled, used, failedAfterInject} and evidence-gated reviewTrigger over owner-configured floors without calendar timers); (4) MemoryRoute (per-note truth table verdict with admission-test clauses hasCueAndDiff/notIndexed/rightKind, choice reader routeOf with tie_goes_narrower, drops_on_failed, secret_yes_drops, private_never_class, verdict_ignores_proposed_bank, preference_only_identity); (5) MemoryReflect (SessionFacts excluding raw tool output and reasoning, factsJson_keys, fail-closed decodeCandidates, candidates_resolve, reflect_after_outcome, replay_never_reflects); (6) MemoryStage (staging bank naming <stage_prefix><target>, stage_disjoint, staged_never_recalled, acts_post_iff_write, write-ahead intent/post/terminal order law); and (7) MemoryPromote (reviewer second-look truth table promote/hold/reject/defer, contradicts_never_promotes, owner_mode_never_auto, promote_bank_is_routed, and typed revoked list with revoked_not_candidate). Keeping each module in its own new spec/LungSpec/*.lean file avoids touching lakefile.lean (LungSpec globs andSubmodules `LungSpec), .land/areas.json (serialized under I-04), or any impl/ files (CoreMain.lean, Memory.lean, Roles.lean, StewardRun.lean, PoolQueue.lean), preventing all collisions with active initiatives while building the complete verified spec foundation before wiring.",
+    "priorities": "P0 (Judged Recall + Accounting specs, slices 11-12): (1) i12-memory-note-spec (LungSpec.MemoryNote, foundational for both recall/reflect and route); (2) i12-memory-recall-judge-spec (LungSpec.MemoryRecallJudge, judged recall truth table + non-injection on empty/failed); (3) i12-memory-measure-spec (LungSpec.MemoryMeasure, recall precision tally + per-note NoteTally & reviewTrigger). P1 (Reflective Retain + Staging + Review specs, slices 14-16 & 18): (4) i12-memory-route-spec (LungSpec.MemoryRoute, depends on MemoryNote); (5) i12-memory-reflect-spec (LungSpec.MemoryReflect, depends on MemoryNote + MemoryRecallJudge); (6) i12-memory-stage-spec (LungSpec.MemoryStage, depends on MemoryNote + MemoryRoute); (7) i12-memory-promote-spec (LungSpec.MemoryPromote, depends on MemoryNote + MemoryRoute + MemoryStage).",
+    "risks": "Worker sandboxes are offline and cannot connect to Postgres, live Prospecta memory service, or OpenRouter decision models, so this wave stays strictly in unwired spec/LungSpec/*.lean modules (0 sorry, LeanJson.Compat only, no Lean.Data.Json, with non-vacuity witnesses for every conditional theorem). Wiring into impl/Lung/ (CoreMain, Memory, Roles, WorkPlan) and retiring verbatim briefText/outcomeText/reportText + direct memory_retain (decision 0076 \u00a76 / 0081 single-wiring-commit-with-deletion) will follow in the next wave once these 7 unwired specs land, avoiding premature parallel-path flags. Each item creates exactly one new spec/LungSpec/*.lean file, ensuring zero merge conflicts across parallel workers and zero overlap with I-03, I-04, I-06, I-07, I-08, or I-09."
+  },
+  "items": [
+    {
+      "slug": "i12-memory-note-spec",
+      "title": "Memory (I-12 slice 11): add unwired LungSpec.MemoryNote spec with Evidence resolution, Fact/Observation/Preference admission fields, render/decode round-trip, and state_not_storable proofs",
+      "files": [
+        "spec/LungSpec/MemoryNote.lean"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i12-memory-recall-judge-spec",
+      "title": "Memory (I-12 slice 12): add unwired LungSpec.MemoryRecallJudge spec with 2N noul questions, fail-closed Judge.decide2 truth table, empty_no_event, and record_injected_eq proofs",
+      "files": [
+        "spec/LungSpec/MemoryRecallJudge.lean"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i12-memory-measure-spec",
+      "title": "Memory (I-12 slice 12b): add unwired LungSpec.MemoryMeasure spec with recall precision Tally, per-note NoteTally accounting, and evidence-gated reviewTrigger proofs",
+      "files": [
+        "spec/LungSpec/MemoryMeasure.lean"
+      ],
+      "deps": [
+        "i12-memory-recall-judge-spec"
+      ],
+      "priority": 0
+    },
+    {
+      "slug": "i12-memory-route-spec",
+      "title": "Memory (I-12 slice 14): add unwired LungSpec.MemoryRoute spec with admission-test truth table, choice reader routeOf, tie_goes_narrower, and secret/private/preference proofs",
+      "files": [
+        "spec/LungSpec/MemoryRoute.lean"
+      ],
+      "deps": [
+        "i12-memory-note-spec"
+      ],
+      "priority": 1
+    },
+    {
+      "slug": "i12-memory-reflect-spec",
+      "title": "Memory (I-12 slice 15): add unwired LungSpec.MemoryReflect spec with SessionFacts excluding raw tool/reasoning, fail-closed decodeCandidates, and replay_never_reflects proofs",
+      "files": [
+        "spec/LungSpec/MemoryReflect.lean"
+      ],
+      "deps": [
+        "i12-memory-note-spec",
+        "i12-memory-recall-judge-spec"
+      ],
+      "priority": 1
+    },
+    {
+      "slug": "i12-memory-stage-spec",
+      "title": "Memory (I-12 slice 16): add unwired LungSpec.MemoryStage spec with disjoint staging banks, staged_never_recalled, and write-ahead stageActs order-law proofs",
+      "files": [
+        "spec/LungSpec/MemoryStage.lean"
+      ],
+      "deps": [
+        "i12-memory-note-spec",
+        "i12-memory-route-spec"
+      ],
+      "priority": 1
+    },
+    {
+      "slug": "i12-memory-promote-spec",
+      "title": "Memory (I-12 slice 18): add unwired LungSpec.MemoryPromote spec with second-look review truth table, contradicts_never_promotes, owner_mode_never_auto, and revoked_not_candidate proofs",
+      "files": [
+        "spec/LungSpec/MemoryPromote.lean"
+      ],
+      "deps": [
+        "i12-memory-note-spec",
+        "i12-memory-route-spec",
+        "i12-memory-stage-spec"
+      ],
+      "priority": 1
+    }
+  ]
+}
