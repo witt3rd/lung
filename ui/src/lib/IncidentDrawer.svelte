@@ -191,10 +191,23 @@
   );
 
   const activeNarrative = $derived(incidentDetail?.case_narrative ?? itemDetail?.case_narrative ?? null);
+  const isIncidentOrBlocked = $derived(
+    Boolean(
+      incidentDetail ||
+      itemDetail?.incident ||
+      (itemDetail?.lineage?.length ?? 0) > 0 ||
+      itemDetail?.item.status === "blocked" ||
+      itemDetail?.outcome?.outcome === "blocked",
+    ),
+  );
+
   const narrativeKindLabel = $derived.by(() => {
-    if (incidentDetail || itemDetail?.incident) return "Self-Healing Case";
-    if ((itemDetail?.lineage?.length ?? 0) > 0) return "Self-Healing Case";
-    if (itemDetail?.item.status === "blocked" || itemDetail?.outcome?.outcome === "blocked") return "Blocked Case";
+    if (incidentDetail || itemDetail?.incident || (itemDetail?.lineage?.length ?? 0) > 0) {
+      return "Self-Healing Case";
+    }
+    if (itemDetail?.item.status === "blocked" || itemDetail?.outcome?.outcome === "blocked") {
+      return "Blocked Case";
+    }
     const idOrSlug = itemDetail?.item.slug || itemDetail?.item.id || itemId || "";
     if (idOrSlug.startsWith("plan-")) return "Planning Run";
     return "Work Unit";
@@ -275,11 +288,11 @@
         <div class="banner-error" role="alert">{loadError}</div>
       {/if}
 
-      {#if activeNarrative}
+      {#if isIncidentOrBlocked && activeNarrative}
         <section class="drawer-section">
           <CaseNarrativeCard narrative={activeNarrative} label={narrativeKindLabel} />
         </section>
-      {:else if timelineSteps.length > 0}
+      {:else if isIncidentOrBlocked && timelineSteps.length > 0}
         <section class="drawer-section">
           <div class="section-label">Causal timeline</div>
           <ol class="timeline">
@@ -297,34 +310,39 @@
       {/if}
 
       {#if itemDetail}
-        {@const promptBody = taskPromptBody(itemDetail.item.prompt ?? itemDetail.item.intent, itemDetail.item.title)}
-        {#if promptBody}
-          <section class="drawer-section">
-            <details class="brief-details">
-              <summary class="brief-summary">Task prompt</summary>
-              <div class="brief-body">
-                <Markdown text={promptBody} />
-              </div>
-            </details>
-          </section>
-        {/if}
-
         <section class="drawer-section">
-          <div class="section-label">Item details</div>
+          <div class="section-label">{narrativeKindLabel}</div>
           <dl class="detail-kv">
-            <dt>Slug</dt>
-            <dd class="mono">{itemDetail.item.slug}</dd>
+            {#if itemDetail.item.project}
+              <dt>Project</dt>
+              <dd class="mono">{itemDetail.item.project}</dd>
+            {/if}
+            {#if itemDetail.item.initiative_title || itemDetail.item.initiative_slug}
+              <dt>Initiative</dt>
+              <dd>{itemDetail.item.initiative_title ?? itemDetail.item.initiative_slug}</dd>
+            {/if}
+            {#if itemDetail.item.host || itemDetail.item.holder}
+              <dt>Running on</dt>
+              <dd class="mono">
+                {itemDetail.item.host ?? itemDetail.item.holder}
+                {#if itemDetail.item.lease_age_seconds != null}
+                  <span class="muted"> ({formatDuration(itemDetail.item.lease_age_seconds)} elapsed)</span>
+                {/if}
+              </dd>
+            {/if}
             {#if itemDetail.outcome}
-              <dt>Outcome</dt>
-              <dd>{itemDetail.outcome.outcome ?? "—"} ({itemDetail.outcome.kind ?? "—"})</dd>
+              <dt>Result</dt>
+              <dd>{itemDetail.outcome.outcome ?? "—"}{itemDetail.outcome.kind ? ` · ${itemDetail.outcome.kind}` : ""}</dd>
               <dt>Host</dt>
               <dd class="mono">{itemDetail.outcome.host}</dd>
-              <dt>Wall time</dt>
+              <dt>Duration</dt>
               <dd>{formatDuration(itemDetail.outcome.wall_seconds)}</dd>
               <dt>Spend</dt>
               <dd class="mono">{formatPicoUsd(itemDetail.outcome.spent_pico)}</dd>
-              <dt>Landed commit</dt>
-              <dd class="mono">{itemDetail.outcome.landed_sha ?? "—"}</dd>
+              {#if itemDetail.outcome.landed_sha}
+                <dt>Commit</dt>
+                <dd class="mono">{itemDetail.outcome.landed_sha}</dd>
+              {/if}
             {/if}
             {#if itemDetail.item.files.length > 0}
               <dt>Files</dt>
@@ -332,6 +350,18 @@
             {/if}
           </dl>
         </section>
+
+        {@const promptBody = taskPromptBody(itemDetail.item.prompt ?? itemDetail.item.intent, itemDetail.item.title)}
+        {#if promptBody}
+          <section class="drawer-section">
+            <details class="brief-details">
+              <summary class="brief-summary">Task brief</summary>
+              <div class="brief-body">
+                <Markdown text={promptBody} />
+              </div>
+            </details>
+          </section>
+        {/if}
       {/if}
 
       {#if incidentDetail && incidentDetail.occurrences.length > 0}
