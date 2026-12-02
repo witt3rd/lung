@@ -279,6 +279,86 @@ structure Entry where
   remove : Option String
   deriving Repr, DecidableEq
 
+/-- Observed file-type classification of an entry under `tmp`, from `symlinkMetadata`. -/
+inductive EntryKind
+  | dir
+  | symlink
+  | other
+  deriving Repr, DecidableEq
+
+/-- Whether `entryHasActivePid` should be probed for an entry with metadata `meta?`: only when
+it is a real directory. -/
+def needsActivePidProbe (meta? : Option (EntryKind × Int)) : Bool :=
+  match meta? with
+  | some (.dir, _) => true
+  | _ => false
+
+theorem needsActivePidProbe_dir (modSec : Int) :
+    needsActivePidProbe (some (.dir, modSec)) = true := rfl
+
+theorem needsActivePidProbe_non_dir :
+    needsActivePidProbe none = false ∧
+    needsActivePidProbe (some (.symlink, 0)) = false ∧
+    needsActivePidProbe (some (.other, 0)) = false := ⟨rfl, rfl, rfl⟩
+
+/-- Construct a `Candidate` purely from its observed basename, metadata classification, active-PID
+probe action, and raw modification timestamp in seconds (negative or `none` becomes `none`, failing closed). -/
+def readCandidateWith {m : Type → Type} [Monad m] (name : String)
+    (meta? : Option (EntryKind × Int)) (probeActivePid : m Bool) : m Candidate := do
+  let hasActivePid ← if needsActivePidProbe meta? then probeActivePid else pure false
+  match meta? with
+  | none =>
+    pure { name, isDir := false, isSymlink := false, hasActivePid := false, mtime := none }
+  | some (kind, modSec) =>
+    let isDir := kind == .dir
+    let isSymlink := kind == .symlink
+    let mtime := if modSec >= 0 then some modSec.toNat else none
+    pure { name, isDir, isSymlink, hasActivePid := isDir && !isSymlink && hasActivePid, mtime }
+
+/-- Pure specialization of `readCandidateWith` over an already-observed `hasActivePid` boolean. -/
+def candidateOfMeta (name : String) (meta? : Option (EntryKind × Int)) (hasActivePid : Bool) :
+    Candidate :=
+  readCandidateWith (m := Id) name meta? (pure hasActivePid)
+
+theorem candidateOfMeta_none (name : String) (active : Bool) :
+    candidateOfMeta name none active =
+      { name, isDir := false, isSymlink := false, hasActivePid := false, mtime := none } := rfl
+
+theorem candidateOfMeta_symlink (name : String) (modSec : Int) (active : Bool) :
+    (candidateOfMeta name (some (.symlink, modSec)) active).isSymlink = true := rfl
+
+theorem candidateOfMeta_neg_mtime (name : String) (kind : EntryKind) (active : Bool) :
+    (candidateOfMeta name (some (kind, -1)) active).mtime = none := by
+  cases kind <;> rfl
+
+theorem candidateOfMeta_witness :
+    candidateOfMeta "lung-run.1" (some (.dir, 100)) false =
+      { name := "lung-run.1", isDir := true, isSymlink := false, hasActivePid := false, mtime := some 100 } ∧
+    candidateOfMeta "lung-run.1" none true =
+      { name := "lung-run.1", isDir := false, isSymlink := false, hasActivePid := false, mtime := none } ∧
+    candidateOfMeta "lung-run.1" (some (.symlink, 100)) true =
+      { name := "lung-run.1", isDir := false, isSymlink := true, hasActivePid := false, mtime := some 100 } := by
+  decide
+
+/-- Run an action when both `tmp` and `scratch_grace_s` are configured, returning `none` otherwise. -/
+def withSweepRoot {m : Type → Type} [Monad m] (root : Option String) (grace : Option Nat)
+    (k : String → m (List String × Option (List Candidate))) :
+    m (List String × Option (List Candidate)) :=
+  match wantsList root grace, root with
+  | some (), some r => k r
+  | _, _ => pure ([], none)
+
+theorem withSweepRoot_off_no_grace (r : String) (k : String → Id (List String × Option (List Candidate))) :
+    withSweepRoot (some r) none k = ([], none) := rfl
+
+theorem withSweepRoot_off_no_root (g : Option Nat) (k : String → Id (List String × Option (List Candidate))) :
+    withSweepRoot none g k = ([], none) := rfl
+
+theorem withSweepRoot_witness :
+    withSweepRoot (m := Id) (some "/var/tmp") none (fun _ => pure (["x"], some [])) = ([], none) ∧
+    withSweepRoot (m := Id) (some "/var/tmp") (some 60) (fun r => pure ([r], some [])) = (["/var/tmp"], some []) :=
+  ⟨rfl, rfl⟩
+
 /-- **Interpreter entries**: log the refusal once when off, or log then remove each selected path. -/
 def entries (root : Option String) (grace : Option Nat) (now : Nat)
     (claimed : List String) (candidates : Option (List Candidate)) : List Entry :=

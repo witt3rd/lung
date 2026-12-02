@@ -90,24 +90,21 @@ private def entryHasActivePid (root name : String) (activePidPaths : List String
       if ← isPidActive pid then return true
   pure false
 
+private def entryKindOf (t : IO.FS.FileType) : EntryKind :=
+  match t with
+  | .dir => .dir
+  | .symlink => .symlink
+  | _ => .other
+
 /-- Inspect one directory entry under `root` into a `LungSpec.ScratchSweep.Candidate`, failing
-closed on unreadable metadata (`isDir := false`, `mtime := none`). -/
+closed on unreadable metadata via `LungSpec.ScratchSweep.readCandidateWith`. -/
 def readCandidate (root : String) (activePidPaths : List String) (e : IO.FS.DirEntry) :
     IO Candidate := do
   let name := e.fileName
   let path := e.path
   let mdOpt ← try pure (some (← path.symlinkMetadata)) catch _ => pure none
-  let (isDir, isSymlink, mtime) := match mdOpt with
-    | none => (false, false, none)
-    | some md =>
-      let sym := md.type == .symlink
-      let dir := md.type == .dir
-      let mt := if md.modified.sec >= 0 then some md.modified.sec.toNat else none
-      (dir, sym, mt)
-  let hasActivePid ←
-    if isDir && !isSymlink then entryHasActivePid root name activePidPaths
-    else pure false
-  pure { name, isDir, isSymlink, hasActivePid, mtime }
+  let meta? := mdOpt.map fun md => (entryKindOf md.type, md.modified.sec)
+  readCandidateWith name meta? (entryHasActivePid root name activePidPaths)
 
 /-- List entries directly under `root` in deterministic filename order.
 Returns `none` when `root` does not exist or cannot be read (fail-closed: `ScratchSweep.entries`
@@ -129,34 +126,34 @@ structure SweepResult where
   failed : List (String × String) := []
   deriving Repr, DecidableEq
 
+private def execSweepEntry (say : String → IO Unit) (acc : SweepResult) (en : Entry) :
+    IO SweepResult := do
+  let said ← match en.say with
+    | some msg =>
+      say msg
+      pure (acc.said ++ [msg])
+    | none => pure acc.said
+  let (removed, failed) ← match en.remove with
+    | some path =>
+      try
+        IO.FS.removeDirAll path
+        pure (acc.removed ++ [path], acc.failed)
+      catch e =>
+        pure (acc.removed, acc.failed ++ [(path, toString e)])
+    | none => pure (acc.removed, acc.failed)
+  pure { said, removed, failed }
+
 /-- Execute `LungSpec.ScratchSweep.entries` over the host profile `prof` and run records under
 `home`, emitting log lines via `say` and removing only the selected paths. -/
 def sweepWith (prof : Json) (home : String) (say : String → IO Unit)
     (clock : IO Nat := nowSeconds) : IO SweepResult := do
   let root := tmpOfProfile prof
   let grace := scratchGraceOfProfile prof
-  let mut claimed : List String := []
-  let mut candidates : Option (List Candidate) := none
-  if (wantsList root grace).isSome then
-    if let some r := root then
-      let (cl, activePidPaths) ← readRunClaims home
-      claimed := cl
-      candidates := ← listCandidatesIO r activePidPaths
+  let (claimed, candidates) ← withSweepRoot root grace fun r => do
+    let (cl, activePidPaths) ← readRunClaims home
+    let cs ← listCandidatesIO r activePidPaths
+    pure (cl, cs)
   let now ← clock
-  let planEntries := entries root grace now claimed candidates
-  let mut said : List String := []
-  let mut removed : List String := []
-  let mut failed : List (String × String) := []
-  for en in planEntries do
-    if let some msg := en.say then
-      say msg
-      said := said ++ [msg]
-    if let some path := en.remove then
-      try
-        IO.FS.removeDirAll path
-        removed := removed ++ [path]
-      catch e =>
-        failed := failed ++ [(path, toString e)]
-  pure { said, removed, failed }
+  (entries root grace now claimed candidates).foldlM (execSweepEntry say) {}
 
 end Lung.ScratchSweepPort
