@@ -60,13 +60,13 @@ def callModel (e : Env) (req : LlmReq) : IO (List SEvent) := do
   IO.eprintln (callLine e.model req.context.length)
   -- the per-call numbers (`LungSpec.CallNumbers`): the clock before the request and after the response; the arithmetic and the record are the spec's (`callRec`)
   let tSend ← IO.monoNanosNow
-  let result ← (Lung.Llm.chatReplyW e.cp e.base e.key body e.lim.httpMs.toUInt32 (agentInitiated msgs) (if closing.isSome then .closing else .turn)).toBaseIO
+  let result ← (Lung.Llm.chatReplyW e.cp e.base e.key body e.lim.httpMs.toUInt32 (agentInitiated msgs) (progressKind closing)).toBaseIO
   let tEnd ← IO.monoNanosNow
   let wall := (← Std.Time.Timestamp.now).toMillisecondsSinceUnixEpoch.val.toNat
   e.stats.modify fun x => { x with lastEnd := tEnd, tools := .none, gateMs := 0 }
   let classified := result.mapError fun err => Lung.classifyError (toString err)
   match planOutcome (Lung.Native.weigh e.lim) e.lim.spend e.model e.outcomes e.lim.ctxLimit req sx.lastEnd tSend tEnd waitMs sx.gateMs wall sx.tools classified with
-  | .failed callRecord say evs =>
+  | .error (callRecord, say, evs) =>
     note e callRecord
     IO.eprintln say
     pure evs
@@ -76,12 +76,11 @@ def callModel (e : Env) (req : LlmReq) : IO (List SEvent) := do
       { x with
         lastUsage := act.lastUsage
         lastReported := act.lastReported
-        drift := x.drift + if act.driftLine.isSome then 1 else 0
-        calls := x.calls + if act.cacheHit.isSome then 1 else 0
-        prompt := x.prompt + (act.cacheHit.map (·.1)).getD 0
-        cached := x.cached + (act.cacheHit.map (·.2)).getD 0 }
-    act.driftLine.forM IO.eprintln
-    act.usageLog.forM IO.eprintln
+        drift := x.drift + act.driftDelta
+        calls := x.calls + act.callsDelta
+        prompt := x.prompt + act.promptDelta
+        cached := x.cached + act.cachedDelta }
+    act.logs.forM IO.eprintln
     let base := (← e.calls.get).size
     e.calls.modify (· ++ act.native)
     let cs ← storeCalls (put e) e.tools base act.native

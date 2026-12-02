@@ -6,6 +6,7 @@ import LungSpec.Policy
 import LungSpec.CallNumbers
 import LungSpec.SpendRun
 import LungSpec.WireReply
+import LungSpec.CallProgress
 /-! # What the model-call handler decides about a request and its reply (glue inventory row 12)
 
 `Lung.Interp.callModel` (impl/Lung/ModelCall.lean) used to decide, in the middle of its I/O, four things about one model call. They are decided here,
@@ -740,14 +741,25 @@ def replyPico (spend : Option SpendRun.Settings) (r : WireReply.Reply) : Option 
   | none => none
   | some st => (SpendRun.callCost st (spendUsageOf r.usage) r.reportedCost).toOption
 
-/-- What `planReply` decides for a decoded reply (`WireReply.Reply`): the call record, the stats increments, log lines, admitted calls, text to store, cut-off note, reasoning record inputs, and accepted weight. -/
+/-- The call kind for progress watching (`CallProgress.Kind`), decided from whether a closing message is present. -/
+def progressKind (closing : Option String) : CallProgress.Kind :=
+  match closing with
+  | some _ => .closing
+  | none => .turn
+
+theorem progressKind_some (s : String) : progressKind (some s) = .closing := rfl
+theorem progressKind_none : progressKind none = .turn := rfl
+
+/-- What `planReply` decides for a decoded reply (`WireReply.Reply`): the call record, the stats increments (pre-summed deltas), log lines, admitted calls, text to store, cut-off note, reasoning record inputs, and accepted weight. -/
 structure ReplyAction where
   record : CallNumbers.Rec
   lastUsage : Option VbmLlm.OpenAI.Usage
   lastReported : Option VbmLlm.Amount
-  driftLine : Option String
-  usageLog : Option String
-  cacheHit : Option (Nat × Nat)
+  driftDelta : Nat
+  callsDelta : Nat
+  promptDelta : Nat
+  cachedDelta : Nat
+  logs : List String
   cut : Bool
   native : Array Call
   storedText : String
@@ -756,10 +768,8 @@ structure ReplyAction where
   reasoningTokens : Option Nat
   weight : Nat
 
-/-- What `planOutcome` decides for the result of one model call: either a failed call (record, log line, events) or a decoded reply (`ReplyAction`). -/
-inductive CallOutcome where
-  | failed (record : CallNumbers.Rec) (say : String) (events : List SEvent)
-  | ok (act : ReplyAction)
+/-- What `planOutcome` decides for the result of one model call, in an unbranched `Except`: `.error` is a failed call (`record`, `say`, `events`), `.ok` is a decoded reply (`ReplyAction`). Using `Except` avoids a `LungSpec` inductive match in the handler. -/
+abbrev CallOutcome := Except (CallNumbers.Rec × String × List SEvent) ReplyAction
 
 /-- Plan the reply/error/cost outcome of one model call from the decoded transport/parse result and the handler's measurements. -/
 def planOutcome
@@ -775,10 +785,10 @@ def planOutcome
   match result with
   | .error (f, msg) =>
     let out := providerFailed f msg
-    .failed (CallNumbers.callRec weigh none none none lastEnd tSend tEnd waitMs gateMs wall tools) out.say out.events
+    .error (CallNumbers.callRec weigh none none none lastEnd tSend tEnd waitMs gateMs wall tools, out.say, out.events)
   | .ok (.error err) =>
     let out := badReply err
-    .failed (CallNumbers.callRec weigh none none none lastEnd tSend tEnd waitMs gateMs wall tools) out.say out.events
+    .error (CallNumbers.callRec weigh none none none lastEnd tSend tEnd waitMs gateMs wall tools, out.say, out.events)
   | .ok (.ok r) =>
     let pico := replyPico spend r
     let callRecord := CallNumbers.callRec weigh (some (r.usage, r.calls.size)) r.provider pico lastEnd tSend tEnd waitMs gateMs wall tools
@@ -793,9 +803,11 @@ def planOutcome
       record := callRecord
       lastUsage := r.usage
       lastReported := r.reportedCost
-      driftLine := drift
-      usageLog := uline
-      cacheHit := r.cache
+      driftDelta := if drift.isSome then 1 else 0
+      callsDelta := if r.cache.isSome then 1 else 0
+      promptDelta := (r.cache.map (·.1)).getD 0
+      cachedDelta := (r.cache.map (·.2)).getD 0
+      logs := drift.toList ++ uline.toList
       cut := cut
       native := native
       storedText := txt
@@ -811,8 +823,8 @@ theorem planOutcome_transport_failed
     (lastEnd tSend tEnd waitMs gateMs wall : Nat) (tools : CallNumbers.Tools)
     (f : ProviderFailure) (msg : String) :
     planOutcome weigh spend model outcomes ctxLimit req lastEnd tSend tEnd waitMs gateMs wall tools (.error (f, msg)) =
-      .failed (CallNumbers.callRec weigh none none none lastEnd tSend tEnd waitMs gateMs wall tools)
-        (providerFailed f msg).say [.llmFailed f] := rfl
+      .error (CallNumbers.callRec weigh none none none lastEnd tSend tEnd waitMs gateMs wall tools,
+        (providerFailed f msg).say, [.llmFailed f]) := rfl
 
 theorem planOutcome_bad_reply
     (weigh : Option VbmLlm.OpenAI.Usage → Nat) (spend : Option SpendRun.Settings)
@@ -820,8 +832,8 @@ theorem planOutcome_bad_reply
     (lastEnd tSend tEnd waitMs gateMs wall : Nat) (tools : CallNumbers.Tools)
     (err : String) :
     planOutcome weigh spend model outcomes ctxLimit req lastEnd tSend tEnd waitMs gateMs wall tools (.ok (.error err)) =
-      .failed (CallNumbers.callRec weigh none none none lastEnd tSend tEnd waitMs gateMs wall tools)
-        (badReply err).say [.llmFailed ⟨.output, none⟩] := rfl
+      .error (CallNumbers.callRec weigh none none none lastEnd tSend tEnd waitMs gateMs wall tools,
+        (badReply err).say, [.llmFailed ⟨.output, none⟩]) := rfl
 
 theorem planOutcome_ok_weight
     (weigh : Option VbmLlm.OpenAI.Usage → Nat) (spend : Option SpendRun.Settings)
@@ -842,10 +854,14 @@ theorem planOutcome_ok_drift_iff
     (lastEnd tSend tEnd waitMs gateMs wall : Nat) (tools : CallNumbers.Tools)
     (r : WireReply.Reply) (act : ReplyAction)
     (h : planOutcome weigh spend model outcomes ctxLimit req lastEnd tSend tEnd waitMs gateMs wall tools (.ok (.ok r)) = .ok act) :
-    act.driftLine = driftNote model r.served := by
-  simp [planOutcome] at h
+    (act.driftDelta = 1 ↔ (driftNote model r.served).isSome = true) ∧
+      (driftNote model r.served).toList ⊆ act.logs := by
+  simp only [planOutcome, Except.ok.injEq] at h
   subst h
-  rfl
+  refine ⟨?_, ?_⟩
+  · by_cases hd : (driftNote model r.served).isSome <;> simp [hd]
+  · intro x hx
+    exact List.mem_append_left _ hx
 
 -- Non-vacuity witness: a decoded reply with no spend settings produces `.ok` with `weight = 1`
 example (req : LlmReq) (r : WireReply.Reply) :
