@@ -1,0 +1,54 @@
+{
+  "initiative_id": "9593faac-65fb-422a-8df3-38287ea78f96",
+  "initiative_slug": "I-20",
+  "assessment": {
+    "current_state": "docs/studies/shadow-gates.md and the corrected evidence-gate plans in docs/studies/flags-retirement/{plan,slices}.md are landed on main. Existing pieces cover only part of the four shadow modes in shadow-gates.md: (1) Judge Progress Shadow has JudgeShadow, JudgeRound, JudgeReport, and lung-judge-report, but lacks a sequential decisive/futile gate evaluator and self-addressed inbox DecisionCard trigger; (2) Call Progress Watch has CallProgress (emitting {\"call_progress\": ...} in impl/Lung/Llm.lean), but lacks CallProgressReport to join call_progress records with {\"end\": ...} outcomes, compute providerStall drops and false-stuck retry rates, and evaluate its decisive/futile gate; (3) Memory Recall & Retain has MemoryRecallJudge landed/planned under I-12, while MemoryMeasure is still unlanded under I-12 (no shadow-gate wrapper yet until MemoryMeasure lands); and (4) Project Steward Shadow has StewardShadow and StewardAgreement (which has compareProposal, evaluateGate, and gateDecisionCard, but lacks futility/zero-disagreement/uncollected detection and self-addressed pgmq inbox card posting).",
+    "rationale": "Per AGENTS.md (spec-first, branch-by-abstraction with unwired proved specs before wiring per decision 0081, generic/open-source, no hardcoded numeric caps per docs/limits.md, and all state/triggers in Postgres/pgmq per decision 0080), we factor the next wave into four small (~150-line), file-disjoint, offline-verifiable items that avoid all files touched by active waves in I-03, I-04, I-09, I-10, I-11, I-12, I-13, and I-19, and avoid touching lakefile.lean or .land/areas.json: (1) i20-shadow-gate-spec: add unwired spec/LungSpec/ShadowGate.lean defining the shared generic sequential evidence-gate and futility/starvation detector (decisive_promote, decisive_delete, futile_zero_disagreement, futile_uncollected, continue_sampling over owner-configured GateFloors data with zero hardcoded thresholds), 7-part DecisionCard builder (silence never approves), and self-addressed Addressing/pgmq message builder (silence_never_approves, zero_floor_refused, futile_uncollected_detected, decisive_raises_card, with non-vacuity witnesses); (2) i20-judge-shadow-gate-spec: add unwired spec/LungSpec/JudgeShadowGate.lean (depends on ShadowGate) computing JudgeProgress gate verdicts directly from JudgeReport.reportOf / JudgeRound rows + End outcomes (wrong_stops <= judge.wrong_stops, right_stops >= judge.right_stops, band dominance resolved, zero-disagreement & zero-shadow-records futility) and emitting judgeShadowDecisive self-addressed inbox messages; (3) i20-call-progress-report-spec: add unwired spec/LungSpec/CallProgressReport.lean (depends on ShadowGate) joining {\"call_progress\": ...} records (CallProgress) with {\"end\": ...} outcomes (providerStall / landed) to measure providerStall reduction and false-stuck retry rate against owner-configured floors and emit callProgressDecisive self-addressed inbox messages; and (4) i20-steward-shadow-futility-spec: add unwired spec/LungSpec/StewardShadowGate.lean (depends on ShadowGate and existing StewardAgreement) adding futility/uncollected detection and self-addressed StewardWakes/Addressing DecisionCard message emission on top of StewardAgreement.evaluateGate without modifying StewardAgreement.lean or PoolQueue.lean.",
+    "priorities": "P0: (1) i20-shadow-gate-spec (shared unwired LungSpec.ShadowGate core for decisive/futile detection and self-addressed DecisionCard messaging). P1: (2) i20-judge-shadow-gate-spec (unwired LungSpec.JudgeShadowGate over JudgeReport/JudgeRound); (3) i20-call-progress-report-spec (unwired LungSpec.CallProgressReport joining call_progress + end records); (4) i20-steward-shadow-futility-spec (unwired LungSpec.StewardShadowGate adding futility + inbox card triggers over StewardAgreement).",
+    "risks": "Worker sandboxes are offline and cannot connect to Postgres, pgmq, or production judgments.jsonl trails. Keeping all four modules as unwired spec/LungSpec/*.lean files (0 sorry, LeanJson.Compat only, no Lean.Data.Json, with non-vacuity witnesses for every conditional theorem) guarantees zero merge conflicts with active I-10/I-11/I-12/I-13/I-19 waves and zero edits to lakefile.lean or .land/areas.json. Memory Shadow Gate (MemoryMeasure) is intentionally deferred until I-12's MemoryMeasure.lean lands on main, and CLI/daemon wiring (lung-judge-report, Llm.lean, PoolQueue.lean) will follow in the next wave once these four spec foundations land."
+  },
+  "items": [
+    {
+      "slug": "i20-shadow-gate-spec",
+      "title": "Shadow gates (I-20): add unwired LungSpec.ShadowGate spec for generic decisive/futile detection and self-addressed DecisionCard triggers",
+      "files": [
+        "spec/LungSpec/ShadowGate.lean"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i20-judge-shadow-gate-spec",
+      "title": "Shadow gates (I-20): add unwired LungSpec.JudgeShadowGate spec evaluating JudgeReport against owner floors and raising judgeShadowDecisive cards",
+      "files": [
+        "spec/LungSpec/JudgeShadowGate.lean"
+      ],
+      "deps": [
+        "i20-shadow-gate-spec"
+      ],
+      "priority": 1
+    },
+    {
+      "slug": "i20-call-progress-report-spec",
+      "title": "Shadow gates (I-20): add unwired LungSpec.CallProgressReport spec joining call_progress and end records for providerStall/false-stuck gating",
+      "files": [
+        "spec/LungSpec/CallProgressReport.lean"
+      ],
+      "deps": [
+        "i20-shadow-gate-spec"
+      ],
+      "priority": 1
+    },
+    {
+      "slug": "i20-steward-shadow-futility-spec",
+      "title": "Shadow gates (I-20): add unwired LungSpec.StewardShadowGate spec adding futility detection and inbox DecisionCard triggers over StewardAgreement",
+      "files": [
+        "spec/LungSpec/StewardShadowGate.lean"
+      ],
+      "deps": [
+        "i20-shadow-gate-spec"
+      ],
+      "priority": 1
+    }
+  ]
+}
