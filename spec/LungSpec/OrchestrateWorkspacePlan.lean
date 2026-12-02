@@ -22,6 +22,31 @@ def trimmed (s : String) : String := s.trimAscii.toString
 
 /-! ## The layout of a task -/
 
+/-- What the host profile and the task give the workspace port. -/
+structure Spec where
+  /-- The project's clone (its remote-tracking base is current: the dispatcher syncs it). -/
+  repo : String
+  id : String
+  remote : String := "origin"
+  baseBranch : String := "main"
+  /-- Where this host puts task worktrees. -/
+  root : String
+  /-- Where evidence is kept: `keep/<id>` is the run's scratch AND its kept evidence. -/
+  keep : String
+  /-- A command, run in the worktree, that makes it ready to work in (a warm build). Its exit code alone decides. -/
+  prebuild : Option (Array String) := none
+  deriving Repr, DecidableEq
+
+/-- A prepared task workspace: its clone, worktree path, branch, scratch/evidence directory, and base commit. -/
+structure Workspace where
+  repo : String
+  path : String
+  branch : String
+  /-- The run's scratch and evidence directory. -/
+  scratch : String
+  base : String
+  deriving Repr, DecidableEq
+
 /-- Where a task lives: its worktree, its branch and its scratch and evidence directory. -/
 structure Layout where
   path : String
@@ -44,10 +69,30 @@ theorem layout_inj {root keep a b : String} (h : (layout root keep a).branch = (
   simp only [layout_branch] at h
   exact (String.append_right_inj "agent/").mp h
 
+/-- The workspace a spec names, before anything is made. -/
+def Spec.workspace (sp : Spec) (base : String) : Workspace :=
+  let l := layout sp.root sp.keep sp.id
+  { repo := sp.repo, path := l.path, branch := l.branch, scratch := l.scratch, base }
+
+theorem Spec.workspace_repo (sp : Spec) (base : String) : (sp.workspace base).repo = sp.repo := rfl
+theorem Spec.workspace_path (sp : Spec) (base : String) : (sp.workspace base).path = sp.root ++ "/" ++ sp.id := rfl
+theorem Spec.workspace_branch (sp : Spec) (base : String) : (sp.workspace base).branch = "agent/" ++ sp.id := rfl
+theorem Spec.workspace_scratch (sp : Spec) (base : String) : (sp.workspace base).scratch = sp.keep ++ "/" ++ sp.id := rfl
+theorem Spec.workspace_base (sp : Spec) (base : String) : (sp.workspace base).base = base := rfl
+
+/-- Two specs on one host with different task ids never share a workspace branch. -/
+theorem Spec.workspace_inj {a b : Spec} {ba bb : String}
+    (h : (a.workspace ba).branch = (b.workspace bb).branch) : a.id = b.id := by
+  simp only [Spec.workspace_branch] at h
+  exact (String.append_right_inj "agent/").mp h
+
 /-- Non-vacuity: the layout of a concrete task is exactly what the pool's directories expect. -/
 example : layout "/wt" "/kept" "t1" = { path := "/wt/t1", branch := "agent/t1", scratch := "/kept/t1" } := by decide
 
 example : (layout "/wt" "/kept" "t1").branch ≠ (layout "/wt" "/kept" "t2").branch := by decide
+
+example : ({ repo := "/r", id := "t1", root := "/wt", keep := "/kept" } : Spec).workspace "abc" =
+    { repo := "/r", path := "/wt/t1", branch := "agent/t1", scratch := "/kept/t1", base := "abc" } := by decide
 
 /-! ## What `git` answers -/
 
@@ -177,6 +222,15 @@ def diffCachedArgs (base : String) : Array String := #["diff", "--cached", "--bi
 /-- The binary diff of the checkout against the base, the fallback when the plumbing refused. -/
 def diffArgs (base : String) : Array String := #["diff", "--binary", base]
 
+/-- The plumbing commands for `keepPatch`, in order: `read-tree`, `add -A`, `diff --cached`. -/
+def plumbingArgs (base : String) : List (Array String) :=
+  [readTreeArgs base, addAllArgs, diffCachedArgs base]
+
+theorem plumbingArgs_eq (base : String) :
+    plumbingArgs base = [readTreeArgs base, addAllArgs, diffCachedArgs base] := rfl
+
+theorem plumbingArgs_length (base : String) : (plumbingArgs base).length = 3 := rfl
+
 /-- The text to write into `change.patch` from a `git diff`'s answer: its stdout, and nothing when it failed (a failed diff never writes an empty or partial patch). -/
 def patchFrom (r : Except String String) : Option String :=
   match r with
@@ -187,9 +241,32 @@ theorem patchFrom_some (p : String) : patchFrom (.ok p) = some p := rfl
 
 theorem patchFrom_none (e : String) : patchFrom (.error e) = none := rfl
 
+/-- The patch text from the three plumbing steps and the fallback diff:
+if every plumbing step succeeded, the `diff --cached` output; otherwise `patchFrom` of the fallback `diff`. -/
+def patchOutcome (r1 r2 r3 rFallback : Except String String) : Option String :=
+  match r1, r2, r3 with
+  | .ok _, .ok _, .ok p => some p
+  | _, _, _ => patchFrom rFallback
+
+theorem patchOutcome_plumbing_ok (s1 s2 p : String) (rf : Except String String) :
+    patchOutcome (.ok s1) (.ok s2) (.ok p) rf = some p := rfl
+
+theorem patchOutcome_fallback_readTree (e : String) (r2 r3 rf : Except String String) :
+    patchOutcome (.error e) r2 r3 rf = patchFrom rf := rfl
+
+theorem patchOutcome_fallback_addAll (s1 e : String) (r3 rf : Except String String) :
+    patchOutcome (.ok s1) (.error e) r3 rf = patchFrom rf := by
+  cases r3 <;> rfl
+
+theorem patchOutcome_fallback_diffCached (s1 s2 e : String) (rf : Except String String) :
+    patchOutcome (.ok s1) (.ok s2) (.error e) rf = patchFrom rf := rfl
+
 example : keepIndex "/k/t1" = "/k/t1/keep.idx" := by decide
 example : patchPath "/k/t1" = "/k/t1/change.patch" := by decide
 example : patchFrom (.ok "d") = some "d" := by decide
+example : patchOutcome (.ok "") (.ok "") (.ok "p") (.error "e") = some "p" := by decide
+example : patchOutcome (.ok "") (.error "e") (.ok "p") (.ok "fb") = some "fb" := by decide
+example : patchOutcome (.error "e") (.ok "") (.ok "p") (.error "e2") = none := by decide
 
 /-! ## Tearing down -/
 
