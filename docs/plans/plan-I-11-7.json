@@ -1,0 +1,58 @@
+{
+  "initiative_id": "80545718-f1b2-4bf6-896b-d3502635ccf6",
+  "initiative_slug": "I-11",
+  "assessment": {
+    "current_state": "Caps audit slices 1, 2 (OrchWait), 3 (WorkProfile required host keys), 5 (unwired ProcProgress), 6 (unwired AgentProgress), 9 (CallGuard/Turn repeated), 11-D8 (JudgeShadow shared deadline), and 12 (unwired OneMoney) have landed on main, while slices 4 (CallProgress finish + substrate/http.c refuse timeout_ms=0), 7 (GateProgress), 8 (RetryPace / no retry count), 10 (Heartbeat.stallAfter), remaining slice-11 deletions (D10 followCap ring spill, D11 windowFallback 128000, D17 telemetry.sink.max_attempts), and optional slice 13 (Requeue/Pace cause-changed observation) remain unstarted or unwired.",
+    "rationale": "Per AGENTS.md (spec-first, branch-by-abstraction, no feature flags per decision 0081) and docs/studies/caps-audit/slices.md, the next wave advances the remaining spec-first foundations in small (~150-line), file-disjoint, offline-verifiable slices without colliding with active waves in I-03, I-04, I-06, I-07, I-08, I-09, I-10 (CoreMain, Roles, WorkLaunch, WorkEnv, WorkPlan, WorkSteps, PoolSession, scripts/task, scripts/test_work.sh), I-12, or I-13: (1) land unwired `spec/LungSpec/GateProgress.lean` (slice 7, C9) defining the orchestrator's `converging` question over typed per-round failing check IDs and diff size, failing toward waiting on unavailable/band and only stopping on confidently low; (2) land unwired `spec/LungSpec/RetryPace.lean` (slice 8a, C10) defining unbounded transient-failure retry pacing (500 ms doubling to 10 s, `Retry-After` up to 120 s) with immediate stop on typed non-retryable classes (`auth`, `quota`, `config`, `refused`, `overflow`) and no `maxAttempts` cap; (3) land unwired `spec/LungSpec/FollowSpill.lean` (slice 11 D10) specifying overflow-to-journal handle spilling for follow-ups in place of `queueFull` refusal; (4) land unwired `spec/LungSpec/CauseChange.lean` (slice 13, K17) modeling typed cause-change observations (`blockKind`, `mainSha`, `binarySha`) for requeue-once and feeding-circuit reset; and (5) fix `substrate/http.c` + `spec/LungSpec/CallProgress.lean` (slice 4, K21/C1) to refuse `timeout_ms = 0` instead of silently substituting 120000 ms, and record `OnlyConnectionFailuresEnd` over typed transport/connection failures.",
+    "priorities": "P0: (1) `i11-gate-progress-spec` (unwired `LungSpec.GateProgress` for slice 7, depends on landed slice 2 `OrchWait`); (2) `i11-retry-pace-spec` (unwired `LungSpec.RetryPace` for slice 8a); (3) `i11-substrate-timeout-nonzero` (slice 4 K21: refuse `timeout_ms = 0` in `substrate/http.c` + `Lung.SubstrateCheck` test). P1: (4) `i11-follow-spill-spec` (unwired `LungSpec.FollowSpill` for slice 11 D10, replacing `queueFull` with journal handle spill); (5) `i11-cause-change-spec` (unwired `LungSpec.CauseChange` for slice 13 K17, typed `(blockKind, mainSha, binarySha)` cause-change predicate).",
+    "risks": "Worker sandboxes are offline and cannot call live OpenRouter decision endpoints or Postgres. Keeping GateProgress, RetryPace, FollowSpill, and CauseChange as unwired `spec/LungSpec/*.lean` modules (0 sorry, `LeanJson.Compat` only, with non-vacuity witnesses for every conditional theorem) avoids touching `lakefile.lean`, `.land/areas.json`, or any `impl/` files (`CoreMain.lean`, `Roles.lean`, `WorkMain.lean`, `WorkLaunch.lean`, `WorkEnv.lean`, `Llm.lean`, `Agent.lean`, `RunLimits.lean`) currently owned by active I-10/I-03/I-13 waves. Wiring `ProcProgress`, `AgentProgress`, `GateProgress`, `RetryPace`, and `OneMoney` (slice 12) and deleting `windowFallback` (`Policy.lean`/`RunLimits.lean`, D11) / `followCap` (`Agent.lean`, D10) / `max_attempts` (`TelemetryShip.lean`, D17) will follow once the I-10 flag-removal wave lands."
+  },
+  "items": [
+    {
+      "slug": "i11-gate-progress-spec",
+      "title": "Caps audit (I-11 slice 7): add unwired LungSpec.GateProgress spec for typed per-round failing check IDs and fail-toward-waiting converging table",
+      "files": [
+        "spec/LungSpec/GateProgress.lean"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i11-retry-pace-spec",
+      "title": "Caps audit (I-11 slice 8a): add unwired LungSpec.RetryPace spec for unbounded transient-failure backoff pacing and typed non-retryable stop",
+      "files": [
+        "spec/LungSpec/RetryPace.lean"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i11-substrate-timeout-nonzero",
+      "title": "Caps audit (I-11 slice 4 K21): refuse timeout_ms = 0 in substrate/http.c instead of defaulting to 120000 ms and verify in SubstrateCheck",
+      "files": [
+        "substrate/http.c",
+        "impl/Lung/SubstrateCheck.lean"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i11-follow-spill-spec",
+      "title": "Caps audit (I-11 slice 11 D10): add unwired LungSpec.FollowSpill spec for journal-handle overflow spilling in place of queueFull refusal",
+      "files": [
+        "spec/LungSpec/FollowSpill.lean"
+      ],
+      "deps": [],
+      "priority": 1
+    },
+    {
+      "slug": "i11-cause-change-spec",
+      "title": "Caps audit (I-11 slice 13 K17): add unwired LungSpec.CauseChange spec for typed (blockKind, mainSha, binarySha) cause-change observation",
+      "files": [
+        "spec/LungSpec/CauseChange.lean"
+      ],
+      "deps": [],
+      "priority": 1
+    }
+  ]
+}
