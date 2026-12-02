@@ -161,7 +161,7 @@ lin_cnt=$(docker exec "$ID" psql -U postgres -d postgres -qtAc "select count(*) 
 retry_q=$(runq snapshot pool | jq -s '[.[] | select(.body.id == "item-2-retry" and .body.retry_of == "item-2")] | length')
 [ "$rc" = 0 ] && jq -e '.healed == 1' "$T/out" >/dev/null && [ "$st2_blk" = "blocked" ] && [ "$lin_cnt" = "1" ] && [ "$retry_q" = "1" ] && ran_case || fail "self-heal failed: rc=$rc st2=$st2_blk lin=$lin_cnt retry_q=$retry_q out=$(cat "$T/out")"
 
-# 4. Second runFailed block on item-3 -> groups repeated pattern into lung.incidents + lung.incident_occurrences
+# 4. Second runFailed block on item-3 -> groups repeated pattern into lung.incidents + lung.incident_occurrences (only for outcomes newer than last_seen_outcome_msg_id)
 cl3=$(runq claim pool "item-3" 30)
 m3=$(jq -r '.msg_id' <<<"$cl3"); g3=$(jq -r '.gen' <<<"$cl3")
 runq finish pool "$m3" "$g3" '{"outcome":"blocked","kind":"runFailed","what":"build failed again"}' >/dev/null
@@ -171,7 +171,8 @@ EOF
 rc=0; runs --wake-file "$T/wake4.json" || rc=$?
 inc_cnt=$(docker exec "$ID" psql -U postgres -d postgres -qtAc "select count(*) from lung.incidents where pattern_key = '$PROJ:runFailed' and status = 'open';")
 occ_cnt=$(docker exec "$ID" psql -U postgres -d postgres -qtAc "select count(*) from lung.incident_occurrences io join lung.incidents i on i.incident_id = io.incident_id where i.pattern_key = '$PROJ:runFailed';")
-[ "$rc" = 0 ] && [ "$inc_cnt" = "1" ] && [ "$occ_cnt" = "2" ] && ran_case || fail "incident grouping failed: rc=$rc inc=$inc_cnt occ=$occ_cnt"
+occ_msgs=$(docker exec "$ID" psql -U postgres -d postgres -qtAc "select coalesce(string_agg(io.msg_id::text, ',' order by io.msg_id), '') from lung.incident_occurrences io join lung.incidents i on i.incident_id = io.incident_id where i.pattern_key = '$PROJ:runFailed';")
+[ "$rc" = 0 ] && [ "$inc_cnt" = "1" ] && [ "$occ_cnt" = "1" ] && [ "$occ_msgs" = "$m3" ] && ran_case || fail "incident grouping failed: rc=$rc inc=$inc_cnt occ=$occ_cnt occ_msgs=$occ_msgs m3=$m3"
 
 # 5. Dry queue (free slots with no ready lung.items) -> Pace.decide emits .plan -> dispatches planning task for highest-priority active initiative
 #    and deduplicates while the planning task is still in-flight in pool.

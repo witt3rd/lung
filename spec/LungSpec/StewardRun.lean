@@ -1212,9 +1212,19 @@ def performEffects {m : Type → Type} [Monad m] (p : Ports m) (wi : WakeInput) 
     | .ok _ => performEffects p wi nowIso items initiatives snapIds allOutcomeIds landed planFacts queueFacts idx { st with successorPosted := true } rest planSlots
     | .error e => pure (.error (e.message, e.exit))
 
+/-- Blocked rows for `kind` that are newer than `(lastSeenAtUs, lastSeenMsgId)` (or `lastSeenMsgId` when `lastSeenAtUs = 0`) when `patternItems.length ≥ 2`, so historical outcomes already at or before the cursor are never replayed via `N*psql` on remote Postgres. -/
+def incidentRowsToRecord (cursor : Nat × Nat) (allBlocked : List BlockDigest.Row) (kind : String) : List BlockDigest.Row :=
+  if kind == "" then []
+  else
+    let byKind := allBlocked.filter (·.kind == kind)
+    let patternItems := (byKind.map (·.id)).eraseDups
+    if patternItems.length ≥ 2 then
+      byKind.filter fun b => decide (BlockDigest.ltK cursor b.key)
+    else []
+
 /-- Sync fresh pool outcomes into `lung.items`, self-heal mechanical blocks via `item_lineage`, and group repeated patterns in `lung.incidents`. -/
 def syncOutcomesAndHeal {m : Type → Type} [Monad m] (p : Ports m) (wi : WakeInput)
-    (items : List ItemMeta) (allBlocked allLanded : List BlockDigest.Row) :
+    (items : List ItemMeta) (allBlocked allLanded : List BlockDigest.Row) (cursor : Nat × Nat := (0, 0)) :
     List BlockDigest.Row → List String → m (Except (String × Nat) (List String))
   | [], healed => pure (.ok healed)
   | r :: rest, healed => do
@@ -1225,17 +1235,17 @@ def syncOutcomesAndHeal {m : Type → Type} [Monad m] (p : Ports m) (wi : WakeIn
         if itm.status != "landed" then
           match ← p.updateItemStatus wi.projectId r.id "landed" with
           | .error e => pure (.error (e.message, e.exit))
-          | .ok () => syncOutcomesAndHeal p wi items allBlocked allLanded rest healed
-        else syncOutcomesAndHeal p wi items allBlocked allLanded rest healed
-      | none => syncOutcomesAndHeal p wi items allBlocked allLanded rest healed
+          | .ok () => syncOutcomesAndHeal p wi items allBlocked allLanded cursor rest healed
+        else syncOutcomesAndHeal p wi items allBlocked allLanded cursor rest healed
+      | none => syncOutcomesAndHeal p wi items allBlocked allLanded cursor rest healed
     else if BlockDigest.isBlocked r then
       match itemOpt with
       | some itm =>
         match ← (if itm.status != "blocked" && itm.status != "landed" then p.updateItemStatus wi.projectId r.id "blocked" else pure (.ok ())) with
         | .error e => pure (.error (e.message, e.exit))
         | .ok () =>
-          let patternItems := ((allBlocked.filter (·.kind == r.kind)).map (·.id)).eraseDups
-          let incErr ← if r.kind != "" && patternItems.length ≥ 2 then do
+          let incRows := incidentRowsToRecord cursor allBlocked r.kind
+          let incErr ← if !incRows.isEmpty then do
               let patKey := s!"{wi.projectId}:{r.kind}"
               let incId := uuidFromTag s!"incident:{patKey}"
               let title := s!"Repeated {r.kind} blocks"
@@ -1245,8 +1255,8 @@ def syncOutcomesAndHeal {m : Type → Type} [Monad m] (p : Ports m) (wi : WakeIn
                   match ← p.recordIncident incId patKey title wi.poolQueue b.msgId b.id with
                   | .error e => pure (.error (e.message, e.exit))
                   | .ok () => goInc bs
-              goInc (allBlocked.filter (·.kind == r.kind))
-            else pure (.ok ())
+              goInc incRows
+            else pure (Except.ok ())
           match incErr with
           | .error err => pure (.error err)
           | .ok () =>
@@ -1263,10 +1273,10 @@ def syncOutcomesAndHeal {m : Type → Type} [Monad m] (p : Ports m) (wi : WakeIn
                 let body := encodePoolBody wi newItemId retrySlug itm.entry.title itm.entry.files itm.entry.deps itm.entry.priority itm.goalSlug itm.initiativeSlug wi.wake.steward (some r.id) landedIds
                 match ← p.sendPool wi.poolQueue retrySlug body.compress 0 with
                 | .error e => pure (.error (e.message, e.exit))
-                | .ok _ => syncOutcomesAndHeal p wi items allBlocked allLanded rest (healed ++ [retrySlug])
-            else syncOutcomesAndHeal p wi items allBlocked allLanded rest healed
-      | none => syncOutcomesAndHeal p wi items allBlocked allLanded rest healed
-    else syncOutcomesAndHeal p wi items allBlocked allLanded rest healed
+                | .ok _ => syncOutcomesAndHeal p wi items allBlocked allLanded cursor rest (healed ++ [retrySlug])
+            else syncOutcomesAndHeal p wi items allBlocked allLanded cursor rest healed
+      | none => syncOutcomesAndHeal p wi items allBlocked allLanded cursor rest healed
+    else syncOutcomesAndHeal p wi items allBlocked allLanded cursor rest healed
 
 private def insertPlannedItems {m : Type → Type} [Monad m] (p : Ports m) (projectId defaultInitId : String)
     (initiatives : List InitiativeMeta) :
@@ -1599,7 +1609,7 @@ def runWakeJson {m : Type → Type} [Monad m] (p : Ports m) (wakeRaw : String) (
   let (itemMetas, initiatives, healed, importedPlans, planAssessments, deliverablesRecorded) ← match mode with
     | .shadow => pure (itemMetas, initiatives, [], [], [], 0)
     | .live =>
-      let hs ← match ← syncOutcomesAndHeal p wi itemMetas allBlocked allLanded freshRows [] with
+      let hs ← match ← syncOutcomesAndHeal p wi itemMetas allBlocked allLanded (curAtUs, curMsgId) freshRows [] with
         | .ok hs => pure hs
         | .error (msg, code) => do p.errLine msg; return code
       let (metas', inits', imps, asms) ← match ← importLandedPlans p wi initiatives itemMetas outcomeJsons freshRows [] [] with
@@ -1948,18 +1958,37 @@ theorem witness_perform_live_dispatch :
     Seen.sendPool "pool" "it1" ∈ log ∧ Seen.updateItemStatus "it1" "queued" ∈ log := by
   decide +kernel
 
-/-- Witness: `syncOutcomesAndHeal` auto-retries mechanical blocks (`runFailed`, `readOnlyPath`) with `item_lineage` and groups repeated patterns in `incidents`. -/
+/-- Every row returned by `incidentRowsToRecord` is strictly beyond `cursor` in `(atUs, msgId)` order, matches `kind`, and comes from `allBlocked`. -/
+theorem incidentRowsToRecord_newer_than_cursor (cursor : Nat × Nat) (allBlocked : List BlockDigest.Row)
+    (kind : String) (b : BlockDigest.Row) (hb : b ∈ incidentRowsToRecord cursor allBlocked kind) :
+    b ∈ allBlocked ∧ b.kind = kind ∧ BlockDigest.ltK cursor b.key := by
+  unfold incidentRowsToRecord at hb
+  split at hb
+  · cases hb
+  · dsimp only at hb
+    split at hb
+    · rw [List.mem_filter] at hb
+      obtain ⟨hmem, hgt⟩ := hb
+      rw [List.mem_filter] at hmem
+      obtain ⟨hall, hk⟩ := hmem
+      exact ⟨hall, beq_iff_eq.mp hk, decide_eq_true_eq.mp hgt⟩
+    · cases hb
+
+/-- Witness: `syncOutcomesAndHeal` auto-retries mechanical blocks (`runFailed`, `readOnlyPath`) with `item_lineage`, groups repeated patterns in `incidents`, and only records incidents for outcomes newer than `cursor`. -/
 theorem witness_sync_outcomes_self_heal :
     let m1 : ItemMeta := ⟨⟨"it1", "Item 1", ["a.lean"], [], 1, "", "", ""⟩, "u1", "queued", true, "", "", ""⟩
     let m2 : ItemMeta := ⟨⟨"it2", "Item 2", ["b.lean"], [], 2, "", "", ""⟩, "u2", "queued", true, "", "", ""⟩
     let metas := [m1, m2]
     let b1 : BlockDigest.Row := ⟨1, "it1", "h1", "blocked", "runFailed", "build failed", 1, 1, 0, 1000⟩
     let b2 : BlockDigest.Row := ⟨2, "it2", "h1", "blocked", "runFailed", "build failed", 1, 1, 0, 2000⟩
-    let log := ((syncOutcomesAndHeal (tracePorts) sampleWakeInput metas [b1, b2] [] [b1, b2] []).run []).2
+    let log := ((syncOutcomesAndHeal (tracePorts) sampleWakeInput metas [b1, b2] [] (0, 0) [b1, b2] []).run []).2
+    let logAfter := ((syncOutcomesAndHeal (tracePorts) sampleWakeInput metas [b1, b2] [] (1000, 1) [b2] []).run []).2
     Seen.updateItemStatus "it1" "blocked" ∈ log ∧
     Seen.createRetryItem "it1-retry" "u1" ∈ log ∧
     Seen.sendPool "pool" "it1-retry" ∈ log ∧
-    Seen.recordIncident "00000000-0000-7000-8000-000000000001:runFailed" "it1" ∈ log := by
+    Seen.recordIncident "00000000-0000-7000-8000-000000000001:runFailed" "it1" ∈ log ∧
+    Seen.recordIncident "00000000-0000-7000-8000-000000000001:runFailed" "it2" ∈ logAfter ∧
+    Seen.recordIncident "00000000-0000-7000-8000-000000000001:runFailed" "it1" ∉ logAfter := by
   decide +kernel
 
 /-- Witness: `isMechanicalBlock` matches `runFailed` and `readOnlyPath` and excludes non-transient kinds. -/
