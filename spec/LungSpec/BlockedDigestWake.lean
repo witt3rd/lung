@@ -3,6 +3,7 @@ import LungSpec.BlockDigest
 import LungSpec.Requeue
 import LungSpec.Addressing
 import LungSpec.StewardWakes
+import LungSpec.QueueCli
 /-! # LungSpec.BlockedDigestWake: convert the blocked-digest timer into a typed `pgmq` inbox message (I-19), **unwired**
 
 The periodic blocked-digest timer (`lung-queue blocks CURSORFILE --alert CMD`) used a host-local cursor file and an
@@ -195,6 +196,83 @@ def decodeWakeHeader (j : Json) : Option WakeHeader := do
     another wake. -/
 def isBlockedDigestWake (j : Json) : Bool :=
   getStr? j "kind" == some wakeKind
+
+/-! ## Postgres/pgmq query, variable, and cursor-decode helpers (executed by `Lung.BlockedDigestPort`) -/
+
+/-- Parameterised SQL query reading `(at_us, msg_id)` from `lung.steward_cursors`. -/
+def readCursorSql : String :=
+  "select json_build_object(" ++
+  "'at_us', greatest(0, (extract(epoch from last_seen_outcome_at) * 1000000)::bigint), " ++
+  "'msg_id', greatest(0, last_seen_outcome_msg_id)" ++
+  ")::text " ++
+  "from lung.steward_cursors " ++
+  "where project_id = :'project_id'::uuid and steward_identity_id = :'steward_id'::uuid"
+
+/-- `psql -v` variable bindings for `readCursorSql`. -/
+def readCursorVars (projectId stewardIdentityId : String) : List (String × String) :=
+  [("project_id", projectId), ("steward_id", stewardIdentityId)]
+
+/-- Decode a parsed cursor JSON object into `(at_us, msg_id)`, defaulting missing fields to `0`. -/
+def decodeCursorJson (j : Json) : Nat × Nat :=
+  let atUs := (j.getObjValAs? Nat "at_us").toOption.getD 0
+  let msgId := (j.getObjValAs? Nat "msg_id").toOption.getD 0
+  (atUs, msgId)
+
+/-- Decode `psql` rows from `readCursorSql`; returns `(0, 0)` when no cursor row exists yet. -/
+def decodeCursorRows (rows : List String) : Except String (Nat × Nat) :=
+  match rows.head? with
+  | none => .ok (0, 0)
+  | some line =>
+    match Json.parse line with
+    | .error msg => .error s!"invalid cursor json: {msg}"
+    | .ok j => .ok (decodeCursorJson j)
+
+/-- Decode raw `psql` stdout from `readCursorSql` via `QueueCli.rows` and `decodeCursorRows`. -/
+def decodeCursorOut (out : String) : Except String (Nat × Nat) :=
+  decodeCursorRows (LungSpec.QueueCli.rows out)
+
+/-- Decode raw `lung.outcomes` and `lung.snapshot` lines into typed `PlanWake` inputs. -/
+def decodeQueueInputs (outLines snapLines : List String) :
+    List Json × List BlockDigest.ExhaustedRow :=
+  (outLines.map BlockDigest.ofLine, BlockDigest.exhaustedRows (snapLines.map BlockDigest.ofLine))
+
+/-- Parameterised transactional SQL statement atomically enqueuing `blocked_digest_wake` via `lung.send`
+    and upserting `lung.steward_cursors`. -/
+def sendWakeSql : String :=
+  "begin;
+" ++
+  "with sent as (
+" ++
+  "  select lung.send(:'q', :'id', :'body'::jsonb, 0) as msg_id
+" ++
+  "), cur as (
+" ++
+  "  insert into lung.steward_cursors " ++
+  "(project_id, steward_identity_id, last_seen_outcome_at, last_seen_outcome_msg_id, updated_at) " ++
+  "values (:'project_id'::uuid, :'steward_id'::uuid, " ++
+  "to_timestamp(:'at_us'::double precision / 1000000.0), :'msg_id'::bigint, now()) " ++
+  "on conflict (project_id, steward_identity_id) do update set " ++
+  "last_seen_outcome_at = excluded.last_seen_outcome_at, " ++
+  "last_seen_outcome_msg_id = excluded.last_seen_outcome_msg_id, " ++
+  "updated_at = now()
+" ++
+  ")
+" ++
+  "select coalesce(msg_id::text, '') from sent;
+" ++
+  "commit;"
+
+/-- `psql -v` variable bindings for `sendWakeSql`. -/
+def sendWakeVars (projectId stewardIdentityId targetInbox : String)
+    (w : WakePayload) (nextCursor : Nat × Nat) : List (String × String) :=
+  [ ("q", targetInbox)
+  , ("id", w.idempotencyKey)
+  , ("body", (encodeWake w).compress)
+  , ("project_id", projectId)
+  , ("steward_id", stewardIdentityId)
+  , ("at_us", toString nextCursor.1)
+  , ("msg_id", toString nextCursor.2)
+  ]
 
 /-! ## Theorems -/
 
@@ -389,5 +467,35 @@ theorem witness_encode_decode_roundtrip :
     (decodeWakeHeader (encodeWake w)).map (·.recipient) = some "steward:proj" ∧
     (decodeWakeHeader (encodeWake w)).map (·.id) = some w.idempotencyKey := by
   decide +kernel
+
+/-- **Cursor decode defaults to `(0, 0)` on empty rows** and `decodeCursorOut` delegates to `decodeCursorRows`. -/
+theorem decodeCursorRows_empty :
+    decodeCursorRows [] = .ok (0, 0) ∧
+    (∀ out, decodeCursorOut out = decodeCursorRows (LungSpec.QueueCli.rows out)) :=
+  ⟨rfl, fun _ => rfl⟩
+
+/-- **Cursor JSON decode witnesses:** valid cursor JSON recovers `(at_us, msg_id)` and empty JSON defaults to `(0, 0)`. -/
+theorem witness_decodeCursorJson :
+    decodeCursorJson (Json.mkObj [("at_us", toJson (2000 : Nat)), ("msg_id", toJson (11 : Nat))]) = (2000, 11) ∧
+    decodeCursorJson (Json.mkObj []) = (0, 0) := by
+  decide +kernel
+
+/-- **Queue input decode on empty lists returns empty lists.** -/
+theorem decodeQueueInputs_nil : decodeQueueInputs [] [] = ([], []) := rfl
+
+/-- **SQL/vars invariants for `readCursor` and `sendWake`:** parameter keys are fixed and `sendWakeSql`
+    is wrapped in a `begin; ... commit;` transaction with `body` set to `(encodeWake w).compress`. -/
+theorem port_sql_vars_invariants (projectId stewardId targetInbox : String)
+    (w : WakePayload) (nextCursor : Nat × Nat) :
+    readCursorSql ≠ "" ∧
+    (readCursorVars projectId stewardId).map Prod.fst = ["project_id", "steward_id"] ∧
+    sendWakeSql.startsWith "begin;" = true ∧
+    sendWakeSql.endsWith "commit;" = true ∧
+    (sendWakeVars projectId stewardId targetInbox w nextCursor).map Prod.fst =
+      ["q", "id", "body", "project_id", "steward_id", "at_us", "msg_id"] ∧
+    (sendWakeVars projectId stewardId targetInbox w nextCursor).lookup "body" =
+      some (encodeWake w).compress := by
+  refine ⟨by decide, rfl, by decide +kernel, by decide +kernel, rfl, ?_⟩
+  simp [sendWakeVars, List.lookup]
 
 end LungSpec.BlockedDigestWake
