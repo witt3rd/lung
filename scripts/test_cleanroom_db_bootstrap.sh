@@ -40,7 +40,7 @@ if command -v docker >/dev/null 2>&1; then
   elif docker image inspect "$IMG_PLAIN" >/dev/null 2>&1; then
     USE_IMG="$IMG_PLAIN"
   else
-    USE_IMG=$(docker images --digests --format '{{.Repository}}@{{.Digest}}' | grep -E '^(ghcr.io/pgmq/pg17-pgmq|pgvector/pgvector)@sha256:' | head -n1 || true)
+    USE_IMG=$(docker images --digests --format '{{.Repository}}@{{.Digest}}' | grep -E '^(ghcr.io/pgmq/pg17-pgmq|pgvector/pgvector|spire-postgres)@sha256:' | head -n1 || true)
   fi
 fi
 [ -n "$USE_IMG" ] || fail "docker or pinned Postgres image not available"

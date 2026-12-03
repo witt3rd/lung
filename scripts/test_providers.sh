@@ -139,7 +139,7 @@ if command -v docker >/dev/null 2>&1; then
   if docker image inspect "$IMG" >/dev/null 2>&1; then
     USE_IMG="$IMG"
   else
-    USE_IMG=$(docker images --digests --format '{{.Repository}}@{{.Digest}}' | grep -E '^(ghcr.io/pgmq/pg17-pgmq|pgvector/pgvector)@sha256:' | head -n1 || true)
+    USE_IMG=$(docker images --digests --format '{{.Repository}}@{{.Digest}}' | grep -E '^(ghcr.io/pgmq/pg17-pgmq|pgvector/pgvector|spire-postgres)@sha256:' | head -n1 || true)
   fi
 fi
 
