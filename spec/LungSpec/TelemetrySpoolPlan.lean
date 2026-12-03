@@ -193,7 +193,7 @@ theorem journalReadOk_eq (bs : ByteArray) : journalReadOk bs = some (some bs) :=
 theorem journalMark_eq (model : String) (start : Nat) (file : Option (Option ByteArray)) :
     journalMark model start file = .journal model start file := rfl
 
-/-! ## Monadic orchestration (`open?`, `write`, `emitMark`) -/
+/-! ## Monadic orchestration (`open?`, `write`, `emitMark`, `appendLocked`, `emitJournal`) -/
 
 /-- Monadic orchestration for `open?`: returns `none` when telemetry is off, otherwise reads git/env/pid and builds `SpoolPlan`. -/
 def openPlanM {m : Type → Type} [Monad m]
@@ -247,6 +247,41 @@ def emitMarkM {m : Type → Type} [Monad m]
     | some ys => tryWriteBatch ys
     | none => pure true
   setAcct (a.settle xs ok)
+
+/-- Monadic orchestration for `appendLocked`: opens for append, sets `rights`, locks handle, reads existing contents, writes formatted text, flushes, and unlocks in `tryFinally`. -/
+def appendLockedM {m : Type → Type} [Monad m] {H : Type}
+    (openAppend : String → m H)
+    (setRights : String → IO.FileRight → m Unit)
+    (lockHandle : H → m Unit)
+    (readFile : String → m String)
+    (putStr : H → String → m Unit)
+    (flush : H → m Unit)
+    (unlockHandle : H → m Unit)
+    (tryFinally : m Unit → m Unit → m Unit)
+    (path : String) (rights : IO.FileRight) (format : String → String) : m Unit := do
+  let h ← openAppend path
+  setRights path rights
+  lockHandle h
+  tryFinally
+    (do
+      let existing ← readFile path
+      putStr h (format existing)
+      flush h)
+    (unlockHandle h)
+
+/-- Monadic orchestration for `emitJournal`: checks path existence, reads journal bytes if present, classifies missing/err/ok, and emits the journal `Mark` when `sp` is `some`. -/
+def emitJournalM {m : Type → Type} [Monad m] {S : Type}
+    (pathExists : String → m Bool)
+    (tryReadBinFile : String → m (Option ByteArray))
+    (emitMark : S → Mark → m Unit)
+    (sp : Option S) (model : String) (start : Nat) (path : String) : m Unit := do
+  let file ← if ← pathExists path
+    then do
+      match ← tryReadBinFile path with
+      | some bs => pure (journalReadOk bs)
+      | none => pure journalReadErr
+    else pure journalMissing
+  sp.forM (emitMark · (journalMark model start file))
 
 theorem openPlanM_off {m : Type → Type} [Monad m]
     (runGit : IO.Process.SpawnArgs → m (Option IO.Process.Output))
@@ -380,5 +415,105 @@ example :
     let res := (emitMarkM (m := StateM Acct) (pure 100) get set (fun _ => pure true) w (.supervisor .renewed)).run ⟨2, 5, 0⟩
     res.2 = ⟨0, 6, 2⟩ := by
   decide +kernel
+
+theorem appendLockedM_seq {m : Type → Type} [Monad m] [LawfulMonad m] {H : Type}
+    (openAppend : String → m H)
+    (setRights : String → IO.FileRight → m Unit)
+    (lockHandle : H → m Unit)
+    (readFile : String → m String)
+    (putStr : H → String → m Unit)
+    (flush : H → m Unit)
+    (unlockHandle : H → m Unit)
+    (tryFinally : m Unit → m Unit → m Unit)
+    (hfin : ∀ a f, tryFinally a f = (do a; f))
+    (path : String) (rights : IO.FileRight) (format : String → String) :
+    appendLockedM openAppend setRights lockHandle readFile putStr flush unlockHandle tryFinally path rights format =
+      (do
+        let h ← openAppend path
+        setRights path rights
+        lockHandle h
+        let existing ← readFile path
+        putStr h (format existing)
+        flush h
+        unlockHandle h) := by
+  simp [appendLockedM, hfin]
+
+example :
+    let trace : List String := (appendLockedM (m := StateM (List String)) (H := Unit)
+      (fun p => modify (· ++ [s!"open:{p}"]))
+      (fun p _ => modify (· ++ [s!"chmod:{p}"]))
+      (fun _ => modify (· ++ ["lock"]))
+      (fun p => do modify (· ++ [s!"read:{p}"]); pure "line1\n")
+      (fun _ s => modify (· ++ [s!"put:{s}"]))
+      (fun _ => modify (· ++ ["flush"]))
+      (fun _ => modify (· ++ ["unlock"]))
+      (fun a f => do a; f)
+      "/s/r1.jsonl" fileRights (fun s => s ++ "new")).run [] |>.2
+    trace = ["open:/s/r1.jsonl", "chmod:/s/r1.jsonl", "lock", "read:/s/r1.jsonl", "put:line1\nnew", "flush", "unlock"] := by
+  decide +kernel
+
+theorem emitJournalM_missing {m : Type → Type} [Monad m] [LawfulMonad m] {S : Type}
+    (pathExists : String → m Bool)
+    (tryReadBinFile : String → m (Option ByteArray))
+    (emitMark : S → Mark → m Unit)
+    (sp : Option S) (model : String) (start : Nat) (path : String)
+    (he : pathExists path = pure false) :
+    emitJournalM pathExists tryReadBinFile emitMark sp model start path =
+      sp.forM (emitMark · (journalMark model start journalMissing)) := by
+  simp [emitJournalM, he]
+
+theorem emitJournalM_read_ok {m : Type → Type} [Monad m] [LawfulMonad m] {S : Type}
+    (pathExists : String → m Bool)
+    (tryReadBinFile : String → m (Option ByteArray))
+    (emitMark : S → Mark → m Unit)
+    (sp : Option S) (model : String) (start : Nat) (path : String) (bs : ByteArray)
+    (he : pathExists path = pure true) (hr : tryReadBinFile path = pure (some bs)) :
+    emitJournalM pathExists tryReadBinFile emitMark sp model start path =
+      sp.forM (emitMark · (journalMark model start (journalReadOk bs))) := by
+  simp [emitJournalM, he, hr]
+
+theorem emitJournalM_read_err {m : Type → Type} [Monad m] [LawfulMonad m] {S : Type}
+    (pathExists : String → m Bool)
+    (tryReadBinFile : String → m (Option ByteArray))
+    (emitMark : S → Mark → m Unit)
+    (sp : Option S) (model : String) (start : Nat) (path : String)
+    (he : pathExists path = pure true) (hr : tryReadBinFile path = pure none) :
+    emitJournalM pathExists tryReadBinFile emitMark sp model start path =
+      sp.forM (emitMark · (journalMark model start journalReadErr)) := by
+  simp [emitJournalM, he, hr]
+
+theorem emitJournalM_off {m : Type → Type} [Monad m] [LawfulMonad m] {S : Type}
+    (pathExists : String → m Bool)
+    (tryReadBinFile : String → m (Option ByteArray))
+    (emitMark : S → Mark → m Unit)
+    (model : String) (start : Nat) (path : String)
+    (he : pathExists path = pure false) :
+    emitJournalM pathExists tryReadBinFile emitMark (none : Option S) model start path = pure () := by
+  simp [emitJournalM, he, Option.forM]
+
+example :
+    let emitted : Option Mark := (emitJournalM (m := StateM (Option Mark)) (S := Unit)
+      (fun _ => pure false)
+      (fun _ => pure none)
+      (fun _ mk => set (some mk))
+      (some ()) "m0" 42 "/tmp/j").run none |>.2
+    emitted = some (journalMark "m0" 42 journalMissing) := rfl
+
+example :
+    let bs : ByteArray := ⟨#[1, 2, 3]⟩
+    let emitted : Option Mark := (emitJournalM (m := StateM (Option Mark)) (S := Unit)
+      (fun _ => pure true)
+      (fun _ => pure (some bs))
+      (fun _ mk => set (some mk))
+      (some ()) "m0" 42 "/tmp/j").run none |>.2
+    emitted = some (journalMark "m0" 42 (journalReadOk bs)) := rfl
+
+example :
+    let emitted : Option Mark := (emitJournalM (m := StateM (Option Mark)) (S := Unit)
+      (fun _ => pure true)
+      (fun _ => pure none)
+      (fun _ mk => set (some mk))
+      (some ()) "m0" 42 "/tmp/j").run none |>.2
+    emitted = some (journalMark "m0" 42 journalReadErr) := rfl
 
 end LungSpec.TelemetrySpoolPlan

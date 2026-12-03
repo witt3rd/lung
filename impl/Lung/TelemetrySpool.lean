@@ -24,14 +24,17 @@ def open? (prof : Json) (id role : String) : IO (Option Spool) :=
     (fun plan => do pure { plan, acct := ← IO.mkRef initAcct })
     prof id role
 
-private def appendLocked (path : String) (rights : IO.FileRight) (format : String → String) : IO Unit := do
-  let h ← IO.FS.Handle.mk path .append
-  IO.setAccessRights path rights
-  h.lock
-  try
-    h.putStr (format (← IO.FS.readFile path))
-    h.flush
-  finally h.unlock
+private def appendLocked (path : String) (rights : IO.FileRight) (format : String → String) : IO Unit :=
+  appendLockedM
+    (fun p => IO.FS.Handle.mk p .append)
+    (fun p r => IO.setAccessRights p r)
+    (·.lock)
+    (fun p => IO.FS.readFile p)
+    (fun h s => h.putStr s)
+    (·.flush)
+    (·.unlock)
+    (fun a f => try a finally f)
+    path rights format
 
 /-- Write one batch whole, under the file's lock; throws on any fault (the caller counts it). -/
 private def write (sp : Spool) (xs : List (Nat × TelemetryEvent.Kind)) : IO Unit :=
@@ -59,10 +62,11 @@ def emit (sp : Option Spool) (m : Mark) : IO Unit := sp.forM (emitMark · m)
 def emitRun (sp : Option Spool) (e : VbmDispatcher.RunEvent) : IO Unit := emit sp (mRun e)
 
 /-- The journal of the run: its file's bytes (`none` when there is no file, `some none` when it cannot be read). -/
-def emitJournal (sp : Option Spool) (model : String) (start : Nat) (path : String) : IO Unit := do
-  let file ← if ← System.FilePath.pathExists path
-    then (journalReadOk <$> IO.FS.readBinFile path) <|> pure journalReadErr
-    else pure journalMissing
-  emit sp (journalMark model start file)
+def emitJournal (sp : Option Spool) (model : String) (start : Nat) (path : String) : IO Unit :=
+  emitJournalM
+    (fun p => System.FilePath.pathExists p)
+    (fun p => (some <$> IO.FS.readBinFile p) <|> pure none)
+    emitMark
+    sp model start path
 
 end Lung.TelemetrySpool
