@@ -1,4 +1,5 @@
 import LeanJson.Compat
+import LungSpec.JsonRead
 
 /-! # LungSpec.BroadcastConfig: idempotent OpenRouter Broadcast destination registration (I-15 S0/S6, **unwired**)
 
@@ -71,6 +72,12 @@ inductive PrivacyMode where
 def PrivacyMode.toString : PrivacyMode → String
   | .full         => "full"
   | .metadataOnly => "metadata_only"
+
+/-- Parse `PrivacyMode` from wire string. -/
+def PrivacyMode.ofString? : String → Option PrivacyMode
+  | "full"          => some .full
+  | "metadata_only" => some .metadataOnly
+  | _               => none
 
 /-- Target-specific destination configuration (holds secret-store references only, never raw secrets). -/
 inductive TargetConfig where
@@ -263,6 +270,150 @@ def toCreatePayload (cfg : BroadcastConfig) : Json :=
 /-- Compact JSON wire text of `toCreatePayload cfg`. -/
 def toCreatePayloadText (cfg : BroadcastConfig) : String :=
   (toCreatePayload cfg).compress
+
+/-! ## JSON Config Decoding & Destination Rendering -/
+
+private def reqStr (obj : Json) (key : String) : Except String String :=
+  match obj.getObjVal? key with
+  | .ok (.str s) => .ok s
+  | _ => .error s!"missing or invalid string field '{key}'"
+
+private def optStr (obj : Json) (key : String) (default : String) : Except String String :=
+  match obj.getObjVal? key with
+  | .error _ => .ok default
+  | .ok .null => .ok default
+  | .ok (.str s) => .ok s
+  | .ok _ => .error s!"invalid string field '{key}'"
+
+private def optStr? (obj : Json) (key : String) : Except String (Option String) :=
+  match obj.getObjVal? key with
+  | .error _ => .ok none
+  | .ok .null => .ok none
+  | .ok (.str s) => .ok (some s)
+  | .ok _ => .error s!"invalid string field '{key}'"
+
+private def optBool (obj : Json) (key : String) (default : Bool) : Except String Bool :=
+  match obj.getObjVal? key with
+  | .error _ => .ok default
+  | .ok (.bool b) => .ok b
+  | .ok _ => .error s!"invalid boolean field '{key}'"
+
+private def optNat (obj : Json) (key : String) (default : Nat) : Except String Nat :=
+  match obj.getObjVal? key with
+  | .error _ => .ok default
+  | .ok v =>
+    match v.getNat? with
+    | .ok n => .ok n
+    | .error _ => .error s!"invalid integer field '{key}'"
+
+/-- Decode a `TargetConfig` from its kind string and `"config"` JSON object. -/
+def decodeTargetConfig (kindStr : String) (cfgJ : Json) : Except String TargetConfig := do
+  match DestinationKind.ofString? kindStr with
+  | none => .error s!"unknown destination type '{kindStr}'"
+  | some .clickhouse =>
+    let ep ← reqStr cfgJ "endpoint"
+    let db ← reqStr cfgJ "database"
+    let tbl ← reqStr cfgJ "table"
+    let usr ← reqStr cfgJ "user"
+    let sref ← reqStr cfgJ "secret_ref"
+    let tls ← optBool cfgJ "tls" true
+    .ok (.clickhouse ep db tbl usr sref tls)
+  | some .s3 =>
+    let ep ← reqStr cfgJ "endpoint"
+    let bkt ← reqStr cfgJ "bucket"
+    let pfx ← match cfgJ.getObjVal? "prefix" with
+      | .ok _ => reqStr cfgJ "prefix"
+      | .error _ => reqStr cfgJ "prefix_path"
+    let reg ← reqStr cfgJ "region"
+    let ak ← reqStr cfgJ "access_key_ref"
+    let sk ← reqStr cfgJ "secret_key_ref"
+    .ok (.s3 ep bkt pfx reg ak sk)
+  | some .otlp =>
+    let ep ← reqStr cfgJ "endpoint"
+    let aref ← reqStr cfgJ "auth_header_ref"
+    .ok (.otlp ep aref)
+
+/-- Decode a `PrivacyMode` wire string (`"full"` or `"metadata_only"`). -/
+def decodePrivacyMode (s : String) : Except String PrivacyMode :=
+  match PrivacyMode.ofString? s with
+  | some m => .ok m
+  | none => .error s!"invalid privacy_mode '{s}' (expected full or metadata_only)"
+
+/-- Decode a `BroadcastConfig` from JSON with fail-closed required fields and documented defaults. -/
+def decodeConfig (j : Json) : Except String BroadcastConfig := do
+  let name ← reqStr j "name"
+  let apiEndpoint ← reqStr j "api_endpoint"
+  let workspaceId ← reqStr j "workspace_id"
+  let managementKeyRef ← reqStr j "management_key_ref"
+  let kindStr ← match j.getObjVal? "type" with
+    | .ok _ => reqStr j "type"
+    | .error _ => reqStr j "kind"
+  let cfgJ ← match j.getObjVal? "config" with
+    | .ok v => .ok v
+    | .error _ => .error "missing object field 'config'"
+  let target ← decodeTargetConfig kindStr cfgJ
+  let keyFilter ← optStr? j "api_key_filter"
+  let samplingRatePermille ← optNat j "sampling_rate_permille" 1000
+  let privStr ← optStr j "privacy_mode" "full"
+  let privacyMode ← decodePrivacyMode privStr
+  .ok { name, apiEndpoint, workspaceId, managementKeyRef, target, keyFilter, samplingRatePermille, privacyMode }
+
+/-- Encode a `BroadcastConfig` as JSON matching `decodeConfig` (`name`, `api_endpoint`, `workspace_id`,
+`management_key_ref`, `type`, `sampling_rate_permille`, `privacy_mode`, `config`, optional `api_key_filter`). -/
+def BroadcastConfig.toJson (cfg : BroadcastConfig) : Json :=
+  let targetJson :=
+    match cfg.target with
+    | .clickhouse ep db tbl usr sref tls =>
+      Json.mkObj
+        [ ("endpoint", Json.str ep)
+        , ("database", Json.str db)
+        , ("table", Json.str tbl)
+        , ("user", Json.str usr)
+        , ("secret_ref", Json.str sref)
+        , ("tls", Json.bool tls) ]
+    | .s3 ep bkt pfx reg ak sk =>
+      Json.mkObj
+        [ ("endpoint", Json.str ep)
+        , ("bucket", Json.str bkt)
+        , ("prefix", Json.str pfx)
+        , ("region", Json.str reg)
+        , ("access_key_ref", Json.str ak)
+        , ("secret_key_ref", Json.str sk) ]
+    | .otlp ep aref =>
+      Json.mkObj
+        [ ("endpoint", Json.str ep)
+        , ("auth_header_ref", Json.str aref) ]
+  let keyFilterField := Json.opt "api_key_filter" cfg.keyFilter
+  Json.mkObj <|
+    [ ("name", Json.str cfg.name)
+    , ("api_endpoint", Json.str cfg.apiEndpoint)
+    , ("workspace_id", Json.str cfg.workspaceId)
+    , ("management_key_ref", Json.str cfg.managementKeyRef)
+    , ("type", Json.str cfg.target.kind.toString)
+    , ("sampling_rate_permille", (cfg.samplingRatePermille : Json))
+    , ("privacy_mode", Json.str cfg.privacyMode.toString)
+    , ("config", targetJson) ] ++ keyFilterField
+
+/-- Encode an `ExistingDestination` as JSON for CLI `--json` output. -/
+def ExistingDestination.toJson (d : ExistingDestination) : Json :=
+  let (ep, k1, k2) := d.targetKey
+  Json.mkObj
+    [ ("id", Json.str d.id)
+    , ("name", Json.str d.name)
+    , ("type", Json.str d.kind.toString)
+    , ("active", Json.bool d.active)
+    , ("target_key", Json.arr #[Json.str ep, Json.str k1, Json.str k2]) ]
+
+/-- Render a registration outcome (`status` = `"already_registered"` or `"created"`, plus `destination`)
+as JSON. -/
+def renderRegisterOutcomeJson (statusStr : String) (dest : ExistingDestination) : Json :=
+  Json.mkObj
+    [ ("status", Json.str statusStr)
+    , ("destination", dest.toJson) ]
+
+/-- Render a registration outcome as human-readable single-line status text. -/
+def renderRegisterOutcomeText (statusStr : String) (dest : ExistingDestination) : String :=
+  s!"broadcast-register: {statusStr} (id={dest.id}, name={dest.name}, type={dest.kind.toString})" 
 
 /-- Idempotent registration plan returned by `planRegistration`. -/
 inductive RegistrationPlan where
@@ -575,5 +726,416 @@ example :
 
 -- Witness: redactSecret on empty secret returns text unchanged.
 example : redactSecret "" "hello" = "hello" := redactSecret_empty "hello"
+
+/-! ## Decoder and Renderer Theorems & Witnesses -/
+
+/-- `PrivacyMode.ofString?` inverts `PrivacyMode.toString`. -/
+theorem privacyMode_roundtrip (m : PrivacyMode) :
+    PrivacyMode.ofString? m.toString = some m := by
+  cases m <;> rfl
+
+/-- `decodePrivacyMode` inverts `PrivacyMode.toString`. -/
+theorem decodePrivacyMode_toString (m : PrivacyMode) :
+    decodePrivacyMode m.toString = .ok m := by
+  cases m <;> rfl
+
+private theorem reqStr_of {j : Json} {k s : String}
+    (h : j.getObjVal? k = .ok (.str s)) : reqStr j k = .ok s := by
+  simp [reqStr, h]
+
+private theorem optStr_of {j : Json} {k s d : String}
+    (h : j.getObjVal? k = .ok (.str s)) : optStr j k d = .ok s := by
+  simp [optStr, h]
+
+private theorem optBool_of {j : Json} {k : String} {b d : Bool}
+    (h : j.getObjVal? k = .ok (.bool b)) : optBool j k d = .ok b := by
+  simp [optBool, h]
+
+private theorem optNat_of {j : Json} {k : String} {n d : Nat}
+    (h : j.getObjVal? k = .ok (n : Json)) : optNat j k d = .ok n := by
+  simp [optNat, h, LungSpec.getNat_coe]
+
+private theorem optStr?_some {j : Json} {k s : String}
+    (h : j.getObjVal? k = .ok (.str s)) : optStr? j k = .ok (some s) := by
+  simp [optStr?, h]
+
+private theorem optStr?_none_absent {j : Json} {k e : String}
+    (h : j.getObjVal? k = .error e) : optStr? j k = .ok none := by
+  simp [optStr?, h]
+
+private theorem lookup_insertEntry_ne {α : Type} {k k' : String} {v : α} (hne : k ≠ k') :
+    ∀ l : List (String × α), SMap.lookup k (SMap.insertEntry k' v l) = SMap.lookup k l
+  | [] => by simp [SMap.insertEntry, SMap.lookup, hne]
+  | (k'', v'') :: t => by
+    unfold SMap.insertEntry
+    split
+    · simp [SMap.lookup, hne]
+    · split
+      · rename_i heq; subst heq; simp [SMap.lookup, hne]
+      · by_cases h1 : k = k''
+        · subst h1; simp [SMap.lookup]
+        · simp [SMap.lookup, h1, lookup_insertEntry_ne hne t]
+
+private theorem getObjVal?_mkObj_miss {l : List (String × Json)} {k : String}
+    (hmiss : ∀ p ∈ l, p.1 ≠ k) : (Json.mkObj l).getObjVal? k = .error s!"property not found: {k}" := by
+  have go : ∀ (m : SMap Json) (rest : List (String × Json)),
+      m.get? k = none → (∀ p ∈ rest, p.1 ≠ k) →
+      (rest.foldl (fun acc p => acc.insert p.1 p.2) m).get? k = none := by
+    intro m rest hm hne
+    induction rest generalizing m with
+    | nil => exact hm
+    | cons p t ih =>
+      rw [List.foldl_cons]
+      apply ih _ _ (fun q hq => hne q (List.mem_cons_of_mem _ hq))
+      have hne_pk : k ≠ p.1 := Ne.symm (hne p (List.mem_cons_self ..))
+      show SMap.lookup k (SMap.insertEntry p.1 p.2 m.entries) = none
+      rw [lookup_insertEntry_ne hne_pk m.entries]
+      exact hm
+  have hnone : (SMap.ofList l).get? k = none := go SMap.empty l rfl hmiss
+  simp [Json.mkObj, Json.getObjVal?, hnone, throw, throwThe, MonadExceptOf.throw]
+
+private def targetJson (t : TargetConfig) : Json :=
+  match t with
+  | .clickhouse ep db tbl usr sref tls =>
+    Json.mkObj
+      [ ("endpoint", Json.str ep)
+      , ("database", Json.str db)
+      , ("table", Json.str tbl)
+      , ("user", Json.str usr)
+      , ("secret_ref", Json.str sref)
+      , ("tls", Json.bool tls) ]
+  | .s3 ep bkt pfx reg ak sk =>
+    Json.mkObj
+      [ ("endpoint", Json.str ep)
+      , ("bucket", Json.str bkt)
+      , ("prefix", Json.str pfx)
+      , ("region", Json.str reg)
+      , ("access_key_ref", Json.str ak)
+      , ("secret_key_ref", Json.str sk) ]
+  | .otlp ep aref =>
+    Json.mkObj
+      [ ("endpoint", Json.str ep)
+      , ("auth_header_ref", Json.str aref) ]
+
+private theorem decodeTargetConfig_targetJson (t : TargetConfig) :
+    decodeTargetConfig t.kind.toString (targetJson t) = .ok t := by
+  cases t with
+  | clickhouse ep db tbl usr sref tls =>
+    have h1 : reqStr (targetJson (.clickhouse ep db tbl usr sref tls)) "endpoint" = .ok ep :=
+      reqStr_of (LungSpec.Records.mkObj_get _ ["endpoint", "database", "table", "user", "secret_ref", "tls"]
+        rfl (by decide) (by simp))
+    have h2 : reqStr (targetJson (.clickhouse ep db tbl usr sref tls)) "database" = .ok db :=
+      reqStr_of (LungSpec.Records.mkObj_get _ ["endpoint", "database", "table", "user", "secret_ref", "tls"]
+        rfl (by decide) (by simp))
+    have h3 : reqStr (targetJson (.clickhouse ep db tbl usr sref tls)) "table" = .ok tbl :=
+      reqStr_of (LungSpec.Records.mkObj_get _ ["endpoint", "database", "table", "user", "secret_ref", "tls"]
+        rfl (by decide) (by simp))
+    have h4 : reqStr (targetJson (.clickhouse ep db tbl usr sref tls)) "user" = .ok usr :=
+      reqStr_of (LungSpec.Records.mkObj_get _ ["endpoint", "database", "table", "user", "secret_ref", "tls"]
+        rfl (by decide) (by simp))
+    have h5 : reqStr (targetJson (.clickhouse ep db tbl usr sref tls)) "secret_ref" = .ok sref :=
+      reqStr_of (LungSpec.Records.mkObj_get _ ["endpoint", "database", "table", "user", "secret_ref", "tls"]
+        rfl (by decide) (by simp))
+    have h6 : optBool (targetJson (.clickhouse ep db tbl usr sref tls)) "tls" true = .ok tls :=
+      optBool_of (LungSpec.Records.mkObj_get _ ["endpoint", "database", "table", "user", "secret_ref", "tls"]
+        rfl (by decide) (by simp))
+    simp [decodeTargetConfig, TargetConfig.kind, DestinationKind.toString, DestinationKind.ofString?,
+      h1, h2, h3, h4, h5, h6, bind, Except.bind]
+  | s3 ep bkt pfx reg ak sk =>
+    have hpfx_get : (targetJson (.s3 ep bkt pfx reg ak sk)).getObjVal? "prefix" = .ok (.str pfx) :=
+      LungSpec.Records.mkObj_get _ ["endpoint", "bucket", "prefix", "region", "access_key_ref", "secret_key_ref"]
+        rfl (by decide) (by simp)
+    have h1 : reqStr (targetJson (.s3 ep bkt pfx reg ak sk)) "endpoint" = .ok ep :=
+      reqStr_of (LungSpec.Records.mkObj_get _ ["endpoint", "bucket", "prefix", "region", "access_key_ref", "secret_key_ref"]
+        rfl (by decide) (by simp))
+    have h2 : reqStr (targetJson (.s3 ep bkt pfx reg ak sk)) "bucket" = .ok bkt :=
+      reqStr_of (LungSpec.Records.mkObj_get _ ["endpoint", "bucket", "prefix", "region", "access_key_ref", "secret_key_ref"]
+        rfl (by decide) (by simp))
+    have h3 : reqStr (targetJson (.s3 ep bkt pfx reg ak sk)) "prefix" = .ok pfx := reqStr_of hpfx_get
+    have h4 : reqStr (targetJson (.s3 ep bkt pfx reg ak sk)) "region" = .ok reg :=
+      reqStr_of (LungSpec.Records.mkObj_get _ ["endpoint", "bucket", "prefix", "region", "access_key_ref", "secret_key_ref"]
+        rfl (by decide) (by simp))
+    have h5 : reqStr (targetJson (.s3 ep bkt pfx reg ak sk)) "access_key_ref" = .ok ak :=
+      reqStr_of (LungSpec.Records.mkObj_get _ ["endpoint", "bucket", "prefix", "region", "access_key_ref", "secret_key_ref"]
+        rfl (by decide) (by simp))
+    have h6 : reqStr (targetJson (.s3 ep bkt pfx reg ak sk)) "secret_key_ref" = .ok sk :=
+      reqStr_of (LungSpec.Records.mkObj_get _ ["endpoint", "bucket", "prefix", "region", "access_key_ref", "secret_key_ref"]
+        rfl (by decide) (by simp))
+    simp [decodeTargetConfig, TargetConfig.kind, DestinationKind.toString, DestinationKind.ofString?,
+      hpfx_get, h1, h2, h3, h4, h5, h6, bind, Except.bind]
+  | otlp ep aref =>
+    have h1 : reqStr (targetJson (.otlp ep aref)) "endpoint" = .ok ep :=
+      reqStr_of (LungSpec.Records.mkObj_get _ ["endpoint", "auth_header_ref"]
+        rfl (by decide) (by simp))
+    have h2 : reqStr (targetJson (.otlp ep aref)) "auth_header_ref" = .ok aref :=
+      reqStr_of (LungSpec.Records.mkObj_get _ ["endpoint", "auth_header_ref"]
+        rfl (by decide) (by simp))
+    simp [decodeTargetConfig, TargetConfig.kind, DestinationKind.toString, DestinationKind.ofString?,
+      h1, h2, bind, Except.bind]
+
+/-- **JSON round-trip**: `decodeConfig` inverts `BroadcastConfig.toJson` for every configuration. -/
+theorem decodeConfig_toJson (cfg : BroadcastConfig) :
+    decodeConfig cfg.toJson = .ok cfg := by
+  have htrg_eq :
+      (match cfg.target with
+       | .clickhouse ep db tbl usr sref tls =>
+         Json.mkObj [("endpoint", Json.str ep), ("database", Json.str db), ("table", Json.str tbl),
+           ("user", Json.str usr), ("secret_ref", Json.str sref), ("tls", Json.bool tls)]
+       | .s3 ep bkt pfx reg ak sk =>
+         Json.mkObj [("endpoint", Json.str ep), ("bucket", Json.str bkt), ("prefix", Json.str pfx),
+           ("region", Json.str reg), ("access_key_ref", Json.str ak), ("secret_key_ref", Json.str sk)]
+       | .otlp ep aref =>
+         Json.mkObj [("endpoint", Json.str ep), ("auth_header_ref", Json.str aref)]) = targetJson cfg.target := by
+    cases cfg.target <;> rfl
+  cases hkf : cfg.keyFilter with
+  | none =>
+    have hto : cfg.toJson = Json.mkObj
+        [ ("name", Json.str cfg.name)
+        , ("api_endpoint", Json.str cfg.apiEndpoint)
+        , ("workspace_id", Json.str cfg.workspaceId)
+        , ("management_key_ref", Json.str cfg.managementKeyRef)
+        , ("type", Json.str cfg.target.kind.toString)
+        , ("sampling_rate_permille", (cfg.samplingRatePermille : Json))
+        , ("privacy_mode", Json.str cfg.privacyMode.toString)
+        , ("config", targetJson cfg.target) ] := by
+      simp [BroadcastConfig.toJson, hkf, Json.opt, htrg_eq]
+    rw [hto]
+    let obj := Json.mkObj
+        [ ("name", Json.str cfg.name)
+        , ("api_endpoint", Json.str cfg.apiEndpoint)
+        , ("workspace_id", Json.str cfg.workspaceId)
+        , ("management_key_ref", Json.str cfg.managementKeyRef)
+        , ("type", Json.str cfg.target.kind.toString)
+        , ("sampling_rate_permille", (cfg.samplingRatePermille : Json))
+        , ("privacy_mode", Json.str cfg.privacyMode.toString)
+        , ("config", targetJson cfg.target) ]
+    change decodeConfig obj = .ok cfg
+    have htype_get : obj.getObjVal? "type" = .ok (Json.str cfg.target.kind.toString) :=
+      LungSpec.Records.mkObj_get _ ["name", "api_endpoint", "workspace_id", "management_key_ref", "type", "sampling_rate_permille", "privacy_mode", "config"]
+        rfl (by decide) (by simp)
+    have hcfg_get : obj.getObjVal? "config" = .ok (targetJson cfg.target) :=
+      LungSpec.Records.mkObj_get _ ["name", "api_endpoint", "workspace_id", "management_key_ref", "type", "sampling_rate_permille", "privacy_mode", "config"]
+        rfl (by decide) (by simp)
+    have hname : reqStr obj "name" = .ok cfg.name :=
+      reqStr_of (LungSpec.Records.mkObj_get _ ["name", "api_endpoint", "workspace_id", "management_key_ref", "type", "sampling_rate_permille", "privacy_mode", "config"]
+        rfl (by decide) (by simp))
+    have hep : reqStr obj "api_endpoint" = .ok cfg.apiEndpoint :=
+      reqStr_of (LungSpec.Records.mkObj_get _ ["name", "api_endpoint", "workspace_id", "management_key_ref", "type", "sampling_rate_permille", "privacy_mode", "config"]
+        rfl (by decide) (by simp))
+    have hws : reqStr obj "workspace_id" = .ok cfg.workspaceId :=
+      reqStr_of (LungSpec.Records.mkObj_get _ ["name", "api_endpoint", "workspace_id", "management_key_ref", "type", "sampling_rate_permille", "privacy_mode", "config"]
+        rfl (by decide) (by simp))
+    have hmk : reqStr obj "management_key_ref" = .ok cfg.managementKeyRef :=
+      reqStr_of (LungSpec.Records.mkObj_get _ ["name", "api_endpoint", "workspace_id", "management_key_ref", "type", "sampling_rate_permille", "privacy_mode", "config"]
+        rfl (by decide) (by simp))
+    have hty : reqStr obj "type" = .ok cfg.target.kind.toString := reqStr_of htype_get
+    have hkf_miss : optStr? obj "api_key_filter" = .ok none := by
+      apply optStr?_none_absent
+      apply getObjVal?_mkObj_miss
+      intro p hp
+      simp only [List.mem_cons, List.not_mem_nil, or_false] at hp
+      rcases hp with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl <;> simp
+    have hsr : optNat obj "sampling_rate_permille" 1000 = .ok cfg.samplingRatePermille :=
+      optNat_of (LungSpec.Records.mkObj_get _ ["name", "api_endpoint", "workspace_id", "management_key_ref", "type", "sampling_rate_permille", "privacy_mode", "config"]
+        rfl (by decide) (by simp))
+    have hpm : optStr obj "privacy_mode" "full" = .ok cfg.privacyMode.toString :=
+      optStr_of (LungSpec.Records.mkObj_get _ ["name", "api_endpoint", "workspace_id", "management_key_ref", "type", "sampling_rate_permille", "privacy_mode", "config"]
+        rfl (by decide) (by simp))
+    simp [decodeConfig, hname, hep, hws, hmk, htype_get, hty, hcfg_get,
+      decodeTargetConfig_targetJson, hkf_miss, hsr, hpm, decodePrivacyMode_toString, bind, Except.bind]
+    cases cfg; simp_all
+  | some kf =>
+    have hto : cfg.toJson = Json.mkObj
+        [ ("name", Json.str cfg.name)
+        , ("api_endpoint", Json.str cfg.apiEndpoint)
+        , ("workspace_id", Json.str cfg.workspaceId)
+        , ("management_key_ref", Json.str cfg.managementKeyRef)
+        , ("type", Json.str cfg.target.kind.toString)
+        , ("sampling_rate_permille", (cfg.samplingRatePermille : Json))
+        , ("privacy_mode", Json.str cfg.privacyMode.toString)
+        , ("config", targetJson cfg.target)
+        , ("api_key_filter", Json.str kf) ] := by
+      simp [BroadcastConfig.toJson, hkf, Json.opt, htrg_eq, toJson]
+    rw [hto]
+    let obj := Json.mkObj
+        [ ("name", Json.str cfg.name)
+        , ("api_endpoint", Json.str cfg.apiEndpoint)
+        , ("workspace_id", Json.str cfg.workspaceId)
+        , ("management_key_ref", Json.str cfg.managementKeyRef)
+        , ("type", Json.str cfg.target.kind.toString)
+        , ("sampling_rate_permille", (cfg.samplingRatePermille : Json))
+        , ("privacy_mode", Json.str cfg.privacyMode.toString)
+        , ("config", targetJson cfg.target)
+        , ("api_key_filter", Json.str kf) ]
+    change decodeConfig obj = .ok cfg
+    have htype_get : obj.getObjVal? "type" = .ok (Json.str cfg.target.kind.toString) :=
+      LungSpec.Records.mkObj_get _ ["name", "api_endpoint", "workspace_id", "management_key_ref", "type", "sampling_rate_permille", "privacy_mode", "config", "api_key_filter"]
+        rfl (by decide) (by simp)
+    have hcfg_get : obj.getObjVal? "config" = .ok (targetJson cfg.target) :=
+      LungSpec.Records.mkObj_get _ ["name", "api_endpoint", "workspace_id", "management_key_ref", "type", "sampling_rate_permille", "privacy_mode", "config", "api_key_filter"]
+        rfl (by decide) (by simp)
+    have hname : reqStr obj "name" = .ok cfg.name :=
+      reqStr_of (LungSpec.Records.mkObj_get _ ["name", "api_endpoint", "workspace_id", "management_key_ref", "type", "sampling_rate_permille", "privacy_mode", "config", "api_key_filter"]
+        rfl (by decide) (by simp))
+    have hep : reqStr obj "api_endpoint" = .ok cfg.apiEndpoint :=
+      reqStr_of (LungSpec.Records.mkObj_get _ ["name", "api_endpoint", "workspace_id", "management_key_ref", "type", "sampling_rate_permille", "privacy_mode", "config", "api_key_filter"]
+        rfl (by decide) (by simp))
+    have hws : reqStr obj "workspace_id" = .ok cfg.workspaceId :=
+      reqStr_of (LungSpec.Records.mkObj_get _ ["name", "api_endpoint", "workspace_id", "management_key_ref", "type", "sampling_rate_permille", "privacy_mode", "config", "api_key_filter"]
+        rfl (by decide) (by simp))
+    have hmk : reqStr obj "management_key_ref" = .ok cfg.managementKeyRef :=
+      reqStr_of (LungSpec.Records.mkObj_get _ ["name", "api_endpoint", "workspace_id", "management_key_ref", "type", "sampling_rate_permille", "privacy_mode", "config", "api_key_filter"]
+        rfl (by decide) (by simp))
+    have hty : reqStr obj "type" = .ok cfg.target.kind.toString := reqStr_of htype_get
+    have hkf_some : optStr? obj "api_key_filter" = .ok (some kf) :=
+      optStr?_some (LungSpec.Records.mkObj_get _ ["name", "api_endpoint", "workspace_id", "management_key_ref", "type", "sampling_rate_permille", "privacy_mode", "config", "api_key_filter"]
+        rfl (by decide) (by simp))
+    have hsr : optNat obj "sampling_rate_permille" 1000 = .ok cfg.samplingRatePermille :=
+      optNat_of (LungSpec.Records.mkObj_get _ ["name", "api_endpoint", "workspace_id", "management_key_ref", "type", "sampling_rate_permille", "privacy_mode", "config", "api_key_filter"]
+        rfl (by decide) (by simp))
+    have hpm : optStr obj "privacy_mode" "full" = .ok cfg.privacyMode.toString :=
+      optStr_of (LungSpec.Records.mkObj_get _ ["name", "api_endpoint", "workspace_id", "management_key_ref", "type", "sampling_rate_permille", "privacy_mode", "config", "api_key_filter"]
+        rfl (by decide) (by simp))
+    simp [decodeConfig, hname, hep, hws, hmk, htype_get, hty, hcfg_get,
+      decodeTargetConfig_targetJson, hkf_some, hsr, hpm, decodePrivacyMode_toString, bind, Except.bind]
+    cases cfg; simp_all
+
+/-- **Fail-closed on missing required top-level field**: if `"name"`, `"api_endpoint"`,
+`"workspace_id"`, `"management_key_ref"`, or `"config"` is absent from `j`, `decodeConfig j` never succeeds. -/
+theorem decodeConfig_refuses_missing_required (j : Json)
+    (hmiss :
+      (∃ e, j.getObjVal? "name" = .error e) ∨
+      (∃ e, j.getObjVal? "api_endpoint" = .error e) ∨
+      (∃ e, j.getObjVal? "workspace_id" = .error e) ∨
+      (∃ e, j.getObjVal? "management_key_ref" = .error e) ∨
+      (∃ e, j.getObjVal? "config" = .error e)) :
+    ∀ cfg, decodeConfig j ≠ .ok cfg := by
+  intro cfg hok
+  unfold decodeConfig at hok
+  rcases hmiss with ⟨e, h⟩ | ⟨e, h⟩ | ⟨e, h⟩ | ⟨e, h⟩ | ⟨e, h⟩
+  · simp [reqStr, h, bind, Except.bind] at hok
+  · cases h1 : reqStr j "name" with
+    | error _ => simp [h1, bind, Except.bind] at hok
+    | ok _ => simp only [h1, bind, Except.bind] at hok; simp [reqStr, h] at hok
+  · cases h1 : reqStr j "name" with
+    | error _ => simp [h1, bind, Except.bind] at hok
+    | ok _ => cases h2 : reqStr j "api_endpoint" with
+      | error _ => simp [h1, h2, bind, Except.bind] at hok
+      | ok _ => simp only [h1, h2, bind, Except.bind] at hok; simp [reqStr, h] at hok
+  · cases h1 : reqStr j "name" with
+    | error _ => simp [h1, bind, Except.bind] at hok
+    | ok _ => cases h2 : reqStr j "api_endpoint" with
+      | error _ => simp [h1, h2, bind, Except.bind] at hok
+      | ok _ => cases h3 : reqStr j "workspace_id" with
+        | error _ => simp [h1, h2, h3, bind, Except.bind] at hok
+        | ok _ => simp only [h1, h2, h3, bind, Except.bind] at hok; simp [reqStr, h] at hok
+  · cases h1 : reqStr j "name" with
+    | error _ => simp [h1, bind, Except.bind] at hok
+    | ok _ => cases h2 : reqStr j "api_endpoint" with
+      | error _ => simp [h1, h2, bind, Except.bind] at hok
+      | ok _ => cases h3 : reqStr j "workspace_id" with
+        | error _ => simp [h1, h2, h3, bind, Except.bind] at hok
+        | ok _ => cases h4 : reqStr j "management_key_ref" with
+          | error _ => simp [h1, h2, h3, h4, bind, Except.bind] at hok
+          | ok _ =>
+            simp only [h1, h2, h3, h4, bind, Except.bind] at hok
+            cases h5 : j.getObjVal? "type" with
+            | ok _ =>
+              simp only [h5] at hok
+              cases h6 : reqStr j "type" with
+              | error _ => simp [h6] at hok
+              | ok _ => simp [h6, h] at hok
+            | error _ =>
+              simp only [h5] at hok
+              cases h6 : reqStr j "kind" with
+              | error _ => simp [h6] at hok
+              | ok _ => simp [h6, h] at hok
+
+/-- **Fail-closed on non-object JSON**: `decodeConfig` refuses any non-object JSON value. -/
+theorem decodeConfig_refuses_non_object (j : Json) (hno : ∀ m, j ≠ .obj m) :
+    ∀ cfg, decodeConfig j ≠ .ok cfg := by
+  apply decodeConfig_refuses_missing_required
+  left
+  refine ⟨"object expected", ?_⟩
+  cases j with
+  | obj m => exact absurd rfl (hno m)
+  | null => rfl
+  | bool _ => rfl
+  | num _ => rfl
+  | str _ => rfl
+  | arr _ => rfl
+
+/-- `ExistingDestination.toJson` always exposes `"id"`, `"name"`, `"type"`, `"active"`, and `"target_key"`. -/
+theorem existingDestination_toJson_fields (d : ExistingDestination) :
+    d.toJson.getObjVal? "id" = .ok (.str d.id) ∧
+    d.toJson.getObjVal? "name" = .ok (.str d.name) ∧
+    d.toJson.getObjVal? "type" = .ok (.str d.kind.toString) ∧
+    d.toJson.getObjVal? "active" = .ok (.bool d.active) := by
+  refine ⟨?_, ?_, ?_, ?_⟩
+  · exact LungSpec.Records.mkObj_get _ ["id", "name", "type", "active", "target_key"] rfl (by decide) (by simp)
+  · exact LungSpec.Records.mkObj_get _ ["id", "name", "type", "active", "target_key"] rfl (by decide) (by simp)
+  · exact LungSpec.Records.mkObj_get _ ["id", "name", "type", "active", "target_key"] rfl (by decide) (by simp)
+  · exact LungSpec.Records.mkObj_get _ ["id", "name", "type", "active", "target_key"] rfl (by decide) (by simp)
+
+/-- `renderRegisterOutcomeJson` encodes `"status"` and `"destination"`. -/
+theorem renderRegisterOutcomeJson_fields (statusStr : String) (dest : ExistingDestination) :
+    (renderRegisterOutcomeJson statusStr dest).getObjVal? "status" = .ok (.str statusStr) ∧
+    (renderRegisterOutcomeJson statusStr dest).getObjVal? "destination" = .ok dest.toJson := by
+  refine ⟨?_, ?_⟩
+  · exact LungSpec.Records.mkObj_get _ ["status", "destination"] rfl (by decide) (by simp)
+  · exact LungSpec.Records.mkObj_get _ ["status", "destination"] rfl (by decide) (by simp)
+
+-- Witness: decodeConfig inverts BroadcastConfig.toJson for ClickHouse and S3 samples.
+example : decodeConfig sampleClickHouseConfig.toJson = .ok sampleClickHouseConfig := by decide +kernel
+example : decodeConfig sampleS3Config.toJson = .ok sampleS3Config := by decide +kernel
+
+-- Witness: decodeConfig supports optional api_key_filter and documented defaults.
+example :
+    let minimalCh := Json.mkObj
+      [ ("name", Json.str "factory-traces-ch")
+      , ("api_endpoint", Json.str "https://localhost:8080/api/v1")
+      , ("workspace_id", Json.str "ws-factory")
+      , ("management_key_ref", Json.str "secrets-store:or-mgmt-key")
+      , ("kind", Json.str "clickhouse")
+      , ("config", Json.mkObj
+          [ ("endpoint", Json.str "https://localhost:8443")
+          , ("database", Json.str "default")
+          , ("table", Json.str "OPENROUTER_TRACES")
+          , ("user", Json.str "broadcast_writer")
+          , ("secret_ref", Json.str "secrets-store:ch-broadcast-pass") ]) ]
+    decodeConfig minimalCh = .ok sampleClickHouseConfig := by decide +kernel
+
+-- Witness: decodeConfig refuses unknown destination type.
+example :
+    let badKind := Json.mkObj
+      [ ("name", Json.str "x")
+      , ("api_endpoint", Json.str "https://localhost:8080/api/v1")
+      , ("workspace_id", Json.str "ws")
+      , ("management_key_ref", Json.str "secrets-store:k")
+      , ("type", Json.str "kafka")
+      , ("config", Json.mkObj []) ]
+    decodeConfig badKind = .error "unknown destination type 'kafka'" := by decide +kernel
+
+-- Witness: decodeConfig refuses invalid privacy_mode.
+example :
+    let badPriv := Json.mkObj
+      [ ("name", Json.str "factory-traces-ch")
+      , ("api_endpoint", Json.str "https://localhost:8080/api/v1")
+      , ("workspace_id", Json.str "ws-factory")
+      , ("management_key_ref", Json.str "secrets-store:or-mgmt-key")
+      , ("type", Json.str "otlp")
+      , ("privacy_mode", Json.str "headers_only")
+      , ("config", Json.mkObj [("endpoint", Json.str "https://localhost:4318"), ("auth_header_ref", Json.str "secrets-store:otlp")]) ]
+    decodeConfig badPriv = .error "invalid privacy_mode 'headers_only' (expected full or metadata_only)" := by decide +kernel
+
+-- Witness: ExistingDestination.toJson, renderRegisterOutcomeJson, and renderRegisterOutcomeText.
+example :
+    (renderRegisterOutcomeJson "created" sampleExistingCh).getObjVal? "status" = .ok (Json.str "created") :=
+  (renderRegisterOutcomeJson_fields "created" sampleExistingCh).1
+
+example :
+    renderRegisterOutcomeText "already_registered" sampleExistingCh =
+      "broadcast-register: already_registered (id=dest-ch-001, name=factory-traces-ch, type=clickhouse)" := by
+  decide +kernel
 
 end LungSpec.BroadcastConfig
