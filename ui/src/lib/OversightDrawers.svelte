@@ -27,6 +27,8 @@
     onAskSteward,
     onSelectWorkUnit,
     onSelectIncident,
+    onSelectProject,
+    onSelectInitiative,
     onSelectAsk,
     onSelectKpiKind,
   }: {
@@ -45,6 +47,8 @@
     onAskSteward: (ctx: { project?: string | null; prompt: string; label?: string }) => void;
     onSelectWorkUnit: (itemId: string) => void;
     onSelectIncident: (incidentId: string) => void;
+    onSelectProject?: (projectSlug: string) => void;
+    onSelectInitiative?: (initiativeSlug: string) => void;
     onSelectAsk: (askId: string) => void;
     onSelectKpiKind: (kind: KpiDetailKind) => void;
   } = $props();
@@ -73,6 +77,8 @@
   onClose={onCloseDrawer}
   {onCancel}
   {onSelectIncident}
+  {onSelectProject}
+  {onSelectInitiative}
   onAskSteward={(ctx) => {
     onCloseDrawer();
     onAskSteward(ctx);

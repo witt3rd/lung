@@ -907,6 +907,17 @@
   {onRefresh}
   {onCancel}
   {onAskSteward}
+  onSelectProject={(projectSlug) => {
+    closeAllDrawers();
+    const match = scopeNodes.find((n) => n.slug === projectSlug || n.scope_id === projectSlug);
+    onSelectScope(match ? match.scope_id : projectSlug);
+  }}
+  onSelectInitiative={(slug) => {
+    closeAllDrawers();
+    onSelectInitiative(slug);
+    const found = initiativesList.find((i) => i.slug === slug) ?? null;
+    drawerInitiative = found;
+  }}
   onSelectWorkUnit={(itemId) => {
     closeAllDrawers();
     selectedItemId = itemId;

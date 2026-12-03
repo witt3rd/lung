@@ -19,6 +19,8 @@
     onClose,
     onCancel,
     onSelectIncident,
+    onSelectProject,
+    onSelectInitiative,
     onAskSteward,
   }: {
     client: GatewayClient;
@@ -28,6 +30,8 @@
     onClose: () => void;
     onCancel?: (id: string) => Promise<void>;
     onSelectIncident?: (incidentId: string) => void;
+    onSelectProject?: (projectSlug: string) => void;
+    onSelectInitiative?: (initiativeSlug: string) => void;
     onAskSteward?: (ctx: { project?: string | null; prompt: string; label?: string }) => void;
   } = $props();
 
@@ -147,11 +151,35 @@
           <dl class="detail-kv">
             {#if itemDetail.item.project}
               <dt>Project</dt>
-              <dd class="mono">{itemDetail.item.project}</dd>
+              <dd class="mono">
+                {#if onSelectProject}
+                  <button
+                    type="button"
+                    class="drawer-link mono"
+                    onclick={() => itemDetail?.item.project && onSelectProject(itemDetail.item.project)}
+                  >
+                    {itemDetail.item.project} →
+                  </button>
+                {:else}
+                  {itemDetail.item.project}
+                {/if}
+              </dd>
             {/if}
             {#if itemDetail.item.initiative_title || itemDetail.item.initiative_slug}
               <dt>Initiative</dt>
-              <dd>{itemDetail.item.initiative_title ?? itemDetail.item.initiative_slug}</dd>
+              <dd>
+                {#if onSelectInitiative && itemDetail.item.initiative_slug}
+                  <button
+                    type="button"
+                    class="drawer-link"
+                    onclick={() => itemDetail?.item.initiative_slug && onSelectInitiative(itemDetail.item.initiative_slug)}
+                  >
+                    {itemDetail.item.initiative_title ?? itemDetail.item.initiative_slug} →
+                  </button>
+                {:else}
+                  {itemDetail.item.initiative_title ?? itemDetail.item.initiative_slug}
+                {/if}
+              </dd>
             {/if}
             {#if itemDetail.item.host || itemDetail.item.holder}
               <dt>Running on</dt>
@@ -370,5 +398,20 @@
     justify-content: flex-end;
     flex-wrap: wrap;
     gap: 8px;
+  }
+  .drawer-link {
+    background: transparent;
+    border: none;
+    padding: 0;
+    color: var(--lung-text);
+    text-decoration: underline;
+    text-underline-offset: 3px;
+    font: inherit;
+    font-weight: 500;
+    cursor: pointer;
+    text-align: left;
+  }
+  .drawer-link:hover {
+    color: var(--lung-status-running);
   }
 </style>
