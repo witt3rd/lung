@@ -1,5 +1,7 @@
 import LeanJson.Compat
 import LungSpec.FlightRecord
+import LungSpec.QueueConn
+import LungSpec.ServeRun
 import LungSpec.SinkLaws
 import LungSpec.TelemetryShip
 /-! # LungSpec.TelemetryTraceRead: pure profile decoding and evidence status conversion for `lung-telemetry trace`
@@ -20,7 +22,7 @@ incubating: none (specific to `lung-telemetry trace`). -/
 namespace LungSpec.TelemetryTraceRead
 
 open LeanJson.Compat
-open LungSpec.FlightRecord (EvidenceStatus PhaseSpan Gap TraceView)
+open LungSpec.FlightRecord (EvidenceStatus PhaseSpan Gap ReadError TraceCli TraceView parseTraceCli traceUsage renderTraceJson renderTraceHuman refusalMessage)
 open LungSpec.SinkLaws (VerifyResult)
 open LungSpec.TelemetryShip (isEnvVarName isSafeIdent maxTimeoutMs)
 
@@ -201,5 +203,237 @@ def sampleProfile : Json :=
 example : toEvidenceStatus none = .unconfigured := rfl
 example : toEvidenceStatus (some (.broken 3)) = .broken 3 := rfl
 example : toEvidenceStatus (some (.intact 2 [97, 98])) = .intact 2 (digestHex [97, 98]) := rfl
+
+/-! ## Pure CLI orchestration and refusal mapping (`readErrorMessage`, `readErrorCode`, `runM`) -/
+
+/-- Exit code: trace succeeded or `telemetry` / `telemetry.health` is disabled. -/
+def exitOk : UInt32 := 0
+
+/-- Exit code: CLI arguments, host profile, credential env var, or `--evidence` requirement refused. -/
+def exitRefused : UInt32 := 2
+
+/-- Exit code: store transport error, unreadable row, reconstruction refusal, or evidence store failure. -/
+def exitFailed : UInt32 := 3
+
+/-- Message printed when the host profile file is missing or not valid JSON. -/
+def missingProfileMsg : String :=
+  "lung-telemetry: host profile is missing or not valid JSON"
+
+/-- Message printed when `--evidence` is requested but `telemetry.evidence` is absent. -/
+def missingEvidenceMsg : String :=
+  "lung-telemetry: missing required profile key `telemetry.evidence` (requested by --evidence)"
+
+/-- Message printed when `EvidenceStore.verify` fails. -/
+def evidenceRefusedMsg (msg : String) : String :=
+  s!"lung-telemetry: evidence store refused: {msg}"
+
+/-- Human-readable refusal message for a `FlightRecord.ReadError`. -/
+def readErrorMessage : ReadError → String
+  | .badConfig k => s!"lung-telemetry: invalid flight-read config `{k}`"
+  | .unsetEnv v => s!"lung-telemetry: credential environment variable `{v}` is unset or empty"
+  | .transport m => s!"lung-telemetry: the store refused: {m}"
+  | .badRow idx m => s!"lung-telemetry: unreadable event row {idx}: {m}"
+  | .refused r => refusalMessage r
+
+/-- Process exit code for a `FlightRecord.ReadError`: `exitRefused` (2) on config/env, `exitFailed` (3) on store/row/refusal. -/
+def readErrorCode : ReadError → UInt32
+  | .badConfig _ | .unsetEnv _ => exitRefused
+  | .transport _ | .badRow _ _ | .refused _ => exitFailed
+
+/-- Resolve the host profile path from CLI override, `$LUNG_HOST_PROFILE`, `$LUNG_HOME`, and `$HOME`. -/
+def profilePath (cli : TraceCli) (envProf lungHome home : Option String) : String :=
+  cli.profile.getD (QueueConn.profilePathOf envProf (ServeRun.homeOf lungHome home))
+
+/-- Parse an optional host profile file text as JSON. -/
+def parseProfile (text? : Option String) : Option Json :=
+  text?.bind (fun t => (Json.parse t).toOption)
+
+/-- Render `lung-telemetry trace` output as human-readable text or compact JSON. -/
+def renderOutput (tenant runId : String) (human : Bool) (view : TraceView) (ev : Option VerifyResult) : String :=
+  if human then renderTraceHuman tenant runId view (toEvidenceStatus ev)
+  else renderTraceJson tenant runId view (toEvidenceStatus ev)
+
+/-- Pure monadic orchestration of `lung-telemetry trace` over effect ports. -/
+def runM {m : Type → Type} [Monad m]
+    (args : List String)
+    (getEnv : String → m (Option String))
+    (readFile : String → m (Option String))
+    (openFlight : FlightCfg → m (Except ReadError (String → String → m (Except ReadError TraceView))))
+    (openEvidence : EvidenceCfg → m (Except String (String → m (Except String VerifyResult))))
+    (println : String → m Unit)
+    (eprintln : String → m Unit) : m UInt32 := do
+  let some cli := parseTraceCli args | do
+    eprintln traceUsage
+    return exitRefused
+  let some runId := cli.runId | do
+    eprintln traceUsage
+    return exitRefused
+  let envProf ← getEnv "LUNG_HOST_PROFILE"
+  let lungHome ← getEnv "LUNG_HOME"
+  let home ← getEnv "HOME"
+  let path := profilePath cli envProf lungHome home
+  let some prof := parseProfile (← readFile path) | do
+    eprintln missingProfileMsg
+    return exitRefused
+  let pcfg ← match configOfProfile prof cli.tenant with
+    | .error msg => do eprintln msg; return exitRefused
+    | .ok none => return exitOk
+    | .ok (some c) => pure c
+  if cli.requireEvidence && pcfg.evidence.isNone then
+    eprintln missingEvidenceMsg
+    return exitRefused
+  let inspect ← match ← openFlight pcfg.flight with
+    | .error e => do eprintln (readErrorMessage e); return readErrorCode e
+    | .ok f => pure f
+  let evVerify? ← match pcfg.evidence with
+    | none => pure none
+    | some evCfg =>
+      let verify ← match ← openEvidence evCfg with
+        | .error msg => do eprintln msg; return exitRefused
+        | .ok v => pure v
+      match ← verify runId with
+        | .error msg => do eprintln (evidenceRefusedMsg msg); return exitFailed
+        | .ok res => pure (some res)
+  let view ← match ← inspect pcfg.tenant runId with
+    | .error e => do eprintln (readErrorMessage e); return readErrorCode e
+    | .ok v => pure v
+  println (renderOutput pcfg.tenant runId cli.human view evVerify?)
+  return exitOk
+
+/-! ### Theorems and non-vacuity witnesses for `readErrorMessage`, `readErrorCode`, and `runM` -/
+
+theorem exit_distinct : exitOk ≠ exitRefused ∧ exitOk ≠ exitFailed ∧ exitRefused ≠ exitFailed := by
+  decide
+
+theorem readErrorCode_badConfig (k : String) : readErrorCode (.badConfig k) = exitRefused := rfl
+theorem readErrorCode_unsetEnv (v : String) : readErrorCode (.unsetEnv v) = exitRefused := rfl
+theorem readErrorCode_transport (m : String) : readErrorCode (.transport m) = exitFailed := rfl
+theorem readErrorCode_badRow (idx : Nat) (m : String) : readErrorCode (.badRow idx m) = exitFailed := rfl
+theorem readErrorCode_refused (r : FlightRecord.Refusal) : readErrorCode (.refused r) = exitFailed := rfl
+
+theorem readErrorMessage_badConfig (k : String) :
+    readErrorMessage (.badConfig k) = s!"lung-telemetry: invalid flight-read config `{k}`" := rfl
+
+theorem readErrorMessage_unsetEnv (v : String) :
+    readErrorMessage (.unsetEnv v) = s!"lung-telemetry: credential environment variable `{v}` is unset or empty" := rfl
+
+theorem readErrorMessage_transport (m : String) :
+    readErrorMessage (.transport m) = s!"lung-telemetry: the store refused: {m}" := rfl
+
+theorem readErrorMessage_badRow (idx : Nat) (m : String) :
+    readErrorMessage (.badRow idx m) = s!"lung-telemetry: unreadable event row {idx}: {m}" := rfl
+
+theorem readErrorMessage_refused (r : FlightRecord.Refusal) :
+    readErrorMessage (.refused r) = refusalMessage r := rfl
+
+theorem renderOutput_true (tenant runId : String) (view : TraceView) (ev : Option VerifyResult) :
+    renderOutput tenant runId true view ev = renderTraceHuman tenant runId view (toEvidenceStatus ev) := rfl
+
+theorem renderOutput_false (tenant runId : String) (view : TraceView) (ev : Option VerifyResult) :
+    renderOutput tenant runId false view ev = renderTraceJson tenant runId view (toEvidenceStatus ev) := rfl
+
+theorem runM_badArgs {m : Type → Type} [Monad m] [LawfulMonad m]
+    (args : List String) (h : parseTraceCli args = none)
+    (getEnv : String → m (Option String)) (readFile : String → m (Option String))
+    (openFlight : FlightCfg → m (Except ReadError (String → String → m (Except ReadError TraceView))))
+    (openEvidence : EvidenceCfg → m (Except String (String → m (Except String VerifyResult))))
+    (println eprintln : String → m Unit) :
+    runM args getEnv readFile openFlight openEvidence println eprintln =
+      (do eprintln traceUsage; pure exitRefused) := by
+  simp [runM, h]
+
+theorem runM_missingProfile {m : Type → Type} [Monad m] [LawfulMonad m]
+    (args : List String) (cli : TraceCli) (runId : String)
+    (hCli : parseTraceCli args = some cli) (hRun : cli.runId = some runId)
+    (getEnv : String → m (Option String))
+    (openFlight : FlightCfg → m (Except ReadError (String → String → m (Except ReadError TraceView))))
+    (openEvidence : EvidenceCfg → m (Except String (String → m (Except String VerifyResult))))
+    (println eprintln : String → m Unit) :
+    runM args getEnv (fun _ => pure none) openFlight openEvidence println eprintln =
+      (do
+        let _ ← getEnv "LUNG_HOST_PROFILE"
+        let _ ← getEnv "LUNG_HOME"
+        let _ ← getEnv "HOME"
+        eprintln missingProfileMsg
+        pure exitRefused) := by
+  simp [runM, hCli, hRun, parseProfile]
+
+theorem runM_off {m : Type → Type} [Monad m] [LawfulMonad m]
+    (args : List String) (cli : TraceCli) (runId text : String) (prof : Json)
+    (hCli : parseTraceCli args = some cli) (hRun : cli.runId = some runId)
+    (hParse : parseProfile (some text) = some prof)
+    (hOff : configOfProfile prof cli.tenant = .ok none)
+    (getEnv : String → m (Option String))
+    (openFlight : FlightCfg → m (Except ReadError (String → String → m (Except ReadError TraceView))))
+    (openEvidence : EvidenceCfg → m (Except String (String → m (Except String VerifyResult))))
+    (println eprintln : String → m Unit) :
+    runM args getEnv (fun _ => pure (some text)) openFlight openEvidence println eprintln =
+      (do
+        let _ ← getEnv "LUNG_HOST_PROFILE"
+        let _ ← getEnv "LUNG_HOME"
+        let _ ← getEnv "HOME"
+        pure exitOk) := by
+  simp [runM, hCli, hRun, hParse, hOff]
+
+theorem runM_requireEvidence_missing {m : Type → Type} [Monad m] [LawfulMonad m]
+    (args : List String) (cli : TraceCli) (runId text : String) (prof : Json) (pcfg : ProfileCfg)
+    (hCli : parseTraceCli args = some cli) (hRun : cli.runId = some runId)
+    (hParse : parseProfile (some text) = some prof)
+    (hCfg : configOfProfile prof cli.tenant = .ok (some pcfg))
+    (hReq : cli.requireEvidence = true) (hNone : pcfg.evidence = none)
+    (getEnv : String → m (Option String))
+    (openFlight : FlightCfg → m (Except ReadError (String → String → m (Except ReadError TraceView))))
+    (openEvidence : EvidenceCfg → m (Except String (String → m (Except String VerifyResult))))
+    (println eprintln : String → m Unit) :
+    runM args getEnv (fun _ => pure (some text)) openFlight openEvidence println eprintln =
+      (do
+        let _ ← getEnv "LUNG_HOST_PROFILE"
+        let _ ← getEnv "LUNG_HOME"
+        let _ ← getEnv "HOME"
+        eprintln missingEvidenceMsg
+        pure exitRefused) := by
+  simp [runM, hCli, hRun, hParse, hCfg, hReq, hNone]
+
+theorem runM_openFlight_err {m : Type → Type} [Monad m] [LawfulMonad m]
+    (args : List String) (cli : TraceCli) (runId text : String) (prof : Json) (pcfg : ProfileCfg)
+    (e : ReadError)
+    (hCli : parseTraceCli args = some cli) (hRun : cli.runId = some runId)
+    (hParse : parseProfile (some text) = some prof)
+    (hCfg : configOfProfile prof cli.tenant = .ok (some pcfg))
+    (hNoReq : cli.requireEvidence = false)
+    (getEnv : String → m (Option String))
+    (openEvidence : EvidenceCfg → m (Except String (String → m (Except String VerifyResult))))
+    (println eprintln : String → m Unit) :
+    runM args getEnv (fun _ => pure (some text)) (fun _ => pure (.error e)) openEvidence println eprintln =
+      (do
+        let _ ← getEnv "LUNG_HOST_PROFILE"
+        let _ ← getEnv "LUNG_HOME"
+        let _ ← getEnv "HOME"
+        eprintln (readErrorMessage e)
+        pure (readErrorCode e)) := by
+  simp [runM, hCli, hRun, hParse, hCfg, hNoReq]
+
+-- Non-vacuity witnesses for `runM`, `readErrorCode`, and `readErrorMessage`.
+example :
+    (Id.run (StateT.run
+      (runM ["--bad"] (fun _ => pure none) (fun _ => pure none)
+        (fun _ => pure (.error (.badConfig "endpoint")))
+        (fun _ => pure (.error "unused"))
+        (fun s => modify (· ++ [s!"out:{s}"]))
+        (fun s => modify (· ++ [s!"err:{s}"]))) []) ==
+      (exitRefused, [s!"err:{traceUsage}"])) = true := by decide +kernel
+
+#guard
+    (Id.run (StateT.run
+      (runM ["trace", "p.json", "--run", "r0"] (fun _ => pure none) (fun _ => pure (some "{\"id\":\"h1\"}"))
+        (fun _ => pure (.error (.badConfig "endpoint")))
+        (fun _ => pure (.error "unused"))
+        (fun s => modify (· ++ [s!"out:{s}"]))
+        (fun s => modify (· ++ [s!"err:{s}"]))) []) ==
+      (exitOk, []))
+
+example : readErrorCode (.unsetEnv "K") = exitRefused := rfl
+example : readErrorCode (.refused .noEvents) = exitFailed := rfl
+example : readErrorMessage (.badRow 2 "bad") = "lung-telemetry: unreadable event row 2: bad" := rfl
 
 end LungSpec.TelemetryTraceRead

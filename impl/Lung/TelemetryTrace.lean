@@ -1,9 +1,6 @@
 import LeanJson.Compat
 import LungSpec.FlightRecord
 import LungSpec.JournalOpen
-import LungSpec.QueueConn
-import LungSpec.ServeRun
-import LungSpec.TelemetryShip
 import LungSpec.TelemetryTraceRead
 import Lung.FlightRead
 import Lung.EvidenceStore
@@ -68,54 +65,19 @@ private def renderJson (tenant runId : String) (rep : Lung.FlightRead.Report) (e
 private def renderHuman (tenant runId : String) (rep : Lung.FlightRead.Report) (ev : Option VerifyResult) : String :=
   renderTraceHuman tenant runId (toTraceView rep) (toEvidenceStatus ev)
 
-private def readErrorMessage : Lung.FlightRead.ReadError → String
-  | .badConfig k => s!"lung-telemetry: invalid flight-read config `{k}`"
-  | .unsetEnv v => s!"lung-telemetry: credential environment variable `{v}` is unset or empty"
-  | .transport m => s!"lung-telemetry: the store refused: {m}"
-  | .badRow idx m => s!"lung-telemetry: unreadable event row {idx}: {m}"
-  | .refused r => refusalMessage r
-
-private def readErrorCode : Lung.FlightRead.ReadError → UInt32
-  | .badConfig _ | .unsetEnv _ => 2
-  | .transport _ | .badRow _ _ | .refused _ => 3
-
 /-- Run `lung-telemetry trace` against explicit `FlightRead` and `EvidenceStore` transports. -/
-def mainWith (trs : Transports) (args : List String) : IO UInt32 := do
-  let some cli := parseCli args | do
-    IO.eprintln usage
-    return 2
-  let some runId := cli.runId | do
-    IO.eprintln usage
-    return 2
-  let envProf ← IO.getEnv "LUNG_HOST_PROFILE"
-  let path := cli.profile.getD (QueueConn.profilePathOf envProf (ServeRun.homeOf (← IO.getEnv "LUNG_HOME") (← IO.getEnv "HOME")))
-  let some prof := (← readOpt path).bind (fun t => (Json.parse t).toOption) | do
-    IO.eprintln "lung-telemetry: host profile is missing or not valid JSON"
-    return 2
-  let pcfg ← match configOfProfile prof cli.tenant with
-    | .error msg => do IO.eprintln msg; return 2
-    | .ok none => return 0
-    | .ok (some c) => pure c
-  if cli.requireEvidence && pcfg.evidence.isNone then
-    IO.eprintln "lung-telemetry: missing required profile key `telemetry.evidence` (requested by --evidence)"
-    return 2
-  let fh ← match ← Lung.FlightRead.openWith trs.flight (toFlightConfig pcfg.flight) with
-    | .error e => do IO.eprintln (readErrorMessage e); return readErrorCode e
-    | .ok h => pure h
-  let evVerify? ← match pcfg.evidence with
-    | none => pure none
-    | some evCfg =>
-      let eh ← match ← Lung.EvidenceStore.openWith trs.evidence (toEvidenceConfig evCfg) LungSpec.JournalOpen.params with
-        | .error msg => do IO.eprintln msg; return 2
-        | .ok h => pure h
-      match ← eh.verify runId with
-        | .error msg => do IO.eprintln s!"lung-telemetry: evidence store refused: {msg}"; return 3
-        | .ok res => pure (some res)
-  let rep ← match ← fh.inspect pcfg.tenant runId with
-    | .error e => do IO.eprintln (readErrorMessage e); return readErrorCode e
-    | .ok r => pure r
-  IO.println (if cli.human then renderHuman pcfg.tenant runId rep evVerify? else renderJson pcfg.tenant runId rep evVerify?)
-  return 0
+def mainWith (trs : Transports) (args : List String) : IO UInt32 :=
+  LungSpec.TelemetryTraceRead.runM args
+    (fun k => IO.getEnv k)
+    readOpt
+    (fun fc => do
+      pure ((← Lung.FlightRead.openWith trs.flight (toFlightConfig fc)).map fun fh =>
+        fun tenant runId => do pure ((← fh.inspect tenant runId).map toTraceView)))
+    (fun ec => do
+      pure ((← Lung.EvidenceStore.openWith trs.evidence (toEvidenceConfig ec) LungSpec.JournalOpen.params).map fun eh =>
+        eh.verify))
+    IO.println
+    IO.eprintln
 
 /-- Entry point wired into `lung-telemetry` over the real HTTP/TLS substrate. -/
 def main (args : List String) : IO UInt32 :=
