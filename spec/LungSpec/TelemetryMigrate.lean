@@ -1,5 +1,7 @@
 import LeanJson.Compat
 import LungSpec.TelemetryShip
+import LungSpec.QueueConn
+import LungSpec.ServeRun
 /-! # LungSpec.TelemetryMigrate: the pure plan of the telemetry store's migrations and the decisions of `lung-telemetry migrate` (decision 0070)
 
 The telemetry store's schema (`docs/telemetry/migrations/0001-events.sql`, migration 0001, idempotent) changes over time as an ORDERED LIST of migrations, each a number and the hash of its content. The store records which are applied (number, hash). `plan files applied` is the whole decision of the migrate command, as a pure function of those two lists: it returns the migrations still to apply, in order, or REFUSES with a typed reason that names the number.
@@ -366,5 +368,245 @@ def requestUrl (c : Cfg) (extra : List (String × String)) : String :=
 
 def recordParams (m : Migration) : List (String × String) :=
   [("param_number", toString m.number), ("param_hash", m.hash)]
+
+/-- Resolve the host profile path from CLI override, `$LUNG_HOST_PROFILE`, `$LUNG_HOME`, and `$HOME`. -/
+def profilePath (cli : Cli) (envProf lungHome home : Option String) : String :=
+  cli.profile.getD (QueueConn.profilePathOf envProf (ServeRun.homeOf lungHome home))
+
+/-- Parse an optional host profile file text as JSON. -/
+def parseProfile (text? : Option String) : Option Json :=
+  text?.bind (fun t => (Json.parse t).toOption)
+
+/-- ClickHouse HTTP authentication headers (`X-ClickHouse-User`, `X-ClickHouse-Key`). -/
+def authHeaders (user password : String) : String :=
+  TelemetryShip.authHeadersOf "X-ClickHouse-User" "X-ClickHouse-Key" user password
+
+/-- Execute `ensureSql` statements sequentially, failing with `.server` on any transport error. -/
+def ensureStore {m : Type → Type} [Monad m]
+    (send : List (String × String) → String → m (Except String String)) :
+    List String → m (Except Failure Unit)
+  | [] => pure (.ok ())
+  | s :: rest => do
+    match ← send [] s with
+    | .ok _ => ensureStore send rest
+    | .error e => pure (.error (.server e))
+
+/-- Execute a migration's SQL statements sequentially, failing with `.rejected n` on any transport error. -/
+def runStatements {m : Type → Type} [Monad m]
+    (send : List (String × String) → String → m (Except String String))
+    (n : Nat) : List String → m (Except Failure Unit)
+  | [] => pure (.ok ())
+  | s :: rest => do
+    match ← send [] s with
+    | .ok _ => runStatements send n rest
+    | .error e => pure (.error (.rejected n e))
+
+/-- Apply or adopt each planned action, recording it in `schema_migrations` and printing its line. -/
+def applyActions {m : Type → Type} [Monad m]
+    (send : List (String × String) → String → m (Except String String))
+    (println : String → m Unit) : List Action → m (Except Failure Unit)
+  | [] => pure (.ok ())
+  | a :: rest => do
+    if !a.adopt then
+      match ← runStatements send a.mig.number a.statements with
+      | .ok () => pure ()
+      | .error f => return .error f
+    match ← send (recordParams a.mig) recordSql with
+    | .ok _ =>
+      println a.line
+      applyActions send println rest
+    | .error e => pure (.error (.server e))
+
+/-- Print a list of lines sequentially. -/
+def printLines {m : Type → Type} [Monad m] (println : String → m Unit) : List String → m Unit
+  | [] => pure ()
+  | l :: rest => do
+    println l
+    printLines println rest
+
+/-- Pure monadic orchestration of `lung-telemetry migrate` over effect ports. -/
+def runM {m : Type → Type} [Monad m]
+    (args : List String)
+    (getEnv : String → m (Option String))
+    (readFile : String → m (Option String))
+    (readDir : String → m (Option (List (String × String))))
+    (hash : String → String)
+    (post : String → String → String → UInt32 → m (Except String String))
+    (println : String → m Unit)
+    (eprintln : String → m Unit) : m UInt32 := do
+  let fail (f : Failure) : m UInt32 := do eprintln f.message; pure f.code
+  let some cli := parseCli args | fail .usage
+  let envProf ← getEnv "LUNG_HOST_PROFILE"
+  let lungHome ← getEnv "LUNG_HOME"
+  let home ← getEnv "HOME"
+  let path := profilePath cli envProf lungHome home
+  let some prof := parseProfile (← readFile path) | fail .noProfile
+  let c ← match Cfg.ofProfile prof with
+    | .ok c => pure c
+    | .error f => return ← fail f
+  let pw ← match (TelemetryShip.credOf c.passwordEnv (← getEnv c.passwordEnv)).mapError fun _ => .unsetEnv c.passwordEnv with
+    | .ok s => pure s
+    | .error f => return ← fail f
+  let hdrs := authHeaders c.user pw
+  let send (extra : List (String × String)) (sql : String) : m (Except String String) :=
+    post (requestUrl c extra) hdrs sql c.timeoutMs.toUInt32
+  let some entries ← readDir c.dir | fail (.profile (.badValue "telemetry.migrate.migrations_dir"))
+  let files ← match loadFiles hash entries with
+    | .ok fs => pure fs
+    | .error f => return ← fail f
+  let existsOut ← match ← send [] existsSql with
+    | .ok s => pure s
+    | .error e => return ← fail (.server e)
+  let exists_ := tableExists existsOut
+  if !(exists_ || cli.dryRun) then
+    match ← ensureStore send ensureSql with
+    | .ok () => pure ()
+    | .error f => return ← fail f
+  let applied ←
+    if exists_ || !cli.dryRun then
+      let readOut ← match ← send [] readSql with
+        | .ok s => pure s
+        | .error e => return ← fail (.server e)
+      match appliedOfRows readOut with
+      | .ok a => pure a
+      | .error f => return ← fail f
+    else
+      pure []
+  let as ← match actions files applied cli.adopt with
+    | .ok a => pure a
+    | .error f => return ← fail f
+  if cli.dryRun then
+    printLines println (report as)
+    pure 0
+  else
+    match ← applyActions send println as with
+    | .error f => fail f
+    | .ok () => do
+      if as.isEmpty then println "up to date"
+      pure 0
+
+/-! ### Theorems and non-vacuity witnesses for `runM` -/
+
+theorem failure_code_server (w : String) : (Failure.server w).code = 3 := rfl
+theorem failure_code_rejected (n : Nat) (w : String) : (Failure.rejected n w).code = 3 := rfl
+theorem failure_code_range (f : Failure) : f.code = 2 ∨ f.code = 3 := by
+  cases f <;> simp [Failure.code]
+
+theorem ensureStore_nil {m : Type → Type} [Monad m]
+    (send : List (String × String) → String → m (Except String String)) :
+    ensureStore send [] = pure (.ok ()) := rfl
+
+theorem runStatements_nil {m : Type → Type} [Monad m]
+    (send : List (String × String) → String → m (Except String String)) (n : Nat) :
+    runStatements send n [] = pure (.ok ()) := rfl
+
+theorem runStatements_err {m : Type → Type} [Monad m] [LawfulMonad m]
+    (send : List (String × String) → String → m (Except String String))
+    (n : Nat) (s : String) (rest : List String) (e : String)
+    (h : send [] s = pure (.error e)) :
+    runStatements send n (s :: rest) = pure (.error (.rejected n e)) := by
+  simp [runStatements, h]
+
+theorem applyActions_nil {m : Type → Type} [Monad m]
+    (send : List (String × String) → String → m (Except String String))
+    (println : String → m Unit) :
+    applyActions send println [] = pure (.ok ()) := rfl
+
+theorem applyActions_adopt_record_err {m : Type → Type} [Monad m] [LawfulMonad m]
+    (send : List (String × String) → String → m (Except String String))
+    (println : String → m Unit) (a : Action) (rest : List Action) (e : String)
+    (hAdopt : a.adopt = true)
+    (hErr : send (recordParams a.mig) recordSql = pure (.error e)) :
+    applyActions send println (a :: rest) = pure (.error (.server e)) := by
+  simp [applyActions, hAdopt, hErr]
+
+theorem printLines_nil {m : Type → Type} [Monad m] (println : String → m Unit) :
+    printLines println [] = pure () := rfl
+
+theorem runM_badArgs {m : Type → Type} [Monad m] [LawfulMonad m]
+    (args : List String) (h : parseCli args = none)
+    (getEnv : String → m (Option String)) (readFile : String → m (Option String))
+    (readDir : String → m (Option (List (String × String)))) (hash : String → String)
+    (post : String → String → String → UInt32 → m (Except String String))
+    (println eprintln : String → m Unit) :
+    runM args getEnv readFile readDir hash post println eprintln =
+      (do eprintln Failure.usage.message; pure 2) := by
+  simp [runM, h, Failure.code]
+
+theorem runM_noProfile {m : Type → Type} [Monad m] [LawfulMonad m]
+    (args : List String) (cli : Cli) (hCli : parseCli args = some cli)
+    (getEnv : String → m (Option String))
+    (readDir : String → m (Option (List (String × String)))) (hash : String → String)
+    (post : String → String → String → UInt32 → m (Except String String))
+    (println eprintln : String → m Unit) :
+    runM args getEnv (fun _ => pure none) readDir hash post println eprintln =
+      (do
+        let _ ← getEnv "LUNG_HOST_PROFILE"
+        let _ ← getEnv "LUNG_HOME"
+        let _ ← getEnv "HOME"
+        eprintln Failure.noProfile.message
+        pure 2) := by
+  simp [runM, hCli, parseProfile, Failure.code]
+
+theorem runM_cfgErr {m : Type → Type} [Monad m] [LawfulMonad m]
+    (args : List String) (cli : Cli) (text : String) (prof : Json) (f : Failure)
+    (hCli : parseCli args = some cli)
+    (hParse : parseProfile (some text) = some prof)
+    (hErr : Cfg.ofProfile prof = .error f)
+    (getEnv : String → m (Option String))
+    (readDir : String → m (Option (List (String × String)))) (hash : String → String)
+    (post : String → String → String → UInt32 → m (Except String String))
+    (println eprintln : String → m Unit) :
+    runM args getEnv (fun _ => pure (some text)) readDir hash post println eprintln =
+      (do
+        let _ ← getEnv "LUNG_HOST_PROFILE"
+        let _ ← getEnv "LUNG_HOME"
+        let _ ← getEnv "HOME"
+        eprintln f.message
+        pure f.code) := by
+  simp [runM, hCli, hParse, hErr]
+
+-- Non-vacuity witnesses for `runM`.
+example :
+    (Id.run (StateT.run
+      (runM ["migrate", "--bad"] (fun _ => pure none) (fun _ => pure none) (fun _ => pure none)
+        (fun s => s) (fun _ _ _ _ => pure (.ok ""))
+        (fun s => modify (· ++ [s!"out:{s}"])) (fun s => modify (· ++ [s!"err:{s}"]))) []) ==
+      (2, [s!"err:{Failure.usage.message}"])) = true := by decide +kernel
+
+example :
+    (Id.run (StateT.run
+      (runM ["migrate", "p.json"] (fun _ => pure none) (fun _ => pure none) (fun _ => pure none)
+        (fun s => s) (fun _ _ _ _ => pure (.ok ""))
+        (fun s => modify (· ++ [s!"out:{s}"])) (fun s => modify (· ++ [s!"err:{s}"]))) []) ==
+      (2, [s!"err:{Failure.noProfile.message}"])) = true := by decide +kernel
+
+private def sampleProfJson : String :=
+  "{\"id\":\"h1\",\"agent_env\":{},\"telemetry\":{\"sink\":{\"password_env\":\"SINK_PW\",\"user\":\"ingest\"},\"migrate\":{\"endpoint\":\"http://127.0.0.1:8123\",\"database\":\"tel_db\",\"user\":\"admin\",\"password_env\":\"MIG_PW\",\"timeout_ms\":5000,\"ttl_days\":30,\"migrations_dir\":\"/tmp/m\"}}}"
+
+#guard
+  (Id.run (StateT.run
+    (runM ["migrate", "p.json", "--dry-run"]
+      (fun k => pure (if k == "MIG_PW" then some "secret" else none))
+      (fun _ => pure (some sampleProfJson))
+      (fun _ => pure (some []))
+      (fun s => s)
+      (fun _ _ _ _ => pure (.ok "0"))
+      (fun s => modify (· ++ [s!"out:{s}"]))
+      (fun s => modify (· ++ [s!"err:{s}"]))) []) ==
+    (0, ["out:up to date"]))
+
+#guard
+  (Id.run (StateT.run
+    (runM ["migrate", "p.json"]
+      (fun k => pure (if k == "MIG_PW" then some "secret" else none))
+      (fun _ => pure (some sampleProfJson))
+      (fun _ => pure (some [("0001-init.sql", "CREATE TABLE t (x UInt8);")]))
+      (fun _ => "h1")
+      (fun _ _ sql _ => pure (if sql == "CREATE TABLE t (x UInt8)" then .error "boom"
+        else if sql == existsSql then .ok "1" else .ok ""))
+      (fun s => modify (· ++ [s!"out:{s}"]))
+      (fun s => modify (· ++ [s!"err:{s}"]))) []) ==
+    (3, [s!"err:{(Failure.rejected 1 "boom").message}"]))
 
 end LungSpec.TelemetryMigrate
