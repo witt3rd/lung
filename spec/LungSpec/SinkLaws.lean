@@ -1363,4 +1363,179 @@ example : measure (drain lenv "x" (offerAll 2 Buffer.empty [e1, e2, e3, e4])).1 
 /-- A capacity of zero drops everything and still never blocks: every offer is `dropped`, the loss event says how many. -/
 example : (drain lenv "x" (offerAll 0 Buffer.empty [e1, e2])).1 = [lossEvent lenv "x" 2] := by decide +kernel
 
+
+/-! ## 10. Object-store evidence boundary helpers
+
+Pure URL construction, auth/conditional headers, HTTP error predicates, and append/verify
+decision functions used by `Lung.EvidenceStore` so the I/O adapter decides nothing. -/
+
+/-- Strip at most one trailing `'/'` from a URL endpoint or key prefix. -/
+def trimSlash (s : String) : String :=
+  match s.toList.reverse with
+  | '/' :: rest => String.ofList rest.reverse
+  | _ => s
+
+/-- Object URL for chunk `index` of `run` under `endpoint` and `keyPrefix`. -/
+def chunkUrl (endpoint keyPrefix run : String) (index : Nat) : String :=
+  let base := trimSlash endpoint
+  let pfx := trimSlash keyPrefix
+  if pfx.isEmpty then s!"{base}/{run}/chunks/{index}"
+  else s!"{base}/{pfx}/{run}/chunks/{index}"
+
+/-- Render newline-delimited HTTP headers with optional `Authorization: Bearer` prefix. -/
+def bearerHeaders (bearer : Option String) (extra : List String := []) : String :=
+  let auth := match bearer with
+    | some tok => [s!"Authorization: Bearer {tok}"]
+    | none => []
+  String.intercalate "\n" (auth ++ extra)
+
+/-- True when an HTTP transport error represents a missing object (404). -/
+def isNotFoundErr (e : String) : Bool :=
+  e.startsWith "lung:http404:"
+
+/-- True when an HTTP transport error represents a conditional-PUT race (409 or 412). -/
+def isRaceErr (e : String) : Bool :=
+  e.startsWith "lung:http409:" || e.startsWith "lung:http412:"
+
+/-- Render headers for conditional `PUT` (`If-None-Match: *`) with optional bearer token. -/
+def putIfNoneMatchHeaders (bearer : Option String) : String :=
+  bearerHeaders bearer ["If-None-Match: *"]
+
+/-- The `appended` outcome of a successful `PUT`. -/
+def appendAppended : AppendResult := .appended
+
+/-- Map a `GET` chunk transport error to `ok none` on 404 or `error e` otherwise. -/
+def decideGetErr (e : String) : Except String (Option Bytes) :=
+  if isNotFoundErr e then .ok none else .error e
+
+/-- Map a `PUT` transport error to `ok ()` when it is a conditional-PUT race (409/412) or `error e` otherwise. -/
+def decidePutErr (e : String) : Except String Unit :=
+  if isRaceErr e then .ok () else .error e
+
+/-- Pure append decision over stored `chunks` for `(idx, entry)`:
+returns `.inl res` when decided without writing (`already`, `conflict`, or `gap chunks.length`),
+or `.inr chunk` with the exact hash-chained line to `PUT` when `idx = chunks.length`. -/
+def decideAppend (P : Params) (chunks : List Bytes) (idx : Nat) (entry : Entry) : Sum AppendResult Bytes :=
+  if idx < chunks.length then
+    let expected := lineOf P (headOfLines P P.genesis (chunks.take idx)) entry
+    .inl (if chunks[idx]? == some expected then .already else .conflict)
+  else if idx > chunks.length then
+    .inl (.gap chunks.length)
+  else
+    .inr (lineOf P (headOfLines P P.genesis chunks) entry)
+
+/-- Pure race-resolution decision when a conditional `PUT` returns 409/412 and `GET` reads `stored`. -/
+def resolveRace (stored chunk : Bytes) : AppendResult :=
+  if stored == chunk then .already else .conflict
+
+/-- Pure chain-verification decision over stored `chunks`. -/
+def verifyChunks (P : Params) (chunks : List Bytes) : VerifyResult :=
+  match firstBad P P.genesis 0 chunks with
+  | some j => .broken j
+  | none => .intact chunks.length (headOfLines P P.genesis chunks)
+
+theorem trimSlash_empty : trimSlash "" = "" := rfl
+
+theorem trimSlash_append_slash (p : String) : trimSlash (p ++ "/") = p := by
+  have h : "/".toList = ['/'] := rfl
+  simp only [trimSlash, String.toList_append, h, List.reverse_append, List.reverse_cons,
+    List.reverse_nil, List.nil_append, List.singleton_append, List.reverse_reverse,
+    String.ofList_toList]
+
+theorem chunkUrl_no_prefix (endpoint keyPrefix run : String) (index : Nat)
+    (h : (trimSlash keyPrefix).isEmpty = true) :
+    chunkUrl endpoint keyPrefix run index = s!"{trimSlash endpoint}/{run}/chunks/{index}" := by
+  simp [chunkUrl, h]
+
+theorem chunkUrl_with_prefix (endpoint keyPrefix run : String) (index : Nat)
+    (h : (trimSlash keyPrefix).isEmpty = false) :
+    chunkUrl endpoint keyPrefix run index = s!"{trimSlash endpoint}/{trimSlash keyPrefix}/{run}/chunks/{index}" := by
+  simp [chunkUrl, h]
+
+theorem bearerHeaders_none (extra : List String) :
+    bearerHeaders none extra = String.intercalate "\n" extra := rfl
+
+theorem bearerHeaders_some (tok : String) (extra : List String) :
+    bearerHeaders (some tok) extra = String.intercalate "\n" (s!"Authorization: Bearer {tok}" :: extra) := rfl
+
+theorem decideGetErr_notFound {e : String} (h : isNotFoundErr e = true) :
+    decideGetErr e = .ok none := by
+  simp [decideGetErr, h]
+
+theorem decideGetErr_other {e : String} (h : isNotFoundErr e = false) :
+    decideGetErr e = .error e := by
+  simp [decideGetErr, h]
+
+theorem putIfNoneMatchHeaders_eq (bearer : Option String) :
+    putIfNoneMatchHeaders bearer = bearerHeaders bearer ["If-None-Match: *"] := rfl
+
+theorem appendAppended_eq : appendAppended = .appended := rfl
+
+theorem decidePutErr_race {e : String} (h : isRaceErr e = true) :
+    decidePutErr e = .ok () := by
+  simp [decidePutErr, h]
+
+theorem decidePutErr_other {e : String} (h : isRaceErr e = false) :
+    decidePutErr e = .error e := by
+  simp [decidePutErr, h]
+
+theorem isRaceErr_409_or_412 (e : String) :
+    isRaceErr e = true ↔ (e.startsWith "lung:http409:" = true ∨ e.startsWith "lung:http412:" = true) := by
+  simp [isRaceErr]
+
+theorem decideAppend_at_end (P : Params) (chunks : List Bytes) (entry : Entry) :
+    decideAppend P chunks chunks.length entry = .inr (lineOf P (headOfLines P P.genesis chunks) entry) := by
+  simp [decideAppend]
+
+theorem decideAppend_ne_refEvidence (P : Params) (chunks : List Bytes) (idx : Nat) (entry : Entry)
+    (hne : idx ≠ chunks.length) :
+    decideAppend P chunks idx entry = .inl ((refEvidence P).append (fun _ => chunks) "" idx entry).2 := by
+  unfold decideAppend refEvidence
+  by_cases hlt : idx < chunks.length
+  · have hne' : ¬ idx = chunks.length := by omega
+    simp [hlt, hne']
+  · have hgt : idx > chunks.length := by omega
+    simp [hlt, hgt, hne]
+
+theorem resolveRace_already_iff (stored chunk : Bytes) :
+    resolveRace stored chunk = .already ↔ stored = chunk := by
+  unfold resolveRace
+  split <;> simp_all
+
+theorem resolveRace_conflict_iff (stored chunk : Bytes) :
+    resolveRace stored chunk = .conflict ↔ stored ≠ chunk := by
+  unfold resolveRace
+  split <;> simp_all
+
+theorem verifyChunks_eq_refEvidence (P : Params) (chunks : List Bytes) (r : String) :
+    verifyChunks P chunks = (refEvidence P).verify (fun _ => chunks) r := rfl
+
+-- Non-vacuity witnesses for the object-store boundary helpers
+example : trimSlash "http://127.0.0.1:9000/" = "http://127.0.0.1:9000" := by decide
+example : trimSlash "runs" = "runs" := by decide
+example : chunkUrl "http://127.0.0.1:9000/" "ev/" "run-a" 2 = "http://127.0.0.1:9000/ev/run-a/chunks/2" := by decide
+example : chunkUrl "http://127.0.0.1:9000" "" "run-a" 0 = "http://127.0.0.1:9000/run-a/chunks/0" := by decide
+example : bearerHeaders (some "tok") ["If-None-Match: *"] = "Authorization: Bearer tok\nIf-None-Match: *" := by decide
+example : bearerHeaders none [] = "" := by decide
+example : isNotFoundErr "lung:http404:-1:not found" = true := by decide +kernel
+example : isNotFoundErr "lung:http500:-1:boom" = false := by decide +kernel
+example : isRaceErr "lung:http409:-1:conflict" = true := by decide +kernel
+example : isRaceErr "lung:http412:-1:precondition" = true := by decide +kernel
+example : isRaceErr "lung:http500:-1:boom" = false := by decide +kernel
+example : decideGetErr "lung:http404:-1:not found" = .ok none := by simp [decideGetErr, isNotFoundErr]
+example : decideGetErr "lung:http500:-1:boom" = .error "lung:http500:-1:boom" := by simp [decideGetErr, isNotFoundErr]
+example : putIfNoneMatchHeaders (some "tok") = "Authorization: Bearer tok\nIf-None-Match: *" := by decide
+example : appendAppended = .appended := rfl
+example : decidePutErr "lung:http409:-1:conflict" = .ok () := by simp [decidePutErr, isRaceErr]
+example : decidePutErr "lung:http412:-1:precondition" = .ok () := by simp [decidePutErr, isRaceErr]
+example : decidePutErr "lung:http500:-1:boom" = .error "lung:http500:-1:boom" := by simp [decidePutErr, isRaceErr]
+example : resolveRace [1, 2] [1, 2] = .already := by decide
+example : resolveRace [1, 2] [1, 3] = .conflict := by decide
+example : decideAppend PT [] 0 (.note 1) = .inr (lineOf PT PT.genesis (.note 1)) := by decide +kernel
+example : decideAppend PT [lineOf PT PT.genesis (.note 1)] 0 (.note 1) = .inl .already := by decide +kernel
+example : decideAppend PT [lineOf PT PT.genesis (.note 1)] 0 (.note 2) = .inl .conflict := by decide +kernel
+example : decideAppend PT [lineOf PT PT.genesis (.note 1)] 2 (.note 2) = .inl (.gap 1) := by decide +kernel
+example : verifyChunks PT [lineOf PT PT.genesis (.note 1)] = .intact 1 (headFrom PT PT.genesis [.note 1]) := by decide +kernel
+example : verifyChunks PT [[1, 2, 3]] = .broken 0 := by decide +kernel
+
 end LungSpec.SinkLaws

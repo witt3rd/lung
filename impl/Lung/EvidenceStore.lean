@@ -41,29 +41,9 @@ structure Config where
   timeoutMs : UInt32 := 30000
   deriving DecidableEq, Repr
 
-private def trimSlash (s : String) : String :=
-  match s.toList.reverse with
-  | '/' :: rest => String.ofList rest.reverse
-  | _ => s
-
 /-- Object URL for chunk `index` of `run`. -/
 def chunkUrl (cfg : Config) (run : String) (index : Nat) : String :=
-  let base := trimSlash cfg.endpoint
-  let pfx := trimSlash cfg.keyPrefix
-  if pfx.isEmpty then s!"{base}/{run}/chunks/{index}"
-  else s!"{base}/{pfx}/{run}/chunks/{index}"
-
-private def bearerHeaders (bearer : Option String) (extra : List String := []) : String :=
-  let auth := match bearer with
-    | some tok => [s!"Authorization: Bearer {tok}"]
-    | none => []
-  String.intercalate "\n" (auth ++ extra)
-
-private def isNotFoundErr (e : String) : Bool :=
-  e.startsWith "lung:http404:"
-
-private def isRaceErr (e : String) : Bool :=
-  e.startsWith "lung:http409:" || e.startsWith "lung:http412:"
+  LungSpec.SinkLaws.chunkUrl cfg.endpoint cfg.keyPrefix run index
 
 private def bytesToText (bs : Bytes) : String :=
   String.fromUTF8! (ByteArray.mk bs.toArray)
@@ -77,9 +57,7 @@ private def getChunk? (tr : Transport) (cfg : Config) (bearer : Option String) (
     let body ← tr "GET" (chunkUrl cfg run index) (bearerHeaders bearer) "" "" cfg.timeoutMs
     pure (.ok (some (textToBytes body)))
   catch e =>
-    let msg := toString e
-    if isNotFoundErr msg then pure (.ok none)
-    else pure (.error msg)
+    pure (decideGetErr (toString e))
 
 private partial def readAllFrom (tr : Transport) (cfg : Config) (bearer : Option String) (run : String)
     (idx : Nat) (acc : List Bytes) : IO (Except String (List Bytes)) := do
@@ -114,27 +92,21 @@ def mkHandle (tr : Transport) (cfg : Config) (params : Params) (bearer : Option 
     match ← readAllFrom tr cfg bearer run 0 [] with
     | .error e => pure (.error e)
     | .ok chunks =>
-      if idx < chunks.length then
-        let expected := lineOf params (headOfLines params params.genesis (chunks.take idx)) entry
-        pure (.ok (if chunks[idx]? == some expected then .already else .conflict))
-      else if idx > chunks.length then
-        pure (.ok (.gap chunks.length))
-      else
-        let prev := headOfLines params params.genesis chunks
-        let chunk := lineOf params prev entry
-        let hdrs := bearerHeaders bearer ["If-None-Match: *"]
+      match decideAppend params chunks idx entry with
+      | .inl res => pure (.ok res)
+      | .inr chunk =>
         try
-          discard <| tr "PUT" (chunkUrl cfg run idx) hdrs "application/octet-stream" (bytesToText chunk) cfg.timeoutMs
-          pure (.ok .appended)
+          discard <| tr "PUT" (chunkUrl cfg run idx) (putIfNoneMatchHeaders bearer) "application/octet-stream" (bytesToText chunk) cfg.timeoutMs
+          pure (.ok appendAppended)
         catch e =>
           let msg := toString e
-          if isRaceErr msg then
+          match decidePutErr msg with
+          | .error err => pure (.error err)
+          | .ok () =>
             match ← getChunk? tr cfg bearer run idx with
             | .error re => pure (.error re)
-            | .ok (some stored) => pure (.ok (if stored == chunk then .already else .conflict))
+            | .ok (some stored) => pure (.ok (resolveRace stored chunk))
             | .ok none => pure (.error msg)
-          else
-            pure (.error msg)
   count := fun run => do
     match ← readAllFrom tr cfg bearer run 0 [] with
     | .error e => pure (.error e)
@@ -148,10 +120,7 @@ def mkHandle (tr : Transport) (cfg : Config) (params : Params) (bearer : Option 
   verify := fun run => do
     match ← readAllFrom tr cfg bearer run 0 [] with
     | .error e => pure (.error e)
-    | .ok chunks =>
-      match firstBad params params.genesis 0 chunks with
-      | some j => pure (.ok (.broken j))
-      | none => pure (.ok (.intact chunks.length (headOfLines params params.genesis chunks)))
+    | .ok chunks => pure (.ok (verifyChunks params chunks))
 
 /-- Open an `EvidenceStore.Handle` over `tr`, resolving `cfg.bearerEnv` if configured (failing closed when unset/empty without exposing any secret). -/
 def openWith (tr : Transport) (cfg : Config) (params : Params) : IO (Except String Handle) := do
