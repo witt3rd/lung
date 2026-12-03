@@ -297,6 +297,7 @@ def cloudLanderConfigOfEnvPairs (pairs : Array (String × Option String)) (sp : 
 /-- A run that was driven to its end exits 0 whatever its outcome: the outcome is in the report line, which is what the caller reads (a failed start is `Failure.exitCode`). -/
 def runExit : UInt32 := 0
 
+
 /-! ## The ports' small decisions -/
 
 /-- The preparation: the claim's worktree must be there. -/
@@ -395,6 +396,106 @@ def traceLine (n atMs ms : Nat) (a : Action) (e : Option Event) : String := (Jso
 /-- Format the report line for stdout from the outcome, optional landing, spend, rounds, optional journal entries, and optional commit. -/
 def reportLineOfRead (o : Outcome) (landed : Option String) (spent rounds : Nat) (entries : Option (List LungSpec.Entry)) (commit : Option String) : String :=
   reportLine o landed spent rounds (tallyOfRead entries) commit
+
+/-- Resolve two-phase cloud lander configuration from a monadic environment reader. -/
+def cloudLanderConfigFromEnvM {m : Type → Type} [Monad m]
+    (getEnv : String → m (Option String)) (sp : Decoded) :
+    m (Option LungSpec.CloudLanderPlan.Config) := do
+  let pairs ← cloudLanderEnvKeys.mapM fun k => return (k, ← getEnv k)
+  pure (cloudLanderConfigOfEnvPairs pairs sp)
+
+/-- Monadic port record matching `Lung.Orchestrate.Ports` over an arbitrary monad `m`. -/
+structure PortsM (m : Type → Type) where
+  prepare : m Event
+  runAgent : Nat → AgentMode → m Event
+  askJudge : Nat → Feedback → Nat → m Event
+  validate : String → m Event
+  review : String → m Event
+  push : String → m Event
+  cleanup : m Event
+  report : Outcome → Option String → m Unit
+  external : m (Option Event)
+  trace : Action → Option Event → Nat → m Unit
+
+/-- Effect callbacks required by `portsOfM` to assemble `PortsM m`. -/
+structure PortsEnv (m : Type → Type) where
+  monoMsNow : m Nat
+  nowMs : m Nat
+  isDir : String → m Bool
+  incRounds : m Unit
+  runTaskAgent : Nat → AgentMode → m Event
+  updateCommit : (Option String → Option String) → m Unit
+  askJudge : Nat → Feedback → Nat → m Event
+  validateCloud : LungSpec.CloudLanderPlan.Config → String → m Event
+  validateLocal : String → m Event
+  pushCloud : LungSpec.CloudLanderPlan.Config → String → m Event
+  pushLocal : String → m Event
+  getSpent : m Nat
+  getRounds : m Nat
+  judgeTrail : Option String
+  writeTrail : System.FilePath → String → ByteArray → m Unit
+  readJournal : String → Option String → m (Option (List LungSpec.Entry))
+  getCommit : m (Option String)
+  printReport : String → m Unit
+  stepStamp : (Nat → (Nat × Nat) × Nat) → m (Nat × Nat)
+  writeTrace : String → m Unit
+
+/-- Monadic orchestration of `Lung.OrchestrateMain.portsOf` over `PortsEnv m`. -/
+def portsOfM {m : Type → Type} [Monad m] (env : PortsEnv m) (sp : Decoded)
+    (cloudLander : Option LungSpec.CloudLanderPlan.Config := none) : m (PortsM m) := do
+  let t0 ← env.monoMsNow
+  pure {
+    prepare := do
+      pure (prepareEvent sp.agent.workdir (← env.isDir sp.agent.workdir))
+    runAgent := fun r mode => do
+      env.incRounds
+      let e ← env.runTaskAgent r mode
+      env.updateCommit (commitAfter · e)
+      pure e
+    askJudge := env.askJudge
+    validate := fun c => match cloudLander with
+      | some cfg => env.validateCloud cfg c
+      | none => env.validateLocal c
+    review := fun _ => pure (.reviewed [])
+    push := fun c => match cloudLander with
+      | some cfg => env.pushCloud cfg c
+      | none => env.pushLocal c
+    cleanup := pure .cleaned
+    report := fun o l => do
+      let spent ← env.getSpent
+      let r ← env.getRounds
+      env.judgeTrail.forM fun path =>
+        env.writeTrail (trailDir path) path (taskEndLineBytes sp.agent.taskId o l r spent)
+      let entries ← env.readJournal sp.agent.journal (some (agentKeyHome sp.agent.scratch))
+      env.printReport (reportLineOfRead o l spent r entries (← env.getCommit))
+    external := do
+      pure (externalEvent sp.deadlineMs (← env.nowMs))
+    trace := fun a e ms => do
+      let now ← env.monoMsNow
+      let (i, atMs) ← env.stepStamp fun i =>
+        let st := stampOf i t0 now
+        ((st.1, st.2.1), st.2.2)
+      env.writeTrace (traceLine i atMs ms a e) }
+
+/-- Monadic orchestration of `Lung.OrchestrateMain.main` over typed effect ports. -/
+def mainM {m : Type → Type} [Monad m]
+    (refuse : Failure → m UInt32)
+    (readFile : String → m (Option String))
+    (createDir : String → m Unit)
+    (getEnv : String → m (Option String))
+    (runWith : Decoded → Option LungSpec.CloudLanderPlan.Config → m Unit)
+    (args : List String) : m UInt32 := do
+  match specPath args with
+  | .error f => refuse f
+  | .ok path =>
+    let got ← readFile path
+    match bootSpec path got with
+    | .error f => refuse f
+    | .ok sp =>
+      createDir sp.agent.scratch
+      let cloudLander ← cloudLanderConfigFromEnvM getEnv sp
+      runWith sp cloudLander
+      pure runExit
 
 /-! ## What is proved -/
 
@@ -736,6 +837,157 @@ theorem reportLineOfRead_eq (o : Outcome) (landed : Option String) (spent rounds
 theorem reportLineOfRead_none (o : Outcome) (landed : Option String) (spent rounds : Nat) (commit : Option String) :
     reportLineOfRead o landed spent rounds none commit = reportLine o landed spent rounds Tally.zero commit := rfl
 
+
+/-- Under `Id`, `cloudLanderConfigFromEnvM` reads all `cloudLanderEnvKeys` and passes the pairs to `cloudLanderConfigOfEnvPairs`. -/
+theorem cloudLanderConfigFromEnvM_id (getEnv : String → Option String) (sp : Decoded) :
+    cloudLanderConfigFromEnvM (m := Id) getEnv sp =
+      cloudLanderConfigOfEnvPairs (cloudLanderEnvKeys.map fun k => (k, getEnv k)) sp := by
+  rfl
+
+/-- When `getEnv` returns `none` for every key, `cloudLanderConfigFromEnvM` disables cloud lander mode (`none`). -/
+theorem cloudLanderConfigFromEnvM_const_none {m : Type → Type} [Monad m] [LawfulMonad m] (sp : Decoded) :
+    cloudLanderConfigFromEnvM (m := m) (fun _ => pure none) sp = pure none := by
+  have hnone : cloudLanderConfigOfEnvPairs (cloudLanderEnvKeys.map fun x => (x, (none : Option String))) sp = none := by
+    apply cloudLanderConfigOfEnvPairs_no_broker
+    decide +kernel
+  simp [cloudLanderConfigFromEnvM, hnone]
+
+/-- `portsOfM` always returns an empty review list and never fails. -/
+theorem portsOfM_review {m : Type → Type} [Monad m] [LawfulMonad m]
+    (env : PortsEnv m) (sp : Decoded) (cl : Option LungSpec.CloudLanderPlan.Config) (c : String) :
+    (do let p ← portsOfM env sp cl; p.review c) = (do let _ ← env.monoMsNow; pure (.reviewed [])) := by
+  simp [portsOfM]
+
+/-- `portsOfM` always cleans up to `.cleaned`. -/
+theorem portsOfM_cleanup {m : Type → Type} [Monad m] [LawfulMonad m]
+    (env : PortsEnv m) (sp : Decoded) (cl : Option LungSpec.CloudLanderPlan.Config) :
+    (do let p ← portsOfM env sp cl; p.cleanup) = (do let _ ← env.monoMsNow; pure .cleaned) := by
+  simp [portsOfM]
+
+/-- Without cloud lander config, `portsOfM.validate` delegates to `env.validateLocal`. -/
+theorem portsOfM_validate_none {m : Type → Type} [Monad m] [LawfulMonad m]
+    (env : PortsEnv m) (sp : Decoded) (c : String) :
+    (do let p ← portsOfM env sp none; p.validate c) = (do let _ ← env.monoMsNow; env.validateLocal c) := by
+  simp [portsOfM]
+
+/-- With cloud lander config `cfg`, `portsOfM.validate` delegates to `env.validateCloud cfg`. -/
+theorem portsOfM_validate_some {m : Type → Type} [Monad m] [LawfulMonad m]
+    (env : PortsEnv m) (sp : Decoded) (cfg : LungSpec.CloudLanderPlan.Config) (c : String) :
+    (do let p ← portsOfM env sp (some cfg); p.validate c) = (do let _ ← env.monoMsNow; env.validateCloud cfg c) := by
+  simp [portsOfM]
+
+/-- Without cloud lander config, `portsOfM.push` delegates to `env.pushLocal`. -/
+theorem portsOfM_push_none {m : Type → Type} [Monad m] [LawfulMonad m]
+    (env : PortsEnv m) (sp : Decoded) (c : String) :
+    (do let p ← portsOfM env sp none; p.push c) = (do let _ ← env.monoMsNow; env.pushLocal c) := by
+  simp [portsOfM]
+
+/-- With cloud lander config `cfg`, `portsOfM.push` delegates to `env.pushCloud cfg`. -/
+theorem portsOfM_push_some {m : Type → Type} [Monad m] [LawfulMonad m]
+    (env : PortsEnv m) (sp : Decoded) (cfg : LungSpec.CloudLanderPlan.Config) (c : String) :
+    (do let p ← portsOfM env sp (some cfg); p.push c) = (do let _ ← env.monoMsNow; env.pushCloud cfg c) := by
+  simp [portsOfM]
+
+/-- `portsOfM.prepare` checks `env.isDir sp.agent.workdir` and passes the result to `prepareEvent`. -/
+theorem portsOfM_prepare {m : Type → Type} [Monad m] [LawfulMonad m]
+    (env : PortsEnv m) (sp : Decoded) (cl : Option LungSpec.CloudLanderPlan.Config) :
+    (do let p ← portsOfM env sp cl; p.prepare) =
+      (do let _ ← env.monoMsNow; let b ← env.isDir sp.agent.workdir; pure (prepareEvent sp.agent.workdir b)) := by
+  simp [portsOfM]
+
+/-- `portsOfM.external` polls `env.nowMs` and applies `externalEvent sp.deadlineMs`. -/
+theorem portsOfM_external {m : Type → Type} [Monad m] [LawfulMonad m]
+    (env : PortsEnv m) (sp : Decoded) (cl : Option LungSpec.CloudLanderPlan.Config) :
+    (do let p ← portsOfM env sp cl; p.external) =
+      (do let _ ← env.monoMsNow; let now ← env.nowMs; pure (externalEvent sp.deadlineMs now)) := by
+  simp [portsOfM]
+
+/-- `portsOfM.runAgent` increments rounds, invokes `env.runTaskAgent`, updates commit via `commitAfter`, and returns the event. -/
+theorem portsOfM_runAgent {m : Type → Type} [Monad m] [LawfulMonad m]
+    (env : PortsEnv m) (sp : Decoded) (cl : Option LungSpec.CloudLanderPlan.Config) (r : Nat) (mode : AgentMode) :
+    (do let p ← portsOfM env sp cl; p.runAgent r mode) =
+      (do
+        let _ ← env.monoMsNow
+        env.incRounds
+        let e ← env.runTaskAgent r mode
+        env.updateCommit (commitAfter · e)
+        pure e) := by
+  simp [portsOfM]
+
+/-- `portsOfM.trace` captures `t0` at setup, reads `now` per trace call, steps the stamp via `stampOf`, and writes `traceLine`. -/
+theorem portsOfM_trace {m : Type → Type} [Monad m] [LawfulMonad m]
+    (env : PortsEnv m) (sp : Decoded) (cl : Option LungSpec.CloudLanderPlan.Config) (a : Action) (e : Option Event) (ms : Nat) :
+    (do let p ← portsOfM env sp cl; p.trace a e ms) =
+      (do
+        let t0 ← env.monoMsNow
+        let now ← env.monoMsNow
+        let (i, atMs) ← env.stepStamp fun i => let st := stampOf i t0 now; ((st.1, st.2.1), st.2.2)
+        env.writeTrace (traceLine i atMs ms a e)) := by
+  simp [portsOfM]
+
+/-- `portsOfM.report` reads spent and rounds, writes the optional trail end line, reads the journal at `agentKeyHome sp.agent.scratch`, and prints `reportLineOfRead`. -/
+theorem portsOfM_report {m : Type → Type} [Monad m] [LawfulMonad m]
+    (env : PortsEnv m) (sp : Decoded) (cl : Option LungSpec.CloudLanderPlan.Config) (o : Outcome) (l : Option String) :
+    (do let p ← portsOfM env sp cl; p.report o l) =
+      (do
+        let _ ← env.monoMsNow
+        let spent ← env.getSpent
+        let r ← env.getRounds
+        env.judgeTrail.forM fun path =>
+          env.writeTrail (trailDir path) path (taskEndLineBytes sp.agent.taskId o l r spent)
+        let entries ← env.readJournal sp.agent.journal (some (agentKeyHome sp.agent.scratch))
+        env.printReport (reportLineOfRead o l spent r entries (← env.getCommit))) := by
+  simp [portsOfM]
+
+/-- `mainM` with no arguments refuses with `.usage` without touching the filesystem, env, or orchestrator. -/
+theorem mainM_nil {m : Type → Type} [Monad m]
+    (refuse : Failure → m UInt32) (readFile : String → m (Option String))
+    (createDir : String → m Unit) (getEnv : String → m (Option String))
+    (runWith : Decoded → Option LungSpec.CloudLanderPlan.Config → m Unit) :
+    mainM refuse readFile createDir getEnv runWith [] = refuse .usage := rfl
+
+/-- `mainM` with two or more arguments refuses with `.usage`. -/
+theorem mainM_two {m : Type → Type} [Monad m]
+    (refuse : Failure → m UInt32) (readFile : String → m (Option String))
+    (createDir : String → m Unit) (getEnv : String → m (Option String))
+    (runWith : Decoded → Option LungSpec.CloudLanderPlan.Config → m Unit)
+    (p q : String) (rest : List String) :
+    mainM refuse readFile createDir getEnv runWith (p :: q :: rest) = refuse .usage := rfl
+
+/-- `mainM` on an unreadable spec file refuses with `.unreadable path`. -/
+theorem mainM_unreadable {m : Type → Type} [Monad m] [LawfulMonad m]
+    (refuse : Failure → m UInt32) (readFile : String → m (Option String))
+    (createDir : String → m Unit) (getEnv : String → m (Option String))
+    (runWith : Decoded → Option LungSpec.CloudLanderPlan.Config → m Unit)
+    (path : String) (h : readFile path = pure none) :
+    mainM refuse readFile createDir getEnv runWith [path] = refuse (.unreadable path) := by
+  simp [mainM, specPath, h, bootSpec_none]
+
+/-- `mainM` on a readable file whose text fails `decodeText` refuses with that `Failure`. -/
+theorem mainM_bad_decode {m : Type → Type} [Monad m] [LawfulMonad m]
+    (refuse : Failure → m UInt32) (readFile : String → m (Option String))
+    (createDir : String → m Unit) (getEnv : String → m (Option String))
+    (runWith : Decoded → Option LungSpec.CloudLanderPlan.Config → m Unit)
+    (path text : String) (f : Failure)
+    (hr : readFile path = pure (some text)) (hd : decodeText text = .error f) :
+    mainM refuse readFile createDir getEnv runWith [path] = refuse f := by
+  simp [mainM, specPath, hr, bootSpec_some, hd]
+
+/-- `mainM` on a valid decoded spec creates `sp.agent.scratch`, resolves `cloudLander`, invokes `runWith`, and returns `runExit` (`0`). -/
+theorem mainM_ok {m : Type → Type} [Monad m] [LawfulMonad m]
+    (refuse : Failure → m UInt32) (readFile : String → m (Option String))
+    (createDir : String → m Unit) (getEnv : String → m (Option String))
+    (runWith : Decoded → Option LungSpec.CloudLanderPlan.Config → m Unit)
+    (path text : String) (sp : Decoded)
+    (hr : readFile path = pure (some text)) (hd : decodeText text = .ok sp) :
+    mainM refuse readFile createDir getEnv runWith [path] =
+      (do
+        createDir sp.agent.scratch
+        let cloudLander ← cloudLanderConfigFromEnvM getEnv sp
+        runWith sp cloudLander
+        pure runExit) := by
+  simp [mainM, specPath, hr, bootSpec_some, hd]
+
 /-! ### Non-vacuity: concrete specs and values -/
 
 /-- A complete spec. -/
@@ -812,5 +1064,43 @@ example : (cloudLanderConfigOfEnvPairs
     #[("LUNG_BROKER_URL", some " http://127.0.0.1:8787 "), ("LUNG_LAND_REPO", some "org/repo-a")]
     sampleDecodedForCloud).map (fun c => (c.appConfig.brokerEndpoint, c.repo, c.project, c.runId, c.tokenEnvVar, c.bearerEnvVar))
     = some ("http://127.0.0.1:8787", "org/repo-a", "default", "t-1", "LUNG_LAND_TOKEN", "LUNG_BROKER_TOKEN") := by decide +kernel
+
+
+example : (cloudLanderConfigFromEnvM (m := Id) (fun _ => none) sampleDecodedForCloud) = none :=
+  cloudLanderConfigFromEnvM_const_none (m := Id) sampleDecodedForCloud
+
+private def samplePortsEnvId (isDirVal : Bool) (nowVal : Nat) : PortsEnv Id :=
+  { monoMsNow := 100
+    nowMs := nowVal
+    isDir := fun _ => isDirVal
+    incRounds := ()
+    runTaskAgent := fun _ _ => .cleaned
+    updateCommit := fun _ => ()
+    askJudge := fun _ _ _ => .judged .unavailable
+    validateCloud := fun _ c => .validated (.passed c)
+    validateLocal := fun c => .validated (.failed c)
+    pushCloud := fun _ s => .pushed (.landed s)
+    pushLocal := fun _ => .pushed .baseMoved
+    getSpent := 0
+    getRounds := 0
+    judgeTrail := none
+    writeTrail := fun _ _ _ => ()
+    readJournal := fun _ _ => none
+    getCommit := none
+    printReport := fun _ => ()
+    stepStamp := fun f => (f 0).1
+    writeTrace := fun _ => () }
+
+example : (portsOfM (samplePortsEnvId true 5) sampleDecodedForCloud none).prepare = .preparedOk := rfl
+example : (portsOfM (samplePortsEnvId false 5) sampleDecodedForCloud none).validate "c1" = .validated (.failed "c1") := rfl
+example : (portsOfM (samplePortsEnvId true 5) sampleDecodedForCloud none).cleanup = .cleaned := rfl
+example : mainM (m := Id) Failure.exitCode (fun _ => none) (fun _ => ()) (fun _ => none) (fun _ _ => ()) [] = 2 := rfl
+example : mainM (m := Id) Failure.exitCode (fun _ => none) (fun _ => ()) (fun _ => none) (fun _ _ => ()) ["missing.json"] = 2 := rfl
+example (f : Failure) (h : decodeText "{" = .error f) :
+    mainM (m := Id) Failure.exitCode (fun _ => some "{") (fun _ => ()) (fun _ => none) (fun _ _ => ()) ["bad.json"] = 2 := by
+  simpa [Failure.exitCode] using mainM_bad_decode (m := Id) Failure.exitCode (fun _ => some "{") (fun _ => ()) (fun _ => none) (fun _ _ => ()) "bad.json" "{" f rfl h
+example (sp : Decoded) (h : decodeText "{}" = .ok sp) :
+    mainM (m := Id) Failure.exitCode (fun _ => some "{}") (fun _ => ()) (fun _ => none) (fun _ _ => ()) ["ok.json"] = 0 :=
+  mainM_ok (m := Id) Failure.exitCode (fun _ => some "{}") (fun _ => ()) (fun _ => none) (fun _ _ => ()) "ok.json" "{}" sp rfl h
 
 end LungSpec.OrchestrateMainRead
