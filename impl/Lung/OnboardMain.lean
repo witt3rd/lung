@@ -2,25 +2,30 @@ import LeanJson.Compat
 import Lung.Onboard
 import Lung.PoolQueue
 import Lung.CloudProbe
-/-! # `lung-onboard`: CLI wrapper over `Lung.Onboard` (Duty 8 onboarding) and `Lung.CloudProbe` (I-15 S0)
+import Lung.BroadcastClient
+/-! # `lung-onboard`: CLI wrapper over `Lung.Onboard` (Duty 8 onboarding), `Lung.CloudProbe` (I-15 S0), and `Lung.BroadcastClient` (I-15 S0/S6)
 
 Subcommands:
 * `lung-onboard preflight <service.json> [--migrations <dir>] [--profile <host.json>] [--json]`
 * `lung-onboard apply <service.json> [--migrations <dir>] [--dry-run] [--allow-non-additive] [--profile <host.json>] [--json]`
 * `lung-onboard deactivate <project_slug> [--dry-run] [--profile <host.json>] [--json]`
 * `lung-onboard cloud-probe <config.json> [--json]`
+* `lung-onboard broadcast-register <config.json> [--json]`
 
-Exit codes: `0` on success (`cloud-probe` ready), `1` on `cloud-probe` target failure (`ready = false`),
-`2` on usage error, invalid declaration/migration/probe-config, or database refusal/unreachable.
-All validation, key derivation, migration ordering, and SQL generation live in `LungSpec.ServiceDecl` via `Lung.Onboard`
-and `LungSpec.CloudProbe` via `Lung.CloudProbe`. -/
+Exit codes: `0` on success (`cloud-probe` ready, `broadcast-register` registered/already-registered),
+`1` on `cloud-probe` target failure (`ready = false`),
+`2` on usage error, invalid declaration/migration/probe-config/broadcast-config, or database/HTTP refusal/unreachable.
+All validation, key derivation, migration ordering, SQL generation, probe decoding/formatting, and broadcast
+planning live in `LungSpec.ServiceDecl`, `LungSpec.CloudProbe`, and `LungSpec.BroadcastConfig`. -/
 namespace Lung.OnboardMain
 
 open LeanJson.Compat
 open Lung.Onboard
 open Lung.CloudProbe
+open Lung.BroadcastClient
 open LungSpec.ServiceDecl
 open LungSpec.CloudProbe
+open LungSpec.BroadcastConfig
 
 /-- Parsed CLI command for `lung-onboard`. -/
 inductive Command where
@@ -30,6 +35,7 @@ inductive Command where
       (profilePath : Option String) (asJson : Bool)
   | deactivate (projectSlug : String) (dryRun : Bool) (profilePath : Option String) (asJson : Bool)
   | cloudProbe (configPath : String) (asJson : Bool)
+  | broadcastRegister (configPath : String) (asJson : Bool)
   deriving DecidableEq, Repr
 
 /-- Usage text for `lung-onboard`. -/
@@ -40,6 +46,7 @@ def usageText : String :=
     , "  lung-onboard apply <service.json> [--migrations <dir>] [--dry-run] [--allow-non-additive] [--profile <host.json>] [--json]"
     , "  lung-onboard deactivate <project_slug> [--dry-run] [--profile <host.json>] [--json]"
     , "  lung-onboard cloud-probe <config.json> [--json]"
+    , "  lung-onboard broadcast-register <config.json> [--json]"
     , "  lung-onboard --help" ]
 
 private structure CommonOpts where
@@ -116,6 +123,15 @@ def parseArgs : List String → Except String Command
       | [path] => .ok (.cloudProbe path o.asJson)
       | [] => .error "cloud-probe requires <config.json>"
       | _ => .error "cloud-probe accepts exactly one <config.json> argument"
+  | "broadcast-register" :: rest => do
+    let o ← parseFlags false false false rest
+    if o.profilePath.isSome then
+      .error "unexpected flag: --profile"
+    else
+      match o.positional with
+      | [path] => .ok (.broadcastRegister path o.asJson)
+      | [] => .error "broadcast-register requires <config.json>"
+      | _ => .error "broadcast-register accepts exactly one <config.json> argument"
   | cmd :: _ => .error s!"unknown subcommand: {cmd}\n{usageText}"
 
 private def keysToJson (k : OnboardKeys) : Json :=
@@ -187,20 +203,47 @@ private def renderDeactivate (slug sql : String) (dryRun asJson : Bool) : IO Uni
     let mode := if dryRun then "dry-run" else "deactivated"
     IO.println s!"deactivate: {mode} ({slug})"
 
-private def reqStr (obj : Json) (key : String) : Except String String :=
+private def readCloudProbeConfig (path : String) : IO (Except String CloudProbeConfig) := do
+  try
+    let raw ← IO.FS.readFile path
+    match Json.parse raw with
+    | .error e => pure (.error s!"invalid JSON in {path}: {e}")
+    | .ok j => pure (LungSpec.CloudProbe.decodeConfig j)
+  catch e =>
+    pure (.error s!"cannot read {path}: {e}")
+
+private def renderCloudProbe (sum : ProbeSummary) (asJson : Bool) : IO Unit := do
+  if asJson then
+    IO.println sum.toJson.compress
+  else
+    for r in sum.results do
+      IO.println s!"cloud-probe {r.target.toString}: {r.status.label} (read_only={r.readOnly}, detail={r.detail})"
+    IO.println s!"cloud-probe: ready={sum.ready} (ok={sum.okCount}, failed={sum.failCount})"
+
+private def reqBcStr (obj : Json) (key : String) : Except String String :=
   match obj.getObjValAs? String key with
   | .ok s => .ok s
   | .error _ => .error s!"missing or invalid string field '{key}'"
 
-private def optStr (obj : Json) (key : String) (default : String) : Except String String :=
+private def optBcStr (obj : Json) (key : String) (default : String) : Except String String :=
   match obj.getObjVal? key with
   | .error _ => .ok default
+  | .ok .null => .ok default
   | .ok v =>
     match v.getStr? with
     | .ok s => .ok s
     | .error _ => .error s!"invalid string field '{key}'"
 
-private def optBool (obj : Json) (key : String) (default : Bool) : Except String Bool :=
+private def optBcStr? (obj : Json) (key : String) : Except String (Option String) :=
+  match obj.getObjVal? key with
+  | .error _ => .ok none
+  | .ok .null => .ok none
+  | .ok v =>
+    match v.getStr? with
+    | .ok s => .ok (some s)
+    | .error _ => .error s!"invalid string field '{key}'"
+
+private def optBcBool (obj : Json) (key : String) (default : Bool) : Except String Bool :=
   match obj.getObjVal? key with
   | .error _ => .ok default
   | .ok v =>
@@ -208,76 +251,93 @@ private def optBool (obj : Json) (key : String) (default : Bool) : Except String
     | .ok b => .ok b
     | .error _ => .error s!"invalid boolean field '{key}'"
 
-private def reqObj (obj : Json) (key : String) : Except String Json :=
+private def optBcNat (obj : Json) (key : String) (default : Nat) : Except String Nat :=
   match obj.getObjVal? key with
-  | .ok v => .ok v
-  | .error _ => .error s!"missing object field '{key}'"
+  | .error _ => .ok default
+  | .ok v =>
+    match v.getNat? with
+    | .ok n => .ok n
+    | .error _ => .error s!"invalid integer field '{key}'"
 
-private def decodeCloudProbeConfig (j : Json) : Except String CloudProbeConfig := do
-  let pgJ ← reqObj j "postgres"
-  let chJ ← reqObj j "clickhouse"
-  let r2J ← reqObj j "r2"
-  let orJ ← reqObj j "openrouter"
-  let ghJ ← reqObj j "github_app"
-  let postgres : PostgresProbeConfig :=
-    { dsnRef := ← reqStr pgJ "dsn_ref"
-    , sslMode := ← optStr pgJ "ssl_mode" "require"
-    , requirePgmq := ← optBool pgJ "require_pgmq" true }
-  let clickhouse : ClickHouseProbeConfig :=
-    { endpoint := ← reqStr chJ "endpoint"
-    , user := ← reqStr chJ "user"
-    , secretRef := ← reqStr chJ "secret_ref"
-    , database := ← reqStr chJ "database" }
-  let r2 : R2ProbeConfig :=
-    { endpoint := ← reqStr r2J "endpoint"
-    , bucket := ← reqStr r2J "bucket"
-    , accessKeyRef := ← reqStr r2J "access_key_ref"
-    , secretKeyRef := ← reqStr r2J "secret_key_ref" }
-  let openrouter : OpenRouterProbeConfig :=
-    { endpoint := ← reqStr orJ "endpoint"
-    , workspaceId := ← reqStr orJ "workspace_id"
-    , managementKeyRef := ← reqStr orJ "management_key_ref" }
-  let githubApp : GitHubAppProbeConfig :=
-    { apiEndpoint := ← reqStr ghJ "api_endpoint"
-    , appId := ← reqStr ghJ "app_id"
-    , installationId := ← reqStr ghJ "installation_id"
-    , pemSecretRef := ← reqStr ghJ "pem_secret_ref"
-    , repository := ← reqStr ghJ "repository" }
-  .ok { postgres, clickhouse, r2, openrouter, githubApp }
+private def decodeTargetConfig (kindStr : String) (cfgJ : Json) : Except String TargetConfig := do
+  match DestinationKind.ofString? kindStr with
+  | none => .error s!"unknown destination type '{kindStr}'"
+  | some .clickhouse =>
+    let ep ← reqBcStr cfgJ "endpoint"
+    let db ← reqBcStr cfgJ "database"
+    let tbl ← reqBcStr cfgJ "table"
+    let usr ← reqBcStr cfgJ "user"
+    let sref ← reqBcStr cfgJ "secret_ref"
+    let tls ← optBcBool cfgJ "tls" true
+    .ok (.clickhouse ep db tbl usr sref tls)
+  | some .s3 =>
+    let ep ← reqBcStr cfgJ "endpoint"
+    let bkt ← reqBcStr cfgJ "bucket"
+    let pfx ← match cfgJ.getObjVal? "prefix" with
+      | .ok _ => reqBcStr cfgJ "prefix"
+      | .error _ => reqBcStr cfgJ "prefix_path"
+    let reg ← reqBcStr cfgJ "region"
+    let ak ← reqBcStr cfgJ "access_key_ref"
+    let sk ← reqBcStr cfgJ "secret_key_ref"
+    .ok (.s3 ep bkt pfx reg ak sk)
+  | some .otlp =>
+    let ep ← reqBcStr cfgJ "endpoint"
+    let aref ← reqBcStr cfgJ "auth_header_ref"
+    .ok (.otlp ep aref)
 
-private def readCloudProbeConfig (path : String) : IO (Except String CloudProbeConfig) := do
+private def decodePrivacyMode (s : String) : Except String PrivacyMode :=
+  match s with
+  | "full" => .ok .full
+  | "metadata_only" => .ok .metadataOnly
+  | other => .error s!"invalid privacy_mode '{other}' (expected full or metadata_only)"
+
+private def decodeBroadcastConfig (j : Json) : Except String BroadcastConfig := do
+  let name ← reqBcStr j "name"
+  let apiEndpoint ← reqBcStr j "api_endpoint"
+  let workspaceId ← reqBcStr j "workspace_id"
+  let managementKeyRef ← reqBcStr j "management_key_ref"
+  let kindStr ← match j.getObjVal? "type" with
+    | .ok _ => reqBcStr j "type"
+    | .error _ => reqBcStr j "kind"
+  let cfgJ ← match j.getObjVal? "config" with
+    | .ok v => .ok v
+    | .error _ => .error "missing object field 'config'"
+  let target ← decodeTargetConfig kindStr cfgJ
+  let keyFilter ← optBcStr? j "api_key_filter"
+  let samplingRatePermille ← optBcNat j "sampling_rate_permille" 1000
+  let privStr ← optBcStr j "privacy_mode" "full"
+  let privacyMode ← decodePrivacyMode privStr
+  .ok { name, apiEndpoint, workspaceId, managementKeyRef, target, keyFilter, samplingRatePermille, privacyMode }
+
+private def readBroadcastConfig (path : String) : IO (Except String BroadcastConfig) := do
   try
     let raw ← IO.FS.readFile path
     match Json.parse raw with
     | .error e => pure (.error s!"invalid JSON in {path}: {e}")
-    | .ok j => pure (decodeCloudProbeConfig j)
+    | .ok j => pure (decodeBroadcastConfig j)
   catch e =>
     pure (.error s!"cannot read {path}: {e}")
 
-private def refusalMessage : ProbeRefusal → String
-  | .emptyField target field =>
-    s!"invalid {target.toString} config: empty field '{field}'"
-  | .inlineSecretForbidden target field =>
-    s!"refused {target.toString} config: inline secret forbidden in '{field}' (must be a secret reference)"
-  | .invalidEndpoint target detail =>
-    s!"invalid {target.toString} endpoint: {detail}"
-  | .invalidSslMode mode =>
-    s!"invalid postgres ssl_mode '{mode}' (must be require, verify-ca, or verify-full)"
-  | .probeExecutionError target detail =>
-    s!"{target.toString} probe error: {detail}"
+private def destinationToJson (d : ExistingDestination) : Json :=
+  let (ep, k1, k2) := d.targetKey
+  Json.mkObj
+    [ ("id", Json.str d.id)
+    , ("name", Json.str d.name)
+    , ("type", Json.str d.kind.toString)
+    , ("active", Json.bool d.active)
+    , ("target_key", Json.arr #[Json.str ep, Json.str k1, Json.str k2]) ]
 
-private def statusLabel : ProbeStatus → String
-  | .ok => "ok"
-  | .failed reason => s!"failed ({reason})"
-  | .skipped reason => s!"skipped ({reason})"
-
-private def renderCloudProbe (sum : ProbeSummary) (asJson : Bool) : IO Unit := do
+private def renderBroadcastRegister (out : RegisterOutcome) (asJson : Bool) : IO Unit := do
+  let (statusStr, dest) := match out with
+    | .alreadyRegistered d => ("already_registered", d)
+    | .created d => ("created", d)
   if asJson then
-    IO.println sum.toJson.compress
+    let j := Json.mkObj
+      [ ("status", Json.str statusStr)
+      , ("destination", destinationToJson dest) ]
+    IO.println j.compress
   else
-    for r in sum.results do
-      IO.println s!"cloud-probe {r.target.toString}: {statusLabel r.status} (read_only={r.readOnly}, detail={r.detail})"
-    IO.println s!"cloud-probe: ready={sum.ready} (ok={sum.okCount}, failed={sum.failCount})"
+    IO.println s!"broadcast-register: {statusStr} (id={dest.id}, name={dest.name}, type={dest.kind.toString})"
 
 /-- Execute the `lung-onboard` CLI entrypoint. -/
 def main (args : List String) : IO UInt32 := do
@@ -325,9 +385,18 @@ def main (args : List String) : IO UInt32 := do
     let psqlCmd := (← IO.getEnv "LUNG_POOL_PSQL").getD "psql"
     let p := Lung.CloudProbe.port { psqlCmd }
     match ← p.probeAll cfg with
-    | .error ref => fail (refusalMessage ref)
+    | .error ref => fail ref.message
     | .ok sum =>
       renderCloudProbe sum asJson
       pure (if sum.ready then 0 else 1)
+  | .broadcastRegister configPath asJson =>
+    let cfg ← match ← readBroadcastConfig configPath with
+      | .ok c => pure c
+      | .error e => return (← fail e)
+    match ← Lung.BroadcastClient.register cfg with
+    | .error err => fail err.message
+    | .ok out =>
+      renderBroadcastRegister out asJson
+      pure 0
 
 end Lung.OnboardMain
