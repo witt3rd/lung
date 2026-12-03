@@ -106,8 +106,10 @@ rc=0; run_ep \
   ran_case || fail "entrypoint once mode failed (rc=$rc, args=$(cat "$T/serve.args" 2>/dev/null), env=$(cat "$T/serve.env" 2>/dev/null))"
 
 # 8. Graceful drain on SIGTERM in serve mode
-cat > "$T/bin/lung-serve" <<'SERVE'
+rm -f "$T/serve.ready"
+cat > "$T/bin/lung-serve" <<SERVE
 #!/bin/sh
+: > "$T/serve.ready"
 sleep 30
 SERVE
 chmod +x "$T/bin/lung-serve"
@@ -121,7 +123,7 @@ env -i PATH="$T/bin:/usr/bin:/bin" HOME="$T/home" TMPDIR="$T/tmp" \
   LUNG_BROKER_TOKEN="tok123" \
   "$EP" > "$T/out" 2> "$T/err" &
 EP_PID=$!
-sleep 0.5
+for _ in $(seq 1 200); do [ -f "$T/serve.ready" ] && break; sleep 0.05; done
 kill -TERM "$EP_PID"
 wait "$EP_PID" || rc=$?
 [ -f "$T/home/.lung/pool.off" ] && ran_case || fail "SIGTERM drain did not create pool.off (err=$(cat "$T/err"))"
@@ -395,9 +397,11 @@ PY
 
 # Verify SIGTERM drain revokes OpenRouter key from LUNG_OPENROUTER_KEY_HASH_FILE exactly once
 : > "$T/broker.log"
+rm -f "$T/serve.ready"
 printf 'or-hash-file-88\n' > "$T/or.hash"
-cat > "$T/bin/lung-serve" <<'SERVE'
+cat > "$T/bin/lung-serve" <<SERVE
 #!/bin/sh
+: > "$T/serve.ready"
 sleep 30
 SERVE
 chmod +x "$T/bin/lung-serve"
@@ -412,7 +416,7 @@ env -i PATH="$T/bin:/usr/bin:/bin" HOME="$T/home" TMPDIR="$T/tmp" \
   LUNG_OPENROUTER_KEY_HASH_FILE="$T/or.hash" \
   "$EP" > "$T/out" 2> "$T/err" &
 EP_PID=$!
-sleep 0.5
+for _ in $(seq 1 200); do [ -f "$T/serve.ready" ] && break; sleep 0.05; done
 kill -TERM "$EP_PID"
 wait "$EP_PID" || true
 
