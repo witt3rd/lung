@@ -1,0 +1,70 @@
+{
+  "initiative_id": "64e3d2f6-51b9-4263-880b-0726c9aa12e9",
+  "initiative_slug": "I-03",
+  "assessment": {
+    "current_state": "Offline ClosureGate measurements across all 12 scoreboard binaries on main show: (1) lung-protected: 264 unspecified (0 deciding, 97.87% specified share) vs banked floor 1038 (-774 nodes ready to bank in scripts/scoreboard/lung-protected.txt); (2) lung-serve: 25054 unspecified (0 deciding, 88.52% specified share) vs banked floor 25651 (-597 nodes ready to bank in scripts/scoreboard/lung-serve.txt); (3) lung-orchestrate: 8257 unspecified (0 deciding, 94.06% specified share, matches floor); (4) lung-dispatch: 12241 unspecified (0 deciding, 89.75% specified share, matches floor); (5) lung-telemetry: 1705 unspecified (0 deciding, 97.82% specified share, matches floor). 10 of 12 scoreboard binaries are at 0 deciding mass (only lung-work 1046 deciding in WorkMain.lean held by I-13, and lung-onboard 9304 deciding in OnboardMain.lean/Onboard.lean/CloudProbe.lean/BroadcastClient.lean held by I-15). In the clean binaries, remaining unverified impl mass includes Lung.TelemetrySpool (823 across 7 defs in lung-serve: open? 269, emitMark 213, appendLocked 165, emitJournal), Lung.OrchestrateTaskAgent (662 across 4 defs in lung-orchestrate: runPort 467, headOf 127, headOf.match_1 67), Lung.OrchestrateEnd (179 across 3 defs in lung-orchestrate: readEnd 107 + match_1 71), and Lung.DispatchHost (327 across 5 defs in lung-dispatch/lung-serve: dfOut 107, listing 99, readIf 97).",
+    "rationale": "Two binaries have unbanked unspecified-mass improvements totaling 1371 nodes (-774 in lung-protected, -597 in lung-serve), and four clean impl modules in lung-serve, lung-orchestrate, and lung-dispatch have small, self-contained I/O wrappers whose pure orchestration/error-mapping can move into LungSpec with theorems. We factor wave 33 into six small (~150-line), file-disjoint, offline-verifiable items that avoid all files held by active waves (I-04, I-06, I-07, I-09, I-11, I-13, I-15, I-19, I-20, I-21) \u2014 specifically avoiding WorkMain.lean, DispatchTick.lean, PoolQueue.lean, ServeMain.lean, Steward.lean, JudgeReportMain.lean, OnboardMain.lean, Onboard.lean, CloudProbe.lean, BroadcastClient.lean, StatePortDb.lean, HostProfileDb.lean, lakefile.lean, .land/areas.json, and substrate/http.c: (1) i03-bank-lung-protected-floor-2: bank 1038 -> 264 (-774 nodes, deciding 0) in scripts/scoreboard/lung-protected.txt; (2) i03-bank-lung-serve-floor-3: bank 25651 -> 25054 (-597 nodes, deciding 0) in scripts/scoreboard/lung-serve.txt; (3) i03-orchestrate-end-to-spec: move OrchestrateEnd.readEnd orchestration (`readEndM`) into spec/LungSpec/AgentEnd.lean with theorems and non-vacuity witnesses, shrinking Lung.OrchestrateEnd (179 unverified mass) in lung-orchestrate; (4) i03-orchestrate-task-agent-head-to-spec: move OrchestrateTaskAgent.headOf and spawn/append orchestration (`headOfM`, `runCommandM`) into spec/LungSpec/OrchestrateAgentRead.lean with theorems and non-vacuity witnesses, shrinking Lung.OrchestrateTaskAgent (662 unverified mass) in lung-orchestrate; (5) i03-telemetry-spool-journal-to-spec: move TelemetrySpool.appendLocked and emitJournal orchestration (`appendLockedM`, `emitJournalM`) into spec/LungSpec/TelemetrySpoolPlan.lean with theorems and non-vacuity witnesses, shrinking Lung.TelemetrySpool (823 unverified mass) in lung-serve; and (6) i03-dispatch-host-wrappers-to-spec: move DispatchHost.listing, readIf, and dfOut try/catch wrappers (`listingM`, `readIfM`, `dfOutM`) into spec/LungSpec/DispatchHostRead.lean with theorems and non-vacuity witnesses, shrinking Lung.DispatchHost (327 unverified mass) in lung-dispatch and lung-serve. Note: scripts/score parts 1-2/3 referenced in the initiative summary live outside this repository (scripts/ has scripts/scoreboard.sh); all 6 items are strictly offline-verifiable.",
+    "priorities": "P0: (1) i03-bank-lung-protected-floor-2 (bank 1038 -> 264 in scripts/scoreboard/lung-protected.txt); (2) i03-bank-lung-serve-floor-3 (bank 25651 -> 25054 in scripts/scoreboard/lung-serve.txt). P1: (3) i03-orchestrate-end-to-spec (move OrchestrateEnd.readEnd into LungSpec.AgentEnd, shrinking lung-orchestrate); (4) i03-orchestrate-task-agent-head-to-spec (move OrchestrateTaskAgent.headOf/spawn wrapper into LungSpec.OrchestrateAgentRead, shrinking lung-orchestrate); (5) i03-telemetry-spool-journal-to-spec (move TelemetrySpool.appendLocked/emitJournal into LungSpec.TelemetrySpoolPlan, shrinking lung-serve); (6) i03-dispatch-host-wrappers-to-spec (move DispatchHost.listing/readIf/dfOut into LungSpec.DispatchHostRead, shrinking lung-dispatch and lung-serve).",
+    "risks": "Worker sandboxes are offline and cannot connect to Postgres, so all 6 items are offline-verifiable via `lake env lean --run scripts/ClosureGate.lean --module ... --entry ... --handlers --top`, `lake build`, `lung-check`, `scripts/scoreboard.sh --selftest`, and `scripts/tier1.sh`. Remaining deciding defs in WorkMain.lean (I-13) and OnboardMain.lean/Onboard.lean/CloudProbe.lean/BroadcastClient.lean (I-15) are intentionally deferred while those initiatives hold them. None of the 6 items touch WorkMain.lean, DispatchTick.lean, PoolQueue.lean, ServeMain.lean, Steward.lean, JudgeReportMain.lean, OnboardMain.lean, Onboard.lean, CloudProbe.lean, BroadcastClient.lean, StatePortDb.lean, HostProfileDb.lean, lakefile.lean, .land/areas.json, or substrate/http.c."
+  },
+  "items": [
+    {
+      "slug": "i03-bank-lung-protected-floor-2",
+      "title": "Scores (I-03): bank improved lung-protected unspecified-mass floor (1038 -> 264) in scripts/scoreboard/lung-protected.txt",
+      "files": [
+        "scripts/scoreboard/lung-protected.txt"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i03-bank-lung-serve-floor-3",
+      "title": "Scores (I-03): bank improved lung-serve unspecified-mass floor (25651 -> 25054) in scripts/scoreboard/lung-serve.txt",
+      "files": [
+        "scripts/scoreboard/lung-serve.txt"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i03-orchestrate-end-to-spec",
+      "title": "Scores (I-03): move OrchestrateEnd.readEnd orchestration into LungSpec.AgentEnd with theorems (shrink lung-orchestrate)",
+      "files": [
+        "spec/LungSpec/AgentEnd.lean",
+        "impl/Lung/OrchestrateEnd.lean"
+      ],
+      "deps": [],
+      "priority": 1
+    },
+    {
+      "slug": "i03-orchestrate-task-agent-head-to-spec",
+      "title": "Scores (I-03): move OrchestrateTaskAgent.headOf and spawn wrapper into LungSpec.OrchestrateAgentRead with theorems (shrink lung-orchestrate)",
+      "files": [
+        "spec/LungSpec/OrchestrateAgentRead.lean",
+        "impl/Lung/OrchestrateTaskAgent.lean"
+      ],
+      "deps": [],
+      "priority": 1
+    },
+    {
+      "slug": "i03-telemetry-spool-journal-to-spec",
+      "title": "Scores (I-03): move TelemetrySpool appendLocked/emitJournal orchestration into LungSpec.TelemetrySpoolPlan with theorems (shrink lung-serve)",
+      "files": [
+        "spec/LungSpec/TelemetrySpoolPlan.lean",
+        "impl/Lung/TelemetrySpool.lean"
+      ],
+      "deps": [],
+      "priority": 1
+    },
+    {
+      "slug": "i03-dispatch-host-wrappers-to-spec",
+      "title": "Scores (I-03): move DispatchHost listing/readIf/dfOut wrappers into LungSpec.DispatchHostRead with theorems (shrink lung-dispatch/lung-serve)",
+      "files": [
+        "spec/LungSpec/DispatchHostRead.lean",
+        "impl/Lung/DispatchHost.lean"
+      ],
+      "deps": [],
+      "priority": 1
+    }
+  ]
+}
