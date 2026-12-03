@@ -3,6 +3,7 @@ import LungSpec.JsonRead
 import LungSpec.ProviderProfile
 import LungSpec.RegisterView
 import LungSpec.SortCore
+import LungSpec.CloudProbe
 /-! # LungSpec.ServiceDecl: Duty 8 idempotent service onboarding & additive migration planning (I-07, **unwired**)
 
 Unwired spec module (branch by abstraction, decision 0081): imported by nothing in `impl/`.
@@ -641,7 +642,125 @@ def renderDeactivateJson (slug sql : String) (dryRun : Bool) : Json :=
 /-- Render `lung-onboard deactivate` human-readable single-line summary. -/
 def renderDeactivateText (slug : String) (dryRun : Bool) : String :=
   let mode := if dryRun then "dry-run" else "deactivated"
-  s!"deactivate: {mode} ({slug})" 
+  s!"deactivate: {mode} ({slug})"
+
+/-- Render `lung-onboard cloud-probe` human-readable lines for a `ProbeSummary`. -/
+def renderCloudProbeText (sum : LungSpec.CloudProbe.ProbeSummary) : List String :=
+  (sum.results.map fun r =>
+    s!"cloud-probe {r.target.toString}: {r.status.label} (read_only={r.readOnly}, detail={r.detail})") ++
+  [s!"cloud-probe: ready={sum.ready} (ok={sum.okCount}, failed={sum.failCount})"]
+
+/-! ## CLI Command Parsing (`lung-onboard`) -/
+
+/-- Parsed CLI command for `lung-onboard`. -/
+inductive Command where
+  | help
+  | preflight (servicePath : String) (migrationsDir : Option String) (profilePath : Option String) (asJson : Bool)
+  | apply (servicePath : String) (migrationsDir : Option String) (dryRun : Bool) (allowNonAdditive : Bool)
+      (profilePath : Option String) (asJson : Bool)
+  | deactivate (projectSlug : String) (dryRun : Bool) (profilePath : Option String) (asJson : Bool)
+  | cloudProbe (configPath : String) (asJson : Bool)
+  | broadcastRegister (configPath : String) (asJson : Bool)
+  deriving DecidableEq, Repr
+
+/-- Usage text for `lung-onboard`. -/
+def usageText : String :=
+  String.intercalate "\n"
+    [ "usage:"
+    , "  lung-onboard preflight <service.json> [--migrations <dir>] [--profile <host.json>] [--json]"
+    , "  lung-onboard apply <service.json> [--migrations <dir>] [--dry-run] [--allow-non-additive] [--profile <host.json>] [--json]"
+    , "  lung-onboard deactivate <project_slug> [--dry-run] [--profile <host.json>] [--json]"
+    , "  lung-onboard cloud-probe <config.json> [--json]"
+    , "  lung-onboard broadcast-register <config.json> [--json]"
+    , "  lung-onboard --help" ]
+
+/-- Accumulated flag and positional options parsed by `parseFlags`. -/
+structure CommonOpts where
+  migrationsDir    : Option String := none
+  profilePath      : Option String := none
+  dryRun           : Bool := false
+  allowNonAdditive : Bool := false
+  asJson           : Bool := false
+  positional       : List String := []
+  deriving DecidableEq, Repr
+
+/-- Parse `lung-onboard` flags and positional arguments under per-subcommand allowances. -/
+def parseFlags (allowDryRun allowNonAdd allowMigrations : Bool) : List String → Except String CommonOpts
+  | [] => .ok {}
+  | "--migrations" :: dir :: rest => do
+    if !allowMigrations then
+      .error "unexpected flag: --migrations"
+    else
+      let o ← parseFlags allowDryRun allowNonAdd allowMigrations rest
+      .ok { o with migrationsDir := some dir }
+  | ["--migrations"] => .error "missing value for --migrations"
+  | "--profile" :: prof :: rest => do
+    let o ← parseFlags allowDryRun allowNonAdd allowMigrations rest
+    .ok { o with profilePath := some prof }
+  | ["--profile"] => .error "missing value for --profile"
+  | "--dry-run" :: rest => do
+    if !allowDryRun then
+      .error "unexpected flag: --dry-run"
+    else
+      let o ← parseFlags allowDryRun allowNonAdd allowMigrations rest
+      .ok { o with dryRun := true }
+  | "--allow-non-additive" :: rest => do
+    if !allowNonAdd then
+      .error "unexpected flag: --allow-non-additive"
+    else
+      let o ← parseFlags allowDryRun allowNonAdd allowMigrations rest
+      .ok { o with allowNonAdditive := true }
+  | "--json" :: rest => do
+    let o ← parseFlags allowDryRun allowNonAdd allowMigrations rest
+    .ok { o with asJson := true }
+  | arg :: rest => do
+    if arg.startsWith "-" then
+      .error s!"unknown flag: {arg}"
+    else
+      let o ← parseFlags allowDryRun allowNonAdd allowMigrations rest
+      .ok { o with positional := arg :: o.positional }
+
+/-- Parse `lung-onboard` CLI arguments into a `Command`. -/
+def parseArgs : List String → Except String Command
+  | [] => .error usageText
+  | ["--help"] | ["-h"] | ["help"] => .ok .help
+  | "preflight" :: rest => do
+    let o ← parseFlags false false true rest
+    match o.positional with
+    | [path] => .ok (.preflight path o.migrationsDir o.profilePath o.asJson)
+    | [] => .error "preflight requires <service.json>"
+    | _ => .error "preflight accepts exactly one <service.json> argument"
+  | "apply" :: rest => do
+    let o ← parseFlags true true true rest
+    match o.positional with
+    | [path] => .ok (.apply path o.migrationsDir o.dryRun o.allowNonAdditive o.profilePath o.asJson)
+    | [] => .error "apply requires <service.json>"
+    | _ => .error "apply accepts exactly one <service.json> argument"
+  | "deactivate" :: rest => do
+    let o ← parseFlags true false false rest
+    match o.positional with
+    | [slug] => .ok (.deactivate slug o.dryRun o.profilePath o.asJson)
+    | [] => .error "deactivate requires <project_slug>"
+    | _ => .error "deactivate accepts exactly one <project_slug> argument"
+  | "cloud-probe" :: rest => do
+    let o ← parseFlags false false false rest
+    if o.profilePath.isSome then
+      .error "unexpected flag: --profile"
+    else
+      match o.positional with
+      | [path] => .ok (.cloudProbe path o.asJson)
+      | [] => .error "cloud-probe requires <config.json>"
+      | _ => .error "cloud-probe accepts exactly one <config.json> argument"
+  | "broadcast-register" :: rest => do
+    let o ← parseFlags false false false rest
+    if o.profilePath.isSome then
+      .error "unexpected flag: --profile"
+    else
+      match o.positional with
+      | [path] => .ok (.broadcastRegister path o.asJson)
+      | [] => .error "broadcast-register requires <config.json>"
+      | _ => .error "broadcast-register accepts exactly one <config.json> argument"
+  | cmd :: _ => .error s!"unknown subcommand: {cmd}\n{usageText}"
 
 /-! ## Theorems -/
 
@@ -1002,5 +1121,97 @@ theorem witness_isAdditiveFile_json_cases (content : String) (j : Json)
     (ha : j.getObjValAs? Bool "additive" = .ok false) :
     isAdditiveFile "0001_init.json" content = false :=
   isAdditiveFile_json_bool "0001_init.json" content j false (by decide +kernel) hp ha
+
+/-! ## CLI Parsing & CloudProbe Renderer Theorems -/
+
+/-- Empty CLI arguments fail closed with `usageText`. -/
+theorem parseArgs_empty : parseArgs [] = .error usageText := rfl
+
+/-- Help flags (`--help`, `-h`, `help`) parse to `.help`. -/
+theorem parseArgs_help :
+    parseArgs ["--help"] = .ok .help ∧
+    parseArgs ["-h"] = .ok .help ∧
+    parseArgs ["help"] = .ok .help :=
+  ⟨rfl, rfl, rfl⟩
+
+/-- Unknown subcommands fail closed naming the subcommand and `usageText`. -/
+theorem parseArgs_unknown_subcommand (cmd : String) (rest : List String)
+    (h1 : ¬(cmd = "--help" ∧ rest = []))
+    (h2 : ¬(cmd = "-h" ∧ rest = []))
+    (h3 : ¬(cmd = "help" ∧ rest = []))
+    (h4 : cmd ≠ "preflight")
+    (h5 : cmd ≠ "apply")
+    (h6 : cmd ≠ "deactivate")
+    (h7 : cmd ≠ "cloud-probe")
+    (h8 : cmd ≠ "broadcast-register") :
+    parseArgs (cmd :: rest) = .error s!"unknown subcommand: {cmd}\n{usageText}" := by
+  cases rest with
+  | nil =>
+    have hc1 : cmd ≠ "--help" := fun h => h1 ⟨h, rfl⟩
+    have hc2 : cmd ≠ "-h" := fun h => h2 ⟨h, rfl⟩
+    have hc3 : cmd ≠ "help" := fun h => h3 ⟨h, rfl⟩
+    simp [parseArgs, hc1, hc2, hc3]
+  | cons r rs =>
+    simp [parseArgs]
+
+/-- `parseFlags` refuses `--dry-run` whenever `allowDryRun = false`. -/
+theorem parseFlags_refuses_dryRun (allowNonAdd allowMigrations : Bool) (rest : List String) :
+    parseFlags false allowNonAdd allowMigrations ("--dry-run" :: rest) =
+      .error "unexpected flag: --dry-run" := rfl
+
+/-- `parseFlags` refuses `--allow-non-additive` whenever `allowNonAdd = false`. -/
+theorem parseFlags_refuses_allowNonAdd (allowDryRun allowMigrations : Bool) (rest : List String) :
+    parseFlags allowDryRun false allowMigrations ("--allow-non-additive" :: rest) =
+      .error "unexpected flag: --allow-non-additive" := rfl
+
+/-- `parseFlags` refuses `--migrations` whenever `allowMigrations = false`. -/
+theorem parseFlags_refuses_migrations (allowDryRun allowNonAdd : Bool) (dir : String) (rest : List String) :
+    parseFlags allowDryRun allowNonAdd false ("--migrations" :: dir :: rest) =
+      .error "unexpected flag: --migrations" := rfl
+
+/-- `parseFlags` refuses a trailing `--migrations` or `--profile` missing its value. -/
+theorem parseFlags_missing_value (allowDryRun allowNonAdd allowMigrations : Bool) :
+    parseFlags allowDryRun allowNonAdd allowMigrations ["--migrations"] =
+      .error "missing value for --migrations" ∧
+    parseFlags allowDryRun allowNonAdd allowMigrations ["--profile"] =
+      .error "missing value for --profile" :=
+  ⟨rfl, rfl⟩
+
+/-- `parseFlags` refuses any unknown flag starting with `'-'`. -/
+theorem parseFlags_unknown_flag (allowDryRun allowNonAdd allowMigrations : Bool)
+    (arg : String) (rest : List String)
+    (h1 : arg ≠ "--migrations") (h2 : arg ≠ "--profile")
+    (_h3 : arg ≠ "--dry-run") (_h4 : arg ≠ "--allow-non-additive") (_h5 : arg ≠ "--json")
+    (hDash : arg.startsWith "-" = true) :
+    parseFlags allowDryRun allowNonAdd allowMigrations (arg :: rest) =
+      .error s!"unknown flag: {arg}" := by
+  cases rest with
+  | nil => simp [parseFlags, h1, h2, hDash]
+  | cons y ys => simp [parseFlags, h1, h2, hDash]
+
+/-- `renderCloudProbeText` always emits one line per result plus the summary footer line. -/
+theorem renderCloudProbeText_length (sum : LungSpec.CloudProbe.ProbeSummary) :
+    (renderCloudProbeText sum).length = sum.results.length + 1 := by
+  simp [renderCloudProbeText]
+
+/-- Non-vacuity witness: CLI parsing for all 5 subcommands, fail-closed flag refusals, and `renderCloudProbeText`. -/
+theorem witness_cli_parse_and_cloud_probe_text :
+    parseArgs ["preflight", "svc.json", "--migrations", "migs", "--json"] =
+      .ok (.preflight "svc.json" (some "migs") none true) ∧
+    parseArgs ["apply", "svc.json", "--dry-run", "--allow-non-additive"] =
+      .ok (.apply "svc.json" none true true none false) ∧
+    parseArgs ["deactivate", "my-svc", "--dry-run"] =
+      .ok (.deactivate "my-svc" true none false) ∧
+    parseArgs ["cloud-probe", "--json", "probe.json"] =
+      .ok (.cloudProbe "probe.json" true) ∧
+    parseArgs ["broadcast-register", "bc.json"] =
+      .ok (.broadcastRegister "bc.json" false) ∧
+    parseArgs ["cloud-probe", "probe.json", "--profile", "host.json"] =
+      .error "unexpected flag: --profile" ∧
+    parseArgs ["bogus"] = .error s!"unknown subcommand: bogus\n{usageText}" ∧
+    renderCloudProbeText { results := [], ready := false, okCount := 0, failCount := 0 } =
+      ["cloud-probe: ready=false (ok=0, failed=0)"] := by
+  refine ⟨by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel,
+    by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel⟩
 
 end LungSpec.ServiceDecl
