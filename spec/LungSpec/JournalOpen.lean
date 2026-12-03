@@ -1,5 +1,6 @@
 import LeanJson.Compat
 import LungSpec.Codec
+import LungSpec.JournalDrive
 import VbmJournal
 /-! # Opening a journal: the mode, the chain's verdict and the signature's, as data (decision 0007, the plan-record design)
 
@@ -280,5 +281,144 @@ theorem openPlan_dropSig_implies_reset (writer fresh signed : Bool)
     (h : (openPlan writer fresh signed).2.2 = true) : (openPlan writer fresh signed).2.1 = true := by
   have h1 := start_dropSig_reset writer fresh signed h
   simpa [openPlan] using h1
+
+
+/-! ## Opening orchestration (`openM`) -/
+
+/-- Effect ports required to open a journal (`Journal.open` in `Lung.Jnl`). -/
+structure OpenPorts (m : Type → Type) where
+  acquire : m Unit
+  reset   : m Unit
+  dropSig : String → m Unit
+  loadKey : m String
+  recover : Bool → (Nat → VbmJournal.Digest → VbmJournal.Bytes) → VbmJournal.St → m (VbmJournal.St × Option String)
+  read    : Bool → (Nat → VbmJournal.Digest → VbmJournal.Bytes) → m (VbmJournal.Read × VbmJournal.Verdict)
+  note    : String → m Unit
+
+/-- Result of `openM` on success: the writer state, whether the head is signed, the MAC function, and the decoded entries. -/
+structure OpenResult where
+  st      : VbmJournal.St
+  signed  : Bool
+  mac     : Nat → VbmJournal.Digest → VbmJournal.Bytes
+  entries : Array LungSpec.Entry
+
+/-- **Open a journal over effect ports**: take the writer's place, reset if fresh, drop any stale signature, load the key if signed,
+recover the writer if `writer`, read and verify the chain, decode entries, check the signature verdict, and emit any note. -/
+def openM {m : Type → Type} [Monad m] (ports : OpenPorts m)
+    (signPath : Option String := none) (writer : Bool := true) (fresh : Bool := false) (requireSig : Bool := true) :
+    m (Except String OpenResult) := do
+  let signed := signPath.isSome
+  let plan := start writer fresh signed
+  if plan.acquire then ports.acquire
+  if plan.reset then ports.reset
+  if plan.dropSig then
+    if let some sp := signPath then ports.dropSig sp
+  let key ← if signed then ports.loadKey else pure ""
+  let mac := VbmJournal.macReal (asciiOf key)
+  let st0 := (VbmJournal.step params VbmJournal.St.init .takeOver).1
+  let recRes ← if writer then ports.recover signed mac st0 else pure (st0, none)
+  match recRes.2 with
+  | some err => pure (.error err)
+  | none =>
+    let (r, v) ← ports.read signed mac
+    match LungSpec.JournalDrive.decodeFrom 1 r.entries with
+    | .error err => pure (.error err)
+    | .ok es =>
+      match sigNote requireSig es.length (LungSpec.JournalDrive.verdictView v) with
+      | .error err => pure (.error err)
+      | .ok msg =>
+        if writer then msg.forM ports.note
+        pure (.ok { st := recRes.1, signed, mac, entries := es.toArray })
+
+/-- **Reader mode never recovers or resets** (when `fresh = false` and `signPath = none`): `openM` only reads with the empty key. -/
+theorem openM_readOnly_unsigned {m : Type → Type} [Monad m] [LawfulMonad m]
+    (ports : OpenPorts m) (requireSig : Bool) :
+    openM ports none false false requireSig =
+      (do
+        let (r, v) ← ports.read false (VbmJournal.macReal (asciiOf ""))
+        match LungSpec.JournalDrive.decodeFrom 1 r.entries with
+        | .error err => pure (.error err)
+        | .ok es =>
+          match sigNote requireSig es.length (LungSpec.JournalDrive.verdictView v) with
+          | .error err => pure (.error err)
+          | .ok _ =>
+            let st0 := (VbmJournal.step params VbmJournal.St.init .takeOver).1
+            pure (.ok { st := st0, signed := false, mac := VbmJournal.macReal (asciiOf ""), entries := es.toArray })) := by
+  simp [openM, start]
+
+/-- **Recovery failure stops `openM` before `read`**. -/
+theorem openM_recover_error {m : Type → Type} [Monad m] [LawfulMonad m]
+    (ports : OpenPorts m) (signPath : Option String) (fresh requireSig : Bool)
+    (st1 : VbmJournal.St) (err : String)
+    (hAcq : ports.acquire = pure ())
+    (hRes : ports.reset = pure ())
+    (hDrop : ∀ sp, ports.dropSig sp = pure ())
+    (hKey : ports.loadKey = pure "")
+    (hRec : ∀ s mac st0, ports.recover s mac st0 = pure (st1, some err)) :
+    openM ports signPath true fresh requireSig = pure (.error err) := by
+  unfold openM
+  simp [start, hAcq, hRes, hDrop, hKey, hRec]
+  cases signPath <;> simp
+
+/-- **Unsigned non-empty journal is refused when `requireSig = true`**. -/
+theorem openM_unsigned_refused {m : Type → Type} [Monad m] [LawfulMonad m]
+    (ports : OpenPorts m) (signPath : Option String) (writer fresh : Bool)
+    (r : VbmJournal.Read) (es : List LungSpec.Entry)
+    (hAcq : ports.acquire = pure ())
+    (hRes : ports.reset = pure ())
+    (hDrop : ∀ sp, ports.dropSig sp = pure ())
+    (hKey : ports.loadKey = pure "")
+    (hRec : ∀ s mac st0, ports.recover s mac st0 = pure (st0, none))
+    (hRead : ∀ s mac, ports.read s mac = pure (r, .unsigned))
+    (hDec : LungSpec.JournalDrive.decodeFrom 1 r.entries = .ok es)
+    (hPos : 0 < es.length) :
+    openM ports signPath writer fresh true = pure (.error "journal has no signature") := by
+  unfold openM
+  simp [start, hAcq, hRes, hDrop, hKey, hRec, hRead, hDec, LungSpec.JournalDrive.verdictView_unsigned,
+    sigNote_unsigned_refused es.length hPos]
+  cases signPath <;> cases writer <;> simp
+
+/-- **An empty unsigned journal opens cleanly** (even when `requireSig = true`). -/
+theorem openM_empty_ok {m : Type → Type} [Monad m] [LawfulMonad m]
+    (ports : OpenPorts m) (signPath : Option String) (writer fresh requireSig : Bool)
+    (r : VbmJournal.Read)
+    (hAcq : ports.acquire = pure ())
+    (hRes : ports.reset = pure ())
+    (hDrop : ∀ sp, ports.dropSig sp = pure ())
+    (hKey : ports.loadKey = pure "")
+    (hRec : ∀ s mac st0, ports.recover s mac st0 = pure (st0, none))
+    (hRead : ∀ s mac, ports.read s mac = pure (r, .unsigned))
+    (hEmpty : r.entries = []) :
+    (Except.map (·.entries) <$> openM ports signPath writer fresh requireSig) = pure (.ok #[]) := by
+  unfold openM
+  simp [start, hAcq, hRes, hDrop, hKey, hRec, hRead, hEmpty, LungSpec.JournalDrive.decodeFrom_nil,
+    LungSpec.JournalDrive.verdictView_unsigned, sigNote_unsigned_ok requireSig 0 (Or.inr rfl)]
+  cases signPath <;> cases writer <;> simp [Except.map]
+
+/-- Non-vacuity: `openM` in `Id` on an empty unsigned journal succeeds with `#[]`. -/
+example :
+    let ports : OpenPorts Id :=
+      { acquire := ()
+        reset := ()
+        dropSig := fun _ => ()
+        loadKey := ""
+        recover := fun _ _ st => (st, none)
+        read := fun _ _ => ({ entries := [], head := params.genesis, tail := [] }, .unsigned)
+        note := fun _ => () }
+    (openM ports none true false true).map (·.entries) = .ok #[] := by
+  rfl
+
+/-- Non-vacuity: `openM_recover_error` hypothesis holds in `Id`. -/
+example :
+    let ports : OpenPorts Id :=
+      { acquire := ()
+        reset := ()
+        dropSig := fun _ => ()
+        loadKey := ""
+        recover := fun _ _ st => (st, some "boom")
+        read := fun _ _ => ({ entries := [], head := params.genesis, tail := [] }, .unsigned)
+        note := fun _ => () }
+    openM ports none true false true = .error "boom" := by
+  rfl
 
 end LungSpec.JournalOpen

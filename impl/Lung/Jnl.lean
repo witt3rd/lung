@@ -105,28 +105,29 @@ def driveIO (signed : Bool) (mac : Nat → Digest → Bytes) (sh : Table) (st : 
 
 /-- Open a journal over a backend: take the writer's place, drop a torn tail, verify the whole chain (fail closed), return what it holds. What opening does first,
 how a record is read and what the signature's verdict means are the spec's (`LungSpec.JournalOpen`, `LungSpec.JournalDrive`); the writer's recovery and the reading are the library's. -/
+private def openDropSig (sp : String) : IO Unit :=
+  (IO.FS.removeFile (Lung.Sign.sigPath sp)).catchExceptions fun _ => pure ()
+
+private def openRecover (raw : LogBackend) (s : Bool) (mac : Nat → Digest → Bytes) (st0 : St) : IO (St × Option String) :=
+  driveIO s mac raw.sh st0 (.recover st0.gen)
+
+private def openRead (raw : LogBackend) (s : Bool) (mac : Nat → Digest → Bytes) : IO (VbmJournal.Read × VbmJournal.Verdict) :=
+  run (readSigned params mac (if s then raw.sh else { raw.sh with getSig := pure none }))
+
+private def openPorts (raw : LogBackend) (keyHome : Option String) : LungSpec.JournalOpen.OpenPorts IO where
+  acquire := raw.acquire
+  reset := raw.reset
+  dropSig := openDropSig
+  loadKey := Lung.Sign.keyFor keyHome
+  recover := openRecover raw
+  read := openRead raw
+  note := IO.eprintln
+
 def Journal.open (raw : LogBackend) (signPath : Option String := none) (writer : Bool := true) (fresh : Bool := false) (requireSig : Bool := true)
     (keyHome : Option String := none) :
     IO (Journal × Array Entry) := do
-  let (acquire, reset, dropSig) := openPlan writer fresh signPath.isSome
-  if acquire then raw.acquire        -- one live writer per journal
-  if reset then raw.reset            -- only after the place is ours: a refused second process must not touch the live journal
-  if dropSig then if let some sp := signPath then (IO.FS.removeFile (Lung.Sign.sigPath sp)).catchExceptions fun _ => pure ()
-  let signed := signPath.isSome
-  let mac := macReal (asciiOf (← if signed then Lung.Sign.keyFor keyHome else pure ""))
-  let st0 := (step params St.init .takeOver).1
-  let st ← if writer then do
-      let (st1, err) ← driveIO signed mac raw.sh st0 (.recover st0.gen)
-      err.forM fun e => throw (IO.userError e)
-      pure st1
-    else pure st0
-  let (r, v) ← run (readSigned params mac (if signed then raw.sh else { raw.sh with getSig := pure none }))
-  let es ← ofExcept (LungSpec.JournalDrive.decodeFrom 1 r.entries)
-  -- the signature must match the chain: a journal rewritten or cut back is refused (fails closed, in the library's `readSigned`)
-  match LungSpec.JournalOpen.sigNote requireSig es.length (LungSpec.JournalDrive.verdictView v) with
-  | .ok note => if writer then note.forM IO.eprintln
-  | .error err => throw (IO.userError err)
-  pure ({ raw, st := ← IO.mkRef st, signed, mac }, es.toArray)
+  let res ← ofExcept (← LungSpec.JournalOpen.openM (openPorts raw keyHome) signPath writer fresh requireSig)
+  pure ({ raw, st := ← IO.mkRef res.st, signed := res.signed, mac := res.mac }, res.entries)
 
 /-- The head and the number of records of a live writer. -/
 def Journal.state (j : Journal) : IO (Digest × Nat) := do
