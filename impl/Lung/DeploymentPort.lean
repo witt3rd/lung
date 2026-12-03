@@ -31,25 +31,16 @@ inductive Error where
   | refusal (r : Refusal)
   deriving DecidableEq, Repr
 
-/-- Human-readable message for a `LungSpec.Deployment.Refusal`. -/
-def refusalMessage : Refusal → String
-  | .missing field => s!"missing required field: {field}"
-  | .wrongType field => s!"wrong type for field: {field}"
-  | .unknownPort name => s!"unknown port: {name}"
-  | .doubleBinding p => s!"port bound more than once: {p.name}"
-  | .missingPort p => s!"missing required port: {p.name}"
-  | .unknownAdapter p a => s!"unknown adapter `{a}` for port `{p.name}`"
-  | .adapterForOtherPort a p => s!"adapter `{a}` is not for port `{p.name}`"
-  | .missingKey p k => s!"missing config key `{k}` for port `{p.name}`"
-  | .plainSecret p k => s!"plain value forbidden for secret key `{k}` on port `{p.name}`"
-  | .undeclaredKey p k => s!"undeclared config key `{k}` for port `{p.name}`"
-  | .duplicateKey p k => s!"duplicate config key `{k}` for port `{p.name}`"
+/-- Lift a `LungSpec.Deployment.PortError` into `Lung.DeploymentPort.Error`. -/
+def Error.ofPortError : PortError → Error
+  | .jsonParse msg => .jsonParse msg
+  | .refusal r => .refusal r
 
 /-- Human-readable message for `Lung.DeploymentPort.Error`. -/
 def Error.message : Error → String
   | .io msg => s!"io error: {msg}"
-  | .jsonParse msg => s!"json parse error: {msg}"
-  | .refusal r => refusalMessage r
+  | .jsonParse msg => (PortError.jsonParse msg).message
+  | .refusal r => r.message
 
 /-- Injectable file-reader seam (`path -> IO (Except Error String)`). -/
 abbrev FileReader := System.FilePath → IO (Except Error String)
@@ -78,51 +69,13 @@ def envSecretResolver : SecretResolver := fun name => do
       else
         pure (.ok v)
 
-private def decodeConfigKey (j : Json) : Except Error ConfigKey := do
-  let name ← match j.getObjValAs? String "name" with
-    | .ok s => .ok s
-    | .error _ => .error (.refusal (.missing "keys[].name"))
-  let secret ← match j.getObjValAs? Bool "secret" with
-    | .ok b => .ok b
-    | .error _ => .error (.refusal (.wrongType "keys[].secret"))
-  pure { name, secret }
+/-- Decode an `Adapter` registry from a JSON array via `LungSpec.Deployment.decodeRegistry`. -/
+def decodeRegistry (j : Json) : Except Error (List Adapter) :=
+  (LungSpec.Deployment.decodeRegistry j).mapError Error.ofPortError
 
-private def decodeAdapter (j : Json) : Except Error Adapter := do
-  let id ← match j.getObjValAs? String "id" with
-    | .ok s => .ok s
-    | .error _ => .error (.refusal (.missing "adapter.id"))
-  let portName ← match j.getObjValAs? String "port" with
-    | .ok s => .ok s
-    | .error _ => .error (.refusal (.missing "adapter.port"))
-  let port ← match Port.ofName portName with
-    | some p => .ok p
-    | none => .error (.refusal (.unknownPort portName))
-  let contract := (j.getObjValAs? Nat "contract").toOption.getD 1
-  let keys ← match j.getObjVal? "keys" with
-    | .error _ => .ok []
-    | .ok kj =>
-      match kj.getArr? with
-      | .error _ => .error (.refusal (.wrongType "adapter.keys"))
-      | .ok arr => arr.toList.mapM decodeConfigKey
-  pure { id, port, contract, keys }
-
-/-- Decode an `Adapter` registry from a JSON array. -/
-def decodeRegistry (j : Json) : Except Error (List Adapter) := do
-  match j.getArr? with
-  | .error _ => .error (.refusal (.wrongType "registry"))
-  | .ok arr => arr.toList.mapM decodeAdapter
-
-/-- Parse and decode a `Deployment` from raw JSON text, then validate it against `reg`. -/
-def parseAndValidate (reg : List Adapter) (raw : String) : Except Error Deployment := do
-  let j ← match Json.parse raw with
-    | .ok j => .ok j
-    | .error e => .error (.jsonParse e)
-  let dep ← match LungSpec.Deployment.decode j with
-    | .ok d => .ok d
-    | .error r => .error (.refusal r)
-  match LungSpec.Deployment.validate reg dep with
-  | .ok () => .ok dep
-  | .error r => .error (.refusal r)
+/-- Parse, decode, and validate a `Deployment` from raw JSON text via `LungSpec.Deployment.parseAndValidate`. -/
+def parseAndValidate (reg : List Adapter) (raw : String) : Except Error Deployment :=
+  (LungSpec.Deployment.parseAndValidate reg raw).mapError Error.ofPortError
 
 /-- Load and decode an `Adapter` registry from a JSON file using `reader`. -/
 def loadRegistryWith (reader : FileReader) (path : System.FilePath) : IO (Except Error (List Adapter)) := do
@@ -161,8 +114,8 @@ def checkSecretRefs (resolve : SecretResolver) (d : Deployment) : IO (Except Err
   pure (.ok names)
 
 /-- Look up the validated binding for `p` in `d`. -/
-def bindingFor (d : Deployment) (p : Port) : Option Binding :=
-  d.bindings.find? (fun b => decide (b.port = p))
+abbrev bindingFor : Deployment → Port → Option Binding :=
+  LungSpec.Deployment.bindingFor
 
 private def mkBindingJson (port adapter : String) (cfg : List (String × Json) := []) : Json :=
   if cfg.isEmpty then
