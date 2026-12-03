@@ -27,112 +27,7 @@ open LungSpec.ServiceDecl
 open LungSpec.CloudProbe
 open LungSpec.BroadcastConfig
 
-/-- Parsed CLI command for `lung-onboard`. -/
-inductive Command where
-  | help
-  | preflight (servicePath : String) (migrationsDir : Option String) (profilePath : Option String) (asJson : Bool)
-  | apply (servicePath : String) (migrationsDir : Option String) (dryRun : Bool) (allowNonAdditive : Bool)
-      (profilePath : Option String) (asJson : Bool)
-  | deactivate (projectSlug : String) (dryRun : Bool) (profilePath : Option String) (asJson : Bool)
-  | cloudProbe (configPath : String) (asJson : Bool)
-  | broadcastRegister (configPath : String) (asJson : Bool)
-  deriving DecidableEq, Repr
-
-/-- Usage text for `lung-onboard`. -/
-def usageText : String :=
-  String.intercalate "\n"
-    [ "usage:"
-    , "  lung-onboard preflight <service.json> [--migrations <dir>] [--profile <host.json>] [--json]"
-    , "  lung-onboard apply <service.json> [--migrations <dir>] [--dry-run] [--allow-non-additive] [--profile <host.json>] [--json]"
-    , "  lung-onboard deactivate <project_slug> [--dry-run] [--profile <host.json>] [--json]"
-    , "  lung-onboard cloud-probe <config.json> [--json]"
-    , "  lung-onboard broadcast-register <config.json> [--json]"
-    , "  lung-onboard --help" ]
-
-private structure CommonOpts where
-  migrationsDir    : Option String := none
-  profilePath      : Option String := none
-  dryRun           : Bool := false
-  allowNonAdditive : Bool := false
-  asJson           : Bool := false
-  positional       : List String := []
-
-private def parseFlags (allowDryRun allowNonAdd allowMigrations : Bool) : List String → Except String CommonOpts
-  | [] => .ok {}
-  | "--migrations" :: dir :: rest => do
-    if !allowMigrations then
-      .error "unexpected flag: --migrations"
-    else
-      let o ← parseFlags allowDryRun allowNonAdd allowMigrations rest
-      .ok { o with migrationsDir := some dir }
-  | ["--migrations"] => .error "missing value for --migrations"
-  | "--profile" :: prof :: rest => do
-    let o ← parseFlags allowDryRun allowNonAdd allowMigrations rest
-    .ok { o with profilePath := some prof }
-  | ["--profile"] => .error "missing value for --profile"
-  | "--dry-run" :: rest => do
-    if !allowDryRun then
-      .error "unexpected flag: --dry-run"
-    else
-      let o ← parseFlags allowDryRun allowNonAdd allowMigrations rest
-      .ok { o with dryRun := true }
-  | "--allow-non-additive" :: rest => do
-    if !allowNonAdd then
-      .error "unexpected flag: --allow-non-additive"
-    else
-      let o ← parseFlags allowDryRun allowNonAdd allowMigrations rest
-      .ok { o with allowNonAdditive := true }
-  | "--json" :: rest => do
-    let o ← parseFlags allowDryRun allowNonAdd allowMigrations rest
-    .ok { o with asJson := true }
-  | arg :: rest => do
-    if arg.startsWith "-" then
-      .error s!"unknown flag: {arg}"
-    else
-      let o ← parseFlags allowDryRun allowNonAdd allowMigrations rest
-      .ok { o with positional := arg :: o.positional }
-
-/-- Parse CLI arguments into a `Command`. -/
-def parseArgs : List String → Except String Command
-  | [] => .error usageText
-  | ["--help"] | ["-h"] | ["help"] => .ok .help
-  | "preflight" :: rest => do
-    let o ← parseFlags false false true rest
-    match o.positional with
-    | [path] => .ok (.preflight path o.migrationsDir o.profilePath o.asJson)
-    | [] => .error "preflight requires <service.json>"
-    | _ => .error "preflight accepts exactly one <service.json> argument"
-  | "apply" :: rest => do
-    let o ← parseFlags true true true rest
-    match o.positional with
-    | [path] => .ok (.apply path o.migrationsDir o.dryRun o.allowNonAdditive o.profilePath o.asJson)
-    | [] => .error "apply requires <service.json>"
-    | _ => .error "apply accepts exactly one <service.json> argument"
-  | "deactivate" :: rest => do
-    let o ← parseFlags true false false rest
-    match o.positional with
-    | [slug] => .ok (.deactivate slug o.dryRun o.profilePath o.asJson)
-    | [] => .error "deactivate requires <project_slug>"
-    | _ => .error "deactivate accepts exactly one <project_slug> argument"
-  | "cloud-probe" :: rest => do
-    let o ← parseFlags false false false rest
-    if o.profilePath.isSome then
-      .error "unexpected flag: --profile"
-    else
-      match o.positional with
-      | [path] => .ok (.cloudProbe path o.asJson)
-      | [] => .error "cloud-probe requires <config.json>"
-      | _ => .error "cloud-probe accepts exactly one <config.json> argument"
-  | "broadcast-register" :: rest => do
-    let o ← parseFlags false false false rest
-    if o.profilePath.isSome then
-      .error "unexpected flag: --profile"
-    else
-      match o.positional with
-      | [path] => .ok (.broadcastRegister path o.asJson)
-      | [] => .error "broadcast-register requires <config.json>"
-      | _ => .error "broadcast-register accepts exactly one <config.json> argument"
-  | cmd :: _ => .error s!"unknown subcommand: {cmd}\n{usageText}"
+export LungSpec.ServiceDecl (Command usageText parseArgs)
 
 private def resolveConn (profilePath : Option String) : IO (Except String Lung.PoolQueue.Conn) :=
   match profilePath with
@@ -174,9 +69,8 @@ private def renderCloudProbe (sum : ProbeSummary) (asJson : Bool) : IO Unit := d
   if asJson then
     IO.println sum.toJson.compress
   else
-    for r in sum.results do
-      IO.println s!"cloud-probe {r.target.toString}: {r.status.label} (read_only={r.readOnly}, detail={r.detail})"
-    IO.println s!"cloud-probe: ready={sum.ready} (ok={sum.okCount}, failed={sum.failCount})"
+    for line in renderCloudProbeText sum do
+      IO.println line
 
 private def readBroadcastConfig (path : String) : IO (Except String BroadcastConfig) := do
   try
