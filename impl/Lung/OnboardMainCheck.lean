@@ -5,12 +5,14 @@ Verifies `Lung.OnboardMain.parseArgs`, `Lung.OnboardMain.usageText`, and fail-cl
 exit codes without requiring a live Postgres database:
 1. Help flags (`--help`, `-h`, `help`) parse to `.help` and `main` exits `0`.
 2. Empty args and unknown subcommands fail with `usageText`.
-3. `preflight`, `apply`, and `deactivate` parse valid positional + flag combinations (in any order).
+3. `preflight`, `apply`, `deactivate`, `cloud-probe`, and `broadcast-register` parse valid positional + flag combinations (in any order).
 4. Subcommand-disallowed flags (`--dry-run` / `--allow-non-additive` on `preflight`, `--migrations` /
-   `--allow-non-additive` on `deactivate`), missing flag values, unknown flags, and wrong positional
+   `--allow-non-additive` on `deactivate`, `--profile` / `--migrations` / `--dry-run` / `--allow-non-additive`
+   on `cloud-probe` and `broadcast-register`), missing flag values, unknown flags, and wrong positional
    arities (0 or 2+) are refused with descriptive errors.
 5. `main` fails closed with exit code `2` on usage errors, missing/invalid `service.json` in `preflight`,
-   and missing `--profile` in `apply` / `deactivate`.
+   missing `--profile` in `apply` / `deactivate`, and missing/invalid `<config.json>` (or inline secrets)
+   in `cloud-probe` / `broadcast-register`.
 
 Test code: run by `lung-check` in Tier 1, never linked into `lung-agent`. -/
 namespace Lung.OnboardMainCheck
@@ -34,7 +36,7 @@ def selfTest : IO UInt32 := do
     pure (match r with | some m => [m] | none => [])
 
   -- 1. usageText & help
-  for sub in ["usage:", "lung-onboard preflight", "lung-onboard apply", "lung-onboard deactivate", "lung-onboard --help"] do
+  for sub in ["usage:", "lung-onboard preflight", "lung-onboard apply", "lung-onboard deactivate", "lung-onboard cloud-probe", "lung-onboard broadcast-register", "lung-onboard --help"] do
     if (usageText.splitOn sub).length <= 1 then
       failures := failures ++ [s!"usageText missing '{sub}'"]
 
@@ -92,6 +94,52 @@ def selfTest : IO UInt32 := do
   failures := failures ++ (← check (expectErrContains "deactivate rejects --allow-non-additive"
     (parseArgs ["deactivate", "my-svc", "--allow-non-additive"]) "unexpected flag: --allow-non-additive"))
 
+  -- 5b. cloud-probe valid & invalid
+  failures := failures ++ (← check (expectOk "cloud-probe minimal"
+    (parseArgs ["cloud-probe", "probe.json"])
+    (.cloudProbe "probe.json" false)))
+  failures := failures ++ (← check (expectOk "cloud-probe --json before positional"
+    (parseArgs ["cloud-probe", "--json", "probe.json"])
+    (.cloudProbe "probe.json" true)))
+  failures := failures ++ (← check (expectOk "cloud-probe --json after positional"
+    (parseArgs ["cloud-probe", "probe.json", "--json"])
+    (.cloudProbe "probe.json" true)))
+  failures := failures ++ (← check (expectErrContains "cloud-probe no positional"
+    (parseArgs ["cloud-probe"]) "cloud-probe requires <config.json>"))
+  failures := failures ++ (← check (expectErrContains "cloud-probe two positionals"
+    (parseArgs ["cloud-probe", "a.json", "b.json"]) "cloud-probe accepts exactly one <config.json> argument"))
+  failures := failures ++ (← check (expectErrContains "cloud-probe rejects --profile"
+    (parseArgs ["cloud-probe", "probe.json", "--profile", "host.json"]) "unexpected flag: --profile"))
+  failures := failures ++ (← check (expectErrContains "cloud-probe rejects --migrations"
+    (parseArgs ["cloud-probe", "probe.json", "--migrations", "migs"]) "unexpected flag: --migrations"))
+  failures := failures ++ (← check (expectErrContains "cloud-probe rejects --dry-run"
+    (parseArgs ["cloud-probe", "probe.json", "--dry-run"]) "unexpected flag: --dry-run"))
+  failures := failures ++ (← check (expectErrContains "cloud-probe rejects --allow-non-additive"
+    (parseArgs ["cloud-probe", "probe.json", "--allow-non-additive"]) "unexpected flag: --allow-non-additive"))
+
+  -- 5c. broadcast-register valid & invalid
+  failures := failures ++ (← check (expectOk "broadcast-register minimal"
+    (parseArgs ["broadcast-register", "bc.json"])
+    (.broadcastRegister "bc.json" false)))
+  failures := failures ++ (← check (expectOk "broadcast-register --json before positional"
+    (parseArgs ["broadcast-register", "--json", "bc.json"])
+    (.broadcastRegister "bc.json" true)))
+  failures := failures ++ (← check (expectOk "broadcast-register --json after positional"
+    (parseArgs ["broadcast-register", "bc.json", "--json"])
+    (.broadcastRegister "bc.json" true)))
+  failures := failures ++ (← check (expectErrContains "broadcast-register no positional"
+    (parseArgs ["broadcast-register"]) "broadcast-register requires <config.json>"))
+  failures := failures ++ (← check (expectErrContains "broadcast-register two positionals"
+    (parseArgs ["broadcast-register", "a.json", "b.json"]) "broadcast-register accepts exactly one <config.json> argument"))
+  failures := failures ++ (← check (expectErrContains "broadcast-register rejects --profile"
+    (parseArgs ["broadcast-register", "bc.json", "--profile", "host.json"]) "unexpected flag: --profile"))
+  failures := failures ++ (← check (expectErrContains "broadcast-register rejects --migrations"
+    (parseArgs ["broadcast-register", "bc.json", "--migrations", "migs"]) "unexpected flag: --migrations"))
+  failures := failures ++ (← check (expectErrContains "broadcast-register rejects --dry-run"
+    (parseArgs ["broadcast-register", "bc.json", "--dry-run"]) "unexpected flag: --dry-run"))
+  failures := failures ++ (← check (expectErrContains "broadcast-register rejects --allow-non-additive"
+    (parseArgs ["broadcast-register", "bc.json", "--allow-non-additive"]) "unexpected flag: --allow-non-additive"))
+
   -- 6. common flag errors
   failures := failures ++ (← check (expectErrContains "missing --migrations value"
     (parseArgs ["preflight", "svc.json", "--migrations"]) "missing value for --migrations"))
@@ -121,6 +169,23 @@ def selfTest : IO UInt32 := do
     if rcApplyProf != 2 then failures := failures ++ [s!"main apply missing profile exited {rcApplyProf}, expected 2"]
     let rcDeactProf ← Lung.OnboardMain.main ["deactivate", "slug", "--profile", s!"{tmp}/no-profile.json"]
     if rcDeactProf != 2 then failures := failures ++ [s!"main deactivate missing profile exited {rcDeactProf}, expected 2"]
+    let rcProbeMissing ← Lung.OnboardMain.main ["cloud-probe", s!"{tmp}/missing-probe.json"]
+    if rcProbeMissing != 2 then failures := failures ++ [s!"main cloud-probe missing exited {rcProbeMissing}, expected 2"]
+    let rcProbeBadJson ← Lung.OnboardMain.main ["cloud-probe", s!"{tmp}/bad.json"]
+    if rcProbeBadJson != 2 then failures := failures ++ [s!"main cloud-probe bad json exited {rcProbeBadJson}, expected 2"]
+    IO.FS.writeFile s!"{tmp}/empty-obj.json" "{}"
+    let rcProbeEmpty ← Lung.OnboardMain.main ["cloud-probe", s!"{tmp}/empty-obj.json"]
+    if rcProbeEmpty != 2 then failures := failures ++ [s!"main cloud-probe empty config exited {rcProbeEmpty}, expected 2"]
+    let rcBcMissing ← Lung.OnboardMain.main ["broadcast-register", s!"{tmp}/missing-bc.json"]
+    if rcBcMissing != 2 then failures := failures ++ [s!"main broadcast-register missing exited {rcBcMissing}, expected 2"]
+    let rcBcBadJson ← Lung.OnboardMain.main ["broadcast-register", s!"{tmp}/bad.json"]
+    if rcBcBadJson != 2 then failures := failures ++ [s!"main broadcast-register bad json exited {rcBcBadJson}, expected 2"]
+    let rcBcEmpty ← Lung.OnboardMain.main ["broadcast-register", s!"{tmp}/empty-obj.json"]
+    if rcBcEmpty != 2 then failures := failures ++ [s!"main broadcast-register empty config exited {rcBcEmpty}, expected 2"]
+    let inlineSecretBc := "{\"name\":\"test\",\"api_endpoint\":\"https://127.0.0.1:9\",\"workspace_id\":\"ws\",\"management_key_ref\":\"-----BEGIN RSA PRIVATE KEY-----\",\"type\":\"otlp\",\"config\":{\"endpoint\":\"https://127.0.0.1:9/v1/traces\",\"auth_header_ref\":\"OTLP_AUTH_REF\"}}"
+    IO.FS.writeFile s!"{tmp}/inline-secret-bc.json" inlineSecretBc
+    let rcBcInline ← Lung.OnboardMain.main ["broadcast-register", s!"{tmp}/inline-secret-bc.json"]
+    if rcBcInline != 2 then failures := failures ++ [s!"main broadcast-register inline secret exited {rcBcInline}, expected 2"]
   catch e =>
     failures := failures ++ [s!"main check threw: {e}"]
   IO.FS.removeDirAll tmp
@@ -128,7 +193,7 @@ def selfTest : IO UInt32 := do
   for f in failures do
     IO.eprintln s!"[onboard-main-check] {f}"
   if failures.isEmpty then
-    IO.println "onboard-main-check: ok (27 cases)"
+    IO.println "onboard-main-check: ok (54 cases)"
     pure 0
   else
     pure 1
