@@ -789,6 +789,173 @@ theorem withOtlpM_err {m : Type → Type} [Monad m] [LawfulMonad m] {O : Type}
     withOtlpM (pure (.error msg)) eprintln run = (do eprintln msg; pure 2) := by
   simp [withOtlpM]
 
+
+/-- One tick of the daemon loop: runs `shipOne` and sleeps `pollMs`. -/
+def loopStepM {m : Type → Type} [Monad m]
+    (shipOne : m UInt32) (sleep : Nat → m Unit) (pollMs : Nat) : m Unit := do
+  let _ ← shipOne
+  sleep pollMs
+
+theorem loopStepM_eq {m : Type → Type} [Monad m]
+    (shipOne : m UInt32) (sleep : Nat → m Unit) (pollMs : Nat) :
+    loopStepM shipOne sleep pollMs = (do let _ ← shipOne; sleep pollMs) := rfl
+
+/-- Forever daemon loop over `loopStepM`. -/
+partial def loopShipM {m : Type → Type} [Monad m]
+    (shipOne : m UInt32) (sleep : Nat → m Unit) (pollMs : Nat) : m UInt32 := do
+  loopStepM shipOne sleep pollMs
+  loopShipM shipOne sleep pollMs
+
+/-- Full `lung-telemetry ship` orchestration over ports: boot, optional OTLP open, and `--once` vs daemon loop dispatch. -/
+def mainM {m : Type → Type} [Monad m] {O : Type}
+    (args : List String)
+    (getEnv : String → m (Option String))
+    (readFileOpt : String → m (Option String))
+    (eprintln : String → m Unit)
+    (openOtlp : Json → m (Except String (Option O)))
+    (sleep : Nat → m Unit)
+    (runPass : Json → ShipReady → Option O → m UInt32) : m UInt32 := do
+  let b ← bootM args getEnv readFileOpt
+  runBootM b eprintln
+    (fun prof ready =>
+      withOtlpM (openOtlp prof) eprintln (fun otlp? => runPass prof ready otlp?))
+    (fun prof ready =>
+      withOtlpM (openOtlp prof) eprintln (fun otlp? =>
+        loopShipM (runPass prof ready otlp?) sleep ready.cfg.pollMs))
+
+theorem mainM_badCli {m : Type → Type} [Monad m] [LawfulMonad m] {O : Type}
+    (args : List String) (r : Refusal) (h : parseCli args = .error r)
+    (getEnv : String → m (Option String))
+    (readFileOpt : String → m (Option String))
+    (eprintln : String → m Unit)
+    (openOtlp : Json → m (Except String (Option O)))
+    (sleep : Nat → m Unit)
+    (runPass : Json → ShipReady → Option O → m UInt32) :
+    mainM args getEnv readFileOpt eprintln openOtlp sleep runPass =
+      (do eprintln r.message; pure 2) := by
+  simp [mainM, bootM, h, runBootM]
+
+theorem mainM_missingProfile {m : Type → Type} [Monad m] [LawfulMonad m] {O : Type}
+    (args : List String) (cli : CliArgs) (hCli : parseCli args = .ok cli)
+    (getEnv : String → m (Option String))
+    (eprintln : String → m Unit)
+    (openOtlp : Json → m (Except String (Option O)))
+    (sleep : Nat → m Unit)
+    (runPass : Json → ShipReady → Option O → m UInt32) :
+    mainM args getEnv (fun _ => pure none) eprintln openOtlp sleep runPass =
+      (do
+        let _ ← getEnv "LUNG_HOST_PROFILE"
+        let _ ← getEnv "LUNG_HOME"
+        let _ ← getEnv "HOME"
+        eprintln "lung-telemetry: host profile is missing or not valid JSON"
+        pure 2) := by
+  simp [mainM, bootM, hCli, runBootM]
+
+theorem mainM_off {m : Type → Type} [Monad m] [LawfulMonad m] {O : Type}
+    (args : List String) (cli : CliArgs) (text : String) (prof : Json)
+    (hCli : parseCli args = .ok cli)
+    (hParse : (Json.parse text).toOption = some prof)
+    (hTel : TelemetryLifecycle.Cfg.ofProfile prof = none)
+    (getEnv : String → m (Option String))
+    (eprintln : String → m Unit)
+    (openOtlp : Json → m (Except String (Option O)))
+    (sleep : Nat → m Unit)
+    (runPass : Json → ShipReady → Option O → m UInt32) :
+    mainM args getEnv (fun _ => pure (some text)) eprintln openOtlp sleep runPass =
+      (do
+        let _ ← getEnv "LUNG_HOST_PROFILE"
+        let _ ← getEnv "LUNG_HOME"
+        let _ ← getEnv "HOME"
+        pure 0) := by
+  simp [mainM, bootM, hCli, hParse, hTel, runBootM]
+
+theorem mainM_once_otlpErr {m : Type → Type} [Monad m] [LawfulMonad m] {O : Type}
+    (args : List String) (cli : CliArgs) (text : String) (prof : Json)
+    (sc : TelemetryLifecycle.Cfg) (cfg : SinkCfg) (v : Option String) (pw err : String)
+    (hCli : parseCli args = .ok cli)
+    (hOnce : cli.once = true)
+    (hParse : (Json.parse text).toOption = some prof)
+    (hSc : TelemetryLifecycle.Cfg.ofProfile prof = some sc)
+    (hCfg : SinkCfg.ofProfile prof = .ok (some cfg))
+    (getEnv : String → m (Option String))
+    (hEnv : getEnv cfg.passwordEnv = pure v)
+    (hCred : credOf cfg.passwordEnv v = .ok pw)
+    (eprintln : String → m Unit)
+    (openOtlp : Json → m (Except String (Option O)))
+    (hOtlp : openOtlp prof = pure (.error err))
+    (sleep : Nat → m Unit)
+    (runPass : Json → ShipReady → Option O → m UInt32) :
+    mainM args getEnv (fun _ => pure (some text)) eprintln openOtlp sleep runPass =
+      (do
+        let _ ← getEnv "LUNG_HOST_PROFILE"
+        let _ ← getEnv "LUNG_HOME"
+        let _ ← getEnv "HOME"
+        eprintln err
+        pure 2) := by
+  simp [mainM, bootM, hCli, hOnce, hParse, hSc, hCfg, hEnv, hCred, runBootM, withOtlpM, hOtlp]
+
+theorem mainM_once_ok {m : Type → Type} [Monad m] [LawfulMonad m] {O : Type}
+    (args : List String) (cli : CliArgs) (text : String) (prof : Json)
+    (sc : TelemetryLifecycle.Cfg) (cfg : SinkCfg) (v : Option String) (pw : String) (otlp? : Option O)
+    (hCli : parseCli args = .ok cli)
+    (hOnce : cli.once = true)
+    (hParse : (Json.parse text).toOption = some prof)
+    (hSc : TelemetryLifecycle.Cfg.ofProfile prof = some sc)
+    (hCfg : SinkCfg.ofProfile prof = .ok (some cfg))
+    (getEnv : String → m (Option String))
+    (hEnv : getEnv cfg.passwordEnv = pure v)
+    (hCred : credOf cfg.passwordEnv v = .ok pw)
+    (eprintln : String → m Unit)
+    (openOtlp : Json → m (Except String (Option O)))
+    (hOtlp : openOtlp prof = pure (.ok otlp?))
+    (sleep : Nat → m Unit)
+    (runPass : Json → ShipReady → Option O → m UInt32) :
+    mainM args getEnv (fun _ => pure (some text)) eprintln openOtlp sleep runPass =
+      (do
+        let _ ← getEnv "LUNG_HOST_PROFILE"
+        let _ ← getEnv "LUNG_HOME"
+        let _ ← getEnv "HOME"
+        runPass prof { spoolDir := sc.dir, tenant := sc.tenant, cfg, password := pw, once := true } otlp?) := by
+  simp [mainM, bootM, hCli, hOnce, hParse, hSc, hCfg, hEnv, hCred, runBootM, withOtlpM, hOtlp]
+
+-- Non-vacuity witnesses for `loopStepM` and `mainM`.
+#guard
+  (Id.run (StateT.run
+    (loopStepM (pure 0) (fun w => modify (· ++ [s!"sleep:{w}"])) 1000) []) ==
+    ((), ["sleep:1000"]))
+
+#guard
+  (Id.run (StateT.run
+    (mainM (O := Unit) ["bogus"] (fun _ => pure none) (fun _ => pure none)
+      (fun s => modify (· ++ [s!"err:{s}"])) (fun _ => pure (.ok none)) (fun _ => pure ())
+      (fun _ _ _ => pure 0)) []) ==
+    (2, [s!"err:{Refusal.usage.message}"]))
+
+#guard
+  (Id.run (StateT.run
+    (mainM (O := Unit) ["ship", "p.json", "--once"] (fun _ => pure none) (fun _ => pure none)
+      (fun s => modify (· ++ [s!"err:{s}"])) (fun _ => pure (.ok none)) (fun _ => pure ())
+      (fun _ _ _ => pure 0)) []) ==
+    (2, ["err:lung-telemetry: host profile is missing or not valid JSON"]))
+
+#guard
+  (Id.run (StateT.run
+    (mainM (O := Unit) ["ship", "p.json", "--once"] (fun _ => pure none) (fun _ => pure (some "{}"))
+      (fun s => modify (· ++ [s!"err:{s}"])) (fun _ => pure (.ok none)) (fun _ => pure ())
+      (fun _ _ _ => pure 0)) []) ==
+    (0, []))
+
+#guard
+  (Id.run (StateT.run
+    (mainM (O := Unit) ["ship", "p.json", "--once"]
+      (fun k => pure (if k == "TEL_SINK_PASSWORD" then some "secret" else none))
+      (fun _ => pure (some sampleProf.compress))
+      (fun s => modify (· ++ [s!"err:{s}"])) (fun _ => pure (.ok (some ()))) (fun _ => pure ())
+      (fun _ ready otlp? => do
+        modify (· ++ [s!"ship:{ready.tenant}:{otlp?.isSome}"])
+        pure 0)) []) ==
+    (0, ["ship:t0:true"]))
+
 end LungSpec.TelemetryShip
 
 

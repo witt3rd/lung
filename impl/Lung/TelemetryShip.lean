@@ -80,29 +80,18 @@ def shipOnceWith (tr : Lung.SinkClickHouse.Transport) (prof : Json) : IO UInt32 
     prof
 
 partial def loopShip (snk : Lung.SinkClickHouse.Handle) (prof : Json) (ready : ShipReady)
-    (otlp? : Option Lung.SinkOtlp.Handle := none) : IO UInt32 := do
-  discard <| shipReady snk prof ready otlp?
-  IO.sleep ready.cfg.pollMs.toUInt32
-  loopShip snk prof ready otlp?
+    (otlp? : Option Lung.SinkOtlp.Handle := none) : IO UInt32 :=
+  loopShipM (shipReady snk prof ready otlp?) (fun w => IO.sleep w.toUInt32) ready.cfg.pollMs
 
 /-- Entry point of `lung-telemetry`: `lung-telemetry ship [PROFILE.json] [--once]`. -/
-def mainWith (tr : Lung.SinkClickHouse.Transport) (args : List String) : IO UInt32 := do
-  let b ← bootM args (fun k => IO.getEnv k) readOpt
-  runBootM b IO.eprintln
-    (fun prof ready =>
-      withOtlpM
-        (do match ← Lung.SinkOtlp.openWith tr prof with
-            | .error r => pure (.error r.message)
-            | .ok otlp? => pure (.ok otlp?))
-        IO.eprintln
-        (fun otlp? => shipReady (Lung.SinkClickHouse.mkHandle tr ready.cfg ready.password) prof ready otlp?))
-    (fun prof ready =>
-      withOtlpM
-        (do match ← Lung.SinkOtlp.openWith tr prof with
-            | .error r => pure (.error r.message)
-            | .ok otlp? => pure (.ok otlp?))
-        IO.eprintln
-        (fun otlp? => loopShip (Lung.SinkClickHouse.mkHandle tr ready.cfg ready.password) prof ready otlp?))
+def mainWith (tr : Lung.SinkClickHouse.Transport) (args : List String) : IO UInt32 :=
+  mainM args (fun k => IO.getEnv k) readOpt IO.eprintln
+    (fun prof => do
+      match ← Lung.SinkOtlp.openWith tr prof with
+      | .error r => pure (.error r.message)
+      | .ok otlp? => pure (.ok otlp?))
+    (fun w => IO.sleep w.toUInt32)
+    (fun prof ready otlp? => shipReady (Lung.SinkClickHouse.mkHandle tr ready.cfg ready.password) prof ready otlp?)
 
 def main (args : List String) : IO UInt32 :=
   mainWith Lung.SinkClickHouse.httpTransport args
