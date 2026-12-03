@@ -33,22 +33,7 @@ fail() {
 
 mkdir -p "$T/state"
 
-# Build Lung.OnboardExe and link a temporary `lung-onboard` binary (unwired in lakefile.lean)
-lake build Lung.OnboardExe:c.o.export > "$T/build.out" 2> "$T/err" || { cat "$T/build.out" >&2; fail "lake build Lung.OnboardExe:c.o.export failed"; }
-python3 - "$PWD" .lake/build/bin/lung-check.rsp "$PWD/.lake/build/ir/Lung/OnboardExe.c.o.export" "$T/link2.rsp" <<'PY'
-import re, sys
-pwd, rsp_path, exe_obj, out_path = sys.argv[1:]
-out = [f'"{exe_obj}"']
-for line in open(rsp_path):
-    s = line.rstrip('\n')
-    if '/Lung/Check.c.o' in s:
-        continue
-    s = re.sub(r'^"[^"]+?(/(\.lake|vendor)/)', f'"{pwd}\\1', s)
-    out.append(s)
-with open(out_path, 'w') as f:
-    f.write('\n'.join(out) + '\n')
-PY
-leanc -Wl,--allow-multiple-definition -o "$T/lung-onboard" @"$T/link2.rsp" > "$T/link.out" 2> "$T/err" || { cat "$T/link.out" >&2; fail "leanc link of lung-onboard failed"; }
+BIN=$PWD/.lake/build/bin/lung-onboard
 
 # Initial mock server state
 echo "[]" > "$T/state/destinations.json"
@@ -186,7 +171,7 @@ write_s3_cfg() {
 run_bc() {
   env \
     TEST_OR_MGMT_KEY="$SECRET_VAL" \
-    "$T/lung-onboard" "$@" > "$T/out" 2> "$T/err"
+    "$BIN" "$@" > "$T/out" 2> "$T/err"
 }
 
 write_ch_cfg "$T/cfg.ch.json" "TEST_OR_MGMT_KEY" true
@@ -239,7 +224,7 @@ rc=0; run_bc broadcast-register "$T/cfg.notls.json" --json || rc=$?
 # 5. Missing secret env ref (exit 2, zero HTTP calls)
 : > "$T/state/http.log"
 rc=0
-env -u TEST_OR_MGMT_KEY "$T/lung-onboard" broadcast-register "$T/cfg.ch.json" --json > "$T/out" 2> "$T/err" || rc=$?
+env -u TEST_OR_MGMT_KEY "$BIN" broadcast-register "$T/cfg.ch.json" --json > "$T/out" 2> "$T/err" || rc=$?
 [ "$rc" = 2 ] && [ ! -s "$T/state/http.log" ] && grep -q 'unavailable' "$T/err" && ran_case || fail "missing secret env ref did not exit 2 (exit $rc)"
 
 # 6. Conflict refusal (active destination with same name and different targetKey -> exit 2, zero POSTs)

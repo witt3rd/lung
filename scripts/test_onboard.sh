@@ -31,22 +31,7 @@ fail() {
 
 mkdir -p "$T/bin" "$T/state" "$T/migs_add" "$T/migs_nonadd" "$T/migs_badorder"
 
-# Build Lung.OnboardExe and link a temporary `lung-onboard` binary (unwired in lakefile.lean)
-lake build Lung.OnboardExe:c.o.export > "$T/build.out" 2> "$T/err" || { cat "$T/build.out" >&2; fail "lake build Lung.OnboardExe:c.o.export failed"; }
-python3 - "$PWD" .lake/build/bin/lung-check.rsp "$PWD/.lake/build/ir/Lung/OnboardExe.c.o.export" "$T/link2.rsp" <<'PY'
-import re, sys
-pwd, rsp_path, exe_obj, out_path = sys.argv[1:]
-out = [f'"{exe_obj}"']
-for line in open(rsp_path):
-    s = line.rstrip('\n')
-    if '/Lung/Check.c.o' in s:
-        continue
-    s = re.sub(r'^"[^"]+?(/(\.lake|vendor)/)', f'"{pwd}\\1', s)
-    out.append(s)
-with open(out_path, 'w') as f:
-    f.write('\n'.join(out) + '\n')
-PY
-leanc -Wl,--allow-multiple-definition -o "$T/lung-onboard" @"$T/link2.rsp" > "$T/link.out" 2> "$T/err" || { cat "$T/link.out" >&2; fail "leanc link of lung-onboard failed"; }
+BIN=$PWD/.lake/build/bin/lung-onboard
 
 # Fake psql recording every SQL stdin invocation and returning configurable pgroll.migrations JSON
 cat > "$T/bin/psql" <<'PSQL'
@@ -202,7 +187,7 @@ run_onboard() {
   env \
     LUNG_TEST_STATE_DIR="$T/state" \
     LUNG_POOL_PSQL="$T/bin/psql" \
-    "$T/lung-onboard" "$@" > "$T/out" 2> "$T/err"
+    "$BIN" "$@" > "$T/out" 2> "$T/err"
 }
 
 reset_logs() {

@@ -122,6 +122,12 @@ lean_exe «lung-telemetry» where
   srcDir := "impl"
   moreLinkArgs := #["-lssl", "-lcrypto", "-s"]
 
+/-- One-command onboarding, cloud probe, and OpenRouter Broadcast registration (`lung-onboard preflight|apply|deactivate|cloud-probe|broadcast-register`). -/
+lean_exe «lung-onboard» where
+  root := `Lung.OnboardExe
+  srcDir := "impl"
+  moreLinkArgs := #["-lssl", "-lcrypto", "-s"]
+
 /-- Scale and fleet simulations of the verified actor runtime (not the agent). -/
 lean_exe «lung-sim» where
   root := `Lung.Sim
