@@ -1,0 +1,61 @@
+{
+  "initiative_id": "64e3d2f6-51b9-4263-880b-0726c9aa12e9",
+  "initiative_slug": "I-03",
+  "assessment": {
+    "current_state": "All 5 items from plan-I-03-24.json have landed on main (lung-dispatch floor bank 14936 -> 14207 in 69861bc, TelemetryBackup -> LungSpec.TelemetryBackup in 36ff733, TelemetryTrace -> LungSpec.FlightRecord in 74df712, DispatchHost.readLocal -> LungSpec.DispatchHostRead.readLocalM in 864ef15, and OrchestrateMain.cloudLanderConfigFromEnv -> LungSpec.OrchestrateMainRead in 037e1b3). Current offline ClosureGate measurements across all 11 scoreboard binaries show: (1) 10 of 11 binaries are at 0 deciding mass: lung-dispatch (13783 unspec vs floor 14207, 88.44% share \u2014 improved by 424 nodes ready to bank), lung-orchestrate (12646 vs floor 11563, 90.79%), lung-serve (29210 vs floor 27787, 86.61%), lung-agent (65953 vs floor 65488, 83.89%), lung-queue (14192 vs floor 9500, 93.56%), lung-steward (13346 vs floor 12639, 91.40%), lung-protected (1038 vs floor 1038, 91.44%), lung-judge-report (657 vs floor 541, 98.45%), lung-telemetry via Lung.TelemetryShip (2728 vs floor 2178, 96.51%), and skeleton (2365 vs floor 2365, 56.58%); (2) only lung-work remains with deciding mass on the scoreboard (1046 nodes, 1 def: Lung.WorkMain.finish in impl/Lung/WorkMain.lean, held by I-13); and (3) on Lung.TelemetryExe (the full lung-telemetry binary linking TelemetryBackup, TelemetryMigrate, and TelemetryTrace), ClosureGate reports 12 deciding defs (14912 deciding mass, down from 22 defs / 17152 mass): Lung.TelemetryTrace 6643 (3 defs: configOfProfile 4450, mainWith 2063, toEvidenceStatus 130), Lung.TelemetryMigrate 2932 (1 def: run), Lung.TelemetryBackup 2284 (1 def: mainWith), Lung.EvidenceStore 1943 (4 defs: mkHandle 1723, trimSlash 180, isRaceErr 27, isNotFoundErr 13), Lung.FlightRead 696 (2 defs: openWith 648, decodeRows 48), and Lung.TelemetryExe 414 (1 def: main).",
+    "rationale": "With lung-dispatch improved by 424 unspecified nodes (14207 -> 13783) and WorkMain.lean held by I-13, the highest-leverage offline G2 work for I-03 is five small (~150-line), file-disjoint items completely disjoint from all active waves (I-04, I-06, I-07, I-08, I-09, I-10, I-11, I-12, I-13, I-15, I-19, I-20, I-21) \u2014 avoiding WorkMain.lean, PoolQueue.lean, ServeMain.lean, Steward.lean, JudgeReportMain.lean, OnboardMain.lean, ProtectedMain.lean, lakefile.lean, and .land/areas.json: (1) i03-bank-lung-dispatch-floor-2: bank the improved lung-dispatch unspecified-mass floor (14207 -> 13783, -424 nodes, deciding 0) in scripts/scoreboard/lung-dispatch.txt, preserving exe-bytes 3757784; (2) i03-evidence-store-url-to-spec: move pure trimSlash, chunkUrl, bearerHeaders, isNotFoundErr, isRaceErr, and append/verify outcome decision helpers from impl/Lung/EvidenceStore.lean into spec/LungSpec/SinkLaws.lean with theorems and non-vacuity examples, eliminating all 4 deciding defs (1943 deciding mass) in Lung.EvidenceStore; (3) i03-flight-read-decode-to-spec: move pure selectQuery, queryUrl, validateConfig, and decodeRows JSONEachRow decoder from impl/Lung/FlightRead.lean into spec/LungSpec/FlightRecord.lean with theorems, eliminating both deciding defs (696 deciding mass) in Lung.FlightRead; (4) i03-telemetry-trace-profile-to-spec: move pure configOfProfile (ProfileCfg decoding), toEvidenceStatus, readErrorMessage, and readErrorCode from impl/Lung/TelemetryTrace.lean into spec/LungSpec/TelemetryTraceRead.lean with theorems, eliminating configOfProfile (4450 deciding mass) and toEvidenceStatus (130 deciding mass) in Lung.TelemetryTrace; and (5) i03-telemetry-backup-main-to-spec: move TelemetryBackup.mainWith orchestration/refusal mapping into a pure runM/step combinator in spec/LungSpec/TelemetryBackup.lean with theorems, eliminating Lung.TelemetryBackup.mainWith (2284 deciding mass). Note: scripts/score parts 1-2/3 live outside this repository (scripts/ has only scripts/scoreboard.sh); all 5 items are offline Lean spec/proof/scoreboard improvements verifiable with ClosureGate and Tier 1.",
+    "priorities": "P0: (1) i03-bank-lung-dispatch-floor-2 (bank 14207 -> 13783 in scripts/scoreboard/lung-dispatch.txt); (2) i03-evidence-store-url-to-spec (eliminate all 4 deciding defs / 1943 deciding mass in Lung.EvidenceStore -> LungSpec.SinkLaws); (3) i03-flight-read-decode-to-spec (eliminate both deciding defs / 696 deciding mass in Lung.FlightRead -> LungSpec.FlightRecord). P1: (4) i03-telemetry-trace-profile-to-spec (move TelemetryTrace.configOfProfile and toEvidenceStatus into LungSpec.TelemetryTraceRead with theorems, eliminating 4580 deciding mass); (5) i03-telemetry-backup-main-to-spec (move TelemetryBackup.mainWith pure refusal/dispatch orchestration into LungSpec.TelemetryBackup with theorems, eliminating 2284 deciding mass).",
+    "risks": "Worker sandboxes are offline and cannot connect to Postgres, so all 5 items are offline-verifiable via `lake env lean --run scripts/ClosureGate.lean --module ... --entry ... --show DECIDING`, `lake build`, `lung-check` (including EvidenceStore.selfTest, FlightRead.selfTest, TelemetryTrace.selfTest, TelemetryBackupCheck), `scripts/test_telemetry_backup.sh`, `scripts/test_telemetry_trace.sh`, and `scripts/tier1.sh`. Remaining deciding def in WorkMain.lean (Lung.WorkMain.finish, 1046 nodes) is intentionally deferred while I-13 holds WorkMain.lean. None of the 5 items touch WorkMain.lean, PoolQueue.lean, ServeMain.lean, Steward.lean, JudgeReportMain.lean, OnboardMain.lean, ProtectedMain.lean, lakefile.lean, .land/areas.json, or substrate/http.c."
+  },
+  "items": [
+    {
+      "slug": "i03-bank-lung-dispatch-floor-2",
+      "title": "Scores (I-03): bank improved lung-dispatch unspecified-mass floor (14207 -> 13783) in scripts/scoreboard/lung-dispatch.txt",
+      "files": [
+        "scripts/scoreboard/lung-dispatch.txt"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i03-evidence-store-url-to-spec",
+      "title": "Scores (I-03): move EvidenceStore pure URL, header, error-predicate, and append/verify decision helpers into LungSpec.SinkLaws with theorems (eliminate 1943 deciding mass)",
+      "files": [
+        "spec/LungSpec/SinkLaws.lean",
+        "impl/Lung/EvidenceStore.lean"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i03-flight-read-decode-to-spec",
+      "title": "Scores (I-03): move FlightRead pure selectQuery, queryUrl, config validation, and decodeRows into LungSpec.FlightRecord with theorems (eliminate 696 deciding mass)",
+      "files": [
+        "spec/LungSpec/FlightRecord.lean",
+        "impl/Lung/FlightRead.lean"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i03-telemetry-trace-profile-to-spec",
+      "title": "Scores (I-03): move TelemetryTrace pure configOfProfile and toEvidenceStatus into LungSpec.TelemetryTraceRead with theorems (eliminate 4580 deciding mass)",
+      "files": [
+        "spec/LungSpec/TelemetryTraceRead.lean",
+        "impl/Lung/TelemetryTrace.lean"
+      ],
+      "deps": [],
+      "priority": 1
+    },
+    {
+      "slug": "i03-telemetry-backup-main-to-spec",
+      "title": "Scores (I-03): move TelemetryBackup.mainWith pure orchestration and refusal mapping into LungSpec.TelemetryBackup with theorems (eliminate 2284 deciding mass)",
+      "files": [
+        "spec/LungSpec/TelemetryBackup.lean",
+        "impl/Lung/TelemetryBackup.lean"
+      ],
+      "deps": [],
+      "priority": 1
+    }
+  ]
+}
