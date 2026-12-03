@@ -1,5 +1,7 @@
 import LeanJson.Compat
+import LungSpec.CliPlan
 import LungSpec.JudgeRun
+import LungSpec.Questions
 import LungSpec.RoleGuard
 import Std.Data.String.ToNat
 /-! # LungSpec.JudgeRead: what `lung-agent judge` decides, as pure functions (decision 0043, roadmap section 3)
@@ -370,5 +372,199 @@ theorem settle_names (model : String) (qs : List (String × JudgeWire.Question))
 parsed `{}`) does the same through `judgmentsOf`. -/
 example : (settleReply "m" Questions.all none).1.map Prod.snd = [.failed, .failed, .failed] := by decide +kernel
 example : (settleReply "m" Questions.all (some (Json.mkObj []))).1 = failedAll Questions.all := by decide +kernel
+
+/-! ## Effectful orchestration -/
+
+/-- **Send one judge request over an HTTP port**: `none` makes no call; `some b` posts `b` and reads the reply through `replyOf`. -/
+def sendM {m : Type → Type} [Monad m]
+    (post : String → String → String → UInt32 → m (Except String String))
+    (url key : String) (bound : UInt32) (body : Option String) : m (Option Json) := do
+  let sent ← body.mapM fun b => post url key b bound
+  pure (sent.bind replyOf)
+
+/-- No body, no HTTP call. -/
+theorem sendM_none {m : Type → Type} [Monad m] [LawfulMonad m]
+    (post : String → String → String → UInt32 → m (Except String String))
+    (url key : String) (bound : UInt32) :
+    sendM post url key bound none = pure none := by
+  simp [sendM]
+
+/-- A transport or HTTP error yields no reply. -/
+theorem sendM_some_err {m : Type → Type} [Monad m] [LawfulMonad m]
+    (url key body err : String) (bound : UInt32) :
+    sendM (m := m) (fun _ _ _ _ => pure (.error err)) url key bound (some body) = pure none := by
+  simp [sendM, replyOf_error]
+
+/-- A 2xx body is parsed as JSON (`none` when malformed). -/
+theorem sendM_some_ok {m : Type → Type} [Monad m] [LawfulMonad m]
+    (url key body resp : String) (bound : UInt32) :
+    sendM (m := m) (fun _ _ _ _ => pure (.ok resp)) url key bound (some body) = pure (parseJson resp) := by
+  simp [sendM, replyOf_ok]
+
+/-- **Read the judge's configuration from environment and credential-file ports.** -/
+def configM {m : Type → Type} [Monad m]
+    (getEnv : String → m (Option String))
+    (readText : String → m (Option String)) : m Config := do
+  let cfg := configOfEnv (← envNames.mapM getEnv)
+  let fileText ← match ← getEnv "LUNG_CREDENTIAL_FILE" with
+    | some p => readText p
+    | none => pure none
+  pure (withFileKey cfg fileText)
+
+/-- With every environment variable unset, `configM` returns the default configuration with an empty key. -/
+theorem configM_const_none {m : Type → Type} [Monad m] [LawfulMonad m]
+    (readText : String → m (Option String)) :
+    configM (m := m) (fun _ => pure none) readText =
+      pure ⟨defaultModel, defaultUrl, "", defaultTimeoutMs⟩ := by
+  simp [configM, envNames, configOfEnv, configOf, modelOf, urlOf, keyOf, RoleGuard.parseNat, withFileKey]
+
+/-- **Resolve the audit trail path from environment ports.** -/
+def trailPathM {m : Type → Type} [Monad m]
+    (getEnv : String → m (Option String)) : m String := do
+  pure (trailOf (← getEnv "LUNG_HOME") (← getEnv "HOME"))
+
+/-- When `LUNG_HOME` is set, `trailPathM` places the trail under it. -/
+theorem trailPathM_lungHome {m : Type → Type} [Monad m] [LawfulMonad m]
+    (h : String) (homeVal : Option String) :
+    trailPathM (m := m) (fun n => if n = "LUNG_HOME" then pure (some h) else pure homeVal) =
+      pure (h ++ "/" ++ journalName) := by
+  simp [trailPathM, trailOf_lung_home]
+
+/-- When `LUNG_HOME` is unset and `HOME` is set, `trailPathM` places the trail under `$HOME/.lung`. -/
+theorem trailPathM_default {m : Type → Type} [Monad m] [LawfulMonad m] (h : String) :
+    trailPathM (m := m) (fun n => if n = "HOME" then pure (some h) else pure none) =
+      pure ((h ++ "/.lung") ++ "/" ++ journalName) := by
+  simp [trailPathM, trailOf_default]
+
+/-- **Read a state file through `readText` and `hash` ports into a `JudgeRun.StateReport`.** -/
+def readStateM {m : Type → Type} [Monad m]
+    (readText : String → m (Option String))
+    (hash : String → String)
+    (path : String) : m JudgeRun.StateReport := do
+  match ← readText path with
+  | some text => return .ofText text hash
+  | none => return .absent
+
+/-- An unreadable state file yields `.absent`. -/
+theorem readStateM_absent {m : Type → Type} [Monad m] [LawfulMonad m]
+    (hash : String → String) (path : String) :
+    readStateM (m := m) (fun _ => pure none) hash path = pure .absent := by
+  simp [readStateM]
+
+/-- A readable state file yields `.ofText text hash`. -/
+theorem readStateM_ofText {m : Type → Type} [Monad m] [LawfulMonad m]
+    (hash : String → String) (path text : String) :
+    readStateM (m := m) (fun _ => pure (some text)) hash path = pure (.ofText text hash) := by
+  simp [readStateM]
+
+/-- **Emit a `CliPlan.Output` through `eprintln` and `println` ports, returning its exit code.** -/
+def emitM {m : Type → Type} [Monad m]
+    (eprintln : String → m Unit)
+    (println : String → m Unit)
+    (o : CliPlan.Output) : m UInt32 := do
+  o.err.forM eprintln
+  o.out.forM println
+  pure o.exit.toUInt32
+
+/-- Emitting an empty output returns `o.exit.toUInt32` without printing. -/
+theorem emitM_empty {m : Type → Type} [Monad m] [LawfulMonad m]
+    (eprintln println : String → m Unit) (code : Nat) :
+    emitM eprintln println { exit := code } = pure code.toUInt32 := by
+  simp [emitM]
+
+/-- **Orchestrate `lung-agent judge SET STATEFILE` over effect ports.**
+An unknown set name or an unrepresentable deadline emits `CliPlan.usageSay .judge` (exit 2) without calling the model or
+appending a record. Otherwise it reads the state, calls `sendM` when `requestFor` produces a body, settles the reply,
+appends one audit record, and emits `CliPlan.judgeSay`. -/
+def runM {m : Type → Type} [Monad m]
+    (getEnv : String → m (Option String))
+    (readText : String → m (Option String))
+    (post : String → String → String → UInt32 → m (Except String String))
+    (hash : String → String)
+    (appendRecord : String → Json → m Unit)
+    (eprintln println : String → m Unit)
+    (setName stateFile : String) : m UInt32 := do
+  let some qs := Questions.set setName
+    | emitM eprintln println (CliPlan.usageSay .judge)
+  let cfg ← configM getEnv readText
+  let some bound := cfg.deadline
+    | emitM eprintln println (CliPlan.usageSay .judge)
+  let trail ← trailPathM getEnv
+  let report ← readStateM readText hash stateFile
+  let reply ← sendM post cfg.url cfg.key bound (requestFor cfg.model cfg.key (stateOfText report.text) qs)
+  let (js, usage) := settleReply cfg.model qs reply
+  appendRecord trail (JudgeRun.record setName report.hash js usage)
+  emitM eprintln println (CliPlan.judgeSay setName js)
+
+/-- An unknown set name refuses with `usageSay .judge` and makes no I/O calls beyond printing. -/
+theorem runM_unknown_set {m : Type → Type} [Monad m]
+    (getEnv : String → m (Option String))
+    (readText : String → m (Option String))
+    (post : String → String → String → UInt32 → m (Except String String))
+    (hash : String → String)
+    (appendRecord : String → Json → m Unit)
+    (eprintln println : String → m Unit)
+    (setName stateFile : String)
+    (h : Questions.set setName = none) :
+    runM getEnv readText post hash appendRecord eprintln println setName stateFile =
+      emitM eprintln println (CliPlan.usageSay .judge) := by
+  simp [runM, h]
+
+/-- When the configured deadline does not fit in `UInt32`, `runM` refuses after reading config without reading state, posting, or appending. -/
+theorem runM_bad_deadline {m : Type → Type} [Monad m] [LawfulMonad m]
+    (readText : String → m (Option String))
+    (post : String → String → String → UInt32 → m (Except String String))
+    (hash : String → String)
+    (appendRecord : String → Json → m Unit)
+    (eprintln println : String → m Unit)
+    (setName stateFile : String)
+    (qs : List (String × JudgeWire.Question))
+    (hqs : Questions.set setName = some qs)
+    (timeoutStr : String)
+    (ht : (configOfEnv [none, none, none, some timeoutStr]).deadline = none) :
+    runM (m := m) (fun n => if n = "LUNG_JUDGE_TIMEOUT_MS" then pure (some timeoutStr) else pure none)
+      readText post hash appendRecord eprintln println setName stateFile =
+      emitM eprintln println (CliPlan.usageSay .judge) := by
+  have hcfg : configM (m := m) (fun n => if n = "LUNG_JUDGE_TIMEOUT_MS" then pure (some timeoutStr) else pure none) readText =
+      pure (withFileKey (configOfEnv [none, none, none, some timeoutStr]) none) := by
+    simp [configM, envNames]
+  have hwf : (withFileKey (configOfEnv [none, none, none, some timeoutStr]) none).deadline = none := by
+    simpa [withFileKey, configOfEnv, configOf, keyOf] using ht
+  simp [runM, hqs, hcfg, hwf]
+
+/-- When the state file cannot be read, `runM` makes no HTTP call, appends the fail-closed record, and emits `judgeSay` (exit 0). -/
+theorem runM_absent_state {m : Type → Type} [Monad m] [LawfulMonad m]
+    (post : String → String → String → UInt32 → m (Except String String))
+    (hash : String → String)
+    (appendRecord : String → Json → m Unit)
+    (eprintln println : String → m Unit)
+    (setName stateFile : String)
+    (qs : List (String × JudgeWire.Question))
+    (hqs : Questions.set setName = some qs) :
+    runM (m := m) (fun _ => pure none) (fun _ => pure none) post hash appendRecord eprintln println setName stateFile =
+      (do
+        appendRecord (trailOf none none) (JudgeRun.record setName none (failedAll qs) {})
+        emitM eprintln println (CliPlan.judgeSay setName (failedAll qs))) := by
+  have hd : ({ model := defaultModel, url := defaultUrl, key := "", timeoutMs := defaultTimeoutMs } : Config).deadline = some 100000 := by
+    decide +kernel
+  simp [runM, hqs, configM_const_none, hd, trailPathM, readStateM_absent, JudgeRun.StateReport.absent,
+    stateOfText_none, requestFor_no_state, sendM_none, settleReply_none]
+
+/-- Non-vacuity witnesses in `Id`. -/
+example : Id.run (sendM (m := Id) (fun _ _ _ _ => .error "unused") "u" "k" 1 none) = none := rfl
+example : Id.run (sendM (m := Id) (fun _ _ _ _ => .error "err") "u" "k" 1 (some "b")) = none := rfl
+example : Id.run (configM (m := Id) (fun _ => none) (fun _ => none)) =
+    ⟨defaultModel, defaultUrl, "", defaultTimeoutMs⟩ := rfl
+example : Id.run (trailPathM (m := Id) (fun n => if n = "LUNG_HOME" then some "/l" else none)) =
+    "/l/" ++ journalName := rfl
+example : Id.run (readStateM (m := Id) (fun _ => none) (fun s => s) "p") = .absent := rfl
+example : Id.run (readStateM (m := Id) (fun _ => some "hi") (fun s => s ++ "!") "p") =
+    .ofText "hi" (fun s => s ++ "!") := rfl
+example : Id.run (emitM (m := Id) (fun _ => ()) (fun _ => ()) (CliPlan.usageSay .judge)) = 2 := rfl
+example : Id.run (runM (m := Id) (fun _ => none) (fun _ => none) (fun _ _ _ _ => .error "unused")
+    (fun s => s) (fun _ _ => ()) (fun _ => ()) (fun _ => ()) "nonexistent" "f") = 2 := rfl
+example : Id.run (runM (m := Id) (fun _ => none) (fun _ => none) (fun _ _ _ _ => .error "unused")
+    (fun s => s) (fun _ _ => ()) (fun _ => ()) (fun _ => ()) "fidelity" "f") = 0 := by
+  decide +kernel
 
 end LungSpec.JudgeRead

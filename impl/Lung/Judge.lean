@@ -52,23 +52,18 @@ def post (url key body : String) (timeoutMs : UInt32) : IO (Except String String
 /-- **The one judge call, for every caller** (`lung-agent judge`, the router, the money step, the orchestrator's port): the body
 the spec chose to send (`JudgeRead.requestFor`, `none` when no call is made) posted through `post`, and the reply as the spec
 reads it (`JudgeRead.replyOf`: a transport failure and a body that is not JSON are the same thing, no reply). -/
-def send (url key : String) (bound : UInt32) (body : Option String) : IO (Option Json) := do
-  let sent ← body.mapM fun b => post url key b bound
-  pure (sent.bind JudgeRead.replyOf)
+def send (url key : String) (bound : UInt32) (body : Option String) : IO (Option Json) :=
+  JudgeRead.sendM post url key bound body
 
 /-- **The judge's configuration from the environment**: the four words (`LUNG_JUDGE_MODEL`, `LUNG_JUDGE_URL`,
 `OPENROUTER_API_KEY`, `LUNG_JUDGE_TIMEOUT_MS`) read once, and every default is the spec's (`JudgeRead.configOf`). -/
-def config : IO JudgeRead.Config := do
-  let cfg := JudgeRead.configOfEnv (← JudgeRead.envNames.mapM fun n => (IO.getEnv n : IO (Option String)))
-  let fileText ← match ← IO.getEnv "LUNG_CREDENTIAL_FILE" with
-    | some p => readText? p
-    | none => pure none
-  pure (JudgeRead.withFileKey cfg fileText)
+def config : IO JudgeRead.Config :=
+  JudgeRead.configM (fun n => (IO.getEnv n : IO (Option String))) readText?
 
 /-- Where the audit trail lives: `$LUNG_HOME/judgments.jsonl`, else `~/.lung/judgments.jsonl` (the directory is made
 first; a trail that cannot be written is not a reason to fail a judgment, so a failed append is ignored). -/
-def trailPath : IO String := do
-  pure (JudgeRead.trailOf (← IO.getEnv "LUNG_HOME") (← IO.getEnv "HOME"))
+def trailPath : IO String :=
+  JudgeRead.trailPathM (fun n => (IO.getEnv n : IO (Option String)))
 
 /-- **Append one record to the audit trail**, durably (`Lung.appendDurable`: write, fsync, fsync of the directory). A
 failure to append is ignored: the judgment the caller asked for is the line on stdout, and a read-only home must not turn a
@@ -86,19 +81,15 @@ def stateHash (text : String) : String := Lung.sha256Hex text
 /-- **What was read of the state file**, as the spec's report: the text and the hash of exactly that text when the file could
 be read (`LungSpec.JudgeRun.stateReport_ofText`), and no text and no hash when it could not (`stateReport_absent_hash`). A
 file that could not be read is an absence, never the empty string: the two hash differently. -/
-def readState (path : String) : IO JudgeRun.StateReport := do
-  match ← readText? path with
-  | some text => return .ofText text stateHash
-  | none => return .absent
+def readState (path : String) : IO JudgeRun.StateReport :=
+  JudgeRead.readStateM readText? stateHash path
 
 
 /-- What a command printed and the exit code it ends with: the spec's words (`LungSpec.CliPlan.Output`) on stdout and
 stderr, in that order. It is `CoreMain.emit`'s one line (`CoreMain` imports this module, so the other direction is a
 cycle); the plan's wording is the spec's, this is only the printing. -/
-def emit (o : LungSpec.CliPlan.Output) : IO UInt32 := do
-  o.err.forM IO.eprintln
-  o.out.forM IO.println
-  pure o.exit.toUInt32
+def emit (o : LungSpec.CliPlan.Output) : IO UInt32 :=
+  JudgeRead.emitM IO.eprintln IO.println o
 
 /-- **`lung-agent judge SET STATEFILE`**: the set's questions, asked once, and the line. Every failure is `failed` for the
 whole set (never an exception, never a guess), and one typed record of the call is appended to `$LUNG_HOME/judgments.jsonl`.
@@ -106,19 +97,8 @@ The words are the spec's (`LungSpec.CliPlan.judgeSay`): the line on stdout, exit
 reads the answers as it reads `outcome` and `review`. A set the table does not name, and a `LUNG_JUDGE_TIMEOUT_MS` that
 does not fit the substrate's word, each print the usage on stderr and exit 2 (`LungSpec.CliPlan.usageSay`) with nothing
 asked and no record written. -/
-def run (setName stateFile : String) : IO UInt32 := do
-  let some qs := LungSpec.Questions.set setName
-    | return ← emit (LungSpec.CliPlan.usageSay .judge)
-  -- A bound the substrate cannot be given is refused here, before anything is read or sent: never wrapped, never
-  -- replaced by the substrate's default (`LungSpec.JudgeRun.deadlineOf_none`).
-  let cfg ← config
-  let some bound := cfg.deadline
-    | return ← emit (LungSpec.CliPlan.usageSay .judge)
-  let trail ← trailPath
-  let report ← readState stateFile
-  let reply ← send cfg.url cfg.key bound (JudgeRead.requestFor cfg.model cfg.key (JudgeRead.stateOfText report.text) qs)
-  let (js, usage) := JudgeRead.settleReply cfg.model qs reply
-  appendRecord trail (JudgeRun.record setName report.hash js usage)
-  emit (LungSpec.CliPlan.judgeSay setName js)
+def run (setName stateFile : String) : IO UInt32 :=
+  JudgeRead.runM (fun n => (IO.getEnv n : IO (Option String))) readText? post stateHash appendRecord
+    IO.eprintln IO.println setName stateFile
 
 end Lung.Judge
