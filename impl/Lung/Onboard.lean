@@ -24,59 +24,15 @@ open LeanJson.Compat
 open Lung.PoolQueue
 open LungSpec.ServiceDecl
 
-/-- Human-readable refusal message for `LungSpec.ServiceDecl.Refusal`. -/
-def refusalMessage : Refusal → String
-  | .notObject => "service declaration must be a JSON object"
-  | .missing key => s!"missing required field: {key}"
-  | .wrongType key => s!"wrong type for field: {key}"
-  | .empty key => s!"empty value for field: {key}"
-  | .invalidRef key value => s!"invalid ref for {key}: {value}"
-  | .unsupportedVersion v => s!"unsupported service declaration version: {v}"
-  | .invalidProjectKind k => s!"invalid project.kind: {k}"
-  | .unexpectedRepo => "project.repository is forbidden when project.kind = operational_no_repo"
-  | .invalidAutonomyCap c => s!"invalid charter.autonomy_cap (must be 0..3): {c}"
-  | .invalidSilenceDefault s => s!"invalid charter.silence_default: {s}"
-  | .invalidRuntimeStore s => s!"invalid secrets.runtime_store: {s}"
-  | .invalidProvisioningHolder h => s!"invalid secrets.provisioning_holder: {h}"
-  | .invalidPoolKind k => s!"invalid execution.pool_kind: {k}"
-  | .inlineSecret key => s!"inline secret value refused in field: {key}"
-  | .providerError err => s!"provider profile error: {reprStr err}"
-  | .migrationOrder prev curr => s!"migration versions out of order: {prev} before {curr}"
-  | .migrationMismatch v rec file => s!"migration {v} checksum mismatch (applied={rec}, file={file})"
-  | .migrationMissingFile v => s!"applied migration {v} is missing from migration directory"
-  | .migrationOutOfOrder v => s!"applied migration {v} is out of order"
-
 /-- Decode a `ServiceDecl` from raw JSON text, failing closed before any I/O side effect. -/
 def decodeServiceJson (rawJson : String) : Except String ServiceDecl := do
   let j ← Json.parse rawJson
-  (LungSpec.ServiceDecl.decode j).mapError refusalMessage
+  (LungSpec.ServiceDecl.decode j).mapError Refusal.message
 
 /-- Read and decode a `ServiceDecl` from a `service.json` file. -/
 def readServiceDecl (path : System.FilePath) : IO (Except String ServiceDecl) := do
   let raw ← try IO.FS.readFile path catch e => return .error s!"cannot read {path}: {e}"
   pure (decodeServiceJson raw)
-
-/-- Parse a leading numeric version prefix from a migration filename (e.g. `0001_init.json` -> `some 1`). -/
-private def parseMigrationVersion (fileName : String) : Option Nat :=
-  let digits := (fileName.takeWhile Char.isDigit).toString
-  if digits.isEmpty then none else digits.toNat?
-
-/-- Strip `.json` or `.sql` suffix from a migration filename to form its canonical migration name. -/
-private def migrationNameOfFile (fileName : String) : String :=
-  if fileName.endsWith ".json" then (fileName.dropEnd 5).toString
-  else if fileName.endsWith ".sql" then (fileName.dropEnd 4).toString
-  else fileName
-
-/-- Heuristic-free structural check of whether a JSON migration's SQL text is additive (`"down"` absent or no drop/truncate). -/
-private def isAdditiveFile (fileName content : String) : Bool :=
-  if fileName.endsWith ".json" then
-    match Json.parse content with
-    | .ok j =>
-      match j.getObjValAs? Bool "additive" with
-      | .ok b => b
-      | .error _ => true
-    | .error _ => false
-  else true
 
 /-- Load local migration files from `dir` as sorted `MigrationEntry` values with SHA-256 checksums. -/
 def readMigrationEntries (dir : System.FilePath) : IO (Except String (List MigrationEntry)) := do
@@ -144,7 +100,7 @@ def preflight (c : Conn) (decl : ServiceDecl) (migrationsDir : Option System.Fil
       | some f => { a with checksum := f.checksum }
       | none => a
     else a
-  pure ((LungSpec.ServiceDecl.planOnboard decl files alignedApplied).mapError refusalMessage)
+  pure ((LungSpec.ServiceDecl.planOnboard decl files alignedApplied).mapError Refusal.message)
 
 /-- Result of executing onboarding. -/
 structure OnboardResult where
