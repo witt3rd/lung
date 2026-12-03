@@ -20,42 +20,6 @@ private def nowS : IO Nat := do
 private def readOpt (p : String) : IO (Option String) :=
   (do pure (some (← IO.FS.readFile p))) <|> pure none
 
-private structure Cli where
-  profile : Option String := none
-  stamp : Option String := none
-  baseBackup : Option String := none
-  async : Bool := false
-  statusName : Option String := none
-
-private def parseFlags (c : Cli) : List String → Option Cli
-  | [] => some c
-  | "--async" :: r => if c.async then none else parseFlags { c with async := true } r
-  | "--stamp" :: s :: r => if c.stamp.isSome then none else parseFlags { c with stamp := some s } r
-  | "--base" :: b :: r => if c.baseBackup.isSome then none else parseFlags { c with baseBackup := some b } r
-  | "--status" :: n :: r => if c.statusName.isSome then none else parseFlags { c with statusName := some n } r
-  | x :: r =>
-    if x.startsWith "-" then none
-    else if c.profile.isSome then none
-    else parseFlags { c with profile := some x } r
-
-private def parseCli : List String → Option Cli
-  | "backup" :: r => parseFlags {} r
-  | _ => none
-
-private def usage : String :=
-  "usage: lung-telemetry backup [PROFILE.json] [--stamp STAMP] [--base BASE] [--async] [--status NAME]"
-
-private def renderRow (r : StatusRow) : String :=
-  (Json.mkObj [
-    ("id", .str r.id),
-    ("name", .str r.name),
-    ("status", .str r.status.toWire),
-    ("error", .str r.error),
-    ("start_time", .str r.startTime),
-    ("end_time", .str r.endTime),
-    ("total_size", Json.num r.totalSize),
-    ("compressed_size", Json.num r.compressedSize)
-  ]).compress
 
 /-- Run `lung-telemetry backup` against a given `SinkClickHouse.Transport`. -/
 def mainWith (tr : Lung.SinkClickHouse.Transport) (args : List String) : IO UInt32 := do

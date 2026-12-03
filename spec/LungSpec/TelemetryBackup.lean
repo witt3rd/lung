@@ -2,7 +2,7 @@ import LeanJson.Compat
 import LungSpec.TelemetryShip
 /-! # LungSpec.TelemetryBackup: pure ClickHouse `BACKUP` statement planning and status decoding (Telemetry P0)
 
-UNWIRED: nothing in `impl/` imports this module yet (`Lung.TelemetryBackup` wires `lung-telemetry backup` in a subsequent step).
+Wired into `Lung.TelemetryBackup` (`lung-telemetry backup`).
 
 The pure specification of planning a ClickHouse `BACKUP DATABASE` statement and decoding `system.backups` / `BACKUP` response rows (`FORMAT JSONEachRow`):
 * **Profile (`Cfg.ofProfile`)**: reads `telemetry.backup` (`endpoint`, `database`, `user`, `password_env`, `timeout_ms`, `disk`, `path_prefix`) from the host profile. Absent or `false` is OFF (`ok none`). No defaults of ours for any field (`docs/limits.md`: `timeout_ms` prevents a hung connection holding the backup client). `disk` is validated with `TelemetryShip.isSafeIdent`; `path_prefix` is non-empty and must not contain `'`, `\`, or NUL (`isSafeBackupPath`) so the `Disk(...)` destination path is safe in SQL literals.
@@ -323,5 +323,116 @@ private def sampleStatusJson : String :=
   endTime := "2026-11-24 00:00:12"
   totalSize := 1048576
   compressedSize := 524288 })
+
+/-! ## CLI parsing and JSON row rendering (`lung-telemetry backup`) -/
+
+/-- Parsed `lung-telemetry backup` CLI arguments. -/
+structure Cli where
+  profile : Option String := none
+  stamp : Option String := none
+  baseBackup : Option String := none
+  async : Bool := false
+  statusName : Option String := none
+  deriving DecidableEq, BEq, Repr
+
+/-- Parse flags after `backup`: `--async`, `--stamp STAMP`, `--base BASE`, `--status NAME`,
+and an optional positional profile path (at most one of each, no unknown flags). -/
+def parseFlags (c : Cli) : List String → Option Cli
+  | [] => some c
+  | "--async" :: r => if c.async then none else parseFlags { c with async := true } r
+  | "--stamp" :: s :: r => if c.stamp.isSome then none else parseFlags { c with stamp := some s } r
+  | "--base" :: b :: r => if c.baseBackup.isSome then none else parseFlags { c with baseBackup := some b } r
+  | "--status" :: n :: r => if c.statusName.isSome then none else parseFlags { c with statusName := some n } r
+  | x :: r =>
+    if x.startsWith "-" then none
+    else if c.profile.isSome then none
+    else parseFlags { c with profile := some x } r
+
+/-- Parse `lung-telemetry backup` CLI arguments. -/
+def parseCli : List String → Option Cli
+  | "backup" :: r => parseFlags {} r
+  | _ => none
+
+/-- Usage line printed when `parseCli` rejects the arguments. -/
+def usage : String :=
+  "usage: lung-telemetry backup [PROFILE.json] [--stamp STAMP] [--base BASE] [--async] [--status NAME]"
+
+/-- Render a `StatusRow` as a compact JSON line for `lung-telemetry backup` stdout. -/
+def renderRow (r : StatusRow) : String :=
+  (Json.mkObj [
+    ("id", .str r.id),
+    ("name", .str r.name),
+    ("status", .str r.status.toWire),
+    ("error", .str r.error),
+    ("start_time", .str r.startTime),
+    ("end_time", .str r.endTime),
+    ("total_size", Json.num r.totalSize),
+    ("compressed_size", Json.num r.compressedSize)
+  ]).compress
+
+theorem parseCli_empty : parseCli [] = none := rfl
+
+theorem parseCli_other (cmd : String) (r : List String) (h : cmd ≠ "backup") :
+    parseCli (cmd :: r) = none := by
+  simp [parseCli, h]
+
+theorem parseFlags_async_dup (c : Cli) (r : List String) (h : c.async = true) :
+    parseFlags c ("--async" :: r) = none := by
+  simp [parseFlags, h]
+
+theorem parseFlags_stamp_dup (c : Cli) (s : String) (r : List String) (h : c.stamp.isSome = true) :
+    parseFlags c ("--stamp" :: s :: r) = none := by
+  simp [parseFlags, h]
+
+theorem parseFlags_base_dup (c : Cli) (b : String) (r : List String) (h : c.baseBackup.isSome = true) :
+    parseFlags c ("--base" :: b :: r) = none := by
+  simp [parseFlags, h]
+
+theorem parseFlags_status_dup (c : Cli) (n : String) (r : List String) (h : c.statusName.isSome = true) :
+    parseFlags c ("--status" :: n :: r) = none := by
+  simp [parseFlags, h]
+
+theorem parseFlags_unknown_flag (c : Cli) (x : String) (r : List String)
+    (_h1 : x ≠ "--async") (h2 : x ≠ "--stamp") (h3 : x ≠ "--base") (h4 : x ≠ "--status")
+    (hDash : x.startsWith "-" = true) :
+    parseFlags c (x :: r) = none := by
+  cases r with
+  | nil => simp [parseFlags, hDash]
+  | cons y ys => simp [parseFlags, h2, h3, h4, hDash]
+
+-- Non-vacuity examples for CLI parsing and `renderRow`.
+#guard parseCli ["backup"] == some {}
+#guard parseCli ["backup", "p.json", "--stamp", "s1", "--base", "b0", "--async"] ==
+  some { profile := some "p.json", stamp := some "s1", baseBackup := some "b0", async := true }
+#guard parseCli ["backup", "--status", "Disk('d', 'p/1')"] ==
+  some { statusName := some "Disk('d', 'p/1')" }
+#guard parseCli ["backup", "--async", "--async"] == none
+#guard parseCli ["backup", "--bogus"] == none
+#guard parseCli ["ship"] == none
+
+private def sampleRow : StatusRow := {
+  id := "b-123"
+  name := "Disk('nas_backups', 'lung/telemetry/2026-11-24T000000Z')"
+  status := .backupCreated
+  error := ""
+  startTime := "2026-11-24 00:00:00"
+  endTime := "2026-11-24 00:00:12"
+  totalSize := 1048576
+  compressedSize := 524288
+}
+
+theorem renderRow_eq (r : StatusRow) :
+    renderRow r = (Json.mkObj [
+      ("id", .str r.id),
+      ("name", .str r.name),
+      ("status", .str r.status.toWire),
+      ("error", .str r.error),
+      ("start_time", .str r.startTime),
+      ("end_time", .str r.endTime),
+      ("total_size", Json.num r.totalSize),
+      ("compressed_size", Json.num r.compressedSize)
+    ]).compress := rfl
+
+#guard readLatestStatus (renderRow sampleRow) == .ok (some sampleRow)
 
 end LungSpec.TelemetryBackup
