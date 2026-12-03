@@ -144,6 +144,27 @@ inductive Refusal where
   | configConflict (name : String)
   deriving DecidableEq, Repr
 
+/-- Human-readable operator message for `Refusal`. -/
+def Refusal.message : Refusal → String
+  | .emptyField f => "empty required field: " ++ f
+  | .inlineSecretForbidden f => "inline secret forbidden in field: " ++ f
+  | .invalidEndpoint f d => "invalid endpoint in " ++ f ++ ": " ++ d
+  | .invalidSamplingRate r => "invalid sampling rate permille: " ++ toString r ++ " (expected 1..1000)"
+  | .tlsRequired => "tls=true is required for clickhouse destination"
+  | .ambiguousMatch name n => "ambiguous match for destination `" ++ name ++ "` (" ++ toString n ++ " active matches)"
+  | .configConflict name => "conflicting active destination already exists for `" ++ name ++ "`"
+
+/-- Typed error for OpenRouter Broadcast HTTP response JSON decoding. -/
+inductive ResponseDecodeError where
+  | jsonParse (detail : String)
+  | decodeError (detail : String)
+  deriving DecidableEq, Repr
+
+/-- Human-readable message for `ResponseDecodeError`. -/
+def ResponseDecodeError.message : ResponseDecodeError → String
+  | .jsonParse detail => s!"json parse error: {detail}"
+  | .decodeError detail => s!"json decode error: {detail}" 
+
 instance {ε α : Type} [DecidableEq ε] [DecidableEq α] : DecidableEq (Except ε α) := fun a b =>
   match a, b with
   | .error x, .error y => if h : x = y then isTrue (by rw [h]) else isFalse (by intro e; cases e; exact h rfl)
@@ -413,7 +434,112 @@ def renderRegisterOutcomeJson (statusStr : String) (dest : ExistingDestination) 
 
 /-- Render a registration outcome as human-readable single-line status text. -/
 def renderRegisterOutcomeText (statusStr : String) (dest : ExistingDestination) : String :=
-  s!"broadcast-register: {statusStr} (id={dest.id}, name={dest.name}, type={dest.kind.toString})" 
+  s!"broadcast-register: {statusStr} (id={dest.id}, name={dest.name}, type={dest.kind.toString})"
+
+/-! ## OpenRouter Broadcast Response JSON Decoders -/
+
+private def isBlankRespStr (s : String) : Bool :=
+  s.toList.all (fun c => c == ' ' || c == '\t' || c == '\n' || c == '\r')
+
+private def reqRespStr (j : Json) (field : String) : Except ResponseDecodeError String :=
+  match j.getObjVal? field with
+  | .error _ => .error (.decodeError s!"missing field `{field}`")
+  | .ok v =>
+    match v.getStr? with
+    | .ok s =>
+      if isBlankRespStr s then
+        .error (.decodeError s!"empty field `{field}`")
+      else
+        .ok s
+    | .error _ => .error (.decodeError s!"expected string for field `{field}`")
+
+private def optRespBool (j : Json) (field : String) (defaultVal : Bool) : Except ResponseDecodeError Bool :=
+  match j.getObjVal? field with
+  | .error _ => .ok defaultVal
+  | .ok .null => .ok defaultVal
+  | .ok v =>
+    match v.getBool? with
+    | .ok b => .ok b
+    | .error _ => .error (.decodeError s!"expected bool for field `{field}`")
+
+/-- Decode the structural `(endpoint, primary, secondary)` target key from a Broadcast destination `"config"` object. -/
+def decodeTargetKey (kind : DestinationKind) (cfgJ : Json) :
+    Except ResponseDecodeError (String × String × String) := do
+  let ep ← reqRespStr cfgJ "endpoint"
+  match kind with
+  | .clickhouse =>
+    let db ← reqRespStr cfgJ "database"
+    let tbl ← reqRespStr cfgJ "table"
+    pure (ep, db, tbl)
+  | .s3 =>
+    let bkt ← reqRespStr cfgJ "bucket"
+    let pfx ← match cfgJ.getObjVal? "prefix" with
+      | .ok _ => reqRespStr cfgJ "prefix"
+      | .error _ => reqRespStr cfgJ "prefix_path"
+    pure (ep, bkt, pfx)
+  | .otlp =>
+    pure (ep, "", "")
+
+/-- Decode one `ExistingDestination` object from OpenRouter Broadcast JSON. -/
+def decodeExistingDestination (j : Json) : Except ResponseDecodeError ExistingDestination := do
+  let id ← reqRespStr j "id"
+  let name ← reqRespStr j "name"
+  let kindStr ← match j.getObjVal? "type" with
+    | .ok _ => reqRespStr j "type"
+    | .error _ => reqRespStr j "kind"
+  let kind ← match DestinationKind.ofString? kindStr with
+    | some k => .ok k
+    | none => .error (.decodeError s!"unknown destination type `{kindStr}`")
+  let cfgJ ← match j.getObjVal? "config" with
+    | .ok v => .ok v
+    | .error _ => .error (.decodeError "missing field `config`")
+  let targetKey ← decodeTargetKey kind cfgJ
+  let active ← optRespBool j "active" true
+  pure { id, name, kind, targetKey, active }
+
+private def unwrapRespArray (j : Json) : Except ResponseDecodeError (Array Json) :=
+  match j.getArr? with
+  | .ok arr => .ok arr
+  | .error _ =>
+    match j.getObjVal? "data" with
+    | .ok d =>
+      match d.getArr? with
+      | .ok arr => .ok arr
+      | .error _ => .error (.decodeError "expected JSON array in `data`")
+    | .error _ => .error (.decodeError "expected JSON array or `{data: [...]}`")
+
+/-- Decode a `GET /observability/destinations` JSON value (array or `{"data": [...]}`). -/
+def decodeExistingListJson (j : Json) : Except ResponseDecodeError (List ExistingDestination) := do
+  let arr ← unwrapRespArray j
+  arr.toList.mapM decodeExistingDestination
+
+/-- Parse and decode the `GET /observability/destinations` response body. -/
+def decodeExistingList (raw : String) : Except ResponseDecodeError (List ExistingDestination) :=
+  match Json.parse raw with
+  | .ok j => decodeExistingListJson j
+  | .error e => .error (.jsonParse e)
+
+/-- Decode a `POST /observability/destinations` JSON value (direct object or `{"data": ...}`),
+falling back to `cfg`'s `name`/`kind`/`targetKey` when the server returns a minimal `{id}` record. -/
+def decodeCreatedDestinationJson (cfg : BroadcastConfig) (j : Json) :
+    Except ResponseDecodeError ExistingDestination := do
+  let obj := match j.getObjVal? "data" with
+    | .ok d => d
+    | .error _ => j
+  match decodeExistingDestination obj with
+  | .ok d => .ok d
+  | .error _ =>
+    let id ← reqRespStr obj "id"
+    let name := match reqRespStr obj "name" with | .ok n => n | .error _ => cfg.name
+    let active ← optRespBool obj "active" true
+    pure { id, name, kind := cfg.target.kind, targetKey := cfg.target.targetKey, active }
+
+/-- Parse and decode the `POST /observability/destinations` response body. -/
+def decodeCreatedDestination (cfg : BroadcastConfig) (raw : String) :
+    Except ResponseDecodeError ExistingDestination :=
+  match Json.parse raw with
+  | .ok j => decodeCreatedDestinationJson cfg j
+  | .error e => .error (.jsonParse e)
 
 /-- Idempotent registration plan returned by `planRegistration`. -/
 inductive RegistrationPlan where
@@ -1137,5 +1263,204 @@ example :
     renderRegisterOutcomeText "already_registered" sampleExistingCh =
       "broadcast-register: already_registered (id=dest-ch-001, name=factory-traces-ch, type=clickhouse)" := by
   decide +kernel
+
+/-! ## `Refusal.message` and Response Decoder Theorems & Witnesses -/
+
+/-- `Refusal.message` always produces a non-empty operator diagnostic. -/
+theorem refusal_message_nonempty (r : Refusal) : r.message ≠ "" := by
+  intro h
+  have hlen : r.message.length = 0 := by rw [h]; rfl
+  cases r <;> simp [Refusal.message] at hlen
+
+/-- **Fail-closed on missing required destination field**: if `"id"`, `"name"`, or `"config"`
+is absent from `j`, `decodeExistingDestination j` never returns `.ok d`. -/
+theorem decodeExistingDestination_refuses_missing_required (j : Json)
+    (hmiss :
+      (∃ e, j.getObjVal? "id" = .error e) ∨
+      (∃ e, j.getObjVal? "name" = .error e) ∨
+      (∃ e, j.getObjVal? "config" = .error e)) :
+    ∀ d, decodeExistingDestination j ≠ .ok d := by
+  intro d hok
+  unfold decodeExistingDestination at hok
+  rcases hmiss with ⟨e, h⟩ | ⟨e, h⟩ | ⟨e, h⟩
+  · simp [reqRespStr, h, bind, Except.bind] at hok
+  · cases h1 : reqRespStr j "id" with
+    | error _ => simp [h1, bind, Except.bind] at hok
+    | ok _ => simp only [h1, bind, Except.bind] at hok; simp [reqRespStr, h] at hok
+  · cases h1 : reqRespStr j "id" with
+    | error _ => simp [h1, bind, Except.bind] at hok
+    | ok _ => cases h2 : reqRespStr j "name" with
+      | error _ => simp [h1, h2, bind, Except.bind] at hok
+      | ok _ =>
+        simp only [h1, h2, bind, Except.bind] at hok
+        cases hty : j.getObjVal? "type" with
+        | ok _ =>
+          simp only [hty] at hok
+          cases hrs : reqRespStr j "type" with
+          | error _ => simp [hrs] at hok
+          | ok ks =>
+            simp only [hrs] at hok
+            cases hkd : DestinationKind.ofString? ks with
+            | none => simp [hkd] at hok
+            | some k => simp [hkd, h] at hok
+        | error _ =>
+          simp only [hty] at hok
+          cases hrs : reqRespStr j "kind" with
+          | error _ => simp [hrs] at hok
+          | ok ks =>
+            simp only [hrs] at hok
+            cases hkd : DestinationKind.ofString? ks with
+            | none => simp [hkd] at hok
+            | some k => simp [hkd, h] at hok
+
+/-- **Fail-closed on non-object destination**: `decodeExistingDestination` refuses any non-object JSON value. -/
+theorem decodeExistingDestination_refuses_non_object (j : Json) (hno : ∀ m, j ≠ .obj m) :
+    ∀ d, decodeExistingDestination j ≠ .ok d := by
+  apply decodeExistingDestination_refuses_missing_required
+  left
+  refine ⟨"object expected", ?_⟩
+  cases j with
+  | obj m => exact absurd rfl (hno m)
+  | null => rfl
+  | bool _ => rfl
+  | num _ => rfl
+  | str _ => rfl
+  | arr _ => rfl
+
+/-- **Fail-closed on non-array destination list**: if `j` is not a JSON array and has no `"data"` field,
+`decodeExistingListJson j` never succeeds. -/
+theorem decodeExistingListJson_refuses_non_array (j : Json)
+    (harr : ∀ a, j ≠ .arr a) (hdata : ∃ e, j.getObjVal? "data" = .error e) :
+    ∀ ds, decodeExistingListJson j ≠ .ok ds := by
+  intro ds hok
+  unfold decodeExistingListJson unwrapRespArray at hok
+  have hga : ∃ e, j.getArr? = .error e := by
+    cases j with
+    | arr a => exact absurd rfl (harr a)
+    | null => exact ⟨_, rfl⟩
+    | bool _ => exact ⟨_, rfl⟩
+    | num _ => exact ⟨_, rfl⟩
+    | str _ => exact ⟨_, rfl⟩
+    | obj _ => exact ⟨_, rfl⟩
+  obtain ⟨e1, h1⟩ := hga
+  obtain ⟨e2, h2⟩ := hdata
+  simp [h1, h2, bind, Except.bind] at hok
+
+/-- `decodeExistingList` maps `Json.parse` errors to `.jsonParse` without masking them. -/
+theorem decodeExistingList_bad_json (raw e : String) (h : Json.parse raw = .error e) :
+    decodeExistingList raw = .error (.jsonParse e) := by
+  simp [decodeExistingList, h]
+
+/-- `decodeExistingList` delegates parsed JSON values to `decodeExistingListJson`. -/
+theorem decodeExistingList_ok_json (raw : String) (j : Json) (h : Json.parse raw = .ok j) :
+    decodeExistingList raw = decodeExistingListJson j := by
+  simp [decodeExistingList, h]
+
+/-- `decodeCreatedDestination` maps `Json.parse` errors to `.jsonParse` without masking them. -/
+theorem decodeCreatedDestination_bad_json (cfg : BroadcastConfig) (raw e : String)
+    (h : Json.parse raw = .error e) :
+    decodeCreatedDestination cfg raw = .error (.jsonParse e) := by
+  simp [decodeCreatedDestination, h]
+
+/-- `decodeCreatedDestination` delegates parsed JSON values to `decodeCreatedDestinationJson`. -/
+theorem decodeCreatedDestination_ok_json (cfg : BroadcastConfig) (raw : String) (j : Json)
+    (h : Json.parse raw = .ok j) :
+    decodeCreatedDestination cfg raw = decodeCreatedDestinationJson cfg j := by
+  simp [decodeCreatedDestination, h]
+
+/-- **Fail-closed on missing `"id"` in created-destination fallback**: if `j` has neither `"data"`
+nor `"id"`, `decodeCreatedDestinationJson cfg j` never succeeds. -/
+theorem decodeCreatedDestinationJson_refuses_missing_id (cfg : BroadcastConfig) (j : Json)
+    (hnodata : ∃ e, j.getObjVal? "data" = .error e)
+    (hnoid : ∃ e, j.getObjVal? "id" = .error e) :
+    ∀ d, decodeCreatedDestinationJson cfg j ≠ .ok d := by
+  intro d hok
+  obtain ⟨e1, h1⟩ := hnodata
+  have hmiss : decodeExistingDestination j ≠ .ok d :=
+    decodeExistingDestination_refuses_missing_required j (Or.inl hnoid) d
+  unfold decodeCreatedDestinationJson at hok
+  simp only [h1] at hok
+  cases hd : decodeExistingDestination j with
+  | ok d' =>
+    simp only [hd] at hok
+    cases hok
+    exact hmiss hd
+  | error _ =>
+    obtain ⟨e2, h2⟩ := hnoid
+    simp [hd, reqRespStr, h2, bind, Except.bind] at hok
+
+-- Non-vacuity witnesses for Refusal.message and response decoders.
+example : Refusal.tlsRequired.message = "tls=true is required for clickhouse destination" := by
+  decide +kernel
+
+example : (Refusal.configConflict "factory-traces-ch").message ≠ "" :=
+  refusal_message_nonempty _
+
+example :
+    let chResp := Json.mkObj
+      [ ("id", Json.str "dest-ch-001")
+      , ("name", Json.str "factory-traces-ch")
+      , ("type", Json.str "clickhouse")
+      , ("active", Json.bool true)
+      , ("config", Json.mkObj
+          [ ("endpoint", Json.str "https://localhost:8443")
+          , ("database", Json.str "default")
+          , ("table", Json.str "OPENROUTER_TRACES") ]) ]
+    decodeExistingDestination chResp = .ok sampleExistingCh := by decide +kernel
+
+example :
+    let s3Resp := Json.mkObj
+      [ ("id", Json.str "dest-s3-1")
+      , ("name", Json.str "factory-traces-r2")
+      , ("kind", Json.str "s3")
+      , ("config", Json.mkObj
+          [ ("endpoint", Json.str "https://localhost:9000")
+          , ("bucket", Json.str "lung-evidence")
+          , ("prefix_path", Json.str "openrouter-traces/") ]) ]
+    decodeExistingDestination s3Resp = .ok
+      { id := "dest-s3-1"
+      , name := "factory-traces-r2"
+      , kind := .s3
+      , targetKey := ("https://localhost:9000", "lung-evidence", "openrouter-traces/")
+      , active := true } := by decide +kernel
+
+example :
+    let otlpResp := Json.mkObj
+      [ ("id", Json.str "dest-otlp-1")
+      , ("name", Json.str "factory-otlp")
+      , ("type", Json.str "otlp")
+      , ("active", Json.bool false)
+      , ("config", Json.mkObj [("endpoint", Json.str "https://localhost:4318")]) ]
+    decodeExistingDestination otlpResp = .ok
+      { id := "dest-otlp-1"
+      , name := "factory-otlp"
+      , kind := .otlp
+      , targetKey := ("https://localhost:4318", "", "")
+      , active := false } := by decide +kernel
+
+example :
+    decodeExistingListJson (Json.mkObj [("data", Json.arr #[])]) = .ok [] := by decide +kernel
+
+example :
+    let minimalCreated := Json.mkObj [("data", Json.mkObj [("id", Json.str "dest-ch-new")])]
+    decodeCreatedDestinationJson sampleClickHouseConfig minimalCreated = .ok
+      { id := "dest-ch-new"
+      , name := "factory-traces-ch"
+      , kind := .clickhouse
+      , targetKey := ("https://localhost:8443", "default", "OPENROUTER_TRACES")
+      , active := true } := by decide +kernel
+
+example :
+    decodeExistingDestination (Json.str "not-an-object") ≠ .ok sampleExistingCh :=
+  decodeExistingDestination_refuses_non_object (Json.str "not-an-object") (fun _ h => by cases h) sampleExistingCh
+
+example :
+    decodeExistingListJson (Json.str "not-an-array") ≠ .ok [] :=
+  decodeExistingListJson_refuses_non_array (Json.str "not-an-array") (fun _ h => by cases h) ⟨_, rfl⟩ []
+
+example :
+    decodeCreatedDestinationJson sampleClickHouseConfig (Json.mkObj [("name", Json.str "x")]) ≠ .ok sampleExistingCh :=
+  decodeCreatedDestinationJson_refuses_missing_id sampleClickHouseConfig
+    (Json.mkObj [("name", Json.str "x")]) ⟨_, rfl⟩ ⟨_, rfl⟩ sampleExistingCh
 
 end LungSpec.BroadcastConfig
