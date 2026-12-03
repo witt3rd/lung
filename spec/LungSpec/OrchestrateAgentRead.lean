@@ -153,6 +153,36 @@ def taskFinished (code : Nat) (outcome : Option VbmWork.Outcome) (mode : AgentMo
 def pumpStep (bytes : ByteArray) : Option Bool :=
   if bytes.isEmpty then none else some (bytes.get! 0 == 10)
 
+/-! ## Monadic orchestration of `OrchestrateTaskAgent.runPort` -/
+
+/-- Monadic orchestration of one `scripts/task` round over typed effect ports:
+1. Creates the scratch directory (`createDir`).
+2. When `feedbackOf scratch round mode` is `some (p, text)`, writes `p` via `writeFile` and passes `some p`; otherwise passes `none`.
+3. Reads the worktree's `HEAD` before the round (`headOf`), runs the shell command (`taskCommandArgs command taskId prompt feedback`) outputting to `outFile scratch` (`runTask`), and reads the journal end (`readEnd journal session (some (keyHomeOf scratch))`).
+4. Updates the running spend via `roundCost` (`getPrev` / `setPrev`), reads the worktree's `HEAD` after the round (`headOf`), and returns `taskFinished code outcome mode headBefore head cost`. -/
+def runPortM {m : Type → Type} [Monad m]
+    (createDir : String → m Unit)
+    (writeFile : String → String → m Unit)
+    (headOf : String → m (Option String))
+    (runTask : Array String → String → m Nat)
+    (readEnd : String → Bool → Option String → m LungSpec.AgentEnd.End)
+    (getPrev : m Nat)
+    (setPrev : Nat → m Unit)
+    (command : Array String) (workdir journal scratch taskId prompt : String) (session : Bool)
+    (round : Nat) (mode : AgentMode) : m Event := do
+  createDir scratch
+  let feedback ← match feedbackOf scratch round mode with
+    | none => pure none
+    | some (p, text) => do writeFile p text; pure (some p)
+  let headBefore ← headOf workdir
+  let code ← runTask (taskCommandArgs command taskId prompt feedback) (outFile scratch)
+  let e ← readEnd journal session (some (keyHomeOf scratch))
+  let before ← getPrev
+  let (after, cost) := roundCost before e.spent
+  setPrev after
+  let head ← headOf workdir
+  pure (taskFinished code e.outcome mode headBefore head cost)
+
 /-! ## What is proved -/
 
 /-- A first run is given the prompt, alone. -/
@@ -313,6 +343,79 @@ theorem pumpStep_newline : pumpStep (ByteArray.mk #[10]) = some true := by
 /-- Any other byte is written and not flushed. -/
 theorem pumpStep_other : pumpStep (ByteArray.mk #[97]) = some false := by
   decide
+
+/-- On a `.first` round, `runPortM` never writes a feedback file and passes `taskCommandArgs command taskId prompt none` to `runTask`, emitting `taskFinished` with the resulting outcome, commit, and cost. -/
+theorem runPortM_first {m : Type → Type} [Monad m] [LawfulMonad m]
+    (createDir : String → m Unit)
+    (writeFile : String → String → m Unit)
+    (headOf : String → m (Option String))
+    (runTask : Array String → String → m Nat)
+    (readEnd : String → Bool → Option String → m LungSpec.AgentEnd.End)
+    (getPrev : m Nat)
+    (setPrev : Nat → m Unit)
+    (command : Array String) (workdir journal scratch taskId prompt : String) (session : Bool)
+    (round : Nat) :
+    runPortM createDir writeFile headOf runTask readEnd getPrev setPrev
+      command workdir journal scratch taskId prompt session round .first =
+    (do
+      createDir scratch
+      let headBefore ← headOf workdir
+      let code ← runTask (taskCommandArgs command taskId prompt none) (outFile scratch)
+      let e ← readEnd journal session (some (keyHomeOf scratch))
+      let before ← getPrev
+      let (after, cost) := roundCost before e.spent
+      setPrev after
+      let head ← headOf workdir
+      pure (taskFinished code e.outcome .first headBefore head cost)) := by
+  simp [runPortM, feedbackOf]
+
+/-- On a `.resume fb` round, `runPortM` writes `framed fb` to `feedbackPath scratch round` and passes `some (feedbackPath scratch round)` to `taskCommandArgs`. -/
+theorem runPortM_resume {m : Type → Type} [Monad m] [LawfulMonad m]
+    (createDir : String → m Unit)
+    (writeFile : String → String → m Unit)
+    (headOf : String → m (Option String))
+    (runTask : Array String → String → m Nat)
+    (readEnd : String → Bool → Option String → m LungSpec.AgentEnd.End)
+    (getPrev : m Nat)
+    (setPrev : Nat → m Unit)
+    (command : Array String) (workdir journal scratch taskId prompt : String) (session : Bool)
+    (round : Nat) (fb : Feedback) :
+    runPortM createDir writeFile headOf runTask readEnd getPrev setPrev
+      command workdir journal scratch taskId prompt session round (.resume fb) =
+    (do
+      createDir scratch
+      writeFile (feedbackPath scratch round) (framed fb)
+      let headBefore ← headOf workdir
+      let code ← runTask (taskCommandArgs command taskId prompt (some (feedbackPath scratch round))) (outFile scratch)
+      let e ← readEnd journal session (some (keyHomeOf scratch))
+      let before ← getPrev
+      let (after, cost) := roundCost before e.spent
+      setPrev after
+      let head ← headOf workdir
+      pure (taskFinished code e.outcome (.resume fb) headBefore head cost)) := by
+  simp [runPortM, feedbackOf]
+
+/-- With pure `Id` ports, `runPortM` on a first round returns `taskFinished` with `roundCommit .first headVal headVal` and `(roundCost before endData.spent).2`. -/
+theorem runPortM_id_first
+    (headVal : Option String) (code before : Nat) (endData : LungSpec.AgentEnd.End)
+    (command : Array String) (workdir journal scratch taskId prompt : String) (session : Bool) (round : Nat) :
+    runPortM (m := Id) (fun _ => ()) (fun _ _ => ())
+      (fun _ => headVal)
+      (fun _ _ => code) (fun _ _ _ => endData) (pure before) (fun _ => ())
+      command workdir journal scratch taskId prompt session round .first =
+    taskFinished code endData.outcome .first headVal headVal (roundCost before endData.spent).2 := by
+  rfl
+
+/-- With `StateM` ports tracking `prev`, `runPortM` updates `prev` to `(roundCost before endData.spent).1` and returns `taskFinished` with `(roundCost before endData.spent).2`. -/
+theorem runPortM_state_updates_prev
+    (headVal : Option String) (code before : Nat) (endData : LungSpec.AgentEnd.End)
+    (command : Array String) (workdir journal scratch taskId prompt : String) (session : Bool) (round : Nat) (mode : AgentMode) :
+    (runPortM (m := StateM Nat) (fun _ => pure ()) (fun _ _ => pure ())
+      (fun _ => pure headVal) (fun _ _ => pure code) (fun _ _ _ => pure endData)
+      get set command workdir journal scratch taskId prompt session round mode).run before =
+    (taskFinished code endData.outcome mode headVal headVal (roundCost before endData.spent).2,
+     (roundCost before endData.spent).1) := by
+  cases mode <;> rfl
 
 /-! ### Non-vacuity: concrete cases -/
 

@@ -23,21 +23,19 @@ def headOf (workdir : String) : IO (Option String) := do
   | .error _ => pure none
 
 /-- One round of the worker, as the machine's event. `prev` holds the journal's spend after the previous round. -/
-def runPort (sp : Spec) (prev : IO.Ref Nat) (round : Nat) (mode : AgentMode) : IO Event := do
-  IO.FS.createDirAll sp.scratch
-  let feedback ← match LungSpec.OrchestrateAgentRead.feedbackOf sp.scratch round mode with
-    | none => pure none
-    | some (p, text) => do IO.FS.writeFile p text; pure (some p)
-  let headBefore ← headOf sp.workdir
-  let child ← IO.Process.spawn { cmd := "sh", args := LungSpec.OrchestrateAgentRead.taskCommandArgs sp.command sp.taskId sp.prompt feedback, cwd := some sp.cwd, env := sp.env, stdout := .piped, stdin := .null }
-  let out ← IO.FS.Handle.mk (LungSpec.OrchestrateAgentRead.outFile sp.scratch) .append
-  pump (IO.FS.Stream.ofHandle child.stdout) out
-  let code ← child.wait
-  let e ← Lung.OrchestrateEnd.readEnd sp.journal sp.session (some (LungSpec.OrchestrateAgentRead.keyHomeOf sp.scratch))
-  let before ← prev.get
-  let (after, cost) := LungSpec.OrchestrateAgentRead.roundCost before e.spent
-  prev.set after
-  let head ← headOf sp.workdir
-  pure (LungSpec.OrchestrateAgentRead.taskFinished code.toNat e.outcome mode headBefore head cost)
+def runPort (sp : Spec) (prev : IO.Ref Nat) (round : Nat) (mode : AgentMode) : IO Event :=
+  LungSpec.OrchestrateAgentRead.runPortM
+    (fun dir => IO.FS.createDirAll dir)
+    (fun p text => IO.FS.writeFile p text)
+    headOf
+    (fun args outFile => do
+      let child ← IO.Process.spawn { cmd := "sh", args, cwd := some sp.cwd, env := sp.env, stdout := .piped, stdin := .null }
+      let out ← IO.FS.Handle.mk outFile .append
+      pump (IO.FS.Stream.ofHandle child.stdout) out
+      return (← child.wait).toNat)
+    (fun j s kh => Lung.OrchestrateEnd.readEnd j s kh)
+    prev.get
+    prev.set
+    sp.command sp.workdir sp.journal sp.scratch sp.taskId sp.prompt sp.session round mode
 
 end Lung.OrchestrateTaskAgent
