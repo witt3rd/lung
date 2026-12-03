@@ -16,35 +16,41 @@ structure Spool where
 def nowMs : IO Nat := do pure (timestampToMs (← Std.Time.Timestamp.now))
 
 /-- The spool of one run for one process (`role` names it in the instance), or `none` when the profile does not turn telemetry on. -/
-def open? (prof : Json) (id role : String) : IO (Option Spool) := do
-  let some cfg := Cfg.ofProfile prof | pure none
-  let git ← (commitDir prof).mapM fun d =>
-    (some <$> IO.Process.output (gitSpawnArgs d)) <|> pure none
-  let image ← IO.getEnv imageVar
-  let commit ← IO.getEnv commitVar
-  let plan := mkSpoolPlan cfg prof id role (← IO.Process.getPID) image commit git
-  pure (some { plan, acct := ← IO.mkRef initAcct })
+def open? (prof : Json) (id role : String) : IO (Option Spool) :=
+  openM
+    (fun args => (some <$> IO.Process.output args) <|> pure none)
+    (fun k => IO.getEnv k)
+    IO.Process.getPID
+    (fun plan => do pure { plan, acct := ← IO.mkRef initAcct })
+    prof id role
 
-/-- Write one batch whole, under the file's lock; throws on any fault (the caller counts it). -/
-private def write (sp : Spool) (xs : List (Nat × TelemetryEvent.Kind)) : IO Unit := do
-  let path ← IO.ofExcept (pathOrErr sp.plan.path)
-  let existed ← System.FilePath.pathExists sp.plan.cfg.dir
-  IO.FS.createDirAll sp.plan.cfg.dir
-  unless existed do IO.setAccessRights sp.plan.cfg.dir dirRights
+private def appendLocked (path : String) (rights : IO.FileRight) (format : String → String) : IO Unit := do
   let h ← IO.FS.Handle.mk path .append
-  IO.setAccessRights path fileRights
+  IO.setAccessRights path rights
   h.lock
   try
-    h.putStr (formatBatchText sp.plan.who (← IO.FS.readFile path) xs)
+    h.putStr (format (← IO.FS.readFile path))
     h.flush
   finally h.unlock
 
+/-- Write one batch whole, under the file's lock; throws on any fault (the caller counts it). -/
+private def write (sp : Spool) (xs : List (Nat × TelemetryEvent.Kind)) : IO Unit :=
+  writeM
+    IO.ofExcept
+    (fun p => System.FilePath.pathExists p)
+    (fun d => IO.FS.createDirAll d)
+    (fun p r => IO.setAccessRights p r)
+    appendLocked
+    sp.plan xs
+
 /-- Report a transition: its events (`Mark.items`) are appended. Total: a failure is counted, never raised. -/
-def emitMark (sp : Spool) (m : Mark) : IO Unit := do
-  let xs := m.items sp.plan.who (← nowMs)
-  let a ← sp.acct.get
-  let ok ← (do (a.plan xs).forM (write sp); pure true) <|> pure false
-  sp.acct.set (a.settle xs ok)
+def emitMark (sp : Spool) (m : Mark) : IO Unit :=
+  emitMarkM
+    nowMs
+    sp.acct.get
+    sp.acct.set
+    (fun ys => (do write sp ys; pure true) <|> pure false)
+    sp.plan.who m
 
 /-- `emitMark` for a spool that may be off. -/
 def emit (sp : Option Spool) (m : Mark) : IO Unit := sp.forM (emitMark · m)

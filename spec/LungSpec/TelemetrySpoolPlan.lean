@@ -193,4 +193,192 @@ theorem journalReadOk_eq (bs : ByteArray) : journalReadOk bs = some (some bs) :=
 theorem journalMark_eq (model : String) (start : Nat) (file : Option (Option ByteArray)) :
     journalMark model start file = .journal model start file := rfl
 
+/-! ## Monadic orchestration (`open?`, `write`, `emitMark`) -/
+
+/-- Monadic orchestration for `open?`: returns `none` when telemetry is off, otherwise reads git/env/pid and builds `SpoolPlan`. -/
+def openPlanM {m : Type → Type} [Monad m]
+    (runGit : IO.Process.SpawnArgs → m (Option IO.Process.Output))
+    (getEnv : String → m (Option String))
+    (getPid : m UInt32)
+    (prof : Json) (id role : String) : m (Option SpoolPlan) := do
+  let some cfg := Cfg.ofProfile prof | pure none
+  let git ← (commitDir prof).mapM fun d => runGit (gitSpawnArgs d)
+  let image ← getEnv imageVar
+  let commit ← getEnv commitVar
+  let pid ← getPid
+  pure (some (mkSpoolPlan cfg prof id role pid image commit git))
+
+/-- Monadic orchestration for `open?`: builds the spool handle when `openPlanM` produces a `SpoolPlan`, otherwise `none`. -/
+def openM {m : Type → Type} [Monad m] {S : Type}
+    (runGit : IO.Process.SpawnArgs → m (Option IO.Process.Output))
+    (getEnv : String → m (Option String))
+    (getPid : m UInt32)
+    (mkSpool : SpoolPlan → m S)
+    (prof : Json) (id role : String) : m (Option S) := do
+  match ← openPlanM runGit getEnv getPid prof id role with
+  | some plan => some <$> mkSpool plan
+  | none => pure none
+
+/-- Monadic orchestration for `write`: validates path, ensures spool directory exists with `dirRights` when newly created, and appends formatted batch under `fileRights`. -/
+def writeM {m : Type → Type} [Monad m]
+    (ofExceptPath : Except IO.Error String → m String)
+    (pathExists : String → m Bool)
+    (createDirAll : String → m Unit)
+    (setRights : String → IO.FileRight → m Unit)
+    (appendLocked : String → IO.FileRight → (String → String) → m Unit)
+    (plan : SpoolPlan) (xs : List (Nat × TelemetryEvent.Kind)) : m Unit := do
+  let path ← ofExceptPath (pathOrErr plan.path)
+  let existed ← pathExists plan.cfg.dir
+  createDirAll plan.cfg.dir
+  unless existed do setRights plan.cfg.dir dirRights
+  appendLocked path fileRights (fun existing => formatBatchText plan.who existing xs)
+
+/-- Monadic orchestration for `emitMark`: stamps `Mark.items`, plans pending loss + batch, attempts write, and settles `Acct`. -/
+def emitMarkM {m : Type → Type} [Monad m]
+    (nowMs : m Nat)
+    (getAcct : m Acct)
+    (setAcct : Acct → m Unit)
+    (tryWriteBatch : List (Nat × TelemetryEvent.Kind) → m Bool)
+    (who : Who) (mk : Mark) : m Unit := do
+  let t ← nowMs
+  let xs := mk.items who t
+  let a ← getAcct
+  let ok ← match a.plan xs with
+    | some ys => tryWriteBatch ys
+    | none => pure true
+  setAcct (a.settle xs ok)
+
+theorem openPlanM_off {m : Type → Type} [Monad m]
+    (runGit : IO.Process.SpawnArgs → m (Option IO.Process.Output))
+    (getEnv : String → m (Option String))
+    (getPid : m UInt32)
+    (prof : Json) (id role : String) (h : Cfg.ofProfile prof = none) :
+    openPlanM runGit getEnv getPid prof id role = pure none := by
+  simp [openPlanM, h]
+
+theorem openM_off {m : Type → Type} [Monad m] [LawfulMonad m] {S : Type}
+    (runGit : IO.Process.SpawnArgs → m (Option IO.Process.Output))
+    (getEnv : String → m (Option String))
+    (getPid : m UInt32)
+    (mkSpool : SpoolPlan → m S)
+    (prof : Json) (id role : String) (h : Cfg.ofProfile prof = none) :
+    openM runGit getEnv getPid mkSpool prof id role = pure none := by
+  simp [openM, openPlanM_off, h]
+
+theorem openPlanM_on_no_commitDir {m : Type → Type} [Monad m] [LawfulMonad m]
+    (runGit : IO.Process.SpawnArgs → m (Option IO.Process.Output))
+    (prof : Json) (id role : String) (cfg : Cfg) (pid : UInt32) (img cmt : Option String)
+    (hcfg : Cfg.ofProfile prof = some cfg) (hdir : commitDir prof = none) :
+    openPlanM runGit (fun k => pure (if k = imageVar then img else cmt)) (pure pid) prof id role =
+      pure (some (mkSpoolPlan cfg prof id role pid img cmt none)) := by
+  have hne : commitVar ≠ imageVar := by decide
+  simp [openPlanM, hcfg, hdir, hne]
+
+example :
+    openM (m := Id) (fun _ => none) (fun _ => none) (7 : UInt32) (fun p => p) (Json.mkObj []) "r1" "worker" = none := rfl
+
+example :
+    let prof := Json.mkObj [("telemetry", Json.mkObj [("spool_dir", Json.str "/s"), ("tenant", Json.str "t0")])]
+    let out := openM (m := Id) (fun _ => none)
+      (fun k => if k = imageVar then some "img1" else some "c1")
+      (7 : UInt32) (fun p => p) prof "r1" "worker"
+    out.map (·.path) = some (some "/s/r1.jsonl") := by
+  simp [openM, openPlanM, Cfg.ofProfile, Json.getObjVal?, Json.mkObj, SMap.ofList, SMap.insert, SMap.insertEntry, SMap.empty, SMap.get?, SMap.lookup, commitDir, WorkSteps.repoPath, WorkSteps.strKey, mkSpoolPlan, openPlan, Cfg.file, pure, Except.pure]
+  decide +kernel
+
+theorem writeM_existed {m : Type → Type} [Monad m] [LawfulMonad m]
+    (ofExceptPath : Except IO.Error String → m String)
+    (pathExists : String → m Bool)
+    (createDirAll : String → m Unit)
+    (setRights : String → IO.FileRight → m Unit)
+    (appendLocked : String → IO.FileRight → (String → String) → m Unit)
+    (plan : SpoolPlan) (xs : List (Nat × TelemetryEvent.Kind)) (p : String)
+    (hp : plan.path = some p) (ho : ofExceptPath (.ok p) = pure p)
+    (he : pathExists plan.cfg.dir = pure true) :
+    writeM ofExceptPath pathExists createDirAll setRights appendLocked plan xs =
+      (do
+        createDirAll plan.cfg.dir
+        appendLocked p fileRights (fun existing => formatBatchText plan.who existing xs)) := by
+  simp [writeM, pathOrErr, hp, ho, he]
+
+theorem writeM_new_dir {m : Type → Type} [Monad m] [LawfulMonad m]
+    (ofExceptPath : Except IO.Error String → m String)
+    (pathExists : String → m Bool)
+    (createDirAll : String → m Unit)
+    (setRights : String → IO.FileRight → m Unit)
+    (appendLocked : String → IO.FileRight → (String → String) → m Unit)
+    (plan : SpoolPlan) (xs : List (Nat × TelemetryEvent.Kind)) (p : String)
+    (hp : plan.path = some p) (ho : ofExceptPath (.ok p) = pure p)
+    (he : pathExists plan.cfg.dir = pure false) :
+    writeM ofExceptPath pathExists createDirAll setRights appendLocked plan xs =
+      (do
+        createDirAll plan.cfg.dir
+        setRights plan.cfg.dir dirRights
+        appendLocked p fileRights (fun existing => formatBatchText plan.who existing xs)) := by
+  simp [writeM, pathOrErr, hp, ho, he]
+
+example :
+    let plan : SpoolPlan := ⟨⟨"/s", "t0"⟩, ⟨"t0", "r1", "r1", "h0-worker-7", "img", "c1"⟩, some "/s/r1.jsonl"⟩
+    let trace : List String := (writeM (m := StateM (List String))
+      (fun | .ok s => pure s | .error _ => pure "")
+      (fun _ => pure false)
+      (fun d => modify (· ++ [s!"mkdir:{d}"]))
+      (fun d _ => modify (· ++ [s!"chmod:{d}"]))
+      (fun p _ _ => modify (· ++ [s!"append:{p}"]))
+      plan []).run [] |>.2
+    trace = ["mkdir:/s", "chmod:/s", "append:/s/r1.jsonl"] := by
+  decide +kernel
+
+example :
+    let plan : SpoolPlan := ⟨⟨"/s", "t0"⟩, ⟨"t0", "r1", "r1", "h0-worker-7", "img", "c1"⟩, some "/s/r1.jsonl"⟩
+    let trace : List String := (writeM (m := StateM (List String))
+      (fun | .ok s => pure s | .error _ => pure "")
+      (fun _ => pure true)
+      (fun d => modify (· ++ [s!"mkdir:{d}"]))
+      (fun d _ => modify (· ++ [s!"chmod:{d}"]))
+      (fun p _ _ => modify (· ++ [s!"append:{p}"]))
+      plan []).run [] |>.2
+    trace = ["mkdir:/s", "append:/s/r1.jsonl"] := by
+  decide +kernel
+
+theorem emitMarkM_empty {m : Type → Type} [Monad m] [LawfulMonad m]
+    (nowMs : m Nat) (getAcct : m Acct) (setAcct : Acct → m Unit)
+    (tryWriteBatch : List (Nat × TelemetryEvent.Kind) → m Bool)
+    (who : Who) (mk : Mark) (t : Nat) (a : Acct)
+    (ht : nowMs = pure t) (ha : getAcct = pure a) (he : mk.items who t = []) :
+    emitMarkM nowMs getAcct setAcct tryWriteBatch who mk = setAcct a := by
+  simp [emitMarkM, ht, ha, he, Acct.plan, Acct.settle]
+
+theorem emitMarkM_nonempty {m : Type → Type} [Monad m] [LawfulMonad m]
+    (nowMs : m Nat) (getAcct : m Acct) (setAcct : Acct → m Unit)
+    (tryWriteBatch : List (Nat × TelemetryEvent.Kind) → m Bool)
+    (who : Who) (mk : Mark) (t : Nat) (a : Acct) (ok : Bool)
+    (ht : nowMs = pure t) (ha : getAcct = pure a) (hne : mk.items who t ≠ [])
+    (hw : tryWriteBatch (a.items (mk.items who t)) = pure ok) :
+    emitMarkM nowMs getAcct setAcct tryWriteBatch who mk = setAcct (a.settle (mk.items who t) ok) := by
+  have hplan : a.plan (mk.items who t) = some (a.items (mk.items who t)) := by
+    unfold Acct.plan
+    cases h : mk.items who t with
+    | nil => exact absurd h hne
+    | cons _ _ => rfl
+  simp [emitMarkM, ht, ha, hplan, hw]
+
+example :
+    let w : Who := ⟨"t0", "r1", "r1", "h0-worker-7", "img", "c1"⟩
+    let res := (emitMarkM (m := StateM Acct) (pure 100) get set (fun _ => pure true) w (.supervisor .beat)).run ⟨2, 5, 0⟩
+    res.2 = ⟨2, 5, 0⟩ := by
+  decide +kernel
+
+example :
+    let w : Who := ⟨"t0", "r1", "r1", "h0-worker-7", "img", "c1"⟩
+    let res := (emitMarkM (m := StateM Acct) (pure 100) get set (fun _ => pure false) w (.supervisor .renewed)).run ⟨2, 5, 0⟩
+    res.2.lost = 3 := by
+  decide +kernel
+
+example :
+    let w : Who := ⟨"t0", "r1", "r1", "h0-worker-7", "img", "c1"⟩
+    let res := (emitMarkM (m := StateM Acct) (pure 100) get set (fun _ => pure true) w (.supervisor .renewed)).run ⟨2, 5, 0⟩
+    res.2 = ⟨0, 6, 2⟩ := by
+  decide +kernel
+
 end LungSpec.TelemetrySpoolPlan
