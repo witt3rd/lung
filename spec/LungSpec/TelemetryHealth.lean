@@ -437,4 +437,87 @@ example : timeWindow none 100 = (0, 101) := rfl
 example : timeWindow (some 1) 100000 = (100001 - 86400, 100001) := by decide
 #guard splitLines "a\nb\n" == ["a", "b", ""]
 
+/-! ## Top-level `lung-telemetry` command dispatch -/
+
+/-- Subcommand selected by the first CLI argument of `lung-telemetry`. -/
+inductive Command where
+  | migrate
+  | health
+  | backup
+  | trace
+  | ship
+  deriving DecidableEq, BEq, Repr
+
+/-- Handlers for each `lung-telemetry` subcommand, so `impl/` dispatches without branching. -/
+structure CommandHandlers (α : Type) where
+  migrate : α
+  health : α
+  backup : α
+  trace : α
+  ship : α
+
+/-- Dispatch a `Command` to its handler. -/
+def Command.dispatch {α : Type} (h : CommandHandlers α) : Command → α
+  | .migrate => h.migrate
+  | .health => h.health
+  | .backup => h.backup
+  | .trace => h.trace
+  | .ship => h.ship
+
+/-- The handlers that rebuild the `Command` constructor. -/
+def CommandHandlers.id : CommandHandlers Command :=
+  ⟨.migrate, .health, .backup, .trace, .ship⟩
+
+theorem Command.dispatch_id (c : Command) : c.dispatch CommandHandlers.id = c := by
+  cases c <;> rfl
+
+/-- Dispatch `lung-telemetry` CLI arguments to a `Command`: `migrate`, `health`, `backup`, `trace`, else `ship`. -/
+def parseCommand : List String → Command
+  | "migrate" :: _ => .migrate
+  | "health" :: _ => .health
+  | "backup" :: _ => .backup
+  | "trace" :: _ => .trace
+  | _ => .ship
+
+/-- Parse `lung-telemetry` CLI arguments and dispatch directly to the matching handler. -/
+def dispatchCommand {α : Type} (h : CommandHandlers α) (args : List String) : α :=
+  (parseCommand args).dispatch h
+
+theorem dispatchCommand_migrate {α : Type} (h : CommandHandlers α) (r : List String) :
+    dispatchCommand h ("migrate" :: r) = h.migrate := rfl
+
+theorem dispatchCommand_health {α : Type} (h : CommandHandlers α) (r : List String) :
+    dispatchCommand h ("health" :: r) = h.health := rfl
+
+theorem dispatchCommand_backup {α : Type} (h : CommandHandlers α) (r : List String) :
+    dispatchCommand h ("backup" :: r) = h.backup := rfl
+
+theorem dispatchCommand_trace {α : Type} (h : CommandHandlers α) (r : List String) :
+    dispatchCommand h ("trace" :: r) = h.trace := rfl
+
+theorem dispatchCommand_ship {α : Type} (h : CommandHandlers α) (args : List String)
+    (hparse : parseCommand args = .ship) :
+    dispatchCommand h args = h.ship := by
+  simp [dispatchCommand, hparse, Command.dispatch]
+
+theorem parseCommand_nil : parseCommand [] = .ship := rfl
+theorem parseCommand_migrate (r : List String) : parseCommand ("migrate" :: r) = .migrate := rfl
+theorem parseCommand_health (r : List String) : parseCommand ("health" :: r) = .health := rfl
+theorem parseCommand_backup (r : List String) : parseCommand ("backup" :: r) = .backup := rfl
+theorem parseCommand_trace (r : List String) : parseCommand ("trace" :: r) = .trace := rfl
+
+theorem parseCommand_other (cmd : String) (r : List String)
+    (hm : cmd ≠ "migrate") (hh : cmd ≠ "health") (hb : cmd ≠ "backup") (ht : cmd ≠ "trace") :
+    parseCommand (cmd :: r) = .ship := by
+  simp [parseCommand, hm, hh, hb, ht]
+
+#guard parseCommand [] == .ship
+#guard parseCommand ["migrate", "--dry-run"] == .migrate
+#guard parseCommand ["health", "--human"] == .health
+#guard parseCommand ["backup"] == .backup
+#guard parseCommand ["trace", "run-1"] == .trace
+#guard parseCommand ["ship"] == .ship
+#guard parseCommand ["--unknown"] == .ship
+example : parseCommand ["other"] = .ship := by decide
+
 end LungSpec.TelemetryHealth
