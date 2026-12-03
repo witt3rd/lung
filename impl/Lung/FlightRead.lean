@@ -25,9 +25,9 @@ Thin I/O boundary over `Lung.httpRequest` (`substrate/http.c`) that queries type
 namespace Lung.FlightRead
 
 open LeanJson.Compat
-open LungSpec.TelemetryEvent (Event decode)
-open LungSpec.FlightRecord (FlightRecord PhaseSpan Gap Refusal reconstruct gaps dead phasesOf)
-open LungSpec.TelemetryShip (isEnvVarName isSafeIdent trimSlash pctEncode authHeadersOf)
+open LungSpec.TelemetryEvent (Event)
+open LungSpec.FlightRecord (FlightRecord PhaseSpan Gap Refusal ReadConfig reconstruct gaps dead phasesOf selectQuery queryUrl openReadM decodeRows)
+open LungSpec.TelemetryShip (authHeadersOf)
 
 /-- Transport seam (`method -> url -> headers -> ctype -> body -> timeoutMs -> IO String`)
 so offline conformance suites and live analytical-sink callers exercise the exact same boundary. -/
@@ -38,22 +38,10 @@ def httpTransport : Transport := fun method url headers ctype body timeoutMs =>
   Lung.httpRequest method url "" headers ctype body timeoutMs
 
 /-- Analytical-sink connection settings (all data, no hardcoded defaults or credentials). -/
-structure Config where
-  endpoint : String
-  database : String
-  user : String
-  passwordEnv : String
-  timeoutMs : UInt32 := 30000
-  deriving DecidableEq, Repr
+abbrev Config := ReadConfig
 
 /-- Typed refusals of `FlightRead` (never embeds any secret value). -/
-inductive ReadError where
-  | badConfig (key : String)
-  | unsetEnv (varName : String)
-  | transport (msg : String)
-  | badRow (rowIndex : Nat) (msg : String)
-  | refused (reason : Refusal)
-  deriving DecidableEq, Repr
+abbrev ReadError := LungSpec.FlightRecord.ReadError
 
 /-- Reconstructed run together with its phase spans and V1/V8 gap summary. -/
 structure Report where
@@ -73,27 +61,7 @@ def Report.ofRecord (r : FlightRecord) : Report :=
     complete := gs.isEmpty
     dead := LungSpec.FlightRecord.dead r.events }
 
-/-- SQL `SELECT` statement for one `(tenant, run)` in `JSONEachRow` format. -/
-def selectQuery (database : String) : String :=
-  s!"SELECT * FROM {database}.telemetry_events FINAL WHERE tenant = \{tenant:String} AND run = \{run:String} ORDER BY seq ASC FORMAT JSONEachRow"
 
-/-- Analytical-sink HTTP query URL with bound `tenant` and `run` query parameters. -/
-def queryUrl (cfg : Config) (tenant run : String) : String :=
-  s!"{trimSlash cfg.endpoint}/?database={pctEncode cfg.database}&param_tenant={pctEncode tenant}&param_run={pctEncode run}&query={pctEncode (selectQuery cfg.database)}"
-
-private def decodeRows (body : String) : Except ReadError (List Event) :=
-  let lines := (body.splitOn "\n").filter (· != "")
-  let rec go (idx : Nat) (ls : List String) (acc : List Event) : Except ReadError (List Event) :=
-    match ls with
-    | [] => .ok acc.reverse
-    | l :: rest =>
-      match Json.parse l with
-      | .error err => .error (.badRow idx err)
-      | .ok j =>
-        match decode j with
-        | .error r => .error (.badRow idx (reprStr r))
-        | .ok ev => go (idx + 1) rest (ev :: acc)
-  go 0 lines []
 
 /-- FlightRecord reader handle bound to `Config` and `Transport`. -/
 structure Handle where
@@ -141,17 +109,8 @@ def mkHandle (tr : Transport) (cfg : Config) (password : String) : Handle where
       pure (.error (.transport (toString e)))
 
 /-- Open a `FlightRead.Handle` over `tr`, validating `cfg` and resolving `cfg.passwordEnv` fail-closed. -/
-def openWith (tr : Transport) (cfg : Config) : IO (Except ReadError Handle) := do
-  if cfg.endpoint.isEmpty then return .error (.badConfig "endpoint")
-  if !isSafeIdent cfg.database then return .error (.badConfig "database")
-  if cfg.user.isEmpty then return .error (.badConfig "user")
-  if !isEnvVarName cfg.passwordEnv then return .error (.badConfig "passwordEnv")
-  if cfg.timeoutMs == 0 then return .error (.badConfig "timeoutMs")
-  match ← IO.getEnv cfg.passwordEnv with
-  | none => pure (.error (.unsetEnv cfg.passwordEnv))
-  | some pw =>
-    if pw.isEmpty then pure (.error (.unsetEnv cfg.passwordEnv))
-    else pure (.ok (mkHandle tr cfg pw))
+def openWith (tr : Transport) (cfg : Config) : IO (Except ReadError Handle) :=
+  openReadM (fun k => (IO.getEnv k : IO (Option String))) (mkHandle tr) cfg
 
 /-- Open a `FlightRead.Handle` over the real HTTP/TLS substrate (`Lung.httpRequest`). -/
 def open? (cfg : Config) : IO (Except ReadError Handle) :=

@@ -887,5 +887,208 @@ example : refusalMessage .noEvents ≠ refusalMessage .mixedRuns := by decide
 #guard renderTraceHuman "t0" "r0" ⟨1, [], [], true, false⟩ .unconfigured ==
     "run r0 (tenant=t0): complete, events=1, evidence=unconfigured\n  gaps: none"
 
+
+
+/-! ## FlightRead query, config validation, and JSONEachRow decoding -/
+
+/-- Upper-case environment variable identifier (`[A-Z][A-Z0-9_]*`), never a raw secret value. -/
+def isEnvVarName (s : String) : Bool :=
+  match s.toList with
+  | [] => false
+  | c :: cs => c.isUpper && cs.all fun x => x.isUpper || x.isDigit || x == '_'
+
+/-- Safe SQL/URL identifier (`[A-Za-z_][A-Za-z0-9_]*`) for database names. -/
+def isSafeIdent (s : String) : Bool :=
+  match s.toList with
+  | [] => false
+  | c :: cs => (c.isAlpha || c == '_') && cs.all fun x => x.isAlpha || x.isDigit || x == '_'
+
+/-- Strip a single trailing `/` from an endpoint URL. -/
+def trimSlash (s : String) : String :=
+  match s.toList.reverse with
+  | '/' :: rest => String.ofList rest.reverse
+  | _ => s
+
+private def hexDigit (n : Nat) : Char :=
+  if n < 10 then Char.ofNat ('0'.toNat + n) else Char.ofNat ('A'.toNat + (n - 10))
+
+/-- Percent-encode a query parameter value (UTF-8 bytes, keeping unreserved + `:` literal). -/
+def pctEncode (s : String) : String :=
+  String.join (s.toUTF8.toList.map fun b =>
+    let n := b.toNat
+    let ch := Char.ofNat n
+    if ch.isAlpha || ch.isDigit || ch == '-' || ch == '_' || ch == '.' || ch == ':' then String.singleton ch
+    else String.ofList ['%', hexDigit (n / 16), hexDigit (n % 16)])
+
+/-- Analytical-sink connection settings (all data, no hardcoded defaults or credentials). -/
+structure ReadConfig where
+  endpoint : String
+  database : String
+  user : String
+  passwordEnv : String
+  timeoutMs : UInt32 := 30000
+  deriving DecidableEq, Repr
+
+/-- Typed refusals of `FlightRead` (never embeds any secret value). -/
+inductive ReadError where
+  | badConfig (key : String)
+  | unsetEnv (varName : String)
+  | transport (msg : String)
+  | badRow (rowIndex : Nat) (msg : String)
+  | refused (reason : Refusal)
+  deriving DecidableEq, Repr
+
+/-- SQL `SELECT` statement for one `(tenant, run)` in `JSONEachRow` format. -/
+def selectQuery (database : String) : String :=
+  s!"SELECT * FROM {database}.telemetry_events FINAL WHERE tenant = \{tenant:String} AND run = \{run:String} ORDER BY seq ASC FORMAT JSONEachRow"
+
+/-- Analytical-sink HTTP query URL with bound `tenant` and `run` query parameters. -/
+def queryUrl (cfg : ReadConfig) (tenant run : String) : String :=
+  s!"{trimSlash cfg.endpoint}/?database={pctEncode cfg.database}&param_tenant={pctEncode tenant}&param_run={pctEncode run}&query={pctEncode (selectQuery cfg.database)}"
+
+/-- Validate `ReadConfig` fail-closed without touching I/O. -/
+def validateReadConfig (cfg : ReadConfig) : Except ReadError Unit :=
+  if cfg.endpoint.isEmpty then .error (.badConfig "endpoint")
+  else if !isSafeIdent cfg.database then .error (.badConfig "database")
+  else if cfg.user.isEmpty then .error (.badConfig "user")
+  else if !isEnvVarName cfg.passwordEnv then .error (.badConfig "passwordEnv")
+  else if cfg.timeoutMs == 0 then .error (.badConfig "timeoutMs")
+  else .ok ()
+
+/-- Resolve a credential from an optional environment variable value: never embeds the secret value in a refusal. -/
+def resolveReadCred (varName : String) (val : Option String) : Except ReadError String :=
+  match val with
+  | some s => if s.isEmpty then .error (.unsetEnv varName) else .ok s
+  | none => .error (.unsetEnv varName)
+
+/-- Open a `FlightRead` handle over an abstract monad `m`, validating `cfg` and resolving `cfg.passwordEnv` fail-closed. -/
+def openReadM {m : Type → Type} [Monad m] {H : Type}
+    (getEnv : String → m (Option String))
+    (mk : ReadConfig → String → H)
+    (cfg : ReadConfig) : m (Except ReadError H) := do
+  match validateReadConfig cfg with
+  | .error e => pure (.error e)
+  | .ok () =>
+    match resolveReadCred cfg.passwordEnv (← getEnv cfg.passwordEnv) with
+    | .error e => pure (.error e)
+    | .ok pw => pure (.ok (mk cfg pw))
+
+/-- Decode non-empty `JSONEachRow` lines sequentially, failing closed with `ReadError.badRow` on the first invalid line. -/
+def decodeRowsGo (idx : Nat) (ls : List String) (acc : List Event) : Except ReadError (List Event) :=
+  match ls with
+  | [] => .ok acc.reverse
+  | l :: rest =>
+    match Json.parse l with
+    | .error err => .error (.badRow idx err)
+    | .ok j =>
+      match TelemetryEvent.decode j with
+      | .error r => .error (.badRow idx (reprStr r))
+      | .ok ev => decodeRowsGo (idx + 1) rest (ev :: acc)
+
+/-- Decode a `JSONEachRow` response body into typed `TelemetryEvent.Event` rows. -/
+def decodeRows (body : String) : Except ReadError (List Event) :=
+  decodeRowsGo 0 ((body.splitOn "\n").filter (· != "")) []
+
+/-! ### FlightRead theorems and non-vacuity witnesses -/
+
+theorem selectQuery_eq (db : String) :
+    selectQuery db =
+      "SELECT * FROM " ++ db ++ ".telemetry_events FINAL WHERE tenant = {tenant:String} AND run = {run:String} ORDER BY seq ASC FORMAT JSONEachRow" :=
+  rfl
+
+theorem queryUrl_eq (cfg : ReadConfig) (tenant run : String) :
+    queryUrl cfg tenant run =
+      trimSlash cfg.endpoint ++ "/?database=" ++ pctEncode cfg.database ++
+        "&param_tenant=" ++ pctEncode tenant ++
+        "&param_run=" ++ pctEncode run ++
+        "&query=" ++ pctEncode (selectQuery cfg.database) :=
+  rfl
+
+theorem validateReadConfig_ok (cfg : ReadConfig) :
+    validateReadConfig cfg = .ok () ↔
+      cfg.endpoint.isEmpty = false ∧
+      isSafeIdent cfg.database = true ∧
+      cfg.user.isEmpty = false ∧
+      isEnvVarName cfg.passwordEnv = true ∧
+      cfg.timeoutMs ≠ 0 := by
+  unfold validateReadConfig
+  by_cases h1 : cfg.endpoint.isEmpty = true
+  · simp [h1]
+  · have h1' : cfg.endpoint.isEmpty = false := Bool.eq_false_iff.mpr h1
+    simp only [h1', Bool.false_eq_true, ↓reduceIte, true_and]
+    by_cases h2 : isSafeIdent cfg.database = true
+    · simp only [h2, Bool.not_true, Bool.false_eq_true, ↓reduceIte, true_and]
+      by_cases h3 : cfg.user.isEmpty = true
+      · simp [h3]
+      · have h3' : cfg.user.isEmpty = false := Bool.eq_false_iff.mpr h3
+        simp only [h3', Bool.false_eq_true, ↓reduceIte, true_and]
+        by_cases h4 : isEnvVarName cfg.passwordEnv = true
+        · simp only [h4, Bool.not_true, Bool.false_eq_true, ↓reduceIte, true_and]
+          by_cases h5 : (cfg.timeoutMs == 0) = true
+          · have h5' : cfg.timeoutMs = 0 := beq_iff_eq.mp h5
+            simp [h5']
+          · have h5' : (cfg.timeoutMs == 0) = false := Bool.eq_false_iff.mpr h5
+            have h5'' : cfg.timeoutMs ≠ 0 := by intro heq; rw [heq] at h5'; simp at h5'
+            simp [h5', h5'']
+        · have h4' : isEnvVarName cfg.passwordEnv = false := Bool.eq_false_iff.mpr h4
+          simp [h4']
+    · have h2' : isSafeIdent cfg.database = false := Bool.eq_false_iff.mpr h2
+      simp [h2']
+
+theorem resolveReadCred_no_secret (varName : String) (val : Option String) (r : ReadError)
+    (h : resolveReadCred varName val = .error r) : r = .unsetEnv varName := by
+  unfold resolveReadCred at h
+  cases val with
+  | none => injection h with h'; exact h'.symm
+  | some s =>
+    by_cases hs : s.isEmpty = true
+    · simp [hs] at h; exact h.symm
+    · simp [hs] at h
+
+theorem openReadM_bad_config {m : Type → Type} [Monad m] {H : Type}
+    (getEnv : String → m (Option String)) (mk : ReadConfig → String → H)
+    (cfg : ReadConfig) (e : ReadError) (h : validateReadConfig cfg = .error e) :
+    openReadM getEnv mk cfg = pure (.error e) := by
+  simp [openReadM, h]
+
+theorem openReadM_unset_env {m : Type → Type} [Monad m] [LawfulMonad m] {H : Type}
+    (mk : ReadConfig → String → H) (cfg : ReadConfig)
+    (h : validateReadConfig cfg = .ok ()) :
+    openReadM (m := m) (fun _ => pure none) mk cfg = pure (.error (.unsetEnv cfg.passwordEnv)) := by
+  simp [openReadM, h, resolveReadCred]
+
+theorem decodeRows_of_lines_nil (body : String) (h : (body.splitOn "\n").filter (· != "") = []) :
+    decodeRows body = .ok [] := by
+  simp [decodeRows, h, decodeRowsGo]
+
+theorem decodeRowsGo_nil (idx : Nat) (acc : List Event) :
+    decodeRowsGo idx [] acc = .ok acc.reverse := rfl
+
+theorem decodeRowsGo_bad_json (idx : Nat) (l : String) (rest : List String) (acc : List Event) (err : String)
+    (h : Json.parse l = .error err) :
+    decodeRowsGo idx (l :: rest) acc = .error (.badRow idx err) := by
+  simp [decodeRowsGo, h]
+
+theorem decodeRowsGo_ok_cons (idx : Nat) (l : String) (rest : List String) (acc : List Event)
+    (j : Json) (ev : Event) (hj : Json.parse l = .ok j) (hd : TelemetryEvent.decode j = .ok ev) :
+    decodeRowsGo idx (l :: rest) acc = decodeRowsGo (idx + 1) rest (ev :: acc) := by
+  simp [decodeRowsGo, hj, hd]
+
+-- Non-vacuity witnesses
+private def sampleReadCfg : ReadConfig :=
+  { endpoint := "http://127.0.0.1:8123/", database := "lung_tel", user := "lung_reader", passwordEnv := "LUNG_KEY", timeoutMs := 5000 }
+
+#guard (match validateReadConfig sampleReadCfg with | .ok () => true | .error _ => false) == true
+#guard (match validateReadConfig { sampleReadCfg with database := "bad-db!" } with | .error (.badConfig "database") => true | _ => false) == true
+#guard (match validateReadConfig { sampleReadCfg with passwordEnv := "not_upper!" } with | .error (.badConfig "passwordEnv") => true | _ => false) == true
+#guard (queryUrl sampleReadCfg "t0" "r0").startsWith "http://127.0.0.1:8123/?database=lung_tel&param_tenant=t0&param_run=r0&query=SELECT%20" == true
+example : resolveReadCred "LUNG_KEY" none = .error (.unsetEnv "LUNG_KEY") := rfl
+example : resolveReadCred "LUNG_KEY" (some "") = .error (.unsetEnv "LUNG_KEY") := rfl
+example : resolveReadCred "LUNG_KEY" (some "secret") = .ok "secret" := rfl
+example : openReadM (m := Id) (fun _ => none) (fun c pw => (c, pw)) sampleReadCfg = .error (.unsetEnv "LUNG_KEY") := rfl
+example : openReadM (m := Id) (fun _ => some "pw") (fun c pw => (c, pw)) { sampleReadCfg with endpoint := "" } = .error (.badConfig "endpoint") := rfl
+#guard (match decodeRows ((ev 1 100 .enqueued).line ++ "\n") with | .ok [e] => e == ev 1 100 .enqueued | _ => false) == true
+#guard (match decodeRows "{not-json}\n" with | .error (.badRow 0 _) => true | _ => false) == true
+
 end LungSpec.FlightRecord
 
