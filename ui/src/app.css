@@ -313,6 +313,7 @@ th {
   white-space: nowrap;
 }
 .badge.running { color: var(--lung-status-running); border-color: var(--lung-status-running); background: var(--lung-status-running-bg); }
+.badge.queued { color: var(--lung-status-queued); border-color: var(--lung-status-queued); background: var(--lung-status-queued-bg); }
 .badge.blocked { color: var(--lung-status-blocked); border-color: var(--lung-status-blocked); background: var(--lung-status-blocked-bg); }
 .badge.warn { color: var(--lung-status-warn); border-color: var(--lung-status-warn); background: var(--lung-status-warn-bg); }
 .badge.ready { color: var(--lung-status-ok); border-color: var(--lung-status-ok); background: var(--lung-status-ok-bg); }

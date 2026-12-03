@@ -54,7 +54,7 @@ export function formatCompletionSummary(split: ItemsCompletionSplit | null | und
   return `${done} done · ${running} running · ${left} left${blockedPart} (${pct}%)`;
 }
 
-export type NextStepBadgeTone = "insight" | "running" | "cost" | "progress" | "";
+export type NextStepBadgeTone = "insight" | "running" | "queued" | "cost" | "progress" | "failure" | "";
 
 export interface NextStepBadge {
   label: string;
@@ -69,7 +69,7 @@ export function nextStepBadge(nextStep: string | null | undefined): NextStepBadg
     case "plan_items":
       return { label: "Needs plan", tone: "insight" };
     case "dispatch_ready":
-      return { label: "Queued", tone: "running" };
+      return { label: "Queued", tone: "queued" };
     case "verify_outcome":
       return { label: "In flight", tone: "running" };
     case "wait_for_ask":
@@ -101,11 +101,11 @@ export function initiativeBadge(
   if (st === "proposed") return { label: "Proposed", tone: "insight" };
   if ((split?.running ?? 0) > 0) return { label: "Running", tone: "running" };
   if ((split?.remaining ?? 0) === 0 && (split?.blocked ?? 0) > 0) {
-    return { label: "Blocked", tone: "cost" };
+    return { label: "Blocked", tone: "failure" };
   }
   const nb = nextStepBadge(nextStep);
   if (nb) return nb;
-  if (st === "blocked") return { label: "Blocked", tone: "cost" };
+  if (st === "blocked") return { label: "Blocked", tone: "failure" };
   if (st === "waiting_decision") return { label: "Needs decision", tone: "cost" };
   return { label: "Active", tone: "running" };
 }
