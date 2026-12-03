@@ -5,9 +5,9 @@ import LungSpec.Gateway
 
 Thin I/O boundary over `LungSpec.Gateway` (decision 0038) for inbound channel message
 deduplication and outbound reply routing:
-* **JSON codecs (`decodeKey`, `encodeKey`, `decodeInbound`, `parseInbound`, `encodeOutbound`)**:
-  parses inbound channel payloads and encodes deduplication keys and outbound messages, failing
-  closed on malformed JSON, missing fields, wrong types, or empty required identifiers.
+* **Proved JSON codecs & error formatters**: delegates `decodeKey`, `encodeKey`, `decodeInbound`,
+  `parseInbound`, `encodeOutbound`, `CodecError.message`, and `refusalMessage` to
+  `LungSpec.Gateway`.
 * **Seen-key persistence (`SeenStore`, `memSeenStore`, `fileSeenStore`)**: injectable seam for
   storing already-ingested `LungSpec.Gateway.Key` values; missing store file starts empty, corrupt
   store JSON fails closed.
@@ -40,79 +40,23 @@ inductive Error where
   | senderFailed (channel : String) (msg : String)
   deriving DecidableEq, Repr
 
-/-- Human-readable message for `LungSpec.Addressing.Refusal`. -/
-def refusalMessage : Refusal → String
-  | .notObject => "address payload is not a JSON object"
-  | .wrongType field => s!"wrong type for address field: {field}"
-  | .profileWithTo => "cannot specify both `profile` and `to`"
-  | .unknownIdentity id => s!"unknown identity: {id}"
+/-- Map `LungSpec.Gateway.CodecError` to `Lung.GatewayPort.Error`. -/
+def Error.ofCodecError : CodecError → Error
+  | .jsonParse msg => .jsonParse msg
+  | .missing field => .missing field
+  | .wrongType field => .wrongType field
+  | .emptyField field => .emptyField field
 
 /-- Human-readable message for `Lung.GatewayPort.Error`. -/
 def Error.message : Error → String
   | .io msg => s!"io error: {msg}"
-  | .jsonParse msg => s!"json parse error: {msg}"
-  | .missing field => s!"missing required field: {field}"
-  | .wrongType field => s!"wrong type for field: {field}"
-  | .emptyField field => s!"empty value for required field: {field}"
-  | .addressRefusal r => refusalMessage r
+  | .jsonParse msg => (CodecError.jsonParse msg).message
+  | .missing field => (CodecError.missing field).message
+  | .wrongType field => (CodecError.wrongType field).message
+  | .emptyField field => (CodecError.emptyField field).message
+  | .addressRefusal r => LungSpec.Gateway.refusalMessage r
   | .senderFailed ch msg => s!"outbound send failed on channel `{ch}`: {msg}"
 
-private def requireNonEmpty (field raw : String) : Except Error String :=
-  let s := raw.trimAscii.toString
-  if s.isEmpty then .error (.emptyField field) else .ok s
-
-private def reqString (j : Json) (field : String) : Except Error String :=
-  match j.getObjVal? field with
-  | .error _ => .error (.missing field)
-  | .ok v =>
-    match v.getStr? with
-    | .ok s => .ok s
-    | .error _ => .error (.wrongType field)
-
-private def optNonEmptyString (j : Json) (field : String) : Except Error (Option String) :=
-  match j.getObjVal? field with
-  | .error _ => .ok none
-  | .ok .null => .ok none
-  | .ok v =>
-    match v.getStr? with
-    | .error _ => .error (.wrongType field)
-    | .ok s =>
-      let trimmed := s.trimAscii.toString
-      if trimmed.isEmpty then .error (.emptyField field) else .ok (some trimmed)
-
-/-- Encode a `LungSpec.Gateway.Key` as JSON. -/
-def encodeKey (k : Key) : Json :=
-  Json.mkObj [("channel", Json.str k.channel), ("external_id", Json.str k.externalId)]
-
-/-- Decode a `LungSpec.Gateway.Key` from JSON (`{"channel", "external_id"}`). -/
-def decodeKey (j : Json) : Except Error Key := do
-  let ch ← requireNonEmpty "channel" (← reqString j "channel")
-  let eid ← requireNonEmpty "external_id" (← reqString j "external_id")
-  pure ⟨ch, eid⟩
-
-/-- Decode a `LungSpec.Gateway.Inbound` message from JSON. -/
-def decodeInbound (j : Json) : Except Error Inbound := do
-  let channel ← requireNonEmpty "channel" (← reqString j "channel")
-  let externalId ← requireNonEmpty "external_id" (← reqString j "external_id")
-  let sender ← requireNonEmpty "sender" (← reqString j "sender")
-  let text ← reqString j "text"
-  let to ← optNonEmptyString j "to"
-  pure { channel, externalId, sender, text, to }
-
-/-- Parse and decode a `LungSpec.Gateway.Inbound` message from raw JSON text. -/
-def parseInbound (raw : String) : Except Error Inbound := do
-  let j ← match Json.parse raw with
-    | .ok j => .ok j
-    | .error e => .error (.jsonParse e)
-  decodeInbound j
-
-/-- Encode a `LungSpec.Gateway.Outbound` message as JSON. -/
-def encodeOutbound (o : Outbound) : Json :=
-  Json.mkObj [
-    ("channel", Json.str o.channel),
-    ("to_identity", Json.str o.toIdentity),
-    ("text", Json.str o.text)
-  ]
 
 /-- Injectable persistence seam for deduplication keys already ingested. -/
 structure SeenStore where
@@ -142,7 +86,7 @@ def fileSeenStore (path : System.FilePath) : SeenStore where
       | .ok j =>
         match j.getArr? with
         | .error _ => pure (.error (.wrongType "seen_keys"))
-        | .ok arr => pure (arr.toList.mapM decodeKey)
+        | .ok arr => pure (arr.toList.mapM (fun item => (decodeKey item).mapError Error.ofCodecError))
   save keys := do
     let payload := (Json.arr (keys.map encodeKey).toArray).compress
     try
@@ -187,7 +131,7 @@ def ingestWith (store : SeenStore) (sink : InboundSink) (m : Inbound) :
 def ingestJsonWith (store : SeenStore) (sink : InboundSink) (raw : String) :
     IO (Except Error IngestOutcome) := do
   match parseInbound raw with
-  | .error e => pure (.error e)
+  | .error e => pure (.error (Error.ofCodecError e))
   | .ok m => ingestWith store sink m
 
 /-- Route an item's outcome through `LungSpec.Gateway.outbound` and send it if a target channel exists. -/
