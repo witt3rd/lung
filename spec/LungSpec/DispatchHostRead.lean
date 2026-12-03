@@ -204,6 +204,33 @@ def rawOf (p : Paths) (slice : Option SliceText) (sysCpu sysMem meminfo dfOut : 
 def guardFromReadings (p : Paths) (slice : Option SliceText) (sysCpu sysMem meminfo dfOut : Option String) (off : Bool) : Local :=
   guardOf (rawOf p slice sysCpu sysMem meminfo dfOut off)
 
+/-- Read the three cgroup files under a pool slice directory `sl` through the file-reading port. -/
+def readSliceM {m : Type → Type} [Monad m]
+    (readFile : System.FilePath → m (Option String))
+    (sl : String) : m SliceText := do
+  let sp := slicePaths sl
+  let cpuPressure ← readFile sp.cpuPressure
+  let memoryCurrent ← readFile sp.memoryCurrent
+  let memoryMax ← readFile sp.memoryMax
+  pure { cpuPressure, memoryCurrent, memoryMax }
+
+/-- Orchestrate all host readings for `Pool.ready` through pure effect ports: optional cgroup slice files,
+machine PSI files, `/proc/meminfo`, `df` output, and off-switch directory listing. -/
+def readLocalM {m : Type → Type} [Monad m]
+    (readFile : System.FilePath → m (Option String))
+    (readDirNames : String → m (List String))
+    (runDf : String → m (Option String))
+    (p : Paths) : m Local := do
+  let slice ← p.cgroupSlice.mapM (readSliceM readFile)
+  let pp := procPaths p.procPressure
+  let (offDir, offFile) := offSwitchParts p.offSwitch
+  let sysCpu ← readFile pp.cpu
+  let sysMem ← readFile pp.memory
+  let meminfo ← readFile p.meminfo
+  let dfOut ← runDf p.diskDir
+  let entries ← readDirNames offDir
+  pure (guardFromReadings p slice sysCpu sysMem meminfo dfOut (hasEntry entries offFile))
+
 
 /-- With no `claim_reserve_gb` the guard's input is `localOf`, field for field. -/
 theorem guardOf_absent (r : Raw) (h : r.reserveGb = none) : guardOf r = localOf r := by
@@ -487,5 +514,58 @@ example : dfOutputOf 1 "err" = none := dfOutputOf_nonzero 1 "err" (by decide)
 example : hasEntry ["a", "pool.off"] "pool.off" = true ∧ hasEntry ["a"] "pool.off" = false := by decide
 example : guardFromReadings { cgroupSlice := none, offSwitch := "off", diskDir := ".", now := 7 } none none none none none false =
     localOf rawNone := rfl
+
+/-- With a constant file reader, `readSliceM` returns that value for all three cgroup files. -/
+theorem readSliceM_const {m : Type → Type} [Monad m] [LawfulMonad m]
+    (v : Option String) (sl : String) :
+    readSliceM (m := m) (fun _ => pure v) sl = pure { cpuPressure := v, memoryCurrent := v, memoryMax := v } := by
+  simp [readSliceM]
+
+/-- Outside the pool's slice (`cgroupSlice = none`), `readLocalM` skips slice reading and passes `none` to `guardFromReadings`. -/
+theorem readLocalM_noSlice {m : Type → Type} [Monad m] [LawfulMonad m]
+    (readFile : System.FilePath → m (Option String))
+    (readDirNames : String → m (List String))
+    (runDf : String → m (Option String))
+    (p : Paths) (h : p.cgroupSlice = none) :
+    readLocalM readFile readDirNames runDf p = (do
+      let pp := procPaths p.procPressure
+      let (offDir, offFile) := offSwitchParts p.offSwitch
+      let sysCpu ← readFile pp.cpu
+      let sysMem ← readFile pp.memory
+      let meminfo ← readFile p.meminfo
+      let dfOut ← runDf p.diskDir
+      let entries ← readDirNames offDir
+      pure (guardFromReadings p none sysCpu sysMem meminfo dfOut (hasEntry entries offFile))) := by
+  simp [readLocalM, h]
+
+/-- When every file, `df`, and directory listing is unreadable (and no `claim_reserve_gb`), `readLocalM` produces all-zero readings with `off = false` and `now = p.now`, whether inside or outside a slice. -/
+theorem readLocalM_unreadable {m : Type → Type} [Monad m] [LawfulMonad m]
+    (p : Paths) (hres : p.reserveGb = none) :
+    readLocalM (m := m) (fun _ => pure none) (fun _ => pure []) (fun _ => pure none) p =
+      pure { now := p.now, off := false, cpuPressure := 0, memUsedPermille := 0,
+             diskFreeGb := 0, memFreeGb := 0, sysCpuPressure := 0, sysMemPressure := 0 } := by
+  cases hs : p.cgroupSlice with
+  | none =>
+    simp [readLocalM, hs, hasEntry_nil, guardFromReadings, guardOf_absent, rawOf, hres,
+      localOf, pressureLine_empty, memAvailableGb_empty, dfGb_empty]
+  | some sl =>
+    simp [readLocalM, hs, readSliceM_const, hasEntry_nil, guardFromReadings, guardOf_absent, rawOf, hres,
+      localOf, pressureOf, pressureLine_empty, memAvailableGb_empty, dfGb_empty, natOf_none, permille_none]
+
+/-- When the off-switch filename is present in the directory listing (and all other inputs are unreadable), `readLocalM` returns `off = true`. -/
+theorem readLocalM_off_present {m : Type → Type} [Monad m] [LawfulMonad m]
+    (p : Paths) (h : p.cgroupSlice = none) :
+    readLocalM (m := m) (fun _ => pure none) (fun _ => pure [(offSwitchParts p.offSwitch).2]) (fun _ => pure none) p =
+      pure (guardFromReadings p none none none none none true) := by
+  have hhas : hasEntry [(offSwitchParts p.offSwitch).2] (offSwitchParts p.offSwitch).2 = true := by
+    simp [hasEntry]
+  simp [readLocalM, h, hhas]
+
+/-- Concrete witness for `readLocalM` under `Id` with all-unreadable inputs. -/
+example : readLocalM (m := Id) (fun _ => none) (fun _ => []) (fun _ => none)
+    { cgroupSlice := none, offSwitch := "/var/run/pool.off", diskDir := ".", now := 7 } =
+    { now := 7, off := false, cpuPressure := 0, memUsedPermille := 0,
+      diskFreeGb := 0, memFreeGb := 0, sysCpuPressure := 0, sysMemPressure := 0 } := by
+  exact readLocalM_unreadable (m := Id) { cgroupSlice := none, offSwitch := "/var/run/pool.off", diskDir := ".", now := 7 } rfl
 
 end LungSpec.DispatchHostRead

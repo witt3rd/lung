@@ -43,19 +43,8 @@ def dfOut (dir : String) : IO (Option String) :=
     pure (dfOutputOf out.exitCode out.stdout)
   catch _ => pure none
 
-/-- The file's existence in its directory: its exact name among the directory's entries (the shell's `[ -e FILE ]`; an entry is what exists, symlinks included, as `-e` follows them). -/
-def existsIn (dir : String) (file : String) : IO Bool :=
-  listing dir |>.map (hasEntry · file)
-
-/-- THE PORT: this host's own facts as `Pool.ready` reads them. It reads the files and hands their text to `LungSpec.DispatchHostRead.guardFromReadings`, which decides every figure. The slice's files are read only when the caller
-named the slice: `none` (a manual run outside it) hands over no slice, and choosing the slice is the caller's decision, not this reader's. -/
-def readLocal (p : Paths) : IO Local := do
-  let slice ← p.cgroupSlice.mapM fun sl => do
-    let sp := slicePaths sl
-    pure { cpuPressure := ← readIf sp.cpuPressure, memoryCurrent := ← readIf sp.memoryCurrent, memoryMax := ← readIf sp.memoryMax : SliceText }
-  -- the MACHINE's pressure stall (the kernel's PSI for the whole box), which an idle slice cannot feel. A kernel without PSI has no file: `none`, which reads 0.
-  let pp := procPaths p.procPressure
-  let (offDir, offFile) := offSwitchParts p.offSwitch
-  pure (guardFromReadings p slice (← readIf pp.cpu) (← readIf pp.memory) (← readIf p.meminfo) (← dfOut p.diskDir) (← existsIn offDir offFile))
+/-- THE PORT: this host's own facts as `Pool.ready` reads them. It delegates orchestration to `LungSpec.DispatchHostRead.readLocalM` over `readIf`, `listing`, and `dfOut`. -/
+def readLocal (p : Paths) : IO Local :=
+  readLocalM readIf (fun d => listing d) dfOut p
 
 end Lung.DispatchHost
