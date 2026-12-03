@@ -1,4 +1,5 @@
 import LeanJson.Compat
+import LungSpec.JsonRead
 
 /-! # LungSpec.CloudProbe: S0 read-only cloud provisioning probes (I-15 S0, **unwired**)
 
@@ -263,7 +264,132 @@ structure CloudProbePort (m : Type → Type) where
   probeTarget : CloudProbeConfig → ProbeTarget → m (Except ProbeRefusal ProbeResult)
   probeAll    : CloudProbeConfig → m (Except ProbeRefusal ProbeSummary)
 
+/-! ## Human-Readable Renderers -/
+
+/-- Render a `ProbeRefusal` as a human-readable operator message. -/
+def ProbeRefusal.message : ProbeRefusal → String
+  | .emptyField target field =>
+    "invalid " ++ target.toString ++ " config: empty field '" ++ field ++ "'"
+  | .inlineSecretForbidden target field =>
+    "refused " ++ target.toString ++ " config: inline secret forbidden in '" ++ field ++ "' (must be a secret reference)"
+  | .invalidEndpoint target detail =>
+    "invalid " ++ target.toString ++ " endpoint: " ++ detail
+  | .invalidSslMode mode =>
+    "invalid postgres ssl_mode '" ++ mode ++ "' (must be require, verify-ca, or verify-full)"
+  | .probeExecutionError target detail =>
+    target.toString ++ " probe error: " ++ detail
+
+/-- Render a `ProbeStatus` as a human-readable status label. -/
+def ProbeStatus.label : ProbeStatus → String
+  | .ok             => "ok"
+  | .failed reason  => "failed (" ++ reason ++ ")"
+  | .skipped reason => "skipped (" ++ reason ++ ")"
+
 /-! ## JSON Codecs -/
+
+/-- Encode a `PostgresProbeConfig` as JSON. -/
+def PostgresProbeConfig.toJson (c : PostgresProbeConfig) : Json :=
+  Json.mkObj
+    [ ("dsn_ref", Json.str c.dsnRef)
+    , ("ssl_mode", Json.str c.sslMode)
+    , ("require_pgmq", Json.bool c.requirePgmq) ]
+
+/-- Encode a `ClickHouseProbeConfig` as JSON. -/
+def ClickHouseProbeConfig.toJson (c : ClickHouseProbeConfig) : Json :=
+  Json.mkObj
+    [ ("endpoint", Json.str c.endpoint)
+    , ("user", Json.str c.user)
+    , ("secret_ref", Json.str c.secretRef)
+    , ("database", Json.str c.database) ]
+
+/-- Encode an `R2ProbeConfig` as JSON. -/
+def R2ProbeConfig.toJson (c : R2ProbeConfig) : Json :=
+  Json.mkObj
+    [ ("endpoint", Json.str c.endpoint)
+    , ("bucket", Json.str c.bucket)
+    , ("access_key_ref", Json.str c.accessKeyRef)
+    , ("secret_key_ref", Json.str c.secretKeyRef) ]
+
+/-- Encode an `OpenRouterProbeConfig` as JSON. -/
+def OpenRouterProbeConfig.toJson (c : OpenRouterProbeConfig) : Json :=
+  Json.mkObj
+    [ ("endpoint", Json.str c.endpoint)
+    , ("workspace_id", Json.str c.workspaceId)
+    , ("management_key_ref", Json.str c.managementKeyRef) ]
+
+/-- Encode a `GitHubAppProbeConfig` as JSON. -/
+def GitHubAppProbeConfig.toJson (c : GitHubAppProbeConfig) : Json :=
+  Json.mkObj
+    [ ("api_endpoint", Json.str c.apiEndpoint)
+    , ("app_id", Json.str c.appId)
+    , ("installation_id", Json.str c.installationId)
+    , ("pem_secret_ref", Json.str c.pemSecretRef)
+    , ("repository", Json.str c.repository) ]
+
+/-- Encode a `CloudProbeConfig` as JSON. -/
+def CloudProbeConfig.toJson (c : CloudProbeConfig) : Json :=
+  Json.mkObj
+    [ ("postgres", c.postgres.toJson)
+    , ("clickhouse", c.clickhouse.toJson)
+    , ("r2", c.r2.toJson)
+    , ("openrouter", c.openrouter.toJson)
+    , ("github_app", c.githubApp.toJson) ]
+
+private def reqObj (obj : Json) (key : String) : Except String Json :=
+  match obj.getObjVal? key with
+  | .ok v => .ok v
+  | .error _ => .error s!"missing object field '{key}'"
+
+private def reqStr (obj : Json) (key : String) : Except String String :=
+  match obj.getObjVal? key with
+  | .ok (.str s) => .ok s
+  | _ => .error s!"missing or invalid string field '{key}'"
+
+private def optStr (obj : Json) (key : String) (default : String) : Except String String :=
+  match obj.getObjVal? key with
+  | .error _ => .ok default
+  | .ok (.str s) => .ok s
+  | .ok _ => .error s!"invalid string field '{key}'"
+
+private def optBool (obj : Json) (key : String) (default : Bool) : Except String Bool :=
+  match obj.getObjVal? key with
+  | .error _ => .ok default
+  | .ok (.bool b) => .ok b
+  | .ok _ => .error s!"invalid boolean field '{key}'"
+
+/-- Decode a `CloudProbeConfig` from JSON with fail-closed required fields and documented defaults
+(`ssl_mode := "require"`, `require_pgmq := true`). -/
+def decodeConfig (j : Json) : Except String CloudProbeConfig := do
+  let pgJ ← reqObj j "postgres"
+  let chJ ← reqObj j "clickhouse"
+  let r2J ← reqObj j "r2"
+  let orJ ← reqObj j "openrouter"
+  let ghJ ← reqObj j "github_app"
+  let postgres : PostgresProbeConfig :=
+    { dsnRef := ← reqStr pgJ "dsn_ref"
+    , sslMode := ← optStr pgJ "ssl_mode" "require"
+    , requirePgmq := ← optBool pgJ "require_pgmq" true }
+  let clickhouse : ClickHouseProbeConfig :=
+    { endpoint := ← reqStr chJ "endpoint"
+    , user := ← reqStr chJ "user"
+    , secretRef := ← reqStr chJ "secret_ref"
+    , database := ← reqStr chJ "database" }
+  let r2 : R2ProbeConfig :=
+    { endpoint := ← reqStr r2J "endpoint"
+    , bucket := ← reqStr r2J "bucket"
+    , accessKeyRef := ← reqStr r2J "access_key_ref"
+    , secretKeyRef := ← reqStr r2J "secret_key_ref" }
+  let openrouter : OpenRouterProbeConfig :=
+    { endpoint := ← reqStr orJ "endpoint"
+    , workspaceId := ← reqStr orJ "workspace_id"
+    , managementKeyRef := ← reqStr orJ "management_key_ref" }
+  let githubApp : GitHubAppProbeConfig :=
+    { apiEndpoint := ← reqStr ghJ "api_endpoint"
+    , appId := ← reqStr ghJ "app_id"
+    , installationId := ← reqStr ghJ "installation_id"
+    , pemSecretRef := ← reqStr ghJ "pem_secret_ref"
+    , repository := ← reqStr ghJ "repository" }
+  .ok { postgres, clickhouse, r2, openrouter, githubApp }
 
 /-- Encode a `ProbeTarget` as JSON. -/
 def ProbeTarget.toJson (t : ProbeTarget) : Json :=
@@ -602,5 +728,213 @@ example :
 example :
     allReady ({ target := .r2, readOnly := false, status := .ok, detail := "write!" } ::
       sampleOkResults.filter (fun r => r.target != .r2)) = false := by decide +kernel
+
+/-! ## Decoder and Renderer Theorems & Witnesses -/
+
+private theorem reqObj_of {j : Json} {k : String} {v : Json}
+    (h : j.getObjVal? k = .ok v) : reqObj j k = .ok v := by
+  simp [reqObj, h]
+
+private theorem reqStr_of {j : Json} {k s : String}
+    (h : j.getObjVal? k = .ok (.str s)) : reqStr j k = .ok s := by
+  simp [reqStr, h]
+
+private theorem optStr_of {j : Json} {k s d : String}
+    (h : j.getObjVal? k = .ok (.str s)) : optStr j k d = .ok s := by
+  simp [optStr, h]
+
+private theorem optBool_of {j : Json} {k : String} {b d : Bool}
+    (h : j.getObjVal? k = .ok (.bool b)) : optBool j k d = .ok b := by
+  simp [optBool, h]
+
+/-- **JSON round-trip**: `decodeConfig` inverts `CloudProbeConfig.toJson` for every configuration. -/
+theorem decodeConfig_toJson (cfg : CloudProbeConfig) :
+    decodeConfig cfg.toJson = .ok cfg := by
+  have hpg : reqObj cfg.toJson "postgres" = .ok cfg.postgres.toJson :=
+    reqObj_of (LungSpec.Records.mkObj_get _ ["postgres", "clickhouse", "r2", "openrouter", "github_app"]
+      rfl (by decide) (by simp))
+  have hch : reqObj cfg.toJson "clickhouse" = .ok cfg.clickhouse.toJson :=
+    reqObj_of (LungSpec.Records.mkObj_get _ ["postgres", "clickhouse", "r2", "openrouter", "github_app"]
+      rfl (by decide) (by simp))
+  have hr2 : reqObj cfg.toJson "r2" = .ok cfg.r2.toJson :=
+    reqObj_of (LungSpec.Records.mkObj_get _ ["postgres", "clickhouse", "r2", "openrouter", "github_app"]
+      rfl (by decide) (by simp))
+  have hor : reqObj cfg.toJson "openrouter" = .ok cfg.openrouter.toJson :=
+    reqObj_of (LungSpec.Records.mkObj_get _ ["postgres", "clickhouse", "r2", "openrouter", "github_app"]
+      rfl (by decide) (by simp))
+  have hgh : reqObj cfg.toJson "github_app" = .ok cfg.githubApp.toJson :=
+    reqObj_of (LungSpec.Records.mkObj_get _ ["postgres", "clickhouse", "r2", "openrouter", "github_app"]
+      rfl (by decide) (by simp))
+  have pg1 : reqStr cfg.postgres.toJson "dsn_ref" = .ok cfg.postgres.dsnRef :=
+    reqStr_of (LungSpec.Records.mkObj_get _ ["dsn_ref", "ssl_mode", "require_pgmq"]
+      rfl (by decide) (by simp))
+  have pg2 : optStr cfg.postgres.toJson "ssl_mode" "require" = .ok cfg.postgres.sslMode :=
+    optStr_of (LungSpec.Records.mkObj_get _ ["dsn_ref", "ssl_mode", "require_pgmq"]
+      rfl (by decide) (by simp))
+  have pg3 : optBool cfg.postgres.toJson "require_pgmq" true = .ok cfg.postgres.requirePgmq :=
+    optBool_of (LungSpec.Records.mkObj_get _ ["dsn_ref", "ssl_mode", "require_pgmq"]
+      rfl (by decide) (by simp))
+  have ch1 : reqStr cfg.clickhouse.toJson "endpoint" = .ok cfg.clickhouse.endpoint :=
+    reqStr_of (LungSpec.Records.mkObj_get _ ["endpoint", "user", "secret_ref", "database"]
+      rfl (by decide) (by simp))
+  have ch2 : reqStr cfg.clickhouse.toJson "user" = .ok cfg.clickhouse.user :=
+    reqStr_of (LungSpec.Records.mkObj_get _ ["endpoint", "user", "secret_ref", "database"]
+      rfl (by decide) (by simp))
+  have ch3 : reqStr cfg.clickhouse.toJson "secret_ref" = .ok cfg.clickhouse.secretRef :=
+    reqStr_of (LungSpec.Records.mkObj_get _ ["endpoint", "user", "secret_ref", "database"]
+      rfl (by decide) (by simp))
+  have ch4 : reqStr cfg.clickhouse.toJson "database" = .ok cfg.clickhouse.database :=
+    reqStr_of (LungSpec.Records.mkObj_get _ ["endpoint", "user", "secret_ref", "database"]
+      rfl (by decide) (by simp))
+  have r21 : reqStr cfg.r2.toJson "endpoint" = .ok cfg.r2.endpoint :=
+    reqStr_of (LungSpec.Records.mkObj_get _ ["endpoint", "bucket", "access_key_ref", "secret_key_ref"]
+      rfl (by decide) (by simp))
+  have r22 : reqStr cfg.r2.toJson "bucket" = .ok cfg.r2.bucket :=
+    reqStr_of (LungSpec.Records.mkObj_get _ ["endpoint", "bucket", "access_key_ref", "secret_key_ref"]
+      rfl (by decide) (by simp))
+  have r23 : reqStr cfg.r2.toJson "access_key_ref" = .ok cfg.r2.accessKeyRef :=
+    reqStr_of (LungSpec.Records.mkObj_get _ ["endpoint", "bucket", "access_key_ref", "secret_key_ref"]
+      rfl (by decide) (by simp))
+  have r24 : reqStr cfg.r2.toJson "secret_key_ref" = .ok cfg.r2.secretKeyRef :=
+    reqStr_of (LungSpec.Records.mkObj_get _ ["endpoint", "bucket", "access_key_ref", "secret_key_ref"]
+      rfl (by decide) (by simp))
+  have or1 : reqStr cfg.openrouter.toJson "endpoint" = .ok cfg.openrouter.endpoint :=
+    reqStr_of (LungSpec.Records.mkObj_get _ ["endpoint", "workspace_id", "management_key_ref"]
+      rfl (by decide) (by simp))
+  have or2 : reqStr cfg.openrouter.toJson "workspace_id" = .ok cfg.openrouter.workspaceId :=
+    reqStr_of (LungSpec.Records.mkObj_get _ ["endpoint", "workspace_id", "management_key_ref"]
+      rfl (by decide) (by simp))
+  have or3 : reqStr cfg.openrouter.toJson "management_key_ref" = .ok cfg.openrouter.managementKeyRef :=
+    reqStr_of (LungSpec.Records.mkObj_get _ ["endpoint", "workspace_id", "management_key_ref"]
+      rfl (by decide) (by simp))
+  have gh1 : reqStr cfg.githubApp.toJson "api_endpoint" = .ok cfg.githubApp.apiEndpoint :=
+    reqStr_of (LungSpec.Records.mkObj_get _ ["api_endpoint", "app_id", "installation_id", "pem_secret_ref", "repository"]
+      rfl (by decide) (by simp))
+  have gh2 : reqStr cfg.githubApp.toJson "app_id" = .ok cfg.githubApp.appId :=
+    reqStr_of (LungSpec.Records.mkObj_get _ ["api_endpoint", "app_id", "installation_id", "pem_secret_ref", "repository"]
+      rfl (by decide) (by simp))
+  have gh3 : reqStr cfg.githubApp.toJson "installation_id" = .ok cfg.githubApp.installationId :=
+    reqStr_of (LungSpec.Records.mkObj_get _ ["api_endpoint", "app_id", "installation_id", "pem_secret_ref", "repository"]
+      rfl (by decide) (by simp))
+  have gh4 : reqStr cfg.githubApp.toJson "pem_secret_ref" = .ok cfg.githubApp.pemSecretRef :=
+    reqStr_of (LungSpec.Records.mkObj_get _ ["api_endpoint", "app_id", "installation_id", "pem_secret_ref", "repository"]
+      rfl (by decide) (by simp))
+  have gh5 : reqStr cfg.githubApp.toJson "repository" = .ok cfg.githubApp.repository :=
+    reqStr_of (LungSpec.Records.mkObj_get _ ["api_endpoint", "app_id", "installation_id", "pem_secret_ref", "repository"]
+      rfl (by decide) (by simp))
+  simp [decodeConfig, hpg, hch, hr2, hor, hgh, pg1, pg2, pg3, ch1, ch2, ch3, ch4,
+    r21, r22, r23, r24, or1, or2, or3, gh1, gh2, gh3, gh4, gh5, bind, Except.bind]
+
+
+/-- **Fail-closed on missing target section**: if any of the 5 required target keys is absent from
+`j`, `decodeConfig j` never succeeds. -/
+theorem decodeConfig_refuses_missing_section (j : Json)
+    (hmiss :
+      (∃ e, j.getObjVal? "postgres" = .error e) ∨
+      (∃ e, j.getObjVal? "clickhouse" = .error e) ∨
+      (∃ e, j.getObjVal? "r2" = .error e) ∨
+      (∃ e, j.getObjVal? "openrouter" = .error e) ∨
+      (∃ e, j.getObjVal? "github_app" = .error e)) :
+    ∀ cfg, decodeConfig j ≠ .ok cfg := by
+  intro cfg hok
+  unfold decodeConfig at hok
+  rcases hmiss with ⟨e, h⟩ | ⟨e, h⟩ | ⟨e, h⟩ | ⟨e, h⟩ | ⟨e, h⟩
+  · simp [reqObj, h, bind, Except.bind] at hok
+  · cases hpg : j.getObjVal? "postgres" <;> simp [reqObj, hpg, h, bind, Except.bind] at hok
+  · cases hpg : j.getObjVal? "postgres" <;> cases hch : j.getObjVal? "clickhouse" <;>
+      simp [reqObj, hpg, hch, h, bind, Except.bind] at hok
+  · cases hpg : j.getObjVal? "postgres" <;> cases hch : j.getObjVal? "clickhouse" <;>
+      cases hr2 : j.getObjVal? "r2" <;>
+      simp [reqObj, hpg, hch, hr2, h, bind, Except.bind] at hok
+  · cases hpg : j.getObjVal? "postgres" <;> cases hch : j.getObjVal? "clickhouse" <;>
+      cases hr2 : j.getObjVal? "r2" <;> cases hor : j.getObjVal? "openrouter" <;>
+      simp [reqObj, hpg, hch, hr2, hor, h, bind, Except.bind] at hok
+
+/-- **Fail-closed on non-object JSON**: `decodeConfig` refuses any non-object JSON value. -/
+theorem decodeConfig_refuses_non_object (j : Json) (hno : ∀ m, j ≠ .obj m) :
+    ∀ cfg, decodeConfig j ≠ .ok cfg := by
+  apply decodeConfig_refuses_missing_section
+  left
+  refine ⟨"object expected", ?_⟩
+  cases j with
+  | obj m => exact absurd rfl (hno m)
+  | null => rfl
+  | bool _ => rfl
+  | num _ => rfl
+  | str _ => rfl
+  | arr _ => rfl
+
+/-- `ProbeRefusal.message` always produces a non-empty operator diagnostic. -/
+theorem probeRefusal_message_nonempty (r : ProbeRefusal) : r.message ≠ "" := by
+  intro h
+  have hlen : r.message.length = 0 := by rw [h]; rfl
+  cases r <;> simp [ProbeRefusal.message] at hlen
+
+/-- `ProbeStatus.label` returns `"ok"` if and only if the status is `.ok`. -/
+theorem probeStatus_label_ok_iff (s : ProbeStatus) : s.label = "ok" ↔ s = .ok := by
+  constructor
+  · intro h
+    cases s with
+    | ok => rfl
+    | failed r =>
+      have hlen : (ProbeStatus.failed r).label.length = 2 := by rw [h]; rfl
+      have h8 : ("failed (" : String).length = 8 := rfl
+      simp [ProbeStatus.label, String.length_append, h8] at hlen
+      omega
+    | skipped r =>
+      have hlen : (ProbeStatus.skipped r).label.length = 2 := by rw [h]; rfl
+      have h9 : ("skipped (" : String).length = 9 := rfl
+      simp [ProbeStatus.label, String.length_append, h9] at hlen
+      omega
+  · intro h
+    rw [h]
+    rfl
+
+-- Witness: decodeConfig inverts sampleConfig.toJson.
+example : decodeConfig sampleConfig.toJson = .ok sampleConfig := by decide +kernel
+
+-- Witness: decodeConfig applies documented Postgres defaults when ssl_mode and require_pgmq are omitted.
+example :
+    let minimalJson := Json.mkObj
+      [ ("postgres", Json.mkObj [("dsn_ref", Json.str "secrets-store:pg-read-dsn")])
+      , ("clickhouse", sampleConfig.clickhouse.toJson)
+      , ("r2", sampleConfig.r2.toJson)
+      , ("openrouter", sampleConfig.openrouter.toJson)
+      , ("github_app", sampleConfig.githubApp.toJson) ]
+    decodeConfig minimalJson = .ok sampleConfig := by decide +kernel
+
+-- Witness: decodeConfig refuses missing target section.
+example :
+    let missingGh := Json.mkObj
+      [ ("postgres", sampleConfig.postgres.toJson)
+      , ("clickhouse", sampleConfig.clickhouse.toJson)
+      , ("r2", sampleConfig.r2.toJson)
+      , ("openrouter", sampleConfig.openrouter.toJson) ]
+    decodeConfig missingGh = .error "missing object field 'github_app'" := by decide +kernel
+
+-- Witness: decodeConfig refuses invalid boolean field.
+example :
+    let badBool := Json.mkObj
+      [ ("postgres", Json.mkObj
+          [ ("dsn_ref", Json.str "secrets-store:pg-read-dsn")
+          , ("require_pgmq", Json.str "yes") ])
+      , ("clickhouse", sampleConfig.clickhouse.toJson)
+      , ("r2", sampleConfig.r2.toJson)
+      , ("openrouter", sampleConfig.openrouter.toJson)
+      , ("github_app", sampleConfig.githubApp.toJson) ]
+    decodeConfig badBool = .error "invalid boolean field 'require_pgmq'" := by decide +kernel
+
+-- Witness: ProbeRefusal.message formats inlineSecretForbidden clearly.
+example :
+    (ProbeRefusal.inlineSecretForbidden .githubApp "pemSecretRef").message =
+      "refused github_app config: inline secret forbidden in 'pemSecretRef' (must be a secret reference)" := by
+  decide +kernel
+
+-- Witness: ProbeStatus.label formats ok, failed, and skipped.
+example :
+    ProbeStatus.ok.label = "ok" ∧
+    (ProbeStatus.failed "timeout").label = "failed (timeout)" ∧
+    (ProbeStatus.skipped "disabled").label = "skipped (disabled)" := by
+  decide +kernel
 
 end LungSpec.CloudProbe
