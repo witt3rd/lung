@@ -1,5 +1,7 @@
 import LeanJson.Compat
 import LungSpec.TelemetryShip
+import LungSpec.QueueConn
+import LungSpec.ServeRun
 /-! # LungSpec.TelemetryBackup: pure ClickHouse `BACKUP` statement planning and status decoding (Telemetry P0)
 
 Wired into `Lung.TelemetryBackup` (`lung-telemetry backup`).
@@ -434,5 +436,227 @@ theorem renderRow_eq (r : StatusRow) :
     ]).compress := rfl
 
 #guard readLatestStatus (renderRow sampleRow) == .ok (some sampleRow)
+
+/-! ## Pure CLI orchestration, request planning, and refusal mapping (`runM`) -/
+
+/-- Exit code: backup/status succeeded or `telemetry.backup` is disabled. -/
+def exitOk : UInt32 := 0
+
+/-- Exit code: CLI arguments, host profile, credential env var, or backup plan refused. -/
+def exitRefused : UInt32 := 2
+
+/-- Exit code: store transport error, unreadable/missing status row, or terminal failed status. -/
+def exitFailed : UInt32 := 3
+
+/-- Message printed when the host profile file is missing or not valid JSON. -/
+def missingProfileMsg : String :=
+  "lung-telemetry: host profile is missing or not valid JSON"
+
+/-- Message printed when the ClickHouse transport throws or returns an error. -/
+def storeRefusedMsg (err : String) : String :=
+  s!"lung-telemetry: the store refused: {err}"
+
+/-- Message printed when `readLatestStatus` finds no status row. -/
+def statusNotFoundMsg : String :=
+  "lung-telemetry: backup status not found"
+
+/-- Resolve the host profile path from CLI override, `$LUNG_HOST_PROFILE`, `$LUNG_HOME`, and `$HOME`. -/
+def profilePath (cli : Cli) (envProf lungHome home : Option String) : String :=
+  cli.profile.getD (QueueConn.profilePathOf envProf (ServeRun.homeOf lungHome home))
+
+/-- Parse an optional host profile file text as JSON. -/
+def parseProfile (text? : Option String) : Option Json :=
+  text?.bind (fun t => (Json.parse t).toOption)
+
+/-- ClickHouse HTTP authentication headers (`X-ClickHouse-User`, `X-ClickHouse-Key`). -/
+def authHeaders (user password : String) : String :=
+  TelemetryShip.authHeadersOf "X-ClickHouse-User" "X-ClickHouse-Key" user password
+
+/-- Plan the `(url, sql)` pair for either `--status NAME` or `BACKUP DATABASE`. -/
+def planRequest (cfg : Cfg) (cli : Cli) (now : Nat) : Except Refusal (String × String) :=
+  match cli.statusName with
+  | some name => .ok (statusUrl cfg name, statusSql)
+  | none =>
+    let stamp := cli.stamp.getD s!"{now}"
+    let plan : Plan := { stamp, baseBackup := cli.baseBackup, async := cli.async }
+    (backupSql cfg plan).map fun q => (backupUrl cfg, q)
+
+/-- Exit code for a decoded `BackupStatus`: `exitFailed` (3) on `backupFailed`/`restoreFailed`, `exitOk` (0) otherwise. -/
+def rowExitCode (status : BackupStatus) : UInt32 :=
+  if status == .backupFailed || status == .restoreFailed then exitFailed else exitOk
+
+/-- Map the transport result (`Except String String`) to either an `(errorMessage, exitCode)` or `(stdoutJsonLine, exitCode)`. -/
+def handleResponse (resp : Except String String) : Except (String × UInt32) (String × UInt32) :=
+  match resp with
+  | .error e => .error (storeRefusedMsg e, exitFailed)
+  | .ok body =>
+    match readLatestStatus body with
+    | .error r => .error (r.message, exitFailed)
+    | .ok none => .error (statusNotFoundMsg, exitFailed)
+    | .ok (some row) => .ok (renderRow row, rowExitCode row.status)
+
+/-- Pure monadic orchestration of `lung-telemetry backup` over effect ports. -/
+def runM {m : Type → Type} [Monad m]
+    (args : List String)
+    (getEnv : String → m (Option String))
+    (readFile : String → m (Option String))
+    (nowS : m Nat)
+    (post : String → String → String → UInt32 → m (Except String String))
+    (println : String → m Unit)
+    (eprintln : String → m Unit) : m UInt32 := do
+  let some cli := parseCli args | do
+    eprintln usage
+    return exitRefused
+  let envProf ← getEnv "LUNG_HOST_PROFILE"
+  let lungHome ← getEnv "LUNG_HOME"
+  let home ← getEnv "HOME"
+  let path := profilePath cli envProf lungHome home
+  let some prof := parseProfile (← readFile path) | do
+    eprintln missingProfileMsg
+    return exitRefused
+  let cfg ← match Cfg.ofProfile prof with
+    | .error r => do eprintln r.message; return exitRefused
+    | .ok none => return exitOk
+    | .ok (some c) => pure c
+  let pw ← match TelemetryShip.credOf cfg.passwordEnv (← getEnv cfg.passwordEnv) with
+    | .error _ => do eprintln (Refusal.unsetEnv cfg.passwordEnv).message; return exitRefused
+    | .ok s => pure s
+  let hdrs := authHeaders cfg.user pw
+  let now ← if cli.statusName.isNone && cli.stamp.isNone then nowS else pure 0
+  let (url, sql) ← match planRequest cfg cli now with
+    | .error r => do eprintln r.message; return exitRefused
+    | .ok p => pure p
+  let resp ← post url hdrs sql cfg.timeoutMs.toUInt32
+  match handleResponse resp with
+  | .error (msg, rc) => do
+    eprintln msg
+    return rc
+  | .ok (out, rc) => do
+    println out
+    return rc
+
+/-! ### Theorems and non-vacuity witnesses for `runM` and refusal mapping -/
+
+theorem exit_distinct : exitOk ≠ exitRefused ∧ exitOk ≠ exitFailed ∧ exitRefused ≠ exitFailed := by
+  decide
+
+theorem rowExitCode_failed (st : BackupStatus) (h : st = .backupFailed ∨ st = .restoreFailed) :
+    rowExitCode st = exitFailed := by
+  rcases h with rfl | rfl <;> rfl
+
+theorem rowExitCode_ok (st : BackupStatus) (h1 : st ≠ .backupFailed) (h2 : st ≠ .restoreFailed) :
+    rowExitCode st = exitOk := by
+  cases st <;> (try contradiction) <;> rfl
+
+theorem planRequest_status (cfg : Cfg) (cli : Cli) (now : Nat) (name : String)
+    (h : cli.statusName = some name) :
+    planRequest cfg cli now = .ok (statusUrl cfg name, statusSql) := by
+  simp [planRequest, h]
+
+theorem planRequest_backup_err (cfg : Cfg) (cli : Cli) (now : Nat) (r : Refusal)
+    (hNone : cli.statusName = none)
+    (hErr : backupSql cfg { stamp := cli.stamp.getD s!"{now}", baseBackup := cli.baseBackup, async := cli.async } = .error r) :
+    planRequest cfg cli now = .error r := by
+  simp [toString] at hErr
+  simp [planRequest, hNone, hErr, Except.map]
+
+theorem planRequest_backup_ok (cfg : Cfg) (cli : Cli) (now : Nat) (q : String)
+    (hNone : cli.statusName = none)
+    (hOk : backupSql cfg { stamp := cli.stamp.getD s!"{now}", baseBackup := cli.baseBackup, async := cli.async } = .ok q) :
+    planRequest cfg cli now = .ok (backupUrl cfg, q) := by
+  simp [toString] at hOk
+  simp [planRequest, hNone, hOk, Except.map]
+
+theorem handleResponse_transport_err (e : String) :
+    handleResponse (.error e) = .error (storeRefusedMsg e, exitFailed) := rfl
+
+theorem handleResponse_decode_err (body : String) (r : Refusal)
+    (h : readLatestStatus body = .error r) :
+    handleResponse (.ok body) = .error (r.message, exitFailed) := by
+  simp [handleResponse, h]
+
+theorem handleResponse_empty (body : String)
+    (h : readLatestStatus body = .ok none) :
+    handleResponse (.ok body) = .error (statusNotFoundMsg, exitFailed) := by
+  simp [handleResponse, h]
+
+theorem handleResponse_ok (body : String) (row : StatusRow)
+    (h : readLatestStatus body = .ok (some row)) :
+    handleResponse (.ok body) = .ok (renderRow row, rowExitCode row.status) := by
+  simp [handleResponse, h]
+
+theorem runM_badArgs {m : Type → Type} [Monad m] [LawfulMonad m]
+    (args : List String) (h : parseCli args = none)
+    (getEnv : String → m (Option String)) (readFile : String → m (Option String))
+    (nowS : m Nat) (post : String → String → String → UInt32 → m (Except String String))
+    (println eprintln : String → m Unit) :
+    runM args getEnv readFile nowS post println eprintln = (do eprintln usage; pure exitRefused) := by
+  simp [runM, h]
+
+theorem runM_missingProfile {m : Type → Type} [Monad m] [LawfulMonad m]
+    (args : List String) (cli : Cli) (hCli : parseCli args = some cli)
+    (getEnv : String → m (Option String))
+    (nowS : m Nat) (post : String → String → String → UInt32 → m (Except String String))
+    (println eprintln : String → m Unit) :
+    runM args getEnv (fun _ => pure none) nowS post println eprintln =
+      (do
+        let _ ← getEnv "LUNG_HOST_PROFILE"
+        let _ ← getEnv "LUNG_HOME"
+        let _ ← getEnv "HOME"
+        eprintln missingProfileMsg
+        pure exitRefused) := by
+  simp [runM, hCli, parseProfile]
+
+theorem runM_off {m : Type → Type} [Monad m] [LawfulMonad m]
+    (args : List String) (cli : Cli) (text : String) (prof : Json)
+    (hCli : parseCli args = some cli)
+    (hParse : parseProfile (some text) = some prof)
+    (hOff : Cfg.ofProfile prof = .ok none)
+    (getEnv : String → m (Option String))
+    (nowS : m Nat) (post : String → String → String → UInt32 → m (Except String String))
+    (println eprintln : String → m Unit) :
+    runM args getEnv (fun _ => pure (some text)) nowS post println eprintln =
+      (do
+        let _ ← getEnv "LUNG_HOST_PROFILE"
+        let _ ← getEnv "LUNG_HOME"
+        let _ ← getEnv "HOME"
+        pure exitOk) := by
+  simp [runM, hCli, hParse, hOff]
+
+theorem runM_cfgErr {m : Type → Type} [Monad m] [LawfulMonad m]
+    (args : List String) (cli : Cli) (text : String) (prof : Json) (r : Refusal)
+    (hCli : parseCli args = some cli)
+    (hParse : parseProfile (some text) = some prof)
+    (hErr : Cfg.ofProfile prof = .error r)
+    (getEnv : String → m (Option String))
+    (nowS : m Nat) (post : String → String → String → UInt32 → m (Except String String))
+    (println eprintln : String → m Unit) :
+    runM args getEnv (fun _ => pure (some text)) nowS post println eprintln =
+      (do
+        let _ ← getEnv "LUNG_HOST_PROFILE"
+        let _ ← getEnv "LUNG_HOME"
+        let _ ← getEnv "HOME"
+        eprintln r.message
+        pure exitRefused) := by
+  simp [runM, hCli, hParse, hErr]
+
+-- Non-vacuity witnesses for `runM` and `handleResponse`.
+example :
+    (Id.run (StateT.run
+      (runM ["--bad"] (fun _ => pure none) (fun _ => pure none) (pure 0)
+        (fun _ _ _ _ => pure (.ok "")) (fun s => modify (· ++ [s!"out:{s}"]))
+        (fun s => modify (· ++ [s!"err:{s}"]))) []) ==
+      (exitRefused, [s!"err:{usage}"])) = true := by decide +kernel
+
+#guard
+    (Id.run (StateT.run
+      (runM ["backup", "p.json"] (fun _ => pure none) (fun _ => pure (some "{\"id\":\"h1\"}")) (pure 0)
+        (fun _ _ _ _ => pure (.ok "")) (fun s => modify (· ++ [s!"out:{s}"]))
+        (fun s => modify (· ++ [s!"err:{s}"]))) []) ==
+      (exitOk, []))
+
+example : handleResponse (.error "conn refused") = .error (storeRefusedMsg "conn refused", exitFailed) := rfl
+#guard handleResponse (.ok "") == .error (statusNotFoundMsg, exitFailed)
+#guard handleResponse (.ok sampleStatusJson) == .ok (renderRow sampleRow, exitOk)
 
 end LungSpec.TelemetryBackup
