@@ -340,24 +340,16 @@
   }
 
   function drillNeedsYou() {
-    const firstAsk =
-      todayData?.needs_attention.find((it) => it.kind === "ask") ??
-      openAsks[0];
-    if (firstAsk) {
-      if ("ask_id" in firstAsk) {
-        closeAllDrawers();
-        selectedAsk = {
-          id: firstAsk.ask_id,
-          title: firstAsk.question,
-          reason_code: firstAsk.reason_code,
-          priority_rank: firstAsk.priority_rank,
-        };
-      } else {
-        openAttention(firstAsk);
-      }
-      return;
+    if (activeUtility !== "none") {
+      onSetUtility("none");
     }
-    needsYouSection?.scrollIntoView({ behavior: "smooth", block: "start" });
+    if (selectedGoal) {
+      onSelectGoal(null);
+    }
+    closeAllDrawers();
+    requestAnimationFrame(() => {
+      needsYouSection?.scrollIntoView({ behavior: "smooth", block: "start" });
+    });
   }
 
   const initiativesList = $derived(registerData?.initiatives ?? []);
