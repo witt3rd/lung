@@ -70,6 +70,28 @@ inductive Refusal where
   | migrationOutOfOrder (version : Nat)
   deriving DecidableEq, Repr
 
+/-- Human-readable refusal message for `LungSpec.ServiceDecl.Refusal`. -/
+def Refusal.message : Refusal → String
+  | .notObject => "service declaration must be a JSON object"
+  | .missing key => s!"missing required field: {key}"
+  | .wrongType key => s!"wrong type for field: {key}"
+  | .empty key => s!"empty value for field: {key}"
+  | .invalidRef key value => s!"invalid ref for {key}: {value}"
+  | .unsupportedVersion v => s!"unsupported service declaration version: {v}"
+  | .invalidProjectKind k => s!"invalid project.kind: {k}"
+  | .unexpectedRepo => "project.repository is forbidden when project.kind = operational_no_repo"
+  | .invalidAutonomyCap c => s!"invalid charter.autonomy_cap (must be 0..3): {c}"
+  | .invalidSilenceDefault s => s!"invalid charter.silence_default: {s}"
+  | .invalidRuntimeStore s => s!"invalid secrets.runtime_store: {s}"
+  | .invalidProvisioningHolder h => s!"invalid secrets.provisioning_holder: {h}"
+  | .invalidPoolKind k => s!"invalid execution.pool_kind: {k}"
+  | .inlineSecret key => s!"inline secret value refused in field: {key}"
+  | .providerError err => s!"provider profile error: {reprStr err}"
+  | .migrationOrder prev curr => s!"migration versions out of order: {prev} before {curr}"
+  | .migrationMismatch v rec file => s!"migration {v} checksum mismatch (applied={rec}, file={file})"
+  | .migrationMissingFile v => s!"applied migration {v} is missing from migration directory"
+  | .migrationOutOfOrder v => s!"applied migration {v} is out of order"
+
 instance {ε α : Type} [DecidableEq ε] [DecidableEq α] : DecidableEq (Except ε α) := fun a b =>
   match a, b with
   | .error x, .error y => if h : x = y then isTrue (by rw [h]) else isFalse (by intro e; cases e; exact h rfl)
@@ -457,6 +479,31 @@ def matchApplied : List MigrationEntry → List MigrationEntry → Except Refusa
     else if fs.any (fun g => g.version == a.version) then .error (.migrationOutOfOrder a.version)
     else .error (.migrationMissingFile a.version)
 
+/-- Parse a leading numeric version prefix from a migration filename (e.g. `0001_init.json` -> `some 1`). -/
+def parseMigrationVersion (fileName : String) : Option Nat :=
+  let digits := fileName.toList.takeWhile Char.isDigit
+  if digits.isEmpty then none
+  else some (digits.foldl (fun acc c => acc * 10 + (c.toNat - '0'.toNat)) 0)
+
+/-- Strip `.json` or `.sql` suffix from a migration filename to form its canonical migration name. -/
+def migrationNameOfFile (fileName : String) : String :=
+  if fileName.endsWith ".json" then (fileName.dropEnd 5).toString
+  else if fileName.endsWith ".sql" then (fileName.dropEnd 4).toString
+  else fileName
+
+/-- Structural check of whether a migration file is additive: for `.json` files, reads the
+optional boolean `"additive"` field (defaulting to `true` when absent, and failing closed to `false`
+on invalid JSON); non-`.json` files default to `true`. -/
+def isAdditiveFile (fileName content : String) : Bool :=
+  if fileName.endsWith ".json" then
+    match Json.parse content with
+    | .ok j =>
+      match j.getObjValAs? Bool "additive" with
+      | .ok b => b
+      | .error _ => true
+    | .error _ => false
+  else true
+
 /-- Plan unapplied migrations in order, failing closed on order errors, checksum mismatches, or missing files. -/
 def planMigrations (files applied : List MigrationEntry) : Except Refusal (List MigrationImpact) :=
   match checkStrictOrder none files with
@@ -755,6 +802,60 @@ theorem renderDeactivateText_mode (slug : String) :
     renderDeactivateText slug false = s!"deactivate: deactivated ({slug})" := by
   constructor <;> rfl
 
+/-- Every `Refusal` formats to a non-empty human-readable message. -/
+theorem refusal_message_nonempty (r : Refusal) : Refusal.message r ≠ "" := by
+  cases r <;> simp [Refusal.message, toString] <;> decide
+
+/-- An empty filename has no migration version prefix. -/
+theorem parseMigrationVersion_empty : parseMigrationVersion "" = none := by
+  decide +kernel
+
+/-- Any filename with a parsed migration version is non-empty. -/
+theorem parseMigrationVersion_some_nonempty {fileName : String} {v : Nat}
+    (h : parseMigrationVersion fileName = some v) : fileName ≠ "" := by
+  intro he
+  subst he
+  rw [parseMigrationVersion_empty] at h
+  cases h
+
+/-- `migrationNameOfFile` leaves filenames without `.json` or `.sql` suffixes unchanged. -/
+theorem migrationNameOfFile_no_suffix (s : String)
+    (hj : s.endsWith ".json" = false) (hs : s.endsWith ".sql" = false) :
+    migrationNameOfFile s = s := by
+  simp [migrationNameOfFile, hj, hs]
+
+/-- A `.json` migration file with unparseable JSON fails closed as non-additive (`false`). -/
+theorem isAdditiveFile_bad_json (fileName content : String)
+    (hj : fileName.endsWith ".json" = true)
+    (hbad : ∀ j, Json.parse content ≠ .ok j) :
+    isAdditiveFile fileName content = false := by
+  simp only [isAdditiveFile, hj, ↓reduceIte]
+  cases hp : Json.parse content with
+  | error _ => rfl
+  | ok j => exact absurd hp (hbad j)
+
+/-- A `.json` migration file with explicit boolean `"additive"` returns that boolean. -/
+theorem isAdditiveFile_json_bool (fileName content : String) (j : Json) (b : Bool)
+    (hj : fileName.endsWith ".json" = true)
+    (hp : Json.parse content = .ok j)
+    (ha : j.getObjValAs? Bool "additive" = .ok b) :
+    isAdditiveFile fileName content = b := by
+  simp [isAdditiveFile, hj, hp, ha]
+
+/-- A `.json` migration file without an `"additive"` boolean defaults to `true`. -/
+theorem isAdditiveFile_json_default (fileName content : String) (j : Json) (e : String)
+    (hj : fileName.endsWith ".json" = true)
+    (hp : Json.parse content = .ok j)
+    (ha : j.getObjValAs? Bool "additive" = .error e) :
+    isAdditiveFile fileName content = true := by
+  simp [isAdditiveFile, hj, hp, ha]
+
+/-- Non-`.json` migration files default to `true`. -/
+theorem isAdditiveFile_non_json (fileName content : String)
+    (hj : fileName.endsWith ".json" = false) :
+    isAdditiveFile fileName content = true := by
+  simp [isAdditiveFile, hj]
+
 /-! ## Non-vacuity Witnesses -/
 
 private def sampleProviderJson : Json :=
@@ -882,5 +983,24 @@ theorem witness_render_text :
     renderApplyText samplePlan true false = "apply: dry-run (project_id=proj-1, migrations=2, floor_cards=true)" ∧
     renderDeactivateText "demo" true = "deactivate: dry-run (demo)" := by
   decide
+
+/-- Witness: `parseMigrationVersion`, `migrationNameOfFile`, `isAdditiveFile`, and `Refusal.message`. -/
+theorem witness_migration_parse_and_refusal_message :
+    parseMigrationVersion "0001_init.json" = some 1 ∧
+    parseMigrationVersion "init.sql" = none ∧
+    migrationNameOfFile "0001_init.json" = "0001_init" ∧
+    migrationNameOfFile "0002_idx.sql" = "0002_idx" ∧
+    migrationNameOfFile "0003_raw" = "0003_raw" ∧
+    isAdditiveFile "0002_idx.sql" "select 1;" = true ∧
+    Refusal.message .unexpectedRepo = "project.repository is forbidden when project.kind = operational_no_repo" ∧
+    Refusal.message (.inlineSecret "token") = "inline secret value refused in field: token" := by
+  refine ⟨by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel,
+    by decide +kernel, by decide +kernel, by decide +kernel⟩
+
+theorem witness_isAdditiveFile_json_cases (content : String) (j : Json)
+    (hp : Json.parse content = .ok j)
+    (ha : j.getObjValAs? Bool "additive" = .ok false) :
+    isAdditiveFile "0001_init.json" content = false :=
+  isAdditiveFile_json_bool "0001_init.json" content j false (by decide +kernel) hp ha
 
 end LungSpec.ServiceDecl
