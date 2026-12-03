@@ -84,10 +84,9 @@ def worldEvent (sp : Spec) (w : Live) : IO (Option RunEvent) :=
     w.lastJson.set
     nowMs sp.deadlineMs sp.beatMs
 
-/-- Wait for a world event (`waitStep`: the answer, or sleep and look again). -/
-partial def waitWorld (sp : Spec) (w : Live) : IO (Option RunEvent) := do
-  let ev ← worldEvent sp w
-  if let some a := waitStep ev (← w.exited.get) then pure a else do IO.sleep sp.pollMs.toUInt32; waitWorld sp w
+/-- Wait for a world event (`waitWorldM`: the answer, or sleep and look again). -/
+def waitWorld (sp : Spec) (w : Live) : IO (Option RunEvent) :=
+  waitWorldM (worldEvent sp w) w.exited.get (IO.sleep sp.pollMs.toUInt32)
 
 /-- The same ports, each event they answer with told to `f` first (the answer is handed on unchanged). -/
 def observe (f : RunEvent → IO Unit) (p : RunPorts) : RunPorts :=

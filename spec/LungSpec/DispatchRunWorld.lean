@@ -231,6 +231,21 @@ def cleanupPortM {m : Type → Type} [Monad m] (doCleanup : m Unit) : m RunEvent
   doCleanup
   pure .cleaned
 
+/-- One step of `waitWorld`: look for a world event, then apply `waitStep` to decide whether to return `some answer` or `sleep` and continue. -/
+def waitWorldStepM {m : Type → Type} [Monad m]
+    (lookEvent : m (Option RunEvent)) (isExited : m Bool) (sleep : m Unit) : m (Option (Option RunEvent)) := do
+  let ev ← lookEvent
+  match waitStep ev (← isExited) with
+  | some a => pure (some a)
+  | none => sleep; pure none
+
+/-- Generic monadic wait loop: repeatedly run `waitWorldStepM` until `waitStep` returns an answer. -/
+partial def waitWorldM {m : Type → Type} [Monad m]
+    (lookEvent : m (Option RunEvent)) (isExited : m Bool) (sleep : m Unit) : m (Option RunEvent) := do
+  match ← waitWorldStepM lookEvent isExited sleep with
+  | some a => pure a
+  | none => waitWorldM lookEvent isExited sleep
+
 theorem stopGraceLoopM_zero {m : Type → Type} [Monad m] (pollMs : Nat)
     (tryWait : m Bool) (sleep : m Unit) :
     stopGraceLoopM 0 pollMs tryWait sleep = pure false := by
@@ -243,6 +258,21 @@ theorem worldEventM_exited {m : Type → Type} [Monad m] [LawfulMonad m]
     worldEventM (pure s) writeWorld tryGone writeJson nowMs deadlineMs beatMs =
       (do let _ ← nowMs; writeWorld s; pure none) := by
   simp [worldEventM, h, worldStep]
+
+theorem waitWorldStepM_event {m : Type → Type} [Monad m] [LawfulMonad m]
+    (e : RunEvent) (isExited : m Bool) (sleep : m Unit) :
+    waitWorldStepM (pure (some e)) isExited sleep = (do let _ ← isExited; pure (some (some e))) := by
+  simp [waitWorldStepM, waitStep]
+
+theorem waitWorldStepM_exited {m : Type → Type} [Monad m] [LawfulMonad m]
+    (sleep : m Unit) :
+    waitWorldStepM (pure none) (pure true) sleep = pure (some none) := by
+  simp [waitWorldStepM, waitStep]
+
+theorem waitWorldStepM_again {m : Type → Type} [Monad m] [LawfulMonad m]
+    (sleep : m Unit) :
+    waitWorldStepM (pure none) (pure false) sleep = (do sleep; pure none) := by
+  simp [waitWorldStepM, waitStep]
 
 theorem stopWorkerPortM_eq {m : Type → Type} [Monad m] [LawfulMonad m]
     (doStop markExited : m Unit) :
