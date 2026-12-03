@@ -1144,6 +1144,18 @@ structure EffectStats where
 /-- Maximum concurrent `plan-*` tasks dispatched on a single dry-queue wake when multiple fleet slots are free (`docs/limits.md`). -/
 def maxConcurrentPlanTasks : Nat := 3
 
+/-- Send one planning task, advancing `gen` past any `lung.sent` dedup collision (`none`) up to `fuel` attempts. -/
+def sendPlanTaskNext {m : Type → Type} [Monad m] (p : Ports m) (wi : WakeInput)
+    (ini : InitiativeMeta) (gen : Nat) : Nat → m (Except (String × Nat) (Option String))
+  | 0 => pure (.ok none)
+  | fuel + 1 => do
+    let taskId := planTaskId ini gen
+    let body := encodePlanPoolBody wi ini taskId wi.wake.steward
+    match ← p.sendPool wi.poolQueue taskId body.compress 0 with
+    | .error e => pure (.error (e.message, e.exit))
+    | .ok (some _) => pure (.ok (some taskId))
+    | .ok none => sendPlanTaskNext p wi ini (gen + 1) fuel
+
 /-- Dispatch planning tasks sequentially for selected initiatives, tracking `planDispatched` in `st`. -/
 def dispatchPlanTasks {m : Type → Type} [Monad m] (p : Ports m) (wi : WakeInput)
     (allOutcomeIds : List String) (st : EffectStats) :
@@ -1151,13 +1163,13 @@ def dispatchPlanTasks {m : Type → Type} [Monad m] (p : Ports m) (wi : WakeInpu
   | [] => pure (.ok st)
   | ini :: rest => do
     let priorCount := (allOutcomeIds.filter fun id => id.startsWith s!"plan-{ini.slug}-").length
-    let taskId := planTaskId ini priorCount
-    let body := encodePlanPoolBody wi ini taskId wi.wake.steward
-    match ← p.sendPool wi.poolQueue taskId body.compress 0 with
-    | .error e => pure (.error (e.message, e.exit))
-    | .ok _ =>
+    match ← sendPlanTaskNext p wi ini priorCount 16 with
+    | .error err => pure (.error err)
+    | .ok (some taskId) =>
       let st' := { st with planDispatched := st.planDispatched ++ [taskId] }
       dispatchPlanTasks p wi allOutcomeIds st' rest
+    | .ok none =>
+      dispatchPlanTasks p wi allOutcomeIds st rest
 
 /-- Perform steward effects sequentially (structurally recursive on `effects`). -/
 def performEffects {m : Type → Type} [Monad m] (p : Ports m) (wi : WakeInput) (nowIso : String)
