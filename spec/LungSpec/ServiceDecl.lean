@@ -505,6 +505,48 @@ def isAdditiveFile (fileName content : String) : Bool :=
     | .error _ => false
   else true
 
+/-- Decode one JSON row from `pgroll.migrations` into a `MigrationEntry`.
+Requires a string `"name"` with a leading numeric version prefix; `"checksum"` is optional (defaults to `""`). -/
+def decodeAppliedMigrationRow (item : Json) : Except String MigrationEntry := do
+  let mname ← match item.getObjValAs? String "name" with
+    | .ok s => .ok s
+    | .error e => .error s!"invalid applied migration row: {e}"
+  let some ver := parseMigrationVersion mname
+    | .error s!"applied migration missing numeric prefix: {mname}"
+  let checksum := match item.getObjValAs? String "checksum" with
+    | .ok cs => cs
+    | .error _ => ""
+  .ok { version := ver, name := mname, additive := true, checksum }
+
+/-- Decode a parsed JSON value of applied migrations (`pgroll.migrations` query output)
+into `MigrationEntry` values. Non-array JSON and malformed rows fail closed. -/
+def decodeAppliedMigrationsJson : Json → Except String (List MigrationEntry)
+  | .arr arr => arr.toList.mapM decodeAppliedMigrationRow
+  | _ => .error "applied migrations response must be a JSON array"
+
+/-- Decode a JSON array string of applied migrations (`pgroll.migrations` query output).
+Whitespace-only input decodes as `[]`; non-array JSON and malformed rows fail closed. -/
+def decodeAppliedMigrations (raw : String) : Except String (List MigrationEntry) :=
+  let trimmed := raw.trimAscii.toString
+  if trimmed.isEmpty then .ok []
+  else
+    match Json.parse raw with
+    | .error e => .error s!"failed to decode applied migrations: {e}"
+    | .ok j => decodeAppliedMigrationsJson j
+
+/-- Align one applied migration's empty checksum with the matching local file's checksum
+(used when `pgroll.migrations` does not store hashes). Non-empty checksums are preserved unchanged. -/
+def alignAppliedEntry (files : List MigrationEntry) (a : MigrationEntry) : MigrationEntry :=
+  if a.checksum.isEmpty then
+    match files.find? (fun f => f.version == a.version) with
+    | some f => { a with checksum := f.checksum }
+    | none => a
+  else a
+
+/-- Align empty checksums on applied migrations with matching local file checksums. -/
+def alignAppliedChecksums (files applied : List MigrationEntry) : List MigrationEntry :=
+  applied.map (alignAppliedEntry files)
+
 /-- Plan unapplied migrations in order, failing closed on order errors, checksum mismatches, or missing files. -/
 def planMigrations (files applied : List MigrationEntry) : Except Refusal (List MigrationImpact) :=
   match checkStrictOrder none files with
@@ -1213,5 +1255,90 @@ theorem witness_cli_parse_and_cloud_probe_text :
       ["cloud-probe: ready=false (ok=0, failed=0)"] := by
   refine ⟨by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel,
     by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel⟩
+
+/-! ## Applied Migration Decoding & Checksum Alignment Theorems -/
+
+/-- `decodeAppliedMigrations` treats empty or whitespace-only input as `[]`. -/
+theorem decodeAppliedMigrations_blank (raw : String) (h : raw.trimAscii.isEmpty = true) :
+    decodeAppliedMigrations raw = .ok [] := by
+  simp [decodeAppliedMigrations, h]
+
+/-- `decodeAppliedMigrationsJson` fails closed on non-array JSON. -/
+theorem decodeAppliedMigrationsJson_nonArray (j : Json) (hnarr : ∀ arr, j ≠ .arr arr) :
+    decodeAppliedMigrationsJson j = .error "applied migrations response must be a JSON array" := by
+  cases j with
+  | arr a => exact absurd rfl (hnarr a)
+  | null => rfl
+  | bool _ => rfl
+  | num _ => rfl
+  | str _ => rfl
+  | obj _ => rfl
+
+/-- `decodeAppliedMigrations` fails closed on non-array JSON. -/
+theorem decodeAppliedMigrations_nonArray (raw : String) (j : Json)
+    (hne : raw.trimAscii.isEmpty = false)
+    (hp : Json.parse raw = .ok j)
+    (hnarr : ∀ arr, j ≠ .arr arr) :
+    decodeAppliedMigrations raw = .error "applied migrations response must be a JSON array" := by
+  simp [decodeAppliedMigrations, hne, hp, decodeAppliedMigrationsJson_nonArray j hnarr]
+
+/-- `decodeAppliedMigrationRow` fails closed when `"name"` lacks a leading numeric prefix. -/
+theorem decodeAppliedMigrationRow_missing_prefix (item : Json) (mname : String)
+    (hn : item.getObjValAs? String "name" = .ok mname)
+    (hp : parseMigrationVersion mname = none) :
+    decodeAppliedMigrationRow item = .error s!"applied migration missing numeric prefix: {mname}" := by
+  simp [decodeAppliedMigrationRow, hn, hp, bind, Except.bind]
+
+/-- `alignAppliedEntry` never alters a non-empty checksum. -/
+theorem alignAppliedEntry_preserves_nonempty (files : List MigrationEntry) (a : MigrationEntry)
+    (h : a.checksum.isEmpty = false) :
+    alignAppliedEntry files a = a := by
+  simp [alignAppliedEntry, h]
+
+/-- `alignAppliedEntry` adopts the matching local file's checksum when `a.checksum` is empty. -/
+theorem alignAppliedEntry_fills_empty (files : List MigrationEntry) (a f : MigrationEntry)
+    (he : a.checksum.isEmpty = true)
+    (hfind : files.find? (fun x => x.version == a.version) = some f) :
+    alignAppliedEntry files a = { a with checksum := f.checksum } := by
+  simp [alignAppliedEntry, he, hfind]
+
+/-- `alignAppliedChecksums` preserves the length and version sequence of `applied`. -/
+theorem alignAppliedChecksums_length (files applied : List MigrationEntry) :
+    (alignAppliedChecksums files applied).length = applied.length := by
+  simp [alignAppliedChecksums]
+
+theorem alignAppliedChecksums_map_version (files applied : List MigrationEntry) :
+    (alignAppliedChecksums files applied).map (·.version) = applied.map (·.version) := by
+  induction applied with
+  | nil => rfl
+  | cons a as ih =>
+    have hv : (alignAppliedEntry files a).version = a.version := by
+      unfold alignAppliedEntry
+      split
+      · cases files.find? (fun f => f.version == a.version) <;> rfl
+      · rfl
+    simp only [alignAppliedChecksums, List.map_cons, hv]
+    exact congrArg (_ :: ·) ih
+
+/-- Non-vacuity witness: applied-migration row decoding (empty-checksum row,
+explicit-checksum row, missing-prefix refusal), blank input, and checksum alignment. -/
+theorem witness_applied_migrations_decode_and_align :
+    decodeAppliedMigrationRow (Json.mkObj [("name", Json.str "0001_init")]) =
+      .ok { version := 1, name := "0001_init", additive := true, checksum := "" } ∧
+    decodeAppliedMigrationRow (Json.mkObj [("name", Json.str "0001_init"), ("checksum", Json.str "deadbeef")]) =
+      .ok { version := 1, name := "0001_init", additive := true, checksum := "deadbeef" } ∧
+    decodeAppliedMigrationRow (Json.mkObj [("name", Json.str "init")]) =
+      .error "applied migration missing numeric prefix: init" ∧
+    decodeAppliedMigrationsJson (.obj .empty) =
+      .error "applied migrations response must be a JSON array" ∧
+    decodeAppliedMigrationsJson (.arr #[Json.mkObj [("name", Json.str "0001_init")]]) =
+      .ok [{ version := 1, name := "0001_init", additive := true, checksum := "" }] ∧
+    alignAppliedChecksums [m1, m2]
+      [{ version := 1, name := "0001_init", additive := true, checksum := "" },
+       { version := 2, name := "0002_idx", additive := true, checksum := "keep-me" }] =
+      [{ version := 1, name := "0001_init", additive := true, checksum := "sha-1" },
+       { version := 2, name := "0002_idx", additive := true, checksum := "keep-me" }] := by
+  refine ⟨by decide +kernel, by decide +kernel, by decide +kernel,
+    by decide +kernel, by decide +kernel, by decide +kernel⟩
 
 end LungSpec.ServiceDecl
