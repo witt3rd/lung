@@ -89,28 +89,33 @@ def waitWorld (sp : Spec) (w : Live) : IO (Option RunEvent) :=
   waitWorldM (worldEvent sp w) w.exited.get (IO.sleep sp.pollMs.toUInt32)
 
 /-- The same ports, each event they answer with told to `f` first (the answer is handed on unchanged). -/
-def observe (f : RunEvent → IO Unit) (p : RunPorts) : RunPorts :=
-  let tell (x : IO RunEvent) : IO RunEvent := do let e ← x; f e; pure e
-  let tellO (x : IO (Option RunEvent)) : IO (Option RunEvent) := do let e ← x; e.forM f; pure e
-  { renew := tell p.renew, stopWorker := tell p.stopWorker, finish := fun r => tell (p.finish r), cleanup := tell p.cleanup, poll := tellO p.poll, wait := tellO p.wait }
+abbrev observe : (RunEvent → IO Unit) → RunPorts → RunPorts := observeRunPortsM
 
-/-- The ports over a started worker. -/
-def portsOf (sp : Spec) (w : Live) : RunPorts where
-  renew := renewPortM (Lung.PoolQueue.renew sp.conn sp.queue sp.msg sp.gen sp.lease)
-  stopWorker := stopWorkerPortM (stopSession sp w) (w.exited.set true)
-  finish := fun r => finishPortM sp.finishBody r w.lastJson.get nowMs w.startMs
-    (Lung.PoolQueue.finish sp.conn sp.queue sp.msg sp.gen) sp.onFinish
-  cleanup := cleanupPortM sp.cleanup
+/-- The effect callbacks over a started worker. -/
+def envOf (sp : Spec) (w : Live) : RunPortsEnv IO Lung.PoolQueue.Err where
+  doRenew := Lung.PoolQueue.renew sp.conn sp.queue sp.msg sp.gen sp.lease
+  doStop := stopSession sp w
+  markExited := w.exited.set true
+  finishBody := sp.finishBody
+  readJson := w.lastJson.get
+  nowMs := nowMs
+  startMs := w.startMs
+  doFinish := Lung.PoolQueue.finish sp.conn sp.queue sp.msg sp.gen
+  onFinish := sp.onFinish
+  doCleanup := sp.cleanup
   poll := worldEvent sp w
   wait := waitWorld sp w
+
+/-- The ports over a started worker. -/
+def portsOf (sp : Spec) (w : Live) : RunPorts := portsOfM (envOf sp w)
 
 /-- Emit a non-beat `RunEvent` JSON line with delivery ids to stderr (`LungSpec.DispatchRunRead.runEventLine`). -/
 def emitRunEventLine (sp : Spec) (e : RunEvent) : IO Unit := do
   emitRunEventLineWith IO.eprintln (← nowMs) sp.queue sp.msg sp.gen e
 
 /-- Supervise one claimed item to the end: start the worker and drive the run machine. -/
-def supervise (sp : Spec) : IO RunPhase := do
-  let w ← start sp
-  superviseRun (observe (emitEventWith (emitRunEventLine sp) sp.onEvent) (portsOf sp w))
+def supervise (sp : Spec) : IO RunPhase :=
+  superviseM (throw (IO.userError "the run asked for more than one action at once"))
+    (do pure (envOf sp (← start sp))) (emitRunEventLine sp) sp.onEvent
 
 end Lung.DispatchRun

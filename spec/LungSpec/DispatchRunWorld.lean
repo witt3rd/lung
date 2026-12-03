@@ -282,6 +282,122 @@ theorem cleanupPortM_eq {m : Type → Type} [Monad m] [LawfulMonad m]
     (doCleanup : m Unit) :
     cleanupPortM doCleanup = (do doCleanup; pure .cleaned) := rfl
 
+/-- Wrap a `RunPortsM m` so every event returned by any port is passed to `f` first, then returned unchanged. -/
+def observeRunPortsM {m : Type → Type} [Monad m] (f : RunEvent → m Unit) (p : RunPortsM m) : RunPortsM m :=
+  let tell (x : m RunEvent) : m RunEvent := do let e ← x; f e; pure e
+  let tellO (x : m (Option RunEvent)) : m (Option RunEvent) := do let e ← x; e.forM f; pure e
+  { renew := tell p.renew
+    stopWorker := tell p.stopWorker
+    finish := fun r => tell (p.finish r)
+    cleanup := tell p.cleanup
+    poll := tellO p.poll
+    wait := tellO p.wait }
+
+/-- Effect callbacks required by `portsOfM` to assemble `RunPortsM m`. -/
+structure RunPortsEnv (m : Type → Type) (ε : Type) where
+  doRenew : m (Except ε Bool)
+  doStop : m Unit
+  markExited : m Unit
+  finishBody : Report → Option Json → Nat → String
+  readJson : m (Option Json)
+  nowMs : m Nat
+  startMs : Nat
+  doFinish : String → m (Except ε Bool)
+  onFinish : String → m Unit
+  doCleanup : m Unit
+  poll : m (Option RunEvent)
+  wait : m (Option RunEvent)
+
+/-- Assemble `RunPortsM m` from typed effect callbacks. -/
+def portsOfM {m : Type → Type} [Monad m] {ε : Type} (env : RunPortsEnv m ε) : RunPortsM m where
+  renew := renewPortM env.doRenew
+  stopWorker := stopWorkerPortM env.doStop env.markExited
+  finish := fun r => finishPortM env.finishBody r env.readJson env.nowMs env.startMs env.doFinish env.onFinish
+  cleanup := cleanupPortM env.doCleanup
+  poll := env.poll
+  wait := env.wait
+
+/-- Supervise one run in `m` from `start` and `portsOf`, observing every event via `emitEventWith`. -/
+def superviseM {m : Type → Type} [Monad m] {ε : Type}
+    (refuse : m RunPhase) (start : m (RunPortsEnv m ε))
+    (emitLine onEvent : RunEvent → m Unit) : m RunPhase := do
+  let env ← start
+  superviseRunM refuse (observeRunPortsM (emitEventWith emitLine onEvent) (portsOfM env))
+
+theorem observeRunPortsM_renew {m : Type → Type} [Monad m] (f : RunEvent → m Unit) (p : RunPortsM m) :
+    (observeRunPortsM f p).renew = (do let e ← p.renew; f e; pure e) := rfl
+
+theorem observeRunPortsM_stopWorker {m : Type → Type} [Monad m] (f : RunEvent → m Unit) (p : RunPortsM m) :
+    (observeRunPortsM f p).stopWorker = (do let e ← p.stopWorker; f e; pure e) := rfl
+
+theorem observeRunPortsM_finish {m : Type → Type} [Monad m] (f : RunEvent → m Unit) (p : RunPortsM m) (r : Report) :
+    (observeRunPortsM f p).finish r = (do let e ← p.finish r; f e; pure e) := rfl
+
+theorem observeRunPortsM_cleanup {m : Type → Type} [Monad m] (f : RunEvent → m Unit) (p : RunPortsM m) :
+    (observeRunPortsM f p).cleanup = (do let e ← p.cleanup; f e; pure e) := rfl
+
+theorem observeRunPortsM_poll {m : Type → Type} [Monad m] (f : RunEvent → m Unit) (p : RunPortsM m) :
+    (observeRunPortsM f p).poll = (do let e ← p.poll; e.forM f; pure e) := rfl
+
+theorem observeRunPortsM_wait {m : Type → Type} [Monad m] (f : RunEvent → m Unit) (p : RunPortsM m) :
+    (observeRunPortsM f p).wait = (do let e ← p.wait; e.forM f; pure e) := rfl
+
+private theorem tellO_pure {m : Type → Type} [Monad m] [LawfulMonad m] (x : m (Option RunEvent)) :
+    (do let e ← x; e.forM (fun _ => pure ()); pure e) = x := by
+  have h : (fun e : Option RunEvent => (do e.forM (fun _ => pure ()); pure e)) = (pure : Option RunEvent → m (Option RunEvent)) := by
+    funext e; cases e <;> simp [Option.forM]
+  calc (do let e ← x; e.forM (fun _ => pure ()); pure e)
+      = x >>= (fun e => (do e.forM (fun _ => pure ()); pure e)) := rfl
+    _ = x >>= pure := by rw [h]
+    _ = x := bind_pure x
+
+theorem observeRunPortsM_pure {m : Type → Type} [Monad m] [LawfulMonad m]
+    (p : RunPortsM m) :
+    observeRunPortsM (fun _ => pure ()) p = p := by
+  cases p
+  simp only [observeRunPortsM]
+  congr 1
+  · simp
+  · simp
+  · funext r; simp
+  · simp
+  · exact tellO_pure _
+  · exact tellO_pure _
+
+theorem portsOfM_renew {m : Type → Type} [Monad m] {ε : Type} (env : RunPortsEnv m ε) :
+    (portsOfM env).renew = renewPortM env.doRenew := rfl
+
+theorem portsOfM_stopWorker {m : Type → Type} [Monad m] {ε : Type} (env : RunPortsEnv m ε) :
+    (portsOfM env).stopWorker = stopWorkerPortM env.doStop env.markExited := rfl
+
+theorem portsOfM_finish {m : Type → Type} [Monad m] {ε : Type} (env : RunPortsEnv m ε) (r : Report) :
+    (portsOfM env).finish r = finishPortM env.finishBody r env.readJson env.nowMs env.startMs env.doFinish env.onFinish := rfl
+
+theorem portsOfM_cleanup {m : Type → Type} [Monad m] {ε : Type} (env : RunPortsEnv m ε) :
+    (portsOfM env).cleanup = cleanupPortM env.doCleanup := rfl
+
+theorem portsOfM_poll {m : Type → Type} [Monad m] {ε : Type} (env : RunPortsEnv m ε) :
+    (portsOfM env).poll = env.poll := rfl
+
+theorem portsOfM_wait {m : Type → Type} [Monad m] {ε : Type} (env : RunPortsEnv m ε) :
+    (portsOfM env).wait = env.wait := rfl
+
+theorem superviseM_eq {m : Type → Type} [Monad m] {ε : Type}
+    (refuse : m RunPhase) (start : m (RunPortsEnv m ε))
+    (emitLine onEvent : RunEvent → m Unit) :
+    superviseM refuse start emitLine onEvent =
+      (do let env ← start; superviseRunM refuse (observeRunPortsM (emitEventWith emitLine onEvent) (portsOfM env))) := rfl
+
+private def samplePortsId : RunPortsM Id :=
+  { renew := .renewed, stopWorker := .workerStopped, finish := fun _ => .finished, cleanup := .cleaned, poll := none, wait := none }
+
+example : (observeRunPortsM (m := Id) (fun _ => ()) samplePortsId).renew = .renewed := rfl
+example : (observeRunPortsM (m := Id) (fun _ => ()) samplePortsId).poll = none := rfl
+example : (portsOfM (m := Id) (ε := String)
+    { doRenew := .ok true, doStop := (), markExited := (), finishBody := defaultFinishBody,
+      readJson := none, nowMs := 1000, startMs := 0, doFinish := fun _ => .ok true,
+      onFinish := fun _ => (), doCleanup := (), poll := none, wait := none }).cleanup = .cleaned := rfl
+
 example : (worldStep ⟨false, false, 0⟩ none 1000 (some 900) 150).event = some .deadline := by decide +kernel
 example : (worldStep ⟨false, true, 0⟩ none 1000 (some 900) 150).event = some .beat := by decide +kernel
 example : (worldStep ⟨false, false, 0⟩ (some (none, none)) 0 none 150).event = some .workerGone := by decide +kernel
