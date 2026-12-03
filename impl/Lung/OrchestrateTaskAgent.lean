@@ -17,10 +17,8 @@ open VbmOrchestrator Lung.OrchestrateAgent
 /-- The agent step's spec: the decoded run spec's agent part (`LungSpec.OrchestrateMainRead.AgentSpec`: command, cwd, environment, worktree, journal, scratch, task id, prompt, session). -/
 abbrev Spec := LungSpec.OrchestrateMainRead.AgentSpec
 
-def headOf (workdir : String) : IO (Option String) := do
-  match ← Lung.OrchestrateWorkspace.git workdir LungSpec.OrchestrateAgentRead.revParseHeadArgs with
-  | .ok s => pure (some (Lung.OrchestrateWorkspace.trimmed s))
-  | .error _ => pure none
+def headOf (workdir : String) : IO (Option String) :=
+  LungSpec.OrchestrateAgentRead.headOfM (fun dir args => Lung.OrchestrateWorkspace.git dir args) workdir
 
 /-- One round of the worker, as the machine's event. `prev` holds the journal's spend after the previous round. -/
 def runPort (sp : Spec) (prev : IO.Ref Nat) (round : Nat) (mode : AgentMode) : IO Event :=
@@ -28,11 +26,13 @@ def runPort (sp : Spec) (prev : IO.Ref Nat) (round : Nat) (mode : AgentMode) : I
     (fun dir => IO.FS.createDirAll dir)
     (fun p text => IO.FS.writeFile p text)
     headOf
-    (fun args outFile => do
-      let child ← IO.Process.spawn { cmd := "sh", args, cwd := some sp.cwd, env := sp.env, stdout := .piped, stdin := .null }
-      let out ← IO.FS.Handle.mk outFile .append
-      pump (IO.FS.Stream.ofHandle child.stdout) out
-      return (← child.wait).toNat)
+    (LungSpec.OrchestrateAgentRead.runCommandM (Child := IO.Process.Child)
+      IO.Process.spawn
+      (fun child => IO.FS.Stream.ofHandle child.stdout)
+      (fun p => IO.FS.Handle.mk p .append)
+      pump
+      (fun child => child.wait)
+      sp.cwd sp.env)
     (fun j s kh => Lung.OrchestrateEnd.readEnd j s kh)
     prev.get
     prev.set

@@ -155,6 +155,32 @@ def pumpStep (bytes : ByteArray) : Option Bool :=
 
 /-! ## Monadic orchestration of `OrchestrateTaskAgent.runPort` -/
 
+/-- Read the worktree's `HEAD` commit through a `git` runner port, trimming whitespace on success and returning `none` on error. -/
+def headOfM {m : Type → Type} [Monad m]
+    (runGit : String → Array String → m (Except String String))
+    (workdir : String) : m (Option String) := do
+  match ← runGit workdir revParseHeadArgs with
+  | .ok s => pure (some s.trimAscii.toString)
+  | .error _ => pure none
+
+/-- Spawn arguments for running the shell command `args` in `cwd` with environment `env`, piping stdout and closing stdin. -/
+def taskSpawnArgs (args : Array String) (cwd : String) (env : Array (String × Option String)) : IO.Process.SpawnArgs :=
+  { cmd := "sh", args, cwd := some cwd, env, stdout := .piped, stdin := .null }
+
+/-- Monadic orchestration of spawning the task shell command, pumping its stdout to `outFile`, and waiting for its exit code. -/
+def runCommandM {m : Type → Type} [Monad m] {Child : IO.Process.StdioConfig → Type} {Handle Stream : Type}
+    (spawn : (sa : IO.Process.SpawnArgs) → m (Child sa.toStdioConfig))
+    (childStdout : Child { stdin := .null, stdout := .piped, stderr := .inherit } → Stream)
+    (openAppend : String → m Handle)
+    (pumpStream : Stream → Handle → m Unit)
+    (waitChild : Child { stdin := .null, stdout := .piped, stderr := .inherit } → m UInt32)
+    (cwd : String) (env : Array (String × Option String))
+    (args : Array String) (outFile : String) : m Nat := do
+  let child ← spawn (taskSpawnArgs args cwd env)
+  let out ← openAppend outFile
+  pumpStream (childStdout child) out
+  return (← waitChild child).toNat
+
 /-- Monadic orchestration of one `scripts/task` round over typed effect ports:
 1. Creates the scratch directory (`createDir`).
 2. When `feedbackOf scratch round mode` is `some (p, text)`, writes `p` via `writeFile` and passes `some p`; otherwise passes `none`.
@@ -417,6 +443,61 @@ theorem runPortM_state_updates_prev
      (roundCost before endData.spent).1) := by
   cases mode <;> rfl
 
+/-- When `runGit` succeeds with `s`, `headOfM` returns `some s.trimAscii.toString`. -/
+theorem headOfM_ok {m : Type → Type} [Monad m] [LawfulMonad m]
+    (runGit : String → Array String → m (Except String String))
+    (workdir s : String) (h : runGit workdir revParseHeadArgs = pure (.ok s)) :
+    headOfM runGit workdir = pure (some s.trimAscii.toString) := by
+  simp [headOfM, h]
+
+/-- When `runGit` fails with `e`, `headOfM` returns `none`. -/
+theorem headOfM_error {m : Type → Type} [Monad m] [LawfulMonad m]
+    (runGit : String → Array String → m (Except String String))
+    (workdir e : String) (h : runGit workdir revParseHeadArgs = pure (.error e)) :
+    headOfM runGit workdir = pure none := by
+  simp [headOfM, h]
+
+/-- `headOfM` always passes `revParseHeadArgs` to `runGit`. -/
+theorem headOfM_args (workdir : String) :
+    headOfM (m := Id) (fun _ args => .ok (String.intercalate " " args.toList)) workdir =
+      some ("rev-parse HEAD".trimAscii.toString) := by
+  rfl
+
+/-- `taskSpawnArgs` uses `cmd := "sh"`, `cwd := some cwd`, `stdout := .piped`, `stdin := .null`, and the given `args` and `env`. -/
+theorem taskSpawnArgs_fields (args : Array String) (cwd : String) (env : Array (String × Option String)) :
+    (taskSpawnArgs args cwd env).cmd = "sh" ∧
+    (taskSpawnArgs args cwd env).args = args ∧
+    (taskSpawnArgs args cwd env).cwd = some cwd ∧
+    (taskSpawnArgs args cwd env).env = env ∧
+    (taskSpawnArgs args cwd env).stdout = .piped ∧
+    (taskSpawnArgs args cwd env).stdin = .null :=
+  ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩
+
+/-- `runCommandM` spawns `taskSpawnArgs args cwd env`, opens `outFile`, pumps `child.stdout` into it, and returns `(← waitChild child).toNat`. -/
+theorem runCommandM_eq {m : Type → Type} [Monad m] [LawfulMonad m] {Child : IO.Process.StdioConfig → Type} {Handle Stream : Type}
+    (spawn : (sa : IO.Process.SpawnArgs) → m (Child sa.toStdioConfig))
+    (childStdout : Child { stdin := .null, stdout := .piped, stderr := .inherit } → Stream)
+    (openAppend : String → m Handle)
+    (pumpStream : Stream → Handle → m Unit)
+    (waitChild : Child { stdin := .null, stdout := .piped, stderr := .inherit } → m UInt32)
+    (cwd : String) (env : Array (String × Option String))
+    (args : Array String) (outFile : String) :
+    runCommandM spawn childStdout openAppend pumpStream waitChild cwd env args outFile = (do
+      let child ← spawn (taskSpawnArgs args cwd env)
+      let out ← openAppend outFile
+      pumpStream (childStdout child) out
+      return (← waitChild child).toNat) :=
+  rfl
+
+/-- With pure `Id` ports, `runCommandM` returns `exitCode.toNat`. -/
+theorem runCommandM_exitCode
+    (cwd : String) (env : Array (String × Option String))
+    (args : Array String) (outFile : String) (exitCode : UInt32) :
+    runCommandM (m := Id) (Child := fun _ => Unit) (Handle := Unit) (Stream := Unit)
+      (fun _ => ()) (fun _ => ()) (fun _ => ()) (fun _ _ => ()) (fun _ => exitCode)
+      cwd env args outFile = exitCode.toNat :=
+  rfl
+
 /-! ### Non-vacuity: concrete cases -/
 
 example : argsOf "p" "j" none = #["p"] := rfl
@@ -440,5 +521,9 @@ example : (match afterEnd 0 (some (.done [])) 4 with | .ok _ => true | .error _ 
 example : (match afterEnd 0 (some (.blocked .budget "spent" [])) 4 with | .ok _ => false | .error _ => true) = true := rfl
 example : (match afterEnd 137 none 0 with | .ok _ => false | .error _ => true) = true := rfl
 example : (match finished 3 (.done []) (.error "git failed") with | .agentFinished (.blocked .runFailed _ _) none 3 => true | _ => false) = true := rfl
+example : headOfM (m := Id) (fun _ _ => .ok "abc123\n") "/wt" = some ("abc123\n".trimAscii.toString) := rfl
+example : headOfM (m := Id) (fun _ _ => .error "no git") "/wt" = none := rfl
+example : (taskSpawnArgs #["-c", "true"] "/wt" #[]).cmd = "sh" ∧ (taskSpawnArgs #["-c", "true"] "/wt" #[]).cwd = some "/wt" := ⟨rfl, rfl⟩
+example : runCommandM (m := Id) (Child := fun _ => Unit) (Handle := Unit) (Stream := Unit) (fun _ => ()) (fun _ => ()) (fun _ => ()) (fun _ _ => ()) (fun _ => 7) "/wt" #[] #[] "out" = 7 := rfl
 
 end LungSpec.OrchestrateAgentRead
