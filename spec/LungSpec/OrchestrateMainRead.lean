@@ -285,6 +285,15 @@ def cloudLanderConfigOfEnv (getEnv : String → Option String) (sp : Decoded) :
       , tokenEnvVar  := if tokEnvRaw.isEmpty then "LUNG_LAND_TOKEN" else tokEnvRaw
       , bearerEnvVar := if bearerEnvRaw.isEmpty then "LUNG_BROKER_TOKEN" else bearerEnvRaw }
 
+/-- Look up the first matching key in an array of `(key, value)` environment pairs. -/
+def envPairsLookup (pairs : Array (String × Option String)) (k : String) : Option String :=
+  (pairs.find? (·.1 == k)).bind (·.2)
+
+/-- Resolve two-phase cloud lander configuration from an array of `(key, value)` environment pairs. -/
+def cloudLanderConfigOfEnvPairs (pairs : Array (String × Option String)) (sp : Decoded) :
+    Option LungSpec.CloudLanderPlan.Config :=
+  cloudLanderConfigOfEnv (envPairsLookup pairs) sp
+
 /-- A run that was driven to its end exits 0 whatever its outcome: the outcome is in the report line, which is what the caller reads (a failed start is `Failure.exitCode`). -/
 def runExit : UInt32 := 0
 
@@ -538,6 +547,45 @@ theorem cloudLanderConfigOfEnv_some (getEnv : String → Option String) (sp : De
 /-- Every key in `cloudLanderEnvKeys` is one of the documented `LUNG_*` keys. -/
 theorem cloudLanderEnvKeys_size : cloudLanderEnvKeys.size = 11 := rfl
 
+/-- Looking up any key in an empty pair array returns `none`. -/
+theorem envPairsLookup_empty (k : String) : envPairsLookup #[] k = none := rfl
+
+/-- `envPairsLookup` returns the value of the first matching key in `pairs`. -/
+theorem envPairsLookup_eq (pairs : Array (String × Option String)) (k : String) :
+    envPairsLookup pairs k = (pairs.find? (·.1 == k)).bind (·.2) := rfl
+
+/-- `cloudLanderConfigOfEnvPairs` delegates to `cloudLanderConfigOfEnv` with `envPairsLookup`. -/
+theorem cloudLanderConfigOfEnvPairs_eq (pairs : Array (String × Option String)) (sp : Decoded) :
+    cloudLanderConfigOfEnvPairs pairs sp = cloudLanderConfigOfEnv (envPairsLookup pairs) sp := rfl
+
+/-- Empty environment pairs disable cloud lander mode (`none`). -/
+theorem cloudLanderConfigOfEnvPairs_empty (sp : Decoded) :
+    cloudLanderConfigOfEnvPairs #[] sp = none := by
+  simp [cloudLanderConfigOfEnvPairs, cloudLanderConfigOfEnv, envPairsLookup_empty, LungSpec.CloudLanderPlan.trimWs]
+
+/-- Cloud lander mode is disabled (`none`) when `LUNG_BROKER_URL` is blank in `pairs`. -/
+theorem cloudLanderConfigOfEnvPairs_no_broker (pairs : Array (String × Option String)) (sp : Decoded)
+    (h : (LungSpec.CloudLanderPlan.trimWs ((envPairsLookup pairs "LUNG_BROKER_URL").getD "")).isEmpty = true) :
+    cloudLanderConfigOfEnvPairs pairs sp = none :=
+  cloudLanderConfigOfEnv_no_broker (envPairsLookup pairs) sp h
+
+/-- Cloud lander mode is disabled (`none`) when `LUNG_LAND_REPO` is blank in `pairs`. -/
+theorem cloudLanderConfigOfEnvPairs_no_repo (pairs : Array (String × Option String)) (sp : Decoded)
+    (h : (LungSpec.CloudLanderPlan.trimWs ((envPairsLookup pairs "LUNG_LAND_REPO").getD "")).isEmpty = true) :
+    cloudLanderConfigOfEnvPairs pairs sp = none :=
+  cloudLanderConfigOfEnv_no_repo (envPairsLookup pairs) sp h
+
+/-- When both `LUNG_BROKER_URL` and `LUNG_LAND_REPO` are non-blank in `pairs`, `cloudLanderConfigOfEnvPairs`
+produces a `Config` whose `repo`, `brokerEndpoint`, and `command` match the trimmed values and `sp.lander`. -/
+theorem cloudLanderConfigOfEnvPairs_some (pairs : Array (String × Option String)) (sp : Decoded)
+    (hb : (LungSpec.CloudLanderPlan.trimWs ((envPairsLookup pairs "LUNG_BROKER_URL").getD "")).isEmpty = false)
+    (hr : (LungSpec.CloudLanderPlan.trimWs ((envPairsLookup pairs "LUNG_LAND_REPO").getD "")).isEmpty = false) :
+    ∃ cfg, cloudLanderConfigOfEnvPairs pairs sp = some cfg ∧
+      cfg.appConfig.brokerEndpoint = LungSpec.CloudLanderPlan.trimWs ((envPairsLookup pairs "LUNG_BROKER_URL").getD "") ∧
+      cfg.repo = LungSpec.CloudLanderPlan.trimWs ((envPairsLookup pairs "LUNG_LAND_REPO").getD "") ∧
+      cfg.command = sp.lander :=
+  cloudLanderConfigOfEnv_some (envPairsLookup pairs) sp hb hr
+
 /-- A worktree that is a directory is prepared. -/
 theorem prepareEvent_dir (w : String) : match prepareEvent w true with | .preparedOk => True | _ => False := by
   simp [prepareEvent]
@@ -754,6 +802,14 @@ example : cloudLanderConfigOfEnv (fun _ => none) sampleDecodedForCloud = none :=
 example : cloudLanderConfigOfEnv (fun | "LUNG_BROKER_URL" => some "http://127.0.0.1:8787" | _ => none) sampleDecodedForCloud = none := by decide +kernel
 example : (cloudLanderConfigOfEnv
     (fun | "LUNG_BROKER_URL" => some " http://127.0.0.1:8787 " | "LUNG_LAND_REPO" => some "org/repo-a" | _ => none)
+    sampleDecodedForCloud).map (fun c => (c.appConfig.brokerEndpoint, c.repo, c.project, c.runId, c.tokenEnvVar, c.bearerEnvVar))
+    = some ("http://127.0.0.1:8787", "org/repo-a", "default", "t-1", "LUNG_LAND_TOKEN", "LUNG_BROKER_TOKEN") := by decide +kernel
+
+example : envPairsLookup #[("A", some "1"), ("B", none), ("A", some "2")] "A" = some "1" := by decide +kernel
+example : envPairsLookup #[("A", some "1"), ("B", none)] "B" = none := by decide +kernel
+example : cloudLanderConfigOfEnvPairs #[("LUNG_BROKER_URL", some "http://127.0.0.1:8787")] sampleDecodedForCloud = none := by decide +kernel
+example : (cloudLanderConfigOfEnvPairs
+    #[("LUNG_BROKER_URL", some " http://127.0.0.1:8787 "), ("LUNG_LAND_REPO", some "org/repo-a")]
     sampleDecodedForCloud).map (fun c => (c.appConfig.brokerEndpoint, c.repo, c.project, c.runId, c.tokenEnvVar, c.bearerEnvVar))
     = some ("http://127.0.0.1:8787", "org/repo-a", "default", "t-1", "LUNG_LAND_TOKEN", "LUNG_BROKER_TOKEN") := by decide +kernel
 

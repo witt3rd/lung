@@ -40,12 +40,8 @@ export LungSpec.OrchestrateMainRead (cloudLanderConfigOfEnv)
 
 /-- Resolve two-phase cloud lander configuration from the process environment (`IO.getEnv`). -/
 def cloudLanderConfigFromEnv (sp : RunSpec) : IO (Option Lung.CloudLander.Config) := do
-  let mut pairs : Array (String × Option String) := #[]
-  for k in LungSpec.OrchestrateMainRead.cloudLanderEnvKeys do
-    pairs := pairs.push (k, ← IO.getEnv k)
-  let lookup (k : String) : Option String :=
-    (pairs.find? (·.1 == k)).bind (·.2)
-  pure (LungSpec.OrchestrateMainRead.cloudLanderConfigOfEnv lookup sp)
+  let pairs ← LungSpec.OrchestrateMainRead.cloudLanderEnvKeys.mapM fun k => return (k, ← IO.getEnv k)
+  pure (LungSpec.OrchestrateMainRead.cloudLanderConfigOfEnvPairs pairs sp)
 
 /-- The ports of the first deployment (using two-phase `Lung.CloudLander` when `LUNG_BROKER_URL`
 and `LUNG_LAND_REPO` are configured, else `Lung.OrchestrateLander`). -/
