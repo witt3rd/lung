@@ -1,6 +1,7 @@
 import VbmOrchestrator
 import LungSpec.LandAuthPort
 import LungSpec.OrchestrateLanderRead
+import LungSpec.LanderSteps
 
 /-! # `LungSpec.CloudLanderPlan`: pure two-phase cloud lander plan & redaction (I-03 / I-15 S3)
 
@@ -21,6 +22,16 @@ Specifies all pure decisions of `impl/Lung/CloudLander.lean` as proved functions
 * **Bearer-env validation (`bearerEnvName`, `bearerFromEnvValue`)**: fails closed to typed
   `LandAuthRefusal` on blank `bearerEnvVar`, unset env var, or blank env value (`bearerEnvName_blank`,
   `bearerFromEnvValue_none`, `bearerFromEnvValue_blank`, `bearerFromEnvValue_ok`).
+* **Monadic orchestration (`validateM`, `pushM`, `pushFromEnvM`)**: generic over any monad `m`
+  and effect ports (`runSpawn`, `readLog`, `mint`, `getEnv`). `validateM` runs `validateSpawnArgs`,
+  reads the log only when `LanderSteps.logPathOf` names one (`validateM_ok_nolog`,
+  `validateM_ok_log`), and maps spawn failure to `.validated (.unavailable _)`
+  (`validateM_err`). `pushM` refuses without spawning when `mint` returns `.error`
+  (`pushM_mint_error`), runs `pushSpawnArgs` on `.ok`, and redacts the minted token across both
+  output and spawn failure (`pushM_spawn_ok`, `pushM_spawn_err`). `pushFromEnvM` fails closed
+  without reading env or minting on blank `bearerEnvVar` (`pushFromEnvM_blank_envName`) and
+  without minting on unset/blank bearer env value (`pushFromEnvM_missing_bearer`,
+  `pushFromEnvM_ok`).
 
 What is **not** proved: that `IO.getEnv` or `IO.Process.output` behaves faithfully at the OS boundary. -/
 
@@ -118,6 +129,57 @@ def pushEventOfOutput (tok : String) (out : IO.Process.Output) : Event :=
 /-- Map a Phase 2 spawn exception message to `Event.pushed (.refused _)` after redacting `tok`. -/
 def pushExceptionEvent (tok err : String) : Event :=
   .pushed (.refused (redactToken tok err))
+
+/-! ## Monadic orchestration over effect ports -/
+
+/-- Phase 1 (`validate`) orchestration over `runSpawn` and `readLog` effect ports:
+runs `validateSpawnArgs`, reads the failure log only when `LanderSteps.logPathOf` names one,
+and maps spawn failure to `.validated (.unavailable _)`. -/
+def validateM {m : Type → Type} [Monad m]
+    (runSpawn : IO.Process.SpawnArgs → m (Except String IO.Process.Output))
+    (readLog : String → m (Option String))
+    (cfg : Config) (dir commit : String) : m Event := do
+  match ← runSpawn (validateSpawnArgs cfg dir commit) with
+  | .error err => pure (.validated (.unavailable err))
+  | .ok out =>
+    let res := outputSummary out
+    let log ← match LungSpec.LanderSteps.logPathOf res.1 with
+      | some p => readLog p
+      | none => pure none
+    pure (validateEvent res log)
+
+/-- Phase 2 (`push`) orchestration over `mint` and `runSpawn` effect ports:
+mints a `.lander` token via `landerTokenRequest cfg`; on refusal returns `.pushed (.refused _)`
+without spawning; on success runs `pushSpawnArgs` and redacts the minted token across both
+process output and spawn failure. -/
+def pushM {m : Type → Type} [Monad m]
+    (mint : String → AppConfig → LandTokenRequest → UInt32 → m (Except LandAuthRefusal IssuedToken))
+    (runSpawn : IO.Process.SpawnArgs → m (Except String IO.Process.Output))
+    (bearer : String) (cfg : Config) (dir sha : String) : m Event := do
+  match ← mint bearer cfg.appConfig (landerTokenRequest cfg) cfg.timeoutMs with
+  | .error refusal =>
+    pure (.pushed (.refused (refusalMessage refusal)))
+  | .ok issued =>
+    let sa := pushSpawnArgs cfg dir sha issued.metadata.botIdentity issued.token
+    match ← runSpawn sa with
+    | .ok out => pure (pushEventOfOutput issued.token out)
+    | .error err => pure (pushExceptionEvent issued.token err)
+
+/-- Phase 2 (`push`) resolving the broker bearer token from `cfg.bearerEnvVar` via `getEnv`,
+failing closed without minting or spawning if `bearerEnvVar` is blank or the env var is
+unset/blank. -/
+def pushFromEnvM {m : Type → Type} [Monad m]
+    (getEnv : String → m (Option String))
+    (mint : String → AppConfig → LandTokenRequest → UInt32 → m (Except LandAuthRefusal IssuedToken))
+    (runSpawn : IO.Process.SpawnArgs → m (Except String IO.Process.Output))
+    (cfg : Config) (dir sha : String) : m Event := do
+  match bearerEnvName cfg with
+  | .error r => pure (.pushed (.refused (refusalMessage r)))
+  | .ok envName =>
+    let val ← getEnv envName
+    match bearerFromEnvValue envName val with
+    | .error r => pure (.pushed (.refused (refusalMessage r)))
+    | .ok bearer => pushM mint runSpawn bearer cfg dir sha
 
 /-! ## Theorems -/
 
@@ -232,6 +294,98 @@ theorem pushEventOfOutput_eq (tok : String) (out : IO.Process.Output) :
 theorem pushExceptionEvent_eq (tok err : String) :
     pushExceptionEvent tok err = .pushed (.refused (redactToken tok err)) := rfl
 
+/-- When spawning `validateSpawnArgs` fails, `validateM` does not read any log and returns
+`.validated (.unavailable err)`. -/
+theorem validateM_err {m : Type → Type} [Monad m] [LawfulMonad m]
+    (readLog : String → m (Option String))
+    (cfg : Config) (dir commit err : String) :
+    validateM (fun _ => pure (.error err)) readLog cfg dir commit =
+      pure (.validated (.unavailable err)) := by
+  simp [validateM]
+
+/-- When `outputSummary out` names no log path (`LanderSteps.logPathOf = none`), `validateM`
+skips `readLog` and returns `validateEvent (outputSummary out) none`. -/
+theorem validateM_ok_nolog {m : Type → Type} [Monad m] [LawfulMonad m]
+    (readLog : String → m (Option String))
+    (cfg : Config) (dir commit : String) (out : IO.Process.Output)
+    (h : LungSpec.LanderSteps.logPathOf (outputSummary out).1 = none) :
+    validateM (fun _ => pure (.ok out)) readLog cfg dir commit =
+      pure (validateEvent (outputSummary out) none) := by
+  simp [validateM, h]
+
+/-- When `outputSummary out` names a log path `p`, `validateM` reads `p` and passes its result
+to `validateEvent`. -/
+theorem validateM_ok_log {m : Type → Type} [Monad m] [LawfulMonad m]
+    (readLog : String → m (Option String))
+    (cfg : Config) (dir commit p : String) (out : IO.Process.Output)
+    (h : LungSpec.LanderSteps.logPathOf (outputSummary out).1 = some p) :
+    validateM (fun _ => pure (.ok out)) readLog cfg dir commit =
+      (do let log ← readLog p; pure (validateEvent (outputSummary out) log)) := by
+  simp [validateM, h]
+
+/-- When `mint` refuses, `pushM` fails closed to `.pushed (.refused (refusalMessage r))`
+without calling `runSpawn`. -/
+theorem pushM_mint_error {m : Type → Type} [Monad m] [LawfulMonad m]
+    (runSpawn : IO.Process.SpawnArgs → m (Except String IO.Process.Output))
+    (bearer : String) (cfg : Config) (dir sha : String) (r : LandAuthRefusal) :
+    pushM (fun _ _ _ _ => pure (.error r)) runSpawn bearer cfg dir sha =
+      pure (.pushed (.refused (refusalMessage r))) := by
+  simp [pushM]
+
+/-- When `mint` returns `issued` and `runSpawn` returns `out`, `pushM` returns
+`pushEventOfOutput issued.token out` (redacting the minted token). -/
+theorem pushM_spawn_ok {m : Type → Type} [Monad m] [LawfulMonad m]
+    (issued : IssuedToken) (out : IO.Process.Output)
+    (bearer : String) (cfg : Config) (dir sha : String) :
+    pushM (m := m) (fun _ _ _ _ => pure (.ok issued)) (fun _ => pure (.ok out)) bearer cfg dir sha =
+      pure (pushEventOfOutput issued.token out) := by
+  simp [pushM]
+
+/-- When `mint` returns `issued` and `runSpawn` fails with `err`, `pushM` returns
+`pushExceptionEvent issued.token err` (redacting the minted token). -/
+theorem pushM_spawn_err {m : Type → Type} [Monad m] [LawfulMonad m]
+    (issued : IssuedToken) (err : String)
+    (bearer : String) (cfg : Config) (dir sha : String) :
+    pushM (m := m) (fun _ _ _ _ => pure (.ok issued)) (fun _ => pure (.error err)) bearer cfg dir sha =
+      pure (pushExceptionEvent issued.token err) := by
+  simp [pushM]
+
+/-- When `bearerEnvVar` is blank, `pushFromEnvM` fails closed without calling `getEnv`,
+`mint`, or `runSpawn`. -/
+theorem pushFromEnvM_blank_envName {m : Type → Type} [Monad m] [LawfulMonad m]
+    (getEnv : String → m (Option String))
+    (mint : String → AppConfig → LandTokenRequest → UInt32 → m (Except LandAuthRefusal IssuedToken))
+    (runSpawn : IO.Process.SpawnArgs → m (Except String IO.Process.Output))
+    (cfg : Config) (dir sha : String)
+    (h : (trimWs cfg.bearerEnvVar).isEmpty = true) :
+    pushFromEnvM getEnv mint runSpawn cfg dir sha =
+      pure (.pushed (.refused (refusalMessage (.emptyField "bearerEnvVar")))) := by
+  simp [pushFromEnvM, bearerEnvName_blank cfg h]
+
+/-- When `getEnv` returns `none` or blank for a valid `bearerEnvVar`, `pushFromEnvM` fails closed
+without calling `mint` or `runSpawn`. -/
+theorem pushFromEnvM_missing_bearer {m : Type → Type} [Monad m] [LawfulMonad m]
+    (mint : String → AppConfig → LandTokenRequest → UInt32 → m (Except LandAuthRefusal IssuedToken))
+    (runSpawn : IO.Process.SpawnArgs → m (Except String IO.Process.Output))
+    (cfg : Config) (dir sha : String) (val : Option String) (r : LandAuthRefusal)
+    (hn : (trimWs cfg.bearerEnvVar).isEmpty = false)
+    (hb : bearerFromEnvValue (trimWs cfg.bearerEnvVar) val = .error r) :
+    pushFromEnvM (fun _ => pure val) mint runSpawn cfg dir sha =
+      pure (.pushed (.refused (refusalMessage r))) := by
+  simp [pushFromEnvM, bearerEnvName_nonblank cfg hn, hb]
+
+/-- When `bearerEnvVar` and its `getEnv` value are both valid, `pushFromEnvM` delegates
+to `pushM` with the resolved bearer token. -/
+theorem pushFromEnvM_ok {m : Type → Type} [Monad m] [LawfulMonad m]
+    (mint : String → AppConfig → LandTokenRequest → UInt32 → m (Except LandAuthRefusal IssuedToken))
+    (runSpawn : IO.Process.SpawnArgs → m (Except String IO.Process.Output))
+    (cfg : Config) (dir sha bearer : String)
+    (hn : (trimWs cfg.bearerEnvVar).isEmpty = false)
+    (hb : bearerFromEnvValue (trimWs cfg.bearerEnvVar) (some bearer) = .ok bearer) :
+    pushFromEnvM (fun _ => pure (some bearer)) mint runSpawn cfg dir sha =
+      pushM mint runSpawn bearer cfg dir sha := by
+  simp [pushFromEnvM, bearerEnvName_nonblank cfg hn, hb]
+
 /-! ## Non-vacuity witnesses -/
 
 private def sampleAppConfig : AppConfig :=
@@ -258,5 +412,15 @@ example : bearerEnvName sampleConfig = .ok "LUNG_BROKER_TOKEN" := by decide +ker
 example : bearerFromEnvValue "LUNG_BROKER_TOKEN" (some "  ") =
     .error (.brokerUnavailable "empty bearer env var: LUNG_BROKER_TOKEN") := by decide +kernel
 example : bearerFromEnvValue "LUNG_BROKER_TOKEN" (some "secret") = .ok "secret" := by decide +kernel
+
+example : Id.run (validateM (m := Id) (fun _ => .error "no binary") (fun _ => none) sampleConfig "/wt" "abc") =
+    .validated (.unavailable "no binary") := rfl
+example : Id.run (pushM (m := Id) (fun _ _ _ _ => .error .workerPhaseForbidden)
+    (fun _ => .error "should not run") "b" sampleConfig "/wt" "sha") =
+    .pushed (.refused "worker phase is forbidden from minting landing tokens") := rfl
+example : Id.run (pushFromEnvM (m := Id) (fun _ => none)
+    (fun _ _ _ _ => .error .workerPhaseForbidden) (fun _ => .error "should not run")
+    sampleConfig "/wt" "sha") =
+    .pushed (.refused "credential broker unavailable: unset bearer env var: LUNG_BROKER_TOKEN") := rfl
 
 end LungSpec.CloudLanderPlan
