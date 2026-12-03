@@ -220,124 +220,23 @@ private def renderCloudProbe (sum : ProbeSummary) (asJson : Bool) : IO Unit := d
       IO.println s!"cloud-probe {r.target.toString}: {r.status.label} (read_only={r.readOnly}, detail={r.detail})"
     IO.println s!"cloud-probe: ready={sum.ready} (ok={sum.okCount}, failed={sum.failCount})"
 
-private def reqBcStr (obj : Json) (key : String) : Except String String :=
-  match obj.getObjValAs? String key with
-  | .ok s => .ok s
-  | .error _ => .error s!"missing or invalid string field '{key}'"
-
-private def optBcStr (obj : Json) (key : String) (default : String) : Except String String :=
-  match obj.getObjVal? key with
-  | .error _ => .ok default
-  | .ok .null => .ok default
-  | .ok v =>
-    match v.getStr? with
-    | .ok s => .ok s
-    | .error _ => .error s!"invalid string field '{key}'"
-
-private def optBcStr? (obj : Json) (key : String) : Except String (Option String) :=
-  match obj.getObjVal? key with
-  | .error _ => .ok none
-  | .ok .null => .ok none
-  | .ok v =>
-    match v.getStr? with
-    | .ok s => .ok (some s)
-    | .error _ => .error s!"invalid string field '{key}'"
-
-private def optBcBool (obj : Json) (key : String) (default : Bool) : Except String Bool :=
-  match obj.getObjVal? key with
-  | .error _ => .ok default
-  | .ok v =>
-    match v.getBool? with
-    | .ok b => .ok b
-    | .error _ => .error s!"invalid boolean field '{key}'"
-
-private def optBcNat (obj : Json) (key : String) (default : Nat) : Except String Nat :=
-  match obj.getObjVal? key with
-  | .error _ => .ok default
-  | .ok v =>
-    match v.getNat? with
-    | .ok n => .ok n
-    | .error _ => .error s!"invalid integer field '{key}'"
-
-private def decodeTargetConfig (kindStr : String) (cfgJ : Json) : Except String TargetConfig := do
-  match DestinationKind.ofString? kindStr with
-  | none => .error s!"unknown destination type '{kindStr}'"
-  | some .clickhouse =>
-    let ep ← reqBcStr cfgJ "endpoint"
-    let db ← reqBcStr cfgJ "database"
-    let tbl ← reqBcStr cfgJ "table"
-    let usr ← reqBcStr cfgJ "user"
-    let sref ← reqBcStr cfgJ "secret_ref"
-    let tls ← optBcBool cfgJ "tls" true
-    .ok (.clickhouse ep db tbl usr sref tls)
-  | some .s3 =>
-    let ep ← reqBcStr cfgJ "endpoint"
-    let bkt ← reqBcStr cfgJ "bucket"
-    let pfx ← match cfgJ.getObjVal? "prefix" with
-      | .ok _ => reqBcStr cfgJ "prefix"
-      | .error _ => reqBcStr cfgJ "prefix_path"
-    let reg ← reqBcStr cfgJ "region"
-    let ak ← reqBcStr cfgJ "access_key_ref"
-    let sk ← reqBcStr cfgJ "secret_key_ref"
-    .ok (.s3 ep bkt pfx reg ak sk)
-  | some .otlp =>
-    let ep ← reqBcStr cfgJ "endpoint"
-    let aref ← reqBcStr cfgJ "auth_header_ref"
-    .ok (.otlp ep aref)
-
-private def decodePrivacyMode (s : String) : Except String PrivacyMode :=
-  match s with
-  | "full" => .ok .full
-  | "metadata_only" => .ok .metadataOnly
-  | other => .error s!"invalid privacy_mode '{other}' (expected full or metadata_only)"
-
-private def decodeBroadcastConfig (j : Json) : Except String BroadcastConfig := do
-  let name ← reqBcStr j "name"
-  let apiEndpoint ← reqBcStr j "api_endpoint"
-  let workspaceId ← reqBcStr j "workspace_id"
-  let managementKeyRef ← reqBcStr j "management_key_ref"
-  let kindStr ← match j.getObjVal? "type" with
-    | .ok _ => reqBcStr j "type"
-    | .error _ => reqBcStr j "kind"
-  let cfgJ ← match j.getObjVal? "config" with
-    | .ok v => .ok v
-    | .error _ => .error "missing object field 'config'"
-  let target ← decodeTargetConfig kindStr cfgJ
-  let keyFilter ← optBcStr? j "api_key_filter"
-  let samplingRatePermille ← optBcNat j "sampling_rate_permille" 1000
-  let privStr ← optBcStr j "privacy_mode" "full"
-  let privacyMode ← decodePrivacyMode privStr
-  .ok { name, apiEndpoint, workspaceId, managementKeyRef, target, keyFilter, samplingRatePermille, privacyMode }
-
 private def readBroadcastConfig (path : String) : IO (Except String BroadcastConfig) := do
   try
     let raw ← IO.FS.readFile path
     match Json.parse raw with
     | .error e => pure (.error s!"invalid JSON in {path}: {e}")
-    | .ok j => pure (decodeBroadcastConfig j)
+    | .ok j => pure (LungSpec.BroadcastConfig.decodeConfig j)
   catch e =>
     pure (.error s!"cannot read {path}: {e}")
-
-private def destinationToJson (d : ExistingDestination) : Json :=
-  let (ep, k1, k2) := d.targetKey
-  Json.mkObj
-    [ ("id", Json.str d.id)
-    , ("name", Json.str d.name)
-    , ("type", Json.str d.kind.toString)
-    , ("active", Json.bool d.active)
-    , ("target_key", Json.arr #[Json.str ep, Json.str k1, Json.str k2]) ]
 
 private def renderBroadcastRegister (out : RegisterOutcome) (asJson : Bool) : IO Unit := do
   let (statusStr, dest) := match out with
     | .alreadyRegistered d => ("already_registered", d)
     | .created d => ("created", d)
   if asJson then
-    let j := Json.mkObj
-      [ ("status", Json.str statusStr)
-      , ("destination", destinationToJson dest) ]
-    IO.println j.compress
+    IO.println (renderRegisterOutcomeJson statusStr dest).compress
   else
-    IO.println s!"broadcast-register: {statusStr} (id={dest.id}, name={dest.name}, type={dest.kind.toString})"
+    IO.println (renderRegisterOutcomeText statusStr dest)
 
 /-- Execute the `lung-onboard` CLI entrypoint. -/
 def main (args : List String) : IO UInt32 := do
