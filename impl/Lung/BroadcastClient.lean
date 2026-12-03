@@ -1,8 +1,7 @@
-import LeanJson.Compat
 import LungSpec.BroadcastConfig
 import Lung.Http
 
-/-! # `Lung.BroadcastClient`: thin HTTP I/O port over `LungSpec.BroadcastConfig` (I-15 S0/S6, **unwired**)
+/-! # `Lung.BroadcastClient`: thin HTTP I/O port over `LungSpec.BroadcastConfig` (I-15 S0/S6)
 
 Thin I/O boundary over `LungSpec.BroadcastConfig` and `Lung.httpRequest` (`substrate/http.c`) for
 idempotent OpenRouter Broadcast destination registration (`GET` / `POST /api/v1/observability/destinations`):
@@ -15,16 +14,16 @@ idempotent OpenRouter Broadcast destination registration (`GET` / `POST /api/v1/
   delegates planning to `LungSpec.BroadcastConfig.planRegistration`, returns `.alreadyRegistered`
   with zero `POST` calls when an active match exists, fails closed on `.configConflict` /
   `.ambiguousMatch`, and `POST`s `toCreatePayloadText` only when absent.
+* **Proved response decoders & refusal messages**: delegates `GET` / `POST` JSON response decoding
+  to `LungSpec.BroadcastConfig.decodeExistingList` / `decodeCreatedDestination` and refusal
+  formatting to `LungSpec.BroadcastConfig.Refusal.message`.
 * **`selfTest`**: offline conformance suite over mock `Transport` and `SecretResolver` seams
   (auto-registered in `lung-check`).
 
-Unwired (`Lung.lean` and `CoreMain.lean` do not import this module yet; wiring follows in a later
-slice per decision 0081). Generic: names no machine, network address, project, vendor, cloud
-account, or person. -/
+Generic: names no machine, network address, project, vendor, cloud account, or person. -/
 
 namespace Lung.BroadcastClient
 
-open LeanJson.Compat
 open LungSpec.BroadcastConfig
 
 /-- HTTP transport seam (`method -> url -> headers -> ctype -> body -> timeoutMs -> IO String`). -/
@@ -64,23 +63,18 @@ inductive Error where
   | decodeError (detail : String)
   deriving DecidableEq, Repr
 
-/-- Human-readable message for `LungSpec.BroadcastConfig.Refusal`. -/
-def refusalMessage : Refusal → String
-  | .emptyField f => s!"empty required field: {f}"
-  | .inlineSecretForbidden f => s!"inline secret forbidden in field: {f}"
-  | .invalidEndpoint f d => s!"invalid endpoint in {f}: {d}"
-  | .invalidSamplingRate r => s!"invalid sampling rate permille: {r} (expected 1..1000)"
-  | .tlsRequired => "tls=true is required for clickhouse destination"
-  | .ambiguousMatch name n => s!"ambiguous match for destination `{name}` ({n} active matches)"
-  | .configConflict name => s!"conflicting active destination already exists for `{name}`"
+/-- Map `LungSpec.BroadcastConfig.ResponseDecodeError` to `Lung.BroadcastClient.Error`. -/
+def Error.ofResponseDecodeError : ResponseDecodeError → Error
+  | .jsonParse detail => .jsonParse detail
+  | .decodeError detail => .decodeError detail
 
 /-- Human-readable message for `Lung.BroadcastClient.Error`. -/
 def Error.message : Error → String
-  | .refusal r => refusalMessage r
+  | .refusal r => r.message
   | .secretUnavailable ref detail => s!"secret `{ref}` unavailable: {detail}"
   | .httpFailed detail => s!"http error: {detail}"
-  | .jsonParse detail => s!"json parse error: {detail}"
-  | .decodeError detail => s!"json decode error: {detail}"
+  | .jsonParse detail => (ResponseDecodeError.jsonParse detail).message
+  | .decodeError detail => (ResponseDecodeError.decodeError detail).message
 
 /-- Outcome of idempotent Broadcast destination registration. -/
 inductive RegisterOutcome where
@@ -101,104 +95,13 @@ def destinationsUrl (apiEndpoint : String) : String :=
 private def authHeaders (mgmtKey workspaceId : String) : String :=
   s!"Authorization: Bearer {mgmtKey}\nX-Workspace-Id: {workspaceId}"
 
-private def reqStr (j : Json) (field : String) : Except Error String :=
-  match j.getObjVal? field with
-  | .error _ => .error (.decodeError s!"missing field `{field}`")
-  | .ok v =>
-    match v.getStr? with
-    | .ok s =>
-      if s.trimAscii.toString.isEmpty then
-        .error (.decodeError s!"empty field `{field}`")
-      else
-        .ok s
-    | .error _ => .error (.decodeError s!"expected string for field `{field}`")
-
-private def optBool (j : Json) (field : String) (defaultVal : Bool) : Except Error Bool :=
-  match j.getObjVal? field with
-  | .error _ => .ok defaultVal
-  | .ok .null => .ok defaultVal
-  | .ok v =>
-    match v.getBool? with
-    | .ok b => .ok b
-    | .error _ => .error (.decodeError s!"expected bool for field `{field}`")
-
-private def decodeTargetKey (kind : DestinationKind) (cfgJ : Json) :
-    Except Error (String × String × String) := do
-  let ep ← reqStr cfgJ "endpoint"
-  match kind with
-  | .clickhouse =>
-    let db ← reqStr cfgJ "database"
-    let tbl ← reqStr cfgJ "table"
-    pure (ep, db, tbl)
-  | .s3 =>
-    let bkt ← reqStr cfgJ "bucket"
-    let pfx ← match cfgJ.getObjVal? "prefix" with
-      | .ok _ => reqStr cfgJ "prefix"
-      | .error _ => reqStr cfgJ "prefix_path"
-    pure (ep, bkt, pfx)
-  | .otlp =>
-    pure (ep, "", "")
-
-/-- Decode one `ExistingDestination` object from OpenRouter Broadcast JSON. -/
-def decodeExistingDestination (j : Json) : Except Error ExistingDestination := do
-  let id ← reqStr j "id"
-  let name ← reqStr j "name"
-  let kindStr ← match j.getObjVal? "type" with
-    | .ok _ => reqStr j "type"
-    | .error _ => reqStr j "kind"
-  let kind ← match DestinationKind.ofString? kindStr with
-    | some k => .ok k
-    | none => .error (.decodeError s!"unknown destination type `{kindStr}`")
-  let cfgJ ← match j.getObjVal? "config" with
-    | .ok v => .ok v
-    | .error _ => .error (.decodeError "missing field `config`")
-  let targetKey ← decodeTargetKey kind cfgJ
-  let active ← optBool j "active" true
-  pure { id, name, kind, targetKey, active }
-
-private def unwrapArray (j : Json) : Except Error (Array Json) :=
-  match j.getArr? with
-  | .ok arr => .ok arr
-  | .error _ =>
-    match j.getObjVal? "data" with
-    | .ok d =>
-      match d.getArr? with
-      | .ok arr => .ok arr
-      | .error _ => .error (.decodeError "expected JSON array in `data`")
-    | .error _ => .error (.decodeError "expected JSON array or `{data: [...]}`")
-
-/-- Parse and decode the `GET /observability/destinations` response body. -/
-def decodeExistingList (raw : String) : Except Error (List ExistingDestination) := do
-  let j ← match Json.parse raw with
-    | .ok j => .ok j
-    | .error e => .error (.jsonParse e)
-  let arr ← unwrapArray j
-  arr.toList.mapM decodeExistingDestination
-
-/-- Parse and decode the `POST /observability/destinations` response body. -/
-def decodeCreatedDestination (cfg : BroadcastConfig) (raw : String) :
-    Except Error ExistingDestination := do
-  let j ← match Json.parse raw with
-    | .ok j => .ok j
-    | .error e => .error (.jsonParse e)
-  let obj := match j.getObjVal? "data" with
-    | .ok d => d
-    | .error _ => j
-  match decodeExistingDestination obj with
-  | .ok d => .ok d
-  | .error _ =>
-    let id ← reqStr obj "id"
-    let name := match reqStr obj "name" with | .ok n => n | .error _ => cfg.name
-    let active ← optBool obj "active" true
-    pure { id, name, kind := cfg.target.kind, targetKey := cfg.target.targetKey, active }
-
 private def fetchDestinations (tr : Transport) (acfg : AdapterConfig) (validCfg : BroadcastConfig)
     (mgmtKey : String) : IO (Except Error (List ExistingDestination)) := do
   let url := destinationsUrl validCfg.apiEndpoint
   let hdrs := authHeaders mgmtKey validCfg.workspaceId
   try
     let resp ← tr "GET" url hdrs "application/json" "" acfg.timeoutMs
-    pure (decodeExistingList resp)
+    pure ((decodeExistingList resp).mapError Error.ofResponseDecodeError)
   catch e =>
     pure (.error (.httpFailed (redactSecret mgmtKey (toString e))))
 
@@ -233,7 +136,7 @@ def registerWith (tr : Transport) (resolve : SecretResolver) (acfg : AdapterConf
           let hdrs := authHeaders mgmtKey validCfg.workspaceId
           try
             let resp ← tr "POST" url hdrs "application/json" payload acfg.timeoutMs
-            pure ((decodeCreatedDestination validCfg resp).map .created)
+            pure (((decodeCreatedDestination validCfg resp).mapError Error.ofResponseDecodeError).map .created)
           catch e =>
             pure (.error (.httpFailed (redactSecret mgmtKey (toString e))))
 
