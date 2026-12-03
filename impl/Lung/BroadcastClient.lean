@@ -59,22 +59,15 @@ inductive Error where
   | refusal (r : Refusal)
   | secretUnavailable (ref detail : String)
   | httpFailed (detail : String)
-  | jsonParse (detail : String)
-  | decodeError (detail : String)
+  | responseDecode (e : ResponseDecodeError)
   deriving DecidableEq, Repr
-
-/-- Map `LungSpec.BroadcastConfig.ResponseDecodeError` to `Lung.BroadcastClient.Error`. -/
-def Error.ofResponseDecodeError : ResponseDecodeError → Error
-  | .jsonParse detail => .jsonParse detail
-  | .decodeError detail => .decodeError detail
 
 /-- Human-readable message for `Lung.BroadcastClient.Error`. -/
 def Error.message : Error → String
   | .refusal r => r.message
   | .secretUnavailable ref detail => s!"secret `{ref}` unavailable: {detail}"
   | .httpFailed detail => s!"http error: {detail}"
-  | .jsonParse detail => (ResponseDecodeError.jsonParse detail).message
-  | .decodeError detail => (ResponseDecodeError.decodeError detail).message
+  | .responseDecode e => e.message
 
 /-- Outcome of idempotent Broadcast destination registration. -/
 inductive RegisterOutcome where
@@ -82,18 +75,8 @@ inductive RegisterOutcome where
   | created (destination : ExistingDestination)
   deriving DecidableEq, Repr
 
-private def trimRightSlash (s : String) : String :=
-  let rec strip : List Char → List Char
-    | '/' :: rest => strip rest
-    | other => other
-  String.ofList (strip s.trimAscii.toString.toList.reverse).reverse
-
-/-- Canonical Broadcast destinations endpoint URL derived from `apiEndpoint`. -/
-def destinationsUrl (apiEndpoint : String) : String :=
-  s!"{trimRightSlash apiEndpoint}/observability/destinations"
-
-private def authHeaders (mgmtKey workspaceId : String) : String :=
-  s!"Authorization: Bearer {mgmtKey}\nX-Workspace-Id: {workspaceId}"
+/-- Canonical Broadcast destinations endpoint URL derived from `apiEndpoint` (`LungSpec.BroadcastConfig`). -/
+abbrev destinationsUrl := LungSpec.BroadcastConfig.destinationsUrl
 
 private def fetchDestinations (tr : Transport) (acfg : AdapterConfig) (validCfg : BroadcastConfig)
     (mgmtKey : String) : IO (Except Error (List ExistingDestination)) := do
@@ -101,7 +84,7 @@ private def fetchDestinations (tr : Transport) (acfg : AdapterConfig) (validCfg 
   let hdrs := authHeaders mgmtKey validCfg.workspaceId
   try
     let resp ← tr "GET" url hdrs "application/json" "" acfg.timeoutMs
-    pure ((decodeExistingList resp).mapError Error.ofResponseDecodeError)
+    pure ((decodeExistingList resp).mapError Error.responseDecode)
   catch e =>
     pure (.error (.httpFailed (redactSecret mgmtKey (toString e))))
 
@@ -114,6 +97,14 @@ def listDestinationsWith (tr : Transport) (resolve : SecretResolver) (acfg : Ada
     match ← resolve validCfg.managementKeyRef with
     | .error detail => pure (.error (.secretUnavailable validCfg.managementKeyRef detail))
     | .ok mgmtKey => fetchDestinations tr acfg validCfg mgmtKey
+
+private def postRegistration (tr : Transport) (acfg : AdapterConfig) (validCfg : BroadcastConfig)
+    (mgmtKey url hdrs payload : String) : IO (Except Error RegisterOutcome) := do
+  try
+    let resp ← tr "POST" url hdrs "application/json" payload acfg.timeoutMs
+    pure (((decodeCreatedDestination validCfg resp).mapError Error.responseDecode).map .created)
+  catch e =>
+    pure (.error (.httpFailed (redactSecret mgmtKey (toString e))))
 
 /-- Validate `cfg` fail-closed, check existing destinations, and idempotently register via
 `POST /observability/destinations` only when no matching active destination exists. -/
@@ -128,17 +119,10 @@ def registerWith (tr : Transport) (resolve : SecretResolver) (acfg : AdapterConf
       match ← fetchDestinations tr acfg validCfg mgmtKey with
       | .error e => pure (.error e)
       | .ok existing =>
-        match planRegistration validCfg existing with
+        match planRegistrationStep validCfg mgmtKey existing with
         | .error r => pure (.error (.refusal r))
-        | .ok (.alreadyRegistered d) => pure (.ok (.alreadyRegistered d))
-        | .ok (.create payload) =>
-          let url := destinationsUrl validCfg.apiEndpoint
-          let hdrs := authHeaders mgmtKey validCfg.workspaceId
-          try
-            let resp ← tr "POST" url hdrs "application/json" payload acfg.timeoutMs
-            pure (((decodeCreatedDestination validCfg resp).mapError Error.ofResponseDecodeError).map .created)
-          catch e =>
-            pure (.error (.httpFailed (redactSecret mgmtKey (toString e))))
+        | .ok (.done d) => pure (.ok (.alreadyRegistered d))
+        | .ok (.post url hdrs payload) => postRegistration tr acfg validCfg mgmtKey url hdrs payload
 
 /-- List existing Broadcast destinations over the real HTTP/TLS substrate (`Lung.httpRequest`)
 and `envSecretResolver`. -/
@@ -298,7 +282,7 @@ def selfTest : IO UInt32 := do
   -- 8. Malformed JSON fails closed
   stR.modify fun s => { s with failWith := none, destinationsJson := "{not-json" }
   match ← listDestinationsWith mockTr mockResolve acfg chCfg with
-  | .error (.jsonParse _) => pure ()
+  | .error (.responseDecode (.jsonParse _)) => pure ()
   | other => note s!"malformed JSON expected jsonParse, got {repr other}"
 
   -- 9. S3 destination decode + registration roundtrip
