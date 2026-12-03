@@ -8,6 +8,8 @@ scripts/test_cleanroom_db_bootstrap.sh: .land/tool/lib/ran.sh bin:lung-dispatch 
 scripts/test_cli.sh: .land/tool/lib/ran.sh bin:lung-agent
 scripts/test_cli_golden.sh: .land/tool/lib/ran.sh bin:lung-agent scripts/cli_golden.sh scripts/golden/ scripts/golden/cli.txt
 scripts/test_cloud_broker.sh: .land/tool/lib/ran.sh cloud/broker/ cloud/broker/src/index.ts cloud/broker/test/broker.test.ts cloud/broker/wrangler.jsonc
+scripts/test_cloud_lander.sh: .land/tool/lib/ran.sh README.md bin:lung-agent bin:lung-orchestrate scripts/mock-serve.sh scripts/validate
+scripts/test_cloud_probe.sh: .land/tool/lib/ran.sh bin:lung-check lean:*
 scripts/test_cloud_worker.sh: .land/tool/lib/ran.sh README.md bin:lung-serve bin:lung-steward bin:lung-work cloud/worker/ cloud/worker/Dockerfile cloud/worker/entrypoint.sh cloud/worker/src/index.ts cloud/worker/test/worker.test.ts cloud/worker/wrangler.jsonc lean:*
 scripts/test_core.sh: .land/tool/lib/ran.sh bin:lung-agent scripts/mock-serve.sh
 scripts/test_core_gate.sh: .land/tool/lib/ran.sh bin:lung-agent scripts/mock-serve.sh
@@ -38,7 +40,7 @@ scripts/test_project_init.sh: .land/tool/lib/ran.sh bin:lung-queue
 scripts/test_protected.sh: .land/tool/lib/ran.sh bin:lung-protected scripts/git-hermetic.sh
 scripts/test_provider_stall.sh: .land/tool/lib/ran.sh bin:lung-agent scripts/mock-serve.sh
 scripts/test_providers.sh: .land/tool/lib/ran.sh bin:lung-queue pool/PGIMAGE.plain pool/sql/provider_config.sql
-scripts/test_read_many.sh: .land/tool/lib/ran.sh impl/Lung/Native.lean impl/Lung/guest.py spec/LungSpec/Preamble.lean
+scripts/test_read_many.sh: .land/tool/lib/ran.sh impl/Lung/guest.py spec/LungSpec/NativeTools.lean spec/LungSpec/Preamble.lean
 scripts/test_reasoning_log.sh: .land/tool/lib/ran.sh bin:lung-agent scripts/mock-serve.sh
 scripts/test_register.sh: .land/tool/lib/ran.sh bin:lung-queue docs/seed/register-seed.json
 scripts/test_review.sh: .land/tool/lib/ran.sh bin:lung-agent scripts/mock-serve.sh
@@ -60,6 +62,7 @@ scripts/test_telemetry_backup.sh: .land/tool/lib/ran.sh bin:lung-telemetry
 scripts/test_telemetry_health.sh: .land/tool/lib/ran.sh bin:lung-telemetry
 scripts/test_telemetry_otlp.sh: .land/tool/lib/ran.sh bin:lung-telemetry bin:lung-work
 scripts/test_telemetry_ship.sh: .land/tool/lib/ran.sh bin:lung-telemetry
+scripts/test_telemetry_trace.sh: .land/tool/lib/ran.sh bin:lung-telemetry
 scripts/test_ui_fixtures.sh: .land/tool/lib/ran.sh ui/STYLEGUIDE.md ui/UX_REVIEW_RUBRIC.md ui/package.json ui/scripts/fixture-shots.mjs ui/src/ ui/src/app.css ui/src/lib/agent-elements/index.ts ui/src/lib/index.ts
 scripts/test_work.sh: .land/tool/lib/ran.sh bin:lung-agent bin:lung-orchestrate bin:lung-work pool/repo-cache scripts/land-direct scripts/task scripts/validate
 scripts/test_write_stop.sh: .land/tool/lib/ran.sh bin:lung-agent scripts/mock-serve.sh
