@@ -1,0 +1,61 @@
+{
+  "initiative_id": "64e3d2f6-51b9-4263-880b-0726c9aa12e9",
+  "initiative_slug": "I-03",
+  "assessment": {
+    "current_state": "All 5 items from plan-I-03-26.json have landed on main (TelemetryMigrate.run -> runM in aa71130, TelemetryTrace -> LungSpec.TelemetryTraceRead in 0a648ab, TelemetryExe -> LungSpec.TelemetryHealth in cee1e38, DispatchRun.waitWorld -> waitWorldM in a0c4121, and CloudLander -> LungSpec.CloudLanderPlan in f6ae907). Current offline ClosureGate measurements show: (1) Lung.TelemetryExe (the full lung-telemetry binary) has reached 0 deciding defs (0 deciding mass, 94.77% specified share, 10124 unspecified); (2) lung-dispatch has improved to 13456 unspecified mass (0 deciding, 88.72% share) vs banked floor 13783 (-327 nodes ready to bank); (3) 10 of 12 scoreboard binaries are at 0 deciding mass (lung-work 1046 deciding in WorkMain.lean held by I-13, and newly registered lung-onboard 15024 deciding in OnboardMain.lean held by I-15); and (4) remaining unverified handler mass across clean binaries includes Lung.TelemetryHealth (1935 in lung-telemetry), Lung.EvidenceStore (2801 in lung-telemetry), Lung.OrchestrateJudge (1149 in lung-orchestrate), Lung.OrchestrateTaskAgent (1195 in lung-orchestrate), and Lung.ScratchSweepPort (2995 in lung-serve).",
+    "rationale": "With Lung.TelemetryExe at 0 deciding defs and WorkMain.lean / OnboardMain.lean held by I-13 / I-15, we can bank the improved lung-dispatch floor (-327 nodes) and continue shrinking unverified handler mass across lung-telemetry, lung-orchestrate, and lung-serve via five small (~150-line), file-disjoint items completely disjoint from all active waves (I-04, I-06, I-07, I-08, I-09, I-10, I-11, I-12, I-13, I-15, I-19, I-20, I-21) \u2014 avoiding WorkMain.lean, PoolQueue.lean, ServeMain.lean, Steward.lean, JudgeReportMain.lean, OnboardMain.lean, ProtectedMain.lean, DispatchTick.lean, CoreMain.lean, Roles.lean, lakefile.lean, .land/areas.json, and substrate/http.c: (1) i03-bank-lung-dispatch-floor-3: bank the improved lung-dispatch unspecified-mass floor (13783 -> 13456, -327 nodes, deciding 0) in scripts/scoreboard/lung-dispatch.txt, keeping exe-bytes floor 3757784; (2) i03-telemetry-health-main-to-spec: move TelemetryHealth.mainWith orchestration into mainM in spec/LungSpec/TelemetryHealth.lean with theorems and non-vacuity examples, shrinking Lung.TelemetryHealth (1935 unverified mass) in lung-telemetry; (3) i03-evidence-store-handle-to-spec: move EvidenceStore getChunk?, readAllFrom, readRangeLoop, and mkHandle append/verify orchestration into monadic combinators in spec/LungSpec/SinkLaws.lean with theorems, shrinking Lung.EvidenceStore (2801 unverified mass) in lung-telemetry; (4) i03-orchestrate-judge-to-spec: move OrchestrateJudge.shadowStep, askWith, and configFromEnv orchestration into monadic combinators in spec/LungSpec/JudgeSteps.lean with theorems, shrinking Lung.OrchestrateJudge (1149 unverified mass) in lung-orchestrate; and (5) i03-orchestrate-task-agent-to-spec: move OrchestrateTaskAgent.runPort orchestration into runPortM in spec/LungSpec/OrchestrateAgentRead.lean with theorems, shrinking Lung.OrchestrateTaskAgent (1195 unverified mass) in lung-orchestrate. Note: scripts/score parts 1-2/3 live outside this repository (scripts/ has only scripts/scoreboard.sh); all 5 items are offline-verifiable with ClosureGate and Tier 1.",
+    "priorities": "P0: (1) i03-bank-lung-dispatch-floor-3 (bank 13783 -> 13456 in scripts/scoreboard/lung-dispatch.txt); (2) i03-telemetry-health-main-to-spec (move TelemetryHealth.mainWith into LungSpec.TelemetryHealth.mainM); (3) i03-evidence-store-handle-to-spec (move EvidenceStore chunk/handle loops into LungSpec.SinkLaws). P1: (4) i03-orchestrate-judge-to-spec (move OrchestrateJudge.shadowStep/askWith/configFromEnv into LungSpec.JudgeSteps); (5) i03-orchestrate-task-agent-to-spec (move OrchestrateTaskAgent.runPort into LungSpec.OrchestrateAgentRead.runPortM).",
+    "risks": "Worker sandboxes are offline and cannot connect to Postgres, so all 5 items are offline-verifiable via `lake env lean --run scripts/ClosureGate.lean --module ... --entry ... --handlers --top`, `lake build`, `lung-check` (including EvidenceStore.selfTest and OrchestrateCheck), `scripts/test_telemetry_health.sh`, `scripts/test_orchestrate.sh`, and `scripts/tier1.sh`. Remaining deciding defs in WorkMain.lean (I-13) and OnboardMain.lean (I-15) are intentionally deferred while those initiatives hold them. None of the 5 items touch WorkMain.lean, PoolQueue.lean, ServeMain.lean, Steward.lean, JudgeReportMain.lean, OnboardMain.lean, ProtectedMain.lean, DispatchTick.lean, CoreMain.lean, Roles.lean, lakefile.lean, .land/areas.json, or substrate/http.c."
+  },
+  "items": [
+    {
+      "slug": "i03-bank-lung-dispatch-floor-3",
+      "title": "Scores (I-03): bank improved lung-dispatch unspecified-mass floor (13783 -> 13456) in scripts/scoreboard/lung-dispatch.txt",
+      "files": [
+        "scripts/scoreboard/lung-dispatch.txt"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i03-telemetry-health-main-to-spec",
+      "title": "Scores (I-03): move TelemetryHealth.mainWith orchestration into mainM in LungSpec.TelemetryHealth with theorems (shrink lung-telemetry)",
+      "files": [
+        "spec/LungSpec/TelemetryHealth.lean",
+        "impl/Lung/TelemetryHealth.lean"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i03-evidence-store-handle-to-spec",
+      "title": "Scores (I-03): move EvidenceStore chunk-read and append orchestration into LungSpec.SinkLaws with theorems (shrink lung-telemetry)",
+      "files": [
+        "spec/LungSpec/SinkLaws.lean",
+        "impl/Lung/EvidenceStore.lean"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i03-orchestrate-judge-to-spec",
+      "title": "Scores (I-03): move OrchestrateJudge shadowStep, askWith, and configFromEnv orchestration into LungSpec.JudgeSteps with theorems (shrink lung-orchestrate)",
+      "files": [
+        "spec/LungSpec/JudgeSteps.lean",
+        "impl/Lung/OrchestrateJudge.lean"
+      ],
+      "deps": [],
+      "priority": 1
+    },
+    {
+      "slug": "i03-orchestrate-task-agent-to-spec",
+      "title": "Scores (I-03): move OrchestrateTaskAgent.runPort orchestration into runPortM in LungSpec.OrchestrateAgentRead with theorems (shrink lung-orchestrate)",
+      "files": [
+        "spec/LungSpec/OrchestrateAgentRead.lean",
+        "impl/Lung/OrchestrateTaskAgent.lean"
+      ],
+      "deps": [],
+      "priority": 1
+    }
+  ]
+}
