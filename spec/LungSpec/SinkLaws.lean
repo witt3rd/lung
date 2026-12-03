@@ -1538,4 +1538,228 @@ example : decideAppend PT [lineOf PT PT.genesis (.note 1)] 2 (.note 2) = .inl (.
 example : verifyChunks PT [lineOf PT PT.genesis (.note 1)] = .intact 1 (headFrom PT PT.genesis [.note 1]) := by decide +kernel
 example : verifyChunks PT [[1, 2, 3]] = .broken 0 := by decide +kernel
 
+/-! ## 11. Monadic object-store evidence orchestration
+
+Pure monadic combinators over abstract `getChunk`, `putChunk`, and `getEnv` ports so
+`Lung.EvidenceStore` contains only transport/env I/O binding and zero orchestration logic. -/
+
+/-- Read chunk `index` of `run` over an abstract `getObj` effect, mapping 404 via `decideGetErr`. -/
+def getChunkM {m : Type → Type} [Monad m]
+    (getObj : String → m (Except String String))
+    (textToBytes : String → Bytes)
+    (endpoint keyPrefix run : String) (index : Nat) :
+    m (Except String (Option Bytes)) := do
+  match ← getObj (chunkUrl endpoint keyPrefix run index) with
+  | .error e => pure (decideGetErr e)
+  | .ok body => pure (.ok (some (textToBytes body)))
+
+/-- Read all contiguous chunks starting at `idx` until 404 (`none`) or transport error. -/
+partial def readAllFromM {m : Type → Type} [Monad m]
+    (getChunk : String → Nat → m (Except String (Option Bytes)))
+    (run : String) (idx : Nat) (acc : List Bytes) :
+    m (Except String (List Bytes)) := do
+  match ← getChunk run idx with
+  | .error e => pure (.error e)
+  | .ok none => pure (.ok acc)
+  | .ok (some bs) => readAllFromM getChunk run (idx + 1) (acc ++ [bs])
+
+/-- Read up to `rem` contiguous chunks starting at `idx`, stopping early on 404 (`none`). -/
+def readRangeLoopM {m : Type → Type} [Monad m]
+    (getChunk : String → Nat → m (Except String (Option Bytes)))
+    (run : String) (idx rem : Nat) (acc : List Bytes) :
+    m (Except String (List Bytes)) := do
+  match rem with
+  | 0 => pure (.ok acc)
+  | n + 1 =>
+    match ← getChunk run idx with
+    | .error e => pure (.error e)
+    | .ok none => pure (.ok acc)
+    | .ok (some bs) => readRangeLoopM getChunk run (idx + 1) n (acc ++ [bs])
+
+/-- Pure monadic `append` orchestration over `readAll`, `putChunk`, and `getChunk` (for 409/412 race resolution). -/
+def appendM {m : Type → Type} [Monad m]
+    (readAll : String → m (Except String (List Bytes)))
+    (putChunk : String → Nat → Bytes → m (Except String Unit))
+    (getChunk : String → Nat → m (Except String (Option Bytes)))
+    (P : Params) (run : String) (idx : Nat) (entry : Entry) :
+    m (Except String AppendResult) := do
+  match ← readAll run with
+  | .error e => pure (.error e)
+  | .ok chunks =>
+    match decideAppend P chunks idx entry with
+    | .inl res => pure (.ok res)
+    | .inr chunk =>
+      match ← putChunk run idx chunk with
+      | .ok () => pure (.ok appendAppended)
+      | .error msg =>
+        match decidePutErr msg with
+        | .error err => pure (.error err)
+        | .ok () =>
+          match ← getChunk run idx with
+          | .error re => pure (.error re)
+          | .ok (some stored) => pure (.ok (resolveRace stored chunk))
+          | .ok none => pure (.error msg)
+
+/-- Pure monadic `count` orchestration over `readAll`. -/
+def countM {m : Type → Type} [Monad m]
+    (readAll : String → m (Except String (List Bytes)))
+    (run : String) : m (Except String Nat) := do
+  match ← readAll run with
+  | .error e => pure (.error e)
+  | .ok chunks => pure (.ok chunks.length)
+
+/-- Pure monadic `head` orchestration over `readAll`. -/
+def headM {m : Type → Type} [Monad m]
+    (readAll : String → m (Except String (List Bytes)))
+    (P : Params) (run : String) : m (Except String Digest) := do
+  match ← readAll run with
+  | .error e => pure (.error e)
+  | .ok chunks => pure (.ok (headOfLines P P.genesis chunks))
+
+/-- Pure monadic `verify` orchestration over `readAll`. -/
+def verifyM {m : Type → Type} [Monad m]
+    (readAll : String → m (Except String (List Bytes)))
+    (P : Params) (run : String) : m (Except String VerifyResult) := do
+  match ← readAll run with
+  | .error e => pure (.error e)
+  | .ok chunks => pure (.ok (verifyChunks P chunks))
+
+/-- Pure monadic `openWith` bearer-env resolution and handle construction (failing closed on unset/empty env var without exposing any secret). -/
+def openWithM {m : Type → Type} [Monad m] {H : Type}
+    (getEnv : String → m (Option String))
+    (mk : Option String → H)
+    (bearerEnv : Option String) : m (Except String H) := do
+  match bearerEnv with
+  | none => pure (.ok (mk none))
+  | some varName =>
+    match ← getEnv varName with
+    | some tok =>
+      if tok.isEmpty then
+        pure (.error s!"evidence store: bearer env var `{varName}` is empty")
+      else
+        pure (.ok (mk (some tok)))
+    | none =>
+      pure (.error s!"evidence store: bearer env var `{varName}` is unset")
+
+/-! ### Theorems and non-vacuity witnesses for the monadic orchestration -/
+
+theorem getChunkM_notFound {m : Type → Type} [Monad m] [LawfulMonad m]
+    (textToBytes : String → Bytes) (endpoint keyPrefix run : String) (index : Nat)
+    (err : String) (h : isNotFoundErr err = true) :
+    getChunkM (m := m) (fun _ => pure (.error err)) textToBytes endpoint keyPrefix run index = pure (.ok none) := by
+  simp [getChunkM, decideGetErr, h]
+
+theorem getChunkM_ok {m : Type → Type} [Monad m] [LawfulMonad m]
+    (textToBytes : String → Bytes) (endpoint keyPrefix run body : String) (index : Nat) :
+    getChunkM (m := m) (fun _ => pure (.ok body)) textToBytes endpoint keyPrefix run index =
+      pure (.ok (some (textToBytes body))) := by
+  simp [getChunkM]
+
+theorem readRangeLoopM_zero {m : Type → Type} [Monad m]
+    (getChunk : String → Nat → m (Except String (Option Bytes)))
+    (run : String) (idx : Nat) (acc : List Bytes) :
+    readRangeLoopM getChunk run idx 0 acc = pure (.ok acc) := rfl
+
+theorem readRangeLoopM_none {m : Type → Type} [Monad m] [LawfulMonad m]
+    (run : String) (idx n : Nat) (acc : List Bytes) :
+    readRangeLoopM (m := m) (fun _ _ => pure (.ok none)) run idx (n + 1) acc = pure (.ok acc) := by
+  simp [readRangeLoopM]
+
+theorem appendM_gap {m : Type → Type} [Monad m] [LawfulMonad m]
+    (putChunk : String → Nat → Bytes → m (Except String Unit))
+    (getChunk : String → Nat → m (Except String (Option Bytes)))
+    (P : Params) (chunks : List Bytes) (run : String) (idx : Nat) (entry : Entry)
+    (hgt : idx > chunks.length) :
+    appendM (m := m) (fun _ => pure (.ok chunks)) putChunk getChunk P run idx entry =
+      pure (.ok (.gap chunks.length)) := by
+  have hnotlt : ¬ idx < chunks.length := by omega
+  simp [appendM, decideAppend, hnotlt, hgt]
+
+theorem appendM_race_already {m : Type → Type} [Monad m] [LawfulMonad m]
+    (P : Params) (chunks : List Bytes) (run : String) (entry : Entry)
+    (err : String) (hRace : isRaceErr err = true) :
+    let chunk := lineOf P (headOfLines P P.genesis chunks) entry
+    appendM (m := m) (fun _ => pure (.ok chunks))
+      (fun _ _ _ => pure (.error err))
+      (fun _ _ => pure (.ok (some chunk)))
+      P run chunks.length entry = pure (.ok .already) := by
+  simp [appendM, decideAppend, decidePutErr, hRace, resolveRace]
+
+theorem appendM_race_conflict {m : Type → Type} [Monad m] [LawfulMonad m]
+    (P : Params) (chunks : List Bytes) (run : String) (entry : Entry)
+    (err : String) (stored : Bytes) (hRace : isRaceErr err = true)
+    (hne : stored ≠ lineOf P (headOfLines P P.genesis chunks) entry) :
+    appendM (m := m) (fun _ => pure (.ok chunks))
+      (fun _ _ _ => pure (.error err))
+      (fun _ _ => pure (.ok (some stored)))
+      P run chunks.length entry = pure (.ok .conflict) := by
+  simp [appendM, decideAppend, decidePutErr, hRace, resolveRace, hne]
+
+theorem countM_ok {m : Type → Type} [Monad m] [LawfulMonad m]
+    (chunks : List Bytes) (run : String) :
+    countM (m := m) (fun _ => pure (.ok chunks)) run = pure (.ok chunks.length) := by
+  simp [countM]
+
+theorem headM_ok {m : Type → Type} [Monad m] [LawfulMonad m]
+    (P : Params) (chunks : List Bytes) (run : String) :
+    headM (m := m) (fun _ => pure (.ok chunks)) P run = pure (.ok (headOfLines P P.genesis chunks)) := by
+  simp [headM]
+
+theorem verifyM_ok {m : Type → Type} [Monad m] [LawfulMonad m]
+    (P : Params) (chunks : List Bytes) (run : String) :
+    verifyM (m := m) (fun _ => pure (.ok chunks)) P run = pure (.ok (verifyChunks P chunks)) := by
+  simp [verifyM]
+
+theorem openWithM_none {m : Type → Type} [Monad m] {H : Type}
+    (getEnv : String → m (Option String)) (mk : Option String → H) :
+    openWithM getEnv mk none = pure (.ok (mk none)) := rfl
+
+theorem openWithM_unset {m : Type → Type} [Monad m] [LawfulMonad m] {H : Type}
+    (mk : Option String → H) (varName : String) :
+    openWithM (m := m) (fun _ => pure none) mk (some varName) =
+      pure (.error s!"evidence store: bearer env var `{varName}` is unset") := by
+  simp [openWithM]
+
+theorem openWithM_empty {m : Type → Type} [Monad m] [LawfulMonad m] {H : Type}
+    (mk : Option String → H) (varName : String) :
+    openWithM (m := m) (fun _ => pure (some "")) mk (some varName) =
+      pure (.error s!"evidence store: bearer env var `{varName}` is empty") := by
+  simp [openWithM]
+
+theorem openWithM_some {m : Type → Type} [Monad m] [LawfulMonad m] {H : Type}
+    (mk : Option String → H) (varName tok : String) (hne : tok.isEmpty = false) :
+    openWithM (m := m) (fun _ => pure (some tok)) mk (some varName) =
+      pure (.ok (mk (some tok))) := by
+  have hne' : tok ≠ "" := by
+    intro h; subst h; simp at hne
+  simp [openWithM, hne']
+
+-- Non-vacuity witnesses for the monadic orchestration combinators (using `Id`)
+example : getChunkM (m := Id) (fun _ => .error "lung:http404:-1:not found") (fun s => s.toUTF8.toList) "http://127.0.0.1:9000" "runs" "r0" 0 = .ok none := by
+  exact getChunkM_notFound _ _ _ _ _ _ (by decide +kernel)
+
+example : readRangeLoopM (m := Id) (fun _ _ => .ok none) "r0" 0 3 [] = .ok [] := rfl
+
+example : appendM (m := Id) (fun _ => .ok []) (fun _ _ _ => .ok ()) (fun _ _ => .ok none) PT "r0" 0 (.note 1) = .ok .appended := by
+  show Except.ok appendAppended = Except.ok AppendResult.appended
+  rfl
+
+example : appendM (m := Id) (fun _ => .ok []) (fun _ _ _ => .error "lung:http412:-1:precondition")
+    (fun _ _ => .ok (some (lineOf PT PT.genesis (.note 1)))) PT "r0" 0 (.note 1) = .ok .already := by
+  exact appendM_race_already PT [] "r0" (.note 1) "lung:http412:-1:precondition" (by decide +kernel)
+
+example : countM (m := Id) (fun _ => .ok [[1], [2]]) "r0" = .ok 2 := rfl
+
+example : verifyM (m := Id) (fun _ => .ok [lineOf PT PT.genesis (.note 1)]) PT "r0" =
+    .ok (.intact 1 (headFrom PT PT.genesis [.note 1])) := by
+  have h1 := verifyM_ok (m := Id) PT [lineOf PT PT.genesis (.note 1)] "r0"
+  change verifyM (m := Id) (fun _ => .ok [lineOf PT PT.genesis (.note 1)]) PT "r0" =
+    .ok (verifyChunks PT [lineOf PT PT.genesis (.note 1)]) at h1
+  rw [h1]
+  exact congrArg Except.ok (by decide +kernel : verifyChunks PT [lineOf PT PT.genesis (.note 1)] = .intact 1 (headFrom PT PT.genesis [.note 1]))
+
+example : openWithM (m := Id) (fun _ => none) id (some "TOK") = .error "evidence store: bearer env var `TOK` is unset" := rfl
+
+example : openWithM (m := Id) (fun _ => some "secret-tok") id (some "TOK") = .ok (some "secret-tok") := rfl
+
 end LungSpec.SinkLaws

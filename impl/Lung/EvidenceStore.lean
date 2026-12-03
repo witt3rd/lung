@@ -51,30 +51,28 @@ private def bytesToText (bs : Bytes) : String :=
 private def textToBytes (s : String) : Bytes :=
   s.toUTF8.toList
 
-private def getChunk? (tr : Transport) (cfg : Config) (bearer : Option String) (run : String) (index : Nat) :
-    IO (Except String (Option Bytes)) := do
+private def getObjIO (tr : Transport) (cfg : Config) (bearer : Option String) (url : String) :
+    IO (Except String String) := do
   try
-    let body ← tr "GET" (chunkUrl cfg run index) (bearerHeaders bearer) "" "" cfg.timeoutMs
-    pure (.ok (some (textToBytes body)))
+    pure (.ok (← tr "GET" url (bearerHeaders bearer) "" "" cfg.timeoutMs))
   catch e =>
-    pure (decideGetErr (toString e))
+    pure (.error (toString e))
 
-private partial def readAllFrom (tr : Transport) (cfg : Config) (bearer : Option String) (run : String)
-    (idx : Nat) (acc : List Bytes) : IO (Except String (List Bytes)) := do
-  match ← getChunk? tr cfg bearer run idx with
-  | .error e => pure (.error e)
-  | .ok none => pure (.ok acc)
-  | .ok (some bs) => readAllFrom tr cfg bearer run (idx + 1) (acc ++ [bs])
+private def putChunkIO (tr : Transport) (cfg : Config) (bearer : Option String)
+    (run : String) (idx : Nat) (chunk : Bytes) : IO (Except String Unit) := do
+  try
+    discard <| tr "PUT" (chunkUrl cfg run idx) (putIfNoneMatchHeaders bearer) "application/octet-stream" (bytesToText chunk) cfg.timeoutMs
+    pure (.ok ())
+  catch e =>
+    pure (.error (toString e))
 
-private partial def readRangeLoop (tr : Transport) (cfg : Config) (bearer : Option String) (run : String)
-    (idx rem : Nat) (acc : List Bytes) : IO (Except String (List Bytes)) := do
-  match rem with
-  | 0 => pure (.ok acc)
-  | n + 1 =>
-    match ← getChunk? tr cfg bearer run idx with
-    | .error e => pure (.error e)
-    | .ok none => pure (.ok acc)
-    | .ok (some bs) => readRangeLoop tr cfg bearer run (idx + 1) n (acc ++ [bs])
+private def getChunk? (tr : Transport) (cfg : Config) (bearer : Option String) (run : String) (index : Nat) :
+    IO (Except String (Option Bytes)) :=
+  getChunkM (getObjIO tr cfg bearer) textToBytes cfg.endpoint cfg.keyPrefix run index
+
+private def readAll (tr : Transport) (cfg : Config) (bearer : Option String) (run : String) :
+    IO (Except String (List Bytes)) :=
+  readAllFromM (getChunk? tr cfg bearer) run 0 []
 
 /-- Object-store evidence port handle bound to `Config`, `Params`, and `Transport`. -/
 structure Handle where
@@ -88,53 +86,15 @@ structure Handle where
 /-- Construct an `EvidenceStore.Handle` over `tr` with an already-resolved optional bearer token. -/
 def mkHandle (tr : Transport) (cfg : Config) (params : Params) (bearer : Option String) : Handle where
   cfg := cfg
-  append := fun run idx entry => do
-    match ← readAllFrom tr cfg bearer run 0 [] with
-    | .error e => pure (.error e)
-    | .ok chunks =>
-      match decideAppend params chunks idx entry with
-      | .inl res => pure (.ok res)
-      | .inr chunk =>
-        try
-          discard <| tr "PUT" (chunkUrl cfg run idx) (putIfNoneMatchHeaders bearer) "application/octet-stream" (bytesToText chunk) cfg.timeoutMs
-          pure (.ok appendAppended)
-        catch e =>
-          let msg := toString e
-          match decidePutErr msg with
-          | .error err => pure (.error err)
-          | .ok () =>
-            match ← getChunk? tr cfg bearer run idx with
-            | .error re => pure (.error re)
-            | .ok (some stored) => pure (.ok (resolveRace stored chunk))
-            | .ok none => pure (.error msg)
-  count := fun run => do
-    match ← readAllFrom tr cfg bearer run 0 [] with
-    | .error e => pure (.error e)
-    | .ok chunks => pure (.ok chunks.length)
-  head := fun run => do
-    match ← readAllFrom tr cfg bearer run 0 [] with
-    | .error e => pure (.error e)
-    | .ok chunks => pure (.ok (headOfLines params params.genesis chunks))
-  read := fun run fromIdx n =>
-    readRangeLoop tr cfg bearer run fromIdx n []
-  verify := fun run => do
-    match ← readAllFrom tr cfg bearer run 0 [] with
-    | .error e => pure (.error e)
-    | .ok chunks => pure (.ok (verifyChunks params chunks))
+  append := appendM (readAll tr cfg bearer) (putChunkIO tr cfg bearer) (getChunk? tr cfg bearer) params
+  count := countM (readAll tr cfg bearer)
+  head := headM (readAll tr cfg bearer) params
+  read := fun run fromIdx n => readRangeLoopM (getChunk? tr cfg bearer) run fromIdx n []
+  verify := verifyM (readAll tr cfg bearer) params
 
 /-- Open an `EvidenceStore.Handle` over `tr`, resolving `cfg.bearerEnv` if configured (failing closed when unset/empty without exposing any secret). -/
-def openWith (tr : Transport) (cfg : Config) (params : Params) : IO (Except String Handle) := do
-  match cfg.bearerEnv with
-  | none => pure (.ok (mkHandle tr cfg params none))
-  | some varName =>
-    match ← IO.getEnv varName with
-    | some tok =>
-      if tok.isEmpty then
-        pure (.error s!"evidence store: bearer env var `{varName}` is empty")
-      else
-        pure (.ok (mkHandle tr cfg params (some tok)))
-    | none =>
-      pure (.error s!"evidence store: bearer env var `{varName}` is unset")
+def openWith (tr : Transport) (cfg : Config) (params : Params) : IO (Except String Handle) :=
+  openWithM (fun k => (IO.getEnv k : IO (Option String))) (mkHandle tr cfg params) cfg.bearerEnv
 
 /-- Open an `EvidenceStore.Handle` over the real HTTP/TLS substrate (`Lung.httpRequest`). -/
 def open? (cfg : Config) (params : Params) : IO (Except String Handle) :=
