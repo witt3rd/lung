@@ -194,4 +194,147 @@ theorem printOutcome_out (own s d : Option String) (text : String) :
 example : (printOutcome none (some "LAND_PROTECTED=a\n") (some "LAND_PROTECTED=b\n") "").out = ⟨"", "", 0⟩ := by
   simp [printOutcome_out, chooseConf_scripts, render, fileList_empty]; decide +kernel
 
+/-- **Monadic git port**: runs `git -C root args` via `runGit` and maps the exit status and stdout with `gitStdout`. -/
+def gitM {m : Type → Type} [Monad m]
+    (runGit : List String → m (UInt32 × String))
+    (root : String) (args : List String) : m (Option String) := do
+  let (code, stdout) ← runGit (gitArgs root args)
+  pure (gitStdout code stdout)
+
+/-- **Monadic file reader**: reads `path` at `rev` via `gitM` when given, else from the working tree via `readTree`. -/
+def readAtM {m : Type → Type} [Monad m]
+    (runGit : List String → m (UInt32 × String))
+    (readTree : String → String → m (Option String))
+    (root : String) (rev : Option String) (path : String) : m (Option String) :=
+  match rev with
+  | some r => gitM runGit root (showArgs r path)
+  | none => readTree root path
+
+/-- **Monadic outcome writer**: emits `o.out` via `eprint` and `print` and returns its exit code. -/
+def runM {m : Type → Type} [Monad m]
+    (eprint print : String → m Unit)
+    (o : Outcome) : m UInt32 := do
+  let out := o.out
+  eprint out.stderr
+  print out.stdout
+  pure out.code
+
+/-- **Monadic `lung-protected` orchestration**: parses `args`, lists files, reads the own list and `land.conf` fallback, and writes the outcome. -/
+def mainM {m : Type → Type} [Monad m]
+    (runGit : List String → m (UInt32 × String))
+    (readTree : String → String → m (Option String))
+    (eprint print : String → m Unit)
+    (args : List String) : m UInt32 := do
+  let some (root, rev) := parseArgs args
+    | runM eprint print .usage
+  let listing ← gitM runGit root (listArgs rev)
+  let some text := listing | runM eprint print (.listFailed root)
+  let own ← readAtM runGit readTree root rev ownPath
+  let scriptsConf ← readAtM runGit readTree root rev confPath
+  let dotLandConf ← match scriptsConf with
+    | some _ => pure none
+    | none => readAtM runGit readTree root rev dotLandConfPath
+  runM eprint print (printOutcome own scriptsConf dotLandConf text)
+
+/-- **`gitM` forwards `gitArgs root args` and returns `some stdout` on exit 0.** -/
+theorem gitM_ok {m : Type → Type} [Monad m] [LawfulMonad m]
+    (runGit : List String → m (UInt32 × String))
+    (root : String) (args : List String) (stdout : String)
+    (h : runGit (gitArgs root args) = pure (0, stdout)) :
+    gitM runGit root args = pure (some stdout) := by
+  simp [gitM, h, gitStdout]
+
+/-- **`gitM` returns `none` on non-zero git exit.** -/
+theorem gitM_err {m : Type → Type} [Monad m] [LawfulMonad m]
+    (runGit : List String → m (UInt32 × String))
+    (root : String) (args : List String) (code : UInt32) (stdout : String)
+    (hcode : code ≠ 0) (h : runGit (gitArgs root args) = pure (code, stdout)) :
+    gitM runGit root args = pure none := by
+  simp [gitM, h, gitStdout, hcode]
+
+/-- **`readAtM` at a revision calls `gitM` with `showArgs r path` and never calls `readTree`.** -/
+theorem readAtM_rev {m : Type → Type} [Monad m]
+    (runGit : List String → m (UInt32 × String))
+    (readTree : String → String → m (Option String))
+    (root r path : String) :
+    readAtM runGit readTree root (some r) path = gitM runGit root (showArgs r path) := rfl
+
+/-- **`readAtM` without a revision reads the working tree via `readTree`.** -/
+theorem readAtM_tree {m : Type → Type} [Monad m]
+    (runGit : List String → m (UInt32 × String))
+    (readTree : String → String → m (Option String))
+    (root path : String) :
+    readAtM runGit readTree root none path = readTree root path := rfl
+
+/-- **`runM` writes `o.out.stderr`, `o.out.stdout`, and returns `o.out.code`.** -/
+theorem runM_eq {m : Type → Type} [Monad m]
+    (eprint print : String → m Unit) (o : Outcome) :
+    runM eprint print o = (do
+      eprint o.out.stderr
+      print o.out.stdout
+      pure o.out.code) := rfl
+
+/-- **`mainM` on bad arguments writes usage and returns 2 without calling `runGit`.** -/
+theorem mainM_usage {m : Type → Type} [Monad m] [LawfulMonad m]
+    (runGit : List String → m (UInt32 × String))
+    (readTree : String → String → m (Option String))
+    (eprint print : String → m Unit)
+    (args : List String) (h : parseArgs args = none) :
+    mainM runGit readTree eprint print args = (do
+      eprint usageLine
+      print ""
+      pure 2) := by
+  simp [mainM, h, runM, Outcome.out]
+
+/-- **`mainM` when git listing fails writes `listFailedLine root` and returns 2.** -/
+theorem mainM_listFailed {m : Type → Type} [Monad m] [LawfulMonad m]
+    (runGit : List String → m (UInt32 × String))
+    (readTree : String → String → m (Option String))
+    (eprint print : String → m Unit)
+    (args : List String) (root : String) (rev : Option String)
+    (code : UInt32) (stdout : String)
+    (hargs : parseArgs args = some (root, rev))
+    (hcode : code ≠ 0)
+    (hgit : runGit (gitArgs root (listArgs rev)) = pure (code, stdout)) :
+    mainM runGit readTree eprint print args = (do
+      eprint (listFailedLine root)
+      print ""
+      pure 2) := by
+  simp [mainM, hargs, gitM, hgit, gitStdout, hcode, runM, Outcome.out]
+
+/-- **`mainM` skips reading `.land/land.conf` when `scripts/land.conf` is present.** -/
+theorem mainM_scriptsConf_skips_dotLand {m : Type → Type} [Monad m] [LawfulMonad m]
+    (runGit : List String → m (UInt32 × String))
+    (readTree : String → String → m (Option String))
+    (eprint print : String → m Unit)
+    (root : String) (rev : Option String) (text c : String) (own : Option String)
+    (hlist : runGit (gitArgs root (listArgs rev)) = pure (0, text))
+    (hown : readAtM runGit readTree root rev ownPath = pure own)
+    (hconf : readAtM runGit readTree root rev confPath = pure (some c)) :
+    mainM runGit readTree eprint print (match rev with | some v => [root, v] | none => [root]) =
+      runM eprint print (.print own (some c) text) := by
+  cases rev <;> simp [mainM, parseArgs, gitM, hlist, gitStdout, hown, hconf, printOutcome, chooseConf]
+
+/-- **`mainM` reads `.land/land.conf` when `scripts/land.conf` is absent.** -/
+theorem mainM_dotLand_fallback {m : Type → Type} [Monad m] [LawfulMonad m]
+    (runGit : List String → m (UInt32 × String))
+    (readTree : String → String → m (Option String))
+    (eprint print : String → m Unit)
+    (root : String) (rev : Option String) (text : String) (own d : Option String)
+    (hlist : runGit (gitArgs root (listArgs rev)) = pure (0, text))
+    (hown : readAtM runGit readTree root rev ownPath = pure own)
+    (hconf : readAtM runGit readTree root rev confPath = pure none)
+    (hdot : readAtM runGit readTree root rev dotLandConfPath = pure d) :
+    mainM runGit readTree eprint print (match rev with | some v => [root, v] | none => [root]) =
+      runM eprint print (.print own d text) := by
+  cases rev <;> simp [mainM, parseArgs, gitM, hlist, gitStdout, hown, hconf, hdot, printOutcome, chooseConf]
+
+/-- Non-vacuity witnesses for `gitM`, `readAtM`, `runM`, and `mainM`. -/
+theorem mainM_witness :
+    Id.run (mainM (m := Id) (fun _ => (0, "")) (fun _ _ => none) (fun _ => ()) (fun _ => ()) []) = 2 ∧
+    Id.run (mainM (m := Id) (fun _ => (1, "")) (fun _ _ => none) (fun _ => ()) (fun _ => ()) ["/r"]) = 2 ∧
+    Id.run (mainM (m := Id) (fun _ => (0, "a.pub\n")) (fun _ p => if p == confPath then some "LAND_PROTECTED=*.pub\n" else none)
+      (fun _ => ()) (fun _ => ()) ["/r"]) = 0 := by
+  decide
+
 end LungSpec.ProtectedPlan
