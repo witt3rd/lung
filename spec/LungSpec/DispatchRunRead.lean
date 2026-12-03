@@ -439,4 +439,127 @@ theorem afterWorld_deadline_keeps_stop : afterWorld .stopping [.stopWorker] .dea
 example : afterWorld .running [.renew] .deadline = (.stopping, [.stopWorker]) := by decide +kernel
 example : afterWorld .running [.renew] .beat = (.running, [.renew]) := by decide +kernel
 
+
+/-! ## Monadic orchestration of `Lung.Dispatch` -/
+
+/-- Effect ports for driving `VbmDispatcher.Tick` in any monad `m`. -/
+structure TickPortsM (m : Type → Type) where
+  readHost : m TickEvent
+  readQueue : m TickEvent
+  claim : Pool.ItemId → m TickEvent
+  /-- The tick's end, with its result: the caller starts a run for `started`. Nothing answers it. -/
+  endTick : TickResult → m Unit
+
+/-- Perform one tick action through its port in `m`. `none` for `.endTick`: nothing answers it. -/
+def performTickM {m : Type → Type} [Monad m] (p : TickPortsM m) : TickAction → m (Option TickEvent)
+  | .readHost => some <$> p.readHost
+  | .readQueue => some <$> p.readQueue
+  | .claim id => some <$> p.claim id
+  | .endTick r => do p.endTick r; pure none
+
+/-- Drive one tick to its end in `m`. The machine asks for at most one action at a time; more than one invokes `refuse`. -/
+partial def driveTickM {m : Type → Type} [Monad m]
+    (refuse : m TickPhase) (cfg : TickConfig) (p : TickPortsM m) (s : TickPhase) : List TickAction → m TickPhase
+  | [] => pure s
+  | a :: rest =>
+    if !rest.isEmpty then refuse
+    else do
+      match ← performTickM p a with
+      | none => pure s
+      | some e => let r := Tick.step cfg s e; driveTickM refuse cfg p r.1 r.2
+
+/-- Run one tick from `Tick.start` in `m`. -/
+def runTickM {m : Type → Type} [Monad m]
+    (refuse : m TickPhase) (cfg : TickConfig) (p : TickPortsM m) : m TickPhase :=
+  driveTickM refuse cfg p Tick.start.1 Tick.start.2
+
+/-- Effect ports for driving `VbmDispatcher.Run` in any monad `m`. -/
+structure RunPortsM (m : Type → Type) where
+  renew : m RunEvent
+  stopWorker : m RunEvent
+  finish : Report → m RunEvent
+  cleanup : m RunEvent
+  /-- Has the world raised an event (a beat, the worker's report or exit, the deadline)? Never blocks. -/
+  poll : m (Option RunEvent)
+  /-- The next world event, waiting for it; `none` when there will be none (the supervisor was told to stop). -/
+  wait : m (Option RunEvent)
+
+/-- Perform one run action through its port in `m`. -/
+def performRunM {m : Type → Type} [Monad m] (p : RunPortsM m) : RunAction → m RunEvent
+  | .renew => p.renew
+  | .stopWorker => p.stopWorker
+  | .finish r => p.finish r
+  | .cleanup => p.cleanup
+
+/-- Drive one run until it is closed in `m`. -/
+partial def driveRunM {m : Type → Type} [Monad m]
+    (refuse : m RunPhase) (p : RunPortsM m) (s : RunPhase) : List RunAction → m RunPhase
+  | [] => do
+    if s == .closed then pure s
+    else
+      match ← p.wait with
+      | none => pure s
+      | some e => let r := Run.step s e; driveRunM refuse p r.1 r.2
+  | a :: rest =>
+    if !rest.isEmpty then refuse
+    else do
+      match ← p.poll with
+      | some e => let r := afterWorld s (a :: rest) e; driveRunM refuse p r.1 r.2
+      | none => let e ← performRunM p a; let r := Run.step s e; driveRunM refuse p r.1 r.2
+
+/-- Supervise one run from `Run.start` in `m`. -/
+def superviseRunM {m : Type → Type} [Monad m]
+    (refuse : m RunPhase) (p : RunPortsM m) : m RunPhase :=
+  driveRunM refuse p Run.start.1 Run.start.2
+
+theorem performTickM_readHost {m : Type → Type} [Monad m] (p : TickPortsM m) :
+    performTickM p .readHost = some <$> p.readHost := rfl
+
+theorem performTickM_readQueue {m : Type → Type} [Monad m] (p : TickPortsM m) :
+    performTickM p .readQueue = some <$> p.readQueue := rfl
+
+theorem performTickM_claim {m : Type → Type} [Monad m] (p : TickPortsM m) (id : Pool.ItemId) :
+    performTickM p (.claim id) = some <$> p.claim id := rfl
+
+theorem performTickM_endTick {m : Type → Type} [Monad m] (p : TickPortsM m) (r : TickResult) :
+    performTickM p (.endTick r) = (do p.endTick r; pure none) := rfl
+
+theorem runTickM_eq {m : Type → Type} [Monad m]
+    (refuse : m TickPhase) (cfg : TickConfig) (p : TickPortsM m) :
+    runTickM refuse cfg p = driveTickM refuse cfg p Tick.start.1 Tick.start.2 := rfl
+
+theorem performRunM_renew {m : Type → Type} [Monad m] (p : RunPortsM m) :
+    performRunM p .renew = p.renew := rfl
+
+theorem performRunM_stopWorker {m : Type → Type} [Monad m] (p : RunPortsM m) :
+    performRunM p .stopWorker = p.stopWorker := rfl
+
+theorem performRunM_finish {m : Type → Type} [Monad m] (p : RunPortsM m) (r : Report) :
+    performRunM p (.finish r) = p.finish r := rfl
+
+theorem performRunM_cleanup {m : Type → Type} [Monad m] (p : RunPortsM m) :
+    performRunM p .cleanup = p.cleanup := rfl
+
+theorem superviseRunM_eq {m : Type → Type} [Monad m]
+    (refuse : m RunPhase) (p : RunPortsM m) :
+    superviseRunM refuse p = driveRunM refuse p Run.start.1 Run.start.2 := rfl
+
+/-! ### Non-vacuity for monadic dispatch combinators -/
+
+example : performTickM (m := Id)
+    { readHost := .storeDown, readQueue := .storeDown, claim := fun _ => .claimLost, endTick := fun _ => () }
+    .readHost = some .storeDown := rfl
+
+example : performTickM (m := Id)
+    { readHost := .storeDown, readQueue := .storeDown, claim := fun _ => .claimLost, endTick := fun _ => () }
+    (.endTick .idle) = none := rfl
+
+example : performRunM (m := Id)
+    { renew := .renewed, stopWorker := .workerStopped, finish := fun _ => .finished, cleanup := .cleaned, poll := none, wait := none }
+    .renew = .renewed := rfl
+
+example : performRunM (m := Id)
+    { renew := .renewed, stopWorker := .workerStopped, finish := fun _ => .finished, cleanup := .cleaned, poll := none, wait := none }
+    .cleanup = .cleaned := rfl
+
 end LungSpec.DispatchRunRead
