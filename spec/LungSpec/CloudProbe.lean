@@ -285,6 +285,96 @@ def ProbeStatus.label : ProbeStatus → String
   | .failed reason  => "failed (" ++ reason ++ ")"
   | .skipped reason => "skipped (" ++ reason ++ ")"
 
+/-! ## Pure Probe Helpers, Postgres Rules, and Target Dispatch -/
+
+/-- Trim leading/trailing whitespace and trailing `/` characters from an endpoint URL. -/
+def trimSlash (s : String) : String :=
+  let rec strip (cs : List Char) : List Char :=
+    match cs with
+    | '/' :: rest => strip rest
+    | other => other
+  String.ofList (strip s.trimAscii.toString.toList.reverse).reverse
+
+/-- Redact a non-empty secret value from error text so it never leaks into a `ProbeResult`. -/
+def redactSecret (secret s : String) : String :=
+  if secret.isEmpty then s else s.replace secret "<redacted>"
+
+/-- Construct a failed, strictly read-only `ProbeResult`. -/
+def mkFailed (target : ProbeTarget) (reason : String) (detail : String := "") : ProbeResult :=
+  { target := target, readOnly := true, status := .failed reason, detail := detail }
+
+/-- Construct a passing, strictly read-only `ProbeResult`. -/
+def mkOk (target : ProbeTarget) (detail : String) : ProbeResult :=
+  { target := target, readOnly := true, status := .ok, detail := detail }
+
+/-- Read-only SQL query executed by the Postgres S0 probe. -/
+def postgresProbeSql (requirePgmq : Bool) : String :=
+  if requirePgmq then "SELECT 1 FROM pg_extension WHERE extname = 'pgmq';"
+  else "SELECT 1;"
+
+/-- CLI arguments passed to `psql` for the read-only Postgres S0 probe. -/
+def postgresPsqlArgs (dsn : String) (requirePgmq : Bool) : Array String :=
+  #[ "-X", "-q", "-t", "-A", "-v", "ON_ERROR_STOP=1"
+   , "-d", dsn, "-c", postgresProbeSql requirePgmq ]
+
+/-- Pure Postgres `psql` output decision: redacts `dsn` from stderr on non-zero exit and
+fails closed when `requirePgmq = true` with empty stdout. -/
+def decidePostgresOutput (requirePgmq : Bool) (dsn : String)
+    (exitCode : Nat) (stdout stderr : String) : ProbeResult :=
+  if exitCode != 0 then
+    let errTxt := redactSecret dsn stderr.trimAscii.toString
+    let reason :=
+      if errTxt.isEmpty then s!"psql exited {exitCode}"
+      else s!"psql exited {exitCode}: {errTxt}"
+    mkFailed .postgres reason
+  else if requirePgmq && stdout.trimAscii.toString.isEmpty then
+    mkFailed .postgres "pgmq extension not installed"
+  else
+    mkOk .postgres (if requirePgmq then "pgmq ok" else "select 1 ok")
+
+/-- Validate the requested target's configuration fail-closed and dispatch to the target handler. -/
+def dispatchTarget {m : Type → Type} [Monad m]
+    (runPg : PostgresProbeConfig → m ProbeResult)
+    (runCh : ClickHouseProbeConfig → m ProbeResult)
+    (runR2 : R2ProbeConfig → m ProbeResult)
+    (runOr : OpenRouterProbeConfig → m ProbeResult)
+    (runGh : GitHubAppProbeConfig → m ProbeResult)
+    (cfg : CloudProbeConfig) : ProbeTarget → m (Except ProbeRefusal ProbeResult)
+  | .postgres =>
+    match validatePostgres cfg.postgres with
+    | .error r => pure (.error r)
+    | .ok c => do pure (.ok (← runPg c))
+  | .clickhouse =>
+    match validateClickHouse cfg.clickhouse with
+    | .error r => pure (.error r)
+    | .ok c => do pure (.ok (← runCh c))
+  | .r2 =>
+    match validateR2 cfg.r2 with
+    | .error r => pure (.error r)
+    | .ok c => do pure (.ok (← runR2 c))
+  | .openrouter =>
+    match validateOpenRouter cfg.openrouter with
+    | .error r => pure (.error r)
+    | .ok c => do pure (.ok (← runOr c))
+  | .githubApp =>
+    match validateGitHubApp cfg.githubApp with
+    | .error r => pure (.error r)
+    | .ok c => do pure (.ok (← runGh c))
+
+/-- Dispatch an already-validated `CloudProbeConfig` to the requested target handler. -/
+def dispatchValidated {m : Type → Type}
+    (runPg : PostgresProbeConfig → m ProbeResult)
+    (runCh : ClickHouseProbeConfig → m ProbeResult)
+    (runR2 : R2ProbeConfig → m ProbeResult)
+    (runOr : OpenRouterProbeConfig → m ProbeResult)
+    (runGh : GitHubAppProbeConfig → m ProbeResult)
+    (cfg : CloudProbeConfig) : ProbeTarget → m ProbeResult
+  | .postgres   => runPg cfg.postgres
+  | .clickhouse => runCh cfg.clickhouse
+  | .r2         => runR2 cfg.r2
+  | .openrouter => runOr cfg.openrouter
+  | .githubApp  => runGh cfg.githubApp
+
 /-! ## JSON Codecs -/
 
 /-- Encode a `PostgresProbeConfig` as JSON. -/
@@ -936,5 +1026,189 @@ example :
     (ProbeStatus.failed "timeout").label = "failed (timeout)" ∧
     (ProbeStatus.skipped "disabled").label = "skipped (disabled)" := by
   decide +kernel
+
+/-! ## Pure Probe Helper, Postgres Rule, and Dispatch Theorems & Witnesses -/
+
+/-- `trimSlash` strips trailing `'/'` characters via `trimSlash.strip`. -/
+theorem trimSlash_strip_slash (cs : List Char) :
+    trimSlash.strip ('/' :: cs) = trimSlash.strip cs := rfl
+
+/-- `trimSlash` on a string without leading/trailing whitespace and no trailing `'/'`
+is `String.ofList (trimSlash.strip s.trimAscii.toString.toList.reverse).reverse`. -/
+theorem trimSlash_def (s : String) :
+    trimSlash s = String.ofList (trimSlash.strip s.trimAscii.toString.toList.reverse).reverse := rfl
+
+/-- `redactSecret` with an empty secret leaves the input text unchanged. -/
+theorem redactSecret_empty (s : String) :
+    redactSecret "" s = s := rfl
+
+/-- `redactSecret` with a non-empty secret delegates to `String.replace`. -/
+theorem redactSecret_nonempty (secret s : String) (hne : secret.isEmpty = false) :
+    redactSecret secret s = s.replace secret "<redacted>" := by
+  simp [redactSecret, hne]
+
+/-- `mkFailed` always produces a strictly read-only `.failed` result for `target`. -/
+theorem mkFailed_spec (target : ProbeTarget) (reason detail : String) :
+    (mkFailed target reason detail).target = target ∧
+    (mkFailed target reason detail).readOnly = true ∧
+    (mkFailed target reason detail).status = .failed reason := ⟨rfl, rfl, rfl⟩
+
+/-- `mkOk` always produces a strictly read-only `.ok` result for `target`. -/
+theorem mkOk_spec (target : ProbeTarget) (detail : String) :
+    (mkOk target detail).target = target ∧
+    (mkOk target detail).readOnly = true ∧
+    (mkOk target detail).status = .ok := ⟨rfl, rfl, rfl⟩
+
+/-- `postgresProbeSql` selects the `pg_extension` query iff `requirePgmq = true`. -/
+theorem postgresProbeSql_cases :
+    postgresProbeSql true = "SELECT 1 FROM pg_extension WHERE extname = 'pgmq';" ∧
+    postgresProbeSql false = "SELECT 1;" := ⟨rfl, rfl⟩
+
+/-- `decidePostgresOutput` always returns a strictly read-only `.postgres` result. -/
+theorem decidePostgresOutput_readOnly (requirePgmq : Bool) (dsn : String)
+    (exitCode : Nat) (stdout stderr : String) :
+    (decidePostgresOutput requirePgmq dsn exitCode stdout stderr).target = .postgres ∧
+    (decidePostgresOutput requirePgmq dsn exitCode stdout stderr).readOnly = true := by
+  unfold decidePostgresOutput
+  split
+  · exact ⟨rfl, rfl⟩
+  · split
+    · exact ⟨rfl, rfl⟩
+    · exact ⟨rfl, rfl⟩
+
+/-- `decidePostgresOutput` fails closed on any non-zero exit code. -/
+theorem decidePostgresOutput_nonzero_fails (requirePgmq : Bool) (dsn : String)
+    (exitCode : Nat) (stdout stderr : String) (hnz : exitCode ≠ 0) :
+    ∃ reason, (decidePostgresOutput requirePgmq dsn exitCode stdout stderr).status = .failed reason := by
+  have hne : (exitCode != 0) = true := by simp [hnz]
+  simp only [decidePostgresOutput, hne, ↓reduceIte, mkFailed]
+  exact ⟨_, rfl⟩
+
+/-- `decidePostgresOutput` fails closed when `requirePgmq = true`, exit code is 0, and stdout is empty after trimming. -/
+theorem decidePostgresOutput_pgmq_empty_fails (dsn stdout stderr : String)
+    (hemp : stdout.trimAscii.isEmpty = true) :
+    decidePostgresOutput true dsn 0 stdout stderr =
+      mkFailed .postgres "pgmq extension not installed" := by
+  simp [decidePostgresOutput, hemp]
+
+/-- `decidePostgresOutput` succeeds when exit code is 0 and `requirePgmq = false`. -/
+theorem decidePostgresOutput_ok_no_pgmq (dsn stdout stderr : String) :
+    decidePostgresOutput false dsn 0 stdout stderr = mkOk .postgres "select 1 ok" := by
+  simp [decidePostgresOutput]
+
+/-- `dispatchTarget` fails closed with `.error r` when Postgres config validation refuses. -/
+theorem dispatchTarget_postgres_refuses {m : Type → Type} [Monad m]
+    (runPg : PostgresProbeConfig → m ProbeResult)
+    (runCh : ClickHouseProbeConfig → m ProbeResult)
+    (runR2 : R2ProbeConfig → m ProbeResult)
+    (runOr : OpenRouterProbeConfig → m ProbeResult)
+    (runGh : GitHubAppProbeConfig → m ProbeResult)
+    (cfg : CloudProbeConfig) (r : ProbeRefusal)
+    (hbad : validatePostgres cfg.postgres = .error r) :
+    dispatchTarget runPg runCh runR2 runOr runGh cfg .postgres = pure (.error r) := by
+  simp [dispatchTarget, hbad]
+
+/-- `dispatchTarget` fails closed with `.error r` when ClickHouse config validation refuses. -/
+theorem dispatchTarget_clickhouse_refuses {m : Type → Type} [Monad m]
+    (runPg : PostgresProbeConfig → m ProbeResult)
+    (runCh : ClickHouseProbeConfig → m ProbeResult)
+    (runR2 : R2ProbeConfig → m ProbeResult)
+    (runOr : OpenRouterProbeConfig → m ProbeResult)
+    (runGh : GitHubAppProbeConfig → m ProbeResult)
+    (cfg : CloudProbeConfig) (r : ProbeRefusal)
+    (hbad : validateClickHouse cfg.clickhouse = .error r) :
+    dispatchTarget runPg runCh runR2 runOr runGh cfg .clickhouse = pure (.error r) := by
+  simp [dispatchTarget, hbad]
+
+/-- `dispatchTarget` fails closed with `.error r` when R2 config validation refuses. -/
+theorem dispatchTarget_r2_refuses {m : Type → Type} [Monad m]
+    (runPg : PostgresProbeConfig → m ProbeResult)
+    (runCh : ClickHouseProbeConfig → m ProbeResult)
+    (runR2 : R2ProbeConfig → m ProbeResult)
+    (runOr : OpenRouterProbeConfig → m ProbeResult)
+    (runGh : GitHubAppProbeConfig → m ProbeResult)
+    (cfg : CloudProbeConfig) (r : ProbeRefusal)
+    (hbad : validateR2 cfg.r2 = .error r) :
+    dispatchTarget runPg runCh runR2 runOr runGh cfg .r2 = pure (.error r) := by
+  simp [dispatchTarget, hbad]
+
+/-- `dispatchTarget` fails closed with `.error r` when OpenRouter config validation refuses. -/
+theorem dispatchTarget_openrouter_refuses {m : Type → Type} [Monad m]
+    (runPg : PostgresProbeConfig → m ProbeResult)
+    (runCh : ClickHouseProbeConfig → m ProbeResult)
+    (runR2 : R2ProbeConfig → m ProbeResult)
+    (runOr : OpenRouterProbeConfig → m ProbeResult)
+    (runGh : GitHubAppProbeConfig → m ProbeResult)
+    (cfg : CloudProbeConfig) (r : ProbeRefusal)
+    (hbad : validateOpenRouter cfg.openrouter = .error r) :
+    dispatchTarget runPg runCh runR2 runOr runGh cfg .openrouter = pure (.error r) := by
+  simp [dispatchTarget, hbad]
+
+/-- `dispatchTarget` fails closed with `.error r` when GitHub App config validation refuses. -/
+theorem dispatchTarget_githubApp_refuses {m : Type → Type} [Monad m]
+    (runPg : PostgresProbeConfig → m ProbeResult)
+    (runCh : ClickHouseProbeConfig → m ProbeResult)
+    (runR2 : R2ProbeConfig → m ProbeResult)
+    (runOr : OpenRouterProbeConfig → m ProbeResult)
+    (runGh : GitHubAppProbeConfig → m ProbeResult)
+    (cfg : CloudProbeConfig) (r : ProbeRefusal)
+    (hbad : validateGitHubApp cfg.githubApp = .error r) :
+    dispatchTarget runPg runCh runR2 runOr runGh cfg .githubApp = pure (.error r) := by
+  simp [dispatchTarget, hbad]
+
+/-- `dispatchValidated` routes each `ProbeTarget` to its exact handler. -/
+theorem dispatchValidated_routes {m : Type → Type}
+    (runPg : PostgresProbeConfig → m ProbeResult)
+    (runCh : ClickHouseProbeConfig → m ProbeResult)
+    (runR2 : R2ProbeConfig → m ProbeResult)
+    (runOr : OpenRouterProbeConfig → m ProbeResult)
+    (runGh : GitHubAppProbeConfig → m ProbeResult)
+    (cfg : CloudProbeConfig) :
+    dispatchValidated runPg runCh runR2 runOr runGh cfg .postgres = runPg cfg.postgres ∧
+    dispatchValidated runPg runCh runR2 runOr runGh cfg .clickhouse = runCh cfg.clickhouse ∧
+    dispatchValidated runPg runCh runR2 runOr runGh cfg .r2 = runR2 cfg.r2 ∧
+    dispatchValidated runPg runCh runR2 runOr runGh cfg .openrouter = runOr cfg.openrouter ∧
+    dispatchValidated runPg runCh runR2 runOr runGh cfg .githubApp = runGh cfg.githubApp :=
+  ⟨rfl, rfl, rfl, rfl, rfl⟩
+
+-- Non-vacuity witnesses for trimSlash, redactSecret, postgresProbeSql, decidePostgresOutput, and dispatch.
+example : trimSlash.strip ['/', '/', 'x'] = ['x'] := by decide +kernel
+
+example : redactSecret "" "hello" = "hello" := redactSecret_empty "hello"
+
+example : postgresPsqlArgs "pg-dsn" true =
+    #["-X", "-q", "-t", "-A", "-v", "ON_ERROR_STOP=1", "-d", "pg-dsn", "-c",
+      "SELECT 1 FROM pg_extension WHERE extname = 'pgmq';"] := by
+  decide +kernel
+
+example :
+    ∃ reason, (decidePostgresOutput true "" 1 "" "").status = .failed reason :=
+  decidePostgresOutput_nonzero_fails true "" 1 "" "" (by decide)
+
+example :
+    decidePostgresOutput false "pg-secret-dsn" 0 "1\n" "" =
+      mkOk .postgres "select 1 ok" :=
+  decidePostgresOutput_ok_no_pgmq "pg-secret-dsn" "1\n" ""
+
+example :
+    dispatchTarget (m := Id)
+      (fun _ => mkOk .postgres "pgmq ok")
+      (fun _ => mkOk .clickhouse "SELECT 1 ok")
+      (fun _ => mkOk .r2 "ok")
+      (fun _ => mkOk .openrouter "ok")
+      (fun _ => mkOk .githubApp "ok")
+      { sampleConfig with postgres := { sampleConfig.postgres with sslMode := "disable" } }
+      .postgres = .error (.invalidSslMode "disable") := by
+  apply dispatchTarget_postgres_refuses
+  decide +kernel
+
+example :
+    dispatchValidated (m := Id)
+      (fun _ => mkOk .postgres "pgmq ok")
+      (fun _ => mkOk .clickhouse "SELECT 1 ok")
+      (fun _ => mkOk .r2 "ok")
+      (fun _ => mkOk .openrouter "ok")
+      (fun _ => mkOk .githubApp "ok")
+      sampleConfig .clickhouse = mkOk .clickhouse "SELECT 1 ok" := rfl
 
 end LungSpec.CloudProbe
