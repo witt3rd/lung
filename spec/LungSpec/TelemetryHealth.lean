@@ -1,6 +1,8 @@
 import LeanJson.Compat
 import LungSpec.HealthReport
 import LungSpec.HealthRun
+import LungSpec.QueueConn
+import LungSpec.ServeRun
 import LungSpec.TelemetryShip
 /-! # LungSpec.TelemetryHealth: querying `telemetry_run_rollups` and decoding into `HealthReport.Row` (decision 0070 V5; 0054 principles 1, 2)
 
@@ -519,5 +521,246 @@ theorem parseCommand_other (cmd : String) (r : List String)
 #guard parseCommand ["ship"] == .ship
 #guard parseCommand ["--unknown"] == .ship
 example : parseCommand ["other"] = .ship := by decide
+
+/-! ## Pure monadic orchestration (`mainM`) -/
+
+/-- Resolve the host profile path from CLI override, `$LUNG_HOST_PROFILE`, `$LUNG_HOME`, and `$HOME`. -/
+def profilePath (cli : Cli) (envProf lungHome home : Option String) : String :=
+  cli.profile.getD (QueueConn.profilePathOf envProf (ServeRun.homeOf lungHome home))
+
+/-- Parse an optional host profile file text as JSON. -/
+def parseProfile (text? : Option String) : Option Json :=
+  text?.bind (fun t => (Json.parse t).toOption)
+
+/-- ClickHouse HTTP authentication headers (`X-ClickHouse-User`, `X-ClickHouse-Key`). -/
+def authHeaders (user password : String) : String :=
+  TelemetryShip.authHeadersOf "X-ClickHouse-User" "X-ClickHouse-Key" user password
+
+/-- Refusal message when the host profile is missing or invalid JSON. -/
+def noProfileMessage : String :=
+  "lung-telemetry: host profile is missing or not valid JSON"
+
+/-- Pure monadic orchestration of `lung-telemetry health` over effect ports. -/
+def mainM {m : Type → Type} [Monad m]
+    (args : List String)
+    (getEnv : String → m (Option String))
+    (readFile : String → m (Option String))
+    (nowS : m Nat)
+    (post : String → String → String → UInt32 → m (Except String String))
+    (println : String → m Unit)
+    (eprintln : String → m Unit) : m UInt32 := do
+  let some cli := parseCli args | do
+    eprintln usage
+    pure 2
+  let envProf ← getEnv "LUNG_HOST_PROFILE"
+  let lungHome ← getEnv "LUNG_HOME"
+  let home ← getEnv "HOME"
+  let path := profilePath cli envProf lungHome home
+  let some prof := parseProfile (← readFile path) | do
+    eprintln noProfileMessage
+    pure 2
+  let cfg ← match Cfg.ofProfile prof with
+    | .error r => do eprintln r.message; return 2
+    | .ok none => return 0
+    | .ok (some c) => pure c
+  let pw ← match TelemetryShip.credOf cfg.passwordEnv (← getEnv cfg.passwordEnv) with
+    | .error _ => do eprintln (Refusal.unsetEnv cfg.passwordEnv).message; return 2
+    | .ok s => pure s
+  let now ← nowS
+  let (startS, endS) := timeWindow cli.days now
+  let url := queryUrl cfg startS endS
+  let hdrs := authHeaders cfg.user pw
+  match ← post url hdrs querySql cfg.timeoutMs.toUInt32 with
+  | .error e => do
+    eprintln s!"lung-telemetry: the store refused: {e}"
+    pure 3
+  | .ok body => do
+    let (rows, bad) := readAll (splitLines body)
+    let w := HealthRun.windowOf cli.days now rows
+    let r := report w rows
+    println (renderReport cli.human r bad)
+    pure 0
+
+/-! ### Theorems and non-vacuity witnesses for `mainM` -/
+
+theorem mainM_badArgs {m : Type → Type} [Monad m] [LawfulMonad m]
+    (args : List String) (h : parseCli args = none)
+    (getEnv : String → m (Option String)) (readFile : String → m (Option String))
+    (nowS : m Nat) (post : String → String → String → UInt32 → m (Except String String))
+    (println eprintln : String → m Unit) :
+    mainM args getEnv readFile nowS post println eprintln =
+      (do eprintln usage; pure 2) := by
+  simp [mainM, h]
+
+theorem mainM_noProfile {m : Type → Type} [Monad m] [LawfulMonad m]
+    (args : List String) (cli : Cli) (hCli : parseCli args = some cli)
+    (getEnv : String → m (Option String)) (nowS : m Nat)
+    (post : String → String → String → UInt32 → m (Except String String))
+    (println eprintln : String → m Unit) :
+    mainM args getEnv (fun _ => pure none) nowS post println eprintln =
+      (do
+        let _ ← getEnv "LUNG_HOST_PROFILE"
+        let _ ← getEnv "LUNG_HOME"
+        let _ ← getEnv "HOME"
+        eprintln noProfileMessage
+        pure 2) := by
+  simp [mainM, hCli, parseProfile]
+
+theorem mainM_cfgErr {m : Type → Type} [Monad m] [LawfulMonad m]
+    (args : List String) (cli : Cli) (text : String) (prof : Json) (r : Refusal)
+    (hCli : parseCli args = some cli)
+    (hParse : parseProfile (some text) = some prof)
+    (hErr : Cfg.ofProfile prof = .error r)
+    (getEnv : String → m (Option String)) (nowS : m Nat)
+    (post : String → String → String → UInt32 → m (Except String String))
+    (println eprintln : String → m Unit) :
+    mainM args getEnv (fun _ => pure (some text)) nowS post println eprintln =
+      (do
+        let _ ← getEnv "LUNG_HOST_PROFILE"
+        let _ ← getEnv "LUNG_HOME"
+        let _ ← getEnv "HOME"
+        eprintln r.message
+        pure 2) := by
+  simp [mainM, hCli, hParse, hErr]
+
+theorem mainM_off {m : Type → Type} [Monad m] [LawfulMonad m]
+    (args : List String) (cli : Cli) (text : String) (prof : Json)
+    (hCli : parseCli args = some cli)
+    (hParse : parseProfile (some text) = some prof)
+    (hOff : Cfg.ofProfile prof = .ok none)
+    (getEnv : String → m (Option String)) (nowS : m Nat)
+    (post : String → String → String → UInt32 → m (Except String String))
+    (println eprintln : String → m Unit) :
+    mainM args getEnv (fun _ => pure (some text)) nowS post println eprintln =
+      (do
+        let _ ← getEnv "LUNG_HOST_PROFILE"
+        let _ ← getEnv "LUNG_HOME"
+        let _ ← getEnv "HOME"
+        pure 0) := by
+  simp [mainM, hCli, hParse, hOff]
+
+theorem mainM_unsetCred {m : Type → Type} [Monad m] [LawfulMonad m]
+    (args : List String) (cli : Cli) (text : String) (prof : Json) (cfg : Cfg) (v : Option String) (e : TelemetryShip.Refusal)
+    (hCli : parseCli args = some cli)
+    (hParse : parseProfile (some text) = some prof)
+    (hCfg : Cfg.ofProfile prof = .ok (some cfg))
+    (getEnv : String → m (Option String)) (nowS : m Nat)
+    (hEnv : getEnv cfg.passwordEnv = pure v)
+    (hCred : TelemetryShip.credOf cfg.passwordEnv v = .error e)
+    (post : String → String → String → UInt32 → m (Except String String))
+    (println eprintln : String → m Unit) :
+    mainM args getEnv (fun _ => pure (some text)) nowS post println eprintln =
+      (do
+        let _ ← getEnv "LUNG_HOST_PROFILE"
+        let _ ← getEnv "LUNG_HOME"
+        let _ ← getEnv "HOME"
+        eprintln (Refusal.unsetEnv cfg.passwordEnv).message
+        pure 2) := by
+  simp [mainM, hCli, hParse, hCfg, hEnv, hCred]
+
+theorem mainM_storeErr {m : Type → Type} [Monad m] [LawfulMonad m]
+    (args : List String) (cli : Cli) (text : String) (prof : Json) (cfg : Cfg) (v : Option String) (pw err : String) (now : Nat)
+    (hCli : parseCli args = some cli)
+    (hParse : parseProfile (some text) = some prof)
+    (hCfg : Cfg.ofProfile prof = .ok (some cfg))
+    (getEnv : String → m (Option String))
+    (hEnv : getEnv cfg.passwordEnv = pure v)
+    (hCred : TelemetryShip.credOf cfg.passwordEnv v = .ok pw)
+    (post : String → String → String → UInt32 → m (Except String String))
+    (hPost : post (queryUrl cfg (timeWindow cli.days now).1 (timeWindow cli.days now).2)
+      (authHeaders cfg.user pw) querySql cfg.timeoutMs.toUInt32 = pure (.error err))
+    (println eprintln : String → m Unit) :
+    mainM args getEnv (fun _ => pure (some text)) (pure now) post println eprintln =
+      (do
+        let _ ← getEnv "LUNG_HOST_PROFILE"
+        let _ ← getEnv "LUNG_HOME"
+        let _ ← getEnv "HOME"
+        eprintln s!"lung-telemetry: the store refused: {err}"
+        pure 3) := by
+  simp [mainM, hCli, hParse, hCfg, hEnv, hCred, hPost]
+
+theorem mainM_ok {m : Type → Type} [Monad m] [LawfulMonad m]
+    (args : List String) (cli : Cli) (text : String) (prof : Json) (cfg : Cfg) (v : Option String) (pw body : String) (now : Nat)
+    (hCli : parseCli args = some cli)
+    (hParse : parseProfile (some text) = some prof)
+    (hCfg : Cfg.ofProfile prof = .ok (some cfg))
+    (getEnv : String → m (Option String))
+    (hEnv : getEnv cfg.passwordEnv = pure v)
+    (hCred : TelemetryShip.credOf cfg.passwordEnv v = .ok pw)
+    (post : String → String → String → UInt32 → m (Except String String))
+    (hPost : post (queryUrl cfg (timeWindow cli.days now).1 (timeWindow cli.days now).2)
+      (authHeaders cfg.user pw) querySql cfg.timeoutMs.toUInt32 = pure (.ok body))
+    (println eprintln : String → m Unit) :
+    mainM args getEnv (fun _ => pure (some text)) (pure now) post println eprintln =
+      (do
+        let _ ← getEnv "LUNG_HOST_PROFILE"
+        let _ ← getEnv "LUNG_HOME"
+        let _ ← getEnv "HOME"
+        let (rows, bad) := readAll (splitLines body)
+        println (renderReport cli.human (report (HealthRun.windowOf cli.days now rows) rows) bad)
+        pure 0) := by
+  simp [mainM, hCli, hParse, hCfg, hEnv, hCred, hPost]
+
+-- Non-vacuity witnesses for `mainM`.
+#guard
+  (Id.run (StateT.run
+    (mainM ["health", "--bogus"] (fun _ => pure none) (fun _ => pure none) (pure 100)
+      (fun _ _ _ _ => pure (.ok ""))
+      (fun s => modify (· ++ [s!"out:{s}"])) (fun s => modify (· ++ [s!"err:{s}"]))) []) ==
+    (2, [s!"err:{usage}"]))
+
+#guard
+  (Id.run (StateT.run
+    (mainM ["health", "p.json"] (fun _ => pure none) (fun _ => pure none) (pure 100)
+      (fun _ _ _ _ => pure (.ok ""))
+      (fun s => modify (· ++ [s!"out:{s}"])) (fun s => modify (· ++ [s!"err:{s}"]))) []) ==
+    (2, [s!"err:{noProfileMessage}"]))
+
+#guard
+  (Id.run (StateT.run
+    (mainM ["health", "p.json"]
+      (fun _ => pure none)
+      (fun _ => pure (some "{}"))
+      (pure 100)
+      (fun _ _ _ _ => pure (.ok ""))
+      (fun s => modify (· ++ [s!"out:{s}"]))
+      (fun s => modify (· ++ [s!"err:{s}"]))) []) ==
+    (0, []))
+
+private def sampleHealthProfJson : String :=
+  "{\"telemetry\":{\"tenant\":\"t0\",\"health\":{\"endpoint\":\"http://127.0.0.1:8123\",\"database\":\"tel_db\",\"user\":\"tel_reader\",\"password_env\":\"TEL_PW\",\"timeout_ms\":10000}}}"
+
+#guard
+  (Id.run (StateT.run
+    (mainM ["health", "p.json"]
+      (fun _ => pure none)
+      (fun _ => pure (some sampleHealthProfJson))
+      (pure 100)
+      (fun _ _ _ _ => pure (.ok ""))
+      (fun s => modify (· ++ [s!"out:{s}"]))
+      (fun s => modify (· ++ [s!"err:{s}"]))) []) ==
+    (2, [s!"err:{(Refusal.unsetEnv "TEL_PW").message}"]))
+
+#guard
+  (Id.run (StateT.run
+    (mainM ["health", "p.json"]
+      (fun k => pure (if k == "TEL_PW" then some "secret" else none))
+      (fun _ => pure (some sampleHealthProfJson))
+      (pure 100)
+      (fun _ _ _ _ => pure (.error "connection refused"))
+      (fun s => modify (· ++ [s!"out:{s}"]))
+      (fun s => modify (· ++ [s!"err:{s}"]))) []) ==
+    (3, ["err:lung-telemetry: the store refused: connection refused"]))
+
+#guard
+  (Id.run (StateT.run
+    (mainM ["health", "p.json"]
+      (fun k => pure (if k == "TEL_PW" then some "secret" else none))
+      (fun _ => pure (some sampleHealthProfJson))
+      (pure 100)
+      (fun _ _ _ _ => pure (.ok ""))
+      (fun s => modify (· ++ [s!"out:{s}"]))
+      (fun s => modify (· ++ [s!"err:{s}"]))) []) ==
+    (0, [s!"out:{renderReport false (report (HealthRun.windowOf none 100 []) []) 0}"]))
 
 end LungSpec.TelemetryHealth
