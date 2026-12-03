@@ -4,6 +4,7 @@ import LungSpec.ProviderProfile
 import LungSpec.RegisterView
 import LungSpec.SortCore
 import LungSpec.CloudProbe
+import LungSpec.BroadcastConfig
 /-! # LungSpec.ServiceDecl: Duty 8 idempotent service onboarding & additive migration planning (I-07, **unwired**)
 
 Unwired spec module (branch by abstraction, decision 0081): imported by nothing in `impl/`.
@@ -692,6 +693,35 @@ def renderCloudProbeText (sum : LungSpec.CloudProbe.ProbeSummary) : List String 
     s!"cloud-probe {r.target.toString}: {r.status.label} (read_only={r.readOnly}, detail={r.detail})") ++
   [s!"cloud-probe: ready={sum.ready} (ok={sum.okCount}, failed={sum.failCount})"]
 
+/-- Render `lung-onboard cloud-probe` output either as compact JSON (`asJson = true`) or human-readable lines. -/
+def renderCloudProbeOutput (sum : LungSpec.CloudProbe.ProbeSummary) (asJson : Bool) : List String :=
+  if asJson then [sum.toJson.compress] else renderCloudProbeText sum
+
+/-- Exit code for `lung-onboard cloud-probe`: `0` when `sum.ready = true`, `1` otherwise. -/
+def cloudProbeExitCode (ready : Bool) : UInt32 :=
+  if ready then 0 else 1
+
+/-- Parse raw JSON text from `path` and decode a `CloudProbeConfig`, failing closed on parse or decode errors. -/
+def decodeCloudProbeConfigText (path raw : String) : Except String LungSpec.CloudProbe.CloudProbeConfig :=
+  match Json.parse raw with
+  | .error e => .error s!"invalid JSON in {path}: {e}"
+  | .ok j => LungSpec.CloudProbe.decodeConfig j
+
+/-- Parse raw JSON text from `path` and decode a `BroadcastConfig`, failing closed on parse or decode errors. -/
+def decodeBroadcastConfigText (path raw : String) : Except String LungSpec.BroadcastConfig.BroadcastConfig :=
+  match Json.parse raw with
+  | .error e => .error s!"invalid JSON in {path}: {e}"
+  | .ok j => LungSpec.BroadcastConfig.decodeConfig j
+
+/-- Format a `broadcast-register` outcome (`alreadyRegistered` vs `created`) as compact JSON or status text. -/
+def formatBroadcastRegisterOutcome (alreadyRegistered : Bool)
+    (dest : LungSpec.BroadcastConfig.ExistingDestination) (asJson : Bool) : String :=
+  let statusStr := if alreadyRegistered then "already_registered" else "created"
+  if asJson then
+    (LungSpec.BroadcastConfig.renderRegisterOutcomeJson statusStr dest).compress
+  else
+    LungSpec.BroadcastConfig.renderRegisterOutcomeText statusStr dest
+
 /-! ## CLI Command Parsing (`lung-onboard`) -/
 
 /-- Parsed CLI command for `lung-onboard`. -/
@@ -1340,5 +1370,91 @@ theorem witness_applied_migrations_decode_and_align :
        { version := 2, name := "0002_idx", additive := true, checksum := "keep-me" }] := by
   refine ⟨by decide +kernel, by decide +kernel, by decide +kernel,
     by decide +kernel, by decide +kernel, by decide +kernel⟩
+
+/-! ## OnboardMain Config Decode, Exit-Code, and Broadcast Formatting Theorems -/
+
+/-- `cloudProbeExitCode` maps `true` to `0` and `false` to `1`. -/
+theorem cloudProbeExitCode_eq :
+    cloudProbeExitCode true = 0 ∧ cloudProbeExitCode false = 1 :=
+  ⟨rfl, rfl⟩
+
+/-- `renderCloudProbeOutput` emits a single JSON line when `asJson = true` and delegates to
+`renderCloudProbeText` when `asJson = false`. -/
+theorem renderCloudProbeOutput_cases (sum : LungSpec.CloudProbe.ProbeSummary) :
+    renderCloudProbeOutput sum true = [sum.toJson.compress] ∧
+    renderCloudProbeOutput sum false = renderCloudProbeText sum :=
+  ⟨rfl, rfl⟩
+
+/-- `decodeCloudProbeConfigText` fails closed naming `path` when `Json.parse` fails. -/
+theorem decodeCloudProbeConfigText_bad_json (path raw e : String)
+    (h : Json.parse raw = .error e) :
+    decodeCloudProbeConfigText path raw = .error s!"invalid JSON in {path}: {e}" := by
+  simp [decodeCloudProbeConfigText, h]
+
+/-- `decodeCloudProbeConfigText` delegates parsed JSON values to `LungSpec.CloudProbe.decodeConfig`. -/
+theorem decodeCloudProbeConfigText_ok_json (path raw : String) (j : Json)
+    (h : Json.parse raw = .ok j) :
+    decodeCloudProbeConfigText path raw = LungSpec.CloudProbe.decodeConfig j := by
+  simp [decodeCloudProbeConfigText, h]
+
+/-- `decodeBroadcastConfigText` fails closed naming `path` when `Json.parse` fails. -/
+theorem decodeBroadcastConfigText_bad_json (path raw e : String)
+    (h : Json.parse raw = .error e) :
+    decodeBroadcastConfigText path raw = .error s!"invalid JSON in {path}: {e}" := by
+  simp [decodeBroadcastConfigText, h]
+
+/-- `decodeBroadcastConfigText` delegates parsed JSON values to `LungSpec.BroadcastConfig.decodeConfig`. -/
+theorem decodeBroadcastConfigText_ok_json (path raw : String) (j : Json)
+    (h : Json.parse raw = .ok j) :
+    decodeBroadcastConfigText path raw = LungSpec.BroadcastConfig.decodeConfig j := by
+  simp [decodeBroadcastConfigText, h]
+
+/-- `formatBroadcastRegisterOutcome` selects `"already_registered"` vs `"created"` and formats
+as compact JSON or status text. -/
+theorem formatBroadcastRegisterOutcome_cases (dest : LungSpec.BroadcastConfig.ExistingDestination) :
+    formatBroadcastRegisterOutcome true dest true =
+      (LungSpec.BroadcastConfig.renderRegisterOutcomeJson "already_registered" dest).compress ∧
+    formatBroadcastRegisterOutcome false dest true =
+      (LungSpec.BroadcastConfig.renderRegisterOutcomeJson "created" dest).compress ∧
+    formatBroadcastRegisterOutcome true dest false =
+      LungSpec.BroadcastConfig.renderRegisterOutcomeText "already_registered" dest ∧
+    formatBroadcastRegisterOutcome false dest false =
+      LungSpec.BroadcastConfig.renderRegisterOutcomeText "created" dest :=
+  ⟨rfl, rfl, rfl, rfl⟩
+
+/-- Non-vacuity witness: `cloudProbeExitCode`, `renderCloudProbeOutput`, `decodeCloudProbeConfigText`,
+`decodeBroadcastConfigText`, and `formatBroadcastRegisterOutcome`. -/
+theorem witness_onboard_main_dispatch_helpers :
+    let sum : LungSpec.CloudProbe.ProbeSummary :=
+      { results := [], ready := false, okCount := 0, failCount := 0 }
+    let dest : LungSpec.BroadcastConfig.ExistingDestination :=
+      { id := "d-1", name := "ch-main", kind := .clickhouse
+      , targetKey := ("https://localhost:8443", "default", "traces"), active := true }
+    cloudProbeExitCode true = 0 ∧
+    cloudProbeExitCode false = 1 ∧
+    renderCloudProbeOutput sum false = ["cloud-probe: ready=false (ok=0, failed=0)"] ∧
+    (renderCloudProbeOutput sum true).length = 1 ∧
+    (∀ raw e, Json.parse raw = .error e →
+      decodeCloudProbeConfigText "probe.json" raw = .error s!"invalid JSON in probe.json: {e}") ∧
+    (∀ raw e, Json.parse raw = .error e →
+      decodeBroadcastConfigText "bc.json" raw = .error s!"invalid JSON in bc.json: {e}") ∧
+    (∀ raw, Json.parse raw = .ok (.obj .empty) →
+      decodeCloudProbeConfigText "probe.json" raw = .error "missing object field 'postgres'") ∧
+    (∀ raw, Json.parse raw = .ok (.obj .empty) →
+      decodeBroadcastConfigText "bc.json" raw = .error "missing or invalid string field 'name'") ∧
+    formatBroadcastRegisterOutcome true dest false =
+      "broadcast-register: already_registered (id=d-1, name=ch-main, type=clickhouse)" ∧
+    formatBroadcastRegisterOutcome false dest false =
+      "broadcast-register: created (id=d-1, name=ch-main, type=clickhouse)" := by
+  refine ⟨rfl, rfl, by decide +kernel, by decide +kernel,
+    fun raw e h => decodeCloudProbeConfigText_bad_json "probe.json" raw e h,
+    fun raw e h => decodeBroadcastConfigText_bad_json "bc.json" raw e h,
+    ?_, ?_, by decide +kernel, by decide +kernel⟩
+  · intro raw hp
+    rw [decodeCloudProbeConfigText_ok_json "probe.json" raw (.obj .empty) hp]
+    decide +kernel
+  · intro raw hp
+    rw [decodeBroadcastConfigText_ok_json "bc.json" raw (.obj .empty) hp]
+    decide +kernel
 
 end LungSpec.ServiceDecl
