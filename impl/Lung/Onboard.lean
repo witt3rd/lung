@@ -14,6 +14,7 @@ Thin I/O boundary over `Lung.PoolQueue.Conn` (`psql` subprocess) and local migra
 * `applyOnboard` / `applyOnboardFile`: executes the transactional, idempotent SQL produced by
   `LungSpec.ServiceDecl.onboardSql` (`onboardPlan.sql`).
 * `deactivateProject`: executes `LungSpec.ServiceDecl.deactivateSql` for reversible soft-archive.
+* `selfTest`: offline conformance suite (auto-registered in `lung-check`).
 
 This module is a pure I/O boundary (`impl/`): all validation, key derivation, migration ordering,
 and SQL generation live in `LungSpec.ServiceDecl`. -/
@@ -192,5 +193,173 @@ def deactivateProject (c : Conn) (projectSlug : String) (dryRun : Bool := false)
   match ← run c sql [] with
   | .error e => pure (.error e.message)
   | .ok _ => pure (.ok sql)
+
+private def hasSub (s sub : String) : Bool := (s.splitOn sub).length > 1
+
+private def withTempDir {α : Type} (prefixName : String) (act : System.FilePath → IO α) : IO α := do
+  let dir : System.FilePath := s!"{(← IO.getEnv "TMPDIR").getD "/tmp"}/{prefixName}-{← IO.monoNanosNow}"
+  IO.FS.createDirAll dir
+  try act dir finally IO.FS.removeDirAll dir
+
+private def withFakePsql {α : Type} (appliedJson : String := "[]") (exitCode : Nat := 0)
+    (act : Conn → System.FilePath → IO α) : IO α :=
+  withTempDir "onboard-selftest" fun dir => do
+    IO.FS.writeFile (dir / "applied.json") appliedJson
+    let psqlPath := dir / "psql"
+    let script :=
+      "#!/bin/sh\n" ++
+      "sql=$(cat)\n" ++
+      s!"printf '%s\\n---\\n' \"$sql\" >> {dir}/queries.log\n" ++
+      s!"if [ {exitCode} -ne 0 ]; then\n" ++
+      "  echo 'psql: connection refused' >&2\n" ++
+      s!"  exit {exitCode}\n" ++
+      "fi\n" ++
+      "case \"$sql\" in\n" ++
+      s!"  *pgroll.migrations*) cat {dir}/applied.json ;;\n" ++
+      s!"  *begin*) printf '%s\\n' \"$sql\" >> {dir}/writes.log ;;\n" ++
+      "  *) echo 1 ;;\n" ++
+      "esac\n"
+    IO.FS.writeFile psqlPath script
+    let rwx : IO.AccessRight := { read := true, write := true, execution := true }
+    IO.setAccessRights psqlPath { user := rwx, group := rwx, other := rwx }
+    act { psql := #[psqlPath.toString] } dir
+
+/-- Offline conformance suite for `Lung.Onboard` (auto-registered in `lung-check`). -/
+def selfTest : IO UInt32 := do
+  let badR ← IO.mkRef (0 : Nat)
+  let note (m : String) : IO Unit := do
+    IO.eprintln s!"[onboard] {m}"
+    badR.modify (· + 1)
+
+  -- 1. decodeServiceJson & readServiceDecl: valid, invalid JSON, unexpectedRepo, inlineSecret, missing file
+  let validRaw := (sampleServiceJson "software_forge" true).compress
+  let decl ← match decodeServiceJson validRaw with
+    | .ok d => pure d
+    | .error e =>
+      note s!"valid ServiceDecl failed to decode: {e}"
+      return 1
+
+  match decodeServiceJson "{bad" with
+  | .error _ => pure ()
+  | .ok _ => note "expected invalid JSON to fail"
+
+  match decodeServiceJson (sampleServiceJson "operational_no_repo" true).compress with
+  | .error e =>
+    unless hasSub e "unexpectedRepo" || hasSub e "operational_no_repo" do
+      note s!"unexpected error for operational_no_repo with repo: {e}"
+  | .ok _ => note "expected operational_no_repo with repository to fail"
+
+  let inlineSecretRaw := validRaw.replace "\"dev_work\"" s!"\"{"sk" ++ "-live-12345"}\""
+  match decodeServiceJson inlineSecretRaw with
+  | .error e =>
+    unless hasSub e "inline secret" do
+      note s!"expected inline secret error, got: {e}"
+  | .ok _ => note "expected inline secret to be refused"
+
+  withTempDir "onboard-files" fun dir => do
+    match ← readServiceDecl (dir / "missing.json") with
+    | .error _ => pure ()
+    | .ok _ => note "expected missing service.json to fail"
+
+    IO.FS.writeFile (dir / "service.json") validRaw
+    match ← readServiceDecl (dir / "service.json") with
+    | .ok d =>
+      unless d == decl do note "readServiceDecl mismatch"
+    | .error e => note s!"readServiceDecl valid failed: {e}"
+
+    -- 2. readMigrationEntries: sorted order, checksums, additive classification, invalid filename
+    let migDir := dir / "migs"
+    IO.FS.createDirAll migDir
+    let m1Body := "{\"additive\":true,\"sql\":\"create table t1 (id int);\"}"
+    let m2Body := "{\"additive\":false,\"sql\":\"drop table t1;\"}"
+    IO.FS.writeFile (migDir / "0002_drop.json") m2Body
+    IO.FS.writeFile (migDir / "0001_init.json") m1Body
+    match ← readMigrationEntries migDir with
+    | .ok [e1, e2] =>
+      unless e1.version == 1 && e1.name == "0001_init" && e1.additive && e1.checksum == Lung.sha256Hex m1Body do
+        note s!"unexpected migration entry 1: {repr e1}"
+      unless e2.version == 2 && e2.name == "0002_drop" && !e2.additive && e2.checksum == Lung.sha256Hex m2Body do
+        note s!"unexpected migration entry 2: {repr e2}"
+    | .ok other => note s!"expected 2 sorted migrations, got {other.length}"
+    | .error e => note s!"readMigrationEntries failed: {e}"
+
+    IO.FS.writeFile (migDir / "bad_name.sql") "select 1;"
+    match ← readMigrationEntries migDir with
+    | .error e =>
+      unless hasSub e "missing numeric prefix" do
+        note s!"unexpected error for bad migration filename: {e}"
+    | .ok _ => note "expected migration without numeric prefix to fail"
+    IO.FS.removeFile (migDir / "bad_name.sql")
+
+    -- 3. preflight & applyOnboard: non-additive refused without DB write; allowed with allowNonAdditive
+    withFakePsql "[]" 0 fun c d => do
+      match ← applyOnboard c decl (some migDir) false false with
+      | .error e =>
+        unless hasSub e "floor_unrecoverable" do
+          note s!"expected floor_unrecoverable refusal, got: {e}"
+        if ← (d / "writes.log").pathExists then
+          note "non-additive refusal must not write to DB"
+      | .ok _ => note "expected non-additive applyOnboard to be refused"
+
+      match ← applyOnboard c decl (some migDir) false true with
+      | .ok res =>
+        unless res.hasFloorCards && res.appliedSql && res.plan.migrations.length == 2 do
+          note s!"unexpected allowNonAdditive result: {repr res}"
+        unless ← (d / "writes.log").pathExists do
+          note "expected allowNonAdditive applyOnboard to write SQL"
+      | .error e => note s!"applyOnboard allowNonAdditive failed: {e}"
+
+    -- 4. applyOnboardFile: dry-run skips writes; idempotent re-run when all migrations applied
+    IO.FS.removeFile (migDir / "0002_drop.json")
+    let appliedJson := "[{\"name\":\"0001_init\"}]"
+    withFakePsql appliedJson 0 fun c d => do
+      match ← applyOnboardFile c (dir / "service.json") (some migDir) true false with
+      | .ok res =>
+        unless !res.hasFloorCards && !res.appliedSql && res.plan.migrations.isEmpty do
+          note s!"unexpected idempotent dryRun result: {repr res}"
+        if ← (d / "writes.log").pathExists then
+          note "dryRun must not write to DB"
+      | .error e => note s!"applyOnboardFile dryRun failed: {e}"
+
+    -- 5. Checksum mismatch fails closed with zero DB writes
+    let badChecksumJson := "[{\"name\":\"0001_init\",\"checksum\":\"deadbeef\"}]"
+    withFakePsql badChecksumJson 0 fun c d => do
+      match ← preflight c decl (some migDir) with
+      | .error e =>
+        unless hasSub e "checksum mismatch" do
+          note s!"expected checksum mismatch, got: {e}"
+        if ← (d / "writes.log").pathExists then
+          note "checksum mismatch must not write to DB"
+      | .ok _ => note "expected checksum mismatch to fail"
+
+  -- 6. Unreachable DB fails closed
+  withFakePsql "[]" 2 fun c _ => do
+    match ← preflight c decl none with
+    | .error e =>
+      unless hasSub e "unreachable" do
+        note s!"expected unreachable error, got: {e}"
+    | .ok _ => note "expected unreachable DB preflight to fail"
+
+  -- 7. deactivateProject: empty slug refused, dryRun skips DB, live executes deactivateSql
+  withFakePsql "[]" 0 fun c d => do
+    match ← deactivateProject c "   " false with
+    | .error _ => pure ()
+    | .ok _ => note "expected empty project slug to be refused"
+
+    match ← deactivateProject c "demo-app" true with
+    | .ok sql =>
+      unless hasSub sql "demo-app" do note s!"deactivateSql missing slug: {sql}"
+      if ← (d / "queries.log").pathExists then
+        note "deactivateProject dryRun must not invoke psql"
+    | .error e => note s!"deactivateProject dryRun failed: {e}"
+
+    match ← deactivateProject c "demo-app" false with
+    | .ok _ =>
+      unless ← (d / "writes.log").pathExists do
+        note "deactivateProject live must write SQL"
+    | .error e => note s!"deactivateProject live failed: {e}"
+
+  let bad ← badR.get
+  if bad == 0 then IO.println "onboard conformance: ok"; return 0 else return 1
 
 end Lung.Onboard
