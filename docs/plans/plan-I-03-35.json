@@ -1,0 +1,69 @@
+{
+  "initiative_id": "64e3d2f6-51b9-4263-880b-0726c9aa12e9",
+  "initiative_slug": "I-03",
+  "assessment": {
+    "current_state": "Offline ClosureGate measurements across all 12 scoreboard binaries on main (5732ca96) show: (1) lung-orchestrate: 7765 unspecified (0 deciding, 94.42% specified share) vs banked floor 7895 (-130 nodes ready to bank in scripts/scoreboard/lung-orchestrate.txt); (2) lung-dispatch: 11753 unspecified (0 deciding, 90.18% specified share) vs banked floor 12025 (-272 nodes ready to bank in scripts/scoreboard/lung-dispatch.txt); (3) lung-serve: 24520 unspecified (0 deciding, 88.79% specified share) vs banked floor 24792 (-272 nodes ready to bank in scripts/scoreboard/lung-serve.txt); (4) lung-protected: 264 unspecified (0 deciding, 97.87% specified share, matches floor); (5) lung-telemetry: 1705 unspecified (0 deciding, 97.82% specified share, matches floor). 10 of 12 scoreboard binaries are at 0 deciding mass (only lung-work 1046 deciding in WorkMain.lean held by I-13, and lung-onboard 7344 deciding in OnboardMain.lean/Onboard.lean/CloudProbe.lean held by I-15). In lung-orchestrate (and shared into lung-agent), the top remaining handler mass modules are Lung.Jnl (2330), Lung.Judge (939), and Lung.Sign (811).",
+    "rationale": "Three binaries have unbanked unspecified-mass improvements totaling 674 nodes (-130 in lung-orchestrate, -272 in lung-dispatch, -272 in lung-serve), and the top three clean handler modules in lung-orchestrate (Lung.Jnl 2330, Lung.Judge 939, Lung.Sign 811) have self-contained monadic orchestration that can move into LungSpec with theorems and non-vacuity witnesses. We factor wave 35 into six small (~150-line), file-disjoint, offline-verifiable items that avoid all files held by active waves (I-06, I-07, I-09, I-11, I-13, I-15, I-20, I-21) \u2014 specifically avoiding WorkMain.lean, DispatchTick.lean, PoolQueue.lean, ServeMain.lean, Steward.lean, JudgeReportMain.lean, OnboardMain.lean, Onboard.lean, CloudProbe.lean, StatePortDb.lean, lakefile.lean, and substrate/http.c: (1) i03-bank-lung-orchestrate-floor-9: bank 7895 -> 7765 (-130 nodes, deciding 0) in scripts/scoreboard/lung-orchestrate.txt; (2) i03-bank-lung-dispatch-floor-7: bank 12025 -> 11753 (-272 nodes, deciding 0) in scripts/scoreboard/lung-dispatch.txt; (3) i03-bank-lung-serve-floor-5: bank 24792 -> 24520 (-272 nodes, deciding 0) in scripts/scoreboard/lung-serve.txt; (4) i03-jnl-open-to-spec: move Lung.Jnl.Journal.open orchestration (openM) into spec/LungSpec/JournalOpen.lean with theorems and non-vacuity witnesses, shrinking Lung.Jnl (2330 handler mass in lung-orchestrate and lung-agent); (5) i03-judge-run-to-spec: move Lung.Judge.send/config/readState/emit/run orchestration (sendM, configM, readStateM, emitM, runM) into spec/LungSpec/JudgeRead.lean with theorems and non-vacuity witnesses, shrinking Lung.Judge (939 handler mass in lung-orchestrate and lung-agent); and (6) i03-sign-key-to-spec: move Lung.Sign.loadKey and keyFor orchestration (loadKeyM, keyForM) into spec/LungSpec/SignRead.lean with theorems and non-vacuity witnesses, shrinking Lung.Sign (811 handler mass in lung-orchestrate and lung-agent). Note: scripts/score parts 1-2/3 referenced in the initiative summary live outside this repository (scripts/ has scripts/scoreboard.sh); all 6 items are strictly offline-verifiable.",
+    "priorities": "P0: (1) i03-bank-lung-orchestrate-floor-9 (bank 7895 -> 7765 in scripts/scoreboard/lung-orchestrate.txt); (2) i03-bank-lung-dispatch-floor-7 (bank 12025 -> 11753 in scripts/scoreboard/lung-dispatch.txt); (3) i03-bank-lung-serve-floor-5 (bank 24792 -> 24520 in scripts/scoreboard/lung-serve.txt). P1: (4) i03-jnl-open-to-spec (move Jnl.Journal.open into LungSpec.JournalOpen, shrinking lung-orchestrate and lung-agent); (5) i03-judge-run-to-spec (move Judge send/config/readState/emit/run into LungSpec.JudgeRead, shrinking lung-orchestrate and lung-agent); (6) i03-sign-key-to-spec (move Sign loadKey/keyFor into LungSpec.SignRead, shrinking lung-orchestrate and lung-agent).",
+    "risks": "Worker sandboxes are offline and cannot connect to Postgres, so all 6 items are offline-verifiable via `lake env lean --run scripts/ClosureGate.lean --module ... --entry ... --handlers --top`, `lake build`, `lung-check`, `scripts/scoreboard.sh --selftest`, and `scripts/tier1.sh`. Remaining deciding defs in WorkMain.lean (I-13) and OnboardMain.lean/Onboard.lean/CloudProbe.lean (I-15) are intentionally deferred while those initiatives hold them. None of the 6 items touch WorkMain.lean, DispatchTick.lean, PoolQueue.lean, ServeMain.lean, Steward.lean, JudgeReportMain.lean, OnboardMain.lean, Onboard.lean, CloudProbe.lean, StatePortDb.lean, lakefile.lean, or substrate/http.c."
+  },
+  "items": [
+    {
+      "slug": "i03-bank-lung-orchestrate-floor-9",
+      "title": "Scores (I-03): bank improved lung-orchestrate unspecified-mass floor (7895 -> 7765) in scripts/scoreboard/lung-orchestrate.txt",
+      "files": [
+        "scripts/scoreboard/lung-orchestrate.txt"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i03-bank-lung-dispatch-floor-7",
+      "title": "Scores (I-03): bank improved lung-dispatch unspecified-mass floor (12025 -> 11753) in scripts/scoreboard/lung-dispatch.txt",
+      "files": [
+        "scripts/scoreboard/lung-dispatch.txt"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i03-bank-lung-serve-floor-5",
+      "title": "Scores (I-03): bank improved lung-serve unspecified-mass floor (24792 -> 24520) in scripts/scoreboard/lung-serve.txt",
+      "files": [
+        "scripts/scoreboard/lung-serve.txt"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i03-jnl-open-to-spec",
+      "title": "Scores (I-03): move Jnl.Journal.open orchestration into LungSpec.JournalOpen with theorems (shrink lung-orchestrate/lung-agent)",
+      "files": [
+        "spec/LungSpec/JournalOpen.lean",
+        "impl/Lung/Jnl.lean"
+      ],
+      "deps": [],
+      "priority": 1
+    },
+    {
+      "slug": "i03-judge-run-to-spec",
+      "title": "Scores (I-03): move Judge send/config/readState/emit/run orchestration into LungSpec.JudgeRead with theorems (shrink lung-orchestrate/lung-agent)",
+      "files": [
+        "spec/LungSpec/JudgeRead.lean",
+        "impl/Lung/Judge.lean"
+      ],
+      "deps": [],
+      "priority": 1
+    },
+    {
+      "slug": "i03-sign-key-to-spec",
+      "title": "Scores (I-03): move Sign loadKey/keyFor orchestration into LungSpec.SignRead with theorems (shrink lung-orchestrate/lung-agent)",
+      "files": [
+        "spec/LungSpec/SignRead.lean",
+        "impl/Lung/Sign.lean"
+      ],
+      "deps": [],
+      "priority": 1
+    }
+  ]
+}
