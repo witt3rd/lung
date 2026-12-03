@@ -575,4 +575,182 @@ theorem entryHasActivePidWith_claimed_path {m : Type → Type} [Monad m] [Lawful
 #guard Id.run (entryHasActivePidWith (m := Id) "/var/tmp" "lung-run.1" []
   (fun _ => pure none) (fun _ => pure false)) == false
 
+
+/-- Read and accumulate claimed `scratch` paths and active-PID scratch paths from `<home>/runs/`. -/
+def readRunClaimsM {m : Type → Type} [Monad m]
+    (runsExists : String → m Bool)
+    (readRunDirs : String → m (Option (List String)))
+    (isDir : String → m Bool)
+    (readFile : String → m (Option String))
+    (pidActive : Nat → m Bool)
+    (home : String) : m (List String × List String) := do
+  let dir := LungSpec.ServeRun.runsDir home
+  let ex ← runsExists dir
+  if !ex then
+    pure ([], [])
+  else
+    match ← readRunDirs dir with
+    | none => pure ([], [])
+    | some runDirs =>
+      runDirs.foldlM (fun acc d => do
+        let dOk ← isDir d
+        if !dOk then
+          pure acc
+        else
+          let raw ← readFile (scratchFilePath d)
+          let scratch? := trimNonEmpty raw
+          let active ← match scratch? with
+            | some _ => hasAnyActivePid (recordPidPaths d) readFile pidActive
+            | none => pure false
+          pure (recordClaimStep acc scratch? active)) ([], [])
+
+theorem readRunClaimsM_no_runs_dir {m : Type → Type} [Monad m] [LawfulMonad m]
+    (runsExists : String → m Bool) (readRunDirs : String → m (Option (List String)))
+    (isDir : String → m Bool) (readFile : String → m (Option String))
+    (pidActive : Nat → m Bool) (home : String)
+    (h : runsExists (LungSpec.ServeRun.runsDir home) = pure false) :
+    readRunClaimsM runsExists readRunDirs isDir readFile pidActive home = pure ([], []) := by
+  simp [readRunClaimsM, h]
+
+theorem readRunClaimsM_unreadable {m : Type → Type} [Monad m] [LawfulMonad m]
+    (runsExists : String → m Bool) (readRunDirs : String → m (Option (List String)))
+    (isDir : String → m Bool) (readFile : String → m (Option String))
+    (pidActive : Nat → m Bool) (home : String)
+    (hex : runsExists (LungSpec.ServeRun.runsDir home) = pure true)
+    (hnone : readRunDirs (LungSpec.ServeRun.runsDir home) = pure none) :
+    readRunClaimsM runsExists readRunDirs isDir readFile pidActive home = pure ([], []) := by
+  simp [readRunClaimsM, hex, hnone]
+
+theorem readRunClaimsM_skips_non_dir (d : String) (home : String)
+    (readFile : String → Id (Option String)) (pidActive : Nat → Id Bool) :
+    Id.run (readRunClaimsM (m := Id) (fun _ => true) (fun _ => some [d]) (fun _ => false)
+      readFile pidActive home) = ([], []) := rfl
+
+theorem readRunClaimsM_witness :
+    Id.run (readRunClaimsM (m := Id) (fun _ => false) (fun _ => some ["/h/.lung/runs/r1"])
+      (fun _ => true) (fun _ => some "/var/tmp/a") (fun _ => true) "/h/.lung") = ([], []) ∧
+    Id.run (readRunClaimsM (m := Id) (fun _ => true) (fun _ => some ["/h/.lung/runs/r1"])
+      (fun _ => true) (fun _ => none) (fun _ => false) "/h/.lung") = ([], []) := ⟨rfl, rfl⟩
+
+#guard Id.run (readRunClaimsM (m := Id) (fun _ => true)
+  (fun _ => some ["/h/.lung/runs/r1", "/h/.lung/runs/r2", "/h/.lung/runs/r3"])
+  (fun d => d != "/h/.lung/runs/r1")
+  (fun p =>
+    if p == "/h/.lung/runs/r2/scratch" then some " /var/tmp/a 
+"
+    else if p == "/h/.lung/runs/r2/pid" then some "42"
+    else if p == "/h/.lung/runs/r3/scratch" then some "/var/tmp/b"
+    else if p == "/h/.lung/runs/r3/worker.pid" then some "43"
+    else none)
+  (fun pid => pid == 42) "/h/.lung") == (["/var/tmp/a", "/var/tmp/b"], ["/var/tmp/a"])
+
+/-- Execute one `Entry`: emit its `say` line if present, remove its `remove` path if present, and
+record the outcome in `SweepResult`. -/
+def execSweepEntryM {m : Type → Type} [Monad m]
+    (say : String → m Unit)
+    (removeDir : String → m (Except String Unit))
+    (acc : SweepResult) (en : Entry) : m SweepResult := do
+  if let some msg := en.say then say msg
+  let removeOutcome? ← match en.remove with
+    | some path =>
+      let res ← removeDir path
+      pure (some (path, res))
+    | none => pure none
+  pure (stepSweepResult acc en.say removeOutcome?)
+
+theorem execSweepEntryM_say_only {m : Type → Type} [Monad m] [LawfulMonad m]
+    (say : String → m Unit) (removeDir : String → m (Except String Unit))
+    (acc : SweepResult) (msg : String) :
+    execSweepEntryM say removeDir acc { say := some msg, remove := none } =
+      (do say msg; pure (stepSweepResult acc (some msg) none)) := by
+  simp [execSweepEntryM]
+
+theorem execSweepEntryM_remove_ok (acc : SweepResult) (msg path : String) :
+    Id.run (execSweepEntryM (m := Id) (fun _ => ()) (fun _ => .ok ()) acc
+      { say := some msg, remove := some path }) =
+      { said := acc.said ++ [msg], removed := acc.removed ++ [path], failed := acc.failed } := rfl
+
+theorem execSweepEntryM_remove_err (acc : SweepResult) (msg path err : String) :
+    Id.run (execSweepEntryM (m := Id) (fun _ => ()) (fun _ => .error err) acc
+      { say := some msg, remove := some path }) =
+      { said := acc.said ++ [msg], removed := acc.removed, failed := acc.failed ++ [(path, err)] } := rfl
+
+theorem execSweepEntryM_witness :
+    Id.run (execSweepEntryM (m := Id) (fun _ => ()) (fun _ => .ok ()) {}
+      { say := some (sweepLine "/var/tmp/lung-run.1"), remove := some "/var/tmp/lung-run.1" }) =
+      { said := [sweepLine "/var/tmp/lung-run.1"], removed := ["/var/tmp/lung-run.1"], failed := [] } ∧
+    Id.run (execSweepEntryM (m := Id) (fun _ => ()) (fun _ => .error "eperm") {}
+      { say := some (sweepLine "/var/tmp/lung-run.2"), remove := some "/var/tmp/lung-run.2" }) =
+      { said := [sweepLine "/var/tmp/lung-run.2"], removed := [], failed := [("/var/tmp/lung-run.2", "eperm")] } := by
+  decide
+
+/-- Orchestrate a full scratch sweep over `prof` and `home` using injected `readClaims`,
+`listCandidates`, `clock`, `say`, and `removeDir` ports. -/
+def sweepWithM {m : Type → Type} [Monad m]
+    (readClaims : String → m (List String × List String))
+    (listCandidates : String → List String → m (Option (List Candidate)))
+    (clock : m Nat)
+    (say : String → m Unit)
+    (removeDir : String → m (Except String Unit))
+    (prof : Json) (home : String) : m SweepResult := do
+  let root := tmpOfProfile prof
+  let grace := scratchGraceOfProfile prof
+  let (claimed, candidates) ← withSweepRoot root grace fun r => do
+    let (cl, activePidPaths) ← readClaims home
+    let cs ← listCandidates r activePidPaths
+    pure (cl, cs)
+  let now ← clock
+  (entries root grace now claimed candidates).foldlM (execSweepEntryM say removeDir) {}
+
+theorem sweepWithM_no_root {m : Type → Type} [Monad m] [LawfulMonad m]
+    (readClaims : String → m (List String × List String))
+    (listCandidates : String → List String → m (Option (List Candidate)))
+    (clock : m Nat) (say : String → m Unit) (removeDir : String → m (Except String Unit))
+    (prof : Json) (home : String) (hroot : tmpOfProfile prof = none) :
+    sweepWithM readClaims listCandidates clock say removeDir prof home = (do
+      let _ ← clock
+      pure {}) := by
+  simp [sweepWithM, hroot, withSweepRoot, wantsList, entries, plan]
+
+theorem sweepWithM_no_grace {m : Type → Type} [Monad m] [LawfulMonad m]
+    (readClaims : String → m (List String × List String))
+    (listCandidates : String → List String → m (Option (List Candidate)))
+    (clock : m Nat) (say : String → m Unit) (removeDir : String → m (Except String Unit))
+    (prof : Json) (home r : String)
+    (hroot : tmpOfProfile prof = some r) (hgrace : scratchGraceOfProfile prof = none) :
+    sweepWithM readClaims listCandidates clock say removeDir prof home = (do
+      let _ ← clock
+      say refusal
+      pure { said := [refusal], removed := [], failed := [] }) := by
+  simp [sweepWithM, hroot, hgrace, withSweepRoot, wantsList, entries, plan, execSweepEntryM,
+    stepSweepResult]
+
+theorem sweepWithM_list_failed {m : Type → Type} [Monad m] [LawfulMonad m]
+    (readClaims : String → m (List String × List String))
+    (listCandidates : String → List String → m (Option (List Candidate)))
+    (clock : m Nat) (say : String → m Unit) (removeDir : String → m (Except String Unit))
+    (prof : Json) (home r : String) (g : Nat)
+    (cl active : List String)
+    (hroot : tmpOfProfile prof = some r) (hgrace : scratchGraceOfProfile prof = some g)
+    (hclaims : readClaims home = pure (cl, active))
+    (hlist : listCandidates r active = pure none) :
+    sweepWithM readClaims listCandidates clock say removeDir prof home = (do
+      let _ ← clock
+      pure {}) := by
+  simp [sweepWithM, hroot, hgrace, withSweepRoot, wantsList, hclaims, hlist, entries, plan]
+
+theorem sweepWithM_witness :
+    Id.run (sweepWithM (m := Id) (fun _ => ([], [])) (fun _ _ => some [staleDir, youngDir]) 1000
+      (fun _ => ()) (fun _ => .ok ()) (Json.mkObj []) "/h/.lung") = {} ∧
+    Id.run (sweepWithM (m := Id) (fun _ => ([], [])) (fun _ _ => some [staleDir, youngDir]) 1000
+      (fun _ => ()) (fun _ => .ok ()) (Json.mkObj [("tmp", "/var/tmp")]) "/h/.lung") =
+      { said := [refusal], removed := [], failed := [] } ∧
+    Id.run (sweepWithM (m := Id) (fun _ => ([], [])) (fun _ _ => some [staleDir, youngDir]) 1000
+      (fun _ => ()) (fun _ => .ok ())
+      (Json.mkObj [("tmp", "/var/tmp"), ("scratch_grace_s", 60)]) "/h/.lung") =
+      { said := [sweepLine "/var/tmp/lung-run.abc123"],
+        removed := ["/var/tmp/lung-run.abc123"],
+        failed := [] } := by
+  decide +kernel
+
 end LungSpec.ScratchSweep
