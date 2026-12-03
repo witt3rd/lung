@@ -30,7 +30,7 @@ namespace Lung.TelemetryTrace
 
 open LeanJson.Compat
 open LungSpec
-open LungSpec.FlightRecord (Phase PhaseSpan Gap)
+open LungSpec.FlightRecord (Phase PhaseSpan Gap TraceCli TraceView EvidenceStatus parseTraceCli traceUsage renderTraceJson renderTraceHuman refusalMessage)
 open LungSpec.SinkLaws (VerifyResult)
 open LungSpec.TelemetryShip (isEnvVarName isSafeIdent maxTimeoutMs credOf)
 
@@ -43,32 +43,12 @@ private def readOpt (p : String) : IO (Option String) :=
   (do pure (some (← IO.FS.readFile p))) <|> pure none
 
 /-- Parsed CLI arguments for `lung-telemetry trace`. -/
-structure Cli where
-  profile : Option String := none
-  runId : Option String := none
-  tenant : Option String := none
-  human : Bool := false
-  requireEvidence : Bool := false
-  deriving DecidableEq, Repr
-
-private def parseFlags (c : Cli) : List String → Option Cli
-  | [] => if c.runId.isSome then some c else none
-  | "--human" :: r => if c.human then none else parseFlags { c with human := true } r
-  | "--evidence" :: r => if c.requireEvidence then none else parseFlags { c with requireEvidence := true } r
-  | "--run" :: v :: r => if c.runId.isSome || v.isEmpty then none else parseFlags { c with runId := some v } r
-  | "--tenant" :: v :: r => if c.tenant.isSome || v.isEmpty then none else parseFlags { c with tenant := some v } r
-  | x :: r =>
-    if x.startsWith "-" then none
-    else if c.profile.isSome then none
-    else parseFlags { c with profile := some x } r
+abbrev Cli := TraceCli
 
 /-- Parse `args` starting with `"trace"`. -/
-def parseCli : List String → Option Cli
-  | "trace" :: r => parseFlags {} r
-  | _ => none
+abbrev parseCli := parseTraceCli
 
-private def usage : String :=
-  "usage: lung-telemetry trace [PROFILE.json] --run RUN [--tenant TENANT] [--human] [--evidence]"
+private abbrev usage := traceUsage
 
 private def reqStr (j : Json) (path k : String) : Except String String :=
   match j.getObjVal? k with
@@ -152,84 +132,33 @@ def configOfProfile (prof : Json) (tenantOverride : Option String) : Except Stri
       })
   | .ok _ => throw "lung-telemetry: invalid value for profile key `telemetry`"
 
-private def phaseName : LungSpec.FlightRecord.Phase → String
-  | .enqueue => "enqueue"
-  | .claim => "claim"
-  | .prepare => "prepare"
-  | .rounds => "rounds"
-  | .gate => "gate"
-  | .landing => "landing"
-  | .«end» => "end"
-
-private def gapJson : Gap → Json
-  | .missingSeq n => Json.mkObj [("kind", .str "missingSeq"), ("seq", Json.num n)]
-  | .startedNeverEnded p => Json.mkObj [("kind", .str "startedNeverEnded"), ("phase", .str (phaseName p))]
-  | .failureWithoutReason => Json.mkObj [("kind", .str "failureWithoutReason")]
-  | .leaseLapsedWithoutReap => Json.mkObj [("kind", .str "leaseLapsedWithoutReap")]
-  | .endedWithoutOutcome => Json.mkObj [("kind", .str "endedWithoutOutcome")]
-  | .claimedWithoutHeartbeat => Json.mkObj [("kind", .str "claimedWithoutHeartbeat")]
-
-private def gapLabel : Gap → String
-  | .missingSeq n => s!"missingSeq:{n}"
-  | .startedNeverEnded p => s!"startedNeverEnded:{phaseName p}"
-  | .failureWithoutReason => "failureWithoutReason"
-  | .leaseLapsedWithoutReap => "leaseLapsedWithoutReap"
-  | .endedWithoutOutcome => "endedWithoutOutcome"
-  | .claimedWithoutHeartbeat => "claimedWithoutHeartbeat"
-
-private def phaseJson (ps : PhaseSpan) : Json :=
-  Json.mkObj [
-    ("phase", .str (phaseName ps.phase)),
-    ("start", Json.num ps.start),
-    ("finish", Json.num ps.finish),
-    ("events", Json.num ps.events.length)
-  ]
-
 private def digestHex (d : VbmJournal.Digest) : String :=
   String.fromUTF8! (ByteArray.mk d.toArray)
 
-private def evidenceJson : Option VerifyResult → Json
-  | none => Json.mkObj [("status", .str "unconfigured")]
-  | some (.intact count hd) =>
-    Json.mkObj [("status", .str "intact"), ("count", Json.num count), ("head", .str (digestHex hd))]
-  | some (.broken idx) =>
-    Json.mkObj [("status", .str "broken"), ("index", Json.num idx)]
+private def toTraceView (rep : Lung.FlightRead.Report) : TraceView :=
+  { eventCount := rep.record.events.length
+    «phases» := rep.phases
+    gaps := rep.gaps
+    complete := rep.complete
+    dead := rep.dead }
+
+private def toEvidenceStatus : Option VerifyResult → EvidenceStatus
+  | none => .unconfigured
+  | some (.intact count hd) => .intact count (digestHex hd)
+  | some (.broken idx) => .broken idx
 
 private def renderJson (tenant runId : String) (rep : Lung.FlightRead.Report) (ev : Option VerifyResult) : String :=
-  (Json.mkObj [
-    ("tenant", .str tenant),
-    ("run", .str runId),
-    ("events", Json.num rep.record.events.length),
-    ("complete", .bool rep.complete),
-    ("dead", .bool rep.dead),
-    ("phases", Json.arr (rep.phases.map phaseJson).toArray),
-    ("gaps", Json.arr (rep.gaps.map gapJson).toArray),
-    ("evidence", evidenceJson ev)
-  ]).compress
+  renderTraceJson tenant runId (toTraceView rep) (toEvidenceStatus ev)
 
 private def renderHuman (tenant runId : String) (rep : Lung.FlightRead.Report) (ev : Option VerifyResult) : String :=
-  let statusStr := if rep.dead then "dead" else if rep.complete then "complete" else "incomplete"
-  let evStr := match ev with
-    | none => "unconfigured"
-    | some (.intact count hd) => s!"intact ({count} chunks, head={digestHex hd})"
-    | some (.broken idx) => s!"broken (first bad chunk={idx})"
-  let phaseLines := rep.phases.map fun p =>
-    s!"  phase {phaseName p.phase}: start={p.start} finish={p.finish} events={p.events.length}"
-  let gapLines := if rep.gaps.isEmpty then ["  gaps: none"] else
-    rep.gaps.map fun g => s!"  gap: {gapLabel g}"
-  String.intercalate "
-" ([
-    s!"run {runId} (tenant={tenant}): {statusStr}, events={rep.record.events.length}, evidence={evStr}"
-  ] ++ phaseLines ++ gapLines)
+  renderTraceHuman tenant runId (toTraceView rep) (toEvidenceStatus ev)
 
 private def readErrorMessage : Lung.FlightRead.ReadError → String
   | .badConfig k => s!"lung-telemetry: invalid flight-read config `{k}`"
   | .unsetEnv v => s!"lung-telemetry: credential environment variable `{v}` is unset or empty"
   | .transport m => s!"lung-telemetry: the store refused: {m}"
   | .badRow idx m => s!"lung-telemetry: unreadable event row {idx}: {m}"
-  | .refused .noEvents => "lung-telemetry: trace refused: no events found for run"
-  | .refused .mixedRuns => "lung-telemetry: trace refused: mixed runs in query response"
-  | .refused (.conflict seq) => s!"lung-telemetry: trace refused: conflicting events at seq {seq}"
+  | .refused r => refusalMessage r
 
 private def readErrorCode : Lung.FlightRead.ReadError → UInt32
   | .badConfig _ | .unsetEnv _ => 2

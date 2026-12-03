@@ -1,3 +1,4 @@
+import LeanJson.Compat
 import LungSpec.TelemetryEvent
 import LungSpec.SortCore
 /-! # LungSpec.FlightRecord: a run reconstructed from its typed events, with every gap named (decision 0070 V1 and V8; 0054)
@@ -39,6 +40,7 @@ Not proved, and not decided here: that an emitter numbers its run without gaps (
 that a round started was ended (only phases are checked); that the `at` of events are in order (a phase's span is by `seq`).
 
 incubating: none (specific to lung's telemetry). -/
+open LeanJson.Compat
 open LungSpec.TelemetryEvent (Event Kind InfraReason)
 
 namespace LungSpec.FlightRecord
@@ -650,4 +652,240 @@ example : mixedRuns [ev 1 100 .enqueued, { ev 2 200 .leaseBeat with env := { (ev
 example : conflictSeq [ev 1 100 .enqueued, ev 1 100 .leaseBeat] = some 1 := by
   simp [conflictSeq, clashes, SortCore.sortBy, ev]
 
+
+/-! ## CLI & rendering for `lung-telemetry trace` -/
+
+/-- Parsed CLI arguments for `lung-telemetry trace`. -/
+structure TraceCli where
+  profile : Option String := none
+  runId : Option String := none
+  tenant : Option String := none
+  human : Bool := false
+  requireEvidence : Bool := false
+  deriving DecidableEq, Repr
+
+/-- Parse flags after `trace`: `--human`, `--evidence`, `--run RUN`, `--tenant TENANT`, and an optional profile path (requires `--run`, no duplicates, no unknown flags). -/
+def parseTraceFlags (c : TraceCli) : List String → Option TraceCli
+  | [] => if c.runId.isSome then some c else none
+  | "--human" :: r => if c.human then none else parseTraceFlags { c with human := true } r
+  | "--evidence" :: r => if c.requireEvidence then none else parseTraceFlags { c with requireEvidence := true } r
+  | "--run" :: v :: r => if c.runId.isSome || v.isEmpty then none else parseTraceFlags { c with runId := some v } r
+  | "--tenant" :: v :: r => if c.tenant.isSome || v.isEmpty then none else parseTraceFlags { c with tenant := some v } r
+  | x :: r =>
+    if x.startsWith "-" then none
+    else if c.profile.isSome then none
+    else parseTraceFlags { c with profile := some x } r
+
+/-- Parse `args` starting with `"trace"`. -/
+def parseTraceCli : List String → Option TraceCli
+  | "trace" :: r => parseTraceFlags {} r
+  | _ => none
+
+/-- Usage line printed when `parseTraceCli` rejects the arguments. -/
+def traceUsage : String :=
+  "usage: lung-telemetry trace [PROFILE.json] --run RUN [--tenant TENANT] [--human] [--evidence]"
+
+/-- Lowercase JSON / human name of a `Phase`. -/
+def phaseName : Phase → String
+  | .enqueue => "enqueue"
+  | .claim => "claim"
+  | .prepare => "prepare"
+  | .rounds => "rounds"
+  | .gate => "gate"
+  | .landing => "landing"
+  | .«end» => "end"
+
+/-- JSON representation of a `Gap`. -/
+def gapJson : Gap → Json
+  | .missingSeq n => Json.mkObj [("kind", .str "missingSeq"), ("seq", Json.num n)]
+  | .startedNeverEnded p => Json.mkObj [("kind", .str "startedNeverEnded"), ("phase", .str (phaseName p))]
+  | .failureWithoutReason => Json.mkObj [("kind", .str "failureWithoutReason")]
+  | .leaseLapsedWithoutReap => Json.mkObj [("kind", .str "leaseLapsedWithoutReap")]
+  | .endedWithoutOutcome => Json.mkObj [("kind", .str "endedWithoutOutcome")]
+  | .claimedWithoutHeartbeat => Json.mkObj [("kind", .str "claimedWithoutHeartbeat")]
+
+/-- Human-readable label of a `Gap`. -/
+def gapLabel : Gap → String
+  | .missingSeq n => s!"missingSeq:{n}"
+  | .startedNeverEnded p => s!"startedNeverEnded:{phaseName p}"
+  | .failureWithoutReason => "failureWithoutReason"
+  | .leaseLapsedWithoutReap => "leaseLapsedWithoutReap"
+  | .endedWithoutOutcome => "endedWithoutOutcome"
+  | .claimedWithoutHeartbeat => "claimedWithoutHeartbeat"
+
+/-- JSON representation of a `PhaseSpan`. -/
+def phaseJson (ps : PhaseSpan) : Json :=
+  Json.mkObj [
+    ("phase", .str (phaseName ps.phase)),
+    ("start", Json.num ps.start),
+    ("finish", Json.num ps.finish),
+    ("events", Json.num ps.events.length)
+  ]
+
+/-- Pure summary view of evidence verification status (mirrors `SinkLaws.VerifyResult` without requiring `VbmJournal`). -/
+inductive EvidenceStatus where
+  | unconfigured
+  | intact (count : Nat) (headHex : String)
+  | broken (index : Nat)
+  deriving DecidableEq, Repr
+
+/-- JSON representation of `EvidenceStatus`. -/
+def evidenceJson : EvidenceStatus → Json
+  | .unconfigured => Json.mkObj [("status", .str "unconfigured")]
+  | .intact count hd =>
+    Json.mkObj [("status", .str "intact"), ("count", Json.num count), ("head", .str hd)]
+  | .broken idx =>
+    Json.mkObj [("status", .str "broken"), ("index", Json.num idx)]
+
+/-- Pure summary of a reconstructed `FlightRecord` for rendering. -/
+structure TraceView where
+  eventCount : Nat
+  «phases» : List PhaseSpan
+  gaps : List Gap
+  complete : Bool
+  dead : Bool
+  deriving DecidableEq, Repr
+
+/-- Render a `TraceView` and `EvidenceStatus` as compact JSON. -/
+def renderTraceJson (tenant runId : String) (v : TraceView) (ev : EvidenceStatus) : String :=
+  (Json.mkObj [
+    ("tenant", .str tenant),
+    ("run", .str runId),
+    ("events", Json.num v.eventCount),
+    ("complete", .bool v.complete),
+    ("dead", .bool v.dead),
+    ("phases", Json.arr (v.phases.map phaseJson).toArray),
+    ("gaps", Json.arr (v.gaps.map gapJson).toArray),
+    ("evidence", evidenceJson ev)
+  ]).compress
+
+/-- Render a `TraceView` and `EvidenceStatus` as human-readable lines. -/
+def renderTraceHuman (tenant runId : String) (v : TraceView) (ev : EvidenceStatus) : String :=
+  let statusStr := if v.dead then "dead" else if v.complete then "complete" else "incomplete"
+  let evStr := match ev with
+    | .unconfigured => "unconfigured"
+    | .intact count hd => s!"intact ({count} chunks, head={hd})"
+    | .broken idx => s!"broken (first bad chunk={idx})"
+  let phaseLines := v.phases.map fun p =>
+    s!"  phase {phaseName p.phase}: start={p.start} finish={p.finish} events={p.events.length}"
+  let gapLines := if v.gaps.isEmpty then ["  gaps: none"] else
+    v.gaps.map fun g => s!"  gap: {gapLabel g}"
+  String.intercalate "
+" ([
+    s!"run {runId} (tenant={tenant}): {statusStr}, events={v.eventCount}, evidence={evStr}"
+  ] ++ phaseLines ++ gapLines)
+
+/-- Human-readable refusal message for `Refusal`. -/
+def refusalMessage : Refusal → String
+  | .noEvents => "lung-telemetry: trace refused: no events found for run"
+  | .mixedRuns => "lung-telemetry: trace refused: mixed runs in query response"
+  | .conflict seq => s!"lung-telemetry: trace refused: conflicting events at seq {seq}"
+
+/-! ### CLI & renderer theorems and witnesses -/
+
+theorem parseTraceCli_empty : parseTraceCli [] = none := rfl
+
+theorem parseTraceCli_other (cmd : String) (r : List String) (h : cmd ≠ "trace") :
+    parseTraceCli (cmd :: r) = none := by
+  simp [parseTraceCli, h]
+
+theorem parseTraceFlags_nil_no_run (c : TraceCli) (h : c.runId = none) :
+    parseTraceFlags c [] = none := by
+  simp [parseTraceFlags, h]
+
+theorem parseTraceFlags_human_dup (c : TraceCli) (r : List String) (h : c.human = true) :
+    parseTraceFlags c ("--human" :: r) = none := by
+  simp [parseTraceFlags, h]
+
+theorem parseTraceFlags_evidence_dup (c : TraceCli) (r : List String) (h : c.requireEvidence = true) :
+    parseTraceFlags c ("--evidence" :: r) = none := by
+  simp [parseTraceFlags, h]
+
+theorem parseTraceFlags_run_empty (c : TraceCli) (r : List String) :
+    parseTraceFlags c ("--run" :: "" :: r) = none := by
+  simp [parseTraceFlags]
+
+theorem parseTraceFlags_tenant_empty (c : TraceCli) (r : List String) :
+    parseTraceFlags c ("--tenant" :: "" :: r) = none := by
+  simp [parseTraceFlags]
+
+theorem phaseName_injective : ∀ a b : Phase, phaseName a = phaseName b → a = b := by
+  intro a b h
+  cases a <;> cases b <;> simp [phaseName] at h <;> rfl
+
+theorem evidenceJson_unconfigured :
+    evidenceJson .unconfigured = Json.mkObj [("status", .str "unconfigured")] := rfl
+
+theorem evidenceJson_intact (n : Nat) (hd : String) :
+    evidenceJson (.intact n hd) = Json.mkObj [("status", .str "intact"), ("count", Json.num n), ("head", .str hd)] := rfl
+
+theorem evidenceJson_broken (idx : Nat) :
+    evidenceJson (.broken idx) = Json.mkObj [("status", .str "broken"), ("index", Json.num idx)] := rfl
+
+theorem gapJson_missingSeq (n : Nat) :
+    gapJson (.missingSeq n) = Json.mkObj [("kind", .str "missingSeq"), ("seq", Json.num n)] := rfl
+
+theorem gapJson_startedNeverEnded (p : Phase) :
+    gapJson (.startedNeverEnded p) = Json.mkObj [("kind", .str "startedNeverEnded"), ("phase", .str (phaseName p))] := rfl
+
+theorem gapLabel_missingSeq (n : Nat) :
+    gapLabel (.missingSeq n) = s!"missingSeq:{n}" := rfl
+
+theorem phaseJson_eq (ps : PhaseSpan) :
+    phaseJson ps = Json.mkObj [("phase", .str (phaseName ps.phase)), ("start", Json.num ps.start), ("finish", Json.num ps.finish), ("events", Json.num ps.events.length)] := rfl
+
+theorem renderTraceJson_eq (tenant runId : String) (v : TraceView) (ev : EvidenceStatus) :
+    renderTraceJson tenant runId v ev =
+      (Json.mkObj [
+        ("tenant", .str tenant),
+        ("run", .str runId),
+        ("events", Json.num v.eventCount),
+        ("complete", .bool v.complete),
+        ("dead", .bool v.dead),
+        ("phases", Json.arr (v.phases.map phaseJson).toArray),
+        ("gaps", Json.arr (v.gaps.map gapJson).toArray),
+        ("evidence", evidenceJson ev)
+      ]).compress := rfl
+
+theorem renderTraceHuman_eq (tenant runId : String) (v : TraceView) (ev : EvidenceStatus) :
+    renderTraceHuman tenant runId v ev =
+      let statusStr := if v.dead then "dead" else if v.complete then "complete" else "incomplete"
+      let evStr := match ev with
+        | .unconfigured => "unconfigured"
+        | .intact count hd => s!"intact ({count} chunks, head={hd})"
+        | .broken idx => s!"broken (first bad chunk={idx})"
+      let phaseLines := v.phases.map fun p =>
+        s!"  phase {phaseName p.phase}: start={p.start} finish={p.finish} events={p.events.length}"
+      let gapLines := if v.gaps.isEmpty then ["  gaps: none"] else
+        v.gaps.map fun g => s!"  gap: {gapLabel g}"
+      String.intercalate "
+" ([
+        s!"run {runId} (tenant={tenant}): {statusStr}, events={v.eventCount}, evidence={evStr}"
+      ] ++ phaseLines ++ gapLines) := rfl
+
+theorem refusalMessage_noEvents :
+    refusalMessage .noEvents = "lung-telemetry: trace refused: no events found for run" := rfl
+
+theorem refusalMessage_mixedRuns :
+    refusalMessage .mixedRuns = "lung-telemetry: trace refused: mixed runs in query response" := rfl
+
+theorem refusalMessage_conflict (s : Nat) :
+    refusalMessage (.conflict s) = s!"lung-telemetry: trace refused: conflicting events at seq {s}" := rfl
+
+theorem refusalMessage_distinct_noEvents_mixedRuns :
+    refusalMessage .noEvents ≠ refusalMessage .mixedRuns := by decide
+
+-- Non-vacuity witnesses
+#guard parseTraceCli ["trace", "--run", "r0"] == some { runId := some "r0" }
+#guard parseTraceCli ["trace", "prof.json", "--run", "r0", "--tenant", "t0", "--human", "--evidence"] ==
+    some { profile := some "prof.json", runId := some "r0", tenant := some "t0", human := true, requireEvidence := true }
+#guard parseTraceCli ["trace", "--bogus"] == none
+example : parseTraceCli ["trace"] = none := rfl
+example : parseTraceCli ["ship", "--run", "r0"] = none := rfl
+example : refusalMessage .noEvents ≠ refusalMessage .mixedRuns := by decide
+#guard (Json.parse (renderTraceJson "t0" "r0" ⟨1, [], [], true, false⟩ .unconfigured)).toOption.bind (fun j => (j.getObjVal? "tenant").toOption) == some (.str "t0")
+#guard renderTraceHuman "t0" "r0" ⟨1, [], [], true, false⟩ .unconfigured ==
+    "run r0 (tenant=t0): complete, events=1, evidence=unconfigured\n  gaps: none"
+
 end LungSpec.FlightRecord
+
