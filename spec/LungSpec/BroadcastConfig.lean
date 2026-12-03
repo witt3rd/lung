@@ -574,6 +574,41 @@ def planRegistration (cfg : BroadcastConfig) (existing : List ExistingDestinatio
     | [one] => .ok (.alreadyRegistered one)
     | _ :: _ :: _ => .error (.ambiguousMatch validCfg.name matched.length)
 
+/-! ## URL, Auth Header, and Registration Step Helpers -/
+
+/-- Trim leading/trailing whitespace and trailing `/` characters from an endpoint URL. -/
+def trimRightSlash (s : String) : String :=
+  let rec strip (cs : List Char) : List Char :=
+    match cs with
+    | '/' :: rest => strip rest
+    | other => other
+  String.ofList (strip s.trimAscii.toString.toList.reverse).reverse
+
+/-- Canonical Broadcast destinations endpoint URL derived from `apiEndpoint`. -/
+def destinationsUrl (apiEndpoint : String) : String :=
+  s!"{trimRightSlash apiEndpoint}/observability/destinations"
+
+/-- Canonical HTTP request headers for OpenRouter Broadcast management API calls. -/
+def authHeaders (mgmtKey workspaceId : String) : String :=
+  s!"Authorization: Bearer {mgmtKey}\nX-Workspace-Id: {workspaceId}"
+
+/-- Pure registration step after `planRegistration` decides whether to return an existing
+destination or issue a `POST` request. -/
+inductive RegistrationStep where
+  | done (existing : ExistingDestination)
+  | post (url headers payload : String)
+  deriving DecidableEq, Repr
+
+/-- Plan the next HTTP step for idempotent Broadcast destination registration from a validated config,
+resolved management key, and existing destination list. -/
+def planRegistrationStep (cfg : BroadcastConfig) (mgmtKey : String)
+    (existing : List ExistingDestination) : Except Refusal RegistrationStep :=
+  match planRegistration cfg existing with
+  | .error r => .error r
+  | .ok (.alreadyRegistered d) => .ok (.done d)
+  | .ok (.create payload) =>
+    .ok (.post (destinationsUrl cfg.apiEndpoint) (authHeaders mgmtKey cfg.workspaceId) payload)
+
 /-! ## Theorems -/
 
 /-- `DestinationKind.ofString?` inverts `DestinationKind.toString`. -/
@@ -1462,5 +1497,87 @@ example :
     decodeCreatedDestinationJson sampleClickHouseConfig (Json.mkObj [("name", Json.str "x")]) ≠ .ok sampleExistingCh :=
   decodeCreatedDestinationJson_refuses_missing_id sampleClickHouseConfig
     (Json.mkObj [("name", Json.str "x")]) ⟨_, rfl⟩ ⟨_, rfl⟩ sampleExistingCh
+
+
+/-! ## URL, Auth Header, and Registration Step Theorems & Witnesses -/
+
+/-- `trimRightSlash.strip` drops leading `'/'` characters (which represent trailing `'/'` after reversal). -/
+theorem trimRightSlash_strip_slash (cs : List Char) :
+    trimRightSlash.strip ('/' :: cs) = trimRightSlash.strip cs := rfl
+
+/-- `destinationsUrl` appends `"/observability/destinations"` to `trimRightSlash apiEndpoint`. -/
+theorem destinationsUrl_eq (apiEndpoint : String) :
+    destinationsUrl apiEndpoint = s!"{trimRightSlash apiEndpoint}/observability/destinations" := rfl
+
+/-- `authHeaders` formats the `Authorization: Bearer` and `X-Workspace-Id` headers. -/
+theorem authHeaders_eq (mgmtKey workspaceId : String) :
+    authHeaders mgmtKey workspaceId =
+      s!"Authorization: Bearer {mgmtKey}\nX-Workspace-Id: {workspaceId}" := rfl
+
+/-- **Idempotent step planning**: when `planRegistration cfg existing` returns `.alreadyRegistered d`,
+`planRegistrationStep` returns `.done d` without planning a `POST`. -/
+theorem planRegistrationStep_alreadyRegistered (cfg : BroadcastConfig) (mgmtKey : String)
+    (existing : List ExistingDestination) (d : ExistingDestination)
+    (hplan : planRegistration cfg existing = .ok (.alreadyRegistered d)) :
+    planRegistrationStep cfg mgmtKey existing = .ok (.done d) := by
+  simp [planRegistrationStep, hplan]
+
+/-- **Create step planning**: when `planRegistration cfg existing` returns `.create payload`,
+`planRegistrationStep` returns `.post (destinationsUrl cfg.apiEndpoint) (authHeaders mgmtKey cfg.workspaceId) payload`. -/
+theorem planRegistrationStep_create (cfg : BroadcastConfig) (mgmtKey : String)
+    (existing : List ExistingDestination) (payload : String)
+    (hplan : planRegistration cfg existing = .ok (.create payload)) :
+    planRegistrationStep cfg mgmtKey existing =
+      .ok (.post (destinationsUrl cfg.apiEndpoint) (authHeaders mgmtKey cfg.workspaceId) payload) := by
+  simp [planRegistrationStep, hplan]
+
+/-- **Fail-closed step planning**: when `planRegistration cfg existing` fails with `r`,
+`planRegistrationStep` fails closed with `.error r`. -/
+theorem planRegistrationStep_refuses (cfg : BroadcastConfig) (mgmtKey : String)
+    (existing : List ExistingDestination) (r : Refusal)
+    (hplan : planRegistration cfg existing = .error r) :
+    planRegistrationStep cfg mgmtKey existing = .error r := by
+  simp [planRegistrationStep, hplan]
+
+-- Non-vacuity witnesses for trimRightSlash, destinationsUrl, authHeaders, and planRegistrationStep.
+example : trimRightSlash.strip ['/', '/', '1', 'v'] = ['1', 'v'] := by
+  decide +kernel
+
+example : destinationsUrl "https://localhost:8080/api/v1/" =
+    s!"{trimRightSlash "https://localhost:8080/api/v1/"}/observability/destinations" :=
+  destinationsUrl_eq "https://localhost:8080/api/v1/"
+
+example : authHeaders "tok-1" "ws-1" =
+    "Authorization: Bearer tok-1\nX-Workspace-Id: ws-1" := by
+  decide +kernel
+
+example :
+    planRegistrationStep sampleClickHouseConfig "tok-1" [sampleExistingCh] =
+      .ok (.done sampleExistingCh) :=
+  planRegistrationStep_alreadyRegistered sampleClickHouseConfig "tok-1" [sampleExistingCh] sampleExistingCh
+    (planRegistration_idempotent sampleClickHouseConfig [sampleExistingCh] sampleExistingCh
+      (by decide +kernel) (by decide +kernel) (by decide +kernel))
+
+example :
+    planRegistrationStep sampleClickHouseConfig "tok-1" [] =
+      .ok (.post
+        (destinationsUrl sampleClickHouseConfig.apiEndpoint)
+        (authHeaders "tok-1" sampleClickHouseConfig.workspaceId)
+        (toCreatePayloadText sampleClickHouseConfig)) :=
+  planRegistrationStep_create sampleClickHouseConfig "tok-1" []
+    (toCreatePayloadText sampleClickHouseConfig)
+    (planRegistration_creates_when_absent sampleClickHouseConfig [] (by decide +kernel) rfl rfl)
+
+example :
+    let conflicting := { sampleExistingCh with targetKey := ("https://localhost:8443", "other_db", "OPENROUTER_TRACES") }
+    planRegistrationStep sampleClickHouseConfig "tok-1" [conflicting] =
+      .error (.configConflict "factory-traces-ch") :=
+  planRegistrationStep_refuses sampleClickHouseConfig "tok-1"
+    [{ sampleExistingCh with targetKey := ("https://localhost:8443", "other_db", "OPENROUTER_TRACES") }]
+    (.configConflict "factory-traces-ch")
+    (planRegistration_refuses_conflict sampleClickHouseConfig
+      [{ sampleExistingCh with targetKey := ("https://localhost:8443", "other_db", "OPENROUTER_TRACES") }]
+      { sampleExistingCh with targetKey := ("https://localhost:8443", "other_db", "OPENROUTER_TRACES") }
+      (by decide +kernel) (by simp) (by decide +kernel))
 
 end LungSpec.BroadcastConfig
