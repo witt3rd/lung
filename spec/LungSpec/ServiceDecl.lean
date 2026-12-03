@@ -531,6 +531,71 @@ def planOnboard (d : ServiceDecl) (files applied : List MigrationEntry) : Except
   let keys := deriveKeys d
   .ok { keys, migrations, sql := onboardSql d keys }
 
+/-! ## JSON Encoders & CLI Text Renderers -/
+
+/-- Encode deterministic onboarding keys as JSON. -/
+def OnboardKeys.toJson (k : OnboardKeys) : Json :=
+  Json.mkObj
+    [ ("tenant_id", Json.str k.tenantId)
+    , ("organisation_id", Json.str k.organisationId)
+    , ("portfolio_id", Json.str k.portfolioId)
+    , ("project_id", Json.str k.projectId)
+    , ("charter_id", Json.str k.charterId)
+    , ("steward_id", Json.str k.stewardId)
+    , ("wake_key", Json.str k.wakeKey) ]
+
+/-- Encode a classified migration impact step as JSON. -/
+def MigrationImpact.toJson : MigrationImpact → Json
+  | .additiveStep ver name checksum =>
+    Json.mkObj
+      [ ("kind", Json.str "additive")
+      , ("version", (ver : Json))
+      , ("name", Json.str name)
+      , ("checksum", Json.str checksum)
+      , ("requires_owner_card", Json.bool false) ]
+  | .floorUnrecoverable ver name checksum =>
+    Json.mkObj
+      [ ("kind", Json.str "floor_unrecoverable")
+      , ("version", (ver : Json))
+      , ("name", Json.str name)
+      , ("checksum", Json.str checksum)
+      , ("requires_owner_card", Json.bool true) ]
+
+/-- Encode a complete `OnboardPlan` (keys, classified migrations, SQL) as JSON. -/
+def OnboardPlan.toJson (p : OnboardPlan) : Json :=
+  Json.mkObj
+    [ ("keys", p.keys.toJson)
+    , ("migrations", Json.arr (p.migrations.map MigrationImpact.toJson).toArray)
+    , ("sql", Json.str p.sql) ]
+
+/-- Render `lung-onboard preflight` human-readable single-line summary. -/
+def renderPreflightText (p : OnboardPlan) : String :=
+  s!"preflight: ok (project_id={p.keys.projectId}, migrations={p.migrations.length}, wake_key={p.keys.wakeKey})"
+
+/-- Render `lung-onboard apply` result as JSON. -/
+def renderApplyJson (p : OnboardPlan) (hasFloorCards appliedSql : Bool) : Json :=
+  Json.mkObj
+    [ ("applied_sql", Json.bool appliedSql)
+    , ("has_floor_cards", Json.bool hasFloorCards)
+    , ("plan", p.toJson) ]
+
+/-- Render `lung-onboard apply` human-readable single-line summary. -/
+def renderApplyText (p : OnboardPlan) (hasFloorCards appliedSql : Bool) : String :=
+  let mode := if appliedSql then "applied" else "dry-run"
+  s!"apply: {mode} (project_id={p.keys.projectId}, migrations={p.migrations.length}, floor_cards={hasFloorCards})"
+
+/-- Render `lung-onboard deactivate` result as JSON. -/
+def renderDeactivateJson (slug sql : String) (dryRun : Bool) : Json :=
+  Json.mkObj
+    [ ("project_slug", Json.str slug)
+    , ("dry_run", Json.bool dryRun)
+    , ("sql", Json.str sql) ]
+
+/-- Render `lung-onboard deactivate` human-readable single-line summary. -/
+def renderDeactivateText (slug : String) (dryRun : Bool) : String :=
+  let mode := if dryRun then "dry-run" else "deactivated"
+  s!"deactivate: {mode} ({slug})" 
+
 /-! ## Theorems -/
 
 /-- Any inline secret string in `reqStr` is refused with `.inlineSecret`. -/
@@ -627,6 +692,68 @@ theorem nonAdditive_requires_owner_card (m : MigrationEntry) (h : m.additive = f
 /-- `planOnboard` is deterministic: identical inputs always produce identical `OnboardPlan`. -/
 theorem planOnboard_deterministic (d : ServiceDecl) (files applied : List MigrationEntry) :
     planOnboard d files applied = planOnboard d files applied := rfl
+
+/-- `MigrationImpact.toJson` encodes `"requires_owner_card"` identically to `m.requiresOwnerCard`
+and classifies `"kind"` as `"additive"` vs `"floor_unrecoverable"`. -/
+theorem migrationImpact_toJson_requiresOwnerCard (m : MigrationImpact) :
+    m.toJson.getObjVal? "requires_owner_card" = .ok (Json.bool m.requiresOwnerCard) ∧
+    m.toJson.getObjVal? "kind" =
+      .ok (Json.str (if m.requiresOwnerCard then "floor_unrecoverable" else "additive")) := by
+  cases m <;>
+  · refine ⟨?_, ?_⟩
+    · exact LungSpec.Records.mkObj_get _ ["kind", "version", "name", "checksum", "requires_owner_card"] rfl (by decide) (by simp [MigrationImpact.requiresOwnerCard])
+    · exact LungSpec.Records.mkObj_get _ ["kind", "version", "name", "checksum", "requires_owner_card"] rfl (by decide) (by simp [MigrationImpact.requiresOwnerCard])
+
+/-- `OnboardKeys.toJson` preserves `project_id` and `wake_key`. -/
+theorem onboardKeys_toJson_fields (k : OnboardKeys) :
+    k.toJson.getObjVal? "project_id" = .ok (Json.str k.projectId) ∧
+    k.toJson.getObjVal? "wake_key" = .ok (Json.str k.wakeKey) := by
+  refine ⟨?_, ?_⟩
+  · exact LungSpec.Records.mkObj_get _ ["tenant_id", "organisation_id", "portfolio_id", "project_id", "charter_id", "steward_id", "wake_key"] rfl (by decide) (by simp)
+  · exact LungSpec.Records.mkObj_get _ ["tenant_id", "organisation_id", "portfolio_id", "project_id", "charter_id", "steward_id", "wake_key"] rfl (by decide) (by simp)
+
+/-- `OnboardPlan.toJson` preserves `keys`, `migrations`, and `sql` at the top level. -/
+theorem onboardPlan_toJson_fields (p : OnboardPlan) :
+    p.toJson.getObjVal? "keys" = .ok p.keys.toJson ∧
+    p.toJson.getObjVal? "migrations" = .ok (Json.arr (p.migrations.map MigrationImpact.toJson).toArray) ∧
+    p.toJson.getObjVal? "sql" = .ok (Json.str p.sql) := by
+  refine ⟨?_, ?_, ?_⟩
+  · exact LungSpec.Records.mkObj_get _ ["keys", "migrations", "sql"] rfl (by decide) (by simp)
+  · exact LungSpec.Records.mkObj_get _ ["keys", "migrations", "sql"] rfl (by decide) (by simp)
+  · exact LungSpec.Records.mkObj_get _ ["keys", "migrations", "sql"] rfl (by decide) (by simp)
+
+/-- `renderApplyJson` encodes `applied_sql`, `has_floor_cards`, and `plan` faithfully. -/
+theorem renderApplyJson_fields (p : OnboardPlan) (hasFloorCards appliedSql : Bool) :
+    (renderApplyJson p hasFloorCards appliedSql).getObjVal? "applied_sql" = .ok (Json.bool appliedSql) ∧
+    (renderApplyJson p hasFloorCards appliedSql).getObjVal? "has_floor_cards" = .ok (Json.bool hasFloorCards) ∧
+    (renderApplyJson p hasFloorCards appliedSql).getObjVal? "plan" = .ok p.toJson := by
+  refine ⟨?_, ?_, ?_⟩
+  · exact LungSpec.Records.mkObj_get _ ["applied_sql", "has_floor_cards", "plan"] rfl (by decide) (by simp)
+  · exact LungSpec.Records.mkObj_get _ ["applied_sql", "has_floor_cards", "plan"] rfl (by decide) (by simp)
+  · exact LungSpec.Records.mkObj_get _ ["applied_sql", "has_floor_cards", "plan"] rfl (by decide) (by simp)
+
+/-- `renderDeactivateJson` encodes `project_slug`, `dry_run`, and `sql` faithfully. -/
+theorem renderDeactivateJson_fields (slug sql : String) (dryRun : Bool) :
+    (renderDeactivateJson slug sql dryRun).getObjVal? "project_slug" = .ok (Json.str slug) ∧
+    (renderDeactivateJson slug sql dryRun).getObjVal? "dry_run" = .ok (Json.bool dryRun) ∧
+    (renderDeactivateJson slug sql dryRun).getObjVal? "sql" = .ok (Json.str sql) := by
+  refine ⟨?_, ?_, ?_⟩
+  · exact LungSpec.Records.mkObj_get _ ["project_slug", "dry_run", "sql"] rfl (by decide) (by simp)
+  · exact LungSpec.Records.mkObj_get _ ["project_slug", "dry_run", "sql"] rfl (by decide) (by simp)
+  · exact LungSpec.Records.mkObj_get _ ["project_slug", "dry_run", "sql"] rfl (by decide) (by simp)
+
+/-- `renderApplyText` and `renderDeactivateText` distinguish live mode from `dry-run`. -/
+theorem renderApplyText_mode (p : OnboardPlan) (hasFloorCards : Bool) :
+    renderApplyText p hasFloorCards true =
+      s!"apply: applied (project_id={p.keys.projectId}, migrations={p.migrations.length}, floor_cards={hasFloorCards})" ∧
+    renderApplyText p hasFloorCards false =
+      s!"apply: dry-run (project_id={p.keys.projectId}, migrations={p.migrations.length}, floor_cards={hasFloorCards})" := by
+  constructor <;> rfl
+
+theorem renderDeactivateText_mode (slug : String) :
+    renderDeactivateText slug true = s!"deactivate: dry-run ({slug})" ∧
+    renderDeactivateText slug false = s!"deactivate: deactivated ({slug})" := by
+  constructor <;> rfl
 
 /-! ## Non-vacuity Witnesses -/
 
@@ -731,6 +858,29 @@ theorem witness_migrations_plan_and_idempotent :
 theorem witness_non_additive_floored :
     planMigrations [m1, m3Drop] [m1] = .ok [.floorUnrecoverable 3 "0003_drop_old" "sha-3"] ∧
     m3Drop.toImpact.requiresOwnerCard = true := by
+  decide
+
+/-- Witness: `OnboardPlan.toJson`, `renderApplyJson`, `renderPreflightText`, and `renderApplyText`. -/
+private def sampleKeys : OnboardKeys :=
+  ⟨"tid", "oid", "pid", "proj-1", "cid", "sid", "onboard:demo:v1"⟩
+
+private def samplePlan : OnboardPlan :=
+  ⟨sampleKeys, [.additiveStep 1 "0001_init" "sha-1", m3Drop.toImpact], "begin;\ncommit;"⟩
+
+theorem witness_plan_and_apply_json :
+    (samplePlan.toJson.getObjVal? "keys" >>= fun k => k.getObjVal? "wake_key") = .ok (.str "onboard:demo:v1") ∧
+    (renderApplyJson samplePlan true false).getObjVal? "applied_sql" = .ok (.bool false) ∧
+    (renderApplyJson samplePlan true false).getObjVal? "has_floor_cards" = .ok (.bool true) := by
+  refine ⟨?_, ?_, ?_⟩
+  · rw [(onboardPlan_toJson_fields samplePlan).1]
+    exact (onboardKeys_toJson_fields sampleKeys).2
+  · exact (renderApplyJson_fields samplePlan true false).1
+  · exact (renderApplyJson_fields samplePlan true false).2.1
+
+theorem witness_render_text :
+    renderPreflightText samplePlan = "preflight: ok (project_id=proj-1, migrations=2, wake_key=onboard:demo:v1)" ∧
+    renderApplyText samplePlan true false = "apply: dry-run (project_id=proj-1, migrations=2, floor_cards=true)" ∧
+    renderDeactivateText "demo" true = "deactivate: dry-run (demo)" := by
   decide
 
 end LungSpec.ServiceDecl
