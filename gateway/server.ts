@@ -2204,7 +2204,7 @@ select case
               when coalesce(ic.claimed_cnt, 0) > 0 then 'verify_outcome'
               when coalesce(ic.blocked_cnt, 0) > 0 then 'plan_items'
               when (coalesce(ic.landed_cnt, 0) + coalesce(ic.cancelled_cnt, 0)) = coalesce(ic.total_cnt, 0) then
-                case when coalesce(ic.landed_cnt, 0) > 0 then 'close' else 'plan_items' end
+                case when ini.next_step = 'close' then 'close' else 'plan_items' end
               else coalesce(nullif(ini.next_step, ''), 'plan_items')
             end
           ),
