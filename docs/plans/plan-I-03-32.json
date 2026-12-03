@@ -1,0 +1,68 @@
+{
+  "initiative_id": "64e3d2f6-51b9-4263-880b-0726c9aa12e9",
+  "initiative_slug": "I-03",
+  "assessment": {
+    "current_state": "All 6 items from plan-I-03-31.json have landed on main (lung-orchestrate floor bank 9669 -> 8554, lung-protected floor bank 1038 -> 264, SinkOtlp.mkHandle/openWith -> LungSpec.TelemetryOtlp in eb5514c, Dispatch driveTick/performTick/driveRun/performRun -> LungSpec.DispatchRunRead in 6d8faae, OrchestrateWorkspace exec/git/prepare/keepPatch/cleanup -> LungSpec.OrchestrateWorkspacePlan in a11015a, and OrchestrateTaskAgent.headOf/runPort -> LungSpec.OrchestrateAgentRead). Current offline ClosureGate measurements across all 12 scoreboard binaries show 4 binaries with unbanked unspecified-mass improvements (all at 0 deciding mass): (1) lung-orchestrate: 8257 unspecified (0 deciding, 94.06% specified share) vs banked floor 9669 (-1412 nodes); (2) lung-dispatch: 12241 unspecified (0 deciding, 89.75% specified share) vs banked floor 13456 (-1215 nodes); (3) lung-serve: 25651 unspecified (0 deciding, 88.23% specified share) vs banked floor 26866 (-1215 nodes); (4) lung-telemetry: 1824 unspecified (0 deciding, 97.66% specified share) vs banked floor 2178 (-354 nodes); and (5) lung-protected: 264 unspecified (0 deciding, 97.87% specified share) vs banked floor 1038 (-774 nodes). 10 of 12 scoreboard binaries are at 0 deciding mass (only lung-work 1046 deciding in WorkMain.lean held by I-13, and lung-onboard 9304 deciding in OnboardMain.lean/Onboard.lean/CloudProbe.lean/BroadcastClient.lean held by I-15). Remaining unverified mass in clean binaries includes Lung.TelemetrySpool (1420 across 8 defs in lung-serve: open? 476, write 364, emitMark 298) and Lung.SinkClickHouse (343 across 6 defs in lung-telemetry: mkHandle 234, mkHandle.match_1 51, httpTransport 29, authHeaders 13).",
+    "rationale": "With 4 binaries showing unbanked improvements totaling 4196 unspecified nodes (-1412 in lung-orchestrate, -1215 in lung-dispatch, -1215 in lung-serve, -354 in lung-telemetry) and WorkMain.lean / OnboardMain.lean / PoolQueue.lean / ServeMain.lean / DispatchTick.lean / HostProfileDb.lean held or touched by active waves (I-13, I-15, I-20, I-21), we can bank all four improved floors and continue driving down unverified mass in lung-serve and lung-telemetry via six small (~150-line), file-disjoint items completely disjoint from all active initiatives (avoiding WorkMain.lean, DispatchTick.lean, WorkLaunchCheck.lean, BroadcastClient.lean, CloudProbe.lean, StatePortDb.lean, JudgeReportMain.lean, PoolQueue.lean, ServeMain.lean, ReleaseManifestCheck.lean, lakefile.lean, .land/areas.json, and substrate/http.c): (1) i03-bank-lung-orchestrate-floor-7: bank 9669 -> 8257 (-1412 nodes, deciding 0) in scripts/scoreboard/lung-orchestrate.txt; (2) i03-bank-lung-dispatch-floor-5: bank 13456 -> 12241 (-1215 nodes, deciding 0) in scripts/scoreboard/lung-dispatch.txt; (3) i03-bank-lung-serve-floor-2: bank 26866 -> 25651 (-1215 nodes, deciding 0) in scripts/scoreboard/lung-serve.txt; (4) i03-bank-lung-telemetry-floor-1: bank 2178 -> 1824 (-354 nodes, deciding 0) in scripts/scoreboard/lung-telemetry.txt; (5) i03-telemetry-spool-to-spec: move TelemetrySpool.open?/write/emitMark orchestration into monadic combinators (openM, writeM, emitMarkM) in spec/LungSpec/TelemetrySpoolPlan.lean with theorems and non-vacuity witnesses, shrinking Lung.TelemetrySpool (1420 unverified mass) in lung-serve; and (6) i03-sink-clickhouse-to-spec: move SinkClickHouse.mkHandle and openWith orchestration into monadic combinators (mkHandleM, openWithM) in spec/LungSpec/TelemetryShip.lean with theorems and non-vacuity witnesses, shrinking Lung.SinkClickHouse (343 unverified mass) in lung-telemetry. Note: scripts/score parts 1-2/3 live outside this repository (scripts/ has only scripts/scoreboard.sh); all 6 items are offline-verifiable with ClosureGate and Tier 1.",
+    "priorities": "P0: (1) i03-bank-lung-orchestrate-floor-7 (bank 9669 -> 8257); (2) i03-bank-lung-dispatch-floor-5 (bank 13456 -> 12241); (3) i03-bank-lung-serve-floor-2 (bank 26866 -> 25651); (4) i03-bank-lung-telemetry-floor-1 (bank 2178 -> 1824). P1: (5) i03-telemetry-spool-to-spec (move TelemetrySpool.open?/write/emitMark into LungSpec.TelemetrySpoolPlan, shrinking lung-serve); (6) i03-sink-clickhouse-to-spec (move SinkClickHouse.mkHandle/openWith into LungSpec.TelemetryShip, shrinking lung-telemetry).",
+    "risks": "Worker sandboxes are offline and cannot connect to Postgres, so all 6 items are offline-verifiable via `lake env lean --run scripts/ClosureGate.lean --module ... --entry ... --handlers --top`, `lake build`, `lung-check`, `scripts/scoreboard.sh --selftest`, and `scripts/tier1.sh`. Remaining deciding defs in WorkMain.lean (I-13) and OnboardMain.lean/Onboard.lean/CloudProbe.lean/BroadcastClient.lean (I-15) are intentionally deferred while those initiatives hold them. None of the 6 items touch WorkMain.lean, DispatchTick.lean, PoolQueue.lean, ServeMain.lean, JudgeReportMain.lean, OnboardMain.lean, Onboard.lean, CloudProbe.lean, BroadcastClient.lean, StatePortDb.lean, lakefile.lean, .land/areas.json, or substrate/http.c."
+  },
+  "items": [
+    {
+      "slug": "i03-bank-lung-orchestrate-floor-7",
+      "title": "Scores (I-03): bank improved lung-orchestrate unspecified-mass floor (9669 -> 8257) in scripts/scoreboard/lung-orchestrate.txt",
+      "files": [
+        "scripts/scoreboard/lung-orchestrate.txt"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i03-bank-lung-dispatch-floor-5",
+      "title": "Scores (I-03): bank improved lung-dispatch unspecified-mass floor (13456 -> 12241) in scripts/scoreboard/lung-dispatch.txt",
+      "files": [
+        "scripts/scoreboard/lung-dispatch.txt"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i03-bank-lung-serve-floor-2",
+      "title": "Scores (I-03): bank improved lung-serve unspecified-mass floor (26866 -> 25651) in scripts/scoreboard/lung-serve.txt",
+      "files": [
+        "scripts/scoreboard/lung-serve.txt"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i03-bank-lung-telemetry-floor-1",
+      "title": "Scores (I-03): bank improved lung-telemetry unspecified-mass floor (2178 -> 1824) in scripts/scoreboard/lung-telemetry.txt",
+      "files": [
+        "scripts/scoreboard/lung-telemetry.txt"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i03-telemetry-spool-to-spec",
+      "title": "Scores (I-03): move TelemetrySpool open?/write/emitMark orchestration into LungSpec.TelemetrySpoolPlan with theorems (shrink lung-serve)",
+      "files": [
+        "spec/LungSpec/TelemetrySpoolPlan.lean",
+        "impl/Lung/TelemetrySpool.lean"
+      ],
+      "deps": [],
+      "priority": 1
+    },
+    {
+      "slug": "i03-sink-clickhouse-to-spec",
+      "title": "Scores (I-03): move SinkClickHouse mkHandle and openWith orchestration into LungSpec.TelemetryShip with theorems (shrink lung-telemetry)",
+      "files": [
+        "spec/LungSpec/TelemetryShip.lean",
+        "impl/Lung/SinkClickHouse.lean"
+      ],
+      "deps": [],
+      "priority": 1
+    }
+  ]
+}
