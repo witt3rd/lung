@@ -1,0 +1,61 @@
+{
+  "initiative_id": "58f61b21-6453-41c3-862c-1eebaeca5b73",
+  "initiative_slug": "I-15",
+  "assessment": {
+    "current_state": "All four non-StatePortDb items from plan-I-15-13.json have landed on main: BroadcastConfig response decoders and Refusal.message (4ef08bb), BroadcastClient wiring to those proved decoders (f1b1d29), ServiceDecl migration filename/additivity helpers and Refusal.message (7d0b554), and Onboard.lean wiring to those proved helpers (14566e3). S0 cloud provisioning (D-CH1 ClickHouse user/sizing, D-CF1 Cloudflare account/token, D-SB1 Supabase ref, D-OR1 OpenRouter workspace/key, D-GH1 GitHub App on Loamis/loamis) remains owner-gated outside offline worker sandboxes. Five concrete offline-verifiable software gaps remain on main across S0-S4: (1) impl/Lung/StatePortDb.lean (carried forward, still absent on main) does not yet exist as a thin Postgres I/O adapter over LungSpec.StatePort; (2) impl/Lung/GatewayPort.lean (I-15 S4) still holds ~80 lines of inline JSON codecs (`encodeKey`, `decodeKey`, `decodeInbound`, `parseInbound`, `encodeOutbound`), `Error`, `refusalMessage`, and `Error.message` instead of proved pure helpers in spec/LungSpec/Gateway.lean; and (3) impl/Lung/DeploymentPort.lean (I-15 S1) still holds ~80 lines of inline JSON registry/deployment decoders (`decodeConfigKey`, `decodeAdapter`, `decodeRegistry`, `parseAndValidate`, `bindingFor`), `Error`, `refusalMessage`, and `Error.message` instead of proved pure helpers in spec/LungSpec/Deployment.lean.",
+    "rationale": "While owner-gated S0 cloud provisioning (D-CH1, D-CF1, D-SB1, D-OR1, D-GH1) proceeds outside offline worker sandboxes, wave 14 of I-15 advances S1/S4 cloud-parity readiness and shrinks unspecified/deciding mass in five small (~150-line), file-disjoint (with explicit `deps` where logically ordered), offline-verifiable items that avoid all files touched by active waves (I-03, I-04, I-06, I-07, I-08, I-09, I-10, I-11, I-12, I-13, I-20, I-21), lakefile.lean, and .land/areas.json: (1) i15-state-port-db-impl: add thin Postgres I/O adapter impl/Lung/StatePortDb.lean over LungSpec.StatePort (using PoolQueue.Conn / psql runner seam, transaction-local RLS session context, StateVersion check, CAS fencing, and idempotency keys) with def selfTest : IO UInt32 over a mock psql runner (auto-registered in lung-check); (2) i15-gateway-codec-spec: move pure Gateway JSON codecs (`encodeKey`, `decodeKey`, `decodeInbound`, `parseInbound`, `encodeOutbound`), `CodecError`, and `Refusal.message` into spec/LungSpec/Gateway.lean with round-trip/fail-closed theorems and non-vacuity witnesses; (3) i15-wire-gateway-codec (depends on i15-gateway-codec-spec): switch impl/Lung/GatewayPort.lean to LungSpec.Gateway's proved JSON codecs and error formatters, deleting the inline JSON decode/encode helpers; (4) i15-deployment-codec-spec: move pure Deployment adapter-registry JSON decoders (`decodeConfigKey`, `decodeAdapter`, `decodeRegistry`, `parseAndValidate`, `bindingFor`), `PortError`, and `Refusal.message` into spec/LungSpec/Deployment.lean with fail-closed theorems and non-vacuity witnesses; and (5) i15-wire-deployment-codec (depends on i15-deployment-codec-spec): switch impl/Lung/DeploymentPort.lean to LungSpec.Deployment's proved registry/validation helpers and `Refusal.message`, deleting the inline decoders.",
+    "priorities": "P0: (1) i15-state-port-db-impl (thin StatePortDb Postgres adapter + lung-check selfTest over StatePort, carried forward); (2) i15-gateway-codec-spec (pure Gateway JSON codecs + error formatters in LungSpec.Gateway with theorems). P1: (3) i15-wire-gateway-codec (switch GatewayPort.lean to LungSpec.Gateway codecs, depends on i15-gateway-codec-spec); (4) i15-deployment-codec-spec (pure Deployment registry/validation JSON helpers + Refusal.message in LungSpec.Deployment with theorems); (5) i15-wire-deployment-codec (switch DeploymentPort.lean to LungSpec.Deployment helpers, depends on i15-deployment-codec-spec).",
+    "risks": "Worker sandboxes are offline and cannot provision or probe live Supabase, ClickHouse Cloud, Cloudflare Secrets Store/R2, OpenRouter, or GitHub Apps (S0 owner gates D-CH1, D-CF1, D-SB1, D-OR1, D-GH1). All 5 items are strictly offline-verifiable via lake build, lung-check (auto-discovered via def selfTest : IO UInt32), and scripts/tier1.sh. File dependencies within this wave (Gateway.lean -> GatewayPort.lean and Deployment.lean -> DeploymentPort.lean) are strictly serialized via `deps`, and none of the 5 items touch lakefile.lean, .land/areas.json, PoolQueue.lean, Onboard.lean, OnboardMain.lean, Steward.lean, JudgeReportMain.lean, ServeMain.lean, DispatchTick.lean, WorkMain.lean, or any file held by active waves."
+  },
+  "items": [
+    {
+      "slug": "i15-state-port-db-impl",
+      "title": "Lung in the cloud (I-15 S1): add thin Postgres I/O adapter impl/Lung/StatePortDb.lean over LungSpec.StatePort with lung-check selfTest",
+      "files": [
+        "impl/Lung/StatePortDb.lean"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i15-gateway-codec-spec",
+      "title": "Lung in the cloud (I-15 S4): move Gateway JSON codecs and error formatters into LungSpec.Gateway with theorems",
+      "files": [
+        "spec/LungSpec/Gateway.lean"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i15-wire-gateway-codec",
+      "title": "Lung in the cloud (I-15 S4): switch impl/Lung/GatewayPort.lean to LungSpec.Gateway JSON codecs and error formatters",
+      "files": [
+        "impl/Lung/GatewayPort.lean"
+      ],
+      "deps": [
+        "i15-gateway-codec-spec"
+      ],
+      "priority": 1
+    },
+    {
+      "slug": "i15-deployment-codec-spec",
+      "title": "Lung in the cloud (I-15 S1): move Deployment registry JSON decoders, parseAndValidate, and Refusal.message into LungSpec.Deployment with theorems",
+      "files": [
+        "spec/LungSpec/Deployment.lean"
+      ],
+      "deps": [],
+      "priority": 1
+    },
+    {
+      "slug": "i15-wire-deployment-codec",
+      "title": "Lung in the cloud (I-15 S1): switch impl/Lung/DeploymentPort.lean to LungSpec.Deployment registry decoders and Refusal.message",
+      "files": [
+        "impl/Lung/DeploymentPort.lean"
+      ],
+      "deps": [
+        "i15-deployment-codec-spec"
+      ],
+      "priority": 1
+    }
+  ]
+}
