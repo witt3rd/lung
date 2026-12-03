@@ -989,6 +989,55 @@ def decodeRowsGo (idx : Nat) (ls : List String) (acc : List Event) : Except Read
 def decodeRows (body : String) : Except ReadError (List Event) :=
   decodeRowsGo 0 ((body.splitOn "\n").filter (· != "")) []
 
+/-- Reconstructed run together with its phase spans and V1/V8 gap summary. -/
+structure Report where
+  record : FlightRecord
+  «phases» : List PhaseSpan
+  gaps : List Gap
+  complete : Bool
+  dead : Bool
+  deriving DecidableEq, Repr
+
+/-- Project a `FlightRecord` into a `Report`. -/
+def Report.ofRecord (r : FlightRecord) : Report :=
+  let gs := FlightRecord.gaps r
+  { record := r
+    «phases» := phasesOf r.events
+    gaps := gs
+    complete := gs.isEmpty
+    dead := FlightRecord.dead r.events }
+
+/-- ClickHouse HTTP authentication headers for `ReadConfig` and a resolved credential. -/
+def readHeaders (cfg : ReadConfig) (password : String) : String :=
+  s!"X-ClickHouse-User: {cfg.user}\nX-ClickHouse-Key: {password}"
+
+/-- Fetch and decode `TelemetryEvent.Event` rows for `(tenant, run)` over an abstract HTTP GET effect. -/
+def readEventsM {m : Type → Type} [Monad m]
+    (get : String → String → m (Except String String))
+    (cfg : ReadConfig) (password tenant run : String) : m (Except ReadError (List Event)) := do
+  match ← get (queryUrl cfg tenant run) (readHeaders cfg password) with
+  | .error msg => pure (.error (.transport msg))
+  | .ok body => pure (decodeRows body)
+
+/-- Fetch, decode, and reconstruct a `FlightRecord` for `(tenant, run)` over an abstract HTTP GET effect. -/
+def reconstructRunM {m : Type → Type} [Monad m]
+    (get : String → String → m (Except String String))
+    (cfg : ReadConfig) (password tenant run : String) : m (Except ReadError FlightRecord) := do
+  match ← readEventsM get cfg password tenant run with
+  | .error e => pure (.error e)
+  | .ok evs =>
+    match reconstruct evs with
+    | .error r => pure (.error (.refused r))
+    | .ok rec => pure (.ok rec)
+
+/-- Fetch, decode, reconstruct, and summarize a `Report` for `(tenant, run)` over an abstract HTTP GET effect. -/
+def inspectM {m : Type → Type} [Monad m]
+    (get : String → String → m (Except String String))
+    (cfg : ReadConfig) (password tenant run : String) : m (Except ReadError Report) := do
+  match ← reconstructRunM get cfg password tenant run with
+  | .error e => pure (.error e)
+  | .ok rec => pure (.ok (Report.ofRecord rec))
+
 /-! ### FlightRead theorems and non-vacuity witnesses -/
 
 theorem selectQuery_eq (db : String) :
@@ -1074,6 +1123,61 @@ theorem decodeRowsGo_ok_cons (idx : Nat) (l : String) (rest : List String) (acc 
     decodeRowsGo idx (l :: rest) acc = decodeRowsGo (idx + 1) rest (ev :: acc) := by
   simp [decodeRowsGo, hj, hd]
 
+theorem readHeaders_eq (cfg : ReadConfig) (password : String) :
+    readHeaders cfg password = "X-ClickHouse-User: " ++ cfg.user ++ "\nX-ClickHouse-Key: " ++ password :=
+  rfl
+
+theorem Report.ofRecord_eq (r : FlightRecord) :
+    Report.ofRecord r =
+      { record := r
+        «phases» := phasesOf r.events
+        gaps := FlightRecord.gaps r
+        complete := (FlightRecord.gaps r).isEmpty
+        dead := FlightRecord.dead r.events } :=
+  rfl
+
+theorem readEventsM_transport {m : Type → Type} [Monad m] [LawfulMonad m]
+    (cfg : ReadConfig) (password tenant run msg : String) :
+    readEventsM (m := m) (fun _ _ => pure (.error msg)) cfg password tenant run = pure (.error (.transport msg)) := by
+  simp [readEventsM]
+
+theorem readEventsM_ok {m : Type → Type} [Monad m] [LawfulMonad m]
+    (cfg : ReadConfig) (password tenant run body : String) :
+    readEventsM (m := m) (fun _ _ => pure (.ok body)) cfg password tenant run = pure (decodeRows body) := by
+  simp [readEventsM]
+
+theorem reconstructRunM_transport {m : Type → Type} [Monad m] [LawfulMonad m]
+    (cfg : ReadConfig) (password tenant run msg : String) :
+    reconstructRunM (m := m) (fun _ _ => pure (.error msg)) cfg password tenant run = pure (.error (.transport msg)) := by
+  simp [reconstructRunM, readEventsM]
+
+theorem reconstructRunM_decode_err {m : Type → Type} [Monad m] [LawfulMonad m]
+    (get : String → String → m (Except String String))
+    (cfg : ReadConfig) (password tenant run : String) (e : ReadError)
+    (h : readEventsM get cfg password tenant run = pure (.error e)) :
+    reconstructRunM get cfg password tenant run = pure (.error e) := by
+  simp [reconstructRunM, h]
+
+theorem reconstructRunM_refused {m : Type → Type} [Monad m] [LawfulMonad m]
+    (cfg : ReadConfig) (password tenant run body : String) (evs : List Event) (r : Refusal)
+    (hd : decodeRows body = .ok evs) (hr : reconstruct evs = .error r) :
+    reconstructRunM (m := m) (fun _ _ => pure (.ok body)) cfg password tenant run = pure (.error (.refused r)) := by
+  simp [reconstructRunM, readEventsM, hd, hr]
+
+theorem inspectM_ok {m : Type → Type} [Monad m] [LawfulMonad m]
+    (get : String → String → m (Except String String))
+    (cfg : ReadConfig) (password tenant run : String) (rec : FlightRecord)
+    (h : reconstructRunM get cfg password tenant run = pure (.ok rec)) :
+    inspectM get cfg password tenant run = pure (.ok (Report.ofRecord rec)) := by
+  simp [inspectM, h]
+
+theorem inspectM_err {m : Type → Type} [Monad m] [LawfulMonad m]
+    (get : String → String → m (Except String String))
+    (cfg : ReadConfig) (password tenant run : String) (e : ReadError)
+    (h : reconstructRunM get cfg password tenant run = pure (.error e)) :
+    inspectM get cfg password tenant run = pure (.error e) := by
+  simp [inspectM, h]
+
 -- Non-vacuity witnesses
 private def sampleReadCfg : ReadConfig :=
   { endpoint := "http://127.0.0.1:8123/", database := "lung_tel", user := "lung_reader", passwordEnv := "LUNG_KEY", timeoutMs := 5000 }
@@ -1089,6 +1193,11 @@ example : openReadM (m := Id) (fun _ => none) (fun c pw => (c, pw)) sampleReadCf
 example : openReadM (m := Id) (fun _ => some "pw") (fun c pw => (c, pw)) { sampleReadCfg with endpoint := "" } = .error (.badConfig "endpoint") := rfl
 #guard (match decodeRows ((ev 1 100 .enqueued).line ++ "\n") with | .ok [e] => e == ev 1 100 .enqueued | _ => false) == true
 #guard (match decodeRows "{not-json}\n" with | .error (.badRow 0 _) => true | _ => false) == true
+example : readEventsM (m := Id) (fun _ _ => .error "down") sampleReadCfg "pw" "t0" "r0" = .error (.transport "down") := rfl
+#guard (match reconstructRunM (m := Id) (fun _ _ => .ok "") sampleReadCfg "pw" "t0" "r0" with | .error (.refused .noEvents) => true | _ => false) == true
+#guard (match inspectM (m := Id) (fun _ _ => .ok "") sampleReadCfg "pw" "t0" "r0" with | .error (.refused .noEvents) => true | _ => false) == true
+#guard (match readEventsM (m := Id) (fun _ _ => .ok ((ev 1 100 .enqueued).line ++ "\n")) sampleReadCfg "pw" "t0" "r0" with | .ok [e] => e == ev 1 100 .enqueued | _ => false) == true
+#guard (Report.ofRecord ⟨"r0", landedRun⟩).complete == true
 
 end LungSpec.FlightRecord
 

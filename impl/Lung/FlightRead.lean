@@ -1,6 +1,5 @@
 import LeanJson.Compat
 import LungSpec.FlightRecord
-import LungSpec.TelemetryShip
 import Lung.Http
 /-! # `Lung.FlightRead`: thin FlightRecord reader over `LungSpec.FlightRecord` (I-15 S2, decision 0070 V1, V8)
 
@@ -26,8 +25,7 @@ namespace Lung.FlightRead
 
 open LeanJson.Compat
 open LungSpec.TelemetryEvent (Event)
-open LungSpec.FlightRecord (FlightRecord PhaseSpan Gap Refusal ReadConfig reconstruct gaps dead phasesOf selectQuery queryUrl openReadM decodeRows)
-open LungSpec.TelemetryShip (authHeadersOf)
+open LungSpec.FlightRecord (FlightRecord PhaseSpan Gap Refusal ReadConfig openReadM readEventsM reconstructRunM inspectM)
 
 /-- Transport seam (`method -> url -> headers -> ctype -> body -> timeoutMs -> IO String`)
 so offline conformance suites and live analytical-sink callers exercise the exact same boundary. -/
@@ -44,22 +42,10 @@ abbrev Config := ReadConfig
 abbrev ReadError := LungSpec.FlightRecord.ReadError
 
 /-- Reconstructed run together with its phase spans and V1/V8 gap summary. -/
-structure Report where
-  record : FlightRecord
-  «phases» : List PhaseSpan
-  gaps : List Gap
-  complete : Bool
-  dead : Bool
-  deriving DecidableEq, Repr
+abbrev Report := LungSpec.FlightRecord.Report
 
 /-- Project a `FlightRecord` into a `Report` using `LungSpec.FlightRecord` pure functions. -/
-def Report.ofRecord (r : FlightRecord) : Report :=
-  let gs := LungSpec.FlightRecord.gaps r
-  { record := r
-    «phases» := phasesOf r.events
-    gaps := gs
-    complete := gs.isEmpty
-    dead := LungSpec.FlightRecord.dead r.events }
+abbrev Report.ofRecord := LungSpec.FlightRecord.Report.ofRecord
 
 
 
@@ -70,43 +56,18 @@ structure Handle where
   reconstructRun : String → String → IO (Except ReadError FlightRecord)
   inspect : String → String → IO (Except ReadError Report)
 
+private def getIO (tr : Transport) (timeoutMs : UInt32) (url hdrs : String) : IO (Except String String) := do
+  try
+    pure (.ok (← tr "GET" url hdrs "" "" timeoutMs))
+  catch e =>
+    pure (.error (toString e))
+
 /-- Construct a `FlightRead.Handle` over `tr` with an already-resolved credential. -/
 def mkHandle (tr : Transport) (cfg : Config) (password : String) : Handle where
   cfg := cfg
-  readEvents := fun tenant run => do
-    let url := queryUrl cfg tenant run
-    let hdrs := authHeadersOf "X-ClickHouse-User" "X-ClickHouse-Key" cfg.user password
-    try
-      let body ← tr "GET" url hdrs "" "" cfg.timeoutMs
-      pure (decodeRows body)
-    catch e =>
-      pure (.error (.transport (toString e)))
-  reconstructRun := fun tenant run => do
-    let url := queryUrl cfg tenant run
-    let hdrs := authHeadersOf "X-ClickHouse-User" "X-ClickHouse-Key" cfg.user password
-    try
-      let body ← tr "GET" url hdrs "" "" cfg.timeoutMs
-      match decodeRows body with
-      | .error e => pure (.error e)
-      | .ok evs =>
-        match reconstruct evs with
-        | .error r => pure (.error (.refused r))
-        | .ok rec => pure (.ok rec)
-    catch e =>
-      pure (.error (.transport (toString e)))
-  inspect := fun tenant run => do
-    let url := queryUrl cfg tenant run
-    let hdrs := authHeadersOf "X-ClickHouse-User" "X-ClickHouse-Key" cfg.user password
-    try
-      let body ← tr "GET" url hdrs "" "" cfg.timeoutMs
-      match decodeRows body with
-      | .error e => pure (.error e)
-      | .ok evs =>
-        match reconstruct evs with
-        | .error r => pure (.error (.refused r))
-        | .ok rec => pure (.ok (Report.ofRecord rec))
-    catch e =>
-      pure (.error (.transport (toString e)))
+  readEvents := readEventsM (getIO tr cfg.timeoutMs) cfg password
+  reconstructRun := reconstructRunM (getIO tr cfg.timeoutMs) cfg password
+  inspect := inspectM (getIO tr cfg.timeoutMs) cfg password
 
 /-- Open a `FlightRead.Handle` over `tr`, validating `cfg` and resolving `cfg.passwordEnv` fail-closed. -/
 def openWith (tr : Transport) (cfg : Config) : IO (Except ReadError Handle) :=
