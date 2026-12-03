@@ -214,6 +214,27 @@ def readSliceM {m : Type → Type} [Monad m]
   let memoryMax ← readFile sp.memoryMax
   pure { cpuPressure, memoryCurrent, memoryMax }
 
+/-- Read a directory's entry names, returning `[]` on error (a directory that cannot be listed has no file in it as far as this reading goes). -/
+def listingM {m : Type → Type} {ε : Type} [Monad m] [MonadExcept ε m]
+    (readDir : System.FilePath → m (Array IO.FS.DirEntry))
+    (dir : System.FilePath) : m (List String) :=
+  try pure (dirFileNames (← readDir dir)) catch _ => pure []
+
+/-- Read a file's whole text, returning `none` when it is missing or cannot be read. -/
+def readIfM {m : Type → Type} {ε : Type} [Monad m] [MonadExcept ε m]
+    (readFile : System.FilePath → m String)
+    (f : System.FilePath) : m (Option String) :=
+  try pure (some (← readFile f)) catch _ => pure none
+
+/-- Run `df --output=avail -BG DIR` and interpret its exit code and stdout, returning `none` on error or non-zero exit. -/
+def dfOutM {m : Type → Type} {ε : Type} [Monad m] [MonadExcept ε m]
+    (runProcess : IO.Process.SpawnArgs → m IO.Process.Output)
+    (dir : String) : m (Option String) :=
+  try
+    let out ← runProcess (dfSpawnArgs dir)
+    pure (dfOutputOf out.exitCode out.stdout)
+  catch _ => pure none
+
 /-- Orchestrate all host readings for `Pool.ready` through pure effect ports: optional cgroup slice files,
 machine PSI files, `/proc/meminfo`, `df` output, and off-switch directory listing. -/
 def readLocalM {m : Type → Type} [Monad m]
@@ -567,5 +588,60 @@ example : readLocalM (m := Id) (fun _ => none) (fun _ => []) (fun _ => none)
     { now := 7, off := false, cpuPressure := 0, memUsedPermille := 0,
       diskFreeGb := 0, memFreeGb := 0, sysCpuPressure := 0, sysMemPressure := 0 } := by
   exact readLocalM_unreadable (m := Id) { cgroupSlice := none, offSwitch := "/var/run/pool.off", diskDir := ".", now := 7 } rfl
+
+/-- `listingM` returns `dirFileNames entries` when `readDir` succeeds under `Except`. -/
+theorem listingM_ok {ε : Type} (readDir : System.FilePath → Except ε (Array IO.FS.DirEntry))
+    (dir : System.FilePath) (entries : Array IO.FS.DirEntry) (h : readDir dir = .ok entries) :
+    listingM readDir dir = .ok (dirFileNames entries) := by
+  simp [listingM, tryCatch, MonadExcept.tryCatch, tryCatchThe, MonadExceptOf.tryCatch, Except.tryCatch, h]; rfl
+
+/-- `listingM` returns `[]` when `readDir` throws under `Except`. -/
+theorem listingM_err {ε : Type} (readDir : System.FilePath → Except ε (Array IO.FS.DirEntry))
+    (dir : System.FilePath) (e : ε) (h : readDir dir = .error e) :
+    listingM readDir dir = .ok [] := by
+  simp [listingM, tryCatch, MonadExcept.tryCatch, tryCatchThe, MonadExceptOf.tryCatch, Except.tryCatch, h]; rfl
+
+/-- `readIfM` returns `some s` when `readFile` succeeds under `Except`. -/
+theorem readIfM_ok {ε : Type} (readFile : System.FilePath → Except ε String)
+    (f : System.FilePath) (s : String) (h : readFile f = .ok s) :
+    readIfM readFile f = .ok (some s) := by
+  simp [readIfM, tryCatch, MonadExcept.tryCatch, tryCatchThe, MonadExceptOf.tryCatch, Except.tryCatch, h]; rfl
+
+/-- `readIfM` returns `none` when `readFile` throws under `Except`. -/
+theorem readIfM_err {ε : Type} (readFile : System.FilePath → Except ε String)
+    (f : System.FilePath) (e : ε) (h : readFile f = .error e) :
+    readIfM readFile f = .ok none := by
+  simp [readIfM, tryCatch, MonadExcept.tryCatch, tryCatchThe, MonadExceptOf.tryCatch, Except.tryCatch, h]; rfl
+
+/-- `dfOutM` returns `dfOutputOf out.exitCode out.stdout` when `runProcess` succeeds under `Except`. -/
+theorem dfOutM_ok {ε : Type} (runProcess : IO.Process.SpawnArgs → Except ε IO.Process.Output)
+    (dir : String) (out : IO.Process.Output) (h : runProcess (dfSpawnArgs dir) = .ok out) :
+    dfOutM runProcess dir = .ok (dfOutputOf out.exitCode out.stdout) := by
+  simp [dfOutM, tryCatch, MonadExcept.tryCatch, tryCatchThe, MonadExceptOf.tryCatch, Except.tryCatch, h]; rfl
+
+/-- `dfOutM` returns `none` when `runProcess` throws under `Except`. -/
+theorem dfOutM_err {ε : Type} (runProcess : IO.Process.SpawnArgs → Except ε IO.Process.Output)
+    (dir : String) (e : ε) (h : runProcess (dfSpawnArgs dir) = .error e) :
+    dfOutM runProcess dir = .ok none := by
+  simp [dfOutM, tryCatch, MonadExcept.tryCatch, tryCatchThe, MonadExceptOf.tryCatch, Except.tryCatch, h]; rfl
+
+/-- Concrete witnesses for `listingM`, `readIfM`, and `dfOutM` under `Except String`. -/
+example : listingM (fun _ => (Except.error "no dir" : Except String (Array IO.FS.DirEntry))) "." = .ok [] :=
+  listingM_err _ "." "no dir" rfl
+
+example : readIfM (fun _ => (Except.ok "1234" : Except String String)) "f" = .ok (some "1234") :=
+  readIfM_ok _ "f" "1234" rfl
+
+example : readIfM (fun _ => (Except.error "enoent" : Except String String)) "f" = .ok none :=
+  readIfM_err _ "f" "enoent" rfl
+
+example : dfOutM (fun _ => (Except.ok { exitCode := 0, stdout := "Avail\n10G\n", stderr := "" } : Except String IO.Process.Output)) "." = .ok (some "Avail\n10G\n") := by
+  rw [dfOutM_ok _ "." _ rfl]; rfl
+
+example : dfOutM (fun _ => (Except.ok { exitCode := 1, stdout := "", stderr := "err" } : Except String IO.Process.Output)) "." = .ok none := by
+  rw [dfOutM_ok _ "." _ rfl]; rfl
+
+example : dfOutM (fun _ => (Except.error "exec failed" : Except String IO.Process.Output)) "." = .ok none :=
+  dfOutM_err _ "." "exec failed" rfl
 
 end LungSpec.DispatchHostRead

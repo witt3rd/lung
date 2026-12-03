@@ -27,21 +27,17 @@ export LungSpec.DispatchHostRead (numericPrefix tenths fields pressureLine press
 
 /-! ## The readings the filesystem holds -/
 
-/-- A directory's entry names: the file's existence IS one of them, so the off switch is the presence of its name and nothing else (no `stat`, no reading of what is in it). `[]` when the directory
-cannot be read: a directory that cannot be listed has no file in it as far as this reading goes. -/
+/-- A directory's entry names: delegates to `LungSpec.DispatchHostRead.listingM` over `System.FilePath.readDir`. -/
 def listing (dir : System.FilePath) : IO (List String) :=
-  try pure (dirFileNames (← dir.readDir)) catch _ => pure []
+  listingM (fun d => d.readDir) dir
 
-/-- A file's whole text, `none` when it is missing or cannot be read (the shell's `2>/dev/null`). -/
+/-- A file's whole text, `none` when missing or unreadable: delegates to `LungSpec.DispatchHostRead.readIfM` over `IO.FS.readFile`. -/
 def readIf (f : System.FilePath) : IO (Option String) :=
-  try pure (some (← IO.FS.readFile f)) catch _ => pure none
+  readIfM IO.FS.readFile f
 
-/-- `df --output=avail -BG DIR`'s output as the df of this host printed it, `none` when `df` could not be run or refused (a non-zero exit printed an error, not a figure). -/
+/-- `df --output=avail -BG DIR`'s output: delegates to `LungSpec.DispatchHostRead.dfOutM` over `IO.Process.output`. -/
 def dfOut (dir : String) : IO (Option String) :=
-  try
-    let out ← IO.Process.output (dfSpawnArgs dir)
-    pure (dfOutputOf out.exitCode out.stdout)
-  catch _ => pure none
+  dfOutM IO.Process.output dir
 
 /-- THE PORT: this host's own facts as `Pool.ready` reads them. It delegates orchestration to `LungSpec.DispatchHostRead.readLocalM` over `readIf`, `listing`, and `dfOut`. -/
 def readLocal (p : Paths) : IO Local :=
