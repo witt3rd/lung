@@ -956,6 +956,170 @@ theorem mainM_once_ok {m : Type → Type} [Monad m] [LawfulMonad m] {O : Type}
         pure 0)) []) ==
     (0, ["ship:t0:true"]))
 
+/-! ## ClickHouse HTTP sink batch preparation and open orchestration -/
+
+/-- ClickHouse HTTP authentication headers (`X-ClickHouse-User`, `X-ClickHouse-Key`). -/
+def clickHouseAuthHeaders (user password : String) : String :=
+  authHeadersOf "X-ClickHouse-User" "X-ClickHouse-Key" user password
+
+theorem clickHouseAuthHeaders_eq (u p : String) :
+    clickHouseAuthHeaders u p = authHeadersOf "X-ClickHouse-User" "X-ClickHouse-Key" u p := rfl
+
+/-- Request payload prepared for a ClickHouse `JSONEachRow` batch insert; `none` when `evs` is empty. -/
+structure BatchRequest where
+  url : String
+  headers : String
+  body : String
+  timeoutMs : UInt32
+  deriving DecidableEq, BEq, Repr
+
+/-- Prepare a ClickHouse HTTP `POST` request for a batch of events, or `none` if the batch is empty. -/
+def prepareBatch (cfg : SinkCfg) (password : String) (evs : List TelEvent) : Option BatchRequest :=
+  (batchToken evs).map fun tok => {
+    url := insertUrl cfg tok
+    headers := clickHouseAuthHeaders cfg.user password
+    body := batchBody evs
+    timeoutMs := cfg.timeoutMs.toUInt32
+  }
+
+theorem prepareBatch_empty (cfg : SinkCfg) (password : String) :
+    prepareBatch cfg password [] = none := rfl
+
+theorem prepareBatch_nonempty (cfg : SinkCfg) (password : String) (e : TelEvent) (es : List TelEvent) :
+    prepareBatch cfg password (e :: es) = some {
+      url := insertUrl cfg (dedupeToken e.env.run
+        (es.foldl (fun m x => min m x.env.seq) e.env.seq)
+        (es.foldl (fun m x => max m x.env.seq) e.env.seq))
+      headers := clickHouseAuthHeaders cfg.user password
+      body := batchBody (e :: es)
+      timeoutMs := cfg.timeoutMs.toUInt32
+    } := rfl
+
+/-- Insert a batch of `TelemetryEvent.Event` over an abstract HTTP POST effect `postReq`:
+empty batches succeed without calling `postReq`; non-empty batches format `JSONEachRow` via `prepareBatch` and forward `postReq`'s result. -/
+def insertBatchM {m : Type → Type} [Monad m]
+    (postReq : BatchRequest → m (Except String Unit))
+    (cfg : SinkCfg) (password : String) (evs : List TelEvent) : m (Except String Unit) :=
+  match prepareBatch cfg password evs with
+  | none => pure (.ok ())
+  | some req => postReq req
+
+theorem insertBatchM_empty {m : Type → Type} [Monad m]
+    (postReq : BatchRequest → m (Except String Unit)) (cfg : SinkCfg) (password : String) :
+    insertBatchM postReq cfg password [] = pure (.ok ()) := rfl
+
+theorem insertBatchM_nonempty {m : Type → Type} [Monad m]
+    (postReq : BatchRequest → m (Except String Unit))
+    (cfg : SinkCfg) (password : String) (e : TelEvent) (es : List TelEvent) :
+    insertBatchM postReq cfg password (e :: es) = postReq {
+      url := insertUrl cfg (dedupeToken e.env.run
+        (es.foldl (fun m x => min m x.env.seq) e.env.seq)
+        (es.foldl (fun m x => max m x.env.seq) e.env.seq))
+      headers := clickHouseAuthHeaders cfg.user password
+      body := batchBody (e :: es)
+      timeoutMs := cfg.timeoutMs.toUInt32
+    } := rfl
+
+theorem insertBatchM_post_err {m : Type → Type} [Monad m]
+    (cfg : SinkCfg) (password : String) (e : TelEvent) (es : List TelEvent) (msg : String) :
+    insertBatchM (m := m) (fun _ => pure (.error msg)) cfg password (e :: es) = pure (.error msg) := rfl
+
+theorem insertBatchM_post_ok {m : Type → Type} [Monad m]
+    (cfg : SinkCfg) (password : String) (e : TelEvent) (es : List TelEvent) :
+    insertBatchM (m := m) (fun _ => pure (.ok ())) cfg password (e :: es) = pure (.ok ()) := rfl
+
+-- Non-vacuity witnesses for `prepareBatch` and `insertBatchM`
+private def sampleSinkCfg : SinkCfg :=
+  ⟨"http://127.0.0.1:8123", "tel_db", "tel_inserter", "TEL_SINK_PASSWORD", 10000, 500, 3, 1000⟩
+
+example : insertBatchM (m := Id) (fun _ => .error "down") sampleSinkCfg "pw" [] = .ok () := rfl
+example : insertBatchM (m := Id) (fun _ => .error "down") sampleSinkCfg "pw" [⟨TelemetryEvent.env0, .enqueued⟩] = .error "down" := rfl
+example : insertBatchM (m := Id) (fun _ => .ok ()) sampleSinkCfg "pw" [⟨TelemetryEvent.env0, .enqueued⟩] = .ok () := rfl
+
+/-- Open plan for `Lung.SinkClickHouse`: resolves `telemetry.sink` from the host profile and `password_env` via `getEnv` without deciding in `impl/`. -/
+def openPlanM {m : Type → Type} [Monad m] (prof : Json) (getEnv : String → m (Option String)) :
+    m (Except Refusal (Option (SinkCfg × String))) := do
+  match SinkCfg.ofProfile prof with
+  | .error r => pure (.error r)
+  | .ok none => pure (.ok none)
+  | .ok (some cfg) =>
+    match credOf cfg.passwordEnv (← getEnv cfg.passwordEnv) with
+    | .error r => pure (.error r)
+    | .ok pw => pure (.ok (some (cfg, pw)))
+
+theorem openPlanM_absent {m : Type → Type} [Monad m] (getEnv : String → m (Option String)) :
+    openPlanM (Json.mkObj []) getEnv = pure (.ok none) := rfl
+
+theorem openPlanM_ofProfile_err {m : Type → Type} [Monad m]
+    (getEnv : String → m (Option String)) (prof : Json) (r : Refusal)
+    (h : SinkCfg.ofProfile prof = .error r) :
+    openPlanM prof getEnv = pure (.error r) := by
+  simp [openPlanM, h]
+
+theorem openPlanM_ofProfile_none {m : Type → Type} [Monad m]
+    (getEnv : String → m (Option String)) (prof : Json)
+    (h : SinkCfg.ofProfile prof = .ok none) :
+    openPlanM prof getEnv = pure (.ok none) := by
+  simp [openPlanM, h]
+
+theorem openPlanM_some_unset {m : Type → Type} [Monad m] [LawfulMonad m]
+    (prof : Json) (cfg : SinkCfg) (h : SinkCfg.ofProfile prof = .ok (some cfg)) :
+    openPlanM (m := m) prof (fun _ => pure none) = pure (.error (.unsetEnv cfg.passwordEnv)) := by
+  simp [openPlanM, h, credOf]
+
+theorem openPlanM_some_ok {m : Type → Type} [Monad m] [LawfulMonad m]
+    (prof : Json) (cfg : SinkCfg) (pw : String)
+    (h : SinkCfg.ofProfile prof = .ok (some cfg)) (hpw : pw.isEmpty = false) :
+    openPlanM (m := m) prof (fun _ => pure (some pw)) = pure (.ok (some (cfg, pw))) := by
+  have hne : pw ≠ "" := by intro heq; subst heq; simp at hpw
+  simp [openPlanM, h, credOf, hne]
+
+/-- Open a ClickHouse sink handle over an abstract monad `m`: resolves `telemetry.sink` and `password_env` via `openPlanM` and constructs the handle with `mk`. -/
+def openWithM {m : Type → Type} [Monad m] {H : Type}
+    (getEnv : String → m (Option String))
+    (mk : SinkCfg → String → H)
+    (prof : Json) : m (Except Refusal (Option H)) := do
+  match ← openPlanM prof getEnv with
+  | .error r => pure (.error r)
+  | .ok none => pure (.ok none)
+  | .ok (some (cfg, pw)) => pure (.ok (some (mk cfg pw)))
+
+theorem openWithM_absent {m : Type → Type} [Monad m] [LawfulMonad m] {H : Type}
+    (getEnv : String → m (Option String)) (mk : SinkCfg → String → H) :
+    openWithM getEnv mk (Json.mkObj []) = pure (.ok none) := by
+  simp [openWithM, openPlanM_absent]
+
+theorem openWithM_ofProfile_err {m : Type → Type} [Monad m] [LawfulMonad m] {H : Type}
+    (getEnv : String → m (Option String)) (mk : SinkCfg → String → H)
+    (prof : Json) (r : Refusal) (h : SinkCfg.ofProfile prof = .error r) :
+    openWithM getEnv mk prof = pure (.error r) := by
+  simp [openWithM, openPlanM_ofProfile_err getEnv prof r h]
+
+theorem openWithM_ofProfile_none {m : Type → Type} [Monad m] [LawfulMonad m] {H : Type}
+    (getEnv : String → m (Option String)) (mk : SinkCfg → String → H)
+    (prof : Json) (h : SinkCfg.ofProfile prof = .ok none) :
+    openWithM getEnv mk prof = pure (.ok none) := by
+  simp [openWithM, openPlanM_ofProfile_none getEnv prof h]
+
+theorem openWithM_some_unset {m : Type → Type} [Monad m] [LawfulMonad m] {H : Type}
+    (mk : SinkCfg → String → H) (prof : Json) (cfg : SinkCfg)
+    (h : SinkCfg.ofProfile prof = .ok (some cfg)) :
+    openWithM (m := m) (fun _ => pure none) mk prof = pure (.error (.unsetEnv cfg.passwordEnv)) := by
+  simp [openWithM, openPlanM_some_unset prof cfg h]
+
+theorem openWithM_some_ok {m : Type → Type} [Monad m] [LawfulMonad m] {H : Type}
+    (mk : SinkCfg → String → H) (prof : Json) (cfg : SinkCfg) (pw : String)
+    (h : SinkCfg.ofProfile prof = .ok (some cfg)) (hpw : pw.isEmpty = false) :
+    openWithM (m := m) (fun _ => pure (some pw)) mk prof = pure (.ok (some (mk cfg pw))) := by
+  simp [openWithM, openPlanM_some_ok prof cfg pw h hpw]
+
+-- Non-vacuity witnesses for `openPlanM` and `openWithM`
+example : openWithM (m := Id) (fun _ => none) Prod.mk (Json.mkObj []) = .ok none := rfl
+example : openWithM (m := Id) (fun _ => none) Prod.mk sampleProf =
+    .error (.unsetEnv "TEL_SINK_PASSWORD") := rfl
+example : openWithM (m := Id) (fun _ => some "secret") Prod.mk sampleProf =
+    .ok (some (sampleSinkCfg, "secret")) := rfl
+
 end LungSpec.TelemetryShip
 
 

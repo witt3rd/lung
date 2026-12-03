@@ -21,39 +21,28 @@ def httpTransport : Transport := fun method url headers ctype body timeoutMs =>
 abbrev insertUrl := LungSpec.TelemetryShip.insertUrl
 
 /-- ClickHouse HTTP authentication headers (`X-ClickHouse-User`, `X-ClickHouse-Key`). -/
-def authHeaders (user password : String) : String :=
-  authHeadersOf "X-ClickHouse-User" "X-ClickHouse-Key" user password
+abbrev authHeaders := LungSpec.TelemetryShip.clickHouseAuthHeaders
 
 /-- The sink port boundary: `insertBatch` posts a non-empty batch idempotently and returns `.ok ()` on HTTP 2xx or `.error rawSubstrateTag` on failure (never throws). -/
 structure Handle where
   cfg : SinkCfg
   insertBatch : List TelEvent → IO (Except String Unit)
 
+private def postReq (tr : Transport) (req : BatchRequest) : IO (Except String Unit) := do
+  try
+    discard <| tr "POST" req.url req.headers "application/x-ndjson" req.body req.timeoutMs
+    pure (.ok ())
+  catch e =>
+    pure (.error (toString e))
+
 /-- Build the batch-insert boundary over `tr` with an already-resolved credential. -/
 def mkHandle (tr : Transport) (cfg : SinkCfg) (password : String) : Handle where
   cfg := cfg
-  insertBatch := fun evs => do
-    match batchToken evs with
-    | none => pure (.ok ())
-    | some tok =>
-      let url := insertUrl cfg tok
-      let hdrs := authHeaders cfg.user password
-      let body := batchBody evs
-      try
-        discard <| tr "POST" url hdrs "application/x-ndjson" body cfg.timeoutMs.toUInt32
-        pure (.ok ())
-      catch e =>
-        pure (.error (toString e))
+  insertBatch := insertBatchM (postReq tr) cfg password
 
 /-- Open the sink from a host profile JSON: returns `.ok none` when `telemetry` or `telemetry.sink` is absent/`false` (feature off by default), `.ok (some handle)` when configured and the named credential variable is set, or `.error refusal` (naming the missing/bad key or unset variable, never a secret value). -/
-def openWith (tr : Transport) (prof : Json) : IO (Except Refusal (Option Handle)) := do
-  match SinkCfg.ofProfile prof with
-  | .error r => pure (.error r)
-  | .ok none => pure (.ok none)
-  | .ok (some cfg) =>
-    match credOf cfg.passwordEnv (← IO.getEnv cfg.passwordEnv) with
-    | .error r => pure (.error r)
-    | .ok pw => pure (.ok (some (mkHandle tr cfg pw)))
+def openWith (tr : Transport) (prof : Json) : IO (Except Refusal (Option Handle)) :=
+  openWithM (fun k => IO.getEnv k) (mkHandle tr) prof
 
 /-- Open the sink over the real HTTP/TLS substrate. -/
 def open? (prof : Json) : IO (Except Refusal (Option Handle)) :=
