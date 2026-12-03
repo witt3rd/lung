@@ -102,6 +102,82 @@ theorem afterCall_report (cfg : Config) (s : State) : afterCall cfg s none = (s,
 /-- An answer is the machine's step. -/
 theorem afterCall_answer (cfg : Config) (s : State) (e : Event) : afterCall cfg s (some e) = step cfg s e := rfl
 
+/-! ## Monadic orchestration of `Lung.Orchestrate` -/
+
+/-- Effect ports for driving the orchestrator machine in any monad `m`. -/
+structure PortsM (m : Type → Type) [Pure m] where
+  prepare : m Event
+  runAgent : Nat → AgentMode → m Event
+  askJudge : Nat → Feedback → Nat → m Event
+  validate : String → m Event
+  review : String → m Event
+  push : String → m Event
+  cleanup : m Event
+  report : VbmWork.Outcome → Option String → m Unit
+  external : m (Option Event)
+  trace : Action → Option Event → Nat → m Unit := fun _ _ _ => pure ()
+
+/-- Perform one action through its port in `m`. `none` for `.report`: nothing answers it, the run is over. -/
+def performM {m : Type → Type} [Monad m] (p : PortsM m) : Action → m (Option Event)
+  | .prepare => some <$> p.prepare
+  | .runAgent r mode => some <$> p.runAgent r mode
+  | .askJudge r fb n => some <$> p.askJudge r fb n
+  | .validate c => some <$> p.validate c
+  | .review c => some <$> p.review c
+  | .push c => some <$> p.push c
+  | .cleanup => some <$> p.cleanup
+  | .report o l => do p.report o l; pure none
+
+/-- Poll the world only when `b` is true; otherwise return `none` without touching `m`. -/
+def pollIfM {m : Type → Type} [Applicative m] (b : Bool) (act : m (Option Event)) : m (Option Event) :=
+  if b then act else pure none
+
+/-- Drive the orchestrator machine in `m`, parameterized by `refuse` (two actions at once) and `monoMsNow` (timing). -/
+partial def driveM {m : Type → Type} [Monad m]
+    (refuse : m State) (monoMsNow : m Nat)
+    (cfg : Config) (p : PortsM m) (s : State) (acts : List Action) : m State := do
+  let ext ← pollIfM (needsWorld acts) p.external
+  (next cfg s acts ext).fold pure
+    refuse
+    (fun a e s' acts' => do p.trace a (some e) 0; driveM refuse monoMsNow cfg p s' acts')
+    (fun a => do
+      let t0 ← monoMsNow
+      let ev ← performM p a
+      let t1 ← monoMsNow
+      p.trace a ev (t1 - t0)
+      let r := afterCall cfg s ev
+      driveM refuse monoMsNow cfg p r.1 r.2)
+
+/-- Run the orchestrator machine from `start` in `m`. -/
+def runM {m : Type → Type} [Monad m]
+    (refuse : m State) (monoMsNow : m Nat) (cfg : Config) (p : PortsM m) : m State :=
+  driveM refuse monoMsNow cfg p start.1 start.2
+
+theorem pollIfM_false {m : Type → Type} [Applicative m] (act : m (Option Event)) :
+    pollIfM false act = pure none := rfl
+
+theorem pollIfM_true {m : Type → Type} [Applicative m] (act : m (Option Event)) :
+    pollIfM true act = act := rfl
+
+theorem performM_prepare {m : Type → Type} [Monad m] (p : PortsM m) :
+    performM p .prepare = some <$> p.prepare := rfl
+
+theorem performM_cleanup {m : Type → Type} [Monad m] (p : PortsM m) :
+    performM p .cleanup = some <$> p.cleanup := rfl
+
+theorem performM_report {m : Type → Type} [Monad m] (p : PortsM m) (o : VbmWork.Outcome) (l : Option String) :
+    performM p (.report o l) = (do p.report o l; pure none) := rfl
+
+theorem performM_validate {m : Type → Type} [Monad m] (p : PortsM m) (c : String) :
+    performM p (.validate c) = some <$> p.validate c := rfl
+
+theorem performM_push {m : Type → Type} [Monad m] (p : PortsM m) (c : String) :
+    performM p (.push c) = some <$> p.push c := rfl
+
+theorem runM_eq {m : Type → Type} [Monad m]
+    (refuse : m State) (monoMsNow : m Nat) (cfg : Config) (p : PortsM m) :
+    runM refuse monoMsNow cfg p = driveM refuse monoMsNow cfg p start.1 start.2 := rfl
+
 /-- `fold` runs the case of the move it is given (one theorem per case; each is its own witness, the left side is a concrete move). -/
 theorem fold_stop {β : Type} (f₁ : State → β) (f₂ : β) (f₃ : Action → Event → State → List Action → β) (f₄ : Action → β) (s : State) :
     (Next.stop s).fold f₁ f₂ f₃ f₄ = f₁ s := rfl
