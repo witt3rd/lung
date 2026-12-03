@@ -58,23 +58,7 @@ def readAppliedMigrations (c : Conn) : IO (Except String (List MigrationEntry)) 
     "from pgroll.migrations where done = true), '[]'::json)::text end;"
   match ← run c probeSql [] with
   | .error e => pure (.error e.message)
-  | .ok raw =>
-    match Json.parse (if raw.trimAscii.toString.isEmpty then "[]" else raw) with
-    | .error e => pure (.error s!"failed to decode applied migrations: {e}")
-    | .ok (.arr arr) =>
-      let mut out : List MigrationEntry := []
-      for item in arr do
-        match item.getObjValAs? String "name" with
-        | .error e => return .error s!"invalid applied migration row: {e}"
-        | .ok mname =>
-          let some ver := parseMigrationVersion mname
-            | return .error s!"applied migration missing numeric prefix: {mname}"
-          let checksum ← match item.getObjValAs? String "checksum" with
-            | .ok cs => pure cs
-            | .error _ => pure ""
-          out := out ++ [{ version := ver, name := mname, additive := true, checksum }]
-      pure (.ok out)
-    | .ok _ => pure (.error "applied migrations response must be a JSON array")
+  | .ok raw => pure (LungSpec.ServiceDecl.decodeAppliedMigrations raw)
 
 /-- Read-only preflight probe: verifies Postgres reachability (`SELECT 1`), decodes `ServiceDecl`,
 loads local migrations + applied migrations, and computes the deterministic `OnboardPlan`. -/
@@ -93,13 +77,7 @@ def preflight (c : Conn) (decl : ServiceDecl) (migrationsDir : Option System.Fil
     match ← readAppliedMigrations c with
     | .error e => return .error e
     | .ok app => pure app
-  -- Align empty checksums from pgroll.migrations with local file checksum when pgroll does not store hashes
-  let alignedApplied := applied.map fun a =>
-    if a.checksum.isEmpty then
-      match files.find? (fun f => f.version == a.version) with
-      | some f => { a with checksum := f.checksum }
-      | none => a
-    else a
+  let alignedApplied := LungSpec.ServiceDecl.alignAppliedChecksums files applied
   pure ((LungSpec.ServiceDecl.planOnboard decl files alignedApplied).mapError Refusal.message)
 
 /-- Result of executing onboarding. -/
