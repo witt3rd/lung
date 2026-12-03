@@ -1,4 +1,6 @@
+import LeanJson.Compat
 import LungSpec.Addressing
+import LungSpec.JsonRead
 /-! # LungSpec.Gateway: how an outside channel meets the one inbox (decision 0038, "gateways"; 0029), as a pure spec
 
 STATUS: unwired (nothing imports it; no `impl/` binds it yet). The spec lands first, the wiring after.
@@ -15,7 +17,7 @@ Proved, each beside a non-vacuity witness: `ingest_once`, `ingest_duplicate_unch
 
 Not proved: that a channel delivers what it says, that `seen` is the true set of keys already ingested (the caller's data, kept by the binding), and that the channel really sends. -/
 namespace LungSpec.Gateway
-open LungSpec.Addressing
+open LeanJson.Compat LungSpec.Addressing
 
 /-- A message arriving from a channel. -/
 structure Inbound where
@@ -167,5 +169,289 @@ theorem reply_terminates (seen : List Key) (m : Inbound) (k : Key) (a : Addressi
 /-- Witness: a message from `dt` is ingested, its outcome item has no `reply_to`. -/
 example : ∃ k a b s, (ingest [] ⟨"tg", "1", "dt", "hi", none⟩).1 = .item k a ∧ reply a "done" = some (b, s) ∧ b.replyTo = none :=
   ⟨_, _, _, _, rfl, rfl, rfl⟩
+
+/-! ## JSON Codecs and Error Formatting -/
+
+/-- Typed error for gateway JSON codecs and boundary operations. -/
+inductive CodecError where
+  | jsonParse (msg : String)
+  | missing (field : String)
+  | wrongType (field : String)
+  | emptyField (field : String)
+  deriving DecidableEq, Repr
+
+/-- Human-readable message for `LungSpec.Addressing.Refusal`. -/
+def refusalMessage : Refusal → String
+  | .notObject => "address payload is not a JSON object"
+  | .wrongType field => s!"wrong type for address field: {field}"
+  | .profileWithTo => "cannot specify both `profile` and `to`"
+  | .unknownIdentity id => s!"unknown identity: {id}"
+
+/-- Human-readable message for `CodecError`. -/
+def CodecError.message : CodecError → String
+  | .jsonParse msg => s!"json parse error: {msg}"
+  | .missing field => s!"missing required field: {field}"
+  | .wrongType field => s!"wrong type for field: {field}"
+  | .emptyField field => s!"empty value for required field: {field}"
+
+private def trimStr (raw : String) : String :=
+  String.ofList ((raw.toList.dropWhile Char.isWhitespace).reverse.dropWhile Char.isWhitespace).reverse
+
+private def requireNonEmpty (field raw : String) : Except CodecError String :=
+  let s := trimStr raw
+  if s.isEmpty then .error (.emptyField field) else .ok s
+
+private def reqString (j : Json) (field : String) : Except CodecError String :=
+  match j.getObjVal? field with
+  | .error _ => .error (.missing field)
+  | .ok v =>
+    match v.getStr? with
+    | .ok s => .ok s
+    | .error _ => .error (.wrongType field)
+
+private def optNonEmptyString (j : Json) (field : String) : Except CodecError (Option String) :=
+  match j.getObjVal? field with
+  | .error _ => .ok none
+  | .ok .null => .ok none
+  | .ok v =>
+    match v.getStr? with
+    | .error _ => .error (.wrongType field)
+    | .ok s =>
+      let trimmed := trimStr s
+      if trimmed.isEmpty then .error (.emptyField field) else .ok (some trimmed)
+
+/-- Encode a `Key` as JSON (`{"channel", "external_id"}`). -/
+def encodeKey (k : Key) : Json :=
+  Json.mkObj [("channel", Json.str k.channel), ("external_id", Json.str k.externalId)]
+
+/-- Decode a `Key` from JSON (`{"channel", "external_id"}`). -/
+def decodeKey (j : Json) : Except CodecError Key := do
+  let ch ← requireNonEmpty "channel" (← reqString j "channel")
+  let eid ← requireNonEmpty "external_id" (← reqString j "external_id")
+  pure ⟨ch, eid⟩
+
+/-- Decode an `Inbound` message from JSON. -/
+def decodeInbound (j : Json) : Except CodecError Inbound := do
+  let channel ← requireNonEmpty "channel" (← reqString j "channel")
+  let externalId ← requireNonEmpty "external_id" (← reqString j "external_id")
+  let sender ← requireNonEmpty "sender" (← reqString j "sender")
+  let text ← reqString j "text"
+  let to ← optNonEmptyString j "to"
+  pure { channel, externalId, sender, text, to }
+
+/-- Parse and decode an `Inbound` message from raw JSON text. -/
+def parseInbound (raw : String) : Except CodecError Inbound := do
+  let j ← match Json.parse raw with
+    | .ok j => .ok j
+    | .error e => .error (.jsonParse e)
+  decodeInbound j
+
+/-- Encode an `Outbound` message as JSON. -/
+def encodeOutbound (o : Outbound) : Json :=
+  Json.mkObj [
+    ("channel", Json.str o.channel),
+    ("to_identity", Json.str o.toIdentity),
+    ("text", Json.str o.text)
+  ]
+
+/-! ## Codec Theorems and Non-Vacuity Witnesses -/
+
+private theorem str_append_ne_empty {a b : String} (ha : a ≠ "") : a ++ b ≠ "" := by
+  intro h
+  have hsz : (a ++ b).utf8ByteSize = 0 := by rw [h]; rfl
+  rw [String.utf8ByteSize_append] at hsz
+  have ha0 : a.utf8ByteSize = 0 := by omega
+  have hae : a = "" := by
+    cases a with
+    | ofByteArray data hwf =>
+      have : data.size = 0 := ha0
+      cases data with
+      | mk arr =>
+        have : arr.size = 0 := this
+        have : arr = #[] := Array.eq_empty_of_size_eq_zero this
+        subst this
+        rfl
+  exact ha hae
+
+/-- Every `Refusal` formats to a non-empty human-readable message. -/
+theorem refusalMessage_nonempty (r : Refusal) : refusalMessage r ≠ "" := by
+  cases r with
+  | notObject => decide
+  | profileWithTo => decide
+  | wrongType field =>
+    change "wrong type for address field: " ++ toString field ≠ ""
+    exact str_append_ne_empty (by decide)
+  | unknownIdentity id =>
+    change "unknown identity: " ++ toString id ≠ ""
+    exact str_append_ne_empty (by decide)
+
+/-- Every `CodecError` formats to a non-empty human-readable message. -/
+theorem codecError_message_nonempty (e : CodecError) : e.message ≠ "" := by
+  cases e with
+  | jsonParse msg =>
+    change "json parse error: " ++ toString msg ≠ ""
+    exact str_append_ne_empty (by decide)
+  | missing field =>
+    change "missing required field: " ++ toString field ≠ ""
+    exact str_append_ne_empty (by decide)
+  | wrongType field =>
+    change "wrong type for field: " ++ toString field ≠ ""
+    exact str_append_ne_empty (by decide)
+  | emptyField field =>
+    change "empty value for required field: " ++ toString field ≠ ""
+    exact str_append_ne_empty (by decide)
+
+/-- Round-trip: `decodeKey (encodeKey k) = .ok k` when `channel` and `externalId` are trimmed and non-empty. -/
+theorem decodeKey_encodeKey (k : Key)
+    (hchTrim : trimStr k.channel = k.channel) (hchNe : k.channel.isEmpty = false)
+    (heidTrim : trimStr k.externalId = k.externalId) (heidNe : k.externalId.isEmpty = false) :
+    decodeKey (encodeKey k) = .ok k := by
+  have hc : (encodeKey k).getObjVal? "channel" = .ok (.str k.channel) := by
+    simp [encodeKey, Json.mkObj, SMap.ofList, SMap.insert, SMap.insertEntry, SMap.empty,
+      Json.getObjVal?, SMap.get?, SMap.lookup, pure, Except.pure]
+  have he : (encodeKey k).getObjVal? "external_id" = .ok (.str k.externalId) := by
+    simp [encodeKey, Json.mkObj, SMap.ofList, SMap.insert, SMap.insertEntry, SMap.empty,
+      Json.getObjVal?, SMap.get?, SMap.lookup, pure, Except.pure]
+  simp only [decodeKey, reqString, hc, he, Json.getStr?, requireNonEmpty,
+    bind, Except.bind, pure, Except.pure]
+  simp [hchTrim, hchNe, heidTrim, heidNe]
+
+/-- Fail-closed: `decodeKey` refuses a missing `channel` field with `.missing "channel"`. -/
+theorem decodeKey_missing_channel (j : Json) (e : String) (h : j.getObjVal? "channel" = .error e) :
+    decodeKey j = .error (.missing "channel") := by
+  simp [decodeKey, reqString, h, bind, Except.bind]
+
+/-- Fail-closed: `decodeKey` refuses a non-string `channel` field with `.wrongType "channel"`. -/
+theorem decodeKey_wrongType_channel (j v : Json) (hv : j.getObjVal? "channel" = .ok v)
+    (hnot : ∀ s, v ≠ .str s) :
+    decodeKey j = .error (.wrongType "channel") := by
+  cases v with
+  | str s => exact absurd rfl (hnot s)
+  | null | bool _ | num _ | arr _ | obj _ =>
+    simp [decodeKey, reqString, hv, Json.getStr?, throw, throwThe, MonadExceptOf.throw, bind, Except.bind]
+
+/-- Fail-closed: `decodeKey` refuses an empty/whitespace-only `channel` field with `.emptyField "channel"`. -/
+theorem decodeKey_empty_channel (j : Json) (s : String) (hs : j.getObjVal? "channel" = .ok (.str s))
+    (hempty : (trimStr s).isEmpty = true) :
+    decodeKey j = .error (.emptyField "channel") := by
+  simp [decodeKey, reqString, hs, Json.getStr?, requireNonEmpty, hempty,
+    bind, Except.bind, pure, Except.pure]
+
+/-- Fail-closed: `parseInbound` refuses invalid JSON text with `.jsonParse`. -/
+theorem parseInbound_bad_json (raw e : String) (h : Json.parse raw = .error e) :
+    parseInbound raw = .error (.jsonParse e) := by
+  simp [parseInbound, h, bind, Except.bind]
+
+/-- `parseInbound` delegates parsed JSON objects directly to `decodeInbound`. -/
+theorem parseInbound_ok_json (raw : String) (j : Json) (h : Json.parse raw = .ok j) :
+    parseInbound raw = decodeInbound j := by
+  simp [parseInbound, h, bind, Except.bind]
+
+/-- `encodeOutbound` writes `channel`, `to_identity`, and `text` fields cleanly. -/
+theorem encodeOutbound_fields (o : Outbound) :
+    (encodeOutbound o).getObjVal? "channel" = .ok (.str o.channel) ∧
+    (encodeOutbound o).getObjVal? "to_identity" = .ok (.str o.toIdentity) ∧
+    (encodeOutbound o).getObjVal? "text" = .ok (.str o.text) := by
+  simp [encodeOutbound, Json.mkObj, SMap.ofList, SMap.insert, SMap.insertEntry, SMap.empty,
+    Json.getObjVal?, SMap.get?, SMap.lookup, pure, Except.pure]
+
+/-- Fail-closed: `decodeInbound` refuses missing `channel` with `.missing "channel"`. -/
+theorem decodeInbound_missing_channel (j : Json) (e : String) (h : j.getObjVal? "channel" = .error e) :
+    decodeInbound j = .error (.missing "channel") := by
+  simp [decodeInbound, reqString, h, bind, Except.bind]
+
+/-- Fail-closed: `decodeInbound` refuses empty/whitespace-only `sender` when `channel` and `external_id` are valid. -/
+theorem decodeInbound_empty_sender (j : Json) (ch eid snd : String)
+    (hch : j.getObjVal? "channel" = .ok (.str ch)) (hchNe : (trimStr ch).isEmpty = false)
+    (heid : j.getObjVal? "external_id" = .ok (.str eid)) (heidNe : (trimStr eid).isEmpty = false)
+    (hsnd : j.getObjVal? "sender" = .ok (.str snd)) (hsndEmpty : (trimStr snd).isEmpty = true) :
+    decodeInbound j = .error (.emptyField "sender") := by
+  simp [decodeInbound, reqString, hch, heid, hsnd, Json.getStr?, requireNonEmpty, hchNe, heidNe, hsndEmpty,
+    bind, Except.bind, pure, Except.pure]
+
+/-- Round-trip: `decodeInbound` decodes an inbound JSON object when required fields are trimmed and non-empty. -/
+theorem decodeInbound_fields (m : Inbound)
+    (hchTrim : trimStr m.channel = m.channel) (hchNe : m.channel.isEmpty = false)
+    (heidTrim : trimStr m.externalId = m.externalId) (heidNe : m.externalId.isEmpty = false)
+    (hsndTrim : trimStr m.sender = m.sender) (hsndNe : m.sender.isEmpty = false)
+    (hto : ∀ t, m.to = some t → trimStr t = t ∧ t.isEmpty = false) :
+    decodeInbound (Json.mkObj ([
+      ("channel", .str m.channel),
+      ("external_id", .str m.externalId),
+      ("sender", .str m.sender),
+      ("text", .str m.text)
+    ] ++ match m.to with | none => [("to", .null)] | some t => [("to", .str t)])) = .ok m := by
+  cases hmt : m.to with
+  | none =>
+    let l : List (String × Json) := [("channel", .str m.channel), ("external_id", .str m.externalId), ("sender", .str m.sender), ("text", .str m.text), ("to", .null)]
+    have hch : (Json.mkObj l).getObjVal? "channel" = .ok (.str m.channel) := Records.mkObj_get l ["channel", "external_id", "sender", "text", "to"] rfl (by decide) (by simp [l])
+    have heid : (Json.mkObj l).getObjVal? "external_id" = .ok (.str m.externalId) := Records.mkObj_get l ["channel", "external_id", "sender", "text", "to"] rfl (by decide) (by simp [l])
+    have hsnd : (Json.mkObj l).getObjVal? "sender" = .ok (.str m.sender) := Records.mkObj_get l ["channel", "external_id", "sender", "text", "to"] rfl (by decide) (by simp [l])
+    have htxt : (Json.mkObj l).getObjVal? "text" = .ok (.str m.text) := Records.mkObj_get l ["channel", "external_id", "sender", "text", "to"] rfl (by decide) (by simp [l])
+    have hto0 : (Json.mkObj l).getObjVal? "to" = .ok .null := Records.mkObj_get l ["channel", "external_id", "sender", "text", "to"] rfl (by decide) (by simp [l])
+    change decodeInbound (Json.mkObj l) = .ok m
+    simp [decodeInbound, reqString, optNonEmptyString, requireNonEmpty, hch, heid, hsnd, htxt, hto0,
+      Json.getStr?, hchTrim, hchNe, heidTrim, heidNe, hsndTrim, hsndNe,
+      bind, Except.bind, pure, Except.pure]
+    cases m; simp at hmt; subst hmt; rfl
+  | some t =>
+    obtain ⟨htTrim, htNe⟩ := hto t hmt
+    let l : List (String × Json) := [("channel", .str m.channel), ("external_id", .str m.externalId), ("sender", .str m.sender), ("text", .str m.text), ("to", .str t)]
+    have hch : (Json.mkObj l).getObjVal? "channel" = .ok (.str m.channel) := Records.mkObj_get l ["channel", "external_id", "sender", "text", "to"] rfl (by decide) (by simp [l])
+    have heid : (Json.mkObj l).getObjVal? "external_id" = .ok (.str m.externalId) := Records.mkObj_get l ["channel", "external_id", "sender", "text", "to"] rfl (by decide) (by simp [l])
+    have hsnd : (Json.mkObj l).getObjVal? "sender" = .ok (.str m.sender) := Records.mkObj_get l ["channel", "external_id", "sender", "text", "to"] rfl (by decide) (by simp [l])
+    have htxt : (Json.mkObj l).getObjVal? "text" = .ok (.str m.text) := Records.mkObj_get l ["channel", "external_id", "sender", "text", "to"] rfl (by decide) (by simp [l])
+    have hto0 : (Json.mkObj l).getObjVal? "to" = .ok (.str t) := Records.mkObj_get l ["channel", "external_id", "sender", "text", "to"] rfl (by decide) (by simp [l])
+    change decodeInbound (Json.mkObj l) = .ok m
+    simp [decodeInbound, reqString, optNonEmptyString, requireNonEmpty, hch, heid, hsnd, htxt, hto0,
+      Json.getStr?, hchTrim, hchNe, heidTrim, heidNe, hsndTrim, hsndNe, htTrim, htNe,
+      bind, Except.bind, pure, Except.pure]
+    cases m; simp at hmt; subst hmt; rfl
+
+/-- Witness: `decodeKey` round-trips `encodeKey` on a concrete key. -/
+example : decodeKey (encodeKey ⟨"tg", "42"⟩) = .ok ⟨"tg", "42"⟩ :=
+  decodeKey_encodeKey ⟨"tg", "42"⟩ rfl rfl rfl rfl
+
+/-- Witness: `decodeKey` refuses missing `channel`, wrong-type `channel`, and blank `channel`. -/
+example :
+    decodeKey (Json.mkObj [("external_id", .str "42")]) = .error (.missing "channel") ∧
+    decodeKey (Json.mkObj [("channel", .num 1), ("external_id", .str "42")]) = .error (.wrongType "channel") ∧
+    decodeKey (Json.mkObj [("channel", .str "  "), ("external_id", .str "42")]) = .error (.emptyField "channel") :=
+  ⟨rfl, rfl, decodeKey_empty_channel _ "  " rfl rfl⟩
+
+/-- Witness: `decodeInbound` decodes addressed and unaddressed payloads, and fails closed on bad JSON or empty sender. -/
+example :
+    decodeInbound (Json.mkObj [
+      ("channel", .str "tg"),
+      ("external_id", .str "42"),
+      ("sender", .str "dt"),
+      ("text", .str "hi"),
+      ("to", .str "cookie")
+    ]) = .ok ⟨"tg", "42", "dt", "hi", some "cookie"⟩ ∧
+    decodeInbound (Json.mkObj [
+      ("channel", .str "tg"),
+      ("external_id", .str "43"),
+      ("sender", .str "dt"),
+      ("text", .str "yo"),
+      ("to", .null)
+    ]) = .ok ⟨"tg", "43", "dt", "yo", none⟩ ∧
+    (∀ e, Json.parse "{bad" = .error e → parseInbound "{bad" = .error (.jsonParse e)) ∧
+    decodeInbound (Json.mkObj [
+      ("channel", .str "tg"),
+      ("external_id", .str "44"),
+      ("sender", .str "   "),
+      ("text", .str "hi")
+    ]) = .error (.emptyField "sender") :=
+  ⟨rfl, rfl, fun e h => parseInbound_bad_json "{bad" e h,
+    decodeInbound_empty_sender _ "tg" "44" "   " rfl rfl rfl rfl rfl rfl⟩
+
+/-- Witness: `encodeOutbound` encodes all three fields and `refusalMessage` / `CodecError.message` are non-empty. -/
+example :
+    (encodeOutbound ⟨"tg", "dt", "done"⟩).getObjVal? "channel" = .ok (.str "tg") ∧
+    (encodeOutbound ⟨"tg", "dt", "done"⟩).getObjVal? "to_identity" = .ok (.str "dt") ∧
+    (encodeOutbound ⟨"tg", "dt", "done"⟩).getObjVal? "text" = .ok (.str "done") ∧
+    refusalMessage .notObject ≠ "" ∧
+    CodecError.message (.missing "channel") ≠ "" :=
+  ⟨rfl, rfl, rfl, refusalMessage_nonempty .notObject, codecError_message_nonempty (.missing "channel")⟩
 
 end LungSpec.Gateway
