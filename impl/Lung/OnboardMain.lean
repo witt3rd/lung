@@ -134,38 +134,6 @@ def parseArgs : List String → Except String Command
       | _ => .error "broadcast-register accepts exactly one <config.json> argument"
   | cmd :: _ => .error s!"unknown subcommand: {cmd}\n{usageText}"
 
-private def keysToJson (k : OnboardKeys) : Json :=
-  Json.mkObj
-    [ ("tenant_id", Json.str k.tenantId)
-    , ("organisation_id", Json.str k.organisationId)
-    , ("portfolio_id", Json.str k.portfolioId)
-    , ("project_id", Json.str k.projectId)
-    , ("charter_id", Json.str k.charterId)
-    , ("steward_id", Json.str k.stewardId)
-    , ("wake_key", Json.str k.wakeKey) ]
-
-private def impactToJson : MigrationImpact → Json
-  | .additiveStep ver name checksum =>
-    Json.mkObj
-      [ ("kind", Json.str "additive")
-      , ("version", (ver : Json))
-      , ("name", Json.str name)
-      , ("checksum", Json.str checksum)
-      , ("requires_owner_card", Json.bool false) ]
-  | .floorUnrecoverable ver name checksum =>
-    Json.mkObj
-      [ ("kind", Json.str "floor_unrecoverable")
-      , ("version", (ver : Json))
-      , ("name", Json.str name)
-      , ("checksum", Json.str checksum)
-      , ("requires_owner_card", Json.bool true) ]
-
-private def planToJson (p : OnboardPlan) : Json :=
-  Json.mkObj
-    [ ("keys", keysToJson p.keys)
-    , ("migrations", Json.arr (p.migrations.map impactToJson).toArray)
-    , ("sql", Json.str p.sql) ]
-
 private def resolveConn (profilePath : Option String) : IO (Except String Lung.PoolQueue.Conn) :=
   match profilePath with
   | some p => Lung.PoolQueue.connFromProfile p
@@ -177,31 +145,21 @@ private def fail (msg : String) : IO UInt32 := do
 
 private def renderPreflight (plan : OnboardPlan) (asJson : Bool) : IO Unit := do
   if asJson then
-    IO.println (planToJson plan).compress
+    IO.println plan.toJson.compress
   else
-    IO.println s!"preflight: ok (project_id={plan.keys.projectId}, migrations={plan.migrations.length}, wake_key={plan.keys.wakeKey})"
+    IO.println (renderPreflightText plan)
 
 private def renderApply (res : OnboardResult) (asJson : Bool) : IO Unit := do
   if asJson then
-    let j := Json.mkObj
-      [ ("applied_sql", Json.bool res.appliedSql)
-      , ("has_floor_cards", Json.bool res.hasFloorCards)
-      , ("plan", planToJson res.plan) ]
-    IO.println j.compress
+    IO.println (renderApplyJson res.plan res.hasFloorCards res.appliedSql).compress
   else
-    let mode := if res.appliedSql then "applied" else "dry-run"
-    IO.println s!"apply: {mode} (project_id={res.plan.keys.projectId}, migrations={res.plan.migrations.length}, floor_cards={res.hasFloorCards})"
+    IO.println (renderApplyText res.plan res.hasFloorCards res.appliedSql)
 
 private def renderDeactivate (slug sql : String) (dryRun asJson : Bool) : IO Unit := do
   if asJson then
-    let j := Json.mkObj
-      [ ("project_slug", Json.str slug)
-      , ("dry_run", Json.bool dryRun)
-      , ("sql", Json.str sql) ]
-    IO.println j.compress
+    IO.println (renderDeactivateJson slug sql dryRun).compress
   else
-    let mode := if dryRun then "dry-run" else "deactivated"
-    IO.println s!"deactivate: {mode} ({slug})"
+    IO.println (renderDeactivateText slug dryRun)
 
 private def readCloudProbeConfig (path : String) : IO (Except String CloudProbeConfig) := do
   try
