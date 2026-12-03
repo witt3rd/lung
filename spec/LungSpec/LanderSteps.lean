@@ -21,9 +21,98 @@ theorem logPathOf_nolog (s : Summary) (h : s.log = none) : logPathOf (.ok s) = n
 
 theorem logPathOf_error (why : String) : logPathOf (.error why) = none := rfl
 
-/-- Non-vacuity: a summary that names a log has a path to read. -/
+/-! ## Monadic orchestration over effect ports -/
+
+/-- Run a file-reading effect returning `Except ε String`, mapping failure to `none`. -/
+def readLogOptM {m : Type → Type} [Functor m] {ε : Type}
+    (readFile : String → m (Except ε String)) (p : String) : m (Option String) :=
+  Except.toOption <$> readFile p
+
+/-- Run the lander process in `dir` with `args` and decode its typed summary and stderr. -/
+def runLanderM {m : Type → Type} [Monad m]
+    (spawn : IO.Process.SpawnArgs → m IO.Process.Output)
+    (dir : String) (args : Array String) (command : Array String := defaultCommandArgs) :
+    m (Except String Summary × String) := do
+  let out ← spawn (landerSpawnArgs dir args command)
+  pure (outputSummary out)
+
+/-- Validate `commit` in `dir`: run the lander with `--validate COMMIT`, read the log only when
+`logPathOf` names one, and map the summary + optional log to `VbmOrchestrator.Event`. -/
+def validatePortM {m : Type → Type} [Monad m]
+    (spawn : IO.Process.SpawnArgs → m IO.Process.Output)
+    (readLog : String → m (Option String))
+    (dir commit : String) (command : Array String := defaultCommandArgs) :
+    m VbmOrchestrator.Event := do
+  let res ← runLanderM spawn dir (validateArgs commit) command
+  let log ← match logPathOf res.1 with
+    | some p => readLog p
+    | none => pure none
+  pure (validateEvent res log)
+
+/-- Push `sha` in `dir`: run the lander with `--push SHA` and map the summary to `VbmOrchestrator.Event`. -/
+def pushPortM {m : Type → Type} [Monad m]
+    (spawn : IO.Process.SpawnArgs → m IO.Process.Output)
+    (dir sha : String) (command : Array String := defaultCommandArgs) :
+    m VbmOrchestrator.Event := do
+  let res ← runLanderM spawn dir (pushArgs sha) command
+  pure (pushEvent res)
+
+theorem readLogOptM_ok {m : Type → Type} [Monad m] [LawfulMonad m] {ε : Type}
+    (s : String) (p : String) :
+    readLogOptM (m := m) (ε := ε) (fun _ => pure (.ok s)) p = pure (some s) := by
+  simp [readLogOptM, Except.toOption]
+
+theorem readLogOptM_error {m : Type → Type} [Monad m] [LawfulMonad m] {ε : Type}
+    (e : ε) (p : String) :
+    readLogOptM (m := m) (ε := ε) (fun _ => pure (.error e)) p = pure none := by
+  simp [readLogOptM, Except.toOption]
+
+theorem runLanderM_const {m : Type → Type} [Monad m] [LawfulMonad m]
+    (out : IO.Process.Output) (dir : String) (args command : Array String) :
+    runLanderM (m := m) (fun _ => pure out) dir args command = pure (outputSummary out) := by
+  simp [runLanderM]
+
+theorem validatePortM_nolog {m : Type → Type} [Monad m] [LawfulMonad m]
+    (out : IO.Process.Output) (readLog : String → m (Option String))
+    (dir commit : String) (command : Array String)
+    (h : logPathOf (outputSummary out).1 = none) :
+    validatePortM (m := m) (fun _ => pure out) readLog dir commit command =
+      pure (validateEvent (outputSummary out) none) := by
+  simp [validatePortM, runLanderM, h]
+
+theorem validatePortM_log {m : Type → Type} [Monad m] [LawfulMonad m]
+    (out : IO.Process.Output) (readLog : String → m (Option String))
+    (dir commit p : String) (command : Array String)
+    (h : logPathOf (outputSummary out).1 = some p) :
+    validatePortM (m := m) (fun _ => pure out) readLog dir commit command =
+      (do let log ← readLog p; pure (validateEvent (outputSummary out) log)) := by
+  simp [validatePortM, runLanderM, h]
+
+theorem pushPortM_const {m : Type → Type} [Monad m] [LawfulMonad m]
+    (out : IO.Process.Output) (dir sha : String) (command : Array String) :
+    pushPortM (m := m) (fun _ => pure out) dir sha command =
+      pure (pushEvent (outputSummary out)) := by
+  simp [pushPortM, runLanderM]
+
+/-- Non-vacuity: a summary that names a log has a path to read, and monadic steps behave as specified. -/
 example : logPathOf (.ok { sampleHeld with log := some "/tmp/l" }) = some "/tmp/l" := rfl
 example : logPathOf (.ok sampleHeld) = none := rfl
 example : logPathOf (.error "x") = none := rfl
+example : (match (Id.run (runLanderM (m := Id) (fun _ => pure { exitCode := 14, stdout := "", stderr := "err" }) "/w" #[])).1 with
+    | .error s => s == "the lander printed no summary (exit 14)"
+    | .ok _ => false) = true := by
+  decide +kernel
+example : (match Id.run (validatePortM (m := Id)
+      (fun _ => pure { exitCode := 14, stdout := "", stderr := "err" })
+      (fun _ => pure none) "/w" "abc") with
+    | .validated (.unavailable _) => true
+    | _ => false) = true := by
+  decide +kernel
+example : (match Id.run (pushPortM (m := Id)
+      (fun _ => pure { exitCode := 14, stdout := "", stderr := "err" })
+      "/w" "abc") with
+    | .pushed (.refused _) => true
+    | _ => false) = true := by
+  decide +kernel
 
 end LungSpec.LanderSteps
