@@ -560,4 +560,357 @@ example : decode (Json.mkObj [("id", "d")]) = .error (.missing "bindings") := rf
 
 example : (decode (Json.mkObj [("id", "d"), ("bindings", Json.arr #[witnessBindingJson "queue" "q", witnessBindingJson "clock" "c"])])).toOption.map (·.bindings.length) = some 2 := rfl
 
+
+/-! ## Refusal messages, Registry JSON Decoders, `parseAndValidate`, and `bindingFor` -/
+
+/-- Human-readable message for a `Refusal`. -/
+def Refusal.message : Refusal → String
+  | .missing field => "missing required field: " ++ field
+  | .wrongType field => "wrong type for field: " ++ field
+  | .unknownPort name => "unknown port: " ++ name
+  | .doubleBinding p => "port bound more than once: " ++ p.name
+  | .missingPort p => "missing required port: " ++ p.name
+  | .unknownAdapter p a => "unknown adapter `" ++ a ++ "` for port `" ++ p.name ++ "`"
+  | .adapterForOtherPort a p => "adapter `" ++ a ++ "` is not for port `" ++ p.name ++ "`"
+  | .missingKey p k => "missing config key `" ++ k ++ "` for port `" ++ p.name ++ "`"
+  | .plainSecret p k => "plain value forbidden for secret key `" ++ k ++ "` on port `" ++ p.name ++ "`"
+  | .undeclaredKey p k => "undeclared config key `" ++ k ++ "` for port `" ++ p.name ++ "`"
+  | .duplicateKey p k => "duplicate config key `" ++ k ++ "` for port `" ++ p.name ++ "`"
+
+/-- Typed error for parsing and decoding deployments and adapter registries. -/
+inductive PortError where
+  | jsonParse (msg : String)
+  | refusal (r : Refusal)
+  deriving DecidableEq, Repr
+
+/-- Human-readable message for `PortError`. -/
+def PortError.message : PortError → String
+  | .jsonParse msg => s!"json parse error: {msg}"
+  | .refusal r => r.message
+
+/-- Decode one `ConfigKey` object (`{"name": ..., "secret": ...}`). -/
+def decodeConfigKey (j : Json) : Except PortError ConfigKey := do
+  let name ← match j.getObjValAs? String "name" with
+    | .ok s => .ok s
+    | .error _ => .error (.refusal (.missing "keys[].name"))
+  let secret ← match j.getObjValAs? Bool "secret" with
+    | .ok b => .ok b
+    | .error _ => .error (.refusal (.wrongType "keys[].secret"))
+  pure { name, secret }
+
+/-- Decode one `Adapter` object from an adapter registry. -/
+def decodeAdapter (j : Json) : Except PortError Adapter := do
+  let id ← match j.getObjValAs? String "id" with
+    | .ok s => .ok s
+    | .error _ => .error (.refusal (.missing "adapter.id"))
+  let portName ← match j.getObjValAs? String "port" with
+    | .ok s => .ok s
+    | .error _ => .error (.refusal (.missing "adapter.port"))
+  let port ← match Port.ofName portName with
+    | some p => .ok p
+    | none => .error (.refusal (.unknownPort portName))
+  let contract := (j.getObjValAs? Nat "contract").toOption.getD 1
+  let keys ← match j.getObjVal? "keys" with
+    | .error _ => .ok []
+    | .ok kj =>
+      match kj.getArr? with
+      | .error _ => .error (.refusal (.wrongType "adapter.keys"))
+      | .ok arr => arr.toList.mapM decodeConfigKey
+  pure { id, port, contract, keys }
+
+/-- Decode an `Adapter` registry from a JSON array. -/
+def decodeRegistry (j : Json) : Except PortError (List Adapter) := do
+  match j.getArr? with
+  | .error _ => .error (.refusal (.wrongType "registry"))
+  | .ok arr => arr.toList.mapM decodeAdapter
+
+/-- Parse and decode a `Deployment` from raw JSON text, then validate it against `reg`. -/
+def parseAndValidate (reg : List Adapter) (raw : String) : Except PortError Deployment := do
+  let j ← match Json.parse raw with
+    | .ok j => .ok j
+    | .error e => .error (.jsonParse e)
+  let dep ← match decode j with
+    | .ok d => .ok d
+    | .error r => .error (.refusal r)
+  match validate reg dep with
+  | .ok () => .ok dep
+  | .error r => .error (.refusal r)
+
+/-- Look up the binding for `p` in `d`. -/
+def bindingFor (d : Deployment) (p : Port) : Option Binding :=
+  d.bindings.find? (fun b => decide (b.port = p))
+
+/-! ### Theorems on `Refusal.message`, Registry Decoders, `parseAndValidate`, and `bindingFor` -/
+
+private theorem append_ne_empty_left (a b : String) (ha : a ≠ "") : a ++ b ≠ "" := by
+  intro h
+  have hlen : (a ++ b).length = 0 := by rw [h]; rfl
+  rw [String.length_append] at hlen
+  have ha0 : a.length = 0 := by omega
+  exact ha (String.length_eq_zero_iff.mp ha0)
+
+/-- Every `Refusal.message` is non-empty. -/
+theorem refusal_message_nonempty (r : Refusal) : r.message ≠ "" := by
+  cases r with
+  | missing f => exact append_ne_empty_left "missing required field: " f (by decide)
+  | wrongType f => exact append_ne_empty_left "wrong type for field: " f (by decide)
+  | unknownPort n => exact append_ne_empty_left "unknown port: " n (by decide)
+  | doubleBinding p => exact append_ne_empty_left "port bound more than once: " p.name (by decide)
+  | missingPort p => exact append_ne_empty_left "missing required port: " p.name (by decide)
+  | unknownAdapter p a =>
+    simp only [Refusal.message, String.append_assoc]
+    exact append_ne_empty_left "unknown adapter `" _ (by decide)
+  | adapterForOtherPort a p =>
+    simp only [Refusal.message, String.append_assoc]
+    exact append_ne_empty_left "adapter `" _ (by decide)
+  | missingKey p k =>
+    simp only [Refusal.message, String.append_assoc]
+    exact append_ne_empty_left "missing config key `" _ (by decide)
+  | plainSecret p k =>
+    simp only [Refusal.message, String.append_assoc]
+    exact append_ne_empty_left "plain value forbidden for secret key `" _ (by decide)
+  | undeclaredKey p k =>
+    simp only [Refusal.message, String.append_assoc]
+    exact append_ne_empty_left "undeclared config key `" _ (by decide)
+  | duplicateKey p k =>
+    simp only [Refusal.message, String.append_assoc]
+    exact append_ne_empty_left "duplicate config key `" _ (by decide)
+
+/-- Every `PortError.message` is non-empty. -/
+theorem portError_message_nonempty (e : PortError) : e.message ≠ "" := by
+  cases e with
+  | jsonParse m => exact append_ne_empty_left "json parse error: " m (by decide)
+  | refusal r => exact refusal_message_nonempty r
+
+/-- `decodeConfigKey` fails closed when `"name"` is missing or not a string. -/
+theorem decodeConfigKey_missing_name (j : Json) (e : String)
+    (h : j.getObjValAs? String "name" = .error e) :
+    decodeConfigKey j = .error (.refusal (.missing "keys[].name")) := by
+  simp [decodeConfigKey, h, bind, Except.bind]
+
+/-- `decodeConfigKey` fails closed when `"secret"` is missing or not a boolean. -/
+theorem decodeConfigKey_wrong_secret (j : Json) (name : String) (e : String)
+    (hn : j.getObjValAs? String "name" = .ok name)
+    (hs : j.getObjValAs? Bool "secret" = .error e) :
+    decodeConfigKey j = .error (.refusal (.wrongType "keys[].secret")) := by
+  simp [decodeConfigKey, hn, hs, bind, Except.bind]
+
+/-- `decodeConfigKey` refuses any non-object JSON value. -/
+theorem decodeConfigKey_refuses_non_object (j : Json) (hno : ∀ m, j ≠ .obj m) :
+    ∀ k, decodeConfigKey j ≠ .ok k := by
+  intro k hok
+  have hget : ∃ e, j.getObjValAs? String "name" = .error e := by
+    cases j with
+    | obj m => exact absurd rfl (hno m)
+    | null => exact ⟨_, rfl⟩
+    | bool _ => exact ⟨_, rfl⟩
+    | num _ => exact ⟨_, rfl⟩
+    | str _ => exact ⟨_, rfl⟩
+    | arr _ => exact ⟨_, rfl⟩
+  obtain ⟨e, he⟩ := hget
+  rw [decodeConfigKey_missing_name j e he] at hok
+  cases hok
+
+/-- `decodeAdapter` fails closed when `"id"` is missing or not a string. -/
+theorem decodeAdapter_missing_id (j : Json) (e : String)
+    (h : j.getObjValAs? String "id" = .error e) :
+    decodeAdapter j = .error (.refusal (.missing "adapter.id")) := by
+  simp [decodeAdapter, h, bind, Except.bind]
+
+/-- `decodeAdapter` fails closed on an unknown port name, naming it. -/
+theorem decodeAdapter_unknown_port (j : Json) (id portName : String)
+    (hid : j.getObjValAs? String "id" = .ok id)
+    (hp : j.getObjValAs? String "port" = .ok portName)
+    (hu : Port.ofName portName = none) :
+    decodeAdapter j = .error (.refusal (.unknownPort portName)) := by
+  simp [decodeAdapter, hid, hp, hu, bind, Except.bind]
+
+/-- `decodeAdapter` refuses any non-object JSON value. -/
+theorem decodeAdapter_refuses_non_object (j : Json) (hno : ∀ m, j ≠ .obj m) :
+    ∀ a, decodeAdapter j ≠ .ok a := by
+  intro a hok
+  have hget : ∃ e, j.getObjValAs? String "id" = .error e := by
+    cases j with
+    | obj m => exact absurd rfl (hno m)
+    | null => exact ⟨_, rfl⟩
+    | bool _ => exact ⟨_, rfl⟩
+    | num _ => exact ⟨_, rfl⟩
+    | str _ => exact ⟨_, rfl⟩
+    | arr _ => exact ⟨_, rfl⟩
+  obtain ⟨e, he⟩ := hget
+  rw [decodeAdapter_missing_id j e he] at hok
+  cases hok
+
+/-- `decodeRegistry` fails closed on any non-array JSON value. -/
+theorem decodeRegistry_refuses_non_array (j : Json) (harr : ∀ a, j ≠ .arr a) :
+    decodeRegistry j = .error (.refusal (.wrongType "registry")) := by
+  have hget : ∃ e, j.getArr? = .error e := by
+    cases j with
+    | arr a => exact absurd rfl (harr a)
+    | null => exact ⟨_, rfl⟩
+    | bool _ => exact ⟨_, rfl⟩
+    | num _ => exact ⟨_, rfl⟩
+    | str _ => exact ⟨_, rfl⟩
+    | obj _ => exact ⟨_, rfl⟩
+  obtain ⟨e, he⟩ := hget
+  simp [decodeRegistry, he]
+
+/-- `parseAndValidate` maps `Json.parse` errors to `.jsonParse` without masking them. -/
+theorem parseAndValidate_bad_json (reg : List Adapter) (raw e : String)
+    (h : Json.parse raw = .error e) :
+    parseAndValidate reg raw = .error (.jsonParse e) := by
+  simp [parseAndValidate, h, bind, Except.bind]
+
+/-- Every deployment accepted by `parseAndValidate` parsed, decoded, and passed `validate`. -/
+theorem parseAndValidate_ok (reg : List Adapter) (raw : String) (dep : Deployment)
+    (h : parseAndValidate reg raw = .ok dep) :
+    ∃ j, Json.parse raw = .ok j ∧ decode j = .ok dep ∧ validate reg dep = .ok () := by
+  unfold parseAndValidate at h
+  cases hp : Json.parse raw with
+  | error e => simp [hp, bind, Except.bind] at h
+  | ok j =>
+    simp only [hp, bind, Except.bind] at h
+    cases hd : decode j with
+    | error r => simp [hd] at h
+    | ok d =>
+      simp only [hd] at h
+      cases hv : validate reg d with
+      | error r => simp [hv] at h
+      | ok u =>
+        simp only [hv] at h
+        cases h
+        refine ⟨j, rfl, hd, ?_⟩
+        cases u; exact hv
+
+/-- Every deployment accepted by `parseAndValidate` binds every required port once. -/
+theorem parseAndValidate_complete_ports (reg : List Adapter) (raw : String) (dep : Deployment)
+    (h : parseAndValidate reg raw = .ok dep) :
+    ∀ p ∈ required, countOf dep.bindings p = 1 := by
+  obtain ⟨_, _, _, hv⟩ := parseAndValidate_ok reg raw dep h
+  exact validate_complete_ports reg dep hv
+
+/-- Every deployment accepted by `parseAndValidate` has no plain value under a declared secret key. -/
+theorem parseAndValidate_no_plain_secret (reg : List Adapter) (raw : String) (dep : Deployment)
+    (h : parseAndValidate reg raw = .ok dep) :
+    ∀ b ∈ dep.bindings, ∃ a ∈ reg, a.id = b.adapter ∧ a.port = b.port ∧
+      ∀ k ∈ a.keys, k.secret = true → ∀ j, (k.name, Value.plain j) ∉ b.config := by
+  obtain ⟨_, _, _, hv⟩ := parseAndValidate_ok reg raw dep h
+  exact validate_no_plain_secret reg dep hv
+
+/-- `bindingFor d p = some b` implies `b ∈ d.bindings` and `b.port = p`. -/
+theorem bindingFor_some (d : Deployment) (p : Port) (b : Binding)
+    (h : bindingFor d p = some b) :
+    b ∈ d.bindings ∧ b.port = p := by
+  unfold bindingFor at h
+  refine ⟨List.mem_of_find?_eq_some h, ?_⟩
+  have := List.find?_some h
+  simpa using this
+
+/-- `bindingFor d p = none` implies no binding in `d.bindings` is for `p`. -/
+theorem bindingFor_none (d : Deployment) (p : Port)
+    (h : bindingFor d p = none) :
+    ∀ b ∈ d.bindings, b.port ≠ p := by
+  intro b hb hp
+  unfold bindingFor at h
+  have := List.find?_eq_none.mp h b hb
+  simp [hp] at this
+
+/-- Every required port of a `parseAndValidate`-accepted deployment has a `bindingFor` entry. -/
+theorem parseAndValidate_bindingFor_required (reg : List Adapter) (raw : String) (dep : Deployment)
+    (h : parseAndValidate reg raw = .ok dep) (p : Port) (hp : p ∈ required) :
+    ∃ b, bindingFor dep p = some b ∧ b.port = p := by
+  have hcnt := parseAndValidate_complete_ports reg raw dep h p hp
+  cases hbf : bindingFor dep p with
+  | some b => exact ⟨b, rfl, (bindingFor_some dep p b hbf).2⟩
+  | none =>
+    have hnone := bindingFor_none dep p hbf
+    have hzero : countOf dep.bindings p = 0 := by
+      unfold countOf
+      rw [List.countP_eq_zero]
+      intro b hb
+      simpa using hnone b hb
+    omega
+
+/-! ### Non-vacuity witnesses for `Refusal.message`, registry decoders, `parseAndValidate`, and `bindingFor` -/
+
+example : (Refusal.unknownPort "bogus").message = "unknown port: bogus" := rfl
+
+example : (Refusal.plainSecret .model "api_key").message ≠ "" := refusal_message_nonempty _
+
+example : (PortError.jsonParse "bad").message = "json parse error: bad" := rfl
+
+example : (PortError.refusal (.missingPort .alert)).message ≠ "" := portError_message_nonempty _
+
+example :
+    decodeConfigKey (Json.mkObj [("name", Json.str "api_key"), ("secret", Json.bool true)])
+      = .ok ⟨"api_key", true⟩ := rfl
+
+example :
+    decodeConfigKey (Json.str "not-an-object") ≠ .ok ⟨"api_key", true⟩ :=
+  decodeConfigKey_refuses_non_object (Json.str "not-an-object") (fun _ h => by cases h) _
+
+example :
+    decodeAdapter (Json.mkObj
+      [ ("id", Json.str "keyed-model")
+      , ("port", Json.str "model")
+      , ("contract", Json.num 1)
+      , ("keys", Json.arr #[ Json.mkObj [("name", Json.str "endpoint"), ("secret", Json.bool false)]
+                           , Json.mkObj [("name", Json.str "api_key"), ("secret", Json.bool true)] ]) ])
+      = .ok { id := "keyed-model", port := .model, contract := 1, keys := [⟨"endpoint", false⟩, ⟨"api_key", true⟩] } := rfl
+
+example :
+    decodeAdapter (Json.mkObj [("id", Json.str "x"), ("port", Json.str "bogus")])
+      = .error (.refusal (.unknownPort "bogus")) :=
+  decodeAdapter_unknown_port _ "x" "bogus" rfl rfl (by decide +kernel)
+
+example :
+    decodeRegistry (Json.arr #[
+      Json.mkObj [("id", Json.str "file-queue"), ("port", Json.str "queue"), ("contract", Json.num 1),
+        ("keys", Json.arr #[Json.mkObj [("name", Json.str "path"), ("secret", Json.bool false)]])]
+    ]) = .ok [{ id := "file-queue", port := .queue, contract := 1, keys := [⟨"path", false⟩] }] := rfl
+
+example :
+    decodeRegistry (Json.mkObj [("not", Json.str "array")])
+      = .error (.refusal (.wrongType "registry")) :=
+  decodeRegistry_refuses_non_array (Json.mkObj [("not", Json.str "array")]) (fun _ h => by cases h)
+
+/-- `parseAndValidate` helper for pre-parsed JSON: decode then validate. -/
+def decodeAndValidate (reg : List Adapter) (j : Json) : Except PortError Deployment := do
+  let dep ← match decode j with
+    | .ok d => .ok d
+    | .error r => .error (.refusal r)
+  match validate reg dep with
+  | .ok () => .ok dep
+  | .error r => .error (.refusal r)
+
+theorem parseAndValidate_ok_json (reg : List Adapter) (raw : String) (j : Json)
+    (h : Json.parse raw = .ok j) :
+    parseAndValidate reg raw = decodeAndValidate reg j := by
+  simp [parseAndValidate, decodeAndValidate, h, bind, Except.bind]
+
+example :
+    let j := Json.mkObj
+      [ ("id", Json.str "cloud-worker")
+      , ("bindings", Json.arr (
+          [ Json.mkObj [("port", Json.str "queue"), ("adapter", Json.str "file-queue"),
+              ("config", Json.mkObj [("path", Json.str "/q")])]
+          , Json.mkObj [("port", Json.str "model"), ("adapter", Json.str "keyed-model"),
+              ("config", Json.mkObj [("endpoint", Json.str "http://localhost:1"), ("api_key", Json.mkObj [("secret", Json.str "MODEL_KEY")])])]
+          ] ++ (required.filter (fun p => p != .queue && p != .model)).map fun p =>
+            Json.mkObj [("port", Json.str p.name), ("adapter", Json.str ("local-" ++ p.name))]).toArray) ]
+    (decodeAndValidate witnessReg j).toOption.map (fun d => (d.id, secretNames d, (bindingFor d .model).map (·.adapter)))
+      = some ("cloud-worker", ["MODEL_KEY"], some "keyed-model") := rfl
+
+example : parseAndValidate witnessReg "{not json" ≠ .ok witnessDep := by
+  intro h
+  obtain ⟨j, hp, _, _⟩ := parseAndValidate_ok witnessReg "{not json" witnessDep h
+  have hbad : (Json.parse "{not json").isOk = true := by rw [hp]; rfl
+  have hfalse : (Json.parse "{not json").isOk = false := by native_decide
+  rw [hbad] at hfalse
+  cases hfalse
+
+example : (bindingFor witnessDep .model).map (·.adapter) = some "keyed-model" := rfl
+
+example : (bindingFor witnessDep .gateway).isNone = true := rfl
+
 end LungSpec.Deployment
