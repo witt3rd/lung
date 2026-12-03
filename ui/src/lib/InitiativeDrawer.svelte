@@ -30,6 +30,9 @@
 
   let detail = $state.raw<InitiativeDetailData | null>(null);
   let loading = $state(false);
+  let showAllUpNext = $state(false);
+  let showAllBlocked = $state(false);
+  let showAllCompleted = $state(false);
   let loadError = $state<string | null>(null);
   let totalSpentPico = $state<string | null>(null);
 
@@ -232,7 +235,7 @@
             <p class="muted">No remaining work queued under this initiative.</p>
           {:else}
             <ul class="item-list">
-              {#each upNextItems.slice(0, 8) as item (item.item_id)}
+              {#each (showAllUpNext ? upNextItems : upNextItems.slice(0, 8)) as item (item.item_id)}
                 <li>
                   <button type="button" class="item-row" onclick={() => onSelectItem?.(item.item_id)} disabled={!onSelectItem}>
                     <span class="item-main">
@@ -254,7 +257,7 @@
           <details class="drawer-details">
             <summary class="section-label">Blocked ({blockedItems.length})</summary>
             <ul class="item-list">
-              {#each blockedItems.slice(0, 15) as item (item.item_id)}
+              {#each (showAllBlocked ? blockedItems : blockedItems.slice(0, 15)) as item (item.item_id)}
                 <li>
                   <button type="button" class="item-row" onclick={() => onSelectItem?.(item.item_id)} disabled={!onSelectItem}>
                     <span class="item-main">
@@ -273,7 +276,7 @@
           <details class="drawer-details">
             <summary class="section-label">Completed ({completedItems.length} landed)</summary>
             <ul class="item-list">
-              {#each completedItems.slice(0, 20) as item (item.item_id)}
+              {#each (showAllCompleted ? completedItems : completedItems.slice(0, 20)) as item (item.item_id)}
                 <li>
                   <button type="button" class="item-row" onclick={() => onSelectItem?.(item.item_id)} disabled={!onSelectItem}>
                     <span class="item-main">

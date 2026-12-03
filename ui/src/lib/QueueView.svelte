@@ -1,7 +1,7 @@
 <script lang="ts">
   import { formatDuration, formatPicoUsd, type FleetData, type QueueRow } from "./gateway";
   import Markdown from "./Markdown.svelte";
-  import { shortTaskTitle, taskPromptBody } from "./taskTitle";
+  import { fullTaskTitle, shortTaskTitle, taskPromptBody } from "./taskTitle";
 
   let {
     data,
@@ -169,7 +169,7 @@
     <div class="drawer">
       <div class="panel-head">
         <div>
-          <h3>{shortTaskTitle(selectedItem.title, 100)}</h3>
+          <h3>{fullTaskTitle(selectedItem.title) || selectedItem.slug}</h3>
           <div class="muted mono">{selectedItem.id}</div>
         </div>
         <button type="button" class="btn-ghost btn-sm close-btn" onclick={() => (selectedItem = null)} aria-label="Close">Close</button>
@@ -186,7 +186,7 @@
 
       <dl class="detail-kv">
         <dt>Title</dt>
-        <dd>{shortTaskTitle(selectedItem.title) || "—"}</dd>
+        <dd>{fullTaskTitle(selectedItem.title) || "—"}</dd>
         <dt>Status</dt>
         <dd><span class="badge {stateBadgeClass(selectedItem.state)}">{selectedItem.state} ({stateLabel(selectedItem.state)})</span></dd>
         <dt>Project</dt>

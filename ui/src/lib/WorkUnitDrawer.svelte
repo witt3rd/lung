@@ -9,7 +9,7 @@
   } from "./gateway";
   import Markdown from "./Markdown.svelte";
   import WorkerTailViewer from "./WorkerTailViewer.svelte";
-  import { shortTaskTitle, taskPromptBody } from "./taskTitle";
+  import { fullTaskTitle, taskPromptBody } from "./taskTitle";
 
   let {
     client,
@@ -119,14 +119,14 @@
                 <span class="badge mono">{itemDetail.item.initiative_slug}</span>
               {/if}
             </div>
-            <h3>{shortTaskTitle(itemDetail.item.title) || itemDetail.item.slug}</h3>
+            <h3>{fullTaskTitle(itemDetail.item.title) || itemDetail.item.slug}</h3>
             <div class="muted mono">{itemDetail.item.id}</div>
           {:else if workUnit}
             <div class="badge-row">
               <span class="badge {statusBadgeClass(workUnit.state)}">{workUnit.state_label}</span>
               <span class="badge">p{workUnit.priority}</span>
             </div>
-            <h3>{shortTaskTitle(workUnit.title) || workUnit.slug}</h3>
+            <h3>{fullTaskTitle(workUnit.title) || workUnit.slug}</h3>
             <div class="muted mono">{workUnit.item_id}</div>
           {:else}
             <h3>Work Unit {activeItemId}</h3>
@@ -196,13 +196,27 @@
           </section>
         {/if}
 
-        {@const promptBody = taskPromptBody(itemDetail.item.prompt ?? itemDetail.item.intent, itemDetail.item.title)}
+        {@const promptBody = taskPromptBody(itemDetail.item.prompt ?? itemDetail.item.intent, itemDetail.item.title) || fullTaskTitle(itemDetail.item.title)}
         {#if promptBody}
           <section class="drawer-section">
-            <details class="brief-details">
-              <summary class="brief-summary">Task brief</summary>
+            <details class="brief-details" open>
+              <summary class="brief-summary">Task brief &amp; intent</summary>
               <div class="brief-body">
                 <Markdown text={promptBody} />
+              </div>
+            </details>
+          </section>
+        {/if}
+        {#if itemDetail.lineage && itemDetail.lineage.length > 0}
+          <section class="drawer-section">
+            <details class="brief-details">
+              <summary class="brief-summary">Lineage ({itemDetail.lineage.length})</summary>
+              <div class="brief-body">
+                <ul class="detail-list">
+                  {#each itemDetail.lineage as lin (lin.lineage_id)}
+                    <li class="muted mono">{lin.remediation_note || lin.resolved_by_commit || lin.lineage_id}</li>
+                  {/each}
+                </ul>
               </div>
             </details>
           </section>

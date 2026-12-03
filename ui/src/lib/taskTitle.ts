@@ -54,3 +54,13 @@ export function taskBriefBody(raw: string | null | undefined): string {
 
   return body;
 }
+
+/** Return the full untruncated task headline (stripping only ITEM: / trailing prompt blocks, never cutting with …). */
+export function fullTaskTitle(raw: string | null | undefined): string {
+  const src = (raw ?? "").trim();
+  if (!src) return "";
+  const firstLine = src.split(/\r?\n/, 1)[0] ?? "";
+  const itemIdx = firstLine.indexOf("ITEM:");
+  const clean = (itemIdx >= 0 ? firstLine.slice(0, itemIdx) : firstLine).trim();
+  return clean || firstLine.trim() || src;
+}

@@ -6,7 +6,7 @@
     type OversightIncidentCase,
   } from "./gateway";
   import CaseNarrativeCard from "./CaseNarrativeCard.svelte";
-  import { shortTaskTitle } from "./taskTitle";
+  import { fullTaskTitle } from "./taskTitle";
 
   let {
     client,
@@ -94,7 +94,7 @@
               <span class="badge">{incidentDetail.occurrences.length} occurrences</span>
               <span class="badge mono">{incidentDetail.incident.pattern_key}</span>
             </div>
-            <h3>{shortTaskTitle(incidentDetail.incident.title) || incidentDetail.incident.incident_id}</h3>
+            <h3>{fullTaskTitle(incidentDetail.incident.title) || incidentDetail.incident.incident_id}</h3>
             <div class="muted mono">{incidentDetail.incident.incident_id}</div>
           {:else if incidentCase}
             <div class="badge-row">
@@ -102,7 +102,7 @@
               <span class="badge">{incidentCase.occurrence_count} occurrences</span>
               <span class="badge mono">{incidentCase.pattern_key}</span>
             </div>
-            <h3>{shortTaskTitle(incidentCase.title) || incidentCase.incident_id}</h3>
+            <h3>{fullTaskTitle(incidentCase.title) || incidentCase.incident_id}</h3>
             <div class="muted mono">{incidentCase.incident_id}</div>
           {:else}
             <h3>Incident {activeIncidentId}</h3>
@@ -155,7 +155,7 @@
         <section class="drawer-section">
           <div class="section-label">Occurrences ({incidentDetail.occurrences.length})</div>
           <ul class="occ-list">
-            {#each incidentDetail.occurrences.slice(0, 8) as occ (occ.occurrence_id)}
+            {#each (showAllOccurrences ? incidentDetail.occurrences : incidentDetail.occurrences.slice(0, 8)) as occ (occ.occurrence_id)}
               <li class="occ-row">
                 <span class="mono">{occ.item_id}</span>
                 <span class="muted mono">
