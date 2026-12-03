@@ -912,7 +912,7 @@ def selectInitiativesSql : String :=
   "'priority', i.priority, 'goal_slug', coalesce(g.slug, ''), 'goal_title', coalesce(g.title, ''), " ++
   "'goal_priority', coalesce(g.priority, 0))::text " ++
   "from lung.initiatives i left join lung.goals g on g.goal_id = i.goal_id " ++
-  "where i.project_id = :'project_id'::uuid and i.status = 'active' order by coalesce(g.priority, 0), i.priority, i.slug"
+  "where i.project_id = :'project_id'::uuid and i.status = 'active' and coalesce(i.waiting_on_kind, 'none') <> 'ask' order by coalesce(g.priority, 0), i.priority, i.slug"
 
 /-- Parameterised SQL query for `lung.items` joined with `lung.item_deps`, `lung.initiatives`, and `lung.goals`. -/
 def selectItemsSql : String :=
