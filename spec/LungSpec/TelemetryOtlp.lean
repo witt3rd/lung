@@ -168,6 +168,103 @@ def openPlanM {m : Type → Type} [Monad m] (prof : Json) (getEnv : String → m
 theorem openPlanM_absent {m : Type → Type} [Monad m] (getEnv : String → m (Option String)) :
     openPlanM (Json.mkObj []) getEnv = pure (.ok none) := rfl
 
+theorem openPlanM_ofProfile_err {m : Type → Type} [Monad m]
+    (getEnv : String → m (Option String)) (prof : Json) (r : Refusal)
+    (h : Cfg.ofProfile prof = .error r) :
+    openPlanM prof getEnv = pure (.error r) := by
+  simp [openPlanM, h]
+
+theorem openPlanM_ofProfile_none {m : Type → Type} [Monad m]
+    (getEnv : String → m (Option String)) (prof : Json)
+    (h : Cfg.ofProfile prof = .ok none) :
+    openPlanM prof getEnv = pure (.ok none) := by
+  simp [openPlanM, h]
+
+theorem openPlanM_some_none {m : Type → Type} [Monad m] [LawfulMonad m]
+    (getEnv : String → m (Option String)) (prof : Json) (cfg : Cfg)
+    (h : Cfg.ofProfile prof = .ok (some cfg)) (hb : cfg.bearerEnv = none) :
+    openPlanM prof getEnv = pure (.ok (some (cfg, none))) := by
+  simp [openPlanM, h, hb, resolveBearer]
+
+theorem openPlanM_some_unset {m : Type → Type} [Monad m] [LawfulMonad m]
+    (prof : Json) (cfg : Cfg) (varName : String)
+    (h : Cfg.ofProfile prof = .ok (some cfg)) (hb : cfg.bearerEnv = some varName) :
+    openPlanM (m := m) prof (fun _ => pure none) = pure (.error (.unsetEnv varName)) := by
+  simp [openPlanM, h, hb, resolveBearer]
+
+theorem openPlanM_some_ok {m : Type → Type} [Monad m] [LawfulMonad m]
+    (prof : Json) (cfg : Cfg) (varName tok : String)
+    (h : Cfg.ofProfile prof = .ok (some cfg)) (hb : cfg.bearerEnv = some varName)
+    (ht : tok.isEmpty = false) :
+    openPlanM (m := m) prof (fun _ => pure (some tok)) = pure (.ok (some (cfg, some tok))) := by
+  have hne : tok ≠ "" := by intro heq; subst heq; simp at ht
+  simp [openPlanM, h, hb, resolveBearer, hne]
+
+/-- Open an OTLP sink handle over an abstract monad `m`: resolves `telemetry.otlp` and optional `bearer_env` via `openPlanM` and constructs the handle with `mk`. -/
+def openWithM {m : Type → Type} [Monad m] {H : Type}
+    (getEnv : String → m (Option String))
+    (mk : Cfg → Option String → H)
+    (prof : Json) : m (Except Refusal (Option H)) := do
+  match ← openPlanM prof getEnv with
+  | .error r => pure (.error r)
+  | .ok none => pure (.ok none)
+  | .ok (some (cfg, bearer)) => pure (.ok (some (mk cfg bearer)))
+
+theorem openWithM_absent {m : Type → Type} [Monad m] [LawfulMonad m] {H : Type}
+    (getEnv : String → m (Option String)) (mk : Cfg → Option String → H) :
+    openWithM getEnv mk (Json.mkObj []) = pure (.ok none) := by
+  simp [openWithM, openPlanM_absent]
+
+theorem openWithM_ofProfile_err {m : Type → Type} [Monad m] [LawfulMonad m] {H : Type}
+    (getEnv : String → m (Option String)) (mk : Cfg → Option String → H)
+    (prof : Json) (r : Refusal) (h : Cfg.ofProfile prof = .error r) :
+    openWithM getEnv mk prof = pure (.error r) := by
+  simp [openWithM, openPlanM_ofProfile_err getEnv prof r h]
+
+theorem openWithM_ofProfile_none {m : Type → Type} [Monad m] [LawfulMonad m] {H : Type}
+    (getEnv : String → m (Option String)) (mk : Cfg → Option String → H)
+    (prof : Json) (h : Cfg.ofProfile prof = .ok none) :
+    openWithM getEnv mk prof = pure (.ok none) := by
+  simp [openWithM, openPlanM_ofProfile_none getEnv prof h]
+
+theorem openWithM_some_none {m : Type → Type} [Monad m] [LawfulMonad m] {H : Type}
+    (getEnv : String → m (Option String)) (mk : Cfg → Option String → H)
+    (prof : Json) (cfg : Cfg)
+    (h : Cfg.ofProfile prof = .ok (some cfg)) (hb : cfg.bearerEnv = none) :
+    openWithM getEnv mk prof = pure (.ok (some (mk cfg none))) := by
+  simp [openWithM, openPlanM_some_none getEnv prof cfg h hb]
+
+theorem openWithM_some_unset {m : Type → Type} [Monad m] [LawfulMonad m] {H : Type}
+    (mk : Cfg → Option String → H) (prof : Json) (cfg : Cfg) (varName : String)
+    (h : Cfg.ofProfile prof = .ok (some cfg)) (hb : cfg.bearerEnv = some varName) :
+    openWithM (m := m) (fun _ => pure none) mk prof = pure (.error (.unsetEnv varName)) := by
+  simp [openWithM, openPlanM_some_unset prof cfg varName h hb]
+
+theorem openWithM_some_ok {m : Type → Type} [Monad m] [LawfulMonad m] {H : Type}
+    (mk : Cfg → Option String → H) (prof : Json) (cfg : Cfg) (varName tok : String)
+    (h : Cfg.ofProfile prof = .ok (some cfg)) (hb : cfg.bearerEnv = some varName)
+    (ht : tok.isEmpty = false) :
+    openWithM (m := m) (fun _ => pure (some tok)) mk prof = pure (.ok (some (mk cfg (some tok)))) := by
+  simp [openWithM, openPlanM_some_ok prof cfg varName tok h hb ht]
+
+-- Non-vacuity witnesses for `openPlanM` and `openWithM`
+private def sampleProfNoBearer : Json :=
+  Json.mkObj [("telemetry", Json.mkObj [
+    ("otlp", Json.mkObj [
+      ("endpoint", Json.str "http://127.0.0.1:4318"),
+      ("service_name", Json.str "lung-worker"),
+      ("timeout_ms", Json.num 10000)
+    ])
+  ])]
+
+example : openWithM (m := Id) (fun _ => none) Prod.mk (Json.mkObj []) = .ok none := rfl
+example : openWithM (m := Id) (fun _ => none) Prod.mk sampleProfNoBearer =
+    .ok (some (⟨"http://127.0.0.1:4318", "lung-worker", none, 10000⟩, none)) := rfl
+example : openWithM (m := Id) (fun _ => none) Prod.mk sampleProf =
+    .error (.unsetEnv "OTLP_BEARER_TOKEN") := rfl
+example : openWithM (m := Id) (fun _ => some "tok-1") Prod.mk sampleProf =
+    .ok (some (⟨"http://127.0.0.1:4318", "lung-worker", some "OTLP_BEARER_TOKEN", 10000⟩, some "tok-1")) := rfl
+
 
 
 /-! ## OTLP/HTTP JSON data model (`ExportLogsServiceRequest`) -/
@@ -381,6 +478,44 @@ theorem prepareBatch_nonempty (cfg : Cfg) (bearer : Option String) (e : Telemetr
       body := encodeBatch cfg.serviceName (e :: es)
       timeoutMs := cfg.timeoutMs.toUInt32
     } := rfl
+
+/-- Export a batch of `TelemetryEvent.Event` over an abstract HTTP POST effect `postReq`:
+empty batches succeed without calling `postReq`; non-empty batches encode OTLP/HTTP JSON via `prepareBatch` and forward `postReq`'s result. -/
+def exportBatchM {m : Type → Type} [Monad m]
+    (postReq : BatchRequest → m (Except String Unit))
+    (cfg : Cfg) (bearer : Option String) (evs : List TelemetryEvent.Event) : m (Except String Unit) :=
+  match prepareBatch cfg bearer evs with
+  | none => pure (.ok ())
+  | some req => postReq req
+
+theorem exportBatchM_empty {m : Type → Type} [Monad m]
+    (postReq : BatchRequest → m (Except String Unit))
+    (cfg : Cfg) (bearer : Option String) :
+    exportBatchM postReq cfg bearer [] = pure (.ok ()) := rfl
+
+theorem exportBatchM_nonempty {m : Type → Type} [Monad m]
+    (postReq : BatchRequest → m (Except String Unit))
+    (cfg : Cfg) (bearer : Option String) (e : TelemetryEvent.Event) (es : List TelemetryEvent.Event) :
+    exportBatchM postReq cfg bearer (e :: es) = postReq {
+      url := logsUrl cfg
+      headers := bearerHeaders bearer
+      body := encodeBatch cfg.serviceName (e :: es)
+      timeoutMs := cfg.timeoutMs.toUInt32
+    } := rfl
+
+theorem exportBatchM_post_err {m : Type → Type} [Monad m]
+    (cfg : Cfg) (bearer : Option String) (e : TelemetryEvent.Event) (es : List TelemetryEvent.Event) (msg : String) :
+    exportBatchM (m := m) (fun _ => pure (.error msg)) cfg bearer (e :: es) = pure (.error msg) := rfl
+
+theorem exportBatchM_post_ok {m : Type → Type} [Monad m]
+    (cfg : Cfg) (bearer : Option String) (e : TelemetryEvent.Event) (es : List TelemetryEvent.Event) :
+    exportBatchM (m := m) (fun _ => pure (.ok ())) cfg bearer (e :: es) = pure (.ok ()) := rfl
+
+-- Non-vacuity witnesses for `exportBatchM`
+private def sampleCfg : Cfg := ⟨"http://127.0.0.1:4318", "lung-worker", none, 5000⟩
+example : exportBatchM (m := Id) (fun _ => .error "down") sampleCfg none [] = .ok () := rfl
+example : exportBatchM (m := Id) (fun _ => .error "down") sampleCfg none [⟨TelemetryEvent.env0, .enqueued⟩] = .error "down" := rfl
+example : exportBatchM (m := Id) (fun _ => .ok ()) sampleCfg none [⟨TelemetryEvent.env0, .enqueued⟩] = .ok () := rfl
 
 -- Non-vacuity witnesses across event kinds.
 private def sampleEvents : List TelemetryEvent.Event :=
