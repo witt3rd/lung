@@ -1,0 +1,61 @@
+{
+  "initiative_id": "64e3d2f6-51b9-4263-880b-0726c9aa12e9",
+  "initiative_slug": "I-03",
+  "assessment": {
+    "current_state": "All 5 items from plan-I-03-23.json have landed on main (OrchestrateCommit -> LungSpec.OrchestrateWorkspacePlan 4c1d0a9, OrchestrateEnd -> LungSpec.AgentEnd b2f9e63, OrchestrateTaskAgent -> LungSpec.OrchestrateAgentRead 3b25036, TelemetryHealth -> LungSpec.TelemetryHealth 656da10, and DispatchRunCli -> LungSpec.DispatchRunCliRead 73511b5). Current offline ClosureGate measurements across all 11 scoreboard binaries show: (1) 10 of 11 binaries are at 0 deciding mass: lung-dispatch (14207 unspec vs floor 14936, 88.09% share \u2014 improved by 729 nodes ready to bank), lung-orchestrate (12859 vs floor 11563, 90.64%), lung-serve (29634 vs floor 27787, 86.41%), lung-agent (65953 vs floor 65488, 83.89%), lung-queue (14192 vs floor 9500, 93.56%), lung-steward (13346 vs floor 12639, 91.40%), lung-protected (1038 vs floor 1038, 91.44%), lung-judge-report (657 vs floor 541, 98.45%), lung-telemetry via Lung.TelemetryShip (2728 vs floor 2178, 96.51%), and skeleton (2365 vs floor 2365, 56.58%); (2) only lung-work remains with deciding mass on the scoreboard (1046 nodes, 1 def: Lung.WorkMain.finish in impl/Lung/WorkMain.lean, held by I-13); and (3) on Lung.TelemetryExe (the full lung-telemetry binary linking TelemetryBackup, TelemetryMigrate, and newly landed I-15 S2 TelemetryTrace), ClosureGate reports 22 deciding defs (17152 deciding mass), led by Lung.TelemetryTrace (15163 mass, 11 deciding defs) and Lung.TelemetryBackup (4723 mass, 4 deciding defs).",
+    "rationale": "With lung-dispatch improved by 729 unspecified nodes (14936 -> 14207) and WorkMain.lean held by I-13, the highest-leverage offline G2 work for I-03 is five small (~150-line), file-disjoint items completely disjoint from all active waves (I-04, I-06, I-07, I-08, I-09, I-10, I-11, I-12, I-13, I-15, I-19, I-20, I-21) \u2014 avoiding WorkMain.lean, PoolQueue.lean, ServeMain.lean, Steward.lean, DispatchTick.lean, CoreMain.lean, Roles.lean, JudgeReportMain.lean, TelemetryExe.lean, OnboardMain.lean, lakefile.lean, and .land/areas.json: (1) i03-bank-lung-dispatch-floor: bank the improved lung-dispatch unspecified-mass floor (14936 -> 14207, -729 nodes, deciding 0) in scripts/scoreboard/lung-dispatch.txt, preserving exe-bytes 3757784; (2) i03-telemetry-backup-cli-to-spec: move pure Cli, parseFlags, parseCli, usage, and renderRow from impl/Lung/TelemetryBackup.lean into spec/LungSpec/TelemetryBackup.lean with theorems and non-vacuity examples, eliminating parseCli/parseFlags deciding defs in Lung.TelemetryBackup; (3) i03-telemetry-trace-cli-to-spec: move pure Cli, parseFlags, parseCli, usage, phaseName, gapLabel, gapJson, evidenceJson, renderHuman, and readErrorMessage from impl/Lung/TelemetryTrace.lean into spec/LungSpec/FlightRecord.lean with theorems and non-vacuity examples, eliminating 8 deciding defs in Lung.TelemetryTrace; (4) i03-dispatch-host-read-local-to-spec: move readLocal's monadic slice/proc/offSwitch orchestration into readLocalM in spec/LungSpec/DispatchHostRead.lean with theorems, shrinking Lung.DispatchHost (751 mass) in both lung-dispatch and lung-serve; and (5) i03-orchestrate-main-env-to-spec: move cloudLanderConfigFromEnv pair-lookup wiring (cloudLanderConfigOfPairs / cloudLanderConfigFromEnvM) from impl/Lung/OrchestrateMain.lean into spec/LungSpec/OrchestrateMainRead.lean with theorems, shrinking Lung.OrchestrateMain (404 mass on cloudLanderConfigFromEnv) in lung-orchestrate. Note: scripts/score parts 1-2/3 live outside this repository (scripts/ has only scripts/scoreboard.sh); all 5 items are offline Lean spec/proof/scoreboard improvements verifiable with ClosureGate and Tier 1.",
+    "priorities": "P0: (1) i03-bank-lung-dispatch-floor (bank 14936 -> 14207 in scripts/scoreboard/lung-dispatch.txt); (2) i03-telemetry-backup-cli-to-spec (move TelemetryBackup pure Cli/parseFlags/parseCli/renderRow into LungSpec.TelemetryBackup with theorems); (3) i03-telemetry-trace-cli-to-spec (move TelemetryTrace pure Cli/parseFlags/parseCli/renderers into LungSpec.FlightRecord with theorems). P1: (4) i03-dispatch-host-read-local-to-spec (move DispatchHost.readLocal into readLocalM in LungSpec.DispatchHostRead with theorems, shrinking lung-dispatch and lung-serve); (5) i03-orchestrate-main-env-to-spec (move OrchestrateMain.cloudLanderConfigFromEnv pair-lookup helper into LungSpec.OrchestrateMainRead with theorems, shrinking lung-orchestrate).",
+    "risks": "Worker sandboxes are offline and cannot connect to Postgres, so all 5 items are offline-verifiable via `lake env lean --run scripts/ClosureGate.lean --module ... --entry ... --show DECIDING`, `lake build`, `lung-check` (including TelemetryBackupCheck, TelemetryTrace.selfTest, DispatchHostCheck, OrchestrateMainCheck), and `scripts/tier1.sh`. Remaining deciding def in WorkMain.lean (Lung.WorkMain.finish, 1046 nodes) is intentionally deferred while I-13 holds WorkMain.lean. None of the 5 items touch WorkMain.lean, PoolQueue.lean, ServeMain.lean, Steward.lean, DispatchTick.lean, CoreMain.lean, Roles.lean, JudgeReportMain.lean, TelemetryExe.lean, OnboardMain.lean, lakefile.lean, .land/areas.json, or substrate/http.c."
+  },
+  "items": [
+    {
+      "slug": "i03-bank-lung-dispatch-floor",
+      "title": "Scores (I-03): bank improved lung-dispatch unspecified-mass floor (14936 -> 14207) in scripts/scoreboard/lung-dispatch.txt",
+      "files": [
+        "scripts/scoreboard/lung-dispatch.txt"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i03-telemetry-backup-cli-to-spec",
+      "title": "Scores (I-03): move TelemetryBackup pure Cli, parseFlags, parseCli, and renderRow into LungSpec.TelemetryBackup with theorems",
+      "files": [
+        "spec/LungSpec/TelemetryBackup.lean",
+        "impl/Lung/TelemetryBackup.lean"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i03-telemetry-trace-cli-to-spec",
+      "title": "Scores (I-03): move TelemetryTrace pure Cli, parseFlags, parseCli, and renderers into LungSpec.FlightRecord with theorems",
+      "files": [
+        "spec/LungSpec/FlightRecord.lean",
+        "impl/Lung/TelemetryTrace.lean"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i03-dispatch-host-read-local-to-spec",
+      "title": "Scores (I-03): move DispatchHost.readLocal orchestration into readLocalM in LungSpec.DispatchHostRead with theorems (shrink lung-dispatch and lung-serve)",
+      "files": [
+        "spec/LungSpec/DispatchHostRead.lean",
+        "impl/Lung/DispatchHost.lean"
+      ],
+      "deps": [],
+      "priority": 1
+    },
+    {
+      "slug": "i03-orchestrate-main-env-to-spec",
+      "title": "Scores (I-03): move OrchestrateMain.cloudLanderConfigFromEnv pair-lookup helper into LungSpec.OrchestrateMainRead with theorems (shrink lung-orchestrate)",
+      "files": [
+        "spec/LungSpec/OrchestrateMainRead.lean",
+        "impl/Lung/OrchestrateMain.lean"
+      ],
+      "deps": [],
+      "priority": 1
+    }
+  ]
+}
