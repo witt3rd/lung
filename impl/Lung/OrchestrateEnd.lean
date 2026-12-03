@@ -13,8 +13,9 @@ abbrev End := LungSpec.AgentEnd.End
 /-- **Read a run's end from its journal.** `round` chooses which end the harness asks for: `true` the run's end if present else the LAST round end of
 a session, `false` the run's end only (round ends are ignored). The journal is opened read-only, exactly as `lung-agent outcome` reads it, so a live
 run's journal is never locked or written. -/
-def readEnd (journal : String) (round : Bool) (keyHome : Option String := none) : IO End := do
-  let (_, entries) ← Lung.Jnl.Journal.open (Lung.Jnl.fileLog journal) (some journal) (writer := false) (keyHome := keyHome)
-  pure (LungSpec.AgentEnd.endOf round entries.toList)
+def readEnd (journal : String) (round : Bool) (keyHome : Option String := none) : IO End :=
+  LungSpec.AgentEnd.readEndM
+    (fun j kh => Lung.Jnl.Journal.open (Lung.Jnl.fileLog j) (some j) (writer := false) (keyHome := kh))
+    journal round keyHome
 
 end Lung.OrchestrateEnd

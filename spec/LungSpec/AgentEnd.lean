@@ -159,4 +159,72 @@ example (hp : LungSpec.Session.endReads (.done [])) :
     LungSpec.SessionRound.plain_roundOutcome hp rfl
   exact ⟨h1, by rw [selectOutcome_true_none _ h1, h2]⟩
 
+/-- **Read a run's end (`End`) through an effectful journal-open port.** Opens the journal at `journal` with optional `keyHome` and maps its entries
+through `endOf round`. -/
+def readEndM {m : Type → Type} [Monad m] {J : Type}
+    (openJournal : String → Option String → m (J × Array LungSpec.Entry))
+    (journal : String) (round : Bool) (keyHome : Option String := none) : m End := do
+  let (_, entries) ← openJournal journal keyHome
+  pure (endOf round entries.toList)
+
+/-- `readEndM` maps the journal's entries through `endOf round` without inspecting the handle. -/
+theorem readEndM_eq {m : Type → Type} [Monad m] [LawfulMonad m] {J : Type}
+    (openJournal : String → Option String → m (J × Array LungSpec.Entry))
+    (journal : String) (round : Bool) (keyHome : Option String) :
+    readEndM openJournal journal round keyHome =
+      (fun r => endOf round r.2.toList) <$> openJournal journal keyHome := by
+  simp [readEndM]
+
+/-- Reading a constant entry list returns `endOf round entries`. -/
+theorem readEndM_const {m : Type → Type} [Monad m] [LawfulMonad m] {J : Type}
+    (h : J) (entries : List LungSpec.Entry) (journal : String) (round : Bool) (keyHome : Option String) :
+    readEndM (m := m) (fun _ _ => pure (h, entries.toArray)) journal round keyHome =
+      pure (endOf round entries) := by
+  simp [readEndM]
+
+/-- Reading an empty journal returns no outcome, zero spend, and a known total. -/
+theorem readEndM_const_nil {m : Type → Type} [Monad m] [LawfulMonad m] {J : Type}
+    (h : J) (journal : String) (round : Bool) (keyHome : Option String) :
+    readEndM (m := m) (fun _ _ => pure (h, #[])) journal round keyHome =
+      pure { outcome := none, spent := 0, spentKnown := true } := by
+  simp [readEndM, endOf_nil]
+
+/-- **A run end is final through `readEndM`**: when the opened journal holds a run end, `readEndM` returns it regardless of `round`. -/
+theorem readEndM_const_runEnd {m : Type → Type} [Monad m] [LawfulMonad m] {J : Type}
+    (h : J) (entries : List LungSpec.Entry) (o : Outcome)
+    (ho : LungSpec.Outcome.outcomeOf entries = some o)
+    (journal : String) (round : Bool) (keyHome : Option String) :
+    (fun e => e.outcome) <$> readEndM (m := m) (fun _ _ => pure (h, entries.toArray)) journal round keyHome =
+      pure (some o) := by
+  simp [readEndM, endOf_outcome, selectOutcome_runEnd round entries o ho]
+
+/-- Under the session switch with no run end, `readEndM` returns the last round end. -/
+theorem readEndM_const_true_none {m : Type → Type} [Monad m] [LawfulMonad m] {J : Type}
+    (h : J) (entries : List LungSpec.Entry)
+    (ho : LungSpec.Outcome.outcomeOf entries = none)
+    (journal : String) (keyHome : Option String) :
+    (fun e => e.outcome) <$> readEndM (m := m) (fun _ _ => pure (h, entries.toArray)) journal true keyHome =
+      pure (LungSpec.SessionRound.roundOutcomeOf entries) := by
+  simp [readEndM, endOf_outcome, selectOutcome_true_none entries ho]
+
+/-- Non-vacuity: `readEndM` on an empty journal returns `none`, `0`, `true` in `Id`. -/
+example :
+    readEndM (m := Id) (fun _ _ => pure ((), #[])) "j" false none =
+      { outcome := none, spent := 0, spentKnown := true } := rfl
+
+/-- Non-vacuity: `readEndM_const_runEnd` and `readEndM_const_true_none` hypotheses can hold in `Id`. -/
+example (hp : LungSpec.Session.endReads (.done [])) :
+    (readEndM (m := Id) (fun _ _ => pure ((), #[LungSpec.Outcome.record (.done [])])) "j" true none).outcome = some (.done []) ∧
+    (readEndM (m := Id) (fun _ _ => pure ((), #[LungSpec.Session.roundRecord (.done [])])) "j" true none).outcome = some (.done []) := by
+  have h1 : LungSpec.Outcome.outcomeOf [LungSpec.Outcome.record (.done [])] = some (.done []) :=
+    LungSpec.Outcome.outcomeOf_record (.done []) rfl hp []
+  have h2 : LungSpec.Outcome.outcomeOf [LungSpec.Session.roundRecord (.done [])] = none := rfl
+  have h3 : LungSpec.SessionRound.roundOutcomeOf [LungSpec.Session.roundRecord (.done [])] = some (.done []) :=
+    LungSpec.SessionRound.plain_roundOutcome hp rfl
+  have ha := readEndM_const_runEnd (m := Id) () [LungSpec.Outcome.record (.done [])] (.done []) h1 "j" true none
+  have hb := readEndM_const_true_none (m := Id) () [LungSpec.Session.roundRecord (.done [])] h2 "j" none
+  change (fun e => e.outcome) <$> readEndM (m := Id) (fun _ _ => pure ((), #[LungSpec.Outcome.record (.done [])])) "j" true none = pure (some (.done [])) ∧
+         (fun e => e.outcome) <$> readEndM (m := Id) (fun _ _ => pure ((), #[LungSpec.Session.roundRecord (.done [])])) "j" true none = pure (some (.done []))
+  exact ⟨ha, by rw [hb, h3]⟩
+
 end LungSpec.AgentEnd
