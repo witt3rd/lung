@@ -1,0 +1,62 @@
+{
+  "initiative_id": "64e3d2f6-51b9-4263-880b-0726c9aa12e9",
+  "initiative_slug": "I-03",
+  "assessment": {
+    "current_state": "All 5 items from plan-I-03-25.json have landed on main (lung-dispatch floor bank 14207 -> 13783 in b4b3cee, EvidenceStore -> LungSpec.SinkLaws in c34ee31, FlightRead -> LungSpec.FlightRecord in f487e19, TelemetryTrace -> LungSpec.TelemetryTraceRead in 59541e3, and TelemetryBackup -> LungSpec.TelemetryBackup in f78cf4f). Current offline ClosureGate measurements across all 11 scoreboard binaries show: (1) 10 of 11 binaries are at 0 deciding mass: lung-dispatch (13783 vs floor 13783, 88.44%), lung-orchestrate (12646 vs floor 11563, 90.79%), lung-serve (29210 vs floor 27787, 86.61%), lung-agent (65953 vs floor 65488, 83.89%), lung-queue (14192 vs floor 9500, 93.56%), lung-steward (13346 vs floor 12639, 91.40%), lung-protected (1038 vs floor 1038, 91.44%), lung-judge-report (657 vs floor 541, 98.45%), lung-telemetry via Lung.TelemetryShip (2728 vs floor 2178, 96.51%), and skeleton (2365 vs floor 2365, 56.58%); (2) only lung-work remains with deciding mass on the scoreboard (1046 nodes, 1 def: Lung.WorkMain.finish in impl/Lung/WorkMain.lean, held by I-13); and (3) on Lung.TelemetryExe (the full lung-telemetry binary), ClosureGate reports only 5 deciding defs left (5871 deciding mass, down from 12 defs / 14912 mass): Lung.TelemetryMigrate.run (2932 mass, rules BK), Lung.TelemetryTrace.mainWith (2128 mass, rules B), Lung.TelemetryExe.main (414 mass, rules B), Lung.TelemetryTrace.readErrorMessage (326 mass, rules C), and Lung.TelemetryTrace.readErrorCode (71 mass, rules C).",
+    "rationale": "With Lung.TelemetryExe down to just 5 deciding defs across 3 files and WorkMain.lean held by I-13, we can finish eliminating all deciding mass in Lung.TelemetryExe while also shrinking unverified handler mass in lung-dispatch and lung-orchestrate. Five small (~150-line), file-disjoint items completely disjoint from all active waves (I-04, I-06, I-07, I-08, I-09, I-10, I-11, I-12, I-13, I-15, I-19, I-20, I-21) \u2014 avoiding WorkMain.lean, PoolQueue.lean, ServeMain.lean, Steward.lean, JudgeReportMain.lean, OnboardMain.lean, ProtectedMain.lean, DispatchTick.lean, CoreMain.lean, Roles.lean, lakefile.lean, .land/areas.json, and substrate/http.c: (1) i03-telemetry-migrate-run-to-spec: move Lung.TelemetryMigrate.run's monadic orchestration, profile/credential resolution, and action loop into runM in spec/LungSpec/TelemetryMigrate.lean with theorems, eliminating Lung.TelemetryMigrate.run (2932 deciding mass); (2) i03-telemetry-trace-main-to-spec: move readErrorMessage, readErrorCode, and mainWith's pure orchestration/branching into spec/LungSpec/TelemetryTraceRead.lean with theorems, eliminating all 3 remaining deciding defs (2525 deciding mass) in Lung.TelemetryTrace; (3) i03-telemetry-exe-dispatch-to-spec: move command dispatch in impl/Lung/TelemetryExe.lean into a pure Command / parseCommand helper in spec/LungSpec/TelemetryHealth.lean with theorems, eliminating Lung.TelemetryExe.main (414 deciding mass) and bringing Lung.TelemetryExe to 0 deciding defs; (4) i03-dispatch-run-world-to-spec: move DispatchRun.waitWorld's polling loop into waitWorldM in spec/LungSpec/DispatchRunWorld.lean with theorems, shrinking Lung.DispatchRun in both lung-dispatch and lung-serve; and (5) i03-cloud-lander-to-spec: move CloudLander.validateWith/pushWith/pushFromEnvWith pure orchestration into validateM/pushM/pushFromEnvM in spec/LungSpec/CloudLanderPlan.lean with theorems, shrinking Lung.CloudLander (877 mass) in lung-orchestrate. Note: scripts/score parts 1-2/3 live outside this repository (scripts/ has only scripts/scoreboard.sh); all 5 items are offline-verifiable with ClosureGate and Tier 1.",
+    "priorities": "P0: (1) i03-telemetry-migrate-run-to-spec (eliminate 2932 deciding mass in Lung.TelemetryMigrate.run); (2) i03-telemetry-trace-main-to-spec (eliminate 2525 deciding mass across 3 defs in Lung.TelemetryTrace); (3) i03-telemetry-exe-dispatch-to-spec (eliminate 414 deciding mass in Lung.TelemetryExe.main, bringing Lung.TelemetryExe to 0 deciding mass). P1: (4) i03-dispatch-run-world-to-spec (move DispatchRun.waitWorld into waitWorldM in LungSpec.DispatchRunWorld, shrinking lung-dispatch and lung-serve); (5) i03-cloud-lander-to-spec (move CloudLander orchestration into LungSpec.CloudLanderPlan, shrinking lung-orchestrate).",
+    "risks": "Worker sandboxes are offline and cannot connect to Postgres, so all 5 items are offline-verifiable via `lake env lean --run scripts/ClosureGate.lean --module ... --entry ... --show DECIDING`, `lake build`, `lung-check` (including TelemetryTrace.selfTest and CloudLander.selfTest), `scripts/test_telemetry_migrate.sh`, `scripts/test_telemetry_trace.sh`, and `scripts/tier1.sh`. Remaining deciding def in WorkMain.lean (Lung.WorkMain.finish, 1046 nodes) is intentionally deferred while I-13 holds WorkMain.lean. None of the 5 items touch WorkMain.lean, PoolQueue.lean, ServeMain.lean, Steward.lean, JudgeReportMain.lean, OnboardMain.lean, ProtectedMain.lean, DispatchTick.lean, CoreMain.lean, Roles.lean, lakefile.lean, .land/areas.json, or substrate/http.c."
+  },
+  "items": [
+    {
+      "slug": "i03-telemetry-migrate-run-to-spec",
+      "title": "Scores (I-03): move TelemetryMigrate.run orchestration into runM in LungSpec.TelemetryMigrate with theorems (eliminate 2932 deciding mass)",
+      "files": [
+        "spec/LungSpec/TelemetryMigrate.lean",
+        "impl/Lung/TelemetryMigrate.lean"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i03-telemetry-trace-main-to-spec",
+      "title": "Scores (I-03): move TelemetryTrace readErrorMessage, readErrorCode, and mainWith orchestration into LungSpec.TelemetryTraceRead with theorems (eliminate 2525 deciding mass)",
+      "files": [
+        "spec/LungSpec/TelemetryTraceRead.lean",
+        "impl/Lung/TelemetryTrace.lean"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i03-telemetry-exe-dispatch-to-spec",
+      "title": "Scores (I-03): move TelemetryExe command dispatch into LungSpec.TelemetryHealth with theorems (eliminate 414 deciding mass)",
+      "files": [
+        "spec/LungSpec/TelemetryHealth.lean",
+        "impl/Lung/TelemetryExe.lean"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i03-dispatch-run-world-to-spec",
+      "title": "Scores (I-03): move DispatchRun.waitWorld orchestration into waitWorldM in LungSpec.DispatchRunWorld with theorems (shrink lung-dispatch and lung-serve)",
+      "files": [
+        "spec/LungSpec/DispatchRunWorld.lean",
+        "impl/Lung/DispatchRun.lean"
+      ],
+      "deps": [],
+      "priority": 1
+    },
+    {
+      "slug": "i03-cloud-lander-to-spec",
+      "title": "Scores (I-03): move CloudLander validateWith/pushWith/pushFromEnvWith orchestration into LungSpec.CloudLanderPlan with theorems (shrink lung-orchestrate)",
+      "files": [
+        "spec/LungSpec/CloudLanderPlan.lean",
+        "impl/Lung/CloudLander.lean"
+      ],
+      "deps": [],
+      "priority": 1
+    }
+  ]
+}
