@@ -1,0 +1,59 @@
+{
+  "initiative_id": "58f61b21-6453-41c3-862c-1eebaeca5b73",
+  "initiative_slug": "I-15",
+  "assessment": {
+    "current_state": "All four other items from plan-I-15-11.json have landed on main: spec/LungSpec/BroadcastConfig.lean (c3cc4db), impl/Lung/OnboardMain.lean broadcast-decode wiring (ceaba7a), scripts/test_telemetry_migrate.sh (5009718), and lung-onboard lakefile.lean registration + test script cleanup (0d3c679). S0 cloud provisioning (D-CH1 ClickHouse user/sizing, D-CF1 Cloudflare account/token, D-SB1 Supabase ref, D-OR1 OpenRouter workspace/key, D-GH1 GitHub App on Loamis/loamis) remains owner-gated outside offline worker sandboxes. Five concrete offline-verifiable software gaps remain on main across S0-S6: (1) impl/Lung/StatePortDb.lean (carried forward from waves 2-11, still absent on main) does not yet exist as a thin Postgres I/O adapter over LungSpec.StatePort; (2) impl/Lung/OnboardMain.lean still holds inline JSON rendering helpers (`keysToJson`, `impactToJson`, `planToJson`) and CLI text formatting instead of proved pure helpers in spec/LungSpec/ServiceDecl.lean; (3) impl/Lung/ScopePreflight.lean (S2/S3 BrokerMint HTTP client + ScopeMinimal inspector) lacks an injectable `Transport` seam (`mintKeyWith`/`revokeKeyWith`) and has no `def selfTest : IO UInt32` in `lung-check`; and (4) impl/Lung/Onboard.lean (S6 Duty-8 onboarding I/O port) has no `def selfTest : IO UInt32` in `lung-check`.",
+    "rationale": "While owner-gated S0 cloud provisioning (D-CH1, D-CF1, D-SB1, D-OR1, D-GH1) proceeds outside offline worker sandboxes, wave 12 of I-15 advances S0-S6 cloud-parity readiness in five small (~150-line), file-disjoint (with explicit `deps` where logically ordered), offline-verifiable items that avoid all files touched by active waves (I-03, I-13, I-20, I-21), lakefile.lean, and .land/areas.json: (1) i15-state-port-db-impl: add thin Postgres I/O adapter impl/Lung/StatePortDb.lean over LungSpec.StatePort (using PoolQueue.Conn / psql runner seam, transaction-local RLS session context, StateVersion check, CAS fencing, and idempotency keys) with def selfTest : IO UInt32 over a mock psql runner (auto-registered in lung-check); (2) i15-onboard-plan-json-spec: move pure OnboardKeys/MigrationImpact/OnboardPlan/OnboardResult JSON encoders and CLI text renderers into spec/LungSpec/ServiceDecl.lean with theorems and non-vacuity witnesses; (3) i15-wire-onboard-plan-json (depends on i15-onboard-plan-json-spec): switch impl/Lung/OnboardMain.lean to LungSpec.ServiceDecl's proved plan/result renderers and delete the inline `keysToJson`/`impactToJson`/`planToJson` helpers; (4) i15-scope-preflight-selftest: add injectable `Transport` seam (`mintKeyWith`/`revokeKeyWith`) and `def selfTest : IO UInt32` to impl/Lung/ScopePreflight.lean (auto-registered in lung-check) covering `BrokerMint` mint/revoke/fail-closed refusal and `0600` key file writes; and (5) i15-onboard-selftest: add `def selfTest : IO UInt32` to impl/Lung/Onboard.lean (auto-registered in lung-check) covering `decodeServiceJson`, `readMigrationEntries` ordering/checksums/additive classification, and fail-closed `preflight`/`applyOnboard`/`deactivateProject`.",
+    "priorities": "P0: (1) i15-state-port-db-impl (thin StatePortDb Postgres adapter + lung-check selfTest over StatePort, carried forward); (2) i15-onboard-plan-json-spec (pure OnboardPlan/OnboardResult JSON encoders and text renderers in LungSpec.ServiceDecl with theorems). P1: (3) i15-wire-onboard-plan-json (switch OnboardMain.lean to LungSpec.ServiceDecl renderers, depends on i15-onboard-plan-json-spec); (4) i15-scope-preflight-selftest (Transport seam + lung-check selfTest in impl/Lung/ScopePreflight.lean); (5) i15-onboard-selftest (lung-check selfTest in impl/Lung/Onboard.lean).",
+    "risks": "Worker sandboxes are offline and cannot provision or probe live Supabase, ClickHouse Cloud, Cloudflare Secrets Store/R2, OpenRouter, or GitHub Apps (S0 owner gates D-CH1, D-CF1, D-SB1, D-OR1, D-GH1). All 5 items are strictly offline-verifiable via lake build, lung-check (auto-discovered via def selfTest : IO UInt32), scripts/test_onboard.sh, scripts/test_cloud_probe.sh, scripts/test_broadcast_register.sh, and scripts/tier1.sh. File dependencies within this wave (ServiceDecl.lean -> OnboardMain.lean) are strictly serialized via `deps`, and none of the 5 items touch lakefile.lean, .land/areas.json, PoolQueue.lean, EvidenceStore.lean, TelemetryHealth.lean, WorkMain.lean, DispatchTick.lean, JudgeReportMain.lean, ServeMain.lean, or any file held by active waves."
+  },
+  "items": [
+    {
+      "slug": "i15-state-port-db-impl",
+      "title": "Lung in the cloud (I-15 S1): add thin Postgres I/O adapter impl/Lung/StatePortDb.lean over LungSpec.StatePort with lung-check selfTest",
+      "files": [
+        "impl/Lung/StatePortDb.lean"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i15-onboard-plan-json-spec",
+      "title": "Lung in the cloud (I-15 S6): move OnboardPlan/OnboardResult JSON encoders and text renderers into LungSpec.ServiceDecl with theorems",
+      "files": [
+        "spec/LungSpec/ServiceDecl.lean"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i15-wire-onboard-plan-json",
+      "title": "Lung in the cloud (I-15 S6): switch impl/Lung/OnboardMain.lean to LungSpec.ServiceDecl plan/result JSON and text renderers",
+      "files": [
+        "impl/Lung/OnboardMain.lean"
+      ],
+      "deps": [
+        "i15-onboard-plan-json-spec"
+      ],
+      "priority": 1
+    },
+    {
+      "slug": "i15-scope-preflight-selftest",
+      "title": "Lung in the cloud (I-15 S2/S3): add injectable Transport seam and lung-check selfTest to impl/Lung/ScopePreflight.lean",
+      "files": [
+        "impl/Lung/ScopePreflight.lean"
+      ],
+      "deps": [],
+      "priority": 1
+    },
+    {
+      "slug": "i15-onboard-selftest",
+      "title": "Lung in the cloud (I-15 S6): add lung-check selfTest to impl/Lung/Onboard.lean",
+      "files": [
+        "impl/Lung/Onboard.lean"
+      ],
+      "deps": [],
+      "priority": 1
+    }
+  ]
+}
