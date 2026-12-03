@@ -1,0 +1,69 @@
+{
+  "initiative_id": "64e3d2f6-51b9-4263-880b-0726c9aa12e9",
+  "initiative_slug": "I-03",
+  "assessment": {
+    "current_state": "Offline ClosureGate measurements across all 12 scoreboard binaries on main (c35e992) show: (1) lung-orchestrate: 7895 unspecified (0 deciding, 94.32% specified share) vs banked floor 8257 (-362 nodes ready to bank in scripts/scoreboard/lung-orchestrate.txt); (2) lung-dispatch: 12025 unspecified (0 deciding, 89.94% specified share) vs banked floor 12241 (-216 nodes ready to bank in scripts/scoreboard/lung-dispatch.txt); (3) lung-serve: 24792 unspecified (0 deciding, 88.66% specified share) vs banked floor 25054 (-262 nodes ready to bank in scripts/scoreboard/lung-serve.txt); (4) lung-protected: 264 unspecified (0 deciding, 97.87% specified share, matches floor); (5) lung-telemetry: 1705 unspecified (0 deciding, 97.82% specified share, matches floor). 10 of 12 scoreboard binaries are at 0 deciding mass (only lung-work 1046 deciding in WorkMain.lean held by I-13, and lung-onboard 9089 deciding in OnboardMain.lean/Onboard.lean/CloudProbe.lean/BroadcastClient.lean held by I-15). In clean binaries, remaining unverified impl mass includes Lung.DispatchRun (2319 across 11 defs in lung-dispatch and lung-serve: worldEvent 679, start 451, observe 243, stopSession 237, portsOf 219, readReport 159), Lung.ScratchSweepPort (978 across 13 defs in lung-serve: listCandidatesIO 172, readCandidate 154, readSubdirsIO 136), and Lung.OrchestrateEnd (179 across 3 defs in lung-orchestrate: readEnd 107 + match_1 71).",
+    "rationale": "Three binaries have unbanked unspecified-mass improvements totaling 840 nodes (-362 in lung-orchestrate, -216 in lung-dispatch, -262 in lung-serve), and three clean impl modules in lung-dispatch, lung-serve, and lung-orchestrate have self-contained monadic orchestration wrappers that can move into LungSpec with theorems. We factor wave 34 into six small (~150-line), file-disjoint, offline-verifiable items that avoid all files held by active waves (specifically avoiding WorkMain.lean, DispatchTick.lean, PoolQueue.lean, ServeMain.lean, Steward.lean, JudgeReportMain.lean, OnboardMain.lean, Onboard.lean, CloudProbe.lean, BroadcastClient.lean, StatePortDb.lean, HostProfileDb.lean, lakefile.lean, .land/areas.json, and substrate/http.c): (1) i03-bank-lung-orchestrate-floor-8: bank 8257 -> 7895 (-362 nodes, deciding 0) in scripts/scoreboard/lung-orchestrate.txt; (2) i03-bank-lung-dispatch-floor-6: bank 12241 -> 12025 (-216 nodes, deciding 0) in scripts/scoreboard/lung-dispatch.txt; (3) i03-bank-lung-serve-floor-4: bank 25054 -> 24792 (-262 nodes, deciding 0) in scripts/scoreboard/lung-serve.txt; (4) i03-dispatch-run-ports-to-spec: move DispatchRun.observe, portsOf, and supervise orchestration (observeM, portsOfM, superviseM) into spec/LungSpec/DispatchRunWorld.lean with theorems and non-vacuity witnesses, shrinking Lung.DispatchRun (2319 unverified mass) in lung-dispatch and lung-serve; (5) i03-scratch-sweep-port-to-spec: move ScratchSweepPort.readSubdirsIO and listCandidatesIO orchestration (readSubdirsM, listCandidatesM) into spec/LungSpec/ScratchSweep.lean with fail-closed theorems and non-vacuity witnesses, shrinking Lung.ScratchSweepPort (978 unverified mass) in lung-serve; and (6) i03-orchestrate-end-read-to-spec: move OrchestrateEnd.readEnd journal-open and decode orchestration (readEndM) into spec/LungSpec/AgentEnd.lean with theorems and non-vacuity witnesses, shrinking Lung.OrchestrateEnd (179 unverified mass) in lung-orchestrate. Note: scripts/score parts 1-2/3 referenced in the initiative summary live outside this repository (scripts/ has scripts/scoreboard.sh); all 6 items are strictly offline-verifiable.",
+    "priorities": "P0: (1) i03-bank-lung-orchestrate-floor-8 (bank 8257 -> 7895 in scripts/scoreboard/lung-orchestrate.txt); (2) i03-bank-lung-dispatch-floor-6 (bank 12241 -> 12025 in scripts/scoreboard/lung-dispatch.txt); (3) i03-bank-lung-serve-floor-4 (bank 25054 -> 24792 in scripts/scoreboard/lung-serve.txt). P1: (4) i03-dispatch-run-ports-to-spec (move DispatchRun observe/portsOf/supervise into LungSpec.DispatchRunWorld, shrinking lung-dispatch and lung-serve); (5) i03-scratch-sweep-port-to-spec (move ScratchSweepPort readSubdirsIO/listCandidatesIO into LungSpec.ScratchSweep, shrinking lung-serve); (6) i03-orchestrate-end-read-to-spec (move OrchestrateEnd.readEnd into LungSpec.AgentEnd, shrinking lung-orchestrate).",
+    "risks": "Worker sandboxes are offline and cannot connect to Postgres, so all 6 items are offline-verifiable via `lake env lean --run scripts/ClosureGate.lean --module ... --entry ... --handlers --top`, `lake build`, `lung-check`, `scripts/scoreboard.sh --selftest`, and `scripts/tier1.sh`. Remaining deciding defs in WorkMain.lean (I-13) and OnboardMain.lean/Onboard.lean/CloudProbe.lean/BroadcastClient.lean (I-15) are intentionally deferred while those initiatives hold them. None of the 6 items touch WorkMain.lean, DispatchTick.lean, PoolQueue.lean, ServeMain.lean, Steward.lean, JudgeReportMain.lean, OnboardMain.lean, Onboard.lean, CloudProbe.lean, BroadcastClient.lean, StatePortDb.lean, HostProfileDb.lean, lakefile.lean, .land/areas.json, or substrate/http.c."
+  },
+  "items": [
+    {
+      "slug": "i03-bank-lung-orchestrate-floor-8",
+      "title": "Scores (I-03): bank improved lung-orchestrate unspecified-mass floor (8257 -> 7895) in scripts/scoreboard/lung-orchestrate.txt",
+      "files": [
+        "scripts/scoreboard/lung-orchestrate.txt"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i03-bank-lung-dispatch-floor-6",
+      "title": "Scores (I-03): bank improved lung-dispatch unspecified-mass floor (12241 -> 12025) in scripts/scoreboard/lung-dispatch.txt",
+      "files": [
+        "scripts/scoreboard/lung-dispatch.txt"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i03-bank-lung-serve-floor-4",
+      "title": "Scores (I-03): bank improved lung-serve unspecified-mass floor (25054 -> 24792) in scripts/scoreboard/lung-serve.txt",
+      "files": [
+        "scripts/scoreboard/lung-serve.txt"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i03-dispatch-run-ports-to-spec",
+      "title": "Scores (I-03): move DispatchRun observe/portsOf/supervise orchestration into LungSpec.DispatchRunWorld with theorems (shrink lung-dispatch/lung-serve)",
+      "files": [
+        "spec/LungSpec/DispatchRunWorld.lean",
+        "impl/Lung/DispatchRun.lean"
+      ],
+      "deps": [],
+      "priority": 1
+    },
+    {
+      "slug": "i03-scratch-sweep-port-to-spec",
+      "title": "Scores (I-03): move ScratchSweepPort readSubdirsIO/listCandidatesIO orchestration into LungSpec.ScratchSweep with theorems (shrink lung-serve)",
+      "files": [
+        "spec/LungSpec/ScratchSweep.lean",
+        "impl/Lung/ScratchSweepPort.lean"
+      ],
+      "deps": [],
+      "priority": 1
+    },
+    {
+      "slug": "i03-orchestrate-end-read-to-spec",
+      "title": "Scores (I-03): move OrchestrateEnd.readEnd orchestration into LungSpec.AgentEnd with theorems (shrink lung-orchestrate)",
+      "files": [
+        "spec/LungSpec/AgentEnd.lean",
+        "impl/Lung/OrchestrateEnd.lean"
+      ],
+      "deps": [],
+      "priority": 1
+    }
+  ]
+}
