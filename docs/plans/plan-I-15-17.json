@@ -1,0 +1,59 @@
+{
+  "initiative_id": "58f61b21-6453-41c3-862c-1eebaeca5b73",
+  "initiative_slug": "I-15",
+  "assessment": {
+    "current_state": "Three of the five items from plan-I-15-16.json have landed on main: LungSpec.ServiceDecl applied-migration JSON decoding and checksum alignment (85c6cdd5), LungSpec.BroadcastConfig trimRightSlash/destinationsUrl/authHeaders/planRegistrationStep (8713d0fa), and impl/Lung/BroadcastClient.lean wiring to those proved helpers (ed804e1f), dropping Lung.BroadcastClient deciding mass from 792 (3 defs) to 577 (1 def: registerWith). S0 cloud provisioning (D-CH1 ClickHouse user/sizing, D-CF1 Cloudflare account/token, D-SB1 Supabase ref, D-OR1 OpenRouter workspace/key, D-GH1 GitHub App on Loamis/loamis) remains owner-gated outside offline worker sandboxes. On main, offline ClosureGate on Lung.OnboardMain.main shows 10 deciding definitions (9089 mass, 7.63% of executed Lean) across four I-15 modules: Lung.Onboard (4235 deciding: readMigrationEntries, readAppliedMigrations, preflight), Lung.OnboardMain (2302 deciding: main), Lung.CloudProbe (1975 deciding: redactSecret, trimSlash, probePostgres, probeTargetWith, probeTargetValidated \u2014 because i15-wire-cloud-probe-pure from waves 15-16 has not landed yet), and Lung.BroadcastClient (577 deciding: registerWith). Additionally, impl/Lung/StatePortDb.lean (carried forward from waves 2-16, still absent on main) does not yet exist as a thin Postgres I/O adapter over LungSpec.StatePort.",
+    "rationale": "While owner-gated S0 cloud provisioning (D-CH1, D-CF1, D-SB1, D-OR1, D-GH1) proceeds outside offline worker sandboxes, wave 17 of I-15 finishes the remaining CloudProbe and Onboard wiring and continues eliminating deciding mass in five small (~150-line), file-disjoint (with explicit deps where serialized), offline-verifiable items that avoid all files held by active waves (I-03, I-04, I-06, I-07, I-09, I-10, I-13, I-19, I-20, I-21), lakefile.lean, and .land/areas.json: (1) i15-state-port-db-impl (carried forward): add thin Postgres I/O adapter impl/Lung/StatePortDb.lean over LungSpec.StatePort (using PoolQueue.Conn / psql runner seam, transaction-local RLS session context, StateVersion check, CAS fencing, and idempotency keys) with def selfTest : IO UInt32 over a mock psql runner (auto-registered in lung-check); (2) i15-wire-cloud-probe-pure (carried forward from waves 15-16, spec already landed in cba91be0): switch impl/Lung/CloudProbe.lean to LungSpec.CloudProbe's proved helpers (redactSecret, trimSlash, postgresProbeSql, postgresPsqlArgs, decidePostgresOutput, dispatchTarget, dispatchValidated), eliminating its 5 deciding defs (1975 deciding mass); (3) i15-wire-onboard-migration-align (spec already landed in 85c6cdd5): switch impl/Lung/Onboard.lean's readAppliedMigrations and preflight to LungSpec.ServiceDecl.decodeAppliedMigrations and LungSpec.ServiceDecl.alignAppliedChecksums (deleting inline JSON row decoding and checksum alignment); (4) i15-onboard-cli-dispatch-spec: move pure CLI dispatch/render-formatting helpers (parseJsonFile wrapper or renderBroadcastRegisterPair, exitCodeForReady, OnboardAction/preflight/apply/deactivate step guards) into spec/LungSpec/ServiceDecl.lean with theorems and non-vacuity witnesses so OnboardMain.main becomes thin I/O dispatch; and (5) i15-wire-onboard-main-dispatch (depends on i15-onboard-cli-dispatch-spec): switch impl/Lung/OnboardMain.lean to LungSpec.ServiceDecl's proved CLI dispatch/render helpers, shrinking Lung.OnboardMain.main deciding mass.",
+    "priorities": "P0: (1) i15-state-port-db-impl (thin StatePortDb Postgres adapter + lung-check selfTest over StatePort, carried forward); (2) i15-wire-cloud-probe-pure (switch impl/Lung/CloudProbe.lean to LungSpec.CloudProbe proved helpers, spec already on main in cba91be0); (3) i15-wire-onboard-migration-align (switch impl/Lung/Onboard.lean to LungSpec.ServiceDecl.decodeAppliedMigrations and alignAppliedChecksums, spec already on main in 85c6cdd5). P1: (4) i15-onboard-cli-dispatch-spec (pure CLI dispatch/render helpers in spec/LungSpec/ServiceDecl.lean with theorems); (5) i15-wire-onboard-main-dispatch (switch impl/Lung/OnboardMain.lean to LungSpec.ServiceDecl CLI dispatch/render helpers, depends on i15-onboard-cli-dispatch-spec).",
+    "risks": "Worker sandboxes are offline and cannot provision or probe live Supabase, ClickHouse Cloud, Cloudflare Secrets Store/R2, OpenRouter, or GitHub Apps (S0 owner gates D-CH1, D-CF1, D-SB1, D-OR1, D-GH1). All 5 items are strictly offline-verifiable via lake env lean --run scripts/ClosureGate.lean --module Lung.OnboardMain --entry Lung.OnboardMain.main --handlers --top, lake build, lung-check (auto-discovered via def selfTest : IO UInt32), scripts/test_cloud_probe.sh, scripts/test_onboard.sh, scripts/test_broadcast_register.sh, and scripts/tier1.sh. File dependencies within this wave (ServiceDecl.lean -> OnboardMain.lean) are strictly serialized via deps, and none of the 5 items touch lakefile.lean, .land/areas.json, PoolQueue.lean, WorkMain.lean, ServeMain.lean, Steward.lean, JudgeReportMain.lean, DispatchTick.lean, ProtectedMain.lean, Orchestrate.lean, OrchestrateWorkspace.lean, OrchestrateTaskAgent.lean, Dispatch.lean, SinkOtlp.lean, or any file held by active waves. Note: i15-wire-onboard-migration-align touches impl/Lung/Onboard.lean, which also appeared in plan-I-07-1.json (i07-onboard-port, already landed as impl/Lung/Onboard.lean is on main)."
+  },
+  "items": [
+    {
+      "slug": "i15-state-port-db-impl",
+      "title": "Lung in the cloud (I-15 S1): add thin Postgres I/O adapter impl/Lung/StatePortDb.lean over LungSpec.StatePort with lung-check selfTest",
+      "files": [
+        "impl/Lung/StatePortDb.lean"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i15-wire-cloud-probe-pure",
+      "title": "Lung in the cloud (I-15 S0): switch impl/Lung/CloudProbe.lean to LungSpec.CloudProbe proved helpers (eliminate deciding mass)",
+      "files": [
+        "impl/Lung/CloudProbe.lean"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i15-wire-onboard-migration-align",
+      "title": "Lung in the cloud (I-15 S6): switch impl/Lung/Onboard.lean to LungSpec.ServiceDecl.decodeAppliedMigrations and alignAppliedChecksums",
+      "files": [
+        "impl/Lung/Onboard.lean"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i15-onboard-cli-dispatch-spec",
+      "title": "Lung in the cloud (I-15 S6): move OnboardMain JSON config decode wrappers, exit-code mapping, and broadcast outcome formatting into LungSpec.ServiceDecl with theorems",
+      "files": [
+        "spec/LungSpec/ServiceDecl.lean"
+      ],
+      "deps": [],
+      "priority": 1
+    },
+    {
+      "slug": "i15-wire-onboard-main-dispatch",
+      "title": "Lung in the cloud (I-15 S6): switch impl/Lung/OnboardMain.lean to LungSpec.ServiceDecl proved dispatch/render helpers (reduce deciding mass)",
+      "files": [
+        "impl/Lung/OnboardMain.lean"
+      ],
+      "deps": [
+        "i15-onboard-cli-dispatch-spec"
+      ],
+      "priority": 1
+    }
+  ]
+}
