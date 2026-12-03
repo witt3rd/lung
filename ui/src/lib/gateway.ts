@@ -2761,10 +2761,12 @@ export class GatewayClient {
   streamWorkerTailUrl(id: string, afterSeq = 0, host?: string): string {
     const qs = new URLSearchParams({ id, after_seq: String(afterSeq) });
     if (host) qs.set("host", host);
+    if (this.accessToken) qs.set("token", this.accessToken);
     return `${this.baseUrl}/v1/views/worker-tail.v1/stream?${qs.toString()}`;
   }
   streamChatUrl(sessionId: string, afterSeq = 0): string {
     const qs = new URLSearchParams({ session_id: sessionId, after_seq: String(afterSeq) });
+    if (this.accessToken) qs.set("token", this.accessToken);
     return `${this.baseUrl}/v1/views/chat.v1/stream?${qs.toString()}`;
   }
   async sendChat(payload: { session_id: string; steward: string; project?: string | null; text: string }): Promise<SendChatResult> {
