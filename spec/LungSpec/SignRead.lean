@@ -11,12 +11,20 @@ functions of typed data:
 * `sigPath`: `<journal>.sig` for a journal path.
 * `hexByte` / `hexOfBytes`: lowercase two-digit hex encoding for random key bytes (`hexOfBytes_length` proves
   each byte contributes 2 characters, so 32 bytes yield a 64-character hex key).
+* `keyPathM`: resolves the ambient key path through an effectful `getEnv` port.
+* `loadKeyM`: loads the trimmed key when present, otherwise creates its parent directory, generates 32 random
+  bytes, creates an empty key file, restricts its rights, writes the hex key, and returns it.
+* `keyForM`: reads `<home>/journal.key` when `home = some h` and the file exists, otherwise delegates to
+  `loadKey`.
 
 Proved, each beside a non-vacuity witness: `keyPathOf_lungHome`, `keyPathOf_home`, `keyPathOf_unset`,
 `keyPathFor_none`, `keyPathFor_some`, `sigPath_eq`, `hexByte_length`, `hexByte_lt16`, `hexByte_ge16`,
-`hexOfBytes_nil`, `hexOfBytes_cons`, `hexOfBytes_length`.
+`hexOfBytes_nil`, `hexOfBytes_cons`, `hexOfBytes_length`, `keyPathM_const`, `loadKeyM_exists`,
+`loadKeyM_exists_const`, `loadKeyM_missing_const`, `keyForM_none`, `keyForM_some_exists`,
+`keyForM_some_missing`.
 
-Not proved: that `Lung.Sign` passes these paths and formatted bytes to the filesystem and sets `0600` rights
+Not proved: that `Lung.Sign` passes `IO.getEnv`, `System.FilePath.pathExists`, `IO.FS.readFile`,
+`IO.FS.createDirAll`, `IO.getRandomBytes`, `IO.FS.writeFile`, and `0600` `IO.setAccessRights` to the OS
 (`scripts/test_journal_sig.sh` checks the binary at the process boundary). -/
 namespace LungSpec.SignRead
 
@@ -137,5 +145,122 @@ theorem hexOfBytes_length (bytes : List UInt8) : (hexOfBytes bytes).length = 2 *
 
 example : hexOfBytes [0, 10, 255] = "000aff" ∧ (hexOfBytes [0, 10, 255]).length = 6 := by
   decide
+
+/-- Resolve the ambient journal key path through an effectful environment-lookup port. -/
+def keyPathM {m : Type → Type} [Monad m] (getEnv : String → m (Option String)) : m System.FilePath := do
+  return keyPathOf (← getEnv "LUNG_HOME") (← getEnv "HOME")
+
+/-- Load the ambient signing key when it exists, or create it (32 random bytes, hex, restricted before writing). -/
+def loadKeyM {m : Type → Type} [Monad m]
+    (getEnv : String → m (Option String))
+    (pathExists : System.FilePath → m Bool)
+    (readFile : System.FilePath → m String)
+    (createDirAll : System.FilePath → m Unit)
+    (randomBytes : Nat → m (List UInt8))
+    (writeFile : System.FilePath → String → m Unit)
+    (restrictRights : System.FilePath → m Unit) : m String := do
+  let p ← keyPathM getEnv
+  if ← pathExists p then
+    return (← readFile p).trimAscii.toString
+  createDirAll (p.parent.getD ".")
+  let bytes ← randomBytes 32
+  let hex := hexOfBytes bytes
+  writeFile p ""
+  restrictRights p
+  writeFile p hex
+  pure hex
+
+/-- Resolve a run's verification key from `<home>/journal.key` when present, else fall back to `loadKey`. -/
+def keyForM {m : Type → Type} [Monad m]
+    (pathExists : System.FilePath → m Bool)
+    (readFile : System.FilePath → m String)
+    (loadKey : m String)
+    (home : Option String) : m String := do
+  if let some p := keyPathFor home then
+    if ← pathExists p then
+      return (← readFile p).trimAscii.toString
+  loadKey
+
+theorem keyPathM_const {m : Type → Type} [Monad m] [LawfulMonad m]
+    (lungHome homeEnv : Option String) :
+    keyPathM (m := m) (fun k => pure (if k == "LUNG_HOME" then lungHome else homeEnv)) =
+      pure (keyPathOf lungHome homeEnv) := by
+  simp [keyPathM]
+
+example :
+    keyPathM (m := Id) (fun k => pure (if k == "LUNG_HOME" then some "/l" else some "/h")) =
+      System.FilePath.mk "/l" / "journal.key" := rfl
+
+theorem loadKeyM_exists {m : Type → Type} [Monad m] [LawfulMonad m]
+    (getEnv : String → m (Option String))
+    (readFile : System.FilePath → m String)
+    (createDirAll : System.FilePath → m Unit)
+    (randomBytes : Nat → m (List UInt8))
+    (writeFile : System.FilePath → String → m Unit)
+    (restrictRights : System.FilePath → m Unit) :
+    loadKeyM getEnv (fun _ => pure true) readFile createDirAll randomBytes writeFile restrictRights =
+      (do
+        let p ← keyPathM getEnv
+        let s ← readFile p
+        pure s.trimAscii.toString) := by
+  simp [loadKeyM]
+
+theorem loadKeyM_exists_const {m : Type → Type} [Monad m] [LawfulMonad m]
+    (lungHome homeEnv : Option String) (raw : String)
+    (createDirAll : System.FilePath → m Unit)
+    (randomBytes : Nat → m (List UInt8))
+    (writeFile : System.FilePath → String → m Unit)
+    (restrictRights : System.FilePath → m Unit) :
+    loadKeyM (m := m) (fun k => pure (if k == "LUNG_HOME" then lungHome else homeEnv))
+      (fun _ => pure true) (fun _ => pure raw) createDirAll randomBytes writeFile restrictRights =
+      pure raw.trimAscii.toString := by
+  simp [loadKeyM, keyPathM]
+
+theorem loadKeyM_missing_const {m : Type → Type} [Monad m] [LawfulMonad m]
+    (lungHome homeEnv : Option String)
+    (readFile : System.FilePath → m String)
+    (bytes : List UInt8) :
+    loadKeyM (m := m) (fun k => pure (if k == "LUNG_HOME" then lungHome else homeEnv))
+      (fun _ => pure false) readFile (fun _ => pure ())
+      (fun _ => pure bytes) (fun _ _ => pure ()) (fun _ => pure ()) =
+      pure (hexOfBytes bytes) := by
+  simp [loadKeyM, keyPathM]
+
+example :
+    loadKeyM (m := Id) (fun _ => pure none) (fun _ => pure true) (fun _ => pure "abc")
+      (fun _ => pure ()) (fun _ => pure []) (fun _ _ => pure ()) (fun _ => pure ()) =
+      "abc".trimAscii.toString := by
+  simp [loadKeyM, keyPathM]
+  rfl
+
+example :
+    loadKeyM (m := Id) (fun _ => pure none) (fun _ => pure false) (fun _ => pure "")
+      (fun _ => pure ()) (fun _ => pure [0, 255]) (fun _ _ => pure ()) (fun _ => pure ()) = "00ff" := rfl
+
+theorem keyForM_none {m : Type → Type} [Monad m]
+    (pathExists : System.FilePath → m Bool)
+    (readFile : System.FilePath → m String)
+    (loadKey : m String) :
+    keyForM pathExists readFile loadKey none = loadKey := rfl
+
+theorem keyForM_some_exists {m : Type → Type} [Monad m] [LawfulMonad m]
+    (h : String) (readFile : System.FilePath → m String) (loadKey : m String) :
+    keyForM (fun _ => pure true) readFile loadKey (some h) =
+      (fun s => s.trimAscii.toString) <$> readFile (System.FilePath.mk h / keyFileName) := by
+  simp [keyForM, keyPathFor]
+
+theorem keyForM_some_missing {m : Type → Type} [Monad m] [LawfulMonad m]
+    (h : String) (readFile : System.FilePath → m String) (loadKey : m String) :
+    keyForM (fun _ => pure false) readFile loadKey (some h) = loadKey := by
+  simp [keyForM, keyPathFor]
+
+example :
+    keyForM (m := Id) (fun _ => pure true) (fun _ => pure "k1") (pure "k2") none = "k2" ∧
+    keyForM (m := Id) (fun _ => pure true) (fun _ => pure "k1") (pure "k2") (some "/h") =
+      "k1".trimAscii.toString ∧
+    keyForM (m := Id) (fun _ => pure false) (fun _ => pure "k1") (pure "k2") (some "/h") = "k2" := by
+  refine ⟨rfl, ?_, rfl⟩
+  simp [keyForM, keyPathFor]
+  rfl
 
 end LungSpec.SignRead
