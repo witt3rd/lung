@@ -359,4 +359,179 @@ example : commitAddArgs (some "/ex") = #["-c", "core.excludesFile=/ex", "add", "
 example : revParseHeadArgs = #["rev-parse", "HEAD"] := by decide
 example : commitArgs "t1" "subj" none = #["commit", "-q", "-m", commitMessage "t1" "subj" none] := rfl
 
+
+/-! ## Monadic orchestration over effect ports -/
+
+/-- Run a command via `runProc`; exit code, stdout and stderr, never an exception for a non-zero exit. -/
+def execM {m : Type → Type} [Functor m]
+    (runProc : IO.Process.SpawnArgs → m IO.Process.Output)
+    (cmd : String) (args : Array String) (cwd : Option String := none)
+    (env : Array (String × Option String) := #[]) : m (UInt32 × String × String) :=
+  (fun o => (o.exitCode, o.stdout, o.stderr)) <$> runProc { cmd, args, cwd, env }
+
+/-- Run `git` in `dir` via `runExec`: stdout on exit 0, else trimmed stderr. -/
+def gitM {m : Type → Type} [Functor m]
+    (runExec : String → Array String → Option String → Array (String × Option String) → m (UInt32 × String × String))
+    (dir : String) (args : Array String) (env : Array (String × Option String) := #[]) :
+    m (Except String String) :=
+  (fun (c, o, e) => gitResult c o e) <$> runExec "git" (inDir dir args) none env
+
+/-- Make the workspace over effect ports. `onMade` receives the `Workspace` before `git worktree add` runs so cleanup can run after a partial failure. -/
+def prepareM {m : Type → Type} [Monad m]
+    (pathExists : String → m Bool)
+    (createDirAll : String → m Unit)
+    (runGit : String → Array String → Array (String × Option String) → m (Except String String))
+    (runExec : String → Array String → Option String → Array (String × Option String) → m (UInt32 × String × String))
+    (sp : Spec) (onMade : Workspace → m Unit) : m (Except String Workspace) := do
+  match cloneCheck sp.repo (← pathExists sp.repo) with
+  | .error e => pure (.error e)
+  | .ok () =>
+    match baseOf sp.remote sp.baseBranch sp.repo (← runGit sp.repo (baseArgs sp.remote sp.baseBranch) #[]) with
+    | .error e => pure (.error e)
+    | .ok base =>
+      let ws := sp.workspace base
+      createDirAll ws.scratch
+      createDirAll sp.root
+      onMade ws
+      match madeOf (layout sp.root sp.keep sp.id) (← runGit sp.repo (worktreeAddArgs (layout sp.root sp.keep sp.id) base) #[]) with
+      | .error e => pure (.error e)
+      | .ok () =>
+        match prebuildCommand sp.prebuild with
+        | none => pure (.ok ws)
+        | some (c, rest) =>
+          let (code, out, err) ← runExec c rest (some ws.path) #[]
+          match prebuildResult code out err with
+          | .ok () => pure (.ok ws)
+          | .error e => pure (.error e)
+
+/-- Write `change.patch` using a throwaway index, falling back to `git diff` if plumbing fails, then remove the throwaway index. -/
+def keepPatchM {m : Type → Type} [Monad m]
+    (runGit : String → Array String → Array (String × Option String) → m (Except String String))
+    (writeFile : String → String → m Unit)
+    (removeFile : String → m Unit)
+    (ws : Workspace) : m Unit := do
+  let env := keepEnv ws.scratch
+  let r1 ← runGit ws.path (readTreeArgs ws.base) env
+  let r2 ← if r1.isOk then runGit ws.path addAllArgs env else pure r1
+  let r3 ← if r2.isOk then runGit ws.path (diffCachedArgs ws.base) env else pure r2
+  let patch ← match r3 with
+    | .ok p => pure (some p)
+    | .error _ => pure (patchFrom (← runGit ws.path (diffArgs ws.base) #[]))
+  if let some p := patch then writeFile (patchPath ws.scratch) p
+  removeFile (keepIndex ws.scratch)
+
+/-- Tear the workspace down over effect ports. Idempotent; `branchDeleteArgs` runs only when `branchGoes landed` is true. -/
+def cleanupM {m : Type → Type} [Monad m]
+    (pathExists : String → m Bool)
+    (keepPatch : Workspace → m Unit)
+    (runGit : String → Array String → Array (String × Option String) → m (Except String String))
+    (ws : Workspace) (landed : Bool) : m (List String) := do
+  let problems ← if ← pathExists ws.path then
+      keepPatch ws
+      let _ ← runGit ws.repo (removeArgs ws.path) #[]
+      pure (leftover ws.path (← pathExists ws.path))
+    else
+      pure []
+  if branchGoes landed then
+    let _ ← runGit ws.repo (branchDeleteArgs ws.branch) #[]
+  pure problems
+
+theorem execM_const {m : Type → Type} [Monad m] [LawfulMonad m]
+    (out : IO.Process.Output) (cmd : String) (args : Array String)
+    (cwd : Option String) (env : Array (String × Option String)) :
+    execM (m := m) (fun _ => pure out) cmd args cwd env = pure (out.exitCode, out.stdout, out.stderr) := by
+  simp [execM]
+
+theorem gitM_const {m : Type → Type} [Monad m] [LawfulMonad m]
+    (c : UInt32) (o e : String) (dir : String) (args : Array String)
+    (env : Array (String × Option String)) :
+    gitM (m := m) (fun _ _ _ _ => pure (c, o, e)) dir args env = pure (gitResult c o e) := by
+  simp [gitM]
+
+theorem prepareM_missing_clone {m : Type → Type} [Monad m] [LawfulMonad m]
+    (createDirAll : String → m Unit)
+    (runGit : String → Array String → Array (String × Option String) → m (Except String String))
+    (runExec : String → Array String → Option String → Array (String × Option String) → m (UInt32 × String × String))
+    (sp : Spec) (onMade : Workspace → m Unit) :
+    prepareM (m := m) (fun _ => pure false) createDirAll runGit runExec sp onMade =
+      pure (.error s!"the project's clone {sp.repo} does not exist") := by
+  simp [prepareM, cloneCheck]
+
+theorem prepareM_base_error {m : Type → Type} [Monad m] [LawfulMonad m]
+    (createDirAll : String → m Unit)
+    (runExec : String → Array String → Option String → Array (String × Option String) → m (UInt32 × String × String))
+    (sp : Spec) (onMade : Workspace → m Unit) (e : String) :
+    prepareM (m := m) (fun _ => pure true) createDirAll (fun _ _ _ => pure (.error e)) runExec sp onMade =
+      pure (.error s!"cannot find {sp.remote}/{sp.baseBranch} in {sp.repo}: {e}") := by
+  simp [prepareM, cloneCheck, baseOf]
+
+theorem prepareM_no_prebuild {m : Type → Type} [Monad m] [LawfulMonad m]
+    (createDirAll : String → m Unit)
+    (runExec : String → Array String → Option String → Array (String × Option String) → m (UInt32 × String × String))
+    (sp : Spec) (onMade : Workspace → m Unit) (base : String)
+    (hpre : prebuildCommand sp.prebuild = none) :
+    prepareM (m := m) (fun _ => pure true) createDirAll (fun _ _ _ => pure (.ok base)) runExec sp onMade =
+      (do
+        let ws := sp.workspace (trimmed base)
+        createDirAll ws.scratch
+        createDirAll sp.root
+        onMade ws
+        pure (.ok ws)) := by
+  simp [prepareM, cloneCheck, baseOf, madeOf, hpre]
+
+theorem keepPatchM_plumbing_ok {m : Type → Type} [Monad m] [LawfulMonad m]
+    (writeFile : String → String → m Unit) (removeFile : String → m Unit)
+    (ws : Workspace) (p : String) :
+    keepPatchM (m := m) (fun _ _ _ => pure (.ok p)) writeFile removeFile ws =
+      (do writeFile (patchPath ws.scratch) p; removeFile (keepIndex ws.scratch)) := by
+  simp [keepPatchM, Except.isOk, Except.toBool]
+
+theorem keepPatchM_fallback_error {m : Type → Type} [Monad m] [LawfulMonad m]
+    (writeFile : String → String → m Unit) (removeFile : String → m Unit)
+    (ws : Workspace) (e : String) :
+    keepPatchM (m := m) (fun _ _ _ => pure (.error e)) writeFile removeFile ws =
+      removeFile (keepIndex ws.scratch) := by
+  simp [keepPatchM, Except.isOk, Except.toBool, patchFrom]
+
+theorem cleanupM_absent {m : Type → Type} [Monad m] [LawfulMonad m]
+    (keepPatch : Workspace → m Unit)
+    (runGit : String → Array String → Array (String × Option String) → m (Except String String))
+    (ws : Workspace) :
+    cleanupM (m := m) (fun _ => pure false) keepPatch runGit ws false = pure [] := by
+  simp [cleanupM, branchGoes]
+
+theorem cleanupM_absent_landed {m : Type → Type} [Monad m] [LawfulMonad m]
+    (keepPatch : Workspace → m Unit)
+    (runGit : String → Array String → Array (String × Option String) → m (Except String String))
+    (ws : Workspace) :
+    cleanupM (m := m) (fun _ => pure false) keepPatch runGit ws true =
+      (do let _ ← runGit ws.repo (branchDeleteArgs ws.branch) #[]; pure []) := by
+  simp [cleanupM, branchGoes]
+
+theorem cleanupM_present_leftover {m : Type → Type} [Monad m] [LawfulMonad m]
+    (keepPatch : Workspace → m Unit)
+    (runGit : String → Array String → Array (String × Option String) → m (Except String String))
+    (ws : Workspace) :
+    cleanupM (m := m) (fun _ => pure true) keepPatch runGit ws false =
+      (do keepPatch ws; let _ ← runGit ws.repo (removeArgs ws.path) #[]; pure (leftover ws.path true)) := by
+  simp [cleanupM, branchGoes]
+
+/-- Non-vacuity: `execM`, `gitM`, `prepareM`, `keepPatchM`, and `cleanupM` execute as specified on `Id`. -/
+example : Id.run (execM (m := Id) (fun _ => pure { exitCode := 0, stdout := "ok", stderr := "" }) "echo" #["ok"]) = (0, "ok", "") := by
+  decide +kernel
+example : (match Id.run (gitM (m := Id) (fun _ _ _ _ => pure (0, "abc", "")) "/r" #["status"]) with
+    | .ok s => s == "abc"
+    | .error _ => false) = true := by
+  decide +kernel
+example : (match Id.run (prepareM (m := Id) (fun _ => pure false) (fun _ => pure ())
+      (fun _ _ _ => pure (.ok "")) (fun _ _ _ _ => pure (0, "", ""))
+      { repo := "/r", id := "t1", root := "/wt", keep := "/k" } (fun _ => pure ())) with
+    | .error e => e == "the project's clone /r does not exist"
+    | .ok _ => false) = true := by
+  decide +kernel
+example : Id.run (cleanupM (m := Id) (fun _ => pure false) (fun _ => pure ())
+      (fun _ _ _ => pure (.ok ""))
+      { repo := "/r", path := "/wt/t1", branch := "agent/t1", scratch := "/k/t1", base := "abc" } false) = [] := by
+  decide +kernel
+
 end LungSpec.OrchestrateWorkspacePlan
