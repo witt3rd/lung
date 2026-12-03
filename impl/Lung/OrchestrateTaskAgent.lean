@@ -18,7 +18,7 @@ open VbmOrchestrator Lung.OrchestrateAgent
 abbrev Spec := LungSpec.OrchestrateMainRead.AgentSpec
 
 def headOf (workdir : String) : IO (Option String) := do
-  match ← Lung.OrchestrateWorkspace.git workdir #["rev-parse", "HEAD"] with
+  match ← Lung.OrchestrateWorkspace.git workdir LungSpec.OrchestrateAgentRead.revParseHeadArgs with
   | .ok s => pure (some (Lung.OrchestrateWorkspace.trimmed s))
   | .error _ => pure none
 
@@ -28,12 +28,12 @@ def runPort (sp : Spec) (prev : IO.Ref Nat) (round : Nat) (mode : AgentMode) : I
   let feedback ← match LungSpec.OrchestrateAgentRead.feedbackOf sp.scratch round mode with
     | none => pure none
     | some (p, text) => do IO.FS.writeFile p text; pure (some p)
-  let asAgent : Lung.OrchestrateAgent.Spec :=
-    { launch := sp.command, bin := "", cwd := sp.cwd, env := sp.env, workdir := sp.workdir, journal := sp.journal, scratch := sp.scratch, prompt := sp.prompt,
-      session := sp.session, taskId := sp.taskId, subject := sp.prompt }
   let headBefore ← headOf sp.workdir
-  let code ← runProcess asAgent (LungSpec.OrchestrateAgentRead.taskArgsOf sp.taskId sp.prompt feedback) (LungSpec.OrchestrateAgentRead.outFile sp.scratch)
-  let e ← Lung.OrchestrateEnd.readEnd sp.journal sp.session (some s!"{sp.scratch}/home")
+  let child ← IO.Process.spawn { cmd := "sh", args := LungSpec.OrchestrateAgentRead.taskCommandArgs sp.command sp.taskId sp.prompt feedback, cwd := some sp.cwd, env := sp.env, stdout := .piped, stdin := .null }
+  let out ← IO.FS.Handle.mk (LungSpec.OrchestrateAgentRead.outFile sp.scratch) .append
+  pump (IO.FS.Stream.ofHandle child.stdout) out
+  let code ← child.wait
+  let e ← Lung.OrchestrateEnd.readEnd sp.journal sp.session (some (LungSpec.OrchestrateAgentRead.keyHomeOf sp.scratch))
   let before ← prev.get
   let (after, cost) := LungSpec.OrchestrateAgentRead.roundCost before e.spent
   prev.set after

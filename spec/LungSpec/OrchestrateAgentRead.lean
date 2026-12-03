@@ -45,6 +45,16 @@ def outFile (scratch : String) : String := s!"{scratch}/agent.out"
 /-- Where the feedback of a resume round is written. -/
 def feedbackPath (scratch : String) (round : Nat) : String := s!"{scratch}/feedback-{round}.txt"
 
+/-- Where the run's signing key home is kept inside the scratch directory. -/
+def keyHomeOf (scratch : String) : String := s!"{scratch}/home"
+
+/-- The git arguments that read the worktree's current `HEAD` commit. -/
+def revParseHeadArgs : Array String := #["rev-parse", "HEAD"]
+
+/-- Map a `scripts/task` run spec's fields into the arguments needed to launch the underlying agent command (`command`, `argv`). -/
+def taskCommandArgs (launch : Array String) (taskId prompt : String) (feedback : Option String) : Array String :=
+  command launch "" (taskArgsOf taskId prompt feedback)
+
 /-- Standing sandbox rule included in every repair-round preamble: `.git` is read-only inside the jail, and the lander handles rebasing. -/
 def readOnlyGitNote : String :=
   "IMPORTANT: `.git` is mounted read-only in this sandbox, and the lander handles rebasing. Never run `git fetch`, `git rebase`, `git commit`, or any git command that writes to `.git` (you may run read-only `git status` / `git diff` / `git log` / `git show` only). Edit the working-tree files and call `finish`; the harness commits and the lander rebases.\n\n"
@@ -204,6 +214,35 @@ theorem feedbackPath_eq (scratch : String) (round : Nat) : feedbackPath scratch 
   simp [feedbackPath, String.append_assoc]
   rfl
 
+/-- The signing key home is the evidence directory followed by `/home`, verbatim. -/
+theorem keyHomeOf_eq (scratch : String) : keyHomeOf scratch = scratch ++ "/home" := by
+  simp [keyHomeOf]
+  rfl
+
+/-- `revParseHeadArgs` asks `git` for `HEAD` with `rev-parse`. -/
+theorem revParseHeadArgs_eq : revParseHeadArgs = #["rev-parse", "HEAD"] := rfl
+
+/-- `taskCommandArgs` wraps the launcher prefix and `taskArgsOf` in the shell command, with no separate agent binary. -/
+theorem taskCommandArgs_eq (launch : Array String) (taskId prompt : String) (feedback : Option String) :
+    taskCommandArgs launch taskId prompt feedback =
+      #["-c", "exec \"$@\" 2>&1", "sh"] ++ launch ++ taskArgsOf taskId prompt feedback := by
+  simp [taskCommandArgs, command, argv]
+
+/-- `taskCommandArgs` carries the launcher prefix verbatim, first in the vector. -/
+theorem taskCommandArgs_launch (launch : Array String) (taskId prompt : String) (feedback : Option String) :
+    ∃ post, (taskCommandArgs launch taskId prompt feedback).toList = ["-c", "exec \"$@\" 2>&1", "sh"] ++ launch.toList ++ post :=
+  ⟨(taskArgsOf taskId prompt feedback).toList, by simp [taskCommandArgs_eq]⟩
+
+/-- A first `taskCommandArgs` carries the task id and prompt last in the command. -/
+theorem taskCommandArgs_first (launch : Array String) (taskId prompt : String) :
+    (taskCommandArgs launch taskId prompt none).toList = ["-c", "exec \"$@\" 2>&1", "sh"] ++ launch.toList ++ [taskId, prompt] := by
+  simp [taskCommandArgs_eq, taskArgsOf]
+
+/-- A resumed `taskCommandArgs` carries `--continue`, the task id, and the feedback file last in the command. -/
+theorem taskCommandArgs_resume (launch : Array String) (taskId prompt f : String) :
+    (taskCommandArgs launch taskId prompt (some f)).toList = ["-c", "exec \"$@\" 2>&1", "sh"] ++ launch.toList ++ ["--continue", taskId, f] := by
+  simp [taskCommandArgs_eq, taskArgsOf]
+
 /-- The running spend never falls and never loses what the journal reports. -/
 theorem roundCost_spent_ge (before spent : Nat) : before ≤ (roundCost before spent).1 ∧ spent ≤ (roundCost before spent).1 := by
   simp only [roundCost]; omega
@@ -281,6 +320,10 @@ example : argsOf "p" "j" none = #["p"] := rfl
 example : argsOf "p" "j" (some "/s/f") = #["--continue", "j", "--message-file", "/s/f"] := rfl
 example : taskArgsOf "t-1" "p" none = #["t-1", "p"] := rfl
 example : taskArgsOf "t-1" "p" (some "/s/f") = #["--continue", "t-1", "/s/f"] := rfl
+example : keyHomeOf "/s" = "/s/home" := rfl
+example : revParseHeadArgs = #["rev-parse", "HEAD"] := rfl
+example : taskCommandArgs #["scripts/task"] "t-1" "p" none = #["-c", "exec \"$@\" 2>&1", "sh", "scripts/task", "t-1", "p"] := by decide
+example : taskCommandArgs #["scripts/task"] "t-1" "p" (some "/s/f") = #["-c", "exec \"$@\" 2>&1", "sh", "scripts/task", "--continue", "t-1", "/s/f"] := by decide
 example : taskOutcome 137 none = LungSpec.AgentEnd.noEnd 137 := rfl
 example : taskOutcome 0 (some (.done [])) = .done [] := rfl
 example : taskFinished 0 (some (.done [])) .first (some "a") (some "b") 5 = .agentFinished (.done []) (some "b") 5 := rfl
