@@ -196,7 +196,9 @@
           </section>
         {/if}
 
-        {@const promptBody = taskPromptBody(itemDetail.item.prompt ?? itemDetail.item.intent, itemDetail.item.title) || fullTaskTitle(itemDetail.item.title)}
+        {@const headingText = fullTaskTitle(itemDetail.item.title) || itemDetail.item.slug}
+        {@const rawBrief = taskPromptBody(itemDetail.item.prompt ?? itemDetail.item.intent, itemDetail.item.title)}
+        {@const promptBody = rawBrief && rawBrief.trim() !== headingText.trim() ? rawBrief : ""}
         {#if promptBody}
           <section class="drawer-section">
             <details class="brief-details" open>
