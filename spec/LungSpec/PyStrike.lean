@@ -4,6 +4,8 @@ import LungSpec.Outcome
 import LungSpec.ProcProgress
 import LungSpec.JudgeRead
 import LungSpec.JudgeSteps
+import LungSpec.Jail
+import LungSpec.JailPort
 /-! # One strike of the Python executor: what is sent, what came back and what becomes of the guest, as functions (glue D2b)
 
 `Python.Sandbox.strike` sent a request line to a guest process inside the jail, waited for its answer up to a wall-clock limit and decided, for each way it could end,
@@ -821,5 +823,236 @@ theorem readProcSnapM_missing_root {m : Type → Type} [Monad m] [LawfulMonad m]
   (fun pid => if pid == 10 then ["10"] else [])
   (fun pid _ => if pid == 10 then some "20\n" else none)
   10) == { cpuMs := some 70, bytes := some 500, descendants := some 1, rssKb := some 768 }
+
+/-! ### Jail policy, spawn, close, and verdict-settlement orchestration (`Lung.Py`) -/
+
+/-- Environment entry for the window-derived excerpt budget (`LUNG_EXCERPT_BYTES`), if set. -/
+def excerptEnv (excerptBytes : Option Nat) : List (String × Option String) :=
+  match excerptBytes with
+  | some n => [("LUNG_EXCERPT_BYTES", some (toString n))]
+  | none => []
+
+/-- `bwrap --setenv` arguments for the window-derived excerpt budget (`LUNG_EXCERPT_BYTES`), if set. -/
+def excerptArgs (excerptBytes : Option Nat) : List String :=
+  match excerptBytes with
+  | some n => ["--setenv", "LUNG_EXCERPT_BYTES", toString n]
+  | none => []
+
+/-- Full `bwrap` argv for spawning the Python guest script under `pol`, `home`, optional `excerptBytes`, and `script`. -/
+def bwrapSpawnArgs (pol : LungSpec.Jail.Policy) (home : String) (excerptBytes : Option Nat) (script : String) : List String :=
+  LungSpec.Jail.argv pol home ++ excerptArgs excerptBytes ++ ["--", LungSpec.Jail.guestCmd, script]
+
+/-- Environment overrides for spawning the Python guest directly inside an ephemeral cloud microVM. -/
+def directGuestEnv (pol : LungSpec.Jail.Policy) (excerptBytes : Option Nat) : List (String × Option String) :=
+  LungSpec.JailPort.guestEnvList pol.store pol.agentsSeen pol.pathExtra (LungSpec.Jail.pathValue pol) ++ excerptEnv excerptBytes
+
+theorem excerptEnv_none : excerptEnv none = [] := rfl
+
+theorem excerptEnv_some (n : Nat) : excerptEnv (some n) = [("LUNG_EXCERPT_BYTES", some (toString n))] := rfl
+
+theorem excerptArgs_none : excerptArgs none = [] := rfl
+
+theorem excerptArgs_some (n : Nat) : excerptArgs (some n) = ["--setenv", "LUNG_EXCERPT_BYTES", toString n] := rfl
+
+theorem bwrapSpawnArgs_none (pol : LungSpec.Jail.Policy) (home script : String) :
+    bwrapSpawnArgs pol home none script = LungSpec.Jail.invocation pol home script := by
+  simp [bwrapSpawnArgs, excerptArgs, LungSpec.Jail.invocation]
+
+/-- Resolve the repository common `.git` directory of a linked worktree over effect ports (`pathExists`, `isDir`, `readFile`).
+Returns `none` when `.git` is absent, is a directory (plain clone), or does not start with `gitdir: `. -/
+def gitCommonDirM {m : Type → Type} [Monad m]
+    (pathExists : String → m Bool)
+    (isDir : String → m Bool)
+    (readFile : String → m String)
+    (dotGitPath : String) : m (Option String) := do
+  let present ← pathExists dotGitPath
+  let dir ← if present then isDir dotGitPath else pure false
+  let text ← if present && !dir then readFile dotGitPath else pure ""
+  pure (commonDir present dir text)
+
+theorem gitCommonDirM_absent {m : Type → Type} [Monad m] [LawfulMonad m]
+    (isDir : String → m Bool) (readFile : String → m String) (dotGitPath : String) :
+    gitCommonDirM (fun _ => pure false) isDir readFile dotGitPath = pure none := by
+  simp [gitCommonDirM, commonDir_absent]
+
+theorem gitCommonDirM_plain {m : Type → Type} [Monad m] [LawfulMonad m]
+    (readFile : String → m String) (dotGitPath : String) :
+    gitCommonDirM (fun _ => pure true) (fun _ => pure true) readFile dotGitPath = pure none := by
+  simp [gitCommonDirM, commonDir_plain]
+
+theorem gitCommonDirM_file {m : Type → Type} [Monad m] [LawfulMonad m]
+    (dotGitPath text : String) :
+    gitCommonDirM (m := m) (fun _ => pure true) (fun _ => pure false) (fun _ => pure text) dotGitPath =
+      pure (commonDir true false text) := by
+  simp [gitCommonDirM]
+
+/-- Build the spawn `Jail.Policy` by attaching any linked-worktree repository (`resolveGitCommonDir`) and filtering `protect` to paths that exist. -/
+def jailPolicyM {m : Type → Type} [Monad m]
+    (resolveGitCommonDir : String → m (Option String))
+    (pathExists : String → m Bool)
+    (base : LungSpec.Jail.Policy) : m LungSpec.Jail.Policy := do
+  let common ← resolveGitCommonDir base.workdir
+  let p := LungSpec.Jail.withGit base common
+  let existing ← p.protect.filterM pathExists
+  pure { p with protect := existing }
+
+private theorem filterAuxM_pure_true {m : Type → Type} [Monad m] [LawfulMonad m] {α : Type}
+    (xs acc : List α) :
+    List.filterAuxM (m := m) (fun _ => pure true) xs acc = pure (xs.reverse ++ acc) := by
+  induction xs generalizing acc with
+  | nil => simp [List.filterAuxM]
+  | cons x xs ih => simp [List.filterAuxM, ih]
+
+private theorem filterAuxM_pure_false {m : Type → Type} [Monad m] [LawfulMonad m] {α : Type}
+    (xs acc : List α) :
+    List.filterAuxM (m := m) (fun _ => pure false) xs acc = pure acc := by
+  induction xs generalizing acc with
+  | nil => simp [List.filterAuxM]
+  | cons x xs ih => simp [List.filterAuxM, ih]
+
+private theorem filterM_pure_true {m : Type → Type} [Monad m] [LawfulMonad m] {α : Type}
+    (xs : List α) : List.filterM (m := m) (fun _ => pure true) xs = pure xs := by
+  simp [List.filterM, filterAuxM_pure_true]
+
+private theorem filterM_pure_false {m : Type → Type} [Monad m] [LawfulMonad m] {α : Type}
+    (xs : List α) : List.filterM (m := m) (fun _ => pure false) xs = pure [] := by
+  simp [List.filterM, filterAuxM_pure_false]
+
+theorem jailPolicyM_all_exist {m : Type → Type} [Monad m] [LawfulMonad m]
+    (common : Option String) (base : LungSpec.Jail.Policy) :
+    jailPolicyM (m := m) (fun _ => pure common) (fun _ => pure true) base =
+      pure (LungSpec.Jail.withGit base common) := by
+  simp [jailPolicyM, filterM_pure_true]
+
+theorem jailPolicyM_none_exist {m : Type → Type} [Monad m] [LawfulMonad m]
+    (common : Option String) (base : LungSpec.Jail.Policy) :
+    jailPolicyM (m := m) (fun _ => pure common) (fun _ => pure false) base =
+      pure { LungSpec.Jail.withGit base common with protect := [] } := by
+  simp [jailPolicyM, filterM_pure_false]
+
+/-- Spawn (or restart) the Python guest over effect ports, choosing direct cloud microVM execution or host `bwrap` via `prepareGuestSpawn`. -/
+def spawnM {m : Type → Type} [Monad m] {Child : Type}
+    (writeGuestScript : String → m Unit)
+    (cloudConfigFromEnv : m (Option LungSpec.JailPort.JailConfig))
+    (prepareGuestSpawn : LungSpec.JailPort.JailConfig → String → List String → String → m Bool)
+    (getHome : m String)
+    (resolveJailPolicy : LungSpec.Jail.Policy → m LungSpec.Jail.Policy)
+    (spawnDirect : String → List String → String → List (String × Option String) → m Child)
+    (spawnBwrap : List String → m Child)
+    (setChild : Child → m Unit)
+    (pol : LungSpec.Jail.Policy)
+    (jailCfg : Option LungSpec.JailPort.JailConfig)
+    (excerptBytes : Option Nat)
+    (script : String) : m Child := do
+  writeGuestScript script
+  let cfgOpt ← match jailCfg with
+    | some j => pure (some j)
+    | none => cloudConfigFromEnv
+  let direct ← match cfgOpt with
+    | some j => prepareGuestSpawn j LungSpec.Jail.guestCmd [script] pol.workdir
+    | none => pure false
+  let c ← if direct then
+    spawnDirect LungSpec.Jail.guestCmd [script] pol.workdir (directGuestEnv pol excerptBytes)
+  else
+    let home ← getHome
+    let jailPol ← resolveJailPolicy pol
+    spawnBwrap (bwrapSpawnArgs jailPol home excerptBytes script)
+  setChild c
+  pure c
+
+theorem spawnM_no_jail {m : Type → Type} [Monad m] [LawfulMonad m] {Child : Type}
+    (writeGuestScript : String → m Unit)
+    (prepareGuestSpawn : LungSpec.JailPort.JailConfig → String → List String → String → m Bool)
+    (home : String) (jailPol : LungSpec.Jail.Policy)
+    (spawnDirect : String → List String → String → List (String × Option String) → m Child)
+    (spawnBwrap : List String → m Child)
+    (setChild : Child → m Unit)
+    (pol : LungSpec.Jail.Policy) (excerptBytes : Option Nat) (script : String) :
+    spawnM writeGuestScript (pure none) prepareGuestSpawn (pure home) (fun _ => pure jailPol)
+      spawnDirect spawnBwrap setChild pol none excerptBytes script =
+      (do
+        writeGuestScript script
+        let c ← spawnBwrap (bwrapSpawnArgs jailPol home excerptBytes script)
+        setChild c
+        pure c) := by
+  simp [spawnM]
+
+theorem spawnM_direct {m : Type → Type} [Monad m] [LawfulMonad m] {Child : Type}
+    (writeGuestScript : String → m Unit)
+    (cloudConfigFromEnv : m (Option LungSpec.JailPort.JailConfig))
+    (j : LungSpec.JailPort.JailConfig)
+    (getHome : m String)
+    (resolveJailPolicy : LungSpec.Jail.Policy → m LungSpec.Jail.Policy)
+    (spawnDirect : String → List String → String → List (String × Option String) → m Child)
+    (spawnBwrap : List String → m Child)
+    (setChild : Child → m Unit)
+    (pol : LungSpec.Jail.Policy) (excerptBytes : Option Nat) (script : String) :
+    spawnM writeGuestScript cloudConfigFromEnv (fun _ _ _ _ => pure true) getHome resolveJailPolicy
+      spawnDirect spawnBwrap setChild pol (some j) excerptBytes script =
+      (do
+        writeGuestScript script
+        let c ← spawnDirect LungSpec.Jail.guestCmd [script] pol.workdir (directGuestEnv pol excerptBytes)
+        setChild c
+        pure c) := by
+  simp [spawnM]
+
+/-- Close the current guest process if one is running: kill, wait, and clear the child handle. -/
+def closeM {m : Type → Type} [Monad m] {Child : Type}
+    (getChild : m (Option Child))
+    (killAndWait : Child → m Unit)
+    (clearChild : m Unit) : m Unit := do
+  if let some c := ← getChild then
+    killAndWait c
+    clearChild
+
+theorem closeM_none {m : Type → Type} [Monad m] [LawfulMonad m] {Child : Type}
+    (killAndWait : Child → m Unit) (clearChild : m Unit) :
+    closeM (pure (none : Option Child)) killAndWait clearChild = pure () := by
+  simp [closeM]
+
+theorem closeM_some {m : Type → Type} [Monad m] [LawfulMonad m] {Child : Type}
+    (c : Child) (killAndWait : Child → m Unit) (clearChild : m Unit) :
+    closeM (pure (some c)) killAndWait clearChild = (do killAndWait c; clearChild) := by
+  simp [closeM]
+
+/-- Apply a `Verdict` to the guest (kill/close if `v.kill` is set, else forget if `v.forget` is set) and return `v.reply`. -/
+def settleM {m : Type → Type} [Monad m]
+    (close : m Unit)
+    (clearChild : m Unit)
+    (v : Verdict) : m Reply := do
+  if let some _ := v.kill then close
+  else if let some _ := v.forget then clearChild
+  pure v.reply
+
+theorem settleM_late {m : Type → Type} [Monad m] [LawfulMonad m]
+    (close clearChild : m Unit) (t : Nat) :
+    settleM close clearChild (late t) = (do close; pure (late t).reply) := by
+  simp [settleM, late]
+
+theorem settleM_unsent {m : Type → Type} [Monad m] [LawfulMonad m]
+    (close clearChild : m Unit) :
+    settleM close clearChild unsent = (do clearChild; pure unsent.reply) := by
+  simp [settleM, unsent]
+
+theorem settleM_answer_keeps {m : Type → Type} [Monad m] [LawfulMonad m]
+    (close clearChild : m Unit) (line : String) (hl : line.isEmpty = false) :
+    settleM close clearChild (answer line) = pure (answer line).reply := by
+  have hk := answer_keeps line hl
+  simp [settleM, hk.1, hk.2]
+
+/- Non-vacuity witnesses for `excerptEnv`, `excerptArgs`, `gitCommonDirM`, `jailPolicyM`, `spawnM`, `closeM`, and `settleM`: -/
+#guard excerptEnv none == []
+#guard excerptEnv (some 4096) == [("LUNG_EXCERPT_BYTES", some "4096")]
+#guard excerptArgs none == []
+#guard excerptArgs (some 4096) == ["--setenv", "LUNG_EXCERPT_BYTES", "4096"]
+#guard Id.run (gitCommonDirM (m := Id) (fun _ => false) (fun _ => true) (fun _ => "gitdir: /repo/.git/worktrees/w") "/w/.git") == none
+#guard Id.run (gitCommonDirM (m := Id) (fun _ => true) (fun _ => false) (fun _ => "gitdir: /repo/.git/worktrees/w") "/w/.git") == some "/repo/.git"
+#guard (Id.run (jailPolicyM (m := Id) (fun _ => some "/repo") (fun p => p == "/w/.git")
+  { store := "/s", workdir := "/w", protect := ["/missing"] })).protect == ["/w/.git"]
+#guard Id.run (spawnM (m := Id) (fun _ => ()) none (fun _ _ _ _ => false) "/home/u" (fun p => p)
+  (fun _ _ _ _ => "direct") (fun args => if args.contains "--setenv" then "bwrap-env" else "bwrap")
+  (fun _ => ()) { store := "/s", workdir := "/w" } none (some 2048) "/s/guest.py") == "bwrap-env"
+#guard Id.run (closeM (m := Id) (pure (none : Option Nat)) (fun _ => ()) ()) == ()
+#guard (Id.run (settleM (m := Id) () () (late 5000))).ok == false
 
 end LungSpec.PyStrike

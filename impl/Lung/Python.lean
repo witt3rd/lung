@@ -66,70 +66,55 @@ def Sandbox.new (cfg : Config) : IO Sandbox := do
   IO.FS.createDirAll cfg.workdir
   pure { cfg, child := ← IO.mkRef none, n := ← IO.mkRef 0, samples := ← IO.mkRef [] }
 
-/-- The repository a linked worktree belongs to (none for a plain clone, whose `.git` is protected as it is; `LungSpec.PyStrike.commonDir`): its `.git` file says `gitdir: <repo>/.git/worktrees/<name>`.
-Read-only inside the jail (after the workdir bind), so `git diff`, `git log` and `git status` work while nothing can be committed or changed from within. -/
+/-- The repository a linked worktree belongs to (none for a plain clone, whose `.git` is protected as it is; `LungSpec.PyStrike.gitCommonDirM`). -/
 def gitCommonDir (workdir : System.FilePath) : IO (Option System.FilePath) := do
-  let g := workdir / ".git"
-  let present ← g.pathExists
-  let isDir ← if present then g.isDir else pure false
-  let text ← if present && !isDir then IO.FS.readFile g else pure ""
-  pure ((LungSpec.PyStrike.commonDir present isDir text).map System.FilePath.mk)
+  let res ← LungSpec.PyStrike.gitCommonDirM
+    (pathExists := fun p => (System.FilePath.mk p).pathExists)
+    (isDir := fun p => (System.FilePath.mk p).isDir)
+    (readFile := fun p => IO.FS.readFile (System.FilePath.mk p))
+    (workdir / ".git").toString
+  pure (res.map System.FilePath.mk)
 
-/-- The jail policy of a spawn: the protected paths (the configured ones, the workdir's `.git`, the repository a linked worktree points at) that exist.
-Plumbing: which paths, and that they are read-only AFTER the workdir bind, is the spec's (`withGit`, `protect_after_workdir`). -/
-def Sandbox.jailPolicy (cfg : Config) : IO LungSpec.Jail.Policy := do
-  let p := LungSpec.Jail.withGit cfg.policy ((← gitCommonDir cfg.workdir).map (·.toString))
-  pure { p with protect := ← p.protect.filterM fun q => (System.FilePath.mk q).pathExists }
+/-- The jail policy of a spawn (`LungSpec.PyStrike.jailPolicyM`). -/
+def Sandbox.jailPolicy (cfg : Config) : IO LungSpec.Jail.Policy :=
+  LungSpec.PyStrike.jailPolicyM
+    (resolveGitCommonDir := fun w => do pure ((← gitCommonDir (System.FilePath.mk w)).map (·.toString)))
+    (pathExists := fun q => (System.FilePath.mk q).pathExists)
+    cfg.policy
 
-/-- Start (or restart) the guest. The guest source is written into the state dir.
-When `JailConfig` selects an ephemeral cloud microVM without nested `bwrap`, `Lung.JailPort`
-validates the microVM invariants fail-closed and runs `guest.py` directly inside the microVM boundary. -/
-def Sandbox.spawn (sb : Sandbox) : IO Child := do
-  let script := sb.cfg.store / "guest.py"
-  IO.FS.writeFile script guestSource
-  let cfgOpt ← match sb.cfg.jail with
-    | some j => pure (some j)
-    | none => Lung.JailPort.cloudConfigFromEnv
-  let direct ← match cfgOpt with
-    | some j =>
-      Lung.JailPort.prepareGuestSpawn j LungSpec.Jail.guestCmd [script.toString] sb.cfg.workdir.toString
-    | none => pure false
-  let excerptEnv : List (String × Option String) :=
-    match sb.cfg.excerptBytes with
-    | some n => [("LUNG_EXCERPT_BYTES", some (toString n))]
-    | none => []
-  let excerptArgs : List String :=
-    match sb.cfg.excerptBytes with
-    | some n => ["--setenv", "LUNG_EXCERPT_BYTES", toString n]
-    | none => []
-  let c ← if direct then
-    IO.Process.spawn
-      { cmd := LungSpec.Jail.guestCmd
-      , args := #[script.toString]
-      , cwd := some sb.cfg.workdir
-      , env := Lung.JailPort.guestEnv sb.cfg.policy ++ excerptEnv.toArray
-      , stdin := .piped
-      , stdout := .piped
-      , stderr := .null }
-  else
-    let home := (← IO.getEnv "HOME").getD ""
-    let pol ← Sandbox.jailPolicy sb.cfg
-    let args := (LungSpec.Jail.argv pol home ++ excerptArgs ++ ["--", LungSpec.Jail.guestCmd, script.toString]).toArray
-    IO.Process.spawn { cmd := "bwrap", args, stdin := .piped, stdout := .piped, stderr := .null }
-  sb.child.set (some c)
-  pure c
+/-- Start (or restart) the guest (`LungSpec.PyStrike.spawnM`). -/
+def Sandbox.spawn (sb : Sandbox) : IO Child :=
+  LungSpec.PyStrike.spawnM
+    (writeGuestScript := fun p => IO.FS.writeFile (System.FilePath.mk p) guestSource)
+    (cloudConfigFromEnv := Lung.JailPort.cloudConfigFromEnv)
+    (prepareGuestSpawn := Lung.JailPort.prepareGuestSpawn)
+    (getHome := do pure ((← IO.getEnv "HOME").getD ""))
+    (resolveJailPolicy := fun _ => Sandbox.jailPolicy sb.cfg)
+    (spawnDirect := fun cmd args cwd env =>
+      IO.Process.spawn { cmd, args := args.toArray, cwd := some (System.FilePath.mk cwd), env := env.toArray, stdin := .piped, stdout := .piped, stderr := .null })
+    (spawnBwrap := fun args =>
+      IO.Process.spawn { cmd := "bwrap", args := args.toArray, stdin := .piped, stdout := .piped, stderr := .null })
+    (setChild := fun c => sb.child.set (some c))
+    sb.cfg.policy
+    sb.cfg.jail
+    sb.cfg.excerptBytes
+    (sb.cfg.store / "guest.py").toString
 
-def Sandbox.close (sb : Sandbox) : IO Unit := do
-  if let some c := ← sb.child.get then
-    try c.kill catch _ => pure ()
-    try discard c.wait catch _ => pure ()
-    sb.child.set none
+/-- Close the current guest process if one is running (`LungSpec.PyStrike.closeM`). -/
+def Sandbox.close (sb : Sandbox) : IO Unit :=
+  LungSpec.PyStrike.closeM
+    (getChild := sb.child.get)
+    (killAndWait := fun c => do
+      try c.kill catch _ => pure ()
+      try discard c.wait catch _ => pure ())
+    (clearChild := sb.child.set none)
 
-/-- Do what a verdict says to the guest (forget it, or kill it) and hand back its reply (`LungSpec.PyStrike.Verdict`). -/
-def Sandbox.settle (sb : Sandbox) (v : LungSpec.PyStrike.Verdict) : IO Reply := do
-  if let some _ := v.kill then sb.close
-  else if let some _ := v.forget then sb.child.set none
-  pure v.reply
+/-- Do what a verdict says to the guest (`LungSpec.PyStrike.settleM`). -/
+def Sandbox.settle (sb : Sandbox) (v : LungSpec.PyStrike.Verdict) : IO Reply :=
+  LungSpec.PyStrike.settleM
+    (close := sb.close)
+    (clearChild := sb.child.set none)
+    v
 
 /-! ### `/proc` process-tree observation for `LungSpec.ProcProgress` (`LungSpec.PyStrike` parsers + thin `IO.FS` readers) -/
 
