@@ -21,9 +21,13 @@ def onlyIf {α : Type} (flag : Bool) (act : IO α) (dflt : α) : IO α := if fla
 
 /-- The verifier handler: ask the port whether this finish may stand; a refusal's feedback is stored for the agent to read. What a verdict says, stores and
 becomes as an event is `LungSpec.InterpPlan.gatePlan` and `gateDone`; orchestration lives in `LungSpec.InterpStep.runGateM`. -/
-def runGate (e : Env) (reply : Payload) : IO SEvent :=
+def runGate (e : Env) (reply : Payload) : IO SEvent := do
+  let watched := LungSpec.ProcProgress.enabledOf (← IO.getEnv "LUNG_PROC_PROGRESS")
   let strike (cmd : String) : IO (Bool × String) :=
-    LungSpec.InterpStep.strikeM e.sandbox (fun sb c => do let r ← sb.strike c; pure (r.ok, r.render)) cmd
+    if watched then
+      LungSpec.InterpStep.strikeWatchedM e.sandbox (fun sb c => do let r ← sb.strike c; pure (r.ok, r.render)) cmd
+    else
+      LungSpec.InterpStep.strikeM e.sandbox (fun sb c => do let r ← sb.strike c; pure (r.ok, r.render)) cmd
   let check (g : Lung.Verifier.Cfg) (text : String) : IO (Option String) :=
     let changed : IO Bool := do
       let o ← IO.Process.output { cmd := "git", args := #["-C", g.workdir, "status", "--porcelain"] }
