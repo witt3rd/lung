@@ -197,7 +197,7 @@
       if (!seen.has(ev.seq)) {
         seen.add(ev.seq);
         merged.push(ev);
-        if (ev.kind === "user" && pendingUserText !== null && (ev.text ?? "").trim() === pendingUserText) {
+        if (ev.kind === "user" && pendingUserText !== null) {
           pendingUserText = null;
         }
       }

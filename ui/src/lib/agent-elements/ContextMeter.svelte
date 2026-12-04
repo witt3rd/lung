@@ -77,7 +77,7 @@
     display: flex;
     flex-wrap: wrap;
     align-items: center;
-    gap: 12px 16px;
+    gap: 8px 16px;
     padding: 8px 12px;
     background: var(--ui-surface-muted, var(--lung-surface-muted));
     border: 1px solid var(--ui-border, var(--lung-border));
@@ -88,6 +88,8 @@
     display: inline-flex;
     align-items: baseline;
     gap: 6px;
+    white-space: nowrap;
+    flex-shrink: 0;
   }
   .ae-meter-label {
     color: var(--ui-text-muted, var(--lung-text-muted));
