@@ -1,0 +1,56 @@
+{
+  "initiative_id": "80545718-f1b2-4bf6-896b-d3502635ccf6",
+  "initiative_slug": "I-11",
+  "assessment": {
+    "current_state": "Since plan-I-11-9.json, three more I-11 items landed on main: i11-guest-excerpt-env (cb5ca06, slice 11 D12: window-derived LUNG_EXCERPT_BYTES in Python.lean/guest.py), i11-wire-heartbeat-progress (3cf5215, slice 10 C12: HeartbeatProgress wired into Instances.lean, stallAfter 600 s deleted), and i11-retry-pace-agent-restatement (db8862a, slice 8b C10: attempts <= maxAttempts restated as pacing index bounds in Agent.lean). Earlier landings cover slices 1, 2 (OrchWait), 3 (WorkProfile), 4 partial (substrate timeout_ms=0 refusal + CallProgress OnlyConnectionFailuresEnd), 5 unwired (ProcProgress), 6 unwired (AgentProgress), 8a unwired (RetryPace), 9 (CallGuard/Turn repeated), 11-D8 (JudgeShadow), 11-D10 unwired (FollowSpill), 11-D17 (telemetry.sink.max_attempts), 12 unwired (OneMoney), and 13 unwired (CauseChange). Remaining on main: slice 7 (unwired GateProgress does not exist yet), slice 4 substrate live byte/connection progress counter, slice 11-D11 (windowFallback 128000 still in Policy.lean/RunLimits.lean), and slice 5/6/7/8c/11-D10/12/13 wiring.",
+    "rationale": "Per AGENTS.md (spec-first, branch-by-abstraction with no feature flags per decision 0081, no arbitrary caps per docs/limits.md) and docs/studies/caps-audit/slices.md, wave 10 advances the remaining offline-verifiable, file-disjoint I-11 slices without colliding with active waves in I-03 (Copilot/HostRollPort/Interp/OrchestrateMain/Spend/Vars), I-04 (SchemaCompat), I-06 (IdentityDb/HoldsRunsDb), I-07 (Steward/StewardRun), I-08 (IncidentDb/TriageWake), I-09 (ImpactDb/Doctor), I-10 (Cli/CoreMain/Roles/Env/Llm/CheckRunner/WorkEnv), I-12 (Memory*), I-13 (DispatchTick/WorkMain/WorkLaunch/WorkSteps), I-14 (gateway/ui), I-15 (Onboard/StatePortDb/CloudProbe), I-20 (JudgeReportMain/CallProgressReport), or I-21 (ServeMain/PoolQueue): (1) i11-gate-progress-spec (slice 7, C9): land unwired spec/LungSpec/GateProgress.lean defining the orchestrator's converging question over typed per-round failing check IDs and diff size, failing toward waiting on unavailable/band and only stopping on confidently low; (2) i11-substrate-progress-probe (slice 4, C1): expose live bytes_received, connected, status, and last_event_ms from substrate/http.c via a Lung.HttpProgress handle in impl/Lung/Http.lean and verify it in impl/Lung/SubstrateCheck.lean without changing existing httpPost/httpRequest signatures (keeping Llm.lean untouched until I-10 lands); (3) i11-proc-progress-python (slice 5, C5): wire LungSpec.ProcProgress /proc observations and doubling-cadence progress check into the Python strike driver (impl/Lung/Python.lean) behind the default-off proc_progress switch while preserving timeoutMs when off, verified offline in impl/Lung/PythonCheck.lean; and (4) i11-delete-window-fallback (slice 11, D11): delete Policy.windowFallback (128000), ctxBudgetDefault, and excerptBytesDefault from Policy.lean and RunLimits.lean so an unknown window is a typed usage error naming LUNG_WINDOW, updating Ledger.lean, Limits.lean, scripts/test_limits.sh, and scripts/golden/cli.txt.",
+    "priorities": "P0: (1) i11-gate-progress-spec (unwired LungSpec.GateProgress for slice 7 C9, builds on landed OrchWait); (2) i11-substrate-progress-probe (slice 4 C1: expose live byte/connection/status progress counter in substrate/http.c + Http.lean + SubstrateCheck.lean); (3) i11-proc-progress-python (slice 5 C5: wire ProcProgress /proc observation into Python.lean + PythonCheck.lean behind default-off proc_progress). P1: (4) i11-delete-window-fallback (slice 11 D11: delete windowFallback 128000 in Policy.lean + RunLimits.lean + Limits.lean + test_limits.sh + golden/cli.txt).",
+    "risks": "Worker sandboxes are offline and cannot connect to Postgres, ClickHouse, or live OpenRouter decision endpoints. Keeping GateProgress as an unwired spec/LungSpec/*.lean module (0 sorry, LeanJson.Compat only, non-vacuity witnesses for every conditional theorem) avoids touching lakefile.lean or .land/areas.json. i11-substrate-progress-probe must keep existing Lung.httpPost/httpRequest signatures intact (adding a separate watched/progress variant or handle) so impl/Lung/Llm.lean is not touched while I-10 holds it. i11-delete-window-fallback touches spec/LungSpec/RunLimits.lean, impl/Lung/Limits.lean, and scripts/golden/cli.txt, which are also listed by I-10's tail item i10-rf-c1g-cache-route-data (currently gated behind c1d -> c1e -> c1f); scripts/land-direct rebases cleanly if one lands first, and updating scripts/golden/cli.txt alongside scripts/test_limits.sh prevents cli_golden.sh regressions. Remaining wiring (AgentProgress -> WorkMain, GateProgress -> OrchestrateMain, RetryPace -> Llm/Agent, CallProgress -> Llm, FollowSpill -> Agent/Env/RunLimits, OneMoney -> Agent/CoreMain, CauseChange -> PoolQueue/Steward) stays queued behind I-03, I-10, I-13, and I-21."
+  },
+  "items": [
+    {
+      "slug": "i11-gate-progress-spec",
+      "title": "Caps audit (I-11 slice 7): add unwired LungSpec.GateProgress spec for typed per-round failing check IDs and fail-toward-waiting converging table",
+      "files": [
+        "spec/LungSpec/GateProgress.lean"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i11-substrate-progress-probe",
+      "title": "Caps audit (I-11 slice 4 C1): expose live bytes_received, connected, status, and last_event_ms in substrate/http.c and Http.lean, verified in SubstrateCheck",
+      "files": [
+        "substrate/http.c",
+        "impl/Lung/Http.lean",
+        "impl/Lung/SubstrateCheck.lean"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i11-proc-progress-python",
+      "title": "Caps audit (I-11 slice 5 C5): wire LungSpec.ProcProgress /proc observation into Python.lean strike watcher behind default-off proc_progress and verify in PythonCheck",
+      "files": [
+        "impl/Lung/Python.lean",
+        "impl/Lung/PythonCheck.lean"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i11-delete-window-fallback",
+      "title": "Caps audit (I-11 slice 11 D11): delete Policy.windowFallback (128000), ctxBudgetDefault, and excerptBytesDefault so unknown window is a typed refusal naming LUNG_WINDOW",
+      "files": [
+        "spec/LungSpec/Policy.lean",
+        "spec/LungSpec/RunLimits.lean",
+        "spec/LungSpec/Ledger.lean",
+        "impl/Lung/Limits.lean",
+        "scripts/test_limits.sh",
+        "scripts/golden/cli.txt"
+      ],
+      "deps": [],
+      "priority": 1
+    }
+  ]
+}
