@@ -27,7 +27,7 @@ private def pyServerScript : String :=
   "print(s.getsockname()[1], flush=True)\n" ++
   "c, _ = s.accept()\n" ++
   "buf = b''\n" ++
-  "while b'\\r\\n\\r\\n' not in buf:\n" ++
+  "while b'\\r\\n\\r\\n' not in buf or not buf.endswith(b'{}'):\n" ++
   "  d = c.recv(4096)\n" ++
   "  if not d: break\n" ++
   "  buf += d\n" ++
