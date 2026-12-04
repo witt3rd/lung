@@ -1,0 +1,59 @@
+{
+  "initiative_id": "80545718-f1b2-4bf6-896b-d3502635ccf6",
+  "initiative_slug": "I-11",
+  "assessment": {
+    "current_state": "Since plan-I-11-10.json, two more I-11 items landed on main: i11-proc-progress-python (7daa7fd, slice 5 C5: LungSpec.ProcProgress /proc watching in Python.lean/PythonCheck.lean) and i11-substrate-progress-probe (751b640, slice 4 C1: live HttpProgress bytes_received/connected/status/last_event_ms in substrate/http.c, Http.lean, and SubstrateCheck.lean). Together with earlier landings (slices 1, 2 OrchWait, 3 WorkProfile, 4 OnlyConnectionFailuresEnd & timeout_ms=0 refusal, 5/6/8a/11-D10/12/13 unwired specs, 8b Agent.lean restatement, 9 CallGuard, 10 HeartbeatProgress, 11-D8 JudgeShadow, 11-D12 guest.py, 11-D17 telemetry.sink.max_attempts), the remaining offline-verifiable spec and pre-wiring gaps are: (a) slice 7 (unwired spec/LungSpec/GateProgress.lean does not exist yet), (b) slice 4 C1 spec/LlmWatch plumbing to pass live HttpProgress observations into CallProgress.obsOf / LlmWatch.judgeMomentM, (c) slice 5 C7/C8 spec support for ProcProgress-watched base probes (Feasibility.lean) and prep/build/hook calls (WorkCalls.lean), (d) slice 13 K17 wiring of CauseChange into Requeue.lean and Pace.lean, and (e) slice 11-D11 (i11-delete-window-fallback from wave 10) plus final impl/ wiring (Llm.lean, WorkMain.lean, OrchestrateMain.lean, CoreMain.lean, Agent.lean, PoolQueue.lean) once active I-03/I-10/I-13/I-21 waves release those files.",
+    "rationale": "Per AGENTS.md (spec-first, branch-by-abstraction with no feature flags per decision 0081, no arbitrary caps per docs/limits.md) and docs/studies/caps-audit/slices.md, wave 11 advances five ~150-line, file-disjoint, offline-verifiable spec items without colliding with any active wave (I-03 AllowanceWire*/Interp*/JailPort*/Jnl*/Scope*, I-04 SchemaCompat*, I-06 IdentityDb/HoldsRunsDb/CharterDbCheck, I-07 Steward*, I-08 Incident*/TriageWake, I-09 Doctor/Impact*, I-10 Cli*/CoreMain/Roles*/Env/Limits/Llm/RunLimits/WorkEnv/golden/cli.txt, I-12 Memory*, I-13 DispatchTick/WorkMain/WorkLaunch/WorkSteps, I-14 gateway/ui, I-15 Onboard*/CloudProbe/StatePortDb/ServiceDecl, I-20 CallProgressReport/JudgeReportMain, I-21 ServeMain/PoolQueue/ReleaseManifestCheck): (1) i11-gate-progress-spec (slice 7, C9): land unwired spec/LungSpec/GateProgress.lean defining the orchestrator's converging question over typed per-round failing check IDs and diff size, failing toward waiting on unavailable/band and only stopping on confidently low; (2) i11-llm-watch-http-progress (slice 4, C1): extend CallProgress.obsOf / LlmWatch with a live-observation variant accepting HttpProgress bytes/connected/status/lastEventMs while keeping existing judgeMomentM signatures intact so impl/Lung/Llm.lean is untouched; (3) i11-feasibility-probe-proc-progress (slice 5, C7): add ProcProgress-watched base probe command helpers (without hardcoded 900s timeout) to spec/LungSpec/Feasibility.lean while preserving probeArgv; (4) i11-work-calls-proc-progress (slice 5, C8): add ProcProgress-watched hookCallWatched/prepCallWatched/buildCallWatched (without timeout --foreground <secs>) to spec/LungSpec/WorkCalls.lean while preserving existing WorkCalls signatures for WorkMain.lean; and (5) i11-cause-change-requeue-pace (slice 13, K17): wire LungSpec.CauseChange into spec/LungSpec/Requeue.lean and spec/LungSpec/Pace.lean with theorems proving cause-changed retry admission and feeding-circuit reset while unchanged preserves plan_never_twice and circuit_two_same.",
+    "priorities": "P0: (1) i11-gate-progress-spec (unwired LungSpec.GateProgress for slice 7 C9, builds on landed OrchWait); (2) i11-llm-watch-http-progress (slice 4 C1: feed live HttpProgress observations into CallProgress and LlmWatch); (3) i11-feasibility-probe-proc-progress (slice 5 C7: ProcProgress-watched base probe in Feasibility.lean). P1: (4) i11-work-calls-proc-progress (slice 5 C8: ProcProgress-watched hook/prep/build calls in WorkCalls.lean); (5) i11-cause-change-requeue-pace (slice 13 K17: wire CauseChange into Requeue.lean and Pace.lean).",
+    "risks": "Worker sandboxes are offline and cannot connect to Postgres, ClickHouse, or live OpenRouter decision endpoints. Keeping GateProgress as an unwired spec/LungSpec/*.lean module (0 sorry, LeanJson.Compat only, non-vacuity witnesses for every conditional theorem) avoids touching lakefile.lean or .land/areas.json. i11-llm-watch-http-progress, i11-feasibility-probe-proc-progress, and i11-work-calls-proc-progress must preserve existing CallProgress/LlmWatch/Feasibility/WorkCalls signatures so impl/Lung/Llm.lean (held by I-10) and impl/Lung/WorkMain.lean (held by I-13) remain green until those waves land. i11-delete-window-fallback from wave 10 remains queued behind I-10's i10-rf-c1g-cache-route-data on RunLimits.lean/Limits.lean/golden/cli.txt, and final impl/ wiring (AgentProgress -> WorkMain, GateProgress -> OrchestrateMain/RoleGuard, RetryPace -> Llm/Agent, CallProgress HttpProgress -> Llm, FollowSpill -> Agent/Env, OneMoney -> Agent/CoreMain, CauseChange -> PoolQueue) follows once I-03/I-10/I-13/I-21 release those files."
+  },
+  "items": [
+    {
+      "slug": "i11-gate-progress-spec",
+      "title": "Caps audit (I-11 slice 7): add unwired LungSpec.GateProgress spec for typed per-round failing check IDs and fail-toward-waiting converging table",
+      "files": [
+        "spec/LungSpec/GateProgress.lean"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i11-llm-watch-http-progress",
+      "title": "Caps audit (I-11 slice 4 C1): feed live HttpProgress observations (bytes, connected, status) into CallProgress and LlmWatch without breaking existing callers",
+      "files": [
+        "spec/LungSpec/CallProgress.lean",
+        "spec/LungSpec/LlmWatch.lean"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i11-feasibility-probe-proc-progress",
+      "title": "Caps audit (I-11 slice 5 C7): add ProcProgress-watched base probe command without hardcoded 900s timeout in spec/LungSpec/Feasibility.lean",
+      "files": [
+        "spec/LungSpec/Feasibility.lean"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i11-work-calls-proc-progress",
+      "title": "Caps audit (I-11 slice 5 C8): add ProcProgress-watched hook/prep/build calls without timeout --foreground in spec/LungSpec/WorkCalls.lean",
+      "files": [
+        "spec/LungSpec/WorkCalls.lean"
+      ],
+      "deps": [],
+      "priority": 1
+    },
+    {
+      "slug": "i11-cause-change-requeue-pace",
+      "title": "Caps audit (I-11 slice 13 K17): wire LungSpec.CauseChange into Requeue and Pace with theorems for cause-changed retry and circuit reset",
+      "files": [
+        "spec/LungSpec/Requeue.lean",
+        "spec/LungSpec/Pace.lean"
+      ],
+      "deps": [],
+      "priority": 1
+    }
+  ]
+}
