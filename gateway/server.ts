@@ -2403,6 +2403,108 @@ select jsonb_build_object(
       return sendJson(res, 200, headers, r.json);
     }
 
+    if (url.pathname === "/v1/views/holds.v1") {
+      if (req.method !== "GET") return sendJson(res, 405, headers, { error: "method_not_allowed" });
+      const rawScope = url.searchParams.get("scope");
+      const scopeFilter = rawScope === null ? "" : rawScope.trim();
+      if (rawScope !== null && scopeFilter !== "fleet" && scopeFilter !== "project" && scopeFilter !== "item" && scopeFilter !== "away") {
+        return sendJson(res, 400, headers, { error: "bad_request", view: "holds.v1", detail: "scope must be fleet, project, item, or away" });
+      }
+      const rawTargetId = url.searchParams.get("target_id");
+      const targetFilter = rawTargetId === null ? "" : rawTargetId.trim();
+      if (rawTargetId !== null && (!isNonEmptyParam(targetFilter) || !isSafeStewardIdent(targetFilter))) {
+        return sendJson(res, 400, headers, { error: "bad_request", view: "holds.v1", detail: "target_id must be a valid non-empty identifier" });
+      }
+      const projParam = (project ?? "").trim();
+      const tenantId = currentPrincipal ? currentPrincipal.tenant_id : "00000000-0000-0000-0000-000000000000";
+      const sql = `select coalesce(jsonb_agg(jsonb_build_object(
+  'hold_id', h.hold_id::text,
+  'tenant_id', h.tenant_id::text,
+  'scope_type', h.scope_type,
+  'target_id', h.target_id,
+  'active', h.active,
+  'reason', h.reason,
+  'expires_at_epoch_s', case when h.expires_at is null then null else floor(extract(epoch from h.expires_at))::bigint end,
+  'expires_at', case when h.expires_at is null then null else to_char(h.expires_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') end,
+  'created_by', h.created_by::text,
+  'created_at', to_char(h.created_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"'),
+  'updated_at', to_char(h.updated_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"')
+) order by h.created_at desc, h.hold_id asc), '[]'::jsonb)::text
+from lung.holds h
+where h.tenant_id = :'tenant_id'::uuid
+  and h.active = true
+  and (h.expires_at is null or h.expires_at > now())
+  and h.scope_type in ('fleet', 'project', 'item', 'away')
+  and (nullif(:'scope', '') is null or h.scope_type = :'scope')
+  and (nullif(:'target_id', '') is null or h.target_id = :'target_id')
+  and (
+    nullif(:'project', '') is null
+    or h.scope_type in ('fleet', 'away')
+    or (h.scope_type = 'project' and h.target_id = :'project')
+    or (h.scope_type = 'item' and exists (
+      select 1 from lung.items it
+      join lung.projects pr on pr.project_id = it.project_id
+      where (it.item_id::text = h.target_id or it.slug = h.target_id)
+        and (pr.slug = :'project' or pr.project_id::text = :'project')
+    ))
+  )`;
+      const r = await runCachedPsql(
+        JSON.stringify(["holds.v1", tenantId, scopeFilter, targetFilter, projParam]),
+        sql,
+        [
+          ["tenant_id", tenantId],
+          ["scope", scopeFilter],
+          ["target_id", targetFilter],
+          ["project", projParam],
+        ],
+        refresh,
+      );
+      if (!r.ok) return failClosed(res, headers, "holds.v1", r);
+      const holds = arrOf(r.json).map((entry) => {
+        const h = objOf(entry);
+        return {
+          hold_id: String(h.hold_id ?? ""),
+          tenant_id: String(h.tenant_id ?? tenantId),
+          scope_type: String(h.scope_type ?? ""),
+          target_id: String(h.target_id ?? ""),
+          active: Boolean(h.active ?? true),
+          reason: String(h.reason ?? ""),
+          expires_at_epoch_s: typeof h.expires_at_epoch_s === "number" ? h.expires_at_epoch_s : null,
+          expires_at: typeof h.expires_at === "string" && h.expires_at ? h.expires_at : null,
+          created_by: String(h.created_by ?? ""),
+          created_at: typeof h.created_at === "string" && h.created_at ? h.created_at : null,
+          updated_at: typeof h.updated_at === "string" && h.updated_at ? h.updated_at : null,
+        };
+      });
+      const fleetHolds = holds.filter((h) => h.scope_type === "fleet");
+      const projectHolds = holds.filter((h) => h.scope_type === "project");
+      const itemHolds = holds.filter((h) => h.scope_type === "item");
+      const awayHolds = holds.filter((h) => h.scope_type === "away");
+      return sendJson(res, 200, headers, {
+        view: "holds.v1",
+        tenant,
+        project: project ?? null,
+        as_of_ms: nowMs,
+        freshness: "live",
+        data: {
+          holds,
+          fleet_held: fleetHolds.length > 0,
+          away: awayHolds.length > 0,
+          fleet_hold: fleetHolds[0] ?? null,
+          away_hold: awayHolds[0] ?? null,
+          project_holds: projectHolds,
+          item_holds: itemHolds,
+          counts: {
+            total: holds.length,
+            fleet: fleetHolds.length,
+            project: projectHolds.length,
+            item: itemHolds.length,
+            away: awayHolds.length,
+          },
+        },
+      });
+    }
+
     if (url.pathname === "/v1/views/goals.v1") {
       if (req.method !== "GET") return sendJson(res, 405, headers, { error: "method_not_allowed" });
       const r = await runCachedPsql(

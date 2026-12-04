@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Offline process-boundary test of the read-only local gateway (`gateway/server.ts`) wrapping `lung-queue`:
 # - Starts the gateway on localhost port 0 (random free port) backed by `.lake/build/bin/lung-queue` with a mock `psql`.
-# - Verifies `GET /healthz`, `GET /v1/views/fleet.v1`, `GET /v1/views/register.v1`, `GET /v1/views/decisions.v1`, `GET /v1/views/providers.v1`.
+# - Verifies `GET /healthz`, `GET /v1/views/fleet.v1`, `GET /v1/views/register.v1`, `GET /v1/views/decisions.v1`, `GET /v1/views/providers.v1`, `GET /v1/views/holds.v1`.
 # - Verifies CORS headers for localhost UI dev and 405 on non-GET methods.
 # - Verifies fail-closed 503 when the backing store (`psql`) is unreachable (exit 2 -> lung-queue exit 3).
 export LC_ALL=C
@@ -409,6 +409,57 @@ if status in ("blocked", "needsClarification", "landed", "cancelled", "failed", 
     print(json.dumps({"found": True, "current_status": status, "message_id": msg_id, "ok": True}))
 else:
     print(json.dumps({"found": True, "current_status": status, "message_id": None, "ok": False}))
+PY
+;;
+  *"from lung.holds h"*) python3 - "$T/holds_state" "$T/item_detail" "\$@" <<'PY'
+import json, os, sys
+holds_path, item_path = sys.argv[1], sys.argv[2]
+holds = json.load(open(holds_path)) if os.path.exists(holds_path) else []
+items = json.load(open(item_path))
+args = sys.argv[3:]
+vars_map = {}
+for i, a in enumerate(args):
+    if a == "-v" and i + 1 < len(args) and "=" in args[i + 1]:
+        k, v = args[i + 1].split("=", 1)
+        vars_map[k] = v
+tenant_id = vars_map.get("tenant_id", "00000000-0000-0000-0000-000000000000")
+scope_filter = vars_map.get("scope", "").strip()
+target_filter = vars_map.get("target_id", "").strip()
+proj_filter = vars_map.get("project", "").strip()
+out = []
+for idx, h in enumerate(holds):
+    if not h.get("active", True):
+        continue
+    sc = h.get("scope", "")
+    if sc not in ("fleet", "project", "item", "away"):
+        continue
+    tid = h.get("target_id", "")
+    if scope_filter and sc != scope_filter:
+        continue
+    if target_filter and tid != target_filter:
+        continue
+    if proj_filter:
+        if sc == "project" and tid != proj_filter:
+            continue
+        if sc == "item":
+            it = items.get(tid, {})
+            if it.get("project") != proj_filter:
+                continue
+    ttl = h.get("ttl_seconds")
+    out.append({
+        "hold_id": h.get("hold_id", ""),
+        "tenant_id": tenant_id,
+        "scope_type": sc,
+        "target_id": tid,
+        "active": True,
+        "reason": h.get("reason", ""),
+        "expires_at_epoch_s": (1760000000 + int(ttl)) if ttl else None,
+        "expires_at": "2026-11-20T00:05:00Z" if ttl else None,
+        "created_by": "00000000-0000-0000-0000-000000000000",
+        "created_at": f"2026-11-20T00:00:0{idx % 10}Z",
+        "updated_at": f"2026-11-20T00:00:0{idx % 10}Z",
+    })
+print(json.dumps(list(reversed(out))))
 PY
 ;;
   *"insert into lung.holds"*) python3 - "$T/holds_state" "$T/item_detail" "$T/scope_data" "\$@" <<'PY'
@@ -1282,6 +1333,37 @@ code=$(curl -sS -o "$T/body" -w '%{http_code}' -X POST -H "Content-Type: applica
 
 code=$(curl -sS -o "$T/body" -w '%{http_code}' -X POST -H "Content-Type: application/json" -d '{"scope":"away","target_id":"owner","active":true,"reason":"Stepping out"}' "http://127.0.0.1:$PORT/v1/commands/hold")
 [ "$code" = 200 ] && jq -e '.ok == true and .scope == "away" and .target_id == "owner" and .active == true' "$T/body" >/dev/null && ran_case || fail "hold away failed ($code): $(cat "$T/body")"
+
+# 7b1e. GET /v1/views/holds.v1 (active holds across fleet/project/item/away, filters, 400 invalid scope, 405 non-GET)
+code=$(curl -sS -o "$T/body" -w '%{http_code}' -X POST -H "Content-Type: application/json" -d '{"scope":"fleet","target_id":"fleet","active":true,"reason":"Fleet maintenance"}' "http://127.0.0.1:$PORT/v1/commands/hold")
+[ "$code" = 200 ] && jq -e '.ok == true and .scope == "fleet"' "$T/body" >/dev/null && ran_case || fail "hold fleet place failed ($code): $(cat "$T/body")"
+
+code=$(curl -sS -o "$T/body" -w '%{http_code}' -X POST -H "Content-Type: application/json" -d '{"scope":"project","target_id":"p","active":true,"reason":"Investigating p"}' "http://127.0.0.1:$PORT/v1/commands/hold")
+[ "$code" = 200 ] && jq -e '.ok == true and .scope == "project"' "$T/body" >/dev/null && ran_case || fail "hold project re-place failed ($code): $(cat "$T/body")"
+
+code=$(curl -sS -o "$T/body" -w '%{http_code}' -X POST -H "Content-Type: application/json" -d '{"scope":"item","target_id":"blk-1","active":true,"reason":"Item paused"}' "http://127.0.0.1:$PORT/v1/commands/hold")
+[ "$code" = 200 ] && jq -e '.ok == true and .scope == "item"' "$T/body" >/dev/null && ran_case || fail "hold item place failed ($code): $(cat "$T/body")"
+
+code=$(curl -sS -o "$T/body" -w '%{http_code}' "http://127.0.0.1:$PORT/v1/views/holds.v1")
+[ "$code" = 200 ] && jq -e '
+  .view == "holds.v1" and
+  .data.fleet_held == true and
+  .data.away == true and
+  .data.fleet_hold.scope_type == "fleet" and
+  .data.away_hold.scope_type == "away" and
+  (.data.project_holds | length) == 1 and .data.project_holds[0].target_id == "p" and
+  (.data.item_holds | length) == 1 and .data.item_holds[0].target_id == "blk-1" and
+  .data.counts.total == 4 and .data.counts.fleet == 1 and .data.counts.project == 1 and .data.counts.item == 1 and .data.counts.away == 1
+' "$T/body" >/dev/null && ran_case || fail "GET /v1/views/holds.v1 failed ($code): $(cat "$T/body")"
+
+code=$(curl -sS -o "$T/body" -w '%{http_code}' "http://127.0.0.1:$PORT/v1/views/holds.v1?scope=project&target_id=p")
+[ "$code" = 200 ] && jq -e '.view == "holds.v1" and .data.counts.total == 1 and .data.counts.project == 1 and .data.fleet_held == false and .data.away == false' "$T/body" >/dev/null && ran_case || fail "GET /v1/views/holds.v1?scope=project failed ($code): $(cat "$T/body")"
+
+code=$(curl -sS -o "$T/body" -w '%{http_code}' "http://127.0.0.1:$PORT/v1/views/holds.v1?scope=bogus")
+[ "$code" = 400 ] && jq -e '.error == "bad_request"' "$T/body" >/dev/null && ran_case || fail "holds.v1 invalid scope did not return 400 ($code)"
+
+code=$(curl -sS -o "$T/body" -w '%{http_code}' -X POST "http://127.0.0.1:$PORT/v1/views/holds.v1")
+[ "$code" = 405 ] && jq -e '.error == "method_not_allowed"' "$T/body" >/dev/null && ran_case || fail "holds.v1 POST did not return 405 ($code)"
 
 # 7b2. POST /v1/commands/answer_ask (400 missing fields, 404 unknown ask, 200 answer, 409 already answered)
 code=$(curl -sS -o "$T/body" -w '%{http_code}' -X POST -H "Content-Type: application/json" -d '{"ask_id":"","choice":"approve"}' "http://127.0.0.1:$PORT/v1/commands/answer_ask")
