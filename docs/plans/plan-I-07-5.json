@@ -1,0 +1,62 @@
+{
+  "initiative_id": "1eb8bf56-a6ca-472e-873a-60c76ec2dd57",
+  "initiative_slug": "I-07",
+  "assessment": {
+    "current_state": "Slice 0 parts 1-8 and all items from plan-I-07-0, plan-I-07-1, plan-I-07-3, and plan-I-07-4 are landed on main: StewardAskPersist, StewardRedMain, StewardHostRollWake, and StewardAllowanceWake are all wired into spec/LungSpec/StewardRun.lean and impl/Lung/Steward.lean with offline process-boundary tests (scripts/test_steward_red_main.sh, scripts/test_steward_host_roll.sh, scripts/test_steward_allowance.sh), and unwired spec/LungSpec/StewardHygieneWake.lean (Duty 10) landed in 001d435. Remaining offline gaps across handover.md: (1) Duty 10 StewardHygieneWake has no thin host/repo I/O port (impl/Lung/HygienePort.lean) and is not yet wired into StewardRun.lean / impl/Lung/Steward.lean or covered by an offline boundary test (scripts/test_steward_hygiene.sh); (2) ServeRead.isStewardWakeBody (spec/LungSpec/ServeRead.lean) only recognizes the original 4 wake kinds (outcome_wake, timer_wake, ask_answered, wake_hint), so lung-serve does not yet route blocked_digest_wake, red_main_wake, kept_patch_wake, binary_landed_wake, host_roll_approved_wake, allowance_low_wake, provider_failure_wake, or hygiene_wake to lung-steward; and (3) Duty 8 onboard_request wake handling has no unwired steward wake-routing spec yet.",
+    "rationale": "Per AGENTS.md (spec-first, branch-by-abstraction with no feature flags per decision 0081, generic/open-source, proofs over tests except product binary process boundaries) and handover.md, wave 5 completes Duty 10 offline (HygienePort + StewardRun/Steward wiring + offline boundary test), updates ServeRead.isStewardWakeBody so lung-serve routes all steward wake kinds to lung-steward, and incubates unwired LungSpec.StewardOnboardWake for Duty 8\u2014in five small (~150-line), file-disjoint, offline-verifiable items avoiding all files held by active waves (I-03, I-04, I-06, I-08, I-09, I-10, I-11, I-12, I-13, I-14, I-15 Onboard/OnboardMain/ServiceDecl/CloudProbe/StatePortDb, I-20, I-21) as well as lakefile.lean and .land/areas.json: (1) i07-hygiene-port-impl: add thin I/O port impl/Lung/HygienePort.lean over LungSpec.StewardHygieneWake (systemctl scope list/stop, safe scratch removal, clean merged worktree pruning, archived/expired repo-cache pruning, host_profiles.updated_at update) with def selfTest : IO UInt32 (auto-discovered by lung-check); (2) i07-wire-hygiene-wake (deps: [i07-hygiene-port-impl]): wire LungSpec.StewardHygieneWake into spec/LungSpec/StewardRun.lean and impl/Lung/Steward.lean over HygienePort for Duty 10 hygiene_wake; (3) i07-test-steward-hygiene (deps: [i07-wire-hygiene-wake]): add offline process-boundary test scripts/test_steward_hygiene.sh exercising lung-steward on hygiene_wake (shadow dry-run, live non-secret cleanup, claimed scope/scratch sparing, floor_credential human ask, duplicate wake_id idempotency); (4) i07-serve-read-all-wake-kinds: extend ServeRead.isStewardWakeBody and ServeRead.claimOf in spec/LungSpec/ServeRead.lean to recognize all steward wake kinds (blocked_digest_wake, red_main_wake, kept_patch_wake, binary_landed_wake, host_roll_approved_wake, allowance_low_wake, provider_failure_wake, hygiene_wake) with proofs and witnesses; and (5) i07-steward-onboard-wake-spec: add unwired spec/LungSpec/StewardOnboardWake.lean for Duty 8 onboard_request wakes over ServiceDecl (dry-run plan, additive onboard actions, floor_credential/floor_unrecoverable human escalation for provisioning or non-additive drops, non-vacuity witnesses).",
+    "priorities": "P0: (1) i07-hygiene-port-impl (thin HygienePort + lung-check selfTest); (2) i07-wire-hygiene-wake (serialized on i07-hygiene-port-impl, wire Duty 10 StewardHygieneWake into StewardRun + Steward); (3) i07-serve-read-all-wake-kinds (recognize all steward wake kinds in ServeRead.isStewardWakeBody). P1: (4) i07-test-steward-hygiene (offline boundary test scripts/test_steward_hygiene.sh); (5) i07-steward-onboard-wake-spec (unwired Duty 8 LungSpec.StewardOnboardWake).",
+    "risks": "Worker sandboxes are offline and cannot connect to live Postgres, roll live hosts, or run shadow-soak comparisons against production queues; all 5 items are offline-verifiable via lake build, lung-check (auto-discovered via def selfTest : IO UInt32), scratch Postgres/fake-CLI boundary tests, and scripts/tier1.sh. The Duty 10 chain (HygienePort -> StewardRun/Steward -> test_steward_hygiene.sh) is strictly serialized via deps, and none of the 5 items touch ServiceDecl.lean, Onboard.lean, OnboardMain.lean, ServeMain.lean, PoolQueue.lean, lakefile.lean, .land/areas.json, or any file held by active waves."
+  },
+  "items": [
+    {
+      "slug": "i07-hygiene-port-impl",
+      "title": "The lung steward (I-07): add thin host/repo hygiene I/O port impl/Lung/HygienePort.lean over LungSpec.StewardHygieneWake with lung-check selfTest",
+      "files": [
+        "impl/Lung/HygienePort.lean"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i07-wire-hygiene-wake",
+      "title": "The lung steward (I-07): wire LungSpec.StewardHygieneWake into StewardRun and impl/Lung/Steward.lean over HygienePort for Duty 10 hygiene_wake",
+      "files": [
+        "spec/LungSpec/StewardRun.lean",
+        "impl/Lung/Steward.lean"
+      ],
+      "deps": [
+        "i07-hygiene-port-impl"
+      ],
+      "priority": 0
+    },
+    {
+      "slug": "i07-test-steward-hygiene",
+      "title": "The lung steward (I-07): add offline process-boundary test scripts/test_steward_hygiene.sh for Duty 10 hygiene_wake",
+      "files": [
+        "scripts/test_steward_hygiene.sh"
+      ],
+      "deps": [
+        "i07-wire-hygiene-wake"
+      ],
+      "priority": 1
+    },
+    {
+      "slug": "i07-serve-read-all-wake-kinds",
+      "title": "The lung steward (I-07): extend ServeRead.isStewardWakeBody and claimOf to recognize all steward wake kinds with proofs",
+      "files": [
+        "spec/LungSpec/ServeRead.lean"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i07-steward-onboard-wake-spec",
+      "title": "The lung steward (I-07): add unwired LungSpec.StewardOnboardWake spec for Duty 8 onboard_request wakes over ServiceDecl",
+      "files": [
+        "spec/LungSpec/StewardOnboardWake.lean"
+      ],
+      "deps": [],
+      "priority": 1
+    }
+  ]
+}
