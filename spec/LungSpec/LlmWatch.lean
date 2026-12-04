@@ -69,17 +69,17 @@ private theorem isResend_none_false (sess : CallProgress.Session) :
   rw [hwait]
   rfl
 
-/-- **One moment of a watched call**: ask the judge the spec's question about the observation, write one typed record,
-and return whether to resend (`CallProgress.isResend`). An unreachable judge or missing deadline/key waits (`false`). -/
-def judgeMomentM {m : Type → Type} [Monad m]
+/-- **One moment of a watched call with a typed `CallProgress.Obs`**: ask the judge the spec's question about
+`obs`, write one typed record, and return whether to resend (`CallProgress.isResend`). An unreachable judge or missing
+deadline/key waits (`false`). -/
+def judgeMomentObsM {m : Type → Type} [Monad m]
     (readConfig : m JudgeRead.Config)
     (readLatencies : m (List CallProgress.Sample))
     (sendJudge : String → String → UInt32 → String → m (Option Json))
     (readTrailPath : m String)
     (appendRecord : String → Json → m Unit)
-    (since reqBytes : Nat) (kind : CallProgress.Kind) (asked : Nat) (sess : CallProgress.Session) : m Bool := do
+    (obs : CallProgress.Obs) (asked : Nat) (sess : CallProgress.Session) : m Bool := do
   let cfg ← readConfig
-  let obs := CallProgress.obsOf since reqBytes kind
   let st := CallProgress.stateOf obs (← readLatencies)
   let reply ← match judgeCallOf cfg st with
     | none => pure none
@@ -88,6 +88,91 @@ def judgeMomentM {m : Type → Type} [Monad m]
   let t := Judge.Thresholds.default
   appendRecord (← readTrailPath) (CallProgress.recordOf t obs asked js sess).toJson
   pure (CallProgress.isResend (CallProgress.move sess (.judged (CallProgress.answerOf t js))))
+
+/-- **One moment of a watched call with live `HttpProgress` counters**: reads `(bytes, connected, status)` from
+`readProgress`, builds `CallProgress.obsOfLive`, and delegates to `judgeMomentObsM`. -/
+def judgeMomentLiveM {m : Type → Type} [Monad m]
+    (readConfig : m JudgeRead.Config)
+    (readLatencies : m (List CallProgress.Sample))
+    (sendJudge : String → String → UInt32 → String → m (Option Json))
+    (readTrailPath : m String)
+    (appendRecord : String → Json → m Unit)
+    (readProgress : m (Nat × Bool × Option Nat))
+    (since reqBytes : Nat) (kind : CallProgress.Kind) (asked : Nat) (sess : CallProgress.Session) : m Bool := do
+  let (bytes, connected, status) ← readProgress
+  let obs := CallProgress.obsOfLive since bytes connected status reqBytes kind
+  judgeMomentObsM readConfig readLatencies sendJudge readTrailPath appendRecord obs asked sess
+
+/-- **One moment of a watched call**: ask the judge the spec's question about the observation, write one typed record,
+and return whether to resend (`CallProgress.isResend`). An unreachable judge or missing deadline/key waits (`false`). -/
+def judgeMomentM {m : Type → Type} [Monad m]
+    (readConfig : m JudgeRead.Config)
+    (readLatencies : m (List CallProgress.Sample))
+    (sendJudge : String → String → UInt32 → String → m (Option Json))
+    (readTrailPath : m String)
+    (appendRecord : String → Json → m Unit)
+    (since reqBytes : Nat) (kind : CallProgress.Kind) (asked : Nat) (sess : CallProgress.Session) : m Bool :=
+  judgeMomentObsM readConfig readLatencies sendJudge readTrailPath appendRecord
+    (CallProgress.obsOf since reqBytes kind) asked sess
+
+/-- When `cfg.deadline = none`, `judgeMomentObsM` makes no HTTP call and returns `false` (fail toward waiting). -/
+theorem judgeMomentObsM_no_deadline {m : Type → Type} [Monad m] [LawfulMonad m]
+    (cfg : JudgeRead.Config) (h : cfg.deadline = none)
+    (hist : List CallProgress.Sample)
+    (sendJudge : String → String → UInt32 → String → m (Option Json))
+    (trail : String) (appendRecord : String → Json → m Unit)
+    (obs : CallProgress.Obs) (asked : Nat) (sess : CallProgress.Session) :
+    judgeMomentObsM (pure cfg) (pure hist) sendJudge (pure trail) appendRecord obs asked sess =
+      (do
+        let js := JudgeSteps.judgmentsOfReply none CallProgress.questions
+        appendRecord trail (CallProgress.recordOf Judge.Thresholds.default obs asked js sess).toJson
+        pure false) := by
+  simp [judgeMomentObsM, judgeCallOf_none_deadline cfg _ h, isResend_none_false]
+
+/-- When `sendJudge` returns `none` (unreachable), `judgeMomentObsM` returns `false` (fail toward waiting). -/
+theorem judgeMomentObsM_unreachable {m : Type → Type} [Monad m] [LawfulMonad m]
+    (cfg : JudgeRead.Config) (hist : List CallProgress.Sample)
+    (trail : String) (appendRecord : String → Json → m Unit)
+    (obs : CallProgress.Obs) (asked : Nat) (sess : CallProgress.Session) :
+    judgeMomentObsM (pure cfg) (pure hist) (fun _ _ _ _ => pure none) (pure trail) appendRecord obs asked sess =
+      (do
+        let js := JudgeSteps.judgmentsOfReply none CallProgress.questions
+        appendRecord trail (CallProgress.recordOf Judge.Thresholds.default obs asked js sess).toJson
+        pure false) := by
+  cases hc : judgeCallOf cfg (CallProgress.stateOf obs hist) <;>
+    simp [judgeMomentObsM, hc, isResend_none_false]
+
+/-- When `cfg.deadline = none`, `judgeMomentLiveM` reads progress, makes no HTTP call, and returns `false`. -/
+theorem judgeMomentLiveM_no_deadline {m : Type → Type} [Monad m] [LawfulMonad m]
+    (cfg : JudgeRead.Config) (h : cfg.deadline = none)
+    (hist : List CallProgress.Sample)
+    (sendJudge : String → String → UInt32 → String → m (Option Json))
+    (trail : String) (appendRecord : String → Json → m Unit)
+    (bytes : Nat) (connected : Bool) (status : Option Nat)
+    (since reqBytes : Nat) (kind : CallProgress.Kind) (asked : Nat) (sess : CallProgress.Session) :
+    judgeMomentLiveM (pure cfg) (pure hist) sendJudge (pure trail) appendRecord
+        (pure (bytes, connected, status)) since reqBytes kind asked sess =
+      (do
+        let obs := CallProgress.obsOfLive since bytes connected status reqBytes kind
+        let js := JudgeSteps.judgmentsOfReply none CallProgress.questions
+        appendRecord trail (CallProgress.recordOf Judge.Thresholds.default obs asked js sess).toJson
+        pure false) := by
+  simp [judgeMomentLiveM, judgeMomentObsM_no_deadline cfg h]
+
+/-- When `sendJudge` returns `none` (unreachable), `judgeMomentLiveM` returns `false` (fail toward waiting). -/
+theorem judgeMomentLiveM_unreachable {m : Type → Type} [Monad m] [LawfulMonad m]
+    (cfg : JudgeRead.Config) (hist : List CallProgress.Sample)
+    (trail : String) (appendRecord : String → Json → m Unit)
+    (bytes : Nat) (connected : Bool) (status : Option Nat)
+    (since reqBytes : Nat) (kind : CallProgress.Kind) (asked : Nat) (sess : CallProgress.Session) :
+    judgeMomentLiveM (pure cfg) (pure hist) (fun _ _ _ _ => pure none) (pure trail) appendRecord
+        (pure (bytes, connected, status)) since reqBytes kind asked sess =
+      (do
+        let obs := CallProgress.obsOfLive since bytes connected status reqBytes kind
+        let js := JudgeSteps.judgmentsOfReply none CallProgress.questions
+        appendRecord trail (CallProgress.recordOf Judge.Thresholds.default obs asked js sess).toJson
+        pure false) := by
+  simp [judgeMomentLiveM, judgeMomentObsM_unreachable]
 
 /-- When `cfg.deadline = none`, `judgeMomentM` makes no HTTP call and returns `false` (fail toward waiting). -/
 theorem judgeMomentM_no_deadline {m : Type → Type} [Monad m] [LawfulMonad m]
@@ -101,8 +186,8 @@ theorem judgeMomentM_no_deadline {m : Type → Type} [Monad m] [LawfulMonad m]
         let obs := CallProgress.obsOf since reqBytes kind
         let js := JudgeSteps.judgmentsOfReply none CallProgress.questions
         appendRecord trail (CallProgress.recordOf Judge.Thresholds.default obs asked js sess).toJson
-        pure false) := by
-  simp [judgeMomentM, judgeCallOf_none_deadline cfg _ h, isResend_none_false]
+        pure false) :=
+  judgeMomentObsM_no_deadline cfg h hist sendJudge trail appendRecord (CallProgress.obsOf since reqBytes kind) asked sess
 
 /-- When `sendJudge` returns `none` (unreachable), `judgeMomentM` returns `false` (fail toward waiting). -/
 theorem judgeMomentM_unreachable {m : Type → Type} [Monad m] [LawfulMonad m]
@@ -114,9 +199,8 @@ theorem judgeMomentM_unreachable {m : Type → Type} [Monad m] [LawfulMonad m]
         let obs := CallProgress.obsOf since reqBytes kind
         let js := JudgeSteps.judgmentsOfReply none CallProgress.questions
         appendRecord trail (CallProgress.recordOf Judge.Thresholds.default obs asked js sess).toJson
-        pure false) := by
-  cases hc : judgeCallOf cfg (CallProgress.stateOf (CallProgress.obsOf since reqBytes kind) hist) <;>
-    simp [judgeMomentM, hc, isResend_none_false]
+        pure false) :=
+  judgeMomentObsM_unreachable cfg hist trail appendRecord (CallProgress.obsOf since reqBytes kind) asked sess
 
 /-- One step of `watchM`: either finish with `some r` (completed) or `none` (abandoned on `stuck`), or continue with `asked`. -/
 inductive WatchStep (α : Type) where
@@ -426,6 +510,11 @@ example : (judgeCallOf ⟨"m", "u", "k", 5000⟩ (Json.mkObj [])).isSome = true 
 
 example : Id.run (judgeMomentM (m := Id) (pure ⟨"m", "u", "k", 0⟩) (pure [])
     (fun _ _ _ _ => none) (pure "/t") (fun _ _ => ()) 100 10 .turn 0 CallProgress.Session.initial) = false := by
+  decide +kernel
+
+example : Id.run (judgeMomentLiveM (m := Id) (pure ⟨"m", "u", "k", 0⟩) (pure [])
+    (fun _ _ _ _ => none) (pure "/t") (fun _ _ => ())
+    (pure (256, true, some 200)) 100 10 .turn 0 CallProgress.Session.initial) = false := by
   decide +kernel
 
 example : Id.run (watchStepM (m := Id) (pure 100) (pure "ok") (fun _ => false) (pure false)

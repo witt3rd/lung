@@ -509,6 +509,43 @@ def Session.initial : Session := ⟨"", "", 0, 0, 0⟩
 def obsOf (sinceSendMs reqBytes : Nat) (kind : Kind) : Obs :=
   { sinceSendMs, reqBytes, kind }
 
+/-- **Build a live observation** from `HttpProgress` readings (`bytes`, `connected`, `status`), without guessing any field that was not observed.
+    `sinceSendMs` is the elapsed ms since the request left, while `bytes`, `connected`, and `status` carry the live substrate counters directly. -/
+def obsOfLive (sinceSendMs : Nat) (bytes : Nat) (connected : Bool) (status : Option Nat)
+    (reqBytes : Nat) (kind : Kind) : Obs :=
+  { sinceSendMs, bytes := some bytes, connected := some connected, status, reqBytes, kind }
+
+/-- **Build an observation with optional live substrate counters**: passes through `bytes`, `connected`, and `status` as `Option`s (`none` stays `null` in JSON, never guessed). -/
+def obsOfSnapshot (sinceSendMs : Nat) (bytes : Option Nat) (connected : Option Bool) (status : Option Nat)
+    (reqBytes : Nat) (kind : Kind) : Obs :=
+  { sinceSendMs, bytes, connected, status, reqBytes, kind }
+
+theorem obsOfLive_eq_obsOfSnapshot (sinceSendMs bytes : Nat) (connected : Bool) (status : Option Nat)
+    (reqBytes : Nat) (kind : Kind) :
+    obsOfLive sinceSendMs bytes connected status reqBytes kind =
+      obsOfSnapshot sinceSendMs (some bytes) (some connected) status reqBytes kind := rfl
+
+theorem obsOf_eq_obsOfSnapshot (sinceSendMs reqBytes : Nat) (kind : Kind) :
+    obsOf sinceSendMs reqBytes kind = obsOfSnapshot sinceSendMs none none none reqBytes kind := rfl
+
+theorem obsOfLive_sinceSendMs (sinceSendMs bytes : Nat) (connected : Bool) (status : Option Nat)
+    (reqBytes : Nat) (kind : Kind) :
+    (obsOfLive sinceSendMs bytes connected status reqBytes kind).sinceSendMs = sinceSendMs := rfl
+
+theorem obsOfLive_bytes (sinceSendMs bytes : Nat) (connected : Bool) (status : Option Nat)
+    (reqBytes : Nat) (kind : Kind) :
+    (obsOfLive sinceSendMs bytes connected status reqBytes kind).bytes = some bytes := rfl
+
+theorem obsOfLive_connected (sinceSendMs bytes : Nat) (connected : Bool) (status : Option Nat)
+    (reqBytes : Nat) (kind : Kind) :
+    (obsOfLive sinceSendMs bytes connected status reqBytes kind).connected = some connected := rfl
+
+theorem obsOfLive_status (sinceSendMs bytes : Nat) (connected : Bool) (status : Option Nat)
+    (reqBytes : Nat) (kind : Kind) :
+    (obsOfLive sinceSendMs bytes connected status reqBytes kind).status = status := rfl
+
+
+
 /-- **Record a completed latency sample** at the end of the history. -/
 def appendSample (h : List Sample) (k : Kind) (ms : Nat) : List Sample :=
   h ++ [⟨k, ms⟩]
@@ -666,6 +703,26 @@ theorem Obs.isDisconnected_none (since reqBytes : Nat) (k : Kind) :
 theorem Obs.hasStatus_none (since reqBytes : Nat) (k : Kind) :
     (obsOf since reqBytes k).hasStatus = false := rfl
 
+theorem obsOfLive_hasBytes_iff (sinceSendMs bytes : Nat) (connected : Bool) (status : Option Nat)
+    (reqBytes : Nat) (kind : Kind) :
+    (obsOfLive sinceSendMs bytes connected status reqBytes kind).hasBytes = true ↔ 0 < bytes := by
+  simp [obsOfLive, Obs.hasBytes]
+
+theorem obsOfLive_isConnected_iff (sinceSendMs bytes : Nat) (connected : Bool) (status : Option Nat)
+    (reqBytes : Nat) (kind : Kind) :
+    (obsOfLive sinceSendMs bytes connected status reqBytes kind).isConnected = true ↔ connected = true := by
+  simp [obsOfLive, Obs.isConnected]
+
+theorem obsOfLive_isDisconnected_iff (sinceSendMs bytes : Nat) (connected : Bool) (status : Option Nat)
+    (reqBytes : Nat) (kind : Kind) :
+    (obsOfLive sinceSendMs bytes connected status reqBytes kind).isDisconnected = true ↔ connected = false := by
+  simp [obsOfLive, Obs.isDisconnected]
+
+theorem obsOfLive_hasStatus_iff (sinceSendMs bytes : Nat) (connected : Bool) (status : Option Nat)
+    (reqBytes : Nat) (kind : Kind) :
+    (obsOfLive sinceSendMs bytes connected status reqBytes kind).hasStatus = true ↔ status.isSome = true := by
+  simp [obsOfLive, Obs.hasStatus]
+
 /-- **Typed transport/connection failure** at the socket/TLS boundary.
     `reset` (TCP reset), `refused` (connection refused), and `closedSocket` (socket closed before
     a complete reply) are terminal connection failures; `tlsRead` (transient TLS read failure) and
@@ -793,6 +850,20 @@ example :
 example :
     let o : Obs := { sinceSendMs := 5000, bytes := none, connected := some false, status := none, reqBytes := 4096, kind := .turn }
     o.hasBytes = false ∧ o.isConnected = false ∧ o.isDisconnected = true ∧ o.hasStatus = false := by decide
+example :
+    let o := obsOfLive 5000 128 true (some 200) 4096 .turn
+    o.hasBytes = true ∧ o.isConnected = true ∧ o.isDisconnected = false ∧ o.hasStatus = true := by decide
+example :
+    (stateOf (obsOfLive 5000 128 true (some 200) 4096 .turn) [⟨.turn, 1000⟩]).getObjVal? "bytes_received" = .ok (128 : Json) := rfl
+example :
+    (stateOf (obsOfLive 5000 128 true (some 200) 4096 .turn) [⟨.turn, 1000⟩]).getObjVal? "connected" = .ok (Json.bool true) := rfl
+example :
+    (stateOf (obsOfLive 5000 128 true (some 200) 4096 .turn) [⟨.turn, 1000⟩]).getObjVal? "status" = .ok (200 : Json) := rfl
+example :
+    let o := obsOfLive 5000 0 false none 4096 .turn
+    o.hasBytes = false ∧ o.isConnected = false ∧ o.isDisconnected = true ∧ o.hasStatus = false := by decide
+example :
+    (stateOf (obsOfLive 5000 0 false none 4096 .turn) [⟨.turn, 1000⟩]).getObjVal? "status" = .ok Json.null := rfl
 
 end CallProgress
 end LungSpec
