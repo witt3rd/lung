@@ -1,5 +1,6 @@
 import LungSpec.Delegation
 import LungSpec.PathGuard
+import LungSpec.ProcProgress
 /-! # Is this delegation feasible? And the first write that proves it is not (the refusal at delegation; unproductive-calls report, root cause 2, fix (c))
 
 A crew that is handed a task it cannot do does not fail fast: it reads, searches and reports, and every call costs money (task #91: four files to edit, all of them
@@ -79,8 +80,67 @@ def World.facts (w : World) (base : Base) : Facts :=
 
 /-! ### The probe of the finish gate on the base (the handler runs it; every decision about it is here) -/
 
-/-- The probe is run by `timeout`, 900 seconds, under `bash -c`, in the primary clone. -/
+/-- The probe is run by `timeout`, 900 seconds, under `bash -c`, in the primary clone. (Legacy fixed-cap form; kept until callers switch to `probeWatchedArgv`.) -/
 def probeArgv (cmd : String) : List String := ["900", "bash", "-c", cmd]
+
+/-- **The `ProcProgress`-watched base probe command**: runs `bash -c <cmd>` directly in the primary clone without a hardcoded `900`s `timeout` cap. -/
+def probeWatchedArgv (cmd : String) : List String := ["bash", "-c", cmd]
+
+/-- The `ProcProgress` command kind for base probes. -/
+def probeKind : ProcProgress.Kind := .probe
+
+/-- Whether the `ProcProgress` judge is due to be asked for a running base probe. -/
+def probeDue (h : List ProcProgress.Sample) (wallMs : Option Nat) (w : ProcProgress.Watch) (elapsed : Nat) : Bool :=
+  ProcProgress.due h probeKind wallMs w.asked elapsed
+
+/-- Step the base probe's `ProcProgress` watch on one judge reply: waits on `progressing`, `unavailable`, or the first `stuck`; ends only on two consecutive `stuck` answers. -/
+def probeStep (w : ProcProgress.Watch) (t : Judge.Thresholds) (js : List (String × Judge.Judgment)) :
+    ProcProgress.Watch × ProcProgress.Action :=
+  ProcProgress.step w (ProcProgress.answerOf t js)
+
+/-- Outcome of a watched base probe: if `ProcProgress` ended it as stuck (`endTimedOut`), the verdict is `unknown` (never `red`, never cached); otherwise `Base.ofProbe` reads the process's exit code and output. -/
+def probeOutcome (act : ProcProgress.Action) (rc : Nat) (out : String) : Base :=
+  match act with
+  | .endTimedOut => .unknown
+  | .waitMore => Base.ofProbe rc out
+
+theorem probeWatchedArgv_no_timeout (cmd : String) :
+    (probeWatchedArgv cmd).take 2 = ["bash", "-c"] ∧ probeArgv cmd = "900" :: probeWatchedArgv cmd :=
+  ⟨rfl, rfl⟩
+
+/-- **A failed or unsettled judge never ends a watched base probe.** -/
+theorem probeStep_unavailable_waits (w : ProcProgress.Watch) (t : Judge.Thresholds) (js : List (String × Judge.Judgment))
+    (h : ProcProgress.answerOf t js = .unavailable) : (probeStep w t js).2 = .waitMore := by
+  simp [probeStep, h, ProcProgress.step_unavailable_waits]
+
+/-- **One `stuck` answer from 0 waits.** -/
+theorem probeStep_one_stuck_waits (asked : Nat) (t : Judge.Thresholds) (js : List (String × Judge.Judgment))
+    (h : ProcProgress.answerOf t js = .stuck) :
+    (probeStep { consecutiveStuck := 0, asked } t js).2 = .waitMore := by
+  simp [probeStep, h, ProcProgress.step_one_stuck_waits]
+
+/-- **Two consecutive `stuck` answers end a watched base probe.** -/
+theorem probeStep_two_stuck_ends (w : ProcProgress.Watch) (t : Judge.Thresholds) (js : List (String × Judge.Judgment))
+    (hw : w.consecutiveStuck ≥ 1) (h : ProcProgress.answerOf t js = .stuck) :
+    (probeStep w t js).2 = .endTimedOut := by
+  simp [probeStep, h, ProcProgress.step_two_stuck_ends w hw]
+
+/-- **A watched base probe ended by `ProcProgress` yields `unknown`, is never cached, and never refuses.** -/
+theorem probeOutcome_endTimedOut_unknown (rc : Nat) (out : String) :
+    probeOutcome .endTimedOut rc out = .unknown := rfl
+
+/-- Non-vacuity witnesses for `probeWatchedArgv`, `probeStep`, and `probeOutcome`. -/
+example : probeWatchedArgv "scripts/tier1.sh" = ["bash", "-c", "scripts/tier1.sh"] := rfl
+example :
+    let jsStuck := [(ProcProgress.key, Judge.Judgment.answer 50)]
+    let (w1, a1) := probeStep {} Judge.Thresholds.default jsStuck
+    let (_w2, a2) := probeStep w1 Judge.Thresholds.default jsStuck
+    a1 = .waitMore ∧ w1.consecutiveStuck = 1 ∧ a2 = .endTimedOut ∧
+      probeOutcome a2 1 "tier1" = .unknown ∧
+      probeOutcome .waitMore 0 "" = .green := by
+  decide +kernel
+example : (probeStep {} Judge.Thresholds.default [(ProcProgress.key, .failed)]).2 = .waitMore := by
+  decide +kernel
 
 /-- The base commit the probe stands for: what `git rev-parse HEAD` printed when it succeeded, else none (`""`: an unknown base is never cached). -/
 def headOf (rc : Nat) (out : String) : String := if rc = 0 then out.trimAscii.toString else ""
@@ -106,6 +166,11 @@ theorem cached_other_commit (head h' : String) (b : Base) (hne : h' ≠ head) : 
 
 /-- **An unknown verdict is never kept** (so a probe that did not answer is asked again, and never turns into a refusal later). -/
 theorem toCache_unknown (head : String) : toCache head .unknown = none := by simp [toCache]
+
+/-- **A watched base probe ended by `ProcProgress` is never cached.** -/
+theorem probeOutcome_endTimedOut_not_cached (head : String) (rc : Nat) (out : String) :
+    toCache head (probeOutcome .endTimedOut rc out) = none := by
+  simp [probeOutcome_endTimedOut_unknown, toCache_unknown]
 
 /-- The probe's answers. -/
 theorem ofProbe_green (out : String) : Base.ofProbe 0 out = .green := by simp [Base.ofProbe]
