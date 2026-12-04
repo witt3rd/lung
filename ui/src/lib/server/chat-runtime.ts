@@ -123,7 +123,6 @@ async function generateStatusLine(
 			},
 			body: JSON.stringify({
 				model: fastModel,
-				max_tokens: 28,
 				temperature: 0.2,
 				messages: [
 					{
@@ -188,9 +187,9 @@ export async function runChatTurn(
 	];
 
 	let finalReply = '';
-	const maxRounds = canQueryDb ? 6 : 1;
+	let round = 0;
 
-	for (let round = 0; round < maxRounds; round++) {
+	while (true) {
 		if (!canQueryDb && round === 0) {
 			const tailored = await generateStatusLine(
 				fx,
@@ -210,10 +209,9 @@ export async function runChatTurn(
 		const reqPayload: Record<string, unknown> = {
 			model: ports.model,
 			messages,
-			max_tokens: 1400,
 			temperature: 0.2
 		};
-		if (tools && round < maxRounds - 1) {
+		if (tools) {
 			reqPayload.tools = tools;
 			reqPayload.tool_choice = 'auto';
 		}
@@ -306,7 +304,7 @@ export async function runChatTurn(
 				} else {
 					const r = await ports.runReadOnlySql(sql);
 					ok = r.ok;
-					resultText = r.output.length > 12000 ? r.output.slice(0, 12000) + '\n… [truncated]' : r.output;
+					resultText = r.output;
 				}
 			} else {
 				resultText = `unknown tool: ${fnName}`;
@@ -318,11 +316,7 @@ export async function runChatTurn(
 				content: resultText
 			});
 		}
+		round += 1;
 	}
 
-	// Fallback if loop exhausted tool rounds
-	finalReply = finalReply || 'Finished checking the database but reached the step limit before summarizing.';
-	await emit({ kind: 'assistant', text: finalReply });
-	await emit({ kind: 'turnEnd', outcome: 'answered', reason: null });
-	return { reply: finalReply, lastSeq: seq };
 }

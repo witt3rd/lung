@@ -456,7 +456,7 @@ async function handleMessage(msg: NonNullable<TgUpdate["message"]>): Promise<voi
   let finalReply = "";
   let targetTurn = 0;
 
-  for (let i = 0; i < 240; i++) {
+  for (let i = 0; ; i++) {
     await new Promise((r) => setTimeout(r, 1500));
     const pollRes = await fetch(
       `${GATEWAY_URL}/v1/views/chat.v1?session_id=${encodeURIComponent(sessionId)}`,
