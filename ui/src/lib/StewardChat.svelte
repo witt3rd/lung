@@ -174,6 +174,26 @@
     return [...byTurn.values()].sort((a, b) => a.turn - b.turn);
   });
 
+  const liveStatusLine = $derived.by((): string => {
+    const activeTurn = turns.at(-1);
+    if (!activeTurn || activeTurn.outcome !== null) {
+      return "Working on your question…";
+    }
+    const lastStep = activeTurn.steps.at(-1);
+    if (!lastStep) return "Working on your question…";
+    if (lastStep.kind === "tool") {
+      if (lastStep.tool === "db_query") return "Querying the live fleet database…";
+      if (lastStep.tool === "python") return "Inspecting the repository and workspace…";
+      if (lastStep.tool === "recall") return "Reading stored context…";
+      if (lastStep.tool === "memory_search") return "Searching steward memory…";
+      return `Running ${lastStep.tool}…`;
+    }
+    if (lastStep.kind === "reasoning") {
+      return "Reasoning through the evidence…";
+    }
+    return "Drafting response…";
+  });
+
   function closeStream() {
     if (streamSource) {
       streamSource.close();
@@ -449,18 +469,7 @@
         {/if}
 
         {#each t.steps as step (step.seq)}
-          {#if step.kind === "reasoning"}
-            <Reasoning text={step.text} tokens={step.tokens} />
-          {:else if step.kind === "tool"}
-            <ToolCall
-              tool={step.tool}
-              input={step.input}
-              status={step.status}
-              output={step.output}
-              size={step.size}
-              pointer={step.pointer}
-            />
-          {:else if step.kind === "assistant"}
+          {#if step.kind === "assistant"}
             <Message
               role="assistant"
               author={targetSteward}
@@ -475,6 +484,15 @@
       {/each}
       {#if pendingUserText}
         <Message role="user" content={pendingUserText} />
+      {/if}
+      {#if turnInFlight || sending}
+        <div class="steward-status-line" role="status" aria-live="polite">
+          <span class="steward-spinner" aria-hidden="true">
+            <span class="steward-spinner-ping"></span>
+            <span class="steward-spinner-ring"></span>
+          </span>
+          <span class="steward-status-text">{liveStatusLine}</span>
+        </div>
       {/if}
     </Conversation>
 
@@ -560,5 +578,51 @@
     .chat-layout {
       grid-template-columns: 1fr;
     }
+  }
+  .steward-status-line {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 6px 4px;
+    font-size: 13px;
+    color: var(--lung-text-muted);
+  }
+  .steward-spinner {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 16px;
+    height: 16px;
+    flex-shrink: 0;
+  }
+  .steward-spinner-ping {
+    position: absolute;
+    inset: 0;
+    border-radius: 999px;
+    background: var(--lung-semantic-progress);
+    opacity: 0.35;
+    animation: steward-ping 1.2s cubic-bezier(0, 0, 0.2, 1) infinite;
+  }
+  .steward-spinner-ring {
+    position: relative;
+    width: 10px;
+    height: 10px;
+    border-radius: 999px;
+    border: 2px solid var(--lung-semantic-progress);
+    border-top-color: transparent;
+    animation: steward-spin 0.8s linear infinite;
+  }
+  .steward-status-text {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  @keyframes steward-spin {
+    to { transform: rotate(360deg); }
+  }
+  @keyframes steward-ping {
+    75%, 100% { transform: scale(1.8); opacity: 0; }
   }
 </style>
