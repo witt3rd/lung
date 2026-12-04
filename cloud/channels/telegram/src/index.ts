@@ -1,0 +1,450 @@
+/**
+ * Generic Lung Telegram Channel Adapter (Cloudflare Worker, zero hardcoded tenant/org/repo).
+ *
+ * Capabilities:
+ * 1. Webhook (`POST /webhook`, verified via `X-Telegram-Bot-Api-Secret-Token` in constant time):
+ *    - Resolves `from.id` -> `lung.channel_links` -> active `lung.principals` (fails closed for unlinked users).
+ *    - Inline keyboard button callbacks (`ask:<ask_id>:<option_id>`) answer asks durably via `lung_gateway_answer_ask`
+ *      and edit the Telegram message in place to show the recorded choice.
+ *    - Text messages stream a live response from the configured `ASK_API_URL` (with Telegram `sendChatAction(typing)`
+ *      + in-place `editMessageText` status updates as each SSE thinking/status frame arrives, replacing with the
+ *      final Markdown answer and respecting forum `message_thread_id`).
+ * 2. Outbound Ask Notices (`scheduled()` cron + `POST /notify` behind bearer):
+ *    - Polls `public.lung_channel_pending_ask_notices('telegram')` and sends rich Markdown ask cards with
+ *      inline keyboard buttons + deep link to `${APP_BASE_URL}/asks/<id>` for file attachments or write-only secrets.
+ */
+
+export interface SecretsStoreSecret {
+	get(): Promise<string>;
+}
+
+export interface TelegramAdapterEnv {
+	TELEGRAM_BOT_TOKEN?: string | SecretsStoreSecret;
+	TELEGRAM_WEBHOOK_SECRET?: string | SecretsStoreSecret;
+	SUPABASE_URL?: string;
+	SUPABASE_SECRET_KEY?: string | SecretsStoreSecret;
+	/** Base URL of the deployed Lung web app (e.g. https://app.example.com). */
+	APP_BASE_URL?: string;
+	/** Optional custom Telegram Bot API base (default https://api.telegram.org). */
+	TELEGRAM_API_BASE?: string;
+	/** Optional bearer token for manual POST /notify trigger. */
+	NOTIFY_BEARER_TOKEN?: string | SecretsStoreSecret;
+}
+
+async function readSecret(v: string | SecretsStoreSecret | undefined): Promise<string> {
+	if (!v) return '';
+	if (typeof v === 'string') return v.trim();
+	return (await v.get()).trim();
+}
+
+function timingSafeEqual(a: string, b: string): boolean {
+	if (a.length !== b.length) return false;
+	let diff = 0;
+	for (let i = 0; i < a.length; i++) diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
+	return diff === 0;
+}
+
+async function callSupaRpc(
+	supaUrl: string,
+	supaKey: string,
+	fn: string,
+	body: Record<string, unknown>,
+	fx: typeof fetch = fetch
+): Promise<{ ok: boolean; data: unknown }> {
+	const res = await fx(`${supaUrl.replace(/\/+$/, '')}/rest/v1/rpc/${fn}`, {
+		method: 'POST',
+		headers: {
+			apikey: supaKey,
+			authorization: `Bearer ${supaKey}`,
+			'content-type': 'application/json'
+		},
+		body: JSON.stringify(body)
+	});
+	const data = await res.json().catch(() => null);
+	return { ok: res.ok, data };
+}
+
+async function tgApi(
+	apiBase: string,
+	botToken: string,
+	method: string,
+	payload: Record<string, unknown>,
+	fx: typeof fetch = fetch
+): Promise<{ ok: boolean; result?: Record<string, unknown>; description?: string }> {
+	const res = await fx(`${apiBase.replace(/\/+$/, '')}/bot${botToken}/${method}`, {
+		method: 'POST',
+		headers: { 'content-type': 'application/json' },
+		body: JSON.stringify(payload)
+	});
+	const j = (await res.json().catch(() => ({ ok: false }))) as {
+		ok?: boolean;
+		result?: Record<string, unknown>;
+		description?: string;
+	};
+	return { ok: Boolean(j.ok), result: j.result, description: j.description };
+}
+
+function escMd(s: string): string {
+	return s.replace(/[_*[\]()~`>#+\-=|{}.!]/g, '\\$&');
+}
+
+interface TelegramUpdate {
+	message?: {
+		message_id: number;
+		message_thread_id?: number;
+		from?: { id: number; username?: string; first_name?: string };
+		chat: { id: number; type: string };
+		text?: string;
+	};
+	callback_query?: {
+		id: string;
+		from: { id: number; username?: string };
+		message?: { message_id: number; chat: { id: number }; text?: string };
+		data?: string;
+	};
+}
+
+interface LinkedPrincipal {
+	linked: boolean;
+	principal_id?: string;
+	display_name?: string;
+	email?: string;
+}
+
+async function handleCallbackQuery(
+	cb: NonNullable<TelegramUpdate['callback_query']>,
+	env: TelegramAdapterEnv,
+	botToken: string,
+	supaUrl: string,
+	supaKey: string,
+	apiBase: string
+): Promise<void> {
+	const resolved = await callSupaRpc(supaUrl, supaKey, 'lung_channel_resolve_principal', {
+		p_channel_kind: 'telegram',
+		p_external_user_id: String(cb.from.id)
+	});
+	const p = (resolved.data ?? { linked: false }) as LinkedPrincipal;
+	if (!p.linked || !p.email) {
+		await tgApi(apiBase, botToken, 'answerCallbackQuery', {
+			callback_query_id: cb.id,
+			text: 'Your Telegram account is not linked to an approved principal.',
+			show_alert: true
+		});
+		return;
+	}
+
+	const raw = cb.data ?? '';
+	if (!raw.startsWith('ask:')) {
+		await tgApi(apiBase, botToken, 'answerCallbackQuery', { callback_query_id: cb.id });
+		return;
+	}
+	const parts = raw.split(':');
+	const askId = parts[1] ?? '';
+	const choice = parts.slice(2).join(':');
+	if (!askId || !choice) {
+		await tgApi(apiBase, botToken, 'answerCallbackQuery', {
+			callback_query_id: cb.id,
+			text: 'Invalid action payload.'
+		});
+		return;
+	}
+
+	const ans = await callSupaRpc(supaUrl, supaKey, 'lung_gateway_answer_ask', {
+		p_actor_email: p.email,
+		p_ask_id: askId,
+		p_choice: choice,
+		p_note: `Answered via Telegram by ${p.display_name || p.email}`
+	});
+	if (!ans.ok) {
+		await tgApi(apiBase, botToken, 'answerCallbackQuery', {
+			callback_query_id: cb.id,
+			text: 'Could not record decision (may already be answered).',
+			show_alert: true
+		});
+		return;
+	}
+
+	await tgApi(apiBase, botToken, 'answerCallbackQuery', {
+		callback_query_id: cb.id,
+		text: `Recorded: ${choice}`
+	});
+	if (cb.message) {
+		await tgApi(apiBase, botToken, 'editMessageReplyMarkup', {
+			chat_id: cb.message.chat.id,
+			message_id: cb.message.message_id,
+			reply_markup: { inline_keyboard: [] }
+		});
+		await tgApi(apiBase, botToken, 'sendMessage', {
+			chat_id: cb.message.chat.id,
+			reply_to_message_id: cb.message.message_id,
+			text: `Recorded decision *${escMd(choice)}* by ${escMd(p.display_name || p.email)}\\.`,
+			parse_mode: 'MarkdownV2'
+		});
+	}
+}
+
+async function handleTextMessage(
+	msg: NonNullable<TelegramUpdate['message']>,
+	env: TelegramAdapterEnv,
+	botToken: string,
+	supaUrl: string,
+	supaKey: string,
+	apiBase: string
+): Promise<void> {
+	const fromId = msg.from?.id;
+	const text = (msg.text ?? '').trim();
+	if (!fromId || !text) return;
+	const threadOpt = msg.message_thread_id ? { message_thread_id: msg.message_thread_id } : {};
+
+	// `/whoami` always returns the numeric Telegram user ID so an owner can link it in Users & Roles
+	if (text === '/whoami' || text === '/start') {
+		const resolved = await callSupaRpc(supaUrl, supaKey, 'lung_channel_resolve_principal', {
+			p_channel_kind: 'telegram',
+			p_external_user_id: String(fromId)
+		});
+		const p = (resolved.data ?? { linked: false }) as LinkedPrincipal;
+		const statusLine = p.linked
+			? `Linked as *${escMd(p.display_name || p.email || 'principal')}*\\.`
+			: `Not linked yet\\. Ask an owner to link Telegram ID \`${fromId}\` in Users & Roles\\.`;
+		await tgApi(apiBase, botToken, 'sendMessage', {
+			chat_id: msg.chat.id,
+			...threadOpt,
+			text: `Your Telegram User ID: \`${fromId}\`\nChat ID: \`${msg.chat.id}\`\n${statusLine}`,
+			parse_mode: 'MarkdownV2'
+		});
+		return;
+	}
+
+	const resolved = await callSupaRpc(supaUrl, supaKey, 'lung_channel_resolve_principal', {
+		p_channel_kind: 'telegram',
+		p_external_user_id: String(fromId)
+	});
+	const p = (resolved.data ?? { linked: false }) as LinkedPrincipal;
+	if (!p.linked) {
+		await tgApi(apiBase, botToken, 'sendMessage', {
+			chat_id: msg.chat.id,
+			...threadOpt,
+			text: `Your Telegram account (\`${fromId}\`) is not linked to an approved principal yet\\. Run /whoami and ask an owner to link your ID\\.`,
+			parse_mode: 'MarkdownV2'
+		});
+		return;
+	}
+
+	const appBase = (env.APP_BASE_URL ?? '').trim().replace(/\/+$/, '');
+	if (!appBase) {
+		await tgApi(apiBase, botToken, 'sendMessage', {
+			chat_id: msg.chat.id,
+			...threadOpt,
+			text: 'Chat backend (APP_BASE_URL) is not configured.'
+		});
+		return;
+	}
+
+	// 1. Typing indicator + single placeholder message that edits in place with live Grok-style status lines
+	await tgApi(apiBase, botToken, 'sendChatAction', {
+		chat_id: msg.chat.id,
+		...threadOpt,
+		action: 'typing'
+	});
+	const placeholder = await tgApi(apiBase, botToken, 'sendMessage', {
+		chat_id: msg.chat.id,
+		...threadOpt,
+		reply_to_message_id: msg.message_id,
+		text: '⏳ Checking live context…'
+	});
+	const editId = typeof placeholder.result?.message_id === 'number' ? placeholder.result.message_id : null;
+
+	// Session ID keyed by Telegram chat + thread so forum threads keep separate conversations
+	const sessionId = `tg-${Math.abs(msg.chat.id)}-${msg.message_thread_id ?? 0}`;
+
+	const askRes = await fetch(`${appBase}/api/ask/sessions/${sessionId}/messages`, {
+		method: 'POST',
+		headers: { 'content-type': 'application/json' },
+		body: JSON.stringify({ text })
+	});
+	if (!askRes.ok || !askRes.body) {
+		if (editId) {
+			await tgApi(apiBase, botToken, 'editMessageText', {
+				chat_id: msg.chat.id,
+				message_id: editId,
+				text: `Could not reach chat backend (HTTP ${askRes.status}).`
+			});
+		}
+		return;
+	}
+
+	// 2. Consume SSE frames: edit placeholder in place on each `thinking` status line, then replace with final `assistant` answer
+	const reader = askRes.body.getReader();
+	const dec = new TextDecoder();
+	let buf = '';
+	let finalAnswer = '';
+	let lastEditMs = 0;
+
+	while (true) {
+		const { done, value } = await reader.read();
+		if (done) break;
+		buf += dec.decode(value, { stream: true });
+		const frames = buf.split('\n\n');
+		buf = frames.pop() ?? '';
+		for (const frame of frames) {
+			const dataLine = frame
+				.split('\n')
+				.find((l) => l.startsWith('data:'));
+			if (!dataLine) continue;
+			let ev: Record<string, unknown>;
+			try {
+				ev = JSON.parse(dataLine.slice(5).trim()) as Record<string, unknown>;
+			} catch {
+				continue;
+			}
+			if (ev.kind === 'thinking' && typeof ev.text === 'string' && ev.text.trim() && editId) {
+				const now = Date.now();
+				if (now - lastEditMs >= 900) {
+					lastEditMs = now;
+					await tgApi(apiBase, botToken, 'editMessageText', {
+						chat_id: msg.chat.id,
+						message_id: editId,
+						text: `⏳ ${ev.text.trim()}`
+					});
+				}
+			} else if (ev.kind === 'assistant' && typeof ev.text === 'string') {
+				finalAnswer = ev.text.trim();
+			} else if (ev.kind === 'turnEnd' && ev.outcome === 'failed' && typeof ev.reason === 'string') {
+				finalAnswer = `Sorry, I hit an error: ${ev.reason}`;
+			}
+		}
+	}
+
+	const reply = finalAnswer || 'Done, but no reply text was returned.';
+	// Telegram message limit is 4096 chars
+	const clipped = reply.length > 4000 ? reply.slice(0, 3990) + '\n…' : reply;
+	if (editId) {
+		await tgApi(apiBase, botToken, 'editMessageText', {
+			chat_id: msg.chat.id,
+			message_id: editId,
+			text: clipped
+		});
+	} else {
+		await tgApi(apiBase, botToken, 'sendMessage', {
+			chat_id: msg.chat.id,
+			...threadOpt,
+			text: clipped
+		});
+	}
+}
+
+export async function dispatchPendingAskNotices(env: TelegramAdapterEnv): Promise<{ sent: number; failed: number }> {
+	const botToken = await readSecret(env.TELEGRAM_BOT_TOKEN);
+	const supaUrl = (env.SUPABASE_URL ?? '').trim();
+	const supaKey = await readSecret(env.SUPABASE_SECRET_KEY);
+	const apiBase = (env.TELEGRAM_API_BASE ?? 'https://api.telegram.org').trim();
+	const appBase = (env.APP_BASE_URL ?? '').trim().replace(/\/+$/, '');
+	if (!botToken || !supaUrl || !supaKey) return { sent: 0, failed: 0 };
+
+	const res = await callSupaRpc(supaUrl, supaKey, 'lung_channel_pending_ask_notices', {
+		p_channel_kind: 'telegram'
+	});
+	const rows = Array.isArray(res.data)
+		? (res.data as Array<{ notification_id: string; ask_id: string; payload: Record<string, unknown> }>)
+		: [];
+
+	let sent = 0;
+	let failed = 0;
+	for (const row of rows) {
+		const p = row.payload ?? {};
+		const chatId = String(p.external_chat_id ?? '');
+		const question = String(p.question ?? 'Open decision');
+		const why = String(p.why_yours ?? '');
+		const opts = Array.isArray(p.options)
+			? (p.options as Array<{ id?: string; label?: string }>)
+			: [];
+		const keyboard: Array<Array<{ text: string; callback_data?: string; url?: string }>> = [];
+		for (const o of opts) {
+			if (o.id && o.label) {
+				keyboard.push([{ text: o.label.slice(0, 60), callback_data: `ask:${row.ask_id}:${o.id}` }]);
+			}
+		}
+		if (appBase) {
+			keyboard.push([{ text: 'Open in App (attach files / deposit secret)', url: `${appBase}/asks/${row.ask_id}` }]);
+		}
+
+		const text = [
+			`Decision needed:`,
+			question,
+			why ? `\nWhy yours: ${why}` : ''
+		]
+			.filter(Boolean)
+			.join('\n');
+
+		const out = await tgApi(apiBase, botToken, 'sendMessage', {
+			chat_id: chatId,
+			text: text.slice(0, 4000),
+			reply_markup: keyboard.length > 0 ? { inline_keyboard: keyboard } : undefined
+		});
+		if (out.ok) {
+			sent++;
+			await callSupaRpc(supaUrl, supaKey, 'lung_channel_mark_notified', {
+				p_notification_id: row.notification_id,
+				p_status: 'sent',
+				p_external_message_id: out.result?.message_id ? String(out.result.message_id) : null
+			});
+		} else {
+			failed++;
+			await callSupaRpc(supaUrl, supaKey, 'lung_channel_mark_notified', {
+				p_notification_id: row.notification_id,
+				p_status: 'failed',
+				p_error: out.description ?? 'telegram_send_failed'
+			});
+		}
+	}
+	return { sent, failed };
+}
+
+export default {
+	async fetch(request: Request, env: TelegramAdapterEnv): Promise<Response> {
+		const url = new URL(request.url);
+		if (url.pathname === '/healthz') {
+			return Response.json({ ok: true, channel: 'telegram' });
+		}
+
+		if (url.pathname === '/notify' && request.method === 'POST') {
+			const expected = await readSecret(env.NOTIFY_BEARER_TOKEN);
+			const auth = request.headers.get('authorization') ?? '';
+			const given = auth.startsWith('Bearer ') ? auth.slice(7).trim() : '';
+			if (!expected || !timingSafeEqual(given, expected)) {
+				return Response.json({ error: 'unauthorized' }, { status: 401 });
+			}
+			const stats = await dispatchPendingAskNotices(env);
+			return Response.json({ ok: true, ...stats });
+		}
+
+		if (url.pathname === '/webhook' && request.method === 'POST') {
+			const secret = await readSecret(env.TELEGRAM_WEBHOOK_SECRET);
+			const headerSecret = request.headers.get('x-telegram-bot-api-secret-token') ?? '';
+			if (!secret || !timingSafeEqual(headerSecret, secret)) {
+				return Response.json({ error: 'unauthorized' }, { status: 401 });
+			}
+			const botToken = await readSecret(env.TELEGRAM_BOT_TOKEN);
+			const supaUrl = (env.SUPABASE_URL ?? '').trim();
+			const supaKey = await readSecret(env.SUPABASE_SECRET_KEY);
+			const apiBase = (env.TELEGRAM_API_BASE ?? 'https://api.telegram.org').trim();
+			if (!botToken || !supaUrl || !supaKey) {
+				return Response.json({ error: 'channel_unconfigured' }, { status: 503 });
+			}
+			const update = (await request.json().catch(() => null)) as TelegramUpdate | null;
+			if (!update) return Response.json({ ok: true });
+			if (update.callback_query) {
+				await handleCallbackQuery(update.callback_query, env, botToken, supaUrl, supaKey, apiBase);
+			} else if (update.message?.text) {
+				await handleTextMessage(update.message, env, botToken, supaUrl, supaKey, apiBase);
+			}
+			return Response.json({ ok: true });
+		}
+
+		return Response.json({ error: 'not_found' }, { status: 404 });
+	},
+
+	async scheduled(_event: unknown, env: TelegramAdapterEnv): Promise<void> {
+		await dispatchPendingAskNotices(env);
+	}
+};

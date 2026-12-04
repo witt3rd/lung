@@ -1,0 +1,31 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "lung-telegram-channel",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-11-23",
+  "compatibility_flags": ["nodejs_compat"],
+  "vars": {
+    "SUPABASE_URL": "https://<project-ref>.supabase.co",
+    "APP_BASE_URL": "https://app.example.com"
+  },
+  "secrets_store_secrets": [
+    {
+      "binding": "TELEGRAM_BOT_TOKEN",
+      "store_id": "<secrets-store-id>",
+      "secret_name": "telegram_bot_token"
+    },
+    {
+      "binding": "TELEGRAM_WEBHOOK_SECRET",
+      "store_id": "<secrets-store-id>",
+      "secret_name": "telegram_webhook_secret"
+    },
+    {
+      "binding": "SUPABASE_SECRET_KEY",
+      "store_id": "<secrets-store-id>",
+      "secret_name": "supabase_secret_key"
+    }
+  ],
+  "triggers": {
+    "crons": ["* * * * *"]
+  }
+}
