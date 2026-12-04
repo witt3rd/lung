@@ -239,56 +239,67 @@ theorem trailWrites_none (records : List LeanJson.Compat.Json) :
 theorem trailWrites_some (t : String) (records : List LeanJson.Compat.Json) :
     trailWrites (some t) records = some (t, trailParent t, records.map trailLine) := rfl
 
-/-- **The shadow step** over effect ports: when `plan` is `none`, no HTTP call is made and `none` is returned;
-when `plan` is `some call`, posts `callBody call` with `callBound call`, decodes `JudgeRead.replyOf` with `decode`,
-and pairs the result with `callModel call`. -/
-def shadowStepM {m : Type → Type} [Monad m] {Call Decoded : Type}
-    (plan : Option Call)
+/-- **The shadow step** over effect ports: when `callPlan shadowModel key trail.isSome bound facts` is `none`,
+no HTTP call is made and `none` is returned; when `some call`, posts `callBody call` with `callBound call`,
+decodes `JudgeRead.replyOf` with `decode`, and pairs the result with `callModel call`. -/
+def shadowStepM {m : Type → Type} [Monad m] {Call Decoded Facts : Type}
+    (callPlan : Option String → String → Bool → UInt32 → Facts → Option Call)
     (callModel : Call → String) (callBody : Call → String) (callBound : Call → UInt32)
     (post : String → String → String → UInt32 → m (Except String String))
     (decode : Option LeanJson.Compat.Json → Decoded)
-    (url key : String) : m (Option (String × Decoded)) :=
-  plan.mapM fun call => do
-    let resp ← post url key (callBody call) (callBound call)
+    (c : Config) (facts : Facts) : m (Option (String × Decoded)) :=
+  (callPlan c.shadowModel c.key c.trail.isSome c.bound facts).mapM fun call => do
+    let resp ← post c.url c.key (callBody call) (callBound call)
     pure (callModel call, decode (JudgeRead.replyOf resp))
 
-/-- When the shadow plan is `none`, `shadowStepM` makes no call and returns `none`. -/
-theorem shadowStepM_none {m : Type → Type} [Monad m] {Call Decoded : Type}
+/-- When `callPlan` returns `none`, `shadowStepM` makes no call and returns `none`. -/
+theorem shadowStepM_none {m : Type → Type} [Monad m] {Call Decoded Facts : Type}
+    (callPlan : Option String → String → Bool → UInt32 → Facts → Option Call)
     (callModel : Call → String) (callBody : Call → String) (callBound : Call → UInt32)
     (post : String → String → String → UInt32 → m (Except String String))
     (decode : Option LeanJson.Compat.Json → Decoded)
-    (url key : String) :
-    shadowStepM (none : Option Call) callModel callBody callBound post decode url key = pure none := rfl
+    (c : Config) (facts : Facts)
+    (h : callPlan c.shadowModel c.key c.trail.isSome c.bound facts = none) :
+    shadowStepM callPlan callModel callBody callBound post decode c facts = pure none := by
+  simp [shadowStepM, h]
 
-/-- When the shadow plan is `some call` and `post` returns `.error err`, `shadowStepM` decodes `none`. -/
-theorem shadowStepM_some_err {m : Type → Type} [Monad m] [LawfulMonad m] {Call Decoded : Type}
+/-- When `callPlan` returns `some call` and `post` returns `.error err`, `shadowStepM` decodes `none`. -/
+theorem shadowStepM_some_err {m : Type → Type} [Monad m] [LawfulMonad m] {Call Decoded Facts : Type}
+    (callPlan : Option String → String → Bool → UInt32 → Facts → Option Call)
     (call : Call)
     (callModel : Call → String) (callBody : Call → String) (callBound : Call → UInt32)
     (decode : Option LeanJson.Compat.Json → Decoded)
-    (url key err : String) :
-    shadowStepM (m := m) (some call) callModel callBody callBound (fun _ _ _ _ => pure (.error err)) decode url key =
+    (c : Config) (facts : Facts) (err : String)
+    (h : callPlan c.shadowModel c.key c.trail.isSome c.bound facts = some call) :
+    shadowStepM (m := m) callPlan callModel callBody callBound (fun _ _ _ _ => pure (.error err)) decode c facts =
       pure (some (callModel call, decode none)) := by
-  simp [shadowStepM, JudgeRead.replyOf_error]
+  simp [shadowStepM, h, JudgeRead.replyOf_error]
 
-/-- When the shadow plan is `some call` and `post` returns `.ok body`, `shadowStepM` decodes `JudgeRead.parseJson body`. -/
-theorem shadowStepM_some_ok {m : Type → Type} [Monad m] [LawfulMonad m] {Call Decoded : Type}
+/-- When `callPlan` returns `some call` and `post` returns `.ok body`, `shadowStepM` decodes `JudgeRead.parseJson body`. -/
+theorem shadowStepM_some_ok {m : Type → Type} [Monad m] [LawfulMonad m] {Call Decoded Facts : Type}
+    (callPlan : Option String → String → Bool → UInt32 → Facts → Option Call)
     (call : Call)
     (callModel : Call → String) (callBody : Call → String) (callBound : Call → UInt32)
     (decode : Option LeanJson.Compat.Json → Decoded)
-    (url key body : String) :
-    shadowStepM (m := m) (some call) callModel callBody callBound (fun _ _ _ _ => pure (.ok body)) decode url key =
+    (c : Config) (facts : Facts) (body : String)
+    (h : callPlan c.shadowModel c.key c.trail.isSome c.bound facts = some call) :
+    shadowStepM (m := m) callPlan callModel callBody callBound (fun _ _ _ _ => pure (.ok body)) decode c facts =
       pure (some (callModel call, decode (JudgeRead.parseJson body))) := by
-  simp [shadowStepM, JudgeRead.replyOf_ok]
+  simp [shadowStepM, h, JudgeRead.replyOf_ok]
 
 /-- **Ask the decision model** over effect ports, with `combine` as the one place the Judge's judgments and
-the shadow's answer meet. Performs the Judge call (when `orchCallInput` produces a body), runs `runShadow`,
-combines the answers, builds the trail records, and writes any configured trail lines via `appendLine`. -/
-def askWithM {m : Type → Type} [Monad m] {ShadowDecoded : Type}
+the shadow's answer meet. Performs the Judge call (when `orchCallInput` produces a body), runs `shadowStepM`
+with `mkFacts task fb.text round spent`, combines the answers, builds the trail records (`mkFactsRound`),
+and writes any configured trail lines via `appendLine`. -/
+def askWithM {m : Type → Type} [Monad m] {Call ShadowDecoded ShadowFacts RoundFacts : Type}
     (post : String → String → String → UInt32 → m (Except String String))
-    (runShadow : Config → String → String → Nat → Nat → m (Option (String × ShadowDecoded)))
+    (callPlan : Option String → String → Bool → UInt32 → ShadowFacts → Option Call)
+    (callModel : Call → String) (callBody : Call → String) (callBound : Call → UInt32)
+    (decodeShadow : Option LeanJson.Compat.Json → ShadowDecoded)
+    (mkShadowFacts : String → String → Nat → Nat → ShadowFacts)
     (decodedOf : Option (String × ShadowDecoded) → ShadowDecoded)
-    (trailOf : String → Nat → VbmWork.Kind → Nat → String →
-      Option Judge.Thresholds → List (String × Judge.Judgment) → JudgeRun.Usage →
+    (mkRoundFacts : String → Nat → VbmWork.Kind → Nat → String → RoundFacts)
+    (trailOf : RoundFacts → Option Judge.Thresholds → List (String × Judge.Judgment) → JudgeRun.Usage →
       Option (String × ShadowDecoded) → VbmOrchestrator.JudgeAnswer → List LeanJson.Compat.Json)
     (sha256 : String → String)
     (appendLine : String → System.FilePath → ByteArray → m Unit)
@@ -298,37 +309,42 @@ def askWithM {m : Type → Type} [Monad m] {ShadowDecoded : Type}
   let (body?, stJson) := orchCallInput c.bound c.model c.key task fb.text round spent
   let replyC ← body?.bindM fun body => JudgeRead.replyOf <$> post c.url c.key body c.bound
   let js := orchJudgmentsOfReply replyC
-  let shadow ← runShadow c task fb.text round spent
+  let shadow ← shadowStepM callPlan callModel callBody callBound post decodeShadow c
+    (mkShadowFacts task fb.text round spent)
   let event := combine js (decodedOf shadow)
-  let records := trailOf c.taskId round fb.kind spent (sha256 stJson)
+  let records := trailOf (mkRoundFacts c.taskId round fb.kind spent (sha256 stJson))
     c.thresholds js (usageOfReply replyC) shadow event
   (trailWrites c.trail records).forM fun (t, parent, lines) =>
     lines.forM fun line => appendLine t parent line
   pure (.judged event)
 
-/-- When `c.bound = 0` or `c.key = ""` and `c.trail = none`, `askWithM` makes no HTTP call and no trail write,
-deciding with `orchJudgmentsOfReply none`. -/
-theorem askWithM_no_call_no_trail {m : Type → Type} [Monad m] [LawfulMonad m] {ShadowDecoded : Type}
+/-- When `c.bound = 0` or `c.key = ""` and `c.trail = none` and `callPlan` returns `none`, `askWithM` makes
+no HTTP call (neither Judge nor shadow) and no trail write, deciding with `orchJudgmentsOfReply none`. -/
+theorem askWithM_no_call_no_trail {m : Type → Type} [Monad m] [LawfulMonad m]
+    {Call ShadowDecoded ShadowFacts RoundFacts : Type}
     (post : String → String → String → UInt32 → m (Except String String))
-    (runShadow : Config → String → String → Nat → Nat → m (Option (String × ShadowDecoded)))
+    (callPlan : Option String → String → Bool → UInt32 → ShadowFacts → Option Call)
+    (callModel : Call → String) (callBody : Call → String) (callBound : Call → UInt32)
+    (decodeShadow : Option LeanJson.Compat.Json → ShadowDecoded)
+    (mkShadowFacts : String → String → Nat → Nat → ShadowFacts)
     (decodedOf : Option (String × ShadowDecoded) → ShadowDecoded)
-    (trailOf : String → Nat → VbmWork.Kind → Nat → String →
-      Option Judge.Thresholds → List (String × Judge.Judgment) → JudgeRun.Usage →
+    (mkRoundFacts : String → Nat → VbmWork.Kind → Nat → String → RoundFacts)
+    (trailOf : RoundFacts → Option Judge.Thresholds → List (String × Judge.Judgment) → JudgeRun.Usage →
       Option (String × ShadowDecoded) → VbmOrchestrator.JudgeAnswer → List LeanJson.Compat.Json)
     (sha256 : String → String)
     (appendLine : String → System.FilePath → ByteArray → m Unit)
     (combine : List (String × Judge.Judgment) → ShadowDecoded → VbmOrchestrator.JudgeAnswer)
     (c : Config) (task : String) (round : Nat) (fb : VbmOrchestrator.Feedback) (spent : Nat)
-    (hb : c.bound = 0 ∨ c.key = "") (ht : c.trail = none) :
-    askWithM post runShadow decodedOf trailOf sha256 appendLine combine c task round fb spent =
-      (do
-        let shadow ← runShadow c task fb.text round spent
-        pure (.judged (combine (orchJudgmentsOfReply none) (decodedOf shadow)))) := by
+    (hb : c.bound = 0 ∨ c.key = "") (ht : c.trail = none)
+    (hs : callPlan c.shadowModel c.key c.trail.isSome c.bound (mkShadowFacts task fb.text round spent) = none) :
+    askWithM post callPlan callModel callBody callBound decodeShadow mkShadowFacts decodedOf
+      mkRoundFacts trailOf sha256 appendLine combine c task round fb spent =
+      pure (.judged (combine (orchJudgmentsOfReply none) (decodedOf none))) := by
   have hBody : (orchCallInput c.bound c.model c.key task fb.text round spent).1 = none := by
     rcases hb with hb0 | hk0
     · rw [hb0]; exact (orchCallInput_none c.model c.key task fb.text round spent).1
     · rw [hk0]; simp [orchCallInput, orchBodyOf, orchCallOf, callOf, JudgeRead.requestFor]
-  simp [askWithM, hBody, ht, trailWrites_none]
+  simp [askWithM, hBody, ht, trailWrites_none, shadowStepM_none _ _ _ _ _ _ _ _ hs]
 
 /-- **Read the host profile's JSON** over `getEnv` and `readText` ports (`none` when unreadable or not JSON). -/
 def readProfileM {m : Type → Type} [Monad m]
@@ -407,13 +423,16 @@ example : (orchBodyOf 5 "m" "k" (LeanJson.Compat.Json.mkObj [])).isSome = true :
 example : (orchCallInput 0 "m" "k" "task" "fail" 1 0).1 = none := (orchCallInput_none _ _ _ _ _ _).1
 example : trailWrites none [] = none := trailWrites_none []
 example : (trailWrites (some "a/b.jsonl") [LeanJson.Compat.Json.mkObj []]).isSome = true := rfl
-example : Id.run (shadowStepM (m := Id) (none : Option Nat) (fun _ => "m") (fun _ => "b") (fun _ => 1)
-    (fun _ _ _ _ => .error "unused") (fun _ => ()) "u" "k") = none := rfl
-example : Id.run (shadowStepM (m := Id) (some (42 : Nat)) (fun _ => "m") (fun _ => "b") (fun _ => 1)
-    (fun _ _ _ _ => .error "err") (fun o => o.isSome) "u" "k") = some ("m", false) := rfl
+example : Id.run (shadowStepM (m := Id) (fun _ _ _ _ _ => (none : Option Nat)) (fun _ => "m") (fun _ => "b") (fun _ => 1)
+    (fun _ _ _ _ => .error "unused") (fun _ => ())
+    { model := "m", url := "u", key := "", bound := 0 } ()) = none := rfl
+example : Id.run (shadowStepM (m := Id) (fun _ _ _ _ _ => some (42 : Nat)) (fun _ => "m") (fun _ => "b") (fun _ => 1)
+    (fun _ _ _ _ => .error "err") (fun o => o.isSome)
+    { model := "m", url := "u", key := "", bound := 0 } ()) = some ("m", false) := rfl
 example : Id.run (askWithM (m := Id) (fun _ _ _ _ => .error "unused")
-    (fun _ _ _ _ _ => none) (fun _ => false)
-    (fun _ _ _ _ _ _ _ _ _ _ => []) (fun s => s) (fun _ _ _ => ())
+    (fun _ _ _ _ _ => (none : Option Nat)) (fun _ => "m") (fun _ => "b") (fun _ => 1)
+    (fun _ => false) (fun _ _ _ _ => ()) (fun _ => false) (fun _ _ _ _ _ => ())
+    (fun _ _ _ _ _ _ => []) (fun s => s) (fun _ _ _ => ())
     (fun _ _ => .progressing)
     { model := "m", url := "u", key := "", bound := 0 } "t" 1 (.checks "x") 0) =
     .judged .progressing := rfl

@@ -34,18 +34,22 @@ abbrev wireQuestions : List (String × LungSpec.JudgeWire.Question) :=
 the record; this never throws and returns the decoded answer only so that the caller can hand it to `decisionOf`, which ignores it. -/
 def shadowStep (c : Config) (facts : LungSpec.JudgeShadow.Facts) : IO (Option (String × LungSpec.JudgeShadow.Decoded)) :=
   LungSpec.JudgeSteps.shadowStepM
-    (LungSpec.JudgeShadow.callPlan c.shadowModel c.key c.trail.isSome c.bound facts)
+    LungSpec.JudgeShadow.callPlan
     LungSpec.JudgeShadow.Call.model LungSpec.JudgeShadow.Call.body LungSpec.JudgeShadow.Call.bound
-    Lung.Judge.post LungSpec.JudgeShadow.decodeReply c.url c.key
+    Lung.Judge.post LungSpec.JudgeShadow.decodeReply c facts
 
 /-- **Ask the decision model**, with `combine` as the one place the Judge's judgments and the shadow's answer meet. `ask` is this with `LungSpec.JudgeShadow.decisionOf`; the suite runs it with a `combine` that lets the shadow decide, to see its cases fail. -/
 def askWith (combine : List (String × LungSpec.Judge.Judgment) → LungSpec.JudgeShadow.Decoded → JudgeAnswer)
     (c : Config) (task : String) (round : Nat) (fb : Feedback) (spent : Nat) : IO Event :=
   LungSpec.JudgeSteps.askWithM
     Lung.Judge.post
-    (fun cfg t f r s => shadowStep cfg ⟨t, f, r, s⟩)
+    LungSpec.JudgeShadow.callPlan
+    LungSpec.JudgeShadow.Call.model LungSpec.JudgeShadow.Call.body LungSpec.JudgeShadow.Call.bound
+    LungSpec.JudgeShadow.decodeReply
+    LungSpec.JudgeShadow.Facts.mk
     LungSpec.JudgeRound.decodedOf
-    (fun tid r k s h th js u sh ev => LungSpec.JudgeRound.trailOf ⟨tid, r, k, s, h⟩ th js u sh ev)
+    LungSpec.JudgeRound.Facts.mk
+    LungSpec.JudgeRound.trailOf
     Lung.sha256Hex
     (fun t parent line => try IO.FS.createDirAll parent; Lung.appendDurable t line catch _ => pure ())
     combine c task round fb spent
