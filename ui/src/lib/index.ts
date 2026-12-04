@@ -28,6 +28,7 @@ export { default as IncidentCaseDrawer } from "./IncidentCaseDrawer.svelte";
 export { default as InitiativeDrawer } from "./InitiativeDrawer.svelte";
 export { default as CaseNarrativeCard } from "./CaseNarrativeCard.svelte";
 export { default as NewProjectModal } from "./NewProjectModal.svelte";
+export { default as AccordionPanel } from "./AccordionPanel.svelte";
 export { default as Markdown } from "./Markdown.svelte";
 
 // Agent elements

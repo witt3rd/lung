@@ -29,6 +29,7 @@
     type TodaySelfHealingItem,
     type UsersViewData,
   } from "./gateway";
+  import AccordionPanel from "./AccordionPanel.svelte";
   import DeliverableViewer from "./DeliverableViewer.svelte";
   import GoalDetailView from "./GoalDetailView.svelte";
   import Markdown from "./Markdown.svelte";
@@ -230,6 +231,7 @@
   let confirmCancelId = $state<string | null>(null);
   let kpiDetailKind = $state<KpiDetailKind | null>(null);
   let inFlightSection = $state<HTMLElement | null>(null);
+  let inFlightOpen = $state(true);
   let needsYouSection = $state<HTMLElement | null>(null);
 
   const scopeNodes = $derived(scopeData?.nodes ?? []);
@@ -421,7 +423,8 @@
       const first = todayData.in_flight[0];
       tailItem = { id: first.item, host: first.host };
     }
-    inFlightSection?.scrollIntoView({ behavior: "smooth", block: "start" });
+    inFlightOpen = true;
+    requestAnimationFrame(() => inFlightSection?.scrollIntoView({ behavior: "smooth", block: "start" }));
   }
 
   function drillNeedsYou() {
@@ -658,22 +661,19 @@
       </section>
     {/if}
 
-    <section class="panel" aria-label="OKR ladder">
-      <div class="panel-head">
-        <div>
-          <h2>OKR Ladder</h2>
-          <p class="muted">
-            Prioritized objectives, resource share, and linked initiatives. Click any goal or initiative to zoom in.
-          </p>
-        </div>
-        <div class="okr-head-actions">
-          <span class="muted">{sortedGoals.length} goals · {objectiveLinks.length} links</span>
-          <button type="button" class="btn-ghost btn-sm" onclick={() => { authoringError = null; newGoalOpen = !newGoalOpen; newIniOpen = false; }}>+ Goal</button>
-          {#if sortedGoals.length > 0}
-            <button type="button" class="btn-ghost btn-sm" onclick={() => { authoringError = null; newIniGoalId = sortedGoals[0]?.goal_id ?? ""; newIniOpen = !newIniOpen; newGoalOpen = false; }}>+ Initiative</button>
-          {/if}
-        </div>
-      </div>
+    <AccordionPanel
+      title="OKR Ladder"
+      subtitle="Prioritized objectives, resource share, and linked initiatives"
+      badgeLabel={`${sortedGoals.length} ${sortedGoals.length === 1 ? "goal" : "goals"}`}
+      open={true}
+      ariaLabel="OKR ladder"
+    >
+      {#snippet actions()}
+        <button type="button" class="btn-ghost btn-sm" onclick={() => { authoringError = null; newGoalOpen = !newGoalOpen; newIniOpen = false; }}>+ Goal</button>
+        {#if sortedGoals.length > 0}
+          <button type="button" class="btn-ghost btn-sm" onclick={() => { authoringError = null; newIniGoalId = sortedGoals[0]?.goal_id ?? ""; newIniOpen = !newIniOpen; newGoalOpen = false; }}>+ Initiative</button>
+        {/if}
+      {/snippet}
 
       {#if authoringError}
         <div class="banner-error" role="alert">{authoringError}</div>
@@ -821,7 +821,7 @@
           </details>
         {/if}
       {/if}
-    </section>
+    </AccordionPanel>
 
     {#if needsYouCount > 0}
       <section class="panel" aria-label="Needs you" bind:this={needsYouSection}>
@@ -870,14 +870,14 @@
       </section>
     {/if}
 
-    <section class="panel" aria-label="Steward briefs">
-      <div class="panel-head">
-        <div>
-          <h2>Steward Briefs</h2>
-          <p class="muted">Verbal assessment, rationale, and priorities from descendant stewards.</p>
-        </div>
-        <span class="badge insight">{stewardBriefs.length} {stewardBriefs.length === 1 ? "steward" : "stewards"}</span>
-      </div>
+    <AccordionPanel
+      title="Steward Briefs"
+      subtitle="Verbal assessment, rationale, and priorities from descendant stewards"
+      badgeLabel={`${stewardBriefs.length} ${stewardBriefs.length === 1 ? "steward" : "stewards"}`}
+      badgeTone="insight"
+      open={true}
+      ariaLabel="Steward briefs"
+    >
       {#if stewardBriefs.length === 0}
         <p class="muted">No steward briefs reported yet.</p>
       {:else}
@@ -924,17 +924,18 @@
           {/each}
         </div>
       {/if}
-    </section>
+    </AccordionPanel>
 
     {#if todayData}
-      <section class="panel" aria-label="In flight right now" bind:this={inFlightSection}>
-        <div class="panel-head">
-          <div>
-            <h2>In Flight &amp; Live Worker Tail</h2>
-            <p class="muted">Active worker leases. Click Tail to stream live journal events.</p>
-          </div>
-          <span class="badge running">{todayData.in_flight.length} running</span>
-        </div>
+      <AccordionPanel
+        title="In Flight & Live Worker Tail"
+        subtitle="Active worker leases — click Live Tail to stream journal events"
+        badgeLabel={`${todayData.in_flight.length} running`}
+        badgeTone="running"
+        bind:open={inFlightOpen}
+        bind:el={inFlightSection}
+        ariaLabel="In flight right now"
+      >
 
         {#if todayData.in_flight.length === 0}
           <p class="muted">No tasks currently running.</p>
@@ -991,60 +992,56 @@
             onClose={() => (tailItem = null)}
           />
         {/if}
-      </section>
+      </AccordionPanel>
     {/if}
 
     {#if todayData && todayData.self_healing.length > 0}
-      <details class="panel story-disclosure" aria-label="Self-healing narrative cases">
-        <summary class="story-disclosure-head">
-          <span>
-            <strong>System Self-Healing</strong>
-            <span class="muted"> · {todayData.self_healing.length} recent cases handled automatically</span>
-          </span>
-          <span class="badge insight">{todayData.self_healing.length} cases</span>
-        </summary>
-        <div class="story-disclosure-body">
-          <p class="muted" style="margin: 0 0 10px; font-size: 12px;">
-            Symptom → Root Cause → Action → Prevention. Click any case to inspect full narrative.
-          </p>
-          <ul class="attention-list">
-            {#each todayData.self_healing as entry (entry.kind === "incident" ? `inc:${entry.incident_id}` : `rem:${entry.item_id}:${entry.at}`)}
-              <li>
-                <button type="button" class="attention-row" onclick={() => openSelfHealing(entry)}>
-                  <span class="row-main">
-                    <span class="badge {healingBadgeClass(entry.status)}">{entry.status}</span>
-                    <span class="attention-title">{healingTitle(entry)}</span>
-                  </span>
-                  <span class="muted mono">{entry.kind === "incident" ? entry.pattern_key : (entry.item_slug || "auto-retry")}</span>
-                </button>
-              </li>
-            {/each}
-          </ul>
-        </div>
-      </details>
+      <AccordionPanel
+        title="System Self-Healing"
+        subtitle={`${todayData.self_healing.length} recent cases handled automatically`}
+        badgeLabel={`${todayData.self_healing.length} ${todayData.self_healing.length === 1 ? "case" : "cases"}`}
+        badgeTone="insight"
+        open={false}
+        ariaLabel="Self-healing narrative cases"
+      >
+        <p class="muted" style="margin: 0 0 10px; font-size: 12px;">
+          Symptom → Root Cause → Action → Prevention. Click any case to inspect full narrative.
+        </p>
+        <ul class="attention-list">
+          {#each todayData.self_healing as entry (entry.kind === "incident" ? `inc:${entry.incident_id}` : `rem:${entry.item_id}:${entry.at}`)}
+            <li>
+              <button type="button" class="attention-row" onclick={() => openSelfHealing(entry)}>
+                <span class="row-main">
+                  <span class="badge {healingBadgeClass(entry.status)}">{entry.status}</span>
+                  <span class="attention-title">{healingTitle(entry)}</span>
+                </span>
+                <span class="muted mono">{entry.kind === "incident" ? entry.pattern_key : (entry.item_slug || "auto-retry")}</span>
+              </button>
+            </li>
+          {/each}
+        </ul>
+      </AccordionPanel>
     {/if}
 
     {#if deliverables.length > 0}
-      <details class="panel story-disclosure" aria-label="Completed work and deliverables">
-        <summary class="story-disclosure-head">
-          <span>
-            <strong>Completed Work &amp; Deliverables</strong>
-            <span class="muted"> · {deliverables.length} recent verified commits</span>
-          </span>
-          <span class="badge progress">{deliverables.length} {deliverables.length === 1 ? "commit" : "commits"}</span>
-        </summary>
-        <div class="story-disclosure-body">
-          <DeliverableViewer
-            {deliverables}
-            embedded={true}
-            onSelectItem={(id) => {
-              selectedItemId = id;
-              onSelectWorkUnit(id);
-            }}
-            {onAskSteward}
-          />
-        </div>
-      </details>
+      <AccordionPanel
+        title="Completed Work & Deliverables"
+        subtitle={`${deliverables.length} recent verified commits`}
+        badgeLabel={`${deliverables.length} ${deliverables.length === 1 ? "commit" : "commits"}`}
+        badgeTone="progress"
+        open={false}
+        ariaLabel="Completed work and deliverables"
+      >
+        <DeliverableViewer
+          {deliverables}
+          embedded={true}
+          onSelectItem={(id) => {
+            selectedItemId = id;
+            onSelectWorkUnit(id);
+          }}
+          {onAskSteward}
+        />
+      </AccordionPanel>
     {/if}
   {/if}
 </div>
