@@ -40,33 +40,26 @@ bearer and host are resolved *per request* (the credential is minted on demand),
 401 forces one refresh and one retry (never a loop). A missing login or a refused exchange is an `auth` failure naming
 the fix. -/
 def chatRaw (cp : Option String) (base key body : String) (timeoutMs : UInt32) (agentInit : Bool)
-    (cancel : UInt32 := Lung.Cancel.none) (progress : Option Lung.HttpProgress := none) : IO String := do
-  -- the machine-wide call breaker (Lung.Breaker): every model call from any lung process passes it first
-  match ← Lung.Breaker.check with
-  | .error why => throw (IO.userError (LungSpec.WireError.breakerRefusal why))     -- a quota failure: never retried
-  | .ok () => pure ()
-  match cp with
-  | none =>
-    match progress with
-    | none => Lung.httpPost (LungSpec.ChatRequest.chatUrl base) key body timeoutMs cancel
-    | some p => Lung.httpPostWatched (LungSpec.ChatRequest.chatUrl base) key body p timeoutMs cancel
-  | some prof => do
-    let go (force : Bool) : IO String := do
-      let (tok, b) ← try Lung.Copilot.bearer prof force Lung.CopilotNet.mint
-        catch e => throw (IO.userError (LungSpec.WireError.exchangeRefusal (toString e)))
-      match progress with
-      | none =>
-        Lung.httpRequest "POST" (LungSpec.ChatRequest.chatUrl b) tok (Lung.Copilot.requestHeaders agentInit)
-          "application/json" body timeoutMs cancel
-      | some p =>
-        Lung.httpRequestWatched "POST" (LungSpec.ChatRequest.chatUrl b) tok (Lung.Copilot.requestHeaders agentInit)
-          "application/json" body p timeoutMs cancel
-    try go false
-    catch e =>
-      -- a stale bearer is refused as 401, or as a malformed Authorization header: refresh once (`LungSpec.ChatRequest.retryBearer`)
-      match LungSpec.ChatRequest.retryBearer (toString e) with
-      | some () => go true
-      | none => throw e
+    (cancel : UInt32 := Lung.Cancel.none) (progress : Option Lung.HttpProgress := none) : IO String :=
+  LungSpec.LlmWatch.chatRawM
+    Lung.Breaker.check
+    (fun url k => match progress with
+      | none => Lung.httpPost url k body timeoutMs cancel
+      | some p => Lung.httpPostWatched url k body p timeoutMs cancel)
+    (fun prof force =>
+      try pure (.ok (← Lung.Copilot.bearer prof force Lung.CopilotNet.mint))
+      catch e => pure (.error (toString e)))
+    (fun url tok hdrs =>
+      try
+        let res ← match progress with
+          | none => Lung.httpRequest "POST" url tok hdrs "application/json" body timeoutMs cancel
+          | some p => Lung.httpRequestWatched "POST" url tok hdrs "application/json" body p timeoutMs cancel
+        pure (.ok res)
+      catch e => pure (.error e))
+    toString
+    (fun msg => throw (IO.userError msg))
+    throw
+    cp base key agentInit
 
 /-- One chat-completions call, its answer read (`decodeReply`). The call's own failure is the IO error; a reply that cannot be read is the `Except`. -/
 def chatReply (cp : Option String) (base key body : String) (timeoutMs : UInt32) (agentInit : Bool)

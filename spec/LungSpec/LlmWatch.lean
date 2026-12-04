@@ -1,5 +1,7 @@
 import LeanJson.Compat
 import LungSpec.CallProgress
+import LungSpec.ChatRequest
+import LungSpec.CopilotLogin
 import LungSpec.JudgeSteps
 import LungSpec.JudgeRead
 import LungSpec.WireReply
@@ -18,6 +20,8 @@ import LungSpec.WireReply
 * `ReplyStep`, `chatReplyWatchedStepM`, and `chatReplyWatchedM`: decode the raw reply and resume on `"empty reply"` via
   `CallProgress.onDecodeError`.
 * `chatReplyWM`: dispatch via `CallProgress.dispatch` on `LUNG_CALL_PROGRESS`.
+* `chatRawCopilotAttemptM`, `chatRawCopilotM`, and `chatRawM`: machine-wide breaker check, direct vs. Copilot
+  profile routing, exchange-refusal wrapping, and single 401/Authorization-header bearer refresh (`ChatRequest.retryBearer`).
 
 Pure over monadic ports: no `IO`, no `Std.Internal.UV.Timer`, no `Task`, no C externs. -/
 namespace LungSpec
@@ -494,6 +498,136 @@ theorem chatReplyWM_off {m : Type → Type} [Monad m] [LawfulMonad m]
       runLegacy (CallProgress.bound false timeoutMs) := by
   simp [chatReplyWM, CallProgress.dispatch_off v timeoutMs hv]
 
+
+/-- **One Copilot-profile raw call attempt**: resolve the bearer and API base for `prof` (forcing a mint when
+`force = true`), map any exchange failure to `WireError.exchangeRefusal`, post to `ChatRequest.chatUrl b` with
+`CopilotLogin.requestHeaders agentInit`, and pass any HTTP error to `onErr`. -/
+def chatRawCopilotAttemptM {m : Type → Type} [Monad m] {ε : Type}
+    (getBearer : String → Bool → m (Except String (String × String)))
+    (postCopilot : String → String → String → m (Except ε String))
+    (throwMsg : String → m String)
+    (prof : String) (agentInit force : Bool)
+    (onErr : ε → m String) : m String := do
+  match ← getBearer prof force with
+  | .error why => throwMsg (WireError.exchangeRefusal why)
+  | .ok (tok, b) =>
+    match ← postCopilot (ChatRequest.chatUrl b) tok (CopilotLogin.requestHeaders agentInit) with
+    | .ok res => pure res
+    | .error e => onErr e
+
+/-- **Copilot-profile raw call with single 401 refresh**: try with `force = false`; on a failure where
+`ChatRequest.retryBearer` returns `some ()`, refresh once with `force = true` and never loop. -/
+def chatRawCopilotM {m : Type → Type} [Monad m] {ε : Type}
+    (getBearer : String → Bool → m (Except String (String × String)))
+    (postCopilot : String → String → String → m (Except ε String))
+    (errText : ε → String)
+    (throwMsg : String → m String)
+    (throwErr : ε → m String)
+    (prof : String) (agentInit : Bool) : m String :=
+  chatRawCopilotAttemptM getBearer postCopilot throwMsg prof agentInit false fun e =>
+    match ChatRequest.retryBearer (errText e) with
+    | some () => chatRawCopilotAttemptM getBearer postCopilot throwMsg prof agentInit true throwErr
+    | none => throwErr e
+
+/-- **One raw chat-completions call**: check the machine-wide call breaker first (`WireError.breakerRefusal` on
+refusal, never retried), then dispatch to direct `postDirect` (`cp = none`) or `chatRawCopilotM` (`cp = some prof`). -/
+def chatRawM {m : Type → Type} [Monad m] {ε : Type}
+    (checkBreaker : m (Except String Unit))
+    (postDirect : String → String → m String)
+    (getBearer : String → Bool → m (Except String (String × String)))
+    (postCopilot : String → String → String → m (Except ε String))
+    (errText : ε → String)
+    (throwMsg : String → m String)
+    (throwErr : ε → m String)
+    (cp : Option String) (base key : String) (agentInit : Bool) : m String := do
+  match ← checkBreaker with
+  | .error why => throwMsg (WireError.breakerRefusal why)
+  | .ok () =>
+    match cp with
+    | none => postDirect (ChatRequest.chatUrl base) key
+    | some prof => chatRawCopilotM getBearer postCopilot errText throwMsg throwErr prof agentInit
+
+theorem chatRawM_breaker_refused {m : Type → Type} [Monad m] [LawfulMonad m] {ε : Type}
+    (why : String)
+    (postDirect : String → String → m String)
+    (getBearer : String → Bool → m (Except String (String × String)))
+    (postCopilot : String → String → String → m (Except ε String))
+    (errText : ε → String) (throwMsg : String → m String) (throwErr : ε → m String)
+    (cp : Option String) (base key : String) (agentInit : Bool) :
+    chatRawM (pure (.error why)) postDirect getBearer postCopilot errText throwMsg throwErr cp base key agentInit =
+      throwMsg (WireError.breakerRefusal why) := by
+  simp [chatRawM]
+
+theorem chatRawM_direct {m : Type → Type} [Monad m] [LawfulMonad m] {ε : Type}
+    (postDirect : String → String → m String)
+    (getBearer : String → Bool → m (Except String (String × String)))
+    (postCopilot : String → String → String → m (Except ε String))
+    (errText : ε → String) (throwMsg : String → m String) (throwErr : ε → m String)
+    (base key : String) (agentInit : Bool) :
+    chatRawM (pure (.ok ())) postDirect getBearer postCopilot errText throwMsg throwErr none base key agentInit =
+      postDirect (ChatRequest.chatUrl base) key := by
+  simp [chatRawM]
+
+theorem chatRawM_copilot {m : Type → Type} [Monad m] [LawfulMonad m] {ε : Type}
+    (postDirect : String → String → m String)
+    (getBearer : String → Bool → m (Except String (String × String)))
+    (postCopilot : String → String → String → m (Except ε String))
+    (errText : ε → String) (throwMsg : String → m String) (throwErr : ε → m String)
+    (prof base key : String) (agentInit : Bool) :
+    chatRawM (pure (.ok ())) postDirect getBearer postCopilot errText throwMsg throwErr (some prof) base key agentInit =
+      chatRawCopilotM getBearer postCopilot errText throwMsg throwErr prof agentInit := by
+  simp [chatRawM]
+
+theorem chatRawCopilotAttemptM_exchange_refused {m : Type → Type} [Monad m] [LawfulMonad m] {ε : Type}
+    (why : String)
+    (postCopilot : String → String → String → m (Except ε String))
+    (throwMsg : String → m String) (prof : String) (agentInit force : Bool) (onErr : ε → m String) :
+    chatRawCopilotAttemptM (fun _ _ => pure (.error why)) postCopilot throwMsg prof agentInit force onErr =
+      throwMsg (WireError.exchangeRefusal why) := by
+  simp [chatRawCopilotAttemptM]
+
+theorem chatRawCopilotM_ok {m : Type → Type} [Monad m] [LawfulMonad m] {ε : Type}
+    (tok b res : String) (prof : String) (agentInit : Bool)
+    (postCopilot : String → String → String → m (Except ε String))
+    (hp : postCopilot (ChatRequest.chatUrl b) tok (CopilotLogin.requestHeaders agentInit) = pure (.ok res))
+    (errText : ε → String) (throwMsg : String → m String) (throwErr : ε → m String) :
+    chatRawCopilotM (fun _ _ => pure (.ok (tok, b))) postCopilot errText throwMsg throwErr prof agentInit =
+      pure res := by
+  simp [chatRawCopilotM, chatRawCopilotAttemptM, hp]
+
+theorem chatRawCopilotM_no_retry {m : Type → Type} [Monad m] [LawfulMonad m] {ε : Type}
+    (tok b : String) (e : ε) (prof : String) (agentInit : Bool)
+    (postCopilot : String → String → String → m (Except ε String))
+    (hp : postCopilot (ChatRequest.chatUrl b) tok (CopilotLogin.requestHeaders agentInit) = pure (.error e))
+    (errText : ε → String) (hr : ChatRequest.retryBearer (errText e) = none)
+    (throwMsg : String → m String) (throwErr : ε → m String) :
+    chatRawCopilotM (fun _ _ => pure (.ok (tok, b))) postCopilot errText throwMsg throwErr prof agentInit =
+      throwErr e := by
+  simp [chatRawCopilotM, chatRawCopilotAttemptM, hp, hr]
+
+theorem chatRawCopilotM_no_retry_quota {m : Type → Type} [Monad m] [LawfulMonad m] {ε : Type}
+    (tok b : String) (e : ε) (prof : String) (agentInit : Bool)
+    (postCopilot : String → String → String → m (Except ε String))
+    (hp : postCopilot (ChatRequest.chatUrl b) tok (CopilotLogin.requestHeaders agentInit) = pure (.error e))
+    (errText : ε → String) (hq : (WireError.classify (errText e)).1.cls = .quota)
+    (throwMsg : String → m String) (throwErr : ε → m String) :
+    chatRawCopilotM (fun _ _ => pure (.ok (tok, b))) postCopilot errText throwMsg throwErr prof agentInit =
+      throwErr e :=
+  chatRawCopilotM_no_retry tok b e prof agentInit postCopilot hp errText
+    (ChatRequest.retryBearer_quota (errText e) hq) throwMsg throwErr
+
+theorem chatRawCopilotM_retry_once {m : Type → Type} [Monad m] [LawfulMonad m] {ε : Type}
+    (tok b : String) (e : ε) (prof : String) (agentInit : Bool)
+    (getBearer : String → Bool → m (Except String (String × String)))
+    (hb : getBearer prof false = pure (.ok (tok, b)))
+    (postCopilot : String → String → String → m (Except ε String))
+    (hp : postCopilot (ChatRequest.chatUrl b) tok (CopilotLogin.requestHeaders agentInit) = pure (.error e))
+    (errText : ε → String) (hr : ChatRequest.retryBearer (errText e) = some ())
+    (throwMsg : String → m String) (throwErr : ε → m String) :
+    chatRawCopilotM getBearer postCopilot errText throwMsg throwErr prof agentInit =
+      chatRawCopilotAttemptM getBearer postCopilot throwMsg prof agentInit true throwErr := by
+  simp [chatRawCopilotM, chatRawCopilotAttemptM, hb, hp, hr]
+
 /-! ## Non-vacuity witnesses -/
 
 example : judgeCallOf ⟨"m", "u", "k", 4294967296⟩ (Json.mkObj []) = none :=
@@ -555,6 +689,50 @@ example : Id.run (chatReplyWM (m := Id) (fun _ => pure (some "1"))
 
 example : Id.run (chatReplyWM (m := Id) (fun _ => pure none)
     (fun _ => pure (.error "watched")) (fun _ => pure (.error "legacy")) 90000) = .error "legacy" := rfl
+
+
+example : chatRawM (m := Except String) (pure (.error "cap")) (fun _ _ => .ok "direct")
+    (fun _ _ => pure (.ok ("t", "b"))) (fun _ _ _ => .ok (.ok "cp")) id Except.error Except.error
+    none "b" "k" false = .error (WireError.breakerRefusal "cap") := rfl
+
+example : chatRawM (m := Except String) (pure (.ok ())) (fun u _ => .ok u)
+    (fun _ _ => pure (.ok ("t", "b"))) (fun _ _ _ => .ok (.ok "cp")) id Except.error Except.error
+    none "b" "k" false = .ok "b/chat/completions" := rfl
+
+example : chatRawM (m := Except String) (pure (.ok ())) (fun _ _ => .ok "direct")
+    (fun _ _ => pure (.error "no login")) (fun _ _ _ => .ok (.ok "cp")) id Except.error Except.error
+    (some "work") "b" "k" false = .error (WireError.exchangeRefusal "no login") := rfl
+
+example : chatRawCopilotM (m := Except String) (fun _ _ => pure (.ok ("t", "b")))
+    (fun _ _ _ => .ok (.ok "cp-ok")) id Except.error Except.error "work" true = .ok "cp-ok" := rfl
+
+example : chatRawCopilotM (m := Except String) (fun _ _ => pure (.ok ("t", "b")))
+    (fun _ _ _ => .ok (.error "lung:http402:-1:no credits")) id Except.error Except.error "work" false =
+    .error "lung:http402:-1:no credits" := by
+  have hq : (WireError.classify "lung:http402:-1:no credits").1.cls = .quota := by native_decide
+  exact chatRawCopilotM_no_retry_quota "t" "b" "lung:http402:-1:no credits" "work" false
+    (fun _ _ _ => .ok (.error "lung:http402:-1:no credits")) rfl id hq Except.error Except.error
+
+example : chatRawCopilotM (m := Except String)
+    (fun _ force => pure (if force then .ok ("fresh", "b") else .ok ("stale", "b")))
+    (fun _ tok _ => if tok == "stale" then .ok (.error "lung:http401:-1:expired") else .ok (.ok "refreshed"))
+    id Except.error Except.error "work" false = .ok "refreshed" := by
+  have h1 : ChatRequest.retryBearer "lung:http401:-1:expired" = some () := by native_decide
+  have h2 :
+      chatRawCopilotM (m := Except String)
+        (fun _ force => pure (if force then .ok ("fresh", "b") else .ok ("stale", "b")))
+        (fun _ tok _ => if tok == "stale" then .ok (.error "lung:http401:-1:expired") else .ok (.ok "refreshed"))
+        id Except.error Except.error "work" false =
+      chatRawCopilotAttemptM (m := Except String)
+        (fun _ force => pure (if force then .ok ("fresh", "b") else .ok ("stale", "b")))
+        (fun _ tok _ => if tok == "stale" then .ok (.error "lung:http401:-1:expired") else .ok (.ok "refreshed"))
+        Except.error "work" false true Except.error :=
+    chatRawCopilotM_retry_once "stale" "b" "lung:http401:-1:expired" "work" false
+      (fun _ force => pure (if force then .ok ("fresh", "b") else .ok ("stale", "b"))) rfl
+      (fun _ tok _ => if tok == "stale" then .ok (.error "lung:http401:-1:expired") else .ok (.ok "refreshed"))
+      rfl id h1 Except.error Except.error
+  rw [h2]
+  rfl
 
 end LlmWatch
 end LungSpec
