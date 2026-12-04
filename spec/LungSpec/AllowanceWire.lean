@@ -1,3 +1,4 @@
+import LeanJson.Compat
 import LungSpec.AllowanceLedger
 import LungSpec.ProviderFailover
 
@@ -33,8 +34,10 @@ Generic: no machine, network address, project, vendor, or person is named. -/
 
 namespace LungSpec.AllowanceWire
 
+open LeanJson.Compat
 open LungSpec.AllowanceLedger
 open LungSpec.ProviderFailover
+open LungSpec.ProviderProfile (Allowance AllowanceUnit Grant Period RemainingSource Overage CheckPoint)
 
 /-! ## Bridging AllowanceLedger to ProviderFailover.AllowanceState -/
 
@@ -176,6 +179,192 @@ def discrepancyRecordOf (itemId host periodId : String) (atSec computed reported
       computed := computed
       reported := reported
       delta    := d }
+
+
+/-! ## Postgres Wire Codecs (`lung.allowances`, `lung.allowance_ledger`, `ShadowLogRecord`) -/
+
+/-- Decode an `AllowanceUnit` wire string (`"credits"`, `"requests"`, `"tokens"`, `"money(<cur>)"`). -/
+def decodeUnitStr : String → Except String AllowanceUnit
+  | "credits" => .ok .credits
+  | "requests" => .ok .requests
+  | "tokens" => .ok .tokens
+  | s =>
+    match s.toList with
+    | 'm' :: 'o' :: 'n' :: 'e' :: 'y' :: '(' :: rest =>
+      match rest.reverse with
+      | ')' :: midRev =>
+        if midRev.isEmpty then .error s!"unknown allowance unit: {s}"
+        else .ok (.money (String.ofList midRev.reverse))
+      | _ => .error s!"unknown allowance unit: {s}"
+    | _ => .error s!"unknown allowance unit: {s}"
+
+/-- Encode an `AllowanceUnit` to its wire string. -/
+def encodeUnitStr : AllowanceUnit → String
+  | .credits => "credits"
+  | .requests => "requests"
+  | .tokens => "tokens"
+  | .money cur => "money(" ++ cur ++ ")"
+
+/-- Decode a `Grant` from `(grant_kind, grant_amount)`. -/
+def decodeGrantKind (kind : String) (amt : Option Nat) : Except String Grant :=
+  match kind, amt with
+  | "entitlement", some n => .ok (.entitlement n)
+  | "balance", nOpt => .ok (.balance nOpt)
+  | "unlimited", _ => .ok .unlimited
+  | k, _ => .error s!"invalid grant_kind/grant_amount: {k}"
+
+/-- Decode a `Period` from `(period_kind, period_param)`. -/
+def decodePeriodKind (kind param : String) : Except String Period :=
+  match kind with
+  | "reset_at" => .ok (.resetAt (param.toNat?))
+  | "rolling" => .ok (.rolling (param.toNat?.getD 0))
+  | "none" => .ok .none
+  | k => .error s!"unknown period_kind: {k}"
+
+/-- Decode a `RemainingSource` wire string. -/
+def decodeSourceKind : String → Except String RemainingSource
+  | "reported" => .ok .reported
+  | "counted" => .ok .counted
+  | "both_lower" => .ok .bothLower
+  | "both_fresh" => .ok .bothFresh
+  | k => .error s!"unknown source_kind: {k}"
+
+/-- Decode an `Overage` policy from `(overage_kind, overage_rate_pico, overage_money_id)`. -/
+def decodeOverageKind (kind : String) (rate : Option Nat) (moneyId : Option String) : Except String Overage :=
+  match kind, rate, moneyId with
+  | "refused", _, _ => .ok .refused
+  | "billed", some r, some mid => .ok (.billed mid r)
+  | k, _, _ => .error s!"invalid overage_kind: {k}"
+
+/-- Decode a `CheckPoint` wire string. -/
+def decodeCheckPoint : String → Except String CheckPoint
+  | "claim" => .ok .claim
+  | "call" => .ok .call
+  | k => .error s!"unknown check_point: {k}"
+
+/-- Decode an `EntryKind` wire string. -/
+def decodeEntryKind : String → Except String EntryKind
+  | "reserve" => .ok .reserve
+  | "settle" => .ok .settle
+  | "release" => .ok .release
+  | "topup" => .ok .topup
+  | "snapshot" => .ok .snapshot
+  | "drift" => .ok .drift
+  | k => .error s!"unknown entry_kind: {k}"
+
+/-- Encode an `EntryKind` to its wire string. -/
+def encodeEntryKind : EntryKind → String
+  | .reserve => "reserve"
+  | .settle => "settle"
+  | .release => "release"
+  | .topup => "topup"
+  | .snapshot => "snapshot"
+  | .drift => "drift"
+
+/-- Decode a `CostSource` wire string. -/
+def decodeCostSource : String → Except String CostSource
+  | "reported" => .ok .reported
+  | "computed" => .ok .computed
+  | "none" => .ok .none
+  | k => .error s!"unknown cost_source: {k}"
+
+/-- Encode a `CostSource` to its wire string. -/
+def encodeCostSource : CostSource → String
+  | .reported => "reported"
+  | .computed => "computed"
+  | .none => "none"
+
+/-- Decode an `Allowance` row from a Postgres JSON object (`lung.allowances`). -/
+def decodeAllowanceRow (j : Json) : Except String Allowance := do
+  let id ← j.getObjValAs? String "allowance_id"
+  let unit ← decodeUnitStr (← j.getObjValAs? String "unit")
+  let grantKind ← j.getObjValAs? String "grant_kind"
+  let grantAmt := match j.getObjVal? "grant_amount" with
+    | .ok .null | .error _ => none
+    | .ok v => v.getNat?.toOption
+  let grant ← decodeGrantKind grantKind grantAmt
+  let periodKind ← j.getObjValAs? String "period_kind"
+  let periodParam := match j.getObjValAs? String "period_param" with | .ok s => s | .error _ => ""
+  let period ← decodePeriodKind periodKind periodParam
+  let source ← decodeSourceKind (← j.getObjValAs? String "source_kind")
+  let overageKind ← j.getObjValAs? String "overage_kind"
+  let overageRate := match j.getObjVal? "overage_rate_pico" with
+    | .ok .null | .error _ => none
+    | .ok v => v.getNat?.toOption
+  let overageMoney := match j.getObjVal? "overage_money_id" with
+    | .ok (.str s) => some s
+    | _ => none
+  let overage ← decodeOverageKind overageKind overageRate overageMoney
+  let floor := match j.getObjValAs? Nat "floor_amount" with | .ok n => n | .error _ => 0
+  let checkArr ← match j.getObjVal? "check_points" with
+    | .ok (.arr xs) => xs.toList.mapM fun x => match x with | .str s => decodeCheckPoint s | _ => .error "bad check_point"
+    | _ => .error "missing check_points"
+  pure { id, unit, grant, period, source, overage, floor, check := checkArr }
+
+/-- Decode a `LedgerEntry` row from a Postgres JSON object (`lung.allowance_ledger`). -/
+def decodeLedgerEntryRow (j : Json) : Except String LedgerEntry := do
+  let allowanceId ← j.getObjValAs? String "allowance_id"
+  let version ← j.getObjValAs? Nat "version"
+  let kind ← decodeEntryKind (← j.getObjValAs? String "entry_kind")
+  let unit ← decodeUnitStr (← j.getObjValAs? String "unit")
+  let amount ← j.getObjValAs? Nat "amount"
+  let costSource ← decodeCostSource (← j.getObjValAs? String "cost_source")
+  let itemId ← j.getObjValAs? String "item_id"
+  let host ← j.getObjValAs? String "host"
+  let periodId ← j.getObjValAs? String "period_id"
+  let atSec := match j.getObjValAs? Nat "at_sec" with | .ok n => n | .error _ => 0
+  pure { allowanceId, version, kind, unit, amount, itemId, host, periodId, atSec, costSource }
+
+/-- Encode a `SkipReason` as a JSON value for shadow logging. -/
+def encodeSkipReason : SkipReason → Json
+  | .allowanceBelowFloor => Json.str "allowance_below_floor"
+  | .allowanceExhausted => Json.str "allowance_exhausted"
+  | .persistentFailure k => Json.mkObj [("persistent_failure", Json.str (reprStr k))]
+
+/-- Encode a `ShadowLogRecord` as a JSON object for Postgres persistence. -/
+def encodeShadowLog (r : ShadowLogRecord) : Json :=
+  Json.mkObj
+    [ ("item_id", .str r.itemId)
+    , ("host", .str r.host)
+    , ("at_sec", toJson r.atSec)
+    , ("active_ref", .str r.activeRef)
+    , ("active_model", .str r.activeModel)
+    , ("chosen_ref", match r.chosenRef with | some s => .str s | none => .null)
+    , ("chosen_model", match r.chosenModel with | some s => .str s | none => .null)
+    , ("chosen_index", match r.chosenIndex with | some n => toJson n | none => .null)
+    , ("would_switch", toJson r.wouldSwitch)
+    , ("skip_reasons", Json.arr (r.skipReasons.map fun (ref, sr) =>
+        Json.mkObj [("provider_ref", .str ref), ("reason", encodeSkipReason sr)]).toArray) ]
+
+/-- Build the parameterised `-v` variable bindings for inserting a `LedgerEntry` via CAS. -/
+def appendEntryCasVars (tenantId : String) (expectedVersion : Nat) (entry : LedgerEntry) :
+    List (String × String) :=
+  [ ("tenant_id", tenantId)
+  , ("allowance_id", entry.allowanceId)
+  , ("expected_version", toString expectedVersion)
+  , ("next_version", toString entry.version)
+  , ("entry_kind", encodeEntryKind entry.kind)
+  , ("unit", encodeUnitStr entry.unit)
+  , ("amount", toString entry.amount)
+  , ("cost_source", encodeCostSource entry.costSource)
+  , ("item_id", entry.itemId)
+  , ("host", entry.host)
+  , ("period_id", entry.periodId) ]
+
+/-- Parse the `returning version` stdout from `insertLedgerEntryCasSql`: empty string means CAS conflict (`.ok none`). -/
+def parseCasVersionOut (out : String) : Except String (Option Nat) :=
+  if out.trimAscii.isEmpty then .ok none
+  else
+    let vStr := out.trimAscii.copy
+    match vStr.toNat? with
+    | some v => .ok (some v)
+    | none => .error s!"unexpected CAS returning version: {vStr}"
+
+/-- Fold decoded ledger entries into `(version, entries)` by taking the maximum version. -/
+def ledgerOfRows (allow : Allowance) (entries : List LedgerEntry) : Ledger :=
+  { allowance := allow
+    version := entries.foldl (fun acc e => max acc e.version) 0
+    entries := entries }
 
 /-! ## Theorems -/
 
@@ -346,6 +535,79 @@ theorem discrepancy_detected_iff (computed reported delta : Nat) :
   · simp [h, eq_comm]
   · simp [h]
 
+
+/-- `encodeEntryKind` / `decodeEntryKind` roundtrip is exact. -/
+theorem entryKind_roundtrip (k : EntryKind) :
+    decodeEntryKind (encodeEntryKind k) = .ok k := by
+  cases k <;> rfl
+
+/-- `encodeCostSource` / `decodeCostSource` roundtrip is exact. -/
+theorem costSource_roundtrip (c : CostSource) :
+    decodeCostSource (encodeCostSource c) = .ok c := by
+  cases c <;> rfl
+
+/-- `encodeUnitStr` / `decodeUnitStr` roundtrip is exact for `.credits`, `.requests`, and `.tokens`. -/
+theorem unitStr_fixed_roundtrip (u : AllowanceUnit)
+    (h : u = .credits ∨ u = .requests ∨ u = .tokens) :
+    decodeUnitStr (encodeUnitStr u) = .ok u := by
+  rcases h with rfl | rfl | rfl <;> rfl
+
+/-- `parseCasVersionOut` returns `.ok none` on empty/whitespace-only output (CAS conflict). -/
+theorem parseCasVersionOut_empty (s : String) (h : s.trimAscii.isEmpty = true) :
+    parseCasVersionOut s = .ok none := by
+  simp [parseCasVersionOut, h]
+
+/-- `parseCasVersionOut` returns `.ok (some v)` when trimmed output parses as `v`. -/
+theorem parseCasVersionOut_some (s : String) (v : Nat)
+    (hne : s.trimAscii.isEmpty = false) (hnat : s.trimAscii.copy.toNat? = some v) :
+    parseCasVersionOut s = .ok (some v) := by
+  simp [parseCasVersionOut, hne, hnat]
+
+/-- `ledgerOfRows` preserves `allow` and `entries`. -/
+theorem ledgerOfRows_fields (allow : Allowance) (entries : List LedgerEntry) :
+    (ledgerOfRows allow entries).allowance = allow ∧
+    (ledgerOfRows allow entries).entries = entries := ⟨rfl, rfl⟩
+
+/-- `encodeUnitStr` / `decodeUnitStr` roundtrip for `.money cur` when `cur` is non-empty. -/
+theorem unitStr_money_roundtrip (cur : String) (hne : cur ≠ "") :
+    decodeUnitStr (encodeUnitStr (.money cur)) = .ok (.money cur) := by
+  have hl : ("money(" ++ cur ++ ")").toList =
+      'm' :: 'o' :: 'n' :: 'e' :: 'y' :: '(' :: (cur.toList ++ [')']) := by
+    simp [String.toList_append]
+  have hne1 : "money(" ++ cur ++ ")" ≠ "credits" := by
+    intro h; have := congrArg String.toList h; rw [hl] at this; simp at this
+  have hne2 : "money(" ++ cur ++ ")" ≠ "requests" := by
+    intro h; have := congrArg String.toList h; rw [hl] at this; simp at this
+  have hne3 : "money(" ++ cur ++ ")" ≠ "tokens" := by
+    intro h; have := congrArg String.toList h; rw [hl] at this; simp at this
+  have hrev : (cur.toList ++ [')']).reverse = ')' :: cur.toList.reverse := by
+    simp [List.reverse_append]
+  have hempty : cur.toList.reverse.isEmpty = false := by
+    cases h : cur.toList.reverse with
+    | nil =>
+      exfalso
+      have h1 : cur.toList = [] := by
+        have := congrArg List.reverse h
+        simpa using this
+      apply hne
+      rw [← @String.ofList_toList cur, h1]
+    | cons _ _ => rfl
+  unfold encodeUnitStr decodeUnitStr
+  split
+  · contradiction
+  · contradiction
+  · contradiction
+  · rw [hl]
+    show (match (cur.toList ++ [')']).reverse with
+      | ')' :: midRev =>
+        if midRev.isEmpty = true then
+          Except.error (toString "unknown allowance unit: " ++ toString ("money(" ++ cur ++ ")"))
+        else Except.ok (AllowanceUnit.money (String.ofList midRev.reverse))
+      | _ => Except.error (toString "unknown allowance unit: " ++ toString ("money(" ++ cur ++ ")"))) =
+      Except.ok (AllowanceUnit.money cur)
+    rw [hrev]
+    simp [hempty]
+
 /-! ## Non-vacuity witnesses -/
 
 private def samplePrimary : RouteEntry := ⟨"prov-primary", "model-a"⟩
@@ -460,5 +722,42 @@ example :
 -- Discrepancy detection catches reported > computed and ignores reported <= computed.
 example : detectDiscrepancy 100 125 = some 25 := by decide
 example : detectDiscrepancy 100 100 = none := by decide
+
+
+-- Wire codec roundtrips and non-vacuity witnesses.
+example : decodeEntryKind (encodeEntryKind .reserve) = .ok .reserve := entryKind_roundtrip .reserve
+example : decodeCostSource (encodeCostSource .computed) = .ok .computed := costSource_roundtrip .computed
+example : decodeUnitStr (encodeUnitStr .credits) = .ok .credits := unitStr_fixed_roundtrip .credits (Or.inl rfl)
+example : decodeUnitStr (encodeUnitStr (.money "usd")) = .ok (.money "usd") :=
+  unitStr_money_roundtrip "usd" (by decide)
+#guard parseCasVersionOut "  \n" == .ok none
+#guard parseCasVersionOut "42\n" == .ok (some 42)
+example : (decodeGrantKind "entitlement" (some 500) == .ok (.entitlement 500)) = true := by decide
+#guard decodePeriodKind "rolling" "60" == .ok (.rolling 60)
+example : (decodePeriodKind "none" "" == .ok .none) = true := by decide
+example : (decodeSourceKind "both_lower" == .ok .bothLower) = true := by decide
+example : (decodeOverageKind "billed" (some 10) (some "usd") == .ok (.billed "usd" 10)) = true := by decide
+example : (decodeCheckPoint "claim" == .ok .claim) = true := by decide
+example : (decodeAllowanceRow (Json.mkObj
+    [ ("allowance_id", .str "a1")
+    , ("unit", .str "credits")
+    , ("grant_kind", .str "entitlement")
+    , ("grant_amount", toJson (100 : Nat))
+    , ("period_kind", .str "none")
+    , ("source_kind", .str "counted")
+    , ("overage_kind", .str "refused")
+    , ("floor_amount", toJson (10 : Nat))
+    , ("check_points", Json.arr #[.str "claim"]) ])).isOk = true := by decide
+example : (decodeLedgerEntryRow (Json.mkObj
+    [ ("allowance_id", .str "a1")
+    , ("version", toJson (1 : Nat))
+    , ("entry_kind", .str "reserve")
+    , ("unit", .str "money(usd)")
+    , ("amount", toJson (50 : Nat))
+    , ("cost_source", .str "none")
+    , ("item_id", .str "item-1")
+    , ("host", .str "host-a")
+    , ("period_id", .str "p-1")
+    , ("at_sec", toJson (100 : Nat)) ])).isOk = true := by decide
 
 end LungSpec.AllowanceWire

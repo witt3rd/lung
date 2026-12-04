@@ -29,121 +29,7 @@ structure Ports (m : Type → Type) where
   appendLedgerEntry : String → String → Nat → LedgerEntry → m (Except String Nat)
   writeShadowLog    : String → String → String → String → ShadowLogRecord → m (Except String Unit)
 
-private def decodeUnitStr : String → Except String AllowanceUnit
-  | "credits" => .ok .credits
-  | "requests" => .ok .requests
-  | "tokens" => .ok .tokens
-  | s =>
-    if s.startsWith "money(" && s.endsWith ")" && s.length > 7 then
-      let inner := (s.drop 6).dropEnd 1
-      .ok (.money inner.toString)
-    else
-      .error s!"unknown allowance unit: {s}"
 
-private def encodeUnitStr : AllowanceUnit → String
-  | .credits => "credits"
-  | .requests => "requests"
-  | .tokens => "tokens"
-  | .money cur => s!"money({cur})"
-
-private def decodeGrantKind (kind : String) (amt : Option Nat) : Except String Grant :=
-  match kind, amt with
-  | "entitlement", some n => .ok (.entitlement n)
-  | "balance", nOpt => .ok (.balance nOpt)
-  | "unlimited", _ => .ok .unlimited
-  | k, _ => .error s!"invalid grant_kind/grant_amount: {k}"
-
-private def decodePeriodKind (kind param : String) : Except String Period :=
-  match kind with
-  | "reset_at" => .ok (.resetAt (param.toNat?))
-  | "rolling" => .ok (.rolling (param.toNat?.getD 0))
-  | "none" => .ok .none
-  | k => .error s!"unknown period_kind: {k}"
-
-private def decodeSourceKind : String → Except String RemainingSource
-  | "reported" => .ok .reported
-  | "counted" => .ok .counted
-  | "both_lower" => .ok .bothLower
-  | "both_fresh" => .ok .bothFresh
-  | k => .error s!"unknown source_kind: {k}"
-
-private def decodeOverageKind (kind : String) (rate : Option Nat) (moneyId : Option String) : Except String Overage :=
-  match kind, rate, moneyId with
-  | "refused", _, _ => .ok .refused
-  | "billed", some r, some mid => .ok (.billed mid r)
-  | k, _, _ => .error s!"invalid overage_kind: {k}"
-
-private def decodeCheckPoint : String → Except String CheckPoint
-  | "claim" => .ok .claim
-  | "call" => .ok .call
-  | k => .error s!"unknown check_point: {k}"
-
-private def decodeEntryKind : String → Except String EntryKind
-  | "reserve" => .ok .reserve
-  | "settle" => .ok .settle
-  | "release" => .ok .release
-  | "topup" => .ok .topup
-  | "snapshot" => .ok .snapshot
-  | "drift" => .ok .drift
-  | k => .error s!"unknown entry_kind: {k}"
-
-private def encodeEntryKind : EntryKind → String
-  | .reserve => "reserve"
-  | .settle => "settle"
-  | .release => "release"
-  | .topup => "topup"
-  | .snapshot => "snapshot"
-  | .drift => "drift"
-
-private def decodeCostSource : String → Except String CostSource
-  | "reported" => .ok .reported
-  | "computed" => .ok .computed
-  | "none" => .ok .none
-  | k => .error s!"unknown cost_source: {k}"
-
-private def encodeCostSource : CostSource → String
-  | .reported => "reported"
-  | .computed => "computed"
-  | .none => "none"
-
-private def decodeAllowanceRow (j : Json) : Except String Allowance := do
-  let id ← j.getObjValAs? String "allowance_id"
-  let unit ← decodeUnitStr (← j.getObjValAs? String "unit")
-  let grantKind ← j.getObjValAs? String "grant_kind"
-  let grantAmt := match j.getObjVal? "grant_amount" with
-    | .ok .null | .error _ => none
-    | .ok v => v.getNat?.toOption
-  let grant ← decodeGrantKind grantKind grantAmt
-  let periodKind ← j.getObjValAs? String "period_kind"
-  let periodParam := match j.getObjValAs? String "period_param" with | .ok s => s | .error _ => ""
-  let period ← decodePeriodKind periodKind periodParam
-  let source ← decodeSourceKind (← j.getObjValAs? String "source_kind")
-  let overageKind ← j.getObjValAs? String "overage_kind"
-  let overageRate := match j.getObjVal? "overage_rate_pico" with
-    | .ok .null | .error _ => none
-    | .ok v => v.getNat?.toOption
-  let overageMoney := match j.getObjVal? "overage_money_id" with
-    | .ok (.str s) => some s
-    | _ => none
-  let overage ← decodeOverageKind overageKind overageRate overageMoney
-  let floor := match j.getObjValAs? Nat "floor_amount" with | .ok n => n | .error _ => 0
-  let checkArr ← match j.getObjVal? "check_points" with
-    | .ok (.arr xs) => xs.toList.mapM fun x => match x with | .str s => decodeCheckPoint s | _ => .error "bad check_point"
-    | _ => .error "missing check_points"
-  pure { id, unit, grant, period, source, overage, floor, check := checkArr }
-
-private def decodeLedgerEntryRow (j : Json) : Except String LedgerEntry := do
-  let allowanceId ← j.getObjValAs? String "allowance_id"
-  let version ← j.getObjValAs? Nat "version"
-  let kind ← decodeEntryKind (← j.getObjValAs? String "entry_kind")
-  let unit ← decodeUnitStr (← j.getObjValAs? String "unit")
-  let amount ← j.getObjValAs? Nat "amount"
-  let costSource ← decodeCostSource (← j.getObjValAs? String "cost_source")
-  let itemId ← j.getObjValAs? String "item_id"
-  let host ← j.getObjValAs? String "host"
-  let periodId ← j.getObjValAs? String "period_id"
-  let atSec := match j.getObjValAs? Nat "at_sec" with | .ok n => n | .error _ => 0
-  pure { allowanceId, version, kind, unit, amount, itemId, host, periodId, atSec, costSource }
 
 private def selectAllowanceSql : String :=
   "select json_build_object(" ++
@@ -171,25 +57,7 @@ private def insertLedgerEntryCasSql : String :=
   "on conflict (allowance_id, version) do nothing " ++
   "returning version"
 
-private def encodeSkipReason : SkipReason → Json
-  | .allowanceBelowFloor => Json.str "allowance_below_floor"
-  | .allowanceExhausted => Json.str "allowance_exhausted"
-  | .persistentFailure k => Json.mkObj [("persistent_failure", Json.str (reprStr k))]
 
-/-- Encode a `ShadowLogRecord` as a JSON object for Postgres persistence. -/
-def encodeShadowLog (r : ShadowLogRecord) : Json :=
-  Json.mkObj
-    [ ("item_id", .str r.itemId)
-    , ("host", .str r.host)
-    , ("at_sec", toJson r.atSec)
-    , ("active_ref", .str r.activeRef)
-    , ("active_model", .str r.activeModel)
-    , ("chosen_ref", match r.chosenRef with | some s => .str s | none => .null)
-    , ("chosen_model", match r.chosenModel with | some s => .str s | none => .null)
-    , ("chosen_index", match r.chosenIndex with | some n => toJson n | none => .null)
-    , ("would_switch", toJson r.wouldSwitch)
-    , ("skip_reasons", Json.arr (r.skipReasons.map fun (ref, sr) =>
-        Json.mkObj [("provider_ref", .str ref), ("reason", encodeSkipReason sr)]).toArray) ]
 
 private def insertShadowLogSql : String :=
   "insert into lung.steward_shadow_proposals " ++
@@ -216,35 +84,15 @@ def readLedger (c : Conn) (tenantId allowanceId : String) : IO (Except String (O
         | .ok eOut =>
           match (LungSpec.QueueCli.rows eOut).mapM (fun l => Json.parse l >>= decodeLedgerEntryRow) with
           | .error msg => pure (.error msg)
-          | .ok entries =>
-            let ver := entries.foldl (fun acc e => max acc e.version) 0
-            pure (.ok (some { allowance := allow, version := ver, entries := entries }))
+          | .ok entries => pure (.ok (some (ledgerOfRows allow entries)))
 
 /-- Append one `LedgerEntry` to `lung.allowance_ledger` with CAS fencing at `expectedVersion`.
 Returns `.ok (some newVer)` on insert, `.ok none` on CAS conflict (stale or race), `.error msg` on DB failure. -/
 def appendEntryCas (c : Conn) (tenantId : String) (expectedVersion : Nat) (entry : LedgerEntry) :
     IO (Except String (Option Nat)) := do
-  let vars :=
-    [ ("tenant_id", tenantId)
-    , ("allowance_id", entry.allowanceId)
-    , ("expected_version", toString expectedVersion)
-    , ("next_version", toString entry.version)
-    , ("entry_kind", encodeEntryKind entry.kind)
-    , ("unit", encodeUnitStr entry.unit)
-    , ("amount", toString entry.amount)
-    , ("cost_source", encodeCostSource entry.costSource)
-    , ("item_id", entry.itemId)
-    , ("host", entry.host)
-    , ("period_id", entry.periodId) ]
-  match ← run c insertLedgerEntryCasSql vars with
+  match ← run c insertLedgerEntryCasSql (appendEntryCasVars tenantId expectedVersion entry) with
   | .error e => pure (.error e.message)
-  | .ok out =>
-    match out.trimAscii.toString with
-    | "" => pure (.ok none)
-    | vStr =>
-      match vStr.toNat? with
-      | some v => pure (.ok (some v))
-      | none => pure (.error s!"unexpected CAS returning version: {vStr}")
+  | .ok out => pure (parseCasVersionOut out)
 
 /-- Evaluate `LungSpec.AllowanceWire.reserveForChoice` against Postgres `lung.allowance_ledger` and
 commit the reservation via CAS (`unique (allowance_id, version)`). -/
