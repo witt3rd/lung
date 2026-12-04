@@ -1,4 +1,5 @@
 import Lung.Store
+import Lung.Native
 /-! Suite of the reasoning log's handler (decision 0021), against REAL bytes: two answers captured from OpenRouter (deepseek/deepseek-v4.1-flash-1017, 2026-11-06,
 `scripts/golden/openrouter-reasoning-*`), a real journal over a memory backend, real files in a scratch directory. No stand-in for our own code.
 
