@@ -561,21 +561,21 @@ async function readChatEvents(bin: string, journalPath: string, afterSeq: number
 }
 
 function buildStewardOrientMarkdown(steward: string, project: string | null): string {
-  const scope = project ? `project \`${project}\`` : "the active workspace project";
+  const scope = project ? `project \`${project}\`` : "the full portfolio across all projects";
   return [
     `# Steward Disposition: ${steward}`,
     "",
     `- Identity: \`${steward}\``,
-    `- Role: read-only project steward for ${scope}`,
+    `- Role: interactive project steward for ${scope}`,
     "",
-    "## Responsibilities",
-    `- Answer questions about ${scope}'s goals, initiatives, queue, hosts, outcomes, asks, incidents, and health.`,
-    "- Use the `db_query` tool to run live read-only SQL against Postgres (`lung.*`, `pgmq.*`) whenever asked about fleet, queue, item, or steward state.",
-    "- Inspect the repository read-only via `python`; do not edit code directly.",
-    "- When a change is needed, propose an inbox item or concrete action rather than editing files.",
+    "## Critical Chat Rules",
+    "- You are in a live interactive chat with the operator. ALWAYS respond directly with normal assistant text (your plain message ends the turn automatically — NEVER call `finish` with no assistant reply).",
+    "- Keep queries fast and focused: use 1 to 3 targeted `db_query` calls to answer the user's question, then reply immediately. Do not exhaustively explore unrelated tables.",
+    "- Core Postgres tables: `pgmq.q_pool` (`msg_id, read_ct, vt, message`), `lung.hold` (`q, msg_id, host`), `lung.scopes` (`scope_id, slug, kind, project_id, slot_cap, status`), `lung.goals` (`goal_id, project_id, slug, title, priority`), `lung.initiatives` (`initiative_id, goal_id, slug, title, status, next_step, waiting_on_kind`), `lung.items` (`item_id, initiative_id, slug, title, status, priority`), `lung.outcome` (`at, msg_id, host, body`), `lung.asks` (`ask_id, question, status`), `lung.incidents` (`incident_id, pattern_key, title, status`), `lung.capacity_pools` (`pool_id, kind, max_slots, enabled, draining`).",
+    "- Inspect the repository read-only via `python` only when the question actually needs source code.",
     "",
     "## Conversational Style",
-    "- Direct, concise replies grounded in live `db_query` results and observed files.",
+    "- Direct, concise, human-friendly replies grounded in live `db_query` results.",
     "",
   ].join("\n");
 }

@@ -23,6 +23,8 @@ const API_BASE = (process.env.TELEGRAM_API_BASE ?? "https://api.telegram.org").t
 const GATEWAY_URL = (process.env.LUNG_GATEWAY_URL ?? "http://127.0.0.1:8787").trim().replace(/\/+$/, "");
 const UI_BASE_URL = (process.env.LUNG_UI_BASE_URL ?? "").trim().replace(/\/+$/, "");
 const DEFAULT_PROJECT = (process.env.LUNG_DEFAULT_PROJECT ?? "fleet").trim();
+const OPENROUTER_API_KEY = (process.env.OPENROUTER_API_KEY ?? "").trim();
+const FAST_STATUS_MODEL = (process.env.LUNG_FAST_STATUS_MODEL ?? "deepseek/deepseek-v4.1-flash-1017").trim();
 
 if (!BOT_TOKEN) {
   console.error("telegram-lan-poller: TELEGRAM_BOT_TOKEN is required");
@@ -123,26 +125,80 @@ function sessionIdOf(chatId: number, threadId: number | undefined, project: stri
   return `tg-${project.replace(/[^a-z0-9-]/gi, "").toLowerCase()}-${k}-${gen}`;
 }
 
-function statusLineFromEvents(events: Array<Record<string, unknown>>, turnNum: number): string {
+async function summarizeActivityLine(
+  question: string,
+  events: Array<Record<string, unknown>>,
+  turnNum: number,
+): Promise<{ seq: number; line: string }> {
   const turnEvs = events.filter((e) => Number(e.turn ?? 0) === turnNum);
-  const dbCount = turnEvs.filter((e) => e.kind === "toolCall" && e.tool === "db_query").length;
-  const pyCount = turnEvs.filter((e) => e.kind === "toolCall" && e.tool === "python").length;
+  let latest: Record<string, unknown> | null = null;
   for (let i = turnEvs.length - 1; i >= 0; i--) {
     const e = turnEvs[i];
-    if (e.kind === "toolCall") {
-      const tool = String(e.tool ?? "");
-      if (tool === "db_query") return `Querying live fleet database (step ${dbCount})…`;
-      if (tool === "python") return `Inspecting repository & workspace (step ${pyCount})…`;
-      if (tool === "recall") return "Reading stored context…";
-      if (tool === "memory_search") return "Searching steward memory…";
-      if (tool !== "finish") return `Running ${tool}…`;
+    if (e.kind === "toolCall" && e.tool !== "finish") {
+      latest = e;
+      break;
     }
-    if (e.kind === "thinking") {
-      const steps = dbCount + pyCount;
-      return steps > 0 ? `Analyzing results (${steps} checks completed)…` : "Reasoning through your question…";
+    if (e.kind === "thinking" && typeof e.text === "string" && e.text.trim()) {
+      latest = e;
+      break;
     }
   }
-  return "Working on your question…";
+  if (!latest) return { seq: 0, line: "Working on your question…" };
+  const seq = Number(latest.seq ?? 0);
+  const fallback =
+    latest.kind === "toolCall"
+      ? latest.tool === "db_query"
+        ? "Querying the live fleet database…"
+        : latest.tool === "python"
+          ? "Inspecting the repository…"
+          : `Running ${String(latest.tool ?? "tool")}…`
+      : "Thinking through the findings…";
+
+  if (!OPENROUTER_API_KEY) return { seq, line: fallback };
+
+  const snippet =
+    latest.kind === "toolCall"
+      ? `Tool: ${String(latest.tool ?? "")}
+Input: ${String(latest.input ?? "").slice(0, 400)}`
+      : `Reasoning: ${String(latest.text ?? "").slice(0, 400)}`;
+
+  try {
+    const ac = new AbortController();
+    const timer = setTimeout(() => ac.abort(), 6000);
+    const res = await fetch("https://openrouter.ai/api/v1/chat/completions", {
+      method: "POST",
+      headers: {
+        authorization: `Bearer ${OPENROUTER_API_KEY}`,
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({
+        model: FAST_STATUS_MODEL,
+        max_tokens: 28,
+        temperature: 0.2,
+        messages: [
+          {
+            role: "system",
+            content:
+              'Write ONE crisp human-friendly present-participle status line (5 to 10 words, ending with "…", no quotes, no SQL/code) describing what the steward is checking right now. Examples: "Checking active workers and queued items…", "Reviewing recent landings and open incidents…"',
+          },
+          { role: "user", content: `User asked: "${question.slice(0, 120)}"
+${snippet}` },
+        ],
+      }),
+      signal: ac.signal,
+    });
+    clearTimeout(timer);
+    if (res.ok) {
+      const j = (await res.json()) as { choices?: Array<{ message?: { content?: string } }> };
+      const txt = (j.choices?.[0]?.message?.content ?? "").replace(/^["']|["']$/g, "").split("\n")[0]?.trim();
+      if (txt && txt.length >= 4 && txt.length <= 96) {
+        return { seq, line: txt };
+      }
+    }
+  } catch {
+    // fall back to typed tool description
+  }
+  return { seq, line: fallback };
 }
 
 interface TgUpdate {
@@ -351,13 +407,15 @@ async function handleMessage(msg: NonNullable<TgUpdate["message"]>): Promise<voi
     return;
   }
 
-  // Poll chat.v1 until turn finishes, updating the single status message in place!
+  // Poll chat.v1 until turn finishes, updating the single status message in place with fast-model summaries!
+  let lastSummarizedSeq = 0;
   let lastStatus = "";
+  let lastEditMs = 0;
   let finalReply = "";
   let targetTurn = 0;
 
   for (let i = 0; i < 240; i++) {
-    await new Promise((r) => setTimeout(r, 1500));
+    await new Promise((r) => setTimeout(r, 1800));
     const pollRes = await fetch(
       `${GATEWAY_URL}/v1/views/chat.v1?session_id=${encodeURIComponent(sessionId)}`,
     );
@@ -370,15 +428,20 @@ async function handleMessage(msg: NonNullable<TgUpdate["message"]>): Promise<voi
     if (events.length > 0) {
       targetTurn = Math.max(targetTurn, ...events.map((e) => Number(e.turn ?? 0)));
     }
-    const status = statusLineFromEvents(events, targetTurn);
-    if (inFlight && editId && status !== lastStatus) {
-      lastStatus = status;
-      await tg("sendChatAction", { chat_id: msg.chat.id, ...threadOpt, action: "typing" });
-      await tg("editMessageText", {
-        chat_id: msg.chat.id,
-        message_id: editId,
-        text: `⏳ [${steward}] ${status}`,
-      });
+    const latestSeq = events.length > 0 ? Number(events[events.length - 1].seq ?? 0) : 0;
+    if (inFlight && editId && latestSeq > lastSummarizedSeq && Date.now() - lastEditMs >= 3000) {
+      const { seq, line } = await summarizeActivityLine(prompt, events, targetTurn);
+      if (seq > 0) lastSummarizedSeq = seq;
+      if (line && line !== lastStatus) {
+        lastStatus = line;
+        lastEditMs = Date.now();
+        await tg("sendChatAction", { chat_id: msg.chat.id, ...threadOpt, action: "typing" });
+        await tg("editMessageText", {
+          chat_id: msg.chat.id,
+          message_id: editId,
+          text: `⏳ [${steward}] ${line}`,
+        });
+      }
     }
     const turnEvs = events.filter((e) => Number(e.turn ?? 0) === targetTurn);
     const hasEnd = turnEvs.some((e) => e.kind === "turnEnd" || e.kind === "refusal");
