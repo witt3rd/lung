@@ -25,14 +25,10 @@ namespace Lung.JailPort
 open LungSpec.JailPort
 
 /-- Output of an invoked external process at the jail boundary. -/
-structure ProcOutput where
-  exitCode : Nat
-  stdout   : String
-  stderr   : String
-  deriving DecidableEq, Repr
+abbrev ProcOutput := LungSpec.JailPort.ProcOutput
 
 /-- Injectable process-runner seam (`cmd -> args -> cwd -> IO (Except String ProcOutput)`). -/
-abbrev ProcRunner := String → Array String → Option String → IO (Except String ProcOutput)
+abbrev ProcRunner := LungSpec.JailPort.ProcRunnerM IO
 
 /-- Default process runner backed by `IO.Process.output`. -/
 def ioProcRunner : ProcRunner := fun cmd args cwd => do
@@ -45,40 +41,9 @@ def ioProcRunner : ProcRunner := fun cmd args cwd => do
 /-- Human-readable refusal message for `LungSpec.JailPort.JailRefusal`. -/
 abbrev refusalMessage : JailRefusal → String := JailRefusal.message
 
-private def runCmdWith (runner : ProcRunner) (cmd : String) (args : Array String)
-    (cwd : Option String) : IO (Except JailRefusal JailRunResult) := do
-  match ← runner cmd args cwd with
-  | .error err => pure (.error (.backendUnavailable err))
-  | .ok out =>
-    pure (.ok
-      { exitCode := out.exitCode
-      , stdout := out.stdout
-      , stderr := out.stderr
-      , teardownClean := out.exitCode == 0 })
-
 /-- Construct a `LungSpec.JailPort.JailPort IO` over `runner` and `acfg`. -/
-def portWith (runner : ProcRunner) (acfg : AdapterConfig := {}) : JailPort IO where
-  run cfg req := do
-    match admitRun cfg req with
-    | .error r => pure (.error r)
-    | .ok _ =>
-      let (cmd, args) := match cfg with
-        | .host p => hostRunCmd acfg p req
-        | .cloud vm => cloudRunCmd acfg vm req
-      let cwd := match cfg with
-        | .host _ => some req.workdir
-        | .cloud _ => none
-      runCmdWith runner cmd args cwd
-  teardown cfg := do
-    match validateConfig cfg with
-    | .error r => pure (.error r)
-    | .ok _ =>
-      let (cmd, args) := teardownCmd acfg cfg
-      match ← runner cmd args none with
-      | .error err => pure (.error (.backendUnavailable err))
-      | .ok out =>
-        if out.exitCode == 0 then pure (.ok ())
-        else pure (.error (.executionFailed s!"teardown exited {out.exitCode}: {out.stderr}"))
+abbrev portWith (runner : ProcRunner) (acfg : AdapterConfig := {}) : JailPort IO :=
+  LungSpec.JailPort.portWithM runner acfg
 
 /-- Construct a `LungSpec.JailPort.JailPort IO` over `IO.Process.output`. -/
 def port (acfg : AdapterConfig := {}) : JailPort IO :=
@@ -87,10 +52,8 @@ def port (acfg : AdapterConfig := {}) : JailPort IO :=
 /-- Validate a `JailConfig` and `JailRunRequest` for a persistent code-tool guest spawn.
 Returns `true` when the guest should run directly inside a cloud microVM without nested `bwrap`,
 `false` when `bwrap` should be used, or throws `IO.userError` on a fail-closed `JailRefusal`. -/
-def prepareGuestSpawn (cfg : JailConfig) (command : String) (args : List String) (workdir : String) : IO Bool := do
-  match planGuestSpawnFor cfg command args workdir with
-  | .ok direct => pure direct
-  | .error r => throw (IO.userError (refusalMessage r))
+def prepareGuestSpawn (cfg : JailConfig) (command : String) (args : List String) (workdir : String) : IO Bool :=
+  LungSpec.JailPort.prepareGuestSpawnM (fun msg => throw (IO.userError msg)) cfg command args workdir
 
 /-- Read optional cloud microVM jail configuration from the process environment. -/
 def cloudConfigFromEnv : IO (Option JailConfig) := do

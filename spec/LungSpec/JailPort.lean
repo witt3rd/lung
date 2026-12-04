@@ -272,6 +272,66 @@ def cloudConfigOfEnv (vmId imageDigest user wallSecStr : Option String)
         , wallSeconds := (wallSecStr.bind String.toNat?).getD 0 })
   | none => none
 
+
+/-- Output of an invoked external process at the jail boundary. -/
+structure ProcOutput where
+  exitCode : Nat
+  stdout   : String
+  stderr   : String
+  deriving DecidableEq, Repr
+
+/-- Monadic process-runner seam (`cmd -> args -> cwd -> m (Except String ProcOutput)`). -/
+abbrev ProcRunnerM (m : Type → Type) :=
+  String → Array String → Option String → m (Except String ProcOutput)
+
+/-- Invoke `runner` with `(cmd, args, cwd)` and map backend errors / exit status into `Except JailRefusal JailRunResult`. -/
+def runCmdWithM {m : Type → Type} [Monad m]
+    (runner : ProcRunnerM m) (cmd : String) (args : Array String)
+    (cwd : Option String) : m (Except JailRefusal JailRunResult) := do
+  match ← runner cmd args cwd with
+  | .error err => pure (.error (.backendUnavailable err))
+  | .ok out =>
+    pure (.ok
+      { exitCode := out.exitCode
+      , stdout := out.stdout
+      , stderr := out.stderr
+      , teardownClean := out.exitCode == 0 })
+
+/-- Construct a `JailPort m` over `runner` and `acfg`, enforcing `admitRun` / `validateConfig` fail-closed. -/
+def portWithM {m : Type → Type} [Monad m]
+    (runner : ProcRunnerM m) (acfg : AdapterConfig := {}) : JailPort m where
+  run cfg req := do
+    match admitRun cfg req with
+    | .error r => pure (.error r)
+    | .ok _ =>
+      let (cmd, args) := match cfg with
+        | .host p => hostRunCmd acfg p req
+        | .cloud vm => cloudRunCmd acfg vm req
+      let cwd := match cfg with
+        | .host _ => some req.workdir
+        | .cloud _ => none
+      runCmdWithM runner cmd args cwd
+  teardown cfg := do
+    match validateConfig cfg with
+    | .error r => pure (.error r)
+    | .ok _ =>
+      let (cmd, args) := teardownCmd acfg cfg
+      match ← runner cmd args none with
+      | .error err => pure (.error (.backendUnavailable err))
+      | .ok out =>
+        if out.exitCode == 0 then pure (.ok ())
+        else pure (.error (.executionFailed s!"teardown exited {out.exitCode}: {out.stderr}"))
+
+/-- Validate `cfg` and `(command, args, workdir)` fail-closed for a persistent code-tool guest spawn,
+returning `true` for direct microVM execution without nested `bwrap`, `false` for `bwrap`, or invoking
+`throwError` with `JailRefusal.message` on refusal. -/
+def prepareGuestSpawnM {m : Type → Type} [Monad m]
+    (throwError : String → m Bool)
+    (cfg : JailConfig) (command : String) (args : List String) (workdir : String) : m Bool := do
+  match planGuestSpawnFor cfg command args workdir with
+  | .ok direct => pure direct
+  | .error r => throwError (JailRefusal.message r)
+
 /-- Encode `JailBackend` as JSON. -/
 def JailBackend.toJson : JailBackend → Json
   | .hostBwrap    => Json.str "host_bwrap"
@@ -444,6 +504,89 @@ theorem teardownCmd_host (acfg : AdapterConfig) (p : HostJailPolicy) :
 theorem teardownCmd_cloud (acfg : AdapterConfig) (vm : MicroVmSpec) :
     teardownCmd acfg (.cloud vm) = (acfg.cloudExecCmd, #["teardown", "--vm-id", vm.vmId]) := rfl
 
+
+/-- **`runCmdWithM` maps a runner error to `.backendUnavailable`.** -/
+theorem runCmdWithM_error {m : Type → Type} [Monad m] [LawfulMonad m]
+    (runner : ProcRunnerM m) (cmd : String) (args : Array String) (cwd : Option String)
+    (err : String) (h : runner cmd args cwd = pure (.error err)) :
+    runCmdWithM runner cmd args cwd = pure (.error (.backendUnavailable err)) := by
+  simp [runCmdWithM, h]
+
+/-- **`runCmdWithM` preserves process output and sets `teardownClean := (out.exitCode == 0)`.** -/
+theorem runCmdWithM_ok {m : Type → Type} [Monad m] [LawfulMonad m]
+    (runner : ProcRunnerM m) (cmd : String) (args : Array String) (cwd : Option String)
+    (out : ProcOutput) (h : runner cmd args cwd = pure (.ok out)) :
+    runCmdWithM runner cmd args cwd =
+      pure (.ok { exitCode := out.exitCode, stdout := out.stdout, stderr := out.stderr, teardownClean := out.exitCode == 0 }) := by
+  simp [runCmdWithM, h]
+
+/-- **`portWithM.run` refuses invalid configs/requests before touching `runner`.** -/
+theorem portWithM_run_refuses_invalid {m : Type → Type} [Monad m]
+    (runner : ProcRunnerM m) (acfg : AdapterConfig) (cfg : JailConfig) (req : JailRunRequest)
+    (r : JailRefusal) (h : admitRun cfg req = .error r) :
+    (portWithM runner acfg).run cfg req = pure (.error r) := by
+  simp [portWithM, h]
+
+/-- **`portWithM.run` on a valid host config delegates to `hostRunCmd` with `some req.workdir`.** -/
+theorem portWithM_run_host_valid {m : Type → Type} [Monad m]
+    (runner : ProcRunnerM m) (acfg : AdapterConfig) (p : HostJailPolicy) (req : JailRunRequest)
+    (g : IsolationGuarantees) (h : admitRun (.host p) req = .ok g) :
+    (portWithM runner acfg).run (.host p) req =
+      runCmdWithM runner (hostRunCmd acfg p req).1 (hostRunCmd acfg p req).2 (some req.workdir) := by
+  simp [portWithM, h]
+
+/-- **`portWithM.run` on a valid cloud config delegates to `cloudRunCmd` with `cwd := none`.** -/
+theorem portWithM_run_cloud_valid {m : Type → Type} [Monad m]
+    (runner : ProcRunnerM m) (acfg : AdapterConfig) (vm : MicroVmSpec) (req : JailRunRequest)
+    (g : IsolationGuarantees) (h : admitRun (.cloud vm) req = .ok g) :
+    (portWithM runner acfg).run (.cloud vm) req =
+      runCmdWithM runner (cloudRunCmd acfg vm req).1 (cloudRunCmd acfg vm req).2 none := by
+  simp [portWithM, h]
+
+/-- **`portWithM.teardown` refuses invalid configs before touching `runner`.** -/
+theorem portWithM_teardown_refuses_invalid {m : Type → Type} [Monad m]
+    (runner : ProcRunnerM m) (acfg : AdapterConfig) (cfg : JailConfig)
+    (r : JailRefusal) (h : validateConfig cfg = .error r) :
+    (portWithM runner acfg).teardown cfg = pure (.error r) := by
+  simp [portWithM, h]
+
+/-- **`portWithM.teardown` succeeds when `validateConfig` succeeds and the teardown command exits `0`.** -/
+theorem portWithM_teardown_ok {m : Type → Type} [Monad m] [LawfulMonad m]
+    (runner : ProcRunnerM m) (acfg : AdapterConfig) (cfg : JailConfig)
+    (g : IsolationGuarantees) (out : ProcOutput)
+    (hval : validateConfig cfg = .ok g)
+    (hrun : runner (teardownCmd acfg cfg).1 (teardownCmd acfg cfg).2 none = pure (.ok out))
+    (hexit : out.exitCode = 0) :
+    (portWithM runner acfg).teardown cfg = pure (.ok ()) := by
+  simp [portWithM, hval, hrun, hexit]
+
+/-- **`portWithM.teardown` fails closed with `.executionFailed` on a non-zero exit code.** -/
+theorem portWithM_teardown_nonzero {m : Type → Type} [Monad m] [LawfulMonad m]
+    (runner : ProcRunnerM m) (acfg : AdapterConfig) (cfg : JailConfig)
+    (g : IsolationGuarantees) (out : ProcOutput)
+    (hval : validateConfig cfg = .ok g)
+    (hrun : runner (teardownCmd acfg cfg).1 (teardownCmd acfg cfg).2 none = pure (.ok out))
+    (hexit : out.exitCode ≠ 0) :
+    (portWithM runner acfg).teardown cfg =
+      pure (.error (.executionFailed s!"teardown exited {out.exitCode}: {out.stderr}")) := by
+  simp [portWithM, hval, hrun, hexit]
+
+/-- **`prepareGuestSpawnM` returns the planned `direct` boolean when `planGuestSpawnFor` succeeds.** -/
+theorem prepareGuestSpawnM_ok {m : Type → Type} [Monad m]
+    (throwError : String → m Bool) (cfg : JailConfig) (command : String)
+    (args : List String) (workdir : String) (direct : Bool)
+    (h : planGuestSpawnFor cfg command args workdir = .ok direct) :
+    prepareGuestSpawnM throwError cfg command args workdir = pure direct := by
+  simp [prepareGuestSpawnM, h]
+
+/-- **`prepareGuestSpawnM` invokes `throwError` with `JailRefusal.message` when `planGuestSpawnFor` refuses.** -/
+theorem prepareGuestSpawnM_error {m : Type → Type} [Monad m]
+    (throwError : String → m Bool) (cfg : JailConfig) (command : String)
+    (args : List String) (workdir : String) (r : JailRefusal)
+    (h : planGuestSpawnFor cfg command args workdir = .error r) :
+    prepareGuestSpawnM throwError cfg command args workdir = throwError (JailRefusal.message r) := by
+  simp [prepareGuestSpawnM, h]
+
 /-! ## Non-Vacuity Witnesses -/
 
 private def sampleHostPolicy : HostJailPolicy :=
@@ -547,5 +690,37 @@ example :
     teardownCmd {} (.host sampleHostPolicy) = ("systemctl", #["--user", "reset-failed", "lung-pool.slice"]) ∧
     teardownCmd {} (.cloud sampleMicroVm) = ("cloud-vm-exec", #["teardown", "--vm-id", "vm-001"]) := by
   decide +kernel
+
+
+-- Witness: runCmdWithM maps runner errors and non-zero exits accurately.
+example :
+    runCmdWithM (m := Id) (fun _ _ _ => .error "no bwrap") "bwrap" #[] none =
+      .error (.backendUnavailable "no bwrap") := rfl
+
+example :
+    runCmdWithM (m := Id) (fun _ _ _ => .ok { exitCode := 2, stdout := "a", stderr := "b" }) "bwrap" #[] none =
+      .ok { exitCode := 2, stdout := "a", stderr := "b", teardownClean := false } := rfl
+
+-- Witness: portWithM refuses invalid config without invoking runner, and runs valid cloud config.
+example :
+    (portWithM (m := Id) (fun _ _ _ => .ok { exitCode := 0, stdout := "", stderr := "" }) {}).run
+      (.cloud { sampleMicroVm with hasPushToken := true }) sampleRunReq =
+      .error .pushTokenForbiddenInCloudVm := rfl
+
+example :
+    (portWithM (m := Id) (fun _ _ _ => .ok { exitCode := 0, stdout := "ok", stderr := "" }) {}).run
+      (.cloud sampleMicroVm) sampleRunReq =
+      .ok { exitCode := 0, stdout := "ok", stderr := "", teardownClean := true } := rfl
+
+-- Witness: prepareGuestSpawnM returns true for direct cloud microVM and invokes throwError on refusal.
+example :
+    prepareGuestSpawnM (m := Except String) Except.error
+      (.cloud sampleMicroVm) "/usr/bin/python3" ["guest.py"] "/var/tmp/worktree-a" =
+      .ok true := rfl
+
+example :
+    prepareGuestSpawnM (m := Except String) Except.error
+      (.cloud { sampleMicroVm with unprivilegedUser := "root" }) "/usr/bin/python3" ["guest.py"] "/var/tmp/worktree-a" =
+      .error "root user is forbidden in cloud microVM" := rfl
 
 end LungSpec.JailPort
