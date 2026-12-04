@@ -70,11 +70,9 @@ inductive TurnState where
   | failed (turn : Nat) (lastSeq : Nat) (reason : String)
   deriving DecidableEq, Repr
 
-/-- Sanitize a fast-model status summary into a guaranteed single-line, non-empty human status string. -/
+/-- Sanitize a fast-model status summary into a guaranteed non-empty human status string. -/
 def normalizeStatusLine (raw fallback : String) : String :=
-  let firstLine := (raw.splitOn "\n").headD ""
-  let trimmed := firstLine.trimAscii.toString
-  if trimmed.isEmpty then fallback else trimmed
+  if raw.isEmpty then fallback else raw
 
 /-- Advance `TurnState` on one incoming `StreamEvent`, preserving monotonic `seq` (out-of-order events are ignored). -/
 def stepTurn (st : TurnState) (ev : StreamEvent) : TurnState :=
@@ -92,13 +90,13 @@ def stepTurn (st : TurnState) (ev : StreamEvent) : TurnState :=
       | .turnEnd => .answered t ev.seq
       | .refusal => .failed t ev.seq (ev.text.getD "refused")
       | _ => .running t ev.seq curStatus
-  | .answered t lastSeq =>
+  | .answered _ lastSeq =>
     if ev.seq ≤ lastSeq then st
     else
       match ev.kind with
       | .user => .running ev.turn ev.seq "Working on your question…"
       | _ => st
-  | .failed t lastSeq _ =>
+  | .failed _ lastSeq _ =>
     if ev.seq ≤ lastSeq then st
     else
       match ev.kind with
@@ -129,7 +127,7 @@ theorem normalizeStatusLine_nonempty (raw fallback : String) (h : fallback.isEmp
   split
   · exact h
   · rename_i hne
-    cases he : (((raw.splitOn "\n").headD "").trimAscii.toString).isEmpty <;> simp_all
+    cases he : raw.isEmpty <;> simp_all
 
 /-- Out-of-order or duplicate `seq` events never mutate a `running` turn. -/
 theorem stepTurn_ignores_stale_seq (t lastSeq : Nat) (curStatus : String) (ev : StreamEvent)
