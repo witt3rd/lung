@@ -372,6 +372,91 @@ else:
     print(json.dumps({"found": True, "current_status": status, "retry_exists": retry_exists, "has_body": True, "message_id": None, "ok": False}))
 PY
 ;;
+  *"'supersedes', :'id'"*) python3 - "$T/item_detail" "$T/sent_log" "\$@" <<'PY'
+import json, os, sys
+db = json.load(open(sys.argv[1]))
+sent_path = sys.argv[2]
+sent = json.load(open(sent_path)) if os.path.exists(sent_path) else []
+args = sys.argv[3:]
+vars_map = {}
+for i, a in enumerate(args):
+    if a == "-v" and i + 1 < len(args) and "=" in args[i + 1]:
+        k, v = args[i + 1].split("=", 1)
+        vars_map[k] = v
+item_id = vars_map.get("id", "")
+resubmit_id = vars_map.get("resubmit_id", "")
+queue = vars_map.get("queue", "pool")
+intent = vars_map.get("intent", "")
+done_when = vars_map.get("done_when", "")
+files_json = vars_map.get("files_json", "")
+profile = vars_map.get("profile", "")
+to = vars_map.get("to", "")
+entry = db.get(item_id)
+if not entry:
+    print(json.dumps({"found": False, "current_status": "unknown", "message_id": None, "ok": False}))
+    sys.exit(0)
+it = entry["item"]
+status = it.get("status") or "unknown"
+if status in ("blocked", "needsClarification", "landed", "cancelled", "failed", "exhausted"):
+    msg_id = 5000 + len(sent) + 1
+    rec = {"kind": "resubmit", "queue": queue, "id": resubmit_id, "supersedes": item_id, "msg_id": msg_id}
+    if intent: rec["intent"] = intent
+    if done_when: rec["done_when"] = done_when
+    if files_json: rec["files"] = json.loads(files_json)
+    if profile: rec["profile"] = profile
+    if to: rec["to"] = to
+    sent.append(rec)
+    json.dump(sent, open(sent_path, "w"))
+    print(json.dumps({"found": True, "current_status": status, "message_id": msg_id, "ok": True}))
+else:
+    print(json.dumps({"found": True, "current_status": status, "message_id": None, "ok": False}))
+PY
+;;
+  *"insert into lung.holds"*) python3 - "$T/holds_state" "$T/item_detail" "$T/scope_data" "\$@" <<'PY'
+import json, os, sys, uuid
+holds_path, item_path, scope_path = sys.argv[1], sys.argv[2], sys.argv[3]
+holds = json.load(open(holds_path)) if os.path.exists(holds_path) else []
+items = json.load(open(item_path))
+scope_data = json.load(open(scope_path))
+args = sys.argv[4:]
+vars_map = {}
+for i, a in enumerate(args):
+    if a == "-v" and i + 1 < len(args) and "=" in args[i + 1]:
+        k, v = args[i + 1].split("=", 1)
+        vars_map[k] = v
+scope = vars_map.get("scope", "")
+target_id = vars_map.get("target_id", "")
+active = vars_map.get("active", "true") == "true"
+reason = vars_map.get("reason", "")
+ttl_seconds = vars_map.get("ttl_seconds", "")
+if scope in ("fleet", "away"):
+    found = True
+elif scope == "project":
+    found = any(n.get("kind") == "project" and (n.get("slug") == target_id or n.get("scope_id") == target_id or n.get("project_id") == target_id) for n in scope_data.get("nodes", []))
+elif scope == "item":
+    found = target_id in items
+else:
+    found = False
+if not found:
+    print(json.dumps({"found": False, "had_active": False, "hold_id": None}))
+    sys.exit(0)
+existing = next((h for h in holds if h["scope"] == scope and h["target_id"] == target_id and h["active"]), None)
+if not active:
+    hold_id = existing["hold_id"] if existing else None
+    if existing:
+        existing["active"] = False
+        json.dump(holds, open(holds_path, "w"))
+    print(json.dumps({"found": True, "had_active": existing is not None, "hold_id": hold_id}))
+else:
+    if existing:
+        print(json.dumps({"found": True, "had_active": True, "hold_id": existing["hold_id"]}))
+    else:
+        hold_id = str(uuid.uuid4())
+        holds.append({"hold_id": hold_id, "scope": scope, "target_id": target_id, "active": True, "reason": reason, "ttl_seconds": int(ttl_seconds) if ttl_seconds else None})
+        json.dump(holds, open(holds_path, "w"))
+        print(json.dumps({"found": True, "had_active": False, "hold_id": hold_id}))
+PY
+;;
   *"'about', st.about_id"*) python3 - "$T/item_detail" "$T/sent_log" "\$@" <<'PY'
 import json, os, sys
 db = json.load(open(sys.argv[1]))
@@ -1153,6 +1238,51 @@ code=$(curl -sS -o "$T/body" -w '%{http_code}' -X POST -H "Content-Type: applica
 
 code=$(curl -sS -o "$T/body" -w '%{http_code}' -X POST -H "Content-Type: application/json" -d '{"id":"live-claimed","text":"Focus on unit tests"}' "http://127.0.0.1:$PORT/v1/commands/steer")
 [ "$code" = 200 ] && jq -e '.ok == true and .id == "live-claimed" and (.steer_id | startswith("live-claimed-steer-")) and .queue == "pool"' "$T/body" >/dev/null && ran_case || fail "POST /v1/commands/steer failed ($code): $(cat "$T/body")"
+
+
+# 7b1c. POST /v1/commands/resubmit (400 invalid id / profileWithTo / bad files, 404 missing, 409 claimed, 200 blocked with overrides)
+code=$(curl -sS -o "$T/body" -w '%{http_code}' -X POST -H "Content-Type: application/json" -d '{"id":""}' "http://127.0.0.1:$PORT/v1/commands/resubmit")
+[ "$code" = 400 ] && jq -e '.error == "bad_request"' "$T/body" >/dev/null && ran_case || fail "resubmit empty id did not return 400 ($code)"
+
+code=$(curl -sS -o "$T/body" -w '%{http_code}' -X POST -H "Content-Type: application/json" -d '{"id":"blk-1","profile":"fast","to":"steward:p"}' "http://127.0.0.1:$PORT/v1/commands/resubmit")
+[ "$code" = 400 ] && jq -e '.error == "bad_request" and .refusal == "profileWithTo"' "$T/body" >/dev/null && ran_case || fail "resubmit profile+to did not return 400 ($code): $(cat "$T/body")"
+
+code=$(curl -sS -o "$T/body" -w '%{http_code}' -X POST -H "Content-Type: application/json" -d '{"id":"blk-1","files":[""]}' "http://127.0.0.1:$PORT/v1/commands/resubmit")
+[ "$code" = 400 ] && jq -e '.error == "bad_request" and .refusal == "wrongType"' "$T/body" >/dev/null && ran_case || fail "resubmit empty file entry did not return 400 ($code): $(cat "$T/body")"
+
+code=$(curl -sS -o "$T/body" -w '%{http_code}' -X POST -H "Content-Type: application/json" -d '{"id":"missing"}' "http://127.0.0.1:$PORT/v1/commands/resubmit")
+[ "$code" = 404 ] && jq -e '.error == "not_found"' "$T/body" >/dev/null && ran_case || fail "resubmit missing id did not return 404 ($code): $(cat "$T/body")"
+
+code=$(curl -sS -o "$T/body" -w '%{http_code}' -X POST -H "Content-Type: application/json" -d '{"id":"live-claimed"}' "http://127.0.0.1:$PORT/v1/commands/resubmit")
+[ "$code" = 409 ] && jq -e '.error == "not_applied" and .refusal == "invalidTransition"' "$T/body" >/dev/null && ran_case || fail "resubmit claimed item did not return 409 ($code): $(cat "$T/body")"
+
+code=$(curl -sS -o "$T/body" -w '%{http_code}' -X POST -H "Content-Type: application/json" -d '{"id":"blk-1","intent":"Fix build cleanly","done_when":"tier1 green","files":["impl/Main.lean"],"profile":"everyday"}' "http://127.0.0.1:$PORT/v1/commands/resubmit")
+[ "$code" = 200 ] && jq -e '.ok == true and .accepted == true and .status == "queued" and .id == "blk-1" and .supersedes == "blk-1" and (.resubmit_id | startswith("blk-1-resubmit-")) and .queue == "pool" and (.message_id | type) == "number"' "$T/body" >/dev/null && ran_case || fail "POST /v1/commands/resubmit failed ($code): $(cat "$T/body")"
+
+# 7b1d. POST /v1/commands/hold (400 bad scope/reason/ttl, 404 missing project/item, 200 place + idempotent + lift)
+code=$(curl -sS -o "$T/body" -w '%{http_code}' -X POST -H "Content-Type: application/json" -d '{"scope":"bogus","target_id":"p","active":true,"reason":"maintenance"}' "http://127.0.0.1:$PORT/v1/commands/hold")
+[ "$code" = 400 ] && jq -e '.error == "bad_request"' "$T/body" >/dev/null && ran_case || fail "hold invalid scope did not return 400 ($code)"
+
+code=$(curl -sS -o "$T/body" -w '%{http_code}' -X POST -H "Content-Type: application/json" -d '{"scope":"project","target_id":"p","active":true,"reason":"   "}' "http://127.0.0.1:$PORT/v1/commands/hold")
+[ "$code" = 400 ] && jq -e '.error == "bad_request"' "$T/body" >/dev/null && ran_case || fail "hold empty reason did not return 400 ($code)"
+
+code=$(curl -sS -o "$T/body" -w '%{http_code}' -X POST -H "Content-Type: application/json" -d '{"scope":"project","target_id":"p","active":true,"reason":"pause","ttl_seconds":0}' "http://127.0.0.1:$PORT/v1/commands/hold")
+[ "$code" = 400 ] && jq -e '.error == "bad_request"' "$T/body" >/dev/null && ran_case || fail "hold zero ttl_seconds did not return 400 ($code)"
+
+code=$(curl -sS -o "$T/body" -w '%{http_code}' -X POST -H "Content-Type: application/json" -d '{"scope":"project","target_id":"missing-proj","active":true,"reason":"pause"}' "http://127.0.0.1:$PORT/v1/commands/hold")
+[ "$code" = 404 ] && jq -e '.error == "not_found"' "$T/body" >/dev/null && ran_case || fail "hold missing project did not return 404 ($code): $(cat "$T/body")"
+
+code=$(curl -sS -o "$T/body" -w '%{http_code}' -X POST -H "Content-Type: application/json" -d '{"scope":"item","target_id":"missing-item","active":true,"reason":"pause"}' "http://127.0.0.1:$PORT/v1/commands/hold")
+[ "$code" = 404 ] && jq -e '.error == "not_found"' "$T/body" >/dev/null && ran_case || fail "hold missing item did not return 404 ($code): $(cat "$T/body")"
+
+code=$(curl -sS -o "$T/body" -w '%{http_code}' -X POST -H "Content-Type: application/json" -d '{"scope":"project","target_id":"p","active":true,"reason":"Investigating red main","ttl_seconds":300}' "http://127.0.0.1:$PORT/v1/commands/hold")
+[ "$code" = 200 ] && jq -e '.ok == true and .scope == "project" and .target_id == "p" and .active == true and .ttl_seconds == 300 and (.hold_id | length) > 0' "$T/body" >/dev/null && ran_case || fail "hold project place failed ($code): $(cat "$T/body")"
+
+code=$(curl -sS -o "$T/body" -w '%{http_code}' -X POST -H "Content-Type: application/json" -d '{"scope":"project","target_id":"p","active":false,"reason":"Main green"}' "http://127.0.0.1:$PORT/v1/commands/hold")
+[ "$code" = 200 ] && jq -e '.ok == true and .scope == "project" and .target_id == "p" and .active == false' "$T/body" >/dev/null && ran_case || fail "hold project lift failed ($code): $(cat "$T/body")"
+
+code=$(curl -sS -o "$T/body" -w '%{http_code}' -X POST -H "Content-Type: application/json" -d '{"scope":"away","target_id":"owner","active":true,"reason":"Stepping out"}' "http://127.0.0.1:$PORT/v1/commands/hold")
+[ "$code" = 200 ] && jq -e '.ok == true and .scope == "away" and .target_id == "owner" and .active == true' "$T/body" >/dev/null && ran_case || fail "hold away failed ($code): $(cat "$T/body")"
 
 # 7b2. POST /v1/commands/answer_ask (400 missing fields, 404 unknown ask, 200 answer, 409 already answered)
 code=$(curl -sS -o "$T/body" -w '%{http_code}' -X POST -H "Content-Type: application/json" -d '{"ask_id":"","choice":"approve"}' "http://127.0.0.1:$PORT/v1/commands/answer_ask")

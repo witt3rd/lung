@@ -4617,6 +4617,320 @@ from item_state st`;
       });
     }
 
+
+    if (url.pathname === "/v1/commands/resubmit") {
+      if (req.method !== "POST") return sendJson(res, 405, headers, { error: "method_not_allowed" });
+      if (!principalMeetsRole(currentPrincipal, "operator")) {
+        return sendJson(res, 403, headers, { error: "forbidden", refusal: "unauthorized", detail: "operator role required" });
+      }
+      let body: unknown;
+      try {
+        body = await readJsonBody(req);
+      } catch {
+        return sendJson(res, 400, headers, { error: "bad_request", refusal: "notObject", detail: "invalid JSON body" });
+      }
+      if (typeof body !== "object" || body === null || Array.isArray(body)) {
+        return sendJson(res, 400, headers, { error: "bad_request", refusal: "notObject", detail: "body must be a JSON object" });
+      }
+      const b = body as Record<string, unknown>;
+      const rawId = b.id !== undefined ? b.id : b.item_id;
+      if (!isSafeIdent(rawId)) {
+        return sendJson(res, 400, headers, { error: "bad_request", refusal: "wrongType", detail: "invalid id" });
+      }
+      const id = rawId.trim();
+      const rawQueue = b.queue;
+      if (rawQueue !== undefined && rawQueue !== null && (typeof rawQueue !== "string" || !rawQueue.trim())) {
+        return sendJson(res, 400, headers, { error: "bad_request", refusal: "wrongType", detail: "queue must be a non-empty string" });
+      }
+      const queue = typeof rawQueue === "string" ? rawQueue.trim() : "pool";
+      if (queue !== "pool") {
+        return sendJson(res, 400, headers, { error: "bad_request", refusal: "wrongType", detail: "only pool queue is supported" });
+      }
+      if (b.to !== undefined && b.to !== null && !isNonEmptyParam(b.to)) {
+        return sendJson(res, 400, headers, { error: "bad_request", refusal: "wrongType", detail: "to must be a non-empty string" });
+      }
+      const toVal = typeof b.to === "string" ? b.to.trim() : "";
+      if (b.profile !== undefined && b.profile !== null && !isNonEmptyParam(b.profile)) {
+        return sendJson(res, 400, headers, { error: "bad_request", refusal: "wrongType", detail: "profile must be a non-empty string" });
+      }
+      const profileVal = typeof b.profile === "string" ? b.profile.trim() : "";
+      if (profileVal && toVal) {
+        return sendJson(res, 400, headers, { error: "bad_request", refusal: "profileWithTo", detail: "profile and to cannot both be set" });
+      }
+      if (b.intent !== undefined && b.intent !== null && (typeof b.intent !== "string" || !b.intent.trim() || b.intent.includes("\0"))) {
+        return sendJson(res, 400, headers, { error: "bad_request", refusal: "wrongType", detail: "intent must be a non-empty string" });
+      }
+      const intentVal = typeof b.intent === "string" ? b.intent.trim() : "";
+      if (b.done_when !== undefined && b.done_when !== null && (typeof b.done_when !== "string" || !b.done_when.trim() || b.done_when.includes("\0"))) {
+        return sendJson(res, 400, headers, { error: "bad_request", refusal: "wrongType", detail: "done_when must be a non-empty string" });
+      }
+      const doneWhenVal = typeof b.done_when === "string" ? b.done_when.trim() : "";
+      let filesJson = "";
+      if (b.files !== undefined && b.files !== null) {
+        if (!Array.isArray(b.files) || !b.files.every((f) => isNonEmptyParam(f))) {
+          return sendJson(res, 400, headers, { error: "bad_request", refusal: "wrongType", detail: "files must be an array of non-empty strings" });
+        }
+        filesJson = JSON.stringify(b.files.map((f) => (f as string).trim()));
+      }
+      const resubmitId = `${id}-resubmit-${crypto.randomUUID().slice(0, 8)}`;
+      const sql = `with target_item as (
+  select
+    it.item_id,
+    it.slug,
+    it.title,
+    it.status,
+    it.priority,
+    it.files,
+    (select h.payload->>'project' from lung.project_provider_history h where h.project_id = it.project_id order by h.recorded_at desc, h.version desc limit 1) as project_slug
+  from lung.items it
+  where it.item_id::text = :'id' or it.slug = :'id'
+  limit 1
+),
+live_msg as (
+  select q.msg_id, q.vt, h.host, q.message
+  from pgmq.q_pool q
+  left join lung.hold h on h.q = 'pool' and h.msg_id = q.msg_id and h.gen = q.read_ct
+  where coalesce(q.message->>'id', '') = :'id' or q.msg_id::text = :'id'
+     or exists (select 1 from target_item ti where coalesce(q.message->>'id', '') in (ti.item_id::text, ti.slug))
+  order by q.msg_id desc limit 1
+),
+latest_out as (
+  select o.msg_id, o.body, a.message as archived_message
+  from lung.outcome o
+  left join pgmq.a_pool a on a.msg_id = o.msg_id
+  where o.q = 'pool' and (o.msg_id::text = :'id' or coalesce(a.message->>'id', '') = :'id'
+    or exists (select 1 from target_item ti where coalesce(a.message->>'id', '') in (ti.item_id::text, ti.slug)))
+  order by o.at desc limit 1
+),
+item_state as (
+  select
+    (exists (select 1 from target_item) or exists (select 1 from live_msg) or exists (select 1 from latest_out)) as found,
+    coalesce(
+      (select case when lm.vt > clock_timestamp() and lm.host is not null then 'claimed' else 'pending' end from live_msg lm),
+      (select ti.status from target_item ti),
+      (select lo.body->>'outcome' from latest_out lo),
+      'unknown'
+    ) as current_status,
+    coalesce(
+      (select (lo.archived_message - 'about') from latest_out lo where lo.archived_message is not null and jsonb_typeof(lo.archived_message) = 'object'),
+      (select (lm.message - 'about') from live_msg lm where lm.message is not null and jsonb_typeof(lm.message) = 'object'),
+      (select jsonb_strip_nulls(jsonb_build_object(
+        'title', ti.title,
+        'intent', ti.title,
+        'priority', ti.priority,
+        'files', coalesce(ti.files, '[]'::jsonb),
+        'project', nullif(ti.project_slug, '')
+      )) from target_item ti),
+      '{}'::jsonb
+    ) as base_body
+),
+resubmit_payload as (
+  select
+    st.found,
+    st.current_status,
+    jsonb_strip_nulls(
+      st.base_body || jsonb_build_object(
+        'supersedes', :'id',
+        'intent', nullif(:'intent', ''),
+        'done_when', nullif(:'done_when', ''),
+        'files', case when :'files_json' <> '' then (:'files_json')::jsonb else null end,
+        'profile', nullif(:'profile', ''),
+        'to', nullif(:'to', '')
+      )
+    ) as final_body
+  from item_state st
+),
+sent_msg as (
+  select lung.send(:'queue', :'resubmit_id', rp.final_body, 0) as msg_id
+  from resubmit_payload rp
+  where rp.found
+    and rp.current_status in ('blocked', 'needsClarification', 'landed', 'cancelled', 'failed', 'exhausted')
+)
+select jsonb_build_object(
+  'found', rp.found,
+  'current_status', rp.current_status,
+  'message_id', (select msg_id from sent_msg limit 1),
+  'ok', ((select msg_id from sent_msg limit 1) is not null)
+)::text
+from resubmit_payload rp`;
+      const r = await runPsql(sql, [
+        ["id", id],
+        ["resubmit_id", resubmitId],
+        ["queue", queue],
+        ["intent", intentVal],
+        ["done_when", doneWhenVal],
+        ["files_json", filesJson],
+        ["profile", profileVal],
+        ["to", toVal],
+      ]);
+      if (!r.ok) return failClosed(res, headers, "resubmit", r);
+      const ans = objOf(r.json);
+      if (!ans.found) {
+        return sendJson(res, 404, headers, { error: "not_found", view: "resubmit", detail: "item not found" });
+      }
+      const curStatus = String(ans.current_status ?? "unknown");
+      const allowedStatuses = new Set(["blocked", "needsClarification", "landed", "cancelled", "failed", "exhausted"]);
+      if (!allowedStatuses.has(curStatus)) {
+        return sendJson(res, 409, headers, {
+          error: "not_applied",
+          refusal: "invalidTransition",
+          view: "resubmit",
+          detail: `item status is ${curStatus}, expected blocked or terminal state`,
+          id,
+          queue,
+        });
+      }
+      if (!ans.ok || ans.message_id === null || ans.message_id === undefined) {
+        return sendJson(res, 409, headers, {
+          error: "not_applied",
+          view: "resubmit",
+          detail: "resubmit could not be enqueued",
+          id,
+          resubmit_id: resubmitId,
+          queue,
+        });
+      }
+      return sendJson(res, 200, headers, {
+        ok: true,
+        accepted: true,
+        status: "queued",
+        id,
+        resubmit_id: resubmitId,
+        supersedes: id,
+        queue,
+        message_id: ans.message_id,
+      });
+    }
+
+    if (url.pathname === "/v1/commands/hold") {
+      if (req.method !== "POST") return sendJson(res, 405, headers, { error: "method_not_allowed" });
+      let body: unknown;
+      try {
+        body = await readJsonBody(req);
+      } catch {
+        return sendJson(res, 400, headers, { error: "bad_request", refusal: "notObject", detail: "invalid JSON body" });
+      }
+      if (typeof body !== "object" || body === null || Array.isArray(body)) {
+        return sendJson(res, 400, headers, { error: "bad_request", refusal: "notObject", detail: "body must be a JSON object" });
+      }
+      const b = body as Record<string, unknown>;
+      const scope = typeof b.scope === "string" ? b.scope.trim() : "";
+      if (scope !== "fleet" && scope !== "project" && scope !== "item" && scope !== "away") {
+        return sendJson(res, 400, headers, { error: "bad_request", refusal: "wrongType", detail: "scope must be fleet, project, item, or away" });
+      }
+      const requiredRole = scope === "fleet" || scope === "away" ? "owner" : "admin";
+      if (!principalMeetsRole(currentPrincipal, requiredRole)) {
+        return sendJson(res, 403, headers, { error: "forbidden", refusal: "unauthorized", detail: `${requiredRole} role required for ${scope} hold` });
+      }
+      if (!isNonEmptyParam(b.target_id) || !isSafeStewardIdent(b.target_id.trim())) {
+        return sendJson(res, 400, headers, { error: "bad_request", refusal: "wrongType", detail: "target_id must be a valid non-empty identifier" });
+      }
+      const targetId = b.target_id.trim();
+      if (typeof b.active !== "boolean") {
+        return sendJson(res, 400, headers, { error: "bad_request", refusal: "wrongType", detail: "active must be a boolean" });
+      }
+      const active = b.active;
+      if (typeof b.reason !== "string" || !b.reason.trim() || b.reason.includes("\0")) {
+        return sendJson(res, 400, headers, { error: "bad_request", refusal: "wrongType", detail: "reason must be a non-empty string" });
+      }
+      const reason = b.reason.trim();
+      let ttlSeconds: number | null = null;
+      if (b.ttl_seconds !== undefined && b.ttl_seconds !== null) {
+        if (typeof b.ttl_seconds !== "number" || !Number.isInteger(b.ttl_seconds) || b.ttl_seconds <= 0) {
+          return sendJson(res, 400, headers, { error: "bad_request", refusal: "wrongType", detail: "ttl_seconds must be a positive integer" });
+        }
+        ttlSeconds = b.ttl_seconds;
+      }
+      const actorId = currentPrincipal ? currentPrincipal.principal_id : "00000000-0000-0000-0000-000000000000";
+      const tenantId = currentPrincipal ? currentPrincipal.tenant_id : "00000000-0000-0000-0000-000000000000";
+      const sql = `with target_exists as (
+  select case
+    when :'scope' in ('fleet', 'away') then true
+    when :'scope' = 'project' then (
+      exists (select 1 from lung.projects p where p.slug = :'target_id' or p.project_id::text = :'target_id')
+      or exists (select 1 from lung.project_providers pp where pp.project_id::text = :'target_id')
+      or exists (select 1 from lung.scopes s where s.kind = 'project' and (s.slug = :'target_id' or s.scope_id::text = :'target_id'))
+    )
+    when :'scope' = 'item' then (
+      exists (select 1 from lung.items it where it.item_id::text = :'target_id' or it.slug = :'target_id')
+      or exists (select 1 from pgmq.q_pool q where coalesce(q.message->>'id', '') = :'target_id' or q.msg_id::text = :'target_id')
+      or exists (select 1 from lung.outcome o left join pgmq.a_pool a on a.msg_id = o.msg_id where o.q = 'pool' and (o.msg_id::text = :'target_id' or coalesce(a.message->>'id', '') = :'target_id'))
+    )
+    else false
+  end as found
+),
+existing_hold as (
+  select hold_id
+  from lung.holds
+  where tenant_id = :'tenant_id'::uuid
+    and scope_type = :'scope'
+    and target_id = :'target_id'
+    and active = true
+    and (expires_at is null or expires_at > now())
+  order by created_at desc
+  limit 1
+),
+released as (
+  update lung.holds h
+  set active = false,
+      released_by = :'actor_id'::uuid,
+      released_at = now(),
+      updated_at = now()
+  from target_exists te
+  where te.found
+    and :'active' = 'false'
+    and h.tenant_id = :'tenant_id'::uuid
+    and h.scope_type = :'scope'
+    and h.target_id = :'target_id'
+    and h.active = true
+  returning h.hold_id::text as hold_id
+),
+inserted as (
+  insert into lung.holds (tenant_id, scope_type, target_id, active, reason, expires_at, created_by)
+  select
+    :'tenant_id'::uuid,
+    :'scope',
+    :'target_id',
+    true,
+    :'reason',
+    case when nullif(:'ttl_seconds', '') is not null then now() + make_interval(secs => :'ttl_seconds'::int) else null end,
+    :'actor_id'::uuid
+  from target_exists te
+  where te.found
+    and :'active' = 'true'
+    and not exists (select 1 from existing_hold)
+  returning hold_id::text as hold_id
+)
+select jsonb_build_object(
+  'found', (select found from target_exists),
+  'had_active', exists(select 1 from existing_hold),
+  'hold_id', coalesce((select hold_id from inserted limit 1), (select hold_id::text from existing_hold limit 1), (select hold_id from released limit 1))
+)::text`;
+      const r = await runPsql(sql, [
+        ["scope", scope],
+        ["target_id", targetId],
+        ["active", active ? "true" : "false"],
+        ["reason", reason],
+        ["ttl_seconds", ttlSeconds !== null ? String(ttlSeconds) : ""],
+        ["actor_id", actorId],
+        ["tenant_id", tenantId],
+      ]);
+      if (!r.ok) return failClosed(res, headers, "hold", r);
+      const ans = objOf(r.json);
+      if (!ans.found) {
+        return sendJson(res, 404, headers, { error: "not_found", view: "hold", detail: `${scope} target ${targetId} not found` });
+      }
+      return sendJson(res, 200, headers, {
+        ok: true,
+        scope,
+        target_id: targetId,
+        active,
+        reason,
+        ttl_seconds: ttlSeconds,
+        hold_id: typeof ans.hold_id === "string" ? ans.hold_id : null,
+      });
+    }
+
     if (url.pathname === "/v1/commands/answer_ask") {
       if (req.method !== "POST") return sendJson(res, 405, headers, { error: "method_not_allowed" });
       let body: unknown;
