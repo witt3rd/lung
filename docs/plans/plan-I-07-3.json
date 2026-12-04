@@ -1,0 +1,57 @@
+{
+  "initiative_id": "1eb8bf56-a6ca-472e-873a-60c76ec2dd57",
+  "initiative_slug": "I-07",
+  "assessment": {
+    "current_state": "Slice 0 parts 1-8 and all 5 items from plan-I-07-0 and plan-I-07-1 are landed on main: unwired specs StewardAskPersist, StewardRedMain, HostRoll, ServiceDecl, and AllowanceWire; thin I/O ports impl/Lung/HostRollPort.lean, impl/Lung/AllowanceWireDb.lean, and impl/Lung/Onboard.lean (plus OnboardMain/OnboardExe); and full StewardRun + impl/Lung/Steward.lean wiring for StewardAskPersist (d099516) and StewardRedMain (07bd5fd). Remaining offline gaps across the handover order (docs/studies/self-governance/handover.md): (1) Duty 4/9 red-main & kept-patch rescue (StewardRedMain wired into StewardRun in 07bd5fd) has no offline process-boundary test script (scripts/test_steward_red_main.sh) verifying shadow proposals, live git revert + fix-item queuing + impact_outcome emission, protected-path human ask escalation, and kept-patch rescue; (2) Duty 5 HostRoll and Duty 11 AllowanceWire have landed I/O ports (impl/Lung/HostRollPort.lean, impl/Lung/AllowanceWireDb.lean), but neither defines `def selfTest : IO UInt32` for offline `lung-check` conformance (fake `psql` / `roll-host.sh` verification); and (3) Duty 5 `binary_landed_wake` / host-roll wake handling and Duty 11 `allowance_low` / `provider_failure` wake handling are not yet specified as unwired pure wake-routing modules ready to wire into StewardRun.",
+    "rationale": "Per AGENTS.md (spec-first, branch-by-abstraction with no feature flags per decision 0081, generic/open-source, proofs over tests except product binary process boundaries) and handover.md, wave 3 advances Duties 4, 5, 9, and 11 in five small (~150-line), file-disjoint, offline-verifiable items that avoid every file held by active waves (I-03 Roles/OrchestrateMain/DispatchRun/ScratchSweep/OrchestrateJudge, I-04 .land/areas.json, I-06 CharterDb/PoolQueue/QueueCli, I-10 WorkLaunch/WorkEnv/WorkSteps/scripts/task, I-11 TelemetryShip/Policy/RunLimits/CallProgress, I-13 DispatchTick/JournalEvents/WorkMain, I-15 OnboardMain/CloudProbe/StatePortDb, I-19 ServeMain/BlockedDigestPort, I-20 CallProgressReport/JudgeReportMain/test_steward_report.sh, I-21 ServeMain/PoolQueue/ReleaseManifestCheck, lakefile.lean): (1) i07-test-steward-red-main: add offline process-boundary test scripts/test_steward_red_main.sh exercising `lung-steward` on `red_main_wake` and `kept_patch_wake` against a scratch Postgres + pgmq container + bare git repo (shadow proposals, live revert + fix-item + impact_outcome, protected-path ask_owner, duplicate wake idempotency, and kept-patch rescue); (2) i07-host-roll-port-selftest: add offline `def selfTest : IO UInt32` to impl/Lung/HostRollPort.lean (auto-discovered by scripts/gen-aggregates.sh into lung-check) verifying canary-first ordering, cut=1 ask persistence, active-worker refusal, dry-run/health verification, and rollback via fake `psql` and fake `roll-host.sh`; (3) i07-allowance-wire-db-selftest: add offline `def selfTest : IO UInt32` to impl/Lung/AllowanceWireDb.lean (auto-discovered into lung-check) verifying readLedger, CAS reserve/conflict, shadow `would_switch` logging without mutating active route, and discrepancy `drift` recording via fake `psql`; (4) i07-steward-host-roll-wake-spec: add unwired spec/LungSpec/StewardHostRollWake.lean decoding `binary_landed_wake` / `host_roll_approved_wake`, computing canary-first `HostRoll` actions + `RollDecisionCard` ask rows, and proving non-bypass of `canaryNotVerified` / `outsideProjectFloored` with non-vacuity witnesses; and (5) i07-steward-allowance-wake-spec: add unwired spec/LungSpec/StewardAllowanceWake.lean decoding `allowance_low_wake` / `provider_failure_wake`, routing through `AllowanceWire` (shadow `would_switch` vs CAS reserve + `drift` vs `floor-cap` ask escalation), and proving `floor-cap` / zero-route safety with non-vacuity witnesses. Wiring StewardHostRollWake and StewardAllowanceWake into StewardRun.lean and impl/Lung/Steward.lean follows in the next wave once these unwired specs and port selfTests land.",
+    "priorities": "P0: (1) i07-test-steward-red-main (offline boundary test scripts/test_steward_red_main.sh for newly wired Duty 4/9 red_main_wake and kept_patch_wake in lung-steward); (2) i07-host-roll-port-selftest (offline lung-check selfTest in impl/Lung/HostRollPort.lean for Duty 5 canary-first roll port); (3) i07-allowance-wire-db-selftest (offline lung-check selfTest in impl/Lung/AllowanceWireDb.lean for Duty 11 shadow would_switch + CAS port). P1: (4) i07-steward-host-roll-wake-spec (unwired LungSpec.StewardHostRollWake for Duty 5 binary_landed_wake / host_roll_approved_wake); (5) i07-steward-allowance-wake-spec (unwired LungSpec.StewardAllowanceWake for Duty 11 allowance_low_wake / provider_failure_wake).",
+    "risks": "Worker sandboxes are offline and cannot connect to live Postgres, roll live hosts, or run shadow-soak comparisons against production queues; all 5 items are strictly offline-verifiable via `lake build`, `lung-check` (auto-discovered via `def selfTest : IO UInt32` without editing `impl/Lung/Registry.lean` or `lakefile.lean`), `scripts/test_steward_red_main.sh` (scratch Postgres + local git repo + `ran_case`/`ran_done`), and `scripts/tier1.sh`. Keeping StewardHostRollWake and StewardAllowanceWake unwired avoids touching `StewardRun.lean`, `Steward.lean`, `lakefile.lean`, or `.land/areas.json`, and all 5 items are 100% file-disjoint from each other and from all active waves."
+  },
+  "items": [
+    {
+      "slug": "i07-test-steward-red-main",
+      "title": "The lung steward (I-07): add offline process-boundary test scripts/test_steward_red_main.sh for Duty 4/9 red_main_wake and kept_patch_wake",
+      "files": [
+        "scripts/test_steward_red_main.sh"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i07-host-roll-port-selftest",
+      "title": "The lung steward (I-07): add offline lung-check selfTest to impl/Lung/HostRollPort.lean over fake psql and roll-host.sh",
+      "files": [
+        "impl/Lung/HostRollPort.lean"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i07-allowance-wire-db-selftest",
+      "title": "The lung steward (I-07): add offline lung-check selfTest to impl/Lung/AllowanceWireDb.lean over fake psql",
+      "files": [
+        "impl/Lung/AllowanceWireDb.lean"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i07-steward-host-roll-wake-spec",
+      "title": "The lung steward (I-07): add unwired LungSpec.StewardHostRollWake spec for Duty 5 binary_landed_wake and canary-first roll card/action planning",
+      "files": [
+        "spec/LungSpec/StewardHostRollWake.lean"
+      ],
+      "deps": [],
+      "priority": 1
+    },
+    {
+      "slug": "i07-steward-allowance-wake-spec",
+      "title": "The lung steward (I-07): add unwired LungSpec.StewardAllowanceWake spec for Duty 11 allowance_low_wake / provider_failure_wake routing over AllowanceWire",
+      "files": [
+        "spec/LungSpec/StewardAllowanceWake.lean"
+      ],
+      "deps": [],
+      "priority": 1
+    }
+  ]
+}
