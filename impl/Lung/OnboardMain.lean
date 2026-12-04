@@ -80,16 +80,12 @@ private def renderBroadcastRegister (out : RegisterOutcome) (asJson : Bool) : IO
     | .created d => (false, d)
   IO.println (formatBroadcastRegisterOutcome alreadyRegistered dest asJson)
 
-/-- Execute the `lung-onboard` CLI entrypoint. -/
-def main (args : List String) : IO UInt32 := do
-  let cmd ← match parseArgs args with
-    | .ok c => pure c
-    | .error msg => return (← fail msg)
-  match cmd with
-  | .help =>
+private def ports : OnboardMainPorts IO where
+  fail := fail
+  printUsage := do
     IO.println usageText
     pure 0
-  | .preflight servicePath migrationsDir profilePath asJson =>
+  runPreflight servicePath migrationsDir profilePath asJson := do
     let decl ← match ← readServiceDecl servicePath with
       | .ok d => pure d
       | .error e => return (← fail e)
@@ -101,7 +97,7 @@ def main (args : List String) : IO UInt32 := do
       renderPreflight plan asJson
       pure 0
     | .error e => fail e
-  | .apply servicePath migrationsDir dryRun allowNonAdditive profilePath asJson =>
+  runApply servicePath migrationsDir dryRun allowNonAdditive profilePath asJson := do
     let conn ← match ← resolveConn profilePath with
       | .ok c => pure c
       | .error e => return (← fail e)
@@ -110,7 +106,7 @@ def main (args : List String) : IO UInt32 := do
       renderApply res asJson
       pure 0
     | .error e => fail e
-  | .deactivate projectSlug dryRun profilePath asJson =>
+  runDeactivate projectSlug dryRun profilePath asJson := do
     let conn ← match ← resolveConn profilePath with
       | .ok c => pure c
       | .error e => return (← fail e)
@@ -119,7 +115,7 @@ def main (args : List String) : IO UInt32 := do
       renderDeactivate projectSlug sql dryRun asJson
       pure 0
     | .error e => fail e
-  | .cloudProbe configPath asJson =>
+  runCloudProbe configPath asJson := do
     let cfg ← match ← readCloudProbeConfig configPath with
       | .ok c => pure c
       | .error e => return (← fail e)
@@ -130,7 +126,7 @@ def main (args : List String) : IO UInt32 := do
     | .ok sum =>
       renderCloudProbe sum asJson
       pure (cloudProbeExitCode sum.ready)
-  | .broadcastRegister configPath asJson =>
+  runBroadcastReg configPath asJson := do
     let cfg ← match ← readBroadcastConfig configPath with
       | .ok c => pure c
       | .error e => return (← fail e)
@@ -139,5 +135,9 @@ def main (args : List String) : IO UInt32 := do
     | .ok out =>
       renderBroadcastRegister out asJson
       pure 0
+
+/-- Execute the `lung-onboard` CLI entrypoint via `LungSpec.ServiceDecl.runCommandM`. -/
+def main (args : List String) : IO UInt32 :=
+  runCommandM ports args
 
 end Lung.OnboardMain
