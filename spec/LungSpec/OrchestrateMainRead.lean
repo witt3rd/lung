@@ -477,6 +477,88 @@ def portsOfM {m : Type → Type} [Monad m] (env : PortsEnv m) (sp : Decoded)
         ((st.1, st.2.1), st.2.2)
       env.writeTrace (traceLine i atMs ms a e) }
 
+/-- Read a journal's entries via an abstract opener that returns `none` when unreadable. -/
+def readJournalEntriesM {m : Type → Type} [Monad m] {J : Type}
+    (openJournal : String → Option String → m (Option (J × Array LungSpec.Entry)))
+    (journal : String) (keyHome : Option String := none) : m (Option (List LungSpec.Entry)) := do
+  let got ← openJournal journal keyHome
+  pure (got.map (·.2.toList))
+
+/-- Effect callbacks required to wire `Lung.OrchestrateMain.portsOf` without closure-level glue. -/
+structure PortsHooks (m : Type → Type) (RN RO JCfg Jnl THandle : Type) where
+  monoMsNow : m Nat
+  nowTimestamp : m Std.Time.Timestamp
+  isDir : String → m Bool
+  mkRefNat : Nat → m RN
+  modifyRefNat : RN → (Nat → Nat) → m Unit
+  getRefNat : RN → m Nat
+  modifyGetRefNat : RN → (Nat → (Nat × Nat) × Nat) → m (Nat × Nat)
+  modifyRefOpt : RO → (Option String → Option String) → m Unit
+  getRefOpt : RO → m (Option String)
+  loadJudge : String → m JCfg
+  judgeTrail : JCfg → Option String
+  askJudge : JCfg → String → Nat → Feedback → Nat → m Event
+  runTaskAgent : AgentSpec → RN → Nat → AgentMode → m Event
+  validateCloud : LungSpec.CloudLanderPlan.Config → String → String → m Event
+  validateLocal : String → String → Array String → m Event
+  pushCloud : LungSpec.CloudLanderPlan.Config → String → String → m Event
+  pushLocal : String → String → Array String → m Event
+  writeTrail : System.FilePath → String → ByteArray → m Unit
+  openJournal : String → Option String → m (Option (Jnl × Array LungSpec.Entry))
+  printReport : String → m Unit
+  putTraceLine : THandle → String → m Unit
+  flushTrace : THandle → m Unit
+
+/-- Assemble a `PortsEnv m` from `PortsHooks` and the run's decoded spec, refs, trace handle, and judge config. -/
+def envOfHooks {m : Type → Type} [Monad m] {RN RO JCfg Jnl THandle : Type}
+    (h : PortsHooks m RN RO JCfg Jnl THandle) (sp : Decoded)
+    (prev rounds : RN) (commit : RO) (trace : THandle) (n : RN) (judge : JCfg) : PortsEnv m where
+  monoMsNow := h.monoMsNow
+  nowMs := timestampToMs <$> h.nowTimestamp
+  isDir := h.isDir
+  incRounds := h.modifyRefNat rounds (· + 1)
+  runTaskAgent := h.runTaskAgent sp.agent prev
+  updateCommit := h.modifyRefOpt commit
+  askJudge := h.askJudge judge sp.agent.prompt
+  validateCloud := fun cfg c => h.validateCloud cfg sp.agent.workdir c
+  validateLocal := fun c => h.validateLocal sp.agent.workdir c sp.lander
+  pushCloud := fun cfg c => h.pushCloud cfg sp.agent.workdir c
+  pushLocal := fun c => h.pushLocal sp.agent.workdir c sp.lander
+  getSpent := h.getRefNat prev
+  getRounds := h.getRefNat rounds
+  judgeTrail := h.judgeTrail judge
+  writeTrail := h.writeTrail
+  readJournal := fun j kh => readJournalEntriesM h.openJournal j kh
+  getCommit := h.getRefOpt commit
+  printReport := h.printReport
+  stepStamp := h.modifyGetRefNat n
+  writeTrace := fun line => do h.putTraceLine trace line; h.flushTrace trace
+
+/-- Allocate the trace-line counter, load the judge config, and assemble `PortsM m` from `PortsHooks`. -/
+def portsOfHooksM {m : Type → Type} [Monad m] {RN RO JCfg Jnl THandle : Type}
+    (h : PortsHooks m RN RO JCfg Jnl THandle) (sp : Decoded)
+    (prev rounds : RN) (commit : RO) (trace : THandle)
+    (cloudLander : Option LungSpec.CloudLanderPlan.Config := none) : m (PortsM m) := do
+  let n ← h.mkRefNat 0
+  let judge ← h.loadJudge sp.agent.taskId
+  portsOfM (envOfHooks h sp prev rounds commit trace n judge) sp cloudLander
+
+/-- Allocate run state (`trace` handle, `prev`, `rounds`, `commit`), build ports, and run the orchestrator. -/
+def runSessionM {m : Type → Type} [Monad m] {RN RO THandle P S : Type}
+    (openTrace : String → m THandle)
+    (mkRefNat : Nat → m RN)
+    (mkRefOpt : Option String → m RO)
+    (buildPorts : Decoded → RN → RN → RO → THandle → Option LungSpec.CloudLanderPlan.Config → m P)
+    (runOrch : VbmOrchestrator.Config → P → m S)
+    (sp : Decoded) (cloudLander : Option LungSpec.CloudLanderPlan.Config) : m Unit := do
+  let trace ← openTrace (tracePath sp.agent.scratch)
+  let prev ← mkRefNat 0
+  let rounds ← mkRefNat 0
+  let commit ← mkRefOpt none
+  let ports ← buildPorts sp prev rounds commit trace cloudLander
+  let _ ← runOrch sp.cfg ports
+  pure ()
+
 /-- Monadic orchestration of `Lung.OrchestrateMain.main` over typed effect ports. -/
 def mainM {m : Type → Type} [Monad m]
     (refuse : Failure → m UInt32)
@@ -939,6 +1021,70 @@ theorem portsOfM_report {m : Type → Type} [Monad m] [LawfulMonad m]
         env.printReport (reportLineOfRead o l spent r entries (← env.getCommit))) := by
   simp [portsOfM]
 
+/-- When `openJournal` returns `none` (unreadable), `readJournalEntriesM` returns `none`. -/
+theorem readJournalEntriesM_none {m : Type → Type} [Monad m] [LawfulMonad m] {J : Type}
+    (openJournal : String → Option String → m (Option (J × Array LungSpec.Entry)))
+    (journal : String) (keyHome : Option String)
+    (h : openJournal journal keyHome = pure none) :
+    readJournalEntriesM openJournal journal keyHome = pure none := by
+  simp [readJournalEntriesM, h]
+
+/-- When `openJournal` returns `some (j, arr)`, `readJournalEntriesM` returns `some arr.toList`. -/
+theorem readJournalEntriesM_some {m : Type → Type} [Monad m] [LawfulMonad m] {J : Type}
+    (openJournal : String → Option String → m (Option (J × Array LungSpec.Entry)))
+    (journal : String) (keyHome : Option String) (jnl : J) (arr : Array LungSpec.Entry)
+    (h : openJournal journal keyHome = pure (some (jnl, arr))) :
+    readJournalEntriesM openJournal journal keyHome = pure (some arr.toList) := by
+  simp [readJournalEntriesM, h]
+
+/-- `envOfHooks` wires `readJournal` through `readJournalEntriesM h.openJournal`. -/
+theorem envOfHooks_readJournal {m : Type → Type} [Monad m] {RN RO JCfg Jnl THandle : Type}
+    (h : PortsHooks m RN RO JCfg Jnl THandle) (sp : Decoded)
+    (prev rounds : RN) (commit : RO) (trace : THandle) (n : RN) (judge : JCfg) (j : String) (kh : Option String) :
+    (envOfHooks h sp prev rounds commit trace n judge).readJournal j kh = readJournalEntriesM h.openJournal j kh := rfl
+
+/-- `envOfHooks` converts `h.nowTimestamp` via `timestampToMs`. -/
+theorem envOfHooks_nowMs {m : Type → Type} [Monad m] {RN RO JCfg Jnl THandle : Type}
+    (h : PortsHooks m RN RO JCfg Jnl THandle) (sp : Decoded)
+    (prev rounds : RN) (commit : RO) (trace : THandle) (n : RN) (judge : JCfg) :
+    (envOfHooks h sp prev rounds commit trace n judge).nowMs = timestampToMs <$> h.nowTimestamp := rfl
+
+/-- `envOfHooks` writes a trace line and then flushes the trace handle. -/
+theorem envOfHooks_writeTrace {m : Type → Type} [Monad m] {RN RO JCfg Jnl THandle : Type}
+    (h : PortsHooks m RN RO JCfg Jnl THandle) (sp : Decoded)
+    (prev rounds : RN) (commit : RO) (trace : THandle) (n : RN) (judge : JCfg) (line : String) :
+    (envOfHooks h sp prev rounds commit trace n judge).writeTrace line =
+      (do h.putTraceLine trace line; h.flushTrace trace) := rfl
+
+/-- `portsOfHooksM` allocates `n ← h.mkRefNat 0`, loads `judge ← h.loadJudge sp.agent.taskId`, and delegates to `portsOfM`. -/
+theorem portsOfHooksM_eq {m : Type → Type} [Monad m] {RN RO JCfg Jnl THandle : Type}
+    (h : PortsHooks m RN RO JCfg Jnl THandle) (sp : Decoded)
+    (prev rounds : RN) (commit : RO) (trace : THandle)
+    (cloudLander : Option LungSpec.CloudLanderPlan.Config) :
+    portsOfHooksM h sp prev rounds commit trace cloudLander =
+      (do
+        let n ← h.mkRefNat 0
+        let judge ← h.loadJudge sp.agent.taskId
+        portsOfM (envOfHooks h sp prev rounds commit trace n judge) sp cloudLander) := rfl
+
+/-- `runSessionM` opens `tracePath sp.agent.scratch`, allocates zeroed refs and empty commit, builds ports, and runs the orchestrator. -/
+theorem runSessionM_eq {m : Type → Type} [Monad m] {RN RO THandle P S : Type}
+    (openTrace : String → m THandle)
+    (mkRefNat : Nat → m RN)
+    (mkRefOpt : Option String → m RO)
+    (buildPorts : Decoded → RN → RN → RO → THandle → Option LungSpec.CloudLanderPlan.Config → m P)
+    (runOrch : VbmOrchestrator.Config → P → m S)
+    (sp : Decoded) (cloudLander : Option LungSpec.CloudLanderPlan.Config) :
+    runSessionM openTrace mkRefNat mkRefOpt buildPorts runOrch sp cloudLander =
+      (do
+        let trace ← openTrace (tracePath sp.agent.scratch)
+        let prev ← mkRefNat 0
+        let rounds ← mkRefNat 0
+        let commit ← mkRefOpt none
+        let ports ← buildPorts sp prev rounds commit trace cloudLander
+        let _ ← runOrch sp.cfg ports
+        pure ()) := rfl
+
 /-- `mainM` with no arguments refuses with `.usage` without touching the filesystem, env, or orchestrator. -/
 theorem mainM_nil {m : Type → Type} [Monad m]
     (refuse : Failure → m UInt32) (readFile : String → m (Option String))
@@ -1102,5 +1248,37 @@ example (f : Failure) (h : decodeText "{" = .error f) :
 example (sp : Decoded) (h : decodeText "{}" = .ok sp) :
     mainM (m := Id) Failure.exitCode (fun _ => some "{}") (fun _ => ()) (fun _ => none) (fun _ _ => ()) ["ok.json"] = 0 :=
   mainM_ok (m := Id) Failure.exitCode (fun _ => some "{}") (fun _ => ()) (fun _ => none) (fun _ _ => ()) "ok.json" "{}" sp rfl h
+
+private def sampleHooksId (isDirVal : Bool) : PortsHooks Id Unit Unit Unit Unit Unit :=
+  { monoMsNow := 100
+    nowTimestamp := Std.Time.Timestamp.ofMillisecondsSinceUnixEpoch 5
+    isDir := fun _ => isDirVal
+    mkRefNat := fun _ => ()
+    modifyRefNat := fun _ _ => ()
+    getRefNat := fun _ => 0
+    modifyGetRefNat := fun _ f => (f 0).1
+    modifyRefOpt := fun _ _ => ()
+    getRefOpt := fun _ => none
+    loadJudge := fun _ => ()
+    judgeTrail := fun _ => none
+    askJudge := fun _ _ _ _ _ => .judged .unavailable
+    runTaskAgent := fun _ _ _ _ => .cleaned
+    validateCloud := fun _ _ c => .validated (.passed c)
+    validateLocal := fun _ c _ => .validated (.failed c)
+    pushCloud := fun _ _ s => .pushed (.landed s)
+    pushLocal := fun _ _ _ => .pushed .baseMoved
+    writeTrail := fun _ _ _ => ()
+    openJournal := fun _ _ => none
+    printReport := fun _ => ()
+    putTraceLine := fun _ _ => ()
+    flushTrace := fun _ => () }
+
+example : readJournalEntriesM (m := Id) (J := Unit) (fun _ _ => none) "/j" none = none := rfl
+example : readJournalEntriesM (m := Id) (J := Unit) (fun _ _ => some ((), #[])) "/j" none = some [] := rfl
+example : (portsOfHooksM (sampleHooksId true) sampleDecodedForCloud () () () () none).prepare = .preparedOk := rfl
+example : (portsOfHooksM (sampleHooksId false) sampleDecodedForCloud () () () () none).validate "c1" = .validated (.failed "c1") := rfl
+example : runSessionM (m := Id) (fun _ => ()) (fun _ => ()) (fun _ => ())
+    (fun sp prev rounds commit trace cl => portsOfHooksM (sampleHooksId true) sp prev rounds commit trace cl)
+    (fun _ _ => ()) sampleDecodedForCloud none = () := rfl
 
 end LungSpec.OrchestrateMainRead
