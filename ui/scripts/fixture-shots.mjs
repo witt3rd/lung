@@ -574,7 +574,7 @@ ${kpiDrawerCss}
 ${decisionsCss}
   </style>
 </head>
-<body>
+<body class="lung-ui-host">
   <div class="workspace" id="root"></div>
   <script>
     const FIXTURES = ${JSON.stringify(FIXTURES)};

@@ -1,358 +1,441 @@
-:root {
-  /* Monochrome quiet surface & border ramp (Orca-inspired) */
-  --lung-bg: #09090b;
-  --lung-surface: #111113;
-  --lung-surface-muted: #18181b;
-  --lung-border: #27272a;
-  --lung-border-strong: #3f3f46;
-  --lung-backdrop: rgba(9, 9, 11, 0.78);
+/* Scoped to .lung-ui-host inside @layer components so @lung/ui never leaks global styles into host apps. */
+@layer components {
+	.lung-ui-host, .lung-ui-host * {
+		box-sizing: border-box;
+	}
+	.lung-ui-host {
+		/* Monochrome quiet surface & border ramp (Orca-inspired) */
+		--lung-bg: #09090b;
+		--lung-surface: #111113;
+		--lung-surface-muted: #18181b;
+		--lung-border: #27272a;
+		--lung-border-strong: #3f3f46;
+		--lung-backdrop: rgba(9, 9, 11, 0.78);
 
-  /* Typography & ink */
-  --lung-text: #f4f4f5;
-  --lung-text-muted: #a1a1aa;
-  --lung-text-subtle: #71717a;
-  --lung-font-sans: ui-sans-serif, system-ui, -apple-system, sans-serif;
-  --lung-font-mono: ui-monospace, SFMono-Regular, Menlo, monospace;
+		/* Typography & ink */
+		--lung-text: #f4f4f5;
+		--lung-text-muted: #a1a1aa;
+		--lung-text-subtle: #71717a;
+		--lung-font-sans: ui-sans-serif, system-ui, -apple-system, sans-serif;
+		--lung-font-mono: ui-monospace, SFMono-Regular, Menlo, monospace;
 
-  /* High-contrast monochrome primary action & hover tint */
-  --lung-accent: #fafafa;
-  --lung-accent-fg: #09090b;
-  --lung-hover-tint: rgba(255, 255, 255, 0.04);
+		/* High-contrast monochrome primary action & hover tint */
+		--lung-accent: #fafafa;
+		--lung-accent-fg: #09090b;
+		--lung-hover-tint: rgba(255, 255, 255, 0.04);
 
-  /* Selective semantic color system (progress / cost / insight / failure) */
-  --lung-semantic-progress: #34d399;
-  --lung-semantic-progress-bg: rgba(52, 211, 153, 0.10);
-  --lung-semantic-progress-text: #a7f3d0;
-  --lung-semantic-cost: #f59e0b;
-  --lung-semantic-cost-bg: rgba(245, 158, 11, 0.10);
-  --lung-semantic-cost-text: #fde68a;
-  --lung-semantic-insight: #a78bfa;
-  --lung-semantic-insight-bg: rgba(167, 139, 250, 0.10);
-  --lung-semantic-insight-text: #ddd6fe;
-  --lung-semantic-failure: #ef4444;
-  --lung-semantic-failure-bg: rgba(239, 68, 68, 0.12);
-  --lung-semantic-failure-text: #fecaca;
+		/* Selective semantic color system (progress / cost / insight / failure) */
+		--lung-semantic-progress: #34d399;
+		--lung-semantic-progress-bg: rgba(52, 211, 153, 0.1);
+		--lung-semantic-progress-text: #a7f3d0;
+		--lung-semantic-cost: #f59e0b;
+		--lung-semantic-cost-bg: rgba(245, 158, 11, 0.1);
+		--lung-semantic-cost-text: #fde68a;
+		--lung-semantic-insight: #a78bfa;
+		--lung-semantic-insight-bg: rgba(167, 139, 250, 0.1);
+		--lung-semantic-insight-text: #ddd6fe;
+		--lung-semantic-failure: #ef4444;
+		--lung-semantic-failure-bg: rgba(239, 68, 68, 0.12);
+		--lung-semantic-failure-text: #fecaca;
 
-  /* Earned semantic status aliases */
-  --lung-status-ok: var(--lung-semantic-progress);
-  --lung-status-ok-bg: var(--lung-semantic-progress-bg);
-  --lung-status-ok-text: var(--lung-semantic-progress-text);
-  --lung-status-warn: #eab308;
-  --lung-status-warn-bg: rgba(234, 179, 8, 0.10);
-  --lung-status-blocked: var(--lung-semantic-failure);
-  --lung-status-blocked-bg: var(--lung-semantic-failure-bg);
-  --lung-status-blocked-text: var(--lung-semantic-failure-text);
-  --lung-status-running: #60a5fa;
-  --lung-status-running-bg: rgba(96, 165, 250, 0.10);
+		/* Earned semantic status aliases */
+		--lung-status-ok: var(--lung-semantic-progress);
+		--lung-status-ok-bg: var(--lung-semantic-progress-bg);
+		--lung-status-ok-text: var(--lung-semantic-progress-text);
+		--lung-status-warn: #eab308;
+		--lung-status-warn-bg: rgba(234, 179, 8, 0.1);
+		--lung-status-blocked: var(--lung-semantic-failure);
+		--lung-status-blocked-bg: var(--lung-semantic-failure-bg);
+		--lung-status-blocked-text: var(--lung-semantic-failure-text);
+		--lung-status-running: #60a5fa;
+		--lung-status-running-bg: rgba(96, 165, 250, 0.1);
+		--lung-status-queued: #0e7490;
+		--lung-status-queued-bg: rgba(14, 116, 144, 0.1);
 
-  /* Geometry & spacing */
-  --lung-radius: 8px;
-  --lung-radius-sm: 6px;
-}
+		/* Geometry & spacing */
+		--lung-radius: 8px;
+		--lung-radius-sm: 6px;
+	}
 
-* { box-sizing: border-box; }
-body {
-  margin: 0;
-  background: var(--lung-bg);
-  color: var(--lung-text);
-  font-family: var(--lung-font-sans);
-  font-size: 14px;
-  line-height: 1.5;
-  overflow-x: hidden;
-  -webkit-font-smoothing: antialiased;
-}
-code, .mono {
-  font-family: var(--lung-font-mono);
-  font-size: 12px;
-  font-variant-numeric: tabular-nums;
-  overflow-wrap: anywhere;
-  word-break: break-all;
-  min-width: 0;
-}
+	.lung-ui-host {
+		margin: 0;
+		background: var(--lung-bg);
+		color: var(--lung-text);
+		font-family: var(--lung-font-sans);
+		font-size: 14px;
+		line-height: 1.5;
+		overflow-x: hidden;
+		-webkit-font-smoothing: antialiased;
+	}
+	:where(.lung-ui-host code),
+	.lung-ui-host .mono {
+		font-family: var(--lung-font-mono);
+		font-size: 12px;
+		font-variant-numeric: tabular-nums;
+		overflow-wrap: anywhere;
+		word-break: break-all;
+		min-width: 0;
+	}
 
-.markdown {
-  display: grid;
-  gap: 8px;
-  min-width: 0;
-  overflow-wrap: break-word;
-  word-break: normal;
-  line-height: 1.55;
-}
-.markdown > :first-child { margin-top: 0; }
-.markdown > :last-child { margin-bottom: 0; }
-.markdown h1,
-.markdown h2,
-.markdown h3,
-.markdown h4 {
-  margin: 6px 0 2px;
-  font-weight: 650;
-  line-height: 1.3;
-  color: var(--lung-text);
-}
-.markdown h1 { font-size: 17px; }
-.markdown h2 { font-size: 15px; }
-.markdown h3 { font-size: 14px; }
-.markdown h4 { font-size: 13px; color: var(--lung-text-muted); }
-.markdown p {
-  margin: 0;
-}
-.markdown ul,
-.markdown ol {
-  margin: 0;
-  padding-left: 20px;
-  display: grid;
-  gap: 4px;
-}
-.markdown li {
-  min-width: 0;
-}
-.markdown blockquote {
-  margin: 0;
-  padding: 4px 12px;
-  border-left: 3px solid var(--lung-border-strong);
-  color: var(--lung-text-muted);
-}
-.markdown code {
-  padding: 1px 5px;
-  border-radius: 4px;
-  background: var(--lung-bg);
-  border: 1px solid var(--lung-border);
-  word-break: normal;
-}
-.markdown pre {
-  margin: 0;
-  padding: 10px 12px;
-  background: var(--lung-bg);
-  border: 1px solid var(--lung-border);
-  border-radius: var(--lung-radius-sm);
-  overflow-x: auto;
-  max-width: 100%;
-}
-.markdown pre code {
-  padding: 0;
-  border: 0;
-  background: transparent;
-  white-space: pre;
-  overflow-wrap: normal;
-  word-break: normal;
-}
-.markdown a {
-  color: var(--lung-text);
-  text-decoration: underline;
-  text-decoration-color: var(--lung-border-strong);
-  text-underline-offset: 2px;
-}
-.markdown a:hover {
-  text-decoration-color: var(--lung-text);
-}
+	.markdown {
+		display: grid;
+		gap: 8px;
+		min-width: 0;
+		overflow-wrap: break-word;
+		word-break: normal;
+		line-height: 1.55;
+	}
+	.markdown > :first-child {
+		margin-top: 0;
+	}
+	.markdown > :last-child {
+		margin-bottom: 0;
+	}
+	.markdown h1,
+	.markdown h2,
+	.markdown h3,
+	.markdown h4 {
+		margin: 6px 0 2px;
+		font-weight: 650;
+		line-height: 1.3;
+		color: var(--lung-text);
+	}
+	.markdown h1 {
+		font-size: 17px;
+	}
+	.markdown h2 {
+		font-size: 15px;
+	}
+	.markdown h3 {
+		font-size: 14px;
+	}
+	.markdown h4 {
+		font-size: 13px;
+		color: var(--lung-text-muted);
+	}
+	.markdown p {
+		margin: 0;
+	}
+	.markdown ul,
+	.markdown ol {
+		margin: 0;
+		padding-left: 20px;
+		display: grid;
+		gap: 4px;
+	}
+	.markdown li {
+		min-width: 0;
+	}
+	.markdown blockquote {
+		margin: 0;
+		padding: 4px 12px;
+		border-left: 3px solid var(--lung-border-strong);
+		color: var(--lung-text-muted);
+	}
+	.markdown code {
+		padding: 1px 5px;
+		border-radius: 4px;
+		background: var(--lung-bg);
+		border: 1px solid var(--lung-border);
+		word-break: normal;
+	}
+	.markdown pre {
+		margin: 0;
+		padding: 10px 12px;
+		background: var(--lung-bg);
+		border: 1px solid var(--lung-border);
+		border-radius: var(--lung-radius-sm);
+		overflow-x: auto;
+		max-width: 100%;
+	}
+	.markdown pre code {
+		padding: 0;
+		border: 0;
+		background: transparent;
+		white-space: pre;
+		overflow-wrap: normal;
+		word-break: normal;
+	}
+	.markdown a {
+		color: var(--lung-text);
+		text-decoration: underline;
+		text-decoration-color: var(--lung-border-strong);
+		text-underline-offset: 2px;
+	}
+	.markdown a:hover {
+		text-decoration-color: var(--lung-text);
+	}
 
-h2 { margin: 0 0 4px; font-size: 17px; font-weight: 600; letter-spacing: -0.01em; }
-.muted { color: var(--lung-text-muted); }
+	:where(.lung-ui-host h2) {
+		margin: 0 0 4px;
+		font-size: 17px;
+		font-weight: 600;
+		letter-spacing: -0.01em;
+	}
+	.muted {
+		color: var(--lung-text-muted);
+	}
 
-button {
-  background: var(--lung-accent);
-  color: var(--lung-accent-fg);
-  border: 1px solid var(--lung-accent);
-  border-radius: var(--lung-radius-sm);
-  padding: 7px 14px;
-  font-weight: 600;
-  font-family: inherit;
-  font-size: 13px;
-  cursor: pointer;
-}
-button:hover:not(:disabled) {
-  opacity: 0.9;
-}
-button:focus-visible,
-input:focus-visible,
-select:focus-visible {
-  outline: 2px solid var(--lung-border-strong);
-  outline-offset: 1px;
-}
-button:disabled { opacity: 0.45; cursor: not-allowed; }
-.btn-sm { padding: 4px 10px; font-size: 12px; }
-.btn-ghost {
-  background: transparent;
-  color: var(--lung-text);
-  border: 1px solid var(--lung-border);
-}
-.btn-ghost:hover:not(:disabled) {
-  background: var(--lung-surface-muted);
-  border-color: var(--lung-border-strong);
-  opacity: 1;
-}
-.btn-danger {
-  background: var(--lung-status-blocked);
-  border-color: var(--lung-status-blocked);
-  color: var(--lung-accent-fg);
-}
+	:where(.lung-ui-host button) {
+		background: var(--lung-accent);
+		color: var(--lung-accent-fg);
+		border: 1px solid var(--lung-accent);
+		border-radius: var(--lung-radius-sm);
+		padding: 7px 14px;
+		font-weight: 600;
+		font-family: inherit;
+		font-size: 13px;
+		cursor: pointer;
+	}
+	:where(.lung-ui-host button:hover:not(:disabled)) {
+		opacity: 0.9;
+	}
+	:where(.lung-ui-host button:focus-visible),
+	:where(.lung-ui-host input:focus-visible),
+	:where(.lung-ui-host select:focus-visible) {
+		outline: 2px solid var(--lung-border-strong);
+		outline-offset: 1px;
+	}
+	:where(.lung-ui-host button:disabled) {
+		opacity: 0.45;
+		cursor: not-allowed;
+	}
+	.btn-sm {
+		padding: 4px 10px;
+		font-size: 12px;
+	}
+	.btn-ghost {
+		background: transparent;
+		color: var(--lung-text);
+		border: 1px solid var(--lung-border);
+	}
+	.btn-ghost:hover:not(:disabled) {
+		background: var(--lung-surface-muted);
+		border-color: var(--lung-border-strong);
+		opacity: 1;
+	}
+	.btn-danger {
+		background: var(--lung-status-blocked);
+		border-color: var(--lung-status-blocked);
+		color: var(--lung-accent-fg);
+	}
 
-input, select {
-  background: var(--lung-bg);
-  color: var(--lung-text);
-  border: 1px solid var(--lung-border);
-  border-radius: var(--lung-radius-sm);
-  padding: 6px 10px;
-  font-family: inherit;
-  font-size: 13px;
-  max-width: 100%;
-  min-width: 0;
-}
+	:where(.lung-ui-host input),
+	:where(.lung-ui-host select) {
+		background: var(--lung-bg);
+		color: var(--lung-text);
+		border: 1px solid var(--lung-border);
+		border-radius: var(--lung-radius-sm);
+		padding: 6px 10px;
+		font-family: inherit;
+		font-size: 13px;
+		max-width: 100%;
+		min-width: 0;
+	}
 
-.panel {
-  background: var(--lung-surface);
-  border: 1px solid var(--lung-border);
-  border-radius: var(--lung-radius);
-  padding: 20px 22px;
-  display: grid;
-  gap: 16px;
-  min-width: 0;
-  max-width: 100%;
-  overflow: hidden;
-  overflow-wrap: break-word;
-  word-break: normal;
-}
-.panel-head {
-  display: flex;
-  justify-content: space-between;
-  align-items: flex-start;
-  gap: 12px 16px;
-  flex-wrap: wrap;
-  min-width: 0;
-  overflow-wrap: break-word;
-  word-break: normal;
-}
-.panel-head > * { min-width: 0; }
-.panel-head > :first-child { flex: 1 1 auto; }
-.panel-head p { margin: 0; font-size: 13px; }
-/* Keep close buttons consistently anchored in the top-right corner of every drawer, modal, and panel */
-.panel-head:has(> .close-btn),
-.drawer > .panel-head,
-.modal-card > .panel-head,
-.tail-panel > .panel-head {
-  flex-wrap: nowrap;
-  align-items: flex-start;
-}
-.close-btn,
-.drawer > .panel-head > button:last-child,
-.modal-card > .panel-head > button:last-child,
-.tail-panel > .panel-head > button:last-child {
-  flex-shrink: 0;
-  margin-left: auto;
-  align-self: flex-start;
-  white-space: nowrap;
-}
+	.panel {
+		background: var(--lung-surface);
+		border: 1px solid var(--lung-border);
+		border-radius: var(--lung-radius);
+		padding: 20px 22px;
+		display: grid;
+		gap: 16px;
+		min-width: 0;
+		max-width: 100%;
+		overflow: hidden;
+		overflow-wrap: break-word;
+		word-break: normal;
+	}
+	.panel-head {
+		display: flex;
+		justify-content: space-between;
+		align-items: flex-start;
+		gap: 12px 16px;
+		flex-wrap: wrap;
+		min-width: 0;
+		overflow-wrap: break-word;
+		word-break: normal;
+	}
+	.panel-head > * {
+		min-width: 0;
+	}
+	.panel-head > :first-child {
+		flex: 1 1 auto;
+	}
+	.panel-head p {
+		margin: 0;
+		font-size: 13px;
+	}
+	/* Keep close buttons consistently anchored in the top-right corner of every drawer, modal, and panel */
+	.panel-head:has(> .close-btn),
+	.drawer > .panel-head,
+	.modal-card > .panel-head,
+	.tail-panel > .panel-head {
+		flex-wrap: nowrap;
+		align-items: flex-start;
+	}
+	.close-btn,
+	.drawer > .panel-head > button:last-child,
+	.modal-card > .panel-head > button:last-child,
+	.tail-panel > .panel-head > button:last-child {
+		flex-shrink: 0;
+		margin-left: auto;
+		align-self: flex-start;
+		white-space: nowrap;
+	}
 
-.filters {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  flex-wrap: wrap;
-  min-width: 0;
-}
-.filters select,
-.filters input {
-  max-width: 240px;
-  min-width: 0;
-}
-.filter-field {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  font-size: 13px;
-  min-width: 0;
-  max-width: 100%;
-}
-.filter-field > span {
-  flex-shrink: 0;
-  white-space: nowrap;
-}
+	.filters {
+		display: flex;
+		align-items: center;
+		gap: 10px;
+		flex-wrap: wrap;
+		min-width: 0;
+	}
+	.filters select,
+	.filters input {
+		max-width: 240px;
+		min-width: 0;
+	}
+	.filter-field {
+		display: inline-flex;
+		align-items: center;
+		gap: 6px;
+		font-size: 13px;
+		min-width: 0;
+		max-width: 100%;
+	}
+	.filter-field > span {
+		flex-shrink: 0;
+		white-space: nowrap;
+	}
 
-.banner-error {
-  background: var(--lung-status-blocked-bg);
-  border: 1px solid var(--lung-status-blocked);
-  color: var(--lung-status-blocked-text);
-  padding: 10px 14px;
-  border-radius: var(--lung-radius);
-  min-width: 0;
-  overflow-wrap: break-word;
-  word-break: normal;
-}
+	.banner-error {
+		background: var(--lung-status-blocked-bg);
+		border: 1px solid var(--lung-status-blocked);
+		color: var(--lung-status-blocked-text);
+		padding: 10px 14px;
+		border-radius: var(--lung-radius);
+		min-width: 0;
+		overflow-wrap: break-word;
+		word-break: normal;
+	}
 
-.table-wrap {
-  width: 100%;
-  overflow-x: auto;
-  min-width: 0;
-}
-table { width: 100%; border-collapse: collapse; font-size: 13px; font-variant-numeric: tabular-nums; }
-th, td {
-  text-align: left;
-  padding: 10px 10px;
-  border-bottom: 1px solid var(--lung-border);
-  vertical-align: top;
-  overflow-wrap: break-word;
-  word-break: normal;
-  min-width: 0;
-}
-th {
-  color: var(--lung-text-muted);
-  font-weight: 600;
-  font-size: 12px;
-  white-space: nowrap;
-}
+	.table-wrap {
+		width: 100%;
+		overflow-x: auto;
+		min-width: 0;
+	}
+	:where(.lung-ui-host table) {
+		width: 100%;
+		border-collapse: collapse;
+		font-size: 13px;
+		font-variant-numeric: tabular-nums;
+	}
+	:where(.lung-ui-host th),
+	:where(.lung-ui-host td) {
+		text-align: left;
+		padding: 10px 10px;
+		border-bottom: 1px solid var(--lung-border);
+		vertical-align: top;
+		overflow-wrap: break-word;
+		word-break: normal;
+		min-width: 0;
+	}
+	:where(.lung-ui-host th) {
+		color: var(--lung-text-muted);
+		font-weight: 600;
+		font-size: 12px;
+		white-space: nowrap;
+	}
 
-.badge {
-  display: inline-block;
-  padding: 2px 8px;
-  border-radius: 999px;
-  font-size: 11px;
-  font-weight: 600;
-  background: var(--lung-surface-muted);
-  border: 1px solid var(--lung-border);
-  color: var(--lung-text-muted);
-  white-space: nowrap;
-}
-.badge.running { color: var(--lung-status-running); border-color: var(--lung-status-running); background: var(--lung-status-running-bg); }
-.badge.queued { color: var(--lung-status-queued); border-color: var(--lung-status-queued); background: var(--lung-status-queued-bg); }
-.badge.blocked { color: var(--lung-status-blocked); border-color: var(--lung-status-blocked); background: var(--lung-status-blocked-bg); }
-.badge.warn { color: var(--lung-status-warn); border-color: var(--lung-status-warn); background: var(--lung-status-warn-bg); }
-.badge.ready { color: var(--lung-status-ok); border-color: var(--lung-status-ok); background: var(--lung-status-ok-bg); }
-/* Selective semantic badge & pill variants */
-.badge.progress { color: var(--lung-semantic-progress); border-color: var(--lung-semantic-progress); background: var(--lung-semantic-progress-bg); }
-.badge.cost { color: var(--lung-semantic-cost); border-color: var(--lung-semantic-cost); background: var(--lung-semantic-cost-bg); }
-.badge.insight { color: var(--lung-semantic-insight); border-color: var(--lung-semantic-insight); background: var(--lung-semantic-insight-bg); }
-.badge.failure { color: var(--lung-semantic-failure); border-color: var(--lung-semantic-failure); background: var(--lung-semantic-failure-bg); }
+	.badge {
+		display: inline-block;
+		padding: 2px 8px;
+		border-radius: 999px;
+		font-size: 11px;
+		font-weight: 600;
+		background: var(--lung-surface-muted);
+		border: 1px solid var(--lung-border);
+		color: var(--lung-text-muted);
+		white-space: nowrap;
+	}
+	.badge.queued {
+		color: var(--lung-status-queued);
+		border-color: var(--lung-status-queued);
+		background: var(--lung-status-queued-bg);
+	}
+	.badge.running {
+		color: var(--lung-status-running);
+		border-color: var(--lung-status-running);
+		background: var(--lung-status-running-bg);
+	}
+	.badge.blocked {
+		color: var(--lung-status-blocked);
+		border-color: var(--lung-status-blocked);
+		background: var(--lung-status-blocked-bg);
+	}
+	.badge.warn {
+		color: var(--lung-status-warn);
+		border-color: var(--lung-status-warn);
+		background: var(--lung-status-warn-bg);
+	}
+	.badge.ready {
+		color: var(--lung-status-ok);
+		border-color: var(--lung-status-ok);
+		background: var(--lung-status-ok-bg);
+	}
+	/* Selective semantic badge & pill variants */
+	.badge.progress {
+		color: var(--lung-semantic-progress);
+		border-color: var(--lung-semantic-progress);
+		background: var(--lung-semantic-progress-bg);
+	}
+	.badge.cost {
+		color: var(--lung-semantic-cost);
+		border-color: var(--lung-semantic-cost);
+		background: var(--lung-semantic-cost-bg);
+	}
+	.badge.insight {
+		color: var(--lung-semantic-insight);
+		border-color: var(--lung-semantic-insight);
+		background: var(--lung-semantic-insight-bg);
+	}
+	.badge.failure {
+		color: var(--lung-semantic-failure);
+		border-color: var(--lung-semantic-failure);
+		background: var(--lung-semantic-failure-bg);
+	}
 
+	.row-between {
+		display: flex;
+		justify-content: space-between;
+		align-items: center;
+		gap: 10px;
+		flex-wrap: wrap;
+		min-width: 0;
+		overflow-wrap: break-word;
+		word-break: normal;
+	}
+	.confirm-row {
+		display: inline-flex;
+		gap: 6px;
+		align-items: center;
+		flex-wrap: wrap;
+		min-width: 0;
+	}
 
-.row-between {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  gap: 10px;
-  flex-wrap: wrap;
-  min-width: 0;
-  overflow-wrap: break-word;
-  word-break: normal;
-}
-.confirm-row {
-  display: inline-flex;
-  gap: 6px;
-  align-items: center;
-  flex-wrap: wrap;
-  min-width: 0;
-}
-
-.pager {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  gap: 12px;
-  padding-top: 4px;
-  flex-wrap: wrap;
-  min-width: 0;
-}
-.pager-actions {
-  display: flex;
-  gap: 8px;
-  min-width: 0;
+	.pager {
+		display: flex;
+		justify-content: space-between;
+		align-items: center;
+		gap: 12px;
+		padding-top: 4px;
+		flex-wrap: wrap;
+		min-width: 0;
+	}
+	.pager-actions {
+		display: flex;
+		gap: 8px;
+		min-width: 0;
+	}
 }
