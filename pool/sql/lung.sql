@@ -1072,3 +1072,178 @@ begin
   update lung.project_stewards set active = false, updated_at = now() where project = p_project and active;
   get diagnostics n = row_count; return n > 0;
 end $$;
+
+
+-- 0017_capacity_pools: unified fixed + elastic capacity model (decision 0084, LungSpec.Capacity)
+
+create table if not exists lung.capacity_pools (
+  pool_id           text primary key,
+  kind              text not null check (kind in ('fixed', 'elastic')),
+  labels            text[] not null default '{}'::text[],
+  min_slots         int not null default 0 check (min_slots >= 0),
+  max_slots         int not null check (max_slots >= 0 and max_slots >= min_slots),
+  enabled           boolean not null default true,
+  draining          boolean not null default false,
+  heartbeat_ttl_s   int not null default 180 check (heartbeat_ttl_s > 0),
+  last_heartbeat_at timestamptz,
+  updated_at        timestamptz not null default now()
+);
+
+-- Seed fixed/elastic pools from any existing host_profiles rows when host_profiles is present.
+do $$
+begin
+  if to_regclass('lung.host_profiles') is not null then
+    insert into lung.capacity_pools (pool_id, kind, labels, min_slots, max_slots, enabled, draining, last_heartbeat_at)
+    select
+      hp.host_id,
+      case when 'cloud' = any(hp.labels) then 'elastic' else 'fixed' end,
+      coalesce(hp.labels, '{}'::text[]),
+      0,
+      greatest(1, coalesce((hp.limits->>'slots')::int, (hp.limits->>'lanes')::int, 1)),
+      true,
+      false,
+      now()
+    from lung.host_profiles hp
+    on conflict (pool_id) do nothing;
+  end if;
+end $$;
+
+-- Single unified capacity projection implementing LungSpec.Capacity.effectiveDispatchBudget:
+--   min(chainRemaining(scope -> ... -> root), fleetAvailable(fixed + elastic pools matching required_labels))
+create or replace function lung.capacity_projection(
+  p_project_id uuid default null,
+  p_q text default 'pool',
+  p_required_labels text[] default '{}'::text[]
+) returns jsonb
+language plpgsql stable security definer set search_path = lung, pgmq, pg_temp as $$
+declare
+  v_scope_id uuid;
+  v_has_q boolean := (p_q is not null and p_q <> '' and to_regclass('pgmq.q_' || p_q) is not null);
+  v_has_hold boolean := (to_regclass('lung.hold') is not null);
+  v_fleet_gross int := 0;
+  v_chain_cap int := null;
+  v_active int := 0;
+  v_effective int := 0;
+  v_pools jsonb := '[]'::jsonb;
+begin
+  -- 1. Resolve target scope for p_project_id (if given and lung.scopes exists)
+  if p_project_id is not null and to_regclass('lung.scopes') is not null then
+    select s.scope_id into v_scope_id
+    from lung.scopes s
+    where s.project_id = p_project_id
+    order by s.created_at asc
+    limit 1;
+  end if;
+
+  -- 2. Compute gross available pool capacity across fixed (heartbeat fresh & not draining) + elastic (enabled)
+  with combined_pools as (
+    select pool_id, kind, labels, min_slots, max_slots, enabled, draining, heartbeat_ttl_s, last_heartbeat_at
+    from lung.capacity_pools
+    union all
+    select
+      hp.host_id as pool_id,
+      case when 'cloud' = any(hp.labels) then 'elastic' else 'fixed' end as kind,
+      coalesce(hp.labels, '{}'::text[]) as labels,
+      0 as min_slots,
+      greatest(1, coalesce((hp.limits->>'slots')::int, (hp.limits->>'lanes')::int, 1)) as max_slots,
+      true as enabled,
+      false as draining,
+      180 as heartbeat_ttl_s,
+      now() as last_heartbeat_at
+    from lung.host_profiles hp
+    where not exists (select 1 from lung.capacity_pools)
+  ),
+  pool_eval as (
+    select
+      cp.pool_id,
+      cp.kind,
+      cp.labels,
+      cp.min_slots,
+      cp.max_slots,
+      cp.enabled,
+      cp.draining,
+      case
+        when cp.kind = 'fixed' then
+          (cp.last_heartbeat_at is not null and cp.last_heartbeat_at >= now() - make_interval(secs => cp.heartbeat_ttl_s))
+        else true
+      end as heartbeat_fresh,
+      case
+        when not cp.enabled then 0
+        when cp.kind = 'fixed' then
+          case
+            when not cp.draining
+             and cp.last_heartbeat_at is not null
+             and cp.last_heartbeat_at >= now() - make_interval(secs => cp.heartbeat_ttl_s)
+            then cp.max_slots
+            else 0
+          end
+        when cp.kind = 'elastic' then cp.max_slots
+        else 0
+      end as gross_slots
+    from combined_pools cp
+    where cp.labels @> coalesce(p_required_labels, '{}'::text[])
+  )
+  select
+    coalesce(sum(gross_slots)::int, 0),
+    coalesce(jsonb_agg(jsonb_build_object(
+      'pool_id', pool_id,
+      'kind', kind,
+      'labels', labels,
+      'max_slots', max_slots,
+      'enabled', enabled,
+      'draining', draining,
+      'heartbeat_fresh', heartbeat_fresh,
+      'gross_slots', gross_slots
+    ) order by kind, pool_id), '[]'::jsonb)
+  into v_fleet_gross, v_pools
+  from pool_eval;
+
+  -- 3. Compute monotonic Scope-DAG cap across [target scope, parent, ..., root]
+  if v_scope_id is not null then
+    with recursive anc(scope_id, depth) as (
+      select v_scope_id, 0
+      union
+      select e.parent_scope_id, a.depth + 1
+      from anc a
+      join lung.scope_edges e on e.child_scope_id = a.scope_id and e.edge_kind = 'contains'
+      where a.depth < 16
+    )
+    select
+      case
+        when bool_or(s.status <> 'active') then 0
+        else min(coalesce(s.slot_cap, v_fleet_gross))::int
+      end
+    into v_chain_cap
+    from anc a
+    join lung.scopes s on s.scope_id = a.scope_id;
+  end if;
+
+  -- 4. Count live active worker slots (excluding steward wakes)
+  if v_has_q and v_has_hold then
+    execute format(
+      'select count(distinct h.msg_id)::int
+         from lung.hold h
+         join pgmq.%I q on q.msg_id = h.msg_id
+        where h.q = $1
+          and q.vt > clock_timestamp()
+          and coalesce(q.message->>''kind'', '''') not in (''outcome_wake'',''timer_wake'',''wake_hint'',''blocked_digest_wake'')
+          and coalesce(q.message->>''to'', '''') not like ''steward:%%''',
+      'q_' || p_q
+    ) into v_active using p_q;
+  end if;
+
+  -- 5. Effective gross slot ceiling = min(chain_cap, fleet_gross) (or fleet_gross if no scope cap exists)
+  v_effective := case
+    when v_chain_cap is null then v_fleet_gross
+    else least(v_chain_cap, v_fleet_gross)
+  end;
+
+  return jsonb_build_object(
+    'free_slots', v_effective,
+    'fleet_gross_slots', v_fleet_gross,
+    'scope_chain_cap', v_chain_cap,
+    'active_slots', v_active,
+    'available_slots', greatest(0, v_effective - v_active),
+    'pools', v_pools
+  );
+end $$;

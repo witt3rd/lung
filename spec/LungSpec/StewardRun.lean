@@ -1239,10 +1239,12 @@ def selectProjectBudgetSql : String :=
   "or exists (select 1 from lung.project_provider_history where project_id = :'project_id'::uuid) " ++
   "or exists (select 1 from lung.goals where project_id = :'project_id'::uuid)"
 
-/-- Parameterised SQL query for fleet `free_slots` across `lung.host_profiles`. -/
+/-- Parameterised SQL query for effective `free_slots` from `lung.capacity_projection` (decision 0084, `LungSpec.Capacity`),
+    combining fixed + elastic pools bounded by the fractal Scope DAG (`lung.scopes.slot_cap`). -/
 def selectFreeSlotsSql : String :=
-  "select json_build_object('free_slots', " ++
-  "coalesce((select sum(greatest(1, coalesce((hp.limits->>'slots')::int, (hp.limits->>'lanes')::int, 1))) from lung.host_profiles hp), 0))::text"
+  "select case when to_regprocedure('lung.capacity_projection(uuid,text,text[])') is not null " ++
+  "then lung.capacity_projection(nullif(:'project_id', '')::uuid, :'q'::text, '{}'::text[])::text " ++
+  "else json_build_object('free_slots', coalesce((select sum(greatest(1, coalesce((hp.limits->>'slots')::int, (hp.limits->>'lanes')::int, 1))) from lung.host_profiles hp), 0))::text end"
 
 /-- Named psql `-v` bindings for `StewardAskPersist.insertAskSql`. -/
 def askPersistVars (a : StewardAskPersist.AskPersistRow) : List (String × String) :=
@@ -1365,7 +1367,7 @@ structure Ports (m : Type → Type) where
   queryCursor : String → String → m (Except QueueCli.Err (Option String))
   querySeenWakes : String → m (Except QueueCli.Err (List String))
   queryProjectBudget : String → m (Except QueueCli.Err (Option String))
-  queryFreeSlots : String → m (Except QueueCli.Err (Option String))
+  queryFreeSlots : String → String → m (Except QueueCli.Err (Option String))
   snapshot : String → m (Except QueueCli.Err (List String))
   outcomes : String → m (Except QueueCli.Err (List String))
   writeProposal : ShadowProposal → m (Except String Unit)
@@ -1871,7 +1873,7 @@ def runWakeJson {m : Type → Type} [Monad m] (p : Ports m) (wakeRaw : String) (
   let freeSlots ← match wi.freeSlots with
     | some n => pure n
     | none =>
-      match ← p.queryFreeSlots wi.poolQueue with
+      match ← p.queryFreeSlots wi.projectId wi.poolQueue with
       | .ok (some line) => pure (decodeFreeSlotsRow line)
       | .ok none => pure 0
       | .error e => do p.errLine e.message; return e.exit
@@ -2387,7 +2389,7 @@ def tracePorts (goalsRes : Except QueueCli.Err (List String) := .ok [])
   queryCursor _ _ := do modify (· ++ [.queryCursor]); pure cursorRes
   querySeenWakes _ := do modify (· ++ [.querySeenWakes]); pure seenRes
   queryProjectBudget _ := do modify (· ++ [.queryProjectBudget]); pure budgetRes
-  queryFreeSlots _ := do modify (· ++ [.queryFreeSlots]); pure freeSlotsRes
+  queryFreeSlots _ _ := do modify (· ++ [.queryFreeSlots]); pure freeSlotsRes
   snapshot _ := do modify (· ++ [.snapshot]); pure snapRes
   outcomes _ := do modify (· ++ [.outcomes]); pure outRes
   writeProposal p := do modify (· ++ [.writeProposal p.actionKind]); pure (.ok ())
