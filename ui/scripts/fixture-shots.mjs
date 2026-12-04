@@ -681,6 +681,55 @@ const FIXTURES = {
       ],
     },
   },
+  holds: {
+    view: "holds.v1",
+    tenant: "fixture",
+    project: null,
+    as_of_ms: 1732752000000,
+    freshness: "live",
+    data: {
+      away: true,
+      fleet_held: true,
+      holds: [
+        {
+          hold_id: "hold-away-001",
+          tenant_id: "fixture",
+          scope_type: "away",
+          target_id: "fixture",
+          active: true,
+          reason: "Away mode enabled from Oversight UI",
+          expires_at_epoch_s: null,
+          created_by: "owner",
+          created_at: "2026-11-28T11:55:00Z",
+          updated_at: "2026-11-28T11:55:00Z",
+        },
+        {
+          hold_id: "hold-fleet-001",
+          tenant_id: "fixture",
+          scope_type: "fleet",
+          target_id: "fixture",
+          active: true,
+          reason: "Fleet hold placed from Oversight UI",
+          expires_at_epoch_s: null,
+          created_by: "owner",
+          created_at: "2026-11-28T11:56:00Z",
+          updated_at: "2026-11-28T11:56:00Z",
+        },
+        {
+          hold_id: "hold-project-lung",
+          tenant_id: "fixture",
+          scope_type: "project",
+          target_id: "lung",
+          active: false,
+          reason: "Released after verification",
+          expires_at_epoch_s: null,
+          created_by: "owner",
+          created_at: "2026-11-28T11:30:00Z",
+          updated_at: "2026-11-28T11:45:00Z",
+        },
+      ],
+    },
+  },
 };
 
 function buildOfflineHarnessHtml() {
@@ -700,6 +749,7 @@ function buildOfflineHarnessHtml() {
   const decisionDrawerCss = extractScopedStyle("src/lib/DecisionDrawer.svelte");
   const kpiDrawerCss = extractScopedStyle("src/lib/KpiDetailDrawer.svelte");
   const decisionsCss = extractScopedStyle("src/lib/DecisionsView.svelte");
+  const submitWorkModalCss = extractScopedStyle("src/lib/SubmitWorkModal.svelte");
 
   return `<!doctype html>
 <html lang="en">
@@ -723,6 +773,7 @@ ${graveyardCss}
 ${decisionDrawerCss}
 ${kpiDrawerCss}
 ${decisionsCss}
+${submitWorkModalCss}
   </style>
 </head>
 <body class="lung-ui-host">
@@ -743,6 +794,10 @@ ${decisionsCss}
 
     let currentView = "today";
     let drawerMode = null;
+    let holdsState = {
+      away: Boolean(FIXTURES.holds.data.away),
+      fleet_held: Boolean(FIXTURES.holds.data.fleet_held),
+    };
 
     function esc(s) {
       return String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
@@ -761,6 +816,8 @@ ${decisionsCss}
             <span class="crumb-sep">→</span>
             <button type="button" class="crumb-btn">lung</button>
             <div class="utility-pills">
+              <button type="button" class="btn-ghost btn-sm \${holdsState.away ? 'away-active' : ''}" aria-pressed="\${holdsState.away}" onclick="window.__toggleAway()">\${holdsState.away ? 'Away: On' : 'Away'}</button>
+              <button type="button" class="btn-ghost btn-sm \${holdsState.fleet_held ? 'hold-active' : ''}" aria-pressed="\${holdsState.fleet_held}" onclick="window.__toggleHold()">\${holdsState.fleet_held ? 'Fleet Held' : 'Hold Fleet'}</button>
               <button type="button" class="btn-ghost btn-sm" onclick="window.__setView('queue')">Queue (2)</button>
               <button type="button" class="btn-ghost btn-sm" onclick="window.__setView('decisions')">Decisions</button>
               <button type="button" class="btn-ghost btn-sm" onclick="window.__setView('graveyard')">Graveyard</button>
@@ -823,7 +880,13 @@ ${decisionsCss}
             </div>
           </section>
           <section class="panel">
-            <div class="panel-head"><h2>OKR Ladder &amp; Smells</h2><span class="badge failure">\${sc.smells.length} structural smells</span></div>
+            <div class="panel-head">
+              <h2>OKR Ladder &amp; Smells</h2>
+              <div class="badge-row">
+                <button type="button" class="btn-sm" onclick="window.__openDrawer('submit-work')">+ Submit Work</button>
+                <span class="badge failure">\${sc.smells.length} structural smells</span>
+              </div>
+            </div>
             <div class="smells-strip"><button type="button" class="smell-chip"><span class="badge failure">unlinked_scope</span><span>Unlinked scope: scope-orphan</span></button></div>
             <div class="okr-node">
               <div class="okr-goal-head"><span class="okr-goal-title">\${esc(g.title)}</span><span class="kpi-progress mono">\${g.items_split.landed} landed / \${g.items_split.remaining} remaining</span><span class="badge cost">$12.34 (24h)</span></div>
@@ -1010,6 +1073,78 @@ ${decisionsCss}
           </div>
         </div>\`;
       }
+      if (drawerMode === "submit-work") {
+        return \`<div class="modal-backdrop" role="dialog" aria-modal="true" aria-label="Submit Work">
+          <form class="modal-card" onsubmit="event.preventDefault()">
+            <div class="panel-head">
+              <div>
+                <h3>Submit Work</h3>
+                <p class="muted">Enqueue a new work item to the pool queue via <code>/v1/commands/submit</code>.</p>
+              </div>
+              <button type="button" class="btn-ghost btn-sm close-btn" onclick="window.__openDrawer(null)" aria-label="Close">Close</button>
+            </div>
+            <div class="section-block">
+              <div class="section-label">1. Target &amp; Intent</div>
+              <label class="field">
+                <span>Project</span>
+                <select class="mono"><option value="lung">lung</option><option value="vbm-work">vbm-work</option></select>
+              </label>
+              <label class="field">
+                <span>Intent</span>
+                <textarea rows="3" placeholder="First line becomes the work-item title; add full task instructions below…">Shared UI (I-14): verify submit-work modal layout</textarea>
+              </label>
+              <label class="field">
+                <span>Done When</span>
+                <input type="text" value="implemented cleanly, zero warnings, Tier 1 green" />
+              </label>
+            </div>
+            <div class="section-block">
+              <div class="row-between">
+                <div class="section-label">2. Scope &amp; Routing</div>
+                <button type="button" class="btn-ghost btn-sm">Hide Routing</button>
+              </div>
+              <label class="field">
+                <span>Files (comma-separated, optional)</span>
+                <input type="text" class="mono" value="ui/scripts/fixture-shots.mjs, scripts/test_ui_fixtures.sh" />
+              </label>
+              <div class="field-row">
+                <label class="field">
+                  <span>Profile (optional)</span>
+                  <input type="text" class="mono" value="everyday" />
+                </label>
+                <label class="field">
+                  <span>Target Steward / Identity (optional)</span>
+                  <input type="text" class="mono" placeholder="e.g. steward-slug" disabled />
+                </label>
+              </div>
+              <div class="field-row">
+                <label class="field">
+                  <span>Keys (comma-separated, optional)</span>
+                  <input type="text" class="mono" value="ui, i14" />
+                </label>
+                <label class="field">
+                  <span>Depends On (comma-separated, optional)</span>
+                  <input type="text" class="mono" placeholder="e.g. item-id-1" />
+                </label>
+              </div>
+              <div class="field-row">
+                <label class="field">
+                  <span>Priority (non-negative integer, optional)</span>
+                  <input type="number" min="0" step="1" class="mono" value="0" />
+                </label>
+                <label class="field">
+                  <span>Thread (optional)</span>
+                  <input type="text" class="mono" placeholder="e.g. thread-ref" />
+                </label>
+              </div>
+            </div>
+            <div class="modal-actions">
+              <button type="button" class="btn-ghost" onclick="window.__openDrawer(null)">Cancel</button>
+              <button type="submit">Submit Work</button>
+            </div>
+          </form>
+        </div>\`;
+      }
       if (drawerMode === "steward") {
         return \`<div class="drawer-backdrop" role="dialog" aria-modal="true" aria-label="Contextual Steward Chat">
           <div class="steward-drawer">
@@ -1036,6 +1171,8 @@ ${decisionsCss}
 
     window.__setView = (v) => { currentView = v; drawerMode = null; render(); };
     window.__openDrawer = (m) => { drawerMode = m; render(); };
+    window.__toggleAway = () => { holdsState.away = !holdsState.away; render(); };
+    window.__toggleHold = () => { holdsState.fleet_held = !holdsState.fleet_held; render(); };
     render();
   </script>
 </body>
@@ -1072,6 +1209,7 @@ function startFixtureServer() {
         "costs.v1": FIXTURES.costs,
         "item.v1": FIXTURES.itemDetail,
         "flight.v1": FIXTURES.flight,
+        "holds.v1": FIXTURES.holds,
         "chat-sessions.v1": { view: "chat-sessions.v1", tenant: "fixture", project: null, as_of_ms: 1732752000000, freshness: "live", data: { sessions: [] } },
       };
       const payload = map[name];
@@ -1197,6 +1335,8 @@ async function runChromiumChecks(baseUrl, outDir) {
       { name: "incident-drawer", fn: "window.__setView && (window.__setView('today'), window.__openDrawer('incident'))" },
       { name: "kpi-cost-drawer", fn: "window.__setView && (window.__setView('today'), window.__openDrawer('kpi-cost'))" },
       { name: "work-unit-drawer", fn: "window.__setView && (window.__setView('today'), window.__openDrawer('work-unit'))" },
+      { name: "holds-away", fn: "window.__setView && window.__setView('today')" },
+      { name: "submit-work-modal", fn: "window.__setView && (window.__setView('today'), window.__openDrawer('submit-work'))" },
     ];
 
     const failures = [];
