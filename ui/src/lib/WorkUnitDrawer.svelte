@@ -18,6 +18,7 @@
     cancellingId = null,
     onClose,
     onCancel,
+    onMutated,
     onSelectIncident,
     onSelectProject,
     onSelectInitiative,
@@ -29,6 +30,7 @@
     cancellingId?: string | null;
     onClose: () => void;
     onCancel?: (id: string) => Promise<void>;
+    onMutated?: () => Promise<void> | void;
     onSelectIncident?: (incidentId: string) => void;
     onSelectProject?: (projectSlug: string) => void;
     onSelectInitiative?: (initiativeSlug: string) => void;
@@ -40,6 +42,11 @@
   let loadError = $state<string | null>(null);
   let confirmCancel = $state(false);
   let tailOpen = $state(false);
+  let mutating = $state(false);
+  let actionError = $state<string | null>(null);
+  let actionNotice = $state<string | null>(null);
+  let steerOpen = $state(false);
+  let steerText = $state("");
 
   const activeItemId = $derived(itemId ?? workUnit?.item_id ?? null);
   const isOpen = $derived(Boolean(activeItemId));
@@ -50,6 +57,11 @@
     loadError = null;
     confirmCancel = false;
     tailOpen = false;
+    mutating = false;
+    actionError = null;
+    actionNotice = null;
+    steerOpen = false;
+    steerText = "";
     if (!id) return;
 
     let cancelled = false;
@@ -83,6 +95,17 @@
     ),
   );
 
+  const canRetryItem = $derived(
+    Boolean(itemDetail && itemDetail.item.status === "blocked"),
+  );
+
+  const canSteerItem = $derived(
+    Boolean(
+      itemDetail &&
+        (itemDetail.item.status === "claimed" || itemDetail.item.status === "running"),
+    ),
+  );
+
   function statusBadgeClass(status: string): string {
     if (status === "landed") return "ready";
     if (status === "claimed" || status === "running" || status === "planning") return "running";
@@ -90,11 +113,55 @@
     return "warn";
   }
 
+  async function refreshDetail(id: string) {
+    const res = await client.itemDetail(id);
+    itemDetail = res.data;
+    await onMutated?.();
+  }
+
   async function handleConfirmCancel() {
     if (!onCancel || !itemDetail) return;
     await onCancel(itemDetail.item.id);
     confirmCancel = false;
     onClose();
+  }
+
+  async function handleRetry() {
+    if (!itemDetail || mutating) return;
+    const id = itemDetail.item.id;
+    mutating = true;
+    actionError = null;
+    actionNotice = null;
+    try {
+      const res = await client.retryItem(id);
+      actionNotice = `Retry queued (${res.retry_id}).`;
+      await refreshDetail(id);
+    } catch (err) {
+      actionError = err instanceof GatewayError ? `${err.code}: ${err.message}` : String(err);
+    } finally {
+      mutating = false;
+    }
+  }
+
+  async function handleSteerSubmit() {
+    if (!itemDetail || mutating) return;
+    const text = steerText.trim();
+    if (!text) return;
+    const id = itemDetail.item.id;
+    mutating = true;
+    actionError = null;
+    actionNotice = null;
+    try {
+      const res = await client.steerItem(id, text);
+      steerText = "";
+      steerOpen = false;
+      actionNotice = `Steer sent (${res.steer_id}).`;
+      await refreshDetail(id);
+    } catch (err) {
+      actionError = err instanceof GatewayError ? `${err.code}: ${err.message}` : String(err);
+    } finally {
+      mutating = false;
+    }
   }
 
   function handleAskSteward() {
@@ -143,6 +210,13 @@
         <p class="muted">Loading work unit…</p>
       {:else if loadError}
         <div class="banner-error" role="alert">{loadError}</div>
+      {/if}
+
+      {#if actionError}
+        <div class="banner-error" role="alert">{actionError}</div>
+      {/if}
+      {#if actionNotice}
+        <div class="banner-ok" role="status">{actionNotice}</div>
       {/if}
 
       {#if itemDetail}
@@ -264,10 +338,71 @@
         </section>
       {/if}
 
+      {#if steerOpen && canSteerItem && itemDetail}
+        <section class="drawer-section">
+          <form
+            class="steer-form"
+            onsubmit={(e) => {
+              e.preventDefault();
+              void handleSteerSubmit();
+            }}
+          >
+            <label for="work-unit-steer-text" class="section-label">Steer running worker</label>
+            <textarea
+              id="work-unit-steer-text"
+              rows="3"
+              placeholder="Instruction for the running worker…"
+              bind:value={steerText}
+              disabled={mutating}
+              required
+            ></textarea>
+            <div class="steer-form-actions">
+              <button type="submit" class="btn-sm" disabled={mutating || !steerText.trim()}>
+                {mutating ? "Sending…" : "Send steer"}
+              </button>
+              <button
+                type="button"
+                class="btn-ghost btn-sm"
+                onclick={() => {
+                  steerOpen = false;
+                  steerText = "";
+                }}
+                disabled={mutating}
+              >
+                Cancel
+              </button>
+            </div>
+          </form>
+        </section>
+      {/if}
+
       <div class="drawer-actions">
         {#if itemDetail}
           <button type="button" class="btn-ghost btn-sm" onclick={() => (tailOpen = !tailOpen)}>
             {tailOpen ? "Hide Live Tail" : "Live Worker Tail"}
+          </button>
+        {/if}
+        {#if canRetryItem && itemDetail}
+          <button
+            type="button"
+            class="btn-sm"
+            onclick={handleRetry}
+            disabled={mutating}
+          >
+            {mutating ? "Retrying…" : "Retry"}
+          </button>
+        {/if}
+        {#if canSteerItem && itemDetail}
+          <button
+            type="button"
+            class="btn-ghost btn-sm"
+            onclick={() => {
+              steerOpen = !steerOpen;
+              actionError = null;
+            }}
+            disabled={mutating}
+          >
+            {steerOpen ? "Hide Steer" : "Steer"}
           </button>
         {/if}
         {#if canCancelItem && itemDetail}
@@ -413,5 +548,35 @@
   }
   .drawer-link:hover {
     color: var(--lung-status-running);
+  }
+  .steer-form {
+    display: grid;
+    gap: 8px;
+  }
+  .steer-form textarea {
+    background: var(--lung-bg);
+    color: var(--lung-text);
+    border: 1px solid var(--lung-border);
+    border-radius: var(--lung-radius-sm);
+    padding: 6px 10px;
+    font-family: inherit;
+    font-size: 13px;
+    resize: vertical;
+    min-width: 0;
+    max-width: 100%;
+  }
+  .steer-form-actions {
+    display: flex;
+    justify-content: flex-end;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+  .banner-ok {
+    background: var(--lung-status-ready-bg);
+    border: 1px solid var(--lung-status-ready);
+    color: var(--lung-status-ready-text);
+    padding: 10px 14px;
+    border-radius: var(--lung-radius);
+    font-size: 13px;
   }
 </style>

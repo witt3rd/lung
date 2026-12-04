@@ -76,6 +76,7 @@
   {cancellingId}
   onClose={onCloseDrawer}
   {onCancel}
+  onMutated={onRefresh}
   {onSelectIncident}
   {onSelectProject}
   {onSelectInitiative}
