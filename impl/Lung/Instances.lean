@@ -3,12 +3,10 @@ import Std.Time
 import Lung.Jnl
 import Lung.InboxPort
 import Lung.Judge
-import LungSpec.AgentProgress
 import LungSpec.Heartbeat
 import LungSpec.HeartbeatProgress
 import LungSpec.Instances
 import LungSpec.InstancesRead
-import LungSpec.JudgeSteps
 import LungSpec.RoleGuard
 import LungSpec.Off
 import LungSpec.Provenance
@@ -58,26 +56,8 @@ def envMs (k : String) (d : Nat) : IO Nat := do pure (LungSpec.RoleGuard.parseNa
 def bounds : IO LungSpec.HeartbeatProgress.Bounds := do pure { deadAfter := ← envMs "LUNG_DEAD_MS" 30000 }
 
 /-- Ask `AgentProgress` for the progress verdict of a running member with open work, failing closed to `.wait`. -/
-def progressVerdict (i : Instance) (live : Bool) (beat : Option Beat) (now : Nat) : IO LungSpec.ProcProgress.Verdict := do
-  match beat with
-  | none => pure .wait
-  | some x =>
-    if !live || !x.openWork then
-      pure .wait
-    else
-      let cfg ← Lung.Judge.config
-      let obs : LungSpec.AgentProgress.Obs := {
-        elapsedMs := now - i.started
-        journalLastMs := some x.progressAt
-        beatMs := some x.time
-        alive := some live
-      }
-      let st := LungSpec.AgentProgress.stateOf obs []
-      let reply ← match cfg.deadline.bind fun b => LungSpec.JudgeSteps.callOf b cfg.model cfg.key st LungSpec.AgentProgress.questions with
-        | none => pure none
-        | some (b', body) => Lung.Judge.send cfg.url cfg.key b' body
-      let js := LungSpec.JudgeSteps.judgmentsOfReply reply LungSpec.AgentProgress.questions
-      pure (LungSpec.HeartbeatProgress.verdictOf LungSpec.Judge.Thresholds.default js)
+def progressVerdict (i : Instance) (live : Bool) (beat : Option Beat) (now : Nat) : IO LungSpec.ProcProgress.Verdict :=
+  progressVerdictM Lung.Judge.config Lung.Judge.send LungSpec.Judge.Thresholds.default i live beat now
 
 /-- The beat a journal's writer last wrote; none when absent or unreadable. -/
 def readBeat (journal : String) : IO (Option Beat) := do

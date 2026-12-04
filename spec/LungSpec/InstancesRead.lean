@@ -1,7 +1,10 @@
 import LeanJson.Compat
+import LungSpec.AgentProgress
 import LungSpec.Instances
 import LungSpec.Heartbeat
 import LungSpec.HeartbeatProgress
+import LungSpec.JudgeRead
+import LungSpec.JudgeSteps
 import LungSpec.Off
 import LungSpec.Provenance
 /-! # Reading the instance index and orchestrating instance operations (glue F1c: `Lung.Instances`)
@@ -18,6 +21,7 @@ Here both the pure projections and the monadic orchestration (`entriesM`, `regis
   - `entriesM`: returns `#[]` when the index directory is absent (`entriesM_missing`), else reads only `indexFiles` and parses via `readEntries` (`entriesM_present`).
   - `registerM`: resolves the journal's directory, reads held entries, picks an id via `pickId` (throwing via `throwErr` when full: `registerM_full`), and writes `indexFile i.id` (`registerM_ok`).
   - `listM`: probes `live` for every entry and sorts via `sortRows` (`listM_nil`, `listM_eq`).
+  - `progressVerdictM`: skips the judge and returns `.wait` when there is no beat, not live, or no open work (`progressVerdictM_no_beat`, `progressVerdictM_not_live`, `progressVerdictM_no_openWork`), and otherwise asks `AgentProgress` via `JudgeSteps.callOf` / `sendJudge` and returns `HeartbeatProgress.verdictOf` (`progressVerdictM_no_deadline`).
   - `lsRowsM`: collects `HeartbeatProgress.View`s (with `verdict` from `judgeVerdict`), runs `HeartbeatProgress.report`, prints every row, and returns the exit code (`lsRowsM_nil`).
   - `retireM`: checks `known` and writes `retiredFile id` iff known (`retireM_unknown`, `retireM_known`).
   - `stopM`: consults `stopPlan`; refuses without sending (`stopM_refuse`) or sends the owner-stamped stop item (`stopM_send`).
@@ -115,6 +119,34 @@ def listM {m : Type → Type} [Monad m]
     let l ← live i.journal
     pure (i, l)
   pure (sortRows pairs.toArray)
+
+/-- Ask `AgentProgress` for the progress verdict of a running member with open work, failing closed to `.wait`. -/
+def progressVerdictM {m : Type → Type} [Monad m]
+    (getConfig : m LungSpec.JudgeRead.Config)
+    (sendJudge : String → String → UInt32 → Option String → m (Option Json))
+    (thresholds : LungSpec.Judge.Thresholds)
+    (i : Instance) (live : Bool) (beat : Option LungSpec.Heartbeat.Beat) (now : Nat) :
+    m LungSpec.ProcProgress.Verdict := do
+  match beat with
+  | none => pure .wait
+  | some x =>
+    if !live || !x.openWork then
+      pure .wait
+    else
+      let cfg ← getConfig
+      let obs : LungSpec.AgentProgress.Obs := {
+        elapsedMs := now - i.started
+        journalLastMs := some x.progressAt
+        beatMs := some x.time
+        alive := some live
+      }
+      let st := LungSpec.AgentProgress.stateOf obs []
+      let reply ← match cfg.deadline.bind fun b =>
+          LungSpec.JudgeSteps.callOf b cfg.model cfg.key st LungSpec.AgentProgress.questions with
+        | none => pure none
+        | some (b', body) => sendJudge cfg.url cfg.key b' body
+      let js := LungSpec.JudgeSteps.judgmentsOfReply reply LungSpec.AgentProgress.questions
+      pure (LungSpec.HeartbeatProgress.verdictOf thresholds js)
 
 /-- Build `ls` rows from `listM`, `readBeat`, `retiredFile`, `wallMs`, `bounds`, and `judgeVerdict`, print each row, and return the exit code. -/
 def lsRowsM {m : Type → Type} [Monad m]
@@ -258,6 +290,85 @@ theorem listM_eq {m : Type → Type} [Monad m] [LawfulMonad m]
       pure (sortRows pairs.toArray)) := by
   simp [listM]
 
+/-- Without a beat, `progressVerdictM` returns `.wait` without reading config or calling the judge. -/
+theorem progressVerdictM_no_beat {m : Type → Type} [Monad m]
+    (getConfig : m LungSpec.JudgeRead.Config)
+    (sendJudge : String → String → UInt32 → Option String → m (Option Json))
+    (thresholds : LungSpec.Judge.Thresholds)
+    (i : Instance) (live : Bool) (now : Nat) :
+    progressVerdictM getConfig sendJudge thresholds i live none now = pure .wait := rfl
+
+/-- When the instance is not live, `progressVerdictM` returns `.wait` without reading config or calling the judge. -/
+theorem progressVerdictM_not_live {m : Type → Type} [Monad m]
+    (getConfig : m LungSpec.JudgeRead.Config)
+    (sendJudge : String → String → UInt32 → Option String → m (Option Json))
+    (thresholds : LungSpec.Judge.Thresholds)
+    (i : Instance) (x : LungSpec.Heartbeat.Beat) (now : Nat) :
+    progressVerdictM getConfig sendJudge thresholds i false (some x) now = pure .wait := rfl
+
+/-- When the beat reports no open work, `progressVerdictM` returns `.wait` without reading config or calling the judge. -/
+theorem progressVerdictM_no_openWork {m : Type → Type} [Monad m]
+    (getConfig : m LungSpec.JudgeRead.Config)
+    (sendJudge : String → String → UInt32 → Option String → m (Option Json))
+    (thresholds : LungSpec.Judge.Thresholds)
+    (i : Instance) (live : Bool) (x : LungSpec.Heartbeat.Beat) (now : Nat)
+    (ho : x.openWork = false) :
+    progressVerdictM getConfig sendJudge thresholds i live (some x) now = pure .wait := by
+  simp [progressVerdictM, ho]
+
+private theorem verdictOf_no_reply (thresholds : LungSpec.Judge.Thresholds) :
+    LungSpec.HeartbeatProgress.verdictOf thresholds
+      (LungSpec.JudgeSteps.judgmentsOfReply none LungSpec.AgentProgress.questions) = .wait := by
+  unfold LungSpec.HeartbeatProgress.verdictOf
+  apply LungSpec.AgentProgress.choose_failed
+  decide +kernel
+
+/-- When `cfg.deadline = none` or `cfg.key = ""`, `progressVerdictM` makes no judge call and fails closed to `.wait`. -/
+theorem progressVerdictM_no_call {m : Type → Type} [Monad m] [LawfulMonad m]
+    (cfg : LungSpec.JudgeRead.Config)
+    (sendJudge : String → String → UInt32 → Option String → m (Option Json))
+    (thresholds : LungSpec.Judge.Thresholds)
+    (i : Instance) (x : LungSpec.Heartbeat.Beat) (now : Nat)
+    (ho : x.openWork = true)
+    (hno : cfg.deadline = none ∨ cfg.key = "") :
+    progressVerdictM (pure cfg) sendJudge thresholds i true (some x) now = pure .wait := by
+  have hcall : (cfg.deadline.bind fun b =>
+      LungSpec.JudgeSteps.callOf b cfg.model cfg.key
+        (LungSpec.AgentProgress.stateOf
+          { elapsedMs := now - i.started, journalLastMs := some x.progressAt, beatMs := some x.time, alive := some true } [])
+        LungSpec.AgentProgress.questions) = none := by
+    rcases hno with hd | hk
+    · simp [hd]
+    · cases hd : cfg.deadline with
+      | none => simp
+      | some b => simp [hk, LungSpec.JudgeSteps.callOf, LungSpec.JudgeSteps.callBound, LungSpec.JudgeRead.requestFor]
+  simp [progressVerdictM, ho, hcall, verdictOf_no_reply]
+
+/-- When `sendJudge` returns `none`, `progressVerdictM` fails closed to `.wait`. -/
+theorem progressVerdictM_send_none {m : Type → Type} [Monad m] [LawfulMonad m]
+    (getConfig : m LungSpec.JudgeRead.Config)
+    (thresholds : LungSpec.Judge.Thresholds)
+    (i : Instance) (live : Bool) (x : LungSpec.Heartbeat.Beat) (now : Nat) :
+    progressVerdictM getConfig (fun _ _ _ _ => pure none) thresholds i live (some x) now =
+      (do
+        if !live || !x.openWork then pure .wait
+        else
+          let _ ← getConfig
+          pure .wait) := by
+  by_cases hl : live = true
+  · by_cases ho : x.openWork = true
+    · simp only [progressVerdictM, hl, ho, Bool.not_true, Bool.false_or, Bool.false_eq_true, ↓reduceIte]
+      congr 1
+      ext cfg
+      cases hcall : (cfg.deadline.bind fun b =>
+          LungSpec.JudgeSteps.callOf b cfg.model cfg.key
+            (LungSpec.AgentProgress.stateOf
+              { elapsedMs := now - i.started, journalLastMs := some x.progressAt, beatMs := some x.time, alive := some true } [])
+            LungSpec.AgentProgress.questions) <;>
+        simp [verdictOf_no_reply]
+    · simp [progressVerdictM, hl, ho]
+  · simp [progressVerdictM, hl]
+
 /-- `lsRowsM` on an empty index prints nothing and returns exit code `0`. -/
 theorem lsRowsM_nil {m : Type → Type} [Monad m] [LawfulMonad m]
     (wallMs : m Nat) (readBeat : String → m (Option LungSpec.Heartbeat.Beat))
@@ -334,6 +445,18 @@ example :
 example :
     (let i : Instance := { id := "solo-0", role := "solo", journal := "/j", inbox := "/j.inbox", started := 1 }
      retireM (m := Id) (fun _ => #[(i, false)]) (fun _ _ => ()) "." "solo-0") = true := rfl
+
+example :
+    (let i : Instance := { id := "solo-0", role := "solo", journal := "/j", inbox := "/j.inbox", started := 1 }
+     progressVerdictM (m := Id) (pure ⟨"m", "u", "", 100⟩) (fun _ _ _ _ => none) LungSpec.Judge.Thresholds.default i true none 10) = .wait := rfl
+
+example :
+    (let i : Instance := { id := "solo-0", role := "solo", journal := "/j", inbox := "/j.inbox", started := 1 }
+     let b := LungSpec.Heartbeat.mkBeat 1 50 1 1 50 false "h"
+     progressVerdictM (m := Id) (pure ⟨"m", "u", "", 100⟩) (fun _ _ _ _ => none) LungSpec.Judge.Thresholds.default i true (some b) 100) = .wait :=
+  progressVerdictM_no_call (m := Id) ⟨"m", "u", "", 100⟩ (fun _ _ _ _ => none) LungSpec.Judge.Thresholds.default
+    { id := "solo-0", role := "solo", journal := "/j", inbox := "/j.inbox", started := 1 }
+    (LungSpec.Heartbeat.mkBeat 1 50 1 1 50 false "h") 100 rfl (Or.inr rfl)
 
 example :
     stopAllM (m := Id) (fun _ _ => #[]) (fun s => System.FilePath.mk s) (fun _ => false)
