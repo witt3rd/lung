@@ -175,4 +175,125 @@ theorem contUnreadable_exit (f : String) : (contUnreadable f).exit = 2 := rfl
 
 example : (closeUnreadable "f").err = ["[close] the outcome file f cannot be read (nothing was written)"] := rfl
 
+/-! ## `chat-events`: reasoning-dir hydration and orchestration -/
+
+/-- Sidecar directory path for out-of-line reasoning bodies (`<journal>.reasoning`, decision 0021). -/
+def reasoningDirPath (path : String) : String := path ++ ".reasoning"
+
+/-- Trim a single trailing newline from a sidecar reasoning file's contents. -/
+def trimTrailingNewline (txt : String) : String :=
+  if txt.endsWith "\n" then (txt.dropEnd 1).toString else txt
+
+/-- Error message when `chat-events` is given an absent journal path. -/
+def chatEventsMissingMsg (path : String) : String := s!"chat-events: no journal at {path}"
+
+/-- Pure hydration of `(fileName, rawText?)` pairs from `<journal>.reasoning` into `(fileName, trimmedText)` pairs,
+skipping unreadable entries (`none`). -/
+def hydrateReasoningEntries (entries : List (String × Option String)) : List (String × String) :=
+  entries.foldl (fun out (name, txt?) =>
+    match txt? with
+    | some txt => (name, trimTrailingNewline txt) :: out
+    | none => out) []
+
+/-- Monadic hydration of `<journal>.reasoning`: if `dirExists` is false, returns `[]`; otherwise lists directory entries
+(`readDir`, returning `[]` on failure) and reads each entry's contents (`readFile`), trimming a trailing newline. -/
+def hydrateReasoningM {m : Type → Type} [Monad m]
+    (dirExists : String → m Bool)
+    (readDir : String → m (List (String × String)))
+    (readFile : String → m (Option String))
+    (path : String) : m (List (String × String)) := do
+  let rdir := reasoningDirPath path
+  if !(← dirExists rdir) then
+    pure []
+  else
+    let entries ← readDir rdir
+    entries.foldlM (fun out (fileName, fullPath) => do
+      match ← readFile fullPath with
+      | some txt => pure ((fileName, trimTrailingNewline txt) :: out)
+      | none => pure out) []
+
+/-- Monadic orchestration of `chat-events JOURNAL [--after N]`:
+checks that `path` exists (failing via `failMissing` with `chatEventsMissingMsg path` if not), reads `ChatTrace.priceVars`
+from `getEnv`, hydrates `<journal>.reasoning` via `hydrateReasoningM`, and passes the resulting `rtexts` to `runJournal`. -/
+def chatEventsM {m : Type → Type} [Monad m] {α : Type}
+    (pathExists : String → m Bool)
+    (failMissing : String → m α)
+    (getEnv : String → m (Option String))
+    (readDir : String → m (List (String × String)))
+    (readFile : String → m (Option String))
+    (runJournal : (List Entry → CliPlan.Output) → m α)
+    (path : String) (after : Nat) : m α := do
+  if !(← pathExists path) then
+    failMissing (chatEventsMissingMsg path)
+  else
+    let env ← ChatTrace.priceVars.mapM fun k => do pure (k, ← getEnv k)
+    let rtexts ← hydrateReasoningM pathExists readDir readFile path
+    runJournal (fun rs => ChatTrace.output env after rs rtexts)
+
+theorem reasoningDirPath_eq (path : String) :
+    reasoningDirPath path = path ++ ".reasoning" := rfl
+
+theorem trimTrailingNewline_none (s : String) (h : s.endsWith "\n" = false) :
+    trimTrailingNewline s = s := by
+  simp [trimTrailingNewline, h]
+
+theorem hydrateReasoningEntries_nil : hydrateReasoningEntries [] = [] := rfl
+
+theorem hydrateReasoningEntries_none (name : String) (rest : List (String × Option String)) :
+    hydrateReasoningEntries ((name, none) :: rest) = hydrateReasoningEntries rest := rfl
+
+theorem hydrateReasoningM_no_dir {m : Type → Type} [Monad m] [LawfulMonad m]
+    (readDir : String → m (List (String × String)))
+    (readFile : String → m (Option String))
+    (path : String) :
+    hydrateReasoningM (fun _ => pure false) readDir readFile path = pure [] := by
+  simp [hydrateReasoningM]
+
+theorem hydrateReasoningM_empty_dir {m : Type → Type} [Monad m] [LawfulMonad m]
+    (readFile : String → m (Option String))
+    (path : String) :
+    hydrateReasoningM (fun _ => pure true) (fun _ => pure []) readFile path = pure [] := by
+  simp [hydrateReasoningM]
+
+theorem hydrateReasoningM_read_all {m : Type → Type} [Monad m] [LawfulMonad m]
+    (entries : List (String × String))
+    (readFile : String → m (Option String))
+    (path : String) :
+    hydrateReasoningM (fun _ => pure true) (fun _ => pure entries) readFile path =
+      entries.foldlM (fun out (fileName, fullPath) => do
+        match ← readFile fullPath with
+        | some txt => pure ((fileName, trimTrailingNewline txt) :: out)
+        | none => pure out) [] := by
+  simp [hydrateReasoningM]
+
+theorem chatEventsM_missing {m : Type → Type} [Monad m] [LawfulMonad m] {α : Type}
+    (failMissing : String → m α)
+    (getEnv : String → m (Option String))
+    (readDir : String → m (List (String × String)))
+    (readFile : String → m (Option String))
+    (runJournal : (List Entry → CliPlan.Output) → m α)
+    (path : String) (after : Nat) :
+    chatEventsM (fun _ => pure false) failMissing getEnv readDir readFile runJournal path after =
+      failMissing (chatEventsMissingMsg path) := by
+  simp [chatEventsM]
+
+theorem chatEventsM_present {m : Type → Type} [Monad m] [LawfulMonad m] {α : Type}
+    (failMissing : String → m α)
+    (getEnv : String → m (Option String))
+    (readDir : String → m (List (String × String)))
+    (readFile : String → m (Option String))
+    (runJournal : (List Entry → CliPlan.Output) → m α)
+    (path : String) (after : Nat) :
+    chatEventsM (fun _ => pure true) failMissing getEnv readDir readFile runJournal path after =
+      (do
+        let env ← ChatTrace.priceVars.mapM fun k => do pure (k, ← getEnv k)
+        let rtexts ← hydrateReasoningM (fun _ => pure true) readDir readFile path
+        runJournal (fun rs => ChatTrace.output env after rs rtexts)) := by
+  simp [chatEventsM]
+
+example : reasoningDirPath "j" = "j.reasoning" := rfl
+example : chatEventsMissingMsg "j" = "chat-events: no journal at j" := rfl
+example : trimTrailingNewline "hello" = "hello" := by native_decide
+example : hydrateReasoningEntries [("a", some "hi\n"), ("b", none)] = [("a", "hi")] := by native_decide
+
 end LungSpec.CoreMainRead

@@ -293,25 +293,17 @@ records (a trailing partial line, a write in flight, is dropped, never an error)
 the events of the records read are a PREFIX of the events of any later reading, and `resume` says a reader that has seen `n` events and reads again with `--after n` gets exactly the new ones.
 The events are priced with the operator's route prices (`LUNG_PRICE_IN`, `LUNG_PRICE_CACHED`, `LUNG_PRICE_OUT`, as `SpendRun` reads them; accounted, not limited: the chat runs without the fuse): `spentPico` is the call's cost in exact picodollars, `null` with no prices.
 The harness's reminder is a `notice`, not a `user` event. The contract is the spec's (`ChatTrace`); its gaps (thinking text, tool-result pointers, refused calls' results) are listed there and arrive here as `null`/absent. -/
-def chatEventsJournal (path : String) (after : Nat) (requireSig : Bool := true) : IO UInt32 := do
-  -- an absent journal is unreadable, not an empty one (the library's reader gives none): refused, nothing printed, exit 1
-  unless ← System.FilePath.pathExists path do throw (IO.userError s!"chat-events: no journal at {path}")
-  -- the route's prices, the operator's: read here as typed data and priced by the spec (`ChatTrace.output`: a malformed one is a refusal, exit 1, nothing on standard output)
-  let env ← LungSpec.ChatTrace.priceVars.mapM fun k => do pure (k, ← IO.getEnv k)
-  -- hydrate redacted out-of-line reasoning files from `<journal>.reasoning/<sha256>` (decision 0021) when present
-  let rdir : System.FilePath := path ++ ".reasoning"
-  let rtexts ← if !(← rdir.pathExists) then pure [] else do
-    let entries ← try rdir.readDir catch _ => pure #[]
-    let mut out : List (String × String) := []
-    for e in entries do
-      match ← readWhole e.path.toString with
-      | some txt =>
-        let trimmed := if txt.endsWith "
-" then (txt.dropEnd 1).toString else txt
-        out := (e.fileName, trimmed) :: out
-      | none => pure ()
-    pure out
-  readJournal path (fun rs => LungSpec.ChatTrace.output env after rs rtexts) requireSig
+def chatEventsJournal (path : String) (after : Nat) (requireSig : Bool := true) : IO UInt32 :=
+  LungSpec.CoreMainRead.chatEventsM
+    (fun p => System.FilePath.pathExists p)
+    (fun msg => throw (IO.userError msg))
+    (fun k => (IO.getEnv k : IO (Option String)))
+    (fun d => do
+      let entries ← try System.FilePath.readDir d catch _ => pure #[]
+      pure (entries.toList.map fun e => (e.fileName, e.path.toString)))
+    readWhole
+    (fun f => readJournal path f requireSig)
+    path after
 
 /-- `watch`: a read-only view of a journal (no lock, never written), by instance id or path. -/
 def watch (arg : String) (from_ : Nat) (requireSig : Bool := true) : IO UInt32 := do
