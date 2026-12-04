@@ -86,7 +86,7 @@ else
   adm < "$HERE/sql/steward_shadow.sql" >/dev/null || { echo "FAIL steward_shadow apply 2 (idempotence)"; exit 1; }
   adm < "$HERE/sql/decisions.sql" >/dev/null || { echo "FAIL decisions apply 1"; exit 1; }
   adm < "$HERE/sql/decisions.sql" >/dev/null || { echo "FAIL decisions apply 2 (idempotence)"; exit 1; }
-  for mf in "$HERE"/migrations/000[2-9]_*.json "$HERE"/migrations/001[0-3]_*.json; do
+  for mf in "$HERE"/migrations/000[2-9]_*.json "$HERE"/migrations/001[0-3]_*.json "$HERE"/migrations/0024_incidents_0078.json; do
     [ -e "$mf" ] || continue
     mname=$(basename "$mf" .json)
     python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["operations"][0]["sql"]["up"])' "$mf" | adm >/dev/null || { echo "FAIL $mname apply 1"; exit 1; }
@@ -107,11 +107,11 @@ must_fail() {
   fi
 }
 
-# Read-back verification: 35 state tables in lung schema (18 base + 17 from migrations 0005..0013)
-chk "read-back: 35 tables in lung schema" "$(adm -c "select count(*) from information_schema.tables where table_schema='lung' and table_name in ('goals','initiatives','items','item_deps','asks','ask_answers','steward_cursors','project_providers','project_model_routes','project_provider_history','steward_shadow_proposals','steward_reports','decisions','decision_links','host_profiles','incidents','incident_occurrences','item_lineage','projects','scopes','scope_edges','objective_links','work_deliverables','key_results','limits','allowances','allowance_ledger','agent_profiles','identities','scope_assignments','runs','holds','publish_cursors','scoreboard_floors','scoreboard_resets')")" "35"
+# Read-back verification: 36 state tables in lung schema (18 base + 17 from migrations 0005..0013 + incident_events from 0024)
+chk "read-back: 36 tables in lung schema" "$(adm -c "select count(*) from information_schema.tables where table_schema='lung' and table_name in ('goals','initiatives','items','item_deps','asks','ask_answers','steward_cursors','project_providers','project_model_routes','project_provider_history','steward_shadow_proposals','steward_reports','decisions','decision_links','host_profiles','incidents','incident_occurrences','incident_events','item_lineage','projects','scopes','scope_edges','objective_links','work_deliverables','key_results','limits','allowances','allowance_ledger','agent_profiles','identities','scope_assignments','runs','holds','publish_cursors','scoreboard_floors','scoreboard_resets')")" "36"
 chk "read-back: lung.plan_migrations deleted" "$(adm -c "select count(*) from information_schema.tables where table_schema='lung' and table_name='plan_migrations'")" "0"
 if [ "$USE_PGROLL" = 1 ]; then
-  chk "read-back: pgroll.migrations recorded 0001..0013" "$(adm -c "select count(*) from pgroll.migrations where name in ('0001_plan_init','0002_host_profiles','0003_outcome_indexes','0004_incidents_lineage','0005_projects','0006_fractal_scopes','0007_steward_reports_narrative','0008_key_results','0009_scope_rollup_contains','0010_work_deliverables_unique_sha','0011_limits_allowances','0012_identities_profiles','0013_runs_holds_scoreboard') and done=true")" "13"
+  chk "read-back: pgroll.migrations recorded 0001..0013 + 0024" "$(adm -c "select count(*) from pgroll.migrations where name in ('0001_plan_init','0002_host_profiles','0003_outcome_indexes','0004_incidents_lineage','0005_projects','0006_fractal_scopes','0007_steward_reports_narrative','0008_key_results','0009_scope_rollup_contains','0010_work_deliverables_unique_sha','0011_limits_allowances','0012_identities_profiles','0013_runs_holds_scoreboard','0024_incidents_0078') and done=true")" "14"
   chk "read-back: versioned schema access via search_path" "$(adm -c "select set_config('search_path', '$SCHEMA_VER, public', true); select count(*) from goals")" "0"
 else
   chk "read-back: search_path set_config succeeds for lung" "$(adm -c "select set_config('search_path', 'lung, public', true); select count(*) from goals" | tail -n1)" "0"
@@ -303,23 +303,29 @@ must_fail "N66 host_profiles: invalid telemetry_sink (empty url) refused" 'inser
 must_fail "N67 host_profiles: invalid judge (non-positive timeout_ms) refused" 'insert into lung.host_profiles (host_id, judge) values ('worker-02', '{"model":"m","url":"http://127.0.0.1:8080/api","timeout_ms":0}'::jsonb)'
 must_fail "N68 host_profiles: raw secret key in judge refused" 'insert into lung.host_profiles (host_id, judge) values ('worker-02', '{"model":"m","url":"http://127.0.0.1:8080/api","timeout_ms":1000,"api_key":"raw"}'::jsonb)'
 
-# incidents, incident_occurrences, item_lineage: seed valid rows + negative tests
+# incidents (0078 8-state), incident_occurrences, incident_events, item_lineage: seed valid rows + negative tests
 INC1='00000000-0000-7000-8000-000000003001'
 INC2='00000000-0000-7000-8000-000000003002'
+INC3='00000000-0000-7000-8000-000000003003'
+IE1='00000000-0000-7000-8000-000000004001'
 adm -c "
-  insert into lung.incidents (incident_id, pattern_key, title, status, fix_item_id)
-  values ('$INC1', 'pat:fuse:alpha', 'Repeated fuse in alpha', 'fix_queued', '$IT2');
-  insert into lung.incidents (incident_id, pattern_key, title, status, fix_item_id, resolved_by_commit, resolved_at)
-  values ('$INC2', 'pat:stale:beta', 'Resolved pattern', 'resolved', '$IT1', 'abc1234', now());
-  insert into lung.incident_occurrences (incident_id, q, msg_id, item_id)
-  values ('$INC1', 'pool', 101, '$IT1');
+  insert into lung.incidents (incident_id, pattern_key, title, status, fix_item_id, project, signature_hash, signature, incident_kind, occurrence_count, first_commit, last_commit, fix_item_ids)
+  values ('$INC1', 'pat:fuse:alpha', 'Repeated fuse in alpha', 'fixProposed', '$IT2', 'proj-a', 'sig:fuse:alpha', jsonb_build_object('incidentKind','failure','blockKind','fuse'), 'failure', 2, 'sha1', 'sha2', array['$IT2']);
+  insert into lung.incidents (incident_id, pattern_key, title, status, fix_item_id, resolved_by_commit, resolved_at, project, signature_hash, incident_kind)
+  values ('$INC2', 'pat:stale:beta', 'Resolved pattern', 'resolved', '$IT1', 'abc1234', now(), 'proj-a', 'sig:stale:beta', 'failure');
+  insert into lung.incidents (incident_id, pattern_key, title, status, project, signature_hash, incident_kind, decision_ask_id)
+  values ('$INC3', 'pat:meta:gamma', 'Meta escalation', 'escalated', 'proj-a', 'sig:meta:gamma', 'meta', '$A1');
+  insert into lung.incident_occurrences (incident_id, q, msg_id, item_id, run_id, event_seq_start, event_seq_end, commit_sha, image_digest)
+  values ('$INC1', 'pool', 101, '$IT1', 'run-101', 1, 5, 'sha1', 'img-1');
+  insert into lung.incident_events (event_id, incident_id, event_kind, from_state, to_state, commit_sha, image_digest, payload)
+  values ('$IE1', '$INC1', 'fixProposed', 'investigating', 'fixProposed', 'sha2', 'img-1', jsonb_build_object('fix_item_id','$IT2'));
   insert into lung.item_lineage (item_id, supersedes_item_id, remediation_note, resolved_by_item_id, resolved_by_commit)
   values ('$IT2', '$IT1', 'Retried with narrower scope', '$IT3', 'def5678');
 " >/dev/null || { echo "FAIL seed incidents_lineage"; exit 1; }
-chk "incidents_lineage valid rows inserted" "1" "1"
+chk "incidents_lineage (0078 8-state + incident_events) valid rows inserted" "1" "1"
 
-# Negative tests for incidents, incident_occurrences, item_lineage:
-must_fail "N69 incidents: invalid status refused" "insert into lung.incidents (incident_id, pattern_key, title, status) values (gen_random_uuid(), 'pat:bad', 'Bad', 'closed')"
+# Negative tests for incidents (0078), incident_occurrences, incident_events, item_lineage:
+must_fail "N69 incidents: invalid status refused" "insert into lung.incidents (incident_id, pattern_key, title, status) values (gen_random_uuid(), 'pat:bad', 'Bad', 'fix_queued')"
 must_fail "N70 incidents: empty pattern_key refused" "insert into lung.incidents (incident_id, pattern_key, title) values (gen_random_uuid(), '', 'Empty pat')"
 must_fail "N71 incidents: empty title refused" "insert into lung.incidents (incident_id, pattern_key, title) values (gen_random_uuid(), 'pat:notitle', '')"
 must_fail "N72 incidents: resolved without resolved_at refused" "insert into lung.incidents (incident_id, pattern_key, title, status) values (gen_random_uuid(), 'pat:noresat', 'No resolved_at', 'resolved')"
@@ -333,6 +339,15 @@ must_fail "N79 item_lineage: empty lineage link refused" "insert into lung.item_
 must_fail "N80 item_lineage: unknown item_id FK refused" "insert into lung.item_lineage (item_id, supersedes_item_id) values (gen_random_uuid(), '$IT1')"
 must_fail "N81 item_lineage: unknown supersedes_item_id FK refused" "insert into lung.item_lineage (item_id, supersedes_item_id) values ('$IT1', gen_random_uuid())"
 must_fail "N82 item_lineage: duplicate (item_id, supersedes_item_id) refused" "insert into lung.item_lineage (item_id, supersedes_item_id) values ('$IT2', '$IT1')"
+must_fail "N83 incidents: invalid incident_kind refused" "insert into lung.incidents (incident_id, pattern_key, title, incident_kind) values (gen_random_uuid(), 'pat:badkind', 'Bad kind', 'unknown')"
+must_fail "N84 incidents: meta incident not escalated refused" "insert into lung.incidents (incident_id, pattern_key, title, status, incident_kind) values (gen_random_uuid(), 'pat:metaopen', 'Meta open', 'investigating', 'meta')"
+must_fail "N85 incidents: duplicate active (project, signature_hash) refused" "insert into lung.incidents (incident_id, pattern_key, title, status, project, signature_hash) values (gen_random_uuid(), 'pat:dupsig', 'Dup sig', 'open', 'proj-a', 'sig:fuse:alpha')"
+must_fail "N86 incidents: non-object signature jsonb refused" "insert into lung.incidents (incident_id, pattern_key, title, signature) values (gen_random_uuid(), 'pat:badsig', 'Bad sig', '[]'::jsonb)"
+must_fail "N87 incident_events: invalid event_kind refused" "insert into lung.incident_events (incident_id, event_kind, to_state) values ('$INC1', 'bogus', 'open')"
+must_fail "N88 incident_events: invalid to_state refused" "insert into lung.incident_events (incident_id, event_kind, to_state) values ('$INC1', 'opened', 'fix_queued')"
+must_fail "N89 incident_events: unknown incident_id FK refused" "insert into lung.incident_events (incident_id, event_kind, to_state) values (gen_random_uuid(), 'opened', 'open')"
+must_fail "N90 incident_events: UPDATE refused (append-only)" "update lung.incident_events set to_state = 'resolved' where event_id = '$IE1'"
+must_fail "N91 incident_events: DELETE refused (append-only)" "delete from lung.incident_events where event_id = '$IE1'"
 
 AU=$AU_SAVED
 echo "plan-conformance: $ok passed, $bad failed"
