@@ -2,9 +2,13 @@ import LeanJson.Compat
 import Std.Time
 import Lung.Jnl
 import Lung.InboxPort
+import Lung.Judge
+import LungSpec.AgentProgress
 import LungSpec.Heartbeat
+import LungSpec.HeartbeatProgress
 import LungSpec.Instances
 import LungSpec.InstancesRead
+import LungSpec.JudgeSteps
 import LungSpec.RoleGuard
 import LungSpec.Off
 import LungSpec.Provenance
@@ -43,15 +47,37 @@ def register (dir : System.FilePath) (role journal inbox : String) : IO Instance
 def list (dir : System.FilePath) (live : String → IO Bool := Jnl.writerLive) : IO (Array (Instance × Bool)) :=
   listM entries live dir
 
-/-! ## The heartbeat (decision 0010; the decisions are `LungSpec.Heartbeat`, this is only I/O)
+/-! ## The heartbeat (decision 0010; the decisions are `LungSpec.Heartbeat` and `LungSpec.HeartbeatProgress`, this is only I/O)
 
 A sidecar thread rewrites `<journal>.beat` every period, so a long model call in the agent loop cannot silence it. `ls` reads the beat and the lock,
-and the spec's `state` decides; a member with no readable beat is unknown, which alarms like dead. -/
+and `LungSpec.HeartbeatProgress.state` decides using `deadAfter` for liveness and `AgentProgress`'s typed progress verdict for `.stalled`. -/
 open LungSpec.Heartbeat
 
 def wallMs : IO Nat := do pure (← Std.Time.Timestamp.now).toMillisecondsSinceUnixEpoch.val.toNat
 def envMs (k : String) (d : Nat) : IO Nat := do pure (LungSpec.RoleGuard.parseNat (← IO.getEnv k) d)
-def bounds : IO Bounds := do pure { deadAfter := ← envMs "LUNG_DEAD_MS" 30000, stallAfter := ← envMs "LUNG_STALL_MS" 600000 }
+def bounds : IO LungSpec.HeartbeatProgress.Bounds := do pure { deadAfter := ← envMs "LUNG_DEAD_MS" 30000 }
+
+/-- Ask `AgentProgress` for the progress verdict of a running member with open work, failing closed to `.wait`. -/
+def progressVerdict (i : Instance) (live : Bool) (beat : Option Beat) (now : Nat) : IO LungSpec.ProcProgress.Verdict := do
+  match beat with
+  | none => pure .wait
+  | some x =>
+    if !live || !x.openWork then
+      pure .wait
+    else
+      let cfg ← Lung.Judge.config
+      let obs : LungSpec.AgentProgress.Obs := {
+        elapsedMs := now - i.started
+        journalLastMs := some x.progressAt
+        beatMs := some x.time
+        alive := some live
+      }
+      let st := LungSpec.AgentProgress.stateOf obs []
+      let reply ← match cfg.deadline.bind fun b => LungSpec.JudgeSteps.callOf b cfg.model cfg.key st LungSpec.AgentProgress.questions with
+        | none => pure none
+        | some (b', body) => Lung.Judge.send cfg.url cfg.key b' body
+      let js := LungSpec.JudgeSteps.judgmentsOfReply reply LungSpec.AgentProgress.questions
+      pure (LungSpec.HeartbeatProgress.verdictOf LungSpec.Judge.Thresholds.default js)
 
 /-- The beat a journal's writer last wrote; none when absent or unreadable. -/
 def readBeat (journal : String) : IO (Option Beat) := do
@@ -85,7 +111,7 @@ def startBeat (jr : Jnl.Journal) (journal : String) : IO (IO Unit) := do
 
 /-- `ls`: one row per member, the spec's state for each, exit 1 if any alarms (dead, stalled or unknown, and not retired). -/
 def lsRows (dir : System.FilePath) : IO UInt32 :=
-  lsRowsM wallMs (fun d => list d) readBeat (fun p => p.pathExists) bounds IO.println dir
+  lsRowsM wallMs (fun d => list d) readBeat (fun p => p.pathExists) bounds progressVerdict IO.println dir
 
 /-- The owner retires a member: the only way a member with no clean end stops alarming. -/
 def retire (dir : System.FilePath) (id : String) : IO Bool :=

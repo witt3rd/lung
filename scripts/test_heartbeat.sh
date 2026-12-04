@@ -13,7 +13,7 @@ A=${BIN:-.lake/build/bin/lung-agent}
 T=$(mktemp -d); trap 'kill $srv ${ag:-} 2>/dev/null || true; rm -rf "$T"' EXIT
 MOCK_LOG="$T/mock.log" mock_serve '{"delay_ms":4000,"replies":[{"tool_calls":[{"name":"python","arguments":{"code":"print(1)"}}]},"done"]}' 2>/dev/null
 export LUNG_BASE_URL="http://127.0.0.1:$port/v1" LUNG_MODEL=mock LUNG_API_KEY=x LUNG_CALLS_PER_HOUR=1000 LUNG_WORKDIR="$T" LUNG_PY_STATE="$T/state"
-export LUNG_BEAT_MS=200 LUNG_DEAD_MS=1500 LUNG_STALL_MS=60000        # the bounds, scaled down for the test (defaults: 10 s / 30 s / 600 s)
+export LUNG_BEAT_MS=200 LUNG_DEAD_MS=1500                             # the bounds, scaled down for the test (defaults: 10 s / 30 s)
 fail() { echo "tier1: heartbeat: $1" >&2; cat "$T/out" "$T/ls" 2>/dev/null >&2; exit 1; }
 # No verdict here depends on the wall clock: "fresh" is judged with a dead bound far beyond any load (LUNG_DEAD_MS=$BIG on the observer), and "too old" by
 # ageing the frozen beat of a killed/stopped process an hour into the past. The processes, the lock and SIGKILL/SIGSTOP stay real; only the beat's age is set.
@@ -66,12 +66,20 @@ grep -qE $'\trunning\t' "$T/ls" || { kill -CONT $ag; fail "C: expected the lock 
 kill -CONT $ag; kill -9 $ag; wait $ag 2>/dev/null || true; ag=
 echo "heartbeat: a wedged agent (lock held, no beat) dead by its stale beat though the lock is held"
 
-# D. stalled: a fresh beat with open work and no journal progress for the stall bound
+# D. stalled: a fresh beat with open work and an AgentProgress `.stuck` verdict (confidently low probability);
+# unavailable or unsettled judge fails closed to `.wait` (alive, exit 0).
 newhome D
-LUNG_STALL_MS=1000 $A "Compute." > "$T/out" 2>&1 & ag=$!
-for _ in $(seq 1 50); do LUNG_STALL_MS=1000 LUNG_DEAD_MS=$BIG $A ls 2>&1 | grep -E $'\talive\t' >/dev/null && break; sleep 0.1; done
-rc=0; for _ in $(seq 1 200); do set +e; LUNG_DEAD_MS=$BIG LUNG_STALL_MS=1000 $A ls > "$T/ls" 2>&1; rc=$?; set -e; grep -qE $'\tstalled\t' "$T/ls" && break; sleep 0.1; done     # wait for the condition; judge the very output that showed it
-[ $rc -ne 0 ] && grep -qE $'\tstalled\t' "$T/ls" && ran_case || fail "D: an agent with no progress for the stall bound must be reported stalled (non-zero exit)"
+$A "Compute." > "$T/out" 2>&1 & ag=$!
+for _ in $(seq 1 50); do LUNG_DEAD_MS=$BIG $A ls > "$T/ls" 2>&1 && grep -qE $'\talive\t' "$T/ls" && break; sleep 0.1; done
+grep -qE $'\talive\t' "$T/ls" && ran_case || fail "D: without a judge, a running agent must fail closed to alive"
+dpf=$(mktemp "$T/dpf.XXXXXX")
+python3 scripts/mock-decisions.py 0 '{"answers":[{"attempt_progress":0.05}],"replies":[{}]}' > "$dpf" & dsrv=$!
+for _ in $(seq 200); do grep -q '^PORT ' "$dpf" && break; sleep 0.05; done
+dport=$(sed -n 's/^PORT //p' "$dpf"); rm -f "$dpf"
+[ -n "$dport" ] || fail "D: decisions mock printed no port"
+set +e; LUNG_DEAD_MS=$BIG LUNG_JUDGE_URL="http://127.0.0.1:$dport/decisions" OPENROUTER_API_KEY=k $A ls > "$T/ls" 2>&1; rc=$?; set -e
+kill $dsrv 2>/dev/null || true; wait $dsrv 2>/dev/null || true
+[ $rc -ne 0 ] && grep -qE $'\tstalled\t' "$T/ls" && ran_case || fail "D: an agent judged stuck must be reported stalled (non-zero exit)"
 kill -9 $ag; wait $ag 2>/dev/null || true; ag=
 
 # E. a clean finish is retired (exit 0): the final beat says ended, and only the process itself can write it

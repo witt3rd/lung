@@ -1,6 +1,7 @@
 import LeanJson.Compat
 import LungSpec.Instances
 import LungSpec.Heartbeat
+import LungSpec.HeartbeatProgress
 import LungSpec.Off
 import LungSpec.Provenance
 /-! # Reading the instance index and orchestrating instance operations (glue F1c: `Lung.Instances`)
@@ -17,7 +18,7 @@ Here both the pure projections and the monadic orchestration (`entriesM`, `regis
   - `entriesM`: returns `#[]` when the index directory is absent (`entriesM_missing`), else reads only `indexFiles` and parses via `readEntries` (`entriesM_present`).
   - `registerM`: resolves the journal's directory, reads held entries, picks an id via `pickId` (throwing via `throwErr` when full: `registerM_full`), and writes `indexFile i.id` (`registerM_ok`).
   - `listM`: probes `live` for every entry and sorts via `sortRows` (`listM_nil`, `listM_eq`).
-  - `lsRowsM`: collects `View`s, runs `Heartbeat.report`, prints every row, and returns the exit code (`lsRowsM_nil`, `lsRowsM_eq`).
+  - `lsRowsM`: collects `HeartbeatProgress.View`s (with `verdict` from `judgeVerdict`), runs `HeartbeatProgress.report`, prints every row, and returns the exit code (`lsRowsM_nil`).
   - `retireM`: checks `known` and writes `retiredFile id` iff known (`retireM_unknown`, `retireM_known`).
   - `stopM`: consults `stopPlan`; refuses without sending (`stopM_refuse`) or sends the owner-stamped stop item (`stopM_send`).
   - `stopAllM`: collects retired ids, selects `Off.stopTargets`, and sends `stopM` to each (`stopAllM_nil`, `stopAllM_eq`).
@@ -115,13 +116,14 @@ def listM {m : Type → Type} [Monad m]
     pure (i, l)
   pure (sortRows pairs.toArray)
 
-/-- Build `ls` rows from `listM`, `readBeat`, `retiredFile`, `wallMs`, and `bounds`, print each row, and return the exit code. -/
+/-- Build `ls` rows from `listM`, `readBeat`, `retiredFile`, `wallMs`, `bounds`, and `judgeVerdict`, print each row, and return the exit code. -/
 def lsRowsM {m : Type → Type} [Monad m]
     (wallMs : m Nat)
     (listDir : System.FilePath → m (Array (Instance × Bool)))
     (readBeat : String → m (Option LungSpec.Heartbeat.Beat))
     (pathExists : System.FilePath → m Bool)
-    (getBounds : m LungSpec.Heartbeat.Bounds)
+    (getBounds : m LungSpec.HeartbeatProgress.Bounds)
+    (judgeVerdict : Instance → Bool → Option LungSpec.Heartbeat.Beat → Nat → m LungSpec.ProcProgress.Verdict)
     (println : String → m Unit)
     (dir : System.FilePath) : m UInt32 := do
   let now ← wallMs
@@ -129,8 +131,9 @@ def lsRowsM {m : Type → Type} [Monad m]
   let items ← rows.toList.mapM fun (i, live) => do
     let beat ← readBeat i.journal
     let owner ← pathExists (dir / retiredFile i.id)
-    pure (i.id, i.journal, ({ beat, lockHeld := live, now, owner } : LungSpec.Heartbeat.View))
-  let (outRows, code) := LungSpec.Heartbeat.report (← getBounds) items
+    let verdict ← judgeVerdict i live beat now
+    pure (i.id, i.journal, ({ beat, lockHeld := live, now, owner, verdict } : LungSpec.HeartbeatProgress.View))
+  let (outRows, code) := LungSpec.HeartbeatProgress.report (← getBounds) items
   outRows.forM println
   pure code.toUInt32
 
@@ -258,13 +261,14 @@ theorem listM_eq {m : Type → Type} [Monad m] [LawfulMonad m]
 /-- `lsRowsM` on an empty index prints nothing and returns exit code `0`. -/
 theorem lsRowsM_nil {m : Type → Type} [Monad m] [LawfulMonad m]
     (wallMs : m Nat) (readBeat : String → m (Option LungSpec.Heartbeat.Beat))
-    (pathExists : System.FilePath → m Bool) (getBounds : m LungSpec.Heartbeat.Bounds)
+    (pathExists : System.FilePath → m Bool) (getBounds : m LungSpec.HeartbeatProgress.Bounds)
+    (judgeVerdict : Instance → Bool → Option LungSpec.Heartbeat.Beat → Nat → m LungSpec.ProcProgress.Verdict)
     (println : String → m Unit) (dir : System.FilePath) :
-    lsRowsM wallMs (fun _ => pure #[]) readBeat pathExists getBounds println dir = (do
+    lsRowsM wallMs (fun _ => pure #[]) readBeat pathExists getBounds judgeVerdict println dir = (do
       let _ ← wallMs
       let _ ← getBounds
       pure (0 : UInt32)) := by
-  simp [lsRowsM, LungSpec.Heartbeat.report, LungSpec.Heartbeat.lsExit]
+  simp [lsRowsM, LungSpec.HeartbeatProgress.report, LungSpec.Heartbeat.lsExit]
 
 /-- `retireM` does not write a `.retired` file and returns `false` when `id` is unknown. -/
 theorem retireM_unknown {m : Type → Type} [Monad m] [LawfulMonad m]

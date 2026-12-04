@@ -5,8 +5,8 @@ On 2026-11-03 every remote fleet worker was dead for hours; the supervisor print
 never "idle" and never "ok". What an observer can read of a member is a `View`: its last beat (if any), whether the journal's writer lock is
 held, and the observer's clock. `state` is a total function of it:
 
-* **alive**: a fresh beat AND the lock held AND (no open work, or progress within the bound);
-* **stalled**: fresh beat, lock held, open work, no journal progress for the bound (alive but not working: an alarm);
+* **alive**: a fresh beat AND the lock held;
+* **stalled**: constructor of `State` (see `LungSpec.HeartbeatProgress.state`, which produces `.stalled` from `AgentProgress`'s typed verdict);
 * **dead**: the lock is not held, or the beat is not fresh;
 * **unknown**: no beat at all (or an unreadable one). Unknown is dead: it alarms, and is never idle.
 
@@ -30,10 +30,9 @@ inductive State where
   | alive | stalled | dead | unknown
   deriving DecidableEq, Repr
 
-/-- The observer's bounds in milliseconds: a beat is stale after `deadAfter` (3 periods of 10 s), a commission stalls after `stallAfter`. -/
+/-- The observer's liveness bound in milliseconds: a beat is stale after `deadAfter` (3 periods of 10 s). -/
 structure Bounds where
   deadAfter  : Nat := 30000
-  stallAfter : Nat := 600000
 
 /-- Everything an observer reads of one member. `owner` is the owner's explicit retirement. -/
 structure View where
@@ -48,10 +47,7 @@ def fresh (b : Bounds) (now : Nat) (x : Beat) : Bool := decide (now < x.time + b
 def state (b : Bounds) (v : View) : State :=
   match v.beat with
   | none => .unknown
-  | some x =>
-    if v.lockHeld && fresh b v.now x then
-      (if x.openWork && decide (x.progressAt + b.stallAfter ≤ v.now) then .stalled else .alive)
-    else .dead
+  | some x => if v.lockHeld && fresh b v.now x then .alive else .dead
 
 /-- Idle: alive, with a fresh beat, and no open work. The only state in which a supervisor may say a member is idle. -/
 def idle (b : Bounds) (v : View) : Bool :=
@@ -89,7 +85,6 @@ theorem idle_needs_fresh_beat (b : Bounds) (v : View) (h : idle b v = true) :
       revert hs
       simp only [state, hb]
       split <;> simp_all
-    all_goals simp_all
 
 /-- Dead and unknown are one thing to the supervisor: down. -/
 def Down (s : State) : Prop := s = .dead ∨ s = .unknown
