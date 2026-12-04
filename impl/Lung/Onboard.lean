@@ -61,22 +61,15 @@ def readAppliedMigrations (c : Conn) : IO (Except String (List MigrationEntry)) 
 /-- Read-only preflight probe: verifies Postgres reachability (`SELECT 1`), decodes `ServiceDecl`,
 loads local migrations + applied migrations, and computes the deterministic `OnboardPlan`. -/
 def preflight (c : Conn) (decl : ServiceDecl) (migrationsDir : Option System.FilePath := none) :
-    IO (Except String OnboardPlan) := do
-  match ← run c "select 1;" [] with
-  | .error e => return .error e.message
-  | .ok _ => pure ()
-  let files ← match migrationsDir with
-    | some dir =>
-      match ← readMigrationEntries dir with
-      | .error e => return .error e
-      | .ok fs => pure fs
-    | none => pure []
-  let applied ← if LungSpec.ServiceDecl.shouldSkipAppliedQuery files then pure [] else
-    match ← readAppliedMigrations c with
-    | .error e => return .error e
-    | .ok app => pure app
-  let alignedApplied := LungSpec.ServiceDecl.alignAppliedChecksums files applied
-  pure ((LungSpec.ServiceDecl.planOnboard decl files alignedApplied).mapError Refusal.message)
+    IO (Except String OnboardPlan) :=
+  LungSpec.ServiceDecl.preflightM
+    { probeDb := do
+        match ← run c "select 1;" [] with
+        | .error e => pure (.error e.message)
+        | .ok _ => pure (.ok ())
+      readLocal := fun dir => readMigrationEntries (System.FilePath.mk dir)
+      readApplied := readAppliedMigrations c }
+    decl (migrationsDir.map System.FilePath.toString)
 
 /-- Result of executing onboarding. -/
 structure OnboardResult where
