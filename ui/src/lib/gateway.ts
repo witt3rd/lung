@@ -3860,6 +3860,21 @@ export class GatewayClient {
     return decodeAuthMembership(raw.membership, 0);
   }
 
+  async linkChannel(payload: {
+    principal_id: string;
+    channel_kind?: "telegram" | "slack" | "sms" | "email";
+    external_user_id: string;
+    external_chat_id?: string;
+    display_handle?: string;
+  }): Promise<{ ok: boolean; link_id: string }> {
+    const raw = await this.postCommand("/v1/commands/channel-link", {
+      channel_kind: payload.channel_kind ?? "telegram",
+      ...payload,
+    });
+    if (!isObj(raw)) throw new GatewayError(502, "decode_error", "channel-link response must be object");
+    return { ok: Boolean(raw.ok), link_id: asStr(raw.link_id, "link_id") };
+  }
+
   async setUserStatus(payload: AuthSetStatusPayload): Promise<AuthPrincipalRow> {
     const raw = await this.postCommand("/v1/commands/auth-set-status", payload);
     if (!isObj(raw) || !isObj(raw.principal)) {

@@ -6024,6 +6024,31 @@ select jsonb_build_object(
       return sendJson(res, 200, headers, { ok: true, membership: ans.membership });
     }
 
+    if (url.pathname === "/v1/commands/channel-link") {
+      if (req.method !== "POST") return sendJson(res, 405, headers, { error: "method_not_allowed" });
+      let body: unknown;
+      try { body = await readJsonBody(req); } catch { return sendJson(res, 400, headers, { error: "bad_request" }); }
+      const b = (typeof body === "object" && body !== null ? body : {}) as Record<string, unknown>;
+      if (!isNonEmptyParam(b.principal_id) || !isNonEmptyParam(b.external_user_id)) {
+        return sendJson(res, 400, headers, { error: "bad_request", detail: "principal_id and external_user_id are required" });
+      }
+      const kind = typeof b.channel_kind === "string" && b.channel_kind.trim() ? b.channel_kind.trim().toLowerCase() : "telegram";
+      const extId = b.external_user_id.trim();
+      const chatId = typeof b.external_chat_id === "string" && b.external_chat_id.trim() ? b.external_chat_id.trim() : extId;
+      const handle = typeof b.display_handle === "string" ? b.display_handle.trim() : "";
+      const sql = `insert into lung.channel_links (tenant_id, principal_id, channel_kind, external_user_id, external_chat_id, display_handle, status)
+select p.tenant_id, p.principal_id, :'kind', :'ext_id', :'chat_id', :'handle', 'active'
+from lung.principals p where p.principal_id = :'pid'::uuid
+on conflict (channel_kind, external_user_id) do update set
+  principal_id = excluded.principal_id, external_chat_id = excluded.external_chat_id,
+  display_handle = excluded.display_handle, status = 'active', updated_at = now()
+returning jsonb_build_object('ok', true, 'link_id', link_id::text)::text`;
+      const r = await runPsql(sql, [["pid", b.principal_id.trim()], ["kind", kind], ["ext_id", extId], ["chat_id", chatId], ["handle", handle]]);
+      if (!r.ok) return failClosed(res, headers, "channel-link", r);
+      readCache.clear();
+      return sendJson(res, 200, headers, r.json);
+    }
+
     if (url.pathname === "/v1/commands/auth-set-status") {
       if (req.method !== "POST") return sendJson(res, 405, headers, { error: "method_not_allowed" });
       if (!principalMeetsRole(currentPrincipal, "admin")) {

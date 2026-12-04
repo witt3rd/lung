@@ -33,6 +33,34 @@
 
   let roleDraftByPrincipal = $state<Record<string, { scope_id: string; role: ScopedRoleName }>>({});
   let confirmRevokeId = $state<string | null>(null);
+  let tgDraftByPrincipal = $state<Record<string, string>>({});
+
+  async function handleLinkTelegram(p: AuthPrincipalRow) {
+    const extId = (tgDraftByPrincipal[p.principal_id] ?? "").trim();
+    if (!extId) {
+      formError = "Enter a Telegram User ID (run /whoami in Telegram to get it).";
+      return;
+    }
+    formError = null;
+    formNotice = null;
+    busy = true;
+    try {
+      await client.linkChannel({
+        principal_id: p.principal_id,
+        channel_kind: "telegram",
+        external_user_id: extId,
+        external_chat_id: extId,
+        display_handle: p.display_name,
+      });
+      tgDraftByPrincipal = { ...tgDraftByPrincipal, [p.principal_id]: "" };
+      formNotice = `Linked Telegram ID ${extId} to ${p.display_name}.`;
+      await onRefresh();
+    } catch (err) {
+      formError = err instanceof GatewayError ? `${err.code}: ${err.message}` : String(err);
+    } finally {
+      busy = false;
+    }
+  }
 
   const scopes = $derived(data?.scopes ?? []);
   const principals = $derived(data?.principals ?? []);
@@ -215,6 +243,7 @@
             <th>Status</th>
             <th>Scoped memberships</th>
             <th>Assign role</th>
+            <th>Telegram</th>
             <th>Lifecycle</th>
           </tr>
         </thead>
@@ -265,6 +294,22 @@
                   </select>
                   <button type="button" class="btn-ghost btn-sm" onclick={() => handleSetRole(p.principal_id)} disabled={busy}>
                     Set
+                  </button>
+                </div>
+              </td>
+              <td>
+                <div class="role-assign">
+                  <input
+                    type="text"
+                    placeholder="Telegram ID"
+                    aria-label="Telegram ID for {p.display_name}"
+                    value={tgDraftByPrincipal[p.principal_id] ?? ""}
+                    oninput={(e) => (tgDraftByPrincipal = { ...tgDraftByPrincipal, [p.principal_id]: (e.currentTarget as HTMLInputElement).value })}
+                    disabled={busy}
+                    style="width: 112px;"
+                  />
+                  <button type="button" class="btn-ghost btn-sm" onclick={() => handleLinkTelegram(p)} disabled={busy}>
+                    Link
                   </button>
                 </div>
               </td>

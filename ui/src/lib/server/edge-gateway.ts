@@ -631,6 +631,27 @@ export async function handleLungGateway(request: Request, cfg: EdgeGatewayConfig
 			return jsonResp(200, r.data);
 		}
 
+		if (cmd === 'channel-link') {
+			const principalId = typeof body.principal_id === 'string' ? body.principal_id.trim() : '';
+			const channelKind = typeof body.channel_kind === 'string' ? body.channel_kind.trim() : 'telegram';
+			const externalUserId = typeof body.external_user_id === 'string' ? body.external_user_id.trim() : '';
+			const externalChatId = typeof body.external_chat_id === 'string' && body.external_chat_id.trim() ? body.external_chat_id.trim() : externalUserId;
+			const displayHandle = typeof body.display_handle === 'string' ? body.display_handle.trim() : '';
+			if (!principalId || !externalUserId) {
+				return jsonResp(400, { error: 'bad_request', detail: 'principal_id and external_user_id are required' });
+			}
+			const r = await callRpc(cfg, 'lung_channel_link_principal', {
+				p_actor_email: actorEmail,
+				p_principal_id: principalId,
+				p_channel_kind: channelKind,
+				p_external_user_id: externalUserId,
+				p_external_chat_id: externalChatId,
+				p_display_handle: displayHandle
+			});
+			if (!r.ok) return jsonResp(r.status, { error: 'channel_link_failed', detail: r.detail });
+			return jsonResp(200, r.data);
+		}
+
 		return jsonResp(404, { error: 'unknown_command', command: cmd });
 	}
 
