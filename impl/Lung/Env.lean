@@ -21,8 +21,11 @@ namespace Lung.Interp
 /-- A profile, from its limits and how many tools it has (tool names are 1 .. n; 0 is "unknown"). A profile is data: a role is a
 different `ports` list, a different system text and different gates, never a different code path. -/
 def profileOf (lim : Lung.Limits) (nTools : Nat) (gateRounds : Nat := 0) (finishTool : Nat := 0) : Profile :=
-  { LungSpec.RoleGuard.profileOf lim.ctxLimit lim.reserve lim.admitCap lim.followCap
-      (LungSpec.RoleGuard.budgetOf lim.spend.isSome lim.budget) lim.callsPerHour nTools gateRounds with finishTool }
+  let base := match lim.spend with
+    | some st => LungSpec.RoleGuard.profileOfOneMoney lim.ctxLimit lim.admitCap lim.followCap lim.callsPerHour nTools gateRounds st
+    | none => LungSpec.RoleGuard.profileOf lim.ctxLimit lim.reserve lim.admitCap lim.followCap
+        (LungSpec.RoleGuard.budgetOf false lim.budget) lim.callsPerHour nTools gateRounds
+  { base with finishTool }
 
 /-- What a run measured (cache coherence, model drift). -/
 structure Stats where
