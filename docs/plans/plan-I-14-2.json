@@ -1,0 +1,84 @@
+{
+  "initiative_id": "27728d5d-4a03-4918-8a28-6d763c9274b2",
+  "initiative_slug": "I-14",
+  "assessment": {
+    "current_state": "All 5 items from wave 1 (plan-I-14-1.json) have landed on main: GET /v1/views/flight.v1, POST /v1/commands/resubmit, POST /v1/commands/hold, typed client decoders/methods in ui/src/lib/gateway.ts, flight timeline + Resubmit UI in WorkUnitDrawer.svelte, and headless Chromium fixture checks. Against docs/studies/shared-ui/gateway.md and docs/studies/shared-ui/plan.md, the local fleet ops UI still lacks: (1) GET /v1/views/holds.v1 (active fleet, project, item, and away holds from lung.holds) + POST /v1/commands/submit (enqueuing new work items with Addressing.profileWithTo and charter preconditions); (2) typed HoldsViewData decoder, holds(), and submitItem() methods in ui/src/lib/gateway.ts; (3) an operator Hold/Away toggle control wired to setHold() and holds.v1 in OversightBreadcrumbs.svelte / UnfoldingCanvas.svelte; and (4) a Submit Work modal/sheet wired to submitItem() plus headless Chromium fixture coverage.",
+    "rationale": "Delivering active hold visibility (holds.v1), Away/Hold controls, and direct work submission (POST /v1/commands/submit) in ~150-line, offline-verifiable slices completes Slices 5-6 of docs/studies/shared-ui/plan.md so operators can pause/resume the fleet or projects, toggle away mode, and submit work items from the local fleet ops UI (P2) before Loamis mounts @lung/ui. Every item is scoped strictly to gateway/server.ts, scripts/test_gateway_read.sh, ui/, or scripts/test_ui_fixtures.sh (never touching Lean core, lakefile.lean, .land/areas.json, or files held by active waves I-03, I-04, I-15, I-20, I-21), and items sharing gateway/server.ts + scripts/test_gateway_read.sh or ui/src/lib/UnfoldingCanvas.svelte are serialized via explicit deps.",
+    "priorities": "P0: (1) i14-gateway-holds-view (GET /v1/views/holds.v1 + test_gateway_read.sh); (2) i14-gateway-submit-command (POST /v1/commands/submit with Addressing.profileWithTo and non-empty intent/done_when checks + test_gateway_read.sh, serialized after holds view); (3) i14-ui-gateway-client-holds-submit (typed HoldsViewData decoder, holds(), and submitItem() in ui/src/lib/gateway.ts). P1: (4) i14-ui-hold-away-controls (wire Hold/Away toggle controls into OversightBreadcrumbs.svelte and UnfoldingCanvas.svelte); (5) i14-ui-submit-work-modal (add SubmitWorkModal.svelte, export from ui/src/lib/index.ts, and wire into UnfoldingCanvas.svelte after hold-away-controls); (6) i14-ui-holds-submit-fixture-coverage (add holds/submit fixture checks in ui/scripts/fixture-shots.mjs and scripts/test_ui_fixtures.sh).",
+    "risks": "Worker sandboxes are offline and cannot connect to Postgres directly; gateway routes are verified offline via mock psql in scripts/test_gateway_read.sh and UI changes are verified offline via headless Chromium in scripts/test_ui_fixtures.sh. Concurrent edits to gateway/server.ts, scripts/test_gateway_read.sh, and ui/src/lib/UnfoldingCanvas.svelte are prevented by explicit deps serialization."
+  },
+  "items": [
+    {
+      "slug": "i14-gateway-holds-view",
+      "title": "Shared UI (I-14): add GET /v1/views/holds.v1 (active fleet, project, item, and away holds from lung.holds) to gateway/server.ts and test_gateway_read.sh",
+      "files": [
+        "gateway/server.ts",
+        "scripts/test_gateway_read.sh"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i14-gateway-submit-command",
+      "title": "Shared UI (I-14): add POST /v1/commands/submit to gateway/server.ts with fail-closed Addressing preconditions and test_gateway_read.sh coverage",
+      "files": [
+        "gateway/server.ts",
+        "scripts/test_gateway_read.sh"
+      ],
+      "deps": [
+        "i14-gateway-holds-view"
+      ],
+      "priority": 0
+    },
+    {
+      "slug": "i14-ui-gateway-client-holds-submit",
+      "title": "Shared UI (I-14): add typed holds.v1 decoder and holds/submitItem methods to ui/src/lib/gateway.ts",
+      "files": [
+        "ui/src/lib/gateway.ts"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i14-ui-hold-away-controls",
+      "title": "Shared UI (I-14): wire Away and Hold toggle controls into OversightBreadcrumbs.svelte and UnfoldingCanvas.svelte",
+      "files": [
+        "ui/src/lib/OversightBreadcrumbs.svelte",
+        "ui/src/lib/UnfoldingCanvas.svelte"
+      ],
+      "deps": [
+        "i14-gateway-holds-view",
+        "i14-ui-gateway-client-holds-submit"
+      ],
+      "priority": 1
+    },
+    {
+      "slug": "i14-ui-submit-work-modal",
+      "title": "Shared UI (I-14): add SubmitWorkModal.svelte and wire Submit Work action into UnfoldingCanvas.svelte and ui/src/lib/index.ts",
+      "files": [
+        "ui/src/lib/SubmitWorkModal.svelte",
+        "ui/src/lib/UnfoldingCanvas.svelte",
+        "ui/src/lib/index.ts"
+      ],
+      "deps": [
+        "i14-gateway-submit-command",
+        "i14-ui-gateway-client-holds-submit",
+        "i14-ui-hold-away-controls"
+      ],
+      "priority": 1
+    },
+    {
+      "slug": "i14-ui-holds-submit-fixture-coverage",
+      "title": "Shared UI (I-14): add holds/away and submit-work modal headless Chromium fixture coverage in ui/scripts/fixture-shots.mjs and scripts/test_ui_fixtures.sh",
+      "files": [
+        "ui/scripts/fixture-shots.mjs",
+        "scripts/test_ui_fixtures.sh"
+      ],
+      "deps": [
+        "i14-ui-hold-away-controls",
+        "i14-ui-submit-work-modal"
+      ],
+      "priority": 1
+    }
+  ]
+}
