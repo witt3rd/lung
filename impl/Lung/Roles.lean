@@ -113,43 +113,43 @@ def buildEnv (lim : Lung.Limits) (route : Lung.Models.Route) (base key : String)
     (intent : String := "") (get : String → IO (Option String) := fun k => (IO.getEnv k : IO (Option String)))
     (mem : Option LungSpec.MemoryWiring.Wiring := none) (priorNotes : Nat := 0) (sessionFlag : Bool := false) :
     IO (Lung.Interp.Env × Profile) := do
-  let (gateCfg, gateRounds) ← gateFromEnv (LungSpec.RolesRead.workdirOf (← IO.getEnv "LUNG_WORKDIR")) setup.members get
-  let storeR ← IO.mkRef texts
   let reasoning := some (← Lung.Reasoning.start jpath key)
-  let callsR ← IO.mkRef #[]
-  -- the typed-outcome contract (`LungSpec.Outcome.enabled`): on for every solo coder (off for a reviewer, whose run ends with `report_findings` instead,
-  -- `LungSpec.ReviewTool.outcomesOn`); its `finish` is the last tool, after `recall`.
-  -- the session mode (`LungSpec.SessionRound.enabled`, `--session`, solo agents only): under it this process's ROUND ends at `finish`, and the run's
-  -- end is the harness's (`lung-agent close`).
-  let session := LungSpec.RolesRead.sessionOn sessionFlag setup.reviewer setup.members.isSome setup.sandbox.isSome
-  let outcomes := LungSpec.RolesRead.outcomesOf setup.reviewer setup.members.isSome setup.sandbox.isSome
-  let persistedR ← IO.mkRef 0
-  -- the memory tools (`LungSpec.MemoryTools.toolsOf`, slice 9): none unless `LUNG_MEMORY=1` made a wiring, so the tool list and the request bytes are today's. A tool's note is stored through the run's own store and journal; its hook counts the note and
-  -- is the test's simulated death after an intent (the same `LUNG_CRASH_AFTER` count as an event)
-  let memPorts ← match mem with
-    | none => pure #[]
-    | some _ => do
-      let runId := LungSpec.MemoryRetain.runIdOf (← IO.getEnv LungSpec.MemoryRetain.runIdVar) (LungSpec.MemoryRetain.freshId ((← IO.getRandomBytes 8).toList.map (·.toNat)))
-      let count ← IO.mkRef priorNotes
-      let put (t : String) : IO Payload := Lung.Store.put storeR (some jr) t (setup.sandbox.map (·.cfg.store / "handles"))
-      let hook : IO Unit := do
-        let n ← persistedR.modifyGet fun n => (n + 1, n + 1)
-        Lung.Interp.onlyIf (LungSpec.HostDrive.crashesAt crashN n) (Lung.Interp.die n) ()
-      pure (Lung.Memory.portsOf Lung.Memory.http mem runId count put jr.append hook)
-  let dbPorts := if LungSpec.ToolPorts.dbQueryEnabled (← get "LUNG_DB_QUERY") then #[Lung.Ports.dbQueryPort] else #[]
-  let base0 := (setup.ports.push (Lung.Ports.recallPort storeR)) ++ dbPorts ++ memPorts
-  -- the reviewer's tool (`LungSpec.ReviewTool.toolsFor`: after the base tools, before the finish tool), off unless `LUNG_REVIEWER=1`
-  let toolPorts := (LungSpec.ReviewTool.toolsFor setup.reviewer outcomes base0.toList Lung.Ports.reportPort (Lung.Ports.finishPort callsR)).toArray
-  let env : Lung.Interp.Env :=
-    { store := storeR, calls := callsR, tools := toolPorts, toolDecls := LungSpec.WireRequest.toolList Lung.Native.parseData (some (LeanJson.Compat.Json.arr (toolPorts.map (·.schema)))), sandbox := setup.sandbox,
-      pump := setup.pump, lim := lim, model := route.model, base := base, key := key, cp := route.copilot,
-      sysText := setup.sysText, journal := some jr, crashAfter := crashN, persisted := persistedR, stats := (← IO.mkRef {}),
-      inbox := (← inboxFor setup jpath get), seen := (← IO.mkRef seen), gate := gateCfg, stop := (← setup.stop.getDM (IO.mkRef none)), outcomes, reasoning,
-      reminders := (← IO.mkRef LungSpec.RolesRead.initialReminders), reported := (← IO.mkRef false),
-      session,
-      replyEnds := (← LungSpec.SessionRound.replyEndsIO get session),
-      money := (← IO.mkRef Lung.Spend.Ctx.initial), intent := intent }
-  -- the profile's tool count and the number of the tool that ends the run: `report_findings` in a reviewer's run, else the finish tool (`LungSpec.ReviewTool.endSlot`)
-  pure (env, Lung.Interp.profileOf lim (LungSpec.ReviewTool.toolCountFor setup.reviewer outcomes base0.size) gateRounds
-    (LungSpec.ReviewTool.endSlot setup.reviewer outcomes base0.size))
+  let fx : LungSpec.RolesRead.BuildEnvEffects IO Lung.Ports.ToolPort (IO.Ref (Array String)) (IO.Ref (Array Lung.Native.Call))
+      (IO.Ref Nat) Lung.Verifier.Cfg Lung.InboxPort.Backend (Lung.Interp.Env × Profile) :=
+    { getWorkdir := IO.getEnv "LUNG_WORKDIR"
+      getGate := fun wd => gateFromEnv wd setup.members get
+      newStore := IO.mkRef texts
+      startReason := pure ()
+      newCalls := IO.mkRef #[]
+      newPersisted := IO.mkRef 0
+      mkMemPorts := fun storeR persistedR => do
+        let runId := LungSpec.MemoryRetain.runIdOf (← IO.getEnv LungSpec.MemoryRetain.runIdVar)
+          (LungSpec.MemoryRetain.freshId ((← IO.getRandomBytes 8).toList.map (·.toNat)))
+        let count ← IO.mkRef priorNotes
+        let put (t : String) : IO Payload := Lung.Store.put storeR (some jr) t (setup.sandbox.map (·.cfg.store / "handles"))
+        let hook : IO Unit := do
+          let n ← persistedR.modifyGet fun n => (n + 1, n + 1)
+          Lung.Interp.onlyIf (LungSpec.HostDrive.crashesAt crashN n) (Lung.Interp.die n) ()
+        pure (Lung.Memory.portsOf Lung.Memory.http mem runId count put jr.append hook)
+      getDbQueryEnv := get "LUNG_DB_QUERY"
+      recallPort := Lung.Ports.recallPort
+      dbQueryPort := Lung.Ports.dbQueryPort
+      reportPort := Lung.Ports.reportPort
+      finishPort := Lung.Ports.finishPort
+      schemaOf := (·.schema)
+      parseData := Lung.Native.parseData
+      getInbox := inboxFor setup jpath get
+      getReplyEnds := LungSpec.SessionRound.replyEndsIO get
+      buildResult := fun storeR callsR persistedR gateCfg gateRounds inbox replyEnds plan => do
+        let env : Lung.Interp.Env :=
+          { store := storeR, calls := callsR, tools := plan.toolPorts, toolDecls := plan.toolDecls, sandbox := setup.sandbox,
+            pump := setup.pump, lim := lim, model := route.model, base := base, key := key, cp := route.copilot,
+            sysText := setup.sysText, journal := some jr, crashAfter := crashN, persisted := persistedR, stats := (← IO.mkRef {}),
+            inbox, seen := (← IO.mkRef seen), gate := gateCfg, stop := (← setup.stop.getDM (IO.mkRef none)),
+            outcomes := plan.outcomes, reasoning,
+            reminders := (← IO.mkRef LungSpec.RolesRead.initialReminders), reported := (← IO.mkRef false),
+            session := plan.session, replyEnds,
+            money := (← IO.mkRef Lung.Spend.Ctx.initial), intent := intent }
+        pure (env, Lung.Interp.profileOf lim plan.toolCount gateRounds plan.endSlot) }
+  LungSpec.RolesRead.buildEnvM fx sessionFlag setup.reviewer setup.members.isSome setup.sandbox.isSome setup.ports mem
 

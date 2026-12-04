@@ -5,6 +5,9 @@ import LungSpec.Codec
 import LungSpec.Instructions
 import LungSpec.Preamble
 import LungSpec.RoleSetup
+import LungSpec.ToolPorts
+import LungSpec.WireRequest
+import LungSpec.MemoryWiring
 /-! # LungSpec.RolesRead: what `Lung.Roles` decided, as pure functions (decision 0043)
 
 `Lung.Roles` opens the queue journal, builds the Python sandbox config and role setup, and builds the interpreter environment (`buildEnv`): it opens the store, the reasoning log, the sandbox, and the journal handles and fills records. What it DECIDED is here, as total functions of typed data, so that the handler only reads the environment, performs I/O, and moves values:
@@ -17,13 +20,15 @@ import LungSpec.RoleSetup
 * `crashAfterOf`: the simulated-crash threshold (`LUNG_CRASH_AFTER`), `none` when unset or not a natural number;
 * `queueRecords`, `ofKind`: the queue journal's `.record` projection and kind filter;
 * `PyConfigPrep`, `pyConfigOf`: the Python sandbox configuration prepared from `RoleSetup.SoloSetup`, discovered skills, seen `AGENTS.md` files, timeout, and `LUNG_OAUTH_DIR`;
-* `kitSysText`, `withInstructions`: the role's system prompt assembly (preamble, outcome/reviewer notes, orientation, and optional `LUNG_INSTRUCTIONS` text).
+* `kitSysText`, `withInstructions`: the role's system prompt assembly (preamble, outcome/reviewer notes, orientation, and optional `LUNG_INSTRUCTIONS` text);
+* `BuildEnvPlan`, `buildEnvPlan`, `buildEnvM`: the environment-building orchestration (session/outcomes switches, memory-port and `db_query`-port selection, `base0` and `toolPorts` assembly, `toolDecls`, `toolCount`, and `endSlot`) over typed effect callbacks.
 
 Proved, each beside a non-vacuity witness: `soloKit_iff`, `sessionOn_reviewer`, `sessionOn_iff`, `outcomesOf_reviewer`, `outcomesOf_solo`, `outcomesOf_off`, `workdirOf_unset`,
 `workdirOf_set`, `initialReminders_none`, `cachedPercent_zero_prompt`, `cachedPercent_le`, `crashAfterOf_none`, `crashAfterOf_set`, `crashAfterOf_invalid`,
 `queueRecords_empty`, `queueRecords_mem_iff`, `queueRecords_size_le`, `ofKind_empty`, `ofKind_mem_iff`, `ofKind_size_le`, `ofKind_queueRecords_mem_iff`,
 `pyConfigOf_skills_safe`, `pyConfigOf_oauthDir_unset`, `pyConfigOf_oauthDir_set`, `pyConfigOf_agentsSeen_empty`, `pyConfigOf_workReadOnly`, `pyConfigOf_network`, `pyConfigOf_timeoutMs`,
-`kitSysText_solo`, `kitSysText_reviewer`, `withInstructions_none`, `withInstructions_some`.
+`kitSysText_solo`, `kitSysText_reviewer`, `withInstructions_none`, `withInstructions_some`,
+`buildEnvPlan_session`, `buildEnvPlan_outcomes`, `buildEnvPlan_base0_no_mem_no_db`, `buildEnvPlan_toolCount_solo`, `buildEnvPlan_reviewer_endSlot`, `buildEnvPlan_toolDecls_size`.
 
 Not proved: that `buildEnv`, `openQueue`, and `setupFor`/`setupKit` pass these values to the fields they are named for (`scripts/test_*.sh` runs the binary). -/
 namespace LungSpec.RolesRead
@@ -260,5 +265,168 @@ theorem withInstructions_some (base text : String) : withInstructions base (some
 
 example : withInstructions "sys" (some "extra") = "sys\n\nextra" := by decide
 example : withInstructions "sys" none = "sys" := by decide
+
+/-! ## Environment-building orchestration (`buildEnv`) -/
+
+/-- Pure plan for building the interpreter environment's tool list, switches, declarations, and profile slot counts. -/
+structure BuildEnvPlan (Port : Type) where
+  session   : Bool
+  outcomes  : Bool
+  base0     : Array Port
+  toolPorts : Array Port
+  toolDecls : List VbmLlm.OpenAI.Tool
+  toolCount : Nat
+  endSlot   : ToolName
+
+/-- Compute the pure `BuildEnvPlan` from switches, ports, optional `dbQueryPort`, memory ports, and schemas. -/
+def buildEnvPlan {Port : Type}
+    (sessionFlag reviewer hasMembers hasSandbox : Bool)
+    (setupPorts : Array Port) (recallPort : Port)
+    (dbQueryEnv : Option String) (dbQueryPort : Port)
+    (memPorts : Array Port)
+    (reportPort finishPort : Port)
+    (schemaOf : Port → LeanJson.Compat.Json)
+    (parseData : String → Option LeanJson.Value) : BuildEnvPlan Port :=
+  let session := sessionOn sessionFlag reviewer hasMembers hasSandbox
+  let outcomes := outcomesOf reviewer hasMembers hasSandbox
+  let dbPorts := if ToolPorts.dbQueryEnabled dbQueryEnv then #[dbQueryPort] else #[]
+  let base0 := (setupPorts.push recallPort) ++ dbPorts ++ memPorts
+  let toolPorts := (ReviewTool.toolsFor reviewer outcomes base0.toList reportPort finishPort).toArray
+  let toolDecls := WireRequest.toolList parseData (some (LeanJson.Compat.Json.arr (toolPorts.map schemaOf)))
+  { session, outcomes, base0, toolPorts, toolDecls,
+    toolCount := ReviewTool.toolCountFor reviewer outcomes base0.size,
+    endSlot := ReviewTool.endSlot reviewer outcomes base0.size }
+
+theorem buildEnvPlan_session {Port : Type}
+    (sessionFlag reviewer hasMembers hasSandbox : Bool)
+    (setupPorts : Array Port) (recallPort : Port)
+    (dbQueryEnv : Option String) (dbQueryPort : Port)
+    (memPorts : Array Port) (reportPort finishPort : Port)
+    (schemaOf : Port → LeanJson.Compat.Json)
+    (parseData : String → Option LeanJson.Value) :
+    (buildEnvPlan sessionFlag reviewer hasMembers hasSandbox setupPorts recallPort dbQueryEnv dbQueryPort memPorts reportPort finishPort schemaOf parseData).session =
+      sessionOn sessionFlag reviewer hasMembers hasSandbox := rfl
+
+theorem buildEnvPlan_outcomes {Port : Type}
+    (sessionFlag reviewer hasMembers hasSandbox : Bool)
+    (setupPorts : Array Port) (recallPort : Port)
+    (dbQueryEnv : Option String) (dbQueryPort : Port)
+    (memPorts : Array Port) (reportPort finishPort : Port)
+    (schemaOf : Port → LeanJson.Compat.Json)
+    (parseData : String → Option LeanJson.Value) :
+    (buildEnvPlan sessionFlag reviewer hasMembers hasSandbox setupPorts recallPort dbQueryEnv dbQueryPort memPorts reportPort finishPort schemaOf parseData).outcomes =
+      outcomesOf reviewer hasMembers hasSandbox := rfl
+
+theorem buildEnvPlan_base0_no_mem_no_db {Port : Type}
+    (sessionFlag reviewer hasMembers hasSandbox : Bool)
+    (setupPorts : Array Port) (recallPort dbQueryPort reportPort finishPort : Port)
+    (schemaOf : Port → LeanJson.Compat.Json)
+    (parseData : String → Option LeanJson.Value) :
+    (buildEnvPlan sessionFlag reviewer hasMembers hasSandbox setupPorts recallPort none dbQueryPort #[] reportPort finishPort schemaOf parseData).base0 =
+      setupPorts.push recallPort := by
+  simp [buildEnvPlan, ToolPorts.dbQueryEnabled]
+
+theorem buildEnvPlan_toolCount_solo {Port : Type}
+    (sessionFlag : Bool) (setupPort recallPort dbQueryPort reportPort finishPort : Port)
+    (schemaOf : Port → LeanJson.Compat.Json)
+    (parseData : String → Option LeanJson.Value) :
+    (buildEnvPlan sessionFlag false false true #[setupPort] recallPort none dbQueryPort #[] reportPort finishPort schemaOf parseData).toolCount = 3 := by
+  simp [buildEnvPlan, ToolPorts.dbQueryEnabled, outcomesOf, ReviewTool.outcomesOn, soloKit, Outcome.enabled, ReviewTool.toolCountFor]
+
+theorem buildEnvPlan_reviewer_endSlot {Port : Type}
+    (sessionFlag : Bool) (setupPort recallPort dbQueryPort reportPort finishPort : Port)
+    (schemaOf : Port → LeanJson.Compat.Json)
+    (parseData : String → Option LeanJson.Value) :
+    (buildEnvPlan sessionFlag true false true #[setupPort] recallPort none dbQueryPort #[] reportPort finishPort schemaOf parseData).endSlot =
+      ReviewTool.reportNumber := by
+  simp [buildEnvPlan, ToolPorts.dbQueryEnabled, outcomesOf, ReviewTool.outcomesOn, soloKit, Outcome.enabled, ReviewTool.endSlot, ReviewTool.reportNumber, ReviewTool.reviewerTools]
+
+theorem buildEnvPlan_toolDecls_size {Port : Type}
+    (sessionFlag reviewer hasMembers hasSandbox : Bool)
+    (setupPorts : Array Port) (recallPort : Port)
+    (dbQueryEnv : Option String) (dbQueryPort : Port)
+    (memPorts : Array Port) (reportPort finishPort : Port)
+    (schemaOf : Port → LeanJson.Compat.Json)
+    (parseData : String → Option LeanJson.Value) :
+    (buildEnvPlan sessionFlag reviewer hasMembers hasSandbox setupPorts recallPort dbQueryEnv dbQueryPort memPorts reportPort finishPort schemaOf parseData).toolDecls.length ≤
+      (buildEnvPlan sessionFlag reviewer hasMembers hasSandbox setupPorts recallPort dbQueryEnv dbQueryPort memPorts reportPort finishPort schemaOf parseData).toolPorts.size := by
+  simp only [buildEnvPlan]
+  have h := WireRequest.toolList_length parseData ((ReviewTool.toolsFor reviewer (outcomesOf reviewer hasMembers hasSandbox) ((setupPorts.push recallPort ++ (if ToolPorts.dbQueryEnabled dbQueryEnv then #[dbQueryPort] else #[]) ++ memPorts).toList) reportPort finishPort).toArray.map schemaOf)
+  simpa using h
+
+example :
+    let p := buildEnvPlan true false false true #["py"] "recall" none "db" #[] "report" "finish" (fun _ => LeanJson.Compat.Json.null) (fun _ => none)
+    p.session = true ∧ p.outcomes = true ∧ p.toolCount = 3 ∧ p.endSlot = 3 := by
+  decide
+
+/-- Effect callbacks for `buildEnvM`: every side-effecting step of building the environment, with no policy decisions. -/
+structure BuildEnvEffects (m : Type → Type) (Port StoreRef CallsRef PersistedRef GateCfg InboxBackend EnvOut : Type) where
+  getGate       : String → m (Option GateCfg × Nat)
+  getWorkdir    : m (Option String)
+  newStore      : m StoreRef
+  startReason   : m Unit
+  newCalls      : m CallsRef
+  newPersisted  : m PersistedRef
+  mkMemPorts    : StoreRef → PersistedRef → m (Array Port)
+  getDbQueryEnv : m (Option String)
+  recallPort    : StoreRef → Port
+  dbQueryPort   : Port
+  reportPort    : Port
+  finishPort    : CallsRef → Port
+  schemaOf      : Port → LeanJson.Compat.Json
+  parseData     : String → Option LeanJson.Value
+  getInbox      : m (Option InboxBackend)
+  getReplyEnds  : Bool → m Bool
+  buildResult   : StoreRef → CallsRef → PersistedRef → Option GateCfg → Nat → Option InboxBackend → Bool → BuildEnvPlan Port → m EnvOut
+
+/-- Monadic orchestration of `Lung.Roles.buildEnv` over typed effect callbacks. -/
+def buildEnvM {m : Type → Type} [Monad m] {Port StoreRef CallsRef PersistedRef GateCfg InboxBackend EnvOut : Type}
+    (fx : BuildEnvEffects m Port StoreRef CallsRef PersistedRef GateCfg InboxBackend EnvOut)
+    (sessionFlag reviewer hasMembers hasSandbox : Bool)
+    (setupPorts : Array Port) (mem : Option MemoryWiring.Wiring) : m EnvOut := do
+  let wd := workdirOf (← fx.getWorkdir)
+  let (gateCfg, gateRounds) ← fx.getGate wd
+  let storeR ← fx.newStore
+  fx.startReason
+  let callsR ← fx.newCalls
+  let persistedR ← fx.newPersisted
+  let memPorts ← match mem with
+    | none => pure #[]
+    | some _ => fx.mkMemPorts storeR persistedR
+  let dbQueryEnv ← fx.getDbQueryEnv
+  let plan := buildEnvPlan sessionFlag reviewer hasMembers hasSandbox
+    setupPorts (fx.recallPort storeR) dbQueryEnv fx.dbQueryPort memPorts
+    fx.reportPort (fx.finishPort callsR) fx.schemaOf fx.parseData
+  let inbox ← fx.getInbox
+  let replyEnds ← fx.getReplyEnds plan.session
+  fx.buildResult storeR callsR persistedR gateCfg gateRounds inbox replyEnds plan
+
+theorem buildEnvM_no_mem_skips_mkMemPorts {m : Type → Type} [Monad m]
+    {Port StoreRef CallsRef PersistedRef GateCfg InboxBackend EnvOut : Type}
+    (fx1 fx2 : BuildEnvEffects m Port StoreRef CallsRef PersistedRef GateCfg InboxBackend EnvOut)
+    (hgate : fx1.getGate = fx2.getGate)
+    (hwd : fx1.getWorkdir = fx2.getWorkdir)
+    (hstore : fx1.newStore = fx2.newStore)
+    (hreason : fx1.startReason = fx2.startReason)
+    (hcalls : fx1.newCalls = fx2.newCalls)
+    (hpers : fx1.newPersisted = fx2.newPersisted)
+    (hdb : fx1.getDbQueryEnv = fx2.getDbQueryEnv)
+    (hrec : fx1.recallPort = fx2.recallPort)
+    (hdbp : fx1.dbQueryPort = fx2.dbQueryPort)
+    (hrep : fx1.reportPort = fx2.reportPort)
+    (hfin : fx1.finishPort = fx2.finishPort)
+    (hsch : fx1.schemaOf = fx2.schemaOf)
+    (hparse : fx1.parseData = fx2.parseData)
+    (hinb : fx1.getInbox = fx2.getInbox)
+    (hre : fx1.getReplyEnds = fx2.getReplyEnds)
+    (hres : fx1.buildResult = fx2.buildResult)
+    (sessionFlag reviewer hasMembers hasSandbox : Bool)
+    (setupPorts : Array Port) :
+    buildEnvM fx1 sessionFlag reviewer hasMembers hasSandbox setupPorts none =
+      buildEnvM fx2 sessionFlag reviewer hasMembers hasSandbox setupPorts none := by
+  cases fx1; cases fx2
+  simp only at hgate hwd hstore hreason hcalls hpers hdb hrec hdbp hrep hfin hsch hparse hinb hre hres
+  subst hgate hwd hstore hreason hcalls hpers hdb hrec hdbp hrep hfin hsch hparse hinb hre hres
+  rfl
 
 end LungSpec.RolesRead
