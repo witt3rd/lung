@@ -217,6 +217,24 @@ theorem stripSession_absent (args : List String) (h : "--session" ∉ args) : st
 example : stripSession ["--session", "Fix it."] = (true, ["Fix it."]) := rfl
 example : stripSession ["Fix it."] = (false, ["Fix it."]) := rfl
 
+/-- Strip the explicit `chat` CLI mode flag from `args`, returning `(chat, rest)`.
+`lung-agent chat ...` runs in conversational session mode (plain replies end the round as `done` without reminders). -/
+def stripChat (args : List String) : Bool × List String :=
+  match args with
+  | "chat" :: rest => (true, rest)
+  | _ => (false, args)
+
+theorem stripChat_absent (args : List String) (h : args.head? ≠ some "chat") : stripChat args = (false, args) := by
+  cases args with
+  | nil => rfl
+  | cons x xs =>
+    have hx : x ≠ "chat" := fun he => h (by simp [he])
+    simp [stripChat, hx]
+
+example : stripChat ["chat", "Say hello."] = (true, ["Say hello."]) := rfl
+example : stripChat ["chat", "--continue", "j", "--message", "hi"] = (true, ["--continue", "j", "--message", "hi"]) := rfl
+example : stripChat ["Say hello."] = (false, ["Say hello."]) := rfl
+
 /-- Strip the explicit `--reviewer` CLI mode flag from `args`, returning `(reviewer, rest)`.
 Direct CLI runs omit `--reviewer` and keep the solo-coder default (`reviewer = false`). -/
 def stripReviewer (args : List String) : Bool × List String :=

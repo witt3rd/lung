@@ -119,38 +119,32 @@ theorem round_end_not_run_end (log : List Entry) (o : VbmWork.Outcome) (hr : Ses
     Session.runEnded (log ++ [Session.roundRecord o]) = false ∧ Session.phase (log ++ [Session.roundRecord o]) = Session.Phase.roundEnded :=
   ⟨by rw [Session.runEnded_round]; exact hr, Session.phase_round log o hr⟩
 
-/-! ## A plain reply ends the round (`LUNG_REPLY_ENDS_ROUND=1`): a conversation's turn IS its reply
+/-! ## A plain reply ends the round (`lung-agent chat`): a conversation's turn IS its reply
 
-Under the session switch a round ends with a typed report (`finish`). In a conversation the model answers in plain text and may forget `finish`:
+Under the session switch a round ends with a typed report (`finish`). In a conversation (`lung-agent chat`) the model answers in plain text and may forget `finish`:
 the harness then gave ONE reminder per run (`Outcome.remindersOf`) and recorded `blocked(noFinish)` at the second, a run end a `--continue` refuses, so a
-chat died though every answer was right. The switch below is data, never a code path of a role (decision 0028): off by default, solo agents under the
-session switch only. With it on, a reply that made NO tool call ends the round exactly as `finish` with outcome `done` and no evidence does (the same
+chat died though every answer was right. The mode below is data, never a code path of a role (decision 0028): off by default, solo agents under the
+session switch only (`lung-agent chat` implies session mode for a solo non-reviewer agent). With it on, a reply that made NO tool call ends the round exactly as `finish` with outcome `done` and no evidence does (the same
 record, `Session.roundRecord (.done [])`, and the same words, `Outcome.render`), and no reminder is sent for it (`reminderOn`). A reply WITH tool calls, the
 final call (an allowance spent is `budget`, not an answer), and a provider failure are not touched (`endReportE_other`). The decision reads typed data
 only: the stored envelope of the reply (`Stored.decodeAssistant`, a format with a grammar) says whether it made calls; no word of the reply is read. -/
 
-/-- **The reply-ends-round switch**: `LUNG_REPLY_ENDS_ROUND=1`, meaningful only with the session switch on and a solo agent (the shape of `enabled`). -/
-def replyEnds (var : Option String) (session solo : Bool) : Bool := var == some "1" && session && solo
+/-- **The reply-ends-round mode**: `lung-agent chat`, meaningful only with the session switch on and a solo agent (the shape of `enabled`). -/
+def replyEnds (chatFlag session solo : Bool) : Bool := chatFlag && session && solo
 
-/-- The variable's name. -/
-def replyName : String := "LUNG_REPLY_ENDS_ROUND"
+/-- The mode as a run reads it: the session switch is on only for a solo kit that is not a reviewer (`on`), so it is the `solo` fact as well. -/
+def replyEndsS (chatFlag session : Bool) : Bool := replyEnds chatFlag session session
 
-/-- The switch as a run reads it: the session switch is on only for a solo kit that is not a reviewer (`on`), so it is the `solo` fact as well. -/
-def replyEndsS (var : Option String) (session : Bool) : Bool := replyEnds var session session
-
-/-- Read the variable through the run's reader and decide (`replyEndsS`). -/
-def replyEndsIO (get : String → IO (Option String)) (session : Bool) : IO Bool := do pure (replyEndsS (← get replyName) session)
-
-theorem replyEnds_off (session solo : Bool) : replyEnds none session solo = false := rfl
+theorem replyEnds_off (session solo : Bool) : replyEnds false session solo = false := rfl
 
 /-- **Not a solo agent: never.** -/
-theorem replyEnds_not_solo (var : Option String) (session : Bool) : replyEnds var session false = false := by simp [replyEnds]
+theorem replyEnds_not_solo (chatFlag session : Bool) : replyEnds chatFlag session false = false := by simp [replyEnds]
 
-/-- **No session switch: never.** The variable alone does nothing. -/
-theorem replyEnds_no_session (var : Option String) (solo : Bool) : replyEnds var false solo = false := by simp [replyEnds]
+/-- **No session switch: never.** The chat flag alone does nothing without session mode. -/
+theorem replyEnds_no_session (chatFlag solo : Bool) : replyEnds chatFlag false solo = false := by simp [replyEnds]
 
-theorem replyEnds_iff (var : Option String) (session solo : Bool) :
-    replyEnds var session solo = true ↔ var = some "1" ∧ session = true ∧ solo = true := by
+theorem replyEnds_iff (chatFlag session solo : Bool) :
+    replyEnds chatFlag session solo = true ↔ chatFlag = true ∧ session = true ∧ solo = true := by
   simp [replyEnds, Bool.and_assoc]
 
 /-- **A reply that made no tool call**, from the typed payload and the stored text it names: not the final call, not a failure, and the stored text is not an
@@ -790,8 +784,8 @@ theorem witness_continue_extends :
     witnessTurn.agent.ctx <+: (turnStep Session.witnessProfile witnessTurn (.deliver .owner ⟨1, .ref 4 3⟩)).1.agent.req.context :=
   continue_extends Session.witnessProfile witnessTurn .owner (by decide) ⟨1, .ref 4 3⟩ rfl (by decide) (by decide) |>.resolve_right (by decide)
 
-/-- The switch is on for a solo agent in a session under `LUNG_REPLY_ENDS_ROUND=1` (the hypothesis of `replyEnds_iff` can be met). -/
-theorem witness_replyEnds : replyEnds (some "1") true true = true := rfl
+/-- The mode is on for a solo agent in a session under `lung-agent chat` (the hypothesis of `replyEnds_iff` can be met). -/
+theorem witness_replyEnds : replyEnds true true true = true := rfl
 
 /-- **A plain reply is a round end, `done`, and the journal is continued**: the store holds the system text and the model's plain answer (handle 1); the
 end is the round record of `done` and the words `[done]`; the journal that holds it after the input event is at a round end (phase `roundEnded`), and

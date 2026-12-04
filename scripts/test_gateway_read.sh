@@ -53,7 +53,6 @@ journal = os.environ["LUNG_JOURNAL"]
 with open(log_path, "a", encoding="utf-8") as lf:
     lf.write(json.dumps({
         "args": args,
-        "LUNG_REPLY_ENDS_ROUND": os.environ.get("LUNG_REPLY_ENDS_ROUND"),
         "LUNG_JOURNAL": journal,
         "LUNG_IDENTITY": os.environ.get("LUNG_IDENTITY"),
         "LUNG_ORIENT_FILES": os.environ.get("LUNG_ORIENT_FILES"),
@@ -73,7 +72,7 @@ if os.path.exists(journal):
 next_seq = (existing[-1]["seq"] + 1) if existing else 1
 next_turn = (max((e["turn"] for e in existing), default=0)) + 1
 
-rest = [a for a in args if a != "--session"]
+rest = [a for a in args if a not in ("--session", "chat")]
 if rest[:1] == ["--continue"]:
     msg = rest[rest.index("--message") + 1]
     reply = f"Continued reply to: {msg}"
@@ -1391,8 +1390,7 @@ rows = [json.loads(l) for l in open(sys.argv[1])]
 jpath = sys.argv[2]
 opath = sys.argv[3]
 assert len(rows) == 2, f"expected 2 invocations, got {len(rows)}"
-assert rows[0]["args"] == ["--session", "Hello steward"]
-assert rows[0]["LUNG_REPLY_ENDS_ROUND"] == "1"
+assert rows[0]["args"] == ["chat", "Hello steward"]
 assert rows[0]["LUNG_JOURNAL"] == jpath
 assert rows[0]["LUNG_IDENTITY"] == "steward:p"
 assert rows[0]["LUNG_ORIENT_FILES"] == opath
@@ -1400,7 +1398,7 @@ assert rows[0]["LUNG_JAIL_WORK_RO"] == "1"
 assert os.path.exists(opath), f"missing orient file {opath}"
 orient_text = open(opath).read()
 assert "steward:p" in orient_text and "project `p`" in orient_text
-assert rows[1]["args"] == ["--session", "--continue", jpath, "--message", "Follow up"]
+assert rows[1]["args"] == ["chat", "--continue", jpath, "--message", "Follow up"]
 assert rows[1]["LUNG_JOURNAL"] == jpath
 assert rows[1]["LUNG_ORIENT_FILES"] == opath
 PY

@@ -111,7 +111,7 @@ def printMetrics (env : Lung.Interp.Env) : IO Unit := do
 def buildEnv (lim : Lung.Limits) (route : Lung.Models.Route) (base key : String) (setup : Setup) (texts : Array String)
     (jr : Lung.Jnl.Journal) (jpath : String) (seen : List String) (crashN : Option Nat)
     (intent : String := "") (get : String → IO (Option String) := fun k => (IO.getEnv k : IO (Option String)))
-    (mem : Option LungSpec.MemoryWiring.Wiring := none) (priorNotes : Nat := 0) (sessionFlag : Bool := false) :
+    (mem : Option LungSpec.MemoryWiring.Wiring := none) (priorNotes : Nat := 0) (sessionFlag : Bool := false) (chatFlag : Bool := false) :
     IO (Lung.Interp.Env × Profile) := do
   let reasoning := some (← Lung.Reasoning.start jpath key)
   let fx : LungSpec.RolesRead.BuildEnvEffects IO Lung.Ports.ToolPort (IO.Ref (Array String)) (IO.Ref (Array Lung.Native.Call))
@@ -139,8 +139,7 @@ def buildEnv (lim : Lung.Limits) (route : Lung.Models.Route) (base key : String)
       schemaOf := (·.schema)
       parseData := Lung.Native.parseData
       getInbox := inboxFor setup jpath get
-      getReplyEnds := LungSpec.SessionRound.replyEndsIO get
-      buildResult := fun storeR callsR persistedR gateCfg gateRounds inbox replyEnds plan => do
+      buildResult := fun storeR callsR persistedR gateCfg gateRounds inbox plan => do
         let env : Lung.Interp.Env :=
           { store := storeR, calls := callsR, tools := plan.toolPorts, toolDecls := plan.toolDecls, sandbox := setup.sandbox,
             pump := setup.pump, lim := lim, model := route.model, base := base, key := key, cp := route.copilot,
@@ -148,8 +147,8 @@ def buildEnv (lim : Lung.Limits) (route : Lung.Models.Route) (base key : String)
             inbox, seen := (← IO.mkRef seen), gate := gateCfg, stop := (← setup.stop.getDM (IO.mkRef none)),
             outcomes := plan.outcomes, reasoning,
             reminders := (← IO.mkRef LungSpec.RolesRead.initialReminders), reported := (← IO.mkRef false),
-            session := plan.session, replyEnds,
+            session := plan.session, replyEnds := plan.replyEnds,
             money := (← IO.mkRef Lung.Spend.Ctx.initial), intent := intent }
         pure (env, Lung.Interp.profileOf lim plan.toolCount gateRounds plan.endSlot) }
-  LungSpec.RolesRead.buildEnvM fx sessionFlag setup.reviewer setup.members.isSome setup.sandbox.isSome setup.ports mem
+  LungSpec.RolesRead.buildEnvM fx sessionFlag chatFlag setup.reviewer setup.members.isSome setup.sandbox.isSome setup.ports mem
 
