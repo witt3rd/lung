@@ -342,6 +342,66 @@ for entry in items:
 print(json.dumps({"items": filtered[offset:offset + limit], "total": len(filtered), "limit": limit, "offset": offset}))
 PY
 ;;
+  *"'retry_exists', st.retry_exists"*) python3 - "$T/item_detail" "$T/sent_log" "\$@" <<'PY'
+import json, os, sys
+db = json.load(open(sys.argv[1]))
+sent_path = sys.argv[2]
+sent = json.load(open(sent_path)) if os.path.exists(sent_path) else []
+args = sys.argv[3:]
+vars_map = {}
+for i, a in enumerate(args):
+    if a == "-v" and i + 1 < len(args) and "=" in args[i + 1]:
+        k, v = args[i + 1].split("=", 1)
+        vars_map[k] = v
+item_id = vars_map.get("id", "")
+retry_id = vars_map.get("retry_id", f"{item_id}-retry")
+queue = vars_map.get("queue", "pool")
+entry = db.get(item_id)
+if not entry:
+    print(json.dumps({"found": False, "current_status": "unknown", "retry_exists": False, "has_body": False, "message_id": None, "ok": False}))
+    sys.exit(0)
+it = entry["item"]
+status = it.get("status") or "unknown"
+retry_exists = (retry_id in db) or any(s.get("id") == retry_id and s.get("queue") == queue for s in sent) or len(entry.get("lineage") or []) > 0
+if status in ("blocked", "needsClarification") and not retry_exists:
+    msg_id = 5000 + len(sent) + 1
+    sent.append({"kind": "retry", "queue": queue, "id": retry_id, "retry_of": item_id, "msg_id": msg_id})
+    json.dump(sent, open(sent_path, "w"))
+    print(json.dumps({"found": True, "current_status": status, "retry_exists": False, "has_body": True, "message_id": msg_id, "ok": True}))
+else:
+    print(json.dumps({"found": True, "current_status": status, "retry_exists": retry_exists, "has_body": True, "message_id": None, "ok": False}))
+PY
+;;
+  *"'about', st.about_id"*) python3 - "$T/item_detail" "$T/sent_log" "\$@" <<'PY'
+import json, os, sys
+db = json.load(open(sys.argv[1]))
+sent_path = sys.argv[2]
+sent = json.load(open(sent_path)) if os.path.exists(sent_path) else []
+args = sys.argv[3:]
+vars_map = {}
+for i, a in enumerate(args):
+    if a == "-v" and i + 1 < len(args) and "=" in args[i + 1]:
+        k, v = args[i + 1].split("=", 1)
+        vars_map[k] = v
+item_id = vars_map.get("id", "")
+steer_id = vars_map.get("steer_id", "")
+text = vars_map.get("text", "")
+queue = vars_map.get("queue", "pool")
+entry = db.get(item_id)
+if not entry:
+    print(json.dumps({"found": False, "current_status": "unknown", "message_id": None, "ok": False}))
+    sys.exit(0)
+it = entry["item"]
+status = it.get("status") or "unknown"
+if status == "claimed":
+    msg_id = 5000 + len(sent) + 1
+    sent.append({"kind": "steer", "queue": queue, "id": steer_id, "about": item_id, "text": text, "msg_id": msg_id})
+    json.dump(sent, open(sent_path, "w"))
+    print(json.dumps({"found": True, "current_status": status, "message_id": msg_id, "ok": True}))
+else:
+    print(json.dumps({"found": True, "current_status": status, "message_id": None, "ok": False}))
+PY
+;;
   *"'item_id', coalesce((select msg_key from live_msg)"*) python3 - "$T/item_detail" "\$@" <<'PY'
 import json, sys
 db = json.load(open(sys.argv[1]))
@@ -730,7 +790,7 @@ printf '{"decision_id":"00000000-0000-7000-8000-000000000080","decision_number":
 ' > "$T/decisions"
 echo "t" > "$T/cancel_ans"
 cat > "$T/item_detail" <<'JSON'
-{"a":{"item":{"id":"a","slug":"a","title":"first","status":"ready","priority":5,"files":["src/main.lean"],"project":"p","initiative_slug":"I-01","initiative_title":"First","created_at":1000,"updated_at":1000},"outcome":{"msg_id":1,"host":"h1","at":1000,"outcome":"blocked","kind":"runFailed","what":"lease lapsed","landed_sha":null,"spent_pico":"12","wall_seconds":8,"cause":{"cause":"leaseLapsed"}},"lineage":[{"lineage_id":"lin-1","item_id":"a-retry","supersedes_item_id":"a","resolved_by_item_id":"a-retry","resolved_by_commit":"abc9999","remediation_note":"auto-retried","created_at":1010}],"incident":{"incident_id":"inc-1","pattern_key":"runFailed:leaseLapsed","title":"Worker lease lapses","status":"resolved","fix_item_id":"fix-1","resolved_by_commit":"abc9999"}},"live-claimed":{"item":{"id":"live-claimed","slug":"live-claimed","title":"Implement live item lookup","status":"claimed","priority":2,"files":[],"project":"p","initiative_slug":null,"initiative_title":null,"created_at":1500,"updated_at":1500,"host":"worker-1","holder":"worker-1","lease_age_seconds":42,"prompt":"Implement live item lookup\nFull details here","intent":"Implement live item lookup\nFull details here","deps":["dep-1"],"class":"impl","enqueued_at":1500,"vt":2100},"outcome":null,"lineage":[],"incident":null}}
+{"a":{"item":{"id":"a","slug":"a","title":"first","status":"ready","priority":5,"files":["src/main.lean"],"project":"p","initiative_slug":"I-01","initiative_title":"First","created_at":1000,"updated_at":1000},"outcome":{"msg_id":1,"host":"h1","at":1000,"outcome":"blocked","kind":"runFailed","what":"lease lapsed","landed_sha":null,"spent_pico":"12","wall_seconds":8,"cause":{"cause":"leaseLapsed"}},"lineage":[{"lineage_id":"lin-1","item_id":"a-retry","supersedes_item_id":"a","resolved_by_item_id":"a-retry","resolved_by_commit":"abc9999","remediation_note":"auto-retried","created_at":1010}],"incident":{"incident_id":"inc-1","pattern_key":"runFailed:leaseLapsed","title":"Worker lease lapses","status":"resolved","fix_item_id":"fix-1","resolved_by_commit":"abc9999"}},"blk-1":{"item":{"id":"blk-1","slug":"blk-1","title":"Blocked task","status":"blocked","priority":1,"files":["impl/Main.lean"],"project":"p","initiative_slug":null,"initiative_title":null,"created_at":1400,"updated_at":1400},"outcome":{"msg_id":2,"host":"h1","at":1405,"outcome":"blocked","kind":"runFailed","what":"build failed","landed_sha":null,"spent_pico":"10","wall_seconds":5,"cause":null},"lineage":[],"incident":null},"live-claimed":{"item":{"id":"live-claimed","slug":"live-claimed","title":"Implement live item lookup","status":"claimed","priority":2,"files":[],"project":"p","initiative_slug":null,"initiative_title":null,"created_at":1500,"updated_at":1500,"host":"worker-1","holder":"worker-1","lease_age_seconds":42,"prompt":"Implement live item lookup\nFull details here","intent":"Implement live item lookup\nFull details here","deps":["dep-1"],"class":"impl","enqueued_at":1500,"vt":2100},"outcome":null,"lineage":[],"incident":null}}
 JSON
 cat > "$T/incident_detail" <<'JSON'
 {"inc-1":{"incident":{"incident_id":"inc-1","pattern_key":"runFailed:leaseLapsed","title":"Worker lease lapses","status":"resolved","fix_item_id":"fix-1","resolved_by_commit":"abc9999","created_at":900,"resolved_at":1020},"occurrences":[{"occurrence_id":"occ-1","q":"pool","msg_id":1,"item_id":"a","created_at":1000}],"fix_item":{"item_id":"fix-1","slug":"fix-1","title":"Harden lease renewal","status":"landed"}}}
@@ -1030,6 +1090,41 @@ echo "f" > "$T/cancel_ans"
 code=$(curl -sS -o "$T/body" -w '%{http_code}' -X POST -H "Content-Type: application/json" -d '{"id":"missing"}' "http://127.0.0.1:$PORT/v1/commands/cancel")
 [ "$code" = 409 ] && ran_case || fail "missing cancel id did not return 409 ($code)"
 echo "t" > "$T/cancel_ans"
+
+# 7b1. POST /v1/commands/retry (400 invalid/empty id, 404 missing, 409 non-blocked, 409 -retry/~retry suffix, 200 blocked -> 409 duplicate retry)
+code=$(curl -sS -o "$T/body" -w '%{http_code}' -X POST -H "Content-Type: application/json" -d '{"id":""}' "http://127.0.0.1:$PORT/v1/commands/retry")
+[ "$code" = 400 ] && jq -e '.error == "bad_request"' "$T/body" >/dev/null && ran_case || fail "retry empty id did not return 400 ($code)"
+
+code=$(curl -sS -o "$T/body" -w '%{http_code}' -X POST -H "Content-Type: application/json" -d '{"id":"missing"}' "http://127.0.0.1:$PORT/v1/commands/retry")
+[ "$code" = 404 ] && jq -e '.error == "not_found"' "$T/body" >/dev/null && ran_case || fail "retry missing id did not return 404 ($code): $(cat "$T/body")"
+
+code=$(curl -sS -o "$T/body" -w '%{http_code}' -X POST -H "Content-Type: application/json" -d '{"id":"live-claimed"}' "http://127.0.0.1:$PORT/v1/commands/retry")
+[ "$code" = 409 ] && jq -e '.error == "not_applied" and .refusal == "invalidTransition"' "$T/body" >/dev/null && ran_case || fail "retry non-blocked item did not return 409 ($code): $(cat "$T/body")"
+
+code=$(curl -sS -o "$T/body" -w '%{http_code}' -X POST -H "Content-Type: application/json" -d '{"id":"blk-1-retry"}' "http://127.0.0.1:$PORT/v1/commands/retry")
+[ "$code" = 409 ] && jq -e '.error == "not_applied" and .refusal == "retryExhausted"' "$T/body" >/dev/null && ran_case || fail "retry -retry suffix did not return 409 ($code): $(cat "$T/body")"
+
+code=$(curl -sS -o "$T/body" -w '%{http_code}' -X POST -H "Content-Type: application/json" -d '{"id":"blk-1~retry"}' "http://127.0.0.1:$PORT/v1/commands/retry")
+[ "$code" = 409 ] && jq -e '.error == "not_applied" and .refusal == "retryExhausted"' "$T/body" >/dev/null && ran_case || fail "retry ~retry suffix did not return 409 ($code): $(cat "$T/body")"
+
+code=$(curl -sS -o "$T/body" -w '%{http_code}' -X POST -H "Content-Type: application/json" -d '{"id":"blk-1"}' "http://127.0.0.1:$PORT/v1/commands/retry")
+[ "$code" = 200 ] && jq -e '.ok == true and .id == "blk-1" and .retry_id == "blk-1-retry" and .queue == "pool"' "$T/body" >/dev/null && ran_case || fail "POST /v1/commands/retry failed ($code): $(cat "$T/body")"
+
+code=$(curl -sS -o "$T/body" -w '%{http_code}' -X POST -H "Content-Type: application/json" -d '{"id":"blk-1"}' "http://127.0.0.1:$PORT/v1/commands/retry")
+[ "$code" = 409 ] && jq -e '.error == "not_applied" and .refusal == "retryExhausted"' "$T/body" >/dev/null && ran_case || fail "duplicate retry did not return 409 ($code): $(cat "$T/body")"
+
+# 7b1b. POST /v1/commands/steer (400 empty text/invalid id, 404 missing, 409 non-claimed, 200 claimed)
+code=$(curl -sS -o "$T/body" -w '%{http_code}' -X POST -H "Content-Type: application/json" -d '{"id":"live-claimed","text":"   "}' "http://127.0.0.1:$PORT/v1/commands/steer")
+[ "$code" = 400 ] && jq -e '.error == "bad_request"' "$T/body" >/dev/null && ran_case || fail "steer empty text did not return 400 ($code)"
+
+code=$(curl -sS -o "$T/body" -w '%{http_code}' -X POST -H "Content-Type: application/json" -d '{"id":"missing","text":"check logs"}' "http://127.0.0.1:$PORT/v1/commands/steer")
+[ "$code" = 404 ] && jq -e '.error == "not_found"' "$T/body" >/dev/null && ran_case || fail "steer missing id did not return 404 ($code): $(cat "$T/body")"
+
+code=$(curl -sS -o "$T/body" -w '%{http_code}' -X POST -H "Content-Type: application/json" -d '{"id":"blk-1","text":"check logs"}' "http://127.0.0.1:$PORT/v1/commands/steer")
+[ "$code" = 409 ] && jq -e '.error == "not_applied" and .refusal == "invalidTransition"' "$T/body" >/dev/null && ran_case || fail "steer non-claimed item did not return 409 ($code): $(cat "$T/body")"
+
+code=$(curl -sS -o "$T/body" -w '%{http_code}' -X POST -H "Content-Type: application/json" -d '{"id":"live-claimed","text":"Focus on unit tests"}' "http://127.0.0.1:$PORT/v1/commands/steer")
+[ "$code" = 200 ] && jq -e '.ok == true and .id == "live-claimed" and (.steer_id | startswith("live-claimed-steer-")) and .queue == "pool"' "$T/body" >/dev/null && ran_case || fail "POST /v1/commands/steer failed ($code): $(cat "$T/body")"
 
 # 7b2. POST /v1/commands/answer_ask (400 missing fields, 404 unknown ask, 200 answer, 409 already answered)
 code=$(curl -sS -o "$T/body" -w '%{http_code}' -X POST -H "Content-Type: application/json" -d '{"ask_id":"","choice":"approve"}' "http://127.0.0.1:$PORT/v1/commands/answer_ask")

@@ -3838,6 +3838,327 @@ data: ${JSON.stringify({ session_id: sessionId, last_seq: cursor })}
       return sendJson(res, 200, headers, { ok: true, id, queue });
     }
 
+    if (url.pathname === "/v1/commands/retry") {
+      if (req.method !== "POST") return sendJson(res, 405, headers, { error: "method_not_allowed" });
+      if (!principalMeetsRole(currentPrincipal, "operator")) {
+        return sendJson(res, 403, headers, { error: "forbidden", refusal: "unauthorized", detail: "operator role required" });
+      }
+      let body: unknown;
+      try {
+        body = await readJsonBody(req);
+      } catch {
+        return sendJson(res, 400, headers, { error: "bad_request", refusal: "notObject", detail: "invalid JSON body" });
+      }
+      if (typeof body !== "object" || body === null || Array.isArray(body)) {
+        return sendJson(res, 400, headers, { error: "bad_request", refusal: "notObject", detail: "body must be a JSON object" });
+      }
+      const b = body as Record<string, unknown>;
+      const rawId = b.id !== undefined ? b.id : b.item_id;
+      if (!isNonEmptyParam(rawId)) {
+        return sendJson(res, 400, headers, { error: "bad_request", refusal: "wrongType", detail: "id must be a non-empty string" });
+      }
+      const id = rawId.trim();
+      const rawQueue = b.queue;
+      if (rawQueue !== undefined && rawQueue !== null && (typeof rawQueue !== "string" || !rawQueue.trim())) {
+        return sendJson(res, 400, headers, { error: "bad_request", refusal: "wrongType", detail: "queue must be a non-empty string" });
+      }
+      const queue = typeof rawQueue === "string" ? rawQueue.trim() : "pool";
+      if (queue !== "pool") {
+        return sendJson(res, 400, headers, { error: "bad_request", refusal: "wrongType", detail: "only pool queue is supported" });
+      }
+      if (id.endsWith("-retry") || id.endsWith("~retry")) {
+        return sendJson(res, 409, headers, {
+          error: "not_applied",
+          refusal: "retryExhausted",
+          view: "retry",
+          detail: "retry item cannot be retried again",
+          id,
+          queue,
+        });
+      }
+      if (!isSafeIdent(id)) {
+        return sendJson(res, 400, headers, { error: "bad_request", refusal: "wrongType", detail: "invalid id" });
+      }
+      const retryId = `${id}-retry`;
+      const sql = `with target_item as (
+  select
+    it.item_id,
+    it.slug,
+    it.title,
+    it.status,
+    it.priority,
+    it.files,
+    (select h.payload->>'project' from lung.project_provider_history h where h.project_id = it.project_id order by h.recorded_at desc, h.version desc limit 1) as project_slug
+  from lung.items it
+  where it.item_id::text = :'id' or it.slug = :'id'
+  limit 1
+),
+live_msg as (
+  select q.msg_id, q.vt, h.host
+  from pgmq.q_pool q
+  left join lung.hold h on h.q = 'pool' and h.msg_id = q.msg_id and h.gen = q.read_ct
+  where coalesce(q.message->>'id', '') = :'id' or q.msg_id::text = :'id'
+     or exists (select 1 from target_item ti where coalesce(q.message->>'id', '') in (ti.item_id::text, ti.slug))
+  order by q.msg_id desc limit 1
+),
+latest_out as (
+  select o.msg_id, o.body, a.message as archived_message
+  from lung.outcome o
+  left join pgmq.a_pool a on a.msg_id = o.msg_id
+  where o.q = 'pool' and (o.msg_id::text = :'id' or coalesce(a.message->>'id', '') = :'id'
+    or exists (select 1 from target_item ti where coalesce(a.message->>'id', '') in (ti.item_id::text, ti.slug)))
+  order by o.at desc limit 1
+),
+item_state as (
+  select
+    (exists (select 1 from target_item) or exists (select 1 from live_msg) or exists (select 1 from latest_out)) as found,
+    coalesce(
+      (select case when lm.vt > clock_timestamp() and lm.host is not null then 'claimed' else 'pending' end from live_msg lm),
+      (select ti.status from target_item ti),
+      (select lo.body->>'outcome' from latest_out lo),
+      'unknown'
+    ) as current_status,
+    (
+      exists (select 1 from lung.sent s where s.q = :'queue' and s.id = :'retry_id')
+      or exists (select 1 from pgmq.q_pool q where coalesce(q.message->>'id', '') = :'retry_id')
+      or exists (select 1 from lung.items it2 where it2.slug = :'retry_id')
+      or exists (
+        select 1 from lung.item_lineage il
+        join target_item ti on (il.supersedes_item_id = ti.item_id or il.item_id = ti.item_id)
+        where il.resolved_by_item_id is not null or il.supersedes_item_id = ti.item_id
+      )
+    ) as retry_exists,
+    coalesce(
+      (
+        select (lo.archived_message - 'about') || jsonb_build_object('retry_of', :'id', 'retryOf', :'id')
+        from latest_out lo
+        where lo.archived_message is not null and jsonb_typeof(lo.archived_message) = 'object'
+      ),
+      (
+        select jsonb_strip_nulls(jsonb_build_object(
+          'title', ti.title,
+          'intent', ti.title,
+          'priority', ti.priority,
+          'files', coalesce(ti.files, '[]'::jsonb),
+          'project', nullif(ti.project_slug, ''),
+          'retry_of', :'id',
+          'retryOf', :'id'
+        ))
+        from target_item ti
+      )
+    ) as retry_body
+),
+sent_msg as (
+  select lung.send(:'queue', :'retry_id', st.retry_body, 0) as msg_id
+  from item_state st
+  where st.found
+    and st.current_status in ('blocked', 'needsClarification')
+    and not st.retry_exists
+    and st.retry_body is not null
+)
+select jsonb_build_object(
+  'found', st.found,
+  'current_status', st.current_status,
+  'retry_exists', st.retry_exists,
+  'has_body', st.retry_body is not null,
+  'message_id', (select msg_id from sent_msg limit 1),
+  'ok', ((select msg_id from sent_msg limit 1) is not null)
+)::text
+from item_state st`;
+      const r = await runPsql(sql, [["id", id], ["retry_id", retryId], ["queue", queue]]);
+      if (!r.ok) return failClosed(res, headers, "retry", r);
+      const ans = objOf(r.json);
+      if (!ans.found) {
+        return sendJson(res, 404, headers, { error: "not_found", view: "retry", detail: "item not found" });
+      }
+      if (ans.retry_exists) {
+        return sendJson(res, 409, headers, {
+          error: "not_applied",
+          refusal: "retryExhausted",
+          view: "retry",
+          detail: "retry already exists for item",
+          id,
+          retry_id: retryId,
+          queue,
+        });
+      }
+      const curStatus = String(ans.current_status ?? "unknown");
+      if (curStatus !== "blocked" && curStatus !== "needsClarification") {
+        return sendJson(res, 409, headers, {
+          error: "not_applied",
+          refusal: "invalidTransition",
+          view: "retry",
+          detail: `item status is ${curStatus}, expected blocked`,
+          id,
+          queue,
+        });
+      }
+      if (!ans.ok || ans.message_id === null || ans.message_id === undefined) {
+        return sendJson(res, 409, headers, {
+          error: "not_applied",
+          refusal: "retryExhausted",
+          view: "retry",
+          detail: "retry could not be enqueued",
+          id,
+          retry_id: retryId,
+          queue,
+        });
+      }
+      return sendJson(res, 200, headers, {
+        ok: true,
+        accepted: true,
+        status: "queued",
+        id,
+        retry_id: retryId,
+        queue,
+        message_id: ans.message_id,
+      });
+    }
+
+    if (url.pathname === "/v1/commands/steer") {
+      if (req.method !== "POST") return sendJson(res, 405, headers, { error: "method_not_allowed" });
+      if (!principalMeetsRole(currentPrincipal, "operator")) {
+        return sendJson(res, 403, headers, { error: "forbidden", refusal: "unauthorized", detail: "operator role required" });
+      }
+      let body: unknown;
+      try {
+        body = await readJsonBody(req);
+      } catch {
+        return sendJson(res, 400, headers, { error: "bad_request", refusal: "notObject", detail: "invalid JSON body" });
+      }
+      if (typeof body !== "object" || body === null || Array.isArray(body)) {
+        return sendJson(res, 400, headers, { error: "bad_request", refusal: "notObject", detail: "body must be a JSON object" });
+      }
+      const b = body as Record<string, unknown>;
+      const rawId = b.id !== undefined ? b.id : b.item_id;
+      if (!isSafeIdent(rawId)) {
+        return sendJson(res, 400, headers, { error: "bad_request", refusal: "wrongType", detail: "invalid id" });
+      }
+      const id = rawId.trim();
+      if (typeof b.text !== "string" || b.text.trim().length === 0 || b.text.includes(" ")) {
+        return sendJson(res, 400, headers, { error: "bad_request", refusal: "wrongType", detail: "text must be a non-empty string" });
+      }
+      const text = b.text.trim();
+      const rawQueue = b.queue;
+      if (rawQueue !== undefined && rawQueue !== null && (typeof rawQueue !== "string" || !rawQueue.trim())) {
+        return sendJson(res, 400, headers, { error: "bad_request", refusal: "wrongType", detail: "queue must be a non-empty string" });
+      }
+      const queue = typeof rawQueue === "string" ? rawQueue.trim() : "pool";
+      if (queue !== "pool") {
+        return sendJson(res, 400, headers, { error: "bad_request", refusal: "wrongType", detail: "only pool queue is supported" });
+      }
+      const steerId = `${id}-steer-${crypto.randomUUID().slice(0, 8)}`;
+      const replyTo = currentPrincipal ? currentPrincipal.principal_id : "";
+      const sql = `with target_item as (
+  select
+    it.item_id,
+    it.slug,
+    it.status,
+    (select h.payload->>'project' from lung.project_provider_history h where h.project_id = it.project_id order by h.recorded_at desc, h.version desc limit 1) as project_slug
+  from lung.items it
+  where it.item_id::text = :'id' or it.slug = :'id'
+  limit 1
+),
+live_msg as (
+  select
+    q.msg_id,
+    coalesce(nullif(q.message->>'id', ''), q.msg_id::text) as msg_key,
+    nullif(q.message->>'project', '') as msg_project,
+    q.vt,
+    h.host
+  from pgmq.q_pool q
+  left join lung.hold h on h.q = 'pool' and h.msg_id = q.msg_id and h.gen = q.read_ct
+  where coalesce(q.message->>'id', '') = :'id' or q.msg_id::text = :'id'
+     or exists (select 1 from target_item ti where coalesce(q.message->>'id', '') in (ti.item_id::text, ti.slug))
+  order by q.msg_id desc limit 1
+),
+latest_out as (
+  select o.msg_id, o.body
+  from lung.outcome o
+  left join pgmq.a_pool a on a.msg_id = o.msg_id
+  where o.q = 'pool' and (o.msg_id::text = :'id' or coalesce(a.message->>'id', '') = :'id'
+    or exists (select 1 from target_item ti where coalesce(a.message->>'id', '') in (ti.item_id::text, ti.slug)))
+  order by o.at desc limit 1
+),
+item_state as (
+  select
+    (exists (select 1 from target_item) or exists (select 1 from live_msg) or exists (select 1 from latest_out)) as found,
+    coalesce(
+      (select case when lm.vt > clock_timestamp() and lm.host is not null then 'claimed' else 'pending' end from live_msg lm),
+      (select ti.status from target_item ti),
+      (select lo.body->>'outcome' from latest_out lo),
+      'unknown'
+    ) as current_status,
+    coalesce(
+      (select lm.msg_key from live_msg lm),
+      (select ti.slug from target_item ti),
+      :'id'
+    ) as about_id,
+    coalesce(
+      (select lm.msg_project from live_msg lm),
+      (select nullif(ti.project_slug, '') from target_item ti)
+    ) as project_slug
+),
+sent_msg as (
+  select lung.send(
+    :'queue',
+    :'steer_id',
+    jsonb_strip_nulls(jsonb_build_object(
+      'about', st.about_id,
+      'intent', :'text',
+      'text', :'text',
+      'reply_to', nullif(:'reply_to', ''),
+      'project', st.project_slug
+    )),
+    0
+  ) as msg_id
+  from item_state st
+  where st.found and st.current_status = 'claimed'
+)
+select jsonb_build_object(
+  'found', st.found,
+  'current_status', st.current_status,
+  'message_id', (select msg_id from sent_msg limit 1),
+  'ok', ((select msg_id from sent_msg limit 1) is not null)
+)::text
+from item_state st`;
+      const r = await runPsql(sql, [["id", id], ["steer_id", steerId], ["text", text], ["reply_to", replyTo], ["queue", queue]]);
+      if (!r.ok) return failClosed(res, headers, "steer", r);
+      const ans = objOf(r.json);
+      if (!ans.found) {
+        return sendJson(res, 404, headers, { error: "not_found", view: "steer", detail: "item not found" });
+      }
+      const curStatus = String(ans.current_status ?? "unknown");
+      if (curStatus !== "claimed") {
+        return sendJson(res, 409, headers, {
+          error: "not_applied",
+          refusal: "invalidTransition",
+          view: "steer",
+          detail: `item status is ${curStatus}, expected claimed`,
+          id,
+          queue,
+        });
+      }
+      if (!ans.ok || ans.message_id === null || ans.message_id === undefined) {
+        return sendJson(res, 409, headers, {
+          error: "not_applied",
+          view: "steer",
+          detail: "steer could not be enqueued",
+          id,
+          queue,
+        });
+      }
+      return sendJson(res, 200, headers, {
+        ok: true,
+        accepted: true,
+        status: "queued",
+        id,
+        steer_id: steerId,
+        queue,
+        message_id: ans.message_id,
+      });
+    }
+
     if (url.pathname === "/v1/commands/answer_ask") {
       if (req.method !== "POST") return sendJson(res, 405, headers, { error: "method_not_allowed" });
       let body: unknown;
