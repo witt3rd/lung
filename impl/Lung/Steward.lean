@@ -1,3 +1,4 @@
+import Lung.AllowanceWireDb
 import Lung.BlockedDigestPort
 import Lung.HostRollPort
 import Lung.PoolQueue
@@ -105,6 +106,10 @@ def ports (c : Conn) (profJson : LeanJson.Compat.Json := .null) (home : String :
   execHostRoll _ _ _ _ := do
     let rs ← rollScriptPath profJson
     Lung.HostRollPort.execRollScript { tenantId := "", projectId := "", rollScript := rs }
+  readAllowanceLedger := Lung.AllowanceWireDb.readLedger c
+  appendAllowanceEntryCas := Lung.AllowanceWireDb.appendEntryCas c
+  writeAllowanceShadowLog := Lung.AllowanceWireDb.writeShadowLog c
+  recordAllowanceDrift := Lung.AllowanceWireDb.recordDiscrepancy c
   nowMs := do pure (← Std.Time.Timestamp.now).toMillisecondsSinceUnixEpoch.val.toNat
   out := IO.println
   errLine := IO.eprintln
