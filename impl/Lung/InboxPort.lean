@@ -10,9 +10,7 @@ Implementations: a directory (the layout `Lung.Inbox` already uses: `ID.msg`, ac
 queue service, a chat channel or an HTTP door is another instance of `Backend`. `Lung.InboxPortCheck.conformance` is the suite every backend must pass. -/
 namespace Lung.InboxPort
 
-structure Item where
-  id   : String
-  text : String
+abbrev Item := LungSpec.InboxFiles.Item
 
 structure Backend where
   name : String
@@ -22,27 +20,14 @@ structure Backend where
 
 def memBackend (pending done : IO.Ref (Array Item)) : Backend where
   name := "memory"
-  list := do pure ((← pending.get).qsort (·.id < ·.id))
-  ack id := do
-    let p ← pending.get
-    match p.find? (·.id == id) with
-    | some it => pending.set (p.filter (·.id != id)); done.modify (·.push it)
-    | none => pure ()
-  send id text := do
-    if (← pending.get).any (·.id == id) || (← done.get).any (·.id == id) then return false
-    pending.modify (·.push ⟨id, text⟩); return true
+  list := LungSpec.InboxFiles.memListM pending.get
+  ack id := LungSpec.InboxFiles.memAckM pending.get pending.set done.modify id
+  send id text := LungSpec.InboxFiles.memSendM pending.get done.get pending.modify id text
 
 def dirBackend (dir : System.FilePath) : Backend where
   name := "directory"
-  list := do
-    unless ← dir.pathExists do return #[]
-    let entries := (← Lung.Inbox.sortedEntries dir).filter fun e => LungSpec.InboxFiles.isItem e.fileName
-    entries.mapM fun e => do pure ⟨LungSpec.InboxFiles.itemId e.fileName, ← IO.FS.readFile e.path⟩
-  ack id := do
-    let f := dir / LungSpec.InboxFiles.itemFile id
-    if ← f.pathExists then
-      IO.FS.createDirAll (dir / "done")
-      IO.FS.rename f (dir / "done" / LungSpec.InboxFiles.itemFile id)
+  list := LungSpec.InboxFiles.dirListM (·.pathExists) Lung.Inbox.sortedEntries IO.FS.readFile dir
+  ack id := LungSpec.InboxFiles.dirAckM (·.pathExists) IO.FS.createDirAll IO.FS.rename dir id
   send id text := Lung.Inbox.send dir id text
 
 end Lung.InboxPort
