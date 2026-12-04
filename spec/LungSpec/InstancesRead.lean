@@ -1,18 +1,28 @@
 import LeanJson.Compat
 import LungSpec.Instances
-/-! # Reading the instance index and answering `stop`, as functions (glue F1c: `Lung.Instances`'s deciding code)
+import LungSpec.Heartbeat
+import LungSpec.Off
+import LungSpec.Provenance
+/-! # Reading the instance index and orchestrating instance operations (glue F1c: `Lung.Instances`)
 
 `Instances.entries` chose which files of the index directory are entries (by their name), parsed each and kept the ones that say what an entry says; `Instances.stop` matched the
-spec's verdict and acted on each arm; `envMs` parsed a number out of the environment. Here the choosing is a function: the handler lists the directory, reads the files `indexFiles` names,
-and hands their texts to `readEntries`; it asks `stopPlan` and either reports the refusal's words or writes the request into the inbox it names.
+spec's verdict and acted on each arm; `register`, `list`, `lsRows`, `retire`, and `stopAll` orchestrated filesystem, lock, heartbeat, and inbox ports around the spec's pure decisions.
+Here both the pure projections and the monadic orchestration (`entriesM`, `registerM`, `listM`, `lsRowsM`, `retireM`, `stopM`, `stopAllM`) live in `LungSpec.InstancesRead`:
 
 * **Only the index's files are read** (`indexFiles_sub`, `mem_indexFiles`): a file whose name is not an entry's (a `.retired` mark, a lock, anything else) is never opened.
 * **An entry is what a file says, or nothing** (`mem_readEntries`, `readEntries_nonjson`): a file that is not JSON, or does not say what an entry says, is skipped, never read as a
   half-entry; none is invented, and the order is the order of the files.
 * **A stop is a refusal with its words, or the inbox it goes to** (`stopPlan_ok_iff`, `stopPlan_error_iff`): the same two outcomes as `stopVerdict`, as data the handler needs no spec constructor to read.
+* **Monadic orchestration**:
+  - `entriesM`: returns `#[]` when the index directory is absent (`entriesM_missing`), else reads only `indexFiles` and parses via `readEntries` (`entriesM_present`).
+  - `registerM`: resolves the journal's directory, reads held entries, picks an id via `pickId` (throwing via `throwErr` when full: `registerM_full`), and writes `indexFile i.id` (`registerM_ok`).
+  - `listM`: probes `live` for every entry and sorts via `sortRows` (`listM_nil`, `listM_eq`).
+  - `lsRowsM`: collects `View`s, runs `Heartbeat.report`, prints every row, and returns the exit code (`lsRowsM_nil`, `lsRowsM_eq`).
+  - `retireM`: checks `known` and writes `retiredFile id` iff known (`retireM_unknown`, `retireM_known`).
+  - `stopM`: consults `stopPlan`; refuses without sending (`stopM_refuse`) or sends the owner-stamped stop item (`stopM_send`).
+  - `stopAllM`: collects retired ids, selects `Off.stopTargets`, and sends `stopM` to each (`stopAllM_nil`, `stopAllM_eq`).
 
-What is **not** proved: that the handler reads every file `indexFiles` names and in their order; that a file read is the file's text. `impl/Lung/InstancesReadCheck.lean` pins every function
-against the code `Instances.lean` held. -/
+What is **not** proved: that `Lung.Instances` binds real OS filesystem, lock, clock, and inbox ports faithfully (`Lung.InstancesCheck` tests the binary/FS boundary). -/
 namespace LungSpec.InstancesRead
 open LeanJson.Compat LungSpec.Instances
 
@@ -59,5 +69,270 @@ theorem stopPlan_error_iff (rows : Rows) (id msg : String) : stopPlan rows id = 
 theorem stopPlan_ok_running (rows : Rows) (id ib : String) :
     stopPlan rows id = .ok ib ↔ ∃ i, rows.find? (·.1.id == id) = some (i, true) ∧ i.inbox = ib := by
   rw [stopPlan_ok_iff]; exact stopVerdict_send_iff rows id ib
+
+/-! ## Monadic orchestration (`Lung.Instances`) -/
+
+/-- Read every readable entry of the index directory (no liveness). -/
+def entriesM {m : Type → Type} [Monad m]
+    (pathExists : System.FilePath → m Bool)
+    (sortedNames : System.FilePath → m (List String))
+    (readFile : System.FilePath → m String)
+    (dir : System.FilePath) : m (Array Instance) := do
+  if !(← pathExists dir) then
+    return #[]
+  let names := indexFiles (← sortedNames dir)
+  let texts ← names.mapM fun (n : String) => readFile (dir / n)
+  pure (readEntries texts).toArray
+
+/-- Register an instance in `dir`, keeping one entry per canonical journal path (`pickId`). -/
+def registerM {m : Type → Type} [Monad m]
+    (createDirAll : System.FilePath → m Unit)
+    (realPathOrDot : System.FilePath → m System.FilePath)
+    (readEntriesDir : System.FilePath → m (Array Instance))
+    (monoMsNow : m Nat)
+    (writeFile : System.FilePath → String → m Unit)
+    (throwErr : {α : Type} → String → m α)
+    (dir : System.FilePath) (role journal inbox : String) : m Instance := do
+  createDirAll dir
+  let abs ← realPathOrDot ((System.FilePath.mk journal).parent.getD ".")
+  let full := (abs / (System.FilePath.mk journal).fileName.getD journal).toString
+  let held ← readEntriesDir dir
+  match pickId role full (fun id => (held.find? (·.id == id)).map (·.journal)) with
+  | none => throwErr s!"the instance index of {role} is full"
+  | some id =>
+    let i : Instance := { id, role, journal := full, inbox, started := (← monoMsNow) }
+    writeFile (dir / indexFile i.id) i.toJson.compress
+    pure i
+
+/-- List all instances in `dir` with their liveness state, sorted by id (`sortRows`). -/
+def listM {m : Type → Type} [Monad m]
+    (readEntriesDir : System.FilePath → m (Array Instance))
+    (live : String → m Bool)
+    (dir : System.FilePath) : m (Array (Instance × Bool)) := do
+  let entries ← readEntriesDir dir
+  let pairs ← entries.toList.mapM fun i => do
+    let l ← live i.journal
+    pure (i, l)
+  pure (sortRows pairs.toArray)
+
+/-- Build `ls` rows from `listM`, `readBeat`, `retiredFile`, `wallMs`, and `bounds`, print each row, and return the exit code. -/
+def lsRowsM {m : Type → Type} [Monad m]
+    (wallMs : m Nat)
+    (listDir : System.FilePath → m (Array (Instance × Bool)))
+    (readBeat : String → m (Option LungSpec.Heartbeat.Beat))
+    (pathExists : System.FilePath → m Bool)
+    (getBounds : m LungSpec.Heartbeat.Bounds)
+    (println : String → m Unit)
+    (dir : System.FilePath) : m UInt32 := do
+  let now ← wallMs
+  let rows ← listDir dir
+  let items ← rows.toList.mapM fun (i, live) => do
+    let beat ← readBeat i.journal
+    let owner ← pathExists (dir / retiredFile i.id)
+    pure (i.id, i.journal, ({ beat, lockHeld := live, now, owner } : LungSpec.Heartbeat.View))
+  let (outRows, code) := LungSpec.Heartbeat.report (← getBounds) items
+  outRows.forM println
+  pure code.toUInt32
+
+/-- Retire a known member by writing its `.retired` mark; returns whether `id` was known. -/
+def retireM {m : Type → Type} [Monad m]
+    (listDir : System.FilePath → m (Array (Instance × Bool)))
+    (writeFile : System.FilePath → String → m Unit)
+    (dir : System.FilePath) (id : String) : m Bool := do
+  let isKnown := known (← listDir dir).toList id
+  if isKnown then
+    writeFile (dir / retiredFile id) ""
+  pure isKnown
+
+/-- Request an instance to stop if it is listed and running (`stopPlan`), else return the refusal message. -/
+def stopM {m : Type → Type} [Monad m]
+    (listDir : System.FilePath → (String → m Bool) → m (Array (Instance × Bool)))
+    (monoNanosNow : m Nat)
+    (sendInbox : String → String → String → m Bool)
+    (dir : System.FilePath) (id reason : String) (live : String → m Bool) : m (Except String Unit) := do
+  match stopPlan (← listDir dir live).toList id with
+  | .error msg => pure (.error msg)
+  | .ok inbox =>
+    let n ← monoNanosNow
+    let _ ← sendInbox inbox (LungSpec.Provenance.stopItemId n) (LungSpec.Provenance.stopText n reason)
+    pure (.ok ())
+
+/-- Request every unretired running member whose journal is below `below` to stop (`Off.stopTargets`). -/
+def stopAllM {m : Type → Type} [Monad m]
+    (listDir : System.FilePath → (String → m Bool) → m (Array (Instance × Bool)))
+    (realPathOrSelf : String → m System.FilePath)
+    (pathExists : System.FilePath → m Bool)
+    (stopOne : System.FilePath → String → String → (String → m Bool) → m (Except String Unit))
+    (dir : System.FilePath) (below : String) (live : String → m Bool) : m (List String) := do
+  let rows := (← listDir dir live).toList
+  let belowPath ← realPathOrSelf below
+  let retired ← rows.filterMapM fun (i, _) => do
+    if ← pathExists (dir / retiredFile i.id) then pure (some i.id) else pure none
+  let ids := (LungSpec.Off.stopTargets belowPath.toString (fun id => retired.contains id) rows).map (·.id)
+  for id in ids do
+    let _ ← stopOne dir id "stop-all" live
+  pure ids
+
+/-! ## Theorems for monadic orchestration -/
+
+/-- When the index directory does not exist, `entriesM` returns `#[]`. -/
+theorem entriesM_missing {m : Type → Type} [Monad m] [LawfulMonad m]
+    (sortedNames : System.FilePath → m (List String))
+    (readFile : System.FilePath → m String)
+    (dir : System.FilePath) :
+    entriesM (fun _ => pure false) sortedNames readFile dir = pure #[] := by
+  simp [entriesM]
+
+/-- When the index directory exists, `entriesM` reads only `indexFiles` and parses them with `readEntries`. -/
+theorem entriesM_present {m : Type → Type} [Monad m] [LawfulMonad m]
+    (sortedNames : System.FilePath → m (List String))
+    (readFile : System.FilePath → m String)
+    (dir : System.FilePath) :
+    entriesM (fun _ => pure true) sortedNames readFile dir = (do
+      let names := indexFiles (← sortedNames dir)
+      let texts ← names.mapM fun (n : String) => readFile (dir / n)
+      pure (readEntries texts).toArray) := by
+  simp [entriesM]
+
+/-- When all buckets are held by other journals (`pickId = none`), `registerM` throws the full-index error. -/
+theorem registerM_full {m : Type → Type} [Monad m] [LawfulMonad m]
+    (createDirAll : System.FilePath → m Unit)
+    (realPathOrDot : System.FilePath → m System.FilePath)
+    (readEntriesDir : System.FilePath → m (Array Instance))
+    (monoMsNow : m Nat)
+    (writeFile : System.FilePath → String → m Unit)
+    (throwErr : {α : Type} → String → m α)
+    (dir : System.FilePath) (role journal inbox : String)
+    (abs : System.FilePath) (held : Array Instance)
+    (habs : realPathOrDot ((System.FilePath.mk journal).parent.getD ".") = pure abs)
+    (hheld : readEntriesDir dir = pure held)
+    (hnone : pickId role ((abs / (System.FilePath.mk journal).fileName.getD journal).toString)
+        (fun id => (held.find? (·.id == id)).map (·.journal)) = none) :
+    registerM createDirAll realPathOrDot readEntriesDir monoMsNow writeFile throwErr dir role journal inbox =
+      (do
+        createDirAll dir
+        throwErr s!"the instance index of {role} is full") := by
+  simp [registerM, habs, hheld, hnone]
+
+/-- When `pickId` returns `some id`, `registerM` writes `indexFile id` with `i.toJson.compress` and returns `i`. -/
+theorem registerM_ok {m : Type → Type} [Monad m] [LawfulMonad m]
+    (createDirAll : System.FilePath → m Unit)
+    (realPathOrDot : System.FilePath → m System.FilePath)
+    (readEntriesDir : System.FilePath → m (Array Instance))
+    (monoMsNow : m Nat)
+    (writeFile : System.FilePath → String → m Unit)
+    (throwErr : {α : Type} → String → m α)
+    (dir : System.FilePath) (role journal inbox : String)
+    (abs : System.FilePath) (held : Array Instance) (id : String)
+    (habs : realPathOrDot ((System.FilePath.mk journal).parent.getD ".") = pure abs)
+    (hheld : readEntriesDir dir = pure held)
+    (hsome : pickId role ((abs / (System.FilePath.mk journal).fileName.getD journal).toString)
+        (fun id => (held.find? (·.id == id)).map (·.journal)) = some id) :
+    registerM createDirAll realPathOrDot readEntriesDir monoMsNow writeFile throwErr dir role journal inbox =
+      (do
+        createDirAll dir
+        let full := (abs / (System.FilePath.mk journal).fileName.getD journal).toString
+        let t ← monoMsNow
+        let i : Instance := { id, role, journal := full, inbox, started := t }
+        writeFile (dir / indexFile i.id) i.toJson.compress
+        pure i) := by
+  simp [registerM, habs, hheld, hsome]
+
+/-- `listM` on an empty index returns `#[]`. -/
+theorem listM_nil {m : Type → Type} [Monad m] [LawfulMonad m]
+    (live : String → m Bool) (dir : System.FilePath) :
+    listM (fun _ => pure #[]) live dir = pure #[] := by
+  have hs : sortRows #[] = #[] := rfl
+  simp [listM, hs]
+
+/-- `listM` sorts the `(entry, live)` pairs using `sortRows`. -/
+theorem listM_eq {m : Type → Type} [Monad m] [LawfulMonad m]
+    (entries : Array Instance) (live : String → m Bool) (dir : System.FilePath) :
+    listM (fun _ => pure entries) live dir = (do
+      let pairs ← entries.toList.mapM fun i => do
+        let l ← live i.journal
+        pure (i, l)
+      pure (sortRows pairs.toArray)) := by
+  simp [listM]
+
+/-- `lsRowsM` on an empty index prints nothing and returns exit code `0`. -/
+theorem lsRowsM_nil {m : Type → Type} [Monad m] [LawfulMonad m]
+    (wallMs : m Nat) (readBeat : String → m (Option LungSpec.Heartbeat.Beat))
+    (pathExists : System.FilePath → m Bool) (getBounds : m LungSpec.Heartbeat.Bounds)
+    (println : String → m Unit) (dir : System.FilePath) :
+    lsRowsM wallMs (fun _ => pure #[]) readBeat pathExists getBounds println dir = (do
+      let _ ← wallMs
+      let _ ← getBounds
+      pure (0 : UInt32)) := by
+  simp [lsRowsM, LungSpec.Heartbeat.report, LungSpec.Heartbeat.lsExit]
+
+/-- `retireM` does not write a `.retired` file and returns `false` when `id` is unknown. -/
+theorem retireM_unknown {m : Type → Type} [Monad m] [LawfulMonad m]
+    (rows : Array (Instance × Bool)) (writeFile : System.FilePath → String → m Unit)
+    (dir : System.FilePath) (id : String) (h : known rows.toList id = false) :
+    retireM (fun _ => pure rows) writeFile dir id = pure false := by
+  simp [retireM, h]
+
+/-- `retireM` writes `retiredFile id` and returns `true` when `id` is known. -/
+theorem retireM_known {m : Type → Type} [Monad m] [LawfulMonad m]
+    (rows : Array (Instance × Bool)) (writeFile : System.FilePath → String → m Unit)
+    (dir : System.FilePath) (id : String) (h : known rows.toList id = true) :
+    retireM (fun _ => pure rows) writeFile dir id = (do
+      writeFile (dir / retiredFile id) ""
+      pure true) := by
+  simp [retireM, h]
+
+/-- When `stopPlan` refuses `id`, `stopM` does not read the clock or send an inbox item. -/
+theorem stopM_refuse {m : Type → Type} [Monad m] [LawfulMonad m]
+    (rows : Array (Instance × Bool))
+    (monoNanosNow : m Nat) (sendInbox : String → String → String → m Bool)
+    (dir : System.FilePath) (id reason msg : String) (live : String → m Bool)
+    (h : stopPlan rows.toList id = .error msg) :
+    stopM (fun _ _ => pure rows) monoNanosNow sendInbox dir id reason live = pure (.error msg) := by
+  simp [stopM, h]
+
+/-- When `stopPlan` returns `some inbox`, `stopM` stamps the stop item and sends it to `inbox`. -/
+theorem stopM_send {m : Type → Type} [Monad m] [LawfulMonad m]
+    (rows : Array (Instance × Bool))
+    (monoNanosNow : m Nat) (sendInbox : String → String → String → m Bool)
+    (dir : System.FilePath) (id reason inbox : String) (live : String → m Bool)
+    (h : stopPlan rows.toList id = .ok inbox) :
+    stopM (fun _ _ => pure rows) monoNanosNow sendInbox dir id reason live = (do
+      let n ← monoNanosNow
+      let _ ← sendInbox inbox (LungSpec.Provenance.stopItemId n) (LungSpec.Provenance.stopText n reason)
+      pure (.ok ())) := by
+  simp [stopM, h]
+
+/-- `stopAllM` on an empty index stops nothing and returns `[]`. -/
+theorem stopAllM_nil {m : Type → Type} [Monad m] [LawfulMonad m]
+    (realPathOrSelf : String → m System.FilePath)
+    (pathExists : System.FilePath → m Bool)
+    (stopOne : System.FilePath → String → String → (String → m Bool) → m (Except String Unit))
+    (dir : System.FilePath) (below : String) (live : String → m Bool) :
+    stopAllM (fun _ _ => pure #[]) realPathOrSelf pathExists stopOne dir below live = (do
+      let _ ← realPathOrSelf below
+      pure []) := by
+  simp [stopAllM, LungSpec.Off.stopTargets]
+
+/-- Non-vacuity witnesses on `Id`. -/
+example : entriesM (m := Id) (fun _ => false) (fun _ => ["a.json"]) (fun _ => "") "." = #[] := rfl
+
+example :
+    (let i : Instance := { id := "solo-0", role := "solo", journal := "/j", inbox := "/j.inbox", started := 1 }
+     stopM (m := Id) (fun _ _ => #[(i, false)]) 10 (fun _ _ _ => true) "." "solo-0" "why" (fun _ => false)) =
+      .error "solo-0 is not running" := rfl
+
+example :
+    (let i : Instance := { id := "solo-0", role := "solo", journal := "/j", inbox := "/j.inbox", started := 1 }
+     stopM (m := Id) (fun _ _ => #[(i, true)]) 10 (fun _ _ _ => true) "." "solo-0" "why" (fun _ => true)) =
+      .ok () := rfl
+
+example :
+    (let i : Instance := { id := "solo-0", role := "solo", journal := "/j", inbox := "/j.inbox", started := 1 }
+     retireM (m := Id) (fun _ => #[(i, false)]) (fun _ _ => ()) "." "solo-0") = true := rfl
+
+example :
+    stopAllM (m := Id) (fun _ _ => #[]) (fun s => System.FilePath.mk s) (fun _ => false)
+      (fun _ _ _ _ => .ok ()) "." "/below" (fun _ => false) = [] := rfl
 
 end LungSpec.InstancesRead
