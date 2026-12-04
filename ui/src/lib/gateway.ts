@@ -24,6 +24,7 @@ export type ViewName =
   | "worker-tail.v1"
   | "kpi-detail.v1"
   | "costs.v1"
+  | "flight.v1"
   | "users.v1";
 
 export interface ViewEnvelope<V extends ViewName, D> {
@@ -315,6 +316,109 @@ export interface SteerResult {
   id: string;
   steer_id: string;
   queue: string;
+}
+
+export interface ResubmitPayload {
+  intent?: string;
+  done_when?: string;
+  files?: string[];
+  profile?: string;
+  queue?: string;
+  confirmation_token?: string | null;
+}
+
+export interface ResubmitResult {
+  ok: boolean;
+  id: string;
+  resubmit_id: string;
+  supersedes: string;
+  queue: string;
+  status: string;
+  message_id: number | null;
+}
+
+export type HoldScope = "fleet" | "project" | "item" | "away";
+
+export interface SetHoldPayload {
+  scope: HoldScope;
+  target_id: string;
+  active: boolean;
+  reason: string;
+  ttl_seconds?: number | null;
+  confirmation_token?: string | null;
+}
+
+export interface SetHoldResult {
+  ok: boolean;
+  scope: HoldScope;
+  target_id: string;
+  active: boolean;
+  reason: string;
+  ttl_seconds: number | null;
+}
+
+export type FlightTimelineTone = "ready" | "running" | "warn" | "blocked" | "neutral";
+
+export interface FlightQueryParams {
+  tenant?: string;
+  project?: string;
+  run_id?: string;
+  include_logs?: boolean;
+}
+
+export interface FlightTimelineEvent {
+  seq: number;
+  at: number | null;
+  phase: string;
+  kind: string;
+  title: string;
+  detail: string | null;
+  host: string | null;
+  tone: FlightTimelineTone;
+  spent_pico: string | null;
+  wall_seconds: number | null;
+  pointer: string | null;
+}
+
+export interface FlightPhaseSpan {
+  phase: string;
+  start: number | null;
+  finish: number | null;
+  event_count: number;
+}
+
+export interface FlightGap {
+  kind: string;
+  seq?: number | null;
+  phase?: string | null;
+  label?: string | null;
+}
+
+export interface FlightLogPointer {
+  kind: string;
+  label: string;
+  url: string | null;
+  pointer: string | null;
+  size_bytes: number | null;
+}
+
+export interface FlightViewData {
+  run_id: string;
+  item_id: string | null;
+  slug: string | null;
+  project: string | null;
+  status: string;
+  host: string | null;
+  complete: boolean;
+  dead: boolean;
+  event_count: number;
+  spent_pico: string | null;
+  wall_seconds: number | null;
+  landed_sha: string | null;
+  phases: FlightPhaseSpan[];
+  events: FlightTimelineEvent[];
+  gaps: FlightGap[];
+  log_pointers: FlightLogPointer[];
 }
 
 export interface CostsQueryParams {
@@ -1296,6 +1400,83 @@ function decodeKpiSpendBuckets(raw: unknown, label: string): KpiSpendBucket[] {
       spent_usd: asStr(entry.spent_usd, `${label}[${i}].spent_usd`),
     };
   });
+}
+
+export function decodeFlightViewData(raw: unknown): FlightViewData {
+  if (!isObj(raw)) throw new GatewayError(502, "decode_error", "flight.v1 data must be object");
+  const phases = asArr(raw.phases ?? [], "phases").map((entry, i) => {
+    if (!isObj(entry)) throw new GatewayError(502, "decode_error", `phases[${i}] invalid`);
+    const event_count =
+      typeof entry.event_count === "number"
+        ? asNum(entry.event_count, `phases[${i}].event_count`)
+        : typeof entry.events === "number"
+          ? asNum(entry.events, `phases[${i}].events`)
+          : Array.isArray(entry.events)
+            ? entry.events.length
+            : 0;
+    return {
+      phase: asStr(entry.phase, `phases[${i}].phase`),
+      start: entry.start === undefined ? null : asOptNum(entry.start, `phases[${i}].start`),
+      finish: entry.finish === undefined ? null : asOptNum(entry.finish, `phases[${i}].finish`),
+      event_count,
+    };
+  });
+  const events = asArr(raw.events ?? [], "events").map((entry, i) => {
+    if (!isObj(entry)) throw new GatewayError(502, "decode_error", `events[${i}] invalid`);
+    const t = typeof entry.tone === "string" ? entry.tone : "neutral";
+    const tone: FlightTimelineTone =
+      t === "ready" || t === "running" || t === "warn" || t === "blocked" ? t : "neutral";
+    return {
+      seq: asNum(entry.seq, `events[${i}].seq`),
+      at: entry.at === undefined ? null : asOptNum(entry.at, `events[${i}].at`),
+      phase: asStr(entry.phase, `events[${i}].phase`),
+      kind: asStr(entry.kind, `events[${i}].kind`),
+      title: asStr(entry.title, `events[${i}].title`),
+      detail: entry.detail === undefined ? null : asOptStr(entry.detail, `events[${i}].detail`),
+      host: entry.host === undefined ? null : asOptStr(entry.host, `events[${i}].host`),
+      tone,
+      spent_pico: entry.spent_pico === undefined ? null : asOptPico(entry.spent_pico, `events[${i}].spent_pico`),
+      wall_seconds: entry.wall_seconds === undefined ? null : asOptNum(entry.wall_seconds, `events[${i}].wall_seconds`),
+      pointer: entry.pointer === undefined ? null : asOptStr(entry.pointer, `events[${i}].pointer`),
+    };
+  });
+  const gaps = asArr(raw.gaps ?? [], "gaps").map((entry, i) => {
+    if (!isObj(entry)) throw new GatewayError(502, "decode_error", `gaps[${i}] invalid`);
+    return {
+      kind: asStr(entry.kind, `gaps[${i}].kind`),
+      seq: entry.seq === undefined ? null : asOptNum(entry.seq, `gaps[${i}].seq`),
+      phase: entry.phase === undefined ? null : asOptStr(entry.phase, `gaps[${i}].phase`),
+      label: entry.label === undefined ? null : asOptStr(entry.label, `gaps[${i}].label`),
+    };
+  });
+  const log_pointers = asArr(raw.log_pointers ?? [], "log_pointers").map((entry, i) => {
+    if (!isObj(entry)) throw new GatewayError(502, "decode_error", `log_pointers[${i}] invalid`);
+    return {
+      kind: asStr(entry.kind, `log_pointers[${i}].kind`),
+      label: asStr(entry.label, `log_pointers[${i}].label`),
+      url: entry.url === undefined ? null : asOptStr(entry.url, `log_pointers[${i}].url`),
+      pointer: entry.pointer === undefined ? null : asOptStr(entry.pointer, `log_pointers[${i}].pointer`),
+      size_bytes: entry.size_bytes === undefined ? null : asOptNum(entry.size_bytes, `log_pointers[${i}].size_bytes`),
+    };
+  });
+  return {
+    run_id: asStr(raw.run_id ?? raw.run ?? raw.item_id, "run_id"),
+    item_id: raw.item_id === undefined ? null : asOptStr(raw.item_id, "item_id"),
+    slug: raw.slug === undefined ? null : asOptStr(raw.slug, "slug"),
+    project: raw.project === undefined ? null : asOptStr(raw.project, "project"),
+    status: asStr(raw.status, "status"),
+    host: raw.host === undefined ? null : asOptStr(raw.host, "host"),
+    complete: Boolean(raw.complete),
+    dead: Boolean(raw.dead),
+    event_count: typeof raw.event_count === "number" ? asNum(raw.event_count, "event_count") : events.length,
+    spent_pico: raw.spent_pico === undefined ? null : asOptPico(raw.spent_pico, "spent_pico"),
+    wall_seconds: raw.wall_seconds === undefined ? null : asOptNum(raw.wall_seconds, "wall_seconds"),
+    landed_sha: raw.landed_sha === undefined ? null : asOptStr(raw.landed_sha, "landed_sha"),
+    phases,
+    events,
+    gaps,
+    log_pointers,
+  };
 }
 
 export function decodeCostsViewData(raw: unknown): CostsViewData {
@@ -2719,6 +2900,23 @@ export class GatewayClient {
     }
     return decodeEnvelope(body, "costs.v1", decodeCostsViewData);
   }
+  async flight(id: string, params?: FlightQueryParams): Promise<ViewEnvelope<"flight.v1", FlightViewData>> {
+    const qs = new URLSearchParams({ id, run_id: params?.run_id ?? id });
+    if (params?.tenant) qs.set("tenant", params.tenant);
+    if (params?.project) qs.set("project", params.project);
+    if (params?.include_logs !== undefined) qs.set("include_logs", params.include_logs ? "1" : "0");
+    const res = await fetch(`${this.baseUrl}/v1/views/flight.v1?${qs.toString()}`, { headers: this.authHeaders({ Accept: "application/json" }) });
+    const body = await res.json().catch(() => null);
+    if (!res.ok) {
+      const errObj = isObj(body) ? body : {};
+      throw new GatewayError(
+        res.status,
+        typeof errObj.error === "string" ? errObj.error : `http_${res.status}`,
+        typeof errObj.detail === "string" ? errObj.detail : `gateway returned ${res.status}`,
+      );
+    }
+    return decodeEnvelope(body, "flight.v1", decodeFlightViewData);
+  }
   fleet(params?: ListQueryParams) {
     return this.fetchView("fleet.v1", decodeFleetData, params);
   }
@@ -2972,6 +3170,44 @@ export class GatewayClient {
       id: asStr(raw.id, "id"),
       steer_id: asStr(raw.steer_id, "steer_id"),
       queue: asStr(raw.queue, "queue"),
+    };
+  }
+
+  async resubmitItem(id: string, options: ResubmitPayload = {}): Promise<ResubmitResult> {
+    const queue = options.queue ?? "pool";
+    const payload: Record<string, unknown> = { id, queue };
+    if (options.intent !== undefined) payload.intent = options.intent;
+    if (options.done_when !== undefined) payload.done_when = options.done_when;
+    if (options.files !== undefined) payload.files = options.files;
+    if (options.profile !== undefined) payload.profile = options.profile;
+    if (options.confirmation_token !== undefined) payload.confirmation_token = options.confirmation_token;
+    const raw = await this.postCommand("/v1/commands/resubmit", payload);
+    if (!isObj(raw)) throw new GatewayError(502, "decode_error", "resubmit response must be object");
+    return {
+      ok: Boolean(raw.ok),
+      id: asStr(raw.id, "id"),
+      resubmit_id: asStr(raw.resubmit_id, "resubmit_id"),
+      supersedes: raw.supersedes === undefined ? id : asStr(raw.supersedes, "supersedes"),
+      queue: raw.queue === undefined ? queue : asStr(raw.queue, "queue"),
+      status: raw.status === undefined ? "queued" : asStr(raw.status, "status"),
+      message_id: raw.message_id === undefined ? null : asOptNum(raw.message_id, "message_id"),
+    };
+  }
+
+  async setHold(payload: SetHoldPayload): Promise<SetHoldResult> {
+    const raw = await this.postCommand("/v1/commands/hold", payload);
+    if (!isObj(raw)) throw new GatewayError(502, "decode_error", "hold response must be object");
+    const scope = asStr(raw.scope, "scope");
+    if (scope !== "fleet" && scope !== "project" && scope !== "item" && scope !== "away") {
+      throw new GatewayError(502, "decode_error", `unknown hold scope: ${scope}`);
+    }
+    return {
+      ok: Boolean(raw.ok),
+      scope,
+      target_id: asStr(raw.target_id, "target_id"),
+      active: Boolean(raw.active),
+      reason: typeof raw.reason === "string" ? raw.reason : payload.reason,
+      ttl_seconds: raw.ttl_seconds === undefined ? null : asOptNum(raw.ttl_seconds, "ttl_seconds"),
     };
   }
 
