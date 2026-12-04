@@ -4,6 +4,7 @@ import LungSpec.CallNumbers
 import LungSpec.SpendCall
 import LungSpec.SpendRun
 import LungSpec.OutcomeEnd
+import LungSpec.SessionRound
 /-! # LungSpec.InterpStep: the interpreter's step decisions and monadic handler orchestration (decision 0043, slice: `Lung.Interp`)
 
 `Lung.Interp.drive` branched on a Bool inside the loop (`if stopped then pure () else ...`): whether the rest of a model call (the reminder and the events it produces) is
@@ -21,6 +22,10 @@ and monadic orchestration over abstract effect callbacks; the interpreter suppli
 * **Money step** (`moneyStepM`): when `spend = none`, or when `InterpRun.priced` is `none`, or when `InterpRun.stopOf` is `none`, `moneyStepM` returns `false` without
   ending the run (`moneyStepM_off`, `moneyStepM_unpriced`, `moneyStepM_continue`); when `stopOf step = some r`, it prints `SpendCall.stopSay r`, applies
   `System.endOutcome (SpendRun.stopOutcome r)`, and returns `true` (`moneyStepM_stop`).
+* **End, reminder, and drive** (`applyEndM`, `remindM`, `afterCallM`, `actM`, `actsM`, `driveStepM`): `applyEndM` writes `entry` when present and sets `report` to `some text` (`applyEndM_none`, `applyEndM_some`);
+  `remindM` returns `none` when `SessionRound.reminderStep` is `none` (`remindM_none`) and sets `r'`, appends `Outcome.reminderRecord`, prints `Outcome.reminderSay`, and stores `Outcome.reminderMessage` when `some r'` (`remindM_some`);
+  `afterCallM` asks `remindM` when `InterpRun.reminderAsk evs` is `some` (`afterCallM_unasked`, `afterCallM_asked`); `actM` and `actsM` execute `HostAct` actions in order (`actsM_nil`, `actsM_cons`, `actM_record_no_crash`, `actM_callLlm_stopped`, `actM_callLlm_go`, `actM_runTools`, `actM_gate`, `actM_report`);
+  `driveStepM` polls iff `HostDrive.polls h`, runs `hostStep p h fresh`, executes `actsM`, updates `reported` via `reportedOf`, and returns `some (h'.enqueue produced)` (`driveStepM_done`, `driveStepM_step`).
 
 Not proved: that the `IO` callbacks supplied by `Lung.Interp` implement the contracts of `Lung.Verifier.check`, `Lung.Spend.afterReply`, `Lung.Store.put`, or `git`.
 `scripts/test_core.sh`, `test_core_gate.sh`, `test_core_steer.sh` and `test_core_recover.sh` run the interpreter at the process boundary. -/
@@ -372,6 +377,232 @@ theorem moneyStepM_stop {U A C : Type}
   rw [har] at hstop
   simp [hstop]
 
+/-! ## End, reminder, and drive orchestration -/
+
+/-- Monadic orchestration of `applyEnd`: when `r = some (entry, text)`, appends `entry` (if any) to the journal
+and sets the report cell to `some text`; when `r = none`, does nothing. -/
+def applyEndM {m : Type → Type} [Monad m]
+    (appendJournal : Entry → m Unit)
+    (setReport : Option String → m Unit)
+    (r : Option (Option Entry × String)) : m Unit :=
+  match r with
+  | none => pure ()
+  | some (entry, text) => do
+    if let some en := entry then appendJournal en
+    setReport (some text)
+
+theorem applyEndM_none {m : Type → Type} [Monad m]
+    (appendJournal : Entry → m Unit) (setReport : Option String → m Unit) :
+    applyEndM appendJournal setReport none = pure () := rfl
+
+theorem applyEndM_some (appendJournal : Entry → Id Unit) (setReport : Option String → Id Unit)
+    (entry : Option Entry) (text : String) :
+    applyEndM appendJournal setReport (some (entry, text)) =
+      (do if let some en := entry then appendJournal en; setReport (some text)) := by
+  cases entry <;> rfl
+
+/-- Monadic orchestration of `remind`: asks `SessionRound.reminderStep`; if `none`, returns `none`;
+if `some r'`, updates reminders, appends `Outcome.reminderRecord`, prints `Outcome.reminderSay`, and stores `Outcome.reminderMessage`. -/
+def remindM {m : Type → Type} [Monad m]
+    (outcomes replyEnds : Bool)
+    (getReminders : m Outcome.Reminders)
+    (getReported : m Bool)
+    (setReminders : Outcome.Reminders → m Unit)
+    (appendJournal : Entry → m Unit)
+    (eprintln : String → m Unit)
+    (storeReminder : String → m Payload)
+    (req : LlmReq) (calls : List ToolCall) (truncated : Bool) : m (Option Payload) := do
+  let rem ← getReminders
+  let rep ← getReported
+  match SessionRound.reminderStep outcomes replyEnds rem req calls truncated rep with
+  | none => pure none
+  | some r' =>
+    setReminders r'
+    appendJournal Outcome.reminderRecord
+    eprintln Outcome.reminderSay
+    let p ← storeReminder Outcome.reminderMessage
+    pure (some p)
+
+theorem remindM_none (outcomes replyEnds : Bool)
+    (getReminders : Id Outcome.Reminders) (getReported : Id Bool)
+    (setReminders : Outcome.Reminders → Id Unit) (appendJournal : Entry → Id Unit)
+    (eprintln : String → Id Unit) (storeReminder : String → Id Payload)
+    (req : LlmReq) (calls : List ToolCall) (truncated : Bool)
+    (hnone : SessionRound.reminderStep outcomes replyEnds getReminders req calls truncated getReported = none) :
+    remindM outcomes replyEnds getReminders getReported setReminders appendJournal eprintln storeReminder req calls truncated =
+      none := by
+  unfold remindM
+  dsimp only [bind, pure, Id.run]
+  rw [hnone]
+
+theorem remindM_some (outcomes replyEnds : Bool)
+    (getReminders : Id Outcome.Reminders) (getReported : Id Bool)
+    (setReminders : Outcome.Reminders → Id Unit) (appendJournal : Entry → Id Unit)
+    (eprintln : String → Id Unit) (storeReminder : String → Id Payload)
+    (req : LlmReq) (calls : List ToolCall) (truncated : Bool) (r' : Outcome.Reminders)
+    (hsome : SessionRound.reminderStep outcomes replyEnds getReminders req calls truncated getReported = some r') :
+    remindM outcomes replyEnds getReminders getReported setReminders appendJournal eprintln storeReminder req calls truncated =
+      some (storeReminder Outcome.reminderMessage) := by
+  unfold remindM
+  dsimp only [bind, pure, Id.run]
+  rw [hsome]
+
+/-- Monadic orchestration of `afterCall`: asks `remind` when `InterpRun.reminderAsk evs` is `some (_, calls, cut)`,
+then maps `evs` through `InterpRun.callProduced parent rem`. -/
+def afterCallM {m : Type → Type} [Monad m]
+    (remind : LlmReq → List ToolCall → Bool → m (Option Payload))
+    (parent : ActorId)
+    (req : LlmReq) (evs : List SEvent) : m (List (SEvent × Option String)) := do
+  let rem ← match InterpRun.reminderAsk evs with
+    | some (_, calls, cut) => remind req calls cut
+    | none => pure none
+  pure (InterpRun.callProduced parent rem evs)
+
+theorem afterCallM_unasked (remind : LlmReq → List ToolCall → Bool → Id (Option Payload))
+    (parent : ActorId) (req : LlmReq) (evs : List SEvent)
+    (h : InterpRun.reminderAsk evs = none) :
+    afterCallM remind parent req evs = evs.map (·, none) := by
+  simp [afterCallM, bind, pure, h, InterpRun.callProduced_unasked]
+
+theorem afterCallM_asked (remind : LlmReq → List ToolCall → Bool → Id (Option Payload))
+    (parent : ActorId) (req : LlmReq) (ev : SEvent) (calls : List ToolCall) (cut : Bool) (evs : List SEvent)
+    (h : InterpRun.reminderAsk evs = some (ev, calls, cut)) :
+    afterCallM remind parent req evs = InterpRun.callProduced parent (remind req calls cut) evs := by
+  simp [afterCallM, bind, pure, h]
+
+/-- Abstract effect ports for one step of `drive`. -/
+structure DrivePorts (m : Type → Type) where
+  poll : m (List (SEvent × Option String))
+  appendJournal : Entry → m Unit
+  incPersisted : m Nat
+  crashAfter : Option Nat
+  die : Nat → m Unit
+  ackInbox : String → m Unit
+  getStop : m (Option VbmWork.Outcome)
+  getReport : m (Option String)
+  applyEnd : Option (Option Entry × String) → m Unit
+  callModel : LlmReq → m (List SEvent)
+  moneyStep : Host → List SEvent → m Bool
+  afterCall : Host → LlmReq → List SEvent → m (List (SEvent × Option String))
+  runBatch : List ToolCall → m (List SEvent)
+  monoNanosNow : m Nat
+  runGate : Payload → m SEvent
+  noteGate : CallNumbers.Rec → m Unit
+  addGateMs : Nat → m Unit
+  getStore : m (Array String)
+  setReported : Bool → m Unit
+  replyEnds : Bool
+  session : Bool
+  outcomes : Bool
+
+/-- Execute a single `HostAct`, returning any events produced for the host queue. -/
+def actM {m : Type → Type} [Monad m] (ports : DrivePorts m) (h' : Host) : HostAct → m (List (SEvent × Option String))
+  | .record ev src => do
+    ports.appendJournal (HostDrive.recordEntry ev src)
+    let n ← ports.incPersisted
+    if HostDrive.crashesAt ports.crashAfter n then ports.die n
+    pure []
+  | .ack id => do
+    ports.ackInbox id
+    pure []
+  | .callLlm req => do
+    match ← ports.getStop with
+    | some o =>
+      let rep ← ports.getReport
+      ports.applyEnd (endOutcome o rep)
+      pure []
+    | none =>
+      let evs ← ports.callModel req
+      let stopped ← ports.moneyStep h' evs
+      if goesOn stopped then ports.afterCall h' req evs else pure []
+  | .runTools b => do
+    let evs ← ports.runBatch b
+    pure (evs.map (·, none))
+  | .gate reply => do
+    let t0 ← ports.monoNanosNow
+    let ev ← ports.runGate reply
+    let t1 ← ports.monoNanosNow
+    let ms := CallNumbers.ms t0 t1
+    ports.noteGate (CallNumbers.gateRec ms)
+    ports.addGateMs ms
+    pure [(ev, none)]
+  | .report p => do
+    let st ← ports.getStore
+    let rep ← ports.getReport
+    ports.applyEnd (SessionRound.endReportV ports.replyEnds ports.session ports.outcomes st h'.turn.agent.req.final p rep)
+    pure []
+
+/-- Execute a list of `HostAct`s in order, concatenating all produced events. -/
+def actsM {m : Type → Type} [Monad m] (ports : DrivePorts m) (h' : Host) : List HostAct → m (List (SEvent × Option String))
+  | [] => pure []
+  | a :: rest => do
+    let p1 ← actM ports h' a
+    let p2 ← actsM ports h' rest
+    pure (p1 ++ p2)
+
+/-- One iteration of `drive`: conditionally polls inbox, steps `hostStep`, executes `actsM`, updates `reported`,
+and returns `some (h'.enqueue produced)` or `none` at quiescence. -/
+def driveStepM {m : Type → Type} [Monad m] (ports : DrivePorts m) (p : Profile) (h : Host) : m (Option Host) := do
+  let fresh ← if HostDrive.polls h then ports.poll else pure []
+  match hostStep p h fresh with
+  | none => pure none
+  | some (h', acts) =>
+    let produced ← actsM ports h' acts
+    let rep ← ports.getReport
+    ports.setReported (reportedOf rep)
+    pure (some (h'.enqueue produced))
+
+theorem actsM_nil {m : Type → Type} [Monad m] (ports : DrivePorts m) (h' : Host) :
+    actsM ports h' [] = pure [] := rfl
+
+theorem actsM_cons {m : Type → Type} [Monad m] (ports : DrivePorts m) (h' : Host) (a : HostAct) (rest : List HostAct) :
+    actsM ports h' (a :: rest) = (do let p1 ← actM ports h' a; let p2 ← actsM ports h' rest; pure (p1 ++ p2)) := rfl
+
+theorem actM_record_no_crash (ports : DrivePorts Id) (h' : Host) (ev : SEvent) (src : Option String)
+    (hnc : HostDrive.crashesAt ports.crashAfter ports.incPersisted = false) :
+    actM ports h' (.record ev src) = [] := by
+  simp [actM, bind, pure, hnc]
+
+theorem actM_callLlm_stopped (ports : DrivePorts Id) (h' : Host) (req : LlmReq) (o : VbmWork.Outcome)
+    (hst : ports.getStop = some o) :
+    actM ports h' (.callLlm req) = [] := by
+  simp [actM, bind, pure, hst]
+
+theorem actM_callLlm_go (ports : DrivePorts Id) (h' : Host) (req : LlmReq)
+    (hst : ports.getStop = none)
+    (hgo : ports.moneyStep h' (ports.callModel req) = false) :
+    actM ports h' (.callLlm req) = ports.afterCall h' req (ports.callModel req) := by
+  simp [actM, bind, hst, hgo, goesOn]
+
+theorem actM_callLlm_money_stop (ports : DrivePorts Id) (h' : Host) (req : LlmReq)
+    (hst : ports.getStop = none)
+    (hstop : ports.moneyStep h' (ports.callModel req) = true) :
+    actM ports h' (.callLlm req) = [] := by
+  simp [actM, bind, pure, hst, hstop, goesOn]
+
+theorem actM_runTools (ports : DrivePorts Id) (h' : Host) (b : List ToolCall) :
+    actM ports h' (.runTools b) = (ports.runBatch b).map (·, none) := rfl
+
+theorem actM_gate (ports : DrivePorts Id) (h' : Host) (reply : Payload) :
+    actM ports h' (.gate reply) = [(ports.runGate reply, none)] := rfl
+
+theorem actM_report (ports : DrivePorts Id) (h' : Host) (p : Payload) :
+    actM ports h' (.report p) = [] := rfl
+
+theorem driveStepM_done (ports : DrivePorts Id) (p : Profile) (h : Host)
+    (hd : hostStep p h (if HostDrive.polls h then ports.poll else []) = none) :
+    driveStepM ports p h = none := by
+  unfold driveStepM
+  dsimp only [bind, pure, Id.run]
+  cases hp : HostDrive.polls h <;> simp_all
+
+theorem driveStepM_step (ports : DrivePorts Id) (p : Profile) (h h' : Host) (acts : List HostAct)
+    (hs : hostStep p h (if HostDrive.polls h then ports.poll else []) = some (h', acts)) :
+    driveStepM ports p h = some (h'.enqueue (actsM ports h' acts)) := by
+  unfold driveStepM
+  dsimp only [bind, pure, Id.run]
+  cases hp : HostDrive.polls h <;> simp_all
+
 /-! ## Non-vacuity witnesses -/
 
 example :
@@ -412,5 +643,57 @@ example :
   moneyStepM_stop sampleSpendSettings (pure (none, none)) (pure "") (pure ())
     (fun _ c _ _ _ _ => pure (c, .stop .fuse)) (fun _ => none) (fun _ => pure ()) (fun _ => pure ())
     (pure none) (fun _ => pure ()) "intent" [.llmReply (.ref 0 1) 1 [] false] none none .fuse rfl rfl
+
+private def sampleProfile : Profile :=
+  RoleGuard.profileOf 100 10 50 4 0 10 1 0
+
+private def sampleReq : LlmReq :=
+  { epoch := 0, context := [], delayMs := 0, handoff := false, final := false }
+
+private def sampleDrivePorts : DrivePorts Id where
+  poll := []
+  appendJournal := fun _ => ()
+  incPersisted := 1
+  crashAfter := none
+  die := fun _ => ()
+  ackInbox := fun _ => ()
+  getStop := none
+  getReport := none
+  applyEnd := fun _ => ()
+  callModel := fun _ => [.llmReply (.ref 0 1) 1 [] false]
+  moneyStep := fun _ _ => false
+  afterCall := fun _ _ evs => evs.map (·, none)
+  runBatch := fun _ => []
+  monoNanosNow := 0
+  runGate := fun _ => InterpPlan.gateDone none none
+  noteGate := fun _ => ()
+  addGateMs := fun _ => ()
+  getStore := #[]
+  setReported := fun _ => ()
+  replyEnds := false
+  session := false
+  outcomes := false
+
+example :
+    remindM (m := Id) true false (pure .none) (pure false) (fun _ => ()) (fun _ => ()) (fun _ => ())
+      (fun _ => pure (.ref 2 10)) sampleReq [] false = some (.ref 2 10) :=
+  remindM_some true false (pure .none) (pure false) (fun _ => ()) (fun _ => ()) (fun _ => ())
+    (fun _ => pure (.ref 2 10)) sampleReq [] false .one rfl
+
+example :
+    afterCallM (m := Id) (fun _ _ _ => pure (some (.ref 2 10))) 0 sampleReq [.llmReply (.ref 0 1) 1 [] false] =
+      [(.deliver .owner ⟨0, .ref 2 10⟩, none), (.llmReply (.ref 0 1) 1 [] false, none)] :=
+  afterCallM_asked (fun _ _ _ => pure (some (.ref 2 10))) 0 sampleReq (.llmReply (.ref 0 1) 1 [] false) [] false
+    [.llmReply (.ref 0 1) 1 [] false] rfl
+
+example :
+    actM sampleDrivePorts { turn := { agent := agentInit sampleProfile }, queue := [] }
+      (.callLlm sampleReq) = [(.llmReply (.ref 0 1) 1 [] false, none)] :=
+  actM_callLlm_go sampleDrivePorts _ sampleReq rfl rfl
+
+example :
+    driveStepM sampleDrivePorts sampleProfile
+      { turn := { agent := agentInit sampleProfile }, queue := [] } = none :=
+  driveStepM_done sampleDrivePorts _ _ rfl
 
 end LungSpec.InterpStep
