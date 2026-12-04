@@ -1,6 +1,7 @@
 import LungSpec.Feasibility
+import Lung.FlagCheck
 /-! Shared runner for `lung-check` and per-area `lung-check-<area>` binaries: runs a given list of suites
-`(name, action)` in parallel across per-suite processes, handles `--item-files`, `--help`, `--list`, `--only`,
+`(name, action)` in parallel across per-suite processes, handles `--item-files`, `--flag-check`, `--bool-switches`, `--unwired-spec`, `--help`, `--list`, `--only`,
 and optionally wraps the default run with `scripts/gate-cache.sh` (for `lung-check`). -/
 namespace Lung.CheckRunner
 
@@ -63,8 +64,11 @@ partial def slide (self : String) (jobs : Nat) (pending : List String)
 
 def runSuites (suites : List (String × IO UInt32)) (args : List String) : IO UInt32 := do
   if args.head? == some "--item-files" then return ← itemFiles (args.getD 1 ".") (args.drop 2)
+  if args.head? == some "--flag-check" then return ← Lung.FlagCheck.runCli .both args.tail!
+  if args.head? == some "--bool-switches" then return ← Lung.FlagCheck.runCli .boolSwitches args.tail!
+  if args.head? == some "--unwired-spec" then return ← Lung.FlagCheck.runCli .unwiredSpec args.tail!
   if args.head? == some "--help" then
-    IO.println "lung-check: journal, inbox and verifier conformance (incl. two broken backends each must reject), provider-error classification, the python executor, stream folding, and every other registered suite (--list names them)"
+    IO.println "lung-check: journal, inbox and verifier conformance (incl. two broken backends each must reject), provider-error classification, the python executor, stream folding, and every other registered suite (--list names them); subcommands: --item-files, --flag-check, --bool-switches, --unwired-spec"
     return 0
   if args.head? == some "--list" then
     for (n, _) in suites do IO.println n
