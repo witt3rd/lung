@@ -125,17 +125,22 @@ function sessionIdOf(chatId: number, threadId: number | undefined, project: stri
 
 function statusLineFromEvents(events: Array<Record<string, unknown>>, turnNum: number): string {
   const turnEvs = events.filter((e) => Number(e.turn ?? 0) === turnNum);
+  const dbCount = turnEvs.filter((e) => e.kind === "toolCall" && e.tool === "db_query").length;
+  const pyCount = turnEvs.filter((e) => e.kind === "toolCall" && e.tool === "python").length;
   for (let i = turnEvs.length - 1; i >= 0; i--) {
     const e = turnEvs[i];
     if (e.kind === "toolCall") {
       const tool = String(e.tool ?? "");
-      if (tool === "db_query") return "Querying the live fleet database…";
-      if (tool === "python") return "Inspecting the repository and workspace…";
+      if (tool === "db_query") return `Querying live fleet database (step ${dbCount})…`;
+      if (tool === "python") return `Inspecting repository & workspace (step ${pyCount})…`;
       if (tool === "recall") return "Reading stored context…";
       if (tool === "memory_search") return "Searching steward memory…";
       if (tool !== "finish") return `Running ${tool}…`;
     }
-    if (e.kind === "thinking") return "Reasoning through the evidence…";
+    if (e.kind === "thinking") {
+      const steps = dbCount + pyCount;
+      return steps > 0 ? `Analyzing results (${steps} checks completed)…` : "Reasoning through your question…";
+    }
   }
   return "Working on your question…";
 }
@@ -346,22 +351,22 @@ async function handleMessage(msg: NonNullable<TgUpdate["message"]>): Promise<voi
     return;
   }
 
-  // Poll chat-session.v1 until turn finishes, updating the single status message in place!
+  // Poll chat.v1 until turn finishes, updating the single status message in place!
   let lastStatus = "";
   let finalReply = "";
   let targetTurn = 0;
 
-  for (let i = 0; i < 180; i++) {
+  for (let i = 0; i < 240; i++) {
     await new Promise((r) => setTimeout(r, 1500));
     const pollRes = await fetch(
-      `${GATEWAY_URL}/v1/views/chat-session.v1?session_id=${encodeURIComponent(sessionId)}`,
+      `${GATEWAY_URL}/v1/views/chat.v1?session_id=${encodeURIComponent(sessionId)}`,
     );
     if (!pollRes.ok) continue;
     const body = (await pollRes.json().catch(() => null)) as {
-      data?: { in_flight?: boolean; events?: Array<Record<string, unknown>> };
+      data?: { status?: string; events?: Array<Record<string, unknown>> };
     } | null;
     const events = body?.data?.events ?? [];
-    const inFlight = Boolean(body?.data?.in_flight);
+    const inFlight = body?.data?.status === "in_flight";
     if (events.length > 0) {
       targetTurn = Math.max(targetTurn, ...events.map((e) => Number(e.turn ?? 0)));
     }
