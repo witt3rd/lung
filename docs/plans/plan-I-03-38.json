@@ -1,0 +1,59 @@
+{
+  "initiative_id": "64e3d2f6-51b9-4263-880b-0726c9aa12e9",
+  "initiative_slug": "I-03",
+  "assessment": {
+    "current_state": "Offline ClosureGate measurements across all 12 scoreboard binaries on main (fa03c34) show four clean unheld binaries with unbanked unspecified-mass improvements totaling 2,651 nodes (0 deciding): (1) lung-orchestrate: 4907 unspecified (0 deciding, 96.49% specified share) vs banked floor 5416 (-509 nodes ready to bank in scripts/scoreboard/lung-orchestrate.txt); (2) lung-dispatch: 11617 unspecified (0 deciding, 90.37% specified share) vs banked floor 11753 (-136 nodes ready to bank in scripts/scoreboard/lung-dispatch.txt); (3) lung-serve: 24147 unspecified (0 deciding, 89.02% specified share) vs banked floor 24520 (-373 nodes ready to bank in scripts/scoreboard/lung-serve.txt); and (4) lung-agent: 63855 unspecified (down -1633 from 65488 banked floor; 1 deciding def remaining: Lung.CoreMain.chatEventsJournal 1011, held by I-10). Note: lung-onboard has 18073 unspecified vs 31591 floor but still 7308 deciding (held by I-15); lung-work has 1046 deciding in WorkMain.lean (held by I-13). In clean unheld impl modules of lung-agent, Lung.Instances (5025 mass across 14 defs: list, register, startBeat, lsRows, stop, stopAll, entries, readBeat, retire, offActive) and Lung.Store (1894 mass across Lung.Store.put/excerpt and Lung.Reasoning.environ/start/writeBody/record) are the largest unheld handler modules with self-contained monadic orchestration.",
+    "rationale": "Per AGENTS.md (spec-first, proofs over tests, generic/open-source) and decision 0064 (absolute unspecified-mass floor), wave 38 banks the three newly improved 0-deciding floors totaling 1,018 nodes (-509 in lung-orchestrate, -136 in lung-dispatch, -373 in lung-serve) and moves self-contained monadic orchestration out of two clean, unheld lung-agent handler modules into LungSpec with theorems and non-vacuity witnesses, avoiding every file held by active waves (I-06, I-07, I-08, I-09, I-10, I-11, I-12, I-13, I-15, I-20, I-21) \u2014 specifically avoiding CoreMain.lean, Roles.lean, RolesRead.lean, WorkMain.lean, DispatchTick.lean, PoolQueue.lean, ServeMain.lean, OnboardMain.lean, Onboard.lean, CloudProbe.lean, StatePortDb.lean, TelemetryShip.lean, Policy.lean, RunLimits.lean, lakefile.lean, and .land/areas.json: (1) i03-bank-lung-orchestrate-floor-11: bank 5416 -> 4907 (-509 nodes, deciding 0) in scripts/scoreboard/lung-orchestrate.txt; (2) i03-bank-lung-dispatch-floor-8: bank 11753 -> 11617 (-136 nodes, deciding 0) in scripts/scoreboard/lung-dispatch.txt; (3) i03-bank-lung-serve-floor-6: bank 24520 -> 24147 (-373 nodes, deciding 0) in scripts/scoreboard/lung-serve.txt; (4) i03-instances-orchestration-to-spec: move Lung.Instances monadic orchestration (registerM, listM, lsRowsM, retireM, stopM, stopAllM, entriesM) into spec/LungSpec/InstancesRead.lean with theorems and non-vacuity witnesses, shrinking Lung.Instances (5025 handler mass in lung-agent); and (5) i03-store-reasoning-to-spec: move Lung.Store.put/excerpt and Lung.Reasoning.start/writeBody/record monadic orchestration into spec/LungSpec/ReasoningLog.lean (or a new spec/LungSpec/StorePlan.lean) with theorems and non-vacuity witnesses, shrinking Lung.Store (1894 handler mass in lung-agent). Note: scripts/score parts 1-2/3 referenced in the initiative summary live outside this repository (scripts/ has scripts/scoreboard.sh); all 5 items are strictly offline-verifiable.",
+    "priorities": "P0: (1) i03-bank-lung-orchestrate-floor-11 (bank 5416 -> 4907 in scripts/scoreboard/lung-orchestrate.txt); (2) i03-bank-lung-dispatch-floor-8 (bank 11753 -> 11617 in scripts/scoreboard/lung-dispatch.txt); (3) i03-bank-lung-serve-floor-6 (bank 24520 -> 24147 in scripts/scoreboard/lung-serve.txt). P1: (4) i03-instances-orchestration-to-spec (move Lung.Instances register/list/lsRows/retire/stop/stopAll/entries into LungSpec.InstancesRead, shrinking 5025 handler mass in lung-agent); (5) i03-store-reasoning-to-spec (move Lung.Store put/excerpt and Lung.Reasoning start/writeBody/record into LungSpec.StorePlan, shrinking 1894 handler mass in lung-agent).",
+    "risks": "Worker sandboxes are offline and cannot connect to Postgres, so all 5 items are strictly offline-verifiable via `lake env lean --run scripts/ClosureGate.lean --module ... --entry ... --handlers --top`, `lake build`, `lung-check`, `scripts/scoreboard.sh --selftest`, and `scripts/tier1.sh`. Note that `Lung.Instances.bounds` in impl/Lung/Instances.lean is deferred from editing or checked against I-11 (HeartbeatProgress is currently unwired in I-11, so Instances.lean is clean). Remaining deciding defs in CoreMain.lean (I-10), WorkMain.lean (I-13), and OnboardMain.lean/Onboard.lean/CloudProbe.lean/BroadcastClient.lean (I-15) are intentionally deferred while those initiatives hold them. None of the 5 items touch CoreMain.lean, Roles.lean, WorkMain.lean, DispatchTick.lean, PoolQueue.lean, ServeMain.lean, OnboardMain.lean, Onboard.lean, CloudProbe.lean, StatePortDb.lean, TelemetryShip.lean, Policy.lean, RunLimits.lean, lakefile.lean, or .land/areas.json."
+  },
+  "items": [
+    {
+      "slug": "i03-bank-lung-orchestrate-floor-11",
+      "title": "Scores (I-03): bank improved lung-orchestrate unspecified-mass floor (5416 -> 4907) in scripts/scoreboard/lung-orchestrate.txt",
+      "files": [
+        "scripts/scoreboard/lung-orchestrate.txt"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i03-bank-lung-dispatch-floor-8",
+      "title": "Scores (I-03): bank improved lung-dispatch unspecified-mass floor (11753 -> 11617) in scripts/scoreboard/lung-dispatch.txt",
+      "files": [
+        "scripts/scoreboard/lung-dispatch.txt"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i03-bank-lung-serve-floor-6",
+      "title": "Scores (I-03): bank improved lung-serve unspecified-mass floor (24520 -> 24147) in scripts/scoreboard/lung-serve.txt",
+      "files": [
+        "scripts/scoreboard/lung-serve.txt"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i03-instances-orchestration-to-spec",
+      "title": "Scores (I-03): move Lung.Instances register/list/lsRows/retire/stop/stopAll/entries orchestration into LungSpec.InstancesRead with theorems (shrink 5025 handler mass in lung-agent)",
+      "files": [
+        "spec/LungSpec/InstancesRead.lean",
+        "impl/Lung/Instances.lean"
+      ],
+      "deps": [],
+      "priority": 1
+    },
+    {
+      "slug": "i03-store-reasoning-to-spec",
+      "title": "Scores (I-03): move Lung.Store put/excerpt and Lung.Reasoning start/writeBody/record orchestration into LungSpec.StorePlan with theorems (shrink 1894 handler mass in lung-agent)",
+      "files": [
+        "spec/LungSpec/StorePlan.lean",
+        "impl/Lung/Store.lean"
+      ],
+      "deps": [],
+      "priority": 1
+    }
+  ]
+}
