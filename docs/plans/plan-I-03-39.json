@@ -1,0 +1,71 @@
+{
+  "initiative_id": "64e3d2f6-51b9-4263-880b-0726c9aa12e9",
+  "initiative_slug": "I-03",
+  "assessment": {
+    "current_state": "Offline ClosureGate measurements across all 12 scoreboard binaries on main (e36460e) show: (1) lung-telemetry: 1663 unspecified (0 deciding, 97.84% specified share) vs banked floor 1705 (-42 nodes ready to bank in scripts/scoreboard/lung-telemetry.txt); (2) lung-agent: 60271 unspecified (down -5217 from 65488 banked floor following wave 38's StorePlan and InstancesRead landings, with 1 deciding def remaining: Lung.CoreMain.chatEventsJournal 1011, held by I-10); (3) lung-orchestrate (4907), lung-dispatch (11617), lung-serve (24147), lung-protected (264), and skeleton (2365) match their banked floors at 0 deciding; (4) lung-steward is at 14359 unspecified (0 deciding, 92.07% share, +1720 above its 12639 floor), led by Lung.Steward (7760) and Lung.BlockedDigestPort (1793); (5) in clean unheld lung-agent handler modules, Lung.Llm (4563), Lung.ModelCall (3896), and Lung.Instructions (2306) are top candidates with self-contained monadic orchestration.",
+    "rationale": "Per AGENTS.md (spec-first, proofs over tests, generic/open-source) and decision 0064 (absolute unspecified-mass floor), wave 39 banks the clean 0-deciding improvement in lung-telemetry (-42 nodes) and moves self-contained monadic orchestration out of five clean, unheld handler/boundary modules into LungSpec with theorems and non-vacuity witnesses, avoiding every file held by active waves (I-06, I-07, I-08, I-09, I-10, I-11, I-12, I-13, I-14, I-15, I-20, I-21) \u2014 specifically avoiding CoreMain.lean, Roles.lean, RolesRead.lean, CallProgress.lean, Policy.lean, RunLimits.lean, TelemetryShip.lean, WorkMain.lean, DispatchTick.lean, WorkLaunchCheck.lean, PoolQueue.lean, ServeMain.lean, JudgeReportMain.lean, OnboardMain.lean, Onboard.lean, CloudProbe.lean, StatePortDb.lean, ReleaseManifestCheck.lean, lakefile.lean, and .land/areas.json: (1) i03-bank-lung-telemetry-floor-2: bank 1705 -> 1663 (-42 nodes, deciding 0) in scripts/scoreboard/lung-telemetry.txt; (2) i03-steward-repo-orchestration-to-spec: move readPlanFromRepos, readCommitMetaFromRepos, gitRevertInRepos, and runBlockedDigestCmd JSON/config orchestration into spec/LungSpec/StewardRun.lean with theorems and non-vacuity witnesses, shrinking Lung.Steward (7760 mass in lung-steward); (3) i03-blocked-digest-port-to-spec: move BlockedDigestPort.readCursor/readQueueInputs/sendWakeAndAdvanceCursor/runWake orchestration into spec/LungSpec/BlockedDigestWake.lean with theorems and non-vacuity witnesses, shrinking Lung.BlockedDigestPort (1793 mass in lung-steward); (4) i03-llm-watch-orchestration-to-spec: move Lung.Llm.judgeMoment/watch/chatRawWatched/chatReplyWatched monadic orchestration into a new spec/LungSpec/LlmWatch.lean with theorems and non-vacuity witnesses, shrinking Lung.Llm (4563 handler mass in lung-agent); (5) i03-model-call-orchestration-to-spec: move Lung.Interp.storeCalls/callModel monadic orchestration into a new spec/LungSpec/ModelCallPlan.lean with theorems and non-vacuity witnesses, shrinking Lung.ModelCall (3896 handler mass in lung-agent); and (6) i03-instructions-orchestration-to-spec: move Lung.Instructions.agentsFiles/foundSkills/orientation monadic orchestration into spec/LungSpec/InstructionsPlan.lean with theorems and non-vacuity witnesses, shrinking Lung.Instructions (2306 handler mass in lung-agent).",
+    "priorities": "P0: (1) i03-bank-lung-telemetry-floor-2 (bank 1705 -> 1663 in scripts/scoreboard/lung-telemetry.txt); (2) i03-steward-repo-orchestration-to-spec (shrink Lung.Steward 7760 mass in lung-steward); (3) i03-blocked-digest-port-to-spec (shrink Lung.BlockedDigestPort 1793 mass in lung-steward). P1: (4) i03-llm-watch-orchestration-to-spec (shrink Lung.Llm 4563 handler mass in lung-agent); (5) i03-model-call-orchestration-to-spec (shrink Lung.ModelCall 3896 handler mass in lung-agent); (6) i03-instructions-orchestration-to-spec (shrink Lung.Instructions 2306 handler mass in lung-agent).",
+    "risks": "Worker sandboxes are offline and cannot connect to Postgres, so all 6 items are strictly offline-verifiable via `lake env lean --run scripts/ClosureGate.lean --module ... --entry ... --handlers --top`, `lake build`, `lung-check`, `scripts/scoreboard.sh --selftest`, and `scripts/tier1.sh`. Remaining deciding defs in CoreMain.lean (I-10), WorkMain.lean (I-13), and OnboardMain.lean/Onboard.lean/CloudProbe.lean/BroadcastClient.lean (I-15) are intentionally deferred while those initiatives hold them. None of the 6 items touch CoreMain.lean, Roles.lean, CallProgress.lean, Policy.lean, RunLimits.lean, TelemetryShip.lean, WorkMain.lean, DispatchTick.lean, PoolQueue.lean, ServeMain.lean, JudgeReportMain.lean, OnboardMain.lean, Onboard.lean, CloudProbe.lean, StatePortDb.lean, lakefile.lean, or .land/areas.json."
+  },
+  "items": [
+    {
+      "slug": "i03-bank-lung-telemetry-floor-2",
+      "title": "Scores (I-03): bank improved lung-telemetry unspecified-mass floor (1705 -> 1663) in scripts/scoreboard/lung-telemetry.txt",
+      "files": [
+        "scripts/scoreboard/lung-telemetry.txt"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i03-steward-repo-orchestration-to-spec",
+      "title": "Scores (I-03): move Lung.Steward repo/blocked-digest orchestration into LungSpec.StewardRun with theorems (shrink 7760 mass in lung-steward)",
+      "files": [
+        "spec/LungSpec/StewardRun.lean",
+        "impl/Lung/Steward.lean"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i03-blocked-digest-port-to-spec",
+      "title": "Scores (I-03): move BlockedDigestPort runWake/cursor orchestration into LungSpec.BlockedDigestWake with theorems (shrink 1793 mass in lung-steward)",
+      "files": [
+        "spec/LungSpec/BlockedDigestWake.lean",
+        "impl/Lung/BlockedDigestPort.lean"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i03-llm-watch-orchestration-to-spec",
+      "title": "Scores (I-03): move Lung.Llm judgeMoment/watch/chatRawWatched/chatReplyWatched orchestration into LungSpec.LlmWatch with theorems (shrink 4563 handler mass in lung-agent)",
+      "files": [
+        "spec/LungSpec/LlmWatch.lean",
+        "impl/Lung/Llm.lean"
+      ],
+      "deps": [],
+      "priority": 1
+    },
+    {
+      "slug": "i03-model-call-orchestration-to-spec",
+      "title": "Scores (I-03): move Lung.Interp storeCalls/callModel orchestration into LungSpec.ModelCallPlan with theorems (shrink 3896 handler mass in lung-agent)",
+      "files": [
+        "spec/LungSpec/ModelCallPlan.lean",
+        "impl/Lung/ModelCall.lean"
+      ],
+      "deps": [],
+      "priority": 1
+    },
+    {
+      "slug": "i03-instructions-orchestration-to-spec",
+      "title": "Scores (I-03): move Lung.Instructions agentsFiles/foundSkills/orientation orchestration into LungSpec.InstructionsPlan with theorems (shrink 2306 handler mass in lung-agent)",
+      "files": [
+        "spec/LungSpec/InstructionsPlan.lean",
+        "impl/Lung/Instructions.lean"
+      ],
+      "deps": [],
+      "priority": 1
+    }
+  ]
+}
