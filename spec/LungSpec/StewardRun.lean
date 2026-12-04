@@ -1008,7 +1008,7 @@ def completeInitiativeSql : String :=
 
 /-- Parameterised SQL statement for creating a retry item and recording `item_lineage`. -/
 def createRetryItemSql : String :=
-  "with ins as (insert into lung.items (item_id, project_id, initiative_id, slug, title, status, files, priority) values (:'new_id'::uuid, :'project_id'::uuid, nullif(:'initiative_id', '')::uuid, :'slug', :'title', 'queued', array(select jsonb_array_elements_text(:'files'::jsonb)), :'priority'::int) on conflict (project_id, slug) do nothing returning item_id, initiative_id), lin as (insert into lung.item_lineage (item_id, supersedes_item_id, remediation_note) select item_id, :'old_id'::uuid, :'note' from ins on conflict (item_id, supersedes_item_id) do nothing) update lung.initiatives set updated_at = now() where initiative_id in (select initiative_id from ins where initiative_id is not null)"
+  "with ins as (insert into lung.items (item_id, project_id, initiative_id, slug, title, status, files, priority) values (:'new_id'::uuid, :'project_id'::uuid, nullif(:'initiative_id', '')::uuid, :'slug', :'title', 'queued', array(select jsonb_array_elements_text(:'files'::jsonb)), :'priority'::int) on conflict (project_id, slug) do nothing returning item_id, initiative_id), lin as (insert into lung.item_lineage (item_id, supersedes_item_id, remediation_note) select item_id, :'old_id'::uuid, :'note' from ins on conflict (item_id, supersedes_item_id) do nothing), rewire_ins as (insert into lung.item_deps (project_id, item_id, depends_on_item_id) select d.project_id, d.item_id, ins.item_id from lung.item_deps d cross join ins where d.project_id = :'project_id'::uuid and d.depends_on_item_id = :'old_id'::uuid on conflict do nothing), rewire_del as (delete from lung.item_deps d using ins where d.project_id = :'project_id'::uuid and d.depends_on_item_id = :'old_id'::uuid) update lung.initiatives set updated_at = now() where initiative_id in (select initiative_id from ins where initiative_id is not null)"
 
 /-- Named psql `-v` bindings for `createRetryItemSql`. -/
 def createRetryItemVars (pid newId initId slug title : String) (files : List String)
@@ -1693,9 +1693,23 @@ def runWakeJson {m : Type → Type} [Monad m] (p : Ports m) (wakeRaw : String) (
   let landedIds := StewardPlan.landedIds planInputs
   let allOutcomeIds := allDecodedRows.map (·.id)
   let planSlots := freeSlots - queued.length
-  let effStats ← match ← performEffects p wi nowIso itemMetas initiatives snapQueued allOutcomeIds landedIds planFacts queueFacts 0 {} effects planSlots with
+  let effStats0 ← match ← performEffects p wi nowIso itemMetas initiatives snapQueued allOutcomeIds landedIds planFacts queueFacts 0 {} effects planSlots with
     | .error (msg, code) => do p.errLine msg; return code
     | .ok res => pure res
+  let effStats ← match mode with
+    | .shadow => pure effStats0
+    | .live =>
+      -- Keep the fleet saturated across initiatives: if we fed fewer items than spare slots, also dispatch planning tasks for other eligible initiatives
+      let usedNow := queued.length + effStats0.dispatched.length + effStats0.planDispatched.length
+      let spare := freeSlots - usedNow
+      let activePlans := (snapQueued.filter isPlanTaskId).length + effStats0.planDispatched.length
+      let extraPlanBudget := min (maxConcurrentPlanTasks - activePlans) spare
+      if effStats0.planDispatched.isEmpty && extraPlanBudget > 0 && !effects.isEmpty && !effStats0.dispatched.isEmpty then
+        let extraInis := selectPlanningInitiatives initiatives itemMetas landedIds (snapQueued ++ effStats0.dispatched) extraPlanBudget
+        match ← dispatchPlanTasks p wi allOutcomeIds effStats0 extraInis with
+        | .error (msg, code) => do p.errLine msg; return code
+        | .ok res => pure res
+      else pure effStats0
 
   let askCtx : StewardAskPersist.AskContext := {
     tenantId := wi.tenantId
