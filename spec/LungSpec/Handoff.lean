@@ -71,8 +71,8 @@ theorem stepH_wf (hw : s.Wf) : (agentStepH continues s ev).1.Wf := by
         · have h6' : ∀ b ∈ (s.charge u).ctx ++ (s.charge u).pending ++ (s.charge u).later,
               b.admitted (s.charge u).admitCap := h6
           exact rebase_admitted (t := s.charge u) (note := x) hn h6'
-      · simp only [Agent.failWith, Agent.charge, Agent.Wf, maxAttempts]
-        refine ⟨by simpa [maxAttempts] using h1, by simp, by simp, by simp, by simp, ?_⟩
+      · simp only [Agent.failWith, Agent.charge, Agent.Wf]
+        refine ⟨h1, by simp, by simp, by simp, by simp, ?_⟩
         simpa [Block.admitted] using h6
     · exact step_wf _ _ _ hw
   · rename_i f

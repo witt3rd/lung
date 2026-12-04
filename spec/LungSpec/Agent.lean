@@ -47,8 +47,19 @@ structure Agent where
 /-- The follow-ups held, oldest first (the ring's model). -/
 abbrev Agent.later (s : Agent) : List Block := s.follow.toList
 
-/-- rung's `DEFAULT_MAX_ATTEMPTS`. -/
+/-- Pacing ceiling for the legacy `attempts` countdown (`3` retries). In `LungSpec.RetryPace`
+(caps audit slice 8a, C10), transient-failure retries are unbounded and `attemptIdx` is pacing
+data only. -/
 def maxAttempts : Nat := 3
+
+/-- Pacing index for retry backoff (`RetryPace`): how many retries have been taken for the call
+in flight (`0` on initial issue, advancing by `1` on each retry). -/
+abbrev Agent.paceIdx (s : Agent) : Nat := maxAttempts - s.attempts
+
+/-- Pacing-index bound for the retry schedule: `s.attempts ≤ maxAttempts`, equivalently
+`s.attempts + s.paceIdx = maxAttempts` so `s.paceIdx` stays aligned with the countdown.
+(`RetryPace` drops the `maxAttempts` ceiling and treats `attemptIdx` as unbounded pacing data.) -/
+abbrev Agent.paceBounded (s : Agent) : Prop := s.attempts ≤ maxAttempts
 
 def Agent.init (budget reserve admitCap limit followCap : Nat) (grace : Bool := true) (bySummary : Bool := false) : Agent :=
   ⟨.idle, 0, budget, reserve, grace, 0, ⟨[], false, 0, 0, false, false⟩, admitCap, limit, [], 0, false, [], Ring.empty followCap, bySummary⟩
@@ -289,15 +300,35 @@ theorem step_at_most_one : ((agentStep continues s ev).2).length ≤ 1 := by
     all_goals (simp only [agentStep]; repeat' split)
     all_goals simp [Agent.issue, Agent.failWith]
 
-/-- Well-formedness: attempt counters in bounds; a non-final call in flight means budget above the
+/-- Well-formedness: pacing index in bounds (`paceBounded`: `s.attempts ≤ maxAttempts`, so
+`s.paceIdx` tracks retries taken from `0`); a non-final call in flight means budget above the
 reserve (nothing is debited until its reply); the call in flight was issued over a prefix of the
 context; every block in context or pending was admitted. -/
 def Agent.Wf (s : Agent) : Prop :=
-  s.attempts ≤ maxAttempts ∧ (s.phase = .awaitLlm → 1 ≤ s.attempts) ∧
+  s.paceBounded ∧ (s.phase = .awaitLlm → 1 ≤ s.attempts) ∧
   (s.phase = .awaitLlm → s.req.final = false → s.reserve < s.budget) ∧
   (s.phase = .awaitLlm → s.req.context <+: s.ctx) ∧
   (s.phase = .awaitLlm → s.req.epoch = s.epoch) ∧
   (∀ b ∈ s.ctx ++ s.pending ++ s.later, b.admitted s.admitCap)
+
+/-- Pacing-not-a-cap invariant: whenever `s.paceBounded` holds, the pacing index `s.paceIdx` and
+remaining `attempts` partition `maxAttempts` (`s.attempts + s.paceIdx = maxAttempts`), and
+`s.paceIdx ≤ maxAttempts`. -/
+theorem paceBounded_iff_paceIdx (s : Agent) :
+    s.paceBounded ↔ s.attempts + s.paceIdx = maxAttempts := by
+  unfold Agent.paceBounded Agent.paceIdx
+  omega
+
+theorem wf_paceIdx_eq {s : Agent} (hw : s.Wf) : s.attempts + s.paceIdx = maxAttempts :=
+  (paceBounded_iff_paceIdx s).mp hw.1
+
+theorem wf_paceIdx_le {s : Agent} (hw : s.Wf) : s.paceIdx ≤ maxAttempts := by
+  have := wf_paceIdx_eq hw
+  omega
+
+/-- Issuing a new call resets the retry pacing index to `0` (`RetryPace.reset`). -/
+theorem issue_paceIdx (t : Agent) : t.issue.1.paceIdx = 0 := by
+  simp [Agent.issue, Agent.paceIdx]
 
 theorem Agent.init_wf (budget reserve admitCap limit followCap : Nat) (grace : Bool) :
     (Agent.init budget reserve admitCap limit followCap grace).Wf := by
@@ -354,7 +385,7 @@ theorem agentStep_reply (continues : Payload → Bool) (s : Agent) (x : Payload)
   simp only [agentStep, hp, hc]
   rfl
 
-theorem proceed_wf {t : Agent} (hA : t.attempts ≤ maxAttempts)
+theorem proceed_wf {t : Agent} (hA : t.paceBounded)
     (h : ∀ b ∈ t.ctx ++ t.pending ++ t.later, b.admitted t.admitCap) :
     t.proceed.1.Wf := by
   unfold Agent.proceed
@@ -364,7 +395,7 @@ theorem proceed_wf {t : Agent} (hA : t.attempts ≤ maxAttempts)
     exact ⟨hA, by simp, by simp, by simp, by simp, h⟩
 
 theorem afterReply_wf (continues : Payload → Bool) {s2 : Agent} (isFinal : Bool) (x : Payload)
-    (hA : s2.attempts ≤ maxAttempts)
+    (hA : s2.paceBounded)
     (h : ∀ b ∈ s2.ctx ++ s2.pending ++ s2.later, b.admitted s2.admitCap) :
     (Agent.afterReply continues s2 isFinal x).1.Wf := by
   unfold Agent.afterReply
@@ -390,7 +421,7 @@ theorem step_wf (hw : s.Wf) : (agentStep continues s ev).1.Wf := by
   obtain ⟨hw1, hw2, hw3, hw4, hw4e, hw5⟩ := hw
   have hmax : maxAttempts = 3 := rfl
   simp only [Block.admitted] at hw5
-  simp only [hmax] at hw1
+  simp only [Agent.paceBounded, hmax] at hw1
   cases ev with
   | deliver e =>
     rcases hr : agentStep continues s (.deliver e) with ⟨s', effs⟩
@@ -476,12 +507,22 @@ theorem loop_call_spends {x : Payload} {u : Nat} {r : LlmReq} (hp : s.phase = .a
   all_goals simp only [Agent.spent, Agent.issue, Agent.charge, fit_budget, fit_grace]
   all_goals grind
 
-/-- A retry consumes an attempt, not budget. -/
+/-- A retry advances the pacing index by `1` (while consuming an attempt) and never spends budget. -/
 theorem retry_step (hp : s.phase = .awaitLlm) (hc : s.cancelled = false) (f : ProviderFailure) (hr : f.cls.retryable = true)
     (ha : f.cls.floor < s.attempts) :
     (agentStep continues s (.sys (.llmFailed f))).1.attempts + 1 = s.attempts ∧
     (agentStep continues s (.sys (.llmFailed f))).1.budget = s.budget := by
   simp [agentStep, hp, hc, hr, ha]; omega
+
+/-- Under `paceBounded`, a retry advances `paceIdx` by `1` and sets `req.delayMs` using the current `paceIdx`. -/
+theorem retry_paceIdx (hp : s.phase = .awaitLlm) (hc : s.cancelled = false) (f : ProviderFailure)
+    (hr : f.cls.retryable = true) (ha : f.cls.floor < s.attempts) (hb : s.paceBounded) :
+    (agentStep continues s (.sys (.llmFailed f))).1.paceIdx = s.paceIdx + 1 ∧
+    (agentStep continues s (.sys (.llmFailed f))).1.req.delayMs = retryDelay s.paceIdx f := by
+  have hpos := ProviderClass.floor_pos f.cls
+  unfold Agent.paceBounded at hb
+  simp [agentStep, hp, hc, hr, ha, Agent.paceIdx]
+  omega
 
 /-- On the final call the reply ends the turn; the loop never starts another. -/
 theorem final_reply_done (hp : s.phase = .awaitLlm) (hc : s.cancelled = false) (hf : s.req.final = true) (x : Payload) (u : Nat) :
@@ -835,7 +876,11 @@ theorem cancel_idempotent :
 end
 
 /-! Sanity: the spec is not vacuous. -/
+example : (Agent.init 100 10 50 1000 8).paceBounded := by
+  simp [Agent.paceBounded, Agent.init, maxAttempts]
 example : (agentStep (fun _ => false) (Agent.init 100 10 50 1000 8) (.deliver ⟨7, .ref 42 5⟩)).1.phase = .awaitLlm := by
+  decide
+example : (agentStep (fun _ => false) (Agent.init 100 10 50 1000 8) (.deliver ⟨7, .ref 42 5⟩)).1.paceIdx = 0 := by
   decide
 example : (agentStep (fun _ => false) (Agent.init 100 10 50 1000 8) (.deliver ⟨7, .ref 42 500⟩)).1.phase = .failed := by
   decide
