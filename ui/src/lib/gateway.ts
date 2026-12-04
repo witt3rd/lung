@@ -282,9 +282,20 @@ export interface DecisionRecord {
   design_doc_refs: string[];
 }
 
+export interface AnsweredAskRecord {
+  ask_id: string;
+  question: string;
+  reason_code: string;
+  choice: string;
+  note: string;
+  responder_name: string | null;
+  answered_at: string;
+}
+
 export interface DecisionsLogData {
   decisions: DecisionRecord[];
   items: DecisionRecord[];
+  answered_asks?: AnsweredAskRecord[];
   total: number;
   limit: number;
   offset: number;
@@ -1802,13 +1813,30 @@ function decodeDecisionRecord(r: unknown): DecisionRecord {
   };
 }
 
+function decodeAnsweredAskRecord(raw: unknown): AnsweredAskRecord | null {
+  if (!isObj(raw) || typeof raw.ask_id !== "string") return null;
+  return {
+    ask_id: raw.ask_id,
+    question: typeof raw.question === "string" ? raw.question : raw.ask_id,
+    reason_code: typeof raw.reason_code === "string" ? raw.reason_code : "ask",
+    choice: typeof raw.choice === "string" ? raw.choice : "",
+    note: typeof raw.note === "string" ? raw.note : "",
+    responder_name: typeof raw.responder_name === "string" ? raw.responder_name : null,
+    answered_at: typeof raw.answered_at === "string" ? raw.answered_at : "",
+  };
+}
+
 function decodeDecisionsLogData(raw: unknown): DecisionsLogData {
   if (!isObj(raw)) throw new GatewayError(502, "decode_error", "decisions-log.v1 data must be object");
   const decisions = asArr(raw.decisions, "decisions").map(decodeDecisionRecord);
   const items = Array.isArray(raw.items) ? raw.items.map(decodeDecisionRecord) : decisions;
+  const answered_asks = Array.isArray(raw.answered_asks)
+    ? raw.answered_asks.map(decodeAnsweredAskRecord).filter((x): x is AnsweredAskRecord => x !== null)
+    : [];
   return {
     decisions,
     items,
+    answered_asks,
     total: typeof raw.total === "number" ? raw.total : items.length,
     limit: typeof raw.limit === "number" ? raw.limit : 20,
     offset: typeof raw.offset === "number" ? raw.offset : 0,

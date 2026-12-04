@@ -28,6 +28,7 @@
   });
 
   const items = $derived(data?.items ?? []);
+  const answeredAsks = $derived(data?.answered_asks ?? []);
   const total = $derived(data?.total ?? 0);
   const startIdx = $derived(total === 0 ? 0 : offset + 1);
   const endIdx = $derived(Math.min(offset + items.length, total));
@@ -43,6 +44,34 @@
     onFilterChange(statusFilter, searchDraft.trim());
   }
 </script>
+
+{#if answeredAsks.length > 0}
+  <section class="panel" style="margin-bottom: 14px;" aria-label="Answered operator decisions">
+    <div class="panel-head">
+      <div>
+        <h2>Answered Operator Decisions</h2>
+        <p class="muted">Human answers recorded to blocking asks (append-only audit trail).</p>
+      </div>
+      <span class="badge progress">{answeredAsks.length} answered</span>
+    </div>
+    <ul class="decision-list">
+      {#each answeredAsks as a (a.ask_id)}
+        <li class="decision-item" style="padding: 12px 14px;">
+          <div class="row-between" style="gap: 8px; flex-wrap: wrap;">
+            <span class="badge progress">{a.choice || "answered"}</span>
+            <span class="muted mono" style="font-size: 11px;">
+              {#if a.responder_name}{a.responder_name} · {/if}{a.answered_at ? new Date(a.answered_at).toLocaleString() : ""}
+            </span>
+          </div>
+          <p style="margin: 6px 0 4px; font-weight: 500;">{a.question}</p>
+          {#if a.note}
+            <p class="muted" style="margin: 0; font-size: 13px; white-space: pre-wrap;">{a.note}</p>
+          {/if}
+        </li>
+      {/each}
+    </ul>
+  </section>
+{/if}
 
 <section class="panel">
   <div class="panel-head">

@@ -2379,6 +2379,25 @@ select jsonb_build_object(
       });
       const total = filtered.length;
       const items = filtered.slice(pg.value.offset, pg.value.offset + pg.value.limit);
+      const askRes = await runCachedPsql(
+        JSON.stringify(["decisions-log.v1:answered_asks", project ?? ""]),
+        `select coalesce(jsonb_agg(jsonb_build_object(
+          'ask_id', a.ask_id::text,
+          'question', a.question,
+          'reason_code', a.reason_code,
+          'choice', coalesce(aa.choice, 'answered'),
+          'note', coalesce(aa.note, ''),
+          'responder_name', pr.display_name,
+          'answered_at', coalesce(aa.answered_at, a.updated_at)
+        ) order by coalesce(aa.answered_at, a.updated_at) desc), '[]'::jsonb)::text
+        from lung.asks a
+        left join lung.ask_answers aa on aa.answer_id = a.current_answer_id
+        left join lung.principals pr on pr.principal_id = aa.responder_principal_id
+        where a.status = 'answered' and a.current_answer_id is not null`,
+        [],
+        refresh
+      );
+      const answeredAsks = askRes.ok && Array.isArray(askRes.json) ? askRes.json : [];
       return sendJson(res, 200, headers, {
         view: "decisions-log.v1",
         tenant: env.tenant ?? tenant,
@@ -2388,6 +2407,7 @@ select jsonb_build_object(
         data: {
           decisions: items,
           items,
+          answered_asks: answeredAsks,
           total,
           limit: pg.value.limit,
           offset: pg.value.offset,
@@ -3757,7 +3777,7 @@ select case
         when ini.status in ('completed', 'abandoned') then 'none'
         when coalesce(ic.running_cnt, 0) > 0 then 'verify_outcome'
         when coalesce(ic.left_cnt, 0) > 0 then 'dispatch_ready'
-        when ini.waiting_on_kind = 'ask' then 'wait_for_ask'
+        when ini.waiting_on_kind = 'ask' and exists (select 1 from lung.asks a where a.status = 'open' and (a.ask_id = ini.waiting_ask_id or a.evidence_refs->>'initiative_slug' = ini.slug or a.evidence_refs->>'initiative_id' = ini.initiative_id::text)) then 'wait_for_ask'
         when ini.next_step = 'close' then 'close'
         else 'plan_items'
       end,
