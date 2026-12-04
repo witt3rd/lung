@@ -420,6 +420,17 @@ else:
     print(json.dumps({"item_id": it.get("slug") or it.get("id") or item_id, "host": host, "status": it.get("status") or "unknown"}))
 PY
 ;;
+  *"'queue_events'"*) python3 - "$T/flight_detail" "\$@" <<'PY'
+import json, sys
+db = json.load(open(sys.argv[1]))
+args = sys.argv[2:]
+run_id = ""
+for i, a in enumerate(args):
+    if a == "-v" and i + 1 < len(args) and args[i + 1].startswith("id="):
+        run_id = args[i + 1].split("=", 1)[1]
+print(json.dumps(db.get(run_id, None)))
+PY
+;;
   *"with target_item as"*) python3 - "$T/item_detail" "\$@" <<'PY'
 import json, sys
 db = json.load(open(sys.argv[1]))
@@ -792,6 +803,9 @@ echo "t" > "$T/cancel_ans"
 cat > "$T/item_detail" <<'JSON'
 {"a":{"item":{"id":"a","slug":"a","title":"first","status":"ready","priority":5,"files":["src/main.lean"],"project":"p","initiative_slug":"I-01","initiative_title":"First","created_at":1000,"updated_at":1000},"outcome":{"msg_id":1,"host":"h1","at":1000,"outcome":"blocked","kind":"runFailed","what":"lease lapsed","landed_sha":null,"spent_pico":"12","wall_seconds":8,"cause":{"cause":"leaseLapsed"}},"lineage":[{"lineage_id":"lin-1","item_id":"a-retry","supersedes_item_id":"a","resolved_by_item_id":"a-retry","resolved_by_commit":"abc9999","remediation_note":"auto-retried","created_at":1010}],"incident":{"incident_id":"inc-1","pattern_key":"runFailed:leaseLapsed","title":"Worker lease lapses","status":"resolved","fix_item_id":"fix-1","resolved_by_commit":"abc9999"}},"blk-1":{"item":{"id":"blk-1","slug":"blk-1","title":"Blocked task","status":"blocked","priority":1,"files":["impl/Main.lean"],"project":"p","initiative_slug":null,"initiative_title":null,"created_at":1400,"updated_at":1400},"outcome":{"msg_id":2,"host":"h1","at":1405,"outcome":"blocked","kind":"runFailed","what":"build failed","landed_sha":null,"spent_pico":"10","wall_seconds":5,"cause":null},"lineage":[],"incident":null},"live-claimed":{"item":{"id":"live-claimed","slug":"live-claimed","title":"Implement live item lookup","status":"claimed","priority":2,"files":[],"project":"p","initiative_slug":null,"initiative_title":null,"created_at":1500,"updated_at":1500,"host":"worker-1","holder":"worker-1","lease_age_seconds":42,"prompt":"Implement live item lookup\nFull details here","intent":"Implement live item lookup\nFull details here","deps":["dep-1"],"class":"impl","enqueued_at":1500,"vt":2100},"outcome":null,"lineage":[],"incident":null}}
 JSON
+cat > "$T/flight_detail" <<'JSON'
+{"a":{"run_id":"a","item":{"id":"a","slug":"a","title":"first","status":"ready","project":"p","created_at":1000,"updated_at":1010,"holder":null},"queue_events":[{"msg_id":1,"gen":1,"archived":true,"enqueued_at":1002,"vt":1302,"intent":"first"}],"holds":[{"msg_id":1,"gen":1,"host":"h1","at":1005}],"outcomes":[{"msg_id":1,"gen":1,"host":"h1","at":1008,"outcome":"blocked","kind":"runFailed","what":"lease lapsed","landed_sha":null,"spent_pico":"1200000000000","wall_seconds":8}],"lineage":[{"lineage_id":"lin-1","item_id":"a-retry","supersedes_item_id":"a","resolved_by_item_id":"a-retry","resolved_by_commit":"abc9999","remediation_note":"auto-retried","created_at":1010}],"incident":{"incident_id":"inc-1","pattern_key":"runFailed:leaseLapsed","title":"Worker lease lapses","status":"resolved","fix_item_id":"fix-1","resolved_by_commit":"abc9999","created_at":1009}},"live-claimed":{"run_id":"live-claimed","item":{"id":"live-claimed","slug":"live-claimed","title":"Implement live item lookup","status":"running","project":"p","created_at":1500,"updated_at":1500,"holder":"worker-1"},"queue_events":[{"msg_id":2,"gen":1,"archived":false,"enqueued_at":1501,"vt":2100,"intent":"Implement live item lookup"}],"holds":[{"msg_id":2,"gen":1,"host":"worker-1","at":1502}],"outcomes":[],"lineage":[],"incident":null}}
+JSON
 cat > "$T/incident_detail" <<'JSON'
 {"inc-1":{"incident":{"incident_id":"inc-1","pattern_key":"runFailed:leaseLapsed","title":"Worker lease lapses","status":"resolved","fix_item_id":"fix-1","resolved_by_commit":"abc9999","created_at":900,"resolved_at":1020},"occurrences":[{"occurrence_id":"occ-1","q":"pool","msg_id":1,"item_id":"a","created_at":1000}],"fix_item":{"item_id":"fix-1","slug":"fix-1","title":"Harden lease renewal","status":"landed"}}}
 JSON
@@ -926,6 +940,20 @@ code=$(curl -sS -o "$T/body" -w '%{http_code}' "http://127.0.0.1:$PORT/v1/views/
 
 code=$(curl -sS -o "$T/body" -w '%{http_code}' "http://127.0.0.1:$PORT/v1/views/initiative.v1?slug=missing")
 [ "$code" = 404 ] && jq -e '.error == "not_found"' "$T/body" >/dev/null && ran_case || fail "initiative.v1 missing slug did not return 404 ($code)"
+
+
+# 6b2c. /v1/views/flight.v1 (200 chronological timeline, 200 live-claimed, 400 missing param, 404 not found)
+code=$(curl -sS -o "$T/body" -w '%{http_code}' "http://127.0.0.1:$PORT/v1/views/flight.v1?run_id=a")
+[ "$code" = 200 ] && jq -e '.view == "flight.v1" and .data.run_id == "a" and .data.item_id == "a" and .data.project == "p" and .data.host == "h1" and (.data.events | length) == 6 and .data.events[0].seq == 1 and .data.events[0].kind == "created" and .data.events[1].kind == "enqueued" and .data.events[2].kind == "claimed" and .data.events[3].kind == "outcome" and .data.events[4].kind == "incident" and .data.events[5].kind == "remediation" and .data.summary.event_count == 6 and .data.summary.first_at == 1000 and .data.summary.last_at == 1010 and .data.summary.spent_pico == "1200000000000" and .data.summary.spent_usd == "$1.20" and .data.summary.wall_seconds == 8' "$T/body" >/dev/null && ran_case || fail "flight.v1 failed ($code): $(cat "$T/body")"
+
+code=$(curl -sS -o "$T/body" -w '%{http_code}' "http://127.0.0.1:$PORT/v1/views/flight.v1?id=live-claimed")
+[ "$code" = 200 ] && jq -e '.view == "flight.v1" and .data.run_id == "live-claimed" and .data.host == "worker-1" and (.data.events | length) == 3 and .data.events[2].kind == "claimed" and .data.summary.spent_pico == null' "$T/body" >/dev/null && ran_case || fail "flight.v1 live-claimed failed ($code): $(cat "$T/body")"
+
+code=$(curl -sS -o "$T/body" -w '%{http_code}' "http://127.0.0.1:$PORT/v1/views/flight.v1")
+[ "$code" = 400 ] && jq -e '.error == "bad_request"' "$T/body" >/dev/null && ran_case || fail "flight.v1 missing run_id did not return 400 ($code)"
+
+code=$(curl -sS -o "$T/body" -w '%{http_code}' "http://127.0.0.1:$PORT/v1/views/flight.v1?run_id=missing")
+[ "$code" = 404 ] && jq -e '.error == "not_found"' "$T/body" >/dev/null && ran_case || fail "flight.v1 missing run did not return 404 ($code)"
 
 # 6b3. /v1/views/ask.v1 (200, 400, 404)
 code=$(curl -sS -o "$T/body" -w '%{http_code}' "http://127.0.0.1:$PORT/v1/views/ask.v1?id=A-1")
@@ -1320,7 +1348,7 @@ cat > /dev/null; exit 2
 ' > "$T/bin/psql.down"; chmod +x "$T/bin/psql.down"
 start_gateway "$T/bin/psql.down"
 
-for ep in /healthz /v1/views/fleet.v1 /v1/views/today.v1 /v1/views/costs.v1 "/v1/views/kpi-detail.v1?kind=landed" /v1/views/steward-update.v1 /v1/views/graveyard.v1 /v1/views/register.v1 /v1/views/decisions.v1 /v1/views/decisions-log.v1 /v1/views/providers.v1 "/v1/views/item.v1?id=a" "/v1/views/incident.v1?id=inc-1" "/v1/views/initiative.v1?slug=I-01" /v1/views/goals.v1 "/v1/views/goal.v1?id=g-1" /v1/views/causality.v1 /v1/views/scope.v1 /v1/views/oversight.v1 "/v1/views/worker-tail.v1/stream?id=a"; do
+for ep in /healthz /v1/views/fleet.v1 /v1/views/today.v1 /v1/views/costs.v1 "/v1/views/kpi-detail.v1?kind=landed" /v1/views/steward-update.v1 /v1/views/graveyard.v1 /v1/views/register.v1 /v1/views/decisions.v1 /v1/views/decisions-log.v1 /v1/views/providers.v1 "/v1/views/item.v1?id=a" "/v1/views/flight.v1?run_id=a" "/v1/views/incident.v1?id=inc-1" "/v1/views/initiative.v1?slug=I-01" /v1/views/goals.v1 "/v1/views/goal.v1?id=g-1" /v1/views/causality.v1 /v1/views/scope.v1 /v1/views/oversight.v1 "/v1/views/worker-tail.v1/stream?id=a"; do
   code=$(curl -sS -o "$T/body" -w '%{http_code}' "http://127.0.0.1:$PORT$ep")
   [ "$code" = 503 ] || fail "unreachable DB on $ep did not return 503 (got $code)"
 done

@@ -678,6 +678,247 @@ function hydrateItemCaseNarrative(raw: Record<string, unknown>): CaseNarrative {
   };
 }
 
+
+interface FlightTimelineEvent {
+  seq: number;
+  kind: "created" | "enqueued" | "claimed" | "outcome" | "remediation" | "incident";
+  phase: "enqueue" | "claim" | "end" | "remediation";
+  title: string;
+  detail: string;
+  host: string | null;
+  at: number | null;
+  gen: number | null;
+  status: string | null;
+  spent_pico: string | null;
+  spent_usd: string | null;
+  wall_seconds: number | null;
+  landed_sha: string | null;
+}
+
+function buildFlightTimeline(raw: Record<string, unknown>): {
+  run_id: string;
+  item_id: string;
+  slug: string;
+  title: string;
+  status: string;
+  project: string | null;
+  host: string | null;
+  events: FlightTimelineEvent[];
+  summary: {
+    event_count: number;
+    first_at: number | null;
+    last_at: number | null;
+    spent_pico: string | null;
+    spent_usd: string | null;
+    wall_seconds: number | null;
+    landed_sha: string | null;
+  };
+} {
+  const it = objOf(raw.item);
+  const id = String(it.id ?? raw.run_id ?? "");
+  const slug = String(it.slug ?? id);
+  const title = shortFirstLine(it.title) || slug || id;
+  const status = String(it.status ?? "unknown");
+  const project = typeof it.project === "string" && it.project ? it.project : null;
+
+  const rawEvents: Array<Omit<FlightTimelineEvent, "seq"> & { _order: number }> = [];
+  const createdAt = typeof it.created_at === "number" ? it.created_at : null;
+  if (createdAt !== null) {
+    rawEvents.push({
+      _order: 0,
+      kind: "created",
+      phase: "enqueue",
+      title: "Item created",
+      detail: title,
+      host: null,
+      at: createdAt,
+      gen: null,
+      status: String(it.status ?? "draft"),
+      spent_pico: null,
+      spent_usd: null,
+      wall_seconds: null,
+      landed_sha: null,
+    });
+  }
+
+  for (const qEntry of arrOf(raw.queue_events)) {
+    const q = objOf(qEntry);
+    const enqAt = typeof q.enqueued_at === "number" ? q.enqueued_at : null;
+    const msgId = q.msg_id !== undefined && q.msg_id !== null ? String(q.msg_id) : "";
+    const gen = typeof q.gen === "number" ? q.gen : null;
+    rawEvents.push({
+      _order: 1,
+      kind: "enqueued",
+      phase: "enqueue",
+      title: msgId ? `Enqueued (msg ${msgId})` : "Enqueued",
+      detail: typeof q.intent === "string" && q.intent ? shortFirstLine(q.intent) : title,
+      host: null,
+      at: enqAt,
+      gen,
+      status: q.archived ? "archived" : "queued",
+      spent_pico: null,
+      spent_usd: null,
+      wall_seconds: null,
+      landed_sha: null,
+    });
+  }
+
+  for (const hEntry of arrOf(raw.holds)) {
+    const h = objOf(hEntry);
+    const hAt = typeof h.at === "number" ? h.at : null;
+    const hHost = typeof h.host === "string" && h.host ? h.host : null;
+    const hGen = typeof h.gen === "number" ? h.gen : null;
+    rawEvents.push({
+      _order: 2,
+      kind: "claimed",
+      phase: "claim",
+      title: hHost ? `Claimed by ${hHost}` : "Claimed",
+      detail: hGen !== null ? `Delivery #${hGen}` : "Worker lease acquired",
+      host: hHost,
+      at: hAt,
+      gen: hGen,
+      status: "claimed",
+      spent_pico: null,
+      spent_usd: null,
+      wall_seconds: null,
+      landed_sha: null,
+    });
+  }
+
+  let latestHost: string | null = typeof it.holder === "string" && it.holder ? it.holder : (typeof it.host === "string" && it.host ? it.host : null);
+  let totalSpentPico = 0n;
+  let hasSpent = false;
+  let totalWallSeconds: number | null = null;
+  let landedSha: string | null = null;
+
+  for (const oEntry of arrOf(raw.outcomes)) {
+    const o = objOf(oEntry);
+    const oAt = typeof o.at === "number" ? o.at : null;
+    const oHost = typeof o.host === "string" && o.host ? o.host : null;
+    const oGen = typeof o.gen === "number" ? o.gen : null;
+    const outcome = typeof o.outcome === "string" && o.outcome ? o.outcome : "unknown";
+    const oKind = typeof o.kind === "string" && o.kind ? o.kind : outcome;
+    const oWhat = typeof o.what === "string" && o.what ? o.what : "";
+    const sha = typeof o.landed_sha === "string" && o.landed_sha ? o.landed_sha : null;
+    const wall = typeof o.wall_seconds === "number" ? o.wall_seconds : (typeof o.wall_seconds === "string" && /^\d+$/.test(o.wall_seconds) ? Number(o.wall_seconds) : null);
+    const spRaw = o.spent_pico;
+    const spValid = (typeof spRaw === "string" && /^\d+$/.test(spRaw)) || (typeof spRaw === "number" && Number.isInteger(spRaw) && spRaw >= 0);
+    const spBig = spValid ? asBigIntPico(spRaw) : null;
+    if (spBig !== null) {
+      totalSpentPico += spBig;
+      hasSpent = true;
+    }
+    if (wall !== null) {
+      totalWallSeconds = (totalWallSeconds ?? 0) + wall;
+    }
+    if (sha) {
+      landedSha = sha;
+    }
+    if (oHost) {
+      latestHost = oHost;
+    }
+    rawEvents.push({
+      _order: 3,
+      kind: "outcome",
+      phase: "end",
+      title: `Outcome: ${outcome} (${oKind})`,
+      detail: oWhat || (sha ? `commit ${sha}` : (oHost ? `host ${oHost}` : outcome)),
+      host: oHost,
+      at: oAt,
+      gen: oGen,
+      status: outcome,
+      spent_pico: spBig !== null ? spBig.toString() : null,
+      spent_usd: spBig !== null ? formatPicoUsd(spBig) : null,
+      wall_seconds: wall,
+      landed_sha: sha,
+    });
+  }
+
+  for (const lEntry of arrOf(raw.lineage)) {
+    const l = objOf(lEntry);
+    const lAt = typeof l.created_at === "number" ? l.created_at : null;
+    const note = typeof l.remediation_note === "string" && l.remediation_note ? l.remediation_note : "Auto-remediated";
+    const resolvedItem = typeof l.resolved_by_item_id === "string" && l.resolved_by_item_id ? l.resolved_by_item_id : null;
+    const resolvedCommit = typeof l.resolved_by_commit === "string" && l.resolved_by_commit ? l.resolved_by_commit : null;
+    const detailBits = [note];
+    if (resolvedItem) detailBits.push(`via ${resolvedItem}`);
+    if (resolvedCommit) detailBits.push(`commit ${resolvedCommit}`);
+    rawEvents.push({
+      _order: 4,
+      kind: "remediation",
+      phase: "remediation",
+      title: "Lineage remediation",
+      detail: detailBits.join(" · "),
+      host: null,
+      at: lAt,
+      gen: null,
+      status: resolvedCommit ? "resolved" : "remediated",
+      spent_pico: null,
+      spent_usd: null,
+      wall_seconds: null,
+      landed_sha: resolvedCommit,
+    });
+  }
+
+  const inc = raw.incident && typeof raw.incident === "object" && !Array.isArray(raw.incident)
+    ? (raw.incident as Record<string, unknown>)
+    : null;
+  if (inc) {
+    const incAt = typeof inc.created_at === "number" ? inc.created_at : null;
+    const incTitle = typeof inc.title === "string" && inc.title ? inc.title : String(inc.pattern_key ?? "Incident");
+    const incStatus = typeof inc.status === "string" && inc.status ? inc.status : "open";
+    rawEvents.push({
+      _order: 5,
+      kind: "incident",
+      phase: "remediation",
+      title: `Incident: ${incTitle}`,
+      detail: `${String(inc.pattern_key ?? "")} (${incStatus})`.trim(),
+      host: null,
+      at: incAt,
+      gen: null,
+      status: incStatus,
+      spent_pico: null,
+      spent_usd: null,
+      wall_seconds: null,
+      landed_sha: typeof inc.resolved_by_commit === "string" && inc.resolved_by_commit ? inc.resolved_by_commit : null,
+    });
+  }
+
+  rawEvents.sort((a, b) => {
+    const atA = a.at ?? Number.MAX_SAFE_INTEGER;
+    const atB = b.at ?? Number.MAX_SAFE_INTEGER;
+    if (atA !== atB) return atA - atB;
+    if (a._order !== b._order) return a._order - b._order;
+    return (a.gen ?? 0) - (b.gen ?? 0);
+  });
+
+  const events: FlightTimelineEvent[] = rawEvents.map((ev, idx) => {
+    const { _order: _, ...rest } = ev;
+    return { seq: idx + 1, ...rest };
+  });
+
+  const dated = events.map((e) => e.at).filter((t): t is number => t !== null);
+  return {
+    run_id: slug || id,
+    item_id: id,
+    slug,
+    title,
+    status,
+    project,
+    host: latestHost,
+    events,
+    summary: {
+      event_count: events.length,
+      first_at: dated.length > 0 ? dated[0] : null,
+      last_at: dated.length > 0 ? dated[dated.length - 1] : null,
+      spent_pico: hasSpent ? totalSpentPico.toString() : null,
+      spent_usd: hasSpent ? formatPicoUsd(totalSpentPico) : null,
+      wall_seconds: totalWallSeconds,
+      landed_sha: landedSha,
+    },
+  };
+}
+
 function hydrateIncidentCaseNarrative(raw: Record<string, unknown>): CaseNarrative {
   const inc = objOf(raw.incident);
   const occurrences = arrOf(raw.occurrences).map((entry) => objOf(entry));
@@ -2977,6 +3218,184 @@ data: ${JSON.stringify({ item_id: resolvedItemId, host: targetHost, detail: evRe
         if (timer) clearInterval(timer);
       });
       return;
+    }
+
+
+    if (url.pathname === "/v1/views/flight.v1") {
+      if (req.method !== "GET") return sendJson(res, 405, headers, { error: "method_not_allowed" });
+      const rawRunId = url.searchParams.get("run_id") ?? url.searchParams.get("id") ?? "";
+      if (!isNonEmptyParam(rawRunId)) {
+        return sendJson(res, 400, headers, { error: "bad_request", view: "flight.v1", detail: "run_id or id is required" });
+      }
+      const runId = rawRunId.trim();
+      const sql = `with target_item as (
+  select it.item_id, it.slug, it.title, it.status,
+    extract(epoch from it.created_at)::bigint as created_at,
+    extract(epoch from it.updated_at)::bigint as updated_at,
+    (select h.payload->>'project' from lung.project_provider_history h where h.project_id = it.project_id order by h.recorded_at desc, h.version desc limit 1) as project_slug
+  from lung.items it
+  where it.item_id::text = :'id' or it.slug = :'id'
+  limit 1
+),
+live_q as (
+  select q.msg_id, q.read_ct as gen, q.message, false as archived,
+    floor(extract(epoch from q.enqueued_at))::bigint as enqueued_at,
+    floor(extract(epoch from q.vt))::bigint as vt,
+    h.host as holder
+  from pgmq.q_pool q
+  left join lung.hold h on h.q = 'pool' and h.msg_id = q.msg_id and h.gen = q.read_ct
+  where coalesce(q.message->>'id', '') = :'id' or q.msg_id::text = :'id'
+     or exists (select 1 from target_item ti where coalesce(q.message->>'id', '') in (ti.item_id::text, ti.slug))
+),
+arch_q as (
+  select a.msg_id, a.read_ct as gen, a.message, true as archived,
+    floor(extract(epoch from a.enqueued_at))::bigint as enqueued_at,
+    floor(extract(epoch from a.vt))::bigint as vt,
+    null::text as holder
+  from pgmq.a_pool a
+  where coalesce(a.message->>'id', '') = :'id' or a.msg_id::text = :'id'
+     or exists (select 1 from target_item ti where coalesce(a.message->>'id', '') in (ti.item_id::text, ti.slug))
+),
+all_q as (
+  select * from live_q
+  union all
+  select * from arch_q
+),
+hold_rows as (
+  select h.msg_id, h.gen, h.host, floor(extract(epoch from h.at))::bigint as at
+  from lung.hold h
+  where h.q = 'pool'
+    and exists (select 1 from all_q aq where aq.msg_id = h.msg_id)
+  order by h.at asc, h.gen asc
+),
+outcome_rows as (
+  select o.msg_id, o.gen, o.host, floor(extract(epoch from o.at))::bigint as at, o.body, a.message as archived_message
+  from lung.outcome o
+  left join pgmq.a_pool a on a.msg_id = o.msg_id
+  where o.q = 'pool'
+    and (
+      o.msg_id::text = :'id'
+      or coalesce(a.message->>'id', '') = :'id'
+      or exists (select 1 from target_item ti where coalesce(a.message->>'id', '') in (ti.item_id::text, ti.slug))
+      or exists (select 1 from all_q aq where aq.msg_id = o.msg_id)
+    )
+  order by o.at asc, o.msg_id asc
+),
+lineage_rows as (
+  select
+    il.lineage_id::text as lineage_id,
+    il.item_id::text as item_id,
+    il.supersedes_item_id::text as supersedes_item_id,
+    il.resolved_by_item_id::text as resolved_by_item_id,
+    il.resolved_by_commit,
+    il.remediation_note,
+    floor(extract(epoch from il.created_at))::bigint as created_at
+  from lung.item_lineage il
+  where il.item_id::text = :'id' or il.supersedes_item_id::text = :'id' or il.resolved_by_item_id::text = :'id'
+     or exists (select 1 from target_item ti where il.item_id = ti.item_id or il.supersedes_item_id = ti.item_id or il.resolved_by_item_id = ti.item_id)
+  order by il.created_at asc
+),
+linked_inc as (
+  select inc.incident_id::text as incident_id, inc.pattern_key, inc.title, inc.status,
+    inc.fix_item_id::text as fix_item_id, inc.resolved_by_commit,
+    floor(extract(epoch from inc.created_at))::bigint as created_at
+  from lung.incident_occurrences io
+  join lung.incidents inc on inc.incident_id = io.incident_id
+  where io.item_id = :'id'
+     or exists (select 1 from target_item ti where io.item_id in (ti.item_id::text, ti.slug))
+     or exists (select 1 from outcome_rows o where io.q = 'pool' and io.msg_id = o.msg_id)
+     or exists (select 1 from all_q aq where io.q = 'pool' and io.msg_id = aq.msg_id)
+  order by io.created_at desc limit 1
+)
+select case
+  when not exists (select 1 from target_item) and not exists (select 1 from all_q) and not exists (select 1 from outcome_rows) then null
+  else jsonb_build_object(
+    'run_id', :'id',
+    'item', coalesce(
+      (select jsonb_build_object(
+        'id', ti.item_id::text,
+        'slug', ti.slug,
+        'title', coalesce((select nullif(aq.message->>'title', '') from all_q aq order by aq.msg_id desc limit 1), ti.title),
+        'status', case when exists (select 1 from live_q lq where lq.holder is not null) then 'running' else ti.status end,
+        'project', coalesce(nullif(ti.project_slug, ''), (select nullif(aq.message->>'project', '') from all_q aq order by aq.msg_id desc limit 1), (select nullif(o.body->>'project', '') from outcome_rows o order by o.at desc limit 1)),
+        'created_at', ti.created_at,
+        'updated_at', ti.updated_at,
+        'holder', (select lq.holder from live_q lq order by lq.msg_id desc limit 1)
+      ) from target_item ti),
+      (select jsonb_build_object(
+        'id', coalesce(nullif(aq.message->>'id', ''), :'id'),
+        'slug', coalesce(nullif(aq.message->>'id', ''), :'id'),
+        'title', coalesce(nullif(aq.message->>'title', ''), split_part(coalesce(aq.message->>'intent', ''), E'
+', 1)),
+        'status', case when aq.archived then coalesce((select o.body->>'outcome' from outcome_rows o where o.msg_id = aq.msg_id order by o.at desc limit 1), 'archived') when aq.holder is not null then 'claimed' else 'pending' end,
+        'project', nullif(aq.message->>'project', ''),
+        'created_at', aq.enqueued_at,
+        'updated_at', aq.enqueued_at,
+        'holder', aq.holder
+      ) from all_q aq order by aq.msg_id desc limit 1),
+      (select jsonb_build_object(
+        'id', :'id',
+        'slug', :'id',
+        'title', coalesce(nullif(o.archived_message->>'title', ''), split_part(coalesce(nullif(o.body->>'what', ''), nullif(o.body->>'intent', ''), o.archived_message->>'intent', ''), E'
+', 1)),
+        'status', coalesce(o.body->>'outcome', 'unknown'),
+        'project', nullif(o.body->>'project', ''),
+        'created_at', o.at,
+        'updated_at', o.at,
+        'holder', o.host
+      ) from outcome_rows o order by o.at desc limit 1)
+    ),
+    'queue_events', coalesce((
+      select jsonb_agg(jsonb_build_object(
+        'msg_id', aq.msg_id,
+        'gen', aq.gen,
+        'archived', aq.archived,
+        'enqueued_at', aq.enqueued_at,
+        'vt', aq.vt,
+        'intent', nullif(aq.message->>'intent', '')
+      ) order by aq.enqueued_at asc, aq.msg_id asc)
+      from all_q aq
+    ), '[]'::jsonb),
+    'holds', coalesce((
+      select jsonb_agg(jsonb_build_object(
+        'msg_id', hr.msg_id,
+        'gen', hr.gen,
+        'host', hr.host,
+        'at', hr.at
+      ) order by hr.at asc, hr.gen asc)
+      from hold_rows hr
+    ), '[]'::jsonb),
+    'outcomes', coalesce((
+      select jsonb_agg(jsonb_build_object(
+        'msg_id', o.msg_id,
+        'gen', o.gen,
+        'host', o.host,
+        'at', o.at,
+        'outcome', o.body->>'outcome',
+        'kind', o.body->>'kind',
+        'what', o.body->>'what',
+        'landed_sha', o.body->>'landedSha',
+        'spent_pico', o.body->>'spentPico',
+        'wall_seconds', o.body->>'wallS'
+      ) order by o.at asc, o.msg_id asc)
+      from outcome_rows o
+    ), '[]'::jsonb),
+    'lineage', coalesce((select jsonb_agg(to_jsonb(lr)) from lineage_rows lr), '[]'::jsonb),
+    'incident', (select to_jsonb(li) from linked_inc li)
+  )
+end::text`;
+      const r = await runCachedPsql(JSON.stringify(["flight.v1", runId]), sql, [["id", runId]], refresh);
+      if (!r.ok) return failClosed(res, headers, "flight.v1", r);
+      if (r.json === null) return sendJson(res, 404, headers, { error: "not_found", view: "flight.v1", detail: "run not found" });
+      const flightData = buildFlightTimeline(objOf(r.json));
+      return sendJson(res, 200, headers, {
+        view: "flight.v1",
+        tenant,
+        project: flightData.project ?? project ?? null,
+        as_of_ms: nowMs,
+        freshness: "live",
+        data: flightData,
+      });
     }
 
     if (url.pathname === "/v1/views/item.v1") {
