@@ -181,6 +181,45 @@ function latestStreamStatus(events: Array<Record<string, unknown>>, turnNum: num
   return { seq: 0, line: "Working on your question…" };
 }
 
+
+function extractRichText(rm: unknown): string {
+  if (!rm || typeof rm !== "object") return "";
+  const obj = rm as { markdown?: unknown; text?: unknown; blocks?: unknown[] };
+  if (typeof obj.markdown === "string" && obj.markdown.trim()) return obj.markdown.trim();
+  if (typeof obj.text === "string" && obj.text.trim()) return obj.text.trim();
+  if (Array.isArray(obj.blocks)) {
+    const parts: string[] = [];
+    for (const b of obj.blocks) {
+      if (!b || typeof b !== "object") continue;
+      const blk = b as { text?: unknown; items?: unknown[]; cells?: unknown[][] };
+      if (typeof blk.text === "string" && blk.text.trim()) parts.push(blk.text.trim());
+      if (Array.isArray(blk.items)) {
+        for (const it of blk.items) {
+          if (it && typeof it === "object" && typeof (it as { text?: unknown }).text === "string") {
+            parts.push(String((it as { text: string }).text));
+          }
+        }
+      }
+      if (Array.isArray(blk.cells)) {
+        for (const row of blk.cells) {
+          if (Array.isArray(row)) {
+            parts.push(row.map((c) => (c && typeof c === "object" && typeof (c as { text?: unknown }).text === "string" ? (c as { text: string }).text : "")).filter(Boolean).join(" | "));
+          }
+        }
+      }
+    }
+    return parts.join("\n").trim();
+  }
+  return "";
+}
+
+function messageTextOf(msg: { text?: string; caption?: string; rich_message?: unknown } | undefined): string {
+  if (!msg) return "";
+  if (typeof msg.text === "string" && msg.text.trim()) return msg.text.trim();
+  if (typeof msg.caption === "string" && msg.caption.trim()) return msg.caption.trim();
+  return extractRichText(msg.rich_message);
+}
+
 interface TgUpdate {
   update_id: number;
   message?: {
@@ -189,6 +228,8 @@ interface TgUpdate {
     from?: { id: number; username?: string; first_name?: string };
     chat: { id: number; type: string };
     text?: string;
+    caption?: string;
+    rich_message?: unknown;
   };
   callback_query?: {
     id: string;
@@ -250,7 +291,7 @@ async function handleCallback(cb: NonNullable<TgUpdate["callback_query"]>): Prom
 
 async function handleMessage(msg: NonNullable<TgUpdate["message"]>): Promise<void> {
   const fromId = msg.from?.id;
-  const rawText = (msg.text ?? "").trim();
+  const rawText = messageTextOf(msg);
   if (!fromId || !rawText) return;
   const threadOpt = msg.message_thread_id ? { message_thread_id: msg.message_thread_id } : {};
   const k = keyOf(msg.chat.id, msg.message_thread_id);
@@ -549,7 +590,7 @@ async function main(): Promise<void> {
         offset = Math.max(offset, u.update_id + 1);
         if (u.callback_query) {
           void handleCallback(u.callback_query);
-        } else if (u.message?.text) {
+        } else if (messageTextOf(u.message)) {
           void handleMessage(u.message);
         }
       }
