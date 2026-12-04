@@ -1,0 +1,65 @@
+{
+  "initiative_id": "80545718-f1b2-4bf6-896b-d3502635ccf6",
+  "initiative_slug": "I-11",
+  "assessment": {
+    "current_state": "Since plan-I-11-11.json, four of its five items have landed on main: i11-llm-watch-http-progress (72833ab, slice 4 C1: CallProgress.obsOfLive and LlmWatch.judgeMomentLiveM), i11-feasibility-probe-proc-progress (2656e16, slice 5 C7: probeWatchedArgv/probeDue/probeStep/probeOutcome in Feasibility.lean), i11-work-calls-proc-progress (629bf8c, slice 5 C8: hookCallWatched/prepCallWatched/buildCallWatched in WorkCalls.lean), and i11-cause-change-requeue-pace (b4e3f74, slice 13 K17: CauseChange wired into Requeue.lean and Pace.lean). Also, I-10 wave 1 (including i10-rf-c1g-cache-route-data, bafa90a) has landed on main, releasing RunLimits.lean, Limits.lean, Llm.lean, CoreMain.lean, Roles.lean, Env.lean, and scripts/golden/cli.txt. Remaining on main for I-11: (a) slice 7 (unwired spec/LungSpec/GateProgress.lean does not exist yet), (b) slice 11-D11 (Policy.windowFallback 128000, ctxBudgetDefault, and excerptBytesDefault still exist in Policy.lean and RunLimits.lean), (c) slice 5 C6 (InterpPlan.gateCommand still wraps verify commands in timeout=900), (d) slice 4 C1 impl wiring (bind Lung.HttpProgress into impl/Lung/Llm.lean via LlmWatch.judgeMomentLiveM), and (e) remaining impl wiring (FollowSpill -> Agent/InboxIntake/RunLimits, RetryPace -> Llm/Agent, OneMoney -> RunLimits/RoleGuard/CoreMain, AgentProgress/ProcProgress -> WorkMain, CauseChange -> PoolQueue).",
+    "rationale": "Per AGENTS.md (spec-first, branch-by-abstraction with no feature flags per decision 0081, no arbitrary caps per docs/limits.md) and docs/studies/caps-audit/slices.md, wave 12 advances five ~150-line, file-disjoint, offline-verifiable items without colliding with any active wave (I-03 Python/ToolPorts/CopilotNet/DispatchRun/BroadcastClient, I-04 SchemaCompat/areas.json, I-06 IdentityDb/HoldsRunsDb/CharterDbCheck, I-07 StewardRun/Steward/ServeRead/StewardOnboardWake, I-08 IncidentDb/TriageWake, I-09 Doctor/Impact*, I-12 Memory*, I-13 DispatchTick/WorkMain/WorkLaunch/WorkSteps/JournalEvents, I-14 gateway/ui, I-15 CloudProbe/StatePortDb, I-20 CallProgressReport/JudgeReportMain, I-21 ServeMain/PoolQueue/ReleaseManifestCheck): (1) i11-gate-progress-spec (slice 7, C9): land unwired spec/LungSpec/GateProgress.lean defining the orchestrator's converging question over typed per-round failing check IDs and diff size, failing toward waiting on unavailable/band and only stopping on confidently low; (2) i11-delete-window-fallback (slice 11, D11): delete Policy.windowFallback (128000), ctxBudgetDefault, and excerptBytesDefault from Policy.lean and RunLimits.lean so an unknown window is a typed usage error naming LUNG_WINDOW, updating Ledger.lean, impl/Lung/Limits.lean, scripts/test_limits.sh, and scripts/golden/cli.txt (now clear since I-10 landed); (3) i11-interp-gate-proc-progress (slice 5, C6): add ProcProgress-watched verify command helper (without timeout=900) in spec/LungSpec/InterpPlan.lean and spec/LungSpec/InterpStep.lean while preserving gateCommand until impl/Lung/Interp.lean switches; (4) i11-wire-llm-http-progress (slice 4, C1): wire Lung.HttpProgress (bytes_received, connected, status) from impl/Lung/Http.lean into impl/Lung/Llm.lean's judgeMoment / watch via LlmWatch.judgeMomentLiveM (now clear since I-10 released Llm.lean); and (5) i11-wire-follow-spill (slice 11, D10): wire LungSpec.FollowSpill into spec/LungSpec/Agent.lean and spec/LungSpec/InboxIntake.lean (and delete queueFull refusal path in favor of journal-handle spilling, updating Host.lean / Agent.lean theorems).",
+    "priorities": "P0: (1) i11-gate-progress-spec (unwired LungSpec.GateProgress for slice 7 C9, builds on landed OrchWait); (2) i11-delete-window-fallback (slice 11 D11: delete windowFallback 128000 in Policy.lean + RunLimits.lean + Ledger.lean + Limits.lean + test_limits.sh + golden/cli.txt); (3) i11-wire-llm-http-progress (slice 4 C1: wire Lung.HttpProgress into impl/Lung/Llm.lean via LlmWatch.judgeMomentLiveM). P1: (4) i11-interp-gate-proc-progress (slice 5 C6: add ProcProgress-watched verify command in InterpPlan.lean + InterpStep.lean without timeout=900); (5) i11-wire-follow-spill (slice 11 D10: wire FollowSpill into Agent.lean + InboxIntake.lean + Host.lean, replacing queueFull with journal handle spilling).",
+    "risks": "Worker sandboxes are offline and cannot connect to Postgres, ClickHouse, or live OpenRouter decision endpoints. Keeping GateProgress as an unwired spec/LungSpec/*.lean module (0 sorry, LeanJson.Compat only, non-vacuity witnesses for every conditional theorem) avoids touching lakefile.lean or .land/areas.json. i11-delete-window-fallback must keep scripts/test_limits.sh and scripts/golden/cli.txt aligned with the new LUNG_WINDOW usage error when no window is supplied by env or provider. i11-wire-follow-spill changes Agent.lean's follow-up field from Ring to FollowSpill.Queue, which may require updating AgentCore.lean / Turn.lean / RoleGuard.lean if their signatures expose followCap directly (check callers before deleting followCap from RunLimits.Limits; keep followCap on Limits if OneMoney slice 12 handles Limits cleanup later). Remaining wiring (ProcProgress/AgentProgress -> WorkMain, CauseChange -> PoolQueue, RetryPace -> Llm/Agent, OneMoney -> RunLimits/CoreMain, GateProgress -> RoleGuard/Roles) stays queued behind I-13 (WorkMain) and I-21 (PoolQueue) or follows in the closing wave."
+  },
+  "items": [
+    {
+      "slug": "i11-gate-progress-spec",
+      "title": "Caps audit (I-11 slice 7): add unwired LungSpec.GateProgress spec for typed per-round failing check IDs and fail-toward-waiting converging table",
+      "files": [
+        "spec/LungSpec/GateProgress.lean"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i11-delete-window-fallback",
+      "title": "Caps audit (I-11 slice 11 D11): delete Policy.windowFallback (128000), ctxBudgetDefault, and excerptBytesDefault so unknown window is a typed refusal naming LUNG_WINDOW",
+      "files": [
+        "spec/LungSpec/Policy.lean",
+        "spec/LungSpec/RunLimits.lean",
+        "spec/LungSpec/Ledger.lean",
+        "impl/Lung/Limits.lean",
+        "scripts/test_limits.sh",
+        "scripts/golden/cli.txt"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i11-wire-llm-http-progress",
+      "title": "Caps audit (I-11 slice 4 C1): wire Lung.HttpProgress live bytes/connected/status handle into impl/Lung/Llm.lean via LlmWatch.judgeMomentLiveM",
+      "files": [
+        "impl/Lung/Llm.lean"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i11-interp-gate-proc-progress",
+      "title": "Caps audit (I-11 slice 5 C6): add ProcProgress-watched verify command without timeout=900 in spec/LungSpec/InterpPlan.lean and spec/LungSpec/InterpStep.lean",
+      "files": [
+        "spec/LungSpec/InterpPlan.lean",
+        "spec/LungSpec/InterpStep.lean"
+      ],
+      "deps": [],
+      "priority": 1
+    },
+    {
+      "slug": "i11-wire-follow-spill",
+      "title": "Caps audit (I-11 slice 11 D10): wire LungSpec.FollowSpill into Agent.lean, InboxIntake.lean, and Host.lean replacing queueFull with journal handle spilling",
+      "files": [
+        "spec/LungSpec/Agent.lean",
+        "spec/LungSpec/InboxIntake.lean",
+        "spec/LungSpec/Host.lean"
+      ],
+      "deps": [],
+      "priority": 1
+    }
+  ]
+}
