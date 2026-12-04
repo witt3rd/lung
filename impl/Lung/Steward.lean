@@ -65,6 +65,20 @@ private def readCommitMetaFromRepos (sha : String) : List String → IO (Except 
         | some cm => pure (.ok (some cm))
         | none => readCommitMetaFromRepos sha rest
 
+private def gitRevertInRepo (repo sha : String) : IO (Except String Unit) := do
+  let out ← IO.Process.output { cmd := "git", args := #["-C", repo, "revert", "--no-edit", sha] }
+  if out.exitCode == 0 then pure (.ok ())
+  else
+    discard <| IO.Process.output { cmd := "git", args := #["-C", repo, "revert", "--abort"] }
+    pure (.error s!"git revert {sha} failed in {repo}: {out.stderr.trimAscii.toString}")
+
+private def gitRevertInRepos (sha : String) : List String → IO (Except String Unit)
+  | [] => pure (.error s!"no repository found to revert {sha}")
+  | repo :: rest => do
+    let ex ← System.FilePath.pathExists repo
+    if !ex then gitRevertInRepos sha rest
+    else gitRevertInRepo repo sha
+
 private def queryHead (c : Conn) (sql : String) (vars : List (String × String)) : IO (Except Err (Option String)) := do
   pure ((← run c sql vars).map fun out => (LungSpec.QueueCli.rows out).head?)
 
@@ -122,6 +136,10 @@ def ports (c : Conn) (profJson : LeanJson.Compat.Json := .null) (home : String :
   readShadowGateArgs defaultSelfId := readShadowGateEnv defaultSelfId
   sendShadowTrigger q msg := do
     pure ((← Lung.ShadowGatePort.sendTrigger c q msg 0).map toGateDelivery)
+  gitRevert projSlug sha :=
+    gitRevertInRepos sha (repoCandidates profJson home projSlug)
+  recordImpactOutcome fact :=
+    execSql c insertImpactOutcomeSql (impactOutcomeVars fact)
   nowMs := do pure (← Std.Time.Timestamp.now).toMillisecondsSinceUnixEpoch.val.toNat
   out := IO.println
   errLine := IO.eprintln

@@ -10,6 +10,7 @@ import LungSpec.StewardAskPersist
 import LungSpec.BlockedDigestSteward
 import LungSpec.StewardAgreement
 import LungSpec.StewardShadowGate
+import LungSpec.StewardRedMain
 /-! # LungSpec.StewardRun: `lung-steward` shadow-mode program (self-governance slice 0, part 7)
 
 Pure program over typed `Ports m` for the project steward in **shadow mode**:
@@ -908,6 +909,278 @@ def buildReport (wi : WakeInput) (healthSt : Health.Status) (dig : BlockDigest.D
   ] ++ narrativeF)
   (summary, body)
 
+
+/-! ## Duty 4 (red-main revert & fix-item submission) & Duty 9 (kept-patch rescue) over `StewardRedMain` -/
+
+/-- Wake kind marker for a Duty 4 red-main wake. -/
+def redMainWakeKind : String := "red_main_wake"
+
+/-- Wake kind marker for a Duty 9 kept-patch rescue wake. -/
+def keptPatchWakeKind : String := "kept_patch_wake"
+
+/-- Whether a wake JSON object is a `red_main_wake`. -/
+def isRedMainWake (j : Json) : Bool :=
+  strOr j "kind" "" == redMainWakeKind || strOr j "wake_kind" "" == redMainWakeKind
+
+/-- Whether a wake JSON object is a `kept_patch_wake`. -/
+def isKeptPatchWake (j : Json) : Bool :=
+  strOr j "kind" "" == keptPatchWakeKind || strOr j "wake_kind" "" == keptPatchWakeKind
+
+private def parseRedMainSource : String → Except String StewardRedMain.RedMainSource
+  | "tier1_main" | "tier1Main" => .ok .tier1Main
+  | "release_candidate" | "releaseCandidate" | "rc" => .ok .releaseCandidate
+  | other => .error s!"unknown red_main source: {other}"
+
+private def parsePatchRefusalKind : String → Except String StewardRedMain.PatchRefusalKind
+  | "unable_to_review" | "unableToReview" => .ok .unableToReview
+  | "land_refused_protected" | "landRefusedProtected" => .ok .landRefusedProtected
+  | "land_refused_other" | "landRefusedOther" => .ok .landRefusedOther
+  | "fuse_stopped" | "fuseStopped" => .ok .fuseStopped
+  | "other" => .ok .other
+  | other => .error s!"unknown refusal_kind: {other}"
+
+/-- Routing & policy envelope decoded alongside `RedMainEvent` / `KeptPatch`. -/
+structure RedMainWakeContext where
+  wakeId            : String
+  projectId         : String
+  tenantId          : String
+  steward           : String
+  stewardIdentityId : String
+  ownerInbox        : String
+  recipient         : String
+  poolQueue         : String
+  policy            : StewardRedMain.Policy
+  deriving DecidableEq, Repr
+
+private def decodeRedMainContext (j : Json) (defaultEventId : String) : Except String RedMainWakeContext := do
+  let steward ← j.getObjValAs? String "steward"
+  if steward.isEmpty then throw "steward must be non-empty"
+  let projectId ← j.getObjValAs? String "project_id"
+  if projectId.isEmpty then throw "project_id must be non-empty"
+  let tenantId := strOr j "tenant_id" (uuidFromTag "tenant:default")
+  let stewardIdentityId := strOr j "steward_identity_id" (uuidFromTag s!"steward:{projectId}:{steward}")
+  let ownerInbox := strOr j "owner_inbox" "inbox_owner"
+  let recipient := strOr j "recipient" "owner"
+  let poolQueue := strOr j "pool_queue" "pool"
+  let recorderId := strOr j "recorder_id" steward
+  let protectedPaths := decodeStringArr j "protected_paths"
+  let discardRequested := boolOr j "discard_requested" false
+  let wakeId := strOr j "wake_id" defaultEventId
+  if wakeId.isEmpty then throw "wake_id must be non-empty"
+  pure {
+    wakeId
+    projectId
+    tenantId
+    steward
+    stewardIdentityId
+    ownerInbox
+    recipient
+    poolQueue
+    policy := {
+      stewardId := steward
+      recorderId := recorderId
+      protectedPaths := protectedPaths
+      discardRequested := discardRequested
+    }
+  }
+
+/-- Decode a `red_main_wake` JSON object into `(RedMainWakeContext, StewardRedMain.RedMainEvent)`. -/
+def decodeRedMainWake (j : Json) : Except String (RedMainWakeContext × StewardRedMain.RedMainEvent) := do
+  let eventId ← j.getObjValAs? String "event_id"
+  if eventId.isEmpty then throw "red_main_wake: event_id must be non-empty"
+  let srcRaw := strOr j "source" "tier1_main"
+  let source ← parseRedMainSource srcRaw
+  let offendingSha := strOr j "offending_sha" ""
+  let actingAgent ← j.getObjValAs? String "acting_agent"
+  if actingAgent.isEmpty then throw "red_main_wake: acting_agent must be non-empty"
+  let decisionId ← j.getObjValAs? String "decision_id"
+  if decisionId.isEmpty then throw "red_main_wake: decision_id must be non-empty"
+  let touchedPaths := decodeStringArr j "touched_paths"
+  let alreadyReverted := boolOr j "already_reverted" false
+  let fixAlreadyQueued := boolOr j "fix_already_queued" false
+  let riskRank := natOr j "risk_rank" 1
+  let createdAt := natOr j "created_at" 0
+  let ctx ← decodeRedMainContext j s!"red-main:{eventId}"
+  let ev : StewardRedMain.RedMainEvent := {
+    eventId
+    source
+    offendingSha
+    actingAgent
+    decisionId
+    touchedPaths
+    alreadyReverted
+    fixAlreadyQueued
+    riskRank
+    createdAt
+  }
+  pure (ctx, ev)
+
+/-- Decode a `kept_patch_wake` JSON object into `(RedMainWakeContext, StewardRedMain.KeptPatch)`. -/
+def decodeKeptPatchWake (j : Json) : Except String (RedMainWakeContext × StewardRedMain.KeptPatch) := do
+  let itemId ← j.getObjValAs? String "item_id"
+  if itemId.isEmpty then throw "kept_patch_wake: item_id must be non-empty"
+  let patchDir := strOr j "patch_dir" s!"kept/{itemId}/"
+  let touchedPaths := decodeStringArr j "touched_paths"
+  let nonEmpty := boolOr j "non_empty" true
+  let refusalRaw := strOr j "refusal_kind" "other"
+  let refusalKind ← parsePatchRefusalKind refusalRaw
+  let alreadyRescued := boolOr j "already_rescued" false
+  let alreadyLanded := boolOr j "already_landed" false
+  let ctx ← decodeRedMainContext j s!"kept-patch:{itemId}"
+  let kp : StewardRedMain.KeptPatch := {
+    itemId
+    patchDir
+    touchedPaths
+    nonEmpty
+    refusalKind
+    alreadyRescued
+    alreadyLanded
+  }
+  pure (ctx, kp)
+
+/-- Convert a `StewardRedMain.AskReason` to its stable snake_case wire code. -/
+def redMainAskReasonCode : StewardRedMain.AskReason → String
+  | .protectedPath => "protected_path"
+  | .invalidOrOutsidePath => "invalid_or_outside_path"
+  | .unmergedDiscard => "unmerged_discard"
+  | .selfOutcomeConflict => "self_outcome_conflict"
+
+/-- Encode a `StewardRedMain.Action` as JSON (used for shadow proposals and structured output). -/
+def encodeRedMainAction : StewardRedMain.Action → Json
+  | .gitRevert sha =>
+    Json.mkObj [("action", .str "git_revert"), ("sha", .str sha)]
+  | .submitFixItem sha paths =>
+    Json.mkObj [("action", .str "submit_fix_item"), ("offending_sha", .str sha), ("paths", Json.arr (paths.map Json.str).toArray)]
+  | .submitRescueItem itemId patchDir paths =>
+    Json.mkObj [("action", .str "submit_rescue_item"), ("item_id", .str itemId), ("patch_dir", .str patchDir), ("paths", Json.arr (paths.map Json.str).toArray)]
+  | .emitOutcome fact =>
+    Json.mkObj [("action", .str "emit_outcome"), ("fact", fact.toJson)]
+  | .askOwner reason ref paths =>
+    Json.mkObj [("action", .str "ask_owner"), ("reason", .str (redMainAskReasonCode reason)), ("ref", .str ref), ("paths", Json.arr (paths.map Json.str).toArray)]
+  | .noop =>
+    Json.mkObj [("action", .str "noop")]
+
+/-- Build a 7-part `lung.asks` row for a `StewardRedMain.AskReason` escalation. -/
+def redMainAskToRow (ctx : RedMainWakeContext) (reason : StewardRedMain.AskReason)
+    (ref : String) (paths : List String) : StewardAskPersist.AskPersistRow :=
+  let rcode := redMainAskReasonCode reason
+  let tkey := s!"steward:{ctx.projectId}:red_main:{rcode}:{ref}"
+  let aid := uuidFromTag s!"ask:{ctx.projectId}:{tkey}"
+  let pathList := if paths.isEmpty then "unspecified" else ", ".intercalate paths
+  let (q, why, sev, rev, sum) := match reason with
+    | .protectedPath =>
+      ( s!"Commit/patch '{ref}' touches protected path(s) ({pathList}); authorize manual revert or override?"
+      , "Protected paths cannot be auto-reverted or auto-rescued without accountable human authorization."
+      , "high", "hard"
+      , s!"Auto-reverting or rescuing protected paths ({pathList}) could weaken repository gates." )
+    | .invalidOrOutsidePath =>
+      ( s!"Commit/patch '{ref}' has invalid or outside-repository path(s) ({pathList}); review manually?"
+      , "Paths outside the repository root or empty commit refs fail closed to owner review."
+      , "high", "hard"
+      , s!"Operating on invalid or escaping path(s) ({pathList}) risks corrupting state outside the workspace." )
+    | .unmergedDiscard =>
+      ( s!"Kept patch '{ref}' contains non-empty unmerged work ({pathList}); confirm discard or rescue?"
+      , "Discarding non-empty unmerged work is unrecoverable (`floor-unrecoverable`) and belongs to the owner."
+      , "high", "irreversible"
+      , s!"Discarding '{ref}' permanently loses unmerged work in {pathList}." )
+    | .selfOutcomeConflict =>
+      ( s!"Outcome recorder '{ctx.policy.recorderId}' matches acting agent on '{ref}'; supply independent recorder?"
+      , "Self-recorded outcomes violate `recorder_id <> acting_agent` independence."
+      , "medium", "undoable"
+      , s!"Recording a self-outcome for '{ref}' would corrupt adaptive learning signals." )
+  { askId := aid
+    tenantId := ctx.tenantId
+    projectId := ctx.projectId
+    question := q
+    reasonCode := rcode
+    whyYours := why
+    worstConsequence := { likelihood := "high", severity := sev, reversibility := rev, summary := sum }
+    options :=
+      [ { id := "review_and_act", label := "Review and resolve manually", recommended := true }
+      , { id := "decline_and_park", label := "Keep parked and hold", recommended := false } ]
+    silenceDefault := .wait
+    controls := ["review_and_act", "decline_and_park"]
+    evidenceRefs :=
+      [ ("project_id", ctx.projectId)
+      , ("steward_identity_id", ctx.stewardIdentityId)
+      , ("wake_id", ctx.wakeId)
+      , ("ask_kind", rcode)
+      , ("ref", ref) ]
+    status := .open
+    stage := .proposed
+    floored := true
+    priorityRank := 0
+    threadKey := tkey }
+
+/-- Encode a fix-item pool body for `StewardRedMain.Action.submitFixItem`, accepted by `WorkItem.decode`. -/
+def encodeFixItemPoolBody (ctx : RedMainWakeContext) (offendingSha : String) (paths : List String) : Json :=
+  let projSlug := stewardProjectSlug ctx.steward
+  let filesStr := if paths.isEmpty then "discover" else ",".intercalate paths
+  let title := s!"Fix red main caused by {offendingSha}"
+  let intent := s!"Diagnose and fix the regression introduced by {offendingSha} (reverted on main; touched: {filesStr})."
+  Json.mkObj [
+    ("project", .str projSlug),
+    ("project_id", .str ctx.projectId),
+    ("item_id", .str (uuidFromTag s!"fix:{ctx.projectId}:{offendingSha}")),
+    ("title", .str title),
+    ("intent", .str intent),
+    ("done_when", .str "implemented cleanly, zero warnings, Tier 1 green"),
+    ("files", .str filesStr),
+    ("keys", Json.arr (paths.map fun f => Json.str s!"file:{f}").toArray),
+    ("deps", Json.arr #[]),
+    ("priority", toJson 0),
+    ("reply_to", .str ctx.steward),
+    ("class", .str "impl"),
+    ("needs", Json.arr #[.str "lean"]),
+    ("retries", toJson 1),
+    ("task_kind", .str "red_main_fix"),
+    ("offending_sha", .str offendingSha)
+  ]
+
+/-- Encode a kept-patch rescue pool body for `StewardRedMain.Action.submitRescueItem`, accepted by `WorkItem.decode`. -/
+def encodeRescueItemPoolBody (ctx : RedMainWakeContext) (itemId patchDir : String) (paths : List String) : Json :=
+  let projSlug := stewardProjectSlug ctx.steward
+  let filesStr := if paths.isEmpty then "discover" else ",".intercalate paths
+  let title := s!"Rescue kept patch for {itemId}"
+  let intent := s!"Apply and land preserved patch at '{patchDir}change.patch' for item '{itemId}' (touched: {filesStr})."
+  Json.mkObj [
+    ("project", .str projSlug),
+    ("project_id", .str ctx.projectId),
+    ("item_id", .str (uuidFromTag s!"rescue:{ctx.projectId}:{itemId}")),
+    ("title", .str title),
+    ("intent", .str intent),
+    ("done_when", .str "implemented cleanly, zero warnings, Tier 1 green"),
+    ("files", .str filesStr),
+    ("keys", Json.arr (paths.map fun f => Json.str s!"file:{f}").toArray),
+    ("deps", Json.arr #[]),
+    ("priority", toJson 0),
+    ("reply_to", .str ctx.steward),
+    ("class", .str "impl"),
+    ("needs", Json.arr #[.str "lean"]),
+    ("retries", toJson 1),
+    ("task_kind", .str "kept_patch_rescue"),
+    ("patch_dir", .str patchDir)
+  ]
+
+/-- Parameterised SQL for idempotently recording an `ImpactOutcomes.OutcomeFact` into `lung.impact_outcome`. -/
+def insertImpactOutcomeSql : String :=
+  "insert into lung.impact_outcome " ++
+  "(outcome_id, decision_id, acting_agent, recorder_id, outcome_kind, commit_sha, image_digest, window_ref) " ++
+  "values (:'outcome_id'::uuid, :'decision_id'::uuid, :'acting_agent', :'recorder_id', :'outcome_kind', " ++
+  "nullif(:'commit_sha', ''), nullif(:'image_digest', ''), :'window_ref') " ++
+  "on conflict (outcome_id) do nothing"
+
+/-- Named psql `-v` bindings for `insertImpactOutcomeSql`. -/
+def impactOutcomeVars (f : ImpactOutcomes.OutcomeFact) : List (String × String) :=
+  [ ("outcome_id", uuidFromTag s!"outcome:{f.outcomeId}")
+  , ("decision_id", f.decisionId)
+  , ("acting_agent", f.actingAgent)
+  , ("recorder_id", f.recorderId)
+  , ("outcome_kind", f.kind.toName)
+  , ("commit_sha", f.commitSha.getD "")
+  , ("image_digest", f.imageDigest.getD "")
+  , ("window_ref", f.windowRef.getD "") ]
+
 /-! ## SQL templates and parameter bindings for `Ports` -/
 
 /-- Parameterised SQL query for `lung.goals`. -/
@@ -1113,6 +1386,8 @@ structure Ports (m : Type → Type) where
   queryComparedProposals : String → m (Except QueueCli.Err (List String))
   readShadowGateArgs : String → m (Except String (Option StewardShadowGateArgs))
   sendShadowTrigger : String → ShadowGate.SelfTriggerMessage → m (Except QueueCli.Err GateTriggerDelivery)
+  gitRevert : String → String → m (Except String Unit)
+  recordImpactOutcome : ImpactOutcomes.OutcomeFact → m (Except QueueCli.Err Unit)
   nowMs : m Nat
   out : String → m Unit
   errLine : String → m Unit
@@ -1795,9 +2070,257 @@ def runWakeJson {m : Type → Type} [Monad m] (p : Ports m) (wakeRaw : String) (
   p.out outJson.compress
   pure QueueCli.exitOk
 
+
+/-- Accumulated execution counts for Duty 4 (`triageRedMain`) & Duty 9 (`triageKeptPatch`). -/
+structure RedMainStats where
+  proposalsWritten : Nat := 0
+  outcomesRecorded : Nat := 0
+  reverts          : Nat := 0
+  fixItemsQueued   : Nat := 0
+  rescueItemsQueued : Nat := 0
+  asksWritten      : Nat := 0
+  deriving DecidableEq, Repr
+
+/-- Execute `StewardRedMain.Action`s sequentially via `Ports m` (idempotent; shadow mode writes proposals only). -/
+def performRedMainActions {m : Type → Type} [Monad m] (p : Ports m)
+    (ctx : RedMainWakeContext) (nowIso : String) (mode : StewardWakes.Mode)
+    (existingAsks : List StewardAskPersist.ExistingAsk) (factsJson : Json) (idx : Nat)
+    (st : RedMainStats) : List StewardRedMain.Action → m (Except (String × Nat) RedMainStats)
+  | [] => pure (.ok st)
+  | act :: rest => do
+    match mode with
+    | .shadow =>
+      let prop : ShadowProposal := {
+        proposalId := uuidFromTag s!"proposal:{ctx.projectId}:{ctx.wakeId}:red-main:{idx}"
+        projectId := ctx.projectId
+        stewardIdentityId := ctx.stewardIdentityId
+        wakeId := ctx.wakeId
+        wakeKind := .outcomeWake
+        actionKind := match act with
+          | .submitFixItem .. | .submitRescueItem .. => .submit
+          | .askOwner .. => .askOwner
+          | .gitRevert .. | .emitOutcome .. => .alert
+          | .noop => .quiet
+        proposedAction := encodeRedMainAction act
+        planFacts := factsJson
+        queueFacts := Json.mkObj [("pool_queue", .str ctx.poolQueue)]
+        proposedAt := nowIso
+      }
+      match ← p.writeProposal prop with
+      | .ok () =>
+        performRedMainActions p ctx nowIso mode existingAsks factsJson (idx + 1)
+          { st with proposalsWritten := st.proposalsWritten + 1 } rest
+      | .error msg => pure (.error (s!"lung-steward: writeProposal: {msg}", QueueCli.exitRefused))
+    | .live =>
+      match act with
+      | .noop =>
+        performRedMainActions p ctx nowIso mode existingAsks factsJson (idx + 1) st rest
+      | .emitOutcome fact =>
+        match ← p.recordImpactOutcome fact with
+        | .error e => pure (.error (e.message, e.exit))
+        | .ok () =>
+          performRedMainActions p ctx nowIso mode existingAsks factsJson (idx + 1)
+            { st with outcomesRecorded := st.outcomesRecorded + 1 } rest
+      | .gitRevert sha =>
+        let projSlug := stewardProjectSlug ctx.steward
+        match ← p.gitRevert projSlug sha with
+        | .error msg => pure (.error (s!"lung-steward: gitRevert {sha}: {msg}", QueueCli.exitRefused))
+        | .ok () =>
+          performRedMainActions p ctx nowIso mode existingAsks factsJson (idx + 1)
+            { st with reverts := st.reverts + 1 } rest
+      | .submitFixItem sha paths =>
+        let taskId := s!"fix-{sha}"
+        let body := encodeFixItemPoolBody ctx sha paths
+        match ← p.sendPool ctx.poolQueue taskId body.compress 0 with
+        | .error e => pure (.error (e.message, e.exit))
+        | .ok _ =>
+          performRedMainActions p ctx nowIso mode existingAsks factsJson (idx + 1)
+            { st with fixItemsQueued := st.fixItemsQueued + 1 } rest
+      | .submitRescueItem itemId patchDir paths =>
+        let taskId := s!"rescue-{itemId}"
+        let body := encodeRescueItemPoolBody ctx itemId patchDir paths
+        match ← p.sendPool ctx.poolQueue taskId body.compress 0 with
+        | .error e => pure (.error (e.message, e.exit))
+        | .ok _ =>
+          performRedMainActions p ctx nowIso mode existingAsks factsJson (idx + 1)
+            { st with rescueItemsQueued := st.rescueItemsQueued + 1 } rest
+      | .askOwner reason ref paths =>
+        let row := redMainAskToRow ctx reason ref paths
+        if StewardAskPersist.hasOpenAsk existingAsks row.threadKey then
+          performRedMainActions p ctx nowIso mode existingAsks factsJson (idx + 1) st rest
+        else
+          match ← p.writeAsk row with
+          | .error e => pure (.error (e.message, e.exit))
+          | .ok () =>
+            let existing' := { askId := row.askId, threadKey := row.threadKey, status := .open } :: existingAsks
+            performRedMainActions p ctx nowIso mode existing' factsJson (idx + 1)
+              { st with asksWritten := st.asksWritten + 1 } rest
+
+/-- Handle a Duty 4 `red_main_wake` message via `StewardRedMain.triageRedMain`. -/
+def runRedMainWake {m : Type → Type} [Monad m] (p : Ports m) (j : Json)
+    (mode : StewardWakes.Mode := .live) : m Nat := do
+  let (ctx, ev) ← match decodeRedMainWake j with
+    | .ok res => pure res
+    | .error msg => do p.errLine s!"lung-steward: {msg}"; return QueueCli.exitRefused
+  let seenWakes ← match ← p.querySeenWakes ctx.projectId with
+    | .ok ls => pure ls
+    | .error e => do p.errLine e.message; return e.exit
+  let duplicate := seenWakes.contains ctx.wakeId
+  let modeStr := match mode with | .shadow => "shadow" | .live => "live"
+  if duplicate then
+    let outJson := Json.mkObj [
+      ("mode", .str modeStr),
+      ("kind", .str redMainWakeKind),
+      ("wake_id", .str ctx.wakeId),
+      ("event_id", .str ev.eventId),
+      ("offending_sha", .str ev.offendingSha),
+      ("duplicate", toJson true),
+      ("actions", Json.arr #[]),
+      ("proposals_written", toJson 0),
+      ("outcomes_recorded", toJson 0),
+      ("reverts", toJson 0),
+      ("fix_items_queued", toJson 0),
+      ("asks_written", toJson 0)
+    ]
+    p.out outJson.compress
+    return QueueCli.exitOk
+  let askLines ← match ← p.queryAsks ctx.projectId with
+    | .ok ls => pure ls
+    | .error e => do p.errLine e.message; return e.exit
+  let existingAsks := (askLines.filterMap decodeAskRowWithThread).map (·.2)
+  let nowSec := (← p.nowMs) / 1000
+  let nowIso := isoNow nowSec
+  let actions := StewardRedMain.triageRedMain ctx.policy ev
+  let factsJson := Json.mkObj [
+    ("kind", .str redMainWakeKind),
+    ("event_id", .str ev.eventId),
+    ("offending_sha", .str ev.offendingSha),
+    ("touched_paths", Json.arr (ev.touchedPaths.map Json.str).toArray)
+  ]
+  let st ← match ← performRedMainActions p ctx nowIso mode existingAsks factsJson 0 {} actions with
+    | .error (msg, code) => do p.errLine msg; return code
+    | .ok res => pure res
+  let reportBody := Json.mkObj [
+    ("kind", .str redMainWakeKind),
+    ("wake_id", .str ctx.wakeId),
+    ("project_id", .str ctx.projectId),
+    ("event_id", .str ev.eventId),
+    ("offending_sha", .str ev.offendingSha),
+    ("actions", Json.arr (actions.map encodeRedMainAction).toArray)
+  ]
+  if mode == .live then
+    let rep : StewardReportRow := {
+      reportId := uuidFromTag s!"report:{ctx.projectId}:{ctx.wakeId}"
+      projectId := ctx.projectId
+      stewardIdentityId := ctx.stewardIdentityId
+      recipient := ctx.recipient
+      reportBody := reportBody
+      summaryText := s!"red_main {ev.offendingSha}: {actions.length} action(s)"
+      narrativeMd := ""
+      cursorOutcomeAtUs := 0
+      cursorOutcomeMsgId := 0
+      reportedAt := nowIso
+    }
+    match ← p.writeReport rep with
+    | .ok () => pure ()
+    | .error msg => do p.errLine s!"lung-steward: writeReport: {msg}"; return QueueCli.exitRefused
+  let outJson := Json.mkObj [
+    ("mode", .str modeStr),
+    ("kind", .str redMainWakeKind),
+    ("wake_id", .str ctx.wakeId),
+    ("event_id", .str ev.eventId),
+    ("offending_sha", .str ev.offendingSha),
+    ("duplicate", toJson false),
+    ("actions", Json.arr (actions.map encodeRedMainAction).toArray),
+    ("proposals_written", toJson st.proposalsWritten),
+    ("outcomes_recorded", toJson st.outcomesRecorded),
+    ("reverts", toJson st.reverts),
+    ("fix_items_queued", toJson st.fixItemsQueued),
+    ("asks_written", toJson st.asksWritten)
+  ]
+  p.out outJson.compress
+  pure QueueCli.exitOk
+
+/-- Handle a Duty 9 `kept_patch_wake` message via `StewardRedMain.triageKeptPatch`. -/
+def runKeptPatchWake {m : Type → Type} [Monad m] (p : Ports m) (j : Json)
+    (mode : StewardWakes.Mode := .live) : m Nat := do
+  let (ctx, kp) ← match decodeKeptPatchWake j with
+    | .ok res => pure res
+    | .error msg => do p.errLine s!"lung-steward: {msg}"; return QueueCli.exitRefused
+  let seenWakes ← match ← p.querySeenWakes ctx.projectId with
+    | .ok ls => pure ls
+    | .error e => do p.errLine e.message; return e.exit
+  let duplicate := seenWakes.contains ctx.wakeId
+  let modeStr := match mode with | .shadow => "shadow" | .live => "live"
+  if duplicate then
+    let outJson := Json.mkObj [
+      ("mode", .str modeStr),
+      ("kind", .str keptPatchWakeKind),
+      ("wake_id", .str ctx.wakeId),
+      ("item_id", .str kp.itemId),
+      ("duplicate", toJson true),
+      ("actions", Json.arr #[]),
+      ("proposals_written", toJson 0),
+      ("rescue_items_queued", toJson 0),
+      ("asks_written", toJson 0)
+    ]
+    p.out outJson.compress
+    return QueueCli.exitOk
+  let askLines ← match ← p.queryAsks ctx.projectId with
+    | .ok ls => pure ls
+    | .error e => do p.errLine e.message; return e.exit
+  let existingAsks := (askLines.filterMap decodeAskRowWithThread).map (·.2)
+  let nowSec := (← p.nowMs) / 1000
+  let nowIso := isoNow nowSec
+  let actions := StewardRedMain.triageKeptPatch ctx.policy kp
+  let factsJson := Json.mkObj [
+    ("kind", .str keptPatchWakeKind),
+    ("item_id", .str kp.itemId),
+    ("patch_dir", .str kp.patchDir),
+    ("touched_paths", Json.arr (kp.touchedPaths.map Json.str).toArray)
+  ]
+  let st ← match ← performRedMainActions p ctx nowIso mode existingAsks factsJson 0 {} actions with
+    | .error (msg, code) => do p.errLine msg; return code
+    | .ok res => pure res
+  let reportBody := Json.mkObj [
+    ("kind", .str keptPatchWakeKind),
+    ("wake_id", .str ctx.wakeId),
+    ("project_id", .str ctx.projectId),
+    ("item_id", .str kp.itemId),
+    ("actions", Json.arr (actions.map encodeRedMainAction).toArray)
+  ]
+  if mode == .live then
+    let rep : StewardReportRow := {
+      reportId := uuidFromTag s!"report:{ctx.projectId}:{ctx.wakeId}"
+      projectId := ctx.projectId
+      stewardIdentityId := ctx.stewardIdentityId
+      recipient := ctx.recipient
+      reportBody := reportBody
+      summaryText := s!"kept_patch {kp.itemId}: {actions.length} action(s)"
+      narrativeMd := ""
+      cursorOutcomeAtUs := 0
+      cursorOutcomeMsgId := 0
+      reportedAt := nowIso
+    }
+    match ← p.writeReport rep with
+    | .ok () => pure ()
+    | .error msg => do p.errLine s!"lung-steward: writeReport: {msg}"; return QueueCli.exitRefused
+  let outJson := Json.mkObj [
+    ("mode", .str modeStr),
+    ("kind", .str keptPatchWakeKind),
+    ("wake_id", .str ctx.wakeId),
+    ("item_id", .str kp.itemId),
+    ("duplicate", toJson false),
+    ("actions", Json.arr (actions.map encodeRedMainAction).toArray),
+    ("proposals_written", toJson st.proposalsWritten),
+    ("rescue_items_queued", toJson st.rescueItemsQueued),
+    ("asks_written", toJson st.asksWritten)
+  ]
+  p.out outJson.compress
+  pure QueueCli.exitOk
+
 /-- Run one steward wake (default `.live`; `.shadow` writes proposals only).
-    Dispatches `blocked_digest_wake` messages through `BlockedDigestSteward.decodeBlockedDigestWake`
-    and `handleBlockedDigestWake` before standard `WakeMessage` decoding. -/
+    Dispatches `blocked_digest_wake`, `red_main_wake`, and `kept_patch_wake` messages before standard `WakeMessage` decoding. -/
 def run {m : Type → Type} [Monad m] (p : Ports m) (wakeRaw : String) (mode : StewardWakes.Mode := .live) : m Nat := do
   match Json.parse wakeRaw with
   | .ok j =>
@@ -1807,6 +2330,10 @@ def run {m : Type → Type} [Monad m] (p : Ports m) (wakeRaw : String) (mode : S
       | .error err => do
         p.errLine s!"lung-steward: {blockedDigestErrorMsg err}"
         pure QueueCli.exitRefused
+    else if isRedMainWake j then
+      runRedMainWake p j mode
+    else if isKeptPatchWake j then
+      runKeptPatchWake p j mode
     else
       runWakeJson p wakeRaw mode
   | .error _ => runWakeJson p wakeRaw mode
@@ -1832,6 +2359,8 @@ inductive Seen where
   | saveCursor
   | queryComparedProposals
   | sendShadowTrigger (q id : String)
+  | gitRevert (proj sha : String)
+  | recordImpactOutcome (outcomeId decisionId kind : String)
   | out (t : String)
   | errLine (t : String)
   deriving DecidableEq, Repr
@@ -1879,6 +2408,8 @@ def tracePorts (goalsRes : Except QueueCli.Err (List String) := .ok [])
   queryComparedProposals _ := do modify (· ++ [.queryComparedProposals]); pure comparedRes
   readShadowGateArgs _ := pure shadowGateArgsRes
   sendShadowTrigger q msg := do modify (· ++ [.sendShadowTrigger q msg.idempotencyKey]); pure shadowTriggerRes
+  gitRevert proj sha := do modify (· ++ [.gitRevert proj sha]); pure (.ok ())
+  recordImpactOutcome f := do modify (· ++ [.recordImpactOutcome f.outcomeId f.decisionId f.kind.toName]); pure (.ok ())
   nowMs := pure 1700000000000
   out t := modify (· ++ [.out t])
   errLine t := modify (· ++ [.errLine t])
@@ -2775,5 +3306,176 @@ theorem parseStewardShadowGateArgs_refuses_zero_floors :
   resContinue.2.contains Seen.queryComparedProposals &&
   !(resContinue.2.any fun s => match s with | .sendShadowTrigger _ _ => true | _ => false) &&
   resBad.1 == QueueCli.exitRefused
+
+
+/-- Seam proof: `encodeFixItemPoolBody` and `encodeRescueItemPoolBody` always produce JSON objects accepted by `WorkItem.decode`. -/
+theorem decode_encodeFixItemPoolBody (ctx : RedMainWakeContext) (offendingSha : String) (paths : List String)
+    (hproj : WorkItem.validProject (stewardProjectSlug ctx.steward) = true) :
+    WorkItem.decode (encodeFixItemPoolBody ctx offendingSha paths) =
+      .ok { intent := s!"Diagnose and fix the regression introduced by {offendingSha} (reverted on main; touched: {if paths.isEmpty then "discover" else ",".intercalate paths})."
+          , doneWhen := "implemented cleanly, zero warnings, Tier 1 green"
+          , files := some (if paths.isEmpty then "discover" else ",".intercalate paths)
+          , project := stewardProjectSlug ctx.steward
+          , mock := none
+          , routeClass := none
+          , routeReasoning := none } := by
+  unfold encodeFixItemPoolBody
+  dsimp only
+  let projSlug := stewardProjectSlug ctx.steward
+  let filesStr := if paths.isEmpty then "discover" else ",".intercalate paths
+  let title := s!"Fix red main caused by {offendingSha}"
+  let intent := s!"Diagnose and fix the regression introduced by {offendingSha} (reverted on main; touched: {filesStr})."
+  let members : List (String × Json) := [
+    ("project", .str projSlug),
+    ("project_id", .str ctx.projectId),
+    ("item_id", .str (uuidFromTag s!"fix:{ctx.projectId}:{offendingSha}")),
+    ("title", .str title),
+    ("intent", .str intent),
+    ("done_when", .str "implemented cleanly, zero warnings, Tier 1 green"),
+    ("files", .str filesStr),
+    ("keys", Json.arr (paths.map fun f => Json.str s!"file:{f}").toArray),
+    ("deps", Json.arr #[]),
+    ("priority", toJson 0),
+    ("reply_to", .str ctx.steward),
+    ("class", .str "impl"),
+    ("needs", Json.arr #[.str "lean"]),
+    ("retries", toJson 1),
+    ("task_kind", .str "red_main_fix"),
+    ("offending_sha", .str offendingSha)
+  ]
+  have hkeys_eq : members.map Prod.fst =
+      ["project", "project_id", "item_id", "title", "intent", "done_when", "files", "keys", "deps", "priority", "reply_to", "class", "needs", "retries", "task_kind", "offending_sha"] := rfl
+  have hnd : (members.map Prod.fst).Nodup := by rw [hkeys_eq]; decide
+  have h_intent := pool_raw_mem members hnd "intent" (.str intent) (by simp [members])
+  have h_done := pool_raw_mem members hnd "done_when" (.str "implemented cleanly, zero warnings, Tier 1 green") (by simp [members])
+  have h_proj := pool_raw_mem members hnd "project" (.str projSlug) (by simp [members])
+  have h_files := pool_raw_mem members hnd "files" (.str filesStr) (by simp [members])
+  have h_mock := pool_raw_none members "mock" (by rw [hkeys_eq]; decide)
+  have h_rc := pool_raw_none members "route_class" (by rw [hkeys_eq]; decide)
+  have h_rr := pool_raw_none members "route_reasoning" (by rw [hkeys_eq]; decide)
+  change WorkItem.decode (Json.mkObj members) = _
+  have hobj : WorkItem.decode (Json.mkObj members) = WorkItem.decodeFields (WorkItem.raw (Json.mkObj members)) := rfl
+  rw [hobj]
+  unfold WorkItem.decodeFields
+  rw [h_intent, h_done, h_proj, h_files, h_mock, h_rc, h_rr]
+  simp only [WorkItem.reqStr, WorkItem.reqProject, WorkItem.optStr, projSlug, filesStr, hproj]
+  rfl
+
+theorem decode_encodeRescueItemPoolBody (ctx : RedMainWakeContext) (itemId patchDir : String) (paths : List String)
+    (hproj : WorkItem.validProject (stewardProjectSlug ctx.steward) = true) :
+    WorkItem.decode (encodeRescueItemPoolBody ctx itemId patchDir paths) =
+      .ok { intent := s!"Apply and land preserved patch at '{patchDir}change.patch' for item '{itemId}' (touched: {if paths.isEmpty then "discover" else ",".intercalate paths})."
+          , doneWhen := "implemented cleanly, zero warnings, Tier 1 green"
+          , files := some (if paths.isEmpty then "discover" else ",".intercalate paths)
+          , project := stewardProjectSlug ctx.steward
+          , mock := none
+          , routeClass := none
+          , routeReasoning := none } := by
+  unfold encodeRescueItemPoolBody
+  dsimp only
+  let projSlug := stewardProjectSlug ctx.steward
+  let filesStr := if paths.isEmpty then "discover" else ",".intercalate paths
+  let title := s!"Rescue kept patch for {itemId}"
+  let intent := s!"Apply and land preserved patch at '{patchDir}change.patch' for item '{itemId}' (touched: {filesStr})."
+  let members : List (String × Json) := [
+    ("project", .str projSlug),
+    ("project_id", .str ctx.projectId),
+    ("item_id", .str (uuidFromTag s!"rescue:{ctx.projectId}:{itemId}")),
+    ("title", .str title),
+    ("intent", .str intent),
+    ("done_when", .str "implemented cleanly, zero warnings, Tier 1 green"),
+    ("files", .str filesStr),
+    ("keys", Json.arr (paths.map fun f => Json.str s!"file:{f}").toArray),
+    ("deps", Json.arr #[]),
+    ("priority", toJson 0),
+    ("reply_to", .str ctx.steward),
+    ("class", .str "impl"),
+    ("needs", Json.arr #[.str "lean"]),
+    ("retries", toJson 1),
+    ("task_kind", .str "kept_patch_rescue"),
+    ("patch_dir", .str patchDir)
+  ]
+  have hkeys_eq : members.map Prod.fst =
+      ["project", "project_id", "item_id", "title", "intent", "done_when", "files", "keys", "deps", "priority", "reply_to", "class", "needs", "retries", "task_kind", "patch_dir"] := rfl
+  have hnd : (members.map Prod.fst).Nodup := by rw [hkeys_eq]; decide
+  have h_intent := pool_raw_mem members hnd "intent" (.str intent) (by simp [members])
+  have h_done := pool_raw_mem members hnd "done_when" (.str "implemented cleanly, zero warnings, Tier 1 green") (by simp [members])
+  have h_proj := pool_raw_mem members hnd "project" (.str projSlug) (by simp [members])
+  have h_files := pool_raw_mem members hnd "files" (.str filesStr) (by simp [members])
+  have h_mock := pool_raw_none members "mock" (by rw [hkeys_eq]; decide)
+  have h_rc := pool_raw_none members "route_class" (by rw [hkeys_eq]; decide)
+  have h_rr := pool_raw_none members "route_reasoning" (by rw [hkeys_eq]; decide)
+  change WorkItem.decode (Json.mkObj members) = _
+  have hobj : WorkItem.decode (Json.mkObj members) = WorkItem.decodeFields (WorkItem.raw (Json.mkObj members)) := rfl
+  rw [hobj]
+  unfold WorkItem.decodeFields
+  rw [h_intent, h_done, h_proj, h_files, h_mock, h_rc, h_rr]
+  simp only [WorkItem.reqStr, WorkItem.reqProject, WorkItem.optStr, projSlug, filesStr, hproj]
+  rfl
+
+/-- Every `redMainAskToRow` result is a well-formed 7-part `lung.asks` row. -/
+theorem redMainAskToRow_wellFormed (ctx : RedMainWakeContext) (reason : StewardRedMain.AskReason)
+    (ref : String) (paths : List String) :
+    (redMainAskToRow ctx reason ref paths).wellFormed = true := by
+  cases reason <;>
+    simp [redMainAskToRow, StewardAskPersist.AskPersistRow.wellFormed, redMainAskReasonCode, toString] <;>
+    decide
+
+/- Non-vacuity witness: `run` dispatches `red_main_wake` in `.live` mode (records `red_main` outcome,
+   reverts unprotected commit, queues fix item, writes report), escalates protected paths without reverting,
+   and deduplicates on replay. -/
+#guard
+  let redJ := Json.mkObj [
+    ("kind", .str "red_main_wake"),
+    ("steward", .str "steward:lung"),
+    ("project_id", .str "00000000-0000-7000-8000-000000000001"),
+    ("event_id", .str "ev-1"),
+    ("source", .str "tier1_main"),
+    ("offending_sha", .str "deadbeef"),
+    ("acting_agent", .str "worker-1"),
+    ("recorder_id", .str "ci-runner"),
+    ("decision_id", .str "00000000-0000-4000-8000-000000000011"),
+    ("touched_paths", Json.arr #[.str "spec/A.lean"]),
+    ("protected_paths", Json.arr #[.str ".land/", .str "scripts/tier1.sh"])
+  ]
+  let protJ := Json.mkObj [
+    ("kind", .str "red_main_wake"),
+    ("steward", .str "steward:lung"),
+    ("project_id", .str "00000000-0000-7000-8000-000000000001"),
+    ("event_id", .str "ev-2"),
+    ("source", .str "release_candidate"),
+    ("offending_sha", .str "badc0de"),
+    ("acting_agent", .str "worker-1"),
+    ("recorder_id", .str "ci-runner"),
+    ("decision_id", .str "00000000-0000-4000-8000-000000000012"),
+    ("touched_paths", Json.arr #[.str ".land/land.conf"]),
+    ("protected_paths", Json.arr #[.str ".land/", .str "scripts/tier1.sh"])
+  ]
+  let keptJ := Json.mkObj [
+    ("kind", .str "kept_patch_wake"),
+    ("steward", .str "steward:lung"),
+    ("project_id", .str "00000000-0000-7000-8000-000000000001"),
+    ("item_id", .str "it-1"),
+    ("patch_dir", .str "kept/it-1/"),
+    ("touched_paths", Json.arr #[.str "spec/B.lean"]),
+    ("non_empty", toJson true),
+    ("refusal_kind", .str "unable_to_review"),
+    ("protected_paths", Json.arr #[.str ".land/"])
+  ]
+  let rRed := (run (tracePorts) redJ.compress .live).run []
+  let rProt := (run (tracePorts) protJ.compress .live).run []
+  let rDup := (run (tracePorts (seenRes := .ok ["red-main:ev-1"])) redJ.compress .live).run []
+  let rKept := (run (tracePorts) keptJ.compress .live).run []
+  rRed.1 == QueueCli.exitOk &&
+  rRed.2.contains (Seen.recordImpactOutcome "ev-1" "00000000-0000-4000-8000-000000000011" "red_main") &&
+  rRed.2.contains (Seen.gitRevert "lung" "deadbeef") &&
+  rRed.2.contains (Seen.sendPool "pool" "fix-deadbeef") &&
+  rProt.1 == QueueCli.exitOk &&
+  !(rProt.2.any fun s => match s with | .gitRevert _ _ => true | _ => false) &&
+  rProt.2.contains (Seen.writeAsk "steward:00000000-0000-7000-8000-000000000001:red_main:protected_path:badc0de" "protected_path") &&
+  rDup.1 == QueueCli.exitOk &&
+  !(rDup.2.any fun s => match s with | .gitRevert _ _ => true | _ => false) &&
+  rKept.1 == QueueCli.exitOk &&
+  rKept.2.contains (Seen.sendPool "pool" "rescue-it-1")
 
 end LungSpec.StewardRun
