@@ -1662,6 +1662,196 @@ export function createGatewayServer(cfg: GatewayConfig): http.Server {
       });
     }
 
+    if (url.pathname === "/v1/views/costs.v1") {
+      if (req.method !== "GET") return sendJson(res, 405, headers, { error: "method_not_allowed" });
+      const rawWindowStart = url.searchParams.get("window_start_s");
+      const rawWindowLen = url.searchParams.get("window_len_s");
+      let windowLenS = 86400;
+      if (rawWindowLen !== null && rawWindowLen.trim() !== "") {
+        const s = rawWindowLen.trim();
+        if (!/^[0-9]+$/.test(s)) {
+          return sendJson(res, 400, headers, { error: "bad_request", view: "costs.v1", detail: "window_len_s must be a positive integer" });
+        }
+        const n = Number(s);
+        if (!Number.isSafeInteger(n) || n <= 0) {
+          return sendJson(res, 400, headers, { error: "bad_request", view: "costs.v1", detail: "window_len_s must be a positive integer" });
+        }
+        windowLenS = n;
+      }
+      const nowS = Math.floor(nowMs / 1000);
+      let windowStartS = Math.max(0, nowS - windowLenS);
+      const hasExplicitStart = rawWindowStart !== null && rawWindowStart.trim() !== "";
+      if (hasExplicitStart) {
+        const s = rawWindowStart.trim();
+        if (!/^[0-9]+$/.test(s)) {
+          return sendJson(res, 400, headers, { error: "bad_request", view: "costs.v1", detail: "window_start_s must be a non-negative integer" });
+        }
+        const n = Number(s);
+        if (!Number.isSafeInteger(n)) {
+          return sendJson(res, 400, headers, { error: "bad_request", view: "costs.v1", detail: "window_start_s out of range" });
+        }
+        windowStartS = n;
+      }
+      const windowEndS = windowStartS + windowLenS;
+      const projParam = (project ?? "").trim();
+      const sql = `with cost_rows as (
+  select
+    coalesce(nullif(o.body->>'project', ''), nullif(a.message->>'project', ''), '(unassigned)') as project,
+    coalesce(
+      nullif(o.body->>'routeClass', ''),
+      nullif(o.body->>'route_class', ''),
+      nullif(o.body->'route'->>'class', ''),
+      nullif(a.message->>'route_class', ''),
+      'unrouted'
+    ) as route_class,
+    ((o.body->>'spentPico') ~ '^[0-9]+$') as is_priced,
+    case when (o.body->>'spentPico') ~ '^[0-9]+$' then (o.body->>'spentPico')::numeric else 0 end as spent_num
+  from lung.outcome o
+  left join pgmq.a_pool a on a.msg_id = o.msg_id
+  where o.q = 'pool'
+    and extract(epoch from o.at) >= :'window_start_s'::bigint
+    and extract(epoch from o.at) < :'window_end_s'::bigint
+),
+filtered_rows as (
+  select *
+  from cost_rows
+  where nullif(:'project', '') is null or project = :'project'
+)
+select jsonb_build_object(
+  'window_start_s', :'window_start_s'::bigint,
+  'window_end_s', :'window_end_s'::bigint,
+  'window_len_s', :'window_len_s'::bigint,
+  'total_spend_pico', coalesce((select sum(spent_num) from filtered_rows), 0)::text,
+  'run_count', (select count(*)::int from filtered_rows),
+  'priced_count', (select count(*) filter (where is_priced)::int from filtered_rows),
+  'unpriced_count', (select count(*) filter (where not is_priced)::int from filtered_rows),
+  'by_project', coalesce((
+    select jsonb_agg(jsonb_build_object(
+      'project', sp.project,
+      'count', sp.cnt,
+      'unpriced_count', sp.unpriced_cnt,
+      'spent_pico', sp.spent::text
+    ) order by sp.spent desc, sp.project asc)
+    from (
+      select
+        project,
+        count(*)::int as cnt,
+        count(*) filter (where not is_priced)::int as unpriced_cnt,
+        sum(spent_num) as spent
+      from filtered_rows
+      group by project
+    ) sp
+  ), '[]'::jsonb),
+  'by_route_class', coalesce((
+    select jsonb_agg(jsonb_build_object(
+      'route_class', sr.route_class,
+      'count', sr.cnt,
+      'unpriced_count', sr.unpriced_cnt,
+      'spent_pico', sr.spent::text
+    ) order by sr.spent desc, sr.route_class asc)
+    from (
+      select
+        route_class,
+        count(*)::int as cnt,
+        count(*) filter (where not is_priced)::int as unpriced_cnt,
+        sum(spent_num) as spent
+      from filtered_rows
+      group by route_class
+    ) sr
+  ), '[]'::jsonb),
+  'by_project_and_route_class', coalesce((
+    select jsonb_agg(jsonb_build_object(
+      'project', spr.project,
+      'route_class', spr.route_class,
+      'count', spr.cnt,
+      'unpriced_count', spr.unpriced_cnt,
+      'spent_pico', spr.spent::text
+    ) order by spr.spent desc, spr.project asc, spr.route_class asc)
+    from (
+      select
+        project,
+        route_class,
+        count(*)::int as cnt,
+        count(*) filter (where not is_priced)::int as unpriced_cnt,
+        sum(spent_num) as spent
+      from filtered_rows
+      group by project, route_class
+    ) spr
+  ), '[]'::jsonb)
+)::text`;
+      const cacheKey = hasExplicitStart
+        ? JSON.stringify(["costs.v1", projParam, windowStartS, windowLenS])
+        : JSON.stringify(["costs.v1", projParam, "rolling", windowLenS]);
+      const r = await runCachedPsql(
+        cacheKey,
+        sql,
+        [
+          ["project", projParam],
+          ["window_start_s", String(windowStartS)],
+          ["window_end_s", String(windowEndS)],
+          ["window_len_s", String(windowLenS)],
+        ],
+        refresh,
+      );
+      if (!r.ok) return failClosed(res, headers, "costs.v1", r);
+      const raw = objOf(r.json);
+      const totalSpendPico = asBigIntPico(raw.total_spend_pico);
+      const byProject = arrOf(raw.by_project).map((entry) => {
+        const s = objOf(entry);
+        const sp = asBigIntPico(s.spent_pico);
+        return {
+          project: String(s.project ?? "(unassigned)"),
+          count: typeof s.count === "number" ? s.count : 0,
+          unpriced_count: typeof s.unpriced_count === "number" ? s.unpriced_count : 0,
+          spent_pico: sp.toString(),
+          spent_usd: formatPicoUsd(sp),
+        };
+      });
+      const byRouteClass = arrOf(raw.by_route_class).map((entry) => {
+        const s = objOf(entry);
+        const sp = asBigIntPico(s.spent_pico);
+        return {
+          route_class: String(s.route_class ?? "unrouted"),
+          count: typeof s.count === "number" ? s.count : 0,
+          unpriced_count: typeof s.unpriced_count === "number" ? s.unpriced_count : 0,
+          spent_pico: sp.toString(),
+          spent_usd: formatPicoUsd(sp),
+        };
+      });
+      const byProjectAndRouteClass = arrOf(raw.by_project_and_route_class).map((entry) => {
+        const s = objOf(entry);
+        const sp = asBigIntPico(s.spent_pico);
+        return {
+          project: String(s.project ?? "(unassigned)"),
+          route_class: String(s.route_class ?? "unrouted"),
+          count: typeof s.count === "number" ? s.count : 0,
+          unpriced_count: typeof s.unpriced_count === "number" ? s.unpriced_count : 0,
+          spent_pico: sp.toString(),
+          spent_usd: formatPicoUsd(sp),
+        };
+      });
+      return sendJson(res, 200, headers, {
+        view: "costs.v1",
+        tenant,
+        project: project ?? null,
+        as_of_ms: nowMs,
+        freshness: "live",
+        data: {
+          window_start_s: typeof raw.window_start_s === "number" ? raw.window_start_s : windowStartS,
+          window_end_s: typeof raw.window_end_s === "number" ? raw.window_end_s : windowEndS,
+          window_len_s: typeof raw.window_len_s === "number" ? raw.window_len_s : windowLenS,
+          total_spend_pico: totalSpendPico.toString(),
+          total_spend_usd: formatPicoUsd(totalSpendPico),
+          run_count: typeof raw.run_count === "number" ? raw.run_count : 0,
+          priced_count: typeof raw.priced_count === "number" ? raw.priced_count : 0,
+          unpriced_count: typeof raw.unpriced_count === "number" ? raw.unpriced_count : 0,
+          by_project: byProject,
+          by_route_class: byRouteClass,
+          by_project_and_route_class: byProjectAndRouteClass,
+        },
+      });
+    }
+
     if (url.pathname === "/v1/views/kpi-detail.v1") {
       if (req.method !== "GET") return sendJson(res, 405, headers, { error: "method_not_allowed" });
       const kindParam = (url.searchParams.get("kind") ?? "").trim().toLowerCase();

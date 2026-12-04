@@ -146,6 +146,64 @@ case "\$q" in
   *lung.snapshot*) cat "$T/snapshot" ;;
   *lung.outcomes*) cat "$T/outcomes" ;;
   *lung.today_summary*) cat "$T/today_summary" ;;
+  *"'by_project_and_route_class'"*) python3 - "$T/costs_outcomes" "\$@" <<'PY'
+import json, sys
+rows = json.load(open(sys.argv[1]))
+args = sys.argv[2:]
+vars_map = {}
+for i, a in enumerate(args):
+    if a == "-v" and i + 1 < len(args) and "=" in args[i + 1]:
+        k, v = args[i + 1].split("=", 1)
+        vars_map[k] = v
+proj_filter = vars_map.get("project", "").strip()
+ws = int(vars_map.get("window_start_s", "0"))
+we = int(vars_map.get("window_end_s", "0"))
+wl = int(vars_map.get("window_len_s", "86400"))
+filtered = []
+for r in rows:
+    at_s = int(r.get("at", 0))
+    if not (ws <= at_s < we):
+        continue
+    proj = r.get("project") or "(unassigned)"
+    if proj_filter and proj != proj_filter:
+        continue
+    rc = r.get("route_class") or "unrouted"
+    sp = r.get("spent_pico")
+    is_priced = isinstance(sp, str) and sp.isdigit()
+    spent_num = int(sp) if is_priced else 0
+    filtered.append({"project": proj, "route_class": rc, "is_priced": is_priced, "spent": spent_num})
+
+def agg(key_fn):
+    buckets = {}
+    for x in filtered:
+        k = key_fn(x)
+        b = buckets.setdefault(k, {"count": 0, "unpriced_count": 0, "spent": 0})
+        b["count"] += 1
+        if not x["is_priced"]:
+            b["unpriced_count"] += 1
+        b["spent"] += x["spent"]
+    return buckets
+
+by_proj = [{"project": k, "count": v["count"], "unpriced_count": v["unpriced_count"], "spent_pico": str(v["spent"])}
+           for k, v in sorted(agg(lambda x: x["project"]).items(), key=lambda kv: (-kv[1]["spent"], kv[0]))]
+by_rc = [{"route_class": k, "count": v["count"], "unpriced_count": v["unpriced_count"], "spent_pico": str(v["spent"])}
+         for k, v in sorted(agg(lambda x: x["route_class"]).items(), key=lambda kv: (-kv[1]["spent"], kv[0]))]
+by_prc = [{"project": k[0], "route_class": k[1], "count": v["count"], "unpriced_count": v["unpriced_count"], "spent_pico": str(v["spent"])}
+          for k, v in sorted(agg(lambda x: (x["project"], x["route_class"])).items(), key=lambda kv: (-kv[1]["spent"], kv[0][0], kv[0][1]))]
+print(json.dumps({
+    "window_start_s": ws,
+    "window_end_s": we,
+    "window_len_s": wl,
+    "total_spend_pico": str(sum(x["spent"] for x in filtered)),
+    "run_count": len(filtered),
+    "priced_count": sum(1 for x in filtered if x["is_priced"]),
+    "unpriced_count": sum(1 for x in filtered if not x["is_priced"]),
+    "by_project": by_proj,
+    "by_route_class": by_rc,
+    "by_project_and_route_class": by_prc,
+}))
+PY
+;;
   *"'failure_kinds'"*) python3 - "$T/kpi_detail" "\$@" <<'PY'
 import json, sys
 db = json.load(open(sys.argv[1]))
@@ -651,6 +709,10 @@ JSON
 cat > "$T/kpi_detail" <<'JSON'
 {"landed":{"kind":"landed","items":[{"id":"d","project":"p","goal":"P0","title":"Shipped feature d","host":"h1","outcome":"landed","outcome_kind":"verified","landed_sha":"abc1234","spent_pico":"500000000000","wall_seconds":7,"at":1000,"incident_id":null}],"failure_kinds":[],"total_spend_pico":"1500000000000","spend_by_project":[],"spend_by_goal":[],"spend_by_outcome":[]},"blocked":{"kind":"blocked","items":[{"id":"a","project":"p","goal":"P0","title":"Blocked task a","host":"h1","outcome":"blocked","outcome_kind":"runFailed","landed_sha":null,"spent_pico":"1000000000000","wall_seconds":8,"at":1001,"incident_id":"inc-1"}],"failure_kinds":[{"kind":"runFailed","count":1}],"total_spend_pico":"1500000000000","spend_by_project":[],"spend_by_goal":[],"spend_by_outcome":[]},"cost":{"kind":"cost","items":[],"failure_kinds":[],"total_spend_pico":"1500000000000","spend_by_project":[{"key":"p","count":2,"spent_pico":"1500000000000"}],"spend_by_goal":[{"key":"P0","count":2,"spent_pico":"1500000000000"}],"spend_by_outcome":[{"key":"runFailed","outcome":"blocked","count":1,"spent_pico":"1000000000000"},{"key":"verified","outcome":"landed","count":1,"spent_pico":"500000000000"}]}}
 JSON
+now_epoch=$(date +%s)
+cat > "$T/costs_outcomes" <<JSON
+[{"project":"p","route_class":"everyday","spent_pico":"1000000000000","at":$((now_epoch - 600))},{"project":"p","route_class":"frontier","spent_pico":"500000000000","at":$((now_epoch - 300))},{"project":"q","route_class":"everyday","spent_pico":"250000000000","at":$((now_epoch - 120))},{"project":"q","route_class":"fast","spent_pico":null,"at":$((now_epoch - 60))},{"project":"p","route_class":"frontier","spent_pico":"9000000000000","at":1000}]
+JSON
 cat > "$T/items_all" <<'JSON'
 [{"key":"a","row":{"id":"a","project":"p","title":"first","prompt":"first\n\n## Details\n- line","state":"ready","priority":5,"class":"impl","holder":null,"deps":[],"block_kind":null,"at":1000,"spent_pico":null,"wall_seconds":null,"landed_sha":null}},{"key":"d","row":{"id":"d","project":"p","title":"","prompt":null,"state":"landed","priority":0,"class":"","holder":null,"deps":[],"block_kind":null,"at":1000,"spent_pico":"5","wall_seconds":7,"landed_sha":"abc1234"}}]
 JSON
@@ -900,6 +962,22 @@ code=$(curl -sS -o "$T/body" -w '%{http_code}' "http://127.0.0.1:$PORT/v1/views/
 code=$(curl -sS -o "$T/body" -w '%{http_code}' "http://127.0.0.1:$PORT/v1/views/kpi-detail.v1?kind=bogus")
 [ "$code" = 400 ] && jq -e '.error == "bad_request"' "$T/body" >/dev/null && ran_case || fail "kpi-detail.v1 invalid kind did not return 400 ($code)"
 
+# 6c1b. /v1/views/costs.v1 (default 24h window, project filter, explicit window, bad params -> 400)
+code=$(curl -sS -o "$T/body" -w '%{http_code}' "http://127.0.0.1:$PORT/v1/views/costs.v1")
+[ "$code" = 200 ] && jq -e '.view == "costs.v1" and .tenant == "loamis" and .project == null and .freshness == "live" and .data.window_len_s == 86400 and .data.total_spend_pico == "1750000000000" and .data.total_spend_usd == "$1.75" and .data.run_count == 4 and .data.priced_count == 3 and .data.unpriced_count == 1 and (.data.by_project | length) == 2 and .data.by_project[0].project == "p" and .data.by_project[0].spent_usd == "$1.50" and (.data.by_route_class | length) == 3 and .data.by_route_class[0].route_class == "everyday" and .data.by_route_class[0].spent_usd == "$1.25" and (.data.by_project_and_route_class | length) == 4' "$T/body" >/dev/null && ran_case || fail "costs.v1 default window failed ($code): $(cat "$T/body")"
+
+code=$(curl -sS -o "$T/body" -w '%{http_code}' "http://127.0.0.1:$PORT/v1/views/costs.v1?project=p")
+[ "$code" = 200 ] && jq -e '.view == "costs.v1" and .project == "p" and .data.total_spend_pico == "1500000000000" and .data.total_spend_usd == "$1.50" and .data.run_count == 2 and .data.unpriced_count == 0 and (.data.by_project | length) == 1 and (.data.by_route_class | length) == 2' "$T/body" >/dev/null && ran_case || fail "costs.v1 project filter failed ($code): $(cat "$T/body")"
+
+code=$(curl -sS -o "$T/body" -w '%{http_code}' "http://127.0.0.1:$PORT/v1/views/costs.v1?window_start_s=900&window_len_s=200")
+[ "$code" = 200 ] && jq -e '.view == "costs.v1" and .data.window_start_s == 900 and .data.window_end_s == 1100 and .data.window_len_s == 200 and .data.total_spend_pico == "9000000000000" and .data.total_spend_usd == "$9.00" and .data.run_count == 1' "$T/body" >/dev/null && ran_case || fail "costs.v1 explicit window failed ($code): $(cat "$T/body")"
+
+code=$(curl -sS -o "$T/body" -w '%{http_code}' "http://127.0.0.1:$PORT/v1/views/costs.v1?window_len_s=0")
+[ "$code" = 400 ] && jq -e '.error == "bad_request"' "$T/body" >/dev/null && ran_case || fail "costs.v1 zero window_len_s did not return 400 ($code)"
+
+code=$(curl -sS -o "$T/body" -w '%{http_code}' "http://127.0.0.1:$PORT/v1/views/costs.v1?window_start_s=abc")
+[ "$code" = 400 ] && jq -e '.error == "bad_request"' "$T/body" >/dev/null && ran_case || fail "costs.v1 invalid window_start_s did not return 400 ($code)"
+
 # 6c2. /v1/views/steward-update.v1 (latest report + per-steward reports + empty state)
 code=$(curl -sS -o "$T/body" -w '%{http_code}' "http://127.0.0.1:$PORT/v1/views/steward-update.v1")
 [ "$code" = 200 ] && jq -e '.view == "steward-update.v1" and .data.report.report_id == "rep-1" and .data.report.steward == "steward:p" and (.data.reports | length) == 2 and (.data.report.mentioned_refs | length) == 3 and .data.report.mentioned_refs[0].kind == "initiative"' "$T/body" >/dev/null && ran_case || fail "steward-update.v1 failed ($code): $(cat "$T/body")"
@@ -1147,7 +1225,7 @@ cat > /dev/null; exit 2
 ' > "$T/bin/psql.down"; chmod +x "$T/bin/psql.down"
 start_gateway "$T/bin/psql.down"
 
-for ep in /healthz /v1/views/fleet.v1 /v1/views/today.v1 "/v1/views/kpi-detail.v1?kind=landed" /v1/views/steward-update.v1 /v1/views/graveyard.v1 /v1/views/register.v1 /v1/views/decisions.v1 /v1/views/decisions-log.v1 /v1/views/providers.v1 "/v1/views/item.v1?id=a" "/v1/views/incident.v1?id=inc-1" "/v1/views/initiative.v1?slug=I-01" /v1/views/goals.v1 "/v1/views/goal.v1?id=g-1" /v1/views/causality.v1 /v1/views/scope.v1 /v1/views/oversight.v1 "/v1/views/worker-tail.v1/stream?id=a"; do
+for ep in /healthz /v1/views/fleet.v1 /v1/views/today.v1 /v1/views/costs.v1 "/v1/views/kpi-detail.v1?kind=landed" /v1/views/steward-update.v1 /v1/views/graveyard.v1 /v1/views/register.v1 /v1/views/decisions.v1 /v1/views/decisions-log.v1 /v1/views/providers.v1 "/v1/views/item.v1?id=a" "/v1/views/incident.v1?id=inc-1" "/v1/views/initiative.v1?slug=I-01" /v1/views/goals.v1 "/v1/views/goal.v1?id=g-1" /v1/views/causality.v1 /v1/views/scope.v1 /v1/views/oversight.v1 "/v1/views/worker-tail.v1/stream?id=a"; do
   code=$(curl -sS -o "$T/body" -w '%{http_code}' "http://127.0.0.1:$PORT$ep")
   [ "$code" = 503 ] || fail "unreachable DB on $ep did not return 503 (got $code)"
 done
