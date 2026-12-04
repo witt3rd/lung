@@ -44,6 +44,7 @@
   import UnderHoodView from "./UnderHoodView.svelte";
   import UsersView from "./UsersView.svelte";
   import MapRelView from "./MapRelView.svelte";
+  import SubmitWorkModal from "./SubmitWorkModal.svelte";
   import WorkerTailViewer from "./WorkerTailViewer.svelte";
   import { shortTaskTitle } from "./taskTitle";
   import { completionPct, formatCompletionCounts, formatCompletionSummary, formatKrTarget, formatKrValue, initiativeBadge, krStatusClass } from "./okr";
@@ -183,6 +184,8 @@
   let newIniPriority = $state(0);
   let authoringBusy = $state(false);
   let authoringError = $state<string | null>(null);
+  let submitWorkOpen = $state(false);
+  let submitWorkNotice = $state<string | null>(null);
   let localHoldsData = $state.raw<HoldsViewData | null>(null);
   let holdBusy = $state(false);
   let holdError = $state<string | null>(null);
@@ -211,6 +214,27 @@
   const scopedProjectSlug = $derived.by((): string | null => {
     if (!activeScopeNode || activeScopeNode.kind === "portfolio") return null;
     return activeScopeNode.slug || activeScopeNode.project_id || null;
+  });
+
+  const submitProjectOptions = $derived.by((): { slug: string; label?: string }[] => {
+    const seen = new Set<string>();
+    const out: { slug: string; label?: string }[] = [];
+    for (const p of projectsData ?? []) {
+      const s = p.project?.trim();
+      if (s && !seen.has(s)) {
+        seen.add(s);
+        out.push({ slug: s });
+      }
+    }
+    for (const n of scopeNodes) {
+      if (n.kind === "portfolio") continue;
+      const s = (n.slug || n.project_id || "").trim();
+      if (s && !seen.has(s)) {
+        seen.add(s);
+        out.push({ slug: s, label: n.title && n.title !== s ? n.title : undefined });
+      }
+    }
+    return out;
   });
 
   const awayActive = $derived(Boolean(effectiveHolds?.away));
@@ -625,6 +649,10 @@
     onToggleHold={toggleHold}
   />
 
+  {#if submitWorkNotice}
+    <div class="banner-ok" role="status">{submitWorkNotice}</div>
+  {/if}
+
   {#if holdError}
     <div class="banner-error" role="alert">{holdError}</div>
   {/if}
@@ -772,6 +800,7 @@
       ariaLabel="OKR ladder"
     >
       {#snippet actions()}
+        <button type="button" class="btn-sm" onclick={() => { submitWorkNotice = null; submitWorkOpen = true; }}>+ Submit Work</button>
         <button type="button" class="btn-ghost btn-sm" onclick={() => { authoringError = null; newGoalOpen = !newGoalOpen; newIniOpen = false; }}>+ Goal</button>
         {#if sortedGoals.length > 0}
           <button type="button" class="btn-ghost btn-sm" onclick={() => { authoringError = null; newIniGoalId = sortedGoals[0]?.goal_id ?? ""; newIniOpen = !newIniOpen; newGoalOpen = false; }}>+ Initiative</button>
@@ -1040,6 +1069,9 @@
         bind:el={inFlightSection}
         ariaLabel="In flight right now"
       >
+        {#snippet actions()}
+          <button type="button" class="btn-ghost btn-sm" onclick={() => { submitWorkNotice = null; submitWorkOpen = true; }}>+ Submit Work</button>
+        {/snippet}
 
         {#if todayData.in_flight.length === 0}
           <p class="muted">No tasks currently running.</p>
@@ -1149,6 +1181,19 @@
     {/if}
   {/if}
 </div>
+
+<SubmitWorkModal
+  {client}
+  open={submitWorkOpen}
+  projects={submitProjectOptions}
+  defaultProject={scopedProjectSlug ?? ""}
+  onClose={() => (submitWorkOpen = false)}
+  onSubmitted={async (res) => {
+    submitWorkOpen = false;
+    submitWorkNotice = `Submitted ${res.id} to ${res.queue} queue${res.project ? ` (${res.project})` : ""}.`;
+    await onRefresh();
+  }}
+/>
 
 <OversightDrawers
   {client}
