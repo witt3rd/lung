@@ -11,6 +11,8 @@ import LungSpec.BlockedDigestSteward
 import LungSpec.StewardAgreement
 import LungSpec.StewardShadowGate
 import LungSpec.StewardRedMain
+import LungSpec.ServeRun
+import LungSpec.QueueConn
 /-! # LungSpec.StewardRun: `lung-steward` shadow-mode program (self-governance slice 0, part 7)
 
 Pure program over typed `Ports m` for the project steward in **shadow mode**:
@@ -206,6 +208,84 @@ def readWakeM {m : Type → Type} [Monad m] (args : List String)
   | .ok (.file p, mode) => (·.map (·, mode)) <$> readFile p
   | .ok (.json r, mode) => pure (.ok (r, mode))
   | .ok (.stdin, mode) => (fun s => .ok (s, mode)) <$> readStdin
+
+/-- Read `LUNG_STEWARD_GATE_FLOORS` / `LUNG_STEWARD_GATE_POLICY` / `LUNG_STEWARD_SHADOW_INBOX`
+    from `getEnv` and parse `StewardShadowGateArgs` when configured. -/
+def readShadowGateEnvM {m : Type → Type} [Monad m]
+    (getEnv : String → m (Option String))
+    (defaultSelfId : String) : m (Except String (Option StewardShadowGateArgs)) := do
+  match QueueCli.nonEmpty (← getEnv "LUNG_STEWARD_GATE_FLOORS") with
+  | none => pure (.ok none)
+  | some rawFloors =>
+    let policyEnv := QueueCli.nonEmpty (← getEnv "LUNG_STEWARD_GATE_POLICY")
+    let inboxEnv := QueueCli.nonEmpty (← getEnv "LUNG_STEWARD_SHADOW_INBOX")
+    pure ((parseStewardShadowGateArgs rawFloors policyEnv inboxEnv defaultSelfId).map some)
+
+/-- Typed outcome of `BlockedDigestPort.runWake` for `lung-steward blocked-digest` CLI formatting. -/
+inductive BlockedDigestOutcome where
+  | err (message : String) (exit : Nat)
+  | quiet (atUs msgId : Nat)
+  | woken (wake : BlockedDigestWake.WakePayload) (atUs msgId : Nat) (sentId : Option Nat)
+  deriving DecidableEq, Repr
+
+/-- Format the quiet JSON output for `lung-steward blocked-digest`. -/
+def blockedDigestQuietJson (atUs msgId : Nat) : String :=
+  (Json.mkObj [
+    ("status", .str "quiet"),
+    ("at_us", toJson atUs),
+    ("msg_id", toJson msgId)
+  ]).compress
+
+/-- Format the woken JSON output for `lung-steward blocked-digest`. -/
+def blockedDigestWokenJson (wake : BlockedDigestWake.WakePayload) (atUs msgId : Nat) (sentId : Option Nat) : String :=
+  let sentJ : Json := match sentId with | some n => toJson n | none => Json.null
+  (Json.mkObj [
+    ("status", .str "woken"),
+    ("idempotency_key", .str wake.idempotencyKey),
+    ("next_at_us", toJson atUs),
+    ("next_msg_id", toJson msgId),
+    ("sent_msg_id", sentJ),
+    ("blocked_count", toJson wake.notice.blocked.length),
+    ("exhausted_count", toJson wake.notice.exhausted.length)
+  ]).compress
+
+/-- Run `lung-steward blocked-digest` over typed ports (`runWake`, `out`, `errLine`). -/
+def runBlockedDigestCmdM {m : Type → Type} [Monad m]
+    (runWake : m BlockedDigestOutcome)
+    (out errLine : String → m Unit) : m UInt32 := do
+  match ← runWake with
+  | .err msg code => do errLine msg; pure code.toUInt32
+  | .quiet atUs msgId => do out (blockedDigestQuietJson atUs msgId); pure 0
+  | .woken wake atUs msgId sentId => do out (blockedDigestWokenJson wake atUs msgId sentId); pure 0
+
+/-- Resolve `home` and decode host profile JSON via `getEnv` and `readFileOpt`. -/
+def loadProfileM {m : Type → Type} [Monad m]
+    (getEnv : String → m (Option String))
+    (readFileOpt : String → m String) : m (Json × String) := do
+  let home := ServeRun.homeOf (QueueCli.nonEmpty (← getEnv "LUNG_HOME")) (← getEnv "HOME")
+  let profPath := QueueConn.profilePathOf (← getEnv "LUNG_HOST_PROFILE") home
+  let profText ← readFileOpt profPath
+  pure (QueueConn.profileJson profText, home)
+
+/-- Run `lung-steward` `main` orchestration (profile load, connection, CLI dispatch) over typed ports. -/
+def runMainWithConnM {m : Type → Type} [Monad m] {conn : Type}
+    (args : List String)
+    (getEnv : String → m (Option String))
+    (readFileOpt : String → m String)
+    (getConn : m (Except String conn))
+    (readFile : String → m (Except String String))
+    (readStdin : m String)
+    (runBlockedDigest : conn → BlockedDigestArgs → m UInt32)
+    (runWake : conn → Json → String → String → StewardWakes.Mode → m UInt32)
+    (errLine : String → m Unit) : m UInt32 := do
+  let (profJson, home) ← loadProfileM getEnv readFileOpt
+  match ← getConn with
+  | .error why => do errLine s!"lung-steward: {why}"; return 2
+  | .ok c =>
+    runMainM args readFile readStdin
+      (runBlockedDigest c)
+      (runWake c profJson home)
+      errLine
 
 /-- Decoded wake message and project/queue routing data. -/
 structure WakeInput where
@@ -782,6 +862,75 @@ def gitRevCandidates (shaOpt : Option String) : List String :=
   match shaOpt with
   | some s => if s.isEmpty then ["origin/main", "HEAD"] else [s, "origin/main", "HEAD"]
   | none => ["origin/main", "HEAD"]
+
+/-- Return the first `some` result from applying `f` to `xs` in order. -/
+def findFirstSomeM {m : Type → Type} [Monad m] {α β : Type} (f : α → m (Option β)) : List α → m (Option β)
+  | [] => pure none
+  | x :: xs => do
+    match ← f x with
+    | some b => pure (some b)
+    | none => findFirstSomeM f xs
+
+/-- Read a committed plan file from the first existing repository in `repos`, fetching once on a miss. -/
+def readPlanFromReposM {m : Type → Type} [Monad m]
+    (pathExists : String → m Bool)
+    (gitShowAt : String → String → String → m (Option String))
+    (gitFetch : String → m Unit)
+    (relPath : String) (revs : List String) : List String → m (Except String (Option String))
+  | [] => pure (.ok none)
+  | repo :: rest => do
+    if !(← pathExists repo) then
+      readPlanFromReposM pathExists gitShowAt gitFetch relPath revs rest
+    else
+      match ← findFirstSomeM (fun rev => gitShowAt repo rev relPath) revs with
+      | some txt => pure (.ok (some txt))
+      | none => do
+        gitFetch repo
+        match ← findFirstSomeM (fun rev => gitShowAt repo rev relPath) revs with
+        | some txt => pure (.ok (some txt))
+        | none => readPlanFromReposM pathExists gitShowAt gitFetch relPath revs rest
+
+/-- Read commit metadata for `sha` from the first existing repository in `repos`, fetching once on a miss. -/
+def readCommitMetaFromReposM {m : Type → Type} [Monad m]
+    (pathExists : String → m Bool)
+    (readCommitMeta : String → String → m (Option CommitMeta))
+    (gitFetch : String → m Unit)
+    (sha : String) : List String → m (Except String (Option CommitMeta))
+  | [] => pure (.ok none)
+  | repo :: rest => do
+    if !(← pathExists repo) then
+      readCommitMetaFromReposM pathExists readCommitMeta gitFetch sha rest
+    else
+      match ← readCommitMeta repo sha with
+      | some cm => pure (.ok (some cm))
+      | none => do
+        gitFetch repo
+        match ← readCommitMeta repo sha with
+        | some cm => pure (.ok (some cm))
+        | none => readCommitMetaFromReposM pathExists readCommitMeta gitFetch sha rest
+
+/-- Run `git revert` in `repo`, aborting and returning a typed refusal on non-zero exit. -/
+def gitRevertRepoM {m : Type → Type} [Monad m]
+    (runRevert : String → String → m (UInt32 × String))
+    (abortRevert : String → m Unit)
+    (repo sha : String) : m (Except String Unit) := do
+  let (code, stderr) ← runRevert repo sha
+  if code == 0 then pure (.ok ())
+  else do
+    abortRevert repo
+    pure (.error s!"git revert {sha} failed in {repo}: {stderr.trimAscii.toString}")
+
+/-- Revert `sha` in the first existing repository in `repos`, failing closed when none exists. -/
+def gitRevertInReposM {m : Type → Type} [Monad m]
+    (pathExists : String → m Bool)
+    (gitRevert : String → String → m (Except String Unit))
+    (sha : String) : List String → m (Except String Unit)
+  | [] => pure (.error s!"no repository found to revert {sha}")
+  | repo :: rest => do
+    if !(← pathExists repo) then
+      gitRevertInReposM pathExists gitRevert sha rest
+    else
+      gitRevert repo sha
 
 /-- Encode a planning task pool body for `ini` that instructs the offline worker to write and commit a typed JSON plan file at `docs/plans/<taskId>.json`. -/
 def encodePlanPoolBody (wi : WakeInput) (ini : InitiativeMeta) (taskId replyTo : String) : Json :=
@@ -3479,5 +3628,176 @@ theorem redMainAskToRow_wellFormed (ctx : RedMainWakeContext) (reason : StewardR
   !(rDup.2.any fun s => match s with | .gitRevert _ _ => true | _ => false) &&
   rKept.1 == QueueCli.exitOk &&
   rKept.2.contains (Seen.sendPool "pool" "rescue-it-1")
+
+/-! ## Repo, shadow-gate env, blocked-digest, and main orchestration theorems -/
+
+/-- `findFirstSomeM` on `[]` returns `none`. -/
+theorem findFirstSomeM_nil {m : Type → Type} [Monad m] {α β : Type} (f : α → m (Option β)) :
+    findFirstSomeM f [] = pure none := rfl
+
+/-- `readPlanFromReposM` on `[]` returns `pure (.ok none)` without consulting any port. -/
+theorem readPlanFromReposM_nil {m : Type → Type} [Monad m]
+    (pathExists : String → m Bool)
+    (gitShowAt : String → String → String → m (Option String))
+    (gitFetch : String → m Unit)
+    (relPath : String) (revs : List String) :
+    readPlanFromReposM pathExists gitShowAt gitFetch relPath revs [] = pure (.ok none) := rfl
+
+/-- `readPlanFromReposM` skips a missing repo without calling `gitShowAt` or `gitFetch`. -/
+theorem readPlanFromReposM_skips_missing
+    (repo : String) (rest : List String) (relPath : String) (revs : List String)
+    (pathExists : String → Id Bool)
+    (gitShowAt : String → String → String → Id (Option String))
+    (gitFetch : String → Id Unit)
+    (hmiss : pathExists repo = false) :
+    readPlanFromReposM pathExists gitShowAt gitFetch relPath revs (repo :: rest) =
+      readPlanFromReposM pathExists gitShowAt gitFetch relPath revs rest := by
+  rw [readPlanFromReposM]
+  simp [hmiss, bind]
+
+/-- `readCommitMetaFromReposM` on `[]` returns `pure (.ok none)`. -/
+theorem readCommitMetaFromReposM_nil {m : Type → Type} [Monad m]
+    (pathExists : String → m Bool)
+    (readCommitMeta : String → String → m (Option CommitMeta))
+    (gitFetch : String → m Unit)
+    (sha : String) :
+    readCommitMetaFromReposM pathExists readCommitMeta gitFetch sha [] = pure (.ok none) := rfl
+
+/-- `readCommitMetaFromReposM` skips a missing repo without calling `readCommitMeta` or `gitFetch`. -/
+theorem readCommitMetaFromReposM_skips_missing
+    (repo : String) (rest : List String) (sha : String)
+    (pathExists : String → Id Bool)
+    (readCommitMeta : String → String → Id (Option CommitMeta))
+    (gitFetch : String → Id Unit)
+    (hmiss : pathExists repo = false) :
+    readCommitMetaFromReposM pathExists readCommitMeta gitFetch sha (repo :: rest) =
+      readCommitMetaFromReposM pathExists readCommitMeta gitFetch sha rest := by
+  rw [readCommitMetaFromReposM]
+  simp [hmiss, bind]
+
+/-- `gitRevertRepoM` returns `.ok ()` without calling `abortRevert` when exit code is `0`. -/
+theorem gitRevertRepoM_ok
+    (runRevert : String → String → StateM (List String) (UInt32 × String))
+    (abortRevert : String → StateM (List String) Unit)
+    (repo sha stderr : String) (s : List String)
+    (hok : runRevert repo sha = pure (0, stderr)) :
+    (gitRevertRepoM runRevert abortRevert repo sha).run s = (.ok (), s) := by
+  simp [gitRevertRepoM, hok, StateT.run, bind, StateT.bind, pure, StateT.pure]
+
+/-- `gitRevertRepoM` calls `abortRevert` and returns `.error` when exit code is non-zero. -/
+theorem gitRevertRepoM_aborts_on_error
+    (abortRevert : String → StateM (List String) Unit)
+    (repo sha stderr : String) (code : UInt32) (hne : code ≠ 0) (s : List String) :
+    (gitRevertRepoM (fun _ _ => pure (code, stderr)) abortRevert repo sha).run s =
+      ((do abortRevert repo; pure (.error s!"git revert {sha} failed in {repo}: {stderr.trimAscii.toString}") : StateM (List String) (Except String Unit))).run s := by
+  simp [gitRevertRepoM, hne, StateT.run, bind, StateT.bind, pure, StateT.pure]
+
+/-- `gitRevertInReposM` fails closed when no repository exists. -/
+theorem gitRevertInReposM_nil_fails {m : Type → Type} [Monad m]
+    (pathExists : String → m Bool)
+    (gitRevert : String → String → m (Except String Unit))
+    (sha : String) :
+    gitRevertInReposM pathExists gitRevert sha [] = pure (.error s!"no repository found to revert {sha}") := rfl
+
+/-- `gitRevertInReposM` skips a missing repo and tries the first existing repo. -/
+theorem gitRevertInReposM_skips_missing
+    (repo : String) (rest : List String) (sha : String)
+    (pathExists : String → Id Bool)
+    (gitRevert : String → String → Id (Except String Unit))
+    (hmiss : pathExists repo = false) :
+    gitRevertInReposM pathExists gitRevert sha (repo :: rest) =
+      gitRevertInReposM pathExists gitRevert sha rest := by
+  rw [gitRevertInReposM]
+  simp [hmiss, bind]
+
+/-- `readShadowGateEnvM` returns `.ok none` when `LUNG_STEWARD_GATE_FLOORS` is unset or empty. -/
+theorem readShadowGateEnvM_none
+    (getEnv : String → Id (Option String)) (defaultSelfId : String)
+    (hnone : QueueCli.nonEmpty (getEnv "LUNG_STEWARD_GATE_FLOORS") = none) :
+    readShadowGateEnvM getEnv defaultSelfId = .ok none := by
+  simp [readShadowGateEnvM, hnone, bind, pure]
+
+/-- `runBlockedDigestCmdM` writes `blockedDigestQuietJson` and exits `0` on `.quiet`. -/
+theorem runBlockedDigestCmdM_quiet
+    (atUs msgId : Nat) (s : List String) :
+    (runBlockedDigestCmdM (m := StateM (List String)) (pure (.quiet atUs msgId)) (fun line => modify (· ++ [line])) (fun line => modify (· ++ [line]))).run s =
+      (0, s ++ [blockedDigestQuietJson atUs msgId]) := by
+  simp [runBlockedDigestCmdM, StateT.run, bind, StateT.bind, pure, StateT.pure,
+    modify, modifyGet, MonadStateOf.modifyGet, StateT.modifyGet]
+
+/-- `runBlockedDigestCmdM` writes `blockedDigestWokenJson` and exits `0` on `.woken`. -/
+theorem runBlockedDigestCmdM_woken
+    (wake : BlockedDigestWake.WakePayload) (atUs msgId : Nat) (sentId : Option Nat) (s : List String) :
+    (runBlockedDigestCmdM (m := StateM (List String)) (pure (.woken wake atUs msgId sentId)) (fun line => modify (· ++ [line])) (fun line => modify (· ++ [line]))).run s =
+      (0, s ++ [blockedDigestWokenJson wake atUs msgId sentId]) := by
+  simp [runBlockedDigestCmdM, StateT.run, bind, StateT.bind, pure, StateT.pure,
+    modify, modifyGet, MonadStateOf.modifyGet, StateT.modifyGet]
+
+/-- `runBlockedDigestCmdM` logs `msg` to `errLine` and returns `code.toUInt32` on `.err`. -/
+theorem runBlockedDigestCmdM_err
+    (msg : String) (code : Nat) (s : List String) :
+    (runBlockedDigestCmdM (m := StateM (List String)) (pure (.err msg code)) (fun line => modify (· ++ [line])) (fun line => modify (· ++ [line]))).run s =
+      (code.toUInt32, s ++ [msg]) := by
+  simp [runBlockedDigestCmdM, StateT.run, bind, StateT.bind, pure, StateT.pure,
+    modify, modifyGet, MonadStateOf.modifyGet, StateT.modifyGet]
+
+/-- `runMainWithConnM` fails closed with exit `2` and logs `lung-steward: <why>` when `getConn` errors. -/
+theorem runMainWithConnM_conn_error
+    (args : List String)
+    (getEnv : String → StateM (List String) (Option String))
+    (readFileOpt : String → StateM (List String) String)
+    (why : String)
+    (readFile : String → StateM (List String) (Except String String))
+    (readStdin : StateM (List String) String)
+    (runBlockedDigest : Unit → BlockedDigestArgs → StateM (List String) UInt32)
+    (runWake : Unit → Json → String → String → StewardWakes.Mode → StateM (List String) UInt32) :
+    (runMainWithConnM (conn := Unit) args getEnv readFileOpt (pure (.error why)) readFile readStdin runBlockedDigest runWake (fun line => modify (· ++ [line]))).run [] =
+      (2, ((loadProfileM getEnv readFileOpt).run []).2 ++ [s!"lung-steward: {why}"]) := by
+  simp [runMainWithConnM, StateT.run, bind, StateT.bind, pure, StateT.pure,
+    modify, modifyGet, MonadStateOf.modifyGet, StateT.modifyGet]
+  cases (loadProfileM getEnv readFileOpt).run []
+  rfl
+
+/- Non-vacuity witness: `readPlanFromReposM` skips missing repos, fetches once on a miss, and finds the plan on the second attempt; `readCommitMetaFromReposM` fetches once on a miss; `gitRevertRepoM` aborts on non-zero exit; `gitRevertInReposM` skips missing repos. -/
+#guard
+  let planMissThenHit : StateM (List String) (Except String (Option String)) :=
+    readPlanFromReposM
+      (fun r => pure (r == "/repo/ok"))
+      (fun r rev p => do
+        let log ← get
+        let fetched := log.contains s!"fetch:{r}"
+        modify (· ++ [s!"show:{r}:{rev}:{p}"])
+        if r == "/repo/ok" && rev == "origin/main" && fetched then pure (some "{\"items\":[]}")
+        else pure none)
+      (fun r => modify (· ++ [s!"fetch:{r}"]))
+      "docs/plans/p.json" ["abc", "origin/main"] ["/repo/missing", "/repo/ok"]
+  let rPlan := planMissThenHit.run []
+  let metaMissThenHit : StateM (List String) (Except String (Option CommitMeta)) :=
+    readCommitMetaFromReposM
+      (fun r => pure (r == "/repo/ok"))
+      (fun r sha => do
+        let log ← get
+        let fetched := log.contains s!"fetch:{r}"
+        modify (· ++ [s!"meta:{r}:{sha}"])
+        if r == "/repo/ok" && fetched then pure (some { summary := "Ship", filesChanged := ["a.lean"] })
+        else pure none)
+      (fun r => modify (· ++ [s!"fetch:{r}"]))
+      "deadbeef" ["/repo/missing", "/repo/ok"]
+  let rMeta := metaMissThenHit.run []
+  let rRevErr := (gitRevertRepoM (m := StateM (List String)) (fun _ _ => pure (1, "  conflict \n")) (fun r => modify (· ++ [s!"abort:{r}"])) "/repo/ok" "deadbeef").run []
+  let rRevRepos := (gitRevertInReposM (m := StateM (List String)) (fun r => pure (r == "/repo/ok")) (fun _ _ => pure (.ok ())) "deadbeef" ["/repo/missing", "/repo/ok"]).run []
+  let rBdQuiet := (runBlockedDigestCmdM (m := StateM (List String)) (pure (.quiet 10 2)) (fun l => modify (· ++ [s!"out:{l}"])) (fun l => modify (· ++ [s!"err:{l}"]))).run []
+  let rBdWoken := (runBlockedDigestCmdM (m := StateM (List String)) (pure (.woken BlockedDigestSteward.sampleWake 20 3 (some 9))) (fun l => modify (· ++ [s!"out:{l}"])) (fun l => modify (· ++ [s!"err:{l}"]))).run []
+  let rEnvNone := (readShadowGateEnvM (m := Id) (fun _ => none) "steward:lung").run
+  rPlan.1 == .ok (some "{\"items\":[]}") &&
+  rPlan.2.contains "fetch:/repo/ok" &&
+  rMeta.1 == .ok (some { summary := "Ship", filesChanged := ["a.lean"] }) &&
+  rMeta.2.contains "fetch:/repo/ok" &&
+  rRevErr.1 == .error "git revert deadbeef failed in /repo/ok: conflict" &&
+  rRevErr.2 == ["abort:/repo/ok"] &&
+  rRevRepos.1 == .ok () &&
+  rBdQuiet.1 == 0 &&
+  rBdWoken.1 == 0 &&
+  rEnvNone == .ok none
 
 end LungSpec.StewardRun
