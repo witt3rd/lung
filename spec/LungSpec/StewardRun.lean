@@ -789,9 +789,9 @@ def encodePlanPoolBody (wi : WakeInput) (ini : InitiativeMeta) (taskId replyTo :
   let intent :=
     s!"Plan the next wave of bite-sized (~150-line) ready items for active initiative '{ini.slug}' (initiative_id={ini.initiativeId}, project_id={wi.projectId}, goal='{ini.goalSlug}': {ini.goalTitle}). " ++
     s!"Initiative title: {ini.title}. Summary: {ini.summary}. Next step: {ini.nextStep} ({ini.nextStepNote}). " ++
-    s!"Note: worker sandboxes are offline and cannot connect to Postgres directly. Inspect the repository, factor the next wave of small (~150-line), file-disjoint, single-outcome items, and write a typed JSON plan file at '{planPath}' committed to git with schema " ++
+    s!"Note: worker sandboxes are offline and cannot connect to Postgres directly. Inspect the repository, factor the next wave of small (~150-line), file-disjoint, single-outcome items, and write a typed JSON plan file at '{planPath}' (leave it in the worktree and call finish(done); do NOT run git commit — .git is read-only and the harness commits and lands your diff) with schema " ++
     "{\"initiative_id\": \"<uuid>\", \"initiative_slug\": \"<slug>\", \"assessment\": {\"current_state\": \"<concise state>\", \"rationale\": \"<why this wave>\", \"priorities\": \"<what is prioritized>\", \"risks\": \"<key risks>\"}, \"items\": [{\"slug\": \"<slug>\", \"title\": \"<title>\", \"files\": [\"<path>\"], \"deps\": [\"<dep-slug>\"], \"priority\": 0, \"initiative_slug\": \"<optional-item-initiative-slug>\"}]} so lung-steward imports them into lung.items on wake."
-  let doneWhen := s!"Typed JSON plan file {planPath} written and committed for initiative {ini.slug}, zero warnings, Tier 1 green"
+  let doneWhen := s!"Typed JSON plan file {planPath} written in the worktree for initiative {ini.slug} (harness commits and lands it), zero warnings, Tier 1 green"
   let base : List (String × Json) := [
     ("project", .str projSlug),
     ("project_id", .str wi.projectId),
@@ -2359,9 +2359,9 @@ theorem decode_encodePlanPoolBody (wi : WakeInput) (ini : InitiativeMeta) (taskI
       .ok { intent :=
               s!"Plan the next wave of bite-sized (~150-line) ready items for active initiative '{ini.slug}' (initiative_id={ini.initiativeId}, project_id={wi.projectId}, goal='{ini.goalSlug}': {ini.goalTitle}). " ++
               s!"Initiative title: {ini.title}. Summary: {ini.summary}. Next step: {ini.nextStep} ({ini.nextStepNote}). " ++
-              s!"Note: worker sandboxes are offline and cannot connect to Postgres directly. Inspect the repository, factor the next wave of small (~150-line), file-disjoint, single-outcome items, and write a typed JSON plan file at '{planFilePath taskId}' committed to git with schema " ++
+              s!"Note: worker sandboxes are offline and cannot connect to Postgres directly. Inspect the repository, factor the next wave of small (~150-line), file-disjoint, single-outcome items, and write a typed JSON plan file at '{planFilePath taskId}' (leave it in the worktree and call finish(done); do NOT run git commit — .git is read-only and the harness commits and lands your diff) with schema " ++
               "{\"initiative_id\": \"<uuid>\", \"initiative_slug\": \"<slug>\", \"assessment\": {\"current_state\": \"<concise state>\", \"rationale\": \"<why this wave>\", \"priorities\": \"<what is prioritized>\", \"risks\": \"<key risks>\"}, \"items\": [{\"slug\": \"<slug>\", \"title\": \"<title>\", \"files\": [\"<path>\"], \"deps\": [\"<dep-slug>\"], \"priority\": 0, \"initiative_slug\": \"<optional-item-initiative-slug>\"}]} so lung-steward imports them into lung.items on wake."
-          , doneWhen := s!"Typed JSON plan file {planFilePath taskId} written and committed for initiative {ini.slug}, zero warnings, Tier 1 green"
+          , doneWhen := s!"Typed JSON plan file {planFilePath taskId} written in the worktree for initiative {ini.slug} (harness commits and lands it), zero warnings, Tier 1 green"
           , files := some (planFilePath taskId)
           , project := stewardProjectSlug wi.wake.steward
           , mock := none
@@ -2374,9 +2374,9 @@ theorem decode_encodePlanPoolBody (wi : WakeInput) (ini : InitiativeMeta) (taskI
   let intent :=
     s!"Plan the next wave of bite-sized (~150-line) ready items for active initiative '{ini.slug}' (initiative_id={ini.initiativeId}, project_id={wi.projectId}, goal='{ini.goalSlug}': {ini.goalTitle}). " ++
     s!"Initiative title: {ini.title}. Summary: {ini.summary}. Next step: {ini.nextStep} ({ini.nextStepNote}). " ++
-    s!"Note: worker sandboxes are offline and cannot connect to Postgres directly. Inspect the repository, factor the next wave of small (~150-line), file-disjoint, single-outcome items, and write a typed JSON plan file at '{planPath}' committed to git with schema " ++
+    s!"Note: worker sandboxes are offline and cannot connect to Postgres directly. Inspect the repository, factor the next wave of small (~150-line), file-disjoint, single-outcome items, and write a typed JSON plan file at '{planPath}' (leave it in the worktree and call finish(done); do NOT run git commit — .git is read-only and the harness commits and lands your diff) with schema " ++
     "{\"initiative_id\": \"<uuid>\", \"initiative_slug\": \"<slug>\", \"assessment\": {\"current_state\": \"<concise state>\", \"rationale\": \"<why this wave>\", \"priorities\": \"<what is prioritized>\", \"risks\": \"<key risks>\"}, \"items\": [{\"slug\": \"<slug>\", \"title\": \"<title>\", \"files\": [\"<path>\"], \"deps\": [\"<dep-slug>\"], \"priority\": 0, \"initiative_slug\": \"<optional-item-initiative-slug>\"}]} so lung-steward imports them into lung.items on wake."
-  let doneWhen := s!"Typed JSON plan file {planPath} written and committed for initiative {ini.slug}, zero warnings, Tier 1 green"
+  let doneWhen := s!"Typed JSON plan file {planPath} written in the worktree for initiative {ini.slug} (harness commits and lands it), zero warnings, Tier 1 green"
   let base : List (String × Json) := [
     ("project", .str projSlug),
     ("project_id", .str wi.projectId),

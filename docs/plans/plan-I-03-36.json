@@ -1,0 +1,71 @@
+{
+  "initiative_id": "64e3d2f6-51b9-4263-880b-0726c9aa12e9",
+  "initiative_slug": "I-03",
+  "assessment": {
+    "current_state": "Offline ClosureGate measurements across all 12 scoreboard binaries on main (80b87dc) show: (1) lung-orchestrate: 5416 unspecified (0 deciding, 96.11% specified share) vs banked floor 7765 (-2349 nodes ready to bank in scripts/scoreboard/lung-orchestrate.txt following ec0ad39, b1661e9, 289ca99); (2) lung-dispatch: 11753 unspecified (0 deciding, 90.18% specified share, matches floor); (3) lung-serve: 24520 unspecified (0 deciding, 88.79% specified share, matches floor); (4) lung-protected: 264 unspecified (0 deciding, 97.87% specified share, matches floor); (5) lung-telemetry: 1705 unspecified (0 deciding, 97.82% specified share, matches floor); (6) lung-agent: 64362 unspecified with only 2 deciding defs remaining (3053 mass, 0.74%: Lung.Roles.buildEnv 2042 and Lung.CoreMain.chatEventsJournal 1011). 9 of 12 scoreboard binaries are at 0 deciding mass (lung-work 1046 deciding in WorkMain.lean held by I-13, lung-onboard 7344 deciding in OnboardMain.lean/Onboard.lean/CloudProbe.lean/BroadcastClient.lean held by I-15, and lung-agent 3053 deciding). In clean unheld modules, top unverified mass includes Lung.Roles.buildEnv (2042 deciding in lung-agent), Lung.OrchestrateMain (1623 in lung-orchestrate), Lung.DispatchRun (2084 in lung-dispatch and lung-serve), Lung.ScratchSweepPort (978 in lung-serve), and Lung.OrchestrateJudge (343 in lung-orchestrate).",
+    "rationale": "lung-orchestrate has an unbanked 2349-node unspecified-mass improvement (7765 -> 5416, deciding 0), Lung.Roles.buildEnv is one of only two remaining deciding definitions in lung-agent, and four clean impl modules (OrchestrateMain, DispatchRun, ScratchSweepPort, OrchestrateJudge) have self-contained monadic orchestration that can move into LungSpec with theorems and non-vacuity witnesses. We factor wave 36 into six small (~150-line), file-disjoint, offline-verifiable items that avoid all files held by active waves (I-13, I-15, I-20, I-21) \u2014 specifically avoiding WorkMain.lean, DispatchTick.lean, WorkLaunchCheck.lean, PoolQueue.lean, ServeMain.lean, ReleaseManifestCheck.lean, JudgeReportMain.lean, OnboardMain.lean, Onboard.lean, CloudProbe.lean, StatePortDb.lean, ServiceDecl.lean, lakefile.lean, and .land/areas.json: (1) i03-bank-lung-orchestrate-floor-10: bank 7765 -> 5416 (-2349 nodes, deciding 0) in scripts/scoreboard/lung-orchestrate.txt; (2) i03-roles-build-env-to-spec: move Lung.Roles.buildEnv orchestration into LungSpec.RolesRead with theorems and non-vacuity witnesses, eliminating Lung.Roles.buildEnv (2042 deciding mass) from lung-agent; (3) i03-orchestrate-main-read-journal-to-spec: move OrchestrateMain.readJournalEntries and port-wiring helpers into LungSpec.OrchestrateMainRead with theorems, shrinking Lung.OrchestrateMain (1623 mass) in lung-orchestrate; (4) i03-dispatch-run-world-start-to-spec: move DispatchRun.readReport, start, and emitRunEventLine orchestration into LungSpec.DispatchRunWorld with theorems, shrinking Lung.DispatchRun (2084 mass) in lung-dispatch and lung-serve; (5) i03-scratch-sweep-candidates-to-spec: move ScratchSweepPort.readSubdirsIO, listCandidatesIO, and readCandidate orchestration into LungSpec.ScratchSweep with fail-closed theorems, shrinking Lung.ScratchSweepPort (978 mass) in lung-serve; and (6) i03-orchestrate-judge-ask-to-spec: tighten OrchestrateJudge.askWith/shadowStep orchestration in LungSpec.JudgeSteps with theorems, shrinking Lung.OrchestrateJudge (343 mass) in lung-orchestrate.",
+    "priorities": "P0: (1) i03-bank-lung-orchestrate-floor-10 (bank 7765 -> 5416 in scripts/scoreboard/lung-orchestrate.txt); (2) i03-roles-build-env-to-spec (move Lung.Roles.buildEnv orchestration into LungSpec.RolesRead, eliminating 2042 deciding mass in lung-agent). P1: (3) i03-orchestrate-main-read-journal-to-spec (shrink Lung.OrchestrateMain in lung-orchestrate); (4) i03-dispatch-run-world-start-to-spec (shrink Lung.DispatchRun in lung-dispatch and lung-serve); (5) i03-scratch-sweep-candidates-to-spec (shrink Lung.ScratchSweepPort in lung-serve); (6) i03-orchestrate-judge-ask-to-spec (shrink Lung.OrchestrateJudge in lung-orchestrate).",
+    "risks": "Worker sandboxes are offline and cannot connect to Postgres, so all 6 items are offline-verifiable via `lake env lean --run scripts/ClosureGate.lean --module ... --entry ... --handlers --top`, `lake build`, `lung-check`, `scripts/scoreboard.sh --selftest`, and `scripts/tier1.sh`. Remaining deciding defs in WorkMain.lean (I-13) and OnboardMain.lean/Onboard.lean/CloudProbe.lean/BroadcastClient.lean (I-15) are intentionally deferred while those initiatives hold them. None of the 6 items touch WorkMain.lean, DispatchTick.lean, WorkLaunchCheck.lean, PoolQueue.lean, ServeMain.lean, ReleaseManifestCheck.lean, JudgeReportMain.lean, OnboardMain.lean, Onboard.lean, CloudProbe.lean, StatePortDb.lean, ServiceDecl.lean, lakefile.lean, or .land/areas.json."
+  },
+  "items": [
+    {
+      "slug": "i03-bank-lung-orchestrate-floor-10",
+      "title": "Scores (I-03): bank improved lung-orchestrate unspecified-mass floor (7765 -> 5416) in scripts/scoreboard/lung-orchestrate.txt",
+      "files": [
+        "scripts/scoreboard/lung-orchestrate.txt"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i03-roles-build-env-to-spec",
+      "title": "Scores (I-03): move Lung.Roles.buildEnv orchestration into LungSpec.RolesRead with theorems (eliminate 2042 deciding mass in lung-agent)",
+      "files": [
+        "spec/LungSpec/RolesRead.lean",
+        "impl/Lung/Roles.lean"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i03-orchestrate-main-read-journal-to-spec",
+      "title": "Scores (I-03): move OrchestrateMain readJournalEntries/port-wiring orchestration into LungSpec.OrchestrateMainRead with theorems (shrink lung-orchestrate)",
+      "files": [
+        "spec/LungSpec/OrchestrateMainRead.lean",
+        "impl/Lung/OrchestrateMain.lean"
+      ],
+      "deps": [],
+      "priority": 1
+    },
+    {
+      "slug": "i03-dispatch-run-world-start-to-spec",
+      "title": "Scores (I-03): move DispatchRun readReport/start/emitRunEventLine orchestration into LungSpec.DispatchRunWorld with theorems (shrink lung-dispatch/lung-serve)",
+      "files": [
+        "spec/LungSpec/DispatchRunWorld.lean",
+        "impl/Lung/DispatchRun.lean"
+      ],
+      "deps": [],
+      "priority": 1
+    },
+    {
+      "slug": "i03-scratch-sweep-candidates-to-spec",
+      "title": "Scores (I-03): move ScratchSweepPort readSubdirsIO/listCandidatesIO/readCandidate orchestration into LungSpec.ScratchSweep with theorems (shrink lung-serve)",
+      "files": [
+        "spec/LungSpec/ScratchSweep.lean",
+        "impl/Lung/ScratchSweepPort.lean"
+      ],
+      "deps": [],
+      "priority": 1
+    },
+    {
+      "slug": "i03-orchestrate-judge-ask-to-spec",
+      "title": "Scores (I-03): move OrchestrateJudge askWith/shadowStep orchestration into LungSpec.JudgeSteps with theorems (shrink lung-orchestrate)",
+      "files": [
+        "spec/LungSpec/JudgeSteps.lean",
+        "impl/Lung/OrchestrateJudge.lean"
+      ],
+      "deps": [],
+      "priority": 1
+    }
+  ]
+}
