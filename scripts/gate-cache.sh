@@ -7,15 +7,21 @@
 # A gate is cacheable only if it is a pure function of its declared inputs, so the declared set is a CONSERVATIVE over-approximation (a path it names, a whole source
 # directory, the toolchain, every script for a gate that scans scripts/), and the date for a gate that reads the clock. A caller caches only its DEFAULT invocation (no
 # argument that names another file), so a custom baseline or debt file can never be answered from an entry made with the committed one.
-# LUNG_GATE_CACHE=off disables lookup and store (Tier 2 and the relabel-attack suite set it: they judge the full set), and so does LAND_RC=1 (the release candidate, `land-release --rc`, `LAND_RC_CMD`: nothing may be cached); LUNG_GATE_CACHE=DIR picks the directory; the default is
+# --no-cache disables lookup and store, and so does LAND_RC=1 (the release candidate, `land-release --rc`, `LAND_RC_CMD`: nothing may be cached); LUNG_GATE_CACHE=DIR picks the directory; the default is
 # ~/.cache/lung-gates of the REAL home (Tier 1 swaps HOME for a private one half way: the account database does not move), so every worktree and run on the machine shares it.
 # Soundness: a hit means "the same gate passed on the same bytes". Unknown NAME = no cache. Entries are written atomically; at most 30 per gate are kept.
 export LC_ALL=C
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
+no_cache=0
+args=()
+for a in "$@"; do
+  if [ "$a" = --no-cache ]; then no_cache=1; else args+=("$a"); fi
+done
+set -- ${args[@]+"${args[@]}"}
 cmd=${1:-}; name=${2:-}
-case $cmd in key|inputs|lookup|store) ;; *) echo "usage: gate-cache.sh key|inputs|lookup|store NAME" >&2; exit 2;; esac
+case $cmd in key|inputs|lookup|store) ;; *) echo "usage: gate-cache.sh [--no-cache] key|inputs|lookup|store NAME" >&2; exit 2;; esac
 case $name in closure|closure-emit|fgate|lung-check) ;; *) echo "gate-cache: unknown gate '$name' (not cacheable)" >&2; [ "$cmd" = key ] || [ "$cmd" = inputs ] && exit 2; exit 1;; esac
 
 # the files a gate reads (sorted, tracked or new, never ignored); what it scans as a directory is listed by `git ls-files -co`, so a new file under it counts at once
@@ -76,7 +82,7 @@ case $cmd in
   inputs) inputs; artifacts; exit 0;;
 esac
 # off, or no usable directory: lookup is a miss (exit 1); store consumes its input and does nothing (exit 0: the cache is an accelerator, never a verdict)
-if [ "${LUNG_GATE_CACHE:-}" = off ] || [ "${LAND_RC:-}" = 1 ]; then [ "$cmd" != store ] || cat > /dev/null; [ "$cmd" = store ]; exit; fi
+if [ "$no_cache" = 1 ] || [ "${LAND_RC:-}" = 1 ]; then [ "$cmd" != store ] || cat > /dev/null; [ "$cmd" = store ]; exit; fi
 # the directory: LUNG_GATE_CACHE, else ~/.cache/lung-gates of the first writable home among (a) the home the toolchain is installed under (the self-hosted runner's account home is read-only; its
 # mise home is not, and it persists between runs) and (b) the account's home. A cache that cannot be written is a MISS and a no-op store, never a failure: it is an accelerator, not a gate.
 dir=${LUNG_GATE_CACHE:-}
@@ -94,7 +100,7 @@ entry=$dir/$name.$k
 case $cmd in
   lookup)
     [ -f "$entry" ] || exit 1
-    echo "gate-cache: hit $name ${k:0:12} (the same inputs passed before; LUNG_GATE_CACHE=off runs it)" >&2
+    echo "gate-cache: hit $name ${k:0:12} (the same inputs passed before; --no-cache runs it)" >&2
     cat "$entry";;
   store)   # best effort: the input is always consumed (the caller's pipe must not break) and a failure to write is not an error
     if mkdir -p "$dir" 2>/dev/null && t=$(mktemp "$dir/.tmp.XXXXXX" 2>/dev/null); then

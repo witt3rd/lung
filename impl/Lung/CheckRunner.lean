@@ -68,7 +68,7 @@ def runSuites (suites : List (String × IO UInt32)) (args : List String) : IO UI
   if args.head? == some "--bool-switches" then return ← Lung.FlagCheck.runCli .boolSwitches args.tail!
   if args.head? == some "--unwired-spec" then return ← Lung.FlagCheck.runCli .unwiredSpec args.tail!
   if args.head? == some "--help" then
-    IO.println "lung-check: journal, inbox and verifier conformance (incl. two broken backends each must reject), provider-error classification, the python executor, stream folding, and every other registered suite (--list names them); subcommands: --item-files, --flag-check, --bool-switches, --unwired-spec"
+    IO.println "lung-check: journal, inbox and verifier conformance (incl. two broken backends each must reject), provider-error classification, the python executor, stream folding, and every other registered suite (--list names them); subcommands: --item-files, --flag-check, --bool-switches, --unwired-spec, --no-cache"
     return 0
   if args.head? == some "--list" then
     for (n, _) in suites do IO.println n
@@ -96,9 +96,9 @@ def runSuites (suites : List (String × IO UInt32)) (args : List String) : IO UI
 
 /-- Entry point for a check binary over `suites`. When `useGateCache` is true (used by `lung-check`),
 a no-argument run replays a passing result on the exact same bytes via `gateCache` and stores new passes
-unless `SKIPPED` appears. Per-area check binaries pass `useGateCache := false` (or run directly). -/
+unless `SKIPPED` appears. Passing `--no-cache` bypasses the gate cache. Per-area check binaries pass `useGateCache := false` (or run directly). -/
 def mainWith (suites : List (String × IO UInt32)) (args : List String) (useGateCache : Bool := true) : IO UInt32 := do
-  if !useGateCache || args != [] || (← IO.getEnv "LUNG_GATE_CACHE") == some "off" then
+  if !useGateCache || args != [] then
     return ← runSuites suites (args.filter (· != "--no-cache"))
   if let some out ← gateCache "lookup" then IO.print out; return 0
   let c ← IO.Process.spawn { cmd := (← IO.appPath).toString, args := #["--no-cache"], stdout := .piped }
