@@ -59,36 +59,26 @@ private def renderDeactivate (slug sql : String) (dryRun asJson : Bool) : IO Uni
 private def readCloudProbeConfig (path : String) : IO (Except String CloudProbeConfig) := do
   try
     let raw ← IO.FS.readFile path
-    match Json.parse raw with
-    | .error e => pure (.error s!"invalid JSON in {path}: {e}")
-    | .ok j => pure (LungSpec.CloudProbe.decodeConfig j)
+    pure (decodeCloudProbeConfigText path raw)
   catch e =>
     pure (.error s!"cannot read {path}: {e}")
 
 private def renderCloudProbe (sum : ProbeSummary) (asJson : Bool) : IO Unit := do
-  if asJson then
-    IO.println sum.toJson.compress
-  else
-    for line in renderCloudProbeText sum do
-      IO.println line
+  for line in renderCloudProbeOutput sum asJson do
+    IO.println line
 
 private def readBroadcastConfig (path : String) : IO (Except String BroadcastConfig) := do
   try
     let raw ← IO.FS.readFile path
-    match Json.parse raw with
-    | .error e => pure (.error s!"invalid JSON in {path}: {e}")
-    | .ok j => pure (LungSpec.BroadcastConfig.decodeConfig j)
+    pure (decodeBroadcastConfigText path raw)
   catch e =>
     pure (.error s!"cannot read {path}: {e}")
 
 private def renderBroadcastRegister (out : RegisterOutcome) (asJson : Bool) : IO Unit := do
-  let (statusStr, dest) := match out with
-    | .alreadyRegistered d => ("already_registered", d)
-    | .created d => ("created", d)
-  if asJson then
-    IO.println (renderRegisterOutcomeJson statusStr dest).compress
-  else
-    IO.println (renderRegisterOutcomeText statusStr dest)
+  let (alreadyRegistered, dest) := match out with
+    | .alreadyRegistered d => (true, d)
+    | .created d => (false, d)
+  IO.println (formatBroadcastRegisterOutcome alreadyRegistered dest asJson)
 
 /-- Execute the `lung-onboard` CLI entrypoint. -/
 def main (args : List String) : IO UInt32 := do
@@ -139,7 +129,7 @@ def main (args : List String) : IO UInt32 := do
     | .error ref => fail ref.message
     | .ok sum =>
       renderCloudProbe sum asJson
-      pure (if sum.ready then 0 else 1)
+      pure (cloudProbeExitCode sum.ready)
   | .broadcastRegister configPath asJson =>
     let cfg ← match ← readBroadcastConfig configPath with
       | .ok c => pure c
