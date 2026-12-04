@@ -1,0 +1,57 @@
+{
+  "initiative_id": "80545718-f1b2-4bf6-896b-d3502635ccf6",
+  "initiative_slug": "I-11",
+  "assessment": {
+    "current_state": "Since plan-I-11-13.json, three of its five items have landed on main: i11-wire-interp-gate-proc-progress (e651084, slice 5 C6: InterpStep.strikeWatchedM wired into impl/Lung/Interp.lean behind LUNG_PROC_PROGRESS), i11-wire-retry-pace-llm (df73c49, slice 8c C10: LungSpec.RetryPace wired into impl/Lung/Llm.lean behind LUNG_RETRY_UNBOUNDED), and i11-wire-one-money-role-guard (91f6c5f, slice 12 D1: LungSpec.OneMoney wired into spec/LungSpec/RoleGuard.lean via profileOfOneMoney and profileOfOneMoneyEnv). Earlier landings cover slices 1, 2 (OrchWait), 3 (WorkProfile), 4 (substrate timeout_ms=0 refusal, HttpProgress, OnlyConnectionFailuresEnd, Llm.lean wiring), 5 (ProcProgress, Python.lean, Interp.lean, Feasibility/WorkCalls/InterpPlan watched helpers), 6 (unwired AgentProgress), 8a-8c (RetryPace + Agent.lean restatement + Llm.lean wiring), 9 (CallGuard/Turn repeated), 10 (HeartbeatProgress -> Instances.lean), 11-D8 (JudgeShadow), 11-D9 (Store.lean), 11-D10 (FollowSpill -> Agent.lean/InboxIntake.lean/Host.lean), 11-D12 (guest.py LUNG_EXCERPT_BYTES), 11-D17 (telemetry.sink.max_attempts), 12 (OneMoney -> RoleGuard.lean), and 13 (CauseChange -> Requeue.lean/Pace.lean). Two items from wave 13 have not landed yet: i11-gate-progress-spec (spec/LungSpec/GateProgress.lean does not exist) and i11-delete-window-fallback (Policy.windowFallback 128000, ctxBudgetDefault, and excerptBytesDefault still exist in Policy.lean and RunLimits.lean). Remaining closing-wave items are: GateProgress spec and its RoleGuard/OrchestrateMain wiring (slice 7), deleting windowFallback (slice 11 D11), wiring OneMoney into Env.lean/AgentCore.lean and retiring budget/reserve/grace (slice 12), wiring ProcProgress/AgentProgress into WorkMain.lean/WorkLaunch.lean (slices 5-6, WorkMain/WorkLaunch currently held by I-13), wiring CauseChange into PoolQueue.lean (slice 13, PoolQueue held by I-21), and deleting residual followCap/queueFull/maxAttempts once wiring is complete.",
+    "rationale": "Per AGENTS.md (spec-first, branch-by-abstraction with no feature flags per decision 0081, no arbitrary caps per docs/limits.md) and docs/studies/caps-audit/slices.md, wave 14 advances four ~150-line, file-disjoint, offline-verifiable items without colliding with any active wave (I-04 areas.json, I-06 IdentityDb/HoldsRunsDb/CharterDbCheck, I-07 Steward*/HygienePort/ServeRead, I-08 IncidentDb/TriageWake/migrations, I-09 Doctor/Impact*, I-12 Memory*, I-13 DispatchTick/WorkMain/WorkLaunch/WorkSteps/JournalEvents, I-14 gateway/ui, I-15 OnboardMain/CloudProbe/StatePortDb, I-19 ServeMain/BlockedDigestPort/docs, I-20 CallProgressReport/JudgeReportMain, I-21 ServeMain/PoolQueue/ReleaseManifestCheck/VERSION/CHANGELOG; note I-03-43 and I-10-3 have completed, releasing CoreMain.lean, Roles.lean, RunLimits.lean, Limits.lean, and golden/cli.txt): (1) i11-gate-progress-spec (slice 7, C9): land unwired spec/LungSpec/GateProgress.lean defining the orchestrator's converging question over typed per-round failing check IDs and diff size, failing toward waiting on unavailable/band and only stopping on confidently low, with non-vacuity witnesses; (2) i11-delete-window-fallback (slice 11, D11): delete Policy.windowFallback (128000), ctxBudgetDefault, and excerptBytesDefault from Policy.lean and RunLimits.lean so an unknown window is a typed refusal naming LUNG_WINDOW, updating Limits.lean, CoreMain.lean, Sim.lean, scripts/test_limits.sh, and scripts/golden/cli.txt; (3) i11-wire-one-money-env (slice 12, D1): wire LungSpec.RoleGuard.profileOfOneMoney into impl/Lung/Env.lean when lim.spend is present so SpendRun.Settings governs the profile instead of cost-unit budgetOf; and (4) i11-gate-progress-role-guard (slice 7, C9, deps: [i11-gate-progress-spec]): add gate_progress support to spec/LungSpec/RoleGuard.lean and spec/LungSpec/RolesRead.lean so an asked gate returns no round cap when gate_progress is on while keeping verify_rounds as data when off.",
+    "priorities": "P0: (1) i11-gate-progress-spec (unwired LungSpec.GateProgress for slice 7 C9, builds on landed OrchWait); (2) i11-delete-window-fallback (slice 11 D11: delete windowFallback 128000 in Policy.lean + RunLimits.lean + Limits.lean + CoreMain.lean + Sim.lean + test_limits.sh + golden/cli.txt). P1: (3) i11-wire-one-money-env (slice 12 D1: wire RoleGuard.profileOfOneMoney into impl/Lung/Env.lean when lim.spend is set); (4) i11-gate-progress-role-guard (slice 7 C9: add gate_progress support to RoleGuard.lean + RolesRead.lean, gated behind i11-gate-progress-spec).",
+    "risks": "Worker sandboxes are offline and cannot connect to Postgres, ClickHouse, or live OpenRouter decision endpoints. Keeping GateProgress as an unwired spec/LungSpec/*.lean module (0 sorry, LeanJson.Compat only, non-vacuity witnesses for every conditional theorem) avoids touching lakefile.lean or .land/areas.json. i11-delete-window-fallback changes Limits resolution from fallback to a typed refusal when neither LUNG_WINDOW nor provider window is available, so CoreMain.lean, Sim.lean, scripts/test_limits.sh, and scripts/golden/cli.txt must be updated together to keep Tier 1 cli_golden and test_limits green. Final wiring of WorkMain/WorkLaunch (ProcProgress/AgentProgress), OrchestrateMain (GateProgress), PoolQueue (CauseChange), and residual deletions (followCap/queueFull, maxAttempts, LUNG_BUDGET) stay queued until I-13 and I-21 release WorkMain.lean, WorkLaunch.lean, and PoolQueue.lean."
+  },
+  "items": [
+    {
+      "slug": "i11-gate-progress-spec",
+      "title": "Caps audit (I-11 slice 7): add unwired LungSpec.GateProgress spec for typed per-round failing check IDs and fail-toward-waiting converging table",
+      "files": [
+        "spec/LungSpec/GateProgress.lean"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i11-delete-window-fallback",
+      "title": "Caps audit (I-11 slice 11 D11): delete Policy.windowFallback (128000), ctxBudgetDefault, and excerptBytesDefault so unknown window is a typed refusal naming LUNG_WINDOW",
+      "files": [
+        "spec/LungSpec/Policy.lean",
+        "spec/LungSpec/RunLimits.lean",
+        "impl/Lung/Limits.lean",
+        "impl/Lung/CoreMain.lean",
+        "impl/Lung/Sim.lean",
+        "scripts/test_limits.sh",
+        "scripts/golden/cli.txt"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i11-wire-one-money-env",
+      "title": "Caps audit (I-11 slice 12 D1): wire RoleGuard.profileOfOneMoney into impl/Lung/Env.lean when lim.spend is set",
+      "files": [
+        "impl/Lung/Env.lean"
+      ],
+      "deps": [],
+      "priority": 1
+    },
+    {
+      "slug": "i11-gate-progress-role-guard",
+      "title": "Caps audit (I-11 slice 7 C9): add gate_progress support to spec/LungSpec/RoleGuard.lean and spec/LungSpec/RolesRead.lean",
+      "files": [
+        "spec/LungSpec/RoleGuard.lean",
+        "spec/LungSpec/RolesRead.lean"
+      ],
+      "deps": [
+        "i11-gate-progress-spec"
+      ],
+      "priority": 1
+    }
+  ]
+}
