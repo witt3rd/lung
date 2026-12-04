@@ -141,6 +141,98 @@ def oauthJailSelfTest (tmp : System.FilePath) : IO Nat := do
   IO.println s!"oauth jail: {if bad == 0 then "ok (a jailed cat of a login in the named store fails; the mutant shows it)" else s!"{bad} FAILED"}"
   return bad
 
+
+/-- Offline self-tests of `/proc` parsers and `LungSpec.ProcProgress` strike watching (`proc_progress`). -/
+def procProgressSelfTest (tmp : System.FilePath) : IO Nat := do
+  let mut bad := 0
+  let check (name : String) (ok : Bool) : IO Nat := do
+    unless ok do IO.eprintln s!"proc progress selftest FAILED: {name}"
+    pure (if ok then 0 else 1)
+  -- 1. Pure `/proc` parsers: well-formed inputs vs malformed/absent (`none`, never a guess)
+  bad := bad + (← check "parseStatCpuTicks reads utime+stime+cutime+cstime past comm with parens"
+    (parseStatCpuTicks "369 (py (test)) R 2 0 0 0 -1 4194304 1065 0 0 0 12 3 4 5 30 10" == some 24))
+  bad := bad + (← check "parseStatCpuTicks returns none on malformed stat"
+    (parseStatCpuTicks "bad stat line" == none && parseStatCpuTicks "" == none))
+  bad := bad + (← check "parseIoWchar reads wchar and returns none when absent"
+    (parseIoWchar "rchar: 100\nwchar: 4096\nsyscr: 1\n" == some 4096 && parseIoWchar "rchar: 100\n" == none))
+  bad := bad + (← check "parseStatusRssKb reads VmRSS and returns none when absent"
+    (parseStatusRssKb "Name:\tpython3\nVmRSS:\t   9728 kB\n" == some 9728 && parseStatusRssKb "Name:\tpython3\n" == none))
+  bad := bad + (← check "parseChildrenPids splits whitespace and ignores non-numbers"
+    (parseChildrenPids "411 412\n" == [411, 412] && parseChildrenPids "" == []))
+  let (obs1, lb1) := obsFromSnaps
+    { cpuMs := some 100, bytes := some 500, descendants := some 1, rssKb := some 8000 }
+    { cpuMs := some 150, bytes := some 700, descendants := some 2, rssKb := some 9000 }
+    1000 1300 1000
+  bad := bad + (← check "obsFromSnaps computes deltas and updates lastByteMs when bytes advance"
+    (obs1.kind == .strike && obs1.elapsedMs == 300 && obs1.cpuMsDelta == some 50 && obs1.bytesDelta == some 200
+      && obs1.sinceByteMs == some 0 && obs1.descendants == some 2 && obs1.rssKb == some 9000 && lb1 == 1300))
+  let (obs2, lb2) := obsFromSnaps
+    { cpuMs := some 150, bytes := some 700 }
+    { cpuMs := some 150, bytes := some 700 }
+    1000 1600 1300
+  bad := bad + (← check "obsFromSnaps keeps lastByteMs and computes sinceByteMs when bytes do not advance"
+    (obs2.bytesDelta == some 0 && obs2.sinceByteMs == some 300 && lb2 == 1300))
+  let (obsNone, _) := obsFromSnaps {} {} 1000 1500 1000
+  bad := bad + (← check "obsFromSnaps leaves unreadable /proc counters as none"
+    (obsNone.cpuMsDelta == none && obsNone.bytesDelta == none && obsNone.sinceByteMs == none
+      && obsNone.descendants == none && obsNone.rssKb == none))
+
+  -- 2. Default-off `proc_progress`: timeoutMs governs and judgeAsk is never called
+  let offCalls ← IO.mkRef 0
+  let sbOff ← Sandbox.new
+    { store := tmp / "store-pp-off"
+    , workdir := tmp / "work-pp-off"
+    , timeoutMs := 200
+    , procProgress := false
+    , wallMs := some 400
+    , judgeAsk := some fun _ _ => do offCalls.modify (· + 1); pure [(LungSpec.ProcProgress.key, .answer 900)] }
+  let offOut := (← sbOff.strike "import time; time.sleep(5)").render
+  sbOff.close
+  bad := bad + (← check "default-off proc_progress preserves timeoutMs and never calls judge"
+    (offOut.contains "killed" && (← offCalls.get) == 0))
+
+  -- 3. Enabled `proc_progress`: real /proc observations, progressing waits past timeoutMs, single stuck/unavailable waits, two consecutive stuck kills
+  let seenObs ← IO.mkRef (#[] : Array LungSpec.ProcProgress.Obs)
+  let sbOn ← Sandbox.new
+    { store := tmp / "store-pp-on"
+    , workdir := tmp / "work-pp-on"
+    , timeoutMs := 100   -- intentionally tiny: ProcProgress must govern, not timeoutMs
+    , procProgress := true
+    , wallMs := some 600 -- first moment at 600/4 + 1 = 151 ms
+    , judgeAsk := some fun obs _ => do
+        seenObs.modify (·.push obs)
+        pure [(LungSpec.ProcProgress.key, .answer 900)] }
+  let okChild := (← sbOn.strike "pp_x = 41\nsh('sleep 0.35; echo child-ok')").render
+  let obsArr ← seenObs.get
+  bad := bad + (← check "proc_progress on waits past tiny timeoutMs when judge says progressing and reads /proc"
+    (okChild.contains "child-ok" && !okChild.contains "killed" && obsArr.size >= 1
+      && obsArr.all fun o => o.kind == .strike && o.rssKb.isSome && o.descendants.isSome
+          && o.cpuMsDelta.isSome && o.bytesDelta.isSome && o.sinceByteMs.isSome))
+
+  -- Single stuck -> unavailable -> progressing resets consecutiveStuck; two consecutive stuck kills and namespace survives
+  let seqIdx ← IO.mkRef 0
+  let answers : Array LungSpec.Judge.Judgment :=
+    #[.answer 50, .failed, .answer 500, .answer 900, .answer 50, .answer 50]
+  let sbStuck ← Sandbox.new
+    { store := tmp / "store-pp-stuck"
+    , workdir := tmp / "work-pp-stuck"
+    , timeoutMs := 100
+    , procProgress := true
+    , wallMs := some 200 -- first moment at 200/4 + 1 = 51 ms, then 102, 204, 408...
+    , judgeAsk := some fun _ _ => do
+        let i ← seqIdx.modifyGet fun n => (n, n + 1)
+        let j := answers.getD i (.answer 50)
+        pure [(LungSpec.ProcProgress.key, j)] }
+  discard <| sbStuck.strike "pp_keep = 99"
+  let killedOut := (← sbStuck.strike "import time; time.sleep(30)").render
+  let survived := (← sbStuck.strike "pp_keep").render
+  sbStuck.close
+  sbOn.close
+  bad := bad + (← check "two consecutive stuck verdicts kill runaway strike while single stuck and unavailable wait"
+    (killedOut.contains "killed" && (← seqIdx.get) >= 6 && survived == "99"))
+  IO.println s!"proc progress: {if bad == 0 then "ok (parsers, default-off timeoutMs, /proc observation, fail-toward-waiting, and two-consecutive-stuck kill)" else s!"{bad} FAILED"}"
+  return bad
+
 /-- Offline self-test of the executor and its jail (run by Tier 1): state persists across a kill, helpers work,
 the home directory and the network are not reachable, the host is read-only, a runaway strike is killed. -/
 def selfTest : IO UInt32 := do
@@ -249,6 +341,7 @@ vm_x + 2").render
   bad := bad + (← refused "cloud microVM refuses push token" { vmSpec with hasPushToken := true })
   bad := bad + (← refused "cloud microVM refuses root secrets" { vmSpec with hasRootSecrets := true })
   bad := bad + (← refused "cloud microVM refuses zero wallSeconds" { vmSpec with wallSeconds := 0 })
+  bad := bad + (← procProgressSelfTest tmp)
   IO.println s!"python executor: {if bad == 0 then "all checks ok" else s!"{bad} FAILED"}"
   return if bad == 0 then 0 else 1
 
