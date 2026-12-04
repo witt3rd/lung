@@ -1,5 +1,6 @@
 import LungSpec.BlockDigest
 import LungSpec.RunFailedCause
+import LungSpec.CauseChange
 import LeanJson.Compat
 /-! # Requeue: an infrastructure block is resubmitted once, every other block is left for a person
 
@@ -348,6 +349,54 @@ theorem witness_alert : alertDue true 10 = true ∧ alertDue true 0 = false ∧ 
 theorem witness_settle : settle 10 none = (10, true) ∧ settle 10 (some true) = (10, true) ∧ settle 10 (some false) = (11, false) := by decide +kernel
 
 theorem witness_readBody : (readBody (Json.mkObj [("p", toJson 1)])).isSome = true ∧ readBody .null = none ∧ readBody (toJson 1) = none := by decide +kernel
+
+/-! ## Cause-change-aware planning (K17) -/
+
+/-- What to do with one blocked row when a typed `CauseChange.Obs` history is available:
+a retryable row whose body was read is resubmitted on first sight (`none`) or when
+`CauseChange.causeChanged prev curr` holds, even if `isRetry r.id` is true.
+Unchanged cause leaves the row (`alreadyRetried`) just like `plan_never_twice`. -/
+def planWithCause (kinds : List String) (r : Row) (hb : Bool) (prev : Option CauseChange.Obs) (curr : CauseChange.Obs) : Plan :=
+  if r.kind ∈ kinds then
+    match CauseChange.requeueDecision prev curr with
+    | .resubmit => if hb then .resubmit (retryId r.id) else .leave .noBody
+    | .leaveUnchanged => .leave .alreadyRetried
+  else .leave .notRetryKind
+
+/-- **Cause-changed retry admission**: a retryable row with its body is resubmitted under `retryId r.id`
+whenever `causeChanged p curr = true`, even if `r.id` is already a retry. -/
+theorem planWithCause_changed_resubmits (kinds : List String) (r : Row) (p curr : CauseChange.Obs)
+    (hk : r.kind ∈ kinds) (hc : CauseChange.causeChanged p curr = true) :
+    planWithCause kinds r true (some p) curr = .resubmit (retryId r.id) := by
+  simp [planWithCause, hk, CauseChange.requeue_changed_resubmits hc]
+
+/-- **Unchanged cause preserves `plan_never_twice`**: when `causeChanged p curr = false`,
+`planWithCause` leaves the row as `alreadyRetried` and never resubmits. -/
+theorem planWithCause_unchanged_never_twice (kinds : List String) (r : Row) (hb : Bool) (p curr : CauseChange.Obs)
+    (hk : r.kind ∈ kinds) (hc : CauseChange.causeChanged p curr = false) :
+    planWithCause kinds r hb (some p) curr = .leave .alreadyRetried := by
+  simp [planWithCause, hk, CauseChange.requeue_unchanged_leaves hc]
+
+/-- A retryable row with no prior observation (`none`) and a body is always resubmitted. -/
+theorem planWithCause_first_resubmits (kinds : List String) (r : Row) (curr : CauseChange.Obs)
+    (hk : r.kind ∈ kinds) :
+    planWithCause kinds r true none curr = .resubmit (retryId r.id) := by
+  simp [planWithCause, hk, CauseChange.requeue_first_resubmits]
+
+/-- Non-retryable kinds are still left for a person regardless of `CauseChange`. -/
+theorem planWithCause_other_kinds (kinds : List String) (r : Row) (hb : Bool) (prev : Option CauseChange.Obs) (curr : CauseChange.Obs)
+    (hk : r.kind ∉ kinds) :
+    planWithCause kinds r hb prev curr = .leave .notRetryKind := by
+  simp [planWithCause, hk]
+
+/-- Non-vacuity witnesses for `planWithCause`: a retry item (`a-retry`) is resubmitted when `mainSha`
+changed (`obsA` -> `obsB`), and left as `alreadyRetried` when unchanged (`obsA` -> `obsA`) or unobserved (`obsA` -> `obsUnobs`). -/
+theorem witness_planWithCause :
+    planWithCause defaultRetryKinds (row 1 "a-retry" "runFailed") true (some CauseChange.obsA) CauseChange.obsB = .resubmit "a-retry-retry" ∧
+    planWithCause defaultRetryKinds (row 1 "a-retry" "runFailed") true (some CauseChange.obsA) CauseChange.obsA = .leave .alreadyRetried ∧
+    planWithCause defaultRetryKinds (row 1 "a-retry" "runFailed") true (some CauseChange.obsA) CauseChange.obsUnobs = .leave .alreadyRetried ∧
+    planWithCause defaultRetryKinds (row 1 "a" "runFailed") true none CauseChange.obsA = .resubmit "a-retry" := by
+  decide +kernel
 
 end Requeue
 end LungSpec

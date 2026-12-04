@@ -1,3 +1,5 @@
+import LungSpec.CauseChange
+
 /-! # Pace: when a steward feeds the queue, plans, or stops feeding
 
 Decision 0053 (duty 5, duty 7 and "Safe"): the rule that keeps the trains moving is CODE over typed facts. On 2026-11-18 the fleet was idle for an hour with a backlog of known work, because the rule lived in a conversation. This module is the rule: typed facts in, one decision out.
@@ -168,6 +170,77 @@ theorem witness_circuit_landing : circuit [oc "fuse" false, oc "fuse" true, oc "
 theorem witness_circuit_different : circuit [oc "fuse" true, oc "runFailed" true] = none := by decide +kernel
 
 theorem witness_circuit_short : circuit [] = none ∧ circuit [oc "fuse" true] = none := by decide +kernel
+
+/-! ## Cause-change-aware feeding circuit (K17) -/
+
+/-- A finished outcome paired with its typed `CauseChange.Obs` (newest first). -/
+structure ObservedOutcome where
+  outcome : Outcome
+  mainSha : Option String := none
+  binarySha : Option String := none
+  deriving Repr, DecidableEq
+
+/-- Project an `ObservedOutcome` to a `CauseChange.Entry`. -/
+def ObservedOutcome.toEntry (o : ObservedOutcome) : CauseChange.Entry :=
+  if o.outcome.blocked then
+    .blocked ⟨o.outcome.kind, o.mainSha, o.binarySha⟩
+  else
+    .landed
+
+/-- Feeding circuit with cause-change observation: returns `some k` to halt when
+`CauseChange.circuitDecision` returns `.halt k`, and `none` to keep feeding when
+it returns `.feed` (including when the newest two outcomes share a kind but `mainSha` or `binarySha` changed). -/
+def circuitWithCause (recent : List ObservedOutcome) : Option String :=
+  match CauseChange.circuitDecision (recent.map ObservedOutcome.toEntry) with
+  | .halt k => some k
+  | .feed => none
+
+/-- **Cause-changed circuit reset**: two blocked outcomes of the same kind reset the circuit to `none`
+when `causeChanged` holds between the previous and current observations. -/
+theorem circuitWithCause_changed_resets (curr prev : ObservedOutcome) (rest : List ObservedOutcome)
+    (hcb : curr.outcome.blocked = true) (hpb : prev.outcome.blocked = true)
+    (hc : CauseChange.causeChanged ⟨prev.outcome.kind, prev.mainSha, prev.binarySha⟩
+            ⟨curr.outcome.kind, curr.mainSha, curr.binarySha⟩ = true) :
+    circuitWithCause (curr :: prev :: rest) = none := by
+  simp [circuitWithCause, ObservedOutcome.toEntry, hcb, hpb,
+        CauseChange.circuit_changed_feeds _ hc]
+
+/-- **Unchanged cause preserves `circuit_two_same`**: two blocked outcomes of the same kind halt
+with `some curr.outcome.kind` when `causeChanged` is `false`. -/
+theorem circuitWithCause_unchanged_halts (curr prev : ObservedOutcome) (rest : List ObservedOutcome)
+    (hcb : curr.outcome.blocked = true) (hpb : prev.outcome.blocked = true)
+    (hk : curr.outcome.kind = prev.outcome.kind)
+    (hc : CauseChange.causeChanged ⟨prev.outcome.kind, prev.mainSha, prev.binarySha⟩
+            ⟨curr.outcome.kind, curr.mainSha, curr.binarySha⟩ = false) :
+    circuitWithCause (curr :: prev :: rest) = some curr.outcome.kind := by
+  have hd : CauseChange.circuitDecision
+      (.blocked ⟨curr.outcome.kind, curr.mainSha, curr.binarySha⟩ ::
+       .blocked ⟨prev.outcome.kind, prev.mainSha, prev.binarySha⟩ ::
+       rest.map ObservedOutcome.toEntry) = .halt curr.outcome.kind :=
+    (CauseChange.circuit_halt_iff _ _ _).mpr ⟨hk, hc⟩
+  simp [circuitWithCause, ObservedOutcome.toEntry, hcb, hpb, hd]
+
+/-- A landed outcome at the head resets `circuitWithCause` to `none`. -/
+theorem circuitWithCause_landing_resets (curr : ObservedOutcome) (rest : List ObservedOutcome)
+    (hl : curr.outcome.blocked = false) :
+    circuitWithCause (curr :: rest) = none := by
+  simp [circuitWithCause, ObservedOutcome.toEntry, hl, CauseChange.circuit_landing_resets]
+
+/-- Fewer than two outcomes keeps `circuitWithCause` at `none`. -/
+theorem circuitWithCause_short (recent : List ObservedOutcome) (h : recent.length < 2) :
+    circuitWithCause recent = none := by
+  have hlen : (recent.map ObservedOutcome.toEntry).length < 2 := by simpa using h
+  simp [circuitWithCause, CauseChange.circuit_short _ hlen]
+
+/-- Non-vacuity witnesses for `circuitWithCause`: two `fuse` blocks halt when `mainSha`/`binarySha`
+are unchanged, and reset to `none` when `mainSha` or `binarySha` changes or on a landed outcome. -/
+theorem witness_circuitWithCause :
+    circuitWithCause [⟨oc "fuse" true, some "a", some "b"⟩, ⟨oc "fuse" true, some "a", some "b"⟩] = some "fuse" ∧
+    circuitWithCause [⟨oc "fuse" true, some "a2", some "b"⟩, ⟨oc "fuse" true, some "a", some "b"⟩] = none ∧
+    circuitWithCause [⟨oc "fuse" true, some "a", some "b2"⟩, ⟨oc "fuse" true, some "a", some "b"⟩] = none ∧
+    circuitWithCause [⟨oc "fuse" false, some "a", some "b"⟩, ⟨oc "fuse" true, some "a", some "b"⟩, ⟨oc "fuse" true, some "a", some "b"⟩] = none ∧
+    circuitWithCause [⟨oc "fuse" true, some "a", some "b"⟩] = none := by
+  decide +kernel
 
 end Pace
 end LungSpec
