@@ -1,0 +1,135 @@
+{
+  "initiative_id": "f7fac8f8-59c9-4bba-8257-4da07287e101",
+  "initiative_slug": "I-10",
+  "assessment": {
+    "current_state": "Since plan-I-10-0.json, all four queued items have landed on main: i10-rf-p2a-session-cli-mode (6ab9c21), i10-rf-p2b-task-work-session (4728d5b), i10-rf-p2c-pool-session-cleanup (b600cda), and i10-rf-check-unwired-closure (c5603cf, adding `Lung.FlagCheck` with `--flag-check`, `--bool-switches`, and `--unwired-spec` to `lung-check`). Thus all 9 Phase 1 deletions (rf-d1..rf-d9), all 6 Phase 2 promotions (rf-p1..rf-p6), both Phase 3 spec-wiring slices (rf-w1..rf-w2), and the first Phase 5 check slice (rf-check-1) are on main. Inspection of `scripts/protected-paths.txt`, `scripts/tier1.sh`, `scripts/tier1-clean`, and `scripts/land-direct` shows that none of the `rf-c1` env switches (`LUNG_GATE_CACHE`, `LUNG_ALLOW_MAIN_COMMIT`, `LUNG_ORIENT`, `LUNG_SKILLS`, `LUNG_CRASH_AFTER`, `LUNG_REVIEWER`, `LUNG_REPLY_ENDS_ROUND`, `LUNG_CACHE`) actually touch any protected path (`LUNG_GATE_CACHE` is only in `impl/Lung/CheckRunner.lean` and `scripts/gate-cache.sh`; `LUNG_ALLOW_MAIN_COMMIT` is only in `scripts/githooks/pre-commit`). Running `.lake/build/bin/lung-check --flag-check --report` shows 16 unlisted boolean-switch signatures (3 non-flag JSON decoders/predicates: `OrchestrateMainRead.bool`, `PoolRowsRead.flag`, `StewardHygieneWake.isHygieneWake`, plus 13 active/owner-gated flags) and 54 unwired `LungSpec.*` modules.",
+    "rationale": "With rf-p2 resolved and on main, the remaining non-owner work for decision 0081 is: (1) factoring `rf-c1-cli-seams-and-route-data` into 7 small (~150-line), single-outcome items\u2014starting with the 3 completely file-disjoint items (`i10-rf-c1a-gate-cache-cli`, `i10-rf-c1b-precommit-no-verify`, `i10-rf-c1c-orient-skills-cli`) and serializing the 4 items that share `Cli.lean` / `CoreMain.lean` / `Roles.lean` (`i10-rf-c1d-crash-after-cli` -> `i10-rf-c1e-reviewer-cli` -> `i10-rf-c1f-chat-cli` -> `i10-rf-c1g-cache-route-data`); and (2) advancing Phase 5 in non-protected `impl/Lung/FlagCheck.lean` (`i10-rf-check-2-env-registry`), which is file-disjoint from all `rf-c1` items, adds the 3 non-flag JSON predicates to `defaultAllowSwitches`, and adds the typed `IO.getEnv` / `LUNG_*` `Data`/`HarnessSeam` registry check before the owner wires `lung-check --flag-check` into protected `scripts/tier1.sh`. Phase 4 (`rf-o1..rf-o11`) remains owner/evidence-gated against live fleet hosts.",
+    "priorities": "P0 (parallelizable, file-disjoint): (1) `i10-rf-c1a-gate-cache-cli` (`LUNG_GATE_CACHE=off` -> `--no-cache`); (2) `i10-rf-c1b-precommit-no-verify` (`LUNG_ALLOW_MAIN_COMMIT` -> `git commit --no-verify`); (3) `i10-rf-c1c-orient-skills-cli` (`LUNG_ORIENT=0` / `LUNG_SKILLS=0` -> `--no-orient` / `--no-skills`); (4) `i10-rf-check-2-env-registry` (allowlist 3 non-flag JSON predicates + add typed `IO.getEnv` / `LUNG_*` registry check in `FlagCheck.lean`). P1 (serialized on `Cli.lean`/`CoreMain.lean`/`Roles.lean`): (5) `i10-rf-c1d-crash-after-cli` (`LUNG_CRASH_AFTER` -> `--test-crash-after`); (6) `i10-rf-c1e-reviewer-cli` (`LUNG_REVIEWER` -> `--reviewer` / `lung-agent review`); (7) `i10-rf-c1f-chat-cli` (`LUNG_REPLY_ENDS_ROUND` -> `lung-agent chat`); (8) `i10-rf-c1g-cache-route-data` (`LUNG_CACHE` -> `Lung.Models.Route` data).",
+    "risks": "Four `rf-c1` items (`c1c`, `c1d`, `c1e`, `c1f`) touch `spec/LungSpec/Cli.lean`, `impl/Lung/CoreMain.lean`, and `impl/Lung/Roles.lean`, and `c1g` also touches `impl/Lung/CoreMain.lean`; explicit `deps` serialize them so workers never merge-conflict. `LUNG_REVIEWER` cannot naively use bare `lung-agent review` if it collides with the existing `review JOURNAL` reader verb, so `c1e` should either disambiguate `review` or use `--reviewer` while preserving `review JOURNAL`. Final Tier 1 enforcement in `scripts/tier1.sh` (protected) and Phase 4 (`rf-o1..rf-o11`) remain owner-landed / evidence-gated."
+  },
+  "items": [
+    {
+      "slug": "i10-rf-c1a-gate-cache-cli",
+      "title": "No feature flags (I-10 rf-c1a): replace LUNG_GATE_CACHE=off with --no-cache CLI flag in CheckRunner and gate-cache.sh",
+      "files": [
+        "impl/Lung/CheckRunner.lean",
+        "scripts/gate-cache.sh"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i10-rf-c1b-precommit-no-verify",
+      "title": "No feature flags (I-10 rf-c1b): remove LUNG_ALLOW_MAIN_COMMIT from scripts/githooks/pre-commit (use git commit --no-verify)",
+      "files": [
+        "scripts/githooks/pre-commit"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i10-rf-c1c-orient-skills-cli",
+      "title": "No feature flags (I-10 rf-c1c): replace LUNG_ORIENT=0 and LUNG_SKILLS=0 with --no-orient and --no-skills CLI flags",
+      "files": [
+        "spec/LungSpec/Cli.lean",
+        "spec/LungSpec/Instructions.lean",
+        "spec/LungSpec/InstructionsPlan.lean",
+        "impl/Lung/Instructions.lean",
+        "impl/Lung/Roles.lean",
+        "impl/Lung/CoreMain.lean",
+        "impl/Lung/Sim.lean",
+        "scripts/cli_golden.sh",
+        "scripts/fgate.sh",
+        "scripts/test_overflow.sh",
+        "scripts/test_review.sh"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i10-rf-check-2-env-registry",
+      "title": "No feature flags (I-10 rf-check-2): allowlist non-flag JSON decoders and add typed IO.getEnv / LUNG_* Data/HarnessSeam registry check in FlagCheck",
+      "files": [
+        "impl/Lung/FlagCheck.lean"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i10-rf-c1d-crash-after-cli",
+      "title": "No feature flags (I-10 rf-c1d): replace LUNG_CRASH_AFTER env hook with --test-crash-after CLI flag",
+      "files": [
+        "spec/LungSpec/Cli.lean",
+        "spec/LungSpec/RolesRead.lean",
+        "impl/Lung/Roles.lean",
+        "impl/Lung/CoreMain.lean",
+        "scripts/closure-handlers.txt",
+        "scripts/test_core_gate.sh",
+        "scripts/test_core_recover.sh",
+        "scripts/test_core_steer.sh",
+        "scripts/test_heartbeat.sh",
+        "scripts/test_outcome.sh",
+        "scripts/test_session.sh"
+      ],
+      "deps": [
+        "i10-rf-c1c-orient-skills-cli"
+      ],
+      "priority": 1
+    },
+    {
+      "slug": "i10-rf-c1e-reviewer-cli",
+      "title": "No feature flags (I-10 rf-c1e): replace LUNG_REVIEWER env switch with explicit CLI reviewer mode",
+      "files": [
+        "spec/LungSpec/Cli.lean",
+        "spec/LungSpec/CliPlan.lean",
+        "spec/LungSpec/CoreMainRead.lean",
+        "spec/LungSpec/ReviewTool.lean",
+        "impl/Lung/CoreMain.lean",
+        "impl/Lung/Roles.lean",
+        "scripts/test_review.sh"
+      ],
+      "deps": [
+        "i10-rf-c1d-crash-after-cli"
+      ],
+      "priority": 1
+    },
+    {
+      "slug": "i10-rf-c1f-chat-cli",
+      "title": "No feature flags (I-10 rf-c1f): replace LUNG_REPLY_ENDS_ROUND env switch with explicit lung-agent chat CLI mode",
+      "files": [
+        "spec/LungSpec/Cli.lean",
+        "spec/LungSpec/CliPlan.lean",
+        "spec/LungSpec/SessionRound.lean",
+        "impl/Lung/CoreMain.lean",
+        "impl/Lung/Env.lean",
+        "impl/Lung/Roles.lean",
+        "gateway/server.ts",
+        "scripts/test_gateway_read.sh",
+        "scripts/test_session.sh"
+      ],
+      "deps": [
+        "i10-rf-c1e-reviewer-cli"
+      ],
+      "priority": 1
+    },
+    {
+      "slug": "i10-rf-c1g-cache-route-data",
+      "title": "No feature flags (I-10 rf-c1g): move LUNG_CACHE into Lung.Models.Route data and retire LUNG_CACHE env reading",
+      "files": [
+        "spec/LungSpec/CacheMark.lean",
+        "spec/LungSpec/RunLimits.lean",
+        "spec/LungSpec/WorkEnv.lean",
+        "impl/Lung/CoreMain.lean",
+        "impl/Lung/Llm.lean",
+        "impl/Lung/Limits.lean",
+        "impl/Lung/WorkEnvCheck.lean",
+        "scripts/golden/cli.txt",
+        "scripts/test_cache_mark.sh"
+      ],
+      "deps": [
+        "i10-rf-c1f-chat-cli"
+      ],
+      "priority": 1
+    }
+  ]
+}
