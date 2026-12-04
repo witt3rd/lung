@@ -1,6 +1,6 @@
 import VbmLlm.OpenAI.Request
 import LungSpec.WireRequest
-/-! # The cache marker of a request: which history message carries it, and never a tail (`LUNG_CACHE`, decision 0002)
+/-! # The cache marker of a request: which history message carries it, and never a tail (`--cache` / `Route.cache`, decision 0002)
 
 A provider caches a prompt prefix **only when the request asks it to** — Anthropic models, through OpenRouter, want `cache_control: {"type": "ephemeral"}` on one content part — and re-bills the
 whole prompt on every call while the request carries no marker: measured 2026-11-10, a 25-call run on a frontier model cost $5.27 in 21 minutes and read **0 cached tokens**. A provider that
@@ -17,9 +17,9 @@ it is linked here). What this module needs of them it states again and proves he
 `encodeMessagesFrom_lt`, `messageAt_marked`/`messageAt_plain`, `marked_content`, `plain_content`); the two are the same statements, and `docs/trust-ledger.md` counts the library's copy as the
 pinned library's own proof.
 
-* **The switch is a closed set** (`Setting`, `values`, `Setting.word`, `ofVar`): unset or empty is off, `breakpoint` is on, and any other value is a usage error naming the set — never a
+* **The setting is a closed set** (`Setting`, `values`, `Setting.word`, `ofVar`): unset or empty is off, `breakpoint` is on, and any other value is a usage error naming the set — never a
   silent off (`ofVar_closed`, `ofVar_refused`, `verdict_iff`). A class the router chose may name the value in the host's registry (`Route.ofValue`, `Route.members`, `route_exports`), and
-  `claim` is the one place that appends it to a run's launcher (`pool/claim`, now deleted).
+  `Lung.Models.Route.cache` / `--cache` carries it as route data (no longer exported as an environment variable).
 * **Off is today's request, byte for byte** (`cacheAt_off`, `encodeWith_none`, `encode_off`): no marker request is made, and a request encoded with no marker request is the plain encoding.
 * **The index** (`markIndex`, `markIndex_spec`, `markIndex_some_markable`, `markIndex_no_later`, `markIndex_none_iff`, `markIndex_lt_length`): `none` for an empty history or one whose
   messages cannot carry a marker; otherwise a message OF the history, which can carry one, past which no message of the history can.
@@ -32,9 +32,9 @@ pinned library's own proof.
 * **The marker moves between two requests of one run** (`index_is_new`, `marker_moves`): where the second request's history extends the first's and its marker request is at or past the
   prefix, the two indices differ (the first's marked message is not the one the second marks) and the second's marked message is one of the new messages.
 
-`LungSpec.RunLimits.cacheOf` is where a run reads the variable (`LUNG_CACHE`, one of `vars`), `Limits.cache` is where a journal records the setting it had, and
-`Lung.Interp.callModel` (impl/Lung/ModelCall.lean) marks the index this module computes over the HISTORY it built. The registry rule (`Route`) is stated here and performed
-where the class is known — formerly `pool/claim`, in shell, over the host profile's JSON (deleted; its test `scripts/test_pool_route.sh` with it).
+`LungSpec.RunLimits.cacheOf` reads the setting from `Lung.Models.Route.cache` (passed via `--cache` on `lung-agent`, or route data in `Lung.Models.Route`), `Limits.cache` is where a journal records the setting it had, and
+`Lung.Interp.callModel` (impl/Lung/ModelCall.lean) marks the index this module computes over the HISTORY it built. The registry rule (`Route`) is stated here and carried in
+`Lung.Models.Route.cache` where the class is known (replacing the former launcher env-var export).
 
 What is **not** proved: that a provider honours the marker (a boundary, `docs/limits.md`); that the handler passes the index and the history this module computes — that is
 `Lung.Interp.callModel`'s wiring, and `scripts/test_cache_mark.sh` checks the bodies the provider was shown, byte for byte, with the marker moving and never on the tail; that
@@ -48,7 +48,7 @@ abbrev message := WireRequest.message
 abbrev Request := VbmLlm.OpenAI.Request
 abbrev RequestMessage := VbmLlm.OpenAI.RequestMessage
 
-/-! ## The setting: `LUNG_CACHE`, a closed set -/
+/-! ## The setting: `--cache` / `Route.cache`, a closed set -/
 
 /-- The routes that take a cache marker: a marker's own name. A route that caches implicitly needs nothing (unset), and a word outside the set is refused, never ignored. -/
 inductive Setting where
@@ -56,10 +56,10 @@ inductive Setting where
   | breakpoint
   deriving Repr, DecidableEq
 
-/-- The words of the variable: the settings, each spelled once. A value outside this list (other than unset or empty) is a usage error. -/
+/-- The words of the setting: the settings, each spelled once. A value outside this list (other than unset or empty) is a usage error. -/
 def values : List String := ["breakpoint"]
 
-/-- The word of a setting: the value of `LUNG_CACHE` that means it. -/
+/-- The word of a setting: the value of `--cache` or `Route.cache` that means it. -/
 def Setting.word : Setting → String
   | .breakpoint => "breakpoint"
 
@@ -69,14 +69,14 @@ theorem values_complete (s : Setting) : s.word ∈ values := by cases s <;> deci
 
 theorem values_nodup : values.Nodup := by decide
 
-/-- **The setting a variable value names**: `none` for an unset or empty value and for the word of the set (as `some`), and a refusal (nothing) for anything else. -/
+/-- **The setting a `--cache` / `Route.cache` value names**: `none` for an unset or empty value and for the word of the set (as `some`), and a refusal (nothing) for anything else. -/
 def ofVar : Option String → Option (Option Setting)
   | none => some none
   | some "" => some none
   | some "breakpoint" => some (some .breakpoint)
   | some _ => none
 
-/-- **Unset or empty is off**: a run that does not set the variable sends today's request. -/
+/-- **Unset or empty is off**: a run that does not pass `--cache` (or whose route has no `cache`) sends today's request. -/
 theorem ofVar_unset : ofVar none = some none := rfl
 
 theorem ofVar_empty : ofVar (some "") = some none := rfl
@@ -84,7 +84,7 @@ theorem ofVar_empty : ofVar (some "") = some none := rfl
 /-- **The one value of the set turns it on.** -/
 theorem ofVar_breakpoint : ofVar (some "breakpoint") = some (some .breakpoint) := rfl
 
-/-- **The variable means a setting exactly when it is unset, empty, or the word of the set** — no other value is accepted, and none is silently read as off. -/
+/-- **The value means a setting exactly when it is unset, empty, or the word of the set** — no other value is accepted, and none is silently read as off. -/
 theorem ofVar_closed (v : Option String) :
     (ofVar v).isSome = true ↔ v = none ∨ v = some "" ∨ v = some "breakpoint" := by
   cases v with
@@ -96,7 +96,7 @@ theorem ofVar_closed (v : Option String) :
       · subst h2; simp [ofVar]
       · simp [ofVar, h, h2]
 
-/-- **A value outside the set is a usage error**: the variable yields no setting, and the caller refuses the line naming `values` (never a silent off). -/
+/-- **A value outside the set is a usage error**: the value yields no setting, and the caller refuses the line naming `values` (never a silent off). -/
 theorem ofVar_refused (v : Option String) (h1 : v ≠ none) (h2 : v ≠ some "") (h3 : v ≠ some "breakpoint") : ofVar v = none := by
   rw [← Option.not_isSome_iff_eq_none]
   intro hs
@@ -108,17 +108,17 @@ theorem ofVar_refused (v : Option String) (h1 : v ≠ none) (h2 : v ≠ some "")
 /-- **The round trip**: the word of a setting reads back as that setting. -/
 theorem ofVar_word (s : Setting) : ofVar (some s.word) = some (some s) := by cases s <;> exact ofVar_breakpoint
 
-/-- **The word decides the setting**: two settings spelled the same word are one setting, so a launcher's `LUNG_CACHE=<word>` names one member of the set and no ambiguity. -/
+/-- **The word decides the setting**: two settings spelled the same word are one setting, so `--cache <word>` or `Route.cache` names one member of the set and no ambiguity. -/
 theorem word_inj {s t : Setting} (h : s.word = t.word) : s = t := by cases s <;> cases t <;> simp_all [Setting.word]
 
-/-- The variable a run reads: `LUNG_CACHE`. -/
+/-- The legacy env-var key name (`"LUNG_CACHE"`, kept for `Route.members` compatibility; runs now read `--cache` / `Route.cache` data). -/
 def var : String := "LUNG_CACHE"
 
 /-- **The usage text of a refused value**: the one line a run prints instead of running, naming the value the set takes (never a silent off, never a default). -/
 def usageSay (v : Option String) : String :=
   s!"lung-agent: --cache (the value here) is not a value this run takes: it is unset or empty for a route that needs no cache marker, or `breakpoint` (the only marker). Got: {v.getD "(unset)"}"
 
-/-- **The verdict on the variable, before anything is sent**: `none` when the value means a setting (unset, empty, or the word of the set), the usage text when it does not. -/
+/-- **The verdict on the `--cache` argument, before anything is sent**: `none` when the value means a setting (unset, empty, or the word of the set), the usage text when it does not. -/
 def verdict (v : Option String) : Option String := if (ofVar v).isSome then none else some (usageSay v)
 
 /-- **A run refuses a value outside the set and nothing else**: a refusal is exactly a value that is not unset, not empty and not the word of the set. -/
@@ -162,11 +162,11 @@ theorem record_off : record none = none := rfl
 
 theorem record_breakpoint : record (some .breakpoint) = some "breakpoint" := rfl
 
-/-- A route as the registry may name it (the class entry's `cache` value, `pool/README.md`): the setting its agent runs under, or nothing (the agent's own variable stands as it is). -/
+/-- A route as the registry may name it (the class entry's `cache` value, `Lung.Models.Route.cache`): the setting its agent runs under, or nothing (no marker is requested). -/
 inductive Route where
-  /-- The class entry names this setting: the launcher carries `LUNG_CACHE=<word>`. -/
+  /-- The class entry names this setting: `Route.cache` / `--cache` carries `<word>`. -/
   | of (s : Setting)
-  /-- The class entry names no marker, or spells `none`: the launcher is unchanged. -/
+  /-- The class entry names no marker, or spells `none`: no cache marker is requested. -/
   | none
   deriving Repr, DecidableEq
 
@@ -189,19 +189,19 @@ theorem route_empty_word : Route.ofValue (some "") = some Route.none := by simp 
 theorem route_other : Route.ofValue (some "on") = Option.none := by decide
 theorem route_breakpoint : Route.ofValue (some "breakpoint") = some (Route.of .breakpoint) := by simp [Route.ofValue]
 
-/-- **The members a route appends to the agent's launcher**: one, `LUNG_CACHE=<word>`, for a class entry that names a setting, and none otherwise (appended after the route's own). -/
+/-- **Legacy key-value pairs for a route's cache setting**: `[(var, s.word)]` for a class entry that names a setting, and `[]` otherwise (kept for spec compatibility; `WorkEnv.no_cache_env` proves `LUNG_CACHE` is never emitted in `agentEnv`, and `Route.cache` / `--cache` carries the setting directly). -/
 def Route.members : Route → List (String × String)
   | Route.of s => [(var, s.word)]
   | Route.none => []
 
-/-- **A class without the key, or with `none`, changes nothing**: it appends no member, so the launcher is the one built without a router. -/
+/-- **A class without the key, or with `none`, has no members.** -/
 theorem members_none : Route.members Route.none = [] := rfl
 
-/-- **A class that names the setting exports exactly it**, under the variable the agent reads. -/
+/-- **A class that names the setting pairs it with `var`.** -/
 theorem members_breakpoint : Route.members (Route.of .breakpoint) = [(var, "breakpoint")] := rfl
 
-/-- **What the launcher carries, the agent's own switch reads**: the value a class exports is the word its setting has, which `ofVar` reads back as that setting (`ofVar_word`). So the marker
-a class asks for is the marker the requests carry, and a class with no key leaves the variable exactly as it was. -/
+/-- **What a route carries, `ofVar` reads**: the value a class names is the word its setting has, which `ofVar` reads back as that setting (`ofVar_word`). So the marker
+a class asks for via `Route.cache` / `--cache` is the marker the requests carry, and a class with no key leaves the setting unset. -/
 theorem route_exports (s : Setting) (v : String) (h : (var, v) ∈ Route.members (Route.of s)) : ofVar (some v) = some (some s) := by
   simp only [Route.members, List.mem_singleton, Prod.mk.injEq] at h
   obtain ⟨-, rfl⟩ := h
@@ -680,7 +680,7 @@ theorem marked_not_plain : markedContent "hi" ≠ Value.str "hi" := by
 theorem ofVar_witness : ofVar none = some none ∧ ofVar (some "") = some none ∧ ofVar (some "breakpoint") = some (some .breakpoint) ∧ ofVar (some "on") = none :=
   ⟨ofVar_unset, ofVar_empty, ofVar_breakpoint, by simp [ofVar]⟩
 
-/-- **A registry class with `cache` exports the variable, and one without changes nothing**, applied. -/
+/-- **A registry class with `cache` maps to its setting, and one without maps to `Route.none`**, applied. -/
 theorem route_witness :
     Route.ofValue (some "breakpoint") = some (Route.of .breakpoint) ∧ Route.members (Route.of .breakpoint) = [(var, "breakpoint")] ∧
     Route.ofValue none = some Route.none ∧ Route.members Route.none = [] ∧ Route.ofValue (some "on") = Option.none :=
