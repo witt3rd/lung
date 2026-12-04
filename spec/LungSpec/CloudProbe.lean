@@ -361,6 +361,56 @@ def dispatchTarget {m : Type → Type} [Monad m]
     | .error r => pure (.error r)
     | .ok c => do pure (.ok (← runGh c))
 
+/-! ## Pure HTTP Probe Request Construction and JSON Response Checks -/
+
+/-- Pure HTTP request specification for an S0 read-only HTTP probe. -/
+structure HttpProbeRequest where
+  method      : String
+  url         : String
+  headers     : String
+  contentType : String
+  body        : String
+  deriving DecidableEq, Repr
+
+/-- Construct the read-only ClickHouse S0 HTTP `POST` `SELECT 1` request. -/
+def clickHouseRequest (c : ClickHouseProbeConfig) (secret : String) : HttpProbeRequest :=
+  { method      := "POST"
+  , url         := s!"{trimSlash c.endpoint}/?database={c.database}"
+  , headers     := s!"X-ClickHouse-User: {c.user}\nX-ClickHouse-Key: {secret}"
+  , contentType := "text/plain"
+  , body        := "SELECT 1" }
+
+/-- Construct the read-only R2 / object-store S0 HTTP `GET` bucket listing request (`max-keys=1`). -/
+def r2Request (c : R2ProbeConfig) (accessKey secretKey : String) : HttpProbeRequest :=
+  { method      := "GET"
+  , url         := s!"{trimSlash c.endpoint}/{c.bucket}?list-type=2&max-keys=1"
+  , headers     := s!"Authorization: Bearer {secretKey}\nX-Access-Key-Id: {accessKey}"
+  , contentType := ""
+  , body        := "" }
+
+/-- Construct the read-only OpenRouter workspace S0 HTTP `GET /keys` request. -/
+def openRouterRequest (c : OpenRouterProbeConfig) (mgmtKey : String) : HttpProbeRequest :=
+  { method      := "GET"
+  , url         := s!"{trimSlash c.endpoint}/keys"
+  , headers     := s!"Authorization: Bearer {mgmtKey}\nX-Workspace-Id: {c.workspaceId}"
+  , contentType := "application/json"
+  , body        := "" }
+
+/-- Construct the read-only GitHub App S0 HTTP `GET /app/installations/{id}` request. -/
+def githubAppRequest (c : GitHubAppProbeConfig) : HttpProbeRequest :=
+  { method      := "GET"
+  , url         := s!"{trimSlash c.apiEndpoint}/app/installations/{c.installationId}"
+  , headers     := "Accept: application/vnd.github+json\nUser-Agent: lung-cloud-probe"
+  , contentType := "application/json"
+  , body        := "" }
+
+/-- Parse an HTTP probe response as JSON and construct the strictly read-only `ProbeResult`
+(failing closed with `"invalid JSON response"` when `Json.parse` rejects `raw`). -/
+def parseJsonProbeResponse (target : ProbeTarget) (okDetail raw : String) : ProbeResult :=
+  match Json.parse raw with
+  | .ok _    => mkOk target okDetail
+  | .error _ => mkFailed target "invalid JSON response"
+
 /-- Dispatch an already-validated `CloudProbeConfig` to the requested target handler. -/
 def dispatchValidated {m : Type → Type}
     (runPg : PostgresProbeConfig → m ProbeResult)
@@ -1210,5 +1260,87 @@ example :
       (fun _ => mkOk .openrouter "ok")
       (fun _ => mkOk .githubApp "ok")
       sampleConfig .clickhouse = mkOk .clickhouse "SELECT 1 ok" := rfl
+
+/-! ## HTTP Probe Request & JSON Response Theorems & Witnesses -/
+
+/-- `clickHouseRequest` uses read-only `POST` with `SELECT 1`, `X-ClickHouse-User`/`X-ClickHouse-Key` headers,
+and `trimSlash c.endpoint`. -/
+theorem clickHouseRequest_spec (c : ClickHouseProbeConfig) (secret : String) :
+    (clickHouseRequest c secret).method = "POST" ∧
+    (clickHouseRequest c secret).url = s!"{trimSlash c.endpoint}/?database={c.database}" ∧
+    (clickHouseRequest c secret).headers = s!"X-ClickHouse-User: {c.user}\nX-ClickHouse-Key: {secret}" ∧
+    (clickHouseRequest c secret).contentType = "text/plain" ∧
+    (clickHouseRequest c secret).body = "SELECT 1" :=
+  ⟨rfl, rfl, rfl, rfl, rfl⟩
+
+/-- `r2Request` uses read-only `GET` with `list-type=2&max-keys=1`, bearer/access-key headers,
+and empty body. -/
+theorem r2Request_spec (c : R2ProbeConfig) (accessKey secretKey : String) :
+    (r2Request c accessKey secretKey).method = "GET" ∧
+    (r2Request c accessKey secretKey).url = s!"{trimSlash c.endpoint}/{c.bucket}?list-type=2&max-keys=1" ∧
+    (r2Request c accessKey secretKey).headers = s!"Authorization: Bearer {secretKey}\nX-Access-Key-Id: {accessKey}" ∧
+    (r2Request c accessKey secretKey).contentType = "" ∧
+    (r2Request c accessKey secretKey).body = "" :=
+  ⟨rfl, rfl, rfl, rfl, rfl⟩
+
+/-- `openRouterRequest` uses read-only `GET /keys`, bearer + workspace headers, and empty body. -/
+theorem openRouterRequest_spec (c : OpenRouterProbeConfig) (mgmtKey : String) :
+    (openRouterRequest c mgmtKey).method = "GET" ∧
+    (openRouterRequest c mgmtKey).url = s!"{trimSlash c.endpoint}/keys" ∧
+    (openRouterRequest c mgmtKey).headers = s!"Authorization: Bearer {mgmtKey}\nX-Workspace-Id: {c.workspaceId}" ∧
+    (openRouterRequest c mgmtKey).contentType = "application/json" ∧
+    (openRouterRequest c mgmtKey).body = "" :=
+  ⟨rfl, rfl, rfl, rfl, rfl⟩
+
+/-- `githubAppRequest` uses read-only `GET /app/installations/{id}` with GitHub JSON headers and empty body. -/
+theorem githubAppRequest_spec (c : GitHubAppProbeConfig) :
+    (githubAppRequest c).method = "GET" ∧
+    (githubAppRequest c).url = s!"{trimSlash c.apiEndpoint}/app/installations/{c.installationId}" ∧
+    (githubAppRequest c).headers = "Accept: application/vnd.github+json\nUser-Agent: lung-cloud-probe" ∧
+    (githubAppRequest c).contentType = "application/json" ∧
+    (githubAppRequest c).body = "" :=
+  ⟨rfl, rfl, rfl, rfl, rfl⟩
+
+/-- `parseJsonProbeResponse` always returns a strictly read-only `ProbeResult` for `target`. -/
+theorem parseJsonProbeResponse_readOnly (target : ProbeTarget) (okDetail raw : String) :
+    (parseJsonProbeResponse target okDetail raw).target = target ∧
+    (parseJsonProbeResponse target okDetail raw).readOnly = true := by
+  unfold parseJsonProbeResponse
+  cases Json.parse raw with
+  | ok _    => exact ⟨rfl, rfl⟩
+  | error _ => exact ⟨rfl, rfl⟩
+
+/-- `parseJsonProbeResponse` returns `mkOk target okDetail` when `Json.parse raw` succeeds. -/
+theorem parseJsonProbeResponse_ok (target : ProbeTarget) (okDetail raw : String) (j : Json)
+    (hp : Json.parse raw = .ok j) :
+    parseJsonProbeResponse target okDetail raw = mkOk target okDetail := by
+  simp [parseJsonProbeResponse, hp]
+
+/-- `parseJsonProbeResponse` fails closed with `"invalid JSON response"` when `Json.parse raw` fails. -/
+theorem parseJsonProbeResponse_error (target : ProbeTarget) (okDetail raw err : String)
+    (hp : Json.parse raw = .error err) :
+    parseJsonProbeResponse target okDetail raw = mkFailed target "invalid JSON response" := by
+  simp [parseJsonProbeResponse, hp]
+
+-- Non-vacuity witnesses for HTTP probe requests and JSON response checks.
+example :
+    (clickHouseRequest sampleConfig.clickhouse "ch-secret").method = "POST" ∧
+    (clickHouseRequest sampleConfig.clickhouse "ch-secret").contentType = "text/plain" ∧
+    (clickHouseRequest sampleConfig.clickhouse "ch-secret").body = "SELECT 1" ∧
+    (r2Request sampleConfig.r2 "ak" "sk").method = "GET" ∧
+    (openRouterRequest sampleConfig.openrouter "or-key").contentType = "application/json" ∧
+    (githubAppRequest sampleConfig.githubApp).headers =
+      "Accept: application/vnd.github+json\nUser-Agent: lung-cloud-probe" := by
+  decide +kernel
+
+example :
+    (∀ raw j, Json.parse raw = .ok j →
+      parseJsonProbeResponse .openrouter "workspace ws-001 ok" raw =
+        mkOk .openrouter "workspace ws-001 ok") ∧
+    (∀ raw err, Json.parse raw = .error err →
+      parseJsonProbeResponse .githubApp "installation inst-200 ok" raw =
+        mkFailed .githubApp "invalid JSON response") :=
+  ⟨fun raw j hp => parseJsonProbeResponse_ok .openrouter "workspace ws-001 ok" raw j hp,
+   fun raw err hp => parseJsonProbeResponse_error .githubApp "installation inst-200 ok" raw err hp⟩
 
 end LungSpec.CloudProbe
