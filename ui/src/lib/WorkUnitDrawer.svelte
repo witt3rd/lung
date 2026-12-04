@@ -4,8 +4,11 @@
     formatPicoUsd,
     GatewayClient,
     GatewayError,
+    type FlightTimelineTone,
+    type FlightViewData,
     type ItemDetailData,
     type OversightWorkUnit,
+    type ResubmitPayload,
   } from "./gateway";
   import Markdown from "./Markdown.svelte";
   import WorkerTailViewer from "./WorkerTailViewer.svelte";
@@ -47,6 +50,23 @@
   let actionNotice = $state<string | null>(null);
   let steerOpen = $state(false);
   let steerText = $state("");
+  let flightData = $state.raw<FlightViewData | null>(null);
+  let flightLoading = $state(false);
+  let flightError = $state<string | null>(null);
+  let resubmitOpen = $state(false);
+  let resubmitIntent = $state("");
+  let resubmitDoneWhen = $state("");
+  let resubmitFiles = $state("");
+  let resubmitProfile = $state("");
+
+  const RESUBMIT_STATUSES = new Set([
+    "blocked",
+    "needsClarification",
+    "landed",
+    "cancelled",
+    "failed",
+    "exhausted",
+  ]);
 
   const activeItemId = $derived(itemId ?? workUnit?.item_id ?? null);
   const isOpen = $derived(Boolean(activeItemId));
@@ -62,10 +82,19 @@
     actionNotice = null;
     steerOpen = false;
     steerText = "";
+    flightData = null;
+    flightLoading = false;
+    flightError = null;
+    resubmitOpen = false;
+    resubmitIntent = "";
+    resubmitDoneWhen = "";
+    resubmitFiles = "";
+    resubmitProfile = "";
     if (!id) return;
 
     let cancelled = false;
     loading = true;
+    flightLoading = true;
     client
       .itemDetail(id)
       .then((res) => {
@@ -78,6 +107,19 @@
       })
       .finally(() => {
         if (!cancelled) loading = false;
+      });
+    client
+      .flight(id)
+      .then((res) => {
+        if (!cancelled) flightData = res.data;
+      })
+      .catch((err) => {
+        if (!cancelled) {
+          flightError = err instanceof GatewayError ? `${err.code}: ${err.message}` : String(err);
+        }
+      })
+      .finally(() => {
+        if (!cancelled) flightLoading = false;
       });
     return () => {
       cancelled = true;
@@ -106,6 +148,10 @@
     ),
   );
 
+  const canResubmitItem = $derived(
+    Boolean(itemDetail && RESUBMIT_STATUSES.has(itemDetail.item.status)),
+  );
+
   function statusBadgeClass(status: string): string {
     if (status === "landed") return "ready";
     if (status === "claimed" || status === "running" || status === "planning") return "running";
@@ -113,9 +159,23 @@
     return "warn";
   }
 
+  function toneBadgeClass(tone: FlightTimelineTone): string {
+    if (tone === "neutral") return "";
+    return tone;
+  }
+
+  function formatFlightTime(at: number | null): string {
+    if (at === null) return "—";
+    return new Date(at * 1000).toLocaleTimeString();
+  }
+
   async function refreshDetail(id: string) {
-    const res = await client.itemDetail(id);
-    itemDetail = res.data;
+    const [detailRes, flightRes] = await Promise.all([
+      client.itemDetail(id),
+      client.flight(id).catch(() => null),
+    ]);
+    itemDetail = detailRes.data;
+    if (flightRes) flightData = flightRes.data;
     await onMutated?.();
   }
 
@@ -156,6 +216,47 @@
       steerText = "";
       steerOpen = false;
       actionNotice = `Steer sent (${res.steer_id}).`;
+      await refreshDetail(id);
+    } catch (err) {
+      actionError = err instanceof GatewayError ? `${err.code}: ${err.message}` : String(err);
+    } finally {
+      mutating = false;
+    }
+  }
+
+  function openResubmitForm() {
+    if (!itemDetail) return;
+    resubmitIntent = (itemDetail.item.prompt ?? itemDetail.item.intent ?? itemDetail.item.title ?? "").trim();
+    resubmitFiles = itemDetail.item.files.join(", ");
+    resubmitDoneWhen = "";
+    resubmitProfile = "";
+    resubmitOpen = true;
+    actionError = null;
+  }
+
+  async function handleResubmitSubmit() {
+    if (!itemDetail || mutating) return;
+    const id = itemDetail.item.id;
+    const payload: ResubmitPayload = {};
+    const intentVal = resubmitIntent.trim();
+    if (intentVal) payload.intent = intentVal;
+    const doneWhenVal = resubmitDoneWhen.trim();
+    if (doneWhenVal) payload.done_when = doneWhenVal;
+    const filesVal = resubmitFiles
+      .split(",")
+      .map((s) => s.trim())
+      .filter(Boolean);
+    if (filesVal.length > 0) payload.files = filesVal;
+    const profileVal = resubmitProfile.trim();
+    if (profileVal) payload.profile = profileVal;
+
+    mutating = true;
+    actionError = null;
+    actionNotice = null;
+    try {
+      const res = await client.resubmitItem(id, payload);
+      resubmitOpen = false;
+      actionNotice = `Resubmitted as ${res.resubmit_id} (supersedes ${res.supersedes}).`;
       await refreshDetail(id);
     } catch (err) {
       actionError = err instanceof GatewayError ? `${err.code}: ${err.message}` : String(err);
@@ -327,6 +428,96 @@
         {/if}
       {/if}
 
+      {#if activeItemId}
+        <section class="drawer-section" aria-label="Run flight timeline">
+          <div class="row-between">
+            <div class="section-label">Flight Timeline</div>
+            {#if flightData}
+              <div class="badge-row">
+                <span class="badge mono">{flightData.events.length} events</span>
+                {#if flightData.wall_seconds != null}
+                  <span class="badge mono">{formatDuration(flightData.wall_seconds)}</span>
+                {/if}
+                {#if flightData.spent_pico}
+                  <span class="badge cost mono">{formatPicoUsd(flightData.spent_pico)}</span>
+                {/if}
+              </div>
+            {/if}
+          </div>
+
+          {#if flightLoading && !flightData}
+            <p class="muted">Loading flight timeline…</p>
+          {:else if flightError && !flightData}
+            <p class="muted">Flight timeline unavailable ({flightError}).</p>
+          {:else if flightData}
+            {#if flightData.phases.length > 0}
+              <div class="badge-row">
+                {#each flightData.phases as ph (ph.phase)}
+                  <span class="badge mono">{ph.phase} · {ph.event_count}</span>
+                {/each}
+              </div>
+            {/if}
+
+            {#if flightData.gaps.length > 0}
+              <div class="flight-gaps" role="status">
+                {#each flightData.gaps as gap, i (`${gap.kind}-${gap.seq ?? i}`)}
+                  <span class="badge warn mono">
+                    Gap: {gap.label ?? gap.kind}{gap.seq != null ? ` (#${gap.seq})` : ""}
+                  </span>
+                {/each}
+              </div>
+            {/if}
+
+            {#if flightData.events.length === 0}
+              <p class="muted">No flight events recorded yet.</p>
+            {:else}
+              <ol class="flight-timeline">
+                {#each flightData.events as ev (ev.seq)}
+                  <li class="flight-event">
+                    <div class="row-between">
+                      <div class="badge-row">
+                        <span class="badge {toneBadgeClass(ev.tone)}">{ev.phase}</span>
+                        <span class="flight-event-title">{ev.title}</span>
+                      </div>
+                      <span class="muted mono flight-event-time">{formatFlightTime(ev.at)}</span>
+                    </div>
+                    {#if ev.detail}
+                      <div class="muted flight-event-detail">{ev.detail}</div>
+                    {/if}
+                    {#if ev.host || ev.wall_seconds != null || ev.spent_pico || ev.pointer}
+                      <div class="flight-event-meta mono muted">
+                        {#if ev.host}<span>host {ev.host}</span>{/if}
+                        {#if ev.wall_seconds != null}<span>{formatDuration(ev.wall_seconds)}</span>{/if}
+                        {#if ev.spent_pico}<span>{formatPicoUsd(ev.spent_pico)}</span>{/if}
+                        {#if ev.pointer}<span>{ev.pointer}</span>{/if}
+                      </div>
+                    {/if}
+                  </li>
+                {/each}
+              </ol>
+            {/if}
+
+            {#if flightData.log_pointers.length > 0}
+              <div class="flight-logs">
+                <div class="section-label">Evidence &amp; Logs</div>
+                <ul class="detail-list">
+                  {#each flightData.log_pointers as lp (`${lp.kind}-${lp.label}`)}
+                    <li class="mono muted">
+                      {lp.label}:
+                      {#if lp.url}
+                        <a href={lp.url} target="_blank" rel="noreferrer" class="drawer-link">{lp.pointer ?? lp.url}</a>
+                      {:else}
+                        {lp.pointer ?? lp.kind}
+                      {/if}
+                    </li>
+                  {/each}
+                </ul>
+              </div>
+            {/if}
+          {/if}
+        </section>
+      {/if}
+
       {#if tailOpen && itemDetail}
         <section class="drawer-section">
           <WorkerTailViewer
@@ -376,6 +567,69 @@
         </section>
       {/if}
 
+      {#if resubmitOpen && canResubmitItem && itemDetail}
+        <section class="drawer-section" aria-label="Resubmit work unit">
+          <form
+            class="resubmit-form"
+            onsubmit={(e) => {
+              e.preventDefault();
+              void handleResubmitSubmit();
+            }}
+          >
+            <div class="section-label">Resubmit Work Unit (supersedes {itemDetail.item.id})</div>
+            <label class="resubmit-field">
+              <span class="muted">Intent (optional override)</span>
+              <textarea
+                rows="3"
+                placeholder="Updated task intent…"
+                bind:value={resubmitIntent}
+                disabled={mutating}
+              ></textarea>
+            </label>
+            <label class="resubmit-field">
+              <span class="muted">Done when (optional)</span>
+              <input
+                type="text"
+                placeholder="Verification criteria…"
+                bind:value={resubmitDoneWhen}
+                disabled={mutating}
+              />
+            </label>
+            <label class="resubmit-field">
+              <span class="muted">Files (comma-separated, optional)</span>
+              <input
+                type="text"
+                placeholder="ui/src/lib/WorkUnitDrawer.svelte"
+                bind:value={resubmitFiles}
+                disabled={mutating}
+              />
+            </label>
+            <label class="resubmit-field">
+              <span class="muted">Profile (optional)</span>
+              <input
+                type="text"
+                placeholder="everyday"
+                bind:value={resubmitProfile}
+                disabled={mutating}
+              />
+            </label>
+            <div class="steer-form-actions">
+              <button type="submit" class="btn-sm" disabled={mutating}>
+                {mutating ? "Resubmitting…" : "Submit Resubmit"}
+              </button>
+              <button
+                type="button"
+                class="btn-ghost btn-sm"
+                onclick={() => (resubmitOpen = false)}
+                disabled={mutating}
+              >
+                Cancel
+              </button>
+            </div>
+          </form>
+        </section>
+      {/if}
+
       <div class="drawer-actions">
         {#if itemDetail}
           <button type="button" class="btn-ghost btn-sm" onclick={() => (tailOpen = !tailOpen)}>
@@ -390,6 +644,22 @@
             disabled={mutating}
           >
             {mutating ? "Retrying…" : "Retry"}
+          </button>
+        {/if}
+        {#if canResubmitItem && itemDetail}
+          <button
+            type="button"
+            class="btn-ghost btn-sm"
+            onclick={() => {
+              if (resubmitOpen) {
+                resubmitOpen = false;
+              } else {
+                openResubmitForm();
+              }
+            }}
+            disabled={mutating}
+          >
+            {resubmitOpen ? "Hide Resubmit" : "Resubmit"}
           </button>
         {/if}
         {#if canSteerItem && itemDetail}
@@ -570,6 +840,75 @@
     justify-content: flex-end;
     gap: 8px;
     flex-wrap: wrap;
+  }
+  .flight-timeline {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    display: grid;
+    gap: 8px;
+  }
+  .flight-event {
+    background: var(--lung-surface-muted);
+    border: 1px solid var(--lung-border);
+    border-radius: var(--lung-radius-sm);
+    padding: 8px 10px;
+    display: grid;
+    gap: 4px;
+    min-width: 0;
+  }
+  .flight-event-title {
+    font-size: 13px;
+    font-weight: 500;
+    color: var(--lung-text);
+  }
+  .flight-event-time {
+    font-size: 11px;
+    flex-shrink: 0;
+  }
+  .flight-event-detail {
+    font-size: 12px;
+    overflow-wrap: break-word;
+    word-break: normal;
+  }
+  .flight-event-meta {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    font-size: 11px;
+  }
+  .flight-gaps {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+  .flight-logs {
+    display: grid;
+    gap: 6px;
+  }
+  .resubmit-form {
+    display: grid;
+    gap: 10px;
+  }
+  .resubmit-field {
+    display: grid;
+    gap: 4px;
+    font-size: 12px;
+  }
+  .resubmit-form textarea,
+  .resubmit-form input {
+    background: var(--lung-bg);
+    color: var(--lung-text);
+    border: 1px solid var(--lung-border);
+    border-radius: var(--lung-radius-sm);
+    padding: 6px 10px;
+    font-family: inherit;
+    font-size: 13px;
+    min-width: 0;
+    max-width: 100%;
+  }
+  .resubmit-form textarea {
+    resize: vertical;
   }
   .banner-ok {
     background: var(--lung-status-ready-bg);
