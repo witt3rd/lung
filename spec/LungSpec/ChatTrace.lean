@@ -116,6 +116,7 @@ structure Ctx where
   reminder : Bool := false
   /-- The route's prices (the operator's), picodollars per token: what the reader prices a call with. -/
   prices : Option Spend.Prices := none
+  reasoningTexts : List (String × String) := []
 
 /-- The reader's state: its context and the number of events emitted. -/
 structure St where
@@ -166,10 +167,11 @@ def usageRec (c : Ctx) (j : String) : Ctx × List Body :=
   | some n => ({ c with reasoning := n.reasoning }, [usageBody c.prices n])
   | none => (c, [])
 
-/-- The reasoning record of a call: one `thinking`, text not in the journal. -/
+/-- The reasoning record of a call: one `thinking`, hydrating the redacted out-of-line text when `<journal>.reasoning/<hash>` is supplied. -/
 def reasoningRec (c : Ctx) (j : String) : List Body :=
   match (Json.parse j).toOption.bind ReasoningLog.Rec.ofJson with
-  | some _ => [.thinking none c.reasoning]
+  | some (.stored h _) => [.thinking (c.reasoningTexts.lookup h) c.reasoning]
+  | some .absent => [.thinking none c.reasoning]
   | none => []
 
 /-- A round-end or run-end record: the turn's end, once. -/
@@ -228,7 +230,8 @@ def emit (st : St) (i : Nat) (r : Ctx × List Body) : St × List (Src × ChatEve
 def step (st : St) (i : Nat) (e : Entry) : St × List (Src × ChatEvent) := emit st i (bodies st.ctx e)
 
 /-- The reader's initial state: nothing read, the route's prices (the operator's; `none` when not given). -/
-def St.init (prices : Option Spend.Prices) : St := { ctx := { prices } }
+def St.init (prices : Option Spend.Prices) (reasoningTexts : List (String × String) := []) : St :=
+  { ctx := { prices, reasoningTexts } }
 
 /-- The fold over the records from index `i`, with the reader's state: the state after, and the events. -/
 def go : St → Nat → List Entry → St × List (Src × ChatEvent)
@@ -239,10 +242,12 @@ def go : St → Nat → List Entry → St × List (Src × ChatEvent)
     (s.1, r.2 ++ s.2)
 
 /-- **The events of a journal with their sources**: each event with the record it comes from and its place in that record's group. -/
-def eventsSrc (rs : List Entry) (prices : Option Spend.Prices) : List (Src × ChatEvent) := (go (St.init prices) 0 rs).2
+def eventsSrc (rs : List Entry) (prices : Option Spend.Prices) (reasoningTexts : List (String × String) := []) : List (Src × ChatEvent) :=
+  (go (St.init prices reasoningTexts) 0 rs).2
 
 /-- **The chat events of a journal**: a function of its records, in their order, and of the route's prices (the operator's, `none` when not given), which only the `usage` events' `spentPico` read. -/
-def events (rs : List Entry) (prices : Option Spend.Prices := none) : List ChatEvent := (eventsSrc rs prices).map (·.2)
+def events (rs : List Entry) (prices : Option Spend.Prices := none) (reasoningTexts : List (String × String) := []) : List ChatEvent :=
+  (eventsSrc rs prices reasoningTexts).map (·.2)
 
 /-- **The events after the `n`th** (those with `seq` above `n`): what a reader that has seen `n` events reads next. -/
 def after (n : Nat) (es : List ChatEvent) : List ChatEvent := es.filter fun e => n < e.seq
@@ -447,10 +452,8 @@ theorem reasoningRec_not_end (c : Ctx) (j : String) (b : Body) (hb : b ∈ reaso
   unfold reasoningRec at hb
   cases h : (Json.parse j).toOption.bind ReasoningLog.Rec.ofJson with
   | none => rw [h] at hb; simp at hb
-  | some n =>
-    rw [h] at hb
-    simp only [List.mem_singleton] at hb
-    subst hb; rfl
+  | some r =>
+    cases r <;> (rw [h] at hb; simp only [List.mem_singleton] at hb; subst hb; rfl)
 
 /-- A body of an end record is the end of the typed outcome its text decodes to, read with the context's `cancelled` flag. -/
 theorem endRec_end (c : Ctx) (j : String) (b : Body) (hb : b ∈ (endRec c j).2) :
@@ -619,8 +622,8 @@ example : usageBody (some ⟨1, 1, 1⟩) { witnessCall with cached := 2000 } = .
 /-! ## The command's lines -/
 
 /-- **The lines `chat-events` prints**: the events after the `n`th, each as its JSON line, with the route's prices (the operator's; `none` when not given). -/
-def lines (prices : Option Spend.Prices) (n : Nat) (rs : List Entry) : List String :=
-  (after n (events rs prices)).map ChatEvent.toJson
+def lines (prices : Option Spend.Prices) (n : Nat) (rs : List Entry) (reasoningTexts : List (String × String) := []) : List String :=
+  (after n (events rs prices reasoningTexts)).map ChatEvent.toJson
 
 /-- **The operator's prices, read as a worker reads them** (`SpendRun.settingsOf.pricesOf`: exact decimal dollars per million tokens, none when none of the three is given, a malformed one the refusal): the one reading, so chat cost equals a worker's cost. A price given
 while another is not reads as `0` for the absent one, as the worker's reading does. -/
@@ -630,8 +633,8 @@ def pricesOf (get : String → Option String) : Except String (Option Spend.Pric
 def priceVars : List String := ["LUNG_PRICE_IN", "LUNG_PRICE_CACHED", "LUNG_PRICE_OUT"]
 
 /-- **What `chat-events` does, as a function of typed data**: the operator's three price variables (as the environment gave them), the count seen and the journal's records; the lines to print, or the refusal of a malformed price (then nothing is printed). -/
-def run (get : String → Option String) (n : Nat) (rs : List Entry) : Except String (List String) :=
-  (pricesOf get).map fun prices => lines prices n rs
+def run (get : String → Option String) (n : Nat) (rs : List Entry) (reasoningTexts : List (String × String) := []) : Except String (List String) :=
+  (pricesOf get).map fun prices => lines prices n rs reasoningTexts
 
 /-- **A malformed price prints nothing**: the refusal is the spend reader's, and no line is produced. -/
 theorem run_refuses (get : String → Option String) (n : Nat) (rs : List Entry) (e : String) (h : pricesOf get = .error e) :
@@ -645,8 +648,8 @@ theorem run_unpriced (get : String → Option String) (n : Nat) (rs : List Entry
   simp [run, pricesOf, LungSpec.SpendRun.settingsOf.pricesOf, h1, h2, h3, Except.map]
 
 /-- **What `chat-events` prints, as the command's output**: the lines on standard output and exit 0; a malformed price is one line on standard error, exit 1, and NOTHING on standard output (`run`). -/
-def output (env : List (String × Option String)) (n : Nat) (rs : List Entry) : LungSpec.CliPlan.Output :=
-  match run (fun k => (env.lookup k).bind id) n rs with
+def output (env : List (String × Option String)) (n : Nat) (rs : List Entry) (reasoningTexts : List (String × String) := []) : LungSpec.CliPlan.Output :=
+  match run (fun k => (env.lookup k).bind id) n rs reasoningTexts with
   | .ok ls => { out := ls }
   | .error e => { err := [s!"chat-events: {e}"], exit := 1 }
 

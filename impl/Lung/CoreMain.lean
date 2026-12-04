@@ -299,7 +299,20 @@ def chatEventsJournal (path : String) (after : Nat) (requireSig : Bool := true) 
   unless ← System.FilePath.pathExists path do throw (IO.userError s!"chat-events: no journal at {path}")
   -- the route's prices, the operator's: read here as typed data and priced by the spec (`ChatTrace.output`: a malformed one is a refusal, exit 1, nothing on standard output)
   let env ← LungSpec.ChatTrace.priceVars.mapM fun k => do pure (k, ← IO.getEnv k)
-  readJournal path (LungSpec.ChatTrace.output env after) requireSig
+  -- hydrate redacted out-of-line reasoning files from `<journal>.reasoning/<sha256>` (decision 0021) when present
+  let rdir : System.FilePath := path ++ ".reasoning"
+  let rtexts ← if !(← rdir.pathExists) then pure [] else do
+    let entries ← try rdir.readDir catch _ => pure #[]
+    let mut out : List (String × String) := []
+    for e in entries do
+      match ← readWhole e.path.toString with
+      | some txt =>
+        let trimmed := if txt.endsWith "
+" then (txt.dropEnd 1).toString else txt
+        out := (e.fileName, trimmed) :: out
+      | none => pure ()
+    pure out
+  readJournal path (fun rs => LungSpec.ChatTrace.output env after rs rtexts) requireSig
 
 /-- `watch`: a read-only view of a journal (no lock, never written), by instance id or path. -/
 def watch (arg : String) (from_ : Nat) (requireSig : Bool := true) : IO UInt32 := do
