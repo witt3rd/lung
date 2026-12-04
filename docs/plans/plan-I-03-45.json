@@ -1,0 +1,75 @@
+{
+  "initiative_id": "64e3d2f6-51b9-4263-880b-0726c9aa12e9",
+  "initiative_slug": "I-03",
+  "assessment": {
+    "current_state": "Offline ClosureGate measurements across all 12 scoreboard binaries on main (5b195a0) show: (1) lung-agent: 46192 unspecified (down -19296 from 65488 banked floor; 2 deciding defs / 2035 deciding: Lung.Py.readProcSnap 1478 in Lung.Python and Lung.Instances.progressVerdict 557 in Lung.Instances \u2014 both unheld); (2) lung-steward: 8630 unspecified (down -4009 from 12639 banked floor; 2 deciding defs / 491 in Lung.Steward held by I-07); (3) lung-work: 25399 unspecified (1 deciding def / 1046 in Lung.WorkMain held by I-13); (4) lung-onboard: 14378 unspecified (down -17213 from 31591 banked floor; 6 deciding defs / 2145 in Lung.CloudProbe/Lung.OnboardMain held by I-15, which also plans i15-bank-lung-onboard-floor); (5) lung-orchestrate (4539, 0 deciding, 96.76%), lung-dispatch (11617, 0 deciding, 90.37%), lung-queue (14192, 0 deciding, 93.56%), lung-serve (24147, 0 deciding, 89.02%), lung-protected (264, 0 deciding, 97.87%), lung-judge-report (657, 0 deciding, 98.45%), lung-telemetry (1663, 0 deciding, 97.84%), and skeleton (2365, 0 deciding, 56.58%) are at 0 deciding; (6) in clean unheld modules, Lung.Python (7340 handler mass, 1478 deciding in readProcSnap) and Lung.Instances (3281 handler mass, 557 deciding in progressVerdict) are the sole remaining deciding defs in lung-agent, alongside Lung.Inbox (470 handler) + Lung.InboxPort (447 handler) in lung-agent, Lung.HostProfileDb (749 UNVERIFIED in lung-work and lung-serve), and Lung.ProviderConfig (767 UNVERIFIED in lung-work).",
+    "rationale": "Per AGENTS.md (spec-first, proofs over tests, generic/open-source) and decision 0064 (absolute unspecified-mass floor), wave 45 eliminates both remaining deciding definitions in lung-agent (2035 deciding mass across Lung.Python and Lung.Instances), banks the resulting 0-deciding lung-agent floor (-19296+ nodes), and moves monadic orchestration out of three clean, unheld modules into LungSpec with theorems and non-vacuity witnesses, avoiding every file held by active waves (I-04, I-06, I-07, I-08, I-09, I-11, I-12, I-13, I-14, I-15, I-20, I-21) \u2014 specifically avoiding CoreMain.lean, Env.lean, Limits.lean, Sim.lean, RolesRead.lean, RoleGuard.lean, Policy.lean, RunLimits.lean, GateProgress.lean, Steward.lean, StewardRun.lean, WorkMain.lean, DispatchTick.lean, WorkLaunchCheck.lean, PoolQueue.lean, ServeMain.lean, JudgeReportMain.lean, CloudProbe.lean, StatePortDb.lean, ReleaseManifestCheck.lean, SchemaCompat.lean, IdentityDb.lean, IncidentDb.lean, ImpactDb.lean, lakefile.lean, and .land/areas.json: (1) i03-python-read-proc-snap-to-spec: move Lung.Py.collectProcTree and readProcSnap orchestration into spec/LungSpec/PyStrike.lean with theorems and non-vacuity witnesses, eliminating 1478 deciding mass in Lung.Python; (2) i03-instances-progress-verdict-to-spec: move Lung.Instances.progressVerdict orchestration into spec/LungSpec/InstancesRead.lean with theorems and non-vacuity witnesses, eliminating the last 557 deciding mass in Lung.Instances; (3) i03-bank-lung-agent-floor (deps: [i03-python-read-proc-snap-to-spec, i03-instances-progress-verdict-to-spec]): bank the improved 0-deciding lung-agent unspecified-mass floor (65488 -> <=46192) in scripts/scoreboard/lung-agent.txt; (4) i03-host-profile-db-to-spec: move Lung.HostProfileDb upsertHosts/writeImportJson/resolveHostId/loadRuntimeProfileFromDb orchestration into spec/LungSpec/HostProfileDb.lean with theorems and non-vacuity witnesses, shrinking Lung.HostProfileDb (749 UNVERIFIED mass in lung-work and lung-serve); (5) i03-provider-config-to-spec: move Lung.ProviderConfig readFromDb/readProjectProfile/writeImportJson orchestration into spec/LungSpec/ProviderConfig.lean with theorems and non-vacuity witnesses, shrinking Lung.ProviderConfig (767 UNVERIFIED mass in lung-work); and (6) i03-inbox-port-to-spec: move Lung.Inbox (send/drain/count) and Lung.InboxPort (memBackend/dirBackend) orchestration into spec/LungSpec/InboxFiles.lean with theorems and non-vacuity witnesses, shrinking Lung.Inbox (470) + Lung.InboxPort (447) in lung-agent.",
+    "priorities": "P0: (1) i03-python-read-proc-snap-to-spec (eliminate 1478 deciding mass in Lung.Python); (2) i03-instances-progress-verdict-to-spec (eliminate 557 deciding mass in Lung.Instances, bringing lung-agent to 0 deciding); (3) i03-bank-lung-agent-floor (bank 65488 -> <=46192 in scripts/scoreboard/lung-agent.txt, serialized on items 1 and 2). P1: (4) i03-host-profile-db-to-spec (shrink Lung.HostProfileDb 749 UNVERIFIED mass in lung-work/lung-serve); (5) i03-provider-config-to-spec (shrink Lung.ProviderConfig 767 UNVERIFIED mass in lung-work); (6) i03-inbox-port-to-spec (shrink Lung.Inbox 470 + Lung.InboxPort 447 handler mass in lung-agent).",
+    "risks": "Worker sandboxes are offline and cannot connect to Postgres, so all 6 items are strictly offline-verifiable via `lake env lean --run scripts/ClosureGate.lean --module ... --entry ... --handlers --top`, `lake build`, `lung-check`, `scripts/scoreboard.sh --selftest`, and `scripts/tier1.sh`. Remaining deciding defs in Steward.lean (I-07), WorkMain.lean (I-13), and CloudProbe.lean/OnboardMain.lean (I-15) are intentionally deferred while those initiatives hold them. Floor re-banking for lung-steward, lung-work, and lung-onboard is also deferred until their deciding counts return to 0 (I-15 already schedules i15-bank-lung-onboard-floor). None of the 6 items touch any file held by active waves (I-04..I-21)."
+  },
+  "items": [
+    {
+      "slug": "i03-python-read-proc-snap-to-spec",
+      "title": "Scores (I-03): move Lung.Py collectProcTree and readProcSnap orchestration into LungSpec.PyStrike with theorems (eliminate 1478 deciding mass in lung-agent)",
+      "files": [
+        "spec/LungSpec/PyStrike.lean",
+        "impl/Lung/Python.lean"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i03-instances-progress-verdict-to-spec",
+      "title": "Scores (I-03): move Lung.Instances.progressVerdict orchestration into LungSpec.InstancesRead with theorems (eliminate 557 deciding mass in lung-agent)",
+      "files": [
+        "spec/LungSpec/InstancesRead.lean",
+        "impl/Lung/Instances.lean"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i03-bank-lung-agent-floor",
+      "title": "Scores (I-03): bank improved 0-deciding lung-agent unspecified-mass floor (65488 -> <=46192) in scripts/scoreboard/lung-agent.txt",
+      "files": [
+        "scripts/scoreboard/lung-agent.txt"
+      ],
+      "deps": [
+        "i03-python-read-proc-snap-to-spec",
+        "i03-instances-progress-verdict-to-spec"
+      ],
+      "priority": 0
+    },
+    {
+      "slug": "i03-host-profile-db-to-spec",
+      "title": "Scores (I-03): move Lung.HostProfileDb upsertHosts/writeImportJson/resolveHostId/loadRuntimeProfileFromDb orchestration into LungSpec.HostProfileDb with theorems (shrink 749 UNVERIFIED mass)",
+      "files": [
+        "spec/LungSpec/HostProfileDb.lean",
+        "impl/Lung/HostProfileDb.lean"
+      ],
+      "deps": [],
+      "priority": 1
+    },
+    {
+      "slug": "i03-provider-config-to-spec",
+      "title": "Scores (I-03): move Lung.ProviderConfig readFromDb/readProjectProfile/writeImportJson orchestration into LungSpec.ProviderConfig with theorems (shrink 767 UNVERIFIED mass)",
+      "files": [
+        "spec/LungSpec/ProviderConfig.lean",
+        "impl/Lung/ProviderConfig.lean"
+      ],
+      "deps": [],
+      "priority": 1
+    },
+    {
+      "slug": "i03-inbox-port-to-spec",
+      "title": "Scores (I-03): move Lung.Inbox and Lung.InboxPort orchestration into LungSpec.InboxFiles with theorems (shrink 917 handler mass in lung-agent)",
+      "files": [
+        "spec/LungSpec/InboxFiles.lean",
+        "impl/Lung/Inbox.lean",
+        "impl/Lung/InboxPort.lean"
+      ],
+      "deps": [],
+      "priority": 1
+    }
+  ]
+}
