@@ -157,7 +157,7 @@ theorem strip_sound (names : List String) :
     ∀ n, n ∈ strip names ↔ n ∈ names ∧ matchesPattern n = true := by
   intro n; unfold strip; rw [SortCore.sortBy_mem, List.mem_filter]
 
-example : strip ["MOCK_B", "HOME", "LUNG_SESSION", "LUNG_A", "LUNGX", "lung_a"] = ["LUNG_A", "LUNG_SESSION", "MOCK_B"] := by
+example : strip ["MOCK_B", "HOME", "LUNG_FUSE_USD", "LUNG_A", "LUNGX", "lung_a"] = ["LUNG_A", "LUNG_FUSE_USD", "MOCK_B"] := by
   simp [strip, SortCore.sortBy, List.mergeSort, byteLe, matchesPattern, hasPrefix]
 
 example : (strip ["LUNG_B", "LUNG_A"]).Pairwise (fun a b => byteLe a b = true) := strip_sorted _

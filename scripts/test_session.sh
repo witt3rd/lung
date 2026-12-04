@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
-# Offline test (mock model, the real jail, no network, no paid call) of the SESSION DRIVER (decision 0030, `LungSpec.SessionRound`): under LUNG_SESSION=1 a task is
+# Offline test (mock model, the real jail, no network, no paid call) of the SESSION DRIVER (decision 0030, `LungSpec.SessionRound`): under `--session` a task is
 # one session of the agent's context, hibernated and resumed. `finish` records a ROUND END (a record of `Session.roundKind`, the same payload an outcome has) and ends
 # THIS PROCESS's round; the RUN END is the harness's (`lung-agent close JOURNAL OUTCOME-JSON`, which appends `Outcome.record` to a journal at a round end);
 # `lung-agent --continue JOURNAL --message TEXT` wakes the session by replaying its journal and appends the message as ONE follow-up event on the SAME history (the
 # first request's messages are a byte-identical PREFIX of the second's: what the mock provider was shown is compared). A journal at a run end is refused, and calls no
-# model. Off (no LUNG_SESSION), `finish` ends the run exactly as before (scripts/test_outcome.sh pins that side).
+# model. Without `--session`, `finish` ends the run directly (scripts/test_outcome.sh pins that side).
 export LC_ALL=C
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -204,14 +204,14 @@ rc=0; env LUNG_HOME="$T/home" LUNG_BASE_URL="http://127.0.0.1:$port/v1" LUNG_MOD
 rc=0; env LUNG_HOME="$T/home" LUNG_BASE_URL="http://127.0.0.1:$port/v1" LUNG_MODEL=mock LUNG_API_KEY=x LUNG_WORKDIR="$T/work-E" LUNG_PY_STATE="$T/state-E" \
   LUNG_JOURNAL="$T/j-nope" timeout 60 .lake/build/bin/lung-agent --session --continue "$T/j-nope" --message "go on" > "$T/out" 2>&1 || rc=$?
 [ "$rc" = 1 ] && grep -q "holds no round yet" "$T/out" && [ "$(calls E)" = 0 ] && ran_case || { cat "$T/out" >&2; fail "E2: --continue of a journal that never ran was not refused"; }
-# F: OFF (no LUNG_SESSION): `finish` ends the RUN exactly as before: one outcome record, no round end, no `[session]` line (scripts/test_outcome.sh pins the rest)
+# F: Direct CLI (no `--session`): `finish` ends the RUN directly: one outcome record, no round end, no `[session]` line (scripts/test_outcome.sh pins the rest)
 rm -rf "$T/work-F"; mkdir -p "$T/work-F"; stopmock; MOCK_LOG="$T/mock-F.log" mock_serve "{\"replies\":[$(reply "$(fin '{"outcome":"done"}')"),\"never\"]}"
 rc=0; env LUNG_HOME="$T/home" LUNG_BASE_URL="http://127.0.0.1:$port/v1" LUNG_MODEL=mock LUNG_API_KEY=x LUNG_CALLS_PER_HOUR=1000 \
   LUNG_JOURNAL="$T/j-F" LUNG_WORKDIR="$T/work-F" LUNG_PY_STATE="$T/state-F" timeout 90 .lake/build/bin/lung-agent "Fix it." > "$T/out" 2>&1 || rc=$?
 [ "$rc" = 0 ] && [ "$(runs F)" = 1 ] && [ "$(rounds F)" = 0 ] && ! grep -q "\[session\]" "$T/out" && ran_case || fail "F: with the switch off, finish no longer ended the run as it did"
 rc=0; env LUNG_HOME="$T/home" .lake/build/bin/lung-agent close "$T/j-F" '{"outcome":"done"}' > "$T/out" 2>&1 || rc=$?
 [ "$rc" = 1 ] && grep -q "already ended" "$T/out" && ran_case || fail "F: close accepted a journal that already has the run's end"
-# G: LUNG_REPLY_ENDS_ROUND=1 (`LungSpec.SessionRound.replyEnds`, only with LUNG_SESSION=1): a PLAIN reply (no tool call, no `finish`) ends the round as `finish done` does, with no reminder, so a conversation
+# G: LUNG_REPLY_ENDS_ROUND=1 (`LungSpec.SessionRound.replyEnds`, only with `--session`): a PLAIN reply (no tool call, no `finish`) ends the round as `finish done` does, with no reminder, so a conversation
 # survives a forgotten `finish`. The journal is at a round end (`--continue` accepts it) and a second message gets a second round end. Off, the same mock reply still takes the old path (one reminder, then `blocked(noFinish)`).
 G_env() { env LUNG_HOME="$T/home" LUNG_BASE_URL="http://127.0.0.1:$port/v1" LUNG_MODEL=mock LUNG_API_KEY=x LUNG_CALLS_PER_HOUR=1000 \
   LUNG_JOURNAL="$T/j-$1" LUNG_WORKDIR="$T/work-$1" LUNG_PY_STATE="$T/state-$1" "${@:2}"; }
@@ -234,4 +234,4 @@ env LUNG_HOME="$T/home" .lake/build/bin/lung-agent round-end "$T/j-H" 2>/dev/nul
 # the test can fail: the switch-on expectation (a done round end, no reminder) is false of the off run
 ! chk '{"evidence":[],"outcome":"done"}' "$(env LUNG_HOME="$T/home" .lake/build/bin/lung-agent round-end "$T/j-H" 2>/dev/null)" && ran_case || fail "G-off: a planted wrong expectation (done) was not reported"
 ran_done test_session
-echo "session driver (LUNG_SESSION=1): finish records a round end and ends the process's round; --continue wakes the journal and continues the SAME history (the earlier messages a byte prefix); close appends the run end and outcome JOURNAL reads it, while round-end JOURNAL reads the LAST round end's payload; a closed journal and one with a call in flight are refused with no model call; off, finish ends the run as before: ok"
+echo "session driver (--session): finish records a round end and ends the process's round; --continue wakes the journal and continues the SAME history (the earlier messages a byte prefix); close appends the run end and outcome JOURNAL reads it, while round-end JOURNAL reads the LAST round end's payload; a closed journal and one with a call in flight are refused with no model call; direct CLI without --session ends the run directly: ok"
