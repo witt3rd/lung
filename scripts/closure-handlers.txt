@@ -20,7 +20,7 @@ Lung.Copilot credentials lung-check(scripts/tier1.sh)
 Lung.Store store lung-check(scripts/tier1.sh)
 Lung.ModelCall callLlm-handler scripts/test_overflow.sh+scripts/test_stream.sh+scripts/test_models.sh+scripts/test_core.sh needs=overflow,cut the reply off,drift,python
 Lung.Env interpreter-env scripts/test_core.sh
-Lung.Interp interpreter scripts/test_core_recover.sh+scripts/test_core_steer.sh+scripts/test_core_gate.sh+scripts/test_core.sh needs=LUNG_CRASH_AFTER,steer1,refused,tool_calls
+Lung.Interp interpreter scripts/test_core_recover.sh+scripts/test_core_steer.sh+scripts/test_core_gate.sh+scripts/test_core.sh needs=--test-crash-after,steer1,refused,tool_calls
 Lung.Roles roles scripts/test_instructions.sh needs=AGENTS.md
 Lung.CoreMain cli scripts/test_cli.sh+scripts/test_models.sh+scripts/test_limits.sh+scripts/test_journal_sig.sh+scripts/test_core_recover.sh needs=auth,models,limits,verify-journal,--recover
 Lung.Instances instance-index lung-check(scripts/tier1.sh)+scripts/test_host.sh+scripts/test_heartbeat.sh needs=SIGKILL,SIGSTOP,retire,unknown

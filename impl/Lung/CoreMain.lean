@@ -79,7 +79,7 @@ def retainWith (w : Option LungSpec.MemoryWiring.Wiring) (ctx : Option (String �
   LungSpec.MemoryRetain.retainEnd (Lung.Memory.connect Lung.Memory.http) store append hook IO.eprintln w id ctx es
 
 /-- **The retain at the end of a run**: the journal is read as it is NOW (read-only, as `chat-events` does a live one) for the outcome and any intent, the texts are stored and the records appended through the run's own environment, and the test hook's simulated death fires after an intent
-(the same `LUNG_CRASH_AFTER` count as an event). With the switch off, or no write bank, nothing is read, stored, journaled or sent (`owesRetain_off`, `retainDue_off`): the guard is the spec's value. **A failure never blocks or fails the run**: it runs after the run's end, under `unfailing`. -/
+(the same `--test-crash-after` count as an event). With the switch off, or no write bank, nothing is read, stored, journaled or sent (`owesRetain_off`, `retainDue_off`): the guard is the spec's value. **A failure never blocks or fails the run**: it runs after the run's end, under `unfailing`. -/
 def retainFront (env : Lung.Interp.Env) (w : Option LungSpec.MemoryWiring.Wiring) (jpath : String) (ctx : Option (String × String)) (requireSig : Bool := true) : IO Unit :=
   Lung.Interp.onlyIf (LungSpec.MemoryRetain.owesRetain w) (unfailing do
     let (_, es) ← Lung.Jnl.Journal.open (Lung.Jnl.fileLog jpath) (some jpath) (writer := false) (requireSig := requireSig)
@@ -133,7 +133,7 @@ def recover (path : String) (requireSig : Bool := true) (sessionFlag : Bool := f
   emit (LungSpec.RecoverPlan.endSay (← report.get))
 
 /-- The run (the default command): one prompt, to the machine, to its report. -/
-def runPrompt (prompt : String) (requireSig : Bool := true) (sessionFlag : Bool := false) (noOrient : Bool := false) (noSkills : Bool := false) : IO UInt32 := do
+def runPrompt (prompt : String) (requireSig : Bool := true) (sessionFlag : Bool := false) (noOrient : Bool := false) (noSkills : Bool := false) (crashAfter : Option Nat := none) : IO UInt32 := do
   let mem ← match ← memoryWiring with
     | .ok w => pure w
     | .error line => return ← emit (LungSpec.CoreMainRead.refusalOut line)
@@ -152,8 +152,7 @@ def runPrompt (prompt : String) (requireSig : Bool := true) (sessionFlag : Bool 
   -- a fresh run starts with a clean namespace (`LungSpec.RoleSetup.staleNamespace`); `--recover` never clears it
   if let some sb := setup.sandbox then
     try IO.FS.removeFile (LungSpec.RoleSetup.staleNamespace sb.cfg.store.toString) catch _ => pure ()
-  let crashN ← crashAfter
-  let (env, p) ← buildEnv lim route base key setup #[] jr jpath [] crashN prompt vars.get mem (sessionFlag := sessionFlag)
+  let (env, p) ← buildEnv lim route base key setup #[] jr jpath [] crashAfter prompt vars.get mem (sessionFlag := sessionFlag)
   let _ ← Lung.Interp.put env setup.sysText           -- handle 0, the stable prefix
   let t0 : Turn := LungSpec.CoreMainRead.startTurn p
   let first ← Lung.Interp.put env prompt
@@ -335,10 +334,11 @@ def run (args : List String) : IO UInt32 := do
   let (sessionFlag, args) := LungSpec.Cli.stripSession args
   let (noOrient, args) := LungSpec.Cli.stripNoOrient args
   let (noSkills, args) := LungSpec.Cli.stripNoSkills args
+  let (crashAfter, args) := LungSpec.Cli.stripTestCrashAfter args
   let requireSig := !noSig
   let p := LungSpec.CliPlan.plan (LungSpec.CoreMainRead.ctxOf (← IO.getEnv LungSpec.Policy.profileVar) (← IO.getEnv "HOME")) (LungSpec.Cli.parse args)
   if let some path := p.recover then return ← recover path requireSig sessionFlag noOrient noSkills
-  if let some prompt := p.prompt then return ← runPrompt prompt requireSig sessionFlag noOrient noSkills
+  if let some prompt := p.prompt then return ← runPrompt prompt requireSig sessionFlag noOrient noSkills crashAfter
   let mut out := p.said
   if let some kinds := p.models then
     for k in kinds do IO.println (LungSpec.CliPlan.modelLine k (← Lung.Models.resolve k).describe)

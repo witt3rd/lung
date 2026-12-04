@@ -17,14 +17,13 @@ import LungSpec.MemoryWiring
 * `workdirOf`: the verifier's working directory (`LUNG_WORKDIR`, default `.`);
 * `initialReminders`: the no-finish reminder state a run starts in (none given);
 * `cachedPercent`: the share of the prompt tokens served from the cache, whole percent, 0 when there was no prompt;
-* `crashAfterOf`: the simulated-crash threshold (`LUNG_CRASH_AFTER`), `none` when unset or not a natural number;
 * `queueRecords`, `ofKind`: the queue journal's `.record` projection and kind filter;
 * `PyConfigPrep`, `pyConfigOf`: the Python sandbox configuration prepared from `RoleSetup.SoloSetup`, discovered skills, seen `AGENTS.md` files, timeout, and `LUNG_OAUTH_DIR`;
 * `kitSysText`, `withInstructions`: the role's system prompt assembly (preamble, outcome/reviewer notes, orientation, and optional `LUNG_INSTRUCTIONS` text);
 * `BuildEnvPlan`, `buildEnvPlan`, `buildEnvM`: the environment-building orchestration (session/outcomes switches, memory-port and `db_query`-port selection, `base0` and `toolPorts` assembly, `toolDecls`, `toolCount`, and `endSlot`) over typed effect callbacks.
 
 Proved, each beside a non-vacuity witness: `soloKit_iff`, `sessionOn_reviewer`, `sessionOn_iff`, `outcomesOf_reviewer`, `outcomesOf_solo`, `outcomesOf_off`, `workdirOf_unset`,
-`workdirOf_set`, `initialReminders_none`, `cachedPercent_zero_prompt`, `cachedPercent_le`, `crashAfterOf_none`, `crashAfterOf_set`, `crashAfterOf_invalid`,
+`workdirOf_set`, `initialReminders_none`, `cachedPercent_zero_prompt`, `cachedPercent_le`,
 `queueRecords_empty`, `queueRecords_mem_iff`, `queueRecords_size_le`, `ofKind_empty`, `ofKind_mem_iff`, `ofKind_size_le`, `ofKind_queueRecords_mem_iff`,
 `pyConfigOf_skills_safe`, `pyConfigOf_oauthDir_unset`, `pyConfigOf_oauthDir_set`, `pyConfigOf_agentsSeen_empty`, `pyConfigOf_workReadOnly`, `pyConfigOf_network`, `pyConfigOf_timeoutMs`,
 `kitSysText_solo`, `kitSysText_reviewer`, `withInstructions_none`, `withInstructions_some`,
@@ -100,25 +99,6 @@ theorem cachedPercent_le (prompt cached : Nat) (h : cached ≤ prompt) : cachedP
   · omega
 
 example : cachedPercent 200 50 = 25 := by decide
-
-/-- The simulated-crash threshold from `LUNG_CRASH_AFTER`: a natural number when set and decimal, else `none`. -/
-def crashAfterOf (v : Option String) : Option Nat := v.bind String.toNat?
-
-theorem crashAfterOf_none : crashAfterOf none = none := rfl
-
-theorem crashAfterOf_set (s : String) (n : Nat) (h : s.toNat? = some n) :
-    crashAfterOf (some s) = some n := h
-
-theorem crashAfterOf_invalid (s : String) (h : s.toNat? = none) :
-    crashAfterOf (some s) = none := h
-
-example : crashAfterOf (some "3") = some 3 := crashAfterOf_set _ _ (Nat.toNat?_repr 3)
-example : crashAfterOf (some "x") = none := by
-  apply crashAfterOf_invalid
-  rw [← String.toNat?_toSlice, String.Slice.toNat?_eq_none_iff, Bool.eq_false_iff]
-  intro h
-  rw [String.Slice.isNat_iff] at h
-  simp at h
 
 /-- The queue journal's `.record` projection: keeps only `.record k j` entries as `(k, j)` pairs. -/
 def queueRecords (entries : Array Entry) : Array (String × String) :=

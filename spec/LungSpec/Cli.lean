@@ -239,6 +239,37 @@ theorem stripNoSkills_absent (args : List String) (h : "--no-skills" ∉ args) :
 example : stripNoSkills ["--no-skills", "go"] = (true, ["go"]) := rfl
 example : stripNoSkills ["go"] = (false, ["go"]) := rfl
 
+/-- Strip the `--test-crash-after N` fault-injection test hook from `args`, returning `(crashAfter, rest)`. -/
+def stripTestCrashAfter : List String → Option Nat × List String
+  | [] => (none, [])
+  | ["--test-crash-after"] => (none, [])
+  | "--test-crash-after" :: n :: rest => (n.toNat?, rest)
+  | x :: rest =>
+    let (k, rest') := stripTestCrashAfter rest
+    (k, x :: rest')
+
+theorem stripTestCrashAfter_absent (args : List String) (h : "--test-crash-after" ∉ args) :
+    stripTestCrashAfter args = (none, args) := by
+  induction args with
+  | nil => rfl
+  | cons x rest ih =>
+    have hx : x ≠ "--test-crash-after" := fun he => h (he ▸ List.mem_cons_self ..)
+    have hr : "--test-crash-after" ∉ rest := fun hm => h (List.mem_cons_of_mem x hm)
+    cases rest with
+    | nil => simp [stripTestCrashAfter, hx]
+    | cons y ys => simp [stripTestCrashAfter, hx, ih hr]
+
+example : stripTestCrashAfter ["--test-crash-after", "2", "Compute."] = (some 2, ["Compute."]) := by
+  simp [stripTestCrashAfter]
+  exact Nat.toNat?_repr 2
+example : stripTestCrashAfter ["Compute."] = (none, ["Compute."]) := rfl
+example : stripTestCrashAfter ["--test-crash-after", "x", "Compute."] = (none, ["Compute."]) := by
+  simp [stripTestCrashAfter]
+  rw [Bool.eq_false_iff]
+  intro h
+  rw [← String.isNat_toSlice, String.Slice.isNat_iff] at h
+  simp at h
+
 /-- The whole grammar: total. No arguments is the default prompt; anything that is not a verb is the prompt. -/
 def parse : List String → Command
   | [] => .run defaultPrompt

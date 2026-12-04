@@ -114,8 +114,8 @@ run R6 "{\"replies\":[$(reply "$(py 'open("docs/r6.md","w").write("1")')"),$(rep
 stopmock; rm -rf "$T/work-R7"; mkdir -p "$T/work-R7/docs"
 MOCK_LOG="$T/mock-R7.log" mock_serve "{\"replies\":[$(reply "$(py 'open("docs/r7.md","w").write("1")')"),\"The work is complete and checked.\",\"never\"]}"
 rc=0; env LUNG_HOME="$T/home" LUNG_BASE_URL="http://127.0.0.1:$port/v1" LUNG_MODEL=mock LUNG_API_KEY=x LUNG_CALLS_PER_HOUR=1000 \
-  LUNG_JOURNAL="$T/j-R7" LUNG_WORKDIR="$T/work-R7" LUNG_PY_STATE="$T/state-R7" LUNG_JAIL_PROTECT=scripts LUNG_CRASH_AFTER=5 \
-  timeout 90 .lake/build/bin/lung-agent "Fix it." > "$T/out" 2>&1 || rc=$?
+  LUNG_JOURNAL="$T/j-R7" LUNG_WORKDIR="$T/work-R7" LUNG_PY_STATE="$T/state-R7" LUNG_JAIL_PROTECT=scripts \
+  timeout 90 .lake/build/bin/lung-agent --test-crash-after 5 "Fix it." > "$T/out" 2>&1 || rc=$?
 [ "$rc" = 9 ] && [ "$(grep -c '"kind":"reminder"' "$T/j-R7")" = 1 ] && grep -q "one reminder is given" "$T/out" && ran_case || fail "R7: the run did not die after giving its one reminder (exit $rc)"
 stopmock; MOCK_LOG="$T/mock-R7b.log" mock_serve "{\"replies\":[\"still the same words\",\"never\"]}"
 rc=0; env LUNG_HOME="$T/home" LUNG_BASE_URL="http://127.0.0.1:$port/v1" LUNG_MODEL=mock LUNG_API_KEY=x LUNG_WORKDIR="$T/work-R7" LUNG_PY_STATE="$T/state-R7" \

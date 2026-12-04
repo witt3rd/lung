@@ -44,7 +44,7 @@ stop
 # D: die right after the finishing reply is journaled (event 2), while the verifier would be asked; recovery must not ask again,
 #    must not call the model again, and ends the agent interrupted
 start '{"replies":["done"]}'
-env_ LUNG_JOURNAL="$T/je" LUNG_REQUIRE_PATTERN="VERDICT:" LUNG_CRASH_AFTER=2 timeout 60 .lake/build/bin/lung-agent "Task." > "$T/out" 2>&1 && fail "D: the simulated crash did not happen"
+env_ LUNG_JOURNAL="$T/je" LUNG_REQUIRE_PATTERN="VERDICT:" timeout 60 .lake/build/bin/lung-agent --test-crash-after 2 "Task." > "$T/out" 2>&1 && fail "D: the simulated crash did not happen"
 [ "$(calls)" = 1 ] && ran_case || fail "D: expected one model call before the crash"
 env_ LUNG_REQUIRE_PATTERN="VERDICT:" timeout 60 .lake/build/bin/lung-agent --recover "$T/je" > "$T/out2" 2>&1 && ran_case || fail "D: recovery failed"
 grep -q "settled as interrupted" "$T/out2" && ran_case || fail "D: the held finish was not settled"

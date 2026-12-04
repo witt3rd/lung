@@ -43,9 +43,9 @@ kill -9 $ag; wait $ag 2>/dev/null || true; ag=
 LUNG_DEAD_MS=$BIG noticed $A && ran_case || fail "A: a killed agent was not reported dead (even with a fresh beat: the lock is gone)"
 echo "heartbeat: SIGKILL noticed as dead with a fresh beat (lock released), never idle"
 
-# B. a simulated crash (LUNG_CRASH_AFTER) and a member with no beat file and one with an unreadable beat
+# B. a simulated crash (--test-crash-after) and a member with no beat file and one with an unreadable beat
 newhome B
-LUNG_CRASH_AFTER=2 timeout 60 $A "Compute." > "$T/out" 2>&1 && fail "B: the simulated crash did not happen"
+timeout 60 $A --test-crash-after 2 "Compute." > "$T/out" 2>&1 && fail "B: the simulated crash did not happen"
 noticed $A && ran_case || fail "B: a crashed agent was not reported dead (non-zero exit, no idle)"
 rm -f "$T/jB.beat"; noticed $A && ran_case || fail "B: a member with no beat file must be unknown (dead), not idle"
 grep -qE $'\tunknown\t' "$T/ls" && ran_case || fail "B: a member with no beat must be reported unknown"

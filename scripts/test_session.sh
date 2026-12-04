@@ -196,7 +196,7 @@ grep -q "no model call was made" "$T/out" && ran_case || fail "D: the refusal do
 # E: --continue on a journal with something in flight is refused (settling it is --recover's business)
 rm -rf "$T/work-E"; mkdir -p "$T/work-E"; stopmock; MOCK_LOG="$T/mock-E.log" mock_serve '{"replies":["never"]}'
 rc=0; env LUNG_HOME="$T/home" LUNG_BASE_URL="http://127.0.0.1:$port/v1" LUNG_MODEL=mock LUNG_API_KEY=x LUNG_CALLS_PER_HOUR=1000 LUNG_WORKDIR="$T/work-E" \
-  LUNG_PY_STATE="$T/state-E" LUNG_JOURNAL="$T/j-E" LUNG_CRASH_AFTER=1 timeout 60 .lake/build/bin/lung-agent --session "Compute." > "$T/out" 2>&1 || rc=$?
+  LUNG_PY_STATE="$T/state-E" LUNG_JOURNAL="$T/j-E" timeout 60 .lake/build/bin/lung-agent --session --test-crash-after 1 "Compute." > "$T/out" 2>&1 || rc=$?
 rc=0; env LUNG_HOME="$T/home" LUNG_BASE_URL="http://127.0.0.1:$port/v1" LUNG_MODEL=mock LUNG_API_KEY=x LUNG_WORKDIR="$T/work-E" LUNG_PY_STATE="$T/state-E" \
   LUNG_JOURNAL="$T/j-E" timeout 60 .lake/build/bin/lung-agent --session --continue "$T/j-E" --message "go on" > "$T/out" 2>&1 || rc=$?
 [ "$rc" = 1 ] && grep -q "has a call in flight" "$T/out" && [ "$(calls E)" = 0 ] && ran_case || { cat "$T/out" >&2; fail "E: --continue of a journal with a call in flight was not refused"; }

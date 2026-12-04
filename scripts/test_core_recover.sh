@@ -14,7 +14,7 @@ calls() { if [ -f "$T/mock.log" ]; then wc -l < "$T/mock.log"; else echo 0; fi; 
 
 # A: die after the first event (the prompt) is journaled, before the model call is made
 rm -f "$T/mock.log"
-env_ LUNG_JOURNAL="$T/ja" LUNG_CRASH_AFTER=1 timeout 60 .lake/build/bin/lung-agent "Compute." > "$T/out1" 2>&1 && fail "A: the simulated crash did not happen"
+env_ LUNG_JOURNAL="$T/ja" timeout 60 .lake/build/bin/lung-agent --test-crash-after 1 "Compute." > "$T/out1" 2>&1 && fail "A: the simulated crash did not happen"
 [ "$(calls)" = 0 ] && ran_case || fail "A: a model call was made before the crash"
 env_ timeout 60 .lake/build/bin/lung-agent --recover "$T/ja" > "$T/out2" 2>&1 && ran_case || fail "A: recovery failed"
 grep -q "settled as interrupted; none is run again" "$T/out2" && ran_case || fail "A: the in-flight call was not settled"
@@ -23,7 +23,7 @@ grep -q "interrupted" "$T/out2" && ran_case || fail "A: the agent did not report
 
 # B: die after the model's reply (with a tool call) is journaled, before the tool runs
 rm -f "$T/mock.log"
-env_ LUNG_JOURNAL="$T/jb" LUNG_CRASH_AFTER=2 timeout 60 .lake/build/bin/lung-agent "Compute." > "$T/out1" 2>&1 && fail "B: the simulated crash did not happen"
+env_ LUNG_JOURNAL="$T/jb" timeout 60 .lake/build/bin/lung-agent --test-crash-after 2 "Compute." > "$T/out1" 2>&1 && fail "B: the simulated crash did not happen"
 grep -q "python call" "$T/out1" && fail "B: the tool ran before the crash"
 [ "$(calls)" = 1 ] && ran_case || fail "B: expected exactly one model call before the crash"
 env_ timeout 60 .lake/build/bin/lung-agent --recover "$T/jb" > "$T/out2" 2>&1 && ran_case || fail "B: recovery failed"
@@ -77,7 +77,7 @@ PY
 }
 
 # E: die after the delivery that follows the recall's record (the recall is journaled, the model is not yet called); recovery never asks the provider again
-memenv LUNG_JOURNAL="$T/je" LUNG_CRASH_AFTER=2 timeout 60 .lake/build/bin/lung-agent "Compute." > "$T/out1" 2>&1 && fail "E: the simulated crash did not happen"
+memenv LUNG_JOURNAL="$T/je" timeout 60 .lake/build/bin/lung-agent --test-crash-after 2 "Compute." > "$T/out1" 2>&1 && fail "E: the simulated crash did not happen"
 [ "$(count '^memory ')" = 1 ] && ran_case || fail "E: expected exactly one provider call before the crash"
 [ "$(count ' ok')" = 0 ] && ran_case || fail "E: a model call was made before the crash"
 grep -q "\[memory\] recalled 1 record" "$T/out1" && ran_case || fail "E: the recall was not said"
@@ -151,7 +151,7 @@ wenv run-j "$(wprofile "$port")" timeout 60 .lake/build/bin/lung-agent --recover
 # K: a crash BETWEEN the intents and the first post (the hook counts each intent as a recorded event): the recovery resends each pending key once, a second recovery sends nothing; the provider holds each note once
 n=$(grep -c '"k":"ev"' "$T/jj")
 newmock ''
-wenv run-k "$(wprofile "$port")" LUNG_JOURNAL="$T/jk" LUNG_CRASH_AFTER=$((n + 3)) timeout 60 .lake/build/bin/lung-agent "Compute." > "$T/out1" 2>&1 && fail "K: the simulated crash did not happen"
+wenv run-k "$(wprofile "$port")" LUNG_JOURNAL="$T/jk" timeout 60 .lake/build/bin/lung-agent --test-crash-after $((n + 3)) "Compute." > "$T/out1" 2>&1 && fail "K: the simulated crash did not happen"
 [ "$(recs "$T/jk" memory.retain)" = 3 ] && [ "$(recs "$T/jk" memory.retained)" = 0 ] && [ "$(count '^memory retain')" = 0 ] && ran_case || fail "K: the crash must leave three intents and no post: $(grep -c . "$T/mock.log")"
 m0=$(count ' ok'); cp "$T/jk" "$T/jk2"; for f in "$T"/jk.*; do [ -e "$f" ] && cp "$f" "$T/jk2.${f#"$T"/jk.}"; done
 wenv run-k "$(wprofile "$port")" timeout 60 .lake/build/bin/lung-agent --recover "$T/jk" > "$T/out2" 2>&1 || true; grep -q "already ended" "$T/out2" && ran_case || fail "K: the recovery did not run"
@@ -258,7 +258,7 @@ grep -q "^\[memory\] memory_search failed: transport$" "$T/out1" && [ "$(recs "$
 # U: a crash AFTER the note's intent and BEFORE its post (the hook counts the intent as a recorded event): nothing was posted; `--recover` resends the note once by its key, a second recovery sends nothing, and a duplicate replay of the same crashed journal writes nothing twice
 nb=$(awk '/"kind":"memory.note"/{exit} /"k":"ev"/{c++} END{print c+0}' "$T/jr")
 toolmock ''
-wenv run-u "$(wprofile "$port")" LUNG_JOURNAL="$T/ju" LUNG_CRASH_AFTER=$((nb + 1)) timeout 60 .lake/build/bin/lung-agent "Compute." > "$T/out1" 2>&1 && fail "U: the simulated crash did not happen"
+wenv run-u "$(wprofile "$port")" LUNG_JOURNAL="$T/ju" timeout 60 .lake/build/bin/lung-agent --test-crash-after $((nb + 1)) "Compute." > "$T/out1" 2>&1 && fail "U: the simulated crash did not happen"
 [ "$(recs "$T/ju" memory.note)" = 1 ] && [ "$(recs "$T/ju" memory.retained)" = 0 ] && [ "$(count '^memory retain')" = 0 ] && ran_case || fail "U: the crash must leave the intent and no post: $(grep -c '^memory retain' "$T/mock.log")"
 cp "$T/ju" "$T/ju2"; for f in "$T"/ju.*; do [ -e "$f" ] && cp "$f" "$T/ju2.${f#"$T"/ju.}"; done
 wenv run-u "$(wprofile "$port")" timeout 60 .lake/build/bin/lung-agent --recover "$T/ju" > "$T/out2" 2>&1 || true

@@ -27,7 +27,7 @@ grep -q "report from agent: \[done\]" "$T/out" && ran_case || fail "A: no final 
 # B: die right after the steer event is journaled (before it is acknowledged); recovery must not deliver it again
 rm -rf "$T/inbox" "$T/mock.log" "$T/arrive"
 (mock_wait_arrivals "$T/arrive" 1; drop steer2 "a second steer") &
-env_ LUNG_JOURNAL="$T/jb" LUNG_CRASH_AFTER=2 timeout 60 .lake/build/bin/lung-agent "Compute." > "$T/out" 2>&1 && fail "B: the simulated crash did not happen"
+env_ LUNG_JOURNAL="$T/jb" timeout 60 .lake/build/bin/lung-agent --test-crash-after 2 "Compute." > "$T/out" 2>&1 && fail "B: the simulated crash did not happen"
 [ -f "$T/inbox/steer2.msg" ] && ran_case || fail "B: the item should still be in the inbox (the crash came before the acknowledgement)"
 [ "$(grep -c '"src":"steer2"' "$T/jb")" = 1 ] && ran_case || fail "B: the steer event was not journaled with its id"
 env_ timeout 60 .lake/build/bin/lung-agent --recover "$T/jb" > "$T/out2" 2>&1 && ran_case || fail "B: recovery failed"
