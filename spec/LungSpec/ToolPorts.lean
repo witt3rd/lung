@@ -1,5 +1,8 @@
 import LeanJson.Compat
 import LungSpec.JsonRead
+import LungSpec.Outcome
+import LungSpec.PyStrike
+import LungSpec.ReviewTool
 /-! # The tool ports' words: what a port's arguments say, what `recall` answers and what a verb port logs, as functions (glue F2b)
 
 A tool is a port (decision 0007 section 11): a name, the schema the model sees, a cheap check that the arguments fit, and a runner. `Lung.Ports` built the three ports and decided, in I/O code, what each
@@ -171,5 +174,182 @@ theorem dbQueryValid_of (j : Json) (s : String) (h : j.getObjVal? "sql" = .ok (J
 
 theorem dbQueryEnabled_off : dbQueryEnabled none = false ∧ dbQueryEnabled (some "0") = false := by decide
 theorem dbQueryEnabled_on : dbQueryEnabled (some "1") = true := by decide
+
+/-! ### Generic tool-port orchestration (`ToolPortM`, `pythonPortM`, `finishPortM`, `reportPortM`, `recallPortM`, `dbQueryPortM`) -/
+
+/-- A tool port parameterized over its effect monad `m`: name, schema, validity check, and runner. -/
+structure ToolPortM (m : Type → Type) where
+  name   : String
+  schema : Json
+  valid  : Json → Bool
+  run    : String → m (Bool × String)
+
+instance {m : Type → Type} [Applicative m] : Inhabited (ToolPortM m) :=
+  ⟨{ name := "", schema := Json.null, valid := fun _ => false, run := fun _ => pure (false, "") }⟩
+
+/-- Process output from invoking `psql` at the `db_query` boundary. -/
+structure DbQueryOutput where
+  exitCode : UInt32
+  stdout   : String
+  stderr   : String
+  deriving DecidableEq, Repr
+
+/-- Pure `psql` binary selection from `LUNG_POOL_PSQL` env value (defaults to `"psql"`). -/
+def dbQueryPsqlBin (envVal : Option String) : String :=
+  let s := (envVal.getD "psql").trimAscii.toString
+  if s.isEmpty then "psql" else s
+
+/-- Pure `db_query` process-output rendering: exit 0 yields `(true, stdout or "(0 rows)")`, non-zero yields `(false, stderr or exit-code message)`. -/
+def dbQueryRenderOutput (out : DbQueryOutput) : Bool × String :=
+  if out.exitCode == 0 then
+    (true, if out.stdout.trimAscii.toString.isEmpty then "(0 rows)" else out.stdout)
+  else
+    let err := out.stderr.trimAscii.toString
+    (false, if err.isEmpty then s!"db_query failed (exit {out.exitCode})" else err)
+
+/-- Monadic orchestration of `pythonPort` over typed strike and stop-recording callbacks. -/
+def pythonPortM {m : Type → Type} [Monad m]
+    (pythonSchema : Json)
+    (strike : String → m PyStrike.Reply)
+    (roPaths : List String) (workdir : String)
+    (recordStop : VbmWork.Outcome → m Unit) : ToolPortM m where
+  name := "python"
+  schema := pythonSchema
+  valid := pyValid
+  run args := do
+    let r ← strike (pyCode args)
+    match PyStrike.Reply.writeStop roPaths workdir r with
+    | some o => recordStop o
+    | none => pure ()
+    pure (r.ok, r.render)
+
+/-- Monadic orchestration of `finishPort` over a typed call-id reader. -/
+def finishPortM {m : Type → Type} [Monad m]
+    (getCallIds : m (List String)) : ToolPortM m where
+  name := Outcome.finishName
+  schema := Outcome.schema
+  valid j := (Outcome.parse j).isSome
+  run args := do
+    let ids ← getCallIds
+    pure (Outcome.finishRun ids args)
+
+/-- Monadic orchestration of `reportPort` over `ReviewTool`. -/
+def reportPortM {m : Type → Type} [Applicative m] : ToolPortM m where
+  name := ReviewTool.reportName
+  schema := ReviewTool.schema
+  valid := fun _ => true
+  run args := pure (ReviewTool.reportRun args)
+
+/-- Monadic orchestration of `recallPort` over a typed store reader. -/
+def recallPortM {m : Type → Type} [Monad m]
+    (getStore : m (Array String)) : ToolPortM m where
+  name := "recall"
+  schema := recallSchema
+  valid := recallValid
+  run args := do
+    let store ← getStore
+    pure (readBack store (recallArgs args))
+
+/-- Monadic orchestration of `dbQueryPort` over env-lookup and `psql` runner callbacks. -/
+def dbQueryPortM {m : Type → Type} [Monad m]
+    (getPsqlEnv : m (Option String))
+    (runPsql : String → Array String → m DbQueryOutput) : ToolPortM m where
+  name := "db_query"
+  schema := dbQuerySchema
+  valid := dbQueryValid
+  run args := do
+    let rawSql := dbQuerySql args
+    if rawSql.isEmpty then return (false, "db_query: empty sql")
+    let wrapped := wrapReadOnlySql rawSql
+    let cmd := dbQueryPsqlBin (← getPsqlEnv)
+    let out ← runPsql cmd #["-X", "-v", "ON_ERROR_STOP=1", "-P", "pager=off", "-c", wrapped]
+    pure (dbQueryRenderOutput out)
+
+/-! ### Theorems and witnesses for tool-port orchestration -/
+
+theorem dbQueryPsqlBin_none :
+    dbQueryPsqlBin none = if ("psql".trimAscii.toString).isEmpty then "psql" else "psql".trimAscii.toString := rfl
+
+theorem dbQueryPsqlBin_empty (s : String) (h : s.trimAscii.isEmpty = true) :
+    dbQueryPsqlBin (some s) = "psql" := by
+  simp [dbQueryPsqlBin, h]
+
+theorem dbQueryPsqlBin_custom (s : String) (h : s.trimAscii.isEmpty = false) :
+    dbQueryPsqlBin (some s) = s.trimAscii.toString := by
+  simp [dbQueryPsqlBin, h]
+
+theorem dbQueryRenderOutput_ok_empty (out : DbQueryOutput)
+    (hc : out.exitCode = 0) (hs : out.stdout.trimAscii.isEmpty = true) :
+    dbQueryRenderOutput out = (true, "(0 rows)") := by
+  simp [dbQueryRenderOutput, hc, hs]
+
+theorem dbQueryRenderOutput_ok_rows (out : DbQueryOutput)
+    (hc : out.exitCode = 0) (hs : out.stdout.trimAscii.isEmpty = false) :
+    dbQueryRenderOutput out = (true, out.stdout) := by
+  simp [dbQueryRenderOutput, hc, hs]
+
+theorem dbQueryRenderOutput_err_with_stderr (out : DbQueryOutput)
+    (hc : out.exitCode ≠ 0) (hs : out.stderr.trimAscii.isEmpty = false) :
+    dbQueryRenderOutput out = (false, out.stderr.trimAscii.toString) := by
+  simp [dbQueryRenderOutput, hc, hs]
+
+theorem dbQueryRenderOutput_err_empty_stderr (out : DbQueryOutput)
+    (hc : out.exitCode ≠ 0) (hs : out.stderr.trimAscii.isEmpty = true) :
+    dbQueryRenderOutput out = (false, s!"db_query failed (exit {out.exitCode})") := by
+  simp [dbQueryRenderOutput, hc, hs]
+
+theorem dbQueryPortM_empty_sql_skips_runner {m : Type → Type} [Monad m]
+    (getPsqlEnv : m (Option String))
+    (runPsql1 runPsql2 : String → Array String → m DbQueryOutput)
+    (args : String) (he : dbQuerySql args = "") :
+    (dbQueryPortM getPsqlEnv runPsql1).run args = (dbQueryPortM getPsqlEnv runPsql2).run args := by
+  simp [dbQueryPortM, he]
+
+theorem recallPortM_run_eq {m : Type → Type} [Monad m] [LawfulMonad m]
+    (store : Array String) (args : String) :
+    (recallPortM (m := m) (pure store)).run args = pure (readBack store (recallArgs args)) := by
+  simp [recallPortM]
+
+theorem finishPortM_run_eq {m : Type → Type} [Monad m] [LawfulMonad m]
+    (ids : List String) (args : String) :
+    (finishPortM (m := m) (pure ids)).run args = pure (Outcome.finishRun ids args) := by
+  simp [finishPortM]
+
+theorem reportPortM_run_eq {m : Type → Type} [Applicative m] (args : String) :
+    (reportPortM (m := m)).run args = pure (ReviewTool.reportRun args) := rfl
+
+theorem pythonPortM_no_writeStop {m : Type → Type} [Monad m] [LawfulMonad m]
+    (schema : Json) (strike : String → m PyStrike.Reply)
+    (roPaths : List String) (workdir : String)
+    (rec1 rec2 : VbmWork.Outcome → m Unit)
+    (r : PyStrike.Reply) (args : String)
+    (hs : strike (pyCode args) = pure r)
+    (hnone : PyStrike.Reply.writeStop roPaths workdir r = none) :
+    (pythonPortM schema strike roPaths workdir rec1).run args =
+      (pythonPortM schema strike roPaths workdir rec2).run args := by
+  simp [pythonPortM, hs, hnone]
+
+/-- Non-vacuity witness: `dbQuerySql` on non-JSON input returns `""` (empty-SQL short-circuit without touching `runPsql`). -/
+example (h : Json.parse "not-json" = .error "unexpected end of input") : dbQuerySql "not-json" = "" := by
+  simp [dbQuerySql, h]
+
+/-- Non-vacuity witness: `dbQueryRenderOutput` on a non-zero exit with empty stderr returns `"db_query failed (exit 2)"`. -/
+example (h : ("" : String).trimAscii.isEmpty = true) :
+    dbQueryRenderOutput { exitCode := 2, stdout := "", stderr := "" } = (false, "db_query failed (exit 2)") :=
+  dbQueryRenderOutput_err_empty_stderr _ (by decide) h
+
+#guard dbQuerySql "{}" == ""
+#guard dbQueryPsqlBin none == "psql"
+#guard dbQueryPsqlBin (some "   ") == "psql"
+#guard dbQueryPsqlBin (some " /usr/bin/psql ") == "/usr/bin/psql"
+#guard dbQueryRenderOutput { exitCode := 0, stdout := "  \n", stderr := "" } == (true, "(0 rows)")
+#guard dbQueryRenderOutput { exitCode := 0, stdout := "1\n", stderr := "" } == (true, "1\n")
+#guard dbQueryRenderOutput { exitCode := 1, stdout := "", stderr := "permission denied\n" } == (false, "permission denied")
+#guard dbQueryRenderOutput { exitCode := 2, stdout := "", stderr := "" } == (false, "db_query failed (exit 2)")
+
+/-- Non-vacuity witness: `pythonPortM` on a clean `PyStrike.Reply` has `writeStop = none`. -/
+example : PyStrike.Reply.writeStop ["/etc"] "/tmp/work"
+    { ok := true, value := .null, stdout := "ok", stderr := "", error := none } = none := by
+  decide +kernel
 
 end LungSpec.ToolPorts
