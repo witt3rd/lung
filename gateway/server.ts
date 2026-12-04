@@ -325,23 +325,163 @@ async function readChatEvents(bin: string, journalPath: string, afterSeq: number
   }
 }
 
-function buildStewardOrientMarkdown(steward: string, project: string | null): string {
+function buildStewardOrientMarkdown(steward: string, project: string | null, liveSnapshotPath: string): string {
   const scope = project ? `project \`${project}\`` : "the active workspace project";
   return [
     `# Steward Disposition: ${steward}`,
     "",
     `- Identity: \`${steward}\``,
     `- Role: read-only project steward for ${scope}`,
+    `- Live DB snapshot (refreshed before every turn): \`${liveSnapshotPath}\``,
     "",
     "## Responsibilities",
-    `- Answer questions about ${scope}'s goals, initiatives, queue, decisions, and health.`,
-    "- Inspect the repository and typed views read-only; do not edit code directly.",
-    "- When a change is needed, propose an inbox item rather than editing files.",
+    `- Answer questions about ${scope}'s goals, initiatives, queue, hosts, outcomes, asks, incidents, and health.`,
+    `- Your sandbox has no direct network access; ALWAYS read \`${liveSnapshotPath}\` first for live Postgres state (queue, active leases, items by status, active initiatives, recent outcomes, open asks, open incidents, hosts, and latest steward reports).`,
+    "- Inspect the repository and the live DB snapshot read-only; do not edit code directly.",
+    "- When a change is needed, propose an inbox item or concrete action rather than editing files.",
     "",
     "## Conversational Style",
-    "- Direct, concise replies grounded in observed files and typed state.",
+    "- Direct, concise replies grounded in the live DB snapshot and observed files.",
     "",
   ].join("\n");
+}
+
+async function fetchStewardLiveDbSnapshot(project: string | null): Promise<Record<string, unknown>> {
+  const projFilter = project && project !== "fleet" ? project : "";
+  const sql = `
+with proj as (
+  select project_id, slug from lung.projects
+  where nullif(:'project', '') is null or slug = :'project'
+)
+select jsonb_build_object(
+  'captured_at', to_char(now() at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"'),
+  'project_filter', nullif(:'project', ''),
+  'queue', coalesce((
+    select jsonb_agg(jsonb_build_object(
+      'msg_id', q.msg_id,
+      'id', q.message->>'id',
+      'kind', q.message->>'kind',
+      'project', q.message->>'project',
+      'initiative', q.message->>'initiative',
+      'read_ct', q.read_ct,
+      'leased', (q.vt > clock_timestamp()),
+      'vt', to_char(q.vt at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"')
+    ) order by q.msg_id desc)
+    from pgmq.q_pool q
+  ), '[]'::jsonb),
+  'items_by_status', coalesce((
+    select jsonb_object_agg(status, cnt)
+    from (
+      select it.status, count(*)::int as cnt
+      from lung.items it
+      join proj p on p.project_id = it.project_id
+      group by it.status
+    ) s
+  ), '{}'::jsonb),
+  'initiatives', coalesce((
+    select jsonb_agg(jsonb_build_object(
+      'slug', ini.slug,
+      'title', ini.title,
+      'status', ini.status,
+      'next_step', ini.next_step,
+      'waiting_on_kind', ini.waiting_on_kind,
+      'priority', ini.priority,
+      'landed', (select count(*)::int from lung.items it where it.initiative_id = ini.initiative_id and it.status = 'landed'),
+      'open', (select count(*)::int from lung.items it where it.initiative_id = ini.initiative_id and it.status in ('ready','queued','claimed')),
+      'blocked', (select count(*)::int from lung.items it where it.initiative_id = ini.initiative_id and it.status = 'blocked')
+    ) order by ini.priority, ini.slug)
+    from lung.initiatives ini
+    join proj p on p.project_id = ini.project_id
+    where ini.status = 'active'
+  ), '[]'::jsonb),
+  'ready_or_queued_items', coalesce((
+    select jsonb_agg(jsonb_build_object(
+      'slug', it.slug,
+      'status', it.status,
+      'priority', it.priority,
+      'initiative', ini.slug,
+      'unmet_deps', coalesce((
+        select jsonb_agg(di.slug || ':' || di.status order by di.slug)
+        from lung.item_deps d
+        join lung.items di on di.item_id = d.depends_on_item_id
+        where d.item_id = it.item_id and di.status <> 'landed'
+      ), '[]'::jsonb)
+    ) order by it.status, it.priority, it.slug)
+    from (
+      select it.* from lung.items it
+      join proj p on p.project_id = it.project_id
+      where it.status in ('ready','queued','claimed')
+      order by it.status, it.priority, it.slug
+      limit 40
+    ) it
+    left join lung.initiatives ini on ini.initiative_id = it.initiative_id
+  ), '[]'::jsonb),
+  'recent_outcomes', coalesce((
+    select jsonb_agg(jsonb_build_object(
+      'at', to_char(o.at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"'),
+      'msg_id', o.msg_id,
+      'host', coalesce(o.body->>'host', o.host),
+      'id', o.body->>'id',
+      'outcome', o.body->>'outcome',
+      'kind', o.body->>'kind',
+      'sha', o.body->>'sha',
+      'what', left(coalesce(o.body->>'what', ''), 160)
+    ) order by o.at desc)
+    from (select * from lung.outcome where q = 'pool' order by at desc limit 25) o
+  ), '[]'::jsonb),
+  'open_asks', coalesce((
+    select jsonb_agg(jsonb_build_object(
+      'ask_id', a.ask_id::text,
+      'question', a.question,
+      'reason_code', a.reason_code,
+      'priority_rank', a.priority_rank
+    ) order by a.priority_rank, a.ask_id)
+    from lung.asks a
+    join proj p on p.project_id = a.project_id
+    where a.status = 'open'
+  ), '[]'::jsonb),
+  'open_incidents', coalesce((
+    select jsonb_agg(jsonb_build_object(
+      'incident_id', inc.incident_id::text,
+      'pattern_key', inc.pattern_key,
+      'title', inc.title,
+      'status', inc.status
+    ) order by inc.created_at desc)
+    from lung.incidents inc
+    where inc.status <> 'resolved'
+  ), '[]'::jsonb),
+  'host_profiles', coalesce((
+    select jsonb_agg(jsonb_build_object(
+      'host_id', hp.host_id,
+      'labels', hp.labels,
+      'slots', coalesce((hp.limits->>'slots')::int, (hp.limits->>'lanes')::int, 1)
+    ) order by hp.host_id)
+    from lung.host_profiles hp
+  ), '[]'::jsonb),
+  'recent_steward_reports', coalesce((
+    select jsonb_agg(jsonb_build_object(
+      'reported_at', to_char(sr.reported_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"'),
+      'summary_text', sr.summary_text,
+      'narrative_md', left(coalesce(sr.narrative_md, ''), 1200)
+    ) order by sr.reported_at desc)
+    from (
+      select sr.* from lung.steward_reports sr
+      join proj p on p.project_id = sr.project_id
+      order by sr.reported_at desc
+      limit 5
+    ) sr
+  ), '[]'::jsonb)
+)::text;
+`;
+  const r = await runPsql(sql, [["project", projFilter]], true);
+  if (r.ok && r.json && typeof r.json === "object") {
+    return r.json as Record<string, unknown>;
+  }
+  return {
+    captured_at: new Date().toISOString(),
+    project_filter: projFilter || null,
+    error: r.error ?? "pool database unreachable",
+  };
 }
 
 const SHA256_HEX_RE = /^[0-9a-f]{64}$/;
@@ -3573,9 +3713,15 @@ data: ${JSON.stringify({ session_id: sessionId, last_seq: cursor })}
         created_at_ms: existingMeta?.created_at_ms ?? nowMs,
         updated_at_ms: nowMs,
       };
+      const storeDir = `${journalPath}.py`;
+      await mkdir(storeDir, { recursive: true });
+      const liveSnapshotPath = path.join(storeDir, "live-db-snapshot.json");
+      const liveSnapshot = await fetchStewardLiveDbSnapshot(nextMeta.project);
+      await writeFile(liveSnapshotPath, JSON.stringify(liveSnapshot, null, 2), "utf8");
+
       await writeFile(metaPath, JSON.stringify(nextMeta), "utf8");
       if (!(await fileExists(orientPath))) {
-        await writeFile(orientPath, buildStewardOrientMarkdown(steward, nextMeta.project), "utf8");
+        await writeFile(orientPath, buildStewardOrientMarkdown(steward, nextMeta.project, liveSnapshotPath), "utf8");
       }
 
       const args = isContinue ? ["--session", "--continue", journalPath, "--message", text] : ["--session", text];
