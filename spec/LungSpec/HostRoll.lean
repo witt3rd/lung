@@ -659,6 +659,40 @@ def verifyAndRecordM {m : Type → Type} [Monad m]
     | .error e => pure (.error e)
     | .ok _ => pure (.ok (s', out))
 
+/-- Spawn arguments for `scripts/roll-host.sh --dry-run`. -/
+def dryRunSpawnArgs (cfg : RollPortConfig) : IO.Process.SpawnArgs :=
+  { cmd := cfg.rollScript, args := #["--dry-run"] }
+
+/-- Spawn arguments for `scripts/roll-host.sh`. -/
+def execRollSpawnArgs (cfg : RollPortConfig) : IO.Process.SpawnArgs :=
+  { cmd := cfg.rollScript, args := #[] }
+
+/-- Interpret `roll-host.sh --dry-run` process output: `.ok true` iff `exitCode = 0`. -/
+def interpretDryRunOutput (rollScript : String) (out : IO.Process.Output) : Except String Bool :=
+  if out.exitCode == 0 then .ok true
+  else .error s!"{rollScript} --dry-run exited {out.exitCode}: {out.stderr.trimAscii.toString}"
+
+/-- Interpret `roll-host.sh` process output: trimmed `stdout` iff `exitCode = 0`. -/
+def interpretExecRollOutput (rollScript : String) (out : IO.Process.Output) : Except String String :=
+  if out.exitCode == 0 then .ok out.stdout.trimAscii.toString
+  else .error s!"{rollScript} exited {out.exitCode}: {out.stderr.trimAscii.toString}"
+
+/-- Monadic orchestration for `dryRunRoll` over a process-runner seam. -/
+def dryRunRollM {m : Type → Type} [Monad m]
+    (runProc : IO.Process.SpawnArgs → m (Except String IO.Process.Output))
+    (cfg : RollPortConfig) : m (Except String Bool) := do
+  match ← runProc (dryRunSpawnArgs cfg) with
+  | .error e => pure (.error s!"failed to invoke {cfg.rollScript} --dry-run: {e}")
+  | .ok out => pure (interpretDryRunOutput cfg.rollScript out)
+
+/-- Monadic orchestration for `execRollScript` over a process-runner seam. -/
+def execRollScriptM {m : Type → Type} [Monad m]
+    (runProc : IO.Process.SpawnArgs → m (Except String IO.Process.Output))
+    (cfg : RollPortConfig) : m (Except String String) := do
+  match ← runProc (execRollSpawnArgs cfg) with
+  | .error e => pure (.error s!"failed to invoke {cfg.rollScript}: {e}")
+  | .ok out => pure (interpretExecRollOutput cfg.rollScript out)
+
 /-! ## Port orchestration theorems & non-vacuity witnesses -/
 
 /-- `proposeAndPersistM` fails closed without invoking SQL whenever `proposeRoll` refuses. -/
@@ -746,6 +780,101 @@ example :
     let rOk : Except String HealthCheck :=
       probeHealthM (m := Id) (fun _ => true) (fun _ => some "ok") (fun _ _ => .ok "t") cfg "pool"
     rOk = .ok { unitActive := true, loopLogHealthy := true, landedOutcomeVerified := true } := by
+  native_decide
+
+/-- `dryRunSpawnArgs` targets `cfg.rollScript` with `#[ "--dry-run" ]`. -/
+theorem dryRunSpawnArgs_args (cfg : RollPortConfig) :
+    (dryRunSpawnArgs cfg).cmd = cfg.rollScript ∧ (dryRunSpawnArgs cfg).args = #["--dry-run"] :=
+  ⟨rfl, rfl⟩
+
+/-- `execRollSpawnArgs` targets `cfg.rollScript` with `#[]`. -/
+theorem execRollSpawnArgs_args (cfg : RollPortConfig) :
+    (execRollSpawnArgs cfg).cmd = cfg.rollScript ∧ (execRollSpawnArgs cfg).args = #[] :=
+  ⟨rfl, rfl⟩
+
+/-- `interpretDryRunOutput` returns `.ok true` iff `exitCode = 0`. -/
+theorem interpretDryRunOutput_ok (rollScript : String) (out : IO.Process.Output)
+    (h0 : out.exitCode = 0) :
+    interpretDryRunOutput rollScript out = .ok true := by
+  simp [interpretDryRunOutput, h0]
+
+/-- `interpretDryRunOutput` fails closed on any non-zero `exitCode`. -/
+theorem interpretDryRunOutput_err (rollScript : String) (out : IO.Process.Output)
+    (hnz : out.exitCode ≠ 0) :
+    ∃ msg, interpretDryRunOutput rollScript out = .error msg :=
+  ⟨_, by simp [interpretDryRunOutput, hnz]; rfl⟩
+
+/-- `interpretExecRollOutput` returns trimmed `stdout` on `exitCode = 0`. -/
+theorem interpretExecRollOutput_ok (rollScript : String) (out : IO.Process.Output)
+    (h0 : out.exitCode = 0) :
+    interpretExecRollOutput rollScript out = .ok out.stdout.trimAscii.toString := by
+  simp [interpretExecRollOutput, h0]
+
+/-- `interpretExecRollOutput` fails closed on any non-zero `exitCode`. -/
+theorem interpretExecRollOutput_err (rollScript : String) (out : IO.Process.Output)
+    (hnz : out.exitCode ≠ 0) :
+    ∃ msg, interpretExecRollOutput rollScript out = .error msg :=
+  ⟨_, by simp [interpretExecRollOutput, hnz]; rfl⟩
+
+/-- `dryRunRollM` propagates spawn errors without succeeding. -/
+theorem dryRunRollM_spawn_error (cfg : RollPortConfig) (e : String) :
+    dryRunRollM (m := Id) (fun _ => (.error e : Id (Except String IO.Process.Output))) cfg =
+    .error s!"failed to invoke {cfg.rollScript} --dry-run: {e}" := rfl
+
+/-- `dryRunRollM` returns `.ok true` when `runProc` exits 0. -/
+theorem dryRunRollM_ok_exit0 (cfg : RollPortConfig) (out : IO.Process.Output)
+    (h0 : out.exitCode = 0) :
+    dryRunRollM (m := Id) (fun _ => (.ok out : Id (Except String IO.Process.Output))) cfg = .ok true := by
+  simp [dryRunRollM, interpretDryRunOutput, h0, pure, bind]
+
+/-- `dryRunRollM` fails closed when `runProc` exits non-zero. -/
+theorem dryRunRollM_nonzero_fails_closed (cfg : RollPortConfig) (out : IO.Process.Output)
+    (hnz : out.exitCode ≠ 0) :
+    ∃ msg, dryRunRollM (m := Id) (fun _ => (.ok out : Id (Except String IO.Process.Output))) cfg = .error msg :=
+  ⟨_, by simp [dryRunRollM, interpretDryRunOutput, hnz, pure, bind]; rfl⟩
+
+/-- `execRollScriptM` propagates spawn errors without succeeding. -/
+theorem execRollScriptM_spawn_error (cfg : RollPortConfig) (e : String) :
+    execRollScriptM (m := Id) (fun _ => (.error e : Id (Except String IO.Process.Output))) cfg =
+    .error s!"failed to invoke {cfg.rollScript}: {e}" := rfl
+
+/-- `execRollScriptM` returns trimmed `stdout` when `runProc` exits 0. -/
+theorem execRollScriptM_ok_exit0 (cfg : RollPortConfig) (out : IO.Process.Output)
+    (h0 : out.exitCode = 0) :
+    execRollScriptM (m := Id) (fun _ => (.ok out : Id (Except String IO.Process.Output))) cfg =
+    .ok out.stdout.trimAscii.toString := by
+  simp [execRollScriptM, interpretExecRollOutput, h0, pure, bind]
+
+/-- `execRollScriptM` fails closed when `runProc` exits non-zero. -/
+theorem execRollScriptM_nonzero_fails_closed (cfg : RollPortConfig) (out : IO.Process.Output)
+    (hnz : out.exitCode ≠ 0) :
+    ∃ msg, execRollScriptM (m := Id) (fun _ => (.ok out : Id (Except String IO.Process.Output))) cfg = .error msg :=
+  ⟨_, by simp [execRollScriptM, interpretExecRollOutput, hnz, pure, bind]; rfl⟩
+
+/-- Witness: `dryRunRollM` invokes `dryRunSpawnArgs` and fails closed on non-zero exit or spawn error. -/
+example :
+    let cfg : RollPortConfig := { tenantId := "t1", projectId := "p1", rollScript := "scripts/roll-host.sh" }
+    let rOk : Except String Bool := dryRunRollM (m := Id) (fun sa =>
+      if sa.cmd == cfg.rollScript && sa.args == #["--dry-run"]
+      then .ok ({ exitCode := 0, stdout := "ok\n", stderr := "" } : IO.Process.Output)
+      else .error "wrong args") cfg
+    let rFail : Except String Bool := dryRunRollM (m := Id) (fun _ => .ok ({ exitCode := 1, stdout := "", stderr := "bad\n" } : IO.Process.Output)) cfg
+    let rErr : Except String Bool := dryRunRollM (m := Id) (fun _ => .error "enoent") cfg
+    rOk = .ok true ∧
+    (match rFail with | .error _ => true | .ok _ => false) = true ∧
+    (match rErr with | .error _ => true | .ok _ => false) = true := by
+  native_decide
+
+/-- Witness: `execRollScriptM` invokes `execRollSpawnArgs`, trims `stdout` on exit 0, and fails closed on exit ≠ 0. -/
+example :
+    let cfg : RollPortConfig := { tenantId := "t1", projectId := "p1", rollScript := "scripts/roll-host.sh" }
+    let rOk : Except String String := execRollScriptM (m := Id) (fun sa =>
+      if sa.cmd == cfg.rollScript && sa.args == #[]
+      then .ok ({ exitCode := 0, stdout := "  rolled host-a \n", stderr := "" } : IO.Process.Output)
+      else .error "wrong args") cfg
+    let rFail : Except String String := execRollScriptM (m := Id) (fun _ => .ok ({ exitCode := 2, stdout := "", stderr := "boom\n" } : IO.Process.Output)) cfg
+    rOk = .ok "rolled host-a" ∧
+    (match rFail with | .error _ => true | .ok _ => false) = true := by
   native_decide
 
 end LungSpec.HostRoll

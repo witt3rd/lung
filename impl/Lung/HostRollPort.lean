@@ -49,23 +49,17 @@ def readHostTargets (c : Conn) : IO (Except String (List HostTarget)) :=
 def persistRollCard (c : Conn) (cfg : Config) (card : RollDecisionCard) : IO (Except String String) :=
   persistRollCardM (runSql c) cfg card
 
+private def runProc (sa : IO.Process.SpawnArgs) : IO (Except String IO.Process.Output) := do
+  try pure (.ok (← IO.Process.output sa))
+  catch e => pure (.error (toString e))
+
 /-- Run `scripts/roll-host.sh --dry-run` and return `.ok true` iff exit code is `0`. -/
-def dryRunRoll (cfg : Config) : IO (Except String Bool) := do
-  try
-    let out ← IO.Process.output { cmd := cfg.rollScript, args := #["--dry-run"] }
-    if out.exitCode == 0 then pure (.ok true)
-    else pure (.error s!"{cfg.rollScript} --dry-run exited {out.exitCode}: {out.stderr.trimAscii.toString}")
-  catch e =>
-    pure (.error s!"failed to invoke {cfg.rollScript} --dry-run: {e}")
+def dryRunRoll (cfg : Config) : IO (Except String Bool) :=
+  dryRunRollM runProc cfg
 
 /-- Run `scripts/roll-host.sh` to execute the binary swap on the target host. -/
-def execRollScript (cfg : Config) : IO (Except String String) := do
-  try
-    let out ← IO.Process.output { cmd := cfg.rollScript, args := #[] }
-    if out.exitCode == 0 then pure (.ok out.stdout.trimAscii.toString)
-    else pure (.error s!"{cfg.rollScript} exited {out.exitCode}: {out.stderr.trimAscii.toString}")
-  catch e =>
-    pure (.error s!"failed to invoke {cfg.rollScript}: {e}")
+def execRollScript (cfg : Config) : IO (Except String String) :=
+  execRollScriptM runProc cfg
 
 /-- Query Postgres `lung.outcome` for at least one clean landed outcome since roll. -/
 def queryLandedOutcomeVerified (c : Conn) (q : String := "pool") : IO (Except String Bool) :=
