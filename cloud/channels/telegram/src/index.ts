@@ -84,6 +84,51 @@ async function tgApi(
 	return { ok: Boolean(j.ok), result: j.result, description: j.description };
 }
 
+
+function escapeHtml(s: string): string {
+  return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+}
+
+/** Convert standard Markdown (headings, bold, italic, inline code, fenced code blocks, tables) into safe Telegram HTML. */
+function markdownToTelegramHtml(md: string): string {
+  const codeBlocks: string[] = [];
+  let text = md.replace(/```[a-zA-Z0-9_-]*\n([\s\S]*?)```/g, (_m, code: string) => {
+    const idx = codeBlocks.length;
+    codeBlocks.push(`<pre>${escapeHtml(code.replace(/\n$/, ""))}</pre>`);
+    return `\x00CB${idx}\x00`;
+  });
+
+  // Render markdown tables as aligned <pre> blocks so they stay readable on mobile
+  text = text.replace(/(?:^\|.+\|\s*$\n?){2,}/gm, (tbl: string) => {
+    const idx = codeBlocks.length;
+    codeBlocks.push(`<pre>${escapeHtml(tbl.trim())}</pre>`);
+    return `\x00CB${idx}\x00\n`;
+  });
+
+  text = escapeHtml(text);
+
+  // Inline code
+  const inlineCodes: string[] = [];
+  text = text.replace(/`([^`\n]+)`/g, (_m, code: string) => {
+    const idx = inlineCodes.length;
+    inlineCodes.push(`<code>${code}</code>`);
+    return `\x00IC${idx}\x00`;
+  });
+
+  // Headings (# .. ######) -> bold line
+  text = text.replace(/^#{1,6}\s+(.+)$/gm, "<b>$1</b>");
+  // Bold (**text**)
+  text = text.replace(/\*\*(.+?)\*\*/g, "<b>$1</b>");
+  // Italic (*text*)
+  text = text.replace(/(^|[^\w*])\*([^\s*][^*]*?)\*(?!\w)/g, "$1<i>$2</i>");
+  // Links [label](url)
+  text = text.replace(/\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)/g, '<a href="$2">$1</a>');
+
+  text = text.replace(/\x00IC(\d+)\x00/g, (_m, i: string) => inlineCodes[Number(i)] ?? "");
+  text = text.replace(/\x00CB(\d+)\x00/g, (_m, i: string) => codeBlocks[Number(i)] ?? "");
+  return text;
+}
+
 function escMd(s: string): string {
 	return s.replace(/[_*[\]()~`>#+\-=|{}.!]/g, '\\$&');
 }
@@ -317,19 +362,36 @@ async function handleTextMessage(
 
 	const reply = finalAnswer || 'Done, but no reply text was returned.';
 	// Telegram message limit is 4096 chars
-	const clipped = reply.length > 4000 ? reply.slice(0, 3990) + '\n…' : reply;
+	const clipped = reply.length > 3800 ? reply.slice(0, 3790) + '\n…' : reply;
+	const html = markdownToTelegramHtml(clipped);
 	if (editId) {
-		await tgApi(apiBase, botToken, 'editMessageText', {
+		const r = await tgApi(apiBase, botToken, 'editMessageText', {
 			chat_id: msg.chat.id,
 			message_id: editId,
-			text: clipped
+			text: html,
+			parse_mode: 'HTML'
 		});
+		if (!r.ok) {
+			await tgApi(apiBase, botToken, 'editMessageText', {
+				chat_id: msg.chat.id,
+				message_id: editId,
+				text: clipped
+			});
+		}
 	} else {
-		await tgApi(apiBase, botToken, 'sendMessage', {
+		const r = await tgApi(apiBase, botToken, 'sendMessage', {
 			chat_id: msg.chat.id,
 			...threadOpt,
-			text: clipped
+			text: html,
+			parse_mode: 'HTML'
 		});
+		if (!r.ok) {
+			await tgApi(apiBase, botToken, 'sendMessage', {
+				chat_id: msg.chat.id,
+				...threadOpt,
+				text: clipped
+			});
+		}
 	}
 }
 
