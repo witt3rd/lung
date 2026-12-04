@@ -297,6 +297,22 @@
     return list;
   });
 
+  function isGoalCompleted(g: GoalOverviewRow): boolean {
+    const inis = g.initiatives.items;
+    if (inis.length === 0) return false;
+    const allClosed = inis.every((i) => i.status === "completed" || i.status === "done" || i.status === "abandoned");
+    const hasCompleted = inis.some((i) => i.status === "completed" || i.status === "done");
+    if (!allClosed || !hasCompleted) return false;
+    const split = g.items_split;
+    const running = split?.running ?? 0;
+    const remaining = split?.remaining ?? 0;
+    const blocked = split?.blocked ?? 0;
+    return running === 0 && remaining === 0 && blocked === 0;
+  }
+
+  const activeGoals = $derived(sortedGoals.filter((g) => !isGoalCompleted(g)));
+  const completedGoals = $derived(sortedGoals.filter((g) => isGoalCompleted(g)));
+
   const goalTotals = $derived.by(() => {
     let workers = 0;
     let spend24h = 0n;
@@ -689,93 +705,114 @@
         </form>
       {/if}
 
+      {#snippet goalCard(g: GoalOverviewRow)}
+        {@const pct = goalSharePct(g)}
+        {@const donePct = completionPct(g.items_split)}
+        {@const linkedInis = initiativesList.filter((i) => i.goal_slug === g.slug)}
+        <div class="okr-node">
+          <div class="okr-goal-head">
+            <button type="button" class="okr-goal-btn" onclick={() => onSelectGoal(g)}>
+              <span class="badge">P{g.priority}</span>
+              <span class="mono muted">{g.slug}</span>
+              <span class="okr-goal-title">{g.title}</span>
+            </button>
+            <div class="okr-goal-metrics muted">
+              <span class="kpi-progress mono">{formatCompletionSummary(g.items_split)}</span>
+              <span>{g.allocation.active_workers} workers ({pct}%)</span>
+              <span class="kpi-cost mono">{formatPicoUsd(g.allocation.spend_24h_pico)} (24h)</span>
+              <span>{g.horizon || "ongoing"}</span>
+            </div>
+          </div>
+          {#if g.key_results.length > 0}
+            <div class="kr-pills" aria-label="Key Results">
+              {#each g.key_results as kr (kr.kr_id)}
+                <span
+                  class="badge kr-pill {krStatusClass(kr.status)}"
+                  title={`${kr.label}: ${formatKrValue(kr.current, kr.unit)} vs target ${formatKrTarget(kr)} (${kr.status})`}
+                >
+                  <span class="kr-label">{kr.label}</span>
+                  <strong class="mono">{formatKrValue(kr.current, kr.unit)}</strong>
+                  <span class="kr-sep">/</span>
+                  <span class="mono">{formatKrTarget(kr)}</span>
+                </span>
+              {/each}
+            </div>
+          {/if}
+          <div class="okr-bar" aria-label={`${formatCompletionSummary(g.items_split)} (${donePct}%)`}>
+            <div class="okr-bar-fill" style={`width: ${donePct}%`}></div>
+          </div>
+          {#if g.initiatives.items.length > 0 || linkedInis.length > 0}
+            <div class="okr-children">
+              {#each g.initiatives.items as ini (ini.initiative_id)}
+                {@const iniPct = completionPct(ini.items_split)}
+                {@const badge = initiativeBadge(ini.status, ini.next_step, ini.items_split)}
+                <button
+                  type="button"
+                  class="okr-ini-chip"
+                  title={`${ini.title} — ${formatCompletionSummary(ini.items_split)} · ${badge.label}`}
+                  onclick={() => {
+                    onSelectInitiative(ini.slug);
+                    drawerInitiative = {
+                      slug: ini.slug,
+                      goal_slug: g.slug,
+                      title: ini.title,
+                      status: ini.status,
+                      next_step: ini.next_step,
+                      waits_on: "",
+                      priority: ini.priority,
+                    };
+                  }}
+                >
+                  <span class="okr-ini-head">
+                    <span class="badge {badge.tone} okr-ini-badge">{badge.label}</span>
+                    <span class="muted mono okr-ini-id">{ini.slug}</span>
+                  </span>
+                  <span class="okr-ini-title">{ini.title}</span>
+                  <span class="okr-ini-foot">
+                    <span class="okr-ini-meta muted">
+                      {#if ini.items_split}
+                        <span class="mono">{formatCompletionCounts(ini.items_split)}</span>
+                        <span class="mono okr-ini-pct">{iniPct}%</span>
+                      {:else}
+                        <span class="mono muted">p{ini.priority}</span>
+                      {/if}
+                    </span>
+                    <span class="okr-ini-bar" aria-hidden="true">
+                      <span class="okr-ini-bar-fill" style={`width: ${iniPct}%`}></span>
+                    </span>
+                  </span>
+                </button>
+              {/each}
+            </div>
+          {/if}
+        </div>
+      {/snippet}
+
       {#if sortedGoals.length === 0}
         <p class="muted">No goals configured in this scope.</p>
       {:else}
-        <div class="okr-ladder">
-          {#each sortedGoals as g (g.goal_id)}
-            {@const pct = goalSharePct(g)}
-            {@const donePct = completionPct(g.items_split)}
-            {@const linkedInis = initiativesList.filter((i) => i.goal_slug === g.slug)}
-            <div class="okr-node">
-              <div class="okr-goal-head">
-                <button type="button" class="okr-goal-btn" onclick={() => onSelectGoal(g)}>
-                  <span class="badge">P{g.priority}</span>
-                  <span class="mono muted">{g.slug}</span>
-                  <span class="okr-goal-title">{g.title}</span>
-                </button>
-                <div class="okr-goal-metrics muted">
-                  <span class="kpi-progress mono">{formatCompletionSummary(g.items_split)}</span>
-                  <span>{g.allocation.active_workers} workers ({pct}%)</span>
-                  <span class="kpi-cost mono">{formatPicoUsd(g.allocation.spend_24h_pico)} (24h)</span>
-                  <span>{g.horizon || "ongoing"}</span>
-                </div>
-              </div>
-              {#if g.key_results.length > 0}
-                <div class="kr-pills" aria-label="Key Results">
-                  {#each g.key_results as kr (kr.kr_id)}
-                    <span
-                      class="badge kr-pill {krStatusClass(kr.status)}"
-                      title={`${kr.label}: ${formatKrValue(kr.current, kr.unit)} vs target ${formatKrTarget(kr)} (${kr.status})`}
-                    >
-                      <span class="kr-label">{kr.label}</span>
-                      <strong class="mono">{formatKrValue(kr.current, kr.unit)}</strong>
-                      <span class="kr-sep">/</span>
-                      <span class="mono">{formatKrTarget(kr)}</span>
-                    </span>
-                  {/each}
-                </div>
-              {/if}
-              <div class="okr-bar" aria-label={`${formatCompletionSummary(g.items_split)} (${donePct}%)`}>
-                <div class="okr-bar-fill" style={`width: ${donePct}%`}></div>
-              </div>
-              {#if g.initiatives.items.length > 0 || linkedInis.length > 0}
-                <div class="okr-children">
-                  {#each g.initiatives.items as ini (ini.initiative_id)}
-                    {@const iniPct = completionPct(ini.items_split)}
-                    {@const badge = initiativeBadge(ini.status, ini.next_step, ini.items_split)}
-                    <button
-                      type="button"
-                      class="okr-ini-chip"
-                      title={`${ini.title} — ${formatCompletionSummary(ini.items_split)} · ${badge.label}`}
-                      onclick={() => {
-                        onSelectInitiative(ini.slug);
-                        drawerInitiative = {
-                          slug: ini.slug,
-                          goal_slug: g.slug,
-                          title: ini.title,
-                          status: ini.status,
-                          next_step: ini.next_step,
-                          waits_on: "",
-                          priority: ini.priority,
-                        };
-                      }}
-                    >
-                      <span class="okr-ini-head">
-                        <span class="badge {badge.tone} okr-ini-badge">{badge.label}</span>
-                        <span class="muted mono okr-ini-id">{ini.slug}</span>
-                      </span>
-                      <span class="okr-ini-title">{ini.title}</span>
-                      <span class="okr-ini-foot">
-                        <span class="okr-ini-meta muted">
-                          {#if ini.items_split}
-                            <span class="mono">{formatCompletionCounts(ini.items_split)}</span>
-                            <span class="mono okr-ini-pct">{iniPct}%</span>
-                          {:else}
-                            <span class="mono muted">p{ini.priority}</span>
-                          {/if}
-                        </span>
-                        <span class="okr-ini-bar" aria-hidden="true">
-                          <span class="okr-ini-bar-fill" style={`width: ${iniPct}%`}></span>
-                        </span>
-                      </span>
-                    </button>
-                  {/each}
-                </div>
-              {/if}
+        {#if activeGoals.length > 0}
+          <div class="okr-ladder">
+            {#each activeGoals as g (g.goal_id)}
+              {@render goalCard(g)}
+            {/each}
+          </div>
+        {/if}
+
+        {#if completedGoals.length > 0}
+          <details class="okr-completed-fold">
+            <summary class="okr-completed-summary">
+              <span class="badge progress">Completed</span>
+              <span>{completedGoals.length} completed {completedGoals.length === 1 ? "goal" : "goals"}</span>
+              <span class="muted mono">{completedGoals.map((g) => g.slug).join(" · ")}</span>
+            </summary>
+            <div class="okr-ladder okr-completed-body">
+              {#each completedGoals as g (g.goal_id)}
+                {@render goalCard(g)}
+              {/each}
             </div>
-          {/each}
-        </div>
+          </details>
+        {/if}
       {/if}
     </section>
 
@@ -1383,5 +1420,37 @@
   }
   .author-row .prio-in {
     width: 72px;
+  }
+  .okr-completed-fold {
+    margin-top: 12px;
+    border: 1px solid var(--lung-border);
+    border-radius: var(--lung-radius-sm);
+    background: var(--lung-bg);
+    padding: 8px 12px;
+  }
+  .okr-completed-summary {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+    cursor: pointer;
+    font-size: 12px;
+    font-weight: 500;
+    color: var(--lung-text-muted);
+    list-style: none;
+  }
+  .okr-completed-summary::-webkit-details-marker {
+    display: none;
+  }
+  .okr-completed-summary::before {
+    content: "▸";
+    display: inline-block;
+    transition: transform 0.15s ease;
+  }
+  .okr-completed-fold[open] > .okr-completed-summary::before {
+    transform: rotate(90deg);
+  }
+  .okr-completed-body {
+    margin-top: 10px;
   }
 </style>
