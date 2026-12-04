@@ -1,0 +1,458 @@
+/**
+ * Generic Lung LAN Telegram Long-Polling Adapter (`cloud/channels/telegram/lan-poller.ts`).
+ *
+ * Runs locally on any operator host (zero inbound ports, zero webhook/tunnel needed):
+ * 1. Long-polls Telegram `getUpdates` outbound.
+ * 2. Resolves `from.id` -> `lung.channel_links` -> active `lung.principals` via local `psql` (fail-closed).
+ * 3. Multi-project routing:
+ *    - `/project <slug>` sets the active project for this chat/thread (`fleet`, `lung`, `vbm`, `prospecta`, `co-opt`, ...).
+ *    - `/steward <project> <question>` asks that project's steward directly (`steward:<project>`).
+ *    - `/new` starts a fresh session for the current chat/thread.
+ *    - Plain messages go to the active project's steward (default `steward:fleet` = portfolio-wide view across all projects).
+ * 4. Calls the local Lung gateway (`LUNG_GATEWAY_URL`, default `http://127.0.0.1:8787`) `/v1/commands/send_chat`
+ *    and streams live status updates via `/v1/views/chat-session.v1`, editing ONE Telegram message in place with
+ *    typing indicator + clean status lines (`⏳ Querying the live fleet database…`) and replacing it with the final reply.
+ * 5. Polls `public.lung_channel_pending_ask_notices('telegram')` every 30s to push new open asks with inline buttons
+ *    and handles inline button callbacks via `POST /v1/commands/answer_ask`.
+ */
+
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
+
+const execFileAsync = promisify(execFile);
+
+const BOT_TOKEN = (process.env.TELEGRAM_BOT_TOKEN ?? "").trim();
+const API_BASE = (process.env.TELEGRAM_API_BASE ?? "https://api.telegram.org").trim().replace(/\/+$/, "");
+const GATEWAY_URL = (process.env.LUNG_GATEWAY_URL ?? "http://127.0.0.1:8787").trim().replace(/\/+$/, "");
+const UI_BASE_URL = (process.env.LUNG_UI_BASE_URL ?? "").trim().replace(/\/+$/, "");
+const DEFAULT_PROJECT = (process.env.LUNG_DEFAULT_PROJECT ?? "fleet").trim();
+
+if (!BOT_TOKEN) {
+  console.error("telegram-lan-poller: TELEGRAM_BOT_TOKEN is required");
+  process.exit(2);
+}
+
+interface TgResult {
+  ok: boolean;
+  result?: unknown;
+  description?: string;
+}
+
+async function tg(method: string, payload: Record<string, unknown>, timeoutMs = 40_000): Promise<TgResult> {
+  const ac = new AbortController();
+  const t = setTimeout(() => ac.abort(), timeoutMs);
+  try {
+    const res = await fetch(`${API_BASE}/bot${BOT_TOKEN}/${method}`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(payload),
+      signal: ac.signal,
+    });
+    const j = (await res.json().catch(() => ({ ok: false }))) as TgResult;
+    return j;
+  } catch (e) {
+    return { ok: false, description: String(e) };
+  } finally {
+    clearTimeout(t);
+  }
+}
+
+async function psqlJson(sql: string, vars: Array<[string, string]> = []): Promise<unknown> {
+  const args = ["-X", "-qtA", "-v", "ON_ERROR_STOP=1"];
+  for (const [k, v] of vars) args.push("-v", `${k}=${v}`);
+  args.push("-c", sql);
+  const { stdout } = await execFileAsync("psql", args, { maxBuffer: 8 * 1024 * 1024 });
+  const trimmed = stdout.trim();
+  return trimmed ? JSON.parse(trimmed) : null;
+}
+
+interface LinkedPrincipal {
+  linked: boolean;
+  principal_id?: string;
+  display_name?: string;
+  email?: string;
+}
+
+async function resolvePrincipal(tgUserId: number): Promise<LinkedPrincipal> {
+  try {
+    const out = await psqlJson("select public.lung_channel_resolve_principal('telegram', :'uid')::text", [
+      ["uid", String(tgUserId)],
+    ]);
+    return (out as LinkedPrincipal) ?? { linked: false };
+  } catch {
+    return { linked: false };
+  }
+}
+
+async function activeProjects(): Promise<string[]> {
+  try {
+    const out = await psqlJson(
+      "select coalesce(jsonb_agg(slug order by slug), '[]'::jsonb)::text from lung.scopes where status='active' and kind in ('project','shared_lib')",
+    );
+    return Array.isArray(out) ? out.map(String) : [];
+  } catch {
+    return ["lung", "vbm", "prospecta", "co-opt"];
+  }
+}
+
+// Per-(chat, thread) active project and session nonce
+const projectByKey = new Map<string, string>();
+const sessionGenByKey = new Map<string, number>();
+
+function keyOf(chatId: number, threadId?: number): string {
+  return `${Math.abs(chatId)}-${threadId ?? 0}`;
+}
+
+function sessionIdOf(chatId: number, threadId: number | undefined, project: string): string {
+  const k = keyOf(chatId, threadId);
+  const gen = sessionGenByKey.get(k) ?? 1;
+  return `tg-${project.replace(/[^a-z0-9-]/gi, "").toLowerCase()}-${k}-${gen}`;
+}
+
+function statusLineFromEvents(events: Array<Record<string, unknown>>, turnNum: number): string {
+  const turnEvs = events.filter((e) => Number(e.turn ?? 0) === turnNum);
+  for (let i = turnEvs.length - 1; i >= 0; i--) {
+    const e = turnEvs[i];
+    if (e.kind === "toolCall") {
+      const tool = String(e.tool ?? "");
+      if (tool === "db_query") return "Querying the live fleet database…";
+      if (tool === "python") return "Inspecting the repository and workspace…";
+      if (tool === "recall") return "Reading stored context…";
+      if (tool === "memory_search") return "Searching steward memory…";
+      if (tool !== "finish") return `Running ${tool}…`;
+    }
+    if (e.kind === "thinking") return "Reasoning through the evidence…";
+  }
+  return "Working on your question…";
+}
+
+interface TgUpdate {
+  update_id: number;
+  message?: {
+    message_id: number;
+    message_thread_id?: number;
+    from?: { id: number; username?: string; first_name?: string };
+    chat: { id: number; type: string };
+    text?: string;
+  };
+  callback_query?: {
+    id: string;
+    from: { id: number };
+    message?: { message_id: number; chat: { id: number } };
+    data?: string;
+  };
+}
+
+async function handleCallback(cb: NonNullable<TgUpdate["callback_query"]>): Promise<void> {
+  const p = await resolvePrincipal(cb.from.id);
+  if (!p.linked || !p.email) {
+    await tg("answerCallbackQuery", {
+      callback_query_id: cb.id,
+      text: "Your Telegram account is not linked to an approved principal.",
+      show_alert: true,
+    });
+    return;
+  }
+  const raw = cb.data ?? "";
+  if (!raw.startsWith("ask:")) {
+    await tg("answerCallbackQuery", { callback_query_id: cb.id });
+    return;
+  }
+  const parts = raw.split(":");
+  const askId = parts[1] ?? "";
+  const choice = parts.slice(2).join(":");
+  const res = await fetch(`${GATEWAY_URL}/v1/commands/answer_ask`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({
+      ask_id: askId,
+      choice,
+      note: `Answered via Telegram by ${p.display_name || p.email}`,
+    }),
+  });
+  if (!res.ok) {
+    await tg("answerCallbackQuery", {
+      callback_query_id: cb.id,
+      text: "Could not record decision (may already be answered).",
+      show_alert: true,
+    });
+    return;
+  }
+  await tg("answerCallbackQuery", { callback_query_id: cb.id, text: `Recorded: ${choice}` });
+  if (cb.message) {
+    await tg("editMessageReplyMarkup", {
+      chat_id: cb.message.chat.id,
+      message_id: cb.message.message_id,
+      reply_markup: { inline_keyboard: [] },
+    });
+    await tg("sendMessage", {
+      chat_id: cb.message.chat.id,
+      reply_to_message_id: cb.message.message_id,
+      text: `Recorded decision "${choice}" by ${p.display_name || p.email}.`,
+    });
+  }
+}
+
+async function handleMessage(msg: NonNullable<TgUpdate["message"]>): Promise<void> {
+  const fromId = msg.from?.id;
+  const rawText = (msg.text ?? "").trim();
+  if (!fromId || !rawText) return;
+  const threadOpt = msg.message_thread_id ? { message_thread_id: msg.message_thread_id } : {};
+  const k = keyOf(msg.chat.id, msg.message_thread_id);
+
+  if (rawText === "/whoami" || rawText === "/start") {
+    const p = await resolvePrincipal(fromId);
+    const projs = await activeProjects();
+    const cur = projectByKey.get(k) ?? DEFAULT_PROJECT;
+    const status = p.linked
+      ? `Linked as ${p.display_name || p.email}. Active steward: steward:${cur}.\nProjects: fleet, ${projs.join(", ")}\nUse /project <name> to switch, or /steward <project> <question>.`
+      : `Not linked yet. Ask an owner to link Telegram ID ${fromId} in Users & Roles.`;
+    await tg("sendMessage", {
+      chat_id: msg.chat.id,
+      ...threadOpt,
+      text: `Telegram User ID: ${fromId}\nChat ID: ${msg.chat.id}\n${status}`,
+    });
+    return;
+  }
+
+  const p = await resolvePrincipal(fromId);
+  if (!p.linked) {
+    await tg("sendMessage", {
+      chat_id: msg.chat.id,
+      ...threadOpt,
+      text: `Your Telegram account (${fromId}) is not linked. Run /whoami and link your ID in Users & Roles.`,
+    });
+    return;
+  }
+
+  if (rawText === "/new") {
+    sessionGenByKey.set(k, (sessionGenByKey.get(k) ?? 1) + 1);
+    const cur = projectByKey.get(k) ?? DEFAULT_PROJECT;
+    await tg("sendMessage", {
+      chat_id: msg.chat.id,
+      ...threadOpt,
+      text: `Started a fresh conversation with steward:${cur}.`,
+    });
+    return;
+  }
+
+  if (rawText.startsWith("/project")) {
+    const arg = rawText.replace(/^\/project(?:@\S+)?\s*/, "").trim().toLowerCase();
+    const projs = await activeProjects();
+    const allowed = ["fleet", ...projs];
+    if (!arg) {
+      const cur = projectByKey.get(k) ?? DEFAULT_PROJECT;
+      await tg("sendMessage", {
+        chat_id: msg.chat.id,
+        ...threadOpt,
+        text: `Active steward: steward:${cur}\nAvailable: ${allowed.join(", ")}\nUsage: /project <name>`,
+      });
+      return;
+    }
+    if (!allowed.includes(arg)) {
+      await tg("sendMessage", {
+        chat_id: msg.chat.id,
+        ...threadOpt,
+        text: `Unknown project "${arg}". Available: ${allowed.join(", ")}`,
+      });
+      return;
+    }
+    projectByKey.set(k, arg);
+    await tg("sendMessage", {
+      chat_id: msg.chat.id,
+      ...threadOpt,
+      text: `Switched this chat to steward:${arg}.`,
+    });
+    return;
+  }
+
+  let targetProject = projectByKey.get(k) ?? DEFAULT_PROJECT;
+  let prompt = rawText;
+
+  if (rawText.startsWith("/steward")) {
+    const rest = rawText.replace(/^\/steward(?:@\S+)?\s*/, "").trim();
+    const projs = await activeProjects();
+    const allowed = new Set(["fleet", ...projs]);
+    const firstSpace = rest.indexOf(" ");
+    if (firstSpace > 0) {
+      const cand = rest.slice(0, firstSpace).toLowerCase();
+      if (allowed.has(cand)) {
+        targetProject = cand;
+        prompt = rest.slice(firstSpace + 1).trim();
+      } else {
+        prompt = rest;
+      }
+    } else if (rest) {
+      prompt = rest;
+    } else {
+      await tg("sendMessage", {
+        chat_id: msg.chat.id,
+        ...threadOpt,
+        text: `Usage: /steward [project] <question>\nProjects: fleet, ${projs.join(", ")}`,
+      });
+      return;
+    }
+  }
+
+  const steward = `steward:${targetProject}`;
+  const sessionId = sessionIdOf(msg.chat.id, msg.message_thread_id, targetProject);
+
+  await tg("sendChatAction", { chat_id: msg.chat.id, ...threadOpt, action: "typing" });
+  const placeholder = await tg("sendMessage", {
+    chat_id: msg.chat.id,
+    ...threadOpt,
+    reply_to_message_id: msg.message_id,
+    text: `⏳ [${steward}] Working on your question…`,
+  });
+  const editId =
+    placeholder.ok && placeholder.result && typeof (placeholder.result as { message_id?: number }).message_id === "number"
+      ? (placeholder.result as { message_id: number }).message_id
+      : null;
+
+  // Send turn to local gateway
+  const sendRes = await fetch(`${GATEWAY_URL}/v1/commands/send_chat`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({
+      session_id: sessionId,
+      steward,
+      project: targetProject === "fleet" ? null : targetProject,
+      text: prompt,
+    }),
+  });
+  if (!sendRes.ok) {
+    const errTxt = await sendRes.text().catch(() => "");
+    if (editId) {
+      await tg("editMessageText", {
+        chat_id: msg.chat.id,
+        message_id: editId,
+        text: `Could not start steward turn (HTTP ${sendRes.status}): ${errTxt.slice(0, 200)}`,
+      });
+    }
+    return;
+  }
+
+  // Poll chat-session.v1 until turn finishes, updating the single status message in place!
+  let lastStatus = "";
+  let finalReply = "";
+  let targetTurn = 0;
+
+  for (let i = 0; i < 180; i++) {
+    await new Promise((r) => setTimeout(r, 1500));
+    const pollRes = await fetch(
+      `${GATEWAY_URL}/v1/views/chat-session.v1?session_id=${encodeURIComponent(sessionId)}`,
+    );
+    if (!pollRes.ok) continue;
+    const body = (await pollRes.json().catch(() => null)) as {
+      data?: { in_flight?: boolean; events?: Array<Record<string, unknown>> };
+    } | null;
+    const events = body?.data?.events ?? [];
+    const inFlight = Boolean(body?.data?.in_flight);
+    if (events.length > 0) {
+      targetTurn = Math.max(targetTurn, ...events.map((e) => Number(e.turn ?? 0)));
+    }
+    const status = statusLineFromEvents(events, targetTurn);
+    if (inFlight && editId && status !== lastStatus) {
+      lastStatus = status;
+      await tg("sendChatAction", { chat_id: msg.chat.id, ...threadOpt, action: "typing" });
+      await tg("editMessageText", {
+        chat_id: msg.chat.id,
+        message_id: editId,
+        text: `⏳ [${steward}] ${status}`,
+      });
+    }
+    const turnEvs = events.filter((e) => Number(e.turn ?? 0) === targetTurn);
+    const hasEnd = turnEvs.some((e) => e.kind === "turnEnd" || e.kind === "refusal");
+    if (!inFlight && (hasEnd || i >= 4)) {
+      const assistants = turnEvs.filter((e) => e.kind === "assistant" && typeof e.text === "string");
+      const lastA = assistants.at(-1);
+      const refusal = turnEvs.find((e) => e.kind === "refusal");
+      if (lastA && typeof lastA.text === "string") {
+        finalReply = lastA.text.trim();
+      } else if (refusal && typeof refusal.reason === "string") {
+        finalReply = `Steward refused: ${refusal.reason}`;
+      }
+      break;
+    }
+  }
+
+  const outText = finalReply || `[${steward}] Turn finished without a text reply.`;
+  const clipped = outText.length > 4000 ? outText.slice(0, 3990) + "\n…" : outText;
+  if (editId) {
+    await tg("editMessageText", { chat_id: msg.chat.id, message_id: editId, text: clipped });
+  } else {
+    await tg("sendMessage", { chat_id: msg.chat.id, ...threadOpt, text: clipped });
+  }
+}
+
+async function pollOutboundAsks(): Promise<void> {
+  try {
+    const rows = (await psqlJson("select public.lung_channel_pending_ask_notices('telegram')::text")) as Array<{
+      notification_id: string;
+      ask_id: string;
+      payload: Record<string, unknown>;
+    }> | null;
+    if (!Array.isArray(rows) || rows.length === 0) return;
+    for (const row of rows) {
+      const p = row.payload ?? {};
+      const chatId = String(p.external_chat_id ?? "");
+      const question = String(p.question ?? "Open decision");
+      const why = String(p.why_yours ?? "");
+      const opts = Array.isArray(p.options) ? (p.options as Array<{ id?: string; label?: string }>) : [];
+      const keyboard: Array<Array<{ text: string; callback_data?: string; url?: string }>> = [];
+      for (const o of opts) {
+        if (o.id && o.label) keyboard.push([{ text: o.label.slice(0, 60), callback_data: `ask:${row.ask_id}:${o.id}` }]);
+      }
+      if (UI_BASE_URL) {
+        keyboard.push([{ text: "Open Fleet UI", url: UI_BASE_URL }]);
+      }
+      const text = ["Decision needed (LAN Fleet):", question, why ? `\nWhy yours: ${why}` : ""].filter(Boolean).join("\n");
+      const sent = await tg("sendMessage", {
+        chat_id: chatId,
+        text: text.slice(0, 4000),
+        reply_markup: keyboard.length > 0 ? { inline_keyboard: keyboard } : undefined,
+      });
+      await psqlJson(
+        "select public.lung_channel_mark_notified(:'nid'::uuid, :'st', nullif(:'mid',''), :'err')::text",
+        [
+          ["nid", row.notification_id],
+          ["st", sent.ok ? "sent" : "failed"],
+          ["mid", sent.ok && sent.result && (sent.result as { message_id?: number }).message_id ? String((sent.result as { message_id: number }).message_id) : ""],
+          ["err", sent.ok ? "" : sent.description ?? "send_failed"],
+        ],
+      );
+    }
+  } catch (e) {
+    console.error("pollOutboundAsks error:", e);
+  }
+}
+
+async function main(): Promise<void> {
+  console.log(`telegram-lan-poller starting (gateway=${GATEWAY_URL}, default_project=${DEFAULT_PROJECT})`);
+  // Clear any leftover webhook so getUpdates works cleanly
+  await tg("deleteWebhook", { drop_pending_updates: false });
+
+  setInterval(() => {
+    void pollOutboundAsks();
+  }, 30_000);
+  void pollOutboundAsks();
+
+  let offset = 0;
+  while (true) {
+    const res = await tg("getUpdates", { offset, timeout: 25, allowed_updates: ["message", "callback_query"] }, 35_000);
+    if (res.ok && Array.isArray(res.result)) {
+      for (const u of res.result as TgUpdate[]) {
+        offset = Math.max(offset, u.update_id + 1);
+        if (u.callback_query) {
+          void handleCallback(u.callback_query);
+        } else if (u.message?.text) {
+          void handleMessage(u.message);
+        }
+      }
+    } else {
+      await new Promise((r) => setTimeout(r, 3000));
+    }
+  }
+}
+
+void main();
