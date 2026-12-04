@@ -11,69 +11,6 @@ open LungSpec LungSpec.System
 
 namespace Lung.Interp
 
-/-- The verifier handler: ask the port whether this finish may stand; a refusal's feedback is stored for the agent to read. What a verdict says, stores and
-becomes as an event is `LungSpec.InterpPlan.gatePlan` and `gateDone`; this asks the questions and performs the plan. -/
-def runGate (e : Env) (reply : Payload) : IO SEvent := do
-  let some g := e.gate | return LungSpec.InterpPlan.gateDone none none
-  let text := LungSpec.InterpPlan.replyText (← e.store.get) reply
-  let strike (cmd : String) : IO (Bool × String) := do
-    let some sb := e.sandbox | pure LungSpec.InterpPlan.noJail
-    let r ← sb.strike (LungSpec.InterpPlan.gateCommand cmd)
-    pure (r.ok, r.render)
-  let changed : IO Bool := do
-    let o ← IO.Process.output { cmd := "git", args := #["-C", g.workdir, "status", "--porcelain"] }
-    pure (LungSpec.InterpPlan.changedOf o.stdout)
-  let verdict ← Lung.Verifier.check g text strike changed pure
-  let plan := LungSpec.InterpPlan.gatePlan verdict
-  IO.eprintln plan.say
-  let stored ← plan.store.mapM fun msg => do put e (← excerpt e "verify" msg)
-  pure (LungSpec.InterpPlan.gateDone verdict stored)
-
-/-- One tool call, run by its port and answered with the (excerpted) result, paired by the machine's call id (`LungSpec.InterpPlan.callDone`). -/
-def runCall (e : Env) (c : ToolCall) : IO (SEvent × String × Nat) := do
-  let call := (← e.calls.get)[c.id]!
-  let port := e.tools[LungSpec.InterpPlan.toolSlot c.tool]!
-  let t0 ← IO.monoNanosNow
-  let (ran, text) ← port.run call.args
-  let ms := LungSpec.CallNumbers.ms t0 (← IO.monoNanosNow)
-  let msg ← excerpt e port.name text
-  IO.eprintln (LungSpec.InterpPlan.callLine port.name c.id msg.length)
-  pure (LungSpec.InterpPlan.callDone c ran (← put e (Lung.Native.encodeToolResult call.id msg)), port.name, ms)
-
-/-- A batch. Python's guest is one process with shared variables, so this handler runs its calls one after another; a handler
-for a parallel-safe tool would run them concurrently, and the machine accepts the answers in any order. -/
-def runBatch (e : Env) (batch : List ToolCall) : IO (List SEvent) := do
-  let mut out : List SEvent := []
-  let mut per : List (String × Nat) := []
-  let t0 ← IO.monoNanosNow
-  for c in batch do
-    let (ev, name, ms) ← runCall e c
-    out := out ++ [ev]
-    per := per ++ [(name, ms)]
-  let wall := LungSpec.CallNumbers.ms t0 (← IO.monoNanosNow)
-  -- the calls ran one after another: `conc` is false; the next model call's record carries them
-  e.stats.modify fun x => { x with tools := x.tools.merge (.batch wall per) }
-  pure out
-
-/-- The inbox, polled at every boundary: what `intake` (the proved decision) accepts becomes input events, before whatever is already
-queued, so a steer is buffered ahead of the reply being applied. Items already recorded in the journal are only acknowledged. Which items those are, what
-each is told and what it becomes is `LungSpec.InterpPlan` (`ackIds`, `pollEvent`) and `LungSpec.Provenance` (`admitsE`, `admitIdsE`: each file read by its stamp, a bare file exactly as before: `admitsE_legacy`); this reads the inbox and performs it. -/
-def poll (e : Env) : IO (List (SEvent × Option String)) := do
-  let some ib := e.inbox | return []
-  -- messages from outside (members that finished) arrive in the inbox like any other: one door in
-  for m in ← e.pump do
-    let _ ← ib.send (pumpId (← IO.monoNanosNow) (hash m)) (LungSpec.Provenance.memberText m)
-  let items := (← ib.list).toList.map fun it => (it.id, it.text)
-  let seen ← e.seen.get
-  for id in LungSpec.InterpPlan.ackIds seen (items.map (·.1)) do ib.ack id        -- recorded before a crash took the acknowledgement
-  let mut out : List (SEvent × Option String) := []
-  for a in LungSpec.Provenance.admitsE seen items do
-    let text ← excerpt e "inbox" a.note
-    IO.eprintln a.log
-    out := out ++ (LungSpec.InterpPlan.pollEvent e.lim.admitCap a.toAdmit (← put e text)).toList
-  e.seen.modify (LungSpec.Provenance.admitIdsE seen items ++ ·)
-  pure out
-
 /-- Perform a run's end as the spec decided it (`LungSpec.System.endReport`, or `LungSpec.SessionRound.endReportR` under the session switch): the
 record, if any, goes to the journal and the words become the report; nothing when the run (or, under the switch, this round) already ended. -/
 def applyEnd (e : Env) (report : IO.Ref (Option String)) (r : Option (Option LungSpec.Entry × String)) : IO Unit := do
@@ -83,6 +20,34 @@ def applyEnd (e : Env) (report : IO.Ref (Option String)) (r : Option (Option Lun
 
 /-- Perform `act` when the flag says so, else answer `dflt`: the flag is the spec's decision, read here and not made. -/
 def onlyIf {α : Type} (flag : Bool) (act : IO α) (dflt : α) : IO α := if flag then act else pure dflt
+
+/-- The verifier handler: ask the port whether this finish may stand; a refusal's feedback is stored for the agent to read. What a verdict says, stores and
+becomes as an event is `LungSpec.InterpPlan.gatePlan` and `gateDone`; orchestration lives in `LungSpec.InterpStep.runGateM`. -/
+def runGate (e : Env) (reply : Payload) : IO SEvent :=
+  let strike (cmd : String) : IO (Bool × String) :=
+    LungSpec.InterpStep.strikeM e.sandbox (fun sb c => do let r ← sb.strike c; pure (r.ok, r.render)) cmd
+  let check (g : Lung.Verifier.Cfg) (text : String) : IO (Option String) :=
+    let changed : IO Bool := do
+      let o ← IO.Process.output { cmd := "git", args := #["-C", g.workdir, "status", "--porcelain"] }
+      pure (LungSpec.InterpPlan.changedOf o.stdout)
+    Lung.Verifier.check g text strike changed pure
+  LungSpec.InterpStep.runGateM e.gate e.store.get check IO.eprintln (fun msg => do put e (← excerpt e "verify" msg)) reply
+
+/-- One tool call, run by its port and answered with the (excerpted) result, paired by the machine's call id (`LungSpec.InterpPlan.callDone`; orchestration in `LungSpec.InterpStep.runCallM`). -/
+def runCall (e : Env) (c : ToolCall) : IO (SEvent × String × Nat) :=
+  LungSpec.InterpStep.runCallM (fun id => do pure (← e.calls.get)[id]!) (fun slot => e.tools[slot]!)
+    (·.name) (fun p args => p.run args) IO.monoNanosNow (excerpt e) IO.eprintln (put e) c
+
+/-- A batch. Python's guest is one process with shared variables, so this handler runs its calls one after another (`LungSpec.InterpStep.runBatchM`). -/
+def runBatch (e : Env) (batch : List ToolCall) : IO (List SEvent) :=
+  LungSpec.InterpStep.runBatchM (runCall e) IO.monoNanosNow
+    (fun t => e.stats.modify fun x => { x with tools := x.tools.merge t }) batch
+
+/-- The inbox, polled at every boundary (`LungSpec.InterpStep.pollM`). -/
+def poll (e : Env) : IO (List (SEvent × Option String)) :=
+  LungSpec.InterpStep.pollM e.inbox e.pump IO.monoNanosNow pumpId (fun ib id text => do let _ ← ib.send id text)
+    (fun ib => do pure ((← ib.list).toList.map fun it => (it.id, it.text))) e.seen.get (fun ib id => ib.ack id)
+    (excerpt e "inbox") IO.eprintln (put e) e.lim.admitCap (fun ids => e.seen.modify (ids ++ ·))
 
 /-- The reminder the harness may give, once (`LungSpec.Outcome.reminderDecision` decides from typed facts only: the contract's switch, the reminder
 state, and the reply's own facts — its call list is empty or not, whether the provider cut it off, whether it was the final call). The message is the
@@ -99,28 +64,12 @@ def remind (e : Env) (req : LlmReq) (calls : List ToolCall) (truncated : Bool) :
     -- excerpted like every text bound for the context, so admission can never refuse it (it is small; the fold only ever shortens a long one)
     pure (some (← put e (← excerpt e "harness" LungSpec.Outcome.reminderMessage)))
 
-/-- **The run's money, after one model call** (decision 0032, `LUNG_SPEND=1`): the reply's reported cost and its usage are
-recorded in the run's account, `LungSpec.Spend.plan` is consulted, and at a checkpoint the two questions go to the decision
-model (`Lung.Spend.afterReply`). `true` when the run stopped — the stop is then the run's typed end, appended to the journal
-and reported (`LungSpec.System.endOutcome`), exactly as the read-only-path stop is — and `false` when it goes on. With the
-feature off (`e.lim.spend = none`) it does nothing and answers `false`: the run is the run it always was. -/
-def moneyStep (e : Env) (h : Host) (report : IO.Ref (Option String)) (evs : List SEvent) : IO Bool := do
-  match e.lim.spend with
-  | none => return false
-  | some _ =>
-    -- the reply's own numbers: what the provider said the call used, and the cost it reported (`Stats`, set by `callModel`)
-    let st ← e.stats.get
-    -- a call that got NO REPLY (a typed provider failure) spends nothing new (`LungSpec.System`: a failure completes the call without a charge), so there is nothing to price: no cost is recorded and nothing is stopped.
-    -- Pricing it as a reply with no usage made one provider timeout end a whole task `unpriced`.
-    let some (usage, reported) := LungSpec.InterpRun.priced evs st.lastUsage st.lastReported | return false
-    let msgs := Lung.Native.render (← e.store.get) h.turn.agent.req.context
-    let (ctx, step) ← Lung.Spend.afterReply e.lim.spend (← e.money.get) e.intent (Lung.Spend.recentText msgs)
-      (Lung.Spend.usageOf usage) reported
-    e.money.set ctx
-    let some r := LungSpec.InterpRun.stopOf step | return false
-    IO.eprintln (Lung.Spend.stopSay r)
-    applyEnd e report (LungSpec.System.endOutcome (Lung.Spend.stopOutcome r) (← report.get))
-    return true
+/-- **The run's money, after one model call** (decision 0032, `LUNG_SPEND=1`; orchestration in `LungSpec.InterpStep.moneyStepM`). -/
+def moneyStep (e : Env) (h : Host) (report : IO.Ref (Option String)) (evs : List SEvent) : IO Bool :=
+  LungSpec.InterpStep.moneyStepM e.lim.spend
+    (do let st ← e.stats.get; pure (st.lastUsage, st.lastReported))
+    (do pure (Lung.Spend.recentText (Lung.Native.render (← e.store.get) h.turn.agent.req.context)))
+    e.money.get Lung.Spend.afterReply Lung.Spend.usageOf e.money.set IO.eprintln report.get (applyEnd e report) e.intent evs
 
 /-- The rest of one model call that was not stopped by its money: a reply that ended its turn with no tool call: the contract's one reminder, delivered ahead of the reply
 (`LungSpec.Outcome.reminderEvents`), so the machine's own step buffers it as a steer and the run goes on; the second such end gives none and the run ends (`noFinishStep`).
