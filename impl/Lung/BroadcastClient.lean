@@ -106,23 +106,19 @@ private def postRegistration (tr : Transport) (acfg : AdapterConfig) (validCfg :
   catch e =>
     pure (.error (.httpFailed (redactSecret mgmtKey (toString e))))
 
+private def resolveManagementKey (resolve : SecretResolver) (validCfg : BroadcastConfig) :
+    IO (Except Error String) := do
+  pure ((← resolve validCfg.managementKeyRef).mapError (.secretUnavailable validCfg.managementKeyRef))
+
 /-- Validate `cfg` fail-closed, check existing destinations, and idempotently register via
 `POST /observability/destinations` only when no matching active destination exists. -/
 def registerWith (tr : Transport) (resolve : SecretResolver) (acfg : AdapterConfig)
-    (cfg : BroadcastConfig) : IO (Except Error RegisterOutcome) := do
-  match validateConfig cfg with
-  | .error r => pure (.error (.refusal r))
-  | .ok validCfg =>
-    match ← resolve validCfg.managementKeyRef with
-    | .error detail => pure (.error (.secretUnavailable validCfg.managementKeyRef detail))
-    | .ok mgmtKey =>
-      match ← fetchDestinations tr acfg validCfg mgmtKey with
-      | .error e => pure (.error e)
-      | .ok existing =>
-        match planRegistrationStep validCfg mgmtKey existing with
-        | .error r => pure (.error (.refusal r))
-        | .ok (.done d) => pure (.ok (.alreadyRegistered d))
-        | .ok (.post url hdrs payload) => postRegistration tr acfg validCfg mgmtKey url hdrs payload
+    (cfg : BroadcastConfig) : IO (Except Error RegisterOutcome) := ExceptT.run do
+  let validCfg ← ExceptT.mk (pure ((validateConfig cfg).mapError Error.refusal))
+  let mgmtKey ← ExceptT.mk (resolveManagementKey resolve validCfg)
+  let existing ← ExceptT.mk (fetchDestinations tr acfg validCfg mgmtKey)
+  let step ← ExceptT.mk (pure ((planRegistrationStep validCfg mgmtKey existing).mapError Error.refusal))
+  ExceptT.mk (step.dispatch (fun d => pure (.ok (.alreadyRegistered d))) (postRegistration tr acfg validCfg mgmtKey))
 
 /-- List existing Broadcast destinations over the real HTTP/TLS substrate (`Lung.httpRequest`)
 and `envSecretResolver`. -/

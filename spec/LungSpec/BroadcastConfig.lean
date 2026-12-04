@@ -609,6 +609,12 @@ def planRegistrationStep (cfg : BroadcastConfig) (mgmtKey : String)
   | .ok (.create payload) =>
     .ok (.post (destinationsUrl cfg.apiEndpoint) (authHeaders mgmtKey cfg.workspaceId) payload)
 
+/-- Eliminate a `RegistrationStep` into an arbitrary handler without branching on it in `impl/`. -/
+def RegistrationStep.dispatch {α : Type} (onDone : ExistingDestination → α)
+    (onPost : String → String → String → α) : RegistrationStep → α
+  | .done d => onDone d
+  | .post url hdrs payload => onPost url hdrs payload
+
 /-! ## Theorems -/
 
 /-- `DestinationKind.ofString?` inverts `DestinationKind.toString`. -/
@@ -1579,5 +1585,26 @@ example :
       [{ sampleExistingCh with targetKey := ("https://localhost:8443", "other_db", "OPENROUTER_TRACES") }]
       { sampleExistingCh with targetKey := ("https://localhost:8443", "other_db", "OPENROUTER_TRACES") }
       (by decide +kernel) (by simp) (by decide +kernel))
+
+/-- `RegistrationStep.dispatch` invokes `onDone` on `.done d`. -/
+theorem registrationStep_dispatch_done {α : Type} (onDone : ExistingDestination → α)
+    (onPost : String → String → String → α) (d : ExistingDestination) :
+    RegistrationStep.dispatch onDone onPost (.done d) = onDone d := rfl
+
+/-- `RegistrationStep.dispatch` invokes `onPost` on `.post url hdrs payload`. -/
+theorem registrationStep_dispatch_post {α : Type} (onDone : ExistingDestination → α)
+    (onPost : String → String → String → α) (url hdrs payload : String) :
+    RegistrationStep.dispatch onDone onPost (.post url hdrs payload) = onPost url hdrs payload := rfl
+
+example :
+    RegistrationStep.dispatch (fun d => d.id) (fun url _ _ => url) (.done sampleExistingCh) =
+      "dest-ch-001" := by
+  decide +kernel
+
+example :
+    RegistrationStep.dispatch (fun d => d.id) (fun url _ _ => url)
+      (.post "https://localhost:8080/api/v1/observability/destinations" "h" "p") =
+      "https://localhost:8080/api/v1/observability/destinations" := by
+  decide +kernel
 
 end LungSpec.BroadcastConfig
