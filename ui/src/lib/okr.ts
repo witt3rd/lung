@@ -43,15 +43,20 @@ export function completionPct(split: ItemsCompletionSplit | null | undefined): n
   return Math.max(0, Math.min(100, Math.round((split.landed / total) * 100)));
 }
 
-/** Format completion summary matching InitiativeDrawer ("X done · Y running · Z left [· B blocked] (P%)"). */
-export function formatCompletionSummary(split: ItemsCompletionSplit | null | undefined): string {
+/** Format completion counts without trailing percentage ("X done · Y running · Z left [· B blocked]"). */
+export function formatCompletionCounts(split: ItemsCompletionSplit | null | undefined): string {
   const done = split?.landed ?? 0;
   const running = split?.running ?? 0;
   const left = split?.left ?? Math.max(0, (split?.remaining ?? 0) - running);
   const blocked = split?.blocked ?? 0;
-  const pct = completionPct(split);
   const blockedPart = blocked > 0 ? ` · ${blocked} blocked` : "";
-  return `${done} done · ${running} running · ${left} left${blockedPart} (${pct}%)`;
+  return `${done} done · ${running} running · ${left} left${blockedPart}`;
+}
+
+/** Format completion summary matching InitiativeDrawer ("X done · Y running · Z left [· B blocked] (P%)"). */
+export function formatCompletionSummary(split: ItemsCompletionSplit | null | undefined): string {
+  const pct = completionPct(split);
+  return `${formatCompletionCounts(split)} (${pct}%)`;
 }
 
 export type NextStepBadgeTone = "insight" | "running" | "queued" | "cost" | "progress" | "failure" | "";

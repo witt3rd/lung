@@ -646,15 +646,16 @@
                         };
                       }}
                     >
-                      <span class="badge {badge.tone}">{badge.label}</span>
-                      <span class="okr-ini-main">
-                        <span class="okr-ini-top">
-                          <span>{ini.title}</span>
-                          <span class="muted mono">{ini.slug}</span>
-                        </span>
+                      <span class="okr-ini-head">
+                        <span class="badge {badge.tone} okr-ini-badge">{badge.label}</span>
+                        <span class="muted mono okr-ini-id">{ini.slug}</span>
+                      </span>
+                      <span class="okr-ini-title">{ini.title}</span>
+                      <span class="okr-ini-foot">
                         <span class="okr-ini-meta muted">
                           {#if ini.items_split}
-                            <span class="mono">{formatCompletionSummary(ini.items_split)}</span>
+                            <span class="mono">{formatCompletionCounts(ini.items_split)}</span>
+                            <span class="mono okr-ini-pct">{iniPct}%</span>
                           {:else}
                             <span class="mono muted">p{ini.priority}</span>
                           {/if}
@@ -1053,14 +1054,17 @@
   }
   .okr-ini-chip {
     display: flex;
-    align-items: flex-start;
-    gap: 8px;
+    flex-direction: column;
+    align-items: stretch;
+    gap: 10px;
     width: 100%;
+    height: 100%;
+    text-align: left;
     background: var(--lung-bg);
     color: var(--lung-text);
     border: 1px solid var(--lung-border);
     border-radius: var(--lung-radius-sm);
-    padding: 8px 10px;
+    padding: 12px 14px;
     font-size: 12px;
     font-weight: 500;
   }
@@ -1085,23 +1089,36 @@
   .kr-sep {
     opacity: 0.65;
   }
-  .okr-ini-main {
-    display: grid;
-    gap: 4px;
-    text-align: left;
-    min-width: 0;
-    flex: 1 1 auto;
-  }
-  .okr-ini-top {
+  .okr-ini-head {
     display: flex;
     justify-content: space-between;
-    align-items: baseline;
+    align-items: center;
     gap: 8px;
-    min-width: 0;
+    width: 100%;
+  }
+  .okr-ini-badge,
+  .okr-ini-id {
+    white-space: nowrap;
+    flex-shrink: 0;
+  }
+  .okr-ini-title {
+    display: block;
+    line-height: 1.4;
+    overflow-wrap: break-word;
+  }
+  .okr-ini-foot {
+    margin-top: auto;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    width: 100%;
   }
   .okr-ini-meta {
     display: flex;
     justify-content: space-between;
+    align-items: baseline;
+    gap: 8px;
+    white-space: nowrap;
     align-items: center;
     gap: 8px;
     font-size: 11px;
