@@ -1,5 +1,6 @@
 import LungSpec.WorkSetup
 import LungSpec.WorkRun
+import LungSpec.ProcProgress
 /-! # WorkCalls: the process each setup step of `lung-work run` starts (decision 0043; item W1 of docs/studies/unverified-mass/part-b.md)
 
 `Lung.WorkMain.run` used to write, step by step, the command, the arguments, the directory and the environment of every process the setup starts. Here they are data: `Call` is one process, `Setup` what the
@@ -77,6 +78,33 @@ def buildCall (x : Setup) : Option Call :=
   | [] => none
   | ts => some { cmd := "timeout", args := ["--foreground", toString x.buildSecs, "mise", "exec", "--"] ++ ts, cwd := some x.work, env := x.penv }
 
+/-- The repository's own prepare hook watched by `ProcProgress` (no `timeout --foreground` wrapper), in the worktree, with the toolchain's environment. -/
+def hookCallWatched (x : Setup) : Call :=
+  { cmd := "./.land/land.d/prepare", args := [], cwd := some x.work, env := x.penv }
+
+/-- The `ProcProgress`-watched hook process when the worktree has the hook, whatever the project: none otherwise. -/
+def hookCallIfWatched (x : Setup) (hasHook : Bool) : Option Call :=
+  if hasHook then some (hookCallWatched x) else none
+
+/-- The prep watched by `ProcProgress` (no `timeout --foreground` wrapper): none when the host has no command for the project. -/
+def prepCallWatched (x : Setup) : Option Call :=
+  match x.prep with
+  | some p => some { cmd := "bash", args := ["-c", p], cwd := some x.work, env := x.penv }
+  | none => none
+
+/-- The prebuild watched by `ProcProgress` (no `timeout --foreground` wrapper): none when the worktree names no target. -/
+def buildCallWatched (x : Setup) : Option Call :=
+  match x.targets with
+  | [] => none
+  | ts => some { cmd := "mise", args := ["exec", "--"] ++ ts, cwd := some x.work, env := x.penv }
+
+/-- The `ProcProgress.Kind` for a watched setup step (`hook` and `prep` share `.prep`, `build` is `.build`). -/
+def watchKindOf : Step → Option ProcProgress.Kind
+  | .hook => some .prep
+  | .prep => some .prep
+  | .build => some .build
+  | _ => none
+
 /-- **The process of a setup step**: none for `project` and `repo` (they test a value), for a `prep` with no command and a `build` with no targets. -/
 def stepCall (x : Setup) : Step → Option Call
   | .project => none
@@ -87,6 +115,13 @@ def stepCall (x : Setup) : Step → Option Call
   | .hook => some (hookCall x)
   | .prep => prepCall x
   | .build => buildCall x
+
+/-- **The process of a setup step under `ProcProgress` watching**: identical to `stepCall` except `hook`, `prep`, and `build` run directly without `timeout --foreground`. -/
+def stepCallWatched (x : Setup) : Step → Option Call
+  | .hook => some (hookCallWatched x)
+  | .prep => prepCallWatched x
+  | .build => buildCallWatched x
+  | s => stepCall x s
 
 /-! The run's knowledge grows step by step: each update is a function here, so the interpreter builds no record of its own. -/
 def Setup.start (foreign : Bool) (project tool : String) (prep : Option String) : Setup := { foreign, project, tool, prep }
@@ -99,6 +134,9 @@ def Setup.withTargets (x : Setup) (targets : List String) : Setup := { x with ta
 
 /-- **The processes the steps that run start, in the order of the steps.** -/
 def callsOf (x : Setup) (cfg : Cfg) : List Call := (steps cfg).filterMap (stepCall x)
+
+/-- **The processes the steps that run start under `ProcProgress` watching, in the order of the steps.** -/
+def callsOfWatched (x : Setup) (cfg : Cfg) : List Call := (steps cfg).filterMap (stepCallWatched x)
 
 theorem stepCall_project (x : Setup) : stepCall x .project = none := rfl
 
@@ -158,6 +196,69 @@ theorem stepCall_hook_bounded (x : Setup) :
 /-- **A worktree without the hook starts no process for it; with it, any project gets the step's bounded call.** -/
 theorem hookCallIf_iff (x : Setup) : hookCallIf x false = none ∧ hookCallIf x true = stepCall x .hook := ⟨rfl, rfl⟩
 
+/-- **Watched `hook`, `prep`, and `build` calls run directly without `timeout --foreground`.** -/
+theorem stepCallWatched_hook (x : Setup) :
+    stepCallWatched x .hook = some { cmd := "./.land/land.d/prepare", args := [], cwd := some x.work, env := x.penv } := rfl
+
+theorem hookCallIfWatched_iff (x : Setup) :
+    hookCallIfWatched x false = none ∧ hookCallIfWatched x true = stepCallWatched x .hook := ⟨rfl, rfl⟩
+
+theorem stepCallWatched_prep_none (x : Setup) (h : x.prep = none) : stepCallWatched x .prep = none := by
+  simp [stepCallWatched, prepCallWatched, h]
+
+theorem stepCallWatched_prep (x : Setup) (p : String) (h : x.prep = some p) :
+    stepCallWatched x .prep = some { cmd := "bash", args := ["-c", p], cwd := some x.work, env := x.penv } := by
+  simp [stepCallWatched, prepCallWatched, h]
+
+theorem stepCallWatched_build_none (x : Setup) (h : x.targets = []) : stepCallWatched x .build = none := by
+  simp [stepCallWatched, buildCallWatched, h]
+
+theorem stepCallWatched_build (x : Setup) (t : String) (ts : List String) (h : x.targets = t :: ts) :
+    stepCallWatched x .build = some { cmd := "mise", args := ["exec", "--"] ++ (t :: ts), cwd := some x.work, env := x.penv } := by
+  simp [stepCallWatched, buildCallWatched, h]
+
+/-- **No watched setup step (outside `.cache`) ever invokes `timeout`.** -/
+theorem stepCallWatched_no_timeout (x : Setup) (s : Step) (hs : s ≠ .cache) (c : Call) (hc : stepCallWatched x s = some c) :
+    c.cmd ≠ "timeout" := by
+  cases s with
+  | project => simp [stepCallWatched, stepCall] at hc
+  | repo => simp [stepCallWatched, stepCall] at hc
+  | tool => simp [stepCallWatched, stepCall, toolCall] at hc; subst hc; simp
+  | cache => exact absurd rfl hs
+  | worktree =>
+    by_cases hf : x.foreign = true
+    · simp [stepCallWatched, stepCall, worktreeCall, hf] at hc; subst hc; simp
+    · simp [stepCallWatched, stepCall, worktreeCall, hf] at hc; subst hc; simp
+  | hook => simp [stepCallWatched, hookCallWatched] at hc; subst hc; simp
+  | prep =>
+    cases hp : x.prep with
+    | none => simp [stepCallWatched, prepCallWatched, hp] at hc
+    | some p => simp [stepCallWatched, prepCallWatched, hp] at hc; subst hc; simp
+  | build =>
+    cases ht : x.targets with
+    | nil => simp [stepCallWatched, buildCallWatched, ht] at hc
+    | cons t ts => simp [stepCallWatched, buildCallWatched, ht] at hc; subst hc; simp
+
+/-- **A foreign project under `ProcProgress` watching still never calls `scripts/wt`.** -/
+theorem stepCallWatched_foreign_no_wt (x : Setup) (h : x.foreign = true) (s : Step) (hs : s ≠ .cache) (c : Call)
+    (hc : stepCallWatched x s = some c) : c.cmd ≠ "scripts/wt" := by
+  cases s with
+  | hook => simp [stepCallWatched, hookCallWatched] at hc; subst hc; simp
+  | prep =>
+    cases hp : x.prep with
+    | none => simp [stepCallWatched, prepCallWatched, hp] at hc
+    | some p => simp [stepCallWatched, prepCallWatched, hp] at hc; subst hc; simp
+  | build =>
+    cases ht : x.targets with
+    | nil => simp [stepCallWatched, buildCallWatched, ht] at hc
+    | cons t ts => simp [stepCallWatched, buildCallWatched, ht] at hc; subst hc; simp
+  | project | tool | cache | repo | worktree =>
+    exact stepCall_foreign_no_wt x h _ hs c hc
+
+theorem watchKindOf_watched :
+    watchKindOf .hook = some .prep ∧ watchKindOf .prep = some .prep ∧ watchKindOf .build = some .build :=
+  ⟨rfl, rfl, rfl⟩
+
 /-! ## Non-vacuity -/
 
 /-- A run of the tool's own project, with a prep and one target. -/
@@ -176,5 +277,11 @@ example : (stepCall ownRun .build).map (·.args) = some ["--foreground", "7", "m
 example : (stepCall { ownRun with tool := "/t", url := "u" } .cache).map (·.env) = some [("LUNG_REPO_URL", some "u")] := by decide
 example : (claimVarCall ownRun).args = ["config", "state", "vars", "set", "claim=i", "--branch", "agent/i"] := by decide
 example : (fetchCall "/r").args.head? = some "60" ∧ (scratchCall "/tmp").args = ["-d", "/tmp/lung-run.XXXXXX"] := by decide
+example : (stepCallWatched ownRun .hook).map (·.cmd) = some "./.land/land.d/prepare" ∧ (stepCallWatched ownRun .hook).map (·.args) = some [] := by decide
+example : (stepCallWatched ownRun .prep).map (·.cmd) = some "bash" ∧ (stepCallWatched ownRun .prep).map (·.args) = some ["-c", "make"] := by decide
+example : (stepCallWatched ownRun .build).map (·.cmd) = some "mise" ∧ (stepCallWatched ownRun .build).map (·.args) = some ["exec", "--", "t"] := by decide
+example : hookCallIfWatched ownRun false = none ∧ hookCallIfWatched ownRun true = stepCallWatched ownRun .hook := by decide
+example : (callsOfWatched { ownRun with foreign := true } ⟨true, true, true, true, true, true⟩).map (·.cmd) = ["test", "git", "./.land/land.d/prepare", "bash"] := by decide
+example : (callsOfWatched ownRun ⟨false, true, true, true, true, false⟩).map (·.cmd) = ["scripts/wt", "bash", "mise"] := by decide
 
 end LungSpec.WorkCalls
