@@ -1325,6 +1325,45 @@ def runtimeJsonResult (hostId : String) (res : Except String (Option HostProfile
     Except String Json :=
   (requireHostRow hostId res).map HostProfileRow.toRuntimeJson
 
+/-! ## Monadic orchestration for `Lung.HostProfileDb` (`upsertHostsM`, `writeImportJsonM`, `resolveHostIdM`, `loadRuntimeProfileFromDbM`) -/
+
+/-- Monadic orchestration for `upsertHosts`: validates via `prepareUpsertSql` before running `execSql`. -/
+def upsertHostsM {m : Type → Type} [Monad m]
+    (execSql : String → m (Except String Unit))
+    (rows : List HostProfileRow) : m (Except String Unit) := do
+  match prepareUpsertSql rows with
+  | .error msg => pure (.error msg)
+  | .ok sql => execSql sql
+
+/-- Monadic orchestration for `writeImportJson`: decodes via `decodeImportDoc` and upserts via `upsertHostsM`. -/
+def writeImportJsonM {m : Type → Type} [Monad m]
+    (execSql : String → m (Except String Unit))
+    (rawJson : String) : m (Except String Unit) := do
+  match decodeImportDoc rawJson with
+  | .error msg => pure (.error msg)
+  | .ok rows => upsertHostsM execSql rows
+
+/-- Monadic orchestration for `resolveHostId`: queries `getEnv`, optionally runs `hostname -s` via `runHostname` when `needsHostnameLookup` holds, and resolves via `resolveHostIdOpt`. -/
+def resolveHostIdM {m : Type → Type} [Monad m]
+    (getEnv : String → m (Option String))
+    (runHostname : IO.Process.SpawnArgs → m String) : m (Except String String) := do
+  let envHost ← getEnv "LUNG_HOST"
+  let hostnameOut ← (hostnameArgs? envHost).mapM runHostname
+  pure (resolveHostIdOpt envHost hostnameOut)
+
+/-- Monadic orchestration for `loadRuntimeProfileFromDb`: resolves `conn` from env, resolves `hostId`, reads the host row, and projects via `runtimeJsonResult`. -/
+def loadRuntimeProfileFromDbM {m : Type → Type} [Monad m] {conn : Type}
+    (connFromEnvOnly : m (Except String conn))
+    (resolveHost : m (Except String String))
+    (readHost : conn → String → m (Except String (Option HostProfileRow))) :
+    m (Except String Json) := do
+  match ← connFromEnvOnly with
+  | .error e => pure (.error e)
+  | .ok c =>
+    match ← resolveHost with
+    | .error e => pure (.error e)
+    | .ok hostId => runtimeJsonResult hostId <$> readHost c hostId
+
 /-- `needsHostnameLookup` skips `hostname -s` whenever `LUNG_HOST` is non-empty after trimming. -/
 theorem needsHostnameLookup_some_nonempty (h : String) (hne : (trimStr h).isEmpty = false) :
     needsHostnameLookup (some h) = false := by
@@ -1355,7 +1394,62 @@ theorem runtimeJsonResult_missing (hostId : String) :
     runtimeJsonResult hostId (.ok none) =
       .error s!"host profile not found in lung.host_profiles for host_id={hostId}" := rfl
 
--- Non-vacuity witnesses for HostProfileDb boundary helpers:
+/-- `upsertHostsM` fails closed on empty input without touching SQL. -/
+theorem upsertHostsM_empty_no_sql :
+    (upsertHostsM (m := StateM (List String))
+      (fun sql => do modify (· ++ [sql]); pure (.ok ())) []).run [] =
+    (.error "no host profiles to upsert", []) := rfl
+
+/-- `upsertHostsM` passes prepared SQL to `execSql` when validation succeeds. -/
+theorem upsertHostsM_ok_runs_sql (rows : List HostProfileRow) (sql : String)
+    (h : prepareUpsertSql rows = .ok sql) :
+    (upsertHostsM (m := StateM (List String))
+      (fun s => do modify (· ++ [s]); pure (.ok ())) rows).run [] =
+    (.ok (), [sql]) := by
+  simp [upsertHostsM, h, bind, pure, StateT.bind, StateT.pure, modify, modifyGet, MonadStateOf.modifyGet, StateT.modifyGet, StateT.run]
+
+/-- `writeImportJsonM` fails closed on invalid JSON without touching SQL. -/
+theorem writeImportJsonM_invalid_no_sql (rawJson msg : String)
+    (h : decodeImportDoc rawJson = .error msg) :
+    (writeImportJsonM (m := StateM (List String))
+      (fun sql => do modify (· ++ [sql]); pure (.ok ())) rawJson).run [] =
+    (.error msg, []) := by
+  simp [writeImportJsonM, h, pure, StateT.pure, StateT.run]
+
+/-- `resolveHostIdM` returns trimmed `LUNG_HOST` without spawning `hostname -s` when non-empty. -/
+theorem resolveHostIdM_env_skips_hostname (h : String) (hne : (trimStr h).isEmpty = false) :
+    (resolveHostIdM (m := StateM Nat)
+      (fun _ => pure (some h))
+      (fun _ => do modify (· + 1); pure "other")).run 0 =
+    (.ok (trimStr h), 0) := by
+  simp [resolveHostIdM, hostnameArgs?, needsHostnameLookup, hne, resolveHostIdOpt, resolveHostId,
+    Option.mapM, Option.map, Option.filter, bind, pure, StateT.bind, StateT.pure, StateT.run]
+
+/-- `loadRuntimeProfileFromDbM` fails closed on DB connection error without resolving host or reading rows. -/
+theorem loadRuntimeProfileFromDbM_conn_error (e : String) :
+    (loadRuntimeProfileFromDbM (m := StateM (List String)) (conn := Unit)
+      (pure (.error e))
+      (do modify (· ++ ["resolve"]); pure (.ok "w1"))
+      (fun _ _ => do modify (· ++ ["read"]); pure (.ok none))).run [] =
+    (.error e, []) := by
+  simp [loadRuntimeProfileFromDbM, bind, pure, StateT.bind, StateT.pure, StateT.run]
+
+/-- `loadRuntimeProfileFromDbM` fails closed on host resolution error without reading rows. -/
+theorem loadRuntimeProfileFromDbM_resolve_error (e : String) :
+    (loadRuntimeProfileFromDbM (m := StateM (List String)) (conn := Unit)
+      (pure (.ok ()))
+      (pure (.error e))
+      (fun _ _ => do modify (· ++ ["read"]); pure (.ok none))).run [] =
+    (.error e, []) := by
+  simp [loadRuntimeProfileFromDbM, bind, pure, StateT.bind, StateT.pure, StateT.run]
+
+/-- `loadRuntimeProfileFromDbM` fails closed when the host row is missing in `lung.host_profiles`. -/
+theorem loadRuntimeProfileFromDbM_missing_row (hostId : String) :
+    loadRuntimeProfileFromDbM (m := Id) (conn := Unit)
+      (.ok ()) (.ok hostId) (fun _ _ => .ok none) =
+    .error s!"host profile not found in lung.host_profiles for host_id={hostId}" := rfl
+
+-- Non-vacuity witnesses for HostProfileDb boundary helpers and orchestration:
 example : needsHostnameLookup (some "  worker-01  ") = false := by decide
 example : needsHostnameLookup (some "   ") = true := by decide
 example : prepareUpsertSql [] = .error "no host profiles to upsert" := rfl
@@ -1363,6 +1457,20 @@ example : (prepareUpsertSql [sampleHostProfile]).isOk = true := by decide
 example : runtimeJsonResult "w1" (.ok none) =
     .error "host profile not found in lung.host_profiles for host_id=w1" := rfl
 example : (runtimeJsonResult "worker-01" (.ok (some sampleHostProfile))).isOk = true := by decide
+example : (upsertHostsM (m := StateM (List String))
+    (fun sql => do modify (· ++ [sql]); pure (.ok ())) [sampleHostProfile]).run [] =
+    (.ok (), [importSql [sampleHostProfile]]) := by rfl
+example : ∀ msg, decodeImportDoc "{}" = .error msg →
+    (writeImportJsonM (m := StateM (List String))
+      (fun sql => do modify (· ++ [sql]); pure (.ok ())) "{}").run [] =
+    (.error msg, []) :=
+  fun msg h => writeImportJsonM_invalid_no_sql "{}" msg h
+example : (resolveHostIdM (m := StateM Nat)
+    (fun _ => pure (some "  worker-01  "))
+    (fun _ => do modify (· + 1); pure "other")).run 0 =
+    (.ok "worker-01", 0) := by rfl
+example : (loadRuntimeProfileFromDbM (m := Id) (conn := Unit)
+    (.ok ()) (.ok "worker-01") (fun _ _ => .ok (some sampleHostProfile))).isOk = true := by decide
 
 end LungSpec.HostProfileDb
 
