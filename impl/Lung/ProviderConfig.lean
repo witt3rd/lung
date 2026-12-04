@@ -18,31 +18,17 @@ abbrev ports (c : Conn) : LungSpec.ProviderConfig.Ports IO := Lung.PoolQueue.pro
 
 /-- Typed reader: read and decode provider and route rows for a project (or all projects if `none`). -/
 def readFromDb (c : Conn) (project : Option String) :
-    IO (Except String (List LungSpec.ProviderConfig.DbProviderRow × List LungSpec.ProviderConfig.DbRouteRow)) := do
-  let p := ports c
-  let pidOpt := project.map LungSpec.ProviderConfig.projectUuid
-  match ← p.queryProviders pidOpt with
-  | .error e => pure (.error e.message)
-  | .ok pLines =>
-    match ← p.queryRoutes pidOpt with
-    | .error e => pure (.error e.message)
-    | .ok rLines => pure (LungSpec.ProviderConfig.decodeDbRows pLines rLines)
+    IO (Except String (List LungSpec.ProviderConfig.DbProviderRow × List LungSpec.ProviderConfig.DbRouteRow)) :=
+  LungSpec.ProviderConfig.readFromDbM (ports c) project
 
 /-- Typed reader: load and reconstruct a project's `ProviderProfile` from Postgres.
 Fails closed on unreachable DB (`.error`) or malformed DB rows; returns `.ok none` if no rows exist. -/
 def readProjectProfile (c : Conn) (project : String) :
-    IO (Except String (Option LungSpec.ProviderProfile.ProviderProfile)) := do
-  match ← readFromDb c (some project) with
-  | .error e => pure (.error e)
-  | .ok (ps, rs) => pure (LungSpec.ProviderConfig.rowsToProfile ps rs)
+    IO (Except String (Option LungSpec.ProviderProfile.ProviderProfile)) :=
+  LungSpec.ProviderConfig.readProjectProfileM (ports c) project
 
 /-- Typed writer: validate JSON through `ProviderProfile.decode` + `Fleet.wellFormed` and upsert transactionally. -/
-def writeImportJson (c : Conn) (rawJson : String) (actor : String := "cli") : IO (Except String Unit) := do
-  match LungSpec.ProviderConfig.decodeImportDoc rawJson with
-  | .error msg => pure (.error msg)
-  | .ok doc =>
-    match ← run c (LungSpec.ProviderConfig.importSql doc actor) [] with
-    | .error e => pure (.error e.message)
-    | .ok _ => pure (.ok ())
+def writeImportJson (c : Conn) (rawJson : String) (actor : String := "cli") : IO (Except String Unit) :=
+  LungSpec.ProviderConfig.writeImportJsonM (ports c) rawJson actor
 
 end Lung.ProviderConfig

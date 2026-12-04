@@ -383,6 +383,37 @@ def runImport {m : Type → Type} [Monad m] (p : Ports m) (filePath : String) (t
       | .error e => do p.errLine e.message; pure e.exit
       | .ok _ => runProviders p none tenant
 
+/-- Typed reader orchestration over `Ports m`: read and decode provider and route rows for a project
+(or all projects if `none`), failing closed on DB or row-decode errors. -/
+def readFromDbM {m : Type → Type} [Monad m] (p : Ports m) (project : Option String) :
+    m (Except String (List DbProviderRow × List DbRouteRow)) := do
+  let pidOpt := project.map projectUuid
+  match ← p.queryProviders pidOpt with
+  | .error e => pure (.error e.message)
+  | .ok pLines =>
+    match ← p.queryRoutes pidOpt with
+    | .error e => pure (.error e.message)
+    | .ok rLines => pure (decodeDbRows pLines rLines)
+
+/-- Typed reader orchestration over `Ports m`: load and reconstruct a project's `ProviderProfile`.
+Fails closed on DB or malformed row errors; returns `.ok none` if no rows exist. -/
+def readProjectProfileM {m : Type → Type} [Monad m] (p : Ports m) (project : String) :
+    m (Except String (Option ProviderProfile)) := do
+  match ← readFromDbM p (some project) with
+  | .error e => pure (.error e)
+  | .ok (ps, rs) => pure (rowsToProfile ps rs)
+
+/-- Typed writer orchestration over `Ports m`: validate JSON through `ProviderProfile.decode` +
+`Fleet.wellFormed` and upsert transactionally without touching `execSql` on invalid input. -/
+def writeImportJsonM {m : Type → Type} [Monad m] (p : Ports m) (rawJson : String) (actor : String := "cli") :
+    m (Except String Unit) := do
+  match decodeImportDoc rawJson with
+  | .error msg => pure (.error msg)
+  | .ok doc =>
+    match ← p.execSql (importSql doc actor) with
+    | .error e => pure (.error e.message)
+    | .ok _ => pure (.ok ())
+
 /-! ## Theorems and non-vacuity witnesses -/
 
 inductive Seen where
@@ -483,5 +514,80 @@ example : selectProvidersSql (some "00000000-0000-7000-8000-000000000001") ≠ s
 
 example : selectRoutesSql (some "00000000-0000-7000-8000-000000000001") ≠ selectRoutesSql none :=
   selectRoutesSql_some_ne_none "00000000-0000-7000-8000-000000000001"
+
+/-- `readFromDbM` fails closed on `queryProviders` error without calling `queryRoutes`. -/
+theorem readFromDbM_providers_error (e : QueueCli.Err) (project : Option String) :
+    (readFromDbM (tracePorts (.error e) (.ok [])) project).run [] =
+      (.error e.message, [.queryProviders (project.map projectUuid)]) := by
+  simp [readFromDbM, tracePorts, StateT.run, bind, pure, StateT.bind, StateT.pure,
+    modify, modifyGet, MonadStateOf.modifyGet, StateT.modifyGet]
+
+/-- `readFromDbM` fails closed on `queryRoutes` error without decoding rows. -/
+theorem readFromDbM_routes_error (e : QueueCli.Err) (project : Option String) :
+    (readFromDbM (tracePorts (.ok []) (.error e)) project).run [] =
+      (.error e.message, [.queryProviders (project.map projectUuid), .queryRoutes (project.map projectUuid)]) := by
+  simp [readFromDbM, tracePorts, StateT.run, bind, pure, StateT.bind, StateT.pure,
+    modify, modifyGet, MonadStateOf.modifyGet, StateT.modifyGet]
+
+/-- `readFromDbM` fails closed on invalid DB rows from `decodeDbRows`. -/
+theorem readFromDbM_decode_error (pLines rLines : List String) (msg : String)
+    (project : Option String) (h : decodeDbRows pLines rLines = .error msg) :
+    (readFromDbM (tracePorts (.ok pLines) (.ok rLines)) project).run [] =
+      (.error msg, [.queryProviders (project.map projectUuid), .queryRoutes (project.map projectUuid)]) := by
+  simp [readFromDbM, h, tracePorts, StateT.run, bind, pure, StateT.bind, StateT.pure,
+    modify, modifyGet, MonadStateOf.modifyGet, StateT.modifyGet]
+
+/-- `readProjectProfileM` returns `.ok none` when no provider rows exist for the project. -/
+theorem readProjectProfileM_empty_none (project : String) :
+    (readProjectProfileM (tracePorts (.ok []) (.ok [])) project).run [] =
+      (.ok none, [.queryProviders (some (projectUuid project)), .queryRoutes (some (projectUuid project))]) := by
+  simp [readProjectProfileM, readFromDbM, decodeDbRows, rowsToProfile, tracePorts,
+    StateT.run, bind, pure, StateT.bind, StateT.pure,
+    modify, modifyGet, MonadStateOf.modifyGet, StateT.modifyGet]
+  rfl
+
+/-- `readProjectProfileM` propagates DB errors from `readFromDbM`. -/
+theorem readProjectProfileM_providers_error (e : QueueCli.Err) (project : String) :
+    (readProjectProfileM (tracePorts (.error e) (.ok [])) project).run [] =
+      (.error e.message, [.queryProviders (some (projectUuid project))]) := by
+  simp [readProjectProfileM, readFromDbM, tracePorts, StateT.run, bind, pure, StateT.bind, StateT.pure,
+    modify, modifyGet, MonadStateOf.modifyGet, StateT.modifyGet]
+
+/-- `writeImportJsonM` refuses invalid JSON without calling `execSql`. -/
+theorem writeImportJsonM_invalid_no_sql (rawJson msg actor : String)
+    (h : decodeImportDoc rawJson = .error msg) :
+    (writeImportJsonM (tracePorts (.ok []) (.ok [])) rawJson actor).run [] =
+      (.error msg, []) := by
+  simp [writeImportJsonM, h, StateT.run, pure, StateT.pure]
+
+/-- `writeImportJsonM` executes `execSql` and returns `.ok ()` on valid JSON and clean DB write. -/
+theorem writeImportJsonM_valid_ok (rawJson actor : String) (doc : ImportDoc)
+    (h : decodeImportDoc rawJson = .ok doc) :
+    (writeImportJsonM (tracePorts (.ok []) (.ok [])) rawJson actor).run [] =
+      (.ok (), [.execSql]) := by
+  simp [writeImportJsonM, h, tracePorts, StateT.run, bind, pure, StateT.bind, StateT.pure,
+    modify, modifyGet, MonadStateOf.modifyGet, StateT.modifyGet]
+
+/-- `writeImportJsonM` propagates `execSql` errors on valid JSON. -/
+theorem writeImportJsonM_sql_error (rawJson actor : String) (doc : ImportDoc) (e : QueueCli.Err)
+    (h : decodeImportDoc rawJson = .ok doc) :
+    (writeImportJsonM (tracePorts (.ok []) (.ok []) none (.error e)) rawJson actor).run [] =
+      (.error e.message, [.execSql]) := by
+  simp [writeImportJsonM, h, tracePorts, StateT.run, bind, pure, StateT.bind, StateT.pure,
+    modify, modifyGet, MonadStateOf.modifyGet, StateT.modifyGet]
+
+/-- Non-vacuity witness: `readProjectProfileM`, `readFromDbM`, and `writeImportJsonM`
+exercise both empty/error paths and valid DB write paths without `native_decide`. -/
+example :
+    let rEmpty := (readProjectProfileM (tracePorts (.ok []) (.ok [])) "lung").run []
+    let rErr := (readFromDbM (tracePorts (.error (.unreachable "down")) (.ok [])) (some "lung")).run []
+    let rBad := (writeImportJsonM (tracePorts (.ok []) (.ok [])) "{" "cli").run []
+    rEmpty = (.ok none, [.queryProviders (some (projectUuid "lung")), .queryRoutes (some (projectUuid "lung"))]) ∧
+    rErr = (.error (QueueCli.Err.unreachable "down").message, [.queryProviders (Option.map projectUuid (some "lung"))]) ∧
+    (∀ msg, decodeImportDoc "{" = .error msg → rBad = (.error msg, [])) := by
+  refine ⟨readProjectProfileM_empty_none "lung",
+    readFromDbM_providers_error (.unreachable "down") (some "lung"), ?_⟩
+  intro msg hdec
+  exact writeImportJsonM_invalid_no_sql "{" msg "cli" hdec
 
 end LungSpec.ProviderConfig
