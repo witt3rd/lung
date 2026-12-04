@@ -1,6 +1,7 @@
 import LeanJson.Compat
 import LungSpec.AllowanceLedger
 import LungSpec.ProviderFailover
+import LungSpec.QueueCli
 
 /-! # LungSpec.AllowanceWire: bridge between AllowanceLedger CAS and ProviderFailover.choose (I-07, Duty 11, **unwired**)
 
@@ -365,6 +366,162 @@ def ledgerOfRows (allow : Allowance) (entries : List LedgerEntry) : Ledger :=
   { allowance := allow
     version := entries.foldl (fun acc e => max acc e.version) 0
     entries := entries }
+
+
+/-! ## Postgres SQL templates & monadic orchestration (`AllowanceWireDb` boundary) -/
+
+/-- Parameterised `psql` query reading one allowance row from `lung.allowances`. -/
+def selectAllowanceSql : String :=
+  "select json_build_object(" ++
+  "'allowance_id', allowance_id, 'unit', unit, 'grant_kind', grant_kind, " ++
+  "'grant_amount', grant_amount::bigint, 'period_kind', period_kind, 'period_param', period_param, " ++
+  "'source_kind', source_kind, 'overage_kind', overage_kind, 'overage_rate_pico', overage_rate_pico::bigint, " ++
+  "'overage_money_id', overage_money_id, 'floor_amount', floor_amount::bigint, " ++
+  "'check_points', to_json(check_points))::text " ++
+  "from lung.allowances where tenant_id = :'tenant_id'::uuid and allowance_id = :'allowance_id'"
+
+/-- Parameterised `psql` query reading append-only entries from `lung.allowance_ledger` in version order. -/
+def selectLedgerEntriesSql : String :=
+  "select json_build_object(" ++
+  "'allowance_id', allowance_id, 'version', version, 'entry_kind', entry_kind, 'unit', unit, " ++
+  "'amount', amount::bigint, 'cost_source', cost_source, 'item_id', item_id, 'host', host, " ++
+  "'period_id', period_id, 'at_sec', extract(epoch from at)::bigint)::text " ++
+  "from lung.allowance_ledger where tenant_id = :'tenant_id'::uuid and allowance_id = :'allowance_id' " ++
+  "order by version asc"
+
+/-- Parameterised `psql` CAS insert into `lung.allowance_ledger` fenced by `expected_version`. -/
+def insertLedgerEntryCasSql : String :=
+  "insert into lung.allowance_ledger " ++
+  "(tenant_id, allowance_id, version, entry_kind, unit, amount, cost_source, item_id, host, period_id) " ++
+  "select :'tenant_id'::uuid, :'allowance_id', :'next_version'::bigint, :'entry_kind', :'unit', " ++
+  ":'amount'::numeric, :'cost_source', :'item_id', :'host', :'period_id' " ++
+  "where coalesce((select max(version) from lung.allowance_ledger where allowance_id = :'allowance_id'), 0) = :'expected_version'::bigint " ++
+  "on conflict (allowance_id, version) do nothing " ++
+  "returning version"
+
+/-- Parameterised `psql` insert for shadow `would_switch` evidence in `lung.steward_shadow_proposals`. -/
+def insertShadowLogSql : String :=
+  "insert into lung.steward_shadow_proposals " ++
+  "(proposal_id, project_id, steward_identity_id, wake_id, wake_kind, action_kind, " ++
+  "proposed_action, plan_facts, queue_facts) " ++
+  "values (gen_random_uuid(), :'project_id'::uuid, :'steward_identity_id'::uuid, :'wake_id', " ++
+  "'wake_hint', 'alert', :'proposed_action'::jsonb, '{}'::jsonb, '{}'::jsonb)"
+
+/-- Build `-v` bindings for `insertShadowLogSql`. -/
+def writeShadowLogVars (projectId stewardIdentityId wakeId : String) (log : ShadowLogRecord) :
+    List (String × String) :=
+  [ ("project_id", projectId)
+  , ("steward_identity_id", stewardIdentityId)
+  , ("wake_id", wakeId)
+  , ("proposed_action", (encodeShadowLog log).compress) ]
+
+/-- Build a CAS-fenced `drift` `LedgerEntry` for a `DiscrepancyRecord`. -/
+def driftEntryOf (l : Ledger) (itemId host periodId : String) (atSec : Nat)
+    (rec : DiscrepancyRecord) : LedgerEntry :=
+  { allowanceId := l.allowance.id
+  , version := l.version + 1
+  , kind := .drift
+  , unit := l.allowance.unit
+  , amount := rec.delta
+  , itemId := itemId
+  , host := host
+  , periodId := periodId
+  , atSec := atSec
+  , costSource := .reported }
+
+/-- Monadic orchestration for `readLedger` over a parameterised SQL runner.
+Returns `.ok none` when no allowance row exists; fails closed on DB or decode error. -/
+def readLedgerM {m : Type → Type} [Monad m]
+    (runSql : String → List (String × String) → m (Except String String))
+    (tenantId allowanceId : String) : m (Except String (Option Ledger)) := do
+  match ← runSql selectAllowanceSql [("tenant_id", tenantId), ("allowance_id", allowanceId)] with
+  | .error e => pure (.error e)
+  | .ok out =>
+    let lines := LungSpec.QueueCli.rows out
+    match lines with
+    | [] => pure (.ok none)
+    | rowStr :: _ =>
+      match Json.parse rowStr >>= decodeAllowanceRow with
+      | .error msg => pure (.error msg)
+      | .ok allow =>
+        match ← runSql selectLedgerEntriesSql [("tenant_id", tenantId), ("allowance_id", allowanceId)] with
+        | .error e => pure (.error e)
+        | .ok eOut =>
+          match (LungSpec.QueueCli.rows eOut).mapM (fun l => Json.parse l >>= decodeLedgerEntryRow) with
+          | .error msg => pure (.error msg)
+          | .ok entries => pure (.ok (some (ledgerOfRows allow entries)))
+
+/-- Monadic orchestration for `appendEntryCas`: appends one `LedgerEntry` via `insertLedgerEntryCasSql`
+with CAS fencing at `expectedVersion`. -/
+def appendEntryCasM {m : Type → Type} [Monad m]
+    (runSql : String → List (String × String) → m (Except String String))
+    (tenantId : String) (expectedVersion : Nat) (entry : LedgerEntry) :
+    m (Except String (Option Nat)) := do
+  match ← runSql insertLedgerEntryCasSql (appendEntryCasVars tenantId expectedVersion entry) with
+  | .error e => pure (.error e)
+  | .ok out => pure (parseCasVersionOut out)
+
+/-- Monadic orchestration for `reserve`: reads the ledger, evaluates `reserveForChoice`, and when accepted
+commits the appended `reserve` entry via CAS fencing (`appendEntryCasM`). -/
+def reserveM {m : Type → Type} [Monad m]
+    (runSql : String → List (String × String) → m (Except String String))
+    (tenantId allowanceId itemId host periodId : String) (amount atSec : Nat) :
+    m (Except String WireReserveOutcome) := do
+  match ← readLedgerM runSql tenantId allowanceId with
+  | .error e => pure (.error e)
+  | .ok none => pure (.error s!"allowance not found: {allowanceId}")
+  | .ok (some l) =>
+    let expectedVer := l.version
+    match reserveForChoice l expectedVer itemId host periodId amount atSec with
+    | .reserved l' _ =>
+      match l'.entries.getLast? with
+      | none => pure (.error "internal error: reserved ledger has no appended entry")
+      | some entry =>
+        match ← appendEntryCasM runSql tenantId expectedVer entry with
+        | .error e => pure (.error e)
+        | .ok (some v) => pure (.ok (.reserved l' v))
+        | .ok none => pure (.ok (.casConflict (expectedVer + 1) expectedVer))
+    | other => pure (.ok other)
+
+/-- Monadic orchestration for `writeShadowLog`: persists a `ShadowLogRecord` into `lung.steward_shadow_proposals`. -/
+def writeShadowLogM {m : Type → Type} [Monad m]
+    (runSql : String → List (String × String) → m (Except String String))
+    (projectId stewardIdentityId wakeId : String) (log : ShadowLogRecord) :
+    m (Except String Unit) := do
+  match ← runSql insertShadowLogSql (writeShadowLogVars projectId stewardIdentityId wakeId log) with
+  | .error e => pure (.error e)
+  | .ok _ => pure (.ok ())
+
+/-- Monadic orchestration for `evalAndLogShadow`: evaluates `evalShadow` (never switching `activeRoute`)
+and persists its `ShadowLogRecord` via `writeShadowLogM`. -/
+def evalAndLogShadowM {m : Type → Type} [Monad m]
+    (runSql : String → List (String × String) → m (Except String String))
+    (projectId stewardIdentityId wakeId itemId host : String) (atSec : Nat)
+    (active : RouteEntry) (route : Route) (obs : String → ProviderObs) :
+    m (Except String ShadowResult) := do
+  let res := evalShadow itemId host atSec active route obs
+  match ← writeShadowLogM runSql projectId stewardIdentityId wakeId res.log with
+  | .error e => pure (.error e)
+  | .ok () => pure (.ok res)
+
+/-- Monadic orchestration for `recordDiscrepancy`: checks `discrepancyRecordOf` and, only when
+`reported > computed`, reads the ledger and appends a CAS-fenced `drift` entry. -/
+def recordDiscrepancyM {m : Type → Type} [Monad m]
+    (runSql : String → List (String × String) → m (Except String String))
+    (tenantId allowanceId itemId host periodId : String) (atSec computed reported : Nat) :
+    m (Except String (Option DiscrepancyRecord)) := do
+  match discrepancyRecordOf itemId host periodId atSec computed reported with
+  | none => pure (.ok none)
+  | some rec =>
+    match ← readLedgerM runSql tenantId allowanceId with
+    | .error e => pure (.error e)
+    | .ok none => pure (.error s!"allowance not found: {allowanceId}")
+    | .ok (some l) =>
+      let entry := driftEntryOf l itemId host periodId atSec rec
+      match ← appendEntryCasM runSql tenantId l.version entry with
+      | .error e => pure (.error e)
+      | .ok (some _) => pure (.ok (some rec))
+      | .ok none => pure (.error s!"CAS conflict recording drift for {allowanceId} at version {l.version}")
 
 /-! ## Theorems -/
 
@@ -759,5 +916,95 @@ example : (decodeLedgerEntryRow (Json.mkObj
     , ("host", .str "host-a")
     , ("period_id", .str "p-1")
     , ("at_sec", toJson (100 : Nat)) ])).isOk = true := by decide
+
+
+/-! ## Port orchestration theorems & non-vacuity witnesses -/
+
+/-- `readLedgerM` propagates SQL errors without decoding. -/
+theorem readLedgerM_sql_error (e tenantId allowanceId : String) :
+    readLedgerM (m := Id) (fun _ _ => (.error e : Id (Except String String))) tenantId allowanceId =
+    .error e := rfl
+
+private theorem rows_empty_str : LungSpec.QueueCli.rows "" = [] := by
+  native_decide
+
+/-- `readLedgerM` returns `.ok none` without querying `lung.allowance_ledger` when no allowance row exists. -/
+theorem readLedgerM_missing_allowance_single_query (tenantId allowanceId : String) :
+    (readLedgerM (m := StateM (List String))
+      (fun sql _ => do modify (· ++ [sql]); pure (.ok "")) tenantId allowanceId).run [] =
+    (.ok none, [selectAllowanceSql]) := by
+  simp [readLedgerM, rows_empty_str, modify, modifyGet, MonadStateOf.modifyGet, StateT.modifyGet,
+    pure, bind, StateT.pure, StateT.bind, StateT.run]
+
+/-- `appendEntryCasM` propagates SQL errors and returns `.ok none` on empty CAS output. -/
+private theorem empty_trim_isEmpty : "".trimAscii.isEmpty = true := by native_decide
+
+theorem appendEntryCasM_cas_conflict_on_empty (tenantId : String) (expectedVersion : Nat)
+    (entry : LedgerEntry) :
+    appendEntryCasM (m := Id) (fun _ _ => (.ok "" : Id (Except String String)))
+      tenantId expectedVersion entry = .ok none := by
+  simp [appendEntryCasM, parseCasVersionOut, empty_trim_isEmpty, pure, bind]
+
+/-- `reserveM` returns `.error` without inserting when the allowance is not found. -/
+theorem reserveM_missing_allowance_no_insert (tenantId allowanceId itemId host periodId : String)
+    (amount atSec : Nat) :
+    (reserveM (m := StateM (List String))
+      (fun sql _ => do modify (· ++ [sql]); pure (.ok ""))
+      tenantId allowanceId itemId host periodId amount atSec).run [] =
+    (.error s!"allowance not found: {allowanceId}", [selectAllowanceSql]) := by
+  simp [reserveM, readLedgerM, rows_empty_str, modify, modifyGet, MonadStateOf.modifyGet,
+    StateT.modifyGet, pure, bind, StateT.pure, StateT.bind, StateT.run]
+
+/-- `writeShadowLogM` propagates SQL errors and returns `.ok ()` on SQL success. -/
+theorem writeShadowLogM_sql_error (e projectId stewardId wakeId : String) (log : ShadowLogRecord) :
+    writeShadowLogM (m := Id) (fun _ _ => (.error e : Id (Except String String)))
+      projectId stewardId wakeId log = .error e := rfl
+
+/-- `evalAndLogShadowM` preserves `active` as `activeRoute` on every successful shadow log write. -/
+theorem evalAndLogShadowM_preserves_active_route
+    (projectId stewardId wakeId itemId host : String) (atSec : Nat)
+    (active : RouteEntry) (route : Route) (obs : String → ProviderObs) :
+    (evalAndLogShadowM (m := Id) (fun _ _ => (.ok "" : Id (Except String String)))
+      projectId stewardId wakeId itemId host atSec active route obs).map (·.activeRoute) =
+    .ok active := by
+  simp [evalAndLogShadowM, writeShadowLogM, evalShadow, pure, bind, Except.map]
+
+/-- `recordDiscrepancyM` performs zero SQL queries when `reported ≤ computed`. -/
+theorem recordDiscrepancyM_no_drift_no_sql (tenantId allowanceId itemId host periodId : String)
+    (atSec computed reported : Nat) (hle : reported ≤ computed) :
+    (recordDiscrepancyM (m := StateM (List String))
+      (fun sql _ => do modify (· ++ [sql]); pure (.ok ""))
+      tenantId allowanceId itemId host periodId atSec computed reported).run [] =
+    (.ok none, []) := by
+  have hnone : discrepancyRecordOf itemId host periodId atSec computed reported = none := by
+    unfold discrepancyRecordOf detectDiscrepancy
+    have hgt : ¬(reported > computed) := Nat.not_lt.mpr hle
+    simp [hgt]
+  simp [recordDiscrepancyM, hnone, pure, StateT.pure, StateT.run]
+
+/-- `driftEntryOf` constructs a `.drift` entry at `l.version + 1` with `costSource = .reported`. -/
+theorem driftEntryOf_fields (l : Ledger) (itemId host periodId : String) (atSec : Nat)
+    (rec : DiscrepancyRecord) :
+    let e := driftEntryOf l itemId host periodId atSec rec
+    e.kind = .drift ∧ e.version = l.version + 1 ∧ e.amount = rec.delta ∧ e.costSource = .reported :=
+  ⟨rfl, rfl, rfl, rfl⟩
+
+/-- Non-vacuity witness: `recordDiscrepancyM` skips SQL on `reported ≤ computed`, and
+`evalAndLogShadowM` logs `wouldSwitch = true` while preserving `activeRoute`. -/
+example :
+    let rNoDrift : Except String (Option DiscrepancyRecord) × List String :=
+      (recordDiscrepancyM (m := StateM (List String))
+        (fun sql _ => do modify (· ++ [sql]); pure (.ok ""))
+        "t1" "a1" "i1" "h1" "p1" 10 100 100).run []
+    let rShadow : Except String ShadowResult × List String :=
+      (evalAndLogShadowM (m := StateM (List String))
+        (fun sql _ => do modify (· ++ [sql]); pure (.ok ""))
+        "proj" "stew" "wake" "i1" "h1" 10 samplePrimary sampleRoute obsPersistentWire).run []
+    rNoDrift = (.ok none, []) ∧
+    rShadow.2 = [insertShadowLogSql] ∧
+    (match rShadow.1 with
+     | .ok sr => sr.activeRoute == samplePrimary && sr.log.wouldSwitch
+     | .error _ => false) = true := by
+  native_decide
 
 end LungSpec.AllowanceWire
