@@ -263,7 +263,7 @@ abbrev Env := List (String × Option String)
 /-- The variables `resolveLimits` reads, in the order it read them. -/
 def vars : List String :=
   ["LUNG_WINDOW", "LUNG_LIMIT", "LUNG_MAX_TOKENS", "LUNG_BUDGET", "LUNG_TIMEOUT_MS", "LUNG_PY_TIMEOUT_MS", "LUNG_CALLS_PER_HOUR", "LUNG_FOLLOW_CAP", "LUNG_CTX_BUDGET", "LUNG_EXCERPT_BYTES",
-   "LUNG_COST_CACHED_PERMILLE", "LUNG_COST_OUTPUT_PERMILLE", "LUNG_REASONING", "LUNG_CACHE",
+   "LUNG_COST_CACHED_PERMILLE", "LUNG_COST_OUTPUT_PERMILLE", "LUNG_REASONING",
    -- the money settings (decision 0032): the two dollar amounts and the route's three prices
    "LUNG_ALLOWANCE_USD", "LUNG_FUSE_USD", "LUNG_PRICE_IN", "LUNG_PRICE_CACHED", "LUNG_PRICE_OUT"]
 
@@ -296,35 +296,32 @@ def fromWords : Policy.WindowFrom → String
   | .provider => "the provider's model list"
   | .fallback => "fallback: the provider did not say"
 
-/-- The cache marker's setting, read from the environment: `LungSpec.CacheMark.ofVar` over `LUNG_CACHE`. -/
-def cacheOf (e : Env) : Option CacheMark.Setting := ((CacheMark.ofVar ((e.lookup "LUNG_CACHE").bind id)).bind id)
+/-- The cache marker's setting, read from route data (`Lung.Models.Route.cache`): `LungSpec.CacheMark.settingOf`. -/
+def cacheOf (routeCache : Option String) : Option CacheMark.Setting := CacheMark.settingOf routeCache
 
-/-- **Off unless the run asks for it**: no `LUNG_CACHE` (or an empty one, or a word the set does not hold) means no cache marker, so a run that does not set the variable sends today's
+/-- **Off unless the route asks for it**: no cache setting (or an empty one, or a word the set does not hold) means no cache marker, so a run without it sends today's
 requests. A word outside the set is refused before anything is sent (`CacheMark.verdict`), never read as off. -/
-theorem cacheOf_unset : cacheOf [] = none := rfl
+theorem cacheOf_unset : cacheOf none = none := rfl
 
 /-- **The value of the set turns the marker on.** -/
-theorem cacheOf_breakpoint : cacheOf [("LUNG_CACHE", some "breakpoint")] = some .breakpoint := rfl
-
-/-- **The setting is read at `LUNG_CACHE`**: the variable, and nothing about a model or a provider, is where a run's cache marker comes from. -/
-theorem cacheOf_var (v : Option String) : cacheOf [("LUNG_CACHE", v)] = ((CacheMark.ofVar v).bind id) := rfl
+theorem cacheOf_breakpoint : cacheOf (some "breakpoint") = some .breakpoint := rfl
 
 /-- An empty value is off, and so is an unset one. -/
-theorem cacheOf_empty : cacheOf [("LUNG_CACHE", some "")] = none := rfl
+theorem cacheOf_empty : cacheOf (some "") = none := rfl
 
 /-- **A word outside the set reads as no setting here** — and the handler refuses it (`CacheMark.verdict`) before any request is made, so it is never silently off. -/
-theorem cacheOf_other : cacheOf [("LUNG_CACHE", some "on")] = none := rfl
+theorem cacheOf_other : cacheOf (some "on") = none := rfl
 
 /-- **The money settings the environment names** (`LungSpec.SpendRun.settingsOf`):
 `none` when no fuse or prices are supplied, and the refusal (a usage error's line) when a setting cannot be read. -/
 def spendOfEnv (e : Env) : Except String (Option SpendRun.Settings) :=
   SpendRun.settingsOf fun k => (e.lookup k).bind id
 
-/-- The limits of a run: the environment's overrides first, then what the provider said (`provider`, none when it was not asked or did not say), then the fallback. The cache marker is the
-env's too (`cacheOf`, `LUNG_CACHE`), and an explicit setting — not a limit: it caps nothing a model reads or does. The money settings (`LungSpec.SpendRun`) are the environment's,
+/-- The limits of a run: the environment's overrides first, then what the provider said (`provider`, none when it was not asked or did not say), then the fallback. The cache marker comes from
+route data (`cacheOf routeCache`, `Lung.Models.Route.cache`), and is an explicit setting — not a limit: it caps nothing a model reads or does. The money settings (`LungSpec.SpendRun`) are the environment's,
 and with them active the cost units of `budget` are not enforced. A money setting that cannot be read leaves `spend` as `none` here: the handler refuses it before a run
 starts (`Lung.Limits.moneyRefusal`), which is where a usage error belongs. -/
-def fromEnv (e : Env) (provider : Option Nat) : Limits :=
+def fromEnv (e : Env) (provider : Option Nat) (routeCache : Option String := none) : Limits :=
   let d : Limits := {}
   let (window, from_) := Policy.windowChoice (windowEnv e) provider d.window
   { maxTokens := e.nat "LUNG_MAX_TOKENS", reasoning := e.str "LUNG_REASONING", window, windowFrom := fromWords from_,
@@ -333,7 +330,7 @@ def fromEnv (e : Env) (provider : Option Nat) : Limits :=
     followCap := (e.nat "LUNG_FOLLOW_CAP").getD d.followCap,
     ctxBudget := (e.nat "LUNG_CTX_BUDGET").getD window, excerptBudget := (e.nat "LUNG_EXCERPT_BYTES").getD (Policy.bytesForTokens (Policy.admitCapOf window)),
     cachedPerMille := (e.nat "LUNG_COST_CACHED_PERMILLE").getD d.cachedPerMille, outputPerMille := (e.nat "LUNG_COST_OUTPUT_PERMILLE").getD d.outputPerMille,
-    cache := CacheMark.record (cacheOf e),
+    cache := CacheMark.record (cacheOf routeCache),
     spend := (spendOfEnv e).toOption.bind id }
 
 /-- **No reasoning level is invented**: it is the environment's, or none (the model's own default stands). -/
@@ -361,11 +358,11 @@ theorem fromEnv_window_fallback (e : Env) (h : windowEnv e = none) :
 theorem fromEnv_ctxBudget (e : Env) (p : Option Nat) : (fromEnv e p).ctxBudget = (e.nat "LUNG_CTX_BUDGET").getD (fromEnv e p).window ∧
     (fromEnv e p).excerptBudget = (e.nat "LUNG_EXCERPT_BYTES").getD (Policy.bytesForTokens (Policy.admitCapOf (fromEnv e p).window)) := ⟨rfl, rfl⟩
 
-/-- **The cache marker is the run's setting, and its own word is what the journal records**: off unless `LUNG_CACHE` asks for it (`CacheMark.record`). -/
-theorem fromEnv_cache (e : Env) (p : Option Nat) : (fromEnv e p).cache = CacheMark.record (cacheOf e) := rfl
+/-- **The cache marker is the route's setting, and its own word is what the journal records**: off unless the route asks for it (`CacheMark.record`). -/
+theorem fromEnv_cache (e : Env) (p : Option Nat) (rc : Option String) : (fromEnv e p rc).cache = CacheMark.record (cacheOf rc) := rfl
 
-/-- **Off, the limits record no marker**: a run with no `LUNG_CACHE` writes `cache: null`, and the request carries no index. -/
-theorem fromEnv_cache_off (e : Env) (p : Option Nat) (h : cacheOf e = none) : (fromEnv e p).cache = none := by
+/-- **Off, the limits record no marker**: a run with no route cache writes `cache: null`, and the request carries no index. -/
+theorem fromEnv_cache_off (e : Env) (p : Option Nat) (rc : Option String) (h : cacheOf rc = none) : (fromEnv e p rc).cache = none := by
   unfold fromEnv cacheOf at *
   rw [h]
   rfl
@@ -500,8 +497,8 @@ def Limits.describeLines (l : Limits) : List String :=
   let mt := match l.maxTokens with | some n => s!"{n} (LUNG_MAX_TOKENS)" | none => "none sent: the model decides"
   let rs := match l.reasoning with | some s => s!"{s} (LUNG_REASONING)" | none => "none sent: the model's own default"
   let cache := match l.cache with
-    | some w => s!"{w} (LUNG_CACHE: the last markable message of each request's history carries the marker)"
-    | none => "off (LUNG_CACHE unset: no request carries a cache marker)"
+    | some w => s!"{w} (route data: the last markable message of each request's history carries the marker)"
+    | none => "off (route cache unset: no request carries a cache marker)"
   [ s!"max output tokens : {mt}"
   , s!"reasoning effort  : {rs}"
   , s!"cache marker      : {cache}"

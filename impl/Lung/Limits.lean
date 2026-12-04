@@ -1,6 +1,5 @@
 import LeanJson.Compat
 import LungSpec.RunLimits
-import LungSpec.CacheMark
 import Lung.Http
 import Lung.Copilot
 import Lung.CopilotNet
@@ -53,11 +52,11 @@ def moneyRefusal (get : String → IO (Option String)) : IO (Option String) := d
 
 /-- Resolve the limits of a run: the environment's overrides first, then what the provider says, then the fallback (`LungSpec.RunLimits.fromEnv`); the provider is asked
 exactly when the environment names no window (`askProvider`). -/
-def resolveLimits (base key model : String) (copilot : Option String) (get : String → IO (Option String) := fun k => (IO.getEnv k : IO (Option String))) : IO Limits := do
+def resolveLimits (base key model : String) (copilot : Option String) (get : String → IO (Option String) := fun k => (IO.getEnv k : IO (Option String))) (cache : Option String := none) : IO Limits := do
   let env ← LungSpec.RunLimits.vars.mapM fun k => do pure (k, ← get k)
   let provider ← match LungSpec.RunLimits.askProvider env with
     | some ask => discoverWindow ask base key model copilot
     | none => pure none
-  pure (LungSpec.RunLimits.fromEnv env provider)
+  pure (LungSpec.RunLimits.fromEnv env provider cache)
 
 end Lung

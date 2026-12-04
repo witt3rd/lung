@@ -28,7 +28,7 @@ namespace Lung.Llm
 def estimateTokens (text : String) : Nat := LungSpec.Policy.estimateTokens text.utf8ByteSize
 
 /-- The request body for a context: each block is a message, in order; the library writes the bytes (`LungSpec.WireRequest.body`, the pinned `Request.encodeBytes`), with the cache marker
-request `cacheAt` (the index of the one message to mark: `LungSpec.CacheMark.markIndex` over the HISTORY, `none` when `LUNG_CACHE` is unset; it is never a message the tail adds). -/
+request `cacheAt` (the index of the one message to mark: `LungSpec.CacheMark.markIndex` over the HISTORY, `none` when route cache is unset; it is never a message the tail adds). -/
 def chatBody (model : String) (maxTokens : Option Nat) (msgs : Array LungSpec.Stored.Msg)
     (tools : List VbmLlm.OpenAI.Tool := []) (toolsOff : Bool := false) (stream : Bool := true) (reasoning : Option String := none)
     (cacheAt : Option Nat := none) : String :=

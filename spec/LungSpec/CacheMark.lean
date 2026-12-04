@@ -116,7 +116,7 @@ def var : String := "LUNG_CACHE"
 
 /-- **The usage text of a refused value**: the one line a run prints instead of running, naming the value the set takes (never a silent off, never a default). -/
 def usageSay (v : Option String) : String :=
-  s!"lung-agent: LUNG_CACHE=(the value here) is not a value this run takes: it is unset or empty for a route that needs no cache marker, or `breakpoint` (the only marker). Got: {v.getD "(unset)"}"
+  s!"lung-agent: --cache (the value here) is not a value this run takes: it is unset or empty for a route that needs no cache marker, or `breakpoint` (the only marker). Got: {v.getD "(unset)"}"
 
 /-- **The verdict on the variable, before anything is sent**: `none` when the value means a setting (unset, empty, or the word of the set), the usage text when it does not. -/
 def verdict (v : Option String) : Option String := if (ofVar v).isSome then none else some (usageSay v)

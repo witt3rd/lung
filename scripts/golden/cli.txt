@@ -587,7 +587,7 @@ exit 0
 model: mock (http://127.0.0.1:9/v1)
 max output tokens : none sent: the model decides
 reasoning effort  : none sent: the model's own default
-cache marker      : off (LUNG_CACHE unset: no request carries a cache marker)
+cache marker      : off (route cache unset: no request carries a cache marker)
 context window    : 128000 tokens (fallback: the provider did not say); only a ceiling: nothing below is derived from it
 working context   : 128000 tokens (LUNG_CTX_BUDGET: past it old blocks are elided to store handles; the prompt limit is 128000, compaction past three quarters of it)
 admission cap     : 32000 tokens per input (a quarter of the prompt limit; a tool result is excerpted to the fixed size below long before, the whole is kept)
@@ -605,7 +605,7 @@ exit 0
 model: mock (http://127.0.0.1:9/v1)
 max output tokens : none sent: the model decides
 reasoning effort  : none sent: the model's own default
-cache marker      : off (LUNG_CACHE unset: no request carries a cache marker)
+cache marker      : off (route cache unset: no request carries a cache marker)
 context window    : 128000 tokens (fallback: the provider did not say); only a ceiling: nothing below is derived from it
 working context   : 128000 tokens (LUNG_CTX_BUDGET: past it old blocks are elided to store handles; the prompt limit is 128000, compaction past three quarters of it)
 admission cap     : 32000 tokens per input (a quarter of the prompt limit; a tool result is excerpted to the fixed size below long before, the whole is kept)

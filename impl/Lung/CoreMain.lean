@@ -133,16 +133,16 @@ def recover (path : String) (requireSig : Bool := true) (sessionFlag : Bool := f
   emit (LungSpec.RecoverPlan.endSay (← report.get))
 
 /-- The run (the default command): one prompt, to the machine, to its report. -/
-def runPrompt (prompt : String) (requireSig : Bool := true) (sessionFlag : Bool := false) (chatFlag : Bool := false) (noOrient : Bool := false) (noSkills : Bool := false) (crashAfter : Option Nat := none) (reviewerFlag : Bool := false) : IO UInt32 := do
+def runPrompt (prompt : String) (requireSig : Bool := true) (sessionFlag : Bool := false) (chatFlag : Bool := false) (noOrient : Bool := false) (noSkills : Bool := false) (crashAfter : Option Nat := none) (reviewerFlag : Bool := false) (cacheArg : Option String := none) : IO UInt32 := do
   let mem ← match ← memoryWiring with
     | .ok w => pure w
     | .error line => return ← emit (LungSpec.CoreMainRead.refusalOut line)
   let base := LungSpec.CoreMainRead.baseOf (← IO.getEnv "LUNG_BASE_URL")
   let vars ← Lung.Vars.load
-  let route ← Lung.Models.resolve (← Lung.Models.thisKind) vars.get
+  let route ← Lung.Models.resolve (← Lung.Models.thisKind) vars.get cacheArg
   let key ← apiKey
   IO.eprintln (LungSpec.CoreMainRead.modelSay route.describe)
-  let lim ← Lung.resolveLimits base key route.model route.copilot vars.get
+  let lim ← Lung.resolveLimits base key route.model route.copilot vars.get route.cache
   let jpath := LungSpec.CoreMainRead.journalPathOf (← vars.get "LUNG_JOURNAL")
   let (jr, _) ← Lung.Jnl.Journal.open (← Lung.Jnl.fileLogFenced jpath) (some jpath) (fresh := true) (requireSig := requireSig)
   let finish ← Lung.Instances.startBeat jr jpath
@@ -321,9 +321,10 @@ def watch (arg : String) (from_ : Nat) (requireSig : Bool := true) : IO UInt32 :
 /-- `lung-agent ARGS`: the grammar is the spec's (`LungSpec.Cli.parse`) and so is the plan of the command (`LungSpec.CliPlan.plan`: the one effect it asks for, and the words and
 exit code of it); this is the interpreter over the plan: it performs the effect that is set and prints what the spec worded. -/
 def run (args : List String) : IO UInt32 := do
-  -- `LUNG_CACHE` is a closed set (`LungSpec.CacheMark`): unset or empty for a route that needs no marker, `breakpoint` for one that does, and any other value is a usage error naming the
-  -- set, refused here before any effect (never silently read as off). It is read where the other run settings are read, and the limits record which setting the run had.
-  if let some line := LungSpec.CacheMark.verdict (← IO.getEnv LungSpec.CacheMark.var) then
+  -- `--cache` is a closed set (`LungSpec.CacheMark`): unset or empty for a route that needs no marker, `breakpoint` for one that does, and any other value is a usage error naming the
+  -- set, refused here before any effect (never silently read as off). Stored on `Lung.Models.Route.cache`, and the limits record which setting the run had.
+  let (cacheArg, args) := LungSpec.Cli.stripCache args
+  if let some line := LungSpec.CacheMark.verdict cacheArg then
     return ← emit (LungSpec.CoreMainRead.refusalOut line)
   -- a money setting that cannot be read (decision 0032) is a usage error too: an allowance of zero, an
   -- allowance above the fuse, an amount that is not a decimal. Refused here, before any effect, so no run starts under a
@@ -340,15 +341,15 @@ def run (args : List String) : IO UInt32 := do
   let requireSig := !noSig
   let p := LungSpec.CliPlan.plan (LungSpec.CoreMainRead.ctxOf (← IO.getEnv LungSpec.Policy.profileVar) (← IO.getEnv "HOME")) (LungSpec.Cli.parse args)
   if let some path := p.recover then return ← recover path requireSig sessionFlag chatFlag noOrient noSkills reviewerFlag
-  if let some prompt := p.prompt then return ← runPrompt prompt requireSig sessionFlag chatFlag noOrient noSkills crashAfter reviewerFlag
+  if let some prompt := p.prompt then return ← runPrompt prompt requireSig sessionFlag chatFlag noOrient noSkills crashAfter reviewerFlag cacheArg
   let mut out := p.said
   if let some kinds := p.models then
     for k in kinds do IO.println (LungSpec.CliPlan.modelLine k (← Lung.Models.resolve k).describe)
   if let some () := p.limits then
-    let route ← Lung.Models.resolve (← Lung.Models.thisKind)
+    let route ← Lung.Models.resolve (← Lung.Models.thisKind) (cache := cacheArg)
     let base := LungSpec.CoreMainRead.baseOf (← IO.getEnv "LUNG_BASE_URL")
     let key ← apiKey
-    out := LungSpec.CliPlan.limitsSay route.model route.copilot.isSome base (← Lung.resolveLimits base key route.model route.copilot).describe
+    out := LungSpec.CliPlan.limitsSay route.model route.copilot.isSome base (← Lung.resolveLimits base key route.model route.copilot (cache := route.cache)).describe
   if let some path := p.verify then return ← verifyJournal path
   if let some path := p.numbers then return ← usageJournal path requireSig
   if let some path := p.outcome then return ← outcomeJournal path requireSig

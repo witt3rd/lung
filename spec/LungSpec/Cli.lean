@@ -269,6 +269,29 @@ theorem stripNoSkills_absent (args : List String) (h : "--no-skills" ∉ args) :
 example : stripNoSkills ["--no-skills", "go"] = (true, ["go"]) := rfl
 example : stripNoSkills ["go"] = (false, ["go"]) := rfl
 
+/-- Strip the `--cache VALUE` route cache-marker setting from `args`, returning `(cache, rest)`. -/
+def stripCache : List String → Option String × List String
+  | [] => (none, [])
+  | ["--cache"] => (some "", [])
+  | "--cache" :: v :: rest => (some v, rest)
+  | x :: rest =>
+    let (c, rest') := stripCache rest
+    (c, x :: rest')
+
+theorem stripCache_absent (args : List String) (h : "--cache" ∉ args) :
+    stripCache args = (none, args) := by
+  induction args with
+  | nil => rfl
+  | cons x rest ih =>
+    have hx : x ≠ "--cache" := fun he => h (he ▸ List.mem_cons_self ..)
+    have hr : "--cache" ∉ rest := fun hm => h (List.mem_cons_of_mem x hm)
+    cases rest with
+    | nil => simp [stripCache, hx]
+    | cons y ys => simp [stripCache, hx, ih hr]
+
+example : stripCache ["--cache", "breakpoint", "Fix it."] = (some "breakpoint", ["Fix it."]) := rfl
+example : stripCache ["Fix it."] = (none, ["Fix it."]) := rfl
+
 /-- Strip the `--test-crash-after N` fault-injection test hook from `args`, returning `(crashAfter, rest)`. -/
 def stripTestCrashAfter : List String → Option Nat × List String
   | [] => (none, [])

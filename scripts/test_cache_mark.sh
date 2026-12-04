@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Tier 1, offline (mock model, no network, no paid call): THE CACHE MARKER (decision 0002, `LungSpec.CacheMark`, `LUNG_CACHE`). A provider that caches a prompt prefix only when the
+# Tier 1, offline (mock model, no network, no paid call): THE CACHE MARKER (decision 0002, `LungSpec.CacheMark`, `Lung.Models.Route.cache`). A provider that caches a prompt prefix only when the
 # request asks it to (an Anthropic model: `cache_control: {"type":"ephemeral"}` on one content part) re-bills the whole prompt on every call without one; a provider that caches
 # implicitly needs nothing. So the marker is a SETTING of the run, closed and off by default:
 #   * unset or empty: the request bodies are today's, byte for byte (no content is ever an array);
@@ -24,18 +24,18 @@ fin() { printf '{"name":"finish","arguments":%s}' "$1"; }
 reply() { local s=""; for c in "$@"; do s="${s:+$s,}$c"; done; printf '{"tool_calls":[%s]}' "$s"; }
 # three calls: two tool calls (so the history grows by an assistant turn and a tool result each time), then a finish
 SCRIPT="{\"replies\":[$(reply "$(py 'print(1)')"),$(reply "$(py 'print(2)')"),$(reply "$(fin '{"outcome":"done"}')"),\"never\"]}"
-run() {  # run NAME [ENV...]: a jailed coder on the mock, its bodies saved; the exit code is in $T/rc-$NAME
+run() {  # run NAME [ARGS...]: a jailed coder on the mock, its bodies saved; the exit code is in $T/rc-$NAME
   local name=$1; shift
   stopmock; rm -rf "$T/work-$name"; mkdir -p "$T/work-$name/docs"; rm -rf "$T/bodies-$name"; mkdir -p "$T/bodies-$name"
   MOCK_BODIES="$T/bodies-$name" MOCK_LOG="$T/mock-$name.log" mock_serve "$SCRIPT"
   rc=0; env LUNG_HOME="$T/home" LUNG_BASE_URL="http://127.0.0.1:$port/v1" LUNG_MODEL=mock LUNG_API_KEY=x LUNG_CALLS_PER_HOUR=1000 \
     LUNG_JOURNAL="$T/j-$name" LUNG_WORKDIR="$T/work-$name" LUNG_PY_STATE="$T/state-$name" LUNG_JAIL_PROTECT=scripts \
-    "$@" timeout 120 .lake/build/bin/lung-agent "Fix it." > "$T/out-$name" 2>&1 || rc=$?
+    timeout 120 .lake/build/bin/lung-agent "$@" "Fix it." > "$T/out-$name" 2>&1 || rc=$?
   echo "$rc" > "$T/rc-$name"
 }
 bodies() { ls "$T/bodies-$1" | sed -n 's/\.json$//p' | LC_ALL=C sort -n | tr '\n' ' '; }
 
-# ---- A. OFF (no LUNG_CACHE): the bodies are today's, and no content is ever a one-part array
+# ---- A. OFF (no --cache): the bodies are today's, and no content is ever a one-part array
 run off
 [ "$(cat "$T/rc-off")" = 0 ] && ran_case || fail "A: the off run failed: exit $(cat "$T/rc-off")"
 [ "$(bodies off)" != "" ] && ran_case || fail "A: the off run sent no request"
@@ -55,7 +55,7 @@ assert n >= 2, f"the run made {n} request(s), too few to show anything"
 PY
 
 # ---- B. `breakpoint`: one marked message per request, the last MARKABLE message of the history, its text unchanged
-run on LUNG_CACHE=breakpoint
+run on --cache breakpoint
 [ "$(cat "$T/rc-on")" = 0 ] && ran_case || fail "B: the marked run failed: exit $(cat "$T/rc-on")"
 python3 - "$T/bodies-on" <<'PY' && ran_case || fail "B: the marker is not on exactly one message, the last markable one of the history, in the one-part form with the same text"
 import json, os, sys
@@ -106,33 +106,33 @@ PY
 
 # ---- C. the setting is a CLOSED set: any other value is a usage error naming what it takes, and no model is called
 stopmock; MOCK_ARRIVE="$T/arrive-c" MOCK_LOG="$T/mock-c.log" mock_serve "$SCRIPT"
-rc=0; env LUNG_HOME="$T/home" LUNG_BASE_URL="http://127.0.0.1:$port/v1" LUNG_MODEL=mock LUNG_API_KEY=x LUNG_CACHE=on LUNG_JOURNAL="$T/j-c" \
-  LUNG_WORKDIR="$T/work-on" LUNG_PY_STATE="$T/state-c" timeout 60 .lake/build/bin/lung-agent "Fix it." > "$T/out-c" 2>&1 || rc=$?
+rc=0; env LUNG_HOME="$T/home" LUNG_BASE_URL="http://127.0.0.1:$port/v1" LUNG_MODEL=mock LUNG_API_KEY=x LUNG_JOURNAL="$T/j-c" \
+  LUNG_WORKDIR="$T/work-on" LUNG_PY_STATE="$T/state-c" timeout 60 .lake/build/bin/lung-agent --cache on "Fix it." > "$T/out-c" 2>&1 || rc=$?
 [ "$rc" = 2 ] && ran_case || fail "C: a value outside the set did not exit 2 (it was: exit $rc)"
-grep -q 'LUNG_CACHE' "$T/out-c" && grep -q 'breakpoint' "$T/out-c" && ran_case || fail "C: the refusal does not name the value the set takes: $(cat "$T/out-c")"
+grep -q -- '--cache' "$T/out-c" && grep -q 'breakpoint' "$T/out-c" && ran_case || fail "C: the refusal does not name the value the set takes: $(cat "$T/out-c")"
 grep -q 'is not a value' "$T/out-c" && ran_case || fail "C: the refusal does not say the value is not one this run takes"
-[ ! -e "$T/arrive-c" ] && ran_case || fail "C: a run with a refused LUNG_CACHE called the model"
+[ ! -e "$T/arrive-c" ] && ran_case || fail "C: a run with a refused --cache called the model"
 # C2: an empty value is OFF, exactly as unset is (no marker, no refusal)
-run empty LUNG_CACHE=
-[ "$(cat "$T/rc-empty")" = 0 ] && ran_case || fail "C2: LUNG_CACHE= (empty) was refused: $(cat "$T/out-empty")"
-python3 - "$T/bodies-empty" <<'PY' && ran_case || fail "C2: LUNG_CACHE= (empty) is not off (a content is an array)"
+run empty --cache ""
+[ "$(cat "$T/rc-empty")" = 0 ] && ran_case || fail "C2: --cache "" (empty) was refused: $(cat "$T/out-empty")"
+python3 - "$T/bodies-empty" <<'PY' && ran_case || fail "C2: --cache "" (empty) is not off (a content is an array)"
 import json, os, sys
 d = sys.argv[1]
 for f in os.listdir(d):
     for m in json.load(open(os.path.join(d, f)))["messages"]:
-        assert m.get("content") is None or isinstance(m.get("content"), str), f"an empty LUNG_CACHE marked a message: {m!r}"
+        assert m.get("content") is None or isinstance(m.get("content"), str), f"an empty --cache marked a message: {m!r}"
 PY
 
 # ---- D. `lung-agent limits` prints the setting, and the journal records it
 stopmock; MOCK_LOG=/dev/null mock_serve '{"replies":["x"]}'
 out=$(env -u LUNG_CTX_BUDGET LUNG_HOME="$T/home" LUNG_BASE_URL="http://127.0.0.1:$port/v1" LUNG_MODEL=mock LUNG_API_KEY=x .lake/build/bin/lung-agent limits 2>&1)
-grep -q 'cache marker      : off (LUNG_CACHE unset' <<<"$out" && ran_case || fail "D: limits does not print the setting off: $out"
-out=$(env LUNG_HOME="$T/home" LUNG_BASE_URL="http://127.0.0.1:$port/v1" LUNG_MODEL=mock LUNG_API_KEY=x LUNG_CACHE=breakpoint .lake/build/bin/lung-agent limits 2>&1)
-grep -q 'cache marker      : breakpoint (LUNG_CACHE' <<<"$out" && ran_case || fail "D: limits does not print the setting: $out"
+grep -q 'cache marker      : off (route cache unset' <<<"$out" && ran_case || fail "D: limits does not print the setting off: $out"
+out=$(env LUNG_HOME="$T/home" LUNG_BASE_URL="http://127.0.0.1:$port/v1" LUNG_MODEL=mock LUNG_API_KEY=x .lake/build/bin/lung-agent --cache breakpoint limits 2>&1)
+grep -q 'cache marker      : breakpoint (route data' <<<"$out" && ran_case || fail "D: limits does not print the setting: $out"
 head1() { python3 -c 'import json,sys; print(json.dumps(json.loads(json.loads(open(sys.argv[1]).readline())["t"]).get("cache")))' "$1"; }   # the header record's `cache` member, as JSON
 [ "$(head1 "$T/j-on")" = '"breakpoint"' ] && ran_case || fail "D: the journal's header does not record the setting the run had: $(head1 "$T/j-on")"
-[ "$(head1 "$T/j-off")" = 'null' ] && ran_case || fail "D: a run with no LUNG_CACHE recorded a setting it did not have: $(head1 "$T/j-off")"
-[ "$(head1 "$T/j-empty")" = 'null' ] && ran_case || fail "D: an empty LUNG_CACHE recorded a setting it did not have: $(head1 "$T/j-empty")"
+[ "$(head1 "$T/j-off")" = 'null' ] && ran_case || fail "D: a run with no --cache recorded a setting it did not have: $(head1 "$T/j-off")"
+[ "$(head1 "$T/j-empty")" = 'null' ] && ran_case || fail "D: an empty --cache recorded a setting it did not have: $(head1 "$T/j-empty")"
 
 # ---- E. THE TAIL IS NEVER MARKED: a run whose money runs out makes a FINAL call, whose last message is the "this is your last call" instruction — appended after the history
 # (`LungSpec.Reply.requestTailK`), and never the message the marker names. The small budget forces it, and the marker still sits on the last markable HISTORY message.
@@ -140,8 +140,8 @@ BIG=$(python3 -c 'print("Fix it. " + "padding " * 4000)')
 stopmock; rm -rf "$T/work-fin" "$T/bodies-fin"; mkdir -p "$T/work-fin/docs" "$T/bodies-fin"
 MOCK_BODIES="$T/bodies-fin" MOCK_LOG="$T/mock-fin.log" mock_serve '{"replies":[{"tool_calls":[{"name":"python","arguments":{"code":"print(1)"}}]},"never"]}'
 rc=0; env LUNG_HOME="$T/home" LUNG_BASE_URL="http://127.0.0.1:$port/v1" LUNG_MODEL=mock LUNG_API_KEY=x LUNG_CALLS_PER_HOUR=1000 LUNG_BUDGET=2000 \
-  LUNG_JOURNAL="$T/j-fin" LUNG_WORKDIR="$T/work-fin" LUNG_PY_STATE="$T/state-fin" LUNG_CACHE=breakpoint \
-  timeout 120 .lake/build/bin/lung-agent "$BIG" > "$T/out-fin" 2>&1 || rc=$?
+  LUNG_JOURNAL="$T/j-fin" LUNG_WORKDIR="$T/work-fin" LUNG_PY_STATE="$T/state-fin" \
+  timeout 120 .lake/build/bin/lung-agent --cache breakpoint "$BIG" > "$T/out-fin" 2>&1 || rc=$?
 [ "$(ls "$T/bodies-fin" | wc -l)" -ge 2 ] && ran_case || fail "E: the run made too few calls to reach its final one"
 python3 - "$T/bodies-fin" <<'PY' && ran_case || fail "E: the closing tail of the final call was the marked message (or the marker is not on the history's last markable message)"
 import json, os, sys
@@ -158,4 +158,4 @@ marked = [i for i, m in enumerate(msgs) if isinstance(m.get("content"), list)]
 assert marked == [len(msgs) - 2], f"the marker is on {marked}, not on the history's last message, which is {len(msgs) - 2} (the tail is the last)"
 PY
 ran_done test_cache_mark
-echo "cache marker (LUNG_CACHE=breakpoint, off by default): one message per request carries it, the last markable of the history, its text unchanged, the marker moving between requests and never on the tail; off, the bodies are today's; a value outside the set is a usage error; limits and the journal say the setting: ok"
+echo "cache marker (--cache breakpoint, off by default): one message per request carries it, the last markable of the history, its text unchanged, the marker moving between requests and never on the tail; off, the bodies are today's; a value outside the set is a usage error; limits and the journal say the setting: ok"

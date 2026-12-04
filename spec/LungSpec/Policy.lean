@@ -256,6 +256,7 @@ structure Route where
   copilot : Option String     -- the profile, when the route is GitHub Copilot
   model   : String
   source  : String            -- which setting decided it
+  cache   : Option String := none  -- the cache marker setting (`breakpoint` or `none`, `LungSpec.CacheMark`)
 
 /-- The variables the settings are read from. -/
 def roleVar : String := "LUNG_ROLE"

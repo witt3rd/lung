@@ -222,46 +222,29 @@ def routeModelMembers (r : Route) : List (String × String) := [("LUNG_MODEL", r
 def routeReasoningMembers (r : Route) : List (String × String) :=
   match r.reasoning with | some x => [("LUNG_REASONING", x)] | none => []
 
-/-- `LUNG_CACHE=breakpoint` when the class entry names that word, and nothing for any other word. -/
-def routeCacheMembers (r : Route) : List (String × String) :=
-  match r.cache with | some w => if w = "breakpoint" then [("LUNG_CACHE", w)] else [] | none => []
-
-/-- The members a route appends, AFTER the profile's own: the routed model, its reasoning level when it named one, and the cache word when the class entry takes the marker. -/
+/-- The members a route appends, AFTER the profile's own: the routed model and its reasoning level when it named one (`cache` is route data on `Lung.Models.Route`, never an env var). -/
 def routeMembers (r : Route) : List (String × String) :=
-  routeModelMembers r ++ routeReasoningMembers r ++ routeCacheMembers r
+  routeModelMembers r ++ routeReasoningMembers r
 
-/-- **No member of a route names a harness key**: each of the three pieces is a literal key. -/
+/-- **No member of a route names a harness key**: each of the two pieces is a literal key. -/
 theorem routeMembers_not_task (r : Route) (kv : String × String) (h : kv ∈ routeMembers r) :
     startsWith taskPrefix kv.1 = false := by
   unfold routeMembers at h
   rw [List.mem_append] at h
   rcases h with h | h
-  · rw [List.mem_append] at h
-    rcases h with h | h
-    · unfold routeModelMembers at h
+  · unfold routeModelMembers at h
+    simp only [List.mem_cons, List.not_mem_nil, or_false] at h
+    rcases h with ⟨rfl, -⟩
+    exact starts_lit.2.2.2.2.2.2.2.2.2.1
+  · unfold routeReasoningMembers at h
+    cases hre : r.reasoning with
+    | none => rw [hre] at h; simp at h
+    | some v =>
+      rw [hre] at h
       simp only [List.mem_cons, List.not_mem_nil, or_false] at h
-      rcases h with ⟨rfl, -⟩
-      exact starts_lit.2.2.2.2.2.2.2.2.2.1
-    · unfold routeReasoningMembers at h
-      cases hre : r.reasoning with
-      | none => rw [hre] at h; simp at h
-      | some v =>
-        rw [hre] at h
-        simp only [List.mem_cons, List.not_mem_nil, or_false] at h
-        rcases h with ⟨-, rfl⟩
-        show startsWith taskPrefix "LUNG_REASONING" = false
-        decide
-  · unfold routeCacheMembers at h
-    cases hc : r.cache with
-    | none => rw [hc] at h; simp at h
-    | some w =>
-      rw [hc] at h
-      by_cases hw : w = "breakpoint"
-      · subst hw
-        simp only [ite_true, List.mem_cons, List.not_mem_nil, or_false] at h
-        rcases h with ⟨-, rfl⟩
-        rfl
-      · simp [hw] at h
+      rcases h with ⟨-, rfl⟩
+      show startsWith taskPrefix "LUNG_REASONING" = false
+      decide
 
 /-- The effective soft allowance text: `allowanceUsd` when non-empty, else `fuseUsd` for legacy callers. -/
 def effectiveAllowance (p : Profile) : String :=
@@ -561,14 +544,12 @@ theorem route_model_wins (i : Input) (r : Route) (hr : i.route = some r) :
   rw [resolve_model_oauth]
   unfold agentEnvCore base resolve
   rw [hr]
-  unfold routeMembers routeModelMembers routeReasoningMembers routeCacheMembers fuseMembers fuseCore priceMembers
+  unfold routeMembers routeModelMembers routeReasoningMembers fuseMembers fuseCore priceMembers
   cases hr2 : r.reasoning <;> cases ho : i.orchestrated <;>
     cases hp1 : i.profile.priceIn <;> cases hp2 : i.profile.priceCached <;> cases hp3 : i.profile.priceOut <;>
-    cases hw : i.profile.window <;> cases hc : r.cache <;>
-    simp only [hr2, ho, hp1, hp2, hp3, hw, hc, List.nil_append, List.append_nil, ite_true, ite_false]
-  all_goals
-    (try (by_cases hb : ‹String› = "breakpoint"))
-    all_goals simp_all [List.foldl]
+    cases hw : i.profile.window <;>
+    simp only [hr2, ho, hp1, hp2, hp3, hw, List.nil_append, List.append_nil, ite_true, ite_false] <;>
+    simp_all [List.foldl]
 
 set_option linter.unusedSimpArgs false in
 /-- **`no_route_model`**: with no route, the LAST `LUNG_MODEL` is the profile's model, even when its own `agent_env` admitted a `LUNG_MODEL` (the model member comes after `agentEnvOf`). -/
@@ -625,17 +606,11 @@ theorem window_keys_ne (p : Profile) :
   unfold windowMembers
   cases p.window <;> simp
 
-/-- A route names `LUNG_CACHE` exactly when the class word is `breakpoint`, and then with that value. -/
+/-- A route's env members never name `LUNG_CACHE` (`cache` lives on `Lung.Models.Route` data, never as an env var). -/
 theorem route_keys (r : Route) :
-    ∀ v, ("LUNG_CACHE", v) ∈ routeMembers r ↔ r.cache = some "breakpoint" ∧ v = "breakpoint" := by
-  unfold routeMembers routeModelMembers routeReasoningMembers routeCacheMembers
-  cases hre : r.reasoning <;> cases hc : r.cache
-  all_goals first
-    | (simp; done)
-    | (rename_i w
-       by_cases hw : w = "breakpoint"
-       · subst hw; simp
-       · simp [hw])
+    "LUNG_CACHE" ∉ (routeMembers r).map Prod.fst := by
+  unfold routeMembers routeModelMembers routeReasoningMembers
+  cases r.reasoning <;> simp
 
 /-- The fuse piece does not name `LUNG_CACHE`. -/
 theorem fuse_keys (i : Input) :
@@ -660,37 +635,9 @@ def witnessInput (orchestrated : Bool) (route : Option Route) : Input :=
   { profile := { model := "m", callsPerHour := 1, verifyRounds := 1, agentEnv := [("LUNG_REASONING", "x")] },
     tid := "t", mesh := "m", scratch := "s", orchestrated := orchestrated, route := route }
 
-/-- **`LUNG_CACHE` with the value `breakpoint`, exactly when the route's class word is `breakpoint`** (conditional on the profile not carrying that key). -/
-theorem cache_breakpoint_iff (i : Input) (h : ∀ kv ∈ i.profile.agentEnv, kv.1 ≠ "LUNG_CACHE") :
-    ("LUNG_CACHE", "breakpoint") ∈ agentEnv i ↔ ∃ r, i.route = some r ∧ r.cache = some "breakpoint" := by
-  have hb := baseHead_keys_ne i
-  have hw := window_keys_ne i.profile
-  have ha := agentEnvOf_key_not_mem i.profile "LUNG_CACHE" h
-  have hf := fuse_keys i
-  rw [agentEnv_eq_pieces]
-  have ho := oauth_keys_ne i.profile
-  simp only [List.mem_append]
-  constructor
-  · rintro (((((((h1 | h1) | h1) | h1) | h1) | h1) | h1))
-    · exact absurd (key_mem_of_mem h1) hb
-    · exact absurd (key_mem_of_mem h1) hw
-    · exact absurd (key_mem_of_mem h1) ha
-    · simp at h1
-    · cases hrt : i.route with
-      | none => simp [hrt] at h1
-      | some r =>
-        rw [hrt] at h1
-        exact ⟨r, rfl, (route_keys r "breakpoint").1 h1 |>.1⟩
-    · exact absurd (key_mem_of_mem h1) hf
-    · exact absurd (key_mem_of_mem h1) ho
-  · rintro ⟨r, hr, hc⟩
-    refine Or.inl (Or.inl (Or.inr ?_))
-    rw [hr]
-    exact (route_keys r "breakpoint").2 ⟨hc, rfl⟩
-
-/-- **`LUNG_CACHE` only ever carries `breakpoint`** (conditional on the profile not carrying that key). -/
-theorem cache_only_breakpoint (i : Input) (h : ∀ kv ∈ i.profile.agentEnv, kv.1 ≠ "LUNG_CACHE") :
-    ∀ v, ("LUNG_CACHE", v) ∈ agentEnv i → v = "breakpoint" := by
+/-- **`LUNG_CACHE` is never emitted in `agentEnv`**, even when `r.cache = some "breakpoint"` (conditional on the profile not carrying that key). -/
+theorem no_cache_env (i : Input) (h : ∀ kv ∈ i.profile.agentEnv, kv.1 ≠ "LUNG_CACHE") :
+    ∀ v, ("LUNG_CACHE", v) ∉ agentEnv i := by
   intro v hv
   have hb := baseHead_keys_ne i
   have hw := window_keys_ne i.profile
@@ -700,29 +647,22 @@ theorem cache_only_breakpoint (i : Input) (h : ∀ kv ∈ i.profile.agentEnv, kv
   have ho := oauth_keys_ne i.profile
   simp only [List.mem_append] at hv
   rcases hv with (((((((h1 | h1) | h1) | h1) | h1) | h1) | h1))
-  · exact absurd (key_mem_of_mem h1) hb
-  · exact absurd (key_mem_of_mem h1) hw
-  · exact absurd (key_mem_of_mem h1) ha
+  · exact hb (key_mem_of_mem h1)
+  · exact hw (key_mem_of_mem h1)
+  · exact ha (key_mem_of_mem h1)
   · simp at h1
   · cases hrt : i.route with
     | none => simp [hrt] at h1
     | some r =>
       rw [hrt] at h1
-      exact ((route_keys r v).1 h1).2
-  · exact absurd (key_mem_of_mem h1) hf
-  · exact absurd (key_mem_of_mem h1) ho
+      exact route_keys r (key_mem_of_mem h1)
+  · exact hf (key_mem_of_mem h1)
+  · exact ho (key_mem_of_mem h1)
 
-/-- **The cache theorems' hypothesis can hold**: a profile with no `LUNG_CACHE` entry and a route whose class word is `breakpoint` carries `LUNG_CACHE=breakpoint`; with the word `other` it carries no `LUNG_CACHE`. -/
+/-- **The cache theorem's hypothesis can hold**: a profile with no `LUNG_CACHE` entry and a route whose class word is `breakpoint` carries no `LUNG_CACHE` env var. -/
 theorem cache_witness :
-    ("LUNG_CACHE", "breakpoint") ∈ agentEnv (witnessInput false (some ⟨"r", none, some "breakpoint"⟩)) ∧
-    ("LUNG_CACHE", "breakpoint") ∉ agentEnv (witnessInput false (some ⟨"r", none, some "other"⟩)) := by
-  constructor
-  · exact (cache_breakpoint_iff _ (by decide)).2 ⟨⟨"r", none, some "breakpoint"⟩, rfl, rfl⟩
-  · intro hm
-    obtain ⟨r, hr, hc⟩ := (cache_breakpoint_iff _ (by decide)).1 hm
-    have hr' : r = ⟨"r", none, some "other"⟩ := (Option.some.inj hr).symm
-    subst hr'
-    exact absurd hc (by decide)
+    ("LUNG_CACHE", "breakpoint") ∉ agentEnv (witnessInput false (some ⟨"r", none, some "breakpoint"⟩)) :=
+  no_cache_env _ (by decide) "breakpoint" 
 
 /-! ## The login directory (`oauth_dir`): `LUNG_OAUTH_DIR`
 
@@ -765,8 +705,8 @@ theorem oauth_not_task (p : Profile) : ∀ kv ∈ oauthMembers p, startsWith tas
 
 /-- A route's members never name `LUNG_OAUTH_DIR`. -/
 theorem route_oauth_ne (r : Route) : oauthKey ∉ (routeMembers r).map Prod.fst := by
-  unfold routeMembers routeModelMembers routeReasoningMembers routeCacheMembers
-  cases hre : r.reasoning <;> cases hc : r.cache <;> simp [oauthKey]
+  unfold routeMembers routeModelMembers routeReasoningMembers
+  cases hre : r.reasoning <;> simp [oauthKey]
 
 /-- The core names `LUNG_OAUTH_DIR` only through the profile's own `agent_env`. -/
 theorem core_oauth_key_ne (i : Input) (h : ∀ kv ∈ i.profile.agentEnv, kv.1 ≠ oauthKey) : oauthKey ∉ (agentEnvCore i).map Prod.fst := by
