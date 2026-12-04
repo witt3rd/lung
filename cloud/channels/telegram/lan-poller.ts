@@ -352,17 +352,40 @@ async function handleMessage(msg: NonNullable<TgUpdate["message"]>): Promise<voi
   const steward = `steward:${targetProject}`;
   const sessionId = sessionIdOf(msg.chat.id, msg.message_thread_id, targetProject);
 
+  const isPrivate = msg.chat.type === "private";
+  const draftId = Math.max(1, (msg.message_id % 1_000_000) + 1);
+  let editId: number | null = null;
+
   await tg("sendChatAction", { chat_id: msg.chat.id, ...threadOpt, action: "typing" });
-  const placeholder = await tg("sendMessage", {
-    chat_id: msg.chat.id,
-    ...threadOpt,
-    reply_to_message_id: msg.message_id,
-    text: `⏳ [${steward}] Working on your question…`,
-  });
-  const editId =
-    placeholder.ok && placeholder.result && typeof (placeholder.result as { message_id?: number }).message_id === "number"
-      ? (placeholder.result as { message_id: number }).message_id
+  if (isPrivate) {
+    const dr = await tg("sendRichMessageDraft", {
+      chat_id: msg.chat.id,
+      ...threadOpt,
+      draft_id: draftId,
+      rich_message: { markdown: `⏳ *${steward}* — Working on your question…` },
+    });
+    if (!dr.ok) {
+      const ph = await tg("sendMessage", {
+        chat_id: msg.chat.id,
+        ...threadOpt,
+        reply_to_message_id: msg.message_id,
+        text: `⏳ [${steward}] Working on your question…`,
+      });
+      editId = ph.ok && ph.result && typeof (ph.result as { message_id?: number }).message_id === "number"
+        ? (ph.result as { message_id: number }).message_id
+        : null;
+    }
+  } else {
+    const ph = await tg("sendMessage", {
+      chat_id: msg.chat.id,
+      ...threadOpt,
+      reply_to_message_id: msg.message_id,
+      text: `⏳ [${steward}] Working on your question…`,
+    });
+    editId = ph.ok && ph.result && typeof (ph.result as { message_id?: number }).message_id === "number"
+      ? (ph.result as { message_id: number }).message_id
       : null;
+  }
 
   // Send turn to local gateway
   const sendRes = await fetch(`${GATEWAY_URL}/v1/commands/send_chat`, {
@@ -377,17 +400,15 @@ async function handleMessage(msg: NonNullable<TgUpdate["message"]>): Promise<voi
   });
   if (!sendRes.ok) {
     const errTxt = await sendRes.text().catch(() => "");
-    if (editId) {
-      await tg("editMessageText", {
-        chat_id: msg.chat.id,
-        message_id: editId,
-        text: `Could not start steward turn (HTTP ${sendRes.status}): ${errTxt.slice(0, 200)}`,
-      });
-    }
+    await tg("sendMessage", {
+      chat_id: msg.chat.id,
+      ...threadOpt,
+      text: `Could not start steward turn (HTTP ${sendRes.status}): ${errTxt.slice(0, 200)}`,
+    });
     return;
   }
 
-  // Poll chat.v1 until turn finishes, updating the single status message in place with fast-model summaries!
+  // Poll chat.v1 until turn finishes, streaming live animated drafts via sendRichMessageDraft!
   let lastSummarizedSeq = 0;
   let lastStatus = "";
   let lastEditMs = 0;
@@ -395,7 +416,7 @@ async function handleMessage(msg: NonNullable<TgUpdate["message"]>): Promise<voi
   let targetTurn = 0;
 
   for (let i = 0; i < 240; i++) {
-    await new Promise((r) => setTimeout(r, 1800));
+    await new Promise((r) => setTimeout(r, 1500));
     const pollRes = await fetch(
       `${GATEWAY_URL}/v1/views/chat.v1?session_id=${encodeURIComponent(sessionId)}`,
     );
@@ -409,18 +430,27 @@ async function handleMessage(msg: NonNullable<TgUpdate["message"]>): Promise<voi
       targetTurn = Math.max(targetTurn, ...events.map((e) => Number(e.turn ?? 0)));
     }
     const latestSeq = events.length > 0 ? Number(events[events.length - 1].seq ?? 0) : 0;
-    if (inFlight && editId && latestSeq > lastSummarizedSeq && Date.now() - lastEditMs >= 3000) {
+    if (inFlight && latestSeq > lastSummarizedSeq && Date.now() - lastEditMs >= 2000) {
       const { seq, line } = latestStreamStatus(events, targetTurn);
       if (seq > 0) lastSummarizedSeq = seq;
       if (line && line !== lastStatus) {
         lastStatus = line;
         lastEditMs = Date.now();
         await tg("sendChatAction", { chat_id: msg.chat.id, ...threadOpt, action: "typing" });
-        await tg("editMessageText", {
-          chat_id: msg.chat.id,
-          message_id: editId,
-          text: `⏳ [${steward}] ${line}`,
-        });
+        if (editId) {
+          await tg("editMessageText", {
+            chat_id: msg.chat.id,
+            message_id: editId,
+            text: `⏳ [${steward}] ${line}`,
+          });
+        } else if (isPrivate) {
+          await tg("sendRichMessageDraft", {
+            chat_id: msg.chat.id,
+            ...threadOpt,
+            draft_id: draftId,
+            rich_message: { markdown: `⏳ *${steward}* — ${line}` },
+          });
+        }
       }
     }
     const turnEvs = events.filter((e) => Number(e.turn ?? 0) === targetTurn);
@@ -439,12 +469,21 @@ async function handleMessage(msg: NonNullable<TgUpdate["message"]>): Promise<voi
   }
 
   const outText = finalReply || `[${steward}] Turn finished without a text reply.`;
-  const clipped = outText.length > 3800 ? outText.slice(0, 3790) + "\n…" : outText;
-  const html = markdownToTelegramHtml(clipped);
+  const richClipped = outText.length > 32000 ? outText.slice(0, 31990) + "\n…" : outText;
+
+  // Persist final full GitHub Flavored Markdown (headings, native tables, lists, code) via Bot API 10.1 sendRichMessage!
   if (editId) {
-    const r = await tg("editMessageText", { chat_id: msg.chat.id, message_id: editId, text: html, parse_mode: "HTML" });
-    if (!r.ok) await tg("editMessageText", { chat_id: msg.chat.id, message_id: editId, text: clipped });
-  } else {
+    await tg("deleteMessage", { chat_id: msg.chat.id, message_id: editId });
+  }
+  const rich = await tg("sendRichMessage", {
+    chat_id: msg.chat.id,
+    ...threadOpt,
+    reply_parameters: { message_id: msg.message_id },
+    rich_message: { markdown: richClipped },
+  });
+  if (!rich.ok) {
+    const clipped = outText.length > 3800 ? outText.slice(0, 3790) + "\n…" : outText;
+    const html = markdownToTelegramHtml(clipped);
     const r = await tg("sendMessage", { chat_id: msg.chat.id, ...threadOpt, text: html, parse_mode: "HTML" });
     if (!r.ok) await tg("sendMessage", { chat_id: msg.chat.id, ...threadOpt, text: clipped });
   }

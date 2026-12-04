@@ -285,19 +285,40 @@ async function handleTextMessage(
 		return;
 	}
 
-	// 1. Typing indicator + single placeholder message that edits in place with live Grok-style status lines
+	// 1. Typing indicator + Bot API 10.1 animated sendRichMessageDraft (falls back to placeholder in group chats)
+	const isPrivate = msg.chat.type === 'private';
+	const draftId = Math.max(1, (msg.message_id % 1_000_000) + 1);
+	let editId: number | null = null;
 	await tgApi(apiBase, botToken, 'sendChatAction', {
 		chat_id: msg.chat.id,
 		...threadOpt,
 		action: 'typing'
 	});
-	const placeholder = await tgApi(apiBase, botToken, 'sendMessage', {
-		chat_id: msg.chat.id,
-		...threadOpt,
-		reply_to_message_id: msg.message_id,
-		text: '⏳ Checking live context…'
-	});
-	const editId = typeof placeholder.result?.message_id === 'number' ? placeholder.result.message_id : null;
+	if (isPrivate) {
+		const dr = await tgApi(apiBase, botToken, 'sendRichMessageDraft', {
+			chat_id: msg.chat.id,
+			...threadOpt,
+			draft_id: draftId,
+			rich_message: { markdown: '⏳ Checking live context…' }
+		});
+		if (!dr.ok) {
+			const ph = await tgApi(apiBase, botToken, 'sendMessage', {
+				chat_id: msg.chat.id,
+				...threadOpt,
+				reply_to_message_id: msg.message_id,
+				text: '⏳ Checking live context…'
+			});
+			editId = typeof ph.result?.message_id === 'number' ? ph.result.message_id : null;
+		}
+	} else {
+		const ph = await tgApi(apiBase, botToken, 'sendMessage', {
+			chat_id: msg.chat.id,
+			...threadOpt,
+			reply_to_message_id: msg.message_id,
+			text: '⏳ Checking live context…'
+		});
+		editId = typeof ph.result?.message_id === 'number' ? ph.result.message_id : null;
+	}
 
 	// Session ID keyed by Telegram chat + thread so forum threads keep separate conversations
 	const sessionId = `tg-${Math.abs(msg.chat.id)}-${msg.message_thread_id ?? 0}`;
@@ -342,15 +363,24 @@ async function handleTextMessage(
 			} catch {
 				continue;
 			}
-			if (ev.kind === 'thinking' && typeof ev.text === 'string' && ev.text.trim() && editId) {
+			if ((ev.kind === 'status' || ev.kind === 'thinking') && typeof ev.text === 'string' && ev.text.trim()) {
 				const now = Date.now();
 				if (now - lastEditMs >= 900) {
 					lastEditMs = now;
-					await tgApi(apiBase, botToken, 'editMessageText', {
-						chat_id: msg.chat.id,
-						message_id: editId,
-						text: `⏳ ${ev.text.trim()}`
-					});
+					if (editId) {
+						await tgApi(apiBase, botToken, 'editMessageText', {
+							chat_id: msg.chat.id,
+							message_id: editId,
+							text: `⏳ ${ev.text.trim()}`
+						});
+					} else if (isPrivate) {
+						await tgApi(apiBase, botToken, 'sendRichMessageDraft', {
+							chat_id: msg.chat.id,
+							...threadOpt,
+							draft_id: draftId,
+							rich_message: { markdown: `⏳ ${ev.text.trim()}` }
+						});
+					}
 				}
 			} else if (ev.kind === 'assistant' && typeof ev.text === 'string') {
 				finalAnswer = ev.text.trim();
@@ -361,24 +391,19 @@ async function handleTextMessage(
 	}
 
 	const reply = finalAnswer || 'Done, but no reply text was returned.';
-	// Telegram message limit is 4096 chars
-	const clipped = reply.length > 3800 ? reply.slice(0, 3790) + '\n…' : reply;
-	const html = markdownToTelegramHtml(clipped);
+	const richClipped = reply.length > 32000 ? reply.slice(0, 31990) + '\n…' : reply;
 	if (editId) {
-		const r = await tgApi(apiBase, botToken, 'editMessageText', {
-			chat_id: msg.chat.id,
-			message_id: editId,
-			text: html,
-			parse_mode: 'HTML'
-		});
-		if (!r.ok) {
-			await tgApi(apiBase, botToken, 'editMessageText', {
-				chat_id: msg.chat.id,
-				message_id: editId,
-				text: clipped
-			});
-		}
-	} else {
+		await tgApi(apiBase, botToken, 'deleteMessage', { chat_id: msg.chat.id, message_id: editId });
+	}
+	const rich = await tgApi(apiBase, botToken, 'sendRichMessage', {
+		chat_id: msg.chat.id,
+		...threadOpt,
+		reply_parameters: { message_id: msg.message_id },
+		rich_message: { markdown: richClipped }
+	});
+	if (!rich.ok) {
+		const clipped = reply.length > 3800 ? reply.slice(0, 3790) + '\n…' : reply;
+		const html = markdownToTelegramHtml(clipped);
 		const r = await tgApi(apiBase, botToken, 'sendMessage', {
 			chat_id: msg.chat.id,
 			...threadOpt,
