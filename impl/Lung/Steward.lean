@@ -1,4 +1,5 @@
 import Lung.BlockedDigestPort
+import Lung.HostRollPort
 import Lung.PoolQueue
 import Lung.ShadowGatePort
 import Lung.StewardShadow
@@ -52,6 +53,10 @@ private def toGateDelivery : Lung.ShadowGatePort.DeliveryResult → GateTriggerD
   | .deduplicated => .deduplicated
   | .skipped => .skipped
 
+private def rollScriptPath (profJson : LeanJson.Compat.Json) : IO String := do
+  let envScript ← IO.getEnv "LUNG_ROLL_SCRIPT"
+  pure (rollScriptOf envScript profJson)
+
 /-- `LungSpec.StewardRun.Ports IO` backed by `Lung.PoolQueue.Conn`. -/
 def ports (c : Conn) (profJson : LeanJson.Compat.Json := .null) (home : String := "") : Ports IO where
   queryGoals pid := queryRows c selectGoalsSql [("project_id", pid)]
@@ -93,6 +98,13 @@ def ports (c : Conn) (profJson : LeanJson.Compat.Json := .null) (home : String :
     gitRevertInReposM (fun p => System.FilePath.pathExists p) gitRevertInRepo sha (repoCandidates profJson home projSlug)
   recordImpactOutcome fact :=
     execSql c insertImpactOutcomeSql (impactOutcomeVars fact)
+  readHostTargets := Lung.HostRollPort.readHostTargets c
+  dryRunHostRoll _ _ := do
+    let rs ← rollScriptPath profJson
+    Lung.HostRollPort.dryRunRoll { tenantId := "", projectId := "", rollScript := rs }
+  execHostRoll _ _ _ _ := do
+    let rs ← rollScriptPath profJson
+    Lung.HostRollPort.execRollScript { tenantId := "", projectId := "", rollScript := rs }
   nowMs := do pure (← Std.Time.Timestamp.now).toMillisecondsSinceUnixEpoch.val.toNat
   out := IO.println
   errLine := IO.eprintln
