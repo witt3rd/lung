@@ -14,6 +14,7 @@
     client,
     askId,
     summary = null,
+    embedded = false,
     onClose,
     onAnswered,
     onAskSteward,
@@ -21,7 +22,9 @@
     client: GatewayClient;
     askId: string | null;
     summary?: { id: string; title: string; reason_code: string; priority_rank?: number } | null;
-    onClose: () => void;
+    /** Render inline as a full-page card (e.g. /asks/[id]) instead of a modal overlay drawer. */
+    embedded?: boolean;
+    onClose?: () => void;
     onAnswered?: (res: AnswerAskResult) => Promise<void> | void;
     onAskSteward?: (ctx: { project?: string | null; prompt: string; label?: string }) => void;
   } = $props();
@@ -193,8 +196,13 @@
 </script>
 
 {#if askId}
-  <div class="drawer-backdrop" role="dialog" aria-modal="true" aria-label="Decision details">
-    <div class="drawer">
+  <div
+    class={embedded ? "decision-embedded-wrap" : "drawer-backdrop"}
+    role={embedded ? undefined : "dialog"}
+    aria-modal={embedded ? undefined : "true"}
+    aria-label="Decision details"
+  >
+    <div class={embedded ? "panel decision-embedded" : "drawer"}>
       <div class="panel-head">
         <div>
           <div class="badge-row">
@@ -210,7 +218,9 @@
           <h3>{detail?.question ?? summary?.title ?? "Decision"}</h3>
           <div class="muted mono">{askId}</div>
         </div>
-        <button type="button" class="btn-ghost btn-sm close-btn" onclick={onClose} aria-label="Close">Close</button>
+        {#if !embedded && onClose}
+          <button type="button" class="btn-ghost btn-sm close-btn" onclick={onClose} aria-label="Close">Close</button>
+        {/if}
       </div>
 
       {#if loading}
@@ -544,5 +554,13 @@
     display: grid;
     gap: 6px;
     margin-top: 4px;
+  }
+  .decision-embedded-wrap {
+    width: 100%;
+  }
+  .decision-embedded {
+    width: 100%;
+    display: grid;
+    gap: 14px;
   }
 </style>
