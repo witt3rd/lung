@@ -452,6 +452,54 @@ const FIXTURES = {
       fix_item: { item_id: "fix-lease-43", slug: "fix-lease-43", title: "Harden lease renewal", status: "landed" },
     },
   },
+  kpiDetailCost: {
+    view: "kpi-detail.v1",
+    tenant: "fixture",
+    project: null,
+    as_of_ms: 1732752000000,
+    freshness: "live",
+    data: {
+      kind: "cost",
+      items: [],
+      failure_kinds: [],
+      total_spend_pico: "12340000000000",
+      total_spend_usd: "$12.34",
+      spend_by_project: [
+        { key: "lung", count: 12, spent_pico: "9840000000000", spent_usd: "$9.84" },
+        { key: "vbm-work", count: 3, spent_pico: "2500000000000", spent_usd: "$2.50" },
+      ],
+      spend_by_goal: [
+        { key: "P0", count: 14, spent_pico: "11000000000000", spent_usd: "$11.00" },
+        { key: "unassigned", count: 1, spent_pico: "1340000000000", spent_usd: "$1.34" },
+      ],
+      spend_by_outcome: [
+        { key: "landed", outcome: "landed", count: 14, spent_pico: "11500000000000", spent_usd: "$11.50" },
+        { key: "blocked", outcome: "blocked", count: 1, spent_pico: "840000000000", spent_usd: "$0.84" },
+      ],
+    },
+  },
+  costs: {
+    view: "costs.v1",
+    tenant: "fixture",
+    project: null,
+    as_of_ms: 1732752000000,
+    freshness: "live",
+    data: {
+      window_start_s: 1732665600,
+      window_len_s: 86400,
+      total_spend_pico: "12340000000000",
+      total_spend_usd: "$12.34",
+      by_project: [
+        { project: "lung", count: 12, spent_pico: "9840000000000", spent_usd: "$9.84", budget_pico: "25000000000000" },
+        { project: "vbm-work", count: 3, spent_pico: "2500000000000", spent_usd: "$2.50", budget_pico: null },
+      ],
+      by_route_class: [
+        { route_class: "everyday", count: 10, spent_pico: "7200000000000", spent_usd: "$7.20" },
+        { route_class: "reasoning", count: 4, spent_pico: "4500000000000", spent_usd: "$4.50" },
+        { route_class: "unrouted", count: 1, spent_pico: "640000000000", spent_usd: "$0.64" },
+      ],
+    },
+  },
   scope: {
     view: "scope.v1",
     tenant: "fixture",
@@ -765,6 +813,25 @@ ${decisionsCss}
           </div>
         </div>\`;
       }
+      if (drawerMode === "kpi-cost") {
+        const kd = FIXTURES.kpiDetailCost.data;
+        const c = FIXTURES.costs.data;
+        const pct = (p, tot) => Number((BigInt(p) * 100n) / BigInt(tot));
+        const renderBucket = (label, p, tot, usd, meta) => {
+          const share = pct(p, tot);
+          return \`<div class="breakdown-row"><div class="row-between"><span class="mono">\${esc(label)}</span><span class="mono kpi-cost">\${esc(usd)} (\${share}% · \${meta})</span></div><div class="share-bar"><div class="share-fill" style="width:\${share}%"></div></div></div>\`;
+        };
+        return \`<div class="drawer-backdrop" role="dialog" aria-modal="true" aria-label="Cost Breakdown (24h)">
+          <div class="drawer">
+            <div class="panel-head"><div><div class="badge-row"><span class="badge cost">cost</span><span class="badge cost mono">\${esc(kd.total_spend_usd)}</span></div><h3>Cost Breakdown (24h)</h3><p class="muted">Exact pico-USD spend in the last 24h by project, goal, route class, and outcome kind.</p></div><button type="button" class="btn-ghost btn-sm close-btn" onclick="window.__openDrawer(null)">Close</button></div>
+            <section class="drawer-section"><div class="section-label">Total 24h Spend</div><div class="cost-hero"><span class="kpi-cost mono cost-total">\${esc(kd.total_spend_usd)}</span><span class="muted mono">\${esc(kd.total_spend_pico)} pico-USD</span></div></section>
+            <section class="drawer-section"><div class="section-label">By Project</div><div class="breakdown-list">\${kd.spend_by_project.map(r => renderBucket(r.key, r.spent_pico, kd.total_spend_pico, r.spent_usd, \`\${r.count} runs\`)).join("")}</div></section>
+            <section class="drawer-section"><div class="section-label">By Goal</div><div class="breakdown-list">\${kd.spend_by_goal.map(r => renderBucket(r.key, r.spent_pico, kd.total_spend_pico, r.spent_usd, \`\${r.count} runs\`)).join("")}</div></section>
+            <section class="drawer-section"><div class="section-label">By Route Class</div><div class="breakdown-list">\${c.by_route_class.map(r => renderBucket(r.route_class, r.spent_pico, c.total_spend_pico, r.spent_usd, \`\${r.count} runs\`)).join("")}</div></section>
+            <section class="drawer-section"><div class="section-label">By Outcome Kind</div><div class="breakdown-list">\${kd.spend_by_outcome.map(r => renderBucket(r.key, r.spent_pico, kd.total_spend_pico, r.spent_usd, \`\${r.count}\`)).join("")}</div></section>
+          </div>
+        </div>\`;
+      }
       if (drawerMode === "steward") {
         return \`<div class="drawer-backdrop" role="dialog" aria-modal="true" aria-label="Contextual Steward Chat">
           <div class="steward-drawer">
@@ -823,6 +890,8 @@ function startFixtureServer() {
         "providers.v1": FIXTURES.providers,
         "ask.v1": FIXTURES.askDetail,
         "incident.v1": FIXTURES.incidentDetail,
+        "kpi-detail.v1": FIXTURES.kpiDetailCost,
+        "costs.v1": FIXTURES.costs,
         "chat-sessions.v1": { view: "chat-sessions.v1", tenant: "fixture", project: null, as_of_ms: 1732752000000, freshness: "live", data: { sessions: [] } },
       };
       const payload = map[name];
@@ -946,6 +1015,7 @@ async function runChromiumChecks(baseUrl, outDir) {
       { name: "under-hood", fn: "window.__setView && window.__setView('under-hood')" },
       { name: "decision-drawer", fn: "window.__setView && (window.__setView('today'), window.__openDrawer('decision'))" },
       { name: "incident-drawer", fn: "window.__setView && (window.__setView('today'), window.__openDrawer('incident'))" },
+      { name: "kpi-cost-drawer", fn: "window.__setView && (window.__setView('today'), window.__openDrawer('kpi-cost'))" },
     ];
 
     const failures = [];

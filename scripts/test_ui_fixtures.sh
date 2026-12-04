@@ -61,7 +61,7 @@ out=$("$NODE_BIN" ui/scripts/fixture-shots.mjs --out "$SHOT_DIR") || fail "fixtu
 echo "$out" | grep -q '"ok":true' && ran_case || fail "unexpected fixture-shots output: $out"
 
 # 5. Verify all expected PNG screenshots exist and are non-empty (> 1000 bytes)
-expected_views="today needs-you goals initiatives queue decisions graveyard providers under-hood decision-drawer incident-drawer"
+expected_views="today needs-you goals initiatives queue decisions graveyard providers under-hood decision-drawer incident-drawer kpi-cost-drawer"
 for vp in desktop mobile; do
   for v in $expected_views; do
     f="$SHOT_DIR/${vp}-${v}.png"

@@ -4,10 +4,10 @@
     formatPicoUsd,
     GatewayClient,
     GatewayError,
+    type CostsViewData,
     type KpiDetailData,
     type KpiDetailItem,
     type KpiDetailKind,
-    type KpiSpendBucket,
   } from "./gateway";
   import { shortTaskTitle } from "./taskTitle";
 
@@ -28,6 +28,8 @@
   } = $props();
 
   let detail = $state.raw<KpiDetailData | null>(null);
+  let costsData = $state.raw<CostsViewData | null>(null);
+  let costsError = $state<string | null>(null);
   let loading = $state(false);
   let loadError = $state<string | null>(null);
   let selectedFailureKind = $state<string | null>(null);
@@ -37,20 +39,31 @@
   $effect(() => {
     const k = kind;
     detail = null;
+    costsData = null;
+    costsError = null;
     loadError = null;
     selectedFailureKind = null;
     if (!k) return;
 
     let cancelled = false;
     loading = true;
-    client
-      .kpiDetail(k)
-      .then((res) => {
-        if (!cancelled) detail = res.data;
-      })
-      .catch((err) => {
-        if (!cancelled) {
+    const detailPromise = client.kpiDetail(k);
+    const costsPromise = k === "cost" ? client.costs() : Promise.resolve(null);
+
+    Promise.allSettled([detailPromise, costsPromise])
+      .then(([detailRes, costsRes]) => {
+        if (cancelled) return;
+        if (detailRes.status === "fulfilled") {
+          detail = detailRes.value.data;
+        } else {
+          const err = detailRes.reason;
           loadError = err instanceof GatewayError ? `${err.code}: ${err.message}` : String(err);
+        }
+        if (costsRes.status === "fulfilled" && costsRes.value) {
+          costsData = costsRes.value.data;
+        } else if (costsRes.status === "rejected") {
+          const err = costsRes.reason;
+          costsError = err instanceof GatewayError ? `${err.code}: ${err.message}` : String(err);
         }
       })
       .finally(() => {
@@ -71,7 +84,7 @@
   const drawerSubtitle = $derived.by(() => {
     if (kind === "landed") return "Completed work units that landed in the last 24h. Click any row to inspect.";
     if (kind === "blocked") return "Unresolved blocked outcomes in the last 24h grouped by failure kind. Click any row to open incident/item details.";
-    if (kind === "cost") return "Exact pico-USD spend in the last 24h by project, goal, and outcome kind.";
+    if (kind === "cost") return "Exact pico-USD spend in the last 24h by project, goal, route class, and outcome kind.";
     return "";
   });
 
@@ -81,7 +94,7 @@
     return detail.items.filter((it) => it.outcome_kind === selectedFailureKind);
   });
 
-  function sharePct(bucket: KpiSpendBucket, totalPico: string): number {
+  function sharePct(bucket: { spent_pico: string }, totalPico: string): number {
     const total = BigInt(totalPico);
     if (total <= 0n) return 0;
     return Number((BigInt(bucket.spent_pico) * 100n) / total);
@@ -272,6 +285,30 @@
                   <div class="breakdown-row">
                     <div class="row-between">
                       <span class="mono">{row.key || "unassigned"}</span>
+                      <span class="mono kpi-cost">{row.spent_usd} ({pct}% · {row.count} runs)</span>
+                    </div>
+                    <div class="share-bar">
+                      <div class="share-fill" style={`width: ${Math.max(0, Math.min(100, pct))}%`}></div>
+                    </div>
+                  </div>
+                {/each}
+              </div>
+            {/if}
+          </section>
+
+          <section class="drawer-section">
+            <div class="section-label">By Route Class</div>
+            {#if costsError}
+              <p class="muted">{costsError}</p>
+            {:else if !costsData || costsData.by_route_class.length === 0}
+              <p class="muted">No route class spend recorded in the last 24h.</p>
+            {:else}
+              <div class="breakdown-list">
+                {#each costsData.by_route_class as row (row.route_class)}
+                  {@const pct = sharePct(row, costsData.total_spend_pico)}
+                  <div class="breakdown-row">
+                    <div class="row-between">
+                      <span class="mono">{row.route_class || "unrouted"}</span>
                       <span class="mono kpi-cost">{row.spent_usd} ({pct}% · {row.count} runs)</span>
                     </div>
                     <div class="share-bar">
