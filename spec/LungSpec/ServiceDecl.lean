@@ -655,6 +655,36 @@ def planOnboard (d : ServiceDecl) (files applied : List MigrationEntry) : Except
   let keys := deriveKeys d
   .ok { keys, migrations, sql := onboardSql d keys }
 
+/-- Abstract monadic ports for read-only onboarding preflight orchestration. -/
+structure PreflightPorts (m : Type → Type) where
+  probeDb     : m (Except String Unit)
+  readLocal   : String → m (Except String (List MigrationEntry))
+  readApplied : m (Except String (List MigrationEntry))
+
+/-- Orchestrate read-only onboarding preflight over abstract monadic ports `p`:
+1. Verifies DB reachability (`p.probeDb`).
+2. Loads local migrations from `migrationsDir` when `some dir` (or `[]` when `none`).
+3. Skips querying applied migrations when `shouldSkipAppliedQuery files` is true; otherwise calls `p.readApplied`.
+4. Aligns applied checksums (`alignAppliedChecksums`) and plans onboarding (`planOnboard`), mapping any
+   `Refusal` via `Refusal.message`. -/
+def preflightM {m : Type → Type} [Monad m] (p : PreflightPorts m)
+    (decl : ServiceDecl) (migrationsDir : Option String) : m (Except String OnboardPlan) := do
+  match ← p.probeDb with
+  | .error e => return .error e
+  | .ok () => pure ()
+  let files ← match migrationsDir with
+    | some dir =>
+      match ← p.readLocal dir with
+      | .error e => return .error e
+      | .ok fs => pure fs
+    | none => pure []
+  let applied ← if shouldSkipAppliedQuery files then pure [] else
+    match ← p.readApplied with
+    | .error e => return .error e
+    | .ok app => pure app
+  let alignedApplied := alignAppliedChecksums files applied
+  pure ((planOnboard decl files alignedApplied).mapError Refusal.message)
+
 /-! ## JSON Encoders & CLI Text Renderers -/
 
 /-- Encode deterministic onboarding keys as JSON. -/
@@ -866,6 +896,36 @@ def parseArgs : List String → Except String Command
       | [] => .error "broadcast-register requires <config.json>"
       | _ => .error "broadcast-register accepts exactly one <config.json> argument"
   | cmd :: _ => .error s!"unknown subcommand: {cmd}\n{usageText}"
+
+/-- Abstract monadic handlers for `lung-onboard` CLI command dispatch. -/
+structure OnboardMainPorts (m : Type → Type) where
+  fail              : String → m UInt32
+  printUsage        : m UInt32
+  runPreflight      : String → Option String → Option String → Bool → m UInt32
+  runApply          : String → Option String → Bool → Bool → Option String → Bool → m UInt32
+  runDeactivate     : String → Bool → Option String → Bool → m UInt32
+  runCloudProbe     : String → Bool → m UInt32
+  runBroadcastReg   : String → Bool → m UInt32
+
+/-- Dispatch a parsed `Command` to the corresponding `OnboardMainPorts` handler. -/
+def dispatchCommand {m : Type → Type} (p : OnboardMainPorts m) : Command → m UInt32
+  | .help => p.printUsage
+  | .preflight servicePath migrationsDir profilePath asJson =>
+    p.runPreflight servicePath migrationsDir profilePath asJson
+  | .apply servicePath migrationsDir dryRun allowNonAdditive profilePath asJson =>
+    p.runApply servicePath migrationsDir dryRun allowNonAdditive profilePath asJson
+  | .deactivate projectSlug dryRun profilePath asJson =>
+    p.runDeactivate projectSlug dryRun profilePath asJson
+  | .cloudProbe configPath asJson =>
+    p.runCloudProbe configPath asJson
+  | .broadcastRegister configPath asJson =>
+    p.runBroadcastReg configPath asJson
+
+/-- Parse `args` via `parseArgs` and dispatch to `p`, failing closed via `p.fail` on parse errors. -/
+def runCommandM {m : Type → Type} (p : OnboardMainPorts m) (args : List String) : m UInt32 :=
+  match parseArgs args with
+  | .error msg => p.fail msg
+  | .ok cmd => dispatchCommand p cmd
 
 /-! ## Theorems -/
 
@@ -1558,5 +1618,219 @@ theorem witness_migration_scan_and_build :
     rw [isAdditiveFile_json_bool "0002_drop.json" "{\"additive\":false}" j false (by decide +kernel) hp ha]
     have hname : migrationNameOfFile "0002_drop.json" = "0002_drop" := by decide +kernel
     rw [hname]
+
+/-! ## Preflight Orchestration & CLI Command Dispatch Theorems -/
+
+/-- `preflightM` fails closed immediately when `p.probeDb` returns an error. -/
+theorem preflightM_probe_error (p : PreflightPorts Id) (decl : ServiceDecl)
+    (migrationsDir : Option String) (e : String)
+    (hprobe : p.probeDb = .error e) :
+    preflightM p decl migrationsDir = .error e := by
+  unfold preflightM
+  change (match p.probeDb with
+    | .error e => (.error e : Except String OnboardPlan)
+    | .ok () =>
+      match migrationsDir with
+      | some dir =>
+        match p.readLocal dir with
+        | .error e => .error e
+        | .ok files =>
+          if shouldSkipAppliedQuery files then
+            (planOnboard decl files (alignAppliedChecksums files [])).mapError Refusal.message
+          else
+            match p.readApplied with
+            | .error e => .error e
+            | .ok applied => (planOnboard decl files (alignAppliedChecksums files applied)).mapError Refusal.message
+      | none =>
+        if shouldSkipAppliedQuery [] then
+          (planOnboard decl [] (alignAppliedChecksums [] [])).mapError Refusal.message
+        else
+          match p.readApplied with
+          | .error e => .error e
+          | .ok applied => (planOnboard decl [] (alignAppliedChecksums [] applied)).mapError Refusal.message) = .error e
+  rw [hprobe]
+
+/-- `preflightM` fails closed when `migrationsDir = some dir` and `p.readLocal dir` returns an error. -/
+theorem preflightM_readLocal_error (p : PreflightPorts Id) (decl : ServiceDecl)
+    (dir e : String)
+    (hprobe : p.probeDb = .ok ())
+    (hlocal : p.readLocal dir = .error e) :
+    preflightM p decl (some dir) = .error e := by
+  unfold preflightM
+  change (match p.probeDb with
+    | .error e => (.error e : Except String OnboardPlan)
+    | .ok () =>
+      match p.readLocal dir with
+      | .error e => .error e
+      | .ok files =>
+        if shouldSkipAppliedQuery files then
+          (planOnboard decl files (alignAppliedChecksums files [])).mapError Refusal.message
+        else
+          match p.readApplied with
+          | .error e => .error e
+          | .ok applied => (planOnboard decl files (alignAppliedChecksums files applied)).mapError Refusal.message) = .error e
+  rw [hprobe, hlocal]
+
+/-- `preflightM` skips `p.readApplied` and returns `planOnboard decl [] []` when `migrationsDir = none`. -/
+theorem preflightM_none_skips_applied (p : PreflightPorts Id) (decl : ServiceDecl)
+    (hprobe : p.probeDb = .ok ()) :
+    preflightM p decl none = (planOnboard decl [] []).mapError Refusal.message := by
+  unfold preflightM
+  change (match p.probeDb with
+    | .error e => (.error e : Except String OnboardPlan)
+    | .ok () =>
+      if shouldSkipAppliedQuery [] then
+        (planOnboard decl [] (alignAppliedChecksums [] [])).mapError Refusal.message
+      else
+        match p.readApplied with
+        | .error e => .error e
+        | .ok applied => (planOnboard decl [] (alignAppliedChecksums [] applied)).mapError Refusal.message) = _
+  rw [hprobe]
+  rfl
+
+/-- `preflightM` skips `p.readApplied` when `p.readLocal dir = .ok []`. -/
+theorem preflightM_empty_local_skips_applied (p : PreflightPorts Id) (decl : ServiceDecl)
+    (dir : String) (hprobe : p.probeDb = .ok ()) (hlocal : p.readLocal dir = .ok []) :
+    preflightM p decl (some dir) = (planOnboard decl [] []).mapError Refusal.message := by
+  unfold preflightM
+  change (match p.probeDb with
+    | .error e => (.error e : Except String OnboardPlan)
+    | .ok () =>
+      match p.readLocal dir with
+      | .error e => .error e
+      | .ok files =>
+        if shouldSkipAppliedQuery files then
+          (planOnboard decl files (alignAppliedChecksums files [])).mapError Refusal.message
+        else
+          match p.readApplied with
+          | .error e => .error e
+          | .ok applied => (planOnboard decl files (alignAppliedChecksums files applied)).mapError Refusal.message) = _
+  rw [hprobe, hlocal]
+  rfl
+
+/-- `preflightM` fails closed when `files ≠ []` and `p.readApplied` returns an error. -/
+theorem preflightM_readApplied_error (p : PreflightPorts Id) (decl : ServiceDecl)
+    (dir e : String) (f : MigrationEntry) (fs : List MigrationEntry)
+    (hprobe : p.probeDb = .ok ())
+    (hlocal : p.readLocal dir = .ok (f :: fs))
+    (happ : p.readApplied = .error e) :
+    preflightM p decl (some dir) = .error e := by
+  unfold preflightM
+  change (match p.probeDb with
+    | .error e => (.error e : Except String OnboardPlan)
+    | .ok () =>
+      match p.readLocal dir with
+      | .error e => .error e
+      | .ok files =>
+        if shouldSkipAppliedQuery files then
+          (planOnboard decl files (alignAppliedChecksums files [])).mapError Refusal.message
+        else
+          match p.readApplied with
+          | .error e => .error e
+          | .ok applied => (planOnboard decl files (alignAppliedChecksums files applied)).mapError Refusal.message) = .error e
+  rw [hprobe, hlocal]
+  simp [shouldSkipAppliedQuery, happ]
+
+/-- `preflightM` aligns applied checksums and delegates to `planOnboard` when all probes succeed. -/
+theorem preflightM_ok (p : PreflightPorts Id) (decl : ServiceDecl)
+    (dir : String) (f : MigrationEntry) (fs applied : List MigrationEntry)
+    (hprobe : p.probeDb = .ok ())
+    (hlocal : p.readLocal dir = .ok (f :: fs))
+    (happ : p.readApplied = .ok applied) :
+    preflightM p decl (some dir) =
+      (planOnboard decl (f :: fs) (alignAppliedChecksums (f :: fs) applied)).mapError Refusal.message := by
+  unfold preflightM
+  change (match p.probeDb with
+    | .error e => (.error e : Except String OnboardPlan)
+    | .ok () =>
+      match p.readLocal dir with
+      | .error e => .error e
+      | .ok files =>
+        if shouldSkipAppliedQuery files then
+          (planOnboard decl files (alignAppliedChecksums files [])).mapError Refusal.message
+        else
+          match p.readApplied with
+          | .error e => .error e
+          | .ok applied => (planOnboard decl files (alignAppliedChecksums files applied)).mapError Refusal.message) = _
+  rw [hprobe, hlocal]
+  simp [shouldSkipAppliedQuery, happ]
+
+/-- `runCommandM` routes `parseArgs` errors to `p.fail`. -/
+theorem runCommandM_parse_error {m : Type → Type} (p : OnboardMainPorts m)
+    (args : List String) (msg : String)
+    (hp : parseArgs args = .error msg) :
+    runCommandM p args = p.fail msg := by
+  simp [runCommandM, hp]
+
+/-- `runCommandM` routes parsed commands through `dispatchCommand`. -/
+theorem runCommandM_ok {m : Type → Type} (p : OnboardMainPorts m)
+    (args : List String) (cmd : Command)
+    (hp : parseArgs args = .ok cmd) :
+    runCommandM p args = dispatchCommand p cmd := by
+  simp [runCommandM, hp]
+
+/-- `dispatchCommand` covers every `Command` constructor directly. -/
+theorem dispatchCommand_cases {m : Type → Type} (p : OnboardMainPorts m)
+    (svc dir prof cfg slug : String) (mOpt pOpt : Option String) (dry allow json : Bool) :
+    dispatchCommand p .help = p.printUsage ∧
+    dispatchCommand p (.preflight svc mOpt pOpt json) = p.runPreflight svc mOpt pOpt json ∧
+    dispatchCommand p (.apply svc (some dir) dry allow (some prof) json) =
+      p.runApply svc (some dir) dry allow (some prof) json ∧
+    dispatchCommand p (.deactivate slug dry pOpt json) = p.runDeactivate slug dry pOpt json ∧
+    dispatchCommand p (.cloudProbe cfg json) = p.runCloudProbe cfg json ∧
+    dispatchCommand p (.broadcastRegister cfg json) = p.runBroadcastReg cfg json :=
+  ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩
+
+/-- Non-vacuity witness: `preflightM` (DB error, `none` short-circuit, non-empty alignment + planning)
+and `runCommandM` (parse error, `--help`, `preflight`, `cloud-probe`, `broadcast-register`). -/
+theorem witness_preflightM_and_runCommandM (decl : ServiceDecl)
+    (_hdec : decode (sampleServiceJson "operational_no_repo" false) = .ok decl) :
+    let okPorts : PreflightPorts Id :=
+      { probeDb := .ok ()
+      , readLocal := fun _ => .ok [m1]
+      , readApplied := .ok [{ version := 1, name := "0001_init", additive := true, checksum := "" }] }
+    let errPorts : PreflightPorts Id :=
+      { probeDb := .error "db down"
+      , readLocal := fun _ => .ok [m1]
+      , readApplied := .ok [] }
+    let cmdPorts : OnboardMainPorts Id :=
+      { fail := fun _ => 2
+      , printUsage := 0
+      , runPreflight := fun _ _ _ _ => 10
+      , runApply := fun _ _ _ _ _ _ => 20
+      , runDeactivate := fun _ _ _ _ => 30
+      , runCloudProbe := fun _ _ => 40
+      , runBroadcastReg := fun _ _ => 50 }
+    preflightM errPorts decl (some "migs") = .error "db down" ∧
+    preflightM okPorts decl none = .ok (deriveKeys decl |> fun k => { keys := k, migrations := [], sql := onboardSql decl k }) ∧
+    (∃ plan, preflightM okPorts decl (some "migs") = .ok plan ∧ plan.migrations = []) ∧
+    runCommandM cmdPorts ["bogus"] = 2 ∧
+    runCommandM cmdPorts ["--help"] = 0 ∧
+    runCommandM cmdPorts ["preflight", "svc.json", "--json"] = 10 ∧
+    runCommandM cmdPorts ["cloud-probe", "probe.json"] = 40 ∧
+    runCommandM cmdPorts ["broadcast-register", "bc.json"] = 50 := by
+  intro okPorts errPorts cmdPorts
+  refine ⟨rfl, ?_, ?_, rfl, rfl, ?_, ?_, ?_⟩
+  · rw [preflightM_none_skips_applied okPorts decl rfl]
+    rfl
+  · refine ⟨{ keys := deriveKeys decl, migrations := [], sql := onboardSql decl (deriveKeys decl) }, ?_, rfl⟩
+    rw [preflightM_ok okPorts decl "migs" m1 [] [{ version := 1, name := "0001_init", additive := true, checksum := "" }] rfl rfl rfl]
+    have halign : alignAppliedChecksums [m1] [{ version := 1, name := "0001_init", additive := true, checksum := "" }] = [m1] := by
+      decide +kernel
+    rw [halign]
+    have hplan : planOnboard decl [m1] [m1] = .ok { keys := deriveKeys decl, migrations := [], sql := onboardSql decl (deriveKeys decl) } := by
+      have hm : planMigrations [m1] [m1] = .ok [] := by decide +kernel
+      simp [planOnboard, hm, bind, Except.bind]
+    rw [hplan]
+    rfl
+  · have hp : parseArgs ["preflight", "svc.json", "--json"] = .ok (.preflight "svc.json" none none true) := by decide +kernel
+    rw [runCommandM_ok cmdPorts ["preflight", "svc.json", "--json"] (.preflight "svc.json" none none true) hp]
+    rfl
+  · have hp : parseArgs ["cloud-probe", "probe.json"] = .ok (.cloudProbe "probe.json" false) := by decide +kernel
+    rw [runCommandM_ok cmdPorts ["cloud-probe", "probe.json"] (.cloudProbe "probe.json" false) hp]
+    rfl
+  · have hp : parseArgs ["broadcast-register", "bc.json"] = .ok (.broadcastRegister "bc.json" false) := by decide +kernel
+    rw [runCommandM_ok cmdPorts ["broadcast-register", "bc.json"] (.broadcastRegister "bc.json" false) hp]
+    rfl
 
 end LungSpec.ServiceDecl
