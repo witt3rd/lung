@@ -46,60 +46,56 @@ def natEnv (k : String) (d : Nat) : IO Nat := do
 
 /-- Open a member's queue journal: its tasks or asks (and the chief's away state), as records in a chained, signed journal with one live writer,
 kept across runs. The queue is a projection of it (the last record for an id wins). -/
-def openQueue (dir : System.FilePath) : IO ((String → String → IO Unit) × Array (String × String)) := do
-  IO.FS.createDirAll dir
-  let path := (dir / "queue.journal").toString
-  let (jr, entries) ← Lung.Jnl.Journal.open (← Lung.Jnl.fileLogFenced path) (some path)
-  pure (fun kind j => jr.append (.record kind (Policy.redactText j)), LungSpec.RolesRead.queueRecords entries)
+def openQueue (dir : System.FilePath) : IO ((String → String → IO Unit) × Array (String × String)) :=
+  LungSpec.RolesRead.openQueueM
+    IO.FS.createDirAll
+    (fun path => do Lung.Jnl.Journal.open (← Lung.Jnl.fileLogFenced path) (some path))
+    (fun jr e => jr.append e)
+    dir
 
 abbrev ofKind := LungSpec.RolesRead.ofKind
 
 /-- What a role is built from: the spec's plan of the process (`LungSpec.RoleSetup.plan`: its refusal, or the one role it is, with every directory, number and default),
 and this performs the one role that is set: it opens the ledger, the queue, the port, the sandbox. -/
-def setupKit (lim : Lung.Limits) (vars : Lung.Vars) (noOrient : Bool := false) (noSkills : Bool := false) (reviewerFlag : Bool := false) : IO Setup := do
-  -- a run started as an instance was booted from the mesh (`Lung.Vars.load`); otherwise the role's environment, as before
-  let p ← match vars.plan with
-    | some p => pure p
-    | none => do
-      let env ← LungSpec.RoleSetup.vars.mapM fun k => do pure (k, ← IO.getEnv k)
-      pure (LungSpec.RoleSetup.plan env (← IO.currentDir).toString)
-  if let some why := p.refusal then throw (IO.userError why)
-  let some s := p.solo | throw (IO.userError "no role")
-  let skills ← Lung.Instructions.foundSkills s.work noSkills
-  let agents ← if noOrient then pure #[] else Lung.Instructions.agentsFiles s.work
-  let prep := LungSpec.RolesRead.pyConfigOf s skills agents lim.pyMs (← IO.getEnv "LUNG_OAUTH_DIR")
-  let cfg : Lung.Py.Config :=
-    { skills := prep.skills, agentsSeen := prep.agentsSeen, store := prep.store, workdir := prep.workdir,
-      workReadOnly := prep.workReadOnly, protect := prep.protect, roExtra := prep.roExtra,
-      pathExtra := prep.pathExtra, network := prep.network, timeoutMs := prep.timeoutMs,
-      oauthDir := prep.oauthDir }
-  let sb ← Lung.Py.Sandbox.new cfg
-  let stop ← IO.mkRef none
-  -- a reviewer (`--reviewer`, decision 0031) is an ordinary solo agent whose run ends with the typed `report_findings`: its system text says so and its
-  -- tool list gains that tool after `python` and `recall`. Off, the text and the tool list are byte for byte what a solo coder always had.
-  let reviewer := LungSpec.ReviewTool.modeOn reviewerFlag
-  -- the stable prefix (decision 0002): instructions stacked in the system text, byte for byte across restarts
-  let orient ← Lung.Instructions.orientation s.workNamed true noOrient noSkills
-  pure { ports := #[Lung.Ports.pythonPort sb stop], sysText := LungSpec.RolesRead.kitSysText reviewer orient, sandbox := some sb, stop := some stop, reviewer := reviewer }
+def setupKit (lim : Lung.Limits) (vars : Lung.Vars) (noOrient : Bool := false) (noSkills : Bool := false) (reviewerFlag : Bool := false) : IO Setup :=
+  let fx : LungSpec.RolesRead.SetupKitEffects IO Lung.Py.Sandbox (IO.Ref (Option VbmWork.Outcome)) Setup :=
+    { getEnv := fun k => (IO.getEnv k : IO (Option String))
+      currentDir := do pure (← IO.currentDir).toString
+      throwErr := fun why => throw (IO.userError why)
+      foundSkills := fun w ns => Lung.Instructions.foundSkills w ns
+      agentsFiles := fun w => Lung.Instructions.agentsFiles w
+      newSandbox := fun prep =>
+        Lung.Py.Sandbox.new
+          { skills := prep.skills, agentsSeen := prep.agentsSeen, store := prep.store, workdir := prep.workdir,
+            workReadOnly := prep.workReadOnly, protect := prep.protect, roExtra := prep.roExtra,
+            pathExtra := prep.pathExtra, network := prep.network, timeoutMs := prep.timeoutMs,
+            oauthDir := prep.oauthDir }
+      newStop := IO.mkRef none
+      orientation := fun wn ws no ns => Lung.Instructions.orientation wn ws no ns
+      buildSetup := fun sb stop sysText reviewer =>
+        { ports := #[Lung.Ports.pythonPort sb stop], sysText, sandbox := some sb, stop := some stop, reviewer } }
+  LungSpec.RolesRead.setupKitM fx vars.plan lim.pyMs noOrient noSkills reviewerFlag
 
 /-- The run's kit, with its profile's instructions (`LUNG_INSTRUCTIONS`, a file) after the kit's own text. -/
-def setupFor (lim : Lung.Limits) (vars : Lung.Vars := {}) (noOrient : Bool := false) (noSkills : Bool := false) (reviewerFlag : Bool := false) : IO Setup := do
-  let s ← setupKit lim vars noOrient noSkills reviewerFlag
-  let extra ← (← vars.get "LUNG_INSTRUCTIONS").mapM IO.FS.readFile
-  pure { s with sysText := LungSpec.RolesRead.withInstructions s.sysText extra }
+def setupFor (lim : Lung.Limits) (vars : Lung.Vars := {}) (noOrient : Bool := false) (noSkills : Bool := false) (reviewerFlag : Bool := false) : IO Setup :=
+  LungSpec.RolesRead.setupForM
+    (setupKit lim vars noOrient noSkills reviewerFlag)
+    (·.sysText)
+    (fun s t => { s with sysText := t })
+    (vars.get "LUNG_INSTRUCTIONS")
+    (fun p => IO.FS.readFile p)
 
 /-- The verifier's checks for this run: the role's members, and whatever the environment asks for. -/
-def gateFromEnv (work : String) (members : Option Lung.Verifier.Members) (get : String → IO (Option String) := fun k => (IO.getEnv k : IO (Option String))) : IO (Option Lung.Verifier.Cfg × Nat) := do
-  let pattern ← IO.getEnv "LUNG_REQUIRE_PATTERN"
-  let verify ← IO.getEnv "LUNG_VERIFY"
-  let requireChange := (← IO.getEnv "LUNG_REQUIRE_CHANGE").isSome
-  -- whether there is a gate, and for how many rounds, is `LungSpec.RoleGuard.gateRounds` (`gateRounds_on_iff`)
-  let some rounds := LungSpec.RoleGuard.gateRounds pattern verify requireChange members.isSome (← get "LUNG_VERIFY_ROUNDS") | return (none, 0)
-  pure (some { members, pattern, verify, requireChange, workdir := work }, rounds)
+def gateFromEnv (work : String) (members : Option Lung.Verifier.Members) (get : String → IO (Option String) := fun k => (IO.getEnv k : IO (Option String))) : IO (Option Lung.Verifier.Cfg × Nat) :=
+  LungSpec.RolesRead.gateFromEnvM
+    (fun k => (IO.getEnv k : IO (Option String)))
+    get
+    (fun pattern verify requireChange workdir => { members, pattern, verify, requireChange, workdir })
+    work
+    members.isSome
 
-def inboxFor (_setup : Setup) (jpath : String) (get : String → IO (Option String) := fun k => (IO.getEnv k : IO (Option String))) : IO (Option Lung.InboxPort.Backend) := do
-  -- every agent has an inbox: it is how it is steered and stopped; the index records this same directory (`LungSpec.Instances.inboxOf`)
-  pure (some (Lung.InboxPort.dirBackend (LungSpec.Instances.inboxOf (← get "LUNG_INBOX") jpath)))
+def inboxFor (_setup : Setup) (jpath : String) (get : String → IO (Option String) := fun k => (IO.getEnv k : IO (Option String))) : IO (Option Lung.InboxPort.Backend) :=
+  LungSpec.RolesRead.inboxForM get (fun p => Lung.InboxPort.dirBackend p) jpath
 
 def printMetrics (env : Lung.Interp.Env) : IO Unit := do
   let x ← env.stats.get

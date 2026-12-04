@@ -8,6 +8,8 @@ import LungSpec.RoleSetup
 import LungSpec.ToolPorts
 import LungSpec.WireRequest
 import LungSpec.MemoryWiring
+import LungSpec.Instances
+import LungSpec.Policy
 /-! # LungSpec.RolesRead: what `Lung.Roles` decided, as pure functions (decision 0043)
 
 `Lung.Roles` opens the queue journal, builds the Python sandbox config and role setup, and builds the interpreter environment (`buildEnv`): it opens the store, the reasoning log, the sandbox, and the journal handles and fills records. What it DECIDED is here, as total functions of typed data, so that the handler only reads the environment, performs I/O, and moves values:
@@ -20,14 +22,16 @@ import LungSpec.MemoryWiring
 * `queueRecords`, `ofKind`: the queue journal's `.record` projection and kind filter;
 * `PyConfigPrep`, `pyConfigOf`: the Python sandbox configuration prepared from `RoleSetup.SoloSetup`, discovered skills, seen `AGENTS.md` files, timeout, and `LUNG_OAUTH_DIR`;
 * `kitSysText`, `withInstructions`: the role's system prompt assembly (preamble, outcome/reviewer notes, orientation, and optional `LUNG_INSTRUCTIONS` text);
-* `BuildEnvPlan`, `buildEnvPlan`, `buildEnvM`: the environment-building orchestration (session/outcomes switches, memory-port and `db_query`-port selection, `base0` and `toolPorts` assembly, `toolDecls`, `toolCount`, and `endSlot`) over typed effect callbacks.
+* `BuildEnvPlan`, `buildEnvPlan`, `buildEnvM`: the environment-building orchestration (session/outcomes switches, memory-port and `db_query`-port selection, `base0` and `toolPorts` assembly, `toolDecls`, `toolCount`, and `endSlot`) over typed effect callbacks;
+* `openQueueM`, `setupKitM`, `setupForM`, `gateFromEnvM`, `inboxForM`: monadic orchestration for queue opening, role setup, verifier gate construction, and inbox resolution.
 
 Proved, each beside a non-vacuity witness: `soloKit_iff`, `sessionOn_reviewer`, `sessionOn_iff`, `outcomesOf_reviewer`, `outcomesOf_solo`, `outcomesOf_off`, `workdirOf_unset`,
 `workdirOf_set`, `initialReminders_none`, `cachedPercent_zero_prompt`, `cachedPercent_le`,
 `queueRecords_empty`, `queueRecords_mem_iff`, `queueRecords_size_le`, `ofKind_empty`, `ofKind_mem_iff`, `ofKind_size_le`, `ofKind_queueRecords_mem_iff`,
 `pyConfigOf_skills_safe`, `pyConfigOf_oauthDir_unset`, `pyConfigOf_oauthDir_set`, `pyConfigOf_agentsSeen_empty`, `pyConfigOf_workReadOnly`, `pyConfigOf_network`, `pyConfigOf_timeoutMs`,
 `kitSysText_solo`, `kitSysText_reviewer`, `withInstructions_none`, `withInstructions_some`,
-`buildEnvPlan_session`, `buildEnvPlan_outcomes`, `buildEnvPlan_base0_no_mem_no_db`, `buildEnvPlan_toolCount_solo`, `buildEnvPlan_reviewer_endSlot`, `buildEnvPlan_toolDecls_size`.
+`buildEnvPlan_session`, `buildEnvPlan_outcomes`, `buildEnvPlan_base0_no_mem_no_db`, `buildEnvPlan_toolCount_solo`, `buildEnvPlan_reviewer_endSlot`, `buildEnvPlan_toolDecls_size`,
+`openQueueM_eq`, `setupKitM_refusal`, `setupKitM_no_solo`, `setupKitM_noOrient_skips_agents`, `setupForM_no_extra_skips_read`, `gateFromEnvM_off`, `gateFromEnvM_on`, `inboxForM_eq`.
 
 Not proved: that `buildEnv`, `openQueue`, and `setupFor`/`setupKit` pass these values to the fields they are named for (`scripts/test_*.sh` runs the binary). -/
 namespace LungSpec.RolesRead
@@ -422,5 +426,204 @@ theorem buildEnvM_no_mem_skips_mkMemPorts {m : Type → Type} [Monad m]
   simp only at hgate hwd hstore hreason hcalls hpers hdb hrec hdbp hrep hfin hsch hparse hinb hres
   subst hgate hwd hstore hreason hcalls hpers hdb hrec hdbp hrep hfin hsch hparse hinb hres
   rfl
+
+/-! ## Queue opening, setup, gate, and inbox orchestration (`openQueue`, `setupKit`, `setupFor`, `gateFromEnv`, `inboxFor`) -/
+
+/-- Monadic orchestration of `Lung.Roles.openQueue`: creates the queue directory, opens `queue.journal`,
+redacts appended records via `Policy.redactText`, and projects entries via `queueRecords`. -/
+def openQueueM {m : Type → Type} [Monad m] {Jr : Type}
+    (createDirAll : System.FilePath → m Unit)
+    (openJournal : String → m (Jr × Array Entry))
+    (appendRecord : Jr → Entry → m Unit)
+    (dir : System.FilePath) : m ((String → String → m Unit) × Array (String × String)) := do
+  createDirAll dir
+  let path := (dir / "queue.journal").toString
+  let (jr, entries) ← openJournal path
+  pure (fun kind j => appendRecord jr (.record kind (Policy.redactText j)), queueRecords entries)
+
+theorem openQueueM_eq {Jr : Type}
+    (createDirAll : System.FilePath → Id Unit)
+    (openJournal : String → Id (Jr × Array Entry))
+    (appendRecord : Jr → Entry → Id Unit)
+    (dir : System.FilePath) :
+    (openQueueM createDirAll openJournal appendRecord dir).2 =
+      queueRecords (openJournal (dir / "queue.journal").toString).2 := rfl
+
+example :
+    (openQueueM (m := Id) (fun _ => ()) (fun _ => ((), #[.header "h", .record "task" "t1"])) (fun _ _ => ()) (System.FilePath.mk "/q")).2 =
+      #[("task", "t1")] := by
+  decide
+
+/-- Effect callbacks for `setupKitM`: every side-effecting step of building a solo role kit. -/
+structure SetupKitEffects (m : Type → Type) (Sandbox StopRef SetupOut : Type) where
+  getEnv        : String → m (Option String)
+  currentDir    : m String
+  throwErr      : ∀ {α : Type}, String → m α
+  foundSkills   : String → Bool → m (Array Instructions.Skill)
+  agentsFiles   : String → m (Array System.FilePath)
+  newSandbox    : PyConfigPrep → m Sandbox
+  newStop       : m StopRef
+  orientation   : Option String → Bool → Bool → Bool → m String
+  buildSetup    : Sandbox → StopRef → String → Bool → SetupOut
+
+/-- Monadic orchestration of `Lung.Roles.setupKit`: resolves `RoleSetup.Plan`, refuses invalid roles,
+discovers skills/agents, builds `PyConfigPrep`, starts the sandbox and stop ref, and assembles `SetupOut`. -/
+def setupKitM {m : Type → Type} [Monad m] {Sandbox StopRef SetupOut : Type}
+    (fx : SetupKitEffects m Sandbox StopRef SetupOut)
+    (planOpt : Option RoleSetup.Plan) (pyMs : Nat)
+    (noOrient noSkills reviewerFlag : Bool) : m SetupOut := do
+  let p ← match planOpt with
+    | some p => pure p
+    | none => do
+      let env ← RoleSetup.vars.mapM fun k => do pure (k, ← fx.getEnv k)
+      pure (RoleSetup.plan env (← fx.currentDir))
+  if let some why := p.refusal then
+    fx.throwErr why
+  else
+    match p.solo with
+    | none => fx.throwErr "no role"
+    | some s => do
+      let skills ← fx.foundSkills s.work noSkills
+      let agents ← if noOrient then pure #[] else fx.agentsFiles s.work
+      let prep := pyConfigOf s skills agents pyMs (← fx.getEnv "LUNG_OAUTH_DIR")
+      let sb ← fx.newSandbox prep
+      let stop ← fx.newStop
+      let reviewer := ReviewTool.modeOn reviewerFlag
+      let orient ← fx.orientation s.workNamed true noOrient noSkills
+      pure (fx.buildSetup sb stop (kitSysText reviewer orient) reviewer)
+
+theorem setupKitM_refusal {Sandbox StopRef SetupOut : Type}
+    (fx : SetupKitEffects (Except String) Sandbox StopRef SetupOut)
+    (herr : ∀ {α : Type} (why : String), @fx.throwErr α why = Except.error why)
+    (p : RoleSetup.Plan) (why : String) (h : p.refusal = some why)
+    (pyMs : Nat) (noOrient noSkills reviewerFlag : Bool) :
+    setupKitM fx (some p) pyMs noOrient noSkills reviewerFlag = .error why := by
+  simp only [setupKitM, h, bind, pure, Except.bind, Except.pure]
+  exact herr why
+
+theorem setupKitM_no_solo {Sandbox StopRef SetupOut : Type}
+    (fx : SetupKitEffects (Except String) Sandbox StopRef SetupOut)
+    (herr : ∀ {α : Type} (why : String), @fx.throwErr α why = Except.error why)
+    (p : RoleSetup.Plan) (href : p.refusal = none) (hsolo : p.solo = none)
+    (pyMs : Nat) (noOrient noSkills reviewerFlag : Bool) :
+    setupKitM fx (some p) pyMs noOrient noSkills reviewerFlag = .error "no role" := by
+  simp only [setupKitM, href, hsolo, bind, pure, Except.bind, Except.pure]
+  exact herr "no role"
+
+theorem setupKitM_noOrient_skips_agents {m : Type → Type} [Monad m] {Sandbox StopRef SetupOut : Type}
+    (fx1 fx2 : SetupKitEffects m Sandbox StopRef SetupOut)
+    (henv : fx1.getEnv = fx2.getEnv)
+    (hcur : fx1.currentDir = fx2.currentDir)
+    (herr : @fx1.throwErr = @fx2.throwErr)
+    (hsk : fx1.foundSkills = fx2.foundSkills)
+    (hsb : fx1.newSandbox = fx2.newSandbox)
+    (hst : fx1.newStop = fx2.newStop)
+    (hor : fx1.orientation = fx2.orientation)
+    (hbld : fx1.buildSetup = fx2.buildSetup)
+    (planOpt : Option RoleSetup.Plan) (pyMs : Nat) (noSkills reviewerFlag : Bool) :
+    setupKitM fx1 planOpt pyMs true noSkills reviewerFlag =
+      setupKitM fx2 planOpt pyMs true noSkills reviewerFlag := by
+  cases fx1; cases fx2
+  simp only at henv hcur herr hsk hsb hst hor hbld
+  subst henv hcur herr hsk hsb hst hor hbld
+  simp only [setupKitM, ite_true]
+
+example :
+    let fx : SetupKitEffects (Except String) Unit Unit Unit :=
+      { getEnv := fun _ => .ok none, currentDir := .ok ".", throwErr := fun why => .error why,
+        foundSkills := fun _ _ => .ok #[], agentsFiles := fun _ => .ok #[],
+        newSandbox := fun _ => .ok (), newStop := .ok (), orientation := fun _ _ _ _ => .ok "",
+        buildSetup := fun _ _ _ _ => () }
+    setupKitM fx (some { refusal := some "bad role" }) 1000 false false false = .error "bad role" := by
+  decide
+
+/-- Monadic orchestration of `Lung.Roles.setupFor`: runs `setupKit`, reads optional `LUNG_INSTRUCTIONS` file,
+and appends it to `sysText` via `withInstructions`. -/
+def setupForM {m : Type → Type} [Monad m] {SetupOut : Type}
+    (mkKit : m SetupOut)
+    (getSysText : SetupOut → String)
+    (setSysText : SetupOut → String → SetupOut)
+    (getInstructionsVar : m (Option String))
+    (readFile : String → m String) : m SetupOut := do
+  let s ← mkKit
+  let extra ← (← getInstructionsVar).mapM readFile
+  pure (setSysText s (withInstructions (getSysText s) extra))
+
+theorem setupForM_no_extra_skips_read {m : Type → Type} [Monad m] [LawfulMonad m] {SetupOut : Type}
+    (mkKit : m SetupOut) (getSysText : SetupOut → String) (setSysText : SetupOut → String → SetupOut)
+    (hset : ∀ s, setSysText s (getSysText s) = s)
+    (rf : String → m String) :
+    setupForM mkKit getSysText setSysText (pure none) rf = mkKit := by
+  simp only [setupForM, Option.mapM_none, pure_bind]
+  have hfn : (fun s => pure (setSysText s (withInstructions (getSysText s) none))) = (pure : SetupOut → m SetupOut) := by
+    funext s; rw [show withInstructions (getSysText s) none = getSysText s from rfl, hset s]
+  rw [hfn, bind_pure]
+
+example :
+    setupForM (m := Id) (pure "base") id (fun _ t => t) (pure (some "p")) (fun _ => "extra") = "base
+
+extra" := rfl
+
+/-- Monadic orchestration of `Lung.Roles.gateFromEnv`: reads gate environment variables,
+computes `RoleGuard.gateRounds`, and builds the verifier config when enabled. -/
+def gateFromEnvM {m : Type → Type} [Monad m] {CfgOut : Type}
+    (getEnv : String → m (Option String))
+    (getVar : String → m (Option String))
+    (mkCfg : Option String → Option String → Bool → String → CfgOut)
+    (work : String) (hasMembers : Bool) : m (Option CfgOut × Nat) := do
+  let pattern ← getEnv "LUNG_REQUIRE_PATTERN"
+  let verify ← getEnv "LUNG_VERIFY"
+  let requireChange := (← getEnv "LUNG_REQUIRE_CHANGE").isSome
+  let roundsEnv ← getVar "LUNG_VERIFY_ROUNDS"
+  match RoleGuard.gateRounds pattern verify requireChange hasMembers roundsEnv with
+  | none => pure (none, 0)
+  | some rounds => pure (some (mkCfg pattern verify requireChange work), rounds)
+
+theorem gateFromEnvM_off {CfgOut : Type}
+    (getEnv : String → Id (Option String)) (getVar : String → Id (Option String))
+    (mkCfg : Option String → Option String → Bool → String → CfgOut)
+    (work : String)
+    (hp : getEnv "LUNG_REQUIRE_PATTERN" = none)
+    (hv : getEnv "LUNG_VERIFY" = none)
+    (hc : getEnv "LUNG_REQUIRE_CHANGE" = none) :
+    gateFromEnvM getEnv getVar mkCfg work false = (none, 0) := by
+  show (match RoleGuard.gateRounds (getEnv "LUNG_REQUIRE_PATTERN") (getEnv "LUNG_VERIFY")
+      (getEnv "LUNG_REQUIRE_CHANGE").isSome false (getVar "LUNG_VERIFY_ROUNDS") with
+      | none => (none, 0) | some rounds => (some (mkCfg _ _ _ work), rounds)) = (none, 0)
+  rw [hp, hv, hc]
+  rfl
+
+theorem gateFromEnvM_on {CfgOut : Type}
+    (getEnv : String → Id (Option String)) (getVar : String → Id (Option String))
+    (mkCfg : Option String → Option String → Bool → String → CfgOut)
+    (work : String) (hasMembers : Bool) (rounds : Nat)
+    (h : RoleGuard.gateRounds (getEnv "LUNG_REQUIRE_PATTERN") (getEnv "LUNG_VERIFY")
+        (getEnv "LUNG_REQUIRE_CHANGE").isSome hasMembers (getVar "LUNG_VERIFY_ROUNDS") = some rounds) :
+    gateFromEnvM getEnv getVar mkCfg work hasMembers =
+      (some (mkCfg (getEnv "LUNG_REQUIRE_PATTERN") (getEnv "LUNG_VERIFY") (getEnv "LUNG_REQUIRE_CHANGE").isSome work), rounds) := by
+  change (match RoleGuard.gateRounds (getEnv "LUNG_REQUIRE_PATTERN") (getEnv "LUNG_VERIFY")
+      (getEnv "LUNG_REQUIRE_CHANGE").isSome hasMembers (getVar "LUNG_VERIFY_ROUNDS") with
+      | none => (none, 0) | some rounds => (some (mkCfg _ _ _ work), rounds)) = _
+  rw [h]
+
+example :
+    gateFromEnvM (m := Id) (fun _ => none) (fun _ => none) (fun _ _ _ w => w) "/w" false = (none, 0) := rfl
+
+/-- Monadic orchestration of `Lung.Roles.inboxFor`: resolves `Instances.inboxOf` from `LUNG_INBOX`
+and `jpath`, and wraps it with the backend constructor. -/
+def inboxForM {m : Type → Type} [Monad m] {Backend : Type}
+    (getVar : String → m (Option String))
+    (dirBackend : String → Backend)
+    (jpath : String) : m (Option Backend) := do
+  pure (some (dirBackend (Instances.inboxOf (← getVar "LUNG_INBOX") jpath)))
+
+theorem inboxForM_eq {Backend : Type}
+    (getVar : String → Id (Option String))
+    (dirBackend : String → Backend)
+    (jpath : String) :
+    inboxForM getVar dirBackend jpath = some (dirBackend (Instances.inboxOf (getVar "LUNG_INBOX") jpath)) := rfl
+
+example :
+    inboxForM (m := Id) (fun _ => none) id "/tmp/run.journal" = some "/tmp/run.journal.inbox" := rfl
 
 end LungSpec.RolesRead
