@@ -125,80 +125,15 @@ function sessionIdOf(chatId: number, threadId: number | undefined, project: stri
   return `tg-${project.replace(/[^a-z0-9-]/gi, "").toLowerCase()}-${k}-${gen}`;
 }
 
-async function summarizeActivityLine(
-  question: string,
-  events: Array<Record<string, unknown>>,
-  turnNum: number,
-): Promise<{ seq: number; line: string }> {
+function latestStreamStatus(events: Array<Record<string, unknown>>, turnNum: number): { seq: number; line: string } {
   const turnEvs = events.filter((e) => Number(e.turn ?? 0) === turnNum);
-  let latest: Record<string, unknown> | null = null;
   for (let i = turnEvs.length - 1; i >= 0; i--) {
     const e = turnEvs[i];
-    if (e.kind === "toolCall" && e.tool !== "finish") {
-      latest = e;
-      break;
-    }
-    if (e.kind === "thinking" && typeof e.text === "string" && e.text.trim()) {
-      latest = e;
-      break;
+    if ((e.kind === "status" || e.kind === "thinking") && typeof e.text === "string" && e.text.trim() && e.text.trim().length <= 120) {
+      return { seq: Number(e.seq ?? 0), line: e.text.trim() };
     }
   }
-  if (!latest) return { seq: 0, line: "Working on your question…" };
-  const seq = Number(latest.seq ?? 0);
-  const fallback =
-    latest.kind === "toolCall"
-      ? latest.tool === "db_query"
-        ? "Querying the live fleet database…"
-        : latest.tool === "python"
-          ? "Inspecting the repository…"
-          : `Running ${String(latest.tool ?? "tool")}…`
-      : "Thinking through the findings…";
-
-  if (!OPENROUTER_API_KEY) return { seq, line: fallback };
-
-  const snippet =
-    latest.kind === "toolCall"
-      ? `Tool: ${String(latest.tool ?? "")}
-Input: ${String(latest.input ?? "").slice(0, 400)}`
-      : `Reasoning: ${String(latest.text ?? "").slice(0, 400)}`;
-
-  try {
-    const ac = new AbortController();
-    const timer = setTimeout(() => ac.abort(), 6000);
-    const res = await fetch("https://openrouter.ai/api/v1/chat/completions", {
-      method: "POST",
-      headers: {
-        authorization: `Bearer ${OPENROUTER_API_KEY}`,
-        "content-type": "application/json",
-      },
-      body: JSON.stringify({
-        model: FAST_STATUS_MODEL,
-        max_tokens: 28,
-        temperature: 0.2,
-        messages: [
-          {
-            role: "system",
-            content:
-              'Write ONE crisp human-friendly present-participle status line (5 to 10 words, ending with "…", no quotes, no SQL/code) describing what the steward is checking right now. Examples: "Checking active workers and queued items…", "Reviewing recent landings and open incidents…"',
-          },
-          { role: "user", content: `User asked: "${question.slice(0, 120)}"
-${snippet}` },
-        ],
-      }),
-      signal: ac.signal,
-    });
-    clearTimeout(timer);
-    if (res.ok) {
-      const j = (await res.json()) as { choices?: Array<{ message?: { content?: string } }> };
-      const txt = (j.choices?.[0]?.message?.content ?? "").replace(/^["']|["']$/g, "").split("\n")[0]?.trim();
-      if (txt && txt.length >= 4 && txt.length <= 96) {
-        return { seq, line: txt };
-      }
-    }
-  } catch {
-    // fall back to typed tool description
-  }
-  return { seq, line: fallback };
+  return { seq: 0, line: "Working on your question…" };
 }
 
 interface TgUpdate {
@@ -430,7 +365,7 @@ async function handleMessage(msg: NonNullable<TgUpdate["message"]>): Promise<voi
     }
     const latestSeq = events.length > 0 ? Number(events[events.length - 1].seq ?? 0) : 0;
     if (inFlight && editId && latestSeq > lastSummarizedSeq && Date.now() - lastEditMs >= 3000) {
-      const { seq, line } = await summarizeActivityLine(prompt, events, targetTurn);
+      const { seq, line } = latestStreamStatus(events, targetTurn);
       if (seq > 0) lastSummarizedSeq = seq;
       if (line && line !== lastStatus) {
         lastStatus = line;

@@ -1,4 +1,5 @@
 import { AsyncLocalStorage } from "node:async_hooks";
+import { runChatTurn, type ChatRuntimeEvent } from "../ui/src/lib/server/chat-runtime.ts";
 import crypto from "node:crypto";
 import http from "node:http";
 import { execFile, spawn } from "node:child_process";
@@ -539,6 +540,42 @@ async function fileExists(p: string): Promise<boolean> {
     return true;
   } catch {
     return false;
+  }
+}
+
+async function readChatJsonlEvents(jsonlPath: string, afterSeq: number): Promise<ChatTraceEvent[] | null> {
+  if (!(await fileExists(jsonlPath))) return null;
+  try {
+    const raw = await readFile(jsonlPath, "utf8");
+    const out: ChatTraceEvent[] = [];
+    for (const line of raw.split("\n")) {
+      const t = line.trim();
+      if (!t) continue;
+      const ev = JSON.parse(t) as ChatTraceEvent;
+      if (typeof ev.seq === "number" && ev.seq > afterSeq) out.push(ev);
+    }
+    return out;
+  } catch {
+    return null;
+  }
+}
+
+async function runReadOnlySqlForChat(sql: string): Promise<{ ok: boolean; output: string }> {
+  const cleaned = sql.trim().replace(/;+$/, "");
+  if (!cleaned) return { ok: false, output: "empty sql" };
+  const wrapped = `BEGIN TRANSACTION READ ONLY;\nSET LOCAL statement_timeout = '10s';\n${cleaned};\nCOMMIT;`;
+  const r = await runPsql(wrapped, [], true);
+  if (r.ok) {
+    const txt = r.json !== undefined ? JSON.stringify(r.json, null, 2) : "(0 rows)";
+    return { ok: true, output: txt };
+  }
+  // runPsql expects JSON output; for arbitrary table SELECTs, run psql directly with plain aligned text
+  try {
+    const { stdout } = await execFileAsync("psql", ["-X", "-v", "ON_ERROR_STOP=1", "-P", "pager=off", "-c", wrapped], { maxBuffer: 4 * 1024 * 1024 });
+    return { ok: true, output: stdout.trim() || "(0 rows)" };
+  } catch (err: unknown) {
+    const e = err as { stderr?: string; message?: string };
+    return { ok: false, output: (e.stderr || e.message || "db_query failed").trim() };
   }
 }
 
@@ -4469,14 +4506,28 @@ left join lung.asks a on a.ask_id::text = :'id'`;
       }
       const afterSeq = Number(rawAfter);
       const journalPath = path.join(cfg.chatSessionsDir, `${sessionId}.journal`);
-      if (!(await fileExists(journalPath))) {
+      const jsonlPath = path.join(cfg.chatSessionsDir, `${sessionId}.events.jsonl`);
+      const hasJsonl = await fileExists(jsonlPath);
+      if (!hasJsonl && !(await fileExists(journalPath))) {
         return sendJson(res, 404, headers, { error: "not_found", view: "chat.v1", detail: "session not found" });
       }
-      const [meta, evRes, fullRes] = await Promise.all([
-        readSessionMeta(path.join(cfg.chatSessionsDir, `${sessionId}.meta.json`)),
-        readChatEvents(cfg.lungAgentBin, journalPath, afterSeq),
-        afterSeq === 0 ? Promise.resolve(null) : readChatEvents(cfg.lungAgentBin, journalPath, 0),
-      ]);
+      const [meta, evRes, fullRes] = hasJsonl
+        ? await Promise.all([
+            readSessionMeta(path.join(cfg.chatSessionsDir, `${sessionId}.meta.json`)),
+            readChatJsonlEvents(jsonlPath, afterSeq).then((events) =>
+              events ? ({ ok: true as const, events }) : ({ ok: false as const, code: 1, error: "unreadable events" }),
+            ),
+            afterSeq === 0
+              ? Promise.resolve(null)
+              : readChatJsonlEvents(jsonlPath, 0).then((events) =>
+                  events ? ({ ok: true as const, events }) : ({ ok: false as const, code: 1, error: "unreadable events" }),
+                ),
+          ])
+        : await Promise.all([
+            readSessionMeta(path.join(cfg.chatSessionsDir, `${sessionId}.meta.json`)),
+            readChatEvents(cfg.lungAgentBin, journalPath, afterSeq),
+            afterSeq === 0 ? Promise.resolve(null) : readChatEvents(cfg.lungAgentBin, journalPath, 0),
+          ]);
       if (!evRes.ok) {
         return sendJson(res, 500, headers, { error: "chat_events_failed", view: "chat.v1", detail: evRes.error });
       }
@@ -4646,6 +4697,59 @@ data: ${JSON.stringify({ session_id: sessionId, last_seq: cursor })}
         updated_at_ms: nowMs,
       };
       await writeFile(metaPath, JSON.stringify(nextMeta), "utf8");
+      const openrouterKey = (process.env.OPENROUTER_API_KEY ?? "").trim();
+      const useUnified = process.env.LUNG_UNIFIED_CHAT === "1" && openrouterKey.length > 0;
+      if (useUnified) {
+        const jsonlPath = path.join(cfg.chatSessionsDir, `${sessionId}.events.jsonl`);
+        const priorAll = (await readChatJsonlEvents(jsonlPath, 0)) ?? [];
+        const startSeq = priorAll.reduce((m, e) => Math.max(m, e.seq), 0);
+        const turn = priorAll.reduce((m, e) => Math.max(m, e.turn), 0) + 1;
+        const priorMessages = priorAll
+          .filter((e) => (e.kind === "user" || e.kind === "assistant") && typeof e.text === "string" && e.text.trim())
+          .map((e) => ({ role: e.kind as "user" | "assistant", content: e.text!.trim() }));
+        const model = (process.env.LUNG_CHAT_MODEL ?? "deepseek/deepseek-v4.1-flash-1017").trim();
+        const fastModel = (process.env.LUNG_FAST_STATUS_MODEL ?? "deepseek/deepseek-v4.1-flash-1017").trim();
+
+        inFlightTurns.set(sessionId, { pid: undefined, started_at_ms: nowMs });
+        const evStream = createWriteStream(jsonlPath, { flags: "a" });
+        void runChatTurn(
+          { kind: "steward", steward, project: nextMeta.project },
+          text,
+          {
+            apiKey: openrouterKey,
+            model,
+            fastModel,
+            priorMessages,
+            startSeq,
+            turn,
+            runReadOnlySql: runReadOnlySqlForChat,
+            onEvent: async (ev: ChatRuntimeEvent) => {
+              evStream.write(JSON.stringify(ev) + "\n");
+            },
+          },
+        )
+          .catch(async (err: unknown) => {
+            const msg = err instanceof Error ? err.message : String(err);
+            evStream.write(JSON.stringify({ seq: startSeq + 999, turn, kind: "turnEnd", outcome: "failed", reason: msg }) + "\n");
+          })
+          .finally(async () => {
+            inFlightTurns.delete(sessionId);
+            evStream.end();
+            const curMeta = await readSessionMeta(metaPath);
+            if (curMeta) {
+              await writeFile(metaPath, JSON.stringify({ ...curMeta, updated_at_ms: Date.now() }), "utf8").catch(() => {});
+            }
+          });
+
+        return sendJson(res, 202, headers, {
+          accepted: true,
+          status: priorAll.length > 0 ? "continued" : "started",
+          session_id: sessionId,
+          steward,
+          project: nextMeta.project,
+        });
+      }
+
       if (!(await fileExists(orientPath))) {
         await writeFile(orientPath, buildStewardOrientMarkdown(steward, nextMeta.project), "utf8");
       }

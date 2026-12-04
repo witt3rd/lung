@@ -175,23 +175,15 @@
   });
 
   const liveStatusLine = $derived.by((): string => {
-    const activeTurn = turns.at(-1);
-    if (!activeTurn || activeTurn.outcome !== null) {
-      return "Working on your question…";
+    // Prefer the latest server-emitted `status` or short `thinking` line directly (unified stream, dumb renderer)
+    for (let i = events.length - 1; i >= 0; i--) {
+      const ev = events[i];
+      if (ev.kind === "assistant" || ev.kind === "turnEnd") break;
+      if ((ev.kind === "status" || ev.kind === "thinking") && typeof ev.text === "string" && ev.text.trim() && ev.text.trim().length <= 120) {
+        return ev.text.trim();
+      }
     }
-    const lastStep = activeTurn.steps.at(-1);
-    if (!lastStep) return "Working on your question…";
-    if (lastStep.kind === "tool") {
-      if (lastStep.tool === "db_query") return "Querying the live fleet database…";
-      if (lastStep.tool === "python") return "Inspecting the repository and workspace…";
-      if (lastStep.tool === "recall") return "Reading stored context…";
-      if (lastStep.tool === "memory_search") return "Searching steward memory…";
-      return `Running ${lastStep.tool}…`;
-    }
-    if (lastStep.kind === "reasoning") {
-      return "Reasoning through the evidence…";
-    }
-    return "Drafting response…";
+    return "Working on your question…";
   });
 
   function closeStream() {
