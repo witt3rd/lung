@@ -1,0 +1,471 @@
+import LeanJson.Compat
+import LungSpec.CallProgress
+import LungSpec.JudgeSteps
+import LungSpec.JudgeRead
+import LungSpec.WireReply
+/-! # LlmWatch: watched model-call orchestration over effect ports (`LungSpec.CallProgress`)
+
+`Lung.Llm` used to hold the monadic orchestration of `judgeMoment`, `watch`, `chatRawWatched`, `chatReplyWatched`, and
+`chatReplyW`. Each is moved here over pure effect ports so `impl/Lung/Llm.lean` only binds OS/substrate I/O:
+
+* `judgeCallOf` and `judgeMomentM`: build the judge request from `JudgeRead.Config`, `CallProgress.obsOf`, and
+  `CallProgress.stateOf`, send through the judge port when a deadline and key are present, record one typed
+  `CallProgress.Record`, and return `CallProgress.isResend`.
+* `WatchStep`, `watchStepM`, and `watchM`: compute `CallProgress.dueWait`, wait for the task or timer, check completion,
+  ask the judge at due moments, and cancel on `stuck` or increment `asked` on `wait`.
+* `RawStep`, `chatRawWatchedStepM`, and `chatRawWatchedM`: run one watched raw attempt, record latency samples on success,
+  handle transient failures via `CallProgress.onFailure`, and resume on `stuck`.
+* `ReplyStep`, `chatReplyWatchedStepM`, and `chatReplyWatchedM`: decode the raw reply and resume on `"empty reply"` via
+  `CallProgress.onDecodeError`.
+* `chatReplyWM`: dispatch via `CallProgress.dispatch` on `LUNG_CALL_PROGRESS`.
+
+Pure over monadic ports: no `IO`, no `Std.Internal.UV.Timer`, no `Task`, no C externs. -/
+namespace LungSpec
+namespace LlmWatch
+open LeanJson.Compat
+
+/-- **The judge HTTP call for a watched moment**, or `none` when `cfg.deadline` is `none`, `0`, or `cfg.key` is empty. -/
+def judgeCallOf (cfg : JudgeRead.Config) (st : Json) : Option (UInt32 × String) :=
+  cfg.deadline.bind fun b => JudgeSteps.callOf b cfg.model cfg.key st CallProgress.questions
+
+theorem judgeCallOf_none_deadline (cfg : JudgeRead.Config) (st : Json) (h : cfg.deadline = none) :
+    judgeCallOf cfg st = none := by
+  simp [judgeCallOf, h]
+
+theorem judgeCallOf_none_zero (model url key : String) (st : Json) :
+    judgeCallOf ⟨model, url, key, 0⟩ st = none := by
+  have hle : ({ model, url, key, timeoutMs := 0 } : JudgeRead.Config).timeoutMs ≤ JudgeRun.maxDeadlineMs := by
+    change 0 ≤ JudgeRun.maxDeadlineMs; decide
+  have hd : ({ model, url, key, timeoutMs := 0 } : JudgeRead.Config).deadline = some 0 :=
+    JudgeRead.configOf_deadline_fits ⟨model, url, key, 0⟩ hle
+  simp [judgeCallOf, hd, JudgeSteps.callOf, JudgeSteps.callBound]
+
+theorem judgeCallOf_none_key (model url : String) (t : Nat) (st : Json) :
+    judgeCallOf ⟨model, url, "", t⟩ st = none := by
+  cases hd : ({ model, url, key := "", timeoutMs := t } : JudgeRead.Config).deadline with
+  | none => simp [judgeCallOf, hd]
+  | some b => simp [judgeCallOf, hd, JudgeSteps.callOf, JudgeRead.requestFor]
+
+theorem judgeCallOf_some (model url key : String) (t : Nat) (ht : t ≤ JudgeRun.maxDeadlineMs)
+    (hb : (t.toUInt32 == 0) = false) (hk : key ≠ "") (st : Json) :
+    judgeCallOf ⟨model, url, key, t⟩ st =
+      some (t.toUInt32, JudgeRun.requestBody (JudgeRun.requestOf model st CallProgress.questions)) := by
+  have hd : ({ model, url, key, timeoutMs := t } : JudgeRead.Config).deadline = some t.toUInt32 :=
+    JudgeRead.configOf_deadline_fits ⟨model, url, key, t⟩ ht
+  simp [judgeCallOf, hd, JudgeSteps.callOf_some t.toUInt32 hb model key st CallProgress.questions hk]
+
+private theorem isResend_none_false (sess : CallProgress.Session) :
+    CallProgress.isResend
+      (CallProgress.move sess
+        (.judged (CallProgress.answerOf Judge.Thresholds.default
+          (JudgeSteps.judgmentsOfReply none CallProgress.questions)))) = false := by
+  have hfail :
+      OrchJudge.judgmentOf (JudgeSteps.judgmentsOfReply none CallProgress.questions) CallProgress.key = .failed := by
+    decide +kernel
+  have hwait :
+      CallProgress.answerOf Judge.Thresholds.default (JudgeSteps.judgmentsOfReply none CallProgress.questions) =
+        .unavailable := by
+    simp [CallProgress.answerOf, hfail, Judge.decide1]
+  rw [hwait]
+  rfl
+
+/-- **One moment of a watched call**: ask the judge the spec's question about the observation, write one typed record,
+and return whether to resend (`CallProgress.isResend`). An unreachable judge or missing deadline/key waits (`false`). -/
+def judgeMomentM {m : Type → Type} [Monad m]
+    (readConfig : m JudgeRead.Config)
+    (readLatencies : m (List CallProgress.Sample))
+    (sendJudge : String → String → UInt32 → String → m (Option Json))
+    (readTrailPath : m String)
+    (appendRecord : String → Json → m Unit)
+    (since reqBytes : Nat) (kind : CallProgress.Kind) (asked : Nat) (sess : CallProgress.Session) : m Bool := do
+  let cfg ← readConfig
+  let obs := CallProgress.obsOf since reqBytes kind
+  let st := CallProgress.stateOf obs (← readLatencies)
+  let reply ← match judgeCallOf cfg st with
+    | none => pure none
+    | some (b', body) => sendJudge cfg.url cfg.key b' body
+  let js := JudgeSteps.judgmentsOfReply reply CallProgress.questions
+  let t := Judge.Thresholds.default
+  appendRecord (← readTrailPath) (CallProgress.recordOf t obs asked js sess).toJson
+  pure (CallProgress.isResend (CallProgress.move sess (.judged (CallProgress.answerOf t js))))
+
+/-- When `cfg.deadline = none`, `judgeMomentM` makes no HTTP call and returns `false` (fail toward waiting). -/
+theorem judgeMomentM_no_deadline {m : Type → Type} [Monad m] [LawfulMonad m]
+    (cfg : JudgeRead.Config) (h : cfg.deadline = none)
+    (hist : List CallProgress.Sample)
+    (sendJudge : String → String → UInt32 → String → m (Option Json))
+    (trail : String) (appendRecord : String → Json → m Unit)
+    (since reqBytes : Nat) (kind : CallProgress.Kind) (asked : Nat) (sess : CallProgress.Session) :
+    judgeMomentM (pure cfg) (pure hist) sendJudge (pure trail) appendRecord since reqBytes kind asked sess =
+      (do
+        let obs := CallProgress.obsOf since reqBytes kind
+        let js := JudgeSteps.judgmentsOfReply none CallProgress.questions
+        appendRecord trail (CallProgress.recordOf Judge.Thresholds.default obs asked js sess).toJson
+        pure false) := by
+  simp [judgeMomentM, judgeCallOf_none_deadline cfg _ h, isResend_none_false]
+
+/-- When `sendJudge` returns `none` (unreachable), `judgeMomentM` returns `false` (fail toward waiting). -/
+theorem judgeMomentM_unreachable {m : Type → Type} [Monad m] [LawfulMonad m]
+    (cfg : JudgeRead.Config) (hist : List CallProgress.Sample)
+    (trail : String) (appendRecord : String → Json → m Unit)
+    (since reqBytes : Nat) (kind : CallProgress.Kind) (asked : Nat) (sess : CallProgress.Session) :
+    judgeMomentM (pure cfg) (pure hist) (fun _ _ _ _ => pure none) (pure trail) appendRecord since reqBytes kind asked sess =
+      (do
+        let obs := CallProgress.obsOf since reqBytes kind
+        let js := JudgeSteps.judgmentsOfReply none CallProgress.questions
+        appendRecord trail (CallProgress.recordOf Judge.Thresholds.default obs asked js sess).toJson
+        pure false) := by
+  cases hc : judgeCallOf cfg (CallProgress.stateOf (CallProgress.obsOf since reqBytes kind) hist) <;>
+    simp [judgeMomentM, hc, isResend_none_false]
+
+/-- One step of `watchM`: either finish with `some r` (completed) or `none` (abandoned on `stuck`), or continue with `asked`. -/
+inductive WatchStep (α : Type) where
+  | finish (res : Option α)
+  | again (asked : Nat)
+  deriving DecidableEq, Repr
+
+/-- **One step of watching an outstanding call** at `CallProgress.dueWait`. -/
+def watchStepM {m : Type → Type} [Monad m] {α : Type}
+    (monoMsNow : m Nat)
+    (waitTask : m α)
+    (waitUntil : Nat → m Bool)
+    (hasFinished : m Bool)
+    (judge : Nat → Nat → m Bool)
+    (cancelTask : m Unit)
+    (hist : List CallProgress.Sample) (kind : CallProgress.Kind) (t0 asked : Nat) :
+    m (WatchStep α) := do
+  let since := (← monoMsNow) - t0
+  match CallProgress.dueWait hist kind asked since with
+  | none => pure (.finish (some (← waitTask)))
+  | some (some dt) =>
+    if ← waitUntil dt then pure (.finish (some (← waitTask)))
+    else pure (.again asked)
+  | some none =>
+    if ← hasFinished then pure (.finish (some (← waitTask)))
+    else if ← judge since asked then
+      if ← hasFinished then pure (.finish (some (← waitTask)))
+      else
+        cancelTask
+        pure (.finish none)
+    else pure (.again (asked + 1))
+
+/-- **Watch loop** over `watchStepM`: repeats until `watchStepM` finishes. -/
+partial def watchM {m : Type → Type} [Monad m] {α : Type}
+    (monoMsNow : m Nat)
+    (waitTask : m α)
+    (waitUntil : Nat → m Bool)
+    (hasFinished : m Bool)
+    (judge : Nat → Nat → m Bool)
+    (cancelTask : m Unit)
+    (hist : List CallProgress.Sample) (kind : CallProgress.Kind) (t0 asked : Nat) :
+    m (Option α) := do
+  match ← watchStepM monoMsNow waitTask waitUntil hasFinished judge cancelTask hist kind t0 asked with
+  | .finish res => pure res
+  | .again asked' => watchM monoMsNow waitTask waitUntil hasFinished judge cancelTask hist kind t0 asked'
+
+theorem watchStepM_empty {m : Type → Type} [Monad m] [LawfulMonad m] {α : Type}
+    (now : Nat) (waitTask : m α) (waitUntil : Nat → m Bool) (hasFinished : m Bool)
+    (judge : Nat → Nat → m Bool) (cancelTask : m Unit)
+    (hist : List CallProgress.Sample) (kind : CallProgress.Kind) (t0 asked : Nat)
+    (he : CallProgress.similar kind hist = []) :
+    watchStepM (pure now) waitTask waitUntil hasFinished judge cancelTask hist kind t0 asked =
+      (do let r ← waitTask; pure (.finish (some r))) := by
+  simp [watchStepM, CallProgress.dueWait_empty hist kind asked (now - t0) he]
+
+theorem watchStepM_wait_done {m : Type → Type} [Monad m] [LawfulMonad m] {α : Type}
+    (now : Nat) (waitTask : m α) (hasFinished : m Bool)
+    (judge : Nat → Nat → m Bool) (cancelTask : m Unit)
+    (hist : List CallProgress.Sample) (kind : CallProgress.Kind) (t0 asked dt : Nat)
+    (hd : CallProgress.dueWait hist kind asked (now - t0) = some (some dt)) :
+    watchStepM (pure now) waitTask (fun _ => pure true) hasFinished judge cancelTask hist kind t0 asked =
+      (do let r ← waitTask; pure (.finish (some r))) := by
+  simp [watchStepM, hd]
+
+theorem watchStepM_wait_again {m : Type → Type} [Monad m] [LawfulMonad m] {α : Type}
+    (now : Nat) (waitTask : m α) (hasFinished : m Bool)
+    (judge : Nat → Nat → m Bool) (cancelTask : m Unit)
+    (hist : List CallProgress.Sample) (kind : CallProgress.Kind) (t0 asked dt : Nat)
+    (hd : CallProgress.dueWait hist kind asked (now - t0) = some (some dt)) :
+    watchStepM (pure now) waitTask (fun _ => pure false) hasFinished judge cancelTask hist kind t0 asked =
+      pure (.again asked) := by
+  simp [watchStepM, hd]
+
+theorem watchStepM_due_finished {m : Type → Type} [Monad m] [LawfulMonad m] {α : Type}
+    (now : Nat) (waitTask : m α) (waitUntil : Nat → m Bool)
+    (judge : Nat → Nat → m Bool) (cancelTask : m Unit)
+    (hist : List CallProgress.Sample) (kind : CallProgress.Kind) (t0 asked : Nat)
+    (hd : CallProgress.dueWait hist kind asked (now - t0) = some none) :
+    watchStepM (pure now) waitTask waitUntil (pure true) judge cancelTask hist kind t0 asked =
+      (do let r ← waitTask; pure (.finish (some r))) := by
+  simp [watchStepM, hd]
+
+theorem watchStepM_due_judge_wait {m : Type → Type} [Monad m] [LawfulMonad m] {α : Type}
+    (now : Nat) (waitTask : m α) (waitUntil : Nat → m Bool) (cancelTask : m Unit)
+    (hist : List CallProgress.Sample) (kind : CallProgress.Kind) (t0 asked : Nat)
+    (hd : CallProgress.dueWait hist kind asked (now - t0) = some none) :
+    watchStepM (pure now) waitTask waitUntil (pure false) (fun _ _ => pure false) cancelTask hist kind t0 asked =
+      pure (.again (asked + 1)) := by
+  simp [watchStepM, hd]
+
+theorem watchStepM_due_judge_stuck {m : Type → Type} [Monad m] [LawfulMonad m] {α : Type}
+    (now : Nat) (waitTask : m α) (waitUntil : Nat → m Bool) (cancelTask : m Unit)
+    (hist : List CallProgress.Sample) (kind : CallProgress.Kind) (t0 asked : Nat)
+    (hd : CallProgress.dueWait hist kind asked (now - t0) = some none) :
+    watchStepM (pure now) waitTask waitUntil (pure false) (fun _ _ => pure true) cancelTask hist kind t0 asked =
+      (do cancelTask; pure (.finish none)) := by
+  simp [watchStepM, hd]
+
+/-- Outcome of one watched raw model-call attempt. -/
+inductive RawStep (ε : Type) where
+  | ok (text : String)
+  | retry (sess : CallProgress.Session)
+  | fail (err : ε)
+  deriving DecidableEq, Repr
+
+/-- **One watched raw model-call attempt**: watch, record latency on success, handle transient failure via
+`CallProgress.onFailure`, or resume on `stuck`. -/
+def chatRawWatchedStepM {m : Type → Type} [Monad m] {ε : Type}
+    (readLatencies : m (List CallProgress.Sample))
+    (monoMsNow : m Nat)
+    (runWatch : List CallProgress.Sample → CallProgress.Session → Nat → m (Option (Except ε String)))
+    (recordSample : CallProgress.Kind → Nat → m Unit)
+    (classify : ε → ProviderFailure)
+    (readTrailPath : m String)
+    (appendRecord : String → Json → m Unit)
+    (sleepMs : Nat → m Unit)
+    (kind : CallProgress.Kind) (sess : CallProgress.Session) : m (RawStep ε) := do
+  let hist ← readLatencies
+  let t0 ← monoMsNow
+  match ← runWatch hist sess t0 with
+  | some (.ok text) =>
+    let t1 ← monoMsNow
+    recordSample kind (t1 - t0)
+    pure (.ok text)
+  | some (.error e) =>
+    match CallProgress.onFailure sess (classify e) with
+    | some (sess', rec, ms) =>
+      appendRecord (← readTrailPath) rec
+      if ms > 0 then sleepMs ms
+      pure (.retry sess')
+    | none => pure (.fail e)
+  | none => pure (.retry (CallProgress.resume sess))
+
+/-- **Watched raw model-call loop** over `chatRawWatchedStepM`. -/
+partial def chatRawWatchedM {m : Type → Type} [Monad m] {ε : Type}
+    (readLatencies : m (List CallProgress.Sample))
+    (monoMsNow : m Nat)
+    (runWatch : List CallProgress.Sample → CallProgress.Session → Nat → m (Option (Except ε String)))
+    (recordSample : CallProgress.Kind → Nat → m Unit)
+    (classify : ε → ProviderFailure)
+    (readTrailPath : m String)
+    (appendRecord : String → Json → m Unit)
+    (sleepMs : Nat → m Unit)
+    (throwErr : ε → m String)
+    (kind : CallProgress.Kind) (sess : CallProgress.Session) : m String := do
+  match ← chatRawWatchedStepM readLatencies monoMsNow runWatch recordSample classify readTrailPath appendRecord sleepMs kind sess with
+  | .ok text => pure text
+  | .retry sess' =>
+    chatRawWatchedM readLatencies monoMsNow runWatch recordSample classify readTrailPath appendRecord sleepMs throwErr kind sess'
+  | .fail e => throwErr e
+
+theorem chatRawWatchedStepM_ok {m : Type → Type} [Monad m] [LawfulMonad m] {ε : Type}
+    (hist : List CallProgress.Sample) (t0 : Nat) (text : String)
+    (recordSample : CallProgress.Kind → Nat → m Unit)
+    (classify : ε → ProviderFailure) (readTrailPath : m String)
+    (appendRecord : String → Json → m Unit) (sleepMs : Nat → m Unit)
+    (kind : CallProgress.Kind) (sess : CallProgress.Session) :
+    chatRawWatchedStepM (pure hist) (pure t0) (fun _ _ _ => pure (some (.ok text)))
+      recordSample classify readTrailPath appendRecord sleepMs kind sess =
+      (do recordSample kind 0; pure (.ok text)) := by
+  simp [chatRawWatchedStepM]
+
+theorem chatRawWatchedStepM_stuck {m : Type → Type} [Monad m] [LawfulMonad m] {ε : Type}
+    (hist : List CallProgress.Sample) (t0 : Nat)
+    (recordSample : CallProgress.Kind → Nat → m Unit)
+    (classify : ε → ProviderFailure) (readTrailPath : m String)
+    (appendRecord : String → Json → m Unit) (sleepMs : Nat → m Unit)
+    (kind : CallProgress.Kind) (sess : CallProgress.Session) :
+    chatRawWatchedStepM (pure hist) (pure t0) (fun _ _ _ => pure none)
+      recordSample classify readTrailPath appendRecord sleepMs kind sess =
+      pure (.retry (CallProgress.resume sess)) := by
+  simp [chatRawWatchedStepM]
+
+theorem chatRawWatchedStepM_non_transient {m : Type → Type} [Monad m] [LawfulMonad m] {ε : Type}
+    (hist : List CallProgress.Sample) (t0 : Nat) (e : ε)
+    (recordSample : CallProgress.Kind → Nat → m Unit)
+    (classify : ε → ProviderFailure) (ht : CallProgress.isTransient (classify e).cls = false)
+    (readTrailPath : m String) (appendRecord : String → Json → m Unit) (sleepMs : Nat → m Unit)
+    (kind : CallProgress.Kind) (sess : CallProgress.Session) :
+    chatRawWatchedStepM (pure hist) (pure t0) (fun _ _ _ => pure (some (.error e)))
+      recordSample classify readTrailPath appendRecord sleepMs kind sess =
+      pure (.fail e) := by
+  simp [chatRawWatchedStepM, CallProgress.onFailure_non_transient sess (classify e) ht]
+
+theorem chatRawWatchedStepM_transient {m : Type → Type} [Monad m] [LawfulMonad m] {ε : Type}
+    (hist : List CallProgress.Sample) (t0 : Nat) (e : ε)
+    (recordSample : CallProgress.Kind → Nat → m Unit)
+    (classify : ε → ProviderFailure) (ht : CallProgress.isTransient (classify e).cls = true)
+    (trail : String) (appendRecord : String → Json → m Unit) (sleepMs : Nat → m Unit)
+    (kind : CallProgress.Kind) (sess : CallProgress.Session) :
+    chatRawWatchedStepM (pure hist) (pure t0) (fun _ _ _ => pure (some (.error e)))
+      recordSample classify (pure trail) appendRecord sleepMs kind sess =
+      (do
+        let ms := retryDelay sess.transportFailures (classify e)
+        appendRecord trail (CallProgress.transportRecord (classify e).cls (CallProgress.resumeTransport sess))
+        if ms > 0 then sleepMs ms
+        pure (.retry (CallProgress.resumeTransport sess))) := by
+  simp [chatRawWatchedStepM, CallProgress.onFailure_transient sess (classify e) ht]
+
+/-- Outcome of one watched reply decode step. -/
+inductive ReplyStep where
+  | done (res : Except String WireReply.Reply)
+  | retry (sess : CallProgress.Session)
+
+/-- **One step of a watched decoded reply**: decode the raw reply; an `"empty reply"` resumes the same session via
+`CallProgress.onDecodeError` with audit record and backoff. -/
+def chatReplyWatchedStepM {m : Type → Type} [Monad m]
+    (runRaw : CallProgress.Session → m String)
+    (decode : String → Except String WireReply.Reply)
+    (readTrailPath : m String)
+    (appendRecord : String → Json → m Unit)
+    (sleepMs : Nat → m Unit)
+    (sess : CallProgress.Session) : m ReplyStep := do
+  let text ← runRaw sess
+  match decode text with
+  | .ok rep => pure (.done (.ok rep))
+  | .error err =>
+    match CallProgress.onDecodeError sess err with
+    | some (sess', rec, ms) =>
+      appendRecord (← readTrailPath) rec
+      if ms > 0 then sleepMs ms
+      pure (.retry sess')
+    | none => pure (.done (.error err))
+
+/-- **Watched decoded reply loop** over `chatReplyWatchedStepM`. -/
+partial def chatReplyWatchedM {m : Type → Type} [Monad m]
+    (runRaw : CallProgress.Session → m String)
+    (decode : String → Except String WireReply.Reply)
+    (readTrailPath : m String)
+    (appendRecord : String → Json → m Unit)
+    (sleepMs : Nat → m Unit)
+    (sess : CallProgress.Session) : m (Except String WireReply.Reply) := do
+  match ← chatReplyWatchedStepM runRaw decode readTrailPath appendRecord sleepMs sess with
+  | .done res => pure res
+  | .retry sess' => chatReplyWatchedM runRaw decode readTrailPath appendRecord sleepMs sess'
+
+theorem chatReplyWatchedStepM_ok {m : Type → Type} [Monad m] [LawfulMonad m]
+    (text : String) (rep : WireReply.Reply)
+    (decode : String → Except String WireReply.Reply) (hd : decode text = .ok rep)
+    (readTrailPath : m String) (appendRecord : String → Json → m Unit) (sleepMs : Nat → m Unit)
+    (sess : CallProgress.Session) :
+    chatReplyWatchedStepM (fun _ => pure text) decode readTrailPath appendRecord sleepMs sess =
+      pure (.done (.ok rep)) := by
+  simp [chatReplyWatchedStepM, hd]
+
+theorem chatReplyWatchedStepM_empty {m : Type → Type} [Monad m] [LawfulMonad m]
+    (text : String) (decode : String → Except String WireReply.Reply) (hd : decode text = .error "empty reply")
+    (trail : String) (appendRecord : String → Json → m Unit) (sleepMs : Nat → m Unit)
+    (sess : CallProgress.Session) :
+    chatReplyWatchedStepM (fun _ => pure text) decode (pure trail) appendRecord sleepMs sess =
+      (do
+        let ms := retryDelay sess.transportFailures ⟨.output, none⟩
+        appendRecord trail (CallProgress.transportRecord .output (CallProgress.resumeTransport sess))
+        if ms > 0 then sleepMs ms
+        pure (.retry (CallProgress.resumeTransport sess))) := by
+  simp [chatReplyWatchedStepM, hd, CallProgress.onDecodeError_empty]
+
+theorem chatReplyWatchedStepM_other_err {m : Type → Type} [Monad m] [LawfulMonad m]
+    (text err : String) (decode : String → Except String WireReply.Reply) (hd : decode text = .error err)
+    (hne : err ≠ "empty reply")
+    (readTrailPath : m String) (appendRecord : String → Json → m Unit) (sleepMs : Nat → m Unit)
+    (sess : CallProgress.Session) :
+    chatReplyWatchedStepM (fun _ => pure text) decode readTrailPath appendRecord sleepMs sess =
+      pure (.done (.error err)) := by
+  simp [chatReplyWatchedStepM, hd, CallProgress.onDecodeError_other sess err hne]
+
+/-- **Dispatch between watched and legacy model calls** via `CallProgress.dispatch` on `LUNG_CALL_PROGRESS`. -/
+def chatReplyWM {m : Type → Type} [Monad m]
+    (getEnv : String → m (Option String))
+    (runWatched : CallProgress.Session → m (Except String WireReply.Reply))
+    (runLegacy : UInt32 → m (Except String WireReply.Reply))
+    (timeoutMs : UInt32) : m (Except String WireReply.Reply) := do
+  match CallProgress.dispatch (← getEnv "LUNG_CALL_PROGRESS") timeoutMs with
+  | .ok sess => runWatched sess
+  | .error deadline => runLegacy deadline
+
+theorem chatReplyWM_on {m : Type → Type} [Monad m] [LawfulMonad m]
+    (runWatched : CallProgress.Session → m (Except String WireReply.Reply))
+    (runLegacy : UInt32 → m (Except String WireReply.Reply))
+    (timeoutMs : UInt32) :
+    chatReplyWM (fun _ => pure (some "1")) runWatched runLegacy timeoutMs =
+      runWatched CallProgress.Session.initial := by
+  simp [chatReplyWM, CallProgress.dispatch_on]
+
+theorem chatReplyWM_off {m : Type → Type} [Monad m] [LawfulMonad m]
+    (v : Option String) (hv : v ≠ some "1")
+    (runWatched : CallProgress.Session → m (Except String WireReply.Reply))
+    (runLegacy : UInt32 → m (Except String WireReply.Reply))
+    (timeoutMs : UInt32) :
+    chatReplyWM (fun _ => pure v) runWatched runLegacy timeoutMs =
+      runLegacy (CallProgress.bound false timeoutMs) := by
+  simp [chatReplyWM, CallProgress.dispatch_off v timeoutMs hv]
+
+/-! ## Non-vacuity witnesses -/
+
+example : judgeCallOf ⟨"m", "u", "k", 4294967296⟩ (Json.mkObj []) = none :=
+  judgeCallOf_none_deadline ⟨"m", "u", "k", 4294967296⟩ (Json.mkObj []) (by decide)
+
+example : judgeCallOf ⟨"m", "u", "k", 0⟩ (Json.mkObj []) = none :=
+  judgeCallOf_none_zero "m" "u" "k" (Json.mkObj [])
+
+example : judgeCallOf ⟨"m", "u", "", 5000⟩ (Json.mkObj []) = none :=
+  judgeCallOf_none_key "m" "u" 5000 (Json.mkObj [])
+
+example : (judgeCallOf ⟨"m", "u", "k", 5000⟩ (Json.mkObj [])).isSome = true := by
+  rw [judgeCallOf_some "m" "u" "k" 5000 (by decide) (by decide) (by decide)]; rfl
+
+example : Id.run (judgeMomentM (m := Id) (pure ⟨"m", "u", "k", 0⟩) (pure [])
+    (fun _ _ _ _ => none) (pure "/t") (fun _ _ => ()) 100 10 .turn 0 CallProgress.Session.initial) = false := by
+  decide +kernel
+
+example : Id.run (watchStepM (m := Id) (pure 100) (pure "ok") (fun _ => false) (pure false)
+    (fun _ _ => false) () [] .turn 0 0) = .finish (some "ok") := rfl
+
+example : Id.run (watchStepM (m := Id) (pure 50000) (pure "ok") (fun _ => false) (pure false)
+    (fun _ _ => true) () [⟨.turn, 45000⟩] .turn 0 0) = .finish none := by decide
+
+example : Id.run (watchStepM (m := Id) (pure 50000) (pure "ok") (fun _ => false) (pure false)
+    (fun _ _ => false) () [⟨.turn, 45000⟩] .turn 0 0) = .again 1 := by decide
+
+example : Id.run (chatRawWatchedStepM (m := Id) (pure []) (pure 10) (fun _ _ _ => pure (some (.ok "hi")))
+    (fun _ _ => ()) (fun (_ : String) => ⟨.transport, none⟩) (pure "/t") (fun _ _ => ()) (fun _ => ())
+    .turn CallProgress.Session.initial) = .ok "hi" := rfl
+
+example : Id.run (chatRawWatchedStepM (m := Id) (pure []) (pure 10) (fun _ _ _ => pure none)
+    (fun _ _ => ()) (fun (_ : String) => ⟨.transport, none⟩) (pure "/t") (fun _ _ => ()) (fun _ => ())
+    .turn CallProgress.Session.initial) = .retry (CallProgress.resume CallProgress.Session.initial) := rfl
+
+example : Id.run (chatRawWatchedStepM (m := Id) (pure []) (pure 10) (fun _ _ _ => pure (some (.error "auth")))
+    (fun _ _ => ()) (fun (_ : String) => ⟨.auth, none⟩) (pure "/t") (fun _ _ => ()) (fun _ => ())
+    .turn CallProgress.Session.initial) = .fail "auth" := rfl
+
+example :
+    (match Id.run (chatReplyWatchedStepM (m := Id) (fun _ => pure "raw") (fun _ => .error "empty reply")
+        (pure "/t") (fun _ _ => ()) (fun _ => ()) CallProgress.Session.initial) with
+    | .retry s => s == CallProgress.resumeTransport CallProgress.Session.initial
+    | .done _ => false) = true := by decide
+
+example :
+    (match Id.run (chatReplyWatchedStepM (m := Id) (fun _ => pure "raw") (fun _ => .error "bad json")
+        (pure "/t") (fun _ _ => ()) (fun _ => ()) CallProgress.Session.initial) with
+    | .done (.error "bad json") => true
+    | _ => false) = true := rfl
+
+example : Id.run (chatReplyWM (m := Id) (fun _ => pure (some "1"))
+    (fun _ => pure (.error "watched")) (fun _ => pure (.error "legacy")) 90000) = .error "watched" := rfl
+
+example : Id.run (chatReplyWM (m := Id) (fun _ => pure none)
+    (fun _ => pure (.error "watched")) (fun _ => pure (.error "legacy")) 90000) = .error "legacy" := rfl
+
+end LlmWatch
+end LungSpec

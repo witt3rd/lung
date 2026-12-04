@@ -10,6 +10,7 @@ import LungSpec.ChatRequest
 import Lung.Native
 import LungSpec.Judge
 import LungSpec.JudgeSteps
+import LungSpec.LlmWatch
 import LungSpec.Stored
 import LungSpec.WireError
 import LungSpec.WireReply
@@ -63,102 +64,82 @@ def chatReply (cp : Option String) (base key body : String) (timeoutMs : UInt32)
     (cancel : UInt32 := Lung.Cancel.none) : IO (Except String LungSpec.WireReply.Reply) := do
   pure (Lung.Native.decodeReply (← chatRaw cp base key body timeoutMs agentInit cancel))
 
-/-! ## A provider that has gone quiet is a progress decision (`LungSpec.CallProgress`)
+/-! ## A provider that has gone quiet is a progress decision (`LungSpec.CallProgress`, `LungSpec.LlmWatch`)
 
-Off (`LUNG_CALL_PROGRESS` unset, the default) a call is today's call, byte for byte: `chatReply` with the fixed silence deadline. On, NO fixed deadline decides that a call is dead (`CallProgress.bound_on`): the call runs under the
-substrate's own largest word and is WATCHED. When it has been outstanding as long as the slowest similar call this process has seen (`CallProgress.moment`, from the latencies of the calls it made: data, no constant), and again at doubling
-multiples, the judge is asked one typed question and the spec's table decides (`CallProgress.move`): `progressing` and an unreachable judge WAIT; `stuck` abandons the attempt (the cancel handle) and sends the SAME request again on the SAME
-session (the same body, so the cache prefix is kept; the process, its journal and its spend are untouched). Only the money fuse and the wall budget, which end a run elsewhere, can end it. Every judged moment appends one typed record to the
-judge's trail. This file only moves bytes and the clock: the decisions are the spec's. -/
+The orchestration of `judgeMoment`, `watch`, `chatRawWatched`, `chatReplyWatched`, and `chatReplyW` lives in
+`LungSpec.LlmWatch`; this module only binds the OS/substrate I/O ports (`IO.Ref`, `UV.Timer`, `Task`, `Lung.Cancel`,
+`Lung.Judge`, `IO.sleep`, `IO.getEnv`). -/
 
 /-- The latencies of the calls this process has completed under the watch (the history `CallProgress.moment` reads). -/
 initialize latencies : IO.Ref (List LungSpec.CallProgress.Sample) ← IO.mkRef []
 
 /-- **One moment of a watched call**: ask the judge the spec's question about the observation, write the one typed record, and return whether to resend (`CallProgress.isResend`). Never throws: a judge that cannot be reached is `failed`, which waits. -/
-def judgeMoment (since reqBytes : Nat) (kind : LungSpec.CallProgress.Kind) (asked : Nat) (sess : LungSpec.CallProgress.Session) : IO Bool := do
-  let cfg ← Lung.Judge.config
-  let obs := LungSpec.CallProgress.obsOf since reqBytes kind
-  let st := LungSpec.CallProgress.stateOf obs (← latencies.get)
-  let reply ← match cfg.deadline with
-    | none => pure none
-    | some b => match LungSpec.JudgeSteps.callOf b cfg.model cfg.key st LungSpec.CallProgress.questions with
-      | none => pure none
-      | some (b', body) => Lung.Judge.send cfg.url cfg.key b' (some body)
-  let js := LungSpec.JudgeSteps.judgmentsOfReply reply LungSpec.CallProgress.questions
-  let t := LungSpec.Judge.Thresholds.default
-  Lung.Judge.appendRecord (← Lung.Judge.trailPath) (LungSpec.CallProgress.recordOf t obs asked js sess).toJson
-  pure (LungSpec.CallProgress.isResend (LungSpec.CallProgress.move sess (.judged (LungSpec.CallProgress.answerOf t js))))
+def judgeMoment (since reqBytes : Nat) (kind : LungSpec.CallProgress.Kind) (asked : Nat) (sess : LungSpec.CallProgress.Session) : IO Bool :=
+  LungSpec.LlmWatch.judgeMomentM
+    Lung.Judge.config
+    latencies.get
+    (fun url key b' body => Lung.Judge.send url key b' (some body))
+    Lung.Judge.trailPath
+    Lung.Judge.appendRecord
+    since reqBytes kind asked sess
 
 /-- Wait for the call's task, asking the judge at the spec's moments (`CallProgress.dueWait`). `some r`: the call finished with `r`; `none`: the judge said `stuck` and the attempt was abandoned (the caller sends the same request again). -/
-partial def watch (task : Task (Except IO.Error String)) (cancel : UInt32) (hist : List LungSpec.CallProgress.Sample)
+def watch (task : Task (Except IO.Error String)) (cancel : UInt32) (hist : List LungSpec.CallProgress.Sample)
     (kind : LungSpec.CallProgress.Kind) (reqBytes : Nat) (sess : LungSpec.CallProgress.Session) (t0 asked : Nat) :
-    IO (Option (Except IO.Error String)) := do
-  let since := (← IO.monoMsNow) - t0
-  match LungSpec.CallProgress.dueWait hist kind asked since with
-  | none => pure (some (← IO.wait task))             -- no similar call observed yet: wait for the first answer
-  | some (some dt) =>
-    let timer ← Std.Internal.UV.Timer.mk dt.toUInt64 false
-    let tick ← timer.next
-    let done ← IO.waitAny [task.map (fun _ => true), tick.result?.map (fun _ => false)]
-    if done then
-      timer.stop
-      pure (some (← IO.wait task))
-    else watch task cancel hist kind reqBytes sess t0 asked
-  | some none =>
-    if ← IO.hasFinished task then pure (some (← IO.wait task))
-    else if ← judgeMoment since reqBytes kind asked sess then
-      if ← IO.hasFinished task then pure (some (← IO.wait task))
-      else
-        Lung.Cancel.fire cancel
-        discard <| IO.wait task
-        pure none
-    else watch task cancel hist kind reqBytes sess t0 (asked + 1)
+    IO (Option (Except IO.Error String)) :=
+  LungSpec.LlmWatch.watchM
+    IO.monoMsNow
+    (IO.wait task)
+    (fun dt => do
+      let timer ← Std.Internal.UV.Timer.mk dt.toUInt64 false
+      let tick ← timer.next
+      let done ← IO.waitAny [task.map (fun _ => true), tick.result?.map (fun _ => false)]
+      if done then timer.stop
+      pure done)
+    (IO.hasFinished task)
+    (fun since asked' => judgeMoment since reqBytes kind asked' sess)
+    (do Lung.Cancel.fire cancel; discard <| IO.wait task)
+    hist kind t0 asked
 
 /-- One watched call: send, watch, and on `stuck` or transient failure (`CallProgress.onFailure`) send the same request again (the stuck count is the session's data, never a limit). -/
-partial def chatRawWatched (cp : Option String) (base key body : String) (agentInit : Bool)
-    (kind : LungSpec.CallProgress.Kind) (sess : LungSpec.CallProgress.Session) : IO String := do
-  let hist ← latencies.get
-  let cancel ← Lung.Cancel.new
-  let t0 ← IO.monoMsNow
-  let task ← IO.asTask (prio := .dedicated) (chatRaw cp base key body (LungSpec.CallProgress.bound true 0) agentInit cancel)
-  let r ← watch task cancel hist kind body.utf8ByteSize sess t0 0
-  Lung.Cancel.close cancel
-  match r with
-  | some (.ok text) =>
-    let dt := (← IO.monoMsNow) - t0
-    latencies.modify (fun h => LungSpec.CallProgress.appendSample h kind dt)
-    pure text
-  | some (.error e) =>
-    let (f, _) := Lung.classifyError (toString e)
-    match LungSpec.CallProgress.onFailure sess f with
-    | some (sess', rec, ms) =>
-      Lung.Judge.appendRecord (← Lung.Judge.trailPath) rec
-      if ms > 0 then IO.sleep ms.toUInt32
-      chatRawWatched cp base key body agentInit kind sess'
-    | none => throw e
-  | none => chatRawWatched cp base key body agentInit kind (LungSpec.CallProgress.resume sess)
+def chatRawWatched (cp : Option String) (base key body : String) (agentInit : Bool)
+    (kind : LungSpec.CallProgress.Kind) (sess : LungSpec.CallProgress.Session) : IO String :=
+  LungSpec.LlmWatch.chatRawWatchedM
+    latencies.get
+    IO.monoMsNow
+    (fun hist s t0 => do
+      let cancel ← Lung.Cancel.new
+      let task ← IO.asTask (prio := .dedicated) (chatRaw cp base key body (LungSpec.CallProgress.bound true 0) agentInit cancel)
+      let r ← watch task cancel hist kind body.utf8ByteSize s t0 0
+      Lung.Cancel.close cancel
+      pure r)
+    (fun k dt => latencies.modify (fun h => LungSpec.CallProgress.appendSample h k dt))
+    (fun e => (Lung.classifyError (toString e)).1)
+    Lung.Judge.trailPath
+    Lung.Judge.appendRecord
+    (fun ms => IO.sleep ms.toUInt32)
+    throw
+    kind sess
 
 /-- One watched call, decoded: an HTTP 200 whose decoded reply is an `empty reply` is a transient `.output` failure (`CallProgress.onDecodeError`), so it resumes the same session with backoff instead of aborting. -/
-partial def chatReplyWatched (cp : Option String) (base key body : String) (agentInit : Bool)
-    (kind : LungSpec.CallProgress.Kind) (sess : LungSpec.CallProgress.Session) : IO (Except String LungSpec.WireReply.Reply) := do
-  let text ← chatRawWatched cp base key body agentInit kind sess
-  match Lung.Native.decodeReply text with
-  | .ok rep => pure (.ok rep)
-  | .error err =>
-    match LungSpec.CallProgress.onDecodeError sess err with
-    | some (sess', rec, ms) =>
-      Lung.Judge.appendRecord (← Lung.Judge.trailPath) rec
-      if ms > 0 then IO.sleep ms.toUInt32
-      chatReplyWatched cp base key body agentInit kind sess'
-    | none => pure (.error err)
+def chatReplyWatched (cp : Option String) (base key body : String) (agentInit : Bool)
+    (kind : LungSpec.CallProgress.Kind) (sess : LungSpec.CallProgress.Session) : IO (Except String LungSpec.WireReply.Reply) :=
+  LungSpec.LlmWatch.chatReplyWatchedM
+    (chatRawWatched cp base key body agentInit kind)
+    Lung.Native.decodeReply
+    Lung.Judge.trailPath
+    Lung.Judge.appendRecord
+    (fun ms => IO.sleep ms.toUInt32)
+    sess
 
 /-- **The model call of the handler**: `CallProgress.dispatch` selects the watched call (`LUNG_CALL_PROGRESS=1`) or `chatReply` with the legacy deadline. -/
 def chatReplyW (cp : Option String) (base key body : String) (timeoutMs : UInt32) (agentInit : Bool)
-    (kind : LungSpec.CallProgress.Kind) : IO (Except String LungSpec.WireReply.Reply) := do
-  match LungSpec.CallProgress.dispatch (← IO.getEnv "LUNG_CALL_PROGRESS") timeoutMs with
-  | .ok sess => chatReplyWatched cp base key body agentInit kind sess
-  | .error deadline => chatReply cp base key body deadline agentInit
-
+    (kind : LungSpec.CallProgress.Kind) : IO (Except String LungSpec.WireReply.Reply) :=
+  LungSpec.LlmWatch.chatReplyWM
+    (fun n => (IO.getEnv n : IO (Option String)))
+    (chatReplyWatched cp base key body agentInit kind)
+    (fun deadline => chatReply cp base key body deadline agentInit)
+    timeoutMs
 
 /-! The three standing instructions are spec data now (`LungSpec.Preamble`): the text a role reads, and the names it quotes, are decided there and
 this module only sends them. The bytes are pinned by `Lung.PreambleCheck` (the oracle is the text that lived here). -/
