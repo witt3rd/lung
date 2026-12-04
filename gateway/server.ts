@@ -4903,6 +4903,180 @@ from resubmit_payload rp`;
       });
     }
 
+    if (url.pathname === "/v1/commands/submit") {
+      if (req.method !== "POST") return sendJson(res, 405, headers, { error: "method_not_allowed" });
+      if (!principalMeetsRole(currentPrincipal, "operator")) {
+        return sendJson(res, 403, headers, { error: "forbidden", refusal: "unauthorized", detail: "operator role required" });
+      }
+      let body: unknown;
+      try {
+        body = await readJsonBody(req);
+      } catch {
+        return sendJson(res, 400, headers, { error: "bad_request", refusal: "notObject", detail: "invalid JSON body" });
+      }
+      if (typeof body !== "object" || body === null || Array.isArray(body)) {
+        return sendJson(res, 400, headers, { error: "bad_request", refusal: "notObject", detail: "body must be a JSON object" });
+      }
+      const b = body as Record<string, unknown>;
+      const rawQueue = b.queue;
+      if (rawQueue !== undefined && rawQueue !== null && (typeof rawQueue !== "string" || !rawQueue.trim())) {
+        return sendJson(res, 400, headers, { error: "bad_request", refusal: "wrongType", detail: "queue must be a non-empty string" });
+      }
+      const queue = typeof rawQueue === "string" ? rawQueue.trim() : "pool";
+      if (queue !== "pool") {
+        return sendJson(res, 400, headers, { error: "bad_request", refusal: "wrongType", detail: "only pool queue is supported" });
+      }
+      if (!isSafeIdent(b.project)) {
+        return sendJson(res, 400, headers, { error: "bad_request", refusal: "wrongType", detail: "project must be a valid non-empty identifier" });
+      }
+      const projectSlug = b.project.trim();
+      if (typeof b.intent !== "string" || !b.intent.trim() || b.intent.includes("\0")) {
+        return sendJson(res, 400, headers, { error: "bad_request", refusal: "wrongType", detail: "intent must be a non-empty string" });
+      }
+      const intentVal = b.intent.trim();
+      if (typeof b.done_when !== "string" || !b.done_when.trim() || b.done_when.includes("\0")) {
+        return sendJson(res, 400, headers, { error: "bad_request", refusal: "wrongType", detail: "done_when must be a non-empty string" });
+      }
+      const doneWhenVal = b.done_when.trim();
+      if (b.to !== undefined && b.to !== null && (!isNonEmptyParam(b.to) || !isSafeStewardIdent(b.to.trim()))) {
+        return sendJson(res, 400, headers, { error: "bad_request", refusal: "wrongType", detail: "to must be a valid non-empty identifier" });
+      }
+      const toVal = typeof b.to === "string" ? b.to.trim() : "";
+      if (b.profile !== undefined && b.profile !== null && !isNonEmptyParam(b.profile)) {
+        return sendJson(res, 400, headers, { error: "bad_request", refusal: "wrongType", detail: "profile must be a non-empty string" });
+      }
+      const profileVal = typeof b.profile === "string" ? b.profile.trim() : "";
+      if (toVal && profileVal) {
+        return sendJson(res, 400, headers, { error: "bad_request", refusal: "profileWithTo", detail: "profile and to cannot both be set" });
+      }
+      if (b.reply_to !== undefined && b.reply_to !== null && (!isNonEmptyParam(b.reply_to) || !isSafeStewardIdent(b.reply_to.trim()))) {
+        return sendJson(res, 400, headers, { error: "bad_request", refusal: "wrongType", detail: "reply_to must be a valid non-empty identifier" });
+      }
+      const replyToVal = typeof b.reply_to === "string" ? b.reply_to.trim() : "";
+      if (b.about !== undefined && b.about !== null && !isNonEmptyParam(b.about)) {
+        return sendJson(res, 400, headers, { error: "bad_request", refusal: "wrongType", detail: "about must be a non-empty string" });
+      }
+      const aboutVal = typeof b.about === "string" ? b.about.trim() : "";
+      if (b.thread !== undefined && b.thread !== null && !isNonEmptyParam(b.thread)) {
+        return sendJson(res, 400, headers, { error: "bad_request", refusal: "wrongType", detail: "thread must be a non-empty string" });
+      }
+      const threadVal = typeof b.thread === "string" ? b.thread.trim() : "";
+      let filesJson = "";
+      if (b.files !== undefined && b.files !== null) {
+        if (!Array.isArray(b.files) || !b.files.every((f) => isNonEmptyParam(f))) {
+          return sendJson(res, 400, headers, { error: "bad_request", refusal: "wrongType", detail: "files must be an array of non-empty strings" });
+        }
+        filesJson = JSON.stringify(b.files.map((f) => (f as string).trim()));
+      }
+      let keysJson = "";
+      if (b.keys !== undefined && b.keys !== null) {
+        if (!Array.isArray(b.keys) || !b.keys.every((k) => isNonEmptyParam(k))) {
+          return sendJson(res, 400, headers, { error: "bad_request", refusal: "wrongType", detail: "keys must be an array of non-empty strings" });
+        }
+        keysJson = JSON.stringify(b.keys.map((k) => (k as string).trim()));
+      }
+      let depsJson = "";
+      if (b.depends_on !== undefined && b.depends_on !== null) {
+        if (!Array.isArray(b.depends_on) || !b.depends_on.every((d) => isNonEmptyParam(d))) {
+          return sendJson(res, 400, headers, { error: "bad_request", refusal: "wrongType", detail: "depends_on must be an array of non-empty strings" });
+        }
+        depsJson = JSON.stringify(b.depends_on.map((d) => (d as string).trim()));
+      }
+      let priorityVal = "";
+      if (b.priority !== undefined && b.priority !== null) {
+        if (typeof b.priority !== "number" || !Number.isInteger(b.priority) || b.priority < 0) {
+          return sendJson(res, 400, headers, { error: "bad_request", refusal: "wrongType", detail: "priority must be a non-negative integer" });
+        }
+        priorityVal = String(b.priority);
+      }
+      const submitId = `${projectSlug}-submit-${crypto.randomUUID().slice(0, 8)}`;
+      const sql = `with submit_state as (
+  select
+    (
+      exists (select 1 from lung.projects p where p.slug = :'project' or p.project_id::text = :'project')
+      or exists (select 1 from lung.project_providers pp where pp.project_id::text = :'project')
+      or exists (select 1 from lung.scopes s where s.kind = 'project' and (s.slug = :'project' or s.scope_id::text = :'project'))
+      or exists (select 1 from lung.project_stewards ps where ps.project = :'project')
+    ) as project_found,
+    case
+      when nullif(:'to', '') is null then true
+      else (
+        exists (select 1 from lung.identities id where id.active = true and (id.slug = :'to' or id.identity_id::text = :'to'))
+        or exists (select 1 from lung.project_stewards ps where ps.active = true and ps.steward = :'to')
+      )
+    end as to_known,
+    jsonb_strip_nulls(jsonb_build_object(
+      'project', :'project',
+      'title', split_part(:'intent', E'\n', 1),
+      'intent', :'intent',
+      'done_when', :'done_when',
+      'files', case when :'files_json' <> '' then (:'files_json')::jsonb else null end,
+      'keys', case when :'keys_json' <> '' then (:'keys_json')::jsonb else null end,
+      'deps', case when :'deps_json' <> '' then (:'deps_json')::jsonb else null end,
+      'to', nullif(:'to', ''),
+      'profile', nullif(:'profile', ''),
+      'reply_to', nullif(:'reply_to', ''),
+      'about', nullif(:'about', ''),
+      'thread', nullif(:'thread', ''),
+      'priority', case when :'priority' <> '' then (:'priority')::int else null end
+    )) as payload
+),
+sent_msg as (
+  select lung.send(:'queue', :'submit_id', st.payload, 0) as msg_id
+  from submit_state st
+  where st.project_found and st.to_known
+)
+select jsonb_build_object(
+  'project_found', st.project_found,
+  'to_known', st.to_known,
+  'message_id', (select msg_id from sent_msg limit 1),
+  'ok', ((select msg_id from sent_msg limit 1) is not null)
+)::text
+from submit_state st`;
+      const r = await runPsql(sql, [
+        ["submit_id", submitId],
+        ["queue", queue],
+        ["project", projectSlug],
+        ["intent", intentVal],
+        ["done_when", doneWhenVal],
+        ["files_json", filesJson],
+        ["keys_json", keysJson],
+        ["deps_json", depsJson],
+        ["to", toVal],
+        ["profile", profileVal],
+        ["reply_to", replyToVal],
+        ["about", aboutVal],
+        ["thread", threadVal],
+        ["priority", priorityVal],
+      ]);
+      if (!r.ok) return failClosed(res, headers, "submit", r);
+      const ans = objOf(r.json);
+      if (!ans.project_found) {
+        return sendJson(res, 404, headers, { error: "not_found", view: "submit", detail: `project ${projectSlug} not found` });
+      }
+      if (!ans.to_known) {
+        return sendJson(res, 400, headers, { error: "bad_request", refusal: "unknownIdentity", view: "submit", detail: `unknown identity ${toVal}` });
+      }
+      if (!ans.ok || ans.message_id === null || ans.message_id === undefined) {
+        return sendJson(res, 409, headers, {
+          error: "not_applied",
+          view: "submit",
+          detail: "submit could not be enqueued",
+          id: submitId,
+          queue,
+        });
+      }
+      return sendJson(res, 200, headers, {
+        ok: true,
+        accepted: true,
+        status: "queued",
+        id: submitId,
+        queue,
+        project: projectSlug,
+        message_id: ans.message_id,
+      });
+    }
+
     if (url.pathname === "/v1/commands/hold") {
       if (req.method !== "POST") return sendJson(res, 405, headers, { error: "method_not_allowed" });
       let body: unknown;

@@ -507,6 +507,57 @@ else:
         print(json.dumps({"found": True, "had_active": False, "hold_id": hold_id}))
 PY
 ;;
+  *"'project_found', st.project_found"*) python3 - "$T/scope_data" "$T/sent_log" "\$@" <<'PY'
+import json, os, sys
+scope_data = json.load(open(sys.argv[1]))
+sent_path = sys.argv[2]
+sent = json.load(open(sent_path)) if os.path.exists(sent_path) else []
+args = sys.argv[3:]
+vars_map = {}
+for i, a in enumerate(args):
+    if a == "-v" and i + 1 < len(args) and "=" in args[i + 1]:
+        k, v = args[i + 1].split("=", 1)
+        vars_map[k] = v
+submit_id = vars_map.get("submit_id", "")
+queue = vars_map.get("queue", "pool")
+project = vars_map.get("project", "")
+intent = vars_map.get("intent", "")
+done_when = vars_map.get("done_when", "")
+files_json = vars_map.get("files_json", "")
+keys_json = vars_map.get("keys_json", "")
+deps_json = vars_map.get("deps_json", "")
+to = vars_map.get("to", "")
+profile = vars_map.get("profile", "")
+reply_to = vars_map.get("reply_to", "")
+about = vars_map.get("about", "")
+thread = vars_map.get("thread", "")
+priority = vars_map.get("priority", "")
+
+project_found = any(
+    n.get("kind") == "project" and (n.get("slug") == project or n.get("scope_id") == project or n.get("project_id") == project)
+    for n in scope_data.get("nodes", [])
+)
+known_identities = {"steward:p", "cookie"}
+to_known = True if not to else (to in known_identities)
+if project_found and to_known:
+    msg_id = 5000 + len(sent) + 1
+    rec = {"kind": "submit", "queue": queue, "id": submit_id, "project": project, "intent": intent, "done_when": done_when, "msg_id": msg_id}
+    if files_json: rec["files"] = json.loads(files_json)
+    if keys_json: rec["keys"] = json.loads(keys_json)
+    if deps_json: rec["deps"] = json.loads(deps_json)
+    if to: rec["to"] = to
+    if profile: rec["profile"] = profile
+    if reply_to: rec["reply_to"] = reply_to
+    if about: rec["about"] = about
+    if thread: rec["thread"] = thread
+    if priority: rec["priority"] = int(priority)
+    sent.append(rec)
+    json.dump(sent, open(sent_path, "w"))
+    print(json.dumps({"project_found": True, "to_known": True, "message_id": msg_id, "ok": True}))
+else:
+    print(json.dumps({"project_found": project_found, "to_known": to_known, "message_id": None, "ok": False}))
+PY
+;;
   *"'about', st.about_id"*) python3 - "$T/item_detail" "$T/sent_log" "\$@" <<'PY'
 import json, os, sys
 db = json.load(open(sys.argv[1]))
@@ -1308,6 +1359,28 @@ code=$(curl -sS -o "$T/body" -w '%{http_code}' -X POST -H "Content-Type: applica
 
 code=$(curl -sS -o "$T/body" -w '%{http_code}' -X POST -H "Content-Type: application/json" -d '{"id":"blk-1","intent":"Fix build cleanly","done_when":"tier1 green","files":["impl/Main.lean"],"profile":"everyday"}' "http://127.0.0.1:$PORT/v1/commands/resubmit")
 [ "$code" = 200 ] && jq -e '.ok == true and .accepted == true and .status == "queued" and .id == "blk-1" and .supersedes == "blk-1" and (.resubmit_id | startswith("blk-1-resubmit-")) and .queue == "pool" and (.message_id | type) == "number"' "$T/body" >/dev/null && ran_case || fail "POST /v1/commands/resubmit failed ($code): $(cat "$T/body")"
+
+# 7b1c2. POST /v1/commands/submit (400 missing/empty intent or done_when, 400 profileWithTo, 400 unknownIdentity, 404 missing project, 200 valid with profile & to)
+code=$(curl -sS -o "$T/body" -w '%{http_code}' -X POST -H "Content-Type: application/json" -d '{"project":"p","intent":"   ","done_when":"tier1 green"}' "http://127.0.0.1:$PORT/v1/commands/submit")
+[ "$code" = 400 ] && jq -e '.error == "bad_request" and .refusal == "wrongType"' "$T/body" >/dev/null && ran_case || fail "submit empty intent did not return 400 ($code): $(cat "$T/body")"
+
+code=$(curl -sS -o "$T/body" -w '%{http_code}' -X POST -H "Content-Type: application/json" -d '{"project":"p","intent":"Ship feature","done_when":""}' "http://127.0.0.1:$PORT/v1/commands/submit")
+[ "$code" = 400 ] && jq -e '.error == "bad_request" and .refusal == "wrongType"' "$T/body" >/dev/null && ran_case || fail "submit empty done_when did not return 400 ($code): $(cat "$T/body")"
+
+code=$(curl -sS -o "$T/body" -w '%{http_code}' -X POST -H "Content-Type: application/json" -d '{"project":"p","intent":"Ship feature","done_when":"tier1 green","to":"steward:p","profile":"everyday"}' "http://127.0.0.1:$PORT/v1/commands/submit")
+[ "$code" = 400 ] && jq -e '.error == "bad_request" and .refusal == "profileWithTo"' "$T/body" >/dev/null && ran_case || fail "submit profile+to did not return 400 ($code): $(cat "$T/body")"
+
+code=$(curl -sS -o "$T/body" -w '%{http_code}' -X POST -H "Content-Type: application/json" -d '{"project":"p","intent":"Ship feature","done_when":"tier1 green","to":"unknown-agent"}' "http://127.0.0.1:$PORT/v1/commands/submit")
+[ "$code" = 400 ] && jq -e '.error == "bad_request" and .refusal == "unknownIdentity"' "$T/body" >/dev/null && ran_case || fail "submit unknownIdentity did not return 400 ($code): $(cat "$T/body")"
+
+code=$(curl -sS -o "$T/body" -w '%{http_code}' -X POST -H "Content-Type: application/json" -d '{"project":"missing-proj","intent":"Ship feature","done_when":"tier1 green"}' "http://127.0.0.1:$PORT/v1/commands/submit")
+[ "$code" = 404 ] && jq -e '.error == "not_found"' "$T/body" >/dev/null && ran_case || fail "submit missing project did not return 404 ($code): $(cat "$T/body")"
+
+code=$(curl -sS -o "$T/body" -w '%{http_code}' -X POST -H "Content-Type: application/json" -d '{"project":"p","intent":"Add submit endpoint","done_when":"tier1 green","files":["gateway/server.ts"],"keys":["gateway"],"depends_on":["i14-gateway-holds-view"],"profile":"everyday","priority":1}' "http://127.0.0.1:$PORT/v1/commands/submit")
+[ "$code" = 200 ] && jq -e '.ok == true and .accepted == true and .status == "queued" and (.id | startswith("p-submit-")) and .queue == "pool" and .project == "p" and (.message_id | type) == "number"' "$T/body" >/dev/null && ran_case || fail "POST /v1/commands/submit with profile failed ($code): $(cat "$T/body")"
+
+code=$(curl -sS -o "$T/body" -w '%{http_code}' -X POST -H "Content-Type: application/json" -d '{"project":"p","intent":"Ping steward","done_when":"ack","to":"steward:p","thread":"thr-1"}' "http://127.0.0.1:$PORT/v1/commands/submit")
+[ "$code" = 200 ] && jq -e '.ok == true and .accepted == true and .status == "queued" and (.id | startswith("p-submit-")) and .queue == "pool" and .project == "p" and (.message_id | type) == "number"' "$T/body" >/dev/null && ran_case || fail "POST /v1/commands/submit with to failed ($code): $(cat "$T/body")"
 
 # 7b1d. POST /v1/commands/hold (400 bad scope/reason/ttl, 404 missing project/item, 200 place + idempotent + lift)
 code=$(curl -sS -o "$T/body" -w '%{http_code}' -X POST -H "Content-Type: application/json" -d '{"scope":"bogus","target_id":"p","active":true,"reason":"maintenance"}' "http://127.0.0.1:$PORT/v1/commands/hold")
