@@ -730,7 +730,7 @@ theorem witness_only_invalid {badArgs : String} (hb : Json.parse badArgs = .ok b
 /-! ## The profile switch: what a reviewer's run adds to a solo coder's -/
 
 /-- The tools of a run's profile, in the order the request declares them: the base tools (a solo coder's `python` and `recall`), then `report_findings` when
-the reviewer switch is on (`LUNG_REVIEWER=1`), then the finish tool when the typed-outcome contract is on (`outcomesOn` keeps it out of a
+in reviewer mode (`--reviewer`), then the finish tool when the typed-outcome contract is on (`outcomesOn` keeps it out of a
 reviewer's profile, which ends with the report). -/
 def toolsFor {α : Type} (reviewer outcomes : Bool) (base : List α) (report finish : α) : List α :=
   base ++ (if reviewer then [report] else []) ++ (if outcomes then [finish] else [])
@@ -799,16 +799,14 @@ def sysNote (on : Bool) : String := if on then reviewerNote else ""
 /-- **With the reviewer switch off, the note adds nothing to the system text** (so a solo coder's text is the bytes it always was). -/
 theorem sysNote_off : sysNote false = "" := rfl
 
-/-- **The switch is on exactly when the environment says `LUNG_REVIEWER=1`.** That it is read nowhere but in the branch that builds a solo coder's kit (a
-steward or a chief is not a reviewer, and the tools and the text it decides are those of that branch) is the handler's: `Lung.Roles.setupKit` asks it after its
-chief and steward branches, and `Lung.Roles.buildEnv` reads the flag it stored. -/
-def enabled (var : Option String) : Bool := var == some "1"
+/-- **The reviewer mode is on exactly when the CLI `--reviewer` flag is passed.** That it is used only in the solo coder's kit (a
+steward or a chief is not a reviewer, and the tools and the text it decides are those of that branch) is the handler's: `Lung.Roles.setupKit` receives `reviewer` from `Lung.CoreMain` and `Lung.Roles.buildEnv` reads the flag it stored. -/
+def modeOn (reviewer : Bool) : Bool := reviewer
 
-/-- Unset is off: a process without `LUNG_REVIEWER` is no reviewer. -/
-theorem enabled_off : enabled none = false := rfl
+/-- Absent `--reviewer` is off: a process without `--reviewer` is no reviewer. -/
+theorem modeOn_off : modeOn false = false := rfl
 
-/-- Any other value is off too, and `1` is on: the switch is one value, not a family of them. -/
-theorem enabled_iff (v : Option String) : enabled v = true ↔ v = some "1" := by
-  simp [enabled]
+/-- `--reviewer` is on iff passed. -/
+theorem modeOn_iff (r : Bool) : modeOn r = true ↔ r = true := Iff.rfl
 
 end LungSpec.ReviewTool

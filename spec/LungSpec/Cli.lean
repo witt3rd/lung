@@ -217,6 +217,18 @@ theorem stripSession_absent (args : List String) (h : "--session" ∉ args) : st
 example : stripSession ["--session", "Fix it."] = (true, ["Fix it."]) := rfl
 example : stripSession ["Fix it."] = (false, ["Fix it."]) := rfl
 
+/-- Strip the explicit `--reviewer` CLI mode flag from `args`, returning `(reviewer, rest)`.
+Direct CLI runs omit `--reviewer` and keep the solo-coder default (`reviewer = false`). -/
+def stripReviewer (args : List String) : Bool × List String :=
+  (args.contains "--reviewer", args.filter (· != "--reviewer"))
+
+theorem stripReviewer_absent (args : List String) (h : "--reviewer" ∉ args) : stripReviewer args = (false, args) := by
+  simp only [stripReviewer, List.contains_eq_mem, decide_eq_false h, Prod.mk.injEq, true_and]
+  exact List.filter_eq_self.mpr fun a ha => bne_iff_ne.mpr fun he => h (he ▸ ha)
+
+example : stripReviewer ["--reviewer", "Review the change."] = (true, ["Review the change."]) := rfl
+example : stripReviewer ["Review the change."] = (false, ["Review the change."]) := rfl
+
 /-- Strip the `--no-orient` test/golden opt-out flag from `args`, returning `(noOrient, rest)`. -/
 def stripNoOrient (args : List String) : Bool × List String :=
   (args.contains "--no-orient", args.filter (· != "--no-orient"))

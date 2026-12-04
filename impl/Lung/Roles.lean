@@ -38,7 +38,7 @@ structure Setup where
   sandbox : Option Lung.Py.Sandbox := none
   roleInbox : Bool := false              -- a role with members keeps an inbox even when nobody steers it
   stop    : Option (IO.Ref (Option VbmWork.Outcome)) := none   -- a coder's first-write stop (`Interp.drive` makes no further model call once it is set)
-  reviewer : Bool := false               -- the reviewer profile (`LUNG_REVIEWER=1`): `report_findings` in the tool list, and the text that says so
+  reviewer : Bool := false               -- the reviewer profile (`--reviewer`): `report_findings` in the tool list, and the text that says so
 
 /-- A natural from the environment; how it is read (unset or not a decimal is the default) is `LungSpec.RoleGuard.parseNat`. -/
 def natEnv (k : String) (d : Nat) : IO Nat := do
@@ -56,7 +56,7 @@ abbrev ofKind := LungSpec.RolesRead.ofKind
 
 /-- What a role is built from: the spec's plan of the process (`LungSpec.RoleSetup.plan`: its refusal, or the one role it is, with every directory, number and default),
 and this performs the one role that is set: it opens the ledger, the queue, the port, the sandbox. -/
-def setupKit (lim : Lung.Limits) (vars : Lung.Vars) (noOrient : Bool := false) (noSkills : Bool := false) : IO Setup := do
+def setupKit (lim : Lung.Limits) (vars : Lung.Vars) (noOrient : Bool := false) (noSkills : Bool := false) (reviewerFlag : Bool := false) : IO Setup := do
   -- a run started as an instance was booted from the mesh (`Lung.Vars.load`); otherwise the role's environment, as before
   let p ← match vars.plan with
     | some p => pure p
@@ -75,16 +75,16 @@ def setupKit (lim : Lung.Limits) (vars : Lung.Vars) (noOrient : Bool := false) (
       oauthDir := prep.oauthDir }
   let sb ← Lung.Py.Sandbox.new cfg
   let stop ← IO.mkRef none
-  -- a reviewer (`LUNG_REVIEWER=1`, decision 0031) is an ordinary solo agent whose run ends with the typed `report_findings`: its system text says so and its
+  -- a reviewer (`--reviewer`, decision 0031) is an ordinary solo agent whose run ends with the typed `report_findings`: its system text says so and its
   -- tool list gains that tool after `python` and `recall`. Off, the text and the tool list are byte for byte what a solo coder always had.
-  let reviewer := LungSpec.ReviewTool.enabled (← IO.getEnv "LUNG_REVIEWER")
+  let reviewer := LungSpec.ReviewTool.modeOn reviewerFlag
   -- the stable prefix (decision 0002): instructions stacked in the system text, byte for byte across restarts
   let orient ← Lung.Instructions.orientation s.workNamed true noOrient noSkills
   pure { ports := #[Lung.Ports.pythonPort sb stop], sysText := LungSpec.RolesRead.kitSysText reviewer orient, sandbox := some sb, stop := some stop, reviewer := reviewer }
 
 /-- The run's kit, with its profile's instructions (`LUNG_INSTRUCTIONS`, a file) after the kit's own text. -/
-def setupFor (lim : Lung.Limits) (vars : Lung.Vars := {}) (noOrient : Bool := false) (noSkills : Bool := false) : IO Setup := do
-  let s ← setupKit lim vars noOrient noSkills
+def setupFor (lim : Lung.Limits) (vars : Lung.Vars := {}) (noOrient : Bool := false) (noSkills : Bool := false) (reviewerFlag : Bool := false) : IO Setup := do
+  let s ← setupKit lim vars noOrient noSkills reviewerFlag
   let extra ← (← vars.get "LUNG_INSTRUCTIONS").mapM IO.FS.readFile
   pure { s with sysText := LungSpec.RolesRead.withInstructions s.sysText extra }
 
