@@ -3193,7 +3193,36 @@ left join lung.incidents inc on inc.incident_id::text = :'id'`;
       if (!isNonEmptyParam(slug)) {
         return sendJson(res, 400, headers, { error: "bad_request", view: "initiative.v1", detail: "slug is required" });
       }
-      const sql = `select case
+      const sql = `with live_holds as (
+  select distinct coalesce(nullif(q.message->>'id', ''), '') as slug
+  from lung.hold h
+  join pgmq.q_pool q on q.msg_id = h.msg_id
+  where h.q = 'pool' and q.vt > clock_timestamp()
+),
+ini_items as (
+  select
+    it.initiative_id,
+    it.item_id,
+    it.slug,
+    it.title,
+    case
+      when it.status in ('ready', 'queued', 'claimed') and lh.slug is not null then 'running'
+      else it.status
+    end as live_status,
+    it.priority
+  from lung.items it
+  left join live_holds lh on lh.slug = it.slug
+),
+ini_counts as (
+  select
+    initiative_id,
+    count(*) filter (where live_status = 'running') as running_cnt,
+    count(*) filter (where live_status in ('ready', 'queued', 'claimed')) as left_cnt,
+    count(*) filter (where live_status = 'blocked') as blocked_cnt
+  from ini_items
+  group by initiative_id
+)
+select case
   when ini.initiative_id is null then null
   else jsonb_build_object(
     'initiative', jsonb_build_object(
@@ -3203,7 +3232,14 @@ left join lung.incidents inc on inc.incident_id::text = :'id'`;
       'title', ini.title,
       'summary', ini.summary,
       'status', ini.status,
-      'next_step', ini.next_step,
+      'next_step', case
+        when ini.status in ('completed', 'abandoned') then 'none'
+        when coalesce(ic.running_cnt, 0) > 0 then 'verify_outcome'
+        when coalesce(ic.left_cnt, 0) > 0 then 'dispatch_ready'
+        when ini.waiting_on_kind = 'ask' then 'wait_for_ask'
+        when ini.next_step = 'close' then 'close'
+        else 'plan_items'
+      end,
       'next_step_note', ini.next_step_note,
       'waiting_on_kind', ini.waiting_on_kind,
       'waiting_on_ref', ini.waiting_on_ref,
@@ -3216,10 +3252,12 @@ left join lung.incidents inc on inc.incident_id::text = :'id'`;
         'item_id', it.item_id::text,
         'slug', it.slug,
         'title', it.title,
-        'status', it.status,
+        'status', it.live_status,
         'priority', it.priority
-      ) order by it.priority asc, it.slug asc)
-      from lung.items it where it.initiative_id = ini.initiative_id
+      ) order by
+        case it.live_status when 'running' then 0 when 'queued' then 1 when 'ready' then 2 when 'blocked' then 3 when 'landed' then 4 else 5 end,
+        it.priority asc, it.slug asc)
+      from ini_items it where it.initiative_id = ini.initiative_id
     ), '[]'::jsonb),
     'open_asks', coalesce((
       select jsonb_agg(jsonb_build_object(
@@ -3245,7 +3283,8 @@ left join lung.incidents inc on inc.incident_id::text = :'id'`;
 end::text
 from (select null::uuid as dummy) d
 left join lung.initiatives ini on ini.slug = :'slug' or ini.initiative_id::text = :'slug'
-left join lung.goals g on g.goal_id = ini.goal_id`;
+left join lung.goals g on g.goal_id = ini.goal_id
+left join ini_counts ic on ic.initiative_id = ini.initiative_id`;
       const r = await runCachedPsql(JSON.stringify(["initiative.v1", slug.trim()]), sql, [["slug", slug.trim()]], refresh);
       if (!r.ok) return failClosed(res, headers, "initiative.v1", r);
       if (r.json === null) return sendJson(res, 404, headers, { error: "not_found", view: "initiative.v1", detail: "initiative not found" });
