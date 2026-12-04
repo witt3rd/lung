@@ -27,59 +27,29 @@ namespace Lung.ShadowGatePort
 open LeanJson.Compat Lung.PoolQueue LungSpec.ShadowGate
 
 /-- Result of attempting to deliver a `ShadowGate.SelfTriggerMessage` to `pgmq`. -/
-inductive DeliveryResult where
-  /-- First delivery: `lung.send` enqueued the message and returned `msg_id`. -/
-  | enqueued (msgId : Nat)
-  /-- Duplicate `idempotency_key`: `lung.send` suppressed the duplicate (`NULL`). -/
-  | deduplicated
-  /-- No trigger was built (`none`): nothing sent to Postgres. -/
-  | skipped
-  deriving DecidableEq, Repr
+abbrev DeliveryResult := LungSpec.ShadowGate.DeliveryResult
 
 /-- Parameterised `psql` query invoking `lung.send` with `-v` variables (`q`, `id`, `body`, `delay`). -/
-def enqueueSelfTriggerSql : String :=
-  "select lung.send(:'q', :'id', :'body'::jsonb, :'delay'::int)"
+abbrev enqueueSelfTriggerSql : String := LungSpec.ShadowGate.enqueueSelfTriggerSql
 
 /-- `-v` variable bindings for `enqueueSelfTriggerSql`. -/
-def sendTriggerVars (targetQueue : String) (msg : SelfTriggerMessage) (delay : Nat := 0) :
-    List (String × String) :=
-  [ ("q", targetQueue)
-  , ("id", msg.idempotencyKey)
-  , ("body", msg.toJson.compress)
-  , ("delay", toString delay)
-  ]
-
-private def deliveryOfOpt : Option Nat → DeliveryResult
-  | some msgId => .enqueued msgId
-  | none => .deduplicated
+abbrev sendTriggerVars := LungSpec.ShadowGate.sendTriggerVars
 
 /-- Deliver a `SelfTriggerMessage` to `targetQueue` via `lung.send` with `idempotency_key` dedup. -/
 def sendTrigger (c : Conn) (targetQueue : String) (msg : SelfTriggerMessage) (delay : Nat := 0) :
-    IO (Except Err DeliveryResult) := do
-  match ← run c enqueueSelfTriggerSql (sendTriggerVars targetQueue msg delay) with
-  | .error e => pure (.error e)
-  | .ok out =>
-    match (LungSpec.QueueCli.readMsg out).mapError LungSpec.QueueCli.Err.refused with
-    | .error e => pure (.error e)
-    | .ok msgId? => pure (.ok (deliveryOfOpt msgId?))
+    IO (Except Err DeliveryResult) :=
+  sendTriggerM (run c) targetQueue msg delay
 
 /-- Deliver `some msg` via `sendTrigger`, or return `.skipped` on `none` without invoking `psql`. -/
 def sendTrigger? (c : Conn) (targetQueue : String) (msg? : Option SelfTriggerMessage)
     (delay : Nat := 0) : IO (Except Err DeliveryResult) :=
-  match msg? with
-  | none => pure (.ok .skipped)
-  | some msg => sendTrigger c targetQueue msg delay
+  sendTriggerOptM (run c) targetQueue msg? delay
 
 /-- Evaluate a `ShadowGate` and deliver its `SelfTriggerMessage` when the verdict is decisive. -/
 def evaluateAndSend (c : Conn) (targetQueue selfIdentity : String)
     (gateSpec : ShadowGateSpec) (floors : GateFloors) (metrics : GateMetrics)
-    (delay : Nat := 0) : IO (Except Err (Except Refusal (GateVerdict × DeliveryResult))) := do
-  match evaluateGate floors metrics with
-  | .error r => pure (.ok (.error r))
-  | .ok v =>
-    match ← sendTrigger? c targetQueue (buildTrigger? selfIdentity gateSpec floors metrics v) delay with
-    | .error e => pure (.error e)
-    | .ok res => pure (.ok (.ok (v, res)))
+    (delay : Nat := 0) : IO (Except Err (Except Refusal (GateVerdict × DeliveryResult))) :=
+  evaluateAndSendM (run c) targetQueue selfIdentity gateSpec floors metrics delay
 
 private def hasSub (s sub : String) : Bool := (s.splitOn sub).length > 1
 

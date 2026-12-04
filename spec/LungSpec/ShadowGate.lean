@@ -2,6 +2,7 @@ import LeanJson.Compat
 import LungSpec.Addressing
 import LungSpec.ImpactCard
 import LungSpec.JsonRead
+import LungSpec.QueueCli
 /-! # LungSpec.ShadowGate: generic sequential shadow-gate evaluator, futility detector, and self-addressed DecisionCard triggers (I-20), **unwired**
 
 Unwired spec module (branch by abstraction, decision 0081): imported by nothing in `impl/` yet.
@@ -248,6 +249,74 @@ def SelfTriggerMessage.toJson (msg : SelfTriggerMessage) : Json :=
     , ("silence_default", msg.card.silenceRule.silenceDefault.toJson)
     , ("evidence", Json.arr (msg.card.evidence.map Json.str).toArray)
     ]
+
+/-! ## Postgres/pgmq delivery orchestration (`ShadowGatePort` boundary) -/
+
+/-- Result of attempting to deliver a `ShadowGate.SelfTriggerMessage` to `pgmq`. -/
+inductive DeliveryResult where
+  /-- First delivery: `lung.send` enqueued the message and returned `msg_id`. -/
+  | enqueued (msgId : Nat)
+  /-- Duplicate `idempotency_key`: `lung.send` suppressed the duplicate (`NULL`). -/
+  | deduplicated
+  /-- No trigger was built (`none`): nothing sent to Postgres. -/
+  | skipped
+  deriving DecidableEq, Repr
+
+/-- Parameterised `psql` query invoking `lung.send` with `-v` variables (`q`, `id`, `body`, `delay`). -/
+def enqueueSelfTriggerSql : String :=
+  "select lung.send(:'q', :'id', :'body'::jsonb, :'delay'::int)"
+
+/-- `-v` variable bindings for `enqueueSelfTriggerSql`. -/
+def sendTriggerVars (targetQueue : String) (msg : SelfTriggerMessage) (delay : Nat := 0) :
+    List (String × String) :=
+  [ ("q", targetQueue)
+  , ("id", msg.idempotencyKey)
+  , ("body", msg.toJson.compress)
+  , ("delay", toString delay)
+  ]
+
+/-- Convert `lung.send`'s optional `msg_id` into `DeliveryResult`. -/
+def deliveryOfOpt : Option Nat → DeliveryResult
+  | some msgId => .enqueued msgId
+  | none => .deduplicated
+
+/-- Monadic orchestration for `sendTrigger`: invokes `runSql enqueueSelfTriggerSql (sendTriggerVars ...)`,
+    decodes `msg_id` via `QueueCli.readMsg`, and maps to `DeliveryResult`. -/
+def sendTriggerM {m : Type → Type} [Monad m]
+    (runSql : String → List (String × String) → m (Except QueueCli.Err String))
+    (targetQueue : String) (msg : SelfTriggerMessage) (delay : Nat := 0) :
+    m (Except QueueCli.Err DeliveryResult) := do
+  match ← runSql enqueueSelfTriggerSql (sendTriggerVars targetQueue msg delay) with
+  | .error e => pure (.error e)
+  | .ok out =>
+    match (LungSpec.QueueCli.readMsg out).mapError LungSpec.QueueCli.Err.refused with
+    | .error e => pure (.error e)
+    | .ok msgId? => pure (.ok (deliveryOfOpt msgId?))
+
+/-- Monadic orchestration for `sendTrigger?`: delivers `some msg` via `sendTriggerM`,
+    or returns `.skipped` on `none` without invoking `runSql`. -/
+def sendTriggerOptM {m : Type → Type} [Monad m]
+    (runSql : String → List (String × String) → m (Except QueueCli.Err String))
+    (targetQueue : String) (msg? : Option SelfTriggerMessage) (delay : Nat := 0) :
+    m (Except QueueCli.Err DeliveryResult) :=
+  match msg? with
+  | none => pure (.ok .skipped)
+  | some msg => sendTriggerM runSql targetQueue msg delay
+
+/-- Monadic orchestration for `evaluateAndSend`: evaluates `ShadowGate` and delivers its
+    `SelfTriggerMessage` iff the verdict is decisive and `selfIdentity` is non-empty. -/
+def evaluateAndSendM {m : Type → Type} [Monad m]
+    (runSql : String → List (String × String) → m (Except QueueCli.Err String))
+    (targetQueue selfIdentity : String)
+    (gateSpec : ShadowGateSpec) (floors : GateFloors) (metrics : GateMetrics)
+    (delay : Nat := 0) :
+    m (Except QueueCli.Err (Except Refusal (GateVerdict × DeliveryResult))) := do
+  match evaluateGate floors metrics with
+  | .error r => pure (.ok (.error r))
+  | .ok v =>
+    match ← sendTriggerOptM runSql targetQueue (buildTrigger? selfIdentity gateSpec floors metrics v) delay with
+    | .error e => pure (.error e)
+    | .ok res => pure (.ok (.ok (v, res)))
 
 /-! ## Helper lemmas -/
 
@@ -510,5 +579,84 @@ example :
     buildShadowCard? sampleSpec sampleFloors sampleContinueMetrics .continue_sampling = none ∧
     buildTrigger? "steward:proj" sampleSpec sampleFloors sampleContinueMetrics .continue_sampling = none := by
   decide +kernel
+
+/-! ## Delivery orchestration theorems & non-vacuity witnesses -/
+
+/-- `sendTriggerVars` binds `q`, `id`, `body`, `delay` in order with `msg.idempotencyKey` and `msg.toJson.compress`. -/
+theorem sendTriggerVars_keys (targetQueue : String) (msg : SelfTriggerMessage) (delay : Nat) :
+    sendTriggerVars targetQueue msg delay =
+      [ ("q", targetQueue)
+      , ("id", msg.idempotencyKey)
+      , ("body", msg.toJson.compress)
+      , ("delay", toString delay)
+      ] := rfl
+
+/-- `sendTriggerOptM` skips without invoking SQL whenever `msg? = none`. -/
+theorem sendTriggerOptM_none_no_sql (targetQueue : String) (delay : Nat) :
+    (sendTriggerOptM (m := StateM (List String))
+      (fun sql _ => do modify (· ++ [sql]); pure (.ok "")) targetQueue none delay).run [] =
+    (.ok .skipped, []) := by
+  simp [sendTriggerOptM, pure, StateT.pure, StateT.run]
+
+/-- `sendTriggerM` propagates SQL runner errors without decoding. -/
+theorem sendTriggerM_sql_error (targetQueue : String) (msg : SelfTriggerMessage) (delay : Nat)
+    (e : QueueCli.Err) :
+    sendTriggerM (m := Id) (fun _ _ => (.error e : Id (Except QueueCli.Err String))) targetQueue msg delay =
+    .error e := rfl
+
+/-- `sendTriggerM` maps empty `lung.send` output (`NULL`) to `.deduplicated` and numeric output to `.enqueued`
+    whenever `QueueCli.readMsg out = .ok (some msgId)`. -/
+theorem sendTriggerM_dedup_and_enqueued (targetQueue : String) (msg : SelfTriggerMessage) (delay : Nat)
+    (out : String) (msgId : Nat) (hread : QueueCli.readMsg out = .ok (some msgId)) :
+    sendTriggerM (m := Id) (fun _ _ => (.ok "" : Id (Except QueueCli.Err String))) targetQueue msg delay =
+      .ok .deduplicated ∧
+    sendTriggerM (m := Id) (fun _ _ => (.ok out : Id (Except QueueCli.Err String))) targetQueue msg delay =
+      .ok (.enqueued msgId) := by
+  refine ⟨rfl, ?_⟩
+  simp [sendTriggerM, bind, pure, hread, deliveryOfOpt, Except.mapError]
+
+/-- `evaluateAndSendM` never invokes SQL when `evaluateGate` refuses (e.g., zero floors). -/
+theorem evaluateAndSendM_refusal_no_sql (targetQueue selfIdentity : String)
+    (gateSpec : ShadowGateSpec) (floors : GateFloors) (metrics : GateMetrics) (delay : Nat)
+    (r : Refusal) (href : evaluateGate floors metrics = .error r) :
+    (evaluateAndSendM (m := StateM (List String))
+      (fun sql _ => do modify (· ++ [sql]); pure (.ok ""))
+      targetQueue selfIdentity gateSpec floors metrics delay).run [] =
+    (.ok (.error r), []) := by
+  simp [evaluateAndSendM, href, pure, StateT.pure, StateT.run]
+
+/-- `evaluateAndSendM` never invokes SQL when the verdict is `.continue_sampling`. -/
+theorem evaluateAndSendM_continue_no_sql (targetQueue selfIdentity : String)
+    (gateSpec : ShadowGateSpec) (floors : GateFloors) (metrics : GateMetrics) (delay : Nat)
+    (hcont : evaluateGate floors metrics = .ok .continue_sampling) :
+    (evaluateAndSendM (m := StateM (List String))
+      (fun sql _ => do modify (· ++ [sql]); pure (.ok ""))
+      targetQueue selfIdentity gateSpec floors metrics delay).run [] =
+    (.ok (.ok (.continue_sampling, .skipped)), []) := by
+  simp [evaluateAndSendM, hcont, buildTrigger?, buildShadowCard?, GateVerdict.isDecisive,
+    sendTriggerOptM, bind, StateT.bind, pure, StateT.pure, StateT.run]
+
+/-- Witness: `evaluateAndSendM` skips SQL on zero floor and `continue_sampling`, and executes
+    `enqueueSelfTriggerSql` once on a decisive verdict. -/
+example :
+    let rZero : Except QueueCli.Err (Except Refusal (GateVerdict × DeliveryResult)) × List String :=
+      (evaluateAndSendM (m := StateM (List String))
+        (fun sql _ => do modify (· ++ [sql]); pure (.ok "77"))
+        "inbox_steward_proj" "steward:proj" sampleSpec { sampleFloors with minSamples := 0 } samplePromoteMetrics 0).run []
+    let rCont : Except QueueCli.Err (Except Refusal (GateVerdict × DeliveryResult)) × List String :=
+      (evaluateAndSendM (m := StateM (List String))
+        (fun sql _ => do modify (· ++ [sql]); pure (.ok "77"))
+        "inbox_steward_proj" "steward:proj" sampleSpec sampleFloors sampleContinueMetrics 0).run []
+    let rDec : Except QueueCli.Err (Except Refusal (GateVerdict × DeliveryResult)) × List String :=
+      (evaluateAndSendM (m := StateM (List String))
+        (fun sql _ => do modify (· ++ [sql]); pure (.ok "77"))
+        "inbox_steward_proj" "steward:proj" sampleSpec sampleFloors samplePromoteMetrics 0).run []
+    (match rZero.1 with | .ok (.error .zeroFloor) => true | _ => false) = true ∧
+    rZero.2 = [] ∧
+    (match rCont.1 with | .ok (.ok (.continue_sampling, .skipped)) => true | _ => false) = true ∧
+    rCont.2 = [] ∧
+    (match rDec.1 with | .ok (.ok (.decisive_promote, .enqueued 77)) => true | _ => false) = true ∧
+    rDec.2 = [enqueueSelfTriggerSql] := by
+  native_decide
 
 end LungSpec.ShadowGate
