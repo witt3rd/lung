@@ -192,4 +192,74 @@ example : bootNeeds (some "dt") (some "/m.json") (some "/l") (some "/h") = some 
 example : named "/l/mesh.json" (.error "no instance x in the mesh" : Except String Nat) = .error "mesh /l/mesh.json: no instance x in the mesh" := rfl
 example : named "/l/mesh.json" (.ok 1 : Except String Nat) = .ok 1 := rfl
 
+/-! ## Monadic orchestration of `Vars.get` and `Vars.load` -/
+
+/-- The state `Vars.load` returns and `Vars.get` reads: the mesh's knobs and the planned role. -/
+structure LoadedVars where
+  mesh : List (String × String) := []
+  plan : Option Plan := none
+  deriving DecidableEq, Repr
+
+/-- **Read one knob**: the environment's value (`getEnv k`), else the mesh's (`v.mesh.lookup k`). -/
+def getVarM {m : Type → Type} [Monad m]
+    (getEnv : String → m (Option String))
+    (mesh : List (String × String)) (k : String) : m (Option String) := do
+  pure (pick (← getEnv k) (mesh.lookup k))
+
+/-- **Boot from the mesh if `LUNG_INSTANCE` is set, otherwise return `{}`.** Reads the mesh file, the role-setup environment,
+`LUNG_POOL`, and `cwd`; creates `b.stateDir` and returns `b`'s knobs and plan, or raises `throwError` on refusal. -/
+def loadVarsM {m : Type → Type} [Monad m]
+    (getEnv : String → m (Option String))
+    (readFile : String → m String)
+    (getCwd : m String)
+    (createDirAll : String → m Unit)
+    (throwError : String → m LoadedVars) : m LoadedVars := do
+  let inst ← getEnv "LUNG_INSTANCE"
+  let meshEnv ← getEnv "LUNG_MESH"
+  let lungHome ← getEnv "LUNG_HOME"
+  let homeEnv ← getEnv "HOME"
+  let some r := bootNeeds inst meshEnv lungHome homeEnv | return {}
+  let text ← readFile r.path
+  let env ← RoleSetup.vars.mapM fun k => do pure (k, ← getEnv k)
+  let pool ← getEnv "LUNG_POOL"
+  let cwd ← getCwd
+  match loaded r text pool env cwd with
+  | .ok (b, p) =>
+    createDirAll b.stateDir
+    pure { mesh := varsOf b, plan := some p }
+  | .error why => throwError why
+
+/-- **`getVarM` returns the environment override when present**, regardless of the mesh. -/
+theorem getVarM_env {m : Type → Type} [Monad m] [LawfulMonad m]
+    (getEnv : String → m (Option String)) (mesh : List (String × String)) (k v : String)
+    (h : getEnv k = pure (some v)) :
+    getVarM getEnv mesh k = pure (some v) := by
+  simp [getVarM, h, pick]
+
+/-- **`getVarM` falls back to the mesh when the environment does not set `k`.** -/
+theorem getVarM_mesh {m : Type → Type} [Monad m] [LawfulMonad m]
+    (getEnv : String → m (Option String)) (mesh : List (String × String)) (k : String)
+    (h : getEnv k = pure none) :
+    getVarM getEnv mesh k = pure (mesh.lookup k) := by
+  simp [getVarM, h, pick]
+
+/-- **`loadVarsM` returns `{}` and performs no file read or directory creation when `LUNG_INSTANCE` is unset.** -/
+theorem loadVarsM_no_instance {m : Type → Type} [Monad m] [LawfulMonad m]
+    (getEnv : String → m (Option String))
+    (readFile : String → m String)
+    (getCwd : m String)
+    (createDirAll : String → m Unit)
+    (throwError : String → m LoadedVars)
+    (hInst : getEnv "LUNG_INSTANCE" = pure none)
+    (hMesh : getEnv "LUNG_MESH" = pure none)
+    (hLung : getEnv "LUNG_HOME" = pure none)
+    (hHome : getEnv "HOME" = pure none) :
+    loadVarsM getEnv readFile getCwd createDirAll throwError = pure {} := by
+  simp [loadVarsM, hInst, hMesh, hLung, hHome, bootNeeds]
+
+/-- Non-vacuity of `getVarM_env`, `getVarM_mesh`, and `loadVarsM_no_instance` in `Id`. -/
+example : getVarM (m := Id) (fun _ => some "override") [("LUNG_MODEL", "mesh-m")] "LUNG_MODEL" = some "override" := rfl
+example : getVarM (m := Id) (fun _ => none) [("LUNG_MODEL", "mesh-m")] "LUNG_MODEL" = some "mesh-m" := rfl
+example : loadVarsM (m := Id) (fun _ => none) (fun _ => "") "" (fun _ => ()) (fun _ => {}) = {} := rfl
+
 end LungSpec.Mesh
