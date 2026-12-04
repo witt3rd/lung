@@ -73,6 +73,7 @@ def defaultAllowSwitches : List Name :=
   , `LungSpec.StewardHostRollWake.isHostRollApprovedWake
   , `LungSpec.StewardHostRollWake.isHostRollWake
   , `LungSpec.StewardHygieneWake.isHygieneWake
+  , `LungSpec.StewardOnboardWake.isOnboardWake
   , `LungSpec.StewardRun.isKeptPatchWake
   , `LungSpec.StewardRun.isRedMainWake
   , `LungSpec.StewardRun.isStewardWakeBody
@@ -126,6 +127,7 @@ def defaultEnvRegistry : List EnvEntry :=
   , { name := "LUNG_CLICKHOUSE_USER", kind := .data }
   , { name := "LUNG_CREDENTIAL_FILE", kind := .data }
   , { name := "LUNG_DEPTH", kind := .data }
+  , { name := "LUNG_GATE_CACHE", kind := .data }
   , { name := "LUNG_HOME", kind := .data }
   , { name := "LUNG_HOST", kind := .data }
   , { name := "LUNG_HOST_PROFILE", kind := .data }
@@ -169,6 +171,7 @@ def defaultEnvRegistry : List EnvEntry :=
   , { name := "LUNG_REPORT_FILE", kind := .data }
   , { name := "LUNG_REQUIRE_PATTERN", kind := .data }
   , { name := "LUNG_ROLE", kind := .data }
+  , { name := "LUNG_ROLL_MIGRATE", kind := .data }
   , { name := "LUNG_ROLL_POLL_S", kind := .data }
   , { name := "LUNG_ROLL_SCRIPT", kind := .data }
   , { name := "LUNG_RUN_ID", kind := .data }
@@ -196,6 +199,7 @@ def defaultEnvRegistry : List EnvEntry :=
   , { name := "LUNG_GATE_TIER1", kind := .harnessSeam }
   , { name := "LUNG_GATE_TIER1_TIMEOUT", kind := .harnessSeam }
   , { name := "LUNG_MOCK_SQL", kind := .harnessSeam }
+  , { name := "LUNG_REQUIRE_CHANGE", kind := .harnessSeam }
   , { name := "LUNG_TEST_HOME", kind := .harnessSeam }
   , { name := "LUNG_TEST_JOURNAL", kind := .harnessSeam }
   , { name := "LUNG_TEST_SEED_DIR", kind := .harnessSeam }
