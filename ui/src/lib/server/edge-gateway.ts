@@ -389,12 +389,24 @@ export async function handleLungGateway(request: Request, cfg: EdgeGatewayConfig
 
 		if (cmd === 'answer_ask') {
 			const askId = typeof body.ask_id === 'string' ? body.ask_id : '';
-			const answer = typeof body.answer === 'string' ? body.answer.trim() : '';
-			if (!askId || !answer) return jsonResp(400, { error: 'bad_request' });
+			const choice =
+				typeof body.choice === 'string' && body.choice.trim()
+					? body.choice.trim()
+					: typeof body.answer === 'string'
+						? body.answer.trim()
+						: '';
+			const note =
+				typeof body.note === 'string'
+					? body.note
+					: typeof body.answer === 'string' && typeof body.choice === 'string'
+						? body.answer
+						: '';
+			if (!askId || !choice) return jsonResp(400, { error: 'bad_request', detail: 'ask_id and choice/answer required' });
 			const r = await callRpc(cfg, 'lung_gateway_answer_ask', {
 				p_actor_email: actorEmail,
 				p_ask_id: askId,
-				p_answer: answer
+				p_choice: choice,
+				p_note: note
 			});
 			if (!r.ok) return jsonResp(r.status, { error: 'answer_ask_failed', detail: r.detail });
 			return jsonResp(200, r.data);

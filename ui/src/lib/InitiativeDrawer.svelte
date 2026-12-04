@@ -264,9 +264,19 @@
             {/if}
             <dt>Waiting on</dt>
             <dd>
-              {detail.initiative.waiting_on_kind || "—"}
-              {#if detail.initiative.waiting_on_ref}
-                <span class="muted mono"> ({detail.initiative.waiting_on_ref})</span>
+              {#if detail.initiative.waiting_on_kind === "ask" && detail.initiative.waiting_ask_id && onSelectAsk}
+                <button
+                  type="button"
+                  class="link-btn"
+                  onclick={() => onSelectAsk(detail!.initiative.waiting_ask_id!)}
+                >
+                  ask: {detail.initiative.waiting_on_ref || detail.initiative.waiting_ask_id}
+                </button>
+              {:else}
+                {detail.initiative.waiting_on_kind || "—"}
+                {#if detail.initiative.waiting_on_ref}
+                  <span class="muted mono"> ({detail.initiative.waiting_on_ref})</span>
+                {/if}
               {/if}
             </dd>
             <dt>Spend</dt>
