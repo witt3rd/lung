@@ -37,17 +37,15 @@ def readServiceDecl (path : System.FilePath) : IO (Except String ServiceDecl) :=
 /-- Load local migration files from `dir` as sorted `MigrationEntry` values with SHA-256 checksums. -/
 def readMigrationEntries (dir : System.FilePath) : IO (Except String (List MigrationEntry)) := do
   let entries ← try dir.readDir catch e => return .error s!"cannot read migration dir {dir}: {e}"
-  let sorted := entries.toList.mergeSort (fun a b => a.fileName <= b.fileName)
+  let sortedNames := LungSpec.ServiceDecl.filterAndSortMigrationNames (entries.toList.map (·.fileName))
   let mut out : List MigrationEntry := []
-  for e in sorted do
-    let name := e.fileName
-    if name.endsWith ".json" || name.endsWith ".sql" then
-      let some ver := parseMigrationVersion name
-        | return .error s!"migration file missing numeric prefix: {name}"
-      let body ← try IO.FS.readFile e.path catch err => return .error s!"cannot read migration {e.path}: {err}"
-      let checksum := Lung.sha256Hex body
-      let additive := isAdditiveFile name body
-      out := out ++ [{ version := ver, name := migrationNameOfFile name, additive, checksum }]
+  for name in sortedNames do
+    let path := dir / name
+    let body ← try IO.FS.readFile path catch err => return .error s!"cannot read migration {path}: {err}"
+    let checksum := Lung.sha256Hex body
+    match LungSpec.ServiceDecl.buildMigrationEntry name body checksum with
+    | .error e => return .error e
+    | .ok entry => out := out ++ [entry]
   pure (.ok out)
 
 /-- Query applied migrations from `pgroll.migrations` (when present) as `MigrationEntry` values. -/
@@ -73,7 +71,7 @@ def preflight (c : Conn) (decl : ServiceDecl) (migrationsDir : Option System.Fil
       | .error e => return .error e
       | .ok fs => pure fs
     | none => pure []
-  let applied ← if files.isEmpty then pure [] else
+  let applied ← if LungSpec.ServiceDecl.shouldSkipAppliedQuery files then pure [] else
     match ← readAppliedMigrations c with
     | .error e => return .error e
     | .ok app => pure app
