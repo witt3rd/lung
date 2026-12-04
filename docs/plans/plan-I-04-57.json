@@ -1,0 +1,55 @@
+{
+  "initiative_id": "daf76b5a-8ece-46cf-8498-57033e894a7c",
+  "initiative_slug": "I-04",
+  "assessment": {
+    "current_state": "Waves 0-4, 6-8, and 10-56 covered the original pure-Lean *Check.lean deletions, LungSpec umbrella removals, CheckRunner extraction (be1a042e), select-tests.py Lung.Registry* synthesis (cc2546c5), and the pending waves 37-41 chain for per-area Registry<Area>/lung-check-<area> splitting and initial area moves. Re-evaluating against current .land/areas.json and HEAD reveals four un-planned area-split items: (1) impl/Lung/SchemaCompatCheck.lean (191L) is a pure-Lean oracle suite with zero IO.FS/IO.Process; (2) lung-onboard and its specs/impls/tests (Onboard*, BroadcastClient, CacheClient, CloudLander, CloudProbe, EvidenceStore, LandAuth, SchemaCompat, test_onboard.sh, test_broadcast_register.sh, test_cloud_lander.sh, test_cloud_probe.sh) still fall into agent-core with no onboard area; (3) newly landed telemetry (SinkOtlp, TelemetryBackup, TelemetryHealth, TelemetryTrace, FlightRead, 5 test_telemetry_*.sh) and dispatch-serve/steward modules (AllowanceWireDb, BlockedDigestPort, CharterDb*, HoldsRunsDb, HostRollPort, ScratchSweepPort, ShadowGatePort, AllowanceLedger, AllowanceWire, AutonomyClass, BlockedDigestSteward/Wake, HostRoll, RetryPace, ScratchSweep, ShadowGate, 4 steward/blocked-digest tests) still fall into agent-core; and (4) GatewayPort (gateway), Ui.Oversight (ui), test_judge_report.sh (judge-route-spend), test_protected.sh (jail-protected), and test_cloud_broker.sh/test_cloud_worker.sh (cloud) still match agent-core.",
+    "rationale": "Deleting pure-Lean SchemaCompatCheck.lean removes a redundant in-memory oracle while preserving witness examples in spec/LungSpec/SchemaCompat.lean, and is completely file-disjoint from all pending waves. Adding the onboard area and moving the newly landed telemetry, dispatch-serve, gateway, ui, judge-route-spend, jail-protected, and cloud files out of agent-core in .land/areas.json (chained after wave 41's i04-w41-areas-json-move-remaining-area-files) eliminates cross-area rebuilds and keeps agent-core scoped to core agent code.",
+    "priorities": "P0: delete pure-Lean SchemaCompatCheck.lean immediately (disjoint); drain waves 37-41; then apply the serialized .land/areas.json updates for onboard, newly landed telemetry/dispatch-serve files, and remaining gateway/ui/judge-route-spend/jail-protected/cloud exclusions.",
+    "risks": "Editing .land/areas.json concurrently with wave 41 would conflict; chaining all .land/areas.json items onto i04-w41-areas-json-move-remaining-area-files serializes them cleanly. SchemaCompatCheck.lean has zero reverse-importers outside generated Lung.Registry."
+  },
+  "items": [
+    {
+      "slug": "i04-w57-delete-pure-check-schema-compat",
+      "title": "Area split P0 (SchemaCompat): delete pure-Lean impl/Lung/SchemaCompatCheck.lean and keep any needed example witnesses in spec/LungSpec/SchemaCompat.lean",
+      "files": [
+        "impl/Lung/SchemaCompatCheck.lean",
+        "spec/LungSpec/SchemaCompat.lean"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i04-w57-areas-json-add-onboard-area",
+      "title": "Area split P0 (.land/areas.json): add onboard area for lung-onboard (Onboard*, BroadcastClient, CacheClient, CloudLander, CloudProbe, EvidenceStore, LandAuth, SchemaCompat, and onboard/cloud-probe/lander tests) and exclude from agent-core",
+      "files": [
+        ".land/areas.json"
+      ],
+      "deps": [
+        "i04-w41-areas-json-move-remaining-area-files"
+      ],
+      "priority": 0
+    },
+    {
+      "slug": "i04-w57-areas-json-move-new-telemetry-and-dispatch-files",
+      "title": "Area split P0 (.land/areas.json): move newly landed telemetry (SinkOtlp, TelemetryBackup/Health/Trace, FlightRead, 5 test_telemetry_*.sh) to telemetry and dispatch-serve/steward modules (AllowanceWireDb, BlockedDigest*, CharterDb*, HoldsRunsDb, HostRoll*, ScratchSweep*, ShadowGate*, AutonomyClass, RetryPace, 4 steward/blocked-digest tests) to dispatch-serve out of agent-core",
+      "files": [
+        ".land/areas.json"
+      ],
+      "deps": [
+        "i04-w57-areas-json-add-onboard-area"
+      ],
+      "priority": 0
+    },
+    {
+      "slug": "i04-w57-areas-json-move-gateway-ui-judge-protected-cloud",
+      "title": "Area split P0 (.land/areas.json): move GatewayPort to gateway, Ui/Oversight to ui, test_judge_report.sh to judge-route-spend, test_protected.sh to jail-protected, and exclude test_cloud_broker.sh/test_cloud_worker.sh from agent-core",
+      "files": [
+        ".land/areas.json"
+      ],
+      "deps": [
+        "i04-w57-areas-json-move-new-telemetry-and-dispatch-files"
+      ],
+      "priority": 0
+    }
+  ]
+}
