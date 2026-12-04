@@ -189,8 +189,8 @@ def fleet (n : Nat) (prompt : String) (cp : Option String) (base model key : Str
 /-- The owners' standing instructions for the workspace (`Lung.Instructions`): every `AGENTS.md` from the filesystem root down
 to the workspace, outermost first, then (in the python modes) the skills found along the same path. Files the harness names in
 `LUNG_ORIENT_FILES` are included too (duplicates dropped). The result is appended to the system text, which is persisted as
-the journal's first record, so it stays the same byte for byte for the whole run and across restarts. `LUNG_ORIENT=0` turns
-it off, `LUNG_SKILLS=0` turns off the skills. -/
+the journal's first record, so it stays the same byte for byte for the whole run and across restarts. `--no-orient` turns
+it off, `--no-skills` turns off the skills. -/
 def main (args : List String) : IO UInt32 := do
   if args.head? == some "--fleet" then
     let base := (← IO.getEnv "LUNG_BASE_URL").getD "https://openrouter.ai/api/v1"

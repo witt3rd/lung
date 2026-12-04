@@ -217,6 +217,28 @@ theorem stripSession_absent (args : List String) (h : "--session" ∉ args) : st
 example : stripSession ["--session", "Fix it."] = (true, ["Fix it."]) := rfl
 example : stripSession ["Fix it."] = (false, ["Fix it."]) := rfl
 
+/-- Strip the `--no-orient` test/golden opt-out flag from `args`, returning `(noOrient, rest)`. -/
+def stripNoOrient (args : List String) : Bool × List String :=
+  (args.contains "--no-orient", args.filter (· != "--no-orient"))
+
+theorem stripNoOrient_absent (args : List String) (h : "--no-orient" ∉ args) : stripNoOrient args = (false, args) := by
+  simp only [stripNoOrient, List.contains_eq_mem, decide_eq_false h, Prod.mk.injEq, true_and]
+  exact List.filter_eq_self.mpr fun a ha => bne_iff_ne.mpr fun he => h (he ▸ ha)
+
+example : stripNoOrient ["--no-orient", "go"] = (true, ["go"]) := rfl
+example : stripNoOrient ["go"] = (false, ["go"]) := rfl
+
+/-- Strip the `--no-skills` test/golden opt-out flag from `args`, returning `(noSkills, rest)`. -/
+def stripNoSkills (args : List String) : Bool × List String :=
+  (args.contains "--no-skills", args.filter (· != "--no-skills"))
+
+theorem stripNoSkills_absent (args : List String) (h : "--no-skills" ∉ args) : stripNoSkills args = (false, args) := by
+  simp only [stripNoSkills, List.contains_eq_mem, decide_eq_false h, Prod.mk.injEq, true_and]
+  exact List.filter_eq_self.mpr fun a ha => bne_iff_ne.mpr fun he => h (he ▸ ha)
+
+example : stripNoSkills ["--no-skills", "go"] = (true, ["go"]) := rfl
+example : stripNoSkills ["go"] = (false, ["go"]) := rfl
+
 /-- The whole grammar: total. No arguments is the default prompt; anything that is not a verb is the prompt. -/
 def parse : List String → Command
   | [] => .run defaultPrompt

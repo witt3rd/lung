@@ -75,10 +75,10 @@ run_turns() {   # K -> allocation count of a run of K `recall` turns and a final
   for ((i = 0; i < k; i++)); do rep+='{"tool_calls":[{"name":"recall","arguments":{"handle":0}}]},'; done; rep+='"done"]'
   MOCK_LOG=/dev/null mock_serve "{\"replies\":$rep}"
   # hermetic (env -i): the agent reads dozens of LUNG_* knobs (profile, role, limits, orient, ...), so an ambient one is an input of the count; PATH, locale and HOME are pinned too
-  # LUNG_ORIENT=0 LUNG_SKILLS=0: the agent stacks every AGENTS.md and lists every skill on the path from / down to its workdir ($T, under $TMPDIR) into its system text, and that text rides in every
+  # --no-orient --no-skills: the agent stacks every AGENTS.md and lists every skill on the path from / down to its workdir ($T, under $TMPDIR) into its system text, and that text rides in every
   # request: with ~/AGENTS.md above a TMPDIR under $HOME the count was 42,847 + 485/depth, in /tmp 12,998 + 227/depth (measured on one binary, 2026-11-21). The filesystem is not an input of the count.
   timeout 60 env -i PATH=/usr/bin:/bin LC_ALL=C HOME="$T/hm.$k" FGATE_OUT="$T/cnt.$k" LUNG_HOME="$T/home.$k" LUNG_BASE_URL="http://127.0.0.1:$port/v1" LUNG_MODEL=mock LUNG_API_KEY=x \
-    LUNG_ORIENT=0 LUNG_SKILLS=0 LUNG_CALLS_PER_HOUR=1000000 LUNG_JOURNAL="$T/j.$k" LUNG_WORKDIR="$T" LUNG_PY_STATE="$T/py.$k" "$T/agent-cnt" go > "$T/run.$k" 2>&1 || { cat "$T/run.$k" >&2; die "the counted lung-agent run ($k turns) failed"; }
+    LUNG_CALLS_PER_HOUR=1000000 LUNG_JOURNAL="$T/j.$k" LUNG_WORKDIR="$T" LUNG_PY_STATE="$T/py.$k" "$T/agent-cnt" --no-orient --no-skills go > "$T/run.$k" 2>&1 || { cat "$T/run.$k" >&2; die "the counted lung-agent run ($k turns) failed"; }
   kill "$srv" 2>/dev/null || true; wait "$srv" 2>/dev/null || true; srv=
   grep -q "model calls $((k + 1))," "$T/run.$k" || die "the counted run of $k turns made the wrong number of model calls"
   sed -n 's/^allocs=\([0-9]*\) .*/\1/p' "$T/cnt.$k"
@@ -99,7 +99,7 @@ MOCK_LOG=/dev/null mock_serve '{"replies":["x"]}'
 #               same layout for every file on every filesystem; the file in place, cache dropped and re-read, if memfd_create or exec from it is refused)
 #   ASLR        the stack/mmap/heap alignment moved the count by +-10 between runs: the harness turns it off for the child (personality ADDR_NO_RANDOMIZE; kept if refused)
 #   environment the child gets a fixed minimal one (env size moves the stack: 60 kB of environment added 30 faults; MIMALLOC_*/GLIBC_TUNABLES/LUNG_* change the allocator and the code)
-#   orientation `lung-agent` stacks the AGENTS.md files and skills on the path above its workdir into the system text: LUNG_ORIENT=0 LUNG_SKILLS=0 in m4 and m5 (with ~/AGENTS.md above a TMPDIR under $HOME, m5 read 2152 for 1292)
+#   orientation `lung-agent` stacks the AGENTS.md files and skills on the path above its workdir into the system text: --no-orient --no-skills in m4 and m5 (with ~/AGENTS.md above a TMPDIR under $HOME, m5 read 2152 for 1292)
 #   cwd, argv   cwd is /; the count was verified the same for the binary at three different paths
 #   huge pages  the allocator asks for MADV_HUGEPAGE on its 1 GB arena: a 2 MB page that cannot be allocated falls back to ~50-500 4 kB faults. A sample during which the
 #               system's thp_fault_fallback counter moved is not counted (if every sample saw one, the minimum of all is used). With THP off for the process the count
@@ -136,9 +136,9 @@ def fallbacks():
 best = clean = None
 for i in range(30):
     if i >= 5 and (clean if clean is not None else best) <= lim: break
-    env = {"PATH": "/usr/bin:/bin", "LC_ALL": "C", "HOME": "/nonexistent", "LUNG_HOME": tempfile.mkdtemp(), "LUNG_BASE_URL": f"http://127.0.0.1:{port}/v1", "LUNG_MODEL": "mock", "LUNG_API_KEY": "x", "LUNG_ORIENT": "0", "LUNG_SKILLS": "0"}
+    env = {"PATH": "/usr/bin:/bin", "LC_ALL": "C", "HOME": "/nonexistent", "LUNG_HOME": tempfile.mkdtemp(), "LUNG_BASE_URL": f"http://127.0.0.1:{port}/v1", "LUNG_MODEL": "mock", "LUNG_API_KEY": "x"}
     f0 = fallbacks(); before = resource.getrusage(resource.RUSAGE_CHILDREN).ru_minflt
-    r = subprocess.run(["lung-agent", "models"], env=env, capture_output=True, cwd="/", executable=run_exe, pass_fds=(mem,) if mem is not None else ())
+    r = subprocess.run(["lung-agent", "--no-orient", "--no-skills", "models"], env=env, capture_output=True, cwd="/", executable=run_exe, pass_fds=(mem,) if mem is not None else ())
     n = resource.getrusage(resource.RUSAGE_CHILDREN).ru_minflt - before
     if r.returncode != 0: sys.exit("lung-agent models failed")
     best = n if best is None else min(best, n)

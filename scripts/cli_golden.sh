@@ -13,12 +13,12 @@ H="$T/home"; W="$T/work"; mkdir -p "$H" "$W" "$T/hh/.pi/agent"
 echo '{"github-copilot":{"refresh":"ghu_golden"}}' > "$T/hh/.pi/agent/auth.json"
 mock_serve '{"replies":[{"tool_calls":[{"name":"finish","arguments":{"outcome":"done"}}]}]}'
 BASE="http://127.0.0.1:$port/v1"
-# one case: the environment is closed (no ambient LUNG_*; LUNG_ORIENT=0 LUNG_SKILLS=0: what sits above TMPDIR is not an input), the working directory is a scratch directory
+# one case: the environment is closed (no ambient LUNG_*; --no-orient --no-skills: what sits above TMPDIR is not an input), the working directory is a scratch directory
 case_() {
   local d="$1"; shift
   local o="$T/o" e="$T/e" rc
   ( cd "$W" && env -i PATH="$PATH" HOME="$T/hh" LUNG_HOME="$H" LUNG_CHIEF_DIR="$T/chief" LUNG_BASE_URL="http://127.0.0.1:9/v1" LUNG_MODEL=mock LUNG_API_KEY=x \
-      LUNG_ORIENT=0 LUNG_SKILLS=0 LUNG_CALLS_PER_HOUR=1000 LUNG_JOURNAL="$T/j-$d" LUNG_WORKDIR="$W" LUNG_PY_STATE="$T/state" $ENVX timeout 60 "$BIN" "$@" > "$o" 2> "$e" ); rc=$?
+      LUNG_CALLS_PER_HOUR=1000 LUNG_JOURNAL="$T/j-$d" LUNG_WORKDIR="$W" LUNG_PY_STATE="$T/state" $ENVX timeout 60 "$BIN" --no-orient --no-skills "$@" > "$o" 2> "$e" ); rc=$?
   { printf '== lung-agent'; printf ' [%s]' "$@"; printf '\n'; echo "exit $rc"; echo "-- stdout"; cat "$o"; echo "-- stderr"; cat "$e"; } \
     | sed -e "s#$T#<T>#g" -e "s#127.0.0.1:$port#127.0.0.1:<PORT>#g" -e 's/[0-9]\+ ms/<N> ms/g' \
           -e 's/\\"\(m\|h\|w\|ms\|at\|mo\)\\":[0-9]\+/\\"\1\\":<N>/g' \

@@ -25,19 +25,19 @@ def agentsFiles (workdir : System.FilePath) : IO (Array System.FilePath) :=
   agentsFilesM (·.pathExists) workdir
 
 /-- Skills FOUND from `workdir`, as written (`LungSpec.InstructionsPlan.foundSkillsM`). -/
-def foundSkills (workdir : System.FilePath) : IO (Array Skill) :=
-  foundSkillsM (fun k => IO.getEnv k) (·.isDir)
+def foundSkills (workdir : System.FilePath) (noSkills : Bool := false) : IO (Array Skill) :=
+  foundSkillsM (·.isDir)
     (fun root => do return (← try root.readDir catch _ => pure #[]).toList.map (·.fileName)) -- determinism-ok: `LungSpec.InstructionsPlan.skillsIn` reads a directory in file-name order (`skillsIn_sorted`)
     (·.pathExists) IO.FS.readFile
     (fun p => try IO.FS.realPath p catch _ => pure p)
-    workdir
+    noSkills workdir
 
 /-- The text appended to the system prompt: stacked AGENTS.md files, then the skill listing (`LungSpec.InstructionsPlan.renderM`). -/
 def render (agents : Array System.FilePath) (found : Array Skill) : IO String :=
   renderM IO.FS.readFile agents found
 
 /-- The instructions an agent starts with, stacked in the system text (`LungSpec.InstructionsPlan.orientationM`). -/
-def orientation (workdir : Option String) (withSkills : Bool) : IO String :=
-  orientationM (fun k => IO.getEnv k) (·.pathExists) agentsFiles foundSkills render workdir withSkills
+def orientation (workdir : Option String) (withSkills : Bool) (noOrient : Bool := false) (noSkills : Bool := false) : IO String :=
+  orientationM (fun k => IO.getEnv k) (·.pathExists) agentsFiles (foundSkills · noSkills) render noOrient workdir withSkills
 
 end Lung.Instructions

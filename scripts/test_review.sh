@@ -11,7 +11,7 @@ cd "$(dirname "$0")/.."
 source scripts/mock-serve.sh
 srv=
 stopmock() { [ -z "$srv" ] || kill "$srv" 2>/dev/null || true; }
-export LUNG_ORIENT=0 LUNG_SKILLS=0   # hermetic: the AGENTS.md and skills on the path above TMPDIR are not an input of the prompt this test counts (the same pin as scripts/fgate.sh)
+# hermetic: --no-orient --no-skills so the AGENTS.md and skills on the path above TMPDIR are not an input of the prompt this test counts (the same pin as scripts/fgate.sh)
 T=$(mktemp -d); trap 'stopmock; rm -rf "$T"' EXIT
 fail() { echo "tier1: review: $1" >&2; cut -c1-300 "$T/out" >&2; exit 1; }
 report() { printf '{"name":"report_findings","arguments":%s}' "$1"; }
@@ -25,7 +25,7 @@ run() {  # run NAME REPLIES-JSON [ENV...]: a jailed reviewer on the mock; the ex
   MOCK_BODIES="$T/bodies-$name" MOCK_LOG="$T/mock-$name.log" mock_serve "$R"
   rc=0; env LUNG_HOME="$T/home" LUNG_BASE_URL="http://127.0.0.1:$port/v1" LUNG_MODEL=mock LUNG_API_KEY=x LUNG_CALLS_PER_HOUR=1000 \
     LUNG_JOURNAL="$T/j-$name" LUNG_WORKDIR="$T/work-$name" LUNG_PY_STATE="$T/state-$name" LUNG_JAIL_PROTECT=scripts "$@" \
-    timeout 90 .lake/build/bin/lung-agent "Review the change." > "$T/out" 2>&1 || rc=$?
+    timeout 90 .lake/build/bin/lung-agent --no-orient --no-skills "Review the change." > "$T/out" 2>&1 || rc=$?
 }
 calls() { grep -c 'LLM call' "$T/out" || true; }
 line() { LUNG_HOME="$T/home" LUNG_JOURNAL="$T/j-$1" .lake/build/bin/lung-agent review "$T/j-$1" 2>/dev/null; }

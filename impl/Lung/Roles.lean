@@ -56,7 +56,7 @@ abbrev ofKind := LungSpec.RolesRead.ofKind
 
 /-- What a role is built from: the spec's plan of the process (`LungSpec.RoleSetup.plan`: its refusal, or the one role it is, with every directory, number and default),
 and this performs the one role that is set: it opens the ledger, the queue, the port, the sandbox. -/
-def setupKit (lim : Lung.Limits) (vars : Lung.Vars) : IO Setup := do
+def setupKit (lim : Lung.Limits) (vars : Lung.Vars) (noOrient : Bool := false) (noSkills : Bool := false) : IO Setup := do
   -- a run started as an instance was booted from the mesh (`Lung.Vars.load`); otherwise the role's environment, as before
   let p ← match vars.plan with
     | some p => pure p
@@ -65,7 +65,9 @@ def setupKit (lim : Lung.Limits) (vars : Lung.Vars) : IO Setup := do
       pure (LungSpec.RoleSetup.plan env (← IO.currentDir).toString)
   if let some why := p.refusal then throw (IO.userError why)
   let some s := p.solo | throw (IO.userError "no role")
-  let prep := LungSpec.RolesRead.pyConfigOf s (← Lung.Instructions.foundSkills s.work) (← Lung.Instructions.agentsFiles s.work) lim.pyMs (← IO.getEnv "LUNG_OAUTH_DIR")
+  let skills ← Lung.Instructions.foundSkills s.work noSkills
+  let agents ← if noOrient then pure #[] else Lung.Instructions.agentsFiles s.work
+  let prep := LungSpec.RolesRead.pyConfigOf s skills agents lim.pyMs (← IO.getEnv "LUNG_OAUTH_DIR")
   let cfg : Lung.Py.Config :=
     { skills := prep.skills, agentsSeen := prep.agentsSeen, store := prep.store, workdir := prep.workdir,
       workReadOnly := prep.workReadOnly, protect := prep.protect, roExtra := prep.roExtra,
@@ -77,12 +79,12 @@ def setupKit (lim : Lung.Limits) (vars : Lung.Vars) : IO Setup := do
   -- tool list gains that tool after `python` and `recall`. Off, the text and the tool list are byte for byte what a solo coder always had.
   let reviewer := LungSpec.ReviewTool.enabled (← IO.getEnv "LUNG_REVIEWER")
   -- the stable prefix (decision 0002): instructions stacked in the system text, byte for byte across restarts
-  let orient ← Lung.Instructions.orientation s.workNamed true
+  let orient ← Lung.Instructions.orientation s.workNamed true noOrient noSkills
   pure { ports := #[Lung.Ports.pythonPort sb stop], sysText := LungSpec.RolesRead.kitSysText reviewer orient, sandbox := some sb, stop := some stop, reviewer := reviewer }
 
 /-- The run's kit, with its profile's instructions (`LUNG_INSTRUCTIONS`, a file) after the kit's own text. -/
-def setupFor (lim : Lung.Limits) (vars : Lung.Vars := {}) : IO Setup := do
-  let s ← setupKit lim vars
+def setupFor (lim : Lung.Limits) (vars : Lung.Vars := {}) (noOrient : Bool := false) (noSkills : Bool := false) : IO Setup := do
+  let s ← setupKit lim vars noOrient noSkills
   let extra ← (← vars.get "LUNG_INSTRUCTIONS").mapM IO.FS.readFile
   pure { s with sysText := LungSpec.RolesRead.withInstructions s.sysText extra }
 

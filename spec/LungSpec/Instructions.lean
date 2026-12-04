@@ -412,7 +412,4 @@ private theorem extras_nodup (agents : List String) (extras : List (String × Bo
 theorem withExtras_nodup (agents : List String) (extras : List (String × Bool)) (h : agents.Nodup) : (withExtras agents extras).Nodup :=
   extras_nodup agents extras [] (by simpa using h)
 
-/-- An environment switch is off exactly when it is `0` (`LUNG_ORIENT=0`, `LUNG_SKILLS=0`). -/
-def off (v : Option String) : Bool := v == some "0"
-
 end LungSpec.Instructions

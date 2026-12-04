@@ -6,7 +6,7 @@ choosing around the reads: whether discovery is switched off, which directories 
 whose frontmatter parses), the name it is mounted under, whether the system text is built at all and from which workspace, and which extra files the environment adds. Here each
 is a function. The handler lists a directory, reads a file, resolves a path; it hands what it read to `found` and the variables to `scanRoots` and `plan`, and performs the plan.
 
-* **A switch is off exactly at `0`**, and then nothing is read (`scanRoots_off`, `plan_off`): no skill directory is listed, no file is stacked.
+* **An opt-out flag turns discovery or orientation off**, and then nothing is read (`scanRoots_off`, `plan_off`): no skill directory is listed, no file is stacked.
 * **The directories scanned are the path's** (`scanRoots_on`: `skillRoots`, outermost first) and the skills found are those of each directory in that order
   (`found_cons`, `found_nil`), so the closest directory comes last and `stack` lets it win.
 * **A skill is an entry that has a `SKILL.md` with a frontmatter** (`skillOf_none_text`, `skillOf_none_frontmatter`); it is named by the frontmatter, mounted where the jail
@@ -25,13 +25,13 @@ open LungSpec.Instructions
 /-- An entry of a skill directory, as the handler read it: its file name, its `SKILL.md` text (none when it has none) and its real directory. -/
 abbrev Probe := String × Option String × System.FilePath
 
-/-- The directories skills are looked for in: none when `LUNG_SKILLS=0`; else the path's, outermost first. -/
-def scanRoots (skillsEnv : Option String) (workdir : System.FilePath) : List System.FilePath :=
-  if off skillsEnv then [] else skillRoots workdir
+/-- The directories skills are looked for in: none when `noSkills` is set; else the path's, outermost first. -/
+def scanRoots (noSkills : Bool) (workdir : System.FilePath) : List System.FilePath :=
+  if noSkills then [] else skillRoots workdir
 
-theorem scanRoots_off (v : Option String) (w : System.FilePath) (h : off v = true) : scanRoots v w = [] := by simp [scanRoots, h]
+theorem scanRoots_off (w : System.FilePath) : scanRoots true w = [] := rfl
 
-theorem scanRoots_on (v : Option String) (w : System.FilePath) (h : off v = false) : scanRoots v w = skillRoots w := by simp [scanRoots, h]
+theorem scanRoots_on (w : System.FilePath) : scanRoots false w = skillRoots w := rfl
 
 /-- The skill an entry is, if it is one: it has a `SKILL.md` whose frontmatter names it and describes it. -/
 def skillOf (p : Probe) : Option Skill := do
@@ -112,21 +112,20 @@ structure Orient where
   skillsFor  : Option String
   extraFiles : List String
 
-/-- Whether and from what the text is built: `LUNG_ORIENT=0` builds none (`none`); else the workspace (if the role has one), its skills when the role asks for them, and the
+/-- Whether and from what the text is built: `noOrient = true` builds none (`none`); else the workspace (if the role has one), its skills when the role asks for them, and the
 extra files `LUNG_ORIENT_FILES` lists. -/
-def plan (orientEnv filesEnv : Option String) (workdir : Option String) (withSkills : Bool) : Option Orient :=
-  if off orientEnv then none
+def plan (noOrient : Bool) (filesEnv : Option String) (workdir : Option String) (withSkills : Bool) : Option Orient :=
+  if noOrient then none
   else some { workdir, skillsFor := if withSkills then workdir else none, extraFiles := (filesEnv.getD "").splitOn ":" }
 
-theorem plan_off (f : Option String) (w : Option String) (s : Bool) : plan (some "0") f w s = none := by simp [plan, off]
+theorem plan_off (f : Option String) (w : Option String) (s : Bool) : plan true f w s = none := rfl
 
-theorem plan_workdir (o f : Option String) (w : Option String) (s : Bool) (h : off o = false) :
-    ∃ p, plan o f w s = some p ∧ p.workdir = w := by
-  refine ⟨{ workdir := w, skillsFor := if s then w else none, extraFiles := (f.getD "").splitOn ":" }, ?_, rfl⟩
-  simp [plan, h]
+theorem plan_workdir (f : Option String) (w : Option String) (s : Bool) :
+    ∃ p, plan false f w s = some p ∧ p.workdir = w :=
+  ⟨{ workdir := w, skillsFor := if s then w else none, extraFiles := (f.getD "").splitOn ":" }, rfl, rfl⟩
 
 /-- Skills are listed only when the role asks for them and has a workspace. -/
-theorem plan_skills_iff (o f : Option String) (w : Option String) (s : Bool) (p : Orient) (h : plan o f w s = some p) :
+theorem plan_skills_iff (noOrient : Bool) (f : Option String) (w : Option String) (s : Bool) (p : Orient) (h : plan noOrient f w s = some p) :
     p.skillsFor = if s then w else none := by
   unfold plan at h
   split at h
@@ -154,17 +153,15 @@ def probeEntryM {m : Type → Type} [Monad m]
   let real ← if text.isSome then realPathOrSelf entryPath else pure entryPath
   pure (fileName, text, real)
 
-/-- Discover skills along `scanRoots`: disabled when `LUNG_SKILLS=0`, otherwise probing each existing directory. -/
+/-- Discover skills along `scanRoots`: disabled when `noSkills` is true, otherwise probing each existing directory. -/
 def foundSkillsM {m : Type → Type} [Monad m]
-    (getEnv : String → m (Option String))
     (isDir : System.FilePath → m Bool)
     (readDirNames : System.FilePath → m (List String))
     (pathExists : System.FilePath → m Bool)
     (readFile : System.FilePath → m String)
     (realPathOrSelf : System.FilePath → m System.FilePath)
-    (workdir : System.FilePath) : m (Array Skill) := do
-  let skillsEnv ← getEnv "LUNG_SKILLS"
-  let dirs ← (scanRoots skillsEnv workdir).mapM fun root => do
+    (noSkills : Bool) (workdir : System.FilePath) : m (Array Skill) := do
+  let dirs ← (scanRoots noSkills workdir).mapM fun root => do
     if ← isDir root then
       let names ← readDirNames root
       names.mapM (probeEntryM pathExists readFile realPathOrSelf root)
@@ -179,17 +176,16 @@ def renderM {m : Type → Type} [Monad m]
   let loaded ← agents.toList.mapM fun f => do pure (f.toString, ← readFile f)
   pure (textOf loaded found.toList)
 
-/-- Orchestrate orientation loading according to `plan` (`LUNG_ORIENT`, `LUNG_ORIENT_FILES`, `workdir`, `withSkills`). -/
+/-- Orchestrate orientation loading according to `plan` (`noOrient`, `LUNG_ORIENT_FILES`, `workdir`, `withSkills`). -/
 def orientationM {m : Type → Type} [Monad m]
     (getEnv : String → m (Option String))
     (pathExists : System.FilePath → m Bool)
     (readAgents : System.FilePath → m (Array System.FilePath))
     (readSkills : System.FilePath → m (Array Skill))
     (renderText : Array System.FilePath → Array Skill → m String)
-    (workdir : Option String) (withSkills : Bool) : m String := do
-  let orientEnv ← getEnv "LUNG_ORIENT"
+    (noOrient : Bool) (workdir : Option String) (withSkills : Bool) : m String := do
   let filesEnv ← getEnv "LUNG_ORIENT_FILES"
-  match plan orientEnv filesEnv workdir withSkills with
+  match plan noOrient filesEnv workdir withSkills with
   | none => pure ""
   | some o =>
     let along ← match o.workdir with
@@ -259,7 +255,7 @@ theorem probeEntryM_present {m : Type → Type} [Monad m] [LawfulMonad m]
       pure (fileName, some t, real)) := by
   simp [probeEntryM]
 
-/-- When `LUNG_SKILLS=0`, `foundSkillsM` scans no directories and returns `#[]`. -/
+/-- When `noSkills = true`, `foundSkillsM` scans no directories and returns `#[]`. -/
 theorem foundSkillsM_off {m : Type → Type} [Monad m] [LawfulMonad m]
     (isDir : System.FilePath → m Bool)
     (readDirNames : System.FilePath → m (List String))
@@ -267,28 +263,25 @@ theorem foundSkillsM_off {m : Type → Type} [Monad m] [LawfulMonad m]
     (readFile : System.FilePath → m String)
     (realPathOrSelf : System.FilePath → m System.FilePath)
     (workdir : System.FilePath) :
-    foundSkillsM (fun _ => pure (some "0")) isDir readDirNames pathExists readFile realPathOrSelf workdir = pure #[] := by
-  simp [foundSkillsM, scanRoots, off, found]
+    foundSkillsM isDir readDirNames pathExists readFile realPathOrSelf true workdir = pure #[] := by
+  simp [foundSkillsM, scanRoots, found]
 
 /-- When no scan root is a directory, `foundSkillsM` returns `#[]`. -/
 theorem foundSkillsM_non_dir {m : Type → Type} [Monad m] [LawfulMonad m]
-    (getEnv : String → m (Option String))
     (readDirNames : System.FilePath → m (List String))
     (pathExists : System.FilePath → m Bool)
     (readFile : System.FilePath → m String)
     (realPathOrSelf : System.FilePath → m System.FilePath)
-    (workdir : System.FilePath) :
-    foundSkillsM getEnv (fun _ => pure false) readDirNames pathExists readFile realPathOrSelf workdir =
-      (do let _ ← getEnv "LUNG_SKILLS"; pure #[]) := by
+    (noSkills : Bool) (workdir : System.FilePath) :
+    foundSkillsM (fun _ => pure false) readDirNames pathExists readFile realPathOrSelf noSkills workdir = pure #[] := by
   simp only [foundSkillsM]
-  refine bind_congr fun skillsEnv => ?_
   have hm : List.mapM (fun root => do
       let b ← (pure false : m Bool)
       if b then do
         let names ← readDirNames root
         names.mapM (probeEntryM pathExists readFile realPathOrSelf root)
-      else pure ([] : List Probe)) (scanRoots skillsEnv workdir) =
-      pure ((scanRoots skillsEnv workdir).map fun _ => ([] : List Probe)) := by
+      else pure ([] : List Probe)) (scanRoots noSkills workdir) =
+      pure ((scanRoots noSkills workdir).map fun _ => ([] : List Probe)) := by
     have hfun : (fun root => do
         let b ← (pure false : m Bool)
         if b then do
@@ -296,7 +289,7 @@ theorem foundSkillsM_non_dir {m : Type → Type} [Monad m] [LawfulMonad m]
           names.mapM (probeEntryM pathExists readFile realPathOrSelf root)
         else pure ([] : List Probe)) = (fun _ => pure ([] : List Probe)) := by
       funext root; simp
-    rw [hfun, List.mapM, mapM_loop_const_nil (m := m) (β := Probe) (scanRoots skillsEnv workdir) []]
+    rw [hfun, List.mapM, mapM_loop_const_nil (m := m) (β := Probe) (scanRoots noSkills workdir) []]
     simp
   rw [hm]
   simp [found, flatMap_replicate_nil]
@@ -307,18 +300,20 @@ theorem renderM_empty {m : Type → Type} [Monad m] [LawfulMonad m]
     renderM readFile #[] #[] = pure "" := by
   simp [renderM, textOf, skillsOf, vet, stack, renderWith, render, refusedBlock]
 
-/-- When `LUNG_ORIENT=0`, `orientationM` returns `""` without reading `AGENTS.md` files, extra files, or skills. -/
+/-- When `noOrient = true`, `orientationM` returns `""` without reading `AGENTS.md` files, extra files, or skills. -/
 theorem orientationM_off {m : Type → Type} [Monad m] [LawfulMonad m]
+    (getEnv : String → m (Option String))
     (pathExists : System.FilePath → m Bool)
     (readAgents : System.FilePath → m (Array System.FilePath))
     (readSkills : System.FilePath → m (Array Skill))
     (renderText : Array System.FilePath → Array Skill → m String)
     (workdir : Option String) (withSkills : Bool) :
-    orientationM (fun k => pure (if k == "LUNG_ORIENT" then some "0" else none))
-      pathExists readAgents readSkills renderText workdir withSkills = pure "" := by
-  simp [orientationM, plan, off]
+    orientationM getEnv pathExists readAgents readSkills renderText true workdir withSkills = (do
+      let _ ← getEnv "LUNG_ORIENT_FILES"
+      pure "") := by
+  simp [orientationM, plan]
 
-/-- When `withSkills = false` and `LUNG_ORIENT` is enabled, `orientationM` does not call `readSkills`. -/
+/-- When `withSkills = false` and `noOrient = false`, `orientationM` does not call `readSkills`. -/
 theorem orientationM_no_skills {m : Type → Type} [Monad m] [LawfulMonad m]
     (pathExists : System.FilePath → m Bool)
     (readAgents : System.FilePath → m (Array System.FilePath))
@@ -327,13 +322,13 @@ theorem orientationM_no_skills {m : Type → Type} [Monad m] [LawfulMonad m]
     (filesEnv : Option String) (w : String)
     (hextras : (filesEnv.getD "").splitOn ":" = [w]) :
     orientationM (fun k => pure (if k == "LUNG_ORIENT_FILES" then filesEnv else none))
-      pathExists readAgents readSkills renderText (some w) false = (do
+      pathExists readAgents readSkills renderText false (some w) false = (do
         let along ← readAgents w
         let ex ← pathExists w
         let agents := (withExtras (along.toList.map (·.toString)) [(w, ex)]).map System.FilePath.mk
         renderText agents.toArray #[]) := by
-  have hplan : plan none filesEnv (some w) false = some { workdir := some w, skillsFor := none, extraFiles := [w] } := by
-    simp [plan, off, hextras]
+  have hplan : plan false filesEnv (some w) false = some { workdir := some w, skillsFor := none, extraFiles := [w] } := by
+    simp [plan, hextras]
   simp [orientationM, hplan, List.mapM, List.mapM.loop]
 
 /-- Non-vacuity witnesses on `Id`. -/
@@ -344,11 +339,11 @@ example : (probeEntryM (m := Id) (fun _ => false) (fun _ => "") (fun p => p) "/s
     ("alpha", none, System.FilePath.mk "/skills" / "alpha") := by
   exact congrArg Id.run (probeEntryM_missing (m := Id) (fun _ => "") (fun p => p) "/skills" "alpha")
 
-example : (foundSkillsM (m := Id) (fun _ => some "0") (fun _ => true) (fun _ => ["a"]) (fun _ => true) (fun _ => "") (fun p => p) "/tmp/work").run = #[] := by
+example : (foundSkillsM (m := Id) (fun _ => true) (fun _ => ["a"]) (fun _ => true) (fun _ => "") (fun p => p) true "/tmp/work").run = #[] := by
   exact congrArg Id.run (foundSkillsM_off (m := Id) (fun _ => true) (fun _ => ["a"]) (fun _ => true) (fun _ => "") (fun p => p) "/tmp/work")
 
 example : (renderM (m := Id) (fun _ => "") #[] #[]).run = "" := rfl
 
-example : (orientationM (m := Id) (fun k => if k == "LUNG_ORIENT" then some "0" else none)
-    (fun _ => false) (fun _ => #[]) (fun _ => #[]) (fun _ _ => "nonempty") (some "/tmp/work") true).run = "" := rfl
+example : (orientationM (m := Id) (fun _ => none)
+    (fun _ => false) (fun _ => #[]) (fun _ => #[]) (fun _ _ => "nonempty") true (some "/tmp/work") true).run = "" := rfl
 end LungSpec.InstructionsPlan
