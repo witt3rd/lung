@@ -58,7 +58,7 @@ example : reportedOf (some "done") = true := reportedOf_some "done"
 
 /-! ## Gate orchestration -/
 
-/-- Run a verify command in the jail if present, otherwise return `InterpPlan.noJail`. -/
+/-- Run a verify command in the jail if present, otherwise return `InterpPlan.noJail`. (Legacy fixed-cap form; kept until `Lung.Interp` switches to `strikeWatchedM`.) -/
 def strikeM {m : Type → Type} [Monad m] {S : Type}
     (sandbox : Option S)
     (runStrike : S → String → m (Bool × String))
@@ -66,6 +66,15 @@ def strikeM {m : Type → Type} [Monad m] {S : Type}
   match sandbox with
   | none => pure InterpPlan.noJail
   | some sb => runStrike sb (InterpPlan.gateCommand cmd)
+
+/-- Run a `ProcProgress`-watched verify command in the jail (without `timeout=900`) if present, otherwise return `InterpPlan.noJail`. -/
+def strikeWatchedM {m : Type → Type} [Monad m] {S : Type}
+    (sandbox : Option S)
+    (runStrike : S → String → m (Bool × String))
+    (cmd : String) : m (Bool × String) :=
+  match sandbox with
+  | none => pure InterpPlan.noJail
+  | some sb => runStrike sb (InterpPlan.gateWatchedCommand cmd)
 
 /-- Monadic orchestration of `runGate`: without a gate config, returns `gateDone none none`;
 otherwise reads the reply text, runs `check`, prints `plan.say`, stores any refusal feedback, and returns `gateDone verdict stored`. -/
@@ -96,6 +105,16 @@ theorem strikeM_none {m : Type → Type} [Monad m] {S : Type}
 theorem strikeM_some {m : Type → Type} [Monad m] {S : Type}
     (sb : S) (runStrike : S → String → m (Bool × String)) (cmd : String) :
     strikeM (some sb) runStrike cmd = runStrike sb (InterpPlan.gateCommand cmd) := rfl
+
+/-- Without a sandbox, `strikeWatchedM` returns `InterpPlan.noJail` (`(false, ...)`). -/
+theorem strikeWatchedM_none {m : Type → Type} [Monad m] {S : Type}
+    (runStrike : S → String → m (Bool × String)) (cmd : String) :
+    strikeWatchedM (none : Option S) runStrike cmd = pure InterpPlan.noJail := rfl
+
+/-- With a sandbox, `strikeWatchedM` runs `InterpPlan.gateWatchedCommand cmd` (no `timeout=900`) in it. -/
+theorem strikeWatchedM_some {m : Type → Type} [Monad m] {S : Type}
+    (sb : S) (runStrike : S → String → m (Bool × String)) (cmd : String) :
+    strikeWatchedM (some sb) runStrike cmd = runStrike sb (InterpPlan.gateWatchedCommand cmd) := rfl
 
 /-- Without a gate config, `runGateM` returns `InterpPlan.gateDone none none` (pass). -/
 theorem runGateM_none {m : Type → Type} [Monad m] {G : Type}
@@ -607,6 +626,13 @@ theorem driveStepM_step (ports : DrivePorts Id) (p : Profile) (h h' : Host) (act
 
 example :
     strikeM (m := Id) (none : Option Unit) (fun _ _ => (true, "ok")) "echo" = InterpPlan.noJail := rfl
+
+example :
+    strikeWatchedM (m := Id) (none : Option Unit) (fun _ _ => (true, "ok")) "echo" = InterpPlan.noJail := rfl
+
+example :
+    strikeWatchedM (m := Id) (some ()) (fun _ c => (true, c)) "scripts/tier1.sh" =
+      (true, InterpPlan.gateWatchedCommand "scripts/tier1.sh") := rfl
 
 example :
     runGateM (m := Id) (some ()) (pure #[]) (fun _ _ => pure none) (fun _ => pure ()) (fun _ => pure (.ref 0 0)) (.ref 0 0) =

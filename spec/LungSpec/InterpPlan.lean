@@ -1,6 +1,7 @@
 import LeanJson.Compat
 import LungSpec.HostDrive
 import LungSpec.InboxIntake
+import LungSpec.ProcProgress
 /-! # What the interpreter's handlers decide, as functions (decision 0007: the driver performs, the spec decides; glue D1b)
 
 `Interp.poll`, `runGate` and `runCall` performed the machine's actions, and also decided inside: which listed inbox items are only acknowledged and which are admitted
@@ -157,8 +158,51 @@ def replyText (store : Array String) : Payload → String
   | .ref h _ => store[h]!
   | .failure _ => ""
 
-/-- The command the verify check runs in the jail (the handler passes the string to the jail's `strike`). -/
+/-- The command the verify check runs in the jail (the handler passes the string to the jail's `strike`). (Legacy fixed-cap form; kept until `Lung.Interp` switches to `gateWatchedCommand`.) -/
 def gateCommand (cmd : String) : String := "sh(" ++ toString (repr cmd) ++ ", timeout=900)"
+
+/-- **The `ProcProgress`-watched verify command**: runs `sh(<cmd>)` in the jail without a hardcoded `timeout=900` cap. -/
+def gateWatchedCommand (cmd : String) : String := "sh(" ++ toString (repr cmd) ++ ")"
+
+/-- The `ProcProgress` command kind for verifier gate checks. -/
+def gateKind : ProcProgress.Kind := .gate
+
+/-- Whether the `ProcProgress` judge is due to be asked for a running verify check. -/
+def gateDue (h : List ProcProgress.Sample) (wallMs : Option Nat) (w : ProcProgress.Watch) (elapsed : Nat) : Bool :=
+  ProcProgress.due h gateKind wallMs w.asked elapsed
+
+/-- Step the verify check's `ProcProgress` watch on one judge reply: waits on `progressing`, `unavailable`, or the first `stuck`; ends only on two consecutive `stuck` answers. -/
+def gateStep (w : ProcProgress.Watch) (t : Judge.Thresholds) (js : List (String × Judge.Judgment)) :
+    ProcProgress.Watch × ProcProgress.Action :=
+  ProcProgress.step w (ProcProgress.answerOf t js)
+
+theorem gateWatchedCommand_no_timeout (cmd : String) :
+    gateWatchedCommand cmd = "sh(" ++ toString (repr cmd) ++ ")" := rfl
+
+theorem gateStep_unavailable_waits (w : ProcProgress.Watch) (t : Judge.Thresholds) (js : List (String × Judge.Judgment))
+    (h : ProcProgress.answerOf t js = .unavailable) : (gateStep w t js).2 = .waitMore := by
+  simp [gateStep, h, ProcProgress.step_unavailable_waits]
+
+theorem gateStep_one_stuck_waits (asked : Nat) (t : Judge.Thresholds) (js : List (String × Judge.Judgment))
+    (h : ProcProgress.answerOf t js = .stuck) :
+    (gateStep { consecutiveStuck := 0, asked } t js).2 = .waitMore := by
+  simp [gateStep, h, ProcProgress.step_one_stuck_waits]
+
+theorem gateStep_two_stuck_ends (w : ProcProgress.Watch) (t : Judge.Thresholds) (js : List (String × Judge.Judgment))
+    (hw : w.consecutiveStuck ≥ 1) (h : ProcProgress.answerOf t js = .stuck) :
+    (gateStep w t js).2 = .endTimedOut := by
+  simp [gateStep, h, ProcProgress.step_two_stuck_ends w hw]
+
+/-- Non-vacuity witnesses for `gateWatchedCommand` and `gateStep`. -/
+example : gateWatchedCommand "scripts/tier1.sh" = "sh(" ++ toString (repr "scripts/tier1.sh") ++ ")" := rfl
+example :
+    let jsStuck := [(ProcProgress.key, Judge.Judgment.answer 50)]
+    let (w1, a1) := gateStep {} Judge.Thresholds.default jsStuck
+    let (_w2, a2) := gateStep w1 Judge.Thresholds.default jsStuck
+    a1 = .waitMore ∧ w1.consecutiveStuck = 1 ∧ a2 = .endTimedOut := by
+  decide +kernel
+example : (gateStep {} Judge.Thresholds.default [(ProcProgress.key, .failed)]).2 = .waitMore := by
+  decide +kernel
 
 /-- What a verify check answers when there is no jail to run it in. -/
 def noJail : (Bool × String) := (false, "[no jail to run the verify command in]")
