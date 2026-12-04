@@ -35,28 +35,26 @@ def readServiceDecl (path : System.FilePath) : IO (Except String ServiceDecl) :=
   pure (decodeServiceJson raw)
 
 /-- Load local migration files from `dir` as sorted `MigrationEntry` values with SHA-256 checksums. -/
-def readMigrationEntries (dir : System.FilePath) : IO (Except String (List MigrationEntry)) := do
-  let entries ← try dir.readDir catch e => return .error s!"cannot read migration dir {dir}: {e}"
-  let sortedNames := LungSpec.ServiceDecl.filterAndSortMigrationNames (entries.toList.map (·.fileName))
-  let mut out : List MigrationEntry := []
-  for name in sortedNames do
-    let path := dir / name
-    let body ← try IO.FS.readFile path catch err => return .error s!"cannot read migration {path}: {err}"
-    let checksum := Lung.sha256Hex body
-    match LungSpec.ServiceDecl.buildMigrationEntry name body checksum with
-    | .error e => return .error e
-    | .ok entry => out := out ++ [entry]
-  pure (.ok out)
+def readMigrationEntries (dir : System.FilePath) : IO (Except String (List MigrationEntry)) :=
+  LungSpec.ServiceDecl.readMigrationEntriesM
+    { listDir := do
+        let entries ← try dir.readDir catch e => return .error s!"cannot read migration dir {dir}: {e}"
+        pure (.ok (entries.toList.map (·.fileName)))
+      readFile := fun name => do
+        let path := dir / name
+        try
+          let body ← IO.FS.readFile path
+          pure (.ok body)
+        catch err =>
+          pure (.error s!"cannot read migration {path}: {err}")
+      hashBody := Lung.sha256Hex }
 
 /-- Query applied migrations from `pgroll.migrations` (when present) as `MigrationEntry` values. -/
-def readAppliedMigrations (c : Conn) : IO (Except String (List MigrationEntry)) := do
-  let probeSql :=
-    "select case when to_regclass('pgroll.migrations') is null then '[]' else coalesce((" ++
-    "select json_agg(json_build_object('name', name) order by name) " ++
-    "from pgroll.migrations where done = true), '[]'::json)::text end;"
-  match ← run c probeSql [] with
-  | .error e => pure (.error e.message)
-  | .ok raw => pure (LungSpec.ServiceDecl.decodeAppliedMigrations raw)
+def readAppliedMigrations (c : Conn) : IO (Except String (List MigrationEntry)) :=
+  LungSpec.ServiceDecl.readAppliedMigrationsM fun sql => do
+    match ← run c sql [] with
+    | .error e => pure (.error e.message)
+    | .ok raw => pure (.ok raw)
 
 /-- Read-only preflight probe: verifies Postgres reachability (`SELECT 1`), decodes `ServiceDecl`,
 loads local migrations + applied migrations, and computes the deterministic `OnboardPlan`. -/
@@ -71,31 +69,20 @@ def preflight (c : Conn) (decl : ServiceDecl) (migrationsDir : Option System.Fil
       readApplied := readAppliedMigrations c }
     decl (migrationsDir.map System.FilePath.toString)
 
-/-- Result of executing onboarding. -/
-structure OnboardResult where
-  plan           : OnboardPlan
-  hasFloorCards  : Bool
-  appliedSql     : Bool
-  deriving DecidableEq, Repr
-
 /-- Execute read-only preflight + transactional idempotent SQL upsert (`onboardPlan.sql`).
 Refuses (with zero DB writes) if preflight fails or any planned migration requires an owner card
 (`floorUnrecoverable`) unless `allowNonAdditive := true`. -/
 def applyOnboard (c : Conn) (decl : ServiceDecl)
     (migrationsDir : Option System.FilePath := none)
     (dryRun : Bool := false)
-    (allowNonAdditive : Bool := false) : IO (Except String OnboardResult) := do
-  let plan ← match ← preflight c decl migrationsDir with
-    | .error e => return .error e
-    | .ok p => pure p
-  let hasFloor := plan.migrations.any (·.requiresOwnerCard)
-  if hasFloor && !allowNonAdditive then
-    return .error "non-additive migration requires owner card (floor_unrecoverable)"
-  if dryRun then
-    return .ok { plan, hasFloorCards := hasFloor, appliedSql := false }
-  match ← run c plan.sql [] with
-  | .error e => pure (.error e.message)
-  | .ok _ => pure (.ok { plan, hasFloorCards := hasFloor, appliedSql := true })
+    (allowNonAdditive : Bool := false) : IO (Except String OnboardResult) :=
+  LungSpec.ServiceDecl.applyOnboardM
+    { preflight := fun d dir => preflight c d (dir.map System.FilePath.mk)
+      execSql := fun sql => do
+        match ← run c sql [] with
+        | .error e => pure (.error e.message)
+        | .ok _ => pure (.ok ()) }
+    decl (migrationsDir.map System.FilePath.toString) dryRun allowNonAdditive
 
 /-- Read `service.json`, run preflight, and execute idempotent onboarding SQL. -/
 def applyOnboardFile (c : Conn) (servicePath : System.FilePath)
@@ -108,16 +95,13 @@ def applyOnboardFile (c : Conn) (servicePath : System.FilePath)
 
 /-- Execute reversible project deactivation SQL (`deactivateSql`) without hard-deleting audit history. -/
 def deactivateProject (c : Conn) (projectSlug : String) (dryRun : Bool := false) :
-    IO (Except String String) := do
-  let trimmed := projectSlug.trimAscii.toString
-  if trimmed.isEmpty then
-    return .error "project slug must not be empty"
-  let sql := LungSpec.ServiceDecl.deactivateSql trimmed
-  if dryRun then
-    return .ok sql
-  match ← run c sql [] with
-  | .error e => pure (.error e.message)
-  | .ok _ => pure (.ok sql)
+    IO (Except String String) :=
+  LungSpec.ServiceDecl.deactivateProjectM
+    (fun sql => do
+      match ← run c sql [] with
+      | .error e => pure (.error e.message)
+      | .ok _ => pure (.ok ()))
+    projectSlug dryRun
 
 private def hasSub (s sub : String) : Bool := (s.splitOn sub).length > 1
 

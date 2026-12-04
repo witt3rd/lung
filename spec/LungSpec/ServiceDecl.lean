@@ -655,6 +655,94 @@ def planOnboard (d : ServiceDecl) (files applied : List MigrationEntry) : Except
   let keys := deriveKeys d
   .ok { keys, migrations, sql := onboardSql d keys }
 
+/-- Abstract monadic ports for reading local migration files from a directory. -/
+structure MigrationReadPorts (m : Type → Type) where
+  listDir  : m (Except String (List String))
+  readFile : String → m (Except String String)
+  hashBody : String → String
+
+/-- Read and build sorted `MigrationEntry` values over abstract file-reading ports. -/
+def readMigrationEntriesLoop {m : Type → Type} [Monad m]
+    (readFile : String → m (Except String String))
+    (hashBody : String → String) : List String → m (Except String (List MigrationEntry))
+  | [] => pure (.ok [])
+  | name :: rest => do
+    match ← readFile name with
+    | .error e => pure (.error e)
+    | .ok body =>
+      match buildMigrationEntry name body (hashBody body) with
+      | .error e => pure (.error e)
+      | .ok entry =>
+        match ← readMigrationEntriesLoop readFile hashBody rest with
+        | .error e => pure (.error e)
+        | .ok entries => pure (.ok (entry :: entries))
+
+/-- Orchestrate reading, filtering, sorting, hashing, and building local migration entries. -/
+def readMigrationEntriesM {m : Type → Type} [Monad m]
+    (p : MigrationReadPorts m) : m (Except String (List MigrationEntry)) := do
+  match ← p.listDir with
+  | .error e => pure (.error e)
+  | .ok names =>
+    readMigrationEntriesLoop p.readFile p.hashBody (filterAndSortMigrationNames names)
+
+/-- SQL query used to read applied migrations from `pgroll.migrations` (or `[]` when absent). -/
+def appliedMigrationsProbeSql : String :=
+  "select case when to_regclass('pgroll.migrations') is null then '[]' else coalesce((" ++
+  "select json_agg(json_build_object('name', name) order by name) " ++
+  "from pgroll.migrations where done = true), '[]'::json)::text end;"
+
+/-- Orchestrate querying and decoding applied migrations over an abstract SQL query port. -/
+def readAppliedMigrationsM {m : Type → Type} [Monad m]
+    (queryApplied : String → m (Except String String)) : m (Except String (List MigrationEntry)) := do
+  match ← queryApplied appliedMigrationsProbeSql with
+  | .error e => pure (.error e)
+  | .ok raw => pure (decodeAppliedMigrations raw)
+
+/-- Result of executing onboarding. -/
+structure OnboardResult where
+  plan          : OnboardPlan
+  hasFloorCards : Bool
+  appliedSql    : Bool
+  deriving DecidableEq, Repr
+
+/-- Abstract monadic ports for `applyOnboardM`. -/
+structure ApplyOnboardPorts (m : Type → Type) where
+  preflight : ServiceDecl → Option String → m (Except String OnboardPlan)
+  execSql   : String → m (Except String Unit)
+
+/-- Orchestrate read-only preflight, floor-card gating, dry-run short-circuit, and SQL execution. -/
+def applyOnboardM {m : Type → Type} [Monad m] (p : ApplyOnboardPorts m)
+    (decl : ServiceDecl) (migrationsDir : Option String)
+    (dryRun allowNonAdditive : Bool) : m (Except String OnboardResult) := do
+  match ← p.preflight decl migrationsDir with
+  | .error e => pure (.error e)
+  | .ok plan =>
+    let hasFloor := plan.migrations.any (·.requiresOwnerCard)
+    if hasFloor && !allowNonAdditive then
+      pure (.error "non-additive migration requires owner card (floor_unrecoverable)")
+    else if dryRun then
+      pure (.ok { plan, hasFloorCards := hasFloor, appliedSql := false })
+    else
+      match ← p.execSql plan.sql with
+      | .error e => pure (.error e)
+      | .ok () => pure (.ok { plan, hasFloorCards := hasFloor, appliedSql := true })
+
+/-- Orchestrate slug validation, `deactivateSql` generation, dry-run short-circuit, and SQL execution. -/
+def deactivateProjectM {m : Type → Type} [Monad m]
+    (execSql : String → m (Except String Unit))
+    (projectSlug : String) (dryRun : Bool) : m (Except String String) := do
+  let trimmed := projectSlug.trimAscii.toString
+  if trimmed.isEmpty then
+    pure (.error "project slug must not be empty")
+  else
+    let sql := deactivateSql trimmed
+    if dryRun then
+      pure (.ok sql)
+    else
+      match ← execSql sql with
+      | .error e => pure (.error e)
+      | .ok () => pure (.ok sql)
+
 /-- Abstract monadic ports for read-only onboarding preflight orchestration. -/
 structure PreflightPorts (m : Type → Type) where
   probeDb     : m (Except String Unit)
@@ -1832,5 +1920,332 @@ theorem witness_preflightM_and_runCommandM (decl : ServiceDecl)
   · have hp : parseArgs ["broadcast-register", "bc.json"] = .ok (.broadcastRegister "bc.json" false) := by decide +kernel
     rw [runCommandM_ok cmdPorts ["broadcast-register", "bc.json"] (.broadcastRegister "bc.json" false) hp]
     rfl
+
+
+/-! ## Migration Read, Applied Read, Apply, and Deactivate Orchestration Theorems -/
+
+/-- `readMigrationEntriesLoop` returns `[]` on an empty filename list. -/
+theorem readMigrationEntriesLoop_nil (readFile : String → Id (Except String String))
+    (hashBody : String → String) :
+    readMigrationEntriesLoop readFile hashBody [] = .ok [] := rfl
+
+/-- `readMigrationEntriesLoop` fails closed when `readFile` returns an error. -/
+theorem readMigrationEntriesLoop_read_error (readFile : String → Id (Except String String))
+    (hashBody : String → String) (name : String) (rest : List String) (e : String)
+    (hread : readFile name = .error e) :
+    readMigrationEntriesLoop readFile hashBody (name :: rest) = .error e := by
+  unfold readMigrationEntriesLoop
+  change (match readFile name with
+    | .error e => (.error e : Except String (List MigrationEntry))
+    | .ok body =>
+      match buildMigrationEntry name body (hashBody body) with
+      | .error e => .error e
+      | .ok entry =>
+        match readMigrationEntriesLoop readFile hashBody rest with
+        | .error e => .error e
+        | .ok entries => .ok (entry :: entries)) = .error e
+  rw [hread]
+
+/-- `readMigrationEntriesLoop` fails closed when `buildMigrationEntry` returns an error. -/
+theorem readMigrationEntriesLoop_build_error (readFile : String → Id (Except String String))
+    (hashBody : String → String) (name : String) (rest : List String) (body e : String)
+    (hread : readFile name = .ok body)
+    (hbuild : buildMigrationEntry name body (hashBody body) = .error e) :
+    readMigrationEntriesLoop readFile hashBody (name :: rest) = .error e := by
+  unfold readMigrationEntriesLoop
+  change (match readFile name with
+    | .error e => (.error e : Except String (List MigrationEntry))
+    | .ok body =>
+      match buildMigrationEntry name body (hashBody body) with
+      | .error e => .error e
+      | .ok entry =>
+        match readMigrationEntriesLoop readFile hashBody rest with
+        | .error e => .error e
+        | .ok entries => .ok (entry :: entries)) = .error e
+  rw [hread]
+  simp [hbuild]
+
+/-- `readMigrationEntriesLoop` prepends the built `MigrationEntry` when all steps succeed. -/
+theorem readMigrationEntriesLoop_cons_ok (readFile : String → Id (Except String String))
+    (hashBody : String → String) (name : String) (rest : List String) (body : String)
+    (entry : MigrationEntry) (entries : List MigrationEntry)
+    (hread : readFile name = .ok body)
+    (hbuild : buildMigrationEntry name body (hashBody body) = .ok entry)
+    (hrest : readMigrationEntriesLoop readFile hashBody rest = .ok entries) :
+    readMigrationEntriesLoop readFile hashBody (name :: rest) = .ok (entry :: entries) := by
+  unfold readMigrationEntriesLoop
+  change (match readFile name with
+    | .error e => (.error e : Except String (List MigrationEntry))
+    | .ok body =>
+      match buildMigrationEntry name body (hashBody body) with
+      | .error e => .error e
+      | .ok entry =>
+        match readMigrationEntriesLoop readFile hashBody rest with
+        | .error e => .error e
+        | .ok entries => .ok (entry :: entries)) = .ok (entry :: entries)
+  rw [hread]
+  simp [hbuild, hrest]
+
+/-- `readMigrationEntriesM` fails closed when `p.listDir` returns an error. -/
+theorem readMigrationEntriesM_list_error (p : MigrationReadPorts Id) (e : String)
+    (hlist : p.listDir = .error e) :
+    readMigrationEntriesM p = .error e := by
+  unfold readMigrationEntriesM
+  change (match p.listDir with
+    | .error e => (.error e : Except String (List MigrationEntry))
+    | .ok names =>
+      readMigrationEntriesLoop p.readFile p.hashBody (filterAndSortMigrationNames names)) = .error e
+  rw [hlist]
+
+/-- `readMigrationEntriesM` filters, sorts, and reads entries when `p.listDir` succeeds. -/
+theorem readMigrationEntriesM_ok (p : MigrationReadPorts Id) (names : List String)
+    (hlist : p.listDir = .ok names) :
+    readMigrationEntriesM p =
+      readMigrationEntriesLoop p.readFile p.hashBody (filterAndSortMigrationNames names) := by
+  unfold readMigrationEntriesM
+  change (match p.listDir with
+    | .error e => (.error e : Except String (List MigrationEntry))
+    | .ok names =>
+      readMigrationEntriesLoop p.readFile p.hashBody (filterAndSortMigrationNames names)) = _
+  rw [hlist]
+
+/-- `readAppliedMigrationsM` fails closed when querying `appliedMigrationsProbeSql` fails. -/
+theorem readAppliedMigrationsM_query_error (queryApplied : String → Id (Except String String))
+    (e : String) (hq : queryApplied appliedMigrationsProbeSql = .error e) :
+    readAppliedMigrationsM queryApplied = .error e := by
+  unfold readAppliedMigrationsM
+  change (match queryApplied appliedMigrationsProbeSql with
+    | .error e => (.error e : Except String (List MigrationEntry))
+    | .ok raw => decodeAppliedMigrations raw) = .error e
+  rw [hq]
+
+/-- `readAppliedMigrationsM` delegates the query output to `decodeAppliedMigrations`. -/
+theorem readAppliedMigrationsM_ok (queryApplied : String → Id (Except String String))
+    (raw : String) (hq : queryApplied appliedMigrationsProbeSql = .ok raw) :
+    readAppliedMigrationsM queryApplied = decodeAppliedMigrations raw := by
+  unfold readAppliedMigrationsM
+  change (match queryApplied appliedMigrationsProbeSql with
+    | .error e => (.error e : Except String (List MigrationEntry))
+    | .ok raw => decodeAppliedMigrations raw) = _
+  rw [hq]
+
+/-- `applyOnboardM` fails closed when `p.preflight` returns an error. -/
+theorem applyOnboardM_preflight_error (p : ApplyOnboardPorts Id) (decl : ServiceDecl)
+    (migrationsDir : Option String) (dryRun allowNonAdditive : Bool) (e : String)
+    (hpre : p.preflight decl migrationsDir = .error e) :
+    applyOnboardM p decl migrationsDir dryRun allowNonAdditive = .error e := by
+  unfold applyOnboardM
+  change (match p.preflight decl migrationsDir with
+    | .error e => (.error e : Except String OnboardResult)
+    | .ok plan =>
+      let hasFloor := plan.migrations.any (·.requiresOwnerCard)
+      if hasFloor && !allowNonAdditive then
+        .error "non-additive migration requires owner card (floor_unrecoverable)"
+      else if dryRun then
+        .ok { plan, hasFloorCards := hasFloor, appliedSql := false }
+      else
+        match p.execSql plan.sql with
+        | .error e => .error e
+        | .ok () => .ok { plan, hasFloorCards := hasFloor, appliedSql := true }) = .error e
+  rw [hpre]
+
+/-- `applyOnboardM` refuses non-additive migrations with zero SQL execution when `allowNonAdditive = false`. -/
+theorem applyOnboardM_floor_refused (p : ApplyOnboardPorts Id) (decl : ServiceDecl)
+    (migrationsDir : Option String) (dryRun : Bool) (plan : OnboardPlan)
+    (hpre : p.preflight decl migrationsDir = .ok plan)
+    (hfloor : plan.migrations.any (·.requiresOwnerCard) = true) :
+    applyOnboardM p decl migrationsDir dryRun false =
+      .error "non-additive migration requires owner card (floor_unrecoverable)" := by
+  unfold applyOnboardM
+  change (match p.preflight decl migrationsDir with
+    | .error e => (.error e : Except String OnboardResult)
+    | .ok plan =>
+      let hasFloor := plan.migrations.any (·.requiresOwnerCard)
+      if hasFloor && !false then
+        .error "non-additive migration requires owner card (floor_unrecoverable)"
+      else if dryRun then
+        .ok { plan, hasFloorCards := hasFloor, appliedSql := false }
+      else
+        match p.execSql plan.sql with
+        | .error e => .error e
+        | .ok () => .ok { plan, hasFloorCards := hasFloor, appliedSql := true }) = _
+  rw [hpre]
+  simp [hfloor]
+
+/-- `applyOnboardM` returns `appliedSql = false` without calling `p.execSql` when `dryRun = true`. -/
+theorem applyOnboardM_dryRun (p : ApplyOnboardPorts Id) (decl : ServiceDecl)
+    (migrationsDir : Option String) (allowNonAdditive : Bool) (plan : OnboardPlan)
+    (hpre : p.preflight decl migrationsDir = .ok plan)
+    (hok : (plan.migrations.any (·.requiresOwnerCard) && !allowNonAdditive) = false) :
+    applyOnboardM p decl migrationsDir true allowNonAdditive =
+      .ok { plan, hasFloorCards := plan.migrations.any (·.requiresOwnerCard), appliedSql := false } := by
+  unfold applyOnboardM
+  change (match p.preflight decl migrationsDir with
+    | .error e => (.error e : Except String OnboardResult)
+    | .ok plan =>
+      let hasFloor := plan.migrations.any (·.requiresOwnerCard)
+      if hasFloor && !allowNonAdditive then
+        .error "non-additive migration requires owner card (floor_unrecoverable)"
+      else if true then
+        .ok { plan, hasFloorCards := hasFloor, appliedSql := false }
+      else
+        match p.execSql plan.sql with
+        | .error e => .error e
+        | .ok () => .ok { plan, hasFloorCards := hasFloor, appliedSql := true }) = _
+  rw [hpre]
+  simp [hok]
+
+/-- `applyOnboardM` fails closed when `p.execSql plan.sql` returns an error. -/
+theorem applyOnboardM_exec_error (p : ApplyOnboardPorts Id) (decl : ServiceDecl)
+    (migrationsDir : Option String) (allowNonAdditive : Bool) (plan : OnboardPlan) (e : String)
+    (hpre : p.preflight decl migrationsDir = .ok plan)
+    (hok : (plan.migrations.any (·.requiresOwnerCard) && !allowNonAdditive) = false)
+    (hexec : p.execSql plan.sql = .error e) :
+    applyOnboardM p decl migrationsDir false allowNonAdditive = .error e := by
+  unfold applyOnboardM
+  change (match p.preflight decl migrationsDir with
+    | .error e => (.error e : Except String OnboardResult)
+    | .ok plan =>
+      let hasFloor := plan.migrations.any (·.requiresOwnerCard)
+      if hasFloor && !allowNonAdditive then
+        .error "non-additive migration requires owner card (floor_unrecoverable)"
+      else if false then
+        .ok { plan, hasFloorCards := hasFloor, appliedSql := false }
+      else
+        match p.execSql plan.sql with
+        | .error e => .error e
+        | .ok () => .ok { plan, hasFloorCards := hasFloor, appliedSql := true }) = .error e
+  rw [hpre]
+  simp [hok, hexec]
+
+/-- `applyOnboardM` returns `appliedSql = true` when preflight, floor check, and `p.execSql` succeed. -/
+theorem applyOnboardM_ok (p : ApplyOnboardPorts Id) (decl : ServiceDecl)
+    (migrationsDir : Option String) (allowNonAdditive : Bool) (plan : OnboardPlan)
+    (hpre : p.preflight decl migrationsDir = .ok plan)
+    (hok : (plan.migrations.any (·.requiresOwnerCard) && !allowNonAdditive) = false)
+    (hexec : p.execSql plan.sql = .ok ()) :
+    applyOnboardM p decl migrationsDir false allowNonAdditive =
+      .ok { plan, hasFloorCards := plan.migrations.any (·.requiresOwnerCard), appliedSql := true } := by
+  unfold applyOnboardM
+  change (match p.preflight decl migrationsDir with
+    | .error e => (.error e : Except String OnboardResult)
+    | .ok plan =>
+      let hasFloor := plan.migrations.any (·.requiresOwnerCard)
+      if hasFloor && !allowNonAdditive then
+        .error "non-additive migration requires owner card (floor_unrecoverable)"
+      else if false then
+        .ok { plan, hasFloorCards := hasFloor, appliedSql := false }
+      else
+        match p.execSql plan.sql with
+        | .error e => .error e
+        | .ok () => .ok { plan, hasFloorCards := hasFloor, appliedSql := true }) = _
+  rw [hpre]
+  simp [hok, hexec]
+
+/-- `deactivateProjectM` refuses empty or whitespace-only project slugs. -/
+theorem deactivateProjectM_empty (execSql : String → Id (Except String Unit))
+    (projectSlug : String) (dryRun : Bool)
+    (he : projectSlug.trimAscii.toString.isEmpty = true) :
+    deactivateProjectM execSql projectSlug dryRun = .error "project slug must not be empty" := by
+  unfold deactivateProjectM
+  simp only [pure]
+  rw [he]
+  rfl
+
+/-- `deactivateProjectM` returns `deactivateSql` without calling `execSql` when `dryRun = true`. -/
+theorem deactivateProjectM_dryRun (execSql : String → Id (Except String Unit))
+    (projectSlug : String)
+    (hne : projectSlug.trimAscii.toString.isEmpty = false) :
+    deactivateProjectM execSql projectSlug true = .ok (deactivateSql projectSlug.trimAscii.toString) := by
+  unfold deactivateProjectM
+  simp only [pure]
+  rw [hne]
+  rfl
+
+/-- `deactivateProjectM` fails closed when `execSql` returns an error. -/
+theorem deactivateProjectM_exec_error (execSql : String → Id (Except String Unit))
+    (projectSlug e : String)
+    (hne : projectSlug.trimAscii.toString.isEmpty = false)
+    (hexec : execSql (deactivateSql projectSlug.trimAscii.toString) = .error e) :
+    deactivateProjectM execSql projectSlug false = .error e := by
+  unfold deactivateProjectM
+  simp only [pure, bind]
+  rw [hne]
+  change (match execSql (deactivateSql projectSlug.trimAscii.toString) with
+    | .error e => (.error e : Except String String)
+    | .ok () => .ok (deactivateSql projectSlug.trimAscii.toString)) = .error e
+  rw [hexec]
+
+/-- `deactivateProjectM` returns `deactivateSql` when `execSql` succeeds. -/
+theorem deactivateProjectM_ok (execSql : String → Id (Except String Unit))
+    (projectSlug : String)
+    (hne : projectSlug.trimAscii.toString.isEmpty = false)
+    (hexec : execSql (deactivateSql projectSlug.trimAscii.toString) = .ok ()) :
+    deactivateProjectM execSql projectSlug false = .ok (deactivateSql projectSlug.trimAscii.toString) := by
+  unfold deactivateProjectM
+  simp only [pure, bind]
+  rw [hne]
+  change (match execSql (deactivateSql projectSlug.trimAscii.toString) with
+    | .error e => (.error e : Except String String)
+    | .ok () => .ok (deactivateSql projectSlug.trimAscii.toString)) = .ok (deactivateSql projectSlug.trimAscii.toString)
+  rw [hexec]
+
+/-- Non-vacuity witness: `readMigrationEntriesM`, `readAppliedMigrationsM`, `applyOnboardM`, and `deactivateProjectM`. -/
+theorem witness_onboard_orchestration (decl : ServiceDecl)
+    (rawApplied : String)
+    (hne : rawApplied.trimAscii.isEmpty = false)
+    (hp : Json.parse rawApplied = .ok (.arr #[Json.mkObj [("name", Json.str "0001_init")]]))
+    (blankSlug liveSlug : String)
+    (hblank : blankSlug.trimAscii.toString.isEmpty = true)
+    (hlive : liveSlug.trimAscii.toString.isEmpty = false) :
+    let migPorts : MigrationReadPorts Id :=
+      { listDir := .ok ["README.md", "0001_init.sql"]
+      , readFile := fun _ => .ok "select 1;"
+      , hashBody := fun _ => "sha-1" }
+    let queryOk : String → Id (Except String String) := fun _ => .ok rawApplied
+    let floorPlan : OnboardPlan :=
+      { keys := sampleKeys
+      , migrations := [m3Drop.toImpact]
+      , sql := "begin;\ncommit;" }
+    let applyPorts : ApplyOnboardPorts Id :=
+      { preflight := fun _ _ => .ok floorPlan
+      , execSql := fun _ => .ok () }
+    let execOk : String → Id (Except String Unit) := fun _ => .ok ()
+    let execErr : String → Id (Except String Unit) := fun _ => .error "boom"
+    readMigrationEntriesM migPorts = .ok [m1] ∧
+    readAppliedMigrationsM queryOk =
+      .ok [{ version := 1, name := "0001_init", additive := true, checksum := "" }] ∧
+    applyOnboardM applyPorts decl none false false =
+      .error "non-additive migration requires owner card (floor_unrecoverable)" ∧
+    applyOnboardM applyPorts decl none true true =
+      .ok { plan := floorPlan, hasFloorCards := true, appliedSql := false } ∧
+    applyOnboardM applyPorts decl none false true =
+      .ok { plan := floorPlan, hasFloorCards := true, appliedSql := true } ∧
+    deactivateProjectM execOk blankSlug false = .error "project slug must not be empty" ∧
+    deactivateProjectM execErr liveSlug true = .ok (deactivateSql liveSlug.trimAscii.toString) ∧
+    deactivateProjectM execOk liveSlug false = .ok (deactivateSql liveSlug.trimAscii.toString) := by
+  intro migPorts queryOk floorPlan applyPorts execOk execErr
+  refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
+  · rw [readMigrationEntriesM_ok migPorts ["README.md", "0001_init.sql"] rfl]
+    have hfilt : filterAndSortMigrationNames ["README.md", "0001_init.sql"] = ["0001_init.sql"] := by
+      unfold filterAndSortMigrationNames
+      have hf : ["README.md", "0001_init.sql"].filter isMigrationFileName = ["0001_init.sql"] := by decide +kernel
+      rw [hf]
+      simp [LungSpec.SortCore.sortBy]
+    rw [hfilt]
+    exact readMigrationEntriesLoop_cons_ok migPorts.readFile migPorts.hashBody "0001_init.sql" []
+      "select 1;" m1 [] rfl (by decide +kernel) rfl
+  · rw [readAppliedMigrationsM_ok queryOk rawApplied rfl]
+    simp [decodeAppliedMigrations, hne, hp, decodeAppliedMigrationsJson]
+    have hrow : decodeAppliedMigrationRow (Json.mkObj [("name", Json.str "0001_init")]) =
+        .ok { version := 1, name := "0001_init", additive := true, checksum := "" } := by decide +kernel
+    rw [hrow]
+    rfl
+  · exact applyOnboardM_floor_refused applyPorts decl none false floorPlan rfl (by decide +kernel)
+  · exact applyOnboardM_dryRun applyPorts decl none true floorPlan rfl (by decide +kernel)
+  · exact applyOnboardM_ok applyPorts decl none true floorPlan rfl (by decide +kernel) rfl
+  · exact deactivateProjectM_empty execOk blankSlug false hblank
+  · exact deactivateProjectM_dryRun execErr liveSlug hlive
+  · exact deactivateProjectM_ok execOk liveSlug hlive rfl
 
 end LungSpec.ServiceDecl
