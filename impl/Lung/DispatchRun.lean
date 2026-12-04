@@ -55,15 +55,17 @@ structure Live where
 def nowMs : IO Nat := do pure (← Std.Time.Timestamp.now).toMillisecondsSinceUnixEpoch.val.toNat
 
 /-- Start the worker in a new session; the session leader writes its pid first, then becomes the worker. -/
-def start (sp : Spec) : IO Live := do
-  try IO.FS.removeFile sp.reportFile catch _ => pure ()
-  let child ← IO.Process.spawn (spawnArgs sp.command sp.env sp.cwd sp.pidFile sp.reportFile)
-  let t0 ← nowMs
-  pure { child, lastBeat := ← IO.mkRef t0, startMs := t0, lastJson := ← IO.mkRef none, exited := ← IO.mkRef false, deadlineFired := ← IO.mkRef false }
+def start (sp : Spec) : IO Live :=
+  startM sp.command sp.env sp.cwd sp.pidFile sp.reportFile
+    (fun f => try IO.FS.removeFile f catch _ => pure ())
+    IO.Process.spawn
+    nowMs
+    fun child t0 => do
+      pure { child, lastBeat := ← IO.mkRef t0, startMs := t0, lastJson := ← IO.mkRef none, exited := ← IO.mkRef false, deadlineFired := ← IO.mkRef false }
 
 /-- The typed report the worker wrote (a file that is missing, or does not decode, is no report), and the JSON it was read from (the worker's own numbers ride in it). -/
-def readReport (file : String) : IO (Option Report × Option Json) := do
-  pure (reportRead (← (try pure (some (← IO.FS.readFile file)) catch _ => pure none)))
+def readReport (file : String) : IO (Option Report × Option Json) :=
+  readReportM (try pure (some (← IO.FS.readFile file)) catch _ => pure none)
 
 /-- Signal the worker's whole session: TERM, then KILL after the grace. -/
 def stopSession (sp : Spec) (w : Live) : IO Unit :=
@@ -110,8 +112,8 @@ def envOf (sp : Spec) (w : Live) : RunPortsEnv IO Lung.PoolQueue.Err where
 def portsOf (sp : Spec) (w : Live) : RunPorts := portsOfM (envOf sp w)
 
 /-- Emit a non-beat `RunEvent` JSON line with delivery ids to stderr (`LungSpec.DispatchRunRead.runEventLine`). -/
-def emitRunEventLine (sp : Spec) (e : RunEvent) : IO Unit := do
-  emitRunEventLineWith IO.eprintln (← nowMs) sp.queue sp.msg sp.gen e
+def emitRunEventLine (sp : Spec) (e : RunEvent) : IO Unit :=
+  emitRunEventLineM IO.eprintln nowMs sp.queue sp.msg sp.gen e
 
 /-- Supervise one claimed item to the end: start the worker and drive the run machine. -/
 def supervise (sp : Spec) : IO RunPhase :=

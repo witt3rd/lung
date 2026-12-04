@@ -388,6 +388,77 @@ theorem superviseM_eq {m : Type → Type} [Monad m] {ε : Type}
     superviseM refuse start emitLine onEvent =
       (do let env ← start; superviseRunM refuse (observeRunPortsM (emitEventWith emitLine onEvent) (portsOfM env))) := rfl
 
+/-- Initial world state at worker start time `t0`: not exited, deadline not fired, last beat at `t0`. -/
+def initWorld (t0 : Nat) : World := ⟨false, false, t0⟩
+
+theorem initWorld_exited (t0 : Nat) : (initWorld t0).exited = false := rfl
+theorem initWorld_fired (t0 : Nat) : (initWorld t0).fired = false := rfl
+theorem initWorld_lastBeat (t0 : Nat) : (initWorld t0).lastBeat = t0 := rfl
+
+/-- Generic monadic report-file read: decode `readOpt` via `DispatchRunRead.reportRead`. -/
+def readReportM {m : Type → Type} [Monad m] (readOpt : m (Option String)) : m (Option Report × Option Json) := do
+  pure (reportRead (← readOpt))
+
+theorem readReportM_eq {m : Type → Type} [Monad m] (readOpt : m (Option String)) :
+    readReportM readOpt = (do let t ← readOpt; pure (reportRead t)) := rfl
+
+theorem readReportM_none {m : Type → Type} [Monad m] [LawfulMonad m] :
+    readReportM (m := m) (pure none) = pure (none, none) := by
+  simp [readReportM, reportRead]
+
+theorem readReportM_some {m : Type → Type} [Monad m] [LawfulMonad m] (t : String) :
+    readReportM (m := m) (pure (some t)) = pure (reportRead (some t)) := by
+  simp [readReportM]
+
+/-- Generic monadic worker start: remove any stale report file, spawn the session process from `spawnArgs`, read `nowMs`, and build the live state. -/
+def startM {m : Type → Type} [Monad m] {C : IO.Process.StdioConfig → Type} {L : Type}
+    (command : Array String) (env : Array (String × Option String)) (cwd pidFile reportFile : String)
+    (removeFile : String → m Unit)
+    (spawn : (sa : IO.Process.SpawnArgs) → m (C sa.toStdioConfig))
+    (nowMs : m Nat)
+    (mkLive : C (spawnArgs command env cwd pidFile reportFile).toStdioConfig → Nat → m L) : m L := do
+  removeFile reportFile
+  let child ← spawn (spawnArgs command env cwd pidFile reportFile)
+  let t0 ← nowMs
+  mkLive child t0
+
+theorem startM_eq {m : Type → Type} [Monad m] {C : IO.Process.StdioConfig → Type} {L : Type}
+    (command : Array String) (env : Array (String × Option String)) (cwd pidFile reportFile : String)
+    (removeFile : String → m Unit) (spawn : (sa : IO.Process.SpawnArgs) → m (C sa.toStdioConfig))
+    (nowMs : m Nat) (mkLive : C (spawnArgs command env cwd pidFile reportFile).toStdioConfig → Nat → m L) :
+    startM command env cwd pidFile reportFile removeFile spawn nowMs mkLive =
+      (do removeFile reportFile
+          let child ← spawn (spawnArgs command env cwd pidFile reportFile)
+          let t0 ← nowMs
+          mkLive child t0) := rfl
+
+theorem startM_pure {m : Type → Type} [Monad m] [LawfulMonad m] {C : IO.Process.StdioConfig → Type} {L : Type}
+    (command : Array String) (env : Array (String × Option String)) (cwd pidFile reportFile : String)
+    (spawn : (sa : IO.Process.SpawnArgs) → m (C sa.toStdioConfig))
+    (c : C (spawnArgs command env cwd pidFile reportFile).toStdioConfig) (t0 : Nat)
+    (hspawn : spawn (spawnArgs command env cwd pidFile reportFile) = pure c)
+    (mkLive : C (spawnArgs command env cwd pidFile reportFile).toStdioConfig → Nat → m L) :
+    startM command env cwd pidFile reportFile (fun _ => pure ()) spawn (pure t0) mkLive =
+      mkLive c t0 := by
+  simp [startM, hspawn]
+
+/-- Generic monadic non-beat `RunEvent` line emission: skip `.beat` without reading the clock, otherwise format via `runEventLine` at `nowMs` and emit via `say`. -/
+def emitRunEventLineM {m : Type → Type} [Monad m]
+    (say : String → m Unit) (nowMs : m Nat) (queue : String) (msg gen : Nat) : RunEvent → m Unit
+  | .beat => pure ()
+  | e => do emitRunEventLineWith say (← nowMs) queue msg gen e
+
+theorem emitRunEventLineM_beat {m : Type → Type} [Monad m]
+    (say : String → m Unit) (nowMs : m Nat) (queue : String) (msg gen : Nat) :
+    emitRunEventLineM say nowMs queue msg gen .beat = pure () := rfl
+
+theorem emitRunEventLineM_nonBeat {m : Type → Type} [Monad m]
+    (say : String → m Unit) (nowMs : m Nat) (queue : String) (msg gen : Nat)
+    {e : RunEvent} (h : e ≠ .beat) :
+    emitRunEventLineM say nowMs queue msg gen e =
+      (do emitRunEventLineWith say (← nowMs) queue msg gen e) := by
+  cases e <;> simp_all [emitRunEventLineM]
+
 private def samplePortsId : RunPortsM Id :=
   { renew := .renewed, stopWorker := .workerStopped, finish := fun _ => .finished, cleanup := .cleaned, poll := none, wait := none }
 
@@ -402,5 +473,12 @@ example : (worldStep ⟨false, false, 0⟩ none 1000 (some 900) 150).event = som
 example : (worldStep ⟨false, true, 0⟩ none 1000 (some 900) 150).event = some .beat := by decide +kernel
 example : (worldStep ⟨false, false, 0⟩ (some (none, none)) 0 none 150).event = some .workerGone := by decide +kernel
 example : (worldStep ⟨true, false, 0⟩ (some (none, none)) 0 none 150).event = none := by decide +kernel
+example : readReportM (m := Id) none = (none, none) := rfl
+example : (readReportM (m := Id) (some "{\"outcome\":{\"outcome\":\"done\",\"citations\":[]},\"landed\":\"abc\"}")).1 =
+    (reportRead (some "{\"outcome\":{\"outcome\":\"done\",\"citations\":[]},\"landed\":\"abc\"}")).1 := rfl
+example : startM (m := Id) (C := fun _ => String) #["true"] #[] "/tmp" "/tmp/p" "/tmp/r"
+    (fun _ => ()) (fun sa => sa.cmd) 1000 (fun cmd t0 => (cmd, initWorld t0)) =
+    ("setsid", ⟨false, false, 1000⟩) := rfl
+example : emitRunEventLineM (m := Id) (fun _ => ()) 1000 "pool" 7 2 .beat = () := rfl
 
 end LungSpec.DispatchRunWorld
