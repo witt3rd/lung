@@ -118,4 +118,58 @@ theorem recall_schema_name : schemaName recallSchema = "recall" := by
     mkObj_get _ ["name", "description", "parameters"] rfl (by decide) (by simp)
   simp [schemaName, h1, h2, Json.getStr?, Except.toOption, pure, Except.pure]
 
+
+/-! ### Harness-mediated read-only Postgres query (`db_query`, enabled when `LUNG_DB_QUERY=1`) -/
+
+/-- Whether the harness-mediated `db_query` tool is enabled by environment (`LUNG_DB_QUERY=1`). -/
+def dbQueryEnabled (v : Option String) : Bool :=
+  match v with
+  | some "1" => true
+  | some "true" => true
+  | _ => false
+
+/-- The provider function declaration of `db_query`: read-only SQL against the project's Postgres pool database. -/
+def dbQuerySchema : Json :=
+  Json.mkObj [("type", "function"), ("function", Json.mkObj [
+    ("name", "db_query"),
+    ("description", "Run a read-only SQL query against the project's Postgres database (lung.* and pgmq.* tables) inside a READ ONLY transaction with a 10s statement timeout. Use this to inspect live queue state, active leases, items, initiatives, goals, outcomes, asks, incidents, hosts, and steward reports."),
+    ("parameters", Json.mkObj [
+      ("type", "object"),
+      ("properties", Json.mkObj [
+        ("sql", Json.mkObj [("type", "string"), ("description", "A single read-only SQL SELECT/WITH query.")])
+      ]),
+      ("required", Json.arr #["sql"])
+    ])
+  ])]
+
+/-- The SQL string of a `db_query` call; non-JSON or missing `sql` reads as empty. -/
+def dbQuerySql (args : String) : String :=
+  match Json.parse args with
+  | .ok j => (jstr j "sql").trimAscii.toString
+  | .error _ => ""
+
+/-- Do the arguments fit `db_query`: non-empty string under `sql`. -/
+def dbQueryValid (j : Json) : Bool :=
+  match (j.getObjVal? "sql").toOption.bind (·.getStr?.toOption) with
+  | some s => !s.trimAscii.toString.isEmpty
+  | none => false
+
+/-- Wrap a SQL query inside a strict `READ ONLY` transaction with a 10s timeout. -/
+def wrapReadOnlySql (sql : String) : String :=
+  let cleaned := sql.trimAscii.toString
+  let stripped := if cleaned.endsWith ";" then (cleaned.dropEnd 1).toString else cleaned
+  "BEGIN TRANSACTION READ ONLY;
+SET LOCAL statement_timeout = '10s';
+" ++ stripped ++ ";
+COMMIT;"
+
+theorem dbQuery_schema_name : schemaName dbQuerySchema = "db_query" := by decide
+
+theorem dbQueryValid_of (j : Json) (s : String) (h : j.getObjVal? "sql" = .ok (Json.str s))
+    (hne : s.trimAscii.isEmpty = false) : dbQueryValid j = true := by
+  simp [dbQueryValid, h, Json.getStr?, Except.toOption, pure, Except.pure, Option.bind, hne]
+
+theorem dbQueryEnabled_off : dbQueryEnabled none = false ∧ dbQueryEnabled (some "0") = false := by decide
+theorem dbQueryEnabled_on : dbQueryEnabled (some "1") = true := by decide
+
 end LungSpec.ToolPorts

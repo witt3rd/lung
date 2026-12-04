@@ -64,4 +64,26 @@ def recallPort (store : IO.Ref (Array String)) : ToolPort where
     let h := LungSpec.ToolPorts.recallArgs args
     pure (LungSpec.ToolPorts.readBack (← store.get) h)
 
+
+/-- Harness-mediated read-only Postgres query (`db_query`): runs `psql` on the host (never inside the offline sandbox)
+    inside `BEGIN TRANSACTION READ ONLY; SET LOCAL statement_timeout = '10s';` using the host's existing `PG*` connection. -/
+def dbQueryPort : ToolPort where
+  name := "db_query"
+  schema := LungSpec.ToolPorts.dbQuerySchema
+  valid := LungSpec.ToolPorts.dbQueryValid
+  run args := do
+    let rawSql := LungSpec.ToolPorts.dbQuerySql args
+    if rawSql.isEmpty then return (false, "db_query: empty sql")
+    let wrapped := LungSpec.ToolPorts.wrapReadOnlySql rawSql
+    let psqlBin := ((← IO.getEnv "LUNG_POOL_PSQL").getD "psql").trimAscii.toString
+    let out ← IO.Process.output {
+      cmd := if psqlBin.isEmpty then "psql" else psqlBin
+      args := #["-X", "-v", "ON_ERROR_STOP=1", "-P", "pager=off", "-c", wrapped]
+    }
+    if out.exitCode == 0 then
+      pure (true, if out.stdout.trimAscii.toString.isEmpty then "(0 rows)" else out.stdout)
+    else
+      let err := out.stderr.trimAscii.toString
+      pure (false, if err.isEmpty then s!"db_query failed (exit {out.exitCode})" else err)
+
 end Lung.Ports

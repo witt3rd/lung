@@ -136,7 +136,8 @@ def buildEnv (lim : Lung.Limits) (route : Lung.Models.Route) (base key : String)
         let n ← persistedR.modifyGet fun n => (n + 1, n + 1)
         Lung.Interp.onlyIf (LungSpec.HostDrive.crashesAt crashN n) (Lung.Interp.die n) ()
       pure (Lung.Memory.portsOf Lung.Memory.http mem runId count put jr.append hook)
-  let base0 := (setup.ports.push (Lung.Ports.recallPort storeR)) ++ memPorts
+  let dbPorts := if LungSpec.ToolPorts.dbQueryEnabled (← get "LUNG_DB_QUERY") then #[Lung.Ports.dbQueryPort] else #[]
+  let base0 := (setup.ports.push (Lung.Ports.recallPort storeR)) ++ dbPorts ++ memPorts
   -- the reviewer's tool (`LungSpec.ReviewTool.toolsFor`: after the base tools, before the finish tool), off unless `LUNG_REVIEWER=1`
   let toolPorts := (LungSpec.ReviewTool.toolsFor setup.reviewer outcomes base0.toList Lung.Ports.reportPort (Lung.Ports.finishPort callsR)).toArray
   let env : Lung.Interp.Env :=
