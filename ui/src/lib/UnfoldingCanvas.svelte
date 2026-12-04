@@ -287,8 +287,15 @@
     }];
   });
 
+  function isEmptyUnassignedGoal(g: GoalOverviewRow): boolean {
+    if (g.slug !== "unassigned") return false;
+    const split = g.items_split;
+    const totalItems = (split?.landed ?? 0) + (split?.running ?? 0) + (split?.remaining ?? 0) + (split?.blocked ?? 0);
+    return g.initiatives.items.length === 0 && totalItems === 0;
+  }
+
   const sortedGoals = $derived.by(() => {
-    const list = [...(goalsData?.goals ?? [])];
+    const list = [...(goalsData?.goals ?? [])].filter((g) => !isEmptyUnassignedGoal(g));
     list.sort((a, b) => a.priority - b.priority || a.slug.localeCompare(b.slug));
     if (activeScopeNode?.project_id) {
       const scoped = list.filter((g) => g.project_id === activeScopeNode.project_id);
