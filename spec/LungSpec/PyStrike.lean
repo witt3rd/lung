@@ -2,6 +2,8 @@ import LeanJson.Compat
 import LungSpec.JsonRead
 import LungSpec.Outcome
 import LungSpec.ProcProgress
+import LungSpec.JudgeRead
+import LungSpec.JudgeSteps
 /-! # One strike of the Python executor: what is sent, what came back and what becomes of the guest, as functions (glue D2b)
 
 `Python.Sandbox.strike` sent a request line to a guest process inside the jail, waited for its answer up to a wall-clock limit and decided, for each way it could end,
@@ -408,5 +410,263 @@ theorem obsFromSnaps_sinceByte_none (prev cur : ProcSnap) (t0 now lastByteMs : N
   { cpuMs := some 150, bytes := some 700 }
   { cpuMs := some 150, bytes := some 700 }
   1000 1600 1300).2 == 1300
+
+/-! ### Watched strike orchestration (`askProcJudge` and `Sandbox.strike` watch/timeout loops over effect ports) -/
+
+/-- Ask the Judge port `LungSpec.ProcProgress.questions` and append the typed audit record. -/
+def askProcJudgeM {m : Type → Type} [Monad m]
+    (readConfig : m JudgeRead.Config)
+    (sendJudge : String → String → UInt32 → String → m (Option Json))
+    (readTrailPath : m String)
+    (appendRecord : String → Json → m Unit)
+    (t : Judge.Thresholds)
+    (obs : ProcProgress.Obs) (hist : List ProcProgress.Sample)
+    (w : ProcProgress.Watch) : m (List (String × Judge.Judgment)) := do
+  let cfg ← readConfig
+  let st := ProcProgress.stateOf obs hist
+  let reply ← match cfg.deadline.bind fun b =>
+      JudgeSteps.callOf b cfg.model cfg.key st ProcProgress.questions with
+    | none => pure none
+    | some (b', body) => sendJudge cfg.url cfg.key b' body
+  let js := JudgeSteps.judgmentsOfReply reply ProcProgress.questions
+  let entry := ProcProgress.recordOf t obs w js
+  appendRecord (← readTrailPath) entry.toJson
+  pure js
+
+/-- When `cfg.deadline = none`, `askProcJudgeM` makes no HTTP call, appends the failed record, and returns failed judgments. -/
+theorem askProcJudgeM_no_deadline {m : Type → Type} [Monad m] [LawfulMonad m]
+    (cfg : JudgeRead.Config) (h : cfg.deadline = none)
+    (sendJudge : String → String → UInt32 → String → m (Option Json))
+    (trail : String) (appendRecord : String → Json → m Unit)
+    (t : Judge.Thresholds) (obs : ProcProgress.Obs) (hist : List ProcProgress.Sample)
+    (w : ProcProgress.Watch) :
+    askProcJudgeM (pure cfg) sendJudge (pure trail) appendRecord t obs hist w =
+      (do
+        let js := JudgeSteps.judgmentsOfReply none ProcProgress.questions
+        appendRecord trail (ProcProgress.recordOf t obs w js).toJson
+        pure js) := by
+  simp [askProcJudgeM, h]
+
+/-- When `sendJudge` returns `none`, `askProcJudgeM` returns `JudgeSteps.judgmentsOfReply none ProcProgress.questions`. -/
+theorem askProcJudgeM_unreachable {m : Type → Type} [Monad m] [LawfulMonad m]
+    (cfg : JudgeRead.Config)
+    (trail : String) (appendRecord : String → Json → m Unit)
+    (t : Judge.Thresholds) (obs : ProcProgress.Obs) (hist : List ProcProgress.Sample)
+    (w : ProcProgress.Watch) :
+    askProcJudgeM (pure cfg) (fun _ _ _ _ => pure none) (pure trail) appendRecord t obs hist w =
+      (do
+        let js := JudgeSteps.judgmentsOfReply none ProcProgress.questions
+        appendRecord trail (ProcProgress.recordOf t obs w js).toJson
+        pure js) := by
+  cases hc : cfg.deadline.bind (fun b => JudgeSteps.callOf b cfg.model cfg.key (ProcProgress.stateOf obs hist) ProcProgress.questions) <;>
+    simp [askProcJudgeM, hc]
+
+/-- One step of watching a running strike under `ProcProgress` (returning `some elapsed` on timeout or `none` to continue). -/
+def procProgressStepM {m : Type → Type} [Monad m]
+    (monoMsNow : m Nat)
+    (hasFinished : m Bool)
+    (readSnap : m ProcSnap)
+    (askJudge : ProcProgress.Obs → List ProcProgress.Sample → ProcProgress.Watch → m (List (String × Judge.Judgment)))
+    (sleep10 : m Unit)
+    (t0 : Nat) (wallMs : Option Nat) (thresholds : Judge.Thresholds)
+    (hist : List ProcProgress.Sample)
+    (prevSnap : ProcSnap) (lastByteMs : Nat) (watch : ProcProgress.Watch) :
+    m (Bool × ProcSnap × Nat × ProcProgress.Watch) := do
+  if ← hasFinished then
+    pure (false, prevSnap, lastByteMs, watch)
+  else
+    let now ← monoMsNow
+    let elapsed := now - t0
+    if ProcProgress.due hist .strike wallMs watch.asked elapsed then
+      let curSnap ← readSnap
+      let (obs, nextLastByteMs) := obsFromSnaps prevSnap curSnap t0 now lastByteMs
+      let js ← askJudge obs hist watch
+      let ans := ProcProgress.answerOf thresholds js
+      let (w', act) := ProcProgress.step watch ans
+      if act == .endTimedOut then
+        pure (true, curSnap, nextLastByteMs, w')
+      else
+        sleep10
+        pure (false, curSnap, nextLastByteMs, w')
+    else
+      sleep10
+      pure (false, prevSnap, lastByteMs, watch)
+
+/-- `procProgressStepM` returns `timedOut = false` immediately when the task has already finished. -/
+theorem procProgressStepM_finished {m : Type → Type} [Monad m] [LawfulMonad m]
+    (monoMsNow : m Nat) (readSnap : m ProcSnap)
+    (askJudge : ProcProgress.Obs → List ProcProgress.Sample → ProcProgress.Watch → m (List (String × Judge.Judgment)))
+    (sleep10 : m Unit)
+    (t0 : Nat) (wallMs : Option Nat) (thresholds : Judge.Thresholds)
+    (hist : List ProcProgress.Sample)
+    (prevSnap : ProcSnap) (lastByteMs : Nat) (watch : ProcProgress.Watch) :
+    procProgressStepM monoMsNow (pure true) readSnap askJudge sleep10 t0 wallMs thresholds hist prevSnap lastByteMs watch =
+      pure (false, prevSnap, lastByteMs, watch) := by
+  simp [procProgressStepM]
+
+/-- When not due, `procProgressStepM` sleeps without reading `/proc` or asking the judge. -/
+theorem procProgressStepM_not_due {m : Type → Type} [Monad m] [LawfulMonad m]
+    (now : Nat) (readSnap : m ProcSnap)
+    (askJudge : ProcProgress.Obs → List ProcProgress.Sample → ProcProgress.Watch → m (List (String × Judge.Judgment)))
+    (sleep10 : m Unit)
+    (t0 : Nat) (wallMs : Option Nat) (thresholds : Judge.Thresholds)
+    (hist : List ProcProgress.Sample)
+    (prevSnap : ProcSnap) (lastByteMs : Nat) (watch : ProcProgress.Watch)
+    (hd : ProcProgress.due hist .strike wallMs watch.asked (now - t0) = false) :
+    procProgressStepM (pure now) (pure false) readSnap askJudge sleep10 t0 wallMs thresholds hist prevSnap lastByteMs watch =
+      (do sleep10; pure (false, prevSnap, lastByteMs, watch)) := by
+  simp [procProgressStepM, hd]
+
+/-- Loop watching a running strike under `ProcProgress` until it finishes or `ProcProgress.step` returns `endTimedOut`. -/
+partial def procProgressLoopM {m : Type → Type} [Monad m]
+    (monoMsNow : m Nat)
+    (hasFinished : m Bool)
+    (readSnap : m ProcSnap)
+    (askJudge : ProcProgress.Obs → List ProcProgress.Sample → ProcProgress.Watch → m (List (String × Judge.Judgment)))
+    (sleep10 : m Unit)
+    (t0 : Nat) (wallMs : Option Nat) (thresholds : Judge.Thresholds)
+    (hist : List ProcProgress.Sample)
+    (prevSnap : ProcSnap) (lastByteMs : Nat) (watch : ProcProgress.Watch) : m Bool := do
+  if ← hasFinished then
+    pure false
+  else
+    let (timedOut, nextSnap, nextLastByteMs, nextWatch) ←
+      procProgressStepM monoMsNow (pure false) readSnap askJudge sleep10 t0 wallMs thresholds hist prevSnap lastByteMs watch
+    if timedOut then
+      pure true
+    else
+      procProgressLoopM monoMsNow hasFinished readSnap askJudge sleep10 t0 wallMs thresholds hist nextSnap nextLastByteMs nextWatch
+
+/-- Fixed-wall-clock wait loop until the task finishes or `overdue t0 now timeoutMs` becomes `true`. -/
+partial def overdueLoopM {m : Type → Type} [Monad m]
+    (monoMsNow : m Nat)
+    (hasFinished : m Bool)
+    (sleep10 : m Unit)
+    (t0 timeoutMs : Nat) : m Bool := do
+  if ← hasFinished then
+    pure false
+  else
+    let now ← monoMsNow
+    if overdue t0 now timeoutMs then
+      pure true
+    else
+      sleep10
+      overdueLoopM monoMsNow hasFinished sleep10 t0 timeoutMs
+
+/-- Settle the reply line from a watched strike: append the duration sample if the verdict neither forgets nor kills, then settle. -/
+def settleWatchedReplyM {m : Type → Type} [Monad m]
+    (monoMsNow : m Nat)
+    (appendSample : ProcProgress.Sample → m Unit)
+    (settle : Verdict → m Reply)
+    (t0 : Nat) (line : String) : m Reply := do
+  let v := answer line
+  if v.forget.isNone && v.kill.isNone then
+    let elapsed := (← monoMsNow) - t0
+    appendSample ⟨.strike, elapsed⟩
+  settle v
+
+/-- An empty reply line settles with `eof` without recording a sample. -/
+theorem settleWatchedReplyM_empty {m : Type → Type} [Monad m] [LawfulMonad m]
+    (monoMsNow : m Nat)
+    (s1 s2 : ProcProgress.Sample → m Unit)
+    (settle : Verdict → m Reply) (t0 : Nat) :
+    settleWatchedReplyM monoMsNow s1 settle t0 "" =
+      settleWatchedReplyM monoMsNow s2 settle t0 "" := by
+  simp [settleWatchedReplyM, answer_empty, eof]
+
+/-- Orchestrate one strike over effect ports (`getOrSpawn`, `nextId`, `sendLine`, `startWait`, `hasFinished`, `waitTask`, `monoMsNow`, `readProcProgressEnv`, `readSamples`, `appendSample`, `readSnap`, `askJudge`, `sleep10`, `settle`). -/
+def strikeM {m : Type → Type} [Monad m] {Child Task : Type}
+    (getOrSpawn : m Child)
+    (childPid : Child → Nat)
+    (nextId : m Nat)
+    (sendLine : Child → String → m Bool)
+    (startWait : Child → m Task)
+    (hasFinished : Task → m Bool)
+    (waitTask : Task → m (Option String))
+    (monoMsNow : m Nat)
+    (readProcProgressEnv : m (Option String))
+    (readSamples : m (List ProcProgress.Sample))
+    (appendSample : ProcProgress.Sample → m Unit)
+    (readSnap : Nat → m ProcSnap)
+    (askJudge : ProcProgress.Obs → List ProcProgress.Sample → ProcProgress.Watch → m (List (String × Judge.Judgment)))
+    (sleep10 : m Unit)
+    (settle : Verdict → m Reply)
+    (procProgressCfg : Bool) (wallMs : Option Nat) (thresholds : Judge.Thresholds) (timeoutMs : Nat)
+    (code : String) : m Reply := do
+  let c ← getOrSpawn
+  let id ← nextId
+  if !(← sendLine c (request id code)) then
+    return ← settle unsent
+  let t ← startWait c
+  let t0 ← monoMsNow
+  let useProcProgress := procProgressCfg || ProcProgress.enabledOf (← readProcProgressEnv)
+  if useProcProgress then
+    let hist ← readSamples
+    let prevSnap ← readSnap (childPid c)
+    let timedOut ← procProgressLoopM monoMsNow (hasFinished t) (readSnap (childPid c)) askJudge sleep10 t0 wallMs thresholds hist prevSnap t0 {}
+    if timedOut then
+      let elapsed := (← monoMsNow) - t0
+      return ← settle (late elapsed)
+    match ← waitTask t with
+    | none => settle unread
+    | some line => settleWatchedReplyM monoMsNow appendSample settle t0 line
+  else
+    let timedOut ← overdueLoopM monoMsNow (hasFinished t) sleep10 t0 timeoutMs
+    if timedOut then
+      return ← settle (late timeoutMs)
+    match ← waitTask t with
+    | none => settle unread
+    | some line => settle (answer line)
+
+/-- If writing the request fails (`sendLine` returns `false`), `strikeM` settles immediately with `unsent`. -/
+theorem strikeM_unsent {m : Type → Type} [Monad m] [LawfulMonad m] {Child Task : Type}
+    (c : Child) (childPid : Child → Nat) (id : Nat)
+    (startWait : Child → m Task) (hasFinished : Task → m Bool) (waitTask : Task → m (Option String))
+    (monoMsNow : m Nat) (readProcProgressEnv : m (Option String)) (readSamples : m (List ProcProgress.Sample))
+    (appendSample : ProcProgress.Sample → m Unit) (readSnap : Nat → m ProcSnap)
+    (askJudge : ProcProgress.Obs → List ProcProgress.Sample → ProcProgress.Watch → m (List (String × Judge.Judgment)))
+    (sleep10 : m Unit) (settle : Verdict → m Reply)
+    (procProgressCfg : Bool) (wallMs : Option Nat) (thresholds : Judge.Thresholds) (timeoutMs : Nat)
+    (code : String) :
+    strikeM (pure c) childPid (pure id) (fun _ _ => pure false) startWait hasFinished waitTask
+      monoMsNow readProcProgressEnv readSamples appendSample readSnap askJudge sleep10 settle
+      procProgressCfg wallMs thresholds timeoutMs code = settle unsent := by
+  simp [strikeM]
+
+/-- A non-empty JSON reply line in `settleWatchedReplyM` records one `.strike` sample and settles with `answer line`. -/
+theorem settleWatchedReplyM_keeps {m : Type → Type} [Monad m] [LawfulMonad m]
+    (now : Nat)
+    (appendSample : ProcProgress.Sample → m Unit)
+    (settle : Verdict → m Reply) (t0 : Nat) (line : String) (hl : line.isEmpty = false) :
+    settleWatchedReplyM (pure now) appendSample settle t0 line =
+      (do
+        appendSample ⟨.strike, now - t0⟩
+        settle (answer line)) := by
+  have hk := answer_keeps line hl
+  simp [settleWatchedReplyM, hk.1, hk.2]
+
+/- Non-vacuity witnesses for `askProcJudgeM`, `procProgressStepM`, `settleWatchedReplyM`, and `strikeM`: -/
+example :
+    Id.run (askProcJudgeM (m := Id) (pure ⟨"m", "u", "k", 10000000000⟩)
+      (fun _ _ _ _ => none) (pure "/tmp/trail.jsonl") (fun _ _ => ())
+      Judge.Thresholds.default { kind := .strike, elapsedMs := 100 } [] {}) =
+      JudgeSteps.judgmentsOfReply none ProcProgress.questions := rfl
+
+example :
+    Id.run (procProgressStepM (m := Id) (pure 1000) (pure false) (pure {})
+      (fun _ _ _ => [(ProcProgress.key, .failed)]) () 1000 none Judge.Thresholds.default [] {} 1000 {}) =
+      (false, {}, 1000, {}) := rfl
+
+example :
+    (Id.run (strikeM (m := Id) (pure ()) (fun _ => 0) (pure 1) (fun _ _ => false)
+      (fun _ => ()) (fun _ => true) (fun _ => none) (pure 0) (pure none) (pure [])
+      (fun _ => ()) (fun _ => {}) (fun _ _ _ => []) () (fun v => v.reply)
+      false none Judge.Thresholds.default 1000 "1+1")).error =
+      unsent.reply.error := rfl
+
+#guard (Id.run (strikeM (m := Id) (pure ()) (fun _ => 0) (pure 1) (fun _ _ => true)
+    (fun _ => ()) (fun _ => true) (fun _ => some "{\"ok\":true,\"value\":2,\"stdout\":\"\",\"stderr\":\"\",\"error\":null}")
+    (pure 0) (pure none) (pure []) (fun _ => ()) (fun _ => {}) (fun _ _ _ => []) ()
+    (fun v => v.reply) false none Judge.Thresholds.default 1000 "1+1")).ok == true
 
 end LungSpec.PyStrike

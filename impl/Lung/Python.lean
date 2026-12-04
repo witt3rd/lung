@@ -1,7 +1,6 @@
 import LungSpec.Jail
 import LungSpec.PyStrike
 import LungSpec.ProcProgress
-import LungSpec.JudgeSteps
 import Lung.JailPort
 import Lung.Judge
 /-! The Python executor: the agent's general-purpose hand (the idea, and the guest protocol, are rung's).
@@ -126,9 +125,6 @@ def Sandbox.close (sb : Sandbox) : IO Unit := do
     try discard c.wait catch _ => pure ()
     sb.child.set none
 
-/-- Run `a` when `b` holds (the handler asks a flag, never a spec value: the spec decided it). -/
-private def onlyIf (b : Bool) (a : IO Unit) : IO Unit := if b then a else pure ()
-
 /-- Do what a verdict says to the guest (forget it, or kill it) and hand back its reply (`LungSpec.PyStrike.Verdict`). -/
 def Sandbox.settle (sb : Sandbox) (v : LungSpec.PyStrike.Verdict) : IO Reply := do
   if let some _ := v.kill then sb.close
@@ -200,78 +196,50 @@ def readProcSnap (rootPid : Nat) : IO ProcSnap := do
 /-- Build a `LungSpec.ProcProgress.Obs` from two consecutive `ProcSnap`s (`LungSpec.PyStrike.obsFromSnaps`). -/
 abbrev obsFromSnaps := LungSpec.PyStrike.obsFromSnaps
 
-/-- Ask the Judge port `LungSpec.ProcProgress.questions` and append the typed audit record. -/
+/-- Ask the Judge port `LungSpec.ProcProgress.questions` and append the typed audit record (`LungSpec.PyStrike.askProcJudgeM`). -/
 private def askProcJudge (t : LungSpec.Judge.Thresholds)
     (obs : LungSpec.ProcProgress.Obs) (hist : List LungSpec.ProcProgress.Sample)
-    (w : LungSpec.ProcProgress.Watch) : IO (List (String × LungSpec.Judge.Judgment)) := do
-  let cfg ← Lung.Judge.config
-  let st := LungSpec.ProcProgress.stateOf obs hist
-  let reply ← match cfg.deadline.bind fun b =>
-      LungSpec.JudgeSteps.callOf b cfg.model cfg.key st LungSpec.ProcProgress.questions with
-    | none => pure none
-    | some (b', body) => Lung.Judge.send cfg.url cfg.key b' (some body)
-  let js := LungSpec.JudgeSteps.judgmentsOfReply reply LungSpec.ProcProgress.questions
-  let entry := LungSpec.ProcProgress.recordOf t obs w js
-  Lung.Judge.appendRecord (← Lung.Judge.trailPath) entry.toJson
-  pure js
+    (w : LungSpec.ProcProgress.Watch) : IO (List (String × LungSpec.Judge.Judgment)) :=
+  LungSpec.PyStrike.askProcJudgeM
+    Lung.Judge.config
+    (fun url key b body => Lung.Judge.send url key b (some body))
+    Lung.Judge.trailPath
+    Lung.Judge.appendRecord
+    t obs hist w
 
-/-- One strike. The request, what each way it can end means (a guest not running, over the limit and killed, dead, exited, answered) and the reply are the spec's (`LungSpec.PyStrike`); this writes the line, waits
-for the answer with the clock (or `LungSpec.ProcProgress` when `proc_progress` is enabled), and performs the verdict. A strike over the limit kills the guest (a fresh one starts next time; the namespace is on disk). -/
-def Sandbox.strike (sb : Sandbox) (code : String) : IO Reply := do
-  let c ← match ← sb.child.get with
-    | some c => pure c
-    | none => sb.spawn
-  let id ← sb.n.modifyGet fun n => (n, n + 1)
-  try
-    c.stdin.putStr (LungSpec.PyStrike.request id code)
-    c.stdin.flush
-  catch _ => return ← sb.settle LungSpec.PyStrike.unsent
-  let t ← IO.asTask (prio := .dedicated) c.stdout.getLine   -- blocks in read(2) up to the timeout: not on the shared pool
-  let t0 ← IO.monoMsNow
-  let useProcProgress := sb.cfg.procProgress || LungSpec.ProcProgress.enabledOf (← IO.getEnv "LUNG_PROC_PROGRESS")
-  if useProcProgress then
-    let hist ← sb.samples.get
-    let mut prevSnap ← readProcSnap c.pid.toNat
-    let mut lastByteMs := t0
-    let mut watch : LungSpec.ProcProgress.Watch := {}
-    let mut timedOut := false
-    while !timedOut && !(← IO.hasFinished t) do
-      let now ← IO.monoMsNow
-      let elapsed := now - t0
-      if LungSpec.ProcProgress.due hist .strike sb.cfg.wallMs watch.asked elapsed then
-        let curSnap ← readProcSnap c.pid.toNat
-        let (obs, nextLastByteMs) := obsFromSnaps prevSnap curSnap t0 now lastByteMs
-        prevSnap := curSnap
-        lastByteMs := nextLastByteMs
-        let js ← match sb.cfg.judgeAsk with
-          | some ask => ask obs hist
-          | none => askProcJudge sb.cfg.judgeThresholds obs hist watch
-        let ans := LungSpec.ProcProgress.answerOf sb.cfg.judgeThresholds js
-        let (w', act) := LungSpec.ProcProgress.step watch ans
-        watch := w'
-        if act == .endTimedOut then
-          timedOut := true
-      onlyIf (!timedOut) (IO.sleep 10)
-    if timedOut then
-      let elapsed := (← IO.monoMsNow) - t0
-      return ← sb.settle (LungSpec.PyStrike.late elapsed)
-    match ← IO.wait t with
-    | .error _ => sb.settle LungSpec.PyStrike.unread
-    | .ok line =>
-      let v := LungSpec.PyStrike.answer line
-      if v.forget.isNone && v.kill.isNone then
-        let elapsed := (← IO.monoMsNow) - t0
-        sb.samples.modify (· ++ [⟨.strike, elapsed⟩])
-      sb.settle v
-  else
-    let mut timedOut := false
-    while !timedOut && !(← IO.hasFinished t) do
-      timedOut := LungSpec.PyStrike.overdue t0 (← IO.monoMsNow) sb.cfg.timeoutMs
-      onlyIf (!timedOut) (IO.sleep 10)
-    if timedOut then return ← sb.settle (LungSpec.PyStrike.late sb.cfg.timeoutMs)
-    match ← IO.wait t with
-    | .error _ => sb.settle LungSpec.PyStrike.unread
-    | .ok line => sb.settle (LungSpec.PyStrike.answer line)
+/-- One strike (`LungSpec.PyStrike.strikeM`): binds the child process, stdio task, clock, `/proc` snapshot reader, judge port, and verdict settlement to `IO`. -/
+def Sandbox.strike (sb : Sandbox) (code : String) : IO Reply :=
+  LungSpec.PyStrike.strikeM
+    (getOrSpawn := do
+      match ← sb.child.get with
+      | some c => pure c
+      | none => sb.spawn)
+    (childPid := fun c => c.pid.toNat)
+    (nextId := sb.n.modifyGet fun n => (n, n + 1))
+    (sendLine := fun c line => do
+      try
+        c.stdin.putStr line
+        c.stdin.flush
+        pure true
+      catch _ => pure false)
+    (startWait := fun c => IO.asTask (prio := .dedicated) c.stdout.getLine)
+    (hasFinished := fun t => IO.hasFinished t)
+    (waitTask := fun t => do
+      match ← IO.wait t with
+      | .error _ => pure none
+      | .ok line => pure (some line))
+    (monoMsNow := IO.monoMsNow)
+    (readProcProgressEnv := IO.getEnv "LUNG_PROC_PROGRESS")
+    (readSamples := sb.samples.get)
+    (appendSample := fun s => sb.samples.modify (· ++ [s]))
+    (readSnap := readProcSnap)
+    (askJudge := fun obs hist watch =>
+      match sb.cfg.judgeAsk with
+      | some ask => ask obs hist
+      | none => askProcJudge sb.cfg.judgeThresholds obs hist watch)
+    (sleep10 := IO.sleep 10)
+    (settle := sb.settle)
+    sb.cfg.procProgress sb.cfg.wallMs sb.cfg.judgeThresholds sb.cfg.timeoutMs code
 
 /-! ### Recognising Python in a model reply (rung's rule: the guest never sees bash waffle) -/
 
