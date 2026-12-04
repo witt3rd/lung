@@ -10,6 +10,7 @@
     type GoalOverviewRow,
     type GoalsViewData,
     type GraveyardData,
+    type HealthViewData,
     type HealthzResult,
     type OversightViewData,
     type ProjectProviders,
@@ -62,6 +63,7 @@
   let projectsData = $state.raw<ProjectProviders[] | null>(null);
   let usersData = $state.raw<UsersViewData | null>(null);
   let healthData = $state.raw<HealthzResult | null>(null);
+  let fleetHealthData = $state.raw<HealthViewData | null>(null);
   let authState = $state<"checking" | "sign-in" | "not-approved" | "ready">("checking");
   let authMeData = $state.raw<AuthMeResult | null>(null);
   let authError = $state<string | null>(null);
@@ -215,8 +217,16 @@
         usersData = res.data;
         setEnvelopeMeta(res.view, res.tenant, res.as_of_ms, res.freshness, res);
       } else if (activeUtility === "under-hood") {
-        healthData = await client.healthz();
+        const [hz, hv] = await Promise.all([
+          client.healthz(),
+          client.health().catch(() => null),
+        ]);
+        healthData = hz;
         if (healthData.as_of_ms !== null) asOfMs = healthData.as_of_ms;
+        if (hv) {
+          fleetHealthData = hv.data;
+          setEnvelopeMeta(hv.view, hv.tenant, hv.as_of_ms, hv.freshness, hv);
+        }
       }
     } catch (err) {
       errorMsg = err instanceof GatewayError ? `${err.code}: ${err.message}` : String(err);
@@ -241,8 +251,16 @@
   async function refreshHealth() {
     errorMsg = null;
     try {
-      healthData = await client.healthz();
+      const [hz, hv] = await Promise.all([
+        client.healthz(),
+        client.health().catch(() => null),
+      ]);
+      healthData = hz;
       if (healthData.as_of_ms !== null) asOfMs = healthData.as_of_ms;
+      if (hv) {
+        fleetHealthData = hv.data;
+        setEnvelopeMeta(hv.view, hv.tenant, hv.as_of_ms, hv.freshness, hv);
+      }
     } catch (err) {
       errorMsg = err instanceof GatewayError ? `${err.code}: ${err.message}` : String(err);
     }
@@ -458,6 +476,7 @@
       {usersData}
       {causalityData}
       {healthData}
+      {fleetHealthData}
       {asOfMs}
       {freshness}
       {lastViewName}

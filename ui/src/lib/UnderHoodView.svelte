@@ -1,8 +1,9 @@
 <script lang="ts">
-  import type { HealthzResult } from "./gateway";
+  import { formatDuration, formatPicoUsd, type HealthGroup, type HealthViewData, type HealthzResult } from "./gateway";
 
   let {
     health,
+    fleetHealth = null,
     asOfMs,
     freshness,
     lastViewName,
@@ -10,6 +11,7 @@
     onRefreshHealth,
   }: {
     health: HealthzResult | null;
+    fleetHealth?: HealthViewData | null;
     asOfMs: number | null;
     freshness: string | null;
     lastViewName: string;
@@ -19,18 +21,180 @@
 
   let showDiagnostics = $state(false);
   let showRawJson = $state(false);
+
+  function formatMicroPct(micro: number | null): string {
+    if (micro === null) return "—";
+    const tenths = Math.round(micro / 1000);
+    const whole = Math.floor(tenths / 10);
+    const frac = Math.abs(tenths % 10);
+    return `${whole}.${frac}%`;
+  }
+
+  function groupSpend(g: HealthGroup): string {
+    return g.spent_usd ?? formatPicoUsd(g.spent_pico);
+  }
 </script>
 
 <section class="panel">
   <div class="panel-head">
     <div>
       <h2>Under the hood</h2>
-      <p class="muted">Gateway health, data freshness, and raw payload inspection.</p>
+      <p class="muted">Fleet health metrics, gateway status, data freshness, and raw payload inspection.</p>
     </div>
-    <button type="button" class="btn-ghost btn-sm" onclick={() => (showDiagnostics = !showDiagnostics)}>
-      {showDiagnostics ? "Hide diagnostics" : "Show diagnostics"}
-    </button>
+    <div class="head-actions">
+      <button type="button" class="btn-ghost btn-sm" onclick={onRefreshHealth}>Refresh health</button>
+      <button type="button" class="btn-ghost btn-sm" onclick={() => (showDiagnostics = !showDiagnostics)}>
+        {showDiagnostics ? "Hide diagnostics" : "Show diagnostics"}
+      </button>
+    </div>
   </div>
+
+  {#if fleetHealth}
+    <div class="hood-card">
+      <div class="panel-head">
+        <h3>Fleet health ({formatDuration(fleetHealth.window.length_seconds)} window)</h3>
+        <span class="muted mono">
+          {fleetHealth.rows} outcomes · {fleetHealth.calls} calls · {fleetHealth.spent_usd ?? formatPicoUsd(fleetHealth.spent_pico)}
+        </span>
+      </div>
+
+      <div class="health-kpis">
+        <div class="health-kpi">
+          <span class="kpi-label">Landed / Blocked / Cancelled</span>
+          <span class="kpi-val mono">
+            {fleetHealth.landed} / {fleetHealth.blocked} / {fleetHealth.cancelled}
+          </span>
+          {#if fleetHealth.unreadable > 0}
+            <span class="kpi-sub muted mono">{fleetHealth.unreadable} unreadable</span>
+          {/if}
+        </div>
+        <div class="health-kpi">
+          <span class="kpi-label">Wall time (p50 / p90)</span>
+          <span class="kpi-val mono">
+            {formatDuration(fleetHealth.wall_p50_s)} / {formatDuration(fleetHealth.wall_p90_s)}
+          </span>
+        </div>
+        <div class="health-kpi">
+          <span class="kpi-label">First-try share</span>
+          <span class="kpi-val mono">{formatMicroPct(fleetHealth.first_try_micro)}</span>
+        </div>
+        <div class="health-kpi">
+          <span class="kpi-label">Cache share</span>
+          <span class="kpi-val mono">{formatMicroPct(fleetHealth.cache_micro)}</span>
+        </div>
+        <div class="health-kpi">
+          <span class="kpi-label">Failure share</span>
+          <span class="kpi-val mono">{formatMicroPct(fleetHealth.failure_micro)}</span>
+        </div>
+        <div class="health-kpi">
+          <span class="kpi-label">Busy workers</span>
+          <span class="kpi-val mono">{formatMicroPct(fleetHealth.busy_workers_micro)}</span>
+        </div>
+      </div>
+
+      {#if fleetHealth.hosts.length > 0}
+        <div class="group-block">
+          <h4>By host</h4>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Host</th>
+                  <th>Rows</th>
+                  <th>Landed</th>
+                  <th>Blocked</th>
+                  <th>Cancelled</th>
+                  <th>Calls</th>
+                  <th>Spend</th>
+                </tr>
+              </thead>
+              <tbody>
+                {#each fleetHealth.hosts as row (row.key)}
+                  <tr>
+                    <td class="mono">{row.key}</td>
+                    <td class="mono">{row.rows}</td>
+                    <td class="mono">{row.landed}</td>
+                    <td class="mono">{row.blocked}</td>
+                    <td class="mono">{row.cancelled}</td>
+                    <td class="mono">{row.calls}</td>
+                    <td class="mono">{groupSpend(row)}</td>
+                  </tr>
+                {/each}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      {/if}
+
+      {#if fleetHealth.projects.length > 0}
+        <div class="group-block">
+          <h4>By project</h4>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Project</th>
+                  <th>Rows</th>
+                  <th>Landed</th>
+                  <th>Blocked</th>
+                  <th>Cancelled</th>
+                  <th>Calls</th>
+                  <th>Spend</th>
+                </tr>
+              </thead>
+              <tbody>
+                {#each fleetHealth.projects as row (row.key)}
+                  <tr>
+                    <td class="mono">{row.key}</td>
+                    <td class="mono">{row.rows}</td>
+                    <td class="mono">{row.landed}</td>
+                    <td class="mono">{row.blocked}</td>
+                    <td class="mono">{row.cancelled}</td>
+                    <td class="mono">{row.calls}</td>
+                    <td class="mono">{groupSpend(row)}</td>
+                  </tr>
+                {/each}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      {/if}
+
+      {#if fleetHealth.not_landed.length > 0}
+        <div class="group-block">
+          <h4>Not-landed causes</h4>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Cause</th>
+                  <th>Rows</th>
+                  <th>Blocked</th>
+                  <th>Cancelled</th>
+                  <th>Calls</th>
+                  <th>Spend</th>
+                </tr>
+              </thead>
+              <tbody>
+                {#each fleetHealth.not_landed as row (row.key)}
+                  <tr>
+                    <td class="mono">{row.key}</td>
+                    <td class="mono">{row.rows}</td>
+                    <td class="mono">{row.blocked}</td>
+                    <td class="mono">{row.cancelled}</td>
+                    <td class="mono">{row.calls}</td>
+                    <td class="mono">{groupSpend(row)}</td>
+                  </tr>
+                {/each}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      {/if}
+    </div>
+  {:else}
+    <p class="muted">Fleet health metrics have not been loaded yet.</p>
+  {/if}
 
   {#if !showDiagnostics}
     <p class="muted">Diagnostics are collapsed by default. Expand to inspect gateway status and raw JSON.</p>
@@ -77,6 +241,12 @@
 </section>
 
 <style>
+  .head-actions {
+    display: flex;
+    gap: 8px;
+    flex-wrap: wrap;
+    align-items: center;
+  }
   .hood-grid {
     display: grid;
     gap: 16px;
@@ -88,7 +258,7 @@
     border-radius: 6px;
     padding: 14px 16px;
     display: grid;
-    gap: 10px;
+    gap: 12px;
     min-width: 0;
     overflow-wrap: break-word;
     word-break: normal;
@@ -97,6 +267,46 @@
     margin: 0;
     font-size: 14px;
     color: var(--lung-text);
+  }
+  .group-block {
+    display: grid;
+    gap: 8px;
+    min-width: 0;
+  }
+  .group-block h4 {
+    margin: 0;
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--lung-text-muted);
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+  }
+  .health-kpis {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+    gap: 10px;
+    min-width: 0;
+  }
+  .health-kpi {
+    background: var(--lung-surface);
+    border: 1px solid var(--lung-border);
+    border-radius: 6px;
+    padding: 10px 12px;
+    display: grid;
+    gap: 4px;
+    min-width: 0;
+  }
+  .kpi-label {
+    font-size: 12px;
+    color: var(--lung-text-muted);
+  }
+  .kpi-val {
+    font-size: 15px;
+    font-weight: 600;
+    color: var(--lung-text);
+  }
+  .kpi-sub {
+    font-size: 11px;
   }
   .kv {
     display: grid;

@@ -11,6 +11,7 @@
     type GoalOverviewRow,
     type GoalsViewData,
     type GraveyardData,
+    type HealthViewData,
     type HealthzResult,
     type HoldsViewData,
     type InitiativeRow,
@@ -68,6 +69,7 @@
     usersData,
     causalityData,
     healthData,
+    fleetHealthData = null,
     holdsData = null,
     asOfMs,
     freshness,
@@ -124,6 +126,7 @@
     usersData: UsersViewData | null;
     causalityData: CausalityData | null;
     healthData: HealthzResult | null;
+    fleetHealthData?: HealthViewData | null;
     holdsData?: HoldsViewData | null;
     asOfMs: number | null;
     freshness: string | null;
@@ -712,6 +715,7 @@
   {:else if activeUtility === "under-hood"}
     <UnderHoodView
       health={healthData}
+      fleetHealth={fleetHealthData}
       {asOfMs}
       {freshness}
       {lastViewName}
