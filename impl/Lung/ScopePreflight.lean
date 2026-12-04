@@ -26,7 +26,7 @@ namespace Lung.ScopePreflight
 open LeanJson.Compat
 open LungSpec.HostCredentials (HostFacts)
 open LungSpec.ScopeMinimal
-  (scopeCommandsOf lookupScopeNames namesSpawnArgs? namesFromOutput scopeOkOpt
+  (runNamesCmdM scopeNamesMapOfM checkScopeMinimalM
    keyFilePath keyFileParent? keyFileContents keyFileRights)
 open LungSpec.BrokerMint (MintRequest MintedKey RevokeRequest BrokerOutcome)
 
@@ -34,21 +34,18 @@ open LungSpec.BrokerMint (MintRequest MintedKey RevokeRequest BrokerOutcome)
 
 /-- Execute a host scope `names` command (`namesCmd`) and return its secret names, or `none`
 on empty command, process spawn failure, or non-zero exit code (fail closed). -/
-def runNamesCmd (namesCmd : List String) : IO (Option (List String)) := do
-  (namesSpawnArgs? namesCmd).bindM fun sa =>
-    (namesFromOutput <$> IO.Process.output sa) <|> pure none
+def runNamesCmd (namesCmd : List String) : IO (Option (List String)) :=
+  runNamesCmdM (fun sa => (some <$> IO.Process.output sa) <|> pure none) namesCmd
 
 /-- Query the `names` command for every `.scope` credential binding in `host` (keyed by
 `binding.ref`), returning a lookup function `String → Option (List String)` suitable for
 `LungSpec.ProviderResolve.resolve` and `LungSpec.WorkSteps.resolveForWork`. -/
-def scopeNamesMapOf (host : HostFacts) : IO (String → Option (List String)) := do
-  let entries ← (scopeCommandsOf host).mapM fun (ref, namesCmd) => do
-    pure (ref, ← runNamesCmd namesCmd)
-  pure (lookupScopeNames entries)
+def scopeNamesMapOf (host : HostFacts) : IO (String → Option (List String)) :=
+  scopeNamesMapOfM runNamesCmd host
 
 /-- Run the host's `names` command for a `.scope` binding and verify `ScopeMinimal.scopeOk`. -/
-def checkScopeMinimal (namesCmd requiredKeys : List String) : IO Bool := do
-  pure (scopeOkOpt (← runNamesCmd namesCmd) requiredKeys)
+def checkScopeMinimal (namesCmd requiredKeys : List String) : IO Bool :=
+  checkScopeMinimalM runNamesCmd namesCmd requiredKeys
 
 /-! ## 2. Broker HTTP client port (`BrokerMint`) -/
 

@@ -63,6 +63,36 @@ def scopeOkOpt (names? : Option (List String)) (requiredKeys : List String) : Bo
   | none => false
   | some names => scopeOk names requiredKeys
 
+/-- Monadic orchestration of `runNamesCmd`: builds `SpawnArgs` via `namesSpawnArgs?`,
+executes `runProc` (returning `none` on spawn failure), and decodes output via
+`namesFromOutput`. Fails closed (`none`) on empty command or `runProc` failure. -/
+def runNamesCmdM {m : Type → Type} [Monad m]
+    (runProc : IO.Process.SpawnArgs → m (Option IO.Process.Output))
+    (namesCmd : List String) : m (Option (List String)) := do
+  match namesSpawnArgs? namesCmd with
+  | none => pure none
+  | some sa =>
+    let out? ← runProc sa
+    pure (out?.bind namesFromOutput)
+
+/-- Monadic orchestration of `scopeNamesMapOf`: queries `runNames` for every `.scope` binding
+in `host` and builds the `String → Option (List String)` lookup via `lookupScopeNames`. -/
+def scopeNamesMapOfM {m : Type → Type} [Monad m]
+    (runNames : List String → m (Option (List String)))
+    (host : HostFacts) : m (String → Option (List String)) := do
+  let entries ← (scopeCommandsOf host).mapM fun (ref, namesCmd) => do
+    let names ← runNames namesCmd
+    pure (ref, names)
+  pure (lookupScopeNames entries)
+
+/-- Monadic orchestration of `checkScopeMinimal`: runs `runNames` on `namesCmd` and checks
+`scopeOkOpt` against `requiredKeys`. -/
+def checkScopeMinimalM {m : Type → Type} [Monad m]
+    (runNames : List String → m (Option (List String)))
+    (namesCmd requiredKeys : List String) : m Bool := do
+  let names? ← runNames namesCmd
+  pure (scopeOkOpt names? requiredKeys)
+
 /-- Convert a raw key file path string into a `System.FilePath`. -/
 def keyFilePath (path : String) : System.FilePath := path
 
@@ -159,6 +189,60 @@ theorem keyFileContents_eq (secret : String) :
 theorem keyFileRights_owner_only :
     keyFileRights = { user := { read := true, write := true } } := rfl
 
+theorem runNamesCmdM_nil {m : Type → Type} [Monad m]
+    (runProc : IO.Process.SpawnArgs → m (Option IO.Process.Output)) :
+    runNamesCmdM runProc [] = pure none := rfl
+
+theorem runNamesCmdM_cons_none {m : Type → Type} [Monad m] [LawfulMonad m]
+    (runProc : IO.Process.SpawnArgs → m (Option IO.Process.Output))
+    (cmd : String) (args : List String)
+    (h : runProc { cmd := cmd, args := args.toArray } = pure none) :
+    runNamesCmdM runProc (cmd :: args) = pure none := by
+  simp [runNamesCmdM, namesSpawnArgs?, h]
+
+theorem runNamesCmdM_cons_zero {m : Type → Type} [Monad m] [LawfulMonad m]
+    (runProc : IO.Process.SpawnArgs → m (Option IO.Process.Output))
+    (cmd : String) (args : List String) (out err : String)
+    (h : runProc { cmd := cmd, args := args.toArray } = pure (some ⟨0, out, err⟩)) :
+    runNamesCmdM runProc (cmd :: args) = pure (some (parseNamesStdout out)) := by
+  simp [runNamesCmdM, namesSpawnArgs?, h, namesFromOutput]
+
+theorem runNamesCmdM_cons_nonzero {m : Type → Type} [Monad m] [LawfulMonad m]
+    (runProc : IO.Process.SpawnArgs → m (Option IO.Process.Output))
+    (cmd : String) (args : List String) (c : UInt32) (out err : String) (hc : c ≠ 0)
+    (h : runProc { cmd := cmd, args := args.toArray } = pure (some ⟨c, out, err⟩)) :
+    runNamesCmdM runProc (cmd :: args) = pure none := by
+  simp [runNamesCmdM, namesSpawnArgs?, h, namesFromOutput, hc]
+
+theorem scopeNamesMapOfM_no_scopes {m : Type → Type} [Monad m] [LawfulMonad m]
+    (runNames : List String → m (Option (List String)))
+    (host : HostFacts) (h : scopeCommandsOf host = []) :
+    scopeNamesMapOfM runNames host = pure (fun _ => none) := by
+  simp [scopeNamesMapOfM, h]
+  rfl
+
+theorem scopeNamesMapOfM_singleton {m : Type → Type} [Monad m] [LawfulMonad m]
+    (runNames : List String → m (Option (List String)))
+    (host : HostFacts) (ref : String) (cmd : List String) (v : Option (List String))
+    (hsc : scopeCommandsOf host = [(ref, cmd)])
+    (hrun : runNames cmd = pure v) :
+    (fun f => f ref) <$> scopeNamesMapOfM runNames host = pure v := by
+  simp [scopeNamesMapOfM, hsc, hrun, lookupScopeNames]
+
+theorem checkScopeMinimalM_none {m : Type → Type} [Monad m] [LawfulMonad m]
+    (runNames : List String → m (Option (List String)))
+    (namesCmd requiredKeys : List String)
+    (h : runNames namesCmd = pure none) :
+    checkScopeMinimalM runNames namesCmd requiredKeys = pure false := by
+  simp [checkScopeMinimalM, h, scopeOkOpt]
+
+theorem checkScopeMinimalM_some {m : Type → Type} [Monad m] [LawfulMonad m]
+    (runNames : List String → m (Option (List String)))
+    (namesCmd names requiredKeys : List String)
+    (h : runNames namesCmd = pure (some names)) :
+    checkScopeMinimalM runNames namesCmd requiredKeys = pure (scopeOk names requiredKeys) := by
+  simp [checkScopeMinimalM, h, scopeOkOpt]
+
 /-! ## Non-vacuity witnesses (with OpenRouter `dev_work` key `OPENROUTER_API_KEY`) -/
 
 example : scopeOk ["OPENROUTER_API_KEY"] ["OPENROUTER_API_KEY"] = true := by decide
@@ -191,6 +275,53 @@ example : scopeOkOpt none ["OPENROUTER_API_KEY"] = false := rfl
 example : scopeOkOpt (some ["OPENROUTER_API_KEY"]) ["OPENROUTER_API_KEY"] = true := by decide
 
 example : keyFileContents "sk-test" = "sk-test\n" := rfl
+
+example : runNamesCmdM (m := Id) (fun _ => none) [] = none := rfl
+
+example : runNamesCmdM (m := Id) (fun _ => none) ["doppler", "secrets"] = none :=
+  runNamesCmdM_cons_none (m := Id) (fun _ => none) "doppler" ["secrets"] rfl
+
+example : runNamesCmdM (m := Id) (fun _ => some ⟨0, "OPENROUTER_API_KEY\n", ""⟩) ["doppler", "secrets"] =
+    some (parseNamesStdout "OPENROUTER_API_KEY\n") :=
+  runNamesCmdM_cons_zero (m := Id) (fun _ => some ⟨0, "OPENROUTER_API_KEY\n", ""⟩)
+    "doppler" ["secrets"] "OPENROUTER_API_KEY\n" "" rfl
+
+example : runNamesCmdM (m := Id) (fun _ => some ⟨1, "OPENROUTER_API_KEY\n", "err"⟩) ["doppler", "secrets"] = none :=
+  runNamesCmdM_cons_nonzero (m := Id) (fun _ => some ⟨1, "OPENROUTER_API_KEY\n", "err"⟩)
+    "doppler" ["secrets"] 1 "OPENROUTER_API_KEY\n" "err" (by decide) rfl
+
+example : scopeNamesMapOfM (m := Id) (fun _ => some ["OPENROUTER_API_KEY"])
+    { repos := ["lung"], defaultLauncher := none,
+      credentials := [{ ref := "l1", project := "lung", kind := .login "codex" }] } "l1" = none := by
+  let host : HostFacts :=
+    { repos := ["lung"], defaultLauncher := none,
+      credentials := [{ ref := "l1", project := "lung", kind := .login "codex" }] }
+  have h : scopeCommandsOf host = [] := by decide
+  change scopeNamesMapOfM (m := Id) (fun _ => some ["OPENROUTER_API_KEY"]) host "l1" = none
+  rw [scopeNamesMapOfM_no_scopes (m := Id) _ _ h]
+  rfl
+
+example : scopeNamesMapOfM (m := Id) (fun _ => some ["OPENROUTER_API_KEY"])
+    { repos := ["lung"], defaultLauncher := none,
+      credentials := [{ ref := "s1", project := "lung", kind := .scope ["doppler"] ["doppler", "secrets"] }] } "s1" =
+    some ["OPENROUTER_API_KEY"] := by
+  let host : HostFacts :=
+    { repos := ["lung"], defaultLauncher := none,
+      credentials := [{ ref := "s1", project := "lung", kind := .scope ["doppler"] ["doppler", "secrets"] }] }
+  have hsc : scopeCommandsOf host = [("s1", ["doppler", "secrets"])] := by decide
+  exact scopeNamesMapOfM_singleton (m := Id) (fun _ => some ["OPENROUTER_API_KEY"]) host "s1"
+    ["doppler", "secrets"] (some ["OPENROUTER_API_KEY"]) hsc rfl
+
+example : checkScopeMinimalM (m := Id) (fun _ => none) ["doppler"] ["OPENROUTER_API_KEY"] = false :=
+  checkScopeMinimalM_none (m := Id) (fun _ => none) ["doppler"] ["OPENROUTER_API_KEY"] rfl
+
+example : checkScopeMinimalM (m := Id) (fun _ => some ["OPENROUTER_API_KEY"]) ["doppler"] ["OPENROUTER_API_KEY"] = true := by
+  have h := checkScopeMinimalM_some (m := Id) (fun _ => some ["OPENROUTER_API_KEY"])
+    ["doppler"] ["OPENROUTER_API_KEY"] ["OPENROUTER_API_KEY"] rfl
+  change checkScopeMinimalM (m := Id) (fun _ => some ["OPENROUTER_API_KEY"]) ["doppler"] ["OPENROUTER_API_KEY"] =
+    scopeOk ["OPENROUTER_API_KEY"] ["OPENROUTER_API_KEY"] at h
+  have hok : scopeOk ["OPENROUTER_API_KEY"] ["OPENROUTER_API_KEY"] = true := by decide
+  rw [h, hok]
 
 end ScopeMinimal
 end LungSpec
