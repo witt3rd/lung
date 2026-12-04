@@ -990,6 +990,24 @@ export interface CausalityData {
   edges: CausalityEdge[];
 }
 
+export interface InitiativeUpsertPayload {
+  slug: string;
+  title: string;
+  goal_id: string;
+  summary?: string;
+  status?: "proposed" | "active" | "paused" | "completed" | "abandoned";
+  priority?: number;
+  project_id?: string | null;
+}
+
+export interface InitiativeMutationResult {
+  ok: boolean;
+  initiative_id: string;
+  slug: string;
+  status: string;
+  version: number;
+}
+
 export interface GoalUpsertPayload {
   slug: string;
   title: string;
@@ -2965,6 +2983,30 @@ export class GatewayClient {
   async importProviders(doc: unknown): Promise<ViewEnvelope<"providers.v1", ProvidersData>> {
     const raw = await this.postCommand("/v1/commands/providers-import", doc);
     return decodeEnvelope(raw, "providers.v1", decodeProvidersData);
+  }
+
+  async upsertInitiative(payload: InitiativeUpsertPayload): Promise<InitiativeMutationResult> {
+    const raw = await this.postCommand("/v1/commands/initiative-upsert", payload);
+    if (!isObj(raw)) throw new GatewayError(502, "decode_error", "initiative-upsert response must be object");
+    return {
+      ok: Boolean(raw.ok),
+      initiative_id: asStr(raw.initiative_id, "initiative_id"),
+      slug: asStr(raw.slug, "slug"),
+      status: asStr(raw.status, "status"),
+      version: asNum(raw.version, "version"),
+    };
+  }
+
+  async setInitiativeStatus(slug: string, status: "proposed" | "active" | "paused" | "completed" | "abandoned"): Promise<InitiativeMutationResult> {
+    const raw = await this.postCommand("/v1/commands/initiative-set-status", { slug, status });
+    if (!isObj(raw)) throw new GatewayError(502, "decode_error", "initiative-set-status response must be object");
+    return {
+      ok: Boolean(raw.ok),
+      initiative_id: asStr(raw.initiative_id, "initiative_id"),
+      slug: asStr(raw.slug, "slug"),
+      status: asStr(raw.status, "status"),
+      version: asNum(raw.version, "version"),
+    };
   }
 
   async upsertGoal(payload: GoalUpsertPayload): Promise<GoalUpsertResult> {

@@ -4396,6 +4396,117 @@ select jsonb_build_object(
       return sendJson(res, 200, headers, { ok: true, ...goal });
     }
 
+    if (url.pathname === "/v1/commands/initiative-upsert") {
+      if (req.method !== "POST") return sendJson(res, 405, headers, { error: "method_not_allowed" });
+      let body: unknown;
+      try {
+        body = await readJsonBody(req);
+      } catch {
+        return sendJson(res, 400, headers, { error: "bad_request", detail: "invalid JSON body" });
+      }
+      if (typeof body !== "object" || body === null || Array.isArray(body)) {
+        return sendJson(res, 400, headers, { error: "bad_request", detail: "body must be a JSON object" });
+      }
+      const b = body as Record<string, unknown>;
+      if (!isNonEmptyParam(b.slug) || !isNonEmptyParam(b.title) || !isNonEmptyParam(b.goal_id)) {
+        return sendJson(res, 400, headers, { error: "bad_request", detail: "slug, title, and goal_id are required" });
+      }
+      const status = typeof b.status === "string" && b.status.trim() ? b.status.trim() : "active";
+      if (!["proposed", "active", "paused", "completed", "abandoned"].includes(status)) {
+        return sendJson(res, 400, headers, { error: "bad_request", detail: "invalid initiative status" });
+      }
+      const prio = typeof b.priority === "number" && Number.isInteger(b.priority) && b.priority >= 0 ? String(b.priority) : "0";
+      const summary = typeof b.summary === "string" ? b.summary : "";
+      const sql = `with g as (
+  select goal_id, project_id from lung.goals
+  where goal_id::text = :'goal_id' or slug = :'goal_id'
+  order by created_at asc limit 1
+)
+insert into lung.initiatives (initiative_id, project_id, goal_id, slug, title, summary, status, next_step, priority)
+select gen_random_uuid(), g.project_id, g.goal_id, :'slug', :'title', :'summary', :'status',
+       case when :'status' in ('completed', 'abandoned') then 'none' else 'plan_items' end,
+       :'priority'::integer
+from g
+on conflict (project_id, slug) do update set
+  goal_id = excluded.goal_id,
+  title = excluded.title,
+  summary = excluded.summary,
+  status = excluded.status,
+  next_step = case when excluded.status in ('completed', 'abandoned') then 'none' when lung.initiatives.next_step = 'none' then 'plan_items' else lung.initiatives.next_step end,
+  priority = excluded.priority,
+  updated_at = now(),
+  version = lung.initiatives.version + 1
+returning jsonb_build_object(
+  'ok', true,
+  'initiative_id', initiative_id::text,
+  'project_id', project_id::text,
+  'goal_id', goal_id::text,
+  'slug', slug,
+  'title', title,
+  'summary', summary,
+  'status', status,
+  'priority', priority,
+  'version', version
+)::text`;
+      const r = await runPsql(sql, [
+        ["slug", b.slug.trim()],
+        ["title", b.title.trim()],
+        ["goal_id", b.goal_id.trim()],
+        ["summary", summary],
+        ["status", status],
+        ["priority", prio],
+      ]);
+      if (!r.ok) return failClosed(res, headers, "initiative-upsert", r);
+      if (r.json === null) return sendJson(res, 404, headers, { error: "not_found", detail: "goal not found" });
+      readCache.clear();
+      return sendJson(res, 200, headers, r.json);
+    }
+
+    if (url.pathname === "/v1/commands/initiative-set-status") {
+      if (req.method !== "POST") return sendJson(res, 405, headers, { error: "method_not_allowed" });
+      let body: unknown;
+      try {
+        body = await readJsonBody(req);
+      } catch {
+        return sendJson(res, 400, headers, { error: "bad_request", detail: "invalid JSON body" });
+      }
+      if (typeof body !== "object" || body === null || Array.isArray(body)) {
+        return sendJson(res, 400, headers, { error: "bad_request", detail: "body must be a JSON object" });
+      }
+      const b = body as Record<string, unknown>;
+      if (!isNonEmptyParam(b.slug) || !isNonEmptyParam(b.status)) {
+        return sendJson(res, 400, headers, { error: "bad_request", detail: "slug and status are required" });
+      }
+      const status = b.status.trim();
+      if (!["proposed", "active", "paused", "completed", "abandoned"].includes(status)) {
+        return sendJson(res, 400, headers, { error: "bad_request", detail: "invalid initiative status" });
+      }
+      const sql = `update lung.initiatives
+set status = :'status',
+    next_step = case
+      when :'status' in ('completed', 'abandoned') then 'none'
+      when next_step = 'none' then 'plan_items'
+      else next_step
+    end,
+    waiting_on_kind = case when :'status' = 'active' and waiting_on_kind = 'hold' then 'none' else waiting_on_kind end,
+    updated_at = now(),
+    version = version + 1
+where slug = :'slug' or initiative_id::text = :'slug'
+returning jsonb_build_object(
+  'ok', true,
+  'initiative_id', initiative_id::text,
+  'slug', slug,
+  'status', status,
+  'next_step', next_step,
+  'version', version
+)::text`;
+      const r = await runPsql(sql, [["slug", b.slug.trim()], ["status", status]]);
+      if (!r.ok) return failClosed(res, headers, "initiative-set-status", r);
+      if (r.json === null) return sendJson(res, 404, headers, { error: "not_found", detail: "initiative not found" });
+      readCache.clear();
+      return sendJson(res, 200, headers, r.json);
+    }
+
     if (url.pathname === "/v1/commands/goal-delete") {
       if (req.method !== "POST") return sendJson(res, 405, headers, { error: "method_not_allowed" });
       let body: unknown;

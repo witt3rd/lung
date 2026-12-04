@@ -406,6 +406,7 @@
 </div>
 
 <InitiativeDrawer
+    onMutated={onRefresh}
   {client}
   slug={selectedInitiative?.slug ?? null}
   summary={selectedInitiative}

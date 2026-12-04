@@ -98,6 +98,7 @@
 />
 
 <InitiativeDrawer
+    onMutated={onRefresh}
   {client}
   slug={selectedInitiativeSlug}
   summary={drawerInitiative}

@@ -3,6 +3,7 @@
     formatDuration,
     formatPicoUsd,
     GatewayClient,
+    GatewayError,
     type AskRow,
     type CausalityData,
     type DecisionsLogData,
@@ -165,6 +166,67 @@
   let selectedItemId = $state<string | null>(null);
   let drawerInitiative = $state<InitiativeRow | null>(null);
   let tailItem = $state<{ id: string; host: string | null } | null>(null);
+  let newGoalOpen = $state(false);
+  let newGoalSlug = $state("");
+  let newGoalTitle = $state("");
+  let newGoalHorizon = $state("");
+  let newGoalPriority = $state(0);
+  let newIniOpen = $state(false);
+  let newIniSlug = $state("");
+  let newIniTitle = $state("");
+  let newIniSummary = $state("");
+  let newIniGoalId = $state("");
+  let newIniPriority = $state(0);
+  let authoringBusy = $state(false);
+  let authoringError = $state<string | null>(null);
+
+  async function submitNewGoal() {
+    authoringBusy = true;
+    authoringError = null;
+    try {
+      await client.upsertGoal({
+        slug: newGoalSlug.trim(),
+        title: newGoalTitle.trim(),
+        horizon: newGoalHorizon.trim(),
+        priority: Number(newGoalPriority) || 0,
+        project_id: activeScopeNode?.project_id ?? undefined,
+      });
+      newGoalOpen = false;
+      newGoalSlug = "";
+      newGoalTitle = "";
+      newGoalHorizon = "";
+      await onRefresh();
+    } catch (err) {
+      authoringError = err instanceof GatewayError ? `${err.code}: ${err.message}` : String(err);
+    } finally {
+      authoringBusy = false;
+    }
+  }
+
+  async function submitNewInitiative() {
+    authoringBusy = true;
+    authoringError = null;
+    try {
+      const targetGoal = newIniGoalId || sortedGoals[0]?.goal_id || "";
+      await client.upsertInitiative({
+        slug: newIniSlug.trim(),
+        title: newIniTitle.trim(),
+        goal_id: targetGoal,
+        summary: newIniSummary.trim(),
+        status: "active",
+        priority: Number(newIniPriority) || 0,
+      });
+      newIniOpen = false;
+      newIniSlug = "";
+      newIniTitle = "";
+      newIniSummary = "";
+      await onRefresh();
+    } catch (err) {
+      authoringError = err instanceof GatewayError ? `${err.code}: ${err.message}` : String(err);
+    } finally {
+      authoringBusy = false;
+    }
+  }
   let confirmCancelId = $state<string | null>(null);
   let kpiDetailKind = $state<KpiDetailKind | null>(null);
   let inFlightSection = $state<HTMLElement | null>(null);
@@ -581,8 +643,51 @@
             Prioritized objectives, resource share, and linked initiatives. Click any goal or initiative to zoom in.
           </p>
         </div>
-        <span class="muted">{sortedGoals.length} goals · {objectiveLinks.length} links</span>
+        <div class="okr-head-actions">
+          <span class="muted">{sortedGoals.length} goals · {objectiveLinks.length} links</span>
+          <button type="button" class="btn-ghost btn-sm" onclick={() => { authoringError = null; newGoalOpen = !newGoalOpen; newIniOpen = false; }}>+ Goal</button>
+          {#if sortedGoals.length > 0}
+            <button type="button" class="btn-ghost btn-sm" onclick={() => { authoringError = null; newIniGoalId = sortedGoals[0]?.goal_id ?? ""; newIniOpen = !newIniOpen; newGoalOpen = false; }}>+ Initiative</button>
+          {/if}
+        </div>
       </div>
+
+      {#if authoringError}
+        <div class="banner-error" role="alert">{authoringError}</div>
+      {/if}
+
+      {#if newGoalOpen}
+        <form class="inline-author-form" onsubmit={(e) => { e.preventDefault(); void submitNewGoal(); }}>
+          <div class="author-row">
+            <input type="text" placeholder="Slug (e.g. G6)" bind:value={newGoalSlug} required disabled={authoringBusy} />
+            <input type="text" placeholder="Goal title" bind:value={newGoalTitle} required disabled={authoringBusy} class="grow" />
+            <input type="text" placeholder="Horizon (optional)" bind:value={newGoalHorizon} disabled={authoringBusy} />
+            <input type="number" min="0" placeholder="Prio" bind:value={newGoalPriority} disabled={authoringBusy} class="prio-in" />
+            <button type="submit" class="btn-sm" disabled={authoringBusy || !newGoalSlug.trim() || !newGoalTitle.trim()}>{authoringBusy ? "Saving…" : "Create Goal"}</button>
+            <button type="button" class="btn-ghost btn-sm" onclick={() => (newGoalOpen = false)} disabled={authoringBusy}>Cancel</button>
+          </div>
+        </form>
+      {/if}
+
+      {#if newIniOpen}
+        <form class="inline-author-form" onsubmit={(e) => { e.preventDefault(); void submitNewInitiative(); }}>
+          <div class="author-row">
+            <select bind:value={newIniGoalId} disabled={authoringBusy}>
+              {#each sortedGoals as g (g.goal_id)}
+                <option value={g.goal_id}>{g.slug}: {g.title}</option>
+              {/each}
+            </select>
+            <input type="text" placeholder="Slug (e.g. L-F4)" bind:value={newIniSlug} required disabled={authoringBusy} />
+            <input type="text" placeholder="Initiative title" bind:value={newIniTitle} required disabled={authoringBusy} class="grow" />
+            <input type="number" min="0" placeholder="Prio" bind:value={newIniPriority} disabled={authoringBusy} class="prio-in" />
+          </div>
+          <div class="author-row">
+            <input type="text" placeholder="Summary / scope (optional)" bind:value={newIniSummary} disabled={authoringBusy} class="grow" />
+            <button type="submit" class="btn-sm" disabled={authoringBusy || !newIniSlug.trim() || !newIniTitle.trim()}>{authoringBusy ? "Saving…" : "Create Initiative"}</button>
+            <button type="button" class="btn-ghost btn-sm" onclick={() => (newIniOpen = false)} disabled={authoringBusy}>Cancel</button>
+          </div>
+        </form>
+      {/if}
 
       {#if sortedGoals.length === 0}
         <p class="muted">No goals configured in this scope.</p>
@@ -1251,5 +1356,32 @@
     margin-top: 12px;
     padding-top: 12px;
     border-top: 1px solid var(--lung-border);
+  }
+  .okr-head-actions {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+  .inline-author-form {
+    display: grid;
+    gap: 8px;
+    padding: 10px 12px;
+    background: var(--lung-bg);
+    border: 1px solid var(--lung-border);
+    border-radius: var(--lung-radius-sm);
+    margin-bottom: 10px;
+  }
+  .author-row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    align-items: center;
+  }
+  .author-row .grow {
+    flex: 1 1 220px;
+  }
+  .author-row .prio-in {
+    width: 72px;
   }
 </style>

@@ -18,6 +18,7 @@
     onSelectAsk,
     onSelectItem,
     onAskSteward,
+    onMutated,
   }: {
     client: GatewayClient;
     slug: string | null;
@@ -26,6 +27,7 @@
     onSelectAsk?: (askId: string) => void;
     onSelectItem?: (itemId: string) => void;
     onAskSteward?: (ctx: { project?: string | null; prompt: string; label?: string }) => void;
+    onMutated?: () => Promise<void> | void;
   } = $props();
 
   let detail = $state.raw<InitiativeDetailData | null>(null);
@@ -35,6 +37,61 @@
   let showAllCompleted = $state(false);
   let loadError = $state<string | null>(null);
   let totalSpentPico = $state<string | null>(null);
+  let editing = $state(false);
+  let mutating = $state(false);
+  let mutateError = $state<string | null>(null);
+  let editTitle = $state("");
+  let editSummary = $state("");
+  let editPriority = $state(0);
+
+  function startEdit() {
+    if (!detail) return;
+    editTitle = detail.initiative.title;
+    editSummary = detail.initiative.summary;
+    editPriority = detail.initiative.priority;
+    mutateError = null;
+    editing = true;
+  }
+
+  async function saveEdit() {
+    if (!detail || !slug) return;
+    mutating = true;
+    mutateError = null;
+    try {
+      await client.upsertInitiative({
+        slug: detail.initiative.slug,
+        title: editTitle.trim(),
+        goal_id: detail.initiative.goal_slug ?? "",
+        summary: editSummary,
+        status: (detail.initiative.status as "proposed" | "active" | "paused" | "completed" | "abandoned") || "active",
+        priority: Number(editPriority) || 0,
+      });
+      editing = false;
+      const res = await client.initiativeDetail(slug);
+      detail = res.data;
+      await onMutated?.();
+    } catch (err) {
+      mutateError = err instanceof GatewayError ? `${err.code}: ${err.message}` : String(err);
+    } finally {
+      mutating = false;
+    }
+  }
+
+  async function changeStatus(nextStatus: "active" | "paused" | "completed" | "abandoned") {
+    if (!detail || !slug) return;
+    mutating = true;
+    mutateError = null;
+    try {
+      await client.setInitiativeStatus(detail.initiative.slug, nextStatus);
+      const res = await client.initiativeDetail(slug);
+      detail = res.data;
+      await onMutated?.();
+    } catch (err) {
+      mutateError = err instanceof GatewayError ? `${err.code}: ${err.message}` : String(err);
+    } finally {
+      mutating = false;
+    }
+  }
 
   $effect(() => {
     const targetSlug = slug;
@@ -135,6 +192,49 @@
       {/if}
 
       {#if detail}
+        <section class="drawer-section">
+          <div class="row-between">
+            <div class="section-label">Lifecycle &amp; steering</div>
+            <div class="row-actions">
+              {#if !editing}
+                <button type="button" class="btn-ghost btn-sm" onclick={startEdit} disabled={mutating}>Edit</button>
+              {/if}
+              {#if detail.initiative.status !== "active"}
+                <button type="button" class="btn-sm" onclick={() => changeStatus("active")} disabled={mutating}>Activate</button>
+              {/if}
+              {#if detail.initiative.status === "active"}
+                <button type="button" class="btn-ghost btn-sm" onclick={() => changeStatus("paused")} disabled={mutating}>Pause</button>
+              {/if}
+              {#if detail.initiative.status !== "completed"}
+                <button type="button" class="btn-ghost btn-sm" onclick={() => changeStatus("completed")} disabled={mutating}>Complete</button>
+              {/if}
+            </div>
+          </div>
+          {#if mutateError}
+            <div class="banner-error" role="alert">{mutateError}</div>
+          {/if}
+          {#if editing}
+            <form class="edit-form" onsubmit={(e) => { e.preventDefault(); void saveEdit(); }}>
+              <label>
+                <span>Title</span>
+                <input type="text" bind:value={editTitle} required disabled={mutating} />
+              </label>
+              <label>
+                <span>Summary</span>
+                <textarea rows="3" bind:value={editSummary} disabled={mutating}></textarea>
+              </label>
+              <label>
+                <span>Priority (lower runs first)</span>
+                <input type="number" min="0" bind:value={editPriority} disabled={mutating} />
+              </label>
+              <div class="row-actions">
+                <button type="submit" class="btn-sm" disabled={mutating || !editTitle.trim()}>{mutating ? "Saving…" : "Save"}</button>
+                <button type="button" class="btn-ghost btn-sm" onclick={() => (editing = false)} disabled={mutating}>Cancel</button>
+              </div>
+            </form>
+          {/if}
+        </section>
+
         {#if detail.initiative.summary}
           <section class="drawer-section">
             <div class="section-label">Goal &amp; summary</div>
@@ -447,5 +547,22 @@
   .drawer-details > summary {
     cursor: pointer;
     user-select: none;
+  }
+  .row-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    align-items: center;
+  }
+  .edit-form {
+    display: grid;
+    gap: 8px;
+    margin-top: 8px;
+  }
+  .edit-form label {
+    display: grid;
+    gap: 4px;
+    font-size: 12px;
+    color: var(--lung-text-muted);
   }
 </style>

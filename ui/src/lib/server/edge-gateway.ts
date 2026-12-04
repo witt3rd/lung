@@ -444,6 +444,45 @@ export async function handleLungGateway(request: Request, cfg: EdgeGatewayConfig
 			return jsonResp(200, envelope('users.v1', cfg.tenant, r.data));
 		}
 
+		if (cmd === 'goal-upsert') {
+			const r = await callRpc(cfg, 'lung_gateway_goal_upsert', {
+				p_actor_email: actorEmail,
+				p_slug: typeof body.slug === 'string' ? body.slug : '',
+				p_title: typeof body.title === 'string' ? body.title : '',
+				p_metric: typeof body.metric === 'string' ? body.metric : '',
+				p_horizon: typeof body.horizon === 'string' ? body.horizon : '',
+				p_priority: typeof body.priority === 'number' ? body.priority : 0,
+				p_project_id: typeof body.project_id === 'string' ? body.project_id : null
+			});
+			if (!r.ok) return jsonResp(r.status, { error: 'goal_upsert_failed', detail: r.detail });
+			return jsonResp(200, r.data);
+		}
+
+		if (cmd === 'initiative-upsert') {
+			const r = await callRpc(cfg, 'lung_gateway_initiative_upsert', {
+				p_actor_email: actorEmail,
+				p_slug: typeof body.slug === 'string' ? body.slug : '',
+				p_title: typeof body.title === 'string' ? body.title : '',
+				p_goal_id: typeof body.goal_id === 'string' ? body.goal_id : '',
+				p_summary: typeof body.summary === 'string' ? body.summary : '',
+				p_status: typeof body.status === 'string' ? body.status : 'active',
+				p_priority: typeof body.priority === 'number' ? body.priority : 0,
+				p_project_id: typeof body.project_id === 'string' ? body.project_id : null
+			});
+			if (!r.ok) return jsonResp(r.status, { error: 'initiative_upsert_failed', detail: r.detail });
+			return jsonResp(200, r.data);
+		}
+
+		if (cmd === 'initiative-set-status') {
+			const r = await callRpc(cfg, 'lung_gateway_initiative_set_status', {
+				p_actor_email: actorEmail,
+				p_slug: typeof body.slug === 'string' ? body.slug : '',
+				p_status: typeof body.status === 'string' ? body.status : ''
+			});
+			if (!r.ok) return jsonResp(r.status, { error: 'initiative_set_status_failed', detail: r.detail });
+			return jsonResp(200, r.data);
+		}
+
 		return jsonResp(404, { error: 'unknown_command', command: cmd });
 	}
 
