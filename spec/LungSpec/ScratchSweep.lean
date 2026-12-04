@@ -456,6 +456,31 @@ def sortDirEntries (xs : Array IO.FS.DirEntry) : List IO.FS.DirEntry :=
 
 theorem sortDirEntries_empty : sortDirEntries #[] = [] := rfl
 
+/-- Read and sort subdirectory paths under `dir`, returning `none` when reading fails. -/
+def readSubdirsM {m : Type → Type} [Monad m]
+    (readDir : String → m (Option (Array IO.FS.DirEntry)))
+    (dir : String) : m (Option (List String)) := do
+  match ← readDir dir with
+  | none => pure none
+  | some entries => pure (some ((sortDirEntries entries).map (·.path.toString)))
+
+theorem readSubdirsM_none {m : Type → Type} [Monad m] [LawfulMonad m]
+    (readDir : String → m (Option (Array IO.FS.DirEntry))) (dir : String)
+    (h : readDir dir = pure none) :
+    readSubdirsM readDir dir = pure none := by
+  simp [readSubdirsM, h]
+
+theorem readSubdirsM_some {m : Type → Type} [Monad m] [LawfulMonad m]
+    (readDir : String → m (Option (Array IO.FS.DirEntry))) (dir : String)
+    (entries : Array IO.FS.DirEntry) (h : readDir dir = pure (some entries)) :
+    readSubdirsM readDir dir = pure (some ((sortDirEntries entries).map (·.path.toString))) := by
+  simp [readSubdirsM, h]
+
+theorem readSubdirsM_witness :
+    Id.run (readSubdirsM (m := Id) (fun _ => none) "/h/.lung/runs") = none ∧
+    Id.run (readSubdirsM (m := Id) (fun _ => some #[]) "/h/.lung/runs") = some [] := by
+  decide
+
 /-- Path to the `scratch` file inside a run record directory. -/
 def scratchFilePath (runDir : String) : String := s!"{runDir}/scratch"
 
@@ -574,6 +599,91 @@ theorem entryHasActivePidWith_claimed_path {m : Type → Type} [Monad m] [Lawful
   (fun pid => pure (pid == 99))) == true
 #guard Id.run (entryHasActivePidWith (m := Id) "/var/tmp" "lung-run.1" []
   (fun _ => pure none) (fun _ => pure false)) == false
+
+/-- Read one directory entry into a `Candidate` using injected `symlinkMetadata`, `readFile`, and
+`pidActive` ports, failing closed when metadata is unreadable. -/
+def readCandidateM {m : Type → Type} [Monad m]
+    (symlinkMetadata : System.FilePath → m (Option IO.FS.Metadata))
+    (readFile : String → m (Option String))
+    (pidActive : Nat → m Bool)
+    (root : String) (activePidPaths : List String) (e : IO.FS.DirEntry) : m Candidate := do
+  let name := e.fileName
+  let mdOpt ← symlinkMetadata e.path
+  readCandidateWith name (metaOfMetadata mdOpt)
+    (entryHasActivePidWith root name activePidPaths readFile pidActive)
+
+theorem readCandidateM_no_meta {m : Type → Type} [Monad m] [LawfulMonad m]
+    (symlinkMetadata : System.FilePath → m (Option IO.FS.Metadata))
+    (readFile : String → m (Option String))
+    (pidActive : Nat → m Bool)
+    (root : String) (activePidPaths : List String) (e : IO.FS.DirEntry)
+    (hmd : symlinkMetadata e.path = pure none) :
+    readCandidateM symlinkMetadata readFile pidActive root activePidPaths e =
+      pure { name := e.fileName, isDir := false, isSymlink := false, hasActivePid := false, mtime := none } := by
+  simp [readCandidateM, hmd, metaOfMetadata, readCandidateWith, needsActivePidProbe]
+
+theorem readCandidateM_symlink {m : Type → Type} [Monad m] [LawfulMonad m]
+    (symlinkMetadata : System.FilePath → m (Option IO.FS.Metadata))
+    (readFile : String → m (Option String))
+    (pidActive : Nat → m Bool)
+    (root : String) (activePidPaths : List String) (e : IO.FS.DirEntry)
+    (md : IO.FS.Metadata) (hmd : symlinkMetadata e.path = pure (some md))
+    (hsym : md.type = .symlink) :
+    readCandidateM symlinkMetadata readFile pidActive root activePidPaths e =
+      pure { name := e.fileName, isDir := false, isSymlink := true, hasActivePid := false,
+             mtime := if md.modified.sec >= 0 then some md.modified.sec.toNat else none } := by
+  simp [readCandidateM, hmd, metaOfMetadata, entryKindOfFileType, hsym, readCandidateWith,
+    needsActivePidProbe]
+  rfl
+
+theorem readCandidateM_witness :
+    Id.run (readCandidateM (m := Id) (fun _ => none) (fun _ => none) (fun _ => false)
+      "/var/tmp" [] (IO.FS.DirEntry.mk ⟨"/var/tmp"⟩ "lung-run.1")) =
+      { name := "lung-run.1", isDir := false, isSymlink := false, hasActivePid := false, mtime := none } :=
+  rfl
+
+/-- List and inspect entries directly under `root` in deterministic filename order, returning `none`
+when reading `root` fails (fail-closed: `entries` removes nothing on `none`). -/
+def listCandidatesM {m : Type → Type} [Monad m]
+    (readDir : String → m (Option (Array IO.FS.DirEntry)))
+    (symlinkMetadata : System.FilePath → m (Option IO.FS.Metadata))
+    (readFile : String → m (Option String))
+    (pidActive : Nat → m Bool)
+    (root : String) (activePidPaths : List String) : m (Option (List Candidate)) := do
+  match ← readDir root with
+  | none => pure none
+  | some entries =>
+    let sorted := sortDirEntries entries
+    let cs ← sorted.mapM (readCandidateM symlinkMetadata readFile pidActive root activePidPaths)
+    pure (some cs)
+
+theorem listCandidatesM_none {m : Type → Type} [Monad m] [LawfulMonad m]
+    (readDir : String → m (Option (Array IO.FS.DirEntry)))
+    (symlinkMetadata : System.FilePath → m (Option IO.FS.Metadata))
+    (readFile : String → m (Option String))
+    (pidActive : Nat → m Bool)
+    (root : String) (activePidPaths : List String)
+    (h : readDir root = pure none) :
+    listCandidatesM readDir symlinkMetadata readFile pidActive root activePidPaths = pure none := by
+  simp [listCandidatesM, h]
+
+theorem listCandidatesM_empty {m : Type → Type} [Monad m] [LawfulMonad m]
+    (readDir : String → m (Option (Array IO.FS.DirEntry)))
+    (symlinkMetadata : System.FilePath → m (Option IO.FS.Metadata))
+    (readFile : String → m (Option String))
+    (pidActive : Nat → m Bool)
+    (root : String) (activePidPaths : List String)
+    (h : readDir root = pure (some #[])) :
+    listCandidatesM readDir symlinkMetadata readFile pidActive root activePidPaths = pure (some []) := by
+  have hsort : sortDirEntries #[] = [] := rfl
+  simp [listCandidatesM, h, hsort]
+
+theorem listCandidatesM_witness :
+    Id.run (listCandidatesM (m := Id) (fun _ => none) (fun _ => none) (fun _ => none) (fun _ => false)
+      "/var/tmp" []) = none ∧
+    Id.run (listCandidatesM (m := Id) (fun _ => some #[]) (fun _ => none) (fun _ => none) (fun _ => false)
+      "/var/tmp" []) = some [] := by
+  decide
 
 
 /-- Read and accumulate claimed `scratch` paths and active-PID scratch paths from `<home>/runs/`. -/

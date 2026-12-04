@@ -32,12 +32,14 @@ private def dirExistsIO (p : String) : IO Bool :=
 private def isDirIO (p : String) : IO Bool := do
   try (System.FilePath.mk p).isDir catch _ => pure false
 
-private def readSubdirsIO (dir : String) : IO (Option (List String)) := do
-  try
-    let entries := sortDirEntries (← System.FilePath.readDir dir)
-    pure (some (entries.map (·.path.toString)))
-  catch _ =>
-    pure none
+private def readDirOpt (dir : String) : IO (Option (Array IO.FS.DirEntry)) := do
+  try pure (some (← System.FilePath.readDir dir)) catch _ => pure none
+
+private def symlinkMetadataOpt (p : System.FilePath) : IO (Option IO.FS.Metadata) := do
+  try pure (some (← p.symlinkMetadata)) catch _ => pure none
+
+private def readSubdirsIO (dir : String) : IO (Option (List String)) :=
+  readSubdirsM readDirOpt dir
 
 private def removeDirIO (path : String) : IO (Except String Unit) := do
   try
@@ -55,30 +57,18 @@ Returns `(claimedPaths, activePidScratchPaths)`. -/
 def readRunClaims (home : String) : IO (List String × List String) :=
   readRunClaimsM dirExistsIO readSubdirsIO isDirIO readOpt isPidActive home
 
-/-- Check whether `pidPath` inside `entryDir` (if present) names an active PID, or whether
-`entryPath` is associated with an active PID from run records. -/
-private def entryHasActivePid (root name : String) (activePidPaths : List String) : IO Bool :=
-  entryHasActivePidWith root name activePidPaths readOpt isPidActive
-
 /-- Inspect one directory entry under `root` into a `LungSpec.ScratchSweep.Candidate`, failing
-closed on unreadable metadata via `LungSpec.ScratchSweep.readCandidateWith`. -/
+closed on unreadable metadata via `LungSpec.ScratchSweep.readCandidateM`. -/
 def readCandidate (root : String) (activePidPaths : List String) (e : IO.FS.DirEntry) :
-    IO Candidate := do
-  let name := e.fileName
-  let mdOpt ← try pure (some (← e.path.symlinkMetadata)) catch _ => pure none
-  readCandidateWith name (metaOfMetadata mdOpt) (entryHasActivePid root name activePidPaths)
+    IO Candidate :=
+  readCandidateM symlinkMetadataOpt readOpt isPidActive root activePidPaths e
 
 /-- List entries directly under `root` in deterministic filename order.
 Returns `none` when `root` does not exist or cannot be read (fail-closed: `ScratchSweep.entries`
 removes nothing on `none`). -/
 def listCandidatesIO (root : String) (activePidPaths : List String) :
-    IO (Option (List Candidate)) := do
-  try
-    let sorted := sortDirEntries (← System.FilePath.readDir root)
-    let cs ← sorted.mapM (readCandidate root activePidPaths)
-    pure (some cs)
-  catch _ =>
-    pure none
+    IO (Option (List Candidate)) :=
+  listCandidatesM readDirOpt symlinkMetadataOpt readOpt isPidActive root activePidPaths
 
 abbrev SweepResult := LungSpec.ScratchSweep.SweepResult
 
