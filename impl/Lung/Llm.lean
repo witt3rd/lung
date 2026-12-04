@@ -39,19 +39,27 @@ bearer and host are resolved *per request* (the credential is minted on demand),
 401 forces one refresh and one retry (never a loop). A missing login or a refused exchange is an `auth` failure naming
 the fix. -/
 def chatRaw (cp : Option String) (base key body : String) (timeoutMs : UInt32) (agentInit : Bool)
-    (cancel : UInt32 := Lung.Cancel.none) : IO String := do
+    (cancel : UInt32 := Lung.Cancel.none) (progress : Option Lung.HttpProgress := none) : IO String := do
   -- the machine-wide call breaker (Lung.Breaker): every model call from any lung process passes it first
   match ← Lung.Breaker.check with
   | .error why => throw (IO.userError (LungSpec.WireError.breakerRefusal why))     -- a quota failure: never retried
   | .ok () => pure ()
   match cp with
-  | none => Lung.httpPost (LungSpec.ChatRequest.chatUrl base) key body timeoutMs cancel
+  | none =>
+    match progress with
+    | none => Lung.httpPost (LungSpec.ChatRequest.chatUrl base) key body timeoutMs cancel
+    | some p => Lung.httpPostWatched (LungSpec.ChatRequest.chatUrl base) key body p timeoutMs cancel
   | some prof => do
     let go (force : Bool) : IO String := do
       let (tok, b) ← try Lung.Copilot.bearer prof force Lung.CopilotNet.mint
         catch e => throw (IO.userError (LungSpec.WireError.exchangeRefusal (toString e)))
-      Lung.httpRequest "POST" (LungSpec.ChatRequest.chatUrl b) tok (Lung.Copilot.requestHeaders agentInit)
-        "application/json" body timeoutMs cancel
+      match progress with
+      | none =>
+        Lung.httpRequest "POST" (LungSpec.ChatRequest.chatUrl b) tok (Lung.Copilot.requestHeaders agentInit)
+          "application/json" body timeoutMs cancel
+      | some p =>
+        Lung.httpRequestWatched "POST" (LungSpec.ChatRequest.chatUrl b) tok (Lung.Copilot.requestHeaders agentInit)
+          "application/json" body p timeoutMs cancel
     try go false
     catch e =>
       -- a stale bearer is refused as 401, or as a malformed Authorization header: refresh once (`LungSpec.ChatRequest.retryBearer`)
@@ -73,19 +81,24 @@ The orchestration of `judgeMoment`, `watch`, `chatRawWatched`, `chatReplyWatched
 /-- The latencies of the calls this process has completed under the watch (the history `CallProgress.moment` reads). -/
 initialize latencies : IO.Ref (List LungSpec.CallProgress.Sample) ← IO.mkRef []
 
-/-- **One moment of a watched call**: ask the judge the spec's question about the observation, write the one typed record, and return whether to resend (`CallProgress.isResend`). Never throws: a judge that cannot be reached is `failed`, which waits. -/
-def judgeMoment (since reqBytes : Nat) (kind : LungSpec.CallProgress.Kind) (asked : Nat) (sess : LungSpec.CallProgress.Session) : IO Bool :=
-  LungSpec.LlmWatch.judgeMomentM
+/-- **One moment of a watched call**: read live `HttpProgress` counters, ask the judge the spec's question about the observation, write the one typed record, and return whether to resend (`CallProgress.isResend`). Never throws: a judge that cannot be reached is `failed`, which waits. -/
+def judgeMoment (progress : Lung.HttpProgress) (since reqBytes : Nat) (kind : LungSpec.CallProgress.Kind)
+    (asked : Nat) (sess : LungSpec.CallProgress.Session) : IO Bool :=
+  LungSpec.LlmWatch.judgeMomentLiveM
     Lung.Judge.config
     latencies.get
     (fun url key b' body => Lung.Judge.send url key b' (some body))
     Lung.Judge.trailPath
     Lung.Judge.appendRecord
+    (do
+      let snap ← progress.read
+      pure (snap.bytesReceived, snap.connected, snap.status))
     since reqBytes kind asked sess
 
 /-- Wait for the call's task, asking the judge at the spec's moments (`CallProgress.dueWait`). `some r`: the call finished with `r`; `none`: the judge said `stuck` and the attempt was abandoned (the caller sends the same request again). -/
-def watch (task : Task (Except IO.Error String)) (cancel : UInt32) (hist : List LungSpec.CallProgress.Sample)
-    (kind : LungSpec.CallProgress.Kind) (reqBytes : Nat) (sess : LungSpec.CallProgress.Session) (t0 asked : Nat) :
+def watch (task : Task (Except IO.Error String)) (cancel : UInt32) (progress : Lung.HttpProgress)
+    (hist : List LungSpec.CallProgress.Sample) (kind : LungSpec.CallProgress.Kind) (reqBytes : Nat)
+    (sess : LungSpec.CallProgress.Session) (t0 asked : Nat) :
     IO (Option (Except IO.Error String)) :=
   LungSpec.LlmWatch.watchM
     IO.monoMsNow
@@ -97,7 +110,7 @@ def watch (task : Task (Except IO.Error String)) (cancel : UInt32) (hist : List 
       if done then timer.stop
       pure done)
     (IO.hasFinished task)
-    (fun since asked' => judgeMoment since reqBytes kind asked' sess)
+    (fun since asked' => judgeMoment progress since reqBytes kind asked' sess)
     (do Lung.Cancel.fire cancel; discard <| IO.wait task)
     hist kind t0 asked
 
@@ -109,8 +122,10 @@ def chatRawWatched (cp : Option String) (base key body : String) (agentInit : Bo
     IO.monoMsNow
     (fun hist s t0 => do
       let cancel ← Lung.Cancel.new
-      let task ← IO.asTask (prio := .dedicated) (chatRaw cp base key body (LungSpec.CallProgress.bound true 0) agentInit cancel)
-      let r ← watch task cancel hist kind body.utf8ByteSize s t0 0
+      let progress ← Lung.HttpProgress.new
+      let task ← IO.asTask (prio := .dedicated)
+        (chatRaw cp base key body (LungSpec.CallProgress.bound true 0) agentInit cancel (some progress))
+      let r ← watch task cancel progress hist kind body.utf8ByteSize s t0 0
       Lung.Cancel.close cancel
       pure r)
     (fun k dt => latencies.modify (fun h => LungSpec.CallProgress.appendSample h k dt))
