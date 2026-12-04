@@ -421,4 +421,208 @@ example :
     openM ports none true false true = .error "boom" := by
   rfl
 
+/-! ## Live writer state, append, and inspect orchestration (`stateM`, `headM`, `countM`, `appendM`, `inspectM`) -/
+
+/-- Check that a writer state is live (`JournalDrive.readyOf`), returning its `(head, count)` or `notLiveMsg`. -/
+def stateOf (st : VbmJournal.St) : Except String (VbmJournal.Digest × Nat) :=
+  match LungSpec.JournalDrive.readyOf st with
+  | some x => .ok x
+  | none => .error notLiveMsg
+
+theorem stateOf_ready (g : Nat) (h : VbmJournal.Digest) (c : Nat) :
+    stateOf ⟨g, .ready h c⟩ = .ok (h, c) := rfl
+
+theorem stateOf_idle (g : Nat) :
+    stateOf ⟨g, .idle⟩ = .error notLiveMsg := rfl
+
+/-- Read the live writer's `(head, count)` over an effect port `getSt`. -/
+def stateM {m : Type → Type} [Monad m] (getSt : m VbmJournal.St) :
+    m (Except String (VbmJournal.Digest × Nat)) := do
+  pure (stateOf (← getSt))
+
+/-- Read the live writer's head digest as UTF-8 text over `getSt`. -/
+def headM {m : Type → Type} [Monad m] (getSt : m VbmJournal.St) : m (Except String String) := do
+  match ← stateM getSt with
+  | .error err => pure (.error err)
+  | .ok (h, _) => pure (.ok (String.fromUTF8! h.toByteArray))
+
+/-- Read the live writer's record count over `getSt`. -/
+def countM {m : Type → Type} [Monad m] (getSt : m VbmJournal.St) : m (Except String Nat) := do
+  match ← stateM getSt with
+  | .error err => pure (.error err)
+  | .ok (_, c) => pure (.ok c)
+
+theorem stateM_ready {m : Type → Type} [Monad m] [LawfulMonad m]
+    (getSt : m VbmJournal.St) (g : Nat) (h : VbmJournal.Digest) (c : Nat)
+    (hGet : getSt = pure ⟨g, .ready h c⟩) :
+    stateM getSt = pure (.ok (h, c)) := by
+  simp [stateM, hGet, stateOf_ready]
+
+theorem stateM_idle {m : Type → Type} [Monad m] [LawfulMonad m]
+    (getSt : m VbmJournal.St) (g : Nat) (hGet : getSt = pure ⟨g, .idle⟩) :
+    stateM getSt = pure (.error notLiveMsg) := by
+  simp [stateM, hGet, stateOf_idle]
+
+theorem headM_ready {m : Type → Type} [Monad m] [LawfulMonad m]
+    (getSt : m VbmJournal.St) (g : Nat) (h : VbmJournal.Digest) (c : Nat)
+    (hGet : getSt = pure ⟨g, .ready h c⟩) :
+    headM getSt = pure (.ok (String.fromUTF8! h.toByteArray)) := by
+  simp [headM, stateM_ready getSt g h c hGet]
+
+theorem headM_idle {m : Type → Type} [Monad m] [LawfulMonad m]
+    (getSt : m VbmJournal.St) (g : Nat) (hGet : getSt = pure ⟨g, .idle⟩) :
+    headM getSt = pure (.error notLiveMsg) := by
+  simp [headM, stateM_idle getSt g hGet]
+
+theorem countM_ready {m : Type → Type} [Monad m] [LawfulMonad m]
+    (getSt : m VbmJournal.St) (g : Nat) (h : VbmJournal.Digest) (c : Nat)
+    (hGet : getSt = pure ⟨g, .ready h c⟩) :
+    countM getSt = pure (.ok c) := by
+  simp [countM, stateM_ready getSt g h c hGet]
+
+theorem countM_idle {m : Type → Type} [Monad m] [LawfulMonad m]
+    (getSt : m VbmJournal.St) (g : Nat) (hGet : getSt = pure ⟨g, .idle⟩) :
+    countM getSt = pure (.error notLiveMsg) := by
+  simp [countM, stateM_idle getSt g hGet]
+
+/-- Effect ports required to append a record to a live journal (`Journal.append` in `Lung.Jnl`). -/
+structure AppendPorts (m : Type → Type) where
+  getSt : m VbmJournal.St
+  setSt : VbmJournal.St → m Unit
+  drive : VbmJournal.St → VbmJournal.Event → m (VbmJournal.St × Option String)
+
+/-- **Append a record to a live journal over effect ports**: validate the entry's encoded body (`JournalDrive.bodyEntry`),
+confirm the writer is live (`stateOf`), drive `.append st.gen b`, store `st'`, and verify `JournalDrive.appended c st' err`. -/
+def appendM {m : Type → Type} [Monad m] (ports : AppendPorts m) (e : LungSpec.Entry) :
+    m (Except String Unit) := do
+  match LungSpec.JournalDrive.bodyEntry e with
+  | none => pure (.error newlineMsg)
+  | some b =>
+    let st ← ports.getSt
+    match stateOf st with
+    | .error err => pure (.error err)
+    | .ok (_, c) =>
+      let (st', err) ← ports.drive st (.append st.gen b)
+      ports.setSt st'
+      pure (LungSpec.JournalDrive.appended c st' err)
+
+/-- **An entry whose body is rejected by `bodyEntry` stops `appendM` before touching state or driving**. -/
+theorem appendM_bad_entry {m : Type → Type} [Monad m]
+    (ports : AppendPorts m) (e : LungSpec.Entry)
+    (hBad : LungSpec.JournalDrive.bodyEntry e = none) :
+    appendM ports e = pure (.error newlineMsg) := by
+  simp [appendM, hBad]
+
+/-- **A non-live writer stops `appendM` before calling `drive` or `setSt`**. -/
+theorem appendM_not_live {m : Type → Type} [Monad m] [LawfulMonad m]
+    (ports : AppendPorts m) (e : LungSpec.Entry) (b : VbmJournal.Entry) (g : Nat)
+    (hBody : LungSpec.JournalDrive.bodyEntry e = some b)
+    (hGet : ports.getSt = pure ⟨g, .idle⟩) :
+    appendM ports e = pure (.error notLiveMsg) := by
+  simp [appendM, hBody, hGet, stateOf_idle]
+
+/-- **A successful `drive` that advances the ready count to `c + 1` makes `appendM` succeed**. -/
+theorem appendM_ready_ok {m : Type → Type} [Monad m] [LawfulMonad m]
+    (ports : AppendPorts m) (e : LungSpec.Entry) (b : VbmJournal.Entry)
+    (g : Nat) (h : VbmJournal.Digest) (c : Nat) (st' : VbmJournal.St)
+    (hBody : LungSpec.JournalDrive.bodyEntry e = some b)
+    (hGet : ports.getSt = pure ⟨g, .ready h c⟩)
+    (hDrive : ports.drive ⟨g, .ready h c⟩ (.append g b) = pure (st', none))
+    (hSet : ∀ s, ports.setSt s = pure ())
+    (hNext : (LungSpec.JournalDrive.readyOf st').map (·.2) = some (c + 1)) :
+    appendM ports e = pure (.ok ()) := by
+  simp [appendM, hBody, hGet, stateOf_ready, hDrive, hSet,
+    LungSpec.JournalDrive.appended, beq_iff_eq.mpr hNext]
+
+/-- **A driver error in `appendM` propagates the driver's message**. -/
+theorem appendM_drive_error {m : Type → Type} [Monad m] [LawfulMonad m]
+    (ports : AppendPorts m) (e : LungSpec.Entry) (b : VbmJournal.Entry)
+    (g : Nat) (h : VbmJournal.Digest) (c : Nat) (st' : VbmJournal.St) (err : String)
+    (hBody : LungSpec.JournalDrive.bodyEntry e = some b)
+    (hGet : ports.getSt = pure ⟨g, .ready h c⟩)
+    (hDrive : ports.drive ⟨g, .ready h c⟩ (.append g b) = pure (st', some err))
+    (hSet : ∀ s, ports.setSt s = pure ()) :
+    appendM ports e = pure (.error err) := by
+  simp [appendM, hBody, hGet, stateOf_ready, hDrive, hSet, LungSpec.JournalDrive.appended_error]
+
+/-- Effect ports required to inspect a journal on disk (`inspect` in `Lung.Jnl`). -/
+structure InspectPorts (m : Type → Type) where
+  sigExists : m Bool
+  loadKey   : m String
+  read      : (Nat → VbmJournal.Digest → VbmJournal.Bytes) → m (VbmJournal.Read × VbmJournal.Verdict)
+
+/-- **Inspect a journal over effect ports**: load the signing key only if a signature file exists,
+read and verify the chain and signature, decode entries, and return `(entries, verdictView)`. -/
+def inspectM {m : Type → Type} [Monad m] (ports : InspectPorts m) :
+    m (Except String (Array LungSpec.Entry × Option (Nat × Nat))) := do
+  let key ← if ← ports.sigExists then ports.loadKey else pure ""
+  let mac := VbmJournal.macReal (asciiOf key)
+  let (r, v) ← ports.read mac
+  match LungSpec.JournalDrive.decodeFrom 1 r.entries with
+  | .error err => pure (.error err)
+  | .ok es => pure (.ok (es.toArray, LungSpec.JournalDrive.verdictView v))
+
+/-- **Inspecting an empty unsigned journal (no signature file) does not load a key and returns `#[]` and `none`**. -/
+theorem inspectM_unsigned_empty {m : Type → Type} [Monad m] [LawfulMonad m]
+    (ports : InspectPorts m) (r : VbmJournal.Read)
+    (hNoSig : ports.sigExists = pure false)
+    (hRead : ports.read (VbmJournal.macReal (asciiOf "")) = pure (r, .unsigned))
+    (hEmpty : r.entries = []) :
+    inspectM ports = pure (.ok (#[], none)) := by
+  simp [inspectM, hNoSig, hRead, hEmpty, LungSpec.JournalDrive.decodeFrom_nil,
+    LungSpec.JournalDrive.verdictView_unsigned]
+
+/-- **A decode failure in `inspectM` returns the decoder's error**. -/
+theorem inspectM_decode_error {m : Type → Type} [Monad m] [LawfulMonad m]
+    (ports : InspectPorts m) (sig : Bool) (key : String)
+    (r : VbmJournal.Read) (v : VbmJournal.Verdict) (err : String)
+    (hSig : ports.sigExists = pure sig)
+    (hKey : ports.loadKey = pure key)
+    (hRead : ports.read (VbmJournal.macReal (asciiOf (if sig then key else ""))) = pure (r, v))
+    (hDec : LungSpec.JournalDrive.decodeFrom 1 r.entries = .error err) :
+    inspectM ports = pure (.error err) := by
+  cases sig
+  · simp at hRead
+    simp [inspectM, hSig, hRead, hDec]
+  · simp at hRead
+    simp [inspectM, hSig, hKey, hRead, hDec]
+
+/-- Non-vacuity: `stateM`, `headM`, and `countM` in `Id` on a ready and an idle writer state. -/
+example :
+    let st : VbmJournal.St := ⟨1, .ready params.genesis 3⟩
+    stateM (m := Id) st = .ok (params.genesis, 3) ∧
+      headM (m := Id) st = .ok genesis ∧
+      countM (m := Id) st = .ok 3 ∧
+      stateM (m := Id) ⟨1, .idle⟩ = .error notLiveMsg := by
+  exact ⟨rfl, rfl, rfl, rfl⟩
+
+/-- Non-vacuity: `appendM` in `Id` succeeds when `drive` advances the ready count to `c + 1`, and refuses an idle state,
+and `appendM_bad_entry` fires when `bodyEntry` returns `none`. -/
+example (e : LungSpec.Entry) (b : VbmJournal.Entry)
+    (hb : LungSpec.JournalDrive.bodyEntry e = some b) :
+    let st0 : VbmJournal.St := ⟨1, .ready params.genesis 0⟩
+    let st1 : VbmJournal.St := ⟨1, .ready params.genesis 1⟩
+    let okPorts : AppendPorts Id :=
+      { getSt := st0
+        setSt := fun _ => ()
+        drive := fun _ _ => (st1, none) }
+    let idlePorts : AppendPorts Id :=
+      { getSt := ⟨1, .idle⟩
+        setSt := fun _ => ()
+        drive := fun s _ => (s, none) }
+    appendM okPorts e = .ok () ∧
+      appendM idlePorts e = .error notLiveMsg := by
+  intro st0 st1 okPorts idlePorts
+  exact ⟨appendM_ready_ok okPorts e b 1 params.genesis 0 st1 hb rfl rfl (fun _ => rfl) rfl,
+         appendM_not_live idlePorts e b 1 hb rfl⟩
+
+/-- Non-vacuity: `inspectM` in `Id` on an empty unsigned journal returns `#[]` and `none`. -/
+example :
+    let ports : InspectPorts Id :=
+      { sigExists := false
+        loadKey := ""
+        read := fun _ => ({ entries := [], head := params.genesis, tail := [] }, .unsigned) }
+    inspectM ports = .ok (#[], none) := by
+  rfl
+
 end LungSpec.JournalOpen

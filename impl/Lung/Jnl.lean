@@ -131,32 +131,34 @@ def Journal.open (raw : LogBackend) (signPath : Option String := none) (writer :
 
 /-- The head and the number of records of a live writer. -/
 def Journal.state (j : Journal) : IO (Digest × Nat) := do
-  match LungSpec.JournalDrive.readyOf (← j.st.get) with
-  | some x => pure x
-  | none => throw (IO.userError notLiveMsg)
+  ofExcept (← LungSpec.JournalOpen.stateM j.st.get)
 
 def Journal.head (j : Journal) : IO String := do
-  pure (String.fromUTF8! (← j.state).1.toByteArray)
+  ofExcept (← LungSpec.JournalOpen.headM j.st.get)
 
-def Journal.count (j : Journal) : IO Nat := do pure (← j.state).2
+def Journal.count (j : Journal) : IO Nat := do
+  ofExcept (← LungSpec.JournalOpen.countM j.st.get)
+
+private def appendPorts (j : Journal) : LungSpec.JournalOpen.AppendPorts IO where
+  getSt := j.st.get
+  setSt := j.st.set
+  drive := fun st ev => driveIO j.signed j.mac j.raw.sh st ev
 
 /-- Append a record durably and advance the head (and the signature, when the head is signed). Returns when the library has made the record, and its signature, durable. -/
 def Journal.append (j : Journal) (e : Entry) : IO Unit := do
-  let some b := LungSpec.JournalDrive.bodyEntry e | throw (IO.userError newlineMsg)
-  let (_, c) ← j.state
-  let st ← j.st.get
-  let (st', err) ← driveIO j.signed j.mac j.raw.sh st (.append st.gen b)
-  j.st.set st'
-  ofExcept (LungSpec.JournalDrive.appended c st' err)
+  ofExcept (← LungSpec.JournalOpen.appendM (appendPorts j) e)
 
 /-- Give up the writer's place (a process that ends does it by dying). -/
 def Journal.release (j : Journal) : IO Unit := j.raw.release
 
+private def inspectPorts (path : String) : LungSpec.JournalOpen.InspectPorts IO where
+  sigExists := System.FilePath.pathExists (Lung.Sign.sigPath path)
+  loadKey := Lung.Sign.loadKey
+  read := fun mac => run (readSigned params mac (Shims.real path))
+
 /-- `verify-journal`: the entries, and the signature's verdict as the index it was signed at and the records after it (`none`: unsigned). Never run on a live run's journal. -/
 def inspect (path : String) : IO (Array Entry × Option (Nat × Nat)) := do
-  let key ← if ← System.FilePath.pathExists (Lung.Sign.sigPath path) then Lung.Sign.loadKey else pure ""
-  let (r, v) ← run (readSigned params (macReal (asciiOf key)) (Shims.real path))
-  pure ((← ofExcept (LungSpec.JournalDrive.decodeFrom 1 r.entries)).toArray, LungSpec.JournalDrive.verdictView v)
+  ofExcept (← LungSpec.JournalOpen.inspectM (inspectPorts path))
 
 /-! ## Memory, for the suites (nothing in the agent reaches it) -/
 
