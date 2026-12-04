@@ -1,0 +1,82 @@
+{
+  "initiative_id": "27728d5d-4a03-4918-8a28-6d763c9274b2",
+  "initiative_slug": "I-14",
+  "assessment": {
+    "current_state": "All 6 items from wave 2 (plan-I-14-2.json) have landed on main: GET /v1/views/holds.v1, POST /v1/commands/submit, typed holds/submit client methods in ui/src/lib/gateway.ts, Away/Hold toggle controls in OversightBreadcrumbs.svelte and UnfoldingCanvas.svelte, SubmitWorkModal.svelte, and headless Chromium fixture checks. Against docs/studies/shared-ui/gateway.md and docs/studies/shared-ui/plan.md, the local fleet ops UI and gateway still lack: (1) GET /v1/views/health.v1 (windowed fleet health metrics\u2014landed/blocked/cancelled counts, median/p90 wall time, first-try share, cache share, failure share, busy workers, and per-host/project/kind groups matching LungSpec.HealthReport) and GET /v1/views/reports.v1 (paginated steward reports feed from lung.steward_reports + lung.steward_cursors); (2) typed HealthViewData / ReportsViewData decoders and health() / reports() methods in ui/src/lib/gateway.ts; (3) UI presentation of fleet health metrics in UnderHoodView.svelte (and App.svelte/UnfoldingCanvas.svelte wiring) and steward reports feed in StewardDrawer.svelte; and (4) headless Chromium fixture coverage for health.v1 and reports.v1 in ui/scripts/fixture-shots.mjs and scripts/test_ui_fixtures.sh.",
+    "rationale": "Delivering Slice 8 of docs/studies/shared-ui/plan.md (health.v1 and reports.v1 views, typed client decoders, UnderHoodView health metrics + StewardDrawer reports feed, and offline Chromium fixture coverage) in ~150-line, file-disjoint slices completes the read-only oversight views for fleet health (p50/p90 wall time, first-try share, cache share, failure share, busy workers) and steward reports before moving on to two-phase Confirmation / idempotency_key hardening and Loamis adoption. Every item is scoped strictly to gateway/server.ts, scripts/test_gateway_read.sh, ui/, or scripts/test_ui_fixtures.sh (never touching Lean core, lakefile.lean, .land/areas.json, or files held by active waves I-03, I-04, I-15, I-20, I-21), and items sharing gateway/server.ts + scripts/test_gateway_read.sh are serialized via explicit deps.",
+    "priorities": "P0: (1) i14-gateway-health-view (GET /v1/views/health.v1 with exact integer millionths/pico-dollar health aggregates over lung.outcome + test_gateway_read.sh); (2) i14-gateway-reports-view (GET /v1/views/reports.v1 paginated steward reports with cursor metadata from lung.steward_reports + lung.steward_cursors + test_gateway_read.sh, serialized after health view); (3) i14-ui-gateway-client-health-reports (typed HealthViewData and ReportsViewData decoders plus health() and reports() methods in ui/src/lib/gateway.ts). P1: (4) i14-ui-health-panel (surface health.v1 p50/p90 wall time, first-try/cache/failure shares, busy workers, and per-host/project breakdown in UnderHoodView.svelte, UnfoldingCanvas.svelte, and App.svelte); (5) i14-ui-steward-reports-feed (surface reports.v1 paginated steward reports feed in StewardDrawer.svelte); (6) i14-ui-health-reports-fixture-coverage (add health.v1 and reports.v1 headless Chromium fixture checks in ui/scripts/fixture-shots.mjs and scripts/test_ui_fixtures.sh).",
+    "risks": "Worker sandboxes are offline and cannot connect to Postgres directly; gateway routes are verified offline via mock psql in scripts/test_gateway_read.sh and UI changes are verified offline via headless Chromium in scripts/test_ui_fixtures.sh. Concurrent edits to gateway/server.ts and scripts/test_gateway_read.sh are prevented by explicit deps serialization."
+  },
+  "items": [
+    {
+      "slug": "i14-gateway-health-view",
+      "title": "Shared UI (I-14): add GET /v1/views/health.v1 (windowed landed/blocked/cancelled, p50/p90 wall time, shares in millionths, and host/project/kind groups) to gateway/server.ts and test_gateway_read.sh",
+      "files": [
+        "gateway/server.ts",
+        "scripts/test_gateway_read.sh"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i14-gateway-reports-view",
+      "title": "Shared UI (I-14): add GET /v1/views/reports.v1 (paginated steward reports and outcome cursors from lung.steward_reports and lung.steward_cursors) to gateway/server.ts and test_gateway_read.sh",
+      "files": [
+        "gateway/server.ts",
+        "scripts/test_gateway_read.sh"
+      ],
+      "deps": [
+        "i14-gateway-health-view"
+      ],
+      "priority": 0
+    },
+    {
+      "slug": "i14-ui-gateway-client-health-reports",
+      "title": "Shared UI (I-14): add typed HealthViewData and ReportsViewData decoders and health/reports methods to ui/src/lib/gateway.ts",
+      "files": [
+        "ui/src/lib/gateway.ts"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i14-ui-health-panel",
+      "title": "Shared UI (I-14): surface health.v1 fleet health metrics (p50/p90 wall time, shares, busy workers, host/project groups) in UnderHoodView.svelte, UnfoldingCanvas.svelte, and App.svelte",
+      "files": [
+        "ui/src/lib/UnderHoodView.svelte",
+        "ui/src/lib/UnfoldingCanvas.svelte",
+        "ui/src/App.svelte"
+      ],
+      "deps": [
+        "i14-gateway-health-view",
+        "i14-ui-gateway-client-health-reports"
+      ],
+      "priority": 1
+    },
+    {
+      "slug": "i14-ui-steward-reports-feed",
+      "title": "Shared UI (I-14): surface reports.v1 paginated steward reports feed in StewardDrawer.svelte",
+      "files": [
+        "ui/src/lib/StewardDrawer.svelte"
+      ],
+      "deps": [
+        "i14-gateway-reports-view",
+        "i14-ui-gateway-client-health-reports"
+      ],
+      "priority": 1
+    },
+    {
+      "slug": "i14-ui-health-reports-fixture-coverage",
+      "title": "Shared UI (I-14): add health.v1 and reports.v1 headless Chromium fixture coverage in ui/scripts/fixture-shots.mjs and scripts/test_ui_fixtures.sh",
+      "files": [
+        "ui/scripts/fixture-shots.mjs",
+        "scripts/test_ui_fixtures.sh"
+      ],
+      "deps": [
+        "i14-ui-health-panel",
+        "i14-ui-steward-reports-feed"
+      ],
+      "priority": 1
+    }
+  ]
+}
