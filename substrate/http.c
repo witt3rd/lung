@@ -19,6 +19,9 @@
 #include <string.h>
 #include <strings.h>
 #include <sys/socket.h>
+#include <pthread.h>
+#include <stdatomic.h>
+#include <stdint.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -31,9 +34,18 @@ enum { MAX_RESPONSE = 64 * 1024 * 1024, MAX_ERR = 200 };
 
 typedef struct { char *p; size_t n, cap; } buf_t;
 typedef struct {
+  _Atomic uint64_t bytes_received;
+  _Atomic int      connected;     // 0 = disconnected, 1 = connected
+  _Atomic int      status;        // -1 = unknown (headers not yet parsed), >= 0 = HTTP status
+  _Atomic int64_t  last_event_ms; // -1 = no event yet, >= 0 = CLOCK_MONOTONIC ms
+} progress_t;
+
+typedef struct {
   int fd; SSL *ssl; SSL_CTX *ctx; long long deadline, idle_ms;
   int sse;              // an event stream: a byte restarts the deadline only if it carries a `data:` event (see lung_http_request)
+  int headers_done;     // 1 once \r\n\r\n has been seen
   int cancel_fd;        // eventfd that aborts the call when it becomes readable (-1 = none)
+  progress_t *prog;     // optional live progress counters (NULL = none)
   char err[512];        // message
   char tag[24];         // classification tag: transport | timeout | output | http<status>
   long long retry_ms;   // provider-requested wait (Retry-After), -1 if none
@@ -108,7 +120,15 @@ static ssize_t conn_read(conn_t *c, char *out, size_t cap) {
   for (;;) {
     if (c->ssl) {
       int r = SSL_read(c->ssl, out, (int)cap);
-      if (r > 0) { if (!c->sse) c->deadline = now_ms() + c->idle_ms; return r; }
+      if (r > 0) {
+        if (c->prog) atomic_fetch_add_explicit(&c->prog->bytes_received, (uint64_t)r, memory_order_relaxed);
+        if (!c->sse) {
+          long long t = now_ms();
+          c->deadline = t + c->idle_ms;
+          if (c->prog) atomic_store_explicit(&c->prog->last_event_ms, (int64_t)t, memory_order_release);
+        }
+        return r;
+      }
       int e = SSL_get_error(c->ssl, r);
       if (e == SSL_ERROR_ZERO_RETURN) return 0;
       if (e == SSL_ERROR_WANT_READ) { if (wait_fd(c, POLLIN)) return -1; }
@@ -117,7 +137,14 @@ static ssize_t conn_read(conn_t *c, char *out, size_t cap) {
       else return fail(c, "tls read failed");
     } else {
       ssize_t r = read(c->fd, out, cap);
-      if (r > 0 && !c->sse) c->deadline = now_ms() + c->idle_ms;
+      if (r > 0) {
+        if (c->prog) atomic_fetch_add_explicit(&c->prog->bytes_received, (uint64_t)r, memory_order_relaxed);
+        if (!c->sse) {
+          long long t = now_ms();
+          c->deadline = t + c->idle_ms;
+          if (c->prog) atomic_store_explicit(&c->prog->last_event_ms, (int64_t)t, memory_order_release);
+        }
+      }
       if (r >= 0) return r;
       if (errno == EAGAIN || errno == EWOULDBLOCK) { if (wait_fd(c, POLLIN)) return -1; }
       else if (errno != EINTR) return fail(c, "read failed");
@@ -261,12 +288,17 @@ static lean_obj_res io_err(const char *msg) {
   return lean_io_result_mk_error(lean_mk_io_user_error(lean_mk_string(msg)));
 }
 
-LEAN_EXPORT lean_obj_res lung_http_request(b_lean_obj_arg method, b_lean_obj_arg url, b_lean_obj_arg bearer,
-                                           b_lean_obj_arg headers, b_lean_obj_arg ctype,
-                                           b_lean_obj_arg body, uint32_t timeout_ms, uint32_t cancel_fd,
-                                           lean_obj_arg w) {
-  (void)w;
-  conn_t c = { .fd = -1, .cancel_fd = cancel_fd == 0xFFFFFFFFu ? -1 : (int)cancel_fd, .retry_ms = -1, .idle_ms = timeout_ms };
+static lean_obj_res http_request_impl(b_lean_obj_arg method, b_lean_obj_arg url, b_lean_obj_arg bearer,
+                                      b_lean_obj_arg headers, b_lean_obj_arg ctype,
+                                      b_lean_obj_arg body, uint32_t timeout_ms, uint32_t cancel_fd,
+                                      progress_t *prog) {
+  if (prog) {
+    atomic_store_explicit(&prog->bytes_received, 0, memory_order_relaxed);
+    atomic_store_explicit(&prog->connected, 0, memory_order_relaxed);
+    atomic_store_explicit(&prog->status, -1, memory_order_relaxed);
+    atomic_store_explicit(&prog->last_event_ms, -1, memory_order_relaxed);
+  }
+  conn_t c = { .fd = -1, .cancel_fd = cancel_fd == 0xFFFFFFFFu ? -1 : (int)cancel_fd, .prog = prog, .retry_ms = -1, .idle_ms = timeout_ms };
   c.deadline = now_ms() + c.idle_ms;
   buf_t raw = {0}, dec = {0};
   char *req = NULL;
@@ -306,6 +338,7 @@ LEAN_EXPORT lean_obj_res lung_http_request(b_lean_obj_arg method, b_lean_obj_arg
   }
   if (tcp_connect(&c, &u) != 0) goto out;
   if (u.tls && tls_start(&c, &u) != 0) goto out;
+  if (c.prog) atomic_store_explicit(&c.prog->connected, 1, memory_order_release);
 
   size_t rl = strlen(u.path) + strlen(u.host) + strlen(tok) + strlen(ct) + strlen(xhc) + bl + 256;
   req = malloc(rl);
@@ -337,17 +370,27 @@ LEAN_EXPORT lean_obj_res lung_http_request(b_lean_obj_arg method, b_lean_obj_arg
     if (buf_add(&raw, tmp, (size_t)r)) { fail(&c, "oom"); goto out; }
     // Progress in an event stream is a `data:` event, not any byte: SSE comment lines (": OPENROUTER PROCESSING") keep a hung route's
     // connection warm for ever. Everything up to the end of the headers restarts the deadline as before.
-    if (!c.sse) {
+    if (!c.headers_done) {
       char *he = strstr(raw.p, "\r\n\r\n");
       if (he) {
+        c.headers_done = 1;
+        if (strncmp(raw.p, "HTTP/1.", 7) == 0) {
+          int st = (int)dec_ll(raw.p + 9);
+          if (c.prog) atomic_store_explicit(&c.prog->status, st, memory_order_release);
+        }
         for (const char *h = raw.p; h < he; h++) if (strncasecmp(h, "text/event-stream", 17) == 0) c.sse = 1;
         scan = (size_t)(he - raw.p) + 2;     // the CRLF that ends the last header line may open a `\ndata:` line
-        c.deadline = now_ms() + c.idle_ms;
+        long long t = now_ms();
+        c.deadline = t + c.idle_ms;
+        if (c.prog) atomic_store_explicit(&c.prog->last_event_ms, (int64_t)t, memory_order_release);
       }
     }
     if (c.sse) {
-      for (const char *d; scan < raw.n && (d = strstr(raw.p + scan, "\ndata:")); scan = (size_t)(d - raw.p) + 6)
-        c.deadline = now_ms() + c.idle_ms;
+      for (const char *d; scan < raw.n && (d = strstr(raw.p + scan, "\ndata:")); scan = (size_t)(d - raw.p) + 6) {
+        long long t = now_ms();
+        c.deadline = t + c.idle_ms;
+        if (c.prog) atomic_store_explicit(&c.prog->last_event_ms, (int64_t)t, memory_order_release);
+      }
       if (raw.n > 6 && scan < raw.n - 6) scan = raw.n - 6;
     }
   }
@@ -386,6 +429,7 @@ LEAN_EXPORT lean_obj_res lung_http_request(b_lean_obj_arg method, b_lean_obj_arg
   result = lean_io_result_mk_ok(lean_mk_string_from_bytes(outp, outn));
 
 out:
+  if (c.prog) atomic_store_explicit(&c.prog->connected, 0, memory_order_release);
   if (c.ssl) SSL_free(c.ssl);
   if (c.ctx) SSL_CTX_free(c.ctx);
   if (c.fd >= 0) close(c.fd);
@@ -397,28 +441,90 @@ out:
   return io_err(final);
 }
 
+static lean_external_class *g_progress_class = NULL;
+static pthread_once_t g_progress_once = PTHREAD_ONCE_INIT;
+static void progress_finalize(void *p) { free(p); }
+static void progress_foreach(void *p, b_lean_obj_arg f) { (void)p; (void)f; }
+static void progress_init_class(void) {
+  g_progress_class = lean_register_external_class(progress_finalize, progress_foreach);
+}
+
+LEAN_EXPORT lean_obj_res lung_http_progress_new(void) {
+  pthread_once(&g_progress_once, progress_init_class);
+  progress_t *p = malloc(sizeof *p);
+  if (!p) return io_err("oom");
+  atomic_init(&p->bytes_received, 0);
+  atomic_init(&p->connected, 0);
+  atomic_init(&p->status, -1);
+  atomic_init(&p->last_event_ms, -1);
+  return lean_io_result_mk_ok(lean_alloc_external(g_progress_class, p));
+}
+
+LEAN_EXPORT lean_obj_res lung_http_progress_read(b_lean_obj_arg prog) {
+  progress_t *p = (progress_t *)lean_get_external_data(prog);
+  uint64_t bytes = atomic_load_explicit(&p->bytes_received, memory_order_acquire);
+  int conn = atomic_load_explicit(&p->connected, memory_order_acquire);
+  int st = atomic_load_explicit(&p->status, memory_order_acquire);
+  int64_t ev = atomic_load_explicit(&p->last_event_ms, memory_order_acquire);
+
+  lean_obj_res opt_ev = lean_box(0);
+  if (ev >= 0) {
+    opt_ev = lean_alloc_ctor(1, 1, 0);
+    lean_ctor_set(opt_ev, 0, lean_uint64_to_nat((uint64_t)ev));
+  }
+  lean_obj_res opt_st = lean_box(0);
+  if (st >= 0) {
+    opt_st = lean_alloc_ctor(1, 1, 0);
+    lean_ctor_set(opt_st, 0, lean_unsigned_to_nat((unsigned)st));
+  }
+  lean_obj_res p3 = lean_alloc_ctor(0, 2, 0);
+  lean_ctor_set(p3, 0, opt_st);
+  lean_ctor_set(p3, 1, opt_ev);
+
+  lean_obj_res p2 = lean_alloc_ctor(0, 2, 0);
+  lean_ctor_set(p2, 0, lean_box(conn ? 1 : 0));
+  lean_ctor_set(p2, 1, p3);
+
+  lean_obj_res p1 = lean_alloc_ctor(0, 2, 0);
+  lean_ctor_set(p1, 0, lean_uint64_to_nat(bytes));
+  lean_ctor_set(p1, 1, p2);
+
+  return lean_io_result_mk_ok(p1);
+}
+
+LEAN_EXPORT lean_obj_res lung_http_request(b_lean_obj_arg method, b_lean_obj_arg url, b_lean_obj_arg bearer,
+                                           b_lean_obj_arg headers, b_lean_obj_arg ctype,
+                                           b_lean_obj_arg body, uint32_t timeout_ms, uint32_t cancel_fd) {
+  return http_request_impl(method, url, bearer, headers, ctype, body, timeout_ms, cancel_fd, NULL);
+}
+
+LEAN_EXPORT lean_obj_res lung_http_request_watched(b_lean_obj_arg method, b_lean_obj_arg url, b_lean_obj_arg bearer,
+                                                   b_lean_obj_arg headers, b_lean_obj_arg ctype,
+                                                   b_lean_obj_arg body, uint32_t timeout_ms, uint32_t cancel_fd,
+                                                   b_lean_obj_arg progress) {
+  progress_t *p = (progress_t *)lean_get_external_data(progress);
+  return http_request_impl(method, url, bearer, headers, ctype, body, timeout_ms, cancel_fd, p);
+}
+
 // A cancel handle: an eventfd. Firing it makes a call in `lung_http_request` that polls it fail as
 // `interrupted` promptly (a blocking getaddrinfo is the one stage it cannot interrupt).
 #include <sys/eventfd.h>
 #include <stdint.h>
 
-LEAN_EXPORT lean_obj_res lung_cancel_new(lean_obj_arg w) {
-  (void)w;
+LEAN_EXPORT lean_obj_res lung_cancel_new(void) {
   int fd = eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);
   if (fd < 0) return lean_io_result_mk_error(lean_mk_io_user_error(lean_mk_string("eventfd failed")));
   return lean_io_result_mk_ok(lean_box_uint32((uint32_t)fd));
 }
 
-LEAN_EXPORT lean_obj_res lung_cancel_fire(uint32_t fd, lean_obj_arg w) {
-  (void)w;
+LEAN_EXPORT lean_obj_res lung_cancel_fire(uint32_t fd) {
   uint64_t one = 1;
   ssize_t r = write((int)fd, &one, sizeof one);
   (void)r;
   return lean_io_result_mk_ok(lean_box(0));
 }
 
-LEAN_EXPORT lean_obj_res lung_cancel_close(uint32_t fd, lean_obj_arg w) {
-  (void)w;
+LEAN_EXPORT lean_obj_res lung_cancel_close(uint32_t fd) {
   close((int)fd);
   return lean_io_result_mk_ok(lean_box(0));
 }

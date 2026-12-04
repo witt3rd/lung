@@ -46,7 +46,7 @@ Entry format: **What** it is; **Enters** where it enters (files, extern declarat
 - **Test:** `lung-check` (provider-error classification table against recorded substrate errors) and scripts/test_stream.sh, scripts/test_overflow.sh (offline mock, end to end), and scripts/test_fleet_publish.sh (the `PUT` with a bearer token against the mock edge ingest: a 2xx, a 401, a 422, an unreachable edge; the token in no output). The response parser is not fuzzed; H5 has no test.
 - **Owner:** captain (CODEOWNERS: `substrate/`).
 - **Plan:** replace. Move framing and header and chunk parsing into Lean (a total, proved parser over bytes) so the C only moves bytes and handshakes; fuzz the parser meanwhile; asynchronous DNS. Verification of the remaining C is not a goal (OpenSSL, T03).
-- **Covers:** `file:substrate/http.c` `extern:lung_http_request` `extern:lung_cancel_new` `extern:lung_cancel_fire` `extern:lung_cancel_close` `module:Lung.Http` `os:eventfd` `os:dns`
+- **Covers:** `file:substrate/http.c` `extern:lung_http_request` `extern:lung_http_request_watched` `extern:lung_http_progress_new` `extern:lung_http_progress_read` `extern:lung_cancel_new` `extern:lung_cancel_fire` `extern:lung_cancel_close` `module:Lung.Http` `os:eventfd` `os:dns`
 
 ### T03. OpenSSL (libssl, libcrypto), linked statically from the Lean toolchain
 - **What:** the TLS stack and the digests. Linked statically (`ldd` on `lung-agent` shows no libssl or libcrypto), so its version is whatever the pinned Lean release bundles.
