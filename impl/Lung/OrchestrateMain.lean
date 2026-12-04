@@ -23,18 +23,11 @@ open LeanJson.Compat VbmOrchestrator Lung.Orchestrate
 /-- The run spec as the interpreter drives it: `LungSpec.OrchestrateMainRead.Decoded` itself (the decode already has the ports' shape). -/
 abbrev RunSpec := LungSpec.OrchestrateMainRead.Decoded
 
-/-- The decode is `LungSpec.OrchestrateMainRead.read`; this only binds its result to the ports' spec. -/
-def RunSpec.ofJson (j : Json) : Except String RunSpec :=
-  match LungSpec.OrchestrateMainRead.read j with
-  | .error r => .error r.text
-  | .ok d => .ok d
+/-- The decode is `LungSpec.OrchestrateMainRead.readExcept`; this only binds its result to the ports' spec. -/
+abbrev RunSpec.ofJson : Json → Except String RunSpec :=
+  LungSpec.OrchestrateMainRead.readExcept
 
 export LungSpec.OrchestrateMainRead (cloudLanderConfigOfEnv)
-
-private def openJournalOpt (journal : String) (keyHome : Option String) :
-    IO (Option (Lung.Jnl.Journal × Array LungSpec.Entry)) :=
-  try pure (some (← Lung.Jnl.Journal.open (Lung.Jnl.fileLog journal) (some journal) (writer := false) (keyHome := keyHome)))
-  catch _ => pure none
 
 private def portsHooks :
     LungSpec.OrchestrateMainRead.PortsHooks IO (IO.Ref Nat) (IO.Ref (Option String)) Lung.OrchestrateJudge.Config Lung.Jnl.Journal IO.FS.Handle where
@@ -55,28 +48,24 @@ private def portsHooks :
   validateLocal := fun d c cmd => Lung.OrchestrateLander.validatePort d c cmd
   pushCloud := Lung.CloudLander.pushPort
   pushLocal := fun d c cmd => Lung.OrchestrateLander.pushPort d c cmd
-  writeTrail := fun dir path bytes => try IO.FS.createDirAll dir; Lung.appendDurable path bytes catch _ => pure ()
-  openJournal := openJournalOpt
+  writeTrail := LungSpec.OrchestrateMainRead.writeTrailOptM IO.FS.createDirAll Lung.appendDurable
+  openJournal := fun j kh => LungSpec.OrchestrateMainRead.openJournalOptM (fun j kh => Lung.Jnl.Journal.open (Lung.Jnl.fileLog j) (some j) (writer := false) (keyHome := kh)) j kh
   printReport := IO.println
   putTraceLine := IO.FS.Handle.putStrLn
   flushTrace := IO.FS.Handle.flush
 
-private def toPorts (p : LungSpec.OrchestrateMainRead.PortsM IO) : Ports :=
-  { prepare := p.prepare, runAgent := p.runAgent, askJudge := p.askJudge, validate := p.validate,
-    review := p.review, push := p.push, cleanup := p.cleanup, report := p.report,
-    external := p.external, trace := p.trace }
-
 /-- The ports of the first deployment, delegating orchestration to `LungSpec.OrchestrateMainRead.portsOfHooksM`. -/
 def portsOf (sp : RunSpec) (prev : IO.Ref Nat) (rounds : IO.Ref Nat) (commit : IO.Ref (Option String)) (trace : IO.FS.Handle)
     (cloudLander : Option Lung.CloudLander.Config := none) : IO Ports :=
-  toPorts <$> LungSpec.OrchestrateMainRead.portsOfHooksM portsHooks sp prev rounds commit trace cloudLander
+  LungSpec.OrchestrateMainRead.portsOfHooksM portsHooks sp prev rounds commit trace cloudLander
 
 /-- Say why the entry does not start, and its exit code (`LungSpec.OrchestrateMainRead.Failure`). -/
-def refuse (f : LungSpec.OrchestrateMainRead.Failure) : IO UInt32 := do IO.eprintln f.text; pure f.exitCode
+abbrev refuse : LungSpec.OrchestrateMainRead.Failure → IO UInt32 :=
+  LungSpec.OrchestrateMainRead.refuseM IO.eprintln
 
 def main (args : List String) : IO UInt32 :=
   LungSpec.OrchestrateMainRead.mainM refuse
-    (fun path => (try pure (some (← IO.FS.readFile path)) catch _ => pure none))
+    (fun path => LungSpec.OrchestrateMainRead.readFileOptM (fun p => IO.FS.readFile p) path)
     (fun p => IO.FS.createDirAll p) (fun k => IO.getEnv k)
     (LungSpec.OrchestrateMainRead.runSessionM
       (fun p => IO.FS.Handle.mk p .append)

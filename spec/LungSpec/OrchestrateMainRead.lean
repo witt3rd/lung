@@ -4,6 +4,7 @@ import VbmOrchestrator
 import LungSpec.CallTotals
 import LungSpec.JudgeRound
 import LungSpec.CloudLanderPlan
+import LungSpec.OrchestrateDrive
 /-! # OrchestrateMainRead: the entry and port wiring of `lung-orchestrate`, decided (decision 0043; roadmap section 3, decision 0047)
 
 `Lung.OrchestrateMain` is the composition root of the orchestrated worker: it reads one run spec, builds the ports and prints the one report. Every decision it used to take lives here, as total functions of typed data, and the
@@ -405,17 +406,7 @@ def cloudLanderConfigFromEnvM {m : Type → Type} [Monad m]
   pure (cloudLanderConfigOfEnvPairs pairs sp)
 
 /-- Monadic port record matching `Lung.Orchestrate.Ports` over an arbitrary monad `m`. -/
-structure PortsM (m : Type → Type) where
-  prepare : m Event
-  runAgent : Nat → AgentMode → m Event
-  askJudge : Nat → Feedback → Nat → m Event
-  validate : String → m Event
-  review : String → m Event
-  push : String → m Event
-  cleanup : m Event
-  report : Outcome → Option String → m Unit
-  external : m (Option Event)
-  trace : Action → Option Event → Nat → m Unit
+abbrev PortsM := LungSpec.OrchestrateDrive.PortsM
 
 /-- Effect callbacks required by `portsOfM` to assemble `PortsM m`. -/
 structure PortsEnv (m : Type → Type) where
@@ -476,6 +467,41 @@ def portsOfM {m : Type → Type} [Monad m] (env : PortsEnv m) (sp : Decoded)
         let st := stampOf i t0 now
         ((st.1, st.2.1), st.2.2)
       env.writeTrace (traceLine i atMs ms a e) }
+
+/-- Run an action in `m`, returning `some` on success and `none` if it throws. -/
+def tryOptM {m : Type → Type} {ε α : Type} [Monad m] [MonadExcept ε m] (act : m α) : m (Option α) :=
+  tryCatch (some <$> act) (fun _ => pure none)
+
+/-- Run a `Unit` action in `m`, ignoring any exception. -/
+def tryUnitM {m : Type → Type} {ε : Type} [Monad m] [MonadExcept ε m] (act : m Unit) : m Unit :=
+  tryCatch act (fun _ => pure ())
+
+/-- Open a journal optionally, returning `none` if opening throws. -/
+def openJournalOptM {m : Type → Type} {ε J : Type} [Monad m] [MonadExcept ε m]
+    (openJnl : String → Option String → m (J × Array LungSpec.Entry))
+    (journal : String) (keyHome : Option String := none) : m (Option (J × Array LungSpec.Entry)) :=
+  tryOptM (openJnl journal keyHome)
+
+/-- Ensure the trail directory exists and append the trail end record, ignoring I/O errors. -/
+def writeTrailOptM {m : Type → Type} {ε : Type} [Monad m] [MonadExcept ε m]
+    (createDirAll : System.FilePath → m Unit)
+    (appendDurable : String → ByteArray → m Unit)
+    (dir : System.FilePath) (path : String) (bytes : ByteArray) : m Unit :=
+  tryUnitM (do createDirAll dir; appendDurable path bytes)
+
+/-- Read a file optionally, returning `none` if reading throws. -/
+def readFileOptM {m : Type → Type} {ε : Type} [Monad m] [MonadExcept ε m]
+    (readFile : String → m String) (path : String) : m (Option String) :=
+  tryOptM (readFile path)
+
+/-- Decode a run spec, formatting any `Refusal` with `Refusal.text`. -/
+def readExcept (j : Json) : Except String Decoded :=
+  (read j).mapError Refusal.text
+
+/-- Print a startup `Failure` and return its exit code (`Failure.exitCode`). -/
+def refuseM {m : Type → Type} [Monad m] (eprintln : String → m Unit) (f : Failure) : m UInt32 := do
+  eprintln f.text
+  pure f.exitCode
 
 /-- Read a journal's entries via an abstract opener that returns `none` when unreadable. -/
 def readJournalEntriesM {m : Type → Type} [Monad m] {J : Type}
@@ -1134,6 +1160,56 @@ theorem mainM_ok {m : Type → Type} [Monad m] [LawfulMonad m]
         pure runExit) := by
   simp [mainM, specPath, hr, bootSpec_some, hd]
 
+/-- When `act` succeeds with `a`, `tryOptM act` returns `some a`. -/
+theorem tryOptM_ok {m : Type → Type} {ε α : Type} [Monad m] [MonadExcept ε m]
+    (act : m α) (a : α)
+    (htry : ∀ h, tryCatch (some <$> act) h = pure (some a)) :
+    tryOptM act = pure (some a) :=
+  htry _
+
+/-- When `act` throws, `tryOptM act` catches the exception and returns `none`. -/
+theorem tryOptM_err {ε α : Type} (e : ε) :
+    tryOptM (m := Except ε) (α := α) (throw e) = pure none := rfl
+
+/-- When `act` throws, `tryUnitM act` catches the exception and returns `()`. -/
+theorem tryUnitM_err {ε : Type} (e : ε) :
+    tryUnitM (m := Except ε) (throw e) = pure () := by
+  simp [tryUnitM, tryCatch, MonadExcept.tryCatch, tryCatchThe, MonadExceptOf.tryCatch,
+    Except.tryCatch, throw, throwThe, MonadExceptOf.throw]
+
+/-- `openJournalOptM` returns `none` when opening the journal throws. -/
+theorem openJournalOptM_err {ε J : Type} (e : ε) (journal : String) (keyHome : Option String) :
+    openJournalOptM (m := Except ε) (J := J) (fun _ _ => throw e) journal keyHome = pure none :=
+  tryOptM_err e
+
+/-- `openJournalOptM` returns `some (j, arr)` when opening the journal succeeds. -/
+theorem openJournalOptM_ok {ε J : Type} (j : J) (arr : Array LungSpec.Entry) (journal : String) (keyHome : Option String) :
+    openJournalOptM (m := Except ε) (J := J) (fun _ _ => pure (j, arr)) journal keyHome = pure (some (j, arr)) := rfl
+
+/-- `writeTrailOptM` ignores exceptions when creating the trail directory or appending fails. -/
+theorem writeTrailOptM_err {ε : Type} (e : ε)
+    (dir : System.FilePath) (path : String) (bytes : ByteArray) :
+    writeTrailOptM (m := Except ε) (fun _ => throw e) (fun _ _ => pure ()) dir path bytes = pure () := by
+  simp [writeTrailOptM, tryUnitM, tryCatch, MonadExcept.tryCatch, tryCatchThe, MonadExceptOf.tryCatch,
+    Except.tryCatch, throw, throwThe, MonadExceptOf.throw]
+
+/-- `readFileOptM` returns `none` when reading the file throws. -/
+theorem readFileOptM_err {ε : Type} (e : ε) (path : String) :
+    readFileOptM (m := Except ε) (fun _ => throw e) path = pure none :=
+  tryOptM_err e
+
+/-- `readFileOptM` returns `some text` when reading the file succeeds. -/
+theorem readFileOptM_ok {ε : Type} (text path : String) :
+    readFileOptM (m := Except ε) (fun _ => pure text) path = pure (some text) := rfl
+
+/-- `readExcept` formats any `Refusal` from `read` using `Refusal.text`. -/
+theorem readExcept_eq (j : Json) :
+    readExcept j = (read j).mapError Refusal.text := rfl
+
+/-- `refuseM` prints `f.text` and returns `f.exitCode` (`2`). -/
+theorem refuseM_eq {m : Type → Type} [Monad m] (eprintln : String → m Unit) (f : Failure) :
+    refuseM eprintln f = (do eprintln f.text; pure f.exitCode) := rfl
+
 /-! ### Non-vacuity: concrete specs and values -/
 
 /-- A complete spec. -/
@@ -1280,5 +1356,12 @@ example : (portsOfHooksM (sampleHooksId false) sampleDecodedForCloud () () () ()
 example : runSessionM (m := Id) (fun _ => ()) (fun _ => ()) (fun _ => ())
     (fun sp prev rounds commit trace cl => portsOfHooksM (sampleHooksId true) sp prev rounds commit trace cl)
     (fun _ _ => ()) sampleDecodedForCloud none = () := rfl
+example : openJournalOptM (m := Except String) (J := Unit) (fun _ _ => throw "io") "/j" none = .ok none := rfl
+example : openJournalOptM (m := Except String) (J := Unit) (fun _ _ => pure ((), #[])) "/j" none = .ok (some ((), #[])) := rfl
+example : writeTrailOptM (m := Except String) (fun _ => throw "io") (fun _ _ => pure ()) "." "t" ByteArray.empty = .ok () := rfl
+example : readFileOptM (m := Except String) (fun _ => throw "io") "/missing" = .ok none := rfl
+example : readFileOptM (m := Except String) (fun _ => pure "hi") "/ok" = .ok (some "hi") := rfl
+example : (readExcept sample).isOk = true := by decide +kernel
+example : refuseM (m := Id) (fun _ => ()) .usage = 2 := rfl
 
 end LungSpec.OrchestrateMainRead
