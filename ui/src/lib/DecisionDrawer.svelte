@@ -5,6 +5,7 @@
     type AnswerAskResult,
     type AskDetailData,
     type AskDetailOption,
+    type AttachmentRow,
   } from "./gateway";
   import Confirmation from "./agent-elements/Confirmation.svelte";
   import Markdown from "./Markdown.svelte";
@@ -33,6 +34,34 @@
   let submitError = $state<string | null>(null);
   let answeredResult = $state<AnswerAskResult | null>(null);
   let pendingConfirmOption = $state<AskDetailOption | null>(null);
+  let attachments = $state.raw<AttachmentRow[]>([]);
+  let uploading = $state(false);
+  let uploadError = $state<string | null>(null);
+
+  function formatBytes(n: number): string {
+    if (n < 1024) return `${n} B`;
+    if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
+    return `${(n / (1024 * 1024)).toFixed(1)} MB`;
+  }
+
+  async function handleFileSelect(event: Event) {
+    const input = event.currentTarget as HTMLInputElement;
+    const files = input.files;
+    if (!askId || !files || files.length === 0) return;
+    uploading = true;
+    uploadError = null;
+    try {
+      for (const f of Array.from(files)) {
+        const added = await client.uploadAttachment(f, askId);
+        attachments = [added, ...attachments];
+      }
+      input.value = "";
+    } catch (err) {
+      uploadError = err instanceof GatewayError ? `${err.code}: ${err.message}` : String(err);
+    } finally {
+      uploading = false;
+    }
+  }
 
   const options = $derived.by((): AskDetailOption[] => {
     if (detail && detail.options.length > 0) return detail.options;
@@ -70,6 +99,11 @@
 
     let cancelled = false;
     loading = true;
+    attachments = [];
+    uploadError = null;
+    client.listAttachments(id).then((list) => {
+      if (!cancelled) attachments = list;
+    }).catch(() => {});
     client
       .askDetail(id)
       .then((res) => {
@@ -213,6 +247,40 @@
               disabled={submitting}
             />
           </label>
+
+          <div class="attach-box">
+            <div class="row-between">
+              <span class="muted">Attachments ({attachments.length}) · private R2 storage (accessible to operators, stewards &amp; workers)</span>
+              <label class="btn-ghost btn-sm attach-trigger">
+                {uploading ? "Uploading…" : "+ Attach file"}
+                <input
+                  type="file"
+                  multiple
+                  onchange={handleFileSelect}
+                  disabled={uploading || submitting}
+                  style="display:none"
+                />
+              </label>
+            </div>
+            {#if uploadError}
+              <div class="banner-error" role="alert">{uploadError}</div>
+            {/if}
+            {#if attachments.length > 0}
+              <ul class="attach-list">
+                {#each attachments as att (att.attachment_id)}
+                  <li class="attach-row">
+                    <a
+                      href={client.attachmentDownloadUrl(att.attachment_id)}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      class="mono"
+                    >{att.filename}</a>
+                    <span class="muted mono">{formatBytes(att.byte_size)}</span>
+                  </li>
+                {/each}
+              </ul>
+            {/if}
+          </div>
 
           {#if pendingConfirmOption}
             <Confirmation
@@ -367,5 +435,38 @@
     border-top: 1px solid var(--lung-border);
     display: flex;
     justify-content: flex-end;
+  }
+  .attach-box {
+    display: grid;
+    gap: 6px;
+    padding: 8px 10px;
+    border: 1px dashed var(--lung-border-strong);
+    border-radius: var(--lung-radius-sm);
+    background: var(--lung-bg);
+    font-size: 12px;
+  }
+  .attach-trigger {
+    cursor: pointer;
+    flex-shrink: 0;
+  }
+  .attach-list {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    display: grid;
+    gap: 4px;
+  }
+  .attach-row {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 8px;
+  }
+  .attach-row a {
+    color: var(--lung-text);
+    text-decoration: underline;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
 </style>

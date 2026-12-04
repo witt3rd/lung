@@ -282,6 +282,18 @@ export interface DecisionRecord {
   design_doc_refs: string[];
 }
 
+export interface AttachmentRow {
+  attachment_id: string;
+  ask_id: string | null;
+  filename: string;
+  content_type: string;
+  byte_size: number;
+  sha256: string;
+  storage_key: string;
+  uploaded_by_name: string | null;
+  created_at: string;
+}
+
 export interface AnsweredAskRecord {
   ask_id: string;
   question: string;
@@ -3347,6 +3359,38 @@ export class GatewayClient {
       reason: typeof raw.reason === "string" ? raw.reason : payload.reason,
       ttl_seconds: raw.ttl_seconds === undefined ? null : asOptNum(raw.ttl_seconds, "ttl_seconds"),
     };
+  }
+
+  async listAttachments(askId?: string): Promise<AttachmentRow[]> {
+    const qs = askId ? `?ask_id=${encodeURIComponent(askId)}` : "";
+    const res = await fetch(`${this.baseUrl}/v1/attachments${qs}`, {
+      headers: this.authHeaders({ Accept: "application/json" }),
+    });
+    if (!res.ok) return [];
+    const body = (await res.json().catch(() => null)) as { data?: { attachments?: unknown[] } } | null;
+    const raw = body?.data?.attachments;
+    return Array.isArray(raw) ? (raw as AttachmentRow[]) : [];
+  }
+
+  async uploadAttachment(file: File, askId?: string): Promise<AttachmentRow> {
+    const form = new FormData();
+    form.append("file", file);
+    if (askId) form.append("ask_id", askId);
+    const res = await fetch(`${this.baseUrl}/v1/attachments`, {
+      method: "POST",
+      headers: this.authHeaders(),
+      body: form,
+    });
+    const body = (await res.json().catch(() => null)) as { attachment?: AttachmentRow; error?: string; detail?: string } | null;
+    if (!res.ok || !body?.attachment) {
+      throw new GatewayError(res.status, body?.error ?? "upload_failed", body?.detail ?? `HTTP ${res.status}`);
+    }
+    return body.attachment;
+  }
+
+  attachmentDownloadUrl(attachmentId: string): string {
+    const base = `${this.baseUrl}/v1/attachments/${encodeURIComponent(attachmentId)}/download`;
+    return this.accessToken ? `${base}?token=${encodeURIComponent(this.accessToken)}` : base;
   }
 
   async answerAsk(payload: { ask_id: string; choice: string; note?: string }): Promise<AnswerAskResult> {

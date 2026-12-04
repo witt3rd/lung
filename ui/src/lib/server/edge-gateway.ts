@@ -28,6 +28,11 @@ export interface EdgeGatewayConfig {
 	clickhouseTable?: string;
 	/** Optional worker host label shown while waiting for ClickHouse events. */
 	defaultWorkerHost?: string;
+	/** Optional private R2 bucket binding for operator/ask attachments (content-addressed under attachments/). */
+	attachmentsBucket?: {
+		put(key: string, value: ArrayBuffer | ReadableStream | string, opts?: Record<string, unknown>): Promise<unknown>;
+		get(key: string): Promise<{ body: ReadableStream; size: number; httpMetadata?: { contentType?: string } } | null>;
+	};
 	/** Optional custom fetch implementation (defaults to globalThis.fetch). */
 	fetch?: typeof globalThis.fetch;
 }
@@ -363,6 +368,74 @@ export async function handleLungGateway(request: Request, cfg: EdgeGatewayConfig
 	if (pathname === '/v1/views/worker-tail.v1/stream') {
 		if (request.method !== 'GET') return jsonResp(405, { error: 'method_not_allowed' });
 		return handleWorkerTailStream(request, url, cfg);
+	}
+
+
+	// 2b. Attachments: GET /v1/attachments?ask_id=..., POST /v1/attachments (multipart upload -> R2 + lung.attachments), GET /v1/attachments/<id>/download
+	if (pathname === '/v1/attachments') {
+		if (request.method === 'GET') {
+			const askId = url.searchParams.get('ask_id') ?? null;
+			const r = await callRpc(cfg, 'lung_gateway_attachments_list', { p_ask_id: askId });
+			if (!r.ok) return jsonResp(r.status, { error: 'attachments_list_failed', detail: r.detail });
+			return jsonResp(200, envelope('attachments.v1', cfg.tenant, r.data));
+		}
+		if (request.method === 'POST') {
+			if (!cfg.attachmentsBucket) {
+				return jsonResp(503, { error: 'attachments_bucket_unconfigured' });
+			}
+			const form = await request.formData().catch(() => null);
+			if (!form) return jsonResp(400, { error: 'bad_request', detail: 'multipart/form-data required' });
+			const file = form.get('file');
+			if (!(file instanceof File) || file.size === 0) {
+				return jsonResp(400, { error: 'bad_request', detail: 'non-empty file required' });
+			}
+			const askIdRaw = form.get('ask_id');
+			const askId = typeof askIdRaw === 'string' && askIdRaw.trim() ? askIdRaw.trim() : null;
+			const safeName = file.name.replace(/[^A-Za-z0-9._-]/g, '_').slice(0, 160) || 'attachment.bin';
+			const buf = await file.arrayBuffer();
+			const hashBuf = await crypto.subtle.digest('SHA-256', buf);
+			const sha256 = Array.from(new Uint8Array(hashBuf))
+				.map((b) => b.toString(16).padStart(2, '0'))
+				.join('');
+			const storageKey = `attachments/${cfg.tenant}/${askId ?? 'general'}/${sha256}/${safeName}`;
+			const contentType = file.type || 'application/octet-stream';
+			await cfg.attachmentsBucket.put(storageKey, buf, { httpMetadata: { contentType } });
+			const r = await callRpc(cfg, 'lung_gateway_attachment_create', {
+				p_actor_email: actorEmail,
+				p_ask_id: askId,
+				p_filename: safeName,
+				p_content_type: contentType,
+				p_byte_size: buf.byteLength,
+				p_sha256: sha256,
+				p_storage_key: storageKey
+			});
+			if (!r.ok) return jsonResp(r.status, { error: 'attachment_record_failed', detail: r.detail });
+			return jsonResp(201, { ok: true, attachment: r.data });
+		}
+		return jsonResp(405, { error: 'method_not_allowed' });
+	}
+
+	if (pathname.startsWith('/v1/attachments/') && pathname.endsWith('/download')) {
+		if (request.method !== 'GET') return jsonResp(405, { error: 'method_not_allowed' });
+		if (!cfg.attachmentsBucket) return jsonResp(503, { error: 'attachments_bucket_unconfigured' });
+		const attId = pathname.slice('/v1/attachments/'.length, -'/download'.length);
+		if (!attId) return jsonResp(400, { error: 'bad_request' });
+		const r = await callRpc(cfg, 'lung_gateway_attachment_get', { p_attachment_id: attId });
+		if (!r.ok || !r.data || typeof r.data !== 'object') {
+			return jsonResp(404, { error: 'attachment_not_found' });
+		}
+		const meta = r.data as { storage_key?: string; filename?: string; content_type?: string };
+		if (!meta.storage_key) return jsonResp(404, { error: 'attachment_not_found' });
+		const obj = await cfg.attachmentsBucket.get(meta.storage_key);
+		if (!obj) return jsonResp(404, { error: 'attachment_blob_missing' });
+		return new Response(obj.body, {
+			status: 200,
+			headers: {
+				'content-type': meta.content_type || obj.httpMetadata?.contentType || 'application/octet-stream',
+				'content-disposition': `attachment; filename="${(meta.filename || 'file').replace(/"/g, '')}"`,
+				'cache-control': 'no-store'
+			}
+		});
 	}
 
 	// 3. GET /v1/views/<view>
