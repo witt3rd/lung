@@ -1,0 +1,62 @@
+{
+  "initiative_id": "58f61b21-6453-41c3-862c-1eebaeca5b73",
+  "initiative_slug": "I-15",
+  "assessment": {
+    "current_state": "Three more items from plan-I-15-19.json have landed on main: LungSpec.ServiceDecl preflightM/runCommandM/dispatchCommand helpers and theorems (735dd6a), impl/Lung/Onboard.lean preflight wiring to preflightM (6660c19, dropping Lung.Onboard to 0 deciding defs), and impl/Lung/OnboardMain.lean main wiring to runCommandM (fd03193, dropping Lung.OnboardMain to 0 deciding defs). S0 cloud provisioning (D-CH1 ClickHouse user/sizing, D-CF1 Cloudflare account/token, D-SB1 Supabase ref, D-OR1 OpenRouter workspace/key, D-GH1 GitHub App on Loamis/loamis) remains owner-gated outside offline worker sandboxes. On main, offline ClosureGate on Lung.OnboardMain.main now shows only 5 deciding definitions (1975 mass, 1.67% of executed Lean), all in Lung.CloudProbe (probePostgres 787, probeTargetWith 960, redactSecret 51, probeTargetValidated 156, trimSlash 21 \u2014 because i15-wire-cloud-probe-pure from waves 15-19 has not landed yet), and unspecified mass is 16462 (well below the banked floor 31591 in scripts/scoreboard/lung-onboard.txt). Additionally, impl/Lung/StatePortDb.lean (carried forward from waves 2-19, still absent on main) does not yet exist as a thin Postgres I/O adapter over LungSpec.StatePort.",
+    "rationale": "While owner-gated S0 cloud provisioning (D-CH1, D-CF1, D-SB1, D-OR1, D-GH1) proceeds outside offline worker sandboxes, wave 20 of I-15 finishes the carried-forward StatePortDb and CloudProbe items, banks the improved lung-onboard scoreboard floor, and expands S0/S3/S6 offline spec+adapter coverage in five small (~150-line), file-disjoint (with explicit deps where serialized), offline-verifiable items that avoid all files held by active waves (I-03, I-04, I-06, I-07, I-08, I-09, I-10, I-11, I-12, I-13, I-14, I-19, I-20, I-21), lakefile.lean, and .land/areas.json: (1) i15-state-port-db-impl (carried forward): add thin Postgres I/O adapter impl/Lung/StatePortDb.lean over LungSpec.StatePort (using PoolQueue.Conn / psql runner seam, transaction-local RLS session context, StateVersion check, CAS fencing, and idempotency keys) with def selfTest : IO UInt32 over a mock psql runner (auto-registered in lung-check); (2) i15-wire-cloud-probe-pure (carried forward from waves 15-19, spec already landed in cba91be): switch impl/Lung/CloudProbe.lean to LungSpec.CloudProbe's proved helpers (redactSecret, trimSlash, postgresProbeSql, postgresPsqlArgs, decidePostgresOutput, dispatchTarget, dispatchValidated), eliminating all 5 remaining deciding defs (1975 mass) in Lung.OnboardMain.main; (3) i15-bank-lung-onboard-floor (depends on i15-wire-cloud-probe-pure): run scripts/scoreboard.sh --write (or update scripts/scoreboard/lung-onboard.txt) to bank the improved lung-onboard unspecified-mass floor (from 31591 down to <=14500 with 0 deciding nodes); (4) i15-cloud-probe-http-request-spec: move pure HTTP probe request construction (clickHouseRequest, r2Request, openRouterRequest, githubAppRequest, parseJsonProbeResponse) into spec/LungSpec/CloudProbe.lean with theorems and non-vacuity witnesses so HTTP probe formatting is proved in spec; and (5) i15-wire-cloud-probe-http-requests (depends on i15-wire-cloud-probe-pure and i15-cloud-probe-http-request-spec): switch impl/Lung/CloudProbe.lean's probeClickHouse, probeR2, probeOpenRouter, and probeGitHubApp to LungSpec.CloudProbe's proved request/response helpers, shrinking unverified mass further.",
+    "priorities": "P0: (1) i15-state-port-db-impl (thin StatePortDb Postgres adapter + lung-check selfTest over StatePort, carried forward); (2) i15-wire-cloud-probe-pure (switch impl/Lung/CloudProbe.lean to LungSpec.CloudProbe proved helpers, driving Lung.OnboardMain.main to 0 deciding defs); (3) i15-bank-lung-onboard-floor (bank improved lung-onboard unspecified-mass floor in scripts/scoreboard/lung-onboard.txt, depends on i15-wire-cloud-probe-pure). P1: (4) i15-cloud-probe-http-request-spec (pure HTTP probe request builders and JSON response check in spec/LungSpec/CloudProbe.lean with theorems); (5) i15-wire-cloud-probe-http-requests (switch impl/Lung/CloudProbe.lean HTTP probes to LungSpec.CloudProbe request/response helpers, depends on i15-wire-cloud-probe-pure and i15-cloud-probe-http-request-spec).",
+    "risks": "Worker sandboxes are offline and cannot provision or probe live Supabase, ClickHouse Cloud, Cloudflare Secrets Store/R2, OpenRouter, or GitHub Apps (S0 owner gates D-CH1, D-CF1, D-SB1, D-OR1, D-GH1). All 5 items are strictly offline-verifiable via lake env lean --run scripts/ClosureGate.lean --module Lung.OnboardMain --entry Lung.OnboardMain.main --handlers --top, lake build, lung-check (auto-discovered via def selfTest : IO UInt32), scripts/scoreboard.sh --check, and scripts/tier1.sh. File dependencies within this wave (CloudProbe.lean spec -> CloudProbe.lean impl, and CloudProbe.lean impl -> scripts/scoreboard/lung-onboard.txt) are strictly serialized via deps, and none of the 5 items touch lakefile.lean, .land/areas.json, PoolQueue.lean, WorkMain.lean, ServeMain.lean, Steward.lean, JudgeReportMain.lean, DispatchTick.lean, OrchestrateMain.lean, Dispatch.lean, or any file held by active waves."
+  },
+  "items": [
+    {
+      "slug": "i15-state-port-db-impl",
+      "title": "Lung in the cloud (I-15 S1): add thin Postgres I/O adapter impl/Lung/StatePortDb.lean over LungSpec.StatePort with lung-check selfTest",
+      "files": [
+        "impl/Lung/StatePortDb.lean"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i15-wire-cloud-probe-pure",
+      "title": "Lung in the cloud (I-15 S0): switch impl/Lung/CloudProbe.lean to LungSpec.CloudProbe proved helpers (eliminate deciding mass)",
+      "files": [
+        "impl/Lung/CloudProbe.lean"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i15-bank-lung-onboard-floor",
+      "title": "Lung in the cloud (I-15 S0/S6): bank improved lung-onboard unspecified-mass floor in scripts/scoreboard/lung-onboard.txt",
+      "files": [
+        "scripts/scoreboard/lung-onboard.txt"
+      ],
+      "deps": [
+        "i15-wire-cloud-probe-pure"
+      ],
+      "priority": 0
+    },
+    {
+      "slug": "i15-cloud-probe-http-request-spec",
+      "title": "Lung in the cloud (I-15 S0): move HTTP probe request construction and JSON response checks into LungSpec.CloudProbe with theorems",
+      "files": [
+        "spec/LungSpec/CloudProbe.lean"
+      ],
+      "deps": [],
+      "priority": 1
+    },
+    {
+      "slug": "i15-wire-cloud-probe-http-requests",
+      "title": "Lung in the cloud (I-15 S0): switch impl/Lung/CloudProbe.lean HTTP probes to LungSpec.CloudProbe request/response helpers",
+      "files": [
+        "impl/Lung/CloudProbe.lean"
+      ],
+      "deps": [
+        "i15-wire-cloud-probe-pure",
+        "i15-cloud-probe-http-request-spec"
+      ],
+      "priority": 1
+    }
+  ]
+}
