@@ -578,6 +578,109 @@ const FIXTURES = {
       pgmq_attached: true,
     },
   },
+  itemDetail: {
+    view: "item.v1",
+    tenant: "fixture",
+    project: null,
+    as_of_ms: 1732752000000,
+    freshness: "live",
+    data: {
+      item: {
+        id: "agent-ui-styleguide-and-fixture-shots-001",
+        slug: "agent-ui-styleguide-and-fixture-shots-001",
+        title: "UI Design System & Verification (Orca-inspired)",
+        prompt: "Verify monochrome tokens, layout, and flight timeline rendering.",
+        intent: "Verify monochrome tokens, layout, and flight timeline rendering.",
+        status: "running",
+        priority: 1,
+        files: ["ui/scripts/fixture-shots.mjs", "scripts/test_ui_fixtures.sh"],
+        project: "lung",
+        initiative_slug: "I-14",
+        initiative_title: "Shared UI",
+        created_at: 1732751500,
+        updated_at: 1732751940,
+        host: "worker-alpha",
+        holder: "worker-alpha",
+        lease_age_seconds: 185,
+      },
+      outcome: null,
+      lineage: [],
+      incident: null,
+    },
+  },
+  flight: {
+    view: "flight.v1",
+    tenant: "fixture",
+    project: null,
+    as_of_ms: 1732752000000,
+    freshness: "live",
+    data: {
+      run_id: "run-ui-001",
+      item_id: "agent-ui-styleguide-and-fixture-shots-001",
+      slug: "agent-ui-styleguide-and-fixture-shots-001",
+      project: "lung",
+      status: "running",
+      host: "worker-alpha",
+      complete: false,
+      dead: false,
+      event_count: 3,
+      spent_pico: "1850000000000",
+      wall_seconds: 185,
+      landed_sha: null,
+      phases: [
+        { phase: "claimed", start: 1732751815, finish: 1732751817, event_count: 1 },
+        { phase: "build", start: 1732751817, finish: 1732751900, event_count: 1 },
+        { phase: "verify", start: 1732751900, finish: null, event_count: 1 },
+      ],
+      events: [
+        {
+          seq: 1,
+          at: 1732751815,
+          phase: "claimed",
+          kind: "lease.acquired",
+          title: "Claimed on worker-alpha",
+          detail: "Slot 2 leased for impl work",
+          host: "worker-alpha",
+          tone: "ready",
+          spent_pico: null,
+          wall_seconds: 2,
+          pointer: null,
+        },
+        {
+          seq: 2,
+          at: 1732751860,
+          phase: "build",
+          kind: "lake.build",
+          title: "Built LungSpec & Lung",
+          detail: "Zero warnings in 43s",
+          host: "worker-alpha",
+          tone: "ready",
+          spent_pico: "920000000000",
+          wall_seconds: 43,
+          pointer: "ptr://build/101",
+        },
+        {
+          seq: 3,
+          at: 1732751940,
+          phase: "verify",
+          kind: "tier1.running",
+          title: "Running headless Chromium fixture checks",
+          detail: "Checking desktop (1280x800) and mobile (390x844) viewports",
+          host: "worker-alpha",
+          tone: "running",
+          spent_pico: "930000000000",
+          wall_seconds: 140,
+          pointer: "ptr://log/102",
+        },
+      ],
+      gaps: [
+        { kind: "heartbeat_gap", seq: 2, phase: "build", label: "Delayed heartbeat (12s)" },
+      ],
+      log_pointers: [
+        { kind: "worker_log", label: "Worker stdout", url: null, pointer: "ptr://worker-alpha/run-ui-001.log", size_bytes: 24576 },
+      ],
+    },
+  },
 };
 
 function buildOfflineHarnessHtml() {
@@ -832,6 +935,81 @@ ${decisionsCss}
           </div>
         </div>\`;
       }
+      if (drawerMode === "work-unit") {
+        const it = FIXTURES.itemDetail.data.item;
+        const fl = FIXTURES.flight.data;
+        const toneCls = (t) => (t === "neutral" ? "" : t);
+        return \`<div class="drawer-backdrop" role="dialog" aria-modal="true" aria-label="Work unit details">
+          <div class="drawer">
+            <div class="panel-head">
+              <div>
+                <div class="badge-row">
+                  <span class="badge running">\${esc(it.status)}</span>
+                  <span class="badge">p\${it.priority}</span>
+                  <span class="badge mono">\${esc(it.initiative_slug)}</span>
+                </div>
+                <h3>\${esc(it.title)}</h3>
+                <div class="muted mono">\${esc(it.id)}</div>
+              </div>
+              <button type="button" class="btn-ghost btn-sm close-btn" onclick="window.__openDrawer(null)" aria-label="Close">Close</button>
+            </div>
+            <section class="drawer-section">
+              <div class="section-label">Work Unit</div>
+              <dl class="detail-kv">
+                <dt>Project</dt><dd class="mono">\${esc(it.project)}</dd>
+                <dt>Initiative</dt><dd>\${esc(it.initiative_title)}</dd>
+                <dt>Running on</dt><dd class="mono">\${esc(it.host)} <span class="muted">(3m 5s elapsed)</span></dd>
+                <dt>Files</dt><dd class="mono">\${esc(it.files.join(", "))}</dd>
+              </dl>
+            </section>
+            <section class="drawer-section" aria-label="Run flight timeline">
+              <div class="row-between">
+                <div class="section-label">Flight Timeline</div>
+                <div class="badge-row">
+                  <span class="badge mono">\${fl.events.length} events</span>
+                  <span class="badge mono">3m 5s</span>
+                  <span class="badge cost mono">$1.85</span>
+                </div>
+              </div>
+              <div class="badge-row">
+                \${fl.phases.map(ph => \`<span class="badge mono">\${esc(ph.phase)} · \${ph.event_count}</span>\`).join("")}
+              </div>
+              <div class="flight-gaps" role="status">
+                \${fl.gaps.map(g => \`<span class="badge warn mono">Gap: \${esc(g.label)} (#\${g.seq})</span>\`).join("")}
+              </div>
+              <ol class="flight-timeline">
+                \${fl.events.map(ev => \`<li class="flight-event">
+                  <div class="row-between">
+                    <div class="badge-row">
+                      <span class="badge \${toneCls(ev.tone)}">\${esc(ev.phase)}</span>
+                      <span class="flight-event-title">\${esc(ev.title)}</span>
+                    </div>
+                    <span class="muted mono flight-event-time">11:59:00</span>
+                  </div>
+                  \${ev.detail ? \`<div class="muted flight-event-detail">\${esc(ev.detail)}</div>\` : ""}
+                  <div class="flight-event-meta mono muted">
+                    \${ev.host ? \`<span>host \${esc(ev.host)}</span>\` : ""}
+                    \${ev.wall_seconds != null ? \`<span>\${ev.wall_seconds}s</span>\` : ""}
+                    \${ev.spent_pico ? \`<span>$0.92</span>\` : ""}
+                    \${ev.pointer ? \`<span>\${esc(ev.pointer)}</span>\` : ""}
+                  </div>
+                </li>\`).join("")}
+              </ol>
+              <div class="flight-logs">
+                <div class="section-label">Evidence &amp; Logs</div>
+                <ul class="detail-list">
+                  \${fl.log_pointers.map(lp => \`<li class="mono muted">\${esc(lp.label)}: \${esc(lp.pointer)}</li>\`).join("")}
+                </ul>
+              </div>
+            </section>
+            <div class="drawer-actions">
+              <button type="button" class="btn-ghost btn-sm">Live Worker Tail</button>
+              <button type="button" class="btn-ghost btn-sm">Steer</button>
+              <button type="button" class="btn-ghost btn-sm">Cancel</button>
+            </div>
+          </div>
+        </div>\`;
+      }
       if (drawerMode === "steward") {
         return \`<div class="drawer-backdrop" role="dialog" aria-modal="true" aria-label="Contextual Steward Chat">
           <div class="steward-drawer">
@@ -892,6 +1070,8 @@ function startFixtureServer() {
         "incident.v1": FIXTURES.incidentDetail,
         "kpi-detail.v1": FIXTURES.kpiDetailCost,
         "costs.v1": FIXTURES.costs,
+        "item.v1": FIXTURES.itemDetail,
+        "flight.v1": FIXTURES.flight,
         "chat-sessions.v1": { view: "chat-sessions.v1", tenant: "fixture", project: null, as_of_ms: 1732752000000, freshness: "live", data: { sessions: [] } },
       };
       const payload = map[name];
@@ -1016,6 +1196,7 @@ async function runChromiumChecks(baseUrl, outDir) {
       { name: "decision-drawer", fn: "window.__setView && (window.__setView('today'), window.__openDrawer('decision'))" },
       { name: "incident-drawer", fn: "window.__setView && (window.__setView('today'), window.__openDrawer('incident'))" },
       { name: "kpi-cost-drawer", fn: "window.__setView && (window.__setView('today'), window.__openDrawer('kpi-cost'))" },
+      { name: "work-unit-drawer", fn: "window.__setView && (window.__setView('today'), window.__openDrawer('work-unit'))" },
     ];
 
     const failures = [];
