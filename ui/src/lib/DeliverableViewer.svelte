@@ -3,10 +3,12 @@
 
   let {
     deliverables = [],
+    embedded = false,
     onSelectItem,
     onAskSteward,
   }: {
     deliverables: WorkDeliverable[];
+    embedded?: boolean;
     onSelectItem?: (itemId: string) => void;
     onAskSteward?: (ctx: { project?: string | null; prompt: string; label?: string }) => void;
   } = $props();
@@ -34,14 +36,20 @@
   }
 </script>
 
-<section class="panel" aria-label="Deliverables">
-  <div class="panel-head">
-    <div>
-      <h2>Deliverables</h2>
-      <p class="muted">Verified commits, changed files, updated docs, and unlocked downstream work.</p>
+<section class:panel={!embedded} aria-label="Deliverables">
+  {#if !embedded}
+    <div class="panel-head">
+      <div>
+        <h2>Deliverables</h2>
+        <p class="muted">Verified commits, changed files, updated docs, and unlocked downstream work.</p>
+      </div>
+      <span class="badge progress">{deliverables.length} recorded</span>
     </div>
-    <span class="badge progress">{deliverables.length} recorded</span>
-  </div>
+  {:else}
+    <p class="muted" style="margin: 0 0 10px; font-size: 12px;">
+      Verified commits, changed files, updated docs, and unlocked downstream work.
+    </p>
+  {/if}
 
   {#if deliverables.length === 0}
     <p class="muted">No deliverables recorded in this scope yet.</p>

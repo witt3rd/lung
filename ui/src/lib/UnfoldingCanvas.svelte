@@ -1025,19 +1025,25 @@
     {/if}
 
     {#if deliverables.length > 0}
-      <details class="story-disclosure">
-        <summary class="story-disclosure-summary">
-          <span><strong>Completed Work &amp; Deliverables</strong> · {deliverables.length} recent verified commits</span>
-          <span class="muted">Click to browse</span>
+      <details class="panel story-disclosure" aria-label="Completed work and deliverables">
+        <summary class="story-disclosure-head">
+          <span>
+            <strong>Completed Work &amp; Deliverables</strong>
+            <span class="muted"> · {deliverables.length} recent verified commits</span>
+          </span>
+          <span class="badge progress">{deliverables.length} {deliverables.length === 1 ? "commit" : "commits"}</span>
         </summary>
-        <DeliverableViewer
-          {deliverables}
-          onSelectItem={(id) => {
-            selectedItemId = id;
-            onSelectWorkUnit(id);
-          }}
-          {onAskSteward}
-        />
+        <div class="story-disclosure-body">
+          <DeliverableViewer
+            {deliverables}
+            embedded={true}
+            onSelectItem={(id) => {
+              selectedItemId = id;
+              onSelectWorkUnit(id);
+            }}
+            {onAskSteward}
+          />
+        </div>
       </details>
     {/if}
   {/if}
