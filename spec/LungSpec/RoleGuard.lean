@@ -1,5 +1,6 @@
 import LungSpec.System
 import LungSpec.Fleetwork
+import LungSpec.OneMoney
 /-! # Which role a process may run as, at which depth, and what profile it gets (glue inventory row 11)
 
 `lung-agent` reads three things from its environment before it does anything else: `LUNG_ROLE`, `LUNG_DEPTH`, and the verifier's switches.
@@ -163,6 +164,71 @@ theorem profileOf_unknown (w r a f b c n g t : Nat) (h : ¬ (1 ≤ t ∧ t ≤ n
 
 /-- Rounds are the machine's gate budget, nothing else on the profile moves with them. -/
 theorem profileOf_gate (w r a f b c n g : Nat) : (profileOf w r a f b c n g).gateRounds = g := rfl
+
+/-- **One-money profile**: a run's profile wired with `LungSpec.OneMoney` (`SpendRun.Settings`): no cost-unit limit
+(`budget = moneyUnits`, `reserve = 0`, `spendCap = moneyUnits + 1`) because the dollar fuse (`st.fuse`) is the
+sole money ceiling. -/
+def profileOfOneMoney (window admitCap followCap callsPerHour nTools gateRounds : Nat)
+    (_st : SpendRun.Settings) : Profile :=
+  profileOf window 0 admitCap followCap moneyUnits callsPerHour nTools gateRounds
+
+/-- **Every one-money profile is well formed**. -/
+theorem profileOfOneMoney_wf (w a f c n g : Nat) (st : SpendRun.Settings) :
+    (profileOfOneMoney w a f c n g st).Wf :=
+  profileOf_wf w 0 a f moneyUnits c n g
+
+/-- **A one-money profile uses `moneyUnits` (`budgetOf true _`)** with zero cost-unit reserve. -/
+theorem profileOfOneMoney_limits (w a f c n g : Nat) (st : SpendRun.Settings) (b : Nat) :
+    (profileOfOneMoney w a f c n g st).limits.budget = budgetOf true b ∧
+    (profileOfOneMoney w a f c n g st).limits.reserve = 0 :=
+  ⟨rfl, rfl⟩
+
+/-- **The one-money profile permits exactly the tools the role has.** -/
+theorem profileOfOneMoney_allows_iff (w a f c n g t : Nat) (st : SpendRun.Settings) :
+    verdict (profileOfOneMoney w a f c n g st).rules t = .allow ↔ 1 ≤ t ∧ t ≤ n :=
+  profileOf_allows_iff w 0 a f moneyUnits c n g t
+
+/-- **One-money settings from the environment** (`OneMoney.settingsOf`), producing either a typed usage refusal
+or a well-formed `profileOfOneMoney` governed solely by the dollar fuse. -/
+def profileOfOneMoneyEnv (window admitCap followCap callsPerHour nTools gateRounds : Nat)
+    (get : String → Option String) : Except String Profile :=
+  (OneMoney.settingsOf get).map (profileOfOneMoney window admitCap followCap callsPerHour nTools gateRounds)
+
+/-- **An environment accepted by `profileOfOneMoneyEnv` yields a well-formed profile** with `budget = moneyUnits`
+and `reserve = 0`. -/
+theorem profileOfOneMoneyEnv_ok (w a f c n g : Nat) (get : String → Option String) (p : Profile)
+    (h : profileOfOneMoneyEnv w a f c n g get = .ok p) :
+    p.Wf ∧ p.limits.budget = moneyUnits ∧ p.limits.reserve = 0 := by
+  unfold profileOfOneMoneyEnv at h
+  cases hs : OneMoney.settingsOf get with
+  | error e => simp [hs, Except.map] at h
+  | ok st =>
+    simp [hs, Except.map] at h
+    subst h
+    exact ⟨profileOfOneMoney_wf w a f c n g st, rfl, rfl⟩
+
+/-- **Non-vacuity witness**: a valid `OneMoney.settingsOf` environment produces a well-formed `profileOfOneMoneyEnv`
+whose `budget` is `moneyUnits` and whose `reserve` is `0`. -/
+example :
+    ∃ p, profileOfOneMoneyEnv 128000 32000 16 300 4 5 (fun v =>
+      if v = "LUNG_ALLOWANCE_USD" then some "2"
+      else if v = "LUNG_FUSE_USD" then some "5"
+      else none) = .ok p ∧ p.Wf ∧ p.limits.budget = moneyUnits ∧ p.limits.reserve = 0 := by
+  have ha : Money.ofDecimal "2" = some 2000000000000 := by decide
+  have hf : Money.ofDecimal "5" = some 5000000000000 := by decide
+  have hp : SpendRun.settingsOf.pricesOf (fun v =>
+      if v = "LUNG_ALLOWANCE_USD" then some "2"
+      else if v = "LUNG_FUSE_USD" then some "5"
+      else none) = .ok none := by
+    simp [SpendRun.settingsOf.pricesOf]
+  have hs : OneMoney.settingsOf (fun v =>
+      if v = "LUNG_ALLOWANCE_USD" then some "2"
+      else if v = "LUNG_FUSE_USD" then some "5"
+      else none) = .ok ⟨2000000000000, 5000000000000, none⟩ := by
+    simp [OneMoney.settingsOf, ha, hf, hp]
+  refine ⟨profileOfOneMoney 128000 32000 16 300 4 5 ⟨2000000000000, 5000000000000, none⟩, ?_,
+    profileOfOneMoney_wf _ _ _ _ _ _ _, rfl, rfl⟩
+  simp [profileOfOneMoneyEnv, hs, Except.map]
 
 /-! ## The finish gate's switches -/
 
