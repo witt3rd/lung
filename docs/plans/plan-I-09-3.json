@@ -1,0 +1,71 @@
+{
+  "initiative_id": "1349c93b-e2ef-40f4-864d-f619710bf002",
+  "initiative_slug": "I-09",
+  "assessment": {
+    "current_state": "All 9 unwired LungSpec impact modules (ImpactClasses, ImpactFloors, ImpactJudge, ImpactOutcomes, ImpactShadow, ImpactKey, ImpactLearn, ImpactCard, ImpactWindow) and additive pgroll migration pool/migrations/0014_impact_tables.json are landed on main with 0 sorry. However, four lung-side Slice 2/4 items remain unlanded: (1) LungSpec.Doctor.requiredMigrations and pool/plan-conformance.sh still only check 0001..0013 and do not yet verify 0014_impact_tables or its 6 impact_* tables; (2) no thin Postgres I/O port impl/Lung/ImpactDb.lean (or offline fake-psql ImpactDbCheck) exists yet over PoolQueue.Conn for 0014_impact_tables; (3) no pure Slice 2 shadow-rating orchestration spec (LungSpec.ImpactShadowRun) exists yet to compose ImpactClasses + ImpactFloors + ImpactJudge + ImpactKey + ImpactCard + ImpactShadow for proposed fixes and protected-path changes; and (4) no offline boundary conformance script or ShadowGate/Telemetry integration spec exists for impact shadow scoring and replay fixtures. External/owner-gated steps (birthing witt3rd/vbm/lib/{vbm-impact,vbm-card}, re-pinning .land/pins.lock, and owner sign-off on D-IMP1) remain outside offline lung worker sandboxes.",
+    "rationale": "Per docs/studies/impact/libraries.md (\u00a71.3, \u00a73.2, \u00a74 Slice 2 & Slice 3) and decision 0081, while vbm-impact/vbm-card birth and .land/pins.lock re-pinning happen in witt3rd/vbm, lung can immediately advance Slice 2 (Shadow Rating) and Slice 3 (Labelled Replay) in small (~150-line), file-disjoint, branch-by-abstraction items: (1) sync LungSpec.Doctor.requiredMigrations and pool/plan-conformance.sh to include 0014_impact_tables (and its 6 tables + negative constraint checks); (2) add thin Postgres I/O port impl/Lung/ImpactDb.lean over PoolQueue.Conn for 0014_impact_tables (append-only assessment/decision/answer/outcome/preference_event + policy upsert, enforcing recorder_id <> acting_agent and seq CAS); (3) add offline fake-psql conformance suite impl/Lung/ImpactDbCheck.lean (auto-discovered by Registry.lean via gen-aggregates.sh); (4) add pure Slice 2 shadow-rating pipeline spec spec/LungSpec/ImpactShadowRun.lean (composing ImpactFloors, ImpactJudge blind request/decode, ImpactKey, ImpactCard 7-part builder, and ImpactShadow routeShadow/scoreBatch with non-vacuity witnesses); (5) add pure Slice 3 labelled replay & graduation gate spec spec/LungSpec/ImpactReplay.lean (verifying 0 missed must-asks across deterministic replay cases + ShadowGate integration); and (6) add pure ImpactTelemetry spec spec/LungSpec/ImpactTelemetry.lean projecting impact decisions, shadow ratings, and outcomes onto TelemetryEvent.",
+    "priorities": "P0: (1) i09-doctor-0014-sync (sync LungSpec.Doctor.requiredMigrations and pool/plan-conformance.sh to verify 0014_impact_tables and its 6 tables); (2) i09-impact-db-port (add thin Postgres I/O port impl/Lung/ImpactDb.lean over PoolQueue.Conn for 0014_impact_tables); (3) i09-impact-shadow-run-spec (add unwired LungSpec.ImpactShadowRun composing ImpactFloors + ImpactJudge + ImpactKey + ImpactCard + ImpactShadow for Slice 2 shadow-rating of proposed fixes). P1: (4) i09-impact-db-check (add offline fake-psql conformance suite impl/Lung/ImpactDbCheck.lean for ImpactDb); (5) i09-impact-replay-spec (add unwired LungSpec.ImpactReplay for Slice 3 labelled replay fixtures and 0-missed-must-ask graduation checks); (6) i09-impact-telemetry-spec (add unwired LungSpec.ImpactTelemetry for ImpactTelemetryPort typed TelemetryEvent projection).",
+    "risks": "Worker sandboxes are offline and cannot push to witt3rd/vbm or connect to live Postgres; therefore, all new Lean specs remain unwired in spec/LungSpec/*.lean (0 sorry, LeanJson.Compat only, no Lean.Data.Json, with non-vacuity witnesses for every conditional theorem) and ImpactDbCheck uses a fake psql script. None of the 6 items touch PoolQueue.lean, QueueCli.lean, StewardRun.lean, Steward.lean, ServeMain.lean, WorkMain.lean, DispatchTick.lean, CharterDb.lean, AllowanceLedgerDb.lean, lakefile.lean, .land/areas.json, or scripts/gen-aggregates.sh, avoiding all collisions with active I-03, I-04, I-06, I-07, I-08, I-10, I-11, I-12, I-13, I-15, I-19, I-20, and I-21 waves."
+  },
+  "items": [
+    {
+      "slug": "i09-doctor-0014-sync",
+      "title": "Impact (I-09): add 0014_impact_tables to LungSpec.Doctor.requiredMigrations and pool/plan-conformance.sh (6 impact_* tables + negative checks)",
+      "files": [
+        "spec/LungSpec/Doctor.lean",
+        "pool/plan-conformance.sh"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i09-impact-db-port",
+      "title": "Impact (I-09): add thin Postgres I/O port impl/Lung/ImpactDb.lean over PoolQueue.Conn for 0014_impact_tables (policy, assessment, decision, answer, outcome, preference_event)",
+      "files": [
+        "impl/Lung/ImpactDb.lean"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i09-impact-db-check",
+      "title": "Impact (I-09): add offline fake-psql conformance suite impl/Lung/ImpactDbCheck.lean for ImpactDb (SQL bindings, roundtrips, recorder_id != acting_agent refusal)",
+      "files": [
+        "impl/Lung/ImpactDbCheck.lean"
+      ],
+      "deps": [
+        "i09-impact-db-port"
+      ],
+      "priority": 1
+    },
+    {
+      "slug": "i09-impact-shadow-run-spec",
+      "title": "Impact (I-09): add unwired LungSpec.ImpactShadowRun spec composing ImpactFloors, ImpactJudge, ImpactKey, ImpactCard, and ImpactShadow for Slice 2 shadow-rating",
+      "files": [
+        "spec/LungSpec/ImpactShadowRun.lean"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i09-impact-replay-spec",
+      "title": "Impact (I-09): add unwired LungSpec.ImpactReplay spec for Slice 3 labelled replay fixtures, 0-missed-must-ask verification, and ShadowGate integration",
+      "files": [
+        "spec/LungSpec/ImpactReplay.lean"
+      ],
+      "deps": [
+        "i09-impact-shadow-run-spec"
+      ],
+      "priority": 1
+    },
+    {
+      "slug": "i09-impact-telemetry-spec",
+      "title": "Impact (I-09): add unwired LungSpec.ImpactTelemetry spec projecting impact decisions, shadow ratings, and outcomes onto TelemetryEvent",
+      "files": [
+        "spec/LungSpec/ImpactTelemetry.lean"
+      ],
+      "deps": [],
+      "priority": 1
+    }
+  ]
+}
