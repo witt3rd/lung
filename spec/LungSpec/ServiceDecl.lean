@@ -548,6 +548,39 @@ def alignAppliedEntry (files : List MigrationEntry) (a : MigrationEntry) : Migra
 def alignAppliedChecksums (files applied : List MigrationEntry) : List MigrationEntry :=
   applied.map (alignAppliedEntry files)
 
+/-- Predicate for supported migration filenames (`.json` or `.sql`). -/
+def isMigrationFileName (fileName : String) : Bool :=
+  fileName.endsWith ".json" || fileName.endsWith ".sql"
+
+/-- Byte-order comparator on filenames for deterministic migration scanning (`SortCore.sortBy`). -/
+def fileNameLe (a b : String) : Bool := decide (a ≤ b)
+
+/-- `fileNameLe` is a total preorder (`SortCore.TotalPre`), enabling `SortCore.sortBy_sorted`. -/
+theorem fileNameLe_totalPre : LungSpec.SortCore.TotalPre fileNameLe where
+  trans a b c h1 h2 := by
+    simp only [fileNameLe, decide_eq_true_eq] at *; exact String.le_trans h1 h2
+  total a b := by
+    simp only [fileNameLe, Bool.or_eq_true, decide_eq_true_eq]; exact String.le_total a b
+
+/-- Filter directory filenames to `.json` / `.sql` migration files and sort them deterministically. -/
+def filterAndSortMigrationNames (names : List String) : List String :=
+  LungSpec.SortCore.sortBy fileNameLe (names.filter isMigrationFileName)
+
+/-- Construct a `MigrationEntry` from a migration filename, raw file content, and precomputed checksum,
+failing closed when the filename lacks a leading numeric version prefix. -/
+def buildMigrationEntry (fileName body checksum : String) : Except String MigrationEntry :=
+  match parseMigrationVersion fileName with
+  | none => .error s!"migration file missing numeric prefix: {fileName}"
+  | some ver =>
+    .ok { version := ver
+        , name := migrationNameOfFile fileName
+        , additive := isAdditiveFile fileName body
+        , checksum }
+
+/-- Whether `preflight` should skip querying `pgroll.migrations` (when no migration files exist). -/
+def shouldSkipAppliedQuery (files : List MigrationEntry) : Bool :=
+  files.isEmpty
+
 /-- Plan unapplied migrations in order, failing closed on order errors, checksum mismatches, or missing files. -/
 def planMigrations (files applied : List MigrationEntry) : Except Refusal (List MigrationImpact) :=
   match checkStrictOrder none files with
@@ -1456,5 +1489,74 @@ theorem witness_onboard_main_dispatch_helpers :
   · intro raw hp
     rw [decodeBroadcastConfigText_ok_json "bc.json" raw (.obj .empty) hp]
     decide +kernel
+
+/-! ## Migration File Scan, Entry Construction & Preflight Skip Theorems -/
+
+/-- `filterAndSortMigrationNames` is a permutation of the filtered `.json`/`.sql` filenames. -/
+theorem filterAndSortMigrationNames_perm (names : List String) :
+    (filterAndSortMigrationNames names).Perm (names.filter isMigrationFileName) :=
+  LungSpec.SortCore.sortBy_perm fileNameLe _
+
+/-- `filterAndSortMigrationNames` is sorted in byte order (`fileNameLe`). -/
+theorem filterAndSortMigrationNames_sorted (names : List String) :
+    LungSpec.SortCore.Sorted fileNameLe (filterAndSortMigrationNames names) :=
+  LungSpec.SortCore.sortBy_sorted fileNameLe_totalPre _
+
+/-- Membership in `filterAndSortMigrationNames` holds iff the name is in `names` and has a `.json` or `.sql` suffix. -/
+theorem filterAndSortMigrationNames_mem (names : List String) (n : String) :
+    n ∈ filterAndSortMigrationNames names ↔ n ∈ names ∧ isMigrationFileName n = true := by
+  unfold filterAndSortMigrationNames
+  rw [LungSpec.SortCore.sortBy_mem, List.mem_filter]
+
+/-- `buildMigrationEntry` fails closed when `parseMigrationVersion fileName = none`. -/
+theorem buildMigrationEntry_missing_prefix (fileName body checksum : String)
+    (hp : parseMigrationVersion fileName = none) :
+    buildMigrationEntry fileName body checksum = .error s!"migration file missing numeric prefix: {fileName}" := by
+  simp [buildMigrationEntry, hp]
+
+/-- `buildMigrationEntry` constructs the expected `MigrationEntry` when `parseMigrationVersion` succeeds. -/
+theorem buildMigrationEntry_ok (fileName body checksum : String) (ver : Nat)
+    (hp : parseMigrationVersion fileName = some ver) :
+    buildMigrationEntry fileName body checksum =
+      .ok { version := ver
+          , name := migrationNameOfFile fileName
+          , additive := isAdditiveFile fileName body
+          , checksum } := by
+  simp [buildMigrationEntry, hp]
+
+/-- `shouldSkipAppliedQuery` is `true` iff `files = []`. -/
+theorem shouldSkipAppliedQuery_iff (files : List MigrationEntry) :
+    shouldSkipAppliedQuery files = true ↔ files = [] := by
+  simp [shouldSkipAppliedQuery, List.isEmpty_iff]
+
+/-- Non-vacuity witness: `filterAndSortMigrationNames`, `buildMigrationEntry` (valid `.json`,
+non-additive `.json`, missing numeric prefix), and `shouldSkipAppliedQuery`. -/
+theorem witness_migration_scan_and_build :
+    filterAndSortMigrationNames ["0002_drop.json", "README.md", "0001_init.sql", "notes.txt"] =
+      ["0001_init.sql", "0002_drop.json"] ∧
+    buildMigrationEntry "0001_init.sql" "select 1;" "sha1" =
+      .ok { version := 1, name := "0001_init", additive := true, checksum := "sha1" } ∧
+    (∀ j, Json.parse "{\"additive\":false}" = .ok j →
+      j.getObjValAs? Bool "additive" = .ok false →
+      buildMigrationEntry "0002_drop.json" "{\"additive\":false}" "sha2" =
+        .ok { version := 2, name := "0002_drop", additive := false, checksum := "sha2" }) ∧
+    buildMigrationEntry "bad_name.sql" "select 1;" "sha3" =
+      .error "migration file missing numeric prefix: bad_name.sql" ∧
+    shouldSkipAppliedQuery [] = true ∧
+    shouldSkipAppliedQuery [m1] = false := by
+  refine ⟨?_, by decide +kernel, ?_, by decide +kernel, rfl, rfl⟩
+  · have hfilt : ["0002_drop.json", "README.md", "0001_init.sql", "notes.txt"].filter isMigrationFileName =
+        ["0002_drop.json", "0001_init.sql"] := by decide +kernel
+    have hsort : LungSpec.SortCore.sortBy fileNameLe ["0002_drop.json", "0001_init.sql"] =
+        ["0001_init.sql", "0002_drop.json"] := by
+      have hle : fileNameLe "0002_drop.json" "0001_init.sql" = false := by decide +kernel
+      simp [LungSpec.SortCore.sortBy, hle]
+    unfold filterAndSortMigrationNames
+    rw [hfilt, hsort]
+  · intro j hp ha
+    rw [buildMigrationEntry_ok "0002_drop.json" "{\"additive\":false}" "sha2" 2 (by decide +kernel)]
+    rw [isAdditiveFile_json_bool "0002_drop.json" "{\"additive\":false}" j false (by decide +kernel) hp ha]
+    have hname : migrationNameOfFile "0002_drop.json" = "0002_drop" := by decide +kernel
+    rw [hname]
 
 end LungSpec.ServiceDecl
