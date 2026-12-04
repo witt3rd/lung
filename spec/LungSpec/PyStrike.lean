@@ -669,4 +669,157 @@ example :
     (pure 0) (pure none) (pure []) (fun _ => ()) (fun _ => {}) (fun _ _ _ => []) ()
     (fun v => v.reply) false none Judge.Thresholds.default 1000 "1+1")).ok == true
 
+
+/-- Read and parse child PIDs across all task `children` files of `pid` over effect ports. -/
+def readProcChildrenM {m : Type → Type} [Monad m]
+    (readTasks : Nat → m (List String))
+    (readChildren : Nat → String → m (Option String))
+    (pid : Nat) : m (List Nat) := do
+  let tids ← readTasks pid
+  let txts ← tids.filterMapM (readChildren pid)
+  pure (txts.flatMap parseChildrenPids)
+
+/-- One DFS step of collecting a process tree over effect ports: `none` when finished, `some (nextStack, nextSeen)` to continue. -/
+def collectProcTreeStepM {m : Type → Type} [Monad m]
+    (readTasks : Nat → m (List String))
+    (readChildren : Nat → String → m (Option String))
+    (stack seen : List Nat) : m (Option (List Nat × List Nat)) := do
+  match stack with
+  | [] => pure none
+  | pid :: rest =>
+    if seen.contains pid then
+      pure (some (rest, seen))
+    else
+      let kids ← readProcChildrenM readTasks readChildren pid
+      pure (some (kids ++ rest, pid :: seen))
+
+/-- Collect the live process tree rooted at `rootPid` via `/proc/<pid>/task/*/children` over effect ports. -/
+partial def collectProcTreeLoopM {m : Type → Type} [Monad m]
+    (readTasks : Nat → m (List String))
+    (readChildren : Nat → String → m (Option String))
+    (stack seen : List Nat) : m (List Nat) := do
+  match ← collectProcTreeStepM readTasks readChildren stack seen with
+  | none => pure seen.reverse
+  | some (nextStack, nextSeen) =>
+    collectProcTreeLoopM readTasks readChildren nextStack nextSeen
+
+/-- Collect the live process tree rooted at `rootPid` over effect ports (`readTasks`, `readChildren`). -/
+def collectProcTreeM {m : Type → Type} [Monad m]
+    (readTasks : Nat → m (List String))
+    (readChildren : Nat → String → m (Option String))
+    (rootPid : Nat) : m (List Nat) :=
+  collectProcTreeLoopM readTasks readChildren [rootPid] []
+
+/-- Read and parse one process's `/proc/<pid>/{stat,io,status}` counters over effect ports, reusing `rootStat` for `rootPid`. -/
+def readPidCountersM {m : Type → Type} [Monad m]
+    (readStat : Nat → m (Option String))
+    (readIo : Nat → m (Option String))
+    (readStatus : Nat → m (Option String))
+    (rootPid : Nat) (rootStat : Option String) (pid : Nat) :
+    m (Option Nat × Option Nat × Option Nat) := do
+  let st ← if pid == rootPid then pure rootStat else readStat pid
+  let ioTxt ← readIo pid
+  let statusTxt ← readStatus pid
+  pure (st.bind parseStatCpuTicks, ioTxt.bind parseIoWchar, statusTxt.bind parseStatusRssKb)
+
+/-- Aggregate per-PID parsed counters `(cpuTicks, wchar, rssKb)` into a `ProcSnap`. -/
+def snapOfCounters (pids : List Nat) (counters : List (Option Nat × Option Nat × Option Nat)) : ProcSnap :=
+  let ticks := counters.map (·.1)
+  let wchars := counters.map (·.2.1)
+  let rsses := counters.map (·.2.2)
+  { cpuMs := (sumOpts ticks).map (· * 10)
+  , bytes := sumOpts wchars
+  , descendants := some (pids.length - 1)
+  , rssKb := sumOpts rsses }
+
+/-- Read a `ProcSnap` for the process tree rooted at `rootPid` over effect ports; unreadable `/proc` fields stay `none`. -/
+def readProcSnapM {m : Type → Type} [Monad m]
+    (readStat : Nat → m (Option String))
+    (readIo : Nat → m (Option String))
+    (readStatus : Nat → m (Option String))
+    (readTasks : Nat → m (List String))
+    (readChildren : Nat → String → m (Option String))
+    (rootPid : Nat) : m ProcSnap := do
+  let rootStat ← readStat rootPid
+  if rootStat.isNone then
+    pure {}
+  else
+    let pids ← collectProcTreeM readTasks readChildren rootPid
+    let counters ← pids.mapM (readPidCountersM readStat readIo readStatus rootPid rootStat)
+    pure (snapOfCounters pids counters)
+
+theorem readProcChildrenM_nil {m : Type → Type} [Monad m] [LawfulMonad m]
+    (readChildren : Nat → String → m (Option String)) (pid : Nat) :
+    readProcChildrenM (fun _ => pure []) readChildren pid = pure [] := by
+  simp [readProcChildrenM]
+
+theorem collectProcTreeStepM_nil {m : Type → Type} [Monad m] [LawfulMonad m]
+    (readTasks : Nat → m (List String))
+    (readChildren : Nat → String → m (Option String))
+    (seen : List Nat) :
+    collectProcTreeStepM readTasks readChildren [] seen = pure none := by
+  simp [collectProcTreeStepM]
+
+theorem collectProcTreeStepM_seen {m : Type → Type} [Monad m]
+    (readTasks : Nat → m (List String))
+    (readChildren : Nat → String → m (Option String))
+    (pid : Nat) (rest seen : List Nat) (hs : seen.contains pid = true) :
+    collectProcTreeStepM readTasks readChildren (pid :: rest) seen = pure (some (rest, seen)) := by
+  have hm : pid ∈ seen := List.contains_iff_mem.mp hs
+  simp [collectProcTreeStepM, hm]
+
+theorem collectProcTreeStepM_unseen {m : Type → Type} [Monad m]
+    (readTasks : Nat → m (List String))
+    (readChildren : Nat → String → m (Option String))
+    (pid : Nat) (rest seen : List Nat) (hs : seen.contains pid = false) :
+    collectProcTreeStepM readTasks readChildren (pid :: rest) seen =
+      (do
+        let kids ← readProcChildrenM readTasks readChildren pid
+        pure (some (kids ++ rest, pid :: seen))) := by
+  have hm : pid ∉ seen := by
+    intro h
+    have hc : seen.contains pid = true := List.contains_iff_mem.mpr h
+    rw [hs] at hc
+    cases hc
+  simp [collectProcTreeStepM, hm]
+
+theorem snapOfCounters_nil :
+    snapOfCounters [] [] = { cpuMs := none, bytes := none, descendants := some 0, rssKb := none } := rfl
+
+theorem snapOfCounters_descendants (pids : List Nat) (counters : List (Option Nat × Option Nat × Option Nat)) :
+    (snapOfCounters pids counters).descendants = some (pids.length - 1) := rfl
+
+theorem readPidCountersM_root {m : Type → Type} [Monad m] [LawfulMonad m]
+    (readStat readIo readStatus : Nat → m (Option String))
+    (rootPid : Nat) (rootStat : Option String) :
+    readPidCountersM readStat readIo readStatus rootPid rootStat rootPid =
+      (do
+        let ioTxt ← readIo rootPid
+        let statusTxt ← readStatus rootPid
+        pure (rootStat.bind parseStatCpuTicks, ioTxt.bind parseIoWchar, statusTxt.bind parseStatusRssKb)) := by
+  simp [readPidCountersM]
+
+theorem readProcSnapM_missing_root {m : Type → Type} [Monad m] [LawfulMonad m]
+    (readIo readStatus : Nat → m (Option String))
+    (readTasks : Nat → m (List String))
+    (readChildren : Nat → String → m (Option String))
+    (rootPid : Nat) :
+    readProcSnapM (fun _ => pure none) readIo readStatus readTasks readChildren rootPid = pure {} := by
+  simp [readProcSnapM]
+
+/- Non-vacuity witnesses for `readProcChildrenM`, `collectProcTreeStepM`, `snapOfCounters`, and `readProcSnapM`: -/
+#guard Id.run (readProcChildrenM (m := Id) (fun _ => ["10", "11"]) (fun _ tid => if tid == "10" then some "20 21\n" else none) 10) == [20, 21]
+#guard Id.run (collectProcTreeStepM (m := Id) (fun _ => ["10"]) (fun _ _ => some "20\n") [10] []) == some ([20], [10])
+#guard Id.run (collectProcTreeStepM (m := Id) (fun _ => ["10"]) (fun _ _ => some "20\n") [10, 20] [10]) == some ([20], [10])
+#guard snapOfCounters [10, 20] [(some 3, some 100, some 500), (some 2, none, some 300)] ==
+  { cpuMs := some 50, bytes := some 100, descendants := some 1, rssKb := some 800 }
+#guard Id.run (readProcSnapM (m := Id) (fun _ => none) (fun _ => none) (fun _ => none) (fun _ => []) (fun _ _ => none) 10) == {}
+#guard Id.run (readProcSnapM (m := Id)
+  (fun pid => if pid == 10 then some "10 (py) R 1 0 0 0 -1 0 0 0 0 0 2 3 0 0 20 0" else some "20 (sh) R 10 0 0 0 -1 0 0 0 0 0 1 1 0 0 20 0")
+  (fun pid => if pid == 10 then some "wchar: 400\n" else some "wchar: 100\n")
+  (fun pid => if pid == 10 then some "VmRSS:\t 512 kB\n" else some "VmRSS:\t 256 kB\n")
+  (fun pid => if pid == 10 then ["10"] else [])
+  (fun pid _ => if pid == 10 then some "20\n" else none)
+  10) == { cpuMs := some 70, bytes := some 500, descendants := some 1, rssKb := some 768 }
+
 end LungSpec.PyStrike

@@ -154,44 +154,18 @@ abbrev parseStatusRssKb := LungSpec.PyStrike.parseStatusRssKb
 /-- Whitespace-separated child PIDs from `/proc/<pid>/task/<tid>/children` (`LungSpec.PyStrike.parseChildrenPids`). -/
 abbrev parseChildrenPids := LungSpec.PyStrike.parseChildrenPids
 
-/-- Collect the live process tree rooted at `rootPid` via `/proc/<pid>/task/*/children`. -/
-private partial def collectProcTree (rootPid : Nat) : IO (List Nat) := do
-  let rec loop (stack : List Nat) (seen : List Nat) : IO (List Nat) := do
-    match stack with
-    | [] => pure seen.reverse
-    | pid :: rest =>
-      if seen.contains pid then
-        loop rest seen
-      else
-        let mut kids : List Nat := []
-        if let some entries ← readDirOpt (System.FilePath.mk s!"/proc/{pid}/task") then
-          for e in entries do
-            if let some txt ← readOpt (System.FilePath.mk s!"/proc/{pid}/task/{e.fileName}/children") then
-              kids := kids ++ parseChildrenPids txt
-        loop (kids ++ rest) (pid :: seen)
-  loop [rootPid] []
-
-/-- Read a `ProcSnap` for the process tree rooted at `rootPid`; unreadable `/proc` fields stay `none`. -/
-def readProcSnap (rootPid : Nat) : IO ProcSnap := do
-  let rootStat ← readOpt (System.FilePath.mk s!"/proc/{rootPid}/stat")
-  if rootStat.isNone then
-    return {}
-  let pids ← collectProcTree rootPid
-  let mut ticks : List (Option Nat) := []
-  let mut wchars : List (Option Nat) := []
-  let mut rsses : List (Option Nat) := []
-  for pid in pids do
-    let st ← if pid == rootPid then pure rootStat else readOpt (System.FilePath.mk s!"/proc/{pid}/stat")
-    ticks := ticks ++ [st.bind parseStatCpuTicks]
-    let ioTxt ← readOpt (System.FilePath.mk s!"/proc/{pid}/io")
-    wchars := wchars ++ [ioTxt.bind parseIoWchar]
-    let statusTxt ← readOpt (System.FilePath.mk s!"/proc/{pid}/status")
-    rsses := rsses ++ [statusTxt.bind parseStatusRssKb]
-  pure
-    { cpuMs := (LungSpec.PyStrike.sumOpts ticks).map (· * 10)
-    , bytes := LungSpec.PyStrike.sumOpts wchars
-    , descendants := some (pids.length - 1)
-    , rssKb := LungSpec.PyStrike.sumOpts rsses }
+/-- Read a `ProcSnap` for the process tree rooted at `rootPid` (`LungSpec.PyStrike.readProcSnapM`); unreadable `/proc` fields stay `none`. -/
+def readProcSnap (rootPid : Nat) : IO ProcSnap :=
+  LungSpec.PyStrike.readProcSnapM
+    (readStat := fun pid => readOpt (System.FilePath.mk s!"/proc/{pid}/stat"))
+    (readIo := fun pid => readOpt (System.FilePath.mk s!"/proc/{pid}/io"))
+    (readStatus := fun pid => readOpt (System.FilePath.mk s!"/proc/{pid}/status"))
+    (readTasks := fun pid => do
+      match ← readDirOpt (System.FilePath.mk s!"/proc/{pid}/task") with
+      | none => pure []
+      | some entries => pure (entries.toList.map (·.fileName)))
+    (readChildren := fun pid tid => readOpt (System.FilePath.mk s!"/proc/{pid}/task/{tid}/children"))
+    rootPid
 
 /-- Build a `LungSpec.ProcProgress.Obs` from two consecutive `ProcSnap`s (`LungSpec.PyStrike.obsFromSnaps`). -/
 abbrev obsFromSnaps := LungSpec.PyStrike.obsFromSnaps
