@@ -12,51 +12,32 @@ and a `description`. They are found in `<dir>/.agents/skills/` and `<dir>/.claud
 ancestor (so `~/.agents/skills` is the user's), the *closest* one wins a name collision. Progressive disclosure: only
 the name, description and location go into the system text; the agent reads a skill's `SKILL.md` when the task matches. The jail
 hides `$HOME`, and skill directories are often symlinks into a repo under it, so each skill's real directory is mounted
-read-only at `/tmp/skills/<name>` and that is the location the agent is given. -/
+read-only at `/tmp/skills/<name>` and that is the location the agent is given.
+
+Orchestration of `agentsFiles`, `foundSkills`, `render`, and `orientation` lives in `LungSpec.InstructionsPlan`;
+this module binds OS filesystem and environment ports. -/
 
 namespace Lung.Instructions
-open LungSpec.Instructions
+open LungSpec.Instructions LungSpec.InstructionsPlan
 
-/-- Every `AGENTS.md` on the path from the root down to `workdir`, outermost first (`LungSpec.Instructions.agentCandidates`, the ones that exist). -/
-def agentsFiles (workdir : System.FilePath) : IO (Array System.FilePath) := do
-  let mut out := #[]
-  for f in agentCandidates workdir do
-    if ← f.pathExists then out := out.push f
-  pure out
+/-- Every `AGENTS.md` on the path from the root down to `workdir`, outermost first (`LungSpec.InstructionsPlan.agentsFilesM`). -/
+def agentsFiles (workdir : System.FilePath) : IO (Array System.FilePath) :=
+  agentsFilesM (·.pathExists) workdir
 
-/-- Skills FOUND from `workdir`, as written: the directories of `LungSpec.InstructionsPlan.scanRoots` (none when `LUNG_SKILLS=0`) in order, each entry's `SKILL.md` text and real directory
-read; the spec decides which entry is a skill and how it is read (`found`: `parseFrontmatter`, the mount, the order of a directory). NOT yet fit to mount: `skillsOf` decides which of them may be
-mounted and listed (`vet`: the name must be one safe path component, the others are refused) and which keeps a name (`stack`: the closest wins); every caller goes through it. -/
-def foundSkills (workdir : System.FilePath) : IO (Array Skill) := do
-  let mut dirs : List (List LungSpec.InstructionsPlan.Probe) := []
-  for root in LungSpec.InstructionsPlan.scanRoots (← IO.getEnv "LUNG_SKILLS") workdir do
-    unless ← root.isDir do continue
-    let mut probes : List LungSpec.InstructionsPlan.Probe := []
-    for e in (← try root.readDir catch _ => pure #[]) do   -- determinism-ok: `LungSpec.InstructionsPlan.skillsIn` reads a directory in file-name order (`skillsIn_sorted`)
-      let md := e.path / "SKILL.md"
-      let text ← if ← md.pathExists then some <$> IO.FS.readFile md else pure none
-      let real ← if text.isSome then (try IO.FS.realPath e.path catch _ => pure e.path) else pure e.path
-      probes := (e.fileName, text, real) :: probes
-    dirs := dirs ++ [probes]
-  pure (LungSpec.InstructionsPlan.found dirs).toArray
+/-- Skills FOUND from `workdir`, as written (`LungSpec.InstructionsPlan.foundSkillsM`). -/
+def foundSkills (workdir : System.FilePath) : IO (Array Skill) :=
+  foundSkillsM (fun k => IO.getEnv k) (·.isDir)
+    (fun root => do return (← try root.readDir catch _ => pure #[]).toList.map (·.fileName)) -- determinism-ok: `LungSpec.InstructionsPlan.skillsIn` reads a directory in file-name order (`skillsIn_sorted`)
+    (·.pathExists) IO.FS.readFile
+    (fun p => try IO.FS.realPath p catch _ => pure p)
+    workdir
 
-/-- The text appended to the system prompt: stacked AGENTS.md files, then the skill listing (`LungSpec.Instructions.render`). -/
-def render (agents : Array System.FilePath) (found : Array Skill) : IO String := do
-  pure (textOf (← agents.toList.mapM fun f => do pure (f.toString, ← IO.FS.readFile f)) found.toList)
+/-- The text appended to the system prompt: stacked AGENTS.md files, then the skill listing (`LungSpec.InstructionsPlan.renderM`). -/
+def render (agents : Array System.FilePath) (found : Array Skill) : IO String :=
+  renderM IO.FS.readFile agents found
 
-/-- The instructions an agent starts with, stacked in the system text: the AGENTS.md files along the path tree (outermost first) and, when
-the agent works in a workspace, the skills found along it (the closest wins). Whether, from which workspace and with which extra files is `LungSpec.InstructionsPlan.plan`
-(`LUNG_ORIENT=0` turns it off); this reads and renders. -/
-def orientation (workdir : Option String) (withSkills : Bool) : IO String := do
-  let some o := LungSpec.InstructionsPlan.plan (← IO.getEnv "LUNG_ORIENT") (← IO.getEnv "LUNG_ORIENT_FILES") workdir withSkills | return ""
-  let along ← match o.workdir with
-    | some w => agentsFiles w
-    | none => pure #[]
-  let extras ← o.extraFiles.mapM fun (f : String) => do pure (f, ← System.FilePath.pathExists f)
-  let agents := (withExtras (along.toList.map (·.toString)) extras).map System.FilePath.mk
-  let skills ← match o.skillsFor with
-    | some w => foundSkills w
-    | none => pure #[]
-  render agents.toArray skills
+/-- The instructions an agent starts with, stacked in the system text (`LungSpec.InstructionsPlan.orientationM`). -/
+def orientation (workdir : Option String) (withSkills : Bool) : IO String :=
+  orientationM (fun k => IO.getEnv k) (·.pathExists) agentsFiles foundSkills render workdir withSkills
 
 end Lung.Instructions

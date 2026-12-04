@@ -133,4 +133,222 @@ theorem plan_skills_iff (o f : Option String) (w : Option String) (s : Bool) (p 
   · simp at h
   · simp at h; subst h; rfl
 
+/-! ### Monadic orchestration (`Lung.Instructions`) -/
+
+/-- Every `AGENTS.md` on the path from the root down to `workdir` that exists, outermost first. -/
+def agentsFilesM {m : Type → Type} [Monad m]
+    (pathExists : System.FilePath → m Bool)
+    (workdir : System.FilePath) : m (Array System.FilePath) := do
+  let kept ← (agentCandidates workdir).filterM pathExists
+  pure kept.toArray
+
+/-- Probe one entry of a skill directory: read `SKILL.md` if present and resolve its real path when readable. -/
+def probeEntryM {m : Type → Type} [Monad m]
+    (pathExists : System.FilePath → m Bool)
+    (readFile : System.FilePath → m String)
+    (realPathOrSelf : System.FilePath → m System.FilePath)
+    (root : System.FilePath) (fileName : String) : m Probe := do
+  let entryPath := root / fileName
+  let md := entryPath / "SKILL.md"
+  let text ← if ← pathExists md then some <$> readFile md else pure none
+  let real ← if text.isSome then realPathOrSelf entryPath else pure entryPath
+  pure (fileName, text, real)
+
+/-- Discover skills along `scanRoots`: disabled when `LUNG_SKILLS=0`, otherwise probing each existing directory. -/
+def foundSkillsM {m : Type → Type} [Monad m]
+    (getEnv : String → m (Option String))
+    (isDir : System.FilePath → m Bool)
+    (readDirNames : System.FilePath → m (List String))
+    (pathExists : System.FilePath → m Bool)
+    (readFile : System.FilePath → m String)
+    (realPathOrSelf : System.FilePath → m System.FilePath)
+    (workdir : System.FilePath) : m (Array Skill) := do
+  let skillsEnv ← getEnv "LUNG_SKILLS"
+  let dirs ← (scanRoots skillsEnv workdir).mapM fun root => do
+    if ← isDir root then
+      let names ← readDirNames root
+      names.mapM (probeEntryM pathExists readFile realPathOrSelf root)
+    else
+      pure []
+  pure (found dirs).toArray
+
+/-- Load each `AGENTS.md` file and render the combined system prompt instructions with `textOf`. -/
+def renderM {m : Type → Type} [Monad m]
+    (readFile : System.FilePath → m String)
+    (agents : Array System.FilePath) (found : Array Skill) : m String := do
+  let loaded ← agents.toList.mapM fun f => do pure (f.toString, ← readFile f)
+  pure (textOf loaded found.toList)
+
+/-- Orchestrate orientation loading according to `plan` (`LUNG_ORIENT`, `LUNG_ORIENT_FILES`, `workdir`, `withSkills`). -/
+def orientationM {m : Type → Type} [Monad m]
+    (getEnv : String → m (Option String))
+    (pathExists : System.FilePath → m Bool)
+    (readAgents : System.FilePath → m (Array System.FilePath))
+    (readSkills : System.FilePath → m (Array Skill))
+    (renderText : Array System.FilePath → Array Skill → m String)
+    (workdir : Option String) (withSkills : Bool) : m String := do
+  let orientEnv ← getEnv "LUNG_ORIENT"
+  let filesEnv ← getEnv "LUNG_ORIENT_FILES"
+  match plan orientEnv filesEnv workdir withSkills with
+  | none => pure ""
+  | some o =>
+    let along ← match o.workdir with
+      | some w => readAgents w
+      | none => pure #[]
+    let extras ← o.extraFiles.mapM fun (f : String) => do pure (f, ← pathExists f)
+    let agents := (withExtras (along.toList.map (·.toString)) extras).map System.FilePath.mk
+    let skills ← match o.skillsFor with
+      | some w => readSkills w
+      | none => pure #[]
+    renderText agents.toArray skills
+
+/-! ### Theorems for monadic orchestration -/
+
+private theorem filterAuxM_const_false {m : Type → Type} [Monad m] [LawfulMonad m] {α : Type} :
+    ∀ (xs acc : List α), List.filterAuxM (fun _ => (pure false : m Bool)) xs acc = pure acc
+  | [], _ => rfl
+  | _ :: xs, acc => by simp [List.filterAuxM, filterAuxM_const_false xs acc]
+
+private theorem filterAuxM_const_true {m : Type → Type} [Monad m] [LawfulMonad m] {α : Type} :
+    ∀ (xs acc : List α), List.filterAuxM (fun _ => (pure true : m Bool)) xs acc = pure (xs.reverse ++ acc)
+  | [], acc => by simp [List.filterAuxM]
+  | x :: xs, acc => by simp [List.filterAuxM, filterAuxM_const_true xs (x :: acc)]
+
+private theorem mapM_loop_const_nil {m : Type → Type} [Monad m] [LawfulMonad m] {α β : Type} :
+    ∀ (xs : List α) (bacc : List (List β)),
+      List.mapM.loop (fun _ => (pure ([] : List β) : m (List β))) xs bacc =
+        pure (bacc.reverse ++ xs.map fun _ => [])
+  | [], bacc => by simp [List.mapM.loop]
+  | _ :: xs, bacc => by
+    simp [List.mapM.loop, mapM_loop_const_nil xs ([] :: bacc)]
+
+private theorem flatMap_replicate_nil {α : Type} :
+    ∀ xs : List α, (xs.map fun _ => ([] : List Probe)).flatMap skillsIn = []
+  | [] => rfl
+  | _ :: xs => by simpa [skillsIn, sortProbes] using flatMap_replicate_nil xs
+
+/-- When no candidate `AGENTS.md` exists, `agentsFilesM` returns `#[]`. -/
+theorem agentsFilesM_empty {m : Type → Type} [Monad m] [LawfulMonad m]
+    (workdir : System.FilePath) :
+    agentsFilesM (m := m) (fun _ => pure false) workdir = pure #[] := by
+  simp [agentsFilesM, List.filterM, filterAuxM_const_false]
+
+/-- When every candidate `AGENTS.md` exists, `agentsFilesM` returns all `agentCandidates workdir`. -/
+theorem agentsFilesM_all {m : Type → Type} [Monad m] [LawfulMonad m]
+    (workdir : System.FilePath) :
+    agentsFilesM (m := m) (fun _ => pure true) workdir = pure (agentCandidates workdir).toArray := by
+  simp [agentsFilesM, List.filterM, filterAuxM_const_true]
+
+/-- When `SKILL.md` does not exist, `probeEntryM` returns `(fileName, none, root / fileName)` without reading or resolving symlinks. -/
+theorem probeEntryM_missing {m : Type → Type} [Monad m] [LawfulMonad m]
+    (readFile : System.FilePath → m String)
+    (realPathOrSelf : System.FilePath → m System.FilePath)
+    (root : System.FilePath) (fileName : String) :
+    probeEntryM (fun _ => pure false) readFile realPathOrSelf root fileName = pure (fileName, none, root / fileName) := by
+  simp [probeEntryM]
+
+/-- When `SKILL.md` exists, `probeEntryM` reads it and resolves `realPathOrSelf (root / fileName)`. -/
+theorem probeEntryM_present {m : Type → Type} [Monad m] [LawfulMonad m]
+    (readFile : System.FilePath → m String)
+    (realPathOrSelf : System.FilePath → m System.FilePath)
+    (root : System.FilePath) (fileName : String) :
+    probeEntryM (fun _ => pure true) readFile realPathOrSelf root fileName = (do
+      let entryPath := root / fileName
+      let t ← readFile (entryPath / "SKILL.md")
+      let real ← realPathOrSelf entryPath
+      pure (fileName, some t, real)) := by
+  simp [probeEntryM]
+
+/-- When `LUNG_SKILLS=0`, `foundSkillsM` scans no directories and returns `#[]`. -/
+theorem foundSkillsM_off {m : Type → Type} [Monad m] [LawfulMonad m]
+    (isDir : System.FilePath → m Bool)
+    (readDirNames : System.FilePath → m (List String))
+    (pathExists : System.FilePath → m Bool)
+    (readFile : System.FilePath → m String)
+    (realPathOrSelf : System.FilePath → m System.FilePath)
+    (workdir : System.FilePath) :
+    foundSkillsM (fun _ => pure (some "0")) isDir readDirNames pathExists readFile realPathOrSelf workdir = pure #[] := by
+  simp [foundSkillsM, scanRoots, off, found]
+
+/-- When no scan root is a directory, `foundSkillsM` returns `#[]`. -/
+theorem foundSkillsM_non_dir {m : Type → Type} [Monad m] [LawfulMonad m]
+    (getEnv : String → m (Option String))
+    (readDirNames : System.FilePath → m (List String))
+    (pathExists : System.FilePath → m Bool)
+    (readFile : System.FilePath → m String)
+    (realPathOrSelf : System.FilePath → m System.FilePath)
+    (workdir : System.FilePath) :
+    foundSkillsM getEnv (fun _ => pure false) readDirNames pathExists readFile realPathOrSelf workdir =
+      (do let _ ← getEnv "LUNG_SKILLS"; pure #[]) := by
+  simp only [foundSkillsM]
+  refine bind_congr fun skillsEnv => ?_
+  have hm : List.mapM (fun root => do
+      let b ← (pure false : m Bool)
+      if b then do
+        let names ← readDirNames root
+        names.mapM (probeEntryM pathExists readFile realPathOrSelf root)
+      else pure ([] : List Probe)) (scanRoots skillsEnv workdir) =
+      pure ((scanRoots skillsEnv workdir).map fun _ => ([] : List Probe)) := by
+    have hfun : (fun root => do
+        let b ← (pure false : m Bool)
+        if b then do
+          let names ← readDirNames root
+          names.mapM (probeEntryM pathExists readFile realPathOrSelf root)
+        else pure ([] : List Probe)) = (fun _ => pure ([] : List Probe)) := by
+      funext root; simp
+    rw [hfun, List.mapM, mapM_loop_const_nil (m := m) (β := Probe) (scanRoots skillsEnv workdir) []]
+    simp
+  rw [hm]
+  simp [found, flatMap_replicate_nil]
+
+/-- With no `AGENTS.md` files and no skills, `renderM` returns `""` without reading any file. -/
+theorem renderM_empty {m : Type → Type} [Monad m] [LawfulMonad m]
+    (readFile : System.FilePath → m String) :
+    renderM readFile #[] #[] = pure "" := by
+  simp [renderM, textOf, skillsOf, vet, stack, renderWith, render, refusedBlock]
+
+/-- When `LUNG_ORIENT=0`, `orientationM` returns `""` without reading `AGENTS.md` files, extra files, or skills. -/
+theorem orientationM_off {m : Type → Type} [Monad m] [LawfulMonad m]
+    (pathExists : System.FilePath → m Bool)
+    (readAgents : System.FilePath → m (Array System.FilePath))
+    (readSkills : System.FilePath → m (Array Skill))
+    (renderText : Array System.FilePath → Array Skill → m String)
+    (workdir : Option String) (withSkills : Bool) :
+    orientationM (fun k => pure (if k == "LUNG_ORIENT" then some "0" else none))
+      pathExists readAgents readSkills renderText workdir withSkills = pure "" := by
+  simp [orientationM, plan, off]
+
+/-- When `withSkills = false` and `LUNG_ORIENT` is enabled, `orientationM` does not call `readSkills`. -/
+theorem orientationM_no_skills {m : Type → Type} [Monad m] [LawfulMonad m]
+    (pathExists : System.FilePath → m Bool)
+    (readAgents : System.FilePath → m (Array System.FilePath))
+    (readSkills : System.FilePath → m (Array Skill))
+    (renderText : Array System.FilePath → Array Skill → m String)
+    (filesEnv : Option String) (w : String)
+    (hextras : (filesEnv.getD "").splitOn ":" = [w]) :
+    orientationM (fun k => pure (if k == "LUNG_ORIENT_FILES" then filesEnv else none))
+      pathExists readAgents readSkills renderText (some w) false = (do
+        let along ← readAgents w
+        let ex ← pathExists w
+        let agents := (withExtras (along.toList.map (·.toString)) [(w, ex)]).map System.FilePath.mk
+        renderText agents.toArray #[]) := by
+  have hplan : plan none filesEnv (some w) false = some { workdir := some w, skillsFor := none, extraFiles := [w] } := by
+    simp [plan, off, hextras]
+  simp [orientationM, hplan, List.mapM, List.mapM.loop]
+
+/-- Non-vacuity witnesses on `Id`. -/
+example : (agentsFilesM (m := Id) (fun _ => false) "/tmp/work").run = #[] := by
+  exact congrArg Id.run (agentsFilesM_empty (m := Id) "/tmp/work")
+
+example : (probeEntryM (m := Id) (fun _ => false) (fun _ => "") (fun p => p) "/skills" "alpha").run =
+    ("alpha", none, System.FilePath.mk "/skills" / "alpha") := by
+  exact congrArg Id.run (probeEntryM_missing (m := Id) (fun _ => "") (fun p => p) "/skills" "alpha")
+
+example : (foundSkillsM (m := Id) (fun _ => some "0") (fun _ => true) (fun _ => ["a"]) (fun _ => true) (fun _ => "") (fun p => p) "/tmp/work").run = #[] := by
+  exact congrArg Id.run (foundSkillsM_off (m := Id) (fun _ => true) (fun _ => ["a"]) (fun _ => true) (fun _ => "") (fun p => p) "/tmp/work")
+
+example : (renderM (m := Id) (fun _ => "") #[] #[]).run = "" := rfl
+
+example : (orientationM (m := Id) (fun k => if k == "LUNG_ORIENT" then some "0" else none)
+    (fun _ => false) (fun _ => #[]) (fun _ => #[]) (fun _ _ => "nonempty") (some "/tmp/work") true).run = "" := rfl
 end LungSpec.InstructionsPlan
