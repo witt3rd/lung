@@ -21,7 +21,11 @@
       "default": "./src/lib/agent-elements/index.ts"
     },
     "./agent-elements/*": "./src/lib/agent-elements/*",
-    "./*": "./src/lib/*"
+    "./*": "./src/lib/*",
+    "./server": {
+      "types": "./src/lib/server/edge-gateway.ts",
+      "default": "./src/lib/server/edge-gateway.ts"
+    }
   },
   "peerDependencies": {
     "svelte": "^5.0.0"

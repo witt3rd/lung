@@ -1,0 +1,451 @@
+/**
+ * Shared edge/cloud gateway handler for `@lung/ui/server`.
+ *
+ * Mounts all `/v1/auth/me`, `/v1/views/<view>`, `/v1/views/worker-tail.v1/stream`,
+ * and `/v1/commands/<cmd>` routes over Supabase PostgREST RPCs (`0018_edge_gateway_rpcs`)
+ * and ClickHouse Cloud telemetry. Zero project/host/org hardcoding: every tenant name,
+ * Supabase endpoint, and ClickHouse endpoint is supplied by the caller as typed config.
+ */
+
+export interface EdgeGatewayConfig {
+	/** Tenant slug returned in view envelopes (e.g. "default", "acme"). */
+	tenant: string;
+	/** Supabase project URL (https://<ref>.supabase.co). */
+	supabaseUrl: string;
+	/** Supabase anon/publishable key (used for `/auth/v1/user` JWT verification & OAuth UI). */
+	supabaseAnonKey: string;
+	/** Supabase service/secret key (used for PostgREST RPC execution). */
+	supabaseSecretKey: string;
+	/** Optional ClickHouse HTTP endpoint for live worker-tail SSE streaming. */
+	clickhouseUrl?: string;
+	/** Optional ClickHouse read user (default: "lung_read"). */
+	clickhouseReadUser?: string;
+	/** Optional ClickHouse read password. */
+	clickhouseReadPassword?: string;
+	/** Optional ClickHouse database (default: "lung_telemetry"). */
+	clickhouseDatabase?: string;
+	/** Optional ClickHouse table (default: "telemetry_events"). */
+	clickhouseTable?: string;
+	/** Optional worker host label shown while waiting for ClickHouse events. */
+	defaultWorkerHost?: string;
+	/** Optional custom fetch implementation (defaults to globalThis.fetch). */
+	fetch?: typeof globalThis.fetch;
+}
+
+export interface VerifiedUser {
+	sub: string;
+	email: string;
+}
+
+export interface AuthMePayload {
+	auth_required: boolean;
+	approved: boolean;
+	supabase_url: string | null;
+	supabase_anon_key: string | null;
+	principal: Record<string, unknown> | null;
+}
+
+const SAFE_ID_RE = /^[A-Za-z0-9._:/-]{1,160}$/;
+const JSON_HEADERS = {
+	'content-type': 'application/json; charset=utf-8',
+	'cache-control': 'no-store'
+};
+
+function jsonResp(status: number, body: unknown): Response {
+	return new Response(JSON.stringify(body), { status, headers: JSON_HEADERS });
+}
+
+function envelope(view: string, tenant: string, data: unknown): Record<string, unknown> {
+	return {
+		view,
+		tenant,
+		project: null,
+		as_of_ms: Date.now(),
+		freshness: 'live',
+		data
+	};
+}
+
+/** Verify a Supabase Auth JWT by calling Supabase Auth `/auth/v1/user` (fails closed). */
+export async function verifySupabaseBearer(
+	cfg: EdgeGatewayConfig,
+	authHeader: string | null
+): Promise<VerifiedUser | null> {
+	if (!authHeader || !authHeader.startsWith('Bearer ')) return null;
+	const token = authHeader.slice(7).trim();
+	if (!token) return null;
+	const fx = cfg.fetch ?? globalThis.fetch;
+	const baseUrl = cfg.supabaseUrl.trim().replace(/\/+$/, '');
+	const res = await fx(`${baseUrl}/auth/v1/user`, {
+		headers: {
+			apikey: cfg.supabaseAnonKey || cfg.supabaseSecretKey,
+			authorization: `Bearer ${token}`
+		}
+	});
+	if (!res.ok) return null;
+	const data = (await res.json().catch(() => null)) as Record<string, unknown> | null;
+	if (!data) return null;
+	const sub = typeof data.id === 'string' ? data.id : '';
+	const email = typeof data.email === 'string' ? data.email.trim().toLowerCase() : '';
+	if (!sub || !email) return null;
+	return { sub, email };
+}
+
+/** Resolve the authenticated user against `lung.principals` (approved-only, fail-closed). */
+export async function resolveAuthMe(
+	cfg: EdgeGatewayConfig,
+	authHeader: string | null
+): Promise<AuthMePayload> {
+	const baseUrl = cfg.supabaseUrl.trim().replace(/\/+$/, '');
+	const user = await verifySupabaseBearer(cfg, authHeader);
+	if (!user) {
+		return {
+			auth_required: true,
+			approved: false,
+			supabase_url: baseUrl,
+			supabase_anon_key: cfg.supabaseAnonKey || null,
+			principal: null
+		};
+	}
+	const fx = cfg.fetch ?? globalThis.fetch;
+	const rpcRes = await fx(`${baseUrl}/rest/v1/rpc/lung_gateway_auth_me`, {
+		method: 'POST',
+		headers: {
+			apikey: cfg.supabaseSecretKey,
+			authorization: `Bearer ${cfg.supabaseSecretKey}`,
+			'content-type': 'application/json'
+		},
+		body: JSON.stringify({ p_sub: user.sub, p_email: user.email })
+	});
+	if (!rpcRes.ok) {
+		return {
+			auth_required: true,
+			approved: false,
+			supabase_url: baseUrl,
+			supabase_anon_key: cfg.supabaseAnonKey || null,
+			principal: null
+		};
+	}
+	const row = (await rpcRes.json().catch(() => null)) as {
+		approved?: boolean;
+		principal?: Record<string, unknown> | null;
+	} | null;
+	return {
+		auth_required: true,
+		approved: Boolean(row?.approved),
+		supabase_url: baseUrl,
+		supabase_anon_key: cfg.supabaseAnonKey || null,
+		principal: row?.principal ?? null
+	};
+}
+
+async function callRpc(
+	cfg: EdgeGatewayConfig,
+	rpcName: string,
+	payload: Record<string, unknown>
+): Promise<{ ok: true; data: unknown } | { ok: false; status: number; detail: string }> {
+	const fx = cfg.fetch ?? globalThis.fetch;
+	const baseUrl = cfg.supabaseUrl.trim().replace(/\/+$/, '');
+	const res = await fx(`${baseUrl}/rest/v1/rpc/${rpcName}`, {
+		method: 'POST',
+		headers: {
+			apikey: cfg.supabaseSecretKey,
+			authorization: `Bearer ${cfg.supabaseSecretKey}`,
+			'content-type': 'application/json'
+		},
+		body: JSON.stringify(payload)
+	});
+	if (!res.ok) {
+		const txt = await res.text().catch(() => '');
+		return { ok: false, status: res.status === 400 || res.status === 403 ? res.status : 503, detail: txt };
+	}
+	const data = await res.json().catch(() => null);
+	return { ok: true, data };
+}
+
+function handleWorkerTailStream(
+	request: Request,
+	url: URL,
+	cfg: EdgeGatewayConfig
+): Response {
+	const itemId = (url.searchParams.get('id') ?? '').trim();
+	if (!itemId || !SAFE_ID_RE.test(itemId)) {
+		return jsonResp(400, { error: 'bad_request', detail: 'valid id required' });
+	}
+	const chUrl = (cfg.clickhouseUrl ?? '').trim().replace(/\/+$/, '');
+	const chUser = (cfg.clickhouseReadUser ?? 'lung_read').trim();
+	const chPw = (cfg.clickhouseReadPassword ?? '').trim();
+	if (!chUrl || !chPw) {
+		return jsonResp(503, { error: 'clickhouse_unconfigured' });
+	}
+	const chDb = (cfg.clickhouseDatabase ?? 'lung_telemetry').trim();
+	const chTable = (cfg.clickhouseTable ?? 'telemetry_events').trim();
+	const workerHost = (cfg.defaultWorkerHost ?? 'worker').trim();
+	const fx = cfg.fetch ?? globalThis.fetch;
+	const auth = `Basic ${btoa(`${chUser}:${chPw}`)}`;
+	const escapedId = itemId.replaceAll("'", "''");
+	const encoder = new TextEncoder();
+
+	const stream = new ReadableStream<Uint8Array>({
+		async start(controller) {
+			let lastSeq = Number(url.searchParams.get('after_seq') ?? '0') || 0;
+			let sentAny = false;
+			let closed = false;
+			let promptTokens = 0;
+			let cachedTokens = 0;
+			let outputTokens = 0;
+			let costPico = 0n;
+
+			const send = (ev: string, data: unknown) => {
+				if (closed) return;
+				controller.enqueue(encoder.encode(`event: ${ev}\ndata: ${JSON.stringify(data)}\n\n`));
+			};
+
+			send('waiting', {
+				host: workerHost,
+				detail: 'Connected to ClickHouse telemetry; waiting for worker events…'
+			});
+
+			for (let poll = 0; poll < 24 && !closed; poll++) {
+				if (request.signal.aborted) break;
+				try {
+					const query =
+						`SELECT seq, at, kind, name, model, summary, text, outcome, sha, prompt_tokens, cached_tokens, output_tokens, toString(cost_pico) AS cost_pico ` +
+						`FROM ${chDb}.${chTable} ` +
+						`WHERE (item = '${escapedId}' OR run = '${escapedId}') AND seq > ${lastSeq} ` +
+						`ORDER BY seq ASC LIMIT 100 FORMAT JSONEachRow`;
+					const res = await fx(`${chUrl}/?query=${encodeURIComponent(query)}`, {
+						headers: { authorization: auth }
+					});
+					if (res.ok) {
+						const raw = (await res.text()).trim();
+						if (raw) {
+							for (const line of raw.split('\n')) {
+								if (!line.trim()) continue;
+								let row: Record<string, unknown>;
+								try {
+									row = JSON.parse(line) as Record<string, unknown>;
+								} catch {
+									continue;
+								}
+								const seq = Number(row.seq ?? 0);
+								if (seq <= lastSeq) continue;
+								lastSeq = seq;
+								const kind = String(row.kind ?? '');
+								const summary = String(row.summary ?? '');
+								const text = String(row.text ?? '');
+
+								if (summary === 'chat-event' && text) {
+									let evObj: Record<string, unknown>;
+									try {
+										evObj = JSON.parse(text) as Record<string, unknown>;
+									} catch {
+										continue;
+									}
+									if (!sentAny) {
+										sentAny = true;
+										send('live', { host: workerHost });
+									}
+									const evKind = String(evObj.kind ?? '');
+									if (evKind === 'usage') {
+										const pt = Number(evObj.promptTokens ?? 0) || 0;
+										const ct = Number(evObj.cachedTokens ?? 0) || 0;
+										const ot = Number(evObj.outputTokens ?? 0) || 0;
+										const sp = typeof evObj.spentPico === 'string' && /^\d+$/.test(evObj.spentPico) ? BigInt(evObj.spentPico) : 0n;
+										promptTokens += pt;
+										cachedTokens += ct;
+										outputTokens += ot;
+										costPico += sp;
+										send('spend', {
+											prompt_tokens: promptTokens,
+											cached_tokens: cachedTokens,
+											output_tokens: outputTokens,
+											spent_pico: costPico > 0n ? costPico.toString() : null
+										});
+									}
+									send('event', { ...evObj, seq });
+								} else if (kind === 'modelCall') {
+									const pt = Number(row.prompt_tokens ?? 0) || 0;
+									const ct = Number(row.cached_tokens ?? 0) || 0;
+									const ot = Number(row.output_tokens ?? 0) || 0;
+									const sp = typeof row.cost_pico === 'string' && /^\d+$/.test(row.cost_pico) ? BigInt(row.cost_pico) : 0n;
+									promptTokens += pt;
+									cachedTokens += ct;
+									outputTokens += ot;
+									costPico += sp;
+									send('spend', {
+										prompt_tokens: promptTokens,
+										cached_tokens: cachedTokens,
+										output_tokens: outputTokens,
+										spent_pico: costPico > 0n ? costPico.toString() : null
+									});
+								} else if (kind === 'finished' || kind === 'landed' || kind === 'blocked') {
+									send('finished', {
+										outcome: String(row.outcome || kind),
+										sha: row.sha ? String(row.sha) : null
+									});
+									closed = true;
+									break;
+								}
+							}
+						}
+					}
+				} catch {
+					// transient ClickHouse poll error; retry next tick
+				}
+				if (!closed) {
+					await new Promise((r) => setTimeout(r, 2000));
+				}
+			}
+			if (!closed) {
+				closed = true;
+				controller.close();
+			} else {
+				try {
+					controller.close();
+				} catch {
+					// already closed
+				}
+			}
+		}
+	});
+
+	return new Response(stream, {
+		status: 200,
+		headers: {
+			'content-type': 'text/event-stream; charset=utf-8',
+			'cache-control': 'no-cache, no-transform',
+			connection: 'keep-alive'
+		}
+	});
+}
+
+/**
+ * Unified `/v1/*` edge gateway handler for any SvelteKit / Cloudflare Worker / Fetch-API app.
+ * Handles:
+ * - `GET /v1/auth/me`
+ * - `GET /v1/views/worker-tail.v1/stream`
+ * - `GET /v1/views/<view>`
+ * - `POST /v1/commands/answer_ask`
+ * - `POST /v1/commands/providers-import`
+ * - `POST /v1/commands/auth-invite`
+ * - `POST /v1/commands/auth-set-role`
+ * - `POST /v1/commands/auth-set-status`
+ */
+export async function handleLungGateway(request: Request, cfg: EdgeGatewayConfig): Promise<Response> {
+	const url = new URL(request.url);
+	const pathname = url.pathname;
+
+	if (!cfg.supabaseUrl || !cfg.supabaseSecretKey) {
+		return jsonResp(503, { error: 'supabase_unconfigured' });
+	}
+
+	// 1. GET /v1/auth/me (returns auth status even when unauthenticated)
+	if (pathname === '/v1/auth/me') {
+		if (request.method !== 'GET') return jsonResp(405, { error: 'method_not_allowed' });
+		const me = await resolveAuthMe(cfg, request.headers.get('authorization'));
+		return jsonResp(200, me);
+	}
+
+	// Authenticate all other /v1/* routes (EventSource supports ?token= query param)
+	const authHeader =
+		request.headers.get('authorization') ||
+		(url.searchParams.get('token') ? `Bearer ${url.searchParams.get('token')}` : null);
+	const me = await resolveAuthMe(cfg, authHeader);
+	if (!me.approved || !me.principal) {
+		return jsonResp(me.principal ? 403 : 401, {
+			error: me.principal ? 'not_approved' : 'unauthorized'
+		});
+	}
+	const actorEmail = typeof me.principal.email === 'string' ? me.principal.email : '';
+
+	// 2. GET /v1/views/worker-tail.v1/stream (ClickHouse SSE)
+	if (pathname === '/v1/views/worker-tail.v1/stream') {
+		if (request.method !== 'GET') return jsonResp(405, { error: 'method_not_allowed' });
+		return handleWorkerTailStream(request, url, cfg);
+	}
+
+	// 3. GET /v1/views/<view>
+	if (pathname.startsWith('/v1/views/')) {
+		if (request.method !== 'GET') return jsonResp(405, { error: 'method_not_allowed' });
+		const view = pathname.slice('/v1/views/'.length);
+		const params: Record<string, string> = {};
+		for (const [k, v] of url.searchParams.entries()) {
+			params[k] = v;
+		}
+		const r = await callRpc(cfg, 'lung_gateway_view', { p_view: view, p_params: params });
+		if (!r.ok) return jsonResp(r.status, { error: 'gateway_view_error', detail: r.detail });
+		return jsonResp(200, envelope(view, cfg.tenant, r.data));
+	}
+
+	// 4. POST /v1/commands/<cmd>
+	if (pathname.startsWith('/v1/commands/')) {
+		if (request.method !== 'POST') return jsonResp(405, { error: 'method_not_allowed' });
+		const cmd = pathname.slice('/v1/commands/'.length);
+		const body = (await request.json().catch(() => null)) as Record<string, unknown> | null;
+		if (!body || typeof body !== 'object') {
+			return jsonResp(400, { error: 'bad_request' });
+		}
+
+		if (cmd === 'answer_ask') {
+			const askId = typeof body.ask_id === 'string' ? body.ask_id : '';
+			const answer = typeof body.answer === 'string' ? body.answer.trim() : '';
+			if (!askId || !answer) return jsonResp(400, { error: 'bad_request' });
+			const r = await callRpc(cfg, 'lung_gateway_answer_ask', {
+				p_actor_email: actorEmail,
+				p_ask_id: askId,
+				p_answer: answer
+			});
+			if (!r.ok) return jsonResp(r.status, { error: 'answer_ask_failed', detail: r.detail });
+			return jsonResp(200, r.data);
+		}
+
+		if (cmd === 'providers-import') {
+			const r = await callRpc(cfg, 'lung_gateway_import_providers', {
+				p_actor_email: actorEmail,
+				p_doc: body
+			});
+			if (!r.ok) return jsonResp(r.status, { error: 'providers_import_failed', detail: r.detail });
+			return jsonResp(200, envelope('providers.v1', cfg.tenant, r.data));
+		}
+
+		if (cmd === 'auth-invite') {
+			const r = await callRpc(cfg, 'lung_gateway_auth_invite', {
+				p_actor_email: actorEmail,
+				p_display_name: typeof body.display_name === 'string' ? body.display_name : '',
+				p_email: typeof body.email === 'string' ? body.email : '',
+				p_kind: typeof body.kind === 'string' ? body.kind : 'human',
+				p_scope_id: typeof body.scope_id === 'string' ? body.scope_id : null,
+				p_role: typeof body.role === 'string' ? body.role : 'viewer'
+			});
+			if (!r.ok) return jsonResp(r.status, { error: 'auth_invite_failed', detail: r.detail });
+			return jsonResp(200, envelope('users.v1', cfg.tenant, r.data));
+		}
+
+		if (cmd === 'auth-set-role') {
+			const r = await callRpc(cfg, 'lung_gateway_auth_set_role', {
+				p_actor_email: actorEmail,
+				p_principal_id: typeof body.principal_id === 'string' ? body.principal_id : '',
+				p_scope_id: typeof body.scope_id === 'string' ? body.scope_id : '',
+				p_role: typeof body.role === 'string' ? body.role : 'viewer'
+			});
+			if (!r.ok) return jsonResp(r.status, { error: 'auth_set_role_failed', detail: r.detail });
+			return jsonResp(200, envelope('users.v1', cfg.tenant, r.data));
+		}
+
+		if (cmd === 'auth-set-status') {
+			const r = await callRpc(cfg, 'lung_gateway_auth_set_status', {
+				p_actor_email: actorEmail,
+				p_principal_id: typeof body.principal_id === 'string' ? body.principal_id : '',
+				p_status: typeof body.status === 'string' ? body.status : 'suspended',
+				p_reason: typeof body.reason === 'string' ? body.reason : ''
+			});
+			if (!r.ok) return jsonResp(r.status, { error: 'auth_set_status_failed', detail: r.detail });
+			return jsonResp(200, envelope('users.v1', cfg.tenant, r.data));
+		}
+
+		return jsonResp(404, { error: 'unknown_command', command: cmd });
+	}
+
+	return jsonResp(404, { error: 'not_found', path: pathname });
+}
