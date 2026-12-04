@@ -16,10 +16,7 @@
  *    and handles inline button callbacks via `POST /v1/commands/answer_ask`.
  */
 
-import { execFile } from "node:child_process";
-import { promisify } from "node:util";
-
-const execFileAsync = promisify(execFile);
+import { spawn } from "node:child_process";
 
 const BOT_TOKEN = (process.env.TELEGRAM_BOT_TOKEN ?? "").trim();
 const API_BASE = (process.env.TELEGRAM_API_BASE ?? "https://api.telegram.org").trim().replace(/\/+$/, "");
@@ -58,12 +55,29 @@ async function tg(method: string, payload: Record<string, unknown>, timeoutMs = 
 }
 
 async function psqlJson(sql: string, vars: Array<[string, string]> = []): Promise<unknown> {
+  // Pass SQL on stdin so psql interpolates `-v` variables (`:'uid'`, etc.); `-c` disables variable interpolation.
   const args = ["-X", "-qtA", "-v", "ON_ERROR_STOP=1"];
   for (const [k, v] of vars) args.push("-v", `${k}=${v}`);
-  args.push("-c", sql);
-  const { stdout } = await execFileAsync("psql", args, { maxBuffer: 8 * 1024 * 1024 });
-  const trimmed = stdout.trim();
-  return trimmed ? JSON.parse(trimmed) : null;
+  return new Promise((resolve, reject) => {
+    const child = spawn("psql", args, { stdio: ["pipe", "pipe", "pipe"] });
+    let out = "";
+    let err = "";
+    child.stdout.on("data", (d) => (out += String(d)));
+    child.stderr.on("data", (d) => (err += String(d)));
+    child.on("error", reject);
+    child.on("close", (code) => {
+      if (code !== 0) return reject(new Error(err.trim() || `psql exit ${code}`));
+      const trimmed = out.trim();
+      try {
+        resolve(trimmed ? JSON.parse(trimmed) : null);
+      } catch (e) {
+        reject(e);
+      }
+    });
+    child.stdin.end(sql.endsWith(";") ? `${sql}
+` : `${sql};
+`);
+  });
 }
 
 interface LinkedPrincipal {
