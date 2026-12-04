@@ -1,6 +1,7 @@
 import LeanJson.Compat
 import LungSpec.ImpactClasses
 import LungSpec.PlanState
+import LungSpec.QueueCli
 /-! # LungSpec.HostRoll: canary-first fleet rolling with `cut = 1` DecisionCard and health verification (I-07, Duty 5), **unwired**
 
 Pure specification for Duty 5 (`docs/studies/self-governance/duties.md`, `docs/studies/self-governance/handover.md` Order 8):
@@ -464,5 +465,287 @@ example :
                         ((s'.hosts.find? (·.hostId == "host-a")).map (·.deployedSha) == some "sha-old")
      | .error _ => false) = true := by
   decide
+
+/-! ## Port orchestration & SQL/JSON helpers (`HostRollPort` boundary) -/
+
+/-- Runtime I/O configuration for `HostRollPort` (parameterised; names no concrete host or path). -/
+structure RollPortConfig where
+  tenantId : String
+  projectId : String
+  rollScript : String := "scripts/roll-host.sh"
+  loopUnit : String := "lung-pool-loop"
+  loopLogPath : String := ""
+  deriving DecidableEq, Repr
+
+/-- Deterministic UUID v4-shaped identifier derived from `host_roll:<projectId>:<hostId>:<targetSha>`. -/
+def cardAskId (projectId hostId targetSha : String) : String :=
+  let tag := s!"host_roll:{projectId}:{hostId}:{targetSha}"
+  let h := tag.toList.foldl (fun acc c => (acc * 1099511628211) ^^^ c.toNat) 14695981039346656037
+  let hex (n w : Nat) : String :=
+    let ds := Nat.toDigits 16 n
+    let pad := List.replicate (w - ds.length) '0'
+    String.ofList (pad ++ ds.take w)
+  let a := hex (h % 0xffffffff) 8
+  let b := hex ((h / 17 + 0x1234) % 0xffff) 4
+  let c := "4" ++ hex ((h / 31 + 0x567) % 0xfff) 3
+  let d := "8" ++ hex ((h / 53 + 0x89a) % 0xfff) 3
+  let e := hex ((h * 6364136223846793005 + 1442695040888963407) % 0xffffffffffff) 12
+  s!"{a}-{b}-{c}-{d}-{e}"
+
+/-- Human-readable refusal message for `HostRoll.Refusal`. -/
+def refusalMessage : Refusal → String
+  | .unknownHost hid => s!"unknown host: {hid}"
+  | .emptyTargetSha => "empty target_sha"
+  | .buildNotVerified => "pre-drain build not verified"
+  | .dryRunNotVerified => "roll-host --dry-run not verified"
+  | .activeWorkersRunning hid n => s!"host {hid} has {n} active lung-work processes"
+  | .canaryNotVerified => "canary host must pass post-roll health before fleet roll"
+  | .approvalRequired hid => s!"explicit approval required for host {hid}"
+  | .invalidStatus hid st => s!"invalid host roll status {st.toString} for {hid}"
+  | .outsideProjectFloored hid => s!"outside-project floor requires human approval for {hid}"
+
+/-- Decode a `HostTarget` row emitted by `readHostTargetsSql`. -/
+def decodeHostTarget (j : Json) : Except String HostTarget := do
+  let hostId ← j.getObjValAs? String "host_id"
+  let deployedSha := (j.getObjValAs? String "deployed_sha").toOption.getD ""
+  let isCanary := (j.getObjValAs? Bool "is_canary").toOption.getD false
+  let statusStr := (j.getObjValAs? String "status").toOption.getD "pending"
+  let status ← match HostRollStatus.ofString? statusStr with
+    | some st => .ok st
+    | none => .error s!"invalid host roll status: {statusStr}"
+  let activeWorkers := (j.getObjValAs? Nat "active_workers").toOption.getD 0
+  pure { hostId, deployedSha, isCanary, status, activeWorkers }
+
+/-- SQL query for reading `HostTarget` rows from `lung.host_profiles` (canary-first). -/
+def readHostTargetsSql : String :=
+  "select json_build_object(" ++
+  "'host_id', host_id, " ++
+  "'deployed_sha', coalesce(limits->>'deployed_sha', ''), " ++
+  "'is_canary', ('canary' = any(labels)), " ++
+  "'status', 'pending', " ++
+  "'active_workers', 0)::text " ++
+  "from lung.host_profiles order by ('canary' = any(labels)) desc, host_id asc"
+
+/-- Decode raw `psql` stdout lines from `readHostTargetsSql` into `List HostTarget`. -/
+def decodeHostTargetsOut (out : String) : Except String (List HostTarget) :=
+  (LungSpec.QueueCli.rows out).mapM fun line => Json.parse line >>= decodeHostTarget
+
+/-- SQL statement for idempotent 7-part `RollDecisionCard` insert into `lung.asks`. -/
+def persistRollCardSql : String :=
+  "insert into lung.asks " ++
+  "(ask_id, tenant_id, project_id, question, reason_code, why_yours, worst_consequence, options, silence_default, controls, evidence_refs, status, stage, floored, priority_rank, thread_key) " ++
+  "values (:'ask_id'::uuid, :'tenant_id'::uuid, :'project_id'::uuid, :'question', :'reason_code', :'why_yours', " ++
+  ":'worst_consequence'::jsonb, :'options'::jsonb, :'silence_default', :'controls'::jsonb, :'evidence_refs'::jsonb, 'open', 'proposed', false, 1, :'thread_key') " ++
+  "on conflict (ask_id) do nothing"
+
+/-- Parameterised `-v` variables for `persistRollCardSql`, returning `(askId, vars)`. -/
+def persistRollCardVars (cfg : RollPortConfig) (card : RollDecisionCard) : String × List (String × String) :=
+  let askId := cardAskId cfg.projectId card.hostId card.targetSha
+  let threadKey := s!"host_roll:{cfg.projectId}:{card.hostId}:{card.targetSha}"
+  let sd := match card.silenceDefault with | .wait => "wait" | .declineAndPark => "decline_and_park"
+  let worstJson := Json.mkObj [
+    ("likelihood", .str "medium"),
+    ("severity", .str "medium"),
+    ("reversibility", .str "undoable"),
+    ("summary", .str card.worstConsequence)
+  ]
+  let optsJson := Json.arr (card.options.map fun opt =>
+    Json.mkObj [("id", .str opt), ("label", .str opt), ("recommended", .bool (opt == card.recommended))]).toArray
+  let controlsJson := Json.mkObj [("actions", Json.arr (card.options.map Json.str).toArray)]
+  let refsJson := Json.mkObj (card.evidenceRefs.map fun s =>
+    match s.splitOn "=" with
+    | k :: v :: rest => (k, .str (String.intercalate "=" (v :: rest)))
+    | _ => (s, .str s))
+  let vars := [
+    ("ask_id", askId),
+    ("tenant_id", cfg.tenantId),
+    ("project_id", cfg.projectId),
+    ("question", card.question),
+    ("reason_code", card.reasonCode),
+    ("why_yours", card.whyYours),
+    ("worst_consequence", worstJson.compress),
+    ("options", optsJson.compress),
+    ("silence_default", sd),
+    ("controls", controlsJson.compress),
+    ("evidence_refs", refsJson.compress),
+    ("thread_key", threadKey)
+  ]
+  (askId, vars)
+
+/-- SQL query for checking whether at least one clean landed outcome exists in `lung.outcome`. -/
+def landedOutcomeSql : String :=
+  "select exists(select 1 from lung.outcome where q = :'q' and body->>'outcome' = 'landed' and at >= now() - interval '1 hour')::text"
+
+/-- SQL update touching `lung.host_profiles.updated_at` after post-roll health verification. -/
+def touchHostUpdatedSql : String :=
+  "update lung.host_profiles set updated_at = now() where host_id = :'host_id'"
+
+/-- Monadic orchestration for `readHostTargets` over a parameterised SQL runner. -/
+def readHostTargetsM {m : Type → Type} [Monad m]
+    (runSql : String → List (String × String) → m (Except String String)) :
+    m (Except String (List HostTarget)) := do
+  match ← runSql readHostTargetsSql [] with
+  | .error e => pure (.error e)
+  | .ok out => pure (decodeHostTargetsOut out)
+
+/-- Monadic orchestration for `persistRollCard` over a parameterised SQL runner. -/
+def persistRollCardM {m : Type → Type} [Monad m]
+    (runSql : String → List (String × String) → m (Except String String))
+    (cfg : RollPortConfig) (card : RollDecisionCard) : m (Except String String) := do
+  let (askId, vars) := persistRollCardVars cfg card
+  match ← runSql persistRollCardSql vars with
+  | .error e => pure (.error e)
+  | .ok _ => pure (.ok askId)
+
+/-- Monadic orchestration for `queryLandedOutcomeVerified` over a parameterised SQL runner. -/
+def queryLandedOutcomeVerifiedM {m : Type → Type} [Monad m]
+    (runSql : String → List (String × String) → m (Except String String))
+    (q : String := "pool") : m (Except String Bool) := do
+  match ← runSql landedOutcomeSql [("q", q)] with
+  | .error e => pure (.error e)
+  | .ok out => pure ((LungSpec.QueueCli.readBool out).mapError id)
+
+/-- Monadic orchestration for `probeHealth` over unit, log-file, and landed-outcome probes. -/
+def probeHealthM {m : Type → Type} [Monad m]
+    (checkUnit : String → m Bool)
+    (readLogOpt : String → m (Option String))
+    (runSql : String → List (String × String) → m (Except String String))
+    (cfg : RollPortConfig) (q : String := "pool") : m (Except String HealthCheck) := do
+  let unitActive ← checkUnit cfg.loopUnit
+  let loopLogHealthy ←
+    if cfg.loopLogPath.isEmpty then pure true
+    else
+      match ← readLogOpt cfg.loopLogPath with
+      | some txt => pure (!txt.trimAscii.toString.isEmpty)
+      | none => pure false
+  match ← queryLandedOutcomeVerifiedM runSql q with
+  | .error e => pure (.error e)
+  | .ok landedOutcomeVerified =>
+    pure (.ok { unitActive, loopLogHealthy, landedOutcomeVerified })
+
+/-- Monadic orchestration for `proposeAndPersist`: calls `proposeRoll` and persists card only when `some card`. -/
+def proposeAndPersistM {m : Type → Type} [Monad m]
+    (runSql : String → List (String × String) → m (Except String String))
+    (cfg : RollPortConfig) (s : FleetRollState) (hostId : String) (impact : RollImpact) :
+    m (Except String (FleetRollState × Option String)) := do
+  match proposeRoll s hostId impact with
+  | .error r => pure (.error (refusalMessage r))
+  | .ok (s', none) => pure (.ok (s', none))
+  | .ok (s', some card) =>
+    match ← persistRollCardM runSql cfg card with
+    | .error e => pure (.error e)
+    | .ok askId => pure (.ok (s', some askId))
+
+/-- Monadic orchestration for `executeApprovedRoll`: enforces `executeRoll` before invoking `runRollScript`. -/
+def executeApprovedRollM {m : Type → Type} [Monad m]
+    (runRollScript : m (Except String String))
+    (s : FleetRollState) (hostId : String) : m (Except String (FleetRollState × String)) := do
+  match executeRoll s hostId with
+  | .error r => pure (.error (refusalMessage r))
+  | .ok s' =>
+    match ← runRollScript with
+    | .error e => pure (.error e)
+    | .ok stdout => pure (.ok (s', stdout))
+
+/-- Monadic orchestration for `verifyAndRecord`: enforces `verifyHealth` before touching `lung.host_profiles`. -/
+def verifyAndRecordM {m : Type → Type} [Monad m]
+    (runSql : String → List (String × String) → m (Except String String))
+    (s : FleetRollState) (hostId : String) (prevSha : String) (hc : HealthCheck) :
+    m (Except String (FleetRollState × RollOutcome)) := do
+  match verifyHealth s hostId hc prevSha with
+  | .error r => pure (.error (refusalMessage r))
+  | .ok (s', out) =>
+    match ← runSql touchHostUpdatedSql [("host_id", hostId)] with
+    | .error e => pure (.error e)
+    | .ok _ => pure (.ok (s', out))
+
+/-! ## Port orchestration theorems & non-vacuity witnesses -/
+
+/-- `proposeAndPersistM` fails closed without invoking SQL whenever `proposeRoll` refuses. -/
+theorem proposeAndPersistM_refusal_no_sql (cfg : RollPortConfig) (s : FleetRollState)
+    (hostId : String) (impact : RollImpact) (r : Refusal)
+    (href : proposeRoll s hostId impact = .error r) :
+    (proposeAndPersistM (m := StateM (List String))
+      (fun sql _ => do modify (· ++ [sql]); pure (.ok "")) cfg s hostId impact).run [] =
+    (.error (refusalMessage r), []) := by
+  simp [proposeAndPersistM, href, pure, StateT.pure, StateT.run]
+
+/-- `proposeAndPersistM` skips SQL persistence when `proposeRoll` returns `none` (`.agent` route). -/
+theorem proposeAndPersistM_none_no_sql (cfg : RollPortConfig) (s s' : FleetRollState)
+    (hostId : String) (impact : RollImpact)
+    (hok : proposeRoll s hostId impact = .ok (s', none)) :
+    (proposeAndPersistM (m := StateM (List String))
+      (fun sql _ => do modify (· ++ [sql]); pure (.ok "")) cfg s hostId impact).run [] =
+    (.ok (s', none), []) := by
+  simp [proposeAndPersistM, hok, pure, StateT.pure, StateT.run]
+
+/-- `executeApprovedRollM` never invokes `runRollScript` when `executeRoll` refuses. -/
+theorem executeApprovedRollM_refusal_no_script (s : FleetRollState) (hostId : String) (r : Refusal)
+    (href : executeRoll s hostId = .error r) :
+    (executeApprovedRollM (m := StateM Nat)
+      (do modify (· + 1); pure (.ok "ran")) s hostId).run 0 =
+    (.error (refusalMessage r), 0) := by
+  simp [executeApprovedRollM, href, pure, StateT.pure, StateT.run]
+
+/-- `verifyAndRecordM` never invokes SQL when `verifyHealth` refuses. -/
+theorem verifyAndRecordM_refusal_no_sql (s : FleetRollState) (hostId prevSha : String)
+    (hc : HealthCheck) (r : Refusal)
+    (href : verifyHealth s hostId hc prevSha = .error r) :
+    (verifyAndRecordM (m := StateM (List String))
+      (fun sql _ => do modify (· ++ [sql]); pure (.ok "")) s hostId prevSha hc).run [] =
+    (.error (refusalMessage r), []) := by
+  simp [verifyAndRecordM, href, pure, StateT.pure, StateT.run]
+
+/-- `readHostTargetsM` propagates SQL runner errors without decoding. -/
+theorem readHostTargetsM_sql_error (e : String) :
+    readHostTargetsM (m := Id) (fun _ _ => (.error e : Id (Except String String))) = .error e := rfl
+
+/-- `persistRollCardM` returns the deterministic `cardAskId` on SQL success. -/
+theorem persistRollCardM_ok_askId (cfg : RollPortConfig) (card : RollDecisionCard) :
+    persistRollCardM (m := Id) (fun _ _ => (.ok "" : Id (Except String String))) cfg card =
+    .ok (cardAskId cfg.projectId card.hostId card.targetSha) := rfl
+
+/-- Witness: `proposeAndPersistM` refuses fleet host before canary without running SQL,
+    and executes `persistRollCardSql` once for `cut = 1` canary. -/
+example :
+    let cfg : RollPortConfig := { tenantId := "t1", projectId := "p1" }
+    let cutOne : RollImpact := { cut := 1, cap := 1, assessedRank := 2 }
+    let rFleet : Except String (FleetRollState × Option String) × List String :=
+      (proposeAndPersistM (m := StateM (List String))
+        (fun sql _ => do modify (· ++ [sql]); pure (.ok "")) cfg sampleState "host-b" cutOne).run []
+    let rCanary : Except String (FleetRollState × Option String) × List String :=
+      (proposeAndPersistM (m := StateM (List String))
+        (fun sql _ => do modify (· ++ [sql]); pure (.ok "")) cfg sampleState "host-a" cutOne).run []
+    rFleet = (.error (refusalMessage .canaryNotVerified), []) ∧
+    rCanary.2 = [persistRollCardSql] ∧
+    (match rCanary.1 with | .ok (_, some _) => true | _ => false) = true := by
+  native_decide
+
+/-- Witness: `executeApprovedRollM` refuses active workers without running `roll-host.sh`,
+    and `verifyAndRecordM` records `.harmful` + rollback when health check fails. -/
+example :
+    let busyState : FleetRollState :=
+      { sampleState with hosts := [{ sampleCanaryHost with status := .approved, activeWorkers := 1 }] }
+    let unverifiedState : FleetRollState :=
+      { sampleState with hosts := [{ sampleCanaryHost with status := .rolledUnverified, deployedSha := "sha-new" }] }
+    let rBusy : Except String (FleetRollState × String) × Nat :=
+      (executeApprovedRollM (m := StateM Nat)
+        (do modify (· + 1); pure (.ok "ran")) busyState "host-a").run 0
+    let rBad : Except String (FleetRollState × RollOutcome) × List String :=
+      (verifyAndRecordM (m := StateM (List String))
+        (fun sql _ => do modify (· ++ [sql]); pure (.ok "")) unverifiedState "host-a" "sha-old"
+        { unitActive := true, loopLogHealthy := false, landedOutcomeVerified := true }).run []
+    rBusy = (.error (refusalMessage (.activeWorkersRunning "host-a" 1)), 0) ∧
+    rBad.2 = [touchHostUpdatedSql] ∧
+    (match rBad.1 with | .ok (_, .harmful "host-a" "sha-new" _) => true | _ => false) = true := by
+  decide
+
+/-- Witness: `probeHealthM` combines unit, log, and SQL outcome signals into `HealthCheck`. -/
+example :
+    let cfg : RollPortConfig := { tenantId := "t1", projectId := "p1", loopLogPath := "/tmp/loop.log" }
+    let rOk : Except String HealthCheck :=
+      probeHealthM (m := Id) (fun _ => true) (fun _ => some "ok") (fun _ _ => .ok "t") cfg "pool"
+    rOk = .ok { unitActive := true, loopLogHealthy := true, landedOutcomeVerified := true } := by
+  native_decide
 
 end LungSpec.HostRoll
