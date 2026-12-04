@@ -25,6 +25,7 @@ export type ViewName =
   | "kpi-detail.v1"
   | "costs.v1"
   | "flight.v1"
+  | "holds.v1"
   | "users.v1";
 
 export interface ViewEnvelope<V extends ViewName, D> {
@@ -355,6 +356,53 @@ export interface SetHoldResult {
   active: boolean;
   reason: string;
   ttl_seconds: number | null;
+}
+
+export type HoldEntryScope = HoldScope | "host";
+
+export interface HoldEntry {
+  hold_id: string;
+  tenant_id: string | null;
+  scope_type: HoldEntryScope;
+  target_id: string;
+  active: boolean;
+  reason: string;
+  expires_at_epoch_s: number | null;
+  created_by: string | null;
+  created_at: string | null;
+  updated_at: string | null;
+}
+
+export interface HoldsViewData {
+  away: boolean;
+  fleet_held: boolean;
+  holds: HoldEntry[];
+}
+
+export interface SubmitItemPayload {
+  project: string;
+  intent: string;
+  done_when: string;
+  to?: string | null;
+  profile?: string | null;
+  files?: string[];
+  keys?: string[];
+  depends_on?: string[];
+  reply_to?: string | null;
+  thread?: string | null;
+  priority?: number;
+  queue?: string;
+  confirmation_token?: string | null;
+}
+
+export interface SubmitItemResult {
+  ok: boolean;
+  accepted: boolean;
+  status: string;
+  id: string;
+  queue: string;
+  project: string | null;
+  message_id: number | null;
 }
 
 export type FlightTimelineTone = "ready" | "running" | "warn" | "blocked" | "neutral";
@@ -1476,6 +1524,35 @@ export function decodeFlightViewData(raw: unknown): FlightViewData {
     events,
     gaps,
     log_pointers,
+  };
+}
+
+export function decodeHoldsViewData(raw: unknown): HoldsViewData {
+  if (!isObj(raw)) throw new GatewayError(502, "decode_error", "holds.v1 data must be object");
+  const holds: HoldEntry[] = asArr(raw.holds ?? [], "holds").map((entry, i) => {
+    if (!isObj(entry)) throw new GatewayError(502, "decode_error", `holds[${i}] invalid`);
+    const scope = asStr(entry.scope_type ?? entry.scope, `holds[${i}].scope_type`);
+    if (scope !== "host" && scope !== "fleet" && scope !== "project" && scope !== "item" && scope !== "away") {
+      throw new GatewayError(502, "decode_error", `unknown hold scope_type: ${scope}`);
+    }
+    const scope_type: HoldEntryScope = scope;
+    return {
+      hold_id: asStr(entry.hold_id, `holds[${i}].hold_id`),
+      tenant_id: entry.tenant_id === undefined ? null : asOptStr(entry.tenant_id, `holds[${i}].tenant_id`),
+      scope_type,
+      target_id: asStr(entry.target_id, `holds[${i}].target_id`),
+      active: entry.active === undefined ? true : Boolean(entry.active),
+      reason: asStr(entry.reason, `holds[${i}].reason`),
+      expires_at_epoch_s: entry.expires_at_epoch_s === undefined ? null : asOptNum(entry.expires_at_epoch_s, `holds[${i}].expires_at_epoch_s`),
+      created_by: entry.created_by === undefined ? null : asOptStr(entry.created_by, `holds[${i}].created_by`),
+      created_at: entry.created_at === undefined ? null : asOptStr(entry.created_at, `holds[${i}].created_at`),
+      updated_at: entry.updated_at === undefined ? null : asOptStr(entry.updated_at, `holds[${i}].updated_at`),
+    };
+  });
+  return {
+    away: typeof raw.away === "boolean" ? raw.away : holds.some((h) => h.active && h.scope_type === "away"),
+    fleet_held: typeof raw.fleet_held === "boolean" ? raw.fleet_held : holds.some((h) => h.active && h.scope_type === "fleet"),
+    holds,
   };
 }
 
@@ -2917,6 +2994,9 @@ export class GatewayClient {
     }
     return decodeEnvelope(body, "flight.v1", decodeFlightViewData);
   }
+  holds(params?: { tenant?: string; project?: string }): Promise<ViewEnvelope<"holds.v1", HoldsViewData>> {
+    return this.fetchView("holds.v1", decodeHoldsViewData, params);
+  }
   fleet(params?: ListQueryParams) {
     return this.fetchView("fleet.v1", decodeFleetData, params);
   }
@@ -3190,6 +3270,36 @@ export class GatewayClient {
       supersedes: raw.supersedes === undefined ? id : asStr(raw.supersedes, "supersedes"),
       queue: raw.queue === undefined ? queue : asStr(raw.queue, "queue"),
       status: raw.status === undefined ? "queued" : asStr(raw.status, "status"),
+      message_id: raw.message_id === undefined ? null : asOptNum(raw.message_id, "message_id"),
+    };
+  }
+
+  async submitItem(payload: SubmitItemPayload): Promise<SubmitItemResult> {
+    const queue = payload.queue ?? "pool";
+    const body: Record<string, unknown> = {
+      project: payload.project,
+      intent: payload.intent,
+      done_when: payload.done_when,
+      queue,
+    };
+    if (payload.to !== undefined) body.to = payload.to;
+    if (payload.profile !== undefined) body.profile = payload.profile;
+    if (payload.files !== undefined) body.files = payload.files;
+    if (payload.keys !== undefined) body.keys = payload.keys;
+    if (payload.depends_on !== undefined) body.depends_on = payload.depends_on;
+    if (payload.reply_to !== undefined) body.reply_to = payload.reply_to;
+    if (payload.thread !== undefined) body.thread = payload.thread;
+    if (payload.priority !== undefined) body.priority = payload.priority;
+    if (payload.confirmation_token !== undefined) body.confirmation_token = payload.confirmation_token;
+    const raw = await this.postCommand("/v1/commands/submit", body);
+    if (!isObj(raw)) throw new GatewayError(502, "decode_error", "submit response must be object");
+    return {
+      ok: raw.ok === undefined ? Boolean(raw.accepted) : Boolean(raw.ok),
+      accepted: raw.accepted === undefined ? Boolean(raw.ok) : Boolean(raw.accepted),
+      status: raw.status === undefined ? "queued" : asStr(raw.status, "status"),
+      id: asStr(raw.id, "id"),
+      queue: raw.queue === undefined ? queue : asStr(raw.queue, "queue"),
+      project: raw.project === undefined ? null : asOptStr(raw.project, "project"),
       message_id: raw.message_id === undefined ? null : asOptNum(raw.message_id, "message_id"),
     };
   }
