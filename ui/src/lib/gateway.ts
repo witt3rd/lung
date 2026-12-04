@@ -24,6 +24,8 @@ export type ViewName =
   | "worker-tail.v1"
   | "kpi-detail.v1"
   | "costs.v1"
+  | "health.v1"
+  | "reports.v1"
   | "flight.v1"
   | "holds.v1"
   | "users.v1";
@@ -523,6 +525,92 @@ export interface CostsViewData {
   total_spend_usd: string;
   by_project: CostsProjectBucket[];
   by_route_class: CostsRouteClassBucket[];
+}
+
+export interface HealthQueryParams {
+  tenant?: string;
+  project?: string;
+  window_start_s?: number;
+  window_len_s?: number;
+}
+
+export interface HealthWindow {
+  start: number;
+  length_seconds: number;
+}
+
+export interface HealthGroup {
+  key: string;
+  rows: number;
+  landed: number;
+  blocked: number;
+  cancelled: number;
+  spent_pico: string;
+  spent_usd?: string;
+  calls: number;
+}
+
+export interface HealthViewData {
+  window: HealthWindow;
+  unreadable: number;
+  rows: number;
+  landed: number;
+  blocked: number;
+  cancelled: number;
+  landed_per_day: number[];
+  wall_p50_s: number | null;
+  wall_p90_s: number | null;
+  first_try_micro: number | null;
+  calls: number;
+  spent_pico: string;
+  spent_usd?: string;
+  cache_micro: number | null;
+  busy_workers_micro: number | null;
+  failure_micro: number | null;
+  hosts: HealthGroup[];
+  projects: HealthGroup[];
+  not_landed: HealthGroup[];
+}
+
+export interface ReportsQueryParams extends ListQueryParams {
+  steward_id?: string;
+}
+
+export interface StewardCursorRow {
+  project_id: string;
+  project: string | null;
+  steward_identity_id: string;
+  steward: string | null;
+  last_seen_outcome_at: string | null;
+  last_seen_outcome_msg_id: number;
+  last_seen_ask_at: string | null;
+  last_reported_at: string | null;
+  last_reported_status: string;
+  updated_at: string | null;
+}
+
+export interface StewardReportItem {
+  report_id: string;
+  project_id: string;
+  project: string | null;
+  steward: string;
+  steward_identity_id: string;
+  recipient: string;
+  summary_text: string;
+  narrative: string;
+  report_body: Record<string, unknown>;
+  cursor_outcome_at_us: number;
+  cursor_outcome_msg_id: number;
+  reported_at: number;
+  mentioned_refs: StewardMentionRef[];
+}
+
+export interface ReportsViewData {
+  reports: StewardReportItem[];
+  cursors: StewardCursorRow[];
+  total: number;
+  limit: number;
+  offset: number;
 }
 
 export interface ProviderEntry {
@@ -1609,6 +1697,115 @@ export function decodeCostsViewData(raw: unknown): CostsViewData {
     total_spend_usd: asStr(raw.total_spend_usd, "total_spend_usd"),
     by_project,
     by_route_class,
+  };
+}
+
+function decodeHealthGroups(raw: unknown, label: string): HealthGroup[] {
+  return asArr(raw, label).map((entry, i) => {
+    if (!isObj(entry)) throw new GatewayError(502, "decode_error", `${label}[${i}] invalid`);
+    const spent_pico = asPico(entry.spent_pico, `${label}[${i}].spent_pico`);
+    const spent_usd = entry.spent_usd === undefined ? formatPicoUsd(spent_pico) : asStr(entry.spent_usd, `${label}[${i}].spent_usd`);
+    return {
+      key: asStr(entry.key, `${label}[${i}].key`),
+      rows: asNum(entry.rows, `${label}[${i}].rows`),
+      landed: asNum(entry.landed, `${label}[${i}].landed`),
+      blocked: asNum(entry.blocked, `${label}[${i}].blocked`),
+      cancelled: asNum(entry.cancelled, `${label}[${i}].cancelled`),
+      spent_pico,
+      spent_usd,
+      calls: asNum(entry.calls, `${label}[${i}].calls`),
+    };
+  });
+}
+
+export function decodeHealthViewData(raw: unknown): HealthViewData {
+  if (!isObj(raw)) throw new GatewayError(502, "decode_error", "health.v1 data must be object");
+  if (!isObj(raw.window)) throw new GatewayError(502, "decode_error", "health.v1 window must be object");
+  const spent_pico = asPico(raw.spent_pico, "spent_pico");
+  const spent_usd = raw.spent_usd === undefined ? formatPicoUsd(spent_pico) : asStr(raw.spent_usd, "spent_usd");
+  return {
+    window: {
+      start: asNum(raw.window.start, "window.start"),
+      length_seconds: asNum(raw.window.length_seconds, "window.length_seconds"),
+    },
+    unreadable: raw.unreadable === undefined ? 0 : asNum(raw.unreadable, "unreadable"),
+    rows: asNum(raw.rows, "rows"),
+    landed: asNum(raw.landed, "landed"),
+    blocked: asNum(raw.blocked, "blocked"),
+    cancelled: asNum(raw.cancelled, "cancelled"),
+    landed_per_day: asArr(raw.landed_per_day ?? [], "landed_per_day").map((n, i) => asNum(n, `landed_per_day[${i}]`)),
+    wall_p50_s: raw.wall_p50_s === undefined ? null : asOptNum(raw.wall_p50_s, "wall_p50_s"),
+    wall_p90_s: raw.wall_p90_s === undefined ? null : asOptNum(raw.wall_p90_s, "wall_p90_s"),
+    first_try_micro: raw.first_try_micro === undefined ? null : asOptNum(raw.first_try_micro, "first_try_micro"),
+    calls: asNum(raw.calls, "calls"),
+    spent_pico,
+    spent_usd,
+    cache_micro: raw.cache_micro === undefined ? null : asOptNum(raw.cache_micro, "cache_micro"),
+    busy_workers_micro: raw.busy_workers_micro === undefined ? null : asOptNum(raw.busy_workers_micro, "busy_workers_micro"),
+    failure_micro: raw.failure_micro === undefined ? null : asOptNum(raw.failure_micro, "failure_micro"),
+    hosts: decodeHealthGroups(raw.hosts ?? [], "hosts"),
+    projects: decodeHealthGroups(raw.projects ?? [], "projects"),
+    not_landed: decodeHealthGroups(raw.not_landed ?? [], "not_landed"),
+  };
+}
+
+function decodeMentionRefs(raw: unknown, label: string): StewardMentionRef[] {
+  return asArr(raw ?? [], label).map((entry, idx) => {
+    if (!isObj(entry)) throw new GatewayError(502, "decode_error", `${label}[${idx}] invalid`);
+    const rawKind = asStr(entry.kind, `${label}[${idx}].kind`);
+    if (rawKind !== "initiative" && rawKind !== "decision" && rawKind !== "incident" && rawKind !== "item") {
+      throw new GatewayError(502, "decode_error", `unknown mentioned_refs kind: ${rawKind}`);
+    }
+    const kind: StewardMentionKind = rawKind;
+    return {
+      kind,
+      id: asStr(entry.id, `${label}[${idx}].id`),
+      label: asStr(entry.label, `${label}[${idx}].label`),
+    };
+  });
+}
+
+export function decodeReportsViewData(raw: unknown): ReportsViewData {
+  if (!isObj(raw)) throw new GatewayError(502, "decode_error", "reports.v1 data must be object");
+  const reports: StewardReportItem[] = asArr(raw.reports ?? [], "reports").map((entry, i) => {
+    if (!isObj(entry)) throw new GatewayError(502, "decode_error", `reports[${i}] invalid`);
+    return {
+      report_id: asStr(entry.report_id, `reports[${i}].report_id`),
+      project_id: asStr(entry.project_id, `reports[${i}].project_id`),
+      project: entry.project === undefined ? null : asOptStr(entry.project, `reports[${i}].project`),
+      steward: asStr(entry.steward, `reports[${i}].steward`),
+      steward_identity_id: asStr(entry.steward_identity_id, `reports[${i}].steward_identity_id`),
+      recipient: asStr(entry.recipient, `reports[${i}].recipient`),
+      summary_text: asStr(entry.summary_text, `reports[${i}].summary_text`),
+      narrative: typeof entry.narrative === "string" ? entry.narrative : asStr(entry.summary_text, `reports[${i}].summary_text`),
+      report_body: isObj(entry.report_body) ? entry.report_body : {},
+      cursor_outcome_at_us: entry.cursor_outcome_at_us === undefined ? 0 : asNum(entry.cursor_outcome_at_us, `reports[${i}].cursor_outcome_at_us`),
+      cursor_outcome_msg_id: entry.cursor_outcome_msg_id === undefined ? 0 : asNum(entry.cursor_outcome_msg_id, `reports[${i}].cursor_outcome_msg_id`),
+      reported_at: asNum(entry.reported_at, `reports[${i}].reported_at`),
+      mentioned_refs: decodeMentionRefs(entry.mentioned_refs, `reports[${i}].mentioned_refs`),
+    };
+  });
+  const cursors: StewardCursorRow[] = asArr(raw.cursors ?? [], "cursors").map((entry, i) => {
+    if (!isObj(entry)) throw new GatewayError(502, "decode_error", `cursors[${i}] invalid`);
+    return {
+      project_id: asStr(entry.project_id, `cursors[${i}].project_id`),
+      project: entry.project === undefined ? null : asOptStr(entry.project, `cursors[${i}].project`),
+      steward_identity_id: asStr(entry.steward_identity_id, `cursors[${i}].steward_identity_id`),
+      steward: entry.steward === undefined ? null : asOptStr(entry.steward, `cursors[${i}].steward`),
+      last_seen_outcome_at: entry.last_seen_outcome_at === undefined ? null : asOptStr(entry.last_seen_outcome_at, `cursors[${i}].last_seen_outcome_at`),
+      last_seen_outcome_msg_id: entry.last_seen_outcome_msg_id === undefined ? 0 : asNum(entry.last_seen_outcome_msg_id, `cursors[${i}].last_seen_outcome_msg_id`),
+      last_seen_ask_at: entry.last_seen_ask_at === undefined ? null : asOptStr(entry.last_seen_ask_at, `cursors[${i}].last_seen_ask_at`),
+      last_reported_at: entry.last_reported_at === undefined ? null : asOptStr(entry.last_reported_at, `cursors[${i}].last_reported_at`),
+      last_reported_status: typeof entry.last_reported_status === "string" ? entry.last_reported_status : "",
+      updated_at: entry.updated_at === undefined ? null : asOptStr(entry.updated_at, `cursors[${i}].updated_at`),
+    };
+  });
+  return {
+    reports,
+    cursors,
+    total: typeof raw.total === "number" ? raw.total : reports.length,
+    limit: typeof raw.limit === "number" ? raw.limit : 20,
+    offset: typeof raw.offset === "number" ? raw.offset : 0,
   };
 }
 
@@ -3018,6 +3215,47 @@ export class GatewayClient {
       );
     }
     return decodeEnvelope(body, "costs.v1", decodeCostsViewData);
+  }
+  async health(params?: HealthQueryParams): Promise<ViewEnvelope<"health.v1", HealthViewData>> {
+    const qs = new URLSearchParams();
+    if (params?.tenant) qs.set("tenant", params.tenant);
+    if (params?.project) qs.set("project", params.project);
+    if (params?.window_start_s !== undefined) qs.set("window_start_s", String(params.window_start_s));
+    if (params?.window_len_s !== undefined) qs.set("window_len_s", String(params.window_len_s));
+    const suffix = qs.toString() ? `?${qs.toString()}` : "";
+    const res = await fetch(`${this.baseUrl}/v1/views/health.v1${suffix}`, { headers: this.authHeaders({ Accept: "application/json" }) });
+    const body = await res.json().catch(() => null);
+    if (!res.ok) {
+      const errObj = isObj(body) ? body : {};
+      throw new GatewayError(
+        res.status,
+        typeof errObj.error === "string" ? errObj.error : `http_${res.status}`,
+        typeof errObj.detail === "string" ? errObj.detail : `gateway returned ${res.status}`,
+      );
+    }
+    return decodeEnvelope(body, "health.v1", decodeHealthViewData);
+  }
+  async reports(params?: ReportsQueryParams): Promise<ViewEnvelope<"reports.v1", ReportsViewData>> {
+    const qs = new URLSearchParams();
+    if (params?.tenant) qs.set("tenant", params.tenant);
+    if (params?.project) qs.set("project", params.project);
+    if (params?.steward_id) qs.set("steward_id", params.steward_id);
+    if (params?.limit !== undefined) qs.set("limit", String(params.limit));
+    if (params?.offset !== undefined) qs.set("offset", String(params.offset));
+    if (params?.status) qs.set("status", params.status);
+    if (params?.q) qs.set("q", params.q);
+    const suffix = qs.toString() ? `?${qs.toString()}` : "";
+    const res = await fetch(`${this.baseUrl}/v1/views/reports.v1${suffix}`, { headers: this.authHeaders({ Accept: "application/json" }) });
+    const body = await res.json().catch(() => null);
+    if (!res.ok) {
+      const errObj = isObj(body) ? body : {};
+      throw new GatewayError(
+        res.status,
+        typeof errObj.error === "string" ? errObj.error : `http_${res.status}`,
+        typeof errObj.detail === "string" ? errObj.detail : `gateway returned ${res.status}`,
+      );
+    }
+    return decodeEnvelope(body, "reports.v1", decodeReportsViewData);
   }
   async flight(id: string, params?: FlightQueryParams): Promise<ViewEnvelope<"flight.v1", FlightViewData>> {
     const qs = new URLSearchParams({ id, run_id: params?.run_id ?? id });
