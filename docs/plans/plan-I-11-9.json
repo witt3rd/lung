@@ -1,0 +1,66 @@
+{
+  "initiative_id": "80545718-f1b2-4bf6-896b-d3502635ccf6",
+  "initiative_slug": "I-11",
+  "assessment": {
+    "current_state": "Since plan-I-11-8.json, three of its five items have landed on main: i11-call-progress-conn-end (687892e6, OnlyConnectionFailuresEnd in spec/LungSpec/CallProgress.lean), i11-telemetry-delete-max-attempts (374c49c8, telemetry.sink.max_attempts deleted from TelemetryShip), and i11-heartbeat-progress-spec (464708af, unwired LungSpec.HeartbeatProgress replacing stallAfter 600 s with AgentProgress verdict). Two items from wave 8 did not land yet: i11-gate-progress-spec (spec/LungSpec/GateProgress.lean does not exist) and i11-delete-window-fallback (Policy.windowFallback 128000, ctxBudgetDefault, and excerptBytesDefault still exist in Policy.lean and RunLimits.lean). Meanwhile, the earlier slices (1, 2, 3, 5, 9, 11-D8, 12) and unwired specs (ProcProgress, AgentProgress, RetryPace, FollowSpill, OneMoney, CauseChange) are on main, while slice 11-D12 (guest.py 2000 lines / 50 KB), slice 10 wiring (HeartbeatProgress -> Lung.Instances), and slice 8b/wiring (RetryPace, ProcProgress, AgentProgress, GateProgress, FollowSpill, OneMoney) remain.",
+    "rationale": "Per AGENTS.md (spec-first, branch-by-abstraction with no feature flags per decision 0081, no arbitrary caps per docs/limits.md) and docs/studies/caps-audit/slices.md, wave 9 advances the remaining offline-verifiable, file-disjoint I-11 slices without colliding with any active wave (I-03 StewardRun/Steward/BlockedDigestWake/BlockedDigestPort/LlmWatch/Llm/ModelCallPlan/ModelCall/InstructionsPlan/Instructions, I-06 IdentityDb/HoldsRunsDb/CharterDbCheck, I-07 StewardRun/Steward/StewardHygieneWake, I-08 Incident*/Triage/InvestigationBrief/AutonomyClass/Verify, I-09 Doctor/Impact*, I-10 Cli*/CoreMain/Roles*/WorkLaunch/WorkEnv/WorkPlan/WorkSteps/PoolSession/scripts/task, I-12 Memory*, I-13 DispatchTick/WorkMain/JournalEvents, I-14 gateway/ui, I-15 StatePortDb/Onboard*/CloudProbe/BroadcastClient/ServiceDecl, I-20 CallProgressReport/JudgeReportMain, I-21 ServeMain/PoolQueue/ReleaseManifestCheck/VERSION/CHANGELOG) or touching lakefile.lean or .land/areas.json: (1) i11-gate-progress-spec (slice 7, C9): land unwired spec/LungSpec/GateProgress.lean defining the orchestrator's converging question over typed per-round failing check IDs and diff size, failing toward waiting on unavailable/band and only stopping on confidently low; (2) i11-delete-window-fallback (slice 11, D11): delete Policy.windowFallback (128000), ctxBudgetDefault, and excerptBytesDefault from spec/LungSpec/Policy.lean and spec/LungSpec/RunLimits.lean so an unknown window is a typed usage error naming LUNG_WINDOW before any call (updating Ledger.lean / Limits.lean / test_limits.sh only if needed, or keeping the slice cleanly scoped); (3) i11-guest-excerpt-env (slice 11, D12): replace the hardcoded MAX_LINES = 2000 / MAX_BYTES = 50 * 1024 literals in impl/Lung/guest.py with the window-derived LUNG_EXCERPT_BYTES passed in the guest environment via impl/Lung/Python.lean (preserving spill-to-file pointer behavior and keeping PythonCheck green); (4) i11-wire-heartbeat-progress (slice 10, C12): wire LungSpec.HeartbeatProgress into impl/Lung/Instances.lean for `lung-agent ls` and delete Heartbeat.stallAfter (600000) / LUNG_STALL_MS from spec/LungSpec/Heartbeat.lean, spec/LungSpec/InstancesRead.lean, and scripts/test_heartbeat.sh (keeping deadAfter 30000 as the liveness protocol bound); and (5) i11-retry-pace-agent-restatement (slice 8b, C10): restate the `attempts <= maxAttempts` invariants in spec/LungSpec/Agent.lean as pacing-index bounds (preparing for RetryPace wiring without touching CoreMain.lean or Llm.lean).",
+    "priorities": "P0: (1) i11-gate-progress-spec (unwired LungSpec.GateProgress for slice 7 C9, builds on landed OrchWait); (2) i11-delete-window-fallback (slice 11 D11: delete windowFallback 128000 in Policy.lean + RunLimits.lean, typed refusal naming LUNG_WINDOW); (3) i11-guest-excerpt-env (slice 11 D12: replace guest.py 2000 lines / 50 KB with window-derived LUNG_EXCERPT_BYTES via Python.lean + PythonCheck). P1: (4) i11-wire-heartbeat-progress (slice 10 C12: wire HeartbeatProgress into Instances.lean and delete stallAfter 600 s / LUNG_STALL_MS); (5) i11-retry-pace-agent-restatement (slice 8b C10: restate attempts <= maxAttempts in spec/LungSpec/Agent.lean as pacing-not-a-cap).",
+    "risks": "Worker sandboxes are offline and cannot connect to Postgres, ClickHouse, or live OpenRouter decision endpoints. Keeping GateProgress as an unwired spec/LungSpec/*.lean module (0 sorry, LeanJson.Compat only, non-vacuity witnesses for every conditional theorem) avoids touching lakefile.lean or .land/areas.json. Note that i11-delete-window-fallback touches Policy.lean and RunLimits.lean (and must update Limits.lean / Ledger.lean / test_limits.sh if any theorem signature or CLI expectation changes\u2014we list those files only if needed, or keep Policy.lean + RunLimits.lean + Limits.lean + Ledger.lean together since none are held by active waves), i11-guest-excerpt-env updates guest.py + Python.lean + PythonCheck.lean (keeping bubblewrap jail isolation intact), and i11-retry-pace-agent-restatement touches spec/LungSpec/Agent.lean's proof surface (~150 lines; keep all downstream callers green). Wiring ProcProgress, AgentProgress, GateProgress, FollowSpill, and OneMoney into CoreMain/WorkMain/WorkLaunch/WorkEnv/Llm remains deferred until I-10/I-03/I-13 release those files."
+  },
+  "items": [
+    {
+      "slug": "i11-gate-progress-spec",
+      "title": "Caps audit (I-11 slice 7): add unwired LungSpec.GateProgress spec for typed per-round failing check IDs and fail-toward-waiting converging table",
+      "files": [
+        "spec/LungSpec/GateProgress.lean"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i11-delete-window-fallback",
+      "title": "Caps audit (I-11 slice 11 D11): delete Policy.windowFallback (128000), ctxBudgetDefault, and excerptBytesDefault so unknown window is a typed refusal naming LUNG_WINDOW",
+      "files": [
+        "spec/LungSpec/Policy.lean",
+        "spec/LungSpec/RunLimits.lean",
+        "spec/LungSpec/Ledger.lean",
+        "impl/Lung/Limits.lean",
+        "scripts/test_limits.sh"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i11-guest-excerpt-env",
+      "title": "Caps audit (I-11 slice 11 D12): pass window-derived LUNG_EXCERPT_BYTES to guest.py in Python.lean and delete hardcoded 2000-line / 50-KB caps",
+      "files": [
+        "impl/Lung/guest.py",
+        "impl/Lung/Python.lean",
+        "impl/Lung/PythonCheck.lean"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i11-wire-heartbeat-progress",
+      "title": "Caps audit (I-11 slice 10 C12): wire LungSpec.HeartbeatProgress into Instances.lean and delete Heartbeat.stallAfter (600 s) and LUNG_STALL_MS",
+      "files": [
+        "spec/LungSpec/Heartbeat.lean",
+        "spec/LungSpec/InstancesRead.lean",
+        "impl/Lung/Instances.lean",
+        "scripts/test_heartbeat.sh"
+      ],
+      "deps": [],
+      "priority": 1
+    },
+    {
+      "slug": "i11-retry-pace-agent-restatement",
+      "title": "Caps audit (I-11 slice 8b C10): restate attempts <= maxAttempts invariants in spec/LungSpec/Agent.lean as pacing index bounds for RetryPace",
+      "files": [
+        "spec/LungSpec/Agent.lean"
+      ],
+      "deps": [],
+      "priority": 1
+    }
+  ]
+}
