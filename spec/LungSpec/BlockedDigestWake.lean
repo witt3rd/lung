@@ -498,4 +498,334 @@ theorem port_sql_vars_invariants (projectId stewardId targetInbox : String)
   refine ⟨by decide, rfl, by decide +kernel, by decide +kernel, rfl, ?_⟩
   simp [sendWakeVars, List.lookup]
 
+/-! ## Monadic port orchestration (executed by `Lung.BlockedDigestPort`) -/
+
+/-- Runtime configuration for one blocked-digest wake check. -/
+structure Config where
+  projectId : String
+  stewardIdentityId : String
+  recipient : String
+  targetInbox : String
+  poolQueue : String := "pool"
+  requeue : Bool := false
+  deriving Repr, DecidableEq
+
+/-- Result of executing `BlockedDigestWake.runWakeM` / `BlockedDigestPort.runWake`. -/
+inductive RunResult where
+  /-- Quiet-on-empty (or empty recipient): no `pgmq` message was sent and the cursor was left unchanged. -/
+  | quiet (cursor : Nat × Nat)
+  /-- Emitted a `blocked_digest_wake` message to `targetInbox` and advanced `lung.steward_cursors`. -/
+  | woken (wake : WakePayload) (nextCursor : Nat × Nat) (msgId : Option Nat)
+  deriving Repr, DecidableEq
+
+/-- Monadic orchestration of `readCursor`: executes `readCursorSql` with `readCursorVars` and decodes the
+    resulting JSON cursor (defaulting to `(0, 0)` when no row exists). -/
+def readCursorM {m : Type → Type} [Monad m]
+    (runSql : String → List (String × String) → m (Except QueueCli.Err String))
+    (projectId stewardIdentityId : String) : m (Except QueueCli.Err (Nat × Nat)) := do
+  match ← runSql readCursorSql (readCursorVars projectId stewardIdentityId) with
+  | .error e => pure (.error e)
+  | .ok out => pure ((decodeCursorOut out).mapError .refused)
+
+/-- Monadic orchestration of `readQueueInputs`: reads `lung.outcomes` and `lung.snapshot` for `poolQueue`
+    and decodes them into `(lines, exhausted)` via `decodeQueueInputs`. -/
+def readQueueInputsM {m : Type → Type} [Monad m]
+    (getOutcomes : String → m (Except QueueCli.Err (List String)))
+    (getSnapshot : String → m (Except QueueCli.Err (List String)))
+    (poolQueue : String) : m (Except QueueCli.Err (List Json × List BlockDigest.ExhaustedRow)) := do
+  match ← getOutcomes poolQueue with
+  | .error e => pure (.error e)
+  | .ok outLines =>
+    match ← getSnapshot poolQueue with
+    | .error e => pure (.error e)
+    | .ok snapLines => pure (.ok (decodeQueueInputs outLines snapLines))
+
+/-- Monadic orchestration of `sendWakeAndAdvanceCursor`: atomically executes `sendWakeSql` with `sendWakeVars`
+    and parses the returned `msg_id` via `QueueCli.readMsg`. -/
+def sendWakeAndAdvanceCursorM {m : Type → Type} [Monad m]
+    (runSql : String → List (String × String) → m (Except QueueCli.Err String))
+    (cfg : Config) (w : WakePayload) (nextCursor : Nat × Nat) : m (Except QueueCli.Err (Option Nat)) := do
+  let vars := sendWakeVars cfg.projectId cfg.stewardIdentityId cfg.targetInbox w nextCursor
+  match ← runSql sendWakeSql vars with
+  | .error e => pure (.error e)
+  | .ok out => pure ((LungSpec.QueueCli.readMsg out).mapError .refused)
+
+/-- Monadic orchestration of `runWake`: reads cursor and queue inputs, runs `planWake`, and (when non-quiet)
+    atomically enqueues `blocked_digest_wake` and advances `lung.steward_cursors`. -/
+def runWakeM {m : Type → Type} [Monad m]
+    (runSql : String → List (String × String) → m (Except QueueCli.Err String))
+    (getOutcomes : String → m (Except QueueCli.Err (List String)))
+    (getSnapshot : String → m (Except QueueCli.Err (List String)))
+    (cfg : Config) (plans : List Requeue.Plan := []) : m (Except QueueCli.Err RunResult) := do
+  match ← readCursorM runSql cfg.projectId cfg.stewardIdentityId with
+  | .error e => pure (.error e)
+  | .ok cursor =>
+    match ← readQueueInputsM getOutcomes getSnapshot cfg.poolQueue with
+    | .error e => pure (.error e)
+    | .ok (lines, exhausted) =>
+      match planWake cfg.recipient cursor lines exhausted cfg.requeue plans with
+      | none => pure (.ok (.quiet cursor))
+      | some (wake, nextCursor) =>
+        match ← sendWakeAndAdvanceCursorM runSql cfg wake nextCursor with
+        | .error e => pure (.error e)
+        | .ok msgId => pure (.ok (.woken wake nextCursor msgId))
+
+/-- **Cursor read error propagates:** if `runSql` fails on `readCursorSql`, `readCursorM` returns `.error e`. -/
+theorem readCursorM_error
+    (runSql : String → List (String × String) → Id (Except QueueCli.Err String))
+    (projectId stewardIdentityId : String) (e : QueueCli.Err)
+    (herr : runSql readCursorSql (readCursorVars projectId stewardIdentityId) = .error e) :
+    readCursorM runSql projectId stewardIdentityId = .error e := by
+  simp [readCursorM, bind, herr, pure]
+
+/-- **Empty cursor query output defaults to `(0, 0)`.** -/
+theorem readCursorM_ok_empty
+    (runSql : String → List (String × String) → Id (Except QueueCli.Err String))
+    (projectId stewardIdentityId : String)
+    (out : String) (hrows : LungSpec.QueueCli.rows out = [])
+    (hok : runSql readCursorSql (readCursorVars projectId stewardIdentityId) = .ok out) :
+    readCursorM runSql projectId stewardIdentityId = .ok (0, 0) := by
+  have hdec : decodeCursorOut out = .ok (0, 0) := by
+    simp [decodeCursorOut, hrows, decodeCursorRows]
+  simp [readCursorM, bind, hok, hdec, Except.mapError, pure]
+
+/-- **Queue input read propagates `outcomes` errors.** -/
+theorem readQueueInputsM_outcomes_error
+    (getOutcomes getSnapshot : String → Id (Except QueueCli.Err (List String)))
+    (poolQueue : String) (e : QueueCli.Err)
+    (herr : getOutcomes poolQueue = .error e) :
+    readQueueInputsM getOutcomes getSnapshot poolQueue = .error e := by
+  simp [readQueueInputsM, bind, herr, pure]
+
+/-- **Queue input read propagates `snapshot` errors.** -/
+theorem readQueueInputsM_snapshot_error
+    (getOutcomes getSnapshot : String → Id (Except QueueCli.Err (List String)))
+    (poolQueue : String) (outLines : List String) (e : QueueCli.Err)
+    (hok : getOutcomes poolQueue = .ok outLines)
+    (herr : getSnapshot poolQueue = .error e) :
+    readQueueInputsM getOutcomes getSnapshot poolQueue = .error e := by
+  simp [readQueueInputsM, bind, hok, herr, pure]
+
+/-- **Queue input read decodes both `outcomes` and `snapshot` lines via `decodeQueueInputs`.** -/
+theorem readQueueInputsM_ok
+    (getOutcomes getSnapshot : String → Id (Except QueueCli.Err (List String)))
+    (poolQueue : String) (outLines snapLines : List String)
+    (hok1 : getOutcomes poolQueue = .ok outLines)
+    (hok2 : getSnapshot poolQueue = .ok snapLines) :
+    readQueueInputsM getOutcomes getSnapshot poolQueue = .ok (decodeQueueInputs outLines snapLines) := by
+  simp [readQueueInputsM, bind, hok1, hok2, pure]
+
+/-- **Send wake error propagates:** if `runSql` fails on `sendWakeSql`, `sendWakeAndAdvanceCursorM` returns `.error e`. -/
+theorem sendWakeAndAdvanceCursorM_error
+    (runSql : String → List (String × String) → Id (Except QueueCli.Err String))
+    (cfg : Config) (w : WakePayload) (nextCursor : Nat × Nat) (e : QueueCli.Err)
+    (herr : runSql sendWakeSql (sendWakeVars cfg.projectId cfg.stewardIdentityId cfg.targetInbox w nextCursor) = .error e) :
+    sendWakeAndAdvanceCursorM runSql cfg w nextCursor = .error e := by
+  simp [sendWakeAndAdvanceCursorM, bind, herr, pure]
+
+/-- **`runWakeM` fails fast on cursor read error.** -/
+theorem runWakeM_cursor_error
+    (runSql : String → List (String × String) → Id (Except QueueCli.Err String))
+    (getOutcomes getSnapshot : String → Id (Except QueueCli.Err (List String)))
+    (cfg : Config) (plans : List Requeue.Plan) (e : QueueCli.Err)
+    (herr : runSql readCursorSql (readCursorVars cfg.projectId cfg.stewardIdentityId) = .error e) :
+    runWakeM runSql getOutcomes getSnapshot cfg plans = .error e := by
+  simp [runWakeM, bind, readCursorM_error runSql cfg.projectId cfg.stewardIdentityId e herr, pure]
+
+/-- **`runWakeM` returns `.quiet cursor` when `planWake` returns `none`, without calling `sendWakeSql`.** -/
+theorem runWakeM_quiet
+    (runSql : String → List (String × String) → Id (Except QueueCli.Err String))
+    (getOutcomes getSnapshot : String → Id (Except QueueCli.Err (List String)))
+    (cfg : Config) (plans : List Requeue.Plan)
+    (cursor : Nat × Nat) (lines : List Json) (exhausted : List BlockDigest.ExhaustedRow)
+    (hcur : readCursorM runSql cfg.projectId cfg.stewardIdentityId = .ok cursor)
+    (hin : readQueueInputsM getOutcomes getSnapshot cfg.poolQueue = .ok (lines, exhausted))
+    (hnone : planWake cfg.recipient cursor lines exhausted cfg.requeue plans = none) :
+    runWakeM runSql getOutcomes getSnapshot cfg plans = .ok (.quiet cursor) := by
+  unfold runWakeM
+  change (match readCursorM runSql cfg.projectId cfg.stewardIdentityId with
+    | Except.error e => Except.error e
+    | Except.ok cursor =>
+      match readQueueInputsM getOutcomes getSnapshot cfg.poolQueue with
+      | Except.error e => Except.error e
+      | Except.ok (lines, exhausted) =>
+        match planWake cfg.recipient cursor lines exhausted cfg.requeue plans with
+        | none => Except.ok (RunResult.quiet cursor)
+        | some (wake, nextCursor) =>
+          match sendWakeAndAdvanceCursorM runSql cfg wake nextCursor with
+          | Except.error e => Except.error e
+          | Except.ok msgId => Except.ok (RunResult.woken wake nextCursor msgId)) = Except.ok (RunResult.quiet cursor)
+  rw [hcur]
+  dsimp only
+  rw [hin]
+  dsimp only
+  rw [hnone]
+
+/-- **`runWakeM` returns `.woken wake nextCursor msgId` with monotone cursor when `planWake` emits and `sendWakeAndAdvanceCursorM` succeeds.** -/
+theorem runWakeM_woken
+    (runSql : String → List (String × String) → Id (Except QueueCli.Err String))
+    (getOutcomes getSnapshot : String → Id (Except QueueCli.Err (List String)))
+    (cfg : Config) (plans : List Requeue.Plan)
+    (cursor : Nat × Nat) (lines : List Json) (exhausted : List BlockDigest.ExhaustedRow)
+    (wake : WakePayload) (nextCursor : Nat × Nat) (msgId : Option Nat)
+    (hcur : readCursorM runSql cfg.projectId cfg.stewardIdentityId = .ok cursor)
+    (hin : readQueueInputsM getOutcomes getSnapshot cfg.poolQueue = .ok (lines, exhausted))
+    (hsome : planWake cfg.recipient cursor lines exhausted cfg.requeue plans = some (wake, nextCursor))
+    (hsend : sendWakeAndAdvanceCursorM runSql cfg wake nextCursor = .ok msgId) :
+    runWakeM runSql getOutcomes getSnapshot cfg plans = .ok (.woken wake nextCursor msgId) ∧
+      BlockDigest.leK cursor nextCursor := by
+  refine ⟨?_, planWake_cursor_monotone cfg.recipient cursor lines exhausted cfg.requeue plans wake nextCursor hsome⟩
+  unfold runWakeM
+  change (match readCursorM runSql cfg.projectId cfg.stewardIdentityId with
+    | Except.error e => Except.error e
+    | Except.ok cursor =>
+      match readQueueInputsM getOutcomes getSnapshot cfg.poolQueue with
+      | Except.error e => Except.error e
+      | Except.ok (lines, exhausted) =>
+        match planWake cfg.recipient cursor lines exhausted cfg.requeue plans with
+        | none => Except.ok (RunResult.quiet cursor)
+        | some (wake, nextCursor) =>
+          match sendWakeAndAdvanceCursorM runSql cfg wake nextCursor with
+          | Except.error e => Except.error e
+          | Except.ok msgId => Except.ok (RunResult.woken wake nextCursor msgId)) = Except.ok (RunResult.woken wake nextCursor msgId)
+  rw [hcur]
+  dsimp only
+  rw [hin]
+  dsimp only
+  rw [hsome]
+  dsimp only
+  rw [hsend]
+
+/-- **`runWakeM` with empty `recipient` always returns `.quiet cursor` when reads succeed.** -/
+theorem runWakeM_empty_recipient_quiet
+    (runSql : String → List (String × String) → Id (Except QueueCli.Err String))
+    (getOutcomes getSnapshot : String → Id (Except QueueCli.Err (List String)))
+    (cfg : Config) (hrec : cfg.recipient = "") (plans : List Requeue.Plan)
+    (cursor : Nat × Nat) (lines : List Json) (exhausted : List BlockDigest.ExhaustedRow)
+    (hcur : readCursorM runSql cfg.projectId cfg.stewardIdentityId = .ok cursor)
+    (hin : readQueueInputsM getOutcomes getSnapshot cfg.poolQueue = .ok (lines, exhausted)) :
+    runWakeM runSql getOutcomes getSnapshot cfg plans = .ok (.quiet cursor) := by
+  refine runWakeM_quiet runSql getOutcomes getSnapshot cfg plans cursor lines exhausted hcur hin ?_
+  rw [hrec]
+  exact planWake_empty_recipient_none cursor lines exhausted cfg.requeue plans
+
+/-! ## Non-vacuity witnesses for `runWakeM` -/
+
+private def sampleCfg : Config :=
+  { projectId := "p1"
+    stewardIdentityId := "s1"
+    recipient := "steward:proj"
+    targetInbox := "inbox_steward_proj" }
+
+/-- Non-vacuity witness for `runWakeM_quiet`: from cursor `""` (`(0, 0)`) over empty inputs, `runWakeM` returns `.ok (.quiet (0, 0))`. -/
+theorem witness_runWakeM_quiet :
+    let runSql : String → List (String × String) → Id (Except QueueCli.Err String) :=
+      fun sql _ => if sql == readCursorSql then .ok "" else .error (.refused "unexpected sql")
+    let getOut : String → Id (Except QueueCli.Err (List String)) :=
+      fun _ => .ok []
+    let getSnap : String → Id (Except QueueCli.Err (List String)) :=
+      fun _ => .ok []
+    runWakeM runSql getOut getSnap sampleCfg = .ok (.quiet (0, 0)) := by
+  let runSql : String → List (String × String) → Id (Except QueueCli.Err String) :=
+    fun sql _ => if sql == readCursorSql then .ok "" else .error (.refused "unexpected sql")
+  let getOut : String → Id (Except QueueCli.Err (List String)) := fun _ => .ok []
+  let getSnap : String → Id (Except QueueCli.Err (List String)) := fun _ => .ok []
+  have hcur : readCursorM runSql sampleCfg.projectId sampleCfg.stewardIdentityId = .ok (0, 0) := by
+    have h1 : runSql readCursorSql (readCursorVars sampleCfg.projectId sampleCfg.stewardIdentityId) = .ok "" := by
+      simp [runSql]
+    have hdec : decodeCursorOut "" = .ok (0, 0) := by
+      have hrows : LungSpec.QueueCli.rows "" = [] := by
+        show ("".splitOn "\n").filter (fun x => decide (x ≠ "")) = []
+        have hsplit : "".splitOn "\n" = [""] := by
+          rw [String.splitOn]
+          have hne : ("\n" == "") = false := by decide
+          rw [hne]
+          simp only [Bool.false_eq_true, ↓reduceIte]
+          rw [String.splitOnAux]
+          have h0 : String.Pos.Raw.atEnd "" 0 = true := by decide
+          have he : String.Pos.Raw.extract "" 0 0 = "" := by decide
+          simp [h0, he]
+        rw [hsplit]
+        decide
+      simp [decodeCursorOut, hrows, decodeCursorRows]
+    simp [readCursorM, bind, h1, hdec, Except.mapError, pure]
+  have hin : readQueueInputsM getOut getSnap sampleCfg.poolQueue = .ok ([], []) := by
+    have ho : getOut sampleCfg.poolQueue = .ok [] := rfl
+    have hs : getSnap sampleCfg.poolQueue = .ok [] := rfl
+    simp [readQueueInputsM, bind, ho, hs, decodeQueueInputs, BlockDigest.exhaustedRows, pure]
+  have hnone : planWake sampleCfg.recipient (0, 0) [] [] sampleCfg.requeue [] = none := by
+    decide +kernel
+  exact runWakeM_quiet runSql getOut getSnap sampleCfg [] (0, 0) [] [] hcur hin hnone
+
+/-- Non-vacuity witness for `runWakeM_woken`: from empty cursor `""` and non-empty `exhausted`, `runWakeM` returns `.ok (.woken _ (0, 0) none)`. -/
+theorem witness_runWakeM_woken
+    (snapLine : String)
+    (hne : BlockDigest.exhaustedRows [BlockDigest.ofLine snapLine] ≠ []) :
+    let runSql : String → List (String × String) → Id (Except QueueCli.Err String) :=
+      fun sql _ =>
+        if sql == readCursorSql then .ok ""
+        else if sql == sendWakeSql then .ok ""
+        else .error (.refused "unexpected sql")
+    let getOut : String → Id (Except QueueCli.Err (List String)) := fun _ => .ok []
+    let getSnap : String → Id (Except QueueCli.Err (List String)) := fun _ => .ok [snapLine]
+    ∃ wake, runWakeM runSql getOut getSnap sampleCfg = .ok (.woken wake (0, 0) none) := by
+  let runSql : String → List (String × String) → Id (Except QueueCli.Err String) :=
+    fun sql _ =>
+      if sql == readCursorSql then .ok ""
+      else if sql == sendWakeSql then .ok ""
+      else .error (.refused "unexpected sql")
+  let getOut : String → Id (Except QueueCli.Err (List String)) := fun _ => .ok []
+  let getSnap : String → Id (Except QueueCli.Err (List String)) := fun _ => .ok [snapLine]
+  let exhausted := BlockDigest.exhaustedRows [BlockDigest.ofLine snapLine]
+  have hcur : readCursorM runSql sampleCfg.projectId sampleCfg.stewardIdentityId = .ok (0, 0) := by
+    have h1 : runSql readCursorSql (readCursorVars sampleCfg.projectId sampleCfg.stewardIdentityId) = .ok "" := by
+      simp [runSql]
+    have hdec : decodeCursorOut "" = .ok (0, 0) := by
+      have hrows : LungSpec.QueueCli.rows "" = [] := by
+        show ("".splitOn "\n").filter (fun x => decide (x ≠ "")) = []
+        have hsplit : "".splitOn "\n" = [""] := by
+          rw [String.splitOn]
+          have hne : ("\n" == "") = false := by decide
+          rw [hne]
+          simp only [Bool.false_eq_true, ↓reduceIte]
+          rw [String.splitOnAux]
+          have h0 : String.Pos.Raw.atEnd "" 0 = true := by decide
+          have he : String.Pos.Raw.extract "" 0 0 = "" := by decide
+          simp [h0, he]
+        rw [hsplit]
+        decide
+      simp [decodeCursorOut, hrows, decodeCursorRows]
+    simp [readCursorM, bind, h1, hdec, Except.mapError, pure]
+  have hin : readQueueInputsM getOut getSnap sampleCfg.poolQueue = .ok ([], exhausted) := by
+    have ho : getOut sampleCfg.poolQueue = .ok [] := rfl
+    have hs : getSnap sampleCfg.poolQueue = .ok [snapLine] := rfl
+    simp [readQueueInputsM, bind, ho, hs, decodeQueueInputs, exhausted, pure]
+  cases hexh : exhausted with
+  | nil => exact absurd hexh hne
+  | cons e es =>
+    obtain ⟨wake, nextCursor, hsome⟩ :=
+      planWake_exhausted_wakes sampleCfg.recipient (by decide) (0, 0) ([] : List Json) e es sampleCfg.requeue []
+    have hcurEq : nextCursor = (0, 0) := by
+      unfold planWake at hsome
+      simp [sampleCfg, needsWake] at hsome
+      exact hsome.2.symm
+    rw [hcurEq] at hsome
+    rw [← hexh] at hsome
+    have hsend : sendWakeAndAdvanceCursorM runSql sampleCfg wake (0, 0) = .ok none := by
+      have h1 : runSql sendWakeSql (sendWakeVars sampleCfg.projectId sampleCfg.stewardIdentityId sampleCfg.targetInbox wake (0, 0)) = .ok "" := by
+        simp [runSql]
+      simp [sendWakeAndAdvanceCursorM, bind, h1, LungSpec.QueueCli.readMsg_empty, Except.mapError, pure]
+    exact ⟨wake, (runWakeM_woken runSql getOut getSnap sampleCfg [] (0, 0) [] exhausted wake (0, 0) none hcur hin hsome hsend).1⟩
+
+/-- Non-vacuity witness for `runWakeM_cursor_error`: when `readCursorSql` fails with `.unreachable "down"`, `runWakeM` fails fast with `.error (.unreachable "down")`. -/
+theorem witness_runWakeM_unreachable :
+    let runSql : String → List (String × String) → Id (Except QueueCli.Err String) :=
+      fun _ _ => .error (.unreachable "down")
+    let getOut : String → Id (Except QueueCli.Err (List String)) :=
+      fun _ => .ok []
+    let getSnap : String → Id (Except QueueCli.Err (List String)) :=
+      fun _ => .ok []
+    runWakeM runSql getOut getSnap sampleCfg = .error (.unreachable "down") := by
+  simp [runWakeM, readCursorM, bind, pure]
+
 end LungSpec.BlockedDigestWake
