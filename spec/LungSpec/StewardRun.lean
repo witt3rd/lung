@@ -354,12 +354,21 @@ private def decodeStringArr (j : Json) (k : String) : List String :=
   | .ok (.arr xs) => xs.toList.filterMap fun v => v.getStr?.toOption
   | _ => []
 
-/-- Decode one snapshot row into `(itemId, heldFiles)`. -/
+/-- Whether a pool snapshot message is a steward wake rather than a worker item. -/
+def isStewardWakeBody (b : Json) : Bool :=
+  let k := strOr b "kind" ""
+  let toAddr := strOr b "to" ""
+  k == "outcome_wake" || k == "timer_wake" || k == "wake_hint" || k == "blocked_digest_wake" ||
+  toAddr.startsWith "steward:"
+
+/-- Decode one snapshot row into `(itemId, heldFiles)`, skipping steward wake messages so a wake never consumes a worker slot. -/
 def decodeSnapshotRow (line : String) : Option (String × List String) := do
   let j ← (Json.parse line).toOption
   let b ← (j.getObjVal? "body").toOption
-  let id ← (b.getObjValAs? String "id").toOption
-  pure (id, decodeStringArr b "files")
+  if isStewardWakeBody b then none
+  else
+    let id ← (b.getObjValAs? String "id").toOption
+    pure (id, decodeStringArr b "files")
 
 /-- Decode one goal row from `lung.goals`. -/
 def decodeGoalRow (line : String) : Option Health.Goal := do
@@ -1634,7 +1643,9 @@ def runWakeJson {m : Type → Type} [Monad m] (p : Ports m) (wakeRaw : String) (
 
   let landedEarlier := itemMetas.filterMap fun m => if m.status == "landed" then some m.entry.id else none
   let blockedEarlier := itemMetas.filterMap fun m => if m.status == "blocked" then some m.entry.id else none
-  let itemQueued := itemMetas.filterMap fun m => if m.status == "queued" || m.status == "claimed" then some m.entry.id else none
+  let freshEndedIds := freshRows.filterMap fun r => if BlockDigest.isLanded r || BlockDigest.isBlocked r then some r.id else none
+  let itemQueued := itemMetas.filterMap fun m =>
+    if (m.status == "queued" || m.status == "claimed") && !freshEndedIds.contains m.entry.id then some m.entry.id else none
   let queued := (snapQueued ++ itemQueued ++ healed).eraseDups
   let activeEntries := itemMetas.filterMap fun m => if m.initiativeActive && m.status == "ready" then some m.entry else none
 
@@ -1702,7 +1713,7 @@ def runWakeJson {m : Type → Type} [Monad m] (p : Ports m) (wakeRaw : String) (
 
   let statusKey := s!"{healthStatusText healthSt}|ready={readyCount}|blocked={blockedCount}|asks={openAsks.length}"
   let freshOutcomes := dig.landed + dig.blocked.length + dig.other
-  let changed := !effects.isEmpty && (freshOutcomes > 0 || !effStats.dispatched.isEmpty || !effStats.planDispatched.isEmpty || !healed.isEmpty || asksWritten > 0 || statusKey != lastReportedStatus)
+  let changed := !planAssessments.isEmpty || (!effects.isEmpty && (freshOutcomes > 0 || !effStats.dispatched.isEmpty || !effStats.planDispatched.isEmpty || !healed.isEmpty || asksWritten > 0 || statusKey != lastReportedStatus))
 
   let narrativeMd := "\n\n".intercalate planAssessments
   let reportSent ← if !changed then pure false else do
