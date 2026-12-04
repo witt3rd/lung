@@ -1,0 +1,71 @@
+{
+  "initiative_id": "64e3d2f6-51b9-4263-880b-0726c9aa12e9",
+  "initiative_slug": "I-03",
+  "assessment": {
+    "current_state": "Offline ClosureGate measurements across all 12 scoreboard binaries on main (1d71101) show: (1) lung-agent: 49359 unspecified (down -16129 from 65488 banked floor after wave 40's InterpStep, CopilotRead, SpendCall, and MeshPlan landings; 2 deciding defs: Lung.CoreMain.chatEventsJournal 1011 held by I-10 and Lung.Instances.progressVerdict 557 held by I-11); (2) lung-orchestrate: 4539 unspecified (down -368 from 4907 banked floor after OrchestrateMainRead landing; 0 deciding defs, 96.76% specified share \u2014 ready to bank in scripts/scoreboard/lung-orchestrate.txt); (3) lung-steward: 19622 unspecified (14 deciding defs, 4153 deciding mass: 13 defs / 3734 deciding in Lung.AllowanceWireDb (10036 total) and 1 def / 419 deciding in Lung.Steward held by I-07); (4) lung-dispatch (11617, 0 deciding, 90.37%), lung-queue (14192, 0 deciding, 93.56%), lung-serve (24147, 0 deciding, 89.02%), lung-protected (264, 0 deciding, 97.87%), lung-judge-report (657, 0 deciding, 98.45%), lung-telemetry (1663, 0 deciding, 97.84%), and skeleton (2365, 0 deciding, 56.58%) are at 0 deciding; (5) in clean unheld modules, Lung.AllowanceWireDb (10036 mass, 3734 deciding across 13 defs in lung-steward), Lung.Interp (6197 handler mass in lung-agent), Lung.Jnl (3001 handler mass in lung-agent / 938 in lung-orchestrate), Lung.JailPort (995 handler mass in lung-agent), and Lung.ScopePreflight (1365 mass in lung-work) are top unheld targets.",
+    "rationale": "Per AGENTS.md (spec-first, proofs over tests, generic/open-source) and decision 0064 (absolute unspecified-mass floor), wave 41 banks the clean 0-deciding improvement in lung-orchestrate (-368 nodes) and moves deciding encoders/decoders and monadic orchestration out of five clean, unheld modules into LungSpec with theorems and non-vacuity witnesses, avoiding every file held by active waves (I-04, I-06, I-07, I-08, I-09, I-10, I-11, I-12, I-13, I-14, I-15, I-20, I-21) \u2014 specifically avoiding CoreMain.lean, Instances.lean, Steward.lean, StewardRun.lean, Roles.lean, RolesRead.lean, Limits.lean, Env.lean, Instructions.lean, Llm.lean, Python.lean, WorkMain.lean, DispatchTick.lean, WorkLaunchCheck.lean, PoolQueue.lean, ServeMain.lean, JudgeReportMain.lean, OnboardMain.lean, Onboard.lean, CloudProbe.lean, BroadcastClient.lean, StatePortDb.lean, ReleaseManifestCheck.lean, lakefile.lean, and .land/areas.json: (1) i03-allowance-wire-db-decoders-to-spec: move the 13 deciding pure JSON/String encoders and decoders (decodeUnitStr, encodeUnitStr, decodeGrantKind, decodePeriodKind, decodeSourceKind, decodeOverageKind, decodeCheckPoint, decodeEntryKind, encodeEntryKind, decodeCostSource, encodeCostSource, decodeAllowanceRow, decodeLedgerEntryRow) from impl/Lung/AllowanceWireDb.lean into spec/LungSpec/AllowanceWire.lean with roundtrip theorems and non-vacuity witnesses, eliminating all 3734 deciding mass in Lung.AllowanceWireDb (lung-steward); (2) i03-bank-lung-orchestrate-floor: bank 4907 -> 4539 (-368 nodes, deciding 0, exe-bytes floor kept at 8306456) in scripts/scoreboard/lung-orchestrate.txt; (3) i03-interp-drive-loop-to-spec: move Lung.Interp applyEnd/remind/afterCall/drive monadic orchestration into spec/LungSpec/InterpStep.lean with theorems and non-vacuity witnesses, shrinking Lung.Interp (6197 handler mass in lung-agent); (4) i03-jnl-open-append-to-spec: move Lung.Jnl Journal.state/head/count/append and inspect monadic orchestration into spec/LungSpec/JournalOpen.lean with theorems and non-vacuity witnesses, shrinking Lung.Jnl (3001 handler mass in lung-agent, 938 in lung-orchestrate); (5) i03-jail-port-orchestration-to-spec: move Lung.JailPort runCmdWith/portWith/prepareGuestSpawn monadic orchestration into spec/LungSpec/JailPort.lean with theorems and non-vacuity witnesses, shrinking Lung.JailPort (995 handler mass in lung-agent); (6) i03-scope-preflight-orchestration-to-spec: move Lung.ScopePreflight runNamesCmd/scopeNamesMapOf/checkScopeMinimal monadic orchestration into spec/LungSpec/ScopeMinimal.lean with theorems and non-vacuity witnesses, shrinking Lung.ScopePreflight (1365 mass in lung-work).",
+    "priorities": "P0: (1) i03-allowance-wire-db-decoders-to-spec (eliminate 3734 deciding mass across 13 defs in Lung.AllowanceWireDb in lung-steward); (2) i03-bank-lung-orchestrate-floor (bank 4907 -> 4539 in scripts/scoreboard/lung-orchestrate.txt); (3) i03-interp-drive-loop-to-spec (shrink Lung.Interp 6197 handler mass in lung-agent). P1: (4) i03-jnl-open-append-to-spec (shrink Lung.Jnl 3001 handler mass in lung-agent / 938 in lung-orchestrate); (5) i03-jail-port-orchestration-to-spec (shrink Lung.JailPort 995 handler mass in lung-agent); (6) i03-scope-preflight-orchestration-to-spec (shrink Lung.ScopePreflight 1365 mass in lung-work).",
+    "risks": "Worker sandboxes are offline and cannot connect to Postgres, so all 6 items are strictly offline-verifiable via `lake env lean --run scripts/ClosureGate.lean --module ... --entry ... --handlers --top`, `lake build`, `lung-check`, `scripts/scoreboard.sh --selftest`, and `scripts/tier1.sh`. Remaining deciding defs in CoreMain.lean (I-10), Instances.lean (I-11), Steward.lean (I-07), WorkMain.lean (I-13), and OnboardMain.lean/Onboard.lean/CloudProbe.lean (I-15) are intentionally deferred while those initiatives hold them. Floor re-banking for lung-agent and lung-steward is also deferred until their deciding counts return to 0. None of the 6 items touch any file held by active waves (I-04..I-21)."
+  },
+  "items": [
+    {
+      "slug": "i03-allowance-wire-db-decoders-to-spec",
+      "title": "Scores (I-03): move Lung.AllowanceWireDb pure JSON/String encoders and decoders into LungSpec.AllowanceWire with roundtrip theorems (eliminate 3734 deciding mass in lung-steward)",
+      "files": [
+        "spec/LungSpec/AllowanceWire.lean",
+        "impl/Lung/AllowanceWireDb.lean"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i03-bank-lung-orchestrate-floor",
+      "title": "Scores (I-03): bank improved lung-orchestrate unspecified-mass floor (4907 -> 4539) in scripts/scoreboard/lung-orchestrate.txt",
+      "files": [
+        "scripts/scoreboard/lung-orchestrate.txt"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i03-interp-drive-loop-to-spec",
+      "title": "Scores (I-03): move Lung.Interp applyEnd/remind/afterCall/drive orchestration into LungSpec.InterpStep with theorems (shrink 6197 handler mass in lung-agent)",
+      "files": [
+        "spec/LungSpec/InterpStep.lean",
+        "impl/Lung/Interp.lean"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i03-jnl-open-append-to-spec",
+      "title": "Scores (I-03): move Lung.Jnl Journal.state/head/count/append/inspect orchestration into LungSpec.JournalOpen with theorems (shrink 3001 handler mass in lung-agent)",
+      "files": [
+        "spec/LungSpec/JournalOpen.lean",
+        "impl/Lung/Jnl.lean"
+      ],
+      "deps": [],
+      "priority": 1
+    },
+    {
+      "slug": "i03-jail-port-orchestration-to-spec",
+      "title": "Scores (I-03): move Lung.JailPort runCmdWith/portWith/prepareGuestSpawn orchestration into LungSpec.JailPort with theorems (shrink 995 handler mass in lung-agent)",
+      "files": [
+        "spec/LungSpec/JailPort.lean",
+        "impl/Lung/JailPort.lean"
+      ],
+      "deps": [],
+      "priority": 1
+    },
+    {
+      "slug": "i03-scope-preflight-orchestration-to-spec",
+      "title": "Scores (I-03): move Lung.ScopePreflight runNamesCmd/scopeNamesMapOf/checkScopeMinimal orchestration into LungSpec.ScopeMinimal with theorems (shrink 1365 mass in lung-work)",
+      "files": [
+        "spec/LungSpec/ScopeMinimal.lean",
+        "impl/Lung/ScopePreflight.lean"
+      ],
+      "deps": [],
+      "priority": 1
+    }
+  ]
+}
