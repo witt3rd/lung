@@ -1,0 +1,50 @@
+{
+  "initiative_id": "5496b870-d6bb-4038-87fc-55b8b1140678",
+  "initiative_slug": "I-06",
+  "assessment": {
+    "current_state": "On main, the plan-layer schema and pgroll migrations 0001..0016 (including 0011_limits_allowances, 0012_identities_profiles, 0013_runs_holds_scoreboard) are landed; LungSpec.Doctor.requiredMigrations and pool/plan-conformance.sh cover 0001..0013; unwired specs LungSpec.CharterDb, LungSpec.AllowanceLedger, LungSpec.HoldsRunsDb, and LungSpec.StatePort are landed; and impl/Lung/CharterDb.lean and impl/Lung/AllowanceWireDb.lean (I-07) exist. Remaining offline conversion gaps for 0080 (excluding files owned by active waves I-03, I-07, I-13, I-15, I-20, I-21): (1) spec/LungSpec/IdentityDb.lean (carried forward from waves 0-1, still MISSING) does not yet exist to decode lung.agent_profiles, lung.identities, and lung.scope_assignments and import ~/.lung/mesh.json; (2) no thin Postgres I/O port impl/Lung/HoldsRunsDb.lean exists yet over LungSpec.HoldsRunsDb (for lung.runs, lung.holds, and lung.publish_cursors replacing pool.off/queue.off and fleet-published.json); (3) no thin Postgres I/O port impl/Lung/IdentityDb.lean exists yet over LungSpec.IdentityDb (for reading/importing mesh.json into lung.identities and lung.agent_profiles); (4) LungSpec.QueueCli + impl/Lung/PoolQueue.lean do not yet expose `lung-queue charters [--json | import]` (deferred while I-21 touches PoolQueue.lean; meanwhile FleetViewRun + test_fleet_view.sh still read docs/charters/*.json); and (5) applying plan.sql/pgroll to the live pool Postgres and importing the live register (`lung-queue register import`) remain operator/host actions outside offline worker sandboxes.",
+    "rationale": "Per AGENTS.md (spec-first, branch-by-abstraction with unwired proved specs before wiring per decision 0081, generic/open-source with no machine/host/project names, no hardcoded numeric caps per docs/limits.md, and all operational state in Postgres per decision 0080), wave 2 advances the offline 0080 conversion in four small (~150-line), file-disjoint items that avoid every file touched by active waves (I-03 DispatchRun/Orchestrate*/Roles/ScratchSweep*, I-04 .land/areas.json, I-07 AllowanceWireDb/HostRollPort/Onboard/Steward/StewardRun, I-13 DispatchTick/WorkMain/WorkLaunch/WorkSteps, I-15 OnboardMain/StatePortDb, I-20 JudgeReportMain/CallProgressReport, I-21 PoolQueue.lean/ServeMain.lean) and leave lakefile.lean untouched: (1) i06-identity-db-spec: add unwired spec/LungSpec/IdentityDb.lean (carried forward from waves 0-1) decoding lung.agent_profiles, lung.identities, and lung.scope_assignments rows (matching pool/migrations/0012_identities_profiles.json) and importing mesh.json (LungSpec.Identity) with deterministic UUIDv5 keys, fail-closed secret-key refusal on agent_env, theorems, and non-vacuity witnesses; (2) i06-holds-runs-db-port: add thin Postgres I/O port impl/Lung/HoldsRunsDb.lean over LungSpec.HoldsRunsDb and Lung.PoolQueue.Conn (readActiveRuns, readActiveHolds, readPublishCursor, upsertPublishCursor, importOffMarker, importPublishCursor) without editing PoolQueue.lean; (3) i06-identity-db-port (depends on i06-identity-db-spec): add thin Postgres I/O port impl/Lung/IdentityDb.lean over LungSpec.IdentityDb and Lung.PoolQueue.Conn (readIdentities, readAgentProfiles, readScopeAssignments, importMeshFile) without editing PoolQueue.lean; and (4) i06-charter-db-check: add impl/Lung/CharterDbCheck.lean (def selfTest : IO UInt32, auto-discovered by scripts/gen-aggregates.sh into lung-check without touching lakefile.lean) verifying LungSpec.CharterDb round-trip JSON/SQL decoding, duplicate-project refusal, invalid-version refusal, and Lung.CharterDb port error propagation offline. Wiring `lung-queue charters [--json | import]` into PoolQueue.lean/QueueCli.lean and switching FleetViewRun off docs/charters/*.json remain queued behind I-21's PoolQueue.lean item.",
+    "priorities": "P0: (1) i06-identity-db-spec (unwired spec/LungSpec/IdentityDb.lean for 0012_identities_profiles + mesh.json import); (2) i06-holds-runs-db-port (thin impl/Lung/HoldsRunsDb.lean Postgres port over LungSpec.HoldsRunsDb). P1: (3) i06-identity-db-port (thin impl/Lung/IdentityDb.lean Postgres port over LungSpec.IdentityDb, depends on i06-identity-db-spec); (4) i06-charter-db-check (impl/Lung/CharterDbCheck.lean lung-check selfTest for LungSpec.CharterDb and Lung.CharterDb).",
+    "risks": "Worker sandboxes are offline and cannot connect to the live pool Postgres to apply plan.sql/pgroll or run `lung-queue register import`; those remain operator/host actions. All four items in this wave are strictly offline-verifiable via `lake build`, `lung-check` (auto-discovering CharterDbCheck), and `scripts/tier1.sh`. PoolQueue.lean is currently held by I-21 (`i21-pool-queue-schema-version-port`) and OnboardMain.lean / StatePortDb.lean by I-15, so `lung-queue charters` CLI wiring and FleetViewRun/docs/charters/*.json retirement are held out of this wave to prevent merge conflicts and keep test_fleet_view.sh green."
+  },
+  "items": [
+    {
+      "slug": "i06-identity-db-spec",
+      "title": "State in DB (I-06): add unwired LungSpec.IdentityDb spec for lung.agent_profiles, lung.identities, and lung.scope_assignments and importing mesh.json",
+      "files": [
+        "spec/LungSpec/IdentityDb.lean"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i06-holds-runs-db-port",
+      "title": "State in DB (I-06): add thin Postgres I/O port impl/Lung/HoldsRunsDb.lean over LungSpec.HoldsRunsDb (runs, holds, publish_cursors, off/cursor import)",
+      "files": [
+        "impl/Lung/HoldsRunsDb.lean"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i06-identity-db-port",
+      "title": "State in DB (I-06): add thin Postgres I/O port impl/Lung/IdentityDb.lean over LungSpec.IdentityDb (readIdentities, readProfiles, importMesh)",
+      "files": [
+        "impl/Lung/IdentityDb.lean"
+      ],
+      "deps": [
+        "i06-identity-db-spec"
+      ],
+      "priority": 1
+    },
+    {
+      "slug": "i06-charter-db-check",
+      "title": "State in DB (I-06): add impl/Lung/CharterDbCheck.lean selfTest suite for LungSpec.CharterDb and Lung.CharterDb",
+      "files": [
+        "impl/Lung/CharterDbCheck.lean"
+      ],
+      "deps": [],
+      "priority": 1
+    }
+  ]
+}
