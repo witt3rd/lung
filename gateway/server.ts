@@ -248,6 +248,241 @@ function formatPicoUsd(v: bigint): string {
   return `$${whole}.${String(cents).padStart(2, "0")}`;
 }
 
+interface WindowParams {
+  windowStartS: number;
+  windowEndS: number;
+  windowLenS: number;
+  hasExplicitStart: boolean;
+}
+
+function parseWindowParams(
+  params: URLSearchParams,
+  nowMs: number,
+): { ok: true; value: WindowParams } | { ok: false; detail: string } {
+  const rawWindowStart = params.get("window_start_s");
+  const rawWindowLen = params.get("window_len_s");
+  let windowLenS = 86400;
+  if (rawWindowLen !== null && rawWindowLen.trim() !== "") {
+    const s = rawWindowLen.trim();
+    if (!/^[0-9]+$/.test(s)) {
+      return { ok: false, detail: "window_len_s must be a positive integer" };
+    }
+    const n = Number(s);
+    if (!Number.isSafeInteger(n) || n <= 0) {
+      return { ok: false, detail: "window_len_s must be a positive integer" };
+    }
+    windowLenS = n;
+  }
+  const nowS = Math.floor(nowMs / 1000);
+  let windowStartS = Math.max(0, nowS - windowLenS);
+  const hasExplicitStart = rawWindowStart !== null && rawWindowStart.trim() !== "";
+  if (hasExplicitStart) {
+    const s = rawWindowStart.trim();
+    if (!/^[0-9]+$/.test(s)) {
+      return { ok: false, detail: "window_start_s must be a non-negative integer" };
+    }
+    const n = Number(s);
+    if (!Number.isSafeInteger(n)) {
+      return { ok: false, detail: "window_start_s out of range" };
+    }
+    windowStartS = n;
+  }
+  return {
+    ok: true,
+    value: {
+      windowStartS,
+      windowEndS: windowStartS + windowLenS,
+      windowLenS,
+      hasExplicitStart,
+    },
+  };
+}
+
+interface HealthOutcomeRow {
+  tick: number;
+  host: string;
+  project: string;
+  fate: "landed" | "blocked" | "cancelled";
+  kind: string;
+  spentPico: bigint | null;
+  wallS: number | null;
+  rounds: number | null;
+  calls: number | null;
+  promptTokens: number | null;
+  cachedTokens: number | null;
+}
+
+interface HealthGroupOut {
+  key: string;
+  rows: number;
+  landed: number;
+  blocked: number;
+  cancelled: number;
+  spent_pico: string;
+  spent_usd: string;
+  calls: number;
+}
+
+function healthShareMicro(n: bigint, d: bigint): number | null {
+  if (d === 0n) return null;
+  return Number((n * 1_000_000n) / d);
+}
+
+function healthQuantile(vals: number[], q: number): number | null {
+  if (vals.length === 0) return null;
+  const sorted = [...vals].sort((a, b) => a - b);
+  const idx = Math.min(sorted.length - 1, Math.floor((q * sorted.length) / 1000));
+  return sorted[idx] ?? null;
+}
+
+function buildHealthGroups(rows: HealthOutcomeRow[], keyFn: (r: HealthOutcomeRow) => string): HealthGroupOut[] {
+  const map = new Map<string, { rows: number; landed: number; blocked: number; cancelled: number; spent: bigint; calls: number }>();
+  for (const r of rows) {
+    const k = keyFn(r);
+    let g = map.get(k);
+    if (!g) {
+      g = { rows: 0, landed: 0, blocked: 0, cancelled: 0, spent: 0n, calls: 0 };
+      map.set(k, g);
+    }
+    g.rows += 1;
+    if (r.fate === "landed") g.landed += 1;
+    else if (r.fate === "blocked") g.blocked += 1;
+    else g.cancelled += 1;
+    if (r.spentPico !== null) g.spent += r.spentPico;
+    if (r.calls !== null) g.calls += r.calls;
+  }
+  return [...map.entries()]
+    .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+    .map(([key, g]) => ({
+      key,
+      rows: g.rows,
+      landed: g.landed,
+      blocked: g.blocked,
+      cancelled: g.cancelled,
+      spent_pico: g.spent.toString(),
+      spent_usd: formatPicoUsd(g.spent),
+      calls: g.calls,
+    }));
+}
+
+function computeHealthReport(rawRows: unknown[], windowStartS: number, windowLenS: number) {
+  const DAY_SECONDS = 86400;
+  const windowEndS = windowStartS + windowLenS;
+  const parsed: HealthOutcomeRow[] = [];
+  let unreadable = 0;
+
+  const optNat = (v: unknown): number | null => {
+    if (typeof v === "number" && Number.isInteger(v) && v >= 0) return v;
+    if (typeof v === "string" && /^[0-9]+$/.test(v)) {
+      const n = Number(v);
+      return Number.isSafeInteger(n) ? n : null;
+    }
+    return null;
+  };
+
+  for (const entry of rawRows) {
+    const r = objOf(entry);
+    const tick = optNat(r.tick);
+    const outcome = typeof r.outcome === "string" ? r.outcome : "";
+    let fate: "landed" | "blocked" | "cancelled" | null = null;
+    let kind = "";
+    if (outcome === "landed") {
+      fate = "landed";
+    } else if (outcome === "cancelled") {
+      fate = "cancelled";
+    } else if (outcome === "blocked" || outcome === "done" || outcome === "needsClarification") {
+      fate = "blocked";
+      kind = typeof r.kind === "string" && r.kind ? r.kind : outcome;
+    }
+    if (tick === null || fate === null) {
+      unreadable += 1;
+      continue;
+    }
+    if (tick < windowStartS || tick >= windowEndS) {
+      continue;
+    }
+    const spentStr = typeof r.spent_pico === "string" && /^[0-9]+$/.test(r.spent_pico) ? r.spent_pico : null;
+    parsed.push({
+      tick,
+      host: typeof r.host === "string" ? r.host : "",
+      project: typeof r.project === "string" ? r.project : "",
+      fate,
+      kind,
+      spentPico: spentStr !== null ? BigInt(spentStr) : null,
+      wallS: optNat(r.wall_s),
+      rounds: optNat(r.rounds),
+      calls: optNat(r.calls),
+      promptTokens: optNat(r.prompt_tokens),
+      cachedTokens: optNat(r.cached_tokens),
+    });
+  }
+
+  let landed = 0;
+  let blocked = 0;
+  let cancelled = 0;
+  const landedWalls: number[] = [];
+  let triedCount = 0;
+  let firstTryCount = 0;
+  let calls = 0;
+  let spentPico = 0n;
+  let wallSum = 0n;
+  let promptSum = 0n;
+  let cachedSum = 0n;
+  const buckets = Math.floor((windowLenS + DAY_SECONDS - 1) / DAY_SECONDS);
+  const landedPerDay = Array.from({ length: buckets }, () => 0);
+  const blockedRows: HealthOutcomeRow[] = [];
+
+  for (const r of parsed) {
+    if (r.fate === "landed") {
+      landed += 1;
+      const dayIdx = Math.floor((r.tick - windowStartS) / DAY_SECONDS);
+      if (dayIdx >= 0 && dayIdx < buckets) landedPerDay[dayIdx] += 1;
+      if (r.wallS !== null) landedWalls.push(r.wallS);
+      if (r.rounds !== null) {
+        triedCount += 1;
+        if (r.rounds === 1) firstTryCount += 1;
+      }
+    } else if (r.fate === "blocked") {
+      blocked += 1;
+      blockedRows.push(r);
+    } else {
+      cancelled += 1;
+    }
+    if (r.calls !== null) calls += r.calls;
+    if (r.spentPico !== null) spentPico += r.spentPico;
+    if (r.wallS !== null) wallSum += BigInt(r.wallS);
+    if (r.promptTokens !== null && r.cachedTokens !== null) {
+      promptSum += BigInt(r.promptTokens);
+      cachedSum += BigInt(r.cachedTokens);
+    }
+  }
+
+  return {
+    window: {
+      start: windowStartS,
+      length_seconds: windowLenS,
+    },
+    unreadable,
+    rows: parsed.length,
+    landed,
+    blocked,
+    cancelled,
+    landed_per_day: landedPerDay,
+    wall_p50_s: healthQuantile(landedWalls, 500),
+    wall_p90_s: healthQuantile(landedWalls, 900),
+    first_try_micro: healthShareMicro(BigInt(firstTryCount), BigInt(triedCount)),
+    calls,
+    spent_pico: spentPico.toString(),
+    spent_usd: formatPicoUsd(spentPico),
+    cache_micro: healthShareMicro(cachedSum, promptSum),
+    busy_workers_micro: windowLenS === 0 ? null : healthShareMicro(wallSum, BigInt(windowLenS)),
+    failure_micro: healthShareMicro(BigInt(blocked), BigInt(landed + blocked)),
+    hosts: buildHealthGroups(parsed, (r) => r.host),
+    projects: buildHealthGroups(parsed, (r) => r.project),
+    not_landed: buildHealthGroups(blockedRows, (r) => r.kind),
+  };
+}
+
 function objOf(v: unknown): Record<string, unknown> {
   return typeof v === "object" && v !== null && !Array.isArray(v) ? (v as Record<string, unknown>) : {};
 }
@@ -2090,6 +2325,73 @@ select jsonb_build_object(
           by_route_class: byRouteClass,
           by_project_and_route_class: byProjectAndRouteClass,
         },
+      });
+    }
+
+    if (url.pathname === "/v1/views/health.v1") {
+      if (req.method !== "GET") return sendJson(res, 405, headers, { error: "method_not_allowed" });
+      const win = parseWindowParams(url.searchParams, nowMs);
+      if (!win.ok) {
+        return sendJson(res, 400, headers, { error: "bad_request", view: "health.v1", detail: win.detail });
+      }
+      const { windowStartS, windowEndS, windowLenS, hasExplicitStart } = win.value;
+      const projParam = (project ?? "").trim();
+      const sql = `with health_rows as (
+  select
+    floor(extract(epoch from o.at))::bigint as tick,
+    coalesce(o.host, '') as host,
+    coalesce(nullif(o.body->>'project', ''), nullif(a.message->>'project', ''), '') as project,
+    o.body->>'outcome' as outcome,
+    nullif(o.body->>'kind', '') as kind,
+    case when (o.body->>'spentPico') ~ '^[0-9]+$' then o.body->>'spentPico' else null end as spent_pico,
+    case when (o.body->>'wallS') ~ '^[0-9]+$' then (o.body->>'wallS')::bigint else null end as wall_s,
+    case when (o.body->>'rounds') ~ '^[0-9]+$' then (o.body->>'rounds')::bigint else null end as rounds,
+    case when (o.body->>'calls') ~ '^[0-9]+$' then (o.body->>'calls')::bigint else null end as calls,
+    case when (o.body->>'promptTokens') ~ '^[0-9]+$' then (o.body->>'promptTokens')::bigint else null end as prompt_tokens,
+    case when (o.body->>'cachedTokens') ~ '^[0-9]+$' then (o.body->>'cachedTokens')::bigint else null end as cached_tokens
+  from lung.outcome o
+  left join pgmq.a_pool a on a.msg_id = o.msg_id
+  where o.q = 'pool'
+    and extract(epoch from o.at) >= :'window_start_s'::bigint
+    and extract(epoch from o.at) < :'window_end_s'::bigint
+)
+select coalesce(jsonb_agg(jsonb_build_object(
+  'tick', hr.tick,
+  'host', hr.host,
+  'project', hr.project,
+  'outcome', hr.outcome,
+  'kind', hr.kind,
+  'spent_pico', hr.spent_pico,
+  'wall_s', hr.wall_s,
+  'rounds', hr.rounds,
+  'calls', hr.calls,
+  'prompt_tokens', hr.prompt_tokens,
+  'cached_tokens', hr.cached_tokens
+)), '[]'::jsonb)::text
+from health_rows hr
+where nullif(:'project', '') is null or hr.project = :'project'`;
+      const cacheKey = hasExplicitStart
+        ? JSON.stringify(["health.v1", projParam, windowStartS, windowLenS])
+        : JSON.stringify(["health.v1", projParam, "rolling", windowLenS]);
+      const r = await runCachedPsql(
+        cacheKey,
+        sql,
+        [
+          ["project", projParam],
+          ["window_start_s", String(windowStartS)],
+          ["window_end_s", String(windowEndS)],
+        ],
+        refresh,
+      );
+      if (!r.ok) return failClosed(res, headers, "health.v1", r);
+      const data = computeHealthReport(arrOf(r.json), windowStartS, windowLenS);
+      return sendJson(res, 200, headers, {
+        view: "health.v1",
+        tenant,
+        project: project ?? null,
+        as_of_ms: nowMs,
+        freshness: "live",
+        data,
       });
     }
 

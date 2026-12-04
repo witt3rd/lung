@@ -145,6 +145,30 @@ case "\$q" in
   *lung.snapshot*) cat "$T/snapshot" ;;
   *lung.outcomes*) cat "$T/outcomes" ;;
   *lung.today_summary*) cat "$T/today_summary" ;;
+  *"with health_rows as"*) python3 - "$T/health_outcomes" "\$@" <<'PY'
+import json, sys
+rows = json.load(open(sys.argv[1]))
+args = sys.argv[2:]
+vars_map = {}
+for i, a in enumerate(args):
+    if a == "-v" and i + 1 < len(args) and "=" in args[i + 1]:
+        k, v = args[i + 1].split("=", 1)
+        vars_map[k] = v
+proj_filter = vars_map.get("project", "").strip()
+ws = int(vars_map.get("window_start_s", "0"))
+we = int(vars_map.get("window_end_s", "0"))
+out = []
+for r in rows:
+    tick = int(r.get("tick", 0))
+    if not (ws <= tick < we):
+        continue
+    proj = r.get("project") or ""
+    if proj_filter and proj != proj_filter:
+        continue
+    out.append(r)
+print(json.dumps(out))
+PY
+;;
   *"'by_project_and_route_class'"*) python3 - "$T/costs_outcomes" "\$@" <<'PY'
 import json, sys
 rows = json.load(open(sys.argv[1]))
@@ -970,6 +994,9 @@ now_epoch=$(date +%s)
 cat > "$T/costs_outcomes" <<JSON
 [{"project":"p","route_class":"everyday","spent_pico":"1000000000000","at":$((now_epoch - 600))},{"project":"p","route_class":"frontier","spent_pico":"500000000000","at":$((now_epoch - 300))},{"project":"q","route_class":"everyday","spent_pico":"250000000000","at":$((now_epoch - 120))},{"project":"q","route_class":"fast","spent_pico":null,"at":$((now_epoch - 60))},{"project":"p","route_class":"frontier","spent_pico":"9000000000000","at":1000}]
 JSON
+cat > "$T/health_outcomes" <<JSON
+[{"tick":$((now_epoch - 600)),"host":"h1","project":"p","outcome":"landed","kind":null,"spent_pico":"1000000000000","wall_s":10,"rounds":1,"calls":2,"prompt_tokens":100,"cached_tokens":50},{"tick":$((now_epoch - 300)),"host":"h1","project":"p","outcome":"landed","kind":null,"spent_pico":"500000000000","wall_s":30,"rounds":2,"calls":4,"prompt_tokens":300,"cached_tokens":150},{"tick":$((now_epoch - 200)),"host":"h2","project":"q","outcome":"landed","kind":null,"spent_pico":"200000000000","wall_s":50,"rounds":1,"calls":1,"prompt_tokens":null,"cached_tokens":null},{"tick":$((now_epoch - 100)),"host":"h2","project":"q","outcome":"blocked","kind":"runFailed","spent_pico":"300000000000","wall_s":10,"rounds":1,"calls":3,"prompt_tokens":200,"cached_tokens":0},{"tick":$((now_epoch - 50)),"host":"h1","project":"p","outcome":"cancelled","kind":null,"spent_pico":null,"wall_s":20,"rounds":null,"calls":null,"prompt_tokens":null,"cached_tokens":null},{"tick":$((now_epoch - 40)),"host":"h1","project":"p","outcome":"","kind":null,"spent_pico":null,"wall_s":null,"rounds":null,"calls":null,"prompt_tokens":null,"cached_tokens":null},{"tick":1000,"host":"h3","project":"p","outcome":"landed","kind":null,"spent_pico":"9000000000000","wall_s":90,"rounds":1,"calls":5,"prompt_tokens":100,"cached_tokens":100}]
+JSON
 cat > "$T/items_all" <<'JSON'
 [{"key":"a","row":{"id":"a","project":"p","title":"first","prompt":"first\n\n## Details\n- line","state":"ready","priority":5,"class":"impl","holder":null,"deps":[],"block_kind":null,"at":1000,"spent_pico":null,"wall_seconds":null,"landed_sha":null}},{"key":"d","row":{"id":"d","project":"p","title":"","prompt":null,"state":"landed","priority":0,"class":"","holder":null,"deps":[],"block_kind":null,"at":1000,"spent_pico":"5","wall_seconds":7,"landed_sha":"abc1234"}}]
 JSON
@@ -1251,6 +1278,28 @@ code=$(curl -sS -o "$T/body" -w '%{http_code}' "http://127.0.0.1:$PORT/v1/views/
 
 code=$(curl -sS -o "$T/body" -w '%{http_code}' "http://127.0.0.1:$PORT/v1/views/costs.v1?window_start_s=abc")
 [ "$code" = 400 ] && jq -e '.error == "bad_request"' "$T/body" >/dev/null && ran_case || fail "costs.v1 invalid window_start_s did not return 400 ($code)"
+
+# 6c1c. /v1/views/health.v1 (default 24h window, project filter, explicit window, empty window, bad params -> 400, POST -> 405)
+code=$(curl -sS -o "$T/body" -w '%{http_code}' "http://127.0.0.1:$PORT/v1/views/health.v1")
+[ "$code" = 200 ] && jq -e '.view == "health.v1" and .tenant == "loamis" and .project == null and .freshness == "live" and .data.window.length_seconds == 86400 and .data.unreadable == 1 and .data.rows == 5 and .data.landed == 3 and .data.blocked == 1 and .data.cancelled == 1 and .data.landed_per_day == [3] and .data.wall_p50_s == 30 and .data.wall_p90_s == 50 and .data.first_try_micro == 666666 and .data.calls == 10 and .data.spent_pico == "2000000000000" and .data.spent_usd == "$2.00" and .data.cache_micro == 333333 and .data.busy_workers_micro == 1388 and .data.failure_micro == 250000 and (.data.hosts | length) == 2 and .data.hosts[0].key == "h1" and .data.hosts[0].rows == 3 and .data.hosts[0].landed == 2 and .data.hosts[0].cancelled == 1 and .data.hosts[1].key == "h2" and .data.hosts[1].blocked == 1 and (.data.projects | length) == 2 and (.data.not_landed | length) == 1 and .data.not_landed[0].key == "runFailed" and .data.not_landed[0].spent_pico == "300000000000" and .data.not_landed[0].spent_usd == "$0.30"' "$T/body" >/dev/null && ran_case || fail "health.v1 default window failed ($code): $(cat "$T/body")"
+
+code=$(curl -sS -o "$T/body" -w '%{http_code}' "http://127.0.0.1:$PORT/v1/views/health.v1?project=p")
+[ "$code" = 200 ] && jq -e '.view == "health.v1" and .project == "p" and .data.rows == 3 and .data.landed == 2 and .data.blocked == 0 and .data.cancelled == 1 and .data.wall_p50_s == 30 and .data.wall_p90_s == 30 and .data.first_try_micro == 500000 and .data.cache_micro == 500000 and .data.failure_micro == 0 and .data.spent_pico == "1500000000000" and .data.spent_usd == "$1.50" and (.data.projects | length) == 1 and (.data.not_landed | length) == 0' "$T/body" >/dev/null && ran_case || fail "health.v1 project filter failed ($code): $(cat "$T/body")"
+
+code=$(curl -sS -o "$T/body" -w '%{http_code}' "http://127.0.0.1:$PORT/v1/views/health.v1?window_start_s=900&window_len_s=200")
+[ "$code" = 200 ] && jq -e '.view == "health.v1" and .data.window.start == 900 and .data.window.length_seconds == 200 and .data.rows == 1 and .data.landed == 1 and .data.wall_p50_s == 90 and .data.wall_p90_s == 90 and .data.first_try_micro == 1000000 and .data.cache_micro == 1000000 and .data.spent_pico == "9000000000000" and .data.spent_usd == "$9.00"' "$T/body" >/dev/null && ran_case || fail "health.v1 explicit window failed ($code): $(cat "$T/body")"
+
+code=$(curl -sS -o "$T/body" -w '%{http_code}' "http://127.0.0.1:$PORT/v1/views/health.v1?window_start_s=1&window_len_s=10")
+[ "$code" = 200 ] && jq -e '.view == "health.v1" and .data.rows == 0 and .data.landed == 0 and .data.blocked == 0 and .data.cancelled == 0 and .data.unreadable == 0 and .data.wall_p50_s == null and .data.wall_p90_s == null and .data.first_try_micro == null and .data.cache_micro == null and .data.busy_workers_micro == 0 and .data.failure_micro == null and .data.hosts == [] and .data.projects == [] and .data.not_landed == []' "$T/body" >/dev/null && ran_case || fail "health.v1 empty window failed ($code): $(cat "$T/body")"
+
+code=$(curl -sS -o "$T/body" -w '%{http_code}' "http://127.0.0.1:$PORT/v1/views/health.v1?window_len_s=0")
+[ "$code" = 400 ] && jq -e '.error == "bad_request"' "$T/body" >/dev/null && ran_case || fail "health.v1 zero window_len_s did not return 400 ($code)"
+
+code=$(curl -sS -o "$T/body" -w '%{http_code}' "http://127.0.0.1:$PORT/v1/views/health.v1?window_start_s=abc")
+[ "$code" = 400 ] && jq -e '.error == "bad_request"' "$T/body" >/dev/null && ran_case || fail "health.v1 invalid window_start_s did not return 400 ($code)"
+
+code=$(curl -sS -o "$T/body" -w '%{http_code}' -X POST "http://127.0.0.1:$PORT/v1/views/health.v1")
+[ "$code" = 405 ] && ran_case || fail "POST on health.v1 was not refused with 405 ($code)"
 
 # 6c2. /v1/views/steward-update.v1 (latest report + per-steward reports + empty state)
 code=$(curl -sS -o "$T/body" -w '%{http_code}' "http://127.0.0.1:$PORT/v1/views/steward-update.v1")
@@ -1631,7 +1680,7 @@ cat > /dev/null; exit 2
 ' > "$T/bin/psql.down"; chmod +x "$T/bin/psql.down"
 start_gateway "$T/bin/psql.down"
 
-for ep in /healthz /v1/views/fleet.v1 /v1/views/today.v1 /v1/views/costs.v1 "/v1/views/kpi-detail.v1?kind=landed" /v1/views/steward-update.v1 /v1/views/graveyard.v1 /v1/views/register.v1 /v1/views/decisions.v1 /v1/views/decisions-log.v1 /v1/views/providers.v1 "/v1/views/item.v1?id=a" "/v1/views/flight.v1?run_id=a" "/v1/views/incident.v1?id=inc-1" "/v1/views/initiative.v1?slug=I-01" /v1/views/goals.v1 "/v1/views/goal.v1?id=g-1" /v1/views/causality.v1 /v1/views/scope.v1 /v1/views/oversight.v1 "/v1/views/worker-tail.v1/stream?id=a"; do
+for ep in /healthz /v1/views/fleet.v1 /v1/views/today.v1 /v1/views/costs.v1 /v1/views/health.v1 "/v1/views/kpi-detail.v1?kind=landed" /v1/views/steward-update.v1 /v1/views/graveyard.v1 /v1/views/register.v1 /v1/views/decisions.v1 /v1/views/decisions-log.v1 /v1/views/providers.v1 "/v1/views/item.v1?id=a" "/v1/views/flight.v1?run_id=a" "/v1/views/incident.v1?id=inc-1" "/v1/views/initiative.v1?slug=I-01" /v1/views/goals.v1 "/v1/views/goal.v1?id=g-1" /v1/views/causality.v1 /v1/views/scope.v1 /v1/views/oversight.v1 "/v1/views/worker-tail.v1/stream?id=a"; do
   code=$(curl -sS -o "$T/body" -w '%{http_code}' "http://127.0.0.1:$PORT$ep")
   [ "$code" = 503 ] || fail "unreachable DB on $ep did not return 503 (got $code)"
 done
