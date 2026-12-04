@@ -1,0 +1,51 @@
+{
+  "initiative_id": "c6516f48-4288-4b36-8996-b8bdbb4edaf6",
+  "initiative_slug": "I-08",
+  "assessment": {
+    "current_state": "All six S1/S2 unwired Lean specifications from plan-I-08-0.json have landed on main: LungSpec.IncidentSignature (4317a08), LungSpec.Incident (7758cb6), LungSpec.Triage (388a048), LungSpec.InvestigationBrief (607de9f), LungSpec.AutonomyClass (f462a56), and LungSpec.Verify (64bbe84). On the Postgres/runtime side, pool/migrations/0004_incidents_lineage.json still defines the legacy 4-status `lung.incidents` table (`open`, `investigating`, `fix_queued`, `resolved`) and `lung.incident_occurrences` (`q`, `msg_id`, `item_id`), `StewardRun.recordIncidentSql` / `Lung.Steward.recordIncident` only writes that legacy table on blocked runs, and `lung-queue blocks --requeue` / `Lung.BlockedDigestPort` still handles legacy requeue. None of the S3 live-loop pieces (pgroll migration evolving `lung.incidents` to the 0078 8-state schema + `incident_events`, unwired `LungSpec.IncidentDb` SQL/JSON spec, `impl/Lung/IncidentDb.lean` thin Postgres adapter, or `Triage`/inbox/investigator-brief wiring) exist yet.",
+    "rationale": "Per AGENTS.md (spec-first, branch-by-abstraction, no feature flags, all state in Postgres 0080, pgroll 0082) and docs/studies/self-healing/design.md \u00a710.3 (Slice S3: smallest first live loop), this wave prepares the S3 database and pure-wiring building blocks in small (~150-line), offline-verifiable, file-disjoint items that avoid all files held by active waves (StewardRun.lean, Steward.lean, BlockedDigestPort.lean, PoolQueue.lean, ServeMain.lean, JudgeReportMain.lean, lakefile.lean, .land/areas.json, and pool/migrations/0020*): (1) `i08-s3-incident-db-spec`: add unwired `spec/LungSpec/IncidentDb.lean` defining `IncidentRow`, `OccurrenceRow`, `IncidentEventRow`, `TriageInboxMsg`, parameterised SQL builders (`upsertIncidentSql`, `recordOccurrenceSql`, `appendIncidentEventSql`, `selectIncidentBySignatureSql`), JSON decoders (`ofJson` with roundtrip/refusal theorems), and non-vacuity witnesses; (2) `i08-s3-incident-db-port` (depends on `i08-s3-incident-db-spec`): add `impl/Lung/IncidentDb.lean` as a thin Postgres I/O adapter over `LungSpec.IncidentDb` + `Lung.PoolQueue.Conn` (following `Lung.HoldsRunsDb`), plus `def selfTest : IO UInt32` auto-discovered by `lung-check`; (3) `i08-s3-triage-wake-spec`: add unwired `spec/LungSpec/TriageWake.lean` composing `IncidentSignature`, `Incident`, `Triage`, `InvestigationBrief`, and `AutonomyClass` into a pure `stepTriage` machine that maps a `blocked` outcome / triage inbox message into typed DB transitions, `requeueOnceOnly` / `openInvestigation` (`profile = \"investigator\"`, read-only) / `DecisionCard` (`mustAskOwner`) / `IncidentEvent` emissions, with theorems and non-vacuity witnesses; and (4) `i08-s3-incidents-0078-migration`: add `pool/migrations/0020_incidents_0078.json` (pgroll additive migration evolving `lung.incidents` to the 0078 8-state schema with signature columns, `incident_kind`, `occurrence_count`, `first_seen_at`, `last_seen_at`, `first_commit`, `last_commit`, `suspect_commit`, `investigation_item_id`, `decision_ask_id`, plus `lung.incident_events` append-only table) and update `pool/plan-conformance.sh` read-back & negative tests.",
+    "priorities": "P0: (1) `i08-s3-incident-db-spec` (unwired `spec/LungSpec/IncidentDb.lean` with SQL/JSON contracts and theorems); (2) `i08-s3-incident-db-port` (thin `impl/Lung/IncidentDb.lean` Postgres adapter + `lung-check` `selfTest`, depends on `i08-s3-incident-db-spec`). P1: (3) `i08-s3-triage-wake-spec` (unwired `spec/LungSpec/TriageWake.lean` pure S3 live-loop step over `IncidentSignature`/`Incident`/`Triage`/`InvestigationBrief`/`AutonomyClass`); (4) `i08-s3-incidents-0078-migration` (`pool/migrations/0020_incidents_0078.json` + `pool/plan-conformance.sh` constraints/read-back tests).",
+    "risks": "Worker sandboxes are offline and cannot connect to Postgres, so `IncidentDb.lean` is tested offline via `lung-check` `selfTest` over a mock `psql` runner, and `0020_incidents_0078.json` is validated offline by `pool/plan-conformance.sh` static guards (duplicate prefix & no top-level `name` key) and JSON/SQL syntax checks (live Postgres conformance runs in `LAND_RC_CMD` / CI). Note: `pool/plan-conformance.sh` is also touched by I-09 (`i09-doctor-0014-sync`); if `0020_incidents_0078.json` lands before or after I-09, any conflict in `pool/plan-conformance.sh` is localized to its migration list and test block. None of the 4 items touch `StewardRun.lean`, `Steward.lean`, `BlockedDigestPort.lean`, `PoolQueue.lean`, `ServeMain.lean`, `lakefile.lean`, or `.land/areas.json`, and wiring `StewardRun`/`BlockedDigestPort` to `TriageWake` (and deleting `blocks --requeue` cursor polling) will follow in Wave 2 once these S3 building blocks and I-03/I-07's `StewardRun` items clear."
+  },
+  "items": [
+    {
+      "slug": "i08-s3-incident-db-spec",
+      "title": "Self-healing (I-08 S3): add unwired LungSpec.IncidentDb spec with 8-state incident/occurrence/event SQL builders, JSON codecs, and roundtrip theorems",
+      "files": [
+        "spec/LungSpec/IncidentDb.lean"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i08-s3-incident-db-port",
+      "title": "Self-healing (I-08 S3): add thin Postgres I/O adapter impl/Lung/IncidentDb.lean over LungSpec.IncidentDb with lung-check selfTest",
+      "files": [
+        "impl/Lung/IncidentDb.lean"
+      ],
+      "deps": [
+        "i08-s3-incident-db-spec"
+      ],
+      "priority": 0
+    },
+    {
+      "slug": "i08-s3-triage-wake-spec",
+      "title": "Self-healing (I-08 S3): add unwired LungSpec.TriageWake spec composing IncidentSignature, Incident, Triage, InvestigationBrief, and AutonomyClass into stepTriage",
+      "files": [
+        "spec/LungSpec/TriageWake.lean"
+      ],
+      "deps": [],
+      "priority": 1
+    },
+    {
+      "slug": "i08-s3-incidents-0078-migration",
+      "title": "Self-healing (I-08 S3): add pgroll migration pool/migrations/0020_incidents_0078.json (8-state incidents + incident_events) and pool/plan-conformance.sh checks",
+      "files": [
+        "pool/migrations/0020_incidents_0078.json",
+        "pool/plan-conformance.sh"
+      ],
+      "deps": [],
+      "priority": 1
+    }
+  ]
+}
