@@ -1607,4 +1607,277 @@ example :
       "https://localhost:8080/api/v1/observability/destinations" := by
   decide +kernel
 
+/-! ## Client Orchestration Contract (`AdapterConfig`, `ClientError`, `RegisterOutcome`, `*M`) -/
+
+/-- Adapter configuration for Broadcast HTTP calls (all data; zero secrets). -/
+structure AdapterConfig where
+  timeoutMs : UInt32 := 15000
+  deriving DecidableEq, Repr
+
+/-- Typed boundary error for Broadcast destination listing and registration. -/
+inductive ClientError where
+  | refusal (r : Refusal)
+  | secretUnavailable (ref detail : String)
+  | httpFailed (detail : String)
+  | responseDecode (e : ResponseDecodeError)
+  deriving DecidableEq, Repr
+
+/-- Human-readable message for `ClientError`. -/
+def ClientError.message : ClientError → String
+  | .refusal r => r.message
+  | .secretUnavailable ref detail => s!"secret `{ref}` unavailable: {detail}"
+  | .httpFailed detail => s!"http error: {detail}"
+  | .responseDecode e => e.message
+
+/-- Outcome of idempotent Broadcast destination registration. -/
+inductive RegisterOutcome where
+  | alreadyRegistered (destination : ExistingDestination)
+  | created (destination : ExistingDestination)
+  deriving DecidableEq, Repr
+
+/-- Monadic HTTP transport seam (`method -> url -> headers -> ctype -> body -> timeoutMs -> m (Except String String)`). -/
+abbrev TransportM (m : Type → Type) :=
+  String → String → String → String → String → UInt32 → m (Except String String)
+
+/-- Monadic secret-reference resolver (`ref -> m (Except String String)`). -/
+abbrev SecretResolverM (m : Type → Type) :=
+  String → m (Except String String)
+
+/-- Issue `GET /observability/destinations` for a validated `BroadcastConfig` and resolved `mgmtKey`,
+redacting `mgmtKey` from any transport error and decoding the JSON response via `decodeExistingList`. -/
+def fetchDestinationsM {m : Type → Type} [Monad m]
+    (tr : TransportM m) (acfg : AdapterConfig) (validCfg : BroadcastConfig)
+    (mgmtKey : String) : m (Except ClientError (List ExistingDestination)) := do
+  let url := destinationsUrl validCfg.apiEndpoint
+  let hdrs := authHeaders mgmtKey validCfg.workspaceId
+  match ← tr "GET" url hdrs "application/json" "" acfg.timeoutMs with
+  | .error err => pure (.error (.httpFailed (redactSecret mgmtKey err)))
+  | .ok resp => pure ((decodeExistingList resp).mapError ClientError.responseDecode)
+
+/-- Validate `cfg` fail-closed, resolve `managementKeyRef`, and list existing Broadcast destinations. -/
+def listDestinationsWithM {m : Type → Type} [Monad m]
+    (tr : TransportM m) (resolve : SecretResolverM m) (acfg : AdapterConfig)
+    (cfg : BroadcastConfig) : m (Except ClientError (List ExistingDestination)) := do
+  match validateConfig cfg with
+  | .error r => pure (.error (.refusal r))
+  | .ok validCfg =>
+    match ← resolve validCfg.managementKeyRef with
+    | .error detail => pure (.error (.secretUnavailable validCfg.managementKeyRef detail))
+    | .ok mgmtKey => fetchDestinationsM tr acfg validCfg mgmtKey
+
+/-- Issue `POST /observability/destinations` for a validated `BroadcastConfig`, redacting `mgmtKey`
+from any transport error and decoding the created destination via `decodeCreatedDestination`. -/
+def postRegistrationM {m : Type → Type} [Monad m]
+    (tr : TransportM m) (acfg : AdapterConfig) (validCfg : BroadcastConfig)
+    (mgmtKey url hdrs payload : String) : m (Except ClientError RegisterOutcome) := do
+  match ← tr "POST" url hdrs "application/json" payload acfg.timeoutMs with
+  | .error err => pure (.error (.httpFailed (redactSecret mgmtKey err)))
+  | .ok resp => pure (((decodeCreatedDestination validCfg resp).mapError ClientError.responseDecode).map .created)
+
+/-- Validate `cfg` fail-closed, resolve `managementKeyRef`, fetch existing destinations, and
+idempotently register via `POST /observability/destinations` only when no matching active destination exists. -/
+def registerWithM {m : Type → Type} [Monad m]
+    (tr : TransportM m) (resolve : SecretResolverM m) (acfg : AdapterConfig)
+    (cfg : BroadcastConfig) : m (Except ClientError RegisterOutcome) := do
+  match validateConfig cfg with
+  | .error r => pure (.error (.refusal r))
+  | .ok validCfg =>
+    match ← resolve validCfg.managementKeyRef with
+    | .error detail => pure (.error (.secretUnavailable validCfg.managementKeyRef detail))
+    | .ok mgmtKey =>
+      match ← fetchDestinationsM tr acfg validCfg mgmtKey with
+      | .error e => pure (.error e)
+      | .ok existing =>
+        match planRegistrationStep validCfg mgmtKey existing with
+        | .error r => pure (.error (.refusal r))
+        | .ok step =>
+          step.dispatch
+            (fun d => pure (.ok (.alreadyRegistered d)))
+            (postRegistrationM tr acfg validCfg mgmtKey)
+
+/-! ## Client Orchestration Theorems & Witnesses -/
+
+/-- `ClientError.message` always produces a non-empty operator diagnostic. -/
+theorem clientError_message_nonempty (e : ClientError) : e.message ≠ "" := by
+  cases e with
+  | refusal r => exact refusal_message_nonempty r
+  | secretUnavailable ref detail =>
+    intro h
+    have hlen : (ClientError.secretUnavailable ref detail).message.length = 0 := by rw [h]; rfl
+    simp [ClientError.message] at hlen
+    have : ("secret `" : String).length = 0 := congrArg String.length hlen.1.1.1
+    cases this
+  | httpFailed detail =>
+    intro h
+    have hlen : (ClientError.httpFailed detail).message.length = 0 := by rw [h]; rfl
+    simp [ClientError.message] at hlen
+    have : ("http error: " : String).length = 0 := congrArg String.length hlen.1
+    cases this
+  | responseDecode err =>
+    cases err with
+    | jsonParse detail =>
+      intro h
+      have hlen : (ClientError.responseDecode (.jsonParse detail)).message.length = 0 := by rw [h]; rfl
+      simp [ClientError.message, ResponseDecodeError.message] at hlen
+      have : ("json parse error: " : String).length = 0 := congrArg String.length hlen.1
+      cases this
+    | decodeError detail =>
+      intro h
+      have hlen : (ClientError.responseDecode (.decodeError detail)).message.length = 0 := by rw [h]; rfl
+      simp [ClientError.message, ResponseDecodeError.message] at hlen
+      have : ("json decode error: " : String).length = 0 := congrArg String.length hlen.1
+      cases this
+
+/-- **Fail-closed pre-flight (`listDestinationsWithM`)**: an invalid `BroadcastConfig` is refused
+immediately without invoking `resolve` or `tr`. -/
+theorem listDestinationsWithM_refuses_invalid {m : Type → Type} [Monad m]
+    (tr : TransportM m) (resolve : SecretResolverM m) (acfg : AdapterConfig)
+    (cfg : BroadcastConfig) (r : Refusal)
+    (hval : validateConfig cfg = .error r) :
+    listDestinationsWithM tr resolve acfg cfg = pure (.error (.refusal r)) := by
+  simp [listDestinationsWithM, hval]
+
+/-- **Fail-closed pre-flight (`registerWithM`)**: an invalid `BroadcastConfig` is refused
+immediately without invoking `resolve` or `tr`. -/
+theorem registerWithM_refuses_invalid {m : Type → Type} [Monad m]
+    (tr : TransportM m) (resolve : SecretResolverM m) (acfg : AdapterConfig)
+    (cfg : BroadcastConfig) (r : Refusal)
+    (hval : validateConfig cfg = .error r) :
+    registerWithM tr resolve acfg cfg = pure (.error (.refusal r)) := by
+  simp [registerWithM, hval]
+
+/-- **Fail-closed missing secret (`listDestinationsWithM`)**: when `resolve` fails,
+`listDestinationsWithM` returns `.secretUnavailable` without touching `tr`. -/
+theorem listDestinationsWithM_refuses_missing_secret {m : Type → Type} [Monad m] [LawfulMonad m]
+    (tr : TransportM m) (resolve : SecretResolverM m) (acfg : AdapterConfig)
+    (cfg validCfg : BroadcastConfig) (detail : String)
+    (hval : validateConfig cfg = .ok validCfg)
+    (hres : resolve validCfg.managementKeyRef = pure (.error detail)) :
+    listDestinationsWithM tr resolve acfg cfg =
+      pure (.error (.secretUnavailable validCfg.managementKeyRef detail)) := by
+  simp [listDestinationsWithM, hval, hres]
+
+/-- **Fail-closed missing secret (`registerWithM`)**: when `resolve` fails,
+`registerWithM` returns `.secretUnavailable` without touching `tr`. -/
+theorem registerWithM_refuses_missing_secret {m : Type → Type} [Monad m] [LawfulMonad m]
+    (tr : TransportM m) (resolve : SecretResolverM m) (acfg : AdapterConfig)
+    (cfg validCfg : BroadcastConfig) (detail : String)
+    (hval : validateConfig cfg = .ok validCfg)
+    (hres : resolve validCfg.managementKeyRef = pure (.error detail)) :
+    registerWithM tr resolve acfg cfg =
+      pure (.error (.secretUnavailable validCfg.managementKeyRef detail)) := by
+  simp [registerWithM, hval, hres]
+
+/-- **Secret redaction on `GET` error**: `fetchDestinationsM` redacts `mgmtKey` from transport errors. -/
+theorem fetchDestinationsM_redacts_error {m : Type → Type} [Monad m] [LawfulMonad m]
+    (tr : TransportM m) (acfg : AdapterConfig) (validCfg : BroadcastConfig)
+    (mgmtKey err : String)
+    (htr : tr "GET" (destinationsUrl validCfg.apiEndpoint)
+      (authHeaders mgmtKey validCfg.workspaceId) "application/json" "" acfg.timeoutMs = pure (.error err)) :
+    fetchDestinationsM tr acfg validCfg mgmtKey =
+      pure (.error (.httpFailed (redactSecret mgmtKey err))) := by
+  simp [fetchDestinationsM, htr]
+
+/-- **Secret redaction on `POST` error**: `postRegistrationM` redacts `mgmtKey` from transport errors. -/
+theorem postRegistrationM_redacts_error {m : Type → Type} [Monad m] [LawfulMonad m]
+    (tr : TransportM m) (acfg : AdapterConfig) (validCfg : BroadcastConfig)
+    (mgmtKey url hdrs payload err : String)
+    (htr : tr "POST" url hdrs "application/json" payload acfg.timeoutMs = pure (.error err)) :
+    postRegistrationM tr acfg validCfg mgmtKey url hdrs payload =
+      pure (.error (.httpFailed (redactSecret mgmtKey err))) := by
+  simp [postRegistrationM, htr]
+
+/-- **Idempotent registration (`registerWithM`)**: when `GET` returns a unique matching active
+destination `d`, `registerWithM` returns `.alreadyRegistered d` without issuing a `POST`. -/
+theorem registerWithM_idempotent {m : Type → Type} [Monad m] [LawfulMonad m]
+    (tr : TransportM m) (resolve : SecretResolverM m) (acfg : AdapterConfig)
+    (cfg validCfg : BroadcastConfig) (mgmtKey getRaw : String)
+    (existing : List ExistingDestination) (d : ExistingDestination)
+    (hval : validateConfig cfg = .ok validCfg)
+    (hres : resolve validCfg.managementKeyRef = pure (.ok mgmtKey))
+    (hget : tr "GET" (destinationsUrl validCfg.apiEndpoint)
+      (authHeaders mgmtKey validCfg.workspaceId) "application/json" "" acfg.timeoutMs = pure (.ok getRaw))
+    (hdec : decodeExistingList getRaw = .ok existing)
+    (hplan : planRegistration validCfg existing = .ok (.alreadyRegistered d)) :
+    registerWithM tr resolve acfg cfg = pure (.ok (.alreadyRegistered d)) := by
+  have hfetch : fetchDestinationsM tr acfg validCfg mgmtKey = pure (.ok existing) := by
+    simp [fetchDestinationsM, hget, hdec, Except.mapError]
+  have hstep : planRegistrationStep validCfg mgmtKey existing = .ok (.done d) :=
+    planRegistrationStep_alreadyRegistered validCfg mgmtKey existing d hplan
+  simp [registerWithM, hval, hres, hfetch, hstep, RegistrationStep.dispatch]
+
+/-- **Fail-closed conflict/ambiguity (`registerWithM`)**: when `planRegistration` refuses with `r`,
+`registerWithM` returns `.error (.refusal r)` without issuing a `POST`. -/
+theorem registerWithM_refuses_plan {m : Type → Type} [Monad m] [LawfulMonad m]
+    (tr : TransportM m) (resolve : SecretResolverM m) (acfg : AdapterConfig)
+    (cfg validCfg : BroadcastConfig) (mgmtKey getRaw : String)
+    (existing : List ExistingDestination) (r : Refusal)
+    (hval : validateConfig cfg = .ok validCfg)
+    (hres : resolve validCfg.managementKeyRef = pure (.ok mgmtKey))
+    (hget : tr "GET" (destinationsUrl validCfg.apiEndpoint)
+      (authHeaders mgmtKey validCfg.workspaceId) "application/json" "" acfg.timeoutMs = pure (.ok getRaw))
+    (hdec : decodeExistingList getRaw = .ok existing)
+    (hplan : planRegistration validCfg existing = .error r) :
+    registerWithM tr resolve acfg cfg = pure (.error (.refusal r)) := by
+  have hfetch : fetchDestinationsM tr acfg validCfg mgmtKey = pure (.ok existing) := by
+    simp [fetchDestinationsM, hget, hdec, Except.mapError]
+  have hstep : planRegistrationStep validCfg mgmtKey existing = .error r :=
+    planRegistrationStep_refuses validCfg mgmtKey existing r hplan
+  simp [registerWithM, hval, hres, hfetch, hstep]
+
+/-- **Create when absent (`registerWithM`)**: when `planRegistration` plans `.create payload` and
+`POST` returns `postRaw` decoding to `d`, `registerWithM` returns `.ok (.created d)`. -/
+theorem registerWithM_creates {m : Type → Type} [Monad m] [LawfulMonad m]
+    (tr : TransportM m) (resolve : SecretResolverM m) (acfg : AdapterConfig)
+    (cfg validCfg : BroadcastConfig) (mgmtKey getRaw payload postRaw : String)
+    (existing : List ExistingDestination) (d : ExistingDestination)
+    (hval : validateConfig cfg = .ok validCfg)
+    (hres : resolve validCfg.managementKeyRef = pure (.ok mgmtKey))
+    (hget : tr "GET" (destinationsUrl validCfg.apiEndpoint)
+      (authHeaders mgmtKey validCfg.workspaceId) "application/json" "" acfg.timeoutMs = pure (.ok getRaw))
+    (hdecGet : decodeExistingList getRaw = .ok existing)
+    (hplan : planRegistration validCfg existing = .ok (.create payload))
+    (hpost : tr "POST" (destinationsUrl validCfg.apiEndpoint)
+      (authHeaders mgmtKey validCfg.workspaceId) "application/json" payload acfg.timeoutMs = pure (.ok postRaw))
+    (hdecPost : decodeCreatedDestination validCfg postRaw = .ok d) :
+    registerWithM tr resolve acfg cfg = pure (.ok (.created d)) := by
+  have hfetch : fetchDestinationsM tr acfg validCfg mgmtKey = pure (.ok existing) := by
+    simp [fetchDestinationsM, hget, hdecGet, Except.mapError]
+  have hstep : planRegistrationStep validCfg mgmtKey existing =
+      .ok (.post (destinationsUrl validCfg.apiEndpoint) (authHeaders mgmtKey validCfg.workspaceId) payload) :=
+    planRegistrationStep_create validCfg mgmtKey existing payload hplan
+  have hpostM : postRegistrationM tr acfg validCfg mgmtKey
+      (destinationsUrl validCfg.apiEndpoint) (authHeaders mgmtKey validCfg.workspaceId) payload =
+      pure (.ok (.created d)) := by
+    simp [postRegistrationM, hpost, hdecPost, Except.mapError, Except.map]
+  simp [registerWithM, hval, hres, hfetch, hstep, RegistrationStep.dispatch, hpostM]
+
+-- Non-vacuity witnesses for client orchestration.
+example : (ClientError.httpFailed "timeout").message ≠ "" :=
+  clientError_message_nonempty _
+
+example :
+    let badCfg := { sampleClickHouseConfig with managementKeyRef := "sk-inline" }
+    registerWithM (m := Id)
+      (fun _ _ _ _ _ _ => .error "should not be called")
+      (fun _ => .error "should not be called")
+      {} badCfg =
+      .error (.refusal (.inlineSecretForbidden "managementKeyRef")) :=
+  registerWithM_refuses_invalid (m := Id)
+    (fun _ _ _ _ _ _ => .error "should not be called")
+    (fun _ => .error "should not be called")
+    {} { sampleClickHouseConfig with managementKeyRef := "sk-inline" }
+    (.inlineSecretForbidden "managementKeyRef")
+    (by decide +kernel)
+
+example :
+    let tr : TransportM Id := fun method _ _ _ _ _ =>
+      if method == "GET" then .error "upstream rejected tok-secret"
+      else .ok ""
+    fetchDestinationsM tr {} sampleClickHouseConfig "tok-secret" =
+      .error (.httpFailed (redactSecret "tok-secret" "upstream rejected tok-secret")) :=
+  fetchDestinationsM_redacts_error (m := Id)
+    (fun method _ _ _ _ _ => if method == "GET" then .error "upstream rejected tok-secret" else .ok "")
+    {} sampleClickHouseConfig "tok-secret" "upstream rejected tok-secret" rfl
+
 end LungSpec.BroadcastConfig

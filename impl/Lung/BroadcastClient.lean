@@ -5,20 +5,10 @@ import Lung.Http
 
 Thin I/O boundary over `LungSpec.BroadcastConfig` and `Lung.httpRequest` (`substrate/http.c`) for
 idempotent OpenRouter Broadcast destination registration (`GET` / `POST /api/v1/observability/destinations`):
-* **Fail-closed pre-flight (`validateConfig`)**: validates `BroadcastConfig` via
-  `LungSpec.BroadcastConfig.validateConfig` before resolving any secret or touching `Transport`.
-* **Secret isolation & redaction**: resolves `cfg.managementKeyRef` via an injectable `SecretResolver`
-  seam (defaulting to `envSecretResolver`), passes it only in `Authorization: Bearer <key>`, and
-  redacts it via `LungSpec.BroadcastConfig.redactSecret` from any transport error message.
-* **Idempotent match-before-create (`registerWith`)**: lists existing destinations via `GET`,
-  delegates planning to `LungSpec.BroadcastConfig.planRegistration`, returns `.alreadyRegistered`
-  with zero `POST` calls when an active match exists, fails closed on `.configConflict` /
-  `.ambiguousMatch`, and `POST`s `toCreatePayloadText` only when absent.
-* **Proved response decoders & refusal messages**: delegates `GET` / `POST` JSON response decoding
-  to `LungSpec.BroadcastConfig.decodeExistingList` / `decodeCreatedDestination` and refusal
-  formatting to `LungSpec.BroadcastConfig.Refusal.message`.
-* **`selfTest`**: offline conformance suite over mock `Transport` and `SecretResolver` seams
-  (auto-registered in `lung-check`).
+* All configuration validation, secret-redaction, URL/header construction, response decoding,
+  idempotent registration planning, and client orchestration live in `LungSpec.BroadcastConfig`.
+* This module only adapts `Transport` (`IO String` throwing on error) and `SecretResolver` into
+  `LungSpec.BroadcastConfig.TransportM IO` / `SecretResolverM IO` and runs `selfTest`.
 
 Generic: names no machine, network address, project, vendor, cloud account, or person. -/
 
@@ -49,76 +39,34 @@ def envSecretResolver : SecretResolver := fun ref => do
       else
         pure (.ok v)
 
-/-- Adapter configuration for Broadcast HTTP calls (all data; zero secrets). -/
-structure AdapterConfig where
-  timeoutMs : UInt32 := 15000
-  deriving DecidableEq, Repr
+export LungSpec.BroadcastConfig (AdapterConfig RegisterOutcome)
 
 /-- Typed boundary error for Broadcast destination listing and registration. -/
-inductive Error where
-  | refusal (r : Refusal)
-  | secretUnavailable (ref detail : String)
-  | httpFailed (detail : String)
-  | responseDecode (e : ResponseDecodeError)
-  deriving DecidableEq, Repr
+abbrev Error := LungSpec.BroadcastConfig.ClientError
 
 /-- Human-readable message for `Lung.BroadcastClient.Error`. -/
-def Error.message : Error → String
-  | .refusal r => r.message
-  | .secretUnavailable ref detail => s!"secret `{ref}` unavailable: {detail}"
-  | .httpFailed detail => s!"http error: {detail}"
-  | .responseDecode e => e.message
-
-/-- Outcome of idempotent Broadcast destination registration. -/
-inductive RegisterOutcome where
-  | alreadyRegistered (destination : ExistingDestination)
-  | created (destination : ExistingDestination)
-  deriving DecidableEq, Repr
+def Error.message (e : Error) : String := LungSpec.BroadcastConfig.ClientError.message e
 
 /-- Canonical Broadcast destinations endpoint URL derived from `apiEndpoint` (`LungSpec.BroadcastConfig`). -/
 abbrev destinationsUrl := LungSpec.BroadcastConfig.destinationsUrl
 
-private def fetchDestinations (tr : Transport) (acfg : AdapterConfig) (validCfg : BroadcastConfig)
-    (mgmtKey : String) : IO (Except Error (List ExistingDestination)) := do
-  let url := destinationsUrl validCfg.apiEndpoint
-  let hdrs := authHeaders mgmtKey validCfg.workspaceId
-  try
-    let resp ← tr "GET" url hdrs "application/json" "" acfg.timeoutMs
-    pure ((decodeExistingList resp).mapError Error.responseDecode)
-  catch e =>
-    pure (.error (.httpFailed (redactSecret mgmtKey (toString e))))
+private def toTransportM (tr : Transport) : TransportM IO :=
+  fun method url hdrs ctype body timeoutMs => do
+    try
+      pure (.ok (← tr method url hdrs ctype body timeoutMs))
+    catch e =>
+      pure (.error (toString e))
 
 /-- Validate `cfg` fail-closed, resolve `managementKeyRef`, and list existing Broadcast destinations. -/
 def listDestinationsWith (tr : Transport) (resolve : SecretResolver) (acfg : AdapterConfig)
-    (cfg : BroadcastConfig) : IO (Except Error (List ExistingDestination)) := do
-  match validateConfig cfg with
-  | .error r => pure (.error (.refusal r))
-  | .ok validCfg =>
-    match ← resolve validCfg.managementKeyRef with
-    | .error detail => pure (.error (.secretUnavailable validCfg.managementKeyRef detail))
-    | .ok mgmtKey => fetchDestinations tr acfg validCfg mgmtKey
-
-private def postRegistration (tr : Transport) (acfg : AdapterConfig) (validCfg : BroadcastConfig)
-    (mgmtKey url hdrs payload : String) : IO (Except Error RegisterOutcome) := do
-  try
-    let resp ← tr "POST" url hdrs "application/json" payload acfg.timeoutMs
-    pure (((decodeCreatedDestination validCfg resp).mapError Error.responseDecode).map .created)
-  catch e =>
-    pure (.error (.httpFailed (redactSecret mgmtKey (toString e))))
-
-private def resolveManagementKey (resolve : SecretResolver) (validCfg : BroadcastConfig) :
-    IO (Except Error String) := do
-  pure ((← resolve validCfg.managementKeyRef).mapError (.secretUnavailable validCfg.managementKeyRef))
+    (cfg : BroadcastConfig) : IO (Except Error (List ExistingDestination)) :=
+  listDestinationsWithM (toTransportM tr) resolve acfg cfg
 
 /-- Validate `cfg` fail-closed, check existing destinations, and idempotently register via
 `POST /observability/destinations` only when no matching active destination exists. -/
 def registerWith (tr : Transport) (resolve : SecretResolver) (acfg : AdapterConfig)
-    (cfg : BroadcastConfig) : IO (Except Error RegisterOutcome) := ExceptT.run do
-  let validCfg ← ExceptT.mk (pure ((validateConfig cfg).mapError Error.refusal))
-  let mgmtKey ← ExceptT.mk (resolveManagementKey resolve validCfg)
-  let existing ← ExceptT.mk (fetchDestinations tr acfg validCfg mgmtKey)
-  let step ← ExceptT.mk (pure ((planRegistrationStep validCfg mgmtKey existing).mapError Error.refusal))
-  ExceptT.mk (step.dispatch (fun d => pure (.ok (.alreadyRegistered d))) (postRegistration tr acfg validCfg mgmtKey))
+    (cfg : BroadcastConfig) : IO (Except Error RegisterOutcome) :=
+  registerWithM (toTransportM tr) resolve acfg cfg
 
 /-- List existing Broadcast destinations over the real HTTP/TLS substrate (`Lung.httpRequest`)
 and `envSecretResolver`. -/
