@@ -77,7 +77,7 @@
     };
   });
 
-  const inFlightItems = $derived((detail?.items ?? []).filter((i) => i.status === "claimed"));
+  const inFlightItems = $derived((detail?.items ?? []).filter((i) => i.status === "running" || i.status === "claimed"));
   const upNextItems = $derived((detail?.items ?? []).filter((i) => i.status === "ready" || i.status === "queued" || i.status === "draft"));
   const blockedItems = $derived((detail?.items ?? []).filter((i) => i.status === "blocked"));
   const completedItems = $derived((detail?.items ?? []).filter((i) => i.status === "landed"));
@@ -88,7 +88,7 @@
 
   function statusBadgeClass(status: string): string {
     if (status === "done" || status === "landed" || status === "completed") return "ready";
-    if (status === "active" || status === "in_progress" || status === "claimed") return "running";
+    if (status === "active" || status === "in_progress" || status === "claimed" || status === "running") return "running";
     if (status === "blocked" || status === "parked") return "blocked";
     return "warn";
   }
