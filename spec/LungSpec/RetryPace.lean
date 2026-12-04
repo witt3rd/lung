@@ -281,5 +281,174 @@ def recordToJson (s : State) (f : ProviderFailure) : Json :=
       ("retry_after_ms", match f.retryAfterMs with | some ms => (ms : Json) | none => Json.null)]
      ++ actionJson))]
 
+/-! ## Handler orchestration over effect ports (`Lung.Llm`, slice 8c C10) -/
+
+/-- Default-off switch `LUNG_RETRY_UNBOUNDED=1`: absent, or any other value, is OFF. -/
+def enabledOf (v : Option String) : Bool := if v = some "1" then true else false
+
+theorem enabledOf_none : enabledOf none = false := rfl
+example : enabledOf (some "1") = true ∧ enabledOf (some "0") = false := by decide
+
+/-- Handle a classified provider failure under `RetryPace`: if retryable, return
+`some (nextState, auditRecord, delayMs)`; if non-retryable, return `none` (stop immediately). -/
+def onFailure (s : State) (f : ProviderFailure) : Option (State × Json × Nat) :=
+  match step s f with
+  | (s', .retry ms) => some (s', recordToJson s f, ms)
+  | (_, .stop _) => none
+
+theorem onFailure_transient (s : State) (f : ProviderFailure) (hr : f.cls.retryable = true) :
+    onFailure s f = some (next s f, recordToJson s f, delayMs s.attemptIdx f) := by
+  simp [onFailure, step, decide, hr]
+
+theorem onFailure_non_transient (s : State) (f : ProviderFailure) (hnr : f.cls.retryable = false) :
+    onFailure s f = none := by
+  simp [onFailure, step, decide, hnr]
+
+theorem onFailure_delay_le (s : State) (f : ProviderFailure) (s' : State) (rec : Json) (ms : Nat)
+    (h : onFailure s f = some (s', rec, ms)) : ms ≤ 120000 := by
+  unfold onFailure step decide at h
+  cases hr : f.cls.retryable <;> simp [hr] at h
+  rcases h with ⟨_, _, rfl⟩
+  exact delayMs_le s.attemptIdx f
+
+/-- Handle a reply-decode error under `RetryPace`: `"empty reply"` is a transient `.output` failure
+and retries with backoff; any other decode error is not retried (`none`). -/
+def onDecodeError (s : State) (err : String) : Option (State × Json × Nat) :=
+  if err == "empty reply" then onFailure s ⟨.output, none⟩
+  else none
+
+theorem onDecodeError_empty (s : State) :
+    onDecodeError s "empty reply" =
+      some (next s ⟨.output, none⟩, recordToJson s ⟨.output, none⟩, delayMs s.attemptIdx ⟨.output, none⟩) := by
+  simp [onDecodeError, onFailure_transient s ⟨.output, none⟩ (by decide)]
+
+theorem onDecodeError_other (s : State) (err : String) (hne : err ≠ "empty reply") :
+    onDecodeError s err = none := by
+  simp [onDecodeError, hne]
+
+/-- Outcome of one paced model-call attempt. -/
+inductive PacedStep (ε α : Type) where
+  | ok (res : Except String α)
+  | retry (st : State)
+  | fail (err : ε)
+  deriving Repr
+
+/-- **One step of a `RetryPace`-paced model call** over effect ports. -/
+def chatReplyPacedStepM {m : Type → Type} [Monad m] {ε α : Type}
+    (runAttempt : m (Except ε (Except String α)))
+    (classify : ε → ProviderFailure)
+    (readTrailPath : m String)
+    (appendRecord : String → Json → m Unit)
+    (sleepMs : Nat → m Unit)
+    (st : State) : m (PacedStep ε α) := do
+  match ← runAttempt with
+  | .ok (.ok rep) => pure (.ok (.ok rep))
+  | .ok (.error err) =>
+    match onDecodeError st err with
+    | some (st', rec, ms) =>
+      appendRecord (← readTrailPath) rec
+      if ms > 0 then sleepMs ms
+      pure (.retry st')
+    | none => pure (.ok (.error err))
+  | .error e =>
+    match onFailure st (classify e) with
+    | some (st', rec, ms) =>
+      appendRecord (← readTrailPath) rec
+      if ms > 0 then sleepMs ms
+      pure (.retry st')
+    | none => pure (.fail e)
+
+/-- **Unbounded `RetryPace` retry loop** over `chatReplyPacedStepM`. -/
+partial def chatReplyPacedM {m : Type → Type} [Monad m] {ε α : Type}
+    (runAttempt : m (Except ε (Except String α)))
+    (classify : ε → ProviderFailure)
+    (readTrailPath : m String)
+    (appendRecord : String → Json → m Unit)
+    (sleepMs : Nat → m Unit)
+    (throwErr : ε → m (Except String α))
+    (st : State) : m (Except String α) := do
+  match ← chatReplyPacedStepM runAttempt classify readTrailPath appendRecord sleepMs st with
+  | .ok res => pure res
+  | .retry st' =>
+    chatReplyPacedM runAttempt classify readTrailPath appendRecord sleepMs throwErr st'
+  | .fail e => throwErr e
+
+/-- **Dispatch between `RetryPace`-paced and direct model calls** via `enabledOf` on `LUNG_RETRY_UNBOUNDED`. -/
+def chatReplyPacedDispatchM {m : Type → Type} [Monad m] {α : Type}
+    (getEnv : String → m (Option String))
+    (runPaced : m (Except String α))
+    (runDirect : m (Except String α)) : m (Except String α) := do
+  if enabledOf (← getEnv "LUNG_RETRY_UNBOUNDED") then runPaced else runDirect
+
+theorem chatReplyPacedStepM_ok {m : Type → Type} [Monad m] [LawfulMonad m] {ε α : Type}
+    (rep : α) (classify : ε → ProviderFailure) (readTrailPath : m String)
+    (appendRecord : String → Json → m Unit) (sleepMs : Nat → m Unit) (st : State) :
+    chatReplyPacedStepM (pure (.ok (.ok rep))) classify readTrailPath appendRecord sleepMs st =
+      pure (.ok (.ok rep)) := by
+  simp [chatReplyPacedStepM]
+
+theorem chatReplyPacedStepM_empty {m : Type → Type} [Monad m] [LawfulMonad m] {ε α : Type}
+    (classify : ε → ProviderFailure) (trail : String)
+    (appendRecord : String → Json → m Unit) (sleepMs : Nat → m Unit) (st : State) :
+    chatReplyPacedStepM (α := α) (pure (.ok (.error "empty reply"))) classify (pure trail) appendRecord sleepMs st =
+      (do
+        let ms := delayMs st.attemptIdx ⟨.output, none⟩
+        appendRecord trail (recordToJson st ⟨.output, none⟩)
+        if ms > 0 then sleepMs ms
+        pure (.retry (next st ⟨.output, none⟩))) := by
+  simp [chatReplyPacedStepM, onDecodeError_empty]
+
+theorem chatReplyPacedStepM_other_decode_err {m : Type → Type} [Monad m] [LawfulMonad m] {ε α : Type}
+    (err : String) (hne : err ≠ "empty reply") (classify : ε → ProviderFailure)
+    (readTrailPath : m String) (appendRecord : String → Json → m Unit) (sleepMs : Nat → m Unit)
+    (st : State) :
+    chatReplyPacedStepM (α := α) (pure (.ok (.error err))) classify readTrailPath appendRecord sleepMs st =
+      pure (.ok (.error err)) := by
+  simp [chatReplyPacedStepM, onDecodeError_other st err hne]
+
+theorem chatReplyPacedStepM_transient {m : Type → Type} [Monad m] [LawfulMonad m] {ε α : Type}
+    (e : ε) (classify : ε → ProviderFailure) (hr : (classify e).cls.retryable = true)
+    (trail : String) (appendRecord : String → Json → m Unit) (sleepMs : Nat → m Unit)
+    (st : State) :
+    chatReplyPacedStepM (α := α) (pure (.error e)) classify (pure trail) appendRecord sleepMs st =
+      (do
+        let ms := delayMs st.attemptIdx (classify e)
+        appendRecord trail (recordToJson st (classify e))
+        if ms > 0 then sleepMs ms
+        pure (.retry (next st (classify e)))) := by
+  simp [chatReplyPacedStepM, onFailure_transient st (classify e) hr]
+
+theorem chatReplyPacedStepM_non_retryable {m : Type → Type} [Monad m] [LawfulMonad m] {ε α : Type}
+    (e : ε) (classify : ε → ProviderFailure) (hnr : (classify e).cls.retryable = false)
+    (readTrailPath : m String) (appendRecord : String → Json → m Unit) (sleepMs : Nat → m Unit)
+    (st : State) :
+    chatReplyPacedStepM (α := α) (pure (.error e)) classify readTrailPath appendRecord sleepMs st =
+      pure (.fail e) := by
+  simp [chatReplyPacedStepM, onFailure_non_transient st (classify e) hnr]
+
+theorem chatReplyPacedDispatchM_on {m : Type → Type} [Monad m] [LawfulMonad m] {α : Type}
+    (runPaced runDirect : m (Except String α)) :
+    chatReplyPacedDispatchM (fun _ => pure (some "1")) runPaced runDirect = runPaced := by
+  simp [chatReplyPacedDispatchM, enabledOf]
+
+theorem chatReplyPacedDispatchM_off {m : Type → Type} [Monad m] [LawfulMonad m] {α : Type}
+    (v : Option String) (hv : v ≠ some "1") (runPaced runDirect : m (Except String α)) :
+    chatReplyPacedDispatchM (fun _ => pure v) runPaced runDirect = runDirect := by
+  simp [chatReplyPacedDispatchM, enabledOf, hv]
+
+/-- Non-vacuity witnesses for handler orchestration (`RetryPace`). -/
+example : (onFailure ⟨100⟩ ⟨.transport, none⟩).isSome = true ∧ onFailure ⟨0⟩ ⟨.auth, none⟩ = none := by decide
+example : (onDecodeError ⟨10⟩ "empty reply").isSome = true ∧ onDecodeError ⟨10⟩ "bad json" = none := by decide
+example : Id.run (chatReplyPacedStepM (m := Id) (ε := String) (α := Nat)
+    (pure (.error "boom")) (fun _ => ⟨.transport, none⟩) (pure "/t") (fun _ _ => ()) (fun _ => ()) ⟨5⟩) =
+    .retry ⟨6⟩ := by rfl
+example : Id.run (chatReplyPacedStepM (m := Id) (ε := String) (α := Nat)
+    (pure (.error "auth")) (fun _ => ⟨.auth, none⟩) (pure "/t") (fun _ _ => ()) (fun _ => ()) ⟨0⟩) =
+    .fail "auth" := by rfl
+example : Id.run (chatReplyPacedDispatchM (m := Id) (α := Nat)
+    (fun _ => pure (some "1")) (pure (.ok 1)) (pure (.ok 2))) = .ok 1 := by rfl
+example : Id.run (chatReplyPacedDispatchM (m := Id) (α := Nat)
+    (fun _ => pure none) (pure (.ok 1)) (pure (.ok 2))) = .ok 2 := by rfl
+
 end RetryPace
 end LungSpec

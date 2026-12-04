@@ -6,6 +6,7 @@ import LungSpec.Actor
 import LungSpec.Agent
 import LungSpec.CallProgress
 import LungSpec.Policy
+import LungSpec.RetryPace
 import LungSpec.ChatRequest
 import Lung.Native
 import LungSpec.Judge
@@ -147,14 +148,32 @@ def chatReplyWatched (cp : Option String) (base key body : String) (agentInit : 
     (fun ms => IO.sleep ms.toUInt32)
     sess
 
-/-- **The model call of the handler**: `CallProgress.dispatch` selects the watched call (`LUNG_CALL_PROGRESS=1`) or `chatReply` with the legacy deadline. -/
+/-- Retry a model call unboundedly on transient failures using `LungSpec.RetryPace` (`LUNG_RETRY_UNBOUNDED=1`),
+delegating all pacing and stop decisions to `LungSpec.RetryPace.chatReplyPacedM`. -/
+def chatReplyPaced (action : IO (Except String LungSpec.WireReply.Reply)) :
+    IO (Except String LungSpec.WireReply.Reply) :=
+  LungSpec.RetryPace.chatReplyPacedM
+    (try pure (Except.ok (← action)) catch e => pure (Except.error e))
+    (fun e => (Lung.classifyError (toString e)).1)
+    Lung.Judge.trailPath
+    Lung.Judge.appendRecord
+    (fun ms => IO.sleep ms.toUInt32)
+    throw
+    {}
+
+/-- **The model call of the handler**: `CallProgress.dispatch` selects the watched call (`LUNG_CALL_PROGRESS=1`) or `chatReply` with the legacy deadline.
+When `LUNG_RETRY_UNBOUNDED=1`, transient failures pace unboundedly via `LungSpec.RetryPace.chatReplyPacedDispatchM`. -/
 def chatReplyW (cp : Option String) (base key body : String) (timeoutMs : UInt32) (agentInit : Bool)
     (kind : LungSpec.CallProgress.Kind) : IO (Except String LungSpec.WireReply.Reply) :=
-  LungSpec.LlmWatch.chatReplyWM
+  let call := LungSpec.LlmWatch.chatReplyWM
     (fun n => (IO.getEnv n : IO (Option String)))
     (chatReplyWatched cp base key body agentInit kind)
     (fun deadline => chatReply cp base key body deadline agentInit)
     timeoutMs
+  LungSpec.RetryPace.chatReplyPacedDispatchM
+    (fun n => (IO.getEnv n : IO (Option String)))
+    (chatReplyPaced call)
+    call
 
 /-! The three standing instructions are spec data now (`LungSpec.Preamble`): the text a role reads, and the names it quotes, are decided there and
 this module only sends them. The bytes are pinned by `Lung.PreambleCheck` (the oracle is the text that lived here). -/
