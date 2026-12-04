@@ -285,6 +285,8 @@ export interface DecisionRecord {
 export interface AttachmentRow {
   attachment_id: string;
   ask_id: string | null;
+  scope_id?: string | null;
+  scope_slug?: string | null;
   filename: string;
   content_type: string;
   byte_size: number;
@@ -3372,10 +3374,48 @@ export class GatewayClient {
     return Array.isArray(raw) ? (raw as AttachmentRow[]) : [];
   }
 
-  async uploadAttachment(file: File, askId?: string): Promise<AttachmentRow> {
+  async listScopedAttachments(opts?: { askId?: string; scopeId?: string }): Promise<{
+    is_owner: boolean;
+    scopes: Array<{ scope_id: string; slug: string; title: string; kind: string }>;
+    attachments: AttachmentRow[];
+  }> {
+    const qs = new URLSearchParams();
+    if (opts?.askId) qs.set("ask_id", opts.askId);
+    if (opts?.scopeId) qs.set("scope_id", opts.scopeId);
+    const suffix = qs.toString() ? `?${qs.toString()}` : "";
+    const res = await fetch(`${this.baseUrl}/v1/attachments${suffix}`, {
+      headers: this.authHeaders({ Accept: "application/json" }),
+    });
+    if (!res.ok) return { is_owner: false, scopes: [], attachments: [] };
+    const body = (await res.json().catch(() => null)) as {
+      data?: { is_owner?: boolean; scopes?: Array<{ scope_id: string; slug: string; title: string; kind: string }>; attachments?: AttachmentRow[] };
+    } | null;
+    return {
+      is_owner: Boolean(body?.data?.is_owner),
+      scopes: Array.isArray(body?.data?.scopes) ? body.data.scopes : [],
+      attachments: Array.isArray(body?.data?.attachments) ? body.data.attachments : [],
+    };
+  }
+
+  async depositSecret(payload: { secret_name: string; secret_value: string; ask_id?: string; description?: string }): Promise<{
+    ok: boolean;
+    secret_ref: string;
+    secret_name: string;
+  }> {
+    const raw = await this.postCommand("/v1/commands/deposit-secret", payload);
+    if (!isObj(raw)) throw new GatewayError(502, "decode_error", "deposit-secret response must be object");
+    return {
+      ok: Boolean(raw.ok),
+      secret_ref: asStr(raw.secret_ref, "secret_ref"),
+      secret_name: asStr(raw.secret_name, "secret_name"),
+    };
+  }
+
+  async uploadAttachment(file: File, askId?: string, scopeId?: string): Promise<AttachmentRow> {
     const form = new FormData();
     form.append("file", file);
     if (askId) form.append("ask_id", askId);
+    if (scopeId) form.append("scope_id", scopeId);
     const res = await fetch(`${this.baseUrl}/v1/attachments`, {
       method: "POST",
       headers: this.authHeaders(),

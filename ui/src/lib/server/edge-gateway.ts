@@ -375,7 +375,12 @@ export async function handleLungGateway(request: Request, cfg: EdgeGatewayConfig
 	if (pathname === '/v1/attachments') {
 		if (request.method === 'GET') {
 			const askId = url.searchParams.get('ask_id') ?? null;
-			const r = await callRpc(cfg, 'lung_gateway_attachments_list', { p_ask_id: askId });
+			const scopeId = url.searchParams.get('scope_id') ?? null;
+			const r = await callRpc(cfg, 'lung_gateway_attachments_for_actor', {
+				p_actor_email: actorEmail,
+				p_ask_id: askId,
+				p_scope_id: scopeId
+			});
 			if (!r.ok) return jsonResp(r.status, { error: 'attachments_list_failed', detail: r.detail });
 			return jsonResp(200, envelope('attachments.v1', cfg.tenant, r.data));
 		}
@@ -391,6 +396,8 @@ export async function handleLungGateway(request: Request, cfg: EdgeGatewayConfig
 			}
 			const askIdRaw = form.get('ask_id');
 			const askId = typeof askIdRaw === 'string' && askIdRaw.trim() ? askIdRaw.trim() : null;
+			const scopeIdRaw = form.get('scope_id');
+			const scopeId = typeof scopeIdRaw === 'string' && scopeIdRaw.trim() ? scopeIdRaw.trim() : null;
 			const safeName = file.name.replace(/[^A-Za-z0-9._-]/g, '_').slice(0, 160) || 'attachment.bin';
 			const buf = await file.arrayBuffer();
 			const hashBuf = await crypto.subtle.digest('SHA-256', buf);
@@ -407,7 +414,8 @@ export async function handleLungGateway(request: Request, cfg: EdgeGatewayConfig
 				p_content_type: contentType,
 				p_byte_size: buf.byteLength,
 				p_sha256: sha256,
-				p_storage_key: storageKey
+				p_storage_key: storageKey,
+				p_scope_id: scopeId
 			});
 			if (!r.ok) return jsonResp(r.status, { error: 'attachment_record_failed', detail: r.detail });
 			return jsonResp(201, { ok: true, attachment: r.data });
@@ -601,6 +609,25 @@ export async function handleLungGateway(request: Request, cfg: EdgeGatewayConfig
 				p_project_id: typeof body.project_id === 'string' ? body.project_id : null
 			});
 			if (!r.ok) return jsonResp(r.status, { error: 'metric_record_failed', detail: r.detail });
+			return jsonResp(200, r.data);
+		}
+
+		if (cmd === 'deposit-secret') {
+			const secretName = typeof body.secret_name === 'string' ? body.secret_name.trim() : '';
+			const secretValue = typeof body.secret_value === 'string' ? body.secret_value : '';
+			const askId = typeof body.ask_id === 'string' && body.ask_id.trim() ? body.ask_id.trim() : null;
+			const desc = typeof body.description === 'string' ? body.description : '';
+			if (!secretName || !secretValue) {
+				return jsonResp(400, { error: 'bad_request', detail: 'secret_name and secret_value are required' });
+			}
+			const r = await callRpc(cfg, 'lung_gateway_deposit_secret', {
+				p_actor_email: actorEmail,
+				p_secret_name: secretName,
+				p_secret_value: secretValue,
+				p_ask_id: askId,
+				p_description: desc
+			});
+			if (!r.ok) return jsonResp(r.status, { error: 'deposit_secret_failed', detail: r.detail });
 			return jsonResp(200, r.data);
 		}
 

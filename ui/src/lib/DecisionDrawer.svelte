@@ -37,6 +37,34 @@
   let attachments = $state.raw<AttachmentRow[]>([]);
   let uploading = $state(false);
   let uploadError = $state<string | null>(null);
+  let secretOpen = $state(false);
+  let secretName = $state("");
+  let secretValue = $state("");
+  let depositing = $state(false);
+  let secretError = $state<string | null>(null);
+  let depositedRef = $state<string | null>(null);
+
+  async function handleDepositSecret() {
+    if (!secretName.trim() || !secretValue) return;
+    depositing = true;
+    secretError = null;
+    try {
+      const res = await client.depositSecret({
+        secret_name: secretName.trim(),
+        secret_value: secretValue,
+        ask_id: askId ?? undefined,
+      });
+      depositedRef = res.secret_ref;
+      secretValue = "";
+      secretOpen = false;
+      const refNote = `Stored write-only secret ref: ${res.secret_ref}`;
+      note = note.trim() ? `${note.trim()} | ${refNote}` : refNote;
+    } catch (err) {
+      secretError = err instanceof GatewayError ? `${err.code}: ${err.message}` : String(err);
+    } finally {
+      depositing = false;
+    }
+  }
 
   function formatBytes(n: number): string {
     if (n < 1024) return `${n} B`;
@@ -282,6 +310,49 @@
             {/if}
           </div>
 
+          <div class="attach-box">
+            <div class="row-between">
+              <span class="muted">
+                {#if depositedRef}
+                  Secret stored write-only: <code class="mono">{depositedRef}</code>
+                {:else}
+                  Need to supply a credential/key? Never paste secrets in the note.
+                {/if}
+              </span>
+              <button
+                type="button"
+                class="btn-ghost btn-sm"
+                onclick={() => { secretError = null; secretOpen = !secretOpen; }}
+                disabled={depositing || submitting}
+              >{secretOpen ? "Cancel" : "Deposit secret"}</button>
+            </div>
+            {#if secretError}
+              <div class="banner-error" role="alert">{secretError}</div>
+            {/if}
+            {#if secretOpen}
+              <div class="secret-form">
+                <input
+                  type="text"
+                  placeholder="Secret name (e.g. wasde_readonly_db_url)"
+                  bind:value={secretName}
+                  disabled={depositing}
+                />
+                <input
+                  type="password"
+                  placeholder="Secret value (write-only; never echoed or logged)"
+                  bind:value={secretValue}
+                  disabled={depositing}
+                />
+                <button
+                  type="button"
+                  class="btn-sm"
+                  onclick={handleDepositSecret}
+                  disabled={depositing || !secretName.trim() || !secretValue}
+                >{depositing ? "Storing…" : "Store securely (write-only)"}</button>
+              </div>
+            {/if}
+          </div>
+
           {#if pendingConfirmOption}
             <Confirmation
               title="Confirm floored decision"
@@ -468,5 +539,10 @@
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+  }
+  .secret-form {
+    display: grid;
+    gap: 6px;
+    margin-top: 4px;
   }
 </style>
