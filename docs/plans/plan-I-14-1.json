@@ -1,0 +1,68 @@
+{
+  "initiative_id": "27728d5d-4a03-4918-8a28-6d763c9274b2",
+  "initiative_slug": "I-14",
+  "assessment": {
+    "current_state": "All 5 items from wave 0 (plan-I-14-0.json) have landed on main: GET /v1/views/costs.v1, POST /v1/commands/retry, POST /v1/commands/steer, typed decoders/methods in ui/src/lib/gateway.ts, spend-by-class in KpiDetailDrawer.svelte, and Retry/Steer controls in WorkUnitDrawer.svelte. Against docs/studies/shared-ui/gateway.md and docs/studies/shared-ui/plan.md, the local fleet ops UI still lacks: (1) GET /v1/views/flight.v1 (chronological per-run flight timeline reconstruction from items/queue/holds/outcomes/lineage); (2) POST /v1/commands/resubmit (re-enqueuing a blocked or terminal item with supersedes and optional edited intent) and POST /v1/commands/hold (placing/lifting fleet, project, item, or away holds); (3) typed client decoders/methods for flight.v1, resubmit, and hold in ui/src/lib/gateway.ts; and (4) flight timeline display + Resubmit control in WorkUnitDrawer.svelte plus headless Chromium fixture coverage.",
+    "rationale": "Delivering flight.v1 reconstruction and resubmit/hold commands in ~150-line, offline-verifiable slices completes the core read/act loop for inspecting run timelines and acting on blocked or held work (P2: 'A fleet ops UI that works (queued, in flight, spend, what needs a decision)') before Loamis adoption. Every item is scoped to gateway/server.ts, scripts/test_gateway_read.sh, ui/, or scripts/test_ui_fixtures.sh (never touching Lean core, lakefile.lean, .land/areas.json, or files held by active waves), and items sharing gateway/server.ts + scripts/test_gateway_read.sh are serialized via explicit deps.",
+    "priorities": "P0: (1) i14-gateway-flight-view (GET /v1/views/flight.v1 + test_gateway_read.sh); (2) i14-gateway-resubmit-hold-commands (POST /v1/commands/resubmit and POST /v1/commands/hold + test_gateway_read.sh, serialized after flight view); (3) i14-ui-gateway-client-flight-actions (typed FlightViewData decoder, flight(), resubmitItem(), setHold() in ui/src/lib/gateway.ts). P1: (4) i14-ui-work-unit-flight-resubmit (render flight.v1 timeline and Resubmit control in WorkUnitDrawer.svelte); (5) i14-ui-flight-fixture-coverage (add flight.v1 + work-unit-drawer headless Chromium fixture checks in ui/scripts/fixture-shots.mjs and scripts/test_ui_fixtures.sh).",
+    "risks": "Worker sandboxes are offline and cannot connect to Postgres directly; gateway routes are verified offline via mock psql in scripts/test_gateway_read.sh and UI changes are verified offline via headless Chromium in scripts/test_ui_fixtures.sh. Concurrent edits to gateway/server.ts and scripts/test_gateway_read.sh are prevented by explicit deps serialization."
+  },
+  "items": [
+    {
+      "slug": "i14-gateway-flight-view",
+      "title": "Shared UI (I-14): add GET /v1/views/flight.v1 (chronological run timeline from items, queue, holds, outcomes, and lineage) to gateway/server.ts and test_gateway_read.sh",
+      "files": [
+        "gateway/server.ts",
+        "scripts/test_gateway_read.sh"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i14-gateway-resubmit-hold-commands",
+      "title": "Shared UI (I-14): add POST /v1/commands/resubmit and POST /v1/commands/hold to gateway/server.ts with fail-closed preconditions and test_gateway_read.sh coverage",
+      "files": [
+        "gateway/server.ts",
+        "scripts/test_gateway_read.sh"
+      ],
+      "deps": [
+        "i14-gateway-flight-view"
+      ],
+      "priority": 0
+    },
+    {
+      "slug": "i14-ui-gateway-client-flight-actions",
+      "title": "Shared UI (I-14): add typed flight.v1 decoder and flight/resubmitItem/setHold methods to ui/src/lib/gateway.ts",
+      "files": [
+        "ui/src/lib/gateway.ts"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i14-ui-work-unit-flight-resubmit",
+      "title": "Shared UI (I-14): render flight.v1 run timeline and Resubmit control in ui/src/lib/WorkUnitDrawer.svelte",
+      "files": [
+        "ui/src/lib/WorkUnitDrawer.svelte"
+      ],
+      "deps": [
+        "i14-gateway-flight-view",
+        "i14-gateway-resubmit-hold-commands",
+        "i14-ui-gateway-client-flight-actions"
+      ],
+      "priority": 1
+    },
+    {
+      "slug": "i14-ui-flight-fixture-coverage",
+      "title": "Shared UI (I-14): add flight.v1 and work-unit-drawer headless Chromium fixture coverage in ui/scripts/fixture-shots.mjs and scripts/test_ui_fixtures.sh",
+      "files": [
+        "ui/scripts/fixture-shots.mjs",
+        "scripts/test_ui_fixtures.sh"
+      ],
+      "deps": [
+        "i14-ui-work-unit-flight-resubmit"
+      ],
+      "priority": 1
+    }
+  ]
+}
