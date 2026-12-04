@@ -9,7 +9,7 @@ import Lung.SinkOtlp
 A BOUNDARY over `LungSpec.TelemetryShip`:
 * Reads `<spool_dir>/<run>.jsonl` files without locking or blocking the agent (`wholeLines` reads only `\n`-complete lines).
 * Keeps an atomic cursor per spool file in `<spool_dir>/.ship/<run>.cursor` (`Cursor.encode` / `Cursor.decode`, written via `.tmp` + `rename`).
-* Batches events (`batch_rows`), inserts them idempotently through the sink port (`Lung.SinkClickHouse.Handle`), retries with `LungSpec.Agent.retryDelay` (`500 ms .. 10 s`, `Retry-After` up to `120 s`), never loses an event on transient failure (cursor unmoved), and emits a counted `loss` event (`TelemetryEvent.Kind.loss`) for any corrupt line or permanently rejected batch.
+* Batches events (`batch_rows`), inserts them idempotently through the sink port (`Lung.SinkClickHouse.Handle`), preserves the cursor on transient failure so the next `poll_ms` pass retries (never loses an event), and emits a counted `loss` event (`TelemetryEvent.Kind.loss`) on the first permanent rejection (`400`/`422`) or corrupt line.
 * Off (`telemetry` or `telemetry.sink` absent/`false` in the profile) exits 0 immediately without opening or creating anything.
 * Decides nothing (`deciding = 0` under G2): every branch, parser and constructor lives in `LungSpec.TelemetryShip`. -/
 namespace Lung.TelemetryShip
@@ -47,9 +47,7 @@ def drainFile (snk : Lung.SinkClickHouse.Handle) (spoolDir tenant inst image com
     (writeCursor spoolDir run)
     nowMs
     (postToSinks snk otlp?)
-    (fun w => IO.sleep w.toUInt32)
     snk.cfg.batchRows
-    snk.cfg.maxAttempts
     tenant inst image commit run
 
 /-- One pass across every `<run>.jsonl` in `ready.spoolDir` using an open `snk` and optional OTLP sink. -/

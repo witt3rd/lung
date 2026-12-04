@@ -7,9 +7,9 @@
 #   3. Batching, `JSONEachRow`, `insert_deduplication_token`, torn trailing line, and replay idempotence:
 #      - complete lines ship in `batch_rows` slices, incomplete trailing fragment waits;
 #      - deleting the cursor and re-running sends the exact same `insert_deduplication_token` so the server deduplicates and holds each `(run, seq)` once, recoverable in `seq` order.
-#   4. Transient 503 vs permanent 400:
-#      - HTTP 503 retries with `Agent.retryDelay` backoff and, when still 503, exits 3 with cursor unmoved; next pass delivers all;
-#      - HTTP 400 retries `max_attempts` times with backoff, then advances cursor and flushes ONE counted `loss` event (`sink:rejected`).
+#   4. Transient 503 vs permanent 400/422:
+#      - HTTP 503 exits 3 with cursor unmoved; next `poll_ms` pass delivers all;
+#      - HTTP 400/422 counts as loss on the first answer: advances cursor and flushes ONE counted `loss` event (`sink:rejected`).
 export LC_ALL=C
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -96,7 +96,6 @@ cat > "$T/prof.json" <<EOF
       "password_env": "LUNG_SINK_PW",
       "timeout_ms": 5000,
       "batch_rows": 2,
-      "max_attempts": 2,
       "poll_ms": 500
     }
   }
@@ -130,16 +129,16 @@ rm -f "$T/spool/.ship/r2.cursor"
 LUNG_SINK_PW="$SECRET" "$BIN" ship "$T/prof.json" --once >"$T/out" 2>"$T/err"
 [ "$(rows)" = "$before_rep" ] && nosecret && ran_case || fail "replaying r2 duplicated rows ($before_rep -> $(rows))"
 
-# 4. Transient 503 x 2 -> exit 3, cursor at 0; next run -> exit 0, delivered
-printf '503\n503\n' > "$T/state/script.txt"
+# 4. Transient 503 -> exit 3, cursor at 0; next run -> exit 0, delivered
+printf '503\n' > "$T/state/script.txt"
 printf '%s\n' '{"version":1,"tenant":"org1","run":"r3","item":"r3","instance":"h1-worker-1","image":"i","commit":"c","seq":1,"at":3000,"kind":"enqueued"}' > "$T/spool/r3.jsonl"
 rc=0; LUNG_SINK_PW="$SECRET" "$BIN" ship "$T/prof.json" --once >"$T/out" 2>"$T/err" || rc=$?
 [ "$rc" = 3 ] && grep -q '^0 0 ' "$T/spool/.ship/r3.cursor" && ran_case || fail "transient 503 did not exit 3 keeping cursor 0 (rc=$rc)"
 LUNG_SINK_PW="$SECRET" "$BIN" ship "$T/prof.json" --once >"$T/out" 2>"$T/err"
 [ "$(jq -r 'select(.run=="r3") | .seq' "$T/state/rows.jsonl")" = "1" ] && ran_case || fail "r3 not delivered after 503 cleared"
 
-# 5. Permanent 400 x 2 -> retried, cursor advances, ONE counted `loss(2, sink:rejected)` delivered
-printf '400\n400\n200\n' > "$T/state/script.txt"
+# 5. Permanent 400 -> counted on first answer, cursor advances, ONE counted `loss(2, sink:rejected)` delivered
+printf '400\n200\n' > "$T/state/script.txt"
 printf '%s\n%s\n' \
   '{"version":1,"tenant":"org1","run":"r4","item":"r4","instance":"h1-worker-1","image":"i","commit":"c","seq":1,"at":4000,"kind":"enqueued"}' \
   '{"version":1,"tenant":"org1","run":"r4","item":"r4","instance":"h1-worker-1","image":"i","commit":"c","seq":2,"at":4100,"kind":"leaseBeat"}' > "$T/spool/r4.jsonl"

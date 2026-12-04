@@ -11,12 +11,12 @@ import LungSpec.WorkSteps
 /-! # LungSpec.TelemetryShip: the telemetry sink's profile, batch deduplication, per-file spool cursor, retry backoff and counted-loss shipping (decision 0070 V1, V2, V8, amendment B; 0054 principle 4)
 
 The pure specification of the telemetry sink port's HTTP adapter and the spool shipper (`lung-telemetry ship`), naming no vendor, machine or address in the specification:
-* **Profile (`SinkCfg.ofProfile`)**: reads `telemetry.sink` from the host profile (`endpoint`, `database`, `user`, `password_env`, `timeout_ms`, `batch_rows`, `max_attempts`, `poll_ms`). Absent or `false` is OFF (`ok none`): no default address, database, user, batch size, attempt ceiling, poll interval or deadline of ours. `password_env` is an environment-variable NAME (`isEnvVarName`: upper-case ASCII letters, digits, underscores, starting with a letter), never a credential value; `credOf` reads the variable from the environment and never places a secret value in any refusal (`credOf_no_secret`). Every numeric bound names its harm (`docs/limits.md`): `timeout_ms` prevents a hung connection holding the shipper, `batch_rows` bounds part/memory size per HTTP request, `max_attempts` bounds retries per tick against a dead server, `poll_ms` spaces shipper ticks.
+* **Profile (`SinkCfg.ofProfile`)**: reads `telemetry.sink` from the host profile (`endpoint`, `database`, `user`, `password_env`, `timeout_ms`, `batch_rows`, `poll_ms`). Absent or `false` is OFF (`ok none`): no default address, database, user, batch size, poll interval or deadline of ours. `password_env` is an environment-variable NAME (`isEnvVarName`: upper-case ASCII letters, digits, underscores, starting with a letter), never a credential value; `credOf` reads the variable from the environment and never places a secret value in any refusal (`credOf_no_secret`). Every numeric bound names its harm (`docs/limits.md`): `timeout_ms` prevents a hung connection holding the shipper, `batch_rows` bounds part/memory size per HTTP request, `poll_ms` spaces shipper ticks.
 * **Insert deduplication token (`dedupeToken`, `batchToken`)**: derived deterministically from `(run, loSeq, hiSeq)` (`batchToken_congr`: replaying the same batch yields the exact same token, so a retried or replayed HTTP insert is idempotent).
 * **Spool reader (`wholeLines`, `decodeSlice`)**: reads only `\n`-terminated lines (`wholeLines`), leaving any torn trailing fragment of a concurrent append for the next pass (never blocking the agent and never dropping a line mid-write). Each line in the slice `[offset, offset + batchRows)` is decoded by `TelemetryEvent.decode`: undecodable lines are counted (`bad`), never silently dropped (`decodeSlice_conserves`: `good.length + bad = slice.length`).
 * **Per-file cursor & retry/loss state machine (`Cursor`, `ErrKind`, `settleBatch`, `settleLoss`, `pendingLossEvent`)**:
-  - Transient errors (`ErrKind.transient`: network/transport, timeout, `429`, `5xx`, classified via `WireError.classify` with the exponential backoff `Agent.retryDelay` / `Agent.jexp`, `500 ms .. 10 s` and `Retry-After` up to `120 s`) and `auth` errors (`401`/`403`) NEVER advance the cursor and NEVER drop an event (`settleBatch_transient_keeps`, `settleBatch_auth_keeps`): the next pass retries the exact same slice with the same `(run, seq range)` token (at-least-once).
-  - Permanent server rejection of the payload (`ErrKind.rejected`: HTTP `400`/`422` after all `max_attempts` retries) cannot be delivered as data: `settleBatch` advances past the poison slice and adds `good.length + bad` to `Cursor.lost` (`settleBatch_rejected_counts`), and `pendingLossEvent` builds ONE counted `TelemetryEvent.Kind.loss` event (`lossKind = "sink:rejected"` or `"spool:corrupt"`) at a dedicated monotone sequence number `Cursor.lossSeq` so every dropped event is counted (`settleBatch_conserves`).
+  - Transient errors (`ErrKind.transient`: network/transport, timeout, `429`, `5xx`, classified via `WireError.classify`) and `auth` errors (`401`/`403`) NEVER advance the cursor and NEVER drop an event (`settleBatch_transient_keeps`, `settleBatch_auth_keeps`): the next `poll_ms` pass retries the exact same slice with the same `(run, seq range)` token (at-least-once).
+  - Permanent server rejection of the payload (`ErrKind.rejected`: HTTP `400`/`422` on the first answer) cannot be delivered as data: `settleBatch` advances past the poison slice and adds `good.length + bad` to `Cursor.lost` (`settleBatch_rejected_counts`), and `pendingLossEvent` builds ONE counted `TelemetryEvent.Kind.loss` event (`lossKind = "sink:rejected"` or `"spool:corrupt"`) at a dedicated monotone sequence number `Cursor.lossSeq` so every dropped event is counted (`settleBatch_conserves`).
 
 incubating: none (specific to lung's telemetry). -/
 namespace LungSpec.TelemetryShip
@@ -50,7 +50,6 @@ structure SinkCfg where
   passwordEnv : String
   timeoutMs : Nat
   batchRows : Nat
-  maxAttempts : Nat
   pollMs : Nat
   deriving DecidableEq, BEq, Repr
 
@@ -101,9 +100,8 @@ def SinkCfg.ofProfile (prof : Json) : Except Refusal (Option SinkCfg) :=
         let timeoutMs ← reqPosNat snk "telemetry.sink.timeout_ms" "timeout_ms"
         if timeoutMs > maxTimeoutMs then throw (.badValue "telemetry.sink.timeout_ms")
         let batchRows ← reqPosNat snk "telemetry.sink.batch_rows" "batch_rows"
-        let maxAttempts ← reqPosNat snk "telemetry.sink.max_attempts" "max_attempts"
         let pollMs ← reqPosNat snk "telemetry.sink.poll_ms" "poll_ms"
-        pure (some { endpoint, database, user, passwordEnv, timeoutMs, batchRows, maxAttempts, pollMs })
+        pure (some { endpoint, database, user, passwordEnv, timeoutMs, batchRows, pollMs })
     | _ => .error (.badValue "telemetry")
 
 theorem ofProfile_absent : SinkCfg.ofProfile (Json.mkObj []) = .ok none := rfl
@@ -121,13 +119,12 @@ def sampleProf : Json :=
       ("password_env", Json.str "TEL_SINK_PASSWORD"),
       ("timeout_ms", Json.num 10000),
       ("batch_rows", Json.num 500),
-      ("max_attempts", Json.num 3),
       ("poll_ms", Json.num 1000)
     ])
   ])]
 
-#guard (SinkCfg.ofProfile sampleProf).toOption == some (some ⟨"http://127.0.0.1:8123", "tel_db", "tel_inserter", "TEL_SINK_PASSWORD", 10000, 500, 3, 1000⟩)
-#guard (match SinkCfg.ofProfile (Json.mkObj [("telemetry", Json.mkObj [("sink", Json.mkObj [("endpoint", Json.str "http://x"), ("database", Json.str "d"), ("user", Json.str "u"), ("password_env", Json.str "s3cr3t-value!"), ("timeout_ms", Json.num 1000), ("batch_rows", Json.num 10), ("max_attempts", Json.num 2), ("poll_ms", Json.num 100)])])]) with | .error r => some r | .ok _ => none) == some (.badValue "telemetry.sink.password_env")
+#guard (SinkCfg.ofProfile sampleProf).toOption == some (some ⟨"http://127.0.0.1:8123", "tel_db", "tel_inserter", "TEL_SINK_PASSWORD", 10000, 500, 1000⟩)
+#guard (match SinkCfg.ofProfile (Json.mkObj [("telemetry", Json.mkObj [("sink", Json.mkObj [("endpoint", Json.str "http://x"), ("database", Json.str "d"), ("user", Json.str "u"), ("password_env", Json.str "s3cr3t-value!"), ("timeout_ms", Json.num 1000), ("batch_rows", Json.num 10), ("poll_ms", Json.num 100)])])]) with | .error r => some r | .ok _ => none) == some (.badValue "telemetry.sink.password_env")
 
 /-- Read the credential from the environment variable named by `passwordEnv`: never embeds the secret value in a refusal. -/
 def credOf (varName : String) (val : Option String) : Except Refusal String :=
@@ -230,7 +227,7 @@ theorem insertUrl_eq (cfg : SinkCfg) (tok : String) :
         "&deduplicate_blocks_in_dependent_materialized_views=1&query=" ++
         pctEncode (insertQuery cfg.database) := rfl
 
-#guard insertUrl ⟨"http://127.0.0.1:8123/", "tel_db", "u", "PW", 1000, 10, 2, 100⟩ "lung:r0:1:2" ==
+#guard insertUrl ⟨"http://127.0.0.1:8123/", "tel_db", "u", "PW", 1000, 10, 100⟩ "lung:r0:1:2" ==
   "http://127.0.0.1:8123/?database=tel_db&insert_deduplication_token=lung:r0:1:2&deduplicate_blocks_in_dependent_materialized_views=1&query=INSERT%20INTO%20tel_db.telemetry_events%20FORMAT%20JSONEachRow" 
 
 /-! ## Retry classification and backoff (`WireError.classify` + `Agent.retryDelay`) -/
@@ -334,7 +331,7 @@ def Cursor.decode (s : String) : Cursor :=
 example : Cursor.decode (Cursor.encode ⟨12, 3, 1000000001, "sink:rejected"⟩) = ⟨12, 3, 1000000001, "sink:rejected"⟩ := by decide +kernel
 example : Cursor.decode "" = {} := by decide +kernel
 
-/-- Outcome of trying to ship one batch (up to `maxAttempts` attempts). -/
+/-- Outcome of trying to ship one batch. -/
 inductive ShipResult where
   | delivered
   | transientFail
@@ -424,46 +421,36 @@ def spoolPath (spoolDir name : String) : String := s!"{spoolDir}/{name}"
 
 theorem cursorDir_eq (d : String) : cursorDir d = d ++ "/.ship" := rfl
 
-/-- The retry machine for a single batch: calls `post` up to `maxAttempts` times, sleeping `sleep w` on retryable or rejected errors before the final attempt, and returns `ShipResult`. -/
-def retryPost {m : Type → Type} [Monad m]
-    (post : m (Except String Unit)) (sleep : Nat → m Unit) (maxAttempts : Nat) : m ShipResult :=
-  let rec go : Nat → Nat → m ShipResult
-    | 0, _ => pure .transientFail
-    | fuel + 1, idx => do
-      match ← post with
-      | .ok () => pure .delivered
-      | .error raw =>
-        match classifySinkError idx raw with
-        | .auth => pure .authFail
-        | .transient w =>
-          match fuel with
-          | 0 => pure .transientFail
-          | _ => do sleep w; go fuel (idx + 1)
-        | .rejected w =>
-          match fuel with
-          | 0 => pure .permanentReject
-          | _ => do sleep w; go fuel (idx + 1)
-  go maxAttempts 0
+/-- Ship one batch in a single pass (no intra-pass retry count): `400`/`422` (`rejected`) counts as `permanentReject` on the first answer; `auth` fails as `authFail`; transient errors return `transientFail` so the cursor stays unmoved for the next `poll_ms` pass. -/
+def shipPost {m : Type → Type} [Monad m]
+    (post : m (Except String Unit)) : m ShipResult := do
+  match ← post with
+  | .ok () => pure .delivered
+  | .error raw =>
+    match classifySinkError 0 raw with
+    | .auth => pure .authFail
+    | .transient _ => pure .transientFail
+    | .rejected _ => pure .permanentReject
 
-theorem retryPost_zero {m : Type → Type} [Monad m] (post : m (Except String Unit)) (sleep : Nat → m Unit) :
-    retryPost post sleep 0 = pure .transientFail := rfl
+theorem shipPost_ok {m : Type → Type} [Monad m] [LawfulMonad m] :
+    shipPost (m := m) (pure (.ok ())) = pure .delivered := by
+  simp [shipPost]
 
-/-- Witness: a batch refused once with HTTP 503 and accepted on the retry sleeps 500 ms (`Agent.jexp 0`) and returns `.delivered`. -/
-def traceRetry (replies : List (Except String Unit)) : ShipResult × List Nat :=
-  let step : StateM (List (Except String Unit) × List Nat) (Except String Unit) := do
-    let (rs, sleeps) ← get
-    match rs with
-    | [] => pure (.error "lung:transport:-1:eof")
-    | r :: rest => do set (rest, sleeps); pure r
-  let sl (w : Nat) : StateM (List (Except String Unit) × List Nat) Unit :=
-    modify fun (rs, sleeps) => (rs, sleeps ++ [w])
-  let (res, (_, sleeps)) := (retryPost step sl 3).run (replies, [])
-  (res, sleeps)
+theorem shipPost_rejected_first_answer {m : Type → Type} [Monad m] [LawfulMonad m] (raw : String) (w : Nat)
+    (h : classifySinkError 0 raw = .rejected w) :
+    shipPost (m := m) (pure (.error raw)) = pure .permanentReject := by
+  simp [shipPost, h]
 
-#guard traceRetry [.error "lung:http503:-1:busy", .ok ()] == (.delivered, [500])
-#guard traceRetry [.error "lung:http400:-1:bad", .error "lung:http400:-1:bad", .error "lung:http400:-1:bad"] == (.permanentReject, [500, 1000])
-#guard traceRetry [.error "lung:http503:-1:busy", .error "lung:http503:-1:busy", .error "lung:http503:-1:busy"] == (.transientFail, [500, 1000])
-#guard traceRetry [.error "lung:http401:-1:no"] == (.authFail, [])
+theorem shipPost_transient_first_answer {m : Type → Type} [Monad m] [LawfulMonad m] (raw : String) (w : Nat)
+    (h : classifySinkError 0 raw = .transient w) :
+    shipPost (m := m) (pure (.error raw)) = pure .transientFail := by
+  simp [shipPost, h]
+
+#guard Id.run (shipPost (pure (.ok ()))) == .delivered
+#guard Id.run (shipPost (pure (.error "lung:http400:-1:bad"))) == .permanentReject
+#guard Id.run (shipPost (pure (.error "lung:http422:-1:unprocessable"))) == .permanentReject
+#guard Id.run (shipPost (pure (.error "lung:http503:-1:busy"))) == .transientFail
+#guard Id.run (shipPost (pure (.error "lung:http401:-1:no"))) == .authFail
 
 /-- One step of shipping a spool file's complete lines from `cur`: returns `none` when caught up and no pending loss; otherwise `some (batchToPost, isLossFlush, settleFn)`. -/
 inductive FilePlan where
@@ -532,8 +519,8 @@ theorem spoolFilesOf_nil : spoolFilesOf [] = [] := by simp [spoolFilesOf]
 /-- Drain loop for one `<run>.jsonl` file over an abstract monad `m`, bounded by `fuel` slices (each non-idle step strictly advances `offset` or clears `lost`, so `lines.length + 2` steps always suffice). -/
 def drainFileM {m : Type → Type} [Monad m]
     (readRaw : m String) (readCur : m Cursor) (writeCur : Cursor → m Unit)
-    (nowMs : m Nat) (post : List TelEvent → m (Except String Unit)) (sleep : Nat → m Unit)
-    (batchRows maxAttempts : Nat) (tenant inst image commit run : String) : m ShipResult := do
+    (nowMs : m Nat) (post : List TelEvent → m (Except String Unit))
+    (batchRows : Nat) (tenant inst image commit run : String) : m ShipResult := do
   let raw ← readRaw
   let lines := wholeLines raw
   let rec loop : Nat → m ShipResult
@@ -546,14 +533,14 @@ def drainFileM {m : Type → Type} [Monad m]
         writeCur next
         loop fuel
       | .sendData batch sliceLen goodCount bad =>
-        let res ← retryPost (post batch) sleep maxAttempts
+        let res ← shipPost (post batch)
         let next := settleBatch cur sliceLen goodCount bad res
         writeCur next
         match res with
         | .delivered | .permanentReject => loop fuel
         | .transientFail | .authFail => pure res
       | .sendLoss ev =>
-        let res ← retryPost (post [ev]) sleep maxAttempts
+        let res ← shipPost (post [ev])
         writeCur (settleLoss cur res)
         pure res
   loop (lines.length + 2)
@@ -1030,7 +1017,7 @@ theorem insertBatchM_post_ok {m : Type → Type} [Monad m]
 
 -- Non-vacuity witnesses for `prepareBatch` and `insertBatchM`
 private def sampleSinkCfg : SinkCfg :=
-  ⟨"http://127.0.0.1:8123", "tel_db", "tel_inserter", "TEL_SINK_PASSWORD", 10000, 500, 3, 1000⟩
+  ⟨"http://127.0.0.1:8123", "tel_db", "tel_inserter", "TEL_SINK_PASSWORD", 10000, 500, 1000⟩
 
 example : insertBatchM (m := Id) (fun _ => .error "down") sampleSinkCfg "pw" [] = .ok () := rfl
 example : insertBatchM (m := Id) (fun _ => .error "down") sampleSinkCfg "pw" [⟨TelemetryEvent.env0, .enqueued⟩] = .error "down" := rfl

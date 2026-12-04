@@ -9,8 +9,8 @@
 #      - preserves `timeUnixNano` / `observedTimeUnixNano` (`at * 1_000_000`), `severityNumber`/`severityText`, `body`, 9 envelope attributes, and kind attributes;
 #      - unpriced `modelCall` omits `lung.cost_pico` (never `"0"`); priced `modelCall` preserves exact `lung.cost_pico`.
 #   4. Failure modes:
-#      - OTLP HTTP 503 retries and, when still 503, exits 3 with cursor unmoved; next pass delivers;
-#      - OTLP HTTP 400 retries `max_attempts` times, then advances cursor and delivers ONE counted `loss` event (`sink:rejected`).
+#      - OTLP HTTP 503 exits 3 with cursor unmoved; next `poll_ms` pass delivers;
+#      - OTLP HTTP 400/422 counts as loss on the first answer: advances cursor and delivers ONE counted `loss` event (`sink:rejected`).
 export LC_ALL=C
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -133,7 +133,6 @@ cat > "$T/off_otlp.json" <<EOF
       "password_env": "LUNG_SINK_PW",
       "timeout_ms": 5000,
       "batch_rows": 2,
-      "max_attempts": 2,
       "poll_ms": 500
     },
     "otlp": false
@@ -158,7 +157,6 @@ cat > "$T/bad_bearer_name.json" <<EOF
       "password_env": "LUNG_SINK_PW",
       "timeout_ms": 5000,
       "batch_rows": 2,
-      "max_attempts": 2,
       "poll_ms": 500
     },
     "otlp": {
@@ -187,7 +185,6 @@ cat > "$T/prof.json" <<EOF
       "password_env": "LUNG_SINK_PW",
       "timeout_ms": 5000,
       "batch_rows": 3,
-      "max_attempts": 2,
       "poll_ms": 500
     },
     "otlp": {
@@ -244,8 +241,8 @@ tail -n 1 "$T/state/otlp_reqs.jsonl" | jq -e '
   )
 ' >/dev/null && ran_case || fail "OTLP ExportLogsServiceRequest payload mismatch"
 
-# 4. Transient OTLP 503 x 2 -> exit 3, cursor at 0; next run -> exit 0, delivered
-printf '503\n503\n' > "$T/state/otlp_script.txt"
+# 4. Transient OTLP 503 -> exit 3, cursor at 0; next run -> exit 0, delivered
+printf '503\n' > "$T/state/otlp_script.txt"
 printf '%s\n' '{"version":1,"tenant":"org1","run":"r2","item":"i2","instance":"h1-worker-1","image":"img1","commit":"c1","seq":1,"at":2000,"kind":"enqueued"}' > "$T/spool/r2.jsonl"
 rc=0; LUNG_SINK_PW="$CH_SECRET" LUNG_OTLP_BEARER="$OTLP_SECRET" "$BIN" ship "$T/prof.json" --once >"$T/out" 2>"$T/err" || rc=$?
 [ "$rc" = 3 ] && grep -q '^0 0 ' "$T/spool/.ship/r2.cursor" && ran_case || fail "OTLP 503 did not exit 3 keeping cursor 0 (rc=$rc)"
@@ -257,8 +254,8 @@ tail -n 1 "$T/state/otlp_ok.jsonl" | jq -e '
   (.resourceLogs[0].scopeLogs[0].logRecords[0].attributes | any(.key == "lung.run" and .value.stringValue == "r2"))
 ' >/dev/null && nosecret && ran_case || fail "r2 not delivered to OTLP after 503 cleared"
 
-# 5. Permanent OTLP 400 x 2 -> retried, cursor advances, ONE counted `loss` (`sink:rejected`) delivered to OTLP
-printf '400\n400\n200\n' > "$T/state/otlp_script.txt"
+# 5. Permanent OTLP 400 -> counted on first answer, cursor advances, ONE counted `loss` (`sink:rejected`) delivered to OTLP
+printf '400\n200\n' > "$T/state/otlp_script.txt"
 printf '%s\n%s\n' \
   '{"version":1,"tenant":"org1","run":"r3","item":"i3","instance":"h1-worker-1","image":"img1","commit":"c1","seq":1,"at":3000,"kind":"enqueued"}' \
   '{"version":1,"tenant":"org1","run":"r3","item":"i3","instance":"h1-worker-1","image":"img1","commit":"c1","seq":2,"at":3100,"kind":"leaseBeat"}' > "$T/spool/r3.jsonl"

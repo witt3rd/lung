@@ -8,8 +8,8 @@ Exercises the HTTP sink adapter and the spool shipper over a stateful mock `Tran
 2. **Profile & secret discipline**: missing keys, non-positive numbers, malformed database identifiers, invalid `password_env` names and unset credentials refuse (exit 2); the secret value never enters `Refusal.message` or cursor files, and arrives ONLY in `X-ClickHouse-Key`.
 3. **Deduplication & replay (`SinkLaws` `idempotent`, `sorted`)**: batches are posted as `JSONEachRow` with `insert_deduplication_token` derived from `(run, seq range)` and `deduplicate_blocks_in_dependent_materialized_views=1`; replaying from a reset cursor sends the exact same token so an idempotent server drops exact-range retries at ingest and `ReplacingMergeTree` deduplicates overlapping partial-batch replays by `(run, seq)` while `SinkLaws.runEvents` recovers per-run order.
 4. **Torn trailing line**: an incomplete trailing line (no `\n`) is left untouched until completed on a later pass (never blocking a concurrent writer, never lost).
-5. **Transient server failure (HTTP 503)**: retried with `Agent.retryDelay` backoff; when all attempts fail, exit 3 and cursor unmoved (at-least-once: next pass delivers everything).
-6. **Permanent batch rejection (HTTP 400)**: retried up to `max_attempts`, then cursor advances and ONE counted `loss` event (`sink:rejected`, `count = goodCount`) is flushed to the sink (`SinkLaws.measure` conserved).
+5. **Transient server failure (HTTP 503)**: exits 3 with cursor unmoved so the next `poll_ms` pass delivers everything (at-least-once).
+6. **Permanent batch rejection (HTTP 400/422)**: counts as loss on the first answer — cursor advances and ONE counted `loss` event (`sink:rejected`, `count = goodCount`) is flushed to the sink (`SinkLaws.measure` conserved).
 7. **Mutants caught**: (a) a server/adapter without deduplication duplicates replayed events; (b) a cursor update that moves on transient failure violates conservation. -/
 namespace Lung.TelemetryShipCheck
 open LeanJson.Compat LungSpec LungSpec.TelemetryShip LungSpec.SinkLaws
@@ -19,7 +19,7 @@ private def has (s sub : String) : Bool := (s.splitOn sub).length > 1
 private def mkEv (run : String) (seq atMs : Nat) (k : TelemetryEvent.Kind) : TelEvent :=
   { env := { version := TelemetryEvent.currentVersion, tenant := "org1", run, item := run, «instance» := "h1-worker-9", image := "img1", commit := "c1", seq, «at» := atMs }, kind := k }
 
-private def profJson (spoolDir : String) (batchRows : Nat := 2) (maxAtt : Nat := 3) : Json :=
+private def profJson (spoolDir : String) (batchRows : Nat := 2) : Json :=
   Json.mkObj [
     ("id", .str "h1"),
     ("telemetry", Json.mkObj [
@@ -32,7 +32,6 @@ private def profJson (spoolDir : String) (batchRows : Nat := 2) (maxAtt : Nat :=
         ("password_env", .str "LUNG_TEST_SINK_KEY"),
         ("timeout_ms", .num 5000),
         ("batch_rows", .num batchRows),
-        ("max_attempts", .num maxAtt),
         ("poll_ms", .num 1000)
       ])
     ])
@@ -103,7 +102,7 @@ private def runChecks (honestDedupe : Bool) : IO (List String) := do
     let e4 := mkEv "item-1" 4 1500 (.landed "deadbeef")
     let torn := String.ofList ((e4.line.toList).take 15)
     IO.FS.writeFile s!"{d1}/item-1.jsonl" (e1.line ++ "\n" ++ e2.line ++ "\n" ++ e3.line ++ "\n" ++ torn)
-    let p1 := profJson d1 2 3
+    let p1 := profJson d1 2
     IO.FS.writeFile s!"{base}/p1.json" p1.compress
     let rcNoEnv ← bootM ["ship", s!"{base}/p1.json", "--once"]
       (fun _ => pure none) (fun p => (some <$> IO.FS.readFile p) <|> pure none)
@@ -115,7 +114,7 @@ private def runChecks (honestDedupe : Bool) : IO (List String) := do
     let ready1 : ShipReady := {
       spoolDir := d1, tenant := "org1",
       cfg := { endpoint := "http://127.0.0.1:8123", database := "lung_tel", user := "lung_inserter",
-               passwordEnv := "LUNG_TEST_SINK_KEY", timeoutMs := 5000, batchRows := 2, maxAttempts := 3, pollMs := 1000 },
+               passwordEnv := "LUNG_TEST_SINK_KEY", timeoutMs := 5000, batchRows := 2, pollMs := 1000 },
       password := secret, once := true
     }
     let snk1 := Lung.SinkClickHouse.mkHandle tr ready1.cfg ready1.password
@@ -152,31 +151,31 @@ private def runChecks (honestDedupe : Bool) : IO (List String) := do
     let ordered := runEvents finalEvs "item-1"
     if ordered.map (·.env.seq) != [1, 2, 3, 4] then note s!"per-run order not recovered: {ordered.map (·.env.seq)}"
 
-    -- 3. Transient failure (503 x 2) preserves cursor; subsequent recovery delivers all
+    -- 3. Transient failure (503) preserves cursor for next poll_ms pass; subsequent recovery delivers all
     let d2 := s!"{base}/s2"
     IO.FS.createDirAll d2
     IO.FS.writeFile s!"{d2}/item-2.jsonl" ((mkEv "item-2" 1 2000 (.claimed 30)).line ++ "\n")
-    let ready2 := { ready1 with spoolDir := d2, cfg := { ready1.cfg with maxAttempts := 2 } }
+    let ready2 := { ready1 with spoolDir := d2 }
     let snk2 := Lung.SinkClickHouse.mkHandle tr ready2.cfg ready2.password
-    srvR.modify fun s => { s with script := [.error "lung:http503:-1:unavailable", .error "lung:http503:-1:unavailable"] }
+    srvR.modify fun s => { s with script := [.error "lung:http503:-1:unavailable"] }
     let rc503 ← Lung.TelemetryShip.shipReady snk2 p1 ready2
-    if rc503 != 3 then note s!"transient 503 exhaustion exited {rc503}, want 3"
+    if rc503 != 3 then note s!"transient 503 exited {rc503}, want 3"
     let cur503 := Cursor.decode (← IO.FS.readFile (cursorPath d2 "item-2"))
     if cur503.offset != 0 || cur503.lost != 0 then note s!"transient failure moved cursor or counted loss: {repr cur503}"
-    srvR.modify fun s => { s with script := [.error "lung:http503:-1:unavailable", .ok ""] }
+    srvR.modify fun s => { s with script := [.ok ""] }
     let rcRec ← Lung.TelemetryShip.shipReady snk2 p1 ready2
     if rcRec != 0 then note s!"recovery after 503 exited {rcRec}, want 0"
     if (runEvents (queryFinal honestDedupe (← srvR.get)) "item-2").length != 1 then note "item-2 was not delivered once after transient 503 recovery"
 
-    -- 4. Permanent batch rejection (400 x maxAttempts) advances cursor and emits counted loss event
+    -- 4. Permanent batch rejection (400/422) advances cursor on first answer and emits counted loss event
     let d3 := s!"{base}/s3"
     IO.FS.createDirAll d3
     let r1 := mkEv "item-3" 1 3000 (.claimed 30)
     let r2 := mkEv "item-3" 2 3100 (.prepared 40)
     IO.FS.writeFile s!"{d3}/item-3.jsonl" (r1.line ++ "\n" ++ r2.line ++ "\n")
-    let ready3 := { ready1 with spoolDir := d3, cfg := { ready1.cfg with maxAttempts := 2 } }
+    let ready3 := { ready1 with spoolDir := d3 }
     let snk3 := Lung.SinkClickHouse.mkHandle tr ready3.cfg ready3.password
-    srvR.modify fun s => { s with script := [.error "lung:http400:-1:bad row", .error "lung:http400:-1:bad row", .ok ""] }
+    srvR.modify fun s => { s with script := [.error "lung:http400:-1:bad row", .ok ""] }
     let rc400 ← Lung.TelemetryShip.shipReady snk3 p1 ready3
     if rc400 != 0 then note s!"permanent reject + loss flush exited {rc400}, want 0"
     let item3Evs := runEvents (queryFinal honestDedupe (← srvR.get)) "item-3"
