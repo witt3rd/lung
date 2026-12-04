@@ -23,6 +23,7 @@ export type ViewName =
   | "oversight.v1"
   | "worker-tail.v1"
   | "kpi-detail.v1"
+  | "costs.v1"
   | "users.v1";
 
 export interface ViewEnvelope<V extends ViewName, D> {
@@ -300,6 +301,51 @@ export interface CancelResult {
   ok: boolean;
   id: string;
   queue: string;
+}
+
+export interface RetryResult {
+  ok: boolean;
+  id: string;
+  retry_id: string;
+  queue: string;
+}
+
+export interface SteerResult {
+  ok: boolean;
+  id: string;
+  steer_id: string;
+  queue: string;
+}
+
+export interface CostsQueryParams {
+  tenant?: string;
+  project?: string;
+  window_start_s?: number;
+  window_len_s?: number;
+}
+
+export interface CostsProjectBucket {
+  project: string;
+  count: number;
+  spent_pico: string;
+  spent_usd: string;
+  budget_pico: string | null;
+}
+
+export interface CostsRouteClassBucket {
+  route_class: string;
+  count: number;
+  spent_pico: string;
+  spent_usd: string;
+}
+
+export interface CostsViewData {
+  window_start_s: number;
+  window_len_s: number;
+  total_spend_pico: string;
+  total_spend_usd: string;
+  by_project: CostsProjectBucket[];
+  by_route_class: CostsRouteClassBucket[];
 }
 
 export interface ProviderEntry {
@@ -1222,6 +1268,37 @@ function decodeKpiSpendBuckets(raw: unknown, label: string): KpiSpendBucket[] {
       spent_usd: asStr(entry.spent_usd, `${label}[${i}].spent_usd`),
     };
   });
+}
+
+export function decodeCostsViewData(raw: unknown): CostsViewData {
+  if (!isObj(raw)) throw new GatewayError(502, "decode_error", "costs.v1 data must be object");
+  const by_project = asArr(raw.by_project, "by_project").map((entry, i) => {
+    if (!isObj(entry)) throw new GatewayError(502, "decode_error", `by_project[${i}] invalid`);
+    return {
+      project: asStr(entry.project, `by_project[${i}].project`),
+      count: asNum(entry.count, `by_project[${i}].count`),
+      spent_pico: asPico(entry.spent_pico, `by_project[${i}].spent_pico`),
+      spent_usd: asStr(entry.spent_usd, `by_project[${i}].spent_usd`),
+      budget_pico: entry.budget_pico === undefined ? null : asOptPico(entry.budget_pico, `by_project[${i}].budget_pico`),
+    };
+  });
+  const by_route_class = asArr(raw.by_route_class, "by_route_class").map((entry, i) => {
+    if (!isObj(entry)) throw new GatewayError(502, "decode_error", `by_route_class[${i}] invalid`);
+    return {
+      route_class: asStr(entry.route_class, `by_route_class[${i}].route_class`),
+      count: asNum(entry.count, `by_route_class[${i}].count`),
+      spent_pico: asPico(entry.spent_pico, `by_route_class[${i}].spent_pico`),
+      spent_usd: asStr(entry.spent_usd, `by_route_class[${i}].spent_usd`),
+    };
+  });
+  return {
+    window_start_s: asNum(raw.window_start_s, "window_start_s"),
+    window_len_s: asNum(raw.window_len_s, "window_len_s"),
+    total_spend_pico: asPico(raw.total_spend_pico, "total_spend_pico"),
+    total_spend_usd: asStr(raw.total_spend_usd, "total_spend_usd"),
+    by_project,
+    by_route_class,
+  };
 }
 
 function decodeKpiDetailData(raw: unknown): KpiDetailData {
@@ -2595,6 +2672,25 @@ export class GatewayClient {
     }
     return decodeEnvelope(body, "kpi-detail.v1", decodeKpiDetailData);
   }
+  async costs(params?: CostsQueryParams): Promise<ViewEnvelope<"costs.v1", CostsViewData>> {
+    const qs = new URLSearchParams();
+    if (params?.tenant) qs.set("tenant", params.tenant);
+    if (params?.project) qs.set("project", params.project);
+    if (params?.window_start_s !== undefined) qs.set("window_start_s", String(params.window_start_s));
+    if (params?.window_len_s !== undefined) qs.set("window_len_s", String(params.window_len_s));
+    const suffix = qs.toString() ? `?${qs.toString()}` : "";
+    const res = await fetch(`${this.baseUrl}/v1/views/costs.v1${suffix}`, { headers: this.authHeaders({ Accept: "application/json" }) });
+    const body = await res.json().catch(() => null);
+    if (!res.ok) {
+      const errObj = isObj(body) ? body : {};
+      throw new GatewayError(
+        res.status,
+        typeof errObj.error === "string" ? errObj.error : `http_${res.status}`,
+        typeof errObj.detail === "string" ? errObj.detail : `gateway returned ${res.status}`,
+      );
+    }
+    return decodeEnvelope(body, "costs.v1", decodeCostsViewData);
+  }
   fleet(params?: ListQueryParams) {
     return this.fetchView("fleet.v1", decodeFleetData, params);
   }
@@ -2825,6 +2921,28 @@ export class GatewayClient {
     return {
       ok: Boolean(raw.ok),
       id: asStr(raw.id, "id"),
+      queue: asStr(raw.queue, "queue"),
+    };
+  }
+
+  async retryItem(id: string, queue = "pool"): Promise<RetryResult> {
+    const raw = await this.postCommand("/v1/commands/retry", { id, queue });
+    if (!isObj(raw)) throw new GatewayError(502, "decode_error", "retry response must be object");
+    return {
+      ok: Boolean(raw.ok),
+      id: asStr(raw.id, "id"),
+      retry_id: asStr(raw.retry_id, "retry_id"),
+      queue: asStr(raw.queue, "queue"),
+    };
+  }
+
+  async steerItem(id: string, text: string, queue = "pool"): Promise<SteerResult> {
+    const raw = await this.postCommand("/v1/commands/steer", { id, text, queue });
+    if (!isObj(raw)) throw new GatewayError(502, "decode_error", "steer response must be object");
+    return {
+      ok: Boolean(raw.ok),
+      id: asStr(raw.id, "id"),
+      steer_id: asStr(raw.steer_id, "steer_id"),
       queue: asStr(raw.queue, "queue"),
     };
   }
