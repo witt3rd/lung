@@ -152,34 +152,44 @@ theorem steer_buffers (p : Profile) (t : Turn) (ch : Channel) (hch : ch ≠ .obs
   · simp [turnStep, delegate, agentStepH, agentStep, hph, hs, hp]
   · exact absurd rfl hch
 
-/-- From anyone else it is a follow-up: buffered in `later`, at the back (FIFO), when the follow-up ring has room. -/
+/-- From anyone else it is a follow-up: buffered in `later` (in memory while `hot` has room and nothing
+has spilled, or spilled to the journal handle otherwise), at the back (FIFO), and never refused. -/
 theorem followup_buffers (p : Profile) (t : Turn) (ch : Channel) (hch : ch ≠ .observer) (e : Envelope)
     (hph : t.agent.phase = .awaitLlm) (hs : e.payload.size ≤ t.agent.admitCap) (hp : e.sender ≠ t.agent.parent)
-    (hroom : t.agent.follow.len < t.agent.follow.cap) :
+    (hroom : t.agent.follow.hot.length < t.agent.follow.hotCap ∧ t.agent.follow.spilled.isEmpty) :
     (turnStep p t (.deliver ch e)).1.agent.later = t.agent.later ++ [Block.user e.sender e.payload] ∧
     (turnStep p t (.deliver ch e)).2 = [] := by
   cases ch
-  · simp [turnStep, delegate, agentStepH, agentStep, hph, hs, hp, hroom, Agent.later]
-  · simp [turnStep, delegate, agentStepH, agentStep, hph, hs, hp, hroom, Agent.later]
+  · simp [turnStep, delegate, agentStepH, agentStep, hph, hs, hp, Agent.later, FollowSpill.Queue.enqueue,
+      FollowSpill.Queue.toList, hroom, List.isEmpty_iff.mp hroom.2]
+  · simp [turnStep, delegate, agentStepH, agentStep, hph, hs, hp, Agent.later, FollowSpill.Queue.enqueue,
+      FollowSpill.Queue.toList, hroom, List.isEmpty_iff.mp hroom.2]
   · exact absurd rfl hch
 
-/-- **A full follow-up ring refuses, with a typed reason, and changes nothing.** The sender is told (`queueFull`, which unlike `notAccepting`
-says "try again later"); nothing is dropped silently and nothing is evicted. The refusal is an effect of a *recorded* event: the interpreter
-journals the delivery before the step (`hostStep_record_first`), so a replay reproduces the refusal exactly (`refusal_is_journaled`). -/
-theorem followup_refused_when_full (p : Profile) (t : Turn) (ch : Channel) (hch : ch ≠ .observer) (e : Envelope)
+/-- **A full hot follow-up buffer spills to a journal handle instead of refusing.** When `hot` is at
+`hotCap` (or spilling has already begun), the follow-up is accepted without `queueFull` refusal: its
+handle is appended to `follow.spilled`, `hot` stays bounded, and no refusal effect is emitted. -/
+theorem followup_spills_when_full (p : Profile) (t : Turn) (ch : Channel) (hch : ch ≠ .observer) (e : Envelope)
     (hph : t.agent.phase = .awaitLlm) (hs : e.payload.size ≤ t.agent.admitCap) (hp : e.sender ≠ t.agent.parent)
-    (hfull : ¬ t.agent.follow.len < t.agent.follow.cap) :
-    turnStep p t (.deliver ch e) = (t, [.send e.sender (.failure .queueFull)]) := by
+    (hfull : ¬ (t.agent.follow.hot.length < t.agent.follow.hotCap ∧ t.agent.follow.spilled.isEmpty)) :
+    (turnStep p t (.deliver ch e)).1.agent.follow.spilled = t.agent.follow.spilled ++ [e.payload.handle] ∧
+    (turnStep p t (.deliver ch e)).1.agent.follow.len = t.agent.follow.len + 1 ∧
+    (turnStep p t (.deliver ch e)).2 = [] := by
+  have hfull' : ¬ (t.agent.follow.hot.length < t.agent.follow.hotCap ∧ t.agent.follow.spilled = []) := by
+    simpa [List.isEmpty_iff] using hfull
   cases ch
-  · simp [turnStep, delegate, agentStepH, agentStep, hph, hs, hp, hfull, liftEff]
-  · simp [turnStep, delegate, agentStepH, agentStep, hph, hs, hp, hfull, liftEff]
+  · simp [turnStep, delegate, agentStepH, agentStep, hph, hs, hp, FollowSpill.Queue.enqueue,
+      FollowSpill.Queue.len, hfull', Nat.add_assoc]
+  · simp [turnStep, delegate, agentStepH, agentStep, hph, hs, hp, FollowSpill.Queue.enqueue,
+      FollowSpill.Queue.len, hfull', Nat.add_assoc]
   · exact absurd rfl hch
 
-/-- **A steer is never refused because follow-ups filled their bound.** The two queues have separate bounds: with the follow-up ring full, a
-steer from the commissioner is still buffered, and asks for nothing. (`steer_buffers` has no hypothesis about the follow-up ring at all.) -/
+/-- **A steer is never blocked or spilled by follow-ups.** The two queues are separate: with the
+follow-up hot buffer full, a steer from the commissioner is still buffered in `pending` and leaves
+`follow` untouched. (`steer_buffers` has no hypothesis about `follow` at all.) -/
 theorem steer_not_refused_by_follow_full (p : Profile) (t : Turn) (ch : Channel) (hch : ch ≠ .observer) (e : Envelope)
     (hph : t.agent.phase = .awaitLlm) (hs : e.payload.size ≤ t.agent.admitCap) (hp : e.sender = t.agent.parent)
-    (_hfull : ¬ t.agent.follow.len < t.agent.follow.cap) :
+    (_hfull : ¬ (t.agent.follow.hot.length < t.agent.follow.hotCap ∧ t.agent.follow.spilled.isEmpty)) :
     (turnStep p t (.deliver ch e)).1.agent.pending = t.agent.pending ++ [Block.user e.sender e.payload] ∧
     (turnStep p t (.deliver ch e)).2 = [] ∧ (turnStep p t (.deliver ch e)).1.agent.follow = t.agent.follow :=
   ⟨(steer_buffers p t ch hch e hph hs hp).1, (steer_buffers p t ch hch e hph hs hp).2, by

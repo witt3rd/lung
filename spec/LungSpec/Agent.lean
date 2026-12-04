@@ -1,6 +1,6 @@
 import LungSpec.Actor
 import LungSpec.Context
-import LungSpec.Ring
+import LungSpec.FollowSpill
 /-! # The agent loop (docs/decisions/0001-direction.md)
 
 A single agent as a pure total `step`. There is **no iteration cap**: the loop is bounded by a
@@ -39,13 +39,52 @@ structure Agent where
   cancelled : Bool      -- a cancel arrived while a call was in flight: no further call; end `interrupted`
   pending  : List Block -- steers: admitted inputs from the commissioner that arrived mid-run,
                         -- delivered at the next turn boundary
-  follow   : Ring Block -- follow-ups: admitted inputs from anyone else that arrived mid-run,
-                        -- delivered only when the agent would otherwise stop; a bounded ring (decision 0009)
+  follow   : FollowSpill.Queue Block -- follow-ups: admitted inputs from anyone else that arrived mid-run,
+                        -- delivered only when the agent would otherwise stop; hot buffer + journal-handle spill
   bySummary : Bool      -- compaction strategy: neutral summary (true) or self handoff (false)
   deriving Repr
 
-/-- The follow-ups held, oldest first (the ring's model). -/
-abbrev Agent.later (s : Agent) : List Block := s.follow.toList
+/-- Follow-up journal handles are resolved against the in-memory block payload (`e.payload.handle`)
+when replayed/drained; in the pure `Agent` model, spilled handles carry the spilled follow-up's
+`Block.user` via `followSpill` or `toList` (empty placeholder when no external store is passed). -/
+abbrev Agent.followResolve (_h : FollowSpill.Handle) : Block := .elided true 0
+
+/-- The follow-ups held, oldest first (in-memory hot prefix + resolved spilled handles). -/
+abbrev Agent.later (s : Agent) : List Block := s.follow.toList Agent.followResolve
+
+/-- All follow-ups held in memory and spilled, when `resolve` maps spilled handles to their blocks. -/
+abbrev Agent.laterWith (s : Agent) (resolve : FollowSpill.Handle → Block) : List Block :=
+  s.follow.toList resolve
+
+@[simp] theorem follow_drain_later (q : FollowSpill.Queue Block) :
+    q.drain.2.toList Agent.followResolve = [] := by
+  simp [FollowSpill.Queue.drain, FollowSpill.Queue.toList, FollowSpill.Queue.empty]
+
+theorem follow_enqueue_mem (q : FollowSpill.Queue Block) (x : Block) (h : FollowSpill.Handle)
+    {b : Block} (hb : b ∈ q.toList Agent.followResolve) :
+    b ∈ (q.enqueue x h).1.toList Agent.followResolve := by
+  unfold FollowSpill.Queue.toList at hb ⊢
+  unfold FollowSpill.Queue.enqueue
+  split
+  · simp only [List.mem_append] at hb ⊢; rcases hb with hb | hb; exact Or.inl (Or.inl hb); exact Or.inr hb
+  · simp only [List.mem_append, List.map_append] at hb ⊢; rcases hb with hb | hb; exact Or.inl hb; exact Or.inr (Or.inl hb)
+
+theorem follow_enqueue_admitted (q : FollowSpill.Queue Block) (x : Block) (h : FollowSpill.Handle) (cap : Nat)
+    (hx : x.admitted cap) (hq : ∀ b ∈ q.toList Agent.followResolve, b.admitted cap) :
+    ∀ b ∈ (q.enqueue x h).1.toList Agent.followResolve, b.admitted cap := by
+  intro b hb
+  unfold FollowSpill.Queue.enqueue FollowSpill.Queue.toList at hb
+  split at hb
+  · simp only [List.mem_append, List.mem_singleton] at hb
+    rcases hb with (hb | rfl) | hb
+    · exact hq b (by simp [FollowSpill.Queue.toList, hb])
+    · exact hx
+    · exact hq b (by simp [FollowSpill.Queue.toList, hb])
+  · simp only [List.mem_append, List.map_append, List.map_cons, List.map_nil, List.mem_singleton] at hb
+    rcases hb with hb | hb | rfl
+    · exact hq b (by simp [FollowSpill.Queue.toList, hb])
+    · exact hq b (by simp [FollowSpill.Queue.toList, hb])
+    · simp [Block.admitted]
 
 /-- Pacing ceiling for the legacy `attempts` countdown (`3` retries). In `LungSpec.RetryPace`
 (caps audit slice 8a, C10), transient-failure retries are unbounded and `attemptIdx` is pacing
@@ -62,7 +101,7 @@ abbrev Agent.paceIdx (s : Agent) : Nat := maxAttempts - s.attempts
 abbrev Agent.paceBounded (s : Agent) : Prop := s.attempts ≤ maxAttempts
 
 def Agent.init (budget reserve admitCap limit followCap : Nat) (grace : Bool := true) (bySummary : Bool := false) : Agent :=
-  ⟨.idle, 0, budget, reserve, grace, 0, ⟨[], false, 0, 0, false, false⟩, admitCap, limit, [], 0, false, [], Ring.empty followCap, bySummary⟩
+  ⟨.idle, 0, budget, reserve, grace, 0, ⟨[], false, 0, 0, false, false⟩, admitCap, limit, [], 0, false, [], FollowSpill.Queue.empty followCap, bySummary⟩
 
 /-- A call is allowed while budget remains or the grace call is unspent. -/
 def Agent.canCall (s : Agent) : Bool := decide (0 < s.budget) || s.grace
@@ -233,8 +272,9 @@ def agentStep (continues : Payload → Bool) (s : Agent) : Event → Agent × Li
       if e.payload.size ≤ s.admitCap then
         if e.sender = s.parent then
           ({ s with pending := s.pending ++ [.user e.sender e.payload] }, [])
-        else if h : s.follow.len < s.follow.cap then ({ s with follow := s.follow.push' (.user e.sender e.payload) h }, [])
-        else (s, [.send e.sender (.failure .queueFull)])
+        else
+          let (q', _) := s.follow.enqueue (.user e.sender e.payload) e.payload.handle
+          ({ s with follow := q' }, [])
       else (s, [.send e.sender (.failure .oversized)])
     | _ => (s, [.send e.sender (.failure .notAccepting)])
   | .cancel =>
@@ -252,7 +292,7 @@ def agentStep (continues : Payload → Bool) (s : Agent) : Event → Agent × Li
         if s.follow.len == 0 then ({ s2 with phase := .done }, [.send s.parent x])
         else
           -- would stop, no steers: deliver the follow-ups
-          let s3 : Agent := { s2 with ctx := s2.ctx ++ s2.later, follow := s2.follow.clear }
+          let s3 : Agent := { s2 with ctx := s2.ctx ++ s2.later, follow := s2.follow.drain.2 }
           if s3.canCall then s3.issue else s3.failWith .budgetExhausted s.parent
       else
         -- the model asked to continue, or steers are waiting: deliver the steers
@@ -374,7 +414,7 @@ def Agent.afterReply (continues : Payload → Bool) (s2 : Agent) (isFinal : Bool
   if isFinal then ({ s2 with phase := .done }, [.send s2.parent x])
   else if s2.wouldStop continues x = true then
     if s2.follow.len == 0 then ({ s2 with phase := .done }, [.send s2.parent x])
-    else Agent.proceed { s2 with ctx := s2.ctx ++ s2.later, follow := s2.follow.clear }
+    else Agent.proceed { s2 with ctx := s2.ctx ++ s2.later, follow := s2.follow.drain.2 }
   else Agent.proceed { s2 with ctx := s2.ctx ++ s2.pending, pending := [] }
 
 theorem agentStep_reply (continues : Payload → Bool) (s : Agent) (x : Payload) (u : Nat)
@@ -406,9 +446,13 @@ theorem afterReply_wf (continues : Payload → Bool) {s2 : Agent} (isFinal : Boo
       · exact ⟨hA, by simp, by simp, by simp, by simp, h⟩
       · refine proceed_wf hA ?_
         intro b hb
+        simp only [Agent.later, follow_drain_later, List.append_nil, List.mem_append] at hb
         apply h
-        simp only [List.mem_append] at hb ⊢
-        grind
+        simp only [List.mem_append]
+        rcases hb with (hb | hb) | hb
+        · exact Or.inl (Or.inl hb)
+        · exact Or.inr hb
+        · exact Or.inl (Or.inr hb)
     · refine proceed_wf hA ?_
       intro b hb
       apply h
@@ -436,6 +480,14 @@ theorem step_wf (hw : s.Wf) : (agentStep continues s ev).1.Wf := by
           simp only [List.mem_append] at this
           simp only [Block.admitted]
           grind)
+      | (refine ⟨by simpa [hmax] using hw1, hw2, hw3, hw4, hw4e, ?_⟩
+         intro b hb
+         simp only [Agent.later, List.mem_append] at hb ⊢
+         rcases hb with (hb | hb) | hb
+         · exact hw5 b (by simp [hb])
+         · exact hw5 b (by simp [hb])
+         · exact follow_enqueue_admitted s.follow (.user e.sender e.payload) e.payload.handle s.admitCap (by assumption)
+             (fun b' hb' => hw5 b' (by simp [Agent.later, hb'])) b hb)
       | (simp only [Agent.Wf, Agent.failWith, Agent.charge, maxAttempts, Block.admitted]; grind)
   | cancel =>
     rcases hr : agentStep continues s .cancel with ⟨s', effs⟩
@@ -707,20 +759,22 @@ theorem request_extends_or_break (hw : s.Wf) (hp : s.phase = .awaitLlm) {r : Llm
       | exact Or.inl (List.prefix_refl _)
       | exact fit_ctx' _ s.req.context s.req.epoch (hpre.trans (by simp [Agent.charge])) (by simp [Agent.charge]; omega)
 
-/-- **No input is lost.** A delivered envelope ends up in the context, in the pending buffer, or
-is explicitly refused to its sender with a typed reason. -/
+/-- **No input is lost.** A delivered envelope ends up in the context, in the pending buffer, in
+the follow-up queue (in memory or spilled to a journal handle), or is explicitly refused to its
+sender with a typed reason (`oversized` or `notAccepting`; never `queueFull`). -/
 theorem deliver_accounted (e : Envelope) :
     Block.user e.sender e.payload ∈ (agentStep continues s (.deliver e)).1.ctx ∨
     (∃ u h, Block.elided u h ∈ (agentStep continues s (.deliver e)).1.ctx) ∨
     Block.user e.sender e.payload ∈ (agentStep continues s (.deliver e)).1.pending ∨
     Block.user e.sender e.payload ∈ (agentStep continues s (.deliver e)).1.later ∨
+    e.payload.handle ∈ (agentStep continues s (.deliver e)).1.follow.spilled ∨
     Effect.send e.sender (.failure .oversized) ∈ (agentStep continues s (.deliver e)).2 ∨
-    Effect.send e.sender (.failure .queueFull) ∈ (agentStep continues s (.deliver e)).2 ∨
     Effect.send e.sender (.failure .notAccepting) ∈ (agentStep continues s (.deliver e)).2 := by
   simp only [agentStep]
   repeat' split
   all_goals simp only [Agent.issue, Agent.failWith]
   all_goals first
+    | (simp only [Agent.later, FollowSpill.Queue.toList, FollowSpill.Queue.enqueue]; split <;> simp; done)
     | grind [fit_keep]
     | simp
 
@@ -816,6 +870,7 @@ theorem pending_kept {b : Block} (hb : b ∈ s.pending ∨ b ∈ s.later) :
       all_goals (try simp only [Agent.issue, Agent.failWith])
       all_goals first
         | (simp [hb]; done)
+        | exact Or.inr (Or.inr (Or.inr (follow_enqueue_mem _ _ _ hb)))
         | grind
         | exact fit_keep_or _ b (by simp [hb]) _
     | cancel =>

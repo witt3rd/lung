@@ -116,19 +116,24 @@ theorem hostStep_ack (p : Profile) (h h' : Host) (fresh : List (SEvent × Option
   subst ha hi
   simp
 
-/-- **A refusal is journaled, and the sender is told.** A follow-up that finds the ring full is *recorded first* (so a replay sees the same event and
-reaches the same state: the turn is unchanged), its inbox item is acknowledged after the record, and the typed refusal `queueFull` is reported. -/
-theorem refusal_is_journaled (p : Profile) (h : Host) (fresh : List (SEvent × Option String)) (ch : Channel) (hch : ch ≠ .observer)
+/-- **A spilled follow-up is journaled and accepted, never refused.** When the hot follow-up buffer
+is full, the delivery is *recorded first* (so replay reproduces the exact `spilled` handle list), its
+inbox item is acknowledged after the record, the handle is appended to `follow.spilled`, and no
+`queueFull` refusal is reported. -/
+theorem spill_is_journaled (p : Profile) (h : Host) (fresh : List (SEvent × Option String)) (ch : Channel) (hch : ch ≠ .observer)
     (e : Envelope) (src : Option String) (rest : List (SEvent × Option String))
     (hq : fresh ++ h.queue = (.deliver ch e, src) :: rest)
     (hph : h.turn.agent.phase = .awaitLlm) (hs : e.payload.size ≤ h.turn.agent.admitCap) (hp : e.sender ≠ h.turn.agent.parent)
-    (hfull : ¬ h.turn.agent.follow.len < h.turn.agent.follow.cap) :
-    hostStep p h fresh = some ({ turn := h.turn, queue := rest },
-      HostAct.record (.deliver ch e) src :: (src.elim [] fun i => [HostAct.ack i]) ++ [HostAct.report (.failure .queueFull)]) := by
+    (hfull : ¬ (h.turn.agent.follow.hot.length < h.turn.agent.follow.hotCap ∧ h.turn.agent.follow.spilled.isEmpty)) :
+    ∃ h', hostStep p h fresh = some (h',
+      HostAct.record (.deliver ch e) src :: (src.elim [] fun i => [HostAct.ack i])) ∧
+      h'.queue = rest ∧
+      h'.turn.agent.follow.spilled = h.turn.agent.follow.spilled ++ [e.payload.handle] := by
   unfold hostStep
   rw [hq]
-  have hr := followup_refused_when_full p h.turn ch hch e hph hs hp hfull
-  simp only [hostTurn, hr, actsOf]
+  have ⟨hsp, _, heff⟩ := followup_spills_when_full p h.turn ch hch e hph hs hp hfull
+  refine ⟨{ turn := (turnStep p h.turn (.deliver ch e)).1, queue := rest }, ?_, rfl, hsp⟩
+  simp only [hostTurn, heff, actsOf]
   cases src <;> simp
 
 theorem actsOf_no_record (src : Option String) : ∀ (effs : List SEffect), (∀ x ∈ effs, ∀ ev, x ≠ SEffect.persist ev) →
