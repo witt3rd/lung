@@ -233,6 +233,7 @@
   let inFlightSection = $state<HTMLElement | null>(null);
   let inFlightOpen = $state(true);
   let needsYouSection = $state<HTMLElement | null>(null);
+  let needsYouOpen = $state(true);
 
   const scopeNodes = $derived(scopeData?.nodes ?? []);
   const scopeEdges = $derived(scopeData?.edges ?? []);
@@ -435,6 +436,7 @@
       onSelectGoal(null);
     }
     closeAllDrawers();
+    needsYouOpen = true;
     requestAnimationFrame(() => {
       needsYouSection?.scrollIntoView({ behavior: "smooth", block: "start" });
     });
@@ -824,14 +826,15 @@
     </AccordionPanel>
 
     {#if needsYouCount > 0}
-      <section class="panel" aria-label="Needs you" bind:this={needsYouSection}>
-        <div class="panel-head">
-          <div>
-            <h2>Needs You</h2>
-            <p class="muted">Open operator decisions.</p>
-          </div>
-          <span class="badge cost">{needsYouCount} open</span>
-        </div>
+      <AccordionPanel
+        title="Needs You"
+        subtitle="Open operator decisions"
+        badgeLabel={`${needsYouCount} open`}
+        badgeTone="cost"
+        bind:open={needsYouOpen}
+        bind:el={needsYouSection}
+        ariaLabel="Needs you"
+      >
         {#if todayData && todayData.needs_attention.length > 0}
           <ul class="attention-list">
             {#each todayData.needs_attention as item (`${item.kind}:${item.id}`)}
@@ -867,7 +870,7 @@
             {/each}
           </ul>
         {/if}
-      </section>
+      </AccordionPanel>
     {/if}
 
     <AccordionPanel
