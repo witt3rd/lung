@@ -152,7 +152,7 @@ def selfTest : IO UInt32 := do
   | .error _ => IO.println "python executor: SKIPPED (bubblewrap is not installed)"; return 0
   let tmp := (← IO.currentDir) / ".lake" / "pytest"
   IO.FS.removeDirAll tmp |>.catchExceptions fun _ => pure ()
-  let cfg : Config := { store := tmp / "store", workdir := tmp / "work", timeoutMs := 3000 }
+  let cfg : Config := { store := tmp / "store", workdir := tmp / "work", excerptBytes := some 4096, timeoutMs := 3000 }
   IO.FS.createDirAll (cfg.workdir / "prot")
   let cfg := { cfg with protect := #[cfg.workdir / "prot"] }
   let sb ← Sandbox.new cfg
@@ -197,7 +197,11 @@ def selfTest : IO UInt32 := do
   sbSk.close
   bad := bad + (← check "a skill is readable in the jail and read-only" (skRead.contains "ALPHA BODY" && skWrite.contains "[error]"))
   bad := bad + (← check "no network" ((← run "import socket; socket.create_connection(('1.1.1.1', 53), 2)").contains "[error]"))
-  bad := bad + (← check "output is capped" ((← run "sh('seq 1 5000')").contains "truncated"))
+  bad := bad + (← check "output is excerpted at LUNG_EXCERPT_BYTES" ((← run "sh('seq 1 5000')").contains "truncated"))
+  let sbUnset ← Sandbox.new { cfg with store := tmp / "store-unset", excerptBytes := none }
+  let unsetOut := (← sbUnset.strike "sh('seq 1 5000')").render
+  sbUnset.close
+  bad := bad + (← check "output is not truncated when LUNG_EXCERPT_BYTES is unset" (!unsetOut.contains "truncated" && unsetOut.contains "5000"))
   -- par: four one-second calls finish inside a 3 s strike only if they run concurrently; results are in call order, a failing item hides nothing, a write is refused
   let parOut ← run "par([('sh', 'sleep 1; echo a'), ('read', '/nonexistent/x'), ('sh', 'sleep 1; echo c'), ('write', '/tmp/par-no', 'x'), ('sh', 'sleep 1; echo e'), ('ls', '.')])"
   let pos (needle : String) : Nat := ((parOut.splitOn needle)[0]!).length   -- where it first appears

@@ -30,8 +30,18 @@ _store = os.environ.get("LUNG_PY_STORE") or ""
 STORE = Path(_store).expanduser() if _store else None
 NAMESPACE_PATH = STORE / "namespace.pkl" if STORE else None
 
-MAX_LINES = 2000
-MAX_BYTES = 50 * 1024
+def _read_excerpt_bytes() -> int | None:
+    raw = os.environ.get("LUNG_EXCERPT_BYTES", "").strip()
+    if not raw:
+        return None
+    try:
+        n = int(raw)
+        return n if n > 0 else None
+    except ValueError:
+        return None
+
+
+EXCERPT_BYTES: int | None = _read_excerpt_bytes()
 _spill_n = 0
 _told: set[str] = set()   # unpicklable names already reported (say it once, not every strike)
 _lock = threading.Lock()  # par() runs helpers in threads: the spill counter and the once-only AGENTS.md notice are the only shared state
@@ -53,32 +63,28 @@ def _spill(text: str) -> str:
 
 
 def _tail(text: str, what: str = "output") -> str:
-    """Keep the *end* (errors and results are last) within the caps; spill the full text."""
-    lines = text.split("\n")
-    over_lines = len(lines) > MAX_LINES
-    over_bytes = len(text.encode("utf-8", "replace")) > MAX_BYTES
-    if not (over_lines or over_bytes):
+    """Keep the *end* (errors and results are last) within LUNG_EXCERPT_BYTES; spill the full text."""
+    if EXCERPT_BYTES is None:
         return text
-    kept = lines[-MAX_LINES:]
-    s = "\n".join(kept)
-    b = s.encode("utf-8", "replace")
-    if len(b) > MAX_BYTES:
-        s = b[-MAX_BYTES:].decode("utf-8", "replace")
+    b = text.encode("utf-8", "replace")
+    if len(b) <= EXCERPT_BYTES:
+        return text
+    s = b[-EXCERPT_BYTES:].decode("utf-8", "replace")
+    lines = text.count("\n") + 1
     path = _spill(text)
-    return f"[{what} truncated: showing the last part of {len(lines)} lines; full text: {path} (read it with read(path, offset=..))]\n{s}"
+    return f"[{what} truncated: showing the last part of {lines} lines; full text: {path} (read it with read(path, offset=..))]\n{s}"
 
 
 def _head(text: str, what: str = "output") -> str:
-    lines = text.split("\n")
-    over_lines = len(lines) > MAX_LINES
-    over_bytes = len(text.encode("utf-8", "replace")) > MAX_BYTES
-    if not (over_lines or over_bytes):
+    """Keep the *start* within LUNG_EXCERPT_BYTES; spill the full text."""
+    if EXCERPT_BYTES is None:
         return text
-    s = "\n".join(lines[:MAX_LINES])
-    b = s.encode("utf-8", "replace")
-    if len(b) > MAX_BYTES:
-        s = b[:MAX_BYTES].decode("utf-8", "replace")
-    return f"[{what} truncated: showing the first part of {len(lines)} lines; full text: {_spill(text)} (read it with read(path, offset=..))]\n{s}"
+    b = text.encode("utf-8", "replace")
+    if len(b) <= EXCERPT_BYTES:
+        return text
+    s = b[:EXCERPT_BYTES].decode("utf-8", "replace")
+    lines = text.count("\n") + 1
+    return f"[{what} truncated: showing the first part of {lines} lines; full text: {_spill(text)} (read it with read(path, offset=..))]\n{s}"
 
 
 # ---- nested AGENTS.md: instructions that apply below the workspace -----------------------------------------------------
@@ -556,7 +562,7 @@ def _handle(msg: dict[str, Any]) -> dict[str, Any]:
 
 
 def _self_test() -> int:
-    global STORE, NAMESPACE_PATH, _SAVED
+    global STORE, NAMESPACE_PATH, _SAVED, EXCERPT_BYTES
     import tempfile
     with tempfile.TemporaryDirectory() as tmp:
         STORE = Path(tmp)
@@ -576,6 +582,10 @@ def _self_test() -> int:
         assert "2" in _strike(f"read({str(f)!r})")["value"]
         assert not _strike(f"edit({str(f)!r}, 'zzz', 'y')")["ok"]
         assert "exit 3" in _strike("sh('exit 3')")["value"]
+        EXCERPT_BYTES = 65536
+        not_big = _strike("sh('seq 1 5000')")["value"]
+        assert "truncated" not in not_big and "5000" in not_big, not_big[:200]
+        EXCERPT_BYTES = 4096
         big = _strike("sh('seq 1 5000')")["value"]
         assert "truncated" in big and "5000" in big, big[:200]
         # nested AGENTS.md: announced once, on first touch below the workspace

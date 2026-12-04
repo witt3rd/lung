@@ -30,6 +30,7 @@ structure Config where
   pathExtra : String := ""            -- extra PATH entries inside the jail
   network  : Bool := false
   oauthDir : String := ""            -- the host's login store (`LUNG_OAUTH_DIR`): covered by an empty tmpfs inside the jail (LungSpec.Jail.oauthOps)
+  excerptBytes : Option Nat := none  -- window-derived excerpt budget (`LUNG_EXCERPT_BYTES`): passed in the guest environment when set
   timeoutMs : Nat := 120000
   jail     : Option LungSpec.JailPort.JailConfig := none
 
@@ -86,18 +87,27 @@ def Sandbox.spawn (sb : Sandbox) : IO Child := do
     | some j =>
       Lung.JailPort.prepareGuestSpawn j LungSpec.Jail.guestCmd [script.toString] sb.cfg.workdir.toString
     | none => pure false
+  let excerptEnv : List (String × Option String) :=
+    match sb.cfg.excerptBytes with
+    | some n => [("LUNG_EXCERPT_BYTES", some (toString n))]
+    | none => []
+  let excerptArgs : List String :=
+    match sb.cfg.excerptBytes with
+    | some n => ["--setenv", "LUNG_EXCERPT_BYTES", toString n]
+    | none => []
   let c ← if direct then
     IO.Process.spawn
       { cmd := LungSpec.Jail.guestCmd
       , args := #[script.toString]
       , cwd := some sb.cfg.workdir
-      , env := Lung.JailPort.guestEnv sb.cfg.policy
+      , env := Lung.JailPort.guestEnv sb.cfg.policy ++ excerptEnv.toArray
       , stdin := .piped
       , stdout := .piped
       , stderr := .null }
   else
     let home := (← IO.getEnv "HOME").getD ""
-    let args := (LungSpec.Jail.invocation (← Sandbox.jailPolicy sb.cfg) home script.toString).toArray
+    let pol ← Sandbox.jailPolicy sb.cfg
+    let args := (LungSpec.Jail.argv pol home ++ excerptArgs ++ ["--", LungSpec.Jail.guestCmd, script.toString]).toArray
     IO.Process.spawn { cmd := "bwrap", args, stdin := .piped, stdout := .piped, stderr := .null }
   sb.child.set (some c)
   pure c
