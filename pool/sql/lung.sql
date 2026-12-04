@@ -74,7 +74,7 @@ begin
   v_item_id := coalesce(nullif(p_msg->>'id', ''), p_msg_row::text);
   v_proj_id := coalesce(nullif(p_msg->>'project_id', ''), v_project, '');
   v_at_us := (extract(epoch from clock_timestamp()) * 1000000)::bigint;
-  perform lung.send(v_target_q, 'outcome:' || v_steward || ':' || v_item_id || ':' || p_gen::text,
+  perform lung.send(v_target_q, 'outcome:' || v_steward || ':' || v_item_id || ':' || p_msg_row::text || ':' || p_gen::text,
     jsonb_build_object('kind', 'outcome_wake', 'to', v_steward, 'steward', v_steward, 'project', coalesce(v_project, ''),
       'project_id', v_proj_id, 'item_id', v_item_id, 'gen', p_gen, 'outcome_kind', coalesce(nullif(p_outcome_kind, ''), 'unknown'),
       'at_us', v_at_us, 'deps', '[]'::jsonb, 'keys', '[]'::jsonb, 'class', 'impl', 'needs', '[]'::jsonb, 'retries', 1, 'priority', 1), 0);
@@ -124,6 +124,7 @@ begin
   execute format('select message from pgmq.%I where msg_id = $1 and read_ct = $2 for update', 'q_' || p_q) into v_msg using p_msg, p_gen;
   get diagnostics n = row_count; if n <> 1 then return false; end if;
   insert into lung.outcome (q, msg_id, gen, host, body) values (p_q, p_msg, p_gen, lung.host(), p_outcome);
+  delete from lung.hold where q = p_q and msg_id = p_msg;
   perform pgmq.archive(p_q, p_msg);
   perform lung.enqueue_outcome_wake(p_q, p_msg, p_gen, v_msg, coalesce(nullif(p_outcome->>'outcome', ''), 'unknown'));
   return true;
