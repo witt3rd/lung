@@ -35,13 +35,7 @@ abbrev genesis := LungSpec.JournalOpen.genesis
 
 abbrev Table := Shims RealM
 
-structure LogBackend where
-  name   : String
-  sh     : Table
-  fenced : Bool := false                            -- a second live writer is refused (rung-fleet `a-queue-has-one-writer`)
-  acquire : IO Unit := pure ()                      -- take the writer's place; throws if another live writer holds it
-  release : IO Unit := pure ()
-  reset  : IO Unit := pure ()                       -- start a new, empty log (after the writer's place is taken, never before)
+abbrev LogBackend := LungSpec.JournalOpen.LogBackend IO RealM
 
 abbrev lockPath := LungSpec.JournalOpen.lockPath
 
@@ -56,30 +50,30 @@ abbrev newlineMsg := LungSpec.JournalOpen.newlineMsg
 abbrev openPlan := LungSpec.JournalOpen.openPlan
 
 /-- A file: the library's real shims (the C shim table). -/
-def fileLog (path : String) : LogBackend := { name := "file", sh := Shims.real path }
+def fileLog (path : String) : LogBackend := LungSpec.JournalOpen.fileLogOf (Shims.real path)
+
+private def fencedFilePorts : LungSpec.JournalOpen.FencedFilePorts IO (IO.Ref (Option IO.FS.Handle)) IO.FS.Handle where
+  mkRef := fun v => IO.mkRef v
+  setRef := fun r v => r.set v
+  openLock := fun p => IO.FS.Handle.mk p .write
+  tryLock := fun h => h.tryLock (exclusive := true)
+  throwHeld := fun msg => throw (IO.userError msg)
+  writeFile := fun p s => IO.FS.writeFile p s
 
 /-- A file with a writer's lock: an exclusive `flock` on `<path>.lock`, held for as long as the journal is open (a dead process releases it), so
 two live processes can never append to one journal and break its chain. -/
-def fileLogFenced (path : String) : IO LogBackend := do
-  let held ← IO.mkRef (none : Option IO.FS.Handle)
-  pure { fileLog path with
-    fenced := true
-    acquire := do
-      let h ← IO.FS.Handle.mk (lockPath path) .write
-      unless ← h.tryLock (exclusive := true) do
-        throw (IO.userError (heldMsg path))
-      held.set (some h)
-    release := do held.set none
-    reset := do IO.FS.writeFile path "" }
+def fileLogFenced (path : String) : IO LogBackend :=
+  LungSpec.JournalOpen.fileLogFencedM fencedFilePorts (Shims.real path) path
+
+private def writerLivePorts : LungSpec.JournalOpen.WriterLivePorts IO IO.FS.Handle where
+  lockExists := fun p => System.FilePath.pathExists p
+  openLock := fun p => IO.FS.Handle.mk p .append
+  tryLock := fun h => h.tryLock (exclusive := true)
+  unlock := IO.FS.Handle.unlock
 
 /-- Is a writer alive on this journal? It is when its `flock` is held; a crashed or finished writer has let go (the OS releases it). Reads only. -/
-def writerLive (path : String) : IO Bool := do
-  unless ← System.FilePath.pathExists (lockPath path) do return false
-  let h ← IO.FS.Handle.mk (lockPath path) .append
-  if ← h.tryLock (exclusive := true) then
-    h.unlock
-    return false
-  return true
+def writerLive (path : String) : IO Bool :=
+  LungSpec.JournalOpen.writerLiveM writerLivePorts path
 
 /-! ## The journal -/
 
@@ -163,25 +157,21 @@ def inspect (path : String) : IO (Array Entry × Option (Nat × Nat)) := do
 /-! ## Memory, for the suites (nothing in the agent reaches it) -/
 
 /-- The complete lines of a memory log (what a conformance suite looks at). -/
-def memLines (store : IO.Ref ByteArray) : IO (Array String) := do
-  pure ((String.fromUTF8! (← store.get)).splitOn "\n").dropLast.toArray
+def memLines (store : IO.Ref ByteArray) : IO (Array String) :=
+  LungSpec.JournalOpen.memLinesM store.get
+
+private def memLogPorts (store : IO.Ref ByteArray) (held : Option (IO.Ref Bool)) : LungSpec.JournalOpen.MemLogPorts IO RealM where
+  write := fun b => ExceptT.lift (store.modify (·.append b.toByteArray))
+  readAll := ExceptT.lift store.get
+  truncate := fun n => ExceptT.lift (store.modify (·.extract 0 n))
+  putSigError := throw
+  reset := store.set ByteArray.empty
+  getHeld := match held with | some h => h.get | none => pure false
+  setHeld := fun v => match held with | some h => h.set v | none => pure ()
+  throwHeld := fun msg => throw (IO.userError msg)
 
 /-- Memory: a reference to the bytes. `reopen` shares the storage, as a restart of the process would find it. -/
-def memLog (store : IO.Ref ByteArray) (held : Option (IO.Ref Bool) := none) : LogBackend where
-  name := "memory"
-  sh :=
-    { write := fun b => ExceptT.lift (store.modify (·.append b.toByteArray))
-      fsync := pure ()
-      fsyncDir := pure ()
-      readAll := ExceptT.lift store.get
-      truncate := fun n => ExceptT.lift (store.modify (·.extract 0 n))
-      putSig := fun _ => throw "a memory journal has no signature file"
-      getSig := pure none }
-  fenced := held.isSome
-  acquire := match held with
-    | some h => do if ← h.get then throw (IO.userError memHeldMsg) else h.set true
-    | none => pure ()
-  release := match held with | some h => h.set false | none => pure ()
-  reset := store.set ByteArray.empty
+def memLog (store : IO.Ref ByteArray) (held : Option (IO.Ref Bool) := none) : LogBackend :=
+  LungSpec.JournalOpen.memLogM (memLogPorts store held) held.isSome
 
 end Lung.Jnl

@@ -625,4 +625,197 @@ example :
     inspectM ports = .ok (#[], none) := by
   rfl
 
+
+
+/-! ## Backend orchestration (`LogBackend`, `fileLogOf`, `fileLogFencedM`, `writerLiveM`, `memLogM`, `memLinesM`) -/
+
+/-- A journal backend: its name, its shim table, whether it fences concurrent writers, and its acquire/release/reset hooks. -/
+structure LogBackend (m : Type → Type) (shM : Type → Type) where
+  name    : String
+  sh      : VbmJournal.Shims shM
+  fenced  : Bool := false
+  acquire : m Unit
+  release : m Unit
+  reset   : m Unit
+
+/-- A file backend over `sh`: unfenced, using the given shim table. -/
+def fileLogOf {m : Type → Type} [Applicative m] {shM : Type → Type} (sh : VbmJournal.Shims shM) : LogBackend m shM :=
+  { name := "file", sh, acquire := pure (), release := pure (), reset := pure () }
+
+/-- Effect ports for `fileLogFencedM`. -/
+structure FencedFilePorts (m : Type → Type) (ref h : Type) where
+  mkRef     : Option h → m ref
+  setRef    : ref → Option h → m Unit
+  openLock  : String → m h
+  tryLock   : h → m Bool
+  throwHeld : String → m Unit
+  writeFile : String → String → m Unit
+
+/-- **Build a fenced file backend over effect ports**: takes an exclusive lock on `lockPath path` during `acquire`,
+refusing with `heldMsg path` if held; clears the handle ref on `release`; truncates `path` to empty on `reset`. -/
+def fileLogFencedM {m : Type → Type} [Monad m] {ref h : Type} {shM : Type → Type}
+    (ports : FencedFilePorts m ref h) (sh : VbmJournal.Shims shM) (path : String) :
+    m (LogBackend m shM) := do
+  let held ← ports.mkRef none
+  pure
+    { name := "file"
+      sh
+      fenced := true
+      acquire := do
+        let handle ← ports.openLock (lockPath path)
+        if !(← ports.tryLock handle) then
+          ports.throwHeld (heldMsg path)
+        ports.setRef held (some handle)
+      release := ports.setRef held none
+      reset := ports.writeFile path "" }
+
+/-- Effect ports for `writerLiveM`. -/
+structure WriterLivePorts (m : Type → Type) (h : Type) where
+  lockExists : String → m Bool
+  openLock   : String → m h
+  tryLock    : h → m Bool
+  unlock     : h → m Unit
+
+/-- **Check whether a writer is live on `path`**: returns `false` if `lockPath path` does not exist,
+otherwise probes an exclusive lock; if `tryLock` succeeds, unlocks and returns `false`, else `true`. -/
+def writerLiveM {m : Type → Type} [Monad m] {h : Type}
+    (ports : WriterLivePorts m h) (path : String) : m Bool := do
+  let lp := lockPath path
+  if !(← ports.lockExists lp) then return false
+  let handle ← ports.openLock lp
+  if ← ports.tryLock handle then
+    ports.unlock handle
+    return false
+  return true
+
+/-- Effect ports for `memLogM`. -/
+structure MemLogPorts (m : Type → Type) (shM : Type → Type) where
+  write       : VbmJournal.Bytes → shM Unit
+  readAll     : shM ByteArray
+  truncate    : Nat → shM Unit
+  putSigError : String → shM Unit
+  reset       : m Unit
+  getHeld     : m Bool
+  setHeld     : Bool → m Unit
+  throwHeld   : String → m Unit
+
+/-- **Build an in-memory journal backend over effect ports**: appends/reads/truncates the store in `shM`,
+refuses `putSig`, and when `fenced = true` enforces single-writer mutual exclusion with `memHeldMsg`. -/
+def memLogM {m : Type → Type} [Monad m] {shM : Type → Type} [Applicative shM]
+    (ports : MemLogPorts m shM) (fenced : Bool) : LogBackend m shM where
+  name := "memory"
+  sh :=
+    { write := ports.write
+      fsync := pure ()
+      fsyncDir := pure ()
+      readAll := ports.readAll
+      truncate := ports.truncate
+      putSig := fun _ => ports.putSigError "a memory journal has no signature file"
+      getSig := pure none }
+  fenced := fenced
+  acquire :=
+    if fenced then do
+      if ← ports.getHeld then ports.throwHeld memHeldMsg else ports.setHeld true
+    else pure ()
+  release :=
+    if fenced then ports.setHeld false else pure ()
+  reset := ports.reset
+
+/-- Extract complete lines (dropping the trailing empty split) from UTF-8 bytes. -/
+def linesOfBytes (bs : ByteArray) : Array String :=
+  ((String.fromUTF8! bs).splitOn "\n").dropLast.toArray
+
+/-- Read the complete lines of a memory log over a `getStore` port. -/
+def memLinesM {m : Type → Type} [Monad m] (getStore : m ByteArray) : m (Array String) := do
+  pure (linesOfBytes (← getStore))
+
+/-- **A missing lock file means no writer is live**, without opening or locking anything. -/
+theorem writerLiveM_missing {m : Type → Type} [Monad m] [LawfulMonad m] {h : Type}
+    (ports : WriterLivePorts m h) (path : String)
+    (hMissing : ports.lockExists (lockPath path) = pure false) :
+    writerLiveM ports path = pure false := by
+  simp [writerLiveM, hMissing]
+
+/-- **When `lockExists` is true and `tryLock` succeeds, the writer is not live** (the lock is released and `false` is returned). -/
+theorem writerLiveM_unlocked {m : Type → Type} [Monad m] [LawfulMonad m] {h : Type}
+    (ports : WriterLivePorts m h) (path : String) (handle : h)
+    (hExists : ports.lockExists (lockPath path) = pure true)
+    (hOpen : ports.openLock (lockPath path) = pure handle)
+    (hTry : ports.tryLock handle = pure true)
+    (hUnlock : ports.unlock handle = pure ()) :
+    writerLiveM ports path = pure false := by
+  simp [writerLiveM, hExists, hOpen, hTry, hUnlock]
+
+/-- **When `lockExists` is true and `tryLock` fails, a writer is live**. -/
+theorem writerLiveM_locked {m : Type → Type} [Monad m] [LawfulMonad m] {h : Type}
+    (ports : WriterLivePorts m h) (path : String) (handle : h)
+    (hExists : ports.lockExists (lockPath path) = pure true)
+    (hOpen : ports.openLock (lockPath path) = pure handle)
+    (hTry : ports.tryLock handle = pure false) :
+    writerLiveM ports path = pure true := by
+  simp [writerLiveM, hExists, hOpen, hTry]
+
+/-- **`fileLogFencedM` always produces a fenced backend named `"file"`**. -/
+theorem fileLogFencedM_fenced {m : Type → Type} [Monad m] [LawfulMonad m] {ref h : Type} {shM : Type → Type}
+    (ports : FencedFilePorts m ref h) (sh : VbmJournal.Shims shM) (path : String) (r : ref)
+    (hMk : ports.mkRef none = pure r) :
+    fileLogFencedM ports sh path =
+      pure
+        { name := "file"
+          sh
+          fenced := true
+          acquire := do
+            let handle ← ports.openLock (lockPath path)
+            if !(← ports.tryLock handle) then
+              ports.throwHeld (heldMsg path)
+            ports.setRef r (some handle)
+          release := ports.setRef r none
+          reset := ports.writeFile path "" } := by
+  simp [fileLogFencedM, hMk]
+
+/-- **An unfenced `memLogM` has `fenced = false` and `acquire = pure ()`**. -/
+theorem memLogM_unfenced {m : Type → Type} [Monad m] {shM : Type → Type} [Applicative shM]
+    (ports : MemLogPorts m shM) :
+    (memLogM ports false).fenced = false ∧ (memLogM ports false).acquire = pure () := by
+  simp [memLogM]
+
+/-- **A fenced `memLogM` has `fenced = true` and `acquire` checks `getHeld` before setting it**. -/
+theorem memLogM_fenced_acquire {m : Type → Type} [Monad m] {shM : Type → Type} [Applicative shM]
+    (ports : MemLogPorts m shM) :
+    (memLogM ports true).fenced = true ∧
+      (memLogM ports true).acquire = (do if ← ports.getHeld then ports.throwHeld memHeldMsg else ports.setHeld true) := by
+  simp [memLogM]
+
+/-- **`memLinesM` over a pure store returns `linesOfBytes bs`**. -/
+theorem memLinesM_pure {m : Type → Type} [Monad m] [LawfulMonad m]
+    (getStore : m ByteArray) (bs : ByteArray) (hStore : getStore = pure bs) :
+    memLinesM getStore = pure (linesOfBytes bs) := by
+  simp [memLinesM, hStore]
+
+/-- Non-vacuity: `writerLiveM` in `Id` distinguishes missing, unlocked, and locked states. -/
+example :
+    let missingPorts : WriterLivePorts Id Unit :=
+      { lockExists := fun _ => false, openLock := fun _ => (), tryLock := fun _ => false, unlock := fun _ => () }
+    let unlockedPorts : WriterLivePorts Id Unit :=
+      { lockExists := fun _ => true, openLock := fun _ => (), tryLock := fun _ => true, unlock := fun _ => () }
+    let lockedPorts : WriterLivePorts Id Unit :=
+      { lockExists := fun _ => true, openLock := fun _ => (), tryLock := fun _ => false, unlock := fun _ => () }
+    writerLiveM missingPorts "/tmp/a.journal" = false ∧
+      writerLiveM unlockedPorts "/tmp/a.journal" = false ∧
+      writerLiveM lockedPorts "/tmp/a.journal" = true := by
+  exact ⟨rfl, rfl, rfl⟩
+
+/-- Non-vacuity: `fileLogFencedM` in `Id` returns a fenced `"file"` backend and `memLogM` respects `fenced`. -/
+example (sh : VbmJournal.Shims Id) :
+    let fp : FencedFilePorts Id Unit Unit :=
+      { mkRef := fun _ => (), setRef := fun _ _ => (), openLock := fun _ => (), tryLock := fun _ => true,
+        throwHeld := fun _ => (), writeFile := fun _ _ => () }
+    let mp : MemLogPorts Id Id :=
+      { write := fun _ => (), readAll := ByteArray.empty, truncate := fun _ => (), putSigError := fun _ => (),
+        reset := (), getHeld := false, setHeld := fun _ => (), throwHeld := fun _ => () }
+    (fileLogFencedM fp sh "/tmp/a.journal").fenced = true ∧
+      (memLogM mp false).fenced = false ∧
+      (memLogM mp true).fenced = true := by
+  exact ⟨rfl, rfl, rfl⟩
+
 end LungSpec.JournalOpen
