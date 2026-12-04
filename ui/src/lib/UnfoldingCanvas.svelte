@@ -43,7 +43,7 @@
   import MapRelView from "./MapRelView.svelte";
   import WorkerTailViewer from "./WorkerTailViewer.svelte";
   import { shortTaskTitle } from "./taskTitle";
-  import { completionPct, formatCompletionSummary, formatKrTarget, formatKrValue, initiativeBadge, krStatusClass } from "./okr";
+  import { completionPct, formatCompletionCounts, formatCompletionSummary, formatKrTarget, formatKrValue, initiativeBadge, krStatusClass } from "./okr";
 
   export type ZoomLevel = "portfolio" | "project" | "initiative" | "work-unit";
   export type { UtilitySection };
