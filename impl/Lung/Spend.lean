@@ -41,64 +41,38 @@ open LeanJson.Compat LungSpec
 
 namespace Lung.Spend
 
-/-- **The run's money, as the handler keeps it**: the spec's `Account` (exact picodollars, the last call's cost, whether a
-cost became unknowable) and the number of extensions the judge has granted so far (`k`, from which the checkpoint is
-computed: `Spend.Limits.checkpoint`). -/
-structure Ctx where
-  /-- The exact account: what the run has spent, in picodollars. -/
-  account : LungSpec.Spend.Account := ⟨0, 0, 0, false⟩
-  /-- The extensions taken so far: `Spend.plan` reads the checkpoint from it. -/
-  k : Nat := 0
-  deriving DecidableEq, Repr
+/-- **The run's money, as the handler keeps it** (`LungSpec.SpendCall.Ctx`). -/
+abbrev Ctx := LungSpec.SpendCall.Ctx
 
 /-- **The money a run starts with**: nothing spent, no call yet, no extension. -/
-def Ctx.initial : Ctx := ⟨⟨0, 0, 0, false⟩, 0⟩
+abbrev Ctx.initial : Ctx := LungSpec.SpendCall.Ctx.initial
 
 /-- **One call's usage as the spec reads it**: delegates to `LungSpec.SpendCall.usageOf`. -/
-def usageOf (u : Option VbmLlm.OpenAI.Usage) : Option LungSpec.Spend.Usage := LungSpec.SpendCall.usageOf u
+abbrev usageOf : Option VbmLlm.OpenAI.Usage → Option LungSpec.Spend.Usage := LungSpec.SpendCall.usageOf
 
 /-- **The state a checkpoint's questions are asked about** (`LungSpec.SpendCall.state`). -/
-def state (intent : String) (spent allowance : Nat) (recent : String) : Json :=
-  LungSpec.SpendCall.state intent spent allowance recent
+abbrev state : String → Nat → Nat → String → Json := LungSpec.SpendCall.state
 
 /-- **The two questions a checkpoint asks**: `LungSpec.SpendRun.questions` — `progress` and `success`, each the wording of
 `LungSpec.SpendQuestions`. -/
-def questions : List (String × JudgeWire.Question) := LungSpec.SpendRun.questions
+abbrev questions : List (String × JudgeWire.Question) := LungSpec.SpendRun.questions
 
 /-- The audit trail of the judge's calls: the same file `lung-agent judge` appends to (`Lung.Judge.trailPath`). -/
-def trail : IO String := Lung.Judge.trailPath
+abbrev trail : IO String := Lung.Judge.trailPath
 
-/-- **The judgements of a checkpoint**: the two answers of the reply, `failed` for each the reply did not give
-(`LungSpec.JudgeRun.judgmentsOf`, the fail-closed reading of a whole set); and with no reply at all, the same reading of a
-reply that carries nothing, which is `failed` for both (`LungSpec.JudgeRun.set_judgments_failed`). Nothing here reads a
-reply's text: the answers are `JudgeWire.decode`'s. -/
-def judgments (reply : Option Json) : List (String × Judge.Judgment) := LungSpec.SpendCall.judgments reply
+/-- **The judgements of a checkpoint**: delegates to `LungSpec.SpendCall.judgments`. -/
+abbrev judgments : Option Json → List (String × Judge.Judgment) := LungSpec.SpendCall.judgments
 
-/-- **What the run does after one reply** (the spec's decision, performed): the reply's cost is recorded in the account,
-`Spend.plan` is consulted, and when it says `ask` the two questions go to the decision model and `Spend.resolve` turns
-its answers into the decision. A judge call that could not be made, or a reply that does not decode, is `failed` for both
-questions and therefore **extends** the run (the fuse is the backstop). -/
+/-- **What the run does after one reply**, binding OS/substrate ports to `LungSpec.SpendCall.afterReplyM`. -/
 def afterReply (settings : Option LungSpec.SpendRun.Settings) (c : Ctx) (intent : String) (recent : String)
-    (usage : Option LungSpec.Spend.Usage) (reported : Option VbmLlm.Amount) : IO (Ctx × LungSpec.Spend.Step) := do
-  let some st := settings | return (c, LungSpec.SpendRead.idle)   -- off: no money settings supplied
-  let step := LungSpec.SpendRun.afterReply st c.k c.account usage reported
-  match LungSpec.SpendRead.askOf step.plan with
-  | some _ =>
-    let cfg ← Lung.Judge.config
-    -- a bound the substrate cannot take (or `0`) makes no call: `failed` extends the run (`LungSpec.SpendCall.callOf`)
-    let js ← match LungSpec.SpendCall.callOf cfg.deadline with
-      | none => pure (judgments none)
-      | some bound => do
-        let st' := state intent step.account.spent st.allowance recent
-        let reply ← Lung.Judge.send cfg.url cfg.key bound (JudgeRead.requestFor cfg.model cfg.key (some st') questions)
-        -- the audit record of this call, as `lung-agent judge` writes it: the set's name, the answers, the usage and the
-        -- hash of the state (never the state itself). A failed append is ignored (a read-only home must not turn a good
-        -- judgement into a failed one), and the record is written whether the reply decoded or not
-        Lung.Judge.appendRecord (← trail) (LungSpec.SpendCall.auditRecord (Lung.sha256Hex st'.compress) (judgments reply) reply)
-        pure (judgments reply)
-    let (k, decided) := LungSpec.SpendCall.settle Judge.Thresholds.default st c.k step.account js
-    return ({ account := step.account, k }, decided)
-  | none => return ({ account := step.account, k := c.k }, step.plan)
+    (usage : Option LungSpec.Spend.Usage) (reported : Option VbmLlm.Amount) : IO (Ctx × LungSpec.Spend.Step) :=
+  LungSpec.SpendCall.afterReplyM
+    Lung.Judge.config
+    Lung.Judge.send
+    trail
+    Lung.Judge.appendRecord
+    Lung.sha256Hex
+    settings c intent recent usage reported
 
 /-- **The last events of the run, as TEXT for the model to read**: the messages the request carried, one after another,
 each with its role — the model's own words, the tools it called and what came back. No code parses this string: it is what

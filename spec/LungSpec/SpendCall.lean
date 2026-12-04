@@ -1,5 +1,6 @@
 import LeanJson.Compat
 import LungSpec.SpendRead
+import LungSpec.JudgeRead
 import VbmLlm.OpenAI.Response
 /-! # LungSpec.SpendCall: what `Lung.Spend.afterReply` decides at a checkpoint, as pure functions (decision 0043, 0047)
 
@@ -12,8 +13,9 @@ import VbmLlm.OpenAI.Response
 * **The judgements of a reply** (`judgments`): the two answers of a decoded reply; with no reply, the reading of a reply that carries nothing (every question `failed`).
 * **The usage the audit record carries** (`auditUsage`) and **the audit record itself** (`auditRecord`): the set `spend`, the answers, the usage of the reply (none, when no reply) and the hash of the state.
 * **The decision after the answers** (`settle`): the extensions taken and the decision, from the two answers of the set.
+* **The checkpoint/judge orchestration** (`Ctx`, `afterReplyM`): the monadic step after a reply over pure effect ports (`readConfig`, `sendJudge`, `readTrailPath`, `appendRecord`, `sha256Hex`).
 
-Proved, each beside a non-vacuity witness: `usageOf_none`, `usageOf_some`, `state_keys`, `stopSay_eq`, `callOf_none`, `callOf_zero`, `callOf_some`, `callOf_none_iff`, `judgments_none`, `judgments_some`, `judgments_names`, `auditUsage_none`, `auditUsage_some`, `auditRecord_set`, `auditRecord_hash`, `settle_fst`, `settle_snd`, `settle_empty`, `settle_fuse`.
+Proved, each beside a non-vacuity witness: `usageOf_none`, `usageOf_some`, `state_keys`, `stopSay_eq`, `callOf_none`, `callOf_zero`, `callOf_some`, `callOf_none_iff`, `judgments_none`, `judgments_some`, `judgments_names`, `auditUsage_none`, `auditUsage_some`, `auditRecord_set`, `auditRecord_hash`, `settle_fst`, `settle_snd`, `settle_empty`, `settle_fuse`, `afterReplyM_none`, `afterReplyM_non_ask`, `afterReplyM_ask_no_bound`, `afterReplyM_ask_call_none`, `afterReplyM_ask_call_fuse`.
 
 Not proved: that the audit record's content or the judge's answers are right (those are the judge's and `LungSpec.JudgeRun`'s). -/
 namespace LungSpec.SpendCall
@@ -208,5 +210,151 @@ example : settle Judge.Thresholds.default ⟨1, 1, none⟩ 0 ⟨0, 0, 0, false�
 -- the hypotheses of `settle_fuse` can hold: an account at the fuse
 example : (settle Judge.Thresholds.default ⟨1, 1, none⟩ 0 ⟨1, 1, 1, false⟩ []).2 = .stop .fuse :=
   settle_fuse _ _ _ _ _ rfl (by decide)
+
+/-! ## Checkpoint and judge orchestration -/
+
+/-- **The run's money, as the handler keeps it**: the spec's `Account` (exact picodollars, the last call's cost, whether a
+cost became unknowable) and the number of extensions the judge has granted so far (`k`, from which the checkpoint is
+computed: `Spend.Limits.checkpoint`). -/
+structure Ctx where
+  /-- The exact account: what the run has spent, in picodollars. -/
+  account : Spend.Account := ⟨0, 0, 0, false⟩
+  /-- The extensions taken so far: `Spend.plan` reads the checkpoint from it. -/
+  k : Nat := 0
+  deriving DecidableEq, Repr
+
+/-- **The money a run starts with**: nothing spent, no call yet, no extension. -/
+def Ctx.initial : Ctx := ⟨⟨0, 0, 0, false⟩, 0⟩
+
+/-- **What the run does after one reply, over pure effect ports**: when `settings` is `none`, returns `(c, SpendRead.idle)`;
+otherwise records the reply's cost via `SpendRun.afterReply`, and when `SpendRead.askOf step.plan = some ()`, reads the
+judge config, asks the judge if `callOf cfg.deadline = some bound` (appending the audit record), and settles the
+decision via `settle`. -/
+def afterReplyM {m : Type → Type} [Monad m]
+    (readConfig : m JudgeRead.Config)
+    (sendJudge : String → String → UInt32 → Option String → m (Option Json))
+    (readTrailPath : m String)
+    (appendRecord : String → Json → m Unit)
+    (sha256Hex : String → String)
+    (settings : Option SpendRun.Settings) (c : Ctx) (intent recent : String)
+    (usage : Option Spend.Usage) (reported : Option LeanJson.Number) : m (Ctx × Spend.Step) := do
+  let some st := settings | return (c, SpendRead.idle)
+  let step := SpendRun.afterReply st c.k c.account usage reported
+  match SpendRead.askOf step.plan with
+  | some _ =>
+    let cfg ← readConfig
+    let js ← match callOf cfg.deadline with
+      | none => pure (judgments none)
+      | some bound => do
+        let st' := state intent step.account.spent st.allowance recent
+        let reply ← sendJudge cfg.url cfg.key bound (JudgeRead.requestFor cfg.model cfg.key (some st') SpendRun.questions)
+        appendRecord (← readTrailPath) (auditRecord (sha256Hex st'.compress) (judgments reply) reply)
+        pure (judgments reply)
+    let (k, decided) := settle Judge.Thresholds.default st c.k step.account js
+    return ({ account := step.account, k }, decided)
+  | none => return ({ account := step.account, k := c.k }, step.plan)
+
+/-- When `settings` is `none`, `afterReplyM` performs no effects, keeps `c` unchanged, and returns `SpendRead.idle`. -/
+theorem afterReplyM_none {m : Type → Type} [Monad m]
+    (readConfig : m JudgeRead.Config)
+    (sendJudge : String → String → UInt32 → Option String → m (Option Json))
+    (readTrailPath : m String)
+    (appendRecord : String → Json → m Unit)
+    (sha256Hex : String → String)
+    (c : Ctx) (intent recent : String) (usage : Option Spend.Usage) (reported : Option LeanJson.Number) :
+    afterReplyM readConfig sendJudge readTrailPath appendRecord sha256Hex none c intent recent usage reported =
+      pure (c, SpendRead.idle) := rfl
+
+/-- When `step.plan ≠ .ask`, `afterReplyM` performs no judge effects, keeps `c.k`, and returns `step.plan`. -/
+theorem afterReplyM_non_ask {m : Type → Type} [Monad m]
+    (readConfig : m JudgeRead.Config)
+    (sendJudge : String → String → UInt32 → Option String → m (Option Json))
+    (readTrailPath : m String)
+    (appendRecord : String → Json → m Unit)
+    (sha256Hex : String → String)
+    (st : SpendRun.Settings) (c : Ctx) (intent recent : String)
+    (usage : Option Spend.Usage) (reported : Option LeanJson.Number)
+    (hna : (SpendRun.afterReply st c.k c.account usage reported).plan ≠ .ask) :
+    afterReplyM readConfig sendJudge readTrailPath appendRecord sha256Hex (some st) c intent recent usage reported =
+      let step := SpendRun.afterReply st c.k c.account usage reported
+      pure ({ account := step.account, k := c.k }, step.plan) := by
+  have hask : SpendRead.askOf (SpendRun.afterReply st c.k c.account usage reported).plan = none := by
+    simp [SpendRead.askOf, hna]
+  simp [afterReplyM, hask]
+
+/-- When `step.plan = .ask` and `callOf cfg.deadline = none`, no HTTP call or audit append runs, and `settle` runs on
+`judgments none` (which extends below the fuse when costs are known). -/
+theorem afterReplyM_ask_no_bound {m : Type → Type} [Monad m] [LawfulMonad m]
+    (cfg : JudgeRead.Config) (hcall : callOf cfg.deadline = none)
+    (sendJudge : String → String → UInt32 → Option String → m (Option Json))
+    (readTrailPath : m String)
+    (appendRecord : String → Json → m Unit)
+    (sha256Hex : String → String)
+    (st : SpendRun.Settings) (c : Ctx) (intent recent : String)
+    (usage : Option Spend.Usage) (reported : Option LeanJson.Number)
+    (hask : (SpendRun.afterReply st c.k c.account usage reported).plan = .ask) :
+    afterReplyM (pure cfg) sendJudge readTrailPath appendRecord sha256Hex (some st) c intent recent usage reported =
+      let step := SpendRun.afterReply st c.k c.account usage reported
+      let (k, decided) := settle Judge.Thresholds.default st c.k step.account (judgments none)
+      pure ({ account := step.account, k }, decided) := by
+  have hask' : SpendRead.askOf (SpendRun.afterReply st c.k c.account usage reported).plan = some () :=
+    (SpendRead.askOf_iff _).mpr hask
+  simp [afterReplyM, hask', hcall]
+
+/-- When `step.plan = .ask`, `callOf cfg.deadline = some bound`, and `sendJudge` returns `none`, `afterReplyM` appends the
+fail-closed audit record and settles on `judgments none`. -/
+theorem afterReplyM_ask_call_none {m : Type → Type} [Monad m] [LawfulMonad m]
+    (cfg : JudgeRead.Config) (bound : UInt32) (hcall : callOf cfg.deadline = some bound)
+    (trail : String) (appendRecord : String → Json → m Unit) (sha256Hex : String → String)
+    (st : SpendRun.Settings) (c : Ctx) (intent recent : String)
+    (usage : Option Spend.Usage) (reported : Option LeanJson.Number)
+    (hask : (SpendRun.afterReply st c.k c.account usage reported).plan = .ask) :
+    afterReplyM (pure cfg) (fun _ _ _ _ => pure none) (pure trail) appendRecord sha256Hex
+        (some st) c intent recent usage reported =
+      (do
+        let step := SpendRun.afterReply st c.k c.account usage reported
+        let st' := state intent step.account.spent st.allowance recent
+        appendRecord trail (auditRecord (sha256Hex st'.compress) (judgments none) none)
+        let (k, decided) := settle Judge.Thresholds.default st c.k step.account (judgments none)
+        pure ({ account := step.account, k }, decided)) := by
+  have hask' : SpendRead.askOf (SpendRun.afterReply st c.k c.account usage reported).plan = some () :=
+    (SpendRead.askOf_iff _).mpr hask
+  simp [afterReplyM, hask', hcall]
+
+/-- At or past the fuse, `afterReplyM` settles to `.stop .fuse` even when the plan asks and the judge returns `none`. -/
+theorem afterReplyM_ask_call_fuse
+    (cfg : JudgeRead.Config) (bound : UInt32) (hcall : callOf cfg.deadline = some bound)
+    (trail : String) (sha256Hex : String → String)
+    (st : SpendRun.Settings) (c : Ctx) (intent recent : String)
+    (usage : Option Spend.Usage) (reported : Option LeanJson.Number)
+    (hask : (SpendRun.afterReply st c.k c.account usage reported).plan = .ask)
+    (hu : (SpendRun.afterReply st c.k c.account usage reported).account.unknown = false)
+    (hf : st.fuse ≤ (SpendRun.afterReply st c.k c.account usage reported).account.spent) :
+    (Id.run (afterReplyM (m := Id) (pure cfg) (fun _ _ _ _ => pure none) (pure trail)
+      (fun _ _ => pure ()) sha256Hex (some st) c intent recent usage reported)).2 = .stop .fuse := by
+  rw [afterReplyM_ask_call_none cfg bound hcall trail (fun _ _ => pure ()) sha256Hex st c intent recent usage reported hask]
+  exact settle_fuse Judge.Thresholds.default st c.k _ (judgments none) hu hf
+
+/-! ## Non-vacuity witnesses -/
+
+example : Id.run (afterReplyM (m := Id) (pure ⟨"m", "u", "k", 0⟩) (fun _ _ _ _ => none)
+    (pure "/t") (fun _ _ => ()) (fun _ => "h") none Ctx.initial "task" "recent" none none) =
+    (Ctx.initial, SpendRead.idle) := rfl
+
+example : Id.run (afterReplyM (m := Id) (pure ⟨"m", "u", "k", 0⟩) (fun _ _ _ _ => none)
+    (pure "/t") (fun _ _ => ()) (fun _ => "h") (some ⟨100, 1000, none⟩) Ctx.initial "task" "recent" none (some ⟨false, .zero, none, none⟩)) =
+    ({ account := ⟨0, 1, 0, false⟩, k := 0 }, .continue) := by decide +kernel
+
+example : Id.run (afterReplyM (m := Id) (pure ⟨"m", "u", "k", 0⟩) (fun _ _ _ _ => none)
+    (pure "/t") (fun _ _ => ()) (fun _ => "h") (some ⟨100, 1000, none⟩) ⟨⟨95, 1, 10, false⟩, 0⟩ "task" "recent" (some ⟨0, 0, 0, some 5⟩) none) =
+    ({ account := ⟨100, 2, 5, false⟩, k := 1 }, .extend) := by decide +kernel
+
+example : Id.run (afterReplyM (m := Id) (pure ⟨"m", "u", "k", 5000⟩) (fun _ _ _ _ => none)
+    (pure "/t") (fun _ _ => ()) (fun _ => "h") (some ⟨100, 1000, none⟩) ⟨⟨95, 1, 10, false⟩, 0⟩ "task" "recent" (some ⟨0, 0, 0, some 5⟩) none) =
+    ({ account := ⟨100, 2, 5, false⟩, k := 1 }, .extend) := by decide +kernel
+
+example : (Id.run (afterReplyM (m := Id) (pure ⟨"m", "u", "k", 5000⟩) (fun _ _ _ _ => none)
+    (pure "/t") (fun _ _ => ()) (fun _ => "h") (some ⟨100, 100, none⟩) ⟨⟨100, 10, 1, false⟩, 0⟩ "task" "recent" none (some ⟨false, .zero, none, none⟩))).2 =
+    .stop .fuse := by decide +kernel
 
 end LungSpec.SpendCall
