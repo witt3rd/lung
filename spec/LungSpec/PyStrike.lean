@@ -1,6 +1,7 @@
 import LeanJson.Compat
 import LungSpec.JsonRead
 import LungSpec.Outcome
+import LungSpec.ProcProgress
 /-! # One strike of the Python executor: what is sent, what came back and what becomes of the guest, as functions (glue D2b)
 
 `Python.Sandbox.strike` sent a request line to a guest process inside the jail, waited for its answer up to a wall-clock limit and decided, for each way it could end,
@@ -261,6 +262,151 @@ theorem extractPython_empty : extractPython "" = none := by
 #guard extractPython "```bash\necho hi\n```\n```py\nx = 1\n```" == some "x = 1\n"
 #guard extractPython "```python\na = 1\n```\n```py\nb = 2\n```" == some "a = 1\n"
 #guard extractPython "```python\na = 1" == some "a = 1"
-#guard extractPython "```  python  \nz = 3\n```" == some "z = 3\n" 
+#guard extractPython "```  python  \nz = 3\n```" == some "z = 3\n"
+
+/-! ### `/proc` process-tree parsers and snapshot delta builder (`LungSpec.ProcProgress`) -/
+
+/-- Snapshot of a process tree's `/proc` counters; `none` for any counter that could not be read. -/
+structure ProcSnap where
+  cpuMs       : Option Nat := none
+  bytes       : Option Nat := none
+  descendants : Option Nat := none
+  rssKb       : Option Nat := none
+  deriving DecidableEq, Repr
+
+/-- Total CPU ticks (`utime + stime + cutime + cstime`) from `/proc/<pid>/stat`, or `none` if malformed. -/
+def parseStatCpuTicks (s : String) : Option Nat :=
+  match (s.splitOn ")").reverse with
+  | after :: _ :: _ =>
+    let fs := (after.splitOn " ").filter (· != "")
+    match fs[11]?, fs[12]?, fs[13]?, fs[14]? with
+    | some u, some st, some cu, some cs =>
+      match u.toNat?, st.toNat?, cu.toNat?, cs.toNat? with
+      | some u, some st, some cu, some cs => some (u + st + cu + cs)
+      | _, _, _, _ => none
+    | _, _, _, _ => none
+  | _ => none
+
+/-- `wchar:` byte count from `/proc/<pid>/io`, or `none` if absent or malformed. -/
+def parseIoWchar (s : String) : Option Nat :=
+  (s.splitOn "\n").findSome? fun line =>
+    let fs := (line.splitOn " ").filter (· != "")
+    match fs[0]?, fs[1]? with
+    | some "wchar:", some v => v.trimAscii.toString.toNat?
+    | _, _ => none
+
+/-- `VmRSS:` in KiB from `/proc/<pid>/status`, or `none` if absent or malformed. -/
+def parseStatusRssKb (s : String) : Option Nat :=
+  (s.splitOn "\n").findSome? fun line =>
+    let fs := (line.splitOn " ").flatMap (·.splitOn "\t") |>.filter (· != "")
+    match fs[0]?, fs[1]? with
+    | some "VmRSS:", some v => v.trimAscii.toString.toNat?
+    | _, _ => none
+
+/-- Parse whitespace-separated child PIDs from `/proc/<pid>/task/<tid>/children`. -/
+def parseChildrenPids (s : String) : List Nat :=
+  ((s.splitOn " ").flatMap fun tok => tok.splitOn "\n").filterMap fun tok =>
+    let t := tok.trimAscii.toString
+    if t.isEmpty then none else t.toNat?
+
+/-- Sum present `Option Nat` values, returning `none` when none are present. -/
+def sumOpts (xs : List (Option Nat)) : Option Nat :=
+  let vals := xs.filterMap id
+  if vals.isEmpty then none else some (vals.foldl (· + ·) 0)
+
+/-- Build a `LungSpec.ProcProgress.Obs` from two consecutive `ProcSnap`s and update `lastByteMs`. -/
+def obsFromSnaps (prev cur : ProcSnap) (t0 now lastByteMs : Nat) :
+    LungSpec.ProcProgress.Obs × Nat :=
+  let cpuDelta := cur.cpuMs.bind fun c => prev.cpuMs.map fun p => c - p
+  let bytesDelta := cur.bytes.bind fun c => prev.bytes.map fun p => c - p
+  let nextLastByteMs :=
+    match bytesDelta with
+    | some d => if d > 0 then now else lastByteMs
+    | none => lastByteMs
+  let sinceByteMs :=
+    match cur.bytes with
+    | some _ => some (now - nextLastByteMs)
+    | none => none
+  let obs : LungSpec.ProcProgress.Obs :=
+    { kind := .strike
+    , elapsedMs := now - t0
+    , cpuMsDelta := cpuDelta
+    , bytesDelta := bytesDelta
+    , sinceByteMs := sinceByteMs
+    , descendants := cur.descendants
+    , rssKb := cur.rssKb }
+  (obs, nextLastByteMs)
+
+theorem parseStatCpuTicks_empty : parseStatCpuTicks "" = none := by
+  have h : "".splitOn ")" = [""] := by
+    unfold String.splitOn; rw [String.splitOnAux]; rfl
+  simp [parseStatCpuTicks, h]
+
+theorem sumOpts_single (n : Nat) : sumOpts [some n] = some n := by simp [sumOpts]
+
+theorem sumOpts_nil : sumOpts [] = none := rfl
+
+theorem sumOpts_none_cons (xs : List (Option Nat)) : sumOpts (none :: xs) = sumOpts xs := rfl
+
+theorem obsFromSnaps_kind (prev cur : ProcSnap) (t0 now lastByteMs : Nat) :
+    (obsFromSnaps prev cur t0 now lastByteMs).1.kind = .strike := rfl
+
+theorem obsFromSnaps_elapsed (prev cur : ProcSnap) (t0 now lastByteMs : Nat) :
+    (obsFromSnaps prev cur t0 now lastByteMs).1.elapsedMs = now - t0 := rfl
+
+theorem obsFromSnaps_empty (t0 now lastByteMs : Nat) :
+    obsFromSnaps {} {} t0 now lastByteMs =
+      ({ kind := .strike, elapsedMs := now - t0 }, lastByteMs) := rfl
+
+theorem obsFromSnaps_cpuDelta_none_of_cur (prev : ProcSnap) (cur : ProcSnap) (t0 now lastByteMs : Nat)
+    (h : cur.cpuMs = none) :
+    (obsFromSnaps prev cur t0 now lastByteMs).1.cpuMsDelta = none := by
+  simp [obsFromSnaps, h]
+
+theorem obsFromSnaps_cpuDelta_none_of_prev (prev : ProcSnap) (cur : ProcSnap) (t0 now lastByteMs : Nat)
+    (h : prev.cpuMs = none) :
+    (obsFromSnaps prev cur t0 now lastByteMs).1.cpuMsDelta = none := by
+  cases hc : cur.cpuMs <;> simp [obsFromSnaps, hc, h]
+
+theorem obsFromSnaps_bytes_advance (prev cur : ProcSnap) (p c t0 now lastByteMs : Nat)
+    (hp : prev.bytes = some p) (hc : cur.bytes = some c) (hadv : c - p > 0) :
+    (obsFromSnaps prev cur t0 now lastByteMs).2 = now ∧
+    (obsFromSnaps prev cur t0 now lastByteMs).1.bytesDelta = some (c - p) ∧
+    (obsFromSnaps prev cur t0 now lastByteMs).1.sinceByteMs = some 0 := by
+  simp [obsFromSnaps, hp, hc, hadv]
+
+theorem obsFromSnaps_bytes_stall (prev cur : ProcSnap) (p c t0 now lastByteMs : Nat)
+    (hp : prev.bytes = some p) (hc : cur.bytes = some c) (hst : ¬ (c - p > 0)) :
+    (obsFromSnaps prev cur t0 now lastByteMs).2 = lastByteMs ∧
+    (obsFromSnaps prev cur t0 now lastByteMs).1.bytesDelta = some (c - p) ∧
+    (obsFromSnaps prev cur t0 now lastByteMs).1.sinceByteMs = some (now - lastByteMs) := by
+  simp [obsFromSnaps, hp, hc, hst]
+
+theorem obsFromSnaps_sinceByte_none (prev cur : ProcSnap) (t0 now lastByteMs : Nat)
+    (hc : cur.bytes = none) :
+    (obsFromSnaps prev cur t0 now lastByteMs).1.sinceByteMs = none ∧
+    (obsFromSnaps prev cur t0 now lastByteMs).2 = lastByteMs := by
+  simp [obsFromSnaps, hc]
+
+/- Non-vacuity witnesses for `/proc` parsers and `obsFromSnaps`: -/
+#guard parseStatCpuTicks "369 (py (test)) R 2 0 0 0 -1 4194304 1065 0 0 0 12 3 4 5 30 10" == some 24
+#guard parseStatCpuTicks "bad stat line" == none
+#guard parseIoWchar "rchar: 100\nwchar: 4096\nsyscr: 1\n" == some 4096
+#guard parseIoWchar "rchar: 100\n" == none
+#guard parseStatusRssKb "Name:\tpython3\nVmRSS:\t   9728 kB\n" == some 9728
+#guard parseStatusRssKb "Name:\tpython3\n" == none
+#guard parseChildrenPids "411 412\n" == [411, 412]
+#guard sumOpts [none, some 10, none, some 5] == some 15
+#guard sumOpts [none, none] == none
+#guard (obsFromSnaps
+  { cpuMs := some 100, bytes := some 500, descendants := some 1, rssKb := some 8000 }
+  { cpuMs := some 150, bytes := some 700, descendants := some 2, rssKb := some 9000 }
+  1000 1300 1000) ==
+  ({ kind := .strike, elapsedMs := 300, cpuMsDelta := some 50, bytesDelta := some 200,
+     sinceByteMs := some 0, descendants := some 2, rssKb := some 9000 }, 1300)
+#guard (obsFromSnaps
+  { cpuMs := some 150, bytes := some 700 }
+  { cpuMs := some 150, bytes := some 700 }
+  1000 1600 1300).2 == 1300
 
 end LungSpec.PyStrike

@@ -135,15 +135,10 @@ def Sandbox.settle (sb : Sandbox) (v : LungSpec.PyStrike.Verdict) : IO Reply := 
   else if let some _ := v.forget then sb.child.set none
   pure v.reply
 
-/-! ### `/proc` process-tree observation for `LungSpec.ProcProgress` (pure parsers + thin `IO.FS` readers) -/
+/-! ### `/proc` process-tree observation for `LungSpec.ProcProgress` (`LungSpec.PyStrike` parsers + thin `IO.FS` readers) -/
 
-/-- Snapshot of a process tree's `/proc` counters; `none` for any counter that could not be read. -/
-structure ProcSnap where
-  cpuMs       : Option Nat := none
-  bytes       : Option Nat := none
-  descendants : Option Nat := none
-  rssKb       : Option Nat := none
-  deriving DecidableEq, Repr
+/-- Snapshot of a process tree's `/proc` counters (`LungSpec.PyStrike.ProcSnap`). -/
+abbrev ProcSnap := LungSpec.PyStrike.ProcSnap
 
 private def readOpt (p : System.FilePath) : IO (Option String) := do
   try pure (some (← IO.FS.readFile p)) catch _ => pure none
@@ -151,44 +146,17 @@ private def readOpt (p : System.FilePath) : IO (Option String) := do
 private def readDirOpt (p : System.FilePath) : IO (Option (Array IO.FS.DirEntry)) := do
   try pure (some (← p.readDir)) catch _ => pure none
 
-/-- Total CPU ticks (`utime + stime + cutime + cstime`) from `/proc/<pid>/stat`, or `none` if malformed. -/
-def parseStatCpuTicks (s : String) : Option Nat :=
-  match (s.splitOn ")").reverse with
-  | after :: _ :: _ =>
-    let fs := (after.splitOn " ").filter (· != "")
-    match fs[11]?, fs[12]?, fs[13]?, fs[14]? with
-    | some u, some st, some cu, some cs =>
-      match u.toNat?, st.toNat?, cu.toNat?, cs.toNat? with
-      | some u, some st, some cu, some cs => some (u + st + cu + cs)
-      | _, _, _, _ => none
-    | _, _, _, _ => none
-  | _ => none
+/-- Total CPU ticks from `/proc/<pid>/stat` (`LungSpec.PyStrike.parseStatCpuTicks`). -/
+abbrev parseStatCpuTicks := LungSpec.PyStrike.parseStatCpuTicks
 
-/-- `wchar:` byte count from `/proc/<pid>/io`, or `none` if absent or malformed. -/
-def parseIoWchar (s : String) : Option Nat :=
-  (s.splitOn "\n").findSome? fun line =>
-    let fs := (line.splitOn " ").filter (· != "")
-    match fs[0]?, fs[1]? with
-    | some "wchar:", some v => v.trimAscii.toString.toNat?
-    | _, _ => none
+/-- `wchar:` byte count from `/proc/<pid>/io` (`LungSpec.PyStrike.parseIoWchar`). -/
+abbrev parseIoWchar := LungSpec.PyStrike.parseIoWchar
 
-/-- `VmRSS:` in KiB from `/proc/<pid>/status`, or `none` if absent or malformed. -/
-def parseStatusRssKb (s : String) : Option Nat :=
-  (s.splitOn "\n").findSome? fun line =>
-    let fs := (line.splitOn " ").flatMap (·.splitOn "\t") |>.filter (· != "")
-    match fs[0]?, fs[1]? with
-    | some "VmRSS:", some v => v.trimAscii.toString.toNat?
-    | _, _ => none
+/-- `VmRSS:` in KiB from `/proc/<pid>/status` (`LungSpec.PyStrike.parseStatusRssKb`). -/
+abbrev parseStatusRssKb := LungSpec.PyStrike.parseStatusRssKb
 
-/-- Parse whitespace-separated child PIDs from `/proc/<pid>/task/<tid>/children`. -/
-def parseChildrenPids (s : String) : List Nat :=
-  ((s.splitOn " ").flatMap fun tok => tok.splitOn "\n").filterMap fun tok =>
-    let t := tok.trimAscii.toString
-    if t.isEmpty then none else t.toNat?
-
-private def sumOpts (xs : List (Option Nat)) : Option Nat :=
-  let vals := xs.filterMap id
-  if vals.isEmpty then none else some (vals.foldl (· + ·) 0)
+/-- Whitespace-separated child PIDs from `/proc/<pid>/task/<tid>/children` (`LungSpec.PyStrike.parseChildrenPids`). -/
+abbrev parseChildrenPids := LungSpec.PyStrike.parseChildrenPids
 
 /-- Collect the live process tree rooted at `rootPid` via `/proc/<pid>/task/*/children`. -/
 private partial def collectProcTree (rootPid : Nat) : IO (List Nat) := do
@@ -224,33 +192,13 @@ def readProcSnap (rootPid : Nat) : IO ProcSnap := do
     let statusTxt ← readOpt (System.FilePath.mk s!"/proc/{pid}/status")
     rsses := rsses ++ [statusTxt.bind parseStatusRssKb]
   pure
-    { cpuMs := (sumOpts ticks).map (· * 10)
-    , bytes := sumOpts wchars
+    { cpuMs := (LungSpec.PyStrike.sumOpts ticks).map (· * 10)
+    , bytes := LungSpec.PyStrike.sumOpts wchars
     , descendants := some (pids.length - 1)
-    , rssKb := sumOpts rsses }
+    , rssKb := LungSpec.PyStrike.sumOpts rsses }
 
-/-- Build a `LungSpec.ProcProgress.Obs` from two consecutive `ProcSnap`s and update `lastByteMs`. -/
-def obsFromSnaps (prev cur : ProcSnap) (t0 now lastByteMs : Nat) :
-    LungSpec.ProcProgress.Obs × Nat :=
-  let cpuDelta := cur.cpuMs.bind fun c => prev.cpuMs.map fun p => c - p
-  let bytesDelta := cur.bytes.bind fun c => prev.bytes.map fun p => c - p
-  let nextLastByteMs :=
-    match bytesDelta with
-    | some d => if d > 0 then now else lastByteMs
-    | none => lastByteMs
-  let sinceByteMs :=
-    match cur.bytes with
-    | some _ => some (now - nextLastByteMs)
-    | none => none
-  let obs : LungSpec.ProcProgress.Obs :=
-    { kind := .strike
-    , elapsedMs := now - t0
-    , cpuMsDelta := cpuDelta
-    , bytesDelta := bytesDelta
-    , sinceByteMs := sinceByteMs
-    , descendants := cur.descendants
-    , rssKb := cur.rssKb }
-  (obs, nextLastByteMs)
+/-- Build a `LungSpec.ProcProgress.Obs` from two consecutive `ProcSnap`s (`LungSpec.PyStrike.obsFromSnaps`). -/
+abbrev obsFromSnaps := LungSpec.PyStrike.obsFromSnaps
 
 /-- Ask the Judge port `LungSpec.ProcProgress.questions` and append the typed audit record. -/
 private def askProcJudge (t : LungSpec.Judge.Thresholds)
