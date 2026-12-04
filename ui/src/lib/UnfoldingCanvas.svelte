@@ -12,6 +12,7 @@
     type GoalsViewData,
     type GraveyardData,
     type HealthzResult,
+    type HoldsViewData,
     type InitiativeRow,
     type KpiDetailKind,
     type OversightDrawerModel,
@@ -66,6 +67,7 @@
     usersData,
     causalityData,
     healthData,
+    holdsData = null,
     asOfMs,
     freshness,
     lastViewName,
@@ -121,6 +123,7 @@
     usersData: UsersViewData | null;
     causalityData: CausalityData | null;
     healthData: HealthzResult | null;
+    holdsData?: HoldsViewData | null;
     asOfMs: number | null;
     freshness: string | null;
     lastViewName: string;
@@ -180,6 +183,93 @@
   let newIniPriority = $state(0);
   let authoringBusy = $state(false);
   let authoringError = $state<string | null>(null);
+  let localHoldsData = $state.raw<HoldsViewData | null>(null);
+  let holdBusy = $state(false);
+  let holdError = $state<string | null>(null);
+
+  const effectiveHolds = $derived(localHoldsData ?? holdsData);
+
+  async function refreshHolds() {
+    try {
+      const res = await client.holds();
+      localHoldsData = res.data;
+    } catch {
+      // keep prior holds state if transient fetch fails
+    }
+  }
+
+  $effect(() => {
+    void client;
+    void holdsData;
+    if (holdsData !== null) {
+      localHoldsData = holdsData;
+      return;
+    }
+    void refreshHolds();
+  });
+
+  const scopedProjectSlug = $derived.by((): string | null => {
+    if (!activeScopeNode || activeScopeNode.kind === "portfolio") return null;
+    return activeScopeNode.slug || activeScopeNode.project_id || null;
+  });
+
+  const awayActive = $derived(Boolean(effectiveHolds?.away));
+  const fleetHeld = $derived(Boolean(effectiveHolds?.fleet_held));
+  const projectHeld = $derived.by(() => {
+    const slug = scopedProjectSlug;
+    if (!slug || !effectiveHolds) return false;
+    const pid = activeScopeNode?.project_id ?? null;
+    return effectiveHolds.holds.some(
+      (h) => h.active && h.scope_type === "project" && (h.target_id === slug || (pid !== null && h.target_id === pid)),
+    );
+  });
+
+  async function toggleAway() {
+    if (holdBusy) return;
+    holdBusy = true;
+    holdError = null;
+    const next = !awayActive;
+    try {
+      await client.setHold({
+        scope: "away",
+        target_id: "owner",
+        active: next,
+        reason: next ? "Away mode enabled from Oversight UI" : "Away mode disabled from Oversight UI",
+      });
+      await refreshHolds();
+      await onRefresh();
+    } catch (err) {
+      holdError = err instanceof GatewayError ? `${err.code}: ${err.message}` : String(err);
+    } finally {
+      holdBusy = false;
+    }
+  }
+
+  async function toggleHold() {
+    if (holdBusy) return;
+    holdBusy = true;
+    holdError = null;
+    const slug = scopedProjectSlug;
+    const scope = slug ? "project" : "fleet";
+    const targetId = slug ?? "fleet";
+    const next = slug ? !projectHeld : !fleetHeld;
+    try {
+      await client.setHold({
+        scope,
+        target_id: targetId,
+        active: next,
+        reason: next
+          ? `${scope === "project" ? `Project ${targetId}` : "Fleet"} hold placed from Oversight UI`
+          : `${scope === "project" ? `Project ${targetId}` : "Fleet"} hold released from Oversight UI`,
+      });
+      await refreshHolds();
+      await onRefresh();
+    } catch (err) {
+      holdError = err instanceof GatewayError ? `${err.code}: ${err.message}` : String(err);
+    } finally {
+      holdBusy = false;
+    }
+  }
 
   async function submitNewGoal() {
     authoringBusy = true;
@@ -507,6 +597,11 @@
     selectedGoalSlug={selectedGoal?.slug ?? null}
     {selectedInitiativeSlug}
     {selectedWorkUnitId}
+    {awayActive}
+    {fleetHeld}
+    {projectHeld}
+    {scopedProjectSlug}
+    {holdBusy}
     onSelectRoot={() => {
       onSelectScope(null);
       onSelectGoal(null);
@@ -526,7 +621,13 @@
       onSelectWorkUnit(null);
     }}
     {onSetUtility}
+    onToggleAway={toggleAway}
+    onToggleHold={toggleHold}
   />
+
+  {#if holdError}
+    <div class="banner-error" role="alert">{holdError}</div>
+  {/if}
 
   {#if activeUtility === "causality"}
     <MapRelView

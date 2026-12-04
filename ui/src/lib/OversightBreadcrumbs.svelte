@@ -10,10 +10,17 @@
     selectedGoalSlug = null,
     selectedInitiativeSlug = null,
     selectedWorkUnitId = null,
+    awayActive = false,
+    fleetHeld = false,
+    projectHeld = false,
+    scopedProjectSlug = null,
+    holdBusy = false,
     onSelectRoot,
     onSelectCrumb,
     onClearInitiative,
     onSetUtility,
+    onToggleAway,
+    onToggleHold,
   }: {
     breadcrumbs: OversightScopeCrumb[];
     queueTotal?: number;
@@ -21,11 +28,30 @@
     selectedGoalSlug?: string | null;
     selectedInitiativeSlug?: string | null;
     selectedWorkUnitId?: string | null;
+    awayActive?: boolean;
+    fleetHeld?: boolean;
+    projectHeld?: boolean;
+    scopedProjectSlug?: string | null;
+    holdBusy?: boolean;
     onSelectRoot: () => void;
     onSelectCrumb: (scopeId: string) => void;
     onClearInitiative: () => void;
     onSetUtility: (section: UtilitySection) => void;
+    onToggleAway?: () => void;
+    onToggleHold?: () => void;
   } = $props();
+
+  const holdActive = $derived(scopedProjectSlug ? projectHeld : fleetHeld);
+  const holdLabel = $derived(
+    scopedProjectSlug
+      ? (projectHeld ? "Project Held" : "Hold Project")
+      : (fleetHeld ? "Fleet Held" : "Hold Fleet"),
+  );
+  const holdTitle = $derived(
+    scopedProjectSlug
+      ? (projectHeld ? `Release hold on ${scopedProjectSlug}` : `Place hold on ${scopedProjectSlug}`)
+      : (fleetHeld ? "Release fleet hold" : "Place fleet hold"),
+  );
 </script>
 
 <nav class="scope-breadcrumbs" aria-label="Scope zoom breadcrumbs">
@@ -75,6 +101,32 @@
   {/if}
 
   <div class="utility-pills">
+    {#if onToggleAway}
+      <button
+        type="button"
+        class="btn-ghost btn-sm"
+        class:away-active={awayActive}
+        aria-pressed={awayActive}
+        disabled={holdBusy}
+        title={awayActive ? "Away mode active — click to resume" : "Enable Away mode"}
+        onclick={onToggleAway}
+      >
+        {awayActive ? "Away: On" : "Away"}
+      </button>
+    {/if}
+    {#if onToggleHold}
+      <button
+        type="button"
+        class="btn-ghost btn-sm"
+        class:hold-active={holdActive}
+        aria-pressed={holdActive}
+        disabled={holdBusy}
+        title={holdTitle}
+        onclick={onToggleHold}
+      >
+        {holdLabel}
+      </button>
+    {/if}
     <button type="button" class="btn-ghost btn-sm" class:pill-active={activeUtility === "causality"} onclick={() => onSetUtility(activeUtility === "causality" ? "none" : "causality")}>
       Causality
     </button>
@@ -145,5 +197,15 @@
     background: var(--lung-surface-muted);
     border-color: var(--lung-border-strong);
     color: var(--lung-text);
+  }
+  .away-active {
+    background: var(--lung-semantic-cost-bg);
+    border-color: var(--lung-semantic-cost);
+    color: var(--lung-semantic-cost-text);
+  }
+  .hold-active {
+    background: var(--lung-semantic-failure-bg);
+    border-color: var(--lung-semantic-failure);
+    color: var(--lung-semantic-failure-text);
   }
 </style>
