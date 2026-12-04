@@ -634,5 +634,165 @@ example : (onFailure Session.initial ⟨.transport, none⟩).isSome = true ∧ o
 example : (onDecodeError Session.initial "empty reply").isSome = true ∧ onDecodeError Session.initial "bad json" = none := by decide
 example : dispatch (some "1") 90000 = .ok Session.initial ∧ dispatch none 90000 = .error 90000 := ⟨rfl, rfl⟩
 
+
+/-! ## Typed transport/connection failures and `OnlyConnectionFailuresEnd` (slice 4 C1) -/
+
+/-- **Typed observation predicates** over `Obs`: whether bytes have arrived, whether the socket is
+established or explicitly disconnected, and whether the provider has reported an HTTP status.
+Unobservable fields (`none`) never guess `true`. -/
+def Obs.hasBytes (o : Obs) : Bool :=
+  match o.bytes with
+  | some n => 0 < n
+  | none => false
+
+def Obs.isConnected (o : Obs) : Bool :=
+  o.connected == some true
+
+def Obs.isDisconnected (o : Obs) : Bool :=
+  o.connected == some false
+
+def Obs.hasStatus (o : Obs) : Bool :=
+  o.status.isSome
+
+theorem Obs.hasBytes_none (since reqBytes : Nat) (k : Kind) :
+    (obsOf since reqBytes k).hasBytes = false := rfl
+
+theorem Obs.isConnected_none (since reqBytes : Nat) (k : Kind) :
+    (obsOf since reqBytes k).isConnected = false := rfl
+
+theorem Obs.isDisconnected_none (since reqBytes : Nat) (k : Kind) :
+    (obsOf since reqBytes k).isDisconnected = false := rfl
+
+theorem Obs.hasStatus_none (since reqBytes : Nat) (k : Kind) :
+    (obsOf since reqBytes k).hasStatus = false := rfl
+
+/-- **Typed transport/connection failure** at the socket/TLS boundary.
+    `reset` (TCP reset), `refused` (connection refused), and `closedSocket` (socket closed before
+    a complete reply) are terminal connection failures; `tlsRead` (transient TLS read failure) and
+    `emptyReply` (HTTP 200 with an empty or unreadable reply) are transient observations that resume
+    the same session. -/
+inductive ConnFailure where
+  | reset
+  | refused
+  | closedSocket
+  | tlsRead
+  | emptyReply
+  deriving DecidableEq, Repr
+
+/-- Whether a typed connection failure terminates the call (`reset`, `refused`, `closedSocket`)
+    rather than resuming the session (`tlsRead`, `emptyReply`). -/
+def ConnFailure.isTerminal : ConnFailure → Bool
+  | .reset | .refused | .closedSocket => true
+  | .tlsRead | .emptyReply => false
+
+/-- **Events on a watched connection**: a judge verdict (`judged`), a typed transport/connection
+    failure (`connFailed`), a fixed silence deadline (`silenceTimeout`, which only fires when
+    `LUNG_CALL_PROGRESS` is off), a reply (`replied`), or the two runaway ceilings (`fuse`, `wall`). -/
+inductive ConnEvent where
+  | judged (a : JudgeAnswer)
+  | connFailed (cf : ConnFailure)
+  | silenceTimeout
+  | replied
+  | fuse
+  | wall
+  deriving DecidableEq, Repr
+
+/-- **Terminal causes on a watched connection**: the two runaway ceilings (`fuse`, `wall`), a
+    terminal typed connection failure (`conn`), or (only when `LUNG_CALL_PROGRESS` is off) a
+    fixed silence timeout (`silenceTimeout`). -/
+inductive ConnCause where
+  | fuse
+  | wall
+  | conn (cf : ConnFailure)
+  | silenceTimeout
+  deriving DecidableEq, Repr
+
+/-- **Moves on a watched connection**. -/
+inductive ConnMove where
+  | waitMore
+  | answered
+  | resend (s : Session)
+  | stop (c : ConnCause)
+  deriving DecidableEq, Repr
+
+/-- **The connection watch's move**, parameterised by whether `LUNG_CALL_PROGRESS` is enabled (`on`):
+    - when `on = true`, `silenceTimeout` waits (`waitMore`: no fixed silence deadline ends a call);
+    - `judged` consults `table` (`waitMore` or `resend (resume s)`, never `stop`);
+    - `connFailed cf` stops iff `cf.isTerminal` (`reset`, `refused`, `closedSocket`), and otherwise
+      resumes the same session (`resend (resumeTransport s)`);
+    - `replied` finishes (`answered`);
+    - `fuse` and `wall` stop with their respective runaway ceilings. -/
+def connMove (on : Bool) (s : Session) : ConnEvent → ConnMove
+  | .judged a => match table a with
+    | .wait => .waitMore
+    | .resume => .resend (resume s)
+  | .connFailed cf => if cf.isTerminal then .stop (.conn cf) else .resend (resumeTransport s)
+  | .silenceTimeout => if on then .waitMore else .stop .silenceTimeout
+  | .replied => .answered
+  | .fuse => .stop .fuse
+  | .wall => .stop .wall
+
+/-- **`OnlyConnectionFailuresEnd`**: when `LUNG_CALL_PROGRESS=1` (`enabledOf v = true`), a
+    silence timeout never ends the call and a judge verdict never ends the call; the ONLY ways
+    `connMove` stops are the two existing runaway ceilings (`fuse`, `wall`) or one of the three
+    terminal connection failures (`reset`, `refused`, `closedSocket`). -/
+theorem OnlyConnectionFailuresEnd (v : Option String) (hon : enabledOf v = true)
+    (s : Session) (e : ConnEvent) (c : ConnCause)
+    (h : connMove (enabledOf v) s e = .stop c) :
+    (e = .fuse ∧ c = .fuse) ∨
+    (e = .wall ∧ c = .wall) ∨
+    (∃ cf : ConnFailure, e = .connFailed cf ∧ c = .conn cf ∧
+      (cf = .reset ∨ cf = .refused ∨ cf = .closedSocket)) := by
+  cases e with
+  | judged a => cases a <;> simp [connMove, table] at h
+  | connFailed cf =>
+    cases cf <;> simp [connMove, ConnFailure.isTerminal] at h
+    · subst h; exact Or.inr (Or.inr ⟨.reset, rfl, rfl, Or.inl rfl⟩)
+    · subst h; exact Or.inr (Or.inr ⟨.refused, rfl, rfl, Or.inr (Or.inl rfl)⟩)
+    · subst h; exact Or.inr (Or.inr ⟨.closedSocket, rfl, rfl, Or.inr (Or.inr rfl)⟩)
+  | silenceTimeout => simp [connMove, hon] at h
+  | replied => simp [connMove] at h
+  | fuse => simp [connMove] at h; subst h; exact Or.inl ⟨rfl, rfl⟩
+  | wall => simp [connMove] at h; subst h; exact Or.inr (Or.inl ⟨rfl, rfl⟩)
+
+/-- **A typed connection failure stops iff it is `reset`, `refused`, or `closedSocket`.** -/
+theorem connFailed_stop_iff (on : Bool) (s : Session) (cf : ConnFailure) (c : ConnCause) :
+    connMove on s (.connFailed cf) = .stop c ↔
+      c = .conn cf ∧ (cf = .reset ∨ cf = .refused ∨ cf = .closedSocket) := by
+  cases cf <;> simp [connMove, ConnFailure.isTerminal, eq_comm]
+
+/-- **When `LUNG_CALL_PROGRESS=1`, a fixed silence timeout never ends the call.** -/
+theorem silenceTimeout_never_ends_when_on (v : Option String) (hon : enabledOf v = true)
+    (s : Session) (c : ConnCause) :
+    connMove (enabledOf v) s .silenceTimeout ≠ .stop c := by
+  simp [connMove, hon]
+
+/-- **Non-terminal connection failures (`tlsRead`, `emptyReply`) resume the same session.** -/
+theorem nonTerminal_connFailure_resumes (on : Bool) (s : Session) (cf : ConnFailure)
+    (h : cf.isTerminal = false) :
+    connMove on s (.connFailed cf) = .resend (resumeTransport s) := by
+  simp [connMove, h]
+
+/-- Non-vacuity witnesses for `OnlyConnectionFailuresEnd`, `connFailed_stop_iff`,
+    `silenceTimeout_never_ends_when_on`, `nonTerminal_connFailure_resumes`, and `Obs` predicates. -/
+example : enabledOf (some "1") = true := rfl
+example : connMove (enabledOf (some "1")) Session.initial (.connFailed .reset) = .stop (.conn .reset) := by decide
+example : connMove (enabledOf (some "1")) Session.initial (.connFailed .refused) = .stop (.conn .refused) := by decide
+example : connMove (enabledOf (some "1")) Session.initial (.connFailed .closedSocket) = .stop (.conn .closedSocket) := by decide
+example : connMove (enabledOf (some "1")) Session.initial (.connFailed .tlsRead) = .resend (resumeTransport Session.initial) := by decide
+example : connMove (enabledOf (some "1")) Session.initial (.connFailed .emptyReply) = .resend (resumeTransport Session.initial) := by decide
+example : connMove (enabledOf (some "1")) Session.initial .silenceTimeout = .waitMore := by decide
+example : connMove (enabledOf none) Session.initial .silenceTimeout = .stop .silenceTimeout := by decide
+example : connMove (enabledOf (some "1")) Session.initial (.judged .stuck) = .resend (resume Session.initial) := by decide
+example : connMove (enabledOf (some "1")) Session.initial (.judged .unavailable) = .waitMore := by decide
+example : connMove (enabledOf (some "1")) Session.initial .fuse = .stop .fuse := by decide
+example : connMove (enabledOf (some "1")) Session.initial .wall = .stop .wall := by decide
+example :
+    let o : Obs := { sinceSendMs := 5000, bytes := some 128, connected := some true, status := some 200, reqBytes := 4096, kind := .turn }
+    o.hasBytes = true ∧ o.isConnected = true ∧ o.isDisconnected = false ∧ o.hasStatus = true := by decide
+example :
+    let o : Obs := { sinceSendMs := 5000, bytes := none, connected := some false, status := none, reqBytes := 4096, kind := .turn }
+    o.hasBytes = false ∧ o.isConnected = false ∧ o.isDisconnected = true ∧ o.hasStatus = false := by decide
+
 end CallProgress
 end LungSpec
