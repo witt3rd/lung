@@ -483,6 +483,42 @@ export async function handleLungGateway(request: Request, cfg: EdgeGatewayConfig
 			return jsonResp(200, r.data);
 		}
 
+		if (cmd === 'kr-upsert') {
+			const r = await callRpc(cfg, 'lung_gateway_kr_upsert', {
+				p_actor_email: actorEmail,
+				p_goal_id: typeof body.goal_id === 'string' ? body.goal_id : '',
+				p_metric_key: typeof body.metric_key === 'string' ? body.metric_key : '',
+				p_label: typeof body.label === 'string' ? body.label : '',
+				p_comparator: typeof body.comparator === 'string' ? body.comparator : '<=',
+				p_target: typeof body.target === 'number' ? Math.round(body.target) : 0,
+				p_unit: typeof body.unit === 'string' ? body.unit : '',
+				p_priority: typeof body.priority === 'number' ? body.priority : 0
+			});
+			if (!r.ok) return jsonResp(r.status, { error: 'kr_upsert_failed', detail: r.detail });
+			return jsonResp(200, r.data);
+		}
+
+		if (cmd === 'kr-delete') {
+			const r = await callRpc(cfg, 'lung_gateway_kr_delete', {
+				p_actor_email: actorEmail,
+				p_kr_id: typeof body.kr_id === 'string' ? body.kr_id : ''
+			});
+			if (!r.ok) return jsonResp(r.status, { error: 'kr_delete_failed', detail: r.detail });
+			return jsonResp(200, r.data);
+		}
+
+		if (cmd === 'metric-record') {
+			const r = await callRpc(cfg, 'lung_gateway_record_metric', {
+				p_actor_email: actorEmail,
+				p_metric_key: typeof body.metric_key === 'string' ? body.metric_key : '',
+				p_value: typeof body.value === 'number' ? Math.round(body.value) : 0,
+				p_source: typeof body.source === 'string' ? body.source : 'manual',
+				p_project_id: typeof body.project_id === 'string' ? body.project_id : null
+			});
+			if (!r.ok) return jsonResp(r.status, { error: 'metric_record_failed', detail: r.detail });
+			return jsonResp(200, r.data);
+		}
+
 		return jsonResp(404, { error: 'unknown_command', command: cmd });
 	}
 

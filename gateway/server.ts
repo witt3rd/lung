@@ -4507,6 +4507,91 @@ returning jsonb_build_object(
       return sendJson(res, 200, headers, r.json);
     }
 
+    if (url.pathname === "/v1/commands/kr-upsert") {
+      if (req.method !== "POST") return sendJson(res, 405, headers, { error: "method_not_allowed" });
+      let body: unknown;
+      try { body = await readJsonBody(req); } catch { return sendJson(res, 400, headers, { error: "bad_request", detail: "invalid JSON body" }); }
+      if (typeof body !== "object" || body === null || Array.isArray(body)) return sendJson(res, 400, headers, { error: "bad_request" });
+      const b = body as Record<string, unknown>;
+      if (!isNonEmptyParam(b.goal_id) || !isNonEmptyParam(b.metric_key) || !isNonEmptyParam(b.label)) {
+        return sendJson(res, 400, headers, { error: "bad_request", detail: "goal_id, metric_key, and label are required" });
+      }
+      const comp = typeof b.comparator === "string" && ["<=", ">=", "=="].includes(b.comparator) ? b.comparator : "<=";
+      const target = typeof b.target === "number" && Number.isFinite(b.target) && b.target >= 0 ? String(Math.round(b.target)) : "0";
+      const unit = typeof b.unit === "string" ? b.unit : "";
+      const prio = typeof b.priority === "number" && Number.isInteger(b.priority) && b.priority >= 0 ? String(b.priority) : "0";
+      const sql = `with g as (
+  select goal_id from lung.goals where goal_id::text = :'goal_id' or slug = :'goal_id' limit 1
+),
+md as (
+  insert into lung.metric_definitions (metric_key, label, unit, source_kind)
+  values (:'metric_key', :'label', :'unit', 'reading')
+  on conflict (metric_key) do nothing
+),
+up as (
+  insert into lung.key_results (goal_id, metric_key, label, comparator, target, unit, priority)
+  select g.goal_id, :'metric_key', :'label', :'comp', :'target'::bigint, :'unit', :'prio'::integer from g
+  on conflict (goal_id, metric_key) do update set
+    label = excluded.label, comparator = excluded.comparator, target = excluded.target,
+    unit = excluded.unit, priority = excluded.priority, updated_at = now()
+  returning kr_id, goal_id, metric_key, label, comparator, target, unit
+)
+select jsonb_build_object(
+  'ok', true,
+  'kr_id', up.kr_id::text,
+  'goal_id', up.goal_id::text,
+  'metric_key', up.metric_key,
+  'label', up.label,
+  'comparator', up.comparator,
+  'target', up.target,
+  'unit', up.unit,
+  'refreshed', case when to_regprocedure('lung.refresh_key_results(text)') is not null then lung.refresh_key_results('pool') else 0 end
+)::text from up`;
+      const r = await runPsql(sql, [
+        ["goal_id", b.goal_id.trim()], ["metric_key", b.metric_key.trim()], ["label", b.label.trim()],
+        ["comp", comp], ["target", target], ["unit", unit], ["prio", prio],
+      ]);
+      if (!r.ok) return failClosed(res, headers, "kr-upsert", r);
+      readCache.clear();
+      return sendJson(res, 200, headers, r.json);
+    }
+
+    if (url.pathname === "/v1/commands/kr-delete") {
+      if (req.method !== "POST") return sendJson(res, 405, headers, { error: "method_not_allowed" });
+      let body: unknown;
+      try { body = await readJsonBody(req); } catch { return sendJson(res, 400, headers, { error: "bad_request" }); }
+      const b = (typeof body === "object" && body !== null ? body : {}) as Record<string, unknown>;
+      if (!isNonEmptyParam(b.kr_id)) return sendJson(res, 400, headers, { error: "bad_request", detail: "kr_id required" });
+      const r = await runPsql(`with del as (delete from lung.key_results where kr_id = :'kr_id'::uuid returning 1) select jsonb_build_object('ok', true, 'deleted', (select count(*)::int from del))::text`, [["kr_id", b.kr_id.trim()]]);
+      if (!r.ok) return failClosed(res, headers, "kr-delete", r);
+      readCache.clear();
+      return sendJson(res, 200, headers, r.json);
+    }
+
+    if (url.pathname === "/v1/commands/metric-record") {
+      if (req.method !== "POST") return sendJson(res, 405, headers, { error: "method_not_allowed" });
+      let body: unknown;
+      try { body = await readJsonBody(req); } catch { return sendJson(res, 400, headers, { error: "bad_request" }); }
+      const b = (typeof body === "object" && body !== null ? body : {}) as Record<string, unknown>;
+      if (!isNonEmptyParam(b.metric_key) || typeof b.value !== "number" || !Number.isFinite(b.value) || b.value < 0) {
+        return sendJson(res, 400, headers, { error: "bad_request", detail: "metric_key and non-negative numeric value required" });
+      }
+      const src = typeof b.source === "string" && b.source.trim() ? b.source.trim() : "manual";
+      const sql = `with ins as (
+  insert into lung.metric_readings (metric_key, value, source)
+  values (:'metric_key', :'value'::bigint, :'source')
+  returning metric_key, value
+)
+select jsonb_build_object(
+  'ok', true, 'metric_key', ins.metric_key, 'value', ins.value,
+  'krs_updated', case when to_regprocedure('lung.refresh_key_results(text)') is not null then lung.refresh_key_results('pool') else 0 end
+)::text from ins`;
+      const r = await runPsql(sql, [["metric_key", b.metric_key.trim()], ["value", String(Math.round(b.value))], ["source", src]]);
+      if (!r.ok) return failClosed(res, headers, "metric-record", r);
+      readCache.clear();
+      return sendJson(res, 200, headers, r.json);
+    }
+
     if (url.pathname === "/v1/commands/goal-delete") {
       if (req.method !== "POST") return sendJson(res, 405, headers, { error: "method_not_allowed" });
       let body: unknown;

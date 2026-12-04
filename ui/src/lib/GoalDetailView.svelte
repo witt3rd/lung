@@ -39,6 +39,78 @@
   let selectedAskId = $state<string | null>(null);
   let selectedItemId = $state<string | null>(null);
   let showAllWaiting = $state(false);
+  let addKrOpen = $state(false);
+  let krMetricKey = $state("block_rate_pm");
+  let krCustomKey = $state("");
+  let krLabel = $state("");
+  let krComparator = $state<"<=" | ">=" | "==">("<=");
+  let krTarget = $state(50);
+  let krUnit = $state("permille");
+  let krBusy = $state(false);
+  let krError = $state<string | null>(null);
+
+  const BUILTIN_METRICS: Array<{ key: string; label: string; unit: string; comp: "<=" | ">=" | "=="; target: number }> = [
+    { key: "block_rate_pm", label: "Block rate (<5%)", unit: "permille", comp: "<=", target: 50 },
+    { key: "p50_tier1_seconds", label: "Tier 1 p50 (<60s)", unit: "s", comp: "<=", target: 60 },
+    { key: "wedged_workers", label: "Zero wedged workers", unit: "workers", comp: "==", target: 0 },
+    { key: "active_telemetry_hosts", label: "Active telemetry hosts", unit: "hosts", comp: ">=", target: 4 },
+    { key: "landed_24h", label: "Landed items (24h)", unit: "items", comp: ">=", target: 10 },
+    { key: "open_incidents", label: "Zero open incidents", unit: "incidents", comp: "==", target: 0 },
+    { key: "open_asks", label: "Zero open asks", unit: "asks", comp: "==", target: 0 },
+    { key: "goal_completion_pm", label: "Goal completion", unit: "permille", comp: ">=", target: 1000 },
+    { key: "__custom__", label: "Custom product metric…", unit: "", comp: ">=", target: 1 },
+  ];
+
+  function onSelectMetricPreset(key: string) {
+    krMetricKey = key;
+    const preset = BUILTIN_METRICS.find((m) => m.key === key);
+    if (preset && key !== "__custom__") {
+      krLabel = preset.label;
+      krUnit = preset.unit;
+      krComparator = preset.comp;
+      krTarget = preset.target;
+    }
+  }
+
+  async function submitNewKr() {
+    if (!headerGoal) return;
+    const key = krMetricKey === "__custom__" ? krCustomKey.trim() : krMetricKey;
+    if (!key || !krLabel.trim()) return;
+    krBusy = true;
+    krError = null;
+    try {
+      await client.upsertKeyResult({
+        goal_id: headerGoal.goal_id,
+        metric_key: key,
+        label: krLabel.trim(),
+        comparator: krComparator,
+        target: Number(krTarget) || 0,
+        unit: krUnit.trim(),
+      });
+      addKrOpen = false;
+      krCustomKey = "";
+      await loadDetail(goalId);
+      await onRefresh();
+    } catch (err) {
+      krError = err instanceof GatewayError ? `${err.code}: ${err.message}` : String(err);
+    } finally {
+      krBusy = false;
+    }
+  }
+
+  async function removeKr(krId: string) {
+    krBusy = true;
+    krError = null;
+    try {
+      await client.deleteKeyResult(krId);
+      await loadDetail(goalId);
+      await onRefresh();
+    } catch (err) {
+      krError = err instanceof GatewayError ? `${err.code}: ${err.message}` : String(err);
+    } finally {
+      krBusy = false;
+    }
+  }
 
   async function loadDetail(id: string) {
     loading = true;
@@ -131,20 +203,63 @@
           {:else}
             <p class="goal-metric muted">No completion metric set.</p>
           {/if}
-          {#if headerKeyResults.length > 0}
-            <div class="kr-pills" aria-label="Key Results">
-              {#each headerKeyResults as kr (kr.kr_id)}
-                <span
-                  class="badge kr-pill {krStatusClass(kr.status)}"
-                  title={`${kr.label}: ${formatKrValue(kr.current, kr.unit)} vs target ${formatKrTarget(kr)} (${kr.status})`}
-                >
-                  <span class="kr-label">{kr.label}</span>
-                  <strong class="mono">{formatKrValue(kr.current, kr.unit)}</strong>
-                  <span class="kr-sep">/</span>
-                  <span class="mono">{formatKrTarget(kr)}</span>
-                </span>
-              {/each}
-            </div>
+          <div class="kr-bar-row">
+            {#if headerKeyResults.length > 0}
+              <div class="kr-pills" aria-label="Key Results">
+                {#each headerKeyResults as kr (kr.kr_id)}
+                  <span
+                    class="badge kr-pill {krStatusClass(kr.status)}"
+                    title={`${kr.label} (${kr.metric_key}): ${formatKrValue(kr.current, kr.unit)} vs target ${formatKrTarget(kr)} (${kr.status})`}
+                  >
+                    <span class="kr-label">{kr.label}</span>
+                    <strong class="mono">{formatKrValue(kr.current, kr.unit)}</strong>
+                    <span class="kr-sep">/</span>
+                    <span class="mono">{formatKrTarget(kr)}</span>
+                    <button
+                      type="button"
+                      class="kr-del-btn"
+                      title="Remove Key Result"
+                      disabled={krBusy}
+                      onclick={() => void removeKr(kr.kr_id)}
+                    >×</button>
+                  </span>
+                {/each}
+              </div>
+            {/if}
+            <button
+              type="button"
+              class="btn-ghost btn-sm"
+              onclick={() => {
+                krError = null;
+                if (!addKrOpen) onSelectMetricPreset("block_rate_pm");
+                addKrOpen = !addKrOpen;
+              }}
+            >+ Key Result</button>
+          </div>
+          {#if krError}
+            <div class="banner-error" role="alert">{krError}</div>
+          {/if}
+          {#if addKrOpen}
+            <form class="kr-form" onsubmit={(e) => { e.preventDefault(); void submitNewKr(); }}>
+              <select value={krMetricKey} onchange={(e) => onSelectMetricPreset(e.currentTarget.value)} disabled={krBusy}>
+                {#each BUILTIN_METRICS as m (m.key)}
+                  <option value={m.key}>{m.label} ({m.key === "__custom__" ? "custom" : m.key})</option>
+                {/each}
+              </select>
+              {#if krMetricKey === "__custom__"}
+                <input type="text" placeholder="metric_key (e.g. g1_edge_passed)" bind:value={krCustomKey} required disabled={krBusy} />
+              {/if}
+              <input type="text" placeholder="Label" bind:value={krLabel} required disabled={krBusy} />
+              <select bind:value={krComparator} disabled={krBusy}>
+                <option value="<=">&lt;=</option>
+                <option value=">=">&gt;=</option>
+                <option value="==">==</option>
+              </select>
+              <input type="number" min="0" bind:value={krTarget} required disabled={krBusy} class="kr-num" />
+              <input type="text" placeholder="Unit (s, permille, …)" bind:value={krUnit} disabled={krBusy} class="kr-unit" />
+              <button type="submit" class="btn-sm" disabled={krBusy}>{krBusy ? "Saving…" : "Save KR"}</button>
+              <button type="button" class="btn-ghost btn-sm" onclick={() => (addKrOpen = false)} disabled={krBusy}>Cancel</button>
+            </form>
           {/if}
           {#if headerSplit}
             {@const goalDonePct = completionPct(headerSplit)}
@@ -715,5 +830,42 @@
     font-size: 13px;
     color: var(--lung-text);
     list-style: none;
+  }
+  .kr-bar-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+    margin-top: 4px;
+  }
+  .kr-del-btn {
+    border: 0;
+    background: transparent;
+    color: inherit;
+    opacity: 0.65;
+    cursor: pointer;
+    padding: 0 2px;
+    font-size: 13px;
+    line-height: 1;
+  }
+  .kr-del-btn:hover {
+    opacity: 1;
+  }
+  .kr-form {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    align-items: center;
+    margin-top: 8px;
+    padding: 8px 10px;
+    background: var(--lung-bg);
+    border: 1px solid var(--lung-border);
+    border-radius: var(--lung-radius-sm);
+  }
+  .kr-num {
+    width: 78px;
+  }
+  .kr-unit {
+    width: 110px;
   }
 </style>

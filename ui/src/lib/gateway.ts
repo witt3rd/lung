@@ -990,6 +990,16 @@ export interface CausalityData {
   edges: CausalityEdge[];
 }
 
+export interface KeyResultUpsertPayload {
+  goal_id: string;
+  metric_key: string;
+  label: string;
+  comparator: "<=" | ">=" | "==";
+  target: number;
+  unit?: string;
+  priority?: number;
+}
+
 export interface InitiativeUpsertPayload {
   slug: string;
   title: string;
@@ -2983,6 +2993,24 @@ export class GatewayClient {
   async importProviders(doc: unknown): Promise<ViewEnvelope<"providers.v1", ProvidersData>> {
     const raw = await this.postCommand("/v1/commands/providers-import", doc);
     return decodeEnvelope(raw, "providers.v1", decodeProvidersData);
+  }
+
+  async upsertKeyResult(payload: KeyResultUpsertPayload): Promise<{ ok: boolean; kr_id: string }> {
+    const raw = await this.postCommand("/v1/commands/kr-upsert", payload);
+    if (!isObj(raw)) throw new GatewayError(502, "decode_error", "kr-upsert response must be object");
+    return { ok: Boolean(raw.ok), kr_id: asStr(raw.kr_id, "kr_id") };
+  }
+
+  async deleteKeyResult(krId: string): Promise<{ ok: boolean; deleted: number }> {
+    const raw = await this.postCommand("/v1/commands/kr-delete", { kr_id: krId });
+    if (!isObj(raw)) throw new GatewayError(502, "decode_error", "kr-delete response must be object");
+    return { ok: Boolean(raw.ok), deleted: asNum(raw.deleted, "deleted") };
+  }
+
+  async recordMetric(metricKey: string, value: number, source = "manual"): Promise<{ ok: boolean }> {
+    const raw = await this.postCommand("/v1/commands/metric-record", { metric_key: metricKey, value, source });
+    if (!isObj(raw)) throw new GatewayError(502, "decode_error", "metric-record response must be object");
+    return { ok: Boolean(raw.ok) };
   }
 
   async upsertInitiative(payload: InitiativeUpsertPayload): Promise<InitiativeMutationResult> {
