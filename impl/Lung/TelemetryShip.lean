@@ -64,18 +64,9 @@ def shipReady (snk : Lung.SinkClickHouse.Handle) (prof : Json) (ready : ShipRead
 /-- One pass from a parsed host profile JSON (used by the conformance suite and `--once`). -/
 def shipOnceWith (tr : Lung.SinkClickHouse.Transport) (prof : Json) : IO UInt32 :=
   shipOnceM
-    (fun p => do
-      match ← Lung.SinkClickHouse.openWith tr p with
-      | .error r => pure (.error r.message)
-      | .ok none => pure (.ok none)
-      | .ok (some snk) => pure (.ok (some (snk, snk.cfg))))
-    (fun p => do
-      match ← Lung.SinkOtlp.openWith tr p with
-      | .error r => pure (.error r.message)
-      | .ok otlp? => pure (.ok otlp?))
-    IO.eprintln
-    (fun snk p ready otlp? => shipReady snk p ready otlp?)
-    prof
+    (Lung.SinkClickHouse.openWith tr) Refusal.message (·.cfg)
+    (Lung.SinkOtlp.openWith tr) TelemetryOtlp.Refusal.message
+    IO.eprintln (fun snk p ready otlp? => shipReady snk p ready otlp?) prof
 
 partial def loopShip (snk : Lung.SinkClickHouse.Handle) (prof : Json) (ready : ShipReady)
     (otlp? : Option Lung.SinkOtlp.Handle := none) : IO UInt32 :=
@@ -84,10 +75,7 @@ partial def loopShip (snk : Lung.SinkClickHouse.Handle) (prof : Json) (ready : S
 /-- Entry point of `lung-telemetry`: `lung-telemetry ship [PROFILE.json] [--once]`. -/
 def mainWith (tr : Lung.SinkClickHouse.Transport) (args : List String) : IO UInt32 :=
   mainM args (fun k => IO.getEnv k) readOpt IO.eprintln
-    (fun prof => do
-      match ← Lung.SinkOtlp.openWith tr prof with
-      | .error r => pure (.error r.message)
-      | .ok otlp? => pure (.ok otlp?))
+    (Lung.SinkOtlp.openWith tr) TelemetryOtlp.Refusal.message
     (fun w => IO.sleep w.toUInt32)
     (fun prof ready otlp? => shipReady (Lung.SinkClickHouse.mkHandle tr ready.cfg ready.password) prof ready otlp?)
 
