@@ -1,0 +1,63 @@
+{
+  "initiative_id": "27728d5d-4a03-4918-8a28-6d763c9274b2",
+  "initiative_slug": "I-14",
+  "assessment": {
+    "current_state": "All 6 items from wave 5 (plan-I-14-5.json) have landed on main: GET /v1/views/queue.v1, GET /v1/views/domain.<ns>.<name>.v<N>, typed queue()/getDomainView() in ui/src/lib/gateway.ts, edge-gateway command parity for cancel/retry/steer/resubmit/submit/hold/approve_confirmation, Confirmation.svelte + block_kind filtering in QueueView.svelte, and headless Chromium fixture coverage. Reviewing docs/studies/shared-ui/gateway.md, plan.md, and reuse.md against the live ui/ and gateway/ code shows four remaining local UI & edge-gateway parity gaps before Loamis mounts @lung/ui: (1) UnfoldingCanvas.svelte still uses an inline confirmCancelId boolean for cancelling in-flight runs instead of two-phase Confirmation.svelte and does not surface Confirmation.svelte when toggling fleet/project holds (gateway returns confirmation_required when require_confirmation=true); (2) StewardChat.svelte imports ToolCall.svelte and Reasoning.svelte from agent-elements/ but only renders assistant text steps (hiding thinking/toolCall/toolResult/notice steps that gateway/server.ts already emits); (3) ui/src/lib/server/edge-gateway.ts lacks GET /v1/views/domain.<ns>.<name>.v<N> namespaced domain-view routing parity (forwarding/validating registered domain view providers just like gateway/server.ts); and (4) UnderHoodView.svelte shows health.v1 metrics but does not yet surface costs.v1 spend breakdown by project and route class (gateway.ts already has client.costs() and CostsViewData, and KpiDetailDrawer only fetches it on cost KPI click).",
+    "rationale": "Closing these remaining UI interaction, agent-element rendering, and edge-gateway parity gaps in ~150-line, file-disjoint, offline-verifiable slices completes the local oversight console and @lung/ui/server contract so Loamis can mount @lung/ui without forking or losing two-phase Confirmation, agent tool/reasoning visibility, spend-by-class oversight, or domain-view routing. Every item is scoped strictly to ui/ and scripts/test_ui_fixtures.sh (never touching Lean core, lakefile.lean, .land/areas.json, or files held by active waves), with dependent fixture coverage serialized after the UI changes.",
+    "priorities": "P0: (1) i14-ui-unfolding-confirmation-parity (replace inline confirmCancelId on in-flight runs and fleet/project hold toggles in ui/src/lib/UnfoldingCanvas.svelte with two-phase Confirmation.svelte + approveConfirmation(), and pass through confirmation_required cleanly); (2) i14-edge-gateway-domain-views (add fail-closed GET /v1/views/domain.<ns>.<name>.v<N> namespaced read-only domain-view routing and optional domainViewProviders config to ui/src/lib/server/edge-gateway.ts); (3) i14-ui-steward-chat-elements (render thinking/Reasoning.svelte, toolCall/toolResult/ToolCall.svelte, and notice steps in ui/src/lib/StewardChat.svelte using existing agent-elements). P1: (4) i14-ui-under-hood-costs-breakdown (surface costs.v1 spend by project, route_class, and project+route_class in ui/src/lib/UnderHoodView.svelte and wire refresh in ui/src/App.svelte); (5) i14-ui-wave6-fixture-coverage (add headless Chromium fixture coverage for UnfoldingCanvas confirmation, StewardChat tool/reasoning elements, and UnderHoodView costs breakdown in ui/scripts/fixture-shots.mjs and scripts/test_ui_fixtures.sh).",
+    "risks": "Worker sandboxes are offline and cannot connect to Postgres directly; UI and edge-gateway changes are verified offline via TypeScript checks and headless Chromium in scripts/test_ui_fixtures.sh. Concurrent edits to ui/ files are avoided by keeping every P0 item file-disjoint and serializing fixture coverage after all UI component items."
+  },
+  "items": [
+    {
+      "slug": "i14-ui-unfolding-confirmation-parity",
+      "title": "Shared UI (I-14): replace inline in-flight cancel confirmation and handle hold confirmation_required with Confirmation.svelte in ui/src/lib/UnfoldingCanvas.svelte",
+      "files": [
+        "ui/src/lib/UnfoldingCanvas.svelte"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i14-edge-gateway-domain-views",
+      "title": "Shared UI (I-14): add fail-closed GET /v1/views/domain.<ns>.<name>.v<N> namespaced domain-view routing to ui/src/lib/server/edge-gateway.ts",
+      "files": [
+        "ui/src/lib/server/edge-gateway.ts"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i14-ui-steward-chat-elements",
+      "title": "Shared UI (I-14): render thinking (Reasoning.svelte), toolCall/toolResult (ToolCall.svelte), and notice steps in ui/src/lib/StewardChat.svelte",
+      "files": [
+        "ui/src/lib/StewardChat.svelte"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i14-ui-under-hood-costs-breakdown",
+      "title": "Shared UI (I-14): surface costs.v1 spend by project and route class in ui/src/lib/UnderHoodView.svelte and ui/src/App.svelte",
+      "files": [
+        "ui/src/lib/UnderHoodView.svelte",
+        "ui/src/App.svelte"
+      ],
+      "deps": [],
+      "priority": 1
+    },
+    {
+      "slug": "i14-ui-wave6-fixture-coverage",
+      "title": "Shared UI (I-14): add headless Chromium fixture coverage for UnfoldingCanvas confirmation, StewardChat elements, and UnderHoodView costs in ui/scripts/fixture-shots.mjs and scripts/test_ui_fixtures.sh",
+      "files": [
+        "ui/scripts/fixture-shots.mjs",
+        "scripts/test_ui_fixtures.sh"
+      ],
+      "deps": [
+        "i14-ui-unfolding-confirmation-parity",
+        "i14-ui-steward-chat-elements",
+        "i14-ui-under-hood-costs-breakdown"
+      ],
+      "priority": 1
+    }
+  ]
+}
