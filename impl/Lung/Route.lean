@@ -37,24 +37,8 @@ namespace Lung.Route
 
 /-- **`lung-agent route ITEM-JSON-FILE`**: the item and the host profile in; ONE JSON line out, or the refusal (exit 2,
 one line on stderr, nothing routed). -/
-def run (itemFile : String) : IO UInt32 := do
-  let say (o : LungSpec.CliPlan.Output) : IO UInt32 := Lung.Judge.emit o
-  -- the item: its own words, and the two fields it may name itself
-  let itemText ← Lung.Judge.readText? itemFile
-  match RouteRead.itemStage itemFile itemText with
-  | .error o => say o
-  | .ok (state, explicit) =>
-    -- the host's profile: the registry (data) and the two fallbacks a failed judgement takes
-    let profPath := RouteRead.profilePath (← IO.getEnv "LUNG_HOST_PROFILE") (← IO.getEnv "LUNG_HOME") (← IO.getEnv "HOME")
-    let profText ← Lung.Judge.readText? profPath
-    match RouteRead.hostStage profPath profText with
-    | .error o => say o
-    | .ok host =>
-      -- the judgement: a call that cannot be made is the fail-closed one (both fields `none`: the configured defaults)
-      let cfg ← Lung.Judge.config
-      let some bound := cfg.deadline
-        | return ← say RouteRead.usage
-      let reply ← Lung.Judge.send cfg.url cfg.key bound (RouteRead.askBody cfg.key cfg.model state)
-      say (RouteRead.finish host explicit (RouteRead.answersOfReply reply))
+def run (itemFile : String) : IO UInt32 :=
+  RouteRead.runM (fun n => (IO.getEnv n : IO (Option String))) Lung.Judge.readText?
+    Lung.Judge.config Lung.Judge.send Lung.Judge.emit itemFile
 
 end Lung.Route

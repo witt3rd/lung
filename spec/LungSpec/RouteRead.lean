@@ -2,6 +2,7 @@ import LeanJson.Compat
 import LungSpec.CliPlan
 import LungSpec.RouteRun
 import LungSpec.JudgeRun
+import LungSpec.JudgeRead
 /-! # LungSpec.RouteRead: what `lung-agent route` decides around its one call, as pure functions (decision 0043, slice 5)
 
 `Lung.Route` (the router's interpreter) reads the item file and the host profile, posts the request and prints. Everything it
@@ -268,5 +269,132 @@ example : (finish RouteRun.wHost ⟨some .fast, some .high⟩ RouteRun.wAnswersR
 
 example : finish RouteRun.wHost ⟨none, none⟩ ⟨some [10, 20, 70], some [10, 20, 30, 940]⟩
     = refusal "route: the host's classes object serves no high at or above frontier" := by decide +kernel
+
+/-! ## Effectful orchestration -/
+
+/-- **Resolve the host profile path from environment ports.** -/
+def profilePathM {m : Type → Type} [Monad m]
+    (getEnv : String → m (Option String)) : m String := do
+  pure (profilePath (← getEnv "LUNG_HOST_PROFILE") (← getEnv "LUNG_HOME") (← getEnv "HOME"))
+
+/-- When `LUNG_HOST_PROFILE` is set, `profilePathM` returns it without needing `LUNG_HOME` or `HOME`. -/
+theorem profilePathM_explicit {m : Type → Type} [Monad m] [LawfulMonad m]
+    (p : String) (other : Option String) :
+    profilePathM (m := m) (fun n => if n = "LUNG_HOST_PROFILE" then pure (some p) else pure other) =
+      pure p := by
+  simp [profilePathM, profilePath_explicit]
+
+/-- **Orchestrate `lung-agent route ITEM-JSON-FILE` over effect ports.**
+Reads the item file, refuses with `itemStage` on error, resolves and reads the host profile, refuses with `hostStage` on
+error, loads the judge config and refuses with `usage` if the deadline overflows `UInt32`; otherwise sends the request (or
+none when there is no key) and emits `finish`. -/
+def runM {m : Type → Type} [Monad m]
+    (getEnv : String → m (Option String))
+    (readText : String → m (Option String))
+    (readConfig : m JudgeRead.Config)
+    (send : String → String → UInt32 → Option String → m (Option Json))
+    (emit : CliPlan.Output → m UInt32)
+    (itemFile : String) : m UInt32 := do
+  let itemText ← readText itemFile
+  match itemStage itemFile itemText with
+  | .error o => emit o
+  | .ok (state, explicit) =>
+    let profPath ← profilePathM getEnv
+    let profText ← readText profPath
+    match hostStage profPath profText with
+    | .error o => emit o
+    | .ok host =>
+      let cfg ← readConfig
+      let some bound := cfg.deadline
+        | emit usage
+      let reply ← send cfg.url cfg.key bound (askBody cfg.key cfg.model state)
+      emit (finish host explicit (answersOfReply reply))
+
+/-- An unreadable item file refuses with `itemStage itemFile none` without reading config or calling the judge. -/
+theorem runM_unreadable_item {m : Type → Type} [Monad m] [LawfulMonad m]
+    (getEnv : String → m (Option String))
+    (readConfig : m JudgeRead.Config)
+    (send : String → String → UInt32 → Option String → m (Option Json))
+    (emit : CliPlan.Output → m UInt32)
+    (itemFile : String) :
+    runM getEnv (fun _ => pure none) readConfig send emit itemFile =
+      emit (refusal s!"route: {itemFile} cannot be read") := by
+  simp [runM, itemStage_unreadable]
+
+/-- A readable item that fails `itemStage` emits that refusal without reading the host profile or calling the judge. -/
+theorem runM_bad_item {m : Type → Type} [Monad m] [LawfulMonad m]
+    (getEnv : String → m (Option String))
+    (readText : String → m (Option String))
+    (readConfig : m JudgeRead.Config)
+    (send : String → String → UInt32 → Option String → m (Option Json))
+    (emit : CliPlan.Output → m UInt32)
+    (itemFile text : String) (o : CliPlan.Output)
+    (hr : readText itemFile = pure (some text))
+    (hs : itemStage itemFile (some text) = .error o) :
+    runM getEnv readText readConfig send emit itemFile = emit o := by
+  simp [runM, hr, hs]
+
+/-- When `itemStage` succeeds but the host profile cannot be read, `runM` emits the unreadable-profile refusal without reading config or calling the judge. -/
+theorem runM_unreadable_host {m : Type → Type} [Monad m] [LawfulMonad m]
+    (getEnv : String → m (Option String))
+    (readText : String → m (Option String))
+    (readConfig : m JudgeRead.Config)
+    (send : String → String → UInt32 → Option String → m (Option Json))
+    (emit : CliPlan.Output → m UInt32)
+    (itemFile itemText profPath : String) (state : Json) (explicit : Route.Explicit)
+    (hi : readText itemFile = pure (some itemText))
+    (hs : itemStage itemFile (some itemText) = .ok (state, explicit))
+    (hp : profilePathM getEnv = pure profPath)
+    (hpt : readText profPath = pure none) :
+    runM getEnv readText readConfig send emit itemFile =
+      emit (refusal s!"route: the host profile {profPath} cannot be read (it holds the classes registry)") := by
+  simp [runM, hi, hs, hp, hpt, hostStage_unreadable]
+
+/-- When the configured deadline does not fit in `UInt32`, `runM` emits `usage` without calling `send`. -/
+theorem runM_bad_deadline {m : Type → Type} [Monad m] [LawfulMonad m]
+    (getEnv : String → m (Option String))
+    (readText : String → m (Option String))
+    (send : String → String → UInt32 → Option String → m (Option Json))
+    (emit : CliPlan.Output → m UInt32)
+    (itemFile itemText profPath profText : String)
+    (state : Json) (explicit : Route.Explicit) (host : RouteRun.HostConfig)
+    (cfg : JudgeRead.Config)
+    (hi : readText itemFile = pure (some itemText))
+    (hs : itemStage itemFile (some itemText) = .ok (state, explicit))
+    (hp : profilePathM getEnv = pure profPath)
+    (hpt : readText profPath = pure (some profText))
+    (hh : hostStage profPath (some profText) = .ok host)
+    (hd : cfg.deadline = none) :
+    runM getEnv readText (pure cfg) send emit itemFile = emit usage := by
+  simp [runM, hi, hs, hp, hpt, hh, hd]
+
+/-- With no API key, `runM` sends `none` and finishes with fail-closed `answersOfReply` (the host's configured defaults). -/
+theorem runM_no_key {m : Type → Type} [Monad m] [LawfulMonad m]
+    (getEnv : String → m (Option String))
+    (readText : String → m (Option String))
+    (send : String → String → UInt32 → Option String → m (Option Json))
+    (emit : CliPlan.Output → m UInt32)
+    (itemFile itemText profPath profText : String)
+    (state : Json) (explicit : Route.Explicit) (host : RouteRun.HostConfig)
+    (cfg : JudgeRead.Config) (bound : UInt32)
+    (hi : readText itemFile = pure (some itemText))
+    (hs : itemStage itemFile (some itemText) = .ok (state, explicit))
+    (hp : profilePathM getEnv = pure profPath)
+    (hpt : readText profPath = pure (some profText))
+    (hh : hostStage profPath (some profText) = .ok host)
+    (hd : cfg.deadline = some bound)
+    (hk : cfg.key = "") :
+    runM getEnv readText (pure cfg) send emit itemFile = (do
+      let reply ← send cfg.url "" bound none
+      emit (finish host explicit (answersOfReply reply))) := by
+  simp [runM, hi, hs, hp, hpt, hh, hd, hk, askBody_no_key]
+
+/-- Non-vacuity witnesses in `Id`. -/
+example : Id.run (profilePathM (m := Id) (fun n => if n = "LUNG_HOST_PROFILE" then some "/p.json" else none)) =
+    "/p.json" := rfl
+
+example : Id.run (runM (m := Id) (fun _ => none) (fun _ => none)
+    (pure ⟨JudgeRead.defaultModel, JudgeRead.defaultUrl, "", JudgeRead.defaultTimeoutMs⟩)
+    (fun _ _ _ _ => none) (fun o => o.exit.toUInt32) "missing.json") = 2 := rfl
 
 end LungSpec.RouteRead
