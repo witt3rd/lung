@@ -3,9 +3,10 @@ import LungSpec.CopilotLogin
 
 `Lung.Copilot` saves, loads, refreshes, and imports GitHub Copilot OAuth logins over filesystem,
 environment, clock, and token-exchange ports. The pure data rules live in `LungSpec.CopilotLogin`;
-this module moves the monadic orchestration (`storePathM`, `saveM`, `loadM`, `bearerM`, `importFromPiM`)
-and pure message/path helpers (`noLoginMsg`, `parentDirOf`) into the specification, so `Lung.Copilot`
-only binds `IO` ports.
+this module moves the monadic orchestration (`storePathM`, `saveM`, `loadM`, `bearerM`, `importFromPiM`),
+the `CopilotHooks` bundle (`mkCopilotHooks`, `storePathH`, `saveH`, `loadH`, `bearerH`, `importFromPiH`),
+and pure message/path/permission helpers (`noLoginMsg`, `parentDirOf`, `ownerOnlyRights`) into the
+specification, so `Lung.Copilot` only binds `IO` ports.
 
 * **`storePathM`**: resolves `LUNG_OAUTH_DIR`, `LUNG_HOME`, and `HOME`, and computes the profile's login path
   via `CopilotLogin.loginFile`, failing through `fail` on an invalid profile (`storePathM_bad`, `storePathM_const`).
@@ -340,5 +341,198 @@ example :
     revert h1
     cases piRefresh "{}" <;> simp
   exact importFromPiM_error (m := Except String) _ _ _ _ "p" "/tmp/pi.json" none h
+
+/-! ### Hook-bundle wrappers (`CopilotHooks`) -/
+
+/-- Owner-only POSIX rights (`0700` for a directory, `0600` for a file). -/
+def ownerOnlyRights (dir : Bool) : IO.FileRight :=
+  { user := { read := true, write := true, execution := dir } }
+
+theorem ownerOnlyRights_dir :
+    ownerOnlyRights true = { user := { read := true, write := true, execution := true } } := rfl
+
+theorem ownerOnlyRights_file :
+    ownerOnlyRights false = { user := { read := true, write := true, execution := false } } := rfl
+
+example : (ownerOnlyRights true).user.execution = true := by decide
+example : (ownerOnlyRights false).user.execution = false := by decide
+
+/-- Port bundle for `Lung.Copilot` credential-store and bearer operations, decoupling `impl/`
+from building wrapper lambdas around `storePathM`, `saveM`, `loadM`, `bearerM`, and `importFromPiM`. -/
+structure CopilotHooks (m : Type → Type) where
+  getEnv          : String → m (Option String)
+  createDirAll    : System.FilePath → m Unit
+  setAccessRights : System.FilePath → IO.FileRight → m Unit
+  getPid          : m UInt32
+  monoNanosNow    : m Nat
+  writeFile       : System.FilePath → String → m Unit
+  rename          : System.FilePath → System.FilePath → m Unit
+  pathExists      : System.FilePath → m Bool
+  readFile        : System.FilePath → m String
+  nowMs           : m Nat
+  fail            : {α : Type} → String → m α
+
+/-- Build a `CopilotHooks m` from raw `BaseIO`/`IO`-style primitives without wrapper lambdas in `impl/`. -/
+def mkCopilotHooks {m base : Type → Type} {ε : Type}
+    [Monad m] [MonadExcept ε m] [MonadLiftT base m]
+    (getEnv : String → base (Option String))
+    (createDirAll : System.FilePath → m Unit)
+    (setAccessRights : System.FilePath → IO.FileRight → m Unit)
+    (getPid : base UInt32)
+    (monoNanosNow : base Nat)
+    (writeFile : System.FilePath → String → m Unit)
+    (rename : System.FilePath → System.FilePath → m Unit)
+    (pathExists : System.FilePath → base Bool)
+    (readFile : System.FilePath → m String)
+    (nowMs : m Nat)
+    (mkErr : String → ε) : CopilotHooks m where
+  getEnv := fun k => liftM (getEnv k)
+  createDirAll := createDirAll
+  setAccessRights := setAccessRights
+  getPid := liftM getPid
+  monoNanosNow := liftM monoNanosNow
+  writeFile := writeFile
+  rename := rename
+  pathExists := fun p => liftM (pathExists p)
+  readFile := readFile
+  nowMs := nowMs
+  fail := fun msg => throw (mkErr msg)
+
+/-- Hook-bundled `storePathM`. -/
+def storePathH {m : Type → Type} [Monad m] (h : CopilotHooks m)
+    (profile : String) (dir : Option String := none) : m System.FilePath :=
+  storePathM h.getEnv h.fail profile dir
+
+/-- Hook-bundled `saveM`, binding `storePathH`, `ownerOnlyRights`, `UInt32.toNat <$> h.getPid`, and `h.monoNanosNow`. -/
+def saveH {m : Type → Type} [Monad m] (h : CopilotHooks m)
+    (profile : String) (l : Login) (dir : Option String := none) : m Unit :=
+  saveM (fun p d => storePathH h p d) h.createDirAll
+    (fun p isDir => h.setAccessRights p (ownerOnlyRights isDir))
+    (UInt32.toNat <$> h.getPid) h.monoNanosNow h.writeFile h.rename profile l dir
+
+/-- Hook-bundled `loadM`. -/
+def loadH {m : Type → Type} [Monad m] (h : CopilotHooks m)
+    (profile : String) (dir : Option String := none) : m (Option Login) :=
+  loadM (fun p d => storePathH h p d) h.pathExists h.readFile h.fail profile dir
+
+/-- Hook-bundled `bearerM`. -/
+def bearerH {m : Type → Type} [Monad m] (h : CopilotHooks m)
+    (profile : String) (force : Bool := false) (mint : String → m (String × Nat))
+    (dir : Option String := none) : m (String × String) :=
+  bearerM (fun p d => loadH h p d) (fun p l d => saveH h p l d) h.nowMs h.fail profile force mint dir
+
+/-- Hook-bundled `importFromPiM`. -/
+def importFromPiH {m : Type → Type} [Monad m] (h : CopilotHooks m)
+    (profile : String) (path : String) (dir : Option String := none) : m Unit :=
+  importFromPiM h.readFile (fun p l d => saveH h p l d) h.fail profile path dir
+
+/-! ### Hook-bundle theorems and non-vacuity witnesses -/
+
+theorem storePathH_eq {m : Type → Type} [Monad m] (h : CopilotHooks m)
+    (profile : String) (dir : Option String) :
+    storePathH h profile dir = storePathM h.getEnv h.fail profile dir := rfl
+
+theorem saveH_eq {m : Type → Type} [Monad m] (h : CopilotHooks m)
+    (profile : String) (l : Login) (dir : Option String) :
+    saveH h profile l dir =
+      saveM (fun p d => storePathH h p d) h.createDirAll
+        (fun p isDir => h.setAccessRights p (ownerOnlyRights isDir))
+        (UInt32.toNat <$> h.getPid) h.monoNanosNow h.writeFile h.rename profile l dir := rfl
+
+theorem loadH_eq {m : Type → Type} [Monad m] (h : CopilotHooks m)
+    (profile : String) (dir : Option String) :
+    loadH h profile dir = loadM (fun p d => storePathH h p d) h.pathExists h.readFile h.fail profile dir := rfl
+
+theorem bearerH_eq {m : Type → Type} [Monad m] (h : CopilotHooks m)
+    (profile : String) (force : Bool) (mint : String → m (String × Nat)) (dir : Option String) :
+    bearerH h profile force mint dir =
+      bearerM (fun p d => loadH h p d) (fun p l d => saveH h p l d) h.nowMs h.fail profile force mint dir := rfl
+
+theorem importFromPiH_eq {m : Type → Type} [Monad m] (h : CopilotHooks m)
+    (profile path : String) (dir : Option String) :
+    importFromPiH h profile path dir =
+      importFromPiM h.readFile (fun p l d => saveH h p l d) h.fail profile path dir := rfl
+
+theorem mkCopilotHooks_getEnv {m base : Type → Type} {ε : Type}
+    [Monad m] [MonadExcept ε m] [MonadLiftT base m]
+    (getEnv : String → base (Option String))
+    (createDirAll : System.FilePath → m Unit)
+    (setAccessRights : System.FilePath → IO.FileRight → m Unit)
+    (getPid : base UInt32) (monoNanosNow : base Nat)
+    (writeFile : System.FilePath → String → m Unit)
+    (rename : System.FilePath → System.FilePath → m Unit)
+    (pathExists : System.FilePath → base Bool)
+    (readFile : System.FilePath → m String)
+    (nowMs : m Nat) (mkErr : String → ε) (k : String) :
+    (mkCopilotHooks getEnv createDirAll setAccessRights getPid monoNanosNow
+      writeFile rename pathExists readFile nowMs mkErr).getEnv k = liftM (getEnv k) := rfl
+
+theorem mkCopilotHooks_fail {m base : Type → Type} {ε : Type}
+    [Monad m] [MonadExcept ε m] [MonadLiftT base m]
+    (getEnv : String → base (Option String))
+    (createDirAll : System.FilePath → m Unit)
+    (setAccessRights : System.FilePath → IO.FileRight → m Unit)
+    (getPid : base UInt32) (monoNanosNow : base Nat)
+    (writeFile : System.FilePath → String → m Unit)
+    (rename : System.FilePath → System.FilePath → m Unit)
+    (pathExists : System.FilePath → base Bool)
+    (readFile : System.FilePath → m String)
+    (nowMs : m Nat) (mkErr : String → ε) {α : Type} (msg : String) :
+    (mkCopilotHooks getEnv createDirAll setAccessRights getPid monoNanosNow
+      writeFile rename pathExists readFile nowMs mkErr).fail (α := α) msg = throw (mkErr msg) := rfl
+
+private def sampleCopilotHooks (oauthDir : Option String) (existsVal : Bool) (raw : String) (now : Nat) :
+    CopilotHooks (Except String) :=
+  mkCopilotHooks (m := Except String) (base := Id)
+    (fun k => if k == "LUNG_OAUTH_DIR" then oauthDir else none)
+    (fun _ => pure ())
+    (fun _ _ => pure ())
+    1234
+    5678
+    (fun _ _ => pure ())
+    (fun _ _ => pure ())
+    (fun _ => existsVal)
+    (fun _ => pure raw)
+    (pure now)
+    id
+
+example :
+    storePathH (sampleCopilotHooks (some "/o") false "" 0) "p" none =
+      .ok (System.FilePath.mk "/o/github-copilot--p.json") := by
+  rw [storePathH_eq]
+  have h : (sampleCopilotHooks (some "/o") false "" 0).getEnv =
+      (fun k => pure (if k == "LUNG_OAUTH_DIR" then some "/o" else if k == "LUNG_HOME" then none else none)) := by
+    funext k
+    simp [sampleCopilotHooks, mkCopilotHooks, pure, Except.pure, liftM, monadLift, Id.run]
+  simp only [h]
+  rw [storePathM_const (m := Except String) (some "/o") none none _ "p" none (by native_decide)]
+  rfl
+
+example :
+    (match saveH (sampleCopilotHooks (some "/o") false "" 0) "p" { refresh := "gh", access := "", expires := 0 } none with
+      | .ok () => true | .error _ => false) = true := by
+  native_decide
+
+example :
+    (match loadH (sampleCopilotHooks (some "/o") false "" 0) "p" none with
+      | .ok none => true | _ => false) = true := by
+  native_decide
+
+example :
+    (match bearerH (sampleCopilotHooks (some "/o") false "" 0) "p" false (fun _ => pure ("t", 1)) none with
+      | .error e => e == noLoginMsg "p" | .ok _ => false) = true := by
+  native_decide
+
+example :
+    let raw := (Login.toJson { refresh := "gh", access := "cached", expires := 100 }).compress
+    (match bearerH (sampleCopilotHooks (some "/o") true raw 50) "p" false (fun _ => pure ("fresh", 200)) none with
+      | .ok r => r == ("cached", defaultBase) | .error _ => false) = true := by
+  native_decide
+
+example :
+    (match importFromPiH (sampleCopilotHooks (some "/o") false "{\"github-copilot\":{\"refresh\":\"pi-tok\"}}" 0)
+        "p" "/tmp/pi.json" none with
+      | .ok () => true | .error _ => false) = true := by
+  native_decide
 
 end LungSpec.CopilotRead
