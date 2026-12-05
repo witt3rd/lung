@@ -61,11 +61,40 @@ interface CmdResult {
 }
 
 const READ_CACHE_TTL_MS = 5000;
+const CONFIRMATION_TTL_MS = 15 * 60 * 1000; // Bounds stale authorization replay window
 
 interface ReadCacheEntry {
   expiresAt: number;
   result: CmdResult;
 }
+
+interface PendingConfirmation {
+  confirmation_id: string;
+  nonce: string;
+  token: string;
+  command_kind: string;
+  summary: string;
+  actor_id: string | null;
+  required_role: string;
+  idempotency_key: string | null;
+  status: "pending" | "approved" | "rejected" | "consumed";
+  created_at_ms: number;
+  expires_at_ms: number;
+  execute: () => Promise<{ status: number; body: Record<string, unknown> }>;
+}
+
+const CHARTER_ASK_REASON_CODES = new Set([
+  "propose_goal_change",
+  "proposeGoalChange",
+  "goal_change",
+  "charter_edit",
+  "edit_charter",
+  "charter",
+  "budget_change",
+  "budget_missing",
+  "edit_decisions",
+  "protected_rule",
+]);
 
 async function runLungQueue(bin: string, args: string[], parseJson = true): Promise<CmdResult> {
   try {
@@ -1867,6 +1896,8 @@ function principalMeetsRole(p: PrincipalRecord | null, minRole: string): boolean
 export function createGatewayServer(cfg: GatewayConfig): http.Server {
   const readCache = new Map<string, ReadCacheEntry>();
   const inFlightTurns = new Map<string, { pid: number | undefined; started_at_ms: number }>();
+  const idempotencyResults = new Map<string, { status: number; body: Record<string, unknown> }>();
+  const pendingConfirmations = new Map<string, PendingConfirmation>();
 
   async function runCachedWith(key: string, fn: () => Promise<CmdResult>, refresh: boolean): Promise<CmdResult> {
     const now = Date.now();
@@ -2011,6 +2042,173 @@ export function createGatewayServer(cfg: GatewayConfig): http.Server {
     }
 
     const handleAuthed = async (): Promise<void> => {
+    const parseIdempotencyKey = (b: Record<string, unknown>): { ok: true; key: string | null } | { ok: false; detail: string } => {
+      if (b.idempotency_key === undefined || b.idempotency_key === null) return { ok: true, key: null };
+      if (!isNonEmptyParam(b.idempotency_key)) return { ok: false, detail: "idempotency_key must be a non-empty string" };
+      return { ok: true, key: b.idempotency_key.trim() };
+    };
+
+    const idempotencyScopeKey = (commandKind: string, idempotencyKey: string): string => {
+      const actorPart = currentPrincipal ? currentPrincipal.principal_id : "local";
+      return `${actorPart}:${commandKind}:${idempotencyKey}`;
+    };
+
+    const checkIdempotency = async (
+      commandKind: string,
+      idempotencyKey: string | null,
+    ): Promise<{ hit: false } | { hit: true; status: number; body: Record<string, unknown> } | { hit: false; failRes: CmdResult }> => {
+      if (!idempotencyKey) return { hit: false };
+      const sKey = idempotencyScopeKey(commandKind, idempotencyKey);
+      const cached = idempotencyResults.get(sKey);
+      if (cached) {
+        return {
+          hit: true,
+          status: 200,
+          body: {
+            ...cached.body,
+            ok: true,
+            accepted: true,
+            status: "duplicate",
+            idempotency_key: idempotencyKey,
+          },
+        };
+      }
+      const r = await runPsql(
+        "/* gateway_idempotency_check */ select exists(select 1 from lung.sent where q = :'q' and id = :'id') as seen",
+        [["q", `gateway:${commandKind}`], ["id", idempotencyKey]],
+      );
+      if (!r.ok) return { hit: false, failRes: r };
+      if (objOf(r.json).seen === true) {
+        return {
+          hit: true,
+          status: 200,
+          body: {
+            ok: true,
+            accepted: true,
+            status: "duplicate",
+            idempotency_key: idempotencyKey,
+            message_id: null,
+          },
+        };
+      }
+      return { hit: false };
+    };
+
+    const recordIdempotency = async (
+      commandKind: string,
+      idempotencyKey: string | null,
+      status: number,
+      body: Record<string, unknown>,
+    ): Promise<void> => {
+      if (!idempotencyKey || status < 200 || status >= 300) return;
+      const sKey = idempotencyScopeKey(commandKind, idempotencyKey);
+      idempotencyResults.set(sKey, { status, body });
+      await runPsql(
+        "/* gateway_idempotency_record */ insert into lung.sent (q, id) values (:'q', :'id') on conflict (q, id) do nothing",
+        [["q", `gateway:${commandKind}`], ["id", idempotencyKey]],
+      );
+    };
+
+    const createConfirmationChallenge = (opts: {
+      commandKind: string;
+      summary: string;
+      requiredRole: string;
+      idempotencyKey: string | null;
+      execute: () => Promise<{ status: number; body: Record<string, unknown> }>;
+    }): { status: number; body: Record<string, unknown> } => {
+      const confirmation_id = `conf-${crypto.randomUUID()}`;
+      const nonce = crypto.randomBytes(12).toString("hex");
+      const confirmation_token = `${confirmation_id}.${nonce}`;
+      const now = Date.now();
+      const expires_at_ms = now + CONFIRMATION_TTL_MS;
+      pendingConfirmations.set(confirmation_id, {
+        confirmation_id,
+        nonce,
+        token: confirmation_token,
+        command_kind: opts.commandKind,
+        summary: opts.summary,
+        actor_id: currentPrincipal ? currentPrincipal.principal_id : null,
+        required_role: opts.requiredRole,
+        idempotency_key: opts.idempotencyKey,
+        status: "pending",
+        created_at_ms: now,
+        expires_at_ms,
+        execute: opts.execute,
+      });
+      return {
+        status: 409,
+        body: {
+          error: "confirmation_required",
+          refusal: "confirmationRequired",
+          status: "confirmation_required",
+          confirmation_id,
+          nonce,
+          confirmation_token,
+          command_kind: opts.commandKind,
+          summary: opts.summary,
+          expires_at_ms,
+        },
+      };
+    };
+
+    const validateConfirmationToken = (
+      token: unknown,
+      commandKind: string,
+    ):
+      | { present: false }
+      | { present: true; ok: false; status: number; body: Record<string, unknown> }
+      | { present: true; ok: true; rec: PendingConfirmation } => {
+      if (token === undefined || token === null) return { present: false };
+      if (typeof token !== "string" || !token.trim()) {
+        return {
+          present: true,
+          ok: false,
+          status: 400,
+          body: { error: "bad_request", refusal: "wrongType", detail: "confirmation_token must be a non-empty string" },
+        };
+      }
+      const trimmed = token.trim();
+      let rec: PendingConfirmation | undefined;
+      for (const entry of pendingConfirmations.values()) {
+        if (entry.token === trimmed) {
+          rec = entry;
+          break;
+        }
+      }
+      if (!rec || rec.command_kind !== commandKind) {
+        return {
+          present: true,
+          ok: false,
+          status: 409,
+          body: { error: "not_applied", refusal: "confirmationRequired", detail: "unknown or mismatched confirmation_token" },
+        };
+      }
+      if (Date.now() > rec.expires_at_ms) {
+        return {
+          present: true,
+          ok: false,
+          status: 409,
+          body: { error: "not_applied", refusal: "confirmationRequired", detail: "confirmation_token expired" },
+        };
+      }
+      if (rec.status === "rejected" || rec.status === "consumed") {
+        return {
+          present: true,
+          ok: false,
+          status: 409,
+          body: { error: "not_applied", refusal: "alreadyResolved", detail: `confirmation already ${rec.status}` },
+        };
+      }
+      if (rec.actor_id && currentPrincipal && rec.actor_id !== currentPrincipal.principal_id && !principalMeetsRole(currentPrincipal, "admin")) {
+        return {
+          present: true,
+          ok: false,
+          status: 403,
+          body: { error: "forbidden", refusal: "unauthorized", detail: "confirmation actor mismatch" },
+        };
+      }
+      return { present: true, ok: true, rec };
+    };
 
     if (url.pathname === "/v1/views/fleet.v1") {
       if (req.method !== "GET") return sendJson(res, 405, headers, { error: "method_not_allowed" });
@@ -4853,6 +5051,8 @@ data: ${JSON.stringify({ session_id: sessionId, last_seq: cursor })}
         return sendJson(res, 400, headers, { error: "bad_request", detail: "body must be a JSON object" });
       }
       const b = body as Record<string, unknown>;
+      const ik = parseIdempotencyKey(b);
+      if (!ik.ok) return sendJson(res, 400, headers, { error: "bad_request", refusal: "wrongType", detail: ik.detail });
       if (!isSafeIdent(b.session_id)) {
         return sendJson(res, 400, headers, { error: "bad_request", refusal: "wrongType", detail: "invalid session_id" });
       }
@@ -4870,6 +5070,11 @@ data: ${JSON.stringify({ session_id: sessionId, last_seq: cursor })}
       const sessionId = b.session_id;
       const steward = b.steward;
 
+      if (ik.key) {
+        const dup = await checkIdempotency("send_chat", ik.key);
+        if ("failRes" in dup) return failClosed(res, headers, "send_chat", dup.failRes);
+        if (dup.hit) return sendJson(res, dup.status, headers, dup.body);
+      }
       if (inFlightTurns.has(sessionId)) {
         return sendJson(res, 409, headers, { error: "conflict", refusal: "turnInFlight", detail: "turn already in flight", session_id: sessionId });
       }
@@ -4934,13 +5139,16 @@ data: ${JSON.stringify({ session_id: sessionId, last_seq: cursor })}
             }
           });
 
-        return sendJson(res, 202, headers, {
+        const out: Record<string, unknown> = {
           accepted: true,
           status: priorAll.length > 0 ? "continued" : "started",
           session_id: sessionId,
           steward,
           project: nextMeta.project,
-        });
+        };
+        if (ik.key) out.idempotency_key = ik.key;
+        await recordIdempotency("send_chat", ik.key, 202, out);
+        return sendJson(res, 202, headers, out);
       }
 
       if (!(await fileExists(orientPath))) {
@@ -4983,7 +5191,7 @@ data: ${JSON.stringify({ session_id: sessionId, last_seq: cursor })}
       child.once("exit", () => { void doneTurn(); });
       child.once("error", () => { void doneTurn(); });
 
-      return sendJson(res, 202, headers, {
+      const chatOut: Record<string, unknown> = {
         accepted: true,
         status: isContinue ? "continued" : "started",
         session_id: sessionId,
@@ -4991,7 +5199,10 @@ data: ${JSON.stringify({ session_id: sessionId, last_seq: cursor })}
         project: nextMeta.project,
         mode: isContinue ? "continue" : "new",
         view_hint: "chat.v1",
-      });
+      };
+      if (ik.key) chatOut.idempotency_key = ik.key;
+      await recordIdempotency("send_chat", ik.key, 202, chatOut);
+      return sendJson(res, 202, headers, chatOut);
     }
 
     if (url.pathname === "/v1/commands/cancel") {
@@ -5000,20 +5211,73 @@ data: ${JSON.stringify({ session_id: sessionId, last_seq: cursor })}
       try {
         body = await readJsonBody(req);
       } catch {
-        return sendJson(res, 400, headers, { error: "bad_request", detail: "invalid JSON body" });
+        return sendJson(res, 400, headers, { error: "bad_request", refusal: "notObject", detail: "invalid JSON body" });
       }
       if (typeof body !== "object" || body === null || Array.isArray(body)) {
-        return sendJson(res, 400, headers, { error: "bad_request", detail: "body must be a JSON object" });
+        return sendJson(res, 400, headers, { error: "bad_request", refusal: "notObject", detail: "body must be a JSON object" });
       }
       const b = body as Record<string, unknown>;
-      const id = typeof b.id === "string" ? b.id.trim() : "";
+      const ik = parseIdempotencyKey(b);
+      if (!ik.ok) return sendJson(res, 400, headers, { error: "bad_request", refusal: "wrongType", detail: ik.detail });
+      const rawId = b.id !== undefined ? b.id : b.item_id;
+      const id = typeof rawId === "string" ? rawId.trim() : "";
       const queue = typeof b.queue === "string" && b.queue.trim() ? b.queue.trim() : "pool";
       if (!id) {
-        return sendJson(res, 400, headers, { error: "bad_request", detail: "id must be a non-empty string" });
+        return sendJson(res, 400, headers, { error: "bad_request", refusal: "wrongType", detail: "id must be a non-empty string" });
+      }
+      if (ik.key) {
+        const dup = await checkIdempotency("cancel", ik.key);
+        if ("failRes" in dup) return failClosed(res, headers, "cancel", dup.failRes);
+        if (dup.hit) return sendJson(res, dup.status, headers, dup.body);
+      }
+      const tokCheck = validateConfirmationToken(b.confirmation_token, "cancel");
+      if (tokCheck.present && !tokCheck.ok) {
+        return sendJson(res, tokCheck.status, headers, tokCheck.body);
+      }
+      if (!tokCheck.present) {
+        const claimRes = await runPsql(
+          `/* gateway_cancel_claimed_check */ select exists(
+            select 1 from pgmq.q_pool q
+            join lung.hold h on h.q = 'pool' and h.msg_id = q.msg_id and h.gen = q.read_ct
+            where (coalesce(q.message->>'id', '') = :'id' or q.msg_id::text = :'id')
+              and q.vt > clock_timestamp()
+          ) as is_claimed`,
+          [["id", id]],
+        );
+        if (claimRes.ok && objOf(claimRes.json).is_claimed === true) {
+          if (!principalMeetsRole(currentPrincipal, "admin")) {
+            return sendJson(res, 403, headers, { error: "forbidden", refusal: "unauthorized", detail: "admin role required to cancel claimed run" });
+          }
+          const challenge = createConfirmationChallenge({
+            commandKind: "cancel",
+            summary: `Cancel running item ${id} on queue ${queue} (discards in-flight lease)`,
+            requiredRole: "admin",
+            idempotencyKey: ik.key,
+            execute: async () => {
+              const r = await runLungQueue(cfg.lungQueueBin, ["cancel", queue, id], false);
+              if (!r.ok) {
+                const status = r.code === 2 ? 400 : r.code === 10 ? 409 : 503;
+                const error = r.code === 2 ? "bad_request" : r.code === 10 ? "not_applied" : "store_unreachable";
+                return { status, body: { error, view: "cancel", exit_code: r.code, detail: r.error ?? "unavailable" } };
+              }
+              const out: Record<string, unknown> = { ok: true, id, queue };
+              if (ik.key) out.idempotency_key = ik.key;
+              await recordIdempotency("cancel", ik.key, 200, out);
+              return { status: 200, body: out };
+            },
+          });
+          return sendJson(res, challenge.status, headers, challenge.body);
+        }
       }
       const r = await runLungQueue(cfg.lungQueueBin, ["cancel", queue, id], false);
       if (!r.ok) return failClosed(res, headers, "cancel", r);
-      return sendJson(res, 200, headers, { ok: true, id, queue });
+      if (tokCheck.present && tokCheck.ok) {
+        tokCheck.rec.status = "consumed";
+      }
+      const out: Record<string, unknown> = { ok: true, id, queue };
+      if (ik.key) out.idempotency_key = ik.key;
+      await recordIdempotency("cancel", ik.key, 200, out);
+      return sendJson(res, 200, headers, out);
     }
 
     if (url.pathname === "/v1/commands/retry") {
@@ -5031,6 +5295,8 @@ data: ${JSON.stringify({ session_id: sessionId, last_seq: cursor })}
         return sendJson(res, 400, headers, { error: "bad_request", refusal: "notObject", detail: "body must be a JSON object" });
       }
       const b = body as Record<string, unknown>;
+      const ik = parseIdempotencyKey(b);
+      if (!ik.ok) return sendJson(res, 400, headers, { error: "bad_request", refusal: "wrongType", detail: ik.detail });
       const rawId = b.id !== undefined ? b.id : b.item_id;
       if (!isNonEmptyParam(rawId)) {
         return sendJson(res, 400, headers, { error: "bad_request", refusal: "wrongType", detail: "id must be a non-empty string" });
@@ -5056,6 +5322,11 @@ data: ${JSON.stringify({ session_id: sessionId, last_seq: cursor })}
       }
       if (!isSafeIdent(id)) {
         return sendJson(res, 400, headers, { error: "bad_request", refusal: "wrongType", detail: "invalid id" });
+      }
+      if (ik.key) {
+        const dup = await checkIdempotency("retry", ik.key);
+        if ("failRes" in dup) return failClosed(res, headers, "retry", dup.failRes);
+        if (dup.hit) return sendJson(res, dup.status, headers, dup.body);
       }
       const retryId = `${id}-retry`;
       const sql = `with target_item as (
@@ -5182,7 +5453,7 @@ from item_state st`;
           queue,
         });
       }
-      return sendJson(res, 200, headers, {
+      const out: Record<string, unknown> = {
         ok: true,
         accepted: true,
         status: "queued",
@@ -5190,7 +5461,10 @@ from item_state st`;
         retry_id: retryId,
         queue,
         message_id: ans.message_id,
-      });
+      };
+      if (ik.key) out.idempotency_key = ik.key;
+      await recordIdempotency("retry", ik.key, 200, out);
+      return sendJson(res, 200, headers, out);
     }
 
     if (url.pathname === "/v1/commands/steer") {
@@ -5208,6 +5482,8 @@ from item_state st`;
         return sendJson(res, 400, headers, { error: "bad_request", refusal: "notObject", detail: "body must be a JSON object" });
       }
       const b = body as Record<string, unknown>;
+      const ik = parseIdempotencyKey(b);
+      if (!ik.ok) return sendJson(res, 400, headers, { error: "bad_request", refusal: "wrongType", detail: ik.detail });
       const rawId = b.id !== undefined ? b.id : b.item_id;
       if (!isSafeIdent(rawId)) {
         return sendJson(res, 400, headers, { error: "bad_request", refusal: "wrongType", detail: "invalid id" });
@@ -5224,6 +5500,11 @@ from item_state st`;
       const queue = typeof rawQueue === "string" ? rawQueue.trim() : "pool";
       if (queue !== "pool") {
         return sendJson(res, 400, headers, { error: "bad_request", refusal: "wrongType", detail: "only pool queue is supported" });
+      }
+      if (ik.key) {
+        const dup = await checkIdempotency("steer", ik.key);
+        if ("failRes" in dup) return failClosed(res, headers, "steer", dup.failRes);
+        if (dup.hit) return sendJson(res, dup.status, headers, dup.body);
       }
       const steerId = `${id}-steer-${crypto.randomUUID().slice(0, 8)}`;
       const replyTo = currentPrincipal ? currentPrincipal.principal_id : "";
@@ -5326,7 +5607,7 @@ from item_state st`;
           queue,
         });
       }
-      return sendJson(res, 200, headers, {
+      const out: Record<string, unknown> = {
         ok: true,
         accepted: true,
         status: "queued",
@@ -5334,7 +5615,10 @@ from item_state st`;
         steer_id: steerId,
         queue,
         message_id: ans.message_id,
-      });
+      };
+      if (ik.key) out.idempotency_key = ik.key;
+      await recordIdempotency("steer", ik.key, 200, out);
+      return sendJson(res, 200, headers, out);
     }
 
 
@@ -5353,6 +5637,8 @@ from item_state st`;
         return sendJson(res, 400, headers, { error: "bad_request", refusal: "notObject", detail: "body must be a JSON object" });
       }
       const b = body as Record<string, unknown>;
+      const ik = parseIdempotencyKey(b);
+      if (!ik.ok) return sendJson(res, 400, headers, { error: "bad_request", refusal: "wrongType", detail: ik.detail });
       const rawId = b.id !== undefined ? b.id : b.item_id;
       if (!isSafeIdent(rawId)) {
         return sendJson(res, 400, headers, { error: "bad_request", refusal: "wrongType", detail: "invalid id" });
@@ -5392,8 +5678,18 @@ from item_state st`;
         }
         filesJson = JSON.stringify(b.files.map((f) => (f as string).trim()));
       }
-      const resubmitId = `${id}-resubmit-${crypto.randomUUID().slice(0, 8)}`;
-      const sql = `with target_item as (
+      if (ik.key) {
+        const dup = await checkIdempotency("resubmit", ik.key);
+        if ("failRes" in dup) return failClosed(res, headers, "resubmit", dup.failRes);
+        if (dup.hit) return sendJson(res, dup.status, headers, dup.body);
+      }
+      const tokCheck = validateConfirmationToken(b.confirmation_token, "resubmit");
+      if (tokCheck.present && !tokCheck.ok) {
+        return sendJson(res, tokCheck.status, headers, tokCheck.body);
+      }
+      const execResubmit = async (): Promise<{ status: number; body: Record<string, unknown> }> => {
+        const resubmitId = `${id}-resubmit-${crypto.randomUUID().slice(0, 8)}`;
+        const sql = `with target_item as (
   select
     it.item_id,
     it.slug,
@@ -5473,53 +5769,82 @@ select jsonb_build_object(
   'ok', ((select msg_id from sent_msg limit 1) is not null)
 )::text
 from resubmit_payload rp`;
-      const r = await runPsql(sql, [
-        ["id", id],
-        ["resubmit_id", resubmitId],
-        ["queue", queue],
-        ["intent", intentVal],
-        ["done_when", doneWhenVal],
-        ["files_json", filesJson],
-        ["profile", profileVal],
-        ["to", toVal],
-      ]);
-      if (!r.ok) return failClosed(res, headers, "resubmit", r);
-      const ans = objOf(r.json);
-      if (!ans.found) {
-        return sendJson(res, 404, headers, { error: "not_found", view: "resubmit", detail: "item not found" });
-      }
-      const curStatus = String(ans.current_status ?? "unknown");
-      const allowedStatuses = new Set(["blocked", "needsClarification", "landed", "cancelled", "failed", "exhausted"]);
-      if (!allowedStatuses.has(curStatus)) {
-        return sendJson(res, 409, headers, {
-          error: "not_applied",
-          refusal: "invalidTransition",
-          view: "resubmit",
-          detail: `item status is ${curStatus}, expected blocked or terminal state`,
-          id,
-          queue,
-        });
-      }
-      if (!ans.ok || ans.message_id === null || ans.message_id === undefined) {
-        return sendJson(res, 409, headers, {
-          error: "not_applied",
-          view: "resubmit",
-          detail: "resubmit could not be enqueued",
+        const r = await runPsql(sql, [
+          ["id", id],
+          ["resubmit_id", resubmitId],
+          ["queue", queue],
+          ["intent", intentVal],
+          ["done_when", doneWhenVal],
+          ["files_json", filesJson],
+          ["profile", profileVal],
+          ["to", toVal],
+        ]);
+        if (!r.ok) {
+          const status = r.code === 2 ? 400 : r.code === 10 ? 409 : 503;
+          const error = r.code === 2 ? "bad_request" : r.code === 10 ? "not_applied" : "store_unreachable";
+          return { status, body: { error, view: "resubmit", exit_code: r.code, detail: r.error ?? "unavailable" } };
+        }
+        const ans = objOf(r.json);
+        if (!ans.found) {
+          return { status: 404, body: { error: "not_found", view: "resubmit", detail: "item not found" } };
+        }
+        const curStatus = String(ans.current_status ?? "unknown");
+        const allowedStatuses = new Set(["blocked", "needsClarification", "landed", "cancelled", "failed", "exhausted"]);
+        if (!allowedStatuses.has(curStatus)) {
+          return {
+            status: 409,
+            body: {
+              error: "not_applied",
+              refusal: "invalidTransition",
+              view: "resubmit",
+              detail: `item status is ${curStatus}, expected blocked or terminal state`,
+              id,
+              queue,
+            },
+          };
+        }
+        if (!ans.ok || ans.message_id === null || ans.message_id === undefined) {
+          return {
+            status: 409,
+            body: {
+              error: "not_applied",
+              view: "resubmit",
+              detail: "resubmit could not be enqueued",
+              id,
+              resubmit_id: resubmitId,
+              queue,
+            },
+          };
+        }
+        const out: Record<string, unknown> = {
+          ok: true,
+          accepted: true,
+          status: "queued",
           id,
           resubmit_id: resubmitId,
+          supersedes: id,
           queue,
+          message_id: ans.message_id,
+        };
+        if (ik.key) out.idempotency_key = ik.key;
+        await recordIdempotency("resubmit", ik.key, 200, out);
+        return { status: 200, body: out };
+      };
+      if (!tokCheck.present && b.confirm !== true && b.require_confirmation === true) {
+        const challenge = createConfirmationChallenge({
+          commandKind: "resubmit",
+          summary: `Resubmit item ${id} (creates new billable run on queue ${queue})`,
+          requiredRole: "operator",
+          idempotencyKey: ik.key,
+          execute: execResubmit,
         });
+        return sendJson(res, challenge.status, headers, challenge.body);
       }
-      return sendJson(res, 200, headers, {
-        ok: true,
-        accepted: true,
-        status: "queued",
-        id,
-        resubmit_id: resubmitId,
-        supersedes: id,
-        queue,
-        message_id: ans.message_id,
-      });
+      const resOut = await execResubmit();
+      if (tokCheck.present && tokCheck.ok && resOut.status >= 200 && resOut.status < 300) {
+        tokCheck.rec.status = "consumed";
+      }
+      return sendJson(res, resOut.status, headers, resOut.body);
     }
 
     if (url.pathname === "/v1/commands/submit") {
@@ -5537,6 +5862,8 @@ from resubmit_payload rp`;
         return sendJson(res, 400, headers, { error: "bad_request", refusal: "notObject", detail: "body must be a JSON object" });
       }
       const b = body as Record<string, unknown>;
+      const ik = parseIdempotencyKey(b);
+      if (!ik.ok) return sendJson(res, 400, headers, { error: "bad_request", refusal: "wrongType", detail: ik.detail });
       const rawQueue = b.queue;
       if (rawQueue !== undefined && rawQueue !== null && (typeof rawQueue !== "string" || !rawQueue.trim())) {
         return sendJson(res, 400, headers, { error: "bad_request", refusal: "wrongType", detail: "queue must be a non-empty string" });
@@ -5608,8 +5935,18 @@ from resubmit_payload rp`;
         }
         priorityVal = String(b.priority);
       }
-      const submitId = `${projectSlug}-submit-${crypto.randomUUID().slice(0, 8)}`;
-      const sql = `with submit_state as (
+      if (ik.key) {
+        const dup = await checkIdempotency("submit", ik.key);
+        if ("failRes" in dup) return failClosed(res, headers, "submit", dup.failRes);
+        if (dup.hit) return sendJson(res, dup.status, headers, dup.body);
+      }
+      const tokCheck = validateConfirmationToken(b.confirmation_token, "submit");
+      if (tokCheck.present && !tokCheck.ok) {
+        return sendJson(res, tokCheck.status, headers, tokCheck.body);
+      }
+      const execSubmit = async (): Promise<{ status: number; body: Record<string, unknown> }> => {
+        const submitId = `${projectSlug}-submit-${crypto.randomUUID().slice(0, 8)}`;
+        const sql = `with submit_state as (
   select
     (
       exists (select 1 from lung.projects p where p.slug = :'project' or p.project_id::text = :'project')
@@ -5652,48 +5989,74 @@ select jsonb_build_object(
   'ok', ((select msg_id from sent_msg limit 1) is not null)
 )::text
 from submit_state st`;
-      const r = await runPsql(sql, [
-        ["submit_id", submitId],
-        ["queue", queue],
-        ["project", projectSlug],
-        ["intent", intentVal],
-        ["done_when", doneWhenVal],
-        ["files_json", filesJson],
-        ["keys_json", keysJson],
-        ["deps_json", depsJson],
-        ["to", toVal],
-        ["profile", profileVal],
-        ["reply_to", replyToVal],
-        ["about", aboutVal],
-        ["thread", threadVal],
-        ["priority", priorityVal],
-      ]);
-      if (!r.ok) return failClosed(res, headers, "submit", r);
-      const ans = objOf(r.json);
-      if (!ans.project_found) {
-        return sendJson(res, 404, headers, { error: "not_found", view: "submit", detail: `project ${projectSlug} not found` });
-      }
-      if (!ans.to_known) {
-        return sendJson(res, 400, headers, { error: "bad_request", refusal: "unknownIdentity", view: "submit", detail: `unknown identity ${toVal}` });
-      }
-      if (!ans.ok || ans.message_id === null || ans.message_id === undefined) {
-        return sendJson(res, 409, headers, {
-          error: "not_applied",
-          view: "submit",
-          detail: "submit could not be enqueued",
+        const r = await runPsql(sql, [
+          ["submit_id", submitId],
+          ["queue", queue],
+          ["project", projectSlug],
+          ["intent", intentVal],
+          ["done_when", doneWhenVal],
+          ["files_json", filesJson],
+          ["keys_json", keysJson],
+          ["deps_json", depsJson],
+          ["to", toVal],
+          ["profile", profileVal],
+          ["reply_to", replyToVal],
+          ["about", aboutVal],
+          ["thread", threadVal],
+          ["priority", priorityVal],
+        ]);
+        if (!r.ok) {
+          const status = r.code === 2 ? 400 : r.code === 10 ? 409 : 503;
+          const error = r.code === 2 ? "bad_request" : r.code === 10 ? "not_applied" : "store_unreachable";
+          return { status, body: { error, view: "submit", exit_code: r.code, detail: r.error ?? "unavailable" } };
+        }
+        const ans = objOf(r.json);
+        if (!ans.project_found) {
+          return { status: 404, body: { error: "not_found", view: "submit", detail: `project ${projectSlug} not found` } };
+        }
+        if (!ans.to_known) {
+          return { status: 400, body: { error: "bad_request", refusal: "unknownIdentity", view: "submit", detail: `unknown identity ${toVal}` } };
+        }
+        if (!ans.ok || ans.message_id === null || ans.message_id === undefined) {
+          return {
+            status: 409,
+            body: {
+              error: "not_applied",
+              view: "submit",
+              detail: "submit could not be enqueued",
+              id: submitId,
+              queue,
+            },
+          };
+        }
+        const out: Record<string, unknown> = {
+          ok: true,
+          accepted: true,
+          status: "queued",
           id: submitId,
           queue,
+          project: projectSlug,
+          message_id: ans.message_id,
+        };
+        if (ik.key) out.idempotency_key = ik.key;
+        await recordIdempotency("submit", ik.key, 200, out);
+        return { status: 200, body: out };
+      };
+      if (!tokCheck.present && b.require_confirmation === true) {
+        const challenge = createConfirmationChallenge({
+          commandKind: "submit",
+          summary: `Submit consequential work item for project ${projectSlug}`,
+          requiredRole: "operator",
+          idempotencyKey: ik.key,
+          execute: execSubmit,
         });
+        return sendJson(res, challenge.status, headers, challenge.body);
       }
-      return sendJson(res, 200, headers, {
-        ok: true,
-        accepted: true,
-        status: "queued",
-        id: submitId,
-        queue,
-        project: projectSlug,
-        message_id: ans.message_id,
-      });
+      const subOut = await execSubmit();
+      if (tokCheck.present && tokCheck.ok && subOut.status >= 200 && subOut.status < 300) {
+        tokCheck.rec.status = "consumed";
+      }
+      return sendJson(res, subOut.status, headers, subOut.body);
     }
 
     if (url.pathname === "/v1/commands/hold") {
@@ -5708,6 +6071,8 @@ from submit_state st`;
         return sendJson(res, 400, headers, { error: "bad_request", refusal: "notObject", detail: "body must be a JSON object" });
       }
       const b = body as Record<string, unknown>;
+      const ik = parseIdempotencyKey(b);
+      if (!ik.ok) return sendJson(res, 400, headers, { error: "bad_request", refusal: "wrongType", detail: ik.detail });
       const scope = typeof b.scope === "string" ? b.scope.trim() : "";
       if (scope !== "fleet" && scope !== "project" && scope !== "item" && scope !== "away") {
         return sendJson(res, 400, headers, { error: "bad_request", refusal: "wrongType", detail: "scope must be fleet, project, item, or away" });
@@ -5734,6 +6099,15 @@ from submit_state st`;
           return sendJson(res, 400, headers, { error: "bad_request", refusal: "wrongType", detail: "ttl_seconds must be a positive integer" });
         }
         ttlSeconds = b.ttl_seconds;
+      }
+      if (ik.key) {
+        const dup = await checkIdempotency("hold", ik.key);
+        if ("failRes" in dup) return failClosed(res, headers, "hold", dup.failRes);
+        if (dup.hit) return sendJson(res, dup.status, headers, dup.body);
+      }
+      const tokCheck = validateConfirmationToken(b.confirmation_token, "hold");
+      if (tokCheck.present && !tokCheck.ok) {
+        return sendJson(res, tokCheck.status, headers, tokCheck.body);
       }
       const actorId = currentPrincipal ? currentPrincipal.principal_id : "00000000-0000-0000-0000-000000000000";
       const tenantId = currentPrincipal ? currentPrincipal.tenant_id : "00000000-0000-0000-0000-000000000000";
@@ -5800,29 +6174,53 @@ select jsonb_build_object(
   'had_active', exists(select 1 from existing_hold),
   'hold_id', coalesce((select hold_id from inserted limit 1), (select hold_id::text from existing_hold limit 1), (select hold_id from released limit 1))
 )::text`;
-      const r = await runPsql(sql, [
-        ["scope", scope],
-        ["target_id", targetId],
-        ["active", active ? "true" : "false"],
-        ["reason", reason],
-        ["ttl_seconds", ttlSeconds !== null ? String(ttlSeconds) : ""],
-        ["actor_id", actorId],
-        ["tenant_id", tenantId],
-      ]);
-      if (!r.ok) return failClosed(res, headers, "hold", r);
-      const ans = objOf(r.json);
-      if (!ans.found) {
-        return sendJson(res, 404, headers, { error: "not_found", view: "hold", detail: `${scope} target ${targetId} not found` });
+      const execHold = async (): Promise<{ status: number; body: Record<string, unknown> }> => {
+        const r = await runPsql(sql, [
+          ["scope", scope],
+          ["target_id", targetId],
+          ["active", active ? "true" : "false"],
+          ["reason", reason],
+          ["ttl_seconds", ttlSeconds !== null ? String(ttlSeconds) : ""],
+          ["actor_id", actorId],
+          ["tenant_id", tenantId],
+        ]);
+        if (!r.ok) {
+          const status = r.code === 2 ? 400 : r.code === 10 ? 409 : 503;
+          const error = r.code === 2 ? "bad_request" : r.code === 10 ? "not_applied" : "store_unreachable";
+          return { status, body: { error, view: "hold", exit_code: r.code, detail: r.error ?? "unavailable" } };
+        }
+        const ans = objOf(r.json);
+        if (!ans.found) {
+          return { status: 404, body: { error: "not_found", view: "hold", detail: `${scope} target ${targetId} not found` } };
+        }
+        const out: Record<string, unknown> = {
+          ok: true,
+          scope,
+          target_id: targetId,
+          active,
+          reason,
+          ttl_seconds: ttlSeconds,
+          hold_id: typeof ans.hold_id === "string" ? ans.hold_id : null,
+        };
+        if (ik.key) out.idempotency_key = ik.key;
+        await recordIdempotency("hold", ik.key, 200, out);
+        return { status: 200, body: out };
+      };
+      if (!tokCheck.present && b.require_confirmation === true && (scope === "fleet" || scope === "project")) {
+        const challenge = createConfirmationChallenge({
+          commandKind: "hold",
+          summary: `${active ? "Place" : "Release"} ${scope} hold on ${targetId}: ${reason}`,
+          requiredRole,
+          idempotencyKey: ik.key,
+          execute: execHold,
+        });
+        return sendJson(res, challenge.status, headers, challenge.body);
       }
-      return sendJson(res, 200, headers, {
-        ok: true,
-        scope,
-        target_id: targetId,
-        active,
-        reason,
-        ttl_seconds: ttlSeconds,
-        hold_id: typeof ans.hold_id === "string" ? ans.hold_id : null,
-      });
+      const holdOut = await execHold();
+      if (tokCheck.present && tokCheck.ok && holdOut.status >= 200 && holdOut.status < 300) {
+        tokCheck.rec.status = "consumed";
+      }
+      return sendJson(res, holdOut.status, headers, holdOut.body);
     }
 
     if (url.pathname === "/v1/commands/answer_ask") {
@@ -5837,6 +6235,8 @@ select jsonb_build_object(
         return sendJson(res, 400, headers, { error: "bad_request", detail: "body must be a JSON object" });
       }
       const b = body as Record<string, unknown>;
+      const ik = parseIdempotencyKey(b);
+      if (!ik.ok) return sendJson(res, 400, headers, { error: "bad_request", refusal: "wrongType", detail: ik.detail });
       if (!isNonEmptyParam(b.ask_id)) {
         return sendJson(res, 400, headers, { error: "bad_request", detail: "ask_id must be a non-empty string" });
       }
@@ -5849,6 +6249,15 @@ select jsonb_build_object(
       const askId = b.ask_id.trim();
       const choice = b.choice.trim();
       const note = typeof b.note === "string" ? b.note : "";
+      if (ik.key) {
+        const dup = await checkIdempotency("answer_ask", ik.key);
+        if ("failRes" in dup) return failClosed(res, headers, "answer_ask", dup.failRes);
+        if (dup.hit) return sendJson(res, dup.status, headers, dup.body);
+      }
+      const tokCheck = validateConfirmationToken(b.confirmation_token, "answer_ask");
+      if (tokCheck.present && !tokCheck.ok) {
+        return sendJson(res, tokCheck.status, headers, tokCheck.body);
+      }
       const sql = `with target as (
   select ask_id, status, floored, stage
   from lung.asks
@@ -5885,25 +6294,141 @@ select jsonb_build_object(
   'note', (select note from inserted limit 1),
   'version', (select version from updated limit 1)
 )::text`;
-      const r = await runPsql(sql, [["ask_id", askId], ["choice", choice], ["note", note]]);
-      if (!r.ok) return failClosed(res, headers, "answer_ask", r);
-      const ans = objOf(r.json);
-      if (!ans.found) {
-        return sendJson(res, 404, headers, { error: "not_found", view: "answer_ask", detail: "ask not found" });
+      const execAnswerAsk = async (): Promise<{ status: number; body: Record<string, unknown> }> => {
+        const r = await runPsql(sql, [["ask_id", askId], ["choice", choice], ["note", note]]);
+        if (!r.ok) {
+          const status = r.code === 2 ? 400 : r.code === 10 ? 409 : 503;
+          const error = r.code === 2 ? "bad_request" : r.code === 10 ? "not_applied" : "store_unreachable";
+          return { status, body: { error, view: "answer_ask", exit_code: r.code, detail: r.error ?? "unavailable" } };
+        }
+        const ans = objOf(r.json);
+        if (!ans.found) {
+          return { status: 404, body: { error: "not_found", view: "answer_ask", detail: "ask not found" } };
+        }
+        if (!ans.ok) {
+          return { status: 409, body: { error: "not_applied", view: "answer_ask", detail: `ask is ${String(ans.prior_status ?? "not open")}` } };
+        }
+        const out: Record<string, unknown> = {
+          ok: true,
+          ask_id: String(ans.ask_id ?? askId),
+          answer_id: String(ans.answer_id ?? ""),
+          status: String(ans.status ?? "answered"),
+          stage: String(ans.stage ?? "authorized"),
+          choice: String(ans.choice ?? choice),
+          note: String(ans.note ?? note),
+          version: typeof ans.version === "number" ? ans.version : 1,
+        };
+        if (ik.key) out.idempotency_key = ik.key;
+        await recordIdempotency("answer_ask", ik.key, 200, out);
+        return { status: 200, body: out };
+      };
+      if (!tokCheck.present) {
+        const askInfoRes = await runPsql(
+          "/* gateway_ask_charter_check */ select reason_code, status from lung.asks where ask_id::text = :'ask_id' limit 1",
+          [["ask_id", askId]],
+        );
+        if (askInfoRes.ok && askInfoRes.json && typeof askInfoRes.json === "object") {
+          const askInfo = objOf(askInfoRes.json);
+          const rc = typeof askInfo.reason_code === "string" ? askInfo.reason_code.trim() : "";
+          const st = typeof askInfo.status === "string" ? askInfo.status : "";
+          if (st === "open" && CHARTER_ASK_REASON_CODES.has(rc)) {
+            if (!principalMeetsRole(currentPrincipal, "owner")) {
+              return sendJson(res, 403, headers, { error: "forbidden", refusal: "unauthorized", detail: "owner role required for charter/goal ask" });
+            }
+            const challenge = createConfirmationChallenge({
+              commandKind: "answer_ask",
+              summary: `Answer charter/goal ask ${askId} (${rc}) with choice '${choice}'`,
+              requiredRole: "owner",
+              idempotencyKey: ik.key,
+              execute: execAnswerAsk,
+            });
+            return sendJson(res, challenge.status, headers, challenge.body);
+          }
+        }
       }
-      if (!ans.ok) {
-        return sendJson(res, 409, headers, { error: "not_applied", view: "answer_ask", detail: `ask is ${String(ans.prior_status ?? "not open")}` });
+      const ansOut = await execAnswerAsk();
+      if (tokCheck.present && tokCheck.ok && ansOut.status >= 200 && ansOut.status < 300) {
+        tokCheck.rec.status = "consumed";
       }
-      return sendJson(res, 200, headers, {
-        ok: true,
-        ask_id: String(ans.ask_id ?? askId),
-        answer_id: String(ans.answer_id ?? ""),
-        status: String(ans.status ?? "answered"),
-        stage: String(ans.stage ?? "authorized"),
-        choice: String(ans.choice ?? choice),
-        note: String(ans.note ?? note),
-        version: typeof ans.version === "number" ? ans.version : 1,
-      });
+      return sendJson(res, ansOut.status, headers, ansOut.body);
+    }
+
+    if (url.pathname === "/v1/commands/approve_confirmation") {
+      if (req.method !== "POST") return sendJson(res, 405, headers, { error: "method_not_allowed" });
+      let body: unknown;
+      try {
+        body = await readJsonBody(req);
+      } catch {
+        return sendJson(res, 400, headers, { error: "bad_request", refusal: "notObject", detail: "invalid JSON body" });
+      }
+      if (typeof body !== "object" || body === null || Array.isArray(body)) {
+        return sendJson(res, 400, headers, { error: "bad_request", refusal: "notObject", detail: "body must be a JSON object" });
+      }
+      const b = body as Record<string, unknown>;
+      const ik = parseIdempotencyKey(b);
+      if (!ik.ok) return sendJson(res, 400, headers, { error: "bad_request", refusal: "wrongType", detail: ik.detail });
+      if (!isNonEmptyParam(b.confirmation_id)) {
+        return sendJson(res, 400, headers, { error: "bad_request", refusal: "wrongType", detail: "confirmation_id must be a non-empty string" });
+      }
+      if (!isNonEmptyParam(b.nonce)) {
+        return sendJson(res, 400, headers, { error: "bad_request", refusal: "wrongType", detail: "nonce must be a non-empty string" });
+      }
+      if (typeof b.approved !== "boolean") {
+        return sendJson(res, 400, headers, { error: "bad_request", refusal: "wrongType", detail: "approved must be a boolean" });
+      }
+      if (ik.key) {
+        const dup = await checkIdempotency("approve_confirmation", ik.key);
+        if ("failRes" in dup) return failClosed(res, headers, "approve_confirmation", dup.failRes);
+        if (dup.hit) return sendJson(res, dup.status, headers, dup.body);
+      }
+      const confId = b.confirmation_id.trim();
+      const nonce = b.nonce.trim();
+      const approved = b.approved;
+      const rec = pendingConfirmations.get(confId);
+      if (!rec) {
+        return sendJson(res, 404, headers, { error: "not_found", view: "approve_confirmation", detail: "confirmation_id not found" });
+      }
+      if (Date.now() > rec.expires_at_ms) {
+        return sendJson(res, 409, headers, { error: "not_applied", refusal: "confirmationRequired", view: "approve_confirmation", detail: "confirmation expired" });
+      }
+      if (rec.status !== "pending") {
+        return sendJson(res, 409, headers, { error: "not_applied", refusal: "alreadyResolved", view: "approve_confirmation", detail: `confirmation already ${rec.status}` });
+      }
+      if (rec.nonce !== nonce) {
+        return sendJson(res, 409, headers, { error: "not_applied", refusal: "confirmationRequired", view: "approve_confirmation", detail: "confirmation nonce mismatch" });
+      }
+      if (!principalMeetsRole(currentPrincipal, rec.required_role)) {
+        return sendJson(res, 403, headers, { error: "forbidden", refusal: "unauthorized", detail: `${rec.required_role} role required` });
+      }
+      if (rec.actor_id && currentPrincipal && rec.actor_id !== currentPrincipal.principal_id && !principalMeetsRole(currentPrincipal, "admin")) {
+        return sendJson(res, 403, headers, { error: "forbidden", refusal: "unauthorized", detail: "confirmation actor mismatch" });
+      }
+      if (!approved) {
+        rec.status = "rejected";
+        const out: Record<string, unknown> = {
+          ok: true,
+          confirmation_id: rec.confirmation_id,
+          status: "rejected",
+          command_kind: rec.command_kind,
+        };
+        if (ik.key) out.idempotency_key = ik.key;
+        await recordIdempotency("approve_confirmation", ik.key, 200, out);
+        return sendJson(res, 200, headers, out);
+      }
+      rec.status = "approved";
+      const execOut = await rec.execute();
+      if (execOut.status >= 200 && execOut.status < 300) {
+        rec.status = "consumed";
+      }
+      const out: Record<string, unknown> = {
+        ...execOut.body,
+        confirmation_id: rec.confirmation_id,
+        confirmation_status: rec.status,
+        command_kind: rec.command_kind,
+      };
+      if (ik.key) out.idempotency_key = ik.key;
+      await recordIdempotency("approve_confirmation", ik.key, execOut.status, out);
+      return sendJson(res, execOut.status, headers, out);
     }
 
     if (url.pathname === "/v1/commands/goal-upsert") {

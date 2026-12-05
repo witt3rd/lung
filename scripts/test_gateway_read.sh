@@ -365,6 +365,68 @@ for entry in items:
 print(json.dumps({"items": filtered[offset:offset + limit], "total": len(filtered), "limit": limit, "offset": offset}))
 PY
 ;;
+  *gateway_idempotency_check*) python3 - "$T/gw_idemp" "\$@" <<'PY'
+import json, os, sys
+path = sys.argv[1]
+seen = set(json.load(open(path))) if os.path.exists(path) else set()
+vars_map = {}
+args = sys.argv[2:]
+for i, a in enumerate(args):
+    if a == "-v" and i + 1 < len(args) and "=" in args[i + 1]:
+        k, v = args[i + 1].split("=", 1)
+        vars_map[k] = v
+key = f"{vars_map.get('q','')}:{vars_map.get('id','')}"
+print(json.dumps({"seen": key in seen}))
+PY
+;;
+  *gateway_idempotency_record*) python3 - "$T/gw_idemp" "\$@" <<'PY'
+import json, os, sys
+path = sys.argv[1]
+seen = list(json.load(open(path))) if os.path.exists(path) else []
+vars_map = {}
+args = sys.argv[2:]
+for i, a in enumerate(args):
+    if a == "-v" and i + 1 < len(args) and "=" in args[i + 1]:
+        k, v = args[i + 1].split("=", 1)
+        vars_map[k] = v
+key = f"{vars_map.get('q','')}:{vars_map.get('id','')}"
+if key not in seen:
+    seen.append(key)
+json.dump(seen, open(path, "w"))
+PY
+;;
+  *gateway_cancel_claimed_check*) python3 - "$T/item_detail" "\$@" <<'PY'
+import json, sys
+db = json.load(open(sys.argv[1]))
+vars_map = {}
+args = sys.argv[2:]
+for i, a in enumerate(args):
+    if a == "-v" and i + 1 < len(args) and "=" in args[i + 1]:
+        k, v = args[i + 1].split("=", 1)
+        vars_map[k] = v
+entry = db.get(vars_map.get("id", ""))
+is_claimed = bool(entry and entry.get("item", {}).get("status") == "claimed")
+print(json.dumps({"is_claimed": is_claimed}))
+PY
+;;
+  *gateway_ask_charter_check*) python3 - "$T/asks_state" "\$@" <<'PY'
+import json, os, sys
+path = sys.argv[1]
+asks = json.load(open(path)) if os.path.exists(path) else []
+vars_map = {}
+args = sys.argv[2:]
+for i, a in enumerate(args):
+    if a == "-v" and i + 1 < len(args) and "=" in args[i + 1]:
+        k, v = args[i + 1].split("=", 1)
+        vars_map[k] = v
+aid = vars_map.get("ask_id", "")
+a = next((x for x in asks if x.get("ask_id") == aid), None)
+if a:
+    print(json.dumps({"reason_code": a.get("reason_code", ""), "status": a.get("status", "")}))
+else:
+    print("null")
+PY
+;;
   *"'retry_exists', st.retry_exists"*) python3 - "$T/item_detail" "$T/sent_log" "\$@" <<'PY'
 import json, os, sys
 db = json.load(open(sys.argv[1]))
@@ -1836,6 +1898,79 @@ code=$(curl -sS -o "$T/body" -w '%{http_code}' -X POST -H "Authorization: Bearer
 
 # Verify transaction-local RLS actor binding was emitted in psql SQL
 grep -q "set_config('app.principal_id', '00000000-0000-7000-8000-000000002001', true)" "$T/rls_log" &&   grep -q "set_config('app.actor_role', 'owner', true)" "$T/rls_log" && ran_case || fail "transaction-local RLS actor binding missing in rls_log"
+
+# --- I-14: idempotency_key deduplication & two-phase confirmation (approve_confirmation) ---
+# 1. idempotency_key deduplication on /v1/commands/submit (second call returns duplicate without enqueuing twice)
+BEFORE_SENT=$(python3 -c 'import json,os; p=os.environ["SENT"]; print(len(json.load(open(p))) if os.path.exists(p) else 0)' SENT="$T/sent_log" 2>/dev/null || SENT="$T/sent_log" python3 -c 'import json,os; p=os.environ["SENT"]; print(len(json.load(open(p))) if os.path.exists(p) else 0)')
+code=$(curl -sS -o "$T/body" -w '%{http_code}' -X POST -H "Authorization: Bearer $OWNER_JWT" -H "Content-Type: application/json" \
+  -d '{"project":"p","intent":"I14 idemp submit","done_when":"done","idempotency_key":"ik-sub-1"}' \
+  "http://127.0.0.1:$PORT/v1/commands/submit")
+[ "$code" = 200 ] && jq -e '.ok == true and .status == "queued" and .idempotency_key == "ik-sub-1"' "$T/body" >/dev/null && ran_case || fail "I14 submit first call failed ($code): $(cat "$T/body")"
+FIRST_MSG_ID=$(jq -r '.message_id' "$T/body")
+AFTER_FIRST_SENT=$(SENT="$T/sent_log" python3 -c 'import json,os; p=os.environ["SENT"]; print(len(json.load(open(p))) if os.path.exists(p) else 0)')
+[ "$AFTER_FIRST_SENT" = $((BEFORE_SENT + 1)) ] && ran_case || fail "I14 submit first call did not enqueue ($BEFORE_SENT -> $AFTER_FIRST_SENT)"
+
+code=$(curl -sS -o "$T/body" -w '%{http_code}' -X POST -H "Authorization: Bearer $OWNER_JWT" -H "Content-Type: application/json" \
+  -d '{"project":"p","intent":"I14 idemp submit","done_when":"done","idempotency_key":"ik-sub-1"}' \
+  "http://127.0.0.1:$PORT/v1/commands/submit")
+[ "$code" = 200 ] && jq -e --argjson mid "$FIRST_MSG_ID" '.ok == true and .status == "duplicate" and .idempotency_key == "ik-sub-1" and .message_id == $mid' "$T/body" >/dev/null && ran_case || fail "I14 submit duplicate failed ($code): $(cat "$T/body")"
+AFTER_DUP_SENT=$(SENT="$T/sent_log" python3 -c 'import json,os; p=os.environ["SENT"]; print(len(json.load(open(p))) if os.path.exists(p) else 0)')
+[ "$AFTER_DUP_SENT" = "$AFTER_FIRST_SENT" ] && ran_case || fail "I14 submit duplicate enqueued a second message ($AFTER_FIRST_SENT -> $AFTER_DUP_SENT)"
+
+# 2. Invalid idempotency_key fails closed 400
+code=$(curl -sS -o "$T/body" -w '%{http_code}' -X POST -H "Authorization: Bearer $OWNER_JWT" -H "Content-Type: application/json" \
+  -d '{"project":"p","intent":"bad ik","done_when":"done","idempotency_key":""}' \
+  "http://127.0.0.1:$PORT/v1/commands/submit")
+[ "$code" = 400 ] && jq -e '.error == "bad_request"' "$T/body" >/dev/null && ran_case || fail "I14 empty idempotency_key did not return 400 ($code): $(cat "$T/body")"
+
+# 3. Two-phase Confirmation on fleet hold with require_confirmation: challenge (409) -> approve_confirmation (approved: true) -> executed
+code=$(curl -sS -o "$T/body" -w '%{http_code}' -X POST -H "Authorization: Bearer $OWNER_JWT" -H "Content-Type: application/json" \
+  -d '{"scope":"fleet","target_id":"all","active":true,"reason":"I14 maintenance","require_confirmation":true,"idempotency_key":"ik-hold-conf-1"}' \
+  "http://127.0.0.1:$PORT/v1/commands/hold")
+[ "$code" = 409 ] && jq -e '.error == "confirmation_required" and .status == "confirmation_required" and (.confirmation_id | length > 0) and (.nonce | length > 0) and (.confirmation_token | length > 0)' "$T/body" >/dev/null && ran_case || fail "I14 fleet hold confirmation challenge failed ($code): $(cat "$T/body")"
+CONF_ID=$(jq -r '.confirmation_id' "$T/body")
+CONF_NONCE=$(jq -r '.nonce' "$T/body")
+
+# Wrong nonce fails closed 409
+code=$(curl -sS -o "$T/body" -w '%{http_code}' -X POST -H "Authorization: Bearer $OWNER_JWT" -H "Content-Type: application/json" \
+  -d "{\"confirmation_id\":\"$CONF_ID\",\"nonce\":\"wrong-nonce\",\"approved\":true}" \
+  "http://127.0.0.1:$PORT/v1/commands/approve_confirmation")
+[ "$code" = 409 ] && jq -e '.error == "not_applied"' "$T/body" >/dev/null && ran_case || fail "I14 wrong nonce did not fail closed 409 ($code): $(cat "$T/body")"
+
+# Valid approve_confirmation executes the hold and consumes the challenge
+code=$(curl -sS -o "$T/body" -w '%{http_code}' -X POST -H "Authorization: Bearer $OWNER_JWT" -H "Content-Type: application/json" \
+  -d "{\"confirmation_id\":\"$CONF_ID\",\"nonce\":\"$CONF_NONCE\",\"approved\":true}" \
+  "http://127.0.0.1:$PORT/v1/commands/approve_confirmation")
+[ "$code" = 200 ] && jq -e '.ok == true and .scope == "fleet" and .active == true and .confirmation_status == "consumed"' "$T/body" >/dev/null && ran_case || fail "I14 approve_confirmation failed ($code): $(cat "$T/body")"
+
+# Replay of consumed confirmation fails closed 409
+code=$(curl -sS -o "$T/body" -w '%{http_code}' -X POST -H "Authorization: Bearer $OWNER_JWT" -H "Content-Type: application/json" \
+  -d "{\"confirmation_id\":\"$CONF_ID\",\"nonce\":\"$CONF_NONCE\",\"approved\":true}" \
+  "http://127.0.0.1:$PORT/v1/commands/approve_confirmation")
+[ "$code" = 409 ] && jq -e '.refusal == "alreadyResolved"' "$T/body" >/dev/null && ran_case || fail "I14 confirmation replay did not fail closed 409 ($code): $(cat "$T/body")"
+
+# 4. Rejected confirmation (approved: false) does not execute the command
+code=$(curl -sS -o "$T/body" -w '%{http_code}' -X POST -H "Authorization: Bearer $OWNER_JWT" -H "Content-Type: application/json" \
+  -d '{"project":"p","intent":"I14 reject test","done_when":"done","require_confirmation":true}' \
+  "http://127.0.0.1:$PORT/v1/commands/submit")
+[ "$code" = 409 ] && ran_case || fail "I14 submit confirmation challenge failed ($code)"
+CONF2_ID=$(jq -r '.confirmation_id' "$T/body")
+CONF2_NONCE=$(jq -r '.nonce' "$T/body")
+code=$(curl -sS -o "$T/body" -w '%{http_code}' -X POST -H "Authorization: Bearer $OWNER_JWT" -H "Content-Type: application/json" \
+  -d "{\"confirmation_id\":\"$CONF2_ID\",\"nonce\":\"$CONF2_NONCE\",\"approved\":false}" \
+  "http://127.0.0.1:$PORT/v1/commands/approve_confirmation")
+[ "$code" = 200 ] && jq -e '.ok == true and .status == "rejected"' "$T/body" >/dev/null && ran_case || fail "I14 approve_confirmation reject failed ($code): $(cat "$T/body")"
+
+# 5. Claimed item cancel requires confirmation challenge, and confirmation_token completes it
+code=$(curl -sS -o "$T/body" -w '%{http_code}' -X POST -H "Authorization: Bearer $OWNER_JWT" -H "Content-Type: application/json" \
+  -d '{"id":"live-claimed"}' \
+  "http://127.0.0.1:$PORT/v1/commands/cancel")
+[ "$code" = 409 ] && jq -e '.error == "confirmation_required" and .command_kind == "cancel"' "$T/body" >/dev/null && ran_case || fail "I14 claimed cancel did not require confirmation ($code): $(cat "$T/body")"
+CONF3_TOK=$(jq -r '.confirmation_token' "$T/body")
+code=$(curl -sS -o "$T/body" -w '%{http_code}' -X POST -H "Authorization: Bearer $OWNER_JWT" -H "Content-Type: application/json" \
+  -d "{\"id\":\"live-claimed\",\"confirmation_token\":\"$CONF3_TOK\"}" \
+  "http://127.0.0.1:$PORT/v1/commands/cancel")
+[ "$code" = 200 ] && jq -e '.ok == true and .id == "live-claimed"' "$T/body" >/dev/null && ran_case || fail "I14 claimed cancel with confirmation_token failed ($code): $(cat "$T/body")"
 
 stop_gateway
 ran_done test_gateway_read
