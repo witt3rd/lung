@@ -20,7 +20,9 @@
         "gateway/*",
         "scripts/test_gateway_read.sh",
         "spec/LungSpec/Gateway.lean",
-        "impl/Lung/GatewayPort.lean"
+        "impl/Lung/GatewayPort.lean",
+        "spec/LungSpec/Authz.lean",
+        "spec/LungSpec/SecretDeposit.lean"
       ],
       "steps": [
         {
@@ -120,7 +122,8 @@
         "spec/LungSpec/OrchestrateWorkspacePlan.lean",
         "impl/Lung/OrchestrateWorkspace.lean",
         "spec/LungSpec/OrchestrateResume.lean",
-        "scripts/scoreboard/lung-orchestrate.txt"
+        "scripts/scoreboard/lung-orchestrate.txt",
+        "spec/LungSpec/GateProgress.lean"
       ],
       "steps": [
         {
@@ -321,7 +324,9 @@
         "spec/LungSpec/WaveProgressGate.lean",
         "spec/LungSpec/InvestigationBrief.lean",
         "spec/LungSpec/Triage.lean",
-        "spec/LungSpec/TriageWake.lean"
+        "spec/LungSpec/TriageWake.lean",
+        "impl/Lung/HygienePort.lean",
+        "spec/LungSpec/CauseChange.lean"
       ],
       "exclude": [
         "spec/LungSpec/PoolSession.lean"
@@ -522,7 +527,8 @@
         "scripts/test_cloud_lander.sh",
         "scripts/test_cloud_probe.sh",
         "scripts/test_onboard.sh",
-        "spec/LungSpec/CachePort.lean"
+        "spec/LungSpec/CachePort.lean",
+        "spec/LungSpec/ReleaseManifest.lean"
       ],
       "steps": [
         {
@@ -894,7 +900,13 @@
         "spec/LungSpec/WaveProgressGate.lean",
         "spec/LungSpec/InvestigationBrief.lean",
         "spec/LungSpec/Triage.lean",
-        "spec/LungSpec/TriageWake.lean"
+        "spec/LungSpec/TriageWake.lean",
+        "impl/Lung/HygienePort.lean",
+        "spec/LungSpec/CauseChange.lean",
+        "spec/LungSpec/GateProgress.lean",
+        "spec/LungSpec/ReleaseManifest.lean",
+        "spec/LungSpec/Authz.lean",
+        "spec/LungSpec/SecretDeposit.lean"
       ],
       "steps": [
         {
