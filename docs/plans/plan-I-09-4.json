@@ -1,0 +1,74 @@
+{
+  "initiative_id": "1349c93b-e2ef-40f4-864d-f619710bf002",
+  "initiative_slug": "I-09",
+  "assessment": {
+    "current_state": "All 12 unwired LungSpec impact modules (ImpactClasses, ImpactFloors, ImpactJudge, ImpactOutcomes, ImpactShadow, ImpactKey, ImpactLearn, ImpactCard, ImpactWindow, ImpactShadowRun, ImpactReplay, ImpactTelemetry) and additive pgroll migration pool/migrations/0014_impact_tables.json (already exercised by scripts/test_steward_red_main.sh) are landed on main with 0 sorry, and StewardRun/Steward already write impact_outcome on red_main. However, four lung-side Slice 2/3/4 items remain unlanded (the first two carried forward from plan-I-09-3): (1) LungSpec.Doctor.requiredMigrations and pool/plan-conformance.sh still only check 0001..0013 (+ 0024) and do not yet verify 0014_impact_tables or its 6 impact_* tables + negative constraint checks; (2) no thin Postgres I/O port impl/Lung/ImpactDb.lean or offline fake-psql conformance suite impl/Lung/ImpactDbCheck.lean exists yet over PoolQueue.Conn for 0014_impact_tables (impact_policy, impact_assessment, impact_decision, impact_answer, impact_outcome, impact_preference_event); (3) no thin I/O adapter impl/Lung/ImpactShadowPort.lean exists yet over ImpactShadowRun + ImpactReplay + ImpactDb to run Slice 2 shadow-rating and Slice 3 labelled replay offline with blind Judge + ImpactDb persistence; and (4) no offline boundary conformance suite impl/Lung/ImpactShadowPortCheck.lean or TelemetryShip/ImpactTelemetry bridge exists yet to project impact events onto TelemetryEvent.",
+    "rationale": "Per docs/studies/impact/libraries.md (\u00a71.3, \u00a73.2, \u00a74 Slice 2 & Slice 3) and decision 0081, while birthing witt3rd/vbm/lib/{vbm-impact,vbm-card}, re-pinning .land/pins.lock, and owner sign-off on D-IMP1 happen outside offline lung worker sandboxes, lung can immediately land the concrete I/O ports, fake-psql conformance suites, and Slice 2/3 boundary wiring in small (~150-line), file-disjoint items: (1) i09-doctor-0014-sync: add 0014_impact_tables to LungSpec.Doctor.requiredMigrations (and update scripts/test_doctor.sh fixture) and pool/plan-conformance.sh (6 impact_* tables + negative constraint checks); (2) i09-impact-db-port: add thin Postgres I/O port impl/Lung/ImpactDb.lean over PoolQueue.Conn for 0014_impact_tables (policy upsert, append-only assessment/decision/answer/outcome/preference_event, seq CAS, recorder_id != acting_agent check); (3) i09-impact-db-check: add offline fake-psql conformance suite impl/Lung/ImpactDbCheck.lean (def selfTest : IO UInt32, auto-discovered by scripts/gen-aggregates.sh into lung-check); (4) i09-impact-shadow-port: add unwired thin boundary adapter impl/Lung/ImpactShadowPort.lean wiring ImpactShadowRun + ImpactReplay + ImpactJudge (via Judge/Http seam) + ImpactDb for Slice 2 shadow rating and Slice 3 replay; (5) i09-impact-shadow-port-check: add offline conformance suite impl/Lung/ImpactShadowPortCheck.lean (def selfTest : IO UInt32, auto-discovered into lung-check) verifying blind Judge omission of cut/human, fail-closed unassessed routing, 0 missed must-asks on Slice 3 seed fixtures, and ImpactDb persistence; and (6) i09-impact-telemetry-port: add unwired thin boundary adapter impl/Lung/ImpactTelemetryPort.lean projecting ImpactShadowPort decisions/outcomes onto TelemetryEvent (ImpactTelemetry.projectBatch + joinOutcomeToLearn) with offline selfTest.",
+    "priorities": "P0: (1) i09-doctor-0014-sync (sync LungSpec.Doctor.requiredMigrations, scripts/test_doctor.sh, and pool/plan-conformance.sh for 0014_impact_tables and its 6 impact_* tables); (2) i09-impact-db-port (add thin Postgres I/O port impl/Lung/ImpactDb.lean over PoolQueue.Conn for 0014_impact_tables); (3) i09-impact-shadow-port (add unwired Slice 2/3 boundary adapter impl/Lung/ImpactShadowPort.lean over ImpactShadowRun + ImpactReplay + ImpactDb). P1: (4) i09-impact-db-check (add offline fake-psql conformance suite impl/Lung/ImpactDbCheck.lean, depends on i09-impact-db-port); (5) i09-impact-shadow-port-check (add offline conformance suite impl/Lung/ImpactShadowPortCheck.lean, depends on i09-impact-shadow-port); (6) i09-impact-telemetry-port (add unwired ImpactTelemetryPort boundary impl/Lung/ImpactTelemetryPort.lean with offline selfTest).",
+    "risks": "Worker sandboxes are offline and cannot push to witt3rd/vbm or connect to live Postgres; therefore, all new impl/ ports stay unwired from CoreMain/ServeMain/Steward/PoolQueue (branch by abstraction, decision 0081) and are verified offline via fake psql / mock Judge seams in lung-check (auto-discovered by scripts/gen-aggregates.sh without touching lakefile.lean). Note: pool/migrations/0015..0025 also exist in the repo, so i09-doctor-0014-sync adds 0014_impact_tables cleanly to Doctor.requiredMigrations and updates scripts/test_doctor.sh's applied_migrations fixture to match. None of the 6 items touch PoolQueue.lean, QueueCli.lean, Steward.lean, StewardRun.lean, StewardShadow.lean, ServeMain.lean, WorkMain.lean, JudgeReportMain.lean, TelemetryShip.lean, HostProfileDb.lean, HoldsRunsDbCheck.lean, IdentityDbCheck.lean, StatePortDb.lean, lakefile.lean, .land/areas.json, or scripts/gen-aggregates.sh, avoiding all collisions with active I-03, I-04, I-06, I-14, I-15, I-20, and I-21 waves."
+  },
+  "items": [
+    {
+      "slug": "i09-doctor-0014-sync",
+      "title": "Impact (I-09): add 0014_impact_tables to LungSpec.Doctor.requiredMigrations, scripts/test_doctor.sh, and pool/plan-conformance.sh (6 impact_* tables + negative checks)",
+      "files": [
+        "spec/LungSpec/Doctor.lean",
+        "scripts/test_doctor.sh",
+        "pool/plan-conformance.sh"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i09-impact-db-port",
+      "title": "Impact (I-09): add thin Postgres I/O port impl/Lung/ImpactDb.lean over PoolQueue.Conn for 0014_impact_tables (policy, assessment, decision, answer, outcome, preference_event)",
+      "files": [
+        "impl/Lung/ImpactDb.lean"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i09-impact-db-check",
+      "title": "Impact (I-09): add offline fake-psql conformance suite impl/Lung/ImpactDbCheck.lean for ImpactDb (SQL bindings, roundtrips, recorder_id != acting_agent refusal)",
+      "files": [
+        "impl/Lung/ImpactDbCheck.lean"
+      ],
+      "deps": [
+        "i09-impact-db-port"
+      ],
+      "priority": 1
+    },
+    {
+      "slug": "i09-impact-shadow-port",
+      "title": "Impact (I-09): add unwired Slice 2/3 boundary adapter impl/Lung/ImpactShadowPort.lean wiring ImpactShadowRun, ImpactReplay, blind Judge seam, and ImpactDb",
+      "files": [
+        "impl/Lung/ImpactShadowPort.lean"
+      ],
+      "deps": [
+        "i09-impact-db-port"
+      ],
+      "priority": 0
+    },
+    {
+      "slug": "i09-impact-shadow-port-check",
+      "title": "Impact (I-09): add offline conformance suite impl/Lung/ImpactShadowPortCheck.lean verifying blind Judge omission, fail-closed unassessed routing, and Slice 3 replay gate",
+      "files": [
+        "impl/Lung/ImpactShadowPortCheck.lean"
+      ],
+      "deps": [
+        "i09-impact-shadow-port"
+      ],
+      "priority": 1
+    },
+    {
+      "slug": "i09-impact-telemetry-port",
+      "title": "Impact (I-09): add unwired impl/Lung/ImpactTelemetryPort.lean projecting impact decisions, shadow ratings, and outcomes onto TelemetryEvent with offline selfTest",
+      "files": [
+        "impl/Lung/ImpactTelemetryPort.lean"
+      ],
+      "deps": [],
+      "priority": 1
+    }
+  ]
+}
