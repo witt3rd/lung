@@ -1,10 +1,12 @@
 # lung
 
-**A formally verified bare-metal agent harness and application framework for self-building software.**
+**A formally verified autonomous software factory — powered by a verified bare-metal (VBM) agent harness and application framework.**
 
-`lung` compiles a Lean 4 specification and proof plane directly to native C23/WASM binaries. The agent loop, context window management, tool dispatch, hash-chained journals, capacity algebra, scheduling, and multi-agent fleet coordination are all **proved in Lean 4** and executed with zero runtime interpreter overhead.
+`lung` turns a repository into a self-building software factory: Scope DAGs → OKR Ladders → Initiatives → Work Units → Cases, planned by autonomous stewards, executed across elastic cloud or LAN worker fleets, self-healed on mechanical failures, and landed straight to `main` with zero human code review.
 
-Beyond a standalone harness, **`lung` is an opinionated application framework** (`docs/decisions/0083-lung-app-framework.md`): every application built on `lung` ships with its own autonomous engineering factory — fractal multi-agent planning, elastic cloud or LAN worker fleets, zero-review trunk-based landing, a shared Svelte 5 oversight & product UI, Postgres + ClickHouse observability, and role-gated Telegram gateways — out of the box.
+Underneath the factory is a **Lean 4 → C23/WASM verified bare-metal (VBM) agent harness**: the agent loop, context economy, tool dispatch, hash-chained journals, capacity algebra, scheduling, and multi-agent coordination are all **machine-checked in Lean 4** and compiled to standalone native binaries.
+
+As an **opinionated application framework** (`docs/decisions/0083-lung-app-framework.md`), every application built on `lung` inherits the entire factory — elastic cloud workers, zero-secret credential brokerage, a shared Svelte 5 oversight & product UI (`@lung/ui`), unified interactive chat, Postgres + ClickHouse observability, and native Telegram gateways — out of the box.
 
 Licensed under **Apache License 2.0** (`LICENSE`, `NOTICE`). Built and maintained by autonomous agents under high-velocity trunk-based development.
 
