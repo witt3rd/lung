@@ -567,4 +567,143 @@ example : Id.run (runM (m := Id) (fun _ => none) (fun _ => none) (fun _ _ _ _ =>
     (fun s => s) (fun _ _ => ()) (fun _ => ()) (fun _ => ()) "fidelity" "f") = 0 := by
   decide +kernel
 
+
+/-! ## Raw filesystem, HTTP, and audit-trail hook wrappers (`readTextM`, `postM`, `appendRecordM`, `runLiftM`) -/
+
+/-- **Read a file's text, returning `none` when `readFile` throws.** -/
+def readTextM {m : Type → Type} {ε : Type} [Monad m] [MonadExcept ε m]
+    (readFile : System.FilePath → m String) (path : String) : m (Option String) :=
+  try pure (some (← readFile ⟨path⟩)) catch _ => pure none
+
+/-- A readable file yields `some s`. -/
+theorem readTextM_ok {ε : Type} (readFile : System.FilePath → Except ε String)
+    (path s : String) (h : readFile ⟨path⟩ = .ok s) :
+    readTextM readFile path = .ok (some s) := by
+  simp [readTextM, tryCatch, MonadExcept.tryCatch, tryCatchThe, MonadExceptOf.tryCatch, Except.tryCatch, h]; rfl
+
+/-- A file that throws on read yields `none`. -/
+theorem readTextM_err {ε : Type} (readFile : System.FilePath → Except ε String)
+    (path : String) (e : ε) (h : readFile ⟨path⟩ = .error e) :
+    readTextM readFile path = .ok none := by
+  simp [readTextM, tryCatch, MonadExcept.tryCatch, tryCatchThe, MonadExceptOf.tryCatch, Except.tryCatch, h]; rfl
+
+/-- **Perform one judge HTTP POST, catching any transport/HTTP exception into `Except.error`.** -/
+def postM {m : Type → Type} {ε : Type} [Monad m] [MonadExcept ε m] [ToString ε]
+    (httpPost : String → String → String → UInt32 → m String)
+    (url key body : String) (timeoutMs : UInt32) : m (Except String String) :=
+  try pure (.ok (← httpPost url key body timeoutMs)) catch e => pure (.error (toString e))
+
+/-- A successful POST returns `.ok resp` inside `Except.ok`. -/
+theorem postM_ok {ε : Type} [ToString ε]
+    (httpPost : String → String → String → UInt32 → Except ε String)
+    (url key body resp : String) (timeoutMs : UInt32)
+    (h : httpPost url key body timeoutMs = .ok resp) :
+    postM httpPost url key body timeoutMs = .ok (.ok resp) := by
+  simp [postM, tryCatch, MonadExcept.tryCatch, tryCatchThe, MonadExceptOf.tryCatch, Except.tryCatch, h]; rfl
+
+/-- A failed POST catches the error into `Except.error (toString e)`. -/
+theorem postM_err {ε : Type} [ToString ε]
+    (httpPost : String → String → String → UInt32 → Except ε String)
+    (url key body : String) (timeoutMs : UInt32) (e : ε)
+    (h : httpPost url key body timeoutMs = .error e) :
+    postM httpPost url key body timeoutMs = .ok (.error (toString e)) := by
+  simp [postM, tryCatch, MonadExcept.tryCatch, tryCatchThe, MonadExceptOf.tryCatch, Except.tryCatch, h]; rfl
+
+/-- **Append one JSON audit record durably, creating its parent directory and ignoring write failures.** -/
+def appendRecordM {m : Type → Type} {ε : Type} [Monad m] [MonadExcept ε m]
+    (createDirAll : System.FilePath → m Unit)
+    (appendDurable : String → ByteArray → m Unit)
+    (path : String) (j : Json) : m Unit :=
+  try
+    createDirAll ((System.FilePath.mk path).parent.getD ".")
+    appendDurable path (j.compress ++ "\n").toUTF8
+  catch _ => pure ()
+
+/-- A failing `createDirAll` is ignored by `appendRecordM`. -/
+theorem appendRecordM_dir_err {ε : Type}
+    (createDirAll : System.FilePath → Except ε Unit)
+    (appendDurable : String → ByteArray → Except ε Unit)
+    (path : String) (j : Json) (e : ε)
+    (h : createDirAll ((System.FilePath.mk path).parent.getD ".") = .error e) :
+    appendRecordM createDirAll appendDurable path j = .ok () := by
+  simp [appendRecordM, tryCatch, MonadExcept.tryCatch, tryCatchThe, MonadExceptOf.tryCatch, Except.tryCatch, h]; rfl
+
+/-- A failing `appendDurable` is ignored by `appendRecordM`. -/
+theorem appendRecordM_append_err {ε : Type}
+    (createDirAll : System.FilePath → Except ε Unit)
+    (appendDurable : String → ByteArray → Except ε Unit)
+    (path : String) (j : Json) (e : ε)
+    (hd : createDirAll ((System.FilePath.mk path).parent.getD ".") = .ok ())
+    (ha : appendDurable path (j.compress ++ "\n").toUTF8 = .error e) :
+    appendRecordM createDirAll appendDurable path j = .ok () := by
+  have ha' : appendDurable path (j.compress.toByteArray ++ "\n".toByteArray) = .error e := by
+    simpa [String.toUTF8, String.toByteArray_append] using ha
+  simp [appendRecordM, tryCatch, MonadExcept.tryCatch, tryCatchThe, MonadExceptOf.tryCatch, Except.tryCatch,
+    bind, Except.bind, hd, ha']; rfl
+
+/-- **Orchestrate `lung-agent judge SET STATEFILE` from raw filesystem, HTTP, and lifted env hooks.** -/
+def runLiftM {m base : Type → Type} {ε : Type} [Monad m] [MonadExcept ε m] [ToString ε] [MonadLiftT base m]
+    (getEnv : String → base (Option String))
+    (readFile : System.FilePath → m String)
+    (httpPost : String → String → String → UInt32 → m String)
+    (hash : String → String)
+    (createDirAll : System.FilePath → m Unit)
+    (appendDurable : String → ByteArray → m Unit)
+    (eprintln println : String → m Unit)
+    (setName stateFile : String) : m UInt32 :=
+  runM (fun n => liftM (getEnv n)) (readTextM readFile) (postM httpPost) hash
+    (appendRecordM createDirAll appendDurable) eprintln println setName stateFile
+
+/-- `runLiftM` delegates directly to `runM` with `readTextM`, `postM`, and `appendRecordM`. -/
+theorem runLiftM_eq {m base : Type → Type} {ε : Type} [Monad m] [MonadExcept ε m] [ToString ε] [MonadLiftT base m]
+    (getEnv : String → base (Option String))
+    (readFile : System.FilePath → m String)
+    (httpPost : String → String → String → UInt32 → m String)
+    (hash : String → String)
+    (createDirAll : System.FilePath → m Unit)
+    (appendDurable : String → ByteArray → m Unit)
+    (eprintln println : String → m Unit)
+    (setName stateFile : String) :
+    runLiftM (m := m) getEnv readFile httpPost hash createDirAll appendDurable eprintln println setName stateFile =
+      runM (fun n => liftM (getEnv n)) (readTextM readFile) (postM httpPost) hash
+        (appendRecordM createDirAll appendDurable) eprintln println setName stateFile := rfl
+
+/-- An unknown set name refuses via `emitM` with `usageSay .judge` without reading state or posting. -/
+theorem runLiftM_unknown_set {m base : Type → Type} {ε : Type} [Monad m] [MonadExcept ε m] [ToString ε] [MonadLiftT base m]
+    (getEnv : String → base (Option String))
+    (readFile : System.FilePath → m String)
+    (httpPost : String → String → String → UInt32 → m String)
+    (hash : String → String)
+    (createDirAll : System.FilePath → m Unit)
+    (appendDurable : String → ByteArray → m Unit)
+    (eprintln println : String → m Unit)
+    (setName stateFile : String)
+    (h : Questions.set setName = none) :
+    runLiftM (m := m) getEnv readFile httpPost hash createDirAll appendDurable eprintln println setName stateFile =
+      emitM eprintln println (CliPlan.usageSay .judge) := by
+  rw [runLiftM_eq, runM_unknown_set _ _ _ _ _ _ _ _ _ h]
+
+/-- Non-vacuity witnesses for `readTextM`, `postM`, `appendRecordM`, and `runLiftM`. -/
+example : readTextM (fun _ => (Except.ok "hello" : Except String String)) "/p" = .ok (some "hello") :=
+  readTextM_ok _ "/p" "hello" rfl
+example : readTextM (fun _ => (Except.error "enoent" : Except String String)) "/p" = .ok none :=
+  readTextM_err _ "/p" "enoent" rfl
+example : postM (fun _ _ _ _ => (Except.ok "{}" : Except String String)) "u" "k" "b" 10 = .ok (.ok "{}") :=
+  postM_ok _ "u" "k" "b" "{}" 10 rfl
+example : postM (fun _ _ _ _ => (Except.error "timeout" : Except String String)) "u" "k" "b" 10 = .ok (.error "timeout") :=
+  postM_err _ "u" "k" "b" 10 "timeout" rfl
+example : appendRecordM (fun _ => (Except.error "rofs" : Except String Unit)) (fun _ _ => .ok ()) "/a/b.jsonl" (Json.mkObj []) = .ok () :=
+  appendRecordM_dir_err _ _ "/a/b.jsonl" (Json.mkObj []) "rofs" rfl
+example : appendRecordM (fun _ => (Except.ok () : Except String Unit)) (fun _ _ => .error "eio") "/a/b.jsonl" (Json.mkObj []) = .ok () :=
+  appendRecordM_append_err _ _ "/a/b.jsonl" (Json.mkObj []) "eio" rfl rfl
+example : Id.run (ExceptT.run (runLiftM (m := ExceptT String Id) (base := Id) (fun _ => none)
+    (fun _ => throw "enoent") (fun _ _ _ _ => throw "unused") (fun s => s)
+    (fun _ => pure ()) (fun _ _ => pure ()) (fun _ => pure ()) (fun _ => pure ())
+    "nonexistent" "f")) = .ok 2 := rfl
+example : Id.run (ExceptT.run (runLiftM (m := ExceptT String Id) (base := Id) (fun _ => none)
+    (fun _ => throw "enoent") (fun _ _ _ _ => throw "unused") (fun s => s)
+    (fun _ => pure ()) (fun _ _ => pure ()) (fun _ => pure ()) (fun _ => pure ())
+    "fidelity" "f")) = .ok 0 := by
+  rfl
+
 end LungSpec.JudgeRead
