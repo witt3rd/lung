@@ -16,4 +16,5 @@
 # Re-banked on purpose, approved by the captain via main (m10-rebank; slice 10 of the memory plan: LungSpec.MemoryBanks linked through MemoryWiring, spec only, no impl change): unspecified mass unchanged (66607, deciding 0), the executable grew 82597224 to 82597800 bytes (+576).
 # Re-banked down (I-03): unspecified mass 66607 -> 65488 (-1119 nodes, deciding 0, specified share 83.88%); exe-bytes floor kept at 9581528 (current build is 9601688, not regressed here).
 # Re-banked down (I-03): unspecified mass 65488 -> 43286 (-22202 nodes, deciding 0, specified share 90.09%); exe-bytes floor kept at 9581528 (current build is 9921688, not regressed here).
-lung-agent 43286 0 9581528
+# Re-banked down (I-03): unspecified mass 43286 -> 35672 (-7614 nodes, deciding 0, specified share 91.89%); exe-bytes floor kept at 9581528 (current build is 9982744, not regressed here).
+lung-agent 35672 0 9581528
