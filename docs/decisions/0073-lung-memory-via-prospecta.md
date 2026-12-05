@@ -52,3 +52,8 @@ Operational requirements of a deployment (service, database, secrets by name, ch
 ## State
 
 Landed: slices 1, 2, 4, 5, 6, 7 (recall behind the switch), 8 and 8b (retain), 9 (the two tools); the first live runs were done (recall, retain). Slice 10 (the host profile's `memory` object, the bank rule) is landed; left: the capped live trial (the owner first), and the service side on the janus-runtime side (PRs 100 and 101).
+
+## Correction (2026-12): sequential lookup and retention/egress
+
+- **Sequential lookup, not parallel** (correcting item 2 above): `LungSpec.MemoryRun.ask` executes `qs.mapM` over the attached banks sequentially, one bank lookup after another, so the worst-case silence wait across $k$ attached banks is $k \times \text{memory\_timeout\_ms}$ rather than $1 \times \text{memory\_timeout\_ms}$ (see `docs/limits.md`). No parallel dispatch is implemented in `MemoryRun` or `Lung.Memory`.
+- **Purge, egress, and bank inventory**: operational procedures for bank/source purge (deleting a bank or a single retained source), the outbound data/egress boundary (which texts and queries leave the host to Prospecta and its model providers), and bank inventory/audit are documented in `docs/memory-operations.md`.

@@ -67,6 +67,22 @@ Storage mounted, then the database (healthy: `pg_isready`), then the private net
 
 Nothing in `spec/` or `impl/` changes for the cloud: the profile is data.
 
-## 9. Not verified
+## 9. Purge, egress, and bank inventory
+
+### Purge (removing retained records or banks)
+- **Scratch banks over HTTP:** `delete_bank` removes an entire `lung-scratch-*` bank and its HNSW indexes; the service refuses any non-scratch bank name over HTTP (section 1).
+- **Non-scratch bank or single-record purge:** deleting a real (`lung-class-*`, `lung-domain-*`, or identity) bank or purging a specific retained source (`lung:<run_id>:<part>`) is an operator action on the Postgres database (followed by checking `pg_index` for `indisvalid = false` as in section 5). There is no HTTP purge endpoint for production banks.
+- **Idempotency after a purge:** because `lung:<run_id>:<part>` is the idempotent `source` key, re-running `lung-agent --recover` on a journal whose `memory.retain` / `memory.note` intents have no terminal record would re-retain them; purge after runs have reached terminal journal records (`memory.retained` / `memory.unretained`), or clear the pending intent before replaying.
+
+### Egress (what leaves the host)
+- **To the memory service:** recall tasks (`recall`), search queries (`search`), and retained notes (`retain`: the brief, the typed outcome, the report, and any `memory_retain(text)` tool notes—never raw tool output or model reasoning). Redaction (`Redactor`) runs on stored texts before `memory_retain` sends them.
+- **Onward to model providers:** the memory service forwards queries and retained texts to its OpenRouter endpoints (embedder, reranker, and query writer). Where `memory_zdr` is `true`, the operator must attest zero data retention (`PROSPECTA_ZDR_ATTESTED`) and ensure no intermediate proxy or edge logs request bodies (sections 1 and 8).
+- **Secrets:** the bearer token is read from the environment variable named by `memory_token_env` and sent only in the `Authorization: Bearer` header; it never enters a request body, journal record, or profile.
+
+### Bank inventory
+- **Naming convention (`spec/LungSpec/MemoryBanks.lean`):** `lung-class-<profile>` (class scope), `lung-domain-<project>` (domain scope), identity bank verbatim (e.g. an agent identity name), and `lung-scratch-*` (disposable test banks).
+- **Audit:** list active banks and per-bank document counts directly from Postgres (verifying section 5.7: counts only grow outside intentional purges, and no `lung-scratch-*` bank or invalid HNSW index lingers after tests).
+
+## 10. Not verified
 
 That the provider reports banks and retention truthfully (claimed); behaviour under load, with a large bank, or with many clients; a real refusal of `unattested` under `memory_zdr` (tested against the stand-in only); that every deployment's token rotation and the edge limits work (nothing here has been run in a cloud).
