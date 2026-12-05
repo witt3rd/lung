@@ -148,8 +148,8 @@ theorem witness_chat_turn_lifecycle :
   decide
 
 theorem witness_steward_vs_product_tools :
-    toolsFor (.steward (some "loamis-dev") false) = [.dbQuery, .recall] ∧
-    toolsFor (.productUser "loamis" (some "farm-1")) = [.productContext, .recall] := by
+    toolsFor (.steward (some "acme-dev") false) = [.dbQuery, .recall] ∧
+    toolsFor (.productUser "acme" (some "org-1")) = [.productContext, .recall] := by
   decide
 
 end LungSpec.ChatSession

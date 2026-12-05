@@ -29,9 +29,9 @@ jq -n '{id:"h1", queue:{host:"x", port:6000, db:"d"}, fleet_bucket_seconds:10000
 view() { env -i PATH="$T/bin:$PATH" HOME="$T" LUNG_HOME="$T/home" LUNG_HOST_PROFILE="${PROFILE:-$T/profile.json}" LUNG_CHARTERS_DIR="$T/charters" LUNG_POOL_PSQL="$T/bin/psql" "$Q" fleet-view "$@" > "$T/out" 2> "$T/err"; }
 
 # valid JSON, the tenant, the six sections
-rc=0; view loamis || rc=$?
+rc=0; view acme || rc=$?
 [ "$rc" = 0 ] && jq -e . "$T/out" > /dev/null && ran_case || fail "the document is not valid JSON (exit $rc)"
-[ "$(jq -r '.tenant' "$T/out")" = loamis ] && [ "$(jq -c '.sections | keys' "$T/out")" = '["alerts","digest","portfolio","queue","trend","workers"]' ] && ran_case || fail "the document lacks the tenant or one of the six sections"
+[ "$(jq -r '.tenant' "$T/out")" = acme ] && [ "$(jq -c '.sections | keys' "$T/out")" = '["alerts","digest","portfolio","queue","trend","workers"]' ] && ran_case || fail "the document lacks the tenant or one of the six sections"
 [ "$(jq -c '.sections.queue | map(.row.id)' "$T/out")" = '["a","b","d","w"]' ] && ran_case || fail "the queue is not one row per item in key order"
 # the golden: the exact sections for these rows
 # the one thing the binary takes from the clock that the rows cannot fix is a worker's seconds since its claim (the snapshot has no claim time: it counts from the enqueue time): it is checked to be
@@ -42,32 +42,32 @@ GOLDEN=scripts/golden/fleet_view.json
 [ "$(cat "$T/got.json")" = "$(cat "$GOLDEN")" ] && ran_case || { diff <(jq . "$GOLDEN") <(jq . "$T/got.json") >&2 || true; fail "the document is not the golden $GOLDEN"; }
 # the same pool in another order of rows is the same document (the sections are in key order)
 { tail -n 1 "$T/snapshot"; head -n 2 "$T/snapshot"; } > "$T/snapshot.2"; cp "$T/snapshot" "$T/snapshot.1"; cp "$T/snapshot.2" "$T/snapshot"
-view loamis && [ "$(jq -S -c '.sections.workers[].row.since_seconds = null' "$T/out")" = "$(cat "$T/got.json")" ] && ran_case || fail "the document depends on the order the store listed the rows in"
+view acme && [ "$(jq -S -c '.sections.workers[].row.since_seconds = null' "$T/out")" = "$(cat "$T/got.json")" ] && ran_case || fail "the document depends on the order the store listed the rows in"
 cp "$T/snapshot.1" "$T/snapshot"
 # a profile without the key is refused with the typed message: no `fleet_bucket_seconds`, the key is missing; the store is never asked
 jq 'del(.fleet_bucket_seconds)' "$T/profile.json" > "$T/profile.nobucket.json"; rm -f "$T/log"
-rc=0; PROFILE="$T/profile.nobucket.json" view loamis || rc=$?
+rc=0; PROFILE="$T/profile.nobucket.json" view acme || rc=$?
 [ "$rc" = 2 ] && grep -q 'has no `fleet_bucket_seconds`' "$T/err" && grep -q 'the key is missing' "$T/err" && [ ! -s "$T/out" ] && [ ! -e "$T/log" ] && ran_case || fail "a profile without fleet_bucket_seconds was not refused with the typed message (exit $rc)"
 # a value that is not a positive whole number is refused, naming the key
 for v in 0 '"x"' -5 1.5; do
   jq --argjson v "$v" '.fleet_bucket_seconds = $v' "$T/profile.json" > "$T/profile.bad.json"
-  rc=0; PROFILE="$T/profile.bad.json" view loamis || rc=$?
+  rc=0; PROFILE="$T/profile.bad.json" view acme || rc=$?
   [ "$rc" = 2 ] && grep -q 'fleet_bucket_seconds' "$T/err" && [ ! -s "$T/out" ] && ran_case || fail "a bucket of $v was not refused (exit $rc)"
 done
 # a malformed row is NOT the end of the view: the document prints (exit 0), the readable rows are those of the same pool without it, and the row is one `unreadableRow` alert
 cp "$T/snapshot" "$T/snapshot.good"; echo 'this is not a row' >> "$T/snapshot"
-rc=0; view loamis || rc=$?
+rc=0; view acme || rc=$?
 [ "$rc" = 0 ] && [ "$(jq -c '.sections.alerts | map(.row | [.kind, .subject])' "$T/out")" = '[["unreadableRow","snapshot row 4"]]' ] \
   && [ "$(jq -S -c '.sections.queue' "$T/out")" = "$(jq -S -c '.sections.queue' "$T/got.json")" ] && ran_case || fail "a snapshot row that is not JSON blanked the view or was not one alert (exit $rc)"
 sed 's/"gen":1/"gen":"x"/' "$T/snapshot.good" > "$T/snapshot"
-rc=0; view loamis || rc=$?
+rc=0; view acme || rc=$?
 [ "$rc" = 0 ] && [ "$(jq -c '.sections.alerts | map(.row | [.kind, .subject])' "$T/out")" = '[["unreadableRow","snapshot row 3"]]' ] && [ "$(jq -r '.sections.alerts[0].row.message_id' "$T/out")" = 3 ] \
   && [ "$(jq -r '.sections.alerts[0].row.project' "$T/out")" = p ] && [ "$(jq -c '.sections.queue | map(.row.id)' "$T/out")" = '["a","b","d"]' ] && ran_case || fail "a snapshot row with a field of the wrong type was not one alert next to the others (exit $rc)"
 cp "$T/snapshot.good" "$T/snapshot"
 # a landed outcome WITHOUT a sha is a landed row with a null sha, and one malformed outcome is an alert beside it: the document prints, exit 0
 echo '{"msg_id":11,"id":"e","gen":1,"host":"h1","at":1000,"body":{"outcome":"landed","project":"p"}}' >> "$T/outcomes"
 echo '{"msg_id":12,"id":"f","gen":1,"host":"h1","at":1000,"body":{"outcome":"finished","project":"p"}}' >> "$T/outcomes"
-rc=0; view loamis || rc=$?
+rc=0; view acme || rc=$?
 [ "$rc" = 0 ] && [ "$(jq -c '.sections.queue[] | select(.key == "e") | .row | [.state, .landed_sha]' "$T/out")" = '["landed",null]' ] \
   && [ "$(jq -c '.sections.queue[] | select(.key == "d") | .row | [.state, .landed_sha]' "$T/out")" = '["landed","abc1234"]' ] \
   && [ "$(jq -c '.sections.alerts | map(.row | [.kind, .subject])' "$T/out")" = '[["unreadableRow","outcomes row 3"]]' ] \
@@ -75,7 +75,7 @@ rc=0; view loamis || rc=$?
 sed -i '$d' "$T/outcomes"; sed -i '$d' "$T/outcomes"
 # a charter that does not decode is refused too
 printf '{"project":"p","repoUrl":""}' > "$T/charters/bad.json"; sed -i '$d' "$T/outcomes"
-rc=0; view loamis || rc=$?
+rc=0; view acme || rc=$?
 [ "$rc" = 2 ] && grep -q 'bad.json does not decode' "$T/err" && [ ! -s "$T/out" ] && ran_case || fail "a charter that does not decode was not refused (exit $rc)"
 rm "$T/charters/bad.json"
 # WHAT AN ALERT MEANS (`FleetProject.needsPerson`), with the profile's `fleet_alert_window_seconds` 86400 and `fleet_auto_retry_kinds` [runFailed, noAccess]: an old block, a block superseded by a landed retry, a recent infrastructure block whose retry is in flight and
@@ -90,32 +90,32 @@ blk() { printf '{"msg_id":%s,"id":"%s","gen":1,"host":"h1","at":%s,"body":{"outc
 mkdir -p "$T/home/runs/w" "$T/scratch/journals"; echo "$T/scratch" > "$T/home/runs/w/scratch"
 touch -d '20 minutes ago' "$T/scratch/journals/task-w.journal.beat"
 jq '.fleet_alert_window_seconds = 86400 | .fleet_auto_retry_kinds = ["runFailed","noAccess"]' "$T/profile.json" > "$T/profile.alerts.json"
-rc=0; PROFILE="$T/profile.alerts.json" view loamis || rc=$?
+rc=0; PROFILE="$T/profile.alerts.json" view acme || rc=$?
 [ "$rc" = 0 ] && [ "$(jq -c '.sections.alerts | map(.row | [.kind, .subject, .title, .project])' "$T/out")" = '[["fuse","need","","p"]]' ] && ran_case || fail "the alerts were not exactly the one block that needs a person (exit $rc)"
 [ "$(jq -r '.sections.portfolio[0].row.alerts' "$T/out")" = 1 ] && ran_case || fail "the portfolio row does not count the one alert"
 idle=$(jq -r '.sections.workers[] | select(.row.item == "w") | .row.idle_seconds' "$T/out")
 [ "$idle" -ge 1200 ] && [ "$idle" -le 1210 ] && ran_case || fail "a worker with a beat file 20 minutes old is not idle about 1200 seconds (got $idle)"
 [ "$(jq -r '.sections.workers[] | select(.row.item == "w2") | .row.idle_seconds' "$T/out")" = null ] && [ "$(jq -r '.sections.workers[] | select(.row.item == "w2") | .row.spent_pico' "$T/out")" = null ] && ran_case || fail "a worker with no record has idle_seconds and spent_pico null"
 # without the two keys, every unresolved block is an alert (no window, no auto-retry kinds): old, infra (its retry is in flight: still no alert) and need
-rc=0; view loamis || rc=$?
+rc=0; view acme || rc=$?
 [ "$rc" = 0 ] && [ "$(jq -c '.sections.alerts | map(.row.subject)' "$T/out")" = '["need","old"]' ] && ran_case || fail "with no keys the unresolved blocks were not the alerts (exit $rc)"
 # a window that is not a whole number is refused, naming the key
 jq '.fleet_alert_window_seconds = "x"' "$T/profile.json" > "$T/profile.bad.json"
-rc=0; PROFILE="$T/profile.bad.json" view loamis || rc=$?
+rc=0; PROFILE="$T/profile.bad.json" view acme || rc=$?
 [ "$rc" = 2 ] && grep -q 'fleet_alert_window_seconds' "$T/err" && [ ! -s "$T/out" ] && ran_case || fail "a window of x was not refused naming the key (exit $rc)"
 # A block is REPLACED (`FleetProject.replaced`) when a LATER row of the same project and the same non-empty title landed or is in flight (a resubmission under a new id): it is no alert. The same pair with the landed
 # row OLDER is an alert, and the alert carries the title of its row. Two cases: the later landing (no alert), the older landing (one alert: kind, subject, title, project)
 fin() { printf '{"msg_id":%s,"id":"%s","gen":1,"host":"h1","at":%s,"body":{"outcome":"%s","kind":"fuse","landedSha":"abc1234","project":"p","intent":"%s"}}\n' "$1" "$2" "$3" "$4" "$5"; }
 { cat "$T/outcomes.good"; fin 50 rep-old $((now - 100)) blocked 'toast the toast'; fin 51 rep-new $((now - 50)) landed 'toast the toast'; } > "$T/outcomes"
-rc=0; PROFILE="$T/profile.alerts.json" view loamis || rc=$?
+rc=0; PROFILE="$T/profile.alerts.json" view acme || rc=$?
 [ "$rc" = 0 ] && [ "$(jq -c '.sections.alerts | map(.row.subject)' "$T/out")" = '[]' ] && [ "$(jq -r '.sections.queue[] | select(.key == "rep-old") | .row.state' "$T/out")" = blocked ] && ran_case || fail "a block with a later landing of the same project and title was an alert (exit $rc)"
 { cat "$T/outcomes.good"; fin 52 rep-blk $((now - 50)) blocked 'toast the toast'; fin 53 rep-old2 $((now - 100)) landed 'toast the toast'; } > "$T/outcomes"
-rc=0; PROFILE="$T/profile.alerts.json" view loamis || rc=$?
+rc=0; PROFILE="$T/profile.alerts.json" view acme || rc=$?
 [ "$rc" = 0 ] && [ "$(jq -c '.sections.alerts | map(.row | [.kind, .subject, .title, .project])' "$T/out")" = '[["fuse","rep-blk","toast the toast","p"]]' ] && ran_case || fail "a block with only an OLDER landing of the same title was not one alert carrying its title (exit $rc)"
 cp "$T/outcomes.good" "$T/outcomes"; cp "$T/snapshot.good" "$T/snapshot"; rm -rf "$T/home/runs" "$T/scratch"
 # an unreachable store is exit 3, nothing printed
 printf '#!/bin/sh\ncat > /dev/null; exit 2\n' > "$T/bin/psql.down"; chmod +x "$T/bin/psql.down"
-rc=0; env -i PATH="$T/bin:$PATH" HOME="$T" LUNG_HOME="$T/home" LUNG_HOST_PROFILE="$T/profile.json" LUNG_CHARTERS_DIR="$T/charters" LUNG_POOL_PSQL="$T/bin/psql.down" "$Q" fleet-view loamis > "$T/out" 2> "$T/err" || rc=$?
+rc=0; env -i PATH="$T/bin:$PATH" HOME="$T" LUNG_HOME="$T/home" LUNG_HOST_PROFILE="$T/profile.json" LUNG_CHARTERS_DIR="$T/charters" LUNG_POOL_PSQL="$T/bin/psql.down" "$Q" fleet-view acme > "$T/out" 2> "$T/err" || rc=$?
 [ "$rc" = 3 ] && [ ! -s "$T/out" ] && ran_case || fail "an unreachable store was not exit 3 with no output (exit $rc)"
 # the usage: no tenant is a usage refusal
 rc=0; view || rc=$?

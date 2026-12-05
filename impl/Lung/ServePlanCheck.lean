@@ -71,7 +71,7 @@ def real (c : Case) : IO String := do
 
 /-- One case. -/
 def mk (name : String) (intent : String) (keep : Option String) (id : String := "item-1") (now : Nat := 1794000000) (wall : Nat := 21600) (slice : Option String := none) (bindUnit : Option String := none) (enq : Option Nat := none) (dbNow : Option Nat := none) : Case :=
-  { name, claim := { id, msg := 41, gen := 3, project := "lung", intent, host := "roger", enq, dbNow },
+  { name, claim := { id, msg := 41, gen := 3, project := "lung", intent, host := "host-1", enq, dbNow },
     facts := { home := "/home/dt/.lung", keepRoot := keep, cwd := "/work/lung", lease := 120, beatSeconds := 30, nowSeconds := now, orchestrateWallSeconds := wall, slice, bindUnit } }
 
 /-- A text of exactly `n` copies of one character. -/

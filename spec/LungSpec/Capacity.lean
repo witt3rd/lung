@@ -174,16 +174,16 @@ theorem admit_respects_all_caps (chain : List ScopeNode) (pools : List Pool) (re
 /-! ## Non-vacuity witnesses -/
 
 /-- Witness: hybrid fleet (fixed healthy LAN host + draining LAN host + elastic cloud pool)
-    under a two-level Scope DAG (`loamis-dev` cap 3 inside `loamis` root cap 4). -/
+    under a two-level Scope DAG (`acme-dev` cap 3 inside `acme` root cap 4). -/
 private def samplePools : List Pool := [
   { id := "et", kind := .fixed "et" 4 true false, labels := ["lean", "lan"], active := 2 },
-  { id := "mcfeely", kind := .fixed "mcfeely" 4 true true, labels := ["lean", "lan"], active := 0 },
-  { id := "cf-loamis", kind := .elastic "cf-loamis" 0 4 true, labels := ["lean", "cloud"], active := 1 }
+  { id := "build-1", kind := .fixed "build-1" 4 true true, labels := ["lean", "lan"], active := 0 },
+  { id := "cf-acme", kind := .elastic "cf-acme" 0 4 true, labels := ["lean", "cloud"], active := 1 }
 ]
 
 private def sampleChain : List ScopeNode := [
-  { scopeId := "loamis-dev", slotCap := 3, active := 1, enabled := true },
-  { scopeId := "loamis", slotCap := 4, active := 1, enabled := true }
+  { scopeId := "acme-dev", slotCap := 3, active := 1, enabled := true },
+  { scopeId := "acme", slotCap := 4, active := 1, enabled := true }
 ]
 
 theorem witness_hybrid_capacity :
@@ -197,8 +197,8 @@ theorem witness_hybrid_capacity :
 /-- Witness: disabling the root ancestor fails closed even when child scope and elastic pool have headroom. -/
 theorem witness_disabled_root_fails_closed :
     let chain := [
-      { scopeId := "loamis-dev", slotCap := 3, active := 0, enabled := true },
-      { scopeId := "loamis", slotCap := 4, active := 0, enabled := false }
+      { scopeId := "acme-dev", slotCap := 3, active := 0, enabled := true },
+      { scopeId := "acme", slotCap := 4, active := 0, enabled := false }
     ]
     effectiveDispatchBudget chain samplePools ["lean", "cloud"] = 0 ∧
     canAdmit chain samplePools ["lean", "cloud"] 1 = false := by
