@@ -1250,13 +1250,27 @@ const FIXTURES = {
           edge_count: 1,
         },
       ],
-      goal_edges: [],
+      goal_edges: [
+        {
+          from_id: "g-1",
+          to_id: "g-2",
+          kind: "contributes_to",
+          weight: 1,
+          blocking: false,
+          child_scope_id: "scope-lung",
+          parent_scope_id: "scope-root",
+        },
+      ],
       edge_supply: {
         item_edges: 3,
         initiative_edges: 1,
-        goal_edges: 0,
+        goal_edges: 1,
         blocking_item_edges: 1,
+        blocking_initiative_edges: 0,
+        blocking_goal_edges: 0,
         cross_initiative_edges: 0,
+        standalone_items: 0,
+        standalone_edges: 0,
       },
     },
   },
@@ -1495,34 +1509,55 @@ ${mapRelCss}
           <ul class="graveyard-list"><li class="graveyard-card"><button type="button" class="graveyard-row"><div class="graveyard-head"><div class="graveyard-title-row"><span class="badge">\${esc(e.kind)}</span><span class="badge">\${esc(e.status)}</span><span class="mono muted">\${esc(e.ref)}</span><span class="graveyard-title">\${esc(e.title)}</span></div><span>2026-11-27</span></div><p class="graveyard-why">\${esc(e.why)}</p></button></li></ul>
         </section>\`;
       }
-      if (view === "causality-graph" || view === "causality-map-rel") {
+      if (view === "causality-graph" || view === "causality-force" || view === "causality-map-rel") {
         const isMapRel = view === "causality-map-rel";
+        const isForce = view === "causality-force";
         const cd = FIXTURES.causality.data;
         const statusCls = (s) => (s === "ready" || s === "landed" || s === "completed" ? "ready" : s === "claimed" || s === "active" ? "running" : s === "blocked" ? "blocked" : "");
         const honestyCls = (s) => (s === "landed" || s === "completed" ? "checked" : s === "claimed" || s === "active" ? "in_flight" : "planned");
-        const nodes = [
-          { ...cd.items[0], x: 24, y: 56, w: 220, h: 86, onCritical: true, bottleneck: false },
-          { ...cd.items[1], x: 292, y: 56, w: 220, h: 86, onCritical: true, bottleneck: true },
-          { ...cd.items[2], x: 560, y: 56, w: 220, h: 86, onCritical: true, bottleneck: false },
-        ];
+        const nodes = isForce
+          ? [
+              { ...cd.items[0], x: 48, y: 56, w: 220, h: 86, onCritical: true, bottleneck: false },
+              { ...cd.items[1], x: 312, y: 184, w: 220, h: 86, onCritical: true, bottleneck: true },
+              { ...cd.items[2], x: 576, y: 72, w: 220, h: 86, onCritical: true, bottleneck: false },
+            ]
+          : [
+              { ...cd.items[0], x: 24, y: 56, w: 220, h: 86, onCritical: true, bottleneck: false },
+              { ...cd.items[1], x: 292, y: 56, w: 220, h: 86, onCritical: true, bottleneck: true },
+              { ...cd.items[2], x: 560, y: 56, w: 220, h: 86, onCritical: true, bottleneck: false },
+            ];
         const byId = new Map(nodes.map(n => [n.item_id, n]));
         const edgePaths = cd.edges.map(e => {
           const a = byId.get(e.from_id);
           const b = byId.get(e.to_id);
-          const x1 = a.x + a.w;
-          const y1 = a.y + a.h / 2;
-          const x2 = b.x;
-          const y2 = b.y + b.h / 2;
-          const dx = Math.max(36, Math.round((x2 - x1) * 0.45));
+          let path;
+          if (isForce) {
+            const cx1 = a.x + a.w / 2;
+            const cy1 = a.y + a.h / 2;
+            const cx2 = b.x + b.w / 2;
+            const cy2 = b.y + b.h / 2;
+            const mx = (cx1 + cx2) / 2;
+            const my = (cy1 + cy2) / 2;
+            const nx = -(cy2 - cy1) * 0.12;
+            const ny = (cx2 - cx1) * 0.12;
+            path = \`M \${cx1} \${cy1} Q \${Math.round(mx + nx)} \${Math.round(my + ny)}, \${cx2} \${cy2}\`;
+          } else {
+            const x1 = a.x + a.w;
+            const y1 = a.y + a.h / 2;
+            const x2 = b.x;
+            const y2 = b.y + b.h / 2;
+            const dx = Math.max(36, Math.round((x2 - x1) * 0.45));
+            path = \`M \${x1} \${y1} C \${x1 + dx} \${y1}, \${x2 - dx} \${y2}, \${x2} \${y2}\`;
+          }
           return {
             key: \`\${e.from_id}->\${e.to_id}\`,
-            path: \`M \${x1} \${y1} C \${x1 + dx} \${y1}, \${x2 - dx} \${y2}, \${x2} \${y2}\`,
+            path,
             blocking: e.blocking,
             onCritical: e.from_id !== "item-dag-root" || e.to_id !== "item-dag-leaf",
           };
         });
-        const stageW = 804;
-        const stageH = 180;
+        const stageW = isForce ? 844 : 804;
+        const stageH = isForce ? 360 : 180;
         const sel = nodes[1];
         const toggleBar = \`
           <div class="causality-view-bar">
@@ -1546,8 +1581,9 @@ ${mapRelCss}
                     <button type="button" class="seg-btn">Goals (\${cd.goals.length})</button>
                   </div>
                   <div class="segmented" role="group" aria-label="Layout mode">
-                    <button type="button" class="seg-btn active">Layered</button>
+                    <button type="button" class="seg-btn \${!isForce ? "active" : ""}" onclick="window.__setView('causality-graph')">Layered</button>
                     <button type="button" class="seg-btn">Swimlanes</button>
+                    <button type="button" class="seg-btn \${isForce ? "active" : ""}" onclick="window.__setView('causality-force')">Force</button>
                   </div>
                   <button type="button" class="btn-sm btn-active" aria-pressed="true">Critical path (3)</button>
                   <div class="segmented zoom-controls" role="group" aria-label="Zoom controls">
@@ -2334,6 +2370,7 @@ async function runChromiumChecks(baseUrl, outDir) {
       { name: "confirmation-prompt", fn: "window.__setView && (window.__setView('today'), window.__openDrawer('confirmation-prompt'))" },
       { name: "backlog-dag", fn: "window.__setView && (window.__setView('today'), window.__openDrawer('backlog-dag'))" },
       { name: "causality-graph", fn: "window.__setView && window.__setView('causality-graph')" },
+      { name: "causality-force", fn: "window.__setView && window.__setView('causality-force')" },
       { name: "causality-map-rel", fn: "window.__setView && window.__setView('causality-map-rel')" },
       { name: "queue-confirm", fn: "window.__setView && (window.__setView('queue'), window.__openDrawer('queue-confirm'))" },
     ];
