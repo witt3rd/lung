@@ -55,6 +55,8 @@ export interface ChatRuntimePorts {
 		title: string;
 		intent: string;
 		files: string[];
+		deps?: string[];
+		task_kind?: 'research' | 'impl';
 		priority?: number;
 	}) => Promise<{ ok: boolean; output: string }>;
 	/** Optional initiative lifecycle port (`active` | `paused` | `completed`). */
@@ -80,19 +82,33 @@ const SUBMIT_WORK_TOOL = {
 	function: {
 		name: 'submit_work',
 		description:
-			'Queue a concrete, bite-sized work item into the autonomous fleet pool (`pgmq.q_pool` + `lung.items`) so a worker builds, verifies, and lands it via `.land/land-direct`. Use whenever the operator asks you to build, fix, redesign, or change something.',
+			'Queue a concrete, bite-sized work item into the autonomous fleet pool (`pgmq.q_pool`). RULES: (1) NEVER pass empty `files` or `"discover"` — every item MUST name exact repository file path(s). (2) If you are unsure what files, endpoints, or specs already exist, queue a cheap `task_kind: "research"` precursor task first (writing a short findings doc under `docs/studies/<slug>.md`) and chain implementation tasks via `deps: ["<research-slug>"]`. (3) Never duplicate an existing endpoint or view without verifying first.',
 		parameters: {
 			type: 'object',
 			properties: {
 				project: { type: 'string', description: 'Project slug (e.g. lung, prospecta, vbm).' },
 				initiative: { type: 'string', description: 'Optional initiative slug (e.g. I-14, I-03, P-01, I-17).' },
-				slug: { type: 'string', description: 'Short unique kebab-case task slug (e.g. causality-graph-viz).' },
+				task_kind: {
+					type: 'string',
+					enum: ['research', 'impl'],
+					description: '"research" for a read-only investigation/audit precursor that writes a concise findings/plan doc under docs/studies/; "impl" for a concrete code change touching named files.'
+				},
+				slug: { type: 'string', description: 'Short unique kebab-case task slug (e.g. research-causality-lens or causality-force-lens).' },
 				title: { type: 'string', description: 'Concise one-line task title.' },
-				intent: { type: 'string', description: 'Clear implementation brief describing what to build and done_when criteria.' },
-				files: { type: 'array', items: { type: 'string' }, description: 'Expected file paths to touch (for disjoint scheduling).' },
+				intent: { type: 'string', description: 'Clear, narrowly-scoped brief (~150-300 lines) with concrete done_when criteria.' },
+				files: {
+					type: 'array',
+					items: { type: 'string' },
+					description: 'REQUIRED non-empty list of concrete repo file paths (e.g. ["ui/src/lib/CausalityGraphView.svelte"] or ["docs/studies/causality-lens.md"]). "discover" is refused.'
+				},
+				deps: {
+					type: 'array',
+					items: { type: 'string' },
+					description: 'Optional upstream task slugs that must land first (use to chain impl tasks behind a research precursor).'
+				},
 				priority: { type: 'number', description: 'Priority (0 = highest, default 1).' }
 			},
-			required: ['project', 'slug', 'title', 'intent', 'files']
+			required: ['project', 'task_kind', 'slug', 'title', 'intent', 'files']
 		}
 	}
 };
@@ -416,12 +432,26 @@ export async function runChatTurn(
 					const title = typeof parsed.title === 'string' ? parsed.title.trim() : '';
 					const intent = typeof parsed.intent === 'string' ? parsed.intent.trim() : title;
 					const initiative = typeof parsed.initiative === 'string' ? parsed.initiative.trim() : undefined;
-					const files = Array.isArray(parsed.files) ? parsed.files.filter((x): x is string => typeof x === 'string' && x.trim().length > 0) : [];
+					const files = Array.isArray(parsed.files)
+						? parsed.files
+								.filter((x): x is string => typeof x === 'string' && x.trim().length > 0)
+								.map((x) => x.trim())
+						: [];
+					const deps = Array.isArray(parsed.deps)
+						? parsed.deps
+								.filter((x): x is string => typeof x === 'string' && x.trim().length > 0)
+								.map((x) => x.trim())
+						: [];
+					const task_kind = parsed.task_kind === 'research' ? 'research' : 'impl';
 					const priority = typeof parsed.priority === 'number' && Number.isFinite(parsed.priority) ? Math.max(0, Math.floor(parsed.priority)) : 1;
+					const hasDiscover = files.some((f) => f.toLowerCase() === 'discover' || f === '*' || f === '.');
 					if (!project || !slug || !title) {
 						resultText = 'Error: project, slug, and title are required.';
+					} else if (files.length === 0 || hasDiscover) {
+						resultText =
+							'Refused: `files` must name concrete repo file paths (never empty or "discover"). If you do not yet know which files exist, submit a `task_kind: "research"` precursor targeting `docs/studies/<slug>.md` first and chain implementation via `deps`.';
 					} else {
-						const r = await ports.submitWork({ project, initiative, slug, title, intent, files, priority });
+						const r = await ports.submitWork({ project, initiative, slug, title, intent, files, deps, task_kind, priority });
 						ok = r.ok;
 						resultText = r.output;
 					}

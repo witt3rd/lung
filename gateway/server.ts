@@ -5921,20 +5921,30 @@ data: ${JSON.stringify({ session_id: sessionId, last_seq: cursor })}
             submitWork: async (w) => {
               const proj = w.project.trim();
               const slug = w.slug.trim().replace(/[^A-Za-z0-9._-]/g, "-");
-              const files = w.files.length > 0 ? w.files : ["discover"];
+              const files = w.files.map((f) => f.trim()).filter((f) => f.length > 0 && f.toLowerCase() !== "discover");
+              if (files.length === 0) {
+                return { ok: false, output: "Refused: concrete file paths are required (no 'discover'). Queue a task_kind='research' precursor under docs/studies/ first." };
+              }
+              const isResearch = w.task_kind === "research";
+              const deps = (w.deps ?? []).map((d) => d.trim()).filter(Boolean);
               const bodyObj = {
                 id: slug,
                 project: proj,
                 initiative: w.initiative || undefined,
+                task_kind: isResearch ? "research" : "impl",
                 title: w.title,
-                intent: w.intent,
-                done_when: "implemented cleanly, zero warnings, Tier 1 green",
+                intent: isResearch
+                  ? `[RESEARCH / AUDIT ONLY — do NOT edit production code] ${w.intent} Write concise findings and exact target file paths to ${files.join(", ")}.`
+                  : w.intent,
+                done_when: isResearch
+                  ? `Findings document written to ${files.join(", ")} with exact verified file paths and concrete next-step spec; zero production code edits`
+                  : "implemented cleanly, zero warnings, Tier 1 green",
                 files: files.join(","),
                 keys: files.map((f) => `file:${f}`),
-                deps: [],
+                deps,
                 priority: w.priority ?? 1,
                 reply_to: `steward:${proj}`,
-                class: "impl",
+                class: isResearch ? "research" : "impl",
                 needs: ["lean"],
                 retries: 1,
               };
