@@ -4,11 +4,14 @@
     GatewayClient,
     GatewayError,
     sumPico,
+    type BacklogEntry,
+    type BacklogViewData,
     type InitiativeDetailData,
     type InitiativeRow,
   } from "./gateway";
   import Markdown from "./Markdown.svelte";
   import { nextStepBadge } from "./okr";
+  import { shortTaskTitle } from "./taskTitle";
 
   let {
     client,
@@ -31,6 +34,7 @@
   } = $props();
 
   let detail = $state.raw<InitiativeDetailData | null>(null);
+  let backlogData = $state.raw<BacklogViewData | null>(null);
   let loading = $state(false);
   let showAllUpNext = $state(false);
   let showAllBlocked = $state(false);
@@ -96,17 +100,21 @@
   $effect(() => {
     const targetSlug = slug;
     detail = null;
+    backlogData = null;
     loadError = null;
     totalSpentPico = null;
     if (!targetSlug) return;
 
     let cancelled = false;
     loading = true;
-    client
-      .initiativeDetail(targetSlug)
-      .then(async (res) => {
+    Promise.all([
+      client.initiativeDetail(targetSlug),
+      client.backlog().catch(() => null),
+    ])
+      .then(async ([res, blRes]) => {
         if (cancelled) return;
         detail = res.data;
+        backlogData = blRes?.data ?? null;
         const itemIds = res.data.items.map((it) => it.item_id || it.slug).filter(Boolean);
         if (itemIds.length === 0) {
           totalSpentPico = "0";
@@ -143,10 +151,41 @@
     return denom > 0 ? Math.round((completedItems.length / denom) * 100) : 0;
   });
 
+  const backlogByKey = $derived.by(() => {
+    const map = new Map<string, BacklogEntry>();
+    for (const entry of backlogData?.items ?? []) {
+      map.set(entry.item_id, entry);
+      map.set(entry.slug, entry);
+    }
+    return map;
+  });
+
+  const dagSummary = $derived.by(() => {
+    const items = detail?.items ?? [];
+    let readyCount = 0;
+    let waitingDepsCount = 0;
+    let edgeCount = 0;
+    for (const it of items) {
+      const entry = backlogByKey.get(it.item_id) ?? backlogByKey.get(it.slug);
+      if (!entry) continue;
+      if (entry.ready_to_dispatch) readyCount++;
+      if (entry.unmet_deps.length > 0 && entry.status !== "landed" && entry.status !== "cancelled") {
+        waitingDepsCount++;
+      }
+      edgeCount += entry.deps.length;
+    }
+    return { readyCount, waitingDepsCount, edgeCount, loaded: backlogData !== null };
+  });
+
+  function dagFor(item: { item_id: string; slug: string }): BacklogEntry | null {
+    return backlogByKey.get(item.item_id) ?? backlogByKey.get(item.slug) ?? null;
+  }
+
   function statusBadgeClass(status: string): string {
     if (status === "done" || status === "landed" || status === "completed") return "ready";
     if (status === "active" || status === "in_progress" || status === "claimed" || status === "running") return "running";
-    if (status === "blocked" || status === "parked") return "blocked";
+    if (status === "queued") return "queued";
+    if (status === "blocked" || status === "parked" || status === "held") return "blocked";
     return "warn";
   }
 
@@ -312,12 +351,23 @@
 
         <section class="drawer-section">
           <div class="row-between">
-            <div class="section-label">Progress</div>
+            <div class="section-label">Progress &amp; DAG</div>
             <span class="muted mono">{completedItems.length} done · {inFlightItems.length} running · {upNextItems.length} left{#if blockedItems.length > 0} · {blockedItems.length} blocked{/if} ({donePct}%)</span>
           </div>
           <div class="ini-progress-track" aria-hidden="true">
             <div class="ini-progress-fill" style={`width: ${donePct}%`}></div>
           </div>
+          {#if dagSummary.loaded}
+            <div class="dag-summary-row" aria-label="Dependency DAG summary">
+              <span class="badge ready">{dagSummary.readyCount} ready to dispatch</span>
+              {#if dagSummary.waitingDepsCount > 0}
+                <span class="badge warn">{dagSummary.waitingDepsCount} waiting deps</span>
+              {/if}
+              {#if dagSummary.edgeCount > 0}
+                <span class="badge mono">{dagSummary.edgeCount} dep edges</span>
+              {/if}
+            </div>
+          {/if}
         </section>
 
         {#if inFlightItems.length > 0}
@@ -346,14 +396,72 @@
           {:else}
             <ul class="item-list">
               {#each (showAllUpNext ? upNextItems : upNextItems.slice(0, 8)) as item (item.item_id)}
-                <li>
+                {@const dag = dagFor(item)}
+                <li class="dag-item-card">
                   <button type="button" class="item-row" onclick={() => onSelectItem?.(item.item_id)} disabled={!onSelectItem}>
                     <span class="item-main">
-                      <span class="badge {statusBadgeClass(item.status)}">{item.status}</span>
+                      <span class="badge {statusBadgeClass(dag?.status ?? item.status)}">{dag?.status ?? item.status}</span>
+                      {#if dag?.ready_to_dispatch}
+                        <span class="badge ready">dispatchable</span>
+                      {:else if dag && dag.unmet_deps.length > 0}
+                        <span class="badge warn">{dag.unmet_deps.length} unmet dep{dag.unmet_deps.length === 1 ? "" : "s"}</span>
+                      {/if}
                       <span>{item.title}</span>
                     </span>
                     <span class="muted mono">{item.slug} · p{item.priority}</span>
                   </button>
+                  {#if dag && ((dag.rests_on && dag.rests_on.length > 0) || (dag.unlocks && dag.unlocks.length > 0) || dag.unmet_deps.length > 0 || dag.dependents.length > 0)}
+                    <div class="dag-causality">
+                      {#if dag.rests_on && dag.rests_on.length > 0}
+                        <div class="dag-group">
+                          <span class="dag-label">Rests on</span>
+                          <div class="dag-chips">
+                            {#each dag.rests_on as dep (dep.item_id)}
+                              <button
+                                type="button"
+                                class="dag-chip"
+                                onclick={() => onSelectItem?.(dep.item_id)}
+                                disabled={!onSelectItem}
+                                title={shortTaskTitle(dep.title) || dep.slug}
+                              >
+                                <span class="badge {statusBadgeClass(dep.status)}">{dep.status}</span>
+                                <span class="mono">{dep.slug}</span>
+                              </button>
+                            {/each}
+                          </div>
+                        </div>
+                      {:else if dag.unmet_deps.length > 0}
+                        <div class="dag-group">
+                          <span class="dag-label">Unmet deps</span>
+                          <span class="muted mono">{dag.unmet_deps.join(", ")}</span>
+                        </div>
+                      {/if}
+                      {#if dag.unlocks && dag.unlocks.length > 0}
+                        <div class="dag-group">
+                          <span class="dag-label">Unlocks</span>
+                          <div class="dag-chips">
+                            {#each dag.unlocks as ds (ds.item_id)}
+                              <button
+                                type="button"
+                                class="dag-chip"
+                                onclick={() => onSelectItem?.(ds.item_id)}
+                                disabled={!onSelectItem}
+                                title={shortTaskTitle(ds.title) || ds.slug}
+                              >
+                                <span class="badge {statusBadgeClass(ds.status)}">{ds.status}</span>
+                                <span class="mono">{ds.slug}</span>
+                              </button>
+                            {/each}
+                          </div>
+                        </div>
+                      {:else if dag.dependents.length > 0}
+                        <div class="dag-group">
+                          <span class="dag-label">Unlocks</span>
+                          <span class="muted mono">{dag.dependents.join(", ")}</span>
+                        </div>
+                      {/if}
+                    </div>
+                  {/if}
                 </li>
               {/each}
             </ul>
@@ -574,5 +682,60 @@
     gap: 4px;
     font-size: 12px;
     color: var(--lung-text-muted);
+  }
+  .dag-summary-row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    align-items: center;
+  }
+  .dag-item-card {
+    display: grid;
+    gap: 6px;
+  }
+  .dag-causality {
+    display: grid;
+    gap: 4px;
+    padding: 6px 10px;
+    background: var(--lung-bg);
+    border: 1px solid var(--lung-border);
+    border-radius: 6px;
+  }
+  .dag-group {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+  .dag-label {
+    font-size: 10px;
+    font-weight: 650;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    color: var(--lung-text-muted);
+    min-width: 66px;
+  }
+  .dag-chips {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px;
+  }
+  .dag-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    background: var(--lung-surface);
+    color: var(--lung-text);
+    border: 1px solid var(--lung-border);
+    border-radius: 6px;
+    padding: 2px 6px;
+    font-size: 11px;
+    cursor: pointer;
+  }
+  .dag-chip:hover:not(:disabled) {
+    border-color: var(--lung-accent);
+  }
+  .dag-chip:disabled {
+    cursor: default;
   }
 </style>

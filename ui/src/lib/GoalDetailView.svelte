@@ -4,6 +4,8 @@
     formatPicoUsd,
     GatewayClient,
     GatewayError,
+    type BacklogEntry,
+    type BacklogViewData,
     type GoalDetailData,
     type GoalDetailInitiative,
     type GoalOverviewRow,
@@ -32,6 +34,7 @@
   } = $props();
 
   let detail = $state.raw<GoalDetailData | null>(null);
+  let backlogData = $state.raw<BacklogViewData | null>(null);
   let loading = $state(false);
   let loadError = $state<string | null>(null);
 
@@ -116,8 +119,13 @@
     loading = true;
     loadError = null;
     try {
-      const res = await client.goalDetail(id);
+      const proj = summary?.project ?? undefined;
+      const [res, blRes] = await Promise.all([
+        client.goalDetail(id),
+        client.backlog(proj ? { project: proj } : undefined).catch(() => null),
+      ]);
       detail = res.data;
+      backlogData = blRes?.data ?? null;
     } catch (err) {
       loadError = err instanceof GatewayError ? `${err.code}: ${err.message}` : String(err);
     } finally {
@@ -128,14 +136,16 @@
   $effect(() => {
     const id = goalId;
     detail = null;
+    backlogData = null;
     if (!id) return;
     void loadDetail(id);
   });
 
   function iniBadgeClass(status: string): string {
     if (status === "completed" || status === "landed" || status === "done") return "ready";
-    if (status === "active" || status === "in_progress" || status === "claimed") return "running";
-    if (status === "blocked" || status === "parked" || status === "abandoned") return "blocked";
+    if (status === "active" || status === "in_progress" || status === "claimed" || status === "running") return "running";
+    if (status === "queued") return "queued";
+    if (status === "blocked" || status === "parked" || status === "abandoned" || status === "held") return "blocked";
     return "warn";
   }
 
@@ -169,6 +179,52 @@
     if (!detail) return [];
     if (detail.blocked_items.length > 0) return detail.blocked_items;
     return detail.waiting_items.filter((item) => item.status === "blocked");
+  });
+
+  const backlogByKey = $derived.by(() => {
+    const map = new Map<string, BacklogEntry>();
+    for (const entry of backlogData?.items ?? []) {
+      map.set(entry.item_id, entry);
+      map.set(entry.slug, entry);
+    }
+    return map;
+  });
+
+  function dagForItem(item: { item_id: string; slug: string }): BacklogEntry | null {
+    return backlogByKey.get(item.item_id) ?? backlogByKey.get(item.slug) ?? null;
+  }
+
+  const initiativeDagStats = $derived.by(() => {
+    const stats = new Map<string, { ready: number; waitingDeps: number }>();
+    for (const entry of backlogData?.items ?? []) {
+      const key = entry.initiative_slug;
+      if (!key) continue;
+      const cur = stats.get(key) ?? { ready: 0, waitingDeps: 0 };
+      if (entry.ready_to_dispatch) cur.ready++;
+      if (entry.unmet_deps.length > 0 && entry.status !== "landed" && entry.status !== "cancelled") {
+        cur.waitingDeps++;
+      }
+      stats.set(key, cur);
+    }
+    return stats;
+  });
+
+  const waitingDagSummary = $derived.by(() => {
+    let readyCount = 0;
+    let waitingDepsCount = 0;
+    for (const item of activeWaitingItems) {
+      const dag = dagForItem(item);
+      if (!dag) continue;
+      if (dag.ready_to_dispatch) readyCount++;
+      if (dag.unmet_deps.length > 0 && dag.status !== "landed" && dag.status !== "cancelled") {
+        waitingDepsCount++;
+      }
+    }
+    return {
+      readyCount,
+      waitingDepsCount,
+      projectCounts: backlogData?.counts ?? null,
+    };
   });
 </script>
 
@@ -316,6 +372,7 @@
           {#each detail.initiatives as ini (ini.initiative_id)}
             {@const iniDonePct = completionPct(ini.items_split)}
             {@const badge = initiativeBadge(ini.status, ini.next_step, ini.items_split)}
+            {@const iniDag = initiativeDagStats.get(ini.slug)}
             <li>
               <button type="button" class="detail-row" onclick={() => openInitiative(ini)}>
                 <div class="row-left">
@@ -332,6 +389,12 @@
                   </div>
                 </div>
                 <div class="row-right muted">
+                  {#if iniDag && iniDag.ready > 0}
+                    <span class="badge ready">{iniDag.ready} dispatchable</span>
+                  {/if}
+                  {#if iniDag && iniDag.waitingDeps > 0}
+                    <span class="badge warn">{iniDag.waitingDeps} waiting deps</span>
+                  {/if}
                   {#if ini.waiting_on_kind && ini.waiting_on_kind !== "none"}
                     <span class="badge warn">waiting: {ini.waiting_on_kind}</span>
                   {/if}
@@ -378,28 +441,44 @@
           <h2>Waiting &amp; Ready Work</h2>
           <p class="muted">Active pending, ready, and draft work with upstream and downstream causality.</p>
         </div>
-        <span class="muted">{activeWaitingItems.length} items</span>
+        <div class="row-right">
+          {#if waitingDagSummary.projectCounts}
+            <span class="badge ready">{waitingDagSummary.readyCount} dispatchable</span>
+            {#if waitingDagSummary.waitingDepsCount > 0}
+              <span class="badge warn">{waitingDagSummary.waitingDepsCount} waiting deps</span>
+            {/if}
+          {/if}
+          <span class="muted">{activeWaitingItems.length} items</span>
+        </div>
       </div>
       {#if activeWaitingItems.length === 0}
         <p class="muted">No active waiting or ready items queued under this priority.</p>
       {:else}
         <ul class="detail-list">
           {#each (showAllWaiting ? activeWaitingItems : activeWaitingItems.slice(0, 5)) as item (item.item_id)}
+            {@const dag = dagForItem(item)}
+            {@const restsOn = item.rests_on.length > 0 ? item.rests_on : (dag?.rests_on ?? [])}
+            {@const unlocks = item.unlocks.length > 0 ? item.unlocks : (dag?.unlocks ?? [])}
             <li class="waiting-card">
               <button type="button" class="waiting-head" onclick={() => openItem(item.item_id)}>
                 <span class="row-left">
-                  <span class="badge {iniBadgeClass(item.status)}">{item.status}</span>
+                  <span class="badge {iniBadgeClass(dag?.status ?? item.status)}">{dag?.status ?? item.status}</span>
+                  {#if dag?.ready_to_dispatch}
+                    <span class="badge ready">dispatchable</span>
+                  {:else if dag && dag.unmet_deps.length > 0}
+                    <span class="badge warn">{dag.unmet_deps.length} unmet dep{dag.unmet_deps.length === 1 ? "" : "s"}</span>
+                  {/if}
                   <span class="one-line">{shortTaskTitle(item.title) || item.slug}</span>
                 </span>
                 <span class="muted mono">{item.slug} · p{item.priority}</span>
               </button>
-              {#if item.rests_on.length > 0 || item.unlocks.length > 0}
+              {#if restsOn.length > 0 || unlocks.length > 0}
                 <div class="causality-rows">
-                  {#if item.rests_on.length > 0}
+                  {#if restsOn.length > 0}
                     <div class="causality-group">
                       <span class="causality-label">Rests on</span>
                       <div class="chip-wrap">
-                        {#each item.rests_on as dep (dep.item_id)}
+                        {#each restsOn as dep (dep.item_id)}
                           <button
                             type="button"
                             class="dep-chip"
@@ -413,11 +492,11 @@
                       </div>
                     </div>
                   {/if}
-                  {#if item.unlocks.length > 0}
+                  {#if unlocks.length > 0}
                     <div class="causality-group">
                       <span class="causality-label">Unlocks</span>
                       <div class="chip-wrap">
-                        {#each item.unlocks as ds (ds.item_id)}
+                        {#each unlocks as ds (ds.item_id)}
                           <button
                             type="button"
                             class="dep-chip"
