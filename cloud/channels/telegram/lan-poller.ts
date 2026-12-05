@@ -5,7 +5,7 @@
  * 1. Long-polls Telegram `getUpdates` outbound.
  * 2. Resolves `from.id` -> `lung.channel_links` -> active `lung.principals` via local `psql` (fail-closed).
  * 3. Multi-project routing:
- *    - `/project <slug>` sets the active project for this chat/thread (`fleet`, `lung`, `vbm`, `prospecta`, `co-opt`, ...).
+ *    - `/project <slug>` sets the active project for this chat/thread (`fleet`, or any slug from `LUNG_PROJECTS` / `lung.projects`).
  *    - `/steward <project> <question>` asks that project's steward directly (`steward:<project>`).
  *    - `/new` starts a fresh session for the current chat/thread.
  *    - Plain messages go to the active project's steward (default `steward:fleet` = portfolio-wide view across all projects).
@@ -152,7 +152,10 @@ async function activeProjects(): Promise<string[]> {
     );
     return Array.isArray(out) ? out.map(String) : [];
   } catch {
-    return ["lung", "vbm", "prospecta", "co-opt"];
+    return (process.env.LUNG_PROJECTS ?? "")
+      .split(",")
+      .map((x) => x.trim())
+      .filter(Boolean);
   }
 }
 
