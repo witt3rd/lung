@@ -4,11 +4,11 @@ import Lung.PoolQueue
 
 Thin I/O boundary over `Lung.PoolQueue.Conn` (`psql` subprocess) implementing `LungSpec.HostProfileDb.Ports`:
 * `readHosts`: queries `lung.host_profiles` (optional `host_id` filter) as JSON lines and decodes every row
-  through `LungSpec.HostProfileDb.decodeHostsQueryResult` (fail-closed on unreachable DB, malformed rows, or raw secrets).
-* `readHost`: loads a single host profile by `host_id` via `LungSpec.HostProfileDb.headHostResult`.
+  through `LungSpec.HostProfileDb.readHostsM` (fail-closed on unreachable DB, malformed rows, or raw secrets).
+* `readHost`: loads a single host profile by `host_id` via `LungSpec.HostProfileDb.readHostM`.
 * `upsertHosts`: validates every `HostProfileRow` and prepares transactional, idempotent SQL via
-  `LungSpec.HostProfileDb.prepareUpsertSql`, then executes it on `Conn`.
-* `writeImportJson`: decodes a single `host.json` or multi-host JSON document via `decodeImportDoc` and upserts
+  `LungSpec.HostProfileDb.upsertHostsWithM`, then executes it on `Conn`.
+* `writeImportJson`: decodes a single `host.json` or multi-host JSON document via `writeImportJsonWithM` and upserts
   transactionally (failing closed before touching Postgres on invalid input). -/
 namespace Lung.HostProfileDb
 open Lung.PoolQueue
@@ -17,29 +17,29 @@ open Lung.PoolQueue
 abbrev ports (c : Conn) : LungSpec.HostProfileDb.Ports IO := Lung.PoolQueue.hostsPorts c
 
 /-- Typed reader: read and decode host profiles from `lung.host_profiles` (all hosts if `none`, or one host if `some`). -/
-def readHosts (c : Conn) (hostId : Option String := none) :
+abbrev readHosts (c : Conn) (hostId : Option String := none) :
     IO (Except String (List LungSpec.HostProfileDb.HostProfileRow)) :=
-  LungSpec.HostProfileDb.decodeHostsQueryResult <$> (ports c).queryHosts hostId
+  LungSpec.HostProfileDb.readHostsM (ports c) hostId
 
 /-- Typed reader: load a single host profile by `host_id` (`.ok none` if not found; `.error` on unreachable DB or invalid row). -/
-def readHost (c : Conn) (hostId : String) :
+abbrev readHost (c : Conn) (hostId : String) :
     IO (Except String (Option LungSpec.HostProfileDb.HostProfileRow)) :=
-  LungSpec.HostProfileDb.headHostResult <$> readHosts c (some hostId)
+  LungSpec.HostProfileDb.readHostM (ports c) hostId
 
-/-- Typed writer: validate every `HostProfileRow` via `LungSpec.HostProfileDb.upsertHostsM` and upsert transactionally. -/
-def upsertHosts (c : Conn) (rows : List LungSpec.HostProfileDb.HostProfileRow) : IO (Except String Unit) :=
-  LungSpec.HostProfileDb.upsertHostsM (LungSpec.HostProfileDb.execSqlM (run c)) rows
+/-- Typed writer: validate every `HostProfileRow` via `LungSpec.HostProfileDb.upsertHostsWithM` and upsert transactionally. -/
+abbrev upsertHosts (c : Conn) (rows : List LungSpec.HostProfileDb.HostProfileRow) : IO (Except String Unit) :=
+  LungSpec.HostProfileDb.upsertHostsWithM (run c) rows
 
-/-- Typed writer: validate `host.json` or multi-host JSON via `LungSpec.HostProfileDb.writeImportJsonM` and upsert transactionally. -/
-def writeImportJson (c : Conn) (rawJson : String) : IO (Except String Unit) :=
-  LungSpec.HostProfileDb.writeImportJsonM (LungSpec.HostProfileDb.execSqlM (run c)) rawJson
+/-- Typed writer: validate `host.json` or multi-host JSON via `LungSpec.HostProfileDb.writeImportJsonWithM` and upsert transactionally. -/
+abbrev writeImportJson (c : Conn) (rawJson : String) : IO (Except String Unit) :=
+  LungSpec.HostProfileDb.writeImportJsonWithM (run c) rawJson
 
-/-- Resolve the host id via `LungSpec.HostProfileDb.resolveHostIdM` (`LUNG_HOST`, else `hostname -s`). -/
-def resolveHostId : IO (Except String String) :=
-  LungSpec.HostProfileDb.resolveHostIdM (fun k => IO.getEnv k) (LungSpec.HostProfileDb.runHostnameM IO.Process.output)
+/-- Resolve the host id via `LungSpec.HostProfileDb.resolveHostIdWithM` (`LUNG_HOST`, else `hostname -s`). -/
+abbrev resolveHostId : IO (Except String String) :=
+  LungSpec.HostProfileDb.resolveHostIdWithM IO.getEnv IO.Process.output
 
-/-- Load a host profile from Postgres `lung.host_profiles` via `LungSpec.HostProfileDb.loadRuntimeProfileFromDbM`. -/
-def loadRuntimeProfileFromDb : IO (Except String LeanJson.Compat.Json) :=
-  LungSpec.HostProfileDb.loadRuntimeProfileFromDbM Lung.PoolQueue.connFromEnvOnly resolveHostId readHost
+/-- Load a host profile from Postgres `lung.host_profiles` via `LungSpec.HostProfileDb.loadRuntimeProfileFromDbWithM`. -/
+abbrev loadRuntimeProfileFromDb : IO (Except String LeanJson.Compat.Json) :=
+  LungSpec.HostProfileDb.loadRuntimeProfileFromDbWithM Lung.PoolQueue.connFromEnvOnly IO.getEnv IO.Process.output ports
 
 end Lung.HostProfileDb

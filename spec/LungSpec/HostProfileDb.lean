@@ -1376,6 +1376,44 @@ def loadRuntimeProfileFromDbM {m : Type → Type} [Monad m] {conn : Type}
     | .error e => pure (.error e)
     | .ok hostId => runtimeJsonResult hostId <$> readHost c hostId
 
+/-- Monadic `readHosts` orchestration: queries `ports.queryHosts` and decodes via `decodeHostsQueryResult`. -/
+def readHostsM {m : Type → Type} [Functor m]
+    (p : Ports m) (hostId : Option String := none) :
+    m (Except String (List HostProfileRow)) :=
+  decodeHostsQueryResult <$> p.queryHosts hostId
+
+/-- Monadic `readHost` orchestration: reads the single-host list via `readHostsM` and extracts `headHostResult`. -/
+def readHostM {m : Type → Type} [Functor m]
+    (p : Ports m) (hostId : String) :
+    m (Except String (Option HostProfileRow)) :=
+  headHostResult <$> readHostsM p (some hostId)
+
+/-- Monadic `upsertHosts` with `runSql` binding: validates via `prepareUpsertSql` and executes via `execSqlM`. -/
+def upsertHostsWithM {m : Type → Type} [Monad m]
+    (runSql : String → List (String × String) → m (Except QueueCli.Err String))
+    (rows : List HostProfileRow) : m (Except String Unit) :=
+  upsertHostsM (execSqlM runSql) rows
+
+/-- Monadic `writeImportJson` with `runSql` binding: decodes via `decodeImportDoc` and upserts via `execSqlM`. -/
+def writeImportJsonWithM {m : Type → Type} [Monad m]
+    (runSql : String → List (String × String) → m (Except QueueCli.Err String))
+    (rawJson : String) : m (Except String Unit) :=
+  writeImportJsonM (execSqlM runSql) rawJson
+
+/-- Monadic `resolveHostId` with raw `runProcess` binding: uses `runHostnameM runProcess` for `hostname -s`. -/
+def resolveHostIdWithM {m base : Type → Type} {ε : Type} [Monad m] [MonadExcept ε m] [MonadLiftT base m]
+    (getEnv : String → base (Option String))
+    (runProcess : IO.Process.SpawnArgs → m IO.Process.Output) : m (Except String String) :=
+  resolveHostIdM (fun k => liftM (getEnv k)) (runHostnameM runProcess)
+
+/-- Monadic `loadRuntimeProfileFromDb` binding `connFromEnvOnly`, `getEnv`, `runProcess`, and `portsOf`. -/
+def loadRuntimeProfileFromDbWithM {m base : Type → Type} {ε : Type} [Monad m] [MonadExcept ε m] [MonadLiftT base m] {conn : Type}
+    (connFromEnvOnly : m (Except String conn))
+    (getEnv : String → base (Option String))
+    (runProcess : IO.Process.SpawnArgs → m IO.Process.Output)
+    (portsOf : conn → Ports m) : m (Except String Json) :=
+  loadRuntimeProfileFromDbM connFromEnvOnly (resolveHostIdWithM getEnv runProcess) (fun c => readHostM (portsOf c))
+
 /-- `needsHostnameLookup` skips `hostname -s` whenever `LUNG_HOST` is non-empty after trimming. -/
 theorem needsHostnameLookup_some_nonempty (h : String) (hne : (trimStr h).isEmpty = false) :
     needsHostnameLookup (some h) = false := by
@@ -1482,6 +1520,57 @@ theorem runHostnameM_catch (args : IO.Process.SpawnArgs) (err : String) :
     (runHostnameM (m := ExceptT String Id) (ε := String)
       (fun _ => throw err) args) = .ok "" := rfl
 
+/-- `readHostsM` maps `QueueCli.Err` via `decodeHostsQueryResult` on query error. -/
+theorem readHostsM_error (e : QueueCli.Err) (hid : Option String) :
+    (readHostsM (tracePorts (.error e)) hid).run' [] = .error e.message := rfl
+
+/-- `readHostM` returns `none` when no rows are returned for `hostId`. -/
+theorem readHostM_empty (hostId : String) :
+    (readHostM (tracePorts (.ok [])) hostId).run' [] = .ok none := rfl
+
+/-- `upsertHostsWithM` fails closed on empty input without calling `runSql`. -/
+theorem upsertHostsWithM_empty_no_sql :
+    (upsertHostsWithM (m := StateM (List String))
+      (fun s _ => do modify (· ++ [s]); pure (.ok "")) []).run [] =
+    (.error "no host profiles to upsert", []) := rfl
+
+/-- `writeImportJsonWithM` fails closed on invalid JSON without calling `runSql`. -/
+theorem writeImportJsonWithM_invalid_no_sql (rawJson msg : String)
+    (h : decodeImportDoc rawJson = .error msg) :
+    (writeImportJsonWithM (m := StateM (List String))
+      (fun s _ => do modify (· ++ [s]); pure (.ok "")) rawJson).run [] =
+    (.error msg, []) := by
+  simp [writeImportJsonWithM, writeImportJsonM, h, pure, StateT.pure, StateT.run]
+
+/-- `resolveHostIdWithM` returns trimmed `LUNG_HOST` without spawning `hostname -s` when non-empty. -/
+theorem resolveHostIdWithM_env_skips_process (h : String) (hne : (trimStr h).isEmpty = false) :
+    (resolveHostIdWithM (m := StateT Nat (Except String)) (base := StateT Nat (Except String)) (ε := String)
+      (fun _ => pure (some h))
+      (fun _ => do modify (· + 1); pure { exitCode := 0, stdout := "other", stderr := "" })).run 0 =
+    .ok (.ok (trimStr h), 0) := by
+  simp [resolveHostIdWithM, resolveHostIdM, hostnameArgs?, needsHostnameLookup, hne,
+    resolveHostIdOpt, resolveHostId, Option.mapM, Option.map, Option.filter,
+    liftM, monadLift,
+    bind, pure, StateT.bind, StateT.pure, StateT.run, Except.pure, Except.bind]
+
+/-- `loadRuntimeProfileFromDbWithM` fails closed on DB connection error without querying env, process, or DB. -/
+theorem loadRuntimeProfileFromDbWithM_conn_error (e : String) :
+    (loadRuntimeProfileFromDbWithM (m := ExceptT String (StateM (List String))) (base := ExceptT String (StateM (List String))) (ε := String) (conn := Unit)
+      (pure (.error e))
+      (fun k => do modify (· ++ [s!"env:{k}"]); pure none)
+      (fun _ => do modify (· ++ ["proc"]); pure { exitCode := 0, stdout := "", stderr := "" })
+      (fun _ => {
+        queryHosts := fun _ => do modify (· ++ ["query"]); pure (.ok [])
+        readFile := fun _ => pure none
+        execSql := fun _ => pure (.ok "")
+        nowMs := pure 0
+        out := fun _ => pure ()
+        errLine := fun _ => pure ()
+      })).run.run [] = (.ok (.error e), []) := by
+  simp [loadRuntimeProfileFromDbWithM, loadRuntimeProfileFromDbM,
+    bind, pure, ExceptT.bind, ExceptT.bindCont, ExceptT.pure, ExceptT.mk, ExceptT.run,
+    StateT.bind, StateT.pure, StateT.run]
+
 -- Non-vacuity witnesses for HostProfileDb boundary helpers and orchestration:
 example : needsHostnameLookup (some "  worker-01  ") = false := by decide
 example : needsHostnameLookup (some "   ") = true := by decide
@@ -1514,5 +1603,40 @@ example : runHostnameM (m := ExceptT String Id) (ε := String)
     (fun _ => throw "spawn failed")
     { cmd := "hostname", args := #["-s"] } = .ok "" := rfl
 
+example : (readHostsM (tracePorts (.error (.unreachable "down"))) none).run' [] =
+    .error "lung-queue: queue unreachable: down" := rfl
+example : (readHostM (tracePorts (.ok [])) "worker-01").run' [] = .ok none := rfl
+example : (readHostM (tracePorts (.ok [])) "worker-01").run [] =
+    (.ok none, [.queryHosts (some "worker-01")]) := rfl
+example : ∀ (r : HostProfileRow) (line : String), decodeDbRows [line] = .ok [r] →
+    (readHostM (tracePorts (.ok [line])) r.hostId).run [] =
+      (.ok (some r), [.queryHosts (some r.hostId)]) := by
+  intro r line h
+  simp [readHostM, readHostsM, tracePorts, decodeHostsQueryResult, h, headHostResult,
+    Functor.map, StateT.map, StateT.run, bind, pure, StateT.bind, StateT.pure,
+    modify, modifyGet, MonadStateOf.modifyGet, StateT.modifyGet]
+example : (upsertHostsWithM (m := StateM (List String))
+    (fun s _ => do modify (· ++ [s]); pure (.ok "")) [sampleHostProfile]).run [] =
+    (.ok (), [importSql [sampleHostProfile]]) := rfl
+example : ∀ msg, decodeImportDoc "{}" = .error msg →
+    (writeImportJsonWithM (m := StateM (List String))
+      (fun s _ => do modify (· ++ [s]); pure (.ok "")) "{}").run [] =
+    (.error msg, []) :=
+  fun msg h => writeImportJsonWithM_invalid_no_sql "{}" msg h
+example : (resolveHostIdWithM (m := ExceptT String Id) (base := Id) (ε := String)
+    (fun _ => some "worker-01")
+    (fun _ => throw "no spawn")).run = .ok (.ok "worker-01") := rfl
+example : (loadRuntimeProfileFromDbWithM (m := ExceptT String Id) (base := Id) (ε := String) (conn := Unit)
+    (pure (.ok ()))
+    (fun _ => some "worker-01")
+    (fun _ => throw "no spawn")
+    (fun _ => {
+      queryHosts := fun _ => pure (.ok [sampleHostProfile.toJson.compress])
+      readFile := fun _ => pure none
+      execSql := fun _ => pure (.ok "")
+      nowMs := pure 0
+      out := fun _ => pure ()
+      errLine := fun _ => pure ()
+    })).run.isOk = true := by decide
 end LungSpec.HostProfileDb
 
