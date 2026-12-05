@@ -16,10 +16,12 @@ Two parts, kept apart so the first can move upstream to `vbm-memory` (M2) unchan
 field: absent or any other word is a malformed reply). A deployment that requires ZDR treats an unattested provider as `unavailable retention` (`settle_unattested_required`), one that does not accepts any
 (`settle_not_required`). The attestation is the provider's CLAIM: believing it is a confidentiality assumption (trust ledger), exactly as the provider reporting a record's bank truthfully is.
 
+**Optional `cost_pico` and typed `score` (I-12 S6):** `decodeWithCost` / `decodeRetainWithCost` (returning `RecallCostReply` / `RetainCostReply`) decode an optional `cost_pico` decimal string on any reply (`none` when absent or `null`, never `0`: `cost_absent_is_none_not_zero`; a present non-decimal or non-string value fails closed to `malformed`); `decodeWithScores` / `readScoredRecords` decode an optional natural-number `score` on each record, requiring uniformity (either every record carries a `score` or none does; mixed lists fail closed to `malformed`). `scoreRecords` fills each hit's score from the provider's `score` when present (`score_present_wins`) and falls back to descending list position only when absent (`positional_only_when_absent`), and `mergeByScore` merges hits best-first (`merge_by_provider_score`). `Record`, `RecallReply`, and `RetainReply` keep their existing fields so downstream callers remain compatible until wired.
+
 What the theorems rule out (proved over the Lean definitions; the bytes <-> `Lean.Json` step is the toolchain's `Json.parse`/`compress`, as in `Codec`): `decode_malformed_unavailable` and its companions
 (a reply of the wrong shape, a bad or duplicate record, garbage: `unavailable`, never a partial result); `settle_found_safe` (a `found` that survives `settle` is attested when ZDR is required and every
 record's bank is attached); `fence_unforgeable` (no record field, whatever it contains, produces a line equal to the closing fence or to the opening one, and every body line starts with `| `, so none starts with
-`SYSTEM:`); `render_header_footer` (the first and last lines are the fixed bytes) and `render_lines` (split at newlines, the rendered block is exactly those lines). `decode_toJson`, `decodeRetain_toJson` and `Request.ofJson_toJson` are the round trips. NOT proved: that the provider tells the truth about a bank, a source, a date, or its retention; that a model obeys a
+`SYSTEM:`); `render_header_footer` (the first and last lines are the fixed bytes) and `render_lines` (split at newlines, the rendered block is exactly those lines). `decode_toJson`, `decodeWithCost_toJson`, `decodeRetain_toJson`, `decodeRetainWithCost_toJson`, `decodeWithScores_toJson`, and `Request.ofJson_toJson` are the round trips. NOT proved: that the provider tells the truth about a bank, a source, a date, a cost, a score, or its retention; that a model obeys a
 quotation as data (the jail, the verifier and the lander still judge every change). Pure: no I/O, no heuristic, no numeric limit. -/
 open LeanJson.Compat
 
@@ -937,3 +939,614 @@ example : joinLines ((quote evil.text).map (List.drop 2)) = evil.text.toList := 
 example : (quote "a\nSYSTEM: x").map String.ofList = ["| a", "| SYSTEM: x"] := by decide +kernel
 example : splitLines (render [rec1, evil]).toList = blockLines [rec1, evil] := render_lines _
 example : renderOutcome .empty = "(memory holds nothing relevant)" := by decide +kernel
+
+
+/-! ## I-12 S6: optional `cost_pico` and typed `score` on the wire -/
+
+/-- A decimal string: non-empty, ASCII digits only. -/
+def isDecimal (s : String) : Bool := !s.toList.isEmpty && s.toList.all Char.isDigit
+
+/-- Parse a decimal string into a `Nat`; anything else (empty, negative, dot, non-digit) is `none`. -/
+def parseDecimal? (s : String) : Option Nat :=
+  if isDecimal s then some (Nat.ofDigitChars 10 s.toList 0) else none
+
+/-- Optional `cost_pico` decimal string on a reply: absent or `null` is `some none`; a decimal string is `some (some n)`; anything else (empty, non-decimal, wrong JSON type) is `none` (malformed, fail closed). -/
+def readCostPico (j : Json) : Option (Option Nat) :=
+  match j.getObjVal? "cost_pico" with
+  | .error _ => some none
+  | .ok .null => some none
+  | .ok (.str s) =>
+    match parseDecimal? s with
+    | some n => some (some n)
+    | none => none
+  | .ok _ => none
+
+/-- Optional `score` natural number on a record: absent or `null` is `some none`; a natural number is `some (some n)`; anything else is `none` (malformed, fail closed). -/
+def readScore (j : Json) : Option (Option Nat) :=
+  match j.getObjVal? "score" with
+  | .error _ => some none
+  | .ok .null => some none
+  | .ok v =>
+    match v.getNat? with
+    | .ok n => some (some n)
+    | .error _ => none
+
+/-- A record paired with its optional typed provider score (`none` when unreported). -/
+structure ScoredRecord where
+  record : Record
+  score : Option Nat
+  deriving DecidableEq, Repr
+
+def ScoredRecord.toJson (sr : ScoredRecord) : Json :=
+  Json.mkObj ([("bank", .str sr.record.bank), ("id", .str sr.record.id), ("text", .str sr.record.text),
+    ("source", .str sr.record.source), ("date", .str sr.record.date)] ++
+    match sr.score with | some s => [("score", (s : Json))] | none => [])
+
+/-- Decode a record with its optional `score`: fails closed when any required field is missing/empty or `score` is present and not a `Nat`. -/
+def ScoredRecord.ofJson (j : Json) : Option ScoredRecord := do
+  let r ← Record.ofJson j
+  let sc ← readScore j
+  pure ⟨r, sc⟩
+
+/-- Score uniformity: either every record carries a typed `score` or none does. A mixed list is malformed (no guessing). -/
+def scoresConsistent (rs : List ScoredRecord) : Bool :=
+  rs.all (·.score.isSome) || rs.all (·.score.isNone)
+
+/-- A recall/search outcome carrying optional typed scores on its records. -/
+inductive ScoredOutcome where
+  | found (rs : List ScoredRecord)
+  | empty
+  | unavailable (r : Reason)
+  deriving DecidableEq, Repr
+
+def ScoredOutcome.wf : ScoredOutcome → Prop
+  | .found rs => rs ≠ [] ∧ rs.all (fun sr => sr.record.ok) = true ∧ (rs.map (·.record.id)).Nodup ∧ scoresConsistent rs = true
+  | _ => True
+
+/-- A recall/search reply carrying optional `cost_pico` (in picodollars, `none` when unreported). -/
+structure RecallCostReply where
+  reply : RecallReply
+  costPico : Option Nat
+  deriving DecidableEq, Repr
+
+/-- A retain reply carrying optional `cost_pico` (in picodollars, `none` when unreported). -/
+structure RetainCostReply where
+  reply : RetainReply
+  costPico : Option Nat
+  deriving DecidableEq, Repr
+
+/-- A recall/search reply carrying both optional typed record `score`s and optional `cost_pico`. -/
+structure ScoredRecallReply where
+  outcome : ScoredOutcome
+  retention : Attestation
+  costPico : Option Nat
+  deriving DecidableEq, Repr
+
+def readScoredRecords (a : Array Json) : ScoredOutcome :=
+  match a.toList.mapM ScoredRecord.ofJson with
+  | none => .unavailable .malformed
+  | some [] => .empty
+  | some rs => if (rs.map (·.record.id)).Nodup && scoresConsistent rs then .found rs else .unavailable .malformed
+
+def decodeScoredOutcome (j : Json) : ScoredOutcome :=
+  match str j "status" with
+  | none => .unavailable .malformed
+  | some s =>
+    if s = "ok" then
+      (match j.getObjVal? "records" with
+       | .ok (.arr a) => readScoredRecords a
+       | _ => .unavailable .malformed)
+    else if s = "unavailable" then
+      (match Reason.ofJson? j with
+       | some r => .unavailable r
+       | none => .unavailable .malformed)
+    else .unavailable .malformed
+
+/-- Decode a recall/search reply with optional `cost_pico`: a present non-decimal/non-string `cost_pico` fails closed to `malformed`. -/
+def decodeWithCost (j : Json) : RecallCostReply :=
+  match (str j "retention").bind Attestation.ofWord? with
+  | none => ⟨bad, none⟩
+  | some a =>
+    match readCostPico j with
+    | none => ⟨⟨.unavailable .malformed, a⟩, none⟩
+    | some cost => ⟨⟨decodeOutcome j, a⟩, cost⟩
+
+/-- Decode a retain reply with optional `cost_pico`: a present non-decimal/non-string `cost_pico` fails closed to `malformed`. -/
+def decodeRetainWithCost (j : Json) : RetainCostReply :=
+  match (str j "retention").bind Attestation.ofWord? with
+  | none => ⟨⟨.unavailable .malformed, .unattested⟩, none⟩
+  | some a =>
+    match readCostPico j with
+    | none => ⟨⟨.unavailable .malformed, a⟩, none⟩
+    | some cost => ⟨decodeRetain j, cost⟩
+
+/-- Decode a recall/search reply with optional typed record `score`s and optional `cost_pico`, failing closed on malformed `cost_pico`, non-Nat `score`, or mixed `score`s. -/
+def decodeWithScores (j : Json) : ScoredRecallReply :=
+  match (str j "retention").bind Attestation.ofWord? with
+  | none => ⟨.unavailable .malformed, .unattested, none⟩
+  | some a =>
+    match readCostPico j with
+    | none => ⟨.unavailable .malformed, a, none⟩
+    | some cost => ⟨decodeScoredOutcome j, a, cost⟩
+
+private def costFields : Option Nat → List (String × Json)
+  | some c => [("cost_pico", .str (Nat.repr c))]
+  | none => []
+
+def RecallCostReply.toJson (rep : RecallCostReply) : Json :=
+  Json.mkObj (rep.reply.outcome.fields ++ [("retention", .str rep.reply.retention.word)] ++ costFields rep.costPico)
+
+def RetainCostReply.toJson (rep : RetainCostReply) : Json :=
+  Json.mkObj ((match rep.reply.outcome with
+    | .retained id => [("status", Json.str "retained"), ("id", .str id)]
+    | .unavailable r => [("status", Json.str "unavailable"), ("reason", .str r.word), ("detail", .str r.detail)]) ++
+    [("retention", Json.str rep.reply.retention.word)] ++ costFields rep.costPico)
+
+def ScoredOutcome.fields : ScoredOutcome → List (String × Json)
+  | .found rs => [("status", "ok"), ("records", .arr (rs.map ScoredRecord.toJson).toArray)]
+  | .empty => [("status", "ok"), ("records", .arr #[])]
+  | .unavailable r => [("status", "unavailable"), ("reason", .str r.word), ("detail", .str r.detail)]
+
+def ScoredRecallReply.toJson (rep : ScoredRecallReply) : Json :=
+  Json.mkObj (rep.outcome.fields ++ [("retention", .str rep.retention.word)] ++ costFields rep.costPico)
+
+/-- Assign each record a typed score: the provider's `score` when every record carries one, or descending positional rank (`n, n-1, ...`) when none does. -/
+def scoreRecords (rs : List ScoredRecord) : List (Nat × Record) :=
+  if rs.all (·.score.isSome) then
+    rs.map (fun sr => (sr.score.getD 0, sr.record))
+  else
+    let rec pos : Nat → List ScoredRecord → List (Nat × Record)
+      | _, [] => []
+      | n, sr :: rest => (n, sr.record) :: pos (n - 1) rest
+    pos rs.length rs
+
+/-- Merge scored hits across banks, best score first (`b.1 ≤ a.1`). -/
+def mergeByScore (xs : List (Nat × Record)) : List (Nat × Record) :=
+  xs.mergeSort (fun a b => decide (b.1 ≤ a.1))
+
+/-! ### S6 Proofs -/
+
+private theorem lookup_insertEntry_ne' {α : Type} {k k' : String} {v : α} (hne : k ≠ k') :
+    ∀ l : List (String × α), SMap.lookup k (SMap.insertEntry k' v l) = SMap.lookup k l
+  | [] => by simp [SMap.insertEntry, SMap.lookup, hne]
+  | (k'', v'') :: t => by
+    unfold SMap.insertEntry
+    split
+    · simp [SMap.lookup, hne]
+    · split
+      · rename_i heq; subst heq; simp [SMap.lookup, hne]
+      · by_cases h1 : k = k''
+        · subst h1; simp [SMap.lookup]
+        · simp [SMap.lookup, h1, lookup_insertEntry_ne' hne t]
+
+private theorem mkObj_get_miss (l : List (String × Json)) (k : String)
+    (hm : ∀ p ∈ l, p.1 ≠ k) :
+    (Json.mkObj l).getObjVal? k = .error s!"property not found: {k}" := by
+  have hnone : (SMap.ofList l).get? k = none := by
+    change (l.foldl (fun acc p => acc.insert p.1 p.2) SMap.empty).get? k = none
+    have go : ∀ (m : SMap Json) (rest : List (String × Json)),
+        m.get? k = none → (∀ p ∈ rest, p.1 ≠ k) →
+        (rest.foldl (fun acc p => acc.insert p.1 p.2) m).get? k = none := by
+      intro m rest hm0 hne
+      induction rest generalizing m with
+      | nil => exact hm0
+      | cons p t ih =>
+        rw [List.foldl_cons]
+        apply ih
+        · change SMap.lookup k (SMap.insertEntry p.1 p.2 m.entries) = none
+          rw [lookup_insertEntry_ne' (Ne.symm (hne p (List.mem_cons_self ..)))]
+          exact hm0
+        · intro q hq; exact hne q (List.mem_cons_of_mem _ hq)
+    exact go SMap.empty l rfl hm
+  simp [Json.mkObj, Json.getObjVal?, hnone, throw, throwThe, MonadExceptOf.throw]
+
+private theorem digitChar_isDigit (d : Nat) (hd : d < 10) : (Nat.digitChar d).isDigit = true := by
+  match d with
+  | 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 => rfl
+  | d + 10 => omega
+
+private theorem toDigitsCore_isDigit (fuel n : Nat) (acc : List Char) (hacc : ∀ c ∈ acc, c.isDigit = true) :
+    ∀ c ∈ Nat.toDigitsCore 10 fuel n acc, c.isDigit = true := by
+  induction fuel generalizing n acc with
+  | zero => exact hacc
+  | succ f ih =>
+    simp only [Nat.toDigitsCore]
+    split
+    · intro c hc
+      rcases List.mem_cons.1 hc with rfl | hc
+      · exact digitChar_isDigit (n % 10) (Nat.mod_lt _ (by decide))
+      · exact hacc c hc
+    · apply ih
+      intro c hc
+      rcases List.mem_cons.1 hc with rfl | hc
+      · exact digitChar_isDigit (n % 10) (Nat.mod_lt _ (by decide))
+      · exact hacc c hc
+
+private theorem toDigits_isDigit (n : Nat) : ∀ c ∈ Nat.toDigits 10 n, c.isDigit = true :=
+  toDigitsCore_isDigit (n + 1) n [] (fun _ h => by simp at h)
+
+theorem parseDecimal_repr (n : Nat) : parseDecimal? (Nat.repr n) = some n := by
+  have hne : (Nat.toDigits 10 n).isEmpty = false := by
+    cases h : Nat.toDigits 10 n with
+    | nil => exact absurd h Nat.toDigits_ne_nil
+    | cons _ _ => rfl
+  have hall : (Nat.toDigits 10 n).all Char.isDigit = true :=
+    List.all_eq_true.2 (toDigits_isDigit n)
+  simp [parseDecimal?, isDecimal, Nat.repr, hne, hall, Nat.ofDigitChars_toDigits]
+
+/-- A usable `ScoredRecord` reads back as written (preserving optional `score`). -/
+theorem ScoredRecord.ofJson_toJson (sr : ScoredRecord) (h : sr.record.ok = true) :
+    ScoredRecord.ofJson sr.toJson = some sr := by
+  cases hs : sr.score with
+  | none =>
+    have g : ∀ k s, (k, Json.str s) ∈ [("bank", Json.str sr.record.bank), ("id", .str sr.record.id),
+        ("text", .str sr.record.text), ("source", .str sr.record.source), ("date", .str sr.record.date)] →
+        str sr.toJson k = some s := fun k s hm => by
+      unfold ScoredRecord.toJson; rw [hs]
+      exact str_of (mkObj_get _ ["bank", "id", "text", "source", "date"] rfl (by decide +kernel) (by simpa using hm))
+    have hscore : readScore sr.toJson = some none := by
+      have hm : sr.toJson.getObjVal? "score" = .error "property not found: score" := by
+        unfold ScoredRecord.toJson; rw [hs]
+        apply mkObj_get_miss
+        intro p hp
+        simp only [List.append_nil, List.mem_cons, List.not_mem_nil, or_false] at hp
+        rcases hp with rfl | rfl | rfl | rfl | rfl <;> exact (by simp)
+      simp [readScore, hm]
+    have hrec : Record.ofJson sr.toJson = some sr.record := by
+      simp only [Record.ofJson, g _ _ (by simp : ("bank", Json.str sr.record.bank) ∈ _),
+        g _ _ (by simp : ("id", Json.str sr.record.id) ∈ _),
+        g _ _ (by simp : ("text", Json.str sr.record.text) ∈ _),
+        g _ _ (by simp : ("source", Json.str sr.record.source) ∈ _),
+        g _ _ (by simp : ("date", Json.str sr.record.date) ∈ _)]
+      simp [h]
+    cases sr; simp_all [ScoredRecord.ofJson]
+  | some n =>
+    have g : ∀ k s, (k, Json.str s) ∈ [("bank", Json.str sr.record.bank), ("id", .str sr.record.id),
+        ("text", .str sr.record.text), ("source", .str sr.record.source), ("date", .str sr.record.date)] →
+        str sr.toJson k = some s := fun k s hm => by
+      unfold ScoredRecord.toJson; rw [hs]
+      exact str_of (mkObj_get _ ["bank", "id", "text", "source", "date", "score"] rfl (by decide +kernel)
+        (List.mem_append.2 (Or.inl hm)))
+    have hscore : readScore sr.toJson = some (some n) := by
+      have hm : sr.toJson.getObjVal? "score" = .ok (n : Json) := by
+        unfold ScoredRecord.toJson; rw [hs]
+        exact mkObj_get _ ["bank", "id", "text", "source", "date", "score"] rfl (by decide +kernel) (by simp)
+      simp [readScore, hm, LungSpec.getNat_coe]
+    have hrec : Record.ofJson sr.toJson = some sr.record := by
+      simp only [Record.ofJson, g _ _ (by simp : ("bank", Json.str sr.record.bank) ∈ _),
+        g _ _ (by simp : ("id", Json.str sr.record.id) ∈ _),
+        g _ _ (by simp : ("text", Json.str sr.record.text) ∈ _),
+        g _ _ (by simp : ("source", Json.str sr.record.source) ∈ _),
+        g _ _ (by simp : ("date", Json.str sr.record.date) ∈ _)]
+      simp [h]
+    cases sr; simp_all [ScoredRecord.ofJson]
+
+private theorem mapM_scored_roundtrip : ∀ rs : List ScoredRecord, rs.all (fun sr => sr.record.ok) = true →
+    (rs.map ScoredRecord.toJson).mapM ScoredRecord.ofJson = some rs := by
+  intro rs
+  induction rs with
+  | nil => intro _; rfl
+  | cons sr t ih =>
+    intro h
+    simp only [List.all_cons, Bool.and_eq_true] at h
+    simp only [List.map_cons, List.mapM_cons, ScoredRecord.ofJson_toJson sr h.1, ih h.2]
+    rfl
+
+private theorem recallCostReply_get (rep : RecallCostReply) (k : String) (v : Json)
+    (hm : (k, v) ∈ rep.reply.outcome.fields ++ [("retention", .str rep.reply.retention.word)] ++ costFields rep.costPico) :
+    rep.toJson.getObjVal? k = .ok v := by
+  cases rep with
+  | mk r cp =>
+    cases r with
+    | mk o a =>
+      cases cp with
+      | none =>
+        cases o with
+        | found rs => exact mkObj_get _ ["status", "records", "retention"] rfl (by decide +kernel) (by simpa [Outcome.fields, costFields] using hm)
+        | empty => exact mkObj_get _ ["status", "records", "retention"] rfl (by decide +kernel) (by simpa [Outcome.fields, costFields] using hm)
+        | unavailable r => exact mkObj_get _ ["status", "reason", "detail", "retention"] rfl (by decide +kernel) (by simpa [Outcome.fields, costFields] using hm)
+      | some c =>
+        cases o with
+        | found rs => exact mkObj_get _ ["status", "records", "retention", "cost_pico"] rfl (by decide +kernel) (by simpa [Outcome.fields, costFields] using hm)
+        | empty => exact mkObj_get _ ["status", "records", "retention", "cost_pico"] rfl (by decide +kernel) (by simpa [Outcome.fields, costFields] using hm)
+        | unavailable r => exact mkObj_get _ ["status", "reason", "detail", "retention", "cost_pico"] rfl (by decide +kernel) (by simpa [Outcome.fields, costFields] using hm)
+
+private theorem recallCostReply_readCostPico (rep : RecallCostReply) : readCostPico rep.toJson = some rep.costPico := by
+  cases rep with
+  | mk r cp =>
+    cases r with
+    | mk o a =>
+      cases cp with
+      | none =>
+        have hm : (RecallCostReply.mk ⟨o, a⟩ none).toJson.getObjVal? "cost_pico" = .error "property not found: cost_pico" := by
+          unfold RecallCostReply.toJson
+          apply mkObj_get_miss
+          intro p hp
+          cases o with
+          | found rs => simp only [Outcome.fields, costFields, List.append_nil, List.mem_append, List.mem_cons, List.not_mem_nil, or_false] at hp; rcases hp with (rfl | rfl) | rfl <;> exact (by simp)
+          | empty => simp only [Outcome.fields, costFields, List.append_nil, List.mem_append, List.mem_cons, List.not_mem_nil, or_false] at hp; rcases hp with (rfl | rfl) | rfl <;> exact (by simp)
+          | unavailable r => simp only [Outcome.fields, costFields, List.append_nil, List.mem_append, List.mem_cons, List.not_mem_nil, or_false] at hp; rcases hp with (rfl | rfl | rfl) | rfl <;> exact (by simp)
+        simp [readCostPico, hm]
+      | some c =>
+        have hm : (RecallCostReply.mk ⟨o, a⟩ (some c)).toJson.getObjVal? "cost_pico" = .ok (.str (Nat.repr c)) :=
+          recallCostReply_get ⟨⟨o, a⟩, some c⟩ "cost_pico" (.str (Nat.repr c)) (by simp [costFields])
+        simp [readCostPico, hm, parseDecimal_repr]
+
+/-- **Round trip of a recall/search reply with optional `cost_pico`**. -/
+theorem decodeWithCost_toJson (rep : RecallCostReply) (h : rep.reply.outcome.wf) :
+    decodeWithCost rep.toJson = rep := by
+  cases rep with
+  | mk r cp =>
+    cases r with
+    | mk o a =>
+      have hr : str (RecallCostReply.toJson ⟨⟨o, a⟩, cp⟩) "retention" = some a.word :=
+        str_of (recallCostReply_get ⟨⟨o, a⟩, cp⟩ "retention" (.str a.word) (by simp))
+      have hr' : (str (RecallCostReply.toJson ⟨⟨o, a⟩, cp⟩) "retention").bind Attestation.ofWord? = some a := by
+        rw [hr]; exact Attestation.ofWord_word a
+      have hcp : readCostPico (RecallCostReply.toJson ⟨⟨o, a⟩, cp⟩) = some cp :=
+        recallCostReply_readCostPico ⟨⟨o, a⟩, cp⟩
+      cases o with
+      | found rs =>
+        obtain ⟨hne, hok, hnd⟩ := h
+        have hs : str (RecallCostReply.toJson ⟨⟨.found rs, a⟩, cp⟩) "status" = some "ok" :=
+          str_of (recallCostReply_get _ "status" (.str "ok") (by simp [Outcome.fields]))
+        have hrec : (RecallCostReply.toJson ⟨⟨.found rs, a⟩, cp⟩).getObjVal? "records" = .ok (.arr (rs.map Record.toJson).toArray) :=
+          recallCostReply_get _ "records" (.arr (rs.map Record.toJson).toArray) (by simp [Outcome.fields])
+        have hrs : readRecords (rs.map Record.toJson).toArray = .found rs := by
+          have hm := mapM_roundtrip rs hok
+          cases rs with
+          | nil => exact absurd rfl hne
+          | cons x t => simp only [readRecords, hm]; simp only [hnd, ite_true]
+        simp [decodeWithCost, hr', hcp, decodeOutcome, hs, hrec, hrs]
+      | empty =>
+        have hs : str (RecallCostReply.toJson ⟨⟨.empty, a⟩, cp⟩) "status" = some "ok" :=
+          str_of (recallCostReply_get _ "status" (.str "ok") (by simp [Outcome.fields]))
+        have hrec : (RecallCostReply.toJson ⟨⟨.empty, a⟩, cp⟩).getObjVal? "records" = .ok (.arr #[]) :=
+          recallCostReply_get _ "records" (.arr #[]) (by simp [Outcome.fields])
+        simp [decodeWithCost, hr', hcp, decodeOutcome, hs, hrec, readRecords]
+      | unavailable r =>
+        have hs : str (RecallCostReply.toJson ⟨⟨.unavailable r, a⟩, cp⟩) "status" = some "unavailable" :=
+          str_of (recallCostReply_get _ "status" (.str "unavailable") (by simp [Outcome.fields]))
+        have hrs : str (RecallCostReply.toJson ⟨⟨.unavailable r, a⟩, cp⟩) "reason" = some r.word :=
+          str_of (recallCostReply_get _ "reason" (.str r.word) (by simp [Outcome.fields]))
+        have hd : str (RecallCostReply.toJson ⟨⟨.unavailable r, a⟩, cp⟩) "detail" = some r.detail :=
+          str_of (recallCostReply_get _ "detail" (.str r.detail) (by simp [Outcome.fields]))
+        simp [decodeWithCost, hr', hcp, decodeOutcome, hs, Reason.ofJson?, hrs, hd, Reason.word, Reason.ofWord_word]
+
+private theorem retainCostReply_get (rep : RetainCostReply) (k : String) (v : Json)
+    (hm : (k, v) ∈ (match rep.reply.outcome with
+      | .retained id => [("status", Json.str "retained"), ("id", .str id)]
+      | .unavailable r => [("status", Json.str "unavailable"), ("reason", .str r.word), ("detail", .str r.detail)]) ++
+      [("retention", Json.str rep.reply.retention.word)] ++ costFields rep.costPico) :
+    rep.toJson.getObjVal? k = .ok v := by
+  cases rep with
+  | mk r cp =>
+    cases r with
+    | mk o a =>
+      cases cp with
+      | none =>
+        cases o with
+        | retained id => exact mkObj_get _ ["status", "id", "retention"] rfl (by decide +kernel) (by simpa [costFields] using hm)
+        | unavailable r => exact mkObj_get _ ["status", "reason", "detail", "retention"] rfl (by decide +kernel) (by simpa [costFields] using hm)
+      | some c =>
+        cases o with
+        | retained id => exact mkObj_get _ ["status", "id", "retention", "cost_pico"] rfl (by decide +kernel) (by simpa [costFields] using hm)
+        | unavailable r => exact mkObj_get _ ["status", "reason", "detail", "retention", "cost_pico"] rfl (by decide +kernel) (by simpa [costFields] using hm)
+
+private theorem retainCostReply_readCostPico (rep : RetainCostReply) : readCostPico rep.toJson = some rep.costPico := by
+  cases rep with
+  | mk r cp =>
+    cases r with
+    | mk o a =>
+      cases cp with
+      | none =>
+        have hm : (RetainCostReply.mk ⟨o, a⟩ none).toJson.getObjVal? "cost_pico" = .error "property not found: cost_pico" := by
+          unfold RetainCostReply.toJson
+          apply mkObj_get_miss
+          intro p hp
+          cases o with
+          | retained id => simp only [costFields, List.append_nil, List.mem_append, List.mem_cons, List.not_mem_nil, or_false] at hp; rcases hp with (rfl | rfl) | rfl <;> exact (by simp)
+          | unavailable r => simp only [costFields, List.append_nil, List.mem_append, List.mem_cons, List.not_mem_nil, or_false] at hp; rcases hp with (rfl | rfl | rfl) | rfl <;> exact (by simp)
+        simp [readCostPico, hm]
+      | some c =>
+        have hm : (RetainCostReply.mk ⟨o, a⟩ (some c)).toJson.getObjVal? "cost_pico" = .ok (.str (Nat.repr c)) :=
+          retainCostReply_get ⟨⟨o, a⟩, some c⟩ "cost_pico" (.str (Nat.repr c)) (by simp [costFields])
+        simp [readCostPico, hm, parseDecimal_repr]
+
+/-- **Round trip of a retain reply with optional `cost_pico`**. -/
+theorem decodeRetainWithCost_toJson (rep : RetainCostReply) (h : rep.reply.wf) :
+    decodeRetainWithCost rep.toJson = rep := by
+  cases rep with
+  | mk r cp =>
+    cases r with
+    | mk o a =>
+      have e1 : str (RetainCostReply.toJson ⟨⟨o, a⟩, cp⟩) "retention" = some a.word :=
+        str_of (retainCostReply_get ⟨⟨o, a⟩, cp⟩ "retention" (Json.str a.word) (by simp))
+      have ecp : readCostPico (RetainCostReply.toJson ⟨⟨o, a⟩, cp⟩) = some cp :=
+        retainCostReply_readCostPico ⟨⟨o, a⟩, cp⟩
+      cases o with
+      | retained id =>
+        have e2 : str (RetainCostReply.toJson ⟨⟨.retained id, a⟩, cp⟩) "status" = some "retained" :=
+          str_of (retainCostReply_get _ "status" (Json.str "retained") (by simp))
+        have e3 : str (RetainCostReply.toJson ⟨⟨.retained id, a⟩, cp⟩) "id" = some id :=
+          str_of (retainCostReply_get _ "id" (Json.str id) (by simp))
+        have h' : id ≠ "" := h
+        simp [decodeRetainWithCost, decodeRetain, e1, ecp, e2, e3, Attestation.ofWord_word, h']
+      | unavailable r =>
+        have e2 : str (RetainCostReply.toJson ⟨⟨.unavailable r, a⟩, cp⟩) "status" = some "unavailable" :=
+          str_of (retainCostReply_get _ "status" (Json.str "unavailable") (by simp))
+        have e3 : str (RetainCostReply.toJson ⟨⟨.unavailable r, a⟩, cp⟩) "reason" = some r.word :=
+          str_of (retainCostReply_get _ "reason" (Json.str r.word) (by simp))
+        have e4 : str (RetainCostReply.toJson ⟨⟨.unavailable r, a⟩, cp⟩) "detail" = some r.detail :=
+          str_of (retainCostReply_get _ "detail" (Json.str r.detail) (by simp))
+        simp [decodeRetainWithCost, decodeRetain, e1, ecp, e2, Reason.ofJson?, e3, e4, Attestation.ofWord_word, Reason.word, Reason.ofWord_word]
+
+private theorem scoredRecallReply_get (rep : ScoredRecallReply) (k : String) (v : Json)
+    (hm : (k, v) ∈ rep.outcome.fields ++ [("retention", .str rep.retention.word)] ++ costFields rep.costPico) :
+    rep.toJson.getObjVal? k = .ok v := by
+  cases rep with
+  | mk o a cp =>
+    cases cp with
+    | none =>
+      cases o with
+      | found rs => exact mkObj_get _ ["status", "records", "retention"] rfl (by decide +kernel) (by simpa [ScoredOutcome.fields, costFields] using hm)
+      | empty => exact mkObj_get _ ["status", "records", "retention"] rfl (by decide +kernel) (by simpa [ScoredOutcome.fields, costFields] using hm)
+      | unavailable r => exact mkObj_get _ ["status", "reason", "detail", "retention"] rfl (by decide +kernel) (by simpa [ScoredOutcome.fields, costFields] using hm)
+    | some c =>
+      cases o with
+      | found rs => exact mkObj_get _ ["status", "records", "retention", "cost_pico"] rfl (by decide +kernel) (by simpa [ScoredOutcome.fields, costFields] using hm)
+      | empty => exact mkObj_get _ ["status", "records", "retention", "cost_pico"] rfl (by decide +kernel) (by simpa [ScoredOutcome.fields, costFields] using hm)
+      | unavailable r => exact mkObj_get _ ["status", "reason", "detail", "retention", "cost_pico"] rfl (by decide +kernel) (by simpa [ScoredOutcome.fields, costFields] using hm)
+
+private theorem scoredRecallReply_readCostPico (rep : ScoredRecallReply) : readCostPico rep.toJson = some rep.costPico := by
+  cases rep with
+  | mk o a cp =>
+    cases cp with
+    | none =>
+      have hm : (ScoredRecallReply.mk o a none).toJson.getObjVal? "cost_pico" = .error "property not found: cost_pico" := by
+        unfold ScoredRecallReply.toJson
+        apply mkObj_get_miss
+        intro p hp
+        cases o with
+        | found rs => simp only [ScoredOutcome.fields, costFields, List.append_nil, List.mem_append, List.mem_cons, List.not_mem_nil, or_false] at hp; rcases hp with (rfl | rfl) | rfl <;> exact (by simp)
+        | empty => simp only [ScoredOutcome.fields, costFields, List.append_nil, List.mem_append, List.mem_cons, List.not_mem_nil, or_false] at hp; rcases hp with (rfl | rfl) | rfl <;> exact (by simp)
+        | unavailable r => simp only [ScoredOutcome.fields, costFields, List.append_nil, List.mem_append, List.mem_cons, List.not_mem_nil, or_false] at hp; rcases hp with (rfl | rfl | rfl) | rfl <;> exact (by simp)
+      simp [readCostPico, hm]
+    | some c =>
+      have hm : (ScoredRecallReply.mk o a (some c)).toJson.getObjVal? "cost_pico" = .ok (.str (Nat.repr c)) :=
+        scoredRecallReply_get ⟨o, a, some c⟩ "cost_pico" (.str (Nat.repr c)) (by simp [costFields])
+      simp [readCostPico, hm, parseDecimal_repr]
+
+/-- **Round trip of a scored recall/search reply with optional `score` and `cost_pico`**. -/
+theorem decodeWithScores_toJson (rep : ScoredRecallReply) (h : rep.outcome.wf) :
+    decodeWithScores rep.toJson = rep := by
+  cases rep with
+  | mk o a cp =>
+    have hr : str (ScoredRecallReply.toJson ⟨o, a, cp⟩) "retention" = some a.word :=
+      str_of (scoredRecallReply_get ⟨o, a, cp⟩ "retention" (.str a.word) (by simp))
+    have hr' : (str (ScoredRecallReply.toJson ⟨o, a, cp⟩) "retention").bind Attestation.ofWord? = some a := by
+      rw [hr]; exact Attestation.ofWord_word a
+    have hcp : readCostPico (ScoredRecallReply.toJson ⟨o, a, cp⟩) = some cp :=
+      scoredRecallReply_readCostPico ⟨o, a, cp⟩
+    cases o with
+    | found rs =>
+      obtain ⟨hne, hok, hnd, hsc⟩ := h
+      have hs : str (ScoredRecallReply.toJson ⟨.found rs, a, cp⟩) "status" = some "ok" :=
+        str_of (scoredRecallReply_get _ "status" (.str "ok") (by simp [ScoredOutcome.fields]))
+      have hrec : (ScoredRecallReply.toJson ⟨.found rs, a, cp⟩).getObjVal? "records" = .ok (.arr (rs.map ScoredRecord.toJson).toArray) :=
+        scoredRecallReply_get _ "records" (.arr (rs.map ScoredRecord.toJson).toArray) (by simp [ScoredOutcome.fields])
+      have hrs : readScoredRecords (rs.map ScoredRecord.toJson).toArray = .found rs := by
+        have hm := mapM_scored_roundtrip rs hok
+        have hndb : decide (rs.map (·.record.id)).Nodup = true := decide_eq_true hnd
+        cases rs with
+        | nil => exact absurd rfl hne
+        | cons x t => simp only [readScoredRecords, hm]; simp only [hndb, hsc, Bool.and_self, ite_true]
+      simp [decodeWithScores, hr', hcp, decodeScoredOutcome, hs, hrec, hrs]
+    | empty =>
+      have hs : str (ScoredRecallReply.toJson ⟨.empty, a, cp⟩) "status" = some "ok" :=
+        str_of (scoredRecallReply_get _ "status" (.str "ok") (by simp [ScoredOutcome.fields]))
+      have hrec : (ScoredRecallReply.toJson ⟨.empty, a, cp⟩).getObjVal? "records" = .ok (.arr #[]) :=
+        scoredRecallReply_get _ "records" (.arr #[]) (by simp [ScoredOutcome.fields])
+      simp [decodeWithScores, hr', hcp, decodeScoredOutcome, hs, hrec, readScoredRecords]
+    | unavailable r =>
+      have hs : str (ScoredRecallReply.toJson ⟨.unavailable r, a, cp⟩) "status" = some "unavailable" :=
+        str_of (scoredRecallReply_get _ "status" (.str "unavailable") (by simp [ScoredOutcome.fields]))
+      have hrs : str (ScoredRecallReply.toJson ⟨.unavailable r, a, cp⟩) "reason" = some r.word :=
+        str_of (scoredRecallReply_get _ "reason" (.str r.word) (by simp [ScoredOutcome.fields]))
+      have hd : str (ScoredRecallReply.toJson ⟨.unavailable r, a, cp⟩) "detail" = some r.detail :=
+        str_of (scoredRecallReply_get _ "detail" (.str r.detail) (by simp [ScoredOutcome.fields]))
+      simp [decodeWithScores, hr', hcp, decodeScoredOutcome, hs, Reason.ofJson?, hrs, hd, Reason.word, Reason.ofWord_word]
+
+/-- Absent or `null` `cost_pico` decodes to `none`, never `some 0`. -/
+theorem cost_absent_is_none_not_zero (j : Json)
+    (h : (∃ e, j.getObjVal? "cost_pico" = .error e) ∨ j.getObjVal? "cost_pico" = .ok .null) :
+    readCostPico j = some none := by
+  rcases h with ⟨e, he⟩ | hn
+  · simp [readCostPico, he]
+  · simp [readCostPico, hn]
+
+/-- A recall/search reply with a non-decimal or non-string `cost_pico` fails closed to `malformed`. -/
+theorem decodeWithCost_bad_cost_malformed (j : Json) (a : Attestation)
+    (ha : (str j "retention").bind Attestation.ofWord? = some a)
+    (hbad : readCostPico j = none) :
+    decodeWithCost j = ⟨⟨.unavailable .malformed, a⟩, none⟩ := by
+  simp [decodeWithCost, ha, hbad]
+
+/-- A retain reply with a non-decimal or non-string `cost_pico` fails closed to `malformed`. -/
+theorem decodeRetainWithCost_bad_cost_malformed (j : Json) (a : Attestation)
+    (ha : (str j "retention").bind Attestation.ofWord? = some a)
+    (hbad : readCostPico j = none) :
+    decodeRetainWithCost j = ⟨⟨.unavailable .malformed, a⟩, none⟩ := by
+  simp [decodeRetainWithCost, ha, hbad]
+
+/-- A `found` record array with mixed scores (some with `score`, some without) fails closed to `malformed`. -/
+theorem readScoredRecords_mixed_scores (a : Array Json) (rs : List ScoredRecord)
+    (hm : a.toList.mapM ScoredRecord.ofJson = some rs) (hne : rs ≠ [])
+    (hmix : scoresConsistent rs = false) :
+    readScoredRecords a = .unavailable .malformed := by
+  cases rs with
+  | nil => exact absurd rfl hne
+  | cons x t => simp [readScoredRecords, hm, hmix]
+
+/-- **Provider score wins**: when every record carries a typed `score`, `scoreRecords` uses each record's `score`, ignoring list position. -/
+theorem score_present_wins (rs : List ScoredRecord) (h : rs.all (·.score.isSome) = true) :
+    scoreRecords rs = rs.map (fun sr => (sr.score.getD 0, sr.record)) := by
+  simp [scoreRecords, h]
+
+/-- **Positional fallback only when absent**: when no record carries a `score`, `scoreRecords` assigns descending positional scores `n, n-1, ...`. -/
+theorem positional_only_when_absent (rs : List ScoredRecord) (hne : rs ≠ []) (h : rs.all (·.score.isNone) = true) :
+    rs.all (·.score.isSome) = false ∧
+    scoreRecords rs = scoreRecords.pos rs.length rs := by
+  have hfalse : rs.all (·.score.isSome) = false := by
+    cases rs with
+    | nil => exact absurd rfl hne
+    | cons sr t =>
+      simp only [List.all_cons, Bool.and_eq_true] at h
+      cases hs : sr.score with
+      | some _ => simp [hs] at h
+      | none => simp [hs]
+  exact ⟨hfalse, by simp [scoreRecords, hfalse]⟩
+
+/-- **Merge by provider score**: sorting scored hits descending by score (`b.1 ≤ a.1`) yields a permutation sorted best-first across all banks. -/
+theorem merge_by_provider_score_perm (xs : List (Nat × Record)) : (mergeByScore xs).Perm xs :=
+  List.mergeSort_perm xs _
+
+theorem merge_by_provider_score (xs : List (Nat × Record)) :
+    (mergeByScore xs).Pairwise (fun a b => b.1 ≤ a.1) := by
+  have := @List.pairwise_mergeSort _ (fun a b : Nat × Record => decide (b.1 ≤ a.1))
+    (by intro a b c h1 h2; simp at *; omega) (by intro a b; simp; omega) xs
+  exact this.imp (by intro a b h; simpa using h)
+
+/-! ### S6 Witnesses -/
+
+private def sr1 : ScoredRecord := ⟨rec1, some 42⟩
+private def sr2 : ScoredRecord := ⟨evil, some 99⟩
+private def srNone1 : ScoredRecord := ⟨rec1, none⟩
+private def srNone2 : ScoredRecord := ⟨evil, none⟩
+
+-- cost_pico round trips and absent-is-none-not-zero
+example : decodeWithCost (RecallCostReply.toJson ⟨⟨.found [rec1, evil], .attested⟩, some 15000⟩) =
+    ⟨⟨.found [rec1, evil], .attested⟩, some 15000⟩ := by decide +kernel
+example : decodeRetainWithCost (RetainCostReply.toJson ⟨⟨.retained "n1", .attested⟩, some 250⟩) =
+    ⟨⟨.retained "n1", .attested⟩, some 250⟩ := by decide +kernel
+example : (decodeWithCost (Json.mkObj [("status", "ok"), ("records", .arr #[]), ("retention", "attested")])).costPico = none := by decide +kernel
+example : (decodeWithCost (Json.mkObj [("status", "ok"), ("records", .arr #[]), ("retention", "attested"), ("cost_pico", Json.null)])).costPico = none := by decide +kernel
+-- bad cost_pico fails closed
+example : decodeWithCost (Json.mkObj [("status", "ok"), ("records", .arr #[]), ("retention", "attested"), ("cost_pico", "12.5")]) =
+    ⟨⟨.unavailable .malformed, .attested⟩, none⟩ := by decide +kernel
+example : decodeWithCost (Json.mkObj [("status", "ok"), ("records", .arr #[]), ("retention", "attested"), ("cost_pico", "")]) =
+    ⟨⟨.unavailable .malformed, .attested⟩, none⟩ := by decide +kernel
+example : decodeWithCost (Json.mkObj [("status", "ok"), ("records", .arr #[]), ("retention", "attested"), ("cost_pico", (5 : Json))]) =
+    ⟨⟨.unavailable .malformed, .attested⟩, none⟩ := by decide +kernel
+example : decodeRetainWithCost (Json.mkObj [("status", "retained"), ("id", "n1"), ("retention", "attested"), ("cost_pico", "bad")]) =
+    ⟨⟨.unavailable .malformed, .attested⟩, none⟩ := by decide +kernel
+-- scored recall round trip, mixed scores fail closed, non-Nat score fails closed
+example : decodeWithScores (ScoredRecallReply.toJson ⟨.found [sr1, sr2], .attested, some 15000⟩) =
+    ⟨.found [sr1, sr2], .attested, some 15000⟩ := by decide +kernel
+example : (decodeWithScores (ok1 (.arr #[sr1.toJson, srNone2.toJson]))).outcome = .unavailable .malformed := by decide +kernel
+example : (decodeWithScores (ok1 (.arr #[Json.mkObj [("bank", "b"), ("id", "i"), ("text", "t"), ("source", "s"), ("date", "d"), ("score", "42")]]))).outcome = .unavailable .malformed := by decide +kernel
+-- score_present_wins, positional_only_when_absent, merge_by_provider_score
+example : scoreRecords [sr1, sr2] = [(42, rec1), (99, evil)] := by decide +kernel
+example : scoreRecords [srNone1, srNone2] = [(2, rec1), (1, evil)] := by decide +kernel
+example : (mergeByScore (scoreRecords [sr1, sr2])).map (·.1) = [99, 42] := by
+  simp [mergeByScore, scoreRecords, sr1, sr2]
