@@ -11,6 +11,7 @@
   import Reasoning from "./agent-elements/Reasoning.svelte";
   import ToolCall from "./agent-elements/ToolCall.svelte";
   import ContextMeter from "./agent-elements/ContextMeter.svelte";
+  import VoiceCallDrawer from "./VoiceCallDrawer.svelte";
 
   type TurnStep =
     | { kind: "reasoning"; seq: number; text: string | null; tokens: number | null }
