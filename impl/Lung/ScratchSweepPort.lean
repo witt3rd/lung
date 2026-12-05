@@ -23,30 +23,26 @@ open LeanJson.Compat LungSpec.ScratchSweep
 def nowSeconds : IO Nat := do
   pure (← Std.Time.Timestamp.now).toSecondsSinceUnixEpoch.val.toNat
 
-private def readOpt (p : String) : IO (Option String) := do
-  try pure (some (← IO.FS.readFile p)) catch _ => pure none
+private def readOpt (p : String) : IO (Option String) :=
+  readOptM IO.FS.readFile p
 
 private def dirExistsIO (p : String) : IO Bool :=
   System.FilePath.pathExists p
 
-private def isDirIO (p : String) : IO Bool := do
-  try (System.FilePath.mk p).isDir catch _ => pure false
+private def isDirIO (p : String) : IO Bool :=
+  isDirM (fun fp => fp.isDir) p
 
-private def readDirOpt (dir : String) : IO (Option (Array IO.FS.DirEntry)) := do
-  try pure (some (← System.FilePath.readDir dir)) catch _ => pure none
+private def readDirOpt (dir : String) : IO (Option (Array IO.FS.DirEntry)) :=
+  readDirOptM System.FilePath.readDir dir
 
-private def symlinkMetadataOpt (p : System.FilePath) : IO (Option IO.FS.Metadata) := do
-  try pure (some (← p.symlinkMetadata)) catch _ => pure none
+private def symlinkMetadataOpt (p : System.FilePath) : IO (Option IO.FS.Metadata) :=
+  symlinkMetadataOptM System.FilePath.symlinkMetadata p
 
 private def readSubdirsIO (dir : String) : IO (Option (List String)) :=
   readSubdirsM readDirOpt dir
 
-private def removeDirIO (path : String) : IO (Except String Unit) := do
-  try
-    IO.FS.removeDirAll path
-    pure (.ok ())
-  catch e =>
-    pure (.error (toString e))
+private def removeDirIO (path : String) : IO (Except String Unit) :=
+  removeDirM IO.FS.removeDirAll path
 
 /-- Check whether `/proc/<pid>/stat` exists and is not a zombie (`Z`). -/
 def isPidActive (pid : Nat) : IO Bool := do

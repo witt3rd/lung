@@ -863,4 +863,105 @@ theorem sweepWithM_witness :
         failed := [] } := by
   decide +kernel
 
+/-- Read a file optionally, returning `none` if reading throws. -/
+def readOptM {m : Type → Type} {ε : Type} [Monad m] [MonadExcept ε m]
+    (readFile : System.FilePath → m String) (p : String) : m (Option String) :=
+  try pure (some (← readFile p)) catch _ => pure none
+
+/-- Check whether `p` is a directory, returning `false` if probing throws. -/
+def isDirM {m : Type → Type} {ε : Type} [Monad m] [MonadExcept ε m]
+    (isDir : System.FilePath → m Bool) (p : String) : m Bool :=
+  try isDir (System.FilePath.mk p) catch _ => pure false
+
+/-- Read a directory's entries optionally, returning `none` if reading throws. -/
+def readDirOptM {m : Type → Type} {ε : Type} [Monad m] [MonadExcept ε m]
+    (readDir : System.FilePath → m (Array IO.FS.DirEntry)) (dir : String) :
+    m (Option (Array IO.FS.DirEntry)) :=
+  try pure (some (← readDir dir)) catch _ => pure none
+
+/-- Read `symlinkMetadata` optionally, returning `none` if probing throws. -/
+def symlinkMetadataOptM {m : Type → Type} {ε : Type} [Monad m] [MonadExcept ε m]
+    (symlinkMetadata : System.FilePath → m IO.FS.Metadata) (p : System.FilePath) :
+    m (Option IO.FS.Metadata) :=
+  try pure (some (← symlinkMetadata p)) catch _ => pure none
+
+/-- Remove a directory recursively, returning `.ok ()` on success or `.error (toString e)` on throw. -/
+def removeDirM {m : Type → Type} {ε : Type} [Monad m] [MonadExcept ε m] [ToString ε]
+    (removeDirAll : System.FilePath → m Unit) (path : String) : m (Except String Unit) :=
+  try
+    removeDirAll path
+    pure (.ok ())
+  catch e =>
+    pure (.error (toString e))
+
+theorem readOptM_ok {ε : Type} (readFile : System.FilePath → Except ε String)
+    (p s : String) (h : readFile p = .ok s) :
+    readOptM readFile p = .ok (some s) := by
+  simp [readOptM, tryCatch, MonadExcept.tryCatch, tryCatchThe, MonadExceptOf.tryCatch, Except.tryCatch, h]; rfl
+
+theorem readOptM_err {ε : Type} (readFile : System.FilePath → Except ε String)
+    (p : String) (e : ε) (h : readFile p = .error e) :
+    readOptM readFile p = .ok none := by
+  simp [readOptM, tryCatch, MonadExcept.tryCatch, tryCatchThe, MonadExceptOf.tryCatch, Except.tryCatch, h]; rfl
+
+theorem isDirM_ok {ε : Type} (isDir : System.FilePath → Except ε Bool)
+    (p : String) (b : Bool) (h : isDir (System.FilePath.mk p) = .ok b) :
+    isDirM isDir p = .ok b := by
+  simp [isDirM, tryCatch, MonadExcept.tryCatch, tryCatchThe, MonadExceptOf.tryCatch, Except.tryCatch, h]
+
+theorem isDirM_err {ε : Type} (isDir : System.FilePath → Except ε Bool)
+    (p : String) (e : ε) (h : isDir (System.FilePath.mk p) = .error e) :
+    isDirM isDir p = .ok false := by
+  simp [isDirM, tryCatch, MonadExcept.tryCatch, tryCatchThe, MonadExceptOf.tryCatch, Except.tryCatch, h]; rfl
+
+theorem readDirOptM_ok {ε : Type} (readDir : System.FilePath → Except ε (Array IO.FS.DirEntry))
+    (dir : String) (entries : Array IO.FS.DirEntry) (h : readDir dir = .ok entries) :
+    readDirOptM readDir dir = .ok (some entries) := by
+  simp [readDirOptM, tryCatch, MonadExcept.tryCatch, tryCatchThe, MonadExceptOf.tryCatch, Except.tryCatch, h]; rfl
+
+theorem readDirOptM_err {ε : Type} (readDir : System.FilePath → Except ε (Array IO.FS.DirEntry))
+    (dir : String) (e : ε) (h : readDir dir = .error e) :
+    readDirOptM readDir dir = .ok none := by
+  simp [readDirOptM, tryCatch, MonadExcept.tryCatch, tryCatchThe, MonadExceptOf.tryCatch, Except.tryCatch, h]; rfl
+
+theorem symlinkMetadataOptM_ok {ε : Type} (symlinkMetadata : System.FilePath → Except ε IO.FS.Metadata)
+    (p : System.FilePath) (md : IO.FS.Metadata) (h : symlinkMetadata p = .ok md) :
+    symlinkMetadataOptM symlinkMetadata p = .ok (some md) := by
+  simp [symlinkMetadataOptM, tryCatch, MonadExcept.tryCatch, tryCatchThe, MonadExceptOf.tryCatch, Except.tryCatch, h]; rfl
+
+theorem symlinkMetadataOptM_err {ε : Type} (symlinkMetadata : System.FilePath → Except ε IO.FS.Metadata)
+    (p : System.FilePath) (e : ε) (h : symlinkMetadata p = .error e) :
+    symlinkMetadataOptM symlinkMetadata p = .ok none := by
+  simp [symlinkMetadataOptM, tryCatch, MonadExcept.tryCatch, tryCatchThe, MonadExceptOf.tryCatch, Except.tryCatch, h]; rfl
+
+theorem removeDirM_ok {ε : Type} [ToString ε] (removeDirAll : System.FilePath → Except ε Unit)
+    (path : String) (h : removeDirAll path = .ok ()) :
+    removeDirM removeDirAll path = .ok (.ok ()) := by
+  simp [removeDirM, tryCatch, MonadExcept.tryCatch, tryCatchThe, MonadExceptOf.tryCatch, Except.tryCatch, h]; rfl
+
+theorem removeDirM_err {ε : Type} [ToString ε] (removeDirAll : System.FilePath → Except ε Unit)
+    (path : String) (e : ε) (h : removeDirAll path = .error e) :
+    removeDirM removeDirAll path = .ok (.error (toString e)) := by
+  simp [removeDirM, tryCatch, MonadExcept.tryCatch, tryCatchThe, MonadExceptOf.tryCatch, Except.tryCatch, h]; rfl
+
+theorem catchWrappers_witness :
+    readOptM (fun _ => (Except.ok "42" : Except String String)) "/p" = .ok (some "42") ∧
+    readOptM (fun _ => (Except.error "enoent" : Except String String)) "/p" = .ok none ∧
+    isDirM (fun _ => (Except.ok true : Except String Bool)) "/p" = .ok true ∧
+    isDirM (fun _ => (Except.error "eperm" : Except String Bool)) "/p" = .ok false ∧
+    readDirOptM (fun _ => (Except.ok #[] : Except String (Array IO.FS.DirEntry))) "/d" = .ok (some #[]) ∧
+    readDirOptM (fun _ => (Except.error "enoent" : Except String (Array IO.FS.DirEntry))) "/d" = .ok none ∧
+    symlinkMetadataOptM (fun _ => (Except.error "enoent" : Except String IO.FS.Metadata)) ⟨"/p"⟩ = .ok none ∧
+    removeDirM (fun _ => (Except.ok () : Except String Unit)) "/d" = .ok (.ok ()) ∧
+    removeDirM (fun _ => (Except.error "ebusy" : Except String Unit)) "/d" = .ok (.error "ebusy") :=
+  ⟨readOptM_ok _ "/p" "42" rfl,
+   readOptM_err _ "/p" "enoent" rfl,
+   isDirM_ok _ "/p" true rfl,
+   isDirM_err _ "/p" "eperm" rfl,
+   readDirOptM_ok _ "/d" #[] rfl,
+   readDirOptM_err _ "/d" "enoent" rfl,
+   symlinkMetadataOptM_err _ ⟨"/p"⟩ "enoent" rfl,
+   removeDirM_ok _ "/d" rfl,
+   removeDirM_err _ "/d" "ebusy" rfl⟩
+
 end LungSpec.ScratchSweep
