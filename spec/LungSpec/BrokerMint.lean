@@ -2,6 +2,7 @@ import LeanJson.Compat
 import LungSpec.ProviderProfile
 import LungSpec.AllowanceLedger
 import LungSpec.HostCredentials
+import LungSpec.ScopeMinimal
 
 /-! # LungSpec.BrokerMint: per-run credential broker minting and end-of-run revocation (0072 §4 I10, §6, §7 slice 7)
 
@@ -103,7 +104,7 @@ structure MintedKey where
   keyName     : String
   limit       : Nat
   expiresBy   : Nat
-  deriving DecidableEq, Repr
+  deriving DecidableEq, BEq, Repr
 
 /-- Closed set of run end paths in the life-cycle (worker completion, failure, disappearance,
 eviction, lapsed lease / reaper, wall deadline, or broker unreachable). -/
@@ -231,6 +232,52 @@ def mintResult : BrokerOutcome × String → Except String (MintedKey × String)
 def mintOutcomeOf (raw : String) (req : MintRequest) : Except String (MintedKey × String) :=
   mintResult (decodeMintOutcome req raw)
 
+/-- Authorization header value for broker HTTP requests. -/
+def brokerAuthHeader (bearer : String) : String :=
+  "Authorization: Bearer " ++ bearer
+
+/-- Monadic orchestration of `mintKeyWith`: validates endpoint/bearer and builds the mint
+payload via `prepareMint`, sends `POST` via `send`, and decodes the response via `mintOutcomeOf`.
+Fails closed on any pre-flight, transport, or decode refusal. -/
+def mintKeyWithM {m : Type → Type} [Monad m]
+    (send : String → String → String → String → String → UInt32 → m (Except String String))
+    (endpoint bearer : String) (req : MintRequest)
+    (ttlSeconds : Option Nat := none) (timeoutMs : UInt32 := 15000) :
+    m (Except String (MintedKey × String)) := do
+  match prepareMint endpoint bearer req ttlSeconds with
+  | .error b => pure (mintResult (b, ""))
+  | .ok (url, body) =>
+    match ← send "POST" url (brokerAuthHeader bearer) "application/json" body timeoutMs with
+    | .error e => pure (.error e)
+    | .ok resp => pure (mintOutcomeOf resp req)
+
+/-- Monadic orchestration of `revokeKeyWith`: validates endpoint/bearer and builds the revoke
+payload via `prepareRevoke`, sends `POST` via `send`, and decodes the response via
+`decodeRevokeOutcome`. Fails closed on any pre-flight, transport, or decode refusal. -/
+def revokeKeyWithM {m : Type → Type} [Monad m]
+    (send : String → String → String → String → String → UInt32 → m (Except String String))
+    (endpoint bearer : String) (req : RevokeRequest)
+    (timeoutMs : UInt32 := 15000) : m (Except String Unit) := do
+  match prepareRevoke endpoint bearer req with
+  | .error e => pure (.error e)
+  | .ok (url, body) =>
+    match ← send "POST" url (brokerAuthHeader bearer) "application/json" body timeoutMs with
+    | .error e => pure (.error e)
+    | .ok resp => pure (decodeRevokeOutcome resp)
+
+/-- Monadic orchestration of `writeKeyFile`: creates the parent directory if present, writes
+`ScopeMinimal.keyFileContents secret` to `ScopeMinimal.keyFilePath path`, and sets
+`ScopeMinimal.keyFileRights` (`0600`). -/
+def writeKeyFileM {m : Type → Type} [Monad m]
+    (mkDir : System.FilePath → m Unit)
+    (writeFile : System.FilePath → String → m Unit)
+    (setRights : System.FilePath → IO.FileRight → m Unit)
+    (path secret : String) : m Unit := do
+  (LungSpec.ScopeMinimal.keyFileParent? path).forM mkDir
+  let fp := LungSpec.ScopeMinimal.keyFilePath path
+  writeFile fp (LungSpec.ScopeMinimal.keyFileContents secret)
+  setRights fp LungSpec.ScopeMinimal.keyFileRights
+
 /-! ## Theorems -/
 
 private theorem mintRequestOf_ok_inv {project runId itemId : String} {entry : ProviderEntry}
@@ -344,6 +391,74 @@ theorem revoke_total (key : MintedKey) (ev : RunEndEvent) :
 theorem broker_unreachable_noAccess (detail : String) :
     brokerBlockKind (.blockedNoAccess detail) = some "noAccess" := rfl
 
+/-- `mintKeyWithM` fails closed pre-flight without calling `send` when `prepareMint` refuses. -/
+theorem mintKeyWithM_preflight_refusal {m : Type → Type} [Monad m]
+    (send : String → String → String → String → String → UInt32 → m (Except String String))
+    (endpoint bearer : String) (req : MintRequest) (ttlSeconds : Option Nat) (timeoutMs : UInt32)
+    (b : BrokerOutcome) (h : prepareMint endpoint bearer req ttlSeconds = .error b) :
+    mintKeyWithM send endpoint bearer req ttlSeconds timeoutMs = pure (mintResult (b, "")) := by
+  simp [mintKeyWithM, h]
+
+/-- `mintKeyWithM` fails closed on transport error without decoding. -/
+theorem mintKeyWithM_send_error {m : Type → Type} [Monad m] [LawfulMonad m]
+    (send : String → String → String → String → String → UInt32 → m (Except String String))
+    (endpoint bearer : String) (req : MintRequest) (ttlSeconds : Option Nat) (timeoutMs : UInt32)
+    (url body err : String)
+    (hprep : prepareMint endpoint bearer req ttlSeconds = .ok (url, body))
+    (hsend : send "POST" url (brokerAuthHeader bearer) "application/json" body timeoutMs = pure (.error err)) :
+    mintKeyWithM send endpoint bearer req ttlSeconds timeoutMs = pure (.error err) := by
+  simp [mintKeyWithM, hprep, hsend]
+
+/-- `mintKeyWithM` decodes the transport reply via `mintOutcomeOf` when `prepareMint` and `send` succeed. -/
+theorem mintKeyWithM_send_ok {m : Type → Type} [Monad m] [LawfulMonad m]
+    (send : String → String → String → String → String → UInt32 → m (Except String String))
+    (endpoint bearer : String) (req : MintRequest) (ttlSeconds : Option Nat) (timeoutMs : UInt32)
+    (url body resp : String)
+    (hprep : prepareMint endpoint bearer req ttlSeconds = .ok (url, body))
+    (hsend : send "POST" url (brokerAuthHeader bearer) "application/json" body timeoutMs = pure (.ok resp)) :
+    mintKeyWithM send endpoint bearer req ttlSeconds timeoutMs = pure (mintOutcomeOf resp req) := by
+  simp [mintKeyWithM, hprep, hsend]
+
+/-- `revokeKeyWithM` fails closed pre-flight without calling `send` when `prepareRevoke` refuses. -/
+theorem revokeKeyWithM_preflight_refusal {m : Type → Type} [Monad m]
+    (send : String → String → String → String → String → UInt32 → m (Except String String))
+    (endpoint bearer : String) (req : RevokeRequest) (timeoutMs : UInt32)
+    (err : String) (h : prepareRevoke endpoint bearer req = .error err) :
+    revokeKeyWithM send endpoint bearer req timeoutMs = pure (.error err) := by
+  simp [revokeKeyWithM, h]
+
+/-- `revokeKeyWithM` fails closed on transport error without decoding. -/
+theorem revokeKeyWithM_send_error {m : Type → Type} [Monad m] [LawfulMonad m]
+    (send : String → String → String → String → String → UInt32 → m (Except String String))
+    (endpoint bearer : String) (req : RevokeRequest) (timeoutMs : UInt32)
+    (url body err : String)
+    (hprep : prepareRevoke endpoint bearer req = .ok (url, body))
+    (hsend : send "POST" url (brokerAuthHeader bearer) "application/json" body timeoutMs = pure (.error err)) :
+    revokeKeyWithM send endpoint bearer req timeoutMs = pure (.error err) := by
+  simp [revokeKeyWithM, hprep, hsend]
+
+/-- `revokeKeyWithM` decodes the transport reply via `decodeRevokeOutcome` when `prepareRevoke` and `send` succeed. -/
+theorem revokeKeyWithM_send_ok {m : Type → Type} [Monad m] [LawfulMonad m]
+    (send : String → String → String → String → String → UInt32 → m (Except String String))
+    (endpoint bearer : String) (req : RevokeRequest) (timeoutMs : UInt32)
+    (url body resp : String)
+    (hprep : prepareRevoke endpoint bearer req = .ok (url, body))
+    (hsend : send "POST" url (brokerAuthHeader bearer) "application/json" body timeoutMs = pure (.ok resp)) :
+    revokeKeyWithM send endpoint bearer req timeoutMs = pure (decodeRevokeOutcome resp) := by
+  simp [revokeKeyWithM, hprep, hsend]
+
+/-- `writeKeyFileM` writes `keyFileContents secret` and sets `0600` (`keyFileRights`) when the path has no parent directory. -/
+theorem writeKeyFileM_no_parent {m : Type → Type} [Monad m] [LawfulMonad m]
+    (mkDir : System.FilePath → m Unit)
+    (writeFile : System.FilePath → String → m Unit)
+    (setRights : System.FilePath → IO.FileRight → m Unit)
+    (path secret : String)
+    (hno : LungSpec.ScopeMinimal.keyFileParent? path = none) :
+    writeKeyFileM mkDir writeFile setRights path secret =
+      (writeFile (LungSpec.ScopeMinimal.keyFilePath path) (LungSpec.ScopeMinimal.keyFileContents secret) >>= fun _ =>
+        setRights (LungSpec.ScopeMinimal.keyFilePath path) LungSpec.ScopeMinimal.keyFileRights) := by
+  simp [writeKeyFileM, hno, Option.forM]
+
 /-! ## Non-vacuity witnesses -/
 
 private def sampleAllow : ProviderProfile.Allowance :=
@@ -434,5 +549,31 @@ example :
 
 -- Witness: broker unavailability maps to "noAccess".
 example : brokerBlockKind (.blockedNoAccess "connection refused") = some "noAccess" := rfl
+
+private def sampleMintReq : MintRequest :=
+  { project := "proj-a", runId := "run-99", allowanceId := "allow-broker-1",
+    unit := .money "USD", limit := 750, expiresBy := 22600 }
+
+private def sampleRevokeReq : RevokeRequest :=
+  { project := "proj-a", runId := "run-99", keyHash := "kh_abc123", reason := .completed "done" }
+
+-- Witness: mintKeyWithM fails closed pre-flight on empty endpoint.
+#guard ((mintKeyWithM (m := Id) (fun _ _ _ _ _ _ => .ok "{\"ok\":true}") "" "tok" sampleMintReq none 15000).run == .error "empty broker endpoint")
+
+-- Witness: mintKeyWithM fails closed on transport error.
+#guard ((mintKeyWithM (m := Id) (fun _ _ _ _ _ _ => .error "conn refused") "http://127.0.0.1:8787" "tok" sampleMintReq none 15000).run == .error "conn refused")
+
+-- Witness: mintKeyWithM decodes a valid broker reply.
+#guard ((mintKeyWithM (m := Id) (fun _ _ _ _ _ _ => .ok "{\"ok\":true,\"key\":\"sk-1\",\"hash\":\"h-1\"}") "http://127.0.0.1:8787" "tok" sampleMintReq none 15000).run == .ok ({ project := "proj-a", runId := "run-99", allowanceId := "allow-broker-1", keyHash := "h-1", keyName := "proj-a:run-99", limit := 750, expiresBy := 22600 }, "sk-1"))
+
+-- Witness: revokeKeyWithM fails closed pre-flight on empty bearer.
+#guard ((revokeKeyWithM (m := Id) (fun _ _ _ _ _ _ => .ok "{\"ok\":true}") "http://127.0.0.1:8787" "" sampleRevokeReq 15000).run == .error "empty broker bearer token")
+
+-- Witness: revokeKeyWithM succeeds on ok=true reply.
+#guard ((revokeKeyWithM (m := Id) (fun _ _ _ _ _ _ => .ok "{\"ok\":true}") "http://127.0.0.1:8787" "tok" sampleRevokeReq 15000).run == .ok ())
+
+-- Witness: writeKeyFileM executes without error for a bare filename (no parent directory).
+example :
+    writeKeyFileM (m := Id) (fun _ => ()) (fun _ _ => ()) (fun _ _ => ()) "broker.key" "sk-1" = () := rfl
 
 end LungSpec.BrokerMint

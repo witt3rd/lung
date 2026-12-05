@@ -27,8 +27,10 @@ open LeanJson.Compat
 open LungSpec.HostCredentials (HostFacts)
 open LungSpec.ScopeMinimal
   (runNamesCmdM scopeNamesMapOfM checkScopeMinimalM
-   keyFilePath keyFileParent? keyFileContents keyFileRights)
-open LungSpec.BrokerMint (MintRequest MintedKey RevokeRequest BrokerOutcome)
+   keyFileRights)
+open LungSpec.BrokerMint
+  (MintRequest MintedKey RevokeRequest BrokerOutcome
+   mintKeyWithM revokeKeyWithM writeKeyFileM)
 
 /-! ## 1. Scope-names inspection port (`ScopeMinimal`) -/
 
@@ -57,19 +59,19 @@ abbrev Transport := String → String → String → String → String → UInt3
 def httpTransport : Transport := fun method url headers ctype body timeoutMs =>
   Lung.httpRequest method url "" headers ctype body timeoutMs
 
+private def sendWith (tr : Transport)
+    (m u h ct b : String) (tmo : UInt32) : IO (Except String String) :=
+  try
+    .ok <$> tr m u h ct b tmo
+  catch e =>
+    pure (.error (toString e))
+
 /-- Call `POST <endpoint>/v1/openrouter/mint` with bearer token `bearer` over `tr`.
 Fails closed on any empty endpoint/token, transport error, HTTP refusal, or undecodable response. -/
 def mintKeyWith (tr : Transport) (endpoint bearer : String) (req : MintRequest)
     (ttlSeconds : Option Nat := none) (timeoutMs : UInt32 := 15000) :
-    IO (Except String (MintedKey × String)) := do
-  match LungSpec.BrokerMint.prepareMint endpoint bearer req ttlSeconds with
-  | .error b => pure (LungSpec.BrokerMint.mintResult (b, ""))
-  | .ok (url, body) =>
-    try
-      let resp ← tr "POST" url s!"Authorization: Bearer {bearer}" "application/json" body timeoutMs
-      pure (LungSpec.BrokerMint.mintOutcomeOf resp req)
-    catch e =>
-      pure (.error (toString e))
+    IO (Except String (MintedKey × String)) :=
+  mintKeyWithM (sendWith tr) endpoint bearer req ttlSeconds timeoutMs
 
 /-- Call `POST <endpoint>/v1/openrouter/mint` with bearer token `bearer` over `Lung.httpRequest`.
 Fails closed on any empty endpoint/token, transport error, HTTP refusal, or undecodable response. -/
@@ -81,15 +83,8 @@ def mintKey (endpoint bearer : String) (req : MintRequest)
 /-- Call `POST <endpoint>/v1/openrouter/revoke` with bearer token `bearer` over `tr`.
 Returns `.ok ()` on 2xx response (`ok: true`) or `.error detail` on transport/HTTP failure. -/
 def revokeKeyWith (tr : Transport) (endpoint bearer : String) (req : RevokeRequest)
-    (timeoutMs : UInt32 := 15000) : IO (Except String Unit) := do
-  match LungSpec.BrokerMint.prepareRevoke endpoint bearer req with
-  | .error e => pure (.error e)
-  | .ok (url, body) =>
-    try
-      let resp ← tr "POST" url s!"Authorization: Bearer {bearer}" "application/json" body timeoutMs
-      pure (LungSpec.BrokerMint.decodeRevokeOutcome resp)
-    catch e =>
-      pure (.error (toString e))
+    (timeoutMs : UInt32 := 15000) : IO (Except String Unit) :=
+  revokeKeyWithM (sendWith tr) endpoint bearer req timeoutMs
 
 /-- Call `POST <endpoint>/v1/openrouter/revoke` with bearer token `bearer` over `Lung.httpRequest`.
 Returns `.ok ()` on 2xx response (`ok: true`) or `.error detail` on transport/HTTP failure. -/
@@ -99,11 +94,8 @@ def revokeKey (endpoint bearer : String) (req : RevokeRequest)
 
 /-- Write a minted secret key to `path` with mode `0600` (owner read/write only),
 creating parent directories if needed. -/
-def writeKeyFile (path secret : String) : IO Unit := do
-  (keyFileParent? path).forM IO.FS.createDirAll
-  let fp := keyFilePath path
-  IO.FS.writeFile fp (keyFileContents secret)
-  IO.setAccessRights fp keyFileRights
+def writeKeyFile (path secret : String) : IO Unit :=
+  writeKeyFileM IO.FS.createDirAll IO.FS.writeFile IO.setAccessRights path secret
 
 private def hasSub (s sub : String) : Bool := (s.splitOn sub).length > 1
 
