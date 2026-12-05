@@ -84,6 +84,18 @@ def bindSpec {m : Type → Type} {α : Type} (d : RunSpecRead.RunSpec) (writeFil
     d.worker.command d.worker.cwd d.worker.env d.worker.pidFile d.worker.reportFile
     (finishBody d) (writeSummaryM writeFile d)
 
+/-- **Monadic file reader**: reads `path` via `readFile`, returning `some text` on success and `none` if an exception is thrown. -/
+def tryReadFile {m : Type → Type} {ε : Type} [Monad m] [MonadExcept ε m]
+    (readFile : System.FilePath → m String)
+    (path : String) : m (Option String) :=
+  try pure (some (← readFile path)) catch _ => pure none
+
+/-- **Monadic file remover**: removes `path` via `removeFile`, ignoring any exception (such as an absent file). -/
+def tryRemoveFile {m : Type → Type} {ε : Type} [Monad m] [MonadExcept ε m]
+    (removeFile : System.FilePath → m Unit)
+    (path : String) : m Unit :=
+  try removeFile path catch _ => pure ()
+
 /-- The CLI's decision flow over effect ports: parse args, read the spec file, decode it, clear any stale summary, supervise, and report whether a summary was written. -/
 def runM {m : Type → Type} [Monad m]
     (args : List String)
@@ -230,6 +242,30 @@ theorem runM_ok_missing {m : Type → Type} [Monad m] [LawfulMonad m]
       (do removeFile d.summaryFile; supervise d; eprintln (endedWithout d.msg d.gen d.worker.reportFile); pure exitClosed) := by
   simp [runM, specPathOf, readFileResult, h, afterSupervise]
 
+/-- `tryReadFile` returns `some s` when `readFile` succeeds under `Except`. -/
+theorem tryReadFile_ok {ε : Type} (readFile : System.FilePath → Except ε String)
+    (path s : String) (h : readFile path = .ok s) :
+    tryReadFile readFile path = .ok (some s) := by
+  simp [tryReadFile, tryCatch, MonadExcept.tryCatch, tryCatchThe, MonadExceptOf.tryCatch, Except.tryCatch, h]; rfl
+
+/-- `tryReadFile` returns `none` when `readFile` throws under `Except`. -/
+theorem tryReadFile_err {ε : Type} (readFile : System.FilePath → Except ε String)
+    (path : String) (e : ε) (h : readFile path = .error e) :
+    tryReadFile readFile path = .ok none := by
+  simp [tryReadFile, tryCatch, MonadExcept.tryCatch, tryCatchThe, MonadExceptOf.tryCatch, Except.tryCatch, h]; rfl
+
+/-- `tryRemoveFile` returns `()` when `removeFile` succeeds under `Except`. -/
+theorem tryRemoveFile_ok {ε : Type} (removeFile : System.FilePath → Except ε Unit)
+    (path : String) (h : removeFile path = .ok ()) :
+    tryRemoveFile removeFile path = .ok () := by
+  simp [tryRemoveFile, tryCatch, MonadExcept.tryCatch, tryCatchThe, MonadExceptOf.tryCatch, Except.tryCatch, h]
+
+/-- `tryRemoveFile` returns `()` when `removeFile` throws under `Except`. -/
+theorem tryRemoveFile_err {ε : Type} (removeFile : System.FilePath → Except ε Unit)
+    (path : String) (e : ε) (h : removeFile path = .error e) :
+    tryRemoveFile removeFile path = .ok () := by
+  simp [tryRemoveFile, tryCatch, MonadExcept.tryCatch, tryCatchThe, MonadExceptOf.tryCatch, Except.tryCatch, h]; rfl
+
 /-! ### Non-vacuity -/
 
 /-- A complete spec decodes, and its summary file is its own. -/
@@ -276,5 +312,17 @@ example :
       bindSpec (m := Id) d (fun _ _ => pure ()) (fun _ m g l b p k _ _ _ _ _ _ _ _ =>
         (m, g, l, b, p, k))) ==
       some (7, 2, 120, 150, 20, 2000)) = true := by decide +kernel
+
+example : tryReadFile (fun _ => (Except.ok "abc" : Except String String)) "spec.json" = .ok (some "abc") :=
+  tryReadFile_ok _ "spec.json" "abc" rfl
+
+example : tryReadFile (fun _ => (Except.error "enoent" : Except String String)) "spec.json" = .ok none :=
+  tryReadFile_err _ "spec.json" "enoent" rfl
+
+example : tryRemoveFile (fun _ => (Except.ok () : Except String Unit)) "sum.json" = .ok () :=
+  tryRemoveFile_ok _ "sum.json" rfl
+
+example : tryRemoveFile (fun _ => (Except.error "enoent" : Except String Unit)) "sum.json" = .ok () :=
+  tryRemoveFile_err _ "sum.json" "enoent" rfl
 
 end LungSpec.DispatchRunCliRead

@@ -13,9 +13,9 @@ open LeanJson.Compat VbmDispatcher
 
 def main (conn : Lung.PoolQueue.Conn) (args : List String) (onEvent : RunEvent → IO Unit := fun _ => pure ()) : IO UInt32 :=
   LungSpec.DispatchRunCliRead.runM args
-    (fun path => try pure (some (← IO.FS.readFile path)) catch _ => pure none)
+    (LungSpec.DispatchRunCliRead.tryReadFile IO.FS.readFile)
     -- the summary is written only by a finish: its absence afterwards is how this says the run ended WITHOUT one (a worker that left no typed report, was stopped, or passed the deadline: the machine finishes nothing then and the lease lapses)
-    (fun path => try IO.FS.removeFile path catch _ => pure ())
+    (LungSpec.DispatchRunCliRead.tryRemoveFile IO.FS.removeFile)
     (fun d => do
       let sp : Lung.DispatchRun.Spec :=
         LungSpec.DispatchRunCliRead.bindSpec d (fun p s => IO.FS.writeFile p s)
