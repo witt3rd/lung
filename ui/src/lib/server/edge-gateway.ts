@@ -1,4 +1,5 @@
 import { mintLiveKitToken } from './livekit-token.ts';
+import { generateChatTitle, runChatTurn, type ChatRuntimeEvent } from './chat-runtime.ts';
 /**
  * Shared edge/cloud gateway handler for `@lung/ui/server`.
  *
@@ -46,6 +47,12 @@ export interface EdgeGatewayConfig {
 	livekitApiKey?: string;
 	/** LiveKit API secret for HS256 signing of room tokens. */
 	livekitApiSecret?: string;
+	/** Optional credential broker URL for minting short-lived OpenRouter keys in cloud Steward Chat. */
+	brokerUrl?: string;
+	/** Optional bearer token for authenticating to `brokerUrl`. */
+	brokerBearerToken?: string;
+	/** Optional direct OpenRouter API key (LAN fallback when `brokerUrl` is not set). */
+	openrouterApiKey?: string;
 	/** Optional custom fetch implementation (defaults to globalThis.fetch). */
 	fetch?: typeof globalThis.fetch;
 	/**
@@ -1213,6 +1220,225 @@ export async function handleLungGateway(request: Request, cfg: EdgeGatewayConfig
 		}
 
 		return jsonResp(404, { error: 'unknown_command', command: cmd });
+	}
+
+	// Cloud Steward Chat views & commands (Decision 0080 + 0086, backed by 0027_chat_sessions in Postgres)
+	if (pathname === '/v1/views/chat-sessions.v1') {
+		if (request.method !== 'GET') return jsonResp(405, { error: 'method_not_allowed' });
+		const me = await resolveAuthMe(cfg, request.headers.get('authorization'));
+		if (!me.approved || !me.principal) return jsonResp(401, { error: 'unauthorized' });
+		const proj = url.searchParams.get('project')?.trim() || null;
+		const r = await callRpc(cfg, 'lung_chat_sessions_list', { p_project: proj, p_limit: 50 });
+		if (!r.ok) return jsonResp(r.status, { error: 'chat_sessions_failed', detail: r.detail });
+		return jsonResp(200, envelope('chat-sessions.v1', cfg.tenant, r.data ?? { sessions: [] }));
+	}
+
+	if (pathname === '/v1/views/chat.v1') {
+		if (request.method !== 'GET') return jsonResp(405, { error: 'method_not_allowed' });
+		const me = await resolveAuthMe(cfg, request.headers.get('authorization'));
+		if (!me.approved || !me.principal) return jsonResp(401, { error: 'unauthorized' });
+		const sessionId = url.searchParams.get('session_id')?.trim() ?? '';
+		const afterSeq = Math.max(0, Number(url.searchParams.get('after_seq') ?? '0') || 0);
+		if (!sessionId || !SAFE_ID_RE.test(sessionId)) {
+			return jsonResp(400, { error: 'bad_request', detail: 'valid session_id is required' });
+		}
+		const r = await callRpc(cfg, 'lung_chat_events_list', { p_session_id: sessionId, p_after_seq: afterSeq });
+		if (!r.ok) return jsonResp(r.status, { error: 'chat_events_failed', detail: r.detail });
+		const raw = (r.data ?? {}) as Record<string, unknown>;
+		const events = Array.isArray(raw.events) ? (raw.events as Array<Record<string, unknown>>) : [];
+		return jsonResp(
+			200,
+			envelope('chat.v1', cfg.tenant, {
+				session_id: sessionId,
+				steward: typeof raw.steward === 'string' ? raw.steward : null,
+				project: typeof raw.project === 'string' ? raw.project : null,
+				title: typeof raw.title === 'string' ? raw.title : null,
+				status: typeof raw.status === 'string' ? raw.status : 'idle',
+				last_seq: typeof raw.last_seq === 'number' ? raw.last_seq : 0,
+				events,
+				messages: events.filter((e) => e.kind === 'user' || e.kind === 'assistant'),
+				tool_calls: events.filter((e) => e.kind === 'toolCall' || e.kind === 'toolResult'),
+				reasoning: events.filter((e) => e.kind === 'thinking'),
+				usage: { prompt_tokens: 0, cached_tokens: 0, output_tokens: 0, spent_pico: null, cache_share_millionths: null }
+			})
+		);
+	}
+
+	if (pathname === '/v1/views/chat.v1/stream') {
+		if (request.method !== 'GET') return jsonResp(405, { error: 'method_not_allowed' });
+		const sessionId = url.searchParams.get('session_id')?.trim() ?? '';
+		const afterSeq = Math.max(0, Number(url.searchParams.get('after_seq') ?? '0') || 0);
+		const authHdr = request.headers.get('authorization') ?? (url.searchParams.get('token') ? `Bearer ${url.searchParams.get('token')}` : null);
+		const me = await resolveAuthMe(cfg, authHdr);
+		if (!me.approved || !me.principal) return jsonResp(401, { error: 'unauthorized' });
+		if (!sessionId || !SAFE_ID_RE.test(sessionId)) return jsonResp(400, { error: 'bad_request' });
+
+		const r = await callRpc(cfg, 'lung_chat_events_list', { p_session_id: sessionId, p_after_seq: afterSeq });
+		const raw = (r.ok && typeof r.data === 'object' && r.data !== null ? r.data : {}) as Record<string, unknown>;
+		const events = Array.isArray(raw.events) ? raw.events : [];
+		const chunks = events.map((ev) => `event: chat-event\ndata: ${JSON.stringify({ event: ev })}\n\n`);
+		chunks.push(`event: idle\ndata: ${JSON.stringify({ session_id: sessionId, last_seq: raw.last_seq ?? afterSeq })}\n\n`);
+		return new Response(chunks.join(''), {
+			status: 200,
+			headers: { 'content-type': 'text/event-stream; charset=utf-8', 'cache-control': 'no-cache' }
+		});
+	}
+
+	if (pathname === '/v1/commands/send_chat') {
+		if (request.method !== 'POST') return jsonResp(405, { error: 'method_not_allowed' });
+		const me = await resolveAuthMe(cfg, request.headers.get('authorization'));
+		if (!me.approved || !me.principal) return jsonResp(401, { error: 'unauthorized' });
+		const actorEmail = typeof me.principal.email === 'string' ? me.principal.email : '';
+		const memberships = Array.isArray(me.principal.memberships) ? (me.principal.memberships as Array<Record<string, unknown>>) : [];
+		const isOp = memberships.some((m) => m.role === 'owner' || m.role === 'admin' || m.role === 'operator');
+		if (!isOp) return jsonResp(403, { error: 'forbidden', detail: 'owner, admin, or operator role required for Steward Chat' });
+
+		const body = (await request.json().catch(() => null)) as Record<string, unknown> | null;
+		const sessionId = typeof body?.session_id === 'string' ? body.session_id.trim() : '';
+		const steward = typeof body?.steward === 'string' && body.steward.trim() ? body.steward.trim() : 'steward:fleet';
+		const project = typeof body?.project === 'string' && body.project.trim() ? body.project.trim() : null;
+		const text = typeof body?.text === 'string' ? body.text.trim() : '';
+		if (!sessionId || !SAFE_ID_RE.test(sessionId) || !text) {
+			return jsonResp(400, { error: 'bad_request', detail: 'session_id and text are required' });
+		}
+
+		// Acquire OpenRouter API key (prefer ephemeral broker key; fallback to direct key)
+		const fx = cfg.fetch ?? globalThis.fetch;
+		let apiKey = (cfg.openrouterApiKey ?? '').trim();
+		let mintedHash = '';
+		const bUrl = (cfg.brokerUrl ?? '').trim().replace(/\/+$/, '');
+		const bTok = (cfg.brokerBearerToken ?? '').trim();
+		if (!apiKey && bUrl && bTok) {
+			const mRes = await fx(`${bUrl}/v1/llm/key`, {
+				method: 'POST',
+				headers: { authorization: `Bearer ${bTok}`, 'content-type': 'application/json' },
+				body: JSON.stringify({ run_id: `steward-chat-${sessionId}`, limit_usd: 0.5 })
+			});
+			if (mRes.ok) {
+				const mj = (await mRes.json().catch(() => ({}))) as { key?: string; hash?: string };
+				apiKey = (mj.key ?? '').trim();
+				mintedHash = (mj.hash ?? '').trim();
+			}
+		}
+		if (!apiKey) {
+			return jsonResp(503, { error: 'steward_chat_unconfigured', detail: 'Broker/OpenRouter key not configured on edge gateway' });
+		}
+
+		try {
+			const [priorRes, modelRes, fastRes, todayRes, goalsRes, decRes] = await Promise.all([
+				callRpc(cfg, 'lung_chat_events_list', { p_session_id: sessionId, p_after_seq: 0 }),
+				callRpc(cfg, 'lung_resolve_model_route', { p_project: project ?? '_default', p_model_class: 'everyday' }),
+				callRpc(cfg, 'lung_resolve_model_route', { p_project: project ?? '_default', p_model_class: 'fast' }),
+				callRpc(cfg, 'lung_gateway_view', { p_view: 'today.v1', p_params: {} }),
+				callRpc(cfg, 'lung_gateway_view', { p_view: 'goals.v1', p_params: {} }),
+				callRpc(cfg, 'lung_gateway_view', { p_view: 'decisions.v1', p_params: {} })
+			]);
+
+			const priorObj = (priorRes.ok && typeof priorRes.data === 'object' && priorRes.data !== null ? priorRes.data : {}) as Record<string, unknown>;
+			const priorEvents = Array.isArray(priorObj.events) ? (priorObj.events as Array<Record<string, unknown>>) : [];
+			const existingTitle = typeof priorObj.title === 'string' && priorObj.title.trim() ? priorObj.title.trim() : null;
+			const startSeq = priorEvents.reduce((m, e) => Math.max(m, Number(e.seq ?? 0)), 0);
+			const turn = priorEvents.reduce((m, e) => Math.max(m, Number(e.turn ?? 0)), 0) + 1;
+			const priorMessages = priorEvents
+				.filter((e) => (e.kind === 'user' || e.kind === 'assistant') && typeof e.text === 'string' && String(e.text).trim())
+				.map((e) => ({ role: e.kind as 'user' | 'assistant', content: String(e.text).trim() }));
+
+			const mObj = (modelRes.ok && typeof modelRes.data === 'object' && modelRes.data !== null ? modelRes.data : {}) as Record<string, unknown>;
+			const fObj = (fastRes.ok && typeof fastRes.data === 'object' && fastRes.data !== null ? fastRes.data : {}) as Record<string, unknown>;
+			const model = (mObj.found && typeof mObj.model_id === 'string' ? mObj.model_id : null) ?? 'deepseek/deepseek-v4.1-flash-1017';
+			const fastModel = (fObj.found && typeof fObj.model_id === 'string' ? fObj.model_id : null) ?? model;
+
+			await callRpc(cfg, 'lung_chat_session_upsert', {
+				p_session_id: sessionId,
+				p_steward: steward,
+				p_project: project,
+				p_title: existingTitle,
+				p_actor_email: actorEmail
+			});
+
+			if (!existingTitle) {
+				const genTitle = await generateChatTitle(apiKey, fastModel, text, 'https://openrouter.ai/api/v1', fx);
+				if (genTitle) {
+					await callRpc(cfg, 'lung_chat_session_upsert', {
+						p_session_id: sessionId,
+						p_steward: steward,
+						p_project: project,
+						p_title: genTitle,
+						p_actor_email: actorEmail
+					});
+				}
+			}
+
+			const liveSnapshot = {
+				today: todayRes.ok ? todayRes.data : null,
+				goals: goalsRes.ok ? goalsRes.data : null,
+				decisions: decRes.ok ? decRes.data : null
+			};
+
+			await runChatTurn(
+				{ kind: 'steward', steward, project },
+				`${text}\n\n[Live Fleet Snapshot (read-only context from Postgres): ${JSON.stringify(liveSnapshot).slice(0, 12000)}]`,
+				{
+					apiKey,
+					model,
+					fastModel,
+					priorMessages,
+					startSeq,
+					turn,
+					fetch: fx,
+					submitWork: async (w) => {
+						const r = await callRpc(cfg, 'lung_gateway_command', {
+							p_actor_email: actorEmail,
+							p_command: 'submit',
+							p_payload: {
+								id: w.slug,
+								project: w.project,
+								initiative: w.initiative,
+								task_kind: w.task_kind ?? 'impl',
+								title: w.title,
+								intent: w.intent,
+								files: w.files,
+								deps: w.deps ?? [],
+								priority: w.priority ?? 1
+							},
+							p_idempotency_key: null
+						});
+						return r.ok ? { ok: true, output: JSON.stringify(r.data) } : { ok: false, output: r.detail };
+					},
+					onEvent: async (ev: ChatRuntimeEvent) => {
+						const payload: Record<string, unknown> = { ...ev };
+						delete payload.seq;
+						delete payload.turn;
+						delete payload.kind;
+						// Store clean user prompt (without appended snapshot) in chat_events
+						if (ev.kind === 'user') payload.text = text;
+						await callRpc(cfg, 'lung_chat_event_append', {
+							p_session_id: sessionId,
+							p_seq: ev.seq,
+							p_turn: ev.turn,
+							p_kind: ev.kind,
+							p_payload: payload
+						});
+					}
+				}
+			);
+
+			return jsonResp(200, {
+				accepted: true,
+				status: priorEvents.length > 0 ? 'continued' : 'started',
+				mode: priorEvents.length > 0 ? 'continue' : 'new',
+				session_id: sessionId,
+				steward,
+				project
+			});
+		} finally {
+			if (mintedHash && bUrl && bTok) {
+				await fx(`${bUrl}/v1/llm/key/${mintedHash}`, {
+					method: 'DELETE',
+					headers: { authorization: `Bearer ${bTok}` }
+				}).catch(() => {});
+			}
+		}
 	}
 
 	// POST /v1/voice/token — fail-closed WebRTC LiveKit room token minter (Decision 0087 / LungSpec.VoiceChannel)
