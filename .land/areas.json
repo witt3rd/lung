@@ -175,7 +175,8 @@
         "spec/LungSpec/ProcProgress.lean",
         "spec/LungSpec/BrokerMint.lean",
         "impl/Lung/ScopePreflight.lean",
-        "scripts/scoreboard/lung-work.txt"
+        "scripts/scoreboard/lung-work.txt",
+        "spec/LungSpec/Orientation.lean"
       ],
       "steps": [
         {
@@ -390,7 +391,12 @@
         "spec/LungSpec/MemoryObs.lean",
         "spec/LungSpec/Tenant.lean",
         "spec/LungSpec/MemoryNote.lean",
-        "spec/LungSpec/MemoryRecallJudge.lean"
+        "spec/LungSpec/MemoryRecallJudge.lean",
+        "spec/LungSpec/MemoryHealth.lean",
+        "spec/LungSpec/MemoryPromote.lean",
+        "spec/LungSpec/MemoryReflect.lean",
+        "spec/LungSpec/MemoryRoute.lean",
+        "spec/LungSpec/MemoryStage.lean"
       ],
       "steps": [
         {
@@ -510,7 +516,8 @@
         "scripts/test_broadcast_register.sh",
         "scripts/test_cloud_lander.sh",
         "scripts/test_cloud_probe.sh",
-        "scripts/test_onboard.sh"
+        "scripts/test_onboard.sh",
+        "spec/LungSpec/CachePort.lean"
       ],
       "steps": [
         {
@@ -870,7 +877,14 @@
         "spec/LungSpec/StatePort.lean",
         "impl/Lung/DeploymentPort.lean",
         "impl/Lung/TenantPort.lean",
-        "spec/LungSpec/Impact*.lean"
+        "spec/LungSpec/Impact*.lean",
+        "spec/LungSpec/MemoryHealth.lean",
+        "spec/LungSpec/MemoryPromote.lean",
+        "spec/LungSpec/MemoryReflect.lean",
+        "spec/LungSpec/MemoryRoute.lean",
+        "spec/LungSpec/MemoryStage.lean",
+        "spec/LungSpec/Orientation.lean",
+        "spec/LungSpec/CachePort.lean"
       ],
       "steps": [
         {
