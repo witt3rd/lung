@@ -1,4 +1,3 @@
-import LeanJson.Compat
 import Std.Time
 import Lung.Jnl
 import Lung.InboxPort
@@ -7,25 +6,21 @@ import LungSpec.Heartbeat
 import LungSpec.HeartbeatProgress
 import LungSpec.Instances
 import LungSpec.InstancesRead
-import LungSpec.RoleGuard
-import LungSpec.Off
-import LungSpec.Provenance
 /-! # The instance index (rung-fleet props 5.3, 7.1; decision 0007 addendum A.1)
 
 Every run records where it lives (its journal, its inbox, its role) under `$LUNG_HOME/instances/`. The index lists them with the lock read from the OS
 (**running** while a writer holds it, **stopped** after; a stopped or crashed instance stays listed, with its journal) and the liveness state from the heartbeat (below).
 `stop` writes a stop request into the instance's inbox (the machine takes it as a cancel, recorded with its reason); `watch` reads a journal
-without the lock (an observer never writes). Handler, with a recorded suite (`lung-check`): orchestration of `entries`, `register`, `list`, `lsRows`, `retire`, `stop`, and `stopAll` lives in `LungSpec.InstancesRead`; this module binds OS filesystem, lock, clock, and inbox ports. -/
+without the lock (an observer never writes). Handler, with a recorded suite (`lung-check`): orchestration of `home`, `offActive`, `bounds`, `readBeat`, `startBeat`, `entries`, `register`, `list`, `lsRows`, `retire`, `stop`, and `stopAll` lives in `LungSpec.InstancesRead`; this module binds OS filesystem, lock, clock, task, and inbox ports. -/
 namespace Lung.Instances
-open LeanJson.Compat LungSpec.Instances LungSpec.InstancesRead
+open LungSpec.Instances LungSpec.InstancesRead
 
-def home : IO System.FilePath := do
-  pure (System.FilePath.mk (LungSpec.RoleGuard.lungHomeOf (← IO.getEnv "LUNG_HOME") (← IO.getEnv "HOME")) / "instances")
+def home : IO System.FilePath :=
+  homeM (fun k => IO.getEnv k)
 
 /-- Is the owner's off switch set right now (`LungSpec.Off.isOff`: the file `queue.off` beside the index, in `$LUNG_HOME`)? Read at every model call and every member spawn. -/
-def offActive : IO Bool := do
-  let home := LungSpec.RoleGuard.lungHomeOf (← IO.getEnv "LUNG_HOME") (← IO.getEnv "HOME")
-  pure (LungSpec.Off.isOff (← (System.FilePath.mk home / "queue.off").pathExists))
+def offActive : IO Bool :=
+  offActiveM (fun k => IO.getEnv k) (fun p => p.pathExists)
 
 /-- Every readable entry of the index (no liveness): binds FS ports to `LungSpec.InstancesRead.entriesM`. -/
 def entries (dir : System.FilePath) : IO (Array Instance) :=
@@ -52,42 +47,32 @@ and `LungSpec.HeartbeatProgress.state` decides using `deadAfter` for liveness an
 open LungSpec.Heartbeat
 
 def wallMs : IO Nat := do pure (← Std.Time.Timestamp.now).toMillisecondsSinceUnixEpoch.val.toNat
-def envMs (k : String) (d : Nat) : IO Nat := do pure (LungSpec.RoleGuard.parseNat (← IO.getEnv k) d)
-def bounds : IO LungSpec.HeartbeatProgress.Bounds := do pure { deadAfter := ← envMs "LUNG_DEAD_MS" 30000 }
+def bounds : IO LungSpec.HeartbeatProgress.Bounds := boundsM (fun k => IO.getEnv k)
 
 /-- Ask `AgentProgress` for the progress verdict of a running member with open work, failing closed to `.wait`. -/
 def progressVerdict (i : Instance) (live : Bool) (beat : Option Beat) (now : Nat) : IO LungSpec.ProcProgress.Verdict :=
   progressVerdictM Lung.Judge.config Lung.Judge.send LungSpec.Judge.Thresholds.default i live beat now
 
 /-- The beat a journal's writer last wrote; none when absent or unreadable. -/
-def readBeat (journal : String) : IO (Option Beat) := do
-  try pure (Beat.parse (← IO.FS.readFile (journal ++ ".beat"))) catch _ => pure none
+def readBeat (journal : String) : IO (Option Beat) :=
+  readBeatM (fun p => try pure (some (← IO.FS.readFile p)) catch _ => pure none) journal
 
 /-- Set when the process is leaving, by any road: the sidecar then ends (a dedicated thread would otherwise keep a failed process alive, beating). -/
 initialize leaving : IO.Ref Bool ← IO.mkRef false
 
 /-- Start the sidecar for a journal this process holds; returns what to call on a clean exit (stop the thread, write the final `ended` beat).
 A process that dies never calls it, which is what makes `ended` mean something. -/
-def startBeat (jr : Jnl.Journal) (journal : String) : IO (IO Unit) := do
-  let period ← envMs "LUNG_BEAT_MS" 10000
-  let seq ← IO.mkRef 0
-  let prog ← IO.mkRef ((← jr.count), (← wallMs))
-  let emit (ended : Bool) : IO Unit := do
-    let (c, t) ← prog.get
-    let x := mkBeat (← seq.modifyGet fun q => (q, q + 1)) (← wallMs) (← jr.count) c t ended (← jr.head)
-    prog.set (x.count, x.progressAt)
-    IO.FS.writeFile (journal ++ ".beat.tmp") (x.render ++ "\n")
-    IO.FS.rename (journal ++ ".beat.tmp") (journal ++ ".beat")
-  emit false
-  let task ← IO.asTask (prio := .dedicated) do
-    let mut waited := 0
-    while !(← leaving.get) do
-      IO.sleep 100
-      waited := waited + 100
-      if waited ≥ period then
-        waited := 0
-        try emit false catch _ => pure ()      -- a beat that cannot be written goes stale: that is the truth
-  pure do leaving.set true; let _ ← IO.wait task; emit true
+def startBeat (jr : Jnl.Journal) (journal : String) : IO (IO Unit) :=
+  startBeatM (fun k => IO.getEnv k) jr.count wallMs
+    (fun c0 t0 => do
+      let prog ← IO.mkRef (c0, t0)
+      let seq ← IO.mkRef 0
+      pure (prog.get, fun c t => prog.set (c, t), seq.modifyGet fun q => (q, q + 1)))
+    jr.head IO.FS.writeFile IO.FS.rename
+    (fun period step => IO.asTask (prio := .dedicated) (beatLoopM leaving.get (IO.sleep 100) step period 0))
+    (leaving.set true) (fun t => do let _ ← IO.wait t)
+    (fun emit => try emit false catch _ => pure ())      -- a beat that cannot be written goes stale: that is the truth
+    journal
 
 /-- `ls`: one row per member, the spec's state for each, exit 1 if any alarms (dead, stalled or unknown, and not retired). -/
 def lsRows (dir : System.FilePath) : IO UInt32 :=

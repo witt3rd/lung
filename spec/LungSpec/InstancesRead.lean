@@ -7,11 +7,12 @@ import LungSpec.JudgeRead
 import LungSpec.JudgeSteps
 import LungSpec.Off
 import LungSpec.Provenance
+import LungSpec.RoleGuard
 /-! # Reading the instance index and orchestrating instance operations (glue F1c: `Lung.Instances`)
 
 `Instances.entries` chose which files of the index directory are entries (by their name), parsed each and kept the ones that say what an entry says; `Instances.stop` matched the
 spec's verdict and acted on each arm; `register`, `list`, `lsRows`, `retire`, and `stopAll` orchestrated filesystem, lock, heartbeat, and inbox ports around the spec's pure decisions.
-Here both the pure projections and the monadic orchestration (`entriesM`, `registerM`, `listM`, `lsRowsM`, `retireM`, `stopM`, `stopAllM`) live in `LungSpec.InstancesRead`:
+Here both the pure projections and the monadic orchestration (`homeM`, `offActiveM`, `envMsM`, `boundsM`, `readBeatM`, `emitBeatM`, `beatLoopStepM`, `beatLoopM`, `startBeatM`, `entriesM`, `registerM`, `listM`, `progressVerdictM`, `lsRowsM`, `retireM`, `stopM`, `stopAllM`) live in `LungSpec.InstancesRead`:
 
 * **Only the index's files are read** (`indexFiles_sub`, `mem_indexFiles`): a file whose name is not an entry's (a `.retired` mark, a lock, anything else) is never opened.
 * **An entry is what a file says, or nothing** (`mem_readEntries`, `readEntries_nonjson`): a file that is not JSON, or does not say what an entry says, is skipped, never read as a
@@ -25,7 +26,10 @@ Here both the pure projections and the monadic orchestration (`entriesM`, `regis
   - `lsRowsM`: collects `HeartbeatProgress.View`s (with `verdict` from `judgeVerdict`), runs `HeartbeatProgress.report`, prints every row, and returns the exit code (`lsRowsM_nil`).
   - `retireM`: checks `known` and writes `retiredFile id` iff known (`retireM_unknown`, `retireM_known`).
   - `stopM`: consults `stopPlan`; refuses without sending (`stopM_refuse`) or sends the owner-stamped stop item (`stopM_send`).
-  - `stopAllM`: collects retired ids, selects `Off.stopTargets`, and sends `stopM` to each (`stopAllM_nil`, `stopAllM_eq`).
+  - `stopAllM`: collects retired ids, selects `Off.stopTargets`, and sends `stopM` to each (`stopAllM_nil`).
+  - `homeM`, `offActiveM`: resolve `$LUNG_HOME/instances` (`homeM_eq`, `homeM_lungHome_set`) and `$LUNG_HOME/queue.off` (`offActiveM_eq`).
+  - `envMsM`, `boundsM`, `readBeatM`: read millisecond bounds (`envMsM_none`, `boundsM_default`) and `<journal>.beat` (`readBeatM_none`, `readBeatM_some`).
+  - `emitBeatM`, `beatLoopStepM`, `beatLoopM`, `startBeatM`: atomic `<journal>.beat.tmp` -> `<journal>.beat` emission (`emitBeatM_eq`), sidecar sleep/emit step (`beatLoopStepM_wait`, `beatLoopStepM_emit`), and clean-exit finalizer (`startBeatM_eq`).
 
 What is **not** proved: that `Lung.Instances` binds real OS filesystem, lock, clock, and inbox ports faithfully (`Lung.InstancesCheck` tests the binary/FS boundary). -/
 namespace LungSpec.InstancesRead
@@ -76,6 +80,112 @@ theorem stopPlan_ok_running (rows : Rows) (id ib : String) :
   rw [stopPlan_ok_iff]; exact stopVerdict_send_iff rows id ib
 
 /-! ## Monadic orchestration (`Lung.Instances`) -/
+
+/-- Resolve `$LUNG_HOME/instances` via `RoleGuard.lungHomeOf`. -/
+def homeM {m : Type → Type} [Monad m]
+    (getEnv : String → m (Option String)) : m System.FilePath := do
+  let lh ← getEnv "LUNG_HOME"
+  let h ← getEnv "HOME"
+  pure (System.FilePath.mk (LungSpec.RoleGuard.lungHomeOf lh h) / "instances")
+
+/-- Check whether `$LUNG_HOME/queue.off` is active via `RoleGuard.lungHomeOf` and `Off.isOff`. -/
+def offActiveM {m : Type → Type} [Monad m]
+    (getEnv : String → m (Option String))
+    (pathExists : System.FilePath → m Bool) : m Bool := do
+  let lh ← getEnv "LUNG_HOME"
+  let h ← getEnv "HOME"
+  let home := LungSpec.RoleGuard.lungHomeOf lh h
+  pure (LungSpec.Off.isOff (← pathExists (System.FilePath.mk home / "queue.off")))
+
+/-- Read a millisecond environment variable with fallback `d` via `RoleGuard.parseNat`. -/
+def envMsM {m : Type → Type} [Monad m]
+    (getEnv : String → m (Option String))
+    (k : String) (d : Nat) : m Nat := do
+  pure (LungSpec.RoleGuard.parseNat (← getEnv k) d)
+
+/-- Read observer liveness bounds (`LUNG_DEAD_MS`, default `30000`). -/
+def boundsM {m : Type → Type} [Monad m]
+    (getEnv : String → m (Option String)) : m LungSpec.HeartbeatProgress.Bounds := do
+  pure { deadAfter := ← envMsM getEnv "LUNG_DEAD_MS" 30000 }
+
+/-- Read and parse `<journal>.beat`; `none` when absent or unreadable. -/
+def readBeatM {m : Type → Type} [Monad m]
+    (readFileOpt : System.FilePath → m (Option String))
+    (journal : String) : m (Option LungSpec.Heartbeat.Beat) := do
+  match ← readFileOpt (journal ++ ".beat") with
+  | none => pure none
+  | some s => pure (LungSpec.Heartbeat.Beat.parse s)
+
+/-- Emit one heartbeat atomically to `<journal>.beat.tmp` then rename to `<journal>.beat`. -/
+def emitBeatM {m : Type → Type} [Monad m]
+    (getProg : m (Nat × Nat))
+    (setProg : Nat → Nat → m Unit)
+    (nextSeq : m Nat)
+    (wallMs : m Nat)
+    (jrCount : m Nat)
+    (jrHead : m String)
+    (writeFile : System.FilePath → String → m Unit)
+    (renameFile : System.FilePath → System.FilePath → m Unit)
+    (journal : String) (ended : Bool) : m Unit := do
+  let (c, t) ← getProg
+  let seq ← nextSeq
+  let now ← wallMs
+  let count ← jrCount
+  let head ← jrHead
+  let x := LungSpec.Heartbeat.mkBeat seq now count c t ended head
+  setProg x.count x.progressAt
+  writeFile (journal ++ ".beat.tmp") (x.render ++ "\n")
+  renameFile (journal ++ ".beat.tmp") (journal ++ ".beat")
+
+/-- One 100 ms step of the sidecar heartbeat loop: returns the updated `waited` counter. -/
+def beatLoopStepM {m : Type → Type} [Monad m]
+    (sleep100 : m Unit)
+    (tryEmit : m Unit)
+    (period waited : Nat) : m Nat := do
+  sleep100
+  let waited' := waited + 100
+  if waited' ≥ period then
+    tryEmit
+    pure 0
+  else
+    pure waited'
+
+/-- Sidecar heartbeat loop: polls `isLeaving` every 100 ms and emits every `period` ms. -/
+partial def beatLoopM {m : Type → Type} [Monad m]
+    (isLeaving : m Bool)
+    (sleep100 : m Unit)
+    (tryEmit : m Unit)
+    (period waited : Nat) : m Unit := do
+  if !(← isLeaving) then
+    let waited' ← beatLoopStepM sleep100 tryEmit period waited
+    beatLoopM isLeaving sleep100 tryEmit period waited'
+
+/-- Start the heartbeat sidecar: reads `LUNG_BEAT_MS` (default `10000`), initializes progress state,
+emits the initial beat, spawns the sidecar loop via `spawnLoop`, and returns the clean-exit finalizer. -/
+def startBeatM {m : Type → Type} [Monad m] {T : Type}
+    (getEnv : String → m (Option String))
+    (jrCount : m Nat)
+    (wallMs : m Nat)
+    (initRefs : Nat → Nat → m (m (Nat × Nat) × (Nat → Nat → m Unit) × m Nat))
+    (jrHead : m String)
+    (writeFile : System.FilePath → String → m Unit)
+    (renameFile : System.FilePath → System.FilePath → m Unit)
+    (spawnLoop : Nat → (m Unit) → m T)
+    (setLeaving : m Unit)
+    (waitTask : T → m Unit)
+    (tryEmit : (Bool → m Unit) → m Unit)
+    (journal : String) : m (m Unit) := do
+  let period ← envMsM getEnv "LUNG_BEAT_MS" 10000
+  let c0 ← jrCount
+  let t0 ← wallMs
+  let (getProg, setProg, nextSeq) ← initRefs c0 t0
+  let emit := emitBeatM getProg setProg nextSeq wallMs jrCount jrHead writeFile renameFile journal
+  emit false
+  let task ← spawnLoop (period) (tryEmit (fun ended => emit ended))
+  pure do
+    setLeaving
+    waitTask task
+    emit true
 
 /-- Read every readable entry of the index directory (no liveness). -/
 def entriesM {m : Type → Type} [Monad m]
@@ -429,6 +539,104 @@ theorem stopAllM_nil {m : Type → Type} [Monad m] [LawfulMonad m]
       pure []) := by
   simp [stopAllM, LungSpec.Off.stopTargets]
 
+/-- `homeM` resolves `RoleGuard.lungHomeOf` with `/ "instances"`. -/
+theorem homeM_eq {m : Type → Type} [Monad m] [LawfulMonad m]
+    (lh h : Option String) :
+    homeM (m := m) (fun k => pure (if k == "LUNG_HOME" then lh else if k == "HOME" then h else none)) =
+      pure (System.FilePath.mk (LungSpec.RoleGuard.lungHomeOf lh h) / "instances") := by
+  simp [homeM]
+
+/-- When `LUNG_HOME` is set, `homeM` returns `lh / "instances"` regardless of `HOME`. -/
+theorem homeM_lungHome_set {m : Type → Type} [Monad m] [LawfulMonad m]
+    (lh : String) (h : Option String) :
+    homeM (m := m) (fun k => pure (if k == "LUNG_HOME" then some lh else if k == "HOME" then h else none)) =
+      pure (System.FilePath.mk lh / "instances") := by
+  simp [homeM, LungSpec.RoleGuard.lungHomeOf_set]
+
+/-- `offActiveM` checks `queue.off` under `RoleGuard.lungHomeOf` and returns `Off.isOff`. -/
+theorem offActiveM_eq {m : Type → Type} [Monad m] [LawfulMonad m]
+    (lh h : Option String) (pathExists : System.FilePath → m Bool) :
+    offActiveM (fun k => pure (if k == "LUNG_HOME" then lh else if k == "HOME" then h else none)) pathExists =
+      (do
+        let b ← pathExists (System.FilePath.mk (LungSpec.RoleGuard.lungHomeOf lh h) / "queue.off")
+        pure (LungSpec.Off.isOff b)) := by
+  simp [offActiveM]
+
+/-- When `getEnv k` returns `none`, `envMsM` returns the fallback `d`. -/
+theorem envMsM_none {m : Type → Type} [Monad m] [LawfulMonad m] (k : String) (d : Nat) :
+    envMsM (m := m) (fun _ => pure none) k d = pure d := by
+  simp [envMsM, LungSpec.RoleGuard.parseNat_none]
+
+/-- When `LUNG_DEAD_MS` is unset, `boundsM` returns `{ deadAfter := 30000 }`. -/
+theorem boundsM_default {m : Type → Type} [Monad m] [LawfulMonad m] :
+    boundsM (m := m) (fun _ => pure none) = pure { deadAfter := 30000 } := by
+  simp [boundsM, envMsM, LungSpec.RoleGuard.parseNat_none]
+
+/-- When `<journal>.beat` is absent, `readBeatM` returns `none`. -/
+theorem readBeatM_none {m : Type → Type} [Monad m] [LawfulMonad m] (journal : String) :
+    readBeatM (m := m) (fun _ => pure none) journal = pure none := by
+  simp [readBeatM]
+
+/-- When `<journal>.beat` is present with content `s`, `readBeatM` parses it with `Beat.parse`. -/
+theorem readBeatM_some {m : Type → Type} [Monad m] [LawfulMonad m] (journal s : String) :
+    readBeatM (m := m) (fun _ => pure (some s)) journal = pure (LungSpec.Heartbeat.Beat.parse s) := by
+  simp [readBeatM]
+
+/-- `emitBeatM` constructs `mkBeat`, updates progress, writes `.beat.tmp`, and renames to `.beat`. -/
+theorem emitBeatM_eq {m : Type → Type} [Monad m] [LawfulMonad m]
+    (c t seq now count : Nat) (head : String)
+    (setProg : Nat → Nat → m Unit)
+    (writeFile : System.FilePath → String → m Unit)
+    (renameFile : System.FilePath → System.FilePath → m Unit)
+    (journal : String) (ended : Bool) :
+    emitBeatM (pure (c, t)) setProg (pure seq) (pure now) (pure count) (pure head) writeFile renameFile journal ended =
+      (do
+        let x := LungSpec.Heartbeat.mkBeat seq now count c t ended head
+        setProg x.count x.progressAt
+        writeFile (journal ++ ".beat.tmp") (x.render ++ "\n")
+        renameFile (journal ++ ".beat.tmp") (journal ++ ".beat")) := by
+  simp [emitBeatM]
+
+/-- When `waited + 100 < period`, `beatLoopStepM` sleeps without emitting and returns `waited + 100`. -/
+theorem beatLoopStepM_wait {m : Type → Type} [Monad m] [LawfulMonad m]
+    (sleep100 : m Unit) (tryEmit : m Unit) (period waited : Nat)
+    (h : waited + 100 < period) :
+    beatLoopStepM sleep100 tryEmit period waited = (do sleep100; pure (waited + 100)) := by
+  have hge : ¬ (waited + 100 ≥ period) := by omega
+  simp [beatLoopStepM, hge]
+
+/-- When `waited + 100 ≥ period`, `beatLoopStepM` sleeps, emits, and resets `waited` to `0`. -/
+theorem beatLoopStepM_emit {m : Type → Type} [Monad m] [LawfulMonad m]
+    (sleep100 : m Unit) (tryEmit : m Unit) (period waited : Nat)
+    (h : waited + 100 ≥ period) :
+    beatLoopStepM sleep100 tryEmit period waited = (do sleep100; tryEmit; pure 0) := by
+  simp [beatLoopStepM, h]
+
+/-- `startBeatM` emits the initial `ended = false` beat, spawns the sidecar loop, and returns the clean-exit finalizer. -/
+theorem startBeatM_eq {m : Type → Type} [Monad m] [LawfulMonad m] {T : Type}
+    (getEnv : String → m (Option String))
+    (jrCount : m Nat)
+    (wallMs : m Nat)
+    (initRefs : Nat → Nat → m (m (Nat × Nat) × (Nat → Nat → m Unit) × m Nat))
+    (jrHead : m String)
+    (writeFile : System.FilePath → String → m Unit)
+    (renameFile : System.FilePath → System.FilePath → m Unit)
+    (spawnLoop : Nat → (m Unit) → m T)
+    (setLeaving : m Unit)
+    (waitTask : T → m Unit)
+    (tryEmit : (Bool → m Unit) → m Unit)
+    (journal : String) :
+    startBeatM getEnv jrCount wallMs initRefs jrHead writeFile renameFile spawnLoop setLeaving waitTask tryEmit journal =
+      (do
+        let period ← envMsM getEnv "LUNG_BEAT_MS" 10000
+        let c0 ← jrCount
+        let t0 ← wallMs
+        let (getProg, setProg, nextSeq) ← initRefs c0 t0
+        let emit := emitBeatM getProg setProg nextSeq wallMs jrCount jrHead writeFile renameFile journal
+        emit false
+        let task ← spawnLoop period (tryEmit (fun ended => emit ended))
+        pure (do setLeaving; waitTask task; emit true)) := rfl
+
 /-- Non-vacuity witnesses on `Id`. -/
 example : entriesM (m := Id) (fun _ => false) (fun _ => ["a.json"]) (fun _ => "") "." = #[] := rfl
 
@@ -461,5 +669,53 @@ example :
 example :
     stopAllM (m := Id) (fun _ _ => #[]) (fun s => System.FilePath.mk s) (fun _ => false)
       (fun _ _ _ _ => .ok ()) "." "/below" (fun _ => false) = [] := rfl
+
+example :
+    homeM (m := Id) (fun k => if k == "LUNG_HOME" then some "/l" else none) =
+      System.FilePath.mk "/l" / "instances" := rfl
+
+example :
+    offActiveM (m := Id) (fun _ => none) (fun _ => true) = true := rfl
+
+example :
+    boundsM (m := Id) (fun _ => none) = { deadAfter := 30000 } := rfl
+
+example :
+    readBeatM (m := Id) (fun _ => none) "/j" = none := rfl
+
+example :
+    beatLoopStepM (m := Id) () () 1000 0 = 100 := rfl
+
+example :
+    beatLoopStepM (m := Id) () () 1000 900 = 0 := rfl
+
+#guard
+  (Id.run (StateT.run
+    (emitBeatM (pure (1, 50)) (fun c t => modify (· ++ [s!"prog:{c}:{t}"])) (pure 0) (pure 100) (pure 2) (pure "h")
+      (fun p _ => modify (· ++ [s!"write:{p}"]))
+      (fun a b => modify (· ++ [s!"rename:{a}->{b}"]))
+      "/j" false) [])) ==
+    ((), ["prog:2:100", "write:/j.beat.tmp", "rename:/j.beat.tmp->/j.beat"])
+
+#guard
+  (Id.run (StateT.run
+    (do
+      let fin ← startBeatM (T := Unit) (fun _ => pure none) (pure 2) (pure 100)
+        (fun c0 t0 => pure (pure (c0, t0), fun c t => modify (· ++ [s!"prog:{c}:{t}"]), pure 0))
+        (pure "h")
+        (fun p _ => modify (· ++ [s!"write:{p}"]))
+        (fun a b => modify (· ++ [s!"rename:{a}->{b}"]))
+        (fun _ body => do body; pure ())
+        (modify (· ++ ["leaving"]))
+        (fun _ => modify (· ++ ["wait"]))
+        (fun emit => emit false)
+        "/j"
+      fin) [])) ==
+    ((), [
+      "prog:2:100", "write:/j.beat.tmp", "rename:/j.beat.tmp->/j.beat",
+      "prog:2:100", "write:/j.beat.tmp", "rename:/j.beat.tmp->/j.beat",
+      "leaving", "wait",
+      "prog:2:100", "write:/j.beat.tmp", "rename:/j.beat.tmp->/j.beat"
+    ])
 
 end LungSpec.InstancesRead
