@@ -44,51 +44,32 @@ structure Spec where
 
 abbrev Child := IO.Process.Child { stdin := .null, stdout := .inherit, stderr := .inherit : IO.Process.StdioConfig }
 
-structure Live where
-  child : Child
-  lastBeat : IO.Ref Nat
-  startMs : Nat
-  lastJson : IO.Ref (Option Json)
-  exited : IO.Ref Bool
-  deadlineFired : IO.Ref Bool
+abbrev Live := LiveState Child IO.Ref
 
 def nowMs : IO Nat := do pure (← Std.Time.Timestamp.now).toMillisecondsSinceUnixEpoch.val.toNat
 
 /-- Start the worker in a new session; the session leader writes its pid first, then becomes the worker. -/
 def start (sp : Spec) : IO Live :=
-  startM sp.command sp.env sp.cwd sp.pidFile sp.reportFile
-    (fun f => try IO.FS.removeFile f catch _ => pure ())
-    IO.Process.spawn
-    nowMs
-    fun child t0 => do
-      pure { child, lastBeat := ← IO.mkRef t0, startMs := t0, lastJson := ← IO.mkRef none, exited := ← IO.mkRef false, deadlineFired := ← IO.mkRef false }
+  startLiveM sp.command sp.env sp.cwd sp.pidFile sp.reportFile
+    IO.FS.removeFile IO.Process.spawn nowMs (fun x => IO.mkRef x)
 
 /-- The typed report the worker wrote (a file that is missing, or does not decode, is no report), and the JSON it was read from (the worker's own numbers ride in it). -/
 def readReport (file : String) : IO (Option Report × Option Json) :=
-  readReportM (try pure (some (← IO.FS.readFile file)) catch _ => pure none)
+  readReportFromM IO.FS.readFile file
 
 /-- Signal the worker's whole session: TERM, then KILL after the grace. -/
 def stopSession (sp : Spec) (w : Live) : IO Unit :=
   -- the pid the supervisor itself holds (it spawned the process, and `setsid` makes it the group's leader), never the pid FILE: the file is written by the worker's shell a moment after it starts, and a stop
   -- that arrives before it exists (a deadline under load, a lease lost early) would signal nobody and wait out the whole run (measured: a 6 s worker not stopped by a 0.5 s deadline)
-  stopSessionM (pidOf (toString w.child.pid)) sp.killAfterMs sp.pollMs
-    (fun sa => do let _ ← IO.Process.output sa)
-    (do pure (← w.child.tryWait).isSome)
-    (IO.sleep sp.pollMs.toUInt32)
-    (do let _ ← w.child.wait)
+  stopChildSessionM (fun c => toString c.pid) IO.Process.output (·.tryWait) (fun ms => IO.sleep ms) (·.wait) w.child sp.killAfterMs sp.pollMs
 
 /-- The next world event, if one has arrived: the worker's exit, the deadline, a beat; in that order (`worldStep`). -/
 def worldEvent (sp : Spec) (w : Live) : IO (Option RunEvent) :=
-  worldEventM
-    (do pure ⟨← w.exited.get, ← w.deadlineFired.get, ← w.lastBeat.get⟩)
-    (fun s => do w.exited.set s.exited; w.deadlineFired.set s.fired; w.lastBeat.set s.lastBeat)
-    (do match ← w.child.tryWait with | some _ => pure (some (← readReport sp.reportFile)) | none => pure none)
-    w.lastJson.set
-    nowMs sp.deadlineMs sp.beatMs
+  worldEventLiveM (fun r => r.get) (fun r v => r.set v) (·.tryWait) IO.FS.readFile nowMs w sp.reportFile sp.deadlineMs sp.beatMs
 
-/-- Wait for a world event (`waitWorldM`: the answer, or sleep and look again). -/
+/-- Wait for a world event (`waitWorldLiveM`: the answer, or sleep and look again). -/
 def waitWorld (sp : Spec) (w : Live) : IO (Option RunEvent) :=
-  waitWorldM (worldEvent sp w) w.exited.get (IO.sleep sp.pollMs.toUInt32)
+  waitWorldLiveM (worldEvent sp w) (fun r => r.get) (fun ms => IO.sleep ms) w sp.pollMs
 
 /-- The same ports, each event they answer with told to `f` first (the answer is handed on unchanged). -/
 abbrev observe : (RunEvent → IO Unit) → RunPorts → RunPorts := observeRunPortsM

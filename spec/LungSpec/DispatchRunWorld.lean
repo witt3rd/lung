@@ -459,6 +459,215 @@ theorem emitRunEventLineM_nonBeat {m : Type → Type} [Monad m]
       (do emitRunEventLineWith say (← nowMs) queue msg gen e) := by
   cases e <;> simp_all [emitRunEventLineM]
 
+
+/-- Catch wrapper for file removal: invokes `removeFile ⟨f⟩` and ignores any thrown exception. -/
+def tryRemoveFileM {m : Type → Type} {ε : Type} [Monad m] [MonadExcept ε m]
+    (removeFile : System.FilePath → m Unit) (f : String) : m Unit :=
+  try removeFile ⟨f⟩ catch _ => pure ()
+
+/-- Catch wrapper for file reading: invokes `readFile ⟨f⟩`, returning `some` contents or `none` on any thrown exception. -/
+def tryReadFileM {m : Type → Type} {ε : Type} [Monad m] [MonadExcept ε m]
+    (readFile : System.FilePath → m String) (f : String) : m (Option String) :=
+  try pure (some (← readFile ⟨f⟩)) catch _ => pure none
+
+/-- Generic monadic report-file read with exception catching: reads `file` via `tryReadFileM` and decodes with `reportRead`. -/
+def readReportFromM {m : Type → Type} {ε : Type} [Monad m] [MonadExcept ε m]
+    (readFile : System.FilePath → m String) (file : String) : m (Option Report × Option Json) :=
+  readReportM (tryReadFileM readFile file)
+
+/-- Generic live worker state parameterized by child handle `C` and mutable cell `R`. -/
+structure LiveState (C : Type) (R : Type → Type) where
+  child : C
+  lastBeat : R Nat
+  startMs : Nat
+  lastJson : R (Option Json)
+  exited : R Bool
+  deadlineFired : R Bool
+
+/-- Initialize `LiveState` from a spawned child and start time `t0` using `mkRef`. -/
+def mkLiveStateM {m : Type → Type} [Monad m] {C : Type} {R : Type → Type}
+    (mkRef : ∀ {α : Type}, α → m (R α)) (child : C) (t0 : Nat) : m (LiveState C R) := do
+  pure
+    { child
+      lastBeat := ← mkRef t0
+      startMs := t0
+      lastJson := ← mkRef none
+      exited := ← mkRef false
+      deadlineFired := ← mkRef false }
+
+/-- Generic monadic worker start with catch-wrapped stale-report removal and `LiveState` initialization. -/
+def startLiveM {m : Type → Type} {ε : Type} [Monad m] [MonadExcept ε m]
+    {C : IO.Process.StdioConfig → Type} {R : Type → Type}
+    (command : Array String) (env : Array (String × Option String)) (cwd pidFile reportFile : String)
+    (removeFile : System.FilePath → m Unit)
+    (spawn : (sa : IO.Process.SpawnArgs) → m (C sa.toStdioConfig))
+    (nowMs : m Nat)
+    (mkRef : ∀ {α : Type}, α → m (R α)) :
+    m (LiveState (C (spawnArgs command env cwd pidFile reportFile).toStdioConfig) R) :=
+  startM command env cwd pidFile reportFile
+    (tryRemoveFileM removeFile) spawn nowMs (mkLiveStateM mkRef)
+
+/-- Generic monadic session stop over a child handle `C`: TERM, grace polling, then KILL and reap if still alive. -/
+def stopChildSessionM {m : Type → Type} [Monad m] {C O E : Type}
+    (childPid : C → String)
+    (runOutput : IO.Process.SpawnArgs → m O)
+    (tryWait : C → m (Option E))
+    (sleep : UInt32 → m Unit)
+    (waitChild : C → m E)
+    (child : C) (killAfterMs pollMs : Nat) : m Unit :=
+  stopSessionM (pidOf (childPid child)) killAfterMs pollMs
+    (fun sa => do let _ ← runOutput sa)
+    (do pure (← tryWait child).isSome)
+    (sleep pollMs.toUInt32)
+    (do let _ ← waitChild child)
+
+/-- Read `World` from `LiveState` cells via `getRef`. -/
+def readWorldRefsM {m : Type → Type} [Monad m] {C : Type} {R : Type → Type}
+    (getRef : ∀ {α : Type}, R α → m α) (w : LiveState C R) : m World := do
+  pure ⟨← getRef w.exited, ← getRef w.deadlineFired, ← getRef w.lastBeat⟩
+
+/-- Write `World` into `LiveState` cells via `setRef`. -/
+def writeWorldRefsM {m : Type → Type} [Monad m] {C : Type} {R : Type → Type}
+    (setRef : ∀ {α : Type}, R α → α → m Unit) (w : LiveState C R) (s : World) : m Unit := do
+  setRef w.exited s.exited
+  setRef w.deadlineFired s.fired
+  setRef w.lastBeat s.lastBeat
+
+/-- Poll `tryWait child`; if exited, read and decode `reportFile` via `readRep`. -/
+def tryGoneChildM {m : Type → Type} [Monad m] {C E : Type}
+    (tryWait : C → m (Option E)) (readRep : String → m (Option Report × Option Json))
+    (child : C) (reportFile : String) : m (Option (Option Report × Option Json)) := do
+  match ← tryWait child with
+  | some _ => pure (some (← readRep reportFile))
+  | none => pure none
+
+/-- Generic monadic world-event poll over `LiveState`: reads/writes `World` and `lastJson` cells and polls child exit + report file. -/
+def worldEventLiveM {m : Type → Type} {ε : Type} [Monad m] [MonadExcept ε m] {C E : Type} {R : Type → Type}
+    (getRef : ∀ {α : Type}, R α → m α)
+    (setRef : ∀ {α : Type}, R α → α → m Unit)
+    (tryWait : C → m (Option E))
+    (readFile : System.FilePath → m String)
+    (nowMs : m Nat)
+    (w : LiveState C R) (reportFile : String) (deadlineMs : Option Nat) (beatMs : Nat) : m (Option RunEvent) :=
+  worldEventM
+    (readWorldRefsM getRef w)
+    (writeWorldRefsM setRef w)
+    (tryGoneChildM tryWait (readReportFromM readFile) w.child reportFile)
+    (setRef w.lastJson)
+    nowMs deadlineMs beatMs
+
+/-- Generic monadic wait over `LiveState`: repeatedly polls `lookEvent` until an event arrives or `w.exited` is true. -/
+def waitWorldLiveM {m : Type → Type} [Monad m] {C : Type} {R : Type → Type}
+    (lookEvent : m (Option RunEvent))
+    (getRef : ∀ {α : Type}, R α → m α)
+    (sleep : UInt32 → m Unit)
+    (w : LiveState C R) (pollMs : Nat) : m (Option RunEvent) :=
+  waitWorldM lookEvent (getRef w.exited) (sleep pollMs.toUInt32)
+
+/-- `tryRemoveFileM` returns `()` when `removeFile` succeeds under `Except`. -/
+theorem tryRemoveFileM_ok {ε : Type} (removeFile : System.FilePath → Except ε Unit) (f : String)
+    (h : removeFile ⟨f⟩ = .ok ()) :
+    tryRemoveFileM removeFile f = .ok () := by
+  simp [tryRemoveFileM, tryCatch, MonadExcept.tryCatch, tryCatchThe, MonadExceptOf.tryCatch, Except.tryCatch, h]
+
+/-- `tryRemoveFileM` swallows any exception thrown by `removeFile` under `Except`. -/
+theorem tryRemoveFileM_catch {ε : Type} (removeFile : System.FilePath → Except ε Unit) (f : String) (e : ε)
+    (h : removeFile ⟨f⟩ = .error e) :
+    tryRemoveFileM removeFile f = .ok () := by
+  simp [tryRemoveFileM, tryCatch, MonadExcept.tryCatch, tryCatchThe, MonadExceptOf.tryCatch, Except.tryCatch, h]; rfl
+
+/-- `tryReadFileM` returns `some s` when `readFile` succeeds under `Except`. -/
+theorem tryReadFileM_ok {ε : Type} (readFile : System.FilePath → Except ε String) (f s : String)
+    (h : readFile ⟨f⟩ = .ok s) :
+    tryReadFileM readFile f = .ok (some s) := by
+  simp [tryReadFileM, tryCatch, MonadExcept.tryCatch, tryCatchThe, MonadExceptOf.tryCatch, Except.tryCatch, h]; rfl
+
+/-- `tryReadFileM` returns `none` when `readFile` throws under `Except`. -/
+theorem tryReadFileM_catch {ε : Type} (readFile : System.FilePath → Except ε String) (f : String) (e : ε)
+    (h : readFile ⟨f⟩ = .error e) :
+    tryReadFileM readFile f = .ok none := by
+  simp [tryReadFileM, tryCatch, MonadExcept.tryCatch, tryCatchThe, MonadExceptOf.tryCatch, Except.tryCatch, h]; rfl
+
+/-- `readReportFromM` returns `(none, none)` when `readFile` throws under `Except`. -/
+theorem readReportFromM_catch {ε : Type} (readFile : System.FilePath → Except ε String) (file : String) (e : ε)
+    (h : readFile ⟨file⟩ = .error e) :
+    readReportFromM readFile file = .ok (none, none) := by
+  simp [readReportFromM, tryReadFileM_catch readFile file e h, readReportM, reportRead]; rfl
+
+/-- `readReportFromM` decodes via `reportRead (some s)` when `readFile` succeeds under `Except`. -/
+theorem readReportFromM_ok {ε : Type} (readFile : System.FilePath → Except ε String) (file s : String)
+    (h : readFile ⟨file⟩ = .ok s) :
+    readReportFromM readFile file = .ok (reportRead (some s)) := by
+  simp [readReportFromM, tryReadFileM_ok readFile file s h, readReportM]; rfl
+
+/-- `mkLiveStateM` initializes `startMs` to `t0` and invokes `mkRef` on `t0`, `none`, `false`, `false`. -/
+theorem mkLiveStateM_eq {m : Type → Type} [Monad m] {C : Type} {R : Type → Type}
+    (mkRef : ∀ {α : Type}, α → m (R α)) (child : C) (t0 : Nat) :
+    mkLiveStateM mkRef child t0 = (do
+      pure
+        { child
+          lastBeat := ← mkRef t0
+          startMs := t0
+          lastJson := ← mkRef none
+          exited := ← mkRef false
+          deadlineFired := ← mkRef false }) := rfl
+
+/-- `startLiveM` unfolds to `startM` with `tryRemoveFileM` and `mkLiveStateM`. -/
+theorem startLiveM_eq {m : Type → Type} {ε : Type} [Monad m] [MonadExcept ε m]
+    {C : IO.Process.StdioConfig → Type} {R : Type → Type}
+    (command : Array String) (env : Array (String × Option String)) (cwd pidFile reportFile : String)
+    (removeFile : System.FilePath → m Unit) (spawn : (sa : IO.Process.SpawnArgs) → m (C sa.toStdioConfig))
+    (nowMs : m Nat) (mkRef : ∀ {α : Type}, α → m (R α)) :
+    startLiveM command env cwd pidFile reportFile removeFile spawn nowMs mkRef =
+      startM command env cwd pidFile reportFile (tryRemoveFileM removeFile) spawn nowMs (mkLiveStateM mkRef) := rfl
+
+/-- `stopChildSessionM` delegates to `stopSessionM` with `pidOf (childPid child)`. -/
+theorem stopChildSessionM_eq {m : Type → Type} [Monad m] {C O E : Type}
+    (childPid : C → String) (runOutput : IO.Process.SpawnArgs → m O)
+    (tryWait : C → m (Option E)) (sleep : UInt32 → m Unit) (waitChild : C → m E)
+    (child : C) (killAfterMs pollMs : Nat) :
+    stopChildSessionM childPid runOutput tryWait sleep waitChild child killAfterMs pollMs =
+      stopSessionM (pidOf (childPid child)) killAfterMs pollMs
+        (fun sa => do let _ ← runOutput sa)
+        (do pure (← tryWait child).isSome)
+        (sleep pollMs.toUInt32)
+        (do let _ ← waitChild child) := rfl
+
+/-- `tryGoneChildM` returns `none` without reading the report file when `tryWait child` returns `none`. -/
+theorem tryGoneChildM_none {m : Type → Type} [Monad m] [LawfulMonad m] {C E : Type}
+    (tryWait : C → m (Option E)) (readRep : String → m (Option Report × Option Json))
+    (child : C) (reportFile : String) (h : tryWait child = pure none) :
+    tryGoneChildM tryWait readRep child reportFile = pure none := by
+  simp [tryGoneChildM, h]
+
+/-- `tryGoneChildM` reads the report file when `tryWait child` returns `some _`. -/
+theorem tryGoneChildM_some {m : Type → Type} [Monad m] [LawfulMonad m] {C E : Type}
+    (tryWait : C → m (Option E)) (readRep : String → m (Option Report × Option Json))
+    (child : C) (reportFile : String) (e : E) (h : tryWait child = pure (some e)) :
+    tryGoneChildM tryWait readRep child reportFile = (do let r ← readRep reportFile; pure (some r)) := by
+  simp [tryGoneChildM, h]
+
+/-- `waitWorldLiveM` delegates to `waitWorldM` with `getRef w.exited` and `sleep pollMs.toUInt32`. -/
+theorem waitWorldLiveM_eq {m : Type → Type} [Monad m] {C : Type} {R : Type → Type}
+    (lookEvent : m (Option RunEvent)) (getRef : ∀ {α : Type}, R α → m α)
+    (sleep : UInt32 → m Unit) (w : LiveState C R) (pollMs : Nat) :
+    waitWorldLiveM lookEvent getRef sleep w pollMs =
+      waitWorldM lookEvent (getRef w.exited) (sleep pollMs.toUInt32) := rfl
+
+/-- `worldEventLiveM` skips `tryWait` and `readFile` and returns `none` when `w.exited` is already `true`. -/
+theorem worldEventLiveM_exited {m : Type → Type} {ε : Type} [Monad m] [LawfulMonad m] [MonadExcept ε m]
+    {C E : Type} {R : Type → Type}
+    (getRef : ∀ {α : Type}, R α → m α) (setRef : ∀ {α : Type}, R α → α → m Unit)
+    (tryWait : C → m (Option E)) (readFile : System.FilePath → m String) (nowMs : m Nat)
+    (w : LiveState C R) (reportFile : String) (deadlineMs : Option Nat) (beatMs : Nat)
+    (b0 : Nat) (f0 : Bool)
+    (he : getRef w.exited = pure true) (hf : getRef w.deadlineFired = pure f0) (hb : getRef w.lastBeat = pure b0) :
+    worldEventLiveM getRef setRef tryWait readFile nowMs w reportFile deadlineMs beatMs =
+      (do let _ ← nowMs; writeWorldRefsM setRef w ⟨true, f0, b0⟩; pure none) := by
+  have hr : readWorldRefsM getRef w = pure ⟨true, f0, b0⟩ := by
+    simp [readWorldRefsM, he, hf, hb]
+  simp [worldEventLiveM, hr, worldEventM_exited ⟨true, f0, b0⟩ rfl]
+
 private def samplePortsId : RunPortsM Id :=
   { renew := .renewed, stopWorker := .workerStopped, finish := fun _ => .finished, cleanup := .cleaned, poll := none, wait := none }
 
@@ -480,5 +689,24 @@ example : startM (m := Id) (C := fun _ => String) #["true"] #[] "/tmp" "/tmp/p" 
     (fun _ => ()) (fun sa => sa.cmd) 1000 (fun cmd t0 => (cmd, initWorld t0)) =
     ("setsid", ⟨false, false, 1000⟩) := rfl
 example : emitRunEventLineM (m := Id) (fun _ => ()) 1000 "pool" 7 2 .beat = () := rfl
+
+
+example : tryRemoveFileM (fun _ => (Except.error "enoent" : Except String Unit)) "/tmp/x" = .ok () :=
+  tryRemoveFileM_catch _ "/tmp/x" "enoent" rfl
+example : tryReadFileM (fun _ => (Except.error "enoent" : Except String String)) "/tmp/x" = .ok none :=
+  tryReadFileM_catch _ "/tmp/x" "enoent" rfl
+example : readReportFromM (fun _ => (Except.error "enoent" : Except String String)) "/tmp/r" = .ok (none, none) :=
+  readReportFromM_catch _ "/tmp/r" "enoent" rfl
+example : (mkLiveStateM (m := Id) (R := fun α => α) (fun x => x) "child" 500).startMs = 500 := rfl
+example : (readWorldRefsM (m := Id) (R := fun α => α) (fun x => x)
+    { child := (), lastBeat := 42, startMs := 10, lastJson := none, exited := false, deadlineFired := true }) =
+    ⟨false, true, 42⟩ := rfl
+example : Id.run (tryGoneChildM (m := Id) (fun _ => (none : Option UInt32))
+    (fun _ => (none, none)) () "/tmp/r") = none := rfl
+example : Id.run (worldEventLiveM (m := ExceptT String Id) (R := fun α => α)
+    (fun x => pure x) (fun _ _ => pure ())
+    (fun _ => pure (none : Option UInt32)) (fun _ => throw "no") (pure 1000)
+    { child := (), lastBeat := 0, startMs := 0, lastJson := none, exited := true, deadlineFired := false }
+    "/tmp/r" none 150) = .ok none := rfl
 
 end LungSpec.DispatchRunWorld
