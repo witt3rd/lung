@@ -534,6 +534,15 @@ def openWithTransportM {m : Type → Type} {ε : Type} {H : Type} [Monad m] [Mon
     (prof : Json) : m (Except Refusal (Option H)) :=
   openWithM getEnv (fun cfg bearer => mk cfg (exportBatchWithM tr cfg bearer)) prof
 
+/-- Lift a `base` environment lookup into `m` and open an OTLP sink handle over `tr`, eliminating wrapper lambdas in `impl/`. -/
+def openWithLiftM {m base : Type → Type} {ε : Type} {H : Type}
+    [Monad m] [MonadExcept ε m] [MonadLiftT base m] [ToString ε]
+    (getEnv : String → base (Option String))
+    (tr : TransportM m)
+    (mk : Cfg → (List TelemetryEvent.Event → m (Except String Unit)) → H)
+    (prof : Json) : m (Except Refusal (Option H)) :=
+  openWithTransportM (fun k => liftM (getEnv k)) tr mk prof
+
 theorem postReqM_ok {ε : Type} [ToString ε] (tr : TransportM (Except ε)) (req : BatchRequest) (resp : String)
     (h : tr "POST" req.url req.headers "application/json" req.body req.timeoutMs = .ok resp) :
     postReqM tr req = .ok (.ok ()) := by
@@ -583,6 +592,54 @@ theorem openWithTransportM_some_ok {m : Type → Type} {ε : Type} {H : Type}
       pure (.ok (some (mk cfg (exportBatchWithM tr cfg (some tok))))) := by
   simp [openWithTransportM, openWithM_some_ok _ prof cfg varName tok h hb ht]
 
+theorem openWithLiftM_eq {m base : Type → Type} {ε : Type} {H : Type}
+    [Monad m] [MonadExcept ε m] [MonadLiftT base m] [ToString ε]
+    (getEnv : String → base (Option String)) (tr : TransportM m)
+    (mk : Cfg → (List TelemetryEvent.Event → m (Except String Unit)) → H) (prof : Json) :
+    openWithLiftM getEnv tr mk prof = openWithTransportM (fun k => liftM (getEnv k)) tr mk prof := rfl
+
+theorem openWithLiftM_absent {m base : Type → Type} {ε : Type} {H : Type}
+    [Monad m] [LawfulMonad m] [MonadExcept ε m] [MonadLiftT base m] [ToString ε]
+    (getEnv : String → base (Option String)) (tr : TransportM m)
+    (mk : Cfg → (List TelemetryEvent.Event → m (Except String Unit)) → H) :
+    openWithLiftM getEnv tr mk (Json.mkObj []) = pure (.ok none) :=
+  openWithTransportM_absent (fun k => liftM (getEnv k)) tr mk
+
+theorem openWithLiftM_ofProfile_err {m base : Type → Type} {ε : Type} {H : Type}
+    [Monad m] [LawfulMonad m] [MonadExcept ε m] [MonadLiftT base m] [ToString ε]
+    (getEnv : String → base (Option String)) (tr : TransportM m)
+    (mk : Cfg → (List TelemetryEvent.Event → m (Except String Unit)) → H)
+    (prof : Json) (r : Refusal) (h : Cfg.ofProfile prof = .error r) :
+    openWithLiftM getEnv tr mk prof = pure (.error r) :=
+  openWithM_ofProfile_err (fun k => liftM (getEnv k)) _ prof r h
+
+theorem openWithLiftM_some_unset {ε : Type} {H : Type} [ToString ε]
+    (tr : TransportM (Except ε))
+    (mk : Cfg → (List TelemetryEvent.Event → Except ε (Except String Unit)) → H)
+    (prof : Json) (cfg : Cfg) (varName : String)
+    (h : Cfg.ofProfile prof = .ok (some cfg)) (hb : cfg.bearerEnv = some varName) :
+    openWithLiftM (m := Except ε) (base := Id) (fun _ => none) tr mk prof =
+      .ok (.error (.unsetEnv varName)) := by
+  have hnone : (fun (_ : String) => liftM (m := Id) (n := Except ε) (none : Id (Option String))) =
+      (fun _ => pure none) := by
+    funext _; rfl
+  rw [openWithLiftM, openWithTransportM, hnone]
+  exact openWithM_some_unset _ prof cfg varName h hb
+
+theorem openWithLiftM_some_ok {ε : Type} {H : Type} [ToString ε]
+    (tr : TransportM (Except ε))
+    (mk : Cfg → (List TelemetryEvent.Event → Except ε (Except String Unit)) → H)
+    (prof : Json) (cfg : Cfg) (varName tok : String)
+    (h : Cfg.ofProfile prof = .ok (some cfg)) (hb : cfg.bearerEnv = some varName)
+    (ht : tok.isEmpty = false) :
+    openWithLiftM (m := Except ε) (base := Id) (fun _ => some tok) tr mk prof =
+      .ok (.ok (some (mk cfg (exportBatchWithM tr cfg (some tok))))) := by
+  have hsome : (fun (_ : String) => liftM (m := Id) (n := Except ε) (some tok : Id (Option String))) =
+      (fun _ => pure (some tok)) := by
+    funext _; rfl
+  rw [openWithLiftM, openWithTransportM, hsome]
+  exact openWithM_some_ok _ prof cfg varName tok h hb ht
+
 -- Non-vacuity witnesses for `postReqM`, `exportBatchWithM`, and `openWithTransportM`
 example : postReqM (m := Except String) (fun _ _ _ _ _ _ => .ok "")
     ⟨"http://127.0.0.1:4318/v1/logs", "", "{}", 5000⟩ = .ok (.ok ()) :=
@@ -604,6 +661,19 @@ example : exportBatchWithM (m := Except String) (fun _ _ _ _ _ _ => .error "503"
 
 example : openWithTransportM (m := Except String) (fun _ => pure none)
     (fun _ _ _ _ _ _ => .ok "") (fun cfg _ => cfg) (Json.mkObj []) = .ok (.ok none) := rfl
+
+example : openWithLiftM (m := Except String) (base := Id) (fun _ => none)
+    (fun _ _ _ _ _ _ => .ok "") (fun cfg _ => cfg) (Json.mkObj []) = .ok (.ok none) := rfl
+
+example : openWithLiftM (m := Except String) (base := Id) (fun _ => none)
+    (fun _ _ _ _ _ _ => .ok "") (fun cfg _ => cfg) sampleProf =
+    .ok (.error (.unsetEnv "OTLP_BEARER_TOKEN")) :=
+  openWithLiftM_some_unset _ _ sampleProf _ "OTLP_BEARER_TOKEN" rfl rfl
+
+example : openWithLiftM (m := Except String) (base := Id) (fun _ => some "tok-1")
+    (fun _ _ _ _ _ _ => .ok "") (fun cfg _ => cfg) sampleProf =
+    .ok (.ok (some ⟨"http://127.0.0.1:4318", "lung-worker", some "OTLP_BEARER_TOKEN", 10000⟩)) :=
+  openWithLiftM_some_ok _ _ sampleProf _ "OTLP_BEARER_TOKEN" "tok-1" rfl rfl rfl
 
 -- Non-vacuity witnesses for `exportBatchM`
 private def sampleCfg : Cfg := ⟨"http://127.0.0.1:4318", "lung-worker", none, 5000⟩

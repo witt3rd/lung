@@ -17,15 +17,15 @@ structure Handle where
   exportBatch : List TelemetryEvent.Event → IO (Except String Unit)
 
 /-- Build the batch-export boundary over `tr` with an already-resolved optional bearer token. -/
-def mkHandle (tr : Lung.SinkClickHouse.Transport) (cfg : Cfg) (bearer : Option String) : Handle :=
+abbrev mkHandle (tr : Lung.SinkClickHouse.Transport) (cfg : Cfg) (bearer : Option String) : Handle :=
   ⟨cfg, exportBatchWithM tr cfg bearer⟩
 
 /-- Open the OTLP sink from a host profile JSON: returns `.ok none` when `telemetry` or `telemetry.otlp` is absent/`false` (feature off by default), `.ok (some handle)` when configured (and any named `bearer_env` is set), or `.error refusal` (never containing a secret value). -/
-def openWith (tr : Lung.SinkClickHouse.Transport) (prof : Json) : IO (Except Refusal (Option Handle)) :=
-  openWithTransportM (fun k => IO.getEnv k) tr Handle.mk prof
+abbrev openWith (tr : Lung.SinkClickHouse.Transport) (prof : Json) : IO (Except Refusal (Option Handle)) :=
+  openWithLiftM IO.getEnv tr Handle.mk prof
 
 /-- Open the OTLP sink over the real HTTP/TLS substrate. -/
-def open? (prof : Json) : IO (Except Refusal (Option Handle)) :=
+abbrev open? (prof : Json) : IO (Except Refusal (Option Handle)) :=
   openWith Lung.SinkClickHouse.httpTransport prof
 
 end Lung.SinkOtlp
