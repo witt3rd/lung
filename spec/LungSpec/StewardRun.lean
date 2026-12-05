@@ -2,6 +2,7 @@ import LeanJson.Compat
 import LungSpec.PlanState
 import LungSpec.RegisterView
 import LungSpec.StewardWakes
+import LungSpec.ScheduleScore
 import LungSpec.StewardShadow
 import LungSpec.QueueCli
 import LungSpec.Requeue
@@ -2096,7 +2097,23 @@ def runWakeJson {m : Type → Type} [Monad m] (p : Ports m) (wakeRaw : String) (
   let itemQueued := itemMetas.filterMap fun m =>
     if (m.status == "queued" || m.status == "claimed") && !freshEndedIds.contains m.entry.id then some m.entry.id else none
   let queued := (snapQueued ++ itemQueued ++ healed).eraseDups
-  let activeEntries := itemMetas.filterMap fun m => if m.initiativeActive && m.status == "ready" then some m.entry else none
+  -- Finish-first + breadth-first round-robin scheduling (LungSpec.ScheduleScore):
+  -- closing initiatives (<= 2 open items) drain first; within each tier, 1st item of every initiative beats 2nd item of any initiative.
+  let readyMetas := itemMetas.filter fun m => m.initiativeActive && m.status == "ready"
+  let openCountByIni (iniId : String) : Nat :=
+    (itemMetas.filter fun m => m.initiativeId == iniId &&
+      (m.status == "ready" || m.status == "queued" || m.status == "claimed" || m.status == "draft")).length
+  let toSchedItem (m : ItemMeta) : ScheduleScore.SchedItem :=
+    match initiatives.find? (·.initiativeId == m.initiativeId) with
+    | some ini => ⟨m.entry.id, m.initiativeId, ini.goalPriority, ini.priority, m.entry.priority⟩
+    | none => ⟨m.entry.id, m.initiativeId, 999, 999, m.entry.priority⟩
+  let schedCands := readyMetas.map toSchedItem
+  let activeEntries := readyMetas.map fun m =>
+    if m.initiativeId.isEmpty then m.entry
+    else
+      let sc := toSchedItem m
+      let eff := ScheduleScore.effectivePriority (openCountByIni m.initiativeId) schedCands sc
+      { m.entry with priority := eff }
 
   let charter : Charter.Charter := ⟨wi.projectId, "db", some wi.wake.steward, budget, [], ⟨[]⟩, 1⟩
   let planInputs : StewardPlan.Inputs := {
