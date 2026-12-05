@@ -1,3 +1,4 @@
+import Std.Time
 import LungSpec.DispatchRunRead
 /-! # DispatchRunWorld: the run supervisor's stop protocol and its look at the world, as proved functions (decision 0043; roadmap section 3; study `docs/studies/unverified-mass/part-b.md`, item D2)
 
@@ -708,5 +709,109 @@ example : Id.run (worldEventLiveM (m := ExceptT String Id) (R := fun α => α)
     (fun _ => pure (none : Option UInt32)) (fun _ => throw "no") (pure 1000)
     { child := (), lastBeat := 0, startMs := 0, lastJson := none, exited := true, deadlineFired := false }
     "/tmp/r" none 150) = .ok none := rfl
+
+
+
+/-- Read current epoch milliseconds from a `Std.Time.Timestamp` clock action `now`. -/
+def nowMsM {m : Type → Type} [Functor m] (now : m Std.Time.Timestamp) : m Nat :=
+  (fun t => t.toMillisecondsSinceUnixEpoch.val.toNat) <$> now
+
+/-- Pure `Std.Time.Timestamp` to epoch milliseconds conversion. -/
+theorem nowMsM_pure (t : Std.Time.Timestamp) :
+    nowMsM (m := Id) t = t.toMillisecondsSinceUnixEpoch.val.toNat := rfl
+
+theorem nowMsM_eq {m : Type → Type} [Monad m] [LawfulMonad m]
+    (now : m Std.Time.Timestamp) (t : Std.Time.Timestamp) (h : now = pure t) :
+    nowMsM now = pure t.toMillisecondsSinceUnixEpoch.val.toNat := by
+  simp [nowMsM, h]
+
+/-- Assemble `RunPortsEnv m ε` from a `LiveState C R` and typed port callbacks without wrapper lambdas in `impl/`. -/
+def mkRunPortsEnvM {m : Type → Type} [Monad m] {ε C : Type} {R : Type → Type}
+    (getRef : ∀ {α : Type}, R α → m α)
+    (setRef : ∀ {α : Type}, R α → α → m Unit)
+    (doRenew : m (Except ε Bool))
+    (doStop : m Unit)
+    (finishBody : Report → Option Json → Nat → String)
+    (nowMs : m Nat)
+    (doFinish : String → m (Except ε Bool))
+    (onFinish : String → m Unit)
+    (doCleanup : m Unit)
+    (poll wait : m (Option RunEvent))
+    (w : LiveState C R) : RunPortsEnv m ε where
+  doRenew := doRenew
+  doStop := doStop
+  markExited := setRef w.exited true
+  finishBody := finishBody
+  readJson := getRef w.lastJson
+  nowMs := nowMs
+  startMs := w.startMs
+  doFinish := doFinish
+  onFinish := onFinish
+  doCleanup := doCleanup
+  poll := poll
+  wait := wait
+
+theorem mkRunPortsEnvM_markExited {m : Type → Type} [Monad m] {ε C : Type} {R : Type → Type}
+    (getRef : ∀ {α : Type}, R α → m α) (setRef : ∀ {α : Type}, R α → α → m Unit)
+    (doRenew : m (Except ε Bool)) (doStop : m Unit)
+    (finishBody : Report → Option Json → Nat → String) (nowMs : m Nat)
+    (doFinish : String → m (Except ε Bool)) (onFinish : String → m Unit)
+    (doCleanup : m Unit) (poll wait : m (Option RunEvent)) (w : LiveState C R) :
+    (mkRunPortsEnvM getRef setRef doRenew doStop finishBody nowMs doFinish onFinish doCleanup poll wait w).markExited =
+      setRef w.exited true := rfl
+
+theorem mkRunPortsEnvM_readJson {m : Type → Type} [Monad m] {ε C : Type} {R : Type → Type}
+    (getRef : ∀ {α : Type}, R α → m α) (setRef : ∀ {α : Type}, R α → α → m Unit)
+    (doRenew : m (Except ε Bool)) (doStop : m Unit)
+    (finishBody : Report → Option Json → Nat → String) (nowMs : m Nat)
+    (doFinish : String → m (Except ε Bool)) (onFinish : String → m Unit)
+    (doCleanup : m Unit) (poll wait : m (Option RunEvent)) (w : LiveState C R) :
+    (mkRunPortsEnvM getRef setRef doRenew doStop finishBody nowMs doFinish onFinish doCleanup poll wait w).readJson =
+      getRef w.lastJson := rfl
+
+theorem mkRunPortsEnvM_startMs {m : Type → Type} [Monad m] {ε C : Type} {R : Type → Type}
+    (getRef : ∀ {α : Type}, R α → m α) (setRef : ∀ {α : Type}, R α → α → m Unit)
+    (doRenew : m (Except ε Bool)) (doStop : m Unit)
+    (finishBody : Report → Option Json → Nat → String) (nowMs : m Nat)
+    (doFinish : String → m (Except ε Bool)) (onFinish : String → m Unit)
+    (doCleanup : m Unit) (poll wait : m (Option RunEvent)) (w : LiveState C R) :
+    (mkRunPortsEnvM getRef setRef doRenew doStop finishBody nowMs doFinish onFinish doCleanup poll wait w).startMs =
+      w.startMs := rfl
+
+/-- Supervise one run in `m` from a `start` action returning `L`, an `envOf` builder, and a multi-action refusal. -/
+def superviseLiveM {m : Type → Type} [Monad m] {ε L : Type}
+    (refuse : m RunPhase) (start : m L) (envOf : L → RunPortsEnv m ε)
+    (emitLine onEvent : RunEvent → m Unit) : m RunPhase :=
+  superviseM refuse (do pure (envOf (← start))) emitLine onEvent
+
+theorem superviseLiveM_eq {m : Type → Type} [Monad m] [LawfulMonad m] {ε L : Type}
+    (refuse : m RunPhase) (start : m L) (envOf : L → RunPortsEnv m ε)
+    (emitLine onEvent : RunEvent → m Unit) :
+    superviseLiveM refuse start envOf emitLine onEvent =
+      (do let w ← start; superviseRunM refuse (observeRunPortsM (emitEventWith emitLine onEvent) (portsOfM (envOf w)))) := by
+  simp [superviseLiveM, superviseM]
+
+-- Non-vacuity witnesses for `nowMsM`, `mkRunPortsEnvM`, and `superviseLiveM`.
+example : nowMsM (m := Id) (Std.Time.Timestamp.ofMillisecondsSinceUnixEpoch 12345) = 12345 := rfl
+
+example :
+    (mkRunPortsEnvM (m := Id) (ε := String) (R := fun α => α)
+      (fun x => x) (fun _ _ => ())
+      (.ok true) () defaultFinishBody 1000 (fun _ => .ok true) (fun _ => ()) () none none
+      { child := (), lastBeat := 10, startMs := 77, lastJson := none, exited := false, deadlineFired := false }).startMs = 77 := rfl
+
+example :
+    superviseLiveM (m := Id) (ε := String)
+      .closed () (fun _ =>
+        { doRenew := .ok true, doStop := (), markExited := (), finishBody := defaultFinishBody,
+          readJson := none, nowMs := 1000, startMs := 0, doFinish := fun _ => .ok true,
+          onFinish := fun _ => (), doCleanup := (), poll := some .workerGone, wait := none })
+      (fun _ => ()) (fun _ => ()) =
+      superviseRunM (m := Id) .closed
+        (observeRunPortsM (emitEventWith (fun _ => ()) (fun _ => ()))
+          (portsOfM (m := Id) (ε := String)
+            { doRenew := .ok true, doStop := (), markExited := (), finishBody := defaultFinishBody,
+              readJson := none, nowMs := 1000, startMs := 0, doFinish := fun _ => .ok true,
+              onFinish := fun _ => (), doCleanup := (), poll := some .workerGone, wait := none })) := rfl
 
 end LungSpec.DispatchRunWorld

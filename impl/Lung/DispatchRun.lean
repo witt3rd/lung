@@ -46,7 +46,7 @@ abbrev Child := IO.Process.Child { stdin := .null, stdout := .inherit, stderr :=
 
 abbrev Live := LiveState Child IO.Ref
 
-def nowMs : IO Nat := do pure (← Std.Time.Timestamp.now).toMillisecondsSinceUnixEpoch.val.toNat
+def nowMs : IO Nat := nowMsM Std.Time.Timestamp.now
 
 /-- Start the worker in a new session; the session leader writes its pid first, then becomes the worker. -/
 def start (sp : Spec) : IO Live :=
@@ -75,19 +75,18 @@ def waitWorld (sp : Spec) (w : Live) : IO (Option RunEvent) :=
 abbrev observe : (RunEvent → IO Unit) → RunPorts → RunPorts := observeRunPortsM
 
 /-- The effect callbacks over a started worker. -/
-def envOf (sp : Spec) (w : Live) : RunPortsEnv IO Lung.PoolQueue.Err where
-  doRenew := Lung.PoolQueue.renew sp.conn sp.queue sp.msg sp.gen sp.lease
-  doStop := stopSession sp w
-  markExited := w.exited.set true
-  finishBody := sp.finishBody
-  readJson := w.lastJson.get
-  nowMs := nowMs
-  startMs := w.startMs
-  doFinish := Lung.PoolQueue.finish sp.conn sp.queue sp.msg sp.gen
-  onFinish := sp.onFinish
-  doCleanup := sp.cleanup
-  poll := worldEvent sp w
-  wait := waitWorld sp w
+def envOf (sp : Spec) (w : Live) : RunPortsEnv IO Lung.PoolQueue.Err :=
+  mkRunPortsEnvM ST.Ref.get ST.Ref.set
+    (Lung.PoolQueue.renew sp.conn sp.queue sp.msg sp.gen sp.lease)
+    (stopSession sp w)
+    sp.finishBody
+    nowMs
+    (Lung.PoolQueue.finish sp.conn sp.queue sp.msg sp.gen)
+    sp.onFinish
+    sp.cleanup
+    (worldEvent sp w)
+    (waitWorld sp w)
+    w
 
 /-- The ports over a started worker. -/
 def portsOf (sp : Spec) (w : Live) : RunPorts := portsOfM (envOf sp w)
@@ -98,7 +97,7 @@ def emitRunEventLine (sp : Spec) (e : RunEvent) : IO Unit :=
 
 /-- Supervise one claimed item to the end: start the worker and drive the run machine. -/
 def supervise (sp : Spec) : IO RunPhase :=
-  superviseM (throw (IO.userError "the run asked for more than one action at once"))
-    (do pure (envOf sp (← start sp))) (emitRunEventLine sp) sp.onEvent
+  superviseLiveM (throw (IO.userError "the run asked for more than one action at once"))
+    (start sp) (envOf sp) (emitRunEventLine sp) sp.onEvent
 
 end Lung.DispatchRun
