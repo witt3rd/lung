@@ -194,6 +194,20 @@ theorem printOutcome_out (own s d : Option String) (text : String) :
 example : (printOutcome none (some "LAND_PROTECTED=a\n") (some "LAND_PROTECTED=b\n") "").out = ⟨"", "", 0⟩ := by
   simp [printOutcome_out, chooseConf_scripts, render, fileList_empty]; decide +kernel
 
+/-- **Monadic git runner**: builds `{ cmd := "git", args := args.toArray }`, invokes `runProcess`, and returns `(exitCode, stdout)`. -/
+def runGitM {m : Type → Type} [Monad m]
+    (runProcess : IO.Process.SpawnArgs → m IO.Process.Output)
+    (args : List String) : m (UInt32 × String) := do
+  let o ← runProcess { cmd := "git", args := args.toArray }
+  pure (o.exitCode, o.stdout)
+
+/-- **Monadic working-tree reader**: reads `(root : System.FilePath) / path` via `readFile`, returning `none` if an exception is thrown. -/
+def readTreeM {m : Type → Type} {ε : Type} [Monad m] [MonadExcept ε m]
+    (readFile : System.FilePath → m String)
+    (root path : String) : m (Option String) := do
+  let p : System.FilePath := root
+  try pure (some (← readFile (p / path))) catch _ => pure none
+
 /-- **Monadic git port**: runs `git -C root args` via `runGit` and maps the exit status and stdout with `gitStdout`. -/
 def gitM {m : Type → Type} [Monad m]
     (runGit : List String → m (UInt32 × String))
@@ -328,6 +342,33 @@ theorem mainM_dotLand_fallback {m : Type → Type} [Monad m] [LawfulMonad m]
     mainM runGit readTree eprint print (match rev with | some v => [root, v] | none => [root]) =
       runM eprint print (.print own d text) := by
   cases rev <;> simp [mainM, parseArgs, gitM, hlist, gitStdout, hown, hconf, hdot, printOutcome, chooseConf]
+
+/-- **`runGitM` invokes `runProcess` with `cmd := "git"` and `args.toArray`, returning `(o.exitCode, o.stdout)`.** -/
+theorem runGitM_eq {m : Type → Type} [Monad m] [LawfulMonad m]
+    (runProcess : IO.Process.SpawnArgs → m IO.Process.Output)
+    (args : List String) (o : IO.Process.Output)
+    (h : runProcess { cmd := "git", args := args.toArray } = pure o) :
+    runGitM runProcess args = pure (o.exitCode, o.stdout) := by
+  simp [runGitM, h]
+
+/-- **`readTreeM` returns `some s` when `readFile` succeeds on `(root : System.FilePath) / path` under `Except`.** -/
+theorem readTreeM_ok {ε : Type} (readFile : System.FilePath → Except ε String)
+    (root path s : String) (h : readFile ((root : System.FilePath) / path) = .ok s) :
+    readTreeM readFile root path = .ok (some s) := by
+  simp [readTreeM, tryCatch, MonadExcept.tryCatch, tryCatchThe, MonadExceptOf.tryCatch, Except.tryCatch, h]; rfl
+
+/-- **`readTreeM` returns `none` when `readFile` throws under `Except`.** -/
+theorem readTreeM_err {ε : Type} (readFile : System.FilePath → Except ε String)
+    (root path : String) (e : ε) (h : readFile ((root : System.FilePath) / path) = .error e) :
+    readTreeM readFile root path = .ok none := by
+  simp [readTreeM, tryCatch, MonadExcept.tryCatch, tryCatchThe, MonadExceptOf.tryCatch, Except.tryCatch, h]; rfl
+
+/-- Non-vacuity witnesses for `runGitM`, `readTreeM`, `gitM`, `readAtM`, `runM`, and `mainM`. -/
+example : Id.run (runGitM (m := Id) (fun _ => { exitCode := 0, stdout := "a\n", stderr := "" }) ["status"]) = (0, "a\n") := rfl
+example : readTreeM (fun _ => (Except.ok "abc" : Except String String)) "/r" "f" = .ok (some "abc") :=
+  readTreeM_ok _ "/r" "f" "abc" rfl
+example : readTreeM (fun _ => (Except.error "enoent" : Except String String)) "/r" "f" = .ok none :=
+  readTreeM_err _ "/r" "f" "enoent" rfl
 
 /-- Non-vacuity witnesses for `gitM`, `readAtM`, `runM`, and `mainM`. -/
 theorem mainM_witness :
