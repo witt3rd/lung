@@ -3,6 +3,7 @@ import LungSpec.CallNumbers
 import LungSpec.Outcome
 import LungSpec.Session
 import LungSpec.ProviderSwitch
+import LungSpec.MemoryObs
 /-! # LungSpec.JournalEvents: the journal projected into typed telemetry events (decision 0070 V1, V2, V9; 0054 principle 1)
 
 The journal already records every model call, round end and outcome, but with no correlation field and no per-run sequence (`docs/studies/telemetry-audit`, rows 1 to 4). `project` is the PURE function from a run's context
@@ -46,13 +47,34 @@ inductive Seen where
   | llmFailed (f : ProviderFailure)
   | roundEnd (o : VbmWork.Outcome)
   | outcome (o : VbmWork.Outcome)
+  | memory (obs : MemoryObs.Obs) (hwf : obs.wf)
   | other (name : String)
 
 def evName : System.SEvent → String
   | .deliver .. => "deliver" | .llmReply .. => "llm_reply" | .llmFailed _ => "llm_failed" | .toolDone .. => "tool_done"
   | .memoryReply .. => "memory_reply" | .tick _ => "tick" | .gateDone .. => "gate_done" | .cancel => "cancel"
 
-/-- **An entry read by its type** (a `usage` or `gatetime` number, a typed `provider_switch` record, a typed outcome under its record kind, `gate_done`/`tool_done`/`llm_failed` machine events, or the name of what it is). The text of a stored `put` is not read. -/
+/-- Decode a `MemoryObs.Obs` from a journal `Entry` if its kind is `MemoryObs.kind` (`"memory.call"`). -/
+def memoryOfEntry : Entry → Option MemoryObs.Obs
+  | .record k j =>
+    if k == MemoryObs.kind then
+      match LeanJson.Compat.Json.parse j with
+      | .ok v => (MemoryObs.Obs.ofJson v).toOption
+      | .error _ => none
+    else none
+  | _ => none
+
+private def classifyRecordMemory (k j : String) : Option Seen :=
+  if k == MemoryObs.kind then
+    match LeanJson.Compat.Json.parse j with
+    | .ok v =>
+      match h2 : MemoryObs.Obs.ofJson v with
+      | .ok obs => some (.memory obs (MemoryObs.ofJson_wf v obs h2))
+      | .error _ => none
+    | .error _ => none
+  else none
+
+/-- **An entry read by its type** (a `usage` or `gatetime` number, a typed `provider_switch` record, a `memory.call` observation, a typed outcome under its record kind, `gate_done`/`tool_done`/`llm_failed` machine events, or the name of what it is). The text of a stored `put` is not read. -/
 def classify : Entry → Seen
   | .record k j =>
     match CallNumbers.Rec.ofEntry (.record k j) with
@@ -62,9 +84,12 @@ def classify : Entry → Seen
       match ProviderSwitch.SwitchRecord.ofEntry (.record k j) with
       | some r => .providerSwitch r
       | none =>
-        match (LeanJson.Compat.Json.parse j).toOption.bind Outcome.decode with
-        | some o => if k == Session.roundKind then .roundEnd o else if k == "outcome" then .outcome o else .other ("rec:" ++ k)
-        | none => .other ("rec:" ++ k)
+        match classifyRecordMemory k j with
+        | some s => s
+        | none =>
+          match (LeanJson.Compat.Json.parse j).toOption.bind Outcome.decode with
+          | some o => if k == Session.roundKind then .roundEnd o else if k == "outcome" then .outcome o else .other ("rec:" ++ k)
+          | none => .other ("rec:" ++ k)
   | .put .. => .other "put"
   | .header _ => .other "meta"
   | .ev (.gateDone pass _ sz) _ => .gateDone pass sz
@@ -91,6 +116,36 @@ def providerInfraReason : ProviderClass → TelemetryEvent.InfraReason
   | .timeout => .timedOut
   | _ => .unknown
 
+def memOpOf : MemoryObs.Op → TelemetryEvent.MemOp
+  | .recall => .recall
+  | .search => .search
+  | .retain => .retain
+
+def memOutcomeOf : MemoryObs.Out → TelemetryEvent.MemOutcome
+  | .found => .found
+  | .empty => .empty
+  | .unavailable => .unavailable
+  | .retained => .retained
+
+def memReasonOf : MemoryWire.Reason.Kind → TelemetryEvent.MemReason
+  | .transport => .transport
+  | .timeout => .timeout
+  | .malformed => .malformed
+  | .scope => .scope
+  | .cost => .cost
+  | .provider => .provider
+  | .retention => .retention
+
+def memRetentionOf : MemoryObs.Retention → TelemetryEvent.MemRetention
+  | .attested => .attested
+  | .unattested => .unattested
+  | .none => .none
+
+/-- Project a decoded `MemoryObs.Obs` to `TelemetryEvent.Kind.memoryCall`. -/
+def memoryKind (obs : MemoryObs.Obs) : TKind :=
+  .memoryCall (memOpOf obs.op) obs.bank (memOutcomeOf obs.outcome) (obs.reason.map memReasonOf)
+    (memRetentionOf obs.retention) obs.records obs.bytes obs.ms obs.costPico
+
 /-- One entry's event kind and the next state. A call with no price has cost `none`; an unknown entry is a counted loss. -/
 def step (c : Ctx) (s : St) : Seen → TKind × St
   | .usage cl => (.modelCall c.model cl.prompt cl.cached cl.completion (cl.pico.map Nat.repr) cl.modelMs, { s with clock := cl.wall })
@@ -103,6 +158,7 @@ def step (c : Ctx) (s : St) : Seen → TKind × St
   | .outcome o => match o with
     | .blocked k _ _ => (.blocked k.name, s)
     | _ => (.roundEnded (s.rounds + 1) o.tag.name, { s with rounds := s.rounds + 1 })
+  | .memory obs _ => (memoryKind obs, s)
   | .other n => (.loss 1 ("journal:" ++ n), s)
 
 /-- The event numbered `n`, at time `t`. -/
@@ -164,12 +220,24 @@ theorem isDecimal_repr (p : Nat) : TelemetryEvent.isDecimal (Nat.repr p) = true 
   simp [hne]
   exact hd
 
+private theorem memoryKind_costOk (obs : MemoryObs.Obs) (hwf : obs.wf) : (memoryKind obs).costOk = true := by
+  obtain ⟨hrsn, _, hcost⟩ := hwf
+  simp only [memoryKind, TelemetryEvent.Kind.costOk, Bool.and_eq_true]
+  constructor
+  · cases ho : obs.outcome <;> cases hr : obs.reason <;> simp [ho, hr] at hrsn ⊢ <;> rfl
+  · cases hc : obs.costPico with
+    | none => rfl
+    | some s =>
+      simp only [hc] at hcost
+      simpa [TelemetryEvent.isDecimal, MemoryObs.isDecimal] using hcost
+
 theorem costOk_step (c : Ctx) (s : St) (x : Seen) : (step c s x).1.costOk = true := by
   cases x with
   | usage cl => cases h : cl.pico <;> simp [step, h, TelemetryEvent.Kind.costOk, isDecimal_repr]
   | gate _ | providerSwitch _ | gateDone _ _ | toolDone _ _ | llmFailed _ => simp [step, TelemetryEvent.Kind.costOk]
   | roundEnd o => simp [step, TelemetryEvent.Kind.costOk]
   | outcome o => cases o <;> simp [step, TelemetryEvent.Kind.costOk]
+  | memory obs hwf => exact memoryKind_costOk obs hwf
   | other n => simp [step, TelemetryEvent.Kind.costOk]
 
 /-! ## Every produced event is well formed and survives the codec -/
@@ -227,6 +295,7 @@ theorem clock_step (c : Ctx) (s : St) (x : Seen) : (step c s x).2.clock = s.cloc
   | gate _ | providerSwitch _ | gateDone _ _ | toolDone _ _ | llmFailed _ => exact Or.inl rfl
   | roundEnd o => exact Or.inl rfl
   | outcome o => cases o <;> exact Or.inl rfl
+  | memory _ _ => exact Or.inl rfl
   | other n => exact Or.inl rfl
 
 theorem at_go (c : Ctx) : ∀ (xs : List Seen) (n : Nat) (s : St), ∀ e ∈ go c n s xs,
@@ -330,6 +399,7 @@ theorem costs_go (c : Ctx) : ∀ (xs : List Seen) (n : Nat) (s : St),
     | gate _ | providerSwitch _ | gateDone _ _ | toolDone _ _ | llmFailed _ => simp only [costsOf, go, mk, step, List.filterMap_cons] at ih ⊢; rw [ih]
     | roundEnd o => simp only [costsOf, go, mk, step, List.filterMap_cons] at ih ⊢; rw [ih]
     | outcome o => cases o <;> simp only [costsOf, go, mk, step, List.filterMap_cons] at ih ⊢ <;> rw [ih]
+    | memory obs _ => simp only [costsOf, go, mk, step, memoryKind, List.filterMap_cons] at ih ⊢; rw [ih]
     | other n' => simp only [costsOf, go, mk, step, List.filterMap_cons] at ih ⊢; rw [ih]
 
 /-- **The costs the events carry are the journal's**: each model call's cost is its `usage` record's, in order; an unpriced call is `null` (`none`), and it stays so. -/
@@ -427,6 +497,97 @@ example : (project ctx0 [.record "provider_switch" "not-json"]).map (·.kind) =
     [.loss 1 "journal:rec:provider_switch"] := by native_decide
 
 example : ∀ e ∈ project ctx0 [ProviderSwitch.SwitchRecord.toEntry switchRec0, ProviderSwitch.SwitchRecord.toEntry switchRec1],
+    TelemetryEvent.decode (TelemetryEvent.encode e) = .ok e := project_roundtrip _ ctx0_ok _
+
+/-! ## `memory.call` records (S3) -/
+
+private theorem ofEntry_other_memory (j : String) :
+    CallNumbers.Rec.ofEntry (.record MemoryObs.kind j) = none :=
+  CallNumbers.ofEntry_other MemoryObs.kind j (by decide) (by decide)
+
+private theorem switch_other_memory (j : String) :
+    ProviderSwitch.SwitchRecord.ofEntry (.record MemoryObs.kind j) = none := by
+  simp [ProviderSwitch.SwitchRecord.ofEntry, MemoryObs.kind, ProviderSwitch.switchKind]
+
+/-- **A decoded `memory.call` record projects to `TelemetryEvent.Kind.memoryCall` with the record's exact fields.** -/
+theorem memory_event_is_record (c : Ctx) (s : St) (j : String) (v : LeanJson.Compat.Json) (obs : MemoryObs.Obs)
+    (hp : LeanJson.Compat.Json.parse j = .ok v)
+    (hd : MemoryObs.Obs.ofJson v = .ok obs) :
+    (step c s (classify (.record MemoryObs.kind j))).1 = memoryKind obs := by
+  have h1 := ofEntry_other_memory j
+  have h2 := switch_other_memory j
+  have hcm : classifyRecordMemory MemoryObs.kind j = some (.memory obs (MemoryObs.ofJson_wf v obs hd)) := by
+    unfold classifyRecordMemory
+    simp only [beq_self_eq_true, ite_true, hp]
+    split
+    · next obs' hd' =>
+      have : obs' = obs := by
+        rw [hd] at hd'
+        injection hd' with h
+        exact h.symm
+      subst this
+      rfl
+    · next e he =>
+      rw [hd] at he
+      cases he
+  simp [classify, h1, h2, hcm, step]
+
+/-- **A `memory.call` record never enters `costsOf` / `journalCosts`**: memory spend is a separate account from model-call spend. -/
+theorem memory_not_cost (c : Ctx) (obs : MemoryObs.Obs) (hwf : obs.wf) (s : St) :
+    costsOf [mk c 1 (step c s (.memory obs hwf)).2.clock (step c s (.memory obs hwf)).1] = [] := by
+  rfl
+
+/-- **An undecodable `memory.call` record stays a counted loss** (`loss 1 "journal:rec:memory.call"`), never dropped and never defaulted. -/
+theorem undecodable_is_loss (c : Ctx) (s : St) (j : String)
+    (hfail : match LeanJson.Compat.Json.parse j with
+      | .ok v => (MemoryObs.Obs.ofJson v).toOption = none
+      | .error _ => True) :
+    (step c s (classify (.record MemoryObs.kind j))).1 = .loss 1 ("journal:rec:" ++ MemoryObs.kind) := by
+  have h1 := ofEntry_other_memory j
+  have h2 := switch_other_memory j
+  have hcm : classifyRecordMemory MemoryObs.kind j = none := by
+    unfold classifyRecordMemory
+    simp only [beq_self_eq_true, ite_true]
+    cases hp : LeanJson.Compat.Json.parse j with
+    | error e => rfl
+    | ok v =>
+      simp only [hp] at hfail ⊢
+      split
+      · next obs hd =>
+        simp [hd, Except.toOption] at hfail
+      · rfl
+  have hnot : (LeanJson.Compat.Json.parse j).toOption.bind Outcome.decode = none ∨
+      ∃ o, (LeanJson.Compat.Json.parse j).toOption.bind Outcome.decode = some o := by
+    cases (LeanJson.Compat.Json.parse j).toOption.bind Outcome.decode with
+    | none => exact Or.inl rfl
+    | some o => exact Or.inr ⟨o, rfl⟩
+  rcases hnot with ho | ⟨o, ho⟩
+  · simp [classify, h1, h2, hcm, ho, step]; rfl
+  · simp [classify, h1, h2, hcm, ho, step]; rfl
+
+/-! ## `memory.call` non-vacuity witnesses -/
+
+private def memObs0 : MemoryObs.Obs :=
+  MemoryObs.obsOf .recall "b1" (.found [⟨"b1", "i1", "secret prose", "s1", "d1"⟩]) ⟨.found [], .attested⟩ 42 512 (some "15000")
+
+private def memObs1 : MemoryObs.Obs :=
+  MemoryObs.obsOf .recall "b1" (.unavailable ⟨.timeout, "slow"⟩) ⟨.unavailable ⟨.timeout, "slow"⟩, .attested⟩ 300 0 none
+
+private def memEntry0 : Entry := .record MemoryObs.kind memObs0.toJson.compress
+private def memEntry1 : Entry := .record MemoryObs.kind memObs1.toJson.compress
+
+example : (project ctx0 [memEntry0, memEntry1]).map (·.kind) = [memoryKind memObs0, memoryKind memObs1] := by
+  native_decide
+
+example : costsOf (project ctx0 [memEntry0, memEntry1]) = [] := by native_decide
+
+example : (project ctx0 [.record MemoryObs.kind "not-json"]).map (·.kind) =
+    [.loss 1 "journal:rec:memory.call"] := by native_decide
+
+example : (project ctx0 [.record MemoryObs.kind "{\"kind\":\"memory.call\",\"op\":\"bogus\"}"]).map (·.kind) =
+    [.loss 1 "journal:rec:memory.call"] := by native_decide
+
+example : ∀ e ∈ project ctx0 [memEntry0, memEntry1],
     TelemetryEvent.decode (TelemetryEvent.encode e) = .ok e := project_roundtrip _ ctx0_ok _
 
 end LungSpec.JournalEvents

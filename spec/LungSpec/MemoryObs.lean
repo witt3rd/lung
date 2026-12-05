@@ -306,6 +306,38 @@ private theorem checkRecords_ok (outcome : Out) (records : Nat) :
     checkRecords outcome records = .ok () ↔ (0 < records ↔ outcome = .found) := by
   cases outcome <;> cases records <;> simp [checkRecords]
 
+/-- Every decoded observation is well formed (`reason` iff `unavailable`, `records > 0` iff `found`, and `costPico` absent or decimal). -/
+theorem ofJson_wf (j : Json) (o : Obs) (h : Obs.ofJson j = .ok o) : o.wf := by
+  unfold Obs.ofJson at h
+  cases h1 : decodeObj j with | error e => simp [h1] at h | ok u =>
+  cases h2 : decodeKind j with | error e => simp [h1, h2] at h | ok u2 =>
+  cases h3 : decodeOp j with | error e => simp [h1, h2, h3] at h | ok op =>
+  cases h4 : reqStr j "bank" with | error e => simp [h1, h2, h3, h4] at h | ok bank =>
+  cases h5 : decodeOutcome j with | error e => simp [h1, h2, h3, h4, h5] at h | ok outcome =>
+  cases h6 : decodeReason j with | error e => simp [h1, h2, h3, h4, h5, h6] at h | ok reason =>
+  cases h7 : checkReason outcome reason with | error e => simp [h1, h2, h3, h4, h5, h6, h7] at h | ok u7 =>
+  cases h8 : decodeRetention j with | error e => simp [h1, h2, h3, h4, h5, h6, h7, h8] at h | ok ret =>
+  cases h9 : reqNat j "records" with | error e => simp [h1, h2, h3, h4, h5, h6, h7, h8, h9] at h | ok recs =>
+  cases h10 : reqNat j "bytes" with | error e => simp [h1, h2, h3, h4, h5, h6, h7, h8, h9, h10] at h | ok bytes =>
+  cases h11 : reqNat j "ms" with | error e => simp [h1, h2, h3, h4, h5, h6, h7, h8, h9, h10, h11] at h | ok ms =>
+  cases h12 : checkRecords outcome recs with | error e => simp [h1, h2, h3, h4, h5, h6, h7, h8, h9, h10, h11, h12] at h | ok u12 =>
+  cases h13 : reqCost j "costPico" with | error e => simp [h1, h2, h3, h4, h5, h6, h7, h8, h9, h10, h11, h12, h13] at h | ok cost =>
+  simp only [h1, h2, h3, h4, h5, h6, h7, h8, h9, h10, h11, h12, h13, Except.ok.injEq] at h
+  subst h
+  refine ⟨(checkReason_ok outcome reason).1 h7, (checkRecords_ok outcome recs).1 h12, ?_⟩
+  unfold reqCost at h13
+  cases h14 : reqOptStr j "costPico" with
+  | error e => simp [h14] at h13
+  | ok opt =>
+    simp only [h14] at h13
+    cases opt with
+    | none => simp at h13; subst h13; trivial
+    | some s =>
+      simp only at h13
+      split at h13
+      · simp at h13; subst h13; assumption
+      · simp at h13
+
 /-- **Round trip**: any well-formed `Obs` encodes and decodes back identically. -/
 theorem ofJson_toJson (o : Obs) (hwf : o.wf) : Obs.ofJson o.toJson = .ok o := by
   obtain ⟨hrsn, hrec, hcost⟩ := hwf
