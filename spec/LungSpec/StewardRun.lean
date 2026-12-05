@@ -2136,7 +2136,14 @@ def runWakeJson {m : Type → Type} [Monad m] (p : Ports m) (wakeRaw : String) (
   let snapQueued := snapParsed.map (·.1)
   let held := snapParsed.foldl (fun acc (_, fs) => acc ++ fs) []
 
-  let outcomeJsons := outcomeLines.map BlockDigest.ofLine
+  -- Scope outcomes to this wake's project so a shared `pool` queue never leaks another project's
+  -- plans, spend, or blocks into this steward (rows with no `body.project` stay visible for legacy/test fixtures).
+  let wakeProject := stewardProjectSlug wi.wake.steward
+  let outcomeMatchesProject (j : Json) : Bool :=
+    match (j.getObjVal? "body").toOption >>= fun b => (b.getObjValAs? String "project").toOption with
+    | some proj => proj.isEmpty || proj == wakeProject
+    | none => true
+  let outcomeJsons := (outcomeLines.map BlockDigest.ofLine).filter outcomeMatchesProject
   let dig := BlockDigest.digest (curAtUs, curMsgId) outcomeJsons
   let allDecodedRows := outcomeJsons.filterMap BlockDigest.decodeRow
   let freshRows := allDecodedRows.filter fun r => decide (BlockDigest.ltK (curAtUs, curMsgId) r.key)
