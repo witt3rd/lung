@@ -420,13 +420,13 @@
             >
               <defs>
                 <marker id="arrow-muted" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto">
-                  <polygon points="0 0, 8 3, 0 6" fill="#475569" />
+                  <polygon points="0 0, 8 3, 0 6" class="marker-muted" />
                 </marker>
                 <marker id="arrow-active" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto">
-                  <polygon points="0 0, 8 3, 0 6" fill="#5b9cf6" />
+                  <polygon points="0 0, 8 3, 0 6" class="marker-active" />
                 </marker>
                 <marker id="arrow-block" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto">
-                  <polygon points="0 0, 8 3, 0 6" fill="#fbbf24" />
+                  <polygon points="0 0, 8 3, 0 6" class="marker-block" />
                 </marker>
               </defs>
               {#each graphLayout.edges as edge (`${edge.fromId}->${edge.toId}`)}
@@ -674,13 +674,22 @@
     inset: 0;
     pointer-events: none;
   }
+  .marker-muted {
+    fill: var(--lung-text-subtle);
+  }
+  .marker-active {
+    fill: var(--lung-accent);
+  }
+  .marker-block {
+    fill: var(--lung-status-warn);
+  }
   .edge-path {
-    stroke: #475569;
+    stroke: var(--lung-border-strong);
     stroke-width: 1.75;
     transition: opacity 0.15s ease, stroke 0.15s ease;
   }
   .edge-path.blocking {
-    stroke: rgba(251, 191, 36, 0.55);
+    stroke: color-mix(in srgb, var(--lung-status-warn) 55%, transparent);
     stroke-dasharray: 5 3;
   }
   .edge-path.highlighted {

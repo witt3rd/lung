@@ -38,7 +38,6 @@ function walk(d) {
   return out;
 }
 for (const f of walk("ui/src")) {
-  if (f.endsWith("/MapRelView.svelte")) continue;
   const m = fs.readFileSync(f, "utf8").match(/<style[^>]*>([\s\S]*?)<\/style>/);
   if (!m) continue;
   for (const line of m[1].split("\n")) {
