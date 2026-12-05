@@ -1,0 +1,63 @@
+{
+  "initiative_id": "c6516f48-4288-4b36-8996-b8bdbb4edaf6",
+  "initiative_slug": "I-08",
+  "assessment": {
+    "current_state": "All six S1/S2 specs (IncidentSignature, Incident, Triage, InvestigationBrief, AutonomyClass, Verify) plus S3's pure state-transition spec `spec/LungSpec/TriageWake.lean` (d10720b) and pgroll migration `pool/migrations/0024_incidents_0078.json` (4652296) have landed on main. However, `spec/LungSpec/IncidentDb.lean` and `impl/Lung/IncidentDb.lean` from plan-I-08-1.json have not landed yet, `TriageWake` has no JSON wake codec or `IncidentDb` bridge, and `lung-steward` (`StewardRun.lean` / `Steward.lean`) still only writes the legacy 4-status `lung.incidents` table via `recordIncidentSql` without dispatching `triage_wake`.",
+    "rationale": "Per AGENTS.md (spec-first, branch-by-abstraction, no feature flags, all state in Postgres 0080) and `docs/studies/self-healing/design.md` \u00a710.3 (Slice S3: smallest first live loop), this wave breaks the remaining S3 DB/codec/adapter work into small (~150-line), file-disjoint, offline-verifiable items that avoid all files currently active in other initiatives (`StewardRun.lean`, `Steward.lean`, `PoolQueue.lean`, `ServeMain.lean`, `OrchestrateMain.lean`, `lakefile.lean`, `.land/areas.json`): (1) `i08-s3-incident-db-rows-spec` (~150 lines): add unwired `spec/LungSpec/IncidentDb.lean` defining `IncidentRow`, `OccurrenceRow`, `IncidentEventRow`, `Refusal`, JSON decoders (`ofJson` with roundtrip/refusal theorems), and `wellFormed` invariants matching `0024_incidents_0078.json`; (2) `i08-s3-incident-db-sql-spec` (depends on `i08-s3-incident-db-rows-spec`, ~150 lines): add unwired `spec/LungSpec/IncidentDbSql.lean` defining parameterised SQL builders (`selectIncidentBySignatureSql`, `upsertIncidentSql`, `recordOccurrenceSql`, `appendIncidentEventSql`, `insertTriageAskSql`) with SQL-parameter completeness and meta-escalation theorems; (3) `i08-s3-triage-wake-codec-spec` (~150 lines): add unwired `spec/LungSpec/TriageWakeCodec.lean` providing JSON decode/encode for `TriageWake.TriageWakeMsg` and `TriageEffect`, plus `decode_encode_roundtrip` and fail-closed refusal theorems; (4) `i08-s3-incident-db-port` (depends on `i08-s3-incident-db-sql-spec`, ~150 lines): add `impl/Lung/IncidentDb.lean` as a thin Postgres I/O adapter over `LungSpec.IncidentDb` / `LungSpec.IncidentDbSql` and `Lung.PoolQueue.Conn` (following `Lung.HoldsRunsDb`); and (5) `i08-s3-incident-db-check` (depends on `i08-s3-incident-db-port`, ~150 lines): add `impl/Lung/IncidentDbCheck.lean` (`def selfTest : IO UInt32`, auto-discovered by `scripts/gen-aggregates.sh`) testing `IncidentDb` row codecs, SQL builders, and fake-`psql` fail-closed I/O offline.",
+    "priorities": "P0: (1) `i08-s3-incident-db-rows-spec` (`spec/LungSpec/IncidentDb.lean`), (2) `i08-s3-incident-db-sql-spec` (`spec/LungSpec/IncidentDbSql.lean`), and (3) `i08-s3-triage-wake-codec-spec` (`spec/LungSpec/TriageWakeCodec.lean`) \u2014 all small, unwired Lean specs with non-vacuity witnesses. P1: (4) `i08-s3-incident-db-port` (`impl/Lung/IncidentDb.lean`) and (5) `i08-s3-incident-db-check` (`impl/Lung/IncidentDbCheck.lean`) \u2014 thin Postgres adapter and offline `lung-check` suite.",
+    "risks": "Worker sandboxes are offline and cannot connect to Postgres, so `IncidentDb` is verified offline via Lean proofs and `IncidentDbCheck` over a fake `psql` script in `TMPDIR` (live Postgres conformance runs in `LAND_RC_CMD`). Splitting `IncidentDb` (rows/JSON), `IncidentDbSql` (SQL builders), `IncidentDb` port, and `IncidentDbCheck` into separate ~150-line files prevents money-fuse timeouts that hit oversized monolithic DB specs, and keeps every item strictly file-disjoint from I-15, I-19, and I-20. Wiring `triage_wake` into `StewardRun.lean`/`Steward.lean` and emitting `triage_wake` from `PoolQueue`/`WorkMain` (and deleting legacy `recordIncidentSql` / `blocks --requeue`) will follow in Wave 3 once these building blocks land and I-19's `StewardRun.lean`/`PoolQueue.lean` items clear."
+  },
+  "items": [
+    {
+      "slug": "i08-s3-incident-db-rows-spec",
+      "title": "Self-healing (I-08 S3): add unwired LungSpec.IncidentDb spec with 8-state IncidentRow, OccurrenceRow, IncidentEventRow, JSON codecs, and roundtrip theorems",
+      "files": [
+        "spec/LungSpec/IncidentDb.lean"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i08-s3-incident-db-sql-spec",
+      "title": "Self-healing (I-08 S3): add unwired LungSpec.IncidentDbSql spec with parameterised 0078 incident/occurrence/event SQL builders and completeness proofs",
+      "files": [
+        "spec/LungSpec/IncidentDbSql.lean"
+      ],
+      "deps": [
+        "i08-s3-incident-db-rows-spec"
+      ],
+      "priority": 0
+    },
+    {
+      "slug": "i08-s3-triage-wake-codec-spec",
+      "title": "Self-healing (I-08 S3): add unwired LungSpec.TriageWakeCodec spec with JSON decode/encode for TriageWakeMsg and TriageEffect plus roundtrip proofs",
+      "files": [
+        "spec/LungSpec/TriageWakeCodec.lean"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i08-s3-incident-db-port",
+      "title": "Self-healing (I-08 S3): add thin Postgres I/O adapter impl/Lung/IncidentDb.lean over LungSpec.IncidentDb and LungSpec.IncidentDbSql",
+      "files": [
+        "impl/Lung/IncidentDb.lean"
+      ],
+      "deps": [
+        "i08-s3-incident-db-sql-spec"
+      ],
+      "priority": 1
+    },
+    {
+      "slug": "i08-s3-incident-db-check",
+      "title": "Self-healing (I-08 S3): add offline lung-check suite impl/Lung/IncidentDbCheck.lean covering IncidentDb codecs, SQL builders, and fake-psql port",
+      "files": [
+        "impl/Lung/IncidentDbCheck.lean"
+      ],
+      "deps": [
+        "i08-s3-incident-db-port"
+      ],
+      "priority": 1
+    }
+  ]
+}
