@@ -346,6 +346,34 @@ theorem askWithM_no_call_no_trail {m : Type → Type} [Monad m] [LawfulMonad m]
     · rw [hk0]; simp [orchCallInput, orchBodyOf, orchCallOf, callOf, JudgeRead.requestFor]
   simp [askWithM, hBody, ht, trailWrites_none, shadowStepM_none _ _ _ _ _ _ _ _ hs]
 
+/-- **Ensure the trail directory exists and durably append one trail line**, ignoring any I/O error so a
+trail-write failure never aborts the orchestrator's judge step. -/
+def appendTrailLineM {m : Type → Type} {ε : Type} [Monad m] [MonadExcept ε m]
+    (createDirAll : System.FilePath → m Unit)
+    (appendDurable : String → ByteArray → m Unit)
+    (path : String) (parent : System.FilePath) (line : ByteArray) : m Unit :=
+  tryCatch (do createDirAll parent; appendDurable path line) (fun _ => pure ())
+
+/-- When `createDirAll` and `appendDurable` both succeed, `appendTrailLineM` succeeds with `()`. -/
+theorem appendTrailLineM_ok {ε : Type} (path : String) (parent : System.FilePath) (line : ByteArray) :
+    appendTrailLineM (m := Except ε) (fun _ => pure ()) (fun _ _ => pure ()) path parent line = pure () :=
+  rfl
+
+/-- When `createDirAll` throws, `appendTrailLineM` catches the exception and returns `()`. -/
+theorem appendTrailLineM_err_dir {ε : Type} (e : ε)
+    (appendDurable : String → ByteArray → Except ε Unit)
+    (path : String) (parent : System.FilePath) (line : ByteArray) :
+    appendTrailLineM (m := Except ε) (fun _ => throw e) appendDurable path parent line = pure () := by
+  simp [appendTrailLineM, tryCatch, MonadExcept.tryCatch, tryCatchThe, MonadExceptOf.tryCatch,
+    Except.tryCatch, throw, throwThe, MonadExceptOf.throw, bind, Except.bind]
+
+/-- When `createDirAll` succeeds and `appendDurable` throws, `appendTrailLineM` catches the exception and returns `()`. -/
+theorem appendTrailLineM_err_append {ε : Type} (e : ε)
+    (path : String) (parent : System.FilePath) (line : ByteArray) :
+    appendTrailLineM (m := Except ε) (fun _ => pure ()) (fun _ _ => throw e) path parent line = pure () := by
+  simp [appendTrailLineM, tryCatch, MonadExcept.tryCatch, tryCatchThe, MonadExceptOf.tryCatch,
+    Except.tryCatch, throw, throwThe, MonadExceptOf.throw, bind, Except.bind, pure, Except.pure]
+
 /-- **Read the host profile's JSON** over `getEnv` and `readText` ports (`none` when unreadable or not JSON). -/
 def readProfileM {m : Type → Type} [Monad m]
     (getEnv : String → m (Option String))
@@ -436,6 +464,15 @@ example : Id.run (askWithM (m := Id) (fun _ _ _ _ => .error "unused")
     (fun _ _ => .progressing)
     { model := "m", url := "u", key := "", bound := 0 } "t" 1 (.checks "x") 0) =
     .judged .progressing := rfl
+example : appendTrailLineM (m := Except String) (fun _ => pure ()) (fun _ _ => pure ())
+    "/tmp/trail.jsonl" (System.FilePath.mk "/tmp") ByteArray.empty = pure () :=
+  appendTrailLineM_ok _ _ _
+example : appendTrailLineM (m := Except String) (fun _ => throw "mkdir failed") (fun _ _ => pure ())
+    "/tmp/trail.jsonl" (System.FilePath.mk "/tmp") ByteArray.empty = pure () :=
+  appendTrailLineM_err_dir "mkdir failed" _ _ _ _
+example : appendTrailLineM (m := Except String) (fun _ => pure ()) (fun _ _ => throw "write failed")
+    "/tmp/trail.jsonl" (System.FilePath.mk "/tmp") ByteArray.empty = pure () :=
+  appendTrailLineM_err_append "write failed" _ _ _
 example : Id.run (readProfileM (m := Id) (fun _ => none) (fun _ => none)) = none := rfl
 example : (Id.run (configFromEnvM (m := Id) (pure ⟨"m", "u", "k", 5000⟩) (fun _ => none) (fun _ => none)
     (pure "/t") (fun _ => none) (fun _ => none) "id")).bound = 5000 := rfl

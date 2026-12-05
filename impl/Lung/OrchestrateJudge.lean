@@ -51,7 +51,7 @@ def askWith (combine : List (String × LungSpec.Judge.Judgment) → LungSpec.Jud
     LungSpec.JudgeRound.Facts.mk
     LungSpec.JudgeRound.trailOf
     Lung.sha256Hex
-    (fun t parent line => try IO.FS.createDirAll parent; Lung.appendDurable t line catch _ => pure ())
+    (LungSpec.JudgeSteps.appendTrailLineM IO.FS.createDirAll Lung.appendDurable)
     combine c task round fb spent
 
 /-- **Ask the decision model**, and decide with the spec's table. `task` is the item's intent; `fb` the failure the last round was given (carried whole); `spent` the task's picodollars so far. The shadow, when the profile turns it on, is recorded and
