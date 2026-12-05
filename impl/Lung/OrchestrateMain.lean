@@ -31,16 +31,16 @@ export LungSpec.OrchestrateMainRead (cloudLanderConfigOfEnv)
 
 private abbrev portsHooks :
     LungSpec.OrchestrateMainRead.PortsHooks IO (IO.Ref Nat) (IO.Ref (Option String)) Lung.OrchestrateJudge.Config Lung.Jnl.Journal IO.FS.Handle :=
-  LungSpec.OrchestrateMainRead.mkPortsHooksM
-    IO.monoMsNow Std.Time.Timestamp.now (fun p => System.FilePath.isDir p)
-    (fun x => IO.mkRef x) (fun r f => r.modify f) (fun r => r.get) (fun r f => r.modifyGet f)
-    (fun r f => r.modify f) (fun r => r.get)
+  LungSpec.OrchestrateMainRead.mkPortsHooksLiftM
+    IO.monoMsNow Std.Time.Timestamp.now System.FilePath.isDir
+    IO.mkRef ST.Ref.modify ST.Ref.get ST.Ref.modifyGet
+    ST.Ref.modify ST.Ref.get
     Lung.OrchestrateJudge.configFromEnv LungSpec.JudgeSteps.Config.trail Lung.OrchestrateJudge.ask
     Lung.OrchestrateTaskAgent.runPort
-    Lung.CloudLander.validatePort (fun d c cmd => Lung.OrchestrateLander.validatePort d c cmd)
-    Lung.CloudLander.pushPort (fun d c cmd => Lung.OrchestrateLander.pushPort d c cmd)
+    Lung.CloudLander.validatePort @Lung.OrchestrateLander.validatePort
+    Lung.CloudLander.pushPort @Lung.OrchestrateLander.pushPort
     IO.FS.createDirAll Lung.appendDurable
-    (fun j kh => Lung.Jnl.Journal.open (Lung.Jnl.fileLog j) (some j) (writer := false) (keyHome := kh))
+    Lung.Jnl.fileLog @Lung.Jnl.Journal.open
     IO.println IO.FS.Handle.putStrLn IO.FS.Handle.flush
 
 /-- The ports of the first deployment, delegating orchestration to `LungSpec.OrchestrateMainRead.portsOfHooksM`. -/
@@ -53,9 +53,9 @@ abbrev refuse : LungSpec.OrchestrateMainRead.Failure → IO UInt32 :=
   LungSpec.OrchestrateMainRead.refuseM IO.eprintln
 
 def main (args : List String) : IO UInt32 :=
-  LungSpec.OrchestrateMainRead.mainWithHooksM IO.eprintln
-    (fun p => IO.FS.readFile p) (fun p => IO.FS.createDirAll p) (fun k => IO.getEnv k)
-    (fun p => IO.FS.Handle.mk p .append) (fun x => IO.mkRef x) (fun x => IO.mkRef x)
+  LungSpec.OrchestrateMainRead.mainWithHooksLiftM IO.eprintln
+    IO.FS.readFile IO.FS.createDirAll IO.getEnv
+    IO.FS.Handle.mk IO.mkRef IO.mkRef
     portsHooks Lung.Orchestrate.run args
 
 end Lung.OrchestrateMain

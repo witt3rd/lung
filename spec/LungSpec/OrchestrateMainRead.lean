@@ -635,6 +635,43 @@ def mkPortsHooksM {m : Type → Type} {ε RN RO JCfg Jnl THandle : Type}
   putTraceLine := putTraceLine
   flushTrace := flushTrace
 
+/-- Assemble `PortsHooks` in `m` from concrete lifted primitives (`BaseIO`/`IO` style, `System.FilePath`, and raw journal opener), keeping all hook-binding wrappers in spec. -/
+def mkPortsHooksLiftM {m b : Type → Type} {ε RN RO JCfg Jnl LB THandle : Type}
+    [Monad m] [MonadExcept ε m] [MonadLiftT b m]
+    (monoMsNow : b Nat)
+    (nowTimestamp : m Std.Time.Timestamp)
+    (isDirPath : System.FilePath → b Bool)
+    (mkRefNat : Nat → b RN)
+    (modifyRefNat : RN → (Nat → Nat) → m Unit)
+    (getRefNat : RN → m Nat)
+    (modifyGetRefNat : RN → (Nat → (Nat × Nat) × Nat) → m (Nat × Nat))
+    (modifyRefOpt : RO → (Option String → Option String) → m Unit)
+    (getRefOpt : RO → m (Option String))
+    (loadJudge : String → m JCfg)
+    (judgeTrail : JCfg → Option String)
+    (askJudge : JCfg → String → Nat → Feedback → Nat → m Event)
+    (runTaskAgent : AgentSpec → RN → Nat → AgentMode → m Event)
+    (validateCloud : LungSpec.CloudLanderPlan.Config → String → String → m Event)
+    (validateLocal : String → String → Array String → m Event)
+    (pushCloud : LungSpec.CloudLanderPlan.Config → String → String → m Event)
+    (pushLocal : String → String → Array String → m Event)
+    (createDirAll : System.FilePath → m Unit)
+    (appendDurable : String → ByteArray → m Unit)
+    (fileLog : String → LB)
+    (openJournalWith : LB → Option String → Bool → Bool → Bool → Option String → m (Jnl × Array LungSpec.Entry))
+    (printReport : String → m Unit)
+    (putTraceLine : THandle → String → m Unit)
+    (flushTrace : THandle → m Unit) :
+    PortsHooks m RN RO JCfg Jnl THandle :=
+  mkPortsHooksM (liftM monoMsNow) nowTimestamp (fun p => liftM (isDirPath ⟨p⟩))
+    (fun x => liftM (mkRefNat x)) modifyRefNat getRefNat modifyGetRefNat
+    modifyRefOpt getRefOpt
+    loadJudge judgeTrail askJudge runTaskAgent
+    validateCloud validateLocal pushCloud pushLocal
+    createDirAll appendDurable
+    (fun j kh => openJournalWith (fileLog j) (some j) false false true kh)
+    printReport putTraceLine flushTrace
+
 /-- Monadic orchestration of `Lung.OrchestrateMain.main` over typed effect ports. -/
 def mainM {m : Type → Type} [Monad m]
     (refuse : Failure → m UInt32)
@@ -675,6 +712,28 @@ def mainWithHooksM {m : Type → Type} {ε RN RO JCfg Jnl THandle S : Type}
       (fun sp prev rounds commit trace cl => portsOfHooksM hooks sp prev rounds commit trace cl)
       runOrch)
     args
+
+/-- End-to-end `main` wiring over `PortsHooks` accepting `System.FilePath` primitives, `IO.FS.Mode.append` handle opening, and `MonadLiftT` for `BaseIO`-style `getEnv`/`mkRef`. -/
+def mainWithHooksLiftM {m b : Type → Type} {ε RN RO JCfg Jnl THandle S : Type}
+    [Monad m] [MonadExcept ε m] [MonadLiftT b m]
+    (eprintln : String → m Unit)
+    (readFilePath : System.FilePath → m String)
+    (createDirPath : System.FilePath → m Unit)
+    (getEnv : String → b (Option String))
+    (openHandle : System.FilePath → IO.FS.Mode → m THandle)
+    (mkRefNat : Nat → b RN)
+    (mkRefOpt : Option String → b RO)
+    (hooks : PortsHooks m RN RO JCfg Jnl THandle)
+    (runOrch : VbmOrchestrator.Config → PortsM m → m S)
+    (args : List String) : m UInt32 :=
+  mainWithHooksM eprintln
+    (fun p => readFilePath ⟨p⟩)
+    (fun p => createDirPath ⟨p⟩)
+    (fun k => liftM (getEnv k))
+    (fun p => openHandle ⟨p⟩ .append)
+    (fun x => liftM (mkRefNat x))
+    (fun x => liftM (mkRefOpt x))
+    hooks runOrch args
 
 /-! ## What is proved -/
 
@@ -1347,6 +1406,79 @@ theorem mainWithHooksM_read_err {ε RN RO JCfg Jnl THandle S : Type}
         runOrch)
       path (tryOptM_err err)
 
+/-- `mkPortsHooksLiftM` delegates to `mkPortsHooksM` with lifted primitives, `System.FilePath.mk` for `isDir`, and `(fileLog j, some j, false, false, true, kh)` for `openJournal`. -/
+theorem mkPortsHooksLiftM_eq {m b : Type → Type} {ε RN RO JCfg Jnl LB THandle : Type}
+    [Monad m] [MonadExcept ε m] [MonadLiftT b m]
+    (monoMsNow : b Nat) (nowTimestamp : m Std.Time.Timestamp)
+    (isDirPath : System.FilePath → b Bool) (mkRefNat : Nat → b RN)
+    (modifyRefNat : RN → (Nat → Nat) → m Unit) (getRefNat : RN → m Nat)
+    (modifyGetRefNat : RN → (Nat → (Nat × Nat) × Nat) → m (Nat × Nat))
+    (modifyRefOpt : RO → (Option String → Option String) → m Unit) (getRefOpt : RO → m (Option String))
+    (loadJudge : String → m JCfg) (judgeTrail : JCfg → Option String)
+    (askJudge : JCfg → String → Nat → Feedback → Nat → m Event)
+    (runTaskAgent : AgentSpec → RN → Nat → AgentMode → m Event)
+    (validateCloud : LungSpec.CloudLanderPlan.Config → String → String → m Event)
+    (validateLocal : String → String → Array String → m Event)
+    (pushCloud : LungSpec.CloudLanderPlan.Config → String → String → m Event)
+    (pushLocal : String → String → Array String → m Event)
+    (createDirAll : System.FilePath → m Unit) (appendDurable : String → ByteArray → m Unit)
+    (fileLog : String → LB)
+    (openJournalWith : LB → Option String → Bool → Bool → Bool → Option String → m (Jnl × Array LungSpec.Entry))
+    (printReport : String → m Unit) (putTraceLine : THandle → String → m Unit) (flushTrace : THandle → m Unit) :
+    mkPortsHooksLiftM (m := m) (b := b) (ε := ε)
+      monoMsNow nowTimestamp isDirPath mkRefNat modifyRefNat getRefNat modifyGetRefNat
+      modifyRefOpt getRefOpt loadJudge judgeTrail askJudge runTaskAgent validateCloud validateLocal
+      pushCloud pushLocal createDirAll appendDurable fileLog openJournalWith printReport putTraceLine flushTrace =
+    mkPortsHooksM (liftM monoMsNow) nowTimestamp (fun p => liftM (isDirPath ⟨p⟩))
+      (fun x => liftM (mkRefNat x)) modifyRefNat getRefNat modifyGetRefNat
+      modifyRefOpt getRefOpt loadJudge judgeTrail askJudge runTaskAgent validateCloud validateLocal
+      pushCloud pushLocal createDirAll appendDurable
+      (fun j kh => openJournalWith (fileLog j) (some j) false false true kh)
+      printReport putTraceLine flushTrace := rfl
+
+/-- `mainWithHooksLiftM` delegates to `mainWithHooksM` with `System.FilePath.mk`, `.append` trace opening, and `liftM` on `getEnv`/`mkRef`. -/
+theorem mainWithHooksLiftM_eq {m b : Type → Type} {ε RN RO JCfg Jnl THandle S : Type}
+    [Monad m] [MonadExcept ε m] [MonadLiftT b m]
+    (eprintln : String → m Unit) (readFilePath : System.FilePath → m String)
+    (createDirPath : System.FilePath → m Unit) (getEnv : String → b (Option String))
+    (openHandle : System.FilePath → IO.FS.Mode → m THandle)
+    (mkRefNat : Nat → b RN) (mkRefOpt : Option String → b RO)
+    (hooks : PortsHooks m RN RO JCfg Jnl THandle)
+    (runOrch : VbmOrchestrator.Config → PortsM m → m S) (args : List String) :
+    mainWithHooksLiftM eprintln readFilePath createDirPath getEnv openHandle mkRefNat mkRefOpt hooks runOrch args =
+      mainWithHooksM eprintln (fun p => readFilePath ⟨p⟩) (fun p => createDirPath ⟨p⟩)
+        (fun k => liftM (getEnv k)) (fun p => openHandle ⟨p⟩ .append)
+        (fun x => liftM (mkRefNat x)) (fun x => liftM (mkRefOpt x))
+        hooks runOrch args := rfl
+
+/-- `mainWithHooksLiftM` refuses with `.usage` when given no arguments. -/
+theorem mainWithHooksLiftM_nil {m b : Type → Type} {ε RN RO JCfg Jnl THandle S : Type}
+    [Monad m] [MonadExcept ε m] [MonadLiftT b m]
+    (eprintln : String → m Unit) (readFilePath : System.FilePath → m String)
+    (createDirPath : System.FilePath → m Unit) (getEnv : String → b (Option String))
+    (openHandle : System.FilePath → IO.FS.Mode → m THandle)
+    (mkRefNat : Nat → b RN) (mkRefOpt : Option String → b RO)
+    (hooks : PortsHooks m RN RO JCfg Jnl THandle)
+    (runOrch : VbmOrchestrator.Config → PortsM m → m S) :
+    mainWithHooksLiftM eprintln readFilePath createDirPath getEnv openHandle mkRefNat mkRefOpt hooks runOrch [] =
+      refuseM eprintln .usage := rfl
+
+/-- `mainWithHooksLiftM` refuses with `.unreadable path` when `readFilePath` throws. -/
+theorem mainWithHooksLiftM_read_err {ε RN RO JCfg Jnl THandle S : Type}
+    (eprintln : String → Except ε Unit) (err : ε) (createDirPath : System.FilePath → Except ε Unit)
+    (getEnv : String → Except ε (Option String))
+    (openHandle : System.FilePath → IO.FS.Mode → Except ε THandle)
+    (mkRefNat : Nat → Except ε RN) (mkRefOpt : Option String → Except ε RO)
+    (hooks : PortsHooks (Except ε) RN RO JCfg Jnl THandle)
+    (runOrch : VbmOrchestrator.Config → PortsM (Except ε) → Except ε S)
+    (path : String) :
+    mainWithHooksLiftM (m := Except ε) (b := Except ε)
+      eprintln (fun _ => throw err) createDirPath getEnv openHandle mkRefNat mkRefOpt hooks runOrch [path] =
+      refuseM eprintln (.unreadable path) :=
+  mainWithHooksM_read_err eprintln err (fun p => createDirPath ⟨p⟩) (fun k => liftM (getEnv k))
+    (fun p => openHandle ⟨p⟩ .append) (fun x => liftM (mkRefNat x)) (fun x => liftM (mkRefOpt x))
+    hooks runOrch path
+
 /-! ### Non-vacuity: concrete specs and values -/
 
 /-- A complete spec. -/
@@ -1522,5 +1654,26 @@ example : mainWithHooksM (m := Except String) (ε := String)
     (fun _ => pure ()) (fun _ => throw "io") (fun _ => pure ()) (fun _ => pure none)
     (fun _ => pure ()) (fun _ => pure ()) (fun _ => pure ())
     sampleMkHooksExcept (fun _ _ => pure ()) ["/missing.json"] = .ok 2 := rfl
+
+private def sampleMkHooksLiftExcept : PortsHooks (Except String) Unit Unit Unit Unit Unit :=
+  mkPortsHooksLiftM (m := Except String) (b := Except String) (ε := String)
+    (pure 100) (pure (Std.Time.Timestamp.ofMillisecondsSinceUnixEpoch 5)) (fun _ => pure true)
+    (fun _ => pure ()) (fun _ _ => pure ()) (fun _ => pure 0) (fun _ f => pure (f 0).1)
+    (fun _ _ => pure ()) (fun _ => pure none) (fun _ => pure ()) (fun _ => none)
+    (fun _ _ _ _ _ => pure (.judged .unavailable)) (fun _ _ _ _ => pure .cleaned)
+    (fun _ _ c => pure (.validated (.passed c))) (fun _ c _ => pure (.validated (.failed c)))
+    (fun _ _ s => pure (.pushed (.landed s))) (fun _ _ _ => pure (.pushed .baseMoved))
+    (fun _ => throw "io") (fun _ _ => pure ()) (fun _ => ()) (fun _ _ _ _ _ _ => throw "io")
+    (fun _ => pure ()) (fun _ _ => pure ()) (fun _ => pure ())
+
+example : sampleMkHooksLiftExcept.openJournal "/j" none = .ok none := rfl
+example : mainWithHooksLiftM (m := Except String) (b := Except String) (ε := String)
+    (fun _ => pure ()) (fun _ => throw "io") (fun _ => pure ()) (fun _ => pure none)
+    (fun _ _ => pure ()) (fun _ => pure ()) (fun _ => pure ())
+    sampleMkHooksLiftExcept (fun _ _ => pure ()) [] = .ok 2 := rfl
+example : mainWithHooksLiftM (m := Except String) (b := Except String) (ε := String)
+    (fun _ => pure ()) (fun _ => throw "io") (fun _ => pure ()) (fun _ => pure none)
+    (fun _ _ => pure ()) (fun _ => pure ()) (fun _ => pure ())
+    sampleMkHooksLiftExcept (fun _ _ => pure ()) ["/missing.json"] = .ok 2 := rfl
 
 end LungSpec.OrchestrateMainRead
