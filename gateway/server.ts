@@ -7385,6 +7385,17 @@ select jsonb_build_object(
       'provider', nullif(p.metadata->>'provider', ''),
       'created_at', to_char(p.created_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"'),
       'updated_at', to_char(p.updated_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"'),
+      'channel_links', case when to_regclass('lung.channel_links') is not null then coalesce((
+        select jsonb_agg(jsonb_build_object(
+          'link_id', cl.link_id::text,
+          'channel_kind', cl.channel_kind,
+          'external_user_id', cl.external_user_id,
+          'display_handle', cl.display_handle,
+          'status', cl.status
+        ) order by cl.channel_kind asc, cl.created_at asc)
+        from lung.channel_links cl
+        where cl.principal_id = p.principal_id and cl.status = 'active'
+      ), '[]'::jsonb) else '[]'::jsonb end,
       'memberships', coalesce((
         select jsonb_agg(jsonb_build_object(
           'membership_id', sm.membership_id::text,
