@@ -1,0 +1,67 @@
+{
+  "initiative_id": "27728d5d-4a03-4918-8a28-6d763c9274b2",
+  "initiative_slug": "I-14",
+  "assessment": {
+    "current_state": "Initiative I-14 has been reopened to host the causality graph-layout redesign (causality-graph-layout-viz) and its backend edge-supply task, while keeping the prior Map/Rel view (MapRelView.svelte) reachable behind a toggle. Today, GET /v1/views/causality.v1 in gateway/server.ts only queries lung.item_deps joined to initiatives via an inner join (dropping standalone items with null initiative_id, omitting goal-level objective_links edges, and omitting initiative-level dependency edges and edge-supply counts/blocking flags), while ui/src/lib/MapRelView.svelte implements a single left-to-right Kahn layering layout with hardcoded hex colors (exempted in test_ui_fixtures.sh and fixture-shots.mjs) and no view-mode toggle, zoom/pan or critical-path/layered vs. swimlane/hierarchy layout options.",
+    "rationale": "Factoring the causality graph-layout redesign and backend edge-supply work into small (~150-line), file-disjoint, offline-verifiable items lets workers land backend edge-supply, typed gateway client decoding, the redesigned causality layout component, the UnfoldingCanvas toggle keeping MapRelView.svelte reachable, and headless Chromium fixture coverage in parallel where independent and serialized where sharing files. Every item stays strictly in gateway/server.ts, scripts/test_gateway_read.sh, ui/, and scripts/test_ui_fixtures.sh without touching Lean core, lakefile.lean, .land/areas.json, or other active waves.",
+    "priorities": "P0: (1) i14-gateway-causality-edge-supply (enrich GET /v1/views/causality.v1 in gateway/server.ts and scripts/test_gateway_read.sh with full edge supply: goal-level objective_links edges, initiative_edges with blocking/status metadata, standalone/cross-initiative item edges via left join, and edge_supply summary counts); (2) i14-ui-gateway-causality-edges (update CausalityData, CausalityEdge, and decodeCausalityData in ui/src/lib/gateway.ts to decode initiative_edges, goal_edges, and edge_supply while remaining backward-compatible with existing payloads); (3) i14-ui-causality-graph-layout-viz (build ui/src/lib/CausalityGraphView.svelte using monochrome design tokens from app.css, Sugiyama-style crossing-minimized layered layout + goal/initiative swimlane grouping, zoom/fit controls, critical-path/blocking edge highlighting, and node/edge inspector). P1: (4) i14-ui-causality-view-toggle (wire CausalityGraphView.svelte as the default causality view in ui/src/lib/UnfoldingCanvas.svelte and ui/src/lib/index.ts with an explicit toggle keeping the prior MapRelView.svelte reachable); (5) i14-ui-causality-fixture-coverage (add headless Chromium fixture coverage for the causality graph layout and Map/Rel toggle in ui/scripts/fixture-shots.mjs and scripts/test_ui_fixtures.sh).",
+    "risks": "Worker sandboxes are offline and cannot connect to Postgres directly; gateway edge-supply SQL and response shapes are verified offline via mock psql in scripts/test_gateway_read.sh, and UI layout, monochrome token compliance, and toggle behavior are verified offline via tsc and headless Chromium in scripts/test_ui_fixtures.sh. Concurrent edits to shared files are prevented by keeping P0 items file-disjoint and serializing dependent UI wiring and fixture coverage via explicit deps."
+  },
+  "items": [
+    {
+      "slug": "i14-gateway-causality-edge-supply",
+      "title": "Shared UI (I-14): enrich GET /v1/views/causality.v1 with goal/initiative/standalone edge supply and blocking metadata in gateway/server.ts and test_gateway_read.sh",
+      "files": [
+        "gateway/server.ts",
+        "scripts/test_gateway_read.sh"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i14-ui-gateway-causality-edges",
+      "title": "Shared UI (I-14): add typed initiative_edges, goal_edges, and edge_supply decoders to CausalityData in ui/src/lib/gateway.ts",
+      "files": [
+        "ui/src/lib/gateway.ts"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i14-ui-causality-graph-layout-viz",
+      "title": "Shared UI (I-14): create monochrome token-compliant CausalityGraphView.svelte with crossing-minimized layered layout, swimlane grouping, and critical-path highlighting",
+      "files": [
+        "ui/src/lib/CausalityGraphView.svelte"
+      ],
+      "deps": [
+        "i14-ui-gateway-causality-edges"
+      ],
+      "priority": 0
+    },
+    {
+      "slug": "i14-ui-causality-view-toggle",
+      "title": "Shared UI (I-14): mount CausalityGraphView.svelte with toggle keeping MapRelView.svelte reachable in ui/src/lib/UnfoldingCanvas.svelte and ui/src/lib/index.ts",
+      "files": [
+        "ui/src/lib/UnfoldingCanvas.svelte",
+        "ui/src/lib/index.ts"
+      ],
+      "deps": [
+        "i14-gateway-causality-edge-supply",
+        "i14-ui-causality-graph-layout-viz"
+      ],
+      "priority": 1
+    },
+    {
+      "slug": "i14-ui-causality-fixture-coverage",
+      "title": "Shared UI (I-14): add headless Chromium fixture coverage for causality graph layout and Map/Rel toggle in ui/scripts/fixture-shots.mjs and scripts/test_ui_fixtures.sh",
+      "files": [
+        "ui/scripts/fixture-shots.mjs",
+        "scripts/test_ui_fixtures.sh"
+      ],
+      "deps": [
+        "i14-ui-causality-view-toggle"
+      ],
+      "priority": 1
+    }
+  ]
+}
