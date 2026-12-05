@@ -28,19 +28,19 @@ export LungSpec.DispatchHostRead (numericPrefix tenths fields pressureLine press
 /-! ## The readings the filesystem holds -/
 
 /-- A directory's entry names: delegates to `LungSpec.DispatchHostRead.listingM` over `System.FilePath.readDir`. -/
-def listing (dir : System.FilePath) : IO (List String) :=
-  listingM (fun d => d.readDir) dir
+abbrev listing : System.FilePath → IO (List String) :=
+  listingM System.FilePath.readDir
 
 /-- A file's whole text, `none` when missing or unreadable: delegates to `LungSpec.DispatchHostRead.readIfM` over `IO.FS.readFile`. -/
-def readIf (f : System.FilePath) : IO (Option String) :=
-  readIfM IO.FS.readFile f
+abbrev readIf : System.FilePath → IO (Option String) :=
+  readIfM IO.FS.readFile
 
 /-- `df --output=avail -BG DIR`'s output: delegates to `LungSpec.DispatchHostRead.dfOutM` over `IO.Process.output`. -/
-def dfOut (dir : String) : IO (Option String) :=
-  dfOutM IO.Process.output dir
+abbrev dfOut : String → IO (Option String) :=
+  dfOutM IO.Process.output
 
-/-- THE PORT: this host's own facts as `Pool.ready` reads them. It delegates orchestration to `LungSpec.DispatchHostRead.readLocalM` over `readIf`, `listing`, and `dfOut`. -/
-def readLocal (p : Paths) : IO Local :=
-  readLocalM readIf (fun d => listing d) dfOut p
+/-- THE PORT: this host's own facts as `Pool.ready` reads them. It delegates orchestration to `LungSpec.DispatchHostRead.readLocalFromRawM` over `IO.FS.readFile`, `System.FilePath.readDir`, and `IO.Process.output`. -/
+abbrev readLocal : Paths → IO Local :=
+  readLocalFromRawM IO.FS.readFile System.FilePath.readDir IO.Process.output
 
 end Lung.DispatchHost

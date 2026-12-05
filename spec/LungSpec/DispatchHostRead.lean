@@ -252,6 +252,15 @@ def readLocalM {m : Type → Type} [Monad m]
   let entries ← readDirNames offDir
   pure (guardFromReadings p slice sysCpu sysMem meminfo dfOut (hasEntry entries offFile))
 
+/-- Bind raw filesystem/process primitives (`readFile`, `readDir`, `runProcess`) directly to `readLocalM`
+without intermediate wrapper lambdas in `impl/`. -/
+def readLocalFromRawM {m : Type → Type} {ε : Type} [Monad m] [MonadExcept ε m]
+    (readFile : System.FilePath → m String)
+    (readDir : System.FilePath → m (Array IO.FS.DirEntry))
+    (runProcess : IO.Process.SpawnArgs → m IO.Process.Output)
+    (p : Paths) : m Local :=
+  readLocalM (readIfM readFile) (fun d => listingM readDir d) (dfOutM runProcess) p
+
 
 /-- With no `claim_reserve_gb` the guard's input is `localOf`, field for field. -/
 theorem guardOf_absent (r : Raw) (h : r.reserveGb = none) : guardOf r = localOf r := by
@@ -643,5 +652,44 @@ example : dfOutM (fun _ => (Except.ok { exitCode := 1, stdout := "", stderr := "
 
 example : dfOutM (fun _ => (Except.error "exec failed" : Except String IO.Process.Output)) "." = .ok none :=
   dfOutM_err _ "." "exec failed" rfl
+
+/-- `readLocalFromRawM` is `readLocalM` wired with `readIfM`, `listingM`, and `dfOutM`. -/
+theorem readLocalFromRawM_eq {m : Type → Type} {ε : Type} [Monad m] [MonadExcept ε m]
+    (readFile : System.FilePath → m String)
+    (readDir : System.FilePath → m (Array IO.FS.DirEntry))
+    (runProcess : IO.Process.SpawnArgs → m IO.Process.Output)
+    (p : Paths) :
+    readLocalFromRawM readFile readDir runProcess p =
+      readLocalM (readIfM readFile) (fun d => listingM readDir d) (dfOutM runProcess) p :=
+  rfl
+
+/-- When raw `readFile`, `readDir`, and `runProcess` all throw under `Except` (and no `claim_reserve_gb`),
+`readLocalFromRawM` returns all-zero readings with `off = false` and `now = p.now`. -/
+theorem readLocalFromRawM_all_err {ε : Type} (e : ε) (p : Paths) (hres : p.reserveGb = none) :
+    readLocalFromRawM
+      (fun _ => (Except.error e : Except ε String))
+      (fun _ => (Except.error e : Except ε (Array IO.FS.DirEntry)))
+      (fun _ => (Except.error e : Except ε IO.Process.Output)) p =
+      .ok { now := p.now, off := false, cpuPressure := 0, memUsedPermille := 0,
+            diskFreeGb := 0, memFreeGb := 0, sysCpuPressure := 0, sysMemPressure := 0 } := by
+  have h1 : readIfM (fun _ => (Except.error e : Except ε String)) = fun _ => pure none := by
+    funext f; exact readIfM_err _ f e rfl
+  have h2 : (fun d : String => listingM (fun _ => (Except.error e : Except ε (Array IO.FS.DirEntry))) d) = fun _ => pure [] := by
+    funext d; exact listingM_err _ d e rfl
+  have h3 : dfOutM (fun _ => (Except.error e : Except ε IO.Process.Output)) = fun _ => pure none := by
+    funext d; exact dfOutM_err _ d e rfl
+  rw [readLocalFromRawM_eq, h1, h2, h3]
+  exact readLocalM_unreadable (m := Except ε) p hres
+
+/-- Non-vacuity witness for `readLocalFromRawM` when all raw primitives fail under `Except String`. -/
+example :
+    readLocalFromRawM
+      (fun _ => (Except.error "enoent" : Except String String))
+      (fun _ => (Except.error "no dir" : Except String (Array IO.FS.DirEntry)))
+      (fun _ => (Except.error "no df" : Except String IO.Process.Output))
+      { cgroupSlice := none, offSwitch := "/var/run/pool.off", diskDir := ".", now := 7 } =
+      .ok { now := 7, off := false, cpuPressure := 0, memUsedPermille := 0,
+            diskFreeGb := 0, memFreeGb := 0, sysCpuPressure := 0, sysMemPressure := 0 } :=
+  readLocalFromRawM_all_err "enoent" { cgroupSlice := none, offSwitch := "/var/run/pool.off", diskDir := ".", now := 7 } rfl
 
 end LungSpec.DispatchHostRead
