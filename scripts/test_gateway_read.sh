@@ -497,6 +497,47 @@ else:
     print(json.dumps({"found": True, "current_status": status, "message_id": None, "ok": False}))
 PY
 ;;
+  *"'ready_to_dispatch'"*) python3 - "$T/backlog_items" "\$@" <<'PY'
+import json, sys
+db = json.load(open(sys.argv[1]))
+args = sys.argv[2:]
+proj = ""
+for i, a in enumerate(args):
+    if a == "-v" and i + 1 < len(args) and args[i + 1].startswith("project="):
+        proj = args[i + 1].split("=", 1)[1].strip()
+items = [it for it in db["items"] if not proj or it.get("project") == proj]
+item_ids = {it["item_id"] for it in items}
+edges = [e for e in db["edges"] if e["item_id"] in item_ids and e["depends_on_item_id"] in item_ids]
+by_id = {it["item_id"]: it for it in items}
+out_items = []
+for it in sorted(items, key=lambda x: (x["priority"], x["slug"])):
+    deps = [by_id[e["depends_on_item_id"]]["slug"] for e in edges if e["item_id"] == it["item_id"]]
+    unmet = [by_id[e["depends_on_item_id"]]["slug"] for e in edges if e["item_id"] == it["item_id"] and by_id[e["depends_on_item_id"]]["status"] != "landed"]
+    dependents = [by_id[e["item_id"]]["slug"] for e in edges if e["depends_on_item_id"] == it["item_id"]]
+    rests_on = [{"item_id": by_id[e["depends_on_item_id"]]["item_id"], "slug": by_id[e["depends_on_item_id"]]["slug"], "title": by_id[e["depends_on_item_id"]]["title"], "status": by_id[e["depends_on_item_id"]]["status"]} for e in edges if e["item_id"] == it["item_id"]]
+    unlocks = [{"item_id": by_id[e["item_id"]]["item_id"], "slug": by_id[e["item_id"]]["slug"], "title": by_id[e["item_id"]]["title"], "status": by_id[e["item_id"]]["status"]} for e in edges if e["depends_on_item_id"] == it["item_id"]]
+    out_items.append({
+        "item_id": it["item_id"],
+        "slug": it["slug"],
+        "title": it["title"],
+        "status": it["status"],
+        "priority": it["priority"],
+        "files": it["files"],
+        "deps": deps,
+        "unmet_deps": unmet,
+        "dependents": dependents,
+        "ready_to_dispatch": it["status"] in ("ready", "draft") and len(unmet) == 0,
+        "initiative_id": it.get("initiative_id"),
+        "initiative_slug": it.get("initiative_slug"),
+        "initiative_title": it.get("initiative_title"),
+        "holder": it.get("holder"),
+        "queue_state": it.get("queue_state"),
+        "rests_on": rests_on,
+        "unlocks": unlocks,
+    })
+print(json.dumps({"project": proj or None, "items": out_items, "edges": edges}))
+PY
+;;
   *"from lung.holds h"*) python3 - "$T/holds_state" "$T/item_detail" "\$@" <<'PY'
 import json, os, sys
 holds_path, item_path = sys.argv[1], sys.argv[2]
@@ -1146,6 +1187,9 @@ JSON
 cat > "$T/goals_state" <<'JSON'
 [{"goal_id":"g-1","project_id":"00000000-0000-7000-8000-000000000001","slug":"P0","title":"Fleet healthy","metric":"100% green","horizon":"Q4","priority":0,"key_results":[{"kr_id":"kr-1","metric_key":"block_rate_pm","label":"Block rate","comparator":"<=","target":50,"current":370,"unit":"permille","status":"red","priority":0},{"kr_id":"kr-2","metric_key":"p50_tier1_seconds","label":"Tier 1 p50","comparator":"<=","target":60,"current":18,"unit":"s","status":"met","priority":1}],"items_split":{"landed":4,"remaining":2,"blocked":1},"initiatives":{"total":1,"by_status":{"proposed":0,"active":1,"waiting_decision":0,"blocked":0,"paused":0,"completed":0,"abandoned":0},"items":[{"initiative_id":"ini-1","slug":"I-01","title":"First","status":"active","next_step":"dispatch_ready","items_split":{"landed":4,"remaining":2,"blocked":1},"priority":0}]},"allocation":{"active_workers":1,"queued_items":2,"spend_24h_pico":"1500000000000","spend_7d_pico":"5000000000000"}}]
 JSON
+cat > "$T/backlog_items" <<'JSON'
+{"items":[{"item_id":"it-1","slug":"dag-base","title":"Base schema","status":"landed","priority":0,"files":["pool/sql/plan.sql"],"project":"p","initiative_id":"ini-1","initiative_slug":"I-01","initiative_title":"First","holder":null,"queue_state":null},{"item_id":"it-2","slug":"dag-mid","title":"Gateway route","status":"claimed","priority":1,"files":["gateway/server.ts"],"project":"p","initiative_id":"ini-1","initiative_slug":"I-01","initiative_title":"First","holder":"h1","queue_state":"claimed"},{"item_id":"it-3","slug":"dag-leaf","title":"UI panel","status":"ready","priority":2,"files":["ui/src/lib/GoalDetailView.svelte"],"project":"p","initiative_id":"ini-1","initiative_slug":"I-01","initiative_title":"First","holder":null,"queue_state":null},{"item_id":"it-4","slug":"dag-free","title":"Independent task","status":"ready","priority":3,"files":["README.md"],"project":"p","initiative_id":"ini-1","initiative_slug":"I-01","initiative_title":"First","holder":null,"queue_state":null}],"edges":[{"item_id":"it-2","depends_on_item_id":"it-1"},{"item_id":"it-3","depends_on_item_id":"it-2"}]}
+JSON
 cat > "$T/causality" <<'JSON'
 {"goals":[{"goal_id":"g-1","slug":"P0","title":"Fleet healthy","priority":0,"project":"p"}],"initiatives":[{"initiative_id":"ini-1","slug":"I-01","title":"First","status":"active","next_step":"plan_items","waiting_on_kind":"none","waiting_on_ref":"","waiting_ask_id":null,"priority":0,"goal_slug":"P0","goal_title":"Fleet healthy","project":"p","rests_on":[],"unlocks":[{"kind":"initiative","id":"ini-2","slug":"I-02","title":"Second","status":"proposed"}]},{"initiative_id":"ini-2","slug":"I-02","title":"Second","status":"proposed","next_step":"wait_for_upstream","waiting_on_kind":"upstream_project","waiting_on_ref":"I-01","waiting_ask_id":null,"priority":1,"goal_slug":"P0","goal_title":"Fleet healthy","project":"p","rests_on":[{"kind":"initiative","id":"ini-1","slug":"I-01","title":"First","status":"active"}],"unlocks":[]}],"items":[{"item_id":"it-dep","slug":"it-dep","title":"Upstream dep","status":"claimed","priority":0,"initiative_id":"ini-1","initiative_slug":"I-01","goal_slug":"P0","project":"p","holder":"h1","lease_age_seconds":42,"rests_on":[],"unlocks":[{"kind":"item","id":"it-wait","slug":"it-wait","title":"Waiting work item","status":"ready"}]},{"item_id":"it-wait","slug":"it-wait","title":"Waiting work item","status":"ready","priority":1,"initiative_id":"ini-2","initiative_slug":"I-02","goal_slug":"P0","project":"p","holder":null,"lease_age_seconds":null,"rests_on":[{"kind":"item","id":"it-dep","slug":"it-dep","title":"Upstream dep","status":"claimed"}],"unlocks":[]}],"edges":[{"from_id":"it-dep","to_id":"it-wait","kind":"rests_on"}]}
 JSON
@@ -1303,6 +1347,41 @@ code=$(curl -sS -o "$T/body" -w '%{http_code}' "http://127.0.0.1:$PORT/v1/views/
 code=$(curl -sS -o "$T/body" -w '%{http_code}' "http://127.0.0.1:$PORT/v1/views/causality.v1?project=other")
 [ "$code" = 200 ] && jq -e '.view == "causality.v1" and (.data.goals | length) == 0 and (.data.items | length) == 0 and (.data.edges | length) == 0' "$T/body" >/dev/null && ran_case || fail "causality.v1 project filter failed ($code): $(cat "$T/body")"
 
+
+
+# 6b4b. /v1/views/backlog.v1 (project dependency DAG over lung.items, lung.item_deps, and live queue state)
+code=$(curl -sS -o "$T/body" -w '%{http_code}' "http://127.0.0.1:$PORT/v1/views/backlog.v1?project=p")
+[ "$code" = 200 ] && jq -e '
+  .view == "backlog.v1" and
+  .project == "p" and
+  .data.project == "p" and
+  (.data.items | length) == 4 and
+  (.data.edges | length) == 2 and
+  .data.counts.total == 4 and
+  .data.counts.landed == 1 and
+  .data.counts.claimed == 1 and
+  .data.counts.ready == 1 and
+  .data.counts.waiting_deps == 1 and
+  .data.items[1].slug == "dag-mid" and
+  .data.items[1].holder == "h1" and
+  .data.items[1].queue_state == "claimed" and
+  .data.items[1].deps == ["dag-base"] and
+  .data.items[1].unmet_deps == [] and
+  .data.items[2].slug == "dag-leaf" and
+  .data.items[2].unmet_deps == ["dag-mid"] and
+  .data.items[2].ready_to_dispatch == false and
+  .data.items[3].slug == "dag-free" and
+  .data.items[3].ready_to_dispatch == true
+' "$T/body" >/dev/null && ran_case || fail "backlog.v1 failed ($code): $(cat "$T/body")"
+
+code=$(curl -sS -o "$T/body" -w '%{http_code}' "http://127.0.0.1:$PORT/v1/views/backlog.v1?project=other")
+[ "$code" = 200 ] && jq -e '.view == "backlog.v1" and .data.project == "other" and (.data.items | length) == 0 and (.data.edges | length) == 0 and .data.counts.total == 0' "$T/body" >/dev/null && ran_case || fail "backlog.v1 empty project filter failed ($code): $(cat "$T/body")"
+
+code=$(curl -sS -o "$T/body" -w '%{http_code}' "http://127.0.0.1:$PORT/v1/views/backlog.v1?project=../bad")
+[ "$code" = 400 ] && jq -e '.error == "bad_request"' "$T/body" >/dev/null && ran_case || fail "backlog.v1 invalid project did not return 400 ($code)"
+
+code=$(curl -sS -o "$T/body" -w '%{http_code}' -X POST "http://127.0.0.1:$PORT/v1/views/backlog.v1")
+[ "$code" = 405 ] && jq -e '.error == "method_not_allowed"' "$T/body" >/dev/null && ran_case || fail "backlog.v1 POST did not return 405 ($code)"
 
 # 6b5. /v1/views/scope.v1 (root, ?id=p, ?id= -> 400, ?id=missing -> 404, smells & rollups)
 code=$(curl -sS -o "$T/body" -w '%{http_code}' "http://127.0.0.1:$PORT/v1/views/scope.v1")
@@ -1817,7 +1896,7 @@ cat > /dev/null; exit 2
 ' > "$T/bin/psql.down"; chmod +x "$T/bin/psql.down"
 start_gateway "$T/bin/psql.down"
 
-for ep in /healthz /v1/views/fleet.v1 /v1/views/today.v1 /v1/views/costs.v1 /v1/views/health.v1 "/v1/views/kpi-detail.v1?kind=landed" /v1/views/steward-update.v1 /v1/views/reports.v1 /v1/views/graveyard.v1 /v1/views/register.v1 /v1/views/decisions.v1 /v1/views/decisions-log.v1 /v1/views/providers.v1 "/v1/views/item.v1?id=a" "/v1/views/flight.v1?run_id=a" "/v1/views/incident.v1?id=inc-1" "/v1/views/initiative.v1?slug=I-01" /v1/views/goals.v1 "/v1/views/goal.v1?id=g-1" /v1/views/causality.v1 /v1/views/scope.v1 /v1/views/oversight.v1 "/v1/views/worker-tail.v1/stream?id=a"; do
+for ep in /healthz /v1/views/fleet.v1 /v1/views/today.v1 /v1/views/costs.v1 /v1/views/health.v1 "/v1/views/kpi-detail.v1?kind=landed" /v1/views/steward-update.v1 /v1/views/reports.v1 /v1/views/graveyard.v1 /v1/views/register.v1 /v1/views/decisions.v1 /v1/views/decisions-log.v1 /v1/views/providers.v1 "/v1/views/item.v1?id=a" "/v1/views/flight.v1?run_id=a" "/v1/views/incident.v1?id=inc-1" "/v1/views/initiative.v1?slug=I-01" /v1/views/goals.v1 "/v1/views/goal.v1?id=g-1" /v1/views/causality.v1 /v1/views/backlog.v1 /v1/views/scope.v1 /v1/views/oversight.v1 "/v1/views/worker-tail.v1/stream?id=a"; do
   code=$(curl -sS -o "$T/body" -w '%{http_code}' "http://127.0.0.1:$PORT$ep")
   [ "$code" = 503 ] || fail "unreachable DB on $ep did not return 503 (got $code)"
 done

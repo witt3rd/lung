@@ -3062,6 +3062,242 @@ where h.tenant_id = :'tenant_id'::uuid
       });
     }
 
+
+    if (url.pathname === "/v1/views/backlog.v1") {
+      if (req.method !== "GET") return sendJson(res, 405, headers, { error: "method_not_allowed" });
+      const rawProj = project === null ? "" : project.trim();
+      if (project !== null && (!isNonEmptyParam(rawProj) || !isSafeIdent(rawProj))) {
+        return sendJson(res, 400, headers, { error: "bad_request", view: "backlog.v1", detail: "project must be a valid non-empty identifier" });
+      }
+      const sql = `with project_lookup as (
+  select
+    p.project_id,
+    p.slug as project_slug
+  from lung.projects p
+  where nullif(:'project', '') is null or p.slug = :'project' or p.project_id::text = :'project'
+),
+live_q as (
+  select
+    q.msg_id,
+    coalesce(nullif(q.message->>'id', ''), q.msg_id::text) as msg_key,
+    h.host,
+    q.vt,
+    case
+      when q.vt > clock_timestamp() and h.host is not null then 'claimed'
+      when q.vt > clock_timestamp() then 'claimed'
+      else 'queued'
+    end as queue_state
+  from pgmq.q_pool q
+  left join lung.hold h on h.q = 'pool' and h.msg_id = q.msg_id and h.gen = q.read_ct
+),
+active_item_holds as (
+  select distinct hd.target_id
+  from lung.holds hd
+  where hd.active = true
+    and (hd.expires_at is null or hd.expires_at > now())
+    and hd.scope_type = 'item'
+),
+raw_items as (
+  select
+    it.item_id,
+    it.project_id,
+    it.initiative_id,
+    it.slug,
+    split_part(it.title, E'\n', 1) as title,
+    it.status as db_status,
+    it.priority,
+    coalesce(to_jsonb(it.files), '[]'::jsonb) as files,
+    ini.slug as initiative_slug,
+    ini.title as initiative_title,
+    coalesce(
+      (select p.slug from lung.projects p where p.project_id = it.project_id limit 1),
+      (select h.payload->>'project' from lung.project_provider_history h where h.project_id = it.project_id order by h.recorded_at desc, h.version desc limit 1)
+    ) as project_slug,
+    (select lq.host from live_q lq where lq.msg_key in (it.item_id::text, it.slug) order by (lq.queue_state = 'claimed') desc, lq.msg_id desc limit 1) as holder,
+    (select lq.queue_state from live_q lq where lq.msg_key in (it.item_id::text, it.slug) order by (lq.queue_state = 'claimed') desc, lq.msg_id desc limit 1) as queue_state,
+    exists (select 1 from active_item_holds aih where aih.target_id in (it.item_id::text, it.slug)) as is_held
+  from lung.items it
+  left join lung.initiatives ini on ini.initiative_id = it.initiative_id
+),
+filtered_items as (
+  select
+    ri.*,
+    case
+      when ri.is_held and ri.db_status not in ('landed', 'cancelled') then 'held'
+      when ri.queue_state = 'claimed' and ri.db_status not in ('landed', 'cancelled') then 'claimed'
+      when ri.queue_state = 'queued' and ri.db_status in ('draft', 'ready') then 'queued'
+      else ri.db_status
+    end as effective_status
+  from raw_items ri
+  where nullif(:'project', '') is null
+     or ri.project_slug = :'project'
+     or ri.project_id::text = :'project'
+     or exists (select 1 from project_lookup pl where pl.project_id = ri.project_id)
+),
+edges_raw as (
+  select
+    d.item_id,
+    d.depends_on_item_id
+  from lung.item_deps d
+  join filtered_items dst on dst.item_id = d.item_id
+  join filtered_items src on src.item_id = d.depends_on_item_id
+),
+enriched_items as (
+  select
+    fi.*,
+    coalesce((
+      select jsonb_agg(dep.slug order by dep.priority asc, dep.slug asc)
+      from edges_raw e
+      join filtered_items dep on dep.item_id = e.depends_on_item_id
+      where e.item_id = fi.item_id
+    ), '[]'::jsonb) as deps,
+    coalesce((
+      select jsonb_agg(dep.slug order by dep.priority asc, dep.slug asc)
+      from edges_raw e
+      join filtered_items dep on dep.item_id = e.depends_on_item_id
+      where e.item_id = fi.item_id and dep.effective_status <> 'landed'
+    ), '[]'::jsonb) as unmet_deps,
+    coalesce((
+      select jsonb_agg(ds.slug order by ds.priority asc, ds.slug asc)
+      from edges_raw e
+      join filtered_items ds on ds.item_id = e.item_id
+      where e.depends_on_item_id = fi.item_id
+    ), '[]'::jsonb) as dependents,
+    coalesce((
+      select jsonb_agg(jsonb_build_object(
+        'item_id', dep.item_id::text,
+        'slug', dep.slug,
+        'title', dep.title,
+        'status', dep.effective_status
+      ) order by dep.priority asc, dep.slug asc)
+      from edges_raw e
+      join filtered_items dep on dep.item_id = e.depends_on_item_id
+      where e.item_id = fi.item_id
+    ), '[]'::jsonb) as rests_on,
+    coalesce((
+      select jsonb_agg(jsonb_build_object(
+        'item_id', ds.item_id::text,
+        'slug', ds.slug,
+        'title', ds.title,
+        'status', ds.effective_status
+      ) order by ds.priority asc, ds.slug asc)
+      from edges_raw e
+      join filtered_items ds on ds.item_id = e.item_id
+      where e.depends_on_item_id = fi.item_id
+    ), '[]'::jsonb) as unlocks
+  from filtered_items fi
+)
+select jsonb_build_object(
+  'project', nullif(:'project', ''),
+  'items', coalesce((
+    select jsonb_agg(jsonb_build_object(
+      'item_id', ei.item_id::text,
+      'slug', ei.slug,
+      'title', ei.title,
+      'status', ei.effective_status,
+      'priority', ei.priority,
+      'files', ei.files,
+      'deps', ei.deps,
+      'unmet_deps', ei.unmet_deps,
+      'dependents', ei.dependents,
+      'ready_to_dispatch', (ei.effective_status in ('ready', 'draft') and jsonb_array_length(ei.unmet_deps) = 0),
+      'initiative_id', ei.initiative_id::text,
+      'initiative_slug', ei.initiative_slug,
+      'initiative_title', ei.initiative_title,
+      'holder', ei.holder,
+      'queue_state', ei.queue_state,
+      'rests_on', ei.rests_on,
+      'unlocks', ei.unlocks
+    ) order by ei.priority asc, ei.slug asc)
+    from enriched_items ei
+  ), '[]'::jsonb),
+  'edges', coalesce((
+    select jsonb_agg(jsonb_build_object(
+      'item_id', e.item_id::text,
+      'depends_on_item_id', e.depends_on_item_id::text
+    ) order by e.item_id::text, e.depends_on_item_id::text)
+    from edges_raw e
+  ), '[]'::jsonb)
+)::text`;
+      const r = await runCachedPsql(JSON.stringify(["backlog.v1", rawProj]), sql, [["project", rawProj]], refresh);
+      if (!r.ok) return failClosed(res, headers, "backlog.v1", r);
+      const raw = objOf(r.json);
+      const items = arrOf(raw.items).map((entry) => {
+        const it = objOf(entry);
+        const deps = arrOf(it.deps).map((d) => String(d));
+        const unmetDeps = arrOf(it.unmet_deps).map((d) => String(d));
+        const dependents = arrOf(it.dependents).map((d) => String(d));
+        const status = String(it.status ?? "draft");
+        const readyToDispatch = typeof it.ready_to_dispatch === "boolean"
+          ? it.ready_to_dispatch
+          : (status === "ready" || status === "draft") && unmetDeps.length === 0;
+        return {
+          item_id: String(it.item_id ?? ""),
+          slug: String(it.slug ?? ""),
+          title: String(it.title ?? ""),
+          status,
+          priority: typeof it.priority === "number" ? it.priority : 0,
+          files: arrOf(it.files).map((f) => String(f)),
+          deps,
+          unmet_deps: unmetDeps,
+          dependents,
+          ready_to_dispatch: readyToDispatch,
+          initiative_id: typeof it.initiative_id === "string" && it.initiative_id ? it.initiative_id : null,
+          initiative_slug: typeof it.initiative_slug === "string" && it.initiative_slug ? it.initiative_slug : null,
+          initiative_title: typeof it.initiative_title === "string" && it.initiative_title ? it.initiative_title : null,
+          holder: typeof it.holder === "string" && it.holder ? it.holder : null,
+          queue_state: typeof it.queue_state === "string" && it.queue_state ? it.queue_state : null,
+          rests_on: arrOf(it.rests_on).map((ref) => {
+            const rf = objOf(ref);
+            return {
+              item_id: String(rf.item_id ?? ""),
+              slug: String(rf.slug ?? ""),
+              title: String(rf.title ?? ""),
+              status: String(rf.status ?? ""),
+            };
+          }),
+          unlocks: arrOf(it.unlocks).map((ref) => {
+            const rf = objOf(ref);
+            return {
+              item_id: String(rf.item_id ?? ""),
+              slug: String(rf.slug ?? ""),
+              title: String(rf.title ?? ""),
+              status: String(rf.status ?? ""),
+            };
+          }),
+        };
+      });
+      const edges = arrOf(raw.edges).map((e) => {
+        const edge = objOf(e);
+        return {
+          item_id: String(edge.item_id ?? ""),
+          depends_on_item_id: String(edge.depends_on_item_id ?? ""),
+        };
+      });
+      const counts = {
+        total: items.length,
+        ready: items.filter((it) => it.ready_to_dispatch).length,
+        queued: items.filter((it) => it.status === "queued").length,
+        claimed: items.filter((it) => it.status === "claimed").length,
+        landed: items.filter((it) => it.status === "landed").length,
+        blocked: items.filter((it) => it.status === "blocked").length,
+        waiting_deps: items.filter((it) => it.unmet_deps.length > 0 && it.status !== "landed" && it.status !== "cancelled").length,
+      };
+      return sendJson(res, 200, headers, {
+        view: "backlog.v1",
+        tenant,
+        project: rawProj || null,
+        as_of_ms: nowMs,
+        freshness: "live",
+        data: {
+          project: rawProj || null,
+          items,
+          edges,
+          counts,
+        },
+      });
+    }
+
     if (url.pathname === "/v1/views/goals.v1") {
       if (req.method !== "GET") return sendJson(res, 405, headers, { error: "method_not_allowed" });
       const r = await runCachedPsql(
