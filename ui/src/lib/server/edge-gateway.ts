@@ -41,6 +41,21 @@ export interface EdgeGatewayConfig {
 	domainViewProviders?: Record<string, string>;
 	/** Optional custom fetch implementation (defaults to globalThis.fetch). */
 	fetch?: typeof globalThis.fetch;
+	/**
+	 * Optional injected DB RPC port (decision 0086).
+	 * When supplied (e.g. LAN `psql` transport), all `public.<rpcName>(payload)` calls execute
+	 * through this port instead of Supabase PostgREST HTTP — unifying LAN and Cloud onto one gateway.
+	 */
+	rpc?: (
+		rpcName: string,
+		payload: Record<string, unknown>
+	) => Promise<{ ok: true; data: unknown } | { ok: false; status: number; detail: string }>;
+	/**
+	 * Optional injected authentication port (decision 0086).
+	 * When supplied (e.g. LAN local/tailnet identity), resolves `AuthMePayload` directly
+	 * instead of verifying a Supabase OAuth JWT.
+	 */
+	authenticate?: (authHeader: string | null) => Promise<AuthMePayload>;
 }
 
 export interface VerifiedUser {
@@ -109,6 +124,7 @@ export async function resolveAuthMe(
 	cfg: EdgeGatewayConfig,
 	authHeader: string | null
 ): Promise<AuthMePayload> {
+	if (cfg.authenticate) return cfg.authenticate(authHeader);
 	const baseUrl = cfg.supabaseUrl.trim().replace(/\/+$/, '');
 	const user = await verifySupabaseBearer(cfg, authHeader);
 	if (!user) {
@@ -424,6 +440,16 @@ async function forwardCommand(
 		return jsonResp(res.status, data);
 	}
 
+	if (cfg.rpc) {
+		const r = await cfg.rpc('lung_gateway_command', {
+			p_actor_email: actorEmail,
+			p_command: cmd,
+			p_payload: payload,
+			p_idempotency_key: idempotencyKey
+		});
+		if (!r.ok) return jsonResp(r.status, { error: 'command_failed', detail: r.detail });
+		return jsonResp(200, r.data);
+	}
 	const baseUrl = cfg.supabaseUrl.trim().replace(/\/+$/, '');
 	const res = await fx(`${baseUrl}/rest/v1/rpc/lung_gateway_command`, {
 		method: 'POST',
@@ -475,6 +501,7 @@ async function callRpc(
 	rpcName: string,
 	payload: Record<string, unknown>
 ): Promise<{ ok: true; data: unknown } | { ok: false; status: number; detail: string }> {
+	if (cfg.rpc) return cfg.rpc(rpcName, payload);
 	const fx = cfg.fetch ?? globalThis.fetch;
 	const baseUrl = cfg.supabaseUrl.trim().replace(/\/+$/, '');
 	const res = await fx(`${baseUrl}/rest/v1/rpc/${rpcName}`, {
