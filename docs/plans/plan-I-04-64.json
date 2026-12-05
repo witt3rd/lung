@@ -1,0 +1,34 @@
+{
+  "initiative_id": "daf76b5a-8ece-46cf-8498-57033e894a7c",
+  "initiative_slug": "I-04",
+  "assessment": {
+    "current_state": "Waves 61, 61b, and 62 have landed on main (including Ring.lean and InPlace.lean deletions, and ModelsRead/ProviderSwitch/Store/Ports/SortCore + test_stream.sh deduplication at 80d45d6b1), while wave 61b's i04-w61b-areas-json-move-storeplan-verify-incident-capacity-chat remains pending in .land/areas.json. Re-evaluating HEAD against .land/areas.json reveals two remaining area-split cleanups: (1) six area-owned files still match agent-core instead of their owning areas \u2014 spec/LungSpec/KeyResults.lean (imported only by ui's spec/LungSpec/Ui/Oversight.lean), scripts/golden/breaker.txt (read only by provider-limits's impl/Lung/FinishCheck.lean), scripts/golden/openrouter-reasoning-plain.json and scripts/golden/openrouter-reasoning-stream.sse (read only by telemetry's impl/Lung/ReasoningCheck.lean), and scripts/golden/fleet_view.json and scripts/roll-host.sh (used only by dispatch-serve's test_fleet_view.sh, HostRollPort.lean, DeploymentManifestCheck.lean, test_roll_host.sh, and test_steward_host_roll.sh); and (2) 11 stale glob/file patterns in .land/areas.json (and their 11 matching agent-core exclude entries) match zero tracked files on HEAD (work-launch: WorkStepsCheck.lean; dispatch-serve: Strategy.lean, BacklogCheck.lean; judge-route-spend: OrchestrateJudge*.lean; provider-limits: Limits.lean, Models.lean, Http*.lean, Jnl*.lean, Env*.lean, Clock*.lean, Durable*.lean). All 75 scripts/test_*.sh scripts on disk are already owned and executed by their respective areas.",
+    "rationale": "Factor two small (~30-50-line), single-outcome .land/areas.json items chained sequentially after wave 61b's i04-w61b-areas-json-move-storeplan-verify-incident-capacity-chat so concurrent landings never conflict: (1) i04-w64-areas-json-move-keyresults-goldens-rollhost moves KeyResults.lean to ui, breaker.txt to provider-limits, the two openrouter-reasoning goldens to telemetry, and fleet_view.json + roll-host.sh to dispatch-serve (and excludes all 6 from agent-core), preventing edits to UI key-results, provider/telemetry goldens, or host-roll scripts from triggering full agent-core rebuilds; and (2) i04-w64-areas-json-prune-stale-patterns removes the 11 zero-match paths entries and their 11 matching agent-core excludes so .land/areas.json reflects only live paths on HEAD.",
+    "priorities": "P0: route KeyResults.lean, area-owned golden fixtures, and roll-host.sh out of agent-core in .land/areas.json (chained after i04-w61b-areas-json-move-storeplan-verify-incident-capacity-chat), then prune the 11 stale zero-match patterns from .land/areas.json.",
+    "risks": "Editing .land/areas.json concurrently with wave 61b's pending areas.json item would cause a rebase conflict; chaining i04-w64-areas-json-move-keyresults-goldens-rollhost onto i04-w61b-areas-json-move-storeplan-verify-incident-capacity-chat and i04-w64-areas-json-prune-stale-patterns onto i04-w64-areas-json-move-keyresults-goldens-rollhost serializes them cleanly. Note that ui's Tier 1 step builds LungSpec.Ui.Oversight which imports LungSpec.KeyResults, and dispatch-serve/telemetry/provider-limits already build their owning tests/checks."
+  },
+  "items": [
+    {
+      "slug": "i04-w64-areas-json-move-keyresults-goldens-rollhost",
+      "title": "Area split P0 (.land/areas.json): move KeyResults (ui), breaker.txt (provider-limits), reasoning goldens (telemetry), and fleet_view.json/roll-host.sh (dispatch-serve) out of agent-core",
+      "files": [
+        ".land/areas.json"
+      ],
+      "deps": [
+        "i04-w61b-areas-json-move-storeplan-verify-incident-capacity-chat"
+      ],
+      "priority": 0
+    },
+    {
+      "slug": "i04-w64-areas-json-prune-stale-patterns",
+      "title": "Area split P0 (.land/areas.json): prune 11 stale zero-match path patterns and their agent-core excludes",
+      "files": [
+        ".land/areas.json"
+      ],
+      "deps": [
+        "i04-w64-areas-json-move-keyresults-goldens-rollhost"
+      ],
+      "priority": 0
+    }
+  ]
+}
