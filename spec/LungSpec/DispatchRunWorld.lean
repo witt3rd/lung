@@ -814,4 +814,206 @@ example :
               readJson := none, nowMs := 1000, startMs := 0, doFinish := fun _ => .ok true,
               onFinish := fun _ => (), doCleanup := (), poll := some .workerGone, wait := none })) := rfl
 
+/-- Pure IO-hook record for `DispatchRun` process, filesystem, clock, and reference operations. -/
+structure DispatchHooks (m : Type → Type) (C : IO.Process.StdioConfig → Type) (R : Type → Type) (O E : Type) where
+  removeFile : System.FilePath → m Unit
+  spawn : (sa : IO.Process.SpawnArgs) → m (C sa.toStdioConfig)
+  now : m Std.Time.Timestamp
+  mkRef : ∀ {α : Type}, α → m (R α)
+  getRef : ∀ {α : Type}, R α → m α
+  setRef : ∀ {α : Type}, R α → α → m Unit
+  readFile : System.FilePath → m String
+  childPid : ∀ {cfg : IO.Process.StdioConfig}, C cfg → String
+  runOutput : IO.Process.SpawnArgs → m O
+  tryWait : ∀ {cfg : IO.Process.StdioConfig}, C cfg → m (Option E)
+  waitChild : ∀ {cfg : IO.Process.StdioConfig}, C cfg → m E
+  sleep : UInt32 → m Unit
+  eprintln : String → m Unit
+
+/-- Pure run configuration record for `DispatchRun`, decoupled from concrete queue connections. -/
+structure DispatchCfg (m : Type → Type) (ε : Type) where
+  renew : String → Nat → Nat → Nat → m (Except ε Bool)
+  finish : String → Nat → Nat → String → m (Except ε Bool)
+  queue : String
+  msg : Nat
+  gen : Nat
+  lease : Nat
+  beatMs : Nat
+  pollMs : Nat
+  killAfterMs : Nat
+  deadlineMs : Option Nat
+  command : Array String
+  cwd : String
+  env : Array (String × Option String)
+  pidFile : String
+  reportFile : String
+  cleanup : m Unit
+  finishBody : Report → Option Json → Nat → String
+  onFinish : String → m Unit
+  onEvent : RunEvent → m Unit
+
+/-- Standard stdio configuration for a supervised worker child process. -/
+abbrev workerStdio : IO.Process.StdioConfig :=
+  { stdin := .null, stdout := .inherit, stderr := .inherit }
+
+/-- Generic monadic worker start from `DispatchHooks` and `DispatchCfg`. -/
+def dispatchStartM {m : Type → Type} {εEx εQ : Type} [Monad m] [MonadExcept εEx m]
+    {C : IO.Process.StdioConfig → Type} {R : Type → Type} {O E : Type}
+    (h : DispatchHooks m C R O E) (cfg : DispatchCfg m εQ) :
+    m (LiveState (C (spawnArgs cfg.command cfg.env cfg.cwd cfg.pidFile cfg.reportFile).toStdioConfig) R) :=
+  startLiveM cfg.command cfg.env cfg.cwd cfg.pidFile cfg.reportFile
+    h.removeFile h.spawn (nowMsM h.now) h.mkRef
+
+/-- Generic monadic session stop from `DispatchHooks` and `DispatchCfg`. -/
+def dispatchStopSessionM {m : Type → Type} {εQ : Type} [Monad m]
+    {C : IO.Process.StdioConfig → Type} {R : Type → Type} {O E : Type}
+    (h : DispatchHooks m C R O E) (cfg : DispatchCfg m εQ)
+    (w : LiveState (C workerStdio) R) : m Unit :=
+  stopChildSessionM h.childPid h.runOutput h.tryWait h.sleep h.waitChild w.child cfg.killAfterMs cfg.pollMs
+
+/-- Generic monadic world-event poll from `DispatchHooks` and `DispatchCfg`. -/
+def dispatchWorldEventM {m : Type → Type} {εEx εQ : Type} [Monad m] [MonadExcept εEx m]
+    {C : IO.Process.StdioConfig → Type} {R : Type → Type} {O E : Type}
+    (h : DispatchHooks m C R O E) (cfg : DispatchCfg m εQ)
+    (w : LiveState (C workerStdio) R) : m (Option RunEvent) :=
+  worldEventLiveM h.getRef h.setRef h.tryWait h.readFile (nowMsM h.now) w cfg.reportFile cfg.deadlineMs cfg.beatMs
+
+/-- Generic monadic wait loop from `DispatchHooks` and `DispatchCfg`. -/
+def dispatchWaitWorldM {m : Type → Type} {εEx εQ : Type} [Monad m] [MonadExcept εEx m]
+    {C : IO.Process.StdioConfig → Type} {R : Type → Type} {O E : Type}
+    (h : DispatchHooks m C R O E) (cfg : DispatchCfg m εQ)
+    (w : LiveState (C workerStdio) R) : m (Option RunEvent) :=
+  waitWorldLiveM (dispatchWorldEventM (εEx := εEx) h cfg w) h.getRef h.sleep w cfg.pollMs
+
+/-- Generic monadic `RunPortsEnv` assembly from `DispatchHooks` and `DispatchCfg`. -/
+def dispatchEnvOfM {m : Type → Type} {εEx εQ : Type} [Monad m] [MonadExcept εEx m]
+    {C : IO.Process.StdioConfig → Type} {R : Type → Type} {O E : Type}
+    (h : DispatchHooks m C R O E) (cfg : DispatchCfg m εQ)
+    (w : LiveState (C workerStdio) R) : RunPortsEnv m εQ :=
+  mkRunPortsEnvM h.getRef h.setRef
+    (cfg.renew cfg.queue cfg.msg cfg.gen cfg.lease)
+    (dispatchStopSessionM h cfg w)
+    cfg.finishBody
+    (nowMsM h.now)
+    (cfg.finish cfg.queue cfg.msg cfg.gen)
+    cfg.onFinish
+    cfg.cleanup
+    (dispatchWorldEventM (εEx := εEx) h cfg w)
+    (dispatchWaitWorldM (εEx := εEx) h cfg w)
+    w
+
+/-- Generic monadic non-beat `RunEvent` line emission from `DispatchHooks` and `DispatchCfg`. -/
+def dispatchEmitRunEventLineM {m : Type → Type} {εQ : Type} [Monad m]
+    {C : IO.Process.StdioConfig → Type} {R : Type → Type} {O E : Type}
+    (h : DispatchHooks m C R O E) (cfg : DispatchCfg m εQ) (e : RunEvent) : m Unit :=
+  emitRunEventLineM h.eprintln (nowMsM h.now) cfg.queue cfg.msg cfg.gen e
+
+/-- Generic monadic supervision from `DispatchHooks` and `DispatchCfg`. -/
+def dispatchSuperviseM {m : Type → Type} {εEx εQ : Type} [Monad m] [MonadExcept εEx m]
+    {C : IO.Process.StdioConfig → Type} {R : Type → Type} {O E : Type}
+    (h : DispatchHooks m C R O E) (refuse : m RunPhase) (cfg : DispatchCfg m εQ) : m RunPhase :=
+  superviseLiveM refuse
+    (dispatchStartM (εEx := εEx) h cfg)
+    (dispatchEnvOfM (εEx := εEx) h cfg)
+    (dispatchEmitRunEventLineM h cfg)
+    cfg.onEvent
+
+theorem dispatchStartM_eq {m : Type → Type} {εEx εQ : Type} [Monad m] [MonadExcept εEx m]
+    {C : IO.Process.StdioConfig → Type} {R : Type → Type} {O E : Type}
+    (h : DispatchHooks m C R O E) (cfg : DispatchCfg m εQ) :
+    dispatchStartM (εEx := εEx) h cfg =
+      startLiveM cfg.command cfg.env cfg.cwd cfg.pidFile cfg.reportFile
+        h.removeFile h.spawn (nowMsM h.now) h.mkRef := rfl
+
+theorem dispatchStopSessionM_eq {m : Type → Type} {εQ : Type} [Monad m]
+    {C : IO.Process.StdioConfig → Type} {R : Type → Type} {O E : Type}
+    (h : DispatchHooks m C R O E) (cfg : DispatchCfg m εQ)
+    (w : LiveState (C workerStdio) R) :
+    dispatchStopSessionM h cfg w =
+      stopChildSessionM h.childPid h.runOutput h.tryWait h.sleep h.waitChild w.child cfg.killAfterMs cfg.pollMs := rfl
+
+theorem dispatchWorldEventM_exited {m : Type → Type} {εEx εQ : Type} [Monad m] [LawfulMonad m] [MonadExcept εEx m]
+    {C : IO.Process.StdioConfig → Type} {R : Type → Type} {O E : Type}
+    (h : DispatchHooks m C R O E) (cfg : DispatchCfg m εQ)
+    (w : LiveState (C workerStdio) R) (b0 : Nat) (f0 : Bool)
+    (he : h.getRef w.exited = pure true) (hf : h.getRef w.deadlineFired = pure f0) (hb : h.getRef w.lastBeat = pure b0) :
+    dispatchWorldEventM (εEx := εEx) h cfg w =
+      (do let _ ← nowMsM h.now; writeWorldRefsM h.setRef w ⟨true, f0, b0⟩; pure none) :=
+  worldEventLiveM_exited h.getRef h.setRef h.tryWait h.readFile (nowMsM h.now) w cfg.reportFile cfg.deadlineMs cfg.beatMs b0 f0 he hf hb
+
+theorem dispatchWaitWorldM_eq {m : Type → Type} {εEx εQ : Type} [Monad m] [MonadExcept εEx m]
+    {C : IO.Process.StdioConfig → Type} {R : Type → Type} {O E : Type}
+    (h : DispatchHooks m C R O E) (cfg : DispatchCfg m εQ)
+    (w : LiveState (C workerStdio) R) :
+    dispatchWaitWorldM (εEx := εEx) h cfg w =
+      waitWorldLiveM (dispatchWorldEventM (εEx := εEx) h cfg w) h.getRef h.sleep w cfg.pollMs := rfl
+
+theorem dispatchEnvOfM_markExited {m : Type → Type} {εEx εQ : Type} [Monad m] [MonadExcept εEx m]
+    {C : IO.Process.StdioConfig → Type} {R : Type → Type} {O E : Type}
+    (h : DispatchHooks m C R O E) (cfg : DispatchCfg m εQ)
+    (w : LiveState (C workerStdio) R) :
+    (dispatchEnvOfM (εEx := εEx) h cfg w).markExited = h.setRef w.exited true := rfl
+
+theorem dispatchEmitRunEventLineM_beat {m : Type → Type} {εQ : Type} [Monad m]
+    {C : IO.Process.StdioConfig → Type} {R : Type → Type} {O E : Type}
+    (h : DispatchHooks m C R O E) (cfg : DispatchCfg m εQ) :
+    dispatchEmitRunEventLineM h cfg .beat = pure () := rfl
+
+theorem dispatchSuperviseM_eq {m : Type → Type} {εEx εQ : Type} [Monad m] [LawfulMonad m] [MonadExcept εEx m]
+    {C : IO.Process.StdioConfig → Type} {R : Type → Type} {O E : Type}
+    (h : DispatchHooks m C R O E) (refuse : m RunPhase) (cfg : DispatchCfg m εQ) :
+    dispatchSuperviseM (εEx := εEx) h refuse cfg =
+      (do
+        let w ← dispatchStartM (εEx := εEx) h cfg
+        superviseRunM refuse (observeRunPortsM (emitEventWith (dispatchEmitRunEventLineM h cfg) cfg.onEvent) (portsOfM (dispatchEnvOfM (εEx := εEx) h cfg w)))) :=
+  superviseLiveM_eq refuse (dispatchStartM (εEx := εEx) h cfg) (dispatchEnvOfM (εEx := εEx) h cfg) (dispatchEmitRunEventLineM h cfg) cfg.onEvent
+
+-- Non-vacuity witnesses for `DispatchHooks`, `DispatchCfg`, and the `dispatch*M` bindings.
+private def sampleHooksId : DispatchHooks (ExceptT String Id) (fun _ => String) (fun α => α) Unit UInt32 where
+  removeFile := fun _ => pure ()
+  spawn := fun sa => pure sa.cmd
+  now := pure (Std.Time.Timestamp.ofMillisecondsSinceUnixEpoch 1000)
+  mkRef := fun x => pure x
+  getRef := fun x => pure x
+  setRef := fun _ _ => pure ()
+  readFile := fun _ => throw "enoent"
+  childPid := fun c => c
+  runOutput := fun _ => pure ()
+  tryWait := fun _ => pure none
+  waitChild := fun _ => pure 0
+  sleep := fun _ => pure ()
+  eprintln := fun _ => pure ()
+
+private def sampleCfgId : DispatchCfg (ExceptT String Id) String where
+  renew := fun _ _ _ _ => pure (.ok true)
+  finish := fun _ _ _ _ => pure (.ok true)
+  queue := "pool"
+  msg := 7
+  gen := 2
+  lease := 120
+  beatMs := 150
+  pollMs := 20
+  killAfterMs := 2000
+  deadlineMs := none
+  command := #["true"]
+  cwd := "/tmp"
+  env := #[]
+  pidFile := "/tmp/p"
+  reportFile := "/tmp/r"
+  cleanup := pure ()
+  finishBody := defaultFinishBody
+  onFinish := fun _ => pure ()
+  onEvent := fun _ => pure ()
+
+example :
+    (dispatchStartM (m := ExceptT String Id) sampleHooksId sampleCfgId).run.map (·.startMs) = Except.ok 1000 := rfl
+
+example :
+    (dispatchWorldEventM (m := ExceptT String Id) sampleHooksId sampleCfgId
+      { child := "1", lastBeat := 0, startMs := 0, lastJson := none, exited := true, deadlineFired := false }).run =
+      Except.ok none := rfl
+
+example :
+    (dispatchEmitRunEventLineM (m := ExceptT String Id) sampleHooksId sampleCfgId .beat).run = Except.ok () := rfl
+
 end LungSpec.DispatchRunWorld
