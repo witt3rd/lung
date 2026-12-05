@@ -1690,12 +1690,12 @@ function decodeQueueRow(r: Record<string, unknown>): QueueRow {
 export function decodeQueueViewData(raw: unknown): QueueViewData {
   if (!isObj(raw)) throw new GatewayError(502, "decode_error", "queue.v1 data must be object");
   const items = decodeSection(raw.items, "items", decodeQueueRow);
-  const rawDigest = raw.block_digest;
+  const rawDigest = raw.block_digest ?? raw.digest;
   if (!isObj(rawDigest)) throw new GatewayError(502, "decode_error", "queue.v1 missing block_digest");
   const by_kind: QueueBlockKindCount[] = asArr(rawDigest.by_kind ?? [], "block_digest.by_kind").map((entry, i) => {
     if (!isObj(entry)) throw new GatewayError(502, "decode_error", `block_digest.by_kind[${i}] invalid`);
     return {
-      block_kind: asStr(entry.block_kind, `block_digest.by_kind[${i}].block_kind`),
+      block_kind: asStr(entry.block_kind ?? entry.kind, `block_digest.by_kind[${i}].block_kind`),
       count: asNum(entry.count, `block_digest.by_kind[${i}].count`),
     };
   });

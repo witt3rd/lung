@@ -2433,6 +2433,24 @@ where o.q = 'pool'
       const total = filteredItems.length;
       const pagedItems = filteredItems.slice(pg.value.offset, pg.value.offset + pg.value.limit);
       const digest = computeBlockDigest(rawOutcomes, cur.value);
+      const counts = { total, ready: 0, held: 0, claimed: 0, blocked: 0, landed: 0, cancelled: 0 };
+      for (const entry of filteredItems) {
+        const st = String(objOf(objOf(entry).row).state ?? "");
+        if (st === "ready") counts.ready += 1;
+        else if (st === "held") counts.held += 1;
+        else if (st === "claimed") counts.claimed += 1;
+        else if (st === "blocked") counts.blocked += 1;
+        else if (st === "landed") counts.landed += 1;
+        else if (st === "cancelled") counts.cancelled += 1;
+      }
+      const block_digest = {
+        blocked: digest.blocked,
+        landed: digest.landed,
+        other: digest.other,
+        skipped: digest.skipped,
+        by_kind: digest.by_kind.map((k: { kind: string; count: number }) => ({ block_kind: k.kind, kind: k.kind, count: k.count })),
+      };
+      const cursorStr = cur.hasCursor ? `${cur.value.at_us}:${cur.value.msg_id}` : null;
 
       return sendJson(res, 200, headers, {
         view: "queue.v1",
@@ -2445,12 +2463,16 @@ where o.q = 'pool'
           total,
           limit: pg.value.limit,
           offset: pg.value.offset,
+          cursor: cursorStr,
+          next_cursor: digest.next_cursor ?? null,
           filters: {
             state: stateFilter || null,
             block_kind: blockKindFilter || null,
-            cursor: cur.hasCursor ? `${cur.value.at_us}:${cur.value.msg_id}` : null,
+            cursor: cursorStr,
           },
           digest,
+          block_digest,
+          counts,
         },
       });
     }
