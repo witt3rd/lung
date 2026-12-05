@@ -29,33 +29,22 @@ abbrev RunSpec.ofJson : Json → Except String RunSpec :=
 
 export LungSpec.OrchestrateMainRead (cloudLanderConfigOfEnv)
 
-private def portsHooks :
-    LungSpec.OrchestrateMainRead.PortsHooks IO (IO.Ref Nat) (IO.Ref (Option String)) Lung.OrchestrateJudge.Config Lung.Jnl.Journal IO.FS.Handle where
-  monoMsNow := IO.monoMsNow
-  nowTimestamp := Std.Time.Timestamp.now
-  isDir := fun p => System.FilePath.isDir p
-  mkRefNat := fun x => IO.mkRef x
-  modifyRefNat := fun r f => r.modify f
-  getRefNat := fun r => r.get
-  modifyGetRefNat := fun r f => r.modifyGet f
-  modifyRefOpt := fun r f => r.modify f
-  getRefOpt := fun r => r.get
-  loadJudge := Lung.OrchestrateJudge.configFromEnv
-  judgeTrail := LungSpec.JudgeSteps.Config.trail
-  askJudge := Lung.OrchestrateJudge.ask
-  runTaskAgent := Lung.OrchestrateTaskAgent.runPort
-  validateCloud := Lung.CloudLander.validatePort
-  validateLocal := fun d c cmd => Lung.OrchestrateLander.validatePort d c cmd
-  pushCloud := Lung.CloudLander.pushPort
-  pushLocal := fun d c cmd => Lung.OrchestrateLander.pushPort d c cmd
-  writeTrail := LungSpec.OrchestrateMainRead.writeTrailOptM IO.FS.createDirAll Lung.appendDurable
-  openJournal := fun j kh => LungSpec.OrchestrateMainRead.openJournalOptM (fun j kh => Lung.Jnl.Journal.open (Lung.Jnl.fileLog j) (some j) (writer := false) (keyHome := kh)) j kh
-  printReport := IO.println
-  putTraceLine := IO.FS.Handle.putStrLn
-  flushTrace := IO.FS.Handle.flush
+private abbrev portsHooks :
+    LungSpec.OrchestrateMainRead.PortsHooks IO (IO.Ref Nat) (IO.Ref (Option String)) Lung.OrchestrateJudge.Config Lung.Jnl.Journal IO.FS.Handle :=
+  LungSpec.OrchestrateMainRead.mkPortsHooksM
+    IO.monoMsNow Std.Time.Timestamp.now (fun p => System.FilePath.isDir p)
+    (fun x => IO.mkRef x) (fun r f => r.modify f) (fun r => r.get) (fun r f => r.modifyGet f)
+    (fun r f => r.modify f) (fun r => r.get)
+    Lung.OrchestrateJudge.configFromEnv LungSpec.JudgeSteps.Config.trail Lung.OrchestrateJudge.ask
+    Lung.OrchestrateTaskAgent.runPort
+    Lung.CloudLander.validatePort (fun d c cmd => Lung.OrchestrateLander.validatePort d c cmd)
+    Lung.CloudLander.pushPort (fun d c cmd => Lung.OrchestrateLander.pushPort d c cmd)
+    IO.FS.createDirAll Lung.appendDurable
+    (fun j kh => Lung.Jnl.Journal.open (Lung.Jnl.fileLog j) (some j) (writer := false) (keyHome := kh))
+    IO.println IO.FS.Handle.putStrLn IO.FS.Handle.flush
 
 /-- The ports of the first deployment, delegating orchestration to `LungSpec.OrchestrateMainRead.portsOfHooksM`. -/
-def portsOf (sp : RunSpec) (prev : IO.Ref Nat) (rounds : IO.Ref Nat) (commit : IO.Ref (Option String)) (trace : IO.FS.Handle)
+abbrev portsOf (sp : RunSpec) (prev : IO.Ref Nat) (rounds : IO.Ref Nat) (commit : IO.Ref (Option String)) (trace : IO.FS.Handle)
     (cloudLander : Option Lung.CloudLander.Config := none) : IO Ports :=
   LungSpec.OrchestrateMainRead.portsOfHooksM portsHooks sp prev rounds commit trace cloudLander
 
@@ -64,14 +53,9 @@ abbrev refuse : LungSpec.OrchestrateMainRead.Failure → IO UInt32 :=
   LungSpec.OrchestrateMainRead.refuseM IO.eprintln
 
 def main (args : List String) : IO UInt32 :=
-  LungSpec.OrchestrateMainRead.mainM refuse
-    (fun path => LungSpec.OrchestrateMainRead.readFileOptM (fun p => IO.FS.readFile p) path)
-    (fun p => IO.FS.createDirAll p) (fun k => IO.getEnv k)
-    (LungSpec.OrchestrateMainRead.runSessionM
-      (fun p => IO.FS.Handle.mk p .append)
-      (fun x => IO.mkRef x) (fun x => IO.mkRef x)
-      (fun sp prev rounds commit trace cl => portsOf sp prev rounds commit trace cl)
-      Lung.Orchestrate.run)
-    args
+  LungSpec.OrchestrateMainRead.mainWithHooksM IO.eprintln
+    (fun p => IO.FS.readFile p) (fun p => IO.FS.createDirAll p) (fun k => IO.getEnv k)
+    (fun p => IO.FS.Handle.mk p .append) (fun x => IO.mkRef x) (fun x => IO.mkRef x)
+    portsHooks Lung.Orchestrate.run args
 
 end Lung.OrchestrateMain

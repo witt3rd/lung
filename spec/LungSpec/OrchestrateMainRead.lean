@@ -585,6 +585,56 @@ def runSessionM {m : Type → Type} [Monad m] {RN RO THandle P S : Type}
   let _ ← runOrch sp.cfg ports
   pure ()
 
+/-- Assemble `PortsHooks` in `m` from concrete effect primitives, keeping all adapter/wiring glue in spec. -/
+def mkPortsHooksM {m : Type → Type} {ε RN RO JCfg Jnl THandle : Type}
+    [Monad m] [MonadExcept ε m]
+    (monoMsNow : m Nat)
+    (nowTimestamp : m Std.Time.Timestamp)
+    (isDir : String → m Bool)
+    (mkRefNat : Nat → m RN)
+    (modifyRefNat : RN → (Nat → Nat) → m Unit)
+    (getRefNat : RN → m Nat)
+    (modifyGetRefNat : RN → (Nat → (Nat × Nat) × Nat) → m (Nat × Nat))
+    (modifyRefOpt : RO → (Option String → Option String) → m Unit)
+    (getRefOpt : RO → m (Option String))
+    (loadJudge : String → m JCfg)
+    (judgeTrail : JCfg → Option String)
+    (askJudge : JCfg → String → Nat → Feedback → Nat → m Event)
+    (runTaskAgent : AgentSpec → RN → Nat → AgentMode → m Event)
+    (validateCloud : LungSpec.CloudLanderPlan.Config → String → String → m Event)
+    (validateLocal : String → String → Array String → m Event)
+    (pushCloud : LungSpec.CloudLanderPlan.Config → String → String → m Event)
+    (pushLocal : String → String → Array String → m Event)
+    (createDirAll : System.FilePath → m Unit)
+    (appendDurable : String → ByteArray → m Unit)
+    (openJournalRaw : String → Option String → m (Jnl × Array LungSpec.Entry))
+    (printReport : String → m Unit)
+    (putTraceLine : THandle → String → m Unit)
+    (flushTrace : THandle → m Unit) :
+    PortsHooks m RN RO JCfg Jnl THandle where
+  monoMsNow := monoMsNow
+  nowTimestamp := nowTimestamp
+  isDir := isDir
+  mkRefNat := mkRefNat
+  modifyRefNat := modifyRefNat
+  getRefNat := getRefNat
+  modifyGetRefNat := modifyGetRefNat
+  modifyRefOpt := modifyRefOpt
+  getRefOpt := getRefOpt
+  loadJudge := loadJudge
+  judgeTrail := judgeTrail
+  askJudge := askJudge
+  runTaskAgent := runTaskAgent
+  validateCloud := validateCloud
+  validateLocal := validateLocal
+  pushCloud := pushCloud
+  pushLocal := pushLocal
+  writeTrail := writeTrailOptM createDirAll appendDurable
+  openJournal := fun j kh => openJournalOptM openJournalRaw j kh
+  printReport := printReport
+  putTraceLine := putTraceLine
+  flushTrace := flushTrace
+
 /-- Monadic orchestration of `Lung.OrchestrateMain.main` over typed effect ports. -/
 def mainM {m : Type → Type} [Monad m]
     (refuse : Failure → m UInt32)
@@ -604,6 +654,27 @@ def mainM {m : Type → Type} [Monad m]
       let cloudLander ← cloudLanderConfigFromEnvM getEnv sp
       runWith sp cloudLander
       pure runExit
+
+/-- End-to-end `main` wiring over `PortsHooks`, abstracting file/dir/env/trace/ref/orchestrator effects so `Lung.OrchestrateMain.main` only passes concrete `IO` primitives. -/
+def mainWithHooksM {m : Type → Type} {ε RN RO JCfg Jnl THandle S : Type}
+    [Monad m] [MonadExcept ε m]
+    (eprintln : String → m Unit)
+    (readFile : String → m String)
+    (createDir : String → m Unit)
+    (getEnv : String → m (Option String))
+    (openTraceAppend : String → m THandle)
+    (mkRefNat : Nat → m RN)
+    (mkRefOpt : Option String → m RO)
+    (hooks : PortsHooks m RN RO JCfg Jnl THandle)
+    (runOrch : VbmOrchestrator.Config → PortsM m → m S)
+    (args : List String) : m UInt32 :=
+  mainM (refuseM eprintln)
+    (fun path => readFileOptM readFile path)
+    createDir getEnv
+    (runSessionM openTraceAppend mkRefNat mkRefOpt
+      (fun sp prev rounds commit trace cl => portsOfHooksM hooks sp prev rounds commit trace cl)
+      runOrch)
+    args
 
 /-! ## What is proved -/
 
@@ -1210,6 +1281,72 @@ theorem readExcept_eq (j : Json) :
 theorem refuseM_eq {m : Type → Type} [Monad m] (eprintln : String → m Unit) (f : Failure) :
     refuseM eprintln f = (do eprintln f.text; pure f.exitCode) := rfl
 
+/-- `mkPortsHooksM` wires `writeTrail` through `writeTrailOptM` and `openJournal` through `openJournalOptM`. -/
+theorem mkPortsHooksM_trail_journal {m : Type → Type} {ε RN RO JCfg Jnl THandle : Type}
+    [Monad m] [MonadExcept ε m]
+    (monoMsNow : m Nat) (nowTimestamp : m Std.Time.Timestamp) (isDir : String → m Bool)
+    (mkRefNat : Nat → m RN) (modifyRefNat : RN → (Nat → Nat) → m Unit)
+    (getRefNat : RN → m Nat) (modifyGetRefNat : RN → (Nat → (Nat × Nat) × Nat) → m (Nat × Nat))
+    (modifyRefOpt : RO → (Option String → Option String) → m Unit) (getRefOpt : RO → m (Option String))
+    (loadJudge : String → m JCfg) (judgeTrail : JCfg → Option String)
+    (askJudge : JCfg → String → Nat → Feedback → Nat → m Event)
+    (runTaskAgent : AgentSpec → RN → Nat → AgentMode → m Event)
+    (validateCloud : LungSpec.CloudLanderPlan.Config → String → String → m Event)
+    (validateLocal : String → String → Array String → m Event)
+    (pushCloud : LungSpec.CloudLanderPlan.Config → String → String → m Event)
+    (pushLocal : String → String → Array String → m Event)
+    (createDirAll : System.FilePath → m Unit) (appendDurable : String → ByteArray → m Unit)
+    (openJournalRaw : String → Option String → m (Jnl × Array LungSpec.Entry))
+    (printReport : String → m Unit) (putTraceLine : THandle → String → m Unit) (flushTrace : THandle → m Unit) :
+    let h := mkPortsHooksM monoMsNow nowTimestamp isDir mkRefNat modifyRefNat getRefNat modifyGetRefNat
+      modifyRefOpt getRefOpt loadJudge judgeTrail askJudge runTaskAgent validateCloud validateLocal
+      pushCloud pushLocal createDirAll appendDurable openJournalRaw printReport putTraceLine flushTrace
+    h.writeTrail = writeTrailOptM createDirAll appendDurable ∧
+    h.openJournal = (fun j kh => openJournalOptM openJournalRaw j kh) := ⟨rfl, rfl⟩
+
+/-- `mainWithHooksM` delegates to `mainM` with `refuseM`, `readFileOptM`, and `runSessionM ... (portsOfHooksM hooks) runOrch`. -/
+theorem mainWithHooksM_eq {m : Type → Type} {ε RN RO JCfg Jnl THandle S : Type}
+    [Monad m] [MonadExcept ε m]
+    (eprintln : String → m Unit) (readFile : String → m String) (createDir : String → m Unit)
+    (getEnv : String → m (Option String)) (openTraceAppend : String → m THandle)
+    (mkRefNat : Nat → m RN) (mkRefOpt : Option String → m RO)
+    (hooks : PortsHooks m RN RO JCfg Jnl THandle)
+    (runOrch : VbmOrchestrator.Config → PortsM m → m S) (args : List String) :
+    mainWithHooksM eprintln readFile createDir getEnv openTraceAppend mkRefNat mkRefOpt hooks runOrch args =
+      mainM (refuseM eprintln) (fun path => readFileOptM readFile path) createDir getEnv
+        (runSessionM openTraceAppend mkRefNat mkRefOpt
+          (fun sp prev rounds commit trace cl => portsOfHooksM hooks sp prev rounds commit trace cl)
+          runOrch) args := rfl
+
+/-- `mainWithHooksM` refuses with `.usage` when given no arguments. -/
+theorem mainWithHooksM_nil {m : Type → Type} {ε RN RO JCfg Jnl THandle S : Type}
+    [Monad m] [MonadExcept ε m]
+    (eprintln : String → m Unit) (readFile : String → m String) (createDir : String → m Unit)
+    (getEnv : String → m (Option String)) (openTraceAppend : String → m THandle)
+    (mkRefNat : Nat → m RN) (mkRefOpt : Option String → m RO)
+    (hooks : PortsHooks m RN RO JCfg Jnl THandle)
+    (runOrch : VbmOrchestrator.Config → PortsM m → m S) :
+    mainWithHooksM eprintln readFile createDir getEnv openTraceAppend mkRefNat mkRefOpt hooks runOrch [] =
+      refuseM eprintln .usage := rfl
+
+/-- `mainWithHooksM` refuses with `.unreadable path` when `readFile` throws. -/
+theorem mainWithHooksM_read_err {ε RN RO JCfg Jnl THandle S : Type}
+    (eprintln : String → Except ε Unit) (err : ε) (createDir : String → Except ε Unit)
+    (getEnv : String → Except ε (Option String)) (openTraceAppend : String → Except ε THandle)
+    (mkRefNat : Nat → Except ε RN) (mkRefOpt : Option String → Except ε RO)
+    (hooks : PortsHooks (Except ε) RN RO JCfg Jnl THandle)
+    (runOrch : VbmOrchestrator.Config → PortsM (Except ε) → Except ε S)
+    (path : String) :
+    mainWithHooksM eprintln (fun _ => throw err) createDir getEnv openTraceAppend mkRefNat mkRefOpt hooks runOrch [path] =
+      refuseM eprintln (.unreadable path) := by
+  simpa [mainWithHooksM_eq] using
+    mainM_unreadable (m := Except ε) (refuseM eprintln) (fun p => readFileOptM (fun _ => throw err) p)
+      createDir getEnv
+      (runSessionM openTraceAppend mkRefNat mkRefOpt
+        (fun sp prev rounds commit trace cl => portsOfHooksM hooks sp prev rounds commit trace cl)
+        runOrch)
+      path (tryOptM_err err)
+
 /-! ### Non-vacuity: concrete specs and values -/
 
 /-- A complete spec. -/
@@ -1363,5 +1500,27 @@ example : readFileOptM (m := Except String) (fun _ => throw "io") "/missing" = .
 example : readFileOptM (m := Except String) (fun _ => pure "hi") "/ok" = .ok (some "hi") := rfl
 example : (readExcept sample).isOk = true := by decide +kernel
 example : refuseM (m := Id) (fun _ => ()) .usage = 2 := rfl
+
+private def sampleMkHooksExcept : PortsHooks (Except String) Unit Unit Unit Unit Unit :=
+  mkPortsHooksM (m := Except String) (ε := String)
+    (pure 100) (pure (Std.Time.Timestamp.ofMillisecondsSinceUnixEpoch 5)) (fun _ => pure true)
+    (fun _ => pure ()) (fun _ _ => pure ()) (fun _ => pure 0) (fun _ f => pure (f 0).1)
+    (fun _ _ => pure ()) (fun _ => pure none) (fun _ => pure ()) (fun _ => none)
+    (fun _ _ _ _ _ => pure (.judged .unavailable)) (fun _ _ _ _ => pure .cleaned)
+    (fun _ _ c => pure (.validated (.passed c))) (fun _ c _ => pure (.validated (.failed c)))
+    (fun _ _ s => pure (.pushed (.landed s))) (fun _ _ _ => pure (.pushed .baseMoved))
+    (fun _ => throw "io") (fun _ _ => pure ()) (fun _ _ => throw "io")
+    (fun _ => pure ()) (fun _ _ => pure ()) (fun _ => pure ())
+
+example : sampleMkHooksExcept.openJournal "/j" none = .ok none := rfl
+example : sampleMkHooksExcept.writeTrail "." "t" ByteArray.empty = .ok () := rfl
+example : mainWithHooksM (m := Except String) (ε := String)
+    (fun _ => pure ()) (fun _ => throw "io") (fun _ => pure ()) (fun _ => pure none)
+    (fun _ => pure ()) (fun _ => pure ()) (fun _ => pure ())
+    sampleMkHooksExcept (fun _ _ => pure ()) [] = .ok 2 := rfl
+example : mainWithHooksM (m := Except String) (ε := String)
+    (fun _ => pure ()) (fun _ => throw "io") (fun _ => pure ()) (fun _ => pure none)
+    (fun _ => pure ()) (fun _ => pure ()) (fun _ => pure ())
+    sampleMkHooksExcept (fun _ _ => pure ()) ["/missing.json"] = .ok 2 := rfl
 
 end LungSpec.OrchestrateMainRead
