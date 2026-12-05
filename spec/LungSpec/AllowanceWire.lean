@@ -354,7 +354,8 @@ def appendEntryCasVars (tenantId : String) (expectedVersion : Nat) (entry : Ledg
 
 /-- Parse the `returning version` stdout from `insertLedgerEntryCasSql`: empty string means CAS conflict (`.ok none`). -/
 def parseCasVersionOut (out : String) : Except String (Option Nat) :=
-  if out.trimAscii.isEmpty then .ok none
+  if out == "" then .ok none
+  else if out.trimAscii.isEmpty then .ok none
   else
     let vStr := out.trimAscii.copy
     match vStr.toNat? with
@@ -437,7 +438,7 @@ def readLedgerM {m : Type → Type} [Monad m]
   match ← runSql selectAllowanceSql [("tenant_id", tenantId), ("allowance_id", allowanceId)] with
   | .error e => pure (.error e)
   | .ok out =>
-    let lines := LungSpec.QueueCli.rows out
+    let lines := if out == "" then [] else LungSpec.QueueCli.rows out
     match lines with
     | [] => pure (.ok none)
     | rowStr :: _ =>
@@ -712,13 +713,15 @@ theorem unitStr_fixed_roundtrip (u : AllowanceUnit)
 /-- `parseCasVersionOut` returns `.ok none` on empty/whitespace-only output (CAS conflict). -/
 theorem parseCasVersionOut_empty (s : String) (h : s.trimAscii.isEmpty = true) :
     parseCasVersionOut s = .ok none := by
-  simp [parseCasVersionOut, h]
+  by_cases hs : s = ""
+  · subst hs; rfl
+  · simp [parseCasVersionOut, hs, h]
 
 /-- `parseCasVersionOut` returns `.ok (some v)` when trimmed output parses as `v`. -/
 theorem parseCasVersionOut_some (s : String) (v : Nat)
-    (hne : s.trimAscii.isEmpty = false) (hnat : s.trimAscii.copy.toNat? = some v) :
+    (hns : s ≠ "") (hne : s.trimAscii.isEmpty = false) (hnat : s.trimAscii.copy.toNat? = some v) :
     parseCasVersionOut s = .ok (some v) := by
-  simp [parseCasVersionOut, hne, hnat]
+  simp [parseCasVersionOut, hns, hne, hnat]
 
 /-- `ledgerOfRows` preserves `allow` and `entries`. -/
 theorem ledgerOfRows_fields (allow : Allowance) (entries : List LedgerEntry) :
@@ -925,25 +928,20 @@ theorem readLedgerM_sql_error (e tenantId allowanceId : String) :
     readLedgerM (m := Id) (fun _ _ => (.error e : Id (Except String String))) tenantId allowanceId =
     .error e := rfl
 
-private theorem rows_empty_str : LungSpec.QueueCli.rows "" = [] := by
-  native_decide
-
 /-- `readLedgerM` returns `.ok none` without querying `lung.allowance_ledger` when no allowance row exists. -/
 theorem readLedgerM_missing_allowance_single_query (tenantId allowanceId : String) :
     (readLedgerM (m := StateM (List String))
       (fun sql _ => do modify (· ++ [sql]); pure (.ok "")) tenantId allowanceId).run [] =
     (.ok none, [selectAllowanceSql]) := by
-  simp [readLedgerM, rows_empty_str, modify, modifyGet, MonadStateOf.modifyGet, StateT.modifyGet,
+  simp [readLedgerM, modify, modifyGet, MonadStateOf.modifyGet, StateT.modifyGet,
     pure, bind, StateT.pure, StateT.bind, StateT.run]
 
 /-- `appendEntryCasM` propagates SQL errors and returns `.ok none` on empty CAS output. -/
-private theorem empty_trim_isEmpty : "".trimAscii.isEmpty = true := by native_decide
-
 theorem appendEntryCasM_cas_conflict_on_empty (tenantId : String) (expectedVersion : Nat)
     (entry : LedgerEntry) :
     appendEntryCasM (m := Id) (fun _ _ => (.ok "" : Id (Except String String)))
       tenantId expectedVersion entry = .ok none := by
-  simp [appendEntryCasM, parseCasVersionOut, empty_trim_isEmpty, pure, bind]
+  simp [appendEntryCasM, parseCasVersionOut, pure, bind]
 
 /-- `reserveM` returns `.error` without inserting when the allowance is not found. -/
 theorem reserveM_missing_allowance_no_insert (tenantId allowanceId itemId host periodId : String)
@@ -952,7 +950,7 @@ theorem reserveM_missing_allowance_no_insert (tenantId allowanceId itemId host p
       (fun sql _ => do modify (· ++ [sql]); pure (.ok ""))
       tenantId allowanceId itemId host periodId amount atSec).run [] =
     (.error s!"allowance not found: {allowanceId}", [selectAllowanceSql]) := by
-  simp [reserveM, readLedgerM, rows_empty_str, modify, modifyGet, MonadStateOf.modifyGet,
+  simp [reserveM, readLedgerM, modify, modifyGet, MonadStateOf.modifyGet,
     StateT.modifyGet, pure, bind, StateT.pure, StateT.bind, StateT.run]
 
 /-- `writeShadowLogM` propagates SQL errors and returns `.ok ()` on SQL success. -/
@@ -1005,6 +1003,20 @@ example :
     (match rShadow.1 with
      | .ok sr => sr.activeRoute == samplePrimary && sr.log.wouldSwitch
      | .error _ => false) = true := by
-  native_decide
+  have h1 : (recordDiscrepancyM (m := StateM (List String))
+      (fun sql _ => do modify (· ++ [sql]); pure (.ok ""))
+      "t1" "a1" "i1" "h1" "p1" 10 100 100).run [] = (.ok none, []) := by
+    simp [recordDiscrepancyM, discrepancyRecordOf, detectDiscrepancy, pure, StateT.pure, StateT.run]
+  have h2 : (evalAndLogShadowM (m := StateM (List String))
+      (fun sql _ => do modify (· ++ [sql]); pure (.ok ""))
+      "proj" "stew" "wake" "i1" "h1" 10 samplePrimary sampleRoute obsPersistentWire).run [] =
+      (.ok (evalShadow "i1" "h1" 10 samplePrimary sampleRoute obsPersistentWire),
+       [insertShadowLogSql]) := by
+    simp [evalAndLogShadowM, writeShadowLogM, modify, modifyGet, MonadStateOf.modifyGet,
+      StateT.modifyGet, pure, bind, StateT.pure, StateT.bind, StateT.run]
+  refine ⟨h1, ?_, ?_⟩
+  · exact congrArg Prod.snd h2
+  · rw [congrArg Prod.fst h2]
+    decide
 
 end LungSpec.AllowanceWire
