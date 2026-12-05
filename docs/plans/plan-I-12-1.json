@@ -1,0 +1,79 @@
+{
+  "initiative_id": "c1607982-42d7-4395-8bc3-de3937f56e26",
+  "initiative_slug": "I-12",
+  "assessment": {
+    "current_state": "Six of the seven unwired decision-0076 specs from plan-I-12-0 have landed on main (MemoryNote, MemoryRecallJudge, MemoryRoute, MemoryReflect, MemoryStage, MemoryPromote), alongside MemoryObs (S1) and TelemetryEvent.Kind.memoryCall (S2). Still unlanded: (1) spec/LungSpec/MemoryMeasure.lean (recall precision Tally, per-note NoteTally {considered, recalled, used, failedAfterInject}, and evidence-gated reviewTrigger), which also unblocks I-20's MemoryShadowGate; (2) study P0 accounting/wire/telemetry specs from slices.md: S3 (JournalEvents memory.call classification), S6 (MemoryWire optional cost_pico + score), S7 (MemoryObs.obsOf costPico forwarding), S5 (MemoryHealth over events), S8 (WorkPlan.memoryMembersOf LUNG_RUN_ID), and S10/S11 (MemoryBanks capability split, projects allow-list, visibility, and confidential ZDR). Memory remains OFF everywhere with NO seeds.",
+    "rationale": "Per AGENTS.md (spec-first, branch-by-abstraction, no feature flags per decision 0081) and docs/memory-rollout.md \u00a74 P0, we cannot wire judged recall (slice 13) or reflective retain (slice 17) into impl/Lung/ until MemoryMeasure (slice 12b) and the P0 spec contracts (S3, S6, S7, S5, S8, S10/S11) land. Factoring this wave into file-disjoint, ~150-line spec-only items avoids touching impl/Lung/CoreMain.lean, impl/Lung/Memory.lean, impl/Lung/Roles.lean, impl/Lung/WorkMain.lean, or .land/areas.json, while keeping dependencies explicit so every item builds cleanly in parallel or strict topological order.",
+    "priorities": "P0: (1) i12-memory-measure-spec (spec/LungSpec/MemoryMeasure.lean \u2014 unblocks judged-recall accounting, per-note reviewTrigger, and I-20 MemoryShadowGate); (2) i12-memory-wire-cost-score (S6 in spec/LungSpec/MemoryWire.lean \u2014 optional cost_pico decimal + typed score on records); (3) i12-memory-obs-cost (S7 in spec/LungSpec/MemoryObs.lean \u2014 forward S6 cost_pico into Obs.costPico, depends on S6); (4) i12-journal-events-memory-call (S3 in spec/LungSpec/JournalEvents.lean \u2014 classify memory.call records as TelemetryEvent.Kind.memoryCall without affecting non-memory journals). P1: (5) i12-memory-health-spec (S5 in spec/LungSpec/MemoryHealth.lean \u2014 pure report over TelemetryEvent.Kind.memoryCall, depends on MemoryObs); (6) i12-workplan-run-id (S8 in spec/LungSpec/WorkPlan.lean \u2014 append LUNG_RUN_ID=<item.id> only when host profile has memory); (7) i12-memory-banks-capabilities (S10/S11 in spec/LungSpec/MemoryBanks.lean \u2014 per-capability flags recall/retain_auto/retain_tool, projects allow-list, visibility public/private/confidential, and confidential ZDR/telemetry rules).",
+    "risks": "Worker sandboxes are offline and cannot connect to Postgres, ClickHouse, Prospecta, or OpenRouter decision models, so this wave stays strictly in pure spec/LungSpec/*.lean modules (0 sorry, LeanJson.Compat only, no Lean.Data.Json, with non-vacuity witnesses for every conditional theorem). Note that spec/LungSpec/JournalEvents.lean and spec/LungSpec/WorkPlan.lean are existing files (JournalEvents is in the telemetry area and WorkPlan is in work-launch); neither appears in the latest waves of I-03, I-06, I-07, I-13, I-14, I-15, I-20, or I-21, and each item here touches a disjoint single file. Wiring slices (W1 in Lung.Memory, S10/S11 in MemoryWiring/WorkProfile/WorkMain, slice 13 judged-recall wiring, slice 17 reflective-retain wiring) are deferred to the next wave once these spec contracts land."
+  },
+  "items": [
+    {
+      "slug": "i12-memory-measure-spec",
+      "title": "Memory (I-12 slice 12b): add unwired LungSpec.MemoryMeasure spec with recall precision Tally, per-note NoteTally accounting, and evidence-gated reviewTrigger proofs",
+      "files": [
+        "spec/LungSpec/MemoryMeasure.lean"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i12-memory-wire-cost-score",
+      "title": "Memory (I-12 S6): add optional cost_pico and typed score to LungSpec.MemoryWire with fail-closed decode and merge_by_provider_score proofs",
+      "files": [
+        "spec/LungSpec/MemoryWire.lean"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i12-memory-obs-cost",
+      "title": "Memory (I-12 S7): wire S6 cost_pico into LungSpec.MemoryObs.obsOf with obsOf_cost and unreported-not-zero proofs",
+      "files": [
+        "spec/LungSpec/MemoryObs.lean"
+      ],
+      "deps": [
+        "i12-memory-wire-cost-score"
+      ],
+      "priority": 0
+    },
+    {
+      "slug": "i12-journal-events-memory-call",
+      "title": "Memory (I-12 S3): classify memory.call records in LungSpec.JournalEvents with memory_event_is_record, memory_not_cost, and undecodable_is_loss proofs",
+      "files": [
+        "spec/LungSpec/JournalEvents.lean"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i12-memory-health-spec",
+      "title": "Memory (I-12 S5): add unwired LungSpec.MemoryHealth spec over TelemetryEvent.Kind.memoryCall with partition, quantile, and cost-sum proofs",
+      "files": [
+        "spec/LungSpec/MemoryHealth.lean"
+      ],
+      "deps": [
+        "i12-memory-obs-cost"
+      ],
+      "priority": 1
+    },
+    {
+      "slug": "i12-workplan-run-id",
+      "title": "Memory (I-12 S8): append LUNG_RUN_ID=<item.id> in LungSpec.WorkPlan.memoryMembersOf when memory is configured, preserving plan_env_off",
+      "files": [
+        "spec/LungSpec/WorkPlan.lean"
+      ],
+      "deps": [],
+      "priority": 1
+    },
+    {
+      "slug": "i12-memory-banks-capabilities",
+      "title": "Memory (I-12 S10/S11): extend LungSpec.MemoryBanks with recall/retain_auto/retain_tool capability keys, projects allow-list, visibility, and attach_confidential_zdr proofs",
+      "files": [
+        "spec/LungSpec/MemoryBanks.lean"
+      ],
+      "deps": [],
+      "priority": 1
+    }
+  ]
+}
