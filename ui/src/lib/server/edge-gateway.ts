@@ -1131,126 +1131,171 @@ export async function handleLungGateway(request: Request, cfg: EdgeGatewayConfig
 			return jsonResp(503, { error: 'steward_chat_unconfigured', detail: 'Broker/OpenRouter key not configured on edge gateway' });
 		}
 
-		try {
-			const [priorRes, modelRes, fastRes, todayRes, goalsRes, decRes] = await Promise.all([
-				callRpc(cfg, 'lung_chat_events_list', { p_session_id: sessionId, p_after_seq: 0 }),
-				callRpc(cfg, 'lung_resolve_model_route', { p_project: project ?? '_default', p_model_class: 'everyday' }),
-				callRpc(cfg, 'lung_resolve_model_route', { p_project: project ?? '_default', p_model_class: 'fast' }),
-				callRpc(cfg, 'lung_gateway_view', { p_view: 'today.v1', p_params: {} }),
-				callRpc(cfg, 'lung_gateway_view', { p_view: 'goals.v1', p_params: {} }),
-				callRpc(cfg, 'lung_gateway_view', { p_view: 'decisions.v1', p_params: {} })
-			]);
+		// Preload prior session events, model routes, and live fleet snapshot
+		const [priorRes, modelRes, fastRes, todayRes, goalsRes, decRes] = await Promise.all([
+			callRpc(cfg, 'lung_chat_events_list', { p_session_id: sessionId, p_after_seq: 0 }),
+			callRpc(cfg, 'lung_resolve_model_route', { p_project: project ?? '_default', p_model_class: 'everyday' }),
+			callRpc(cfg, 'lung_resolve_model_route', { p_project: project ?? '_default', p_model_class: 'fast' }),
+			callRpc(cfg, 'lung_gateway_view', { p_view: 'today.v1', p_params: {} }),
+			callRpc(cfg, 'lung_gateway_view', { p_view: 'goals.v1', p_params: {} }),
+			callRpc(cfg, 'lung_gateway_view', { p_view: 'decisions.v1', p_params: {} })
+		]);
 
-			const priorObj = (priorRes.ok && typeof priorRes.data === 'object' && priorRes.data !== null ? priorRes.data : {}) as Record<string, unknown>;
-			const priorEvents = Array.isArray(priorObj.events) ? (priorObj.events as Array<Record<string, unknown>>) : [];
-			const existingTitle = typeof priorObj.title === 'string' && priorObj.title.trim() ? priorObj.title.trim() : null;
-			const startSeq = priorEvents.reduce((m, e) => Math.max(m, Number(e.seq ?? 0)), 0);
-			const turn = priorEvents.reduce((m, e) => Math.max(m, Number(e.turn ?? 0)), 0) + 1;
-			const priorMessages = priorEvents
-				.filter((e) => (e.kind === 'user' || e.kind === 'assistant') && typeof e.text === 'string' && String(e.text).trim())
-				.map((e) => ({ role: e.kind as 'user' | 'assistant', content: String(e.text).trim() }));
+		const priorObj = (priorRes.ok && typeof priorRes.data === 'object' && priorRes.data !== null ? priorRes.data : {}) as Record<string, unknown>;
+		const priorEvents = Array.isArray(priorObj.events) ? (priorObj.events as Array<Record<string, unknown>>) : [];
+		const existingTitle = typeof priorObj.title === 'string' && priorObj.title.trim() ? priorObj.title.trim() : null;
+		const startSeq = priorEvents.reduce((m, e) => Math.max(m, Number(e.seq ?? 0)), 0);
+		const turn = priorEvents.reduce((m, e) => Math.max(m, Number(e.turn ?? 0)), 0) + 1;
+		const priorMessages = priorEvents
+			.filter((e) => (e.kind === 'user' || e.kind === 'assistant') && typeof e.text === 'string' && String(e.text).trim())
+			.map((e) => ({ role: e.kind as 'user' | 'assistant', content: String(e.text).trim() }));
 
-			const mObj = (modelRes.ok && typeof modelRes.data === 'object' && modelRes.data !== null ? modelRes.data : {}) as Record<string, unknown>;
-			const fObj = (fastRes.ok && typeof fastRes.data === 'object' && fastRes.data !== null ? fastRes.data : {}) as Record<string, unknown>;
-			const model = (mObj.found && typeof mObj.model_id === 'string' ? mObj.model_id : null) ?? 'deepseek/deepseek-v4.1-flash-1017';
-			const fastModel = (fObj.found && typeof fObj.model_id === 'string' ? fObj.model_id : null) ?? model;
+		const mObj = (modelRes.ok && typeof modelRes.data === 'object' && modelRes.data !== null ? modelRes.data : {}) as Record<string, unknown>;
+		const fObj = (fastRes.ok && typeof fastRes.data === 'object' && fastRes.data !== null ? fastRes.data : {}) as Record<string, unknown>;
+		const model = (mObj.found && typeof mObj.model_id === 'string' ? mObj.model_id : null) ?? 'deepseek/deepseek-v4.1-flash-1017';
+		const fastModel = (fObj.found && typeof fObj.model_id === 'string' ? fObj.model_id : null) ?? model;
 
-			await callRpc(cfg, 'lung_chat_session_upsert', {
-				p_session_id: sessionId,
-				p_steward: steward,
-				p_project: project,
-				p_title: existingTitle,
-				p_actor_email: actorEmail
-			});
+		const liveSnapshot = {
+			today: todayRes.ok ? todayRes.data : null,
+			goals: goalsRes.ok ? goalsRes.data : null,
+			decisions: decRes.ok ? decRes.data : null
+		};
 
-			if (!existingTitle) {
-				const genTitle = await generateChatTitle(apiKey, fastModel, text, 'https://openrouter.ai/api/v1', fx);
-				if (genTitle) {
-					await callRpc(cfg, 'lung_chat_session_upsert', {
-						p_session_id: sessionId,
-						p_steward: steward,
-						p_project: project,
-						p_title: genTitle,
-						p_actor_email: actorEmail
-					});
-				}
-			}
+		const wantsStream = (request.headers.get('accept') ?? '').includes('text/event-stream');
+		const runTurn = async (emitToClient?: (ev: ChatRuntimeEvent) => void) => {
+			try {
+				await callRpc(cfg, 'lung_chat_session_upsert', {
+					p_session_id: sessionId,
+					p_steward: steward,
+					p_project: project,
+					p_title: existingTitle,
+					p_actor_email: actorEmail
+				});
 
-			const liveSnapshot = {
-				today: todayRes.ok ? todayRes.data : null,
-				goals: goalsRes.ok ? goalsRes.data : null,
-				decisions: decRes.ok ? decRes.data : null
-			};
-
-			await runChatTurn(
-				{ kind: 'steward', steward, project },
-				`${text}\n\n[Live Fleet Snapshot (read-only context from Postgres): ${JSON.stringify(liveSnapshot).slice(0, 12000)}]`,
-				{
-					apiKey,
-					model,
-					fastModel,
-					priorMessages,
-					startSeq,
-					turn,
-					fetch: fx,
-					submitWork: async (w) => {
-						const r = await callRpc(cfg, 'lung_gateway_command', {
-							p_actor_email: actorEmail,
-							p_command: 'submit',
-							p_payload: {
-								id: w.slug,
-								project: w.project,
-								initiative: w.initiative,
-								task_kind: w.task_kind ?? 'impl',
-								title: w.title,
-								intent: w.intent,
-								files: w.files,
-								deps: w.deps ?? [],
-								priority: w.priority ?? 1
-							},
-							p_idempotency_key: null
-						});
-						return r.ok ? { ok: true, output: JSON.stringify(r.data) } : { ok: false, output: r.detail };
-					},
-					onEvent: async (ev: ChatRuntimeEvent) => {
-						const payload: Record<string, unknown> = { ...ev };
-						delete payload.seq;
-						delete payload.turn;
-						delete payload.kind;
-						// Store clean user prompt (without appended snapshot) in chat_events
-						if (ev.kind === 'user') payload.text = text;
-						await callRpc(cfg, 'lung_chat_event_append', {
+				if (!existingTitle) {
+					const genTitle = await generateChatTitle(apiKey, fastModel, text, 'https://openrouter.ai/api/v1', fx);
+					if (genTitle) {
+						await callRpc(cfg, 'lung_chat_session_upsert', {
 							p_session_id: sessionId,
-							p_seq: ev.seq,
-							p_turn: ev.turn,
-							p_kind: ev.kind,
-							p_payload: payload
+							p_steward: steward,
+							p_project: project,
+							p_title: genTitle,
+							p_actor_email: actorEmail
 						});
 					}
 				}
-			);
 
-			return jsonResp(200, {
-				accepted: true,
-				status: priorEvents.length > 0 ? 'continued' : 'started',
-				mode: priorEvents.length > 0 ? 'continue' : 'new',
-				session_id: sessionId,
-				steward,
-				project
-			});
-		} finally {
-			if (mintedHash && bUrl && bTok) {
-				await fx(`${bUrl}/v1/openrouter/revoke`, {
-					method: 'POST',
-					headers: {
-						authorization: `Bearer ${bTok}`,
-						'content-type': 'application/json',
-						'user-agent': 'lung-edge-gateway/0.1'
-					},
-					body: JSON.stringify({ hash: mintedHash })
-				}).catch(() => {});
+				await runChatTurn(
+					{ kind: 'steward', steward, project },
+					`${text}\n\n[Live Fleet Snapshot (read-only context from Postgres): ${JSON.stringify(liveSnapshot).slice(0, 12000)}]`,
+					{
+						apiKey,
+						model,
+						fastModel,
+						priorMessages,
+						startSeq,
+						turn,
+						fetch: fx,
+						submitWork: async (w) => {
+							const r = await callRpc(cfg, 'lung_gateway_command', {
+								p_actor_email: actorEmail,
+								p_command: 'submit',
+								p_payload: {
+									id: w.slug,
+									project: w.project,
+									initiative: w.initiative,
+									task_kind: w.task_kind ?? 'impl',
+									title: w.title,
+									intent: w.intent,
+									files: w.files,
+									deps: w.deps ?? [],
+									priority: w.priority ?? 1
+								},
+								p_idempotency_key: null
+							});
+							return r.ok ? { ok: true, output: JSON.stringify(r.data) } : { ok: false, output: r.detail };
+						},
+						onEvent: async (ev: ChatRuntimeEvent) => {
+							const cleanEv: ChatRuntimeEvent = ev.kind === 'user' ? { ...ev, text } : ev;
+							// Emit live to the SSE stream FIRST so the user sees fast-model status lines in real time
+							emitToClient?.(cleanEv);
+							const payload: Record<string, unknown> = { ...cleanEv };
+							delete payload.seq;
+							delete payload.turn;
+							delete payload.kind;
+							await callRpc(cfg, 'lung_chat_event_append', {
+								p_session_id: sessionId,
+								p_seq: cleanEv.seq,
+								p_turn: cleanEv.turn,
+								p_kind: cleanEv.kind,
+								p_payload: payload
+							});
+						}
+					}
+				);
+			} finally {
+				if (mintedHash && bUrl && bTok) {
+					await fx(`${bUrl}/v1/openrouter/revoke`, {
+						method: 'POST',
+						headers: {
+							authorization: `Bearer ${bTok}`,
+							'content-type': 'application/json',
+							'user-agent': 'lung-edge-gateway/0.1'
+						},
+						body: JSON.stringify({ hash: mintedHash })
+					}).catch(() => {});
+				}
 			}
+		};
+
+		if (wantsStream) {
+			const enc = new TextEncoder();
+			const stream = new ReadableStream<Uint8Array>({
+				async start(controller) {
+					const push = (eventName: string, data: unknown) => {
+						try {
+							controller.enqueue(enc.encode(`event: ${eventName}\ndata: ${JSON.stringify(data)}\n\n`));
+						} catch {
+							// client disconnected
+						}
+					};
+					try {
+						await runTurn((ev) => push('chat-event', { event: ev }));
+					} catch (err) {
+						push('chat-event', {
+							event: {
+								seq: startSeq + 1,
+								turn,
+								kind: 'turnEnd',
+								outcome: 'failed',
+								reason: err instanceof Error ? err.message : String(err)
+							}
+						});
+					} finally {
+						push('idle', { session_id: sessionId });
+						try {
+							controller.close();
+						} catch {
+							// already closed
+						}
+					}
+				}
+			});
+			return new Response(stream, {
+				status: 200,
+				headers: { 'content-type': 'text/event-stream; charset=utf-8', 'cache-control': 'no-cache' }
+			});
 		}
+
+		await runTurn();
+		return jsonResp(200, {
+			accepted: true,
+			status: priorEvents.length > 0 ? 'continued' : 'started',
+			mode: priorEvents.length > 0 ? 'continue' : 'new',
+			session_id: sessionId,
+			steward,
+			project
+		});
 	}
 
 	if (pathname.startsWith('/v1/views/')) {

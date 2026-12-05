@@ -309,14 +309,16 @@ export async function runChatTurn(
 	let round = 0;
 
 	while (true) {
-		if (!hasTools && round === 0) {
+		if (round === 0) {
 			const tailored = await generateStatusLine(
 				fx,
 				apiBase,
 				ports.apiKey,
 				ports.fastModel,
 				userText,
-				'Reviewing current context to prepare a grounded answer',
+				profile.kind === 'steward'
+					? `Inspecting live fleet snapshot, goals, open decisions, and work queue for ${profile.steward}`
+					: 'Reviewing current context to prepare a grounded answer',
 				initialStatus
 			);
 			if (tailored !== initialStatus) {

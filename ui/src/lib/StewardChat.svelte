@@ -339,14 +339,25 @@
     draft = "";
     turnInFlight = true;
     try {
-      const res = await client.sendChat({
-        session_id: activeSessionId,
-        steward: targetSteward,
-        project: selectedScope,
-        text,
-      });
-      if (res.mode === "new" || !streamSource) {
+      const res = await client.sendChatStream(
+        {
+          session_id: activeSessionId,
+          steward: targetSteward,
+          project: selectedScope,
+          text,
+        },
+        (ev) => {
+          appendEvents([ev]);
+          if (ev.kind === "turnEnd" || ev.kind === "refusal") {
+            turnInFlight = false;
+          }
+        },
+      );
+      if (res && (res.mode === "new" || !streamSource)) {
         setTimeout(() => openStream(activeSessionId, lastSeq), 120);
+      }
+      if (!res) {
+        turnInFlight = false;
       }
       void pollChatOnce(activeSessionId);
       await onSessionsRefresh();

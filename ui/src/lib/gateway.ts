@@ -4041,6 +4041,82 @@ export class GatewayClient {
     };
   }
 
+  /**
+   * Send a chat turn and consume live SSE `chat-event` frames directly when the gateway
+   * supports streaming `Accept: text/event-stream` (so fast-model status lines arrive in
+   * real time before the turn finishes). Falls back seamlessly to JSON `SendChatResult`.
+   */
+  async sendChatStream(
+    payload: {
+      session_id: string;
+      steward: string;
+      project?: string | null;
+      text: string;
+      idempotency_key?: string;
+    },
+    onEvent: (ev: ChatTraceEvent) => void,
+  ): Promise<SendChatResult | null> {
+    const res = await fetch(`${this.baseUrl}/v1/commands/send_chat`, {
+      method: "POST",
+      headers: this.authHeaders({
+        "Content-Type": "application/json",
+        Accept: "text/event-stream, application/json",
+      }),
+      body: JSON.stringify(payload),
+    });
+    const ct = res.headers.get("content-type") ?? "";
+    if (!res.ok) {
+      const errBody = (await res.json().catch(() => null)) as { error?: string; detail?: string } | null;
+      throw new GatewayError(
+        res.status,
+        errBody?.error ?? "http_error",
+        errBody?.detail ?? `gateway returned ${res.status}`,
+      );
+    }
+    if (!ct.includes("text/event-stream") || !res.body) {
+      const raw = (await res.json().catch(() => null)) as unknown;
+      if (!isObj(raw)) throw new GatewayError(502, "decode_error", "send_chat response must be object");
+      return {
+        accepted: Boolean(raw.accepted),
+        status: asStr(raw.status, "status"),
+        session_id: asStr(raw.session_id, "session_id"),
+        steward: asStr(raw.steward, "steward"),
+        project: asOptStr(raw.project, "project"),
+        mode: asStr(raw.mode, "mode") as "new" | "continue",
+      };
+    }
+
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder();
+    let buf = "";
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buf += decoder.decode(value, { stream: true });
+      let idx = buf.indexOf("\n\n");
+      while (idx !== -1) {
+        const frame = buf.slice(0, idx);
+        buf = buf.slice(idx + 2);
+        const dataLines = frame
+          .split("\n")
+          .filter((l) => l.startsWith("data:"))
+          .map((l) => l.slice(5).trim());
+        if (dataLines.length > 0) {
+          try {
+            const parsed = JSON.parse(dataLines.join("\n")) as { event?: ChatTraceEvent };
+            if (parsed.event && typeof parsed.event.kind === "string") {
+              onEvent(parsed.event);
+            }
+          } catch {
+            // ignore malformed frame
+          }
+        }
+        idx = buf.indexOf("\n\n");
+      }
+    }
+    return null;
+  }
+
   async healthz(): Promise<HealthzResult> {
     const res = await fetch(`${this.baseUrl}/healthz`, { headers: this.authHeaders({ Accept: "application/json" }) });
     const body = await res.json().catch(() => null);
