@@ -262,6 +262,95 @@ const FIXTURES = {
       ],
     },
   },
+  queue: {
+    view: "queue.v1",
+    tenant: "fixture",
+    project: null,
+    as_of_ms: 1732752000000,
+    freshness: "live",
+    data: {
+      items: [
+        {
+          key: "item-1",
+          row: {
+            id: "agent-ui-styleguide-and-fixture-shots-001",
+            project: "lung",
+            title: "UI Design System & Verification (Orca-inspired)",
+            prompt: "UI Design System & Verification (Orca-inspired)\nVerify monochrome tokens, layout, and queue confirmation.",
+            state: "claimed",
+            priority: 1,
+            class: "impl",
+            holder: "worker-alpha",
+            deps: ["dep-core-001"],
+            block_kind: null,
+            at: 1732751500,
+            spent_pico: null,
+            wall_seconds: 185,
+            landed_sha: null,
+          },
+        },
+        {
+          key: "item-2",
+          row: {
+            id: "fix-lease-43",
+            project: "lung",
+            title: "Harden lease renewal heartbeat under load",
+            state: "landed",
+            priority: 0,
+            class: "impl",
+            holder: null,
+            deps: [],
+            block_kind: null,
+            at: 1732751000,
+            spent_pico: "4200000000000",
+            wall_seconds: 94,
+            landed_sha: "9a8b7c6d",
+          },
+        },
+        {
+          key: "item-3",
+          row: {
+            id: "agent-lease-lapsed-44",
+            project: "lung",
+            title: "Investigate lease lapse on worker-beta",
+            state: "blocked",
+            priority: 2,
+            class: "impl",
+            holder: null,
+            deps: [],
+            block_kind: "leaseLapsed",
+            at: 1732750800,
+            spent_pico: "1100000000000",
+            wall_seconds: 210,
+            landed_sha: null,
+          },
+        },
+      ],
+      total: 3,
+      limit: 20,
+      offset: 0,
+      cursor: null,
+      next_cursor: null,
+      block_digest: {
+        blocked: 1,
+        landed: 1,
+        other: 1,
+        skipped: 0,
+        by_kind: [
+          { block_kind: "leaseLapsed", count: 1 },
+        ],
+      },
+      counts: {
+        total: 3,
+        ready: 0,
+        held: 0,
+        claimed: 1,
+        blocked: 1,
+        landed: 1,
+        cancelled: 0,
+      },
+    },
+  },
   fleet: {
     view: "fleet.v1",
     tenant: "fixture",
@@ -1203,13 +1292,19 @@ ${initiativeDrawerCss}
           </tbody></table></div></section>\`;
       }
       if (view === "queue") {
-        const rows = FIXTURES.fleet.data.items.map(e => e.row);
+        const qd = FIXTURES.queue.data;
+        const rows = qd.items.map(e => e.row);
+        const blockKinds = qd.block_digest.by_kind.map(k => k.block_kind);
         return \`<section class="panel"><div class="panel-head"><div><h2>Queue &amp; Outcomes</h2><p class="muted">Click any task row to inspect details or cancel active work.</p></div>
-          <div class="filters"><label class="filter-field"><span class="muted">Status</span><select><option>All statuses</option></select></label><input type="search" placeholder="Search id, title, project…" aria-label="Search queue tasks" /><button type="button" class="btn-ghost btn-sm">Search</button></div></div>
+          <div class="filters">
+            <label class="filter-field"><span class="muted">Status</span><select><option>All statuses</option><option>Claimed</option><option>Stuck (blocked)</option><option>Finished (landed)</option></select></label>
+            <label class="filter-field"><span class="muted">Block kind</span><select><option>All block kinds</option>\${blockKinds.map(k => \`<option value="\${esc(k)}">\${esc(k)}</option>\`).join("")}</select></label>
+            <form class="search-form" onsubmit="event.preventDefault()"><input type="search" placeholder="Search id, title, project…" aria-label="Search queue tasks" /><button type="submit" class="btn-ghost btn-sm">Search</button></form>
+          </div></div>
           <div class="table-wrap"><table><thead><tr><th>Task</th><th>Project</th><th>Status</th><th>Class</th><th>Duration</th><th>Spend</th></tr></thead><tbody>
-            \${rows.map(r => \`<tr><td><div>\${esc(r.title)}</div><div class="muted mono">\${esc(r.id)}</div></td><td class="mono">\${esc(r.project)}</td><td><span class="badge \${r.state === 'landed' ? 'ready' : 'running'}">\${esc(r.state)}</span></td><td class="mono">\${esc(r.class)}</td><td>\${r.wall_seconds}s</td><td class="mono">\${r.spent_pico ? '$4.20' : '—'}</td></tr>\`).join("")}
+            \${rows.map(r => \`<tr class="clickable-row" onclick="window.__openDrawer('queue-confirm')"><td><div class="row-title">\${esc(r.title)}</div><div class="muted mono">\${esc(r.id)}</div></td><td class="mono">\${esc(r.project)}</td><td><span class="badge \${r.state === 'landed' ? 'ready' : r.state === 'blocked' ? 'blocked' : 'running'}">\${esc(r.state === 'landed' ? 'finished' : r.state === 'blocked' ? 'stuck' : r.state)}</span></td><td class="mono">\${esc(r.class)}</td><td>\${r.wall_seconds}s</td><td class="mono">\${r.spent_pico ? (r.id === 'fix-lease-43' ? '$4.20' : '$1.10') : '—'}</td></tr>\`).join("")}
           </tbody></table></div>
-          <div class="pager"><span class="muted">Showing 1–2 of 2</span><div class="pager-actions"><button type="button" class="btn-ghost btn-sm" disabled>Previous</button><button type="button" class="btn-ghost btn-sm" disabled>Next</button></div></div>
+          <div class="pager"><span class="muted">Showing 1–\${rows.length} of \${qd.total}</span><div class="pager-actions"><button type="button" class="btn-ghost btn-sm" disabled>Previous</button><button type="button" class="btn-ghost btn-sm" disabled>Next</button></div></div>
         </section>\`;
       }
       if (view === "decisions") {
@@ -1586,6 +1681,51 @@ ${initiativeDrawerCss}
           </form>
         </div>\`;
       }
+      if (drawerMode === "queue-confirm") {
+        const item = FIXTURES.queue.data.items[0].row;
+        return \`<div class="drawer-backdrop" role="dialog" aria-modal="true" aria-label="Task details">
+          <div class="drawer">
+            <div class="panel-head">
+              <div>
+                <h3>\${esc(item.title)}</h3>
+                <div class="muted mono">\${esc(item.id)}</div>
+              </div>
+              <button type="button" class="btn-ghost btn-sm close-btn" onclick="window.__openDrawer(null)" aria-label="Close">Close</button>
+            </div>
+            <dl class="detail-kv">
+              <dt>Title</dt><dd>\${esc(item.title)}</dd>
+              <dt>Status</dt><dd><span class="badge running">\${esc(item.state)} (\${esc(item.state)})</span></dd>
+              <dt>Project</dt><dd class="mono">\${esc(item.project)}</dd>
+              <dt>Class</dt><dd class="mono">\${esc(item.class)}</dd>
+              <dt>Priority</dt><dd>p\${item.priority}</dd>
+              <dt>Holder</dt><dd class="mono">\${esc(item.holder ?? "—")}</dd>
+              <dt>Block reason</dt><dd>\${esc(item.block_kind ?? "—")}</dd>
+              <dt>Dependencies</dt><dd class="mono">\${esc(item.deps.join(", "))}</dd>
+              <dt>Wall time</dt><dd>3m 5s</dd>
+              <dt>Spend</dt><dd class="mono">—</dd>
+              <dt>Landed commit</dt><dd class="mono">—</dd>
+            </dl>
+            <section class="ae-confirm" aria-label="Confirm task cancellation">
+              <div class="ae-confirm-head">
+                <strong class="ae-confirm-title">Confirm task cancellation</strong>
+                <span class="ae-confirm-badge ae-confirm-pending">pending</span>
+              </div>
+              <p class="ae-confirm-summary">Cancel active work item \${esc(item.id)} on \${esc(item.holder)}? (requires operator confirmation)</p>
+              <dl class="ae-confirm-meta">
+                <div><dt>Project</dt><dd><code>\${esc(item.project)}</code></dd></div>
+                <div><dt>Intent</dt><dd>\${esc(item.title)}</dd></div>
+              </dl>
+              <div class="ae-confirm-actions">
+                <button type="button" class="btn-ghost btn-sm" onclick="window.__openDrawer(null)">Dismiss</button>
+                <button type="button" class="btn-sm">Approve</button>
+              </div>
+            </section>
+            <div class="drawer-actions">
+              <button type="button" class="btn-danger btn-sm" disabled>Cancel task</button>
+            </div>
+          </div>
+        </div>\`;
+      }
       if (drawerMode === "backlog-dag") {
         const bl = FIXTURES.backlog.data;
         const upNext = bl.items.filter(it => it.status !== "landed");
@@ -1696,6 +1836,7 @@ function startFixtureServer() {
         "steward-update.v1": FIXTURES.stewardUpdate,
         "register.v1": FIXTURES.register,
         "decisions.v1": FIXTURES.decisions,
+        "queue.v1": FIXTURES.queue,
         "fleet.v1": FIXTURES.fleet,
         "decisions-log.v1": FIXTURES.decisionsLog,
         "graveyard.v1": FIXTURES.graveyard,
@@ -1840,6 +1981,7 @@ async function runChromiumChecks(baseUrl, outDir) {
       { name: "steward-reports-drawer", fn: "window.__setView && (window.__setView('today'), window.__openDrawer('steward-reports'))" },
       { name: "confirmation-prompt", fn: "window.__setView && (window.__setView('today'), window.__openDrawer('confirmation-prompt'))" },
       { name: "backlog-dag", fn: "window.__setView && (window.__setView('today'), window.__openDrawer('backlog-dag'))" },
+      { name: "queue-confirm", fn: "window.__setView && (window.__setView('queue'), window.__openDrawer('queue-confirm'))" },
     ];
 
     const failures = [];
