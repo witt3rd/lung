@@ -1304,12 +1304,19 @@
           <div class="table-wrap">
             <table>
               <thead>
-                <tr><th>Host</th><th>Work Unit</th><th>Age</th><th>Actions</th></tr>
+                <tr><th>Host</th><th>Project</th><th>Work Unit</th><th>Age</th><th>Actions</th></tr>
               </thead>
               <tbody>
                 {#each todayData.in_flight as w (`${w.host}:${w.item}`)}
                   <tr>
                     <td class="mono">{w.host}</td>
+                    <td>
+                      {#if w.project}
+                        <span class="badge mono">{w.project}</span>
+                      {:else}
+                        <span class="muted">—</span>
+                      {/if}
+                    </td>
                     <td>
                       <button type="button" class="link-btn mono" onclick={() => { selectedItemId = w.item; onSelectWorkUnit(w.item); }}>
                         {w.item}

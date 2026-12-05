@@ -2548,8 +2548,10 @@ where o.q = 'pool'
       const openAsksCount = typeof raw.open_asks_count === "number" ? raw.open_asks_count : 0;
       const inFlight = arrOf(raw.in_flight).map((entry) => {
         const w = objOf(entry);
+        const proj = typeof w.project === "string" && w.project.trim() ? w.project.trim() : null;
         return {
           host: String(w.host ?? ""),
+          project: proj,
           item: String(w.item ?? ""),
           age_seconds: typeof w.age_seconds === "number" ? w.age_seconds : 0,
         };

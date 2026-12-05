@@ -221,6 +221,7 @@ export type TodaySelfHealingItem = TodaySelfHealingIncident | TodaySelfHealingAu
 
 export interface TodayInFlightItem {
   host: string;
+  project?: string | null;
   item: string;
   age_seconds: number;
 }
@@ -2244,6 +2245,7 @@ function decodeTodayData(raw: unknown): TodayData {
     if (!isObj(item)) throw new GatewayError(502, "decode_error", `in_flight[${i}] invalid`);
     return {
       host: asStr(item.host, "host"),
+      project: asOptStr(item.project, "project"),
       item: asStr(item.item, "item"),
       age_seconds: asNum(item.age_seconds, "age_seconds"),
     };
