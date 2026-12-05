@@ -1,0 +1,81 @@
+{
+  "initiative_id": "64e3d2f6-51b9-4263-880b-0726c9aa12e9",
+  "initiative_slug": "I-03",
+  "assessment": {
+    "current_state": "Offline ClosureGate measurements across all 12 scoreboard binaries on main (4e7f4bf8) show: (1) lung-protected: 65 unspecified (down -199 from 264 banked floor, 0 deciding, 99.47% specified share \u2014 ready to bank); (2) lung-agent: 36838 unspecified (down -6448 from 43286 banked floor, 0 deciding, 91.62% specified share; remaining UNVERIFIED is Lung.CopilotNet 248); (3) lung-orchestrate: 3730 unspecified (down -809 from 4539 banked floor, 0 deciding, 97.35% specified share; UNVERIFIED mass includes Lung.OrchestrateMain 706, Lung.OrchestrateTaskAgent 301, Lung.OrchestrateJudge 226, Lung.CloudLander 191, Lung.OrchestrateWorkspace 120, Lung.OrchestrateLander 95, Lung.Orchestrate 83, Lung.LandAuth 73, Lung.OrchestrateEnd 49, Lung.OrchestrateAgent 33); (4) lung-dispatch: 11325 unspecified (down -292 from 11617 banked floor, 0 deciding, 90.62% specified share; UNVERIFIED mass includes Lung.DispatchTick 4531, Lung.PoolQueue 4249, Lung.DispatchRun 1948, Lung.DispatchRunCli 386, Lung.DispatchHost 111, Lung.DispatchMain 59, Lung.Dispatch 41); (5) lung-telemetry: 625 unspecified (down -538 from 1163 banked floor, 0 deciding, 99.19% specified share; UNVERIFIED mass is Lung.TelemetryShip 433, Lung.SinkClickHouse 81, Lung.SinkOtlp 69); (6) lung-serve: 23654 unspecified (0 deciding, 89.59% specified share; unheld UNVERIFIED mass includes Lung.DispatchRun 1948, Lung.TelemetrySpool 777, Lung.ScratchSweepPort 741, Lung.DispatchRunCli 386, Lung.HostProfileDb 250); (7) lung-queue (14192, 0 deciding, 93.56%), lung-judge-report (657, 0 deciding, 98.45%), and skeleton (2365, 0 deciding, 56.58%) are at 0 deciding; (8) lung-steward (8630, 2 deciding defs / 491 in Lung.Steward held by I-07), lung-work (23511, 1 deciding def / 1046 in Lung.WorkMain held by I-13), and lung-onboard (14378, 6 deciding defs / 2145 in Lung.CloudProbe/Lung.OnboardMain held by I-15) have deciding defs held by active initiatives.",
+    "rationale": "Per AGENTS.md (spec-first, proofs over tests, generic/open-source) and decision 0064 (absolute unspecified-mass floor), wave 55 banks the newly improved 0-deciding lung-protected floor (264 -> <=65) and shrinks UNVERIFIED wrapper/catch/hook mass in six clean, unheld modules into LungSpec with theorems and non-vacuity witnesses, avoiding every file held by active waves (I-04, I-06, I-07, I-08, I-09, I-12, I-13, I-14, I-15, I-20, I-21) and avoiding files queued in wave 54: (1) i03-bank-lung-protected-floor: bank improved 0-deciding lung-protected unspecified-mass floor (264 -> <=65) in scripts/scoreboard/lung-protected.txt; (2) i03-telemetry-spool-hooks-to-spec: move Lung.TelemetrySpool tryOutput/tryBool/tryReadBin/tryFinally catch wrappers into spec/LungSpec/TelemetrySpoolPlan.lean with theorems and non-vacuity witnesses, shrinking Lung.TelemetrySpool (777 UNVERIFIED mass in lung-serve); (3) i03-scratch-sweep-wrappers-to-spec: move Lung.ScratchSweepPort readOpt/isDirIO/readDirOpt/symlinkMetadataOpt/removeDirIO catch wrappers into spec/LungSpec/ScratchSweep.lean with theorems and non-vacuity witnesses, shrinking Lung.ScratchSweepPort (741 UNVERIFIED mass in lung-serve); (4) i03-dispatch-run-world-wrappers-to-spec: move Lung.DispatchRun worldEvent/start/stopSession catch/state-read-write lambdas into spec/LungSpec/DispatchRunWorld.lean with theorems and non-vacuity witnesses, shrinking Lung.DispatchRun (1948 UNVERIFIED mass in lung-dispatch and lung-serve); (5) i03-host-profile-db-wrappers-to-spec: move Lung.HostProfileDb execSql/runHostname catch/error-map wrappers into spec/LungSpec/HostProfileDb.lean with theorems and non-vacuity witnesses, shrinking Lung.HostProfileDb (250 UNVERIFIED mass in lung-serve); (6) i03-orchestrate-judge-append-to-spec: move Lung.OrchestrateJudge appendDurable catch wrapper into spec/LungSpec/JudgeSteps.lean with theorems and non-vacuity witnesses, shrinking Lung.OrchestrateJudge (226 UNVERIFIED mass in lung-orchestrate); (7) i03-dispatch-run-cli-hooks-to-spec: move Lung.DispatchRunCli tryReadFile/tryRemoveFile catch wrappers into spec/LungSpec/DispatchRunCliRead.lean with theorems and non-vacuity witnesses, shrinking Lung.DispatchRunCli (386 UNVERIFIED mass in lung-dispatch and lung-serve).",
+    "priorities": "P0: (1) i03-bank-lung-protected-floor (bank 264 -> <=65). P1: (2) i03-telemetry-spool-hooks-to-spec (shrink Lung.TelemetrySpool 777 UNVERIFIED mass in lung-serve); (3) i03-scratch-sweep-wrappers-to-spec (shrink Lung.ScratchSweepPort 741 UNVERIFIED mass in lung-serve); (4) i03-dispatch-run-world-wrappers-to-spec (shrink Lung.DispatchRun 1948 UNVERIFIED mass in lung-dispatch and lung-serve); (5) i03-host-profile-db-wrappers-to-spec (shrink Lung.HostProfileDb 250 UNVERIFIED mass in lung-serve); (6) i03-orchestrate-judge-append-to-spec (shrink Lung.OrchestrateJudge 226 UNVERIFIED mass in lung-orchestrate); (7) i03-dispatch-run-cli-hooks-to-spec (shrink Lung.DispatchRunCli 386 UNVERIFIED mass in lung-dispatch and lung-serve).",
+    "risks": "Worker sandboxes are offline and cannot connect to Postgres, so all 7 items are strictly offline-verifiable via `lake env lean --run scripts/ClosureGate.lean --module ... --entry ... --handlers --top`, `lake build`, `lung-check`, `scripts/scoreboard.sh --selftest`, and `scripts/tier1.sh`. Remaining deciding defs in Steward.lean (I-07), WorkMain.lean (I-13), and CloudProbe.lean/OnboardMain.lean (I-15) are intentionally deferred while those initiatives hold them. Floor re-banking for lung-agent, lung-orchestrate, lung-dispatch, and lung-telemetry was queued in wave 54 and is avoided here; lung-steward, lung-work, and lung-onboard floor re-banking is deferred until their deciding counts return to 0. None of the 7 items touch any file held by active waves (I-04..I-21) or wave 54, and all 7 items are strictly file-disjoint."
+  },
+  "items": [
+    {
+      "slug": "i03-bank-lung-protected-floor",
+      "title": "Scores (I-03): bank improved 0-deciding lung-protected unspecified-mass floor (264 -> <=65) in scripts/scoreboard/lung-protected.txt",
+      "files": [
+        "scripts/scoreboard/lung-protected.txt"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i03-telemetry-spool-hooks-to-spec",
+      "title": "Scores (I-03): move Lung.TelemetrySpool tryOutput/tryBool/tryReadBin/tryFinally catch wrappers into LungSpec.TelemetrySpoolPlan with theorems (shrink 777 UNVERIFIED mass in lung-serve)",
+      "files": [
+        "spec/LungSpec/TelemetrySpoolPlan.lean",
+        "impl/Lung/TelemetrySpool.lean"
+      ],
+      "deps": [],
+      "priority": 1
+    },
+    {
+      "slug": "i03-scratch-sweep-wrappers-to-spec",
+      "title": "Scores (I-03): move Lung.ScratchSweepPort readOpt/isDirIO/readDirOpt/symlinkMetadataOpt/removeDirIO catch wrappers into LungSpec.ScratchSweep with theorems (shrink 741 UNVERIFIED mass in lung-serve)",
+      "files": [
+        "spec/LungSpec/ScratchSweep.lean",
+        "impl/Lung/ScratchSweepPort.lean"
+      ],
+      "deps": [],
+      "priority": 1
+    },
+    {
+      "slug": "i03-dispatch-run-world-wrappers-to-spec",
+      "title": "Scores (I-03): move Lung.DispatchRun worldEvent/start/stopSession catch and state-ref wrappers into LungSpec.DispatchRunWorld with theorems (shrink 1948 UNVERIFIED mass in lung-dispatch and lung-serve)",
+      "files": [
+        "spec/LungSpec/DispatchRunWorld.lean",
+        "impl/Lung/DispatchRun.lean"
+      ],
+      "deps": [],
+      "priority": 1
+    },
+    {
+      "slug": "i03-host-profile-db-wrappers-to-spec",
+      "title": "Scores (I-03): move Lung.HostProfileDb execSql/runHostname catch wrappers into LungSpec.HostProfileDb with theorems (shrink 250 UNVERIFIED mass in lung-serve)",
+      "files": [
+        "spec/LungSpec/HostProfileDb.lean",
+        "impl/Lung/HostProfileDb.lean"
+      ],
+      "deps": [],
+      "priority": 1
+    },
+    {
+      "slug": "i03-orchestrate-judge-append-to-spec",
+      "title": "Scores (I-03): move Lung.OrchestrateJudge appendDurable catch wrapper into LungSpec.JudgeSteps with theorems (shrink 226 UNVERIFIED mass in lung-orchestrate)",
+      "files": [
+        "spec/LungSpec/JudgeSteps.lean",
+        "impl/Lung/OrchestrateJudge.lean"
+      ],
+      "deps": [],
+      "priority": 1
+    },
+    {
+      "slug": "i03-dispatch-run-cli-hooks-to-spec",
+      "title": "Scores (I-03): move Lung.DispatchRunCli tryReadFile/tryRemoveFile catch wrappers into LungSpec.DispatchRunCliRead with theorems (shrink 386 UNVERIFIED mass in lung-dispatch and lung-serve)",
+      "files": [
+        "spec/LungSpec/DispatchRunCliRead.lean",
+        "impl/Lung/DispatchRunCli.lean"
+      ],
+      "deps": [],
+      "priority": 1
+    }
+  ]
+}
