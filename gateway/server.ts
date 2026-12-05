@@ -2412,8 +2412,13 @@ where o.q = 'pool'
 
       const filteredItems = rawItems.filter((entry) => {
         const row = objOf(objOf(entry).row);
+        const rowId = String(row.id ?? objOf(entry).key ?? "");
         const rowState = String(row.state ?? "");
         const rowBlockKind = typeof row.block_kind === "string" ? row.block_kind : "";
+        // Exclude internal steward wake envelopes (outcome:steward:* / kind="steward") from the work queue view
+        if (rowBlockKind === "steward" || rowId.startsWith("outcome:steward:") || rowId.startsWith("timer:steward:")) {
+          return false;
+        }
         if (stateFilter && rowState !== stateFilter) return false;
         if (blockKindFilter && rowBlockKind !== blockKindFilter) return false;
         if (cur.hasCursor) {
