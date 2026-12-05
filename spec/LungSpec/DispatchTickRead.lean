@@ -168,4 +168,96 @@ example : homeDirOf none (some "/home/u") = "/home/u/.lung" := rfl
 example : (hostPathsOf "/h" (some "/cg")).offSwitch = "/h/pool.off" := rfl
 example : dispatchErrorLine "bad" = "dispatch: bad" := rfl
 
+/-! ## Main CLI dispatch orchestration -/
+
+/-- Exit code returned when `lung-dispatch run` cannot connect to the queue host. -/
+def exitRefused : UInt32 := 2
+
+/-- **Orchestrate `lung-dispatch` CLI entrypoint over effect ports.**
+Routes `"run" :: rest` through `connFromHost` to `runCli` (printing `dispatchErrorLine` and returning `exitRefused` on connection failure), and any other arguments to `tick`. -/
+def dispatchMainM {m : Type → Type} {Conn : Type} [Monad m]
+    (args : List String)
+    (connFromHost : m (Except String Conn))
+    (runCli : Conn → List String → m UInt32)
+    (tick : List String → m UInt32)
+    (eprintln : String → m Unit) : m UInt32 := do
+  match runArgs args with
+  | some rest =>
+    match ← connFromHost with
+    | .ok c => runCli c rest
+    | .error why =>
+      eprintln (dispatchErrorLine why)
+      pure exitRefused
+  | none => tick args
+
+/-- When `runArgs args = none`, `dispatchMainM` dispatches directly to `tick args` without connecting. -/
+theorem dispatchMainM_tick {m : Type → Type} {Conn : Type} [Monad m]
+    (args : List String) (h : runArgs args = none)
+    (connFromHost : m (Except String Conn))
+    (runCli : Conn → List String → m UInt32)
+    (tick : List String → m UInt32)
+    (eprintln : String → m Unit) :
+    dispatchMainM args connFromHost runCli tick eprintln = tick args := by
+  simp [dispatchMainM, h]
+
+/-- When `runArgs args = some rest`, `dispatchMainM` connects via `connFromHost` and dispatches to `runCli` or reports `dispatchErrorLine` with `exitRefused`. -/
+theorem dispatchMainM_run {m : Type → Type} {Conn : Type} [Monad m]
+    (args rest : List String) (h : runArgs args = some rest)
+    (connFromHost : m (Except String Conn))
+    (runCli : Conn → List String → m UInt32)
+    (tick : List String → m UInt32)
+    (eprintln : String → m Unit) :
+    dispatchMainM args connFromHost runCli tick eprintln = (do
+      match ← connFromHost with
+      | .ok c => runCli c rest
+      | .error why =>
+        eprintln (dispatchErrorLine why)
+        pure exitRefused) := by
+  simp [dispatchMainM, h]
+
+/-- When `args = "run" :: rest` and `connFromHost` succeeds with `c`, `dispatchMainM` calls `runCli c rest`. -/
+theorem dispatchMainM_run_ok {m : Type → Type} {Conn : Type} [Monad m] [LawfulMonad m]
+    (rest : List String) (c : Conn)
+    (runCli : Conn → List String → m UInt32)
+    (tick : List String → m UInt32)
+    (eprintln : String → m Unit) :
+    dispatchMainM ("run" :: rest) (pure (.ok c)) runCli tick eprintln = runCli c rest := by
+  simp [dispatchMainM, runArgs]
+
+/-- When `args = "run" :: rest` and `connFromHost` fails with `why`, `dispatchMainM` prints `dispatchErrorLine why` and returns `exitRefused`. -/
+theorem dispatchMainM_run_err {m : Type → Type} {Conn : Type} [Monad m] [LawfulMonad m]
+    (rest : List String) (why : String)
+    (runCli : Conn → List String → m UInt32)
+    (tick : List String → m UInt32)
+    (eprintln : String → m Unit) :
+    dispatchMainM ("run" :: rest) (pure (.error why) : m (Except String Conn)) runCli tick eprintln =
+      (do eprintln (dispatchErrorLine why); pure exitRefused) := by
+  simp [dispatchMainM, runArgs]
+
+/-! ### Non-vacuity witnesses for `dispatchMainM` -/
+
+example :
+    (Id.run (StateT.run
+      (dispatchMainM (Conn := Nat) ["p.json", "pool", "120"]
+        (pure (.error "unreachable"))
+        (fun _ _ => pure 9)
+        (fun a => do modify (· ++ a); pure 0)
+        (fun msg => modify (· ++ [msg]))) []) == (0, ["p.json", "pool", "120"])) = true := by decide +kernel
+
+example :
+    (Id.run (StateT.run
+      (dispatchMainM (Conn := Nat) ["run", "spec.json"]
+        (pure (.ok 7))
+        (fun c rest => do modify (· ++ (s!"conn:{c}" :: rest)); pure 0)
+        (fun _ => pure 9)
+        (fun msg => modify (· ++ [msg]))) []) == (0, ["conn:7", "spec.json"])) = true := by decide +kernel
+
+example :
+    (Id.run (StateT.run
+      (dispatchMainM (Conn := Nat) ["run", "spec.json"]
+        (pure (.error "no db"))
+        (fun _ _ => pure 0)
+        (fun _ => pure 9)
+        (fun msg => modify (· ++ [msg]))) []) == (exitRefused, ["dispatch: no db"])) = true := by decide +kernel
+
 end LungSpec.DispatchTickRead
