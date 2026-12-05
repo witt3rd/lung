@@ -1052,6 +1052,7 @@ export async function handleLungGateway(request: Request, cfg: EdgeGatewayConfig
 				project: typeof raw.project === 'string' ? raw.project : null,
 				title: typeof raw.title === 'string' ? raw.title : null,
 				status: typeof raw.status === 'string' ? raw.status : 'idle',
+				after_seq: afterSeq,
 				last_seq: typeof raw.last_seq === 'number' ? raw.last_seq : 0,
 				events,
 				messages: events.filter((e) => e.kind === 'user' || e.kind === 'assistant'),

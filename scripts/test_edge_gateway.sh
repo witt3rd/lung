@@ -628,6 +628,94 @@ await test('direct_rpc_commands_and_404', async () => {
   assert.deepEqual(await unkRoute.json(), { error: 'not_found', path: '/v1/other' });
 });
 
+// 11. Steward Chat views (chat.v1 includes after_seq) & streaming send_chat via broker /v1/openrouter/mint
+await test('steward_chat_views_and_streaming_send_chat', async () => {
+  const fetchUrls = [];
+  const cfg = baseCfg({
+    authenticate: async () => ({
+      auth_required: true,
+      approved: true,
+      supabase_url: 'https://supa.example',
+      supabase_anon_key: 'anon',
+      principal: {
+        principal_id: 'p-op',
+        email: 'op@example.com',
+        display_name: 'Operator',
+        memberships: [{ role: 'owner', scope_slug: 'fleet' }]
+      }
+    }),
+    brokerUrl: 'https://broker.example',
+    brokerBearerToken: 'broker-tok',
+    rpc: async (name) => {
+      if (name === 'lung_chat_events_list') {
+        return {
+          ok: true,
+          data: {
+            steward: 'steward:fleet',
+            project: 'demo',
+            title: 'Fleet check',
+            status: 'idle',
+            last_seq: 2,
+            events: [
+              { seq: 1, turn: 1, kind: 'user', text: 'status?' },
+              { seq: 2, turn: 1, kind: 'assistant', text: 'All green.' }
+            ]
+          }
+        };
+      }
+      if (name === 'lung_resolve_model_route') {
+        return { ok: true, data: { found: true, model_id: 'fast-model' } };
+      }
+      return { ok: true, data: {} };
+    },
+    fetch: async (url) => {
+      fetchUrls.push(String(url));
+      if (String(url).endsWith('/v1/openrouter/mint')) {
+        return new Response(JSON.stringify({ key: 'or-ephemeral', hash: 'h-1' }), { status: 200 });
+      }
+      if (String(url).endsWith('/v1/openrouter/revoke')) {
+        return new Response(JSON.stringify({ ok: true }), { status: 200 });
+      }
+      if (String(url).endsWith('/chat/completions')) {
+        return new Response(
+          JSON.stringify({
+            choices: [{ message: { content: 'Checking fleet status…' } }],
+            usage: { prompt_tokens: 10, completion_tokens: 5 }
+          }),
+          { status: 200 }
+        );
+      }
+      throw new Error(`unexpected fetch url: ${url}`);
+    }
+  });
+
+  // GET /v1/views/chat.v1 must include numeric after_seq for gateway.ts decodeChatViewData
+  const chatRes = await handleLungGateway(req('/v1/views/chat.v1?session_id=chat-1&after_seq=0'), cfg);
+  assert.equal(chatRes.status, 200);
+  const chatJson = await chatRes.json();
+  assert.equal(chatJson.data.after_seq, 0);
+  assert.equal(chatJson.data.last_seq, 2);
+  assert.equal(chatJson.data.events.length, 2);
+
+  // POST /v1/commands/send_chat with Accept: text/event-stream must stream SSE and hit /v1/openrouter/mint & /revoke
+  const sendRes = await handleLungGateway(
+    req('/v1/commands/send_chat', {
+      method: 'POST',
+      headers: { accept: 'text/event-stream', 'content-type': 'application/json' },
+      body: JSON.stringify({ session_id: 'chat-1', steward: 'steward:fleet', project: 'demo', text: 'hello' })
+    }),
+    cfg
+  );
+  assert.equal(sendRes.status, 200);
+  assert.ok((sendRes.headers.get('content-type') || '').includes('text/event-stream'));
+  const sseText = await sendRes.text();
+  assert.ok(sseText.includes('"kind":"status"'), 'expected status event in SSE');
+  assert.ok(sseText.includes('"kind":"assistant"'), 'expected assistant event in SSE');
+  assert.ok(sseText.includes('"kind":"turnEnd"'), 'expected turnEnd event in SSE');
+  assert.ok(fetchUrls.some((u) => u.endsWith('/v1/openrouter/mint')), 'expected /v1/openrouter/mint');
+  assert.ok(fetchUrls.some((u) => u.endsWith('/v1/openrouter/revoke')), 'expected /v1/openrouter/revoke');
+});
+
 console.log(JSON.stringify({ ok: true, cases: ran }));
 EOF
 
