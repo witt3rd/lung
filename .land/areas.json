@@ -5,12 +5,13 @@
       "name": "ui",
       "paths": [
         "ui/*",
+        "scripts/test_edge_gateway.sh",
         "scripts/test_ui_fixtures.sh",
         "spec/LungSpec/Ui/Oversight.lean"
       ],
       "steps": [
         {
-          "run": "TIER1_CLEAN_CMD=\"bash -c\" scripts/tier1-clean \"command -v lake >/dev/null 2>&1 || eval \\\"\\$(mise env -s bash)\\\"; scripts/gen-aggregates.sh && lake build VbmSimd:static LeanJson:static VbmLlm LandLedger && lake build LungSpec.Ui.Oversight && .land/tool/bin/run-tests-parallel scripts/test_ui_fixtures.sh\""
+          "run": "TIER1_CLEAN_CMD=\"bash -c\" scripts/tier1-clean \"command -v lake >/dev/null 2>&1 || eval \\\"\\$(mise env -s bash)\\\"; scripts/gen-aggregates.sh && lake build VbmSimd:static LeanJson:static VbmLlm LandLedger && lake build LungSpec.Ui.Oversight && .land/tool/bin/run-tests-parallel scripts/test_edge_gateway.sh scripts/test_ui_fixtures.sh\""
         }
       ]
     },
@@ -780,6 +781,7 @@
         "scripts/test_steward_wakes_wire.sh",
         "scripts/test_stream.sh",
         "scripts/test_telemetry_ship.sh",
+        "scripts/test_edge_gateway.sh",
         "scripts/test_ui_fixtures.sh",
         "scripts/test_work.sh",
         "spec/LungSpec/ProtectedPlan.lean",
