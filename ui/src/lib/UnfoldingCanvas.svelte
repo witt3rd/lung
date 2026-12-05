@@ -4,6 +4,10 @@
     formatPicoUsd,
     GatewayClient,
     GatewayError,
+    isConfirmationRequired,
+    type ConfirmationChallenge,
+    type SetHoldPayload,
+    type TodayInFlightItem,
     type AskRow,
     type CausalityData,
     type CostsViewData,
@@ -34,6 +38,7 @@
     type UsersViewData,
   } from "./gateway";
   import AccordionPanel from "./AccordionPanel.svelte";
+  import Confirmation from "./agent-elements/Confirmation.svelte";
   import DeliverableViewer from "./DeliverableViewer.svelte";
   import GoalDetailView from "./GoalDetailView.svelte";
   import Markdown from "./Markdown.svelte";
@@ -198,6 +203,11 @@
   let localHoldsData = $state.raw<HoldsViewData | null>(null);
   let holdBusy = $state(false);
   let holdError = $state<string | null>(null);
+  let pendingHoldConfirmation = $state<{
+    payload: SetHoldPayload;
+    challenge: ConfirmationChallenge;
+    title: string;
+  } | null>(null);
 
   const effectiveHolds = $derived(localHoldsData ?? holdsData);
 
@@ -261,18 +271,28 @@
     if (holdBusy) return;
     holdBusy = true;
     holdError = null;
+    pendingHoldConfirmation = null;
     const next = !awayActive;
+    const payload: SetHoldPayload = {
+      scope: "away",
+      target_id: "owner",
+      active: next,
+      reason: next ? "Away mode enabled from Oversight UI" : "Away mode disabled from Oversight UI",
+    };
     try {
-      await client.setHold({
-        scope: "away",
-        target_id: "owner",
-        active: next,
-        reason: next ? "Away mode enabled from Oversight UI" : "Away mode disabled from Oversight UI",
-      });
+      await client.setHold(payload);
       await refreshHolds();
       await onRefresh();
     } catch (err) {
-      holdError = err instanceof GatewayError ? `${err.code}: ${err.message}` : String(err);
+      if (isConfirmationRequired(err)) {
+        pendingHoldConfirmation = {
+          payload,
+          challenge: err.confirmation,
+          title: next ? "Confirm enabling Away mode" : "Confirm disabling Away mode",
+        };
+      } else {
+        holdError = err instanceof GatewayError ? `${err.code}: ${err.message}` : String(err);
+      }
     } finally {
       holdBusy = false;
     }
@@ -282,24 +302,82 @@
     if (holdBusy) return;
     holdBusy = true;
     holdError = null;
+    pendingHoldConfirmation = null;
     const slug = scopedProjectSlug;
     const scope = slug ? "project" : "fleet";
     const targetId = slug ?? "fleet";
     const next = slug ? !projectHeld : !fleetHeld;
+    const payload: SetHoldPayload = {
+      scope,
+      target_id: targetId,
+      active: next,
+      reason: next
+        ? `${scope === "project" ? `Project ${targetId}` : "Fleet"} hold placed from Oversight UI`
+        : `${scope === "project" ? `Project ${targetId}` : "Fleet"} hold released from Oversight UI`,
+    };
     try {
-      await client.setHold({
-        scope,
-        target_id: targetId,
-        active: next,
-        reason: next
-          ? `${scope === "project" ? `Project ${targetId}` : "Fleet"} hold placed from Oversight UI`
-          : `${scope === "project" ? `Project ${targetId}` : "Fleet"} hold released from Oversight UI`,
+      await client.setHold(payload);
+      await refreshHolds();
+      await onRefresh();
+    } catch (err) {
+      if (isConfirmationRequired(err)) {
+        pendingHoldConfirmation = {
+          payload,
+          challenge: err.confirmation,
+          title: next
+            ? (slug ? `Confirm hold on ${slug}` : "Confirm fleet hold")
+            : (slug ? `Confirm releasing hold on ${slug}` : "Confirm releasing fleet hold"),
+        };
+      } else {
+        holdError = err instanceof GatewayError ? `${err.code}: ${err.message}` : String(err);
+      }
+    } finally {
+      holdBusy = false;
+    }
+  }
+
+  async function handleApproveHoldConfirmation() {
+    if (!pendingHoldConfirmation || holdBusy) return;
+    const current = pendingHoldConfirmation;
+    holdBusy = true;
+    holdError = null;
+    try {
+      const approved = await client.approveConfirmation({
+        confirmation_id: current.challenge.confirmation_id,
+        approved: true,
+        nonce: current.challenge.nonce,
       });
+      if (approved.confirmation_token && !approved.result) {
+        await client.setHold({
+          ...current.payload,
+          confirmation_token: approved.confirmation_token,
+        });
+      }
+      pendingHoldConfirmation = null;
       await refreshHolds();
       await onRefresh();
     } catch (err) {
       holdError = err instanceof GatewayError ? `${err.code}: ${err.message}` : String(err);
     } finally {
+      holdBusy = false;
+    }
+  }
+
+  async function handleRejectHoldConfirmation() {
+    if (!pendingHoldConfirmation || holdBusy) return;
+    const current = pendingHoldConfirmation;
+    holdBusy = true;
+    holdError = null;
+    try {
+      await client.approveConfirmation({
+        confirmation_id: current.challenge.confirmation_id,
+        approved: false,
+        nonce: current.challenge.nonce,
+      });
+    } catch {
+      // Dismiss locally even if the challenge already expired.
+    } finally {
+      pendingHoldConfirmation = null;
       holdBusy = false;
     }
   }
@@ -351,7 +429,10 @@
       authoringBusy = false;
     }
   }
-  let confirmCancelId = $state<string | null>(null);
+  let confirmCancelItem = $state<TodayInFlightItem | null>(null);
+  let pendingCancelConfirmation = $state<{ item: TodayInFlightItem; challenge: ConfirmationChallenge } | null>(null);
+  let cancelConfirmBusy = $state(false);
+  let cancelError = $state<string | null>(null);
   let kpiDetailKind = $state<KpiDetailKind | null>(null);
   let inFlightSection = $state<HTMLElement | null>(null);
   let inFlightOpen = $state(true);
@@ -537,9 +618,69 @@
     }
   }
 
-  async function confirmCancel(id: string) {
-    await onCancel(id);
-    confirmCancelId = null;
+  async function confirmCancel(item: TodayInFlightItem) {
+    if (cancelConfirmBusy) return;
+    cancelConfirmBusy = true;
+    cancelError = null;
+    try {
+      await onCancel(item.item);
+      confirmCancelItem = null;
+      pendingCancelConfirmation = null;
+    } catch (err) {
+      if (isConfirmationRequired(err)) {
+        pendingCancelConfirmation = { item, challenge: err.confirmation };
+        confirmCancelItem = null;
+      } else {
+        cancelError = err instanceof GatewayError ? `${err.code}: ${err.message}` : String(err);
+      }
+    } finally {
+      cancelConfirmBusy = false;
+    }
+  }
+
+  async function handleApproveCancelConfirmation() {
+    if (!pendingCancelConfirmation || cancelConfirmBusy) return;
+    const current = pendingCancelConfirmation;
+    cancelConfirmBusy = true;
+    cancelError = null;
+    try {
+      const approved = await client.approveConfirmation({
+        confirmation_id: current.challenge.confirmation_id,
+        approved: true,
+        nonce: current.challenge.nonce,
+      });
+      if (approved.confirmation_token && !approved.result) {
+        await client.cancelItem(current.item.item, "pool", {
+          confirmation_token: approved.confirmation_token,
+        });
+      }
+      pendingCancelConfirmation = null;
+      confirmCancelItem = null;
+      await onRefresh();
+    } catch (err) {
+      cancelError = err instanceof GatewayError ? `${err.code}: ${err.message}` : String(err);
+    } finally {
+      cancelConfirmBusy = false;
+    }
+  }
+
+  async function handleRejectCancelConfirmation() {
+    if (!pendingCancelConfirmation || cancelConfirmBusy) return;
+    const current = pendingCancelConfirmation;
+    cancelConfirmBusy = true;
+    cancelError = null;
+    try {
+      await client.approveConfirmation({
+        confirmation_id: current.challenge.confirmation_id,
+        approved: false,
+        nonce: current.challenge.nonce,
+      });
+    } catch {
+      // Dismiss locally even if the challenge already expired.
+    } finally {
+      pendingCancelConfirmation = null;
+      cancelConfirmBusy = false;
+    }
   }
 
   function drillFleet() {
@@ -664,6 +805,19 @@
 
   {#if holdError}
     <div class="banner-error" role="alert">{holdError}</div>
+  {/if}
+
+  {#if pendingHoldConfirmation}
+    <Confirmation
+      title={pendingHoldConfirmation.title}
+      summary={pendingHoldConfirmation.challenge.summary}
+      project={pendingHoldConfirmation.payload.scope === "project" ? pendingHoldConfirmation.payload.target_id : null}
+      intent={pendingHoldConfirmation.payload.reason}
+      status="pending"
+      busy={holdBusy}
+      onApprove={handleApproveHoldConfirmation}
+      onReject={handleRejectHoldConfirmation}
+    />
   {/if}
 
   {#if activeUtility === "causality"}
@@ -1116,14 +1270,18 @@
                         <button type="button" class="btn-ghost btn-sm" onclick={() => { selectedItemId = w.item; onSelectWorkUnit(w.item); }}>
                           Inspect
                         </button>
-                        {#if confirmCancelId === w.item}
-                          <button type="button" class="btn-danger btn-sm" onclick={() => confirmCancel(w.item)} disabled={cancellingId === w.item}>
-                            {cancellingId === w.item ? "Cancelling…" : "Confirm"}
-                          </button>
-                          <button type="button" class="btn-ghost btn-sm" onclick={() => (confirmCancelId = null)}>Keep</button>
-                        {:else}
-                          <button type="button" class="btn-ghost btn-sm" onclick={() => (confirmCancelId = w.item)}>Cancel</button>
-                        {/if}
+                        <button
+                          type="button"
+                          class="btn-ghost btn-sm"
+                          disabled={cancellingId === w.item || cancelConfirmBusy || Boolean(pendingCancelConfirmation)}
+                          onclick={() => {
+                            cancelError = null;
+                            pendingCancelConfirmation = null;
+                            confirmCancelItem = w;
+                          }}
+                        >
+                          Cancel
+                        </button>
                       </span>
                     </td>
                   </tr>
@@ -1131,6 +1289,35 @@
               </tbody>
             </table>
           </div>
+        {/if}
+
+        {#if cancelError}
+          <div class="banner-error" role="alert">{cancelError}</div>
+        {/if}
+
+        {#if confirmCancelItem}
+          <Confirmation
+            title="Cancel running work unit?"
+            summary={`Cancel work unit ${confirmCancelItem.item} on host ${confirmCancelItem.host}?`}
+            intent={confirmCancelItem.item}
+            status="pending"
+            busy={cancelConfirmBusy || cancellingId === confirmCancelItem.item}
+            onApprove={() => confirmCancelItem && confirmCancel(confirmCancelItem)}
+            onReject={() => {
+              confirmCancelItem = null;
+              cancelError = null;
+            }}
+          />
+        {:else if pendingCancelConfirmation}
+          <Confirmation
+            title="Confirm task cancellation"
+            summary={pendingCancelConfirmation.challenge.summary}
+            intent={pendingCancelConfirmation.item.item}
+            status="pending"
+            busy={cancelConfirmBusy || cancellingId === pendingCancelConfirmation.item.item}
+            onApprove={handleApproveCancelConfirmation}
+            onReject={handleRejectCancelConfirmation}
+          />
         {/if}
 
         {#if tailItem}
