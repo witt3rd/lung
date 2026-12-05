@@ -328,4 +328,139 @@ theorem retainCall_no_note {m : Type → Type} [Monad m] (store : String → m P
       (do append (toolUnavailableRec retainName .scope); say' (sayToolFailure retainName .scope); pure (false, "(memory: note not retained: scope)")) := by
   simp [retainCall, ht, h, retainReply]; rfl
 
+/-! ## Tool port orchestration (`searchPortM`, `retainPortM`, `portsOfM`) -/
+
+/-- **`memory_search`** as a generic tool port over an effect monad `m` with `MonadExcept`.
+A handler failure (store, journal, or connection throwing) becomes `(false, failedLine)`, never an uncaught exception. -/
+def searchPortM {m : Type → Type} {ε : Type} [Monad m] [MonadExcept ε m]
+    (conn : m (PostM m)) (c : Config) (append : Entry → m Unit) (say' : String → m Unit) :
+    ToolPorts.ToolPortM m where
+  name := searchName
+  schema := searchSchema
+  valid := searchValid
+  run args :=
+    tryCatch (do search (← conn) append say' c args)
+      (fun _ => pure (false, failedLine))
+
+/-- **`memory_retain`** as a generic tool port over an effect monad `m` with `MonadExcept`.
+`nextCount` reads the run's current note counter and `incCount` advances it after an intent is journaled;
+a handler failure becomes `(false, failedLine)`, never an uncaught exception. -/
+def retainPortM {m : Type → Type} {ε : Type} [Monad m] [MonadExcept ε m]
+    (conn : m (PostM m)) (c : Config) (runId : String)
+    (nextCount : m Nat) (incCount : m Unit)
+    (store : String → m Payload) (append : Entry → m Unit) (say' : String → m Unit) (hook : m Unit) :
+    ToolPorts.ToolPortM m where
+  name := retainName
+  schema := retainSchema
+  valid := retainValid
+  run args :=
+    tryCatch (do retainCall store append (do incCount; hook) (← conn) say' c runId (← nextCount) args)
+      (fun _ => pure (false, failedLine))
+
+/-- **The memory tools of a run** (`toolsOf`), instantiated over `searchPortM` and `retainPortM`. -/
+def portsOfM {m : Type → Type} {ε : Type} [Monad m] [MonadExcept ε m] [ToString ε]
+    (getEnv : String → m (Option String)) (tr : TransportM m) (w : Option Wiring)
+    (runId : String) (nextCount : m Nat) (incCount : m Unit)
+    (store : String → m Payload) (append : Entry → m Unit) (say' : String → m Unit) (hook : m Unit) :
+    Array (ToolPorts.ToolPortM m) :=
+  (toolsOf w
+    (fun x => searchPortM (connectM getEnv tr x.settings) x.config append say')
+    (fun x => retainPortM (connectM getEnv tr x.settings) x.config runId nextCount incCount store append say' hook)).toArray
+
+theorem searchPortM_meta {m : Type → Type} {ε : Type} [Monad m] [MonadExcept ε m]
+    (conn : m (PostM m)) (c : Config) (append : Entry → m Unit) (say' : String → m Unit) :
+    let p := searchPortM conn c append say'
+    p.name = searchName ∧ p.schema = searchSchema ∧ p.valid = searchValid := ⟨rfl, rfl, rfl⟩
+
+theorem retainPortM_meta {m : Type → Type} {ε : Type} [Monad m] [MonadExcept ε m]
+    (conn : m (PostM m)) (c : Config) (runId : String) (nextCount : m Nat) (incCount : m Unit)
+    (store : String → m Payload) (append : Entry → m Unit) (say' : String → m Unit) (hook : m Unit) :
+    let p := retainPortM conn c runId nextCount incCount store append say' hook
+    p.name = retainName ∧ p.schema = retainSchema ∧ p.valid = retainValid := ⟨rfl, rfl, rfl⟩
+
+/-- **A search port call with invalid arguments sends nothing and returns `(false, badSearchLine)`**, in `Except ε`. -/
+theorem searchPortM_bad_args {ε : Type} (conn : Except ε (PostM (Except ε))) (p : PostM (Except ε))
+    (c : Config) (append : Entry → Except ε Unit) (say' : String → Except ε Unit) (args : String)
+    (hc : conn = .ok p) (ha : queryOf args = none) :
+    (searchPortM conn c append say').run args = .ok (false, badSearchLine) := by
+  simp [searchPortM, hc, search, ha, tryCatch, MonadExcept.tryCatch, tryCatchThe, MonadExceptOf.tryCatch, Except.tryCatch, pure, Except.pure, bind, Except.bind]
+
+/-- **A search port call whose connection throws becomes `(false, failedLine)`**, never an uncaught error. -/
+theorem searchPortM_conn_err {ε : Type} (e : ε)
+    (c : Config) (append : Entry → Except ε Unit) (say' : String → Except ε Unit) (args : String) :
+    (searchPortM (.error e) c append say').run args = .ok (false, failedLine) := by
+  simp [searchPortM, tryCatch, MonadExcept.tryCatch, tryCatchThe, MonadExceptOf.tryCatch, Except.tryCatch, pure, Except.pure, bind, Except.bind]
+
+/-- **A retain port call with invalid arguments sends nothing and returns `(false, badRetainLine)`**, in `Except ε`. -/
+theorem retainPortM_bad_args {ε : Type} (conn : Except ε (PostM (Except ε))) (p : PostM (Except ε))
+    (c : Config) (runId : String) (n : Nat) (nextCount : Except ε Nat) (incCount : Except ε Unit)
+    (store : String → Except ε Payload) (append : Entry → Except ε Unit) (say' : String → Except ε Unit) (hook : Except ε Unit) (args : String)
+    (hc : conn = .ok p) (hn : nextCount = .ok n) (ha : textOf args = none) :
+    (retainPortM conn c runId nextCount incCount store append say' hook).run args = .ok (false, badRetainLine) := by
+  simp [retainPortM, hc, hn, retainCall, ha, tryCatch, MonadExcept.tryCatch, tryCatchThe, MonadExceptOf.tryCatch, Except.tryCatch, pure, Except.pure, bind, Except.bind]
+
+/-- **A retain port call whose connection throws becomes `(false, failedLine)`**, never an uncaught error. -/
+theorem retainPortM_conn_err {ε : Type} (e : ε)
+    (c : Config) (runId : String) (nextCount : Except ε Nat) (incCount : Except ε Unit)
+    (store : String → Except ε Payload) (append : Entry → Except ε Unit) (say' : String → Except ε Unit) (hook : Except ε Unit) (args : String) :
+    (retainPortM (.error e) c runId nextCount incCount store append say' hook).run args = .ok (false, failedLine) := by
+  simp [retainPortM, tryCatch, MonadExcept.tryCatch, tryCatchThe, MonadExceptOf.tryCatch, Except.tryCatch, pure, Except.pure, bind, Except.bind]
+
+/-- Non-vacuity witnesses for `searchPortM_bad_args`, `searchPortM_conn_err`, `retainPortM_bad_args`, `retainPortM_conn_err`. -/
+example (hp : Json.parse "not-json" = .error "e") :
+    (searchPortM (m := Except String) (.ok (fun _ => .ok (.ok ""))) cfg (fun _ => .ok ()) (fun _ => .ok ())).run "not-json" = .ok (false, badSearchLine) :=
+  searchPortM_bad_args _ _ cfg _ _ "not-json" rfl (queryOf_bad_json "not-json" "e" hp)
+example : (searchPortM (m := Except String) (.error "down") cfg (fun _ => .ok ()) (fun _ => .ok ())).run "{}" = .ok (false, failedLine) :=
+  searchPortM_conn_err "down" cfg _ _ "{}"
+example (hp : Json.parse "not-json" = .error "e") :
+    (retainPortM (m := Except String) (.ok (fun _ => .ok (.ok ""))) cfg "r" (.ok 0) (.ok ()) (fun _ => .ok (.ref 0 0)) (fun _ => .ok ()) (fun _ => .ok ()) (.ok ())).run "not-json" = .ok (false, badRetainLine) :=
+  retainPortM_bad_args _ _ cfg "r" 0 (.ok 0) (.ok ()) _ _ _ (.ok ()) "not-json" rfl rfl (textOf_bad_json "not-json" "e" hp)
+example : (retainPortM (m := Except String) (.error "down") cfg "r" (.ok 0) (.ok ()) (fun _ => .ok (.ref 0 0)) (fun _ => .ok ()) (fun _ => .ok ()) (.ok ())).run "{}" = .ok (false, failedLine) :=
+  retainPortM_conn_err "down" cfg "r" (.ok 0) (.ok ()) _ _ _ (.ok ()) "{}"
+
+/-- **Off is today**: with no wiring, `portsOfM` produces no tool ports. -/
+theorem portsOfM_off {m : Type → Type} {ε : Type} [Monad m] [MonadExcept ε m] [ToString ε]
+    (getEnv : String → m (Option String)) (tr : TransportM m)
+    (runId : String) (nextCount : m Nat) (incCount : m Unit)
+    (store : String → m Payload) (append : Entry → m Unit) (say' : String → m Unit) (hook : m Unit) :
+    portsOfM getEnv tr none runId nextCount incCount store append say' hook = #[] := rfl
+
+/-- **No banks attached**: `portsOfM` produces no tool ports. -/
+theorem portsOfM_no_banks {m : Type → Type} {ε : Type} [Monad m] [MonadExcept ε m] [ToString ε]
+    (getEnv : String → m (Option String)) (tr : TransportM m) (x : Wiring)
+    (runId : String) (nextCount : m Nat) (incCount : m Unit)
+    (store : String → m Payload) (append : Entry → m Unit) (say' : String → m Unit) (hook : m Unit)
+    (hb : x.config.banks = []) (hw : x.config.writeBank = none) :
+    portsOfM getEnv tr (some x) runId nextCount incCount store append say' hook = #[] := by
+  simp [portsOfM, toolsOf_no_banks x _ _ hb hw]
+
+/-- **Both tools**: when memory is on with banks and a write bank, `portsOfM` returns `[searchName, retainName]`. -/
+theorem portsOfM_both {m : Type → Type} {ε : Type} [Monad m] [MonadExcept ε m] [ToString ε]
+    (getEnv : String → m (Option String)) (tr : TransportM m) (x : Wiring)
+    (runId : String) (nextCount : m Nat) (incCount : m Unit)
+    (store : String → m Payload) (append : Entry → m Unit) (say' : String → m Unit) (hook : m Unit)
+    (hon : x.config.on = true) (hb : x.config.banks ≠ []) (hw : x.config.writeBank.isSome = true) :
+    (portsOfM getEnv tr (some x) runId nextCount incCount store append say' hook).map (·.name) = #[searchName, retainName] := by
+  simp [portsOfM, toolsOf_both x _ _ hon hb hw, searchPortM, retainPortM]
+
+/-- **Search only**: when memory is on with banks and no write bank, `portsOfM` returns `[searchName]`. -/
+theorem portsOfM_search_only {m : Type → Type} {ε : Type} [Monad m] [MonadExcept ε m] [ToString ε]
+    (getEnv : String → m (Option String)) (tr : TransportM m) (x : Wiring)
+    (runId : String) (nextCount : m Nat) (incCount : m Unit)
+    (store : String → m Payload) (append : Entry → m Unit) (say' : String → m Unit) (hook : m Unit)
+    (hon : x.config.on = true) (hb : x.config.banks ≠ []) (hw : x.config.writeBank = none) :
+    (portsOfM getEnv tr (some x) runId nextCount incCount store append say' hook).map (·.name) = #[searchName] := by
+  simp [portsOfM, toolsOf_search_only x _ _ hon hb hw, searchPortM]
+
+/-- Non-vacuity witnesses for `portsOfM_no_banks`, `portsOfM_both`, `portsOfM_search_only`. -/
+example : portsOfM (m := Except String) (fun _ => .ok none) (fun _ _ _ _ => .ok "")
+    (some ⟨⟨"u", "T", 5000⟩, ⟨true, false, [], none⟩⟩) "r" (.ok 0) (.ok ()) (fun _ => .ok (.ref 0 0)) (fun _ => .ok ()) (fun _ => .ok ()) (.ok ()) = #[] :=
+  portsOfM_no_banks _ _ _ _ _ _ _ _ _ _ rfl rfl
+example : (portsOfM (m := Except String) (fun _ => .ok none) (fun _ _ _ _ => .ok "")
+    (some ⟨⟨"u", "T", 5000⟩, cfg⟩) "r" (.ok 0) (.ok ()) (fun _ => .ok (.ref 0 0)) (fun _ => .ok ()) (fun _ => .ok ()) (.ok ())).map (·.name) = #[searchName, retainName] :=
+  portsOfM_both _ _ _ _ _ _ _ _ _ _ rfl (by decide) rfl
+example : (portsOfM (m := Except String) (fun _ => .ok none) (fun _ _ _ _ => .ok "")
+    (some ⟨⟨"u", "T", 5000⟩, { cfg with writeBank := none }⟩) "r" (.ok 0) (.ok ()) (fun _ => .ok (.ref 0 0)) (fun _ => .ok ()) (fun _ => .ok ()) (.ok ())).map (·.name) = #[searchName] :=
+  portsOfM_search_only _ _ _ _ _ _ _ _ _ _ rfl (by decide) rfl
+
 end LungSpec.MemoryTools

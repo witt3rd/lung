@@ -30,13 +30,11 @@ abbrev Post := String → IO (Except String String)
 
 /-- The call with a bearer in hand: a transport failure is the error text; no bearer sends nothing (`MemoryRun.noBearerText`). -/
 def poster (tr : Transport) (s : MemoryRun.Settings) (token : Option String) (body : String) : IO (Except String String) :=
-  match token with
-  | none => pure (.error (MemoryRun.noBearerText s.tokenEnv))
-  | some t => do try return .ok (← tr s.url t body s.timeoutMs.toUInt32) catch e => return .error (toString e)
+  MemoryRun.posterM tr s token body
 
 /-- **The connection**: the bearer is read from the environment variable the profile NAMES, now, and held by the returned call alone. -/
-def connect (tr : Transport) (s : MemoryRun.Settings) : IO Post := do
-  pure (poster tr s (MemoryRun.bearerOf (← IO.getEnv s.tokenEnv)))
+def connect (tr : Transport) (s : MemoryRun.Settings) : IO Post :=
+  MemoryRun.connectM (fun k => IO.getEnv k) tr s
 
 /-- **Recall for the task**: one lookup per attached bank (`MemoryPlan.lookups`), the outcome the spec settles. -/
 def recallTask (p : Post) (c : MemoryPlan.Config) (msg : String) : IO MemoryWire.Outcome := MemoryRun.ask p c (MemoryPlan.lookups c msg)
@@ -53,28 +51,18 @@ Ordinary tool ports (`Lung.Ports.ToolPort`): the machine decides whether a call 
 is the spec's (`MemoryTools.search`, `retainCall`); the port reads the bearer, posts, stores a text and appends a record. A call that fails is loud: one `memory.tool_unavailable` record and one `[memory] <tool> failed: ...` line (`MemoryTools.toolFailure`), while the model's result stays the fixed line. A failure of the handler itself (a store or a journal that threw) is the spec's one fixed line, never an exception. -/
 
 /-- **`memory_search`**: the attached banks asked for the query (`MemoryTools.search`), the outcome the spec settles, rendered in the recall's fence. `conn` makes the call (`connect`: the bearer read when the tool runs, never before). -/
-def searchPort (conn : IO Post) (c : MemoryPlan.Config) (append : Entry → IO Unit) : Lung.Ports.ToolPort where
-  name := MemoryTools.searchName
-  schema := MemoryTools.searchSchema
-  valid := MemoryTools.searchValid
-  run args := do
-    try MemoryTools.search (← conn) append IO.eprintln c args
-    catch _ => pure (false, MemoryTools.failedLine)
+def searchPort (conn : IO Post) (c : MemoryPlan.Config) (append : Entry → IO Unit) : Lung.Ports.ToolPort :=
+  MemoryTools.searchPortM conn c append IO.eprintln
 
 /-- **`memory_retain`**: one note into the write bank (`MemoryTools.retainCall`). `count` is the number of notes this run holds (the next note's `n`; the hook that follows each intent moves it, so a note that was never intended never takes a number), `store` and `append` are
 the run's own (the text stored, the journal's records), `hook` is the interpreter's (the simulated death after an intent, the test's). -/
 def retainPort (conn : IO Post) (c : MemoryPlan.Config) (runId : String) (count : IO.Ref Nat) (store : String → IO Payload)
-    (append : Entry → IO Unit) (hook : IO Unit) : Lung.Ports.ToolPort where
-  name := MemoryTools.retainName
-  schema := MemoryTools.retainSchema
-  valid := MemoryTools.retainValid
-  run args := do
-    try MemoryTools.retainCall store append (do count.modify (· + 1); hook) (← conn) IO.eprintln c runId (← count.get) args
-    catch _ => pure (false, MemoryTools.failedLine)
+    (append : Entry → IO Unit) (hook : IO Unit) : Lung.Ports.ToolPort :=
+  MemoryTools.retainPortM conn c runId count.get (count.modify (· + 1)) store append IO.eprintln hook
 
 /-- **The memory tools of a run** (`MemoryTools.toolsOf`): none with the switch off. -/
 def portsOf (tr : Transport) (w : Option MemoryWiring.Wiring) (runId : String) (count : IO.Ref Nat) (store : String → IO Payload)
     (append : Entry → IO Unit) (hook : IO Unit) : Array Lung.Ports.ToolPort :=
-  (MemoryTools.toolsOf w (fun x => searchPort (connect tr x.settings) x.config append) (fun x => retainPort (connect tr x.settings) x.config runId count store append hook)).toArray
+  MemoryTools.portsOfM (fun k => IO.getEnv k) tr w runId count.get (count.modify (· + 1)) store append IO.eprintln hook
 
 end Lung.Memory

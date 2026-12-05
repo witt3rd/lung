@@ -277,4 +277,79 @@ def retain {m : Type → Type} [Monad m] (post : String → m (Except String Str
   | none => pure (.unavailable .scope)
   | some q => do pure (retainOutcome c (← post q.toJson.compress))
 
+/-! ## Transport and connection orchestration -/
+
+/-- One POST in an arbitrary effect monad `m`: url, bearer, body, silence deadline in ms. -/
+abbrev TransportM (m : Type → Type) := String → String → String → UInt32 → m String
+
+/-- One call in an arbitrary effect monad `m`: body in, typed result or error text out (never an exception). -/
+abbrev PostM (m : Type → Type) := String → m (Except String String)
+
+/-- **The call with a bearer in hand**: a transport failure becomes `.error (toString e)` via `MonadExcept`;
+no bearer sends nothing and returns `.error (noBearerText s.tokenEnv)`. -/
+def posterM {m : Type → Type} {ε : Type} [Monad m] [MonadExcept ε m] [ToString ε]
+    (tr : TransportM m) (s : Settings) (token : Option String) (body : String) : m (Except String String) :=
+  match token with
+  | none => pure (.error (noBearerText s.tokenEnv))
+  | some t => tryCatch (do pure (.ok (← tr s.url t body s.timeoutMs.toUInt32))) (fun e => pure (.error (toString e)))
+
+/-- **The connection**: the bearer is read from the environment variable the profile names, now, and held by the returned call alone. -/
+def connectM {m : Type → Type} {ε : Type} [Monad m] [MonadExcept ε m] [ToString ε]
+    (getEnv : String → m (Option String)) (tr : TransportM m) (s : Settings) : m (PostM m) := do
+  pure (posterM tr s (bearerOf (← getEnv s.tokenEnv)))
+
+/-- **No bearer sends nothing**: whatever the transport, `posterM` with `none` returns `.error (noBearerText s.tokenEnv)` without calling it. -/
+theorem posterM_none {m : Type → Type} {ε : Type} [Monad m] [MonadExcept ε m] [ToString ε]
+    (tr : TransportM m) (s : Settings) (body : String) :
+    posterM tr s none body = pure (.error (noBearerText s.tokenEnv)) := rfl
+
+/-- **A transport success is `.ok`**, in `Except ε`: `posterM` passes the settings' url, token, body, and 32-bit timeout. -/
+theorem posterM_some_ok {ε : Type} [ToString ε] (tr : TransportM (Except ε)) (s : Settings) (t body resp : String)
+    (h : tr s.url t body s.timeoutMs.toUInt32 = .ok resp) :
+    posterM tr s (some t) body = .ok (.ok resp) := by
+  simp [posterM, tryCatch, MonadExcept.tryCatch, tryCatchThe, MonadExceptOf.tryCatch, Except.tryCatch, h, pure, Except.pure, bind, Except.bind]
+
+/-- **A transport exception becomes `.error (toString e)`**, never an uncaught exception. -/
+theorem posterM_some_err {ε : Type} [ToString ε] (tr : TransportM (Except ε)) (s : Settings) (t body : String) (e : ε)
+    (h : tr s.url t body s.timeoutMs.toUInt32 = .error e) :
+    posterM tr s (some t) body = .ok (.error (toString e)) := by
+  simp [posterM, tryCatch, MonadExcept.tryCatch, tryCatchThe, MonadExceptOf.tryCatch, Except.tryCatch, h, pure, Except.pure, bind, Except.bind]
+
+/-- Non-vacuity witnesses for `posterM_some_ok` and `posterM_some_err`. -/
+example : posterM (m := Except String) (fun _ _ _ _ => .ok "hello") ⟨"u", "T", 5000⟩ (some "tok") "{}" = .ok (.ok "hello") :=
+  posterM_some_ok (fun _ _ _ _ => .ok "hello") ⟨"u", "T", 5000⟩ "tok" "{}" "hello" rfl
+example : posterM (m := Except String) (fun _ _ _ _ => .error "boom") ⟨"u", "T", 5000⟩ (some "tok") "{}" = .ok (.error "boom") :=
+  posterM_some_err (fun _ _ _ _ => .error "boom") ⟨"u", "T", 5000⟩ "tok" "{}" "boom" rfl
+
+/-- **An unset or empty bearer variable connects to a no-op poster**: calling it sends nothing. -/
+theorem connectM_unset {m : Type → Type} {ε : Type} [Monad m] [LawfulMonad m] [MonadExcept ε m] [ToString ε]
+    (getEnv : String → m (Option String)) (tr : TransportM m) (s : Settings)
+    (h : getEnv s.tokenEnv = pure none) :
+    connectM getEnv tr s = pure (posterM tr s none) := by
+  simp [connectM, h, bearerOf]
+
+theorem connectM_empty {m : Type → Type} {ε : Type} [Monad m] [LawfulMonad m] [MonadExcept ε m] [ToString ε]
+    (getEnv : String → m (Option String)) (tr : TransportM m) (s : Settings)
+    (h : getEnv s.tokenEnv = pure (some "")) :
+    connectM getEnv tr s = pure (posterM tr s none) := by
+  simp [connectM, h, bearerOf]
+
+/-- **A non-empty bearer variable connects to `posterM` with that token**. -/
+theorem connectM_some {m : Type → Type} {ε : Type} [Monad m] [LawfulMonad m] [MonadExcept ε m] [ToString ε]
+    (getEnv : String → m (Option String)) (tr : TransportM m) (s : Settings) (t : String)
+    (he : getEnv s.tokenEnv = pure (some t)) (ht : t ≠ "") :
+    connectM getEnv tr s = pure (posterM tr s (some t)) := by
+  simp [connectM, he, bearerOf_some t ht]
+
+/-- Non-vacuity witnesses for `connectM_unset`, `connectM_empty`, `connectM_some`. -/
+example : connectM (m := Except String) (fun _ => pure none) (fun _ _ _ _ => .ok "") ⟨"u", "T", 5000⟩ =
+    pure (posterM (fun _ _ _ _ => .ok "") ⟨"u", "T", 5000⟩ none) :=
+  connectM_unset _ _ _ rfl
+example : connectM (m := Except String) (fun _ => pure (some "")) (fun _ _ _ _ => .ok "") ⟨"u", "T", 5000⟩ =
+    pure (posterM (fun _ _ _ _ => .ok "") ⟨"u", "T", 5000⟩ none) :=
+  connectM_empty _ _ _ rfl
+example : connectM (m := Except String) (fun _ => pure (some "k")) (fun _ _ _ _ => .ok "") ⟨"u", "T", 5000⟩ =
+    pure (posterM (fun _ _ _ _ => .ok "") ⟨"u", "T", 5000⟩ (some "k")) :=
+  connectM_some _ _ _ "k" rfl (by decide)
+
 end LungSpec.MemoryRun
