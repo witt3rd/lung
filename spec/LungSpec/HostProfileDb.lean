@@ -1343,6 +1343,18 @@ def writeImportJsonM {m : Type → Type} [Monad m]
   | .error msg => pure (.error msg)
   | .ok rows => upsertHostsM execSql rows
 
+/-- Monadic `execSql` wrapper: executes a parameterized SQL runner, discarding `String` output and mapping `QueueCli.Err` via `QueueCli.Err.message`. -/
+def execSqlM {m : Type → Type} [Monad m]
+    (runSql : String → List (String × String) → m (Except QueueCli.Err String))
+    (sql : String) : m (Except String Unit) := do
+  pure (((← runSql sql []).map fun _ => ()).mapError (·.message))
+
+/-- Monadic `runHostname` wrapper: runs `IO.Process.output` via `runProcess`, returning `stdout` or `""` if an exception is thrown. -/
+def runHostnameM {m : Type → Type} {ε : Type} [Monad m] [MonadExcept ε m]
+    (runProcess : IO.Process.SpawnArgs → m IO.Process.Output)
+    (args : IO.Process.SpawnArgs) : m String :=
+  try pure (← runProcess args).stdout catch _ => pure ""
+
 /-- Monadic orchestration for `resolveHostId`: queries `getEnv`, optionally runs `hostname -s` via `runHostname` when `needsHostnameLookup` holds, and resolves via `resolveHostIdOpt`. -/
 def resolveHostIdM {m : Type → Type} [Monad m]
     (getEnv : String → m (Option String))
@@ -1449,6 +1461,27 @@ theorem loadRuntimeProfileFromDbM_missing_row (hostId : String) :
       (.ok ()) (.ok hostId) (fun _ _ => .ok none) =
     .error s!"host profile not found in lung.host_profiles for host_id={hostId}" := rfl
 
+/-- `execSqlM` maps `QueueCli.Err` to `Err.message` on failure. -/
+theorem execSqlM_error (sql : String) (e : QueueCli.Err) :
+    execSqlM (m := Id) (fun _ _ => .error e) sql = .error e.message := rfl
+
+/-- `execSqlM` discards SQL stdout and returns `()` on success, passing `[]` bind vars. -/
+theorem execSqlM_ok (sql out : String) :
+    (execSqlM (m := StateM (List (String × List (String × String))))
+      (fun s vs => do modify (· ++ [(s, vs)]); pure (.ok out)) sql).run [] =
+    (.ok (), [(sql, [])]) := by
+  simp [execSqlM, Except.map, Except.mapError, bind, pure, StateT.bind, StateT.pure, modify, modifyGet, MonadStateOf.modifyGet, StateT.modifyGet, StateT.run]
+
+/-- `runHostnameM` returns `stdout` when `runProcess` succeeds. -/
+theorem runHostnameM_ok (args : IO.Process.SpawnArgs) (out : IO.Process.Output) :
+    (runHostnameM (m := ExceptT String Id) (ε := String)
+      (fun _ => pure out) args) = .ok out.stdout := rfl
+
+/-- `runHostnameM` returns `""` when `runProcess` throws an exception. -/
+theorem runHostnameM_catch (args : IO.Process.SpawnArgs) (err : String) :
+    (runHostnameM (m := ExceptT String Id) (ε := String)
+      (fun _ => throw err) args) = .ok "" := rfl
+
 -- Non-vacuity witnesses for HostProfileDb boundary helpers and orchestration:
 example : needsHostnameLookup (some "  worker-01  ") = false := by decide
 example : needsHostnameLookup (some "   ") = true := by decide
@@ -1471,6 +1504,15 @@ example : (resolveHostIdM (m := StateM Nat)
     (.ok "worker-01", 0) := by rfl
 example : (loadRuntimeProfileFromDbM (m := Id) (conn := Unit)
     (.ok ()) (.ok "worker-01") (fun _ _ => .ok (some sampleHostProfile))).isOk = true := by decide
+example : execSqlM (m := Id) (fun _ _ => .error (.unreachable "down")) "select 1" =
+    .error "lung-queue: queue unreachable: down" := rfl
+example : execSqlM (m := Id) (fun _ _ => .ok "INSERT 0 1") "insert" = .ok () := rfl
+example : runHostnameM (m := ExceptT String Id) (ε := String)
+    (fun _ => pure { exitCode := 0, stdout := "chef\n", stderr := "" })
+    { cmd := "hostname", args := #["-s"] } = .ok "chef\n" := rfl
+example : runHostnameM (m := ExceptT String Id) (ε := String)
+    (fun _ => throw "spawn failed")
+    { cmd := "hostname", args := #["-s"] } = .ok "" := rfl
 
 end LungSpec.HostProfileDb
 

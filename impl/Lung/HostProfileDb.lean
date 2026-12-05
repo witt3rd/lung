@@ -26,23 +26,17 @@ def readHost (c : Conn) (hostId : String) :
     IO (Except String (Option LungSpec.HostProfileDb.HostProfileRow)) :=
   LungSpec.HostProfileDb.headHostResult <$> readHosts c (some hostId)
 
-private def execSql (c : Conn) (sql : String) : IO (Except String Unit) := do
-  pure (((← run c sql []).map fun _ => ()).mapError (·.message))
-
-private def runHostname (args : IO.Process.SpawnArgs) : IO String := do
-  try pure (← IO.Process.output args).stdout catch _ => pure ""
-
 /-- Typed writer: validate every `HostProfileRow` via `LungSpec.HostProfileDb.upsertHostsM` and upsert transactionally. -/
 def upsertHosts (c : Conn) (rows : List LungSpec.HostProfileDb.HostProfileRow) : IO (Except String Unit) :=
-  LungSpec.HostProfileDb.upsertHostsM (execSql c) rows
+  LungSpec.HostProfileDb.upsertHostsM (LungSpec.HostProfileDb.execSqlM (run c)) rows
 
 /-- Typed writer: validate `host.json` or multi-host JSON via `LungSpec.HostProfileDb.writeImportJsonM` and upsert transactionally. -/
 def writeImportJson (c : Conn) (rawJson : String) : IO (Except String Unit) :=
-  LungSpec.HostProfileDb.writeImportJsonM (execSql c) rawJson
+  LungSpec.HostProfileDb.writeImportJsonM (LungSpec.HostProfileDb.execSqlM (run c)) rawJson
 
 /-- Resolve the host id via `LungSpec.HostProfileDb.resolveHostIdM` (`LUNG_HOST`, else `hostname -s`). -/
 def resolveHostId : IO (Except String String) :=
-  LungSpec.HostProfileDb.resolveHostIdM (fun k => IO.getEnv k) runHostname
+  LungSpec.HostProfileDb.resolveHostIdM (fun k => IO.getEnv k) (LungSpec.HostProfileDb.runHostnameM IO.Process.output)
 
 /-- Load a host profile from Postgres `lung.host_profiles` via `LungSpec.HostProfileDb.loadRuntimeProfileFromDbM`. -/
 def loadRuntimeProfileFromDb : IO (Except String LeanJson.Compat.Json) :=
