@@ -40,9 +40,9 @@ structure Setup where
   stop    : Option (IO.Ref (Option VbmWork.Outcome)) := none   -- a coder's first-write stop (`Interp.drive` makes no further model call once it is set)
   reviewer : Bool := false               -- the reviewer profile (`--reviewer`): `report_findings` in the tool list, and the text that says so
 
-/-- A natural from the environment; how it is read (unset or not a decimal is the default) is `LungSpec.RoleGuard.parseNat`. -/
-def natEnv (k : String) (d : Nat) : IO Nat := do
-  pure (LungSpec.RoleGuard.parseNat (← IO.getEnv k) d)
+/-- A natural from the environment, delegating orchestration to `LungSpec.RolesRead.natEnvM`. -/
+def natEnv (k : String) (d : Nat) : IO Nat :=
+  LungSpec.RolesRead.natEnvM (fun x => (IO.getEnv x : IO (Option String))) k d
 
 /-- Open a member's queue journal: its tasks or asks (and the chief's away state), as records in a chained, signed journal with one live writer,
 kept across runs. The queue is a projection of it (the last record for an id wins). -/
@@ -55,26 +55,29 @@ def openQueue (dir : System.FilePath) : IO ((String → String → IO Unit) × A
 
 abbrev ofKind := LungSpec.RolesRead.ofKind
 
+private def setupKitHooks :
+    LungSpec.RolesRead.SetupKitHooks IO Lung.Py.Sandbox (IO.Ref (Option VbmWork.Outcome)) Lung.Ports.ToolPort Setup where
+  getEnv := fun k => (IO.getEnv k : IO (Option String))
+  currentDir := do pure (← IO.currentDir).toString
+  throwErr := fun why => throw (IO.userError why)
+  foundSkills := fun w ns => Lung.Instructions.foundSkills w ns
+  agentsFiles := fun w => Lung.Instructions.agentsFiles w
+  newSandbox := fun prep =>
+    Lung.Py.Sandbox.new
+      { skills := prep.skills, agentsSeen := prep.agentsSeen, store := prep.store, workdir := prep.workdir,
+        workReadOnly := prep.workReadOnly, protect := prep.protect, roExtra := prep.roExtra,
+        pathExtra := prep.pathExtra, network := prep.network, timeoutMs := prep.timeoutMs,
+        oauthDir := prep.oauthDir }
+  newStop := IO.mkRef none
+  orientation := fun wn ws no ns => Lung.Instructions.orientation wn ws no ns
+  pythonPort := Lung.Ports.pythonPort
+  mkSetup := fun ports sysText sb stop reviewer =>
+    { ports, sysText, sandbox := some sb, stop := some stop, reviewer }
+
 /-- What a role is built from: the spec's plan of the process (`LungSpec.RoleSetup.plan`: its refusal, or the one role it is, with every directory, number and default),
-and this performs the one role that is set: it opens the ledger, the queue, the port, the sandbox. -/
+delegating effect assembly and orchestration to `LungSpec.RolesRead.setupKitFromHooksM`. -/
 def setupKit (lim : Lung.Limits) (vars : Lung.Vars) (noOrient : Bool := false) (noSkills : Bool := false) (reviewerFlag : Bool := false) : IO Setup :=
-  let fx : LungSpec.RolesRead.SetupKitEffects IO Lung.Py.Sandbox (IO.Ref (Option VbmWork.Outcome)) Setup :=
-    { getEnv := fun k => (IO.getEnv k : IO (Option String))
-      currentDir := do pure (← IO.currentDir).toString
-      throwErr := fun why => throw (IO.userError why)
-      foundSkills := fun w ns => Lung.Instructions.foundSkills w ns
-      agentsFiles := fun w => Lung.Instructions.agentsFiles w
-      newSandbox := fun prep =>
-        Lung.Py.Sandbox.new
-          { skills := prep.skills, agentsSeen := prep.agentsSeen, store := prep.store, workdir := prep.workdir,
-            workReadOnly := prep.workReadOnly, protect := prep.protect, roExtra := prep.roExtra,
-            pathExtra := prep.pathExtra, network := prep.network, timeoutMs := prep.timeoutMs,
-            oauthDir := prep.oauthDir }
-      newStop := IO.mkRef none
-      orientation := fun wn ws no ns => Lung.Instructions.orientation wn ws no ns
-      buildSetup := fun sb stop sysText reviewer =>
-        { ports := #[Lung.Ports.pythonPort sb stop], sysText, sandbox := some sb, stop := some stop, reviewer } }
-  LungSpec.RolesRead.setupKitM fx vars.plan lim.pyMs noOrient noSkills reviewerFlag
+  LungSpec.RolesRead.setupKitFromHooksM setupKitHooks vars.plan lim.pyMs noOrient noSkills reviewerFlag
 
 /-- The run's kit, with its profile's instructions (`LUNG_INSTRUCTIONS`, a file) after the kit's own text. -/
 def setupFor (lim : Lung.Limits) (vars : Lung.Vars := {}) (noOrient : Bool := false) (noSkills : Bool := false) (reviewerFlag : Bool := false) : IO Setup :=

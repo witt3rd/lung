@@ -23,7 +23,7 @@ import LungSpec.Policy
 * `PyConfigPrep`, `pyConfigOf`: the Python sandbox configuration prepared from `RoleSetup.SoloSetup`, discovered skills, seen `AGENTS.md` files, timeout, and `LUNG_OAUTH_DIR`;
 * `kitSysText`, `withInstructions`: the role's system prompt assembly (preamble, outcome/reviewer notes, orientation, and optional `LUNG_INSTRUCTIONS` text);
 * `BuildEnvPlan`, `buildEnvPlan`, `buildEnvM`: the environment-building orchestration (session/outcomes switches, memory-port and `db_query`-port selection, `base0` and `toolPorts` assembly, `toolDecls`, `toolCount`, and `endSlot`) over typed effect callbacks;
-* `openQueueM`, `setupKitM`, `setupForM`, `gateFromEnvM`, `inboxForM`: monadic orchestration for queue opening, role setup, verifier gate construction, and inbox resolution.
+* `openQueueM`, `natEnvM`, `setupKitM`, `setupForM`, `gateFromEnvM`, `inboxForM`: monadic orchestration for queue opening, env nat parsing, role setup, verifier gate construction, and inbox resolution.
 
 Proved, each beside a non-vacuity witness: `soloKit_iff`, `sessionOn_reviewer`, `sessionOn_iff`, `outcomesOf_reviewer`, `outcomesOf_solo`, `outcomesOf_off`, `workdirOf_unset`,
 `workdirOf_set`, `initialReminders_none`, `cachedPercent_zero_prompt`, `cachedPercent_le`,
@@ -31,7 +31,7 @@ Proved, each beside a non-vacuity witness: `soloKit_iff`, `sessionOn_reviewer`, 
 `pyConfigOf_skills_safe`, `pyConfigOf_oauthDir_unset`, `pyConfigOf_oauthDir_set`, `pyConfigOf_agentsSeen_empty`, `pyConfigOf_workReadOnly`, `pyConfigOf_network`, `pyConfigOf_timeoutMs`,
 `kitSysText_solo`, `kitSysText_reviewer`, `withInstructions_none`, `withInstructions_some`,
 `buildEnvPlan_session`, `buildEnvPlan_outcomes`, `buildEnvPlan_base0_no_mem_no_db`, `buildEnvPlan_toolCount_solo`, `buildEnvPlan_reviewer_endSlot`, `buildEnvPlan_toolDecls_size`,
-`openQueueM_eq`, `setupKitM_refusal`, `setupKitM_no_solo`, `setupKitM_noOrient_skips_agents`, `setupForM_no_extra_skips_read`, `gateFromEnvM_off`, `gateFromEnvM_on`, `inboxForM_eq`.
+`openQueueM_eq`, `natEnvM_none`, `natEnvM_some`, `setupKitM_refusal`, `setupKitM_no_solo`, `setupKitM_noOrient_skips_agents`, `setupKitFromHooksM_eq`, `setupForM_no_extra_skips_read`, `gateFromEnvM_off`, `gateFromEnvM_on`, `inboxForM_eq`.
 
 Not proved: that `buildEnv`, `openQueue`, and `setupFor`/`setupKit` pass these values to the fields they are named for (`scripts/test_*.sh` runs the binary). -/
 namespace LungSpec.RolesRead
@@ -454,6 +454,25 @@ example :
       #[("task", "t1")] := by
   decide
 
+/-- Monadic orchestration of `Lung.Roles.natEnv`: reads environment variable `k` and parses it
+with `RoleGuard.parseNat`, falling back to `d` when unset or non-decimal. -/
+def natEnvM {m : Type → Type} [Monad m]
+    (getEnv : String → m (Option String)) (k : String) (d : Nat) : m Nat := do
+  pure (RoleGuard.parseNat (← getEnv k) d)
+
+theorem natEnvM_none {m : Type → Type} [Monad m] [LawfulMonad m]
+    (k : String) (d : Nat) :
+    natEnvM (fun _ => (pure none : m (Option String))) k d = pure d := by
+  simp [natEnvM, RoleGuard.parseNat_none]
+
+theorem natEnvM_some {m : Type → Type} [Monad m] [LawfulMonad m]
+    (v k : String) (d : Nat) :
+    natEnvM (fun _ => (pure (some v) : m (Option String))) k d = pure (RoleGuard.parseNat (some v) d) := by
+  simp [natEnvM]
+
+example : natEnvM (m := Id) (fun _ => some "42") "LUNG_DEPTH" 0 = RoleGuard.parseNat (some "42") 0 := rfl
+example : natEnvM (m := Id) (fun _ => none) "LUNG_DEPTH" 7 = 7 := rfl
+
 /-- Effect callbacks for `setupKitM`: every side-effecting step of building a solo role kit. -/
 structure SetupKitEffects (m : Type → Type) (Sandbox StopRef SetupOut : Type) where
   getEnv        : String → m (Option String)
@@ -535,6 +554,60 @@ example :
         newSandbox := fun _ => .ok (), newStop := .ok (), orientation := fun _ _ _ _ => .ok "",
         buildSetup := fun _ _ _ _ => () }
     setupKitM fx (some { refusal := some "bad role" }) 1000 false false false = .error "bad role" := by
+  decide
+
+/-- Static effect-callback bundle for `setupKitFromHooksM`, decoupling `Lung.Roles.setupKit`
+from constructing `SetupKitEffects` in `impl/`. -/
+structure SetupKitHooks (m : Type → Type) (Sandbox StopRef ToolPort SetupOut : Type) where
+  getEnv      : String → m (Option String)
+  currentDir  : m String
+  throwErr    : ∀ {α : Type}, String → m α
+  foundSkills : String → Bool → m (Array Instructions.Skill)
+  agentsFiles : String → m (Array System.FilePath)
+  newSandbox  : PyConfigPrep → m Sandbox
+  newStop     : m StopRef
+  orientation : Option String → Bool → Bool → Bool → m String
+  pythonPort  : Sandbox → StopRef → ToolPort
+  mkSetup     : Array ToolPort → String → Sandbox → StopRef → Bool → SetupOut
+
+/-- Build `SetupKitEffects` from `SetupKitHooks` and run `setupKitM`. -/
+def setupKitFromHooksM {m : Type → Type} [Monad m] {Sandbox StopRef ToolPort SetupOut : Type}
+    (h : SetupKitHooks m Sandbox StopRef ToolPort SetupOut)
+    (planOpt : Option RoleSetup.Plan) (pyMs : Nat)
+    (noOrient noSkills reviewerFlag : Bool) : m SetupOut :=
+  let fx : SetupKitEffects m Sandbox StopRef SetupOut :=
+    { getEnv := h.getEnv
+      currentDir := h.currentDir
+      throwErr := h.throwErr
+      foundSkills := h.foundSkills
+      agentsFiles := h.agentsFiles
+      newSandbox := h.newSandbox
+      newStop := h.newStop
+      orientation := h.orientation
+      buildSetup := fun sb stop sysText reviewer =>
+        h.mkSetup #[h.pythonPort sb stop] sysText sb stop reviewer }
+  setupKitM fx planOpt pyMs noOrient noSkills reviewerFlag
+
+theorem setupKitFromHooksM_eq {m : Type → Type} [Monad m] {Sandbox StopRef ToolPort SetupOut : Type}
+    (h : SetupKitHooks m Sandbox StopRef ToolPort SetupOut)
+    (planOpt : Option RoleSetup.Plan) (pyMs : Nat)
+    (noOrient noSkills reviewerFlag : Bool) :
+    setupKitFromHooksM h planOpt pyMs noOrient noSkills reviewerFlag =
+      setupKitM
+        { getEnv := h.getEnv, currentDir := h.currentDir, throwErr := h.throwErr,
+          foundSkills := h.foundSkills, agentsFiles := h.agentsFiles, newSandbox := h.newSandbox,
+          newStop := h.newStop, orientation := h.orientation,
+          buildSetup := fun sb stop sysText reviewer =>
+            h.mkSetup #[h.pythonPort sb stop] sysText sb stop reviewer }
+        planOpt pyMs noOrient noSkills reviewerFlag := rfl
+
+example :
+    let h : SetupKitHooks (Except String) Unit Unit Unit Unit :=
+      { getEnv := fun _ => .ok none, currentDir := .ok ".", throwErr := fun why => .error why,
+        foundSkills := fun _ _ => .ok #[], agentsFiles := fun _ => .ok #[],
+        newSandbox := fun _ => .ok (), newStop := .ok (), orientation := fun _ _ _ _ => .ok "",
+        pythonPort := fun _ _ => (), mkSetup := fun _ _ _ _ _ => () }
+    setupKitFromHooksM h (some { refusal := some "bad role" }) 1000 false false false = .error "bad role" := by
   decide
 
 /-- Monadic orchestration of `Lung.Roles.setupFor`: runs `setupKit`, reads optional `LUNG_INSTRUCTIONS` file,
