@@ -1,0 +1,11 @@
+{
+  "initiative_id": "80545718-f1b2-4bf6-896b-d3502635ccf6",
+  "initiative_slug": "I-11",
+  "assessment": {
+    "current_state": "Since plan-I-11-16.json, both P0 items have landed on main: i11-gate-progress-spec (cb8ea2e, adding unwired spec/LungSpec/GateProgress.lean for typed per-round failing check IDs, diff size, and fail-toward-waiting converging table) and i11-delete-window-fallback (ad16b23, deleting Policy.windowFallback 128000, ctxBudgetDefault, and excerptBytesDefault from Policy.lean and RunLimits.lean and updating Limits.lean, CoreMain.lean, Sim.lean, scripts/test_limits.sh, and scripts/golden/cli.txt). That completes 25/25 slices of the Caps audit (all specs and core deletions/switches landed). The two P1 wiring items from plan-I-11-16.json (i11-gate-progress-role-guard and i11-wire-gate-progress-roles) remain queued from wave 16, and no additional un-planned file-disjoint I-11 items are needed on top of them before closing I-11 (residual WorkMain/WorkLaunch/PoolQueue/OrchestrateMain wiring and owner-gated flag retirement under decision 0081 are tracked by I-13, I-06/I-21, I-03, and I-10).",
+    "rationale": "Both remaining Caps audit items named in the initiative summary (i11-delete-window-fallback and i11-gate-progress-spec) are now landed on main (ad16b23 and cb8ea2e), and the two dependent GateProgress RoleGuard/Roles wiring items (i11-gate-progress-role-guard and i11-wire-gate-progress-roles) are already queued in plan-I-11-16.json. Emitting an empty items list avoids duplicating those queued items or colliding with active waves (I-03, I-04, I-06, I-07, I-08, I-09, I-12, I-13, I-14, I-15, I-20, I-21) and signals to lung-steward that I-11 is ready to close once the already-queued items drain.",
+    "priorities": "P0: none remaining to plan for I-11; drain the already-queued i11-gate-progress-role-guard -> i11-wire-gate-progress-roles chain from plan-I-11-16.json and close I-11.",
+    "risks": "None: an empty items list introduces no file conflicts with plan-I-11-16.json or any active wave, and requires no live Postgres or model-judge connection in worker sandboxes."
+  },
+  "items": []
+}
