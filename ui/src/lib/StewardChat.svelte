@@ -25,6 +25,7 @@
         size: number | null;
         pointer: string | null;
       }
+    | { kind: "notice"; seq: number; text: string }
     | { kind: "assistant"; seq: number; text: string };
 
   interface TurnGroup {
@@ -132,7 +133,7 @@
       if (ev.kind === "user") {
         g.userText = ev.text ?? "";
       } else if (ev.kind === "notice") {
-        // Harness finish reminders are internal session plumbing; keep them out of the chat transcript.
+        if (ev.text) g.steps.push({ kind: "notice", seq: ev.seq, text: ev.text });
       } else if (ev.kind === "thinking") {
         g.steps.push({ kind: "reasoning", seq: ev.seq, text: ev.text ?? null, tokens: ev.tokens ?? null });
       } else if (ev.kind === "toolCall") {
@@ -461,7 +462,20 @@
         {/if}
 
         {#each t.steps as step (step.seq)}
-          {#if step.kind === "assistant"}
+          {#if step.kind === "reasoning"}
+            <Reasoning text={step.text} tokens={step.tokens} />
+          {:else if step.kind === "tool"}
+            <ToolCall
+              tool={step.tool}
+              input={step.input}
+              status={step.status}
+              output={step.output}
+              size={step.size}
+              pointer={step.pointer}
+            />
+          {:else if step.kind === "notice"}
+            <Message role="notice" content={step.text} />
+          {:else if step.kind === "assistant"}
             <Message
               role="assistant"
               author={targetSteward}
