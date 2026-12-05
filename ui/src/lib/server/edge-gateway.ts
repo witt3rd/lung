@@ -1132,12 +1132,13 @@ export async function handleLungGateway(request: Request, cfg: EdgeGatewayConfig
 			return jsonResp(503, { error: 'steward_chat_unconfigured', detail: 'Broker/OpenRouter key not configured on edge gateway' });
 		}
 
-		// Preload prior session events, model routes, and live fleet snapshot
-		const [priorRes, modelRes, fastRes, todayRes, goalsRes, decRes] = await Promise.all([
+		// Preload prior session events, model routes, and live fleet snapshot (including fleet.v1 queue state)
+		const [priorRes, modelRes, fastRes, todayRes, fleetRes, goalsRes, decRes] = await Promise.all([
 			callRpc(cfg, 'lung_chat_events_list', { p_session_id: sessionId, p_after_seq: 0 }),
 			callRpc(cfg, 'lung_resolve_model_route', { p_project: project ?? '_default', p_model_class: 'everyday' }),
 			callRpc(cfg, 'lung_resolve_model_route', { p_project: project ?? '_default', p_model_class: 'fast' }),
 			callRpc(cfg, 'lung_gateway_view', { p_view: 'today.v1', p_params: {} }),
+			callRpc(cfg, 'lung_gateway_view', { p_view: 'fleet.v1', p_params: {} }),
 			callRpc(cfg, 'lung_gateway_view', { p_view: 'goals.v1', p_params: {} }),
 			callRpc(cfg, 'lung_gateway_view', { p_view: 'decisions.v1', p_params: {} })
 		]);
@@ -1158,6 +1159,7 @@ export async function handleLungGateway(request: Request, cfg: EdgeGatewayConfig
 
 		const liveSnapshot = {
 			today: todayRes.ok ? todayRes.data : null,
+			fleet: fleetRes.ok ? fleetRes.data : null,
 			goals: goalsRes.ok ? goalsRes.data : null,
 			decisions: decRes.ok ? decRes.data : null
 		};
@@ -1197,6 +1199,22 @@ export async function handleLungGateway(request: Request, cfg: EdgeGatewayConfig
 						startSeq,
 						turn,
 						fetch: fx,
+						runReadOnlySql: async (sql) => {
+							const r = await callRpc(cfg, 'lung_steward_readonly_query', {
+								p_actor_email: actorEmail,
+								p_sql: sql
+							});
+							return r.ok ? { ok: true, output: JSON.stringify(r.data) } : { ok: false, output: r.detail };
+						},
+						setInitiativeStatus: async (req) => {
+							const r = await callRpc(cfg, 'lung_steward_set_initiative_status', {
+								p_actor_email: actorEmail,
+								p_slug: req.slug,
+								p_status: req.status,
+								p_note: req.note ?? null
+							});
+							return r.ok ? { ok: true, output: JSON.stringify(r.data) } : { ok: false, output: r.detail };
+						},
 						submitWork: async (w) => {
 							const r = await callRpc(cfg, 'lung_gateway_command', {
 								p_actor_email: actorEmail,
