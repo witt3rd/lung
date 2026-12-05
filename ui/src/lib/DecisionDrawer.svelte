@@ -291,13 +291,13 @@
           <div class="section-label">Your decision</div>
 
           <label class="note-field">
-            <span class="muted">Optional note (recorded verbatim)</span>
-            <input
-              type="text"
-              placeholder="Add rationale or constraint…"
+            <span class="muted">Note or custom answer (recorded verbatim — attach to a preset option below, or submit on its own)</span>
+            <textarea
+              rows="4"
+              placeholder="Add rationale, constraints, interim guidance, or your own answer…"
               bind:value={note}
               disabled={submitting}
-            />
+            ></textarea>
           </label>
 
           <div class="attach-box">
@@ -401,6 +401,15 @@
                   {/if}
                 </button>
               {/each}
+              <button
+                type="button"
+                class="btn-ghost option-btn custom-answer-btn"
+                disabled={submitting || !note.trim()}
+                onclick={() => submitChoice({ id: "custom", label: "Submit written answer" })}
+              >
+                <span>Submit written answer (other / custom guidance)</span>
+                <span class="badge">{note.trim() ? "ready" : "enter note above"}</span>
+              </button>
             </div>
           {/if}
 
@@ -495,6 +504,22 @@
     display: grid;
     gap: 6px;
     font-size: 12px;
+  }
+  .note-field textarea {
+    width: 100%;
+    min-height: 88px;
+    resize: vertical;
+    font: inherit;
+    font-size: 13px;
+    line-height: 1.45;
+    padding: 8px 10px;
+    border: 1px solid var(--lung-border-strong);
+    border-radius: var(--lung-radius-sm);
+    background: var(--lung-bg);
+    color: var(--lung-text);
+  }
+  .custom-answer-btn {
+    border-style: dashed;
   }
   .option-list {
     display: grid;
