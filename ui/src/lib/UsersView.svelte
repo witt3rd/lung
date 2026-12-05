@@ -250,6 +250,7 @@
         <tbody>
           {#each principals as p (p.principal_id)}
             {@const draft = getRoleDraft(p)}
+            {@const tgLinks = (p.channel_links ?? []).filter((l) => l.channel_kind === "telegram" && l.status === "active")}
             <tr>
               <td>
                 <div class="principal-name">{p.display_name}</div>
@@ -298,7 +299,6 @@
                 </div>
               </td>
               <td>
-                {@const tgLinks = (p.channel_links ?? []).filter((l) => l.channel_kind === "telegram" && l.status === "active")}
                 {#if tgLinks.length > 0}
                   <div class="membership-list" style="margin-bottom: 6px;">
                     {#each tgLinks as tl (tl.link_id || tl.external_user_id)}
