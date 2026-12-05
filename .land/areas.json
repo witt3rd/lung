@@ -916,7 +916,7 @@
           "run": ".land/tool/bin/land-pin verify"
         },
         {
-          "run": "TIER1_CLEAN_CMD=\"bash -c\" scripts/tier1-clean \"command -v lake >/dev/null 2>&1 || eval \\\"\\$(mise env -s bash)\\\"; scripts/gen-aggregates.sh && lake build VbmSimd:static LeanJson:static VbmLlm LandLedger && lake build lung-agent lung-check && .lake/build/bin/lung-check && .land/tool/bin/run-tests-parallel scripts/test_cli.sh scripts/test_cli_golden.sh scripts/test_core.sh scripts/test_core_gate.sh scripts/test_core_recover.sh scripts/test_core_steer.sh scripts/test_heartbeat.sh scripts/test_inbox_envelope.sh scripts/test_mesh_boot.sh scripts/test_outcome.sh scripts/test_overflow.sh scripts/test_read_many.sh scripts/test_review.sh scripts/test_session.sh scripts/test_steer.sh scripts/test_stream.sh scripts/test_task.sh scripts/test_write_stop.sh\""
+          "run": "TIER1_CLEAN_CMD=\"bash -c\" scripts/tier1-clean \"command -v lake >/dev/null 2>&1 || eval \\\"\\$(mise env -s bash)\\\"; scripts/gen-aggregates.sh && lake build VbmSimd:static LeanJson:static VbmLlm LandLedger && lake build lung-agent lung-check && .lake/build/bin/lung-check && .land/tool/bin/run-tests-parallel scripts/test_cli.sh scripts/test_cli_golden.sh scripts/test_core.sh scripts/test_core_gate.sh scripts/test_core_recover.sh scripts/test_core_steer.sh scripts/test_flag_check.sh scripts/test_heartbeat.sh scripts/test_host.sh scripts/test_inbox_envelope.sh scripts/test_lean_free.sh scripts/test_mesh_boot.sh scripts/test_outcome.sh scripts/test_overflow.sh scripts/test_read_many.sh scripts/test_review.sh scripts/test_select_tests.sh scripts/test_session.sh scripts/test_steer.sh scripts/test_stream.sh scripts/test_task.sh scripts/test_write_stop.sh\""
         }
       ]
     },
