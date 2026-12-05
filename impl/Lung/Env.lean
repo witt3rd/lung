@@ -18,14 +18,9 @@ open LungSpec LungSpec.System Lean
 
 namespace Lung.Interp
 
-/-- A profile, from its limits and how many tools it has (tool names are 1 .. n; 0 is "unknown"). A profile is data: a role is a
-different `ports` list, a different system text and different gates, never a different code path. -/
+/-- A profile, from its limits and how many tools it has (delegates to `LungSpec.RoleGuard.profileOfLimits`). -/
 def profileOf (lim : Lung.Limits) (nTools : Nat) (gateRounds : Nat := 0) (finishTool : Nat := 0) : Profile :=
-  let base := match lim.spend with
-    | some st => LungSpec.RoleGuard.profileOfOneMoney lim.ctxLimit lim.admitCap lim.followCap lim.callsPerHour nTools gateRounds st
-    | none => LungSpec.RoleGuard.profileOf lim.ctxLimit lim.reserve lim.admitCap lim.followCap
-        (LungSpec.RoleGuard.budgetOf false lim.budget) lim.callsPerHour nTools gateRounds
-  { base with finishTool }
+  LungSpec.RoleGuard.profileOfLimits lim nTools gateRounds finishTool
 
 /-- What a run measured (cache coherence, model drift). -/
 structure Stats where
@@ -73,14 +68,16 @@ structure Env where
   intent : String := ""                                       -- the item's INTENT: the first message of the run, as it was given (what a checkpoint's judge reads, `LungSpec.SpendQuestions.taskKey`)
 
 
-/-- Write a per-call number (`LungSpec.CallNumbers`, a record beside the chain: no event, no replay) to the journal; a run without one keeps none. -/
-def note (e : Env) (r : LungSpec.CallNumbers.Rec) : IO Unit := do
-  if let some j := e.journal then j.append r.toEntry
+/-- Write a per-call number (`LungSpec.CallNumbers`) to the journal via `LungSpec.RoleGuard.noteM`. -/
+def note (e : Env) (r : LungSpec.CallNumbers.Rec) : IO Unit :=
+  LungSpec.RoleGuard.noteM (fun entry => match e.journal with | some j => j.append entry | none => pure ()) e.journal.isSome r
 
 /-- Store a text (see `Lung.Store.put`). -/
-def put (e : Env) (s0 : String) : IO Payload := Lung.Store.put e.store e.journal s0 (e.sandbox.map (·.cfg.store / "handles"))
+def put (e : Env) (s0 : String) : IO Payload :=
+  Lung.Store.put e.store e.journal s0 (e.sandbox.map (·.cfg.store / "handles"))
 
-/-- Excerpt a text bound for the context, the output of `tool` (see `Lung.Store.excerpt`: the whole is stored, the context shows head and tail under the fixed budget). -/
-def excerpt (e : Env) (tool : String) (out : String) : IO String := Lung.Store.excerpt tool e.lim.excerptBytes e.store e.journal out (e.sandbox.map (·.cfg.store / "handles"))
+/-- Excerpt a text bound for the context via `LungSpec.RoleGuard.excerptM`. -/
+def excerpt (e : Env) (tool : String) (out : String) : IO String :=
+  LungSpec.RoleGuard.excerptM (put e) tool e.lim.excerptBytes out
 
 end Lung.Interp

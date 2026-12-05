@@ -1,6 +1,9 @@
 import LungSpec.System
 import LungSpec.Fleetwork
 import LungSpec.OneMoney
+import LungSpec.RunLimits
+import LungSpec.CallNumbers
+import LungSpec.StorePlan
 /-! # Which role a process may run as, at which depth, and what profile it gets (glue inventory row 11)
 
 `lung-agent` reads three things from its environment before it does anything else: `LUNG_ROLE`, `LUNG_DEPTH`, and the verifier's switches.
@@ -250,5 +253,121 @@ theorem gateRounds_off (e : Option String) : gateRounds none none false false e 
 theorem gateRounds_default (p v : Option String) (c : Bool) (h : p.isSome ∨ v.isSome ∨ c = true) :
     gateRounds p v c false none = some 5 ∧ gateRounds p v c true none = some 6 := by
   constructor <;> cases p <;> cases v <;> cases c <;> simp_all [gateRounds, parseNat]
+
+/-! ## Profile selection and environment orchestration (`Lung.Interp.Env`) -/
+
+/-- Select the `Profile` for a run from `LungSpec.RunLimits.Limits`, tool count, gate rounds,
+and optional `finishTool` slot: uses `profileOfOneMoney` when `lim.spend = some st`, otherwise
+`profileOf` with `budgetOf false lim.budget`. -/
+def profileOfLimits (lim : RunLimits.Limits) (nTools : Nat) (gateRounds : Nat := 0) (finishTool : Nat := 0) : Profile :=
+  let base := match lim.spend with
+    | some st => profileOfOneMoney lim.ctxLimit lim.admitCap lim.followCap lim.callsPerHour nTools gateRounds st
+    | none => profileOf lim.ctxLimit lim.reserve lim.admitCap lim.followCap
+        (budgetOf false lim.budget) lim.callsPerHour nTools gateRounds
+  { base with finishTool }
+
+/-- Every profile built by `profileOfLimits` is well formed. -/
+theorem profileOfLimits_wf (lim : RunLimits.Limits) (nTools gateRounds finishTool : Nat) :
+    (profileOfLimits lim nTools gateRounds finishTool).Wf := by
+  unfold profileOfLimits
+  cases h : lim.spend with
+  | some st =>
+    simpa [Profile.Wf] using profileOfOneMoney_wf lim.ctxLimit lim.admitCap lim.followCap lim.callsPerHour nTools gateRounds st
+  | none =>
+    simpa [Profile.Wf] using profileOf_wf lim.ctxLimit lim.reserve lim.admitCap lim.followCap
+      (budgetOf false lim.budget) lim.callsPerHour nTools gateRounds
+
+/-- `profileOfLimits` permits exactly `1 ≤ t ≤ nTools`. -/
+theorem profileOfLimits_allows_iff (lim : RunLimits.Limits) (nTools gateRounds finishTool t : Nat) :
+    verdict (profileOfLimits lim nTools gateRounds finishTool).rules t = .allow ↔ 1 ≤ t ∧ t ≤ nTools := by
+  unfold profileOfLimits
+  cases h : lim.spend with
+  | some st =>
+    simpa using profileOfOneMoney_allows_iff lim.ctxLimit lim.admitCap lim.followCap lim.callsPerHour nTools gateRounds t st
+  | none =>
+    simpa using profileOf_allows_iff lim.ctxLimit lim.reserve lim.admitCap lim.followCap
+      (budgetOf false lim.budget) lim.callsPerHour nTools gateRounds t
+
+/-- `profileOfLimits` preserves `finishTool` and `gateRounds`. -/
+theorem profileOfLimits_slots (lim : RunLimits.Limits) (nTools gateRounds finishTool : Nat) :
+    (profileOfLimits lim nTools gateRounds finishTool).finishTool = finishTool ∧
+    (profileOfLimits lim nTools gateRounds finishTool).gateRounds = gateRounds := by
+  unfold profileOfLimits
+  cases lim.spend <;> exact ⟨rfl, rfl⟩
+
+/-- When `lim.spend = some st`, `profileOfLimits` uses `moneyUnits` and zero reserve. -/
+theorem profileOfLimits_oneMoney (lim : RunLimits.Limits) (st : SpendRun.Settings)
+    (h : lim.spend = some st) (nTools gateRounds finishTool : Nat) :
+    (profileOfLimits lim nTools gateRounds finishTool).limits.budget = moneyUnits ∧
+    (profileOfLimits lim nTools gateRounds finishTool).limits.reserve = 0 := by
+  simp [profileOfLimits, h, profileOfOneMoney, profileOf]
+
+/-- When `lim.spend = none`, `profileOfLimits` uses `lim.budget` and `lim.reserve`. -/
+theorem profileOfLimits_legacy (lim : RunLimits.Limits)
+    (h : lim.spend = none) (nTools gateRounds finishTool : Nat) :
+    (profileOfLimits lim nTools gateRounds finishTool).limits.budget = lim.budget ∧
+    (profileOfLimits lim nTools gateRounds finishTool).limits.reserve = lim.reserve := by
+  simp [profileOfLimits, h, budgetOf, profileOf]
+
+/-- Write a per-call number record to the journal when one is present. -/
+def noteM {m : Type → Type} [Monad m]
+    (appendEntry : Entry → m Unit) (hasJournal : Bool) (r : CallNumbers.Rec) : m Unit :=
+  if hasJournal then appendEntry r.toEntry else pure ()
+
+/-- Without a journal, `noteM` is a no-op. -/
+theorem noteM_none {m : Type → Type} [Monad m]
+    (appendEntry : Entry → m Unit) (r : CallNumbers.Rec) :
+    noteM appendEntry false r = pure () := rfl
+
+/-- With a journal, `noteM` appends `r.toEntry`. -/
+theorem noteM_some {m : Type → Type} [Monad m]
+    (appendEntry : Entry → m Unit) (r : CallNumbers.Rec) :
+    noteM appendEntry true r = appendEntry r.toEntry := rfl
+
+/-- Store a text in the environment's store/journal/mirror via `StorePlan.putM`. -/
+def putM {m : Type → Type} [Monad m]
+    (allocPut : String → m Nat)
+    (appendPut : Nat → String → m Unit)
+    (mirrorWrite : System.FilePath → Nat → String → m Unit)
+    (hasJournal : Bool) (mirror : Option System.FilePath) (s0 : String) : m Payload :=
+  StorePlan.putM allocPut appendPut mirrorWrite hasJournal mirror s0
+
+/-- `putM` without a journal or mirror delegates directly to `StorePlan.putM`. -/
+theorem putM_plain {m : Type → Type} [Monad m] [LawfulMonad m]
+    (allocPut : String → m Nat) (appendPut : Nat → String → m Unit)
+    (mirrorWrite : System.FilePath → Nat → String → m Unit) (s0 : String) :
+    putM allocPut appendPut mirrorWrite false none s0 = (do
+      let s := Policy.redactText s0
+      let h ← allocPut s
+      pure (.ref h (Policy.estimateTokens s.utf8ByteSize))) :=
+  StorePlan.putM_plain allocPut appendPut mirrorWrite s0
+
+/-- Excerpt a text bound for the context via `StorePlan.excerptM`. -/
+def excerptM {m : Type → Type} [Monad m]
+    (putText : String → m Payload)
+    (tool : String) (budget : Nat) (out : String) : m String :=
+  StorePlan.excerptM putText tool budget out
+
+/-- When `out` fits within `budget`, `excerptM` returns `out` without storing. -/
+theorem excerptM_fits {m : Type → Type} [Monad m] [LawfulMonad m]
+    (putText : String → m Payload) (tool : String) (budget : Nat) (out : String)
+    (h : VbmContext.fits budget out = true) :
+    excerptM putText tool budget out = pure out :=
+  StorePlan.excerptM_fits putText tool budget out h
+
+/-- When `out` exceeds `budget`, `excerptM` stores `out` via `putText` and returns `VbmContext.excerpt`. -/
+theorem excerptM_spill {m : Type → Type} [Monad m] [LawfulMonad m]
+    (putText : String → m Payload) (tool : String) (budget : Nat) (out : String)
+    (h : VbmContext.fits budget out = false) :
+    excerptM putText tool budget out = (do
+      let whole ← putText out
+      pure (VbmContext.excerpt tool budget whole.handle out)) :=
+  StorePlan.excerptM_spill putText tool budget out h
+
+/-- Non-vacuity witnesses for `profileOfLimits`, `noteM`, `putM`, and `excerptM`. -/
+example : (profileOfLimits {} 3 2 1).finishTool = 1 ∧ (profileOfLimits {} 3 2 1).gateRounds = 2 := ⟨rfl, rfl⟩
+example : (noteM (m := Id) (fun _ => ()) false (.gate 5) : Id Unit).run = () := rfl
+example : (excerptM (m := Id) (fun _ => .ref 0 1) "python" 10 "hello" : Id String).run = "hello" := by
+  decide +kernel
 
 end LungSpec.RoleGuard
