@@ -41,25 +41,15 @@ bearer and host are resolved *per request* (the credential is minted on demand),
 the fix. -/
 def chatRaw (cp : Option String) (base key body : String) (timeoutMs : UInt32) (agentInit : Bool)
     (cancel : UInt32 := Lung.Cancel.none) (progress : Option Lung.HttpProgress := none) : IO String :=
-  LungSpec.LlmWatch.chatRawM
+  LungSpec.LlmWatch.chatRawWithProgressM
     Lung.Breaker.check
-    (fun url k => match progress with
-      | none => Lung.httpPost url k body timeoutMs cancel
-      | some p => Lung.httpPostWatched url k body p timeoutMs cancel)
-    (fun prof force =>
-      try pure (.ok (← Lung.Copilot.bearer prof force Lung.CopilotNet.mint))
-      catch e => pure (.error (toString e)))
-    (fun url tok hdrs =>
-      try
-        let res ← match progress with
-          | none => Lung.httpRequest "POST" url tok hdrs "application/json" body timeoutMs cancel
-          | some p => Lung.httpRequestWatched "POST" url tok hdrs "application/json" body p timeoutMs cancel
-        pure (.ok res)
-      catch e => pure (.error e))
-    toString
+    (fun url k => Lung.httpPost url k body timeoutMs cancel)
+    (fun url k p => Lung.httpPostWatched url k body p timeoutMs cancel)
+    (fun prof force => Lung.Copilot.bearer prof force Lung.CopilotNet.mint)
+    (fun url tok hdrs => Lung.httpRequest "POST" url tok hdrs "application/json" body timeoutMs cancel)
+    (fun url tok hdrs p => Lung.httpRequestWatched "POST" url tok hdrs "application/json" body p timeoutMs cancel)
     (fun msg => throw (IO.userError msg))
-    throw
-    cp base key agentInit
+    cp base key agentInit progress
 
 /-- One chat-completions call, its answer read (`decodeReply`). The call's own failure is the IO error; a reply that cannot be read is the `Except`. -/
 def chatReply (cp : Option String) (base key body : String) (timeoutMs : UInt32) (agentInit : Bool)
@@ -78,15 +68,14 @@ initialize latencies : IO.Ref (List LungSpec.CallProgress.Sample) ← IO.mkRef [
 /-- **One moment of a watched call**: read live `HttpProgress` counters, ask the judge the spec's question about the observation, write the one typed record, and return whether to resend (`CallProgress.isResend`). Never throws: a judge that cannot be reached is `failed`, which waits. -/
 def judgeMoment (progress : Lung.HttpProgress) (since reqBytes : Nat) (kind : LungSpec.CallProgress.Kind)
     (asked : Nat) (sess : LungSpec.CallProgress.Session) : IO Bool :=
-  LungSpec.LlmWatch.judgeMomentLiveM
+  LungSpec.LlmWatch.judgeMomentProgressM
     Lung.Judge.config
     latencies.get
     (fun url key b' body => Lung.Judge.send url key b' (some body))
     Lung.Judge.trailPath
     Lung.Judge.appendRecord
-    (do
-      let snap ← progress.read
-      pure (snap.bytesReceived, snap.connected, snap.status))
+    progress.read
+    (fun snap => (snap.bytesReceived, snap.connected, snap.status))
     since reqBytes kind asked sess
 
 /-- Wait for the call's task, asking the judge at the spec's moments (`CallProgress.dueWait`). `some r`: the call finished with `r`; `none`: the judge said `stuck` and the attempt was abandoned (the caller sends the same request again). -/

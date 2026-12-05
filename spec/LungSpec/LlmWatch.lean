@@ -20,8 +20,10 @@ import LungSpec.WireReply
 * `ReplyStep`, `chatReplyWatchedStepM`, and `chatReplyWatchedM`: decode the raw reply and resume on `"empty reply"` via
   `CallProgress.onDecodeError`.
 * `chatReplyWM`: dispatch via `CallProgress.dispatch` on `LUNG_CALL_PROGRESS`.
+* `judgeMomentProgressM`: unpack `(bytes, connected, status)` from a typed progress-snapshot port (used by `Lung.Llm.judgeMoment`).
 * `chatRawCopilotAttemptM`, `chatRawCopilotM`, and `chatRawM`: machine-wide breaker check, direct vs. Copilot
-  profile routing, exchange-refusal wrapping, and single 401/Authorization-header bearer refresh (`ChatRequest.retryBearer`).
+  profile routing, exchange-refusal wrapping, and single 401/Authorization-header bearer refresh (`ChatRequest.retryBearer`),
+  plus `chatRawWithProgressM` (selects watched vs. plain HTTP ports and wraps `getBearer`/`postCopilot` with `tryCatch`).
 
 Pure over monadic ports: no `IO`, no `Std.Internal.UV.Timer`, no `Task`, no C externs. -/
 namespace LungSpec
@@ -107,6 +109,20 @@ def judgeMomentLiveM {m : Type → Type} [Monad m]
   let obs := CallProgress.obsOfLive since bytes connected status reqBytes kind
   judgeMomentObsM readConfig readLatencies sendJudge readTrailPath appendRecord obs asked sess
 
+/-- **One moment of a watched call from a typed progress snapshot**: reads `α` via `readProgress`, projects
+`(bytes, connected, status)` with `unpack`, and delegates to `judgeMomentLiveM`. -/
+def judgeMomentProgressM {m : Type → Type} [Monad m] {α : Type}
+    (readConfig : m JudgeRead.Config)
+    (readLatencies : m (List CallProgress.Sample))
+    (sendJudge : String → String → UInt32 → String → m (Option Json))
+    (readTrailPath : m String)
+    (appendRecord : String → Json → m Unit)
+    (readProgress : m α) (unpack : α → Nat × Bool × Option Nat)
+    (since reqBytes : Nat) (kind : CallProgress.Kind) (asked : Nat) (sess : CallProgress.Session) : m Bool :=
+  judgeMomentLiveM readConfig readLatencies sendJudge readTrailPath appendRecord
+    (do let snap ← readProgress; pure (unpack snap))
+    since reqBytes kind asked sess
+
 /-- **One moment of a watched call**: ask the judge the spec's question about the observation, write one typed record,
 and return whether to resend (`CallProgress.isResend`). An unreachable judge or missing deadline/key waits (`false`). -/
 def judgeMomentM {m : Type → Type} [Monad m]
@@ -177,6 +193,59 @@ theorem judgeMomentLiveM_unreachable {m : Type → Type} [Monad m] [LawfulMonad 
         appendRecord trail (CallProgress.recordOf Judge.Thresholds.default obs asked js sess).toJson
         pure false) := by
   simp [judgeMomentLiveM, judgeMomentObsM_unreachable]
+
+/-- `judgeMomentProgressM` reduces to `judgeMomentLiveM` over the unpacked snapshot. -/
+theorem judgeMomentProgressM_eq {m : Type → Type} [Monad m] [LawfulMonad m] {α : Type}
+    (readConfig : m JudgeRead.Config)
+    (readLatencies : m (List CallProgress.Sample))
+    (sendJudge : String → String → UInt32 → String → m (Option Json))
+    (readTrailPath : m String)
+    (appendRecord : String → Json → m Unit)
+    (snap : α) (unpack : α → Nat × Bool × Option Nat)
+    (since reqBytes : Nat) (kind : CallProgress.Kind) (asked : Nat) (sess : CallProgress.Session) :
+    judgeMomentProgressM readConfig readLatencies sendJudge readTrailPath appendRecord
+        (pure snap) unpack since reqBytes kind asked sess =
+      judgeMomentLiveM readConfig readLatencies sendJudge readTrailPath appendRecord
+        (pure (unpack snap)) since reqBytes kind asked sess := by
+  simp [judgeMomentProgressM]
+
+/-- When `cfg.deadline = none`, `judgeMomentProgressM` reads progress, makes no HTTP call, and returns `false`. -/
+theorem judgeMomentProgressM_no_deadline {m : Type → Type} [Monad m] [LawfulMonad m] {α : Type}
+    (cfg : JudgeRead.Config) (h : cfg.deadline = none)
+    (hist : List CallProgress.Sample)
+    (sendJudge : String → String → UInt32 → String → m (Option Json))
+    (trail : String) (appendRecord : String → Json → m Unit)
+    (snap : α) (unpack : α → Nat × Bool × Option Nat)
+    (since reqBytes : Nat) (kind : CallProgress.Kind) (asked : Nat) (sess : CallProgress.Session) :
+    judgeMomentProgressM (pure cfg) (pure hist) sendJudge (pure trail) appendRecord
+        (pure snap) unpack since reqBytes kind asked sess =
+      (do
+        let (bytes, connected, status) := unpack snap
+        let obs := CallProgress.obsOfLive since bytes connected status reqBytes kind
+        let js := JudgeSteps.judgmentsOfReply none CallProgress.questions
+        appendRecord trail (CallProgress.recordOf Judge.Thresholds.default obs asked js sess).toJson
+        pure false) := by
+  rw [judgeMomentProgressM_eq]
+  exact judgeMomentLiveM_no_deadline cfg h hist sendJudge trail appendRecord
+    (unpack snap).1 (unpack snap).2.1 (unpack snap).2.2 since reqBytes kind asked sess
+
+/-- When `sendJudge` returns `none` (unreachable), `judgeMomentProgressM` returns `false` (fail toward waiting). -/
+theorem judgeMomentProgressM_unreachable {m : Type → Type} [Monad m] [LawfulMonad m] {α : Type}
+    (cfg : JudgeRead.Config) (hist : List CallProgress.Sample)
+    (trail : String) (appendRecord : String → Json → m Unit)
+    (snap : α) (unpack : α → Nat × Bool × Option Nat)
+    (since reqBytes : Nat) (kind : CallProgress.Kind) (asked : Nat) (sess : CallProgress.Session) :
+    judgeMomentProgressM (pure cfg) (pure hist) (fun _ _ _ _ => pure none) (pure trail) appendRecord
+        (pure snap) unpack since reqBytes kind asked sess =
+      (do
+        let (bytes, connected, status) := unpack snap
+        let obs := CallProgress.obsOfLive since bytes connected status reqBytes kind
+        let js := JudgeSteps.judgmentsOfReply none CallProgress.questions
+        appendRecord trail (CallProgress.recordOf Judge.Thresholds.default obs asked js sess).toJson
+        pure false) := by
+  rw [judgeMomentProgressM_eq]
+  exact judgeMomentLiveM_unreachable cfg hist trail appendRecord
+    (unpack snap).1 (unpack snap).2.1 (unpack snap).2.2 since reqBytes kind asked sess
 
 /-- When `cfg.deadline = none`, `judgeMomentM` makes no HTTP call and returns `false` (fail toward waiting). -/
 theorem judgeMomentM_no_deadline {m : Type → Type} [Monad m] [LawfulMonad m]
@@ -628,6 +697,108 @@ theorem chatRawCopilotM_retry_once {m : Type → Type} [Monad m] [LawfulMonad m]
       chatRawCopilotAttemptM getBearer postCopilot throwMsg prof agentInit true throwErr := by
   simp [chatRawCopilotM, chatRawCopilotAttemptM, hb, hp, hr]
 
+/-- **Raw chat-completions call with progress-port selection and `tryCatch` error wrapping**:
+selects `postPlain` vs. `postWatched` and `reqPlain` vs. `reqWatched` from `progress : Option P`, wraps
+`mintBearer` and the Copilot HTTP request with `tryCatch`, and delegates to `chatRawM`. -/
+def chatRawWithProgressM {m : Type → Type} {ε P : Type} [Monad m] [MonadExcept ε m] [ToString ε]
+    (checkBreaker : m (Except String Unit))
+    (postPlain : String → String → m String)
+    (postWatched : String → String → P → m String)
+    (mintBearer : String → Bool → m (String × String))
+    (reqPlain : String → String → String → m String)
+    (reqWatched : String → String → String → P → m String)
+    (throwMsg : String → m String)
+    (cp : Option String) (base key : String) (agentInit : Bool) (progress : Option P) : m String :=
+  chatRawM
+    checkBreaker
+    (fun url k => match progress with
+      | none => postPlain url k
+      | some p => postWatched url k p)
+    (fun prof force =>
+      tryCatch (do pure (.ok (← mintBearer prof force)))
+        (fun e => pure (.error (toString e))))
+    (fun url tok hdrs =>
+      tryCatch (do
+        let res ← match progress with
+          | none => reqPlain url tok hdrs
+          | some p => reqWatched url tok hdrs p
+        pure (.ok res))
+        (fun e => pure (.error e)))
+    toString
+    throwMsg
+    throw
+    cp base key agentInit
+
+theorem chatRawWithProgressM_breaker_refused {m : Type → Type} {ε P : Type}
+    [Monad m] [LawfulMonad m] [MonadExcept ε m] [ToString ε]
+    (why : String)
+    (postPlain : String → String → m String) (postWatched : String → String → P → m String)
+    (mintBearer : String → Bool → m (String × String))
+    (reqPlain : String → String → String → m String) (reqWatched : String → String → String → P → m String)
+    (throwMsg : String → m String)
+    (cp : Option String) (base key : String) (agentInit : Bool) (progress : Option P) :
+    chatRawWithProgressM (pure (.error why)) postPlain postWatched mintBearer reqPlain reqWatched
+        throwMsg cp base key agentInit progress =
+      throwMsg (WireError.breakerRefusal why) :=
+  chatRawM_breaker_refused why _ _ _ toString throwMsg throw cp base key agentInit
+
+theorem chatRawWithProgressM_direct_plain {m : Type → Type} {ε P : Type}
+    [Monad m] [LawfulMonad m] [MonadExcept ε m] [ToString ε]
+    (postPlain : String → String → m String) (postWatched : String → String → P → m String)
+    (mintBearer : String → Bool → m (String × String))
+    (reqPlain : String → String → String → m String) (reqWatched : String → String → String → P → m String)
+    (throwMsg : String → m String)
+    (base key : String) (agentInit : Bool) :
+    chatRawWithProgressM (pure (.ok ())) postPlain postWatched mintBearer reqPlain reqWatched
+        throwMsg none base key agentInit (none : Option P) =
+      postPlain (ChatRequest.chatUrl base) key := by
+  simp [chatRawWithProgressM, chatRawM_direct]
+
+theorem chatRawWithProgressM_direct_watched {m : Type → Type} {ε P : Type}
+    [Monad m] [LawfulMonad m] [MonadExcept ε m] [ToString ε]
+    (postPlain : String → String → m String) (postWatched : String → String → P → m String)
+    (mintBearer : String → Bool → m (String × String))
+    (reqPlain : String → String → String → m String) (reqWatched : String → String → String → P → m String)
+    (throwMsg : String → m String)
+    (base key : String) (agentInit : Bool) (p : P) :
+    chatRawWithProgressM (pure (.ok ())) postPlain postWatched mintBearer reqPlain reqWatched
+        throwMsg none base key agentInit (some p) =
+      postWatched (ChatRequest.chatUrl base) key p := by
+  simp [chatRawWithProgressM, chatRawM_direct]
+
+theorem chatRawWithProgressM_copilot_ok {m : Type → Type} {ε P : Type}
+    [Monad m] [LawfulMonad m] [MonadExcept ε m] [ToString ε]
+    (postPlain : String → String → m String) (postWatched : String → String → P → m String)
+    (mintBearer : String → Bool → m (String × String))
+    (reqPlain : String → String → String → m String) (reqWatched : String → String → String → P → m String)
+    (throwMsg : String → m String)
+    (prof base key tok b res : String) (agentInit : Bool)
+    (hmint : tryCatch (Except.ok <$> mintBearer prof false) (fun e => pure (.error (toString e))) =
+      (pure (.ok (tok, b)) : m (Except String (String × String))))
+    (hreq : tryCatch (Except.ok <$> reqPlain (ChatRequest.chatUrl b) tok (CopilotLogin.requestHeaders agentInit))
+        (fun e => pure (.error e)) =
+      (pure (.ok res) : m (Except ε String))) :
+    chatRawWithProgressM (pure (.ok ())) postPlain postWatched mintBearer reqPlain reqWatched
+        throwMsg (some prof) base key agentInit (none : Option P) =
+      pure res := by
+  simp [chatRawWithProgressM, chatRawM_copilot, chatRawCopilotM, chatRawCopilotAttemptM,
+    bind_pure_comp, hmint, hreq]
+
+theorem chatRawWithProgressM_copilot_exchange_refused {m : Type → Type} {ε P : Type}
+    [Monad m] [LawfulMonad m] [MonadExcept ε m] [ToString ε]
+    (postPlain : String → String → m String) (postWatched : String → String → P → m String)
+    (mintBearer : String → Bool → m (String × String))
+    (reqPlain : String → String → String → m String) (reqWatched : String → String → String → P → m String)
+    (throwMsg : String → m String)
+    (prof base key : String) (why : String) (agentInit : Bool) (progress : Option P)
+    (hmint : tryCatch (Except.ok <$> mintBearer prof false) (fun e => pure (.error (toString e))) =
+      (pure (.error why) : m (Except String (String × String)))) :
+    chatRawWithProgressM (pure (.ok ())) postPlain postWatched mintBearer reqPlain reqWatched
+        throwMsg (some prof) base key agentInit progress =
+      throwMsg (WireError.exchangeRefusal why) := by
+  simp [chatRawWithProgressM, chatRawM_copilot, chatRawCopilotM, chatRawCopilotAttemptM,
+    bind_pure_comp, hmint]
+
 /-! ## Non-vacuity witnesses -/
 
 example : judgeCallOf ⟨"m", "u", "k", 4294967296⟩ (Json.mkObj []) = none :=
@@ -649,6 +820,11 @@ example : Id.run (judgeMomentM (m := Id) (pure ⟨"m", "u", "k", 0⟩) (pure [])
 example : Id.run (judgeMomentLiveM (m := Id) (pure ⟨"m", "u", "k", 0⟩) (pure [])
     (fun _ _ _ _ => none) (pure "/t") (fun _ _ => ())
     (pure (256, true, some 200)) 100 10 .turn 0 CallProgress.Session.initial) = false := by
+  decide +kernel
+
+example : Id.run (judgeMomentProgressM (m := Id) (pure ⟨"m", "u", "k", 0⟩) (pure [])
+    (fun _ _ _ _ => none) (pure "/t") (fun _ _ => ())
+    (pure (256, true, some 200)) id 100 10 .turn 0 CallProgress.Session.initial) = false := by
   decide +kernel
 
 example : Id.run (watchStepM (m := Id) (pure 100) (pure "ok") (fun _ => false) (pure false)
@@ -733,6 +909,31 @@ example : chatRawCopilotM (m := Except String)
       rfl id h1 Except.error Except.error
   rw [h2]
   rfl
+
+example : chatRawWithProgressM (m := Except String) (P := Unit) (pure (.error "cap"))
+    (fun _ _ => .ok "plain") (fun _ _ _ => .ok "watched")
+    (fun _ _ => pure ("t", "b")) (fun _ _ _ => .ok "cp") (fun _ _ _ _ => .ok "cpw")
+    Except.error none "b" "k" false none = .error (WireError.breakerRefusal "cap") := rfl
+
+example : chatRawWithProgressM (m := Except String) (P := Unit) (pure (.ok ()))
+    (fun u _ => .ok s!"plain:{u}") (fun u _ _ => .ok s!"watched:{u}")
+    (fun _ _ => pure ("t", "b")) (fun _ _ _ => .ok "cp") (fun _ _ _ _ => .ok "cpw")
+    Except.error none "b" "k" false none = .ok "plain:b/chat/completions" := rfl
+
+example : chatRawWithProgressM (m := Except String) (P := Unit) (pure (.ok ()))
+    (fun u _ => .ok s!"plain:{u}") (fun u _ _ => .ok s!"watched:{u}")
+    (fun _ _ => pure ("t", "b")) (fun _ _ _ => .ok "cp") (fun _ _ _ _ => .ok "cpw")
+    Except.error none "b" "k" false (some ()) = .ok "watched:b/chat/completions" := rfl
+
+example : chatRawWithProgressM (m := Except String) (P := Unit) (pure (.ok ()))
+    (fun _ _ => .ok "plain") (fun _ _ _ => .ok "watched")
+    (fun _ _ => pure ("t", "b")) (fun _ _ _ => .ok "cp-ok") (fun _ _ _ _ => .ok "cpw-ok")
+    Except.error (some "work") "b" "k" true none = .ok "cp-ok" := rfl
+
+example : chatRawWithProgressM (m := Except String) (P := Unit) (pure (.ok ()))
+    (fun _ _ => .ok "plain") (fun _ _ _ => .ok "watched")
+    (fun _ _ => Except.error "no login") (fun _ _ _ => .ok "cp") (fun _ _ _ _ => .ok "cpw")
+    Except.error (some "work") "b" "k" false none = .error (WireError.exchangeRefusal "no login") := rfl
 
 end LlmWatch
 end LungSpec
