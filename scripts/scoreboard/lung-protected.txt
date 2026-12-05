@@ -2,4 +2,5 @@
 # lung-protected: name  unspecified-mass(refined+handler+boundary+UNVERIFIED expression nodes; lower is better)  deciding-nodes(always 0)  exe-bytes(size of .lake/build/bin/<name>; lower is better)   (a floor: it moves only toward better; decision 0064; scripts/scoreboard.sh --write)
 # Re-banked down (I-03): unspecified mass 1086 -> 1038 (-48 nodes, deciding 0, specified share 91.44%); exe-bytes floor kept at 2843576 (current build is 2844280, not regressed here).
 # Re-banked down (I-03): unspecified mass 1038 -> 264 (-774 nodes, deciding 0, specified share 97.87%); exe-bytes floor kept at 2843576 (current build is 2846392, not regressed here).
-lung-protected 264 0 2843576
+# Re-banked down (I-03): unspecified mass 264 -> 65 (-199 nodes, deciding 0, specified share 99.47%); exe-bytes floor kept at 2843576 (current build is 2846712, not regressed here).
+lung-protected 65 0 2843576
