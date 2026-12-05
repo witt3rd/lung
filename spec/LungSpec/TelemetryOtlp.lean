@@ -511,6 +511,100 @@ theorem exportBatchM_post_ok {m : Type → Type} [Monad m]
     (cfg : Cfg) (bearer : Option String) (e : TelemetryEvent.Event) (es : List TelemetryEvent.Event) :
     exportBatchM (m := m) (fun _ => pure (.ok ())) cfg bearer (e :: es) = pure (.ok ()) := rfl
 
+/-- Abstract HTTP transport port (`method -> url -> headers -> ctype -> body -> timeoutMs -> m String`). -/
+abbrev TransportM (m : Type → Type) := String → String → String → String → String → UInt32 → m String
+
+/-- Post one prepared OTLP `BatchRequest` over a throwing transport `tr`, catching exceptions into `Except String Unit`. -/
+def postReqM {m : Type → Type} {ε : Type} [Monad m] [MonadExcept ε m] [ToString ε]
+    (tr : TransportM m) (req : BatchRequest) : m (Except String Unit) :=
+  tryCatch (do let _ ← tr "POST" req.url req.headers "application/json" req.body req.timeoutMs; pure (.ok ()))
+    (fun e => pure (.error (toString e)))
+
+/-- Export a batch of `TelemetryEvent.Event` over a throwing transport `tr` using `postReqM`. -/
+def exportBatchWithM {m : Type → Type} {ε : Type} [Monad m] [MonadExcept ε m] [ToString ε]
+    (tr : TransportM m) (cfg : Cfg) (bearer : Option String) (evs : List TelemetryEvent.Event) :
+    m (Except String Unit) :=
+  exportBatchM (postReqM tr) cfg bearer evs
+
+/-- Open an OTLP sink handle over an abstract monad `m` with `MonadExcept`, constructing the handle from `exportBatchWithM tr`. -/
+def openWithTransportM {m : Type → Type} {ε : Type} {H : Type} [Monad m] [MonadExcept ε m] [ToString ε]
+    (getEnv : String → m (Option String))
+    (tr : TransportM m)
+    (mk : Cfg → (List TelemetryEvent.Event → m (Except String Unit)) → H)
+    (prof : Json) : m (Except Refusal (Option H)) :=
+  openWithM getEnv (fun cfg bearer => mk cfg (exportBatchWithM tr cfg bearer)) prof
+
+theorem postReqM_ok {ε : Type} [ToString ε] (tr : TransportM (Except ε)) (req : BatchRequest) (resp : String)
+    (h : tr "POST" req.url req.headers "application/json" req.body req.timeoutMs = .ok resp) :
+    postReqM tr req = .ok (.ok ()) := by
+  simp [postReqM, tryCatch, MonadExcept.tryCatch, tryCatchThe, MonadExceptOf.tryCatch,
+    Except.tryCatch, h, pure, Except.pure, bind, Except.bind]
+
+theorem postReqM_err {ε : Type} [ToString ε] (tr : TransportM (Except ε)) (req : BatchRequest) (e : ε)
+    (h : tr "POST" req.url req.headers "application/json" req.body req.timeoutMs = .error e) :
+    postReqM tr req = .ok (.error (toString e)) := by
+  simp [postReqM, tryCatch, MonadExcept.tryCatch, tryCatchThe, MonadExceptOf.tryCatch,
+    Except.tryCatch, h, pure, Except.pure, bind, Except.bind]
+
+theorem exportBatchWithM_empty {m : Type → Type} {ε : Type} [Monad m] [MonadExcept ε m] [ToString ε]
+    (tr : TransportM m) (cfg : Cfg) (bearer : Option String) :
+    exportBatchWithM tr cfg bearer [] = pure (.ok ()) := rfl
+
+theorem exportBatchWithM_nonempty_ok {ε : Type} [ToString ε]
+    (tr : TransportM (Except ε)) (cfg : Cfg) (bearer : Option String)
+    (e : TelemetryEvent.Event) (es : List TelemetryEvent.Event) (resp : String)
+    (h : tr "POST" (logsUrl cfg) (bearerHeaders bearer) "application/json"
+      (encodeBatch cfg.serviceName (e :: es)) cfg.timeoutMs.toUInt32 = .ok resp) :
+    exportBatchWithM tr cfg bearer (e :: es) = .ok (.ok ()) := by
+  exact postReqM_ok tr ⟨logsUrl cfg, bearerHeaders bearer, encodeBatch cfg.serviceName (e :: es), cfg.timeoutMs.toUInt32⟩ resp h
+
+theorem exportBatchWithM_nonempty_err {ε : Type} [ToString ε]
+    (tr : TransportM (Except ε)) (cfg : Cfg) (bearer : Option String)
+    (e : TelemetryEvent.Event) (es : List TelemetryEvent.Event) (err : ε)
+    (h : tr "POST" (logsUrl cfg) (bearerHeaders bearer) "application/json"
+      (encodeBatch cfg.serviceName (e :: es)) cfg.timeoutMs.toUInt32 = .error err) :
+    exportBatchWithM tr cfg bearer (e :: es) = .ok (.error (toString err)) := by
+  exact postReqM_err tr ⟨logsUrl cfg, bearerHeaders bearer, encodeBatch cfg.serviceName (e :: es), cfg.timeoutMs.toUInt32⟩ err h
+
+theorem openWithTransportM_absent {m : Type → Type} {ε : Type} {H : Type}
+    [Monad m] [LawfulMonad m] [MonadExcept ε m] [ToString ε]
+    (getEnv : String → m (Option String)) (tr : TransportM m)
+    (mk : Cfg → (List TelemetryEvent.Event → m (Except String Unit)) → H) :
+    openWithTransportM getEnv tr mk (Json.mkObj []) = pure (.ok none) := by
+  simp [openWithTransportM, openWithM_absent]
+
+theorem openWithTransportM_some_ok {m : Type → Type} {ε : Type} {H : Type}
+    [Monad m] [LawfulMonad m] [MonadExcept ε m] [ToString ε]
+    (tr : TransportM m) (mk : Cfg → (List TelemetryEvent.Event → m (Except String Unit)) → H)
+    (prof : Json) (cfg : Cfg) (varName tok : String)
+    (h : Cfg.ofProfile prof = .ok (some cfg)) (hb : cfg.bearerEnv = some varName)
+    (ht : tok.isEmpty = false) :
+    openWithTransportM (m := m) (fun _ => pure (some tok)) tr mk prof =
+      pure (.ok (some (mk cfg (exportBatchWithM tr cfg (some tok))))) := by
+  simp [openWithTransportM, openWithM_some_ok _ prof cfg varName tok h hb ht]
+
+-- Non-vacuity witnesses for `postReqM`, `exportBatchWithM`, and `openWithTransportM`
+example : postReqM (m := Except String) (fun _ _ _ _ _ _ => .ok "")
+    ⟨"http://127.0.0.1:4318/v1/logs", "", "{}", 5000⟩ = .ok (.ok ()) :=
+  postReqM_ok _ _ "" rfl
+
+example : postReqM (m := Except String) (fun _ _ _ _ _ _ => .error "conn refused")
+    ⟨"http://127.0.0.1:4318/v1/logs", "", "{}", 5000⟩ = .ok (.error "conn refused") :=
+  postReqM_err _ _ "conn refused" rfl
+
+example : exportBatchWithM (m := Except String) (fun _ _ _ _ _ _ => .ok "")
+    ⟨"http://127.0.0.1:4318", "lung-worker", none, 5000⟩ none
+    [⟨TelemetryEvent.env0, .enqueued⟩] = .ok (.ok ()) :=
+  exportBatchWithM_nonempty_ok _ _ none ⟨TelemetryEvent.env0, .enqueued⟩ [] "" rfl
+
+example : exportBatchWithM (m := Except String) (fun _ _ _ _ _ _ => .error "503")
+    ⟨"http://127.0.0.1:4318", "lung-worker", none, 5000⟩ none
+    [⟨TelemetryEvent.env0, .enqueued⟩] = .ok (.error "503") :=
+  exportBatchWithM_nonempty_err _ _ none ⟨TelemetryEvent.env0, .enqueued⟩ [] "503" rfl
+
+example : openWithTransportM (m := Except String) (fun _ => pure none)
+    (fun _ _ _ _ _ _ => .ok "") (fun cfg _ => cfg) (Json.mkObj []) = .ok (.ok none) := rfl
+
 -- Non-vacuity witnesses for `exportBatchM`
 private def sampleCfg : Cfg := ⟨"http://127.0.0.1:4318", "lung-worker", none, 5000⟩
 example : exportBatchM (m := Id) (fun _ => .error "down") sampleCfg none [] = .ok () := rfl
