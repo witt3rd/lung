@@ -28,6 +28,11 @@ def readLogOptM {m : Type → Type} [Functor m] {ε : Type}
     (readFile : String → m (Except ε String)) (p : String) : m (Option String) :=
   Except.toOption <$> readFile p
 
+/-- Try reading a file with a throwing `readFile` effect, catching any exception as `none`. -/
+def tryReadLogOptM {m : Type → Type} {ε : Type} [Monad m] [MonadExcept ε m]
+    (readFile : String → m String) (p : String) : m (Option String) :=
+  tryCatch (some <$> readFile p) (fun _ => pure none)
+
 /-- Run the lander process in `dir` with `args` and decode its typed summary and stderr. -/
 def runLanderM {m : Type → Type} [Monad m]
     (spawn : IO.Process.SpawnArgs → m IO.Process.Output)
@@ -67,6 +72,15 @@ theorem readLogOptM_error {m : Type → Type} [Monad m] [LawfulMonad m] {ε : Ty
     readLogOptM (m := m) (ε := ε) (fun _ => pure (.error e)) p = pure none := by
   simp [readLogOptM, Except.toOption]
 
+theorem tryReadLogOptM_ok {m : Type → Type} {ε : Type} [Monad m] [MonadExcept ε m]
+    (readFile : String → m String) (p s : String)
+    (htry : ∀ h, tryCatch (some <$> readFile p) h = pure (some s)) :
+    tryReadLogOptM readFile p = pure (some s) :=
+  htry _
+
+theorem tryReadLogOptM_err {ε : Type} (e : ε) (p : String) :
+    tryReadLogOptM (m := Except ε) (fun _ => throw e) p = pure none := rfl
+
 theorem runLanderM_const {m : Type → Type} [Monad m] [LawfulMonad m]
     (out : IO.Process.Output) (dir : String) (args command : Array String) :
     runLanderM (m := m) (fun _ => pure out) dir args command = pure (outputSummary out) := by
@@ -98,6 +112,8 @@ theorem pushPortM_const {m : Type → Type} [Monad m] [LawfulMonad m]
 example : logPathOf (.ok { sampleHeld with log := some "/tmp/l" }) = some "/tmp/l" := rfl
 example : logPathOf (.ok sampleHeld) = none := rfl
 example : logPathOf (.error "x") = none := rfl
+example : tryReadLogOptM (m := Except String) (fun _ => pure "log") "/tmp/l" = .ok (some "log") := rfl
+example : tryReadLogOptM (m := Except String) (fun _ => throw "io") "/tmp/l" = .ok none := rfl
 example : (match (Id.run (runLanderM (m := Id) (fun _ => pure { exitCode := 14, stdout := "", stderr := "err" }) "/w" #[])).1 with
     | .error s => s == "the lander printed no summary (exit 14)"
     | .ok _ => false) = true := by

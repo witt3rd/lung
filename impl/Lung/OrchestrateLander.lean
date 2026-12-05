@@ -13,12 +13,9 @@ open LeanJson.Compat VbmOrchestrator
 
 export LungSpec.OrchestrateLanderRead (LandResult LandResult.ofName? Summary Summary.ofJson optStr reportOf blank carried toValidate toPush)
 
-private def tryReadFile (p : String) : IO (Except IO.Error String) :=
-  (do pure (.ok (← IO.FS.readFile p))) <|> pure (.error (.userError "readFile failed"))
-
 /-- Read a file if present and readable, returning `none` otherwise. -/
 def readLogOpt (p : String) : IO (Option String) :=
-  LungSpec.LanderSteps.readLogOptM tryReadFile p
+  LungSpec.LanderSteps.tryReadLogOptM (fun s => IO.FS.readFile s) p
 
 /-- Run the lander in `dir` and read its typed summary; the process's stderr rides along as text. -/
 def runLander (dir : String) (args : Array String) (command : Array String := LungSpec.OrchestrateLanderRead.defaultCommandArgs) : IO (Except String Summary × String) :=
