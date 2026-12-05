@@ -229,4 +229,150 @@ theorem runOneStep_cancel {S R : Type} (step : S → Event → S × List Effect)
       onCancel (step s .cancel).1 (step s .cancel).2 := by
   simp [runOneStep]
 
+/-! ## Orchestration of `skeleton` (`rssKB` and `main`) -/
+
+/-- Read `/proc/self/status` and extract `VmRSS` in kB. -/
+def rssKBM {m : Type → Type} [Functor m] (readFile : String → m String) : m Nat :=
+  parseRssKB <$> readFile procStatusPath
+
+/-- Build the initial `N` stub actor states for `K` stewards. -/
+def buildStubs (K N : Nat) : Array StubState :=
+  Array.ofFn (n := N) fun i => initStub K N i.1
+
+/-- Seed initial mail into crew actors `[2 + K .. N - 1]` using the caller's runtime state update. -/
+def seedCrewMail {Rt : Type} (K N : Nat) (setMail : Rt → Nat → List Envelope → Rt) (rt : Rt) : Rt :=
+  (List.range' (2 + K) (N - (2 + K))).foldl (fun cur a => setMail cur a initialMail) rt
+
+/-- Run one full pass over crew actors `[2 + K .. N - 1]`, returning `(busy, rt', handled')`. -/
+def drainPass {Rt : Type} (K N : Nat)
+    (getMail : Rt → Nat → List Envelope)
+    (stepActor : Rt → Nat → Rt)
+    (rt : Rt) (handled : Nat) : Bool × Rt × Nat :=
+  (List.range' (2 + K) (N - (2 + K))).foldl
+    (fun (busy, cur, h) a =>
+      whenHasMail (getMail cur a)
+        (true, stepActor cur a, h + 1)
+        (busy, cur, h))
+    (false, rt, handled)
+
+/-- Run up to `fuel` passes of `drainPass`, stopping early as soon as a pass handles no messages. -/
+def drainLoop {Rt : Type} (K N : Nat)
+    (getMail : Rt → Nat → List Envelope)
+    (stepActor : Rt → Nat → Rt)
+    (fuel : Nat) (rt : Rt) (handled : Nat) : Rt × Nat :=
+  match fuel with
+  | 0 => (rt, handled)
+  | fuel + 1 =>
+    let (busy, rt', handled') := drainPass K N getMail stepActor rt handled
+    if busy then drainLoop K N getMail stepActor fuel rt' handled' else (rt', handled')
+
+/-- Full `skeleton` orchestration over abstract file-read, line-print, runtime-init, and actor-step ports. -/
+def runSkeletonM {m : Type → Type} {Rt : Type} [Monad m]
+    (readFile : String → m String)
+    (println : String → m Unit)
+    (mkRt : Array StubState → Nat → Rt)
+    (setMail : Rt → Nat → List Envelope → Rt)
+    (getMail : Rt → Nat → List Envelope)
+    (stepActor : Rt → Nat → Rt)
+    (args : List String) : m Unit := do
+  let N := parseActors args
+  let K := defaultStewards
+  let base ← rssKBM readFile
+  let rt0 := mkRt (buildStubs K N) N
+  let built ← rssKBM readFile
+  let rt1 := seedCrewMail K N setMail rt0
+  let (_rt2, handled) := drainLoop K N getMail stepActor (N * (defaultHops + 1) + 1) rt1 0
+  let after ← rssKBM readFile
+  for line in reportLines N handled base built after do
+    println line
+
+theorem rssKBM_eq {m : Type → Type} [Functor m]
+    (readFile : String → m String) :
+    rssKBM readFile = parseRssKB <$> readFile procStatusPath := rfl
+
+theorem rssKBM_pure (text : String) :
+    rssKBM (m := Id) (fun _ => text) = parseRssKB text := rfl
+
+example : rssKBM (m := Id) (fun _ => "") = 0 := by
+  rw [rssKBM_pure]
+  apply parseRssKB_none
+  have h : "".splitOn "\n" = [""] := by unfold String.splitOn; rw [String.splitOnAux]; rfl
+  simp [h]
+
+theorem buildStubs_size (K N : Nat) : (buildStubs K N).size = N := by
+  simp [buildStubs]
+
+theorem buildStubs_zero (K : Nat) : buildStubs K 0 = #[] := by
+  simp [buildStubs]
+
+theorem seedCrewMail_empty {Rt : Type} (K N : Nat)
+    (setMail : Rt → Nat → List Envelope → Rt) (rt : Rt) (h : N ≤ 2 + K) :
+    seedCrewMail K N setMail rt = rt := by
+  unfold seedCrewMail
+  have h0 : N - (2 + K) = 0 := Nat.sub_eq_zero_of_le h
+  simp [h0]
+
+example : seedCrewMail 100 50 (fun _ _ _ => 99) (0 : Nat) = 0 :=
+  seedCrewMail_empty 100 50 _ 0 (by decide)
+
+theorem drainPass_empty {Rt : Type} (K N : Nat)
+    (getMail : Rt → Nat → List Envelope) (stepActor : Rt → Nat → Rt)
+    (rt : Rt) (handled : Nat) (h : N ≤ 2 + K) :
+    drainPass K N getMail stepActor rt handled = (false, rt, handled) := by
+  unfold drainPass
+  have h0 : N - (2 + K) = 0 := Nat.sub_eq_zero_of_le h
+  simp [h0]
+
+example : drainPass 100 50 (fun _ _ => initialMail) (fun rt _ => rt) (0 : Nat) 7 = (false, 0, 7) :=
+  drainPass_empty 100 50 _ _ 0 7 (by decide)
+
+theorem drainPass_idle {Rt : Type} (K N : Nat) (stepActor : Rt → Nat → Rt)
+    (rt : Rt) (handled : Nat) :
+    drainPass K N (fun _ _ => []) stepActor rt handled = (false, rt, handled) := by
+  unfold drainPass
+  have hstep : ∀ (acc : Bool × Rt × Nat) (_a : Nat),
+      whenHasMail ([] : List Envelope) (true, stepActor acc.2.1 _a, acc.2.2 + 1) acc = acc := by
+    intro acc _a; rfl
+  induction List.range' (2 + K) (N - (2 + K)) generalizing rt handled with
+  | nil => rfl
+  | cons a rest ih =>
+    simp only [List.foldl_cons]
+    exact ih rt handled
+
+theorem drainLoop_zero_fuel {Rt : Type} (K N : Nat)
+    (getMail : Rt → Nat → List Envelope) (stepActor : Rt → Nat → Rt)
+    (rt : Rt) (handled : Nat) :
+    drainLoop K N getMail stepActor 0 rt handled = (rt, handled) := rfl
+
+theorem drainLoop_idle {Rt : Type} (K N : Nat)
+    (getMail : Rt → Nat → List Envelope) (stepActor : Rt → Nat → Rt)
+    (fuel : Nat) (rt : Rt) (handled : Nat)
+    (h : drainPass K N getMail stepActor rt handled = (false, rt, handled)) :
+    drainLoop K N getMail stepActor (fuel + 1) rt handled = (rt, handled) := by
+  simp [drainLoop, h]
+
+theorem runSkeletonM_zero {m : Type → Type} {Rt : Type} [Monad m] [LawfulMonad m]
+    (rss : String) (println : String → m Unit)
+    (mkRt : Array StubState → Nat → Rt)
+    (setMail : Rt → Nat → List Envelope → Rt)
+    (getMail : Rt → Nat → List Envelope)
+    (stepActor : Rt → Nat → Rt)
+    (args : List String)
+    (hN : parseActors args = 0) :
+    runSkeletonM (fun _ => pure rss) println mkRt setMail getMail stepActor args =
+      (for line in reportLines 0 0 (parseRssKB rss) (parseRssKB rss) (parseRssKB rss) do
+        println line) := by
+  have hPass : ∀ rt, drainPass defaultStewards 0 getMail stepActor rt 0 = (false, rt, 0) :=
+    fun rt => drainPass_empty defaultStewards 0 getMail stepActor rt 0 (by decide)
+  have hLoop : ∀ rt, drainLoop defaultStewards 0 getMail stepActor 1 rt 0 = (rt, 0) :=
+    fun rt => drainLoop_idle defaultStewards 0 getMail stepActor 0 rt 0 (hPass rt)
+  simp [runSkeletonM, rssKBM, hN, hLoop]
+
+example : ((runSkeletonM (m := StateM (List String))
+    (fun _ => pure "") (fun l => modify (· ++ [l]))
+    (fun _ _ => ()) (fun _ _ _ => ()) (fun _ _ => []) (fun _ _ => ()) ["0"]).run []).2.length = 3 := by
+  rw [runSkeletonM_zero (rss := "") (args := ["0"]) _ _ _ _ _
+    (parseActors_set "0" 0 (Nat.toNat?_repr 0))]
+  rfl
+
 end LungSpec.SkeletonPlan
