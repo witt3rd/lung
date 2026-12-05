@@ -1,3 +1,4 @@
+import { mintLiveKitToken } from './livekit-token.ts';
 /**
  * Shared edge/cloud gateway handler for `@lung/ui/server`.
  *
@@ -39,6 +40,12 @@ export interface EdgeGatewayConfig {
 	gatewayToken?: string;
 	/** Optional registered read-only domain view providers (`domain.<ns>.<name>.v<N>` -> provider URL). */
 	domainViewProviders?: Record<string, string>;
+	/** Optional self-hosted LiveKit WebRTC server URL (e.g. wss://lk.example.com or ws://127.0.0.1:7880). */
+	livekitUrl?: string;
+	/** LiveKit API key for minting short-lived room tokens. */
+	livekitApiKey?: string;
+	/** LiveKit API secret for HS256 signing of room tokens. */
+	livekitApiSecret?: string;
 	/** Optional custom fetch implementation (defaults to globalThis.fetch). */
 	fetch?: typeof globalThis.fetch;
 	/**
@@ -1206,6 +1213,77 @@ export async function handleLungGateway(request: Request, cfg: EdgeGatewayConfig
 		}
 
 		return jsonResp(404, { error: 'unknown_command', command: cmd });
+	}
+
+	// POST /v1/voice/token — fail-closed WebRTC LiveKit room token minter (Decision 0087 / LungSpec.VoiceChannel)
+	if (pathname === '/v1/voice/token') {
+		if (request.method !== 'POST') return jsonResp(405, { error: 'method_not_allowed' });
+		const me = await resolveAuthMe(cfg, request.headers.get('authorization'));
+		if (!me.approved || !me.principal) {
+			return jsonResp(403, { error: 'forbidden', reason: 'unlinked_or_inactive_principal' });
+		}
+		if (!cfg.livekitUrl || !cfg.livekitApiKey || !cfg.livekitApiSecret) {
+			return jsonResp(503, { error: 'voice_unconfigured', detail: 'Self-hosted LiveKit URL/key/secret not configured on gateway.' });
+		}
+		const body = (await request.json().catch(() => ({}))) as Record<string, unknown>;
+		const requestedProfile = body.profile === 'steward' ? 'steward' : 'product_user';
+		const project = typeof body.project === 'string' && body.project.trim() ? body.project.trim() : null;
+		const memberships = Array.isArray(me.principal.memberships)
+			? (me.principal.memberships as Array<Record<string, unknown>>)
+			: [];
+		const isOperator = memberships.some((m) => m.role === 'owner' || m.role === 'admin' || m.role === 'operator');
+		if (requestedProfile === 'steward' && !isOperator) {
+			return jsonResp(403, { error: 'forbidden', reason: 'forbidden_steward_role' });
+		}
+
+		const principalId = String(me.principal.principal_id ?? '');
+		const displayName = String(me.principal.display_name ?? me.principal.email ?? 'user');
+		const rand = crypto.randomUUID().slice(0, 8);
+		const roomName = typeof body.room_name === 'string' && /^[A-Za-z0-9._-]{3,80}$/.test(body.room_name)
+			? body.room_name
+			: `voice-${requestedProfile}-${rand}`;
+		const sessionId = typeof body.session_id === 'string' && /^[A-Za-z0-9._-]{3,80}$/.test(body.session_id)
+			? body.session_id
+			: roomName;
+
+		// Record call start & ensure lung.chat_sessions row exists (0027 + 0028)
+		const startRes = await callRpc(cfg, 'lung_voice_call_start', {
+			p_session_id: sessionId,
+			p_transport: 'webrtc',
+			p_room_name: roomName,
+			p_profile_kind: requestedProfile,
+			p_principal_id: principalId || null,
+			p_project: project,
+			p_caller_e164: null
+		});
+		const callId = startRes.ok && typeof startRes.data === 'object' && startRes.data !== null
+			? String((startRes.data as Record<string, unknown>).call_id ?? '')
+			: null;
+
+		const token = await mintLiveKitToken({
+			apiKey: cfg.livekitApiKey,
+			apiSecret: cfg.livekitApiSecret,
+			identity: principalId || `user-${rand}`,
+			name: displayName,
+			roomName,
+			metadata: JSON.stringify({
+				profile: requestedProfile,
+				project,
+				session_id: sessionId,
+				call_id: callId,
+				principal_id: principalId,
+				display_name: displayName
+			})
+		});
+		return jsonResp(200, {
+			ok: true,
+			url: cfg.livekitUrl,
+			token,
+			room_name: roomName,
+			session_id: sessionId,
+			call_id: callId,
+			profile_kind: requestedProfile
+		});
 	}
 
 	return jsonResp(404, { error: 'not_found', path: pathname });

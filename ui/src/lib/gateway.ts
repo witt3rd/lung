@@ -4516,6 +4516,32 @@ export class GatewayClient {
     return decodeAuthMembership(raw.membership, 0);
   }
 
+  async voiceToken(payload: {
+    profile: "steward" | "product_user";
+    project?: string | null;
+    session_id?: string | null;
+  }): Promise<{
+    ok: boolean;
+    url: string;
+    token: string;
+    room_name: string;
+    session_id: string;
+    call_id: string | null;
+    profile_kind: "steward" | "product_user";
+  }> {
+    const raw = await this.postCommand("/v1/voice/token", payload);
+    if (!isObj(raw)) throw new GatewayError(502, "decode_error", "voice token response must be object");
+    return {
+      ok: Boolean(raw.ok),
+      url: asStr(raw.url, "url"),
+      token: asStr(raw.token, "token"),
+      room_name: asStr(raw.room_name, "room_name"),
+      session_id: asStr(raw.session_id, "session_id"),
+      call_id: asOptStr(raw.call_id, "call_id"),
+      profile_kind: raw.profile_kind === "steward" ? "steward" : "product_user",
+    };
+  }
+
   async linkChannel(payload: {
     principal_id: string;
     channel_kind?: "telegram" | "slack" | "sms" | "email";

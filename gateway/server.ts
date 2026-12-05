@@ -8379,6 +8379,9 @@ select jsonb_build_object(
         supabaseUrl: "",
         supabaseAnonKey: "",
         supabaseSecretKey: "",
+        livekitUrl: process.env.LIVEKIT_URL?.trim() || undefined,
+        livekitApiKey: process.env.LIVEKIT_API_KEY?.trim() || undefined,
+        livekitApiSecret: process.env.LIVEKIT_API_SECRET?.trim() || undefined,
         rpc: rpcPort,
         authenticate: authPort,
       };

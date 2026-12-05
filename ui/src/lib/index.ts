@@ -22,6 +22,7 @@ export { default as DeliverableViewer } from "./DeliverableViewer.svelte";
 export { default as WorkerTailViewer } from "./WorkerTailViewer.svelte";
 export { default as StewardDrawer } from "./StewardDrawer.svelte";
 export { default as StewardChat } from "./StewardChat.svelte";
+export { default as VoiceCallDrawer } from "./VoiceCallDrawer.svelte";
 export { default as KpiDetailDrawer } from "./KpiDetailDrawer.svelte";
 export { default as DecisionDrawer } from "./DecisionDrawer.svelte";
 export { default as WorkUnitDrawer } from "./WorkUnitDrawer.svelte";

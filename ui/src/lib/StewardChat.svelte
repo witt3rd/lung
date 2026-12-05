@@ -78,6 +78,7 @@
   let lastSeq = $state(0);
   let turnInFlight = $state(false);
   let sending = $state(false);
+  let voiceOpen = $state(false);
   let draft = $state("");
   let chatError = $state<string | null>(null);
   let streamSource: EventSource | null = null;
@@ -426,6 +427,7 @@
         {/if}
       </div>
       <div class="filters">
+        <button type="button" class="btn-ghost btn-sm" onclick={() => (voiceOpen = true)}>Voice</button>
         <label class="filter-field">
           <span>Scope</span>
           <select bind:value={selectedScope} disabled={events.length > 0 || turnInFlight}>
@@ -510,6 +512,8 @@
     </form>
   </section>
 </div>
+
+<VoiceCallDrawer {client} open={voiceOpen} profile="steward" project={activeScope} sessionId={activeSessionId} onClose={() => (voiceOpen = false)} onSessionStarted={() => { void onSessionsRefresh(); }} />
 
 <style>
   .chat-layout {
