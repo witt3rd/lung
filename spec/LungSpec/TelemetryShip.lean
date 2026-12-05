@@ -1200,6 +1200,204 @@ example : openWithM (m := Id) (fun _ => none) Prod.mk sampleProf =
 example : openWithM (m := Id) (fun _ => some "secret") Prod.mk sampleProf =
     .ok (some (sampleSinkCfg, "secret")) := rfl
 
+/-! ## Bundled shipper ports (`ShipPorts`), cursor/drain/shipReady/loopShip orchestration & theorems -/
+
+/-- Port record for the spool shipper (`Lung.TelemetryShip`): bundles the raw I/O primitives so the boundary in `impl/` supplies only port records and delegates every step to `LungSpec.TelemetryShip`. -/
+structure ShipPorts (m : Type → Type) where
+  readOpt : String → m (Option String)
+  pathExists : String → m Bool
+  createDirAll : String → m Unit
+  chmodDir : String → m Unit
+  writeFile : String → String → m Unit
+  chmodFile : String → m Unit
+  renameFile : String → String → m Unit
+  nowMs : m Nat
+  readDirNames : String → m (List String)
+  getPid : m Nat
+  getEnv : String → m (Option String)
+  sleep : Nat → m Unit
+
+/-- Read the per-run cursor via `ShipPorts.readOpt`. -/
+def readCursorP {m : Type → Type} [Monad m] (p : ShipPorts m) (spoolDir run : String) : m Cursor :=
+  readCursorM p.readOpt spoolDir run
+
+theorem readCursorP_none {m : Type → Type} [Monad m] [LawfulMonad m]
+    (p : ShipPorts m) (spoolDir run : String) (h : p.readOpt (cursorPath spoolDir run) = pure none) :
+    readCursorP p spoolDir run = pure {} := by
+  simp [readCursorP, readCursorM, h, cursorOfOpt]
+
+theorem readCursorP_some {m : Type → Type} [Monad m] [LawfulMonad m]
+    (p : ShipPorts m) (spoolDir run s : String) (h : p.readOpt (cursorPath spoolDir run) = pure (some s)) :
+    readCursorP p spoolDir run = pure (Cursor.decode s) := by
+  simp [readCursorP, readCursorM, h, cursorOfOpt]
+
+/-- Atomically write the per-run cursor via `ShipPorts` (creates `.ship/` and `chmod`s if new, writes `.tmp`, `chmod`s, renames). -/
+def writeCursorP {m : Type → Type} [Monad m] (p : ShipPorts m) (spoolDir run : String) (c : Cursor) : m Unit :=
+  writeCursorM p.pathExists p.createDirAll p.chmodDir p.writeFile p.chmodFile p.renameFile spoolDir run c
+
+theorem writeCursorP_existed {m : Type → Type} [Monad m] [LawfulMonad m]
+    (p : ShipPorts m) (spoolDir run : String) (c : Cursor)
+    (hex : p.pathExists (cursorDir spoolDir) = pure true) :
+    writeCursorP p spoolDir run c = (do
+      p.createDirAll (cursorDir spoolDir)
+      p.writeFile (cursorTmpPath spoolDir run) c.encode
+      p.chmodFile (cursorTmpPath spoolDir run)
+      p.renameFile (cursorTmpPath spoolDir run) (cursorPath spoolDir run)) := by
+  simp [writeCursorP, writeCursorM, hex]
+
+theorem writeCursorP_new {m : Type → Type} [Monad m] [LawfulMonad m]
+    (p : ShipPorts m) (spoolDir run : String) (c : Cursor)
+    (hex : p.pathExists (cursorDir spoolDir) = pure false) :
+    writeCursorP p spoolDir run c = (do
+      p.createDirAll (cursorDir spoolDir)
+      p.chmodDir (cursorDir spoolDir)
+      p.writeFile (cursorTmpPath spoolDir run) c.encode
+      p.chmodFile (cursorTmpPath spoolDir run)
+      p.renameFile (cursorTmpPath spoolDir run) (cursorPath spoolDir run)) := by
+  simp [writeCursorP, writeCursorM, hex]
+
+/-- Drain one `<run>.jsonl` file over `ShipPorts` and a sink-post port. -/
+def drainFileP {m : Type → Type} [Monad m] (p : ShipPorts m)
+    (post : List TelEvent → m (Except String Unit))
+    (batchRows : Nat) (spoolDir tenant inst image commit name run : String) : m ShipResult :=
+  drainFileM
+    (do pure ((← p.readOpt (spoolPath spoolDir name)).getD ""))
+    (readCursorP p spoolDir run)
+    (writeCursorP p spoolDir run)
+    p.nowMs post batchRows tenant inst image commit run
+
+theorem drainFileP_idle {m : Type → Type} [Monad m] [LawfulMonad m]
+    (p : ShipPorts m) (post : List TelEvent → m (Except String Unit))
+    (batchRows : Nat) (spoolDir tenant inst image commit name run : String)
+    (rawOpt : Option String) (cur : Cursor) (now : Nat)
+    (hRaw : p.readOpt (spoolPath spoolDir name) = pure rawOpt)
+    (hCur : p.readOpt (cursorPath spoolDir run) = pure (some cur.encode))
+    (hCurDec : Cursor.decode cur.encode = cur)
+    (hDone : (wholeLines (rawOpt.getD "")).length ≤ cur.offset)
+    (hLost : cur.lost = 0)
+    (hNow : p.nowMs = pure now) :
+    drainFileP p post batchRows spoolDir tenant inst image commit name run = pure .delivered := by
+  have hdrop : (wholeLines (rawOpt.getD "")).drop cur.offset = [] := List.drop_eq_nil_of_le hDone
+  simp [drainFileP, drainFileM, hRaw, drainFileM.loop, readCursorP, readCursorM, hCur, cursorOfOpt,
+    hCurDec, hNow, planFileStep, hdrop, pendingLossEvent, hLost]
+
+/-- One pass across every `<run>.jsonl` in `ready.spoolDir` over `ShipPorts`. -/
+def shipReadyP {m : Type → Type} [Monad m] (p : ShipPorts m)
+    (post : List TelEvent → m (Except String Unit))
+    (prof : Json) (ready : ShipReady) : m UInt32 :=
+  shipReadyM p.pathExists p.readDirNames p.getPid p.getEnv
+    (fun inst image commit name run =>
+      drainFileP p post ready.cfg.batchRows ready.spoolDir ready.tenant inst image commit name run)
+    prof ready
+
+theorem shipReadyP_absent {m : Type → Type} [Monad m] [LawfulMonad m]
+    (p : ShipPorts m) (post : List TelEvent → m (Except String Unit))
+    (prof : Json) (ready : ShipReady)
+    (hAbs : p.pathExists ready.spoolDir = pure false) :
+    shipReadyP p post prof ready = pure 0 := by
+  simp [shipReadyP, shipReadyM, hAbs]
+
+theorem shipReadyP_emptyDir {m : Type → Type} [Monad m] [LawfulMonad m]
+    (p : ShipPorts m) (post : List TelEvent → m (Except String Unit))
+    (prof : Json) (ready : ShipReady) (pid : Nat) (img com : Option String)
+    (hEx : p.pathExists ready.spoolDir = pure true)
+    (hDir : p.readDirNames ready.spoolDir = pure [])
+    (hPid : p.getPid = pure pid)
+    (hImg : p.getEnv TelemetryLifecycle.imageVar = pure img)
+    (hCom : p.getEnv TelemetryLifecycle.commitVar = pure com) :
+    shipReadyP p post prof ready = pure 0 := by
+  simp [shipReadyP, shipReadyM, hEx, hDir, hPid, hImg, hCom, shipPassM, spoolFilesOf]
+
+/-- Forever daemon loop over `shipReadyP` and `ShipPorts.sleep`. -/
+partial def loopShipP {m : Type → Type} [Monad m] (p : ShipPorts m)
+    (post : List TelEvent → m (Except String Unit))
+    (prof : Json) (ready : ShipReady) : m UInt32 :=
+  loopShipM (shipReadyP p post prof ready) p.sleep ready.cfg.pollMs
+
+/-- One pass from a parsed host profile JSON over `ShipPorts` and sink-open ports. -/
+def shipOnceP {m : Type → Type} [Monad m] {R1 R2 H O : Type} (p : ShipPorts m)
+    (openCh : Json → m (Except R1 (Option H)))
+    (errCh : R1 → String)
+    (cfgOf : H → SinkCfg)
+    (postOf : H → Option O → List TelEvent → m (Except String Unit))
+    (openOtlp : Json → m (Except R2 (Option O)))
+    (errOtlp : R2 → String)
+    (eprintln : String → m Unit)
+    (prof : Json) : m UInt32 :=
+  shipOnceM openCh errCh cfgOf openOtlp errOtlp eprintln
+    (fun snk p' ready otlp? => shipReadyP p (postOf snk otlp?) p' ready) prof
+
+theorem shipOnceP_off {m : Type → Type} [Monad m] {R1 R2 H O : Type} (p : ShipPorts m)
+    (openCh : Json → m (Except R1 (Option H))) (errCh : R1 → String) (cfgOf : H → SinkCfg)
+    (postOf : H → Option O → List TelEvent → m (Except String Unit))
+    (openOtlp : Json → m (Except R2 (Option O))) (errOtlp : R2 → String)
+    (eprintln : String → m Unit) :
+    shipOnceP p openCh errCh cfgOf postOf openOtlp errOtlp eprintln (Json.mkObj []) = pure 0 :=
+  shipOnceM_off openCh errCh cfgOf openOtlp errOtlp eprintln _
+
+/-- Full `lung-telemetry ship` orchestration over `ShipPorts` and sink-open/post ports. -/
+def mainP {m : Type → Type} [Monad m] {R O : Type} (p : ShipPorts m)
+    (args : List String)
+    (eprintln : String → m Unit)
+    (openOtlp : Json → m (Except R (Option O)))
+    (errOtlp : R → String)
+    (postOf : ShipReady → Option O → List TelEvent → m (Except String Unit)) : m UInt32 :=
+  mainM args p.getEnv p.readOpt eprintln openOtlp errOtlp p.sleep
+    (fun prof ready otlp? => shipReadyP p (postOf ready otlp?) prof ready)
+
+theorem mainP_badCli {m : Type → Type} [Monad m] [LawfulMonad m] {R O : Type} (p : ShipPorts m)
+    (args : List String) (r : Refusal) (h : parseCli args = .error r)
+    (eprintln : String → m Unit)
+    (openOtlp : Json → m (Except R (Option O)))
+    (errOtlp : R → String)
+    (postOf : ShipReady → Option O → List TelEvent → m (Except String Unit)) :
+    mainP p args eprintln openOtlp errOtlp postOf = (do eprintln r.message; pure 2) :=
+  mainM_badCli args r h p.getEnv p.readOpt eprintln openOtlp errOtlp p.sleep _
+
+-- Non-vacuity witnesses for `readCursorP`, `writeCursorP`, `drainFileP`, `shipReadyP`, `shipOnceP`, and `mainP`.
+private def witnessShipPorts : ShipPorts (StateT (List String) Id) where
+  readOpt := fun path => do modify (· ++ [s!"read:{path}"]); pure none
+  pathExists := fun _ => pure false
+  createDirAll := fun d => modify (· ++ [s!"mkdir:{d}"])
+  chmodDir := fun d => modify (· ++ [s!"chmodDir:{d}"])
+  writeFile := fun path _ => modify (· ++ [s!"write:{path}"])
+  chmodFile := fun path => modify (· ++ [s!"chmodFile:{path}"])
+  renameFile := fun a b => modify (· ++ [s!"rename:{a}->{b}"])
+  nowMs := pure 1000
+  readDirNames := fun _ => pure []
+  getPid := pure 42
+  getEnv := fun _ => pure none
+  sleep := fun _ => pure ()
+
+#guard
+  (Id.run (StateT.run (readCursorP witnessShipPorts "/sp" "r0") [])) ==
+    ({}, ["read:/sp/.ship/r0.cursor"])
+
+#guard
+  (Id.run (StateT.run (writeCursorP witnessShipPorts "/sp" "r0" {}) [])) ==
+    ((), ["mkdir:/sp/.ship", "chmodDir:/sp/.ship", "write:/sp/.ship/r0.cursor.tmp",
+          "chmodFile:/sp/.ship/r0.cursor.tmp", "rename:/sp/.ship/r0.cursor.tmp->/sp/.ship/r0.cursor"])
+
+#guard
+  (Id.run (StateT.run (drainFileP witnessShipPorts (fun _ => pure (.ok ())) 10 "/sp" "t0" "i0" "" "" "r0.jsonl" "r0") [])) ==
+    (.delivered, ["read:/sp/r0.jsonl", "read:/sp/.ship/r0.cursor"])
+
+#guard
+  (Id.run (StateT.run (shipReadyP witnessShipPorts (fun _ => pure (.ok ())) (Json.mkObj [])
+    { spoolDir := "/sp", tenant := "t0", cfg := sampleSinkCfg, password := "pw", once := true }) [])) ==
+    (0, [])
+
+#guard
+  (Id.run (StateT.run (shipOnceP (R1 := String) (R2 := String) (H := SinkCfg) (O := Unit) witnessShipPorts
+    (fun _ => pure (.ok none)) id id (fun _ _ _ => pure (.ok ())) (fun _ => pure (.ok none)) id
+    (fun s => modify (· ++ [s!"err:{s}"])) (Json.mkObj [])) [])) ==
+    (0, [])
+
+#guard
+  (Id.run (StateT.run (mainP (R := String) (O := Unit) witnessShipPorts ["bogus"]
+    (fun s => modify (· ++ [s!"err:{s}"])) (fun _ => pure (.ok none)) id (fun _ _ _ => pure (.ok ())) ) [])) ==
+    (2, [s!"err:{Refusal.usage.message}"])
+
 end LungSpec.TelemetryShip
 
 

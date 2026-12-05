@@ -15,24 +15,19 @@ A BOUNDARY over `LungSpec.TelemetryShip`:
 namespace Lung.TelemetryShip
 open LeanJson.Compat LungSpec LungSpec.TelemetryShip LungSpec.TelemetryLifecycle
 
-private def nowMs : IO Nat := do
-  pure (← Std.Time.Timestamp.now).toMillisecondsSinceUnixEpoch.val.toNat
-
-private def readOpt (p : String) : IO (Option String) :=
-  (do pure (some (← IO.FS.readFile p))) <|> pure none
-
-private def readCursor (spoolDir run : String) : IO Cursor :=
-  readCursorM readOpt spoolDir run
-
-private def writeCursor (spoolDir run : String) (c : Cursor) : IO Unit :=
-  writeCursorM
-    (fun p => System.FilePath.pathExists p)
-    (fun d => IO.FS.createDirAll d)
-    (fun dir => IO.setAccessRights dir { user := { read := true, write := true, execution := true } })
-    (fun p s => IO.FS.writeFile p s)
-    (fun tmp => IO.setAccessRights tmp { user := { read := true, write := true } })
-    (fun a b => IO.FS.rename a b)
-    spoolDir run c
+private def ioPorts : ShipPorts IO where
+  readOpt := fun p => (do pure (some (← IO.FS.readFile p))) <|> pure none
+  pathExists := fun p => System.FilePath.pathExists p
+  createDirAll := fun d => IO.FS.createDirAll d
+  chmodDir := fun dir => IO.setAccessRights dir { user := { read := true, write := true, execution := true } }
+  writeFile := fun p s => IO.FS.writeFile p s
+  chmodFile := fun tmp => IO.setAccessRights tmp { user := { read := true, write := true } }
+  renameFile := fun a b => IO.FS.rename a b
+  nowMs := do pure (← Std.Time.Timestamp.now).toMillisecondsSinceUnixEpoch.val.toNat
+  readDirNames := fun d => do pure ((← (System.FilePath.mk d).readDir).toList.map (·.fileName))
+  getPid := do pure (← IO.Process.getPID).toNat
+  getEnv := fun k => IO.getEnv k
+  sleep := fun w => IO.sleep w.toUInt32
 
 private def postToSinks (snk : Lung.SinkClickHouse.Handle) (otlp? : Option Lung.SinkOtlp.Handle)
     (evs : List TelemetryEvent.Event) : IO (Except String Unit) :=
@@ -41,43 +36,30 @@ private def postToSinks (snk : Lung.SinkClickHouse.Handle) (otlp? : Option Lung.
 /-- Drain all currently available complete slices of one `<run>.jsonl` file; stops early on transient/auth sink failure (preserving cursor). -/
 def drainFile (snk : Lung.SinkClickHouse.Handle) (spoolDir tenant inst image commit name run : String)
     (otlp? : Option Lung.SinkOtlp.Handle := none) : IO ShipResult :=
-  drainFileM
-    (do pure ((← readOpt (spoolPath spoolDir name)).getD ""))
-    (readCursor spoolDir run)
-    (writeCursor spoolDir run)
-    nowMs
-    (postToSinks snk otlp?)
-    snk.cfg.batchRows
-    tenant inst image commit run
+  drainFileP ioPorts (postToSinks snk otlp?) snk.cfg.batchRows spoolDir tenant inst image commit name run
 
 /-- One pass across every `<run>.jsonl` in `ready.spoolDir` using an open `snk` and optional OTLP sink. -/
 def shipReady (snk : Lung.SinkClickHouse.Handle) (prof : Json) (ready : ShipReady)
     (otlp? : Option Lung.SinkOtlp.Handle := none) : IO UInt32 :=
-  shipReadyM
-    (fun p => System.FilePath.pathExists p)
-    (fun d => do pure ((← (System.FilePath.mk d).readDir).toList.map (·.fileName)))
-    (do pure (← IO.Process.getPID).toNat)
-    (fun k => IO.getEnv k)
-    (fun inst image commit name run => drainFile snk ready.spoolDir ready.tenant inst image commit name run otlp?)
-    prof ready
+  shipReadyP ioPorts (postToSinks snk otlp?) prof ready
 
 /-- One pass from a parsed host profile JSON (used by the conformance suite and `--once`). -/
 def shipOnceWith (tr : Lung.SinkClickHouse.Transport) (prof : Json) : IO UInt32 :=
-  shipOnceM
+  shipOnceP ioPorts
     (Lung.SinkClickHouse.openWith tr) Refusal.message (·.cfg)
+    (fun snk otlp? => postToSinks snk otlp?)
     (Lung.SinkOtlp.openWith tr) TelemetryOtlp.Refusal.message
-    IO.eprintln (fun snk p ready otlp? => shipReady snk p ready otlp?) prof
+    IO.eprintln prof
 
 partial def loopShip (snk : Lung.SinkClickHouse.Handle) (prof : Json) (ready : ShipReady)
     (otlp? : Option Lung.SinkOtlp.Handle := none) : IO UInt32 :=
-  loopShipM (shipReady snk prof ready otlp?) (fun w => IO.sleep w.toUInt32) ready.cfg.pollMs
+  loopShipP ioPorts (postToSinks snk otlp?) prof ready
 
 /-- Entry point of `lung-telemetry`: `lung-telemetry ship [PROFILE.json] [--once]`. -/
 def mainWith (tr : Lung.SinkClickHouse.Transport) (args : List String) : IO UInt32 :=
-  mainM args (fun k => IO.getEnv k) readOpt IO.eprintln
+  mainP ioPorts args IO.eprintln
     (Lung.SinkOtlp.openWith tr) TelemetryOtlp.Refusal.message
-    (fun w => IO.sleep w.toUInt32)
-    (fun prof ready otlp? => shipReady (Lung.SinkClickHouse.mkHandle tr ready.cfg ready.password) prof ready otlp?)
+    (fun ready otlp? => postToSinks (Lung.SinkClickHouse.mkHandle tr ready.cfg ready.password) otlp?)
 
 def main (args : List String) : IO UInt32 :=
   mainWith Lung.SinkClickHouse.httpTransport args
