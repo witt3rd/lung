@@ -1753,9 +1753,130 @@ example :
       (.ok (Std.Time.Timestamp.ofMillisecondsSinceUnixEpoch 1000))
       (fun _ => .ok #[]) 42 (fun _ => none) (fun _ => ())).readOpt "/p" = .ok (some "ok") := rfl
 
+/-! ## Sink-dispatch wrappers (`drainFileS`, `shipReadyS`, `shipOnceS`, `loopShipS`, `mainS`) -/
+
+/-- Drain all currently available complete slices of one `<run>.jsonl` file over `ShipIOHooks` and sink callbacks. -/
+def drainFileS {m : Type → Type} [Monad m] {H O : Type}
+    (h : ShipIOHooks m)
+    (insertH : H → List TelEvent → m (Except String Unit))
+    (exportO : O → List TelEvent → m (Except String Unit))
+    (cfgOf : H → SinkCfg)
+    (snk : H) (spoolDir tenant inst image commit name run : String)
+    (otlp? : Option O := none) : m ShipResult :=
+  drainFileP (portsOfHooks h) (postToSinksWith insertH exportO snk otlp?)
+    (cfgOf snk).batchRows spoolDir tenant inst image commit name run
+
+/-- One pass across every `<run>.jsonl` in `ready.spoolDir` over `ShipIOHooks` and sink callbacks. -/
+def shipReadyS {m : Type → Type} [Monad m] {H O : Type}
+    (h : ShipIOHooks m)
+    (insertH : H → List TelEvent → m (Except String Unit))
+    (exportO : O → List TelEvent → m (Except String Unit))
+    (snk : H) (prof : Json) (ready : ShipReady)
+    (otlp? : Option O := none) : m UInt32 :=
+  shipReadyP (portsOfHooks h) (postToSinksWith insertH exportO snk otlp?) prof ready
+
+/-- One pass from a parsed host profile JSON over `ShipIOHooks` and sink callbacks. -/
+def shipOnceS {m : Type → Type} [Monad m] {R1 R2 H O : Type}
+    (h : ShipIOHooks m)
+    (openCh : Json → m (Except R1 (Option H))) (errCh : R1 → String) (cfgOf : H → SinkCfg)
+    (insertH : H → List TelEvent → m (Except String Unit))
+    (exportO : O → List TelEvent → m (Except String Unit))
+    (openOtlp : Json → m (Except R2 (Option O))) (errOtlp : R2 → String)
+    (eprintln : String → m Unit) (prof : Json) : m UInt32 :=
+  shipOnceHooks h openCh errCh cfgOf insertH exportO openOtlp errOtlp eprintln prof
+
+/-- Forever daemon loop over `ShipIOHooks` and sink callbacks. -/
+partial def loopShipS {m : Type → Type} [Monad m] {H O : Type}
+    (h : ShipIOHooks m)
+    (insertH : H → List TelEvent → m (Except String Unit))
+    (exportO : O → List TelEvent → m (Except String Unit))
+    (snk : H) (prof : Json) (ready : ShipReady)
+    (otlp? : Option O := none) : m UInt32 :=
+  loopShipP (portsOfHooks h) (postToSinksWith insertH exportO snk otlp?) prof ready
+
+/-- Full `lung-telemetry ship` orchestration over `ShipIOHooks` and sink callbacks, taking `args` last for point-free boundary wiring. -/
+def mainS {m : Type → Type} [Monad m] {R H O : Type}
+    (h : ShipIOHooks m)
+    (eprintln : String → m Unit)
+    (openOtlp : Json → m (Except R (Option O))) (errOtlp : R → String)
+    (mkH : SinkCfg → String → H)
+    (insertH : H → List TelEvent → m (Except String Unit))
+    (exportO : O → List TelEvent → m (Except String Unit))
+    (args : List String) : m UInt32 :=
+  mainHooks h args eprintln openOtlp errOtlp mkH insertH exportO
+
+theorem drainFileS_idle {m : Type → Type} [Monad m] [LawfulMonad m] {H O : Type}
+    (h : ShipIOHooks m)
+    (insertH : H → List TelEvent → m (Except String Unit))
+    (exportO : O → List TelEvent → m (Except String Unit))
+    (cfgOf : H → SinkCfg)
+    (snk : H) (spoolDir tenant inst image commit name run : String) (otlp? : Option O)
+    (rawOpt : Option String) (cur : Cursor) (nowTs : Std.Time.Timestamp)
+    (hRaw : h.readOpt (spoolPath spoolDir name) = pure rawOpt)
+    (hCur : h.readOpt (cursorPath spoolDir run) = pure (some cur.encode))
+    (hCurDec : Cursor.decode cur.encode = cur)
+    (hDone : (wholeLines (rawOpt.getD "")).length ≤ cur.offset)
+    (hLost : cur.lost = 0)
+    (hNow : h.nowTimestamp = pure nowTs) :
+    drainFileS h insertH exportO cfgOf snk spoolDir tenant inst image commit name run otlp? = pure .delivered :=
+  drainFileP_idle (portsOfHooks h) (postToSinksWith insertH exportO snk otlp?)
+    (cfgOf snk).batchRows spoolDir tenant inst image commit name run rawOpt cur
+    nowTs.toMillisecondsSinceUnixEpoch.val.toNat hRaw hCur hCurDec hDone hLost (by simp [portsOfHooks, hNow])
+
+theorem shipReadyS_absent {m : Type → Type} [Monad m] [LawfulMonad m] {H O : Type}
+    (h : ShipIOHooks m)
+    (insertH : H → List TelEvent → m (Except String Unit))
+    (exportO : O → List TelEvent → m (Except String Unit))
+    (snk : H) (prof : Json) (ready : ShipReady) (otlp? : Option O)
+    (hAbs : h.pathExists ready.spoolDir = pure false) :
+    shipReadyS h insertH exportO snk prof ready otlp? = pure 0 :=
+  shipReadyP_absent (portsOfHooks h) (postToSinksWith insertH exportO snk otlp?) prof ready hAbs
+
+theorem shipOnceS_off {m : Type → Type} [Monad m] {R1 R2 H O : Type}
+    (h : ShipIOHooks m)
+    (openCh : Json → m (Except R1 (Option H))) (errCh : R1 → String) (cfgOf : H → SinkCfg)
+    (insertH : H → List TelEvent → m (Except String Unit))
+    (exportO : O → List TelEvent → m (Except String Unit))
+    (openOtlp : Json → m (Except R2 (Option O))) (errOtlp : R2 → String)
+    (eprintln : String → m Unit) :
+    shipOnceS h openCh errCh cfgOf insertH exportO openOtlp errOtlp eprintln (Json.mkObj []) = pure 0 :=
+  shipOnceHooks_off h openCh errCh cfgOf insertH exportO openOtlp errOtlp eprintln
+
+theorem mainS_badCli {m : Type → Type} [Monad m] [LawfulMonad m] {R H O : Type}
+    (h : ShipIOHooks m)
+    (eprintln : String → m Unit)
+    (openOtlp : Json → m (Except R (Option O))) (errOtlp : R → String)
+    (mkH : SinkCfg → String → H)
+    (insertH : H → List TelEvent → m (Except String Unit))
+    (exportO : O → List TelEvent → m (Except String Unit))
+    (args : List String) (r : Refusal) (hCli : parseCli args = .error r) :
+    mainS h eprintln openOtlp errOtlp mkH insertH exportO args = (do eprintln r.message; pure 2) :=
+  mainHooks_badCli h args r hCli eprintln openOtlp errOtlp mkH insertH exportO
+
+-- Non-vacuity witnesses for `drainFileS`, `shipReadyS`, `shipOnceS`, and `mainS`.
+#guard
+  (Id.run (StateT.run (drainFileS (O := Unit) witnessShipIOHooks
+    (fun _ _ => pure (.ok ())) (fun _ _ => pure (.ok ())) id
+    sampleSinkCfg "/sp" "t0" "i0" "" "" "r0.jsonl" "r0") [])) ==
+    (.delivered, ["read:/sp/r0.jsonl", "read:/sp/.ship/r0.cursor"])
+
+#guard
+  (Id.run (StateT.run (shipReadyS (H := SinkCfg) (O := Unit) witnessShipIOHooks
+    (fun _ _ => pure (.ok ())) (fun _ _ => pure (.ok ()))
+    sampleSinkCfg (Json.mkObj [])
+    { spoolDir := "/sp", tenant := "t0", cfg := sampleSinkCfg, password := "pw", once := true }) [])) ==
+    (0, [])
+
+#guard
+  (Id.run (StateT.run (shipOnceS (R1 := String) (R2 := String) (H := SinkCfg) (O := Unit) witnessShipIOHooks
+    (fun _ => pure (.ok none)) id id (fun _ _ => pure (.ok ())) (fun _ _ => pure (.ok ()))
+    (fun _ => pure (.ok none)) id (fun s => modify (· ++ [s!"err:{s}"])) (Json.mkObj [])) [])) ==
+    (0, [])
+
+#guard
+  (Id.run (StateT.run (mainS (R := String) (H := SinkCfg) (O := Unit) witnessShipIOHooks
+    (fun s => modify (· ++ [s!"err:{s}"])) (fun _ => pure (.ok none)) id
+    (fun c _ => c) (fun _ _ => pure (.ok ())) (fun _ _ => pure (.ok ())) ["bogus"]) [])) ==
+    (2, [s!"err:{Refusal.usage.message}"])
+
 end LungSpec.TelemetryShip
-
-
-
-
-

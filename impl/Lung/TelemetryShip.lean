@@ -21,35 +21,34 @@ private def ioHooks : ShipIOHooks IO :=
     System.FilePath.readDir IO.Process.getPID IO.getEnv IO.sleep
 
 /-- Drain all currently available complete slices of one `<run>.jsonl` file; stops early on transient/auth sink failure (preserving cursor). -/
-def drainFile (snk : Lung.SinkClickHouse.Handle) (spoolDir tenant inst image commit name run : String)
+abbrev drainFile (snk : Lung.SinkClickHouse.Handle) (spoolDir tenant inst image commit name run : String)
     (otlp? : Option Lung.SinkOtlp.Handle := none) : IO ShipResult :=
-  drainFileP (portsOfHooks ioHooks) (postToSinksWith (·.insertBatch) (·.exportBatch) snk otlp?)
-    snk.cfg.batchRows spoolDir tenant inst image commit name run
+  drainFileS ioHooks Lung.SinkClickHouse.Handle.insertBatch Lung.SinkOtlp.Handle.exportBatch
+    Lung.SinkClickHouse.Handle.cfg snk spoolDir tenant inst image commit name run otlp?
 
 /-- One pass across every `<run>.jsonl` in `ready.spoolDir` using an open `snk` and optional OTLP sink. -/
-def shipReady (snk : Lung.SinkClickHouse.Handle) (prof : Json) (ready : ShipReady)
+abbrev shipReady (snk : Lung.SinkClickHouse.Handle) (prof : Json) (ready : ShipReady)
     (otlp? : Option Lung.SinkOtlp.Handle := none) : IO UInt32 :=
-  shipReadyP (portsOfHooks ioHooks) (postToSinksWith (·.insertBatch) (·.exportBatch) snk otlp?) prof ready
+  shipReadyS ioHooks Lung.SinkClickHouse.Handle.insertBatch Lung.SinkOtlp.Handle.exportBatch
+    snk prof ready otlp?
 
 /-- One pass from a parsed host profile JSON (used by the conformance suite and `--once`). -/
-def shipOnceWith (tr : Lung.SinkClickHouse.Transport) (prof : Json) : IO UInt32 :=
-  shipOnceHooks ioHooks
-    (Lung.SinkClickHouse.openWith tr) Refusal.message (·.cfg)
-    (·.insertBatch) (·.exportBatch)
-    (Lung.SinkOtlp.openWith tr) TelemetryOtlp.Refusal.message
-    IO.eprintln prof
+abbrev shipOnceWith (tr : Lung.SinkClickHouse.Transport) : Json → IO UInt32 :=
+  shipOnceS ioHooks (Lung.SinkClickHouse.openWith tr) Refusal.message Lung.SinkClickHouse.Handle.cfg
+    Lung.SinkClickHouse.Handle.insertBatch Lung.SinkOtlp.Handle.exportBatch
+    (Lung.SinkOtlp.openWith tr) TelemetryOtlp.Refusal.message IO.eprintln
 
-partial def loopShip (snk : Lung.SinkClickHouse.Handle) (prof : Json) (ready : ShipReady)
+abbrev loopShip (snk : Lung.SinkClickHouse.Handle) (prof : Json) (ready : ShipReady)
     (otlp? : Option Lung.SinkOtlp.Handle := none) : IO UInt32 :=
-  loopShipP (portsOfHooks ioHooks) (postToSinksWith (·.insertBatch) (·.exportBatch) snk otlp?) prof ready
+  loopShipS ioHooks Lung.SinkClickHouse.Handle.insertBatch Lung.SinkOtlp.Handle.exportBatch
+    snk prof ready otlp?
 
 /-- Entry point of `lung-telemetry`: `lung-telemetry ship [PROFILE.json] [--once]`. -/
-def mainWith (tr : Lung.SinkClickHouse.Transport) (args : List String) : IO UInt32 :=
-  mainHooks ioHooks args IO.eprintln
-    (Lung.SinkOtlp.openWith tr) TelemetryOtlp.Refusal.message
-    (Lung.SinkClickHouse.mkHandle tr) (·.insertBatch) (·.exportBatch)
+abbrev mainWith (tr : Lung.SinkClickHouse.Transport) : List String → IO UInt32 :=
+  mainS ioHooks IO.eprintln (Lung.SinkOtlp.openWith tr) TelemetryOtlp.Refusal.message
+    (Lung.SinkClickHouse.mkHandle tr) Lung.SinkClickHouse.Handle.insertBatch Lung.SinkOtlp.Handle.exportBatch
 
-def main (args : List String) : IO UInt32 :=
-  mainWith Lung.SinkClickHouse.httpTransport args
+abbrev main : List String → IO UInt32 :=
+  mainWith Lung.SinkClickHouse.httpTransport
 
 end Lung.TelemetryShip
