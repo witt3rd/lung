@@ -681,6 +681,183 @@ const FIXTURES = {
       ],
     },
   },
+  health: {
+    view: "health.v1",
+    tenant: "fixture",
+    project: null,
+    as_of_ms: 1732752000000,
+    freshness: "live",
+    data: {
+      window: {
+        start: 1732665600,
+        length_seconds: 86400,
+      },
+      unreadable: 1,
+      rows: 18,
+      landed: 14,
+      blocked: 3,
+      cancelled: 1,
+      landed_per_day: [14],
+      wall_p50_s: 94,
+      wall_p90_s: 280,
+      first_try_micro: 778000,
+      calls: 42,
+      spent_pico: "12340000000000",
+      spent_usd: "$12.34",
+      cache_micro: 642000,
+      busy_workers_micro: 250000,
+      failure_micro: 167000,
+      hosts: [
+        {
+          key: "worker-alpha",
+          rows: 12,
+          landed: 10,
+          blocked: 2,
+          cancelled: 0,
+          spent_pico: "8200000000000",
+          spent_usd: "$8.20",
+          calls: 28,
+        },
+        {
+          key: "worker-beta",
+          rows: 6,
+          landed: 4,
+          blocked: 1,
+          cancelled: 1,
+          spent_pico: "4140000000000",
+          spent_usd: "$4.14",
+          calls: 14,
+        },
+      ],
+      projects: [
+        {
+          key: "lung",
+          rows: 14,
+          landed: 11,
+          blocked: 2,
+          cancelled: 1,
+          spent_pico: "9840000000000",
+          spent_usd: "$9.84",
+          calls: 33,
+        },
+        {
+          key: "vbm-work",
+          rows: 4,
+          landed: 3,
+          blocked: 1,
+          cancelled: 0,
+          spent_pico: "2500000000000",
+          spent_usd: "$2.50",
+          calls: 9,
+        },
+      ],
+      not_landed: [
+        {
+          key: "leaseLapsed",
+          rows: 2,
+          landed: 0,
+          blocked: 2,
+          cancelled: 0,
+          spent_pico: "1420000000000",
+          spent_usd: "$1.42",
+          calls: 5,
+        },
+        {
+          key: "tier1Failed",
+          rows: 2,
+          landed: 0,
+          blocked: 1,
+          cancelled: 1,
+          spent_pico: "980000000000",
+          spent_usd: "$0.98",
+          calls: 4,
+        },
+      ],
+    },
+  },
+  reports: {
+    view: "reports.v1",
+    tenant: "fixture",
+    project: null,
+    as_of_ms: 1732752000000,
+    freshness: "live",
+    data: {
+      reports: [
+        {
+          report_id: "rep-1",
+          project_id: "proj-1",
+          project: "lung",
+          steward: "steward:lung",
+          steward_identity_id: "st-1",
+          recipient: "owner",
+          summary_text: "14 landed, 1 open ask, 1 self-healed incident",
+          narrative: "### Morning summary\n- Landed `9a8b7c6d` fixing lease renewal\n- Waiting on owner floor-cap approval",
+          report_body: {
+            status: "healthy",
+            landed_24h: 14,
+            open_asks: 1,
+          },
+          cursor_outcome_at_us: 1732751800000000,
+          cursor_outcome_msg_id: 412,
+          reported_at: 1732751800,
+          mentioned_refs: [
+            { kind: "initiative", id: "I-01", label: "I-01" },
+            { kind: "incident", id: "inc-lease-42", label: "inc-lease-42" },
+          ],
+        },
+        {
+          report_id: "rep-2",
+          project_id: "proj-2",
+          project: "vbm-work",
+          steward: "steward:vbm-work",
+          steward_identity_id: "st-2",
+          recipient: "owner",
+          summary_text: "3 landed, 1 blocked item awaiting triage",
+          narrative: "3 landed, 1 blocked item awaiting triage",
+          report_body: {
+            status: "attention",
+            landed_24h: 3,
+            blocked_24h: 1,
+          },
+          cursor_outcome_at_us: 1732751200000000,
+          cursor_outcome_msg_id: 188,
+          reported_at: 1732751200,
+          mentioned_refs: [
+            { kind: "item", id: "fix-lease-43", label: "fix-lease-43" },
+          ],
+        },
+      ],
+      cursors: [
+        {
+          project_id: "proj-1",
+          project: "lung",
+          steward_identity_id: "st-1",
+          steward: "steward:lung",
+          last_seen_outcome_at: "2026-11-28T11:56:40Z",
+          last_seen_outcome_msg_id: 412,
+          last_seen_ask_at: "2026-11-28T11:50:00Z",
+          last_reported_at: "2026-11-28T11:56:40Z",
+          last_reported_status: "healthy",
+          updated_at: "2026-11-28T11:56:40Z",
+        },
+        {
+          project_id: "proj-2",
+          project: "vbm-work",
+          steward_identity_id: "st-2",
+          steward: "steward:vbm-work",
+          last_seen_outcome_at: "2026-11-28T11:46:40Z",
+          last_seen_outcome_msg_id: 188,
+          last_seen_ask_at: null,
+          last_reported_at: "2026-11-28T11:46:40Z",
+          last_reported_status: "attention",
+          updated_at: "2026-11-28T11:46:40Z",
+        },
+      ],
+      total: 2,
+      limit: 10,
+      offset: 0,
+    },
+  },
   holds: {
     view: "holds.v1",
     tenant: "fixture",
@@ -750,6 +927,7 @@ function buildOfflineHarnessHtml() {
   const kpiDrawerCss = extractScopedStyle("src/lib/KpiDetailDrawer.svelte");
   const decisionsCss = extractScopedStyle("src/lib/DecisionsView.svelte");
   const submitWorkModalCss = extractScopedStyle("src/lib/SubmitWorkModal.svelte");
+  const underHoodCss = extractScopedStyle("src/lib/UnderHoodView.svelte");
 
   return `<!doctype html>
 <html lang="en">
@@ -774,6 +952,7 @@ ${decisionDrawerCss}
 ${kpiDrawerCss}
 ${decisionsCss}
 ${submitWorkModalCss}
+${underHoodCss}
   </style>
 </head>
 <body class="lung-ui-host">
@@ -955,7 +1134,57 @@ ${submitWorkModalCss}
             <tr><td class="mono">\${esc(p.project)}</td><td class="mono">\${esc(p.providers[0].ref)}</td><td class="mono">\${esc(p.models.everyday[0].model)}</td><td>1h</td></tr>
           </tbody></table></div></section>\`;
       }
-      return \`<section class="panel"><div class="panel-head"><div><h2>Under the hood</h2><p class="muted">Gateway health, data freshness, and raw payload inspection.</p></div><button type="button" class="btn-ghost btn-sm">Show diagnostics</button></div><p class="muted">Diagnostics are collapsed by default.</p></section>\`;
+      const h = FIXTURES.health.data;
+      const pct = (micro) => {
+        if (micro === null || micro === undefined) return "—";
+        const tenths = Math.round(micro / 1000);
+        return \`\${Math.floor(tenths / 10)}.\${Math.abs(tenths % 10)}%\`;
+      };
+      const renderHealthRows = (rows, showLanded) => rows.map(r => \`<tr>
+        <td class="mono">\${esc(r.key)}</td>
+        <td class="mono">\${r.rows}</td>
+        \${showLanded ? \`<td class="mono">\${r.landed}</td>\` : ""}
+        <td class="mono">\${r.blocked}</td>
+        <td class="mono">\${r.cancelled}</td>
+        <td class="mono">\${r.calls}</td>
+        <td class="mono">\${esc(r.spent_usd)}</td>
+      </tr>\`).join("");
+      return \`<section class="panel">
+        <div class="panel-head">
+          <div><h2>Under the hood</h2><p class="muted">Fleet health metrics, gateway status, data freshness, and raw payload inspection.</p></div>
+          <div class="head-actions">
+            <button type="button" class="btn-ghost btn-sm">Refresh health</button>
+            <button type="button" class="btn-ghost btn-sm">Show diagnostics</button>
+          </div>
+        </div>
+        <div class="hood-card">
+          <div class="panel-head">
+            <h3>Fleet health (24h window)</h3>
+            <span class="muted mono">\${h.rows} outcomes · \${h.calls} calls · \${esc(h.spent_usd)}</span>
+          </div>
+          <div class="health-kpis">
+            <div class="health-kpi"><span class="kpi-label">Landed / Blocked / Cancelled</span><span class="kpi-val mono">\${h.landed} / \${h.blocked} / \${h.cancelled}</span><span class="kpi-sub muted mono">\${h.unreadable} unreadable</span></div>
+            <div class="health-kpi"><span class="kpi-label">Wall time (p50 / p90)</span><span class="kpi-val mono">1m 34s / 4m 40s</span></div>
+            <div class="health-kpi"><span class="kpi-label">First-try share</span><span class="kpi-val mono">\${pct(h.first_try_micro)}</span></div>
+            <div class="health-kpi"><span class="kpi-label">Cache share</span><span class="kpi-val mono">\${pct(h.cache_micro)}</span></div>
+            <div class="health-kpi"><span class="kpi-label">Failure share</span><span class="kpi-val mono">\${pct(h.failure_micro)}</span></div>
+            <div class="health-kpi"><span class="kpi-label">Busy workers</span><span class="kpi-val mono">\${pct(h.busy_workers_micro)}</span></div>
+          </div>
+          <div class="group-block">
+            <h4>By host</h4>
+            <div class="table-wrap"><table><thead><tr><th>Host</th><th>Rows</th><th>Landed</th><th>Blocked</th><th>Cancelled</th><th>Calls</th><th>Spend</th></tr></thead><tbody>\${renderHealthRows(h.hosts, true)}</tbody></table></div>
+          </div>
+          <div class="group-block">
+            <h4>By project</h4>
+            <div class="table-wrap"><table><thead><tr><th>Project</th><th>Rows</th><th>Landed</th><th>Blocked</th><th>Cancelled</th><th>Calls</th><th>Spend</th></tr></thead><tbody>\${renderHealthRows(h.projects, true)}</tbody></table></div>
+          </div>
+          <div class="group-block">
+            <h4>Not-landed causes</h4>
+            <div class="table-wrap"><table><thead><tr><th>Cause</th><th>Rows</th><th>Blocked</th><th>Cancelled</th><th>Calls</th><th>Spend</th></tr></thead><tbody>\${renderHealthRows(h.not_landed, false)}</tbody></table></div>
+          </div>
+        </div>
+        <p class="muted">Diagnostics are collapsed by default. Expand to inspect gateway status and raw JSON.</p>
+      </section>\`;
     }
 
     function renderDrawer() {
@@ -1145,11 +1374,74 @@ ${submitWorkModalCss}
           </form>
         </div>\`;
       }
-      if (drawerMode === "steward") {
-        return \`<div class="drawer-backdrop" role="dialog" aria-modal="true" aria-label="Contextual Steward Chat">
+      if (drawerMode === "steward" || drawerMode === "steward-reports") {
+        const isReports = drawerMode === "steward-reports";
+        const rdata = FIXTURES.reports.data;
+        const statusCls = (s) => {
+          const v = String(s || "").toLowerCase();
+          if (v === "healthy" || v === "active" || v === "ok") return "ready";
+          if (v === "attention" || v === "warn") return "warn";
+          if (v === "blocked" || v === "error") return "blocked";
+          return "insight";
+        };
+        return \`<div class="drawer-backdrop" role="dialog" aria-modal="true" aria-label="Contextual Steward Drawer">
           <div class="steward-drawer">
-            <div class="panel-head"><div><span class="badge insight">Steward</span><h3>Contextual Steward Chat</h3></div><button type="button" class="btn-ghost btn-sm" onclick="window.__openDrawer(null)">Close</button></div>
-            <div class="filters"><label class="filter-field"><span>Scope</span><select><option value="lung">lung</option></select></label></div>
+            <div class="panel-head">
+              <div>
+                <div class="badge-row"><span class="badge insight">Steward</span><span class="badge mono">Root Portfolio</span></div>
+                <h3>\${isReports ? "Steward Reports Feed" : "Contextual Steward Chat"}</h3>
+              </div>
+              <div class="drawer-head-actions">
+                <div class="tab-strip" role="tablist" aria-label="Steward drawer sections">
+                  <button type="button" role="tab" aria-selected="\${!isReports}" class="btn-ghost btn-sm tab-btn \${!isReports ? "active" : ""}" onclick="window.__openDrawer('steward')">Chat</button>
+                  <button type="button" role="tab" aria-selected="\${isReports}" class="btn-ghost btn-sm tab-btn \${isReports ? "active" : ""}" onclick="window.__openDrawer('steward-reports')">Reports (\${rdata.total})</button>
+                </div>
+                <button type="button" class="btn-ghost btn-sm close-btn" onclick="window.__openDrawer(null)" aria-label="Close">Close</button>
+              </div>
+            </div>
+            \${isReports ? \`<section class="reports-feed" aria-label="Steward reports feed">
+              <div class="panel-head">
+                <div class="filters">
+                  <label class="filter-field"><span class="muted">Project</span><select><option value="">All projects</option><option value="lung">lung</option></select></label>
+                  <label class="filter-field"><span class="muted">Steward</span><select><option value="">All stewards</option><option value="steward:lung">steward:lung</option></select></label>
+                  <form class="search-form" onsubmit="event.preventDefault()"><input type="search" placeholder="Search reports…" aria-label="Search steward reports" /><button type="submit" class="btn-ghost btn-sm">Search</button></form>
+                </div>
+                <button type="button" class="btn-ghost btn-sm">Refresh</button>
+              </div>
+              <div class="cursors-strip" aria-label="Steward outcome cursors">
+                \${rdata.cursors.map(cur => \`<div class="cursor-pill">
+                  <div class="badge-row">
+                    <span class="badge insight mono">\${esc(cur.steward || cur.steward_identity_id)}</span>
+                    \${cur.project ? \`<span class="badge mono">\${esc(cur.project)}</span>\` : ""}
+                    \${cur.last_reported_status ? \`<span class="badge \${statusCls(cur.last_reported_status)}">\${esc(cur.last_reported_status)}</span>\` : ""}
+                  </div>
+                  <div class="muted mono cursor-meta"><span>msg #\${cur.last_seen_outcome_msg_id}</span><span>· reported 2026-11-28</span></div>
+                </div>\`).join("")}
+              </div>
+              <ul class="reports-list">
+                \${rdata.reports.map((rep, idx) => \`<li class="report-card">
+                  <div class="panel-head">
+                    <div class="badge-row">
+                      <span class="badge insight mono">\${esc(rep.steward)}</span>
+                      \${rep.project ? \`<span class="badge mono">\${esc(rep.project)}</span>\` : ""}
+                      <span class="badge \${statusCls(rep.report_body?.status)}">\${esc(rep.report_body?.status || "recorded")}</span>
+                      <span class="badge mono">cursor #\${rep.cursor_outcome_msg_id}</span>
+                    </div>
+                    <span class="muted mono report-time">2026-11-28 11:56</span>
+                  </div>
+                  <p class="report-summary">\${esc(rep.summary_text)}</p>
+                  <div class="badge-row">
+                    \${rep.mentioned_refs.map(ref => \`<span class="badge mono">\${esc(ref.kind)}: \${esc(ref.label)}</span>\`).join("")}
+                  </div>
+                  <div class="row-between">
+                    <span class="muted mono report-id">\${esc(rep.report_id)} · to \${esc(rep.recipient)}</span>
+                    \${idx === 0 ? \`<button type="button" class="btn-ghost btn-sm" aria-expanded="true">Hide Narrative</button>\` : ""}
+                  </div>
+                  \${idx === 0 ? \`<div class="report-narrative"><div class="markdown"><p>\${esc(rep.narrative)}</p></div></div>\` : ""}
+                </li>\`).join("")}
+              </ul>
+              <div class="pager"><span class="muted">Showing 1–\${rdata.reports.length} of \${rdata.total}</span><div class="pager-actions"><button type="button" class="btn-ghost btn-sm" disabled>Previous</button><button type="button" class="btn-ghost btn-sm" disabled>Next</button></div></div>
+            </section>\` : \`<div class="filters"><label class="filter-field"><span>Scope</span><select><option value="lung">lung</option></select></label></div>\`}
           </div>
         </div>\`;
       }
@@ -1209,6 +1501,8 @@ function startFixtureServer() {
         "costs.v1": FIXTURES.costs,
         "item.v1": FIXTURES.itemDetail,
         "flight.v1": FIXTURES.flight,
+        "health.v1": FIXTURES.health,
+        "reports.v1": FIXTURES.reports,
         "holds.v1": FIXTURES.holds,
         "chat-sessions.v1": { view: "chat-sessions.v1", tenant: "fixture", project: null, as_of_ms: 1732752000000, freshness: "live", data: { sessions: [] } },
       };
@@ -1337,6 +1631,7 @@ async function runChromiumChecks(baseUrl, outDir) {
       { name: "work-unit-drawer", fn: "window.__setView && (window.__setView('today'), window.__openDrawer('work-unit'))" },
       { name: "holds-away", fn: "window.__setView && window.__setView('today')" },
       { name: "submit-work-modal", fn: "window.__setView && (window.__setView('today'), window.__openDrawer('submit-work'))" },
+      { name: "steward-reports-drawer", fn: "window.__setView && (window.__setView('today'), window.__openDrawer('steward-reports'))" },
     ];
 
     const failures = [];
