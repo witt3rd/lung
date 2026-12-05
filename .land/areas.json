@@ -62,7 +62,17 @@
         "impl/Lung/ReasoningCheck.lean",
         "impl/Lung/TelemetryShipCheck.lean",
         "scripts/test_telemetry_ship.sh",
-        "impl/Lung/TelemetrySpool.lean"
+        "impl/Lung/TelemetrySpool.lean",
+        "impl/Lung/SinkOtlp.lean",
+        "impl/Lung/TelemetryBackup.lean",
+        "impl/Lung/TelemetryHealth.lean",
+        "impl/Lung/TelemetryTrace.lean",
+        "impl/Lung/FlightRead.lean",
+        "scripts/test_telemetry_backup.sh",
+        "scripts/test_telemetry_health.sh",
+        "scripts/test_telemetry_migrate.sh",
+        "scripts/test_telemetry_otlp.sh",
+        "scripts/test_telemetry_trace.sh"
       ],
       "steps": [
         {
@@ -72,7 +82,7 @@
           "run": ".land/tool/bin/land-pin verify"
         },
         {
-          "run": "TIER1_CLEAN_CMD=\"bash -c\" scripts/tier1-clean \"command -v lake >/dev/null 2>&1 || eval \\\"$(mise env -s bash)\\\"; scripts/gen-aggregates.sh && lake build VbmSimd:static LeanJson:static VbmLlm LandLedger && lake build lung-telemetry && .land/tool/bin/run-tests-parallel scripts/test_telemetry_ship.sh\""
+          "run": "TIER1_CLEAN_CMD=\"bash -c\" scripts/tier1-clean \"command -v lake >/dev/null 2>&1 || eval \\\"$(mise env -s bash)\\\"; scripts/gen-aggregates.sh && lake build VbmSimd:static LeanJson:static VbmLlm LandLedger && lake build lung-telemetry && .land/tool/bin/run-tests-parallel scripts/test_telemetry_backup.sh scripts/test_telemetry_health.sh scripts/test_telemetry_migrate.sh scripts/test_telemetry_otlp.sh scripts/test_telemetry_ship.sh scripts/test_telemetry_trace.sh\""
         }
       ]
     },
@@ -263,7 +273,29 @@
         "spec/LungSpec/Chief.lean",
         "spec/LungSpec/RunSpecRead.lean",
         "spec/LungSpec/Calls.lean",
-        "spec/LungSpec/CallGuard.lean"
+        "spec/LungSpec/CallGuard.lean",
+        "spec/LungSpec/AutonomyClass.lean",
+        "spec/LungSpec/BlockedDigest*.lean",
+        "spec/LungSpec/CharterDb.lean",
+        "spec/LungSpec/HoldsRunsDb.lean",
+        "spec/LungSpec/HostRoll.lean",
+        "spec/LungSpec/RetryPace.lean",
+        "spec/LungSpec/ScratchSweep.lean",
+        "spec/LungSpec/ShadowGate.lean",
+        "impl/Lung/AllowanceWireDb.lean",
+        "impl/Lung/BlockedDigestPort.lean",
+        "impl/Lung/CharterDb.lean",
+        "impl/Lung/CharterDbCheck.lean",
+        "impl/Lung/HoldsRunsDb.lean",
+        "impl/Lung/HostRollPort.lean",
+        "impl/Lung/ScratchSweepPort.lean",
+        "impl/Lung/ShadowGatePort.lean",
+        "scripts/test_blocked_digest_port.sh",
+        "scripts/test_blocked_digest_steward.sh",
+        "scripts/test_steward_allowance.sh",
+        "scripts/test_steward_asks.sh",
+        "scripts/test_steward_host_roll.sh",
+        "scripts/test_steward_red_main.sh"
       ],
       "exclude": [
         "spec/LungSpec/PoolSession.lean"
@@ -276,7 +308,7 @@
           "run": ".land/tool/bin/land-pin verify"
         },
         {
-          "run": "TIER1_CLEAN_CMD=\"bash -c\" scripts/tier1-clean \"command -v lake >/dev/null 2>&1 || eval \\\"$(mise env -s bash)\\\"; scripts/gen-aggregates.sh && lake build VbmSimd:static LeanJson:static VbmLlm LandLedger && lake build lung-dispatch lung-queue lung-serve lung-steward && .land/tool/bin/run-tests-parallel scripts/test_cleanroom_db_bootstrap.sh scripts/test_decisions.sh scripts/test_doctor.sh scripts/test_fleet_publish.sh scripts/test_fleet_view.sh scripts/test_hosts_db.sh scripts/test_project_init.sh scripts/test_providers.sh scripts/test_register.sh scripts/test_roll_host.sh scripts/test_serve.sh scripts/test_steward_autonomy.sh scripts/test_steward_report.sh scripts/test_steward_shadow.sh scripts/test_steward_wakes_wire.sh\""
+          "run": "TIER1_CLEAN_CMD=\"bash -c\" scripts/tier1-clean \"command -v lake >/dev/null 2>&1 || eval \\\"$(mise env -s bash)\\\"; scripts/gen-aggregates.sh && lake build VbmSimd:static LeanJson:static VbmLlm LandLedger && lake build lung-dispatch lung-queue lung-serve lung-steward && .land/tool/bin/run-tests-parallel scripts/test_blocked_digest_port.sh scripts/test_blocked_digest_steward.sh scripts/test_cleanroom_db_bootstrap.sh scripts/test_decisions.sh scripts/test_doctor.sh scripts/test_fleet_publish.sh scripts/test_fleet_view.sh scripts/test_hosts_db.sh scripts/test_project_init.sh scripts/test_providers.sh scripts/test_register.sh scripts/test_roll_host.sh scripts/test_serve.sh scripts/test_steward_allowance.sh scripts/test_steward_asks.sh scripts/test_steward_autonomy.sh scripts/test_steward_host_roll.sh scripts/test_steward_red_main.sh scripts/test_steward_report.sh scripts/test_steward_shadow.sh scripts/test_steward_wakes_wire.sh\""
         }
       ]
     },
@@ -752,7 +784,39 @@
         "scripts/test_broadcast_register.sh",
         "scripts/test_cloud_lander.sh",
         "scripts/test_cloud_probe.sh",
-        "scripts/test_onboard.sh"
+        "scripts/test_onboard.sh",
+        "impl/Lung/SinkOtlp.lean",
+        "impl/Lung/TelemetryBackup.lean",
+        "impl/Lung/TelemetryHealth.lean",
+        "impl/Lung/TelemetryTrace.lean",
+        "impl/Lung/FlightRead.lean",
+        "scripts/test_telemetry_backup.sh",
+        "scripts/test_telemetry_health.sh",
+        "scripts/test_telemetry_migrate.sh",
+        "scripts/test_telemetry_otlp.sh",
+        "scripts/test_telemetry_trace.sh",
+        "spec/LungSpec/AutonomyClass.lean",
+        "spec/LungSpec/BlockedDigest*.lean",
+        "spec/LungSpec/CharterDb.lean",
+        "spec/LungSpec/HoldsRunsDb.lean",
+        "spec/LungSpec/HostRoll.lean",
+        "spec/LungSpec/RetryPace.lean",
+        "spec/LungSpec/ScratchSweep.lean",
+        "spec/LungSpec/ShadowGate.lean",
+        "impl/Lung/AllowanceWireDb.lean",
+        "impl/Lung/BlockedDigestPort.lean",
+        "impl/Lung/CharterDb.lean",
+        "impl/Lung/CharterDbCheck.lean",
+        "impl/Lung/HoldsRunsDb.lean",
+        "impl/Lung/HostRollPort.lean",
+        "impl/Lung/ScratchSweepPort.lean",
+        "impl/Lung/ShadowGatePort.lean",
+        "scripts/test_blocked_digest_port.sh",
+        "scripts/test_blocked_digest_steward.sh",
+        "scripts/test_steward_allowance.sh",
+        "scripts/test_steward_asks.sh",
+        "scripts/test_steward_host_roll.sh",
+        "scripts/test_steward_red_main.sh"
       ],
       "steps": [
         {
