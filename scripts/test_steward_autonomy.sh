@@ -263,7 +263,11 @@ cat > "$T/wake9.json" <<EOF
 EOF
 rc=0; runs --wake-file "$T/wake9.json" || rc=$?
 sha_cnt=$(docker exec "$ID" psql -U postgres -d postgres -qtAc "select count(*) from lung.work_deliverables where commit_sha = '$w1_sha';")
-[ "$rc" = 0 ] && [ "$sha_cnt" = "1" ] && ran_case || fail "deliverable idempotency failed: rc=$rc sha_cnt=$sha_cnt out=$(cat "$T/out")"
+[ "$rc" = 0 ] && [ "$sha_cnt" = "1" ] && jq -e '.plan_dispatched == 1' "$T/out" >/dev/null && ran_case || fail "deliverable idempotency / same-wake replan failed: rc=$rc sha_cnt=$sha_cnt out=$(cat "$T/out")"
+# Claim & finish the auto-dispatched plan-init-0-1 so test 8 starts with a clean queue for init-0
+clp01=$(runq claim pool "plan-init-0-1" 30)
+mp01=$(jq -r '.msg_id' <<<"$clp01"); gp01=$(jq -r '.gen' <<<"$clp01")
+runq finish pool "$mp01" "$gp01" '{"outcome":"blocked","kind":"redBase"}' >/dev/null
 
 # 8. Anti-tunnel-vision planning:
 #    init-0 (goal priority 1, init priority 0) has a blocked item + unresolved stranded dep item (and no ready items).

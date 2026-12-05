@@ -2077,7 +2077,12 @@ def runWakeJson {m : Type → Type} [Monad m] (p : Ports m) (wakeRaw : String) (
       let hs ← match ← syncOutcomesAndHeal p wi itemMetas allBlocked allLanded (curAtUs, curMsgId) freshRows [] with
         | .ok hs => pure hs
         | .error (msg, code) => do p.errLine msg; return code
-      let (metas', inits', imps, asms) ← match ← importLandedPlans p wi initiatives itemMetas outcomeJsons freshRows [] [] with
+      -- Reflect freshly-synced landed/blocked statuses in memory so selectPlanningInitiatives & importLandedPlans see post-sync state on the same wake
+      let syncedMetas := itemMetas.map fun m =>
+        if freshRows.any fun r => r.id == m.entry.id && BlockDigest.isLanded r then { m with status := "landed" }
+        else if freshRows.any fun r => r.id == m.entry.id && BlockDigest.isBlocked r && m.status != "landed" then { m with status := "blocked" }
+        else m
+      let (metas', inits', imps, asms) ← match ← importLandedPlans p wi initiatives syncedMetas outcomeJsons freshRows [] [] with
         | .ok res => pure res
         | .error (msg, code) => do p.errLine msg; return code
       let delivCount ← match ← recordLandedDeliverables p wi metas' allLanded outcomeJsons freshRows 0 with
