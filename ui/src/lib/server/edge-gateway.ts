@@ -37,6 +37,8 @@ export interface EdgeGatewayConfig {
 	gatewayUrl?: string;
 	/** Optional bearer token for authenticating to `gatewayUrl`. */
 	gatewayToken?: string;
+	/** Optional registered read-only domain view providers (`domain.<ns>.<name>.v<N>` -> provider URL). */
+	domainViewProviders?: Record<string, string>;
 	/** Optional custom fetch implementation (defaults to globalThis.fetch). */
 	fetch?: typeof globalThis.fetch;
 }
@@ -55,6 +57,8 @@ export interface AuthMePayload {
 }
 
 const SAFE_ID_RE = /^[A-Za-z0-9._:/-]{1,160}$/;
+const SAFE_PROJECT_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
+const DOMAIN_VIEW_NAME_RE = /^domain\.([a-z0-9][a-z0-9_-]{0,62})\.([a-z0-9][a-z0-9_-]{0,62})\.v([1-9][0-9]*)$/;
 const JSON_HEADERS = {
 	'content-type': 'application/json; charset=utf-8',
 	'cache-control': 'no-store'
@@ -652,6 +656,7 @@ function handleWorkerTailStream(
  * Handles:
  * - `GET /v1/auth/me`
  * - `GET /v1/views/worker-tail.v1/stream`
+ * - `GET /v1/views/domain.<ns>.<name>.v<N>`
  * - `GET /v1/views/<view>`
  * - `POST /v1/commands/cancel`
  * - `POST /v1/commands/retry`
@@ -773,6 +778,177 @@ export async function handleLungGateway(request: Request, cfg: EdgeGatewayConfig
 				'cache-control': 'no-store'
 			}
 		});
+	}
+
+	// 3a. GET /v1/views/domain.<ns>.<name>.v<N> (read-only namespaced domain views)
+	if (pathname.startsWith('/v1/views/domain.')) {
+		if (request.method !== 'GET') return jsonResp(405, { error: 'method_not_allowed' });
+		const viewName = pathname.slice('/v1/views/'.length);
+		if (!DOMAIN_VIEW_NAME_RE.test(viewName)) {
+			return jsonResp(400, {
+				error: 'bad_request',
+				refusal: 'wrongType',
+				view: viewName,
+				detail: 'domain view path must match domain.<ns>.<name>.v<N>'
+			});
+		}
+		const rawProject = url.searchParams.get('project');
+		const projVal = rawProject === null ? null : rawProject.trim();
+		if (rawProject !== null && (!projVal || !SAFE_PROJECT_RE.test(projVal) || projVal.includes('..'))) {
+			return jsonResp(400, {
+				error: 'bad_request',
+				refusal: 'wrongType',
+				view: viewName,
+				detail: 'project must be a valid non-empty identifier'
+			});
+		}
+		if (projVal) {
+			const memberships = Array.isArray(me.principal.memberships)
+				? (me.principal.memberships as Array<Record<string, unknown>>)
+				: [];
+			const hasProjectAccess = memberships.some(
+				(m) => m.scope_slug === projVal || m.scope_id === projVal || m.scope_slug === 'fleet'
+			);
+			const isAdmin = memberships.some((m) => m.role === 'admin' || m.role === 'owner');
+			if (!hasProjectAccess && !isAdmin) {
+				return jsonResp(403, {
+					error: 'forbidden',
+					refusal: 'unauthorized',
+					view: viewName,
+					detail: `principal lacks scope membership for project ${projVal}`
+				});
+			}
+		}
+
+		const rawProviderBase = cfg.domainViewProviders?.[viewName];
+		if (typeof rawProviderBase !== 'string' || !rawProviderBase.trim()) {
+			return jsonResp(400, {
+				error: 'bad_request',
+				refusal: 'unknownViewVersion',
+				view: viewName,
+				detail: `unregistered domain view: ${viewName}`
+			});
+		}
+		let targetUrl: URL;
+		try {
+			targetUrl = new URL(rawProviderBase.trim().replace(/\/+$/, ''));
+		} catch {
+			return jsonResp(503, {
+				error: 'store_unreachable',
+				view: viewName,
+				detail: `invalid domain view provider URL for ${viewName}`
+			});
+		}
+		if (targetUrl.protocol !== 'http:' && targetUrl.protocol !== 'https:') {
+			return jsonResp(503, {
+				error: 'store_unreachable',
+				view: viewName,
+				detail: `unsupported domain view provider URL scheme for ${viewName}`
+			});
+		}
+
+		for (const [k, v] of url.searchParams.entries()) {
+			if (k === 'refresh' || k === 'token') continue;
+			targetUrl.searchParams.append(k, v);
+		}
+		if (!targetUrl.searchParams.has('tenant')) {
+			targetUrl.searchParams.set('tenant', cfg.tenant);
+		}
+		if (projVal !== null && !targetUrl.searchParams.has('project')) {
+			targetUrl.searchParams.set('project', projVal);
+		}
+
+		const fx = cfg.fetch ?? globalThis.fetch;
+		const ac = new AbortController();
+		const timer = setTimeout(() => ac.abort(), 15000);
+		try {
+			const upstream = await fx(targetUrl.toString(), {
+				method: 'GET',
+				headers: { accept: 'application/json' },
+				signal: ac.signal
+			});
+			if (!upstream.ok) {
+				const clientErr = upstream.status >= 400 && upstream.status < 500;
+				return jsonResp(clientErr ? 409 : 503, {
+					error: clientErr ? 'not_applied' : 'store_unreachable',
+					view: viewName,
+					detail: `domain view provider returned HTTP ${upstream.status}`
+				});
+			}
+			const raw = (await upstream.json().catch(() => null)) as unknown;
+			if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) {
+				return jsonResp(503, {
+					error: 'store_unreachable',
+					view: viewName,
+					detail: 'domain view provider returned non-object JSON'
+				});
+			}
+			const envObj = raw as Record<string, unknown>;
+			if (envObj.view !== viewName) {
+				return jsonResp(503, {
+					error: 'store_unreachable',
+					view: viewName,
+					detail: `domain view envelope mismatch: expected ${viewName}, got ${String(envObj.view ?? 'missing')}`
+				});
+			}
+			if (typeof envObj.tenant === 'string' && envObj.tenant && envObj.tenant !== cfg.tenant) {
+				return jsonResp(503, {
+					error: 'store_unreachable',
+					view: viewName,
+					detail: `domain view tenant mismatch: expected ${cfg.tenant}, got ${envObj.tenant}`
+				});
+			}
+			if (
+				projVal !== null &&
+				typeof envObj.project === 'string' &&
+				envObj.project &&
+				envObj.project !== projVal
+			) {
+				return jsonResp(503, {
+					error: 'store_unreachable',
+					view: viewName,
+					detail: `domain view project mismatch: expected ${projVal}, got ${envObj.project}`
+				});
+			}
+			if (envObj.freshness !== 'live' && envObj.freshness !== 'snapshot') {
+				return jsonResp(503, {
+					error: 'store_unreachable',
+					view: viewName,
+					detail: `domain view invalid freshness: ${String(envObj.freshness ?? 'missing')}`
+				});
+			}
+			if (typeof envObj.data !== 'object' || envObj.data === null || Array.isArray(envObj.data)) {
+				return jsonResp(503, {
+					error: 'store_unreachable',
+					view: viewName,
+					detail: 'domain view provider missing object data field'
+				});
+			}
+			return jsonResp(200, {
+				view: viewName,
+				tenant: typeof envObj.tenant === 'string' && envObj.tenant ? envObj.tenant : cfg.tenant,
+				project:
+					envObj.project === null
+						? null
+						: typeof envObj.project === 'string' && envObj.project
+							? envObj.project
+							: projVal,
+				as_of_ms:
+					typeof envObj.as_of_ms === 'number' && Number.isFinite(envObj.as_of_ms)
+						? envObj.as_of_ms
+						: Date.now(),
+				freshness: envObj.freshness,
+				data: envObj.data
+			});
+		} catch (err: unknown) {
+			return jsonResp(503, {
+				error: 'store_unreachable',
+				view: viewName,
+				detail: err instanceof Error ? err.message : 'domain view provider unreachable'
+			});
+		} finally {
+			clearTimeout(timer);
+		}
 	}
 
 	// 3. GET /v1/views/<view>
