@@ -316,7 +316,12 @@
         "spec/LungSpec/StatePort.lean",
         "impl/Lung/DeploymentPort.lean",
         "impl/Lung/TenantPort.lean",
-        "spec/LungSpec/Impact*.lean"
+        "spec/LungSpec/Impact*.lean",
+        "impl/Lung/HoldsRunsDbCheck.lean",
+        "spec/LungSpec/WaveProgressGate.lean",
+        "spec/LungSpec/InvestigationBrief.lean",
+        "spec/LungSpec/Triage.lean",
+        "spec/LungSpec/TriageWake.lean"
       ],
       "exclude": [
         "spec/LungSpec/PoolSession.lean"
@@ -884,7 +889,12 @@
         "spec/LungSpec/MemoryRoute.lean",
         "spec/LungSpec/MemoryStage.lean",
         "spec/LungSpec/Orientation.lean",
-        "spec/LungSpec/CachePort.lean"
+        "spec/LungSpec/CachePort.lean",
+        "impl/Lung/HoldsRunsDbCheck.lean",
+        "spec/LungSpec/WaveProgressGate.lean",
+        "spec/LungSpec/InvestigationBrief.lean",
+        "spec/LungSpec/Triage.lean",
+        "spec/LungSpec/TriageWake.lean"
       ],
       "steps": [
         {
