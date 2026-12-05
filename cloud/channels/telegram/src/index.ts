@@ -193,8 +193,212 @@ interface TelegramUpdate {
 interface LinkedPrincipal {
 	linked: boolean;
 	principal_id?: string;
+	tenant_id?: string;
 	display_name?: string;
 	email?: string;
+	external_chat_id?: string;
+	roles?: Array<{ scope_id: string; scope_slug: string; role: string }>;
+}
+
+function isFleetOperator(p: LinkedPrincipal): boolean {
+	return (p.roles ?? []).some((r) => r.role === 'owner' || r.role === 'admin' || r.role === 'operator');
+}
+
+async function handleStewardCommand(
+	question: string,
+	msg: NonNullable<TelegramUpdate['message']>,
+	p: LinkedPrincipal,
+	supaUrl: string,
+	supaKey: string,
+	botToken: string,
+	apiBase: string,
+	appBase: string,
+	threadOpt: Record<string, unknown>
+): Promise<void> {
+	if (!isFleetOperator(p)) {
+		await tgApi(apiBase, botToken, 'sendMessage', {
+			chat_id: msg.chat.id,
+			...threadOpt,
+			text: '`/steward` requires an owner, admin, or operator role\.',
+			parse_mode: 'MarkdownV2'
+		});
+		return;
+	}
+
+	await tgApi(apiBase, botToken, 'sendChatAction', {
+		chat_id: msg.chat.id,
+		...threadOpt,
+		action: 'typing'
+	});
+
+	// Pull live fleet snapshot (today + goals + open asks) directly from Supabase RPCs
+	const [todayRes, goalsRes, decRes] = await Promise.all([
+		callSupaRpc(supaUrl, supaKey, 'lung_gateway_view', { p_view: 'today.v1', p_params: {} }),
+		callSupaRpc(supaUrl, supaKey, 'lung_gateway_view', { p_view: 'goals.v1', p_params: {} }),
+		callSupaRpc(supaUrl, supaKey, 'lung_gateway_view', { p_view: 'decisions.v1', p_params: {} })
+	]);
+
+	const today = (todayRes.data ?? {}) as Record<string, unknown>;
+	const kpis = (today.kpis ?? {}) as Record<string, unknown>;
+	const fleet = (kpis.fleet ?? {}) as Record<string, unknown>;
+	const fin = (kpis.finished_24h ?? {}) as Record<string, unknown>;
+	const inFlight = Array.isArray(today.in_flight) ? (today.in_flight as Array<Record<string, unknown>>) : [];
+	const decData = (decRes.data ?? {}) as Record<string, unknown>;
+	const openAsks = Array.isArray(decData.open_asks) ? (decData.open_asks as Array<Record<string, unknown>>) : [];
+
+	const goalsData = (goalsRes.data ?? {}) as Record<string, unknown>;
+	const goals = Array.isArray(goalsData.goals) ? (goalsData.goals as Array<Record<string, unknown>>) : [];
+
+	// If no question was supplied (bare `/steward`), return a crisp live fleet summary immediately
+	if (!question.trim()) {
+		const lines: string[] = [
+			`### Fleet Status (${String(fleet.status ?? 'unknown')})`,
+			'',
+			`| Metric | Value |`,
+			`|---|---|`,
+			`| Active workers | ${String(fleet.active ?? 0)} / ${String(fleet.total_slots ?? '?')} |`,
+			`| Last 24h | ${String(fin.landed ?? 0)} landed · ${String(fin.blocked ?? 0)} blocked |`,
+			`| 24h Spend | ${String(kpis.spend_24h_usd ?? '$0.00')} |`,
+			`| Open Asks | ${openAsks.length} |`
+		];
+		if (inFlight.length > 0) {
+			lines.push('', '**In Flight:**');
+			for (const w of inFlight.slice(0, 8)) {
+				lines.push(`- \`${String(w.host ?? '?')}\` · \`${String(w.item ?? '?')}\``);
+			}
+		}
+		if (openAsks.length > 0) {
+			lines.push('', '**Needs You:**');
+			for (const a of openAsks.slice(0, 6)) {
+				lines.push(`- ${String(a.question ?? a.ask_id ?? '')}`);
+			}
+		}
+		lines.push('', `Tip: send \`/steward <question>\` to ask about goals, initiatives, asks, or fleet status.`);
+		const md = lines.join('
+');
+		const sr = await tgApi(apiBase, botToken, 'sendRichMessage', {
+			chat_id: msg.chat.id,
+			...threadOpt,
+			reply_to_message_id: msg.message_id,
+			rich_message: { markdown: md }
+		});
+		if (!sr.ok) {
+			await tgApi(apiBase, botToken, 'sendMessage', {
+				chat_id: msg.chat.id,
+				...threadOpt,
+				reply_to_message_id: msg.message_id,
+				text: md.slice(0, 4000)
+			});
+		}
+		return;
+	}
+
+	// Question supplied: route through the app's unified chat backend with grounded live fleet telemetry context
+	if (!appBase) {
+		await tgApi(apiBase, botToken, 'sendMessage', {
+			chat_id: msg.chat.id,
+			...threadOpt,
+			text: 'Chat backend (APP_BASE_URL) is not configured.'
+		});
+		return;
+	}
+
+	const summaryPayload = {
+		fleet: { status: fleet.status, active: fleet.active, total_slots: fleet.total_slots, landed_24h: fin.landed, blocked_24h: fin.blocked, spend_24h_usd: kpis.spend_24h_usd },
+		in_flight: inFlight.slice(0, 10),
+		open_asks: openAsks.slice(0, 10).map((a) => ({ id: a.ask_id, rank: a.priority_rank, reason: a.reason_code, question: a.question })),
+		goals: goals.slice(0, 10).map((g) => ({ slug: g.slug, title: g.title, initiatives: g.initiatives }))
+	};
+	const groundedPrompt =
+		`[STEWARD FLEET QUERY from ${p.display_name || p.email || 'owner'}]
+` +
+		`Live fleet snapshot (JSON):
+${JSON.stringify(summaryPayload)}
+
+` +
+		`Question: ${question}
+` +
+		`Answer concisely and accurately based strictly on the live fleet snapshot above.`;
+
+	const isPrivate = msg.chat.type === 'private';
+	const draftId = Math.max(1, (msg.message_id % 1_000_000) + 1);
+	let editId: number | null = null;
+	if (isPrivate) {
+		const dr = await tgApi(apiBase, botToken, 'sendRichMessageDraft', {
+			chat_id: msg.chat.id,
+			...threadOpt,
+			draft_id: draftId,
+			rich_message: { markdown: '⏳ Checking live fleet state…' }
+		});
+		if (!dr.ok) {
+			const ph = await tgApi(apiBase, botToken, 'sendMessage', {
+				chat_id: msg.chat.id,
+				...threadOpt,
+				reply_to_message_id: msg.message_id,
+				text: '⏳ Checking live fleet state…'
+			});
+			editId = typeof ph.result?.message_id === 'number' ? ph.result.message_id : null;
+		}
+	}
+
+	const sessionId = `tg-steward-${Math.abs(msg.chat.id)}-${msg.message_thread_id ?? 0}`;
+	const askRes = await fetch(`${appBase}/api/ask/sessions/${sessionId}/messages`, {
+		method: 'POST',
+		headers: { 'content-type': 'application/json' },
+		body: JSON.stringify({ text: groundedPrompt })
+	});
+	if (!askRes.ok || !askRes.body) {
+		await tgApi(apiBase, botToken, 'sendMessage', {
+			chat_id: msg.chat.id,
+			...threadOpt,
+			text: `Could not reach steward backend (HTTP ${askRes.status}).`
+		});
+		return;
+	}
+
+	const reader = askRes.body.getReader();
+	const dec = new TextDecoder();
+	let buf = '';
+	let finalAnswer = '';
+	while (true) {
+		const { done, value } = await reader.read();
+		if (done) break;
+		buf += dec.decode(value, { stream: true });
+		const frames = buf.split('
+
+');
+		buf = frames.pop() ?? '';
+		for (const frame of frames) {
+			const dataLine = frame.split('
+').find((l) => l.startsWith('data:'));
+			if (!dataLine) continue;
+			try {
+				const ev = JSON.parse(dataLine.slice(5).trim()) as Record<string, unknown>;
+				if (ev.kind === 'assistant' && typeof ev.text === 'string') finalAnswer = ev.text.trim();
+			} catch {
+				// ignore malformed frame
+			}
+		}
+	}
+
+	const reply = finalAnswer || 'Done, but no reply text was returned.';
+	if (editId) {
+		await tgApi(apiBase, botToken, 'deleteMessage', { chat_id: msg.chat.id, message_id: editId });
+	}
+	const sr = await tgApi(apiBase, botToken, 'sendRichMessage', {
+		chat_id: msg.chat.id,
+		...threadOpt,
+		reply_to_message_id: msg.message_id,
+		rich_message: { markdown: reply }
+	});
+	if (!sr.ok) {
+		await tgApi(apiBase, botToken, 'sendMessage', {
+			chat_id: msg.chat.id,
+			...threadOpt,
+			reply_to_message_id: msg.message_id,
+			text: reply.slice(0, 4000)
+		});
+	}
 }
 
 async function handleCallbackQuery(
@@ -317,6 +521,32 @@ async function handleTextMessage(
 	}
 
 	const appBase = (env.APP_BASE_URL ?? '').trim().replace(/\/+$/, '');
+
+	// Role-gated `/steward [question]` for owner/admin/operator fleet oversight
+	if (text === '/steward' || text.startsWith('/steward ') || text.startsWith('/steward@')) {
+		const q = text.replace(/^\/steward(?:@\S+)?\s*/, '').trim();
+		await handleStewardCommand(q, msg, p, supaUrl, supaKey, botToken, apiBase, appBase, threadOpt);
+		return;
+	}
+	if (text === '/help') {
+		const helpMd = [
+			'### Available Commands',
+			'- Send any message directly to chat with the product assistant.',
+			'- `/whoami` — show your Telegram ID and link status.',
+			...(isFleetOperator(p)
+				? ['- `/steward` — live fleet status, active workers, spend & open asks.', '- `/steward <question>` — ask the fleet steward about goals, initiatives, or asks.']
+				: [])
+		].join('\n');
+		const sr = await tgApi(apiBase, botToken, 'sendRichMessage', {
+			chat_id: msg.chat.id,
+			...threadOpt,
+			rich_message: { markdown: helpMd }
+		});
+		if (!sr.ok) {
+			await tgApi(apiBase, botToken, 'sendMessage', { chat_id: msg.chat.id, ...threadOpt, text: helpMd });
+		}
+		return;
+	}
 	if (!appBase) {
 		await tgApi(apiBase, botToken, 'sendMessage', {
 			chat_id: msg.chat.id,
