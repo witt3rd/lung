@@ -74,7 +74,8 @@
         "scripts/test_telemetry_health.sh",
         "scripts/test_telemetry_migrate.sh",
         "scripts/test_telemetry_otlp.sh",
-        "scripts/test_telemetry_trace.sh"
+        "scripts/test_telemetry_trace.sh",
+        "scripts/scoreboard/lung-telemetry.txt"
       ],
       "steps": [
         {
@@ -118,7 +119,8 @@
         "scripts/test_work.sh",
         "spec/LungSpec/OrchestrateWorkspacePlan.lean",
         "impl/Lung/OrchestrateWorkspace.lean",
-        "spec/LungSpec/OrchestrateResume.lean"
+        "spec/LungSpec/OrchestrateResume.lean",
+        "scripts/scoreboard/lung-orchestrate.txt"
       ],
       "steps": [
         {
@@ -170,7 +172,10 @@
         "spec/LungSpec/ProviderLaunch.lean",
         "spec/LungSpec/ScopeMinimal.lean",
         "spec/LungSpec/HostCredentials.lean",
-        "spec/LungSpec/ProcProgress.lean"
+        "spec/LungSpec/ProcProgress.lean",
+        "spec/LungSpec/BrokerMint.lean",
+        "impl/Lung/ScopePreflight.lean",
+        "scripts/scoreboard/lung-work.txt"
       ],
       "steps": [
         {
@@ -297,7 +302,11 @@
         "scripts/test_steward_allowance.sh",
         "scripts/test_steward_asks.sh",
         "scripts/test_steward_host_roll.sh",
-        "scripts/test_steward_red_main.sh"
+        "scripts/test_steward_red_main.sh",
+        "scripts/scoreboard/lung-dispatch.txt",
+        "scripts/scoreboard/lung-queue.txt",
+        "scripts/scoreboard/lung-serve.txt",
+        "scripts/scoreboard/lung-steward.txt"
       ],
       "exclude": [
         "spec/LungSpec/PoolSession.lean"
@@ -337,7 +346,8 @@
         "impl/Lung/Judge.lean",
         "spec/LungSpec/OneMoney.lean",
         "spec/LungSpec/Money.lean",
-        "scripts/test_judge_report.sh"
+        "scripts/test_judge_report.sh",
+        "scripts/scoreboard/lung-judge-report.txt"
       ],
       "steps": [
         {
@@ -369,7 +379,9 @@
         "impl/Lung/InstructionsSuite.lean",
         "scripts/test_instructions.sh",
         "spec/LungSpec/MemoryObs.lean",
-        "spec/LungSpec/Tenant.lean"
+        "spec/LungSpec/Tenant.lean",
+        "spec/LungSpec/MemoryNote.lean",
+        "spec/LungSpec/MemoryRecallJudge.lean"
       ],
       "steps": [
         {
@@ -453,7 +465,8 @@
         "impl/Lung/ProtectedMain.lean",
         "impl/Lung/JailProtectCheck.lean",
         "impl/Lung/ShellGlobCheck.lean",
-        "scripts/test_protected.sh"
+        "scripts/test_protected.sh",
+        "scripts/scoreboard/lung-protected.txt"
       ],
       "steps": [
         {
@@ -826,7 +839,20 @@
         "scripts/test_judge_report.sh",
         "scripts/test_protected.sh",
         "scripts/test_cloud_broker.sh",
-        "scripts/test_cloud_worker.sh"
+        "scripts/test_cloud_worker.sh",
+        "spec/LungSpec/MemoryNote.lean",
+        "spec/LungSpec/MemoryRecallJudge.lean",
+        "spec/LungSpec/BrokerMint.lean",
+        "impl/Lung/ScopePreflight.lean",
+        "scripts/scoreboard/lung-work.txt",
+        "scripts/scoreboard/lung-dispatch.txt",
+        "scripts/scoreboard/lung-queue.txt",
+        "scripts/scoreboard/lung-serve.txt",
+        "scripts/scoreboard/lung-steward.txt",
+        "scripts/scoreboard/lung-telemetry.txt",
+        "scripts/scoreboard/lung-orchestrate.txt",
+        "scripts/scoreboard/lung-judge-report.txt",
+        "scripts/scoreboard/lung-protected.txt"
       ],
       "steps": [
         {
