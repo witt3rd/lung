@@ -1205,7 +1205,7 @@ export interface CausalityItem {
   title: string;
   status: string;
   priority: number;
-  initiative_id: string;
+  initiative_id: string | null;
   initiative_slug: string;
   goal_slug: string;
   project: string | null;
@@ -1219,6 +1219,43 @@ export interface CausalityEdge {
   from_id: string;
   to_id: string;
   kind: string;
+  blocking?: boolean;
+  from_status?: string | null;
+  to_status?: string | null;
+  cross_initiative?: boolean;
+  standalone?: boolean;
+}
+
+export interface CausalityInitiativeEdge {
+  from_id: string;
+  to_id: string;
+  kind: string;
+  blocking: boolean;
+  from_status: string | null;
+  to_status: string | null;
+  edge_count: number;
+}
+
+export interface CausalityGoalEdge {
+  from_id: string;
+  to_id: string;
+  kind: string;
+  weight: number;
+  blocking: boolean;
+  child_scope_id: string | null;
+  parent_scope_id: string | null;
+}
+
+export interface CausalityEdgeSupply {
+  item_edges: number;
+  initiative_edges: number;
+  goal_edges: number;
+  blocking_item_edges: number;
+  blocking_initiative_edges: number;
+  blocking_goal_edges: number;
+  cross_initiative_edges: number;
+  standalone_items: number;
+  standalone_edges: number;
 }
 
 
@@ -1408,6 +1445,9 @@ export interface CausalityData {
   initiatives: CausalityInitiative[];
   items: CausalityItem[];
   edges: CausalityEdge[];
+  initiative_edges: CausalityInitiativeEdge[];
+  goal_edges: CausalityGoalEdge[];
+  edge_supply: CausalityEdgeSupply;
 }
 
 export interface KeyResultUpsertPayload {
@@ -3009,8 +3049,8 @@ function decodeCausalityData(raw: unknown): CausalityData {
       title: typeof entry.title === "string" ? entry.title : "",
       status: asStr(entry.status, `items[${idx}].status`),
       priority: asNum(entry.priority, `items[${idx}].priority`),
-      initiative_id: asStr(entry.initiative_id, `items[${idx}].initiative_id`),
-      initiative_slug: asStr(entry.initiative_slug, `items[${idx}].initiative_slug`),
+      initiative_id: entry.initiative_id === undefined ? null : asOptStr(entry.initiative_id, `items[${idx}].initiative_id`),
+      initiative_slug: typeof entry.initiative_slug === "string" ? entry.initiative_slug : "", 
       goal_slug: typeof entry.goal_slug === "string" ? entry.goal_slug : "",
       project: asOptStr(entry.project, `items[${idx}].project`),
       holder: asOptStr(entry.holder, `items[${idx}].holder`),
@@ -3023,15 +3063,150 @@ function decodeCausalityData(raw: unknown): CausalityData {
       ),
     };
   });
-  const edges = asArr(raw.edges ?? [], "edges").map((entry, idx) => {
+  const isBlockingStatus = (status: string | null): boolean =>
+    status !== null && status !== "landed" && status !== "completed" && status !== "done";
+  const itemById = new Map(items.map((it) => [it.item_id, it]));
+  const iniById = new Map(initiatives.map((ini) => [ini.initiative_id, ini]));
+
+  const edges: CausalityEdge[] = asArr(raw.edges ?? [], "edges").map((entry, idx) => {
     if (!isObj(entry)) throw new GatewayError(502, "decode_error", `edges[${idx}] invalid`);
+    const from_id = asStr(entry.from_id, `edges[${idx}].from_id`);
+    const to_id = asStr(entry.to_id, `edges[${idx}].to_id`);
+    const fromItem = itemById.get(from_id);
+    const toItem = itemById.get(to_id);
+    const from_status =
+      entry.from_status === undefined
+        ? (fromItem?.status ?? null)
+        : asOptStr(entry.from_status, `edges[${idx}].from_status`);
+    const to_status =
+      entry.to_status === undefined
+        ? (toItem?.status ?? null)
+        : asOptStr(entry.to_status, `edges[${idx}].to_status`);
+    const blocking =
+      typeof entry.blocking === "boolean"
+        ? entry.blocking
+        : isBlockingStatus(from_status);
+    const standalone =
+      typeof entry.standalone === "boolean"
+        ? entry.standalone
+        : Boolean(
+            (fromItem && fromItem.initiative_id === null) ||
+            (toItem && toItem.initiative_id === null),
+          );
+    const cross_initiative =
+      typeof entry.cross_initiative === "boolean"
+        ? entry.cross_initiative
+        : Boolean(
+            fromItem?.initiative_id &&
+            toItem?.initiative_id &&
+            fromItem.initiative_id !== toItem.initiative_id,
+          );
     return {
-      from_id: asStr(entry.from_id, `edges[${idx}].from_id`),
-      to_id: asStr(entry.to_id, `edges[${idx}].to_id`),
+      from_id,
+      to_id,
       kind: typeof entry.kind === "string" ? entry.kind : "rests_on",
+      blocking,
+      from_status,
+      to_status,
+      cross_initiative,
+      standalone,
     };
   });
-  return { goals, initiatives, items, edges };
+
+  const initiative_edges: CausalityInitiativeEdge[] =
+    raw.initiative_edges !== undefined
+      ? asArr(raw.initiative_edges, "initiative_edges").map((entry, idx) => {
+          if (!isObj(entry)) throw new GatewayError(502, "decode_error", `initiative_edges[${idx}] invalid`);
+          const from_id = asStr(entry.from_id, `initiative_edges[${idx}].from_id`);
+          const to_id = asStr(entry.to_id, `initiative_edges[${idx}].to_id`);
+          const from_status =
+            entry.from_status === undefined
+              ? (iniById.get(from_id)?.status ?? null)
+              : asOptStr(entry.from_status, `initiative_edges[${idx}].from_status`);
+          const to_status =
+            entry.to_status === undefined
+              ? (iniById.get(to_id)?.status ?? null)
+              : asOptStr(entry.to_status, `initiative_edges[${idx}].to_status`);
+          return {
+            from_id,
+            to_id,
+            kind: typeof entry.kind === "string" ? entry.kind : "rests_on",
+            blocking: typeof entry.blocking === "boolean" ? entry.blocking : isBlockingStatus(from_status),
+            from_status,
+            to_status,
+            edge_count:
+              typeof entry.edge_count === "number" && Number.isFinite(entry.edge_count)
+                ? entry.edge_count
+                : 1,
+          };
+        })
+      : (() => {
+          const derived = new Map<string, CausalityInitiativeEdge>();
+          const iniIdSet = new Set(initiatives.map((ini) => ini.initiative_id));
+          for (const ini of initiatives) {
+            for (const ds of ini.unlocks) {
+              if (!iniIdSet.has(ds.id)) continue;
+              const key = `${ini.initiative_id}->${ds.id}`;
+              if (!derived.has(key)) {
+                const toIni = iniById.get(ds.id);
+                derived.set(key, {
+                  from_id: ini.initiative_id,
+                  to_id: ds.id,
+                  kind: "rests_on",
+                  blocking: isBlockingStatus(ini.status),
+                  from_status: ini.status,
+                  to_status: toIni?.status ?? ds.status ?? null,
+                  edge_count: 1,
+                });
+              }
+            }
+          }
+          return [...derived.values()];
+        })();
+
+  const goal_edges: CausalityGoalEdge[] = asArr(raw.goal_edges ?? [], "goal_edges").map((entry, idx) => {
+    if (!isObj(entry)) throw new GatewayError(502, "decode_error", `goal_edges[${idx}] invalid`);
+    const kind = typeof entry.kind === "string" ? entry.kind : "contributes_to";
+    return {
+      from_id: asStr(entry.from_id, `goal_edges[${idx}].from_id`),
+      to_id: asStr(entry.to_id, `goal_edges[${idx}].to_id`),
+      kind,
+      weight:
+        typeof entry.weight === "number" && Number.isFinite(entry.weight)
+          ? entry.weight
+          : Number(entry.weight ?? 1),
+      blocking: typeof entry.blocking === "boolean" ? entry.blocking : kind === "blocks",
+      child_scope_id: entry.child_scope_id === undefined ? null : asOptStr(entry.child_scope_id, `goal_edges[${idx}].child_scope_id`),
+      parent_scope_id: entry.parent_scope_id === undefined ? null : asOptStr(entry.parent_scope_id, `goal_edges[${idx}].parent_scope_id`),
+    };
+  });
+
+  const rawSupply = raw.edge_supply === undefined || raw.edge_supply === null ? {} : raw.edge_supply;
+  if (!isObj(rawSupply)) throw new GatewayError(502, "decode_error", "edge_supply must be object");
+  const numOr = (val: unknown, fallback: number): number =>
+    typeof val === "number" && Number.isFinite(val) ? val : fallback;
+  const edge_supply: CausalityEdgeSupply = {
+    item_edges: numOr(rawSupply.item_edges, edges.length),
+    initiative_edges: numOr(rawSupply.initiative_edges, initiative_edges.length),
+    goal_edges: numOr(rawSupply.goal_edges, goal_edges.length),
+    blocking_item_edges: numOr(rawSupply.blocking_item_edges, edges.filter((e) => e.blocking).length),
+    blocking_initiative_edges: numOr(
+      rawSupply.blocking_initiative_edges,
+      initiative_edges.filter((e) => e.blocking).length,
+    ),
+    blocking_goal_edges: numOr(rawSupply.blocking_goal_edges, goal_edges.filter((e) => e.blocking).length),
+    cross_initiative_edges: numOr(
+      rawSupply.cross_initiative_edges,
+      edges.filter((e) => e.cross_initiative).length,
+    ),
+    standalone_items: numOr(
+      rawSupply.standalone_items,
+      items.filter((it) => it.initiative_id === null).length,
+    ),
+    standalone_edges: numOr(rawSupply.standalone_edges, edges.filter((e) => e.standalone).length),
+  };
+
+  return { goals, initiatives, items, edges, initiative_edges, goal_edges, edge_supply };
 }
 
 function decodeAskDetailData(raw: unknown): AskDetailData {
