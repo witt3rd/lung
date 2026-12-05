@@ -14,7 +14,8 @@ so `Lung.CopilotNet` only binds `IO` ports (`httpRequest`, `monoMsNow`, `sleep`,
 * **`mintM`**: exchanges a refresh token for `(bearer, expiresAt)` over an HTTP GET port, mapping
   transport/HTTP errors through `WireError.classify` and `CopilotNetRead.mintFailure` (`mintM_ok`, `mintM_http_err`, `mintM_bad_body`).
 * **`pollStepM`** / **`pollLoopM`**: performs one sleep-and-poll step (`pollStepM_expired`, `pollStepM_token`, `pollStepM_wait`, `pollStepM_bad_reply`) and repeats until a token is saved or an error is raised.
-* **`loginM`**: requests a device code, decodes the grant, prints the user prompt, and runs `pollLoopM` (`loginM_ok`, `loginM_bad_grant`).
+* **`httpGetExceptM` / `mintWithHttpM`**: wraps a raw HTTP request port with `tryCatch` into `Except String String` and drives `mintM` with `throw`, so `Lung.CopilotNet.mint` only passes `Lung.httpRequest` (`httpGetExceptM_ok`, `httpGetExceptM_err`, `mintWithHttpM_ok`, `mintWithHttpM_http_err`, `mintWithHttpM_bad_body`).
+* **`loginM`** / **`loginWithHttpM`**: requests a device code, decodes the grant, prints the user prompt, and runs `pollLoopM` (`loginM_ok`, `loginM_bad_grant`, `loginWithHttpM_bad_grant`, `loginWithHttpM_ok`).
 
 Not proved: that the `IO` interpreter's HTTP transport, monotonic clock, sleep, and credential store
 behave as specified (they need the live GitHub service). `Lung.CopilotNet` is covered by `DeviceFlowCheck`
@@ -127,6 +128,31 @@ def loginM {m : Type → Type} [Monad m]
     let t0 ← monoMsNow
     pollLoopM monoMsNow sleep httpPost save eprintln fail profile t0 g g.interval
 
+/-- Wrap an abstract HTTP request port into `Except String String` for `GET` requests, catching `ε` via `ToString`. -/
+def httpGetExceptM {m : Type → Type} {ε : Type} [Monad m] [MonadExcept ε m] [ToString ε]
+    (httpRequest : String → String → String → String → String → String → m String)
+    (url tok hdrs : String) : m (Except String String) :=
+  tryCatch (do pure (.ok (← httpRequest "GET" url tok hdrs "" "")))
+    (fun e => pure (.error (toString e)))
+
+/-- Exchange a GitHub refresh token for a Copilot bearer token over a raw HTTP request port and `MonadExcept`. -/
+def mintWithHttpM {m : Type → Type} {ε : Type} [Monad m] [MonadExcept ε m] [ToString ε]
+    (httpRequest : String → String → String → String → String → String → m String)
+    (fail : {α : Type} → String → m α)
+    (refresh : String) : m (String × Nat) :=
+  mintM (httpGetExceptM httpRequest) fail refresh
+
+/-- Full device-code login orchestration over a raw HTTP request port, clock, sleep, store, stderr, and `fail` port. -/
+def loginWithHttpM {m : Type → Type} [Monad m]
+    (monoMsNow : m Nat)
+    (sleep : UInt32 → m Unit)
+    (httpRequest : String → String → String → String → String → String → m String)
+    (save : String → Login → m Unit)
+    (eprintln : String → m Unit)
+    (fail : {α : Type} → String → m α)
+    (profile : String) : m Unit :=
+  loginM monoMsNow sleep (fun url hdrs ctype body => httpRequest "POST" url "" hdrs ctype body) save eprintln fail profile
+
 /-! ### Theorems and non-vacuity witnesses -/
 
 theorem mintM_http_err {m : Type → Type} [Monad m] [LawfulMonad m]
@@ -228,6 +254,62 @@ theorem loginM_ok {m : Type → Type} [Monad m] [LawfulMonad m]
         pollLoopM (pure t0) sleep (fun _ _ _ _ => pure dev) save eprintln fail profile t0 g g.interval) := by
   simp [loginM, hg]
 
+theorem httpGetExceptM_ok {ε : Type} [ToString ε]
+    (body url tok hdrs : String) :
+    httpGetExceptM (m := Except ε) (fun _ _ _ _ _ _ => pure body) url tok hdrs =
+      pure (.ok body) := by
+  rfl
+
+theorem httpGetExceptM_err {ε : Type} [ToString ε]
+    (err : ε) (url tok hdrs : String) :
+    httpGetExceptM (m := Except ε) (fun _ _ _ _ _ _ => throw err) url tok hdrs =
+      pure (.error (toString err)) := by
+  rfl
+
+theorem mintWithHttpM_http_err {ε : Type} [ToString ε]
+    (err : ε) (fail : {α : Type} → String → Except ε α) (refresh : String) :
+    mintWithHttpM (m := Except ε) (fun _ _ _ _ _ _ => throw err) fail refresh =
+      fail (mintFailure (WireError.classify (toString err)).1.cls) := by
+  simp [mintWithHttpM, mintM, httpGetExceptM_err]
+
+theorem mintWithHttpM_ok {ε : Type} [ToString ε]
+    (body tok : String) (exp : Nat) (fail : {α : Type} → String → Except ε α) (refresh : String)
+    (hp : parseMint body = .ok (tok, exp)) :
+    mintWithHttpM (m := Except ε) (fun _ _ _ _ _ _ => pure body) fail refresh =
+      pure (tok, exp) := by
+  simp [mintWithHttpM, mintM, httpGetExceptM_ok, hp]
+
+theorem mintWithHttpM_bad_body {ε : Type} [ToString ε]
+    (body msg : String) (fail : {α : Type} → String → Except ε α) (refresh : String)
+    (hp : parseMint body = .error msg) :
+    mintWithHttpM (m := Except ε) (fun _ _ _ _ _ _ => pure body) fail refresh =
+      fail msg := by
+  simp [mintWithHttpM, mintM, httpGetExceptM_ok, hp]
+
+theorem loginWithHttpM_bad_grant {m : Type → Type} [Monad m] [LawfulMonad m]
+    (monoMsNow : m Nat) (sleep : UInt32 → m Unit)
+    (dev err : String)
+    (save : String → Login → m Unit) (eprintln : String → m Unit)
+    (fail : {α : Type} → String → m α)
+    (profile : String)
+    (hg : (parseOAuthReply dev).bind grant = .error err) :
+    loginWithHttpM monoMsNow sleep (fun _ _ _ _ _ _ => pure dev) save eprintln fail profile =
+      fail err :=
+  loginM_bad_grant monoMsNow sleep dev err save eprintln fail profile hg
+
+theorem loginWithHttpM_ok {m : Type → Type} [Monad m] [LawfulMonad m]
+    (t0 : Nat) (sleep : UInt32 → m Unit)
+    (dev : String) (g : Grant)
+    (save : String → Login → m Unit) (eprintln : String → m Unit)
+    (fail : {α : Type} → String → m α)
+    (profile : String)
+    (hg : (parseOAuthReply dev).bind grant = .ok g) :
+    loginWithHttpM (pure t0) sleep (fun _ _ _ _ _ _ => pure dev) save eprintln fail profile =
+      (do
+        eprintln (promptLine g.uri g.userCode)
+        pollLoopM (pure t0) sleep (fun _ _ _ _ => pure dev) save eprintln fail profile t0 g g.interval) :=
+  loginM_ok t0 sleep dev g save eprintln fail profile hg
+
 /-! ### Non-vacuity witnesses -/
 
 example :
@@ -312,5 +394,40 @@ example :
     revert h1
     cases (parseOAuthReply "not json").bind grant <;> simp
   exact loginM_bad_grant (m := Except String) (pure 0) _ "not json" notJson _ _ _ "p" hg
+
+example :
+    httpGetExceptM (m := Except String) (fun _ _ _ _ _ _ => pure "ok") "u" "t" "h" = .ok (.ok "ok") :=
+  httpGetExceptM_ok "ok" "u" "t" "h"
+
+example :
+    httpGetExceptM (m := Except String) (fun _ _ _ _ _ _ => throw "boom") "u" "t" "h" = .ok (.error "boom") :=
+  httpGetExceptM_err "boom" "u" "t" "h"
+
+example :
+    mintWithHttpM (m := Except String) (fun _ _ _ _ _ _ => throw "connection refused") (fun e => .error e) "gh" =
+      .error (mintFailure .transport) := by
+  rw [mintWithHttpM_http_err (ε := String)]
+  have hc : (WireError.classify (toString "connection refused")).1.cls == .transport := by native_decide
+  have heq : (WireError.classify (toString "connection refused")).1.cls = .transport := eq_of_beq hc
+  rw [heq]
+
+example :
+    mintWithHttpM (m := Except String) (fun _ _ _ _ _ _ => pure r#"{"token":"tok","expires_at":400}"#) (fun e => .error e) "gh" =
+      .ok ("tok", 100000) := by
+  have hp : parseMint r#"{"token":"tok","expires_at":400}"# = .ok ("tok", 100000) := by
+    have h1 : (match parseMint r#"{"token":"tok","expires_at":400}"# with | .ok p => p == ("tok", 100000) | _ => false) = true := by native_decide
+    revert h1
+    cases parseMint r#"{"token":"tok","expires_at":400}"# <;> simp
+  exact mintWithHttpM_ok (ε := String) r#"{"token":"tok","expires_at":400}"# "tok" 100000 _ "gh" hp
+
+example :
+    loginWithHttpM (m := Except String) (pure 0) (fun _ => pure ())
+      (fun _ _ _ _ _ _ => pure "not json") (fun _ _ => pure ()) (fun _ => pure ()) (fun e => .error e) "p" =
+      .error notJson := by
+  have hg : (parseOAuthReply "not json").bind grant = .error notJson := by
+    have h1 : (match (parseOAuthReply "not json").bind grant with | .error e => e == notJson | _ => false) = true := by native_decide
+    revert h1
+    cases (parseOAuthReply "not json").bind grant <;> simp
+  exact loginWithHttpM_bad_grant (m := Except String) (pure 0) _ "not json" notJson _ _ _ "p" hg
 
 end LungSpec.CopilotNetFlow
