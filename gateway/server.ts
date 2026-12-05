@@ -799,6 +799,7 @@ async function readSessionMeta(metaPath: string): Promise<ChatSessionMeta | null
       session_id: parsed.session_id,
       steward: parsed.steward,
       project: typeof parsed.project === "string" ? parsed.project : null,
+      title: typeof parsed.title === "string" && parsed.title.trim() ? parsed.title.trim() : null,
       created_at_ms: typeof parsed.created_at_ms === "number" ? parsed.created_at_ms : 0,
       updated_at_ms: typeof parsed.updated_at_ms === "number" ? parsed.updated_at_ms : 0,
     };
