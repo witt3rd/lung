@@ -187,10 +187,24 @@
       detail && typeof detail.evidence_refs.project === "string"
         ? detail.evidence_refs.project
         : null;
+    const lines: string[] = [
+      `Help me evaluate decision ${askId} (${detail?.reason_code ?? summary?.reason_code ?? "ask"}, status: ${detail?.status ?? "open"}):`,
+      `Question: ${q}`,
+    ];
+    if (detail?.why_yours) lines.push(`Why yours: ${detail.why_yours}`);
+    if (detail?.worst_consequence && Object.keys(detail.worst_consequence).length > 0) {
+      lines.push(`Worst consequence: ${JSON.stringify(detail.worst_consequence)}`);
+    }
+    if (detail?.options && detail.options.length > 0) {
+      lines.push(`Options: ${detail.options.map((o) => `${o.id} (${o.label})`).join("; ")}`);
+    }
+    if (detail?.evidence_refs && Object.keys(detail.evidence_refs).length > 0) {
+      lines.push(`Evidence refs: ${JSON.stringify(detail.evidence_refs)}`);
+    }
     onAskSteward({
       project: proj,
-      label: `Decision ${askId}`,
-      prompt: `Help me evaluate open decision ${askId} (${detail?.reason_code ?? summary?.reason_code ?? "ask"}): "${q}"`,
+      label: `Decision · ${q.slice(0, 42)}`,
+      prompt: lines.join("\n"),
     });
   }
 </script>
