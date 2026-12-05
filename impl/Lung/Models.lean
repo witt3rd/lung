@@ -1,4 +1,5 @@
 import LungSpec.Policy
+import LungSpec.ModelsRead
 /-! Which model each kind of agent runs, resolved in one place (rung-fleet props 9).
 
 Precedence, most specific first: `LUNG_MODEL_<KIND>` (the per-role override), then `LUNG_MODEL` (the fleet-level
@@ -15,15 +16,12 @@ open LungSpec.Policy (Kind)
 /-- Which model an agent runs and how it reaches it (`LungSpec.Policy.Route`). -/
 abbrev Route := LungSpec.Policy.Route
 
-/-- The kind of this process: what the two variables say is `LungSpec.Policy.kindOf`. -/
-def thisKind : IO Kind := do
-  pure (LungSpec.Policy.kindOf (← IO.getEnv LungSpec.Policy.roleVar) (← IO.getEnv LungSpec.Policy.agentKindVar))
+/-- The kind of this process: delegates to `LungSpec.ModelsRead.thisKindM` over `IO.getEnv`. -/
+def thisKind : IO Kind :=
+  LungSpec.ModelsRead.thisKindM (fun k => (IO.getEnv k : IO (Option String)))
 
-/-- The route of a kind: the variables' values, resolved by `LungSpec.Policy.routeOf` (proved: the per-role setting wins, then the fleet's, then the house default), with `cache` attached as route data. -/
-def resolve (kind : Kind) (get : String → IO (Option String) := fun k => (IO.getEnv k : IO (Option String))) (cache : Option String := none) : IO Route := do
-  let v := LungSpec.Policy.modelVarOf kind
-  let r := LungSpec.Policy.routeOf kind (← IO.getEnv LungSpec.Policy.profileVar) (← IO.getEnv LungSpec.Policy.providerVar)
-    (← get v) (← get LungSpec.Policy.modelVar)
-  pure { r with cache }
+/-- The route of a kind: delegates to `LungSpec.ModelsRead.resolveM` over `IO.getEnv` and `get`, with `cache` attached as route data. -/
+def resolve (kind : Kind) (get : String → IO (Option String) := fun k => (IO.getEnv k : IO (Option String))) (cache : Option String := none) : IO Route :=
+  LungSpec.ModelsRead.resolveM (fun k => (IO.getEnv k : IO (Option String))) get kind cache
 
 end Lung.Models
