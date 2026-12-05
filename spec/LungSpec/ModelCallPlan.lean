@@ -1,3 +1,4 @@
+import Std.Time
 import LungSpec.Reply
 import LungSpec.Off
 import LungSpec.CacheMark
@@ -54,6 +55,60 @@ structure StatsSnap where
   lastEnd : Nat
   gateMs : Nat
   tools : CallNumbers.Tools
+
+/-- Configuration and port hooks for `storeCallsFromToolsM` and `callModelWithHooksM`,
+parameterized over the monad `m`, reference type `R`, tool type `T`, error type `E`,
+reasoning config type `RC`, and journal type `J`. -/
+structure ModelCallHooks (m : Type → Type) (R : Type → Type) (T E RC J : Type) where
+  getRef : ∀ {α : Type}, R α → m α
+  modifyRef : ∀ {α : Type}, R α → (α → α) → m Unit
+  getStatsSnap : m StatsSnap
+  setIntakeStats : List Block → Nat → Nat → m Unit
+  setPostCallStats : Nat → m Unit
+  applyReplyStats : ReplyAction → m Unit
+  log : String → m Unit
+  rand : Nat → Nat → m Nat
+  sleep : UInt32 → m Unit
+  offActive : m Bool
+  renderCtx : Array String → List Block → Array Stored.Msg
+  monoNanosNow : m Nat
+  nowTimestamp : m Std.Time.Timestamp
+  toolName : T → String
+  toolValid : T → LeanJson.Compat.Json → Bool
+  chatReplyW :
+    Option String → String → String → String → UInt32 → Bool → CallProgress.Kind →
+      m (Except E (Except String WireReply.Reply))
+  chatBody :
+    String → Option Nat → Array Stored.Msg → List VbmLlm.OpenAI.Tool → Bool → Bool →
+      Option String → Option Nat → String
+  classifyError : String → ProviderFailure × String
+  errToString : E → String
+  noteRec : CallNumbers.Rec → m Unit
+  putText : String → m Payload
+  recordReasoning : RC → J → Option String → Option Nat → m Unit
+  weigh : Option VbmLlm.OpenAI.Usage → Nat
+
+/-- Per-run environment values bound by `callModelWithHooksM`. -/
+structure ModelCallEnv (R : Type → Type) (T RC J : Type) where
+  storeRef : R (Array String)
+  callsRef : R (Array Stored.Call)
+  tools : Array T
+  toolDecls : List VbmLlm.OpenAI.Tool
+  model : String
+  base : String
+  key : String
+  cp : Option String
+  sysText : String
+  maxTokens : Option Nat
+  httpMs : Nat
+  reasoningOpt : Option String
+  window : Nat
+  ctxLimit : Nat
+  cache : Option String
+  spend : Option SpendRun.Settings
+  outcomes : Bool
+  reasoningCfg : Option RC
+  journal : Option J
 
 /-- Monadic orchestration of `storeCalls`: checks each native call with `callCheck`, stores
 arguments when `some`, and numbers the resulting `ToolCall`s from `base`. -/
@@ -135,6 +190,60 @@ def callModelM {m : Type → Type} [Monad m]
     let cutNotePayload ← act.cutNote.mapM fun (line, text) => do log line; putText text
     recordReasoning act.reasoning act.reasoningTokens
     pure (finish payload act.weight cs act.cut cutNotePayload)
+
+/-- Store and validate native tool calls against `tools` using `toolName`/`toolValid` callbacks. -/
+def storeCallsWithM {m : Type → Type} [Monad m] {T : Type}
+    (toolName : T → String) (toolValid : T → LeanJson.Compat.Json → Bool)
+    (put : String → m Payload) (tools : Array T)
+    (base : Nat) (native : Array Stored.Call) : m (List ToolCall) :=
+  storeCallsM put (tools.toList.map toolName)
+    (fun slot j => (tools[slot]?.map (fun t => toolValid t j)).getD false)
+    base native.toList
+
+/-- Store and validate native tool calls against `tools` using `toolName`/`toolValid` from
+`ModelCallHooks`. -/
+def storeCallsFromToolsM {m : Type → Type} [Monad m] {R : Type → Type} {T E RC J : Type}
+    (h : ModelCallHooks m R T E RC J) (put : String → m Payload) (tools : Array T)
+    (base : Nat) (native : Array Stored.Call) : m (List ToolCall) :=
+  storeCallsWithM h.toolName h.toolValid put tools base native
+
+/-- Execute one model call using `ModelCallHooks` and `ModelCallEnv`, delegating all
+orchestration to `callModelM`. -/
+def callModelWithHooksM {m : Type → Type} [Monad m] {R : Type → Type} {T E RC J : Type}
+    (h : ModelCallHooks m R T E RC J) (e : ModelCallEnv R T RC J) (req : LlmReq) :
+    m (List SEvent) :=
+  callModelM
+    (h.getRef e.storeRef)
+    h.getStatsSnap
+    h.log
+    h.setIntakeStats
+    h.rand
+    (fun ms => h.sleep ms.toUInt32)
+    h.offActive
+    h.renderCtx
+    (fun msgs toolsOff cacheAt _closing =>
+      let body := h.chatBody e.model e.maxTokens msgs e.toolDecls toolsOff true e.reasoningOpt cacheAt
+      (do
+        let result ← h.chatReplyW e.cp e.base e.key body e.httpMs.toUInt32
+          (agentInitiated msgs) (progressKind (closingK e.outcomes e.ctxLimit req))
+        pure (result.mapError fun err => h.classifyError (h.errToString err))))
+    h.monoNanosNow
+    (do pure (← h.nowTimestamp).toMillisecondsSinceUnixEpoch.val.toNat)
+    h.setPostCallStats
+    h.noteRec
+    h.applyReplyStats
+    (fun native => do
+      let base := (← h.getRef e.callsRef).size
+      h.modifyRef e.callsRef (· ++ native)
+      pure base)
+    (storeCallsFromToolsM h h.putText e.tools)
+    h.putText
+    (fun text tokens =>
+      if let (some rc, some j) := (e.reasoningCfg, e.journal) then
+        h.recordReasoning rc j text tokens
+      else pure ())
+    ⟨e.window, e.ctxLimit, e.outcomes, e.sysText, e.cache, e.model, e.spend, h.weigh⟩
+    req
 
 /-! ## Theorems -/
 
@@ -338,6 +447,146 @@ example :
       cfg req = [Off.callEvent] := by
   dsimp only
   rw [callModelM_off (href := rfl) (hdel := rfl)]
+  rfl
+
+/-- `storeCallsFromToolsM` on empty `native` returns `[]` without invoking `put`. -/
+theorem storeCallsFromToolsM_nil {m : Type → Type} [Monad m] [LawfulMonad m]
+    {R : Type → Type} {T E RC J : Type}
+    (h : ModelCallHooks m R T E RC J) (put : String → m Payload) (tools : Array T) (base : Nat) :
+    storeCallsFromToolsM h put tools base #[] = pure [] := by
+  simp [storeCallsFromToolsM, storeCallsWithM, storeCallsM_nil]
+
+/-- `storeCallsFromToolsM` on a single native call delegates to `storeCallsM` with `h.toolName`
+and `h.toolValid`. -/
+theorem storeCallsFromToolsM_singleton {m : Type → Type} [Monad m] [LawfulMonad m]
+    {R : Type → Type} {T E RC J : Type}
+    (h : ModelCallHooks m R T E RC J) (put : String → m Payload) (tools : Array T) (base : Nat)
+    (c : Stored.Call) :
+    storeCallsFromToolsM h put tools base #[c] =
+      storeCallsM put (tools.toList.map h.toolName)
+        (fun slot j => (tools[slot]?.map (fun t => h.toolValid t j)).getD false) base [c] := rfl
+
+/-- `callModelWithHooksM` when `plan.refused = some (line, ev)` logs `line` and returns `[ev]`
+without sleeping or calling `chatReplyW`. -/
+theorem callModelWithHooksM_refused {m : Type → Type} [Monad m] [LawfulMonad m]
+    {R : Type → Type} {T E RC J : Type}
+    (h : ModelCallHooks m R T E RC J) (e : ModelCallEnv R T RC J) (req : LlmReq)
+    (st : Array String) (sx : StatsSnap) (line : String) (ev : SEvent)
+    (hst : h.getRef e.storeRef = pure st)
+    (hsx : h.getStatsSnap = pure sx)
+    (href : (intake e.window sx.prevCtx sx.prevEpoch sx.breaks req).refused = some (line, ev)) :
+    callModelWithHooksM h e req = (do
+      let plan := intake e.window sx.prevCtx sx.prevEpoch sx.breaks req
+      h.log plan.say
+      plan.warn.forM h.log
+      h.setIntakeStats plan.prevCtx plan.prevEpoch plan.breaks
+      h.log line
+      pure [ev]) := by
+  unfold callModelWithHooksM
+  rw [hst, hsx]
+  exact callModelM_refused st sx h.log h.setIntakeStats h.rand (fun ms => h.sleep ms.toUInt32)
+    h.offActive h.renderCtx _ h.monoNanosNow _ h.setPostCallStats h.noteRec h.applyReplyStats
+    _ (storeCallsFromToolsM h h.putText e.tools) h.putText _
+    ⟨e.window, e.ctxLimit, e.outcomes, e.sysText, e.cache, e.model, e.spend, h.weigh⟩ req
+    line ev href
+
+/-- `callModelWithHooksM` when `plan.refused = none`, `plan.delay = none`, and `h.offActive`
+returns `true` logs `Off.offSay` and returns `[Off.callEvent]` without calling `chatReplyW`. -/
+theorem callModelWithHooksM_off {m : Type → Type} [Monad m] [LawfulMonad m]
+    {R : Type → Type} {T E RC J : Type}
+    (h : ModelCallHooks m R T E RC J) (e : ModelCallEnv R T RC J) (req : LlmReq)
+    (st : Array String) (sx : StatsSnap)
+    (hst : h.getRef e.storeRef = pure st)
+    (hsx : h.getStatsSnap = pure sx)
+    (hoff : h.offActive = pure true)
+    (href : (intake e.window sx.prevCtx sx.prevEpoch sx.breaks req).refused = none)
+    (hdel : (intake e.window sx.prevCtx sx.prevEpoch sx.breaks req).delay = none) :
+    callModelWithHooksM h e req = (do
+      let plan := intake e.window sx.prevCtx sx.prevEpoch sx.breaks req
+      h.log plan.say
+      plan.warn.forM h.log
+      h.setIntakeStats plan.prevCtx plan.prevEpoch plan.breaks
+      h.log Off.offSay
+      pure [Off.callEvent]) := by
+  unfold callModelWithHooksM
+  rw [hst, hsx, hoff]
+  exact callModelM_off st sx h.log h.setIntakeStats h.rand (fun ms => h.sleep ms.toUInt32)
+    h.renderCtx _ h.monoNanosNow _ h.setPostCallStats h.noteRec h.applyReplyStats
+    _ (storeCallsFromToolsM h h.putText e.tools) h.putText _
+    ⟨e.window, e.ctxLimit, e.outcomes, e.sysText, e.cache, e.model, e.spend, h.weigh⟩ req
+    href hdel
+
+/-! ## Non-vacuity witnesses for `ModelCallHooks` / `ModelCallEnv` -/
+
+private def sampleStatsId : StatsSnap :=
+  ⟨[], 0, 0, 0, 0, .none⟩
+
+private def sampleHooksId : ModelCallHooks Id (fun α => α) String String Unit Unit where
+  getRef := fun r => r
+  modifyRef := fun _ _ => ()
+  getStatsSnap := sampleStatsId
+  setIntakeStats := fun _ _ _ => ()
+  setPostCallStats := fun _ => ()
+  applyReplyStats := fun _ => ()
+  log := fun _ => ()
+  rand := fun lo _ => lo
+  sleep := fun _ => ()
+  offActive := false
+  renderCtx := fun _ _ => #[]
+  monoNanosNow := 0
+  nowTimestamp := Std.Time.Timestamp.ofMillisecondsSinceUnixEpoch 0
+  toolName := fun t => t
+  toolValid := fun _ _ => true
+  chatReplyW := fun _ _ _ _ _ _ _ => .error "unreachable"
+  chatBody := fun _ _ _ _ _ _ _ _ => ""
+  classifyError := fun msg => (⟨.output, none⟩, msg)
+  errToString := fun e => e
+  noteRec := fun _ => ()
+  putText := fun _ => .ref 0 0
+  recordReasoning := fun _ _ _ _ => ()
+  weigh := fun _ => 1
+
+private def sampleEnvId (window ctxLimit : Nat) : ModelCallEnv (fun α => α) String Unit Unit where
+  storeRef := #["sys"]
+  callsRef := #[]
+  tools := #["bash"]
+  toolDecls := []
+  model := "m"
+  base := ""
+  key := ""
+  cp := none
+  sysText := "sys"
+  maxTokens := none
+  httpMs := 1000
+  reasoningOpt := none
+  window := window
+  ctxLimit := ctxLimit
+  cache := none
+  spend := none
+  outcomes := false
+  reasoningCfg := none
+  journal := none
+
+example : storeCallsFromToolsM (m := Id) sampleHooksId (fun _ => .ref 0 0) #["bash"] 10 #[] = [] := by
+  rw [storeCallsFromToolsM_nil (m := Id)]
+  rfl
+
+example :
+    let req : LlmReq := ⟨[Block.user 0 (.ref 1 20)], false, 0, 0, false, false⟩
+    callModelWithHooksM (m := Id) sampleHooksId (sampleEnvId 10 10) req =
+      [.llmFailed ⟨.overflow, none⟩] := by
+  dsimp only
+  rw [callModelWithHooksM_refused (m := Id) sampleHooksId (sampleEnvId 10 10) _ #["sys"] sampleStatsId
+    overflowSay (.llmFailed ⟨.overflow, none⟩) rfl rfl rfl]
+  rfl
+
+example :
+    let hooks := { sampleHooksId with offActive := true }
+    let req : LlmReq := ⟨[], false, 0, 0, false, false⟩
+    callModelWithHooksM (m := Id) hooks (sampleEnvId 1000 1000) req = [Off.callEvent] := by
+  dsimp only
+  rw [callModelWithHooksM_off (m := Id) { sampleHooksId with offActive := true } (sampleEnvId 1000 1000) _
+    #["sys"] sampleStatsId rfl rfl rfl rfl rfl]
   rfl
 
 end LungSpec.ModelCallPlan
