@@ -1,0 +1,81 @@
+{
+  "initiative_id": "c1607982-42d7-4395-8bc3-de3937f56e26",
+  "initiative_slug": "I-12",
+  "assessment": {
+    "current_state": "On main, six of the seven decision-0076 unwired specs from plan-I-12-0 (MemoryNote, MemoryRecallJudge, MemoryRoute, MemoryReflect, MemoryStage, MemoryPromote) and six of the seven specs from plan-I-12-1 (MemoryWire S6 cost_pico/score, MemoryObs S7 costPico, JournalEvents S3 memory.call, MemoryHealth S5, WorkPlan S8 LUNG_RUN_ID, and MemoryBanks S10/S11 capability split + projects allow-list + visibility + confidential ZDR) are landed, with memory OFF everywhere and NO seeds. Still missing before wiring judged recall (slice 13) and reflective retain with staging (slice 17): (1) spec/LungSpec/MemoryMeasure.lean (slice 12b: recall precision Tally, per-note NoteTally {considered, recalled, used, failedAfterInject}, and evidence-gated reviewTrigger over owner-configured floors without calendar timers), which also unblocks I-20's MemoryShadowGate; (2) spec/LungSpec/MemoryTools.lean & spec/LungSpec/MemoryWiring.lean alignment with S10/S11 (toolsOf gating memory_tools=['search'] vs ['search','retain'] so retain_auto=true, retain_tool=false does not expose memory_retain, plus MemoryWiring.banks_profile_accepted for S10/S11 profiles); (3) spec/LungSpec/WorkProfile.lean & spec/LungSpec/WorkPlan.lean wiring of S10/S11 host-profile fields (recall, retain_auto, retain_tool, projects, visibility) and the memory_requires_telemetry refusal; (4) spec/LungSpec/MemoryObs.lean optional epoch-ms `at` timestamp for W1 + MemoryRecallJudge.lean integration of MemoryPromote.filterRevoked (`revoked_not_candidate`); and (5) spec/LungSpec/TelemetryLifecycle.lean S9 `memoryAttached` mark + docs S12/S13 corrections (decision 0073 correction note, docs/limits.md sequential-lookup note, docs/memory-operations.md purge/egress/inventory).",
+    "rationale": "Per AGENTS.md (spec-first, branch-by-abstraction with no feature flags per decision 0081) and docs/memory-rollout.md \u00a74 P0, judged recall (slice 13) and reflective retain with staging (slice 17) cannot be wired into impl/Lung/ (CoreMain, Memory, Roles, WorkMain) until the remaining P0/0076 spec contracts land: MemoryMeasure (slice 12b), S10/S11 wiring across MemoryTools/MemoryWiring and WorkProfile/WorkPlan, S9 TelemetryLifecycle memoryAttached, and S12/S13 operational docs. Factoring wave 2 into 7 small (~150-line), file-disjoint, offline-verifiable items avoids every file held by active waves (I-03 Instances/DispatchRunCli/TelemetryShip/scoreboards, I-04 .land/areas.json, I-06 QueueCli/PoolQueue/Orientation, I-07 Steward/StewardRun/ServeRead, I-08 IncidentDb*, I-09 Doctor/Impact*, I-11 GateProgress/Policy/RunLimits/Heartbeat, I-13 DispatchTick/JournalEvents/WorkLaunch/WorkSteps/WorkMain, I-14 ui/, I-15 CloudProbe/OnboardMain, I-19 ServeMain/BlockedDigestPort, I-20 CallProgressReport/JudgeReportMain, I-21 ReleaseManifestCheck/PoolQueue/ServeMain) and serializes only the MemoryWiring -> MemoryTools and WorkProfile -> WorkPlan dependencies.",
+    "priorities": "P0: (1) i12-memory-measure-spec (spec/LungSpec/MemoryMeasure.lean \u2014 unblocks judged-recall accounting, per-note reviewTrigger, and I-20 MemoryShadowGate); (2) i12-memory-wiring-s10-tools-key (spec/LungSpec/MemoryWiring.lean \u2014 read optional memory_tools key for S10 and extend banks_profile_accepted); (3) i12-memory-tools-s10-gating (spec/LungSpec/MemoryTools.lean \u2014 gate memory_retain on S10 memory_tools when present while preserving toolsOf_off/toolsOf_search_only, depends on i12-memory-wiring-s10-tools-key); (4) i12-workprofile-s10-s11-memory (spec/LungSpec/WorkProfile.lean \u2014 parse S10/S11 recall/retain_auto/retain_tool/projects/visibility keys with typed refusals). P1: (5) i12-workplan-s11-visibility-telemetry (spec/LungSpec/WorkPlan.lean \u2014 enforce attachFor/attachOk visibility + ZDR and memory_requires_telemetry refusal, depends on i12-workprofile-s10-s11-memory); (6) i12-telemetry-lifecycle-memory-attached (spec/LungSpec/TelemetryLifecycle.lean \u2014 S9 memoryAttached mark emitting bank count, write, zdr); (7) i12-memory-docs-s12-s13 (docs/decisions/0073-lung-memory-via-prospecta.md, docs/limits.md, docs/memory-operations.md \u2014 S12 sequential/no-breaker/merge-by-score corrections and S13 purge/egress/inventory procedures, LAND_INERT docs).",
+    "risks": "Worker sandboxes are offline and cannot connect to Postgres, ClickHouse, Prospecta, or OpenRouter decision models, so every code item stays strictly in pure spec/LungSpec/*.lean modules (0 sorry, LeanJson.Compat only, no Lean.Data.Json, with non-vacuity witnesses for every conditional theorem). Note that docs/decisions/0073-lung-memory-via-prospecta.md appends a dated Correction paragraph without rewriting history. Wiring slices (W1 in impl/Lung/Memory.lean, slice 13 judged recall in impl/Lung/CoreMain.lean, slice 17 reflective retain, and W2 migration 0002 in docs/telemetry/migrations/) remain deferred to wave 3 once these S10/S11/MemoryMeasure spec contracts land."
+  },
+  "items": [
+    {
+      "slug": "i12-memory-measure-spec",
+      "title": "Memory (I-12 slice 12b): add unwired LungSpec.MemoryMeasure spec with recall precision Tally, per-note NoteTally accounting, and evidence-gated reviewTrigger proofs",
+      "files": [
+        "spec/LungSpec/MemoryMeasure.lean"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i12-memory-wiring-s10-tools-key",
+      "title": "Memory (I-12 S10): parse optional memory_tools key in LungSpec.MemoryWiring and extend banks_profile_accepted for S10 capability profiles",
+      "files": [
+        "spec/LungSpec/MemoryWiring.lean"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i12-memory-tools-s10-gating",
+      "title": "Memory (I-12 S10): gate LungSpec.MemoryTools.toolsOf on S10 memory_tools (search vs retain) while preserving toolsOf_off and toolsOf_search_only",
+      "files": [
+        "spec/LungSpec/MemoryTools.lean"
+      ],
+      "deps": [
+        "i12-memory-wiring-s10-tools-key"
+      ],
+      "priority": 0
+    },
+    {
+      "slug": "i12-workprofile-s10-s11-memory",
+      "title": "Memory (I-12 S10/S11): parse recall, retain_auto, retain_tool, projects, and visibility in LungSpec.WorkProfile with typed refusals",
+      "files": [
+        "spec/LungSpec/WorkProfile.lean"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i12-workplan-s11-visibility-telemetry",
+      "title": "Memory (I-12 S11): wire MemoryBanks.attachFor visibility/ZDR and memory_requires_telemetry refusal into LungSpec.WorkPlan",
+      "files": [
+        "spec/LungSpec/WorkPlan.lean"
+      ],
+      "deps": [
+        "i12-workprofile-s10-s11-memory"
+      ],
+      "priority": 1
+    },
+    {
+      "slug": "i12-telemetry-lifecycle-memory-attached",
+      "title": "Memory (I-12 S9): add memoryAttached mark (bank count, write, zdr) to LungSpec.TelemetryLifecycle with emitted_off proofs",
+      "files": [
+        "spec/LungSpec/TelemetryLifecycle.lean"
+      ],
+      "deps": [],
+      "priority": 1
+    },
+    {
+      "slug": "i12-memory-docs-s12-s13",
+      "title": "Memory (I-12 S12/S13): append 0073 correction, add docs/limits.md sequential-lookup note, and document purge/egress/inventory in docs/memory-operations.md",
+      "files": [
+        "docs/decisions/0073-lung-memory-via-prospecta.md",
+        "docs/limits.md",
+        "docs/memory-operations.md"
+      ],
+      "deps": [],
+      "priority": 1
+    }
+  ]
+}
