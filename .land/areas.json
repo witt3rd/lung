@@ -306,7 +306,16 @@
         "scripts/scoreboard/lung-dispatch.txt",
         "scripts/scoreboard/lung-queue.txt",
         "scripts/scoreboard/lung-serve.txt",
-        "scripts/scoreboard/lung-steward.txt"
+        "scripts/scoreboard/lung-steward.txt",
+        "spec/LungSpec/ScheduleScore.lean",
+        "spec/LungSpec/AllowanceLedger.lean",
+        "spec/LungSpec/AllowanceWire.lean",
+        "spec/LungSpec/IdentityDb.lean",
+        "impl/Lung/IdentityDb.lean",
+        "spec/LungSpec/StatePort.lean",
+        "impl/Lung/DeploymentPort.lean",
+        "impl/Lung/TenantPort.lean",
+        "spec/LungSpec/Impact*.lean"
       ],
       "exclude": [
         "spec/LungSpec/PoolSession.lean"
@@ -852,7 +861,16 @@
         "scripts/scoreboard/lung-telemetry.txt",
         "scripts/scoreboard/lung-orchestrate.txt",
         "scripts/scoreboard/lung-judge-report.txt",
-        "scripts/scoreboard/lung-protected.txt"
+        "scripts/scoreboard/lung-protected.txt",
+        "spec/LungSpec/ScheduleScore.lean",
+        "spec/LungSpec/AllowanceLedger.lean",
+        "spec/LungSpec/AllowanceWire.lean",
+        "spec/LungSpec/IdentityDb.lean",
+        "impl/Lung/IdentityDb.lean",
+        "spec/LungSpec/StatePort.lean",
+        "impl/Lung/DeploymentPort.lean",
+        "impl/Lung/TenantPort.lean",
+        "spec/LungSpec/Impact*.lean"
       ],
       "steps": [
         {
