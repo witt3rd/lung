@@ -16,7 +16,7 @@ Voice is implemented as a first-class **Channel Adapter** (`cloud/channels/voice
 
 1. **Self-hosted LiveKit SFU + SIP Ingress + LiveKit Agents cascade:**
    - Runs identically on LAN (`livekit-server` + `livekit-sip` container) and cloud deployments alongside Cloudflare Workers + Supabase + ClickHouse.
-   - Cascade pipeline (**STT → LLM with tools → sentence-buffered streaming TTS**) routed through **OpenRouter** (`voice_stt`, `everyday`, `voice_tts` in `lung.project_model_routes`), keeping full model portability, fallback routing, and single-key ephemeral brokerage via `cloud/broker/`.
+   - Pure voice channel adapter (**WebRTC/SIP + Silero VAD + barge-in + OpenRouter STT/TTS**) delegating **100%** of LLM reasoning, tools, guardrails, spend accounting, and Postgres `0027` chat persistence to our **ONE shared Lung gateway** (`LungGatewayLLM` -> `/v1/commands/send_chat` for stewards, `/api/ask/sessions/<id>/messages` for product users) — identical to Web and Telegram, with zero duplicated agent logic or direct LLM calls in the voice worker.
    - **Silero VAD + turn detection + barge-in:** user speech interrupts in-flight TTS immediately without corrupting monotonic `seq` in `lung.chat_events`.
 2. **Unified transcript & persistence (`0027_chat_sessions` + `0028_voice_channel`):**
    - Every voice call creates a standard `lung.chat_sessions` row (`voice-<room>`) and appends `user`, `status`, `assistant`, `usage`, and `turnEnd` events to `lung.chat_events`, complete with fast-model auto-titling. Calls can be read or continued by text in Web UI or Telegram.

@@ -53,7 +53,7 @@ services:
       LIVEKIT_API_SECRET: "${LIVEKIT_API_SECRET:-secret}"
       OPENROUTER_API_KEY: "${OPENROUTER_API_KEY:-}"
       OPENROUTER_BASE_URL: "${OPENROUTER_BASE_URL:-https://openrouter.ai/api/v1}"
-      LUNG_VOICE_LLM_MODEL: "${LUNG_VOICE_LLM_MODEL:-deepseek/deepseek-v4.1-flash-1017}"
+      LUNG_APP_URL: "${LUNG_APP_URL:-}"
       LUNG_VOICE_STT_MODEL: "${LUNG_VOICE_STT_MODEL:-openai/whisper-large-v3}"
       LUNG_VOICE_TTS_MODEL: "${LUNG_VOICE_TTS_MODEL:-elevenlabs/eleven_flash_v2_5}"
       LUNG_VOICE_TTS_VOICE: "${LUNG_VOICE_TTS_VOICE:-alloy}"
