@@ -33,6 +33,10 @@ export interface EdgeGatewayConfig {
 		put(key: string, value: ArrayBuffer | ReadableStream | string, opts?: Record<string, unknown>): Promise<unknown>;
 		get(key: string): Promise<{ body: ReadableStream; size: number; httpMetadata?: { contentType?: string } } | null>;
 	};
+	/** Optional upstream Lung gateway URL for forwarding `/v1/commands/*` (e.g. cancel, retry, steer, resubmit, submit, hold, approve_confirmation). */
+	gatewayUrl?: string;
+	/** Optional bearer token for authenticating to `gatewayUrl`. */
+	gatewayToken?: string;
 	/** Optional custom fetch implementation (defaults to globalThis.fetch). */
 	fetch?: typeof globalThis.fetch;
 }
@@ -142,6 +146,324 @@ export async function resolveAuthMe(
 		supabase_anon_key: cfg.supabaseAnonKey || null,
 		principal: row?.principal ?? null
 	};
+}
+
+function parseIdempotencyKey(
+	body: Record<string, unknown>
+): { ok: true; key: string | null } | { ok: false; detail: string } {
+	if (body.idempotency_key === undefined || body.idempotency_key === null) {
+		return { ok: true, key: null };
+	}
+	if (typeof body.idempotency_key !== 'string' || !body.idempotency_key.trim()) {
+		return { ok: false, detail: 'idempotency_key must be a non-empty string' };
+	}
+	return { ok: true, key: body.idempotency_key.trim() };
+}
+
+function parseOptionalStr(
+	val: unknown,
+	field: string
+): { ok: true; value: string | undefined } | { ok: false; detail: string } {
+	if (val === undefined || val === null) return { ok: true, value: undefined };
+	if (typeof val !== 'string' || !val.trim() || val.includes('\0')) {
+		return { ok: false, detail: `${field} must be a non-empty string` };
+	}
+	return { ok: true, value: val.trim() };
+}
+
+function parseOptionalStrArray(
+	val: unknown,
+	field: string
+): { ok: true; value: string[] | undefined } | { ok: false; detail: string } {
+	if (val === undefined || val === null) return { ok: true, value: undefined };
+	if (!Array.isArray(val) || !val.every((x) => typeof x === 'string' && x.trim().length > 0 && !x.includes('\0'))) {
+		return { ok: false, detail: `${field} must be an array of non-empty strings` };
+	}
+	return { ok: true, value: val.map((x) => (x as string).trim()) };
+}
+
+const FORWARDED_COMMANDS = new Set([
+	'cancel',
+	'retry',
+	'steer',
+	'resubmit',
+	'submit',
+	'hold',
+	'approve_confirmation'
+]);
+
+function validateForwardedCommand(
+	cmd: string,
+	body: Record<string, unknown>,
+	idempotencyKey: string | null
+): { ok: true; payload: Record<string, unknown> } | { ok: false; detail: string } {
+	const payload: Record<string, unknown> = {};
+	if (idempotencyKey !== null) payload.idempotency_key = idempotencyKey;
+
+	if (cmd === 'cancel' || cmd === 'retry') {
+		const rawId = body.id !== undefined ? body.id : body.item_id;
+		if (typeof rawId !== 'string' || !rawId.trim()) {
+			return { ok: false, detail: 'id must be a non-empty string' };
+		}
+		payload.id = rawId.trim();
+		const q = parseOptionalStr(body.queue, 'queue');
+		if (!q.ok) return q;
+		payload.queue = q.value ?? 'pool';
+		if (cmd === 'cancel') {
+			const tok = parseOptionalStr(body.confirmation_token, 'confirmation_token');
+			if (!tok.ok) return tok;
+			if (tok.value !== undefined) payload.confirmation_token = tok.value;
+		}
+		return { ok: true, payload };
+	}
+
+	if (cmd === 'steer') {
+		const rawId = body.id !== undefined ? body.id : body.item_id;
+		if (typeof rawId !== 'string' || !rawId.trim()) {
+			return { ok: false, detail: 'id must be a non-empty string' };
+		}
+		if (typeof body.text !== 'string' || !body.text.trim() || body.text.includes('\0')) {
+			return { ok: false, detail: 'text must be a non-empty string' };
+		}
+		const q = parseOptionalStr(body.queue, 'queue');
+		if (!q.ok) return q;
+		payload.id = rawId.trim();
+		payload.text = body.text.trim();
+		payload.queue = q.value ?? 'pool';
+		return { ok: true, payload };
+	}
+
+	if (cmd === 'resubmit') {
+		const rawId = body.id !== undefined ? body.id : body.item_id;
+		if (typeof rawId !== 'string' || !rawId.trim()) {
+			return { ok: false, detail: 'id must be a non-empty string' };
+		}
+		const q = parseOptionalStr(body.queue, 'queue');
+		if (!q.ok) return q;
+		const to = parseOptionalStr(body.to, 'to');
+		if (!to.ok) return to;
+		const profile = parseOptionalStr(body.profile, 'profile');
+		if (!profile.ok) return profile;
+		if (to.value && profile.value) {
+			return { ok: false, detail: 'profile and to cannot both be set' };
+		}
+		const intent = parseOptionalStr(body.intent, 'intent');
+		if (!intent.ok) return intent;
+		const doneWhen = parseOptionalStr(body.done_when, 'done_when');
+		if (!doneWhen.ok) return doneWhen;
+		const files = parseOptionalStrArray(body.files, 'files');
+		if (!files.ok) return files;
+		const tok = parseOptionalStr(body.confirmation_token, 'confirmation_token');
+		if (!tok.ok) return tok;
+
+		payload.id = rawId.trim();
+		payload.queue = q.value ?? 'pool';
+		if (to.value !== undefined) payload.to = to.value;
+		if (profile.value !== undefined) payload.profile = profile.value;
+		if (intent.value !== undefined) payload.intent = intent.value;
+		if (doneWhen.value !== undefined) payload.done_when = doneWhen.value;
+		if (files.value !== undefined) payload.files = files.value;
+		if (tok.value !== undefined) payload.confirmation_token = tok.value;
+		return { ok: true, payload };
+	}
+
+	if (cmd === 'submit') {
+		if (typeof body.project !== 'string' || !body.project.trim() || body.project.includes('\0')) {
+			return { ok: false, detail: 'project must be a non-empty string' };
+		}
+		if (typeof body.intent !== 'string' || !body.intent.trim() || body.intent.includes('\0')) {
+			return { ok: false, detail: 'intent must be a non-empty string' };
+		}
+		if (typeof body.done_when !== 'string' || !body.done_when.trim() || body.done_when.includes('\0')) {
+			return { ok: false, detail: 'done_when must be a non-empty string' };
+		}
+		const q = parseOptionalStr(body.queue, 'queue');
+		if (!q.ok) return q;
+		const to = parseOptionalStr(body.to, 'to');
+		if (!to.ok) return to;
+		const profile = parseOptionalStr(body.profile, 'profile');
+		if (!profile.ok) return profile;
+		if (to.value && profile.value) {
+			return { ok: false, detail: 'profile and to cannot both be set' };
+		}
+		const replyTo = parseOptionalStr(body.reply_to, 'reply_to');
+		if (!replyTo.ok) return replyTo;
+		const about = parseOptionalStr(body.about, 'about');
+		if (!about.ok) return about;
+		const thread = parseOptionalStr(body.thread, 'thread');
+		if (!thread.ok) return thread;
+		const files = parseOptionalStrArray(body.files, 'files');
+		if (!files.ok) return files;
+		const keys = parseOptionalStrArray(body.keys, 'keys');
+		if (!keys.ok) return keys;
+		const dependsOn = parseOptionalStrArray(body.depends_on, 'depends_on');
+		if (!dependsOn.ok) return dependsOn;
+		const tok = parseOptionalStr(body.confirmation_token, 'confirmation_token');
+		if (!tok.ok) return tok;
+		if (body.priority !== undefined && body.priority !== null && (typeof body.priority !== 'number' || !Number.isFinite(body.priority))) {
+			return { ok: false, detail: 'priority must be a finite number' };
+		}
+
+		payload.project = body.project.trim();
+		payload.intent = body.intent.trim();
+		payload.done_when = body.done_when.trim();
+		payload.queue = q.value ?? 'pool';
+		if (to.value !== undefined) payload.to = to.value;
+		if (profile.value !== undefined) payload.profile = profile.value;
+		if (replyTo.value !== undefined) payload.reply_to = replyTo.value;
+		if (about.value !== undefined) payload.about = about.value;
+		if (thread.value !== undefined) payload.thread = thread.value;
+		if (files.value !== undefined) payload.files = files.value;
+		if (keys.value !== undefined) payload.keys = keys.value;
+		if (dependsOn.value !== undefined) payload.depends_on = dependsOn.value;
+		if (typeof body.priority === 'number') payload.priority = body.priority;
+		if (tok.value !== undefined) payload.confirmation_token = tok.value;
+		return { ok: true, payload };
+	}
+
+	if (cmd === 'hold') {
+		const scope = typeof body.scope === 'string' ? body.scope.trim() : '';
+		if (scope !== 'fleet' && scope !== 'project' && scope !== 'item' && scope !== 'away') {
+			return { ok: false, detail: 'scope must be fleet, project, item, or away' };
+		}
+		if (typeof body.target_id !== 'string' || !body.target_id.trim()) {
+			return { ok: false, detail: 'target_id must be a non-empty string' };
+		}
+		if (typeof body.active !== 'boolean') {
+			return { ok: false, detail: 'active must be a boolean' };
+		}
+		if (typeof body.reason !== 'string' || !body.reason.trim() || body.reason.includes('\0')) {
+			return { ok: false, detail: 'reason must be a non-empty string' };
+		}
+		if (
+			body.ttl_seconds !== undefined &&
+			body.ttl_seconds !== null &&
+			(typeof body.ttl_seconds !== 'number' || !Number.isInteger(body.ttl_seconds) || body.ttl_seconds <= 0)
+		) {
+			return { ok: false, detail: 'ttl_seconds must be a positive integer' };
+		}
+		const tok = parseOptionalStr(body.confirmation_token, 'confirmation_token');
+		if (!tok.ok) return tok;
+
+		payload.scope = scope;
+		payload.target_id = body.target_id.trim();
+		payload.active = body.active;
+		payload.reason = body.reason.trim();
+		if (typeof body.ttl_seconds === 'number') payload.ttl_seconds = body.ttl_seconds;
+		if (tok.value !== undefined) payload.confirmation_token = tok.value;
+		return { ok: true, payload };
+	}
+
+	if (cmd === 'approve_confirmation') {
+		if (typeof body.confirmation_id !== 'string' || !body.confirmation_id.trim()) {
+			return { ok: false, detail: 'confirmation_id must be a non-empty string' };
+		}
+		if (typeof body.nonce !== 'string' || !body.nonce.trim()) {
+			return { ok: false, detail: 'nonce must be a non-empty string' };
+		}
+		if (typeof body.approved !== 'boolean') {
+			return { ok: false, detail: 'approved must be a boolean' };
+		}
+		payload.confirmation_id = body.confirmation_id.trim();
+		payload.nonce = body.nonce.trim();
+		payload.approved = body.approved;
+		return { ok: true, payload };
+	}
+
+	return { ok: false, detail: `unsupported command: ${cmd}` };
+}
+
+async function forwardCommand(
+	cfg: EdgeGatewayConfig,
+	actorEmail: string,
+	cmd: string,
+	payload: Record<string, unknown>,
+	idempotencyKey: string | null
+): Promise<Response> {
+	const fx = cfg.fetch ?? globalThis.fetch;
+	const gwUrl = (cfg.gatewayUrl ?? '').trim().replace(/\/+$/, '');
+	if (gwUrl) {
+		const headers: Record<string, string> = {
+			'content-type': 'application/json',
+			accept: 'application/json',
+			'x-lung-actor-email': actorEmail
+		};
+		if (cfg.gatewayToken && cfg.gatewayToken.trim()) {
+			headers.authorization = `Bearer ${cfg.gatewayToken.trim()}`;
+		}
+		let res: Response;
+		try {
+			res = await fx(`${gwUrl}/v1/commands/${cmd}`, {
+				method: 'POST',
+				headers,
+				body: JSON.stringify(payload)
+			});
+		} catch (err) {
+			return jsonResp(503, {
+				error: `${cmd}_upstream_unreachable`,
+				detail: err instanceof Error ? err.message : 'upstream gateway unreachable'
+			});
+		}
+		const data = await res.json().catch(() => null);
+		if (data === null) {
+			return jsonResp(502, { error: `${cmd}_bad_gateway`, detail: 'upstream returned non-JSON response' });
+		}
+		if (
+			idempotencyKey !== null &&
+			res.ok &&
+			typeof data === 'object' &&
+			!Array.isArray(data) &&
+			(data as Record<string, unknown>).idempotency_key === undefined
+		) {
+			return jsonResp(res.status, { ...(data as Record<string, unknown>), idempotency_key: idempotencyKey });
+		}
+		return jsonResp(res.status, data);
+	}
+
+	const baseUrl = cfg.supabaseUrl.trim().replace(/\/+$/, '');
+	const res = await fx(`${baseUrl}/rest/v1/rpc/lung_gateway_command`, {
+		method: 'POST',
+		headers: {
+			apikey: cfg.supabaseSecretKey,
+			authorization: `Bearer ${cfg.supabaseSecretKey}`,
+			'content-type': 'application/json'
+		},
+		body: JSON.stringify({
+			p_actor_email: actorEmail,
+			p_command: cmd,
+			p_payload: payload,
+			p_idempotency_key: idempotencyKey
+		})
+	});
+	if (!res.ok) {
+		const txt = await res.text().catch(() => '');
+		let parsed: unknown = null;
+		try {
+			parsed = JSON.parse(txt);
+		} catch {
+			parsed = null;
+		}
+		const status = res.status === 400 || res.status === 403 || res.status === 409 ? res.status : 503;
+		if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+			const pObj = parsed as Record<string, unknown>;
+			if (pObj.code === 'PGRST202') {
+				return jsonResp(503, { error: `${cmd}_failed`, detail: txt });
+			}
+			if (status === 409) return jsonResp(409, pObj);
+		}
+		return jsonResp(status, { error: `${cmd}_failed`, detail: txt });
+	}
+	const data = await res.json().catch(() => null);
+	if (data && typeof data === 'object' && !Array.isArray(data)) {
+		const obj = data as Record<string, unknown>;
+		if (obj.status === 'confirmation_required') {
+			return jsonResp(409, obj);
+		}
+		if (idempotencyKey !== null && obj.idempotency_key === undefined) {
+			return jsonResp(200, { ...obj, idempotency_key: idempotencyKey });
+		}
+	}
+	return jsonResp(200, data);
 }
 
 async function callRpc(
@@ -331,6 +653,13 @@ function handleWorkerTailStream(
  * - `GET /v1/auth/me`
  * - `GET /v1/views/worker-tail.v1/stream`
  * - `GET /v1/views/<view>`
+ * - `POST /v1/commands/cancel`
+ * - `POST /v1/commands/retry`
+ * - `POST /v1/commands/steer`
+ * - `POST /v1/commands/resubmit`
+ * - `POST /v1/commands/submit`
+ * - `POST /v1/commands/hold`
+ * - `POST /v1/commands/approve_confirmation`
  * - `POST /v1/commands/answer_ask`
  * - `POST /v1/commands/providers-import`
  * - `POST /v1/commands/auth-invite`
@@ -464,8 +793,20 @@ export async function handleLungGateway(request: Request, cfg: EdgeGatewayConfig
 		if (request.method !== 'POST') return jsonResp(405, { error: 'method_not_allowed' });
 		const cmd = pathname.slice('/v1/commands/'.length);
 		const body = (await request.json().catch(() => null)) as Record<string, unknown> | null;
-		if (!body || typeof body !== 'object') {
+		if (!body || typeof body !== 'object' || Array.isArray(body)) {
 			return jsonResp(400, { error: 'bad_request' });
+		}
+		const ik = parseIdempotencyKey(body);
+		if (!ik.ok) {
+			return jsonResp(400, { error: 'bad_request', detail: ik.detail });
+		}
+
+		if (FORWARDED_COMMANDS.has(cmd)) {
+			const check = validateForwardedCommand(cmd, body, ik.key);
+			if (!check.ok) {
+				return jsonResp(400, { error: 'bad_request', detail: check.detail });
+			}
+			return forwardCommand(cfg, actorEmail, cmd, check.payload, ik.key);
 		}
 
 		if (cmd === 'answer_ask') {
@@ -490,6 +831,15 @@ export async function handleLungGateway(request: Request, cfg: EdgeGatewayConfig
 				p_note: note
 			});
 			if (!r.ok) return jsonResp(r.status, { error: 'answer_ask_failed', detail: r.detail });
+			if (
+				ik.key !== null &&
+				r.data &&
+				typeof r.data === 'object' &&
+				!Array.isArray(r.data) &&
+				(r.data as Record<string, unknown>).idempotency_key === undefined
+			) {
+				return jsonResp(200, { ...(r.data as Record<string, unknown>), idempotency_key: ik.key });
+			}
 			return jsonResp(200, r.data);
 		}
 
