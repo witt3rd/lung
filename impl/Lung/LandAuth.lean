@@ -5,16 +5,9 @@ import Lung.Http
 /-! # `Lung.LandAuth`: thin broker HTTP I/O port over `LungSpec.LandAuthPort` (I-15 S3, **unwired**)
 
 Thin I/O boundary over `Lung.httpRequest` (`substrate/http.c`) calling the credential broker's
-`POST /v1/github/mint` endpoint for the `.lander` phase of two-phase landing authentication:
-* **Spec-enforced pre-flight (`LungSpec.LandAuthPort.mintRequest`)**: validates `AppConfig` and
-  `LandTokenRequest` before any HTTP call, refusing `.worker` phase (`workerPhaseForbidden`),
-  inline PEM/token literals (`inlinePemForbidden`), `ttlSeconds = 0` or `> 600`, multi-repo
-  strings, and non-minimal permissions without touching the network.
-* **Fail-closed HTTP & response decode**: requires a non-empty bearer token, posts
-  `LandTokenRequest.toJson` to `<brokerEndpoint>/v1/github/mint`, and maps any transport error,
-  non-2xx status, invalid JSON, `ok != true`, missing token, or out-of-bounds TTL to
-  `LandAuthRefusal.brokerUnavailable` (`LandAuthOutcome.blockedNoAccess`, `"noAccess"`).
-* **Port binding**: `portWith` / `port` implement `LungSpec.LandAuthPort.LandAuthPort IO`.
+`POST /v1/github/mint` endpoint for the `.lander` phase of two-phase landing authentication.
+Every pure decision and monadic orchestration (`mintWithM`, `portWithM`, `portFromEnvWithM`)
+lives in `LungSpec.LandAuthPort`; this module only binds `Lung.httpRequest` and `IO.getEnv`.
 * **`selfTest`**: offline conformance suite over a mock `Transport` (auto-registered in `lung-check`).
 
 Unwired (`Lung.lean` and `CoreMain.lean` do not import this module yet; wiring follows in a later
@@ -27,7 +20,7 @@ open LungSpec.LandAuthPort
 
 /-- Transport seam (`method -> url -> headers -> ctype -> body -> timeoutMs -> IO String`)
 so offline conformance suites and live broker callers exercise the exact same boundary. -/
-abbrev Transport := String → String → String → String → String → UInt32 → IO String
+abbrev Transport := TransportM IO
 
 /-- The real HTTP/1.1 + TLS transport (`substrate/http.c`). -/
 def httpTransport : Transport := fun method url headers ctype body timeoutMs =>
@@ -37,49 +30,31 @@ export LungSpec.LandAuthPort (IssuedToken mintUrl refusalMessage toOutcome decod
 
 /-- Request a short-lived single-repo landing token from `<brokerEndpoint>/v1/github/mint`
 over `tr`. Enforces `LungSpec.LandAuthPort.prepareMintCall` before any HTTP call. -/
-def mintWith (tr : Transport) (bearer : String) (cfg : AppConfig) (req : LandTokenRequest)
-    (timeoutMs : UInt32 := 15000) : IO (Except LandAuthRefusal IssuedToken) := do
-  match prepareMintCall bearer cfg req with
-  | .error r => pure (.error r)
-  | .ok plan =>
-    try
-      let resp ← tr "POST" plan.url plan.headers "application/json" plan.body timeoutMs
-      pure (decodeMintResponse plan.expected resp)
-    catch e =>
-      pure (.error (.brokerUnavailable (toString e)))
+abbrev mintWith (tr : Transport) (bearer : String) (cfg : AppConfig) (req : LandTokenRequest)
+    (timeoutMs : UInt32 := 15000) : IO (Except LandAuthRefusal IssuedToken) :=
+  mintWithM tr bearer cfg req timeoutMs
 
 /-- Request a short-lived single-repo landing token over the real HTTP/TLS substrate (`Lung.httpRequest`). -/
-def mint (bearer : String) (cfg : AppConfig) (req : LandTokenRequest)
+abbrev mint (bearer : String) (cfg : AppConfig) (req : LandTokenRequest)
     (timeoutMs : UInt32 := 15000) : IO (Except LandAuthRefusal IssuedToken) :=
   mintWith httpTransport bearer cfg req timeoutMs
 
 /-- Construct a `LungSpec.LandAuthPort.LandAuthPort IO` over `tr` using `bearer`. -/
-def portWith (tr : Transport) (bearer : String) (timeoutMs : UInt32 := 15000) : LandAuthPort IO where
-  mintLandingToken cfg req := do
-    match ← mintWith tr bearer cfg req timeoutMs with
-    | .ok issued => pure (.ok issued.metadata)
-    | .error r => pure (.error r)
+abbrev portWith (tr : Transport) (bearer : String) (timeoutMs : UInt32 := 15000) : LandAuthPort IO :=
+  portWithM tr bearer timeoutMs
 
 /-- Construct a `LungSpec.LandAuthPort.LandAuthPort IO` over `Lung.httpRequest` using `bearer`. -/
-def port (bearer : String) (timeoutMs : UInt32 := 15000) : LandAuthPort IO :=
+abbrev port (bearer : String) (timeoutMs : UInt32 := 15000) : LandAuthPort IO :=
   portWith httpTransport bearer timeoutMs
 
 /-- Resolve the broker bearer token from `bearerEnv` and construct a `LandAuthPort IO`, failing
 closed to `.brokerUnavailable` if the environment variable is unset or empty. -/
-def portFromEnvWith (tr : Transport) (bearerEnv : String) (timeoutMs : UInt32 := 15000) :
-    IO (Except LandAuthRefusal (LandAuthPort IO)) := do
-  if bearerEnv.trimAscii.toString.isEmpty then
-    return .error (.emptyField "bearerEnv")
-  match ← IO.getEnv bearerEnv with
-  | none => pure (.error (.brokerUnavailable s!"unset bearer env var: {bearerEnv}"))
-  | some tok =>
-    if tok.trimAscii.toString.isEmpty then
-      pure (.error (.brokerUnavailable s!"empty bearer env var: {bearerEnv}"))
-    else
-      pure (.ok (portWith tr tok timeoutMs))
+abbrev portFromEnvWith (tr : Transport) (bearerEnv : String) (timeoutMs : UInt32 := 15000) :
+    IO (Except LandAuthRefusal (LandAuthPort IO)) :=
+  portFromEnvWithM (fun k => IO.getEnv k) tr bearerEnv timeoutMs
 
 /-- Resolve the broker bearer token from `bearerEnv` over the real HTTP/TLS substrate. -/
-def portFromEnv (bearerEnv : String) (timeoutMs : UInt32 := 15000) :
+abbrev portFromEnv (bearerEnv : String) (timeoutMs : UInt32 := 15000) :
     IO (Except LandAuthRefusal (LandAuthPort IO)) :=
   portFromEnvWith httpTransport bearerEnv timeoutMs
 

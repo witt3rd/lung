@@ -255,6 +255,98 @@ def decodeMintResponse (expected : LandToken) (raw : String) :
             metadata := { expected with ttlSeconds := ttl }
             expiresAt := exp }
 
+
+/-- Trim leading and trailing whitespace (kernel-reducible). -/
+private def trimWs (s : String) : String :=
+  String.ofList ((s.toList.dropWhile Char.isWhitespace).reverse.dropWhile Char.isWhitespace).reverse
+
+/-- Monadic HTTP transport seam (`method -> url -> headers -> ctype -> body -> timeoutMs -> m String`). -/
+abbrev TransportM (m : Type → Type) := String → String → String → String → String → UInt32 → m String
+
+/-- Catch exceptions from a monadic transport `tr`, mapping any thrown error to
+`Except.error (toString e)`. -/
+def transportCatchM {m : Type → Type} {ε : Type} [Monad m] [MonadExcept ε m] [ToString ε]
+    (tr : TransportM m)
+    (method url headers ctype body : String) (timeoutMs : UInt32) : m (Except String String) :=
+  tryCatch (do pure (.ok (← tr method url headers ctype body timeoutMs)))
+    (fun e => pure (.error (toString e)))
+
+/-- Monadic landing-token mint orchestration over a non-throwing transport `tr : m (Except String String)`:
+runs `prepareMintCall bearer cfg req` pre-flight, posts `plan.body` to `plan.url` on `.ok`,
+maps transport errors to `.brokerUnavailable`, and decodes the response via `decodeMintResponse`. -/
+def mintM {m : Type → Type} [Monad m]
+    (tr : String → String → String → String → String → UInt32 → m (Except String String))
+    (bearer : String) (cfg : AppConfig) (req : LandTokenRequest)
+    (timeoutMs : UInt32 := 15000) : m (Except LandAuthRefusal IssuedToken) := do
+  match prepareMintCall bearer cfg req with
+  | .error r => pure (.error r)
+  | .ok plan =>
+    match ← tr "POST" plan.url plan.headers "application/json" plan.body timeoutMs with
+    | .error err => pure (.error (.brokerUnavailable err))
+    | .ok resp => pure (decodeMintResponse plan.expected resp)
+
+/-- Monadic landing-token mint orchestration over a throwing transport `tr : TransportM m`,
+catching transport exceptions via `transportCatchM`. -/
+def mintWithM {m : Type → Type} {ε : Type} [Monad m] [MonadExcept ε m] [ToString ε]
+    (tr : TransportM m) (bearer : String) (cfg : AppConfig) (req : LandTokenRequest)
+    (timeoutMs : UInt32 := 15000) : m (Except LandAuthRefusal IssuedToken) :=
+  mintM (transportCatchM tr) bearer cfg req timeoutMs
+
+/-- Construct a `LandAuthPort m` over a non-throwing transport `tr` using `bearer`. -/
+def portM {m : Type → Type} [Monad m]
+    (tr : String → String → String → String → String → UInt32 → m (Except String String))
+    (bearer : String) (timeoutMs : UInt32 := 15000) : LandAuthPort m where
+  mintLandingToken cfg req := do
+    match ← mintM tr bearer cfg req timeoutMs with
+    | .ok issued => pure (.ok issued.metadata)
+    | .error r => pure (.error r)
+
+/-- Construct a `LandAuthPort m` over a throwing transport `tr : TransportM m` using `bearer`. -/
+def portWithM {m : Type → Type} {ε : Type} [Monad m] [MonadExcept ε m] [ToString ε]
+    (tr : TransportM m) (bearer : String) (timeoutMs : UInt32 := 15000) : LandAuthPort m :=
+  portM (transportCatchM tr) bearer timeoutMs
+
+/-- Validate `bearerEnv` as a non-empty environment variable name (fail closed). -/
+def validateBearerEnvName (bearerEnv : String) : Except LandAuthRefusal String :=
+  if (trimWs bearerEnv).isEmpty then
+    .error (.emptyField "bearerEnv")
+  else
+    .ok bearerEnv
+
+/-- Validate the value read from `getEnv bearerEnv` (fail closed on unset or blank). -/
+def validateBearerEnvValue (bearerEnv : String) (val : Option String) : Except LandAuthRefusal String :=
+  match val with
+  | none => .error (.brokerUnavailable s!"unset bearer env var: {bearerEnv}")
+  | some tok =>
+    if (trimWs tok).isEmpty then
+      .error (.brokerUnavailable s!"empty bearer env var: {bearerEnv}")
+    else
+      .ok tok
+
+/-- Resolve the broker bearer token from `bearerEnv` via `getEnv` and construct a `LandAuthPort m`,
+failing closed without calling `getEnv` if `bearerEnv` is blank, and failing closed to
+`.brokerUnavailable` if the environment variable is unset or blank. -/
+def portFromEnvM {m : Type → Type} [Monad m]
+    (getEnv : String → m (Option String))
+    (tr : String → String → String → String → String → UInt32 → m (Except String String))
+    (bearerEnv : String) (timeoutMs : UInt32 := 15000) :
+    m (Except LandAuthRefusal (LandAuthPort m)) := do
+  match validateBearerEnvName bearerEnv with
+  | .error r => pure (.error r)
+  | .ok envName =>
+    match validateBearerEnvValue envName (← getEnv envName) with
+    | .error r => pure (.error r)
+    | .ok tok => pure (.ok (portM tr tok timeoutMs))
+
+/-- Resolve the broker bearer token from `bearerEnv` via `getEnv` over a throwing transport
+`tr : TransportM m`, catching transport exceptions via `transportCatchM`. -/
+def portFromEnvWithM {m : Type → Type} {ε : Type} [Monad m] [MonadExcept ε m] [ToString ε]
+    (getEnv : String → m (Option String))
+    (tr : TransportM m)
+    (bearerEnv : String) (timeoutMs : UInt32 := 15000) :
+    m (Except LandAuthRefusal (LandAuthPort m)) :=
+  portFromEnvM getEnv (transportCatchM tr) bearerEnv timeoutMs
+
 /-! ## Theorems -/
 
 /-- **Two-phase isolation (`worker_has_no_push_token`)**: the `.worker` phase can never mint a
@@ -438,6 +530,104 @@ theorem mintUrl_suffix (cfg : AppConfig) :
 theorem trimSlash_strip_slash (cs : List Char) :
     trimSlash.strip ('/' :: cs) = trimSlash.strip cs := rfl
 
+
+/-- **Pre-flight refusal short-circuits `mintM`**: when `prepareMintCall` returns `.error r`,
+`mintM` returns `pure (.error r)` without invoking the transport. -/
+theorem mintM_preflight_error {m : Type → Type} [Monad m]
+    (tr : String → String → String → String → String → UInt32 → m (Except String String))
+    (bearer : String) (cfg : AppConfig) (req : LandTokenRequest) (timeoutMs : UInt32)
+    (r : LandAuthRefusal) (h : prepareMintCall bearer cfg req = .error r) :
+    mintM tr bearer cfg req timeoutMs = pure (.error r) := by
+  simp [mintM, h]
+
+/-- **Two-phase isolation in `mintM`**: a `.worker` phase request is always refused pre-flight
+without invoking the transport. -/
+theorem mintM_worker_forbidden {m : Type → Type} [Monad m]
+    (tr : String → String → String → String → String → UInt32 → m (Except String String))
+    (bearer : String) (cfg : AppConfig) (req : LandTokenRequest) (timeoutMs : UInt32)
+    (hphase : req.phase = .worker) :
+    ∃ r, mintM tr bearer cfg req timeoutMs = pure (.error r) := by
+  have hmint : ∃ e, mintRequest cfg req = .error e := worker_has_no_push_token cfg req hphase
+  obtain ⟨e, he⟩ := hmint
+  have hprep : prepareMintCall bearer cfg req = .error e := by
+    simp [prepareMintCall, he, bind, Except.bind]
+  exact ⟨e, mintM_preflight_error tr bearer cfg req timeoutMs e hprep⟩
+
+/-- **Transport failure fails closed in `mintM`**: when `prepareMintCall` succeeds and the
+transport returns `.error err`, `mintM` returns `pure (.error (.brokerUnavailable err))`. -/
+theorem mintM_transport_error {m : Type → Type} [Monad m] [LawfulMonad m]
+    (tr : String → String → String → String → String → UInt32 → m (Except String String))
+    (bearer : String) (cfg : AppConfig) (req : LandTokenRequest) (timeoutMs : UInt32)
+    (plan : MintCallPlan) (err : String)
+    (hp : prepareMintCall bearer cfg req = .ok plan)
+    (htr : tr "POST" plan.url plan.headers "application/json" plan.body timeoutMs = pure (.error err)) :
+    mintM tr bearer cfg req timeoutMs = pure (.error (.brokerUnavailable err)) := by
+  simp [mintM, hp, htr]
+
+/-- **`mintM` decodes transport response**: when `prepareMintCall` succeeds and the transport
+returns `.ok resp`, `mintM` returns `pure (decodeMintResponse plan.expected resp)`. -/
+theorem mintM_transport_ok {m : Type → Type} [Monad m] [LawfulMonad m]
+    (tr : String → String → String → String → String → UInt32 → m (Except String String))
+    (bearer : String) (cfg : AppConfig) (req : LandTokenRequest) (timeoutMs : UInt32)
+    (plan : MintCallPlan) (resp : String)
+    (hp : prepareMintCall bearer cfg req = .ok plan)
+    (htr : tr "POST" plan.url plan.headers "application/json" plan.body timeoutMs = pure (.ok resp)) :
+    mintM tr bearer cfg req timeoutMs = pure (decodeMintResponse plan.expected resp) := by
+  simp [mintM, hp, htr]
+
+/-- **Blank `bearerEnv` refused by `validateBearerEnvName`**. -/
+theorem validateBearerEnvName_blank (bearerEnv : String)
+    (hb : (trimWs bearerEnv).isEmpty = true) :
+    validateBearerEnvName bearerEnv = .error (.emptyField "bearerEnv") := by
+  simp [validateBearerEnvName, hb]
+
+/-- **Unset env var refused by `validateBearerEnvValue`**. -/
+theorem validateBearerEnvValue_none (envName : String) :
+    validateBearerEnvValue envName none = .error (.brokerUnavailable s!"unset bearer env var: {envName}") := rfl
+
+/-- **Blank env var value refused by `validateBearerEnvValue`**. -/
+theorem validateBearerEnvValue_blank (envName tok : String)
+    (hb : (trimWs tok).isEmpty = true) :
+    validateBearerEnvValue envName (some tok) = .error (.brokerUnavailable s!"empty bearer env var: {envName}") := by
+  simp [validateBearerEnvValue, hb]
+
+/-- **Non-blank env var value accepted by `validateBearerEnvValue`**. -/
+theorem validateBearerEnvValue_ok (envName tok : String)
+    (hb : (trimWs tok).isEmpty = false) :
+    validateBearerEnvValue envName (some tok) = .ok tok := by
+  simp [validateBearerEnvValue, hb]
+
+/-- **Blank `bearerEnv` short-circuits `portFromEnvM`** without calling `getEnv`. -/
+theorem portFromEnvM_blank_envName {m : Type → Type} [Monad m]
+    (getEnv : String → m (Option String))
+    (tr : String → String → String → String → String → UInt32 → m (Except String String))
+    (bearerEnv : String) (timeoutMs : UInt32)
+    (hb : (trimWs bearerEnv).isEmpty = true) :
+    portFromEnvM getEnv tr bearerEnv timeoutMs = pure (.error (.emptyField "bearerEnv")) := by
+  simp [portFromEnvM, validateBearerEnvName_blank bearerEnv hb]
+
+/-- **Unset/blank env var fails closed in `portFromEnvM`**. -/
+theorem portFromEnvM_bad_value {m : Type → Type} [Monad m] [LawfulMonad m]
+    (getEnv : String → m (Option String))
+    (tr : String → String → String → String → String → UInt32 → m (Except String String))
+    (bearerEnv envName : String) (val : Option String) (r : LandAuthRefusal) (timeoutMs : UInt32)
+    (hn : validateBearerEnvName bearerEnv = .ok envName)
+    (hg : getEnv envName = pure val)
+    (hv : validateBearerEnvValue envName val = .error r) :
+    portFromEnvM getEnv tr bearerEnv timeoutMs = pure (.error r) := by
+  simp [portFromEnvM, hn, hg, hv]
+
+/-- **Valid env var constructs `portM` in `portFromEnvM`**. -/
+theorem portFromEnvM_ok {m : Type → Type} [Monad m] [LawfulMonad m]
+    (getEnv : String → m (Option String))
+    (tr : String → String → String → String → String → UInt32 → m (Except String String))
+    (bearerEnv envName tok : String) (val : Option String) (timeoutMs : UInt32)
+    (hn : validateBearerEnvName bearerEnv = .ok envName)
+    (hg : getEnv envName = pure val)
+    (hv : validateBearerEnvValue envName val = .ok tok) :
+    portFromEnvM getEnv tr bearerEnv timeoutMs = pure (.ok (portM tr tok timeoutMs)) := by
+  simp [portFromEnvM, hn, hg, hv]
+
 /-! ## Non-vacuity witnesses -/
 
 private def sampleConfig : AppConfig :=
@@ -515,5 +705,49 @@ example :
 -- Witness: refusalMessage produces non-empty text for workerPhaseForbidden.
 example :
     refusalMessage .workerPhaseForbidden = "worker phase is forbidden from minting landing tokens" := rfl
+
+
+-- Witness: `mintM` over `Id` maps a valid `.lander` request and mock transport response to `decodeMintResponse` (non-vacuity for `mintM_transport_ok`).
+example :
+    ∀ plan, prepareMintCall "bearer-secret" sampleConfig sampleLanderReq = .ok plan →
+    mintM (m := Id)
+      (fun _ _ _ _ _ _ => .ok "{\"ok\":true,\"token\":\"tok-1\",\"ttl_seconds\":600}")
+      "bearer-secret" sampleConfig sampleLanderReq 15000 =
+      decodeMintResponse plan.expected "{\"ok\":true,\"token\":\"tok-1\",\"ttl_seconds\":600}" := by
+  intro plan hplan
+  exact mintM_transport_ok (m := Id)
+    (fun _ _ _ _ _ _ => .ok "{\"ok\":true,\"token\":\"tok-1\",\"ttl_seconds\":600}")
+    "bearer-secret" sampleConfig sampleLanderReq 15000 plan
+    "{\"ok\":true,\"token\":\"tok-1\",\"ttl_seconds\":600}" hplan rfl
+
+-- Witness: `mintM` over `Id` refuses `.worker` phase without touching transport.
+example :
+    mintM (m := Id)
+      (fun _ _ _ _ _ _ => .error "should-not-run")
+      "bearer-secret" sampleConfig sampleWorkerReq 15000 =
+      .error .workerPhaseForbidden := by
+  have hp : prepareMintCall "bearer-secret" sampleConfig sampleWorkerReq = .error .workerPhaseForbidden := by
+    decide +kernel
+  exact mintM_preflight_error _ _ _ _ _ _ hp
+
+-- Witness: `validateBearerEnvName` rejects blank env var names.
+example :
+    validateBearerEnvName "   " = .error (.emptyField "bearerEnv") := by decide +kernel
+
+-- Witness: `validateBearerEnvValue` rejects `none` and blank strings, accepts non-blank.
+example :
+    validateBearerEnvValue "TOK_ENV" none = .error (.brokerUnavailable "unset bearer env var: TOK_ENV") := rfl
+example :
+    validateBearerEnvValue "TOK_ENV" (some "  ") = .error (.brokerUnavailable "empty bearer env var: TOK_ENV") := by decide +kernel
+example :
+    validateBearerEnvValue "TOK_ENV" (some "bearer-123") = .ok "bearer-123" := by decide +kernel
+
+-- Witness: `portFromEnvM` over `Id` fails closed on blank env var name and unset value.
+example :
+    (portFromEnvM (m := Id) (fun _ => some "bearer-123")
+      (fun _ _ _ _ _ _ => .ok "{}") "  " 15000).isOk = false := by decide +kernel
+example :
+    (portFromEnvM (m := Id) (fun _ => none)
+      (fun _ _ _ _ _ _ => .ok "{}") "TOK_ENV" 15000).isOk = false := by decide +kernel
 
 end LungSpec.LandAuthPort
