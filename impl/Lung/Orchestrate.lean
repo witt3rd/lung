@@ -22,15 +22,12 @@ abbrev perform : Ports → Action → IO (Option Event) :=
 abbrev pollIf : Bool → IO (Option Event) → IO (Option Event) :=
   LungSpec.OrchestrateDrive.pollIfM
 
-private def refuseTwo : IO State :=
-  throw (IO.userError "the machine asked for more than one action at once")
+/-- Drive the machine to its end, delegating orchestration to `LungSpec.OrchestrateDrive.driveWithM`. -/
+abbrev drive : Config → Ports → State → List Action → IO State :=
+  LungSpec.OrchestrateDrive.driveWithM IO.monoMsNow
 
-/-- Drive the machine to its end, delegating orchestration to `LungSpec.OrchestrateDrive.driveM`. -/
-abbrev drive (cfg : Config) (p : Ports) (s : State) (acts : List Action) : IO State :=
-  LungSpec.OrchestrateDrive.driveM refuseTwo IO.monoMsNow cfg p s acts
-
-/-- A whole run: from the machine's start. -/
-def run (cfg : Config) (p : Ports) : IO State :=
-  LungSpec.OrchestrateDrive.runM refuseTwo IO.monoMsNow cfg p
+/-- A whole run: from the machine's start, delegating to `LungSpec.OrchestrateDrive.runWithM`. -/
+abbrev run : Config → Ports → IO State :=
+  LungSpec.OrchestrateDrive.runWithM IO.monoMsNow
 
 end Lung.Orchestrate

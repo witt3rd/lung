@@ -153,6 +153,26 @@ def runM {m : Type → Type} [Monad m]
     (refuse : m State) (monoMsNow : m Nat) (cfg : Config) (p : PortsM m) : m State :=
   driveM refuse monoMsNow cfg p start.1 start.2
 
+/-- The error message when the orchestrator machine asks for more than one action at once. -/
+def refuseTwoMsg : String := "the machine asked for more than one action at once"
+
+/-- The `IO.Error` raised when the orchestrator machine asks for more than one action at once. -/
+def refuseTwoErr : IO.Error := IO.userError refuseTwoMsg
+
+/-- Refuse two or more simultaneous actions in any monad `m` with `IO.Error` exceptions. -/
+def refuseTwoM {m : Type → Type} [Monad m] [MonadExceptOf IO.Error m] : m State :=
+  throw refuseTwoErr
+
+/-- Drive the orchestrator machine in `m`, binding `refuseTwoM` as the refusal hook and parameterized by `monoMsNow`. -/
+partial def driveWithM {m : Type → Type} [Monad m] [MonadExceptOf IO.Error m]
+    (monoMsNow : m Nat) (cfg : Config) (p : PortsM m) (s : State) (acts : List Action) : m State :=
+  driveM refuseTwoM monoMsNow cfg p s acts
+
+/-- Run the orchestrator machine from `start` in `m`, binding `refuseTwoM` as the refusal hook. -/
+def runWithM {m : Type → Type} [Monad m] [MonadExceptOf IO.Error m]
+    (monoMsNow : m Nat) (cfg : Config) (p : PortsM m) : m State :=
+  runM refuseTwoM monoMsNow cfg p
+
 theorem pollIfM_false {m : Type → Type} [Applicative m] (act : m (Option Event)) :
     pollIfM false act = pure none := rfl
 
@@ -177,6 +197,24 @@ theorem performM_push {m : Type → Type} [Monad m] (p : PortsM m) (c : String) 
 theorem runM_eq {m : Type → Type} [Monad m]
     (refuse : m State) (monoMsNow : m Nat) (cfg : Config) (p : PortsM m) :
     runM refuse monoMsNow cfg p = driveM refuse monoMsNow cfg p start.1 start.2 := rfl
+
+theorem refuseTwoM_eq {m : Type → Type} [Monad m] [MonadExceptOf IO.Error m] :
+    (refuseTwoM : m State) = throw refuseTwoErr := rfl
+
+theorem refuseTwoM_except :
+    (refuseTwoM : Except IO.Error State) = .error refuseTwoErr := rfl
+
+theorem driveWithM_eq {m : Type → Type} [Monad m] [MonadExceptOf IO.Error m]
+    (monoMsNow : m Nat) (cfg : Config) (p : PortsM m) (s : State) (acts : List Action) :
+    driveWithM monoMsNow cfg p s acts = driveM refuseTwoM monoMsNow cfg p s acts := rfl
+
+theorem runWithM_eq {m : Type → Type} [Monad m] [MonadExceptOf IO.Error m]
+    (monoMsNow : m Nat) (cfg : Config) (p : PortsM m) :
+    runWithM monoMsNow cfg p = runM refuseTwoM monoMsNow cfg p := rfl
+
+theorem runWithM_driveWithM {m : Type → Type} [Monad m] [MonadExceptOf IO.Error m]
+    (monoMsNow : m Nat) (cfg : Config) (p : PortsM m) :
+    runWithM monoMsNow cfg p = driveWithM monoMsNow cfg p start.1 start.2 := rfl
 
 /-- `fold` runs the case of the move it is given (one theorem per case; each is its own witness, the left side is a concrete move). -/
 theorem fold_stop {β : Type} (f₁ : State → β) (f₂ : β) (f₃ : Action → Event → State → List Action → β) (f₄ : Action → β) (s : State) :
@@ -207,5 +245,8 @@ example : next ⟨1, []⟩ start.1 [] none = .stop start.1 := rfl
 example : ∃ s' acts', next ⟨1, []⟩ start.1 start.2 (some .deadline) = .preempted .prepare .deadline s' acts' ∧ (s', acts') = step ⟨1, []⟩ start.1 .deadline :=
   ⟨_, _, rfl, rfl⟩
 example : afterCall ⟨1, []⟩ start.1 none = (start.1, []) := rfl
+example : refuseTwoMsg = "the machine asked for more than one action at once" := rfl
+example : (refuseTwoM : Except IO.Error State) = .error (IO.userError refuseTwoMsg) := rfl
+example : tryCatch (refuseTwoM : Except IO.Error State) (fun _ => pure start.1) = .ok start.1 := rfl
 
 end LungSpec.OrchestrateDrive
