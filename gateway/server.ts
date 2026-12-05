@@ -261,6 +261,89 @@ function parsePagination(params: URLSearchParams): { ok: true; value: Pagination
   return { ok: true, value: { limit, offset, status, q } };
 }
 
+interface BlockDigestCursor {
+  at_us: number;
+  msg_id: number;
+}
+
+function parseCursorParam(
+  raw: string | null,
+): { ok: true; hasCursor: boolean; value: BlockDigestCursor } | { ok: false; detail: string } {
+  if (raw === null) return { ok: true, hasCursor: false, value: { at_us: 0, msg_id: 0 } };
+  const trimmed = raw.trim();
+  if (!trimmed) return { ok: true, hasCursor: false, value: { at_us: 0, msg_id: 0 } };
+  const m = trimmed.match(/^(\d+)(?:[:,\s]+)(\d+)$/);
+  if (!m) {
+    return { ok: false, detail: "cursor must be <at_us>:<msg_id>" };
+  }
+  const atUs = Number(m[1]);
+  const msgId = Number(m[2]);
+  if (!Number.isSafeInteger(atUs) || !Number.isSafeInteger(msgId)) {
+    return { ok: false, detail: "cursor out of range" };
+  }
+  return { ok: true, hasCursor: true, value: { at_us: atUs, msg_id: msgId } };
+}
+
+function ltCursor(a: BlockDigestCursor, b: BlockDigestCursor): boolean {
+  return a.at_us < b.at_us || (a.at_us === b.at_us && a.msg_id < b.msg_id);
+}
+
+function maxCursor(a: BlockDigestCursor, b: BlockDigestCursor): BlockDigestCursor {
+  return ltCursor(a, b) ? b : a;
+}
+
+function computeBlockDigest(rawOutcomes: unknown[], cursor: BlockDigestCursor) {
+  let blocked = 0;
+  let landed = 0;
+  let other = 0;
+  let skipped = 0;
+  let nextCursor: BlockDigestCursor = { at_us: cursor.at_us, msg_id: cursor.msg_id };
+  const byKindMap = new Map<string, number>();
+
+  for (const entry of rawOutcomes) {
+    if (typeof entry !== "object" || entry === null || Array.isArray(entry)) {
+      skipped++;
+      continue;
+    }
+    const o = entry as Record<string, unknown>;
+    const msgId = typeof o.msg_id === "number" && Number.isInteger(o.msg_id) && o.msg_id >= 0 ? o.msg_id : null;
+    const atUs = typeof o.at_us === "number" && Number.isInteger(o.at_us) && o.at_us >= 0 ? o.at_us : null;
+    const id = typeof o.id === "string" ? o.id : null;
+    const outcome = typeof o.outcome === "string" ? o.outcome : null;
+    if (msgId === null || atUs === null || id === null || outcome === null) {
+      skipped++;
+      continue;
+    }
+    const rowCur: BlockDigestCursor = { at_us: atUs, msg_id: msgId };
+    nextCursor = maxCursor(nextCursor, rowCur);
+    if (!ltCursor(cursor, rowCur)) continue;
+    if (outcome === "blocked") {
+      blocked++;
+      const kd = typeof o.kind === "string" && o.kind ? o.kind : "blocked";
+      byKindMap.set(kd, (byKindMap.get(kd) ?? 0) + 1);
+    } else if (outcome === "landed") {
+      landed++;
+    } else {
+      other++;
+    }
+  }
+
+  const byKind = Array.from(byKindMap.entries())
+    .map(([kind, count]) => ({ kind, count }))
+    .sort((a, b) => (b.count - a.count) || (a.kind < b.kind ? -1 : a.kind > b.kind ? 1 : 0));
+
+  return {
+    blocked,
+    landed,
+    other,
+    skipped,
+    cursor: nextCursor,
+    next_cursor: `${nextCursor.at_us}:${nextCursor.msg_id}`,
+    by_kind: byKind,
+  };
+}
+
+
 function asBigIntPico(v: unknown): bigint {
   if (typeof v === "string" && /^\d+$/.test(v)) return BigInt(v);
   if (typeof v === "number" && Number.isInteger(v) && v >= 0) return BigInt(v);
@@ -2209,6 +2292,140 @@ export function createGatewayServer(cfg: GatewayConfig): http.Server {
       }
       return { present: true, ok: true, rec };
     };
+
+
+    if (url.pathname === "/v1/views/queue.v1") {
+      if (req.method !== "GET") return sendJson(res, 405, headers, { error: "method_not_allowed" });
+      const pg = parsePagination(url.searchParams);
+      if (!pg.ok) return sendJson(res, 400, headers, { error: "bad_request", view: "queue.v1", detail: pg.detail });
+
+      const rawState = url.searchParams.get("state");
+      const rawStatus = url.searchParams.get("status");
+      const stateFilter = (rawState !== null ? rawState : (rawStatus ?? "")).trim().toLowerCase();
+      const VALID_QUEUE_STATES = new Set(["ready", "held", "claimed", "blocked", "landed", "cancelled"]);
+      if (stateFilter && !VALID_QUEUE_STATES.has(stateFilter)) {
+        return sendJson(res, 400, headers, {
+          error: "bad_request",
+          view: "queue.v1",
+          detail: "state must be ready, held, claimed, blocked, landed, or cancelled",
+        });
+      }
+
+      const rawBlockKind = url.searchParams.get("block_kind");
+      const blockKindFilter = rawBlockKind === null ? "" : rawBlockKind.trim();
+      if (rawBlockKind !== null && blockKindFilter !== "" && !isSafeStewardIdent(blockKindFilter)) {
+        return sendJson(res, 400, headers, {
+          error: "bad_request",
+          view: "queue.v1",
+          detail: "block_kind must be a valid identifier",
+        });
+      }
+
+      const cur = parseCursorParam(url.searchParams.get("cursor"));
+      if (!cur.ok) {
+        return sendJson(res, 400, headers, { error: "bad_request", view: "queue.v1", detail: cur.detail });
+      }
+
+      if (project !== null && (!isNonEmptyParam(project) || !isSafeIdent(project.trim()))) {
+        return sendJson(res, 400, headers, {
+          error: "bad_request",
+          view: "queue.v1",
+          detail: "project must be a valid non-empty identifier",
+        });
+      }
+      const projParam = (project ?? "").trim();
+
+      const queueArgs = ["items-page", "--limit", "1000", "--offset", "0"];
+      if (stateFilter) queueArgs.push("--status", stateFilter);
+      if (pg.value.q) queueArgs.push("--q", pg.value.q);
+      if (projParam) queueArgs.push("--project", projParam);
+
+      const outcomesSql = `/* gateway_queue_outcomes */ select coalesce(jsonb_agg(jsonb_build_object(
+  'msg_id', o.msg_id,
+  'id', coalesce(nullif(a.message->>'id', ''), o.msg_id::text),
+  'project', coalesce(nullif(o.body->>'project', ''), nullif(a.message->>'project', ''), ''),
+  'outcome', o.body->>'outcome',
+  'kind', o.body->>'kind',
+  'at_us', floor(extract(epoch from o.at) * 1000000)::bigint
+) order by o.at asc, o.msg_id asc), '[]'::jsonb)::text
+from lung.outcome o
+left join pgmq.a_pool a on a.msg_id = o.msg_id
+where o.q = 'pool'
+  and (nullif(:'project', '') is null or coalesce(nullif(o.body->>'project', ''), nullif(a.message->>'project', ''), '') = :'project')`;
+
+      const [pageRes, outcomesRes] = await Promise.all([
+        runCachedView(queueArgs, refresh),
+        runCachedPsql(
+          JSON.stringify(["queue.v1:outcomes", projParam]),
+          outcomesSql,
+          [["project", projParam]],
+          refresh,
+        ),
+      ]);
+      if (!pageRes.ok) return failClosed(res, headers, "queue.v1", pageRes);
+      if (!outcomesRes.ok) return failClosed(res, headers, "queue.v1", outcomesRes);
+
+      const pageRaw = objOf(pageRes.json);
+      const rawItems = arrOf(pageRaw.items);
+      const rawOutcomes = arrOf(outcomesRes.json);
+
+      // Build (at_us, msg_id) lookup by item id for cursor filtering on outcome-backed items.
+      const outcomeCursorById = new Map<string, BlockDigestCursor>();
+      for (const entry of rawOutcomes) {
+        const o = objOf(entry);
+        const oid = typeof o.id === "string" ? o.id : "";
+        const msgId = typeof o.msg_id === "number" && Number.isInteger(o.msg_id) && o.msg_id >= 0 ? o.msg_id : null;
+        const atUs = typeof o.at_us === "number" && Number.isInteger(o.at_us) && o.at_us >= 0 ? o.at_us : null;
+        if (!oid || msgId === null || atUs === null) continue;
+        const next: BlockDigestCursor = { at_us: atUs, msg_id: msgId };
+        const prev = outcomeCursorById.get(oid);
+        if (!prev || ltCursor(prev, next)) outcomeCursorById.set(oid, next);
+      }
+
+      const filteredItems = rawItems.filter((entry) => {
+        const row = objOf(objOf(entry).row);
+        const rowState = String(row.state ?? "");
+        const rowBlockKind = typeof row.block_kind === "string" ? row.block_kind : "";
+        if (stateFilter && rowState !== stateFilter) return false;
+        if (blockKindFilter && rowBlockKind !== blockKindFilter) return false;
+        if (cur.hasCursor) {
+          const itemId = String(row.id ?? "");
+          const oc = outcomeCursorById.get(itemId);
+          if (oc) {
+            if (!ltCursor(cur.value, oc)) return false;
+          } else {
+            const atSec = typeof row.at === "number" && Number.isFinite(row.at) && row.at >= 0 ? Math.floor(row.at) : 0;
+            const fallbackCur: BlockDigestCursor = { at_us: atSec * 1_000_000, msg_id: Number.MAX_SAFE_INTEGER };
+            if (!ltCursor(cur.value, fallbackCur)) return false;
+          }
+        }
+        return true;
+      });
+
+      const total = filteredItems.length;
+      const pagedItems = filteredItems.slice(pg.value.offset, pg.value.offset + pg.value.limit);
+      const digest = computeBlockDigest(rawOutcomes, cur.value);
+
+      return sendJson(res, 200, headers, {
+        view: "queue.v1",
+        tenant,
+        project: project ?? null,
+        as_of_ms: nowMs,
+        freshness: "live",
+        data: {
+          items: pagedItems,
+          total,
+          limit: pg.value.limit,
+          offset: pg.value.offset,
+          filters: {
+            state: stateFilter || null,
+            block_kind: blockKindFilter || null,
+            cursor: cur.hasCursor ? `${cur.value.at_us}:${cur.value.msg_id}` : null,
+          },
+          digest,
+        },
+      });
+    }
 
     if (url.pathname === "/v1/views/fleet.v1") {
       if (req.method !== "GET") return sendJson(res, 405, headers, { error: "method_not_allowed" });

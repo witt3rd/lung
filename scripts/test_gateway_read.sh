@@ -145,6 +145,20 @@ case "\$q" in
   *lung.snapshot*) cat "$T/snapshot" ;;
   *lung.outcomes*) cat "$T/outcomes" ;;
   *lung.today_summary*) cat "$T/today_summary" ;;
+  *gateway_queue_outcomes*) python3 - "$T/queue_outcomes" "\$@" <<'PY'
+import json, os, sys
+path = sys.argv[1]
+rows = json.load(open(path)) if os.path.exists(path) else []
+args = sys.argv[2:]
+proj = ""
+for i, a in enumerate(args):
+    if a == "-v" and i + 1 < len(args) and args[i + 1].startswith("project="):
+        proj = args[i + 1].split("=", 1)[1].strip()
+out = [r for r in rows if not proj or r.get("project", "") == proj]
+out.sort(key=lambda r: (r.get("at_us", 0), r.get("msg_id", 0)))
+print(json.dumps(out))
+PY
+;;
   *"with health_rows as"*) python3 - "$T/health_outcomes" "\$@" <<'PY'
 import json, sys
 rows = json.load(open(sys.argv[1]))
@@ -1262,6 +1276,88 @@ code=$(curl -sS -o "$T/body" -w '%{http_code}' "http://127.0.0.1:$PORT/v1/views/
 code=$(curl -sS -o "$T/body" -w '%{http_code}' "http://127.0.0.1:$PORT/v1/views/fleet.v1?limit=abc")
 [ "$code" = 400 ] && jq -e '.error == "bad_request"' "$T/body" >/dev/null && ran_case || fail "fleet.v1 invalid limit did not return 400 ($code)"
 
+
+# 3b. /v1/views/queue.v1 (state, block_kind, cursor filtering, BlockDigest counts, validation, 405)
+cat > "$T/queue_outcomes" <<'JSON'
+[
+  {"msg_id":10,"id":"d","project":"p","outcome":"landed","kind":"verified","at_us":1000000000},
+  {"msg_id":11,"id":"b-rf1","project":"p","outcome":"blocked","kind":"runFailed","at_us":1000001000},
+  {"msg_id":12,"id":"b-rf2","project":"p","outcome":"blocked","kind":"runFailed","at_us":1000002000},
+  {"msg_id":13,"id":"b-cf1","project":"q","outcome":"blocked","kind":"checksFailed","at_us":1000003000},
+  {"msg_id":14,"id":"c-1","project":"p","outcome":"cancelled","kind":null,"at_us":1000004000},
+  {"msg_id":null,"id":"bad-row","project":"p","outcome":"blocked","kind":"runFailed","at_us":1000005000}
+]
+JSON
+cat > "$T/items_all" <<'JSON'
+[
+  {"key":"a","row":{"id":"a","project":"p","title":"first","prompt":"first\n\n## Details\n- line","state":"ready","priority":5,"class":"impl","holder":null,"deps":[],"block_kind":null,"at":1000,"spent_pico":null,"wall_seconds":null,"landed_sha":null}},
+  {"key":"d","row":{"id":"d","project":"p","title":"","prompt":null,"state":"landed","priority":0,"class":"","holder":null,"deps":[],"block_kind":null,"at":1000,"spent_pico":"5","wall_seconds":7,"landed_sha":"abc1234"}},
+  {"key":"b-rf1","row":{"id":"b-rf1","project":"p","title":"Build failed 1","prompt":null,"state":"blocked","priority":1,"class":"impl","holder":null,"deps":[],"block_kind":"runFailed","at":1000,"spent_pico":"10","wall_seconds":5,"landed_sha":null}},
+  {"key":"b-rf2","row":{"id":"b-rf2","project":"p","title":"Build failed 2","prompt":null,"state":"blocked","priority":1,"class":"impl","holder":null,"deps":[],"block_kind":"runFailed","at":1000,"spent_pico":"12","wall_seconds":6,"landed_sha":null}},
+  {"key":"b-cf1","row":{"id":"b-cf1","project":"q","title":"Checks failed 1","prompt":null,"state":"blocked","priority":2,"class":"impl","holder":null,"deps":[],"block_kind":"checksFailed","at":1000,"spent_pico":"8","wall_seconds":4,"landed_sha":null}},
+  {"key":"c-1","row":{"id":"c-1","project":"p","title":"Cancelled task","prompt":null,"state":"cancelled","priority":3,"class":"impl","holder":null,"deps":[],"block_kind":null,"at":1000,"spent_pico":null,"wall_seconds":null,"landed_sha":null}}
+]
+JSON
+
+code=$(curl -sS -o "$T/body" -w '%{http_code}' "http://127.0.0.1:$PORT/v1/views/queue.v1?refresh=1")
+[ "$code" = 200 ] && jq -e '
+  .view == "queue.v1" and
+  .tenant == "acme" and
+  .freshness == "live" and
+  .data.total == 6 and
+  (.data.items | length) == 6 and
+  .data.digest.blocked == 3 and
+  .data.digest.landed == 1 and
+  .data.digest.other == 1 and
+  .data.digest.skipped == 1 and
+  .data.digest.next_cursor == "1000004000:14" and
+  .data.digest.by_kind == [{"kind":"runFailed","count":2},{"kind":"checksFailed","count":1}]
+' "$T/body" >/dev/null && ran_case || fail "queue.v1 full failed ($code): $(cat "$T/body")"
+
+code=$(curl -sS -o "$T/body" -w '%{http_code}' "http://127.0.0.1:$PORT/v1/views/queue.v1?state=blocked&block_kind=runFailed")
+[ "$code" = 200 ] && jq -e '
+  .data.total == 2 and
+  (.data.items | map(.row.id)) == ["b-rf1", "b-rf2"] and
+  .data.filters.state == "blocked" and
+  .data.filters.block_kind == "runFailed" and
+  .data.digest.blocked == 3
+' "$T/body" >/dev/null && ran_case || fail "queue.v1 state+block_kind filter failed ($code): $(cat "$T/body")"
+
+code=$(curl -sS -o "$T/body" -w '%{http_code}' "http://127.0.0.1:$PORT/v1/views/queue.v1?state=blocked&cursor=1000001000:11")
+[ "$code" = 200 ] && jq -e '
+  .data.total == 2 and
+  (.data.items | map(.row.id)) == ["b-rf2", "b-cf1"] and
+  .data.filters.cursor == "1000001000:11" and
+  .data.digest.blocked == 2 and
+  .data.digest.landed == 0 and
+  .data.digest.other == 1 and
+  .data.digest.skipped == 1 and
+  .data.digest.next_cursor == "1000004000:14" and
+  .data.digest.by_kind == [{"kind":"checksFailed","count":1},{"kind":"runFailed","count":1}]
+' "$T/body" >/dev/null && ran_case || fail "queue.v1 cursor filter failed ($code): $(cat "$T/body")"
+
+code=$(curl -sS -o "$T/body" -w '%{http_code}' "http://127.0.0.1:$PORT/v1/views/queue.v1?project=p&state=blocked&cursor=1000001000:11")
+[ "$code" = 200 ] && jq -e '
+  .project == "p" and
+  .data.total == 1 and
+  .data.items[0].row.id == "b-rf2" and
+  .data.digest.blocked == 1 and
+  .data.digest.other == 1 and
+  .data.digest.by_kind == [{"kind":"runFailed","count":1}]
+' "$T/body" >/dev/null && ran_case || fail "queue.v1 project+cursor filter failed ($code): $(cat "$T/body")"
+
+code=$(curl -sS -o "$T/body" -w '%{http_code}' "http://127.0.0.1:$PORT/v1/views/queue.v1?state=bogus")
+[ "$code" = 400 ] && jq -e '.error == "bad_request"' "$T/body" >/dev/null && ran_case || fail "queue.v1 invalid state did not return 400 ($code)"
+
+code=$(curl -sS -o "$T/body" -w '%{http_code}' "http://127.0.0.1:$PORT/v1/views/queue.v1?block_kind=../bad")
+[ "$code" = 400 ] && jq -e '.error == "bad_request"' "$T/body" >/dev/null && ran_case || fail "queue.v1 invalid block_kind did not return 400 ($code)"
+
+code=$(curl -sS -o "$T/body" -w '%{http_code}' "http://127.0.0.1:$PORT/v1/views/queue.v1?cursor=not-a-cursor")
+[ "$code" = 400 ] && jq -e '.error == "bad_request"' "$T/body" >/dev/null && ran_case || fail "queue.v1 invalid cursor did not return 400 ($code)"
+
+code=$(curl -sS -o "$T/body" -w '%{http_code}' -X POST "http://127.0.0.1:$PORT/v1/views/queue.v1")
+[ "$code" = 405 ] && jq -e '.error == "method_not_allowed"' "$T/body" >/dev/null && ran_case || fail "queue.v1 POST did not return 405 ($code)"
+
 # 4. /v1/views/register.v1
 code=$(curl -sS -o "$T/body" -w '%{http_code}' "http://127.0.0.1:$PORT/v1/views/register.v1")
 [ "$code" = 200 ] && jq -e '.view == "register.v1" and .freshness == "live" and (.data.goals | length) == 1 and (.data.initiatives | length) == 1 and (.data.open_asks | length) == 1' "$T/body" >/dev/null && ran_case || fail "register.v1 failed ($code): $(cat "$T/body")"
@@ -1896,7 +1992,7 @@ cat > /dev/null; exit 2
 ' > "$T/bin/psql.down"; chmod +x "$T/bin/psql.down"
 start_gateway "$T/bin/psql.down"
 
-for ep in /healthz /v1/views/fleet.v1 /v1/views/today.v1 /v1/views/costs.v1 /v1/views/health.v1 "/v1/views/kpi-detail.v1?kind=landed" /v1/views/steward-update.v1 /v1/views/reports.v1 /v1/views/graveyard.v1 /v1/views/register.v1 /v1/views/decisions.v1 /v1/views/decisions-log.v1 /v1/views/providers.v1 "/v1/views/item.v1?id=a" "/v1/views/flight.v1?run_id=a" "/v1/views/incident.v1?id=inc-1" "/v1/views/initiative.v1?slug=I-01" /v1/views/goals.v1 "/v1/views/goal.v1?id=g-1" /v1/views/causality.v1 /v1/views/backlog.v1 /v1/views/scope.v1 /v1/views/oversight.v1 "/v1/views/worker-tail.v1/stream?id=a"; do
+for ep in /healthz /v1/views/fleet.v1 /v1/views/queue.v1 /v1/views/today.v1 /v1/views/costs.v1 /v1/views/health.v1 "/v1/views/kpi-detail.v1?kind=landed" /v1/views/steward-update.v1 /v1/views/reports.v1 /v1/views/graveyard.v1 /v1/views/register.v1 /v1/views/decisions.v1 /v1/views/decisions-log.v1 /v1/views/providers.v1 "/v1/views/item.v1?id=a" "/v1/views/flight.v1?run_id=a" "/v1/views/incident.v1?id=inc-1" "/v1/views/initiative.v1?slug=I-01" /v1/views/goals.v1 "/v1/views/goal.v1?id=g-1" /v1/views/causality.v1 /v1/views/backlog.v1 /v1/views/scope.v1 /v1/views/oversight.v1 "/v1/views/worker-tail.v1/stream?id=a"; do
   code=$(curl -sS -o "$T/body" -w '%{http_code}' "http://127.0.0.1:$PORT$ep")
   [ "$code" = 503 ] || fail "unreachable DB on $ep did not return 503 (got $code)"
 done
