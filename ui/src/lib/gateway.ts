@@ -27,11 +27,22 @@ export type ViewName =
   | "health.v1"
   | "reports.v1"
   | "flight.v1"
+  | "queue.v1"
   | "holds.v1"
   | "backlog.v1"
   | "users.v1";
 
-export interface ViewEnvelope<V extends ViewName, D> {
+export type DomainViewName = `domain.${string}.${string}.v${number}`;
+
+export const DOMAIN_VIEW_RE = /^domain\.[a-z][a-z0-9_]*\.[a-z][a-z0-9_]*\.v[1-9]\d*$/;
+
+export function isDomainViewName(viewId: string): viewId is DomainViewName {
+  return DOMAIN_VIEW_RE.test(viewId);
+}
+
+export type DomainViewQueryParams = Record<string, string | number | boolean | null | undefined>;
+
+export interface ViewEnvelope<V extends ViewName | DomainViewName, D> {
   view: V;
   tenant: string | null;
   project: string | null;
@@ -103,6 +114,52 @@ export interface FleetData {
   total: number;
   limit: number;
   offset: number;
+}
+
+export interface QueueQueryParams {
+  tenant?: string;
+  project?: string;
+  state?: QueueRow["state"] | string;
+  status?: string;
+  block_kind?: string;
+  cursor?: string | null;
+  limit?: number;
+  offset?: number;
+  q?: string;
+}
+
+export interface QueueBlockKindCount {
+  block_kind: string;
+  count: number;
+}
+
+export interface QueueBlockDigest {
+  blocked: number;
+  landed: number;
+  other: number;
+  skipped: number;
+  by_kind: QueueBlockKindCount[];
+}
+
+export interface QueueViewCounts {
+  total: number;
+  ready: number;
+  held: number;
+  claimed: number;
+  blocked: number;
+  landed: number;
+  cancelled: number;
+}
+
+export interface QueueViewData {
+  items: KeyedRow<QueueRow>[];
+  total: number;
+  limit: number;
+  offset: number;
+  cursor: string | null;
+  next_cursor: string | null;
+  block_digest: QueueBlockDigest;
+  counts: QueueViewCounts;
 }
 
 export interface TodayAttentionAsk {
@@ -1579,7 +1636,7 @@ const asArr = (v: unknown, f: string): unknown[] => {
   return v;
 };
 
-function decodeEnvelope<V extends ViewName, D>(raw: unknown, view: V, decodeData: (d: unknown) => D): ViewEnvelope<V, D> {
+function decodeEnvelope<V extends ViewName | DomainViewName, D>(raw: unknown, view: V, decodeData: (d: unknown) => D): ViewEnvelope<V, D> {
   if (!isObj(raw)) throw new GatewayError(502, "decode_error", "envelope must be an object");
   if (raw.view !== view) throw new GatewayError(502, "decode_error", `expected view ${view}, got ${String(raw.view)}`);
   return {
@@ -1600,12 +1657,23 @@ function decodeSection<R>(raw: unknown, name: string, decodeRow: (r: Record<stri
 }
 
 function decodeQueueRow(r: Record<string, unknown>): QueueRow {
+  const state = asStr(r.state, "state");
+  if (
+    state !== "ready" &&
+    state !== "held" &&
+    state !== "claimed" &&
+    state !== "landed" &&
+    state !== "blocked" &&
+    state !== "cancelled"
+  ) {
+    throw new GatewayError(502, "decode_error", `unknown queue state: ${state}`);
+  }
   return {
     id: asStr(r.id, "id"),
     project: asStr(r.project, "project"),
     title: asStr(r.title, "title"),
     prompt: r.prompt === undefined ? null : asOptStr(r.prompt, "prompt"),
-    state: asStr(r.state, "state") as QueueRow["state"],
+    state,
     priority: asNum(r.priority, "priority"),
     class: asStr(r.class, "class"),
     holder: asOptStr(r.holder, "holder"),
@@ -1615,6 +1683,48 @@ function decodeQueueRow(r: Record<string, unknown>): QueueRow {
     spent_pico: asOptPico(r.spent_pico, "spent_pico"),
     wall_seconds: asOptNum(r.wall_seconds, "wall_seconds"),
     landed_sha: asOptStr(r.landed_sha, "landed_sha"),
+  };
+}
+
+export function decodeQueueViewData(raw: unknown): QueueViewData {
+  if (!isObj(raw)) throw new GatewayError(502, "decode_error", "queue.v1 data must be object");
+  const items = decodeSection(raw.items, "items", decodeQueueRow);
+  const rawDigest = raw.block_digest;
+  if (!isObj(rawDigest)) throw new GatewayError(502, "decode_error", "queue.v1 missing block_digest");
+  const by_kind: QueueBlockKindCount[] = asArr(rawDigest.by_kind ?? [], "block_digest.by_kind").map((entry, i) => {
+    if (!isObj(entry)) throw new GatewayError(502, "decode_error", `block_digest.by_kind[${i}] invalid`);
+    return {
+      block_kind: asStr(entry.block_kind, `block_digest.by_kind[${i}].block_kind`),
+      count: asNum(entry.count, `block_digest.by_kind[${i}].count`),
+    };
+  });
+  const block_digest: QueueBlockDigest = {
+    blocked: asNum(rawDigest.blocked, "block_digest.blocked"),
+    landed: asNum(rawDigest.landed, "block_digest.landed"),
+    other: asNum(rawDigest.other, "block_digest.other"),
+    skipped: asNum(rawDigest.skipped, "block_digest.skipped"),
+    by_kind,
+  };
+  const rawCounts = raw.counts;
+  if (!isObj(rawCounts)) throw new GatewayError(502, "decode_error", "queue.v1 missing counts");
+  const counts: QueueViewCounts = {
+    total: asNum(rawCounts.total, "counts.total"),
+    ready: asNum(rawCounts.ready, "counts.ready"),
+    held: asNum(rawCounts.held, "counts.held"),
+    claimed: asNum(rawCounts.claimed, "counts.claimed"),
+    blocked: asNum(rawCounts.blocked, "counts.blocked"),
+    landed: asNum(rawCounts.landed, "counts.landed"),
+    cancelled: asNum(rawCounts.cancelled, "counts.cancelled"),
+  };
+  return {
+    items,
+    total: asNum(raw.total, "total"),
+    limit: asNum(raw.limit, "limit"),
+    offset: asNum(raw.offset, "offset"),
+    cursor: raw.cursor === undefined ? null : asOptStr(raw.cursor, "cursor"),
+    next_cursor: raw.next_cursor === undefined ? null : asOptStr(raw.next_cursor, "next_cursor"),
+    block_digest,
+    counts,
   };
 }
 
@@ -3489,6 +3599,60 @@ export class GatewayClient {
   }
   fleet(params?: ListQueryParams) {
     return this.fetchView("fleet.v1", decodeFleetData, params);
+  }
+  async queue(params?: QueueQueryParams): Promise<ViewEnvelope<"queue.v1", QueueViewData>> {
+    const qs = new URLSearchParams();
+    if (params?.tenant) qs.set("tenant", params.tenant);
+    if (params?.project) qs.set("project", params.project);
+    const state = params?.state ?? params?.status;
+    if (state) qs.set("state", state);
+    if (params?.block_kind) qs.set("block_kind", params.block_kind);
+    if (params?.cursor) qs.set("cursor", params.cursor);
+    if (params?.limit !== undefined) qs.set("limit", String(params.limit));
+    if (params?.offset !== undefined) qs.set("offset", String(params.offset));
+    if (params?.q) qs.set("q", params.q);
+    const suffix = qs.toString() ? `?${qs.toString()}` : "";
+    const res = await fetch(`${this.baseUrl}/v1/views/queue.v1${suffix}`, { headers: this.authHeaders({ Accept: "application/json" }) });
+    const body = await res.json().catch(() => null);
+    if (!res.ok) {
+      const errObj = isObj(body) ? body : {};
+      throw new GatewayError(
+        res.status,
+        typeof errObj.error === "string" ? errObj.error : `http_${res.status}`,
+        typeof errObj.detail === "string" ? errObj.detail : `gateway returned ${res.status}`,
+      );
+    }
+    return decodeEnvelope(body, "queue.v1", decodeQueueViewData);
+  }
+  async getDomainView<D, V extends DomainViewName = DomainViewName>(
+    viewId: V,
+    params: DomainViewQueryParams | undefined,
+    decodeData: (raw: unknown) => D,
+  ): Promise<ViewEnvelope<V, D>> {
+    if (!isDomainViewName(viewId)) {
+      throw new GatewayError(400, "invalid_domain_view", `invalid domain view id: ${String(viewId)}`);
+    }
+    if (typeof decodeData !== "function") {
+      throw new GatewayError(400, "missing_decoder", `decoder function is required for domain view ${viewId}`);
+    }
+    const qs = new URLSearchParams();
+    if (params) {
+      for (const [k, v] of Object.entries(params)) {
+        if (v !== undefined && v !== null && v !== "") qs.set(k, String(v));
+      }
+    }
+    const suffix = qs.toString() ? `?${qs.toString()}` : "";
+    const res = await fetch(`${this.baseUrl}/v1/views/${viewId}${suffix}`, { headers: this.authHeaders({ Accept: "application/json" }) });
+    const body = await res.json().catch(() => null);
+    if (!res.ok) {
+      const errObj = isObj(body) ? body : {};
+      throw new GatewayError(
+        res.status,
+        typeof errObj.error === "string" ? errObj.error : `http_${res.status}`,
+        typeof errObj.detail === "string" ? errObj.detail : `gateway returned ${res.status}`,
+      );
+    }
+    return decodeEnvelope(body, viewId, decodeData);
   }
   register(params?: { tenant?: string; project?: string }) {
     return this.fetchView("register.v1", decodeRegisterData, params);
