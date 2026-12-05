@@ -1,0 +1,45 @@
+{
+  "initiative_id": "daf76b5a-8ece-46cf-8498-57033e894a7c",
+  "initiative_slug": "I-04",
+  "assessment": {
+    "current_state": "Waves 57 and 58 landed (.land/areas.json now has 14 areas: ui, gateway, docs, telemetry, orchestrate, work-launch, dispatch-serve, judge-route-spend, agent-memory-instructions, provider-limits, jail-protected, onboard, agent-core, cloud; SchemaCompatCheck.lean deleted). Re-evaluating HEAD against .land/areas.json reveals three un-planned area-split opportunities: (1) impl/Lung/OrientationCheck.lean (234L) is a pure-Lean oracle suite with zero IO.FS/IO.Process testing LungSpec.Orientation (which already has `example ... by decide`/`simp` witnesses at the bottom and zero `impl/` consumers), and spec/LungSpec/Orientation.lean (unwired work-launch claim-time bundle) still matches agent-core; (2) impl/Lung/HoldsRunsDbCheck.lean (420L, testing dispatch-serve's LungSpec.HoldsRunsDb and Lung.HoldsRunsDb), spec/LungSpec/WaveProgressGate.lean (imported only by dispatch-serve's StewardRun), and spec/LungSpec/TriageWake.lean + InvestigationBrief.lean + Triage.lean (unwired steward S3 self-healing specs) still match agent-core instead of dispatch-serve; and (3) five unwired memory specs (MemoryHealth, MemoryPromote, MemoryReflect, MemoryRoute, MemoryStage) still match agent-core instead of agent-memory-instructions, and spec/LungSpec/CachePort.lean (imported only by onboard's CacheClient.lean) still matches agent-core instead of onboard. Meanwhile, waves 37-41 (gen-aggregates.sh per-area Registry<Area>, lakefile.lean lung-check-<area>, .land/areas.json per-area checks and earlier moves) remain the pending foundation chain.",
+    "rationale": "Deleting pure-Lean impl/Lung/OrientationCheck.lean removes a redundant in-memory oracle while preserving all coverage via `example` witnesses in spec/LungSpec/Orientation.lean, and is completely file-disjoint from all pending waves. Routing Orientation.lean to work-launch, CachePort.lean to onboard, MemoryHealth/MemoryPromote/MemoryReflect/MemoryRoute/MemoryStage to agent-memory-instructions, and HoldsRunsDbCheck/WaveProgressGate/TriageWake/InvestigationBrief/Triage to dispatch-serve in .land/areas.json (chained after wave 41's i04-w41-areas-json-move-remaining-area-files) prevents edits to those components from triggering full agent-core rebuilds.",
+    "priorities": "P0: delete pure-Lean impl/Lung/OrientationCheck.lean immediately (disjoint); drain waves 37-41; then apply the two serialized .land/areas.json routing items for Orientation/CachePort/Memory* and HoldsRunsDbCheck/WaveProgressGate/Triage*.",
+    "risks": "Editing .land/areas.json concurrently with wave 41 would conflict; chaining both .land/areas.json items onto i04-w41-areas-json-move-remaining-area-files serializes them cleanly. OrientationCheck.lean has zero reverse-importers outside generated Lung.Registry; Incident.lean and IncidentSignature.lean stay in agent-core because spec/LungSpec/Verify.lean imports Incident."
+  },
+  "items": [
+    {
+      "slug": "i04-w59-delete-pure-check-orientation",
+      "title": "Area split P0 (Orientation): delete pure-Lean impl/Lung/OrientationCheck.lean and keep any needed example witnesses in spec/LungSpec/Orientation.lean",
+      "files": [
+        "impl/Lung/OrientationCheck.lean",
+        "spec/LungSpec/Orientation.lean"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i04-w59-areas-json-move-memory-orientation-cacheport",
+      "title": "Area split P0 (.land/areas.json): move MemoryHealth/MemoryPromote/MemoryReflect/MemoryRoute/MemoryStage to agent-memory-instructions, Orientation to work-launch, and CachePort to onboard out of agent-core",
+      "files": [
+        ".land/areas.json"
+      ],
+      "deps": [
+        "i04-w41-areas-json-move-remaining-area-files",
+        "i04-w59-delete-pure-check-orientation"
+      ],
+      "priority": 0
+    },
+    {
+      "slug": "i04-w59-areas-json-move-holds-check-wave-triage-to-dispatch-serve",
+      "title": "Area split P0 (.land/areas.json): move HoldsRunsDbCheck, WaveProgressGate, InvestigationBrief, Triage, and TriageWake to dispatch-serve and exclude from agent-core",
+      "files": [
+        ".land/areas.json"
+      ],
+      "deps": [
+        "i04-w59-areas-json-move-memory-orientation-cacheport"
+      ],
+      "priority": 0
+    }
+  ]
+}
