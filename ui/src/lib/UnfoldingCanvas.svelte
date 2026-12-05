@@ -761,6 +761,30 @@
     if (!ts) return "";
     return new Date(ts * 1000).toLocaleString();
   }
+
+  let selectedBriefId = $state<string | null>(null);
+  let expandedBriefs = $state<Record<string, boolean>>({});
+
+  const activeBrief = $derived.by(() => {
+    if (stewardBriefs.length === 0) return null;
+    if (selectedBriefId) {
+      const found = stewardBriefs.find((b) => b.report_id === selectedBriefId);
+      if (found) return found;
+    }
+    return stewardBriefs[0];
+  });
+
+  function briefNeedsFold(text: string): boolean {
+    return text.length > 420 || text.split("\n").length > 6;
+  }
+
+  function isBriefExpanded(reportId: string): boolean {
+    return Boolean(expandedBriefs[reportId]);
+  }
+
+  function toggleBriefExpanded(reportId: string) {
+    expandedBriefs = { ...expandedBriefs, [reportId]: !expandedBriefs[reportId] };
+  }
 </script>
 
 <div class="unfolding-canvas">
@@ -1180,49 +1204,83 @@
     >
       {#if stewardBriefs.length === 0}
         <p class="muted">No steward briefs reported yet.</p>
-      {:else}
-        <div class="briefs-grid">
-          {#each stewardBriefs as brief (brief.report_id)}
-            <article class="brief-card">
-              <div class="panel-head">
-                <div class="brief-meta">
-                  <span class="badge insight mono">{brief.steward}</span>
-                  {#if brief.project}
-                    <span class="badge mono">{brief.project}</span>
-                  {/if}
-                  {#if brief.reported_at}
-                    <span class="muted">{formatBriefTime(brief.reported_at)}</span>
-                  {/if}
-                </div>
-                <button
-                  type="button"
-                  class="btn-ghost btn-sm"
-                  onclick={() =>
-                    onAskSteward({
-                      project: brief.project ?? null,
-                      label: `Brief · ${brief.steward}`,
-                      prompt: `Following up on the latest brief from ${brief.steward}: "${briefBodyMarkdown(brief)}"`,
-                    })}
-                >
-                  Ask Steward
-                </button>
-              </div>
-              <div class="insight-box">
-                <Markdown text={briefBodyMarkdown(brief)} />
-              </div>
-              {#if brief.mentioned_refs.length > 0}
-                <div class="mention-chips">
-                  {#each brief.mentioned_refs as ref (`${ref.kind}:${ref.id}`)}
-                    <button type="button" class="btn-ghost btn-sm" onclick={() => openMention(ref)}>
-                      <span class="badge insight">{ref.kind}</span>
-                      <span>{ref.label}</span>
-                    </button>
-                  {/each}
-                </div>
+      {:else if activeBrief}
+        {@const bodyMd = briefBodyMarkdown(activeBrief)}
+        {@const foldable = briefNeedsFold(bodyMd)}
+        {@const expanded = isBriefExpanded(activeBrief.report_id)}
+        {#if stewardBriefs.length > 1}
+          <div class="brief-tabs" role="tablist" aria-label="Select steward brief">
+            {#each stewardBriefs as brief (brief.report_id)}
+              {@const isActive = brief.report_id === activeBrief.report_id}
+              <button
+                type="button"
+                role="tab"
+                aria-selected={isActive}
+                class="brief-tab"
+                class:active={isActive}
+                onclick={() => { selectedBriefId = brief.report_id; }}
+              >
+                <span class="mono">{brief.project || brief.steward}</span>
+                {#if brief.project && brief.steward && brief.steward !== brief.project}
+                  <span class="brief-tab-sub mono">{brief.steward}</span>
+                {/if}
+              </button>
+            {/each}
+          </div>
+        {/if}
+        <article class="brief-card">
+          <div class="panel-head">
+            <div class="brief-meta">
+              <span class="badge insight mono">{activeBrief.steward}</span>
+              {#if activeBrief.project}
+                <span class="badge mono">{activeBrief.project}</span>
               {/if}
-            </article>
-          {/each}
-        </div>
+              {#if activeBrief.reported_at}
+                <span class="muted">{formatBriefTime(activeBrief.reported_at)}</span>
+              {/if}
+            </div>
+            <button
+              type="button"
+              class="btn-ghost btn-sm"
+              onclick={() =>
+                onAskSteward({
+                  project: activeBrief.project ?? null,
+                  label: `Brief · ${activeBrief.steward}`,
+                  prompt: `Following up on the latest brief from ${activeBrief.steward}: "${bodyMd}"`,
+                })}
+            >
+              Ask Steward
+            </button>
+          </div>
+          <div class="insight-box brief-body" class:folded={foldable && !expanded}>
+            <Markdown text={bodyMd} />
+            {#if foldable && !expanded}
+              <div class="brief-fade" aria-hidden="true"></div>
+            {/if}
+          </div>
+          {#if foldable}
+            <div class="brief-fold-row">
+              <button
+                type="button"
+                class="btn-ghost btn-sm"
+                aria-expanded={expanded}
+                onclick={() => toggleBriefExpanded(activeBrief.report_id)}
+              >
+                {expanded ? "Show less" : "Show more"}
+              </button>
+            </div>
+          {/if}
+          {#if activeBrief.mentioned_refs.length > 0}
+            <div class="mention-chips">
+              {#each activeBrief.mentioned_refs as ref (`${ref.kind}:${ref.id}`)}
+                <button type="button" class="btn-ghost btn-sm" onclick={() => openMention(ref)}>
+                  <span class="badge insight">{ref.kind}</span>
+                  <span>{ref.label}</span>
+                </button>
+              {/each}
+            </div>
+          {/if}
+        </article>
       {/if}
     </AccordionPanel>
 
@@ -1637,11 +1695,41 @@
     height: 100%;
     background: var(--lung-semantic-progress);
   }
-  .briefs-grid {
-    display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(min(100%, 340px), 1fr));
-    gap: 14px;
-    min-width: 0;
+  .brief-tabs {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    margin-bottom: 10px;
+    border-bottom: 1px solid var(--lung-border);
+    padding-bottom: 8px;
+  }
+  .brief-tab {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 5px 10px;
+    border-radius: var(--lung-radius-sm);
+    border: 1px solid var(--lung-border);
+    background: var(--lung-surface-muted);
+    color: var(--lung-text-muted);
+    font-size: 12px;
+    font-weight: 500;
+    cursor: pointer;
+    transition: border-color 120ms ease, background 120ms ease, color 120ms ease;
+  }
+  .brief-tab:hover {
+    border-color: var(--lung-border-strong);
+    color: var(--lung-text);
+  }
+  .brief-tab.active {
+    background: var(--lung-surface);
+    border-color: var(--lung-accent, var(--lung-border-strong));
+    color: var(--lung-text);
+    font-weight: 600;
+  }
+  .brief-tab-sub {
+    font-size: 11px;
+    opacity: 0.7;
   }
   .brief-card {
     background: var(--lung-surface-muted);
@@ -1651,6 +1739,26 @@
     display: grid;
     gap: 10px;
     min-width: 0;
+  }
+  .brief-body {
+    position: relative;
+  }
+  .brief-body.folded {
+    max-height: 11.5rem;
+    overflow: hidden;
+  }
+  .brief-fade {
+    position: absolute;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    height: 3rem;
+    pointer-events: none;
+    background: linear-gradient(to bottom, transparent, var(--lung-surface-muted));
+  }
+  .brief-fold-row {
+    display: flex;
+    justify-content: flex-start;
   }
   .brief-meta {
     display: flex;
