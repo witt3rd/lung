@@ -1107,10 +1107,19 @@ export async function handleLungGateway(request: Request, cfg: EdgeGatewayConfig
 		const bUrl = (cfg.brokerUrl ?? '').trim().replace(/\/+$/, '');
 		const bTok = (cfg.brokerBearerToken ?? '').trim();
 		if (!apiKey && bUrl && bTok) {
-			const mRes = await fx(`${bUrl}/v1/llm/key`, {
+			const mRes = await fx(`${bUrl}/v1/openrouter/mint`, {
 				method: 'POST',
-				headers: { authorization: `Bearer ${bTok}`, 'content-type': 'application/json' },
-				body: JSON.stringify({ run_id: `steward-chat-${sessionId}`, limit_usd: 0.5 })
+				headers: {
+					authorization: `Bearer ${bTok}`,
+					'content-type': 'application/json',
+					'user-agent': 'lung-edge-gateway/0.1'
+				},
+				body: JSON.stringify({
+					project: project ?? cfg.tenant ?? 'default',
+					run_id: `steward-chat-${sessionId}-${Date.now().toString(36)}`,
+					limit_usd: 0.5,
+					ttl_seconds: 300
+				})
 			});
 			if (mRes.ok) {
 				const mj = (await mRes.json().catch(() => ({}))) as { key?: string; hash?: string };
@@ -1231,9 +1240,14 @@ export async function handleLungGateway(request: Request, cfg: EdgeGatewayConfig
 			});
 		} finally {
 			if (mintedHash && bUrl && bTok) {
-				await fx(`${bUrl}/v1/llm/key/${mintedHash}`, {
-					method: 'DELETE',
-					headers: { authorization: `Bearer ${bTok}` }
+				await fx(`${bUrl}/v1/openrouter/revoke`, {
+					method: 'POST',
+					headers: {
+						authorization: `Bearer ${bTok}`,
+						'content-type': 'application/json',
+						'user-agent': 'lung-edge-gateway/0.1'
+					},
+					body: JSON.stringify({ hash: mintedHash })
 				}).catch(() => {});
 			}
 		}
