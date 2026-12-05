@@ -5,11 +5,12 @@
       "name": "ui",
       "paths": [
         "ui/*",
-        "scripts/test_ui_fixtures.sh"
+        "scripts/test_ui_fixtures.sh",
+        "spec/LungSpec/Ui/Oversight.lean"
       ],
       "steps": [
         {
-          "run": ".land/tool/bin/run-tests-parallel scripts/test_ui_fixtures.sh"
+          "run": "TIER1_CLEAN_CMD=\"bash -c\" scripts/tier1-clean \"command -v lake >/dev/null 2>&1 || eval \\\"\\$(mise env -s bash)\\\"; scripts/gen-aggregates.sh && lake build VbmSimd:static LeanJson:static VbmLlm LandLedger && lake build LungSpec.Ui.Oversight && .land/tool/bin/run-tests-parallel scripts/test_ui_fixtures.sh\""
         }
       ]
     },
@@ -18,11 +19,12 @@
       "paths": [
         "gateway/*",
         "scripts/test_gateway_read.sh",
-        "spec/LungSpec/Gateway.lean"
+        "spec/LungSpec/Gateway.lean",
+        "impl/Lung/GatewayPort.lean"
       ],
       "steps": [
         {
-          "run": "TIER1_CLEAN_CMD=\"bash -c\" scripts/tier1-clean \"command -v lake >/dev/null 2>&1 || eval \\\"\\$(mise env -s bash)\\\"; scripts/gen-aggregates.sh && lake build VbmSimd:static LeanJson:static VbmLlm LandLedger && lake build lung-queue LungSpec.Gateway && .land/tool/bin/run-tests-parallel scripts/test_gateway_read.sh\""
+          "run": "TIER1_CLEAN_CMD=\"bash -c\" scripts/tier1-clean \"command -v lake >/dev/null 2>&1 || eval \\\"\\$(mise env -s bash)\\\"; scripts/gen-aggregates.sh && lake build VbmSimd:static LeanJson:static VbmLlm LandLedger && lake build lung-queue LungSpec.Gateway Lung.GatewayPort && .land/tool/bin/run-tests-parallel scripts/test_gateway_read.sh\""
         }
       ]
     },
@@ -334,7 +336,8 @@
         "scripts/mock-decisions.py",
         "impl/Lung/Judge.lean",
         "spec/LungSpec/OneMoney.lean",
-        "spec/LungSpec/Money.lean"
+        "spec/LungSpec/Money.lean",
+        "scripts/test_judge_report.sh"
       ],
       "steps": [
         {
@@ -344,7 +347,7 @@
           "run": ".land/tool/bin/land-pin verify"
         },
         {
-          "run": "TIER1_CLEAN_CMD=\"bash -c\" scripts/tier1-clean \"command -v lake >/dev/null 2>&1 || eval \\\"$(mise env -s bash)\\\"; scripts/gen-aggregates.sh && lake build VbmSimd:static LeanJson:static VbmLlm LandLedger && lake build lung-agent lung-judge-report && .land/tool/bin/run-tests-parallel scripts/test_judge.sh scripts/test_route.sh scripts/test_spend.sh\""
+          "run": "TIER1_CLEAN_CMD=\"bash -c\" scripts/tier1-clean \"command -v lake >/dev/null 2>&1 || eval \\\"$(mise env -s bash)\\\"; scripts/gen-aggregates.sh && lake build VbmSimd:static LeanJson:static VbmLlm LandLedger && lake build lung-agent lung-judge-report && .land/tool/bin/run-tests-parallel scripts/test_judge.sh scripts/test_judge_report.sh scripts/test_route.sh scripts/test_spend.sh\""
         }
       ]
     },
@@ -449,7 +452,8 @@
         "impl/Lung/ProtectedExe.lean",
         "impl/Lung/ProtectedMain.lean",
         "impl/Lung/JailProtectCheck.lean",
-        "impl/Lung/ShellGlobCheck.lean"
+        "impl/Lung/ShellGlobCheck.lean",
+        "scripts/test_protected.sh"
       ],
       "steps": [
         {
@@ -459,7 +463,7 @@
           "run": ".land/tool/bin/land-pin verify"
         },
         {
-          "run": "TIER1_CLEAN_CMD=\"bash -c\" scripts/tier1-clean \"command -v lake >/dev/null 2>&1 || eval \\\"$(mise env -s bash)\\\"; lake build lung-protected Lung.JailProtectCheck Lung.ShellGlobCheck\""
+          "run": "TIER1_CLEAN_CMD=\"bash -c\" scripts/tier1-clean \"command -v lake >/dev/null 2>&1 || eval \\\"$(mise env -s bash)\\\"; lake build lung-protected Lung.JailProtectCheck Lung.ShellGlobCheck && .land/tool/bin/run-tests-parallel scripts/test_protected.sh\""
         }
       ]
     },
@@ -816,7 +820,13 @@
         "scripts/test_steward_allowance.sh",
         "scripts/test_steward_asks.sh",
         "scripts/test_steward_host_roll.sh",
-        "scripts/test_steward_red_main.sh"
+        "scripts/test_steward_red_main.sh",
+        "impl/Lung/GatewayPort.lean",
+        "spec/LungSpec/Ui/Oversight.lean",
+        "scripts/test_judge_report.sh",
+        "scripts/test_protected.sh",
+        "scripts/test_cloud_broker.sh",
+        "scripts/test_cloud_worker.sh"
       ],
       "steps": [
         {
