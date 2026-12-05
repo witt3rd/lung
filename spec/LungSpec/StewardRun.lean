@@ -3,6 +3,7 @@ import LungSpec.PlanState
 import LungSpec.RegisterView
 import LungSpec.StewardWakes
 import LungSpec.ScheduleScore
+import LungSpec.WaveProgressGate
 import LungSpec.StewardShadow
 import LungSpec.QueueCli
 import LungSpec.Requeue
@@ -983,6 +984,32 @@ def gitRevertInReposM {m : Type → Type} [Monad m]
     else
       gitRevert repo sha
 
+/-- Whether a file path touches a runtime/product boundary (decision 0085), rather than `spec/` or `docs/` only. -/
+def isRuntimeBoundaryFile (path : String) : Bool :=
+  path.startsWith "impl/" || path.startsWith "web/" || path.startsWith "ui/" ||
+  path.startsWith "gateway/" || path.startsWith "cloud/" || path.startsWith "pool/" ||
+  path.startsWith "substrate/" || path.startsWith "scripts/"
+
+/-- Summarize landed items for `ini` into `(totalLanded, wiredLanded, specOnlyLanded)` (decision 0085). -/
+def initiativeWiringCounts (items : List ItemMeta) (iniId : String) : Nat × Nat × Nat :=
+  let landed := items.filter fun m => m.initiativeId == iniId && m.status == "landed"
+  let wired := landed.filter fun m => m.entry.files.any isRuntimeBoundaryFile
+  (landed.length, wired.length, landed.length - wired.length)
+
+/-- Anti-spin guard (decision 0085): if an initiative already has `>= 6` landed items across `>= 2` prior waves
+    and ZERO of its landed items touched a runtime/product boundary, classify it via `WaveProgressGate.decideNextWave`
+    (`reviewAfter := 2`, `judge := none`, fail closed) so the steward halts speculative spec-only spin and escalates. -/
+def initiativeWaveDecision (items : List ItemMeta) (allOutcomeIds : List String) (ini : InitiativeMeta) :
+    WaveProgressGate.WaveDecision :=
+  if items.isEmpty then .planNormal
+  else
+    let priorWaves := (allOutcomeIds.filter fun id => id.startsWith s!"plan-{ini.slug}-").length
+    let (totalLanded, wiredLanded, _) := initiativeWiringCounts items ini.initiativeId
+    if priorWaves >= 2 && totalLanded >= 6 && wiredLanded == 0 then
+      WaveProgressGate.decideNextWave 2 [⟨false, false⟩, ⟨false, false⟩] none
+    else
+      .planNormal
+
 /-- Encode a planning task pool body for `ini` that instructs the offline worker to write and commit a typed JSON plan file at `docs/plans/<taskId>.json`. -/
 def encodePlanPoolBody (wi : WakeInput) (ini : InitiativeMeta) (taskId replyTo : String) : Json :=
   let projSlug := stewardProjectSlug wi.wake.steward
@@ -1649,20 +1676,26 @@ def sendPlanTaskNext {m : Type → Type} [Monad m] (p : Ports m) (wi : WakeInput
     | .ok (some _) => pure (.ok (some taskId))
     | .ok none => sendPlanTaskNext p wi ini (gen + 1) fuel
 
-/-- Dispatch planning tasks sequentially for selected initiatives, tracking `planDispatched` in `st`. -/
+/-- Dispatch planning tasks sequentially for selected initiatives, enforcing `WaveProgressGate` (decision 0085)
+    so initiatives spinning in spec-only waves with zero runtime wiring halt and escalate to the owner. -/
 def dispatchPlanTasks {m : Type → Type} [Monad m] (p : Ports m) (wi : WakeInput)
-    (allOutcomeIds : List String) (st : EffectStats) :
+    (items : List ItemMeta) (allOutcomeIds : List String) (st : EffectStats) :
     List InitiativeMeta → m (Except (String × Nat) EffectStats)
   | [] => pure (.ok st)
   | ini :: rest => do
-    let priorCount := (allOutcomeIds.filter fun id => id.startsWith s!"plan-{ini.slug}-").length
-    match ← sendPlanTaskNext p wi ini priorCount 16 with
-    | .error err => pure (.error err)
-    | .ok (some taskId) =>
-      let st' := { st with planDispatched := st.planDispatched ++ [taskId] }
-      dispatchPlanTasks p wi allOutcomeIds st' rest
-    | .ok none =>
-      dispatchPlanTasks p wi allOutcomeIds st rest
+    match initiativeWaveDecision items allOutcomeIds ini with
+    | .pauseAndAsk _ =>
+      let st' := { st with actions := st.actions ++ [.askOwner (.circuitOpen s!"antiSpin:{ini.slug}")] }
+      dispatchPlanTasks p wi items allOutcomeIds st' rest
+    | .planNormal | .planWiringOnly =>
+      let priorCount := (allOutcomeIds.filter fun id => id.startsWith s!"plan-{ini.slug}-").length
+      match ← sendPlanTaskNext p wi ini priorCount 16 with
+      | .error err => pure (.error err)
+      | .ok (some taskId) =>
+        let st' := { st with planDispatched := st.planDispatched ++ [taskId] }
+        dispatchPlanTasks p wi items allOutcomeIds st' rest
+      | .ok none =>
+        dispatchPlanTasks p wi items allOutcomeIds st rest
 
 /-- Perform steward effects sequentially (structurally recursive on `effects`). -/
 def performEffects {m : Type → Type} [Monad m] (p : Ports m) (wi : WakeInput) (nowIso : String)
@@ -1706,7 +1739,7 @@ def performEffects {m : Type → Type} [Monad m] (p : Ports m) (wi : WakeInput) 
     let maxNewPlans := min maxConcurrentPlanTasks planSlots - activePlanCount
     let selected := selectPlanningInitiatives initiatives items landed snapIds maxNewPlans
     let selected := if selected.isEmpty && maxNewPlans > 0 then selectRecoveryPlanningInitiatives initiatives items landed snapIds maxNewPlans else selected
-    match ← dispatchPlanTasks p wi allOutcomeIds { st with actions := st.actions ++ [.plan] } selected with
+    match ← dispatchPlanTasks p wi items allOutcomeIds { st with actions := st.actions ++ [.plan] } selected with
     | .error err => pure (.error err)
     | .ok st' =>
       performEffects p wi nowIso items initiatives snapIds allOutcomeIds landed planFacts queueFacts (idx + 1) st' rest planSlots
@@ -2212,7 +2245,7 @@ def runWakeJson {m : Type → Type} [Monad m] (p : Ports m) (wakeRaw : String) (
       let extraPlanBudget := min (maxConcurrentPlanTasks - activePlans) spare
       if effStats0.planDispatched.isEmpty && extraPlanBudget > 0 && !effects.isEmpty && (!effStats0.dispatched.isEmpty || !queued.isEmpty) then
         let extraInis := selectPlanningInitiativesWithRecovery initiatives itemMetas landedIds (snapQueued ++ effStats0.dispatched) extraPlanBudget
-        match ← dispatchPlanTasks p wi allOutcomeIds effStats0 extraInis with
+        match ← dispatchPlanTasks p wi itemMetas allOutcomeIds effStats0 extraInis with
         | .error (msg, code) => do p.errLine msg; return code
         | .ok res => pure res
       else pure effStats0
