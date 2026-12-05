@@ -1089,6 +1089,177 @@ const FIXTURES = {
       },
     },
   },
+  causality: {
+    view: "causality.v1",
+    tenant: "fixture",
+    project: null,
+    as_of_ms: 1732752000000,
+    freshness: "live",
+    data: {
+      goals: [
+        {
+          goal_id: "g-1",
+          slug: "P0",
+          title: "Verified bare-metal harness reliability",
+          priority: 0,
+          project: "lung",
+        },
+        {
+          goal_id: "g-2",
+          slug: "P1",
+          title: "Causality graph & Map/Rel UI coverage",
+          priority: 1,
+          project: "lung",
+        },
+      ],
+      initiatives: [
+        {
+          initiative_id: "ini-1",
+          slug: "I-01",
+          title: "Monochrome quiet UI & fixture shots",
+          status: "completed",
+          next_step: "done",
+          waiting_on_kind: "none",
+          waiting_on_ref: "",
+          waiting_ask_id: null,
+          priority: 0,
+          goal_slug: "P0",
+          goal_title: "Verified bare-metal harness reliability",
+          project: "lung",
+          rests_on: [],
+          unlocks: [
+            { kind: "initiative", id: "ini-14", slug: "I-14", title: "Shared UI", status: "active" },
+          ],
+        },
+        {
+          initiative_id: "ini-14",
+          slug: "I-14",
+          title: "Shared UI",
+          status: "active",
+          next_step: "dispatch_ready",
+          waiting_on_kind: "none",
+          waiting_on_ref: "",
+          waiting_ask_id: null,
+          priority: 1,
+          goal_slug: "P1",
+          goal_title: "Causality graph & Map/Rel UI coverage",
+          project: "lung",
+          rests_on: [
+            { kind: "initiative", id: "ini-1", slug: "I-01", title: "Monochrome quiet UI & fixture shots", status: "completed" },
+          ],
+          unlocks: [],
+        },
+      ],
+      items: [
+        {
+          item_id: "item-dag-root",
+          slug: "dag-root-001",
+          title: "Define typed causality.v1 schema & decoder",
+          status: "landed",
+          priority: 0,
+          initiative_id: "ini-14",
+          initiative_slug: "I-14",
+          goal_slug: "P1",
+          project: "lung",
+          holder: null,
+          lease_age_seconds: null,
+          rests_on: [],
+          unlocks: [
+            { kind: "item", id: "item-dag-mid", slug: "dag-mid-002", title: "Render CausalityGraphView & MapRelView", status: "claimed" },
+            { kind: "item", id: "item-dag-leaf", slug: "dag-leaf-003", title: "Add causality & Map/Rel fixture coverage", status: "ready" },
+          ],
+        },
+        {
+          item_id: "item-dag-mid",
+          slug: "dag-mid-002",
+          title: "Render CausalityGraphView & MapRelView",
+          status: "claimed",
+          priority: 1,
+          initiative_id: "ini-14",
+          initiative_slug: "I-14",
+          goal_slug: "P1",
+          project: "lung",
+          holder: "worker-alpha",
+          lease_age_seconds: 185,
+          rests_on: [
+            { kind: "item", id: "item-dag-root", slug: "dag-root-001", title: "Define typed causality.v1 schema & decoder", status: "landed" },
+          ],
+          unlocks: [
+            { kind: "item", id: "item-dag-leaf", slug: "dag-leaf-003", title: "Add causality & Map/Rel fixture coverage", status: "ready" },
+          ],
+        },
+        {
+          item_id: "item-dag-leaf",
+          slug: "dag-leaf-003",
+          title: "Add causality & Map/Rel fixture coverage",
+          status: "ready",
+          priority: 2,
+          initiative_id: "ini-14",
+          initiative_slug: "I-14",
+          goal_slug: "P1",
+          project: "lung",
+          holder: null,
+          lease_age_seconds: null,
+          rests_on: [
+            { kind: "item", id: "item-dag-root", slug: "dag-root-001", title: "Define typed causality.v1 schema & decoder", status: "landed" },
+            { kind: "item", id: "item-dag-mid", slug: "dag-mid-002", title: "Render CausalityGraphView & MapRelView", status: "claimed" },
+          ],
+          unlocks: [],
+        },
+      ],
+      edges: [
+        {
+          from_id: "item-dag-root",
+          to_id: "item-dag-mid",
+          kind: "rests_on",
+          blocking: false,
+          from_status: "landed",
+          to_status: "claimed",
+          cross_initiative: false,
+          standalone: false,
+        },
+        {
+          from_id: "item-dag-mid",
+          to_id: "item-dag-leaf",
+          kind: "rests_on",
+          blocking: true,
+          from_status: "claimed",
+          to_status: "ready",
+          cross_initiative: false,
+          standalone: false,
+        },
+        {
+          from_id: "item-dag-root",
+          to_id: "item-dag-leaf",
+          kind: "rests_on",
+          blocking: false,
+          from_status: "landed",
+          to_status: "ready",
+          cross_initiative: false,
+          standalone: false,
+        },
+      ],
+      initiative_edges: [
+        {
+          from_id: "ini-1",
+          to_id: "ini-14",
+          kind: "rests_on",
+          blocking: false,
+          from_status: "completed",
+          to_status: "active",
+          edge_count: 1,
+        },
+      ],
+      goal_edges: [],
+      edge_supply: {
+        item_edges: 3,
+        initiative_edges: 1,
+        goal_edges: 0,
+        blocking_item_edges: 1,
+        cross_initiative_edges: 0,
+      },
+    },
+  },
 };
 
 function buildOfflineHarnessHtml() {
@@ -1112,6 +1283,8 @@ function buildOfflineHarnessHtml() {
   const underHoodCss = extractScopedStyle("src/lib/UnderHoodView.svelte");
   const confirmationCss = extractScopedStyle("src/lib/agent-elements/Confirmation.svelte");
   const initiativeDrawerCss = extractScopedStyle("src/lib/InitiativeDrawer.svelte");
+  const causalityGraphCss = extractScopedStyle("src/lib/CausalityGraphView.svelte");
+  const mapRelCss = extractScopedStyle("src/lib/MapRelView.svelte");
 
   return `<!doctype html>
 <html lang="en">
@@ -1139,6 +1312,8 @@ ${submitWorkModalCss}
 ${underHoodCss}
 ${confirmationCss}
 ${initiativeDrawerCss}
+${causalityGraphCss}
+${mapRelCss}
   </style>
 </head>
 <body class="lung-ui-host">
@@ -1183,6 +1358,7 @@ ${initiativeDrawerCss}
             <div class="utility-pills">
               <button type="button" class="btn-ghost btn-sm \${holdsState.away ? 'away-active' : ''}" aria-pressed="\${holdsState.away}" onclick="window.__toggleAway()">\${holdsState.away ? 'Away: On' : 'Away'}</button>
               <button type="button" class="btn-ghost btn-sm \${holdsState.fleet_held ? 'hold-active' : ''}" aria-pressed="\${holdsState.fleet_held}" onclick="window.__toggleHold()">\${holdsState.fleet_held ? 'Fleet Held' : 'Hold Fleet'}</button>
+              <button type="button" class="btn-ghost btn-sm" onclick="window.__setView('causality-graph')">Causality</button>
               <button type="button" class="btn-ghost btn-sm" onclick="window.__setView('queue')">Queue (2)</button>
               <button type="button" class="btn-ghost btn-sm" onclick="window.__setView('decisions')">Decisions</button>
               <button type="button" class="btn-ghost btn-sm" onclick="window.__setView('graveyard')">Graveyard</button>
@@ -1318,6 +1494,181 @@ ${initiativeDrawerCss}
         return \`<section class="panel"><div class="panel-head"><div><h2>Graveyard</h2><p class="muted">Every approach that died, was superseded, or resolved — and why.</p></div></div>
           <ul class="graveyard-list"><li class="graveyard-card"><button type="button" class="graveyard-row"><div class="graveyard-head"><div class="graveyard-title-row"><span class="badge">\${esc(e.kind)}</span><span class="badge">\${esc(e.status)}</span><span class="mono muted">\${esc(e.ref)}</span><span class="graveyard-title">\${esc(e.title)}</span></div><span>2026-11-27</span></div><p class="graveyard-why">\${esc(e.why)}</p></button></li></ul>
         </section>\`;
+      }
+      if (view === "causality-graph" || view === "causality-map-rel") {
+        const isMapRel = view === "causality-map-rel";
+        const cd = FIXTURES.causality.data;
+        const statusCls = (s) => (s === "ready" || s === "landed" || s === "completed" ? "ready" : s === "claimed" || s === "active" ? "running" : s === "blocked" ? "blocked" : "");
+        const honestyCls = (s) => (s === "landed" || s === "completed" ? "checked" : s === "claimed" || s === "active" ? "in_flight" : "planned");
+        const nodes = [
+          { ...cd.items[0], x: 24, y: 56, w: 220, h: 86, onCritical: true, bottleneck: false },
+          { ...cd.items[1], x: 292, y: 56, w: 220, h: 86, onCritical: true, bottleneck: true },
+          { ...cd.items[2], x: 560, y: 56, w: 220, h: 86, onCritical: true, bottleneck: false },
+        ];
+        const byId = new Map(nodes.map(n => [n.item_id, n]));
+        const edgePaths = cd.edges.map(e => {
+          const a = byId.get(e.from_id);
+          const b = byId.get(e.to_id);
+          const x1 = a.x + a.w;
+          const y1 = a.y + a.h / 2;
+          const x2 = b.x;
+          const y2 = b.y + b.h / 2;
+          const dx = Math.max(36, Math.round((x2 - x1) * 0.45));
+          return {
+            key: \`\${e.from_id}->\${e.to_id}\`,
+            path: \`M \${x1} \${y1} C \${x1 + dx} \${y1}, \${x2 - dx} \${y2}, \${x2} \${y2}\`,
+            blocking: e.blocking,
+            onCritical: e.from_id !== "item-dag-root" || e.to_id !== "item-dag-leaf",
+          };
+        });
+        const stageW = 804;
+        const stageH = 180;
+        const sel = nodes[1];
+        const toggleBar = \`
+          <div class="causality-view-bar">
+            <div class="causality-mode-toggle" role="group" aria-label="Causality view mode">
+              <button type="button" class="causality-mode-btn \${!isMapRel ? "active" : ""}" aria-pressed="\${!isMapRel}" onclick="window.__setView('causality-graph')">Causality Graph</button>
+              <button type="button" class="causality-mode-btn \${isMapRel ? "active" : ""}" aria-pressed="\${isMapRel}" onclick="window.__setView('causality-map-rel')">Map / Rel</button>
+            </div>
+          </div>\`;
+        if (!isMapRel) {
+          return toggleBar + \`<div class="causality-stack">
+            <section class="panel" aria-label="Causality graph controls">
+              <div class="panel-head">
+                <div>
+                  <h2>Causality Graph</h2>
+                  <p class="muted">Crossing-minimized <strong>Rests on → Unlocks</strong> dependency flow with swimlane grouping and critical-path analysis.</p>
+                </div>
+                <div class="controls-row">
+                  <div class="segmented" role="group" aria-label="Graph scope">
+                    <button type="button" class="seg-btn active">Items (\${cd.items.length})</button>
+                    <button type="button" class="seg-btn">Initiatives (\${cd.initiatives.length})</button>
+                    <button type="button" class="seg-btn">Goals (\${cd.goals.length})</button>
+                  </div>
+                  <div class="segmented" role="group" aria-label="Layout mode">
+                    <button type="button" class="seg-btn active">Layered</button>
+                    <button type="button" class="seg-btn">Swimlanes</button>
+                  </div>
+                  <button type="button" class="btn-sm btn-active" aria-pressed="true">Critical path (3)</button>
+                  <div class="segmented zoom-controls" role="group" aria-label="Zoom controls">
+                    <button type="button" class="seg-btn" aria-label="Zoom out">−</button>
+                    <button type="button" class="seg-btn mono">100% · Fit</button>
+                    <button type="button" class="seg-btn" aria-label="Zoom in">+</button>
+                  </div>
+                </div>
+              </div>
+              <div class="filter-strip">
+                <label class="filter-field"><span class="muted">Project</span><select><option value="">All projects</option><option value="lung">lung</option></select></label>
+                <label class="filter-field"><span class="muted">Goal</span><select><option value="">All goals</option><option value="P1">P1 — Causality graph &amp; Map/Rel</option></select></label>
+                <div class="supply-summary muted mono">
+                  <span>Edges: \${cd.edge_supply.item_edges} item · \${cd.edge_supply.initiative_edges} init · \${cd.edge_supply.goal_edges} goal</span>
+                  <span>Blocking: \${cd.edge_supply.blocking_item_edges}</span>
+                </div>
+              </div>
+              <div class="legend-bar">
+                <span class="legend-item"><span class="dot checked"></span> Checked / Landed</span>
+                <span class="legend-item"><span class="dot in-flight"></span> In Flight / Leased</span>
+                <span class="legend-item"><span class="dot planned"></span> On-Paper / Planned</span>
+                <span class="legend-item"><span class="dot bottleneck"></span> Holding downstream (1)</span>
+                <span class="legend-item"><span class="swatch critical"></span> Critical path</span>
+              </div>
+            </section>
+            <div class="graph-workspace">
+              <section class="panel canvas-panel" aria-label="Causality DAG canvas">
+                <div class="canvas-scroll">
+                  <div class="dag-zoom-wrap" style="width:\${stageW}px;height:\${stageH}px;">
+                    <div class="dag-stage" style="width:\${stageW}px;height:\${stageH}px;">
+                      <svg class="dag-edges" width="\${stageW}" height="\${stageH}" viewBox="0 0 \${stageW} \${stageH}">
+                        \${edgePaths.map(ep => \`<path d="\${ep.path}" fill="none" class="edge-path \${ep.onCritical ? "critical" : ""} \${ep.blocking ? "blocking" : ""}" />\`).join("")}
+                      </svg>
+                      \${nodes.map((n, idx) => \`<button type="button" class="dag-node honesty-\${honestyCls(n.status)} \${idx === 1 ? "selected" : ""} \${n.bottleneck ? "bottleneck" : ""} \${n.onCritical ? "critical" : ""}" style="left:\${n.x}px;top:\${n.y}px;width:\${n.w}px;height:\${n.h}px;">
+                        <div class="node-top"><span class="badge \${statusCls(n.status)}">\${esc(n.status)}</span><span class="muted mono">\${esc(n.slug)}</span></div>
+                        <div class="node-title">\${esc(n.title)}</div>
+                        <div class="node-meta muted"><span class="mono">\${esc(n.holder || n.initiative_slug)}</span><span>\${n.rests_on.length}↑ · \${n.unlocks.length}↓</span></div>
+                      </button>\`).join("")}
+                    </div>
+                  </div>
+                </div>
+              </section>
+              <aside class="panel inspector-panel" aria-label="Selected node causality">
+                <div class="panel-head">
+                  <div>
+                    <div class="badge-row"><span class="badge \${statusCls(sel.status)}">\${esc(sel.status)}</span><span class="badge warn">holding downstream</span></div>
+                    <h3>\${esc(sel.title)}</h3>
+                    <div class="muted mono">\${esc(sel.slug)}</div>
+                  </div>
+                </div>
+                <div class="lease-strip"><span class="muted">Active lease:</span><span class="mono">\${esc(sel.holder)}</span><span class="muted mono">3m 5s</span></div>
+                <div class="causality-block">
+                  <div class="section-label">Rests on (1)</div>
+                  <div class="ref-list"><button type="button" class="ref-chip"><span class="badge ready">landed</span><span class="mono">dag-root-001</span></button></div>
+                </div>
+                <div class="causality-block">
+                  <div class="section-label">Unlocks (1)</div>
+                  <div class="ref-list"><button type="button" class="ref-chip"><span class="badge ready">ready</span><span class="mono">dag-leaf-003</span></button></div>
+                </div>
+              </aside>
+            </div>
+          </div>\`;
+        }
+        return toggleBar + \`<div class="map-stack">
+          <section class="panel" aria-label="Causality graph controls">
+            <div class="panel-head">
+              <div>
+                <h2>Map / Rel — Causality Graph</h2>
+                <p class="muted">Left-to-right <strong>Rests on → Unlocks</strong> dependency flow across goals, initiatives, and work items.</p>
+              </div>
+              <div class="controls-row">
+                <div class="segmented" role="group" aria-label="Graph granularity">
+                  <button type="button" class="seg-btn active">Items (\${cd.items.length})</button>
+                  <button type="button" class="seg-btn">Initiatives (\${cd.initiatives.length})</button>
+                </div>
+                <label class="filter-field"><span class="muted">Project</span><select><option value="">All projects</option><option value="lung">lung</option></select></label>
+                <label class="filter-field"><span class="muted">Goal</span><select><option value="">All goals</option><option value="P1">P1 — Causality graph &amp; Map/Rel</option></select></label>
+              </div>
+            </div>
+            <div class="legend-bar">
+              <span class="legend-item"><span class="dot checked"></span> Checked / Landed</span>
+              <span class="legend-item"><span class="dot in-flight"></span> In Flight / Leased</span>
+              <span class="legend-item"><span class="dot planned"></span> On-Paper / Planned</span>
+              <span class="legend-item"><span class="dot bottleneck"></span> Holding downstream (1)</span>
+            </div>
+          </section>
+          <div class="graph-workspace">
+            <section class="panel canvas-panel" aria-label="Causality DAG canvas">
+              <div class="canvas-scroll">
+                <div class="dag-stage" style="width:\${stageW}px;height:\${stageH}px;">
+                  <svg class="dag-edges" width="\${stageW}" height="\${stageH}" viewBox="0 0 \${stageW} \${stageH}" aria-hidden="true">
+                    \${edgePaths.map(ep => \`<path d="\${ep.path}" fill="none" class="edge-path \${ep.blocking ? "blocking" : ""}" />\`).join("")}
+                  </svg>
+                  \${nodes.map((n, idx) => \`<button type="button" class="dag-node honesty-\${honestyCls(n.status)} \${idx === 1 ? "selected" : ""} \${n.bottleneck ? "bottleneck" : ""}" style="left:\${n.x}px;top:\${n.y}px;width:\${n.w}px;height:\${n.h}px;">
+                    <div class="node-top"><span class="badge \${statusCls(n.status)}">\${esc(n.status)}</span><span class="muted mono">\${esc(n.slug)}</span></div>
+                    <div class="node-title">\${esc(n.title)}</div>
+                    <div class="node-meta muted"><span class="mono">\${esc(n.holder || n.initiative_slug)}</span><span>\${n.rests_on.length}↑ · \${n.unlocks.length}↓</span></div>
+                  </button>\`).join("")}
+                </div>
+              </div>
+            </section>
+            <aside class="panel inspector-panel" aria-label="Selected node causality">
+              <div class="panel-head">
+                <div>
+                  <div class="badge-row"><span class="badge \${statusCls(sel.status)}">\${esc(sel.status)}</span><span class="badge warn">holding downstream</span></div>
+                  <h3>\${esc(sel.title)}</h3>
+                  <div class="muted mono">\${esc(sel.slug)}</div>
+                </div>
+              </div>
+              <div class="lease-strip"><span class="muted">Active lease:</span><span class="mono">\${esc(sel.holder)}</span><span class="muted mono">3m 5s</span></div>
+              <div class="causality-block">
+                <div class="section-label">Rests on (1)</div>
+                <div class="ref-list"><button type="button" class="ref-chip"><span class="badge ready">landed</span><span class="mono">dag-root-001</span></button></div>
+              </div>
+              <div class="causality-block">
+                <div class="section-label">Unlocks (1)</div>
+                <div class="ref-list"><button type="button" class="ref-chip"><span class="badge ready">ready</span><span class="mono">dag-leaf-003</span></button></div>
+              </div>
+            </aside>
+          </div>
+        </div>\`;
       }
       if (view === "providers") {
         const p = FIXTURES.providers.data.projects[0];
@@ -1851,6 +2202,7 @@ function startFixtureServer() {
         "reports.v1": FIXTURES.reports,
         "holds.v1": FIXTURES.holds,
         "backlog.v1": FIXTURES.backlog,
+        "causality.v1": FIXTURES.causality,
         "chat-sessions.v1": { view: "chat-sessions.v1", tenant: "fixture", project: null, as_of_ms: 1732752000000, freshness: "live", data: { sessions: [] } },
       };
       const payload = map[name];
@@ -1981,6 +2333,8 @@ async function runChromiumChecks(baseUrl, outDir) {
       { name: "steward-reports-drawer", fn: "window.__setView && (window.__setView('today'), window.__openDrawer('steward-reports'))" },
       { name: "confirmation-prompt", fn: "window.__setView && (window.__setView('today'), window.__openDrawer('confirmation-prompt'))" },
       { name: "backlog-dag", fn: "window.__setView && (window.__setView('today'), window.__openDrawer('backlog-dag'))" },
+      { name: "causality-graph", fn: "window.__setView && window.__setView('causality-graph')" },
+      { name: "causality-map-rel", fn: "window.__setView && window.__setView('causality-map-rel')" },
       { name: "queue-confirm", fn: "window.__setView && (window.__setView('queue'), window.__openDrawer('queue-confirm'))" },
     ];
 
@@ -2005,6 +2359,7 @@ async function runChromiumChecks(baseUrl, outDir) {
             const mainText = (document.querySelector("main.content")?.innerText || "").trim().length;
             const clipped = [];
             for (const el of document.querySelectorAll("button, input, select, a")) {
+              if (el.closest(".canvas-scroll")) continue;
               const r = el.getBoundingClientRect();
               if (r.width === 0 && r.height === 0) continue;
               if (r.right > window.innerWidth + 1 || r.left < -1) {
@@ -2012,7 +2367,7 @@ async function runChromiumChecks(baseUrl, outDir) {
               }
             }
             const overlaps = [];
-            for (const group of document.querySelectorAll(".panel-head, .filters, .pager, .confirm-row, .ae-confirm-actions, .dag-chips")) {
+            for (const group of document.querySelectorAll(".panel-head, .filters, .pager, .confirm-row, .ae-confirm-actions, .dag-chips, .causality-mode-toggle, .controls-row, .segmented")) {
               const kids = [...group.querySelectorAll("button, input, select")].map(el => ({ el, r: el.getBoundingClientRect() })).filter(k => k.r.width > 0 && k.r.height > 0);
               for (let i = 0; i < kids.length; i++) {
                 for (let j = i + 1; j < kids.length; j++) {
