@@ -15,51 +15,47 @@ A BOUNDARY over `LungSpec.TelemetryShip`:
 namespace Lung.TelemetryShip
 open LeanJson.Compat LungSpec LungSpec.TelemetryShip LungSpec.TelemetryLifecycle
 
-private def ioPorts : ShipPorts IO where
+private def ioHooks : ShipIOHooks IO where
   readOpt := fun p => (do pure (some (← IO.FS.readFile p))) <|> pure none
   pathExists := fun p => System.FilePath.pathExists p
   createDirAll := fun d => IO.FS.createDirAll d
-  chmodDir := fun dir => IO.setAccessRights dir { user := { read := true, write := true, execution := true } }
+  setAccessRights := fun p r => IO.setAccessRights p r
   writeFile := fun p s => IO.FS.writeFile p s
-  chmodFile := fun tmp => IO.setAccessRights tmp { user := { read := true, write := true } }
   renameFile := fun a b => IO.FS.rename a b
-  nowMs := do pure (← Std.Time.Timestamp.now).toMillisecondsSinceUnixEpoch.val.toNat
+  nowTimestamp := Std.Time.Timestamp.now
   readDirNames := fun d => do pure ((← (System.FilePath.mk d).readDir).toList.map (·.fileName))
-  getPid := do pure (← IO.Process.getPID).toNat
+  getPid := IO.Process.getPID
   getEnv := fun k => IO.getEnv k
-  sleep := fun w => IO.sleep w.toUInt32
-
-private def postToSinks (snk : Lung.SinkClickHouse.Handle) (otlp? : Option Lung.SinkOtlp.Handle)
-    (evs : List TelemetryEvent.Event) : IO (Except String Unit) :=
-  postToSinksM snk.insertBatch (otlp?.map (·.exportBatch)) evs
+  sleep := fun w => IO.sleep w
 
 /-- Drain all currently available complete slices of one `<run>.jsonl` file; stops early on transient/auth sink failure (preserving cursor). -/
 def drainFile (snk : Lung.SinkClickHouse.Handle) (spoolDir tenant inst image commit name run : String)
     (otlp? : Option Lung.SinkOtlp.Handle := none) : IO ShipResult :=
-  drainFileP ioPorts (postToSinks snk otlp?) snk.cfg.batchRows spoolDir tenant inst image commit name run
+  drainFileP (portsOfHooks ioHooks) (postToSinksWith (·.insertBatch) (·.exportBatch) snk otlp?)
+    snk.cfg.batchRows spoolDir tenant inst image commit name run
 
 /-- One pass across every `<run>.jsonl` in `ready.spoolDir` using an open `snk` and optional OTLP sink. -/
 def shipReady (snk : Lung.SinkClickHouse.Handle) (prof : Json) (ready : ShipReady)
     (otlp? : Option Lung.SinkOtlp.Handle := none) : IO UInt32 :=
-  shipReadyP ioPorts (postToSinks snk otlp?) prof ready
+  shipReadyP (portsOfHooks ioHooks) (postToSinksWith (·.insertBatch) (·.exportBatch) snk otlp?) prof ready
 
 /-- One pass from a parsed host profile JSON (used by the conformance suite and `--once`). -/
 def shipOnceWith (tr : Lung.SinkClickHouse.Transport) (prof : Json) : IO UInt32 :=
-  shipOnceP ioPorts
+  shipOnceHooks ioHooks
     (Lung.SinkClickHouse.openWith tr) Refusal.message (·.cfg)
-    (fun snk otlp? => postToSinks snk otlp?)
+    (·.insertBatch) (·.exportBatch)
     (Lung.SinkOtlp.openWith tr) TelemetryOtlp.Refusal.message
     IO.eprintln prof
 
 partial def loopShip (snk : Lung.SinkClickHouse.Handle) (prof : Json) (ready : ShipReady)
     (otlp? : Option Lung.SinkOtlp.Handle := none) : IO UInt32 :=
-  loopShipP ioPorts (postToSinks snk otlp?) prof ready
+  loopShipP (portsOfHooks ioHooks) (postToSinksWith (·.insertBatch) (·.exportBatch) snk otlp?) prof ready
 
 /-- Entry point of `lung-telemetry`: `lung-telemetry ship [PROFILE.json] [--once]`. -/
 def mainWith (tr : Lung.SinkClickHouse.Transport) (args : List String) : IO UInt32 :=
-  mainP ioPorts args IO.eprintln
+  mainHooks ioHooks args IO.eprintln
     (Lung.SinkOtlp.openWith tr) TelemetryOtlp.Refusal.message
-    (fun ready otlp? => postToSinks (Lung.SinkClickHouse.mkHandle tr ready.cfg ready.password) otlp?)
+    (Lung.SinkClickHouse.mkHandle tr) (·.insertBatch) (·.exportBatch)
 
 def main (args : List String) : IO UInt32 :=
   mainWith Lung.SinkClickHouse.httpTransport args

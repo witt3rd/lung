@@ -1,3 +1,4 @@
+import Std.Time
 import LeanJson.Compat
 import LungSpec.TelemetryEvent
 import LungSpec.TelemetryLifecycle
@@ -1396,6 +1397,170 @@ private def witnessShipPorts : ShipPorts (StateT (List String) Id) where
 #guard
   (Id.run (StateT.run (mainP (R := String) (O := Unit) witnessShipPorts ["bogus"]
     (fun s => modify (· ++ [s!"err:{s}"])) (fun _ => pure (.ok none)) id (fun _ _ _ => pure (.ok ())) ) [])) ==
+    (2, [s!"err:{Refusal.usage.message}"])
+
+/-! ## Raw I/O hooks & sink-posting adapters (`ShipIOHooks`, `portsOfHooks`, `postToSinksWith`) -/
+
+/-- Raw I/O effect callbacks used to construct a `ShipPorts m` without adapter glue in `impl/`. -/
+structure ShipIOHooks (m : Type → Type) where
+  readOpt : String → m (Option String)
+  pathExists : String → m Bool
+  createDirAll : String → m Unit
+  setAccessRights : String → IO.FileRight → m Unit
+  writeFile : String → String → m Unit
+  renameFile : String → String → m Unit
+  nowTimestamp : m Std.Time.Timestamp
+  readDirNames : String → m (List String)
+  getPid : m UInt32
+  getEnv : String → m (Option String)
+  sleep : UInt32 → m Unit
+
+/-- Owner-only `rwx` rights for the `.ship/` cursor directory. -/
+def shipDirRights : IO.FileRight := { user := { read := true, write := true, execution := true } }
+
+/-- Owner-only `rw` rights for a `.cursor` file. -/
+def shipFileRights : IO.FileRight := { user := { read := true, write := true } }
+
+/-- Assemble a `ShipPorts m` from `ShipIOHooks`, converting `Timestamp`, `UInt32` PID/sleep, and `IO.FileRight`. -/
+def portsOfHooks {m : Type → Type} [Functor m] (h : ShipIOHooks m) : ShipPorts m where
+  readOpt := h.readOpt
+  pathExists := h.pathExists
+  createDirAll := h.createDirAll
+  chmodDir := fun dir => h.setAccessRights dir shipDirRights
+  writeFile := h.writeFile
+  chmodFile := fun tmp => h.setAccessRights tmp shipFileRights
+  renameFile := h.renameFile
+  nowMs := (fun t => t.toMillisecondsSinceUnixEpoch.val.toNat) <$> h.nowTimestamp
+  readDirNames := h.readDirNames
+  getPid := UInt32.toNat <$> h.getPid
+  getEnv := h.getEnv
+  sleep := fun w => h.sleep w.toUInt32
+
+theorem portsOfHooks_chmodDir {m : Type → Type} [Functor m] (h : ShipIOHooks m) (dir : String) :
+    (portsOfHooks h).chmodDir dir = h.setAccessRights dir shipDirRights := rfl
+
+theorem portsOfHooks_chmodFile {m : Type → Type} [Functor m] (h : ShipIOHooks m) (tmp : String) :
+    (portsOfHooks h).chmodFile tmp = h.setAccessRights tmp shipFileRights := rfl
+
+theorem portsOfHooks_sleep {m : Type → Type} [Functor m] (h : ShipIOHooks m) (w : Nat) :
+    (portsOfHooks h).sleep w = h.sleep w.toUInt32 := rfl
+
+theorem portsOfHooks_getPid {m : Type → Type} [Functor m] (h : ShipIOHooks m) :
+    (portsOfHooks h).getPid = UInt32.toNat <$> h.getPid := rfl
+
+theorem portsOfHooks_nowMs {m : Type → Type} [Functor m] (h : ShipIOHooks m) :
+    (portsOfHooks h).nowMs = (fun t => t.toMillisecondsSinceUnixEpoch.val.toNat) <$> h.nowTimestamp := rfl
+
+/-- Adapter over `postToSinksM` taking abstract sink handles and their batch-post functions. -/
+def postToSinksWith {m : Type → Type} [Monad m] {H O : Type}
+    (insertH : H → List TelEvent → m (Except String Unit))
+    (exportO : O → List TelEvent → m (Except String Unit))
+    (snk : H) (otlp? : Option O) (evs : List TelEvent) : m (Except String Unit) :=
+  postToSinksM (insertH snk) (otlp?.map exportO) evs
+
+theorem postToSinksWith_none_ok {m : Type → Type} [Monad m] [LawfulMonad m] {H O : Type}
+    (exportO : O → List TelEvent → m (Except String Unit))
+    (snk : H) (evs : List TelEvent) :
+    postToSinksWith (fun _ _ => pure (.ok ())) exportO snk (none : Option O) evs = pure (.ok ()) := by
+  simp [postToSinksWith, postToSinksM]
+
+theorem postToSinksWith_err {m : Type → Type} [Monad m] [LawfulMonad m] {H O : Type}
+    (exportO : O → List TelEvent → m (Except String Unit))
+    (snk : H) (otlp? : Option O) (evs : List TelEvent) (e : String) :
+    postToSinksWith (fun _ _ => pure (.error e)) exportO snk otlp? evs = pure (.error e) := by
+  simp [postToSinksWith, postToSinksM]
+
+theorem postToSinksWith_some_ok {m : Type → Type} [Monad m] [LawfulMonad m] {H O : Type}
+    (exportO : O → List TelEvent → m (Except String Unit))
+    (snk : H) (o : O) (evs : List TelEvent) :
+    postToSinksWith (fun _ _ => pure (.ok ())) exportO snk (some o) evs = exportO o evs := by
+  simp [postToSinksWith, postToSinksM]
+
+/-- One pass from a parsed host profile JSON using `ShipIOHooks` and sink-handle adapters. -/
+def shipOnceHooks {m : Type → Type} [Monad m] {R1 R2 H O : Type}
+    (h : ShipIOHooks m)
+    (openCh : Json → m (Except R1 (Option H)))
+    (errCh : R1 → String)
+    (cfgOf : H → SinkCfg)
+    (insertH : H → List TelEvent → m (Except String Unit))
+    (exportO : O → List TelEvent → m (Except String Unit))
+    (openOtlp : Json → m (Except R2 (Option O)))
+    (errOtlp : R2 → String)
+    (eprintln : String → m Unit)
+    (prof : Json) : m UInt32 :=
+  shipOnceP (portsOfHooks h) openCh errCh cfgOf
+    (postToSinksWith insertH exportO) openOtlp errOtlp eprintln prof
+
+theorem shipOnceHooks_off {m : Type → Type} [Monad m] {R1 R2 H O : Type}
+    (h : ShipIOHooks m)
+    (openCh : Json → m (Except R1 (Option H))) (errCh : R1 → String) (cfgOf : H → SinkCfg)
+    (insertH : H → List TelEvent → m (Except String Unit))
+    (exportO : O → List TelEvent → m (Except String Unit))
+    (openOtlp : Json → m (Except R2 (Option O))) (errOtlp : R2 → String)
+    (eprintln : String → m Unit) :
+    shipOnceHooks h openCh errCh cfgOf insertH exportO openOtlp errOtlp eprintln (Json.mkObj []) = pure 0 :=
+  shipOnceP_off (portsOfHooks h) openCh errCh cfgOf (postToSinksWith insertH exportO) openOtlp errOtlp eprintln
+
+/-- Full `lung-telemetry ship` orchestration using `ShipIOHooks` and sink-handle adapters. -/
+def mainHooks {m : Type → Type} [Monad m] {R H O : Type}
+    (h : ShipIOHooks m)
+    (args : List String)
+    (eprintln : String → m Unit)
+    (openOtlp : Json → m (Except R (Option O)))
+    (errOtlp : R → String)
+    (mkH : SinkCfg → String → H)
+    (insertH : H → List TelEvent → m (Except String Unit))
+    (exportO : O → List TelEvent → m (Except String Unit)) : m UInt32 :=
+  mainP (portsOfHooks h) args eprintln openOtlp errOtlp
+    (fun ready otlp? => postToSinksWith insertH exportO (mkH ready.cfg ready.password) otlp?)
+
+theorem mainHooks_badCli {m : Type → Type} [Monad m] [LawfulMonad m] {R H O : Type}
+    (h : ShipIOHooks m) (args : List String) (r : Refusal) (hCli : parseCli args = .error r)
+    (eprintln : String → m Unit)
+    (openOtlp : Json → m (Except R (Option O)))
+    (errOtlp : R → String)
+    (mkH : SinkCfg → String → H)
+    (insertH : H → List TelEvent → m (Except String Unit))
+    (exportO : O → List TelEvent → m (Except String Unit)) :
+    mainHooks h args eprintln openOtlp errOtlp mkH insertH exportO = (do eprintln r.message; pure 2) :=
+  mainP_badCli (portsOfHooks h) args r hCli eprintln openOtlp errOtlp _
+
+-- Non-vacuity witnesses for `portsOfHooks`, `postToSinksWith`, `shipOnceHooks`, and `mainHooks`.
+private def witnessShipIOHooks : ShipIOHooks (StateT (List String) Id) where
+  readOpt := fun path => do modify (· ++ [s!"read:{path}"]); pure none
+  pathExists := fun _ => pure false
+  createDirAll := fun d => modify (· ++ [s!"mkdir:{d}"])
+  setAccessRights := fun path _ => modify (· ++ [s!"chmod:{path}"])
+  writeFile := fun path _ => modify (· ++ [s!"write:{path}"])
+  renameFile := fun a b => modify (· ++ [s!"rename:{a}->{b}"])
+  nowTimestamp := pure (Std.Time.Timestamp.ofMillisecondsSinceUnixEpoch 1000)
+  readDirNames := fun _ => pure []
+  getPid := pure 42
+  getEnv := fun _ => pure none
+  sleep := fun w => modify (· ++ [s!"sleep:{w}"])
+
+#guard
+  (Id.run (StateT.run (writeCursorP (portsOfHooks witnessShipIOHooks) "/sp" "r0" {}) [])) ==
+    ((), ["mkdir:/sp/.ship", "chmod:/sp/.ship", "write:/sp/.ship/r0.cursor.tmp",
+          "chmod:/sp/.ship/r0.cursor.tmp", "rename:/sp/.ship/r0.cursor.tmp->/sp/.ship/r0.cursor"])
+
+#guard
+  (Id.run (StateT.run (postToSinksWith (H := Unit) (O := Unit)
+    (fun _ _ => do modify (· ++ ["ch"]); pure (.ok ()))
+    (fun _ _ => do modify (· ++ ["otlp"]); pure (.ok ()))
+    () (some ()) []) [])) ==
+    (.ok (), ["ch", "otlp"])
+
+#guard
+  (Id.run (StateT.run (shipOnceHooks (R1 := String) (R2 := String) (H := SinkCfg) (O := Unit) witnessShipIOHooks
+    (fun _ => pure (.ok none)) id id (fun _ _ => pure (.ok ())) (fun _ _ => pure (.ok ()))
+    (fun _ => pure (.ok none)) id (fun s => modify (· ++ [s!"err:{s}"])) (Json.mkObj [])) [])) ==
+    (0, [])
+
+#guard
+  (Id.run (StateT.run (mainHooks (R := String) (H := SinkCfg) (O := Unit) witnessShipIOHooks ["bogus"]
+    (fun s => modify (· ++ [s!"err:{s}"])) (fun _ => pure (.ok none)) id
+    (fun c _ => c) (fun _ _ => pure (.ok ())) (fun _ _ => pure (.ok ()))) [])) ==
     (2, [s!"err:{Refusal.usage.message}"])
 
 end LungSpec.TelemetryShip
