@@ -28,6 +28,7 @@ export type ViewName =
   | "reports.v1"
   | "flight.v1"
   | "holds.v1"
+  | "backlog.v1"
   | "users.v1";
 
 export interface ViewEnvelope<V extends ViewName, D> {
@@ -326,10 +327,40 @@ export interface ListQueryParams {
   q?: string;
 }
 
+export interface ConfirmationChallenge {
+  status: "confirmation_required";
+  confirmation_id: string;
+  nonce: string;
+  summary: string;
+  expires_at_ms: number | null;
+  confirmation_token?: string | null;
+  command?: string | null;
+}
+
+export interface ApproveConfirmationPayload {
+  confirmation_id: string;
+  approved: boolean;
+  nonce: string;
+  idempotency_key?: string;
+}
+
+export interface ApproveConfirmationResult {
+  ok: boolean;
+  accepted: boolean;
+  confirmation_id: string;
+  status: "approved" | "rejected" | string;
+  confirmation_token: string | null;
+  command_kind: string | null;
+  message_id: number | null;
+  idempotency_key: string | null;
+  result?: unknown;
+}
+
 export interface CancelResult {
   ok: boolean;
   id: string;
   queue: string;
+  idempotency_key?: string | null;
 }
 
 export interface RetryResult {
@@ -337,6 +368,7 @@ export interface RetryResult {
   id: string;
   retry_id: string;
   queue: string;
+  idempotency_key?: string | null;
 }
 
 export interface SteerResult {
@@ -344,6 +376,7 @@ export interface SteerResult {
   id: string;
   steer_id: string;
   queue: string;
+  idempotency_key?: string | null;
 }
 
 export interface ResubmitPayload {
@@ -353,6 +386,7 @@ export interface ResubmitPayload {
   profile?: string;
   queue?: string;
   confirmation_token?: string | null;
+  idempotency_key?: string;
 }
 
 export interface ResubmitResult {
@@ -363,6 +397,7 @@ export interface ResubmitResult {
   queue: string;
   status: string;
   message_id: number | null;
+  idempotency_key?: string | null;
 }
 
 export type HoldScope = "fleet" | "project" | "item" | "away";
@@ -374,6 +409,7 @@ export interface SetHoldPayload {
   reason: string;
   ttl_seconds?: number | null;
   confirmation_token?: string | null;
+  idempotency_key?: string;
 }
 
 export interface SetHoldResult {
@@ -383,6 +419,7 @@ export interface SetHoldResult {
   active: boolean;
   reason: string;
   ttl_seconds: number | null;
+  idempotency_key?: string | null;
 }
 
 export type HoldEntryScope = HoldScope | "host";
@@ -406,6 +443,63 @@ export interface HoldsViewData {
   holds: HoldEntry[];
 }
 
+export type BacklogItemState =
+  | "draft"
+  | "ready"
+  | "queued"
+  | "claimed"
+  | "landed"
+  | "blocked"
+  | "cancelled"
+  | "held";
+
+export interface BacklogDepRef {
+  item_id: string;
+  slug: string;
+  title: string;
+  status: string;
+}
+
+export interface BacklogEntry {
+  item_id: string;
+  slug: string;
+  title: string;
+  status: BacklogItemState | string;
+  priority: number;
+  files: string[];
+  deps: string[];
+  unmet_deps: string[];
+  dependents: string[];
+  ready_to_dispatch: boolean;
+  initiative_id: string | null;
+  initiative_slug: string | null;
+  initiative_title: string | null;
+  holder: string | null;
+  queue_state: string | null;
+  rests_on?: BacklogDepRef[];
+  unlocks?: BacklogDepRef[];
+}
+
+export interface BacklogDepEdge {
+  item_id: string;
+  depends_on_item_id: string;
+}
+
+export interface BacklogViewData {
+  project: string | null;
+  items: BacklogEntry[];
+  edges: BacklogDepEdge[];
+  counts: {
+    total: number;
+    ready: number;
+    queued: number;
+    claimed: number;
+    landed: number;
+    blocked: number;
+    waiting_deps: number;
+  };
+}
+
 export interface SubmitItemPayload {
   project: string;
   intent: string;
@@ -420,6 +514,7 @@ export interface SubmitItemPayload {
   priority?: number;
   queue?: string;
   confirmation_token?: string | null;
+  idempotency_key?: string;
 }
 
 export interface SubmitItemResult {
@@ -430,6 +525,7 @@ export interface SubmitItemResult {
   queue: string;
   project: string | null;
   message_id: number | null;
+  idempotency_key?: string | null;
 }
 
 export type FlightTimelineTone = "ready" | "running" | "warn" | "blocked" | "neutral";
@@ -1374,6 +1470,7 @@ export interface AnswerAskResult {
   choice: string;
   note: string;
   version: number;
+  idempotency_key?: string | null;
 }
 
 export interface ProjectInitPayload {
@@ -1439,11 +1536,25 @@ export interface ProjectInitResult {
 export class GatewayError extends Error {
   readonly status: number;
   readonly code: string;
-  constructor(status: number, code: string, message: string) {
+  readonly confirmation?: ConfirmationChallenge;
+  constructor(status: number, code: string, message: string, confirmation?: ConfirmationChallenge) {
     super(message);
     this.status = status;
     this.code = code;
+    this.confirmation = confirmation;
   }
+}
+
+export function isConfirmationRequired(err: unknown): err is GatewayError & { confirmation: ConfirmationChallenge } {
+  return err instanceof GatewayError && err.confirmation !== undefined;
+}
+
+export function generateIdempotencyKey(channel = "web"): string {
+  const id =
+    typeof globalThis.crypto?.randomUUID === "function"
+      ? globalThis.crypto.randomUUID()
+      : `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+  return `${channel}:${id}`;
 }
 
 const isObj = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
@@ -1637,6 +1748,102 @@ export function decodeFlightViewData(raw: unknown): FlightViewData {
     events,
     gaps,
     log_pointers,
+  };
+}
+
+function decodeBacklogDepRef(raw: unknown, label: string): BacklogDepRef {
+  if (!isObj(raw)) throw new GatewayError(502, "decode_error", `${label} invalid`);
+  return {
+    item_id: asStr(raw.item_id, `${label}.item_id`),
+    slug: asStr(raw.slug, `${label}.slug`),
+    title: typeof raw.title === "string" ? raw.title : "",
+    status: asStr(raw.status, `${label}.status`),
+  };
+}
+
+export function decodeBacklogViewData(raw: unknown): BacklogViewData {
+  if (!isObj(raw)) throw new GatewayError(502, "decode_error", "backlog.v1 data must be object");
+  const items: BacklogEntry[] = asArr(raw.items ?? [], "items").map((entry, i) => {
+    if (!isObj(entry)) throw new GatewayError(502, "decode_error", `items[${i}] invalid`);
+    const itemId = asStr(entry.item_id ?? entry.id, `items[${i}].item_id`);
+    const slug = typeof entry.slug === "string" ? entry.slug : itemId;
+    const status = asStr(entry.status, `items[${i}].status`);
+    const deps = asArr(entry.deps ?? [], `items[${i}].deps`).map((d, j) => asStr(d, `items[${i}].deps[${j}]`));
+    const unmet_deps = asArr(entry.unmet_deps ?? [], `items[${i}].unmet_deps`).map((d, j) =>
+      asStr(d, `items[${i}].unmet_deps[${j}]`),
+    );
+    const dependents = asArr(entry.dependents ?? [], `items[${i}].dependents`).map((d, j) =>
+      asStr(d, `items[${i}].dependents[${j}]`),
+    );
+    return {
+      item_id: itemId,
+      slug,
+      title: typeof entry.title === "string" ? entry.title : "",
+      status,
+      priority: asNum(entry.priority, `items[${i}].priority`),
+      files: asArr(entry.files ?? [], `items[${i}].files`).map((f, j) => asStr(f, `items[${i}].files[${j}]`)),
+      deps,
+      unmet_deps,
+      dependents,
+      ready_to_dispatch:
+        typeof entry.ready_to_dispatch === "boolean"
+          ? entry.ready_to_dispatch
+          : (status === "ready" || status === "draft") && unmet_deps.length === 0,
+      initiative_id: entry.initiative_id === undefined ? null : asOptStr(entry.initiative_id, `items[${i}].initiative_id`),
+      initiative_slug:
+        entry.initiative_slug === undefined ? null : asOptStr(entry.initiative_slug, `items[${i}].initiative_slug`),
+      initiative_title:
+        entry.initiative_title === undefined ? null : asOptStr(entry.initiative_title, `items[${i}].initiative_title`),
+      holder: entry.holder === undefined ? null : asOptStr(entry.holder, `items[${i}].holder`),
+      queue_state: entry.queue_state === undefined ? null : asOptStr(entry.queue_state, `items[${i}].queue_state`),
+      rests_on: Array.isArray(entry.rests_on)
+        ? entry.rests_on.map((r, j) => decodeBacklogDepRef(r, `items[${i}].rests_on[${j}]`))
+        : undefined,
+      unlocks: Array.isArray(entry.unlocks)
+        ? entry.unlocks.map((r, j) => decodeBacklogDepRef(r, `items[${i}].unlocks[${j}]`))
+        : undefined,
+    };
+  });
+  const edges: BacklogDepEdge[] = asArr(raw.edges ?? [], "edges").map((e, i) => {
+    if (!isObj(e)) throw new GatewayError(502, "decode_error", `edges[${i}] invalid`);
+    return {
+      item_id: asStr(e.item_id, `edges[${i}].item_id`),
+      depends_on_item_id: asStr(e.depends_on_item_id, `edges[${i}].depends_on_item_id`),
+    };
+  });
+  const rawCounts = isObj(raw.counts) ? raw.counts : null;
+  const counts = {
+    total: rawCounts && typeof rawCounts.total === "number" ? rawCounts.total : items.length,
+    ready:
+      rawCounts && typeof rawCounts.ready === "number"
+        ? rawCounts.ready
+        : items.filter((it) => it.ready_to_dispatch).length,
+    queued:
+      rawCounts && typeof rawCounts.queued === "number"
+        ? rawCounts.queued
+        : items.filter((it) => it.status === "queued").length,
+    claimed:
+      rawCounts && typeof rawCounts.claimed === "number"
+        ? rawCounts.claimed
+        : items.filter((it) => it.status === "claimed").length,
+    landed:
+      rawCounts && typeof rawCounts.landed === "number"
+        ? rawCounts.landed
+        : items.filter((it) => it.status === "landed").length,
+    blocked:
+      rawCounts && typeof rawCounts.blocked === "number"
+        ? rawCounts.blocked
+        : items.filter((it) => it.status === "blocked").length,
+    waiting_deps:
+      rawCounts && typeof rawCounts.waiting_deps === "number"
+        ? rawCounts.waiting_deps
+        : items.filter((it) => it.unmet_deps.length > 0 && it.status !== "landed" && it.status !== "cancelled").length,
+  };
+  return {
+    project: raw.project === undefined ? null : asOptStr(raw.project, "project"),
+    items,
+    edges,
+    counts,
   };
 }
 
@@ -3277,6 +3484,9 @@ export class GatewayClient {
   holds(params?: { tenant?: string; project?: string }): Promise<ViewEnvelope<"holds.v1", HoldsViewData>> {
     return this.fetchView("holds.v1", decodeHoldsViewData, params);
   }
+  backlog(params?: { tenant?: string; project?: string }): Promise<ViewEnvelope<"backlog.v1", BacklogViewData>> {
+    return this.fetchView("backlog.v1", decodeBacklogViewData, params);
+  }
   fleet(params?: ListQueryParams) {
     return this.fetchView("fleet.v1", decodeFleetData, params);
   }
@@ -3451,7 +3661,13 @@ export class GatewayClient {
     if (this.accessToken) qs.set("token", this.accessToken);
     return `${this.baseUrl}/v1/views/chat.v1/stream?${qs.toString()}`;
   }
-  async sendChat(payload: { session_id: string; steward: string; project?: string | null; text: string }): Promise<SendChatResult> {
+  async sendChat(payload: {
+    session_id: string;
+    steward: string;
+    project?: string | null;
+    text: string;
+    idempotency_key?: string;
+  }): Promise<SendChatResult> {
     const raw = await this.postCommand("/v1/commands/send_chat", payload);
     if (!isObj(raw)) throw new GatewayError(502, "decode_error", "send_chat response must be object");
     return {
@@ -3483,53 +3699,120 @@ export class GatewayClient {
     };
   }
 
+  private decodeConfirmationChallenge(raw: Record<string, unknown>): ConfirmationChallenge | null {
+    if (raw.status !== "confirmation_required" && raw.refusal !== "confirmationRequired" && raw.error !== "confirmation_required") {
+      return null;
+    }
+    const confirmation_id = typeof raw.confirmation_id === "string" ? raw.confirmation_id : "";
+    const nonce = typeof raw.nonce === "string" ? raw.nonce : "";
+    if (!confirmation_id || !nonce) return null;
+    return {
+      status: "confirmation_required",
+      confirmation_id,
+      nonce,
+      summary: typeof raw.summary === "string" ? raw.summary : typeof raw.detail === "string" ? raw.detail : "Confirmation required",
+      expires_at_ms: raw.expires_at_ms === undefined ? null : asOptNum(raw.expires_at_ms, "expires_at_ms"),
+      confirmation_token: raw.confirmation_token === undefined ? null : asOptStr(raw.confirmation_token, "confirmation_token"),
+      command: raw.command === undefined ? null : asOptStr(raw.command, "command"),
+    };
+  }
+
   private async postCommand(path: string, payload: unknown): Promise<unknown> {
+    const wirePayload =
+      isObj(payload) && (typeof payload.idempotency_key !== "string" || !payload.idempotency_key.trim())
+        ? { ...payload, idempotency_key: generateIdempotencyKey() }
+        : payload;
     const res = await fetch(`${this.baseUrl}${path}`, {
       method: "POST",
       headers: this.authHeaders({ "Content-Type": "application/json", Accept: "application/json" }),
-      body: JSON.stringify(payload),
+      body: JSON.stringify(wirePayload),
     });
     const body = await res.json().catch(() => null);
     if (!res.ok) {
       const errObj = isObj(body) ? body : {};
+      const challenge = this.decodeConfirmationChallenge(errObj);
+      if (challenge) {
+        throw new GatewayError(res.status, "confirmation_required", challenge.summary, challenge);
+      }
       throw new GatewayError(
         res.status,
         typeof errObj.error === "string" ? errObj.error : `http_${res.status}`,
         typeof errObj.detail === "string" ? errObj.detail : `gateway returned ${res.status}`,
       );
     }
+    if (isObj(body)) {
+      const challenge = this.decodeConfirmationChallenge(body);
+      if (challenge) {
+        throw new GatewayError(res.status === 200 || res.status === 202 ? 409 : res.status, "confirmation_required", challenge.summary, challenge);
+      }
+    }
     return body;
   }
 
-  async cancelItem(id: string, queue = "pool"): Promise<CancelResult> {
-    const raw = await this.postCommand("/v1/commands/cancel", { id, queue });
+  async approveConfirmation(payload: ApproveConfirmationPayload): Promise<ApproveConfirmationResult> {
+    const raw = await this.postCommand("/v1/commands/approve_confirmation", payload);
+    if (!isObj(raw)) throw new GatewayError(502, "decode_error", "approve_confirmation response must be object");
+    return {
+      ok: raw.ok === undefined ? Boolean(raw.accepted) : Boolean(raw.ok),
+      accepted: raw.accepted === undefined ? Boolean(raw.ok) : Boolean(raw.accepted),
+      confirmation_id: asStr(raw.confirmation_id, "confirmation_id"),
+      status: asStr(raw.status, "status"),
+      confirmation_token: raw.confirmation_token === undefined ? null : asOptStr(raw.confirmation_token, "confirmation_token"),
+      command_kind: raw.command_kind === undefined ? null : asOptStr(raw.command_kind, "command_kind"),
+      message_id: raw.message_id === undefined ? null : asOptNum(raw.message_id, "message_id"),
+      idempotency_key: raw.idempotency_key === undefined ? null : asOptStr(raw.idempotency_key, "idempotency_key"),
+      result: raw.result,
+    };
+  }
+
+  async cancelItem(
+    id: string,
+    queue = "pool",
+    options: { confirmation_token?: string | null; idempotency_key?: string } = {},
+  ): Promise<CancelResult> {
+    const payload: Record<string, unknown> = { id, queue };
+    if (options.confirmation_token !== undefined) payload.confirmation_token = options.confirmation_token;
+    if (options.idempotency_key !== undefined) payload.idempotency_key = options.idempotency_key;
+    const raw = await this.postCommand("/v1/commands/cancel", payload);
     if (!isObj(raw)) throw new GatewayError(502, "decode_error", "cancel response must be object");
     return {
       ok: Boolean(raw.ok),
       id: asStr(raw.id, "id"),
       queue: asStr(raw.queue, "queue"),
+      idempotency_key: raw.idempotency_key === undefined ? null : asOptStr(raw.idempotency_key, "idempotency_key"),
     };
   }
 
-  async retryItem(id: string, queue = "pool"): Promise<RetryResult> {
-    const raw = await this.postCommand("/v1/commands/retry", { id, queue });
+  async retryItem(id: string, queue = "pool", options: { idempotency_key?: string } = {}): Promise<RetryResult> {
+    const payload: Record<string, unknown> = { id, queue };
+    if (options.idempotency_key !== undefined) payload.idempotency_key = options.idempotency_key;
+    const raw = await this.postCommand("/v1/commands/retry", payload);
     if (!isObj(raw)) throw new GatewayError(502, "decode_error", "retry response must be object");
     return {
       ok: Boolean(raw.ok),
       id: asStr(raw.id, "id"),
       retry_id: asStr(raw.retry_id, "retry_id"),
       queue: asStr(raw.queue, "queue"),
+      idempotency_key: raw.idempotency_key === undefined ? null : asOptStr(raw.idempotency_key, "idempotency_key"),
     };
   }
 
-  async steerItem(id: string, text: string, queue = "pool"): Promise<SteerResult> {
-    const raw = await this.postCommand("/v1/commands/steer", { id, text, queue });
+  async steerItem(
+    id: string,
+    text: string,
+    queue = "pool",
+    options: { idempotency_key?: string } = {},
+  ): Promise<SteerResult> {
+    const payload: Record<string, unknown> = { id, text, queue };
+    if (options.idempotency_key !== undefined) payload.idempotency_key = options.idempotency_key;
+    const raw = await this.postCommand("/v1/commands/steer", payload);
     if (!isObj(raw)) throw new GatewayError(502, "decode_error", "steer response must be object");
     return {
       ok: Boolean(raw.ok),
       id: asStr(raw.id, "id"),
       steer_id: asStr(raw.steer_id, "steer_id"),
       queue: asStr(raw.queue, "queue"),
+      idempotency_key: raw.idempotency_key === undefined ? null : asOptStr(raw.idempotency_key, "idempotency_key"),
     };
   }
 
@@ -3541,6 +3824,7 @@ export class GatewayClient {
     if (options.files !== undefined) payload.files = options.files;
     if (options.profile !== undefined) payload.profile = options.profile;
     if (options.confirmation_token !== undefined) payload.confirmation_token = options.confirmation_token;
+    if (options.idempotency_key !== undefined) payload.idempotency_key = options.idempotency_key;
     const raw = await this.postCommand("/v1/commands/resubmit", payload);
     if (!isObj(raw)) throw new GatewayError(502, "decode_error", "resubmit response must be object");
     return {
@@ -3551,6 +3835,7 @@ export class GatewayClient {
       queue: raw.queue === undefined ? queue : asStr(raw.queue, "queue"),
       status: raw.status === undefined ? "queued" : asStr(raw.status, "status"),
       message_id: raw.message_id === undefined ? null : asOptNum(raw.message_id, "message_id"),
+      idempotency_key: raw.idempotency_key === undefined ? null : asOptStr(raw.idempotency_key, "idempotency_key"),
     };
   }
 
@@ -3571,6 +3856,7 @@ export class GatewayClient {
     if (payload.thread !== undefined) body.thread = payload.thread;
     if (payload.priority !== undefined) body.priority = payload.priority;
     if (payload.confirmation_token !== undefined) body.confirmation_token = payload.confirmation_token;
+    if (payload.idempotency_key !== undefined) body.idempotency_key = payload.idempotency_key;
     const raw = await this.postCommand("/v1/commands/submit", body);
     if (!isObj(raw)) throw new GatewayError(502, "decode_error", "submit response must be object");
     return {
@@ -3581,6 +3867,7 @@ export class GatewayClient {
       queue: raw.queue === undefined ? queue : asStr(raw.queue, "queue"),
       project: raw.project === undefined ? null : asOptStr(raw.project, "project"),
       message_id: raw.message_id === undefined ? null : asOptNum(raw.message_id, "message_id"),
+      idempotency_key: raw.idempotency_key === undefined ? null : asOptStr(raw.idempotency_key, "idempotency_key"),
     };
   }
 
@@ -3598,6 +3885,7 @@ export class GatewayClient {
       active: Boolean(raw.active),
       reason: typeof raw.reason === "string" ? raw.reason : payload.reason,
       ttl_seconds: raw.ttl_seconds === undefined ? null : asOptNum(raw.ttl_seconds, "ttl_seconds"),
+      idempotency_key: raw.idempotency_key === undefined ? null : asOptStr(raw.idempotency_key, "idempotency_key"),
     };
   }
 
@@ -3671,7 +3959,13 @@ export class GatewayClient {
     return this.accessToken ? `${base}?token=${encodeURIComponent(this.accessToken)}` : base;
   }
 
-  async answerAsk(payload: { ask_id: string; choice: string; note?: string }): Promise<AnswerAskResult> {
+  async answerAsk(payload: {
+    ask_id: string;
+    choice: string;
+    note?: string;
+    confirmation_token?: string | null;
+    idempotency_key?: string;
+  }): Promise<AnswerAskResult> {
     const raw = await this.postCommand("/v1/commands/answer_ask", payload);
     if (!isObj(raw)) throw new GatewayError(502, "decode_error", "answer_ask response must be object");
     return {
@@ -3683,6 +3977,7 @@ export class GatewayClient {
       choice: asStr(raw.choice, "choice"),
       note: asStr(raw.note, "note"),
       version: asNum(raw.version, "version"),
+      idempotency_key: raw.idempotency_key === undefined ? null : asOptStr(raw.idempotency_key, "idempotency_key"),
     };
   }
 
