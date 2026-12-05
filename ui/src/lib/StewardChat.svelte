@@ -79,7 +79,7 @@
   let lastSeq = $state(0);
   let turnInFlight = $state(false);
   let sending = $state(false);
-  let voiceOpen = $state(false);
+  let voiceLive = $state(false);
   let draft = $state("");
   let chatError = $state<string | null>(null);
   let streamSource: EventSource | null = null;
@@ -211,8 +211,11 @@
       if (!seen.has(ev.seq)) {
         seen.add(ev.seq);
         merged.push(ev);
-        if (ev.kind === "user" && pendingUserText !== null) {
-          pendingUserText = null;
+        if (ev.kind === "user") {
+          if (pendingUserText !== null) pendingUserText = null;
+          turnInFlight = true;
+        } else if (ev.kind === "turnEnd" || ev.kind === "refusal") {
+          turnInFlight = false;
         }
       }
       if (ev.seq > maxSeq) maxSeq = ev.seq;
@@ -358,7 +361,7 @@
   }
 
   $effect(() => {
-    if (!turnInFlight) {
+    if (!turnInFlight && !voiceLive) {
       stopPoll();
       return;
     }
@@ -428,7 +431,26 @@
         {/if}
       </div>
       <div class="filters">
-        <button type="button" class="btn-ghost btn-sm" onclick={() => (voiceOpen = true)}>Voice</button>
+        <VoiceCallDrawer
+          {client}
+          profile="steward"
+          project={selectedScope}
+          sessionId={activeSessionId}
+          onSessionStarted={(sid) => {
+            if (sid && sid !== activeSessionId) activeSessionId = sid;
+            openStream(activeSessionId, lastSeq);
+            void onSessionsRefresh();
+          }}
+          onCallStateChange={(st) => {
+            voiceLive = st === "live" || st === "connecting";
+            if (st === "live") {
+              openStream(activeSessionId, lastSeq);
+            } else if (st === "ended") {
+              void pollChatOnce(activeSessionId);
+              void onSessionsRefresh();
+            }
+          }}
+        />
         <label class="filter-field">
           <span>Scope</span>
           <select bind:value={selectedScope} disabled={events.length > 0 || turnInFlight}>
@@ -513,8 +535,6 @@
     </form>
   </section>
 </div>
-
-<VoiceCallDrawer {client} open={voiceOpen} profile="steward" project={activeScope} sessionId={activeSessionId} onClose={() => (voiceOpen = false)} onSessionStarted={() => { void onSessionsRefresh(); }} />
 
 <style>
   .chat-layout {

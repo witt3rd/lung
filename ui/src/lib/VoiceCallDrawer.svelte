@@ -3,46 +3,44 @@
 
   let {
     client,
-    open = false,
     profile = "steward",
     project = null,
     sessionId = null,
-    onClose,
     onSessionStarted,
+    onCallStateChange,
   }: {
     client: GatewayClient;
-    open?: boolean;
     profile?: "steward" | "product_user";
     project?: string | null;
     sessionId?: string | null;
-    onClose: () => void;
     onSessionStarted?: (sessionId: string) => void;
+    onCallStateChange?: (state: "idle" | "connecting" | "live" | "ended" | "error") => void;
   } = $props();
 
   type CallState = "idle" | "connecting" | "live" | "ended" | "error";
 
   let callState = $state<CallState>("idle");
-  let statusText = $state("Ready to connect via WebRTC.");
   let muted = $state(false);
-  let roomName = $state<string | null>(null);
-  let activeSessionId = $state<string | null>(null);
   let errorText = $state<string | null>(null);
-  let lkRoom: { disconnect: () => Promise<void>; localParticipant?: { setMicrophoneEnabled: (v: boolean) => Promise<unknown> } } | null = null;
+  let lkRoom: {
+    disconnect: () => Promise<void>;
+    localParticipant?: { setMicrophoneEnabled: (v: boolean) => Promise<unknown> };
+  } | null = null;
   let audioEl = $state<HTMLAudioElement | null>(null);
+
+  function setState(next: CallState) {
+    callState = next;
+    onCallStateChange?.(next);
+  }
 
   async function startCall() {
     if (callState === "connecting" || callState === "live") return;
-    callState = "connecting";
+    setState("connecting");
     errorText = null;
-    statusText = "Requesting voice session token…";
     try {
       const tok = await client.voiceToken({ profile, project, session_id: sessionId });
-      roomName = tok.room_name;
-      activeSessionId = tok.session_id;
       onSessionStarted?.(tok.session_id);
-      statusText = `Connecting to ${tok.room_name}…`;
 
-      // Dynamic import keeps livekit-client optional for deployments without WebRTC
       const lkModName = "livekit-client";
       const lk = (await import(/* @vite-ignore */ lkModName).catch(() => null)) as {
         Room?: new () => {
@@ -54,9 +52,8 @@
       } | null;
 
       if (!lk?.Room) {
-        callState = "error";
-        errorText = `Voice token minted for room "${tok.room_name}", but "livekit-client" is not installed in this web bundle.`;
-        statusText = "Client SDK missing.";
+        errorText = `Voice SDK missing in web bundle (room ${tok.room_name}).`;
+        setState("error");
         return;
       }
 
@@ -68,20 +65,22 @@
         }
       });
       room.on("disconnected", () => {
-        callState = "ended";
-        statusText = "Call ended. Full transcript is saved in chat history.";
         lkRoom = null;
+        setState("ended");
       });
       await room.connect(tok.url, tok.token);
       await room.localParticipant.setMicrophoneEnabled(true);
       lkRoom = room;
       muted = false;
-      callState = "live";
-      statusText = "Live — speak naturally (interrupt anytime).";
+      setState("live");
     } catch (err) {
-      callState = "error";
-      errorText = err instanceof GatewayError ? `${err.code}: ${err.message}` : err instanceof Error ? err.message : String(err);
-      statusText = "Could not start voice call.";
+      errorText =
+        err instanceof GatewayError
+          ? `${err.code}: ${err.message}`
+          : err instanceof Error
+            ? err.message
+            : String(err);
+      setState("error");
     }
   }
 
@@ -97,100 +96,141 @@
       await lkRoom.disconnect().catch(() => {});
       lkRoom = null;
     }
-    callState = "ended";
-    statusText = "Call ended.";
+    setState("ended");
   }
 
-  async function handleClose() {
-    if (callState === "live" || callState === "connecting") await hangUp();
-    callState = "idle";
-    errorText = null;
-    onClose();
-  }
+  $effect(() => {
+    return () => {
+      if (lkRoom) {
+        void lkRoom.disconnect().catch(() => {});
+        lkRoom = null;
+      }
+    };
+  });
 </script>
 
-{#if open}
-  <div class="voice-backdrop" role="dialog" aria-modal="true" aria-label="Voice Call">
-    <div class="voice-card">
-      <div class="voice-head">
-        <div>
-          <span class="badge insight">{profile === "steward" ? "Steward Voice" : "Voice Assistant"}</span>
-          {#if project}
-            <span class="badge mono">{project}</span>
-          {/if}
-          <h3>Live Voice Session</h3>
-        </div>
-        <button type="button" class="btn-ghost btn-sm" onclick={handleClose}>Close</button>
-      </div>
-
-      <p class="muted">{statusText}</p>
-      {#if roomName}
-        <p class="muted mono" style="font-size: 12px;">room: {roomName} · session: {activeSessionId}</p>
+<span class="voice-inline-wrap">
+  <audio bind:this={audioEl} autoplay></audio>
+  {#if callState === "live"}
+    <button
+      type="button"
+      class="voice-icon-btn"
+      class:voice-muted={muted}
+      aria-label={muted ? "Unmute microphone" : "Mute microphone"}
+      title={muted ? "Unmute microphone" : "Mute microphone"}
+      onclick={toggleMute}
+    >
+      {#if muted}
+        <svg viewBox="0 0 24 24" class="voice-svg" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <line x1="2" y1="2" x2="22" y2="22" />
+          <path d="M18.89 13.23A7.12 7.12 0 0 0 19 12v-2" />
+          <path d="M5 10v2a7 7 0 0 0 12 5" />
+          <path d="M15 9.34V5a3 3 0 0 0-5.68-1.33" />
+          <path d="M9 9v3a3 3 0 0 0 5.12 2.12" />
+          <line x1="12" y1="19" x2="12" y2="22" />
+        </svg>
+      {:else}
+        <svg viewBox="0 0 24 24" class="voice-svg" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z" />
+          <path d="M19 10v2a7 7 0 0 1-14 0v-2" />
+          <line x1="12" y1="19" x2="12" y2="22" />
+        </svg>
       {/if}
-      {#if errorText}
-        <div class="banner-error" role="alert">{errorText}</div>
-      {/if}
-
-      <audio bind:this={audioEl} autoplay></audio>
-
-      <div class="voice-actions">
-        {#if callState === "idle" || callState === "ended" || callState === "error"}
-          <button type="button" onclick={startCall}>Start Voice Call</button>
-        {:else if callState === "connecting"}
-          <button type="button" disabled>Connecting…</button>
-        {:else if callState === "live"}
-          <button type="button" class="btn-ghost" onclick={toggleMute}>{muted ? "Unmute Mic" : "Mute Mic"}</button>
-          <button type="button" class="btn-danger" onclick={hangUp}>Hang Up</button>
-        {/if}
-      </div>
-    </div>
-  </div>
-{/if}
+    </button>
+    <button
+      type="button"
+      class="voice-icon-btn voice-live"
+      aria-label="Hang up voice call"
+      title="Hang up voice call"
+      onclick={hangUp}
+    >
+      <svg viewBox="0 0 24 24" class="voice-svg" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <path d="M10.68 13.31a16 16 0 0 0 3.41 2.6l1.27-1.27a2 2 0 0 1 2.11-.45 12.84 12.84 0 0 0 2.81.7 2 2 0 0 1 1.72 2v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.42 19.42 0 0 1-3.33-2.67m-2.67-3.34a19.79 19.79 0 0 1-3.07-8.63A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72 12.84 12.84 0 0 0 .7 2.81 2 2 0 0 1-.45 2.11L8.09 9.91" />
+        <line x1="22" y1="2" x2="2" y2="22" />
+      </svg>
+    </button>
+  {:else if callState === "connecting"}
+    <button
+      type="button"
+      class="voice-icon-btn voice-connecting"
+      aria-label="Connecting voice call"
+      title="Connecting voice call…"
+      disabled
+    >
+      <svg viewBox="0 0 24 24" class="voice-svg" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72 12.84 12.84 0 0 0 .7 2.81 2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45 12.84 12.84 0 0 0 2.81.7A2 2 0 0 1 22 16.92z" />
+      </svg>
+    </button>
+  {:else}
+    <button
+      type="button"
+      class="voice-icon-btn"
+      class:voice-error={callState === "error"}
+      aria-label="Start voice call"
+      title={errorText ? `Voice error: ${errorText} (click to retry)` : "Start voice call"}
+      onclick={startCall}
+    >
+      <svg viewBox="0 0 24 24" class="voice-svg" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72 12.84 12.84 0 0 0 .7 2.81 2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45 12.84 12.84 0 0 0 2.81.7A2 2 0 0 1 22 16.92z" />
+      </svg>
+    </button>
+  {/if}
+</span>
 
 <style>
-  .voice-backdrop {
-    position: fixed;
-    inset: 0;
-    background: var(--lung-backdrop, color-mix(in srgb, var(--lung-text) 45%, transparent));
-    display: grid;
-    place-items: center;
-    z-index: 60;
-    padding: 16px;
+  .voice-inline-wrap {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
   }
-  .voice-card {
-    width: min(440px, 100%);
-    background: var(--lung-surface);
-    border: 1px solid var(--lung-border-strong);
-    border-radius: var(--lung-radius);
-    padding: 18px;
-    display: grid;
-    gap: 12px;
+  .voice-icon-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 32px;
+    height: 32px;
+    padding: 0;
+    border-radius: var(--lung-radius-sm, 6px);
+    background: transparent;
+    color: var(--lung-text-muted, currentColor);
+    border: 1px solid var(--lung-border, currentColor);
+    cursor: pointer;
+    flex-shrink: 0;
   }
-  .voice-head {
-    display: flex;
-    justify-content: space-between;
-    align-items: flex-start;
-    gap: 10px;
+  .voice-icon-btn:hover:not(:disabled) {
+    background: var(--lung-surface-muted, transparent);
+    color: var(--lung-text, currentColor);
+    border-color: var(--lung-border-strong, currentColor);
+    opacity: 1;
   }
-  .voice-head h3 {
-    margin: 6px 0 0;
+  .voice-svg {
+    width: 16px;
+    height: 16px;
   }
-  .voice-actions {
-    display: flex;
-    gap: 8px;
-    justify-content: flex-end;
-    flex-wrap: wrap;
-    margin-top: 4px;
+  .voice-live {
+    background: var(--lung-status-blocked, currentColor);
+    border-color: var(--lung-status-blocked, currentColor);
+    color: var(--lung-accent-fg, currentColor);
   }
-  @media (max-width: 640px) {
-    .voice-backdrop {
-      align-items: end;
-      padding: 0;
-    }
-    .voice-card {
-      width: 100%;
-      border-radius: var(--lung-radius) var(--lung-radius) 0 0;
-      padding: 16px 14px calc(16px + env(safe-area-inset-bottom, 0px));
-    }
+  .voice-live:hover:not(:disabled) {
+    opacity: 0.9;
+  }
+  .voice-muted {
+    background: var(--lung-status-warn-bg, transparent);
+    border-color: var(--lung-status-warn, currentColor);
+    color: var(--lung-status-warn, currentColor);
+  }
+  .voice-connecting {
+    border-color: var(--lung-semantic-progress, currentColor);
+    color: var(--lung-semantic-progress, currentColor);
+    animation: voice-pulse 1.2s ease-in-out infinite;
+  }
+  .voice-error {
+    border-color: var(--lung-status-blocked, currentColor);
+    color: var(--lung-status-blocked, currentColor);
+  }
+  @keyframes voice-pulse {
+    0%, 100% { opacity: 1; }
+    50% { opacity: 0.45; }
   }
 </style>
