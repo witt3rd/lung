@@ -567,4 +567,13 @@
     padding: 10px;
     resize: vertical;
   }
+  @media (max-width: 640px) {
+    .provider-row,
+    .hop-row {
+      grid-template-columns: 1fr;
+    }
+    .meta-strip {
+      grid-template-columns: 1fr;
+    }
+  }
 </style>

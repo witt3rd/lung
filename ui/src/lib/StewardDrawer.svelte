@@ -526,4 +526,18 @@
     padding: 10px 12px;
     min-width: 0;
   }
+  @media (max-width: 640px) {
+    .steward-drawer {
+      width: 100%;
+      padding: 14px 12px;
+      border-left: none;
+    }
+    .search-form {
+      width: 100%;
+    }
+    .search-form input {
+      flex: 1 1 auto;
+      min-width: 0;
+    }
+  }
 </style>

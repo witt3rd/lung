@@ -179,6 +179,18 @@
     display: flex;
     gap: 8px;
     justify-content: flex-end;
+    flex-wrap: wrap;
     margin-top: 4px;
+  }
+  @media (max-width: 640px) {
+    .voice-backdrop {
+      align-items: end;
+      padding: 0;
+    }
+    .voice-card {
+      width: 100%;
+      border-radius: var(--lung-radius) var(--lung-radius) 0 0;
+      padding: 16px 14px calc(16px + env(safe-area-inset-bottom, 0px));
+    }
   }
 </style>

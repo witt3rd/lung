@@ -438,4 +438,38 @@
 		gap: 8px;
 		min-width: 0;
 	}
+
+	/* Mobile responsive polish (< 640px) — keeps tables, panels, drawers, and inputs clean at 390px */
+	@media (max-width: 640px) {
+		.panel {
+			padding: 14px 12px;
+			gap: 12px;
+		}
+		.table-wrap {
+			-webkit-overflow-scrolling: touch;
+		}
+		:where(.lung-ui-host th),
+		:where(.lung-ui-host td) {
+			padding: 8px 8px;
+			font-size: 12px;
+		}
+		.filters select,
+		.filters input {
+			max-width: 100%;
+			width: 100%;
+		}
+		.filter-field {
+			width: 100%;
+		}
+		.drawer {
+			width: 100% !important;
+			max-width: 100vw;
+			padding: 14px 12px !important;
+			border-left: none !important;
+		}
+		.detail-kv {
+			grid-template-columns: 1fr !important;
+			gap: 4px !important;
+		}
+	}
 }

@@ -208,4 +208,20 @@
     border-color: var(--lung-semantic-failure);
     color: var(--lung-semantic-failure-text);
   }
+  @media (max-width: 640px) {
+    .scope-breadcrumbs {
+      padding: 8px 10px;
+      gap: 6px;
+    }
+    .utility-pills {
+      margin-left: 0;
+      width: 100%;
+      flex-wrap: wrap;
+      gap: 4px;
+    }
+    .utility-pills > button {
+      padding: 4px 8px;
+      font-size: 11px;
+    }
+  }
 </style>

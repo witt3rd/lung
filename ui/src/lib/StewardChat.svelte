@@ -575,6 +575,10 @@
     .chat-layout {
       grid-template-columns: 1fr;
     }
+    .session-list {
+      max-height: 220px;
+      overflow-y: auto;
+    }
   }
   .steward-status-line {
     display: flex;
