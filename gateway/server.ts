@@ -25,6 +25,33 @@ export interface GatewayConfig {
   supabaseUrl: string;
   supabaseAnonKey: string;
   supabaseJwtSecret: string;
+  domainViewProviders: Record<string, string>;
+}
+
+const DOMAIN_VIEW_NAME_RE = /^domain\.([a-z0-9][a-z0-9_-]{0,62})\.([a-z0-9][a-z0-9_-]{0,62})\.v([1-9][0-9]*)$/;
+
+function parseDomainViewProviders(raw: string | undefined): Record<string, string> {
+  const trimmed = (raw ?? "").trim();
+  if (!trimmed) return {};
+  const parsed: unknown = JSON.parse(trimmed);
+  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+    throw new Error("LUNG_DOMAIN_VIEWS must be a JSON object");
+  }
+  const out: Record<string, string> = {};
+  for (const [k, v] of Object.entries(parsed)) {
+    if (!DOMAIN_VIEW_NAME_RE.test(k)) {
+      throw new Error(`LUNG_DOMAIN_VIEWS invalid view name: ${k}`);
+    }
+    if (typeof v !== "string" || !v.trim()) {
+      throw new Error(`LUNG_DOMAIN_VIEWS invalid provider URL for ${k}`);
+    }
+    const u = new URL(v.trim());
+    if (u.protocol !== "http:" && u.protocol !== "https:") {
+      throw new Error(`LUNG_DOMAIN_VIEWS unsupported URL scheme for ${k}`);
+    }
+    out[k] = u.toString().replace(/\/+$/, "");
+  }
+  return out;
 }
 
 export function configFromEnv(argv: string[] = process.argv.slice(2)): GatewayConfig {
@@ -50,6 +77,7 @@ export function configFromEnv(argv: string[] = process.argv.slice(2)): GatewayCo
     supabaseUrl: (process.env.LUNG_SUPABASE_URL ?? process.env.SUPABASE_URL ?? "").trim().replace(/\/+$/, ""),
     supabaseAnonKey: (process.env.LUNG_SUPABASE_ANON_KEY ?? process.env.SUPABASE_ANON_KEY ?? "").trim(),
     supabaseJwtSecret: (process.env.LUNG_SUPABASE_JWT_SECRET ?? process.env.SUPABASE_JWT_SECRET ?? "").trim(),
+    domainViewProviders: parseDomainViewProviders(process.env.LUNG_DOMAIN_VIEWS),
   };
 }
 
@@ -7718,6 +7746,167 @@ select jsonb_build_object(
         return sendJson(res, 409, headers, { error: "last_owner_protected", detail: "cannot suspend or revoke the sole active owner of a scope" });
       }
       return sendJson(res, 200, headers, { ok: true, principal: ans.principal });
+    }
+
+    if (url.pathname.startsWith("/v1/views/domain.")) {
+      if (req.method !== "GET") {
+        return sendJson(res, 405, headers, { error: "method_not_allowed" });
+      }
+      const viewName = url.pathname.slice("/v1/views/".length);
+      if (!DOMAIN_VIEW_NAME_RE.test(viewName)) {
+        return sendJson(res, 400, headers, {
+          error: "bad_request",
+          refusal: "wrongType",
+          view: viewName,
+          detail: "domain view path must match domain.<ns>.<name>.v<N>",
+        });
+      }
+      if (project !== null && (!isNonEmptyParam(project) || !isSafeIdent(project.trim()))) {
+        return sendJson(res, 400, headers, {
+          error: "bad_request",
+          refusal: "wrongType",
+          view: viewName,
+          detail: "project must be a valid non-empty identifier",
+        });
+      }
+      const projVal = project === null ? null : project.trim();
+      if (currentPrincipal && projVal) {
+        const hasProjectAccess = (currentPrincipal.memberships ?? []).some(
+          (m) => m.scope_slug === projVal || m.scope_id === projVal || m.scope_slug === "fleet",
+        );
+        if (!hasProjectAccess && !principalMeetsRole(currentPrincipal, "admin")) {
+          return sendJson(res, 403, headers, {
+            error: "forbidden",
+            refusal: "unauthorized",
+            view: viewName,
+            detail: `principal lacks scope membership for project ${projVal}`,
+          });
+        }
+      }
+
+      const providerBase = (cfg.domainViewProviders ?? {})[viewName];
+      if (!providerBase) {
+        return sendJson(res, 400, headers, {
+          error: "bad_request",
+          refusal: "unknownViewVersion",
+          view: viewName,
+          detail: `unregistered domain view: ${viewName}`,
+        });
+      }
+
+      const targetUrl = new URL(providerBase);
+      for (const [k, v] of url.searchParams.entries()) {
+        if (k === "refresh") continue;
+        targetUrl.searchParams.append(k, v);
+      }
+      if (!targetUrl.searchParams.has("tenant")) {
+        targetUrl.searchParams.set("tenant", tenant);
+      }
+      if (projVal !== null && !targetUrl.searchParams.has("project")) {
+        targetUrl.searchParams.set("project", projVal);
+      }
+
+      const actorKey = currentPrincipal ? currentPrincipal.principal_id : "local";
+      const cacheKey = JSON.stringify(["domain", actorKey, viewName, targetUrl.toString()]);
+      const r = await runCachedWith(
+        cacheKey,
+        async (): Promise<CmdResult> => {
+          const ac = new AbortController();
+          const timer = setTimeout(() => ac.abort(), 15000);
+          try {
+            const upstream = await fetch(targetUrl.toString(), {
+              method: "GET",
+              headers: { Accept: "application/json" },
+              signal: ac.signal,
+            });
+            if (!upstream.ok) {
+              return {
+                ok: false,
+                code: upstream.status >= 400 && upstream.status < 500 ? 10 : 3,
+                error: `domain view provider returned HTTP ${upstream.status}`,
+              };
+            }
+            const raw: unknown = await upstream.json().catch(() => null);
+            if (typeof raw !== "object" || raw === null || Array.isArray(raw)) {
+              return { ok: false, code: 3, error: "domain view provider returned non-object JSON" };
+            }
+            const envObj = raw as Record<string, unknown>;
+            if (envObj.view !== viewName) {
+              return {
+                ok: false,
+                code: 3,
+                error: `domain view envelope mismatch: expected ${viewName}, got ${String(envObj.view ?? "missing")}`,
+              };
+            }
+            if (typeof envObj.tenant === "string" && envObj.tenant && envObj.tenant !== tenant) {
+              return {
+                ok: false,
+                code: 3,
+                error: `domain view tenant mismatch: expected ${tenant}, got ${envObj.tenant}`,
+              };
+            }
+            if (
+              projVal !== null &&
+              typeof envObj.project === "string" &&
+              envObj.project &&
+              envObj.project !== projVal
+            ) {
+              return {
+                ok: false,
+                code: 3,
+                error: `domain view project mismatch: expected ${projVal}, got ${envObj.project}`,
+              };
+            }
+            if (
+              envObj.freshness !== "live" &&
+              envObj.freshness !== "snapshot"
+            ) {
+              return {
+                ok: false,
+                code: 3,
+                error: `domain view invalid freshness: ${String(envObj.freshness ?? "missing")}`,
+              };
+            }
+            if (
+              typeof envObj.data !== "object" ||
+              envObj.data === null ||
+              Array.isArray(envObj.data)
+            ) {
+              return { ok: false, code: 3, error: "domain view provider missing object data field" };
+            }
+            return {
+              ok: true,
+              code: 0,
+              json: {
+                view: viewName,
+                tenant: typeof envObj.tenant === "string" && envObj.tenant ? envObj.tenant : tenant,
+                project:
+                  envObj.project === null
+                    ? null
+                    : typeof envObj.project === "string" && envObj.project
+                      ? envObj.project
+                      : projVal,
+                as_of_ms:
+                  typeof envObj.as_of_ms === "number" && Number.isFinite(envObj.as_of_ms)
+                    ? envObj.as_of_ms
+                    : nowMs,
+                freshness: envObj.freshness,
+                data: envObj.data,
+              },
+            };
+          } catch (err: unknown) {
+            const msg = err instanceof Error ? err.message : "domain view provider unreachable";
+            return { ok: false, code: 3, error: msg };
+          } finally {
+            clearTimeout(timer);
+          }
+        },
+        refresh,
+      );
+      if (!r.ok) {
+        return failClosed(res, headers, viewName, r);
+      }
+      return sendJson(res, 200, headers, r.json);
     }
 
     if (req.method !== "GET") {

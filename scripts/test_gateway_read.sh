@@ -2148,4 +2148,104 @@ code=$(curl -sS -o "$T/body" -w '%{http_code}' -X POST -H "Authorization: Bearer
 [ "$code" = 200 ] && jq -e '.ok == true and .id == "live-claimed"' "$T/body" >/dev/null && ran_case || fail "I14 claimed cancel with confirmation_token failed ($code): $(cat "$T/body")"
 
 stop_gateway
+
+# --- I-14: GET /v1/views/domain.<ns>.<name>.v<N> namespaced read-only domain view router ---
+cat > "$T/domain-provider.mjs" <<'JS'
+import http from "node:http";
+const mode = process.env.DOMAIN_PROVIDER_MODE || "ok";
+const srv = http.createServer((req, res) => {
+  const url = new URL(req.url || "/", "http://127.0.0.1");
+  res.setHeader("Content-Type", "application/json");
+  if (url.pathname === "/mismatch") {
+    res.end(JSON.stringify({ view: "domain.other.wrong.v1", tenant: "acme", project: "p", as_of_ms: 1763800000000, freshness: "live", data: {} }));
+    return;
+  }
+  if (url.pathname === "/tenant-mismatch") {
+    res.end(JSON.stringify({ view: "domain.field_ops.parcel_status.v1", tenant: "other-tenant", project: "p", as_of_ms: 1763800000000, freshness: "live", data: {} }));
+    return;
+  }
+  if (url.pathname === "/bad-freshness") {
+    res.end(JSON.stringify({ view: "domain.field_ops.parcel_status.v1", tenant: "acme", project: "p", as_of_ms: 1763800000000, freshness: "stale", data: {} }));
+    return;
+  }
+  if (url.pathname === "/down") {
+    res.statusCode = 502;
+    res.end(JSON.stringify({ error: "upstream_down" }));
+    return;
+  }
+  const tenant = url.searchParams.get("tenant") || "acme";
+  const project = url.searchParams.get("project") || null;
+  const filter = url.searchParams.get("status") || null;
+  res.end(JSON.stringify({
+    view: "domain.field_ops.parcel_status.v1",
+    tenant,
+    project,
+    as_of_ms: 1763800123000,
+    freshness: "live",
+    data: {
+      filter,
+      parcels: [{ parcel_id: "P-42", status: "needs_audit", moisture_millionths: 185000 }]
+    }
+  }));
+});
+srv.listen(0, "127.0.0.1", () => {
+  console.log("DOMAIN_PORT " + srv.address().port);
+});
+JS
+node "$T/domain-provider.mjs" > "$T/dom.out" 2> "$T/dom.err" &
+DOM_PID=$!
+trap 'kill "$DOM_PID" 2>/dev/null || true; cleanup' EXIT
+DOM_PORT=""
+for _ in $(seq 100); do
+  if [ -s "$T/dom.out" ]; then
+    DOM_PORT=$(sed -n 's/^DOMAIN_PORT //p' "$T/dom.out" | head -n1)
+    [ -n "$DOM_PORT" ] && break
+  fi
+  sleep 0.05
+done
+[ -n "$DOM_PORT" ] || fail "domain provider did not print DOMAIN_PORT"
+
+DOMAIN_MAP=$(printf '{"domain.field_ops.parcel_status.v1":"http://127.0.0.1:%s/ok","domain.field_ops.mismatch.v1":"http://127.0.0.1:%s/mismatch","domain.field_ops.tenant_bad.v1":"http://127.0.0.1:%s/tenant-mismatch","domain.field_ops.fresh_bad.v1":"http://127.0.0.1:%s/bad-freshness","domain.field_ops.down.v1":"http://127.0.0.1:%s/down"}' "$DOM_PORT" "$DOM_PORT" "$DOM_PORT" "$DOM_PORT" "$DOM_PORT")
+
+env -i PATH="$T/bin:/usr/bin:/bin" HOME="$T" LUNG_HOME="$T/home"   LUNG_HOST_PROFILE="$T/profile.json" LUNG_CHARTERS_DIR="$T/charters"   LUNG_POOL_PSQL="$T/bin/psql" LUNG_QUEUE_BIN="$Q"   LUNG_AGENT_BIN="$T/bin/mock-agent" LUNG_SSH_BIN="$T/bin/mock-ssh"   LUNG_CHAT_SESSIONS_DIR="$T/chat-sessions"   LUNG_GATEWAY_PORT=0 LUNG_GATEWAY_TENANT=acme   LUNG_DOMAIN_VIEWS="$DOMAIN_MAP"   node --experimental-strip-types gateway/server.ts > "$T/srv.out" 2> "$T/srv.err" &
+SRV_PID=$!
+PORT=""
+for _ in $(seq 100); do
+  if [ -s "$T/srv.out" ]; then
+    PORT=$(sed -n 's/^PORT //p' "$T/srv.out" | head -n1)
+    [ -n "$PORT" ] && break
+  fi
+  sleep 0.05
+done
+[ -n "$PORT" ] || fail "domain gateway did not print PORT"
+
+# 1. Valid domain view route proxies envelope and query params
+code=$(curl -sS -o "$T/body" -w '%{http_code}' "http://127.0.0.1:$PORT/v1/views/domain.field_ops.parcel_status.v1?project=p&status=needs_audit")
+[ "$code" = 200 ] && jq -e '.view == "domain.field_ops.parcel_status.v1" and .tenant == "acme" and .project == "p" and .freshness == "live" and .data.filter == "needs_audit" and .data.parcels[0].parcel_id == "P-42"' "$T/body" >/dev/null && ran_case || fail "domain view valid request failed ($code): $(cat "$T/body")"
+
+# 2. Unregistered domain view or unknown version fails closed 400 unknownViewVersion
+code=$(curl -sS -o "$T/body" -w '%{http_code}' "http://127.0.0.1:$PORT/v1/views/domain.field_ops.parcel_status.v2?project=p")
+[ "$code" = 400 ] && jq -e '.error == "bad_request" and .refusal == "unknownViewVersion"' "$T/body" >/dev/null && ran_case || fail "unregistered domain view version did not return 400 unknownViewVersion ($code): $(cat "$T/body")"
+
+# 3. Malformed domain view name fails closed 400 wrongType
+code=$(curl -sS -o "$T/body" -w '%{http_code}' "http://127.0.0.1:$PORT/v1/views/domain.badname")
+[ "$code" = 400 ] && jq -e '.error == "bad_request" and .refusal == "wrongType"' "$T/body" >/dev/null && ran_case || fail "malformed domain view name did not return 400 ($code): $(cat "$T/body")"
+
+# 4. Invalid project param fails closed 400
+code=$(curl -sS -o "$T/body" -w '%{http_code}' "http://127.0.0.1:$PORT/v1/views/domain.field_ops.parcel_status.v1?project=../bad")
+[ "$code" = 400 ] && jq -e '.error == "bad_request" and .refusal == "wrongType"' "$T/body" >/dev/null && ran_case || fail "domain view bad project did not return 400 ($code): $(cat "$T/body")"
+
+# 5. Read-only enforcement: POST on domain view returns 405
+code=$(curl -sS -o "$T/body" -w '%{http_code}' -X POST -H "Content-Type: application/json" -d '{}' "http://127.0.0.1:$PORT/v1/views/domain.field_ops.parcel_status.v1")
+[ "$code" = 405 ] && jq -e '.error == "method_not_allowed"' "$T/body" >/dev/null && ran_case || fail "POST on domain view did not return 405 ($code): $(cat "$T/body")"
+
+# 6. Provider envelope mismatch / tenant mismatch / bad freshness / upstream 502 fail closed 503
+for bad_v in domain.field_ops.mismatch.v1 domain.field_ops.tenant_bad.v1 domain.field_ops.fresh_bad.v1 domain.field_ops.down.v1; do
+  code=$(curl -sS -o "$T/body" -w '%{http_code}' "http://127.0.0.1:$PORT/v1/views/$bad_v?project=p")
+  [ "$code" = 503 ] && jq -e '.error == "store_unreachable"' "$T/body" >/dev/null && ran_case || fail "domain view $bad_v did not fail closed 503 ($code): $(cat "$T/body")"
+done
+
+kill "$DOM_PID" 2>/dev/null || true
+wait "$DOM_PID" 2>/dev/null || true
+stop_gateway
 ran_done test_gateway_read
