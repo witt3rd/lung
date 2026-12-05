@@ -1,0 +1,23 @@
+{
+  "initiative_id": "daf76b5a-8ece-46cf-8498-57033e894a7c",
+  "initiative_slug": "I-04",
+  "assessment": {
+    "current_state": "Re-evaluating HEAD (bd9022e5a) against .land/areas.json shows: (1) wave 64's two .land/areas.json items (i04-w64-areas-json-move-keyresults-goldens-rollhost and i04-w64-areas-json-prune-stale-patterns) remain pending; (2) all 74 non-e2e scripts/test_*.sh scripts on disk match 1-to-1 between their area paths and steps (with test_work.sh shared by orchestrate and work-launch); (3) all 10 multi-area files (HostProfileDb, OrchestrateWorkspace, PoolQueue, Ports, Store, TelemetrySpool, test_work.sh, SortCore, StewardOnboardWake, StorePlan) are intentionally shared across their exact consumer areas; (4) the 6 remaining area-owned files still matching agent-core (spec/LungSpec/KeyResults.lean, scripts/golden/breaker.txt, scripts/golden/openrouter-reasoning-plain.json, scripts/golden/openrouter-reasoning-stream.sse, scripts/golden/fleet_view.json, scripts/roll-host.sh) and the 11 zero-match patterns in .land/areas.json are already covered by wave 64; and (5) one new file landed since plan-I-04-74.json: spec/LungSpec/VoiceChannel.lean (imports LungSpec.ChatSession, unwired spec for gateway/UI/cloud voice channels per decision 0087), which currently falls into agent-core alongside ChatSession.lean's gateway/cloud consumers.",
+    "rationale": "All remaining .land/areas.json cleanups from waves 64-74 are already queued in wave 64 (plan-I-04-64.json). Adding a single small item chained after i04-w64-areas-json-prune-stale-patterns to route spec/LungSpec/VoiceChannel.lean out of agent-core into gateway (where its parent import spec/LungSpec/ChatSession.lean already lives) keeps .land/areas.json current without conflicting with wave 64.",
+    "priorities": "P0: allow wave 64 (i04-w64-areas-json-move-keyresults-goldens-rollhost followed by i04-w64-areas-json-prune-stale-patterns) to land cleanly, then route spec/LungSpec/VoiceChannel.lean from agent-core to gateway.",
+    "risks": "Minimal: chaining onto i04-w64-areas-json-prune-stale-patterns prevents any concurrent .land/areas.json rebase conflict; gateway's Tier 1 step builds LungSpec.Gateway/Lung.GatewayPort and VoiceChannel.lean is an unwired spec importing only LungSpec.ChatSession."
+  },
+  "items": [
+    {
+      "slug": "i04-w75-areas-json-move-voicechannel-to-gateway",
+      "title": "Area split P0 (.land/areas.json): move spec/LungSpec/VoiceChannel.lean from agent-core to gateway",
+      "files": [
+        ".land/areas.json"
+      ],
+      "deps": [
+        "i04-w64-areas-json-prune-stale-patterns"
+      ],
+      "priority": 0
+    }
+  ]
+}
