@@ -29,15 +29,15 @@ structure Handle where
   insertBatch : List TelEvent → IO (Except String Unit)
 
 /-- Build the batch-insert boundary over `tr` with an already-resolved credential. -/
-def mkHandle (tr : Transport) (cfg : SinkCfg) (password : String) : Handle :=
+abbrev mkHandle (tr : Transport) (cfg : SinkCfg) (password : String) : Handle :=
   ⟨cfg, insertBatchWithM tr cfg password⟩
 
 /-- Open the sink from a host profile JSON: returns `.ok none` when `telemetry` or `telemetry.sink` is absent/`false` (feature off by default), `.ok (some handle)` when configured and the named credential variable is set, or `.error refusal` (naming the missing/bad key or unset variable, never a secret value). -/
-def openWith (tr : Transport) (prof : Json) : IO (Except Refusal (Option Handle)) :=
-  openWithTransportM (fun k => IO.getEnv k) tr Handle.mk prof
+abbrev openWith (tr : Transport) (prof : Json) : IO (Except Refusal (Option Handle)) :=
+  openWithLiftM IO.getEnv tr Handle.mk prof
 
 /-- Open the sink over the real HTTP/TLS substrate. -/
-def open? (prof : Json) : IO (Except Refusal (Option Handle)) :=
+abbrev open? (prof : Json) : IO (Except Refusal (Option Handle)) :=
   openWith httpTransport prof
 
 end Lung.SinkClickHouse

@@ -1224,6 +1224,15 @@ def openWithTransportM {m : Type → Type} {ε : Type} {H : Type} [Monad m] [Mon
     (prof : Json) : m (Except Refusal (Option H)) :=
   openWithM getEnv (fun cfg pw => mk cfg (insertBatchWithM tr cfg pw)) prof
 
+/-- Lift a `base` environment lookup into `m` and open a ClickHouse sink handle over `tr`, eliminating wrapper lambdas in `impl/`. -/
+def openWithLiftM {m base : Type → Type} {ε : Type} {H : Type}
+    [Monad m] [MonadExcept ε m] [MonadLiftT base m] [ToString ε]
+    (getEnv : String → base (Option String))
+    (tr : TransportM m)
+    (mk : SinkCfg → (List TelEvent → m (Except String Unit)) → H)
+    (prof : Json) : m (Except Refusal (Option H)) :=
+  openWithTransportM (fun k => liftM (getEnv k)) tr mk prof
+
 theorem postReqM_ok {ε : Type} [ToString ε] (tr : TransportM (Except ε)) (req : BatchRequest) (resp : String)
     (h : tr "POST" req.url req.headers "application/x-ndjson" req.body req.timeoutMs = .ok resp) :
     postReqM tr req = .ok (.ok ()) := by
@@ -1284,6 +1293,53 @@ theorem openWithTransportM_some_ok {m : Type → Type} {ε : Type} {H : Type}
       pure (.ok (some (mk cfg (insertBatchWithM tr cfg pw)))) := by
   simp [openWithTransportM, openWithM_some_ok (fun cfg pw => mk cfg (insertBatchWithM tr cfg pw)) prof cfg pw h hpw]
 
+theorem openWithLiftM_eq {m base : Type → Type} {ε : Type} {H : Type}
+    [Monad m] [MonadExcept ε m] [MonadLiftT base m] [ToString ε]
+    (getEnv : String → base (Option String)) (tr : TransportM m)
+    (mk : SinkCfg → (List TelEvent → m (Except String Unit)) → H) (prof : Json) :
+    openWithLiftM getEnv tr mk prof = openWithTransportM (fun k => liftM (getEnv k)) tr mk prof := rfl
+
+theorem openWithLiftM_absent {m base : Type → Type} {ε : Type} {H : Type}
+    [Monad m] [LawfulMonad m] [MonadExcept ε m] [MonadLiftT base m] [ToString ε]
+    (getEnv : String → base (Option String)) (tr : TransportM m)
+    (mk : SinkCfg → (List TelEvent → m (Except String Unit)) → H) :
+    openWithLiftM getEnv tr mk (Json.mkObj []) = pure (.ok none) :=
+  openWithTransportM_absent (fun k => liftM (getEnv k)) tr mk
+
+theorem openWithLiftM_ofProfile_err {m base : Type → Type} {ε : Type} {H : Type}
+    [Monad m] [LawfulMonad m] [MonadExcept ε m] [MonadLiftT base m] [ToString ε]
+    (getEnv : String → base (Option String)) (tr : TransportM m)
+    (mk : SinkCfg → (List TelEvent → m (Except String Unit)) → H)
+    (prof : Json) (r : Refusal) (h : SinkCfg.ofProfile prof = .error r) :
+    openWithLiftM getEnv tr mk prof = pure (.error r) :=
+  openWithM_ofProfile_err (fun k => liftM (getEnv k)) _ prof r h
+
+theorem openWithLiftM_some_unset {ε : Type} {H : Type} [ToString ε]
+    (tr : TransportM (Except ε))
+    (mk : SinkCfg → (List TelEvent → Except ε (Except String Unit)) → H)
+    (prof : Json) (cfg : SinkCfg)
+    (h : SinkCfg.ofProfile prof = .ok (some cfg)) :
+    openWithLiftM (m := Except ε) (base := Id) (fun _ => none) tr mk prof =
+      .ok (.error (.unsetEnv cfg.passwordEnv)) := by
+  have hnone : (fun (_ : String) => liftM (m := Id) (n := Except ε) (none : Id (Option String))) =
+      (fun _ => pure none) := by
+    funext _; rfl
+  rw [openWithLiftM, openWithTransportM, hnone]
+  exact openWithM_some_unset _ prof cfg h
+
+theorem openWithLiftM_some_ok {ε : Type} {H : Type} [ToString ε]
+    (tr : TransportM (Except ε))
+    (mk : SinkCfg → (List TelEvent → Except ε (Except String Unit)) → H)
+    (prof : Json) (cfg : SinkCfg) (pw : String)
+    (h : SinkCfg.ofProfile prof = .ok (some cfg)) (hpw : pw.isEmpty = false) :
+    openWithLiftM (m := Except ε) (base := Id) (fun _ => some pw) tr mk prof =
+      .ok (.ok (some (mk cfg (insertBatchWithM tr cfg pw)))) := by
+  have hsome : (fun (_ : String) => liftM (m := Id) (n := Except ε) (some pw : Id (Option String))) =
+      (fun _ => pure (some pw)) := by
+    funext _; rfl
+  rw [openWithLiftM, openWithTransportM, hsome]
+  exact openWithM_some_ok _ prof cfg pw h hpw
+
 -- Non-vacuity witnesses for `postReqM`, `insertBatchWithM`, and `openWithTransportM`
 example : postReqM (m := Except String) (fun _ _ _ _ _ _ => .ok "")
     ⟨"http://127.0.0.1:8123/", "", "", 5000⟩ = .ok (.ok ()) :=
@@ -1303,6 +1359,19 @@ example : insertBatchWithM (m := Except String) (fun _ _ _ _ _ _ => .error "503"
 
 example : openWithTransportM (m := Except String) (fun _ => pure none)
     (fun _ _ _ _ _ _ => .ok "") (fun cfg _ => cfg) (Json.mkObj []) = .ok (.ok none) := rfl
+
+example : openWithLiftM (m := Except String) (base := Id) (fun _ => none)
+    (fun _ _ _ _ _ _ => .ok "") (fun cfg _ => cfg) (Json.mkObj []) = .ok (.ok none) := rfl
+
+example : openWithLiftM (m := Except String) (base := Id) (fun _ => none)
+    (fun _ _ _ _ _ _ => .ok "") (fun cfg _ => cfg) sampleProf =
+    .ok (.error (.unsetEnv "TEL_SINK_PASSWORD")) :=
+  openWithLiftM_some_unset _ _ sampleProf _ rfl
+
+example : openWithLiftM (m := Except String) (base := Id) (fun _ => some "secret")
+    (fun _ _ _ _ _ _ => .ok "") (fun cfg _ => cfg) sampleProf =
+    .ok (.ok (some sampleSinkCfg)) :=
+  openWithLiftM_some_ok _ _ sampleProf _ "secret" rfl rfl
 
 /-! ## Bundled shipper ports (`ShipPorts`), cursor/drain/shipReady/loopShip orchestration & theorems -/
 
