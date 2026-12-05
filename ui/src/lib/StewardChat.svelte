@@ -398,7 +398,7 @@
               onclick={() => selectSession(s)}
             >
               <div class="row-between">
-                <span class="mono">{s.steward ?? `steward:${s.project ?? activeScope}`}</span>
+                <span class="session-title">{s.title || s.steward || `steward:${s.project ?? activeScope}`}</span>
                 {#if s.in_flight}
                   <span class="badge running">running</span>
                 {:else}
@@ -406,8 +406,8 @@
                 {/if}
               </div>
               <div class="muted session-meta">
-                <span>{s.project ?? normalizeScope(s.steward, activeScope)}</span>
-                <span>· {s.session_id}</span>
+                <span class="mono">{s.project ?? normalizeScope(s.steward, activeScope)}</span>
+                <span>· {s.title ? (s.steward ?? s.session_id) : s.session_id}</span>
               </div>
             </button>
           </li>
@@ -419,8 +419,8 @@
   <section class="panel chat-main" aria-label="Steward chat">
     <div class="panel-head">
       <div>
-        <h2>Steward Chat</h2>
-        <p class="muted mono">session: {activeSessionId}</p>
+        <h2>{sessions?.find((s) => s.session_id === activeSessionId)?.title || "Steward Chat"}</h2>
+        <p class="muted mono">{activeSessionId}</p>
         {#if activeContextLabel}
           <span class="badge running">Context: {activeContextLabel}</span>
         {/if}

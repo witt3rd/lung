@@ -1,5 +1,5 @@
 import { AsyncLocalStorage } from "node:async_hooks";
-import { runChatTurn, type ChatRuntimeEvent } from "../ui/src/lib/server/chat-runtime.ts";
+import { generateChatTitle, runChatTurn, type ChatRuntimeEvent } from "../ui/src/lib/server/chat-runtime.ts";
 import { handleLungGateway, type EdgeGatewayConfig } from "../ui/src/lib/server/edge-gateway.ts";
 import crypto from "node:crypto";
 import http from "node:http";
@@ -648,6 +648,7 @@ interface ChatSessionMeta {
   session_id: string;
   steward: string;
   project: string | null;
+  title?: string | null;
   created_at_ms: number;
   updated_at_ms: number;
 }
@@ -5418,22 +5419,32 @@ left join lung.asks a on a.ask_id::text = :'id'`;
       const sessions: Array<Record<string, unknown>> = [];
       if (await fileExists(cfg.chatSessionsDir)) {
         const entries = await readdir(cfg.chatSessionsDir, { withFileTypes: true });
+        const seenIds = new Set<string>();
         for (const entry of entries) {
-          if (!entry.isFile() || !entry.name.endsWith(".journal")) continue;
-          const sessionId = entry.name.slice(0, -".journal".length);
-          if (!isSafeIdent(sessionId)) continue;
-          const journalPath = path.join(cfg.chatSessionsDir, entry.name);
+          if (!entry.isFile()) continue;
+          let sessionId = "";
+          if (entry.name.endsWith(".events.jsonl")) sessionId = entry.name.slice(0, -".events.jsonl".length);
+          else if (entry.name.endsWith(".journal")) sessionId = entry.name.slice(0, -".journal".length);
+          else continue;
+          if (!isSafeIdent(sessionId) || seenIds.has(sessionId)) continue;
+          seenIds.add(sessionId);
+          const jsonlPath = path.join(cfg.chatSessionsDir, `${sessionId}.events.jsonl`);
+          const journalPath = path.join(cfg.chatSessionsDir, `${sessionId}.journal`);
           const metaPath = path.join(cfg.chatSessionsDir, `${sessionId}.meta.json`);
-          const [meta, st, evRes] = await Promise.all([
+          const hasJsonl = await fileExists(jsonlPath);
+          const [meta, st, events] = await Promise.all([
             readSessionMeta(metaPath),
-            stat(journalPath).catch(() => null),
-            readChatEvents(cfg.lungAgentBin, journalPath, 0),
+            stat(hasJsonl ? jsonlPath : journalPath).catch(() => null),
+            hasJsonl
+              ? readChatJsonlEvents(jsonlPath, 0).then((evs) => evs ?? [])
+              : readChatEvents(cfg.lungAgentBin, journalPath, 0).then((r) => (r.ok ? r.events : [])),
           ]);
-          const summary = evRes.ok ? summarizeChatEvents(evRes.events) : { last_seq: 0, message_count: 0, usage: summarizeChatEvents([]).usage };
+          const summary = summarizeChatEvents(events);
           sessions.push({
             session_id: sessionId,
             steward: meta?.steward ?? null,
             project: meta?.project ?? null,
+            title: meta?.title ?? null,
             created_at_ms: meta?.created_at_ms ?? (st ? Math.floor(st.birthtimeMs) : null),
             updated_at_ms: Math.max(meta?.updated_at_ms ?? 0, st ? Math.floor(st.mtimeMs) : 0),
             message_count: summary.message_count,
@@ -5660,6 +5671,7 @@ data: ${JSON.stringify({ session_id: sessionId, last_seq: cursor })}
         session_id: sessionId,
         steward,
         project: projectVal ?? existingMeta?.project ?? null,
+        title: existingMeta?.title ?? null,
         created_at_ms: existingMeta?.created_at_ms ?? nowMs,
         updated_at_ms: nowMs,
       };
@@ -5677,6 +5689,18 @@ data: ${JSON.stringify({ session_id: sessionId, last_seq: cursor })}
         const model = (process.env.LUNG_CHAT_MODEL ?? "deepseek/deepseek-v4.1-flash-1017").trim();
         const fastModel = (process.env.LUNG_FAST_STATUS_MODEL ?? "deepseek/deepseek-v4.1-flash-1017").trim();
 
+        // Generate a human-friendly session title on the first turn using the configured fast model (non-blocking)
+        if (!nextMeta.title) {
+          void generateChatTitle(openrouterKey, fastModel, text)
+            .then(async (generated) => {
+              if (!generated) return;
+              const cur = await readSessionMeta(metaPath);
+              if (cur && !cur.title) {
+                await writeFile(metaPath, JSON.stringify({ ...cur, title: generated }), "utf8").catch(() => {});
+              }
+            })
+            .catch(() => {});
+        }
         inFlightTurns.set(sessionId, { pid: undefined, started_at_ms: nowMs });
         const evStream = createWriteStream(jsonlPath, { flags: "a" });
         void runChatTurn(

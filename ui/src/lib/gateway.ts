@@ -811,6 +811,7 @@ export interface ChatSessionRow {
   session_id: string;
   steward: string | null;
   project: string | null;
+  title?: string | null;
   created_at_ms: number | null;
   updated_at_ms: number;
   message_count: number;
@@ -2425,6 +2426,7 @@ function decodeChatSessionsData(raw: unknown): ChatSessionsData {
       session_id: asStr(s.session_id, "session_id"),
       steward: asOptStr(s.steward, "steward"),
       project: asOptStr(s.project, "project"),
+      title: asOptStr(s.title, "title"),
       created_at_ms: asOptNum(s.created_at_ms, "created_at_ms"),
       updated_at_ms: asNum(s.updated_at_ms, "updated_at_ms"),
       message_count: asNum(s.message_count, "message_count"),

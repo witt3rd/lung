@@ -161,6 +161,46 @@ function normalizeStatusLine(raw: string, fallback: string): string {
 	return line.length >= 4 && line.length <= 100 ? line : fallback;
 }
 
+/** Generate a concise 3-to-7-word title for a chat session using the configured `fast` model. */
+export async function generateChatTitle(
+	apiKey: string,
+	fastModel: string,
+	firstUserMessage: string,
+	apiBase = 'https://openrouter.ai/api/v1',
+	fx: typeof fetch = globalThis.fetch
+): Promise<string | null> {
+	const cleaned = firstUserMessage.trim().slice(0, 600);
+	if (!cleaned || !apiKey) return null;
+	try {
+		const res = await fx(`${apiBase.replace(/\/+$/, '')}/chat/completions`, {
+			method: 'POST',
+			headers: {
+				authorization: `Bearer ${apiKey}`,
+				'content-type': 'application/json'
+			},
+			body: JSON.stringify({
+				model: fastModel,
+				temperature: 0.2,
+				messages: [
+					{
+						role: 'system',
+						content:
+							'Write a crisp, natural 3 to 7 word title summarizing this chat request. Plain text only, no quotes, no trailing period, no markdown.'
+					},
+					{ role: 'user', content: cleaned }
+				]
+			})
+		});
+		if (!res.ok) return null;
+		const j = (await res.json()) as { choices?: Array<{ message?: { content?: string } }> };
+		const raw = (j.choices?.[0]?.message?.content ?? '').split('\n')[0]?.trim() ?? '';
+		const title = raw.replace(/^["'`#*\s]+|["'`.,\s]+$/g, '').slice(0, 80);
+		return title.length >= 3 ? title : null;
+	} catch {
+		return null;
+	}
+}
+
 async function generateStatusLine(
 	fx: typeof fetch,
 	apiBase: string,
