@@ -1,0 +1,40 @@
+{
+  "initiative_id": "27728d5d-4a03-4918-8a28-6d763c9274b2",
+  "initiative_slug": "I-14",
+  "assessment": {
+    "current_state": "All 5 items from wave 7 (plan-I-14-7.json) have landed on main: enriched GET /v1/views/causality.v1 with goal_edges/initiative_edges/edge_supply in gateway/server.ts, typed decoders in ui/src/lib/gateway.ts, monochrome token-compliant CausalityGraphView.svelte with crossing-minimized layered and swimlane layouts, UnfoldingCanvas.svelte toggle keeping MapRelView.svelte reachable, and headless Chromium fixture coverage (scripts/test_ui_fixtures.sh passes 6 cases; scripts/test_gateway_read.sh passes 197 cases). Two cloud/edge parity and hygiene gaps remain: (1) pool/migrations/0025_item_and_flight_rpcs.json (and public.lung_gateway_view) does not yet implement causality.v1, queue.v1, or costs.v1 for @lung/ui/server (edge-gateway.ts) so cloud/Loamis deployments using Supabase PostgREST RPCs cannot yet render CausalityGraphView, QueueView, or UnderHoodView costs; (2) MapRelView.svelte still carries hardcoded hex/rgba colors exempted in scripts/test_ui_fixtures.sh (line 41), and ui/src/lib/server/edge-gateway.ts lacks unit/contract test coverage in scripts/ for its view/command/domain-view routing.",
+    "rationale": "Closing the cloud/edge RPC parity gap for causality.v1 (so CausalityGraphView works identically in @lung/ui/server / Loamis as in local gateway/server.ts), migrating MapRelView.svelte onto monochrome --lung-* tokens (removing its exemption in test_ui_fixtures.sh), and adding offline contract tests for ui/src/lib/server/edge-gateway.ts completes both the causality graph-layout redesign and the @lung/ui/server contract in small (~150-line), file-disjoint, offline-verifiable slices.",
+    "priorities": "P0: (1) i14-migrations-causality-rpc (add additive Postgres migration pool/migrations/0028_causality_view_rpc.json implementing public.lung_causality_v1 and wiring causality.v1 into public.lung_gateway_view with full goals, initiatives, items, edges, initiative_edges, goal_edges, and edge_supply parity with gateway/server.ts); (2) i14-ui-map-rel-token-cleanup (replace hardcoded hex/rgba colors in ui/src/lib/MapRelView.svelte with --lung-* tokens from ui/src/app.css and remove the MapRelView.svelte exemption from scripts/test_ui_fixtures.sh). P1: (3) i14-edge-gateway-contract-test (add offline mock-RPC/mock-fetch contract test coverage in scripts/test_edge_gateway.sh for handleLungGateway covering causality.v1, domain.<ns>.<name>.v<N> validation, forwarded commands, and fail-closed auth/error paths).",
+    "risks": "Worker sandboxes are offline and cannot connect to Postgres directly; SQL migration syntax and JSON structure are validated offline, and edge-gateway and UI token compliance are verified offline via Node and headless Chromium in scripts/test_ui_fixtures.sh and the new scripts/test_edge_gateway.sh. Every item in this wave is strictly file-disjoint."
+  },
+  "items": [
+    {
+      "slug": "i14-migrations-causality-rpc",
+      "title": "Shared UI (I-14): add pool/migrations/0028_causality_view_rpc.json exposing causality.v1 (with goal_edges, initiative_edges, and edge_supply) in public.lung_gateway_view",
+      "files": [
+        "pool/migrations/0028_causality_view_rpc.json"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i14-ui-map-rel-token-cleanup",
+      "title": "Shared UI (I-14): migrate MapRelView.svelte off hardcoded hex/rgba colors onto --lung-* tokens and remove its exemption in scripts/test_ui_fixtures.sh",
+      "files": [
+        "ui/src/lib/MapRelView.svelte",
+        "scripts/test_ui_fixtures.sh"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i14-edge-gateway-contract-test",
+      "title": "Shared UI (I-14): add offline contract tests for ui/src/lib/server/edge-gateway.ts in scripts/test_edge_gateway.sh",
+      "files": [
+        "scripts/test_edge_gateway.sh"
+      ],
+      "deps": [],
+      "priority": 1
+    }
+  ]
+}
