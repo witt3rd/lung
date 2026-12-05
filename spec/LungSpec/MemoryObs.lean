@@ -255,6 +255,9 @@ def retentionOfRetain (settled : RetainOutcome) (a : Attestation) : Retention :=
   | .unavailable .transport | .unavailable .timeout => .none
   | _ => Retention.ofAttestation a
 
+/-- Format an optional S6 `cost_pico` natural number as an optional decimal string (`none` stays `none`, never `"0"`). -/
+def costPicoOf : Option Nat → Option String := Option.map Nat.repr
+
 /-- Build an `Obs` for a recall or search call from the settled outcome, raw reply, and measured `ms` and `bytes`. -/
 def obsOf (op : Op) (bank : String) (settled : Outcome) (raw : RecallReply)
     (ms bytes : Nat) (costPico : Option String := Option.none) : Obs :=
@@ -287,6 +290,21 @@ def obsOfRetain (bank : String) (settled : RetainOutcome) (raw : RetainReply)
     bytes
     ms
     costPico }
+
+/-- Build an `Obs` from an S6 `RecallCostReply`, forwarding `raw.costPico` into `Obs.costPico` (`none` when unreported, never `"0"`). -/
+def obsOfCost (op : Op) (bank : String) (settled : Outcome) (raw : MemoryWire.RecallCostReply)
+    (ms bytes : Nat) : Obs :=
+  obsOf op bank settled raw.reply ms bytes (costPicoOf raw.costPico)
+
+/-- Build an `Obs` from an S6 `RetainCostReply`, forwarding `raw.costPico` into `Obs.costPico` (`none` when unreported, never `"0"`). -/
+def obsOfRetainCost (bank : String) (settled : RetainOutcome) (raw : MemoryWire.RetainCostReply)
+    (ms bytes : Nat) : Obs :=
+  obsOfRetain bank settled raw.reply ms bytes (costPicoOf raw.costPico)
+
+/-- Build an `Obs` from an S6 `ScoredRecallReply`, forwarding `raw.costPico` into `Obs.costPico` (`none` when unreported, never `"0"`). -/
+def obsOfScored (op : Op) (bank : String) (settled : Outcome) (raw : MemoryWire.ScoredRecallReply)
+    (ms bytes : Nat) : Obs :=
+  obsOf op bank settled ⟨.empty, raw.retention⟩ ms bytes (costPicoOf raw.costPico)
 
 /-! ## Theorems -/
 
@@ -442,6 +460,56 @@ theorem records_found (j : Json) (o : Obs) (h : Obs.ofJson j = .ok o) :
 theorem cost_absent_not_zero (op : Op) (bank : String) (settled : Outcome) (raw : RecallReply) (ms bytes : Nat) :
     (obsOf op bank settled raw ms bytes Option.none).costPico = Option.none := rfl
 
+/-- **`obsOfCost` forwards the reply's `costPico`** (or `none` when unreported). -/
+theorem obsOf_cost (op : Op) (bank : String) (settled : Outcome) (raw : MemoryWire.RecallCostReply)
+    (ms bytes : Nat) :
+    (obsOfCost op bank settled raw ms bytes).costPico = raw.costPico.map Nat.repr := rfl
+
+/-- **`obsOfRetainCost` forwards the reply's `costPico`** (or `none` when unreported). -/
+theorem obsOfRetain_cost (bank : String) (settled : RetainOutcome) (raw : MemoryWire.RetainCostReply)
+    (ms bytes : Nat) :
+    (obsOfRetainCost bank settled raw ms bytes).costPico = raw.costPico.map Nat.repr := rfl
+
+/-- **`obsOfScored` forwards the reply's `costPico`** (or `none` when unreported). -/
+theorem obsOfScored_cost (op : Op) (bank : String) (settled : Outcome) (raw : MemoryWire.ScoredRecallReply)
+    (ms bytes : Nat) :
+    (obsOfScored op bank settled raw ms bytes).costPico = raw.costPico.map Nat.repr := rfl
+
+/-- **Unreported cost on a `RecallCostReply` stays `none`**, never `"0"`. -/
+theorem obsOfCost_unreported_not_zero (op : Op) (bank : String) (settled : Outcome) (raw : MemoryWire.RecallCostReply)
+    (ms bytes : Nat) (h : raw.costPico = Option.none) :
+    (obsOfCost op bank settled raw ms bytes).costPico = Option.none ∧
+    (obsOfCost op bank settled raw ms bytes).costPico ≠ some "0" := by
+  simp [obsOfCost, obsOf, costPicoOf, h]
+
+/-- **Unreported cost on a `RetainCostReply` stays `none`**, never `"0"`. -/
+theorem obsOfRetainCost_unreported_not_zero (bank : String) (settled : RetainOutcome) (raw : MemoryWire.RetainCostReply)
+    (ms bytes : Nat) (h : raw.costPico = Option.none) :
+    (obsOfRetainCost bank settled raw ms bytes).costPico = Option.none ∧
+    (obsOfRetainCost bank settled raw ms bytes).costPico ≠ some "0" := by
+  simp [obsOfRetainCost, obsOfRetain, costPicoOf, h]
+
+/-- **Unreported cost on a `ScoredRecallReply` stays `none`**, never `"0"`. -/
+theorem obsOfScored_unreported_not_zero (op : Op) (bank : String) (settled : Outcome) (raw : MemoryWire.ScoredRecallReply)
+    (ms bytes : Nat) (h : raw.costPico = Option.none) :
+    (obsOfScored op bank settled raw ms bytes).costPico = Option.none ∧
+    (obsOfScored op bank settled raw ms bytes).costPico ≠ some "0" := by
+  simp [obsOfScored, obsOf, costPicoOf, h]
+
+private theorem parseDecimal_isDecimal (s : String) (n : Nat) (h : MemoryWire.parseDecimal? s = some n) :
+    isDecimal s = true := by
+  unfold MemoryWire.parseDecimal? at h
+  split at h
+  · rename_i hd; simpa [isDecimal, MemoryWire.isDecimal] using hd
+  · simp at h
+
+/-- **Reported `costPico` from `MemoryWire` is a valid decimal string** for `Obs.wf`. -/
+theorem costPicoOf_wf (c : Option Nat) :
+    match costPicoOf c with | some s => isDecimal s = true | none => True := by
+  cases c with
+  | none => trivial
+  | some n => exact parseDecimal_isDecimal (Nat.repr n) n (MemoryWire.parseDecimal_repr n)
+
 /-- **No provider prose can enter the observation**: two replies whose settled outcome and retention match (whatever `detail`, `text`, `source`, `id`, `date` the provider sent) produce the exact same `Obs`. -/
 theorem detail_not_copied (op : Op) (bank : String) (settled : Outcome)
     (r1 r2 : RecallReply) (hret : r1.retention = r2.retention) (ms bytes : Nat) (costPico : Option String) :
@@ -470,6 +538,19 @@ example : Obs.ofJson obsRetainOk.toJson = .ok obsRetainOk := rfl
 
 -- Settled outcome overrides raw reply (e.g. ZDR rejection of a raw found)
 example : (obsOf .recall "b1" (.unavailable .retention) ⟨.found [⟨"b1", "i1", "t", "s", "d"⟩], .unattested⟩ 10 100 Option.none).outcome = .unavailable := rfl
+
+-- S7: wiring S6 `cost_pico` into `obsOfCost` / `obsOfRetainCost` / `obsOfScored` (reported decimal vs unreported `none`, never `"0"`)
+example : (obsOfCost .recall "b1" .empty ⟨⟨.empty, .attested⟩, some 15000⟩ 10 100).costPico = some "15000" := rfl
+example : (obsOfCost .recall "b1" .empty ⟨⟨.empty, .attested⟩, Option.none⟩ 10 100).costPico = Option.none := rfl
+example : (obsOfCost .recall "b1" .empty ⟨⟨.empty, .attested⟩, Option.none⟩ 10 100).costPico ≠ some "0" := by decide
+example : (obsOfRetainCost "b1" (.retained "id-1") ⟨⟨.retained "id-1", .attested⟩, some 250⟩ 25 48).costPico = some "250" := rfl
+example : (obsOfRetainCost "b1" (.retained "id-1") ⟨⟨.retained "id-1", .attested⟩, Option.none⟩ 25 48).costPico = Option.none := rfl
+example : (obsOfScored .search "b1" .empty ⟨.empty, .unattested, some 900⟩ 12 64).costPico = some "900" := rfl
+example : (obsOfScored .search "b1" .empty ⟨.empty, .unattested, Option.none⟩ 12 64).costPico = Option.none := rfl
+
+-- Round-trip of an `obsOfCost` observation with reported cost
+example : Obs.ofJson (obsOfCost .recall "b1" .empty ⟨⟨.empty, .attested⟩, some 15000⟩ 10 100).toJson =
+    .ok (obsOfCost .recall "b1" .empty ⟨⟨.empty, .attested⟩, some 15000⟩ 10 100) := rfl
 
 -- Provider detail is not copied
 example : obsOf .recall "b1" (.unavailable ⟨.scope, "detail A"⟩) ⟨.unavailable ⟨.scope, "detail A"⟩, .attested⟩ 5 10 Option.none =
