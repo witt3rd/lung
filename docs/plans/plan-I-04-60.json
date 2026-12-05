@@ -1,0 +1,34 @@
+{
+  "initiative_id": "daf76b5a-8ece-46cf-8498-57033e894a7c",
+  "initiative_slug": "I-04",
+  "assessment": {
+    "current_state": "Wave 59's pure-Lean OrientationCheck deletion landed (11abcbe), while wave 59's two .land/areas.json routing items remain chained behind waves 37-41 (gen-aggregates.sh per-area Registry<Area>, lakefile.lean lung-check-<area>, and .land/areas.json per-area checks and earlier moves). Re-evaluating HEAD against .land/areas.json reveals five un-planned area-split items still matching agent-core: (1) impl/Lung/HygienePort.lean (steward Duty 10 host/repo hygiene I/O port over LungSpec.StewardHygieneWake, zero agent-core importers) and spec/LungSpec/CauseChange.lean (imported only by dispatch-serve's Pace and Requeue) still match agent-core instead of dispatch-serve; (2) spec/LungSpec/GateProgress.lean (unwired caps-audit C9 spec for RoleGuard/OrchestrateMain gate-round progress) still matches agent-core instead of orchestrate; (3) spec/LungSpec/ReleaseManifest.lean (unwired I-21 .lung/MANIFEST.sha256 & VERSION spec) still matches agent-core instead of onboard; (4) spec/LungSpec/Authz.lean and spec/LungSpec/SecretDeposit.lean (unwired gateway/framework scoped auth & write-only secret deposit specs for lung_gateway_deposit_secret, zero agent-core importers) still match agent-core instead of gateway; and (5) four runnable agent-core boundary tests on disk \u2014 scripts/test_flag_check.sh, scripts/test_host.sh, scripts/test_lean_free.sh, and scripts/test_select_tests.sh \u2014 are not listed in agent-core's run-tests-parallel invocation in .land/areas.json.",
+    "rationale": "Moving HygienePort.lean and CauseChange.lean to dispatch-serve, GateProgress.lean to orchestrate, ReleaseManifest.lean to onboard, and Authz.lean + SecretDeposit.lean to gateway out of agent-core in .land/areas.json ensures edits to steward hygiene, cause-change, orchestrator gate progress, release manifests, and gateway auth/secret-deposit specs do not trigger full agent-core rebuilds. Adding the four orphaned agent-core test scripts (test_flag_check.sh, test_host.sh, test_lean_free.sh, test_select_tests.sh) to agent-core's run-tests-parallel list ensures all agent-core boundary tests run under agent-core Tier 1. Chaining these two small .land/areas.json items after wave 59's i04-w59-areas-json-move-holds-check-wave-triage-to-dispatch-serve avoids merge conflicts while keeping each diff ~50-100 lines.",
+    "priorities": "P0: drain waves 37-41 and wave 59's .land/areas.json chain, then apply the two serialized .land/areas.json items for HygienePort/CauseChange/GateProgress/ReleaseManifest/Authz/SecretDeposit routing and agent-core test_flag_check/test_host/test_lean_free/test_select_tests registration.",
+    "risks": "Editing .land/areas.json concurrently with waves 37-41 or 59 would conflict; chaining onto i04-w59-areas-json-move-holds-check-wave-triage-to-dispatch-serve serializes them cleanly. Note that test_lean_free.sh invokes `lake env lean --run scripts/ClosureGate.lean`; verify in Tier 1 that agent-core builds all required Lean modules before run-tests-parallel runs."
+  },
+  "items": [
+    {
+      "slug": "i04-w60-areas-json-move-hygiene-cause-gate-release-authz",
+      "title": "Area split P0 (.land/areas.json): move HygienePort/CauseChange to dispatch-serve, GateProgress to orchestrate, ReleaseManifest to onboard, and Authz/SecretDeposit to gateway out of agent-core",
+      "files": [
+        ".land/areas.json"
+      ],
+      "deps": [
+        "i04-w59-areas-json-move-holds-check-wave-triage-to-dispatch-serve"
+      ],
+      "priority": 0
+    },
+    {
+      "slug": "i04-w60-areas-json-wire-agent-core-orphan-tests",
+      "title": "Area split P0 (.land/areas.json): register scripts/test_flag_check.sh, scripts/test_host.sh, scripts/test_lean_free.sh, and scripts/test_select_tests.sh in agent-core run-tests-parallel",
+      "files": [
+        ".land/areas.json"
+      ],
+      "deps": [
+        "i04-w60-areas-json-move-hygiene-cause-gate-release-authz"
+      ],
+      "priority": 0
+    }
+  ]
+}
