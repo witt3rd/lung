@@ -229,6 +229,7 @@
       localHoldsData = holdsData;
       return;
     }
+    if (!todayData && !scopeData) return;
     void refreshHolds();
   });
 
