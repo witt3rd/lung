@@ -165,6 +165,29 @@ def pushM {m : Type → Type} [Monad m]
     | .ok out => pure (pushEventOfOutput issued.token out)
     | .error err => pure (pushExceptionEvent issued.token err)
 
+/-- Catch exceptions from a monadic process runner, mapping any thrown error to
+`Except.error (toString e)`. -/
+def runSpawnCatchM {m : Type → Type} {ε : Type} [Monad m] [MonadExcept ε m] [ToString ε]
+    (runner : IO.Process.SpawnArgs → m IO.Process.Output)
+    (sa : IO.Process.SpawnArgs) : m (Except String IO.Process.Output) :=
+  tryCatch (do pure (.ok (← runner sa))) (fun e => pure (.error (toString e)))
+
+/-- Phase 1 (`validate`) orchestration over a throwing `runner` and `readLog` effect ports,
+catching spawn exceptions via `runSpawnCatchM`. -/
+def validateWithM {m : Type → Type} {ε : Type} [Monad m] [MonadExcept ε m] [ToString ε]
+    (runner : IO.Process.SpawnArgs → m IO.Process.Output)
+    (readLog : String → m (Option String))
+    (cfg : Config) (dir commit : String) : m Event :=
+  validateM (runSpawnCatchM runner) readLog cfg dir commit
+
+/-- Phase 2 (`push`) orchestration over `mint` and a throwing `runner`,
+catching spawn exceptions via `runSpawnCatchM`. -/
+def pushWithM {m : Type → Type} {ε : Type} [Monad m] [MonadExcept ε m] [ToString ε]
+    (mint : String → AppConfig → LandTokenRequest → UInt32 → m (Except LandAuthRefusal IssuedToken))
+    (runner : IO.Process.SpawnArgs → m IO.Process.Output)
+    (bearer : String) (cfg : Config) (dir sha : String) : m Event :=
+  pushM mint (runSpawnCatchM runner) bearer cfg dir sha
+
 /-- Phase 2 (`push`) resolving the broker bearer token from `cfg.bearerEnvVar` via `getEnv`,
 failing closed without minting or spawning if `bearerEnvVar` is blank or the env var is
 unset/blank. -/
@@ -180,6 +203,15 @@ def pushFromEnvM {m : Type → Type} [Monad m]
     match bearerFromEnvValue envName val with
     | .error r => pure (.pushed (.refused (refusalMessage r)))
     | .ok bearer => pushM mint runSpawn bearer cfg dir sha
+
+/-- Phase 2 (`push`) resolving the broker bearer token from `cfg.bearerEnvVar` via `getEnv`
+and catching exceptions from `runner` via `runSpawnCatchM`. -/
+def pushFromEnvWithM {m : Type → Type} {ε : Type} [Monad m] [MonadExcept ε m] [ToString ε]
+    (getEnv : String → m (Option String))
+    (mint : String → AppConfig → LandTokenRequest → UInt32 → m (Except LandAuthRefusal IssuedToken))
+    (runner : IO.Process.SpawnArgs → m IO.Process.Output)
+    (cfg : Config) (dir sha : String) : m Event :=
+  pushFromEnvM getEnv mint (runSpawnCatchM runner) cfg dir sha
 
 /-! ## Theorems -/
 
@@ -386,6 +418,89 @@ theorem pushFromEnvM_ok {m : Type → Type} [Monad m] [LawfulMonad m]
       pushM mint runSpawn bearer cfg dir sha := by
   simp [pushFromEnvM, bearerEnvName_nonblank cfg hn, hb]
 
+/-- When `runner sa` succeeds with `out`, `runSpawnCatchM` returns `.ok out`. -/
+theorem runSpawnCatchM_ok {m : Type → Type} {ε : Type} [Monad m] [LawfulMonad m]
+    [MonadExcept ε m] [ToString ε]
+    (runner : IO.Process.SpawnArgs → m IO.Process.Output) (sa : IO.Process.SpawnArgs)
+    (out : IO.Process.Output)
+    (htry : ∀ h : ε → m (Except String IO.Process.Output),
+      tryCatch (do pure (Except.ok (← runner sa))) h = pure (Except.ok out)) :
+    runSpawnCatchM (ε := ε) runner sa = pure (.ok out) :=
+  htry _
+
+/-- When `runner` throws `err` (in `Except`), `runSpawnCatchM` catches it as `.error (toString err)`. -/
+theorem runSpawnCatchM_throw {ε : Type} [ToString ε]
+    (err : ε) (sa : IO.Process.SpawnArgs) :
+    runSpawnCatchM (m := Except ε) (ε := ε) (fun _ => throw err) sa =
+      pure (.error (toString err)) := by
+  simp [runSpawnCatchM, tryCatch, MonadExcept.tryCatch, tryCatchThe, MonadExceptOf.tryCatch,
+    Except.tryCatch, throw, throwThe, MonadExceptOf.throw, pure, Except.pure, bind, Except.bind]
+
+/-- When `runner` throws `err` (in `Except`), `validateWithM` maps it to `.validated (.unavailable (toString err))`. -/
+theorem validateWithM_throw {ε : Type} [ToString ε]
+    (readLog : String → Except ε (Option String))
+    (cfg : Config) (dir commit : String) (err : ε) :
+    validateWithM (m := Except ε) (ε := ε) (fun _ => throw err) readLog cfg dir commit =
+      pure (.validated (.unavailable (toString err))) := by
+  simp [validateWithM, runSpawnCatchM_throw, validateM, pure, Except.pure, bind, Except.bind]
+
+/-- When `mint` refuses in `pushWithM`, it fails closed without calling `runner`. -/
+theorem pushWithM_mint_error {m : Type → Type} {ε : Type} [Monad m] [LawfulMonad m]
+    [MonadExcept ε m] [ToString ε]
+    (runner : IO.Process.SpawnArgs → m IO.Process.Output)
+    (bearer : String) (cfg : Config) (dir sha : String) (r : LandAuthRefusal) :
+    pushWithM (ε := ε) (fun _ _ _ _ => pure (.error r)) runner bearer cfg dir sha =
+      pure (.pushed (.refused (refusalMessage r))) :=
+  pushM_mint_error (runSpawnCatchM (ε := ε) runner) bearer cfg dir sha r
+
+/-- When `mint` returns `issued` and `runner` throws `err` (in `Except`), `pushWithM` redacts
+`issued.token` from `toString err`. -/
+theorem pushWithM_throw {ε : Type} [ToString ε]
+    (issued : IssuedToken) (err : ε) (bearer : String) (cfg : Config) (dir sha : String) :
+    pushWithM (m := Except ε) (ε := ε)
+      (fun _ _ _ _ => pure (.ok issued)) (fun _ => throw err) bearer cfg dir sha =
+      pure (pushExceptionEvent issued.token (toString err)) := by
+  simp [pushWithM, runSpawnCatchM_throw, pushM, pure, Except.pure, bind, Except.bind]
+
+/-- When `bearerEnvVar` is blank, `pushFromEnvWithM` fails closed without calling `getEnv`,
+`mint`, or `runner`. -/
+theorem pushFromEnvWithM_blank_envName {m : Type → Type} {ε : Type} [Monad m] [LawfulMonad m]
+    [MonadExcept ε m] [ToString ε]
+    (getEnv : String → m (Option String))
+    (mint : String → AppConfig → LandTokenRequest → UInt32 → m (Except LandAuthRefusal IssuedToken))
+    (runner : IO.Process.SpawnArgs → m IO.Process.Output)
+    (cfg : Config) (dir sha : String)
+    (h : (trimWs cfg.bearerEnvVar).isEmpty = true) :
+    pushFromEnvWithM (ε := ε) getEnv mint runner cfg dir sha =
+      pure (.pushed (.refused (refusalMessage (.emptyField "bearerEnvVar")))) :=
+  pushFromEnvM_blank_envName getEnv mint (runSpawnCatchM (ε := ε) runner) cfg dir sha h
+
+/-- When `getEnv` returns `none` or blank for a valid `bearerEnvVar`, `pushFromEnvWithM` fails
+closed without calling `mint` or `runner`. -/
+theorem pushFromEnvWithM_missing_bearer {m : Type → Type} {ε : Type} [Monad m] [LawfulMonad m]
+    [MonadExcept ε m] [ToString ε]
+    (mint : String → AppConfig → LandTokenRequest → UInt32 → m (Except LandAuthRefusal IssuedToken))
+    (runner : IO.Process.SpawnArgs → m IO.Process.Output)
+    (cfg : Config) (dir sha : String) (val : Option String) (r : LandAuthRefusal)
+    (hn : (trimWs cfg.bearerEnvVar).isEmpty = false)
+    (hb : bearerFromEnvValue (trimWs cfg.bearerEnvVar) val = .error r) :
+    pushFromEnvWithM (ε := ε) (fun _ => pure val) mint runner cfg dir sha =
+      pure (.pushed (.refused (refusalMessage r))) :=
+  pushFromEnvM_missing_bearer mint (runSpawnCatchM (ε := ε) runner) cfg dir sha val r hn hb
+
+/-- When `bearerEnvVar` and its `getEnv` value are both valid, `pushFromEnvWithM` delegates
+to `pushWithM` with the resolved bearer token. -/
+theorem pushFromEnvWithM_ok {m : Type → Type} {ε : Type} [Monad m] [LawfulMonad m]
+    [MonadExcept ε m] [ToString ε]
+    (mint : String → AppConfig → LandTokenRequest → UInt32 → m (Except LandAuthRefusal IssuedToken))
+    (runner : IO.Process.SpawnArgs → m IO.Process.Output)
+    (cfg : Config) (dir sha bearer : String)
+    (hn : (trimWs cfg.bearerEnvVar).isEmpty = false)
+    (hb : bearerFromEnvValue (trimWs cfg.bearerEnvVar) (some bearer) = .ok bearer) :
+    pushFromEnvWithM (ε := ε) (fun _ => pure (some bearer)) mint runner cfg dir sha =
+      pushWithM (ε := ε) mint runner bearer cfg dir sha :=
+  pushFromEnvM_ok mint (runSpawnCatchM (ε := ε) runner) cfg dir sha bearer hn hb
+
 /-! ## Non-vacuity witnesses -/
 
 private def sampleAppConfig : AppConfig :=
@@ -422,5 +537,12 @@ example : Id.run (pushFromEnvM (m := Id) (fun _ => none)
     (fun _ _ _ _ => .error .workerPhaseForbidden) (fun _ => .error "should not run")
     sampleConfig "/wt" "sha") =
     .pushed (.refused "credential broker unavailable: unset bearer env var: LUNG_BROKER_TOKEN") := rfl
+example : validateWithM (m := Except String) (ε := String) (fun _ => throw "spawn boom")
+    (fun _ => pure none) sampleConfig "/wt" "abc" =
+    .ok (.validated (.unavailable "spawn boom")) := rfl
+example : pushFromEnvWithM (m := Except String) (ε := String) (fun _ => pure none)
+    (fun _ _ _ _ => pure (.error .workerPhaseForbidden)) (fun _ => throw "should not run")
+    sampleConfig "/wt" "sha" =
+    .ok (.pushed (.refused "credential broker unavailable: unset bearer env var: LUNG_BROKER_TOKEN")) := rfl
 
 end LungSpec.CloudLanderPlan

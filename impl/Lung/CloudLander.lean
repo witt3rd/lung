@@ -39,37 +39,30 @@ abbrev LogReader := String → IO (Option String)
 abbrev pushEnv (cfg : Config) (issued : Lung.LandAuth.IssuedToken) : Array (String × Option String) :=
   LungSpec.CloudLanderPlan.pushEnv cfg issued.metadata.botIdentity issued.token
 
-private def runSpawnCatch (runner : SpawnRunner) (sa : IO.Process.SpawnArgs) :
-    IO (Except String IO.Process.Output) := do
-  try
-    pure (.ok (← runner sa))
-  catch e =>
-    pure (.error (toString e))
-
 /-- Phase 1 (`validate`): run `land-direct --validate COMMIT` without any push token. -/
-def validateWith (runner : SpawnRunner) (logReader : LogReader) (cfg : Config)
+abbrev validateWith (runner : SpawnRunner) (logReader : LogReader) (cfg : Config)
     (dir commit : String) : IO Event :=
-  validateM (runSpawnCatch runner) logReader cfg dir commit
+  validateWithM runner logReader cfg dir commit
 
 /-- Phase 1 (`validate`) over `IO.Process.output` and `Lung.OrchestrateLander.readLogOpt`. -/
-def validatePort (cfg : Config) (dir commit : String) : IO Event :=
+abbrev validatePort (cfg : Config) (dir commit : String) : IO Event :=
   validateWith ioSpawnRunner Lung.OrchestrateLander.readLogOpt cfg dir commit
 
 /-- Phase 2 (`push`): mint a ≤600s single-repo landing token in `.lander` phase, then run
 `land-direct --push SHA` with that token in the child environment only. -/
-def pushWith (tr : Lung.LandAuth.Transport) (runner : SpawnRunner) (bearer : String)
+abbrev pushWith (tr : Lung.LandAuth.Transport) (runner : SpawnRunner) (bearer : String)
     (cfg : Config) (dir sha : String) : IO Event :=
-  pushM (fun b c r t => Lung.LandAuth.mintWith tr b c r t) (runSpawnCatch runner) bearer cfg dir sha
+  pushWithM (fun b c r t => Lung.LandAuth.mintWith tr b c r t) runner bearer cfg dir sha
 
 /-- Phase 2 (`push`) resolving the broker bearer token from `cfg.bearerEnvVar`. Fails closed
 if the env var is unset or empty. -/
-def pushFromEnvWith (tr : Lung.LandAuth.Transport) (runner : SpawnRunner)
+abbrev pushFromEnvWith (tr : Lung.LandAuth.Transport) (runner : SpawnRunner)
     (cfg : Config) (dir sha : String) : IO Event :=
-  pushFromEnvM (fun k => IO.getEnv k) (fun b c r t => Lung.LandAuth.mintWith tr b c r t)
-    (runSpawnCatch runner) cfg dir sha
+  pushFromEnvWithM (fun k => IO.getEnv k) (fun b c r t => Lung.LandAuth.mintWith tr b c r t)
+    runner cfg dir sha
 
 /-- Phase 2 (`push`) over `Lung.httpRequest` and `IO.Process.output` using `cfg.bearerEnvVar`. -/
-def pushPort (cfg : Config) (dir sha : String) : IO Event :=
+abbrev pushPort (cfg : Config) (dir sha : String) : IO Event :=
   pushFromEnvWith Lung.LandAuth.httpTransport ioSpawnRunner cfg dir sha
 
 private def sameEvent (a b : Event) : Bool := toString (repr a) == toString (repr b)
