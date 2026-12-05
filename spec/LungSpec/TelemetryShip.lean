@@ -1666,6 +1666,93 @@ private def witnessShipIOHooks : ShipIOHooks (StateT (List String) Id) where
     (fun c _ => c) (fun _ _ => pure (.ok ())) (fun _ _ => pure (.ok ()))) [])) ==
     (2, [s!"err:{Refusal.usage.message}"])
 
+/-! ## Raw filesystem/process hook wrappers (`readOptM`, `readDirNamesM`, `mkShipIOHooks`) -/
+
+/-- Read a file optionally, returning `none` if `readFile` throws. -/
+def readOptM {m : Type → Type} {ε : Type} [Monad m] [MonadExcept ε m]
+    (readFile : System.FilePath → m String) (p : String) : m (Option String) :=
+  try pure (some (← readFile p)) catch _ => pure none
+
+theorem readOptM_ok {ε : Type} (readFile : System.FilePath → Except ε String)
+    (p s : String) (h : readFile p = .ok s) :
+    readOptM readFile p = .ok (some s) := by
+  simp [readOptM, tryCatch, MonadExcept.tryCatch, tryCatchThe, MonadExceptOf.tryCatch, Except.tryCatch, h]; rfl
+
+theorem readOptM_err {ε : Type} (readFile : System.FilePath → Except ε String)
+    (p : String) (e : ε) (h : readFile p = .error e) :
+    readOptM readFile p = .ok none := by
+  simp [readOptM, tryCatch, MonadExcept.tryCatch, tryCatchThe, MonadExceptOf.tryCatch, Except.tryCatch, h]; rfl
+
+/-- Read a directory's entry file names via `readDir`. -/
+def readDirNamesM {m : Type → Type} [Functor m]
+    (readDir : System.FilePath → m (Array IO.FS.DirEntry)) (d : String) : m (List String) :=
+  (fun entries => entries.toList.map (·.fileName)) <$> readDir d
+
+theorem readDirNamesM_eq {m : Type → Type} [Monad m] [LawfulMonad m]
+    (readDir : System.FilePath → m (Array IO.FS.DirEntry)) (d : String)
+    (entries : Array IO.FS.DirEntry) (h : readDir d = pure entries) :
+    readDirNamesM readDir d = pure (entries.toList.map (·.fileName)) := by
+  simp [readDirNamesM, h]
+
+/-- Build a `ShipIOHooks m` from raw `System.FilePath` / `base` primitives without wrapper lambdas in `impl/`. -/
+def mkShipIOHooks {m base : Type → Type} {ε : Type} [Monad m] [MonadExcept ε m] [MonadLiftT base m]
+    (readFile : System.FilePath → m String)
+    (pathExists : System.FilePath → base Bool)
+    (createDirAll : System.FilePath → m Unit)
+    (setAccessRights : System.FilePath → IO.FileRight → m Unit)
+    (writeFile : System.FilePath → String → m Unit)
+    (renameFile : System.FilePath → System.FilePath → m Unit)
+    (nowTimestamp : m Std.Time.Timestamp)
+    (readDir : System.FilePath → m (Array IO.FS.DirEntry))
+    (getPid : base UInt32)
+    (getEnv : String → base (Option String))
+    (sleep : UInt32 → base Unit) : ShipIOHooks m where
+  readOpt := readOptM readFile
+  pathExists := fun p => liftM (pathExists p)
+  createDirAll := fun d => createDirAll d
+  setAccessRights := fun p r => setAccessRights p r
+  writeFile := fun p s => writeFile p s
+  renameFile := fun a b => renameFile a b
+  nowTimestamp := nowTimestamp
+  readDirNames := readDirNamesM readDir
+  getPid := liftM getPid
+  getEnv := fun k => liftM (getEnv k)
+  sleep := fun w => liftM (sleep w)
+
+theorem mkShipIOHooks_readOpt {m base : Type → Type} {ε : Type} [Monad m] [MonadExcept ε m] [MonadLiftT base m]
+    (readFile : System.FilePath → m String) (pathExists : System.FilePath → base Bool)
+    (createDirAll : System.FilePath → m Unit) (setAccessRights : System.FilePath → IO.FileRight → m Unit)
+    (writeFile : System.FilePath → String → m Unit) (renameFile : System.FilePath → System.FilePath → m Unit)
+    (nowTimestamp : m Std.Time.Timestamp) (readDir : System.FilePath → m (Array IO.FS.DirEntry))
+    (getPid : base UInt32) (getEnv : String → base (Option String)) (sleep : UInt32 → base Unit) :
+    (mkShipIOHooks readFile pathExists createDirAll setAccessRights writeFile renameFile nowTimestamp readDir getPid getEnv sleep).readOpt =
+      readOptM readFile := rfl
+
+theorem mkShipIOHooks_readDirNames {m base : Type → Type} {ε : Type} [Monad m] [MonadExcept ε m] [MonadLiftT base m]
+    (readFile : System.FilePath → m String) (pathExists : System.FilePath → base Bool)
+    (createDirAll : System.FilePath → m Unit) (setAccessRights : System.FilePath → IO.FileRight → m Unit)
+    (writeFile : System.FilePath → String → m Unit) (renameFile : System.FilePath → System.FilePath → m Unit)
+    (nowTimestamp : m Std.Time.Timestamp) (readDir : System.FilePath → m (Array IO.FS.DirEntry))
+    (getPid : base UInt32) (getEnv : String → base (Option String)) (sleep : UInt32 → base Unit) :
+    (mkShipIOHooks readFile pathExists createDirAll setAccessRights writeFile renameFile nowTimestamp readDir getPid getEnv sleep).readDirNames =
+      readDirNamesM readDir := rfl
+
+-- Non-vacuity witnesses for `readOptM`, `readDirNamesM`, and `mkShipIOHooks`.
+example : readOptM (fun _ => (Except.ok "42" : Except String String)) "/p" = .ok (some "42") :=
+  readOptM_ok _ "/p" "42" rfl
+
+example : readOptM (fun _ => (Except.error "enoent" : Except String String)) "/p" = .ok none :=
+  readOptM_err _ "/p" "enoent" rfl
+
+example : readDirNamesM (m := Id) (fun _ => (#[{ root := ".", fileName := "a.jsonl" }] : Array IO.FS.DirEntry)) "/sp" = ["a.jsonl"] := rfl
+
+example :
+    (mkShipIOHooks (m := Except String) (base := Id)
+      (fun _ => .ok "ok") (fun _ => false) (fun _ => .ok ()) (fun _ _ => .ok ())
+      (fun _ _ => .ok ()) (fun _ _ => .ok ())
+      (.ok (Std.Time.Timestamp.ofMillisecondsSinceUnixEpoch 1000))
+      (fun _ => .ok #[]) 42 (fun _ => none) (fun _ => ())).readOpt "/p" = .ok (some "ok") := rfl
+
 end LungSpec.TelemetryShip
 
 

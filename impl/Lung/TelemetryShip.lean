@@ -15,18 +15,10 @@ A BOUNDARY over `LungSpec.TelemetryShip`:
 namespace Lung.TelemetryShip
 open LeanJson.Compat LungSpec LungSpec.TelemetryShip LungSpec.TelemetryLifecycle
 
-private def ioHooks : ShipIOHooks IO where
-  readOpt := fun p => (do pure (some (← IO.FS.readFile p))) <|> pure none
-  pathExists := fun p => System.FilePath.pathExists p
-  createDirAll := fun d => IO.FS.createDirAll d
-  setAccessRights := fun p r => IO.setAccessRights p r
-  writeFile := fun p s => IO.FS.writeFile p s
-  renameFile := fun a b => IO.FS.rename a b
-  nowTimestamp := Std.Time.Timestamp.now
-  readDirNames := fun d => do pure ((← (System.FilePath.mk d).readDir).toList.map (·.fileName))
-  getPid := IO.Process.getPID
-  getEnv := fun k => IO.getEnv k
-  sleep := fun w => IO.sleep w
+private def ioHooks : ShipIOHooks IO :=
+  mkShipIOHooks IO.FS.readFile System.FilePath.pathExists IO.FS.createDirAll
+    IO.setAccessRights IO.FS.writeFile IO.FS.rename Std.Time.Timestamp.now
+    System.FilePath.readDir IO.Process.getPID IO.getEnv IO.sleep
 
 /-- Drain all currently available complete slices of one `<run>.jsonl` file; stops early on transient/auth sink failure (preserving cursor). -/
 def drainFile (snk : Lung.SinkClickHouse.Handle) (spoolDir tenant inst image commit name run : String)
