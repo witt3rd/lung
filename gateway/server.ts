@@ -8051,7 +8051,6 @@ select jsonb_build_object(
         headers: reqHeaders,
         body: rawBody && rawBody.length > 0 ? rawBody : undefined,
       });
-      const restPath = url.pathname.slice("/v1/".length);
       const edgeCfg: EdgeGatewayConfig = {
         tenant,
         supabaseUrl: "",
@@ -8060,7 +8059,7 @@ select jsonb_build_object(
         rpc: rpcPort,
         authenticate: authPort,
       };
-      const webResp = await handleLungGateway(webReq, restPath, edgeCfg);
+      const webResp = await handleLungGateway(webReq, edgeCfg);
       const respText = await webResp.text();
       res.writeHead(webResp.status, {
         ...headers,

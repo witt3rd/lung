@@ -702,7 +702,7 @@ export async function handleLungGateway(request: Request, cfg: EdgeGatewayConfig
 	const url = new URL(request.url);
 	const pathname = url.pathname;
 
-	if (!cfg.supabaseUrl || !cfg.supabaseSecretKey) {
+	if (!cfg.rpc && (!cfg.supabaseUrl || !cfg.supabaseSecretKey)) {
 		return jsonResp(503, { error: 'supabase_unconfigured' });
 	}
 
