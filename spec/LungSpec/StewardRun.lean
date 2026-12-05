@@ -2139,10 +2139,22 @@ def runWakeJson {m : Type → Type} [Monad m] (p : Ports m) (wakeRaw : String) (
   -- Scope outcomes to this wake's project so a shared `pool` queue never leaks another project's
   -- plans, spend, or blocks into this steward (rows with no `body.project` stay visible for legacy/test fixtures).
   let wakeProject := stewardProjectSlug wi.wake.steward
+  let knownIds := itemMetas.map (·.entry.id)
   let outcomeMatchesProject (j : Json) : Bool :=
     match (j.getObjVal? "body").toOption >>= fun b => (b.getObjValAs? String "project").toOption with
-    | some proj => proj.isEmpty || proj == wakeProject
-    | none => true
+    | some proj =>
+      if proj.isEmpty then
+        -- Untyped/minimal rows with empty project only match this steward if they carry a known item id of this project (or if wakeProject is default "lung" with empty id in offline unit fixtures)
+        match (j.getObjValAs? String "id").toOption with
+        | some oid => knownIds.contains oid || oid.startsWith s!"plan-"
+        | none => false
+      else proj == wakeProject
+    | none =>
+      match (j.getObjValAs? String "id").toOption with
+      | some oid =>
+        if knownIds.isEmpty then true
+        else knownIds.contains oid || initiatives.any (fun ini => oid.startsWith s!"plan-{ini.slug}-")
+      | none => false
   let outcomeJsons := (outcomeLines.map BlockDigest.ofLine).filter outcomeMatchesProject
   let dig := BlockDigest.digest (curAtUs, curMsgId) outcomeJsons
   let allDecodedRows := outcomeJsons.filterMap BlockDigest.decodeRow
