@@ -984,11 +984,11 @@ def gitRevertInReposM {m : Type → Type} [Monad m]
     else
       gitRevert repo sha
 
-/-- Whether a file path touches a runtime/product boundary (decision 0085), rather than `spec/` or `docs/` only. -/
+/-- Whether a file path touches a runtime/product boundary (decision 0085), rather than `spec/` or `docs/` only.
+    Generic across any repository layout and language (Lean, Python, Rust, TS, SQL): any non-empty path
+    outside `spec/` and `docs/` counts as a runtime/product boundary touch. -/
 def isRuntimeBoundaryFile (path : String) : Bool :=
-  path.startsWith "impl/" || path.startsWith "web/" || path.startsWith "ui/" ||
-  path.startsWith "gateway/" || path.startsWith "cloud/" || path.startsWith "pool/" ||
-  path.startsWith "substrate/" || path.startsWith "scripts/"
+  !path.isEmpty && !path.startsWith "spec/" && !path.startsWith "docs/"
 
 /-- Summarize landed items for `ini` into `(totalLanded, wiredLanded, specOnlyLanded)` (decision 0085). -/
 def initiativeWiringCounts (items : List ItemMeta) (iniId : String) : Nat × Nat × Nat :=
