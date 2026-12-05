@@ -5,10 +5,10 @@ import LungSpec.ReasoningLog
 import VbmContext.Excerpt
 /-! # Store and reasoning-log orchestration (`Lung.Store` and `Lung.Reasoning`)
 
-Moves the pure decisions and monadic orchestration of `Lung.Store.put`, `Lung.Store.excerpt`,
-`Lung.Reasoning.start`, `Lung.Reasoning.writeBody`, and `Lung.Reasoning.record` into `LungSpec`
-so `impl/Lung/Store.lean` only binds `IO.Ref`, `Lung.Jnl.Journal`, `IO.FS`, `Lung.Durable`, and
-`/proc/self/environ` ports.
+Moves the pure decisions, hook wrappers (`StoreHooks`), and monadic orchestration of
+`Lung.Store.put`, `Lung.Store.excerpt`, `Lung.Reasoning.environ`, `Lung.Reasoning.start`,
+`Lung.Reasoning.writeBody`, and `Lung.Reasoning.record` into `LungSpec` so `impl/Lung/Store.lean`
+only binds `IO.Ref`, `Lung.Jnl.Journal`, `IO.FS`, `Lung.Durable`, and `/proc/self/environ` ports.
 
 * **Store (`putM`, `excerptM`)**:
   - `putM`: redacts `s0` with `Policy.redactText`, allocates the next handle in the store, appends
@@ -123,6 +123,75 @@ def recordM {m : Type → Type} {ε : Type} [Monad m] [MonadExcept ε m]
       if let some (h, body) := p.write then writeBody c.dir h body
       appendEntry p.record.toEntry
   catch e => onError e
+
+/-! ## Hook-bundled wrappers (`Lung.Store` and `Lung.Reasoning`) -/
+
+/-- Port hooks for `Lung.Store` and `Lung.Reasoning` orchestration, parameterized over monad `m`,
+reference type `R`, journal type `J`, and error type `E`. -/
+structure StoreHooks (m : Type → Type) (R : Type → Type) (J E : Type) where
+  modifyGetRef : ∀ {α β : Type}, R α → (α → β × α) → m β
+  appendJournal : J → Entry → m Unit
+  createDirAll : System.FilePath → m Unit
+  writeFile : System.FilePath → String → m Unit
+  readBinFile : System.FilePath → m ByteArray
+  pathExists : System.FilePath → m Bool
+  readFile : System.FilePath → m String
+  truncateDurable : String → UInt64 → m Unit
+  appendDurable : String → ByteArray → m Unit
+  sha256Hex : String → String
+  eprintln : String → m Unit
+  errToString : E → String
+
+/-- Store a text using `StoreHooks`: redacts `s0`, allocates a handle in `texts`, appends `.put`
+when `journal = some j`, and mirrors to `d / toString h` when `mirror = some d`. -/
+def putWithHooksM {m : Type → Type} [Monad m] {R : Type → Type} {J E : Type}
+    (h : StoreHooks m R J E)
+    (texts : R (Array String)) (journal : Option J) (s0 : String)
+    (mirror : Option System.FilePath := none) : m Payload :=
+  putM
+    (fun s => h.modifyGetRef texts fun a => (a.size, a.push s))
+    (fun hd s => match journal with | some j => h.appendJournal j (.put hd s) | none => pure ())
+    (fun d hd s => do h.createDirAll d; h.writeFile (d / toString hd) s)
+    journal.isSome mirror s0
+
+/-- Excerpt a text bound for the context using `StoreHooks`. -/
+def excerptWithHooksM {m : Type → Type} [Monad m] {R : Type → Type} {J E : Type}
+    (h : StoreHooks m R J E)
+    (tool : String) (budget : Nat) (texts : R (Array String)) (journal : Option J)
+    (out : String) (mirror : Option System.FilePath := none) : m String :=
+  excerptM (putWithHooksM h texts journal · mirror) tool budget out
+
+/-- Read and parse an environment file (default `/proc/self/environ`), returning `[]` on error. -/
+def environM {m : Type → Type} {ε : Type} [Monad m] [MonadExcept ε m]
+    (readBinFile : System.FilePath → m ByteArray)
+    (path : System.FilePath := "/proc/self/environ") : m (List (String × String)) := do
+  let raw ← try readBinFile path catch _ => pure ByteArray.empty
+  pure (parseEnvironBytes raw)
+
+/-- Read and parse `/proc/self/environ` using `StoreHooks`. -/
+def environWithHooksM {m : Type → Type} {R : Type → Type} {J E : Type}
+    [Monad m] [MonadExcept E m]
+    (h : StoreHooks m R J E) : m (List (String × String)) :=
+  environM h.readBinFile
+
+/-- Initialize reasoning-log configuration using `StoreHooks`. -/
+def startWithHooksM {m : Type → Type} {R : Type → Type} {J E : Type}
+    [Monad m] [MonadExcept E m]
+    (h : StoreHooks m R J E) (jpath key : String) : m Cfg :=
+  startM (environWithHooksM h) jpath key
+
+/-- Write a reasoning body durably at `dir / hash` using `StoreHooks`. -/
+def writeBodyWithHooksM {m : Type → Type} [Monad m] {R : Type → Type} {J E : Type}
+    (h : StoreHooks m R J E) (dir : System.FilePath) (hash body : String) : m Unit :=
+  writeBodyM h.createDirAll h.pathExists h.readFile (h.truncateDurable · 0) h.appendDurable dir hash body
+
+/-- Plan and persist one call's reasoning text/record using `StoreHooks`. -/
+def recordWithHooksM {m : Type → Type} {R : Type → Type} {J E : Type}
+    [Monad m] [MonadExcept E m]
+    (h : StoreHooks m R J E) (c : Cfg) (j : J)
+    (text : Option String) (tokens : Option Nat) : m Unit :=
+  recordM h.sha256Hex (writeBodyWithHooksM h) (h.appendJournal j)
+    (fun e => h.eprintln s!"[reasoning] not recorded: {h.errToString e}") c text tokens
 
 /-! ## Theorems -/
 
@@ -280,5 +349,159 @@ example :
     recordM (m := Except String) (fun _ => String.ofList (List.replicate 64 'a'))
       (fun _ _ _ => .ok ()) (fun _ => .ok ()) (fun _ => .ok ())
       { dir := "j.reasoning", vals := [] } none none = .ok () := rfl
+
+/-! ## Hook-wrapper theorems -/
+
+/-- `putWithHooksM` with `journal = none` and `mirror = none` allocates the redacted text and returns `Payload.ref`. -/
+theorem putWithHooksM_plain {m : Type → Type} [Monad m] [LawfulMonad m] {R : Type → Type} {J E : Type}
+    (h : StoreHooks m R J E) (texts : R (Array String)) (s0 : String) :
+    putWithHooksM h texts none s0 none = (do
+      let s := Policy.redactText s0
+      let hd ← h.modifyGetRef texts fun a => (a.size, a.push s)
+      pure (.ref hd (Policy.estimateTokens s.utf8ByteSize))) := by
+  simp [putWithHooksM, putM]
+
+/-- `putWithHooksM` with `journal = some j` and `mirror = none` appends `.put hd s` to `j`. -/
+theorem putWithHooksM_journal {m : Type → Type} [Monad m] [LawfulMonad m] {R : Type → Type} {J E : Type}
+    (h : StoreHooks m R J E) (texts : R (Array String)) (j : J) (s0 : String) :
+    putWithHooksM h texts (some j) s0 none = (do
+      let s := Policy.redactText s0
+      let hd ← h.modifyGetRef texts fun a => (a.size, a.push s)
+      h.appendJournal j (.put hd s)
+      pure (.ref hd (Policy.estimateTokens s.utf8ByteSize))) := by
+  simp [putWithHooksM, putM]
+
+/-- `putWithHooksM` with `journal = none` and `mirror = some d` writes the redacted text to `d / toString hd`. -/
+theorem putWithHooksM_mirror {m : Type → Type} [Monad m] [LawfulMonad m] {R : Type → Type} {J E : Type}
+    (h : StoreHooks m R J E) (texts : R (Array String)) (d : System.FilePath) (s0 : String) :
+    putWithHooksM h texts none s0 (some d) = (do
+      let s := Policy.redactText s0
+      let hd ← h.modifyGetRef texts fun a => (a.size, a.push s)
+      h.createDirAll d
+      h.writeFile (d / toString hd) s
+      pure (.ref hd (Policy.estimateTokens s.utf8ByteSize))) := by
+  simp [putWithHooksM, putM]
+
+/-- When `out` fits within `budget`, `excerptWithHooksM` returns `out` without storing. -/
+theorem excerptWithHooksM_fits {m : Type → Type} [Monad m] [LawfulMonad m] {R : Type → Type} {J E : Type}
+    (h : StoreHooks m R J E) (tool : String) (budget : Nat) (texts : R (Array String))
+    (journal : Option J) (out : String) (mirror : Option System.FilePath)
+    (hf : VbmContext.fits budget out = true) :
+    excerptWithHooksM h tool budget texts journal out mirror = pure out := by
+  simp [excerptWithHooksM, excerptM_fits, hf]
+
+/-- When `out` exceeds `budget`, `excerptWithHooksM` stores `out` via `putWithHooksM` and returns `VbmContext.excerpt`. -/
+theorem excerptWithHooksM_spill {m : Type → Type} [Monad m] [LawfulMonad m] {R : Type → Type} {J E : Type}
+    (h : StoreHooks m R J E) (tool : String) (budget : Nat) (texts : R (Array String))
+    (journal : Option J) (out : String) (mirror : Option System.FilePath)
+    (hf : VbmContext.fits budget out = false) :
+    excerptWithHooksM h tool budget texts journal out mirror = (do
+      let whole ← putWithHooksM h texts journal out mirror
+      pure (VbmContext.excerpt tool budget whole.handle out)) := by
+  simp [excerptWithHooksM, excerptM_spill, hf]
+
+/-- `environM` returns `parseEnvironBytes raw` when `readBinFile` succeeds. -/
+theorem environM_ok {m : Type → Type} {ε : Type} [Monad m] [LawfulMonad m] [MonadExcept ε m]
+    (raw : ByteArray) (path : System.FilePath)
+    (htry : tryCatch (pure raw : m ByteArray) (fun _ => pure ByteArray.empty) = pure raw) :
+    environM (m := m) (fun _ => pure raw) path = pure (parseEnvironBytes raw) := by
+  simp [environM, htry]
+
+/-- `environM` on `Except` falls back to `parseEnvironBytes ByteArray.empty` when reading fails. -/
+theorem environM_err (e : String) (path : System.FilePath) :
+    environM (m := Except String) (fun _ => .error e) path = .ok (parseEnvironBytes ByteArray.empty) := by
+  rfl
+
+/-- `environWithHooksM` delegates directly to `environM h.readBinFile`. -/
+theorem environWithHooksM_eq {m : Type → Type} {R : Type → Type} {J E : Type}
+    [Monad m] [MonadExcept E m] (h : StoreHooks m R J E) :
+    environWithHooksM h = environM h.readBinFile := rfl
+
+/-- `startWithHooksM` delegates directly to `startM (environWithHooksM h) jpath key`. -/
+theorem startWithHooksM_eq {m : Type → Type} {R : Type → Type} {J E : Type}
+    [Monad m] [MonadExcept E m] (h : StoreHooks m R J E) (jpath key : String) :
+    startWithHooksM h jpath key = startM (environWithHooksM h) jpath key := rfl
+
+/-- `writeBodyWithHooksM` delegates directly to `writeBodyM` with `truncateZero := (h.truncateDurable · 0)`. -/
+theorem writeBodyWithHooksM_eq {m : Type → Type} [Monad m] {R : Type → Type} {J E : Type}
+    (h : StoreHooks m R J E) (dir : System.FilePath) (hash body : String) :
+    writeBodyWithHooksM h dir hash body =
+      writeBodyM h.createDirAll h.pathExists h.readFile (h.truncateDurable · 0) h.appendDurable dir hash body := rfl
+
+/-- When `ReasoningLog.plan` returns `none`, `recordWithHooksM` is a no-op. -/
+theorem recordWithHooksM_none {m : Type → Type} {R : Type → Type} {J E : Type}
+    [Monad m] [MonadExcept E m] (h : StoreHooks m R J E)
+    (c : Cfg) (j : J) (text : Option String) (tokens : Option Nat)
+    (hnone : ReasoningLog.plan h.sha256Hex c.vals text tokens = none)
+    (htry : tryCatch (pure () : m Unit) (fun e => h.eprintln s!"[reasoning] not recorded: {h.errToString e}") = pure ()) :
+    recordWithHooksM h c j text tokens = pure () := by
+  exact recordM_none h.sha256Hex (writeBodyWithHooksM h) (h.appendJournal j)
+    (fun e => h.eprintln s!"[reasoning] not recorded: {h.errToString e}") c text tokens hnone htry
+
+/-- When `ReasoningLog.plan` returns `some p` with `p.write = none`, `recordWithHooksM` appends the record without writing a body. -/
+theorem recordWithHooksM_absent {m : Type → Type} {R : Type → Type} {J E : Type}
+    [Monad m] [MonadExcept E m] (h : StoreHooks m R J E)
+    (c : Cfg) (j : J) (text : Option String) (tokens : Option Nat) (p : ReasoningLog.Plan)
+    (hp : ReasoningLog.plan h.sha256Hex c.vals text tokens = some p)
+    (hw : p.write = none) :
+    recordWithHooksM h c j text tokens =
+      (try h.appendJournal j p.record.toEntry
+       catch e => h.eprintln s!"[reasoning] not recorded: {h.errToString e}") := by
+  exact recordM_absent h.sha256Hex (writeBodyWithHooksM h) (h.appendJournal j)
+    (fun e => h.eprintln s!"[reasoning] not recorded: {h.errToString e}") c text tokens p hp hw
+
+/-- When `ReasoningLog.plan` returns `some p` with `p.write = some (hd, body)`, `recordWithHooksM` writes the body before appending the record. -/
+theorem recordWithHooksM_stored {m : Type → Type} {R : Type → Type} {J E : Type}
+    [Monad m] [MonadExcept E m] (h : StoreHooks m R J E)
+    (c : Cfg) (j : J) (text : Option String) (tokens : Option Nat) (p : ReasoningLog.Plan) (hd body : String)
+    (hp : ReasoningLog.plan h.sha256Hex c.vals text tokens = some p)
+    (hw : p.write = some (hd, body)) :
+    recordWithHooksM h c j text tokens =
+      (try
+        writeBodyWithHooksM h c.dir hd body
+        h.appendJournal j p.record.toEntry
+      catch e => h.eprintln s!"[reasoning] not recorded: {h.errToString e}") := by
+  exact recordM_stored h.sha256Hex (writeBodyWithHooksM h) (h.appendJournal j)
+    (fun e => h.eprintln s!"[reasoning] not recorded: {h.errToString e}") c text tokens p hd body hp hw
+
+/-- Non-vacuity witnesses for `StoreHooks` wrappers on `Except String`. -/
+private def sampleStoreHooks : StoreHooks (Except String) (fun α => α) Unit String where
+  modifyGetRef := fun r f => .ok (f r).1
+  appendJournal := fun _ _ => .ok ()
+  createDirAll := fun _ => .ok ()
+  writeFile := fun _ _ => .ok ()
+  readBinFile := fun _ => .ok (ByteArray.mk #[75, 69, 89, 95, 65, 61, 118, 97, 108, 49, 50, 51, 52, 53, 0])
+  pathExists := fun _ => .ok false
+  readFile := fun _ => .ok ""
+  truncateDurable := fun _ _ => .ok ()
+  appendDurable := fun _ _ => .ok ()
+  sha256Hex := fun _ => String.ofList (List.replicate 64 'a')
+  eprintln := fun _ => .ok ()
+  errToString := id
+
+example :
+    putWithHooksM sampleStoreHooks #[] none "hello" none =
+      .ok (.ref 0 (Policy.estimateTokens (Policy.redactText "hello").utf8ByteSize)) := rfl
+
+example :
+    excerptWithHooksM sampleStoreHooks "python" 10 #[] none "hello" none = .ok "hello" := by
+  rw [excerptWithHooksM_fits (hf := by decide +kernel)]
+  rfl
+
+example :
+    environWithHooksM sampleStoreHooks =
+      .ok (parseEnvironBytes (ByteArray.mk #[75, 69, 89, 95, 65, 61, 118, 97, 108, 49, 50, 51, 52, 53, 0])) := rfl
+
+example :
+    startWithHooksM sampleStoreHooks "j" "key12345" =
+      .ok { dir := reasoningDir "j",
+            vals := ReasoningText.secretValues
+              (parseEnvironBytes (ByteArray.mk #[75, 69, 89, 95, 65, 61, 118, 97, 108, 49, 50, 51, 52, 53, 0]) ++ [("KEY", "key12345")]) } := rfl
+
+example :
+    writeBodyWithHooksM sampleStoreHooks "j.reasoning" "abc" "hi" = .ok () := rfl
+
+example :
+    recordWithHooksM sampleStoreHooks { dir := "j.reasoning", vals := [] } () none none = .ok () := rfl
 
 end LungSpec.StorePlan
