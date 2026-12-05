@@ -296,12 +296,19 @@
     <p class="muted">No provider configurations found.</p>
   {:else}
     <div class="project-grid">
-      {#each projects as proj (proj.project_id)}
+      {#each [...projects].sort((a, b) => (a.project === "_default" ? -1 : b.project === "_default" ? 1 : a.project.localeCompare(b.project))) as proj (proj.project_id)}
         {@const pf = primaryAndFallbackProviders(proj)}
+        {@const isAppDefault = proj.project === "_default" || proj.project_id === "00000000-0000-0000-0000-000000000000"}
         <article class="project-card">
           <div class="panel-head">
             <div>
-              <h3>{proj.project}</h3>
+              <h3>
+                {#if isAppDefault}
+                  App Defaults <span class="badge insight">inherited by all projects</span>
+                {:else}
+                  {proj.project}
+                {/if}
+              </h3>
               <div class="muted">Primary provider: <span class="mono">{pf.primary}</span> · Fallback: <span class="mono">{pf.fallbacks}</span></div>
             </div>
             <button type="button" class="btn-ghost btn-sm" onclick={() => openEditor(proj)}>Edit routes &amp; budgets</button>

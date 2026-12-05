@@ -238,9 +238,13 @@ async def entrypoint(ctx: JobContext) -> None:
 
     api_key = os.environ.get("OPENROUTER_API_KEY", "").strip()
     base_url = os.environ.get("OPENROUTER_BASE_URL", "https://openrouter.ai/api/v1").strip()
-    stt_model = os.environ.get("LUNG_VOICE_STT_MODEL", "openai/whisper-large-v3").strip()
-    tts_model = os.environ.get("LUNG_VOICE_TTS_MODEL", "elevenlabs/eleven_flash_v2_5").strip()
-    tts_voice = os.environ.get("LUNG_VOICE_TTS_VOICE", "alloy").strip()
+    # Resolve STT & TTS from Postgres project_model_routes (falling back to app-wide `_default` via 0030)
+    stt_route = await _call_rpc("lung_resolve_model_route", {"p_project": project or "_default", "p_model_class": "stt"}) or {}
+    tts_route = await _call_rpc("lung_resolve_model_route", {"p_project": project or "_default", "p_model_class": "tts"}) or {}
+    stt_model = (stt_route.get("model_id") if stt_route.get("found") else None) or os.environ.get("LUNG_VOICE_STT_MODEL", "x-ai/grok-stt-2.0").strip()
+    tts_model = (tts_route.get("model_id") if tts_route.get("found") else None) or os.environ.get("LUNG_VOICE_TTS_MODEL", "qwen/qwen3-tts-1.7b").strip()
+    tts_params = tts_route.get("params") if isinstance(tts_route.get("params"), dict) else {}
+    tts_voice = str(tts_params.get("voice") or os.environ.get("LUNG_VOICE_TTS_VOICE", "default")).strip()
     gateway_url = os.environ.get("LUNG_GATEWAY_URL", "http://127.0.0.1:8787").strip()
     app_url = os.environ.get("LUNG_APP_URL", gateway_url).strip()
     gateway_token = os.environ.get("LUNG_GATEWAY_TOKEN", "").strip()
