@@ -793,11 +793,15 @@ proj = vars_map.get("project", "").strip()
 goal = vars_map.get("goal", "").strip()
 goals = [g for g in db["goals"] if (not proj or g.get("project") == proj) and (not goal or g.get("slug") == goal or g.get("goal_id") == goal)]
 g_slugs = {g["slug"] for g in goals}
+g_ids = {g["goal_id"] for g in goals}
 inis = [i for i in db["initiatives"] if (not proj or i.get("project") == proj) and (not goal or i.get("goal_slug") in g_slugs)]
-items = [it for it in db["items"] if (not proj or it.get("project") == proj) and (not goal or it.get("goal_slug") in g_slugs)]
+ini_ids = {i["initiative_id"] for i in inis}
+items = [it for it in db["items"] if (not proj or it.get("project") == proj) and (not goal or (it.get("initiative_id") and it.get("goal_slug") in g_slugs))]
 item_ids = {it["item_id"] for it in items}
 edges = [e for e in db["edges"] if e["from_id"] in item_ids and e["to_id"] in item_ids]
-print(json.dumps({"goals": goals, "initiatives": inis, "items": items, "edges": edges}))
+initiative_edges = [e for e in db.get("initiative_edges", []) if e["from_id"] in ini_ids and e["to_id"] in ini_ids]
+goal_edges = [e for e in db.get("goal_edges", []) if e["from_id"] in g_ids and e["to_id"] in g_ids]
+print(json.dumps({"goals": goals, "initiatives": inis, "items": items, "edges": edges, "initiative_edges": initiative_edges, "goal_edges": goal_edges}))
 PY
 ;;
   *"with target_goal as"*) python3 - "$T/goals_state" "$T/goal_details" "\$@" <<'PY'
@@ -1205,7 +1209,7 @@ cat > "$T/backlog_items" <<'JSON'
 {"items":[{"item_id":"it-1","slug":"dag-base","title":"Base schema","status":"landed","priority":0,"files":["pool/sql/plan.sql"],"project":"p","initiative_id":"ini-1","initiative_slug":"I-01","initiative_title":"First","holder":null,"queue_state":null},{"item_id":"it-2","slug":"dag-mid","title":"Gateway route","status":"claimed","priority":1,"files":["gateway/server.ts"],"project":"p","initiative_id":"ini-1","initiative_slug":"I-01","initiative_title":"First","holder":"h1","queue_state":"claimed"},{"item_id":"it-3","slug":"dag-leaf","title":"UI panel","status":"ready","priority":2,"files":["ui/src/lib/GoalDetailView.svelte"],"project":"p","initiative_id":"ini-1","initiative_slug":"I-01","initiative_title":"First","holder":null,"queue_state":null},{"item_id":"it-4","slug":"dag-free","title":"Independent task","status":"ready","priority":3,"files":["README.md"],"project":"p","initiative_id":"ini-1","initiative_slug":"I-01","initiative_title":"First","holder":null,"queue_state":null}],"edges":[{"item_id":"it-2","depends_on_item_id":"it-1"},{"item_id":"it-3","depends_on_item_id":"it-2"}]}
 JSON
 cat > "$T/causality" <<'JSON'
-{"goals":[{"goal_id":"g-1","slug":"P0","title":"Fleet healthy","priority":0,"project":"p"}],"initiatives":[{"initiative_id":"ini-1","slug":"I-01","title":"First","status":"active","next_step":"plan_items","waiting_on_kind":"none","waiting_on_ref":"","waiting_ask_id":null,"priority":0,"goal_slug":"P0","goal_title":"Fleet healthy","project":"p","rests_on":[],"unlocks":[{"kind":"initiative","id":"ini-2","slug":"I-02","title":"Second","status":"proposed"}]},{"initiative_id":"ini-2","slug":"I-02","title":"Second","status":"proposed","next_step":"wait_for_upstream","waiting_on_kind":"upstream_project","waiting_on_ref":"I-01","waiting_ask_id":null,"priority":1,"goal_slug":"P0","goal_title":"Fleet healthy","project":"p","rests_on":[{"kind":"initiative","id":"ini-1","slug":"I-01","title":"First","status":"active"}],"unlocks":[]}],"items":[{"item_id":"it-dep","slug":"it-dep","title":"Upstream dep","status":"claimed","priority":0,"initiative_id":"ini-1","initiative_slug":"I-01","goal_slug":"P0","project":"p","holder":"h1","lease_age_seconds":42,"rests_on":[],"unlocks":[{"kind":"item","id":"it-wait","slug":"it-wait","title":"Waiting work item","status":"ready"}]},{"item_id":"it-wait","slug":"it-wait","title":"Waiting work item","status":"ready","priority":1,"initiative_id":"ini-2","initiative_slug":"I-02","goal_slug":"P0","project":"p","holder":null,"lease_age_seconds":null,"rests_on":[{"kind":"item","id":"it-dep","slug":"it-dep","title":"Upstream dep","status":"claimed"}],"unlocks":[]}],"edges":[{"from_id":"it-dep","to_id":"it-wait","kind":"rests_on"}]}
+{"goals":[{"goal_id":"g-0","slug":"ROOT","title":"Portfolio healthy","priority":0,"project":"p"},{"goal_id":"g-1","slug":"P0","title":"Fleet healthy","priority":1,"project":"p"}],"initiatives":[{"initiative_id":"ini-1","slug":"I-01","title":"First","status":"active","next_step":"plan_items","waiting_on_kind":"none","waiting_on_ref":"","waiting_ask_id":null,"priority":0,"goal_slug":"P0","goal_title":"Fleet healthy","project":"p","rests_on":[],"unlocks":[{"kind":"initiative","id":"ini-2","slug":"I-02","title":"Second","status":"proposed"}]},{"initiative_id":"ini-2","slug":"I-02","title":"Second","status":"proposed","next_step":"wait_for_upstream","waiting_on_kind":"upstream_project","waiting_on_ref":"I-01","waiting_ask_id":null,"priority":1,"goal_slug":"P0","goal_title":"Fleet healthy","project":"p","rests_on":[{"kind":"initiative","id":"ini-1","slug":"I-01","title":"First","status":"active"}],"unlocks":[]}],"items":[{"item_id":"it-dep","slug":"it-dep","title":"Upstream dep","status":"claimed","priority":0,"initiative_id":"ini-1","initiative_slug":"I-01","goal_slug":"P0","project":"p","holder":"h1","lease_age_seconds":42,"rests_on":[],"unlocks":[{"kind":"item","id":"it-wait","slug":"it-wait","title":"Waiting work item","status":"ready"}]},{"item_id":"it-wait","slug":"it-wait","title":"Waiting work item","status":"ready","priority":1,"initiative_id":"ini-2","initiative_slug":"I-02","goal_slug":"P0","project":"p","holder":null,"lease_age_seconds":null,"rests_on":[{"kind":"item","id":"it-dep","slug":"it-dep","title":"Upstream dep","status":"claimed"}],"unlocks":[]},{"item_id":"it-solo","slug":"it-solo","title":"Standalone item","status":"ready","priority":2,"initiative_id":"","initiative_slug":"","goal_slug":"","project":"p","holder":null,"lease_age_seconds":null,"rests_on":[],"unlocks":[]}],"edges":[{"from_id":"it-dep","to_id":"it-wait","kind":"rests_on","blocking":true,"from_status":"claimed","to_status":"ready","cross_initiative":true,"standalone":false},{"from_id":"it-dep","to_id":"it-solo","kind":"rests_on","blocking":true,"from_status":"claimed","to_status":"ready","cross_initiative":true,"standalone":true}],"initiative_edges":[{"from_id":"ini-1","to_id":"ini-2","kind":"rests_on","blocking":true,"from_status":"active","to_status":"proposed","item_edge_count":1,"blocking_item_count":1}],"goal_edges":[{"from_id":"g-1","to_id":"g-0","kind":"contributes_to","weight":1.0,"from_slug":"P0","to_slug":"ROOT","blocking":false}]}
 JSON
 cat > "$T/goal_details" <<'JSON'
 {"g-1":{"initiatives":[{"initiative_id":"ini-1","slug":"I-01","title":"First","status":"active","next_step":"dispatch_ready","items_split":{"landed":4,"remaining":2,"blocked":1},"waiting_on_kind":"none","waiting_ask_id":null,"priority":0}],"in_flight":[{"item_id":"it-run","slug":"it-run","title":"Running work item","host":"h1","age_seconds":42,"initiative_slug":"I-01"}],"waiting_items":[{"item_id":"it-wait","slug":"it-wait","title":"Waiting work item","status":"ready","priority":1,"initiative_slug":"I-01","rests_on":[{"item_id":"it-dep","slug":"it-dep","title":"Upstream dep","status":"claimed"}],"unlocks":[{"item_id":"it-next","slug":"it-next","title":"Downstream work","status":"draft"}]},{"item_id":"it-blk","slug":"it-blk","title":"Historical blocked item","status":"blocked","priority":2,"initiative_slug":"I-01","rests_on":[],"unlocks":[]}]}}
@@ -1436,12 +1440,67 @@ code=$(curl -sS -o "$T/body" -w '%{http_code}' "http://127.0.0.1:$PORT/v1/views/
 code=$(curl -sS -o "$T/body" -w '%{http_code}' "http://127.0.0.1:$PORT/v1/views/ask.v1?id=missing")
 [ "$code" = 404 ] && jq -e '.error == "not_found"' "$T/body" >/dev/null && ran_case || fail "ask.v1 missing ask did not return 404 ($code)"
 
-# 6b4. /v1/views/causality.v1 (full graph + project/goal filter)
+# 6b4. /v1/views/causality.v1 (full graph + goal/initiative/standalone edge supply + project/goal filter)
 code=$(curl -sS -o "$T/body" -w '%{http_code}' "http://127.0.0.1:$PORT/v1/views/causality.v1")
-[ "$code" = 200 ] && jq -e '.view == "causality.v1" and (.data.goals | length) == 1 and (.data.initiatives | length) == 2 and (.data.items | length) == 2 and (.data.edges | length) == 1 and .data.items[0].rests_on == [] and .data.items[0].unlocks[0].slug == "it-wait" and .data.items[1].rests_on[0].slug == "it-dep" and .data.initiatives[0].unlocks[0].slug == "I-02"' "$T/body" >/dev/null && ran_case || fail "causality.v1 failed ($code): $(cat "$T/body")"
+[ "$code" = 200 ] && jq -e '
+  .view == "causality.v1" and
+  (.data.goals | length) == 2 and
+  (.data.initiatives | length) == 2 and
+  (.data.items | length) == 3 and
+  (.data.edges | length) == 2 and
+  .data.edges[0].blocking == true and
+  .data.edges[0].cross_initiative == true and
+  .data.edges[0].standalone == false and
+  .data.edges[1].standalone == true and
+  (.data.initiative_edges | length) == 1 and
+  .data.initiative_edges[0].from_id == "ini-1" and
+  .data.initiative_edges[0].to_id == "ini-2" and
+  .data.initiative_edges[0].blocking == true and
+  .data.initiative_edges[0].item_edge_count == 1 and
+  .data.initiative_edges[0].blocking_item_count == 1 and
+  (.data.goal_edges | length) == 1 and
+  .data.goal_edges[0].from_id == "g-1" and
+  .data.goal_edges[0].to_id == "g-0" and
+  .data.goal_edges[0].kind == "contributes_to" and
+  .data.goal_edges[0].blocking == false and
+  .data.edge_supply.total_edges == 4 and
+  .data.edge_supply.item_edges == 2 and
+  .data.edge_supply.blocking_item_edges == 2 and
+  .data.edge_supply.cross_initiative_edges == 2 and
+  .data.edge_supply.standalone_edges == 1 and
+  .data.edge_supply.initiative_edges == 1 and
+  .data.edge_supply.blocking_initiative_edges == 1 and
+  .data.edge_supply.goal_edges == 1 and
+  .data.edge_supply.blocking_goal_edges == 0 and
+  .data.edge_supply.standalone_items == 1 and
+  .data.items[0].rests_on == [] and
+  .data.items[0].unlocks[0].slug == "it-wait" and
+  .data.items[1].rests_on[0].slug == "it-dep" and
+  .data.items[2].initiative_id == "" and
+  .data.initiatives[0].unlocks[0].slug == "I-02"
+' "$T/body" >/dev/null && ran_case || fail "causality.v1 failed ($code): $(cat "$T/body")"
+
+code=$(curl -sS -o "$T/body" -w '%{http_code}' "http://127.0.0.1:$PORT/v1/views/causality.v1?goal=P0")
+[ "$code" = 200 ] && jq -e '
+  .view == "causality.v1" and
+  (.data.goals | length) == 1 and
+  (.data.initiatives | length) == 2 and
+  (.data.items | length) == 2 and
+  (.data.edges | length) == 1 and
+  (.data.goal_edges | length) == 0 and
+  .data.edge_supply.standalone_items == 0
+' "$T/body" >/dev/null && ran_case || fail "causality.v1 goal filter failed ($code): $(cat "$T/body")"
 
 code=$(curl -sS -o "$T/body" -w '%{http_code}' "http://127.0.0.1:$PORT/v1/views/causality.v1?project=other")
-[ "$code" = 200 ] && jq -e '.view == "causality.v1" and (.data.goals | length) == 0 and (.data.items | length) == 0 and (.data.edges | length) == 0' "$T/body" >/dev/null && ran_case || fail "causality.v1 project filter failed ($code): $(cat "$T/body")"
+[ "$code" = 200 ] && jq -e '
+  .view == "causality.v1" and
+  (.data.goals | length) == 0 and
+  (.data.items | length) == 0 and
+  (.data.edges | length) == 0 and
+  (.data.initiative_edges | length) == 0 and
+  (.data.goal_edges | length) == 0 and
+  .data.edge_supply.total_edges == 0
+' "$T/body" >/dev/null && ran_case || fail "causality.v1 project filter failed ($code): $(cat "$T/body")"
 
 
 

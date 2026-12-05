@@ -3920,7 +3920,10 @@ end::text`;
     g.slug,
     g.title,
     g.priority,
-    (select h.payload->>'project' from lung.project_provider_history h where h.project_id = g.project_id order by h.recorded_at desc, h.version desc limit 1) as project_slug
+    coalesce(
+      (select p.slug from lung.projects p where p.project_id = g.project_id limit 1),
+      (select h.payload->>'project' from lung.project_provider_history h where h.project_id = g.project_id order by h.recorded_at desc, h.version desc limit 1)
+    ) as project_slug
   from lung.goals g
 ),
 filtered_goals as (
@@ -3944,7 +3947,11 @@ target_inis as (
     i.priority,
     fg.slug as goal_slug,
     fg.title as goal_title,
-    coalesce(fg.project_slug, (select h.payload->>'project' from lung.project_provider_history h where h.project_id = i.project_id order by h.recorded_at desc, h.version desc limit 1)) as project_slug
+    coalesce(
+      fg.project_slug,
+      (select p.slug from lung.projects p where p.project_id = i.project_id limit 1),
+      (select h.payload->>'project' from lung.project_provider_history h where h.project_id = i.project_id order by h.recorded_at desc, h.version desc limit 1)
+    ) as project_slug
   from lung.initiatives i
   join filtered_goals fg on fg.goal_id = i.goal_id
 ),
@@ -3959,7 +3966,7 @@ live_q as (
   from pgmq.q_pool q
   left join lung.hold h on h.q = 'pool' and h.msg_id = q.msg_id and h.gen = q.read_ct
 ),
-target_items as (
+raw_items as (
   select
     it.item_id,
     it.project_id,
@@ -3968,31 +3975,67 @@ target_items as (
     split_part(it.title, E'\n', 1) as title,
     it.status,
     it.priority,
-    ti.slug as initiative_slug,
-    ti.title as initiative_title,
-    ti.goal_slug,
-    ti.project_slug,
+    coalesce(ti.slug, '') as initiative_slug,
+    coalesce(ti.title, '') as initiative_title,
+    coalesce(ti.goal_slug, '') as goal_slug,
+    coalesce(
+      ti.project_slug,
+      (select p.slug from lung.projects p where p.project_id = it.project_id limit 1),
+      (select h.payload->>'project' from lung.project_provider_history h where h.project_id = it.project_id order by h.recorded_at desc, h.version desc limit 1)
+    ) as project_slug,
     (select lq.host from live_q lq where lq.msg_key in (it.item_id::text, it.slug) and lq.vt > clock_timestamp() order by lq.age_seconds asc limit 1) as active_host,
     (select lq.age_seconds from live_q lq where lq.msg_key in (it.item_id::text, it.slug) and lq.vt > clock_timestamp() order by lq.age_seconds asc limit 1) as lease_age_seconds
   from lung.items it
-  join target_inis ti on ti.initiative_id = it.initiative_id
+  left join target_inis ti on ti.initiative_id = it.initiative_id
+),
+target_items as (
+  select *
+  from raw_items ri
+  where (nullif(:'project', '') is null or ri.project_slug = :'project' or ri.project_id::text = :'project')
+    and (nullif(:'goal', '') is null or ri.initiative_id is not null)
 ),
 edges_raw as (
   select
     d.item_id,
-    d.depends_on_item_id
+    d.depends_on_item_id,
+    src.status as from_status,
+    dst.status as to_status,
+    (src.initiative_id is distinct from dst.initiative_id) as cross_initiative,
+    (src.initiative_id is null or dst.initiative_id is null) as standalone_edge,
+    (src.status not in ('landed', 'cancelled')) as blocking
   from lung.item_deps d
   join target_items src on src.item_id = d.depends_on_item_id
   join target_items dst on dst.item_id = d.item_id
 ),
 ini_edges_raw as (
-  select distinct
+  select
     src.initiative_id as from_ini_id,
-    dst.initiative_id as to_ini_id
+    dst.initiative_id as to_ini_id,
+    count(*)::bigint as item_edge_count,
+    count(*) filter (where e.blocking)::bigint as blocking_item_count,
+    bool_or(e.blocking) as blocking,
+    src.status as from_status,
+    dst.status as to_status
   from edges_raw e
   join target_items src on src.item_id = e.depends_on_item_id
   join target_items dst on dst.item_id = e.item_id
-  where src.initiative_id <> dst.initiative_id
+  where src.initiative_id is not null
+    and dst.initiative_id is not null
+    and src.initiative_id <> dst.initiative_id
+  group by src.initiative_id, dst.initiative_id, src.status, dst.status
+),
+goal_edges_raw as (
+  select
+    ol.child_goal_id as from_id,
+    ol.parent_goal_id as to_id,
+    ol.link_kind as kind,
+    ol.weight::float8 as weight,
+    cg.slug as from_slug,
+    pg.slug as to_slug,
+    (ol.link_kind = 'blocks') as blocking
+  from lung.objective_links ol
+  join filtered_goals cg on cg.goal_id = ol.child_goal_id
+  join filtered_goals pg on pg.goal_id = ol.parent_goal_id
 )
 select jsonb_build_object(
   'goals', coalesce((
@@ -4053,7 +4096,7 @@ select jsonb_build_object(
       'title', it.title,
       'status', it.status,
       'priority', it.priority,
-      'initiative_id', it.initiative_id::text,
+      'initiative_id', coalesce(it.initiative_id::text, ''),
       'initiative_slug', it.initiative_slug,
       'goal_slug', it.goal_slug,
       'project', it.project_slug,
@@ -4090,9 +4133,39 @@ select jsonb_build_object(
     select jsonb_agg(jsonb_build_object(
       'from_id', e.depends_on_item_id::text,
       'to_id', e.item_id::text,
-      'kind', 'rests_on'
+      'kind', 'rests_on',
+      'blocking', e.blocking,
+      'from_status', e.from_status,
+      'to_status', e.to_status,
+      'cross_initiative', e.cross_initiative,
+      'standalone', e.standalone_edge
     ) order by e.depends_on_item_id::text, e.item_id::text)
     from edges_raw e
+  ), '[]'::jsonb),
+  'initiative_edges', coalesce((
+    select jsonb_agg(jsonb_build_object(
+      'from_id', ie.from_ini_id::text,
+      'to_id', ie.to_ini_id::text,
+      'kind', 'rests_on',
+      'blocking', ie.blocking,
+      'from_status', ie.from_status,
+      'to_status', ie.to_status,
+      'item_edge_count', ie.item_edge_count,
+      'blocking_item_count', ie.blocking_item_count
+    ) order by ie.from_ini_id::text, ie.to_ini_id::text)
+    from ini_edges_raw ie
+  ), '[]'::jsonb),
+  'goal_edges', coalesce((
+    select jsonb_agg(jsonb_build_object(
+      'from_id', ge.from_id::text,
+      'to_id', ge.to_id::text,
+      'kind', ge.kind,
+      'weight', ge.weight,
+      'from_slug', ge.from_slug,
+      'to_slug', ge.to_slug,
+      'blocking', ge.blocking
+    ) order by ge.from_id::text, ge.to_id::text)
+    from goal_edges_raw ge
   ), '[]'::jsonb)
 )::text`;
       const r = await runCachedPsql(
@@ -4103,6 +4176,62 @@ select jsonb_build_object(
       );
       if (!r.ok) return failClosed(res, headers, "causality.v1", r);
       const raw = objOf(r.json);
+      const goals = arrOf(raw.goals);
+      const initiatives = arrOf(raw.initiatives);
+      const items = arrOf(raw.items);
+      const edges = arrOf(raw.edges).map((entry) => {
+        const e = objOf(entry);
+        return {
+          from_id: String(e.from_id ?? ""),
+          to_id: String(e.to_id ?? ""),
+          kind: typeof e.kind === "string" ? e.kind : "rests_on",
+          blocking: Boolean(e.blocking),
+          from_status: typeof e.from_status === "string" ? e.from_status : "",
+          to_status: typeof e.to_status === "string" ? e.to_status : "",
+          cross_initiative: Boolean(e.cross_initiative),
+          standalone: Boolean(e.standalone),
+        };
+      });
+      const initiativeEdges = arrOf(raw.initiative_edges).map((entry) => {
+        const e = objOf(entry);
+        return {
+          from_id: String(e.from_id ?? ""),
+          to_id: String(e.to_id ?? ""),
+          kind: typeof e.kind === "string" ? e.kind : "rests_on",
+          blocking: Boolean(e.blocking),
+          from_status: typeof e.from_status === "string" ? e.from_status : "",
+          to_status: typeof e.to_status === "string" ? e.to_status : "",
+          item_edge_count: typeof e.item_edge_count === "number" ? e.item_edge_count : 1,
+          blocking_item_count: typeof e.blocking_item_count === "number" ? e.blocking_item_count : (e.blocking ? 1 : 0),
+        };
+      });
+      const goalEdges = arrOf(raw.goal_edges).map((entry) => {
+        const e = objOf(entry);
+        return {
+          from_id: String(e.from_id ?? ""),
+          to_id: String(e.to_id ?? ""),
+          kind: typeof e.kind === "string" ? e.kind : "contributes_to",
+          weight: typeof e.weight === "number" ? e.weight : Number(e.weight ?? 1),
+          from_slug: typeof e.from_slug === "string" ? e.from_slug : "",
+          to_slug: typeof e.to_slug === "string" ? e.to_slug : "",
+          blocking: Boolean(e.blocking),
+        };
+      });
+      const edgeSupply = {
+        total_edges: edges.length + initiativeEdges.length + goalEdges.length,
+        item_edges: edges.length,
+        blocking_item_edges: edges.filter((e) => e.blocking).length,
+        cross_initiative_edges: edges.filter((e) => e.cross_initiative).length,
+        standalone_edges: edges.filter((e) => e.standalone).length,
+        initiative_edges: initiativeEdges.length,
+        blocking_initiative_edges: initiativeEdges.filter((e) => e.blocking).length,
+        goal_edges: goalEdges.length,
+        blocking_goal_edges: goalEdges.filter((e) => e.blocking).length,
+        standalone_items: items.filter((it) => {
+          const obj = objOf(it);
+          return !String(obj.initiative_id ?? "");
+        }).length,
+      };
       return sendJson(res, 200, headers, {
         view: "causality.v1",
         tenant,
@@ -4110,10 +4239,13 @@ select jsonb_build_object(
         as_of_ms: nowMs,
         freshness: "live",
         data: {
-          goals: arrOf(raw.goals),
-          initiatives: arrOf(raw.initiatives),
-          items: arrOf(raw.items),
-          edges: arrOf(raw.edges),
+          goals,
+          initiatives,
+          items,
+          edges,
+          initiative_edges: initiativeEdges,
+          goal_edges: goalEdges,
+          edge_supply: edgeSupply,
         },
       });
     }
