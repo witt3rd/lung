@@ -32,16 +32,16 @@ abbrev wireQuestions : List (String × LungSpec.JudgeWire.Question) :=
 
 /-- **The shadow step**: what the plan says to call (`LungSpec.JudgeShadow.callPlan`: no model, no key, no trail or a zero bound is no call), the call, the typed decode of its reply, and the record appended to the trail. Any failure is a refusal in
 the record; this never throws and returns the decoded answer only so that the caller can hand it to `decisionOf`, which ignores it. -/
-def shadowStep (c : Config) (facts : LungSpec.JudgeShadow.Facts) : IO (Option (String × LungSpec.JudgeShadow.Decoded)) :=
+abbrev shadowStep : Config → LungSpec.JudgeShadow.Facts → IO (Option (String × LungSpec.JudgeShadow.Decoded)) :=
   LungSpec.JudgeSteps.shadowStepM
     LungSpec.JudgeShadow.callPlan
     LungSpec.JudgeShadow.Call.model LungSpec.JudgeShadow.Call.body LungSpec.JudgeShadow.Call.bound
-    Lung.Judge.post LungSpec.JudgeShadow.decodeReply c facts
+    Lung.Judge.post LungSpec.JudgeShadow.decodeReply
 
 /-- **Ask the decision model**, with `combine` as the one place the Judge's judgments and the shadow's answer meet. `ask` is this with `LungSpec.JudgeShadow.decisionOf`; the suite runs it with a `combine` that lets the shadow decide, to see its cases fail. -/
-def askWith (combine : List (String × LungSpec.Judge.Judgment) → LungSpec.JudgeShadow.Decoded → JudgeAnswer)
-    (c : Config) (task : String) (round : Nat) (fb : Feedback) (spent : Nat) : IO Event :=
-  LungSpec.JudgeSteps.askWithM
+abbrev askWith : (List (String × LungSpec.Judge.Judgment) → LungSpec.JudgeShadow.Decoded → JudgeAnswer) →
+    Config → String → Nat → Feedback → Nat → IO Event :=
+  LungSpec.JudgeSteps.askWithTrailM
     Lung.Judge.post
     LungSpec.JudgeShadow.callPlan
     LungSpec.JudgeShadow.Call.model LungSpec.JudgeShadow.Call.body LungSpec.JudgeShadow.Call.bound
@@ -51,22 +51,21 @@ def askWith (combine : List (String × LungSpec.Judge.Judgment) → LungSpec.Jud
     LungSpec.JudgeRound.Facts.mk
     LungSpec.JudgeRound.trailOf
     Lung.sha256Hex
-    (LungSpec.JudgeSteps.appendTrailLineM IO.FS.createDirAll Lung.appendDurable)
-    combine c task round fb spent
+    IO.FS.createDirAll Lung.appendDurable
 
 /-- **Ask the decision model**, and decide with the spec's table. `task` is the item's intent; `fb` the failure the last round was given (carried whole); `spent` the task's picodollars so far. The shadow, when the profile turns it on, is recorded and
 never decides (`LungSpec.JudgeShadow.decisionOf_ignores_shadow`). -/
-def ask (c : Config) (task : String) (round : Nat) (fb : Feedback) (spent : Nat) : IO Event :=
-  askWith LungSpec.JudgeShadow.decisionOf c task round fb spent
+abbrev ask : Config → String → Nat → Feedback → Nat → IO Event :=
+  askWith LungSpec.JudgeShadow.decisionOf
 
 /-- The host profile's JSON, or none when it cannot be read or is not JSON (then the shadow is OFF). -/
-def readProfile : IO (Option LeanJson.Compat.Json) :=
-  LungSpec.JudgeSteps.readProfileM (fun n => (IO.getEnv n : IO (Option String))) Lung.Judge.readText?
+abbrev readProfile : IO (Option LeanJson.Compat.Json) :=
+  LungSpec.JudgeSteps.readProfileLiftM IO.getEnv Lung.Judge.readText?
 
 /-- The configuration from the environment, as the money step reads it (`LUNG_JUDGE_MODEL`, `LUNG_JUDGE_URL`, the provider key) and the judge's own deadline. -/
-def configFromEnv (taskId : String) : IO Config :=
-  LungSpec.JudgeSteps.configFromEnvM Lung.Judge.config (fun n => (IO.getEnv n : IO (Option String)))
+abbrev configFromEnv : String → IO Config :=
+  LungSpec.JudgeSteps.configFromEnvLiftM Lung.Judge.config IO.getEnv
     Lung.Judge.readText? Lung.Spend.trail
-    LungSpec.JudgeShadow.modelOfProfile LungSpec.JudgeRound.thresholdsOfProfile taskId
+    LungSpec.JudgeShadow.modelOfProfile LungSpec.JudgeRound.thresholdsOfProfile
 
 end Lung.OrchestrateJudge

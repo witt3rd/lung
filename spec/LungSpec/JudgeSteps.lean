@@ -416,6 +416,132 @@ theorem configFromEnvM_no_profile {m : Type → Type} [Monad m] [LawfulMonad m]
         pure (configOf cfg trail (modelOfProfile none) (thresholdsOfProfile none) taskId)) := by
   simp [configFromEnvM, readProfileM_none]
 
+/-- **Ask the decision model** over effect ports, binding `createDirAll` and `appendDurable` via `appendTrailLineM`. -/
+def askWithTrailM {m : Type → Type} {ε : Type} [Monad m] [MonadExcept ε m]
+    {Call ShadowDecoded ShadowFacts RoundFacts : Type}
+    (post : String → String → String → UInt32 → m (Except String String))
+    (callPlan : Option String → String → Bool → UInt32 → ShadowFacts → Option Call)
+    (callModel : Call → String) (callBody : Call → String) (callBound : Call → UInt32)
+    (decodeShadow : Option LeanJson.Compat.Json → ShadowDecoded)
+    (mkShadowFacts : String → String → Nat → Nat → ShadowFacts)
+    (decodedOf : Option (String × ShadowDecoded) → ShadowDecoded)
+    (mkRoundFacts : String → Nat → VbmWork.Kind → Nat → String → RoundFacts)
+    (trailOf : RoundFacts → Option Judge.Thresholds → List (String × Judge.Judgment) → JudgeRun.Usage →
+      Option (String × ShadowDecoded) → VbmOrchestrator.JudgeAnswer → List LeanJson.Compat.Json)
+    (sha256 : String → String)
+    (createDirAll : System.FilePath → m Unit)
+    (appendDurable : String → ByteArray → m Unit)
+    (combine : List (String × Judge.Judgment) → ShadowDecoded → VbmOrchestrator.JudgeAnswer)
+    (c : Config) (task : String) (round : Nat) (fb : VbmOrchestrator.Feedback) (spent : Nat) :
+    m VbmOrchestrator.Event :=
+  askWithM post callPlan callModel callBody callBound decodeShadow mkShadowFacts decodedOf
+    mkRoundFacts trailOf sha256 (appendTrailLineM createDirAll appendDurable) combine c task round fb spent
+
+/-- `askWithTrailM` delegates to `askWithM` with `appendTrailLineM createDirAll appendDurable`. -/
+theorem askWithTrailM_eq {m : Type → Type} {ε : Type} [Monad m] [MonadExcept ε m]
+    {Call ShadowDecoded ShadowFacts RoundFacts : Type}
+    (post : String → String → String → UInt32 → m (Except String String))
+    (callPlan : Option String → String → Bool → UInt32 → ShadowFacts → Option Call)
+    (callModel : Call → String) (callBody : Call → String) (callBound : Call → UInt32)
+    (decodeShadow : Option LeanJson.Compat.Json → ShadowDecoded)
+    (mkShadowFacts : String → String → Nat → Nat → ShadowFacts)
+    (decodedOf : Option (String × ShadowDecoded) → ShadowDecoded)
+    (mkRoundFacts : String → Nat → VbmWork.Kind → Nat → String → RoundFacts)
+    (trailOf : RoundFacts → Option Judge.Thresholds → List (String × Judge.Judgment) → JudgeRun.Usage →
+      Option (String × ShadowDecoded) → VbmOrchestrator.JudgeAnswer → List LeanJson.Compat.Json)
+    (sha256 : String → String)
+    (createDirAll : System.FilePath → m Unit)
+    (appendDurable : String → ByteArray → m Unit)
+    (combine : List (String × Judge.Judgment) → ShadowDecoded → VbmOrchestrator.JudgeAnswer)
+    (c : Config) (task : String) (round : Nat) (fb : VbmOrchestrator.Feedback) (spent : Nat) :
+    askWithTrailM post callPlan callModel callBody callBound decodeShadow mkShadowFacts decodedOf
+      mkRoundFacts trailOf sha256 createDirAll appendDurable combine c task round fb spent =
+      askWithM post callPlan callModel callBody callBound decodeShadow mkShadowFacts decodedOf
+        mkRoundFacts trailOf sha256 (appendTrailLineM createDirAll appendDurable) combine c task round fb spent := rfl
+
+/-- When `c.bound = 0` or `c.key = ""` and `c.trail = none` and `callPlan` returns `none`, `askWithTrailM` makes
+no HTTP call and no trail write, deciding with `orchJudgmentsOfReply none`. -/
+theorem askWithTrailM_no_call_no_trail {m : Type → Type} {ε : Type} [Monad m] [LawfulMonad m] [MonadExcept ε m]
+    {Call ShadowDecoded ShadowFacts RoundFacts : Type}
+    (post : String → String → String → UInt32 → m (Except String String))
+    (callPlan : Option String → String → Bool → UInt32 → ShadowFacts → Option Call)
+    (callModel : Call → String) (callBody : Call → String) (callBound : Call → UInt32)
+    (decodeShadow : Option LeanJson.Compat.Json → ShadowDecoded)
+    (mkShadowFacts : String → String → Nat → Nat → ShadowFacts)
+    (decodedOf : Option (String × ShadowDecoded) → ShadowDecoded)
+    (mkRoundFacts : String → Nat → VbmWork.Kind → Nat → String → RoundFacts)
+    (trailOf : RoundFacts → Option Judge.Thresholds → List (String × Judge.Judgment) → JudgeRun.Usage →
+      Option (String × ShadowDecoded) → VbmOrchestrator.JudgeAnswer → List LeanJson.Compat.Json)
+    (sha256 : String → String)
+    (createDirAll : System.FilePath → m Unit)
+    (appendDurable : String → ByteArray → m Unit)
+    (combine : List (String × Judge.Judgment) → ShadowDecoded → VbmOrchestrator.JudgeAnswer)
+    (c : Config) (task : String) (round : Nat) (fb : VbmOrchestrator.Feedback) (spent : Nat)
+    (hb : c.bound = 0 ∨ c.key = "") (ht : c.trail = none)
+    (hs : callPlan c.shadowModel c.key c.trail.isSome c.bound (mkShadowFacts task fb.text round spent) = none) :
+    askWithTrailM post callPlan callModel callBody callBound decodeShadow mkShadowFacts decodedOf
+      mkRoundFacts trailOf sha256 createDirAll appendDurable combine c task round fb spent =
+      pure (.judged (combine (orchJudgmentsOfReply none) (decodedOf none))) :=
+  askWithM_no_call_no_trail post callPlan callModel callBody callBound decodeShadow mkShadowFacts decodedOf
+    mkRoundFacts trailOf sha256 (appendTrailLineM createDirAll appendDurable) combine c task round fb spent hb ht hs
+
+/-- **Read the host profile's JSON** over a lifted `getEnv` (`BaseIO`-style) and `readText`. -/
+def readProfileLiftM {m base : Type → Type} [Monad m] [MonadLiftT base m]
+    (getEnv : String → base (Option String))
+    (readText : String → m (Option String)) : m (Option LeanJson.Compat.Json) :=
+  readProfileM (fun n => liftM (getEnv n)) readText
+
+/-- `readProfileLiftM` delegates to `readProfileM` with `liftM ∘ getEnv`. -/
+theorem readProfileLiftM_eq {m base : Type → Type} [Monad m] [MonadLiftT base m]
+    (getEnv : String → base (Option String))
+    (readText : String → m (Option String)) :
+    readProfileLiftM (m := m) getEnv readText =
+      readProfileM (fun n => liftM (getEnv n)) readText := rfl
+
+/-- When `readText` returns `none`, `readProfileLiftM` returns `none`. -/
+theorem readProfileLiftM_none {m base : Type → Type} [Monad m] [LawfulMonad m] [MonadLiftT base m]
+    (getEnv : String → base (Option String)) :
+    readProfileLiftM (m := m) getEnv (fun _ => pure none) =
+      (do let _ ← profileEnvNames.mapM (fun n => (liftM (getEnv n) : m (Option String))); pure none) :=
+  readProfileM_none (m := m) (fun n => liftM (getEnv n))
+
+/-- **Build the orchestrator judge `Config`** from a lifted `getEnv` (`BaseIO`-style) and environment ports. -/
+def configFromEnvLiftM {m base : Type → Type} [Monad m] [MonadLiftT base m]
+    (readJudgeConfig : m JudgeRead.Config)
+    (getEnv : String → base (Option String))
+    (readText : String → m (Option String))
+    (readTrail : m String)
+    (modelOfProfile : Option LeanJson.Compat.Json → Option String)
+    (thresholdsOfProfile : Option LeanJson.Compat.Json → Option Judge.Thresholds)
+    (taskId : String) : m Config :=
+  configFromEnvM readJudgeConfig (fun n => liftM (getEnv n)) readText readTrail modelOfProfile thresholdsOfProfile taskId
+
+/-- `configFromEnvLiftM` delegates to `configFromEnvM` with `liftM ∘ getEnv`. -/
+theorem configFromEnvLiftM_eq {m base : Type → Type} [Monad m] [MonadLiftT base m]
+    (readJudgeConfig : m JudgeRead.Config)
+    (getEnv : String → base (Option String))
+    (readText : String → m (Option String))
+    (readTrail : m String)
+    (modelOfProfile : Option LeanJson.Compat.Json → Option String)
+    (thresholdsOfProfile : Option LeanJson.Compat.Json → Option Judge.Thresholds)
+    (taskId : String) :
+    configFromEnvLiftM (m := m) readJudgeConfig getEnv readText readTrail modelOfProfile thresholdsOfProfile taskId =
+      configFromEnvM readJudgeConfig (fun n => liftM (getEnv n)) readText readTrail modelOfProfile thresholdsOfProfile taskId := rfl
+
+/-- When `readText` returns `none`, `configFromEnvLiftM` uses `modelOfProfile none` and `thresholdsOfProfile none`. -/
+theorem configFromEnvLiftM_no_profile {m base : Type → Type} [Monad m] [LawfulMonad m] [MonadLiftT base m]
+    (cfg : JudgeRead.Config)
+    (getEnv : String → base (Option String))
+    (trail : String)
+    (modelOfProfile : Option LeanJson.Compat.Json → Option String)
+    (thresholdsOfProfile : Option LeanJson.Compat.Json → Option Judge.Thresholds)
+    (taskId : String) :
+    configFromEnvLiftM (m := m) (pure cfg) getEnv (fun _ => pure none) (pure trail) modelOfProfile thresholdsOfProfile taskId =
+      (do
+        let _ ← profileEnvNames.mapM (fun n => (liftM (getEnv n) : m (Option String)))
+        pure (configOf cfg trail (modelOfProfile none) (thresholdsOfProfile none) taskId)) :=
+  configFromEnvM_no_profile (m := m) cfg (fun n => liftM (getEnv n)) trail modelOfProfile thresholdsOfProfile taskId
+
 /-! ## Non-vacuity -/
 
 example : callOf 0 "m" "k" (LeanJson.Compat.Json.mkObj []) [] = none := (callOf_none _ _ _ _).1
@@ -476,6 +602,21 @@ example : appendTrailLineM (m := Except String) (fun _ => pure ()) (fun _ _ => t
 example : Id.run (readProfileM (m := Id) (fun _ => none) (fun _ => none)) = none := rfl
 example : (Id.run (configFromEnvM (m := Id) (pure ⟨"m", "u", "k", 5000⟩) (fun _ => none) (fun _ => none)
     (pure "/t") (fun _ => none) (fun _ => none) "id")).bound = 5000 := rfl
+example : askWithTrailM (m := Except String) (ε := String)
+    (fun _ _ _ _ => pure (.error "unused"))
+    (fun _ _ _ _ _ => (none : Option Nat)) (fun _ => "m") (fun _ => "b") (fun _ => 1)
+    (fun _ => false) (fun _ _ _ _ => ()) (fun _ => false) (fun _ _ _ _ _ => ())
+    (fun _ _ _ _ _ _ => []) (fun s => s) (fun _ => pure ()) (fun _ _ => pure ())
+    (fun _ _ => .progressing)
+    { model := "m", url := "u", key := "", bound := 0 } "t" 1 (.checks "x") 0 =
+    pure (.judged .progressing) :=
+  askWithTrailM_no_call_no_trail _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ (.inl rfl) rfl rfl
+example : readProfileLiftM (m := Except String) (base := Id) (fun _ => none) (fun _ => pure none) = pure none :=
+  readProfileLiftM_none (m := Except String) (base := Id) (fun _ => none)
+example : (configFromEnvLiftM (m := Except String) (base := Id)
+    (pure ⟨"m", "u", "k", 5000⟩) (fun _ => none) (fun _ => pure none) (pure "/t")
+    (fun _ => none) (fun _ => none) "id").map Config.bound = pure 5000 := by
+  rw [configFromEnvLiftM_no_profile]; rfl
 
 end JudgeSteps
 end LungSpec
