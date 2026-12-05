@@ -432,6 +432,41 @@
       ]
     },
     {
+      "name": "onboard",
+      "paths": [
+        "spec/LungSpec/BroadcastConfig.lean",
+        "spec/LungSpec/CloudLanderPlan.lean",
+        "spec/LungSpec/CloudProbe.lean",
+        "spec/LungSpec/LandAuthPort.lean",
+        "spec/LungSpec/SchemaCompat.lean",
+        "spec/LungSpec/ServiceDecl.lean",
+        "spec/LungSpec/StewardOnboardWake.lean",
+        "impl/Lung/BroadcastClient.lean",
+        "impl/Lung/CacheClient.lean",
+        "impl/Lung/CloudLander.lean",
+        "impl/Lung/CloudProbe.lean",
+        "impl/Lung/EvidenceStore.lean",
+        "impl/Lung/LandAuth.lean",
+        "impl/Lung/Onboard*.lean",
+        "scripts/scoreboard/lung-onboard.txt",
+        "scripts/test_broadcast_register.sh",
+        "scripts/test_cloud_lander.sh",
+        "scripts/test_cloud_probe.sh",
+        "scripts/test_onboard.sh"
+      ],
+      "steps": [
+        {
+          "run": "bad=$(grep -rnE '\\b(sorry|admit|axiom|unsafe|implemented_by|csimp)\\b' --include='*.lean' spec impl | grep -v 'tier1-allow' || true); [ -z \"$bad\" ] || { echo 'tier1: forbidden construct(s):' >&2; echo \"$bad\" >&2; exit 1; }"
+        },
+        {
+          "run": ".land/tool/bin/land-pin verify"
+        },
+        {
+          "run": "TIER1_CLEAN_CMD=\"bash -c\" scripts/tier1-clean \"command -v lake >/dev/null 2>&1 || eval \\\"$(mise env -s bash)\\\"; scripts/gen-aggregates.sh && lake build VbmSimd:static LeanJson:static VbmLlm LandLedger && lake build lung-onboard lung-orchestrate lung-agent && .land/tool/bin/run-tests-parallel scripts/test_broadcast_register.sh scripts/test_cloud_lander.sh scripts/test_cloud_probe.sh scripts/test_onboard.sh\""
+        }
+      ]
+    },
+    {
       "name": "agent-core",
       "paths": [
         "spec/*",
@@ -698,7 +733,26 @@
         "spec/LungSpec/ProcProgress.lean",
         "spec/LungSpec/Calls.lean",
         "spec/LungSpec/CallGuard.lean",
-        "scripts/test_reasoning_log.sh"
+        "scripts/test_reasoning_log.sh",
+        "spec/LungSpec/BroadcastConfig.lean",
+        "spec/LungSpec/CloudLanderPlan.lean",
+        "spec/LungSpec/CloudProbe.lean",
+        "spec/LungSpec/LandAuthPort.lean",
+        "spec/LungSpec/SchemaCompat.lean",
+        "spec/LungSpec/ServiceDecl.lean",
+        "spec/LungSpec/StewardOnboardWake.lean",
+        "impl/Lung/BroadcastClient.lean",
+        "impl/Lung/CacheClient.lean",
+        "impl/Lung/CloudLander.lean",
+        "impl/Lung/CloudProbe.lean",
+        "impl/Lung/EvidenceStore.lean",
+        "impl/Lung/LandAuth.lean",
+        "impl/Lung/Onboard*.lean",
+        "scripts/scoreboard/lung-onboard.txt",
+        "scripts/test_broadcast_register.sh",
+        "scripts/test_cloud_lander.sh",
+        "scripts/test_cloud_probe.sh",
+        "scripts/test_onboard.sh"
       ],
       "steps": [
         {
