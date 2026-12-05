@@ -272,6 +272,37 @@ def cloudConfigOfEnv (vmId imageDigest user wallSecStr : Option String)
         , wallSeconds := (wallSecStr.bind String.toNat?).getD 0 })
   | none => none
 
+/-- Check whether an environment variable is present and non-empty via `getEnv`. -/
+def nonEmptyEnvM {m : Type → Type} [Monad m]
+    (getEnv : String → m (Option String)) (k : String) : m Bool := do
+  match ← getEnv k with
+  | some v => pure (!v.isEmpty)
+  | none => pure false
+
+/-- Read optional cloud microVM jail configuration from `getEnv` (`LUNG_MICROVM_ID` presence selects cloud).
+Falls back from `LUNG_MICROVM_USER` to `USER`, checks `LUNG_MICROVM_NESTED_BWRAP` presence,
+and detects push tokens (`GITHUB_TOKEN`, `GH_TOKEN`, `LUNG_PUSH_TOKEN`) and root secrets
+(`DOPPLER_TOKEN`, `LUNG_ADMIN_TOKEN`, `LUNG_SUPABASE_SERVICE_ROLE_KEY`) fail-closed via
+`cloudConfigOfEnv`. -/
+def cloudConfigFromEnvM {m : Type → Type} [Monad m]
+    (getEnv : String → m (Option String)) : m (Option JailConfig) := do
+  let vmId ← getEnv "LUNG_MICROVM_ID"
+  let imageDigest ← getEnv "LUNG_IMAGE_DIGEST"
+  let user ← match ← getEnv "LUNG_MICROVM_USER" with
+    | some u => pure (some u)
+    | none => getEnv "USER"
+  let wallSec ← getEnv "LUNG_MICROVM_WALL_SECONDS"
+  let nestedBwrap := (← getEnv "LUNG_MICROVM_NESTED_BWRAP").isSome
+  let hasPushToken :=
+    (← nonEmptyEnvM getEnv "GITHUB_TOKEN") ||
+    (← nonEmptyEnvM getEnv "GH_TOKEN") ||
+    (← nonEmptyEnvM getEnv "LUNG_PUSH_TOKEN")
+  let hasRootSecrets :=
+    (← nonEmptyEnvM getEnv "DOPPLER_TOKEN") ||
+    (← nonEmptyEnvM getEnv "LUNG_ADMIN_TOKEN") ||
+    (← nonEmptyEnvM getEnv "LUNG_SUPABASE_SERVICE_ROLE_KEY")
+  pure (cloudConfigOfEnv vmId imageDigest user wallSec nestedBwrap hasPushToken hasRootSecrets)
+
 
 /-- Output of an invoked external process at the jail boundary. -/
 structure ProcOutput where
@@ -283,6 +314,23 @@ structure ProcOutput where
 /-- Monadic process-runner seam (`cmd -> args -> cwd -> m (Except String ProcOutput)`). -/
 abbrev ProcRunnerM (m : Type → Type) :=
   String → Array String → Option String → m (Except String ProcOutput)
+
+/-- Build `IO.Process.SpawnArgs` for a jail command invocation. -/
+def procSpawnArgs (cmd : String) (args : Array String) (cwd : Option String) :
+    IO.Process.SpawnArgs :=
+  { cmd, args, cwd := cwd.map System.FilePath.mk }
+
+/-- Convert `IO.Process.Output` into `ProcOutput`. -/
+def procOutputOf (out : IO.Process.Output) : ProcOutput :=
+  { exitCode := out.exitCode.toNat, stdout := out.stdout, stderr := out.stderr }
+
+/-- Adapt a `SpawnArgs -> m (Except String IO.Process.Output)` runner into `ProcRunnerM m`. -/
+def procRunnerWithM {m : Type → Type} [Monad m]
+    (runProc : IO.Process.SpawnArgs → m (Except String IO.Process.Output)) : ProcRunnerM m :=
+  fun cmd args cwd => do
+    match ← runProc (procSpawnArgs cmd args cwd) with
+    | .ok out => pure (.ok (procOutputOf out))
+    | .error err => pure (.error err)
 
 /-- Invoke `runner` with `(cmd, args, cwd)` and map backend errors / exit status into `Except JailRefusal JailRunResult`. -/
 def runCmdWithM {m : Type → Type} [Monad m]
@@ -587,6 +635,148 @@ theorem prepareGuestSpawnM_error {m : Type → Type} [Monad m]
     prepareGuestSpawnM throwError cfg command args workdir = throwError (JailRefusal.message r) := by
   simp [prepareGuestSpawnM, h]
 
+/-- **`cloudConfigOfEnv` returns `none` when `LUNG_MICROVM_ID` is absent.** -/
+theorem cloudConfigOfEnv_none (imageDigest user wallSecStr : Option String)
+    (nestedBwrap hasPushToken hasRootSecrets : Bool) :
+    cloudConfigOfEnv none imageDigest user wallSecStr nestedBwrap hasPushToken hasRootSecrets = none := rfl
+
+/-- **`cloudConfigOfEnv` returns `none` when `LUNG_MICROVM_ID` is empty.** -/
+theorem cloudConfigOfEnv_empty (imageDigest user wallSecStr : Option String)
+    (nestedBwrap hasPushToken hasRootSecrets : Bool) :
+    cloudConfigOfEnv (some "") imageDigest user wallSecStr nestedBwrap hasPushToken hasRootSecrets = none := rfl
+
+/-- **`cloudConfigOfEnv` constructs a `.cloud` config preserving `vmId` and flags when `vmId` is non-empty.** -/
+theorem cloudConfigOfEnv_some (id : String) (hid : id.isEmpty = false)
+    (imageDigest user wallSecStr : Option String)
+    (nestedBwrap hasPushToken hasRootSecrets : Bool) :
+    cloudConfigOfEnv (some id) imageDigest user wallSecStr nestedBwrap hasPushToken hasRootSecrets =
+      some (.cloud
+        { vmId := id
+        , imageDigest := imageDigest.getD ""
+        , unprivilegedUser := user.getD ""
+        , nestedBwrap := nestedBwrap
+        , hasPushToken := hasPushToken
+        , hasRootSecrets := hasRootSecrets
+        , wallSeconds := (wallSecStr.bind String.toNat?).getD 0 }) := by
+  simp [cloudConfigOfEnv, hid]
+
+/-- **`nonEmptyEnvM` returns `false` when `getEnv k` returns `none`.** -/
+theorem nonEmptyEnvM_none {m : Type → Type} [Monad m] [LawfulMonad m]
+    (getEnv : String → m (Option String)) (k : String) (h : getEnv k = pure none) :
+    nonEmptyEnvM getEnv k = pure false := by
+  simp [nonEmptyEnvM, h]
+
+/-- **`nonEmptyEnvM` returns `!v.isEmpty` when `getEnv k` returns `some v`.** -/
+theorem nonEmptyEnvM_some {m : Type → Type} [Monad m] [LawfulMonad m]
+    (getEnv : String → m (Option String)) (k v : String) (h : getEnv k = pure (some v)) :
+    nonEmptyEnvM getEnv k = pure (!v.isEmpty) := by
+  simp [nonEmptyEnvM, h]
+
+/-- **`cloudConfigFromEnvM` returns `none` when `LUNG_MICROVM_ID` is absent (on `Id`).** -/
+theorem cloudConfigFromEnvM_no_vmId (getEnv : String → Option String)
+    (h : getEnv "LUNG_MICROVM_ID" = none) :
+    cloudConfigFromEnvM (m := Id) getEnv = none := by
+  simp only [cloudConfigFromEnvM, h, bind, pure]
+  cases getEnv "LUNG_MICROVM_USER" <;> simp [cloudConfigOfEnv]
+
+/-- **`cloudConfigFromEnvM` propagates `GITHUB_TOKEN` into `hasPushToken = true` (on `Id`),
+so `validateConfig` refuses it.** -/
+theorem cloudConfigFromEnvM_github_token_sets_pushToken (getEnv : String → Option String)
+    (vmId tok : String) (hvm : getEnv "LUNG_MICROVM_ID" = some vmId) (hvmNe : vmId.isEmpty = false)
+    (htok : getEnv "GITHUB_TOKEN" = some tok) (htokNe : tok.isEmpty = false) :
+    ∃ vm, cloudConfigFromEnvM (m := Id) getEnv = some (.cloud vm) ∧ vm.hasPushToken = true := by
+  cases hu : getEnv "LUNG_MICROVM_USER" with
+  | some u =>
+    refine ⟨{ vmId := vmId
+              imageDigest := (getEnv "LUNG_IMAGE_DIGEST").getD ""
+              unprivilegedUser := u
+              nestedBwrap := (getEnv "LUNG_MICROVM_NESTED_BWRAP").isSome
+              hasPushToken := true
+              hasRootSecrets :=
+                (nonEmptyEnvM (m := Id) getEnv "DOPPLER_TOKEN") ||
+                (nonEmptyEnvM (m := Id) getEnv "LUNG_ADMIN_TOKEN") ||
+                (nonEmptyEnvM (m := Id) getEnv "LUNG_SUPABASE_SERVICE_ROLE_KEY")
+              wallSeconds := ((getEnv "LUNG_MICROVM_WALL_SECONDS").bind String.toNat?).getD 0 }, ?_, rfl⟩
+    simp [cloudConfigFromEnvM, hvm, hvmNe, hu, nonEmptyEnvM, htok, htokNe, cloudConfigOfEnv,
+      bind, pure]
+  | none =>
+    refine ⟨{ vmId := vmId
+              imageDigest := (getEnv "LUNG_IMAGE_DIGEST").getD ""
+              unprivilegedUser := (getEnv "USER").getD ""
+              nestedBwrap := (getEnv "LUNG_MICROVM_NESTED_BWRAP").isSome
+              hasPushToken := true
+              hasRootSecrets :=
+                (nonEmptyEnvM (m := Id) getEnv "DOPPLER_TOKEN") ||
+                (nonEmptyEnvM (m := Id) getEnv "LUNG_ADMIN_TOKEN") ||
+                (nonEmptyEnvM (m := Id) getEnv "LUNG_SUPABASE_SERVICE_ROLE_KEY")
+              wallSeconds := ((getEnv "LUNG_MICROVM_WALL_SECONDS").bind String.toNat?).getD 0 }, ?_, rfl⟩
+    simp [cloudConfigFromEnvM, hvm, hvmNe, hu, nonEmptyEnvM, htok, htokNe, cloudConfigOfEnv,
+      bind, pure]
+
+/-- **`cloudConfigFromEnvM` propagates `DOPPLER_TOKEN` into `hasRootSecrets = true` (on `Id`),
+so `validateConfig` refuses it.** -/
+theorem cloudConfigFromEnvM_doppler_token_sets_rootSecrets (getEnv : String → Option String)
+    (vmId tok : String) (hvm : getEnv "LUNG_MICROVM_ID" = some vmId) (hvmNe : vmId.isEmpty = false)
+    (htok : getEnv "DOPPLER_TOKEN" = some tok) (htokNe : tok.isEmpty = false) :
+    ∃ vm, cloudConfigFromEnvM (m := Id) getEnv = some (.cloud vm) ∧ vm.hasRootSecrets = true := by
+  cases hu : getEnv "LUNG_MICROVM_USER" with
+  | some u =>
+    refine ⟨{ vmId := vmId
+              imageDigest := (getEnv "LUNG_IMAGE_DIGEST").getD ""
+              unprivilegedUser := u
+              nestedBwrap := (getEnv "LUNG_MICROVM_NESTED_BWRAP").isSome
+              hasPushToken :=
+                (nonEmptyEnvM (m := Id) getEnv "GITHUB_TOKEN") ||
+                (nonEmptyEnvM (m := Id) getEnv "GH_TOKEN") ||
+                (nonEmptyEnvM (m := Id) getEnv "LUNG_PUSH_TOKEN")
+              hasRootSecrets := true
+              wallSeconds := ((getEnv "LUNG_MICROVM_WALL_SECONDS").bind String.toNat?).getD 0 }, ?_, rfl⟩
+    simp [cloudConfigFromEnvM, hvm, hvmNe, hu, nonEmptyEnvM, htok, htokNe, cloudConfigOfEnv,
+      bind, pure]
+  | none =>
+    refine ⟨{ vmId := vmId
+              imageDigest := (getEnv "LUNG_IMAGE_DIGEST").getD ""
+              unprivilegedUser := (getEnv "USER").getD ""
+              nestedBwrap := (getEnv "LUNG_MICROVM_NESTED_BWRAP").isSome
+              hasPushToken :=
+                (nonEmptyEnvM (m := Id) getEnv "GITHUB_TOKEN") ||
+                (nonEmptyEnvM (m := Id) getEnv "GH_TOKEN") ||
+                (nonEmptyEnvM (m := Id) getEnv "LUNG_PUSH_TOKEN")
+              hasRootSecrets := true
+              wallSeconds := ((getEnv "LUNG_MICROVM_WALL_SECONDS").bind String.toNat?).getD 0 }, ?_, rfl⟩
+    simp [cloudConfigFromEnvM, hvm, hvmNe, hu, nonEmptyEnvM, htok, htokNe, cloudConfigOfEnv,
+      bind, pure]
+
+/-- **`procSpawnArgs` preserves `cmd`, `args`, and `cwd.map System.FilePath.mk`.** -/
+theorem procSpawnArgs_fields (cmd : String) (args : Array String) (cwd : Option String) :
+    (procSpawnArgs cmd args cwd).cmd = cmd ∧
+    (procSpawnArgs cmd args cwd).args = args ∧
+    (procSpawnArgs cmd args cwd).cwd = cwd.map System.FilePath.mk :=
+  ⟨rfl, rfl, rfl⟩
+
+/-- **`procOutputOf` preserves `exitCode.toNat`, `stdout`, and `stderr`.** -/
+theorem procOutputOf_fields (out : IO.Process.Output) :
+    (procOutputOf out).exitCode = out.exitCode.toNat ∧
+    (procOutputOf out).stdout = out.stdout ∧
+    (procOutputOf out).stderr = out.stderr :=
+  ⟨rfl, rfl, rfl⟩
+
+/-- **`procRunnerWithM` maps a `runProc` `.ok out` to `.ok (procOutputOf out)`.** -/
+theorem procRunnerWithM_ok {m : Type → Type} [Monad m] [LawfulMonad m]
+    (runProc : IO.Process.SpawnArgs → m (Except String IO.Process.Output))
+    (cmd : String) (args : Array String) (cwd : Option String) (out : IO.Process.Output)
+    (h : runProc (procSpawnArgs cmd args cwd) = pure (.ok out)) :
+    procRunnerWithM runProc cmd args cwd = pure (.ok (procOutputOf out)) := by
+  simp [procRunnerWithM, h]
+
+/-- **`procRunnerWithM` maps a `runProc` `.error err` to `.error err`.** -/
+theorem procRunnerWithM_error {m : Type → Type} [Monad m] [LawfulMonad m]
+    (runProc : IO.Process.SpawnArgs → m (Except String IO.Process.Output))
+    (cmd : String) (args : Array String) (cwd : Option String) (err : String)
+    (h : runProc (procSpawnArgs cmd args cwd) = pure (.error err)) :
+    procRunnerWithM runProc cmd args cwd = pure (.error err) := by
+  simp [procRunnerWithM, h]
+
 /-! ## Non-Vacuity Witnesses -/
 
 private def sampleHostPolicy : HostJailPolicy :=
@@ -722,5 +912,29 @@ example :
     prepareGuestSpawnM (m := Except String) Except.error
       (.cloud { sampleMicroVm with unprivilegedUser := "root" }) "/usr/bin/python3" ["guest.py"] "/var/tmp/worktree-a" =
       .error "root user is forbidden in cloud microVM" := rfl
+
+-- Witness: cloudConfigFromEnvM returns none when LUNG_MICROVM_ID is absent, and flags push tokens fail-closed.
+example :
+    cloudConfigFromEnvM (m := Id) (fun _ => none) = none := rfl
+
+example :
+    (cloudConfigFromEnvM (m := Id) fun k =>
+      match k with
+      | "LUNG_MICROVM_ID" => some "vm-001"
+      | "LUNG_IMAGE_DIGEST" => some "sha256:abc"
+      | "USER" => some "worker"
+      | "LUNG_MICROVM_WALL_SECONDS" => some "900"
+      | "GITHUB_TOKEN" => some "ghp_secret"
+      | _ => none).bind (fun cfg => match validateConfig cfg with | .error r => some r | .ok _ => none) =
+      some .pushTokenForbiddenInCloudVm := by decide +kernel
+
+-- Witness: procRunnerWithM maps IO.Process.Output and runner errors accurately.
+example :
+    procRunnerWithM (m := Id) (fun _ => .ok { exitCode := 0, stdout := "hi", stderr := "" }) "echo" #["hi"] none =
+      .ok { exitCode := 0, stdout := "hi", stderr := "" } := rfl
+
+example :
+    procRunnerWithM (m := Id) (fun _ => .error "enoent") "bad" #[] none =
+      .error "enoent" := rfl
 
 end LungSpec.JailPort

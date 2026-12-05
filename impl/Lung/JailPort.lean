@@ -31,12 +31,12 @@ abbrev ProcOutput := LungSpec.JailPort.ProcOutput
 abbrev ProcRunner := LungSpec.JailPort.ProcRunnerM IO
 
 /-- Default process runner backed by `IO.Process.output`. -/
-def ioProcRunner : ProcRunner := fun cmd args cwd => do
-  try
-    let out ← IO.Process.output { cmd, args, cwd := cwd.map System.FilePath.mk }
-    pure (.ok { exitCode := out.exitCode.toNat, stdout := out.stdout, stderr := out.stderr })
-  catch e =>
-    pure (.error (toString e))
+def ioProcRunner : ProcRunner :=
+  LungSpec.JailPort.procRunnerWithM fun sa => do
+    try
+      pure (.ok (← IO.Process.output sa))
+    catch e =>
+      pure (.error (toString e))
 
 /-- Human-readable refusal message for `LungSpec.JailPort.JailRefusal`. -/
 abbrev refusalMessage : JailRefusal → String := JailRefusal.message
@@ -56,21 +56,8 @@ def prepareGuestSpawn (cfg : JailConfig) (command : String) (args : List String)
   LungSpec.JailPort.prepareGuestSpawnM (fun msg => throw (IO.userError msg)) cfg command args workdir
 
 /-- Read optional cloud microVM jail configuration from the process environment. -/
-def cloudConfigFromEnv : IO (Option JailConfig) := do
-  let vmId ← IO.getEnv "LUNG_MICROVM_ID"
-  let imageDigest ← IO.getEnv "LUNG_IMAGE_DIGEST"
-  let user ← match ← IO.getEnv "LUNG_MICROVM_USER" with
-    | some u => pure (some u)
-    | none => IO.getEnv "USER"
-  let wallSec ← IO.getEnv "LUNG_MICROVM_WALL_SECONDS"
-  let nestedBwrap := (← IO.getEnv "LUNG_MICROVM_NESTED_BWRAP").isSome
-  let nonEmpty (k : String) : IO Bool := do
-    match ← IO.getEnv k with
-    | some v => pure (!v.isEmpty)
-    | none => pure false
-  let hasPushToken := (← nonEmpty "GITHUB_TOKEN") || (← nonEmpty "GH_TOKEN") || (← nonEmpty "LUNG_PUSH_TOKEN")
-  let hasRootSecrets := (← nonEmpty "DOPPLER_TOKEN") || (← nonEmpty "LUNG_ADMIN_TOKEN") || (← nonEmpty "LUNG_SUPABASE_SERVICE_ROLE_KEY")
-  pure (cloudConfigOfEnv vmId imageDigest user wallSec nestedBwrap hasPushToken hasRootSecrets)
+def cloudConfigFromEnv : IO (Option JailConfig) :=
+  LungSpec.JailPort.cloudConfigFromEnvM (m := IO) fun k => IO.getEnv k
 
 /-- Environment overrides for running `guest.py` directly inside an ephemeral cloud microVM. -/
 def guestEnv (p : LungSpec.Jail.Policy) : Array (String × Option String) :=
