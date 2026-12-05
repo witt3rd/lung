@@ -1,0 +1,82 @@
+{
+  "initiative_id": "27728d5d-4a03-4918-8a28-6d763c9274b2",
+  "initiative_slug": "I-14",
+  "assessment": {
+    "current_state": "All 6 items from wave 3 (plan-I-14-3.json) have landed on main: GET /v1/views/health.v1, GET /v1/views/reports.v1, typed HealthViewData/ReportsViewData decoders in ui/src/lib/gateway.ts, UnderHoodView health metrics, StewardDrawer reports feed, and headless Chromium fixture coverage. Against docs/studies/shared-ui/gateway.md (\u00a72) and docs/studies/shared-ui/plan.md (Slice 5 & \u00a76), the local gateway and UI still lack three core contract pieces before Loamis adoption: (1) idempotency_key deduplication (backed by lung.sent) and two-phase Confirmation tokens/nonces with POST /v1/commands/approve_confirmation for consequential commands (cancel on claimed runs, resubmit, fleet/project holds, charter-modifying answer_ask, and over-budget submit); (2) GET /v1/views/backlog.v1 (project dependency DAG combining lung.items, lung.item_deps, and live queue state); and (3) typed client support in ui/src/lib/gateway.ts plus interactive Confirmation flow in WorkUnitDrawer.svelte / SubmitWorkModal.svelte / QueueView.svelte and headless Chromium fixture coverage.",
+    "rationale": "Hardening the command boundary with idempotency_key deduplication and two-phase Confirmation (approve_confirmation + confirmation_required responses) and delivering the remaining 9th gateway view (backlog.v1) in ~150-line, offline-verifiable slices completes the Shared UI gateway contract (docs/studies/shared-ui/gateway.md) so operators can safely execute consequential actions with double-tap protection and inspect project dependency DAGs before Loamis mounts @lung/ui. Every item is scoped strictly to gateway/server.ts, scripts/test_gateway_read.sh, ui/, or scripts/test_ui_fixtures.sh (never touching Lean core, lakefile.lean, .land/areas.json, or files held by active waves I-03, I-04, I-15, I-20, I-21), and items sharing gateway/server.ts + scripts/test_gateway_read.sh or ui/src/lib/gateway.ts are serialized via explicit deps.",
+    "priorities": "P0: (1) i14-gateway-idempotency-confirmation (add idempotency_key deduplication via lung.sent and two-phase Confirmation issuance + POST /v1/commands/approve_confirmation to gateway/server.ts and scripts/test_gateway_read.sh); (2) i14-gateway-backlog-view (add GET /v1/views/backlog.v1 project dependency DAG projection to gateway/server.ts and scripts/test_gateway_read.sh, serialized after idempotency/confirmation); (3) i14-ui-gateway-client-confirm-backlog (add idempotency_key auto-generation, ConfirmationRequired handling, approveConfirmation(), and backlog() decoder/method to ui/src/lib/gateway.ts). P1: (4) i14-ui-confirmation-wiring (wire two-phase Confirmation prompt using Confirmation.svelte into WorkUnitDrawer.svelte and SubmitWorkModal.svelte when consequential commands return confirmation_required); (5) i14-ui-backlog-dag-panel (surface backlog.v1 dependency DAG status in InitiativeDrawer.svelte / GoalDetailView.svelte); (6) i14-ui-confirm-backlog-fixture-coverage (add confirmation-dialog and backlog-dag headless Chromium fixture checks in ui/scripts/fixture-shots.mjs and scripts/test_ui_fixtures.sh).",
+    "risks": "Worker sandboxes are offline and cannot connect to Postgres directly; gateway routes are verified offline via mock psql in scripts/test_gateway_read.sh and UI changes are verified offline via headless Chromium in scripts/test_ui_fixtures.sh. Concurrent edits to gateway/server.ts and scripts/test_gateway_read.sh are prevented by explicit deps serialization."
+  },
+  "items": [
+    {
+      "slug": "i14-gateway-idempotency-confirmation",
+      "title": "Shared UI (I-14): add idempotency_key deduplication and two-phase Confirmation (approve_confirmation) to gateway/server.ts and test_gateway_read.sh",
+      "files": [
+        "gateway/server.ts",
+        "scripts/test_gateway_read.sh"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i14-gateway-backlog-view",
+      "title": "Shared UI (I-14): add GET /v1/views/backlog.v1 (project dependency DAG over lung.items, lung.item_deps, and live queue state) to gateway/server.ts and test_gateway_read.sh",
+      "files": [
+        "gateway/server.ts",
+        "scripts/test_gateway_read.sh"
+      ],
+      "deps": [
+        "i14-gateway-idempotency-confirmation"
+      ],
+      "priority": 0
+    },
+    {
+      "slug": "i14-ui-gateway-client-confirm-backlog",
+      "title": "Shared UI (I-14): add idempotency_key, confirmation_required handling, approveConfirmation(), and backlog.v1 decoder/method to ui/src/lib/gateway.ts",
+      "files": [
+        "ui/src/lib/gateway.ts"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i14-ui-confirmation-wiring",
+      "title": "Shared UI (I-14): wire two-phase Confirmation.svelte prompt for consequential commands in WorkUnitDrawer.svelte and SubmitWorkModal.svelte",
+      "files": [
+        "ui/src/lib/WorkUnitDrawer.svelte",
+        "ui/src/lib/SubmitWorkModal.svelte"
+      ],
+      "deps": [
+        "i14-gateway-idempotency-confirmation",
+        "i14-ui-gateway-client-confirm-backlog"
+      ],
+      "priority": 1
+    },
+    {
+      "slug": "i14-ui-backlog-dag-panel",
+      "title": "Shared UI (I-14): surface backlog.v1 dependency DAG status in ui/src/lib/InitiativeDrawer.svelte and ui/src/lib/GoalDetailView.svelte",
+      "files": [
+        "ui/src/lib/InitiativeDrawer.svelte",
+        "ui/src/lib/GoalDetailView.svelte"
+      ],
+      "deps": [
+        "i14-gateway-backlog-view",
+        "i14-ui-gateway-client-confirm-backlog"
+      ],
+      "priority": 1
+    },
+    {
+      "slug": "i14-ui-confirm-backlog-fixture-coverage",
+      "title": "Shared UI (I-14): add confirmation-prompt and backlog-dag headless Chromium fixture coverage in ui/scripts/fixture-shots.mjs and scripts/test_ui_fixtures.sh",
+      "files": [
+        "ui/scripts/fixture-shots.mjs",
+        "scripts/test_ui_fixtures.sh"
+      ],
+      "deps": [
+        "i14-ui-confirmation-wiring",
+        "i14-ui-backlog-dag-panel"
+      ],
+      "priority": 1
+    }
+  ]
+}
