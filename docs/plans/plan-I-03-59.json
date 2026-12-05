@@ -1,0 +1,89 @@
+{
+  "initiative_id": "64e3d2f6-51b9-4263-880b-0726c9aa12e9",
+  "initiative_slug": "I-03",
+  "assessment": {
+    "current_state": "Offline ClosureGate measurements across all 12 scoreboard binaries on main (ac8503d) show: (1) lung-serve: 21285 unspecified (down -433 from 21718 banked floor, 0 deciding, 90.70% specified share \u2014 ready to bank; unheld UNVERIFIED mass includes Lung.DispatchRunCli 282, Lung.Dispatch 41); (2) lung-orchestrate: 3167 unspecified (down -173 from 3340 banked floor, 0 deciding, 97.76% specified share \u2014 ready to bank; unheld UNVERIFIED mass includes Lung.CloudLander 191, Lung.OrchestrateLander 95, Lung.LandAuth 73, Lung.OrchestrateAgent 33); (3) lung-telemetry: 291 unspecified (down -20 from 311 banked floor, 0 deciding, 99.62% specified share \u2014 ready to bank; remaining UNVERIFIED mass is Lung.TelemetryShip 99, Lung.SinkClickHouse 81, Lung.SinkOtlp 69); (4) lung-dispatch: 9988 unspecified (down -1629 from 11617 banked floor, 0 deciding, 91.78% specified share; floor file held by I-03-57); (5) lung-agent (35672, 0 deciding, 91.89%), lung-protected (65, 0 deciding, 99.47%), lung-queue (14192, 0 deciding, 93.56%), lung-judge-report (657, 0 deciding, 98.45%), and skeleton (2365, 0 deciding, 56.58%; 1712 UNVERIFIED in Lung.Skeleton) are at 0 deciding; (6) lung-steward (8630, 2 deciding defs / 491 in Lung.Steward held by I-07), lung-work (23053, 1 deciding def / 1046 in Lung.WorkMain held by I-13), and lung-onboard (14378, 6 deciding defs / 2145 in Lung.CloudProbe/Lung.OnboardMain held by I-15) have deciding defs held by active initiatives.",
+    "rationale": "Per AGENTS.md (spec-first, proofs over tests, generic/open-source) and decision 0064 (absolute unspecified-mass floor), wave 59 banks the three newly improved 0-deciding floors whose previous bank commits landed on main (lung-serve, lung-orchestrate, lung-telemetry) and shrinks UNVERIFIED adapter/entrypoint mass in five clean, unheld modules into LungSpec with theorems and non-vacuity witnesses, avoiding every file held by active waves (I-06, I-07, I-08, I-09, I-12, I-13, I-14, I-15, I-20, I-21) and any unlanded items from I-03 waves 56-58: (1) i03-bank-lung-serve-floor-59: bank improved 0-deciding lung-serve unspecified-mass floor (21718 -> <=21285) in scripts/scoreboard/lung-serve.txt; (2) i03-bank-lung-orchestrate-floor-59: bank improved 0-deciding lung-orchestrate unspecified-mass floor (3340 -> <=3167) in scripts/scoreboard/lung-orchestrate.txt; (3) i03-bank-lung-telemetry-floor-59: bank improved 0-deciding lung-telemetry unspecified-mass floor (311 -> <=291) in scripts/scoreboard/lung-telemetry.txt; (4) i03-skeleton-main-to-spec: move Skeleton.rssKB and Skeleton.main loop/state orchestration into spec/LungSpec/SkeletonPlan.lean with theorems and non-vacuity witnesses (shrink 1712 UNVERIFIED mass in skeleton); (5) i03-dispatch-run-cli-to-spec: move Lung.DispatchRunCli.main spec-binding and IO-hook lifting into spec/LungSpec/DispatchRunCliRead.lean with theorems and non-vacuity witnesses (shrink 282 UNVERIFIED mass in lung-dispatch and lung-serve); (6) i03-cloud-lander-hooks-to-spec: move Lung.CloudLander pushWith/pushFromEnvWith/validatePort/pushPort hook bindings into spec/LungSpec/CloudLanderPlan.lean with theorems and non-vacuity witnesses (shrink 191 UNVERIFIED mass in lung-orchestrate); (7) i03-sink-clickhouse-hooks-to-spec: move Lung.SinkClickHouse.mkHandle/openWith/open? lift bindings into spec/LungSpec/TelemetryShip.lean with theorems and non-vacuity witnesses (shrink 81 UNVERIFIED mass in lung-telemetry); (8) i03-sink-otlp-hooks-to-spec: move Lung.SinkOtlp.mkHandle/openWith/open? lift bindings into spec/LungSpec/TelemetryOtlp.lean with theorems and non-vacuity witnesses (shrink 69 UNVERIFIED mass in lung-telemetry).",
+    "priorities": "P0: (1) i03-bank-lung-serve-floor-59 (bank 21718 -> <=21285); (2) i03-bank-lung-orchestrate-floor-59 (bank 3340 -> <=3167); (3) i03-bank-lung-telemetry-floor-59 (bank 311 -> <=291). P1: (4) i03-skeleton-main-to-spec (shrink Lung.Skeleton 1712 UNVERIFIED mass in skeleton); (5) i03-dispatch-run-cli-to-spec (shrink Lung.DispatchRunCli 282 UNVERIFIED mass in lung-dispatch and lung-serve); (6) i03-cloud-lander-hooks-to-spec (shrink Lung.CloudLander 191 UNVERIFIED mass in lung-orchestrate); (7) i03-sink-clickhouse-hooks-to-spec (shrink Lung.SinkClickHouse 81 UNVERIFIED mass in lung-telemetry); (8) i03-sink-otlp-hooks-to-spec (shrink Lung.SinkOtlp 69 UNVERIFIED mass in lung-telemetry).",
+    "risks": "Worker sandboxes are offline and cannot connect to Postgres, so all 8 items are strictly offline-verifiable via `lake env lean --run scripts/ClosureGate.lean --module ... --entry ... --handlers --top`, `lake build`, `lung-check`, `scripts/scoreboard.sh --selftest`, and `scripts/tier1.sh`. Remaining deciding defs in Steward.lean (I-07), WorkMain.lean (I-13), and CloudProbe.lean/OnboardMain.lean (I-15) are intentionally deferred while those initiatives hold them. Floor re-banking for lung-dispatch (held by I-03-57) and for lung-steward, lung-work, and lung-onboard (deciding > 0) is also deferred. None of the 8 items touch any file held by active waves (I-06..I-21) or unlanded I-03 waves, and all 8 items are strictly file-disjoint."
+  },
+  "items": [
+    {
+      "slug": "i03-bank-lung-serve-floor-59",
+      "title": "Scores (I-03): bank improved 0-deciding lung-serve unspecified-mass floor (21718 -> <=21285) in scripts/scoreboard/lung-serve.txt",
+      "files": [
+        "scripts/scoreboard/lung-serve.txt"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i03-bank-lung-orchestrate-floor-59",
+      "title": "Scores (I-03): bank improved 0-deciding lung-orchestrate unspecified-mass floor (3340 -> <=3167) in scripts/scoreboard/lung-orchestrate.txt",
+      "files": [
+        "scripts/scoreboard/lung-orchestrate.txt"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i03-bank-lung-telemetry-floor-59",
+      "title": "Scores (I-03): bank improved 0-deciding lung-telemetry unspecified-mass floor (311 -> <=291) in scripts/scoreboard/lung-telemetry.txt",
+      "files": [
+        "scripts/scoreboard/lung-telemetry.txt"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i03-skeleton-main-to-spec",
+      "title": "Scores (I-03): move Skeleton rssKB/main loop orchestration into LungSpec.SkeletonPlan with theorems (shrink 1712 UNVERIFIED mass in skeleton)",
+      "files": [
+        "spec/LungSpec/SkeletonPlan.lean",
+        "impl/Lung/Skeleton.lean"
+      ],
+      "deps": [],
+      "priority": 1
+    },
+    {
+      "slug": "i03-dispatch-run-cli-to-spec",
+      "title": "Scores (I-03): move Lung.DispatchRunCli.main spec-binding into LungSpec.DispatchRunCliRead with theorems (shrink 282 UNVERIFIED mass in lung-dispatch and lung-serve)",
+      "files": [
+        "spec/LungSpec/DispatchRunCliRead.lean",
+        "impl/Lung/DispatchRunCli.lean"
+      ],
+      "deps": [],
+      "priority": 1
+    },
+    {
+      "slug": "i03-cloud-lander-hooks-to-spec",
+      "title": "Scores (I-03): move Lung.CloudLander hook bindings into LungSpec.CloudLanderPlan with theorems (shrink 191 UNVERIFIED mass in lung-orchestrate)",
+      "files": [
+        "spec/LungSpec/CloudLanderPlan.lean",
+        "impl/Lung/CloudLander.lean"
+      ],
+      "deps": [],
+      "priority": 1
+    },
+    {
+      "slug": "i03-sink-clickhouse-hooks-to-spec",
+      "title": "Scores (I-03): move Lung.SinkClickHouse hook bindings into LungSpec.TelemetryShip with theorems (shrink 81 UNVERIFIED mass in lung-telemetry)",
+      "files": [
+        "spec/LungSpec/TelemetryShip.lean",
+        "impl/Lung/SinkClickHouse.lean"
+      ],
+      "deps": [],
+      "priority": 1
+    },
+    {
+      "slug": "i03-sink-otlp-hooks-to-spec",
+      "title": "Scores (I-03): move Lung.SinkOtlp hook bindings into LungSpec.TelemetryOtlp with theorems (shrink 69 UNVERIFIED mass in lung-telemetry)",
+      "files": [
+        "spec/LungSpec/TelemetryOtlp.lean",
+        "impl/Lung/SinkOtlp.lean"
+      ],
+      "deps": [],
+      "priority": 1
+    }
+  ]
+}
