@@ -2382,7 +2382,44 @@ left join pgmq.a_pool a on a.msg_id = o.msg_id
 where o.q = 'pool'
   and (nullif(:'project', '') is null or coalesce(nullif(o.body->>'project', ''), nullif(a.message->>'project', ''), '') = :'project')`;
 
-      const [pageRes, outcomesRes] = await Promise.all([
+      const backlogReadySql = `/* gateway_queue_backlog_ready */ select coalesce(jsonb_agg(jsonb_build_object(
+  'key', it.slug,
+  'row', jsonb_build_object(
+    'id', it.slug,
+    'project', coalesce(p.slug, s.slug, ''),
+    'title', coalesce(it.title, ''),
+    'class', 'impl',
+    'priority', it.priority,
+    'state', case
+      when exists (
+        select 1 from lung.item_deps d
+        join lung.items di on di.item_id = d.depends_on_item_id
+        where d.item_id = it.item_id and di.status <> 'landed'
+      ) then 'held'
+      else 'ready'
+    end,
+    'holder', null,
+    'deps', coalesce((
+      select jsonb_agg(di.slug order by di.slug)
+      from lung.item_deps d join lung.items di on di.item_id = d.depends_on_item_id
+      where d.item_id = it.item_id and di.status <> 'landed'
+    ), '[]'::jsonb),
+    'at', floor(extract(epoch from it.updated_at))::bigint,
+    'wall_seconds', null,
+    'spent_pico', null,
+    'block_kind', null,
+    'landed_sha', null
+  )
+) order by it.priority asc, it.updated_at desc), '[]'::jsonb)::text
+from lung.items it
+join lung.initiatives ini on ini.initiative_id = it.initiative_id
+left join lung.projects p on p.project_id = it.project_id
+left join lung.scopes s on s.project_id = it.project_id
+where ini.status = 'active'
+  and it.status = 'ready'
+  and (nullif(:'project', '') is null or coalesce(p.slug, s.slug, '') = :'project')`;
+
+      const [pageRes, outcomesRes, backlogReadyRes] = await Promise.all([
         runCachedView(queueArgs, refresh),
         runCachedPsql(
           JSON.stringify(["queue.v1:outcomes", projParam]),
@@ -2390,12 +2427,33 @@ where o.q = 'pool'
           [["project", projParam]],
           refresh,
         ),
+        runCachedPsql(
+          JSON.stringify(["queue.v1:backlog_ready", projParam]),
+          backlogReadySql,
+          [["project", projParam]],
+          refresh,
+        ).catch(() => ({ ok: false as const, code: 1, error: "optional" })),
       ]);
       if (!pageRes.ok) return failClosed(res, headers, "queue.v1", pageRes);
       if (!outcomesRes.ok) return failClosed(res, headers, "queue.v1", outcomesRes);
 
       const pageRaw = objOf(pageRes.json);
-      const rawItems = arrOf(pageRaw.items);
+      const baseItems = arrOf(pageRaw.items);
+      const seenIds = new Set(baseItems.map((e) => String(objOf(objOf(e).row).id ?? objOf(e).key ?? "")));
+      const backlogReadyItems = backlogReadyRes.ok && Array.isArray(backlogReadyRes.json)
+        ? backlogReadyRes.json.filter((e) => {
+            const r = objOf(objOf(e).row);
+            const id = String(r.id ?? "");
+            if (!id || seenIds.has(id)) return false;
+            if (pg.value.q) {
+              const q = pg.value.q.toLowerCase();
+              const hay = `${id} ${String(r.title ?? "")} ${String(r.project ?? "")}`.toLowerCase();
+              if (!hay.includes(q)) return false;
+            }
+            return true;
+          })
+        : [];
+      const rawItems = [...backlogReadyItems, ...baseItems];
       const rawOutcomes = arrOf(outcomesRes.json);
 
       // Build (at_us, msg_id) lookup by item id for cursor filtering on outcome-backed items.

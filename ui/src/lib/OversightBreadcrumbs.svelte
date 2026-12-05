@@ -131,7 +131,7 @@
       Causality
     </button>
     <button type="button" class="btn-ghost btn-sm" class:pill-active={activeUtility === "queue"} onclick={() => onSetUtility(activeUtility === "queue" ? "none" : "queue")}>
-      Queue ({queueTotal})
+      Queue
     </button>
     <button type="button" class="btn-ghost btn-sm" class:pill-active={activeUtility === "decisions"} onclick={() => onSetUtility(activeUtility === "decisions" ? "none" : "decisions")}>
       Decisions
