@@ -1,0 +1,89 @@
+{
+  "initiative_id": "64e3d2f6-51b9-4263-880b-0726c9aa12e9",
+  "initiative_slug": "I-03",
+  "assessment": {
+    "current_state": "Offline ClosureGate measurements across all 12 scoreboard binaries on main (2aef93c) show: (1) lung-dispatch: 9581 unspecified (down -2036 from 11617 banked floor, 0 deciding, 92.17% specified share \u2014 ready to bank); (2) lung-agent: 34448 unspecified (down -1224 from 35672 banked floor, 0 deciding, 92.19% specified share \u2014 ready to bank, with remaining handler mass in Lung.CoreMain 12040, Lung.Python 3454, Lung.Interp 3418, Lung.Roles 2633, Lung.Llm 1985, Lung.Instances 1856, Lung.Jnl 1730, Lung.ModelCall 1015, Lung.Judge 799, Lung.Store 586, Lung.Http 571, Lung.Env 527, Lung.Copilot 509); (3) lung-serve: 20878 unspecified (down -407 from 21285 banked floor, 0 deciding, 90.91% specified share \u2014 ready to bank); (4) skeleton: 880 unspecified (down -1485 from 2365 banked floor, 0 deciding, 83.95% specified share \u2014 floor file held by I-03-60); (5) lung-orchestrate (3167, 0 deciding, 97.76%), lung-telemetry (275, 0 deciding, 99.64%), and lung-protected (65, 0 deciding, 99.47%) are at their banked 0-deciding floors; (6) lung-queue (14192 vs 9500 floor, 0 deciding, 93.56%) and lung-judge-report (657 vs 541 floor, 0 deciding, 98.45%) have 0 deciding mass; (7) lung-steward (8630, 491 deciding in Lung.Steward held by I-07), lung-work (23053, 1046 deciding in Lung.WorkMain held by I-13), and lung-onboard (14378, 2145 deciding in Lung.CloudProbe/Lung.OnboardMain held by I-15) have deciding defs held by active initiatives.",
+    "rationale": "Per AGENTS.md (spec-first, proofs over tests, generic/open-source) and decision 0064 (absolute unspecified-mass floor), wave 61 banks the three newly improved 0-deciding floors (lung-dispatch 11617 -> <=9581, lung-agent 35672 -> <=34448, lung-serve 21285 -> <=20878) and burns down the next five largest unheld handler modules in lung-agent (and lung-orchestrate) by moving hook-bundle wrappers and pure/monadic assembly into LungSpec with theorems and non-vacuity witnesses, strictly avoiding every file held by active waves (I-06, I-07, I-08, I-09, I-11, I-12, I-13, I-14, I-15, I-19, I-20, I-21) and I-03-60: (1) i03-bank-lung-dispatch-floor-61: bank improved 0-deciding lung-dispatch floor (11617 -> <=9581) in scripts/scoreboard/lung-dispatch.txt; (2) i03-bank-lung-agent-floor-61: bank improved 0-deciding lung-agent floor (35672 -> <=34448) in scripts/scoreboard/lung-agent.txt; (3) i03-bank-lung-serve-floor-61: bank improved 0-deciding lung-serve floor (21285 -> <=20878) in scripts/scoreboard/lung-serve.txt; (4) i03-jnl-open-hooks-to-spec: move Jnl openPorts/appendPorts/inspectPorts/Journal.open hook wrappers into spec/LungSpec/JournalOpen.lean with theorems and non-vacuity witnesses (shrink 1730 handler mass in lung-agent and 913 in lung-orchestrate); (5) i03-judge-post-hooks-to-spec: move Judge post/appendRecord/readText?/run hook wrappers into spec/LungSpec/JudgeRead.lean with theorems and non-vacuity witnesses (shrink 799 handler mass in lung-agent and 570 in lung-orchestrate); (6) i03-store-ref-hooks-to-spec: move Store put/excerpt and Reasoning environ/record hook wrappers into spec/LungSpec/StorePlan.lean with theorems and non-vacuity witnesses (shrink 586 handler mass in lung-agent); (7) i03-env-profile-to-spec: move Env profileOf/note/put/excerpt orchestration into spec/LungSpec/RoleGuard.lean with theorems and non-vacuity witnesses (shrink 527 handler mass in lung-agent); (8) i03-copilot-hooks-to-spec: move Copilot save/load/bearer/importFromPi hook-bundle wrappers into spec/LungSpec/CopilotRead.lean with theorems and non-vacuity witnesses (shrink 509 handler mass in lung-agent).",
+    "priorities": "P0: (1) i03-bank-lung-dispatch-floor-61 (bank 11617 -> <=9581); (2) i03-bank-lung-agent-floor-61 (bank 35672 -> <=34448); (3) i03-bank-lung-serve-floor-61 (bank 21285 -> <=20878). P1: (4) i03-jnl-open-hooks-to-spec (shrink Lung.Jnl 1730 handler mass in lung-agent, 913 in lung-orchestrate); (5) i03-judge-post-hooks-to-spec (shrink Lung.Judge 799 handler mass in lung-agent, 570 in lung-orchestrate); (6) i03-store-ref-hooks-to-spec (shrink Lung.Store 586 handler mass in lung-agent); (7) i03-env-profile-to-spec (shrink Lung.Env 527 handler mass in lung-agent); (8) i03-copilot-hooks-to-spec (shrink Lung.Copilot 509 handler mass in lung-agent).",
+    "risks": "Worker sandboxes are offline and cannot connect to Postgres, so all 8 items are strictly offline-verifiable via `lake env lean --run scripts/ClosureGate.lean --module ... --entry ... --handlers --top`, `lake build`, `lung-check`, `scripts/scoreboard.sh --selftest`, and `scripts/tier1.sh`. Remaining deciding defs in Steward.lean (I-07), WorkMain.lean (I-13), and CloudProbe.lean/OnboardMain.lean (I-15) are intentionally deferred while those initiatives hold them. Floor re-banking for skeleton (held by I-03-60) and for lung-steward, lung-work, and lung-onboard (deciding > 0) is also deferred. None of the 8 items touch any file held by active waves (I-06..I-21) or I-03-60, and all 8 items are strictly file-disjoint."
+  },
+  "items": [
+    {
+      "slug": "i03-bank-lung-dispatch-floor-61",
+      "title": "Scores (I-03): bank improved 0-deciding lung-dispatch unspecified-mass floor (11617 -> <=9581) in scripts/scoreboard/lung-dispatch.txt",
+      "files": [
+        "scripts/scoreboard/lung-dispatch.txt"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i03-bank-lung-agent-floor-61",
+      "title": "Scores (I-03): bank improved 0-deciding lung-agent unspecified-mass floor (35672 -> <=34448) in scripts/scoreboard/lung-agent.txt",
+      "files": [
+        "scripts/scoreboard/lung-agent.txt"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i03-bank-lung-serve-floor-61",
+      "title": "Scores (I-03): bank improved 0-deciding lung-serve unspecified-mass floor (21285 -> <=20878) in scripts/scoreboard/lung-serve.txt",
+      "files": [
+        "scripts/scoreboard/lung-serve.txt"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i03-jnl-open-hooks-to-spec",
+      "title": "Scores (I-03): move Jnl openPorts/appendPorts/inspectPorts/Journal.open hook wrappers into LungSpec.JournalOpen with theorems (shrink lung-agent and lung-orchestrate handler mass)",
+      "files": [
+        "spec/LungSpec/JournalOpen.lean",
+        "impl/Lung/Jnl.lean"
+      ],
+      "deps": [],
+      "priority": 1
+    },
+    {
+      "slug": "i03-judge-post-hooks-to-spec",
+      "title": "Scores (I-03): move Judge post/appendRecord/readText?/run hook wrappers into LungSpec.JudgeRead with theorems (shrink lung-agent and lung-orchestrate handler mass)",
+      "files": [
+        "spec/LungSpec/JudgeRead.lean",
+        "impl/Lung/Judge.lean"
+      ],
+      "deps": [],
+      "priority": 1
+    },
+    {
+      "slug": "i03-store-ref-hooks-to-spec",
+      "title": "Scores (I-03): move Store put/excerpt and Reasoning environ/record hook wrappers into LungSpec.StorePlan with theorems (shrink lung-agent handler mass)",
+      "files": [
+        "spec/LungSpec/StorePlan.lean",
+        "impl/Lung/Store.lean"
+      ],
+      "deps": [],
+      "priority": 1
+    },
+    {
+      "slug": "i03-env-profile-to-spec",
+      "title": "Scores (I-03): move Env profileOf/note/put/excerpt orchestration into LungSpec.RoleGuard with theorems (shrink lung-agent handler mass)",
+      "files": [
+        "spec/LungSpec/RoleGuard.lean",
+        "impl/Lung/Env.lean"
+      ],
+      "deps": [],
+      "priority": 1
+    },
+    {
+      "slug": "i03-copilot-hooks-to-spec",
+      "title": "Scores (I-03): move Copilot save/load/bearer/importFromPi hook-bundle wrappers into LungSpec.CopilotRead with theorems (shrink lung-agent handler mass)",
+      "files": [
+        "spec/LungSpec/CopilotRead.lean",
+        "impl/Lung/Copilot.lean"
+      ],
+      "deps": [],
+      "priority": 1
+    }
+  ]
+}
