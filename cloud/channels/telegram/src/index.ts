@@ -274,8 +274,7 @@ async function handleStewardCommand(
 			}
 		}
 		lines.push('', `Tip: send \`/steward <question>\` to ask about goals, initiatives, asks, or fleet status.`);
-		const md = lines.join('
-');
+		const md = lines.join('\n');
 		const sr = await tgApi(apiBase, botToken, 'sendRichMessage', {
 			chat_id: msg.chat.id,
 			...threadOpt,
@@ -310,14 +309,9 @@ async function handleStewardCommand(
 		goals: goals.slice(0, 10).map((g) => ({ slug: g.slug, title: g.title, initiatives: g.initiatives }))
 	};
 	const groundedPrompt =
-		`[STEWARD FLEET QUERY from ${p.display_name || p.email || 'owner'}]
-` +
-		`Live fleet snapshot (JSON):
-${JSON.stringify(summaryPayload)}
-
-` +
-		`Question: ${question}
-` +
+		`[STEWARD FLEET QUERY from ${p.display_name || p.email || 'owner'}]\n` +
+		`Live fleet snapshot (JSON):\n${JSON.stringify(summaryPayload)}\n\n` +
+		`Question: ${question}\n` +
 		`Answer concisely and accurately based strictly on the live fleet snapshot above.`;
 
 	const isPrivate = msg.chat.type === 'private';
@@ -364,13 +358,10 @@ ${JSON.stringify(summaryPayload)}
 		const { done, value } = await reader.read();
 		if (done) break;
 		buf += dec.decode(value, { stream: true });
-		const frames = buf.split('
-
-');
+		const frames = buf.split('\n\n');
 		buf = frames.pop() ?? '';
 		for (const frame of frames) {
-			const dataLine = frame.split('
-').find((l) => l.startsWith('data:'));
+			const dataLine = frame.split('\n').find((l) => l.startsWith('data:'));
 			if (!dataLine) continue;
 			try {
 				const ev = JSON.parse(dataLine.slice(5).trim()) as Record<string, unknown>;
