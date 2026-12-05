@@ -17,25 +17,23 @@ open VbmOrchestrator Lung.OrchestrateAgent
 /-- The agent step's spec: the decoded run spec's agent part (`LungSpec.OrchestrateMainRead.AgentSpec`: command, cwd, environment, worktree, journal, scratch, task id, prompt, session). -/
 abbrev Spec := LungSpec.OrchestrateMainRead.AgentSpec
 
-def headOf (workdir : String) : IO (Option String) :=
-  LungSpec.OrchestrateAgentRead.headOfM (fun dir args => Lung.OrchestrateWorkspace.git dir args) workdir
+abbrev headOf : String → IO (Option String) :=
+  LungSpec.OrchestrateAgentRead.headOfGitM @Lung.OrchestrateWorkspace.git
 
 /-- One round of the worker, as the machine's event. `prev` holds the journal's spend after the previous round. -/
-def runPort (sp : Spec) (prev : IO.Ref Nat) (round : Nat) (mode : AgentMode) : IO Event :=
-  LungSpec.OrchestrateAgentRead.runPortM
-    (fun dir => IO.FS.createDirAll dir)
-    (fun p text => IO.FS.writeFile p text)
-    headOf
-    (LungSpec.OrchestrateAgentRead.runCommandM (Child := IO.Process.Child)
-      IO.Process.spawn
-      (fun child => IO.FS.Stream.ofHandle child.stdout)
-      (fun p => IO.FS.Handle.mk p .append)
-      pump
-      (fun child => child.wait)
-      sp.cwd sp.env)
+abbrev runPort (sp : Spec) : IO.Ref Nat → Nat → AgentMode → IO Event :=
+  LungSpec.OrchestrateAgentRead.runTaskPortM (Child := IO.Process.Child)
+    IO.FS.createDirAll
+    IO.FS.writeFile
+    @Lung.OrchestrateWorkspace.git
+    IO.Process.spawn
+    (fun child => IO.FS.Stream.ofHandle child.stdout)
+    (fun p => IO.FS.Handle.mk p .append)
+    pump
+    IO.Process.Child.wait
     (fun j s kh => Lung.OrchestrateEnd.readEnd j s kh)
-    prev.get
-    prev.set
-    sp.command sp.workdir sp.journal sp.scratch sp.taskId sp.prompt sp.session round mode
+    ST.Ref.get
+    ST.Ref.set
+    sp.command sp.cwd sp.env sp.workdir sp.journal sp.scratch sp.taskId sp.prompt sp.session
 
 end Lung.OrchestrateTaskAgent
