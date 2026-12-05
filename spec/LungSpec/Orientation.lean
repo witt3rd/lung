@@ -997,4 +997,66 @@ example : OrientationBundle.ofJson (Json.mkObj
 example : (sampleBundle.canonicalize.decisions.map (·.decisionNumber)) = [80, 81] := by
   simp [sampleBundle, OrientationBundle.canonicalize, decisionBefore]
 
+example : (sampleBundle.canonicalize.openAsks.map (·.askId)) = ["ask-1", "ask-2"] := by
+  simp [sampleBundle, OrientationBundle.canonicalize, askBefore]
+
+example : (sampleBundle.canonicalize.memoryRecall.map (·.bank)) = ["class-a", "domain-b"] := by
+  simp [sampleBundle, OrientationBundle.canonicalize, memoryBefore]
+
+example : sampleBundle.canonicalize.canonicalize = sampleBundle.canonicalize := by
+  simp [sampleBundle, OrientationBundle.canonicalize, decisionBefore, askBefore, memoryBefore]
+
+example : OrientationBundle.ofJson (Json.mkObj
+    [ ("identity", Json.mkObj [("slug", Json.str "w-1"), ("profile_name", Json.str "coder")])
+    , ("project", Json.mkObj [("project_id", Json.str "p-1"), ("slug", Json.str "proj"), ("kind", Json.str "repo")])
+    , ("item", Json.mkObj [("item_id", Json.str "i-1"), ("slug", Json.str "item"), ("title", Json.str "T"), ("brief", Json.str "B")])
+    , ("initiative", Json.mkObj [("initiative_id", Json.str "in-1"), ("title", Json.str "Init"), ("status", Json.str "active")])
+    , ("charter", Json.mkObj [("version", (1 : Json)), ("budget_remaining_pico", (0 : Json))])
+    ]) = .ok
+    { identity := { slug := "w-1", profileName := "coder" }
+    , project := { projectId := "p-1", slug := "proj", kind := "repo" }
+    , item := { itemId := "i-1", slug := "item", title := "T", brief := "B" }
+    , initiative := { initiativeId := "in-1", title := "Init", status := "active" }
+    , charter := { version := 1, budgetRemainingPico := 0 } } := by decide
+
+example : OrientationBundle.ofJson (Json.mkObj [("identity", Json.null)]) =
+    .error (.missing "identity") := by decide
+
+example : OrientationBundle.ofJson (Json.mkObj [("identity", Json.str "bad")]) =
+    .error (.wrongType "identity") := by decide
+
+example : OrientIdentity.ofJson (Json.mkObj [("slug", Json.str ""), ("profile_name", Json.str "coder")]) =
+    .error (.empty "slug") := by decide
+
+example : OrientItem.ofJson (Json.mkObj
+    [ ("item_id", Json.str "i-1"), ("slug", Json.str "s"), ("title", Json.str "t")
+    , ("brief", Json.str "b"), ("files", Json.arr #[Json.str "ok.lean", Json.str ""]) ]) =
+    .error (.empty "files") := by decide
+
+example : OrientCharter.ofJson (Json.mkObj [("version", (0 : Json)), ("budget_remaining_pico", (10 : Json))]) =
+    .error (.nonPositiveNat "version") := by decide
+
+example : OrientDecision.ofJson (Json.mkObj
+    [ ("decision_number", (0 : Json)), ("title", Json.str "T"), ("decision_summary", Json.str "S") ]) =
+    .error (.nonPositiveNat "decision_number") := by decide
+
+example : OrientationBundle.ofJson (Json.mkObj
+    [ ("identity", Json.mkObj
+        [ ("slug", Json.str "w-1"), ("profile_name", Json.str "coder")
+        , ("Token", Json.str "raw-tok") ]) ]) =
+    .error (.rawSecretForbidden "identity.Token") := by decide
+
+example : OrientationBundle.ofJson (Json.mkObj
+    [ ("identity", sampleBundle.identity.toJson), ("project", sampleBundle.project.toJson)
+    , ("item", sampleBundle.item.toJson), ("initiative", sampleBundle.initiative.toJson)
+    , ("charter", sampleBundle.charter.toJson)
+    , ("decisions", Json.arr #[Json.mkObj [("password", Json.str "pw")]]) ]) =
+    .error (.rawSecretForbidden "decisions[0].password") := by decide
+
+example : findSecretKeyPath "" (Json.mkObj [("token_count", (5 : Json))]) = none := by decide
+
+example : sampleBundle.renderMarkdown = sampleBundle.canonicalize.renderMarkdown := by
+  simp [OrientationBundle.renderMarkdown, sampleBundle, OrientationBundle.canonicalize,
+    decisionBefore, askBefore, memoryBefore]
+
 end LungSpec.Orientation
