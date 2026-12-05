@@ -1,4 +1,5 @@
 import LeanJson.Compat
+import Std.Time
 import LungSpec.Reattach
 import LungSpec.ServeRun
 /-! # LungSpec.ScratchSweep: grace-gated cleanup of stale scratch clones and directories (I-19)
@@ -964,4 +965,267 @@ theorem catchWrappers_witness :
    removeDirM_ok _ "/d" rfl,
    removeDirM_err _ "/d" "ebusy" rfl⟩
 
+/-- Read current epoch seconds from a `Std.Time.Timestamp` clock action `now`. -/
+def nowSecondsM {m : Type → Type} [Functor m] (now : m Std.Time.Timestamp) : m Nat :=
+  (fun t => t.toSecondsSinceUnixEpoch.val.toNat) <$> now
+
+/-- Pure `Std.Time.Timestamp` to epoch seconds conversion. -/
+theorem nowSecondsM_pure (t : Std.Time.Timestamp) :
+    nowSecondsM (m := Id) t = t.toSecondsSinceUnixEpoch.val.toNat := rfl
+
+theorem nowSecondsM_eq {m : Type → Type} [Monad m] [LawfulMonad m]
+    (now : m Std.Time.Timestamp) (t : Std.Time.Timestamp) (h : now = pure t) :
+    nowSecondsM now = pure t.toSecondsSinceUnixEpoch.val.toNat := by
+  simp [nowSecondsM, h]
+
+/-- Lift a `base`-typed `pathExists` probe into `m` for a `String` path. -/
+def pathExistsLiftM {m base : Type → Type} [Monad m] [MonadLiftT base m]
+    (pathExists : System.FilePath → base Bool) (p : String) : m Bool :=
+  liftM (pathExists (System.FilePath.mk p))
+
+/-- Lift a `base`-typed `isDir` probe into `m` via `isDirM`, failing closed (`false`) on throw. -/
+def isDirLiftM {m base : Type → Type} {ε : Type} [Monad m] [MonadExcept ε m] [MonadLiftT base m]
+    (isDir : System.FilePath → base Bool) (p : String) : m Bool :=
+  isDirM (fun fp => liftM (isDir fp)) p
+
+theorem pathExistsLiftM_id (pathExists : System.FilePath → Id Bool) (p : String) :
+    pathExistsLiftM (m := Id) pathExists p = pathExists (System.FilePath.mk p) := rfl
+
+theorem isDirLiftM_except {ε : Type} (isDir : System.FilePath → Id Bool) (p : String) :
+    isDirLiftM (m := Except ε) (ε := ε) isDir p = .ok (isDir (System.FilePath.mk p)) := by
+  simp [isDirLiftM, isDirM, tryCatch, MonadExcept.tryCatch, tryCatchThe, MonadExceptOf.tryCatch,
+    Except.tryCatch]
+  rfl
+
+/-- Check whether `/proc/<pid>/stat` exists and is not a zombie (`Z`), failing closed (`false`) if unreadable. -/
+def isPidActiveM {m : Type → Type} {ε : Type} [Monad m] [MonadExcept ε m]
+    (readFile : System.FilePath → m String) (pid : Nat) : m Bool := do
+  pure (pidActiveOfStat (← readOptM readFile (LungSpec.ServeRun.procStatPath pid)))
+
+theorem isPidActiveM_err {ε : Type} (readFile : System.FilePath → Except ε String)
+    (pid : Nat) (e : ε) (h : readFile (LungSpec.ServeRun.procStatPath pid) = .error e) :
+    isPidActiveM readFile pid = .ok false := by
+  simp [isPidActiveM, readOptM_err readFile _ e h, pidActiveOfStat]
+  rfl
+
+theorem isPidActiveM_zombie {ε : Type} (readFile : System.FilePath → Except ε String)
+    (pid : Nat) (h : readFile (LungSpec.ServeRun.procStatPath pid) = .ok (LungSpec.Reattach.statText "sleep" 'Z' 1)) :
+    isPidActiveM readFile pid = .ok false := by
+  simp [isPidActiveM, readOptM_ok readFile _ _ h]
+  rfl
+
+theorem isPidActiveM_alive {ε : Type} (readFile : System.FilePath → Except ε String)
+    (pid : Nat) (h : readFile (LungSpec.ServeRun.procStatPath pid) = .ok (LungSpec.Reattach.statText "sleep" 'S' 1)) :
+    isPidActiveM readFile pid = .ok true := by
+  simp [isPidActiveM, readOptM_ok readFile _ _ h]
+  rfl
+
+/-- Scan `<home>/runs/` for claimed `scratch` paths and active-PID-associated scratch paths
+directly from raw filesystem ports. -/
+def readRunClaimsPortM {m base : Type → Type} {ε : Type} [Monad m] [MonadExcept ε m] [MonadLiftT base m]
+    (pathExists : System.FilePath → base Bool)
+    (readDir : System.FilePath → m (Array IO.FS.DirEntry))
+    (isDir : System.FilePath → base Bool)
+    (readFile : System.FilePath → m String)
+    (home : String) : m (List String × List String) :=
+  readRunClaimsM (pathExistsLiftM pathExists) (readSubdirsM (readDirOptM readDir))
+    (isDirLiftM isDir) (readOptM readFile) (isPidActiveM readFile) home
+
+theorem readRunClaimsPortM_eq {m base : Type → Type} {ε : Type} [Monad m] [MonadExcept ε m] [MonadLiftT base m]
+    (pathExists : System.FilePath → base Bool)
+    (readDir : System.FilePath → m (Array IO.FS.DirEntry))
+    (isDir : System.FilePath → base Bool)
+    (readFile : System.FilePath → m String)
+    (home : String) :
+    readRunClaimsPortM pathExists readDir isDir readFile home =
+      readRunClaimsM (pathExistsLiftM pathExists) (readSubdirsM (readDirOptM readDir))
+        (isDirLiftM isDir) (readOptM readFile) (isPidActiveM readFile) home := rfl
+
+theorem readRunClaimsPortM_no_runs_dir {ε : Type}
+    (pathExists : System.FilePath → Id Bool)
+    (readDir : System.FilePath → Except ε (Array IO.FS.DirEntry))
+    (isDir : System.FilePath → Id Bool)
+    (readFile : System.FilePath → Except ε String)
+    (home : String)
+    (h : pathExists (System.FilePath.mk (LungSpec.ServeRun.runsDir home)) = false) :
+    readRunClaimsPortM (m := Except ε) pathExists readDir isDir readFile home = .ok ([], []) := by
+  have hlift : pathExistsLiftM (m := Except ε) pathExists (LungSpec.ServeRun.runsDir home) = pure false := by
+    simp [pathExistsLiftM, h]; rfl
+  exact readRunClaimsM_no_runs_dir (pathExistsLiftM pathExists) (readSubdirsM (readDirOptM readDir))
+    (isDirLiftM isDir) (readOptM readFile) (isPidActiveM readFile) home hlift
+
+/-- Inspect one directory entry under `root` into a `Candidate` directly from `symlinkMetadata`
+and `readFile` ports, failing closed when metadata is unreadable. -/
+def readCandidatePortM {m : Type → Type} {ε : Type} [Monad m] [MonadExcept ε m]
+    (symlinkMetadata : System.FilePath → m IO.FS.Metadata)
+    (readFile : System.FilePath → m String)
+    (root : String) (activePidPaths : List String) (e : IO.FS.DirEntry) : m Candidate :=
+  readCandidateM (symlinkMetadataOptM symlinkMetadata) (readOptM readFile) (isPidActiveM readFile)
+    root activePidPaths e
+
+theorem readCandidatePortM_eq {m : Type → Type} {ε : Type} [Monad m] [MonadExcept ε m]
+    (symlinkMetadata : System.FilePath → m IO.FS.Metadata)
+    (readFile : System.FilePath → m String)
+    (root : String) (activePidPaths : List String) (e : IO.FS.DirEntry) :
+    readCandidatePortM symlinkMetadata readFile root activePidPaths e =
+      readCandidateM (symlinkMetadataOptM symlinkMetadata) (readOptM readFile) (isPidActiveM readFile)
+        root activePidPaths e := rfl
+
+theorem readCandidatePortM_no_meta {ε : Type}
+    (symlinkMetadata : System.FilePath → Except ε IO.FS.Metadata)
+    (readFile : System.FilePath → Except ε String)
+    (root : String) (activePidPaths : List String) (e : IO.FS.DirEntry)
+    (err : ε) (h : symlinkMetadata e.path = .error err) :
+    readCandidatePortM symlinkMetadata readFile root activePidPaths e =
+      .ok { name := e.fileName, isDir := false, isSymlink := false, hasActivePid := false, mtime := none } :=
+  readCandidateM_no_meta (symlinkMetadataOptM symlinkMetadata) (readOptM readFile) (isPidActiveM readFile)
+    root activePidPaths e (symlinkMetadataOptM_err symlinkMetadata e.path err h)
+
+/-- List entries directly under `root` in deterministic filename order from raw filesystem ports,
+returning `none` when `root` cannot be read (fail-closed). -/
+def listCandidatesPortM {m : Type → Type} {ε : Type} [Monad m] [MonadExcept ε m]
+    (readDir : System.FilePath → m (Array IO.FS.DirEntry))
+    (symlinkMetadata : System.FilePath → m IO.FS.Metadata)
+    (readFile : System.FilePath → m String)
+    (root : String) (activePidPaths : List String) : m (Option (List Candidate)) :=
+  listCandidatesM (readDirOptM readDir) (symlinkMetadataOptM symlinkMetadata) (readOptM readFile)
+    (isPidActiveM readFile) root activePidPaths
+
+theorem listCandidatesPortM_eq {m : Type → Type} {ε : Type} [Monad m] [MonadExcept ε m]
+    (readDir : System.FilePath → m (Array IO.FS.DirEntry))
+    (symlinkMetadata : System.FilePath → m IO.FS.Metadata)
+    (readFile : System.FilePath → m String)
+    (root : String) (activePidPaths : List String) :
+    listCandidatesPortM readDir symlinkMetadata readFile root activePidPaths =
+      listCandidatesM (readDirOptM readDir) (symlinkMetadataOptM symlinkMetadata) (readOptM readFile)
+        (isPidActiveM readFile) root activePidPaths := rfl
+
+theorem listCandidatesPortM_err {ε : Type}
+    (readDir : System.FilePath → Except ε (Array IO.FS.DirEntry))
+    (symlinkMetadata : System.FilePath → Except ε IO.FS.Metadata)
+    (readFile : System.FilePath → Except ε String)
+    (root : String) (activePidPaths : List String)
+    (err : ε) (h : readDir root = .error err) :
+    listCandidatesPortM readDir symlinkMetadata readFile root activePidPaths = .ok none :=
+  listCandidatesM_none (readDirOptM readDir) (symlinkMetadataOptM symlinkMetadata) (readOptM readFile)
+    (isPidActiveM readFile) root activePidPaths (readDirOptM_err readDir root err h)
+
+/-- Execute `LungSpec.ScratchSweep.entries` over the host profile `prof` and run records under `home`
+directly from raw filesystem, clock, log, and removal ports. -/
+def sweepWithPortM {m base : Type → Type} {ε : Type} [Monad m] [MonadExcept ε m] [MonadLiftT base m]
+    [ToString ε]
+    (pathExists : System.FilePath → base Bool)
+    (readDir : System.FilePath → m (Array IO.FS.DirEntry))
+    (isDir : System.FilePath → base Bool)
+    (symlinkMetadata : System.FilePath → m IO.FS.Metadata)
+    (readFile : System.FilePath → m String)
+    (removeDirAll : System.FilePath → m Unit)
+    (prof : Json) (home : String) (say : String → m Unit) (clock : m Nat) : m SweepResult :=
+  sweepWithM (readRunClaimsPortM pathExists readDir isDir readFile)
+    (listCandidatesPortM readDir symlinkMetadata readFile) clock say (removeDirM removeDirAll) prof home
+
+theorem sweepWithPortM_eq {m base : Type → Type} {ε : Type} [Monad m] [MonadExcept ε m] [MonadLiftT base m]
+    [ToString ε]
+    (pathExists : System.FilePath → base Bool)
+    (readDir : System.FilePath → m (Array IO.FS.DirEntry))
+    (isDir : System.FilePath → base Bool)
+    (symlinkMetadata : System.FilePath → m IO.FS.Metadata)
+    (readFile : System.FilePath → m String)
+    (removeDirAll : System.FilePath → m Unit)
+    (prof : Json) (home : String) (say : String → m Unit) (clock : m Nat) :
+    sweepWithPortM pathExists readDir isDir symlinkMetadata readFile removeDirAll prof home say clock =
+      sweepWithM (readRunClaimsPortM pathExists readDir isDir readFile)
+        (listCandidatesPortM readDir symlinkMetadata readFile) clock say (removeDirM removeDirAll) prof home := rfl
+
+theorem sweepWithPortM_no_root {m base : Type → Type} {ε : Type}
+    [Monad m] [LawfulMonad m] [MonadExcept ε m] [MonadLiftT base m] [ToString ε]
+    (pathExists : System.FilePath → base Bool)
+    (readDir : System.FilePath → m (Array IO.FS.DirEntry))
+    (isDir : System.FilePath → base Bool)
+    (symlinkMetadata : System.FilePath → m IO.FS.Metadata)
+    (readFile : System.FilePath → m String)
+    (removeDirAll : System.FilePath → m Unit)
+    (prof : Json) (home : String) (say : String → m Unit) (clock : m Nat)
+    (hroot : tmpOfProfile prof = none) :
+    sweepWithPortM pathExists readDir isDir symlinkMetadata readFile removeDirAll prof home say clock =
+      (do let _ ← clock; pure {}) :=
+  sweepWithM_no_root (readRunClaimsPortM pathExists readDir isDir readFile)
+    (listCandidatesPortM readDir symlinkMetadata readFile) clock say (removeDirM removeDirAll) prof home hroot
+
+theorem sweepWithPortM_no_grace {m base : Type → Type} {ε : Type}
+    [Monad m] [LawfulMonad m] [MonadExcept ε m] [MonadLiftT base m] [ToString ε]
+    (pathExists : System.FilePath → base Bool)
+    (readDir : System.FilePath → m (Array IO.FS.DirEntry))
+    (isDir : System.FilePath → base Bool)
+    (symlinkMetadata : System.FilePath → m IO.FS.Metadata)
+    (readFile : System.FilePath → m String)
+    (removeDirAll : System.FilePath → m Unit)
+    (prof : Json) (home r : String) (say : String → m Unit) (clock : m Nat)
+    (hroot : tmpOfProfile prof = some r) (hgrace : scratchGraceOfProfile prof = none) :
+    sweepWithPortM pathExists readDir isDir symlinkMetadata readFile removeDirAll prof home say clock =
+      (do let _ ← clock; say refusal; pure { said := [refusal], removed := [], failed := [] }) :=
+  sweepWithM_no_grace (readRunClaimsPortM pathExists readDir isDir readFile)
+    (listCandidatesPortM readDir symlinkMetadata readFile) clock say (removeDirM removeDirAll)
+    prof home r hroot hgrace
+
+theorem sweepWithPortM_list_err {ε : Type} [ToString ε]
+    (pathExists : System.FilePath → Id Bool)
+    (readDir : System.FilePath → Except ε (Array IO.FS.DirEntry))
+    (isDir : System.FilePath → Id Bool)
+    (symlinkMetadata : System.FilePath → Except ε IO.FS.Metadata)
+    (readFile : System.FilePath → Except ε String)
+    (removeDirAll : System.FilePath → Except ε Unit)
+    (prof : Json) (home r : String) (g : Nat)
+    (say : String → Except ε Unit) (clock : Except ε Nat)
+    (hroot : tmpOfProfile prof = some r) (hgrace : scratchGraceOfProfile prof = some g)
+    (hruns : pathExists (System.FilePath.mk (LungSpec.ServeRun.runsDir home)) = false)
+    (herr : ∃ err, readDir r = .error err) :
+    sweepWithPortM (m := Except ε) pathExists readDir isDir symlinkMetadata readFile removeDirAll
+      prof home say clock = (do let _ ← clock; pure {}) := by
+  obtain ⟨err, herr'⟩ := herr
+  exact sweepWithM_list_failed (readRunClaimsPortM pathExists readDir isDir readFile)
+    (listCandidatesPortM readDir symlinkMetadata readFile) clock say (removeDirM removeDirAll)
+    prof home r g [] [] hroot hgrace
+    (readRunClaimsPortM_no_runs_dir pathExists readDir isDir readFile home hruns)
+    (listCandidatesPortM_err readDir symlinkMetadata readFile r [] err herr')
+
+/-! ## Non-vacuity witnesses for port bindings -/
+
+example : nowSecondsM (m := Id) (Std.Time.Timestamp.ofSecondsSinceUnixEpoch 12345) = 12345 := rfl
+example : pathExistsLiftM (m := Id) (base := Id) (fun _ => true) "/h/.lung/runs" = true := rfl
+example : isDirLiftM (m := Except String) (base := Id) (fun _ => true) "/h/.lung/runs" = .ok true :=
+  isDirLiftM_except (fun _ => true) "/h/.lung/runs"
+example : isPidActiveM (fun _ => (Except.error "enoent" : Except String String)) 42 = .ok false :=
+  isPidActiveM_err _ 42 "enoent" rfl
+example : isPidActiveM (fun _ => (Except.ok (LungSpec.Reattach.statText "sleep" 'Z' 1) : Except String String)) 42 = .ok false :=
+  isPidActiveM_zombie _ 42 rfl
+example : isPidActiveM (fun _ => (Except.ok (LungSpec.Reattach.statText "sleep" 'S' 1) : Except String String)) 42 = .ok true :=
+  isPidActiveM_alive _ 42 rfl
+example : readRunClaimsPortM (m := Except String) (base := Id) (fun _ => false) (fun _ => .ok #[])
+    (fun _ => true) (fun _ => .ok "") "/h/.lung" = .ok ([], []) :=
+  readRunClaimsPortM_no_runs_dir _ _ _ _ "/h/.lung" rfl
+example : readCandidatePortM (fun _ => (Except.error "enoent" : Except String IO.FS.Metadata))
+    (fun _ => .ok "") "/var/tmp" [] (IO.FS.DirEntry.mk ⟨"/var/tmp"⟩ "lung-run.1") =
+    .ok { name := "lung-run.1", isDir := false, isSymlink := false, hasActivePid := false, mtime := none } :=
+  readCandidatePortM_no_meta _ _ "/var/tmp" [] _ "enoent" rfl
+example : listCandidatesPortM (fun _ => (Except.error "enoent" : Except String (Array IO.FS.DirEntry)))
+    (fun _ => .error "enoent") (fun _ => .error "enoent") "/var/tmp" [] = .ok none :=
+  listCandidatesPortM_err _ _ _ "/var/tmp" [] "enoent" rfl
+example : sweepWithPortM (m := Except String) (base := Id) (fun _ => false) (fun _ => .error "enoent")
+    (fun _ => false) (fun _ => .error "enoent") (fun _ => .error "enoent") (fun _ => .ok ())
+    (Json.mkObj []) "/h/.lung" (fun _ => .ok ()) (Except.ok 1000) = .ok {} :=
+  sweepWithPortM_no_root _ _ _ _ _ _ (Json.mkObj []) "/h/.lung" _ (Except.ok 1000) rfl
+example : sweepWithPortM (m := Except String) (base := Id) (fun _ => false) (fun _ => .error "enoent")
+    (fun _ => false) (fun _ => .error "enoent") (fun _ => .error "enoent") (fun _ => .ok ())
+    (Json.mkObj [("tmp", "/var/tmp")]) "/h/.lung" (fun _ => .ok ()) (Except.ok 1000) =
+    .ok { said := [refusal], removed := [], failed := [] } :=
+  sweepWithPortM_no_grace _ _ _ _ _ _ (Json.mkObj [("tmp", "/var/tmp")]) "/h/.lung" "/var/tmp" _ (Except.ok 1000) rfl rfl
+example : sweepWithPortM (m := Except String) (base := Id) (fun _ => false) (fun _ => .error "enoent")
+    (fun _ => false) (fun _ => .error "enoent") (fun _ => .error "enoent") (fun _ => .ok ())
+    (Json.mkObj [("tmp", "/var/tmp"), ("scratch_grace_s", 60)]) "/h/.lung" (fun _ => .ok ()) (.ok 1000) =
+    .ok {} :=
+  sweepWithPortM_list_err _ _ _ _ _ _ (Json.mkObj [("tmp", "/var/tmp"), ("scratch_grace_s", 60)])
+    "/h/.lung" "/var/tmp" 60 _ (.ok 1000) rfl rfl rfl ⟨"enoent", rfl⟩
+
 end LungSpec.ScratchSweep
+
