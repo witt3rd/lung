@@ -1,11 +1,24 @@
 <script lang="ts">
-  import { formatDuration, formatPicoUsd, type FleetData, type QueueRow } from "./gateway";
+  import {
+    formatDuration,
+    formatPicoUsd,
+    GatewayClient,
+    GatewayError,
+    isConfirmationRequired,
+    type ConfirmationChallenge,
+    type FleetData,
+    type QueueRow,
+    type QueueViewData,
+  } from "./gateway";
+  import Confirmation from "./agent-elements/Confirmation.svelte";
   import Markdown from "./Markdown.svelte";
   import { fullTaskTitle, shortTaskTitle, taskPromptBody } from "./taskTitle";
 
   let {
+    client = null,
     data,
     statusFilter,
+    blockKindFilter = "",
     searchQuery,
     offset,
     limit,
@@ -14,26 +27,60 @@
     onPageChange,
     onCancel,
   }: {
-    data: FleetData | null;
+    client?: GatewayClient | null;
+    data: FleetData | QueueViewData | null;
     statusFilter: string;
+    blockKindFilter?: string;
     searchQuery: string;
     offset: number;
     limit: number;
     cancellingId: string | null;
-    onFilterChange: (status: string, q: string) => void;
+    onFilterChange: (status: string, q: string, blockKind?: string) => void;
     onPageChange: (nextOffset: number) => void;
     onCancel: (id: string) => Promise<void>;
   } = $props();
 
   let selectedItem = $state<QueueRow | null>(null);
   let confirmCancel = $state(false);
+  let pendingConfirmation = $state<{ item: QueueRow; challenge: ConfirmationChallenge } | null>(null);
+  let confirmingBusy = $state(false);
+  let actionError = $state<string | null>(null);
   let searchDraft = $state("");
+  let blockKindDraft = $state("");
 
   $effect(() => {
     searchDraft = searchQuery;
   });
 
+  $effect(() => {
+    blockKindDraft = blockKindFilter;
+  });
+
   const rows = $derived(data?.items.map((entry) => entry.row) ?? []);
+  const blockKindOptions = $derived.by(() => {
+    const seen = new Set<string>();
+    const out: string[] = [];
+    if (data && "block_digest" in data && data.block_digest?.by_kind) {
+      for (const entry of data.block_digest.by_kind) {
+        const k = entry.block_kind.trim();
+        if (k && !seen.has(k)) {
+          seen.add(k);
+          out.push(k);
+        }
+      }
+    }
+    for (const row of rows) {
+      const k = row.block_kind?.trim();
+      if (k && !seen.has(k)) {
+        seen.add(k);
+        out.push(k);
+      }
+    }
+    if (blockKindFilter && !seen.has(blockKindFilter)) {
+      out.push(blockKindFilter);
+    }
+    return out.sort();
+  });
   const total = $derived(data?.total ?? 0);
   const startIdx = $derived(total === 0 ? 0 : offset + 1);
   const endIdx = $derived(Math.min(offset + rows.length, total));
@@ -62,18 +109,91 @@
   function selectRow(row: QueueRow) {
     selectedItem = row;
     confirmCancel = false;
+    pendingConfirmation = null;
+    actionError = null;
+  }
+
+  function closeDrawer() {
+    selectedItem = null;
+    confirmCancel = false;
+    pendingConfirmation = null;
+    actionError = null;
+  }
+
+  function applyFilter(nextStatus = statusFilter, nextBlockKind = blockKindDraft.trim()) {
+    onFilterChange(nextStatus, searchDraft.trim(), nextBlockKind);
   }
 
   function submitSearch(event: SubmitEvent) {
     event.preventDefault();
-    onFilterChange(statusFilter, searchDraft.trim());
+    applyFilter(statusFilter, blockKindDraft.trim());
   }
 
   async function confirmCancelSelected() {
-    if (!selectedItem) return;
-    await onCancel(selectedItem.id);
-    confirmCancel = false;
-    selectedItem = null;
+    if (!selectedItem || confirmingBusy) return;
+    const item = selectedItem;
+    actionError = null;
+    try {
+      await onCancel(item.id);
+      confirmCancel = false;
+      pendingConfirmation = null;
+      selectedItem = null;
+    } catch (err) {
+      if (isConfirmationRequired(err)) {
+        pendingConfirmation = { item, challenge: err.confirmation };
+        confirmCancel = false;
+      } else {
+        actionError = err instanceof GatewayError ? `${err.code}: ${err.message}` : String(err);
+      }
+    }
+  }
+
+  async function handleApproveConfirmation() {
+    if (!pendingConfirmation || !client || confirmingBusy) return;
+    const current = pendingConfirmation;
+    confirmingBusy = true;
+    actionError = null;
+    try {
+      const approved = await client.approveConfirmation({
+        confirmation_id: current.challenge.confirmation_id,
+        approved: true,
+        nonce: current.challenge.nonce,
+      });
+      if (approved.confirmation_token && !approved.result) {
+        await client.cancelItem(current.item.id, "pool", {
+          confirmation_token: approved.confirmation_token,
+        });
+      }
+      pendingConfirmation = null;
+      confirmCancel = false;
+      selectedItem = null;
+      applyFilter(statusFilter, blockKindDraft.trim());
+    } catch (err) {
+      actionError = err instanceof GatewayError ? `${err.code}: ${err.message}` : String(err);
+    } finally {
+      confirmingBusy = false;
+    }
+  }
+
+  async function handleRejectConfirmation() {
+    if (!pendingConfirmation || confirmingBusy) return;
+    const current = pendingConfirmation;
+    confirmingBusy = true;
+    actionError = null;
+    try {
+      if (client) {
+        await client.approveConfirmation({
+          confirmation_id: current.challenge.confirmation_id,
+          approved: false,
+          nonce: current.challenge.nonce,
+        });
+      }
+    } catch {
+      // Dismiss locally even if the challenge already expired.
+    } finally {
+      pendingConfirmation = null;
+      confirmingBusy = false;
+    }
   }
 </script>
 
@@ -88,7 +208,7 @@
         <span class="muted">Status</span>
         <select
           value={statusFilter}
-          onchange={(e) => onFilterChange((e.currentTarget as HTMLSelectElement).value, searchDraft.trim())}
+          onchange={(e) => applyFilter((e.currentTarget as HTMLSelectElement).value, blockKindDraft.trim())}
         >
           <option value="">All statuses</option>
           <option value="claimed">Claimed</option>
@@ -96,6 +216,23 @@
           <option value="held">Pending (held)</option>
           <option value="blocked">Stuck (blocked)</option>
           <option value="landed">Finished (landed)</option>
+        </select>
+      </label>
+
+      <label class="filter-field">
+        <span class="muted">Block kind</span>
+        <select
+          value={blockKindDraft}
+          onchange={(e) => {
+            const next = (e.currentTarget as HTMLSelectElement).value;
+            blockKindDraft = next;
+            applyFilter(statusFilter, next);
+          }}
+        >
+          <option value="">All block kinds</option>
+          {#each blockKindOptions as kind (kind)}
+            <option value={kind}>{kind}</option>
+          {/each}
         </select>
       </label>
 
@@ -172,8 +309,12 @@
           <h3>{fullTaskTitle(selectedItem.title) || selectedItem.slug}</h3>
           <div class="muted mono">{selectedItem.id}</div>
         </div>
-        <button type="button" class="btn-ghost btn-sm close-btn" onclick={() => (selectedItem = null)} aria-label="Close">Close</button>
+        <button type="button" class="btn-ghost btn-sm close-btn" onclick={closeDrawer} aria-label="Close">Close</button>
       </div>
+
+      {#if actionError}
+        <div class="banner-error" role="alert">{actionError}</div>
+      {/if}
 
       {#if taskPromptBody(selectedItem.prompt, selectedItem.title)}
         <details class="brief-details">
@@ -209,6 +350,19 @@
         <dd class="mono">{selectedItem.landed_sha ?? "—"}</dd>
       </dl>
 
+      {#if pendingConfirmation && pendingConfirmation.item.id === selectedItem.id}
+        <Confirmation
+          title="Confirm task cancellation"
+          summary={pendingConfirmation.challenge.summary}
+          project={selectedItem.project}
+          intent={fullTaskTitle(selectedItem.title) || selectedItem.slug}
+          status="pending"
+          busy={confirmingBusy}
+          onApprove={client ? handleApproveConfirmation : undefined}
+          onReject={handleRejectConfirmation}
+        />
+      {/if}
+
       {#if isCancellable(selectedItem.state)}
         <div class="drawer-actions">
           {#if confirmCancel}
@@ -218,7 +372,7 @@
                 type="button"
                 class="btn-danger btn-sm"
                 onclick={confirmCancelSelected}
-                disabled={cancellingId === selectedItem.id}
+                disabled={cancellingId === selectedItem.id || confirmingBusy || Boolean(pendingConfirmation)}
               >
                 {cancellingId === selectedItem.id ? "Cancelling…" : "Confirm cancel"}
               </button>
@@ -226,13 +380,18 @@
                 type="button"
                 class="btn-ghost btn-sm"
                 onclick={() => (confirmCancel = false)}
-                disabled={cancellingId === selectedItem.id}
+                disabled={cancellingId === selectedItem.id || confirmingBusy}
               >
                 Keep
               </button>
             </span>
           {:else}
-            <button type="button" class="btn-danger btn-sm" onclick={() => (confirmCancel = true)}>
+            <button
+              type="button"
+              class="btn-danger btn-sm"
+              onclick={() => (confirmCancel = true)}
+              disabled={cancellingId === selectedItem.id || confirmingBusy || Boolean(pendingConfirmation)}
+            >
               Cancel task
             </button>
           {/if}

@@ -20,6 +20,7 @@
     type OversightScopeCrumb,
     type OversightViewData,
     type ProjectProviders,
+    type QueueViewData,
     type RegisterData,
     type ScopeNode,
     type ScopeSmell,
@@ -82,6 +83,7 @@
     activeUtility,
     cancellingId,
     queueStatus,
+    queueBlockKind = "",
     queueQuery,
     queueOffset,
     decisionStatus,
@@ -119,7 +121,7 @@
     stewardUpdate: StewardUpdateData | null;
     registerData: RegisterData | null;
     asksData: AskRow[] | null;
-    queueData: FleetData | null;
+    queueData: FleetData | QueueViewData | null;
     decisionsLogData: DecisionsLogData | null;
     graveyardData: GraveyardData | null;
     projectsData: ProjectProviders[] | null;
@@ -139,6 +141,7 @@
     activeUtility: UtilitySection;
     cancellingId: string | null;
     queueStatus: string;
+    queueBlockKind?: string;
     queueQuery: string;
     queueOffset: number;
     decisionStatus: string;
@@ -158,7 +161,7 @@
     onCancel: (id: string) => Promise<void>;
     onRefresh: () => Promise<void>;
     onAskSteward: (ctx: { project?: string | null; prompt: string; label?: string }) => void;
-    onQueueFilter: (status: string, q: string) => void;
+    onQueueFilter: (status: string, q: string, blockKind?: string) => void;
     onQueuePage: (offset: number) => void;
     onDecisionFilter: (status: string, q: string) => void;
     onDecisionPage: (offset: number) => void;
@@ -672,8 +675,10 @@
     />
   {:else if activeUtility === "queue"}
     <QueueView
+      {client}
       data={queueData}
       statusFilter={queueStatus}
+      blockKindFilter={queueBlockKind}
       searchQuery={queueQuery}
       offset={queueOffset}
       limit={pageSize}

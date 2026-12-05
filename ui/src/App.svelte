@@ -2,6 +2,7 @@
   import {
     GatewayClient,
     GatewayError,
+    isConfirmationRequired,
     type AskRow,
     type CausalityData,
     type ChatSessionRow,
@@ -14,6 +15,7 @@
     type HealthzResult,
     type OversightViewData,
     type ProjectProviders,
+    type QueueViewData,
     type RegisterData,
     type ScopeViewData,
     type StewardUpdateData,
@@ -58,7 +60,7 @@
   let graveyardData = $state.raw<GraveyardData | null>(null);
   let asksData = $state.raw<AskRow[] | null>(null);
   let registerData = $state.raw<RegisterData | null>(null);
-  let queueData = $state.raw<FleetData | null>(null);
+  let queueData = $state.raw<FleetData | QueueViewData | null>(null);
   let decisionsLogData = $state.raw<DecisionsLogData | null>(null);
   let projectsData = $state.raw<ProjectProviders[] | null>(null);
   let usersData = $state.raw<UsersViewData | null>(null);
@@ -77,6 +79,7 @@
   let activeUtility = $state<UtilitySection>("none");
 
   let queueStatus = $state("");
+  let queueBlockKind = $state("");
   let queueQuery = $state("");
   let queueOffset = $state(0);
 
@@ -182,10 +185,11 @@
         causalityData = res.data;
         setEnvelopeMeta(res.view, res.tenant, res.as_of_ms, res.freshness, res);
       } else if (activeUtility === "queue") {
-        const res = await client.fleet({
+        const res = await client.queue({
           limit: PAGE_SIZE,
           offset: queueOffset,
-          status: queueStatus || undefined,
+          state: queueStatus || undefined,
+          block_kind: queueBlockKind || undefined,
           q: queueQuery || undefined,
         });
         queueData = res.data;
@@ -273,6 +277,9 @@
       await client.cancelItem(id);
       await loadCanvas();
     } catch (err) {
+      if (isConfirmationRequired(err)) {
+        throw err;
+      }
       errorMsg = err instanceof GatewayError ? `${err.code}: ${err.message}` : String(err);
     } finally {
       cancellingId = null;
@@ -378,6 +385,7 @@
     void selectedScopeId;
     void activeUtility;
     void queueStatus;
+    void queueBlockKind;
     void queueQuery;
     void queueOffset;
     void decisionStatus;
@@ -488,6 +496,7 @@
       {activeUtility}
       {cancellingId}
       {queueStatus}
+      {queueBlockKind}
       {queueQuery}
       {queueOffset}
       {decisionStatus}
@@ -507,8 +516,9 @@
       onCancel={runCancel}
       onRefresh={loadCanvas}
       onAskSteward={openStewardWithContext}
-      onQueueFilter={(status, q) => {
+      onQueueFilter={(status, q, blockKind = "") => {
         queueStatus = status;
+        queueBlockKind = blockKind;
         queueQuery = q;
         queueOffset = 0;
       }}
