@@ -198,7 +198,11 @@ def main (args : List String) : IO UInt32 := do
     let model := routeF.model
     let key := (← IO.getEnv "LUNG_API_KEY").getD ((← IO.getEnv "OPENROUTER_API_KEY").getD "")
     let cpf := routeF.copilot
-    let limF ← Lung.resolveLimits base key model cpf
+    let limF ← match ← Lung.resolveLimits base key model cpf with
+      | .ok l => pure l
+      | .error line =>
+        IO.eprintln line
+        return 2
     return ← fleet ((args.getD 1 "5").toNat!) (args.getD 2 "Say hello.") cpf base model key limF
   if args.head? == some "--swarm" then return ← swarm ((args.getD 1 "1000").toNat!) ((args.getD 2 "1").toNat!)
   if args.head? == some "--redact" then

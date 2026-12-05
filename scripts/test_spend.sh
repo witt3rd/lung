@@ -45,10 +45,10 @@ outcome() { LUNG_HOME="$T/home" LUNG_JOURNAL="$1" .lake/build/bin/lung-agent out
 asked() { [ -f "$DLOG" ] && wc -l < "$DLOG" | tr -d ' ' || echo 0; }
 # --- A: THE SETTINGS AND THE LIMITS LINE. Unset, no money settings are active; when supplied, the allowance and
 # the fuse are printed as exact dollars, and the cost units are NOT enforced (decision 0032: one limit, not two)
-off=$(env LUNG_HOME="$T/home" .lake/build/bin/lung-agent limits 2>&1)
+off=$(env LUNG_WINDOW=128000 LUNG_HOME="$T/home" .lake/build/bin/lung-agent limits 2>&1)
 grep -q 'money             : off (no LUNG_ALLOWANCE_USD / LUNG_FUSE_USD / LUNG_PRICE_\* supplied: the cost units above are the limit)' <<<"$off" && grep -q 'budget            : 5000000 cost units' <<<"$off" \
   && ran_case || fail "A: unset, the limits line is wrong: $off"
-on=$(env LUNG_ALLOWANCE_USD=2 LUNG_FUSE_USD=5 LUNG_PRICE_IN=0.15 LUNG_PRICE_CACHED=0.015 LUNG_PRICE_OUT=0.6 LUNG_HOME="$T/home" .lake/build/bin/lung-agent limits 2>&1)
+on=$(env LUNG_WINDOW=128000 LUNG_ALLOWANCE_USD=2 LUNG_FUSE_USD=5 LUNG_PRICE_IN=0.15 LUNG_PRICE_CACHED=0.015 LUNG_PRICE_OUT=0.6 LUNG_HOME="$T/home" .lake/build/bin/lung-agent limits 2>&1)
 grep -q 'money             : ON: allowance 2 USD' <<<"$on" && grep -q 'fuse 5 USD' <<<"$on" && grep -q 'LUNG_PRICE_IN 0.15, LUNG_PRICE_CACHED 0.015, LUNG_PRICE_OUT 0.6 per million tokens' <<<"$on" && grep -q 'the cost units are not enforced' <<<"$on" \
   && ran_case || fail "A2: on, the limits line does not carry the allowance, the fuse and the prices: $on"
 # --- A3: AN UNREADABLE SETTING IS A USAGE ERROR, exit 2, nothing asked and no model called
@@ -121,7 +121,7 @@ run G2 "{\"replies\":[$(reply "$(py 'open("docs/g2.md","w").write("1")')"),$(rep
 # --- I: THE ACCOUNT IS EXACT DOLLARS, at the scale the provider writes: `lung-agent limits` prints 0.0001 as 0.0001 and a
 # millionth as 0.000001, and a cost the provider reports of 1.68e-05 reads as 16800000 picodollars (the spec's own theorem,
 # exercised here through the settings reader: 0.0000168 is the same amount)
-env LUNG_ALLOWANCE_USD=0.0000168 LUNG_FUSE_USD=1 LUNG_HOME="$T/home" .lake/build/bin/lung-agent limits > "$T/out" 2>&1
+env LUNG_WINDOW=128000 LUNG_ALLOWANCE_USD=0.0000168 LUNG_FUSE_USD=1 LUNG_HOME="$T/home" .lake/build/bin/lung-agent limits > "$T/out" 2>&1
 grep -q 'allowance 0.0000168 USD' "$T/out" && ran_case || fail "I: an amount of 0.0000168 USD did not print as itself: $(grep money "$T/out")"
 # --- J: A REPLY THAT REPORTS NEITHER A COST NOR A USAGE STOPS `unpriced` EVEN WITH PRICES: the mock's `"no_usage": true`
 # mode omits the usage object, so there is nothing to price and nothing to sum — a zero would hide a runaway

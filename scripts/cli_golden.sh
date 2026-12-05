@@ -173,5 +173,7 @@ ENVX="LUNG_AUTH_PROFILE=../x"; c auth status
 ENVX=""
 # --- the retired principal's channel (decision 0049, mesh-wiring step 1 item 4): `resolve`, `away`, `grant` and `wake` are no verbs any more,
 # so a line that opens with one is a PROMPT, as any word that is not a verb is: it starts a run (here, one that fails to reach its model)
+ENVX="LUNG_WINDOW=128000"
 c resolve 3 yes
 c grant 3 4 merge
+ENVX="" 

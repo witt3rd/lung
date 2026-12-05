@@ -50,9 +50,9 @@ def moneyRefusal (get : String → IO (Option String)) : IO (Option String) := d
   let env ← LungSpec.SpendRun.vars.mapM fun k => do pure (k, ← get k)
   pure (LungSpec.RunLimits.moneyRefusalOfEnv env)
 
-/-- Resolve the limits of a run: the environment's overrides first, then what the provider says, then the fallback (`LungSpec.RunLimits.fromEnv`); the provider is asked
-exactly when the environment names no window (`askProvider`). -/
-def resolveLimits (base key model : String) (copilot : Option String) (get : String → IO (Option String) := fun k => (IO.getEnv k : IO (Option String))) (cache : Option String := none) : IO Limits := do
+/-- Resolve the limits of a run: the environment's overrides first, then what the provider says (`LungSpec.RunLimits.fromEnv`); the provider is asked
+exactly when the environment names no window (`askProvider`), and when neither names a window `fromEnv` returns a typed refusal naming `LUNG_WINDOW`. -/
+def resolveLimits (base key model : String) (copilot : Option String) (get : String → IO (Option String) := fun k => (IO.getEnv k : IO (Option String))) (cache : Option String := none) : IO (Except String Limits) := do
   let env ← LungSpec.RunLimits.vars.mapM fun k => do pure (k, ← get k)
   let provider ← match LungSpec.RunLimits.askProvider env with
     | some ask => discoverWindow ask base key model copilot

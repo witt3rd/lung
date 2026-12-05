@@ -36,9 +36,9 @@ structure Limits where
   /-- The reasoning effort asked of the model (`LUNG_REASONING`: the model's own word, `low`, `none`, ...; its model list says which it takes). None: nothing is sent and the model's default stands. -/
   reasoning   : Option String := none
   /-- The model's context window, in tokens. -/
-  window      : Nat := Policy.windowFallback
-  /-- Where `window` came from (`LUNG_WINDOW`, the provider's model list, or the fallback). -/
-  windowFrom  : String := "fallback"
+  window      : Nat := 0
+  /-- Where `window` came from (`LUNG_WINDOW` or the provider's model list). -/
+  windowFrom  : String := "LUNG_WINDOW"
   /-- Cost units an agent may spend (cost-weighted tokens). Bounds a run when exact-dollar accounting is not supplied;
   with `spend` active it is **not enforced**: one limit, not two (decision 0032). -/
   budget      : Nat := 5000000
@@ -56,9 +56,9 @@ structure Limits where
   queue: a full ring refuses the next follow-up with the typed `queueFull`, journaled, and never blocks a steer. Memory is at most this times the admission cap. -/
   followCap   : Nat := 16
   /-- The working-context budget, in tokens (`LUNG_CTX_BUDGET`): past it old blocks are elided to store handles. Unset, it is the model's window (`fromEnv`): nothing below the window is invented. -/
-  ctxBudget   : Nat := Policy.ctxBudgetDefault
+  ctxBudget   : Nat := 0
   /-- The bytes of head and tail one tool output may show before its whole is spilled out of line (`LUNG_EXCERPT_BYTES`); fixed, never derived from the window. -/
-  excerptBudget : Nat := Policy.excerptBytesDefault
+  excerptBudget : Nat := 0
   /-- What a cached prompt token costs, in per mille of an uncached one (`LUNG_COST_CACHED_PERMILLE`): the model's price, not a cap. -/
   cachedPerMille : Nat := Policy.cachedPerMilleDefault
   /-- What a completion token costs, in per mille of an uncached prompt token (`LUNG_COST_OUTPUT_PERMILLE`): the model's price, not a cap. -/
@@ -294,7 +294,9 @@ theorem askProvider_iff (e : Env) : (askProvider e).isSome = (windowEnv e).isNon
 def fromWords : Policy.WindowFrom → String
   | .env => "LUNG_WINDOW"
   | .provider => "the provider's model list"
-  | .fallback => "fallback: the provider did not say"
+
+/-- **The refusal when neither `LUNG_WINDOW` nor the provider gives a context window**: a usage error naming `LUNG_WINDOW`, never a guessed default. -/
+def windowRefusal : String := "usage: context window is unknown; set LUNG_WINDOW or use a provider whose model list reports it"
 
 /-- The cache marker's setting, read from route data (`Lung.Models.Route.cache`): `LungSpec.CacheMark.settingOf`. -/
 def cacheOf (routeCache : Option String) : Option CacheMark.Setting := CacheMark.settingOf routeCache
@@ -317,63 +319,126 @@ theorem cacheOf_other : cacheOf (some "on") = none := rfl
 def spendOfEnv (e : Env) : Except String (Option SpendRun.Settings) :=
   SpendRun.settingsOf fun k => (e.lookup k).bind id
 
-/-- The limits of a run: the environment's overrides first, then what the provider said (`provider`, none when it was not asked or did not say), then the fallback. The cache marker comes from
+/-- The limits of a run: the environment's overrides first, then what the provider said (`provider`, none when it was not asked or did not say); when neither names a window, a typed refusal naming `LUNG_WINDOW` (`windowRefusal`) rather than a guessed fallback. The cache marker comes from
 route data (`cacheOf routeCache`, `Lung.Models.Route.cache`), and is an explicit setting — not a limit: it caps nothing a model reads or does. The money settings (`LungSpec.SpendRun`) are the environment's,
 and with them active the cost units of `budget` are not enforced. A money setting that cannot be read leaves `spend` as `none` here: the handler refuses it before a run
 starts (`Lung.Limits.moneyRefusal`), which is where a usage error belongs. -/
-def fromEnv (e : Env) (provider : Option Nat) (routeCache : Option String := none) : Limits :=
-  let d : Limits := {}
-  let (window, from_) := Policy.windowChoice (windowEnv e) provider d.window
-  { maxTokens := e.nat "LUNG_MAX_TOKENS", reasoning := e.str "LUNG_REASONING", window, windowFrom := fromWords from_,
-    budget := (e.nat "LUNG_BUDGET").getD d.budget, httpMs := (e.nat "LUNG_TIMEOUT_MS").getD d.httpMs,
-    pyMs := (e.nat "LUNG_PY_TIMEOUT_MS").getD d.pyMs, callsPerHour := (e.nat "LUNG_CALLS_PER_HOUR").getD d.callsPerHour,
-    followCap := (e.nat "LUNG_FOLLOW_CAP").getD d.followCap,
-    ctxBudget := (e.nat "LUNG_CTX_BUDGET").getD window, excerptBudget := (e.nat "LUNG_EXCERPT_BYTES").getD (Policy.bytesForTokens (Policy.admitCapOf window)),
-    cachedPerMille := (e.nat "LUNG_COST_CACHED_PERMILLE").getD d.cachedPerMille, outputPerMille := (e.nat "LUNG_COST_OUTPUT_PERMILLE").getD d.outputPerMille,
-    cache := CacheMark.record (cacheOf routeCache),
-    spend := (spendOfEnv e).toOption.bind id }
+def fromEnv (e : Env) (provider : Option Nat) (routeCache : Option String := none) : Except String Limits :=
+  match Policy.windowChoice (windowEnv e) provider with
+  | none => .error windowRefusal
+  | some (window, from_) =>
+    let d : Limits := {}
+    .ok { maxTokens := e.nat "LUNG_MAX_TOKENS"
+          reasoning := e.str "LUNG_REASONING"
+          window := window
+          windowFrom := fromWords from_
+          budget := (e.nat "LUNG_BUDGET").getD d.budget
+          httpMs := (e.nat "LUNG_TIMEOUT_MS").getD d.httpMs
+          pyMs := (e.nat "LUNG_PY_TIMEOUT_MS").getD d.pyMs
+          callsPerHour := (e.nat "LUNG_CALLS_PER_HOUR").getD d.callsPerHour
+          followCap := (e.nat "LUNG_FOLLOW_CAP").getD d.followCap
+          ctxBudget := (e.nat "LUNG_CTX_BUDGET").getD window
+          excerptBudget := (e.nat "LUNG_EXCERPT_BYTES").getD (Policy.bytesForTokens (Policy.admitCapOf window))
+          cachedPerMille := (e.nat "LUNG_COST_CACHED_PERMILLE").getD d.cachedPerMille
+          outputPerMille := (e.nat "LUNG_COST_OUTPUT_PERMILLE").getD d.outputPerMille
+          cache := CacheMark.record (cacheOf routeCache)
+          spend := (spendOfEnv e).toOption.bind id }
 
 /-- **No reasoning level is invented**: it is the environment's, or none (the model's own default stands). -/
-theorem fromEnv_reasoning (e : Env) (p : Option Nat) : (fromEnv e p).reasoning = e.str "LUNG_REASONING" := rfl
+theorem fromEnv_reasoning (e : Env) (p : Option Nat) (l : Limits) (h : fromEnv e p = .ok l) :
+    l.reasoning = e.str "LUNG_REASONING" := by
+  unfold fromEnv at h
+  cases hc : Policy.windowChoice (windowEnv e) p with
+  | none => simp [hc] at h
+  | some wf => simp [hc] at h; subst h; rfl
 
 /-- **No cap is invented**: the output cap is the environment's, or none. -/
-theorem fromEnv_maxTokens (e : Env) (p : Option Nat) : (fromEnv e p).maxTokens = e.nat "LUNG_MAX_TOKENS" := rfl
+theorem fromEnv_maxTokens (e : Env) (p : Option Nat) (l : Limits) (h : fromEnv e p = .ok l) :
+    l.maxTokens = e.nat "LUNG_MAX_TOKENS" := by
+  unfold fromEnv at h
+  cases hc : Policy.windowChoice (windowEnv e) p with
+  | none => simp [hc] at h
+  | some wf => simp [hc] at h; subst h; rfl
 
 /-- The environment's window wins, and names itself. -/
 theorem fromEnv_window_env (e : Env) (p : Option Nat) (w : Nat) (h : windowEnv e = some w) :
-    (fromEnv e p).window = w ∧ (fromEnv e p).windowFrom = "LUNG_WINDOW" := by
-  simp [fromEnv, h, Policy.windowChoice, fromWords]
+    ∃ l, fromEnv e p = .ok l ∧ l.window = w ∧ l.windowFrom = "LUNG_WINDOW" :=
+  ⟨{ maxTokens := e.nat "LUNG_MAX_TOKENS"
+     reasoning := e.str "LUNG_REASONING"
+     window := w
+     windowFrom := "LUNG_WINDOW"
+     budget := (e.nat "LUNG_BUDGET").getD 5000000
+     spend := (spendOfEnv e).toOption.bind id
+     httpMs := (e.nat "LUNG_TIMEOUT_MS").getD 90000
+     pyMs := (e.nat "LUNG_PY_TIMEOUT_MS").getD 600000
+     callsPerHour := (e.nat "LUNG_CALLS_PER_HOUR").getD 300
+     followCap := (e.nat "LUNG_FOLLOW_CAP").getD 16
+     ctxBudget := (e.nat "LUNG_CTX_BUDGET").getD w
+     excerptBudget := (e.nat "LUNG_EXCERPT_BYTES").getD (Policy.bytesForTokens (Policy.admitCapOf w))
+     cachedPerMille := (e.nat "LUNG_COST_CACHED_PERMILLE").getD Policy.cachedPerMilleDefault
+     outputPerMille := (e.nat "LUNG_COST_OUTPUT_PERMILLE").getD Policy.outputPerMilleDefault
+     cache := CacheMark.record (cacheOf none) },
+   by simp [fromEnv, h, Policy.windowChoice, fromWords], rfl, rfl⟩
 
 /-- With none named, the provider's. -/
 theorem fromEnv_window_provider (e : Env) (w : Nat) (h : windowEnv e = none) :
-    (fromEnv e (some w)).window = w ∧ (fromEnv e (some w)).windowFrom = "the provider's model list" := by
-  simp [fromEnv, h, Policy.windowChoice, fromWords]
+    ∃ l, fromEnv e (some w) = .ok l ∧ l.window = w ∧ l.windowFrom = "the provider's model list" :=
+  ⟨{ maxTokens := e.nat "LUNG_MAX_TOKENS"
+     reasoning := e.str "LUNG_REASONING"
+     window := w
+     windowFrom := "the provider's model list"
+     budget := (e.nat "LUNG_BUDGET").getD 5000000
+     spend := (spendOfEnv e).toOption.bind id
+     httpMs := (e.nat "LUNG_TIMEOUT_MS").getD 90000
+     pyMs := (e.nat "LUNG_PY_TIMEOUT_MS").getD 600000
+     callsPerHour := (e.nat "LUNG_CALLS_PER_HOUR").getD 300
+     followCap := (e.nat "LUNG_FOLLOW_CAP").getD 16
+     ctxBudget := (e.nat "LUNG_CTX_BUDGET").getD w
+     excerptBudget := (e.nat "LUNG_EXCERPT_BYTES").getD (Policy.bytesForTokens (Policy.admitCapOf w))
+     cachedPerMille := (e.nat "LUNG_COST_CACHED_PERMILLE").getD Policy.cachedPerMilleDefault
+     outputPerMille := (e.nat "LUNG_COST_OUTPUT_PERMILLE").getD Policy.outputPerMilleDefault
+     cache := CacheMark.record (cacheOf none) },
+   by simp [fromEnv, h, Policy.windowChoice, fromWords], rfl, rfl⟩
 
-/-- With neither, the fallback, and it says so. -/
-theorem fromEnv_window_fallback (e : Env) (h : windowEnv e = none) :
-    (fromEnv e none).window = Policy.windowFallback ∧ (fromEnv e none).windowFrom = "fallback: the provider did not say" := by
-  simp [fromEnv, h, Policy.windowChoice, fromWords]
+/-- With neither, a typed refusal naming `LUNG_WINDOW`. -/
+theorem fromEnv_window_unknown (e : Env) (h : windowEnv e = none) :
+    fromEnv e none = .error windowRefusal := by
+  simp [fromEnv, h, Policy.windowChoice]
 
 /-- **No cap is invented below the model's window**: the working-context budget is the environment's, or the model's window itself; the excerpt size is the environment's or the default. -/
-theorem fromEnv_ctxBudget (e : Env) (p : Option Nat) : (fromEnv e p).ctxBudget = (e.nat "LUNG_CTX_BUDGET").getD (fromEnv e p).window ∧
-    (fromEnv e p).excerptBudget = (e.nat "LUNG_EXCERPT_BYTES").getD (Policy.bytesForTokens (Policy.admitCapOf (fromEnv e p).window)) := ⟨rfl, rfl⟩
+theorem fromEnv_ctxBudget (e : Env) (p : Option Nat) (l : Limits) (h : fromEnv e p = .ok l) :
+    l.ctxBudget = (e.nat "LUNG_CTX_BUDGET").getD l.window ∧
+    l.excerptBudget = (e.nat "LUNG_EXCERPT_BYTES").getD (Policy.bytesForTokens (Policy.admitCapOf l.window)) := by
+  unfold fromEnv at h
+  cases hc : Policy.windowChoice (windowEnv e) p with
+  | none => simp [hc] at h
+  | some wf => simp [hc] at h; subst h; exact ⟨rfl, rfl⟩
 
 /-- **The cache marker is the route's setting, and its own word is what the journal records**: off unless the route asks for it (`CacheMark.record`). -/
-theorem fromEnv_cache (e : Env) (p : Option Nat) (rc : Option String) : (fromEnv e p rc).cache = CacheMark.record (cacheOf rc) := rfl
+theorem fromEnv_cache (e : Env) (p : Option Nat) (rc : Option String) (l : Limits) (h : fromEnv e p rc = .ok l) :
+    l.cache = CacheMark.record (cacheOf rc) := by
+  unfold fromEnv at h
+  cases hc : Policy.windowChoice (windowEnv e) p with
+  | none => simp [hc] at h
+  | some wf => simp [hc] at h; subst h; rfl
 
 /-- **Off, the limits record no marker**: a run with no route cache writes `cache: null`, and the request carries no index. -/
-theorem fromEnv_cache_off (e : Env) (p : Option Nat) (rc : Option String) (h : cacheOf rc = none) : (fromEnv e p rc).cache = none := by
-  unfold fromEnv cacheOf at *
-  rw [h]
+theorem fromEnv_cache_off (e : Env) (p : Option Nat) (rc : Option String) (l : Limits)
+    (hl : fromEnv e p rc = .ok l) (h : cacheOf rc = none) : l.cache = none := by
+  rw [fromEnv_cache e p rc l hl, h]
   rfl
 
 /-- **The cost weights are the run's settings**: the environment's per mille, or the default that reproduces the weights that were there. -/
-theorem fromEnv_costWeights (e : Env) (p : Option Nat) :
-    (fromEnv e p).cachedPerMille = (e.nat "LUNG_COST_CACHED_PERMILLE").getD Policy.cachedPerMilleDefault ∧
-    (fromEnv e p).outputPerMille = (e.nat "LUNG_COST_OUTPUT_PERMILLE").getD Policy.outputPerMilleDefault := ⟨rfl, rfl⟩
+theorem fromEnv_costWeights (e : Env) (p : Option Nat) (l : Limits) (h : fromEnv e p = .ok l) :
+    l.cachedPerMille = (e.nat "LUNG_COST_CACHED_PERMILLE").getD Policy.cachedPerMilleDefault ∧
+    l.outputPerMille = (e.nat "LUNG_COST_OUTPUT_PERMILLE").getD Policy.outputPerMilleDefault := by
+  unfold fromEnv at h
+  cases hc : Policy.windowChoice (windowEnv e) p with
+  | none => simp [hc] at h
+  | some wf => simp [hc] at h; subst h; exact ⟨rfl, rfl⟩
 
-/-- With nothing set, the limits are the defaults, from the fallback. -/
-theorem fromEnv_nil : fromEnv [] none = { windowFrom := "fallback: the provider did not say" } := rfl   -- the structure default of the budget is the fallback window, 128000
+/-- With nothing set, `fromEnv` refuses with `windowRefusal`. -/
+theorem fromEnv_nil : fromEnv [] none = .error windowRefusal := rfl
 
 /-! ### What the provider says -/
 

@@ -582,41 +582,15 @@ validator: mock via openrouter (from LUNG_MODEL)
 solo: mock via openrouter (from LUNG_MODEL)
 -- stderr
 == lung-agent [limits]
-exit 0
+exit 2
 -- stdout
-model: mock (http://127.0.0.1:9/v1)
-max output tokens : none sent: the model decides
-reasoning effort  : none sent: the model's own default
-cache marker      : off (route cache unset: no request carries a cache marker)
-context window    : 128000 tokens (fallback: the provider did not say); only a ceiling: nothing below is derived from it
-working context   : 128000 tokens (LUNG_CTX_BUDGET: past it old blocks are elided to store handles; the prompt limit is 128000, compaction past three quarters of it)
-admission cap     : 32000 tokens per input (a quarter of the prompt limit; a tool result is excerpted to the fixed size below long before, the whole is kept)
-excerpt size      : 95700 bytes of head and tail per tool output (LUNG_EXCERPT_BYTES, fixed; the whole is stored and read back with recall)
-budget            : 5000000 cost units, reserve 500000 for the final call
-money             : off (no LUNG_ALLOWANCE_USD / LUNG_FUSE_USD / LUNG_PRICE_* supplied: the cost units above are the limit)
-http deadline     : 90 s per model call
-python strike     : 600 s
-model calls/hour  : 1000 on this machine (the breaker)
-follow-up queue   : 16 at once, a fixed ring (a full queue refuses with queueFull, journaled; steers have their own bound; at most 512000 tokens held)
 -- stderr
+usage: context window is unknown; set LUNG_WINDOW or use a provider whose model list reports it
 == lung-agent [limits] [extra]
-exit 0
+exit 2
 -- stdout
-model: mock (http://127.0.0.1:9/v1)
-max output tokens : none sent: the model decides
-reasoning effort  : none sent: the model's own default
-cache marker      : off (route cache unset: no request carries a cache marker)
-context window    : 128000 tokens (fallback: the provider did not say); only a ceiling: nothing below is derived from it
-working context   : 128000 tokens (LUNG_CTX_BUDGET: past it old blocks are elided to store handles; the prompt limit is 128000, compaction past three quarters of it)
-admission cap     : 32000 tokens per input (a quarter of the prompt limit; a tool result is excerpted to the fixed size below long before, the whole is kept)
-excerpt size      : 95700 bytes of head and tail per tool output (LUNG_EXCERPT_BYTES, fixed; the whole is stored and read back with recall)
-budget            : 5000000 cost units, reserve 500000 for the final call
-money             : off (no LUNG_ALLOWANCE_USD / LUNG_FUSE_USD / LUNG_PRICE_* supplied: the cost units above are the limit)
-http deadline     : 90 s per model call
-python strike     : 600 s
-model calls/hour  : 1000 on this machine (the breaker)
-follow-up queue   : 16 at once, a fixed ring (a full queue refuses with queueFull, journaled; steers have their own bound; at most 512000 tokens held)
 -- stderr
+usage: context window is unknown; set LUNG_WINDOW or use a provider whose model list reports it
 == lung-agent [auth]
 exit 2
 -- stdout

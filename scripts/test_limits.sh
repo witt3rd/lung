@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Offline test (mock model) of the limits resolution (docs/limits.md): the window comes from the environment first, then from the
-# provider's model list, then a fallback; the derived caps follow from it; no max_tokens is invented.
+# provider's model list, and if neither names one it is a typed usage refusal naming LUNG_WINDOW; the derived caps follow from it; no max_tokens is invented.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 . .land/tool/lib/ran.sh   # ran_case counts each executed check, ran_done prints the evidence line `ran: NAME: N cases` (docs/decisions/0016-ran-evidence.md)
@@ -30,7 +30,7 @@ grep -q "follow-up queue   : 16 at once" <<<"$out" && ran_case || { echo "tier1:
 out=$(lim "http://127.0.0.1:$port/v1" env LUNG_FOLLOW_CAP=3)
 grep -q "follow-up queue   : 3 at once" <<<"$out" && ! grep -q "follow-up queue   : 16 at once" <<<"$out" \
   && ran_case || { echo "tier1: limits: LUNG_FOLLOW_CAP did not change the printed follow-up bound: $out" >&2; exit 1; }
-out=$(lim "http://127.0.0.1:9/v1" env)
-grep -q "fallback: the provider did not say" <<<"$out" && ran_case || { echo "tier1: limits: no fallback when the provider is unreachable: $out" >&2; exit 1; }
+rc=0; out=$(lim "http://127.0.0.1:9/v1" env) || rc=$?
+[ "$rc" = 2 ] && grep -q "LUNG_WINDOW" <<<"$out" && ran_case || { echo "tier1: limits: unknown window was not refused naming LUNG_WINDOW (exit $rc): $out" >&2; exit 1; }
 ran_done test_limits
-echo "limits: window from the environment, then the provider, then a fallback; caps derived from it; no max_tokens invented: ok"
+echo "limits: window from the environment, then the provider, else typed refusal naming LUNG_WINDOW; caps derived from it; no max_tokens invented: ok"

@@ -91,14 +91,6 @@ What a reduction saves is saved whatever the model's window is, so nothing that 
 (`ctxBudgetDefault`, 40000) past which old blocks are elided. Everything the machine derives from "the limit" (the elision point, the compaction high-water mark, the note, the kept tail) is derived from
 `ctxLimitOf`, which is the window only when the window is smaller than twice the budget (`ctxLimitOf_window_free`). -/
 
-/-- The window assumed when neither the environment nor the provider says one. -/
-def windowFallback : Nat := 128000
-
-/-- The working-context budget, in tokens (`LUNG_CTX_BUDGET`): past it old blocks are elided to store handles. Unset, a run uses the model's own window (`fromEnv`); this is the structure default, the fallback window. -/
-def ctxBudgetDefault : Nat := windowFallback
-
-/-- The bytes of one tool output the context shows before the rest is spilled (`LUNG_EXCERPT_BYTES`). Unset it is the admission cap of the window, in bytes: no number of its own. -/
-def excerptBytesDefault : Nat := 3 * (windowFallback / 4)   -- = bytesForTokens (admitCapOf windowFallback), written out (those are defined below)
 
 /-- The prompt limit the machine works under: twice the working budget (the elision point is the budget, the compaction high-water mark three quarters of this limit). The model's window is only a ceiling over it. -/
 def ctxLimitOf (budget window : Nat) : Nat := min window (2 * budget)
@@ -152,20 +144,22 @@ theorem admit_window_free (budget excerptBudget w1 w2 : Nat) (h1 : 2 * budget �
 
 theorem reserve_le_budget (budget : Nat) : reserveOf budget ≤ budget := by unfold reserveOf; omega
 
-/-- Where the window comes from: the environment first, then what the provider says, then the fallback. -/
-inductive WindowFrom | env | provider | fallback
+/-- Where the window comes from: the environment first, then what the provider says; unknown if neither names one. -/
+inductive WindowFrom | env | provider
   deriving DecidableEq
 
-def windowChoice (env provider : Option Nat) (fallback : Nat) : Nat × WindowFrom :=
+def windowChoice (env provider : Option Nat) : Option (Nat × WindowFrom) :=
   match env with
-  | some w => (w, .env)
+  | some w => some (w, .env)
   | none => match provider with
-    | some w => (w, .provider)
-    | none => (fallback, .fallback)
+    | some w => some (w, .provider)
+    | none => none
 
-theorem windowChoice_env (w : Nat) (p : Option Nat) (f : Nat) : windowChoice (some w) p f = (w, .env) := rfl
+theorem windowChoice_env (w : Nat) (p : Option Nat) : windowChoice (some w) p = some (w, .env) := rfl
 
-theorem windowChoice_provider (w f : Nat) : windowChoice none (some w) f = (w, .provider) := rfl
+theorem windowChoice_provider (w : Nat) : windowChoice none (some w) = some (w, .provider) := rfl
+
+theorem windowChoice_unknown : windowChoice none none = none := rfl
 
 /-! ## Which model a role runs (rung-fleet props 9) -/
 

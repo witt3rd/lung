@@ -142,7 +142,9 @@ def runPrompt (prompt : String) (requireSig : Bool := true) (sessionFlag : Bool 
   let route ← Lung.Models.resolve (← Lung.Models.thisKind) vars.get cacheArg
   let key ← apiKey
   IO.eprintln (LungSpec.CoreMainRead.modelSay route.describe)
-  let lim ← Lung.resolveLimits base key route.model route.copilot vars.get route.cache
+  let lim ← match ← Lung.resolveLimits base key route.model route.copilot vars.get route.cache with
+    | .ok l => pure l
+    | .error line => return ← emit (LungSpec.CoreMainRead.refusalOut line)
   let jpath := LungSpec.CoreMainRead.journalPathOf (← vars.get "LUNG_JOURNAL")
   let (jr, _) ← Lung.Jnl.Journal.open (← Lung.Jnl.fileLogFenced jpath) (some jpath) (fresh := true) (requireSig := requireSig)
   let finish ← Lung.Instances.startBeat jr jpath
@@ -341,7 +343,9 @@ def run (args : List String) : IO UInt32 := do
     let route ← Lung.Models.resolve (← Lung.Models.thisKind) (cache := cacheArg)
     let base := LungSpec.CoreMainRead.baseOf (← IO.getEnv "LUNG_BASE_URL")
     let key ← apiKey
-    out := LungSpec.CliPlan.limitsSay route.model route.copilot.isSome base (← Lung.resolveLimits base key route.model route.copilot (cache := route.cache)).describe
+    match ← Lung.resolveLimits base key route.model route.copilot (cache := route.cache) with
+    | .ok l => out := LungSpec.CliPlan.limitsSay route.model route.copilot.isSome base l.describe
+    | .error line => out := LungSpec.CoreMainRead.refusalOut line
   if let some path := p.verify then return ← verifyJournal path
   if let some path := p.numbers then return ← usageJournal path requireSig
   if let some path := p.outcome then return ← outcomeJournal path requireSig
