@@ -75,6 +75,15 @@ def summaryLine (body : String) : String :=
 def writeSummaryM {m : Type → Type} (writeFile : String → String → m Unit) (d : RunSpecRead.RunSpec) (body : String) : m Unit :=
   writeFile d.summaryFile (summaryLine body)
 
+/-- Port-level binding of a decoded `RunSpec` to `Lung.DispatchRun.Spec` fields: builds the target spec via `mk` from `d`'s fields and `finishBody d` / `writeSummaryM writeFile d`, keeping all field wiring in spec. -/
+def bindSpec {m : Type → Type} {α : Type} (d : RunSpecRead.RunSpec) (writeFile : String → String → m Unit)
+    (mk : String → Nat → Nat → Nat → Nat → Nat → Nat → Option Nat →
+      Array String → String → Array (String × Option String) → String → String →
+      (VbmDispatcher.Report → Option Json → Nat → String) → (String → m Unit) → α) : α :=
+  mk d.queue d.msg d.gen d.lease d.beatMs d.pollMs d.killAfterMs d.deadlineMs
+    d.worker.command d.worker.cwd d.worker.env d.worker.pidFile d.worker.reportFile
+    (finishBody d) (writeSummaryM writeFile d)
+
 /-- The CLI's decision flow over effect ports: parse args, read the spec file, decode it, clear any stale summary, supervise, and report whether a summary was written. -/
 def runM {m : Type → Type} [Monad m]
     (args : List String)
@@ -157,6 +166,24 @@ theorem summaryLine_eq (body : String) : summaryLine body = body ++ "\n" := rfl
 /-- `writeSummaryM` writes `summaryLine body` to `d.summaryFile`. -/
 theorem writeSummaryM_eq {m : Type → Type} (writeFile : String → String → m Unit) (d : RunSpecRead.RunSpec) (body : String) :
     writeSummaryM writeFile d body = writeFile d.summaryFile (summaryLine body) := rfl
+
+/-- `bindSpec` passes every field of `d`, `finishBody d`, and `writeSummaryM writeFile d` verbatim to `mk`. -/
+theorem bindSpec_eq {m : Type → Type} {α : Type} (d : RunSpecRead.RunSpec) (writeFile : String → String → m Unit)
+    (mk : String → Nat → Nat → Nat → Nat → Nat → Nat → Option Nat →
+      Array String → String → Array (String × Option String) → String → String →
+      (VbmDispatcher.Report → Option Json → Nat → String) → (String → m Unit) → α) :
+    bindSpec d writeFile mk =
+      mk d.queue d.msg d.gen d.lease d.beatMs d.pollMs d.killAfterMs d.deadlineMs
+        d.worker.command d.worker.cwd d.worker.env d.worker.pidFile d.worker.reportFile
+        (finishBody d) (writeSummaryM writeFile d) := rfl
+
+/-- In `bindSpec`, the finish-body callback equals `finishBody d`. -/
+theorem bindSpec_finishBody {m : Type → Type} (d : RunSpecRead.RunSpec) (writeFile : String → String → m Unit) :
+    bindSpec d writeFile (fun _ _ _ _ _ _ _ _ _ _ _ _ _ fb _ => fb) = finishBody d := rfl
+
+/-- In `bindSpec`, the `onFinish` callback equals `writeSummaryM writeFile d`. -/
+theorem bindSpec_onFinish {m : Type → Type} (d : RunSpecRead.RunSpec) (writeFile : String → String → m Unit) :
+    bindSpec d writeFile (fun _ _ _ _ _ _ _ _ _ _ _ _ _ _ onF => onF) = writeSummaryM writeFile d := rfl
 
 /-- Wrong CLI arguments print `usage` and return `exitRefused` without touching files or supervising. -/
 theorem runM_badArgs {m : Type → Type} [Monad m] [LawfulMonad m]
@@ -243,5 +270,11 @@ example :
     (match ofJson RunSpecRead.sample with
       | .ok d => (StateT.run (m := Id) (writeSummaryM (fun p s => modify (· ++ [(p, s)])) d "ok") []).2
       | .error _ => []) = [("/tmp/s", "ok\n")] := by decide +kernel
+
+example :
+    ((ofJson RunSpecRead.sample).toOption.map (fun d =>
+      bindSpec (m := Id) d (fun _ _ => pure ()) (fun _ m g l b p k _ _ _ _ _ _ _ _ =>
+        (m, g, l, b, p, k))) ==
+      some (7, 2, 120, 150, 20, 2000)) = true := by decide +kernel
 
 end LungSpec.DispatchRunCliRead

@@ -11,19 +11,18 @@ again). Exit 0 when the run closed, 2 for a spec that does not decode. Not wired
 namespace Lung.DispatchRunCli
 open LeanJson.Compat VbmDispatcher
 
-/-- Bind the decoded spec (`LungSpec.RunSpecRead.read`) to the supervisor's. `summaryFile` receives the event that was finished with, whatever the store said. -/
-@[inline] def bind (conn : Lung.PoolQueue.Conn) (d : LungSpec.RunSpecRead.RunSpec) (onEvent : RunEvent → IO Unit := fun _ => pure ()) : Lung.DispatchRun.Spec :=
-  { conn, onEvent, queue := d.queue, msg := d.msg, gen := d.gen, lease := d.lease, beatMs := d.beatMs, pollMs := d.pollMs, killAfterMs := d.killAfterMs, deadlineMs := d.deadlineMs,
-    command := d.worker.command, cwd := d.worker.cwd, env := d.worker.env, pidFile := d.worker.pidFile, reportFile := d.worker.reportFile, cleanup := pure (),
-    finishBody := LungSpec.DispatchRunCliRead.finishBody d,
-    onFinish := LungSpec.DispatchRunCliRead.writeSummaryM (fun p s => IO.FS.writeFile p s) d }
-
 def main (conn : Lung.PoolQueue.Conn) (args : List String) (onEvent : RunEvent → IO Unit := fun _ => pure ()) : IO UInt32 :=
   LungSpec.DispatchRunCliRead.runM args
     (fun path => try pure (some (← IO.FS.readFile path)) catch _ => pure none)
     -- the summary is written only by a finish: its absence afterwards is how this says the run ended WITHOUT one (a worker that left no typed report, was stopped, or passed the deadline: the machine finishes nothing then and the lease lapses)
     (fun path => try IO.FS.removeFile path catch _ => pure ())
-    (fun d => do let _ ← Lung.DispatchRun.supervise (bind conn d onEvent))
+    (fun d => do
+      let sp : Lung.DispatchRun.Spec :=
+        LungSpec.DispatchRunCliRead.bindSpec d (fun p s => IO.FS.writeFile p s)
+          fun queue msg gen lease beatMs pollMs killAfterMs deadlineMs command cwd env pidFile reportFile finishBody onFinish =>
+            { conn, onEvent, queue, msg, gen, lease, beatMs, pollMs, killAfterMs, deadlineMs,
+              command, cwd, env, pidFile, reportFile, cleanup := pure (), finishBody, onFinish }
+      let _ ← Lung.DispatchRun.supervise sp)
     (fun path => System.FilePath.pathExists path)
     IO.eprintln
 
