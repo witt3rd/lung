@@ -181,6 +181,63 @@ def runCommandM {m : Type → Type} [Monad m] {Child : IO.Process.StdioConfig �
   pumpStream (childStdout child) out
   return (← waitChild child).toNat
 
+/-- Monadic byte-by-byte stream copy over typed effect ports: reads one byte at a time, flushes and stops when `pumpStep` returns `none`, and writes each non-empty chunk, flushing when `pumpStep` returns `some true`. -/
+partial def pumpM {m : Type → Type} [Monad m]
+    (readByte : m ByteArray)
+    (writeBytes : ByteArray → m Unit)
+    (flush : m Unit) : m Unit := do
+  let bytes ← readByte
+  match pumpStep bytes with
+  | none => flush
+  | some nl =>
+    writeBytes bytes
+    if nl then flush
+    pumpM readByte writeBytes flush
+
+/-- Monadic orchestration of spawning the agent shell command (`command launch bin args`), pumping its stdout to `outFile`, and waiting for its exit code. -/
+def runProcessM {m : Type → Type} [Monad m] {Child : IO.Process.StdioConfig → Type} {Handle Stream : Type}
+    (spawn : (sa : IO.Process.SpawnArgs) → m (Child sa.toStdioConfig))
+    (childStdout : Child { stdin := .null, stdout := .piped, stderr := .inherit } → Stream)
+    (openAppend : String → m Handle)
+    (pumpStream : Stream → Handle → m Unit)
+    (waitChild : Child { stdin := .null, stdout := .piped, stderr := .inherit } → m UInt32)
+    (launch : Array String) (bin cwd : String) (env : Array (String × Option String))
+    (args : Array String) (outFile : String) : m UInt32 := do
+  let child ← spawn (taskSpawnArgs (command launch bin args) cwd env)
+  let out ← openAppend outFile
+  pumpStream (childStdout child) out
+  waitChild child
+
+/-- Monadic orchestration of one direct-agent round over typed effect ports:
+1. Creates the scratch directory (`createDir`).
+2. When `feedbackOf scratch round mode` is `some (p, text)`, writes `p` via `writeFile` and passes `some p`; otherwise passes `none`.
+3. Runs the agent (`argsOf prompt journal feedback`) outputting to `outFile scratch`, reads the journal end (`readEnd journal session (some (keyHomeOf scratch))`), and updates the running spend via `roundCost`.
+4. Dispatches via `afterEnd`: reports non-commit outcomes directly, or commits on done-type ends and returns `finished cost o r`. -/
+def runAgentPortM {m : Type → Type} [Monad m]
+    (createDir : String → m Unit)
+    (writeFile : String → String → m Unit)
+    (runProc : Array String → String → m UInt32)
+    (readEnd : String → Bool → Option String → m LungSpec.AgentEnd.End)
+    (getPrev : m Nat)
+    (setPrev : Nat → m Unit)
+    (commitWork : m (Except String (Option String)))
+    (journal scratch prompt : String) (session : Bool)
+    (round : Nat) (mode : AgentMode) : m Event := do
+  createDir scratch
+  let feedback ← match feedbackOf scratch round mode with
+    | none => pure none
+    | some (p, text) => do writeFile p text; pure (some p)
+  let code ← runProc (argsOf prompt journal feedback) (outFile scratch)
+  let e ← readEnd journal session (some (keyHomeOf scratch))
+  let before ← getPrev
+  let (after, cost) := roundCost before e.spent
+  setPrev after
+  match afterEnd code.toNat e.outcome cost with
+  | .error ev => pure ev
+  | .ok o =>
+    let r ← commitWork
+    pure (finished cost o r)
+
 /-- Monadic orchestration of one `scripts/task` round over typed effect ports:
 1. Creates the scratch directory (`createDir`).
 2. When `feedbackOf scratch round mode` is `some (p, text)`, writes `p` via `writeFile` and passes `some p`; otherwise passes `none`.
@@ -498,6 +555,114 @@ theorem runCommandM_exitCode
       cwd env args outFile = exitCode.toNat :=
   rfl
 
+/-- `runProcessM` spawns `taskSpawnArgs (command launch bin args) cwd env`, opens `outFile`, pumps `child.stdout` into it, and returns `← waitChild child`. -/
+theorem runProcessM_eq {m : Type → Type} [Monad m] [LawfulMonad m] {Child : IO.Process.StdioConfig → Type} {Handle Stream : Type}
+    (spawn : (sa : IO.Process.SpawnArgs) → m (Child sa.toStdioConfig))
+    (childStdout : Child { stdin := .null, stdout := .piped, stderr := .inherit } → Stream)
+    (openAppend : String → m Handle)
+    (pumpStream : Stream → Handle → m Unit)
+    (waitChild : Child { stdin := .null, stdout := .piped, stderr := .inherit } → m UInt32)
+    (launch : Array String) (bin cwd : String) (env : Array (String × Option String))
+    (args : Array String) (outFile : String) :
+    runProcessM spawn childStdout openAppend pumpStream waitChild launch bin cwd env args outFile = (do
+      let child ← spawn (taskSpawnArgs (command launch bin args) cwd env)
+      let out ← openAppend outFile
+      pumpStream (childStdout child) out
+      waitChild child) :=
+  rfl
+
+/-- With pure `Id` ports, `runProcessM` returns `exitCode`. -/
+theorem runProcessM_exitCode
+    (launch : Array String) (bin cwd : String) (env : Array (String × Option String))
+    (args : Array String) (outFile : String) (exitCode : UInt32) :
+    runProcessM (m := Id) (Child := fun _ => Unit) (Handle := Unit) (Stream := Unit)
+      (fun _ => ()) (fun _ => ()) (fun _ => ()) (fun _ _ => ()) (fun _ => exitCode)
+      launch bin cwd env args outFile = exitCode :=
+  rfl
+
+/-- `runAgentPortM` on a `.first` round never writes a feedback file and passes `argsOf prompt journal none` to `runProc`. -/
+theorem runAgentPortM_first {m : Type → Type} [Monad m] [LawfulMonad m]
+    (createDir : String → m Unit)
+    (writeFile : String → String → m Unit)
+    (runProc : Array String → String → m UInt32)
+    (readEnd : String → Bool → Option String → m LungSpec.AgentEnd.End)
+    (getPrev : m Nat)
+    (setPrev : Nat → m Unit)
+    (commitWork : m (Except String (Option String)))
+    (journal scratch prompt : String) (session : Bool) (round : Nat) :
+    runAgentPortM createDir writeFile runProc readEnd getPrev setPrev commitWork
+      journal scratch prompt session round .first =
+    (do
+      createDir scratch
+      let code ← runProc (argsOf prompt journal none) (outFile scratch)
+      let e ← readEnd journal session (some (keyHomeOf scratch))
+      let before ← getPrev
+      let (after, cost) := roundCost before e.spent
+      setPrev after
+      match afterEnd code.toNat e.outcome cost with
+      | .error ev => pure ev
+      | .ok o =>
+        let r ← commitWork
+        pure (finished cost o r)) := by
+  simp [runAgentPortM, feedbackOf]
+
+/-- `runAgentPortM` on a `.resume fb` round writes `framed fb` to `feedbackPath scratch round` and passes `argsOf prompt journal (some (feedbackPath scratch round))` to `runProc`. -/
+theorem runAgentPortM_resume {m : Type → Type} [Monad m] [LawfulMonad m]
+    (createDir : String → m Unit)
+    (writeFile : String → String → m Unit)
+    (runProc : Array String → String → m UInt32)
+    (readEnd : String → Bool → Option String → m LungSpec.AgentEnd.End)
+    (getPrev : m Nat)
+    (setPrev : Nat → m Unit)
+    (commitWork : m (Except String (Option String)))
+    (journal scratch prompt : String) (session : Bool) (round : Nat) (fb : Feedback) :
+    runAgentPortM createDir writeFile runProc readEnd getPrev setPrev commitWork
+      journal scratch prompt session round (.resume fb) =
+    (do
+      createDir scratch
+      writeFile (feedbackPath scratch round) (framed fb)
+      let code ← runProc (argsOf prompt journal (some (feedbackPath scratch round))) (outFile scratch)
+      let e ← readEnd journal session (some (keyHomeOf scratch))
+      let before ← getPrev
+      let (after, cost) := roundCost before e.spent
+      setPrev after
+      match afterEnd code.toNat e.outcome cost with
+      | .error ev => pure ev
+      | .ok o =>
+        let r ← commitWork
+        pure (finished cost o r)) := by
+  simp [runAgentPortM, feedbackOf]
+
+/-- With `StateM` ports, when `afterEnd` returns `.error ev`, `runAgentPortM` updates `prev` via `roundCost` and returns `ev` without invoking `commitWork`. -/
+theorem runAgentPortM_error_noCommit
+    (code : UInt32) (before : Nat) (endData : LungSpec.AgentEnd.End)
+    (commitRes : Except String (Option String))
+    (journal scratch prompt : String) (session : Bool) (round : Nat) (mode : AgentMode)
+    (ev : Event)
+    (hErr : afterEnd code.toNat endData.outcome (roundCost before endData.spent).2 = .error ev) :
+    (runAgentPortM (m := StateM Nat) (fun _ => pure ()) (fun _ _ => pure ())
+      (fun _ _ => pure code) (fun _ _ _ => pure endData)
+      get set (pure commitRes) journal scratch prompt session round mode).run before =
+    (ev, (roundCost before endData.spent).1) := by
+  cases mode <;>
+    (simp only [runAgentPortM, feedbackOf, StateT.run, StateT.bind, StateT.pure, get, MonadState.get, getThe, MonadStateOf.get, StateT.get, set, pure, bind, StateT.set]
+     rw [hErr]; rfl)
+
+/-- With `StateM` ports, when `afterEnd` returns `.ok o`, `runAgentPortM` updates `prev` via `roundCost` and returns `finished (roundCost before endData.spent).2 o commitRes`. -/
+theorem runAgentPortM_ok_commits
+    (code : UInt32) (before : Nat) (endData : LungSpec.AgentEnd.End)
+    (commitRes : Except String (Option String))
+    (journal scratch prompt : String) (session : Bool) (round : Nat) (mode : AgentMode)
+    (o : VbmWork.Outcome)
+    (hOk : afterEnd code.toNat endData.outcome (roundCost before endData.spent).2 = .ok o) :
+    (runAgentPortM (m := StateM Nat) (fun _ => pure ()) (fun _ _ => pure ())
+      (fun _ _ => pure code) (fun _ _ _ => pure endData)
+      get set (pure commitRes) journal scratch prompt session round mode).run before =
+    (finished (roundCost before endData.spent).2 o commitRes, (roundCost before endData.spent).1) := by
+  cases mode <;>
+    (simp only [runAgentPortM, feedbackOf, StateT.run, StateT.bind, StateT.pure, get, MonadState.get, getThe, MonadStateOf.get, StateT.get, set, pure, bind, StateT.set]
+     rw [hOk]; rfl)
+
 /-! ### Non-vacuity: concrete cases -/
 
 example : argsOf "p" "j" none = #["p"] := rfl
@@ -525,5 +690,9 @@ example : headOfM (m := Id) (fun _ _ => .ok "abc123\n") "/wt" = some ("abc123\n"
 example : headOfM (m := Id) (fun _ _ => .error "no git") "/wt" = none := rfl
 example : (taskSpawnArgs #["-c", "true"] "/wt" #[]).cmd = "sh" ∧ (taskSpawnArgs #["-c", "true"] "/wt" #[]).cwd = some "/wt" := ⟨rfl, rfl⟩
 example : runCommandM (m := Id) (Child := fun _ => Unit) (Handle := Unit) (Stream := Unit) (fun _ => ()) (fun _ => ()) (fun _ => ()) (fun _ _ => ()) (fun _ => 7) "/wt" #[] #[] "out" = 7 := rfl
+example : runProcessM (m := Id) (Child := fun _ => Unit) (Handle := Unit) (Stream := Unit) (fun _ => ()) (fun _ => ()) (fun _ => ()) (fun _ _ => ()) (fun _ => (7 : UInt32)) #[] "a" "/wt" #[] #[] "out" = (7 : UInt32) := rfl
+example : (runAgentPortM (m := StateM Nat) (fun _ => pure ()) (fun _ _ => pure ()) (fun _ _ => pure (0 : UInt32)) (fun _ _ _ => pure ⟨some (.done []), 15, true⟩) get set (pure (.ok (some "sha1"))) "j" "/s" "p" true 1 .first).run 12 = (.agentFinished (.done []) (some "sha1") 3, 15) := rfl
+example : (runAgentPortM (m := StateM Nat) (fun _ => pure ()) (fun _ _ => pure ()) (fun _ _ => pure (137 : UInt32)) (fun _ _ _ => pure ⟨none, 5, true⟩) get set (pure (.ok (some "sha1"))) "j" "/s" "p" true 1 .first).run 2 = (.agentFinished (LungSpec.AgentEnd.noEnd 137) none 3, 5) := rfl
+example : pumpM (m := Id) ByteArray.empty (fun _ => ()) () = () := rfl
 
 end LungSpec.OrchestrateAgentRead

@@ -42,37 +42,29 @@ def argsOf (sp : Spec) (feedbackFile : Option String) : Array String :=
 
 /-- Copy a stream to a file as it arrives, bytes as they are. One byte per read: `IO.FS.Handle.read n` is `fread`, which waits for `n` bytes or the end of the stream, so any larger
 buffer shows nothing until the agent exits (found on the first long run: an empty `agent.out` after sixteen minutes). The file is flushed at every newline, so a line is in it as soon as it is printed. -/
-partial def pump (src : IO.FS.Stream) (dst : IO.FS.Handle) : IO Unit := do
-  let bytes ← src.read 1
-  match LungSpec.OrchestrateAgentRead.pumpStep bytes with
-  | none => dst.flush
-  | some nl =>
-    dst.write bytes
-    if nl then dst.flush
-    pump src dst
+def pump (src : IO.FS.Stream) (dst : IO.FS.Handle) : IO Unit :=
+  LungSpec.OrchestrateAgentRead.pumpM (src.read 1) dst.write dst.flush
 
 /-- Run the agent and return its exit code. Stderr is merged into stdout by the shell that starts it, so the file is in the order the agent wrote. -/
-def runProcess (sp : Spec) (args : Array String) (outFile : String) : IO UInt32 := do
-  let child ← IO.Process.spawn { cmd := "sh", args := LungSpec.OrchestrateAgentRead.command sp.launch sp.bin args, cwd := some sp.cwd, env := sp.env, stdout := .piped, stdin := .null }
-  let out ← IO.FS.Handle.mk outFile .append
-  pump (IO.FS.Stream.ofHandle child.stdout) out
-  child.wait
+def runProcess (sp : Spec) (args : Array String) (outFile : String) : IO UInt32 :=
+  LungSpec.OrchestrateAgentRead.runProcessM (Child := IO.Process.Child)
+    IO.Process.spawn
+    (fun child => IO.FS.Stream.ofHandle child.stdout)
+    (fun p => IO.FS.Handle.mk p .append)
+    pump
+    (fun child => child.wait)
+    sp.launch sp.bin sp.cwd sp.env args outFile
 
 /-- One round of the worker, as the machine's event. `prev` holds the journal's spend after the previous round. -/
-def runPort (sp : Spec) (prev : IO.Ref Nat) (round : Nat) (mode : AgentMode) : IO Event := do
-  IO.FS.createDirAll sp.scratch
-  let feedback ← match LungSpec.OrchestrateAgentRead.feedbackOf sp.scratch round mode with
-    | none => pure none
-    | some (p, text) => do IO.FS.writeFile p text; pure (some p)
-  let code ← runProcess sp (argsOf sp feedback) (LungSpec.OrchestrateAgentRead.outFile sp.scratch)
-  let e ← Lung.OrchestrateEnd.readEnd sp.journal sp.session (some s!"{sp.scratch}/home")
-  let before ← prev.get
-  let (after, cost) := LungSpec.OrchestrateAgentRead.roundCost before e.spent
-  prev.set after
-  match LungSpec.OrchestrateAgentRead.afterEnd code.toNat e.outcome cost with
-  | .error ev => pure ev
-  | .ok o =>
-    let r ← Lung.OrchestrateCommit.commitWork sp.workdir sp.excludesFile sp.taskId sp.subject sp.agentRun
-    pure (LungSpec.OrchestrateAgentRead.finished cost o r)
+def runPort (sp : Spec) (prev : IO.Ref Nat) (round : Nat) (mode : AgentMode) : IO Event :=
+  LungSpec.OrchestrateAgentRead.runAgentPortM
+    (fun dir => IO.FS.createDirAll dir)
+    (fun p text => IO.FS.writeFile p text)
+    (runProcess sp)
+    (fun j s kh => Lung.OrchestrateEnd.readEnd j s kh)
+    prev.get
+    prev.set
+    (Lung.OrchestrateCommit.commitWork sp.workdir sp.excludesFile sp.taskId sp.subject sp.agentRun)
+    sp.journal sp.scratch sp.prompt sp.session round mode
 
 end Lung.OrchestrateAgent
