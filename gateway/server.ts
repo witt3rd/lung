@@ -2186,7 +2186,7 @@ export function createGatewayServer(cfg: GatewayConfig): http.Server {
         };
       }
       const r = await runPsql(
-        "/* gateway_idempotency_check */ select exists(select 1 from lung.sent where q = :'q' and id = :'id') as seen",
+        "/* gateway_idempotency_check */ select jsonb_build_object('seen', exists(select 1 from lung.sent where q = :'q' and id = :'id'))::text",
         [["q", `gateway:${commandKind}`], ["id", idempotencyKey]],
       );
       if (!r.ok) return { hit: false, failRes: r };
