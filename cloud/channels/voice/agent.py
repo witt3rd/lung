@@ -14,6 +14,7 @@ see or continue the exact same conversation in the Web UI or Telegram.
 """
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import os
@@ -68,6 +69,8 @@ class LungGatewayStream(llm.LLMStream):
         headers: dict[str, str] = {"content-type": "application/json"}
         if self._parent.gateway_token:
             headers["authorization"] = f"Bearer {self._parent.gateway_token}"
+        if self._parent.actor_email:
+            headers["x-lung-voice-email"] = self._parent.actor_email
 
         async with httpx.AsyncClient(timeout=None) as client:
             if self._parent.profile == "steward":
@@ -161,6 +164,7 @@ class LungGatewayLLM(llm.LLM):
         gateway_url: str,
         app_url: str,
         gateway_token: str,
+        actor_email: str = "",
     ) -> None:
         super().__init__()
         self.profile = profile
@@ -170,6 +174,7 @@ class LungGatewayLLM(llm.LLM):
         self.gateway_url = gateway_url.rstrip("/")
         self.app_url = app_url.rstrip("/")
         self.gateway_token = gateway_token
+        self.actor_email = actor_email
         self.last_seq = 0
 
     def chat(
@@ -221,6 +226,7 @@ async def entrypoint(ctx: JobContext) -> None:
     project = meta.get("project")
     session_id = meta.get("session_id") or f"voice-{ctx.room.name}"
     call_id = meta.get("call_id")
+    actor_email = str(meta.get("email") or "").strip().lower()
     steward = f"steward:{project}" if project else "steward:fleet"
 
     # SIP fail-closed caller check via lung_channel_resolve_principal('phone', e164)
@@ -234,6 +240,7 @@ async def entrypoint(ctx: JobContext) -> None:
             logger.info("Refusing unlinked SIP caller %s", e164)
             await ctx.room.disconnect()
             return
+        actor_email = str(resolved.get("email") or actor_email).strip().lower()
         profile = "product_user"  # SIP steward requires explicit DTMF PIN step-up (Slice 4)
 
     api_key = os.environ.get("OPENROUTER_API_KEY", "").strip()
@@ -247,7 +254,10 @@ async def entrypoint(ctx: JobContext) -> None:
     tts_voice = str(tts_params.get("voice") or os.environ.get("LUNG_VOICE_TTS_VOICE", "default")).strip()
     gateway_url = os.environ.get("LUNG_GATEWAY_URL", "http://127.0.0.1:8787").strip()
     app_url = os.environ.get("LUNG_APP_URL", gateway_url).strip()
-    gateway_token = os.environ.get("LUNG_GATEWAY_TOKEN", "").strip()
+    gateway_token = (
+        os.environ.get("LUNG_GATEWAY_TOKEN", "").strip()
+        or os.environ.get("LIVEKIT_API_SECRET", "").strip()
+    )
 
     lung_llm = LungGatewayLLM(
         profile=profile,
@@ -257,6 +267,7 @@ async def entrypoint(ctx: JobContext) -> None:
         gateway_url=gateway_url,
         app_url=app_url,
         gateway_token=gateway_token,
+        actor_email=actor_email,
     )
 
     session = AgentSession(
@@ -264,13 +275,20 @@ async def entrypoint(ctx: JobContext) -> None:
         stt=openai.STT(model=stt_model, api_key=api_key, base_url=base_url),
         llm=lung_llm,
         tts=openai.TTS(model=tts_model, voice=tts_voice, api_key=api_key, base_url=base_url),
-        allow_interruptions=True,
     )
 
     started_at = time.monotonic()
+    disconnected = asyncio.Event()
+
+    def _on_disconnect(*_args: Any) -> None:
+        disconnected.set()
+
+    ctx.room.on("disconnected", _on_disconnect)
+    session.on("close", _on_disconnect)
+
     await session.start(agent=Agent(instructions=""), room=ctx.room)
     try:
-        await ctx.wait_for_disconnect()
+        await disconnected.wait()
     finally:
         if call_id:
             await _call_rpc(

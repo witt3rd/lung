@@ -47,6 +47,8 @@ export interface EdgeGatewayConfig {
 	livekitApiKey?: string;
 	/** LiveKit API secret for HS256 signing of room tokens. */
 	livekitApiSecret?: string;
+	/** Internal per-request voice actor email resolved from X-Lung-Voice-Email when Bearer === livekitApiSecret. */
+	voiceActorEmail?: string;
 	/** Optional credential broker URL for minting short-lived OpenRouter keys in cloud Steward Chat. */
 	brokerUrl?: string;
 	/** Optional bearer token for authenticating to `brokerUrl`. */
@@ -140,6 +142,27 @@ export async function resolveAuthMe(
 ): Promise<AuthMePayload> {
 	if (cfg.authenticate) return cfg.authenticate(authHeader);
 	const baseUrl = cfg.supabaseUrl.trim().replace(/\/+$/, '');
+	const token = authHeader?.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+	// Trusted voice-channel service auth: when the self-hosted LiveKit voice adapter authenticates
+	// with the shared LIVEKIT_API_SECRET and passes the caller's verified email header
+	// (originally minted into the LiveKit participant metadata by /v1/voice/token), resolve that
+	// principal cleanly via lung_gateway_auth_me so voice turns run through the ONE shared gateway.
+	if (cfg.livekitApiSecret && token && token === cfg.livekitApiSecret) {
+		const voiceEmail = cfg.voiceActorEmail?.trim().toLowerCase() || '';
+		if (voiceEmail) {
+			const r = await callRpc(cfg, 'lung_gateway_auth_me', { p_email: voiceEmail, p_sub: null });
+			if (r.ok && r.data && typeof r.data === 'object') {
+				const d = r.data as Record<string, unknown>;
+				return {
+					auth_required: true,
+					approved: Boolean(d.approved),
+					supabase_url: baseUrl,
+					supabase_anon_key: cfg.supabaseAnonKey || null,
+					principal: (d.principal as Record<string, unknown> | null) ?? null
+				};
+			}
+		}
+	}
 	const user = await verifySupabaseBearer(cfg, authHeader);
 	if (!user) {
 		return {
@@ -713,6 +736,10 @@ function handleWorkerTailStream(
  * - `POST /v1/commands/auth-set-status`
  */
 export async function handleLungGateway(request: Request, cfg: EdgeGatewayConfig): Promise<Response> {
+	const voiceEmailHdr = request.headers.get('x-lung-voice-email');
+	if (voiceEmailHdr && !cfg.voiceActorEmail) {
+		cfg = { ...cfg, voiceActorEmail: voiceEmailHdr.trim().toLowerCase() };
+	}
 	const url = new URL(request.url);
 	const pathname = url.pathname;
 
@@ -1498,6 +1525,7 @@ export async function handleLungGateway(request: Request, cfg: EdgeGatewayConfig
 				session_id: sessionId,
 				call_id: callId,
 				principal_id: principalId,
+				email: String(me.principal.email ?? ''),
 				display_name: displayName
 			})
 		});
