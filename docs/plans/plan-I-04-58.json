@@ -1,0 +1,34 @@
+{
+  "initiative_id": "daf76b5a-8ece-46cf-8498-57033e894a7c",
+  "initiative_slug": "I-04",
+  "assessment": {
+    "current_state": "Since wave 57, three of its four items landed (SchemaCompatCheck deletion, onboard area addition, newly landed telemetry/dispatch-serve moves, and gateway/ui/judge-route-spend/jail-protected/cloud moves in 0e28e055, 66570a57, b78af179). Current .land/areas.json has 14 areas (ui, gateway, docs, telemetry, orchestrate, work-launch, dispatch-serve, judge-route-spend, agent-memory-instructions, provider-limits, jail-protected, onboard, agent-core, cloud). Re-evaluating agent-core against HEAD shows: (1) spec/LungSpec/MemoryNote.lean and spec/LungSpec/MemoryRecallJudge.lean (unwired memory specs) still match agent-core instead of agent-memory-instructions; (2) steward/dispatch-serve specs & impls \u2014 ScheduleScore, AllowanceLedger, AllowanceWire, IdentityDb, StatePort, DeploymentPort, TenantPort, and Impact* (ImpactCard, ImpactClasses, ImpactFloors, ImpactJudge, ImpactKey, ImpactLearn, ImpactOutcomes, ImpactReplay, ImpactShadow, ImpactShadowRun, ImpactTelemetry, ImpactWindow, imported by HostRoll/ShadowGate/Steward* in dispatch-serve) \u2014 still match agent-core instead of dispatch-serve; (3) work-launch's ScopePreflight/BrokerMint (imported by WorkSteps and WorkMain) still match agent-core instead of work-launch; (4) scripts/scoreboard/lung-{dispatch,queue,serve,steward,telemetry,work,orchestrate,judge-report,protected}.txt still match agent-core instead of their respective areas; and (5) waves 37-41 (gen-aggregates.sh per-area registries, lakefile.lean per-area lung-check-<area>, .land/areas.json wiring and remaining moves) remain the core pending chain.",
+    "rationale": "Every pure-Lean *Check.lean oracle is now gone (MemoryCheck uses IO.Ref/IO.sleep transport fake, JailGolden pins argv literals, InboxPortCheck/InstancesCheck/PythonCheck exercise real FS/flock/bwrap/python). The remaining area-split opportunities on disk are purely .land/areas.json routing refinements to move memory, dispatch-serve/steward, work-launch, and per-binary scoreboard files out of agent-core so changes in those components do not trigger full agent-core rebuilds. Because .land/areas.json is already touched by the pending waves 37-41 chain (specifically i04-w41-areas-json-move-remaining-area-files), chaining these two small .land/areas.json items after i04-w41-areas-json-move-remaining-area-files avoids merge conflicts while keeping each item focused and ~150 lines.",
+    "priorities": "P0: drain waves 37-41 (per-area Registry<Area> / lung-check-<area> and remaining area moves), then apply the two serialized .land/areas.json cleanup items for memory/work-launch/scoreboards and dispatch-serve/Impact*/steward specs.",
+    "risks": "Chaining onto i04-w41-areas-json-move-remaining-area-files prevents .land/areas.json conflicts with wave 41. Verify before landing each move that no agent-core module imports the moved spec/impl (BrokerMint/ScopePreflight are imported only by WorkSteps/WorkMain; Impact* are imported only by dispatch-serve/steward modules; ScheduleScore/AllowanceLedger/AllowanceWire/IdentityDb/StatePort/DeploymentPort/TenantPort are not imported by agent-core)."
+  },
+  "items": [
+    {
+      "slug": "i04-w58-areas-json-move-memory-work-and-scoreboards",
+      "title": "Area split P0 (.land/areas.json): move MemoryNote/MemoryRecallJudge to agent-memory-instructions, ScopePreflight/BrokerMint to work-launch, and per-binary scripts/scoreboard/*.txt to their owning areas out of agent-core",
+      "files": [
+        ".land/areas.json"
+      ],
+      "deps": [
+        "i04-w41-areas-json-move-remaining-area-files"
+      ],
+      "priority": 0
+    },
+    {
+      "slug": "i04-w58-areas-json-move-steward-impact-and-ports-to-dispatch-serve",
+      "title": "Area split P0 (.land/areas.json): move ScheduleScore, AllowanceLedger/AllowanceWire, IdentityDb, StatePort, DeploymentPort, TenantPort, and Impact*.lean to dispatch-serve and exclude from agent-core",
+      "files": [
+        ".land/areas.json"
+      ],
+      "deps": [
+        "i04-w58-areas-json-move-memory-work-and-scoreboards"
+      ],
+      "priority": 0
+    }
+  ]
+}
