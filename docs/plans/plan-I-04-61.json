@@ -1,0 +1,35 @@
+{
+  "initiative_id": "daf76b5a-8ece-46cf-8498-57033e894a7c",
+  "initiative_slug": "I-04",
+  "assessment": {
+    "current_state": "Waves 37-41, 58-60, and 62 (already landed on main at 72728fd) cover per-area Registry/lung-check, onboard, newly landed telemetry/dispatch-serve modules, OrientationCheck and InPlace deletions, HygienePort/CauseChange/GateProgress/ReleaseManifest/Authz/SecretDeposit, orphaned agent-core test scripts, and ModelsRead/ProviderSwitch/Store/Ports/SortCore + test_stream.sh deduplication. Re-evaluating HEAD against .land/areas.json reveals two remaining cleanups still in agent-core: (1) spec/LungSpec/Ring.lean (131L) was replaced by FollowSpill.lean and has zero importers outside the spec/LungSpec.lean umbrella; and (2) seven area-owned or unwired specs still match agent-core: spec/LungSpec/StorePlan.lean (imported only by impl/Lung/Store.lean, which wave 62 moves to provider-limits + telemetry), spec/LungSpec/IncidentSignature.lean + spec/LungSpec/Incident.lean + spec/LungSpec/Verify.lean (S3 steward self-healing chain whose downstream consumers InvestigationBrief/Triage/TriageWake were moved to dispatch-serve in wave 59, zero agent-core importers), spec/LungSpec/Capacity.lean (unwired steward/dispatch capacity model), and spec/LungSpec/Attachments.lean + spec/LungSpec/ChatSession.lean (unwired Scope-DAG attachment visibility and interactive chat turn specs for gateway/ui).",
+    "rationale": "Factor two small (~50-130-line), single-outcome items that avoid merge conflicts with wave 62: (1) i04-w61b-delete-ring-spec deletes dead spec/LungSpec/Ring.lean and removes its import from spec/LungSpec.lean (serialized after wave 62's i04-w61-delete-inplace-spec so spec/LungSpec.lean edits do not collide); and (2) i04-w61b-areas-json-move-storeplan-verify-incident-capacity-chat (serialized after wave 62's i04-w61-areas-json-move-modelsread-providerswitch-store-ports-sortcore) moves StorePlan.lean to provider-limits + telemetry, IncidentSignature/Incident/Verify/Capacity to dispatch-serve, and Attachments/ChatSession to gateway out of agent-core.",
+    "priorities": "P0: delete dead spec/LungSpec/Ring.lean after i04-w61-delete-inplace-spec, and route StorePlan, IncidentSignature/Incident/Verify/Capacity, and Attachments/ChatSession out of agent-core in .land/areas.json after wave 62's areas.json item.",
+    "risks": "Both spec/LungSpec.lean and .land/areas.json have in-flight wave 62 items; explicit deps on i04-w61-delete-inplace-spec and i04-w61-areas-json-move-modelsread-providerswitch-store-ports-sortcore serialize them cleanly with zero conflict."
+  },
+  "items": [
+    {
+      "slug": "i04-w61b-delete-ring-spec",
+      "title": "Area split P0 (Ring): delete dead spec/LungSpec/Ring.lean (replaced by FollowSpill) and remove import from spec/LungSpec.lean",
+      "files": [
+        "spec/LungSpec/Ring.lean",
+        "spec/LungSpec.lean"
+      ],
+      "deps": [
+        "i04-w61-delete-inplace-spec"
+      ],
+      "priority": 0
+    },
+    {
+      "slug": "i04-w61b-areas-json-move-storeplan-verify-incident-capacity-chat",
+      "title": "Area split P0 (.land/areas.json): move StorePlan (provider-limits+telemetry), IncidentSignature/Incident/Verify/Capacity (dispatch-serve), and Attachments/ChatSession (gateway) out of agent-core",
+      "files": [
+        ".land/areas.json"
+      ],
+      "deps": [
+        "i04-w61-areas-json-move-modelsread-providerswitch-store-ports-sortcore"
+      ],
+      "priority": 0
+    }
+  ]
+}
