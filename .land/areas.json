@@ -22,7 +22,9 @@
         "spec/LungSpec/Gateway.lean",
         "impl/Lung/GatewayPort.lean",
         "spec/LungSpec/Authz.lean",
-        "spec/LungSpec/SecretDeposit.lean"
+        "spec/LungSpec/SecretDeposit.lean",
+        "spec/LungSpec/Attachments.lean",
+        "spec/LungSpec/ChatSession.lean"
       ],
       "steps": [
         {
@@ -80,7 +82,8 @@
         "scripts/scoreboard/lung-telemetry.txt",
         "spec/LungSpec/ProviderSwitch.lean",
         "impl/Lung/Store.lean",
-        "spec/LungSpec/SortCore.lean"
+        "spec/LungSpec/SortCore.lean",
+        "spec/LungSpec/StorePlan.lean"
       ],
       "steps": [
         {
@@ -331,7 +334,11 @@
         "spec/LungSpec/TriageWake.lean",
         "impl/Lung/HygienePort.lean",
         "spec/LungSpec/CauseChange.lean",
-        "spec/LungSpec/SortCore.lean"
+        "spec/LungSpec/SortCore.lean",
+        "spec/LungSpec/IncidentSignature.lean",
+        "spec/LungSpec/Incident.lean",
+        "spec/LungSpec/Verify.lean",
+        "spec/LungSpec/Capacity.lean"
       ],
       "exclude": [
         "spec/LungSpec/PoolSession.lean"
@@ -475,7 +482,8 @@
         "scripts/test_reasoning_log.sh",
         "spec/LungSpec/ModelsRead.lean",
         "impl/Lung/Store.lean",
-        "impl/Lung/Ports.lean"
+        "impl/Lung/Ports.lean",
+        "spec/LungSpec/StorePlan.lean"
       ],
       "steps": [
         {
@@ -921,7 +929,14 @@
         "spec/LungSpec/ProviderSwitch.lean",
         "impl/Lung/Store.lean",
         "impl/Lung/Ports.lean",
-        "spec/LungSpec/SortCore.lean"
+        "spec/LungSpec/SortCore.lean",
+        "spec/LungSpec/StorePlan.lean",
+        "spec/LungSpec/IncidentSignature.lean",
+        "spec/LungSpec/Incident.lean",
+        "spec/LungSpec/Verify.lean",
+        "spec/LungSpec/Capacity.lean",
+        "spec/LungSpec/Attachments.lean",
+        "spec/LungSpec/ChatSession.lean"
       ],
       "steps": [
         {
