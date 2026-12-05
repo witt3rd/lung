@@ -44,6 +44,7 @@ def profileVar : String := "LUNG_MEMORY_PROFILE"
 def banksKey : String := "memory_banks"
 def zdrKey : String := "memory_zdr"
 def writeBankKey : String := "memory_write_bank"
+def toolsKey : String := "memory_tools"
 
 /-- The switch as a value of a closed set: unset, empty or `0` is off, `1` is on, anything else is no setting (`none`: refused). -/
 def switchOf : Option String → Option Bool
@@ -102,17 +103,30 @@ def writeBankOf (prof : Json) (banks : List String) : Except String (Option Stri
   | .ok (.str s) => if s ≠ "" ∧ s ∈ banks then .ok (some s) else .error (badText writeBankKey s!"one of {banksKey}")
   | .ok _ => .error (badText writeBankKey s!"one of {banksKey}")
 
+/-- Optional `memory_tools` key (S10): absent (or `null`) is `none` (legacy: tools follow `banks` / `writeBank`); present, a list of tool names from `["search", "retain"]`. -/
+def toolsOf (prof : Json) : Except String (Option (List String)) :=
+  match prof.getObjVal? toolsKey with
+  | .error _ => .ok none
+  | .ok .null => .ok none
+  | .ok (.arr a) =>
+    let dec : Json → Except String String
+      | .str s => if s = "search" ∨ s = "retain" then .ok s else .error (badText toolsKey "a list of `search` or `retain`")
+      | _ => .error (badText toolsKey "a list of `search` or `retain`")
+    (a.toList.mapM dec).map some
+  | .ok _ => .error (badText toolsKey "a list of `search` or `retain`")
+
 /-- Where and how to reach the provider, and what is attached. -/
 structure Wiring where
   settings : Settings
   config : Config
 
-/-- The wiring of a profile: the first key that is wrong refuses. The write bank is the profile's, when it names one (slice 8). -/
+/-- The wiring of a profile: the first key that is wrong refuses. The write bank is the profile's, when it names one (slice 8), and `memory_tools` is validated (S10). -/
 def wiringOf (prof : Json) : Except String Wiring := do
   let settings ← settingsOf prof
   let banks ← banksOf prof
   let zdr ← zdrOf prof
   let writeBank ← writeBankOf prof banks
+  let _tools ← toolsOf prof
   pure { settings, config := { on := true, zdr, banks, writeBank } }
 
 theorem writeBankOf_attached (prof : Json) (banks : List String) (b : String) (h : writeBankOf prof banks = .ok (some b)) : b ∈ banks := by
@@ -140,11 +154,14 @@ theorem wiringOf_write_attached (prof : Json) (w : Wiring) (h : wiringOf prof = 
         cases h4 : writeBankOf prof banks with
         | error e => simp [h1, h2, h3, h4, bind, Except.bind] at h
         | ok wb =>
-          simp [h1, h2, h3, h4, bind, Except.bind, pure, Except.pure] at h
-          subst h
-          simp only at hb ⊢
-          rw [hb] at h4
-          exact writeBankOf_attached prof banks b h4
+          cases h5 : toolsOf prof with
+          | error e => simp [h1, h2, h3, h4, h5, bind, Except.bind] at h
+          | ok ts =>
+            simp [h1, h2, h3, h4, h5, bind, Except.bind, pure, Except.pure] at h
+            subst h
+            simp only at hb ⊢
+            rw [hb] at h4
+            exact writeBankOf_attached prof banks b h4
 
 /-- **What a run reads**: the switch's value and the profile's text. Off is `none` (nothing else is read); on is the wiring, or the one line that refuses the run. -/
 def ofEnv (flag prof : Option String) : Except String (Option Wiring) :=
@@ -324,23 +341,50 @@ agent accepts the object it builds, with the banks, the ZDR flag and the write b
 theorem banks_keys_agree :
     MemoryBanks.urlKey = MemoryRun.urlKey ∧ MemoryBanks.tokenEnvKey = MemoryRun.tokenEnvKey ∧ MemoryBanks.timeoutKey = MemoryRun.timeoutKey ∧
     MemoryBanks.banksKey = banksKey ∧ MemoryBanks.zdrKey = zdrKey ∧ MemoryBanks.writeBankKey = writeBankKey ∧
-    MemoryBanks.switchVar = var ∧ MemoryBanks.profileVar = profileVar := ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+    MemoryBanks.toolsKey = toolsKey ∧
+    MemoryBanks.switchVar = var ∧ MemoryBanks.profileVar = profileVar := ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
 
-/-- **The agent accepts what the pool builds** (witnesses): the documented rule, with and without a deadline and an identity bank, gives a wiring whose settings, banks, ZDR flag and write bank are the rule's, and whose
-write bank is the domain bank. -/
+/-- **The agent accepts what the pool builds** (witnesses): the documented rule (with and without a deadline and an identity bank) and the S10 capability rules (`witnessRecallOnly`, `witnessAutoRetainOnly`, plus full-capability) give a wiring whose settings, banks, ZDR flag, write bank, and parsed `memory_tools` (`toolsOf`) are the rule's, and whose write bank (when enabled) is the domain bank. -/
 theorem banks_profile_accepted :
-    ((MemoryBanks.attach MemoryBanks.witnessRule "lung").map fun a => (wiringOf (MemoryBanks.profileJson MemoryBanks.witnessRule a)).map
-        fun w => (w.settings, w.config.banks, w.config.zdr, w.config.writeBank))
-      = some (.ok (⟨"http://memory:8080/memory", "MEMORY_TOKEN", 30000⟩, ["lung-class-coder", "lung-domain-lung"], true, some "lung-domain-lung")) ∧
+    ((MemoryBanks.attach MemoryBanks.witnessRule "lung").map fun a =>
+        let j := MemoryBanks.profileJson MemoryBanks.witnessRule a
+        ((wiringOf j).bind fun w => (toolsOf j).map fun ts => (w.settings, w.config.banks, w.config.zdr, w.config.writeBank, ts)))
+      = some (.ok (⟨"http://memory:8080/memory", "MEMORY_TOKEN", 30000⟩, ["lung-class-coder", "lung-domain-lung"], true, some "lung-domain-lung", none)) ∧
     ((MemoryBanks.attach { MemoryBanks.witnessRule with timeoutMs := none, identity := some "cookie", zdr := false } "lung").map fun a =>
-        (wiringOf (MemoryBanks.profileJson { MemoryBanks.witnessRule with timeoutMs := none, identity := some "cookie", zdr := false } a)).map
-        fun w => (w.settings, w.config.banks, w.config.zdr, w.config.writeBank))
-      = some (.ok (⟨"http://memory:8080/memory", "MEMORY_TOKEN", 30000⟩, ["lung-class-coder", "lung-domain-lung", "cookie"], false, some "lung-domain-lung")) := by
-  constructor
+        let j := MemoryBanks.profileJson { MemoryBanks.witnessRule with timeoutMs := none, identity := some "cookie", zdr := false } a
+        ((wiringOf j).bind fun w => (toolsOf j).map fun ts => (w.settings, w.config.banks, w.config.zdr, w.config.writeBank, ts)))
+      = some (.ok (⟨"http://memory:8080/memory", "MEMORY_TOKEN", 30000⟩, ["lung-class-coder", "lung-domain-lung", "cookie"], false, some "lung-domain-lung", none)) ∧
+    ((MemoryBanks.attach MemoryBanks.witnessRecallOnly "lung").map fun a =>
+        let j := MemoryBanks.profileJson MemoryBanks.witnessRecallOnly a
+        ((wiringOf j).bind fun w => (toolsOf j).map fun ts => (w.settings, w.config.banks, w.config.zdr, w.config.writeBank, ts)))
+      = some (.ok (⟨"http://memory:8080/memory", "MEMORY_TOKEN", 30000⟩, ["lung-class-coder", "lung-domain-lung"], true, none, some ["search"])) ∧
+    ((MemoryBanks.attach MemoryBanks.witnessAutoRetainOnly "lung").map fun a =>
+        let j := MemoryBanks.profileJson MemoryBanks.witnessAutoRetainOnly a
+        ((wiringOf j).bind fun w => (toolsOf j).map fun ts => (w.settings, w.config.banks, w.config.zdr, w.config.writeBank, ts)))
+      = some (.ok (⟨"http://memory:8080/memory", "MEMORY_TOKEN", 30000⟩, ["lung-class-coder", "lung-domain-lung"], true, some "lung-domain-lung", some ["search"])) ∧
+    ((MemoryBanks.attach { MemoryBanks.witnessRule with recallOn := some true, retainAuto := some true, retainTool := some true } "lung").map fun a =>
+        let j := MemoryBanks.profileJson { MemoryBanks.witnessRule with recallOn := some true, retainAuto := some true, retainTool := some true } a
+        ((wiringOf j).bind fun w => (toolsOf j).map fun ts => (w.settings, w.config.banks, w.config.zdr, w.config.writeBank, ts)))
+      = some (.ok (⟨"http://memory:8080/memory", "MEMORY_TOKEN", 30000⟩, ["lung-class-coder", "lung-domain-lung"], true, some "lung-domain-lung", some ["search", "retain"])) := by
+  refine ⟨?_, ?_, ?_, ?_, ?_⟩
   · have ha1 : MemoryBanks.attach MemoryBanks.witnessRule "lung" = some ⟨["lung-class-coder", "lung-domain-lung"], "lung-domain-lung"⟩ := by decide +kernel
     rw [ha1]; decide +kernel
   · have ha2 : MemoryBanks.attach { MemoryBanks.witnessRule with timeoutMs := none, identity := some "cookie", zdr := false } "lung" =
         some ⟨["lung-class-coder", "lung-domain-lung", "cookie"], "lung-domain-lung"⟩ := by decide +kernel
     rw [ha2]; decide +kernel
+  · have ha3 : MemoryBanks.attach MemoryBanks.witnessRecallOnly "lung" = some ⟨["lung-class-coder", "lung-domain-lung"], "lung-domain-lung"⟩ := by decide +kernel
+    rw [ha3]; decide +kernel
+  · have ha4 : MemoryBanks.attach MemoryBanks.witnessAutoRetainOnly "lung" = some ⟨["lung-class-coder", "lung-domain-lung"], "lung-domain-lung"⟩ := by decide +kernel
+    rw [ha4]; decide +kernel
+  · have ha5 : MemoryBanks.attach { MemoryBanks.witnessRule with recallOn := some true, retainAuto := some true, retainTool := some true } "lung" =
+        some ⟨["lung-class-coder", "lung-domain-lung"], "lung-domain-lung"⟩ := by decide +kernel
+    rw [ha5]; decide +kernel
+
+-- `toolsOf` witnesses: absent is `none`, valid list is `some`, unknown tool name or non-array is refused.
+example : toolsOf goodProf = .ok none := by decide +kernel
+example : toolsOf (Json.mkObj [(toolsKey, Json.arr #["search"])]) = .ok (some ["search"]) := by decide +kernel
+example : toolsOf (Json.mkObj [(toolsKey, Json.arr #["search", "retain"])]) = .ok (some ["search", "retain"]) := by decide +kernel
+example : toolsOf (Json.mkObj [(toolsKey, Json.arr #["delete"])]) = .error (badText toolsKey "a list of `search` or `retain`") := by decide +kernel
+example : toolsOf (Json.mkObj [(toolsKey, Json.str "search")]) = .error (badText toolsKey "a list of `search` or `retain`") := by decide +kernel
 
 end LungSpec.MemoryWiring
