@@ -4288,6 +4288,199 @@ select jsonb_build_object(
       });
     }
 
+    if (url.pathname === "/v1/views/reports.v1") {
+      if (req.method !== "GET") return sendJson(res, 405, headers, { error: "method_not_allowed" });
+      const pg = parsePagination(url.searchParams);
+      if (!pg.ok) return sendJson(res, 400, headers, { error: "bad_request", view: "reports.v1", detail: pg.detail });
+      const rawStewardId = url.searchParams.get("steward_id");
+      const stewardId = rawStewardId === null ? "" : rawStewardId.trim();
+      if (stewardId && !isSafeStewardIdent(stewardId)) {
+        return sendJson(res, 400, headers, { error: "bad_request", view: "reports.v1", detail: "steward_id must be a valid identifier" });
+      }
+      const projParam = (project ?? "").trim();
+      const sql = `with all_reports as (
+  select
+    sr.report_id::text as report_id,
+    sr.project_id::text as project_id,
+    coalesce(
+      (select p.slug from lung.projects p where p.project_id = sr.project_id limit 1),
+      (select h.payload->>'project' from lung.project_provider_history h where h.project_id = sr.project_id order by h.recorded_at desc, h.version desc limit 1),
+      nullif(sr.report_body->>'project', '')
+    ) as project_slug,
+    coalesce(
+      nullif(sr.report_body->>'steward', ''),
+      (select id.slug from lung.identities id where id.identity_id = sr.steward_identity_id limit 1),
+      sr.steward_identity_id::text
+    ) as steward,
+    sr.steward_identity_id::text as steward_identity_id,
+    sr.recipient,
+    sr.summary_text,
+    coalesce(
+      nullif(sr.narrative_md, ''),
+      nullif(sr.report_body->>'narrative', ''),
+      nullif(sr.report_body->>'summary', ''),
+      sr.summary_text
+    ) as narrative,
+    sr.report_body,
+    sr.cursor_outcome_at_us,
+    sr.cursor_outcome_msg_id,
+    floor(extract(epoch from sr.reported_at))::bigint as reported_at,
+    coalesce(
+      case when jsonb_typeof(sr.report_body->'mentioned_refs') = 'array' then sr.report_body->'mentioned_refs' else null end,
+      '[]'::jsonb
+    ) as mentioned_refs
+  from lung.steward_reports sr
+),
+filtered_reports as (
+  select *
+  from all_reports r
+  where (nullif(:'project', '') is null or r.project_slug = :'project' or r.project_id = :'project')
+    and (nullif(:'steward_id', '') is null or r.steward_identity_id = :'steward_id' or r.steward = :'steward_id')
+    and (nullif(:'status', '') is null or lower(coalesce(r.report_body->>'status', '')) = :'status')
+    and (
+      nullif(:'q', '') is null
+      or lower(r.summary_text || ' ' || r.narrative || ' ' || r.steward || ' ' || coalesce(r.project_slug, '') || ' ' || r.recipient) like '%' || lower(:'q') || '%'
+    )
+  order by r.reported_at desc, r.report_id desc
+),
+all_cursors as (
+  select
+    sc.project_id::text as project_id,
+    coalesce(
+      (select p.slug from lung.projects p where p.project_id = sc.project_id limit 1),
+      (select h.payload->>'project' from lung.project_provider_history h where h.project_id = sc.project_id order by h.recorded_at desc, h.version desc limit 1),
+      (select nullif(sr2.report_body->>'project', '') from lung.steward_reports sr2 where sr2.project_id = sc.project_id and nullif(sr2.report_body->>'project', '') is not null order by sr2.reported_at desc limit 1)
+    ) as project_slug,
+    sc.steward_identity_id::text as steward_identity_id,
+    coalesce(
+      (select id.slug from lung.identities id where id.identity_id = sc.steward_identity_id limit 1),
+      (select nullif(sr2.report_body->>'steward', '') from lung.steward_reports sr2 where sr2.steward_identity_id = sc.steward_identity_id and nullif(sr2.report_body->>'steward', '') is not null order by sr2.reported_at desc limit 1)
+    ) as steward,
+    case when sc.last_seen_outcome_at is null then null else to_char(sc.last_seen_outcome_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') end as last_seen_outcome_at,
+    sc.last_seen_outcome_msg_id,
+    case when sc.last_seen_ask_at is null then null else to_char(sc.last_seen_ask_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') end as last_seen_ask_at,
+    case when sc.last_reported_at is null then null else to_char(sc.last_reported_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') end as last_reported_at,
+    sc.last_reported_status,
+    case when sc.updated_at is null then null else to_char(sc.updated_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') end as updated_at
+  from lung.steward_cursors sc
+),
+filtered_cursors as (
+  select *
+  from all_cursors c
+  where (nullif(:'project', '') is null or c.project_slug = :'project' or c.project_id = :'project')
+    and (nullif(:'steward_id', '') is null or c.steward_identity_id = :'steward_id' or c.steward = :'steward_id')
+  order by c.updated_at desc nulls last, c.project_id asc, c.steward_identity_id asc
+)
+select jsonb_build_object(
+  'reports', coalesce((
+    select jsonb_agg(jsonb_build_object(
+      'report_id', p.report_id,
+      'project_id', p.project_id,
+      'project', p.project_slug,
+      'steward', p.steward,
+      'steward_identity_id', p.steward_identity_id,
+      'recipient', p.recipient,
+      'summary_text', p.summary_text,
+      'narrative', p.narrative,
+      'report_body', p.report_body,
+      'cursor_outcome_at_us', p.cursor_outcome_at_us,
+      'cursor_outcome_msg_id', p.cursor_outcome_msg_id,
+      'reported_at', p.reported_at,
+      'mentioned_refs', p.mentioned_refs
+    ))
+    from (select * from filtered_reports limit :'limit'::int offset :'offset'::int) p
+  ), '[]'::jsonb),
+  'cursors', coalesce((
+    select jsonb_agg(jsonb_build_object(
+      'project_id', c.project_id,
+      'project', c.project_slug,
+      'steward_identity_id', c.steward_identity_id,
+      'steward', c.steward,
+      'last_seen_outcome_at', c.last_seen_outcome_at,
+      'last_seen_outcome_msg_id', c.last_seen_outcome_msg_id,
+      'last_seen_ask_at', c.last_seen_ask_at,
+      'last_reported_at', c.last_reported_at,
+      'last_reported_status', c.last_reported_status,
+      'updated_at', c.updated_at
+    ))
+    from filtered_cursors c
+  ), '[]'::jsonb),
+  'total', (select count(*)::int from filtered_reports),
+  'limit', :'limit'::int,
+  'offset', :'offset'::int
+)::text`;
+      const r = await runCachedPsql(
+        JSON.stringify(["reports.v1", projParam, stewardId, pg.value.limit, pg.value.offset, pg.value.status, pg.value.q]),
+        sql,
+        [
+          ["project", projParam],
+          ["steward_id", stewardId],
+          ["limit", String(pg.value.limit)],
+          ["offset", String(pg.value.offset)],
+          ["status", pg.value.status],
+          ["q", pg.value.q],
+        ],
+        refresh,
+      );
+      if (!r.ok) return failClosed(res, headers, "reports.v1", r);
+      const raw = objOf(r.json);
+      const validKinds = new Set(["initiative", "decision", "incident", "item"]);
+      const reports = arrOf(raw.reports)
+        .filter((entry): entry is Record<string, unknown> => Boolean(entry) && typeof entry === "object" && !Array.isArray(entry))
+        .map((rawRep) => ({
+          report_id: String(rawRep.report_id ?? ""),
+          project_id: String(rawRep.project_id ?? ""),
+          project: typeof rawRep.project === "string" && rawRep.project ? rawRep.project : null,
+          steward: String(rawRep.steward ?? rawRep.steward_identity_id ?? "steward"),
+          steward_identity_id: String(rawRep.steward_identity_id ?? ""),
+          recipient: String(rawRep.recipient ?? "owner"),
+          summary_text: String(rawRep.summary_text ?? ""),
+          narrative: String(rawRep.narrative ?? rawRep.summary_text ?? ""),
+          report_body: objOf(rawRep.report_body),
+          cursor_outcome_at_us: typeof rawRep.cursor_outcome_at_us === "number" ? rawRep.cursor_outcome_at_us : 0,
+          cursor_outcome_msg_id: typeof rawRep.cursor_outcome_msg_id === "number" ? rawRep.cursor_outcome_msg_id : 0,
+          reported_at: typeof rawRep.reported_at === "number" ? rawRep.reported_at : 0,
+          mentioned_refs: arrOf(rawRep.mentioned_refs)
+            .map((mEntry) => {
+              const m = objOf(mEntry);
+              const kind = String(m.kind ?? "");
+              const id = String(m.id ?? "").trim();
+              const label = String(m.label ?? id).trim();
+              if (!validKinds.has(kind) || !id) return null;
+              return { kind, id, label: label || id };
+            })
+            .filter((x): x is { kind: string; id: string; label: string } => x !== null),
+        }));
+      const cursors = arrOf(raw.cursors)
+        .filter((entry): entry is Record<string, unknown> => Boolean(entry) && typeof entry === "object" && !Array.isArray(entry))
+        .map((c) => ({
+          project_id: String(c.project_id ?? ""),
+          project: typeof c.project === "string" && c.project ? c.project : null,
+          steward_identity_id: String(c.steward_identity_id ?? ""),
+          steward: typeof c.steward === "string" && c.steward ? c.steward : null,
+          last_seen_outcome_at: typeof c.last_seen_outcome_at === "string" && c.last_seen_outcome_at ? c.last_seen_outcome_at : null,
+          last_seen_outcome_msg_id: typeof c.last_seen_outcome_msg_id === "number" ? c.last_seen_outcome_msg_id : 0,
+          last_seen_ask_at: typeof c.last_seen_ask_at === "string" && c.last_seen_ask_at ? c.last_seen_ask_at : null,
+          last_reported_at: typeof c.last_reported_at === "string" && c.last_reported_at ? c.last_reported_at : null,
+          last_reported_status: typeof c.last_reported_status === "string" ? c.last_reported_status : "",
+          updated_at: typeof c.updated_at === "string" && c.updated_at ? c.updated_at : null,
+        }));
+      return sendJson(res, 200, headers, {
+        view: "reports.v1",
+        tenant,
+        project: project ?? null,
+        as_of_ms: nowMs,
+        freshness: "live",
+        data: {
+          reports,
+          cursors,
+          total: typeof raw.total === "number" ? raw.total : reports.length,
+          limit: typeof raw.limit === "number" ? raw.limit : pg.value.limit,
+          offset: typeof raw.offset === "number" ? raw.offset : pg.value.offset,
+        },
+      });
+    }
+
     if (url.pathname === "/v1/views/graveyard.v1") {
       if (req.method !== "GET") return sendJson(res, 405, headers, { error: "method_not_allowed" });
       const pg = parsePagination(url.searchParams);
