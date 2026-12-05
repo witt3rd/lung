@@ -556,6 +556,45 @@ def selectPlanningInitiatives (inis : List InitiativeMeta) (items : List ItemMet
   let sorted := eligible.foldl (fun acc cur => insertSortedIni cur acc) []
   sorted.take maxCount
 
+/-- Whether `ini` has any currently runnable work: a `queued`/`claimed`/`draft` item, or a `ready` item whose dependencies have all landed. -/
+def initiativeHasRunnableWork (items : List ItemMeta) (landed : List String) (ini : InitiativeMeta) : Bool :=
+  let iniItems := items.filter fun m => m.initiativeId == ini.initiativeId
+  iniItems.any fun m =>
+    m.status == "queued" || m.status == "claimed" || m.status == "draft" ||
+    (m.status == "ready" && m.entry.deps.all fun d => landed.contains d)
+
+/-- Whether `ini` has at least one `ready` item stranded behind a `blocked`/`cancelled`/missing dep (and zero runnable work). -/
+def initiativeHasStrandedReadyItem (items : List ItemMeta) (landed : List String) (ini : InitiativeMeta) : Bool :=
+  let iniItems := items.filter fun m => m.initiativeId == ini.initiativeId
+  iniItems.any fun m =>
+    m.status == "ready" &&
+    m.entry.deps.any fun d =>
+      !landed.contains d &&
+      match items.find? (·.entry.id == d) with
+      | none => true
+      | some dm => dm.status == "blocked" || dm.status == "cancelled"
+
+def selectRecoveryPlanningInitiatives (inis : List InitiativeMeta) (items : List ItemMeta := []) (landed : List String := [])
+    (snapIds : List String := []) (maxCount : Nat := 1) : List InitiativeMeta :=
+  let eligible := inis.filter fun ini =>
+    ini.status == "active" &&
+    !initiativeHasRunnableWork items landed ini &&
+    initiativeHasStrandedReadyItem items landed ini &&
+    !(snapIds.any fun id => id.startsWith s!"plan-{ini.slug}-")
+  let sorted := eligible.foldl (fun acc cur => insertSortedIni cur acc) []
+  sorted.take maxCount
+
+/-- Combined selector: clean initiatives first, then stranded-recovery initiatives to fill up to `maxCount`. -/
+def selectPlanningInitiativesWithRecovery (inis : List InitiativeMeta) (items : List ItemMeta := []) (landed : List String := [])
+    (snapIds : List String := []) (maxCount : Nat := 1) : List InitiativeMeta :=
+  let clean := selectPlanningInitiatives inis items landed snapIds maxCount
+  if clean.length >= maxCount then clean
+  else
+    let cleanIds := clean.map (·.initiativeId)
+    let rem := maxCount - clean.length
+    let recov := selectRecoveryPlanningInitiatives (inis.filter fun i => !cleanIds.contains i.initiativeId) items landed snapIds rem
+    clean ++ recov
+
 /-- Select the highest-priority (lowest `(goalPriority, priority, slug)`) active initiative that does not already have ready/queued/claimed/draft items or an unresolved stranded dep chain. -/
 def selectPlanningInitiative (inis : List InitiativeMeta) (items : List ItemMeta := []) (landed : List String := []) : Option InitiativeMeta :=
   (selectPlanningInitiatives inis items landed [] 1).head?
@@ -568,7 +607,7 @@ def initiativeHasOpenItems (items : List ItemMeta) (initId : String) : Bool :=
 
 /-- Transient/mechanical block kinds that the steward automatically self-heals with a fresh attempt. -/
 def isMechanicalBlock (kind : String) : Bool :=
-  kind == "runFailed" || kind == "readOnlyPath"
+  kind == "runFailed" || kind == "readOnlyPath" || kind == "providerStall" || kind == "redBase"
 
 /-- Strip dependencies that have already landed so `lung-dispatch` never holds an unblocked item on an older blocked attempt. -/
 def stripLandedDeps (deps landed : List String) : List String :=
@@ -1666,6 +1705,7 @@ def performEffects {m : Type → Type} [Monad m] (p : Ports m) (wi : WakeInput) 
     let activePlanCount := (snapIds.filter isPlanTaskId).length
     let maxNewPlans := min maxConcurrentPlanTasks planSlots - activePlanCount
     let selected := selectPlanningInitiatives initiatives items landed snapIds maxNewPlans
+    let selected := if selected.isEmpty && maxNewPlans > 0 then selectRecoveryPlanningInitiatives initiatives items landed snapIds maxNewPlans else selected
     match ← dispatchPlanTasks p wi allOutcomeIds { st with actions := st.actions ++ [.plan] } selected with
     | .error err => pure (.error err)
     | .ok st' =>
@@ -2170,8 +2210,8 @@ def runWakeJson {m : Type → Type} [Monad m] (p : Ports m) (wakeRaw : String) (
       let spare := freeSlots - usedNow
       let activePlans := (snapQueued.filter isPlanTaskId).length + effStats0.planDispatched.length
       let extraPlanBudget := min (maxConcurrentPlanTasks - activePlans) spare
-      if effStats0.planDispatched.isEmpty && extraPlanBudget > 0 && !effects.isEmpty && !effStats0.dispatched.isEmpty then
-        let extraInis := selectPlanningInitiatives initiatives itemMetas landedIds (snapQueued ++ effStats0.dispatched) extraPlanBudget
+      if effStats0.planDispatched.isEmpty && extraPlanBudget > 0 && !effects.isEmpty && (!effStats0.dispatched.isEmpty || !queued.isEmpty) then
+        let extraInis := selectPlanningInitiativesWithRecovery initiatives itemMetas landedIds (snapQueued ++ effStats0.dispatched) extraPlanBudget
         match ← dispatchPlanTasks p wi allOutcomeIds effStats0 extraInis with
         | .error (msg, code) => do p.errLine msg; return code
         | .ok res => pure res
