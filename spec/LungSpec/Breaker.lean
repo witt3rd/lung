@@ -18,6 +18,22 @@ processes can read the same log and both be permitted: the bound holds per decis
 namespace LungSpec.Breaker
 open LungSpec.Policy
 
+/-! ## Pure path selection and monadic orchestration -/
+
+/-- The breaker log path from `LUNG_HOME` and `HOME`: `LUNG_HOME/calls.log`, else `(HOME or ".")/.lung/calls.log`. -/
+def logPathOf (lungHome home : Option String) : String :=
+  (lungHome.getD ((home.getD ".") ++ "/.lung")) ++ "/calls.log"
+
+theorem logPathOf_lungHome (h : String) (home : Option String) :
+    logPathOf (some h) home = h ++ "/calls.log" := rfl
+
+theorem logPathOf_home (home : String) :
+    logPathOf none (some home) = home ++ "/.lung/calls.log" := by
+  simp [logPathOf, String.append_assoc]
+
+theorem logPathOf_fallback :
+    logPathOf none none = "./.lung/calls.log" := rfl
+
 /-- The window: one hour, in milliseconds. -/
 def windowMs : Nat := 3600000
 
@@ -144,5 +160,74 @@ theorem reach_bounded (cap : Nat) {log : List Nat} {now : Nat} (h : Reach cap lo
     · simp only [ha, ite_true]; exact allow_bounded _ _ _ _ ha
     · simp only [ha]
       exact Nat.le_trans (recent_mono log windowMs now now' hle) ih
+
+/-! ## Monadic orchestration over effect ports -/
+
+/-- Resolve the breaker log path from the `getEnv` port. -/
+def logPathM {m : Type → Type} [Monad m] (getEnv : String → m (Option String)) : m String := do
+  pure (logPathOf (← getEnv "LUNG_HOME") (← getEnv "HOME"))
+
+theorem logPathM_eq {m : Type → Type} [Monad m] [LawfulMonad m]
+    (getEnv : String → m (Option String)) (lh h : Option String)
+    (hlh : getEnv "LUNG_HOME" = pure lh) (hh : getEnv "HOME" = pure h) :
+    logPathM getEnv = pure (logPathOf lh h) := by
+  simp [logPathM, hlh, hh]
+
+/-- **Check and record one call at `path`** against `capEnv`: ensure the parent directory, read the current time and
+log text (empty when missing), ask `permit`, and append the returned line iff permitted. -/
+def checkAtM {m : Type → Type} [Monad m]
+    (mkParent : m Unit)
+    (nowMs : m Nat)
+    (readLog : m String)
+    (appendLine : String → m Unit)
+    (capEnv : Option String) : m (Except String Unit) := do
+  mkParent
+  let now ← nowMs
+  let text ← readLog
+  match permit capEnv text now with
+  | .ok l =>
+    appendLine l
+    pure (.ok ())
+  | .error why => pure (.error why)
+
+/-- **Check and record one call** using the `getEnv` port for `LUNG_CALLS_PER_HOUR`, `LUNG_HOME`, and `HOME`. -/
+def checkM {m : Type → Type} [Monad m]
+    (getEnv : String → m (Option String))
+    (checkAt : Option String → String → m (Except String Unit)) : m (Except String Unit) := do
+  checkAt (← getEnv "LUNG_CALLS_PER_HOUR") (← logPathM getEnv)
+
+theorem checkAtM_ok {m : Type → Type} [Monad m] [LawfulMonad m]
+    (mkParent : m Unit) (nowMs : m Nat) (readLog : m String) (appendLine : String → m Unit)
+    (capEnv : Option String) (now : Nat) (text l : String)
+    (hmk : mkParent = pure ()) (hnow : nowMs = pure now) (hread : readLog = pure text)
+    (hp : permit capEnv text now = .ok l) :
+    checkAtM mkParent nowMs readLog appendLine capEnv = (appendLine l >>= fun _ => pure (.ok ())) := by
+  simp [checkAtM, hmk, hnow, hread, hp]
+
+theorem checkAtM_error {m : Type → Type} [Monad m] [LawfulMonad m]
+    (mkParent : m Unit) (nowMs : m Nat) (readLog : m String) (appendLine : String → m Unit)
+    (capEnv : Option String) (now : Nat) (text why : String)
+    (hmk : mkParent = pure ()) (hnow : nowMs = pure now) (hread : readLog = pure text)
+    (hp : permit capEnv text now = .error why) :
+    checkAtM mkParent nowMs readLog appendLine capEnv = pure (.error why) := by
+  simp [checkAtM, hmk, hnow, hread, hp]
+
+theorem checkAtM_bounded (capEnv : Option String) (now : Nat) (text : String)
+    (h : checkAtM (m := Id) (pure ()) (pure now) (pure text) (fun _ => pure ()) capEnv = pure (.ok ())) :
+    recent (now :: parseLog text) now windowMs ≤ capOf capEnv := by
+  unfold checkAtM at h
+  cases hp : permit capEnv text now with
+  | ok l => exact permit_bounded capEnv text now l hp
+  | error why => simp [hp] at h
+
+theorem checkM_calls {m : Type → Type} [Monad m] [LawfulMonad m]
+    (getEnv : String → m (Option String))
+    (checkAt : Option String → String → m (Except String Unit))
+    (capEnv lh h : Option String)
+    (hcap : getEnv "LUNG_CALLS_PER_HOUR" = pure capEnv)
+    (hlh : getEnv "LUNG_HOME" = pure lh)
+    (hh : getEnv "HOME" = pure h) :
+    checkM getEnv checkAt = checkAt capEnv (logPathOf lh h) := by
+  simp [checkM, logPathM, hcap, hlh, hh]
 
 end LungSpec.Breaker
