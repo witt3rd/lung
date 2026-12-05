@@ -1,0 +1,69 @@
+{
+  "initiative_id": "5496b870-d6bb-4038-87fc-55b8b1140678",
+  "initiative_slug": "I-06",
+  "assessment": {
+    "current_state": "From plan-I-06-3, three of the five items have landed on main: impl/Lung/HoldsRunsDbCheck.lean (offline fake-psql conformance suite), spec/LungSpec/Orientation.lean (unwired claim-time OrientationBundle spec, with 501c3c3 fix), alongside earlier 0001..0025 pgroll migrations, LungSpec.CharterDb + Lung.CharterDb + CharterDbCheck, LungSpec.IdentityDb + Lung.IdentityDb, LungSpec.HoldsRunsDb + Lung.HoldsRunsDb, LungSpec.AllowanceLedger, LungSpec.StatePort, RegisterView + RegisterRun, Decisions + DecisionsRun, HostProfileDb, and ProviderConfig. Remaining offline conversion gaps on main: (1) impl/Lung/IdentityDbCheck.lean (carried forward from wave 3) does not yet exist as an offline fake-psql lung-check selfTest suite for LungSpec.IdentityDb + Lung.IdentityDb; (2) `lung-queue charters [--json | import [DIR]]` is still not wired into spec/LungSpec/QueueCli.lean and impl/Lung/PoolQueue.lean, and scripts/test_charters_db.sh does not exist (both carried forward from wave 3 now that I-21's PoolQueue.lean schema-version port 547c231 has landed); (3) spec/LungSpec/Orientation.lean has no offline lung-check selfTest or thin Postgres materialization adapter (impl/Lung/OrientationCheck.lean) yet; (4) no unwired spec/LungSpec/ProfileResolve.lean (`state-db/plan.md` \u00a72 item 5: resolving fleet provider_profile WANT against host_profiles.credential_refs FACT without host overrides or secret values) or impl/Lung/AllowanceLedgerDb.lean (CAS-fenced Postgres port over LungSpec.AllowanceLedger) exists yet; and (5) applying plan.sql/pgroll to the live pool Postgres and importing the live register (`lung-queue register import`) plus host `~/.lung/host.json` / `~/.lung/mesh.json` cutover remain operator/host actions outside offline worker sandboxes.",
+    "rationale": "Per AGENTS.md (spec-first, branch-by-abstraction with unwired proved specs before wiring per decision 0081, generic/open-source with no machine/host/project names, no hardcoded numeric caps per docs/limits.md, and all operational state in Postgres per decision 0080), wave 4 advances the offline 0080 conversion in six small (~150-line), file-disjoint, offline-verifiable items that avoid every file held by active waves (I-03 DispatchRun/OrchestrateMain/scoreboards, I-04 .land/areas.json/lakefile.lean, I-07 ServeRead/StewardRun/Steward/OnboardPort, I-08 IncidentDb*, I-09 Doctor/Impact*, I-11 CoreMain/Env/Limits/Sim/Policy/RunLimits, I-12 Memory*/TelemetryLifecycle/WorkPlan/WorkProfile, I-13 DispatchTick/WorkMain/WorkLaunch/WorkSteps/JournalEvents, I-14 ui/, I-15 CloudProbe/StatePortDb, I-20 CallProgressReport/JudgeReportMain, I-21 ReleaseManifestCheck/ServeMain): (1) i06-identity-db-check (carried forward): add impl/Lung/IdentityDbCheck.lean (def selfTest : IO UInt32, auto-discovered by scripts/gen-aggregates.sh into lung-check) verifying LungSpec.IdentityDb + Lung.IdentityDb over fake psql; (2) i06-charters-cli-wire (carried forward, now unblocked on PoolQueue.lean): wire `lung-queue charters [--json | import [DIR]]` into spec/LungSpec/QueueCli.lean and impl/Lung/PoolQueue.lean using LungSpec.CharterDb / Lung.CharterDb; (3) i06-test-charters-db (deps: [i06-charters-cli-wire]): add offline process-boundary test scripts/test_charters_db.sh exercising `lung-queue charters [--json | import DIR]` against a fake psql and temp charter directory (keeping docs/charters/*.json intact until FleetViewRun switches to DB charters); (4) i06-orientation-check: add impl/Lung/OrientationCheck.lean (def selfTest : IO UInt32, auto-discovered into lung-check) verifying LungSpec.Orientation canonical JSON roundtrip, canonicalize sorting, renderMarkdown, and fail-closed raw-secret/missing-field refusals; (5) i06-profile-resolve-spec: add unwired spec/LungSpec/ProfileResolve.lean (`state-db/plan.md` \u00a72 item 5: resolving fleet provider_profile WANT against host_profiles credential_refs FACT with host_only_declines, no_secret_value_in_resolution, fallback_hop_order_preserved theorems and non-vacuity witnesses); and (6) i06-allowance-ledger-db-port: add thin CAS-fenced Postgres I/O port impl/Lung/AllowanceLedgerDb.lean over LungSpec.AllowanceLedger + PoolQueue.Conn (reserve, settle, release with expected_version fencing).",
+    "priorities": "P0: (1) i06-identity-db-check (impl/Lung/IdentityDbCheck.lean lung-check selfTest for IdentityDb); (2) i06-charters-cli-wire (wire `lung-queue charters [--json | import [DIR]]` into QueueCli.lean and PoolQueue.lean); (3) i06-profile-resolve-spec (unwired spec/LungSpec/ProfileResolve.lean for fleet WANT vs host FACT provider resolution). P1: (4) i06-test-charters-db (scripts/test_charters_db.sh offline boundary test, depends on i06-charters-cli-wire); (5) i06-orientation-check (impl/Lung/OrientationCheck.lean lung-check selfTest for LungSpec.Orientation); (6) i06-allowance-ledger-db-port (thin CAS-fenced impl/Lung/AllowanceLedgerDb.lean Postgres port over LungSpec.AllowanceLedger).",
+    "risks": "Worker sandboxes are offline and cannot connect to the live pool Postgres to apply plan.sql/pgroll or run `lung-queue register import`; those remain operator/host actions. All 6 items are strictly offline-verifiable via `lake build`, `lung-check` (auto-discovering IdentityDbCheck and OrientationCheck via scripts/gen-aggregates.sh without touching lakefile.lean), scripts/test_charters_db.sh (using ran_case/ran_done and TMPDIR fake psql), and `scripts/tier1.sh`. PoolQueue.lean is touched only by i06-charters-cli-wire (keeping ClosureGate deciding mass at 0 by delegating to LungSpec.CharterDb / Lung.CharterDb), and docs/charters/*.json deletion remains deferred until FleetViewRun and scripts/test_fleet_view.sh switch from disk charters to DB charters."
+  },
+  "items": [
+    {
+      "slug": "i06-identity-db-check",
+      "title": "State in DB (I-06): add impl/Lung/IdentityDbCheck.lean selfTest suite for LungSpec.IdentityDb and Lung.IdentityDb",
+      "files": [
+        "impl/Lung/IdentityDbCheck.lean"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i06-charters-cli-wire",
+      "title": "State in DB (I-06): wire `lung-queue charters [--json | import [DIR]]` into LungSpec.QueueCli and impl/Lung/PoolQueue.lean",
+      "files": [
+        "spec/LungSpec/QueueCli.lean",
+        "impl/Lung/PoolQueue.lean"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i06-test-charters-db",
+      "title": "State in DB (I-06): add offline process-boundary test scripts/test_charters_db.sh for `lung-queue charters [--json | import]`",
+      "files": [
+        "scripts/test_charters_db.sh"
+      ],
+      "deps": [
+        "i06-charters-cli-wire"
+      ],
+      "priority": 1
+    },
+    {
+      "slug": "i06-orientation-check",
+      "title": "State in DB (I-06): add impl/Lung/OrientationCheck.lean selfTest suite for LungSpec.Orientation",
+      "files": [
+        "impl/Lung/OrientationCheck.lean"
+      ],
+      "deps": [],
+      "priority": 1
+    },
+    {
+      "slug": "i06-profile-resolve-spec",
+      "title": "State in DB (I-06): add unwired LungSpec.ProfileResolve spec for fleet provider_profile WANT vs host credential_refs FACT resolution",
+      "files": [
+        "spec/LungSpec/ProfileResolve.lean"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i06-allowance-ledger-db-port",
+      "title": "State in DB (I-06): add thin CAS-fenced Postgres port impl/Lung/AllowanceLedgerDb.lean over LungSpec.AllowanceLedger",
+      "files": [
+        "impl/Lung/AllowanceLedgerDb.lean"
+      ],
+      "deps": [],
+      "priority": 1
+    }
+  ]
+}
