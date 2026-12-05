@@ -77,7 +77,10 @@
         "scripts/test_telemetry_migrate.sh",
         "scripts/test_telemetry_otlp.sh",
         "scripts/test_telemetry_trace.sh",
-        "scripts/scoreboard/lung-telemetry.txt"
+        "scripts/scoreboard/lung-telemetry.txt",
+        "spec/LungSpec/ProviderSwitch.lean",
+        "impl/Lung/Store.lean",
+        "spec/LungSpec/SortCore.lean"
       ],
       "steps": [
         {
@@ -179,7 +182,8 @@
         "spec/LungSpec/BrokerMint.lean",
         "impl/Lung/ScopePreflight.lean",
         "scripts/scoreboard/lung-work.txt",
-        "spec/LungSpec/Orientation.lean"
+        "spec/LungSpec/Orientation.lean",
+        "spec/LungSpec/SortCore.lean"
       ],
       "steps": [
         {
@@ -326,7 +330,8 @@
         "spec/LungSpec/Triage.lean",
         "spec/LungSpec/TriageWake.lean",
         "impl/Lung/HygienePort.lean",
-        "spec/LungSpec/CauseChange.lean"
+        "spec/LungSpec/CauseChange.lean",
+        "spec/LungSpec/SortCore.lean"
       ],
       "exclude": [
         "spec/LungSpec/PoolSession.lean"
@@ -406,7 +411,8 @@
         "spec/LungSpec/MemoryPromote.lean",
         "spec/LungSpec/MemoryReflect.lean",
         "spec/LungSpec/MemoryRoute.lean",
-        "spec/LungSpec/MemoryStage.lean"
+        "spec/LungSpec/MemoryStage.lean",
+        "impl/Lung/Ports.lean"
       ],
       "steps": [
         {
@@ -466,7 +472,10 @@
         "spec/LungSpec/JournalOpen.lean",
         "spec/LungSpec/CallProgress.lean",
         "scripts/test_call_progress.sh",
-        "scripts/test_reasoning_log.sh"
+        "scripts/test_reasoning_log.sh",
+        "spec/LungSpec/ModelsRead.lean",
+        "impl/Lung/Store.lean",
+        "impl/Lung/Ports.lean"
       ],
       "steps": [
         {
@@ -528,7 +537,8 @@
         "scripts/test_cloud_probe.sh",
         "scripts/test_onboard.sh",
         "spec/LungSpec/CachePort.lean",
-        "spec/LungSpec/ReleaseManifest.lean"
+        "spec/LungSpec/ReleaseManifest.lean",
+        "spec/LungSpec/SortCore.lean"
       ],
       "steps": [
         {
@@ -906,7 +916,12 @@
         "spec/LungSpec/GateProgress.lean",
         "spec/LungSpec/ReleaseManifest.lean",
         "spec/LungSpec/Authz.lean",
-        "spec/LungSpec/SecretDeposit.lean"
+        "spec/LungSpec/SecretDeposit.lean",
+        "spec/LungSpec/ModelsRead.lean",
+        "spec/LungSpec/ProviderSwitch.lean",
+        "impl/Lung/Store.lean",
+        "impl/Lung/Ports.lean",
+        "spec/LungSpec/SortCore.lean"
       ],
       "steps": [
         {
@@ -916,7 +931,7 @@
           "run": ".land/tool/bin/land-pin verify"
         },
         {
-          "run": "TIER1_CLEAN_CMD=\"bash -c\" scripts/tier1-clean \"command -v lake >/dev/null 2>&1 || eval \\\"\\$(mise env -s bash)\\\"; scripts/gen-aggregates.sh && lake build VbmSimd:static LeanJson:static VbmLlm LandLedger && lake build lung-agent lung-check && .lake/build/bin/lung-check && .land/tool/bin/run-tests-parallel scripts/test_cli.sh scripts/test_cli_golden.sh scripts/test_core.sh scripts/test_core_gate.sh scripts/test_core_recover.sh scripts/test_core_steer.sh scripts/test_flag_check.sh scripts/test_heartbeat.sh scripts/test_host.sh scripts/test_inbox_envelope.sh scripts/test_lean_free.sh scripts/test_mesh_boot.sh scripts/test_outcome.sh scripts/test_overflow.sh scripts/test_read_many.sh scripts/test_review.sh scripts/test_select_tests.sh scripts/test_session.sh scripts/test_steer.sh scripts/test_stream.sh scripts/test_task.sh scripts/test_write_stop.sh\""
+          "run": "TIER1_CLEAN_CMD=\"bash -c\" scripts/tier1-clean \"command -v lake >/dev/null 2>&1 || eval \\\"\\$(mise env -s bash)\\\"; scripts/gen-aggregates.sh && lake build VbmSimd:static LeanJson:static VbmLlm LandLedger && lake build lung-agent lung-check && .lake/build/bin/lung-check && .land/tool/bin/run-tests-parallel scripts/test_cli.sh scripts/test_cli_golden.sh scripts/test_core.sh scripts/test_core_gate.sh scripts/test_core_recover.sh scripts/test_core_steer.sh scripts/test_flag_check.sh scripts/test_heartbeat.sh scripts/test_host.sh scripts/test_inbox_envelope.sh scripts/test_lean_free.sh scripts/test_mesh_boot.sh scripts/test_outcome.sh scripts/test_overflow.sh scripts/test_read_many.sh scripts/test_review.sh scripts/test_select_tests.sh scripts/test_session.sh scripts/test_steer.sh scripts/test_task.sh scripts/test_write_stop.sh\""
         }
       ]
     },
