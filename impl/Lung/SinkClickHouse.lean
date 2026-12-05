@@ -28,21 +28,13 @@ structure Handle where
   cfg : SinkCfg
   insertBatch : List TelEvent → IO (Except String Unit)
 
-private def postReq (tr : Transport) (req : BatchRequest) : IO (Except String Unit) := do
-  try
-    discard <| tr "POST" req.url req.headers "application/x-ndjson" req.body req.timeoutMs
-    pure (.ok ())
-  catch e =>
-    pure (.error (toString e))
-
 /-- Build the batch-insert boundary over `tr` with an already-resolved credential. -/
-def mkHandle (tr : Transport) (cfg : SinkCfg) (password : String) : Handle where
-  cfg := cfg
-  insertBatch := insertBatchM (postReq tr) cfg password
+def mkHandle (tr : Transport) (cfg : SinkCfg) (password : String) : Handle :=
+  ⟨cfg, insertBatchWithM tr cfg password⟩
 
 /-- Open the sink from a host profile JSON: returns `.ok none` when `telemetry` or `telemetry.sink` is absent/`false` (feature off by default), `.ok (some handle)` when configured and the named credential variable is set, or `.error refusal` (naming the missing/bad key or unset variable, never a secret value). -/
 def openWith (tr : Transport) (prof : Json) : IO (Except Refusal (Option Handle)) :=
-  openWithM (fun k => IO.getEnv k) (mkHandle tr) prof
+  openWithTransportM (fun k => IO.getEnv k) tr Handle.mk prof
 
 /-- Open the sink over the real HTTP/TLS substrate. -/
 def open? (prof : Json) : IO (Except Refusal (Option Handle)) :=

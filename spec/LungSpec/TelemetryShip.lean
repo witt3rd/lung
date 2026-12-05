@@ -1201,6 +1201,109 @@ example : openWithM (m := Id) (fun _ => none) Prod.mk sampleProf =
 example : openWithM (m := Id) (fun _ => some "secret") Prod.mk sampleProf =
     .ok (some (sampleSinkCfg, "secret")) := rfl
 
+/-- Abstract HTTP transport port (`method -> url -> headers -> ctype -> body -> timeoutMs -> m String`). -/
+abbrev TransportM (m : Type → Type) := String → String → String → String → String → UInt32 → m String
+
+/-- Post one prepared ClickHouse `BatchRequest` over a throwing transport `tr`, catching exceptions into `Except String Unit`. -/
+def postReqM {m : Type → Type} {ε : Type} [Monad m] [MonadExcept ε m] [ToString ε]
+    (tr : TransportM m) (req : BatchRequest) : m (Except String Unit) :=
+  tryCatch (do let _ ← tr "POST" req.url req.headers "application/x-ndjson" req.body req.timeoutMs; pure (.ok ()))
+    (fun e => pure (.error (toString e)))
+
+/-- Insert a batch of `TelemetryEvent.Event` over a throwing transport `tr` using `postReqM`. -/
+def insertBatchWithM {m : Type → Type} {ε : Type} [Monad m] [MonadExcept ε m] [ToString ε]
+    (tr : TransportM m) (cfg : SinkCfg) (password : String) (evs : List TelEvent) :
+    m (Except String Unit) :=
+  insertBatchM (postReqM tr) cfg password evs
+
+/-- Open a ClickHouse sink handle over an abstract monad `m` with `MonadExcept`, constructing the handle from `insertBatchWithM tr`. -/
+def openWithTransportM {m : Type → Type} {ε : Type} {H : Type} [Monad m] [MonadExcept ε m] [ToString ε]
+    (getEnv : String → m (Option String))
+    (tr : TransportM m)
+    (mk : SinkCfg → (List TelEvent → m (Except String Unit)) → H)
+    (prof : Json) : m (Except Refusal (Option H)) :=
+  openWithM getEnv (fun cfg pw => mk cfg (insertBatchWithM tr cfg pw)) prof
+
+theorem postReqM_ok {ε : Type} [ToString ε] (tr : TransportM (Except ε)) (req : BatchRequest) (resp : String)
+    (h : tr "POST" req.url req.headers "application/x-ndjson" req.body req.timeoutMs = .ok resp) :
+    postReqM tr req = .ok (.ok ()) := by
+  simp [postReqM, tryCatch, MonadExcept.tryCatch, tryCatchThe, MonadExceptOf.tryCatch,
+    Except.tryCatch, h, pure, Except.pure, bind, Except.bind]
+
+theorem postReqM_err {ε : Type} [ToString ε] (tr : TransportM (Except ε)) (req : BatchRequest) (e : ε)
+    (h : tr "POST" req.url req.headers "application/x-ndjson" req.body req.timeoutMs = .error e) :
+    postReqM tr req = .ok (.error (toString e)) := by
+  simp [postReqM, tryCatch, MonadExcept.tryCatch, tryCatchThe, MonadExceptOf.tryCatch,
+    Except.tryCatch, h, pure, Except.pure, bind, Except.bind]
+
+theorem insertBatchWithM_empty {m : Type → Type} {ε : Type} [Monad m] [MonadExcept ε m] [ToString ε]
+    (tr : TransportM m) (cfg : SinkCfg) (password : String) :
+    insertBatchWithM tr cfg password [] = pure (.ok ()) := rfl
+
+theorem insertBatchWithM_nonempty_ok {ε : Type} [ToString ε]
+    (tr : TransportM (Except ε)) (cfg : SinkCfg) (password : String)
+    (e : TelEvent) (es : List TelEvent) (resp : String)
+    (h : tr "POST"
+      (insertUrl cfg (dedupeToken e.env.run
+        (es.foldl (fun m x => min m x.env.seq) e.env.seq)
+        (es.foldl (fun m x => max m x.env.seq) e.env.seq)))
+      (clickHouseAuthHeaders cfg.user password) "application/x-ndjson"
+      (batchBody (e :: es)) cfg.timeoutMs.toUInt32 = .ok resp) :
+    insertBatchWithM tr cfg password (e :: es) = .ok (.ok ()) := by
+  unfold insertBatchWithM
+  rw [insertBatchM_nonempty]
+  exact postReqM_ok tr _ resp h
+
+theorem insertBatchWithM_nonempty_err {ε : Type} [ToString ε]
+    (tr : TransportM (Except ε)) (cfg : SinkCfg) (password : String)
+    (e : TelEvent) (es : List TelEvent) (err : ε)
+    (h : tr "POST"
+      (insertUrl cfg (dedupeToken e.env.run
+        (es.foldl (fun m x => min m x.env.seq) e.env.seq)
+        (es.foldl (fun m x => max m x.env.seq) e.env.seq)))
+      (clickHouseAuthHeaders cfg.user password) "application/x-ndjson"
+      (batchBody (e :: es)) cfg.timeoutMs.toUInt32 = .error err) :
+    insertBatchWithM tr cfg password (e :: es) = .ok (.error (toString err)) := by
+  unfold insertBatchWithM
+  rw [insertBatchM_nonempty]
+  exact postReqM_err tr _ err h
+
+theorem openWithTransportM_absent {m : Type → Type} {ε : Type} {H : Type}
+    [Monad m] [LawfulMonad m] [MonadExcept ε m] [ToString ε]
+    (getEnv : String → m (Option String)) (tr : TransportM m)
+    (mk : SinkCfg → (List TelEvent → m (Except String Unit)) → H) :
+    openWithTransportM getEnv tr mk (Json.mkObj []) = pure (.ok none) := by
+  simp [openWithTransportM, openWithM_absent]
+
+theorem openWithTransportM_some_ok {m : Type → Type} {ε : Type} {H : Type}
+    [Monad m] [LawfulMonad m] [MonadExcept ε m] [ToString ε]
+    (tr : TransportM m) (mk : SinkCfg → (List TelEvent → m (Except String Unit)) → H)
+    (prof : Json) (cfg : SinkCfg) (pw : String)
+    (h : SinkCfg.ofProfile prof = .ok (some cfg)) (hpw : pw.isEmpty = false) :
+    openWithTransportM (m := m) (fun _ => pure (some pw)) tr mk prof =
+      pure (.ok (some (mk cfg (insertBatchWithM tr cfg pw)))) := by
+  simp [openWithTransportM, openWithM_some_ok (fun cfg pw => mk cfg (insertBatchWithM tr cfg pw)) prof cfg pw h hpw]
+
+-- Non-vacuity witnesses for `postReqM`, `insertBatchWithM`, and `openWithTransportM`
+example : postReqM (m := Except String) (fun _ _ _ _ _ _ => .ok "")
+    ⟨"http://127.0.0.1:8123/", "", "", 5000⟩ = .ok (.ok ()) :=
+  postReqM_ok _ _ "" rfl
+
+example : postReqM (m := Except String) (fun _ _ _ _ _ _ => .error "conn refused")
+    ⟨"http://127.0.0.1:8123/", "", "", 5000⟩ = .ok (.error "conn refused") :=
+  postReqM_err _ _ "conn refused" rfl
+
+example : insertBatchWithM (m := Except String) (fun _ _ _ _ _ _ => .ok "")
+    sampleSinkCfg "pw" [⟨TelemetryEvent.env0, .enqueued⟩] = .ok (.ok ()) :=
+  insertBatchWithM_nonempty_ok _ _ "pw" ⟨TelemetryEvent.env0, .enqueued⟩ [] "" rfl
+
+example : insertBatchWithM (m := Except String) (fun _ _ _ _ _ _ => .error "503")
+    sampleSinkCfg "pw" [⟨TelemetryEvent.env0, .enqueued⟩] = .ok (.error "503") :=
+  insertBatchWithM_nonempty_err _ _ "pw" ⟨TelemetryEvent.env0, .enqueued⟩ [] "503" rfl
+
+example : openWithTransportM (m := Except String) (fun _ => pure none)
+    (fun _ _ _ _ _ _ => .ok "") (fun cfg _ => cfg) (Json.mkObj []) = .ok (.ok none) := rfl
+
 /-! ## Bundled shipper ports (`ShipPorts`), cursor/drain/shipReady/loopShip orchestration & theorems -/
 
 /-- Port record for the spool shipper (`Lung.TelemetryShip`): bundles the raw I/O primitives so the boundary in `impl/` supplies only port records and delegates every step to `LungSpec.TelemetryShip`. -/
