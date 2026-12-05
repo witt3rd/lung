@@ -47,6 +47,22 @@ export interface ChatRuntimePorts {
 	fastModel: string;
 	/** Optional read-only SQL executor (ONLY attached when `profile.kind === 'steward'`). */
 	runReadOnlySql?: (sql: string) => Promise<{ ok: boolean; output: string }>;
+	/** Optional typed work-submission port (attached when `profile.kind === 'steward'` for owner/operator sessions). */
+	submitWork?: (req: {
+		project: string;
+		initiative?: string;
+		slug: string;
+		title: string;
+		intent: string;
+		files: string[];
+		priority?: number;
+	}) => Promise<{ ok: boolean; output: string }>;
+	/** Optional initiative lifecycle port (`active` | `paused` | `completed`). */
+	setInitiativeStatus?: (req: {
+		slug: string;
+		status: 'active' | 'paused' | 'completed';
+		note?: string;
+	}) => Promise<{ ok: boolean; output: string }>;
 	/** Optional prior conversation history (user & assistant messages). */
 	priorMessages?: Array<{ role: 'user' | 'assistant'; content: string }>;
 	/** Callback invoked for every emitted event (caller persists to journal/DB and/or streams over SSE). */
@@ -58,6 +74,45 @@ export interface ChatRuntimePorts {
 	/** Optional fetch implementation. */
 	fetch?: typeof globalThis.fetch;
 }
+
+const SUBMIT_WORK_TOOL = {
+	type: 'function',
+	function: {
+		name: 'submit_work',
+		description:
+			'Queue a concrete, bite-sized work item into the autonomous fleet pool (`pgmq.q_pool` + `lung.items`) so a worker builds, verifies, and lands it via `.land/land-direct`. Use whenever the operator asks you to build, fix, redesign, or change something.',
+		parameters: {
+			type: 'object',
+			properties: {
+				project: { type: 'string', description: 'Project slug (e.g. lung, prospecta, vbm).' },
+				initiative: { type: 'string', description: 'Optional initiative slug (e.g. I-14, I-03, P-01, I-17).' },
+				slug: { type: 'string', description: 'Short unique kebab-case task slug (e.g. causality-graph-viz).' },
+				title: { type: 'string', description: 'Concise one-line task title.' },
+				intent: { type: 'string', description: 'Clear implementation brief describing what to build and done_when criteria.' },
+				files: { type: 'array', items: { type: 'string' }, description: 'Expected file paths to touch (for disjoint scheduling).' },
+				priority: { type: 'number', description: 'Priority (0 = highest, default 1).' }
+			},
+			required: ['project', 'slug', 'title', 'intent', 'files']
+		}
+	}
+};
+
+const SET_INITIATIVE_STATUS_TOOL = {
+	type: 'function',
+	function: {
+		name: 'set_initiative_status',
+		description: 'Pause, resume (active), or complete an initiative by slug when the operator directs you to reprioritize or pause work.',
+		parameters: {
+			type: 'object',
+			properties: {
+				slug: { type: 'string', description: 'Initiative slug (e.g. I-03, I-14, P-01, I-17).' },
+				status: { type: 'string', enum: ['active', 'paused', 'completed'], description: 'Target status.' },
+				note: { type: 'string', description: 'Short rationale recorded on the initiative.' }
+			},
+			required: ['slug', 'status']
+		}
+	}
+};
 
 const DB_QUERY_TOOL = {
 	type: 'function',
@@ -96,6 +151,7 @@ function buildSystemPrompt(profile: ChatProfile): string {
 		'- Always answer directly with clear, concise assistant text grounded in live `db_query` results.',
 		'- Use 1 to 3 targeted `db_query` calls to answer the operator quickly — avoid unnecessary schema exploration.',
 		'- Core Postgres tables: `pgmq.q_pool` (`msg_id, read_ct, vt, enqueued_at, message`), `lung.hold` (`q, msg_id, host`), `lung.scopes` (`scope_id, slug, kind, project_id, slot_cap, status`), `lung.goals` (`goal_id, project_id, slug, title, priority`), `lung.initiatives` (`initiative_id, goal_id, slug, title, status, next_step, waiting_on_kind`), `lung.items` (`item_id, initiative_id, slug, title, status, priority`), `lung.outcome` (`at, msg_id, host, body`), `lung.asks` (`ask_id, question, status`), `lung.incidents` (`incident_id, pattern_key, title, status`), `lung.capacity_pools` (`pool_id, kind, max_slots, enabled, draining`).',
+		'- When the operator asks you to build, fix, redesign, pause, or reprioritize work, ACT on it directly using `submit_work` or `set_initiative_status` (do not tell them you are read-only) and report the queued task ID/slug clearly.',
 		'- Never fabricate numbers or statuses; if a query returns empty, say so plainly.'
 	].join('\n');
 }
@@ -178,7 +234,14 @@ export async function runChatTurn(
 	await emit({ kind: 'thinking', text: initialStatus, tokens: null });
 
 	const canQueryDb = profile.kind === 'steward' && typeof ports.runReadOnlySql === 'function';
-	const tools = canQueryDb ? [DB_QUERY_TOOL] : undefined;
+	const canSubmitWork = profile.kind === 'steward' && typeof ports.submitWork === 'function';
+	const canSetInit = profile.kind === 'steward' && typeof ports.setInitiativeStatus === 'function';
+	const toolList: Array<Record<string, unknown>> = [];
+	if (canQueryDb) toolList.push(DB_QUERY_TOOL);
+	if (canSubmitWork) toolList.push(SUBMIT_WORK_TOOL);
+	if (canSetInit) toolList.push(SET_INITIATIVE_STATUS_TOOL);
+	const hasTools = toolList.length > 0;
+	const tools = hasTools ? toolList : undefined;
 
 	const messages: Array<Record<string, unknown>> = [
 		{ role: 'system', content: buildSystemPrompt(profile) },
@@ -190,7 +253,7 @@ export async function runChatTurn(
 	let round = 0;
 
 	while (true) {
-		if (!canQueryDb && round === 0) {
+		if (!hasTools && round === 0) {
 			const tailored = await generateStatusLine(
 				fx,
 				apiBase,
@@ -253,7 +316,7 @@ export async function runChatTurn(
 		}
 
 		const toolCalls = msg?.tool_calls ?? [];
-		if (toolCalls.length === 0 || !canQueryDb) {
+		if (toolCalls.length === 0 || !hasTools) {
 			finalReply = (msg?.content ?? '').trim() || 'I could not form a response right now.';
 			await emit({ kind: 'assistant', text: finalReply });
 			await emit({ kind: 'turnEnd', outcome: 'answered', reason: null });
@@ -292,22 +355,57 @@ export async function runChatTurn(
 			let ok = false;
 
 			if (fnName === 'db_query' && ports.runReadOnlySql) {
-				let sql = '';
 				try {
-					const parsed = JSON.parse(rawArgs) as { sql?: string };
-					sql = typeof parsed.sql === 'string' ? parsed.sql.trim() : '';
-				} catch {
-					sql = '';
+					const parsed = JSON.parse(rawArgs) as { sql?: unknown };
+					const sql = typeof parsed.sql === 'string' ? parsed.sql.trim() : '';
+					if (!sql) {
+						resultText = 'Error: sql must be a non-empty string.';
+					} else {
+						const r = await ports.runReadOnlySql(sql);
+						ok = r.ok;
+						resultText = r.output;
+					}
+				} catch (err) {
+					resultText = `Error parsing arguments: ${err instanceof Error ? err.message : String(err)}`;
 				}
-				if (!sql) {
-					resultText = 'db_query error: empty sql';
-				} else {
-					const r = await ports.runReadOnlySql(sql);
-					ok = r.ok;
-					resultText = r.output;
+			} else if (fnName === 'submit_work' && ports.submitWork) {
+				try {
+					const parsed = JSON.parse(rawArgs) as Record<string, unknown>;
+					const project = typeof parsed.project === 'string' ? parsed.project.trim() : '';
+					const slug = typeof parsed.slug === 'string' ? parsed.slug.trim() : '';
+					const title = typeof parsed.title === 'string' ? parsed.title.trim() : '';
+					const intent = typeof parsed.intent === 'string' ? parsed.intent.trim() : title;
+					const initiative = typeof parsed.initiative === 'string' ? parsed.initiative.trim() : undefined;
+					const files = Array.isArray(parsed.files) ? parsed.files.filter((x): x is string => typeof x === 'string' && x.trim().length > 0) : [];
+					const priority = typeof parsed.priority === 'number' && Number.isFinite(parsed.priority) ? Math.max(0, Math.floor(parsed.priority)) : 1;
+					if (!project || !slug || !title) {
+						resultText = 'Error: project, slug, and title are required.';
+					} else {
+						const r = await ports.submitWork({ project, initiative, slug, title, intent, files, priority });
+						ok = r.ok;
+						resultText = r.output;
+					}
+				} catch (err) {
+					resultText = `Error submitting work: ${err instanceof Error ? err.message : String(err)}`;
+				}
+			} else if (fnName === 'set_initiative_status' && ports.setInitiativeStatus) {
+				try {
+					const parsed = JSON.parse(rawArgs) as Record<string, unknown>;
+					const slug = typeof parsed.slug === 'string' ? parsed.slug.trim() : '';
+					const status = parsed.status === 'active' || parsed.status === 'paused' || parsed.status === 'completed' ? parsed.status : null;
+					const note = typeof parsed.note === 'string' ? parsed.note.trim() : undefined;
+					if (!slug || !status) {
+						resultText = 'Error: slug and status (active|paused|completed) are required.';
+					} else {
+						const r = await ports.setInitiativeStatus({ slug, status, note });
+						ok = r.ok;
+						resultText = r.output;
+					}
+				} catch (err) {
+					resultText = `Error updating initiative: ${err instanceof Error ? err.message : String(err)}`;
 				}
 			} else {
-				resultText = `unknown tool: ${fnName}`;
+				resultText = `Unknown or unavailable tool: ${fnName}`;
 			}
 
 			messages.push({

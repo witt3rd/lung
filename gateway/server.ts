@@ -5690,6 +5690,39 @@ data: ${JSON.stringify({ session_id: sessionId, last_seq: cursor })}
             startSeq,
             turn,
             runReadOnlySql: runReadOnlySqlForChat,
+            submitWork: async (w) => {
+              const proj = w.project.trim();
+              const slug = w.slug.trim().replace(/[^A-Za-z0-9._-]/g, "-");
+              const files = w.files.length > 0 ? w.files : ["discover"];
+              const bodyObj = {
+                id: slug,
+                project: proj,
+                initiative: w.initiative || undefined,
+                title: w.title,
+                intent: w.intent,
+                done_when: "implemented cleanly, zero warnings, Tier 1 green",
+                files: files.join(","),
+                keys: files.map((f) => `file:${f}`),
+                deps: [],
+                priority: w.priority ?? 1,
+                reply_to: `steward:${proj}`,
+                class: "impl",
+                needs: ["lean"],
+                retries: 1,
+              };
+              const qRes = await runLungQueue(cfg.lungQueueBin, ["send", "pool", slug, JSON.stringify(bodyObj), "0"], true);
+              if (!qRes.ok) return { ok: false, output: `Failed to enqueue ${slug}: ${qRes.error ?? "queue error"}` };
+              return { ok: true, output: `Queued work item '${slug}' for project '${proj}' into pgmq.q_pool (${JSON.stringify(qRes.json ?? {})}).` };
+            },
+            setInitiativeStatus: async (req) => {
+              const r = await runPsql(
+                `update lung.initiatives set status = :'st', next_step = case when :'st' = 'active' then 'plan_items' else 'none' end, next_step_note = coalesce(nullif(:'note', ''), next_step_note), updated_at = now(), version = version + 1 where slug = :'slug' returning jsonb_build_object('slug', slug, 'status', status)::text;`,
+                [["st", req.status], ["note", req.note ?? ""], ["slug", req.slug]],
+                true,
+              );
+              if (!r.ok || !r.json) return { ok: false, output: `Failed to update initiative '${req.slug}': ${r.error ?? "not found"}` };
+              return { ok: true, output: `Updated initiative ${JSON.stringify(r.json)}.` };
+            },
             onEvent: async (ev: ChatRuntimeEvent) => {
               evStream.write(JSON.stringify(ev) + "\n");
             },
@@ -5711,6 +5744,7 @@ data: ${JSON.stringify({ session_id: sessionId, last_seq: cursor })}
         const out: Record<string, unknown> = {
           accepted: true,
           status: priorAll.length > 0 ? "continued" : "started",
+          mode: priorAll.length > 0 ? "continue" : "new",
           session_id: sessionId,
           steward,
           project: nextMeta.project,

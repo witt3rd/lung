@@ -453,7 +453,7 @@
       itemCount={turns.length + (pendingUserText ? 1 : 0)}
       scrollKey={`${lastSeq}:${pendingUserText ?? ""}`}
       emptyTitle="Start a steward conversation"
-      emptyDescription="Choose a scope, then send a read-only question to its steward."
+      emptyDescription="Choose a scope, then ask questions or direct work with its steward."
     >
       {#each turns as t (t.turn)}
         {#if t.userText !== null}
@@ -498,9 +498,9 @@
       <div class="row-between">
         <span class="muted">
           {#if turnInFlight}
-            Turn in flight (read-only sandbox)…
+            Steward working…
           {:else}
-            Read-only steward session · seq {lastSeq}
+            Steward session · seq {lastSeq}
           {/if}
         </span>
         <button type="submit" disabled={sending || turnInFlight || !draft.trim()}>
