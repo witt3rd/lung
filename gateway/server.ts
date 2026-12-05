@@ -5418,6 +5418,20 @@ left join lung.asks a on a.ask_id::text = :'id'`;
     if (url.pathname === "/v1/views/chat-sessions.v1") {
       if (req.method !== "GET") return sendJson(res, 405, headers, { error: "method_not_allowed" });
       const sessions: Array<Record<string, unknown>> = [];
+      const dbSeenIds = new Set<string>();
+      const dbChatRes = await runPsql(
+        `select case when to_regclass('lung.chat_sessions') is not null then public.lung_chat_sessions_list(nullif(:'project',''), 100)::text else '{"sessions":[]}' end;`,
+        [["project", project ?? ""]],
+        true,
+      ).catch(() => ({ ok: false as const, code: 1, error: "optional" }));
+      if (dbChatRes.ok && typeof dbChatRes.json === "object" && dbChatRes.json !== null && !Array.isArray(dbChatRes.json) && Array.isArray((dbChatRes.json as Record<string, unknown>).sessions)) {
+        for (const row of (dbChatRes.json as { sessions: Array<Record<string, unknown>> }).sessions) {
+          const sid = typeof row.session_id === "string" ? row.session_id : "";
+          if (!sid) continue;
+          dbSeenIds.add(sid);
+          sessions.push({ ...row, in_flight: inFlightTurns.has(sid) });
+        }
+      }
       if (await fileExists(cfg.chatSessionsDir)) {
         const entries = await readdir(cfg.chatSessionsDir, { withFileTypes: true });
         const seenIds = new Set<string>();
@@ -5427,7 +5441,7 @@ left join lung.asks a on a.ask_id::text = :'id'`;
           if (entry.name.endsWith(".events.jsonl")) sessionId = entry.name.slice(0, -".events.jsonl".length);
           else if (entry.name.endsWith(".journal")) sessionId = entry.name.slice(0, -".journal".length);
           else continue;
-          if (!isSafeIdent(sessionId) || seenIds.has(sessionId)) continue;
+          if (!isSafeIdent(sessionId) || seenIds.has(sessionId) || dbSeenIds.has(sessionId)) continue;
           seenIds.add(sessionId);
           const jsonlPath = path.join(cfg.chatSessionsDir, `${sessionId}.events.jsonl`);
           const journalPath = path.join(cfg.chatSessionsDir, `${sessionId}.journal`);
@@ -5477,6 +5491,37 @@ left join lung.asks a on a.ask_id::text = :'id'`;
         return sendJson(res, 400, headers, { error: "bad_request", view: "chat.v1", detail: "after_seq must be a non-negative integer" });
       }
       const afterSeq = Number(rawAfter);
+      const dbEvRes = await runPsql(
+        `select case when to_regclass('lung.chat_sessions') is not null and exists(select 1 from lung.chat_sessions where session_id = :'sid') then public.lung_chat_events_list(:'sid', :'after'::int)::text else 'null' end;`,
+        [["sid", sessionId], ["after", String(afterSeq)]],
+        true,
+      ).catch(() => ({ ok: false as const, code: 1, error: "optional" }));
+      if (dbEvRes.ok && typeof dbEvRes.json === "object" && dbEvRes.json !== null && !Array.isArray(dbEvRes.json)) {
+        const dbObj = dbEvRes.json as Record<string, unknown>;
+        const dbEvents = Array.isArray(dbObj.events) ? (dbObj.events as ChatTraceEvent[]) : [];
+        const visibleEvents = dbEvents.filter((e) => isVisibleChatEvent(e, new Set<string>()));
+        const summary = summarizeChatEvents(dbEvents);
+        return sendJson(res, 200, headers, {
+          view: "chat.v1",
+          tenant,
+          project: typeof dbObj.project === "string" ? dbObj.project : (project ?? null),
+          as_of_ms: nowMs,
+          freshness: "live",
+          data: {
+            session_id: sessionId,
+            steward: typeof dbObj.steward === "string" ? dbObj.steward : null,
+            project: typeof dbObj.project === "string" ? dbObj.project : null,
+            title: typeof dbObj.title === "string" ? dbObj.title : null,
+            status: inFlightTurns.has(sessionId) ? "in_flight" : "idle",
+            last_seq: typeof dbObj.last_seq === "number" ? dbObj.last_seq : summary.last_seq,
+            events: visibleEvents,
+            messages: visibleEvents.filter((e) => e.kind === "user" || e.kind === "assistant"),
+            tool_calls: visibleEvents.filter((e) => e.kind === "toolCall" || e.kind === "toolResult"),
+            reasoning: visibleEvents.filter((e) => e.kind === "thinking"),
+            usage: summary.usage,
+          },
+        });
+      }
       const journalPath = path.join(cfg.chatSessionsDir, `${sessionId}.journal`);
       const jsonlPath = path.join(cfg.chatSessionsDir, `${sessionId}.events.jsonl`);
       const hasJsonl = await fileExists(jsonlPath);
@@ -5680,8 +5725,23 @@ data: ${JSON.stringify({ session_id: sessionId, last_seq: cursor })}
       const openrouterKey = (process.env.OPENROUTER_API_KEY ?? "").trim();
       const useUnified = process.env.LUNG_UNIFIED_CHAT === "1" && openrouterKey.length > 0;
       if (useUnified) {
-        const jsonlPath = path.join(cfg.chatSessionsDir, `${sessionId}.events.jsonl`);
-        const priorAll = (await readChatJsonlEvents(jsonlPath, 0)) ?? [];
+        // Persist session in Postgres (Decision 0080) and load prior events from Postgres
+        const dbPriorRes = await runPsql(
+          `select case when to_regclass('lung.chat_sessions') is not null then public.lung_chat_events_list(:'sid', 0)::text else 'null' end;`,
+          [["sid", sessionId]],
+          true,
+        ).catch(() => ({ ok: false as const, code: 1, error: "optional" }));
+        const dbPriorObj = dbPriorRes.ok && typeof dbPriorRes.json === "object" && dbPriorRes.json !== null && !Array.isArray(dbPriorRes.json) ? (dbPriorRes.json as Record<string, unknown>) : null;
+        const priorAll: ChatTraceEvent[] = dbPriorObj && Array.isArray(dbPriorObj.events)
+          ? (dbPriorObj.events as ChatTraceEvent[])
+          : ((await readChatJsonlEvents(path.join(cfg.chatSessionsDir, `${sessionId}.events.jsonl`), 0)) ?? []);
+        const existingTitle = typeof dbPriorObj?.title === "string" && dbPriorObj.title.trim() ? dbPriorObj.title.trim() : nextMeta.title;
+        await runPsql(
+          `select case when to_regclass('lung.chat_sessions') is not null then public.lung_chat_session_upsert(:'sid', :'stew', nullif(:'proj',''), nullif(:'title',''), null)::text else '{}' end;`,
+          [["sid", sessionId], ["stew", steward], ["proj", nextMeta.project ?? ""], ["title", existingTitle ?? ""]],
+          true,
+        ).catch(() => {});
+
         const startSeq = priorAll.reduce((m, e) => Math.max(m, e.seq), 0);
         const turn = priorAll.reduce((m, e) => Math.max(m, e.turn), 0) + 1;
         const priorMessages = priorAll
@@ -5690,20 +5750,31 @@ data: ${JSON.stringify({ session_id: sessionId, last_seq: cursor })}
         const model = (process.env.LUNG_CHAT_MODEL ?? "deepseek/deepseek-v4.1-flash-1017").trim();
         const fastModel = (process.env.LUNG_FAST_STATUS_MODEL ?? "deepseek/deepseek-v4.1-flash-1017").trim();
 
-        // Generate a human-friendly session title on the first turn using the configured fast model (non-blocking)
-        if (!nextMeta.title) {
+        // Generate a human-friendly session title on the first turn using the configured fast model (persisted in Postgres)
+        if (!existingTitle) {
           void generateChatTitle(openrouterKey, fastModel, text)
             .then(async (generated) => {
               if (!generated) return;
-              const cur = await readSessionMeta(metaPath);
-              if (cur && !cur.title) {
-                await writeFile(metaPath, JSON.stringify({ ...cur, title: generated }), "utf8").catch(() => {});
-              }
+              await runPsql(
+                `select case when to_regclass('lung.chat_sessions') is not null then public.lung_chat_session_upsert(:'sid', :'stew', nullif(:'proj',''), :'title', null)::text else '{}' end;`,
+                [["sid", sessionId], ["stew", steward], ["proj", nextMeta.project ?? ""], ["title", generated]],
+                true,
+              ).catch(() => {});
             })
             .catch(() => {});
         }
         inFlightTurns.set(sessionId, { pid: undefined, started_at_ms: nowMs });
-        const evStream = createWriteStream(jsonlPath, { flags: "a" });
+        const persistEvent = async (ev: ChatRuntimeEvent) => {
+          const payload: Record<string, unknown> = { ...ev };
+          delete payload.seq;
+          delete payload.turn;
+          delete payload.kind;
+          await runPsql(
+            `select case when to_regclass('lung.chat_events') is not null then public.lung_chat_event_append(:'sid', :'seq'::int, :'turn'::int, :'kind', :'payload'::jsonb)::text else '{}' end;`,
+            [["sid", sessionId], ["seq", String(ev.seq)], ["turn", String(ev.turn)], ["kind", ev.kind], ["payload", JSON.stringify(payload)]],
+            true,
+          ).catch(() => {});
+        };
         void runChatTurn(
           { kind: "steward", steward, project: nextMeta.project },
           text,
@@ -5748,22 +5819,15 @@ data: ${JSON.stringify({ session_id: sessionId, last_seq: cursor })}
               if (!r.ok || !r.json) return { ok: false, output: `Failed to update initiative '${req.slug}': ${r.error ?? "not found"}` };
               return { ok: true, output: `Updated initiative ${JSON.stringify(r.json)}.` };
             },
-            onEvent: async (ev: ChatRuntimeEvent) => {
-              evStream.write(JSON.stringify(ev) + "\n");
-            },
+            onEvent: persistEvent,
           },
         )
           .catch(async (err: unknown) => {
             const msg = err instanceof Error ? err.message : String(err);
-            evStream.write(JSON.stringify({ seq: startSeq + 999, turn, kind: "turnEnd", outcome: "failed", reason: msg }) + "\n");
+            await persistEvent({ seq: startSeq + 999, turn, kind: "turnEnd", outcome: "failed", reason: msg });
           })
-          .finally(async () => {
+          .finally(() => {
             inFlightTurns.delete(sessionId);
-            evStream.end();
-            const curMeta = await readSessionMeta(metaPath);
-            if (curMeta) {
-              await writeFile(metaPath, JSON.stringify({ ...curMeta, updated_at_ms: Date.now() }), "utf8").catch(() => {});
-            }
           });
 
         const out: Record<string, unknown> = {
