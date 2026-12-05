@@ -530,8 +530,8 @@
 
       const nodesArr = rawNodes;
       const iters = nodesArr.length > 160 ? 55 : 95;
-      const repulseK = 19000;
-      const springLen = 190;
+      const repulseK = 3800;
+      const springLen = 76;
       const springK = 0.045;
       const clusterK = 0.032;
       const damping = 0.78;
@@ -594,20 +594,23 @@
       if (!Number.isFinite(minX)) { minX = 0; minY = 0; maxX = W; maxY = H; }
       const shiftX = PAD_X - minX;
       const shiftY = PAD_Y - minY;
+      const DOT_SIZE = 18;
       for (const n of rawNodes) {
         const p = pos.get(n.id)!;
+        const deg = n.restsOn.length + n.unlocks.length;
+        const sz = Math.min(28, DOT_SIZE + Math.min(10, deg * 2));
         positioned.set(n.id, {
           ...n,
           layer: 0,
           x: Math.round(p.x + shiftX),
           y: Math.round(p.y + shiftY),
-          w: NODE_W,
-          h: NODE_H,
+          w: sz,
+          h: sz,
           isBottleneck: n.honesty !== "checked" && n.unlocks.length > 0,
           onCriticalPath: criticalNodeIds.has(n.id),
         });
       }
-      totalHeight = Math.max(360, Math.round(maxY - minY + NODE_H + PAD_Y * 2));
+      totalHeight = Math.max(480, Math.round(maxY - minY + 48 + PAD_Y * 2));
     } else {
       // Swimlane grouping by goalSlug while preserving crossing-minimized layer order
       const goalOrder = new Map<string, number>();
@@ -1016,38 +1019,79 @@
               </svg>
 
               {#each graphLayout.nodes as node (node.id)}
-                <button
-                  type="button"
-                  class="dag-node honesty-{node.honesty}"
-                  class:selected={selectedId === node.id}
-                  class:bottleneck={node.isBottleneck}
-                  class:critical={highlightCriticalPath && node.onCriticalPath}
-                  class:dimmed={Boolean(graphLayout.focusId) && !graphLayout.connectedIds.has(node.id)}
-                  style={`left:${node.x}px;top:${node.y}px;width:${node.w}px;height:${node.h}px;`}
-                  onclick={() => {
-                    selectedEdgeKey = null;
-                    selectedId = node.id;
-                  }}
-                  onmouseenter={() => (hoveredId = node.id)}
-                  onmouseleave={() => (hoveredId = null)}
-                >
-                  <div class="node-top">
-                    <span class="badge {statusBadgeClass(node.status)}">{node.status}</span>
-                    <span class="muted mono">{truncate(node.slug, 14)}</span>
-                  </div>
-                  <div class="node-title" title={node.title}>{node.title}</div>
-                  <div class="node-meta muted">
-                    {#if node.holder}
-                      <span class="mono">{node.holder}</span>
-                    {:else if node.initiativeSlug}
-                      <span class="mono">{truncate(node.initiativeSlug, 16)}</span>
-                    {:else if node.goalSlug}
-                      <span class="mono">{node.goalSlug}</span>
-                    {/if}
-                    <span>{node.restsOn.length}↑ · {node.unlocks.length}↓</span>
-                  </div>
-                </button>
+                {#if layoutMode === "force"}
+                  <button
+                    type="button"
+                    class="force-dot status-{statusBadgeClass(node.status)} honesty-{node.honesty}"
+                    class:selected={selectedId === node.id}
+                    class:bottleneck={node.isBottleneck}
+                    class:critical={highlightCriticalPath && node.onCriticalPath}
+                    class:dimmed={Boolean(graphLayout.focusId) && !graphLayout.connectedIds.has(node.id)}
+                    style={`left:${node.x}px;top:${node.y}px;width:${node.w}px;height:${node.h}px;`}
+                    aria-label={`${node.slug}: ${node.title} (${node.status})`}
+                    title={`${node.slug} (${node.status}) — ${node.title}`}
+                    onclick={() => {
+                      selectedEdgeKey = null;
+                      selectedId = node.id;
+                    }}
+                    onmouseenter={() => (hoveredId = node.id)}
+                    onmouseleave={() => (hoveredId = null)}
+                  ></button>
+                {:else}
+                  <button
+                    type="button"
+                    class="dag-node honesty-{node.honesty}"
+                    class:selected={selectedId === node.id}
+                    class:bottleneck={node.isBottleneck}
+                    class:critical={highlightCriticalPath && node.onCriticalPath}
+                    class:dimmed={Boolean(graphLayout.focusId) && !graphLayout.connectedIds.has(node.id)}
+                    style={`left:${node.x}px;top:${node.y}px;width:${node.w}px;height:${node.h}px;`}
+                    onclick={() => {
+                      selectedEdgeKey = null;
+                      selectedId = node.id;
+                    }}
+                    onmouseenter={() => (hoveredId = node.id)}
+                    onmouseleave={() => (hoveredId = null)}
+                  >
+                    <div class="node-top">
+                      <span class="badge {statusBadgeClass(node.status)}">{node.status}</span>
+                      <span class="muted mono">{truncate(node.slug, 14)}</span>
+                    </div>
+                    <div class="node-title" title={node.title}>{node.title}</div>
+                    <div class="node-meta muted">
+                      {#if node.holder}
+                        <span class="mono">{node.holder}</span>
+                      {:else if node.initiativeSlug}
+                        <span class="mono">{truncate(node.initiativeSlug, 16)}</span>
+                      {:else if node.goalSlug}
+                        <span class="mono">{node.goalSlug}</span>
+                      {/if}
+                      <span>{node.restsOn.length}↑ · {node.unlocks.length}↓</span>
+                    </div>
+                  </button>
+                {/if}
               {/each}
+
+              {#if layoutMode === "force" && hoveredId}
+                {@const hNode = graphLayout.byId.get(hoveredId)}
+                {#if hNode}
+                  <div
+                    class="force-tooltip"
+                    style={`left:${Math.min(graphLayout.width - 280, hNode.x + hNode.w + 10)}px;top:${Math.max(8, hNode.y - 8)}px;`}
+                    role="tooltip"
+                  >
+                    <div class="node-top">
+                      <span class="badge {statusBadgeClass(hNode.status)}">{hNode.status}</span>
+                      <span class="mono">{hNode.slug}</span>
+                    </div>
+                    <div class="node-title">{hNode.title}</div>
+                    <div class="node-meta muted">
+                      <span class="mono">{hNode.goalSlug || hNode.initiativeSlug || "standalone"}</span>
+                      <span>{hNode.restsOn.length}↑ · {hNode.unlocks.length}↓</span>
+                    </div>
+                  </div>
+                {/if}
+              {/if}
             </div>
           </div>
         </div>
@@ -1519,5 +1563,55 @@
     border-top: 1px solid var(--lung-border);
     display: flex;
     gap: 8px;
+  }
+  .force-dot {
+    position: absolute;
+    border-radius: 999px;
+    padding: 0;
+    border: 2px solid var(--lung-surface);
+    background: var(--lung-text-muted);
+    cursor: pointer;
+    transition: transform 120ms ease, opacity 120ms ease, box-shadow 120ms ease;
+    box-shadow: 0 0 0 1px var(--lung-border-strong);
+  }
+  .force-dot:hover,
+  .force-dot.selected {
+    transform: scale(1.45);
+    z-index: 8;
+    box-shadow: 0 0 0 2px var(--lung-text);
+  }
+  .force-dot.status-progress,
+  .force-dot.status-ready {
+    background: var(--lung-semantic-progress);
+  }
+  .force-dot.status-running {
+    background: var(--lung-semantic-running);
+  }
+  .force-dot.status-cost,
+  .force-dot.status-warn {
+    background: var(--lung-semantic-cost);
+  }
+  .force-dot.status-failure,
+  .force-dot.status-blocked {
+    background: var(--lung-semantic-failure);
+  }
+  .force-dot.critical {
+    box-shadow: 0 0 0 2px var(--lung-semantic-cost);
+  }
+  .force-dot.dimmed {
+    opacity: 0.16;
+  }
+  .force-tooltip {
+    position: absolute;
+    z-index: 20;
+    width: 268px;
+    pointer-events: none;
+    background: var(--lung-surface);
+    border: 1px solid var(--lung-border-strong);
+    border-radius: var(--lung-radius-sm);
+    padding: 10px 12px;
+    display: grid;
+    gap: 6px;
+    box-shadow: 0 8px 24px color-mix(in srgb, var(--lung-text) 22%, transparent);
   }
 </style>
