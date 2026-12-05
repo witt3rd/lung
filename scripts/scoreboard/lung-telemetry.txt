@@ -1,3 +1,4 @@
 # lung-telemetry: unspecified-mass(refined+handler+boundary+UNVERIFIED expression nodes; lower is better)  deciding-nodes(always 0)  exe-bytes(size of .lake/build/bin/lung-telemetry; lower is better). A floor: it moves only toward better (decision 0064; scripts/scoreboard.sh --write). Record why a floor is re-banked on purpose as a comment line here.
 # Re-banked down (I-03): unspecified mass 1163 -> 311 (-852 nodes, deciding 0, specified share 99.60%); exe-bytes floor kept at 9090520 (current build is 9583576, not regressed here).
-lung-telemetry 311 0 9090520
+# Re-banked down (I-03): unspecified mass 311 -> 275 (-36 nodes, deciding 0, specified share 99.64%); exe-bytes floor kept at 9090520 (current build is 9583832, not regressed here).
+lung-telemetry 275 0 9090520
