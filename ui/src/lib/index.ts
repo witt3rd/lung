@@ -14,6 +14,7 @@ export { default as ProvidersView } from "./ProvidersView.svelte";
 export { default as UnderHoodView } from "./UnderHoodView.svelte";
 export { default as UsersView } from "./UsersView.svelte";
 export { default as AuthGateView } from "./AuthGateView.svelte";
+export { default as CausalityGraphView } from "./CausalityGraphView.svelte";
 export { default as MapRelView } from "./MapRelView.svelte";
 
 // Drawers, viewers, modals & shared display primitives

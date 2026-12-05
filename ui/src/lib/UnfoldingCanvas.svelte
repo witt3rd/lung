@@ -51,6 +51,7 @@
   import ProvidersView from "./ProvidersView.svelte";
   import UnderHoodView from "./UnderHoodView.svelte";
   import UsersView from "./UsersView.svelte";
+  import CausalityGraphView from "./CausalityGraphView.svelte";
   import MapRelView from "./MapRelView.svelte";
   import SubmitWorkModal from "./SubmitWorkModal.svelte";
   import WorkerTailViewer from "./WorkerTailViewer.svelte";
@@ -180,6 +181,7 @@
     onRefreshHealth: () => Promise<void>;
   } = $props();
 
+  let causalityViewMode = $state<"graph" | "map-rel">("graph");
   let selectedAsk = $state<{ id: string; title: string; reason_code: string; priority_rank?: number } | null>(null);
   let selectedIncidentId = $state<string | null>(null);
   let selectedItemId = $state<string | null>(null);
@@ -845,15 +847,49 @@
   {/if}
 
   {#if activeUtility === "causality"}
-    <MapRelView
-      {client}
-      data={causalityData}
-      projectFilter={mapProject}
-      goalFilter={mapGoal}
-      onFilterChange={onMapFilter}
-      {onRefresh}
-      {onAskSteward}
-    />
+    <div class="causality-view-bar">
+      <div class="causality-mode-toggle" role="group" aria-label="Causality view mode">
+        <button
+          type="button"
+          class="causality-mode-btn"
+          class:active={causalityViewMode === "graph"}
+          aria-pressed={causalityViewMode === "graph"}
+          onclick={() => (causalityViewMode = "graph")}
+        >
+          Causality Graph
+        </button>
+        <button
+          type="button"
+          class="causality-mode-btn"
+          class:active={causalityViewMode === "map-rel"}
+          aria-pressed={causalityViewMode === "map-rel"}
+          onclick={() => (causalityViewMode = "map-rel")}
+        >
+          Map / Rel
+        </button>
+      </div>
+    </div>
+    {#if causalityViewMode === "graph"}
+      <CausalityGraphView
+        {client}
+        data={causalityData}
+        projectFilter={mapProject}
+        goalFilter={mapGoal}
+        onFilterChange={onMapFilter}
+        {onRefresh}
+        {onAskSteward}
+      />
+    {:else}
+      <MapRelView
+        {client}
+        data={causalityData}
+        projectFilter={mapProject}
+        goalFilter={mapGoal}
+        onFilterChange={onMapFilter}
+        {onRefresh}
+        {onAskSteward}
+      />
+    {/if}
   {:else if activeUtility === "queue"}
     <QueueView
       {client}
@@ -1506,6 +1542,37 @@
     display: grid;
     gap: 18px;
     min-width: 0;
+  }
+  .causality-view-bar {
+    display: flex;
+    justify-content: flex-end;
+    align-items: center;
+  }
+  .causality-mode-toggle {
+    display: inline-flex;
+    border: 1px solid var(--lung-border);
+    border-radius: var(--lung-radius-sm);
+    overflow: hidden;
+    background: var(--lung-bg);
+  }
+  .causality-mode-btn {
+    background: transparent;
+    color: var(--lung-text-muted);
+    border: 0;
+    border-radius: 0;
+    padding: 6px 12px;
+    font-size: 12px;
+    font-weight: 500;
+    white-space: nowrap;
+  }
+  .causality-mode-btn:hover {
+    background: var(--lung-hover-tint);
+    color: var(--lung-text);
+  }
+  .causality-mode-btn.active {
+    background: var(--lung-surface-muted);
+    color: var(--lung-text);
+    font-weight: 600;
   }
   .kpi-progress { color: var(--lung-semantic-progress); }
   .kpi-cost { color: var(--lung-semantic-cost); }
