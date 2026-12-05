@@ -907,6 +907,99 @@ const FIXTURES = {
       ],
     },
   },
+  backlog: {
+    view: "backlog.v1",
+    tenant: "fixture",
+    project: null,
+    as_of_ms: 1732752000000,
+    freshness: "live",
+    data: {
+      project: "lung",
+      items: [
+        {
+          item_id: "item-dag-root",
+          slug: "dag-root-001",
+          title: "Define typed backlog.v1 schema & decoder",
+          status: "landed",
+          priority: 0,
+          files: ["ui/src/lib/gateway.ts"],
+          deps: [],
+          unmet_deps: [],
+          dependents: ["dag-mid-002", "dag-leaf-003"],
+          ready_to_dispatch: false,
+          initiative_id: "ini-14",
+          initiative_slug: "I-14",
+          initiative_title: "Shared UI",
+          holder: null,
+          queue_state: "landed",
+          rests_on: [],
+          unlocks: [
+            { item_id: "item-dag-mid", slug: "dag-mid-002", title: "Wire InitiativeDrawer DAG view", status: "ready" },
+            { item_id: "item-dag-leaf", slug: "dag-leaf-003", title: "Add backlog-dag fixture coverage", status: "draft" },
+          ],
+        },
+        {
+          item_id: "item-dag-mid",
+          slug: "dag-mid-002",
+          title: "Wire InitiativeDrawer DAG view",
+          status: "ready",
+          priority: 1,
+          files: ["ui/src/lib/InitiativeDrawer.svelte"],
+          deps: ["dag-root-001"],
+          unmet_deps: [],
+          dependents: ["dag-leaf-003"],
+          ready_to_dispatch: true,
+          initiative_id: "ini-14",
+          initiative_slug: "I-14",
+          initiative_title: "Shared UI",
+          holder: null,
+          queue_state: "ready",
+          rests_on: [
+            { item_id: "item-dag-root", slug: "dag-root-001", title: "Define typed backlog.v1 schema & decoder", status: "landed" },
+          ],
+          unlocks: [
+            { item_id: "item-dag-leaf", slug: "dag-leaf-003", title: "Add backlog-dag fixture coverage", status: "draft" },
+          ],
+        },
+        {
+          item_id: "item-dag-leaf",
+          slug: "dag-leaf-003",
+          title: "Add backlog-dag fixture coverage",
+          status: "draft",
+          priority: 2,
+          files: ["ui/scripts/fixture-shots.mjs", "scripts/test_ui_fixtures.sh"],
+          deps: ["dag-root-001", "dag-mid-002"],
+          unmet_deps: ["dag-mid-002"],
+          dependents: [],
+          ready_to_dispatch: false,
+          initiative_id: "ini-14",
+          initiative_slug: "I-14",
+          initiative_title: "Shared UI",
+          holder: null,
+          queue_state: null,
+          rests_on: [
+            { item_id: "item-dag-root", slug: "dag-root-001", title: "Define typed backlog.v1 schema & decoder", status: "landed" },
+            { item_id: "item-dag-mid", slug: "dag-mid-002", title: "Wire InitiativeDrawer DAG view", status: "ready" },
+          ],
+          unlocks: [],
+        },
+      ],
+      edges: [
+        { item_id: "item-dag-mid", depends_on_item_id: "item-dag-root" },
+        { item_id: "item-dag-leaf", depends_on_item_id: "item-dag-root" },
+        { item_id: "item-dag-leaf", depends_on_item_id: "item-dag-mid" },
+      ],
+      counts: {
+        total: 3,
+        ready: 1,
+        queued: 0,
+        claimed: 0,
+        landed: 1,
+        blocked: 0,
+        waiting_deps: 1,
+      },
+    },
+  },
 };
 
 function buildOfflineHarnessHtml() {
@@ -928,6 +1021,8 @@ function buildOfflineHarnessHtml() {
   const decisionsCss = extractScopedStyle("src/lib/DecisionsView.svelte");
   const submitWorkModalCss = extractScopedStyle("src/lib/SubmitWorkModal.svelte");
   const underHoodCss = extractScopedStyle("src/lib/UnderHoodView.svelte");
+  const confirmationCss = extractScopedStyle("src/lib/agent-elements/Confirmation.svelte");
+  const initiativeDrawerCss = extractScopedStyle("src/lib/InitiativeDrawer.svelte");
 
   return `<!doctype html>
 <html lang="en">
@@ -953,6 +1048,8 @@ ${kpiDrawerCss}
 ${decisionsCss}
 ${submitWorkModalCss}
 ${underHoodCss}
+${confirmationCss}
+${initiativeDrawerCss}
   </style>
 </head>
 <body class="lung-ui-host">
@@ -1445,6 +1542,114 @@ ${underHoodCss}
           </div>
         </div>\`;
       }
+      if (drawerMode === "confirmation-prompt") {
+        return \`<div class="modal-backdrop" role="dialog" aria-modal="true" aria-label="Submit Work">
+          <form class="modal-card" onsubmit="event.preventDefault()">
+            <div class="panel-head">
+              <div>
+                <h3>Submit Work</h3>
+                <p class="muted">Enqueue a new work item to the pool queue via <code>/v1/commands/submit</code>.</p>
+              </div>
+              <button type="button" class="btn-ghost btn-sm close-btn" onclick="window.__openDrawer(null)" aria-label="Close">Close</button>
+            </div>
+            <section class="ae-confirm" aria-label="Confirm work submission">
+              <div class="ae-confirm-head">
+                <strong class="ae-confirm-title">Confirm work submission</strong>
+                <span class="ae-confirm-badge ae-confirm-pending">pending</span>
+              </div>
+              <p class="ae-confirm-summary">Submit new work item to lung queue (requires operator confirmation)</p>
+              <dl class="ae-confirm-meta">
+                <div><dt>Project</dt><dd><code>lung</code></dd></div>
+                <div><dt>Intent</dt><dd>Shared UI (I-14): verify confirmation prompt layout</dd></div>
+                <div><dt>Done when</dt><dd>implemented cleanly, zero warnings, Tier 1 green</dd></div>
+              </dl>
+              <div class="ae-confirm-actions">
+                <button type="button" class="btn-ghost btn-sm" onclick="window.__openDrawer(null)">Dismiss</button>
+                <button type="button" class="btn-sm">Approve</button>
+              </div>
+            </section>
+            <div class="section-block">
+              <div class="section-label">1. Target &amp; Intent</div>
+              <label class="field">
+                <span>Project</span>
+                <select class="mono" disabled><option value="lung">lung</option></select>
+              </label>
+              <label class="field">
+                <span>Intent</span>
+                <textarea rows="2" disabled>Shared UI (I-14): verify confirmation prompt layout</textarea>
+              </label>
+            </div>
+            <div class="modal-actions">
+              <button type="button" class="btn-ghost" onclick="window.__openDrawer(null)">Cancel</button>
+              <button type="submit" disabled>Submit Work</button>
+            </div>
+          </form>
+        </div>\`;
+      }
+      if (drawerMode === "backlog-dag") {
+        const bl = FIXTURES.backlog.data;
+        const upNext = bl.items.filter(it => it.status !== "landed");
+        const badgeCls = (s) => (s === "ready" || s === "landed" ? "ready" : s === "claimed" || s === "queued" ? "running" : s === "blocked" ? "blocked" : "");
+        return \`<div class="drawer-backdrop" role="dialog" aria-modal="true" aria-label="Initiative details">
+          <div class="drawer">
+            <div class="panel-head">
+              <div>
+                <div class="badge-row">
+                  <span class="badge running">active</span>
+                  <span class="badge mono">I-14</span>
+                  <span class="badge">p0</span>
+                </div>
+                <h3>Shared UI &amp; Backlog DAG</h3>
+                <div class="muted mono">P0 · 3 items</div>
+              </div>
+              <button type="button" class="btn-ghost btn-sm close-btn" onclick="window.__openDrawer(null)" aria-label="Close">Close</button>
+            </div>
+            <section class="drawer-section">
+              <div class="row-between">
+                <div class="section-label">Progress &amp; DAG</div>
+                <span class="muted mono">1 done · 0 running · 2 left (33%)</span>
+              </div>
+              <div class="ini-progress-track" aria-hidden="true">
+                <div class="ini-progress-fill" style="width: 33%"></div>
+              </div>
+              <div class="dag-summary-row" aria-label="Dependency DAG summary">
+                <span class="badge ready">\${bl.counts.ready} ready to dispatch</span>
+                <span class="badge warn">\${bl.counts.waiting_deps} waiting deps</span>
+                <span class="badge mono">\${bl.edges.length} dep edges</span>
+              </div>
+            </section>
+            <section class="drawer-section">
+              <div class="section-label">Up next (\${upNext.length} remaining)</div>
+              <ul class="item-list">
+                \${upNext.map(dag => \`<li class="dag-item-card">
+                  <button type="button" class="item-row">
+                    <span class="item-main">
+                      <span class="badge \${badgeCls(dag.status)}">\${esc(dag.status)}</span>
+                      \${dag.ready_to_dispatch ? \`<span class="badge ready">dispatchable</span>\` : dag.unmet_deps.length > 0 ? \`<span class="badge warn">\${dag.unmet_deps.length} unmet dep\${dag.unmet_deps.length === 1 ? "" : "s"}</span>\` : ""}
+                      <span>\${esc(dag.title)}</span>
+                    </span>
+                    <span class="muted mono">\${esc(dag.slug)} · p\${dag.priority}</span>
+                  </button>
+                  <div class="dag-causality">
+                    \${dag.rests_on.length > 0 ? \`<div class="dag-group">
+                      <span class="dag-label">Rests on</span>
+                      <div class="dag-chips">
+                        \${dag.rests_on.map(dep => \`<button type="button" class="dag-chip"><span class="badge \${badgeCls(dep.status)}">\${esc(dep.status)}</span><span class="mono">\${esc(dep.slug)}</span></button>\`).join("")}
+                      </div>
+                    </div>\` : ""}
+                    \${dag.unlocks.length > 0 ? \`<div class="dag-group">
+                      <span class="dag-label">Unlocks</span>
+                      <div class="dag-chips">
+                        \${dag.unlocks.map(ds => \`<button type="button" class="dag-chip"><span class="badge \${badgeCls(ds.status)}">\${esc(ds.status)}</span><span class="mono">\${esc(ds.slug)}</span></button>\`).join("")}
+                      </div>
+                    </div>\` : ""}
+                  </div>
+                </li>\`).join("")}
+              </ul>
+            </section>
+          </div>
+        </div>\`;
+      }
       return "";
     }
 
@@ -1504,6 +1709,7 @@ function startFixtureServer() {
         "health.v1": FIXTURES.health,
         "reports.v1": FIXTURES.reports,
         "holds.v1": FIXTURES.holds,
+        "backlog.v1": FIXTURES.backlog,
         "chat-sessions.v1": { view: "chat-sessions.v1", tenant: "fixture", project: null, as_of_ms: 1732752000000, freshness: "live", data: { sessions: [] } },
       };
       const payload = map[name];
@@ -1632,6 +1838,8 @@ async function runChromiumChecks(baseUrl, outDir) {
       { name: "holds-away", fn: "window.__setView && window.__setView('today')" },
       { name: "submit-work-modal", fn: "window.__setView && (window.__setView('today'), window.__openDrawer('submit-work'))" },
       { name: "steward-reports-drawer", fn: "window.__setView && (window.__setView('today'), window.__openDrawer('steward-reports'))" },
+      { name: "confirmation-prompt", fn: "window.__setView && (window.__setView('today'), window.__openDrawer('confirmation-prompt'))" },
+      { name: "backlog-dag", fn: "window.__setView && (window.__setView('today'), window.__openDrawer('backlog-dag'))" },
     ];
 
     const failures = [];
@@ -1662,7 +1870,7 @@ async function runChromiumChecks(baseUrl, outDir) {
               }
             }
             const overlaps = [];
-            for (const group of document.querySelectorAll(".panel-head, .filters, .pager, .confirm-row")) {
+            for (const group of document.querySelectorAll(".panel-head, .filters, .pager, .confirm-row, .ae-confirm-actions, .dag-chips")) {
               const kids = [...group.querySelectorAll("button, input, select")].map(el => ({ el, r: el.getBoundingClientRect() })).filter(k => k.r.width > 0 && k.r.height > 0);
               for (let i = 0; i < kids.length; i++) {
                 for (let j = i + 1; j < kids.length; j++) {
