@@ -6,6 +6,7 @@
     GatewayError,
     type AskRow,
     type CausalityData,
+    type CostsViewData,
     type DecisionsLogData,
     type FleetData,
     type GoalOverviewRow,
@@ -71,6 +72,7 @@
     causalityData,
     healthData,
     fleetHealthData = null,
+    costsData = null,
     holdsData = null,
     asOfMs,
     freshness,
@@ -129,6 +131,7 @@
     causalityData: CausalityData | null;
     healthData: HealthzResult | null;
     fleetHealthData?: HealthViewData | null;
+    costsData?: CostsViewData | null;
     holdsData?: HoldsViewData | null;
     asOfMs: number | null;
     freshness: string | null;
@@ -721,6 +724,7 @@
     <UnderHoodView
       health={healthData}
       fleetHealth={fleetHealthData}
+      costs={costsData}
       {asOfMs}
       {freshness}
       {lastViewName}

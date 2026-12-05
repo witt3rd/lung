@@ -1,9 +1,17 @@
 <script lang="ts">
-  import { formatDuration, formatPicoUsd, type HealthGroup, type HealthViewData, type HealthzResult } from "./gateway";
+  import {
+    formatDuration,
+    formatPicoUsd,
+    type CostsViewData,
+    type HealthGroup,
+    type HealthViewData,
+    type HealthzResult,
+  } from "./gateway";
 
   let {
     health,
     fleetHealth = null,
+    costs = null,
     asOfMs,
     freshness,
     lastViewName,
@@ -12,6 +20,7 @@
   }: {
     health: HealthzResult | null;
     fleetHealth?: HealthViewData | null;
+    costs?: CostsViewData | null;
     asOfMs: number | null;
     freshness: string | null;
     lastViewName: string;
@@ -32,6 +41,12 @@
 
   function groupSpend(g: HealthGroup): string {
     return g.spent_usd ?? formatPicoUsd(g.spent_pico);
+  }
+
+  function spendSharePct(spentPico: string, totalPico: string): number {
+    const total = BigInt(totalPico);
+    if (total <= 0n) return 0;
+    return Number((BigInt(spentPico) * 100n) / total);
   }
 </script>
 
@@ -194,6 +209,79 @@
     </div>
   {:else}
     <p class="muted">Fleet health metrics have not been loaded yet.</p>
+  {/if}
+
+  {#if costs}
+    <div class="hood-card">
+      <div class="panel-head">
+        <h3>Spend breakdown ({formatDuration(costs.window_len_s)} window)</h3>
+        <span class="muted mono">
+          Total: {costs.total_spend_usd}
+        </span>
+      </div>
+
+      {#if costs.by_project.length > 0}
+        <div class="group-block">
+          <h4>By project</h4>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Project</th>
+                  <th>Runs</th>
+                  <th>Spend</th>
+                  <th>Share</th>
+                  <th>Budget</th>
+                </tr>
+              </thead>
+              <tbody>
+                {#each costs.by_project as row (row.project)}
+                  <tr>
+                    <td class="mono">{row.project}</td>
+                    <td class="mono">{row.count}</td>
+                    <td class="mono">{row.spent_usd}</td>
+                    <td class="mono">{spendSharePct(row.spent_pico, costs.total_spend_pico)}%</td>
+                    <td class="mono">{row.budget_pico ? formatPicoUsd(row.budget_pico) : "—"}</td>
+                  </tr>
+                {/each}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      {:else}
+        <p class="muted">No project spend recorded in this window.</p>
+      {/if}
+
+      {#if costs.by_route_class.length > 0}
+        <div class="group-block">
+          <h4>By route class</h4>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Route class</th>
+                  <th>Runs</th>
+                  <th>Spend</th>
+                  <th>Share</th>
+                </tr>
+              </thead>
+              <tbody>
+                {#each costs.by_route_class as row (row.route_class)}
+                  <tr>
+                    <td class="mono">{row.route_class || "unrouted"}</td>
+                    <td class="mono">{row.count}</td>
+                    <td class="mono">{row.spent_usd}</td>
+                    <td class="mono">{spendSharePct(row.spent_pico, costs.total_spend_pico)}%</td>
+                  </tr>
+                {/each}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      {:else}
+        <p class="muted">No route class spend recorded in this window.</p>
+      {/if}
+    </div>
   {/if}
 
   {#if !showDiagnostics}

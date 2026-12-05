@@ -6,6 +6,7 @@
     type AskRow,
     type CausalityData,
     type ChatSessionRow,
+    type CostsViewData,
     type DecisionsLogData,
     type FleetData,
     type GoalOverviewRow,
@@ -66,6 +67,7 @@
   let usersData = $state.raw<UsersViewData | null>(null);
   let healthData = $state.raw<HealthzResult | null>(null);
   let fleetHealthData = $state.raw<HealthViewData | null>(null);
+  let costsData = $state.raw<CostsViewData | null>(null);
   let authState = $state<"checking" | "sign-in" | "not-approved" | "ready">("checking");
   let authMeData = $state.raw<AuthMeResult | null>(null);
   let authError = $state<string | null>(null);
@@ -221,15 +223,19 @@
         usersData = res.data;
         setEnvelopeMeta(res.view, res.tenant, res.as_of_ms, res.freshness, res);
       } else if (activeUtility === "under-hood") {
-        const [hz, hv] = await Promise.all([
+        const [hz, hv, cv] = await Promise.all([
           client.healthz(),
           client.health().catch(() => null),
+          client.costs().catch(() => null),
         ]);
         healthData = hz;
         if (healthData.as_of_ms !== null) asOfMs = healthData.as_of_ms;
         if (hv) {
           fleetHealthData = hv.data;
           setEnvelopeMeta(hv.view, hv.tenant, hv.as_of_ms, hv.freshness, hv);
+        }
+        if (cv) {
+          costsData = cv.data;
         }
       }
     } catch (err) {
@@ -255,15 +261,19 @@
   async function refreshHealth() {
     errorMsg = null;
     try {
-      const [hz, hv] = await Promise.all([
+      const [hz, hv, cv] = await Promise.all([
         client.healthz(),
         client.health().catch(() => null),
+        client.costs().catch(() => null),
       ]);
       healthData = hz;
       if (healthData.as_of_ms !== null) asOfMs = healthData.as_of_ms;
       if (hv) {
         fleetHealthData = hv.data;
         setEnvelopeMeta(hv.view, hv.tenant, hv.as_of_ms, hv.freshness, hv);
+      }
+      if (cv) {
+        costsData = cv.data;
       }
     } catch (err) {
       errorMsg = err instanceof GatewayError ? `${err.code}: ${err.message}` : String(err);
@@ -485,6 +495,7 @@
       {causalityData}
       {healthData}
       {fleetHealthData}
+      {costsData}
       {asOfMs}
       {freshness}
       {lastViewName}
