@@ -31,7 +31,7 @@
 
   type HonestyState = "checked" | "in_flight" | "planned";
   type ScopeMode = "items" | "initiatives" | "goals";
-  type LayoutMode = "layered" | "swimlane";
+  type LayoutMode = "layered" | "swimlane" | "force";
 
   interface RawNode {
     id: string;
@@ -496,6 +496,118 @@
         });
       }
       totalHeight = Math.max(260, PAD_Y * 2 + maxRows * NODE_H + Math.max(0, maxRows - 1) * ROW_GAP);
+    } else if (layoutMode === "force") {
+      // Deterministic force-directed cluster lens:
+      // - Goal clusters sit on a clean ring of cluster centroids so related nodes naturally group
+      // - Edges pull connected nodes together (Hooke spring); all pairs repel (Coulomb); slight gravity keeps orphans compact
+      // - Pure deterministic initialization (no Math.random) so refreshes never jitter
+      const W = Math.max(960, canvasWidth || 960);
+      const H = Math.max(640, Math.min(1200, 440 + rawNodes.length * 14));
+      const cx = W / 2;
+      const cy = H / 2;
+      const clusterKeys = [...new Set(rawNodes.map((n) => n.goalSlug || "(standalone)"))].sort();
+      const clusterCenter = new Map<string, { x: number; y: number }>();
+      const ringR = Math.min(W, H) * 0.30;
+      clusterKeys.forEach((k, idx) => {
+        const angle = (idx / Math.max(1, clusterKeys.length)) * Math.PI * 2 - Math.PI / 2;
+        clusterCenter.set(k, {
+          x: cx + (clusterKeys.length === 1 ? 0 : Math.cos(angle) * ringR),
+          y: cy + (clusterKeys.length === 1 ? 0 : Math.sin(angle) * ringR),
+        });
+      });
+
+      const pos = new Map<string, { x: number; y: number; vx: number; vy: number }>();
+      const perClusterCount = new Map<string, number>();
+      for (const n of rawNodes) {
+        const ck = n.goalSlug || "(standalone)";
+        const c = clusterCenter.get(ck) ?? { x: cx, y: cy };
+        const idx = perClusterCount.get(ck) ?? 0;
+        perClusterCount.set(ck, idx + 1);
+        const a = idx * 2.399963229728653; // golden angle
+        const r = 28 + Math.sqrt(idx) * 34;
+        pos.set(n.id, { x: c.x + Math.cos(a) * r, y: c.y + Math.sin(a) * r, vx: 0, vy: 0 });
+      }
+
+      const nodesArr = rawNodes;
+      const iters = nodesArr.length > 160 ? 55 : 95;
+      const repulseK = 19000;
+      const springLen = 190;
+      const springK = 0.045;
+      const clusterK = 0.032;
+      const damping = 0.78;
+
+      for (let it = 0; it < iters; it++) {
+        // Pairwise repulsion (capped window for very large graphs)
+        for (let i = 0; i < nodesArr.length; i++) {
+          const pi = pos.get(nodesArr[i].id)!;
+          for (let j = i + 1; j < nodesArr.length; j++) {
+            const pj = pos.get(nodesArr[j].id)!;
+            let dx = pi.x - pj.x;
+            let dy = pi.y - pj.y;
+            const d2 = dx * dx + dy * dy + 64;
+            if (d2 > 360000) continue;
+            const d = Math.sqrt(d2);
+            const f = repulseK / d2;
+            const fx = (dx / d) * f;
+            const fy = (dy / d) * f;
+            pi.vx += fx;
+            pi.vy += fy;
+            pj.vx -= fx;
+            pj.vy -= fy;
+          }
+        }
+        // Edge springs
+        for (const e of rawEdges) {
+          const p1 = pos.get(e.fromId);
+          const p2 = pos.get(e.toId);
+          if (!p1 || !p2) continue;
+          const dx = p2.x - p1.x;
+          const dy = p2.y - p1.y;
+          const d = Math.max(1, Math.sqrt(dx * dx + dy * dy));
+          const f = (d - springLen) * springK;
+          const fx = (dx / d) * f;
+          const fy = (dy / d) * f;
+          p1.vx += fx;
+          p1.vy += fy;
+          p2.vx -= fx;
+          p2.vy -= fy;
+        }
+        // Cluster gravity + velocity integration
+        for (const n of nodesArr) {
+          const p = pos.get(n.id)!;
+          const c = clusterCenter.get(n.goalSlug || "(standalone)") ?? { x: cx, y: cy };
+          p.vx = (p.vx + (c.x - p.x) * clusterK) * damping;
+          p.vy = (p.vy + (c.y - p.y) * clusterK) * damping;
+          p.x += Math.max(-40, Math.min(40, p.vx));
+          p.y += Math.max(-40, Math.min(40, p.vy));
+        }
+      }
+
+      // Normalize into positive padded viewport
+      let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+      for (const p of pos.values()) {
+        if (p.x < minX) minX = p.x;
+        if (p.y < minY) minY = p.y;
+        if (p.x > maxX) maxX = p.x;
+        if (p.y > maxY) maxY = p.y;
+      }
+      if (!Number.isFinite(minX)) { minX = 0; minY = 0; maxX = W; maxY = H; }
+      const shiftX = PAD_X - minX;
+      const shiftY = PAD_Y - minY;
+      for (const n of rawNodes) {
+        const p = pos.get(n.id)!;
+        positioned.set(n.id, {
+          ...n,
+          layer: 0,
+          x: Math.round(p.x + shiftX),
+          y: Math.round(p.y + shiftY),
+          w: NODE_W,
+          h: NODE_H,
+          isBottleneck: n.honesty !== "checked" && n.unlocks.length > 0,
+          onCriticalPath: criticalNodeIds.has(n.id),
+        });
+      }
+      totalHeight = Math.max(360, Math.round(maxY - minY + NODE_H + PAD_Y * 2));
     } else {
       // Swimlane grouping by goalSlug while preserving crossing-minimized layer order
       const goalOrder = new Map<string, number>();
@@ -572,15 +684,28 @@
       const from = positioned.get(e.fromId);
       const to = positioned.get(e.toId);
       if (!from || !to) continue;
-      const x1 = from.x + from.w;
-      const y1 = from.y + from.h / 2;
-      const x2 = to.x;
-      const y2 = to.y + to.h / 2;
-      const dx = Math.max(36, Math.abs(x2 - x1) * 0.45);
-      const path =
-        x2 >= x1
-          ? `M ${x1} ${y1} C ${x1 + dx} ${y1}, ${x2 - dx} ${y2}, ${x2} ${y2}`
-          : `M ${x1} ${y1} C ${x1 + 48} ${y1 - 40}, ${x2 - 48} ${y2 - 40}, ${x2} ${y2}`;
+      let path: string;
+      if (layoutMode === "force") {
+        const cx1 = from.x + from.w / 2;
+        const cy1 = from.y + from.h / 2;
+        const cx2 = to.x + to.w / 2;
+        const cy2 = to.y + to.h / 2;
+        const mx = (cx1 + cx2) / 2;
+        const my = (cy1 + cy2) / 2;
+        const nx = -(cy2 - cy1) * 0.12;
+        const ny = (cx2 - cx1) * 0.12;
+        path = `M ${cx1} ${cy1} Q ${Math.round(mx + nx)} ${Math.round(my + ny)}, ${cx2} ${cy2}`;
+      } else {
+        const x1 = from.x + from.w;
+        const y1 = from.y + from.h / 2;
+        const x2 = to.x;
+        const y2 = to.y + to.h / 2;
+        const dx = Math.max(36, Math.abs(x2 - x1) * 0.45);
+        path =
+          x2 >= x1
+            ? `M ${x1} ${y1} C ${x1 + dx} ${y1}, ${x2 - dx} ${y2}, ${x2} ${y2}`
+            : `M ${x1} ${y1} C ${x1 + 48} ${y1 - 40}, ${x2 - 48} ${y2 - 40}, ${x2} ${y2}`;
+      }
       const key = `${e.fromId}->${e.toId}`;
       const highlighted = Boolean(
         (focusId && (e.fromId === focusId || e.toId === focusId)) || selectedEdgeKey === key,
@@ -594,7 +719,12 @@
       });
     }
 
-    const width = Math.max(680, PAD_X * 2 + (maxLayer + 1) * NODE_W + maxLayer * COL_GAP);
+    const forceMaxX = layoutMode === "force"
+      ? [...positioned.values()].reduce((m, n) => Math.max(m, n.x + n.w + PAD_X), 680)
+      : 0;
+    const width = layoutMode === "force"
+      ? Math.max(680, forceMaxX)
+      : Math.max(680, PAD_X * 2 + (maxLayer + 1) * NODE_W + maxLayer * COL_GAP);
 
     return {
       nodes: [...positioned.values()],
@@ -714,6 +844,14 @@
             onclick={() => (layoutMode = "swimlane")}
           >
             Swimlanes
+          </button>
+          <button
+            type="button"
+            class="seg-btn"
+            class:active={layoutMode === "force"}
+            onclick={() => (layoutMode = "force")}
+          >
+            Force
           </button>
         </div>
 
