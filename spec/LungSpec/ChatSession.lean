@@ -1,3 +1,7 @@
+module
+
+@[expose] public section
+
 /-! # LungSpec.ChatSession: formal specification of interactive chat turns across all channels (Web, Telegram, LAN, Cloud)
 
 Unwired specification (branch by abstraction, decision 0081): defines the unified interactive chat contract
@@ -153,3 +157,5 @@ theorem witness_steward_vs_product_tools :
   decide
 
 end LungSpec.ChatSession
+
+end
