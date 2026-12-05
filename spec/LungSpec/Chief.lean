@@ -1,5 +1,4 @@
 import LungSpec.Steward
-import LungSpec.InPlace
 /-! # The chief's verbs, as a pure step (decision 0007: the decisions leave the handler)
 
 The chief takes asks into its own record, hands each to a steward, has the result verified, holds a decision for the principal, and
@@ -103,9 +102,9 @@ def validatorOf (n : Nat) : Nat := n * 10 + 7
 
 /-- Edit item `n`. A hold (`bump := 1`; it took the key `nextKey`) also moves the counter past it in the same update of the state; every other edit leaves it. -/
 def State.modify (s : State) (n : Nat) (f : Item → Item) (bump : Nat := 0) : State :=
-  { s with items := modifyBy (·.issue == n) f s.items, nextKey := s.nextKey + bump }
-def State.start (s : State) (n : Nat) (m : Member) : State := { s with running := snoc (n, m) s.running }
-def State.finish (s : State) (n : Nat) (m : Member) : State := { s with running := keepIf (fun x => x != (n, m)) s.running }
+  { s with items := s.items.map fun x => if x.issue == n then f x else x, nextKey := s.nextKey + bump }
+def State.start (s : State) (n : Nat) (m : Member) : State := { s with running := s.running ++ [(n, m)] }
+def State.finish (s : State) (n : Nat) (m : Member) : State := { s with running := s.running.filter (fun x => x != (n, m)) }
 
 inductive Verb
   | take (issue : Nat) (inLedger intentGiven doneGiven : Bool)
@@ -164,7 +163,7 @@ def verb (s : State) : Verb → Out
                              delivery := some .pullRequest, autonomy := some .editAndCommit }
       match ({ stage := .spawned } : Task).step (.assign brief) with
       | none => ⟨s, .refusedIncomplete (!intentGiven), []⟩
-      | some t => ⟨{ s with items := snoc { issue := n, task := t } s.items }, .taken n, []⟩
+      | some t => ⟨{ s with items := s.items ++ [{ issue := n, task := t }] }, .taken n, []⟩
   | .startSteward n =>
     match s.find n with
     | none => ⟨s, .notInRecord n, []⟩
@@ -244,7 +243,7 @@ def resolve (s : State) (n : Nat) : State :=
 
 theorem mem_modify (s : State) (n : Nat) (f : Item → Item) (it' : Item) (h : it' ∈ (s.modify n f).items) :
     ∃ it ∈ s.items, (it.issue ≠ n ∧ it' = it) ∨ (it.issue = n ∧ it' = f it) := by
-  simp only [State.modify, modifyBy_eq, List.mem_map] at h
+  simp only [State.modify, List.mem_map] at h
   obtain ⟨it, hs, rfl⟩ := h
   refine ⟨it, hs, ?_⟩
   by_cases hid : it.issue == n
@@ -270,7 +269,7 @@ theorem modify_inFlight_le (s : State) (n : Nat) (f : Item → Item) (bump : Nat
     (s.modify n f bump).inFlight ≤ s.inFlight := by
   have hs := List.find?_some hf
   have hm := List.mem_of_find?_eq_some hf
-  simp only [State.inFlight, State.modify, modifyBy_eq, List.countP_map]
+  simp only [State.inFlight, State.modify, List.countP_map]
   apply List.countP_mono_left
   intro x hx hp
   by_cases hxn : x.issue = n
@@ -293,7 +292,7 @@ theorem verb_cap (s : State) (hl : s.items.length < 2 ^ 64) (hu : (s.items.map (
   all_goals try exact hc
   all_goals try (
     unfold State.inFlight at *
-    simp only [flightCount_toNat _ hl, snoc_eq, List.countP_append] at *
+    simp only [flightCount_toNat _ hl, List.countP_append] at *
     refine Nat.le_trans (Nat.add_le_add_left (List.countP_le_length) _) ?_
     simp only [List.length_singleton]
     omega)
@@ -409,7 +408,7 @@ theorem verb_keys (s : State) (hs : s.KeysBelow) (v : Verb) :
   · rename_i heq
     refine ⟨Nat.le_refl _, ?_⟩
     intro it hit k hk
-    simp only [snoc_eq, List.mem_append, List.mem_singleton] at hit
+    simp only [List.mem_append, List.mem_singleton] at hit
     rcases hit with hit | rfl
     · exact hs it hit k hk
     · simp [Task.step] at heq

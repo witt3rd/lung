@@ -84,7 +84,7 @@ where
 
 theorem mem_modify_other (s : State) (n : Nat) (f : Item → Item) (it : Item) (hit : it ∈ s.items) (hne : it.issue ≠ n) :
     it ∈ (s.modify n f).items := by
-  simp only [State.modify, modifyBy_eq, List.mem_map]
+  simp only [State.modify, List.mem_map]
   exact ⟨it, hit, by simp [hne]⟩
 
 /-- **A hold leaves only by the principal's resolution.** No verb changes a held ask: the item stays as it is, `held` with its key (props 7.3 and
@@ -104,7 +104,7 @@ theorem verb_keeps_held (s : State) (hu : (s.items.map (·.issue)).Nodup) (v : V
   | take n l i d =>
     simp only [verb]
     repeat' split
-    all_goals first | exact hit | simp [hit, snoc_eq]
+    all_goals first | exact hit | simp [hit]
   | startSteward n =>
     simp only [verb]
     cases hf : s.find n with
@@ -162,7 +162,7 @@ theorem memberDone_keeps_hold (s : State) (ev : MemberEv) (it : Item) (hit : it 
     intro n f hi ht
     by_cases hid : it.issue = n
     · refine ⟨f it, ?_, hi it, by rw [ht it hh]; exact hh, by rw [ht it hh]⟩
-      simp only [State.modify, modifyBy_eq, List.mem_map]
+      simp only [State.modify, List.mem_map]
       exact ⟨it, hit, by simp [hid]⟩
     · exact ⟨it, mem_modify_other s n f it hit hid, rfl, hh, rfl⟩
   cases ev with

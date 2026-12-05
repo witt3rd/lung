@@ -1,5 +1,4 @@
 import LungSpec.Delegation
-import LungSpec.InPlace
 import LungSpec.Feasibility
 import LungSpec.Calls
 /-! # The steward's verbs, as a pure step (decision 0007: the decisions leave the handler)
@@ -73,10 +72,10 @@ inductive Act
   deriving DecidableEq
 
 def State.modify (s : State) (id : Nat) (f : Slot → Slot) : State :=
-  { s with slots := modifyBy (·.id == id) f s.slots }
+  { s with slots := s.slots.map fun x => if x.id == id then f x else x }
 
-def State.start (s : State) (id : Nat) (m : Member) : State := { s with running := snoc (id, m) s.running }
-def State.finish (s : State) (id : Nat) (m : Member) : State := { s with running := keepIf (fun x => x != (id, m)) s.running }
+def State.start (s : State) (id : Nat) (m : Member) : State := { s with running := s.running ++ [(id, m)] }
+def State.finish (s : State) (id : Nat) (m : Member) : State := { s with running := s.running.filter (fun x => x != (id, m)) }
 
 /-- A new task: the brief is checked by the ladder, the slot is activated with its author. -/
 def delegateSlot (id : Nat) (b : Brief) : Option Slot :=
@@ -109,7 +108,7 @@ def verb (s : State) : Verb → Out
       | some sl =>
         match Feasibility.check s.facts (b.autonomy.getD .edit) files with
         | .refuse why => Out.keep s (.refusedInfeasible why)
-        | .allow ex => Out.act ({ s with slots := snoc sl s.slots }.start id .crew) (.assigned id (authorOf id) ex) (.startCrew id)
+        | .allow ex => Out.act ({ s with slots := s.slots ++ [sl] }.start id .crew) (.assigned id (authorOf id) ex) (.startCrew id)
   | .validate id =>
     match s.find id with
     | none => Out.keep s (.noSuchTask id)
@@ -172,7 +171,7 @@ id from the slot instead, and `modify` only ever applies the edit to a slot whos
 theorem modify_validated (s : State) (id : Nat) :
     s.modify id Slot.validated =
       s.modify id fun x => { x with task := (x.task.step (.complete (validatorOf id) .validator true)).getD x.task } := by
-  simp only [State.modify, modifyBy_eq]
+  simp only [State.modify]
   congr 1
   apply List.map_congr_left
   intro x _
@@ -207,7 +206,7 @@ def memberDone (s : State) : MemberEv → State
 theorem verb_cap (s : State) (hc : s.slots.length ≤ s.maxTasks) (v : Verb) : (verb s v).state.slots.length ≤ s.maxTasks := by
   cases v <;> simp only [verb, Out.keep, Out.act]
   all_goals repeat' split
-  all_goals simp_all [State.start, State.modify, snoc_eq, modifyBy_eq, List.length_map]
+  all_goals simp_all [State.start, State.modify, List.length_map]
   all_goals omega
 
 /-- **A task is assigned only with a complete brief.** -/
@@ -302,7 +301,7 @@ theorem land_needs_authority (s : State) (id : Nat) (auth : Bool) (st : State) (
 
 theorem mem_modify (s : State) (id : Nat) (f : Slot → Slot) (sl' : Slot) (h : sl' ∈ (s.modify id f).slots) :
     ∃ sl ∈ s.slots, sl' = (if sl.id == id then f sl else sl) := by
-  simp only [State.modify, modifyBy_eq, List.mem_map] at h
+  simp only [State.modify, List.mem_map] at h
   obtain ⟨sl, hs, rfl⟩ := h
   exact ⟨sl, hs, rfl⟩
 
@@ -335,7 +334,7 @@ theorem verb_never_done (s : State) (v : Verb) (sl' : Slot) (hs : sl' ∈ (verb 
         cases hf : Feasibility.check s.facts (b.autonomy.getD .edit) files with
         | refuse why => simp only [hf] at hs; exact keep hs
         | allow ex =>
-          simp only [hf, State.start, snoc_eq, List.mem_append, List.mem_singleton] at hs
+          simp only [hf, State.start, List.mem_append, List.mem_singleton] at hs
           rcases hs with hs | rfl
           · exact keep hs
           · have := delegateSlot_active _ _ _ hd
