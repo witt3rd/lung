@@ -289,7 +289,7 @@ theorem profileOf_carries_model_witness :
 /-! ## The memory rule (`memory`, slice 10 of the Prospecta-as-memory plan, decision 0073)
 
 The host profile may carry ONE optional object `memory` (`LungSpec.MemoryBanks.Rule`): `url`, `token_env` (the NAME of the variable that holds the bearer), `timeout_ms` (optional), `zdr`, `profile`, `class_prefix`,
-`domain_prefix`, `identity_bank` (optional). **Absent (or `null`) is no memory at all** (`memoryOf_absent`): nothing in the worker's environment changes. Present, every key but the two optional ones is required (no default of ours:
+`domain_prefix`, `identity_bank` (optional), plus S10/S11 optional keys `recall`, `retain_auto`, `retain_tool` (booleans) and `projects` (array of `{project, identity_bank?, zdr?, visibility?}` where absent `visibility` defaults to `private`, and unknown `visibility` is refused). **Absent (or `null`) is no memory at all** (`memoryOf_absent`): nothing in the worker's environment changes. Present, every key but the optional ones is required (no default of ours:
 a default would be a policy), a wrong type is `wrongType "memory.<key>"`, a text that is not usable (`MemoryBanks.Rule.ok`) is `wrongType` of the first key at fault, and the object itself not an object is `wrongType "memory"`. -/
 
 /-- A required text of the memory object. -/
@@ -306,7 +306,51 @@ def memOptStr (m : Json) (k : String) : Except Refusal (Option String) :=
   | some (.str s) => .ok (some s)
   | some _ => .error (.wrongType ("memory." ++ k))
 
-/-- The eight keys of the memory object, read in the order `url`, `token_env`, `timeout_ms`, `zdr`, `profile`, `class_prefix`, `domain_prefix`, `identity_bank`; the first wrong one is the refusal. -/
+/-- An optional boolean of the memory object. -/
+def memOptBool (m : Json) (k : String) : Except Refusal (Option Bool) :=
+  match fieldOf m k with
+  | none => .ok none
+  | some (.bool b) => .ok (some b)
+  | some _ => .error (.wrongType ("memory." ++ k))
+
+/-- Decode an optional `visibility` string (`public | private | confidential`); absent or `null` defaults to `privateVis` (the safe side for retention), and any unknown word or non-string is refused. -/
+def visibilityOf (j : Json) (k : String := "visibility") (errKey : String := "memory.projects.visibility") : Except Refusal MemoryBanks.Visibility :=
+  match fieldOf j k with
+  | none => .ok .privateVis
+  | some (.str s) =>
+    match MemoryBanks.Visibility.ofString? s with
+    | some v => .ok v
+    | none => .error (.wrongType errKey)
+  | some _ => .error (.wrongType errKey)
+
+/-- A per-project entry of `memory.projects`: `project` (required string), optional `identity_bank`, optional `zdr`, and optional `visibility` (absent is `private`). -/
+def projectRuleOf (row : Json) : Except Refusal MemoryBanks.ProjectRule := do
+  match row with
+  | .obj _ =>
+    let project ← match fieldOf row "project" with
+      | none => .error (.missing "memory.projects.project")
+      | some (.str s) => .ok s
+      | some _ => .error (.wrongType "memory.projects.project")
+    let identity ← match fieldOf row "identity_bank" with
+      | none => .ok none
+      | some (.str s) => .ok (some s)
+      | some _ => .error (.wrongType "memory.projects.identity_bank")
+    let zdr ← match fieldOf row "zdr" with
+      | none => .ok none
+      | some (.bool b) => .ok (some b)
+      | some _ => .error (.wrongType "memory.projects.zdr")
+    let visibility ← visibilityOf row "visibility" "memory.projects.visibility"
+    pure { project, identity, zdr, visibility }
+  | _ => .error (.wrongType "memory.projects")
+
+/-- The optional `projects` allow-list of the memory object: absent or `null` is `none`, an array decodes each `ProjectRule`, any other type is refused. -/
+def memProjectsOf (m : Json) : Except Refusal (Option (List MemoryBanks.ProjectRule)) :=
+  match fieldOf m "projects" with
+  | none => .ok none
+  | some (.arr xs) => (xs.toList.mapM projectRuleOf).map some
+  | some _ => .error (.wrongType "memory.projects")
+
+/-- The keys of the memory object, read in the order `url`, `token_env`, `timeout_ms`, `zdr`, `profile`, `class_prefix`, `domain_prefix`, `identity_bank`, `recall`, `retain_auto`, `retain_tool`, `projects`; the first wrong one is the refusal. -/
 def memoryFieldsOf (m : Json) : Except Refusal MemoryBanks.Rule := do
   let url ← memStr m "url"
   let tokenEnv ← memStr m "token_env"
@@ -323,7 +367,12 @@ def memoryFieldsOf (m : Json) : Except Refusal MemoryBanks.Rule := do
   let classPrefix ← memStr m "class_prefix"
   let domainPrefix ← memStr m "domain_prefix"
   let identity ← memOptStr m "identity_bank"
-  pure { url, tokenEnv, timeoutMs, zdr, profile, classPrefix, domainPrefix, identity }
+  let recallOn ← memOptBool m "recall"
+  let retainAuto ← memOptBool m "retain_auto"
+  let retainTool ← memOptBool m "retain_tool"
+  let projects ← memProjectsOf m
+  pure { url, tokenEnv, timeoutMs, zdr, profile, classPrefix, domainPrefix, identity,
+         recallOn, retainAuto, retainTool, projects }
 
 /-- A rule is kept only when it is usable (`MemoryBanks.Rule.ok`); else the refusal names the first key at fault. -/
 def memoryRuleOf (r : MemoryBanks.Rule) : Except Refusal (Option MemoryBanks.Rule) :=
@@ -377,6 +426,63 @@ example : memoryOf (Json.mkObj [("memory", Json.mkObj [("url", Json.str "u"), ("
 example : memoryOf (Json.mkObj [("memory", Json.mkObj [("url", Json.str "u"), ("token_env", Json.str "T"), ("zdr", Json.bool false), ("profile", Json.str "p"), ("class_prefix", Json.str "c-"), ("domain_prefix", Json.str "c-d-")])])
     = .error (.wrongType "memory.domain_prefix") := by rfl
 example : memoryOf (Json.mkObj [("memory", Json.str "on")]) = .error (.wrongType "memory") := by rfl
+
+/-- **Absent `visibility` defaults to `privateVis`** (the safe side for retention), and unknown words fail closed with a typed refusal. -/
+theorem visibilityOf_absent_private (j : Json) (k errKey : String) (h : fieldOf j k = none) :
+    visibilityOf j k errKey = .ok .privateVis := by
+  unfold visibilityOf; rw [h]
+
+/-- **S10/S11 memory parsing**: capabilities (`recall`, `retain_auto`, `retain_tool`), `projects` allow-list with `visibility` (`public`, `private`, `confidential`, absent = `private`), and typed refusals on malformed keys. -/
+def witnessMemoryS10 : Json :=
+  Json.mkObj [
+    ("url", Json.str "http://memory:8080/memory"),
+    ("token_env", Json.str "MEMORY_TOKEN"),
+    ("timeout_ms", (30000 : Nat)),
+    ("zdr", Json.bool false),
+    ("profile", Json.str "coder"),
+    ("class_prefix", Json.str "lung-class-"),
+    ("domain_prefix", Json.str "lung-domain-"),
+    ("identity_bank", Json.str "cookie"),
+    ("recall", Json.bool true),
+    ("retain_auto", Json.bool false),
+    ("retain_tool", Json.bool false),
+    ("projects", Json.arr #[
+      Json.mkObj [("project", Json.str "secret-proj"), ("zdr", Json.bool true), ("visibility", Json.str "confidential")],
+      Json.mkObj [("project", Json.str "open-proj"), ("identity_bank", Json.str "forge"), ("visibility", Json.str "public")],
+      Json.mkObj [("project", Json.str "default-vis")]
+    ])
+  ]
+
+example : visibilityOf (Json.mkObj []) "visibility" "memory.projects.visibility" = .ok .privateVis :=
+  visibilityOf_absent_private _ _ _ rfl
+example : memoryOf (Json.mkObj [("memory", witnessMemoryS10)]) =
+    .ok (some {
+      MemoryBanks.witnessRule with
+      zdr := false
+      identity := some "cookie"
+      recallOn := some true
+      retainAuto := some false
+      retainTool := some false
+      projects := some [
+        { project := "secret-proj", identity := none, zdr := some true, visibility := .confidential },
+        { project := "open-proj", identity := some "forge", zdr := none, visibility := .publicVis },
+        { project := "default-vis", identity := none, zdr := none, visibility := .privateVis }
+      ] }) := by rfl
+-- S10/S11 typed refusals: bad recall type, bad retain_auto type, bad retain_tool type, bad projects type, missing project name, bad visibility, bad project name characters
+example : memoryOf (Json.mkObj [("memory", Json.mkObj [("url", Json.str "u"), ("token_env", Json.str "T"), ("zdr", Json.bool false), ("profile", Json.str "p"), ("class_prefix", Json.str "c-"), ("domain_prefix", Json.str "d-"), ("recall", Json.str "yes")])])
+    = .error (.wrongType "memory.recall") := by rfl
+example : memoryOf (Json.mkObj [("memory", Json.mkObj [("url", Json.str "u"), ("token_env", Json.str "T"), ("zdr", Json.bool false), ("profile", Json.str "p"), ("class_prefix", Json.str "c-"), ("domain_prefix", Json.str "d-"), ("retain_auto", (1 : Nat))])])
+    = .error (.wrongType "memory.retain_auto") := by rfl
+example : memoryOf (Json.mkObj [("memory", Json.mkObj [("url", Json.str "u"), ("token_env", Json.str "T"), ("zdr", Json.bool false), ("profile", Json.str "p"), ("class_prefix", Json.str "c-"), ("domain_prefix", Json.str "d-"), ("retain_tool", Json.str "no")])])
+    = .error (.wrongType "memory.retain_tool") := by rfl
+example : memoryOf (Json.mkObj [("memory", Json.mkObj [("url", Json.str "u"), ("token_env", Json.str "T"), ("zdr", Json.bool false), ("profile", Json.str "p"), ("class_prefix", Json.str "c-"), ("domain_prefix", Json.str "d-"), ("projects", Json.str "lung")])])
+    = .error (.wrongType "memory.projects") := by rfl
+example : memoryOf (Json.mkObj [("memory", Json.mkObj [("url", Json.str "u"), ("token_env", Json.str "T"), ("zdr", Json.bool false), ("profile", Json.str "p"), ("class_prefix", Json.str "c-"), ("domain_prefix", Json.str "d-"), ("projects", Json.arr #[Json.mkObj [("zdr", Json.bool true)]])])])
+    = .error (.missing "memory.projects.project") := by rfl
+example : memoryOf (Json.mkObj [("memory", Json.mkObj [("url", Json.str "u"), ("token_env", Json.str "T"), ("zdr", Json.bool false), ("profile", Json.str "p"), ("class_prefix", Json.str "c-"), ("domain_prefix", Json.str "d-"), ("projects", Json.arr #[Json.mkObj [("project", Json.str "p"), ("visibility", Json.str "internal")]])])])
+    = .error (.wrongType "memory.projects.visibility") := by rfl
+example : memoryOf (Json.mkObj [("memory", Json.mkObj [("url", Json.str "u"), ("token_env", Json.str "T"), ("zdr", Json.bool false), ("profile", Json.str "p"), ("class_prefix", Json.str "c-"), ("domain_prefix", Json.str "d-"), ("projects", Json.arr #[Json.mkObj [("project", Json.str "bad proj")]])])])
+    = .error (.wrongType "memory.projects") := by rfl
 
 /-! ## The kept host ceilings and the call-breaker setting (caps audit, slice 3)
 
