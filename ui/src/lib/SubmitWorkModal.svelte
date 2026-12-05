@@ -2,9 +2,12 @@
   import {
     GatewayClient,
     GatewayError,
+    isConfirmationRequired,
+    type ConfirmationChallenge,
     type SubmitItemPayload,
     type SubmitItemResult,
   } from "./gateway";
+  import Confirmation from "./agent-elements/Confirmation.svelte";
 
   let {
     client,
@@ -38,10 +41,15 @@
 
   let saving = $state(false);
   let formError = $state<string | null>(null);
+  let pendingConfirmation = $state<{
+    challenge: ConfirmationChallenge;
+    payload: SubmitItemPayload;
+  } | null>(null);
 
   $effect(() => {
     if (open) {
       formError = null;
+      pendingConfirmation = null;
       if (!project) {
         project = defaultProject || projects[0]?.slug || "";
       }
@@ -61,6 +69,7 @@
     thread = "";
     showAdvanced = false;
     formError = null;
+    pendingConfirmation = null;
   }
 
   function handleClose() {
@@ -136,13 +145,72 @@
 
     saving = true;
     formError = null;
+    pendingConfirmation = null;
     try {
       const res = await client.submitItem(payload);
       resetForm();
       if (onSubmitted) await onSubmitted(res);
     } catch (err) {
+      if (isConfirmationRequired(err)) {
+        pendingConfirmation = { challenge: err.confirmation, payload };
+      } else {
+        formError = err instanceof GatewayError ? `${err.code}: ${err.message}` : String(err);
+      }
+    } finally {
+      saving = false;
+    }
+  }
+
+  function decodeSubmitResult(raw: unknown, fallback: SubmitItemPayload): SubmitItemResult {
+    const obj = typeof raw === "object" && raw !== null && !Array.isArray(raw) ? (raw as Record<string, unknown>) : {};
+    return {
+      ok: obj.ok === undefined ? true : Boolean(obj.ok),
+      accepted: obj.accepted === undefined ? true : Boolean(obj.accepted),
+      status: typeof obj.status === "string" ? obj.status : "queued",
+      id: typeof obj.id === "string" ? obj.id : "",
+      queue: typeof obj.queue === "string" ? obj.queue : (fallback.queue ?? "pool"),
+      project: typeof obj.project === "string" ? obj.project : fallback.project,
+      message_id: typeof obj.message_id === "number" ? obj.message_id : null,
+      idempotency_key: typeof obj.idempotency_key === "string" ? obj.idempotency_key : null,
+    };
+  }
+
+  async function handleApproveConfirmation() {
+    if (!pendingConfirmation || saving) return;
+    const current = pendingConfirmation;
+    saving = true;
+    formError = null;
+    try {
+      const approved = await client.approveConfirmation({
+        confirmation_id: current.challenge.confirmation_id,
+        approved: true,
+        nonce: current.challenge.nonce,
+      });
+      const res = decodeSubmitResult(approved.result ?? approved, current.payload);
+      resetForm();
+      if (onSubmitted) await onSubmitted(res);
+    } catch (err) {
       formError = err instanceof GatewayError ? `${err.code}: ${err.message}` : String(err);
     } finally {
+      saving = false;
+    }
+  }
+
+  async function handleRejectConfirmation() {
+    if (!pendingConfirmation || saving) return;
+    const current = pendingConfirmation;
+    saving = true;
+    formError = null;
+    try {
+      await client.approveConfirmation({
+        confirmation_id: current.challenge.confirmation_id,
+        approved: false,
+        nonce: current.challenge.nonce,
+      });
+    } catch {
+      // Dismiss locally even if the challenge already expired.
+    } finally {
+      pendingConfirmation = null;
       saving = false;
     }
   }
@@ -161,6 +229,20 @@
 
       {#if formError}
         <div class="banner-error" role="alert">{formError}</div>
+      {/if}
+
+      {#if pendingConfirmation}
+        <Confirmation
+          title="Confirm work submission"
+          summary={pendingConfirmation.challenge.summary}
+          project={pendingConfirmation.payload.project}
+          intent={pendingConfirmation.payload.intent}
+          doneWhen={pendingConfirmation.payload.done_when}
+          status="pending"
+          busy={saving}
+          onApprove={handleApproveConfirmation}
+          onReject={handleRejectConfirmation}
+        />
       {/if}
 
       <div class="section-block">
@@ -274,7 +356,7 @@
 
       <div class="modal-actions">
         <button type="button" class="btn-ghost" onclick={handleClose} disabled={saving}>Cancel</button>
-        <button type="submit" disabled={saving}>
+        <button type="submit" disabled={saving || Boolean(pendingConfirmation)}>
           {saving ? "Submitting…" : "Submit Work"}
         </button>
       </div>

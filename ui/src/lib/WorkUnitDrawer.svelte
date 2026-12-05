@@ -4,12 +4,15 @@
     formatPicoUsd,
     GatewayClient,
     GatewayError,
+    isConfirmationRequired,
+    type ConfirmationChallenge,
     type FlightTimelineTone,
     type FlightViewData,
     type ItemDetailData,
     type OversightWorkUnit,
     type ResubmitPayload,
   } from "./gateway";
+  import Confirmation from "./agent-elements/Confirmation.svelte";
   import Markdown from "./Markdown.svelte";
   import WorkerTailViewer from "./WorkerTailViewer.svelte";
   import { fullTaskTitle, taskPromptBody } from "./taskTitle";
@@ -59,6 +62,15 @@
   let resubmitFiles = $state("");
   let resubmitProfile = $state("");
 
+  type PendingCommandConfirmation = {
+    kind: "cancel" | "resubmit" | "retry" | "steer";
+    itemId: string;
+    challenge: ConfirmationChallenge;
+    intent?: string | null;
+    doneWhen?: string | null;
+  };
+  let pendingConfirmation = $state<PendingCommandConfirmation | null>(null);
+
   const RESUBMIT_STATUSES = new Set([
     "blocked",
     "needsClarification",
@@ -90,6 +102,7 @@
     resubmitDoneWhen = "";
     resubmitFiles = "";
     resubmitProfile = "";
+    pendingConfirmation = null;
     if (!id) return;
 
     let cancelled = false;
@@ -179,11 +192,38 @@
     await onMutated?.();
   }
 
+  function confirmationTitle(kind: PendingCommandConfirmation["kind"]): string {
+    if (kind === "cancel") return "Confirm cancel";
+    if (kind === "resubmit") return "Confirm resubmit";
+    if (kind === "retry") return "Confirm retry";
+    return "Confirm steer";
+  }
+
   async function handleConfirmCancel() {
-    if (!onCancel || !itemDetail) return;
-    await onCancel(itemDetail.item.id);
-    confirmCancel = false;
-    onClose();
+    if (!onCancel || !itemDetail || mutating) return;
+    const id = itemDetail.item.id;
+    mutating = true;
+    actionError = null;
+    actionNotice = null;
+    try {
+      await client.cancelItem(id);
+      confirmCancel = false;
+      await onMutated?.();
+      onClose();
+    } catch (err) {
+      if (isConfirmationRequired(err)) {
+        pendingConfirmation = {
+          kind: "cancel",
+          itemId: id,
+          challenge: err.confirmation,
+          intent: itemDetail.item.title,
+        };
+      } else {
+        actionError = err instanceof GatewayError ? `${err.code}: ${err.message}` : String(err);
+      }
+    } finally {
+      mutating = false;
+    }
   }
 
   async function handleRetry() {
@@ -197,7 +237,16 @@
       actionNotice = `Retry queued (${res.retry_id}).`;
       await refreshDetail(id);
     } catch (err) {
-      actionError = err instanceof GatewayError ? `${err.code}: ${err.message}` : String(err);
+      if (isConfirmationRequired(err)) {
+        pendingConfirmation = {
+          kind: "retry",
+          itemId: id,
+          challenge: err.confirmation,
+          intent: itemDetail.item.title,
+        };
+      } else {
+        actionError = err instanceof GatewayError ? `${err.code}: ${err.message}` : String(err);
+      }
     } finally {
       mutating = false;
     }
@@ -218,7 +267,16 @@
       actionNotice = `Steer sent (${res.steer_id}).`;
       await refreshDetail(id);
     } catch (err) {
-      actionError = err instanceof GatewayError ? `${err.code}: ${err.message}` : String(err);
+      if (isConfirmationRequired(err)) {
+        pendingConfirmation = {
+          kind: "steer",
+          itemId: id,
+          challenge: err.confirmation,
+          intent: text,
+        };
+      } else {
+        actionError = err instanceof GatewayError ? `${err.code}: ${err.message}` : String(err);
+      }
     } finally {
       mutating = false;
     }
@@ -259,8 +317,74 @@
       actionNotice = `Resubmitted as ${res.resubmit_id} (supersedes ${res.supersedes}).`;
       await refreshDetail(id);
     } catch (err) {
+      if (isConfirmationRequired(err)) {
+        pendingConfirmation = {
+          kind: "resubmit",
+          itemId: id,
+          challenge: err.confirmation,
+          intent: payload.intent ?? itemDetail.item.title,
+          doneWhen: payload.done_when ?? null,
+        };
+      } else {
+        actionError = err instanceof GatewayError ? `${err.code}: ${err.message}` : String(err);
+      }
+    } finally {
+      mutating = false;
+    }
+  }
+
+  async function handleApproveConfirmation() {
+    if (!pendingConfirmation || mutating) return;
+    const current = pendingConfirmation;
+    mutating = true;
+    actionError = null;
+    actionNotice = null;
+    try {
+      await client.approveConfirmation({
+        confirmation_id: current.challenge.confirmation_id,
+        approved: true,
+        nonce: current.challenge.nonce,
+      });
+      pendingConfirmation = null;
+      if (current.kind === "cancel") {
+        confirmCancel = false;
+        await onMutated?.();
+        onClose();
+        return;
+      }
+      if (current.kind === "resubmit") {
+        resubmitOpen = false;
+        actionNotice = "Resubmit confirmed and queued.";
+      } else if (current.kind === "retry") {
+        actionNotice = "Retry confirmed and queued.";
+      } else {
+        steerText = "";
+        steerOpen = false;
+        actionNotice = "Steer confirmed and sent.";
+      }
+      await refreshDetail(current.itemId);
+    } catch (err) {
       actionError = err instanceof GatewayError ? `${err.code}: ${err.message}` : String(err);
     } finally {
+      mutating = false;
+    }
+  }
+
+  async function handleRejectConfirmation() {
+    if (!pendingConfirmation || mutating) return;
+    const current = pendingConfirmation;
+    mutating = true;
+    actionError = null;
+    try {
+      await client.approveConfirmation({
+        confirmation_id: current.challenge.confirmation_id,
+        approved: false,
+        nonce: current.challenge.nonce,
+      });
+    } catch {
+      // Dismiss locally even if the challenge already expired.
+    } finally {
+      pendingConfirmation = null;
       mutating = false;
     }
   }
@@ -630,6 +754,22 @@
         </section>
       {/if}
 
+      {#if pendingConfirmation}
+        <section class="drawer-section" aria-label="Confirm consequential command">
+          <Confirmation
+            title={confirmationTitle(pendingConfirmation.kind)}
+            summary={pendingConfirmation.challenge.summary}
+            project={itemDetail?.item.project ?? null}
+            intent={pendingConfirmation.intent ?? null}
+            doneWhen={pendingConfirmation.doneWhen ?? null}
+            status="pending"
+            busy={mutating}
+            onApprove={handleApproveConfirmation}
+            onReject={handleRejectConfirmation}
+          />
+        </section>
+      {/if}
+
       <div class="drawer-actions">
         {#if itemDetail}
           <button type="button" class="btn-ghost btn-sm" onclick={() => (tailOpen = !tailOpen)}>
@@ -683,15 +823,15 @@
                 type="button"
                 class="btn-danger btn-sm"
                 onclick={handleConfirmCancel}
-                disabled={cancellingId === itemDetail.item.id}
+                disabled={mutating || cancellingId === itemDetail.item.id || Boolean(pendingConfirmation)}
               >
-                {cancellingId === itemDetail.item.id ? "Cancelling…" : "Confirm"}
+                {mutating || cancellingId === itemDetail.item.id ? "Cancelling…" : "Confirm"}
               </button>
               <button
                 type="button"
                 class="btn-ghost btn-sm"
                 onclick={() => (confirmCancel = false)}
-                disabled={cancellingId === itemDetail.item.id}
+                disabled={mutating || cancellingId === itemDetail.item.id}
               >
                 Keep
               </button>
