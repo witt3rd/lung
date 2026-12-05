@@ -3210,6 +3210,14 @@ export interface AuthScopeMembership {
   role: ScopedRoleName;
 }
 
+export interface AuthChannelLink {
+  link_id: string;
+  channel_kind: string;
+  external_user_id: string;
+  display_handle: string;
+  status: string;
+}
+
 export interface AuthPrincipalRow {
   principal_id: string;
   tenant_id: string;
@@ -3221,6 +3229,7 @@ export interface AuthPrincipalRow {
   created_at: string;
   updated_at: string;
   memberships: AuthScopeMembership[];
+  channel_links?: AuthChannelLink[];
 }
 
 export interface AuthAuditRow {
@@ -3304,6 +3313,15 @@ function decodeAuthPrincipal(raw: unknown, idx: number): AuthPrincipalRow {
     created_at: typeof raw.created_at === "string" ? raw.created_at : "",
     updated_at: typeof raw.updated_at === "string" ? raw.updated_at : "",
     memberships: Array.isArray(raw.memberships) ? raw.memberships.map((m, j) => decodeAuthMembership(m, j)) : [],
+    channel_links: Array.isArray(raw.channel_links)
+      ? raw.channel_links.filter(isObj).map((cl) => ({
+          link_id: typeof cl.link_id === "string" ? cl.link_id : "",
+          channel_kind: typeof cl.channel_kind === "string" ? cl.channel_kind : "telegram",
+          external_user_id: typeof cl.external_user_id === "string" ? cl.external_user_id : "",
+          display_handle: typeof cl.display_handle === "string" ? cl.display_handle : "",
+          status: typeof cl.status === "string" ? cl.status : "active",
+        }))
+      : [],
   };
 }
 

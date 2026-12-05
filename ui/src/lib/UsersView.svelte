@@ -298,10 +298,18 @@
                 </div>
               </td>
               <td>
+                {@const tgLinks = (p.channel_links ?? []).filter((l) => l.channel_kind === "telegram" && l.status === "active")}
+                {#if tgLinks.length > 0}
+                  <div class="membership-list" style="margin-bottom: 6px;">
+                    {#each tgLinks as tl (tl.link_id || tl.external_user_id)}
+                      <span class="badge ready mono" title={tl.display_handle || "Linked Telegram"}>tg:{tl.external_user_id}</span>
+                    {/each}
+                  </div>
+                {/if}
                 <div class="role-assign">
                   <input
                     type="text"
-                    placeholder="Telegram ID"
+                    placeholder={tgLinks.length > 0 ? "Change ID" : "Telegram ID"}
                     aria-label="Telegram ID for {p.display_name}"
                     value={tgDraftByPrincipal[p.principal_id] ?? ""}
                     oninput={(e) => (tgDraftByPrincipal = { ...tgDraftByPrincipal, [p.principal_id]: (e.currentTarget as HTMLInputElement).value })}
@@ -309,7 +317,7 @@
                     style="width: 112px;"
                   />
                   <button type="button" class="btn-ghost btn-sm" onclick={() => handleLinkTelegram(p)} disabled={busy}>
-                    Link
+                    {tgLinks.length > 0 ? "Update" : "Link"}
                   </button>
                 </div>
               </td>
