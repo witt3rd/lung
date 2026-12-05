@@ -30,33 +30,26 @@ def Limits.describeMoney (l : Limits) : String := LungSpec.RunLimits.Limits.desc
 /-- **Human-readable summary of a run's limits**: `LungSpec.RunLimits.Limits.describe`. -/
 def Limits.describe (l : Limits) : String := LungSpec.RunLimits.Limits.describe l
 
-/-- The context window the provider reports for `model`, if it says: the one request `LungSpec.RunLimits.windowAsk` is, and what `discover` makes of the answer. -/
-def discoverWindow (ask : LungSpec.RunLimits.WindowAsk) (base key model : String) (copilot : Option String) : IO (Option Nat) := do
-  try
-    let (tok, b, hdrs) ← match copilot with
-      | none => pure (key, base, "")
-      | some prof => do
-        let (t, b) ← Lung.Copilot.bearer prof false Lung.CopilotNet.mint
-        pure (t, b, Lung.Copilot.requestHeaders false)
-    let body ← Lung.httpRequest "GET" (b ++ ask.path) tok hdrs "" "" (timeoutMs := ask.timeoutMs.toUInt32)
-    let found := LungSpec.RunLimits.discover copilot.isSome model body
-    return found.window
-  catch _ => return none
+/-- The context window the provider reports for `model`, if it says: delegates to `LungSpec.RunLimits.discoverWindowM`. -/
+def discoverWindow (ask : LungSpec.RunLimits.WindowAsk) (base key model : String) (copilot : Option String) : IO (Option Nat) :=
+  LungSpec.RunLimits.discoverWindowM
+    (fun act => try pure (some (← act)) catch _ => pure none)
+    (fun prof => Lung.Copilot.bearer prof false Lung.CopilotNet.mint)
+    (Lung.Copilot.requestHeaders false)
+    (fun url tok hdrs ms => Lung.httpRequest "GET" url tok hdrs "" "" (timeoutMs := ms))
+    ask base key model copilot
 
-/-- **A money setting that cannot be read, as the refusal it is**: the usage error's one line (`LungSpec.SpendRun.refusal`),
-or `none` when the settings read (or none are supplied). The handler refuses it before a run starts — exit 2, nothing
-asked — because a run under a setting nobody can read is a run under a number nobody chose. -/
-def moneyRefusal (get : String → IO (Option String)) : IO (Option String) := do
-  let env ← LungSpec.SpendRun.vars.mapM fun k => do pure (k, ← get k)
-  pure (LungSpec.RunLimits.moneyRefusalOfEnv env)
+/-- **A money setting that cannot be read, as the refusal it is**: delegates to `LungSpec.RunLimits.moneyRefusalM`. -/
+def moneyRefusal (get : String → IO (Option String)) : IO (Option String) :=
+  LungSpec.RunLimits.moneyRefusalM get
 
-/-- Resolve the limits of a run: the environment's overrides first, then what the provider says (`LungSpec.RunLimits.fromEnv`); the provider is asked
-exactly when the environment names no window (`askProvider`), and when neither names a window `fromEnv` returns a typed refusal naming `LUNG_WINDOW`. -/
-def resolveLimits (base key model : String) (copilot : Option String) (get : String → IO (Option String) := fun k => (IO.getEnv k : IO (Option String))) (cache : Option String := none) : IO (Except String Limits) := do
-  let env ← LungSpec.RunLimits.vars.mapM fun k => do pure (k, ← get k)
-  let provider ← match LungSpec.RunLimits.askProvider env with
-    | some ask => discoverWindow ask base key model copilot
-    | none => pure none
-  pure (LungSpec.RunLimits.fromEnv env provider cache)
+/-- Resolve the limits of a run: delegates to `LungSpec.RunLimits.resolveLimitsM`. -/
+def resolveLimits (base key model : String) (copilot : Option String) (get : String → IO (Option String) := fun k => (IO.getEnv k : IO (Option String))) (cache : Option String := none) : IO (Except String Limits) :=
+  LungSpec.RunLimits.resolveLimitsM
+    (fun act => try pure (some (← act)) catch _ => pure none)
+    (fun prof => Lung.Copilot.bearer prof false Lung.CopilotNet.mint)
+    (Lung.Copilot.requestHeaders false)
+    (fun url tok hdrs ms => Lung.httpRequest "GET" url tok hdrs "" "" (timeoutMs := ms))
+    get base key model copilot cache
 
 end Lung

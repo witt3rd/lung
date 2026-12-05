@@ -607,4 +607,151 @@ theorem moneyRefusalOfEnv_eq_some_iff (env : Env) (e : String) :
   unfold moneyRefusalOfEnv
   cases spendOfEnv env <;> simp
 
+/-! ### Monadic orchestration over pure effect ports -/
+
+/-- Capture a list of environment variables as `(name, value)` pairs via `get`. -/
+def captureEnvM {m : Type → Type} [Monad m] (get : String → m (Option String)) (ks : List String) : m Env :=
+  ks.mapM fun k => do pure (k, ← get k)
+
+/-- Resolve the `(bearer, base, extraHeaders)` triple for a `/models` window-discovery request,
+or delegate to `copilotBearer` when a Copilot profile is supplied. -/
+def windowAuthM {m : Type → Type} [Monad m]
+    (copilotBearer : String → m (String × String))
+    (copilotHeaders : String)
+    (base key : String) : Option String → m (String × String × String)
+  | none => pure (key, base, "")
+  | some prof => do
+    let (t, b) ← copilotBearer prof
+    pure (t, b, copilotHeaders)
+
+/-- Query a provider's `/models` endpoint over pure effect ports and extract the model's context window.
+Any error caught by `tryOpt` yields `none`, never a guessed default. -/
+def discoverWindowM {m : Type → Type} [Monad m]
+    (tryOpt : {α : Type} → m α → m (Option α))
+    (copilotBearer : String → m (String × String))
+    (copilotHeaders : String)
+    (httpGet : String → String → String → UInt32 → m String)
+    (ask : WindowAsk) (base key model : String) (copilot : Option String) : m (Option Nat) := do
+  let res ← tryOpt do
+    let (tok, b, hdrs) ← windowAuthM copilotBearer copilotHeaders base key copilot
+    let body ← httpGet (b ++ ask.path) tok hdrs ask.timeoutMs.toUInt32
+    pure (discover copilot.isSome model body).window
+  pure (res.bind id)
+
+/-- Check `LungSpec.SpendRun.vars` via `get` and return the usage-error refusal line if any money setting cannot be read. -/
+def moneyRefusalM {m : Type → Type} [Monad m] (get : String → m (Option String)) : m (Option String) := do
+  let env ← captureEnvM get SpendRun.vars
+  pure (moneyRefusalOfEnv env)
+
+/-- Resolve a run's `Limits` over pure effect ports: capture `vars`, query the provider iff `askProvider env = some ask`,
+and run `fromEnv`. -/
+def resolveLimitsM {m : Type → Type} [Monad m]
+    (tryOpt : {α : Type} → m α → m (Option α))
+    (copilotBearer : String → m (String × String))
+    (copilotHeaders : String)
+    (httpGet : String → String → String → UInt32 → m String)
+    (get : String → m (Option String))
+    (base key model : String) (copilot : Option String) (cache : Option String := none) :
+    m (Except String Limits) := do
+  let env ← captureEnvM get vars
+  let provider ← match askProvider env with
+    | some ask => discoverWindowM tryOpt copilotBearer copilotHeaders httpGet ask base key model copilot
+    | none => pure none
+  pure (fromEnv env provider cache)
+
+/-- Plain `windowAuthM` uses `key`, `base`, and empty headers without calling `copilotBearer`. -/
+theorem windowAuthM_none {m : Type → Type} [Monad m]
+    (copilotBearer : String → m (String × String)) (copilotHeaders base key : String) :
+    windowAuthM copilotBearer copilotHeaders base key none = pure (key, base, "") := rfl
+
+/-- Copilot `windowAuthM` exchanges via `copilotBearer` and attaches `copilotHeaders`. -/
+theorem windowAuthM_some {m : Type → Type} [Monad m]
+    (copilotBearer : String → m (String × String)) (copilotHeaders base key prof : String) :
+    windowAuthM copilotBearer copilotHeaders base key (some prof) =
+      (do let (t, b) ← copilotBearer prof; pure (t, b, copilotHeaders)) := rfl
+
+/-- When `tryOpt` returns `none` (transport/auth failure), `discoverWindowM` returns `none`. -/
+theorem discoverWindowM_fail {m : Type → Type} [Monad m] [LawfulMonad m]
+    (copilotBearer : String → m (String × String)) (copilotHeaders : String)
+    (httpGet : String → String → String → UInt32 → m String)
+    (ask : WindowAsk) (base key model : String) (copilot : Option String) :
+    discoverWindowM (m := m) (fun _ => pure none) copilotBearer copilotHeaders httpGet ask base key model copilot =
+      pure none := by
+  simp [discoverWindowM]
+
+/-- When `tryOpt` succeeds, `discoverWindowM` returns `(discover copilot.isSome model body).window`. -/
+theorem discoverWindowM_ok {m : Type → Type} [Monad m] [LawfulMonad m]
+    (copilotBearer : String → m (String × String)) (copilotHeaders : String)
+    (body : String) (ask : WindowAsk) (base key model : String) :
+    discoverWindowM (m := m) (fun act => some <$> act) copilotBearer copilotHeaders
+      (fun _ _ _ _ => pure body) ask base key model none =
+      pure (discover false model body).window := by
+  simp [discoverWindowM, windowAuthM]
+
+/-- With no money variables set, `moneyRefusalM` returns `none`. -/
+theorem moneyRefusalM_none {m : Type → Type} [Monad m] [LawfulMonad m] :
+    moneyRefusalM (m := m) (fun _ => pure none) = pure none := by
+  have hcap : captureEnvM (m := m) (fun _ => pure none) SpendRun.vars =
+      pure (SpendRun.vars.map fun k => (k, none)) := by
+    simp [captureEnvM, List.mapM_pure]
+  have href : moneyRefusalOfEnv (SpendRun.vars.map fun k => (k, none)) = none := by decide +kernel
+  simp [moneyRefusalM, hcap, href]
+
+/-- When the environment already sets a valid window, `resolveLimitsM` does not query the provider. -/
+theorem resolveLimitsM_env_window {m : Type → Type} [Monad m] [LawfulMonad m]
+    (tryOpt : {α : Type} → m α → m (Option α))
+    (copilotBearer : String → m (String × String)) (copilotHeaders : String)
+    (httpGet : String → String → String → UInt32 → m String)
+    (env : Env) (get : String → m (Option String))
+    (hcap : captureEnvM get vars = pure env)
+    (w : Nat) (hw : windowEnv env = some w)
+    (base key model : String) (copilot : Option String) (cache : Option String) :
+    resolveLimitsM (m := m) tryOpt copilotBearer copilotHeaders httpGet get base key model copilot cache =
+      pure (fromEnv env none cache) := by
+  have hask : askProvider env = none := by
+    unfold askProvider; rw [hw]
+  simp [resolveLimitsM, hcap, hask]
+
+/-- When neither the environment nor the provider gives a window, `resolveLimitsM` returns `.error windowRefusal`. -/
+theorem resolveLimitsM_unknown {m : Type → Type} [Monad m] [LawfulMonad m]
+    (copilotBearer : String → m (String × String)) (copilotHeaders : String)
+    (httpGet : String → String → String → UInt32 → m String)
+    (env : Env) (get : String → m (Option String))
+    (hcap : captureEnvM get vars = pure env)
+    (hw : windowEnv env = none)
+    (base key model : String) (copilot : Option String) (cache : Option String) :
+    resolveLimitsM (m := m) (fun _ => pure none) copilotBearer copilotHeaders httpGet get base key model copilot cache =
+      pure (.error windowRefusal) := by
+  have hask : askProvider env = some {} := by
+    unfold askProvider; rw [hw]
+  have hdisc : discoverWindowM (m := m) (fun _ => pure none) copilotBearer copilotHeaders httpGet {} base key model copilot =
+      pure none := discoverWindowM_fail _ _ _ _ _ _ _ _
+  have herr : fromEnv env none cache = .error windowRefusal := by
+    simp [fromEnv, hw, Policy.windowChoice]
+  simp [resolveLimitsM, hcap, hask, hdisc, herr]
+
+/-! ### Non-vacuity witnesses for monadic orchestration -/
+
+example : Id.run (windowAuthM (m := Id) (fun _ => pure ("ctok", "https://c")) "H" "https://b" "k" none) =
+    ("k", "https://b", "") := rfl
+
+example : Id.run (discoverWindowM (m := Id) (fun _ => none) (fun _ => pure ("", "")) ""
+    (fun _ _ _ _ => "") {} "b" "k" "m" none) = none := rfl
+
+example : Id.run (discoverWindowM (m := Id) (fun x => some x) (fun _ => pure ("", "")) ""
+    (fun _ _ _ _ => "{\"data\":[{\"id\":\"m\",\"context_length\":128000}]}") {} "b" "k" "m" none) =
+    (discover false "m" "{\"data\":[{\"id\":\"m\",\"context_length\":128000}]}").window := rfl
+
+example : Id.run (moneyRefusalM (m := Id) (fun _ => none)) = none := by decide +kernel
+
+example : Id.run (resolveLimitsM (m := Id) (fun x => some x) (fun _ => pure ("", "")) ""
+    (fun _ _ _ _ => "{\"data\":[{\"id\":\"m\",\"context_length\":32000}]}")
+    (fun _ => none) "b" "k" "m" none) =
+    fromEnv (vars.map fun k => (k, none))
+      (discover false "m" "{\"data\":[{\"id\":\"m\",\"context_length\":32000}]}").window none := rfl
+
+example : Id.run (resolveLimitsM (m := Id) (fun _ => none) (fun _ => pure ("", "")) ""
+    (fun _ _ _ _ => "") (fun _ => none) "b" "k" "m" none) =
+    .error windowRefusal := rfl
+
 end LungSpec.RunLimits
