@@ -1,0 +1,35 @@
+{
+  "initiative_id": "daf76b5a-8ece-46cf-8498-57033e894a7c",
+  "initiative_slug": "I-04",
+  "assessment": {
+    "current_state": "Waves 57-60 covered onboard, newly landed telemetry/dispatch-serve modules, OrientationCheck deletion, and HygienePort/CauseChange/GateProgress/ReleaseManifest/Authz/SecretDeposit plus the 4 orphaned agent-core test scripts. Re-evaluating HEAD against .land/areas.json reveals four remaining area-split opportunities still matching agent-core (and one in-Place dead-spec cleanup): (1) spec/LungSpec/ModelsRead.lean (152L, imported only by provider-limits's impl/Lung/Models.lean) and scripts/test_stream.sh (in provider-limits's paths and steps, yet still listed in agent-core's run-tests-parallel) still trigger/duplicate work in agent-core; (2) spec/LungSpec/ProviderSwitch.lean (401L, imported only by telemetry's spec/LungSpec/JournalEvents.lean) and impl/Lung/Store.lean (55L, imported only by provider-limits's Env.lean and telemetry's ReasoningCheck.lean) still match agent-core; (3) spec/LungSpec/InPlace.lean (43L, duplicate List helpers modifyBy/snoc/keepIf imported only by dispatch-serve's Chief.lean and Steward.lean and umbrella LungSpec.lean, already earmarked for deletion in modular-factoring synthesis.md) still sits in agent-core, and impl/Lung/Ports.lean (47L, imported only by agent-memory-instructions's Memory.lean and provider-limits's Env.lean) still matches agent-core; and (4) scripts/scoreboard/lung-agent.txt and scripts/scoreboard/skeleton.txt are in agent-core, while LungSpec.SortCore (18 importers across dispatch-serve, onboard, telemetry, work-launch, zero in agent-core) still matches agent-core.",
+    "rationale": "Per AGENTS.md (core first, then family, then product; proofs over tests; minimal disjoint areas), we factor two clean, small (~150-line) items: (1) i04-w61-delete-inplace-spec: delete duplicate spec/LungSpec/InPlace.lean (43L) and switch Chief.lean, Steward.lean, and LungSpec.lean to core List ops (file-disjoint from .land/areas.json and from waves 37-41/57-60); and (2) i04-w61-areas-json-move-modelsread-providerswitch-store-ports-sortcore: chained after wave 60's i04-w60-areas-json-wire-agent-core-orphan-tests in .land/areas.json, move ModelsRead.lean to provider-limits, ProviderSwitch.lean to telemetry, Store.lean to provider-limits+telemetry, Ports.lean to agent-memory-instructions+provider-limits, SortCore.lean to dispatch-serve+onboard+telemetry+work-launch, and drop the duplicate scripts/test_stream.sh entry from agent-core's run-tests-parallel (since provider-limits already owns and runs it).",
+    "priorities": "P0: delete duplicate spec/LungSpec/InPlace.lean immediately (disjoint from all pending .land/areas.json waves), then chain the .land/areas.json routing cleanup for ModelsRead, ProviderSwitch, Store, Ports, SortCore, and duplicate test_stream.sh after wave 60.",
+    "risks": "Editing .land/areas.json concurrently with waves 37-41/57-60 would conflict; chaining onto i04-w60-areas-json-wire-agent-core-orphan-tests serializes cleanly. For InPlace deletion, verify Chief.lean and Steward.lean proofs (modifyBy_eq, snoc_eq, keepIf_eq) reduce cleanly to List.map, (++), and List.filter with zero warnings and check scripts/cgate-baseline.txt if needed."
+  },
+  "items": [
+    {
+      "slug": "i04-w61-delete-inplace-spec",
+      "title": "Area split P0 (InPlace): delete duplicate spec/LungSpec/InPlace.lean and switch Chief.lean, Steward.lean, and LungSpec.lean to core List ops",
+      "files": [
+        "spec/LungSpec/InPlace.lean",
+        "spec/LungSpec/Chief.lean",
+        "spec/LungSpec/Steward.lean",
+        "spec/LungSpec.lean"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i04-w61-areas-json-move-modelsread-providerswitch-store-ports-sortcore",
+      "title": "Area split P0 (.land/areas.json): move ModelsRead (provider-limits), ProviderSwitch (telemetry), Store/Ports/SortCore to owning areas and deduplicate test_stream.sh from agent-core",
+      "files": [
+        ".land/areas.json"
+      ],
+      "deps": [
+        "i04-w60-areas-json-wire-agent-core-orphan-tests"
+      ],
+      "priority": 0
+    }
+  ]
+}
