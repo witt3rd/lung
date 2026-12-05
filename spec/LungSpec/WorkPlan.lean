@@ -23,8 +23,8 @@ Proved: `plan_branch` (the branch is `WorkBranch`'s for the task id), `plan_spec
 `plan_refuses_profile` (a refusal of the decoding is the plan's refusal, never replaced by another) and `plan_deterministic` (the same inputs give the same plan), each beside a non-vacuity witness
 (`plan_branch_witness`, `plan_spec_carries_witness`, `plan_refuses_item_witness`, `plan_refuses_profile_witness`, `plan_deterministic_witness`).
 
-**Memory (slice 10, decision 0073).** The host profile may carry a `memory` object (`WorkProfile.memoryOf`, `MemoryBanks.Rule`); `memoryMembersOf` turns it and the item's project into the two members `LUNG_MEMORY=1` and
-`LUNG_MEMORY_PROFILE=<json>`, which `plan` appends AFTER `WorkEnv.agentEnv` (so nothing in the profile's own `agent_env` overrides them). **Absent is today** (`memoryMembersOf_absent`, `plan_env_off`: the plan's environment is
+**Memory (slice 10, decision 0073; S8).** The host profile may carry a `memory` object (`WorkProfile.memoryOf`, `MemoryBanks.Rule`); `memoryMembersOf` turns it, the item's project, and (when provided) the run id into `LUNG_MEMORY=1`,
+`LUNG_MEMORY_PROFILE=<json>`, and `LUNG_RUN_ID=<item.id>`, which `plan` appends AFTER `WorkEnv.agentEnv` (so nothing in the profile's own `agent_env` overrides them). **Absent is today** (`memoryMembersOf_absent`, `plan_env_off`: the plan's environment is
 `agentEnv` and nothing else); a `memory` object that is not usable, or whose identity bank collides with a derived bank, is a profile refusal, never a silent off. The members carry the NAME of the token's variable and never a
 token (`MemoryBanks`); they are no harness key (`memoryMembersOf_no_harness`).
 
@@ -80,16 +80,19 @@ structure Plan where
   /-- The orchestrator's input spec. -/
   spec : Json
 
-/-- **The memory members for an item**: the profile's `memory` rule (`WorkProfile.memoryOf`) attached to the item's project (`MemoryBanks.attach`: class, domain, identity), as the two members; none for no rule. An identity bank
+/-- The run-id environment variable name (`MemoryRetain.runIdVar`). -/
+def runIdVar : String := "LUNG_RUN_ID"
+
+/-- **The memory members for an item**: the profile's `memory` rule (`WorkProfile.memoryOf`) attached to the item's project (`MemoryBanks.attach`: class, domain, identity), as `LUNG_MEMORY`, `LUNG_MEMORY_PROFILE`, and (when `runId` is non-empty) `LUNG_RUN_ID`; none for no rule. An identity bank
 that is the class or the domain bank (the same bank twice) refuses, naming `memory.identity_bank`. -/
-def memoryMembersOf (profile : Json) (project : String) : Except WorkProfile.Refusal (List (String × String)) :=
+def memoryMembersOf (profile : Json) (project : String) (runId : String := "") : Except WorkProfile.Refusal (List (String × String)) :=
   match WorkProfile.memoryOf profile with
   | .error r => .error r
   | .ok none => .ok []
   | .ok (some r) =>
     match MemoryBanks.attach r project with
     | none => .error (.wrongType "memory.identity_bank")
-    | some a => .ok (MemoryBanks.members (some r) (some a))
+    | some a => .ok (MemoryBanks.members (some r) (some a) ++ (if runId.isEmpty then [] else [(runIdVar, runId)]))
 
 /-- The branch for a task id: `WorkBranch.pick` over `agent/<id>`. -/
 def branchOf (taken : List String) (taskId : String) : String := WorkBranch.pick taken ("agent/" ++ taskId)
@@ -105,7 +108,7 @@ def planWith (envOf : List (String × String) → List (String × Option String)
       match WorkPrompt.picoOfUsd pr.fuseUsd with
       | none => .error (.fuse pr.fuseUsd)
       | some pico =>
-        match memoryMembersOf profile it.project with
+        match memoryMembersOf profile it.project f.taskId with
         | .error r => .error (.profile r)
         | .ok mem =>
           let env := WorkEnv.agentEnv
@@ -174,13 +177,15 @@ theorem plan_deterministic (item item' profile profile' : Json) (cls cls' : Opti
 
 /-! ## Memory -/
 
-/-- **No `memory` key, no memory members** (and no refusal), whatever the project. -/
-theorem memoryMembersOf_absent (profile : Json) (project : String) (h : WorkProfile.fieldOf profile "memory" = none) : memoryMembersOf profile project = .ok [] := by
+/-- **No `memory` key, no memory members** (and no refusal), whatever the project and run id. -/
+theorem memoryMembersOf_absent (profile : Json) (project : String) (h : WorkProfile.fieldOf profile "memory" = none) (runId : String := "") :
+    memoryMembersOf profile project runId = .ok [] := by
   unfold memoryMembersOf
   rw [WorkProfile.memoryOf_absent profile h]
 
-/-- **The memory members are no harness key**: `LUNG_MEMORY` and `LUNG_MEMORY_PROFILE`, never `LUNG_TASK_…`. -/
-theorem memoryMembersOf_no_harness (profile : Json) (project : String) (ms : List (String × String)) (h : memoryMembersOf profile project = .ok ms) :
+/-- **The memory members are no harness key**: `LUNG_MEMORY`, `LUNG_MEMORY_PROFILE`, and (when present) `LUNG_RUN_ID`, never `LUNG_TASK_…`. -/
+theorem memoryMembersOf_no_harness (profile : Json) (project : String) (runId : String := "") (ms : List (String × String))
+    (h : memoryMembersOf profile project runId = .ok ms) :
     ∀ kv ∈ ms, WorkEnv.startsWith WorkEnv.taskPrefix kv.1 = false := by
   intro kv hkv
   have hk : kv.1 ∈ ms.map Prod.fst := List.mem_map.2 ⟨kv, hkv, rfl⟩
@@ -191,15 +196,50 @@ theorem memoryMembersOf_no_harness (profile : Json) (project : String) (ms : Lis
   · split at h
     · cases h
     · cases h
-      rcases MemoryBanks.members_keys (some _) (some _) with hm | hm
-      · rw [hm] at hk; simp at hk
-      · rw [hm] at hk
-        simp only [List.mem_cons, List.not_mem_nil, or_false] at hk
-        rcases hk with hk | hk <;> rw [hk] <;> decide
+      simp only [List.map_append, List.mem_append] at hk
+      rcases hk with hk | hk
+      · rcases MemoryBanks.members_keys (some _) (some _) with hm | hm
+        · rw [hm] at hk; simp at hk
+        · rw [hm] at hk
+          simp only [List.mem_cons, List.not_mem_nil, or_false] at hk
+          rcases hk with hk | hk <;> rw [hk] <;> decide
+      · by_cases he : runId.isEmpty = true
+        · simp [he] at hk
+        · simp [he, runIdVar] at hk
+          rw [hk]; decide
+
+/-- **The memory member keys**: empty when absent, or `["LUNG_MEMORY", "LUNG_MEMORY_PROFILE"]` (empty `runId`), or `["LUNG_MEMORY", "LUNG_MEMORY_PROFILE", "LUNG_RUN_ID"]` (non-empty `runId`). -/
+theorem memoryMembersOf_keys (profile : Json) (project runId : String) (ms : List (String × String))
+    (h : memoryMembersOf profile project runId = .ok ms) :
+    ms = [] ∨
+      ms.map Prod.fst = ["LUNG_MEMORY", "LUNG_MEMORY_PROFILE"] ++ (if runId.isEmpty then [] else [runIdVar]) := by
+  unfold memoryMembersOf at h
+  split at h
+  · cases h
+  · cases h; exact Or.inl rfl
+  · split at h
+    · cases h
+    · cases h
+      right
+      by_cases he : runId.isEmpty = true <;>
+        simp [MemoryBanks.members, MemoryBanks.switchVar, MemoryBanks.profileVar, he]
+
+/-- **The run id is the item id**: when `memoryMembersOf` succeeds for a non-empty `runId` and produces a non-empty list, `(runIdVar, runId)` is in `ms` (at the end). -/
+theorem memoryMembersOf_run_id_is_item (profile : Json) (project runId : String) (ms : List (String × String))
+    (h : memoryMembersOf profile project runId = .ok ms) (hne : ms ≠ []) (hr : runId.isEmpty = false) :
+    (runIdVar, runId) ∈ ms := by
+  unfold memoryMembersOf at h
+  split at h
+  · cases h
+  · cases h; exact absurd rfl hne
+  · split at h
+    · cases h
+    · cases h
+      simp [hr]
 
 /-- **What the plan's environment is**: for every plan that was made, the item decoded, the profile was read for the class, the memory members were read, and the environment is `WorkEnv.agentEnv` followed by them. -/
 theorem plan_env (item profile : Json) (cls : Option String) (f : Facts) (p : Plan) (h : plan item profile cls f = .ok p) :
-    ∃ it pr mem, WorkItem.decode item = .ok it ∧ WorkProfile.profileOfClass profile cls = .ok pr ∧ memoryMembersOf profile it.project = .ok mem ∧
+    ∃ it pr mem, WorkItem.decode item = .ok it ∧ WorkProfile.profileOfClass profile cls = .ok pr ∧ memoryMembersOf profile it.project f.taskId = .ok mem ∧
       p.env = WorkEnv.agentEnv { profile := pr, tid := f.taskId, mesh := f.host, scratch := f.scratch, orchestrated := true, route := f.route } ++ mem := by
   unfold plan planWith at h
   split at h
@@ -222,25 +262,17 @@ theorem plan_env_off (item profile : Json) (cls : Option String) (f : Facts) (p 
     ∃ pr, WorkProfile.profileOfClass profile cls = .ok pr ∧
       p.env = WorkEnv.agentEnv { profile := pr, tid := f.taskId, mesh := f.host, scratch := f.scratch, orchestrated := true, route := f.route } := by
   obtain ⟨it, pr, mem, _, hpr, hmem, he⟩ := plan_env item profile cls f p h
-  rw [memoryMembersOf_absent profile it.project hm] at hmem
+  rw [memoryMembersOf_absent profile it.project hm f.taskId] at hmem
   cases hmem
   exact ⟨pr, hpr, by rw [he]; simp⟩
 
-/-- **A memory profile is carried last**: with a usable rule the members `LUNG_MEMORY` and `LUNG_MEMORY_PROFILE` are the END of the environment, so no earlier member (the profile's own `agent_env` included) overrides them. -/
+/-- **A memory profile is carried last**: with a usable rule the members `LUNG_MEMORY`, `LUNG_MEMORY_PROFILE`, and (when `f.taskId` is non-empty) `LUNG_RUN_ID` are the END of the environment, so no earlier member (the profile's own `agent_env` included) overrides them. -/
 theorem plan_env_on (item profile : Json) (cls : Option String) (f : Facts) (p : Plan) (h : plan item profile cls f = .ok p) :
-    ∃ mem, (mem = [] ∨ mem.map Prod.fst = ["LUNG_MEMORY", "LUNG_MEMORY_PROFILE"]) ∧ ∃ front, p.env = front ++ mem := by
+    ∃ mem, (mem = [] ∨ mem.map Prod.fst = ["LUNG_MEMORY", "LUNG_MEMORY_PROFILE"] ++ (if f.taskId.isEmpty then [] else [runIdVar])) ∧
+      ∃ front, p.env = front ++ mem := by
   obtain ⟨it, pr, mem, _, _, hmem, he⟩ := plan_env item profile cls f p h
   refine ⟨mem, ?_, _, he⟩
-  unfold memoryMembersOf at hmem
-  split at hmem
-  · cases hmem
-  · cases hmem; exact Or.inl rfl
-  · split at hmem
-    · cases hmem
-    · cases hmem
-      rcases MemoryBanks.members_keys (some _) (some _) with hm | hm
-      · exact Or.inl (List.map_eq_nil_iff.1 hm)
-      · exact Or.inr hm
+  exact memoryMembersOf_keys profile it.project f.taskId mem hmem
 
 /-! ## Witnesses: the hypotheses can hold -/
 
@@ -277,7 +309,7 @@ theorem plan_ok_witness : ∃ p, plan witnessItem witnessProfile none witnessFac
   simp only [witnessProfile_decode]
   have hu : WorkPrompt.picoOfUsd "2.5" = some 2500000000000 := by decide +kernel
   simp only [hu]
-  rw [memoryMembersOf_absent witnessProfile "lung" witnessProfile_no_memory]
+  rw [memoryMembersOf_absent witnessProfile "lung" witnessProfile_no_memory witnessFacts.taskId]
   exact ⟨_, rfl⟩
 
 /-- **`plan_branch` can apply**: the witness plan's branch is the first free name, `agent/t1-2`. -/
@@ -317,10 +349,15 @@ theorem plan_deterministic_witness :
 def witnessMemoryProfile : Json :=
   Json.mkObj [("model", Json.str "m"), ("calls_per_hour", (60 : Nat)), ("verify_rounds", (6 : Nat)), ("orchestrate_fuse_usd", Json.str "2.5"), ("memory", WorkProfile.witnessMemory)]
 
-/-- **`plan_env_on` can apply**: the plan for the documented memory profile ends its environment with `LUNG_MEMORY` and `LUNG_MEMORY_PROFILE`, in that order. -/
+/-- **`plan_env_on` can apply**: the plan for the documented memory profile ends its environment with `LUNG_MEMORY`, `LUNG_MEMORY_PROFILE`, and `LUNG_RUN_ID`, in that order, with `LUNG_RUN_ID = witnessFacts.taskId`. -/
 example : (match plan witnessItem witnessMemoryProfile none witnessFacts with
-    | .ok p => (p.env.map Prod.fst).reverse.take 2
-    | .error _ => []) = ["LUNG_MEMORY_PROFILE", "LUNG_MEMORY"] := by decide +kernel
+    | .ok p => (p.env.map Prod.fst).reverse.take 3
+    | .error _ => []) = ["LUNG_RUN_ID", "LUNG_MEMORY_PROFILE", "LUNG_MEMORY"] := by decide +kernel
+
+/-- **`memoryMembersOf_run_id_is_item` can apply**: on `witnessMemoryProfile` and `witnessFacts.taskId`, `LUNG_RUN_ID` carries the item's id. -/
+example : (match memoryMembersOf witnessMemoryProfile "lung" witnessFacts.taskId with
+    | .ok ms => (runIdVar, witnessFacts.taskId) ∈ ms
+    | .error _ => false) = true := by decide +kernel
 
 /-- **`plan_env_off` can apply**: the profile of the other witnesses has no `memory` key, the members are none, and the environment carries neither variable. -/
 example : memoryMembersOf witnessProfile "lung" = .ok [] := memoryMembersOf_absent _ _ witnessProfile_no_memory
