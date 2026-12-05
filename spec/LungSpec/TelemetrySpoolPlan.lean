@@ -516,4 +516,165 @@ example :
       (some ()) "m0" 42 "/tmp/j").run none |>.2
     emitted = some (journalMark "m0" 42 journalReadErr) := rfl
 
+/-! ## Catch and `tryFinally` wrappers (`tryOptM`, `tryBoolM`, `openCatchM`, `appendLockedFinallyM`, `emitMarkCatchM`, `emitJournalCatchM`) -/
+
+/-- Run an action in `m`, returning `some` on success and `none` if it throws. -/
+def tryOptM {m : Type → Type} {ε α : Type} [Monad m] [MonadExcept ε m] (act : m α) : m (Option α) :=
+  tryCatch (some <$> act) (fun _ => pure none)
+
+/-- Run a `Unit` action in `m`, returning `true` on success and `false` if it throws. -/
+def tryBoolM {m : Type → Type} {ε : Type} [Monad m] [MonadExcept ε m] (act : m Unit) : m Bool :=
+  tryCatch (do act; pure true) (fun _ => pure false)
+
+/-- `openM` with `tryOptM` wrapping `runGit` so a git failure yields `none` instead of throwing. -/
+def openCatchM {m : Type → Type} {ε : Type} [Monad m] [MonadExcept ε m] {S : Type}
+    (runGit : IO.Process.SpawnArgs → m IO.Process.Output)
+    (getEnv : String → m (Option String))
+    (getPid : m UInt32)
+    (mkSpool : SpoolPlan → m S)
+    (prof : Json) (id role : String) : m (Option S) :=
+  openM (fun args => tryOptM (runGit args)) getEnv getPid mkSpool prof id role
+
+/-- `appendLockedM` with `MonadFinally.tryFinally` wrapping the locked write and unlock. -/
+def appendLockedFinallyM {m : Type → Type} [Monad m] [MonadFinally m] {H : Type}
+    (openAppend : String → m H)
+    (setRights : String → IO.FileRight → m Unit)
+    (lockHandle : H → m Unit)
+    (readFile : String → m String)
+    (putStr : H → String → m Unit)
+    (flush : H → m Unit)
+    (unlockHandle : H → m Unit)
+    (path : String) (rights : IO.FileRight) (format : String → String) : m Unit :=
+  appendLockedM openAppend setRights lockHandle readFile putStr flush unlockHandle
+    (fun a f => tryFinally a f)
+    path rights format
+
+/-- `emitMarkM` with `tryBoolM` wrapping `writeBatch` so any write exception is counted as `false`. -/
+def emitMarkCatchM {m : Type → Type} {ε : Type} [Monad m] [MonadExcept ε m]
+    (nowMs : m Nat)
+    (getAcct : m Acct)
+    (setAcct : Acct → m Unit)
+    (writeBatch : List (Nat × TelemetryEvent.Kind) → m Unit)
+    (who : Who) (mk : Mark) : m Unit :=
+  emitMarkM nowMs getAcct setAcct (fun ys => tryBoolM (writeBatch ys)) who mk
+
+/-- `emitJournalM` with `tryOptM` wrapping `readBinFile` so a read exception yields `journalReadErr`. -/
+def emitJournalCatchM {m : Type → Type} {ε : Type} [Monad m] [MonadExcept ε m] {S : Type}
+    (pathExists : String → m Bool)
+    (readBinFile : String → m ByteArray)
+    (emitMark : S → Mark → m Unit)
+    (sp : Option S) (model : String) (start : Nat) (path : String) : m Unit :=
+  emitJournalM pathExists (fun p => tryOptM (readBinFile p)) emitMark sp model start path
+
+theorem tryOptM_ok {m : Type → Type} {ε α : Type} [Monad m] [MonadExcept ε m]
+    (act : m α) (a : α) (htry : ∀ h, tryCatch (some <$> act) h = pure (some a)) :
+    tryOptM act = pure (some a) :=
+  htry _
+
+theorem tryOptM_err {ε α : Type} (e : ε) :
+    tryOptM (m := Except ε) (α := α) (throw e) = pure none := rfl
+
+example : tryOptM (m := Except String) (pure 42) = .ok (some 42) := rfl
+example : tryOptM (m := Except String) (α := Nat) (throw "boom") = .ok none := rfl
+
+theorem tryBoolM_ok {m : Type → Type} {ε : Type} [Monad m] [MonadExcept ε m]
+    (act : m Unit) (htry : ∀ h, tryCatch (do act; pure true) h = pure true) :
+    tryBoolM act = pure true :=
+  htry _
+
+theorem tryBoolM_err {ε : Type} (e : ε) :
+    tryBoolM (m := Except ε) (throw e) = pure false := by
+  simp [tryBoolM, tryCatch, MonadExcept.tryCatch, tryCatchThe, MonadExceptOf.tryCatch,
+    Except.tryCatch, throw, throwThe, MonadExceptOf.throw, Functor.map, Except.map]
+
+example : tryBoolM (m := Except String) (pure ()) = .ok true := rfl
+example : tryBoolM (m := Except String) (throw "boom") = .ok false := rfl
+
+theorem openCatchM_off {m : Type → Type} {ε : Type} [Monad m] [LawfulMonad m] [MonadExcept ε m] {S : Type}
+    (runGit : IO.Process.SpawnArgs → m IO.Process.Output)
+    (getEnv : String → m (Option String))
+    (getPid : m UInt32)
+    (mkSpool : SpoolPlan → m S)
+    (prof : Json) (id role : String) (h : Cfg.ofProfile prof = none) :
+    openCatchM runGit getEnv getPid mkSpool prof id role = pure none :=
+  openM_off (fun args => tryOptM (runGit args)) getEnv getPid mkSpool prof id role h
+
+example :
+    openCatchM (m := Except String) (fun _ => throw "no git") (fun _ => pure none) (pure 7)
+      (fun p => pure p) (Json.mkObj []) "r1" "worker" = .ok none := rfl
+
+theorem appendLockedFinallyM_seq {m : Type → Type} [Monad m] [LawfulMonad m] [MonadFinally m] {H : Type}
+    (openAppend : String → m H)
+    (setRights : String → IO.FileRight → m Unit)
+    (lockHandle : H → m Unit)
+    (readFile : String → m String)
+    (putStr : H → String → m Unit)
+    (flush : H → m Unit)
+    (unlockHandle : H → m Unit)
+    (hfin : ∀ (a f : m Unit), tryFinally a f = (do a; f))
+    (path : String) (rights : IO.FileRight) (format : String → String) :
+    appendLockedFinallyM openAppend setRights lockHandle readFile putStr flush unlockHandle path rights format =
+      (do
+        let h ← openAppend path
+        setRights path rights
+        lockHandle h
+        let existing ← readFile path
+        putStr h (format existing)
+        flush h
+        unlockHandle h) :=
+  appendLockedM_seq openAppend setRights lockHandle readFile putStr flush unlockHandle
+    (fun a f => tryFinally a f) hfin path rights format
+
+example :
+    let trace : List String := (appendLockedFinallyM (m := StateM (List String)) (H := Unit)
+      (fun p => modify (· ++ [s!"open:{p}"]))
+      (fun p _ => modify (· ++ [s!"chmod:{p}"]))
+      (fun _ => modify (· ++ ["lock"]))
+      (fun p => do modify (· ++ [s!"read:{p}"]); pure "line1\n")
+      (fun _ s => modify (· ++ [s!"put:{s}"]))
+      (fun _ => modify (· ++ ["flush"]))
+      (fun _ => modify (· ++ ["unlock"]))
+      "/s/r1.jsonl" fileRights (fun s => s ++ "new")).run [] |>.2
+    trace = ["open:/s/r1.jsonl", "chmod:/s/r1.jsonl", "lock", "read:/s/r1.jsonl", "put:line1\nnew", "flush", "unlock"] := by
+  decide +kernel
+
+theorem emitMarkCatchM_empty {m : Type → Type} {ε : Type} [Monad m] [LawfulMonad m] [MonadExcept ε m]
+    (nowMs : m Nat) (getAcct : m Acct) (setAcct : Acct → m Unit)
+    (writeBatch : List (Nat × TelemetryEvent.Kind) → m Unit)
+    (who : Who) (mk : Mark) (t : Nat) (a : Acct)
+    (ht : nowMs = pure t) (ha : getAcct = pure a) (he : mk.items who t = []) :
+    emitMarkCatchM nowMs getAcct setAcct writeBatch who mk = setAcct a :=
+  emitMarkM_empty nowMs getAcct setAcct (fun ys => tryBoolM (writeBatch ys)) who mk t a ht ha he
+
+theorem emitMarkCatchM_write_err {ε : Type} (e : ε)
+    (nowMs : Except ε Nat) (getAcct : Except ε Acct) (setAcct : Acct → Except ε Unit)
+    (who : Who) (mk : Mark) (t : Nat) (a : Acct)
+    (ht : nowMs = pure t) (ha : getAcct = pure a) (hne : mk.items who t ≠ []) :
+    emitMarkCatchM nowMs getAcct setAcct (fun _ => throw e) who mk = setAcct (a.settle (mk.items who t) false) := by
+  refine emitMarkM_nonempty nowMs getAcct setAcct (fun _ => tryBoolM (throw e)) who mk t a false ht ha hne ?_
+  exact tryBoolM_err e
+
+example :
+    let w : Who := ⟨"t0", "r1", "r1", "h0-worker-7", "img", "c1"⟩
+    let res := (emitMarkCatchM (m := StateT Acct (Except String))
+      (pure 100) get set (fun _ => throw "disk full") w (.supervisor .renewed)).run ⟨2, 5, 0⟩
+    res.map (·.2.lost) = .ok 3 := by
+  decide +kernel
+
+theorem emitJournalCatchM_read_err {ε : Type} (e : ε) {S : Type}
+    (emitMark : S → Mark → Except ε Unit)
+    (sp : Option S) (model : String) (start : Nat) (path : String) :
+    emitJournalCatchM (fun _ => pure true) (fun _ => throw e) emitMark sp model start path =
+      sp.forM (emitMark · (journalMark model start journalReadErr)) := by
+  refine emitJournalM_read_err (fun _ => pure true) (fun p => tryOptM (throw e)) emitMark sp model start path rfl ?_
+  exact tryOptM_err e
+
+example :
+    let emitted : Except String (Option Mark) := (emitJournalCatchM (m := StateT (Option Mark) (Except String)) (S := Unit)
+      (fun _ => pure true)
+      (fun _ => throw "eperm")
+      (fun _ mk => set (some mk))
+      (some ()) "m0" 42 "/tmp/j").run none |>.map (·.2)
+    emitted = .ok (some (journalMark "m0" 42 journalReadErr)) := rfl
+
 end LungSpec.TelemetrySpoolPlan

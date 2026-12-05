@@ -17,15 +17,15 @@ def nowMs : IO Nat := do pure (timestampToMs (← Std.Time.Timestamp.now))
 
 /-- The spool of one run for one process (`role` names it in the instance), or `none` when the profile does not turn telemetry on. -/
 def open? (prof : Json) (id role : String) : IO (Option Spool) :=
-  openM
-    (fun args => (some <$> IO.Process.output args) <|> pure none)
+  openCatchM
+    IO.Process.output
     (fun k => IO.getEnv k)
     IO.Process.getPID
     (fun plan => do pure { plan, acct := ← IO.mkRef initAcct })
     prof id role
 
 private def appendLocked (path : String) (rights : IO.FileRight) (format : String → String) : IO Unit :=
-  appendLockedM
+  appendLockedFinallyM
     (fun p => IO.FS.Handle.mk p .append)
     (fun p r => IO.setAccessRights p r)
     (·.lock)
@@ -33,7 +33,6 @@ private def appendLocked (path : String) (rights : IO.FileRight) (format : Strin
     (fun h s => h.putStr s)
     (·.flush)
     (·.unlock)
-    (fun a f => try a finally f)
     path rights format
 
 /-- Write one batch whole, under the file's lock; throws on any fault (the caller counts it). -/
@@ -48,11 +47,11 @@ private def write (sp : Spool) (xs : List (Nat × TelemetryEvent.Kind)) : IO Uni
 
 /-- Report a transition: its events (`Mark.items`) are appended. Total: a failure is counted, never raised. -/
 def emitMark (sp : Spool) (m : Mark) : IO Unit :=
-  emitMarkM
+  emitMarkCatchM
     nowMs
     sp.acct.get
     sp.acct.set
-    (fun ys => (do write sp ys; pure true) <|> pure false)
+    (write sp)
     sp.plan.who m
 
 /-- `emitMark` for a spool that may be off. -/
@@ -63,9 +62,9 @@ def emitRun (sp : Option Spool) (e : VbmDispatcher.RunEvent) : IO Unit := emit s
 
 /-- The journal of the run: its file's bytes (`none` when there is no file, `some none` when it cannot be read). -/
 def emitJournal (sp : Option Spool) (model : String) (start : Nat) (path : String) : IO Unit :=
-  emitJournalM
+  emitJournalCatchM
     (fun p => System.FilePath.pathExists p)
-    (fun p => (some <$> IO.FS.readBinFile p) <|> pure none)
+    (fun p => IO.FS.readBinFile p)
     emitMark
     sp model start path
 
