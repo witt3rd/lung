@@ -1,0 +1,23 @@
+{
+  "initiative_id": "daf76b5a-8ece-46cf-8498-57033e894a7c",
+  "initiative_slug": "I-04",
+  "assessment": {
+    "current_state": "Re-evaluating HEAD (f9e0ab345) against .land/areas.json shows: (1) wave 64's two .land/areas.json items (i04-w64-areas-json-move-keyresults-goldens-rollhost and i04-w64-areas-json-prune-stale-patterns) and wave 75's chained item (i04-w75-areas-json-move-voicechannel-to-gateway) remain pending; (2) one new test script landed since plan-I-04-77.json at commit 06414de: scripts/test_edge_gateway.sh (offline contract tests for ui/src/lib/server/edge-gateway.ts, 10 cases, zero network calls), which currently falls into agent-core instead of ui and is not executed in ui's Tier 1 steps; (3) spec/LungSpec/TelemetryOtlp.lean (added at 9361f0f) already matches telemetry's spec/LungSpec/Telemetry*.lean glob and is excluded from agent-core; (4) all other 74 non-e2e scripts/test_*.sh scripts on disk match 1-to-1 between their area paths and steps (with test_work.sh shared by orchestrate and work-launch); and (5) all 10 multi-area files (HostProfileDb, OrchestrateWorkspace, PoolQueue, Ports, Store, TelemetrySpool, test_work.sh, SortCore, StewardOnboardWake, StorePlan) are intentionally shared across their exact consumer areas.",
+    "rationale": "With waves 64 and 75 still pending on .land/areas.json, only one new area-routing gap exists on HEAD: scripts/test_edge_gateway.sh falls into agent-core and is not run by ui's Tier 1 step. Adding a single small item chained after i04-w75-areas-json-move-voicechannel-to-gateway routes scripts/test_edge_gateway.sh out of agent-core into ui and runs it in ui's run-tests-parallel invocation without introducing concurrent .land/areas.json rebase conflicts.",
+    "priorities": "P0: allow wave 64 (i04-w64-areas-json-move-keyresults-goldens-rollhost -> i04-w64-areas-json-prune-stale-patterns) and wave 75 (i04-w75-areas-json-move-voicechannel-to-gateway) to land cleanly, then move scripts/test_edge_gateway.sh from agent-core to ui and wire it into ui's Tier 1 step.",
+    "risks": "Minimal: chaining onto i04-w75-areas-json-move-voicechannel-to-gateway prevents any concurrent .land/areas.json rebase conflict; scripts/test_edge_gateway.sh already passes offline (10 cases) in <1s."
+  },
+  "items": [
+    {
+      "slug": "i04-w78-areas-json-move-test-edge-gateway-to-ui",
+      "title": "Area split P0 (.land/areas.json): move scripts/test_edge_gateway.sh from agent-core to ui and run it in ui Tier 1",
+      "files": [
+        ".land/areas.json"
+      ],
+      "deps": [
+        "i04-w75-areas-json-move-voicechannel-to-gateway"
+      ],
+      "priority": 0
+    }
+  ]
+}
