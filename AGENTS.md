@@ -79,5 +79,10 @@ There is no human reviewer: the gates are the reviewer. Tier 1 is fast and best-
 ## Context is golden
 Context window economy and prompt-cache coherence are first-class goals alongside safety, correctness and efficiency (`docs/decisions/0002-context-economy.md`): every request extends the previous one byte for byte; tool results are bounded at admission and immutable afterwards; full content lives out of line.
 
+## Releases & Downstream App Framework Upgrades
+- **Cutting a signed release (`vX.Y.Z`):** Set `VERSION`, declare `rc/vX.Y.Z` (`LAND_SIGNING_KEY=<key> .land/tool/bin/land-release --declare`), run the full `LAND_RC=1` release-candidate suite + `scoreboard.sh --check` + `cgate.py`, fix any escapes on `main` and fast-forward/cherry-pick to `rc/vX.Y.Z`, then tag & push with `LAND_SIGNING_KEY=<key> .land/tool/bin/land-release --push` on the host that holds the release key (see `.agents/skills/release-a-library/SKILL.md`).
+- **Upgrading Lung App Framework products (`loamis`, `co-opt`, ...):** Run `scripts/lung-upgrade <app-repo-dir> --ref vX.Y.Z` to sync `@lung/ui` + `@lung/ui/server` into `web/vendor/lung-ui/`, bump `ghcr.io/witt3rd/lung-worker:vX.Y.Z` in any `Dockerfile`, and record the pinned tag/SHA in `lung-app.json`, then land via `.land/land-direct` and apply any new `pool/migrations/*.json` with `pgroll`.
+- **Anti-spin & spec-to-wire rule (decision 0085, `LungSpec.WaveProgressGate`):** Specs land first, then wiring follows. Initiatives must move Goal Key Results or touch runtime/product boundaries (`impl/`, `web/`, `ui/`, `gateway/`, `cloud/`, `pool/`, `substrate/`, `scripts/`); `>= 2` consecutive spec-only waves with zero runtime wiring halt automatic planning and escalate to an Owner Ask.
+
 ## Layout
 `spec/` specs (`LungSpec`) · `impl/` Lean (`Lung`) · `substrate/` C23 (the trusted, unverified part) · `vendor/` pinned `vbm-*` libraries · `.land/` `vbm-land` (`land-direct`, `pins.lock`, `land-ledger`) · `docs/` decisions, trust boundary · `scripts/` gates.
