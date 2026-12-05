@@ -1,5 +1,6 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { runChatTurn, type ChatRuntimeEvent } from "../ui/src/lib/server/chat-runtime.ts";
+import { handleLungGateway, type EdgeGatewayConfig } from "../ui/src/lib/server/edge-gateway.ts";
 import crypto from "node:crypto";
 import http from "node:http";
 import { execFile, spawn } from "node:child_process";
@@ -7947,6 +7948,126 @@ select jsonb_build_object(
         return failClosed(res, headers, viewName, r);
       }
       return sendJson(res, 200, headers, r.json);
+    }
+
+    // Decision 0086: delegate any `/v1/*` route not handled by a LAN-specific override directly
+    // to the single shared `@lung/ui/server` `handleLungGateway` core over injected `psql` + local-auth ports.
+    // This gives LAN automatic parity with every Cloud RPC/view/command (`files.v1`, `attachments.v1`,
+    // `goal-create`, `initiative-create`, `secret-deposit`, etc.) with zero duplicate SQL or JSON remapping.
+    if (url.pathname.startsWith("/v1/")) {
+      const rpcPort: NonNullable<EdgeGatewayConfig["rpc"]> = async (rpcName, payload) => {
+        if (!/^[a-z0-9_]+$/.test(rpcName)) {
+          return { ok: false, status: 400, detail: `invalid rpc name: ${rpcName}` };
+        }
+        const entries = Object.entries(payload).filter(([k]) => /^[a-z0-9_]+$/.test(k));
+        const argExprs: string[] = [];
+        const vars: Array<[string, string]> = [];
+        for (let i = 0; i < entries.length; i++) {
+          const [k, v] = entries[i];
+          const vn = `a${i}`;
+          if (v === null || v === undefined) {
+            argExprs.push(`${k} => null`);
+          } else if (typeof v === "boolean") {
+            argExprs.push(`${k} => ${v ? "true" : "false"}`);
+          } else if (typeof v === "number") {
+            argExprs.push(`${k} => ${Number.isFinite(v) ? String(v) : "0"}`);
+          } else if (typeof v === "object") {
+            vars.push([vn, JSON.stringify(v)]);
+            argExprs.push(`${k} => :'${vn}'::jsonb`);
+          } else {
+            vars.push([vn, String(v)]);
+            argExprs.push(`${k} => :'${vn}'`);
+          }
+        }
+        const sql = `select public.${rpcName}(${argExprs.join(", ")})::text;`;
+        const r = await runPsql(sql, vars, true);
+        if (!r.ok) {
+          const msg = (r.error || "").trim();
+          const st = msg.includes("forbidden") ? 403 : msg.includes("bad_request") ? 400 : 503;
+          return { ok: false, status: st, detail: msg || "rpc_failed" };
+        }
+        return { ok: true, data: r.json };
+      };
+
+      const authPort: NonNullable<EdgeGatewayConfig["authenticate"]> = async () => {
+        if (currentPrincipal) {
+          return {
+            auth_required: false,
+            approved: true,
+            supabase_url: null,
+            supabase_anon_key: null,
+            principal: {
+              principal_id: currentPrincipal.principal_id,
+              tenant_id: currentPrincipal.tenant_id,
+              kind: currentPrincipal.kind,
+              status: currentPrincipal.status,
+              display_name: currentPrincipal.display_name,
+              email: currentPrincipal.email ?? "local@lung",
+              memberships: currentPrincipal.memberships,
+            },
+          };
+        }
+        // Local/tailnet operator mode when auth is not enforced
+        const r = await runPsql(
+          `select jsonb_build_object(
+            'principal_id', p.principal_id::text, 'tenant_id', p.tenant_id::text,
+            'kind', p.kind, 'status', p.status, 'display_name', p.display_name,
+            'email', coalesce(p.metadata->>'email', 'local@lung'),
+            'memberships', coalesce((
+              select jsonb_agg(jsonb_build_object('scope_id', sm.scope_id::text, 'scope_slug', s.slug, 'role', sm.role))
+              from lung.scope_memberships sm join lung.scopes s on s.scope_id = sm.scope_id
+              where sm.principal_id = p.principal_id
+            ), '[]'::jsonb)
+          )::text from lung.principals p where p.status = 'active' order by p.created_at asc limit 1;`,
+          [],
+          true,
+        );
+        const pObj = r.ok && typeof r.json === "object" && r.json !== null ? (r.json as Record<string, unknown>) : {
+          principal_id: "00000000-0000-0000-0000-000000000000",
+          tenant_id: "00000000-0000-0000-0000-000000000000",
+          kind: "human",
+          status: "active",
+          display_name: "Local Operator",
+          email: "local@lung",
+          memberships: [{ scope_id: "00000000-0000-7000-9000-000000000001", scope_slug: "portfolio", role: "owner" }],
+        };
+        return {
+          auth_required: false,
+          approved: true,
+          supabase_url: null,
+          supabase_anon_key: null,
+          principal: pObj,
+        };
+      };
+
+      const rawBody = req.method === "GET" || req.method === "HEAD" ? undefined : await readBody(req);
+      const reqHeaders = new Headers();
+      for (const [k, v] of Object.entries(req.headers)) {
+        if (typeof v === "string") reqHeaders.set(k, v);
+        else if (Array.isArray(v)) reqHeaders.set(k, v.join(", "));
+      }
+      const webReq = new Request(url.toString(), {
+        method: req.method,
+        headers: reqHeaders,
+        body: rawBody && rawBody.length > 0 ? rawBody : undefined,
+      });
+      const restPath = url.pathname.slice("/v1/".length);
+      const edgeCfg: EdgeGatewayConfig = {
+        tenant,
+        supabaseUrl: "",
+        supabaseAnonKey: "",
+        supabaseSecretKey: "",
+        rpc: rpcPort,
+        authenticate: authPort,
+      };
+      const webResp = await handleLungGateway(webReq, restPath, edgeCfg);
+      const respText = await webResp.text();
+      res.writeHead(webResp.status, {
+        ...headers,
+        "content-type": webResp.headers.get("content-type") ?? "application/json; charset=utf-8",
+      });
+      res.end(respText);
+      return;
     }
 
     if (req.method !== "GET") {

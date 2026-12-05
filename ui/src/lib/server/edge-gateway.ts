@@ -1211,4 +1211,4 @@ export async function handleLungGateway(request: Request, cfg: EdgeGatewayConfig
 	return jsonResp(404, { error: 'not_found', path: pathname });
 }
 
-export { runChatTurn, type ChatProfile, type ChatRuntimeEvent, type ChatRuntimePorts } from './chat-runtime.js';
+export { runChatTurn, type ChatProfile, type ChatRuntimeEvent, type ChatRuntimePorts } from './chat-runtime.ts';
