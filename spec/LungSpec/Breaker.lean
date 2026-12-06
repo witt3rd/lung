@@ -1,3 +1,4 @@
+import Std.Time
 import LungSpec.Policy
 /-! # The call breaker as a spec (decision 0007: the deciding leaves the handler)
 
@@ -229,5 +230,166 @@ theorem checkM_calls {m : Type → Type} [Monad m] [LawfulMonad m]
     (hh : getEnv "HOME" = pure h) :
     checkM getEnv checkAt = checkAt capEnv (logPathOf lh h) := by
   simp [checkM, logPathM, hcap, hlh, hh]
+
+
+/-! ## Hook-bundle assembly and `IO` wrappers (`BreakerHooks`, `logPathH`, `checkAtH`, `checkH`, `ioHooks`) -/
+
+/-- Effect ports for the call breaker (`IO` or a deterministic test monad). -/
+structure BreakerHooks (m : Type → Type) where
+  getEnv       : String → m (Option String)
+  createDirAll : System.FilePath → m Unit
+  nowMs        : m Nat
+  pathExists   : System.FilePath → m Bool
+  readFile     : System.FilePath → m String
+  appendFile   : System.FilePath → String → m Unit
+
+/-- Assemble a `BreakerHooks` bundle from its effect ports. -/
+def mkBreakerHooks {m : Type → Type}
+    (getEnv : String → m (Option String))
+    (createDirAll : System.FilePath → m Unit)
+    (nowMs : m Nat)
+    (pathExists : System.FilePath → m Bool)
+    (readFile : System.FilePath → m String)
+    (appendFile : System.FilePath → String → m Unit) : BreakerHooks m :=
+  { getEnv, createDirAll, nowMs, pathExists, readFile, appendFile }
+
+/-- Resolve the breaker log path from `h.getEnv`. -/
+def logPathH {m : Type → Type} [Monad m] (h : BreakerHooks m) : m System.FilePath := do
+  pure (← logPathM h.getEnv)
+
+/-- Check and record one call at `path` against `capEnv` through `h`. -/
+def checkAtH {m : Type → Type} [Monad m] (h : BreakerHooks m)
+    (capEnv : Option String) (path : System.FilePath) : m (Except String Unit) :=
+  checkAtM
+    (h.createDirAll (path.parent.getD "."))
+    h.nowMs
+    (do if ← h.pathExists path then h.readFile path else pure "")
+    (h.appendFile path)
+    capEnv
+
+/-- Check and record one call using `h.getEnv` and `checkAtH h`. -/
+def checkH {m : Type → Type} [Monad m] (h : BreakerHooks m) : m (Except String Unit) :=
+  checkM h.getEnv (fun cap p => checkAtH h cap p)
+
+theorem logPathH_const {m : Type → Type} [Monad m] [LawfulMonad m]
+    (h : BreakerHooks m) (lh home : Option String)
+    (hlh : h.getEnv "LUNG_HOME" = pure lh) (hh : h.getEnv "HOME" = pure home) :
+    logPathH h = pure (System.FilePath.mk (logPathOf lh home)) := by
+  simp [logPathH, logPathM, hlh, hh]
+
+theorem checkAtH_ok {m : Type → Type} [Monad m] [LawfulMonad m]
+    (h : BreakerHooks m) (capEnv : Option String) (path : System.FilePath)
+    (existsB : Bool) (now : Nat) (text l : String)
+    (hmk : h.createDirAll (path.parent.getD ".") = pure ())
+    (hnow : h.nowMs = pure now)
+    (hex : h.pathExists path = pure existsB)
+    (hread : existsB = true → h.readFile path = pure text)
+    (htext : existsB = false → text = "")
+    (hp : permit capEnv text now = .ok l) :
+    checkAtH h capEnv path = (h.appendFile path l >>= fun _ => pure (.ok ())) := by
+  cases existsB with
+  | false =>
+    have ht : text = "" := htext rfl
+    subst ht
+    refine checkAtM_ok _ _ _ _ capEnv now "" l hmk hnow ?_ hp
+    simp [hex]
+  | true =>
+    have hr : h.readFile path = pure text := hread rfl
+    refine checkAtM_ok _ _ _ _ capEnv now text l hmk hnow ?_ hp
+    simp [hex, hr]
+
+theorem checkAtH_error {m : Type → Type} [Monad m] [LawfulMonad m]
+    (h : BreakerHooks m) (capEnv : Option String) (path : System.FilePath)
+    (existsB : Bool) (now : Nat) (text why : String)
+    (hmk : h.createDirAll (path.parent.getD ".") = pure ())
+    (hnow : h.nowMs = pure now)
+    (hex : h.pathExists path = pure existsB)
+    (hread : existsB = true → h.readFile path = pure text)
+    (htext : existsB = false → text = "")
+    (hp : permit capEnv text now = .error why) :
+    checkAtH h capEnv path = pure (.error why) := by
+  cases existsB with
+  | false =>
+    have ht : text = "" := htext rfl
+    subst ht
+    refine checkAtM_error _ _ _ _ capEnv now "" why hmk hnow ?_ hp
+    simp [hex]
+  | true =>
+    have hr : h.readFile path = pure text := hread rfl
+    refine checkAtM_error _ _ _ _ capEnv now text why hmk hnow ?_ hp
+    simp [hex, hr]
+
+theorem checkAtH_bounded (h : BreakerHooks Id) (capEnv : Option String) (path : System.FilePath)
+    (text : String)
+    (htext : text = if Id.run (h.pathExists path) then Id.run (h.readFile path) else "")
+    (hok : checkAtH h capEnv path = pure (.ok ())) :
+    recent (Id.run h.nowMs :: parseLog text) (Id.run h.nowMs) windowMs ≤ capOf capEnv := by
+  apply checkAtM_bounded capEnv (Id.run h.nowMs) text
+  have hunit : h.createDirAll (path.parent.getD ".") = pure () := rfl
+  have hnow : h.nowMs = pure (Id.run h.nowMs) := rfl
+  have hread : (do if ← h.pathExists path then h.readFile path else pure "") = pure text := by
+    subst htext
+    cases h.pathExists path <;> rfl
+  have happ : h.appendFile path = fun _ => pure () := funext (fun _ => rfl)
+  unfold checkAtH at hok
+  rw [hunit, hnow, hread, happ] at hok
+  exact hok
+
+theorem checkH_calls {m : Type → Type} [Monad m] [LawfulMonad m]
+    (h : BreakerHooks m) (capEnv lh home : Option String)
+    (hcap : h.getEnv "LUNG_CALLS_PER_HOUR" = pure capEnv)
+    (hlh : h.getEnv "LUNG_HOME" = pure lh)
+    (hh : h.getEnv "HOME" = pure home) :
+    checkH h = checkAtH h capEnv (logPathOf lh home) := by
+  exact checkM_calls h.getEnv (fun cap p => checkAtH h cap p) capEnv lh home hcap hlh hh
+
+/-- Concrete `IO` binding of `BreakerHooks` over `IO.getEnv`, `IO.FS`, and `Std.Time.Timestamp.now`. -/
+def ioHooks : BreakerHooks IO :=
+  mkBreakerHooks
+    (fun k => IO.getEnv k)
+    IO.FS.createDirAll
+    (do pure (← Std.Time.Timestamp.now).toMillisecondsSinceUnixEpoch.val.toNat)
+    (fun p => p.pathExists)
+    IO.FS.readFile
+    (fun path line => do
+      let h ← IO.FS.Handle.mk path .append
+      h.putStr line
+      h.flush)
+
+/-- Concrete `IO` breaker log path (`LUNG_HOME/calls.log`, else `(HOME or ".")/.lung/calls.log`). -/
+def ioLogPath : IO System.FilePath :=
+  logPathH ioHooks
+
+/-- Concrete `IO` check-and-record at `path` against `capEnv`. -/
+def ioCheckAt (capEnv : Option String) (path : System.FilePath) : IO (Except String Unit) :=
+  checkAtH ioHooks capEnv path
+
+/-- Concrete `IO` check-and-record using `LUNG_CALLS_PER_HOUR`, `LUNG_HOME`, and `HOME`. -/
+def ioCheck : IO (Except String Unit) :=
+  checkH ioHooks
+
+theorem ioLogPath_eq : ioLogPath = logPathH ioHooks := rfl
+
+theorem ioCheckAt_eq (capEnv : Option String) (path : System.FilePath) :
+    ioCheckAt capEnv path = checkAtH ioHooks capEnv path := rfl
+
+theorem ioCheck_eq : ioCheck = checkH ioHooks := rfl
+
+/-- Non-vacuity: `logPathH`, `checkAtH`, and `checkH` witness concrete `Id` hooks and `ioLogPath_eq`/`ioCheck_eq`. -/
+example :
+    let h : BreakerHooks Id :=
+      mkBreakerHooks
+        (fun k => if k == "LUNG_CALLS_PER_HOUR" then some "1" else if k == "LUNG_HOME" then some "/l" else some "/h")
+        (fun _ => ())
+        1000
+        (fun _ => false)
+        (fun _ => "")
+        (fun _ _ => ())
+    logPathH h = System.FilePath.mk "/l/calls.log" ∧
+      checkH h = checkAtH h (some "1") "/l/calls.log" ∧
+      ioLogPath = logPathH ioHooks ∧
+      ioCheck = checkH ioHooks := by
+  refine ⟨rfl, ?_, ioLogPath_eq, ioCheck_eq⟩
+  exact checkH_calls _ (some "1") (some "/l") (some "/h") rfl rfl rfl
 
 end LungSpec.Breaker
