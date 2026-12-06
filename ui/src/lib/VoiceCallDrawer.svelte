@@ -62,13 +62,22 @@
         const t = track as { kind?: string; attach?: (el?: HTMLMediaElement) => HTMLMediaElement };
         if (t?.kind === "audio" && t.attach && audioEl) {
           t.attach(audioEl);
+          void audioEl.play().catch(() => {});
         }
       });
       room.on("disconnected", () => {
         lkRoom = null;
         setState("ended");
       });
+      // Unlock mobile browser audio playback inside the click user-gesture before connecting
+      if (audioEl) {
+        audioEl.muted = false;
+        void audioEl.play().catch(() => {});
+      }
       await room.connect(tok.url, tok.token);
+      if (typeof (room as unknown as { startAudio?: () => Promise<void> }).startAudio === "function") {
+        await (room as unknown as { startAudio: () => Promise<void> }).startAudio().catch(() => {});
+      }
       await room.localParticipant.setMicrophoneEnabled(true);
       lkRoom = room;
       muted = false;
@@ -110,7 +119,7 @@
 </script>
 
 <span class="voice-inline-wrap">
-  <audio bind:this={audioEl} autoplay></audio>
+  <audio bind:this={audioEl} autoplay playsinline></audio>
   {#if callState === "live"}
     <button
       type="button"

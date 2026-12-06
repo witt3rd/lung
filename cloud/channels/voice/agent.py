@@ -292,8 +292,35 @@ async def entrypoint(ctx: JobContext) -> None:
 
     ctx.room.on("disconnected", _on_disconnect)
     session.on("close", _on_disconnect)
+    session.on(
+        "user_input_transcribed",
+        lambda ev: logger.info(
+            "voice STT transcribed room=%s final=%s text=%r",
+            ctx.room.name,
+            getattr(ev, "is_final", None),
+            getattr(ev, "transcript", ""),
+        ),
+    )
 
+    logger.info(
+        "voice session starting room=%s profile=%s session_id=%s stt=%s tts=%s(%s)",
+        ctx.room.name,
+        profile,
+        session_id,
+        stt_model,
+        tts_model,
+        tts_voice,
+    )
     await session.start(agent=Agent(instructions=""), room=ctx.room)
+    try:
+        greeting = (
+            "Steward connected. Go ahead."
+            if profile == "steward"
+            else "Loamis connected. How can I help?"
+        )
+        await session.say(greeting, allow_interruptions=True, add_to_chat_ctx=False)
+    except Exception:
+        logger.exception("voice greeting failed room=%s", ctx.room.name)
     try:
         await disconnected.wait()
     finally:
