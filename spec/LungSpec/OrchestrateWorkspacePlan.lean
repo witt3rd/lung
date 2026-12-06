@@ -534,4 +534,72 @@ example : Id.run (cleanupM (m := Id) (fun _ => pure false) (fun _ => pure ())
       { repo := "/r", path := "/wt/t1", branch := "agent/t1", scratch := "/k/t1", base := "abc" } false) = [] := by
   decide +kernel
 
+/-! ## IO-specialized workspace port wrappers (`ioExec`, `ioGit`, `ioPrepare`, `ioKeepPatch`, `ioCleanup`) -/
+
+/-- Run a command in `IO`; stdout, stderr, and exit code, never throwing on a non-zero exit. -/
+def ioExec (cmd : String) (args : Array String) (cwd : Option String := none)
+    (env : Array (String × Option String) := #[]) : IO (UInt32 × String × String) :=
+  execM IO.Process.output cmd args cwd env
+
+/-- Run `git` in `dir` in `IO`: stdout on exit 0, else trimmed stderr. -/
+def ioGit (dir : String) (args : Array String) (env : Array (String × Option String) := #[]) :
+    IO (Except String String) :=
+  gitM (fun c a cwd e => ioExec c a cwd e) dir args env
+
+/-- Make the workspace in `IO`. `onMade` receives the `Workspace` before `git worktree add` runs so cleanup can run after a partial failure. -/
+def ioPrepare (sp : Spec) (onMade : Workspace → IO Unit) : IO (Except String Workspace) :=
+  prepareM (m := IO) (fun p => System.FilePath.pathExists p) (fun p => IO.FS.createDirAll p)
+    (fun d a e => ioGit d a e) (fun c a cwd e => ioExec c a cwd e) sp onMade
+
+/-- Write `change.patch` in `IO` using a throwaway index, falling back to `git diff` if plumbing fails, then remove the throwaway index. -/
+def ioKeepPatch (ws : Workspace) : IO Unit :=
+  keepPatchM (m := IO) (fun d a e => ioGit d a e) (fun p s => IO.FS.writeFile p s)
+    (fun p => try IO.FS.removeFile p catch _ => pure ()) ws
+
+/-- Tear the workspace down in `IO`. Idempotent; `branchDeleteArgs` runs only when `branchGoes landed` is true. -/
+def ioCleanup (ws : Workspace) (landed : Bool) : IO (List String) :=
+  cleanupM (m := IO) (fun p => System.FilePath.pathExists p) ioKeepPatch (fun d a e => ioGit d a e) ws landed
+
+/-- `ioExec` delegates to `execM IO.Process.output`. -/
+theorem ioExec_eq (cmd : String) (args : Array String) (cwd : Option String)
+    (env : Array (String × Option String)) :
+    ioExec cmd args cwd env = execM IO.Process.output cmd args cwd env := rfl
+
+/-- `ioGit` delegates to `gitM ioExec`. -/
+theorem ioGit_eq (dir : String) (args : Array String) (env : Array (String × Option String)) :
+    ioGit dir args env = gitM (fun c a cwd e => ioExec c a cwd e) dir args env := rfl
+
+/-- `ioPrepare` delegates to `prepareM` with `System.FilePath.pathExists`, `IO.FS.createDirAll`, `ioGit`, and `ioExec`. -/
+theorem ioPrepare_eq (sp : Spec) (onMade : Workspace → IO Unit) :
+    ioPrepare sp onMade =
+      prepareM (m := IO) (fun p => System.FilePath.pathExists p) (fun p => IO.FS.createDirAll p)
+        (fun d a e => ioGit d a e) (fun c a cwd e => ioExec c a cwd e) sp onMade := rfl
+
+/-- `ioKeepPatch` delegates to `keepPatchM` with `ioGit`, `IO.FS.writeFile`, and best-effort `IO.FS.removeFile`. -/
+theorem ioKeepPatch_eq (ws : Workspace) :
+    ioKeepPatch ws =
+      keepPatchM (m := IO) (fun d a e => ioGit d a e) (fun p s => IO.FS.writeFile p s)
+        (fun p => try IO.FS.removeFile p catch _ => pure ()) ws := rfl
+
+/-- `ioCleanup` delegates to `cleanupM` with `System.FilePath.pathExists`, `ioKeepPatch`, and `ioGit`. -/
+theorem ioCleanup_eq (ws : Workspace) (landed : Bool) :
+    ioCleanup ws landed =
+      cleanupM (m := IO) (fun p => System.FilePath.pathExists p) ioKeepPatch (fun d a e => ioGit d a e) ws landed := rfl
+
+/-- Non-vacuity: `ioExec`, `ioGit`, `ioPrepare`, `ioKeepPatch`, and `ioCleanup` instantiate cleanly on concrete inputs. -/
+example :
+    let sp : Spec := { repo := "/r", id := "t1", root := "/wt", keep := "/k" }
+    let ws : Workspace := { repo := "/r", path := "/wt/t1", branch := "agent/t1", scratch := "/k/t1", base := "abc" }
+    ioExec "git" #["status"] none #[] = execM IO.Process.output "git" #["status"] none #[] ∧
+      ioGit "/r" #["status"] #[] = gitM (fun c a cwd e => ioExec c a cwd e) "/r" #["status"] #[] ∧
+      ioPrepare sp (fun _ => pure ()) =
+        prepareM (m := IO) (fun p => System.FilePath.pathExists p) (fun p => IO.FS.createDirAll p)
+          (fun d a e => ioGit d a e) (fun c a cwd e => ioExec c a cwd e) sp (fun _ => pure ()) ∧
+      ioKeepPatch ws =
+        keepPatchM (m := IO) (fun d a e => ioGit d a e) (fun p s => IO.FS.writeFile p s)
+          (fun p => try IO.FS.removeFile p catch _ => pure ()) ws ∧
+      ioCleanup ws false =
+        cleanupM (m := IO) (fun p => System.FilePath.pathExists p) ioKeepPatch (fun d a e => ioGit d a e) ws false :=
+  ⟨rfl, rfl, rfl, rfl, rfl⟩
+
 end LungSpec.OrchestrateWorkspacePlan
