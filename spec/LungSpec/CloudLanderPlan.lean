@@ -213,6 +213,70 @@ def pushFromEnvWithM {m : Type → Type} {ε : Type} [Monad m] [MonadExcept ε m
     (cfg : Config) (dir sha : String) : m Event :=
   pushFromEnvM getEnv mint (runSpawnCatchM runner) cfg dir sha
 
+/-- Environment overrides for Phase 2 (`--push`) from an `IssuedToken`. -/
+def pushEnvIssued (cfg : Config) (issued : IssuedToken) : Array (String × Option String) :=
+  pushEnv cfg issued.metadata.botIdentity issued.token
+
+/-- Phase 1 (`validate`) over an exception-throwing `runner` and `readFile` log reader. -/
+def validatePortM {m : Type → Type} {ε : Type} [Monad m] [MonadExcept ε m] [ToString ε]
+    (runner : IO.Process.SpawnArgs → m IO.Process.Output)
+    (readFile : String → m String)
+    (cfg : Config) (dir commit : String) : m Event :=
+  validateWithM runner (LungSpec.LanderSteps.tryReadLogOptM readFile) cfg dir commit
+
+/-- Phase 2 (`push`) over a transport, `runner`, and `bearer` string. -/
+def pushWithTransportM {m : Type → Type} {ε : Type} [Monad m] [MonadExcept ε m] [ToString ε]
+    (tr : TransportM m)
+    (runner : IO.Process.SpawnArgs → m IO.Process.Output)
+    (bearer : String) (cfg : Config) (dir sha : String) : m Event :=
+  pushWithM (fun b c r t => mintWithM tr b c r t) runner bearer cfg dir sha
+
+/-- Phase 2 (`push`) over a transport, `getEnv`, and `runner` resolving `cfg.bearerEnvVar`. -/
+def pushFromEnvTransportM {m : Type → Type} {ε : Type} [Monad m] [MonadExcept ε m] [ToString ε]
+    (getEnv : String → m (Option String))
+    (tr : TransportM m)
+    (runner : IO.Process.SpawnArgs → m IO.Process.Output)
+    (cfg : Config) (dir sha : String) : m Event :=
+  pushFromEnvWithM getEnv (fun b c r t => mintWithM tr b c r t) runner cfg dir sha
+
+/-- Phase 2 (`push`) over an HTTP transport `httpReq`, `getEnv`, and `runner`. -/
+def pushPortM {m : Type → Type} {ε : Type} [Monad m] [MonadExcept ε m] [ToString ε]
+    (httpReq : String → String → String → String → String → String → UInt32 → m String)
+    (getEnv : String → m (Option String))
+    (runner : IO.Process.SpawnArgs → m IO.Process.Output)
+    (cfg : Config) (dir sha : String) : m Event :=
+  pushFromEnvTransportM getEnv (fun m u h c b t => httpReq m u "" h c b t) runner cfg dir sha
+
+/-! ## Self-test check helpers -/
+
+/-- Exact `Repr`-based equality check for `VbmOrchestrator.Event`. -/
+def sameEvent (a b : Event) : Bool :=
+  toString (repr a) == toString (repr b)
+
+/-- Substring presence check (`sub` occurs in `s`). -/
+def hasSub (s sub : String) : Bool :=
+  (s.splitOn sub).length > 1
+
+/-- Check whether `ev` is `.pushed (.refused _)`. -/
+def isPushedRefused : Event → Bool
+  | .pushed (.refused _) => true
+  | _ => false
+
+/-- Check whether Phase 1 `SpawnArgs` has `["--validate", commit]` in `dir` and strips all push tokens. -/
+def validateSpawnArgsOk (sa : IO.Process.SpawnArgs) (dir commit : String) : Bool :=
+  sa.args == #["--validate", commit] &&
+  sa.cwd == some dir &&
+  sa.env.contains ("LUNG_LAND_TOKEN", none) &&
+  sa.env.contains ("GITHUB_TOKEN", none) &&
+  sa.env.contains ("GH_TOKEN", none)
+
+/-- Check whether Phase 2 `SpawnArgs` has `["--push", sha]` and carries `tok`, `botIdentity`, and `botEmail` in env. -/
+def pushSpawnArgsOk (sa : IO.Process.SpawnArgs) (sha tok botIdentity botEmail : String) : Bool :=
+  sa.args == #["--push", sha] &&
+  sa.env.contains ("LUNG_LAND_TOKEN", some tok) &&
+  sa.env.contains ("GIT_AUTHOR_NAME", some botIdentity) &&
+  sa.env.contains ("GIT_COMMITTER_EMAIL", some botEmail)
+
 /-! ## Theorems -/
 
 theorem validateEnv_strips_tokenEnvVar (cfg : Config) :
@@ -501,6 +565,72 @@ theorem pushFromEnvWithM_ok {m : Type → Type} {ε : Type} [Monad m] [LawfulMon
       pushWithM (ε := ε) mint runner bearer cfg dir sha :=
   pushFromEnvM_ok mint (runSpawnCatchM (ε := ε) runner) cfg dir sha bearer hn hb
 
+theorem pushEnvIssued_carries_token (cfg : Config) (issued : IssuedToken) :
+    (cfg.tokenEnvVar, some issued.token) ∈ (pushEnvIssued cfg issued).toList :=
+  pushEnv_carries_token cfg issued.metadata.botIdentity issued.token
+
+theorem validatePortM_throw {ε : Type} [ToString ε]
+    (readFile : String → Except ε String)
+    (cfg : Config) (dir commit : String) (err : ε) :
+    validatePortM (m := Except ε) (ε := ε) (fun _ => throw err) readFile cfg dir commit =
+      pure (.validated (.unavailable (toString err))) :=
+  validateWithM_throw (LungSpec.LanderSteps.tryReadLogOptM readFile) cfg dir commit err
+
+theorem pushWithTransportM_refusal {m : Type → Type} {ε : Type} [Monad m] [LawfulMonad m]
+    [MonadExcept ε m] [ToString ε]
+    (tr : TransportM m) (runner : IO.Process.SpawnArgs → m IO.Process.Output)
+    (bearer : String) (cfg : Config) (dir sha : String) (r : LandAuthRefusal)
+    (hpre : prepareMintCall bearer cfg.appConfig (landerTokenRequest cfg) = .error r) :
+    pushWithTransportM (ε := ε) tr runner bearer cfg dir sha =
+      pure (.pushed (.refused (refusalMessage r))) := by
+  simp [pushWithTransportM, pushWithM, pushM, mintWithM, mintM_preflight_error _ _ _ _ _ _ hpre]
+
+theorem pushFromEnvTransportM_blank_envName {m : Type → Type} {ε : Type} [Monad m] [LawfulMonad m]
+    [MonadExcept ε m] [ToString ε]
+    (getEnv : String → m (Option String))
+    (tr : TransportM m)
+    (runner : IO.Process.SpawnArgs → m IO.Process.Output)
+    (cfg : Config) (dir sha : String)
+    (h : (trimWs cfg.bearerEnvVar).isEmpty = true) :
+    pushFromEnvTransportM (ε := ε) getEnv tr runner cfg dir sha =
+      pure (.pushed (.refused (refusalMessage (.emptyField "bearerEnvVar")))) :=
+  pushFromEnvWithM_blank_envName getEnv (fun b c r t => mintWithM tr b c r t) runner cfg dir sha h
+
+theorem pushPortM_blank_envName {m : Type → Type} {ε : Type} [Monad m] [LawfulMonad m]
+    [MonadExcept ε m] [ToString ε]
+    (httpReq : String → String → String → String → String → String → UInt32 → m String)
+    (getEnv : String → m (Option String))
+    (runner : IO.Process.SpawnArgs → m IO.Process.Output)
+    (cfg : Config) (dir sha : String)
+    (h : (trimWs cfg.bearerEnvVar).isEmpty = true) :
+    pushPortM (ε := ε) httpReq getEnv runner cfg dir sha =
+      pure (.pushed (.refused (refusalMessage (.emptyField "bearerEnvVar")))) :=
+  pushFromEnvTransportM_blank_envName getEnv (fun m u h c b t => httpReq m u "" h c b t) runner cfg dir sha h
+
+theorem sameEvent_refl (e : Event) : sameEvent e e = true := by
+  simp [sameEvent]
+
+theorem hasSub_empty_right (s : String) : hasSub s "" = false := by
+  simp [hasSub, String.splitOn]
+
+theorem isPushedRefused_refused (why : String) : isPushedRefused (.pushed (.refused why)) = true := rfl
+theorem isPushedRefused_landed (sha : String) : isPushedRefused (.pushed (.landed sha)) = false := rfl
+
+theorem validateSpawnArgsOk_of_validateSpawnArgs (cfg : Config) (dir commit : String)
+    (hcmd : cfg.command = defaultCommandArgs)
+    (htok : cfg.tokenEnvVar = "LUNG_LAND_TOKEN") :
+    validateSpawnArgsOk (validateSpawnArgs cfg dir commit) dir commit = true := by
+  simp [validateSpawnArgsOk, validateSpawnArgs, landerSpawnArgs, validateArgs, argvOf,
+    commandOf, defaultCommandArgs, validateEnv, hcmd, htok]
+
+theorem pushSpawnArgsOk_of_pushSpawnArgs (cfg : Config) (dir sha tok botIdentity : String)
+    (hcmd : cfg.command = defaultCommandArgs)
+    (htok : cfg.tokenEnvVar = "LUNG_LAND_TOKEN")
+    (hmail : blank cfg.botEmail = false) :
+    pushSpawnArgsOk (pushSpawnArgs cfg dir sha botIdentity tok) sha tok botIdentity cfg.botEmail = true := by
+  simp [pushSpawnArgsOk, pushSpawnArgs, landerSpawnArgs, pushArgs, argvOf,
+    commandOf, defaultCommandArgs, pushEnv, hcmd, htok, hmail]
+
 /-! ## Non-vacuity witnesses -/
 
 private def sampleAppConfig : AppConfig :=
@@ -544,5 +674,21 @@ example : pushFromEnvWithM (m := Except String) (ε := String) (fun _ => pure no
     (fun _ _ _ _ => pure (.error .workerPhaseForbidden)) (fun _ => throw "should not run")
     sampleConfig "/wt" "sha" =
     .ok (.pushed (.refused "credential broker unavailable: unset bearer env var: LUNG_BROKER_TOKEN")) := rfl
+example : validatePortM (m := Except String) (ε := String) (fun _ => throw "spawn boom")
+    (fun _ => throw "no file") sampleConfig "/wt" "abc" =
+    .ok (.validated (.unavailable "spawn boom")) := rfl
+example : pushPortM (m := Except String) (ε := String)
+    (fun _ _ _ _ _ _ _ => throw "no http") (fun _ => pure none) (fun _ => throw "should not run")
+    { sampleConfig with bearerEnvVar := "  " } "/wt" "sha" =
+    .ok (.pushed (.refused "empty required field: bearerEnvVar")) := by
+  rw [pushPortM_blank_envName _ _ _ _ _ _ (by decide +kernel)]; rfl
+example : sameEvent (.validated (.passed "a")) (.validated (.passed "a")) = true :=
+  sameEvent_refl _
+example : hasSub "fatal: token tok99" "" = false :=
+  hasSub_empty_right _
+example : isPushedRefused (.pushed (.refused "x")) = true := rfl
+example : validateSpawnArgsOk (validateSpawnArgs sampleConfig "/wt" "c1") "/wt" "c1" = true := by decide +kernel
+example : pushSpawnArgsOk (pushSpawnArgs sampleConfig "/wt" "s1" "forge-lander[bot]" "tok")
+    "s1" "tok" "forge-lander[bot]" "lander@example.invalid" = true := by decide +kernel
 
 end LungSpec.CloudLanderPlan
