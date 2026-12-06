@@ -346,4 +346,155 @@ example : (renderM (m := Id) (fun _ => "") #[] #[]).run = "" := rfl
 
 example : (orientationM (m := Id) (fun _ => none)
     (fun _ => false) (fun _ => #[]) (fun _ => #[]) (fun _ _ => "nonempty") true (some "/tmp/work") true).run = "" := rfl
+
+/-! ### Hook-bundle wiring for `Lung.Instructions` (`InstructionHooks`, `mkInstructionHooks`, `*H`) -/
+
+/-- Effect callbacks required to assemble `agentsFiles`, `foundSkills`, `render`, and `orientation` without wrapper lambdas in `impl/`. -/
+structure InstructionHooks (m : Type → Type) where
+  pathExists     : System.FilePath → m Bool
+  isDir          : System.FilePath → m Bool
+  readDirNames   : System.FilePath → m (List String)
+  readFile       : System.FilePath → m String
+  realPathOrSelf : System.FilePath → m System.FilePath
+  getEnv         : String → m (Option String)
+
+/-- Assemble `InstructionHooks` from concrete `System.FilePath` / `IO.FS` / `IO.getEnv` primitives, keeping `try ... catch` fallback and directory entry name mapping in spec. -/
+def mkInstructionHooks {m base : Type → Type} {ε : Type} [Monad m] [MonadExcept ε m] [MonadLiftT base m]
+    {DirEntry : Type}
+    (pathExists : System.FilePath → base Bool)
+    (isDir : System.FilePath → base Bool)
+    (readDir : System.FilePath → m (Array DirEntry))
+    (entryFileName : DirEntry → String)
+    (readFile : System.FilePath → m String)
+    (realPath : System.FilePath → m System.FilePath)
+    (getEnv : String → base (Option String)) :
+    InstructionHooks m where
+  pathExists := fun p => liftM (pathExists p)
+  isDir := fun p => liftM (isDir p)
+  readDirNames := fun root => do
+    let entries ← try readDir root catch _ => pure #[]
+    pure (entries.toList.map entryFileName)
+  readFile := readFile
+  realPathOrSelf := fun p => try realPath p catch _ => pure p
+  getEnv := fun k => liftM (getEnv k)
+
+/-- Hook-bundled `agentsFiles`. -/
+def agentsFilesH {m : Type → Type} [Monad m]
+    (h : InstructionHooks m) (workdir : System.FilePath) : m (Array System.FilePath) :=
+  agentsFilesM h.pathExists workdir
+
+/-- Hook-bundled `foundSkills`. -/
+def foundSkillsH {m : Type → Type} [Monad m]
+    (h : InstructionHooks m) (workdir : System.FilePath) (noSkills : Bool := false) : m (Array Skill) :=
+  foundSkillsM h.isDir h.readDirNames h.pathExists h.readFile h.realPathOrSelf noSkills workdir
+
+/-- Hook-bundled `render`. -/
+def renderH {m : Type → Type} [Monad m]
+    (h : InstructionHooks m) (agents : Array System.FilePath) (found : Array Skill) : m String :=
+  renderM h.readFile agents found
+
+/-- Hook-bundled `orientation`. -/
+def orientationH {m : Type → Type} [Monad m]
+    (h : InstructionHooks m) (workdir : Option String) (withSkills : Bool)
+    (noOrient : Bool := false) (noSkills : Bool := false) : m String :=
+  orientationM h.getEnv h.pathExists (agentsFilesH h) (fun w => foundSkillsH h w noSkills) (renderH h)
+    noOrient workdir withSkills
+
+/-! ### Hook-bundle theorems and non-vacuity witnesses (`InstructionHooks`) -/
+
+theorem mkInstructionHooks_adapters {m base : Type → Type} {ε : Type} [Monad m] [MonadExcept ε m] [MonadLiftT base m]
+    {DirEntry : Type}
+    (pathExists : System.FilePath → base Bool)
+    (isDir : System.FilePath → base Bool)
+    (readDir : System.FilePath → m (Array DirEntry))
+    (entryFileName : DirEntry → String)
+    (readFile : System.FilePath → m String)
+    (realPath : System.FilePath → m System.FilePath)
+    (getEnv : String → base (Option String))
+    (p : System.FilePath) (k : String) :
+    let h := mkInstructionHooks (m := m) (base := base) (ε := ε)
+      pathExists isDir readDir entryFileName readFile realPath getEnv
+    h.pathExists p = liftM (pathExists p) ∧
+    h.isDir p = liftM (isDir p) ∧
+    h.readFile = readFile ∧
+    h.realPathOrSelf p = (try realPath p catch _ => pure p) ∧
+    h.getEnv k = liftM (getEnv k) :=
+  ⟨rfl, rfl, rfl, rfl, rfl⟩
+
+/-- When no candidate `AGENTS.md` exists, `agentsFilesH` returns `#[]`. -/
+theorem agentsFilesH_empty {m : Type → Type} [Monad m] [LawfulMonad m]
+    (h : InstructionHooks m) (hempty : h.pathExists = fun _ => pure false)
+    (workdir : System.FilePath) :
+    agentsFilesH h workdir = pure #[] := by
+  simp [agentsFilesH, hempty, agentsFilesM_empty]
+
+/-- When `noSkills = true`, `foundSkillsH` returns `#[]`. -/
+theorem foundSkillsH_off {m : Type → Type} [Monad m] [LawfulMonad m]
+    (h : InstructionHooks m) (workdir : System.FilePath) :
+    foundSkillsH h workdir true = pure #[] :=
+  foundSkillsM_off h.isDir h.readDirNames h.pathExists h.readFile h.realPathOrSelf workdir
+
+/-- When no scan root is a directory, `foundSkillsH` returns `#[]`. -/
+theorem foundSkillsH_non_dir {m : Type → Type} [Monad m] [LawfulMonad m]
+    (h : InstructionHooks m) (hnd : h.isDir = fun _ => pure false)
+    (workdir : System.FilePath) (noSkills : Bool) :
+    foundSkillsH h workdir noSkills = pure #[] := by
+  simp [foundSkillsH, hnd, foundSkillsM_non_dir]
+
+/-- With no `AGENTS.md` files and no skills, `renderH` returns `""` without reading any file. -/
+theorem renderH_empty {m : Type → Type} [Monad m] [LawfulMonad m]
+    (h : InstructionHooks m) :
+    renderH h #[] #[] = pure "" :=
+  renderM_empty h.readFile
+
+/-- When `noOrient = true`, `orientationH` returns `""` without reading `AGENTS.md` files, extra files, or skills. -/
+theorem orientationH_off {m : Type → Type} [Monad m] [LawfulMonad m]
+    (h : InstructionHooks m) (workdir : Option String) (withSkills : Bool) (noSkills : Bool) :
+    orientationH h workdir withSkills true noSkills = (do
+      let _ ← h.getEnv "LUNG_ORIENT_FILES"
+      pure "") :=
+  orientationM_off h.getEnv h.pathExists (agentsFilesH h) (fun w => foundSkillsH h w noSkills) (renderH h)
+    workdir withSkills
+
+/-- When `withSkills = false` and `noOrient = false`, `orientationH` skips skill discovery. -/
+theorem orientationH_no_skills {m : Type → Type} [Monad m] [LawfulMonad m]
+    (h : InstructionHooks m) (filesEnv : Option String) (w : String) (noSkills : Bool)
+    (henv : h.getEnv = fun k => pure (if k == "LUNG_ORIENT_FILES" then filesEnv else none))
+    (hextras : (filesEnv.getD "").splitOn ":" = [w]) :
+    orientationH h (some w) false false noSkills = (do
+      let along ← agentsFilesH h w
+      let ex ← h.pathExists w
+      let agents := (withExtras (along.toList.map (·.toString)) [(w, ex)]).map System.FilePath.mk
+      renderH h agents.toArray #[]) := by
+  simp only [orientationH, henv]
+  exact orientationM_no_skills h.pathExists (agentsFilesH h) (fun w' => foundSkillsH h w' noSkills) (renderH h)
+    filesEnv w hextras
+
+private def sampleInstructionHooks (env : Option String := none) :
+    InstructionHooks (Except String) :=
+  mkInstructionHooks (m := Except String) (base := Except String) (ε := String)
+    (fun _ => pure false)
+    (fun _ => pure false)
+    (fun _ => throw "no dir")
+    (fun (s : String) => s)
+    (fun _ => pure "")
+    (fun p => throw s!"no realPath {p}")
+    (fun _ => pure env)
+
+example : agentsFilesH (sampleInstructionHooks) "/tmp/work" = pure #[] :=
+  agentsFilesH_empty (sampleInstructionHooks) rfl "/tmp/work"
+
+example : foundSkillsH (sampleInstructionHooks) "/tmp/work" true = pure #[] :=
+  foundSkillsH_off (sampleInstructionHooks) "/tmp/work"
+
+example : foundSkillsH (sampleInstructionHooks) "/tmp/work" false = pure #[] :=
+  foundSkillsH_non_dir (sampleInstructionHooks) rfl "/tmp/work" false
+
+example : renderH (sampleInstructionHooks) #[] #[] = pure "" :=
+  renderH_empty (sampleInstructionHooks)
+
+example : orientationH (sampleInstructionHooks) (some "/tmp/work") true true false = pure "" := by
+  simpa [sampleInstructionHooks, mkInstructionHooks] using
+    orientationH_off (sampleInstructionHooks) (some "/tmp/work") true false
+
 end LungSpec.InstructionsPlan

@@ -20,24 +20,30 @@ this module binds OS filesystem and environment ports. -/
 namespace Lung.Instructions
 open LungSpec.Instructions LungSpec.InstructionsPlan
 
-/-- Every `AGENTS.md` on the path from the root down to `workdir`, outermost first (`LungSpec.InstructionsPlan.agentsFilesM`). -/
-def agentsFiles (workdir : System.FilePath) : IO (Array System.FilePath) :=
-  agentsFilesM (·.pathExists) workdir
+private abbrev hooks : InstructionHooks IO :=
+  mkInstructionHooks
+    System.FilePath.pathExists
+    System.FilePath.isDir
+    System.FilePath.readDir
+    IO.FS.DirEntry.fileName
+    IO.FS.readFile
+    IO.FS.realPath
+    IO.getEnv
 
-/-- Skills FOUND from `workdir`, as written (`LungSpec.InstructionsPlan.foundSkillsM`). -/
-def foundSkills (workdir : System.FilePath) (noSkills : Bool := false) : IO (Array Skill) :=
-  foundSkillsM (·.isDir)
-    (fun root => do return (← try root.readDir catch _ => pure #[]).toList.map (·.fileName)) -- determinism-ok: `LungSpec.InstructionsPlan.skillsIn` reads a directory in file-name order (`skillsIn_sorted`)
-    (·.pathExists) IO.FS.readFile
-    (fun p => try IO.FS.realPath p catch _ => pure p)
-    noSkills workdir
+/-- Every `AGENTS.md` on the path from the root down to `workdir`, outermost first (`LungSpec.InstructionsPlan.agentsFilesH`). -/
+abbrev agentsFiles : System.FilePath → IO (Array System.FilePath) :=
+  agentsFilesH hooks
 
-/-- The text appended to the system prompt: stacked AGENTS.md files, then the skill listing (`LungSpec.InstructionsPlan.renderM`). -/
-def render (agents : Array System.FilePath) (found : Array Skill) : IO String :=
-  renderM IO.FS.readFile agents found
+/-- Skills FOUND from `workdir`, as written (`LungSpec.InstructionsPlan.foundSkillsH`). -/
+abbrev foundSkills (workdir : System.FilePath) (noSkills : Bool := false) : IO (Array Skill) :=
+  foundSkillsH hooks workdir noSkills
 
-/-- The instructions an agent starts with, stacked in the system text (`LungSpec.InstructionsPlan.orientationM`). -/
-def orientation (workdir : Option String) (withSkills : Bool) (noOrient : Bool := false) (noSkills : Bool := false) : IO String :=
-  orientationM (fun k => IO.getEnv k) (·.pathExists) agentsFiles (foundSkills · noSkills) render noOrient workdir withSkills
+/-- The text appended to the system prompt: stacked AGENTS.md files, then the skill listing (`LungSpec.InstructionsPlan.renderH`). -/
+abbrev render : Array System.FilePath → Array Skill → IO String :=
+  renderH hooks
+
+/-- The instructions an agent starts with, stacked in the system text (`LungSpec.InstructionsPlan.orientationH`). -/
+abbrev orientation (workdir : Option String) (withSkills : Bool) (noOrient : Bool := false) (noSkills : Bool := false) : IO String :=
+  orientationH hooks workdir withSkills noOrient noSkills
 
 end Lung.Instructions
