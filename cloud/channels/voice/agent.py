@@ -25,6 +25,7 @@ from typing import Any
 import httpx
 from livekit.agents import Agent, AgentSession, AutoSubscribe, JobContext, WorkerOptions, cli, llm
 from livekit.plugins import openai, silero
+from livekit.plugins.openai import tts as openai_tts
 
 logger = logging.getLogger("lung.voice")
 
@@ -269,6 +270,12 @@ async def entrypoint(ctx: JobContext) -> None:
         gateway_token=gateway_token,
         actor_email=actor_email,
     )
+
+    # OpenRouter TTS models stream raw audio (not OpenAI's proprietary stream_format="sse").
+    # Register the resolved TTS model in livekit-plugins-openai's AUDIO_STREAM_MODELS set so
+    # it sends stream_format="audio" instead of "sse" (which OpenRouter rejects with HTTP 404).
+    if hasattr(openai_tts, "AUDIO_STREAM_MODELS") and isinstance(openai_tts.AUDIO_STREAM_MODELS, set):
+        openai_tts.AUDIO_STREAM_MODELS.add(tts_model)
 
     session = AgentSession(
         vad=silero.VAD.load(),

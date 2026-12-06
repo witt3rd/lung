@@ -208,9 +208,9 @@
     height: 16px;
   }
   .voice-live {
-    background: var(--lung-status-blocked, currentColor);
-    border-color: var(--lung-status-blocked, currentColor);
-    color: var(--lung-accent-fg, currentColor);
+    background: var(--lung-semantic-failure, var(--lung-status-blocked, crimson));
+    border-color: var(--lung-semantic-failure, var(--lung-status-blocked, crimson));
+    color: var(--lung-bg, white);
   }
   .voice-live:hover:not(:disabled) {
     opacity: 0.9;
