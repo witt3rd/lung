@@ -96,6 +96,9 @@ begin
   select * into m from pgmq.read(p_q, p_lease, 1, flt);
   if m.msg_id is null then return; end if;
   insert into lung.hold (q, msg_id, gen, host) values (p_q, m.msg_id, m.read_ct, lung.host());
+  if to_regclass('lung.capacity_pools') is not null then
+    update lung.capacity_pools set last_heartbeat_at = now(), updated_at = now() where pool_id = lung.host();
+  end if;
   return query select m.msg_id, m.read_ct, m.message;
 end $$;
 
@@ -108,7 +111,11 @@ begin
   if p_lease is null or p_lease < 1 then raise exception 'lung: lease is at least 1 second'; end if;
   if not exists (select 1 from lung.hold h where h.q = p_q and h.msg_id = p_msg and h.gen = p_gen and h.host = lung.host()) then return false; end if;
   execute format('update pgmq.%I set vt = clock_timestamp() + make_interval(secs => $1) where msg_id = $2 and read_ct = $3', 'q_' || p_q) using p_lease, p_msg, p_gen;
-  get diagnostics n = row_count; return n = 1;
+  get diagnostics n = row_count;
+  if n = 1 and to_regclass('lung.capacity_pools') is not null then
+    update lung.capacity_pools set last_heartbeat_at = now(), updated_at = now() where pool_id = lung.host();
+  end if;
+  return n = 1;
 end $$;
 
 -- 4. finish: record the outcome, archive the message, and unconditionally enqueue a coalesced `outcomeWake` (`StewardWakes.outcomeWakeFor`).
@@ -136,6 +143,9 @@ create or replace function lung.snapshot(p_q text) returns table(msg_id bigint, 
 language plpgsql security definer set search_path = lung, pgmq, pg_temp as $$
 begin
   perform lung.qcheck(p_q);
+  if to_regclass('lung.capacity_pools') is not null then
+    update lung.capacity_pools set last_heartbeat_at = now(), updated_at = now() where pool_id = lung.host();
+  end if;
   return query execute format('select q.msg_id, q.read_ct, q.vt <= clock_timestamp(), q.vt <= clock_timestamp() and q.message ? ''retries'' and q.read_ct > (q.message->>''retries'')::int,
       h.host, extract(epoch from q.enqueued_at)::float8, extract(epoch from q.vt)::float8, extract(epoch from clock_timestamp())::float8, q.message
     from pgmq.%I q left join lung.hold h on h.q = %L and h.msg_id = q.msg_id and h.gen = q.read_ct order by q.msg_id', 'q_' || p_q, p_q);
@@ -1018,6 +1028,7 @@ begin
     if found then
       perform lung.enqueue_outcome_wake(p_q, r.msg_id, r.read_ct, r.message, 'blocked');
     end if;
+    delete from lung.hold where q = p_q and msg_id = r.msg_id;
     perform pgmq.archive(p_q, r.msg_id);
     n := n + 1;
   end loop;
@@ -1033,6 +1044,7 @@ begin
   execute format('select msg_id, read_ct from pgmq.%I where message @> jsonb_build_object(''id'', $1::text) for update', 'q_' || p_q) into m, g using p_id;
   if m is null then return false; end if;
   insert into lung.outcome (q, msg_id, gen, host, body) values (p_q, m, g, lung.host(), '{"outcome":"cancelled"}');
+  delete from lung.hold where q = p_q and msg_id = m;
   perform pgmq.archive(p_q, m); return true;
 end $$;
 create or replace function lung.release(p_q text, p_msg bigint) returns boolean
