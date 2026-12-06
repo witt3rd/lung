@@ -198,11 +198,11 @@ def procProgressSelfTest (tmp : System.FilePath) : IO Nat := do
     , workdir := tmp / "work-pp-on"
     , timeoutMs := 100   -- intentionally tiny: ProcProgress must govern, not timeoutMs
     , procProgress := true
-    , wallMs := some 600 -- first moment at 600/4 + 1 = 151 ms
+    , wallMs := some 400 -- first moment at 400/4 + 1 = 101 ms
     , judgeAsk := some fun obs _ => do
         seenObs.modify (·.push obs)
         pure [(LungSpec.ProcProgress.key, .answer 900)] }
-  let okChild := (← sbOn.strike "pp_x = 41\nsh('sleep 0.35; echo child-ok')").render
+  let okChild := (← sbOn.strike "pp_x = 41\nsh('sleep 0.5; echo child-ok')").render
   let obsArr ← seenObs.get
   bad := bad + (← check "proc_progress on waits past tiny timeoutMs when judge says progressing and reads /proc"
     (okChild.contains "child-ok" && !okChild.contains "killed" && obsArr.size >= 1
