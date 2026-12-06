@@ -34,6 +34,7 @@ export interface EdgeGatewayConfig {
 	attachmentsBucket?: {
 		put(key: string, value: ArrayBuffer | ReadableStream | string, opts?: Record<string, unknown>): Promise<unknown>;
 		get(key: string): Promise<{ body: ReadableStream; size: number; httpMetadata?: { contentType?: string } } | null>;
+		delete?(key: string): Promise<unknown>;
 	};
 	/** Optional upstream Lung gateway URL for forwarding `/v1/commands/*` (e.g. cancel, retry, steer, resubmit, submit, hold, approve_confirmation). */
 	gatewayUrl?: string;
@@ -845,6 +846,34 @@ export async function handleLungGateway(request: Request, cfg: EdgeGatewayConfig
 				'content-disposition': `attachment; filename="${(meta.filename || 'file').replace(/"/g, '')}"`,
 				'cache-control': 'no-store'
 			}
+		});
+	}
+
+	if (pathname.startsWith('/v1/attachments/') && !pathname.endsWith('/download')) {
+		if (request.method !== 'DELETE') return jsonResp(405, { error: 'method_not_allowed' });
+		const attId = pathname.slice('/v1/attachments/'.length).replace(/\/+$/, '');
+		if (!attId || attId.includes('/')) return jsonResp(400, { error: 'bad_request' });
+		const r = await callRpc(cfg, 'lung_gateway_attachment_delete', {
+			p_actor_email: actorEmail,
+			p_attachment_id: attId
+		});
+		if (!r.ok) {
+			const status = r.detail.includes('not_found') ? 404 : r.detail.includes('forbidden') ? 403 : r.status;
+			return jsonResp(status, { error: 'attachment_delete_failed', detail: r.detail });
+		}
+		const deleted = (r.data ?? {}) as {
+			attachment_id?: string;
+			filename?: string;
+			storage_key?: string;
+			remaining_refs?: number;
+		};
+		if (deleted.storage_key && (deleted.remaining_refs ?? 0) === 0 && cfg.attachmentsBucket?.delete) {
+			await cfg.attachmentsBucket.delete(deleted.storage_key).catch(() => {});
+		}
+		return jsonResp(200, {
+			ok: true,
+			attachment_id: deleted.attachment_id ?? attId,
+			filename: deleted.filename ?? ''
 		});
 	}
 

@@ -39,6 +39,7 @@
   let pendingConfirmOption = $state<AskDetailOption | null>(null);
   let attachments = $state.raw<AttachmentRow[]>([]);
   let uploading = $state(false);
+  let deletingId = $state<string | null>(null);
   let uploadError = $state<string | null>(null);
   let secretOpen = $state(false);
   let secretName = $state("");
@@ -91,6 +92,19 @@
       uploadError = err instanceof GatewayError ? `${err.code}: ${err.message}` : String(err);
     } finally {
       uploading = false;
+    }
+  }
+
+  async function handleDeleteAttachment(att: AttachmentRow) {
+    deletingId = att.attachment_id;
+    uploadError = null;
+    try {
+      await client.deleteAttachment(att.attachment_id);
+      attachments = attachments.filter((a) => a.attachment_id !== att.attachment_id);
+    } catch (err) {
+      uploadError = err instanceof GatewayError ? `${err.code}: ${err.message}` : String(err);
+    } finally {
+      deletingId = null;
     }
   }
 
@@ -327,7 +341,16 @@
                       rel="noopener noreferrer"
                       class="mono"
                     >{att.filename}</a>
-                    <span class="muted mono">{formatBytes(att.byte_size)}</span>
+                    <span class="attach-meta">
+                      <span class="muted mono">{formatBytes(att.byte_size)}</span>
+                      <button
+                        type="button"
+                        class="btn-ghost btn-sm attach-remove"
+                        onclick={() => handleDeleteAttachment(att)}
+                        disabled={deletingId === att.attachment_id || submitting}
+                        aria-label={`Remove ${att.filename}`}
+                      >{deletingId === att.attachment_id ? "Removing…" : "Remove"}</button>
+                    </span>
                   </li>
                 {/each}
               </ul>
@@ -588,6 +611,17 @@
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+  }
+  .attach-meta {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    flex-shrink: 0;
+  }
+  .attach-remove {
+    padding: 2px 7px;
+    font-size: 11px;
+    color: var(--lung-status-err);
   }
   .secret-form {
     display: grid;

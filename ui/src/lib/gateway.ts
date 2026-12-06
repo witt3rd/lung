@@ -4396,6 +4396,17 @@ export class GatewayClient {
     return this.accessToken ? `${base}?token=${encodeURIComponent(this.accessToken)}` : base;
   }
 
+  async deleteAttachment(attachmentId: string): Promise<void> {
+    const res = await fetch(`${this.baseUrl}/v1/attachments/${encodeURIComponent(attachmentId)}`, {
+      method: "DELETE",
+      headers: this.authHeaders(),
+    });
+    const body = (await res.json().catch(() => null)) as { ok?: boolean; error?: string; detail?: string } | null;
+    if (!res.ok || body?.ok === false) {
+      throw new GatewayError(res.status, body?.error ?? "delete_failed", body?.detail ?? `HTTP ${res.status}`);
+    }
+  }
+
   async answerAsk(payload: {
     ask_id: string;
     choice: string;
