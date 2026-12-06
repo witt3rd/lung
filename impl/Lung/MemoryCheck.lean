@@ -5,6 +5,7 @@ import LungSpec.MemoryRun
 import LungSpec.MemoryTools
 import LungSpec.MemoryRetain
 import LungSpec.MemoryWiring
+import LungSpec.MemoryObs
 import LungSpec.ToolPorts
 import LungSpec.Policy
 import Lung.Memory
@@ -292,6 +293,32 @@ def selfTest : IO UInt32 := do
     let bad ← conformance m
     unless bad.contains clause do report s!"the mutant {repr m} was not caught by `{clause}` (failed: {bad})"; fails := fails + 1
   if (← retainPostRedacted true) then report "the mutant `posts the unredacted text` was not caught"; fails := fails + 1
+  let ob ← do
+    let mut bad : List String := []
+    let chk (name : String) (b : Bool) (acc : List String) := if b then acc else acc ++ [name]
+    let jr ← IO.mkRef (#[] : Array Entry)
+    let append (e : Entry) : IO Unit := jr.modify (·.push e)
+    let f ← Fake.new .good
+    let p := Lung.Memory.observePost false ["b1"] append (callOf f)
+    let _ ← Lung.Memory.retainNote p (cfg) (note "k1")
+    let _ ← Lung.Memory.recallTask p (cfg) "t"
+    let fBad ← Fake.new .foreign
+    fBad.store.modify (· ++ [⟨"b2", "z9", "another bank", "k9", "2026-11-21"⟩])
+    let _ ← Lung.Memory.recallTask (Lung.Memory.observePost false ["b1"] append (callOf fBad)) (cfg) "t"
+    let down : Lung.Memory.Transport := fun _ _ _ _ => throw (IO.userError "lung:http503:-1:overloaded")
+    let _ ← Lung.Memory.recallTask (Lung.Memory.observePost false ["b1"] append (Lung.Memory.poster down settings (some tok))) (cfg) "t"
+    let es ← jr.get
+    let dec (e : Entry) : Option LungSpec.MemoryObs.Obs := match e with
+      | .record k s => if k == LungSpec.MemoryObs.kind then (LeanJson.Compat.Json.parse s).toOption.bind (fun j => (LungSpec.MemoryObs.Obs.ofJson j).toOption) else none
+      | _ => none
+    let obs := es.toList.filterMap dec
+    bad := chk "obs-count" (obs.length == 4) bad
+    bad := chk "obs-retain" (match obs[0]? with | some o => o.op == .retain && o.outcome == .retained && o.retention == .attested && o.records == 0 | none => false) bad
+    bad := chk "obs-recall-found" (match obs[1]? with | some o => o.op == .recall && o.outcome == .found && o.retention == .attested && o.records == 1 | none => false) bad
+    bad := chk "obs-foreign-scope" (match obs[2]? with | some o => o.op == .recall && o.outcome == .unavailable && o.reason == some .scope && o.records == 0 | none => false) bad
+    bad := chk "obs-down-transport" (match obs[3]? with | some o => o.op == .recall && o.outcome == .unavailable && o.reason == some .transport && o.retention == .none && o.records == 0 | none => false) bad
+    pure bad
+  unless ob.isEmpty do report s!"memory.call accounting clauses fail: {ob}"; fails := fails + 1
   if fails == 0 then IO.println "memory check: the handler, the two tools (search fenced, retain once, typed failures, ZDR, off is no tool), retain redaction and the provider conformance suite pass against the good provider and each of five mutants (foreign scope, duplicated retry, garbage, hang, posts the unredacted text) fails its clause: ok"; return 0
   else return 1
 

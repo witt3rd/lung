@@ -56,9 +56,9 @@ abbrev memoryWiring : IO (Except String (Option LungSpec.MemoryWiring.Wiring)) :
 abbrev journalNote (j : Option Lung.Jnl.Journal) (e : Lung.Jnl.Entry) : IO Unit :=
   LungSpec.CoreMainRead.journalNoteM Lung.Jnl.Journal.append j e
 
-/-- **The recall of a commission or a round** (`LungSpec.MemoryWiring.recallBlock`, slice 7; `LUNG_MEMORY=1`). -/
+/-- **The recall of a commission or a round** (`LungSpec.MemoryWiring.recallBlock`, slice 7; `LUNG_MEMORY=1`), with `memory.call` accounting. -/
 abbrev recallFront (env : Lung.Interp.Env) (w : Option LungSpec.MemoryWiring.Wiring) (m : LungSpec.MemoryPlan.Moment) (msg : String) (key : Nat) : IO (Option (SEvent × Option String)) :=
-  LungSpec.MemoryWiring.recallBlock (Lung.Memory.connect Lung.Memory.http) (Lung.Interp.put env) IO.eprintln (journalNote env.journal) env.lim.admitCap w m msg key
+  LungSpec.MemoryWiring.recallBlock (Lung.Memory.connectFor Lung.Memory.http w (journalNote env.journal)) (Lung.Interp.put env) IO.eprintln (journalNote env.journal) env.lim.admitCap w m msg key
 
 /-- Run a memory effect that must never fail the run: any exception is one line on standard error. -/
 abbrev unfailing : IO Unit → IO Unit :=
@@ -69,7 +69,7 @@ abbrev retainWith (w : Option LungSpec.MemoryWiring.Wiring) (ctx : Option (Strin
     (store : String → IO Payload) (append : Lung.Jnl.Entry → IO Unit) (hook : IO Unit) : IO Unit :=
   LungSpec.CoreMainRead.ioRetainWith
     LungSpec.MemoryRetain.runIdVar LungSpec.MemoryRetain.runIdOf LungSpec.MemoryRetain.freshId
-    (fun w' id ctx' es' => LungSpec.MemoryRetain.retainEnd (Lung.Memory.connect Lung.Memory.http) store append hook IO.eprintln w' id ctx' es')
+    (fun w' id ctx' es' => LungSpec.MemoryRetain.retainEnd (Lung.Memory.connectFor Lung.Memory.http w' append) store append hook IO.eprintln w' id ctx' es')
     w ctx es
 
 /-- **The retain at the end of a run**: guarded by `owesRetain`, under `unfailing`. -/

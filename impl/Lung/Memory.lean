@@ -1,6 +1,7 @@
 import LungSpec.MemoryRun
 import LungSpec.MemoryWiring
 import LungSpec.MemoryTools
+import LungSpec.MemoryObs
 import Lung.Http
 import Lung.Ports
 /-! `Lung.Memory`: the memory provider (`lung-memory/1`, `LungSpec.MemoryWire`) reached through the one HTTP request this repository has (`Lung.httpPost`, `substrate/http.c`): no new C, no new extern.
@@ -36,6 +37,25 @@ def poster (tr : Transport) (s : MemoryRun.Settings) (token : Option String) (bo
 def connect (tr : Transport) (s : MemoryRun.Settings) : IO Post :=
   MemoryRun.connectM (fun k => IO.getEnv k) tr s
 
+/-- Wrap a `Post` call with monotonic timing (`IO.monoMsNow`) and `MemoryObs` journal accounting (`memory.call`). -/
+def observePost (zdr : Bool) (banks : List String) (append : Entry → IO Unit) (p : Post) : Post := fun body => do
+  let t0 ← IO.monoMsNow
+  let res ← p body
+  let ms := (← IO.monoMsNow) - t0
+  for e in MemoryObs.obsEntryOfCall zdr banks body res ms do
+    append e
+  pure res
+
+/-- **The connection, with `memory.call` accounting**: reads the bearer, times each POST, and appends a `MemoryObs` record to the journal. -/
+def connectObserved (tr : Transport) (zdr : Bool) (banks : List String) (append : Entry → IO Unit) (s : MemoryRun.Settings) : IO Post := do
+  pure (observePost zdr banks append (← connect tr s))
+
+/-- **The connection for an optional wiring**: records `memory.call` when `w` is present, otherwise plain `connect`. -/
+def connectFor (tr : Transport) (w : Option MemoryWiring.Wiring) (append : Entry → IO Unit) (s : MemoryRun.Settings) : IO Post :=
+  match w with
+  | some x => connectObserved tr x.config.zdr x.config.banks append s
+  | none => connect tr s
+
 /-- **Recall for the task**: one lookup per attached bank (`MemoryPlan.lookups`), the outcome the spec settles. -/
 def recallTask (p : Post) (c : MemoryPlan.Config) (msg : String) : IO MemoryWire.Outcome := MemoryRun.ask p c (MemoryPlan.lookups c msg)
 
@@ -60,9 +80,11 @@ def retainPort (conn : IO Post) (c : MemoryPlan.Config) (runId : String) (count 
     (append : Entry → IO Unit) (hook : IO Unit) : Lung.Ports.ToolPort :=
   MemoryTools.retainPortM conn c runId count.get (count.modify (· + 1)) store append IO.eprintln hook
 
-/-- **The memory tools of a run** (`MemoryTools.toolsOf`): none with the switch off. -/
+/-- **The memory tools of a run** (`MemoryTools.toolsOf`): none with the switch off; each call records `memory.call`. -/
 def portsOf (tr : Transport) (w : Option MemoryWiring.Wiring) (runId : String) (count : IO.Ref Nat) (store : String → IO Payload)
     (append : Entry → IO Unit) (hook : IO Unit) : Array Lung.Ports.ToolPort :=
-  MemoryTools.portsOfM (fun k => IO.getEnv k) tr w runId count.get (count.modify (· + 1)) store append IO.eprintln hook
+  (MemoryTools.toolsOf w
+    (fun x => searchPort (connectObserved tr x.config.zdr x.config.banks append x.settings) x.config append)
+    (fun x => retainPort (connectObserved tr x.config.zdr x.config.banks append x.settings) x.config runId count store append hook)).toArray
 
 end Lung.Memory

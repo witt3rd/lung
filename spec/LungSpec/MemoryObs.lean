@@ -1,6 +1,8 @@
 import LeanJson.Compat
 import LungSpec.JsonRead
 import LungSpec.MemoryWire
+import LungSpec.MemoryRun
+import LungSpec.Codec
 
 /-! # MemoryObs: the typed record of one provider call (S1; spec, unwired)
 
@@ -306,6 +308,44 @@ def obsOfScored (op : Op) (bank : String) (settled : Outcome) (raw : MemoryWire.
     (ms bytes : Nat) : Obs :=
   obsOf op bank settled ⟨.empty, raw.retention⟩ ms bytes (costPicoOf raw.costPico)
 
+private def recallCostReplyOf : Except String String → MemoryWire.RecallCostReply
+  | .ok body =>
+    match Json.parse body with
+    | .ok j => MemoryWire.decodeWithCost j
+    | .error _ => ⟨⟨.unavailable .malformed, .unattested⟩, Option.none⟩
+  | .error e => ⟨⟨.unavailable (MemoryRun.reasonOfError e), .unattested⟩, Option.none⟩
+
+private def retainCostReplyOf : Except String String → MemoryWire.RetainCostReply
+  | .ok body =>
+    match Json.parse body with
+    | .ok j => MemoryWire.decodeRetainWithCost j
+    | .error _ => ⟨⟨.unavailable .malformed, .unattested⟩, Option.none⟩
+  | .error e => ⟨⟨.unavailable (MemoryRun.reasonOfError e), .unattested⟩, Option.none⟩
+
+/-- Build an `Obs` from a wire request body, the raw transport result (`Except String String`), and elapsed `ms`,
+using `zdr` and `banks` to record the settled outcome (`MemoryWire.settle` / `settleRetain`) and S6 `cost_pico`. -/
+def obsOfCall (zdr : Bool) (banks : List String) (reqBody : String) (res : Except String String) (ms : Nat) : Option Obs := do
+  let reqJson ← (Json.parse reqBody).toOption
+  let req ← MemoryWire.Request.ofJson reqJson
+  let bytes := match res with | .ok body => body.utf8ByteSize | .error _ => 0
+  match req with
+  | .recallTask _ bs =>
+    let raw := recallCostReplyOf res
+    let settled := MemoryWire.settle zdr banks raw.reply
+    some (obsOfCost .recall (bs.headD "") settled raw ms bytes)
+  | .search _ bs =>
+    let raw := recallCostReplyOf res
+    let settled := MemoryWire.settle zdr banks raw.reply
+    some (obsOfCost .search (bs.headD "") settled raw ms bytes)
+  | .retain bank _ _ =>
+    let raw := retainCostReplyOf res
+    let settled := MemoryWire.settleRetain zdr raw.reply
+    some (obsOfRetainCost bank settled raw ms bytes)
+
+/-- Build the journal `Entry` (`.record MemoryObs.kind obs.toJson.compress`) for one provider call, or `none` if `reqBody` is not a wire `Request`. -/
+def obsEntryOfCall (zdr : Bool) (banks : List String) (reqBody : String) (res : Except String String) (ms : Nat) : Option LungSpec.Entry :=
+  (obsOfCall zdr banks reqBody res ms).map fun o => .record kind o.toJson.compress
+
 /-! ## Theorems -/
 
 theorem Op.ofWord_word (x : Op) : Op.ofWord? x.word = some x := by cases x <;> rfl
@@ -555,6 +595,47 @@ example : Obs.ofJson (obsOfCost .recall "b1" .empty ⟨⟨.empty, .attested⟩, 
 -- Provider detail is not copied
 example : obsOf .recall "b1" (.unavailable ⟨.scope, "detail A"⟩) ⟨.unavailable ⟨.scope, "detail A"⟩, .attested⟩ 5 10 Option.none =
     obsOf .recall "b1" (.unavailable ⟨.scope, "detail B"⟩) ⟨.unavailable ⟨.scope, "detail B"⟩, .attested⟩ 5 10 Option.none := rfl
+
+/-- **A non-wire request body produces no observation**. -/
+theorem obsOfCall_bad_req (zdr : Bool) (banks : List String) (reqBody : String) (e : String)
+    (h : Json.parse reqBody = .error e) (res : Except String String) (ms : Nat) :
+    obsOfCall zdr banks reqBody res ms = Option.none := by
+  simp [obsOfCall, h, Except.toOption]
+
+/-- **Every `obsEntryOfCall` record carries `kind := "memory.call"`**. -/
+theorem obsEntryOfCall_kind (zdr : Bool) (banks : List String) (reqBody : String) (res : Except String String) (ms : Nat)
+    (e : LungSpec.Entry) (h : obsEntryOfCall zdr banks reqBody res ms = some e) :
+    ∃ s, e = .record kind s := by
+  unfold obsEntryOfCall at h
+  cases h1 : obsOfCall zdr banks reqBody res ms with
+  | none => simp [h1] at h
+  | some o => simp [h1] at h; subst h; exact ⟨o.toJson.compress, rfl⟩
+
+-- `obsOfCall` / `obsEntryOfCall` witnesses: recall ok with cost, transport error, ZDR rejection, retain ok
+example : (obsOfCall false ["b1"] (MemoryWire.Request.recallTask "t" ["b1"]).toJson.compress
+    (.ok (MemoryWire.RecallCostReply.toJson ⟨⟨.found [⟨"b1", "i1", "txt", "s1", "d1"⟩], .attested⟩, some 420⟩).compress) 17).map
+    (fun o => (o.op, o.bank, o.outcome, o.retention, o.records)) =
+    some (.recall, "b1", .found, .attested, 1) := by native_decide
+
+example : (obsOfCall false ["b1"] (MemoryWire.Request.recallTask "t" ["b1"]).toJson.compress
+    (.ok (MemoryWire.RecallCostReply.toJson ⟨⟨.found [⟨"b1", "i1", "txt", "s1", "d1"⟩], .attested⟩, some 420⟩).compress) 17).bind
+    (·.costPico) = some "420" := by native_decide
+
+example : (obsOfCall false ["b1"] (MemoryWire.Request.recallTask "t" ["b1"]).toJson.compress
+    (.error "lung:timeout:-1:no data") 30000) =
+    some ⟨.recall, "b1", .unavailable, some .timeout, .none, 0, 0, 30000, Option.none⟩ := by native_decide
+
+example : (obsOfCall true ["b1"] (MemoryWire.Request.search "q" ["b1"]).toJson.compress
+    (.ok (MemoryWire.RecallCostReply.toJson ⟨⟨.found [⟨"b1", "i1", "txt", "s1", "d1"⟩], .unattested⟩, Option.none⟩).compress) 12).map
+    (fun o => (o.op, o.outcome, o.reason, o.retention, o.records)) =
+    some (.search, .unavailable, some .retention, .unattested, 0) := by native_decide
+
+example : (obsOfCall false ["b1"] (MemoryWire.Request.retain "b1" "txt" "k1").toJson.compress
+    (.ok (MemoryWire.RetainCostReply.toJson ⟨⟨.retained "id-1", .attested⟩, some 99⟩).compress) 25).map
+    (fun o => (o.op, o.bank, o.outcome, o.retention, o.costPico)) =
+    some (.retain, "b1", .retained, .attested, some "99") := by native_decide
+
+example : obsEntryOfCall false ["b1"] "not json" (.ok "{}") 1 = Option.none := by native_decide
 
 -- Every refusal witness
 example : Obs.ofJson (.str "x") = .error .notObject := rfl

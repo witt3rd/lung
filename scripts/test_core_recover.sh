@@ -96,8 +96,9 @@ grep -q "report from agent: \[done\]" "$T/out1" && ran_case || fail "F: the run 
 [ "$(count '^memory recall b1$')" = 2 ] && ran_case || fail "F: the provider must be asked for bank b1 once per run"
 users "$T/bodies/1.json" > "$T/ctx" ; [ "$(wc -l < "$T/ctx")" = 2 ] && grep -q "the key lesson" <(sed -n 1p "$T/ctx") && [ "$(sed -n 2p "$T/ctx")" = '"Compute."' ] && ran_case || fail "F: the request must hold the block, then the brief: $(cat "$T/ctx")"
 grep -q "another scope" "$T/bodies/1.json" && fail "F: another scope's record reached the model"
-# the replay of a finished run's journal asks nobody and finds the block in the journal
-env_ timeout 60 .lake/build/bin/lung-agent --recover "$T/jf" > "$T/out2" 2>&1 && grep -q "already ended: \[done\]" "$T/out2" && [ "$(count '^memory ')" = 2 ] && ran_case || fail "F: recovering a finished run asked the provider"
+# the replay of a finished run's journal asks nobody and finds the block in the journal, and writes one memory.call on run and none on recover
+[ "$(grep -c '"kind":"memory.call"' "$T/jf" || true)" = 1 ] && ran_case || fail "F: expected 1 memory.call record in $T/jf"
+env_ timeout 60 .lake/build/bin/lung-agent --recover "$T/jf" > "$T/out2" 2>&1 && grep -q "already ended: \[done\]" "$T/out2" && [ "$(count '^memory ')" = 2 ] && [ "$(grep -c '"kind":"memory.call"' "$T/jf" || true)" = 1 ] && ran_case || fail "F: recovering a finished run asked the provider or wrote extra memory.call"
 
 # G: a provider that is down is one fixed line in the context, and the turn goes on
 env_ LUNG_MEMORY=1 LUNG_MEMORY_PROFILE="$(mem_profile 1)" MEM_TEST_TOKEN=mt LUNG_JOURNAL="$T/jg" timeout 60 .lake/build/bin/lung-agent "Compute." > "$T/out1" 2>&1 && ran_case || fail "G: a provider that is down stopped the run"
@@ -139,7 +140,7 @@ newmock ''
 wenv run-j "$(wprofile "$port")" LUNG_JOURNAL="$T/jj" timeout 60 .lake/build/bin/lung-agent "Compute." > "$T/out1" 2>&1 && ran_case || fail "J: the run failed"
 grep -q "report from agent: \[blocked(missingInput): no such theorem\]" "$T/out1" && ran_case || fail "J: the run lost its typed report"
 for part in brief outcome report; do grep -q "\[memory\] retained lung:run-j:$part" "$T/out1" && ran_case || fail "J: the retain of $part was not said"; done
-[ "$(recs "$T/jj" memory.retain)" = 3 ] && [ "$(recs "$T/jj" memory.retained)" = 3 ] && [ "$(recs "$T/jj" memory.unretained)" = 0 ] && ran_case || fail "J: three intents and three settled records expected"
+[ "$(recs "$T/jj" memory.retain)" = 3 ] && [ "$(recs "$T/jj" memory.retained)" = 3 ] && [ "$(recs "$T/jj" memory.unretained)" = 0 ] && [ "$(recs "$T/jj" memory.call)" = 4 ] && ran_case || fail "J: three intents, four memory.call (1 recall + 3 retain), and three settled records expected"
 o=$(lineof '"kind":"outcome"' "$T/jj"); i3=$(grep -n '"kind":"memory.retain"' "$T/jj" | tail -1 | cut -d: -f1); r1=$(lineof '"kind":"memory.retained"' "$T/jj")
 [ -n "$o" ] && [ "$o" -lt "$(lineof '"kind":"memory.retain"' "$T/jj")" ] && [ "$i3" -lt "$r1" ] && ran_case || fail "J: the journal must hold the outcome, then every intent, then the settled records ($o $i3 $r1)"
 [ "$(count '^memory retain b1$')" = 3 ] && [ "$(heldn)" = 3 ] && ran_case || fail "J: the provider must be sent three retains into b1 and hold three notes: $(cat "$T/held")"
@@ -229,7 +230,7 @@ grep -q 'another scope' "$T/bo/2.json" && fail "R: a record of another bank reac
 grep -q '(memory: note retained)' "$T/bo/3.json" && ran_case || fail "R: the retain's result line is missing"
 [ "$(count '^memory search b1$')" = 1 ] && [ "$(count '^memory retain b1$')" = 4 ] && ran_case || fail "R: one search and four retains (the note and the run's three) expected: $(grep -c . "$T/mock.log")"
 grep -q '^b1 lung:run-r:note:0 1 "note 0 of run run-r: Decided: the pool builds on build-1"$' "$T/held" && ran_case || fail "R: the provider must hold the note once under its key: $(cat "$T/held")"
-[ "$(recs "$T/jr" memory.note)" = 1 ] && [ "$(recs "$T/jr" memory.retained)" = 4 ] && [ "$(recs "$T/jr" memory.unretained)" = 0 ] && ran_case || fail "R: one note intent and four terminal records expected"
+[ "$(recs "$T/jr" memory.note)" = 1 ] && [ "$(recs "$T/jr" memory.retained)" = 4 ] && [ "$(recs "$T/jr" memory.unretained)" = 0 ] && [ "$(recs "$T/jr" memory.call)" = 6 ] && ran_case || fail "R: one note intent, six memory.call (1 recall + 1 search + 4 retain), and four terminal records expected"
 p=$(lineof 'note 0 of run run-r' "$T/jr"); i=$(lineof '"kind":"memory.note"' "$T/jr"); r1=$(lineof '"kind":"memory.retained"' "$T/jr")
 [ -n "$p" ] && [ "$p" -lt "$i" ] && [ "$i" -lt "$r1" ] && ran_case || fail "R: the journal must hold the note's text, then its intent, then its terminal record ($p $i $r1)"
 grep -q "\[memory\] retained lung:run-r:note:0" "$T/out1" && ran_case || fail "R: the note's retain was not said"
