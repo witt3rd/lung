@@ -1,0 +1,90 @@
+{
+  "initiative_id": "64e3d2f6-51b9-4263-880b-0726c9aa12e9",
+  "initiative_slug": "I-03",
+  "assessment": {
+    "current_state": "Offline ClosureGate measurements across all 12 scoreboard binaries on main (836245d1) show: (1) lung-agent: 28320 unspecified (down -6128 from 34448 banked floor, 0 deciding, 93.64% specified share \u2014 ready to bank, with remaining handler mass in Lung.CoreMain 12040, Lung.Interp 3418, Lung.Roles 2474, Lung.Instances 1856, Lung.Jnl 1149, Lung.ModelCall 1015, Lung.Python 912, Lung.Llm 646, Lung.Http 571, Lung.Ports 456, Lung.Instructions 420, Lung.Memory 314, Lung.Judge 283, Lung.Store 261, Lung.Verifier 258, Lung.Breaker 236, Lung.Limits 218, Lung.Sign 218); (2) lung-orchestrate: 2196 unspecified (down -46 from 2242 banked floor, 0 deciding, 98.45% specified share \u2014 ready to bank, with 919 handler and 1268 UNVERIFIED including Lung.OrchestrateMain 408 and Lung.CloudLander 191); (3) skeleton: 880 unspecified (down -1485 from 2365 banked floor, 0 deciding, 83.95% specified share \u2014 floor file held by unlanded I-03-60); (4) lung-dispatch (9581, 0 deciding, 92.17%), lung-serve (20878, 0 deciding, 90.91%), lung-telemetry (275, 0 deciding, 99.64%), and lung-protected (65, 0 deciding, 99.47%) are at their banked 0-deciding floors; (5) lung-queue (14192 vs 9500 floor, 0 deciding, 93.56%) and lung-judge-report (657 vs 541 floor, 0 deciding, 98.45%) have 0 deciding mass; (6) lung-steward (8630, 491 deciding in Lung.Steward held by I-07), lung-work (23053, 1046 deciding in Lung.WorkMain held by I-13), and lung-onboard (14378, 2145 deciding in Lung.CloudProbe/Lung.OnboardMain held by I-15) have deciding defs held by active initiatives.",
+    "rationale": "Per AGENTS.md (spec-first, proofs over tests, generic/open-source) and decision 0064 (absolute unspecified-mass floor), wave 74 banks the two newly improved 0-deciding floors (lung-agent 34448 -> <=28320, lung-orchestrate 2242 -> <=2196) and burns down the largest unheld handler and UNVERIFIED modules in lung-agent and lung-orchestrate by moving hook-bundle assembly and monadic orchestration into LungSpec with theorems and non-vacuity witnesses, strictly avoiding every file held by active waves (I-06, I-07, I-08, I-09, I-12, I-13, I-14, I-15, I-20, I-21) and unlanded I-03-60: (1) i03-bank-lung-agent-floor-74: bank improved 0-deciding lung-agent floor (34448 -> <=28320) in scripts/scoreboard/lung-agent.txt; (2) i03-bank-lung-orchestrate-floor-74: bank improved 0-deciding lung-orchestrate floor (2242 -> <=2196) in scripts/scoreboard/lung-orchestrate.txt; (3) i03-coremain-run-hooks-to-spec: move CoreMain runPrompt/recover/continueSession/run hook-bundle orchestration into spec/LungSpec/CoreMainRead.lean with theorems and non-vacuity witnesses (shrink 12040 handler mass in lung-agent); (4) i03-interp-drive-hooks-to-spec: move Interp drivePorts/drive/runGate/moneyStep hook-bundle wiring into spec/LungSpec/InterpStep.lean with theorems and non-vacuity witnesses (shrink 3418 handler mass in lung-agent); (5) i03-instances-beat-hooks-to-spec: move Instances startBeat/lsRows/register/stop/stopAll hook-bundle wrappers into spec/LungSpec/InstancesRead.lean with theorems and non-vacuity witnesses (shrink 1856 handler mass in lung-agent); (6) i03-ports-hooks-to-spec: move Ports pythonPort/finishPort/recallPort/dbQueryPort hook-bundle wrappers into spec/LungSpec/ToolPorts.lean with theorems and non-vacuity witnesses (shrink 456 handler mass in lung-agent); (7) i03-instructions-hooks-to-spec: move Instructions foundSkills/orientation/render hook-bundle wrappers into spec/LungSpec/InstructionsPlan.lean with theorems and non-vacuity witnesses (shrink 420 handler mass in lung-agent); (8) i03-orchestrate-main-hooks-to-spec: move OrchestrateMain portsHooks/main hook-bundle assembly into spec/LungSpec/OrchestrateMainRead.lean with theorems and non-vacuity witnesses (shrink 408 UNVERIFIED mass in lung-orchestrate).",
+    "priorities": "P0: (1) i03-bank-lung-agent-floor-74 (bank 34448 -> <=28320); (2) i03-bank-lung-orchestrate-floor-74 (bank 2242 -> <=2196). P1: (3) i03-coremain-run-hooks-to-spec (shrink Lung.CoreMain 12040 handler mass in lung-agent); (4) i03-interp-drive-hooks-to-spec (shrink Lung.Interp 3418 handler mass in lung-agent); (5) i03-instances-beat-hooks-to-spec (shrink Lung.Instances 1856 handler mass in lung-agent); (6) i03-ports-hooks-to-spec (shrink Lung.Ports 456 handler mass in lung-agent); (7) i03-instructions-hooks-to-spec (shrink Lung.Instructions 420 handler mass in lung-agent); (8) i03-orchestrate-main-hooks-to-spec (shrink Lung.OrchestrateMain 408 UNVERIFIED mass in lung-orchestrate).",
+    "risks": "Worker sandboxes are offline and cannot connect to Postgres, so all 8 items are strictly offline-verifiable via `lake env lean --run scripts/ClosureGate.lean --module ... --entry ... --handlers --top`, `lake build`, `lung-check`, `scripts/scoreboard.sh --selftest`, and `scripts/tier1.sh`. Remaining deciding defs in Steward.lean (I-07), WorkMain.lean (I-13), and CloudProbe.lean/OnboardMain.lean (I-15) are intentionally deferred while those initiatives hold them. Floor re-banking for skeleton (held by unlanded I-03-60) and for lung-steward, lung-work, and lung-onboard (deciding > 0) is also deferred. None of the 8 items touch any file held by active waves (I-06..I-21) or unlanded I-03-60 items, and all 8 items are strictly file-disjoint."
+  },
+  "items": [
+    {
+      "slug": "i03-bank-lung-agent-floor-74",
+      "title": "Scores (I-03): bank improved 0-deciding lung-agent unspecified-mass floor (34448 -> <=28320) in scripts/scoreboard/lung-agent.txt",
+      "files": [
+        "scripts/scoreboard/lung-agent.txt"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i03-bank-lung-orchestrate-floor-74",
+      "title": "Scores (I-03): bank improved 0-deciding lung-orchestrate unspecified-mass floor (2242 -> <=2196) in scripts/scoreboard/lung-orchestrate.txt",
+      "files": [
+        "scripts/scoreboard/lung-orchestrate.txt"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i03-coremain-run-hooks-to-spec",
+      "title": "Scores (I-03): move CoreMain runPrompt/recover/continueSession/run hook-bundle orchestration into LungSpec.CoreMainRead with theorems (shrink lung-agent handler mass)",
+      "files": [
+        "spec/LungSpec/CoreMainRead.lean",
+        "impl/Lung/CoreMain.lean"
+      ],
+      "deps": [],
+      "priority": 1
+    },
+    {
+      "slug": "i03-interp-drive-hooks-to-spec",
+      "title": "Scores (I-03): move Interp drivePorts/drive/runGate/moneyStep hook-bundle wiring into LungSpec.InterpStep with theorems (shrink lung-agent handler mass)",
+      "files": [
+        "spec/LungSpec/InterpStep.lean",
+        "impl/Lung/Interp.lean"
+      ],
+      "deps": [],
+      "priority": 1
+    },
+    {
+      "slug": "i03-instances-beat-hooks-to-spec",
+      "title": "Scores (I-03): move Instances startBeat/lsRows/register/stop/stopAll hook-bundle wrappers into LungSpec.InstancesRead with theorems (shrink lung-agent handler mass)",
+      "files": [
+        "spec/LungSpec/InstancesRead.lean",
+        "impl/Lung/Instances.lean"
+      ],
+      "deps": [],
+      "priority": 1
+    },
+    {
+      "slug": "i03-ports-hooks-to-spec",
+      "title": "Scores (I-03): move Ports pythonPort/finishPort/recallPort/dbQueryPort hook-bundle wrappers into LungSpec.ToolPorts with theorems (shrink lung-agent handler mass)",
+      "files": [
+        "spec/LungSpec/ToolPorts.lean",
+        "impl/Lung/Ports.lean"
+      ],
+      "deps": [],
+      "priority": 1
+    },
+    {
+      "slug": "i03-instructions-hooks-to-spec",
+      "title": "Scores (I-03): move Instructions foundSkills/orientation/render hook-bundle wrappers into LungSpec.InstructionsPlan with theorems (shrink lung-agent handler mass)",
+      "files": [
+        "spec/LungSpec/InstructionsPlan.lean",
+        "impl/Lung/Instructions.lean"
+      ],
+      "deps": [],
+      "priority": 1
+    },
+    {
+      "slug": "i03-orchestrate-main-hooks-to-spec",
+      "title": "Scores (I-03): move OrchestrateMain portsHooks/main hook-bundle assembly into LungSpec.OrchestrateMainRead with theorems (shrink lung-orchestrate UNVERIFIED mass)",
+      "files": [
+        "spec/LungSpec/OrchestrateMainRead.lean",
+        "impl/Lung/OrchestrateMain.lean"
+      ],
+      "deps": [],
+      "priority": 1
+    }
+  ]
+}
