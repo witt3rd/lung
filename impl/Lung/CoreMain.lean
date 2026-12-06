@@ -147,19 +147,14 @@ def readWhole (file : String) : IO (Option String) := do
 
 /-- `close JOURNAL --outcome-file PATH`: `closeJournal` with the JSON read WHOLE from a file (`LungSpec.Cli.closeOf`), so a failure's
 text that a command line cannot hold is given exactly. An unreadable file is refused with one line and exit 2, and nothing is written. -/
-def closeFile (path file : String) (requireSig : Bool := true) : IO UInt32 := do
-  match ← readWhole file with
-  | some json => closeJournal path json requireSig
-  | none =>
-    return ← emit (LungSpec.CoreMainRead.closeUnreadable file)
-
-
+def closeFile (path file : String) (requireSig : Bool := true) : IO UInt32 :=
+  LungSpec.CoreMainRead.closeFileM readWhole @closeJournal emit path file requireSig
 
 /-- `review JOURNAL`: the reviewer run's typed result as ONE JSON line, read from the journal's own records by the spec's reader (`LungSpec.ReviewTool.verdictOfJournal`
 and the review it decoded, `LungSpec.ReviewTool.verdictLine`): `{"verdict":"clean|notes|blocked|unreviewed","findings":[...]}`. A run that never made a valid report is
 `unreviewed` — never an approval. Read-only; never run on a live run's journal. -/
 def reviewJournal (path : String) (requireSig : Bool := true) : IO UInt32 :=
-  readJournal path LungSpec.CliPlan.reviewSay requireSig
+  LungSpec.CoreMainRead.reviewJournalM @readJournal path requireSig
 
 /-- `chat-events JOURNAL [--after N]`: the typed events of a session (`LungSpec.ChatTrace.events`, the page's event stream) as JSON lines, one compact object per line
 (`ChatEvent.toJson`, keys in the contract's order), those after the `N`th (`LungSpec.ChatTrace.after`; the flag absent means the WHOLE list, `after 0`), exit 0.
@@ -183,81 +178,71 @@ def chatEventsJournal (path : String) (after : Nat) (requireSig : Bool := true) 
     path after
 
 /-- `watch`: a read-only view of a journal (no lock, never written), by instance id or path. -/
-def watch (arg : String) (from_ : Nat) (requireSig : Bool := true) : IO UInt32 := do
-  let path := LungSpec.Instances.journalOf (← Lung.Instances.list (← Lung.Instances.home)).toList arg
-  readJournal path (LungSpec.CliPlan.watchSay from_) requireSig
+def watch (arg : String) (from_ : Nat) (requireSig : Bool := true) : IO UInt32 :=
+  LungSpec.CoreMainRead.watchM (do Lung.Instances.list (← Lung.Instances.home)) @readJournal arg from_ requireSig
 
-private def hooks :
+private abbrev hooks :
     LungSpec.CoreMainRead.CoreMainHooks IO
-      LungSpec.MemoryWiring.Wiring Lung.Jnl.Journal Lung.Vars Setup Lung.Interp.Env (IO.Ref (Option String)) where
-  println := IO.println
-  eprintln := IO.eprintln
-  getEnv := fun k => (IO.getEnv k : IO (Option String))
-  readWhole := readWhole
-  memoryWiring := memoryWiring
-  apiKey := apiKey
-  moneyRefusal := Lung.moneyRefusal (fun k => (IO.getEnv k : IO (Option String)))
-  openReadOnly := fun path req => do pure (← Lung.Jnl.Journal.open (Lung.Jnl.fileLog path) (some path) (writer := false) (requireSig := req)).2
-  openFenced := fun path req => do Lung.Jnl.Journal.open (← Lung.Jnl.fileLogFenced path) (some path) (requireSig := req)
-  openFreshFenced := fun path req => do pure (← Lung.Jnl.Journal.open (← Lung.Jnl.fileLogFenced path) (some path) (fresh := true) (requireSig := req)).1
-  appendJournal := fun jr e => jr.append e
-  jrCount := fun jr => jr.count
-  startBeat := Lung.Instances.startBeat
-  rebuild := Lung.Interp.rebuild
-  loadVars := Lung.Vars.load
-  getVar := fun v k => v.get k
-  resolveThisRoute := fun varsOpt cacheArg => do
-    let k ← Lung.Models.thisKind
-    match varsOpt with
-    | some v => Lung.Models.resolve k v.get cacheArg
-    | none => Lung.Models.resolve k (cache := cacheArg)
-  resolveKindRoute := fun k => Lung.Models.resolve k
-  resolveLimits := fun base key route varsOpt =>
-    match varsOpt with
-    | some v => Lung.resolveLimits base key route.model route.copilot v.get route.cache
-    | none => Lung.resolveLimits base key route.model route.copilot (cache := route.cache)
-  setupFor := @setupFor
-  cleanNamespace := fun setup => do
-    if let some sb := setup.sandbox then
-      try IO.FS.removeFile (LungSpec.RoleSetup.staleNamespace sb.cfg.store.toString) catch _ => pure ()
-  setupSysText := fun s => s.sysText
-  buildEnv := fun lim route base key setup texts jr jpath seen crashAfter intent vars mem priorNotes sessionFlag chatFlag =>
-    buildEnv lim route base key setup texts jr jpath seen crashAfter intent vars.get mem priorNotes sessionFlag chatFlag
-  envSession := fun env => env.session
-  setReminders := fun env r => env.reminders.set r
-  putEnv := Lung.Interp.put
-  newReportRef := IO.mkRef none
-  getReport := ST.Ref.get
-  drive := Lung.Interp.drive
-  printMetrics := printMetrics
-  recallCommission := fun env w msg key => recallFront env w .commission msg key
-  recallRound := fun env w msg key => recallFront env w .round msg key
-  startQueueOf := LungSpec.MemoryWiring.startQueueOf
-  contQueueOf := LungSpec.MemoryWiring.contQueueOf
-  noteCount := LungSpec.MemoryTools.noteCount
-  retainFront := @retainFront
-  resendEnded := @resendEnded
-  registerInstance := fun instOpt jpath inboxOpt => do
-    let _ ← Lung.Instances.register (← Lung.Instances.home) (LungSpec.Mesh.indexName instOpt (← Lung.Models.thisKind).name) jpath (LungSpec.Instances.inboxOf inboxOpt jpath)
-  runVerify := verifyJournal
-  runUsage := @usageJournal
-  runOutcome := @outcomeJournal
-  runRoundEnd := @roundEndJournal
-  runChatEvents := @chatEventsJournal
-  runReview := @reviewJournal
-  runClose := @closeJournal
-  runJudge := Lung.Judge.run
-  runRoute := Lung.Route.run
-  runLs := do Lung.Instances.lsRows (← Lung.Instances.home)
-  runRetire := fun id => do Lung.Instances.retire (← Lung.Instances.home) id
-  runStop := fun id why => do Lung.Instances.stop (← Lung.Instances.home) id why
-  runStopAll := fun d => do
-    let below := LungSpec.CoreMainRead.stopAllBelow d (← Lung.Instances.home).toString
-    Lung.Instances.stopAll (← Lung.Instances.home) below
-  runWatch := @watch
-  runLogin := Lung.CopilotNet.login
-  runImportPi := Lung.Copilot.importFromPi
-  runAuthStatus := fun prof => do pure ((← Lung.Copilot.load prof).map toString)
+      LungSpec.MemoryWiring.Wiring Lung.Jnl.Journal Lung.Vars Setup Lung.Interp.Env (IO.Ref (Option String)) :=
+  LungSpec.CoreMainRead.mkCoreMainHooks
+    IO.println
+    IO.eprintln
+    (fun k => (IO.getEnv k : IO (Option String)))
+    readWhole
+    memoryWiring
+    apiKey
+    Lung.moneyRefusal
+    (fun path req => do pure (← Lung.Jnl.Journal.open (Lung.Jnl.fileLog path) (some path) (writer := false) (requireSig := req)).2)
+    (fun path req => do Lung.Jnl.Journal.open (← Lung.Jnl.fileLogFenced path) (some path) (requireSig := req))
+    (fun path req => do pure (← Lung.Jnl.Journal.open (← Lung.Jnl.fileLogFenced path) (some path) (fresh := true) (requireSig := req)).1)
+    Lung.Jnl.Journal.append
+    Lung.Jnl.Journal.count
+    Lung.Instances.startBeat
+    Lung.Interp.rebuild
+    Lung.Vars.load
+    Lung.Vars.get
+    Lung.Models.thisKind
+    @Lung.Models.resolve
+    @Lung.resolveLimits
+    @setupFor
+    (fun s => s.sandbox.map (·.cfg.store.toString))
+    (fun p => try IO.FS.removeFile p catch _ => pure ())
+    Setup.sysText
+    @buildEnv
+    Lung.Interp.Env.session
+    (fun env r => env.reminders.set r)
+    Lung.Interp.put
+    (IO.mkRef none)
+    ST.Ref.get
+    Lung.Interp.drive
+    printMetrics
+    recallFront
+    LungSpec.MemoryWiring.startQueueOf
+    LungSpec.MemoryWiring.contQueueOf
+    LungSpec.MemoryTools.noteCount
+    @retainFront
+    @resendEnded
+    Lung.Instances.home
+    System.FilePath.toString
+    (fun dir role journal inbox => do let _ ← Lung.Instances.register dir role journal inbox)
+    verifyJournal
+    @usageJournal
+    @outcomeJournal
+    @roundEndJournal
+    @chatEventsJournal
+    @reviewJournal
+    @closeJournal
+    Lung.Judge.run
+    Lung.Route.run
+    Lung.Instances.lsRows
+    Lung.Instances.retire
+    (fun dir id why => Lung.Instances.stop dir id why)
+    (fun dir below => Lung.Instances.stopAll dir below)
+    @watch
+    Lung.CopilotNet.login
+    Lung.Copilot.importFromPi
+    (fun prof => Lung.Copilot.load prof)
+    toString
 
 /-- `lung-agent --recover JOURNAL`: replay the machine over the journal, then settle whatever was in flight at the crash. What is settled, and every line said, is the spec's
 (`LungSpec.RecoverPlan.plan`); this reads the journal and performs the plan. -/

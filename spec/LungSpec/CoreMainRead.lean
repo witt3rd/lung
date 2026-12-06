@@ -6,6 +6,9 @@ import LungSpec.ChatTrace
 import LungSpec.CacheMark
 import LungSpec.RunLimits
 import LungSpec.SpendRead
+import LungSpec.Instances
+import LungSpec.MemoryPlan
+import LungSpec.MeshPlan
 /-! # LungSpec.CoreMainRead: what `lung-agent`'s command line decides, as pure functions (decision 0043, decision 0047)
 
 `Lung.CoreMain` (the `lung-agent` interpreter) reads the environment and journals, runs the machine and prints. What it DECIDED beside the plans of `CliPlan`, `RecoverPlan` and `SessionRound` is here, as total functions of typed data, so that
@@ -731,5 +734,419 @@ private def sampleCoreMainHooks
 #guard Id.run (continueSessionH (sampleCoreMainHooks) "j" "msg") == 1
 #guard Id.run (runH (sampleCoreMainHooks (money := some "bad money")) ["hi"]) == 2
 #guard Id.run (runH (sampleCoreMainHooks) ["--cache", "bogus", "hi"]) == 2
+
+/-! ## Command & hook-bundle wrappers (`closeFileM`, `reviewJournalM`, `watchM`, `mkCoreMainHooks`) -/
+
+/-- Monadic `close JOURNAL --outcome-file PATH` wrapper: reads `file` whole via `readWhole`, calling `closeJournal`
+when readable (`some json`) or emitting `closeUnreadable file` when unreadable (`none`). -/
+def closeFileM {m : Type → Type} [Monad m]
+    (readWhole : String → m (Option String))
+    (closeJournal : String → String → Bool → m UInt32)
+    (emit : CliPlan.Output → m UInt32)
+    (path file : String) (requireSig : Bool := true) : m UInt32 := do
+  match ← readWhole file with
+  | some json => closeJournal path json requireSig
+  | none => emit (closeUnreadable file)
+
+/-- Monadic `review JOURNAL` wrapper: delegates to `readJournal path CliPlan.reviewSay requireSig`. -/
+def reviewJournalM {m : Type → Type}
+    (readJournal : String → (List Entry → CliPlan.Output) → Bool → m UInt32)
+    (path : String) (requireSig : Bool := true) : m UInt32 :=
+  readJournal path CliPlan.reviewSay requireSig
+
+/-- Monadic `watch` wrapper: resolves `arg` against `listInstances` via `Instances.journalOf`,
+then delegates to `readJournal path (CliPlan.watchSay from_) requireSig`. -/
+def watchM {m : Type → Type} [Monad m]
+    (listInstances : m (Array (Instances.Instance × Bool)))
+    (readJournal : String → (List Entry → CliPlan.Output) → Bool → m UInt32)
+    (arg : String) (from_ : Nat) (requireSig : Bool := true) : m UInt32 := do
+  let rows ← listInstances
+  let path := Instances.journalOf rows.toList arg
+  readJournal path (CliPlan.watchSay from_) requireSig
+
+/-- Assemble `CoreMainHooks` from raw I/O port callbacks, keeping `varsOpt` branching,
+`cleanNamespace` sandbox-store check, `recallCommission`/`recallRound` moment tagging,
+`registerInstance` index-name/inbox wiring, `runStopAll` `stopAllBelow` resolution, and
+`runAuthStatus` string formatting inside the specification. -/
+def mkCoreMainHooks {m : Type → Type} [Monad m]
+    {Wiring Jr Vars Setup Env ReportRef FilePath Login : Type}
+    (println eprintln : String → m Unit)
+    (getEnv : String → m (Option String))
+    (readWhole : String → m (Option String))
+    (memoryWiring : m (Except String (Option Wiring)))
+    (apiKey : m String)
+    (moneyRefusal : (String → m (Option String)) → m (Option String))
+    (openReadOnly : String → Bool → m (Array Entry))
+    (openFenced : String → Bool → m (Jr × Array Entry))
+    (openFreshFenced : String → Bool → m Jr)
+    (appendJournal : Jr → Entry → m Unit)
+    (jrCount : Jr → m Nat)
+    (startBeat : Jr → String → m (m Unit))
+    (rebuild : Array Entry → Except String (RunLimits.Limits × Array String × List SEvent × List String))
+    (loadVars : m Vars)
+    (getVar : Vars → String → m (Option String))
+    (thisKind : m Policy.Kind)
+    (resolveRoute : Policy.Kind → (String → m (Option String)) → Option String → m Policy.Route)
+    (resolveLimitsWith : String → String → String → Option String → (String → m (Option String)) → Option String → m (Except String RunLimits.Limits))
+    (setupFor : RunLimits.Limits → Vars → Bool → Bool → Bool → m Setup)
+    (setupStore : Setup → Option String)
+    (removeFile : String → m Unit)
+    (setupSysText : Setup → String)
+    (buildEnvWith : RunLimits.Limits → Policy.Route → String → String → Setup → Array String → Jr → String →
+                    List String → Option Nat → String → (String → m (Option String)) → Option Wiring → Nat → Bool → Bool → m (Env × Profile))
+    (envSession : Env → Bool)
+    (setReminders : Env → Outcome.Reminders → m Unit)
+    (putEnv : Env → String → m Payload)
+    (newReportRef : m ReportRef)
+    (getReport : ReportRef → m (Option String))
+    (drive : Profile → Env → Host → ReportRef → m Turn)
+    (printMetrics : Env → m Unit)
+    (recallFront : Env → Option Wiring → MemoryPlan.Moment → String → Nat → m (Option (SEvent × Option String)))
+    (startQueueOf : Option (SEvent × Option String) → Payload → List (SEvent × Option String))
+    (contQueueOf : Option (SEvent × Option String) → List (SEvent × Option String) → List (SEvent × Option String))
+    (noteCount : List Entry → Nat)
+    (retainFront : Env → Option Wiring → String → Option (String × String) → Bool → m Unit)
+    (resendEnded : String → Option Wiring → List Entry → Bool → m Unit)
+    (instancesHome : m FilePath)
+    (filePathStr : FilePath → String)
+    (registerInst : FilePath → String → String → String → m Unit)
+    (runVerify : String → m UInt32)
+    (runUsage : String → Bool → m UInt32)
+    (runOutcome : String → Bool → m UInt32)
+    (runRoundEnd : String → Bool → m UInt32)
+    (runChatEvents : String → Nat → Bool → m UInt32)
+    (runReview : String → Bool → m UInt32)
+    (runClose : String → String → Bool → m UInt32)
+    (runJudge : String → String → m UInt32)
+    (runRoute : String → m UInt32)
+    (lsRows : FilePath → m UInt32)
+    (retireInst : FilePath → String → m Bool)
+    (stopInst : FilePath → String → String → m (Except String Unit))
+    (stopAllInst : FilePath → String → m (List String))
+    (runWatch : String → Nat → Bool → m UInt32)
+    (runLogin : String → m Unit)
+    (runImportPi : String → String → m Unit)
+    (loadCopilot : String → m (Option Login))
+    (loginToString : Login → String) :
+    CoreMainHooks m Wiring Jr Vars Setup Env ReportRef where
+  println := println
+  eprintln := eprintln
+  getEnv := getEnv
+  readWhole := readWhole
+  memoryWiring := memoryWiring
+  apiKey := apiKey
+  moneyRefusal := moneyRefusal getEnv
+  openReadOnly := openReadOnly
+  openFenced := openFenced
+  openFreshFenced := openFreshFenced
+  appendJournal := appendJournal
+  jrCount := jrCount
+  startBeat := startBeat
+  rebuild := rebuild
+  loadVars := loadVars
+  getVar := getVar
+  resolveThisRoute := fun varsOpt cacheArg => do
+    let k ← thisKind
+    match varsOpt with
+    | some v => resolveRoute k (getVar v) cacheArg
+    | none => resolveRoute k getEnv cacheArg
+  resolveKindRoute := fun k => resolveRoute k getEnv none
+  resolveLimits := fun base key route varsOpt =>
+    match varsOpt with
+    | some v => resolveLimitsWith base key route.model route.copilot (getVar v) route.cache
+    | none => resolveLimitsWith base key route.model route.copilot getEnv route.cache
+  setupFor := setupFor
+  cleanNamespace := fun setup => do
+    if let some store := setupStore setup then
+      removeFile (RoleSetup.staleNamespace store)
+  setupSysText := setupSysText
+  buildEnv := fun lim route base key setup texts jr jpath seen crashAfter intent vars mem priorNotes sessionFlag chatFlag =>
+    buildEnvWith lim route base key setup texts jr jpath seen crashAfter intent (getVar vars) mem priorNotes sessionFlag chatFlag
+  envSession := envSession
+  setReminders := setReminders
+  putEnv := putEnv
+  newReportRef := newReportRef
+  getReport := getReport
+  drive := drive
+  printMetrics := printMetrics
+  recallCommission := fun env w msg key => recallFront env w .commission msg key
+  recallRound := fun env w msg key => recallFront env w .round msg key
+  startQueueOf := startQueueOf
+  contQueueOf := contQueueOf
+  noteCount := noteCount
+  retainFront := retainFront
+  resendEnded := resendEnded
+  registerInstance := fun instOpt jpath inboxOpt => do
+    let home ← instancesHome
+    let k ← thisKind
+    registerInst home (Mesh.indexName instOpt k.name) jpath (Instances.inboxOf inboxOpt jpath)
+  runVerify := runVerify
+  runUsage := runUsage
+  runOutcome := runOutcome
+  runRoundEnd := runRoundEnd
+  runChatEvents := runChatEvents
+  runReview := runReview
+  runClose := runClose
+  runJudge := runJudge
+  runRoute := runRoute
+  runLs := do lsRows (← instancesHome)
+  runRetire := fun id => do retireInst (← instancesHome) id
+  runStop := fun id why => do stopInst (← instancesHome) id why
+  runStopAll := fun d => do
+    let home ← instancesHome
+    stopAllInst home (stopAllBelow d (filePathStr home))
+  runWatch := runWatch
+  runLogin := runLogin
+  runImportPi := runImportPi
+  runAuthStatus := fun prof => do pure ((← loadCopilot prof).map loginToString)
+
+/-! ### Theorems and non-vacuity witnesses for `closeFileM`, `reviewJournalM`, `watchM`, and `mkCoreMainHooks` -/
+
+theorem closeFileM_some {m : Type → Type} [Monad m] [LawfulMonad m]
+    (readWhole : String → m (Option String))
+    (closeJournal : String → String → Bool → m UInt32)
+    (emit : CliPlan.Output → m UInt32)
+    (path file json : String) (requireSig : Bool)
+    (hread : readWhole file = pure (some json)) :
+    closeFileM readWhole closeJournal emit path file requireSig = closeJournal path json requireSig := by
+  simp [closeFileM, hread]
+
+theorem closeFileM_none {m : Type → Type} [Monad m] [LawfulMonad m]
+    (readWhole : String → m (Option String))
+    (closeJournal : String → String → Bool → m UInt32)
+    (emit : CliPlan.Output → m UInt32)
+    (path file : String) (requireSig : Bool)
+    (hread : readWhole file = pure none) :
+    closeFileM readWhole closeJournal emit path file requireSig = emit (closeUnreadable file) := by
+  simp [closeFileM, hread]
+
+theorem reviewJournalM_eq {m : Type → Type}
+    (readJournal : String → (List Entry → CliPlan.Output) → Bool → m UInt32)
+    (path : String) (requireSig : Bool) :
+    reviewJournalM readJournal path requireSig = readJournal path CliPlan.reviewSay requireSig := rfl
+
+theorem watchM_eq {m : Type → Type} [Monad m] [LawfulMonad m]
+    (rows : Array (Instances.Instance × Bool))
+    (readJournal : String → (List Entry → CliPlan.Output) → Bool → m UInt32)
+    (arg : String) (from_ : Nat) (requireSig : Bool) :
+    watchM (pure rows) readJournal arg from_ requireSig =
+      readJournal (Instances.journalOf rows.toList arg) (CliPlan.watchSay from_) requireSig := by
+  simp [watchM]
+
+theorem mkCoreMainHooks_cleanNamespace_none {m : Type → Type} [Monad m] [LawfulMonad m]
+    {Wiring Jr Vars Setup Env ReportRef FilePath Login : Type}
+    (println eprintln : String → m Unit)
+    (getEnv : String → m (Option String))
+    (readWhole : String → m (Option String))
+    (memoryWiring : m (Except String (Option Wiring)))
+    (apiKey : m String)
+    (moneyRefusal : (String → m (Option String)) → m (Option String))
+    (openReadOnly : String → Bool → m (Array Entry))
+    (openFenced : String → Bool → m (Jr × Array Entry))
+    (openFreshFenced : String → Bool → m Jr)
+    (appendJournal : Jr → Entry → m Unit)
+    (jrCount : Jr → m Nat)
+    (startBeat : Jr → String → m (m Unit))
+    (rebuild : Array Entry → Except String (RunLimits.Limits × Array String × List SEvent × List String))
+    (loadVars : m Vars)
+    (getVar : Vars → String → m (Option String))
+    (thisKind : m Policy.Kind)
+    (resolveRoute : Policy.Kind → (String → m (Option String)) → Option String → m Policy.Route)
+    (resolveLimitsWith : String → String → String → Option String → (String → m (Option String)) → Option String → m (Except String RunLimits.Limits))
+    (setupFor : RunLimits.Limits → Vars → Bool → Bool → Bool → m Setup)
+    (setupStore : Setup → Option String)
+    (removeFile : String → m Unit)
+    (setupSysText : Setup → String)
+    (buildEnvWith : RunLimits.Limits → Policy.Route → String → String → Setup → Array String → Jr → String →
+                    List String → Option Nat → String → (String → m (Option String)) → Option Wiring → Nat → Bool → Bool → m (Env × Profile))
+    (envSession : Env → Bool)
+    (setReminders : Env → Outcome.Reminders → m Unit)
+    (putEnv : Env → String → m Payload)
+    (newReportRef : m ReportRef)
+    (getReport : ReportRef → m (Option String))
+    (drive : Profile → Env → Host → ReportRef → m Turn)
+    (printMetrics : Env → m Unit)
+    (recallFront : Env → Option Wiring → MemoryPlan.Moment → String → Nat → m (Option (SEvent × Option String)))
+    (startQueueOf : Option (SEvent × Option String) → Payload → List (SEvent × Option String))
+    (contQueueOf : Option (SEvent × Option String) → List (SEvent × Option String) → List (SEvent × Option String))
+    (noteCount : List Entry → Nat)
+    (retainFront : Env → Option Wiring → String → Option (String × String) → Bool → m Unit)
+    (resendEnded : String → Option Wiring → List Entry → Bool → m Unit)
+    (instancesHome : m FilePath)
+    (filePathStr : FilePath → String)
+    (registerInst : FilePath → String → String → String → m Unit)
+    (runVerify : String → m UInt32)
+    (runUsage : String → Bool → m UInt32)
+    (runOutcome : String → Bool → m UInt32)
+    (runRoundEnd : String → Bool → m UInt32)
+    (runChatEvents : String → Nat → Bool → m UInt32)
+    (runReview : String → Bool → m UInt32)
+    (runClose : String → String → Bool → m UInt32)
+    (runJudge : String → String → m UInt32)
+    (runRoute : String → m UInt32)
+    (lsRows : FilePath → m UInt32)
+    (retireInst : FilePath → String → m Bool)
+    (stopInst : FilePath → String → String → m (Except String Unit))
+    (stopAllInst : FilePath → String → m (List String))
+    (runWatch : String → Nat → Bool → m UInt32)
+    (runLogin : String → m Unit)
+    (runImportPi : String → String → m Unit)
+    (loadCopilot : String → m (Option Login))
+    (loginToString : Login → String)
+    (setup : Setup) (hs : setupStore setup = none) :
+    (mkCoreMainHooks println eprintln getEnv readWhole memoryWiring apiKey moneyRefusal
+      openReadOnly openFenced openFreshFenced appendJournal jrCount startBeat rebuild loadVars getVar
+      thisKind resolveRoute resolveLimitsWith setupFor setupStore removeFile setupSysText
+      buildEnvWith envSession setReminders putEnv newReportRef getReport drive printMetrics recallFront
+      startQueueOf contQueueOf noteCount retainFront resendEnded instancesHome filePathStr registerInst
+      runVerify runUsage runOutcome runRoundEnd runChatEvents runReview runClose runJudge runRoute
+      lsRows retireInst stopInst stopAllInst runWatch runLogin runImportPi loadCopilot loginToString).cleanNamespace setup = pure () := by
+  simp [mkCoreMainHooks, hs]
+
+theorem mkCoreMainHooks_cleanNamespace_some {m : Type → Type} [Monad m]
+    {Wiring Jr Vars Setup Env ReportRef FilePath Login : Type}
+    (println eprintln : String → m Unit)
+    (getEnv : String → m (Option String))
+    (readWhole : String → m (Option String))
+    (memoryWiring : m (Except String (Option Wiring)))
+    (apiKey : m String)
+    (moneyRefusal : (String → m (Option String)) → m (Option String))
+    (openReadOnly : String → Bool → m (Array Entry))
+    (openFenced : String → Bool → m (Jr × Array Entry))
+    (openFreshFenced : String → Bool → m Jr)
+    (appendJournal : Jr → Entry → m Unit)
+    (jrCount : Jr → m Nat)
+    (startBeat : Jr → String → m (m Unit))
+    (rebuild : Array Entry → Except String (RunLimits.Limits × Array String × List SEvent × List String))
+    (loadVars : m Vars)
+    (getVar : Vars → String → m (Option String))
+    (thisKind : m Policy.Kind)
+    (resolveRoute : Policy.Kind → (String → m (Option String)) → Option String → m Policy.Route)
+    (resolveLimitsWith : String → String → String → Option String → (String → m (Option String)) → Option String → m (Except String RunLimits.Limits))
+    (setupFor : RunLimits.Limits → Vars → Bool → Bool → Bool → m Setup)
+    (setupStore : Setup → Option String)
+    (removeFile : String → m Unit)
+    (setupSysText : Setup → String)
+    (buildEnvWith : RunLimits.Limits → Policy.Route → String → String → Setup → Array String → Jr → String →
+                    List String → Option Nat → String → (String → m (Option String)) → Option Wiring → Nat → Bool → Bool → m (Env × Profile))
+    (envSession : Env → Bool)
+    (setReminders : Env → Outcome.Reminders → m Unit)
+    (putEnv : Env → String → m Payload)
+    (newReportRef : m ReportRef)
+    (getReport : ReportRef → m (Option String))
+    (drive : Profile → Env → Host → ReportRef → m Turn)
+    (printMetrics : Env → m Unit)
+    (recallFront : Env → Option Wiring → MemoryPlan.Moment → String → Nat → m (Option (SEvent × Option String)))
+    (startQueueOf : Option (SEvent × Option String) → Payload → List (SEvent × Option String))
+    (contQueueOf : Option (SEvent × Option String) → List (SEvent × Option String) → List (SEvent × Option String))
+    (noteCount : List Entry → Nat)
+    (retainFront : Env → Option Wiring → String → Option (String × String) → Bool → m Unit)
+    (resendEnded : String → Option Wiring → List Entry → Bool → m Unit)
+    (instancesHome : m FilePath)
+    (filePathStr : FilePath → String)
+    (registerInst : FilePath → String → String → String → m Unit)
+    (runVerify : String → m UInt32)
+    (runUsage : String → Bool → m UInt32)
+    (runOutcome : String → Bool → m UInt32)
+    (runRoundEnd : String → Bool → m UInt32)
+    (runChatEvents : String → Nat → Bool → m UInt32)
+    (runReview : String → Bool → m UInt32)
+    (runClose : String → String → Bool → m UInt32)
+    (runJudge : String → String → m UInt32)
+    (runRoute : String → m UInt32)
+    (lsRows : FilePath → m UInt32)
+    (retireInst : FilePath → String → m Bool)
+    (stopInst : FilePath → String → String → m (Except String Unit))
+    (stopAllInst : FilePath → String → m (List String))
+    (runWatch : String → Nat → Bool → m UInt32)
+    (runLogin : String → m Unit)
+    (runImportPi : String → String → m Unit)
+    (loadCopilot : String → m (Option Login))
+    (loginToString : Login → String)
+    (setup : Setup) (store : String) (hs : setupStore setup = some store) :
+    (mkCoreMainHooks println eprintln getEnv readWhole memoryWiring apiKey moneyRefusal
+      openReadOnly openFenced openFreshFenced appendJournal jrCount startBeat rebuild loadVars getVar
+      thisKind resolveRoute resolveLimitsWith setupFor setupStore removeFile setupSysText
+      buildEnvWith envSession setReminders putEnv newReportRef getReport drive printMetrics recallFront
+      startQueueOf contQueueOf noteCount retainFront resendEnded instancesHome filePathStr registerInst
+      runVerify runUsage runOutcome runRoundEnd runChatEvents runReview runClose runJudge runRoute
+      lsRows retireInst stopInst stopAllInst runWatch runLogin runImportPi loadCopilot loginToString).cleanNamespace setup =
+      removeFile (RoleSetup.staleNamespace store) := by
+  simp [mkCoreMainHooks, hs]
+
+theorem mkCoreMainHooks_recallCommission {m : Type → Type} [Monad m]
+    {Wiring Jr Vars Setup Env ReportRef FilePath Login : Type}
+    (println eprintln : String → m Unit)
+    (getEnv : String → m (Option String))
+    (readWhole : String → m (Option String))
+    (memoryWiring : m (Except String (Option Wiring)))
+    (apiKey : m String)
+    (moneyRefusal : (String → m (Option String)) → m (Option String))
+    (openReadOnly : String → Bool → m (Array Entry))
+    (openFenced : String → Bool → m (Jr × Array Entry))
+    (openFreshFenced : String → Bool → m Jr)
+    (appendJournal : Jr → Entry → m Unit)
+    (jrCount : Jr → m Nat)
+    (startBeat : Jr → String → m (m Unit))
+    (rebuild : Array Entry → Except String (RunLimits.Limits × Array String × List SEvent × List String))
+    (loadVars : m Vars)
+    (getVar : Vars → String → m (Option String))
+    (thisKind : m Policy.Kind)
+    (resolveRoute : Policy.Kind → (String → m (Option String)) → Option String → m Policy.Route)
+    (resolveLimitsWith : String → String → String → Option String → (String → m (Option String)) → Option String → m (Except String RunLimits.Limits))
+    (setupFor : RunLimits.Limits → Vars → Bool → Bool → Bool → m Setup)
+    (setupStore : Setup → Option String)
+    (removeFile : String → m Unit)
+    (setupSysText : Setup → String)
+    (buildEnvWith : RunLimits.Limits → Policy.Route → String → String → Setup → Array String → Jr → String →
+                    List String → Option Nat → String → (String → m (Option String)) → Option Wiring → Nat → Bool → Bool → m (Env × Profile))
+    (envSession : Env → Bool)
+    (setReminders : Env → Outcome.Reminders → m Unit)
+    (putEnv : Env → String → m Payload)
+    (newReportRef : m ReportRef)
+    (getReport : ReportRef → m (Option String))
+    (drive : Profile → Env → Host → ReportRef → m Turn)
+    (printMetrics : Env → m Unit)
+    (recallFront : Env → Option Wiring → MemoryPlan.Moment → String → Nat → m (Option (SEvent × Option String)))
+    (startQueueOf : Option (SEvent × Option String) → Payload → List (SEvent × Option String))
+    (contQueueOf : Option (SEvent × Option String) → List (SEvent × Option String) → List (SEvent × Option String))
+    (noteCount : List Entry → Nat)
+    (retainFront : Env → Option Wiring → String → Option (String × String) → Bool → m Unit)
+    (resendEnded : String → Option Wiring → List Entry → Bool → m Unit)
+    (instancesHome : m FilePath)
+    (filePathStr : FilePath → String)
+    (registerInst : FilePath → String → String → String → m Unit)
+    (runVerify : String → m UInt32)
+    (runUsage : String → Bool → m UInt32)
+    (runOutcome : String → Bool → m UInt32)
+    (runRoundEnd : String → Bool → m UInt32)
+    (runChatEvents : String → Nat → Bool → m UInt32)
+    (runReview : String → Bool → m UInt32)
+    (runClose : String → String → Bool → m UInt32)
+    (runJudge : String → String → m UInt32)
+    (runRoute : String → m UInt32)
+    (lsRows : FilePath → m UInt32)
+    (retireInst : FilePath → String → m Bool)
+    (stopInst : FilePath → String → String → m (Except String Unit))
+    (stopAllInst : FilePath → String → m (List String))
+    (runWatch : String → Nat → Bool → m UInt32)
+    (runLogin : String → m Unit)
+    (runImportPi : String → String → m Unit)
+    (loadCopilot : String → m (Option Login))
+    (loginToString : Login → String)
+    (env : Env) (w : Option Wiring) (msg : String) (key : Nat) :
+    (mkCoreMainHooks println eprintln getEnv readWhole memoryWiring apiKey moneyRefusal
+      openReadOnly openFenced openFreshFenced appendJournal jrCount startBeat rebuild loadVars getVar
+      thisKind resolveRoute resolveLimitsWith setupFor setupStore removeFile setupSysText
+      buildEnvWith envSession setReminders putEnv newReportRef getReport drive printMetrics recallFront
+      startQueueOf contQueueOf noteCount retainFront resendEnded instancesHome filePathStr registerInst
+      runVerify runUsage runOutcome runRoundEnd runChatEvents runReview runClose runJudge runRoute
+      lsRows retireInst stopInst stopAllInst runWatch runLogin runImportPi loadCopilot loginToString).recallCommission env w msg key =
+      recallFront env w .commission msg key := rfl
+
+#guard Id.run (closeFileM (fun _ => pure (some "{}")) (fun _ j _ => pure (if j == "{}" then 0 else 1)) (fun _ => pure 2) "p" "f") == 0
+#guard Id.run (closeFileM (fun _ => pure none) (fun _ _ _ => pure 0) (fun o => pure o.exit.toUInt32) "p" "f") == 2
+#guard Id.run (reviewJournalM (fun _ _ _ => pure 0) "j") == 0
+#guard Id.run (watchM (pure #[]) (fun p _ _ => pure (if p == "x" then 0 else 1)) "x" 0) == 0
 
 end LungSpec.CoreMainRead
