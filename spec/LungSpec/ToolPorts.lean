@@ -533,4 +533,156 @@ private def sampleToolPortHooks (psqlEnv : Option String := none) (psqlOut : IO.
 #guard Id.run ((dbQueryPortH (sampleToolPortHooks)).run "{}") == (false, "db_query: empty sql")
 #guard Id.run ((dbQueryPortH (sampleToolPortHooks (some "/usr/bin/psql"))).run "{\"sql\":\"SELECT 1\"}") == (true, "1\n")
 
+/-- Concrete `IO` binding of `ToolPortHooks` over `PyStrike.Sandbox IO Child IO.Ref`, `IO.Ref`, `ST.Ref`, `IO.getEnv`, and `IO.Process.output`. -/
+def ioToolPortHooks {Child : IO.Process.StdioConfig → Type} {Call : Type}
+    (pythonTools : Json)
+    (strike : PyStrike.Sandbox IO Child IO.Ref → String → IO PyStrike.Reply)
+    (callId : Call → String) :
+    ToolPortHooks IO (PyStrike.Sandbox IO Child IO.Ref) (IO.Ref (Option VbmWork.Outcome))
+      (IO.Ref (Array Call)) (IO.Ref (Array String)) :=
+  mkToolPortHooks
+    pythonTools
+    strike
+    (fun sb => sb.cfg.protect)
+    System.FilePath.toString
+    (fun sb => sb.cfg.workdir)
+    ST.Ref.modify
+    ST.Ref.get
+    callId
+    ST.Ref.get
+    IO.getEnv
+    IO.Process.output
+
+/-- `IO` `pythonPort` using `ioToolPortHooks`. -/
+def ioPythonPort {Child : IO.Process.StdioConfig → Type} {Call : Type}
+    (h : ToolPortHooks IO (PyStrike.Sandbox IO Child IO.Ref) (IO.Ref (Option VbmWork.Outcome))
+      (IO.Ref (Array Call)) (IO.Ref (Array String)))
+    (sb : PyStrike.Sandbox IO Child IO.Ref) (stop : IO.Ref (Option VbmWork.Outcome)) : ToolPortM IO :=
+  pythonPortH h sb stop
+
+/-- `IO` `finishPort` using `ioToolPortHooks`. -/
+def ioFinishPort {Child : IO.Process.StdioConfig → Type} {Call : Type}
+    (h : ToolPortHooks IO (PyStrike.Sandbox IO Child IO.Ref) (IO.Ref (Option VbmWork.Outcome))
+      (IO.Ref (Array Call)) (IO.Ref (Array String)))
+    (calls : IO.Ref (Array Call)) : ToolPortM IO :=
+  finishPortH h calls
+
+/-- `IO` `reportPort` using `ioToolPortHooks`. -/
+def ioReportPort {Child : IO.Process.StdioConfig → Type} {Call : Type}
+    (h : ToolPortHooks IO (PyStrike.Sandbox IO Child IO.Ref) (IO.Ref (Option VbmWork.Outcome))
+      (IO.Ref (Array Call)) (IO.Ref (Array String))) : ToolPortM IO :=
+  reportPortH h
+
+/-- `IO` `recallPort` using `ioToolPortHooks`. -/
+def ioRecallPort {Child : IO.Process.StdioConfig → Type} {Call : Type}
+    (h : ToolPortHooks IO (PyStrike.Sandbox IO Child IO.Ref) (IO.Ref (Option VbmWork.Outcome))
+      (IO.Ref (Array Call)) (IO.Ref (Array String)))
+    (store : IO.Ref (Array String)) : ToolPortM IO :=
+  recallPortH h store
+
+/-- `IO` `dbQueryPort` using `ioToolPortHooks`. -/
+def ioDbQueryPort {Child : IO.Process.StdioConfig → Type} {Call : Type}
+    (h : ToolPortHooks IO (PyStrike.Sandbox IO Child IO.Ref) (IO.Ref (Option VbmWork.Outcome))
+      (IO.Ref (Array Call)) (IO.Ref (Array String))) : ToolPortM IO :=
+  dbQueryPortH h
+
+/-! ### Theorems and non-vacuity witnesses for `ioToolPortHooks` and `io*Port` -/
+
+theorem ioToolPortHooks_pythonSchema {Child : IO.Process.StdioConfig → Type} {Call : Type}
+    (pythonTools : Json)
+    (strike : PyStrike.Sandbox IO Child IO.Ref → String → IO PyStrike.Reply)
+    (callId : Call → String) :
+    (ioToolPortHooks pythonTools strike callId).pythonSchema = firstDeclared pythonTools := rfl
+
+theorem ioToolPortHooks_roPaths {Child : IO.Process.StdioConfig → Type} {Call : Type}
+    (pythonTools : Json)
+    (strike : PyStrike.Sandbox IO Child IO.Ref → String → IO PyStrike.Reply)
+    (callId : Call → String)
+    (sb : PyStrike.Sandbox IO Child IO.Ref) :
+    (ioToolPortHooks pythonTools strike callId).roPaths sb =
+      sb.cfg.protect.toList.map System.FilePath.toString := rfl
+
+theorem ioToolPortHooks_workdir {Child : IO.Process.StdioConfig → Type} {Call : Type}
+    (pythonTools : Json)
+    (strike : PyStrike.Sandbox IO Child IO.Ref → String → IO PyStrike.Reply)
+    (callId : Call → String)
+    (sb : PyStrike.Sandbox IO Child IO.Ref) :
+    (ioToolPortHooks pythonTools strike callId).workdir sb = sb.cfg.workdir.toString := rfl
+
+theorem ioToolPortHooks_getPsqlEnv {Child : IO.Process.StdioConfig → Type} {Call : Type}
+    (pythonTools : Json)
+    (strike : PyStrike.Sandbox IO Child IO.Ref → String → IO PyStrike.Reply)
+    (callId : Call → String) :
+    (ioToolPortHooks pythonTools strike callId).getPsqlEnv =
+      (IO.getEnv "LUNG_POOL_PSQL" : IO (Option String)) := rfl
+
+theorem ioPythonPort_eq {Child : IO.Process.StdioConfig → Type} {Call : Type}
+    (h : ToolPortHooks IO (PyStrike.Sandbox IO Child IO.Ref) (IO.Ref (Option VbmWork.Outcome))
+      (IO.Ref (Array Call)) (IO.Ref (Array String)))
+    (sb : PyStrike.Sandbox IO Child IO.Ref) (stop : IO.Ref (Option VbmWork.Outcome)) :
+    ioPythonPort h sb stop = pythonPortH h sb stop := rfl
+
+theorem ioFinishPort_eq {Child : IO.Process.StdioConfig → Type} {Call : Type}
+    (h : ToolPortHooks IO (PyStrike.Sandbox IO Child IO.Ref) (IO.Ref (Option VbmWork.Outcome))
+      (IO.Ref (Array Call)) (IO.Ref (Array String)))
+    (calls : IO.Ref (Array Call)) :
+    ioFinishPort h calls = finishPortH h calls := rfl
+
+theorem ioReportPort_eq {Child : IO.Process.StdioConfig → Type} {Call : Type}
+    (h : ToolPortHooks IO (PyStrike.Sandbox IO Child IO.Ref) (IO.Ref (Option VbmWork.Outcome))
+      (IO.Ref (Array Call)) (IO.Ref (Array String))) :
+    ioReportPort h = reportPortH h := rfl
+
+theorem ioRecallPort_eq {Child : IO.Process.StdioConfig → Type} {Call : Type}
+    (h : ToolPortHooks IO (PyStrike.Sandbox IO Child IO.Ref) (IO.Ref (Option VbmWork.Outcome))
+      (IO.Ref (Array Call)) (IO.Ref (Array String)))
+    (store : IO.Ref (Array String)) :
+    ioRecallPort h store = recallPortH h store := rfl
+
+theorem ioDbQueryPort_eq {Child : IO.Process.StdioConfig → Type} {Call : Type}
+    (h : ToolPortHooks IO (PyStrike.Sandbox IO Child IO.Ref) (IO.Ref (Option VbmWork.Outcome))
+      (IO.Ref (Array Call)) (IO.Ref (Array String))) :
+    ioDbQueryPort h = dbQueryPortH h := rfl
+
+theorem ioPythonPort_name {Child : IO.Process.StdioConfig → Type} {Call : Type}
+    (h : ToolPortHooks IO (PyStrike.Sandbox IO Child IO.Ref) (IO.Ref (Option VbmWork.Outcome))
+      (IO.Ref (Array Call)) (IO.Ref (Array String)))
+    (sb : PyStrike.Sandbox IO Child IO.Ref) (stop : IO.Ref (Option VbmWork.Outcome)) :
+    (ioPythonPort h sb stop).name = "python" := rfl
+
+theorem ioFinishPort_name {Child : IO.Process.StdioConfig → Type} {Call : Type}
+    (h : ToolPortHooks IO (PyStrike.Sandbox IO Child IO.Ref) (IO.Ref (Option VbmWork.Outcome))
+      (IO.Ref (Array Call)) (IO.Ref (Array String)))
+    (calls : IO.Ref (Array Call)) :
+    (ioFinishPort h calls).name = Outcome.finishName := rfl
+
+theorem ioReportPort_name {Child : IO.Process.StdioConfig → Type} {Call : Type}
+    (h : ToolPortHooks IO (PyStrike.Sandbox IO Child IO.Ref) (IO.Ref (Option VbmWork.Outcome))
+      (IO.Ref (Array Call)) (IO.Ref (Array String))) :
+    (ioReportPort h).name = ReviewTool.reportName := rfl
+
+theorem ioRecallPort_name {Child : IO.Process.StdioConfig → Type} {Call : Type}
+    (h : ToolPortHooks IO (PyStrike.Sandbox IO Child IO.Ref) (IO.Ref (Option VbmWork.Outcome))
+      (IO.Ref (Array Call)) (IO.Ref (Array String)))
+    (store : IO.Ref (Array String)) :
+    (ioRecallPort h store).name = "recall" := rfl
+
+theorem ioDbQueryPort_name {Child : IO.Process.StdioConfig → Type} {Call : Type}
+    (h : ToolPortHooks IO (PyStrike.Sandbox IO Child IO.Ref) (IO.Ref (Option VbmWork.Outcome))
+      (IO.Ref (Array Call)) (IO.Ref (Array String))) :
+    (ioDbQueryPort h).name = "db_query" := rfl
+
+/-- Non-vacuity witness: `ioToolPortHooks` preserves `firstDeclared` and names on concrete `IO` ports. -/
+example :
+    let h : ToolPortHooks IO (PyStrike.Sandbox IO (fun _ => Unit) IO.Ref) (IO.Ref (Option VbmWork.Outcome))
+        (IO.Ref (Array String)) (IO.Ref (Array String)) :=
+      ioToolPortHooks
+        (Json.arr #[Json.mkObj [("type", "function"), ("function", Json.mkObj [("name", "python")])]])
+        (fun _ _ => pure { ok := true, value := .null, stdout := "ok", stderr := "", error := none })
+        (fun s => s)
+    h.pythonSchema = Json.mkObj [("type", "function"), ("function", Json.mkObj [("name", "python")])] ∧
+    (ioReportPort h).name = ReviewTool.reportName ∧
+    (ioDbQueryPort h).name = "db_query" := by
+  exact ⟨rfl, rfl, rfl⟩
+
 end LungSpec.ToolPorts

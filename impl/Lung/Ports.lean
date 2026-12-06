@@ -18,37 +18,29 @@ abbrev schemaName : Json → String := LungSpec.ToolPorts.schemaName
 private abbrev hooks :
     LungSpec.ToolPorts.ToolPortHooks IO Lung.Py.Sandbox (IO.Ref (Option VbmWork.Outcome))
       (IO.Ref (Array Lung.Native.Call)) (IO.Ref (Array String)) :=
-  LungSpec.ToolPorts.mkToolPortHooks
+  LungSpec.ToolPorts.ioToolPortHooks
     Lung.Native.tools
     Lung.Py.Sandbox.strike
-    (fun sb => sb.cfg.protect)
-    System.FilePath.toString
-    (fun sb => sb.cfg.workdir)
-    ST.Ref.modify
-    ST.Ref.get
     LungSpec.Stored.Call.id
-    ST.Ref.get
-    IO.getEnv
-    IO.Process.output
 
 /-- The one native tool of a coder: Python in the jail. -/
 abbrev pythonPort : Lung.Py.Sandbox → IO.Ref (Option VbmWork.Outcome) → ToolPort :=
-  LungSpec.ToolPorts.pythonPortH hooks
+  LungSpec.ToolPorts.ioPythonPort hooks
 
 /-- The tool that ends a run with its typed outcome (`LungSpec.Outcome`). -/
 abbrev finishPort : IO.Ref (Array Lung.Native.Call) → ToolPort :=
-  LungSpec.ToolPorts.finishPortH hooks
+  LungSpec.ToolPorts.ioFinishPort hooks
 
 /-- The tool that ends a reviewer's run with its typed result (`LungSpec.ReviewTool`, decision 0031). -/
 abbrev reportPort : ToolPort :=
-  LungSpec.ToolPorts.reportPortH hooks
+  LungSpec.ToolPorts.ioReportPort hooks
 
 /-- Read back a text that was elided from the context (decision 0004). -/
 abbrev recallPort : IO.Ref (Array String) → ToolPort :=
-  LungSpec.ToolPorts.recallPortH hooks
+  LungSpec.ToolPorts.ioRecallPort hooks
 
 /-- Harness-mediated read-only Postgres query (`db_query`): runs `psql` on the host (never inside the offline sandbox). -/
 abbrev dbQueryPort : ToolPort :=
-  LungSpec.ToolPorts.dbQueryPortH hooks
+  LungSpec.ToolPorts.ioDbQueryPort hooks
 
 end Lung.Ports
