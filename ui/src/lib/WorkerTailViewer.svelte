@@ -101,6 +101,56 @@
       }
     });
 
+    // Edge-gateway ClickHouse stream emits `live`, `event`, `spend`, `finished`
+    es.addEventListener("live", (msg) => {
+      try {
+        const frame = JSON.parse((msg as MessageEvent<string>).data) as { host?: string };
+        if (frame.host) activeHost = frame.host;
+      } catch {
+        // ignore
+      }
+      streamStatus = "streaming";
+      streamDetail = null;
+    });
+
+    es.addEventListener("event", (msg) => {
+      try {
+        const ev = JSON.parse((msg as MessageEvent<string>).data) as ChatTraceEvent;
+        if (ev && typeof ev.seq === "number" && typeof ev.kind === "string") {
+          appendEvent(ev);
+          streamStatus = "streaming";
+          streamDetail = null;
+        }
+      } catch {
+        // ignore malformed frame
+      }
+    });
+
+    es.addEventListener("spend", (msg) => {
+      try {
+        const s = JSON.parse((msg as MessageEvent<string>).data) as Partial<WorkerTailSpend>;
+        spend = {
+          prompt_tokens: typeof s.prompt_tokens === "number" ? s.prompt_tokens : spend.prompt_tokens,
+          cached_tokens: typeof s.cached_tokens === "number" ? s.cached_tokens : spend.cached_tokens,
+          output_tokens: typeof s.output_tokens === "number" ? s.output_tokens : spend.output_tokens,
+          spent_pico: s.spent_pico !== undefined ? s.spent_pico : spend.spent_pico,
+          spent_usd: s.spent_usd !== undefined ? s.spent_usd : spend.spent_usd,
+        };
+      } catch {
+        // ignore
+      }
+    });
+
+    es.addEventListener("finished", (msg) => {
+      try {
+        const frame = JSON.parse((msg as MessageEvent<string>).data) as { outcome?: string; sha?: string | null };
+        streamStatus = "idle";
+        streamDetail = frame.outcome ? `Worker ${frame.outcome}${frame.sha ? ` (${frame.sha.slice(0, 8)})` : ""}` : "Worker finished";
+      } catch {
+        streamStatus = "idle";
+      }
+    });
+
     es.addEventListener("waiting", (msg) => {
       try {
         const frame = JSON.parse((msg as MessageEvent<string>).data) as WorkerTailFrame;
