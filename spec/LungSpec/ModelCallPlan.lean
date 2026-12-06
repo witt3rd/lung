@@ -589,4 +589,365 @@ example :
     #["sys"] sampleStatsId rfl rfl rfl rfl rfl]
   rfl
 
+/-! ## Hook-bundle assembly (`mkModelCallHooks`, `mkModelCallEnv`, `storeCallsH`, `callModelH`) -/
+
+/-- Assemble `ModelCallHooks` from raw effect primitives and a mutable stats reference `statsRef : R S`,
+handling `getStatsSnap`, `setIntakeStats`, `setPostCallStats`, `applyReplyStats`, and `chatReplyW`
+error-catching in the spec. -/
+def mkModelCallHooks {m base : Type → Type} [Monad m] [MonadLiftT base m]
+    {R : Type → Type} {S T E RC J : Type}
+    (getRef : ∀ {α : Type}, R α → m α)
+    (modifyRef : ∀ {α : Type}, R α → (α → α) → m Unit)
+    (statsRef : R S)
+    (snapOf : S → StatsSnap)
+    (setIntake : List Block → Nat → Nat → S → S)
+    (setPostCall : Nat → S → S)
+    (applyReply : ReplyAction → S → S)
+    (log : String → m Unit)
+    (rand : Nat → Nat → base Nat)
+    (sleep : UInt32 → base Unit)
+    (offActive : m Bool)
+    (renderCtx : Array String → List Block → Array Stored.Msg)
+    (monoNanosNow : m Nat)
+    (nowTimestamp : m Std.Time.Timestamp)
+    (toolName : T → String)
+    (toolValid : T → LeanJson.Compat.Json → Bool)
+    (runCatch : ∀ {α : Type}, m α → base (Except E α))
+    (chatReplyW :
+      Option String → String → String → String → UInt32 → Bool → CallProgress.Kind →
+        m (Except String WireReply.Reply))
+    (chatBody :
+      String → Option Nat → Array Stored.Msg → List VbmLlm.OpenAI.Tool → Bool → Bool →
+        Option String → Option Nat → String)
+    (classifyError : String → ProviderFailure × String)
+    (errToString : E → String)
+    (noteRec : CallNumbers.Rec → m Unit)
+    (putText : String → m Payload)
+    (recordReasoning : RC → J → Option String → Option Nat → m Unit)
+    (weigh : Option VbmLlm.OpenAI.Usage → Nat) :
+    ModelCallHooks m R T E RC J where
+  getRef := getRef
+  modifyRef := modifyRef
+  getStatsSnap := do pure (snapOf (← getRef statsRef))
+  setIntakeStats := fun prevCtx prevEpoch breaks => modifyRef statsRef (setIntake prevCtx prevEpoch breaks)
+  setPostCallStats := fun tEnd => modifyRef statsRef (setPostCall tEnd)
+  applyReplyStats := fun act => modifyRef statsRef (applyReply act)
+  log := log
+  rand := fun lo hi => liftM (rand lo hi)
+  sleep := fun ms => liftM (sleep ms)
+  offActive := offActive
+  renderCtx := renderCtx
+  monoNanosNow := monoNanosNow
+  nowTimestamp := nowTimestamp
+  toolName := toolName
+  toolValid := toolValid
+  chatReplyW := fun cp baseKey key body timeoutMs agentInit kind =>
+    liftM (runCatch (chatReplyW cp baseKey key body timeoutMs agentInit kind))
+  chatBody := chatBody
+  classifyError := classifyError
+  errToString := errToString
+  noteRec := noteRec
+  putText := putText
+  recordReasoning := recordReasoning
+  weigh := weigh
+
+/-- Assemble `ModelCallEnv` from per-run configuration and reference fields. -/
+def mkModelCallEnv {R : Type → Type} {T RC J : Type}
+    (storeRef : R (Array String))
+    (callsRef : R (Array Stored.Call))
+    (tools : Array T)
+    (toolDecls : List VbmLlm.OpenAI.Tool)
+    (model base key : String)
+    (cp : Option String)
+    (sysText : String)
+    (maxTokens : Option Nat)
+    (httpMs : Nat)
+    (reasoningOpt : Option String)
+    (window ctxLimit : Nat)
+    (cache : Option String)
+    (spend : Option SpendRun.Settings)
+    (outcomes : Bool)
+    (reasoningCfg : Option RC)
+    (journal : Option J) :
+    ModelCallEnv R T RC J where
+  storeRef := storeRef
+  callsRef := callsRef
+  tools := tools
+  toolDecls := toolDecls
+  model := model
+  base := base
+  key := key
+  cp := cp
+  sysText := sysText
+  maxTokens := maxTokens
+  httpMs := httpMs
+  reasoningOpt := reasoningOpt
+  window := window
+  ctxLimit := ctxLimit
+  cache := cache
+  spend := spend
+  outcomes := outcomes
+  reasoningCfg := reasoningCfg
+  journal := journal
+
+/-- Hook-bundled `storeCalls`: delegates to `storeCallsWithM`. -/
+def storeCallsH {m : Type → Type} [Monad m] {T : Type}
+    (toolName : T → String) (toolValid : T → LeanJson.Compat.Json → Bool)
+    (put : String → m Payload) (tools : Array T)
+    (base : Nat) (native : Array Stored.Call) : m (List ToolCall) :=
+  storeCallsWithM toolName toolValid put tools base native
+
+/-- Hook-bundled `callModel`: delegates to `callModelWithHooksM`. -/
+def callModelH {m : Type → Type} [Monad m] {R : Type → Type} {T E RC J : Type}
+    (h : ModelCallHooks m R T E RC J) (e : ModelCallEnv R T RC J) (req : LlmReq) :
+    m (List SEvent) :=
+  callModelWithHooksM h e req
+
+/-! ### Theorems and non-vacuity witnesses for `mkModelCallHooks`, `mkModelCallEnv`, `storeCallsH`, `callModelH` -/
+
+theorem mkModelCallHooks_getStatsSnap {m base : Type → Type} [Monad m] [LawfulMonad m] [MonadLiftT base m]
+    {R : Type → Type} {S T E RC J : Type}
+    (getRef : ∀ {α : Type}, R α → m α)
+    (modifyRef : ∀ {α : Type}, R α → (α → α) → m Unit)
+    (statsRef : R S)
+    (snapOf : S → StatsSnap)
+    (setIntake : List Block → Nat → Nat → S → S)
+    (setPostCall : Nat → S → S)
+    (applyReply : ReplyAction → S → S)
+    (log : String → m Unit)
+    (rand : Nat → Nat → base Nat)
+    (sleep : UInt32 → base Unit)
+    (offActive : m Bool)
+    (renderCtx : Array String → List Block → Array Stored.Msg)
+    (monoNanosNow : m Nat)
+    (nowTimestamp : m Std.Time.Timestamp)
+    (toolName : T → String)
+    (toolValid : T → LeanJson.Compat.Json → Bool)
+    (runCatch : ∀ {α : Type}, m α → base (Except E α))
+    (chatReplyW :
+      Option String → String → String → String → UInt32 → Bool → CallProgress.Kind →
+        m (Except String WireReply.Reply))
+    (chatBody :
+      String → Option Nat → Array Stored.Msg → List VbmLlm.OpenAI.Tool → Bool → Bool →
+        Option String → Option Nat → String)
+    (classifyError : String → ProviderFailure × String)
+    (errToString : E → String)
+    (noteRec : CallNumbers.Rec → m Unit)
+    (putText : String → m Payload)
+    (recordReasoning : RC → J → Option String → Option Nat → m Unit)
+    (weigh : Option VbmLlm.OpenAI.Usage → Nat)
+    (s : S) (hs : getRef statsRef = pure s) :
+    (mkModelCallHooks (m := m) (base := base) getRef modifyRef statsRef snapOf setIntake setPostCall applyReply
+      log rand sleep offActive renderCtx monoNanosNow nowTimestamp toolName toolValid
+      runCatch chatReplyW chatBody classifyError errToString noteRec putText
+      recordReasoning weigh).getStatsSnap = pure (snapOf s) := by
+  simp [mkModelCallHooks, hs]
+
+theorem mkModelCallHooks_setIntakeStats {m base : Type → Type} [Monad m] [MonadLiftT base m]
+    {R : Type → Type} {S T E RC J : Type}
+    (getRef : ∀ {α : Type}, R α → m α)
+    (modifyRef : ∀ {α : Type}, R α → (α → α) → m Unit)
+    (statsRef : R S)
+    (snapOf : S → StatsSnap)
+    (setIntake : List Block → Nat → Nat → S → S)
+    (setPostCall : Nat → S → S)
+    (applyReply : ReplyAction → S → S)
+    (log : String → m Unit)
+    (rand : Nat → Nat → base Nat)
+    (sleep : UInt32 → base Unit)
+    (offActive : m Bool)
+    (renderCtx : Array String → List Block → Array Stored.Msg)
+    (monoNanosNow : m Nat)
+    (nowTimestamp : m Std.Time.Timestamp)
+    (toolName : T → String)
+    (toolValid : T → LeanJson.Compat.Json → Bool)
+    (runCatch : ∀ {α : Type}, m α → base (Except E α))
+    (chatReplyW :
+      Option String → String → String → String → UInt32 → Bool → CallProgress.Kind →
+        m (Except String WireReply.Reply))
+    (chatBody :
+      String → Option Nat → Array Stored.Msg → List VbmLlm.OpenAI.Tool → Bool → Bool →
+        Option String → Option Nat → String)
+    (classifyError : String → ProviderFailure × String)
+    (errToString : E → String)
+    (noteRec : CallNumbers.Rec → m Unit)
+    (putText : String → m Payload)
+    (recordReasoning : RC → J → Option String → Option Nat → m Unit)
+    (weigh : Option VbmLlm.OpenAI.Usage → Nat)
+    (prevCtx : List Block) (prevEpoch breaks : Nat) :
+    (mkModelCallHooks (m := m) (base := base) getRef modifyRef statsRef snapOf setIntake setPostCall applyReply
+      log rand sleep offActive renderCtx monoNanosNow nowTimestamp toolName toolValid
+      runCatch chatReplyW chatBody classifyError errToString noteRec putText
+      recordReasoning weigh).setIntakeStats prevCtx prevEpoch breaks =
+      modifyRef statsRef (setIntake prevCtx prevEpoch breaks) := rfl
+
+theorem mkModelCallHooks_setPostCallStats {m base : Type → Type} [Monad m] [MonadLiftT base m]
+    {R : Type → Type} {S T E RC J : Type}
+    (getRef : ∀ {α : Type}, R α → m α)
+    (modifyRef : ∀ {α : Type}, R α → (α → α) → m Unit)
+    (statsRef : R S)
+    (snapOf : S → StatsSnap)
+    (setIntake : List Block → Nat → Nat → S → S)
+    (setPostCall : Nat → S → S)
+    (applyReply : ReplyAction → S → S)
+    (log : String → m Unit)
+    (rand : Nat → Nat → base Nat)
+    (sleep : UInt32 → base Unit)
+    (offActive : m Bool)
+    (renderCtx : Array String → List Block → Array Stored.Msg)
+    (monoNanosNow : m Nat)
+    (nowTimestamp : m Std.Time.Timestamp)
+    (toolName : T → String)
+    (toolValid : T → LeanJson.Compat.Json → Bool)
+    (runCatch : ∀ {α : Type}, m α → base (Except E α))
+    (chatReplyW :
+      Option String → String → String → String → UInt32 → Bool → CallProgress.Kind →
+        m (Except String WireReply.Reply))
+    (chatBody :
+      String → Option Nat → Array Stored.Msg → List VbmLlm.OpenAI.Tool → Bool → Bool →
+        Option String → Option Nat → String)
+    (classifyError : String → ProviderFailure × String)
+    (errToString : E → String)
+    (noteRec : CallNumbers.Rec → m Unit)
+    (putText : String → m Payload)
+    (recordReasoning : RC → J → Option String → Option Nat → m Unit)
+    (weigh : Option VbmLlm.OpenAI.Usage → Nat)
+    (tEnd : Nat) :
+    (mkModelCallHooks (m := m) (base := base) getRef modifyRef statsRef snapOf setIntake setPostCall applyReply
+      log rand sleep offActive renderCtx monoNanosNow nowTimestamp toolName toolValid
+      runCatch chatReplyW chatBody classifyError errToString noteRec putText
+      recordReasoning weigh).setPostCallStats tEnd =
+      modifyRef statsRef (setPostCall tEnd) := rfl
+
+theorem mkModelCallHooks_applyReplyStats {m base : Type → Type} [Monad m] [MonadLiftT base m]
+    {R : Type → Type} {S T E RC J : Type}
+    (getRef : ∀ {α : Type}, R α → m α)
+    (modifyRef : ∀ {α : Type}, R α → (α → α) → m Unit)
+    (statsRef : R S)
+    (snapOf : S → StatsSnap)
+    (setIntake : List Block → Nat → Nat → S → S)
+    (setPostCall : Nat → S → S)
+    (applyReply : ReplyAction → S → S)
+    (log : String → m Unit)
+    (rand : Nat → Nat → base Nat)
+    (sleep : UInt32 → base Unit)
+    (offActive : m Bool)
+    (renderCtx : Array String → List Block → Array Stored.Msg)
+    (monoNanosNow : m Nat)
+    (nowTimestamp : m Std.Time.Timestamp)
+    (toolName : T → String)
+    (toolValid : T → LeanJson.Compat.Json → Bool)
+    (runCatch : ∀ {α : Type}, m α → base (Except E α))
+    (chatReplyW :
+      Option String → String → String → String → UInt32 → Bool → CallProgress.Kind →
+        m (Except String WireReply.Reply))
+    (chatBody :
+      String → Option Nat → Array Stored.Msg → List VbmLlm.OpenAI.Tool → Bool → Bool →
+        Option String → Option Nat → String)
+    (classifyError : String → ProviderFailure × String)
+    (errToString : E → String)
+    (noteRec : CallNumbers.Rec → m Unit)
+    (putText : String → m Payload)
+    (recordReasoning : RC → J → Option String → Option Nat → m Unit)
+    (weigh : Option VbmLlm.OpenAI.Usage → Nat)
+    (act : ReplyAction) :
+    (mkModelCallHooks (m := m) (base := base) getRef modifyRef statsRef snapOf setIntake setPostCall applyReply
+      log rand sleep offActive renderCtx monoNanosNow nowTimestamp toolName toolValid
+      runCatch chatReplyW chatBody classifyError errToString noteRec putText
+      recordReasoning weigh).applyReplyStats act =
+      modifyRef statsRef (applyReply act) := rfl
+
+theorem mkModelCallEnv_window {R : Type → Type} {T RC J : Type}
+    (storeRef : R (Array String)) (callsRef : R (Array Stored.Call))
+    (tools : Array T) (toolDecls : List VbmLlm.OpenAI.Tool)
+    (model base key : String) (cp : Option String) (sysText : String)
+    (maxTokens : Option Nat) (httpMs : Nat) (reasoningOpt : Option String)
+    (window ctxLimit : Nat) (cache : Option String) (spend : Option SpendRun.Settings)
+    (outcomes : Bool) (reasoningCfg : Option RC) (journal : Option J) :
+    (mkModelCallEnv storeRef callsRef tools toolDecls model base key cp sysText maxTokens httpMs
+      reasoningOpt window ctxLimit cache spend outcomes reasoningCfg journal).window = window := rfl
+
+theorem storeCallsH_nil {m : Type → Type} [Monad m] [LawfulMonad m] {T : Type}
+    (toolName : T → String) (toolValid : T → LeanJson.Compat.Json → Bool)
+    (put : String → m Payload) (tools : Array T) (base : Nat) :
+    storeCallsH toolName toolValid put tools base #[] = pure [] := by
+  simp [storeCallsH, storeCallsWithM, storeCallsM_nil]
+
+theorem storeCallsH_singleton {m : Type → Type} [Monad m] [LawfulMonad m] {T : Type}
+    (toolName : T → String) (toolValid : T → LeanJson.Compat.Json → Bool)
+    (put : String → m Payload) (tools : Array T) (base : Nat) (c : Stored.Call) :
+    storeCallsH toolName toolValid put tools base #[c] =
+      storeCallsM put (tools.toList.map toolName)
+        (fun slot j => (tools[slot]?.map (fun t => toolValid t j)).getD false) base [c] := rfl
+
+theorem callModelH_refused {m : Type → Type} [Monad m] [LawfulMonad m]
+    {R : Type → Type} {T E RC J : Type}
+    (h : ModelCallHooks m R T E RC J) (e : ModelCallEnv R T RC J) (req : LlmReq)
+    (st : Array String) (sx : StatsSnap) (line : String) (ev : SEvent)
+    (hst : h.getRef e.storeRef = pure st)
+    (hsx : h.getStatsSnap = pure sx)
+    (href : (intake e.window sx.prevCtx sx.prevEpoch sx.breaks req).refused = some (line, ev)) :
+    callModelH h e req = (do
+      let plan := intake e.window sx.prevCtx sx.prevEpoch sx.breaks req
+      h.log plan.say
+      plan.warn.forM h.log
+      h.setIntakeStats plan.prevCtx plan.prevEpoch plan.breaks
+      h.log line
+      pure [ev]) :=
+  callModelWithHooksM_refused h e req st sx line ev hst hsx href
+
+theorem callModelH_off {m : Type → Type} [Monad m] [LawfulMonad m]
+    {R : Type → Type} {T E RC J : Type}
+    (h : ModelCallHooks m R T E RC J) (e : ModelCallEnv R T RC J) (req : LlmReq)
+    (st : Array String) (sx : StatsSnap)
+    (hst : h.getRef e.storeRef = pure st)
+    (hsx : h.getStatsSnap = pure sx)
+    (hoff : h.offActive = pure true)
+    (href : (intake e.window sx.prevCtx sx.prevEpoch sx.breaks req).refused = none)
+    (hdel : (intake e.window sx.prevCtx sx.prevEpoch sx.breaks req).delay = none) :
+    callModelH h e req = (do
+      let plan := intake e.window sx.prevCtx sx.prevEpoch sx.breaks req
+      h.log plan.say
+      plan.warn.forM h.log
+      h.setIntakeStats plan.prevCtx plan.prevEpoch plan.breaks
+      h.log Off.offSay
+      pure [Off.callEvent]) :=
+  callModelWithHooksM_off h e req st sx hst hsx hoff href hdel
+
+private def sampleMkHooksId (off : Bool) : ModelCallHooks Id (fun α => α) String String Unit Unit :=
+  mkModelCallHooks (m := Id) (base := Id)
+    (fun r => r) (fun _ _ => ()) sampleStatsId (fun s => s)
+    (fun _ _ _ s => s) (fun _ s => s) (fun _ s => s)
+    (fun _ => ()) (fun lo _ => lo) (fun _ => ()) off
+    (fun _ _ => #[]) 0 (Std.Time.Timestamp.ofMillisecondsSinceUnixEpoch 0)
+    (fun t => t) (fun _ _ => true)
+    (fun x => Except.ok x) (fun _ _ _ _ _ _ _ => .error "unreachable")
+    (fun _ _ _ _ _ _ _ _ => "") (fun msg => (⟨.output, none⟩, msg)) (fun e => e)
+    (fun _ => ()) (fun _ => .ref 0 0) (fun _ _ _ _ => ()) (fun _ => 1)
+
+private def sampleMkEnvId (window ctxLimit : Nat) : ModelCallEnv (fun α => α) String Unit Unit :=
+  mkModelCallEnv #["sys"] #[] #["bash"] [] "m" "" "" none "sys" none 1000 none
+    window ctxLimit none none false none none
+
+example : storeCallsH (m := Id) (fun t => t) (fun _ _ => true) (fun _ => .ref 0 0) #["bash"] 10 #[] = [] := by
+  rw [storeCallsH_nil (m := Id)]
+  rfl
+
+example :
+    let req : LlmReq := ⟨[Block.user 0 (.ref 1 20)], false, 0, 0, false, false⟩
+    callModelH (m := Id) (sampleMkHooksId false) (sampleMkEnvId 10 10) req =
+      [.llmFailed ⟨.overflow, none⟩] := by
+  dsimp only
+  rw [callModelH_refused (m := Id) (sampleMkHooksId false) (sampleMkEnvId 10 10) _ #["sys"] sampleStatsId
+    overflowSay (.llmFailed ⟨.overflow, none⟩) rfl rfl rfl]
+  rfl
+
+example :
+    let req : LlmReq := ⟨[], false, 0, 0, false, false⟩
+    callModelH (m := Id) (sampleMkHooksId true) (sampleMkEnvId 1000 1000) req = [Off.callEvent] := by
+  dsimp only
+  rw [callModelH_off (m := Id) (sampleMkHooksId true) (sampleMkEnvId 1000 1000) _
+    #["sys"] sampleStatsId rfl rfl rfl rfl rfl]
+  rfl
+
 end LungSpec.ModelCallPlan
