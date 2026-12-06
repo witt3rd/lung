@@ -1,5 +1,4 @@
 {
-  "name": "0029_gateway_command_rpc",
   "operations": [
     {
       "sql": {

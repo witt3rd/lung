@@ -1,5 +1,4 @@
 {
-  "name": "0033_canonical_project_id_for_providers",
   "operations": [
     {
       "sql": {

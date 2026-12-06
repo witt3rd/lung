@@ -1,5 +1,4 @@
 {
-  "name": "0032_hold_cleanup_and_pool_heartbeat",
   "operations": [
     {
       "sql": {

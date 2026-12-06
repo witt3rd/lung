@@ -1,5 +1,4 @@
 {
-  "name": "0034_enforce_provider_project_fk",
   "operations": [
     {
       "sql": {
