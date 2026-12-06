@@ -1182,4 +1182,119 @@ example :
         (throw "the run asked for more than one action at once")
         sampleMkCfgId := rfl
 
+/-- Concrete `IO` binding of `DispatchHooks` over `IO.FS`, `IO.Process`, `Std.Time.Timestamp.now`, `IO.Ref`, and `IO.eprintln`. -/
+def ioDispatchHooks : DispatchHooks IO IO.Process.Child IO.Ref IO.Process.Output UInt32 :=
+  mkDispatchHooks
+    IO.FS.removeFile
+    IO.Process.spawn
+    Std.Time.Timestamp.now
+    (fun a => IO.mkRef a)
+    ST.Ref.get
+    ST.Ref.set
+    IO.FS.readFile
+    (fun c => toString c.pid)
+    IO.Process.output
+    IO.Process.Child.tryWait
+    IO.Process.Child.wait
+    (fun ms => IO.sleep ms)
+    IO.eprintln
+
+/-- `IO` clock helper reading current epoch milliseconds via `Std.Time.Timestamp.now`. -/
+def ioNowMs : IO Nat := nowMsM Std.Time.Timestamp.now
+
+/-- `IO` report-file reader decoding via `readReportFromM IO.FS.readFile`. -/
+def ioReadReport (file : String) : IO (Option Report × Option Json) :=
+  readReportFromM IO.FS.readFile file
+
+/-- `IO` worker start using `ioDispatchHooks` and a `DispatchCfg IO ε`. -/
+def ioDispatchStart {ε : Type} (cfg : DispatchCfg IO ε) :
+    IO (LiveState (IO.Process.Child (spawnArgs cfg.command cfg.env cfg.cwd cfg.pidFile cfg.reportFile).toStdioConfig) IO.Ref) :=
+  dispatchStartM ioDispatchHooks cfg
+
+/-- `IO` session stop using `ioDispatchHooks` and a `DispatchCfg IO ε`. -/
+def ioDispatchStopSession {ε : Type} (cfg : DispatchCfg IO ε)
+    (w : LiveState (IO.Process.Child workerStdio) IO.Ref) : IO Unit :=
+  dispatchStopSessionM ioDispatchHooks cfg w
+
+/-- `IO` world-event poll using `ioDispatchHooks` and a `DispatchCfg IO ε`. -/
+def ioDispatchWorldEvent {ε : Type} (cfg : DispatchCfg IO ε)
+    (w : LiveState (IO.Process.Child workerStdio) IO.Ref) : IO (Option RunEvent) :=
+  dispatchWorldEventM ioDispatchHooks cfg w
+
+/-- `IO` wait loop using `ioDispatchHooks` and a `DispatchCfg IO ε`. -/
+def ioDispatchWaitWorld {ε : Type} (cfg : DispatchCfg IO ε)
+    (w : LiveState (IO.Process.Child workerStdio) IO.Ref) : IO (Option RunEvent) :=
+  dispatchWaitWorldM ioDispatchHooks cfg w
+
+/-- `IO` `RunPortsEnv` assembly using `ioDispatchHooks` and a `DispatchCfg IO ε`. -/
+def ioDispatchEnvOf {ε : Type} (cfg : DispatchCfg IO ε)
+    (w : LiveState (IO.Process.Child workerStdio) IO.Ref) : RunPortsEnv IO ε :=
+  dispatchEnvOfM ioDispatchHooks cfg w
+
+/-- `IO` `RunPortsM IO` assembly from `ioDispatchHooks` and a `DispatchCfg IO ε`. -/
+def ioDispatchPortsOf {ε : Type} (cfg : DispatchCfg IO ε)
+    (w : LiveState (IO.Process.Child workerStdio) IO.Ref) : RunPortsM IO :=
+  portsOfM (ioDispatchEnvOf cfg w)
+
+/-- `IO` non-beat `RunEvent` line emission using `ioDispatchHooks` and a `DispatchCfg IO ε`. -/
+def ioDispatchEmitRunEventLine {ε : Type} (cfg : DispatchCfg IO ε) (e : RunEvent) : IO Unit :=
+  dispatchEmitRunEventLineM ioDispatchHooks cfg e
+
+/-- `IO` run supervision using `ioDispatchHooks`, `IO.userError` on multi-action refusal, and a `DispatchCfg IO ε`. -/
+def ioDispatchSupervise {ε : Type} (cfg : DispatchCfg IO ε) : IO RunPhase :=
+  superviseWithHooksM ioDispatchHooks (fun msg => throw (IO.userError msg)) cfg
+
+theorem ioDispatchHooks_removeFile :
+    ioDispatchHooks.removeFile = IO.FS.removeFile := rfl
+
+theorem ioDispatchHooks_eprintln :
+    ioDispatchHooks.eprintln = IO.eprintln := rfl
+
+theorem ioNowMs_eq :
+    ioNowMs = nowMsM Std.Time.Timestamp.now := rfl
+
+theorem ioReadReport_eq (file : String) :
+    ioReadReport file = readReportFromM IO.FS.readFile file := rfl
+
+theorem ioDispatchStart_eq {ε : Type} (cfg : DispatchCfg IO ε) :
+    ioDispatchStart cfg = dispatchStartM ioDispatchHooks cfg := rfl
+
+theorem ioDispatchStopSession_eq {ε : Type} (cfg : DispatchCfg IO ε)
+    (w : LiveState (IO.Process.Child workerStdio) IO.Ref) :
+    ioDispatchStopSession cfg w = dispatchStopSessionM ioDispatchHooks cfg w := rfl
+
+theorem ioDispatchWorldEvent_eq {ε : Type} (cfg : DispatchCfg IO ε)
+    (w : LiveState (IO.Process.Child workerStdio) IO.Ref) :
+    ioDispatchWorldEvent cfg w = dispatchWorldEventM ioDispatchHooks cfg w := rfl
+
+theorem ioDispatchWaitWorld_eq {ε : Type} (cfg : DispatchCfg IO ε)
+    (w : LiveState (IO.Process.Child workerStdio) IO.Ref) :
+    ioDispatchWaitWorld cfg w = dispatchWaitWorldM ioDispatchHooks cfg w := rfl
+
+theorem ioDispatchEnvOf_eq {ε : Type} (cfg : DispatchCfg IO ε)
+    (w : LiveState (IO.Process.Child workerStdio) IO.Ref) :
+    ioDispatchEnvOf cfg w = dispatchEnvOfM ioDispatchHooks cfg w := rfl
+
+theorem ioDispatchPortsOf_eq {ε : Type} (cfg : DispatchCfg IO ε)
+    (w : LiveState (IO.Process.Child workerStdio) IO.Ref) :
+    ioDispatchPortsOf cfg w = portsOfM (ioDispatchEnvOf cfg w) := rfl
+
+theorem ioDispatchEmitRunEventLine_eq {ε : Type} (cfg : DispatchCfg IO ε) (e : RunEvent) :
+    ioDispatchEmitRunEventLine cfg e = dispatchEmitRunEventLineM ioDispatchHooks cfg e := rfl
+
+theorem ioDispatchEmitRunEventLine_beat {ε : Type} (cfg : DispatchCfg IO ε) :
+    ioDispatchEmitRunEventLine cfg .beat = pure () := rfl
+
+theorem ioDispatchSupervise_eq {ε : Type} (cfg : DispatchCfg IO ε) :
+    ioDispatchSupervise cfg =
+      superviseWithHooksM ioDispatchHooks (fun msg => throw (IO.userError msg)) cfg := rfl
+
+-- Non-vacuity witnesses for `ioDispatchHooks` and `ioDispatch*` wrappers.
+example : ioDispatchHooks.removeFile = IO.FS.removeFile ∧ ioDispatchHooks.eprintln = IO.eprintln :=
+  ⟨rfl, rfl⟩
+
+example (cfg : DispatchCfg IO String) :
+    ioDispatchEmitRunEventLine cfg .beat = pure () :=
+  ioDispatchEmitRunEventLine_beat cfg
+
 end LungSpec.DispatchRunWorld

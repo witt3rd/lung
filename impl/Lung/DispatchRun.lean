@@ -46,22 +46,6 @@ abbrev Child := IO.Process.Child workerStdio
 
 abbrev Live := LiveState Child IO.Ref
 
-private abbrev ioHooks : DispatchHooks IO IO.Process.Child IO.Ref IO.Process.Output UInt32 :=
-  mkDispatchHooks
-    IO.FS.removeFile
-    IO.Process.spawn
-    Std.Time.Timestamp.now
-    (fun a => IO.mkRef a)
-    ST.Ref.get
-    ST.Ref.set
-    IO.FS.readFile
-    (fun c => toString c.pid)
-    IO.Process.output
-    IO.Process.Child.tryWait
-    IO.Process.Child.wait
-    (fun ms => IO.sleep ms)
-    IO.eprintln
-
 private abbrev cfgOf (sp : Spec) : DispatchCfg IO Lung.PoolQueue.Err :=
   mkDispatchCfg
     (Lung.PoolQueue.renew sp.conn)
@@ -84,46 +68,46 @@ private abbrev cfgOf (sp : Spec) : DispatchCfg IO Lung.PoolQueue.Err :=
     sp.onFinish
     sp.onEvent
 
-def nowMs : IO Nat := nowMsM Std.Time.Timestamp.now
+abbrev nowMs : IO Nat := ioNowMs
 
 /-- Start the worker in a new session; the session leader writes its pid first, then becomes the worker. -/
-def start (sp : Spec) : IO Live :=
-  dispatchStartM ioHooks (cfgOf sp)
+abbrev start (sp : Spec) : IO Live :=
+  ioDispatchStart (cfgOf sp)
 
 /-- The typed report the worker wrote (a file that is missing, or does not decode, is no report), and the JSON it was read from (the worker's own numbers ride in it). -/
-def readReport (file : String) : IO (Option Report × Option Json) :=
-  readReportFromM IO.FS.readFile file
+abbrev readReport (file : String) : IO (Option Report × Option Json) :=
+  ioReadReport file
 
 /-- Signal the worker's whole session: TERM, then KILL after the grace. -/
-def stopSession (sp : Spec) (w : Live) : IO Unit :=
+abbrev stopSession (sp : Spec) (w : Live) : IO Unit :=
   -- the pid the supervisor itself holds (it spawned the process, and `setsid` makes it the group's leader), never the pid FILE: the file is written by the worker's shell a moment after it starts, and a stop
   -- that arrives before it exists (a deadline under load, a lease lost early) would signal nobody and wait out the whole run (measured: a 6 s worker not stopped by a 0.5 s deadline)
-  dispatchStopSessionM ioHooks (cfgOf sp) w
+  ioDispatchStopSession (cfgOf sp) w
 
 /-- The next world event, if one has arrived: the worker's exit, the deadline, a beat; in that order (`worldStep`). -/
-def worldEvent (sp : Spec) (w : Live) : IO (Option RunEvent) :=
-  dispatchWorldEventM ioHooks (cfgOf sp) w
+abbrev worldEvent (sp : Spec) (w : Live) : IO (Option RunEvent) :=
+  ioDispatchWorldEvent (cfgOf sp) w
 
 /-- Wait for a world event (`waitWorldLiveM`: the answer, or sleep and look again). -/
-def waitWorld (sp : Spec) (w : Live) : IO (Option RunEvent) :=
-  dispatchWaitWorldM ioHooks (cfgOf sp) w
+abbrev waitWorld (sp : Spec) (w : Live) : IO (Option RunEvent) :=
+  ioDispatchWaitWorld (cfgOf sp) w
 
 /-- The same ports, each event they answer with told to `f` first (the answer is handed on unchanged). -/
 abbrev observe : (RunEvent → IO Unit) → RunPorts → RunPorts := observeRunPortsM
 
 /-- The effect callbacks over a started worker. -/
-def envOf (sp : Spec) (w : Live) : RunPortsEnv IO Lung.PoolQueue.Err :=
-  dispatchEnvOfM ioHooks (cfgOf sp) w
+abbrev envOf (sp : Spec) (w : Live) : RunPortsEnv IO Lung.PoolQueue.Err :=
+  ioDispatchEnvOf (cfgOf sp) w
 
 /-- The ports over a started worker. -/
-def portsOf (sp : Spec) (w : Live) : RunPorts := portsOfM (envOf sp w)
+abbrev portsOf (sp : Spec) (w : Live) : RunPorts := ioDispatchPortsOf (cfgOf sp) w
 
 /-- Emit a non-beat `RunEvent` JSON line with delivery ids to stderr (`LungSpec.DispatchRunRead.runEventLine`). -/
-def emitRunEventLine (sp : Spec) (e : RunEvent) : IO Unit :=
-  dispatchEmitRunEventLineM ioHooks (cfgOf sp) e
+abbrev emitRunEventLine (sp : Spec) (e : RunEvent) : IO Unit :=
+  ioDispatchEmitRunEventLine (cfgOf sp) e
 
 /-- Supervise one claimed item to the end: start the worker and drive the run machine. -/
-def supervise (sp : Spec) : IO RunPhase :=
-  superviseWithHooksM ioHooks (fun msg => throw (IO.userError msg)) (cfgOf sp)
+abbrev supervise (sp : Spec) : IO RunPhase :=
+  ioDispatchSupervise (cfgOf sp)
 
 end Lung.DispatchRun
