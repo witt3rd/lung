@@ -66,66 +66,65 @@ def Sandbox.new (cfg : Config) : IO Sandbox := do
   IO.FS.createDirAll cfg.workdir
   pure { cfg, child := ← IO.mkRef none, n := ← IO.mkRef 0, samples := ← IO.mkRef [] }
 
-/-- The repository a linked worktree belongs to (none for a plain clone, whose `.git` is protected as it is; `LungSpec.PyStrike.gitCommonDirM`). -/
-def gitCommonDir (workdir : System.FilePath) : IO (Option System.FilePath) := do
-  let res ← LungSpec.PyStrike.gitCommonDirM
-    (pathExists := fun p => (System.FilePath.mk p).pathExists)
-    (isDir := fun p => (System.FilePath.mk p).isDir)
-    (readFile := fun p => IO.FS.readFile (System.FilePath.mk p))
-    (workdir / ".git").toString
-  pure (res.map System.FilePath.mk)
+private abbrev hooks :
+    LungSpec.PyStrike.PyHooks IO IO.Process.Child IO.FS.Handle IO.Ref (Task (Except IO.Error String)) :=
+  LungSpec.PyStrike.mkPyHooks
+    System.FilePath.pathExists
+    System.FilePath.isDir
+    IO.FS.readFile
+    System.FilePath.readDir
+    IO.FS.writeFile
+    IO.getEnv
+    Lung.JailPort.cloudConfigFromEnv
+    Lung.JailPort.prepareGuestSpawn
+    IO.Process.spawn
+    IO.Process.Child.kill
+    IO.Process.Child.wait
+    IO.Process.Child.pid
+    IO.Process.Child.stdin
+    IO.Process.Child.stdout
+    IO.FS.Handle.putStr
+    IO.FS.Handle.flush
+    IO.FS.Handle.getLine
+    (@IO.asTask String)
+    IO.hasFinished
+    IO.wait
+    ST.Ref.get
+    ST.Ref.set
+    ST.Ref.modify
+    ST.Ref.modifyGet
+    IO.monoMsNow
+    IO.sleep
+    Lung.Judge.config
+    Lung.Judge.send
+    Lung.Judge.trailPath
+    Lung.Judge.appendRecord
 
-/-- The jail policy of a spawn (`LungSpec.PyStrike.jailPolicyM`). -/
-def Sandbox.jailPolicy (cfg : Config) : IO LungSpec.Jail.Policy :=
-  LungSpec.PyStrike.jailPolicyM
-    (resolveGitCommonDir := fun w => do pure ((← gitCommonDir (System.FilePath.mk w)).map (·.toString)))
-    (pathExists := fun q => (System.FilePath.mk q).pathExists)
-    cfg.policy
+/-- The repository a linked worktree belongs to (none for a plain clone, whose `.git` is protected as it is; `LungSpec.PyStrike.gitCommonDirH`). -/
+abbrev gitCommonDir : System.FilePath → IO (Option System.FilePath) :=
+  LungSpec.PyStrike.gitCommonDirH hooks
 
-/-- Start (or restart) the guest (`LungSpec.PyStrike.spawnM`). -/
-def Sandbox.spawn (sb : Sandbox) : IO Child :=
-  LungSpec.PyStrike.spawnM
-    (writeGuestScript := fun p => IO.FS.writeFile (System.FilePath.mk p) guestSource)
-    (cloudConfigFromEnv := Lung.JailPort.cloudConfigFromEnv)
-    (prepareGuestSpawn := Lung.JailPort.prepareGuestSpawn)
-    (getHome := do pure ((← IO.getEnv "HOME").getD ""))
-    (resolveJailPolicy := fun _ => Sandbox.jailPolicy sb.cfg)
-    (spawnDirect := fun cmd args cwd env =>
-      IO.Process.spawn { cmd, args := args.toArray, cwd := some (System.FilePath.mk cwd), env := env.toArray, stdin := .piped, stdout := .piped, stderr := .null })
-    (spawnBwrap := fun args =>
-      IO.Process.spawn { cmd := "bwrap", args := args.toArray, stdin := .piped, stdout := .piped, stderr := .null })
-    (setChild := fun c => sb.child.set (some c))
-    sb.cfg.policy
-    sb.cfg.jail
-    sb.cfg.excerptBytes
+/-- The jail policy of a spawn (`LungSpec.PyStrike.jailPolicyH`). -/
+abbrev Sandbox.jailPolicy (cfg : Config) : IO LungSpec.Jail.Policy :=
+  LungSpec.PyStrike.jailPolicyH hooks cfg.policy
+
+/-- Start (or restart) the guest (`LungSpec.PyStrike.spawnH`). -/
+abbrev Sandbox.spawn (sb : Sandbox) : IO Child :=
+  LungSpec.PyStrike.spawnH hooks guestSource sb.child sb.cfg.policy sb.cfg.jail sb.cfg.excerptBytes
     (sb.cfg.store / "guest.py").toString
 
-/-- Close the current guest process if one is running (`LungSpec.PyStrike.closeM`). -/
-def Sandbox.close (sb : Sandbox) : IO Unit :=
-  LungSpec.PyStrike.closeM
-    (getChild := sb.child.get)
-    (killAndWait := fun c => do
-      try c.kill catch _ => pure ()
-      try discard c.wait catch _ => pure ())
-    (clearChild := sb.child.set none)
+/-- Close the current guest process if one is running (`LungSpec.PyStrike.closeH`). -/
+abbrev Sandbox.close (sb : Sandbox) : IO Unit :=
+  LungSpec.PyStrike.closeH hooks sb.child
 
-/-- Do what a verdict says to the guest (`LungSpec.PyStrike.settleM`). -/
-def Sandbox.settle (sb : Sandbox) (v : LungSpec.PyStrike.Verdict) : IO Reply :=
-  LungSpec.PyStrike.settleM
-    (close := sb.close)
-    (clearChild := sb.child.set none)
-    v
+/-- Do what a verdict says to the guest (`LungSpec.PyStrike.settleH`). -/
+abbrev Sandbox.settle (sb : Sandbox) (v : LungSpec.PyStrike.Verdict) : IO Reply :=
+  LungSpec.PyStrike.settleH hooks sb.child v
 
-/-! ### `/proc` process-tree observation for `LungSpec.ProcProgress` (`LungSpec.PyStrike` parsers + thin `IO.FS` readers) -/
+/-! ### `/proc` process-tree observation for `LungSpec.ProcProgress` (`LungSpec.PyStrike` parsers + `readProcSnapH`) -/
 
 /-- Snapshot of a process tree's `/proc` counters (`LungSpec.PyStrike.ProcSnap`). -/
 abbrev ProcSnap := LungSpec.PyStrike.ProcSnap
-
-private def readOpt (p : System.FilePath) : IO (Option String) := do
-  try pure (some (← IO.FS.readFile p)) catch _ => pure none
-
-private def readDirOpt (p : System.FilePath) : IO (Option (Array IO.FS.DirEntry)) := do
-  try pure (some (← p.readDir)) catch _ => pure none
 
 /-- Total CPU ticks from `/proc/<pid>/stat` (`LungSpec.PyStrike.parseStatCpuTicks`). -/
 abbrev parseStatCpuTicks := LungSpec.PyStrike.parseStatCpuTicks
@@ -139,66 +138,18 @@ abbrev parseStatusRssKb := LungSpec.PyStrike.parseStatusRssKb
 /-- Whitespace-separated child PIDs from `/proc/<pid>/task/<tid>/children` (`LungSpec.PyStrike.parseChildrenPids`). -/
 abbrev parseChildrenPids := LungSpec.PyStrike.parseChildrenPids
 
-/-- Read a `ProcSnap` for the process tree rooted at `rootPid` (`LungSpec.PyStrike.readProcSnapM`); unreadable `/proc` fields stay `none`. -/
-def readProcSnap (rootPid : Nat) : IO ProcSnap :=
-  LungSpec.PyStrike.readProcSnapM
-    (readStat := fun pid => readOpt (System.FilePath.mk s!"/proc/{pid}/stat"))
-    (readIo := fun pid => readOpt (System.FilePath.mk s!"/proc/{pid}/io"))
-    (readStatus := fun pid => readOpt (System.FilePath.mk s!"/proc/{pid}/status"))
-    (readTasks := fun pid => do
-      match ← readDirOpt (System.FilePath.mk s!"/proc/{pid}/task") with
-      | none => pure []
-      | some entries => pure (entries.toList.map (·.fileName)))
-    (readChildren := fun pid tid => readOpt (System.FilePath.mk s!"/proc/{pid}/task/{tid}/children"))
-    rootPid
+/-- Read a `ProcSnap` for the process tree rooted at `rootPid` (`LungSpec.PyStrike.readProcSnapH`); unreadable `/proc` fields stay `none`. -/
+abbrev readProcSnap : Nat → IO ProcSnap :=
+  LungSpec.PyStrike.readProcSnapH hooks
 
 /-- Build a `LungSpec.ProcProgress.Obs` from two consecutive `ProcSnap`s (`LungSpec.PyStrike.obsFromSnaps`). -/
 abbrev obsFromSnaps := LungSpec.PyStrike.obsFromSnaps
 
-/-- Ask the Judge port `LungSpec.ProcProgress.questions` and append the typed audit record (`LungSpec.PyStrike.askProcJudgeM`). -/
-private def askProcJudge (t : LungSpec.Judge.Thresholds)
-    (obs : LungSpec.ProcProgress.Obs) (hist : List LungSpec.ProcProgress.Sample)
-    (w : LungSpec.ProcProgress.Watch) : IO (List (String × LungSpec.Judge.Judgment)) :=
-  LungSpec.PyStrike.askProcJudgeM
-    Lung.Judge.config
-    (fun url key b body => Lung.Judge.send url key b (some body))
-    Lung.Judge.trailPath
-    Lung.Judge.appendRecord
-    t obs hist w
-
-/-- One strike (`LungSpec.PyStrike.strikeM`): binds the child process, stdio task, clock, `/proc` snapshot reader, judge port, and verdict settlement to `IO`. -/
-def Sandbox.strike (sb : Sandbox) (code : String) : IO Reply :=
-  LungSpec.PyStrike.strikeM
-    (getOrSpawn := do
-      match ← sb.child.get with
-      | some c => pure c
-      | none => sb.spawn)
-    (childPid := fun c => c.pid.toNat)
-    (nextId := sb.n.modifyGet fun n => (n, n + 1))
-    (sendLine := fun c line => do
-      try
-        c.stdin.putStr line
-        c.stdin.flush
-        pure true
-      catch _ => pure false)
-    (startWait := fun c => IO.asTask (prio := .dedicated) c.stdout.getLine)
-    (hasFinished := fun t => IO.hasFinished t)
-    (waitTask := fun t => do
-      match ← IO.wait t with
-      | .error _ => pure none
-      | .ok line => pure (some line))
-    (monoMsNow := IO.monoMsNow)
-    (readProcProgressEnv := IO.getEnv "LUNG_PROC_PROGRESS")
-    (readSamples := sb.samples.get)
-    (appendSample := fun s => sb.samples.modify (· ++ [s]))
-    (readSnap := readProcSnap)
-    (askJudge := fun obs hist watch =>
-      match sb.cfg.judgeAsk with
-      | some ask => ask obs hist
-      | none => askProcJudge sb.cfg.judgeThresholds obs hist watch)
-    (sleep10 := IO.sleep 10)
-    (settle := sb.settle)
-    sb.cfg.procProgress sb.cfg.wallMs sb.cfg.judgeThresholds sb.cfg.timeoutMs code
+/-- One strike (`LungSpec.PyStrike.strikeH`): binds the child process, stdio task, clock, `/proc` snapshot reader, judge port, and verdict settlement to `IO`. -/
+abbrev Sandbox.strike (sb : Sandbox) (code : String) : IO Reply :=
+  LungSpec.PyStrike.strikeH hooks guestSource sb.child sb.n sb.samples sb.cfg.policy sb.cfg.jail
+    sb.cfg.excerptBytes (sb.cfg.store / "guest.py").toString sb.cfg.procProgress sb.cfg.wallMs
+    sb.cfg.judgeThresholds sb.cfg.judgeAsk sb.cfg.timeoutMs code
 
 /-! ### Recognising Python in a model reply (rung's rule: the guest never sees bash waffle) -/
 
