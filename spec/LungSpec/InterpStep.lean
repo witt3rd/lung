@@ -5,6 +5,7 @@ import LungSpec.SpendCall
 import LungSpec.SpendRun
 import LungSpec.OutcomeEnd
 import LungSpec.SessionRound
+import LungSpec.ProcProgress
 /-! # LungSpec.InterpStep: the interpreter's step decisions and monadic handler orchestration (decision 0043, slice: `Lung.Interp`)
 
 `Lung.Interp.drive` branched on a Bool inside the loop (`if stopped then pure () else ...`): whether the rest of a model call (the reminder and the events it produces) is
@@ -721,5 +722,335 @@ example :
     driveStepM sampleDrivePorts sampleProfile
       { turn := { agent := agentInit sampleProfile }, queue := [] } = none :=
   driveStepM_done sampleDrivePorts _ _ rfl
+
+/-! ## Hook-bundle wiring for `Lung.Interp` (`InterpHooks`, `runGateH`, `moneyStepH`, `drivePortsH`, `driveH`) -/
+
+/-- Effect callbacks required to assemble `runGate`, `runCall`, `runBatch`, `poll`, `remind`, `moneyStep`,
+`afterCall`, `drivePorts`, and `drive` without handler orchestration in `Lung.Interp`. -/
+structure InterpHooks (m : Type → Type)
+    (Sandbox Gate Port Inbox Usage Amount MoneyCtx ReportRef : Type) where
+  sandbox        : Option Sandbox
+  gate           : Option Gate
+  inbox          : Option Inbox
+  spend          : Option SpendRun.Settings
+  admitCap       : Nat
+  intent         : String
+  replyEnds      : Bool
+  session        : Bool
+  outcomes       : Bool
+  crashAfter     : Option Nat
+  hasJournal     : Bool
+  getEnv         : String → m (Option String)
+  strike         : Sandbox → String → m (Bool × String)
+  gateWorkdir    : Gate → String
+  runGitStatus   : String → m String
+  verifierCheck  : Gate → String → (String → m (Bool × String)) → m Bool → (String → m String) → m (Option String)
+  getStore       : m (Array String)
+  eprintln       : String → m Unit
+  putText        : String → m Payload
+  excerpt        : String → String → m String
+  getCall        : Nat → m Stored.Call
+  getPort        : Nat → Port
+  portName       : Port → String
+  portRun        : Port → String → m (Bool × String)
+  monoNanosNow   : m Nat
+  recordTools    : CallNumbers.Tools → m Unit
+  pump           : m (List String)
+  pumpId         : Nat → UInt64 → String
+  sendInbox      : Inbox → String → String → m Unit
+  listInbox      : Inbox → m (List (String × String))
+  getSeen        : m (List String)
+  ackInbox       : Inbox → String → m Unit
+  addSeen        : List String → m Unit
+  getReminders   : m Outcome.Reminders
+  getReported    : m Bool
+  setReminders   : Outcome.Reminders → m Unit
+  setReported    : Bool → m Unit
+  appendJournal  : Entry → m Unit
+  getMoneyStats  : m (Option Usage × Option Amount)
+  getRecentText  : List Block → m String
+  getMoney       : m MoneyCtx
+  afterReply     : Option SpendRun.Settings → MoneyCtx → String → String → Option Spend.Usage → Option Amount →
+                   m (MoneyCtx × Spend.Step)
+  usageOf        : Option Usage → Option Spend.Usage
+  setMoney       : MoneyCtx → m Unit
+  incPersisted   : m Nat
+  die            : Nat → m Unit
+  getStop        : m (Option VbmWork.Outcome)
+  getReport      : ReportRef → m (Option String)
+  setReport      : ReportRef → Option String → m Unit
+  callModel      : LlmReq → m (List SEvent)
+  noteGate       : CallNumbers.Rec → m Unit
+  addGateMs      : Nat → m Unit
+
+/-- Hook-bundled `applyEnd`. -/
+def applyEndH {m : Type → Type} [Monad m]
+    {Sandbox Gate Port Inbox Usage Amount MoneyCtx ReportRef : Type}
+    (hk : InterpHooks m Sandbox Gate Port Inbox Usage Amount MoneyCtx ReportRef)
+    (report : ReportRef) (r : Option (Option Entry × String)) : m Unit :=
+  applyEndM hk.appendJournal (hk.setReport report) r
+
+/-- Hook-bundled `runGate`: reads `LUNG_PROC_PROGRESS`, selects `strikeWatchedM` or `strikeM`, checks git status
+for `changed`, runs `verifierCheck`, and completes via `runGateM`. -/
+def runGateH {m : Type → Type} [Monad m]
+    {Sandbox Gate Port Inbox Usage Amount MoneyCtx ReportRef : Type}
+    (hk : InterpHooks m Sandbox Gate Port Inbox Usage Amount MoneyCtx ReportRef)
+    (reply : Payload) : m SEvent := do
+  let check (g : Gate) (text : String) : m (Option String) := do
+    let watched := ProcProgress.enabledOf (← hk.getEnv "LUNG_PROC_PROGRESS")
+    let strike (cmd : String) : m (Bool × String) :=
+      if watched then strikeWatchedM hk.sandbox hk.strike cmd
+      else strikeM hk.sandbox hk.strike cmd
+    let changed : m Bool := do
+      let out ← hk.runGitStatus (hk.gateWorkdir g)
+      pure (InterpPlan.changedOf out)
+    hk.verifierCheck g text strike changed pure
+  runGateM hk.gate hk.getStore check hk.eprintln
+    (fun msg => do hk.putText (← hk.excerpt "verify" msg)) reply
+
+/-- Hook-bundled `runCall`. -/
+def runCallH {m : Type → Type} [Monad m]
+    {Sandbox Gate Port Inbox Usage Amount MoneyCtx ReportRef : Type}
+    (hk : InterpHooks m Sandbox Gate Port Inbox Usage Amount MoneyCtx ReportRef)
+    (c : ToolCall) : m (SEvent × String × Nat) :=
+  runCallM hk.getCall hk.getPort hk.portName hk.portRun hk.monoNanosNow hk.excerpt hk.eprintln hk.putText c
+
+/-- Hook-bundled `runBatch`. -/
+def runBatchH {m : Type → Type} [Monad m]
+    {Sandbox Gate Port Inbox Usage Amount MoneyCtx ReportRef : Type}
+    (hk : InterpHooks m Sandbox Gate Port Inbox Usage Amount MoneyCtx ReportRef)
+    (batch : List ToolCall) : m (List SEvent) :=
+  runBatchM (runCallH hk) hk.monoNanosNow hk.recordTools batch
+
+/-- Hook-bundled `poll`. -/
+def pollH {m : Type → Type} [Monad m]
+    {Sandbox Gate Port Inbox Usage Amount MoneyCtx ReportRef : Type}
+    (hk : InterpHooks m Sandbox Gate Port Inbox Usage Amount MoneyCtx ReportRef) :
+    m (List (SEvent × Option String)) :=
+  pollM hk.inbox hk.pump hk.monoNanosNow hk.pumpId hk.sendInbox hk.listInbox hk.getSeen hk.ackInbox
+    (hk.excerpt "inbox") hk.eprintln hk.putText hk.admitCap hk.addSeen
+
+/-- Hook-bundled `remind`. -/
+def remindH {m : Type → Type} [Monad m]
+    {Sandbox Gate Port Inbox Usage Amount MoneyCtx ReportRef : Type}
+    (hk : InterpHooks m Sandbox Gate Port Inbox Usage Amount MoneyCtx ReportRef)
+    (req : LlmReq) (calls : List ToolCall) (truncated : Bool) : m (Option Payload) :=
+  remindM hk.outcomes hk.replyEnds hk.getReminders hk.getReported hk.setReminders
+    hk.appendJournal hk.eprintln (fun msg => do hk.putText (← hk.excerpt "harness" msg)) req calls truncated
+
+/-- Hook-bundled `moneyStep`. -/
+def moneyStepH {m : Type → Type} [Monad m]
+    {Sandbox Gate Port Inbox Usage Amount MoneyCtx ReportRef : Type}
+    (hk : InterpHooks m Sandbox Gate Port Inbox Usage Amount MoneyCtx ReportRef)
+    (h : Host) (report : ReportRef) (evs : List SEvent) : m Bool :=
+  moneyStepM hk.spend hk.getMoneyStats (hk.getRecentText h.turn.agent.req.context) hk.getMoney
+    hk.afterReply hk.usageOf hk.setMoney hk.eprintln (hk.getReport report) (applyEndH hk report) hk.intent evs
+
+/-- Hook-bundled `afterCall`. -/
+def afterCallH {m : Type → Type} [Monad m]
+    {Sandbox Gate Port Inbox Usage Amount MoneyCtx ReportRef : Type}
+    (hk : InterpHooks m Sandbox Gate Port Inbox Usage Amount MoneyCtx ReportRef)
+    (h' : Host) (req : LlmReq) (evs : List SEvent) : m (List (SEvent × Option String)) :=
+  afterCallM (remindH hk) h'.turn.agent.parent req evs
+
+/-- Hook-bundled `DrivePorts`. -/
+def drivePortsH {m : Type → Type} [Monad m]
+    {Sandbox Gate Port Inbox Usage Amount MoneyCtx ReportRef : Type}
+    (hk : InterpHooks m Sandbox Gate Port Inbox Usage Amount MoneyCtx ReportRef)
+    (report : ReportRef) : DrivePorts m where
+  poll := pollH hk
+  appendJournal := hk.appendJournal
+  incPersisted := hk.incPersisted
+  crashAfter := hk.crashAfter
+  die := hk.die
+  ackInbox := fun id => do if let some ib := hk.inbox then hk.ackInbox ib id
+  getStop := hk.getStop
+  getReport := hk.getReport report
+  applyEnd := applyEndH hk report
+  callModel := hk.callModel
+  moneyStep := fun h' evs => moneyStepH hk h' report evs
+  afterCall := afterCallH hk
+  runBatch := runBatchH hk
+  monoNanosNow := hk.monoNanosNow
+  runGate := runGateH hk
+  noteGate := hk.noteGate
+  addGateMs := hk.addGateMs
+  getStore := hk.getStore
+  setReported := hk.setReported
+  replyEnds := hk.replyEnds
+  session := hk.session
+  outcomes := hk.outcomes
+
+/-- Hook-bundled `drive` loop: runs `driveStepM (drivePortsH hk report)` until quiescence. -/
+partial def driveH {m : Type → Type} [Monad m] [Inhabited (m Turn)]
+    {Sandbox Gate Port Inbox Usage Amount MoneyCtx ReportRef : Type}
+    (hk : InterpHooks m Sandbox Gate Port Inbox Usage Amount MoneyCtx ReportRef)
+    (p : Profile) (h : Host) (report : ReportRef) : m Turn := do
+  match ← driveStepM (drivePortsH hk report) p h with
+  | none => pure h.turn
+  | some h' => driveH hk p h' report
+
+/-! ## Hook-bundle theorems and non-vacuity witnesses (`InterpHooks`) -/
+
+theorem applyEndH_none {m : Type → Type} [Monad m]
+    {Sandbox Gate Port Inbox Usage Amount MoneyCtx ReportRef : Type}
+    (hk : InterpHooks m Sandbox Gate Port Inbox Usage Amount MoneyCtx ReportRef)
+    (report : ReportRef) :
+    applyEndH hk report none = pure () := rfl
+
+theorem runCallH_id {P Gate Sandbox Inbox Usage Amount MoneyCtx ReportRef : Type}
+    (hk : InterpHooks Id Sandbox Gate P Inbox Usage Amount MoneyCtx ReportRef)
+    (c : ToolCall) :
+    ∃ h n o, (runCallH hk c).1 = .toolDone ⟨c.id, o⟩ h n :=
+  runCallM_id hk.getCall hk.getPort hk.portName hk.portRun hk.monoNanosNow hk.excerpt hk.eprintln hk.putText c
+
+theorem runBatchH_length {P Gate Sandbox Inbox Usage Amount MoneyCtx ReportRef : Type}
+    (hk : InterpHooks Id Sandbox Gate P Inbox Usage Amount MoneyCtx ReportRef)
+    (batch : List ToolCall) :
+    (runBatchH hk batch).length = batch.length :=
+  runBatchM_length (runCallH hk) hk.monoNanosNow hk.recordTools batch
+
+theorem afterCallH_unasked {P Gate Sandbox Inbox Usage Amount MoneyCtx ReportRef : Type}
+    (hk : InterpHooks Id Sandbox Gate P Inbox Usage Amount MoneyCtx ReportRef)
+    (h' : Host) (req : LlmReq) (evs : List SEvent)
+    (h : InterpRun.reminderAsk evs = none) :
+    afterCallH hk h' req evs = evs.map (·, none) :=
+  afterCallM_unasked (remindH hk) h'.turn.agent.parent req evs h
+
+theorem runGateH_none {m : Type → Type} [Monad m] [LawfulMonad m]
+    {Sandbox Gate Port Inbox Usage Amount MoneyCtx ReportRef : Type}
+    (hk : InterpHooks m Sandbox Gate Port Inbox Usage Amount MoneyCtx ReportRef)
+    (hnone : hk.gate = none) (reply : Payload) :
+    runGateH hk reply = pure (InterpPlan.gateDone none none) := by
+  unfold runGateH
+  simp [hnone, runGateM]
+
+theorem moneyStepH_off {m : Type → Type} [Monad m] [LawfulMonad m]
+    {Sandbox Gate Port Inbox Usage Amount MoneyCtx ReportRef : Type}
+    (hk : InterpHooks m Sandbox Gate Port Inbox Usage Amount MoneyCtx ReportRef)
+    (hoff : hk.spend = none) (h : Host) (report : ReportRef) (evs : List SEvent) :
+    moneyStepH hk h report evs = pure false := by
+  unfold moneyStepH
+  simp [hoff, moneyStepM]
+
+theorem pollH_none {m : Type → Type} [Monad m] [LawfulMonad m]
+    {Sandbox Gate Port Inbox Usage Amount MoneyCtx ReportRef : Type}
+    (hk : InterpHooks m Sandbox Gate Port Inbox Usage Amount MoneyCtx ReportRef)
+    (hnone : hk.inbox = none) :
+    pollH hk = pure [] := by
+  unfold pollH
+  simp [hnone, pollM]
+
+theorem drivePortsH_flags {m : Type → Type} [Monad m]
+    {Sandbox Gate Port Inbox Usage Amount MoneyCtx ReportRef : Type}
+    (hk : InterpHooks m Sandbox Gate Port Inbox Usage Amount MoneyCtx ReportRef)
+    (report : ReportRef) :
+    (drivePortsH hk report).crashAfter = hk.crashAfter ∧
+    (drivePortsH hk report).replyEnds = hk.replyEnds ∧
+    (drivePortsH hk report).session = hk.session ∧
+    (drivePortsH hk report).outcomes = hk.outcomes :=
+  ⟨rfl, rfl, rfl, rfl⟩
+
+theorem drivePortsH_ackInbox_none {m : Type → Type} [Monad m]
+    {Sandbox Gate Port Inbox Usage Amount MoneyCtx ReportRef : Type}
+    (hk : InterpHooks m Sandbox Gate Port Inbox Usage Amount MoneyCtx ReportRef)
+    (hnone : hk.inbox = none) (report : ReportRef) (id : String) :
+    (drivePortsH hk report).ackInbox id = pure () := by
+  simp [drivePortsH, hnone]
+
+theorem actM_drivePortsH_callLlm_stopped
+    {Sandbox Gate Port Inbox Usage Amount MoneyCtx ReportRef : Type}
+    (hk : InterpHooks Id Sandbox Gate Port Inbox Usage Amount MoneyCtx ReportRef)
+    (report : ReportRef) (h' : Host) (req : LlmReq) (o : VbmWork.Outcome)
+    (hst : hk.getStop = some o) :
+    actM (drivePortsH hk report) h' (.callLlm req) = [] :=
+  actM_callLlm_stopped (drivePortsH hk report) h' req o hst
+
+theorem actM_drivePortsH_callLlm_go
+    {Sandbox Gate Port Inbox Usage Amount MoneyCtx ReportRef : Type}
+    (hk : InterpHooks Id Sandbox Gate Port Inbox Usage Amount MoneyCtx ReportRef)
+    (report : ReportRef) (h' : Host) (req : LlmReq)
+    (hst : hk.getStop = none)
+    (hgo : moneyStepH hk h' report (hk.callModel req) = false) :
+    actM (drivePortsH hk report) h' (.callLlm req) = afterCallH hk h' req (hk.callModel req) :=
+  actM_callLlm_go (drivePortsH hk report) h' req hst hgo
+
+theorem actM_drivePortsH_callLlm_money_stop
+    {Sandbox Gate Port Inbox Usage Amount MoneyCtx ReportRef : Type}
+    (hk : InterpHooks Id Sandbox Gate Port Inbox Usage Amount MoneyCtx ReportRef)
+    (report : ReportRef) (h' : Host) (req : LlmReq)
+    (hst : hk.getStop = none)
+    (hstop : moneyStepH hk h' report (hk.callModel req) = true) :
+    actM (drivePortsH hk report) h' (.callLlm req) = [] :=
+  actM_callLlm_money_stop (drivePortsH hk report) h' req hst hstop
+
+private def sampleInterpHooks :
+    InterpHooks Id Unit Unit Unit Unit Unit Unit Unit Unit where
+  sandbox := none
+  gate := none
+  inbox := none
+  spend := none
+  admitCap := 100
+  intent := "intent"
+  replyEnds := false
+  session := false
+  outcomes := false
+  crashAfter := none
+  hasJournal := false
+  getEnv := fun _ => none
+  strike := fun _ _ => (false, "")
+  gateWorkdir := fun _ => "."
+  runGitStatus := fun _ => ""
+  verifierCheck := fun _ _ _ _ _ => none
+  getStore := #[]
+  eprintln := fun _ => ()
+  putText := fun _ => .ref 0 0
+  excerpt := fun _ s => s
+  getCall := fun _ => ⟨"0", "py", ""⟩
+  getPort := fun _ => ()
+  portName := fun _ => "py"
+  portRun := fun _ _ => (true, "")
+  monoNanosNow := 0
+  recordTools := fun _ => ()
+  pump := []
+  pumpId := fun _ _ => "id"
+  sendInbox := fun _ _ _ => ()
+  listInbox := fun _ => []
+  getSeen := []
+  ackInbox := fun _ _ => ()
+  addSeen := fun _ => ()
+  getReminders := .none
+  getReported := false
+  setReminders := fun _ => ()
+  setReported := fun _ => ()
+  appendJournal := fun _ => ()
+  getMoneyStats := (none, none)
+  getRecentText := fun _ => ""
+  getMoney := ()
+  afterReply := fun _ c _ _ _ _ => (c, .continue)
+  usageOf := fun _ => none
+  setMoney := fun _ => ()
+  incPersisted := 1
+  die := fun _ => ()
+  getStop := none
+  getReport := fun _ => none
+  setReport := fun _ _ => ()
+  callModel := fun _ => [.llmReply (.ref 0 1) 1 [] false]
+  noteGate := fun _ => ()
+  addGateMs := fun _ => ()
+
+example : runGateH sampleInterpHooks (.ref 0 0) = InterpPlan.gateDone none none :=
+  runGateH_none sampleInterpHooks rfl (.ref 0 0)
+
+example : moneyStepH sampleInterpHooks { turn := { agent := agentInit sampleProfile }, queue := [] } () [] = false :=
+  moneyStepH_off sampleInterpHooks rfl _ () []
+
+example : pollH sampleInterpHooks = pure [] :=
+  pollH_none sampleInterpHooks rfl
+
+example :
+    actM (drivePortsH sampleInterpHooks ()) { turn := { agent := agentInit sampleProfile }, queue := [] }
+      (.callLlm sampleReq) = [((.llmReply (.ref 0 1) 1 [] false : SEvent), none)] :=
+  actM_drivePortsH_callLlm_go sampleInterpHooks () _ sampleReq rfl rfl
 
 end LungSpec.InterpStep
