@@ -612,14 +612,14 @@ def escalationAskVars (id project : String) (tenant : Option String) (esc : Spen
   let whyYours := "Hard spend ceiling reached; owner decision required to grant another tranche, salvage & split, or abandon."
   let worstConseq := (Json.mkObj [("summary", Json.str "Additional spend beyond fuse if another tranche is approved; silence waits without discarding patch")]).compress
   let evRefs := (Json.mkObj [("item_id", Json.str id), ("patch_dir", Json.str esc.patchDir), ("spent_pico", toJson esc.spentPico), ("fuse_pico", toJson esc.fusePico)]).compress
-  [ ("ask_id", askId), ("tenant_id", tenantId), ("project_id", projUuid),
+  [ ("ask_id", askId), ("tenant_id", tenantId), ("project_slug", project), ("project_id", projUuid),
     ("question", question), ("why_yours", whyYours), ("worst_consequence", worstConseq),
     ("options", Spend.escalationOptionsJson.compress), ("evidence_refs", evRefs),
     ("thread_key", s!"hardcap:{id}") ]
 
 theorem escalationAskVars_keys (id project : String) (tenant : Option String) (esc : Spend.HardCapEscalation) :
     (escalationAskVars id project tenant esc).map (·.1) =
-      ["ask_id", "tenant_id", "project_id", "question", "why_yours", "worst_consequence", "options", "evidence_refs", "thread_key"] := rfl
+      ["ask_id", "tenant_id", "project_slug", "project_id", "question", "why_yours", "worst_consequence", "options", "evidence_refs", "thread_key"] := rfl
 
 theorem escalationAskVars_askId (id project : String) (tenant : Option String) (esc : Spend.HardCapEscalation) :
     (escalationAskVars id project tenant esc).lookup "ask_id" = some (esc.askId.getD (hardcapAskId project id)) := rfl

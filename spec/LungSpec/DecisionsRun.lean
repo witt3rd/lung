@@ -218,10 +218,14 @@ def importSql (b : ImportBundle) : String :=
   let seqStmt := s!"select setval('lung.decision_number_seq', greatest(coalesce((select max(decision_number) from lung.decisions), 1), {maxNum}), true);"
   "\n".intercalate (["begin;"] ++ recStmts ++ linkStmts ++ [seqStmt, "commit;"])
 
-/-- Binding-decisions SQL query: `status = 'accepted'` for optional project scope, ordered by `decision_number`. -/
+/-- Binding-decisions SQL query: `status = 'accepted'` for optional project scope, ordered by `decision_number`.
+Resolves canonical `lung.projects.project_id` by slug when `lung.resolve_project_id` is available, matching
+`lung.decisions.scope_id` whether rows were stored under the canonical project UUID or legacy hash UUID. -/
 def selectBindingSql (projectOpt : Option String) : String :=
   let scopeFilter := match projectOpt with
-    | some p => s!" and scope_type = 'project' and scope_id = {sqlQuote (projectUuid p)}::uuid"
+    | some p =>
+      let fallbackPid := sqlQuote (projectUuid p)
+      s!" and scope_type = 'project' and scope_id in (lung.resolve_project_id({sqlQuote p}, {fallbackPid}::uuid), {fallbackPid}::uuid)"
     | none => ""
   s!"select json_build_object('decision_id', decision_id::text, 'decision_number', decision_number, 'scope_type', scope_type, 'scope_id', scope_id::text, 'areas', areas, 'title', title, 'status', status, 'decided_at', case when decided_at is null then null else to_char(decided_at at time zone 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') end, 'decided_by', decided_by::text, 'sections', sections, 'design_doc_refs', design_doc_refs) from lung.decisions where status = 'accepted'{scopeFilter} order by decision_number asc"
 

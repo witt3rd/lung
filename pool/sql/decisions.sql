@@ -15,6 +15,18 @@
 
 create schema if not exists lung;
 
+create or replace function lung.resolve_project_id(p_project text, p_fallback uuid) returns uuid
+language plpgsql stable set search_path = lung, pg_temp as $$
+declare v_id uuid;
+begin
+  if to_regclass('lung.projects') is not null then
+    execute 'select project_id from lung.projects where slug = $1 or project_id::text = $1 limit 1'
+      into v_id using btrim(coalesce(p_project, ''));
+    if v_id is not null then return v_id; end if;
+  end if;
+  return p_fallback;
+end $$;
+
 create sequence if not exists lung.decision_number_seq as integer minvalue 1 start with 1;
 
 -- 1. decisions: typed audit-trail records per scope

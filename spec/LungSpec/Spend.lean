@@ -612,7 +612,7 @@ def attachEscalation (report : LeanJson.Compat.Json) (e : HardCapEscalation) : L
 def insertEscalationAskSql : String :=
   "insert into lung.asks " ++
   "(ask_id, tenant_id, project_id, question, reason_code, why_yours, worst_consequence, options, silence_default, evidence_refs, status, stage, priority_rank, thread_key) " ++
-  "values (:'ask_id'::uuid, :'tenant_id'::uuid, :'project_id'::uuid, :'question', 'floor-cap', :'why_yours', " ++
+  "values (:'ask_id'::uuid, :'tenant_id'::uuid, lung.resolve_project_id(:'project_slug', :'project_id'::uuid), :'question', 'floor-cap', :'why_yours', " ++
   ":'worst_consequence'::jsonb, :'options'::jsonb, 'wait', :'evidence_refs'::jsonb, 'open', 'proposed', 1, :'thread_key') " ++
   "on conflict (ask_id) do nothing"
 
