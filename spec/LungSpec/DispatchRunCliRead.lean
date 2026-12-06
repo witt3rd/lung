@@ -117,6 +117,25 @@ def runM {m : Type → Type} [Monad m]
   if let some msg := msg? then eprintln msg
   pure rc
 
+/-- Effect-hook bundle for `mainM`: reads/removes/writes/checks files, prints errors, and supervises a constructed spec. -/
+def runWithHooksM {m : Type → Type} {ε : Type} {α β : Type} [Monad m] [MonadExcept ε m]
+    (readFile : System.FilePath → m String)
+    (removeFile : System.FilePath → m Unit)
+    (writeFile : String → String → m Unit)
+    (fileExists : String → m Bool)
+    (eprintln : String → m Unit)
+    (mkSpec : String → Nat → Nat → Nat → Nat → Nat → Nat → Option Nat →
+      Array String → String → Array (String × Option String) → String → String →
+      (VbmDispatcher.Report → Option Json → Nat → String) → (String → m Unit) → α)
+    (superviseSpec : α → m β)
+    (args : List String) : m UInt32 :=
+  runM args
+    (tryReadFile readFile)
+    (tryRemoveFile removeFile)
+    (fun d => do let _ ← superviseSpec (bindSpec d writeFile mkSpec))
+    fileExists
+    eprintln
+
 /-! ## What is proved -/
 
 /-- A text that is not JSON is refused with the parser's words. -/
@@ -324,5 +343,107 @@ example : tryRemoveFile (fun _ => (Except.ok () : Except String Unit)) "sum.json
 
 example : tryRemoveFile (fun _ => (Except.error "enoent" : Except String Unit)) "sum.json" = .ok () :=
   tryRemoveFile_err _ "sum.json" "enoent" rfl
+
+/-- `runWithHooksM` unfolds directly to `runM` with `tryReadFile`, `tryRemoveFile`, and `bindSpec` wired to `superviseSpec`. -/
+theorem runWithHooksM_eq {m : Type → Type} {ε : Type} {α β : Type} [Monad m] [MonadExcept ε m]
+    (readFile : System.FilePath → m String)
+    (removeFile : System.FilePath → m Unit)
+    (writeFile : String → String → m Unit)
+    (fileExists : String → m Bool)
+    (eprintln : String → m Unit)
+    (mkSpec : String → Nat → Nat → Nat → Nat → Nat → Nat → Option Nat →
+      Array String → String → Array (String × Option String) → String → String →
+      (VbmDispatcher.Report → Option Json → Nat → String) → (String → m Unit) → α)
+    (superviseSpec : α → m β)
+    (args : List String) :
+    runWithHooksM readFile removeFile writeFile fileExists eprintln mkSpec superviseSpec args =
+      runM args
+        (tryReadFile readFile)
+        (tryRemoveFile removeFile)
+        (fun d => do let _ ← superviseSpec (bindSpec d writeFile mkSpec))
+        fileExists
+        eprintln := rfl
+
+/-- Under `runWithHooksM`, wrong CLI arguments print `usage` and return `exitRefused`. -/
+theorem runWithHooksM_badArgs {m : Type → Type} {ε : Type} {α β : Type} [Monad m] [LawfulMonad m] [MonadExcept ε m]
+    (readFile : System.FilePath → m String)
+    (removeFile : System.FilePath → m Unit)
+    (writeFile : String → String → m Unit)
+    (fileExists : String → m Bool)
+    (eprintln : String → m Unit)
+    (mkSpec : String → Nat → Nat → Nat → Nat → Nat → Nat → Option Nat →
+      Array String → String → Array (String × Option String) → String → String →
+      (VbmDispatcher.Report → Option Json → Nat → String) → (String → m Unit) → α)
+    (superviseSpec : α → m β)
+    (args : List String) (h : specPathOf args = .error usage) :
+    runWithHooksM readFile removeFile writeFile fileExists eprintln mkSpec superviseSpec args =
+      (do eprintln usage; pure exitRefused) :=
+  runM_badArgs args h _ _ _ _ _
+
+/-- Under `runWithHooksM`, an unreadable spec file under `Except` prints `unreadable path` and returns `exitRefused`. -/
+theorem runWithHooksM_unreadable {ε : Type} {α β : Type}
+    (readFile : System.FilePath → Except ε String)
+    (removeFile : System.FilePath → Except ε Unit)
+    (writeFile : String → String → Except ε Unit)
+    (fileExists : String → Except ε Bool)
+    (eprintln : String → Except ε Unit)
+    (mkSpec : String → Nat → Nat → Nat → Nat → Nat → Nat → Option Nat →
+      Array String → String → Array (String × Option String) → String → String →
+      (VbmDispatcher.Report → Option Json → Nat → String) → (String → Except ε Unit) → α)
+    (superviseSpec : α → Except ε β)
+    (path : String) (e : ε) (hread : readFile path = .error e) :
+    runWithHooksM readFile removeFile writeFile fileExists eprintln mkSpec superviseSpec [path] =
+      (do eprintln (unreadable path); pure exitRefused) := by
+  rw [runWithHooksM_eq]
+  have hrf : tryReadFile readFile path = Except.ok none := tryReadFile_err readFile path e hread
+  simp only [runM, specPathOf, pure, Except.pure, bind, Except.bind, hrf, readFileResult]
+
+/-- Under `runWithHooksM`, a valid spec removes the prior summary, supervises `bindSpec`, and when the summary exists exits `exitClosed`. -/
+theorem runWithHooksM_ok_exists {ε : Type} {α β : Type}
+    (readFile : System.FilePath → Except ε String)
+    (removeFile : System.FilePath → Except ε Unit)
+    (writeFile : String → String → Except ε Unit)
+    (eprintln : String → Except ε Unit)
+    (mkSpec : String → Nat → Nat → Nat → Nat → Nat → Nat → Option Nat →
+      Array String → String → Array (String × Option String) → String → String →
+      (VbmDispatcher.Report → Option Json → Nat → String) → (String → Except ε Unit) → α)
+    (superviseSpec : α → Except ε β)
+    (path text : String) (d : RunSpecRead.RunSpec)
+    (hread : readFile path = .ok text)
+    (htext : readText text = .ok d)
+    (hrem : removeFile d.summaryFile = .ok ()) :
+    runWithHooksM readFile removeFile writeFile (fun _ => pure true) eprintln mkSpec superviseSpec [path] =
+      (do let _ ← superviseSpec (bindSpec d writeFile mkSpec); pure exitClosed) := by
+  rw [runWithHooksM_eq]
+  have hrf : tryReadFile readFile path = Except.ok (some text) := tryReadFile_ok readFile path text hread
+  have hrm : tryRemoveFile removeFile d.summaryFile = Except.ok () := tryRemoveFile_ok removeFile d.summaryFile hrem
+  simp only [runM, specPathOf, hrf, pure, Except.pure, bind, Except.bind, readFileResult, htext, hrm, afterSupervise]
+  cases superviseSpec (bindSpec d writeFile mkSpec) <;> simp
+
+-- Non-vacuity witnesses for `runWithHooksM`.
+example :
+    runWithHooksM (ε := String)
+      (fun _ => Except.error "enoent")
+      (fun _ => Except.ok ())
+      (fun _ _ => Except.ok ())
+      (fun _ => Except.ok false)
+      (fun _ => Except.ok ())
+      (fun _ m g _ _ _ _ _ _ _ _ _ _ _ _ => (m, g))
+      (fun _ => Except.ok ())
+      [] = Except.ok exitRefused := by
+  rw [runWithHooksM_badArgs _ _ _ _ _ _ _ [] rfl]; rfl
+
+example (text : String) (d : RunSpecRead.RunSpec) (htext : readText text = .ok d) :
+    runWithHooksM (ε := String)
+      (fun _ => Except.ok text)
+      (fun _ => Except.ok ())
+      (fun _ _ => Except.ok ())
+      (fun _ => pure true)
+      (fun _ => Except.ok ())
+      (fun _ m g _ _ _ _ _ _ _ _ _ _ _ _ => (m, g))
+      (fun p => if p.1 == d.msg then Except.ok () else Except.error "mismatch")
+      ["spec.json"] = Except.ok exitClosed := by
+  rw [runWithHooksM_ok_exists _ _ _ _ _ _ "spec.json" text d rfl htext rfl]
+  simp [bindSpec]; rfl
 
 end LungSpec.DispatchRunCliRead

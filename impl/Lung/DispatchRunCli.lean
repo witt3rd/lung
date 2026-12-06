@@ -11,19 +11,18 @@ again). Exit 0 when the run closed, 2 for a spec that does not decode. Not wired
 namespace Lung.DispatchRunCli
 open LeanJson.Compat VbmDispatcher
 
-def main (conn : Lung.PoolQueue.Conn) (args : List String) (onEvent : RunEvent → IO Unit := fun _ => pure ()) : IO UInt32 :=
-  LungSpec.DispatchRunCliRead.runM args
-    (LungSpec.DispatchRunCliRead.tryReadFile IO.FS.readFile)
-    -- the summary is written only by a finish: its absence afterwards is how this says the run ended WITHOUT one (a worker that left no typed report, was stopped, or passed the deadline: the machine finishes nothing then and the lease lapses)
-    (LungSpec.DispatchRunCliRead.tryRemoveFile IO.FS.removeFile)
-    (fun d => do
-      let sp : Lung.DispatchRun.Spec :=
-        LungSpec.DispatchRunCliRead.bindSpec d (fun p s => IO.FS.writeFile p s)
-          fun queue msg gen lease beatMs pollMs killAfterMs deadlineMs command cwd env pidFile reportFile finishBody onFinish =>
-            { conn, onEvent, queue, msg, gen, lease, beatMs, pollMs, killAfterMs, deadlineMs,
-              command, cwd, env, pidFile, reportFile, cleanup := pure (), finishBody, onFinish }
-      let _ ← Lung.DispatchRun.supervise sp)
+-- the summary is written only by a finish: its absence afterwards is how this says the run ended WITHOUT one (a worker that left no typed report, was stopped, or passed the deadline: the machine finishes nothing then and the lease lapses)
+abbrev main (conn : Lung.PoolQueue.Conn) (args : List String) (onEvent : RunEvent → IO Unit := fun _ => pure ()) : IO UInt32 :=
+  LungSpec.DispatchRunCliRead.runWithHooksM
+    IO.FS.readFile
+    IO.FS.removeFile
+    (fun p s => IO.FS.writeFile p s)
     (fun path => System.FilePath.pathExists path)
     IO.eprintln
+    (fun queue msg gen lease beatMs pollMs killAfterMs deadlineMs command cwd env pidFile reportFile finishBody onFinish =>
+      { conn, onEvent, queue, msg, gen, lease, beatMs, pollMs, killAfterMs, deadlineMs,
+        command, cwd, env, pidFile, reportFile, cleanup := pure (), finishBody, onFinish })
+    Lung.DispatchRun.supervise
+    args
 
 end Lung.DispatchRunCli
