@@ -4,6 +4,7 @@ import LungSpec.ChatRequest
 import LungSpec.CopilotLogin
 import LungSpec.JudgeSteps
 import LungSpec.JudgeRead
+import LungSpec.RetryPace
 import LungSpec.WireReply
 /-! # LlmWatch: watched model-call orchestration over effect ports (`LungSpec.CallProgress`)
 
@@ -934,6 +935,411 @@ example : chatRawWithProgressM (m := Except String) (P := Unit) (pure (.ok ()))
     (fun _ _ => .ok "plain") (fun _ _ _ => .ok "watched")
     (fun _ _ => Except.error "no login") (fun _ _ _ => .ok "cp") (fun _ _ _ _ => .ok "cpw")
     Except.error (some "work") "b" "k" false none = .error (WireError.exchangeRefusal "no login") := rfl
+
+/-! ## Hook-bundle wrappers (`LlmHooks`)
+
+Decouples `Lung.Llm` from constructing monadic wrapper lambdas in `impl/`:
+`chatRawH`, `chatReplyH`, `judgeMomentH`, `watchH`, `chatRawWatchedH`, `chatReplyWatchedH`, `chatReplyPacedH`, and
+`chatReplyWH` bind `chatRawWithProgressM`, `judgeMomentLiveM`, `watchM`, `chatRawWatchedM`, `chatReplyWatchedM`,
+`RetryPace.chatReplyPacedM`, `chatReplyWM`, and `RetryPace.chatReplyPacedDispatchM` over `LlmHooks`. -/
+
+/-- Port bundle for `Lung.Llm` model-call, watch-loop, judge-moment, and retry-pacing operations. -/
+structure LlmHooks (m : Type → Type) (ε P C Tsk : Type) where
+  checkBreaker       : m (Except String Unit)
+  httpPost           : String → String → String → UInt32 → C → m String
+  httpPostWatched    : String → String → String → P → UInt32 → C → m String
+  httpRequest        : String → String → String → String → String → String → UInt32 → C → m String
+  httpRequestWatched : String → String → String → String → String → String → P → UInt32 → C → m String
+  copilotBearer      : String → Bool → (String → m (String × Nat)) → Option String → m (String × String)
+  mintCopilot        : String → m (String × Nat)
+  throwMsg           : {α : Type} → String → m α
+  decodeReply        : String → Except String WireReply.Reply
+  judgeConfig        : m JudgeRead.Config
+  readLatencies      : m (List CallProgress.Sample)
+  modifyLatencies    : (List CallProgress.Sample → List CallProgress.Sample) → m Unit
+  judgeSend          : String → String → UInt32 → Option String → m (Option Json)
+  judgeTrailPath     : m String
+  judgeAppendRecord  : String → Json → m Unit
+  readProgress       : P → m (Nat × Bool × Option Nat)
+  monoMsNow          : m Nat
+  waitTask           : Tsk → m (Except ε String)
+  waitTaskOrTimer    : Tsk → Nat → m Bool
+  hasFinishedTask    : Tsk → m Bool
+  cancelNew          : m C
+  cancelFire         : C → m Unit
+  cancelClose        : C → m Unit
+  cancelNone         : C
+  progressNew        : m P
+  spawnTask          : m String → m Tsk
+  sleepU32           : UInt32 → m Unit
+  getEnv             : String → m (Option String)
+
+/-- Build an `LlmHooks m ε P C Tsk` from raw `BaseIO`/`IO`-style primitives without wrapper lambdas in `impl/`. -/
+def mkLlmHooks {m base : Type → Type} {ε P C Tsk : Type}
+    [Monad m] [MonadExcept ε m] [MonadLiftT base m]
+    (checkBreaker : m (Except String Unit))
+    (httpPost : String → String → String → UInt32 → C → m String)
+    (httpPostWatched : String → String → String → P → UInt32 → C → m String)
+    (httpRequest : String → String → String → String → String → String → UInt32 → C → m String)
+    (httpRequestWatched : String → String → String → String → String → String → P → UInt32 → C → m String)
+    (copilotBearer : String → Bool → (String → m (String × Nat)) → Option String → m (String × String))
+    (mintCopilot : String → m (String × Nat))
+    (mkUserErr : String → ε)
+    (decodeReply : String → Except String WireReply.Reply)
+    (judgeConfig : m JudgeRead.Config)
+    (readLatencies : base (List CallProgress.Sample))
+    (modifyLatencies : (List CallProgress.Sample → List CallProgress.Sample) → base Unit)
+    (judgeSend : String → String → UInt32 → Option String → m (Option Json))
+    (judgeTrailPath : m String)
+    (judgeAppendRecord : String → Json → m Unit)
+    (readProgress : P → m (Nat × Bool × Option Nat))
+    (monoMsNow : base Nat)
+    (waitTask : Tsk → base (Except ε String))
+    (waitTaskOrTimer : Tsk → Nat → m Bool)
+    (hasFinishedTask : Tsk → base Bool)
+    (cancelNew : m C)
+    (cancelFire : C → m Unit)
+    (cancelClose : C → m Unit)
+    (cancelNone : C)
+    (progressNew : m P)
+    (spawnTask : m String → base Tsk)
+    (sleepU32 : UInt32 → base Unit)
+    (getEnv : String → base (Option String)) : LlmHooks m ε P C Tsk where
+  checkBreaker := checkBreaker
+  httpPost := httpPost
+  httpPostWatched := httpPostWatched
+  httpRequest := httpRequest
+  httpRequestWatched := httpRequestWatched
+  copilotBearer := copilotBearer
+  mintCopilot := mintCopilot
+  throwMsg := fun msg => throw (mkUserErr msg)
+  decodeReply := decodeReply
+  judgeConfig := judgeConfig
+  readLatencies := liftM readLatencies
+  modifyLatencies := fun f => liftM (modifyLatencies f)
+  judgeSend := judgeSend
+  judgeTrailPath := judgeTrailPath
+  judgeAppendRecord := judgeAppendRecord
+  readProgress := readProgress
+  monoMsNow := liftM monoMsNow
+  waitTask := fun t => liftM (waitTask t)
+  waitTaskOrTimer := waitTaskOrTimer
+  hasFinishedTask := fun t => liftM (hasFinishedTask t)
+  cancelNew := cancelNew
+  cancelFire := cancelFire
+  cancelClose := cancelClose
+  cancelNone := cancelNone
+  progressNew := progressNew
+  spawnTask := fun act => liftM (spawnTask act)
+  sleepU32 := fun ms => liftM (sleepU32 ms)
+  getEnv := fun k => liftM (getEnv k)
+
+/-- Hook-bundled `chatRawWithProgressM`. -/
+def chatRawH {m : Type → Type} {ε P C Tsk : Type} [Monad m] [MonadExcept ε m] [ToString ε]
+    (h : LlmHooks m ε P C Tsk)
+    (cp : Option String) (base key body : String) (timeoutMs : UInt32) (agentInit : Bool)
+    (cancel : C) (progress : Option P) : m String :=
+  chatRawWithProgressM
+    h.checkBreaker
+    (fun url k => h.httpPost url k body timeoutMs cancel)
+    (fun url k p => h.httpPostWatched url k body p timeoutMs cancel)
+    (fun prof force => h.copilotBearer prof force h.mintCopilot none)
+    (fun url tok hdrs => h.httpRequest "POST" url tok hdrs "application/json" body timeoutMs cancel)
+    (fun url tok hdrs p => h.httpRequestWatched "POST" url tok hdrs "application/json" body p timeoutMs cancel)
+    h.throwMsg
+    cp base key agentInit progress
+
+/-- Hook-bundled `chatReply`: runs `chatRawH` with `h.cancelNone` and `none` progress, then decodes with `h.decodeReply`. -/
+def chatReplyH {m : Type → Type} {ε P C Tsk : Type} [Monad m] [MonadExcept ε m] [ToString ε]
+    (h : LlmHooks m ε P C Tsk)
+    (cp : Option String) (base key body : String) (timeoutMs : UInt32) (agentInit : Bool) :
+    m (Except String WireReply.Reply) := do
+  pure (h.decodeReply (← chatRawH h cp base key body timeoutMs agentInit h.cancelNone none))
+
+/-- Hook-bundled `judgeMomentLiveM`. -/
+def judgeMomentH {m : Type → Type} {ε P C Tsk : Type} [Monad m]
+    (h : LlmHooks m ε P C Tsk)
+    (progress : P) (since reqBytes : Nat) (kind : CallProgress.Kind)
+    (asked : Nat) (sess : CallProgress.Session) : m Bool :=
+  judgeMomentLiveM
+    h.judgeConfig
+    h.readLatencies
+    (fun url key b' body => h.judgeSend url key b' (some body))
+    h.judgeTrailPath
+    h.judgeAppendRecord
+    (h.readProgress progress)
+    since reqBytes kind asked sess
+
+/-- Hook-bundled `watchM`. -/
+def watchH {m : Type → Type} {ε P C Tsk : Type} [Monad m]
+    (h : LlmHooks m ε P C Tsk)
+    (task : Tsk) (cancel : C) (progress : P)
+    (hist : List CallProgress.Sample) (kind : CallProgress.Kind) (reqBytes : Nat)
+    (sess : CallProgress.Session) (t0 asked : Nat) :
+    m (Option (Except ε String)) :=
+  watchM
+    h.monoMsNow
+    (h.waitTask task)
+    (h.waitTaskOrTimer task)
+    (h.hasFinishedTask task)
+    (fun since asked' => judgeMomentH h progress since reqBytes kind asked' sess)
+    (do h.cancelFire cancel; let _ ← h.waitTask task; pure ())
+    hist kind t0 asked
+
+/-- Hook-bundled `chatRawWatchedM`. -/
+def chatRawWatchedH {m : Type → Type} {ε P C Tsk : Type} [Monad m] [MonadExcept ε m] [ToString ε]
+    (h : LlmHooks m ε P C Tsk)
+    (cp : Option String) (base key body : String) (agentInit : Bool)
+    (kind : CallProgress.Kind) (sess : CallProgress.Session) : m String :=
+  chatRawWatchedM
+    h.readLatencies
+    h.monoMsNow
+    (fun hist s t0 => do
+      let cancel ← h.cancelNew
+      let progress ← h.progressNew
+      let task ← h.spawnTask
+        (chatRawH h cp base key body (CallProgress.bound true 0) agentInit cancel (some progress))
+      let r ← watchH h task cancel progress hist kind body.utf8ByteSize s t0 0
+      h.cancelClose cancel
+      pure r)
+    (fun k dt => h.modifyLatencies (fun hist => CallProgress.appendSample hist k dt))
+    (fun e => (WireError.classify (toString e)).1)
+    h.judgeTrailPath
+    h.judgeAppendRecord
+    (fun ms => h.sleepU32 ms.toUInt32)
+    throw
+    kind sess
+
+/-- Hook-bundled `chatReplyWatchedM`. -/
+def chatReplyWatchedH {m : Type → Type} {ε P C Tsk : Type} [Monad m] [MonadExcept ε m] [ToString ε]
+    (h : LlmHooks m ε P C Tsk)
+    (cp : Option String) (base key body : String) (agentInit : Bool)
+    (kind : CallProgress.Kind) (sess : CallProgress.Session) : m (Except String WireReply.Reply) :=
+  chatReplyWatchedM
+    (chatRawWatchedH h cp base key body agentInit kind)
+    h.decodeReply
+    h.judgeTrailPath
+    h.judgeAppendRecord
+    (fun ms => h.sleepU32 ms.toUInt32)
+    sess
+
+/-- Hook-bundled `RetryPace.chatReplyPacedM`. -/
+def chatReplyPacedH {m : Type → Type} {ε P C Tsk : Type} [Monad m] [MonadExcept ε m] [ToString ε]
+    (h : LlmHooks m ε P C Tsk)
+    (action : m (Except String WireReply.Reply)) : m (Except String WireReply.Reply) :=
+  RetryPace.chatReplyPacedM
+    (tryCatch (do pure (Except.ok (← action))) (fun e => pure (Except.error e)))
+    (fun e => (WireError.classify (toString e)).1)
+    h.judgeTrailPath
+    h.judgeAppendRecord
+    (fun ms => h.sleepU32 ms.toUInt32)
+    throw
+    {}
+
+/-- Hook-bundled `chatReplyWM` + `RetryPace.chatReplyPacedDispatchM`. -/
+def chatReplyWH {m : Type → Type} {ε P C Tsk : Type} [Monad m] [MonadExcept ε m] [ToString ε]
+    (h : LlmHooks m ε P C Tsk)
+    (cp : Option String) (base key body : String) (timeoutMs : UInt32) (agentInit : Bool)
+    (kind : CallProgress.Kind) : m (Except String WireReply.Reply) :=
+  let call := chatReplyWM
+    h.getEnv
+    (chatReplyWatchedH h cp base key body agentInit kind)
+    (fun deadline => chatReplyH h cp base key body deadline agentInit)
+    timeoutMs
+  RetryPace.chatReplyPacedDispatchM
+    h.getEnv
+    (chatReplyPacedH h call)
+    call
+
+/-! ### Hook-bundle theorems and non-vacuity witnesses (`LlmHooks`) -/
+
+theorem chatRawH_breaker_refused {m : Type → Type} {ε P C Tsk : Type}
+    [Monad m] [LawfulMonad m] [MonadExcept ε m] [ToString ε]
+    (h : LlmHooks m ε P C Tsk) (why : String) (hc : h.checkBreaker = pure (.error why))
+    (cp : Option String) (base key body : String) (timeoutMs : UInt32) (agentInit : Bool)
+    (cancel : C) (progress : Option P) :
+    chatRawH h cp base key body timeoutMs agentInit cancel progress =
+      h.throwMsg (WireError.breakerRefusal why) := by
+  unfold chatRawH
+  rw [hc]
+  exact chatRawWithProgressM_breaker_refused why _ _ _ _ _ h.throwMsg cp base key agentInit progress
+
+theorem chatRawH_direct_plain {m : Type → Type} {ε P C Tsk : Type}
+    [Monad m] [LawfulMonad m] [MonadExcept ε m] [ToString ε]
+    (h : LlmHooks m ε P C Tsk) (hc : h.checkBreaker = pure (.ok ()))
+    (base key body : String) (timeoutMs : UInt32) (agentInit : Bool) (cancel : C) :
+    chatRawH h none base key body timeoutMs agentInit cancel none =
+      h.httpPost (ChatRequest.chatUrl base) key body timeoutMs cancel := by
+  unfold chatRawH
+  rw [hc]
+  exact chatRawWithProgressM_direct_plain _ _ _ _ _ h.throwMsg base key agentInit
+
+theorem chatRawH_direct_watched {m : Type → Type} {ε P C Tsk : Type}
+    [Monad m] [LawfulMonad m] [MonadExcept ε m] [ToString ε]
+    (h : LlmHooks m ε P C Tsk) (hc : h.checkBreaker = pure (.ok ()))
+    (base key body : String) (timeoutMs : UInt32) (agentInit : Bool) (cancel : C) (p : P) :
+    chatRawH h none base key body timeoutMs agentInit cancel (some p) =
+      h.httpPostWatched (ChatRequest.chatUrl base) key body p timeoutMs cancel := by
+  unfold chatRawH
+  rw [hc]
+  exact chatRawWithProgressM_direct_watched _ _ _ _ _ h.throwMsg base key agentInit p
+
+theorem chatReplyH_eq {m : Type → Type} {ε P C Tsk : Type}
+    [Monad m] [MonadExcept ε m] [ToString ε]
+    (h : LlmHooks m ε P C Tsk)
+    (cp : Option String) (base key body : String) (timeoutMs : UInt32) (agentInit : Bool) :
+    chatReplyH h cp base key body timeoutMs agentInit = (do
+      let raw ← chatRawH h cp base key body timeoutMs agentInit h.cancelNone none
+      pure (h.decodeReply raw)) := rfl
+
+theorem judgeMomentH_no_deadline {m : Type → Type} {ε P C Tsk : Type}
+    [Monad m] [LawfulMonad m]
+    (h : LlmHooks m ε P C Tsk) (cfg : JudgeRead.Config) (hd : cfg.deadline = none)
+    (hist : List CallProgress.Sample) (trail : String)
+    (bytes : Nat) (connected : Bool) (status : Option Nat)
+    (hcfg : h.judgeConfig = pure cfg) (hlat : h.readLatencies = pure hist)
+    (htr : h.judgeTrailPath = pure trail)
+    (progress : P) (hprog : h.readProgress progress = pure (bytes, connected, status))
+    (since reqBytes : Nat) (kind : CallProgress.Kind) (asked : Nat) (sess : CallProgress.Session) :
+    judgeMomentH h progress since reqBytes kind asked sess = (do
+      let obs := CallProgress.obsOfLive since bytes connected status reqBytes kind
+      let js := JudgeSteps.judgmentsOfReply none CallProgress.questions
+      h.judgeAppendRecord trail (CallProgress.recordOf Judge.Thresholds.default obs asked js sess).toJson
+      pure false) := by
+  unfold judgeMomentH
+  rw [hcfg, hlat, htr, hprog]
+  exact judgeMomentLiveM_no_deadline cfg hd hist _ trail h.judgeAppendRecord
+    bytes connected status since reqBytes kind asked sess
+
+theorem judgeMomentH_unreachable {m : Type → Type} {ε P C Tsk : Type}
+    [Monad m] [LawfulMonad m]
+    (h : LlmHooks m ε P C Tsk) (cfg : JudgeRead.Config)
+    (hist : List CallProgress.Sample) (trail : String)
+    (bytes : Nat) (connected : Bool) (status : Option Nat)
+    (hcfg : h.judgeConfig = pure cfg) (hlat : h.readLatencies = pure hist)
+    (htr : h.judgeTrailPath = pure trail)
+    (hsend : ∀ url key b' body, h.judgeSend url key b' body = pure none)
+    (progress : P) (hprog : h.readProgress progress = pure (bytes, connected, status))
+    (since reqBytes : Nat) (kind : CallProgress.Kind) (asked : Nat) (sess : CallProgress.Session) :
+    judgeMomentH h progress since reqBytes kind asked sess = (do
+      let obs := CallProgress.obsOfLive since bytes connected status reqBytes kind
+      let js := JudgeSteps.judgmentsOfReply none CallProgress.questions
+      h.judgeAppendRecord trail (CallProgress.recordOf Judge.Thresholds.default obs asked js sess).toJson
+      pure false) := by
+  unfold judgeMomentH
+  have hs : (fun url key b' body => h.judgeSend url key b' (some body)) = (fun _ _ _ _ => pure none) := by
+    funext url key b' body; exact hsend url key b' (some body)
+  rw [hcfg, hlat, htr, hprog, hs]
+  exact judgeMomentLiveM_unreachable cfg hist trail h.judgeAppendRecord
+    bytes connected status since reqBytes kind asked sess
+
+theorem chatReplyWatchedH_eq {m : Type → Type} {ε P C Tsk : Type}
+    [Monad m] [MonadExcept ε m] [ToString ε]
+    (h : LlmHooks m ε P C Tsk)
+    (cp : Option String) (base key body : String) (agentInit : Bool)
+    (kind : CallProgress.Kind) (sess : CallProgress.Session) :
+    chatReplyWatchedH h cp base key body agentInit kind sess =
+      chatReplyWatchedM
+        (chatRawWatchedH h cp base key body agentInit kind)
+        h.decodeReply
+        h.judgeTrailPath
+        h.judgeAppendRecord
+        (fun ms => h.sleepU32 ms.toUInt32)
+        sess := rfl
+
+theorem chatReplyPacedH_eq {m : Type → Type} {ε P C Tsk : Type}
+    [Monad m] [MonadExcept ε m] [ToString ε]
+    (h : LlmHooks m ε P C Tsk) (action : m (Except String WireReply.Reply)) :
+    chatReplyPacedH h action =
+      RetryPace.chatReplyPacedM
+        (tryCatch (do pure (Except.ok (← action))) (fun e => pure (Except.error e)))
+        (fun e => (WireError.classify (toString e)).1)
+        h.judgeTrailPath
+        h.judgeAppendRecord
+        (fun ms => h.sleepU32 ms.toUInt32)
+        throw
+        {} := rfl
+
+theorem chatReplyWH_on_paced_off {m : Type → Type} {ε P C Tsk : Type}
+    [Monad m] [LawfulMonad m] [MonadExcept ε m] [ToString ε]
+    (h : LlmHooks m ε P C Tsk)
+    (hcp : h.getEnv "LUNG_CALL_PROGRESS" = pure (some "1"))
+    (hrp : h.getEnv "LUNG_RETRY_UNBOUNDED" = pure none)
+    (cp : Option String) (base key body : String) (timeoutMs : UInt32) (agentInit : Bool)
+    (kind : CallProgress.Kind) :
+    chatReplyWH h cp base key body timeoutMs agentInit kind =
+      chatReplyWatchedH h cp base key body agentInit kind CallProgress.Session.initial := by
+  unfold chatReplyWH chatReplyWM RetryPace.chatReplyPacedDispatchM
+  simp [hcp, hrp, CallProgress.dispatch_on, RetryPace.enabledOf]
+
+theorem chatReplyWH_off_paced_off {m : Type → Type} {ε P C Tsk : Type}
+    [Monad m] [LawfulMonad m] [MonadExcept ε m] [ToString ε]
+    (h : LlmHooks m ε P C Tsk)
+    (hcp : h.getEnv "LUNG_CALL_PROGRESS" = pure none)
+    (hrp : h.getEnv "LUNG_RETRY_UNBOUNDED" = pure none)
+    (cp : Option String) (base key body : String) (timeoutMs : UInt32) (agentInit : Bool)
+    (kind : CallProgress.Kind) :
+    chatReplyWH h cp base key body timeoutMs agentInit kind =
+      chatReplyH h cp base key body (CallProgress.bound false timeoutMs) agentInit := by
+  unfold chatReplyWH chatReplyWM RetryPace.chatReplyPacedDispatchM
+  simp [hcp, hrp, CallProgress.dispatch_off none timeoutMs (by decide), RetryPace.enabledOf]
+
+private def sampleLlmHooks (breaker : Except String Unit) (env : String → Option String) :
+    LlmHooks (Except String) String Unit Unit String :=
+  mkLlmHooks (m := Except String) (base := Id)
+    (pure breaker)
+    (fun u _ _ _ _ => pure s!"post:{u}")
+    (fun u _ _ _ _ _ => pure s!"postW:{u}")
+    (fun _ u _ _ _ _ _ _ => pure s!"req:{u}")
+    (fun _ u _ _ _ _ _ _ _ => pure s!"reqW:{u}")
+    (fun _ _ _ _ => pure ("tok", "base"))
+    (fun _ => pure ("tok", 1000))
+    id
+    (fun s => .error s!"decode:{s}")
+    (pure ⟨"m", "u", "k", 0⟩)
+    []
+    (fun _ => ())
+    (fun _ _ _ _ => pure none)
+    (pure "/t")
+    (fun _ _ => pure ())
+    (fun _ => pure (0, false, none))
+    0
+    (fun s => .ok s)
+    (fun _ _ => pure true)
+    (fun _ => true)
+    (pure ())
+    (fun _ => pure ())
+    (fun _ => pure ())
+    ()
+    (pure ())
+    (fun _ => "ok")
+    (fun _ => ())
+    env
+
+example : chatRawH (sampleLlmHooks (.error "cap") (fun _ => none))
+    none "b" "k" "{}" 1000 false () none = .error (WireError.breakerRefusal "cap") := rfl
+
+example : chatRawH (sampleLlmHooks (.ok ()) (fun _ => none))
+    none "b" "k" "{}" 1000 false () none = .ok "post:b/chat/completions" := rfl
+
+example : chatRawH (sampleLlmHooks (.ok ()) (fun _ => none))
+    none "b" "k" "{}" 1000 false () (some ()) = .ok "postW:b/chat/completions" := rfl
+
+example : chatReplyH (sampleLlmHooks (.ok ()) (fun _ => none))
+    none "b" "k" "{}" 1000 false = .ok (.error "decode:post:b/chat/completions") := rfl
+
+example : (match judgeMomentH (sampleLlmHooks (.ok ()) (fun _ => none))
+      () 100 10 .turn 0 CallProgress.Session.initial with
+      | .ok false => true | _ => false) = true := by
+  native_decide
+
+example : (match watchH (sampleLlmHooks (.ok ()) (fun _ => none))
+      "done" () () [] .turn 10 CallProgress.Session.initial 0 0 with
+      | .ok (some (.ok "done")) => true | _ => false) = true := by
+  native_decide
+
+example : chatReplyWH (sampleLlmHooks (.ok ()) (fun _ => none))
+    none "b" "k" "{}" 1000 false .turn = .ok (.error "decode:post:b/chat/completions") := rfl
 
 end LlmWatch
 end LungSpec
