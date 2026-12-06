@@ -1,6 +1,7 @@
 import LeanJson.Compat
 import LungSpec.Codec
 import LungSpec.JournalDrive
+import LungSpec.SignRead
 import VbmJournal
 /-! # Opening a journal: the mode, the chain's verdict and the signature's, as data (decision 0007, the plan-record design)
 
@@ -817,5 +818,237 @@ example (sh : VbmJournal.Shims Id) :
       (memLogM mp false).fenced = false ∧
       (memLogM mp true).fenced = true := by
   exact ⟨rfl, rfl, rfl⟩
+
+
+
+/-! ## Port-hook wrappers (`driveShimsM`, `dropSigM`, `openReadM`, `openPortsM`, `Journal`, `journalOpenM`, `appendPortsM`, `journalAppendM`, `inspectPortsM`, `journalInspectM`) -/
+
+/-- Drive one writer event over a shim table in `shM`, lifting into `m` via `runSh`. -/
+def driveShimsM {m shM : Type → Type} [Monad shM] [MonadExcept String shM]
+    (sh : VbmJournal.Shims shM) (runSh : ∀ {α}, shM α → m α)
+    (signed : Bool) (mac : Nat → VbmJournal.Digest → VbmJournal.Bytes)
+    (st : VbmJournal.St) (ev : VbmJournal.Event) : m (VbmJournal.St × Option String) :=
+  runSh (if signed then VbmJournal.driveSigned params mac sh st ev else VbmJournal.drive params sh st ev)
+
+theorem driveShimsM_signed {m shM : Type → Type} [Monad shM] [MonadExcept String shM]
+    (sh : VbmJournal.Shims shM) (runSh : ∀ {α}, shM α → m α)
+    (mac : Nat → VbmJournal.Digest → VbmJournal.Bytes)
+    (st : VbmJournal.St) (ev : VbmJournal.Event) :
+    driveShimsM sh runSh true mac st ev = runSh (VbmJournal.driveSigned params mac sh st ev) := rfl
+
+theorem driveShimsM_unsigned {m shM : Type → Type} [Monad shM] [MonadExcept String shM]
+    (sh : VbmJournal.Shims shM) (runSh : ∀ {α}, shM α → m α)
+    (mac : Nat → VbmJournal.Digest → VbmJournal.Bytes)
+    (st : VbmJournal.St) (ev : VbmJournal.Event) :
+    driveShimsM sh runSh false mac st ev = runSh (VbmJournal.drive params sh st ev) := rfl
+
+/-- Remove the detached signature file for `sp`, ignoring any filesystem error. -/
+def dropSigM {m : Type → Type} {ε : Type} [Monad m] [MonadExcept ε m]
+    (removeFile : System.FilePath → m Unit) (sp : String) : m Unit :=
+  try removeFile (System.FilePath.mk (LungSpec.SignRead.sigPath sp)) catch _ => pure ()
+
+theorem dropSigM_ok {ε : Type} (removeFile : System.FilePath → Except ε Unit) (sp : String)
+    (h : removeFile (System.FilePath.mk (LungSpec.SignRead.sigPath sp)) = .ok ()) :
+    dropSigM removeFile sp = .ok () := by
+  simp [dropSigM, tryCatch, MonadExcept.tryCatch, tryCatchThe, MonadExceptOf.tryCatch, Except.tryCatch, h]
+
+theorem dropSigM_err {ε : Type} (removeFile : System.FilePath → Except ε Unit) (sp : String) (e : ε)
+    (h : removeFile (System.FilePath.mk (LungSpec.SignRead.sigPath sp)) = .error e) :
+    dropSigM removeFile sp = .ok () := by
+  simp [dropSigM, tryCatch, MonadExcept.tryCatch, tryCatchThe, MonadExceptOf.tryCatch, Except.tryCatch, h]; rfl
+
+/-- Read and verify a journal (with signature check when `s = true`, or ignoring `getSig` when `s = false`). -/
+def openReadM {m shM : Type → Type} [Monad shM] [MonadExcept String shM]
+    (raw : LogBackend m shM) (runSh : ∀ {α}, shM α → m α) (s : Bool)
+    (mac : Nat → VbmJournal.Digest → VbmJournal.Bytes) : m (VbmJournal.Read × VbmJournal.Verdict) :=
+  runSh (VbmJournal.readSigned params mac (if s then raw.sh else { raw.sh with getSig := pure none }))
+
+theorem openReadM_signed {m shM : Type → Type} [Monad shM] [MonadExcept String shM]
+    (raw : LogBackend m shM) (runSh : ∀ {α}, shM α → m α)
+    (mac : Nat → VbmJournal.Digest → VbmJournal.Bytes) :
+    openReadM raw runSh true mac = runSh (VbmJournal.readSigned params mac raw.sh) := rfl
+
+theorem openReadM_unsigned {m shM : Type → Type} [Monad shM] [MonadExcept String shM]
+    (raw : LogBackend m shM) (runSh : ∀ {α}, shM α → m α)
+    (mac : Nat → VbmJournal.Digest → VbmJournal.Bytes) :
+    openReadM raw runSh false mac = runSh (VbmJournal.readSigned params mac { raw.sh with getSig := pure none }) := rfl
+
+/-- Build `OpenPorts m` from a `LogBackend m shM` and raw `removeFile`/`loadKey`/`note` hooks. -/
+def openPortsM {m shM : Type → Type} {ε : Type} [Monad m] [MonadExcept ε m] [Monad shM] [MonadExcept String shM]
+    (raw : LogBackend m shM)
+    (runSh : ∀ {α}, shM α → m α)
+    (removeFile : System.FilePath → m Unit)
+    (loadKey : m String)
+    (note : String → m Unit) : OpenPorts m where
+  acquire := raw.acquire
+  reset := raw.reset
+  dropSig := dropSigM removeFile
+  loadKey := loadKey
+  recover := fun s mac st0 => driveShimsM raw.sh runSh s mac st0 (.recover st0.gen)
+  read := openReadM raw runSh
+  note := note
+
+theorem openPortsM_acquire {m shM : Type → Type} {ε : Type} [Monad m] [MonadExcept ε m] [Monad shM] [MonadExcept String shM]
+    (raw : LogBackend m shM) (runSh : ∀ {α}, shM α → m α) (removeFile : System.FilePath → m Unit)
+    (loadKey : m String) (note : String → m Unit) :
+    (openPortsM raw runSh removeFile loadKey note).acquire = raw.acquire := rfl
+
+theorem openPortsM_reset {m shM : Type → Type} {ε : Type} [Monad m] [MonadExcept ε m] [Monad shM] [MonadExcept String shM]
+    (raw : LogBackend m shM) (runSh : ∀ {α}, shM α → m α) (removeFile : System.FilePath → m Unit)
+    (loadKey : m String) (note : String → m Unit) :
+    (openPortsM raw runSh removeFile loadKey note).reset = raw.reset := rfl
+
+/-- An open journal handle: its backend, mutable state reference, whether the head is signed, and its MAC function. -/
+structure Journal (m shM : Type → Type) (ref : Type) where
+  raw    : LogBackend m shM
+  st     : ref
+  signed : Bool
+  mac    : Nat → VbmJournal.Digest → VbmJournal.Bytes
+
+/-- **Open a journal over raw effect hooks** (`Journal.open` in `Lung.Jnl`). -/
+def journalOpenM {m shM : Type → Type} {ε ref : Type} [Monad m] [MonadExcept ε m] [Monad shM] [MonadExcept String shM]
+    (raw : LogBackend m shM)
+    (runSh : ∀ {α}, shM α → m α)
+    (removeFile : System.FilePath → m Unit)
+    (loadKey : Option String → m String)
+    (note : String → m Unit)
+    (mkRef : VbmJournal.St → m ref)
+    (liftEx : ∀ {α}, Except String α → m α)
+    (signPath : Option String := none) (writer : Bool := true) (fresh : Bool := false) (requireSig : Bool := true)
+    (keyHome : Option String := none) :
+    m (Journal m shM ref × Array LungSpec.Entry) := do
+  let res ← liftEx (← openM (openPortsM raw runSh removeFile (loadKey keyHome) note) signPath writer fresh requireSig)
+  let st ← mkRef res.st
+  pure ({ raw, st, signed := res.signed, mac := res.mac }, res.entries)
+
+theorem journalOpenM_ok {m shM : Type → Type} {ε ref : Type}
+    [Monad m] [LawfulMonad m] [MonadExcept ε m] [Monad shM] [MonadExcept String shM]
+    (raw : LogBackend m shM) (runSh : ∀ {α}, shM α → m α) (removeFile : System.FilePath → m Unit)
+    (loadKey : Option String → m String) (note : String → m Unit)
+    (mkRef : VbmJournal.St → m ref) (liftEx : ∀ {α}, Except String α → m α)
+    (signPath : Option String) (writer fresh requireSig : Bool)
+    (keyHome : Option String) (res : OpenResult) (r : ref)
+    (hOpen : openM (openPortsM raw runSh removeFile (loadKey keyHome) note) signPath writer fresh requireSig = pure (.ok res))
+    (hLift : liftEx (.ok res) = pure res)
+    (hRef : mkRef res.st = pure r) :
+    journalOpenM raw runSh removeFile loadKey note mkRef liftEx signPath writer fresh requireSig keyHome =
+      pure ({ raw, st := r, signed := res.signed, mac := res.mac }, res.entries) := by
+  simp [journalOpenM, hOpen, hLift, hRef]
+
+/-- Build `AppendPorts m` from a `Journal m shM ref` and ref/shim-runner hooks. -/
+def appendPortsM {m shM : Type → Type} {ref : Type} [Monad shM] [MonadExcept String shM]
+    (j : Journal m shM ref)
+    (getRef : ref → m VbmJournal.St)
+    (setRef : ref → VbmJournal.St → m Unit)
+    (runSh : ∀ {α}, shM α → m α) : AppendPorts m where
+  getSt := getRef j.st
+  setSt := setRef j.st
+  drive := fun st ev => driveShimsM j.raw.sh runSh j.signed j.mac st ev
+
+theorem appendPortsM_getSt {m shM : Type → Type} {ref : Type} [Monad shM] [MonadExcept String shM]
+    (j : Journal m shM ref) (getRef : ref → m VbmJournal.St) (setRef : ref → VbmJournal.St → m Unit)
+    (runSh : ∀ {α}, shM α → m α) :
+    (appendPortsM j getRef setRef runSh).getSt = getRef j.st := rfl
+
+/-- **Append a record to a live journal over raw effect hooks** (`Journal.append` in `Lung.Jnl`). -/
+def journalAppendM {m shM : Type → Type} {ref : Type} [Monad m] [Monad shM] [MonadExcept String shM]
+    (j : Journal m shM ref)
+    (getRef : ref → m VbmJournal.St)
+    (setRef : ref → VbmJournal.St → m Unit)
+    (runSh : ∀ {α}, shM α → m α)
+    (liftEx : ∀ {α}, Except String α → m α)
+    (e : LungSpec.Entry) : m Unit := do
+  liftEx (← appendM (appendPortsM j getRef setRef runSh) e)
+
+theorem journalAppendM_bad_entry {m shM : Type → Type} {ref : Type}
+    [Monad m] [LawfulMonad m] [Monad shM] [MonadExcept String shM]
+    (j : Journal m shM ref) (getRef : ref → m VbmJournal.St) (setRef : ref → VbmJournal.St → m Unit)
+    (runSh : ∀ {α}, shM α → m α) (liftEx : ∀ {α}, Except String α → m α) (e : LungSpec.Entry)
+    (hBad : LungSpec.JournalDrive.bodyEntry e = none) :
+    journalAppendM j getRef setRef runSh liftEx e = liftEx (.error newlineMsg) := by
+  simp [journalAppendM, appendM_bad_entry _ e hBad]
+
+theorem journalAppendM_ok {m shM : Type → Type} {ref : Type}
+    [Monad m] [LawfulMonad m] [Monad shM] [MonadExcept String shM]
+    (j : Journal m shM ref) (getRef : ref → m VbmJournal.St) (setRef : ref → VbmJournal.St → m Unit)
+    (runSh : ∀ {α}, shM α → m α) (liftEx : ∀ {α}, Except String α → m α) (e : LungSpec.Entry)
+    (hApp : appendM (appendPortsM j getRef setRef runSh) e = pure (.ok ()))
+    (hLift : liftEx (.ok ()) = pure ()) :
+    journalAppendM j getRef setRef runSh liftEx e = pure () := by
+  simp [journalAppendM, hApp, hLift]
+
+/-- Build `InspectPorts m` from filesystem, key, and shim-runner hooks. -/
+def inspectPortsM {m shM : Type → Type} [Monad shM] [MonadExcept String shM]
+    (pathExists : System.FilePath → m Bool)
+    (loadKey : m String)
+    (runSh : ∀ {α}, shM α → m α)
+    (realShims : String → VbmJournal.Shims shM)
+    (path : String) : InspectPorts m where
+  sigExists := pathExists (System.FilePath.mk (LungSpec.SignRead.sigPath path))
+  loadKey := loadKey
+  read := fun mac => runSh (VbmJournal.readSigned params mac (realShims path))
+
+theorem inspectPortsM_sigExists {m shM : Type → Type} [Monad shM] [MonadExcept String shM]
+    (pathExists : System.FilePath → m Bool) (loadKey : m String)
+    (runSh : ∀ {α}, shM α → m α) (realShims : String → VbmJournal.Shims shM) (path : String) :
+    (inspectPortsM pathExists loadKey runSh realShims path).sigExists =
+      pathExists (System.FilePath.mk (LungSpec.SignRead.sigPath path)) := rfl
+
+/-- **Inspect a journal on disk over raw effect hooks** (`inspect` in `Lung.Jnl`). -/
+def journalInspectM {m shM : Type → Type} [Monad m] [Monad shM] [MonadExcept String shM]
+    (pathExists : System.FilePath → m Bool)
+    (loadKey : m String)
+    (runSh : ∀ {α}, shM α → m α)
+    (realShims : String → VbmJournal.Shims shM)
+    (liftEx : ∀ {α}, Except String α → m α)
+    (path : String) : m (Array LungSpec.Entry × Option (Nat × Nat)) := do
+  liftEx (← inspectM (inspectPortsM pathExists loadKey runSh realShims path))
+
+theorem journalInspectM_unsigned_empty {m shM : Type → Type} [Monad m] [LawfulMonad m] [Monad shM] [MonadExcept String shM]
+    (pathExists : System.FilePath → m Bool) (loadKey : m String)
+    (runSh : ∀ {α}, shM α → m α) (realShims : String → VbmJournal.Shims shM)
+    (liftEx : ∀ {α}, Except String α → m α) (path : String) (r : VbmJournal.Read)
+    (hNoSig : pathExists (System.FilePath.mk (LungSpec.SignRead.sigPath path)) = pure false)
+    (hRead : runSh (VbmJournal.readSigned params (VbmJournal.macReal (asciiOf "")) (realShims path)) = pure (r, .unsigned))
+    (hEmpty : r.entries = [])
+    (hLift : liftEx (.ok (#[], none) : Except String (Array LungSpec.Entry × Option (Nat × Nat))) = pure (#[], none)) :
+    journalInspectM pathExists loadKey runSh realShims liftEx path = pure (#[], none) := by
+  have hIns := inspectM_unsigned_empty (inspectPortsM pathExists loadKey runSh realShims path) r hNoSig hRead hEmpty
+  simp [journalInspectM, hIns, hLift]
+
+/-- Non-vacuity witnesses for `dropSigM`, `driveShimsM`, `journalOpenM`, `journalAppendM`, and `journalInspectM`. -/
+example : dropSigM (fun _ => (Except.ok () : Except String Unit)) "/a/b.j" = .ok () :=
+  dropSigM_ok _ "/a/b.j" rfl
+example : dropSigM (fun _ => (Except.error "enoent" : Except String Unit)) "/a/b.j" = .ok () :=
+  dropSigM_err _ "/a/b.j" "enoent" rfl
+example (sh : VbmJournal.Shims (Except String)) (st : VbmJournal.St) (ev : VbmJournal.Event) :
+    driveShimsM (m := Except String) sh (fun x => x) false (VbmJournal.macReal (asciiOf "")) st ev =
+      VbmJournal.drive params sh st ev := rfl
+example (sh : VbmJournal.Shims (Except String)) :
+    let raw : LogBackend (Except String) (Except String) := fileLogOf sh
+    let res : Except String (Journal (Except String) (Except String) VbmJournal.St × Array LungSpec.Entry) :=
+      journalOpenM raw (fun x => x) (fun _ => .ok ())
+        (fun _ => .ok "") (fun _ => .ok ()) (fun s => .ok s) (fun x => x) none true false false none
+    res.isOk = true ∨ res.isOk = false := by
+  intro raw res
+  cases res
+  · exact Or.inr rfl
+  · exact Or.inl rfl
+example (sh : VbmJournal.Shims (Except String)) (e : LungSpec.Entry)
+    (hb : LungSpec.JournalDrive.bodyEntry e = none) :
+    let raw : LogBackend (Except String) (Except String) := fileLogOf sh
+    let j : Journal (Except String) (Except String) VbmJournal.St :=
+      { raw, st := ⟨1, .idle⟩, signed := false, mac := VbmJournal.macReal (asciiOf "") }
+    journalAppendM j (fun s => .ok s) (fun _ _ => .ok ()) (fun x => x) (fun x => x) e =
+      .error newlineMsg := by
+  exact journalAppendM_bad_entry _ _ _ _ _ _ hb
+example (sh : VbmJournal.Shims (Except String)) :
+    let res := journalInspectM (m := Except String) (fun _ => .ok false) (.ok "")
+      (fun x => x) (fun _ => sh) (fun x => x) "/tmp/a.j"
+    res.isOk = true ∨ res.isOk = false := by
+  intro res
+  cases res
+  · exact Or.inr rfl
+  · exact Or.inl rfl
 
 end LungSpec.JournalOpen

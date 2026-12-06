@@ -87,41 +87,19 @@ def ofExcept {α : Type} : Except String α → IO α
   | .error e => throw (IO.userError e)
 
 /-- An open journal: the table, the library's writer state, and whether the head is signed (the mac is the key's). -/
-structure Journal where
-  raw    : LogBackend
-  st     : IO.Ref St
-  signed : Bool
-  mac    : Nat → Digest → Bytes
+abbrev Journal := LungSpec.JournalOpen.Journal IO RealM (IO.Ref St)
 
 /-- One event of the writer, driven by the library (signed or not): the writer's new state, and the message of a failure. -/
 def driveIO (signed : Bool) (mac : Nat → Digest → Bytes) (sh : Table) (st : St) (ev : VbmJournal.Event) : IO (St × Option String) :=
-  run (if signed then driveSigned params mac sh st ev else drive params sh st ev)
+  LungSpec.JournalOpen.driveShimsM sh run signed mac st ev
 
 /-- Open a journal over a backend: take the writer's place, drop a torn tail, verify the whole chain (fail closed), return what it holds. What opening does first,
 how a record is read and what the signature's verdict means are the spec's (`LungSpec.JournalOpen`, `LungSpec.JournalDrive`); the writer's recovery and the reading are the library's. -/
-private def openDropSig (sp : String) : IO Unit :=
-  (IO.FS.removeFile (Lung.Sign.sigPath sp)).catchExceptions fun _ => pure ()
-
-private def openRecover (raw : LogBackend) (s : Bool) (mac : Nat → Digest → Bytes) (st0 : St) : IO (St × Option String) :=
-  driveIO s mac raw.sh st0 (.recover st0.gen)
-
-private def openRead (raw : LogBackend) (s : Bool) (mac : Nat → Digest → Bytes) : IO (VbmJournal.Read × VbmJournal.Verdict) :=
-  run (readSigned params mac (if s then raw.sh else { raw.sh with getSig := pure none }))
-
-private def openPorts (raw : LogBackend) (keyHome : Option String) : LungSpec.JournalOpen.OpenPorts IO where
-  acquire := raw.acquire
-  reset := raw.reset
-  dropSig := openDropSig
-  loadKey := Lung.Sign.keyFor keyHome
-  recover := openRecover raw
-  read := openRead raw
-  note := IO.eprintln
-
 def Journal.open (raw : LogBackend) (signPath : Option String := none) (writer : Bool := true) (fresh : Bool := false) (requireSig : Bool := true)
     (keyHome : Option String := none) :
-    IO (Journal × Array Entry) := do
-  let res ← ofExcept (← LungSpec.JournalOpen.openM (openPorts raw keyHome) signPath writer fresh requireSig)
-  pure ({ raw, st := ← IO.mkRef res.st, signed := res.signed, mac := res.mac }, res.entries)
+    IO (Journal × Array Entry) :=
+  LungSpec.JournalOpen.journalOpenM raw run IO.FS.removeFile Lung.Sign.keyFor IO.eprintln (fun s => IO.mkRef s) ofExcept
+    signPath writer fresh requireSig keyHome
 
 /-- The head and the number of records of a live writer. -/
 def Journal.state (j : Journal) : IO (Digest × Nat) := do
@@ -133,26 +111,16 @@ def Journal.head (j : Journal) : IO String := do
 def Journal.count (j : Journal) : IO Nat := do
   ofExcept (← LungSpec.JournalOpen.countM j.st.get)
 
-private def appendPorts (j : Journal) : LungSpec.JournalOpen.AppendPorts IO where
-  getSt := j.st.get
-  setSt := j.st.set
-  drive := fun st ev => driveIO j.signed j.mac j.raw.sh st ev
-
 /-- Append a record durably and advance the head (and the signature, when the head is signed). Returns when the library has made the record, and its signature, durable. -/
-def Journal.append (j : Journal) (e : Entry) : IO Unit := do
-  ofExcept (← LungSpec.JournalOpen.appendM (appendPorts j) e)
+def Journal.append (j : Journal) (e : Entry) : IO Unit :=
+  LungSpec.JournalOpen.journalAppendM j (fun r => r.get) (fun r v => r.set v) run ofExcept e
 
 /-- Give up the writer's place (a process that ends does it by dying). -/
 def Journal.release (j : Journal) : IO Unit := j.raw.release
 
-private def inspectPorts (path : String) : LungSpec.JournalOpen.InspectPorts IO where
-  sigExists := System.FilePath.pathExists (Lung.Sign.sigPath path)
-  loadKey := Lung.Sign.loadKey
-  read := fun mac => run (readSigned params mac (Shims.real path))
-
 /-- `verify-journal`: the entries, and the signature's verdict as the index it was signed at and the records after it (`none`: unsigned). Never run on a live run's journal. -/
-def inspect (path : String) : IO (Array Entry × Option (Nat × Nat)) := do
-  ofExcept (← LungSpec.JournalOpen.inspectM (inspectPorts path))
+def inspect (path : String) : IO (Array Entry × Option (Nat × Nat)) :=
+  LungSpec.JournalOpen.journalInspectM (fun p => p.pathExists) Lung.Sign.loadKey run Shims.real ofExcept path
 
 /-! ## Memory, for the suites (nothing in the agent reaches it) -/
 
