@@ -1403,4 +1403,359 @@ theorem continueFileM_none {m : Type → Type} [Monad m] [LawfulMonad m]
 #guard Id.run (closeJournalM (Jr := Unit) (fun _ _ => pure #[]) (fun _ _ => pure ()) (fun _ _ => pure ()) (fun _ => pure ()) (fun o => pure o.exit.toUInt32) "j" "{}") == 1
 #guard Id.run (continueFileM (fun _ => pure none) (fun _ _ _ _ _ _ _ _ => pure 0) (fun o => pure o.exit.toUInt32) "j" "f" true false false false false false) == 2
 
+/-! ## `IO` wrappers for `Lung.CoreMain` (`ioReadWhole`, `ioApiKey`, `ioReadJournal`, `ioCloseJournal`, `ioChatEvents`, `ioWatch`, `ioRun`, `ioMain`) -/
+
+/-- Read a file whole in `IO`, returning `none` if reading fails. -/
+def ioReadWhole (file : String) : IO (Option String) := do
+  try
+    let t ← IO.FS.readFile file
+    return some t
+  catch _ => return none
+
+/-- Resolve the API key in `IO` via `apiKeyM` and `ioReadWhole`. -/
+def ioApiKey : IO String :=
+  apiKeyM (fun k => (IO.getEnv k : IO (Option String))) ioReadWhole
+
+/-- Parse memory wiring in `IO` via `memoryWiringM`. -/
+def ioMemoryWiring {Wiring : Type}
+    (switchVar profileVar : String)
+    (ofEnv : Option String → Option String → Except String (Option Wiring)) :
+    IO (Except String (Option Wiring)) :=
+  memoryWiringM (fun k => (IO.getEnv k : IO (Option String))) switchVar profileVar ofEnv
+
+/-- Run a memory effect in `IO` that must never fail the run (`unfailingM`). -/
+def ioUnfailing (act : IO Unit) : IO Unit :=
+  unfailingM (ε := IO.Error) IO.eprintln act
+
+/-- Retain a finished run's journal in `IO` via `retainWithM`. -/
+def ioRetainWith {Wiring : Type}
+    (runIdVar : String)
+    (runIdOf : Option String → String → String)
+    (freshId : List Nat → String)
+    (retainEnd : Option Wiring → String → Option (String × String) → List Entry → IO Unit)
+    (w : Option Wiring) (ctx : Option (String × String)) (es : List Entry) : IO Unit :=
+  retainWithM
+    (fun k => (IO.getEnv k : IO (Option String)))
+    (fun n => do pure ((← IO.getRandomBytes n.toUSize).toList.map (·.toNat)))
+    runIdVar runIdOf freshId retainEnd w ctx es
+
+/-- Retain at the end of a run in `IO` via `retainFrontM`. -/
+def ioRetainFront
+    (onlyIf : Bool → IO Unit → Unit → IO Unit)
+    (owesRetain : Bool)
+    (openReadOnly : String → Bool → IO (Array Entry))
+    (retainWith : List Entry → IO Unit → IO Unit)
+    (persisted : IO.Ref Nat)
+    (crashAfter : Option Nat)
+    (die : Nat → IO Unit)
+    (jpath : String) (requireSig : Bool := true) : IO Unit :=
+  retainFrontM onlyIf ioUnfailing owesRetain
+    (openReadOnly jpath requireSig)
+    retainWith
+    (persisted.modifyGet fun n => (n + 1, n + 1))
+    crashAfter die
+
+/-- Resend a finished run's retained intents during recovery in `IO` via `resendEndedM`. -/
+def ioResendEnded {Jr : Type}
+    (onlyIf : Bool → IO Unit → Unit → IO Unit)
+    (resendOwed : Bool)
+    (openFenced : String → Bool → IO Jr)
+    (retainWith : Jr → IO Unit)
+    (release : Jr → IO Unit)
+    (path : String) (requireSig : Bool := true) : IO Unit :=
+  resendEndedM onlyIf ioUnfailing resendOwed
+    (openFenced path requireSig) retainWith release
+
+/-- Emit `CliPlan.Output` in `IO` via `emitM IO.println IO.eprintln`. -/
+def ioEmit (o : CliPlan.Output) : IO UInt32 :=
+  emitM IO.println IO.eprintln o
+
+/-- Verify a journal in `IO` via `verifyJournalM`. -/
+def ioVerifyJournal (inspect : String → IO (Nat × Option (Nat × Nat))) (path : String) : IO UInt32 :=
+  verifyJournalM inspect ioEmit path
+
+/-- Read-only journal command in `IO` via `readJournalM`. -/
+def ioReadJournal (openReadOnly : String → Bool → IO (Array Entry))
+    (path : String) (f : List Entry → CliPlan.Output) (requireSig : Bool := true) : IO UInt32 :=
+  readJournalM openReadOnly ioEmit path f requireSig
+
+/-- Close a journal in `IO` via `closeJournalM`. -/
+def ioCloseJournal {Jr : Type}
+    (openReadOnly : String → Bool → IO (Array Entry))
+    (openFenced : String → Bool → IO Jr)
+    (appendJr : Jr → Entry → IO Unit)
+    (releaseJr : Jr → IO Unit)
+    (path json : String) (requireSig : Bool := true) : IO UInt32 :=
+  closeJournalM openReadOnly openFenced appendJr releaseJr ioEmit path json requireSig
+
+/-- `close JOURNAL --outcome-file PATH` in `IO` via `closeFileM`. -/
+def ioCloseFile
+    (closeJournal : String → String → Bool → IO UInt32)
+    (path file : String) (requireSig : Bool := true) : IO UInt32 :=
+  closeFileM ioReadWhole closeJournal ioEmit path file requireSig
+
+/-- `chat-events JOURNAL [--after N]` in `IO` via `chatEventsM`. -/
+def ioChatEvents
+    (openReadOnly : String → Bool → IO (Array Entry))
+    (path : String) (after : Nat) (requireSig : Bool := true) : IO UInt32 :=
+  chatEventsM
+    (fun p => System.FilePath.pathExists p)
+    (fun msg => throw (IO.userError msg))
+    (fun k => (IO.getEnv k : IO (Option String)))
+    (fun d => do
+      let entries ← try System.FilePath.readDir d catch _ => pure #[]
+      pure (entries.toList.map fun e => (e.fileName, e.path.toString)))
+    ioReadWhole
+    (fun f => ioReadJournal openReadOnly path f requireSig)
+    path after
+
+/-- `watch` in `IO` via `watchM`. -/
+def ioWatch
+    (listInstances : IO (Array (Instances.Instance × Bool)))
+    (openReadOnly : String → Bool → IO (Array Entry))
+    (arg : String) (from_ : Nat) (requireSig : Bool := true) : IO UInt32 :=
+  watchM listInstances (@ioReadJournal openReadOnly) arg from_ requireSig
+
+/-- `--continue JOURNAL --message-file PATH` in `IO` via `continueFileM`. -/
+def ioContinueFile
+    (continueSession : String → String → Bool → Bool → Bool → Bool → Bool → Bool → IO UInt32)
+    (path file : String) (requireSig : Bool := true) (sessionFlag : Bool := false) (chatFlag : Bool := false)
+    (noOrient : Bool := false) (noSkills : Bool := false) (reviewerFlag : Bool := false) : IO UInt32 :=
+  continueFileM ioReadWhole continueSession ioEmit path file requireSig sessionFlag chatFlag noOrient noSkills reviewerFlag
+
+/-- Assemble `CoreMainHooks IO` from concrete `IO` port callbacks, keeping `IO.println`, `IO.eprintln`,
+`IO.getEnv`, `ioReadWhole`, `ioApiKey`, `IO.FS.removeFile`, `IO.mkRef`, `ST.Ref.get`, `System.FilePath.toString`,
+`toString`, and the subcommand wrappers inside `LungSpec.CoreMainRead`. -/
+def ioCoreMainHooks
+    {Wiring Jr Vars Setup Env FilePath Login : Type}
+    (memoryWiring : IO (Except String (Option Wiring)))
+    (moneyRefusal : (String → IO (Option String)) → IO (Option String))
+    (openReadOnly : String → Bool → IO (Array Entry))
+    (openFenced : String → Bool → IO (Jr × Array Entry))
+    (openFreshFenced : String → Bool → IO Jr)
+    (appendJournal : Jr → Entry → IO Unit)
+    (jrCount : Jr → IO Nat)
+    (startBeat : Jr → String → IO (IO Unit))
+    (rebuild : Array Entry → Except String (RunLimits.Limits × Array String × List SEvent × List String))
+    (loadVars : IO Vars)
+    (getVar : Vars → String → IO (Option String))
+    (thisKind : IO Policy.Kind)
+    (resolveRoute : Policy.Kind → (String → IO (Option String)) → Option String → IO Policy.Route)
+    (resolveLimitsWith : String → String → String → Option String → (String → IO (Option String)) → Option String → IO (Except String RunLimits.Limits))
+    (setupFor : RunLimits.Limits → Vars → Bool → Bool → Bool → IO Setup)
+    (setupStore : Setup → Option String)
+    (setupSysText : Setup → String)
+    (buildEnvWith : RunLimits.Limits → Policy.Route → String → String → Setup → Array String → Jr → String →
+                    List String → Option Nat → String → (String → IO (Option String)) → Option Wiring → Nat → Bool → Bool → IO (Env × Profile))
+    (envSession : Env → Bool)
+    (setReminders : Env → Outcome.Reminders → IO Unit)
+    (putEnv : Env → String → IO Payload)
+    (drive : Profile → Env → Host → IO.Ref (Option String) → IO Turn)
+    (printMetrics : Env → IO Unit)
+    (recallFront : Env → Option Wiring → MemoryPlan.Moment → String → Nat → IO (Option (SEvent × Option String)))
+    (startQueueOf : Option (SEvent × Option String) → Payload → List (SEvent × Option String))
+    (contQueueOf : Option (SEvent × Option String) → List (SEvent × Option String) → List (SEvent × Option String))
+    (noteCount : List Entry → Nat)
+    (retainFront : Env → Option Wiring → String → Option (String × String) → Bool → IO Unit)
+    (resendEnded : String → Option Wiring → List Entry → Bool → IO Unit)
+    (instancesHome : IO FilePath)
+    (filePathStr : FilePath → String)
+    (registerInst : FilePath → String → String → String → IO Unit)
+    (inspectJournal : String → IO (Nat × Option (Nat × Nat)))
+    (closeFenced : String → Bool → IO Jr)
+    (releaseJournal : Jr → IO Unit)
+    (runJudge : String → String → IO UInt32)
+    (runRoute : String → IO UInt32)
+    (lsRows : FilePath → IO UInt32)
+    (retireInst : FilePath → String → IO Bool)
+    (stopInst : FilePath → String → String → IO (Except String Unit))
+    (stopAllInst : FilePath → String → IO (List String))
+    (listInstances : IO (Array (Instances.Instance × Bool)))
+    (runLogin : String → IO Unit)
+    (runImportPi : String → String → IO Unit)
+    (loadCopilot : String → IO (Option Login))
+    (loginToString : Login → String) :
+    CoreMainHooks IO Wiring Jr Vars Setup Env (IO.Ref (Option String)) :=
+  mkCoreMainHooks
+    IO.println IO.eprintln (fun k => (IO.getEnv k : IO (Option String))) ioReadWhole
+    memoryWiring ioApiKey moneyRefusal
+    openReadOnly openFenced openFreshFenced appendJournal jrCount startBeat rebuild
+    loadVars getVar thisKind resolveRoute resolveLimitsWith
+    setupFor setupStore (fun p => try IO.FS.removeFile p catch _ => pure ()) setupSysText
+    buildEnvWith envSession setReminders putEnv (IO.mkRef none) ST.Ref.get drive printMetrics
+    recallFront startQueueOf contQueueOf noteCount retainFront resendEnded
+    instancesHome filePathStr registerInst
+    (ioVerifyJournal inspectJournal)
+    (@usageJournalM IO _ (@ioReadJournal openReadOnly))
+    (@outcomeJournalM IO _ (@ioReadJournal openReadOnly))
+    (@roundEndJournalM IO _ (@ioReadJournal openReadOnly))
+    (@ioChatEvents openReadOnly)
+    (@reviewJournalM IO (@ioReadJournal openReadOnly))
+    (@ioCloseJournal Jr openReadOnly closeFenced appendJournal releaseJournal)
+    runJudge runRoute lsRows retireInst stopInst stopAllInst
+    (@watchM IO _ listInstances (@ioReadJournal openReadOnly))
+    runLogin runImportPi loadCopilot loginToString
+
+/-- Run `lung-agent ARGS` in `IO` via `runH` and `finally leaving.set true`. -/
+def ioMain {Wiring Jr Vars Setup Env ReportRef : Type}
+    (hooks : CoreMainHooks IO Wiring Jr Vars Setup Env ReportRef)
+    (leaving : IO.Ref Bool) (args : List String) : IO UInt32 := do
+  try runH hooks args finally leaving.set true
+
+/-! ### Theorems and non-vacuity witnesses for the `IO` wrappers -/
+
+theorem ioEmit_eq (o : CliPlan.Output) :
+    ioEmit o = emitM IO.println IO.eprintln o := rfl
+
+theorem ioVerifyJournal_eq (inspect : String → IO (Nat × Option (Nat × Nat))) (path : String) :
+    ioVerifyJournal inspect path = verifyJournalM inspect ioEmit path := rfl
+
+theorem ioReadJournal_eq (openReadOnly : String → Bool → IO (Array Entry))
+    (path : String) (f : List Entry → CliPlan.Output) (requireSig : Bool) :
+    ioReadJournal openReadOnly path f requireSig = readJournalM openReadOnly ioEmit path f requireSig := rfl
+
+theorem ioCloseFile_eq (closeJournal : String → String → Bool → IO UInt32)
+    (path file : String) (requireSig : Bool) :
+    ioCloseFile closeJournal path file requireSig = closeFileM ioReadWhole closeJournal ioEmit path file requireSig := rfl
+
+theorem ioContinueFile_eq
+    (continueSession : String → String → Bool → Bool → Bool → Bool → Bool → Bool → IO UInt32)
+    (path file : String) (requireSig sessionFlag chatFlag noOrient noSkills reviewerFlag : Bool) :
+    ioContinueFile continueSession path file requireSig sessionFlag chatFlag noOrient noSkills reviewerFlag =
+      continueFileM ioReadWhole continueSession ioEmit path file requireSig sessionFlag chatFlag noOrient noSkills reviewerFlag := rfl
+
+theorem ioWatch_eq
+    (listInstances : IO (Array (Instances.Instance × Bool)))
+    (openReadOnly : String → Bool → IO (Array Entry))
+    (arg : String) (from_ : Nat) (requireSig : Bool) :
+    ioWatch listInstances openReadOnly arg from_ requireSig =
+      watchM listInstances (@ioReadJournal openReadOnly) arg from_ requireSig := rfl
+
+theorem ioUnfailing_eq (act : IO Unit) :
+    ioUnfailing act = unfailingM (ε := IO.Error) IO.eprintln act := rfl
+
+theorem ioReadWhole_eq (file : String) :
+    ioReadWhole file = (do try let t ← IO.FS.readFile file; return some t catch _ => return none) := rfl
+
+theorem ioApiKey_eq :
+    ioApiKey = apiKeyM (fun k => (IO.getEnv k : IO (Option String))) ioReadWhole := rfl
+
+theorem ioRetainWith_eq {Wiring : Type}
+    (runIdVar : String) (runIdOf : Option String → String → String) (freshId : List Nat → String)
+    (retainEnd : Option Wiring → String → Option (String × String) → List Entry → IO Unit)
+    (w : Option Wiring) (ctx : Option (String × String)) (es : List Entry) :
+    ioRetainWith runIdVar runIdOf freshId retainEnd w ctx es =
+      retainWithM (fun k => (IO.getEnv k : IO (Option String)))
+        (fun n => do pure ((← IO.getRandomBytes n.toUSize).toList.map (·.toNat)))
+        runIdVar runIdOf freshId retainEnd w ctx es := rfl
+
+theorem ioRetainFront_eq
+    (onlyIf : Bool → IO Unit → Unit → IO Unit)
+    (owesRetain : Bool)
+    (openReadOnly : String → Bool → IO (Array Entry))
+    (retainWith : List Entry → IO Unit → IO Unit)
+    (persisted : IO.Ref Nat) (crashAfter : Option Nat) (die : Nat → IO Unit)
+    (jpath : String) (requireSig : Bool) :
+    ioRetainFront onlyIf owesRetain openReadOnly retainWith persisted crashAfter die jpath requireSig =
+      retainFrontM onlyIf ioUnfailing owesRetain (openReadOnly jpath requireSig) retainWith
+        (persisted.modifyGet fun n => (n + 1, n + 1)) crashAfter die := rfl
+
+theorem ioResendEnded_eq {Jr : Type}
+    (onlyIf : Bool → IO Unit → Unit → IO Unit)
+    (resendOwed : Bool)
+    (openFenced : String → Bool → IO Jr)
+    (retainWith : Jr → IO Unit) (release : Jr → IO Unit)
+    (path : String) (requireSig : Bool) :
+    ioResendEnded onlyIf resendOwed openFenced retainWith release path requireSig =
+      resendEndedM onlyIf ioUnfailing resendOwed (openFenced path requireSig) retainWith release := rfl
+
+theorem ioCloseJournal_eq {Jr : Type}
+    (openReadOnly : String → Bool → IO (Array Entry))
+    (openFenced : String → Bool → IO Jr)
+    (appendJr : Jr → Entry → IO Unit) (releaseJr : Jr → IO Unit)
+    (path json : String) (requireSig : Bool) :
+    ioCloseJournal openReadOnly openFenced appendJr releaseJr path json requireSig =
+      closeJournalM openReadOnly openFenced appendJr releaseJr ioEmit path json requireSig := rfl
+
+theorem ioChatEvents_eq
+    (openReadOnly : String → Bool → IO (Array Entry))
+    (path : String) (after : Nat) (requireSig : Bool) :
+    ioChatEvents openReadOnly path after requireSig =
+      @chatEventsM IO _ UInt32
+        (fun p => System.FilePath.pathExists p)
+        (fun msg => throw (IO.userError msg))
+        (fun k => (IO.getEnv k : IO (Option String)))
+        (fun d => do
+          let entries ← try System.FilePath.readDir d catch _ => pure #[]
+          pure (entries.toList.map fun e => (e.fileName, e.path.toString)))
+        ioReadWhole
+        (fun f => ioReadJournal openReadOnly path f requireSig)
+        path after := rfl
+
+theorem ioCoreMainHooks_println
+    {Wiring Jr Vars Setup Env FilePath Login : Type}
+    (memoryWiring : IO (Except String (Option Wiring)))
+    (moneyRefusal : (String → IO (Option String)) → IO (Option String))
+    (openReadOnly : String → Bool → IO (Array Entry))
+    (openFenced : String → Bool → IO (Jr × Array Entry))
+    (openFreshFenced : String → Bool → IO Jr)
+    (appendJournal : Jr → Entry → IO Unit)
+    (jrCount : Jr → IO Nat)
+    (startBeat : Jr → String → IO (IO Unit))
+    (rebuild : Array Entry → Except String (RunLimits.Limits × Array String × List SEvent × List String))
+    (loadVars : IO Vars) (getVar : Vars → String → IO (Option String))
+    (thisKind : IO Policy.Kind)
+    (resolveRoute : Policy.Kind → (String → IO (Option String)) → Option String → IO Policy.Route)
+    (resolveLimitsWith : String → String → String → Option String → (String → IO (Option String)) → Option String → IO (Except String RunLimits.Limits))
+    (setupFor : RunLimits.Limits → Vars → Bool → Bool → Bool → IO Setup)
+    (setupStore : Setup → Option String) (setupSysText : Setup → String)
+    (buildEnvWith : RunLimits.Limits → Policy.Route → String → String → Setup → Array String → Jr → String →
+                    List String → Option Nat → String → (String → IO (Option String)) → Option Wiring → Nat → Bool → Bool → IO (Env × Profile))
+    (envSession : Env → Bool) (setReminders : Env → Outcome.Reminders → IO Unit) (putEnv : Env → String → IO Payload)
+    (drive : Profile → Env → Host → IO.Ref (Option String) → IO Turn) (printMetrics : Env → IO Unit)
+    (recallFront : Env → Option Wiring → MemoryPlan.Moment → String → Nat → IO (Option (SEvent × Option String)))
+    (startQueueOf : Option (SEvent × Option String) → Payload → List (SEvent × Option String))
+    (contQueueOf : Option (SEvent × Option String) → List (SEvent × Option String) → List (SEvent × Option String))
+    (noteCount : List Entry → Nat)
+    (retainFront : Env → Option Wiring → String → Option (String × String) → Bool → IO Unit)
+    (resendEnded : String → Option Wiring → List Entry → Bool → IO Unit)
+    (instancesHome : IO FilePath) (filePathStr : FilePath → String)
+    (registerInst : FilePath → String → String → String → IO Unit)
+    (inspectJournal : String → IO (Nat × Option (Nat × Nat)))
+    (closeFenced : String → Bool → IO Jr) (releaseJournal : Jr → IO Unit)
+    (runJudge : String → String → IO UInt32) (runRoute : String → IO UInt32)
+    (lsRows : FilePath → IO UInt32) (retireInst : FilePath → String → IO Bool)
+    (stopInst : FilePath → String → String → IO (Except String Unit)) (stopAllInst : FilePath → String → IO (List String))
+    (listInstances : IO (Array (Instances.Instance × Bool)))
+    (runLogin : String → IO Unit) (runImportPi : String → String → IO Unit)
+    (loadCopilot : String → IO (Option Login)) (loginToString : Login → String) :
+    (ioCoreMainHooks memoryWiring moneyRefusal openReadOnly openFenced openFreshFenced appendJournal jrCount startBeat
+      rebuild loadVars getVar thisKind resolveRoute resolveLimitsWith setupFor setupStore setupSysText buildEnvWith
+      envSession setReminders putEnv drive printMetrics recallFront startQueueOf contQueueOf noteCount retainFront
+      resendEnded instancesHome filePathStr registerInst inspectJournal closeFenced releaseJournal runJudge runRoute
+      lsRows retireInst stopInst stopAllInst listInstances runLogin runImportPi loadCopilot loginToString).println =
+      IO.println := rfl
+
+theorem ioMemoryWiring_eq {Wiring : Type} (switchVar profileVar : String)
+    (ofEnv : Option String → Option String → Except String (Option Wiring)) :
+    ioMemoryWiring switchVar profileVar ofEnv =
+      memoryWiringM (fun k => (IO.getEnv k : IO (Option String))) switchVar profileVar ofEnv := rfl
+
+theorem ioMain_eq {Wiring Jr Vars Setup Env ReportRef : Type}
+    (hooks : CoreMainHooks IO Wiring Jr Vars Setup Env ReportRef)
+    (leaving : IO.Ref Bool) (args : List String) :
+    ioMain hooks leaving args = (try runH hooks args finally leaving.set true) := rfl
+
+theorem ioMain_hooks_id {Wiring Jr Vars Setup Env ReportRef : Type}
+    (hooks : CoreMainHooks Id Wiring Jr Vars Setup Env ReportRef)
+    (args : List String) (line : String)
+    (hver : CacheMark.verdict (Cli.stripCache args).1 = some line) :
+    runH hooks args = emitM hooks.println hooks.eprintln (refusalOut line) :=
+  runH_cache_error hooks args line hver
+
+example :
+    ioEmit { out := [], err := [], exit := 0 } = emitM IO.println IO.eprintln {} ∧
+    ioCloseFile (fun _ _ _ => pure 0) "j" "f" true = closeFileM ioReadWhole (fun _ _ _ => pure 0) ioEmit "j" "f" true :=
+  ⟨rfl, rfl⟩
+
 end LungSpec.CoreMainRead
