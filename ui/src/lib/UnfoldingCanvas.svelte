@@ -520,11 +520,10 @@
     const allClosed = inis.every((i) => i.status === "completed" || i.status === "done" || i.status === "abandoned");
     const hasCompleted = inis.some((i) => i.status === "completed" || i.status === "done");
     if (!allClosed || !hasCompleted) return false;
-    const split = g.items_split;
-    const running = split?.running ?? 0;
-    const remaining = split?.remaining ?? 0;
-    const blocked = split?.blocked ?? 0;
-    return running === 0 && remaining === 0 && blocked === 0;
+    // Ignore historical `blocked` or stale `remaining` counts once every initiative under the goal
+    // is explicitly marked completed/done/abandoned; only keep the goal active if work is actively running.
+    const running = g.items_split?.running ?? 0;
+    return running === 0;
   }
 
   const activeGoals = $derived(sortedGoals.filter((g) => !isGoalCompleted(g)));
