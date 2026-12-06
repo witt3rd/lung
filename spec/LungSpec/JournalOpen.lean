@@ -1344,5 +1344,191 @@ example (sh : VbmJournal.Shims (ExceptT String (Except String))) (e : LungSpec.E
   · exact journalStateH_idle _ _ rfl
   · exact journalAppendH_bad_entry _ _ e hb
 
+/-! ## IO-specialized hook-bundle assembly and wrappers (`ioJnlHooks`, `io*`) -/
+
+/-- Assemble the concrete `IO` `JnlHooks` bundle from the remaining `Lung.Sign` / `VbmJournal.Shims.real`
+callbacks, keeping all `IO.mkRef`, `ST.Ref`, `IO.FS`, `System.FilePath`, and `IO.eprintln` wiring in `LungSpec.JournalOpen`. -/
+def ioJnlHooks
+    (keyFor : Option String → IO String)
+    (loadKey : IO String)
+    (realShims : String → VbmJournal.Shims (ExceptT String IO)) :
+    JnlHooks IO (IO.Ref VbmJournal.St) (IO.Ref (Option IO.FS.Handle)) IO.FS.Handle (IO.Ref ByteArray) (IO.Ref Bool) :=
+  mkJnlHooks
+    IO.mkRef
+    ST.Ref.set
+    (fun p => IO.FS.Handle.mk p .write)
+    (fun p => IO.FS.Handle.mk p .append)
+    (fun h => h.tryLock (exclusive := true))
+    IO.FS.Handle.unlock
+    IO.userError
+    IO.FS.writeFile
+    System.FilePath.pathExists
+    IO.FS.removeFile
+    keyFor
+    loadKey
+    IO.eprintln
+    IO.mkRef
+    ST.Ref.get
+    ST.Ref.set
+    realShims
+    ST.Ref.modify
+    ST.Ref.get
+    ST.Ref.set
+    ST.Ref.get
+    ST.Ref.set
+
+def ioFileLog
+    (keyFor : Option String → IO String) (loadKey : IO String)
+    (realShims : String → VbmJournal.Shims (ExceptT String IO)) (path : String) :
+    LogBackend IO (ExceptT String IO) :=
+  fileLogH (ioJnlHooks keyFor loadKey realShims) path
+
+def ioFileLogFenced
+    (keyFor : Option String → IO String) (loadKey : IO String)
+    (realShims : String → VbmJournal.Shims (ExceptT String IO)) (path : String) :
+    IO (LogBackend IO (ExceptT String IO)) :=
+  fileLogFencedH (ioJnlHooks keyFor loadKey realShims) path
+
+def ioWriterLive
+    (keyFor : Option String → IO String) (loadKey : IO String)
+    (realShims : String → VbmJournal.Shims (ExceptT String IO)) (path : String) :
+    IO Bool :=
+  writerLiveH (ioJnlHooks keyFor loadKey realShims) path
+
+def ioRun
+    (keyFor : Option String → IO String) (loadKey : IO String)
+    (realShims : String → VbmJournal.Shims (ExceptT String IO)) {α : Type} :
+    ExceptT String IO α → IO α :=
+  (ioJnlHooks keyFor loadKey realShims).runSh
+
+def ioOfExcept
+    (keyFor : Option String → IO String) (loadKey : IO String)
+    (realShims : String → VbmJournal.Shims (ExceptT String IO)) {α : Type} :
+    Except String α → IO α :=
+  (ioJnlHooks keyFor loadKey realShims).liftEx
+
+def ioDrive
+    (keyFor : Option String → IO String) (loadKey : IO String)
+    (realShims : String → VbmJournal.Shims (ExceptT String IO))
+    (signed : Bool) (mac : Nat → VbmJournal.Digest → VbmJournal.Bytes)
+    (sh : VbmJournal.Shims (ExceptT String IO)) (st : VbmJournal.St) (ev : VbmJournal.Event) :
+    IO (VbmJournal.St × Option String) :=
+  driveH (ioJnlHooks keyFor loadKey realShims) signed mac sh st ev
+
+def ioJournalOpen
+    (keyFor : Option String → IO String) (loadKey : IO String)
+    (realShims : String → VbmJournal.Shims (ExceptT String IO))
+    (raw : LogBackend IO (ExceptT String IO))
+    (signPath : Option String := none) (writer : Bool := true) (fresh : Bool := false) (requireSig : Bool := true)
+    (keyHome : Option String := none) :
+    IO (Journal IO (ExceptT String IO) (IO.Ref VbmJournal.St) × Array LungSpec.Entry) :=
+  journalOpenH (ioJnlHooks keyFor loadKey realShims) raw signPath writer fresh requireSig keyHome
+
+def ioJournalState
+    (keyFor : Option String → IO String) (loadKey : IO String)
+    (realShims : String → VbmJournal.Shims (ExceptT String IO))
+    (j : Journal IO (ExceptT String IO) (IO.Ref VbmJournal.St)) : IO (VbmJournal.Digest × Nat) :=
+  journalStateH (ioJnlHooks keyFor loadKey realShims) j
+
+def ioJournalHead
+    (keyFor : Option String → IO String) (loadKey : IO String)
+    (realShims : String → VbmJournal.Shims (ExceptT String IO))
+    (j : Journal IO (ExceptT String IO) (IO.Ref VbmJournal.St)) : IO String :=
+  journalHeadH (ioJnlHooks keyFor loadKey realShims) j
+
+def ioJournalCount
+    (keyFor : Option String → IO String) (loadKey : IO String)
+    (realShims : String → VbmJournal.Shims (ExceptT String IO))
+    (j : Journal IO (ExceptT String IO) (IO.Ref VbmJournal.St)) : IO Nat :=
+  journalCountH (ioJnlHooks keyFor loadKey realShims) j
+
+def ioJournalAppend
+    (keyFor : Option String → IO String) (loadKey : IO String)
+    (realShims : String → VbmJournal.Shims (ExceptT String IO))
+    (j : Journal IO (ExceptT String IO) (IO.Ref VbmJournal.St)) (e : LungSpec.Entry) : IO Unit :=
+  journalAppendH (ioJnlHooks keyFor loadKey realShims) j e
+
+def ioJournalRelease (j : Journal IO (ExceptT String IO) (IO.Ref VbmJournal.St)) : IO Unit :=
+  j.raw.release
+
+def ioInspect
+    (keyFor : Option String → IO String) (loadKey : IO String)
+    (realShims : String → VbmJournal.Shims (ExceptT String IO)) (path : String) :
+    IO (Array LungSpec.Entry × Option (Nat × Nat)) :=
+  inspectH (ioJnlHooks keyFor loadKey realShims) path
+
+def ioMemLines
+    (keyFor : Option String → IO String) (loadKey : IO String)
+    (realShims : String → VbmJournal.Shims (ExceptT String IO)) (store : IO.Ref ByteArray) :
+    IO (Array String) :=
+  memLinesH (ioJnlHooks keyFor loadKey realShims) store
+
+def ioMemLog
+    (keyFor : Option String → IO String) (loadKey : IO String)
+    (realShims : String → VbmJournal.Shims (ExceptT String IO))
+    (store : IO.Ref ByteArray) (held : Option (IO.Ref Bool) := none) :
+    LogBackend IO (ExceptT String IO) :=
+  memLogH (ioJnlHooks keyFor loadKey realShims) store held
+
+theorem ioFileLog_unfenced
+    (keyFor : Option String → IO String) (loadKey : IO String)
+    (realShims : String → VbmJournal.Shims (ExceptT String IO)) (path : String) :
+    (ioFileLog keyFor loadKey realShims path).fenced = false ∧
+      (ioFileLog keyFor loadKey realShims path).name = "file" :=
+  fileLogH_unfenced (ioJnlHooks keyFor loadKey realShims) path
+
+theorem ioMemLog_none_unfenced
+    (keyFor : Option String → IO String) (loadKey : IO String)
+    (realShims : String → VbmJournal.Shims (ExceptT String IO)) (store : IO.Ref ByteArray) :
+    (ioMemLog keyFor loadKey realShims store none).fenced = false ∧
+      (ioMemLog keyFor loadKey realShims store none).name = "memory" :=
+  memLogH_none_unfenced (ioJnlHooks keyFor loadKey realShims) store
+
+theorem ioMemLog_some_fenced
+    (keyFor : Option String → IO String) (loadKey : IO String)
+    (realShims : String → VbmJournal.Shims (ExceptT String IO)) (store : IO.Ref ByteArray) (h : IO.Ref Bool) :
+    (ioMemLog keyFor loadKey realShims store (some h)).fenced = true ∧
+      (ioMemLog keyFor loadKey realShims store (some h)).name = "memory" :=
+  memLogH_some_fenced (ioJnlHooks keyFor loadKey realShims) store h
+
+theorem ioJournalAppend_bad_entry
+    (keyFor : Option String → IO String) (loadKey : IO String)
+    (realShims : String → VbmJournal.Shims (ExceptT String IO))
+    (j : Journal IO (ExceptT String IO) (IO.Ref VbmJournal.St)) (e : LungSpec.Entry)
+    (hBad : LungSpec.JournalDrive.bodyEntry e = none) :
+    ioJournalAppend keyFor loadKey realShims j e =
+      (do let r ← (pure (.error newlineMsg) : IO (Except String Unit)); ioOfExcept keyFor loadKey realShims r) := by
+  unfold ioJournalAppend journalAppendH journalAppendM
+  rw [appendM_bad_entry _ e hBad]
+  rfl
+
+theorem ioOfExcept_ok
+    (keyFor : Option String → IO String) (loadKey : IO String)
+    (realShims : String → VbmJournal.Shims (ExceptT String IO)) {α : Type} (a : α) :
+    ioOfExcept keyFor loadKey realShims (.ok a) = pure a := rfl
+
+theorem ioOfExcept_error
+    (keyFor : Option String → IO String) (loadKey : IO String)
+    (realShims : String → VbmJournal.Shims (ExceptT String IO)) {α : Type} (e : String) :
+    ioOfExcept (α := α) keyFor loadKey realShims (.error e) = throw (IO.userError e) := rfl
+
+theorem ioJournalRelease_eq (j : Journal IO (ExceptT String IO) (IO.Ref VbmJournal.St)) :
+    ioJournalRelease j = j.raw.release := rfl
+
+/-- Non-vacuity: `ioFileLog`, `ioMemLog`, `ioOfExcept`, and `ioJournalAppend_bad_entry` hold for concrete callbacks. -/
+example (sh : VbmJournal.Shims (ExceptT String IO)) (store : IO.Ref ByteArray) (held : IO.Ref Bool)
+    (j : Journal IO (ExceptT String IO) (IO.Ref VbmJournal.St)) (e : LungSpec.Entry)
+    (hb : LungSpec.JournalDrive.bodyEntry e = none) :
+    let kf : Option String → IO String := fun _ => pure ""
+    let lk : IO String := pure ""
+    let rs : String → VbmJournal.Shims (ExceptT String IO) := fun _ => sh
+    (ioFileLog kf lk rs "/tmp/a.j").fenced = false ∧
+      (ioMemLog kf lk rs store none).fenced = false ∧
+      (ioMemLog kf lk rs store (some held)).fenced = true ∧
+      ioOfExcept kf lk rs (.ok (42 : Nat)) = pure 42 ∧
+      ioJournalAppend kf lk rs j e =
+        (do let r ← (pure (.error newlineMsg) : IO (Except String Unit)); ioOfExcept kf lk rs r) := by
+  exact ⟨rfl, rfl, rfl, rfl, ioJournalAppend_bad_entry _ _ _ j e hb⟩
+
 end LungSpec.JournalOpen
 
