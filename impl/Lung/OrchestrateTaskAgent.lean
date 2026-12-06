@@ -17,23 +17,27 @@ open VbmOrchestrator Lung.OrchestrateAgent
 /-- The agent step's spec: the decoded run spec's agent part (`LungSpec.OrchestrateMainRead.AgentSpec`: command, cwd, environment, worktree, journal, scratch, task id, prompt, session). -/
 abbrev Spec := LungSpec.OrchestrateMainRead.AgentSpec
 
-abbrev headOf : String → IO (Option String) :=
-  LungSpec.OrchestrateAgentRead.headOfGitM @Lung.OrchestrateWorkspace.git
-
-/-- One round of the worker, as the machine's event. `prev` holds the journal's spend after the previous round. -/
-abbrev runPort (sp : Spec) : IO.Ref Nat → Nat → AgentMode → IO Event :=
-  LungSpec.OrchestrateAgentRead.runTaskPortM (Child := IO.Process.Child)
+private abbrev hooks :
+    LungSpec.OrchestrateAgentRead.TaskAgentHooks IO IO.Process.Child IO.FS.Handle IO.FS.Stream (IO.Ref Nat) :=
+  LungSpec.OrchestrateAgentRead.mkTaskAgentHooksProcessM
     IO.FS.createDirAll
     IO.FS.writeFile
     @Lung.OrchestrateWorkspace.git
     IO.Process.spawn
-    (fun child => IO.FS.Stream.ofHandle child.stdout)
-    (fun p => IO.FS.Handle.mk p .append)
+    IO.Process.Child.stdout
+    IO.FS.Stream.ofHandle
+    IO.FS.Handle.mk
     pump
     IO.Process.Child.wait
-    (fun j s kh => Lung.OrchestrateEnd.readEnd j s kh)
+    @Lung.OrchestrateEnd.readEnd
     ST.Ref.get
     ST.Ref.set
-    sp.command sp.cwd sp.env sp.workdir sp.journal sp.scratch sp.taskId sp.prompt sp.session
+
+abbrev headOf : String → IO (Option String) :=
+  LungSpec.OrchestrateAgentRead.headOfHooksM hooks
+
+/-- One round of the worker, as the machine's event. `prev` holds the journal's spend after the previous round. -/
+abbrev runPort : Spec → IO.Ref Nat → Nat → AgentMode → IO Event :=
+  LungSpec.OrchestrateAgentRead.runTaskAgentHooksM hooks
 
 end Lung.OrchestrateTaskAgent

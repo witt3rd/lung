@@ -1,5 +1,6 @@
 import VbmOrchestrator
 import LungSpec.AgentEnd
+import LungSpec.OrchestrateMainRead
 /-! # OrchestrateAgentRead: what the orchestrator's agent port decides (decision 0043; roadmap section 3, decision 0047)
 
 `Lung.OrchestrateAgent` launches the task agent for one round, copies what it prints to `agent.out`, reads the run's typed end and commits the change. Every decision in it lives here, as pure functions of typed data, and the
@@ -297,6 +298,61 @@ def runTaskPortM {m : Type → Type} [Monad m] {Child : IO.Process.StdioConfig �
     (refGet prev)
     (refSet prev)
     command workdir journal scratch taskId prompt session round mode
+
+/-! ## Hook-bundle wiring for `Lung.OrchestrateTaskAgent` -/
+
+/-- Effect callbacks required to wire `Lung.OrchestrateTaskAgent.headOf` and `runPort` without wrapper lambdas in `impl/`. -/
+structure TaskAgentHooks (m : Type → Type) (Child : IO.Process.StdioConfig → Type) (Handle Stream Ref : Type) where
+  createDir : System.FilePath → m Unit
+  writeFile : System.FilePath → String → m Unit
+  git : String → Array String → Array (String × Option String) → m (Except String String)
+  spawn : (sa : IO.Process.SpawnArgs) → m (Child sa.toStdioConfig)
+  childStdout : Child { stdin := .null, stdout := .piped, stderr := .inherit } → Stream
+  openAppend : String → m Handle
+  pumpStream : Stream → Handle → m Unit
+  waitChild : Child { stdin := .null, stdout := .piped, stderr := .inherit } → m UInt32
+  readEnd : String → Bool → Option String → m LungSpec.AgentEnd.End
+  refGet : Ref → m Nat
+  refSet : Ref → Nat → m Unit
+
+/-- Assemble `TaskAgentHooks` from concrete process/filesystem primitives (`Child.stdout`, `Stream.ofHandle`, `Handle.mk`), keeping `.append` and stream-wrapping lambdas in spec. -/
+def mkTaskAgentHooksProcessM {m : Type → Type} {Child : IO.Process.StdioConfig → Type} {RawHandle Handle Stream Ref : Type}
+    (createDir : System.FilePath → m Unit)
+    (writeFile : System.FilePath → String → m Unit)
+    (git : String → Array String → Array (String × Option String) → m (Except String String))
+    (spawn : (sa : IO.Process.SpawnArgs) → m (Child sa.toStdioConfig))
+    (childRawStdout : Child { stdin := .null, stdout := .piped, stderr := .inherit } → RawHandle)
+    (streamOfHandle : RawHandle → Stream)
+    (openHandle : System.FilePath → IO.FS.Mode → m Handle)
+    (pumpStream : Stream → Handle → m Unit)
+    (waitChild : Child { stdin := .null, stdout := .piped, stderr := .inherit } → m UInt32)
+    (readEnd : String → Bool → Option String → m LungSpec.AgentEnd.End)
+    (refGet : Ref → m Nat)
+    (refSet : Ref → Nat → m Unit) :
+    TaskAgentHooks m Child Handle Stream Ref where
+  createDir := createDir
+  writeFile := writeFile
+  git := git
+  spawn := spawn
+  childStdout := fun child => streamOfHandle (childRawStdout child)
+  openAppend := fun p => openHandle ⟨p⟩ .append
+  pumpStream := pumpStream
+  waitChild := waitChild
+  readEnd := readEnd
+  refGet := refGet
+  refSet := refSet
+
+/-- `headOf` over `TaskAgentHooks`, delegating to `headOfGitM`. -/
+def headOfHooksM {m : Type → Type} [Monad m] {Child : IO.Process.StdioConfig → Type} {Handle Stream Ref : Type}
+    (h : TaskAgentHooks m Child Handle Stream Ref) (workdir : String) : m (Option String) :=
+  headOfGitM h.git workdir
+
+/-- `runPort` over `TaskAgentHooks` and `LungSpec.OrchestrateMainRead.AgentSpec`, delegating to `runTaskPortM`. -/
+def runTaskAgentHooksM {m : Type → Type} [Monad m] {Child : IO.Process.StdioConfig → Type} {Handle Stream Ref : Type}
+    (h : TaskAgentHooks m Child Handle Stream Ref) (sp : LungSpec.OrchestrateMainRead.AgentSpec)
+    (prev : Ref) (round : Nat) (mode : AgentMode) : m Event :=
+  runTaskPortM h.createDir h.writeFile h.git h.spawn h.childStdout h.openAppend h.pumpStream h.waitChild h.readEnd h.refGet h.refSet
+    sp.command sp.cwd sp.env sp.workdir sp.journal sp.scratch sp.taskId sp.prompt sp.session prev round mode
 
 /-! ## What is proved -/
 
@@ -786,6 +842,111 @@ theorem runTaskPortM_state_updates_prev
      (roundCost before endData.spent).1) := by
   cases mode <;> simp [runTaskPortM, headOfGitM, runCommandM, runPortM, feedbackOf, headOfM, StateT.run, StateT.bind, StateT.pure, get, MonadState.get, getThe, MonadStateOf.get, StateT.get, set, pure, bind, StateT.set]
 
+/-- `mkTaskAgentHooksProcessM` wraps `childRawStdout` with `streamOfHandle` and opens files in `.append` mode. -/
+theorem mkTaskAgentHooksProcessM_adapters {m : Type → Type} {Child : IO.Process.StdioConfig → Type} {RawHandle Handle Stream Ref : Type}
+    (createDir : System.FilePath → m Unit)
+    (writeFile : System.FilePath → String → m Unit)
+    (git : String → Array String → Array (String × Option String) → m (Except String String))
+    (spawn : (sa : IO.Process.SpawnArgs) → m (Child sa.toStdioConfig))
+    (childRawStdout : Child { stdin := .null, stdout := .piped, stderr := .inherit } → RawHandle)
+    (streamOfHandle : RawHandle → Stream)
+    (openHandle : System.FilePath → IO.FS.Mode → m Handle)
+    (pumpStream : Stream → Handle → m Unit)
+    (waitChild : Child { stdin := .null, stdout := .piped, stderr := .inherit } → m UInt32)
+    (readEnd : String → Bool → Option String → m LungSpec.AgentEnd.End)
+    (refGet : Ref → m Nat)
+    (refSet : Ref → Nat → m Unit)
+    (child : Child { stdin := .null, stdout := .piped, stderr := .inherit }) (p : String) :
+    let h := mkTaskAgentHooksProcessM createDir writeFile git spawn childRawStdout streamOfHandle openHandle pumpStream waitChild readEnd refGet refSet
+    h.childStdout child = streamOfHandle (childRawStdout child) ∧
+    h.openAppend p = openHandle ⟨p⟩ .append :=
+  ⟨rfl, rfl⟩
+
+/-- `headOfHooksM` delegates to `headOfGitM h.git`. -/
+theorem headOfHooksM_eq {m : Type → Type} [Monad m] {Child : IO.Process.StdioConfig → Type} {Handle Stream Ref : Type}
+    (h : TaskAgentHooks m Child Handle Stream Ref) (workdir : String) :
+    headOfHooksM h workdir = headOfGitM h.git workdir := rfl
+
+/-- When `h.git` succeeds with `s`, `headOfHooksM` returns `some s.trimAscii.toString`. -/
+theorem headOfHooksM_ok {m : Type → Type} [Monad m] [LawfulMonad m] {Child : IO.Process.StdioConfig → Type} {Handle Stream Ref : Type}
+    (h : TaskAgentHooks m Child Handle Stream Ref) (workdir s : String)
+    (hOk : h.git workdir revParseHeadArgs #[] = pure (.ok s)) :
+    headOfHooksM h workdir = pure (some s.trimAscii.toString) :=
+  headOfGitM_ok h.git workdir s hOk
+
+/-- When `h.git` fails with `e`, `headOfHooksM` returns `none`. -/
+theorem headOfHooksM_error {m : Type → Type} [Monad m] [LawfulMonad m] {Child : IO.Process.StdioConfig → Type} {Handle Stream Ref : Type}
+    (h : TaskAgentHooks m Child Handle Stream Ref) (workdir e : String)
+    (hErr : h.git workdir revParseHeadArgs #[] = pure (.error e)) :
+    headOfHooksM h workdir = pure none :=
+  headOfGitM_error h.git workdir e hErr
+
+/-- `runTaskAgentHooksM` delegates to `runTaskPortM` with the hook bundle's callbacks and `sp`'s fields. -/
+theorem runTaskAgentHooksM_eq {m : Type → Type} [Monad m] {Child : IO.Process.StdioConfig → Type} {Handle Stream Ref : Type}
+    (h : TaskAgentHooks m Child Handle Stream Ref) (sp : LungSpec.OrchestrateMainRead.AgentSpec)
+    (prev : Ref) (round : Nat) (mode : AgentMode) :
+    runTaskAgentHooksM h sp prev round mode =
+      runTaskPortM h.createDir h.writeFile h.git h.spawn h.childStdout h.openAppend h.pumpStream h.waitChild h.readEnd h.refGet h.refSet
+        sp.command sp.cwd sp.env sp.workdir sp.journal sp.scratch sp.taskId sp.prompt sp.session prev round mode := rfl
+
+/-- On a `.first` round, `runTaskAgentHooksM` never writes a feedback file and passes `taskCommandArgs sp.command sp.taskId sp.prompt none` to `runCommandM`. -/
+theorem runTaskAgentHooksM_first {m : Type → Type} [Monad m] [LawfulMonad m] {Child : IO.Process.StdioConfig → Type} {Handle Stream Ref : Type}
+    (h : TaskAgentHooks m Child Handle Stream Ref) (sp : LungSpec.OrchestrateMainRead.AgentSpec)
+    (prev : Ref) (round : Nat) :
+    runTaskAgentHooksM h sp prev round .first =
+      (do
+        h.createDir sp.scratch
+        let headBefore ← headOfGitM h.git sp.workdir
+        let code ← runCommandM h.spawn h.childStdout h.openAppend h.pumpStream h.waitChild sp.cwd sp.env
+          (taskCommandArgs sp.command sp.taskId sp.prompt none) (outFile sp.scratch)
+        let e ← h.readEnd sp.journal sp.session (some (keyHomeOf sp.scratch))
+        let before ← h.refGet prev
+        let (after, cost) := roundCost before e.spent
+        h.refSet prev after
+        let head ← headOfGitM h.git sp.workdir
+        pure (taskFinished code e.outcome .first headBefore head cost)) :=
+  runTaskPortM_first h.createDir h.writeFile h.git h.spawn h.childStdout h.openAppend h.pumpStream h.waitChild h.readEnd h.refGet h.refSet
+    sp.command sp.cwd sp.env sp.workdir sp.journal sp.scratch sp.taskId sp.prompt sp.session prev round
+
+/-- On a `.resume fb` round, `runTaskAgentHooksM` writes `framed fb` to `feedbackPath sp.scratch round` and passes `some (feedbackPath sp.scratch round)` to `taskCommandArgs`. -/
+theorem runTaskAgentHooksM_resume {m : Type → Type} [Monad m] [LawfulMonad m] {Child : IO.Process.StdioConfig → Type} {Handle Stream Ref : Type}
+    (h : TaskAgentHooks m Child Handle Stream Ref) (sp : LungSpec.OrchestrateMainRead.AgentSpec)
+    (prev : Ref) (round : Nat) (fb : Feedback) :
+    runTaskAgentHooksM h sp prev round (.resume fb) =
+      (do
+        h.createDir sp.scratch
+        h.writeFile (feedbackPath sp.scratch round) (framed fb)
+        let headBefore ← headOfGitM h.git sp.workdir
+        let code ← runCommandM h.spawn h.childStdout h.openAppend h.pumpStream h.waitChild sp.cwd sp.env
+          (taskCommandArgs sp.command sp.taskId sp.prompt (some (feedbackPath sp.scratch round))) (outFile sp.scratch)
+        let e ← h.readEnd sp.journal sp.session (some (keyHomeOf sp.scratch))
+        let before ← h.refGet prev
+        let (after, cost) := roundCost before e.spent
+        h.refSet prev after
+        let head ← headOfGitM h.git sp.workdir
+        pure (taskFinished code e.outcome (.resume fb) headBefore head cost)) := by
+  simpa [runTaskAgentHooksM, runTaskPortM] using
+    runPortM_resume (fun dir => h.createDir dir) (fun p text => h.writeFile p text) (headOfGitM h.git)
+      (runCommandM h.spawn h.childStdout h.openAppend h.pumpStream h.waitChild sp.cwd sp.env)
+      h.readEnd (h.refGet prev) (h.refSet prev)
+      sp.command sp.workdir sp.journal sp.scratch sp.taskId sp.prompt sp.session round fb
+
+/-- With `StateM Nat` ports tracking `prev`, `runTaskAgentHooksM` updates `prev` to `(roundCost before endData.spent).1` and returns `taskFinished` with `(roundCost before endData.spent).2`. -/
+theorem runTaskAgentHooksM_state_updates_prev
+    (headVal : String) (exitCode : UInt32) (before : Nat) (endData : LungSpec.AgentEnd.End)
+    (sp : LungSpec.OrchestrateMainRead.AgentSpec) (round : Nat) (mode : AgentMode) :
+    (runTaskAgentHooksM
+      (mkTaskAgentHooksProcessM (m := StateM Nat) (Child := fun _ => Unit) (RawHandle := Unit) (Handle := Unit) (Stream := Unit) (Ref := Unit)
+        (fun _ => pure ()) (fun _ _ => pure ())
+        (fun _ _ _ => pure (.ok headVal))
+        (fun _ => pure ()) (fun _ => ()) (fun _ => ()) (fun _ _ => pure ()) (fun _ _ => pure ()) (fun _ => pure exitCode)
+        (fun _ _ _ => pure endData) (fun _ => get) (fun _ n => set n))
+      sp () round mode).run before =
+    (taskFinished exitCode.toNat endData.outcome mode (some headVal.trimAscii.toString) (some headVal.trimAscii.toString) (roundCost before endData.spent).2,
+     (roundCost before endData.spent).1) :=
+  runTaskPortM_state_updates_prev headVal exitCode before endData
+    sp.command sp.cwd sp.env sp.workdir sp.journal sp.scratch sp.taskId sp.prompt sp.session round mode
+
 /-! ### Non-vacuity: concrete cases -/
 
 example : argsOf "p" "j" none = #["p"] := rfl
@@ -827,5 +988,24 @@ example : (runTaskPortM (m := StateM Nat) (Child := fun _ => Unit) (Handle := Un
     #["scripts/task"] "/wt" #[] "/wt" "j" "/s" "t-1" "p" true () 1 .first).run 12 =
   (.agentFinished (.done []) none 3, 15) := by
   simp [runTaskPortM, headOfGitM, runCommandM, runPortM, feedbackOf, headOfM, StateT.run, StateT.bind, StateT.pure, get, MonadState.get, getThe, MonadStateOf.get, StateT.get, set, pure, bind, StateT.set, taskFinished, taskOutcome, roundCommit, roundCost]
+
+private def sampleTaskAgentHooks (headVal : String) :
+    TaskAgentHooks (StateM Nat) (fun _ => Unit) Unit Unit Unit :=
+  mkTaskAgentHooksProcessM
+    (fun _ => pure ()) (fun _ _ => pure ())
+    (fun _ _ _ => pure (.ok headVal))
+    (fun _ => pure ()) (fun _ => ()) (fun _ => ()) (fun _ _ => pure ()) (fun _ _ => pure ()) (fun _ => pure (0 : UInt32))
+    (fun _ _ _ => pure ⟨some (.done []), 15, true⟩) (fun _ => get) (fun _ n => set n)
+
+private def sampleAgentSpec : LungSpec.OrchestrateMainRead.AgentSpec :=
+  { command := #["scripts/task"], cwd := "/wt", env := #[], workdir := "/wt", journal := "j", scratch := "/s", taskId := "t-1", prompt := "p", session := true }
+
+example : (headOfHooksM (sampleTaskAgentHooks "abc123\n") "/wt").run' 0 = some ("abc123\n".trimAscii.toString) := rfl
+example : (runTaskAgentHooksM (sampleTaskAgentHooks "sha1\n") sampleAgentSpec () 1 .first).run 12 =
+    (.agentFinished (.done []) none 3, 15) := by
+  simp [sampleTaskAgentHooks, mkTaskAgentHooksProcessM, runTaskAgentHooksM, runTaskPortM, headOfGitM, runCommandM, runPortM, feedbackOf, headOfM, StateT.run, StateT.bind, StateT.pure, get, MonadState.get, getThe, MonadStateOf.get, StateT.get, set, pure, bind, StateT.set, taskFinished, taskOutcome, roundCommit, roundCost]
+example : (runTaskAgentHooksM (sampleTaskAgentHooks "sha1\n") sampleAgentSpec () 2 (.resume (.checks "boom"))).run 12 =
+    (.agentFinished (.done []) (some "sha1\n".trimAscii.toString) 3, 15) := by
+  simp [sampleTaskAgentHooks, mkTaskAgentHooksProcessM, runTaskAgentHooksM, runTaskPortM, headOfGitM, runCommandM, runPortM, feedbackOf, headOfM, StateT.run, StateT.bind, StateT.pure, get, MonadState.get, getThe, MonadStateOf.get, StateT.get, set, pure, bind, StateT.set, taskFinished, taskOutcome, roundCommit, roundCost]
 
 end LungSpec.OrchestrateAgentRead
