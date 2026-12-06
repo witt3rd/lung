@@ -996,27 +996,43 @@ def initiativeWiringCounts (items : List ItemMeta) (iniId : String) : Nat × Nat
   let wired := landed.filter fun m => m.entry.files.any isRuntimeBoundaryFile
   (landed.length, wired.length, landed.length - wired.length)
 
-/-- Anti-spin guard (decision 0085): if an initiative already has `>= 6` landed items across `>= 2` prior waves
-    and ZERO of its landed items touched a runtime/product boundary, classify it via `WaveProgressGate.decideNextWave`
-    (`reviewAfter := 2`, `judge := none`, fail closed) so the steward halts speculative spec-only spin and escalates. -/
+/-- Anti-spin wave gate (decision 0085):
+    - If an initiative has >= 2 prior `plan-*` waves, >= 6 landed items, and ZERO wired runtime/product items:
+      * If no wiring-recovery wave (`plan-<slug>-wiring*`) has been attempted yet, auto-recover with
+        `.planWiringOnly` (forcing a vertical-slice runtime/UI wave without waking the owner).
+      * Only if a wiring-recovery wave ALREADY ran and `wiredLanded` is STILL 0, halt and escalate
+        via `.pauseAndAsk` (`antiSpin:<slug>`). -/
 def initiativeWaveDecision (items : List ItemMeta) (allOutcomeIds : List String) (ini : InitiativeMeta) :
     WaveProgressGate.WaveDecision :=
   if items.isEmpty then .planNormal
   else
     let priorWaves := (allOutcomeIds.filter fun id => id.startsWith s!"plan-{ini.slug}-").length
+    let wiringRetries := (allOutcomeIds.filter fun id => id.startsWith s!"plan-{ini.slug}-wiring").length
     let (totalLanded, wiredLanded, _) := initiativeWiringCounts items ini.initiativeId
     if priorWaves >= 2 && totalLanded >= 6 && wiredLanded == 0 then
-      WaveProgressGate.decideNextWave 2 [⟨false, false⟩, ⟨false, false⟩] none
+      if wiringRetries == 0 then
+        WaveProgressGate.decideNextWave 2 [⟨false, false⟩, ⟨false, false⟩] (some .wiringNeeded)
+      else
+        WaveProgressGate.decideNextWave 2 [⟨false, false⟩, ⟨false, false⟩] none
     else
       .planNormal
 
-/-- Encode a planning task pool body for `ini` that instructs the offline worker to write and commit a typed JSON plan file at `docs/plans/<taskId>.json`. -/
-def encodePlanPoolBody (wi : WakeInput) (ini : InitiativeMeta) (taskId replyTo : String) : Json :=
+/-- Encode a planning task pool body for `ini` that instructs the offline worker to write and commit a typed JSON plan file at `docs/plans/<taskId>.json`.
+    When `wiringOnly = true` (auto-recovery from spec-only spin), prepends an explicit runtime/product wiring directive. -/
+def encodePlanPoolBody (wi : WakeInput) (ini : InitiativeMeta) (taskId replyTo : String)
+    (wiringOnly : Bool := false) : Json :=
   let projSlug := stewardProjectSlug wi.wake.steward
   let planPath := planFilePath taskId
+  let modePrefix :=
+    if wiringOnly then
+      "WIRING-ONLY AUTO-RECOVERY (Decision 0085): Prior waves landed only spec/docs files with ZERO runtime/product wiring. Every item in this plan MUST touch runtime/product code (web/, ui/, impl/, gateway/, cloud/, pool/, or substrate/) and advance a measurable Goal Key Result. Do NOT emit standalone spec/ or docs/ items. "
+    else
+      ""
   let intent :=
+    modePrefix ++
     s!"Plan the next wave of bite-sized (~150-line) ready items for active initiative '{ini.slug}' (initiative_id={ini.initiativeId}, project_id={wi.projectId}, goal='{ini.goalSlug}': {ini.goalTitle}). " ++
     s!"Initiative title: {ini.title}. Summary: {ini.summary}. Next step: {ini.nextStep} ({ini.nextStepNote}). " ++
+    s!"Every item must have a direct line of sight to the Goal and its Key Results (vertical-slice runtime/UI/API work preferred over unwired specs). " ++
     s!"If done or blocked externally, write items=[] (auto-completes); never invent busywork. Else factor ~150-line file-disjoint items into a typed JSON plan file at '{planPath}' (leave it in the worktree and call finish(done); do NOT run git commit — .git is read-only and the harness commits and lands your diff) with schema " ++
     "{\"initiative_id\": \"<uuid>\", \"initiative_slug\": \"<slug>\", \"assessment\": {\"current_state\": \"<concise state>\", \"rationale\": \"<why this wave>\", \"priorities\": \"<what is prioritized>\", \"risks\": \"<key risks>\"}, \"items\": [{\"slug\": \"<slug>\", \"title\": \"<title>\", \"files\": [\"<path>\"], \"deps\": [\"<dep-slug>\"], \"priority\": 0, \"initiative_slug\": \"<optional-item-initiative-slug>\"}]} so lung-steward imports them into lung.items on wake."
   let doneWhen := s!"Typed JSON plan file {planPath} written in the worktree for initiative {ini.slug} (harness commits and lands it), zero warnings, Tier 1 green"
@@ -1664,20 +1680,21 @@ structure EffectStats where
 /-- Maximum concurrent `plan-*` tasks dispatched on a single dry-queue wake when multiple fleet slots are free (`docs/limits.md`). -/
 def maxConcurrentPlanTasks : Nat := 3
 
-/-- Send one planning task, advancing `gen` past any `lung.sent` dedup collision (`none`) up to `fuel` attempts. -/
+/-- Send one planning task, advancing `gen` past any `lung.sent` dedup collision (`none`) up to `fuel` attempts.
+    When `wiringOnly = true`, emits a `plan-<slug>-wiring-<gen>` task with the runtime-wiring recovery directive. -/
 def sendPlanTaskNext {m : Type → Type} [Monad m] (p : Ports m) (wi : WakeInput)
-    (ini : InitiativeMeta) (gen : Nat) : Nat → m (Except (String × Nat) (Option String))
+    (ini : InitiativeMeta) (gen : Nat) (wiringOnly : Bool := false) : Nat → m (Except (String × Nat) (Option String))
   | 0 => pure (.ok none)
   | fuel + 1 => do
-    let taskId := planTaskId ini gen
-    let body := encodePlanPoolBody wi ini taskId wi.wake.steward
+    let taskId := if wiringOnly then s!"plan-{ini.slug}-wiring-{gen}" else planTaskId ini gen
+    let body := encodePlanPoolBody wi ini taskId wi.wake.steward wiringOnly
     match ← p.sendPool wi.poolQueue taskId body.compress 0 with
     | .error e => pure (.error (e.message, e.exit))
     | .ok (some _) => pure (.ok (some taskId))
-    | .ok none => sendPlanTaskNext p wi ini (gen + 1) fuel
+    | .ok none => sendPlanTaskNext p wi ini (gen + 1) wiringOnly fuel
 
-/-- Dispatch planning tasks sequentially for selected initiatives, enforcing `WaveProgressGate` (decision 0085)
-    so initiatives spinning in spec-only waves with zero runtime wiring halt and escalate to the owner. -/
+/-- Dispatch planning tasks sequentially for selected initiatives, enforcing `WaveProgressGate` (decision 0085):
+    auto-recovers first with a `.planWiringOnly` wave, and only escalates to the owner if that also fails to wire. -/
 def dispatchPlanTasks {m : Type → Type} [Monad m] (p : Ports m) (wi : WakeInput)
     (items : List ItemMeta) (allOutcomeIds : List String) (st : EffectStats) :
     List InitiativeMeta → m (Except (String × Nat) EffectStats)
@@ -1687,9 +1704,18 @@ def dispatchPlanTasks {m : Type → Type} [Monad m] (p : Ports m) (wi : WakeInpu
     | .pauseAndAsk _ =>
       let st' := { st with actions := st.actions ++ [.askOwner (.circuitOpen s!"antiSpin:{ini.slug}")] }
       dispatchPlanTasks p wi items allOutcomeIds st' rest
-    | .planNormal | .planWiringOnly =>
+    | .planWiringOnly =>
+      let priorWiring := (allOutcomeIds.filter fun id => id.startsWith s!"plan-{ini.slug}-wiring").length
+      match ← sendPlanTaskNext p wi ini priorWiring true 16 with
+      | .error err => pure (.error err)
+      | .ok (some taskId) =>
+        let st' := { st with planDispatched := st.planDispatched ++ [taskId] }
+        dispatchPlanTasks p wi items allOutcomeIds st' rest
+      | .ok none =>
+        dispatchPlanTasks p wi items allOutcomeIds st rest
+    | .planNormal =>
       let priorCount := (allOutcomeIds.filter fun id => id.startsWith s!"plan-{ini.slug}-").length
-      match ← sendPlanTaskNext p wi ini priorCount 16 with
+      match ← sendPlanTaskNext p wi ini priorCount false 16 with
       | .error err => pure (.error err)
       | .ok (some taskId) =>
         let st' := { st with planDispatched := st.planDispatched ++ [taskId] }
@@ -3796,6 +3822,7 @@ theorem decode_encodePlanPoolBody (wi : WakeInput) (ini : InitiativeMeta) (taskI
       .ok { intent :=
               s!"Plan the next wave of bite-sized (~150-line) ready items for active initiative '{ini.slug}' (initiative_id={ini.initiativeId}, project_id={wi.projectId}, goal='{ini.goalSlug}': {ini.goalTitle}). " ++
               s!"Initiative title: {ini.title}. Summary: {ini.summary}. Next step: {ini.nextStep} ({ini.nextStepNote}). " ++
+              s!"Every item must have a direct line of sight to the Goal and its Key Results (vertical-slice runtime/UI/API work preferred over unwired specs). " ++
               s!"If done or blocked externally, write items=[] (auto-completes); never invent busywork. Else factor ~150-line file-disjoint items into a typed JSON plan file at '{planFilePath taskId}' (leave it in the worktree and call finish(done); do NOT run git commit — .git is read-only and the harness commits and lands your diff) with schema " ++
               "{\"initiative_id\": \"<uuid>\", \"initiative_slug\": \"<slug>\", \"assessment\": {\"current_state\": \"<concise state>\", \"rationale\": \"<why this wave>\", \"priorities\": \"<what is prioritized>\", \"risks\": \"<key risks>\"}, \"items\": [{\"slug\": \"<slug>\", \"title\": \"<title>\", \"files\": [\"<path>\"], \"deps\": [\"<dep-slug>\"], \"priority\": 0, \"initiative_slug\": \"<optional-item-initiative-slug>\"}]} so lung-steward imports them into lung.items on wake."
           , doneWhen := s!"Typed JSON plan file {planFilePath taskId} written in the worktree for initiative {ini.slug} (harness commits and lands it), zero warnings, Tier 1 green"
@@ -3811,6 +3838,7 @@ theorem decode_encodePlanPoolBody (wi : WakeInput) (ini : InitiativeMeta) (taskI
   let intent :=
     s!"Plan the next wave of bite-sized (~150-line) ready items for active initiative '{ini.slug}' (initiative_id={ini.initiativeId}, project_id={wi.projectId}, goal='{ini.goalSlug}': {ini.goalTitle}). " ++
     s!"Initiative title: {ini.title}. Summary: {ini.summary}. Next step: {ini.nextStep} ({ini.nextStepNote}). " ++
+    s!"Every item must have a direct line of sight to the Goal and its Key Results (vertical-slice runtime/UI/API work preferred over unwired specs). " ++
     s!"If done or blocked externally, write items=[] (auto-completes); never invent busywork. Else factor ~150-line file-disjoint items into a typed JSON plan file at '{planPath}' (leave it in the worktree and call finish(done); do NOT run git commit — .git is read-only and the harness commits and lands your diff) with schema " ++
     "{\"initiative_id\": \"<uuid>\", \"initiative_slug\": \"<slug>\", \"assessment\": {\"current_state\": \"<concise state>\", \"rationale\": \"<why this wave>\", \"priorities\": \"<what is prioritized>\", \"risks\": \"<key risks>\"}, \"items\": [{\"slug\": \"<slug>\", \"title\": \"<title>\", \"files\": [\"<path>\"], \"deps\": [\"<dep-slug>\"], \"priority\": 0, \"initiative_slug\": \"<optional-item-initiative-slug>\"}]} so lung-steward imports them into lung.items on wake."
   let doneWhen := s!"Typed JSON plan file {planPath} written in the worktree for initiative {ini.slug} (harness commits and lands it), zero warnings, Tier 1 green"
