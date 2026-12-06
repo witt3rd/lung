@@ -1216,6 +1216,7 @@ export async function handleLungGateway(request: Request, cfg: EdgeGatewayConfig
 							return r.ok ? { ok: true, output: JSON.stringify(r.data) } : { ok: false, output: r.detail };
 						},
 						submitWork: async (w) => {
+							const cleanFiles = (w.files ?? []).map((f) => String(f).trim()).filter(Boolean);
 							const r = await callRpc(cfg, 'lung_gateway_command', {
 								p_actor_email: actorEmail,
 								p_command: 'submit',
@@ -1224,11 +1225,16 @@ export async function handleLungGateway(request: Request, cfg: EdgeGatewayConfig
 									project: w.project,
 									initiative: w.initiative,
 									task_kind: w.task_kind ?? 'impl',
+									class: 'impl',
 									title: w.title,
 									intent: w.intent,
-									files: w.files,
+									files: cleanFiles.join(' '),
+									keys: cleanFiles.map((f) => `file:${f}`),
+									needs: ['lean'],
 									deps: w.deps ?? [],
-									priority: w.priority ?? 1
+									retries: 1,
+									priority: w.priority ?? 1,
+									done_when: 'implemented cleanly, zero warnings, Tier 1 green'
 								},
 								p_idempotency_key: null
 							});
