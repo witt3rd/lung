@@ -1676,4 +1676,187 @@ example : mainWithHooksLiftM (m := Except String) (b := Except String) (ε := St
     (fun _ _ => pure ()) (fun _ => pure ()) (fun _ => pure ())
     sampleMkHooksLiftExcept (fun _ _ => pure ()) ["/missing.json"] = .ok 2 := rfl
 
+/-! ## IO-specialized hook-bundle assembly and wrappers (`ioPortsHooks`, `ioPortsOf`, `ioRefuse`, `ioMain`) -/
+
+/-- Assemble `PortsHooks` in `IO` from the orchestrator's concrete judge, agent, lander, and journal callbacks,
+keeping all `IO.monoMsNow`, `Std.Time.Timestamp.now`, `System.FilePath.isDir`, `IO.mkRef`, `ST.Ref`, `IO.FS`, and `IO.println` wiring in `LungSpec.OrchestrateMainRead`. -/
+def ioPortsHooks {JCfg Jnl LB : Type}
+    (loadJudge : String → IO JCfg)
+    (judgeTrail : JCfg → Option String)
+    (askJudge : JCfg → String → Nat → Feedback → Nat → IO Event)
+    (runTaskAgent : AgentSpec → IO.Ref Nat → Nat → AgentMode → IO Event)
+    (validateCloud : LungSpec.CloudLanderPlan.Config → String → String → IO Event)
+    (validateLocal : String → String → Array String → IO Event)
+    (pushCloud : LungSpec.CloudLanderPlan.Config → String → String → IO Event)
+    (pushLocal : String → String → Array String → IO Event)
+    (appendDurable : String → ByteArray → IO Unit)
+    (fileLog : String → LB)
+    (openJournalWith : LB → Option String → Bool → Bool → Bool → Option String → IO (Jnl × Array LungSpec.Entry)) :
+    PortsHooks IO (IO.Ref Nat) (IO.Ref (Option String)) JCfg Jnl IO.FS.Handle :=
+  mkPortsHooksLiftM
+    IO.monoMsNow Std.Time.Timestamp.now System.FilePath.isDir
+    IO.mkRef ST.Ref.modify ST.Ref.get ST.Ref.modifyGet
+    ST.Ref.modify ST.Ref.get
+    loadJudge judgeTrail askJudge
+    runTaskAgent
+    validateCloud validateLocal
+    pushCloud pushLocal
+    IO.FS.createDirAll appendDurable
+    fileLog openJournalWith
+    IO.println IO.FS.Handle.putStrLn IO.FS.Handle.flush
+
+/-- Build the `IO` orchestrator `PortsM IO` from `ioPortsHooks`. -/
+def ioPortsOf {JCfg Jnl LB : Type}
+    (loadJudge : String → IO JCfg)
+    (judgeTrail : JCfg → Option String)
+    (askJudge : JCfg → String → Nat → Feedback → Nat → IO Event)
+    (runTaskAgent : AgentSpec → IO.Ref Nat → Nat → AgentMode → IO Event)
+    (validateCloud : LungSpec.CloudLanderPlan.Config → String → String → IO Event)
+    (validateLocal : String → String → Array String → IO Event)
+    (pushCloud : LungSpec.CloudLanderPlan.Config → String → String → IO Event)
+    (pushLocal : String → String → Array String → IO Event)
+    (appendDurable : String → ByteArray → IO Unit)
+    (fileLog : String → LB)
+    (openJournalWith : LB → Option String → Bool → Bool → Bool → Option String → IO (Jnl × Array LungSpec.Entry))
+    (sp : Decoded) (prev rounds : IO.Ref Nat) (commit : IO.Ref (Option String)) (trace : IO.FS.Handle)
+    (cloudLander : Option LungSpec.CloudLanderPlan.Config := none) : IO (PortsM IO) :=
+  portsOfHooksM
+    (ioPortsHooks loadJudge judgeTrail askJudge runTaskAgent validateCloud validateLocal
+      pushCloud pushLocal appendDurable fileLog openJournalWith)
+    sp prev rounds commit trace cloudLander
+
+/-- Print a startup `Failure` to stderr in `IO` and return its exit code (`2`). -/
+def ioRefuse (f : Failure) : IO UInt32 :=
+  refuseM IO.eprintln f
+
+/-- Run `lung-orchestrate` in `IO` using `ioPortsHooks` and the supplied orchestrator runner `runOrch`. -/
+def ioMain {JCfg Jnl LB S : Type}
+    (loadJudge : String → IO JCfg)
+    (judgeTrail : JCfg → Option String)
+    (askJudge : JCfg → String → Nat → Feedback → Nat → IO Event)
+    (runTaskAgent : AgentSpec → IO.Ref Nat → Nat → AgentMode → IO Event)
+    (validateCloud : LungSpec.CloudLanderPlan.Config → String → String → IO Event)
+    (validateLocal : String → String → Array String → IO Event)
+    (pushCloud : LungSpec.CloudLanderPlan.Config → String → String → IO Event)
+    (pushLocal : String → String → Array String → IO Event)
+    (appendDurable : String → ByteArray → IO Unit)
+    (fileLog : String → LB)
+    (openJournalWith : LB → Option String → Bool → Bool → Bool → Option String → IO (Jnl × Array LungSpec.Entry))
+    (runOrch : VbmOrchestrator.Config → PortsM IO → IO S)
+    (args : List String) : IO UInt32 :=
+  mainWithHooksLiftM IO.eprintln
+    IO.FS.readFile IO.FS.createDirAll IO.getEnv
+    IO.FS.Handle.mk IO.mkRef IO.mkRef
+    (ioPortsHooks loadJudge judgeTrail askJudge runTaskAgent validateCloud validateLocal
+      pushCloud pushLocal appendDurable fileLog openJournalWith)
+    runOrch args
+
+/-- `ioPortsHooks` is `mkPortsHooksLiftM` specialized to `IO`, `ST.Ref`, `System.FilePath.isDir`, `IO.FS`, and `IO.println`. -/
+theorem ioPortsHooks_eq {JCfg Jnl LB : Type}
+    (loadJudge : String → IO JCfg) (judgeTrail : JCfg → Option String)
+    (askJudge : JCfg → String → Nat → Feedback → Nat → IO Event)
+    (runTaskAgent : AgentSpec → IO.Ref Nat → Nat → AgentMode → IO Event)
+    (validateCloud : LungSpec.CloudLanderPlan.Config → String → String → IO Event)
+    (validateLocal : String → String → Array String → IO Event)
+    (pushCloud : LungSpec.CloudLanderPlan.Config → String → String → IO Event)
+    (pushLocal : String → String → Array String → IO Event)
+    (appendDurable : String → ByteArray → IO Unit)
+    (fileLog : String → LB)
+    (openJournalWith : LB → Option String → Bool → Bool → Bool → Option String → IO (Jnl × Array LungSpec.Entry)) :
+    ioPortsHooks loadJudge judgeTrail askJudge runTaskAgent validateCloud validateLocal
+      pushCloud pushLocal appendDurable fileLog openJournalWith =
+    mkPortsHooksLiftM
+      IO.monoMsNow Std.Time.Timestamp.now System.FilePath.isDir
+      IO.mkRef ST.Ref.modify ST.Ref.get ST.Ref.modifyGet
+      ST.Ref.modify ST.Ref.get
+      loadJudge judgeTrail askJudge runTaskAgent
+      validateCloud validateLocal pushCloud pushLocal
+      IO.FS.createDirAll appendDurable fileLog openJournalWith
+      IO.println IO.FS.Handle.putStrLn IO.FS.Handle.flush := rfl
+
+/-- `ioPortsOf` delegates to `portsOfHooksM` with `ioPortsHooks`. -/
+theorem ioPortsOf_eq {JCfg Jnl LB : Type}
+    (loadJudge : String → IO JCfg) (judgeTrail : JCfg → Option String)
+    (askJudge : JCfg → String → Nat → Feedback → Nat → IO Event)
+    (runTaskAgent : AgentSpec → IO.Ref Nat → Nat → AgentMode → IO Event)
+    (validateCloud : LungSpec.CloudLanderPlan.Config → String → String → IO Event)
+    (validateLocal : String → String → Array String → IO Event)
+    (pushCloud : LungSpec.CloudLanderPlan.Config → String → String → IO Event)
+    (pushLocal : String → String → Array String → IO Event)
+    (appendDurable : String → ByteArray → IO Unit)
+    (fileLog : String → LB)
+    (openJournalWith : LB → Option String → Bool → Bool → Bool → Option String → IO (Jnl × Array LungSpec.Entry))
+    (sp : Decoded) (prev rounds : IO.Ref Nat) (commit : IO.Ref (Option String)) (trace : IO.FS.Handle)
+    (cloudLander : Option LungSpec.CloudLanderPlan.Config) :
+    ioPortsOf loadJudge judgeTrail askJudge runTaskAgent validateCloud validateLocal
+      pushCloud pushLocal appendDurable fileLog openJournalWith
+      sp prev rounds commit trace cloudLander =
+    portsOfHooksM
+      (ioPortsHooks loadJudge judgeTrail askJudge runTaskAgent validateCloud validateLocal
+        pushCloud pushLocal appendDurable fileLog openJournalWith)
+      sp prev rounds commit trace cloudLander := rfl
+
+/-- `ioRefuse` delegates to `refuseM IO.eprintln`. -/
+theorem ioRefuse_eq (f : Failure) :
+    ioRefuse f = refuseM IO.eprintln f := rfl
+
+/-- `ioMain` delegates to `mainWithHooksLiftM` with `IO` primitives and `ioPortsHooks`. -/
+theorem ioMain_eq {JCfg Jnl LB S : Type}
+    (loadJudge : String → IO JCfg) (judgeTrail : JCfg → Option String)
+    (askJudge : JCfg → String → Nat → Feedback → Nat → IO Event)
+    (runTaskAgent : AgentSpec → IO.Ref Nat → Nat → AgentMode → IO Event)
+    (validateCloud : LungSpec.CloudLanderPlan.Config → String → String → IO Event)
+    (validateLocal : String → String → Array String → IO Event)
+    (pushCloud : LungSpec.CloudLanderPlan.Config → String → String → IO Event)
+    (pushLocal : String → String → Array String → IO Event)
+    (appendDurable : String → ByteArray → IO Unit)
+    (fileLog : String → LB)
+    (openJournalWith : LB → Option String → Bool → Bool → Bool → Option String → IO (Jnl × Array LungSpec.Entry))
+    (runOrch : VbmOrchestrator.Config → PortsM IO → IO S)
+    (args : List String) :
+    ioMain loadJudge judgeTrail askJudge runTaskAgent validateCloud validateLocal
+      pushCloud pushLocal appendDurable fileLog openJournalWith runOrch args =
+    mainWithHooksLiftM IO.eprintln
+      IO.FS.readFile IO.FS.createDirAll IO.getEnv
+      IO.FS.Handle.mk IO.mkRef IO.mkRef
+      (ioPortsHooks loadJudge judgeTrail askJudge runTaskAgent validateCloud validateLocal
+        pushCloud pushLocal appendDurable fileLog openJournalWith)
+      runOrch args := rfl
+
+/-- `ioMain` refuses with `.usage` when given no arguments. -/
+theorem ioMain_nil {JCfg Jnl LB S : Type}
+    (loadJudge : String → IO JCfg) (judgeTrail : JCfg → Option String)
+    (askJudge : JCfg → String → Nat → Feedback → Nat → IO Event)
+    (runTaskAgent : AgentSpec → IO.Ref Nat → Nat → AgentMode → IO Event)
+    (validateCloud : LungSpec.CloudLanderPlan.Config → String → String → IO Event)
+    (validateLocal : String → String → Array String → IO Event)
+    (pushCloud : LungSpec.CloudLanderPlan.Config → String → String → IO Event)
+    (pushLocal : String → String → Array String → IO Event)
+    (appendDurable : String → ByteArray → IO Unit)
+    (fileLog : String → LB)
+    (openJournalWith : LB → Option String → Bool → Bool → Bool → Option String → IO (Jnl × Array LungSpec.Entry))
+    (runOrch : VbmOrchestrator.Config → PortsM IO → IO S) :
+    ioMain loadJudge judgeTrail askJudge runTaskAgent validateCloud validateLocal
+      pushCloud pushLocal appendDurable fileLog openJournalWith runOrch [] =
+    ioRefuse .usage := rfl
+
+/-- Non-vacuity: `ioPortsHooks`, `ioPortsOf`, `ioRefuse`, and `ioMain` witness concrete IO callbacks and `[]` refusal. -/
+example :
+    let lj : String → IO Unit := fun _ => pure ()
+    let jt : Unit → Option String := fun _ => none
+    let aj : Unit → String → Nat → Feedback → Nat → IO Event := fun _ _ _ _ _ => pure (.judged .unavailable)
+    let rta : AgentSpec → IO.Ref Nat → Nat → AgentMode → IO Event := fun _ _ _ _ => pure .cleaned
+    let vc : LungSpec.CloudLanderPlan.Config → String → String → IO Event := fun _ _ c => pure (.validated (.passed c))
+    let vl : String → String → Array String → IO Event := fun _ c _ => pure (.validated (.failed c))
+    let pc : LungSpec.CloudLanderPlan.Config → String → String → IO Event := fun _ _ s => pure (.pushed (.landed s))
+    let pl : String → String → Array String → IO Event := fun _ _ _ => pure (.pushed .baseMoved)
+    let ad : String → ByteArray → IO Unit := fun _ _ => pure ()
+    let fl : String → Unit := fun _ => ()
+    let oj : Unit → Option String → Bool → Bool → Bool → Option String → IO (Unit × Array LungSpec.Entry) :=
+      fun _ _ _ _ _ _ => pure ((), #[])
+    let ro : VbmOrchestrator.Config → PortsM IO → IO Unit := fun _ _ => pure ()
+    (ioPortsHooks lj jt aj rta vc vl pc pl ad fl oj).judgeTrail () = none ∧
+      ioMain lj jt aj rta vc vl pc pl ad fl oj ro [] = ioRefuse .usage :=
+  ⟨rfl, rfl⟩
+
 end LungSpec.OrchestrateMainRead

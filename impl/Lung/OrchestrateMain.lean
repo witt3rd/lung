@@ -29,33 +29,31 @@ abbrev RunSpec.ofJson : Json → Except String RunSpec :=
 
 export LungSpec.OrchestrateMainRead (cloudLanderConfigOfEnv)
 
-private abbrev portsHooks :
-    LungSpec.OrchestrateMainRead.PortsHooks IO (IO.Ref Nat) (IO.Ref (Option String)) Lung.OrchestrateJudge.Config Lung.Jnl.Journal IO.FS.Handle :=
-  LungSpec.OrchestrateMainRead.mkPortsHooksLiftM
-    IO.monoMsNow Std.Time.Timestamp.now System.FilePath.isDir
-    IO.mkRef ST.Ref.modify ST.Ref.get ST.Ref.modifyGet
-    ST.Ref.modify ST.Ref.get
+/-- The ports of the first deployment, delegating orchestration to `LungSpec.OrchestrateMainRead.ioPortsOf`. -/
+abbrev portsOf (sp : RunSpec) (prev rounds : IO.Ref Nat) (commit : IO.Ref (Option String)) (trace : IO.FS.Handle)
+    (cloudLander : Option Lung.CloudLander.Config := none) : IO Ports :=
+  LungSpec.OrchestrateMainRead.ioPortsOf
     Lung.OrchestrateJudge.configFromEnv LungSpec.JudgeSteps.Config.trail Lung.OrchestrateJudge.ask
     Lung.OrchestrateTaskAgent.runPort
     Lung.CloudLander.validatePort @Lung.OrchestrateLander.validatePort
     Lung.CloudLander.pushPort @Lung.OrchestrateLander.pushPort
-    IO.FS.createDirAll Lung.appendDurable
+    Lung.appendDurable
     Lung.Jnl.fileLog @Lung.Jnl.Journal.open
-    IO.println IO.FS.Handle.putStrLn IO.FS.Handle.flush
-
-/-- The ports of the first deployment, delegating orchestration to `LungSpec.OrchestrateMainRead.portsOfHooksM`. -/
-abbrev portsOf (sp : RunSpec) (prev : IO.Ref Nat) (rounds : IO.Ref Nat) (commit : IO.Ref (Option String)) (trace : IO.FS.Handle)
-    (cloudLander : Option Lung.CloudLander.Config := none) : IO Ports :=
-  LungSpec.OrchestrateMainRead.portsOfHooksM portsHooks sp prev rounds commit trace cloudLander
+    sp prev rounds commit trace cloudLander
 
 /-- Say why the entry does not start, and its exit code (`LungSpec.OrchestrateMainRead.Failure`). -/
 abbrev refuse : LungSpec.OrchestrateMainRead.Failure → IO UInt32 :=
-  LungSpec.OrchestrateMainRead.refuseM IO.eprintln
+  LungSpec.OrchestrateMainRead.ioRefuse
 
-def main (args : List String) : IO UInt32 :=
-  LungSpec.OrchestrateMainRead.mainWithHooksLiftM IO.eprintln
-    IO.FS.readFile IO.FS.createDirAll IO.getEnv
-    IO.FS.Handle.mk IO.mkRef IO.mkRef
-    portsHooks Lung.Orchestrate.run args
+/-- Entry point of `lung-orchestrate`, delegating to `LungSpec.OrchestrateMainRead.ioMain`. -/
+abbrev main : List String → IO UInt32 :=
+  LungSpec.OrchestrateMainRead.ioMain
+    Lung.OrchestrateJudge.configFromEnv LungSpec.JudgeSteps.Config.trail Lung.OrchestrateJudge.ask
+    Lung.OrchestrateTaskAgent.runPort
+    Lung.CloudLander.validatePort @Lung.OrchestrateLander.validatePort
+    Lung.CloudLander.pushPort @Lung.OrchestrateLander.pushPort
+    Lung.appendDurable
+    Lung.Jnl.fileLog @Lung.Jnl.Journal.open
+    Lung.Orchestrate.run
 
 end Lung.OrchestrateMain
