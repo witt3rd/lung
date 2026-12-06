@@ -75,27 +75,23 @@ class LungGatewayStream(llm.LLMStream):
 
         async with httpx.AsyncClient(timeout=None) as client:
             if self._parent.profile == "steward":
-                # 1. Start/continue turn on the shared Lung gateway (runs the real steward agent + tools + Postgres 0027)
-                send_res = await client.post(
+                # 1. Start/continue turn on the shared Lung gateway using direct SSE streaming
+                #    so assistant text arrives as soon as the turn completes (no second roundtrip).
+                stream_headers = {**headers, "accept": "text/event-stream"}
+                async with client.stream(
+                    "POST",
                     f"{self._parent.gateway_url}/v1/commands/send_chat",
-                    headers=headers,
+                    headers=stream_headers,
                     json={
                         "session_id": self._parent.session_id,
                         "steward": self._parent.steward,
                         "project": self._parent.project,
                         "text": user_text,
                     },
-                )
-                if not send_res.is_success:
-                    self._emit_text(req_id, f"Sorry, I could not reach the steward gateway (HTTP {send_res.status_code}).")
-                    return
-
-                # 2. Stream SSE events from /v1/views/chat.v1/stream until turnEnd/refusal
-                stream_url = (
-                    f"{self._parent.gateway_url}/v1/views/chat.v1/stream"
-                    f"?session_id={self._parent.session_id}&after_seq={self._parent.last_seq}"
-                )
-                async with client.stream("GET", stream_url, headers=headers) as sse:
+                ) as sse:
+                    if not sse.is_success:
+                        self._emit_text(req_id, f"Sorry, I could not reach the steward gateway (HTTP {sse.status_code}).")
+                        return
                     async for line in sse.aiter_lines():
                         if not line.startswith("data:"):
                             continue
@@ -121,11 +117,14 @@ class LungGatewayStream(llm.LLMStream):
                             return
             else:
                 # Product user (e.g. Ask Loamis): exact same SSE endpoint used by Web & Telegram
-                ask_url = f"{self._parent.app_url}/api/ask/sessions/{self._parent.session_id}/messages"
+                # Note: sanitize underscores -> hyphens so session_id satisfies strict [a-zA-Z0-9-]+ validators.
+                safe_sid = self._parent.session_id.replace("_", "-")
+                ask_url = f"{self._parent.app_url}/api/ask/sessions/{safe_sid}/messages"
                 async with client.stream("POST", ask_url, headers=headers, json={"text": user_text}) as sse:
                     if not sse.is_success:
                         self._emit_text(req_id, f"Sorry, I could not reach the assistant (HTTP {sse.status_code}).")
                         return
+                    emitted = False
                     async for line in sse.aiter_lines():
                         if not line.startswith("data:"):
                             continue
@@ -137,11 +136,15 @@ class LungGatewayStream(llm.LLMStream):
                             continue
                         kind = ev.get("kind")
                         if kind == "assistant" and isinstance(ev.get("text"), str) and ev["text"].strip():
+                            emitted = True
                             self._emit_text(req_id, ev["text"].strip())
                         elif kind == "turnEnd":
                             if ev.get("outcome") == "failed" and isinstance(ev.get("reason"), str):
+                                emitted = True
                                 self._emit_text(req_id, f"Sorry, I hit an error: {ev['reason']}")
                             return
+                    if not emitted:
+                        logger.warning("voice ask SSE returned 0 assistant chunks for url=%s", ask_url)
 
     def _emit_text(self, req_id: str, text: str) -> None:
         self._event_ch.send_nowait(

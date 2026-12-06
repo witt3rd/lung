@@ -1570,9 +1570,10 @@ export async function handleLungGateway(request: Request, cfg: EdgeGatewayConfig
 		const principalId = String(me.principal.principal_id ?? '');
 		const displayName = String(me.principal.display_name ?? me.principal.email ?? 'user');
 		const rand = crypto.randomUUID().slice(0, 8);
+		const profileSlug = requestedProfile.replace(/_/g, '-');
 		const roomName = typeof body.room_name === 'string' && /^[A-Za-z0-9._-]{3,80}$/.test(body.room_name)
 			? body.room_name
-			: `voice-${requestedProfile}-${rand}`;
+			: `voice-${profileSlug}-${rand}`;
 		const sessionId = typeof body.session_id === 'string' && /^[A-Za-z0-9._-]{3,80}$/.test(body.session_id)
 			? body.session_id
 			: roomName;
