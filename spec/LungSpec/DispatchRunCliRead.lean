@@ -136,6 +136,23 @@ def runWithHooksM {m : Type → Type} {ε : Type} {α β : Type} [Monad m] [Mona
     fileExists
     eprintln
 
+/-- `IO` effect-hook wrapper for `Lung.DispatchRunCli.main`: binds `IO.FS.readFile`, `IO.FS.removeFile`, `IO.FS.writeFile`, `System.FilePath.pathExists`, and `IO.eprintln` into `runWithHooksM`. -/
+def ioRunWithHooks {α β : Type}
+    (mkSpec : String → Nat → Nat → Nat → Nat → Nat → Nat → Option Nat →
+      Array String → String → Array (String × Option String) → String → String →
+      (VbmDispatcher.Report → Option Json → Nat → String) → (String → IO Unit) → α)
+    (superviseSpec : α → IO β)
+    (args : List String) : IO UInt32 :=
+  runWithHooksM
+    IO.FS.readFile
+    IO.FS.removeFile
+    (fun p s => IO.FS.writeFile p s)
+    (fun path => System.FilePath.pathExists path)
+    IO.eprintln
+    mkSpec
+    superviseSpec
+    args
+
 /-! ## What is proved -/
 
 /-- A text that is not JSON is refused with the parser's words. -/
@@ -445,5 +462,38 @@ example (text : String) (d : RunSpecRead.RunSpec) (htext : readText text = .ok d
       ["spec.json"] = Except.ok exitClosed := by
   rw [runWithHooksM_ok_exists _ _ _ _ _ _ "spec.json" text d rfl htext rfl]
   simp [bindSpec]; rfl
+
+/-- `ioRunWithHooks` unfolds directly to `runWithHooksM` with the standard `IO` filesystem and stderr hooks. -/
+theorem ioRunWithHooks_eq {α β : Type}
+    (mkSpec : String → Nat → Nat → Nat → Nat → Nat → Nat → Option Nat →
+      Array String → String → Array (String × Option String) → String → String →
+      (VbmDispatcher.Report → Option Json → Nat → String) → (String → IO Unit) → α)
+    (superviseSpec : α → IO β)
+    (args : List String) :
+    ioRunWithHooks mkSpec superviseSpec args =
+      runWithHooksM
+        IO.FS.readFile
+        IO.FS.removeFile
+        (fun p s => IO.FS.writeFile p s)
+        (fun path => System.FilePath.pathExists path)
+        IO.eprintln
+        mkSpec
+        superviseSpec
+        args := rfl
+
+/-- Under `ioRunWithHooks`, wrong CLI arguments print `usage` to stderr and return `exitRefused`. -/
+theorem ioRunWithHooks_badArgs {α β : Type}
+    (mkSpec : String → Nat → Nat → Nat → Nat → Nat → Nat → Option Nat →
+      Array String → String → Array (String × Option String) → String → String →
+      (VbmDispatcher.Report → Option Json → Nat → String) → (String → IO Unit) → α)
+    (superviseSpec : α → IO β)
+    (args : List String) (h : specPathOf args = .error usage) :
+    ioRunWithHooks mkSpec superviseSpec args = (do IO.eprintln usage; pure exitRefused) := by
+  simp [ioRunWithHooks, runWithHooksM, runM, h]
+
+example :
+    ioRunWithHooks (fun _ m g _ _ _ _ _ _ _ _ _ _ _ _ => (m, g)) (fun _ => pure ()) [] =
+      (do IO.eprintln usage; pure exitRefused) :=
+  ioRunWithHooks_badArgs _ _ [] rfl
 
 end LungSpec.DispatchRunCliRead
