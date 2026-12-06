@@ -1072,8 +1072,45 @@ def directProcessArgs (pol : LungSpec.Jail.Policy) (excerptBytes : Option Nat) (
   { toStdioConfig := pyStdio, cmd := LungSpec.Jail.guestCmd, args := #[script],
     cwd := some (System.FilePath.mk pol.workdir), env := (directGuestEnv pol excerptBytes).toArray }
 
+/-- Configuration for the Python sandbox (`Lung.Py.Config`). -/
+structure Config (m : Type → Type) where
+  store           : System.FilePath
+  workdir         : System.FilePath
+  skills          : Array (String × System.FilePath) := #[]
+  agentsSeen      : String := ""
+  workReadOnly    : Bool := false
+  protect         : Array System.FilePath := #[]
+  roExtra         : Array System.FilePath := #[]
+  pathExtra       : String := ""
+  network         : Bool := false
+  oauthDir        : String := ""
+  excerptBytes    : Option Nat := none
+  timeoutMs       : Nat := 120000
+  jail            : Option LungSpec.JailPort.JailConfig := none
+  procProgress    : Bool := false
+  wallMs          : Option Nat := none
+  judgeThresholds : Judge.Thresholds := Judge.Thresholds.default
+  judgeAsk        : Option (ProcProgress.Obs → List ProcProgress.Sample → m (List (String × Judge.Judgment))) := none
+
+/-- The jail policy a config states (paths as strings): plumbing only. -/
+def Config.policy {m : Type → Type} (cfg : Config m) : LungSpec.Jail.Policy :=
+  { store := cfg.store.toString, workdir := cfg.workdir.toString, skills := (cfg.skills.map fun (m, d) => (m, d.toString)).toList,
+    agentsSeen := cfg.agentsSeen, workReadOnly := cfg.workReadOnly, protect := (cfg.protect.map (·.toString)).toList,
+    roExtra := (cfg.roExtra.map (·.toString)).toList, pathExtra := cfg.pathExtra, network := cfg.network, oauthDir := cfg.oauthDir }
+
+/-- The argv of the jail (`LungSpec.Jail.argv`). -/
+def bwrapArgs {m : Type → Type} (cfg : Config m) (home : String) : Array String :=
+  (LungSpec.Jail.argv cfg.policy home).toArray
+
+/-- Live sandbox state (`Lung.Py.Sandbox`), parameterized over effect monad `m`, child handle `Child`, and ref `R`. -/
+structure Sandbox (m : Type → Type) (Child : IO.Process.StdioConfig → Type) (R : Type → Type) where
+  cfg     : Config m
+  child   : R (Option (Child pyStdio))
+  n       : R Nat
+  samples : R (List ProcProgress.Sample)
+
 /-- Effect-port bundle for `Lung.Py` (`gitCommonDir`, `jailPolicy`, `spawn`, `close`, `settle`,
-`readProcSnap`, `askProcJudge`, and `strike`), keeping all monadic adapter lambdas in `LungSpec`. -/
+`readProcSnap`, `askProcJudge`, `Sandbox.new`, and `strike`), keeping all monadic adapter lambdas in `LungSpec`. -/
 structure PyHooks (m : Type → Type) (Child : IO.Process.StdioConfig → Type) (Handle : Type)
     (R : Type → Type) (Tsk : Type) where
   pathExists        : String → m Bool
@@ -1082,6 +1119,7 @@ structure PyHooks (m : Type → Type) (Child : IO.Process.StdioConfig → Type) 
   readOpt           : String → m (Option String)
   readDirNamesOpt   : String → m (List String)
   writeFile         : String → String → m Unit
+  createDirAll      : String → m Unit
   getEnv            : String → m (Option String)
   cloudConfigFromEnv : m (Option LungSpec.JailPort.JailConfig)
   prepareGuestSpawn : LungSpec.JailPort.JailConfig → String → List String → String → m Bool
@@ -1092,6 +1130,7 @@ structure PyHooks (m : Type → Type) (Child : IO.Process.StdioConfig → Type) 
   startWait         : Child pyStdio → m Tsk
   hasFinished       : Tsk → m Bool
   waitTask          : Tsk → m (Option String)
+  mkRef             : ∀ {α : Type}, α → m (R α)
   refGet            : ∀ {α : Type}, R α → m α
   refSet            : ∀ {α : Type}, R α → α → m Unit
   refModify         : ∀ {α : Type}, R α → (α → α) → m Unit
@@ -1112,6 +1151,7 @@ def mkPyHooks {m base : Type → Type} {Child : IO.Process.StdioConfig → Type}
     (readFile : System.FilePath → m String)
     (readDir : System.FilePath → m (Array IO.FS.DirEntry))
     (writeFile : System.FilePath → String → m Unit)
+    (createDirAll : System.FilePath → m Unit)
     (getEnv : String → base (Option String))
     (cloudConfigFromEnv : m (Option LungSpec.JailPort.JailConfig))
     (prepareGuestSpawn : LungSpec.JailPort.JailConfig → String → List String → String → m Bool)
@@ -1127,6 +1167,7 @@ def mkPyHooks {m base : Type → Type} {Child : IO.Process.StdioConfig → Type}
     (asTask : m String → Task.Priority → base Tsk)
     (hasFinished : Tsk → base Bool)
     (rawWait : Tsk → base (Except εT String))
+    (mkRef : ∀ {α : Type}, α → base (R α))
     (refGet : ∀ {α : Type}, R α → m α)
     (refSet : ∀ {α : Type}, R α → α → m Unit)
     (refModify : ∀ {α : Type}, R α → (α → α) → m Unit)
@@ -1144,6 +1185,7 @@ def mkPyHooks {m base : Type → Type} {Child : IO.Process.StdioConfig → Type}
   readOpt := fun p => try pure (some (← readFile ⟨p⟩)) catch _ => pure none
   readDirNamesOpt := fun p => try pure ((← readDir ⟨p⟩).toList.map (·.fileName)) catch _ => pure []
   writeFile := fun p s => writeFile ⟨p⟩ s
+  createDirAll := fun p => createDirAll ⟨p⟩
   getEnv := fun k => liftM (getEnv k)
   cloudConfigFromEnv := cloudConfigFromEnv
   prepareGuestSpawn := prepareGuestSpawn
@@ -1164,6 +1206,7 @@ def mkPyHooks {m base : Type → Type} {Child : IO.Process.StdioConfig → Type}
     match ← liftM (rawWait t) with
     | .error _ => pure none
     | .ok line => pure (some line)
+  mkRef := fun a => liftM (mkRef a)
   refGet := refGet
   refSet := refSet
   refModify := refModify
@@ -1243,6 +1286,45 @@ def askProcJudgeH {m : Type → Type} [Monad m] {Child : IO.Process.StdioConfig 
   askProcJudgeM h.judgeConfig (fun url key b body => h.judgeSend url key b (some body))
     h.judgeTrailPath h.judgeAppendRecord t obs hist w
 
+/-- Create a `Sandbox` over effect ports (`createDirAll`, `mkRef`). -/
+def sandboxNewM {m : Type → Type} [Monad m] {Child : IO.Process.StdioConfig → Type} {R : Type → Type}
+    (createDirAll : String → m Unit)
+    (mkRef : ∀ {α : Type}, α → m (R α))
+    (cfg : Config m) : m (Sandbox m Child R) := do
+  createDirAll cfg.store.toString
+  createDirAll cfg.workdir.toString
+  pure { cfg, child := ← mkRef none, n := ← mkRef 0, samples := ← mkRef [] }
+
+/-- Hook-bundled `sandboxNewM`. -/
+def sandboxNewH {m : Type → Type} [Monad m] {Child : IO.Process.StdioConfig → Type} {Handle : Type}
+    {R : Type → Type} {Tsk : Type}
+    (h : PyHooks m Child Handle R Tsk) (cfg : Config m) : m (Sandbox m Child R) :=
+  sandboxNewM h.createDirAll h.mkRef cfg
+
+/-- Hook-bundled `jailPolicyH` on a `Config`. -/
+def configJailPolicyH {m : Type → Type} [Monad m] {Child : IO.Process.StdioConfig → Type} {Handle : Type}
+    {R : Type → Type} {Tsk : Type}
+    (h : PyHooks m Child Handle R Tsk) (cfg : Config m) : m LungSpec.Jail.Policy :=
+  jailPolicyH h cfg.policy
+
+/-- Hook-bundled `spawnH` on a `Sandbox`. -/
+def sandboxSpawnH {m : Type → Type} [Monad m] {Child : IO.Process.StdioConfig → Type} {Handle : Type}
+    {R : Type → Type} {Tsk : Type}
+    (h : PyHooks m Child Handle R Tsk) (guestSource : String) (sb : Sandbox m Child R) : m (Child pyStdio) :=
+  spawnH h guestSource sb.child sb.cfg.policy sb.cfg.jail sb.cfg.excerptBytes (sb.cfg.store / "guest.py").toString
+
+/-- Hook-bundled `closeH` on a `Sandbox`. -/
+def sandboxCloseH {m : Type → Type} [Monad m] {Child : IO.Process.StdioConfig → Type} {Handle : Type}
+    {R : Type → Type} {Tsk : Type}
+    (h : PyHooks m Child Handle R Tsk) (sb : Sandbox m Child R) : m Unit :=
+  closeH h sb.child
+
+/-- Hook-bundled `settleH` on a `Sandbox`. -/
+def sandboxSettleH {m : Type → Type} [Monad m] {Child : IO.Process.StdioConfig → Type} {Handle : Type}
+    {R : Type → Type} {Tsk : Type}
+    (h : PyHooks m Child Handle R Tsk) (sb : Sandbox m Child R) (v : Verdict) : m Reply :=
+  settleH h sb.child v
+
 /-- Hook-bundled `strikeM`. -/
 def strikeH {m : Type → Type} [Monad m] {Child : IO.Process.StdioConfig → Type} {Handle : Type}
     {R : Type → Type} {Tsk : Type}
@@ -1274,7 +1356,56 @@ def strikeH {m : Type → Type} [Monad m] {Child : IO.Process.StdioConfig → Ty
     (settleH h childRef)
     procProgressCfg wallMs thresholds timeoutMs code
 
+/-- Hook-bundled `strikeH` on a `Sandbox`. -/
+def sandboxStrikeH {m : Type → Type} [Monad m] {Child : IO.Process.StdioConfig → Type} {Handle : Type}
+    {R : Type → Type} {Tsk : Type}
+    (h : PyHooks m Child Handle R Tsk) (guestSource : String) (sb : Sandbox m Child R) (code : String) : m Reply :=
+  strikeH h guestSource sb.child sb.n sb.samples sb.cfg.policy sb.cfg.jail sb.cfg.excerptBytes
+    (sb.cfg.store / "guest.py").toString sb.cfg.procProgress sb.cfg.wallMs sb.cfg.judgeThresholds
+    sb.cfg.judgeAsk sb.cfg.timeoutMs code
+
 /-! ### Hook-bundle theorems and non-vacuity witnesses (`PyHooks`) -/
+
+theorem config_policy_store {m : Type → Type} (cfg : Config m) :
+    cfg.policy.store = cfg.store.toString := rfl
+
+theorem config_policy_workdir {m : Type → Type} (cfg : Config m) :
+    cfg.policy.workdir = cfg.workdir.toString := rfl
+
+theorem config_policy_workReadOnly {m : Type → Type} (cfg : Config m) :
+    cfg.policy.workReadOnly = cfg.workReadOnly := rfl
+
+theorem config_policy_network {m : Type → Type} (cfg : Config m) :
+    cfg.policy.network = cfg.network := rfl
+
+theorem bwrapArgs_toList {m : Type → Type} (cfg : Config m) (home : String) :
+    (bwrapArgs cfg home).toList = LungSpec.Jail.argv cfg.policy home := rfl
+
+theorem sandboxNewM_fields {m : Type → Type} [Monad m] [LawfulMonad m]
+    {Child : IO.Process.StdioConfig → Type} {R : Type → Type}
+    (createDirAll : String → m Unit)
+    (mkRef : ∀ {α : Type}, α → m (R α))
+    (cfg : Config m)
+    (rc : R (Option (Child pyStdio))) (rn : R Nat) (rs : R (List ProcProgress.Sample))
+    (hdir : ∀ p, createDirAll p = pure ())
+    (hc : mkRef (none : Option (Child pyStdio)) = pure rc)
+    (hn : mkRef (0 : Nat) = pure rn)
+    (hs : mkRef ([] : List ProcProgress.Sample) = pure rs) :
+    sandboxNewM createDirAll mkRef cfg = pure { cfg, child := rc, n := rn, samples := rs } := by
+  simp [sandboxNewM, hdir, hc, hn, hs]
+
+theorem sandboxNewH_fields {m : Type → Type} [Monad m] [LawfulMonad m]
+    {Child : IO.Process.StdioConfig → Type} {Handle : Type} {R : Type → Type} {Tsk : Type}
+    (h : PyHooks m Child Handle R Tsk) (cfg : Config m)
+    (rc : R (Option (Child pyStdio))) (rn : R Nat) (rs : R (List ProcProgress.Sample))
+    (hdir : ∀ p, h.createDirAll p = pure ())
+    (hc : h.mkRef (none : Option (Child pyStdio)) = pure rc)
+    (hn : h.mkRef (0 : Nat) = pure rn)
+    (hs : h.mkRef ([] : List ProcProgress.Sample) = pure rs) :
+    sandboxNewH h cfg = pure { cfg, child := rc, n := rn, samples := rs } :=
+  sandboxNewM_fields h.createDirAll h.mkRef cfg rc rn rs hdir hc hn hs
+
+
 
 theorem gitCommonDirH_absent {m : Type → Type} [Monad m] [LawfulMonad m]
     {Child : IO.Process.StdioConfig → Type} {Handle : Type} {R : Type → Type} {Tsk : Type}
@@ -1407,6 +1538,59 @@ theorem strikeH_unsent {m : Type → Type} [Monad m] [LawfulMonad m]
     (h.refGet samplesRef) (fun s => h.refModify samplesRef (· ++ [s])) (readProcSnapH h) _ h.sleep10
     (settleH h childRef) procProgressCfg wallMs thresholds timeoutMs code
 
+theorem configJailPolicyH_plain_all_exist {m : Type → Type} [Monad m] [LawfulMonad m]
+    {Child : IO.Process.StdioConfig → Type} {Handle : Type} {R : Type → Type} {Tsk : Type}
+    (h : PyHooks m Child Handle R Tsk) (cfg : Config m)
+    (hpe : h.pathExists = fun _ => pure true)
+    (hdir : h.isDir = fun _ => pure true) :
+    configJailPolicyH h cfg = pure (LungSpec.Jail.withGit cfg.policy none) :=
+  jailPolicyH_plain_all_exist h cfg.policy hpe hdir
+
+theorem sandboxSpawnH_no_jail {m : Type → Type} [Monad m] [LawfulMonad m]
+    {Child : IO.Process.StdioConfig → Type} {Handle : Type} {R : Type → Type} {Tsk : Type}
+    (h : PyHooks m Child Handle R Tsk) (guestSource : String) (sb : Sandbox m Child R) (home : String)
+    (hnone : sb.cfg.jail = none)
+    (hc : h.cloudConfigFromEnv = pure none)
+    (hhome : h.getEnv "HOME" = pure (some home))
+    (hpe : h.pathExists = fun _ => pure true)
+    (hdir : h.isDir = fun _ => pure true) :
+    sandboxSpawnH h guestSource sb =
+      (do
+        h.writeFile (sb.cfg.store / "guest.py").toString guestSource
+        let c ← h.spawn (bwrapProcessArgs (LungSpec.Jail.withGit sb.cfg.policy none) home sb.cfg.excerptBytes
+          (sb.cfg.store / "guest.py").toString)
+        h.refSet sb.child (some c)
+        pure c) := by
+  unfold sandboxSpawnH
+  rw [hnone]
+  exact spawnH_no_jail h guestSource sb.child sb.cfg.policy sb.cfg.excerptBytes
+    (sb.cfg.store / "guest.py").toString home hc hhome hpe hdir
+
+theorem sandboxCloseH_none {m : Type → Type} [Monad m] [LawfulMonad m]
+    {Child : IO.Process.StdioConfig → Type} {Handle : Type} {R : Type → Type} {Tsk : Type}
+    (h : PyHooks m Child Handle R Tsk) (sb : Sandbox m Child R)
+    (hget : h.refGet sb.child = pure none) :
+    sandboxCloseH h sb = pure () :=
+  closeH_none h sb.child hget
+
+theorem sandboxSettleH_late {m : Type → Type} [Monad m] [LawfulMonad m]
+    {Child : IO.Process.StdioConfig → Type} {Handle : Type} {R : Type → Type} {Tsk : Type}
+    (h : PyHooks m Child Handle R Tsk) (sb : Sandbox m Child R) (t : Nat) :
+    sandboxSettleH h sb (late t) = (do sandboxCloseH h sb; pure (late t).reply) :=
+  settleH_late h sb.child t
+
+theorem sandboxStrikeH_unsent {m : Type → Type} [Monad m] [LawfulMonad m]
+    {Child : IO.Process.StdioConfig → Type} {Handle : Type} {R : Type → Type} {Tsk : Type}
+    (h : PyHooks m Child Handle R Tsk) (guestSource : String) (sb : Sandbox m Child R)
+    (code : String) (c : Child pyStdio) (id : Nat)
+    (hchild : h.refGet sb.child = pure (some c))
+    (hn : h.refModifyGet sb.n (fun n => (n, n + 1)) = pure id)
+    (hsend : h.sendLine = fun _ _ => pure false) :
+    sandboxStrikeH h guestSource sb code = sandboxSettleH h sb unsent :=
+  strikeH_unsent h guestSource sb.child sb.n sb.samples sb.cfg.policy sb.cfg.jail sb.cfg.excerptBytes
+    (sb.cfg.store / "guest.py").toString sb.cfg.procProgress sb.cfg.wallMs sb.cfg.judgeThresholds
+    sb.cfg.judgeAsk sb.cfg.timeoutMs code c id hchild hn hsend
+
 /- Non-vacuity witnesses for `PyHooks`, `mkPyHooks`, and `*H`: -/
 private def samplePyHooks (line? : Option String := some "{\"ok\":true,\"value\":2,\"stdout\":\"\",\"stderr\":\"\",\"error\":null}") :
     PyHooks (Except String) (fun _ => String) Unit (fun α => α) Unit :=
@@ -1416,6 +1600,7 @@ private def samplePyHooks (line? : Option String := some "{\"ok\":true,\"value\"
     (readFile := fun _ => Except.error "enoent")
     (readDir := fun _ => Except.ok #[])
     (writeFile := fun _ _ => Except.ok ())
+    (createDirAll := fun _ => Except.ok ())
     (getEnv := fun _ => none)
     (cloudConfigFromEnv := Except.ok none)
     (prepareGuestSpawn := fun _ _ _ _ => Except.ok false)
@@ -1431,6 +1616,7 @@ private def samplePyHooks (line? : Option String := some "{\"ok\":true,\"value\"
     (asTask := fun _ _ => ())
     (hasFinished := fun _ => true)
     (rawWait := fun _ => match line? with | some l => Except.ok l | none => Except.error "eof")
+    (mkRef := fun a => a)
     (refGet := fun x => Except.ok x)
     (refSet := fun _ _ => Except.ok ())
     (refModify := fun _ _ => Except.ok ())
@@ -1466,6 +1652,18 @@ example : askProcJudgeH (samplePyHooks) Judge.Thresholds.default { kind := .stri
 
 #guard (match strikeH (samplePyHooks) "guest" (some "bwrap") 1 [] { store := "/s", workdir := "/w" } none none
       "/s/guest.py" false none Judge.Thresholds.default none 1000 "1+1" with
+    | .ok r => r.ok
+    | .error _ => false) == true
+
+#guard (bwrapArgs (m := Except String) { store := "/s", workdir := "/w" } "/home/u").toList ==
+    LungSpec.Jail.argv { store := "/s", workdir := "/w" } "/home/u"
+
+example : (match sandboxNewH (samplePyHooks) { store := "/s", workdir := "/w" } with
+    | .ok sb => sb.cfg.store.toString
+    | .error _ => "") = "/s" := rfl
+
+#guard (match sandboxStrikeH (samplePyHooks) "guest"
+      { cfg := { store := "/s", workdir := "/w" }, child := some "bwrap", n := 1, samples := [] } "1+1" with
     | .ok r => r.ok
     | .error _ => false) == true
 
