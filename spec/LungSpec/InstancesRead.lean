@@ -30,6 +30,7 @@ Here both the pure projections and the monadic orchestration (`homeM`, `offActiv
   - `homeM`, `offActiveM`: resolve `$LUNG_HOME/instances` (`homeM_eq`, `homeM_lungHome_set`) and `$LUNG_HOME/queue.off` (`offActiveM_eq`).
   - `envMsM`, `boundsM`, `readBeatM`: read millisecond bounds (`envMsM_none`, `boundsM_default`) and `<journal>.beat` (`readBeatM_none`, `readBeatM_some`).
   - `emitBeatM`, `beatLoopStepM`, `beatLoopM`, `startBeatM`: atomic `<journal>.beat.tmp` -> `<journal>.beat` emission (`emitBeatM_eq`), sidecar sleep/emit step (`beatLoopStepM_wait`, `beatLoopStepM_emit`), and clean-exit finalizer (`startBeatM_eq`).
+  - `InstanceHooks`, `mkInstanceHooks`, and `*H` wrappers (`homeH`, `offActiveH`, `entriesH`, `registerH`, `listH`, `boundsH`, `progressVerdictH`, `readBeatH`, `startBeatH`, `lsRowsH`, `retireH`, `stopH`, `stopAllH`): hook-bundle wrappers with equational theorems (`*H_eq`, `mkInstanceHooks_getEnv`, `mkInstanceHooks_fail`) and non-vacuity witnesses (`sampleInstanceHooks`).
 
 What is **not** proved: that `Lung.Instances` binds real OS filesystem, lock, clock, and inbox ports faithfully (`Lung.InstancesCheck` tests the binary/FS boundary). -/
 namespace LungSpec.InstancesRead
@@ -717,5 +718,391 @@ example :
       "leaving", "wait",
       "prog:2:100", "write:/j.beat.tmp", "rename:/j.beat.tmp->/j.beat"
     ])
+
+
+/-! ### Hook-bundle wrappers (`InstanceHooks`) -/
+
+/-- Port bundle for `Lung.Instances`, decoupling `impl/` from building wrapper lambdas around
+`homeM`, `offActiveM`, `boundsM`, `readBeatM`, `entriesM`, `registerM`, `listM`, `progressVerdictM`,
+`lsRowsM`, `retireM`, `stopM`, `stopAllM`, and `startBeatM`. -/
+structure InstanceHooks (m : Type → Type) (Tsk : Type) where
+  getEnv          : String → m (Option String)
+  pathExists      : System.FilePath → m Bool
+  sortedNames     : System.FilePath → m (List String)
+  readFile        : System.FilePath → m String
+  readFileOpt     : System.FilePath → m (Option String)
+  createDirAll    : System.FilePath → m Unit
+  realPathOrDot   : System.FilePath → m System.FilePath
+  realPathOrSelf  : String → m System.FilePath
+  monoMsNow       : m Nat
+  writeFile       : System.FilePath → String → m Unit
+  renameFile      : System.FilePath → System.FilePath → m Unit
+  monoNanosNow    : m Nat
+  wallMs          : m Nat
+  judgeConfig     : m LungSpec.JudgeRead.Config
+  sendJudge       : String → String → UInt32 → Option String → m (Option Json)
+  println         : String → m Unit
+  sendInbox       : System.FilePath → String → String → m Bool
+  defaultLive     : String → m Bool
+  initRefs        : Nat → Nat → m (m (Nat × Nat) × (Nat → Nat → m Unit) × m Nat)
+  isLeaving       : m Bool
+  setLeaving      : m Unit
+  sleep100        : m Unit
+  spawnDedicated  : m Unit → m Tsk
+  waitTask        : Tsk → m Unit
+  tryEmit         : (Bool → m Unit) → m Unit
+  fail            : {α : Type} → String → m α
+
+/-- Build an `InstanceHooks m Tsk` from raw `BaseIO`/`IO`-style primitives without wrapper lambdas in `impl/`. -/
+def mkInstanceHooks {m base : Type → Type} {ε Tsk R : Type} {Ref : Type → Type}
+    [Monad m] [MonadExcept ε m] [MonadLiftT base m]
+    (getEnv : String → base (Option String))
+    (pathExists : System.FilePath → base Bool)
+    (sortedEntries : System.FilePath → m (Array IO.FS.DirEntry))
+    (readFile : System.FilePath → m String)
+    (createDirAll : System.FilePath → m Unit)
+    (realPath : System.FilePath → m System.FilePath)
+    (monoMsNow : base Nat)
+    (writeFile : System.FilePath → String → m Unit)
+    (renameFile : System.FilePath → System.FilePath → m Unit)
+    (monoNanosNow : base Nat)
+    (wallMs : m Nat)
+    (judgeConfig : m LungSpec.JudgeRead.Config)
+    (sendJudge : String → String → UInt32 → Option String → m (Option Json))
+    (println : String → m Unit)
+    (sendInbox : System.FilePath → String → String → m Bool)
+    (defaultLive : String → m Bool)
+    (mkRef : {α : Type} → α → base (Ref α))
+    (getRef : {α : Type} → Ref α → base α)
+    (setRef : {α : Type} → Ref α → α → base Unit)
+    (modifyGetRef : {α β : Type} → Ref α → (α → β × α) → base β)
+    (getLeaving : base Bool)
+    (setLeaving : Bool → base Unit)
+    (sleep : UInt32 → base Unit)
+    (spawnDedicated : m Unit → base Tsk)
+    (waitTask : Tsk → base R)
+    (mkErr : String → ε) : InstanceHooks m Tsk where
+  getEnv := fun k => liftM (getEnv k)
+  pathExists := fun p => liftM (pathExists p)
+  sortedNames := fun d => (fun arr => arr.toList.map (·.fileName)) <$> sortedEntries d
+  readFile := readFile
+  readFileOpt := fun p => tryCatch (some <$> readFile p) (fun _ => pure none)
+  createDirAll := createDirAll
+  realPathOrDot := fun p => tryCatch (realPath p) (fun _ => pure ".")
+  realPathOrSelf := fun s => tryCatch (realPath (System.FilePath.mk s)) (fun _ => pure (System.FilePath.mk s))
+  monoMsNow := liftM monoMsNow
+  writeFile := writeFile
+  renameFile := renameFile
+  monoNanosNow := liftM monoNanosNow
+  wallMs := wallMs
+  judgeConfig := judgeConfig
+  sendJudge := sendJudge
+  println := println
+  sendInbox := sendInbox
+  defaultLive := defaultLive
+  initRefs := fun c0 t0 => do
+    let prog ← liftM (mkRef (c0, t0))
+    let seq ← liftM (mkRef (0 : Nat))
+    pure (liftM (getRef prog), fun c t => liftM (setRef prog (c, t)), liftM (modifyGetRef seq fun q => (q, q + 1)))
+  isLeaving := liftM getLeaving
+  setLeaving := liftM (setLeaving true)
+  sleep100 := liftM (sleep 100)
+  spawnDedicated := fun act => liftM (spawnDedicated act)
+  waitTask := fun t => do let _ ← liftM (waitTask t); pure ()
+  tryEmit := fun emit => tryCatch (emit false) (fun _ => pure ())
+  fail := fun msg => throw (mkErr msg)
+
+/-- Hook-bundled `homeM`. -/
+def homeH {m : Type → Type} [Monad m] {Tsk : Type} (h : InstanceHooks m Tsk) : m System.FilePath :=
+  homeM h.getEnv
+
+/-- Hook-bundled `offActiveM`. -/
+def offActiveH {m : Type → Type} [Monad m] {Tsk : Type} (h : InstanceHooks m Tsk) : m Bool :=
+  offActiveM h.getEnv h.pathExists
+
+/-- Hook-bundled `entriesM`. -/
+def entriesH {m : Type → Type} [Monad m] {Tsk : Type} (h : InstanceHooks m Tsk)
+    (dir : System.FilePath) : m (Array Instance) :=
+  entriesM h.pathExists h.sortedNames h.readFile dir
+
+/-- Hook-bundled `registerM`. -/
+def registerH {m : Type → Type} [Monad m] {Tsk : Type} (h : InstanceHooks m Tsk)
+    (dir : System.FilePath) (role journal inbox : String) : m Instance :=
+  registerM h.createDirAll h.realPathOrDot (entriesH h) h.monoMsNow h.writeFile h.fail dir role journal inbox
+
+/-- Hook-bundled `listM`. -/
+def listH {m : Type → Type} [Monad m] {Tsk : Type} (h : InstanceHooks m Tsk)
+    (dir : System.FilePath) (live : String → m Bool := h.defaultLive) : m (Array (Instance × Bool)) :=
+  listM (entriesH h) live dir
+
+/-- Hook-bundled `boundsM`. -/
+def boundsH {m : Type → Type} [Monad m] {Tsk : Type} (h : InstanceHooks m Tsk) :
+    m LungSpec.HeartbeatProgress.Bounds :=
+  boundsM h.getEnv
+
+/-- Hook-bundled `progressVerdictM`. -/
+def progressVerdictH {m : Type → Type} [Monad m] {Tsk : Type} (h : InstanceHooks m Tsk)
+    (i : Instance) (live : Bool) (beat : Option LungSpec.Heartbeat.Beat) (now : Nat) :
+    m LungSpec.ProcProgress.Verdict :=
+  progressVerdictM h.judgeConfig h.sendJudge LungSpec.Judge.Thresholds.default i live beat now
+
+/-- Hook-bundled `readBeatM`. -/
+def readBeatH {m : Type → Type} [Monad m] {Tsk : Type} (h : InstanceHooks m Tsk)
+    (journal : String) : m (Option LungSpec.Heartbeat.Beat) :=
+  readBeatM h.readFileOpt journal
+
+/-- Hook-bundled `startBeatM` with `beatLoopM` sidecar loop. -/
+def startBeatH {m : Type → Type} [Monad m] {Tsk : Type} (h : InstanceHooks m Tsk)
+    (jrCount : m Nat) (jrHead : m String) (journal : String) : m (m Unit) :=
+  startBeatM h.getEnv jrCount h.wallMs h.initRefs jrHead h.writeFile h.renameFile
+    (fun period step => h.spawnDedicated (beatLoopM h.isLeaving h.sleep100 step period 0))
+    h.setLeaving h.waitTask h.tryEmit journal
+
+/-- Hook-bundled `lsRowsM`. -/
+def lsRowsH {m : Type → Type} [Monad m] {Tsk : Type} (h : InstanceHooks m Tsk)
+    (dir : System.FilePath) : m UInt32 :=
+  lsRowsM h.wallMs (fun d => listH h d) (readBeatH h) h.pathExists (boundsH h) (progressVerdictH h) h.println dir
+
+/-- Hook-bundled `retireM`. -/
+def retireH {m : Type → Type} [Monad m] {Tsk : Type} (h : InstanceHooks m Tsk)
+    (dir : System.FilePath) (id : String) : m Bool :=
+  retireM (fun d => listH h d) h.writeFile dir id
+
+/-- Hook-bundled `stopM`. -/
+def stopH {m : Type → Type} [Monad m] {Tsk : Type} (h : InstanceHooks m Tsk)
+    (dir : System.FilePath) (id reason : String) (live : String → m Bool := h.defaultLive) :
+    m (Except String Unit) :=
+  stopM (fun d l => listH h d l) h.monoNanosNow
+    (fun ib itemId text => h.sendInbox (System.FilePath.mk ib) itemId text)
+    dir id reason live
+
+/-- Hook-bundled `stopAllM`. -/
+def stopAllH {m : Type → Type} [Monad m] {Tsk : Type} (h : InstanceHooks m Tsk)
+    (dir : System.FilePath) (below : String) (live : String → m Bool := h.defaultLive) :
+    m (List String) :=
+  stopAllM (fun d l => listH h d l) h.realPathOrSelf h.pathExists (fun d i r l => stopH h d i r l) dir below live
+
+/-! ### Hook-bundle theorems and non-vacuity witnesses (`InstanceHooks`) -/
+
+theorem homeH_eq {m : Type → Type} [Monad m] {Tsk : Type} (h : InstanceHooks m Tsk) :
+    homeH h = homeM h.getEnv := rfl
+
+theorem offActiveH_eq {m : Type → Type} [Monad m] {Tsk : Type} (h : InstanceHooks m Tsk) :
+    offActiveH h = offActiveM h.getEnv h.pathExists := rfl
+
+theorem entriesH_eq {m : Type → Type} [Monad m] {Tsk : Type} (h : InstanceHooks m Tsk)
+    (dir : System.FilePath) :
+    entriesH h dir = entriesM h.pathExists h.sortedNames h.readFile dir := rfl
+
+theorem registerH_eq {m : Type → Type} [Monad m] {Tsk : Type} (h : InstanceHooks m Tsk)
+    (dir : System.FilePath) (role journal inbox : String) :
+    registerH h dir role journal inbox =
+      registerM h.createDirAll h.realPathOrDot (entriesH h) h.monoMsNow h.writeFile h.fail dir role journal inbox := rfl
+
+theorem listH_eq {m : Type → Type} [Monad m] {Tsk : Type} (h : InstanceHooks m Tsk)
+    (dir : System.FilePath) (live : String → m Bool) :
+    listH h dir live = listM (entriesH h) live dir := rfl
+
+theorem boundsH_eq {m : Type → Type} [Monad m] {Tsk : Type} (h : InstanceHooks m Tsk) :
+    boundsH h = boundsM h.getEnv := rfl
+
+theorem progressVerdictH_eq {m : Type → Type} [Monad m] {Tsk : Type} (h : InstanceHooks m Tsk)
+    (i : Instance) (live : Bool) (beat : Option LungSpec.Heartbeat.Beat) (now : Nat) :
+    progressVerdictH h i live beat now =
+      progressVerdictM h.judgeConfig h.sendJudge LungSpec.Judge.Thresholds.default i live beat now := rfl
+
+theorem readBeatH_eq {m : Type → Type} [Monad m] {Tsk : Type} (h : InstanceHooks m Tsk)
+    (journal : String) :
+    readBeatH h journal = readBeatM h.readFileOpt journal := rfl
+
+theorem startBeatH_eq {m : Type → Type} [Monad m] {Tsk : Type} (h : InstanceHooks m Tsk)
+    (jrCount : m Nat) (jrHead : m String) (journal : String) :
+    startBeatH h jrCount jrHead journal =
+      startBeatM h.getEnv jrCount h.wallMs h.initRefs jrHead h.writeFile h.renameFile
+        (fun period step => h.spawnDedicated (beatLoopM h.isLeaving h.sleep100 step period 0))
+        h.setLeaving h.waitTask h.tryEmit journal := rfl
+
+theorem lsRowsH_eq {m : Type → Type} [Monad m] {Tsk : Type} (h : InstanceHooks m Tsk)
+    (dir : System.FilePath) :
+    lsRowsH h dir =
+      lsRowsM h.wallMs (fun d => listH h d) (readBeatH h) h.pathExists (boundsH h) (progressVerdictH h) h.println dir := rfl
+
+theorem retireH_eq {m : Type → Type} [Monad m] {Tsk : Type} (h : InstanceHooks m Tsk)
+    (dir : System.FilePath) (id : String) :
+    retireH h dir id = retireM (fun d => listH h d) h.writeFile dir id := rfl
+
+theorem stopH_eq {m : Type → Type} [Monad m] {Tsk : Type} (h : InstanceHooks m Tsk)
+    (dir : System.FilePath) (id reason : String) (live : String → m Bool) :
+    stopH h dir id reason live =
+      stopM (fun d l => listH h d l) h.monoNanosNow
+        (fun ib itemId text => h.sendInbox (System.FilePath.mk ib) itemId text)
+        dir id reason live := rfl
+
+theorem stopAllH_eq {m : Type → Type} [Monad m] {Tsk : Type} (h : InstanceHooks m Tsk)
+    (dir : System.FilePath) (below : String) (live : String → m Bool) :
+    stopAllH h dir below live =
+      stopAllM (fun d l => listH h d l) h.realPathOrSelf h.pathExists (fun d i r l => stopH h d i r l) dir below live := rfl
+
+theorem mkInstanceHooks_getEnv {m base : Type → Type} {ε Tsk R : Type} {Ref : Type → Type}
+    [Monad m] [MonadExcept ε m] [MonadLiftT base m]
+    (getEnv : String → base (Option String))
+    (pathExists : System.FilePath → base Bool)
+    (sortedEntries : System.FilePath → m (Array IO.FS.DirEntry))
+    (readFile : System.FilePath → m String)
+    (createDirAll : System.FilePath → m Unit)
+    (realPath : System.FilePath → m System.FilePath)
+    (monoMsNow : base Nat)
+    (writeFile : System.FilePath → String → m Unit)
+    (renameFile : System.FilePath → System.FilePath → m Unit)
+    (monoNanosNow : base Nat)
+    (wallMs : m Nat)
+    (judgeConfig : m LungSpec.JudgeRead.Config)
+    (sendJudge : String → String → UInt32 → Option String → m (Option Json))
+    (println : String → m Unit)
+    (sendInbox : System.FilePath → String → String → m Bool)
+    (defaultLive : String → m Bool)
+    (mkRef : {α : Type} → α → base (Ref α))
+    (getRef : {α : Type} → Ref α → base α)
+    (setRef : {α : Type} → Ref α → α → base Unit)
+    (modifyGetRef : {α β : Type} → Ref α → (α → β × α) → base β)
+    (getLeaving : base Bool)
+    (setLeaving : Bool → base Unit)
+    (sleep : UInt32 → base Unit)
+    (spawnDedicated : m Unit → base Tsk)
+    (waitTask : Tsk → base R)
+    (mkErr : String → ε) (k : String) :
+    (mkInstanceHooks getEnv pathExists sortedEntries readFile createDirAll realPath monoMsNow
+      writeFile renameFile monoNanosNow wallMs judgeConfig sendJudge println sendInbox defaultLive
+      mkRef getRef setRef modifyGetRef getLeaving setLeaving sleep spawnDedicated waitTask mkErr).getEnv k =
+      liftM (getEnv k) := rfl
+
+theorem mkInstanceHooks_fail {m base : Type → Type} {ε Tsk R : Type} {Ref : Type → Type}
+    [Monad m] [MonadExcept ε m] [MonadLiftT base m]
+    (getEnv : String → base (Option String))
+    (pathExists : System.FilePath → base Bool)
+    (sortedEntries : System.FilePath → m (Array IO.FS.DirEntry))
+    (readFile : System.FilePath → m String)
+    (createDirAll : System.FilePath → m Unit)
+    (realPath : System.FilePath → m System.FilePath)
+    (monoMsNow : base Nat)
+    (writeFile : System.FilePath → String → m Unit)
+    (renameFile : System.FilePath → System.FilePath → m Unit)
+    (monoNanosNow : base Nat)
+    (wallMs : m Nat)
+    (judgeConfig : m LungSpec.JudgeRead.Config)
+    (sendJudge : String → String → UInt32 → Option String → m (Option Json))
+    (println : String → m Unit)
+    (sendInbox : System.FilePath → String → String → m Bool)
+    (defaultLive : String → m Bool)
+    (mkRef : {α : Type} → α → base (Ref α))
+    (getRef : {α : Type} → Ref α → base α)
+    (setRef : {α : Type} → Ref α → α → base Unit)
+    (modifyGetRef : {α β : Type} → Ref α → (α → β × α) → base β)
+    (getLeaving : base Bool)
+    (setLeaving : Bool → base Unit)
+    (sleep : UInt32 → base Unit)
+    (spawnDedicated : m Unit → base Tsk)
+    (waitTask : Tsk → base R)
+    (mkErr : String → ε) {α : Type} (msg : String) :
+    (mkInstanceHooks getEnv pathExists sortedEntries readFile createDirAll realPath monoMsNow
+      writeFile renameFile monoNanosNow wallMs judgeConfig sendJudge println sendInbox defaultLive
+      mkRef getRef setRef modifyGetRef getLeaving setLeaving sleep spawnDedicated waitTask mkErr).fail (α := α) msg =
+      throw (mkErr msg) := rfl
+
+private def sampleInstanceHooks (lh : Option String) (existsVal : Bool) (entryJson : Option String) :
+    InstanceHooks (Except String) Unit :=
+  mkInstanceHooks (m := Except String) (base := Id) (Ref := fun α => α)
+    (fun k => if k == "LUNG_HOME" then lh else none)
+    (fun _ => existsVal)
+    (fun _ => pure (match entryJson with | some _ => #[{ root := ".", fileName := "solo-0.json" }] | none => #[]))
+    (fun _ => match entryJson with | some s => pure s | none => .error "missing")
+    (fun _ => pure ())
+    (fun p => pure p)
+    100
+    (fun _ _ => pure ())
+    (fun _ _ => pure ())
+    200
+    (pure 300)
+    (pure ⟨"m", "u", "", 100⟩)
+    (fun _ _ _ _ => pure none)
+    (fun _ => pure ())
+    (fun _ _ _ => pure true)
+    (fun _ => pure false)
+    (fun a => a)
+    (fun r => r)
+    (fun _ _ => ())
+    (fun r f => (f r).1)
+    true
+    (fun _ => ())
+    (fun _ => ())
+    (fun _ => ())
+    (fun _ => ())
+    id
+
+example :
+    (match homeH (sampleInstanceHooks (some "/lh") false none) with
+      | .ok p => p.toString == "/lh/instances"
+      | .error _ => false) = true := by
+  native_decide
+
+example :
+    (match offActiveH (sampleInstanceHooks (some "/lh") true none) with
+      | .ok b => b
+      | .error _ => false) = true := by
+  native_decide
+
+example :
+    (match boundsH (sampleInstanceHooks none false none) with
+      | .ok b => b.deadAfter == 30000
+      | .error _ => false) = true := by
+  native_decide
+
+example :
+    (match readBeatH (sampleInstanceHooks none false none) "/j" with
+      | .ok none => true
+      | _ => false) = true := by
+  native_decide
+
+example :
+    (match entriesH (sampleInstanceHooks none false none) "." with
+      | .ok arr => arr.isEmpty
+      | .error _ => false) = true := by
+  native_decide
+
+example :
+    (match registerH (sampleInstanceHooks none false none) "." "solo" "/j" "/j.inbox" with
+      | .ok i => i.role == "solo" && i.inbox == "/j.inbox"
+      | .error _ => false) = true := by
+  native_decide
+
+example :
+    (match lsRowsH (sampleInstanceHooks none false none) "." with
+      | .ok code => code == 0
+      | .error _ => false) = true := by
+  native_decide
+
+example :
+    (match retireH (sampleInstanceHooks none false none) "." "solo-0" with
+      | .ok b => !b
+      | .error _ => false) = true := by
+  native_decide
+
+example :
+    (match stopH (sampleInstanceHooks none false none) "." "solo-0" "why" with
+      | .ok (.error msg) => !msg.isEmpty
+      | _ => false) = true := by
+  native_decide
+
+example :
+    (match stopAllH (sampleInstanceHooks none false none) "." "/below" with
+      | .ok ids => ids.isEmpty
+      | .error _ => false) = true := by
+  native_decide
+
+example :
+    (match startBeatH (sampleInstanceHooks none false none) (pure 2) (pure "h") "/j" with
+      | .ok fin => match fin with | .ok () => true | .error _ => false
+      | .error _ => false) = true := by
+  native_decide
 
 end LungSpec.InstancesRead
