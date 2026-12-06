@@ -16,16 +16,18 @@ functions of typed data:
   bytes, creates an empty key file, restricts its rights, writes the hex key, and returns it.
 * `keyForM`: reads `<home>/journal.key` when `home = some h` and the file exists, otherwise delegates to
   `loadKey`.
+* `ioKeyPath`, `ioLoadKey`, `ioKeyFor`: concrete `IO` port bindings of `keyPathM`, `loadKeyM`, and `keyForM`.
 
 Proved, each beside a non-vacuity witness: `keyPathOf_lungHome`, `keyPathOf_home`, `keyPathOf_unset`,
 `keyPathFor_none`, `keyPathFor_some`, `sigPath_eq`, `hexByte_length`, `hexByte_lt16`, `hexByte_ge16`,
 `hexOfBytes_nil`, `hexOfBytes_cons`, `hexOfBytes_length`, `keyPathM_const`, `loadKeyM_exists`,
 `loadKeyM_exists_const`, `loadKeyM_missing_const`, `keyForM_none`, `keyForM_some_exists`,
-`keyForM_some_missing`.
+`keyForM_some_missing`, `ioKeyPath_eq`, `ioLoadKey_eq`, `ioKeyFor_none`, `ioKeyFor_some`.
 
-Not proved: that `Lung.Sign` passes `IO.getEnv`, `System.FilePath.pathExists`, `IO.FS.readFile`,
-`IO.FS.createDirAll`, `IO.getRandomBytes`, `IO.FS.writeFile`, and `0600` `IO.setAccessRights` to the OS
-(`scripts/test_journal_sig.sh` checks the binary at the process boundary). -/
+Not proved: that the OS `IO.getEnv`, `System.FilePath.pathExists`, `IO.FS.readFile`,
+`IO.FS.createDirAll`, `IO.getRandomBytes`, `IO.FS.writeFile`, and `0600` `IO.setAccessRights` primitives
+behave as the filesystem/OS contract specifies (`scripts/test_journal_sig.sh` checks the binary at the
+process boundary). -/
 namespace LungSpec.SignRead
 
 /-- The filename of the journal HMAC key inside a lung home directory. -/
@@ -262,5 +264,46 @@ example :
   refine ⟨rfl, ?_, rfl⟩
   simp [keyForM, keyPathFor]
   rfl
+
+
+/-- Concrete `IO` binding of `keyPathM` over `IO.getEnv`. -/
+def ioKeyPath : IO System.FilePath :=
+  keyPathM (m := IO) (fun k => IO.getEnv k)
+
+/-- Concrete `IO` binding of `loadKeyM` over `IO.getEnv`, `System.FilePath.pathExists`,
+`IO.FS.readFile`, `IO.FS.createDirAll`, `IO.getRandomBytes`, `IO.FS.writeFile`, and mode `0600`
+`IO.setAccessRights`. -/
+def ioLoadKey : IO String :=
+  loadKeyM (m := IO)
+    (fun k => IO.getEnv k)
+    (fun p => p.pathExists)
+    IO.FS.readFile
+    IO.FS.createDirAll
+    (fun n => do return (← IO.getRandomBytes n.toUSize).toList)
+    IO.FS.writeFile
+    (fun p => IO.setAccessRights p { user := { read := true, write := true } })
+
+/-- Concrete `IO` binding of `keyForM` over `System.FilePath.pathExists`, `IO.FS.readFile`, and `ioLoadKey`. -/
+def ioKeyFor (home : Option String) : IO String :=
+  keyForM (m := IO) (fun p => p.pathExists) IO.FS.readFile ioLoadKey home
+
+theorem ioKeyPath_eq : ioKeyPath = keyPathM (m := IO) (fun k => IO.getEnv k) := rfl
+
+theorem ioLoadKey_eq :
+    ioLoadKey = loadKeyM (m := IO)
+      (fun k => IO.getEnv k)
+      (fun p => p.pathExists)
+      IO.FS.readFile
+      IO.FS.createDirAll
+      (fun n => do return (← IO.getRandomBytes n.toUSize).toList)
+      IO.FS.writeFile
+      (fun p => IO.setAccessRights p { user := { read := true, write := true } }) := rfl
+
+theorem ioKeyFor_none : ioKeyFor none = ioLoadKey := rfl
+
+theorem ioKeyFor_some (h : String) :
+    ioKeyFor (some h) = keyForM (m := IO) (fun p => p.pathExists) IO.FS.readFile ioLoadKey (some h) := rfl
+
+example : ioKeyFor none = ioLoadKey := ioKeyFor_none
 
 end LungSpec.SignRead
