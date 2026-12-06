@@ -1016,4 +1016,170 @@ example :
 example :
     (dispatchEmitRunEventLineM (m := ExceptT String Id) sampleHooksId sampleCfgId .beat).run = Except.ok () := rfl
 
+/-- Generic `DispatchHooks` builder from individual primitive callbacks, keeping record assembly in spec. -/
+def mkDispatchHooks {m : Type → Type} {C : IO.Process.StdioConfig → Type} {R : Type → Type} {O E : Type}
+    (removeFile : System.FilePath → m Unit)
+    (spawn : (sa : IO.Process.SpawnArgs) → m (C sa.toStdioConfig))
+    (now : m Std.Time.Timestamp)
+    (mkRef : ∀ {α : Type}, α → m (R α))
+    (getRef : ∀ {α : Type}, R α → m α)
+    (setRef : ∀ {α : Type}, R α → α → m Unit)
+    (readFile : System.FilePath → m String)
+    (childPid : ∀ {cfg : IO.Process.StdioConfig}, C cfg → String)
+    (runOutput : IO.Process.SpawnArgs → m O)
+    (tryWait : ∀ {cfg : IO.Process.StdioConfig}, C cfg → m (Option E))
+    (waitChild : ∀ {cfg : IO.Process.StdioConfig}, C cfg → m E)
+    (sleep : UInt32 → m Unit)
+    (eprintln : String → m Unit) : DispatchHooks m C R O E where
+  removeFile := removeFile
+  spawn := spawn
+  now := now
+  mkRef := mkRef
+  getRef := getRef
+  setRef := setRef
+  readFile := readFile
+  childPid := childPid
+  runOutput := runOutput
+  tryWait := tryWait
+  waitChild := waitChild
+  sleep := sleep
+  eprintln := eprintln
+
+/-- Generic `DispatchCfg` builder from individual fields and queue callbacks, keeping config assembly in spec. -/
+def mkDispatchCfg {m : Type → Type} {ε : Type}
+    (renew : String → Nat → Nat → Nat → m (Except ε Bool))
+    (finish : String → Nat → Nat → String → m (Except ε Bool))
+    (queue : String)
+    (msg gen lease beatMs pollMs killAfterMs : Nat)
+    (deadlineMs : Option Nat)
+    (command : Array String)
+    (cwd : String)
+    (env : Array (String × Option String))
+    (pidFile reportFile : String)
+    (cleanup : m Unit)
+    (finishBody : Report → Option Json → Nat → String)
+    (onFinish : String → m Unit)
+    (onEvent : RunEvent → m Unit) : DispatchCfg m ε where
+  renew := renew
+  finish := finish
+  queue := queue
+  msg := msg
+  gen := gen
+  lease := lease
+  beatMs := beatMs
+  pollMs := pollMs
+  killAfterMs := killAfterMs
+  deadlineMs := deadlineMs
+  command := command
+  cwd := cwd
+  env := env
+  pidFile := pidFile
+  reportFile := reportFile
+  cleanup := cleanup
+  finishBody := finishBody
+  onFinish := onFinish
+  onEvent := onEvent
+
+/-- Supervise one run from raw `DispatchHooks` + `DispatchCfg` and a multi-action refusal, delegating to `dispatchSuperviseM`. -/
+def superviseWithHooksM {m : Type → Type} {εEx εQ : Type} [Monad m] [MonadExcept εEx m]
+    {C : IO.Process.StdioConfig → Type} {R : Type → Type} {O E : Type}
+    (h : DispatchHooks m C R O E) (throwUserError : String → m RunPhase) (cfg : DispatchCfg m εQ) : m RunPhase :=
+  dispatchSuperviseM (εEx := εEx) h (throwUserError "the run asked for more than one action at once") cfg
+
+theorem mkDispatchHooks_removeFile {m : Type → Type} {C : IO.Process.StdioConfig → Type} {R : Type → Type} {O E : Type}
+    (removeFile : System.FilePath → m Unit)
+    (spawn : (sa : IO.Process.SpawnArgs) → m (C sa.toStdioConfig))
+    (now : m Std.Time.Timestamp)
+    (mkRef : ∀ {α : Type}, α → m (R α))
+    (getRef : ∀ {α : Type}, R α → m α)
+    (setRef : ∀ {α : Type}, R α → α → m Unit)
+    (readFile : System.FilePath → m String)
+    (childPid : ∀ {cfg : IO.Process.StdioConfig}, C cfg → String)
+    (runOutput : IO.Process.SpawnArgs → m O)
+    (tryWait : ∀ {cfg : IO.Process.StdioConfig}, C cfg → m (Option E))
+    (waitChild : ∀ {cfg : IO.Process.StdioConfig}, C cfg → m E)
+    (sleep : UInt32 → m Unit)
+    (eprintln : String → m Unit) :
+    (mkDispatchHooks removeFile spawn now mkRef getRef setRef readFile childPid runOutput tryWait waitChild sleep eprintln).removeFile =
+      removeFile := rfl
+
+theorem mkDispatchHooks_eprintln {m : Type → Type} {C : IO.Process.StdioConfig → Type} {R : Type → Type} {O E : Type}
+    (removeFile : System.FilePath → m Unit)
+    (spawn : (sa : IO.Process.SpawnArgs) → m (C sa.toStdioConfig))
+    (now : m Std.Time.Timestamp)
+    (mkRef : ∀ {α : Type}, α → m (R α))
+    (getRef : ∀ {α : Type}, R α → m α)
+    (setRef : ∀ {α : Type}, R α → α → m Unit)
+    (readFile : System.FilePath → m String)
+    (childPid : ∀ {cfg : IO.Process.StdioConfig}, C cfg → String)
+    (runOutput : IO.Process.SpawnArgs → m O)
+    (tryWait : ∀ {cfg : IO.Process.StdioConfig}, C cfg → m (Option E))
+    (waitChild : ∀ {cfg : IO.Process.StdioConfig}, C cfg → m E)
+    (sleep : UInt32 → m Unit)
+    (eprintln : String → m Unit) :
+    (mkDispatchHooks removeFile spawn now mkRef getRef setRef readFile childPid runOutput tryWait waitChild sleep eprintln).eprintln =
+      eprintln := rfl
+
+theorem mkDispatchCfg_queue {m : Type → Type} {ε : Type}
+    (renew : String → Nat → Nat → Nat → m (Except ε Bool))
+    (finish : String → Nat → Nat → String → m (Except ε Bool))
+    (queue : String) (msg gen lease beatMs pollMs killAfterMs : Nat) (deadlineMs : Option Nat)
+    (command : Array String) (cwd : String) (env : Array (String × Option String))
+    (pidFile reportFile : String) (cleanup : m Unit)
+    (finishBody : Report → Option Json → Nat → String)
+    (onFinish : String → m Unit) (onEvent : RunEvent → m Unit) :
+    (mkDispatchCfg renew finish queue msg gen lease beatMs pollMs killAfterMs deadlineMs
+      command cwd env pidFile reportFile cleanup finishBody onFinish onEvent).queue = queue := rfl
+
+theorem mkDispatchCfg_pollMs {m : Type → Type} {ε : Type}
+    (renew : String → Nat → Nat → Nat → m (Except ε Bool))
+    (finish : String → Nat → Nat → String → m (Except ε Bool))
+    (queue : String) (msg gen lease beatMs pollMs killAfterMs : Nat) (deadlineMs : Option Nat)
+    (command : Array String) (cwd : String) (env : Array (String × Option String))
+    (pidFile reportFile : String) (cleanup : m Unit)
+    (finishBody : Report → Option Json → Nat → String)
+    (onFinish : String → m Unit) (onEvent : RunEvent → m Unit) :
+    (mkDispatchCfg renew finish queue msg gen lease beatMs pollMs killAfterMs deadlineMs
+      command cwd env pidFile reportFile cleanup finishBody onFinish onEvent).pollMs = pollMs := rfl
+
+theorem superviseWithHooksM_eq {m : Type → Type} {εEx εQ : Type} [Monad m] [LawfulMonad m] [MonadExcept εEx m]
+    {C : IO.Process.StdioConfig → Type} {R : Type → Type} {O E : Type}
+    (h : DispatchHooks m C R O E) (throwUserError : String → m RunPhase) (cfg : DispatchCfg m εQ) :
+    superviseWithHooksM (εEx := εEx) h throwUserError cfg =
+      (do
+        let w ← dispatchStartM (εEx := εEx) h cfg
+        superviseRunM (throwUserError "the run asked for more than one action at once")
+          (observeRunPortsM (emitEventWith (dispatchEmitRunEventLineM h cfg) cfg.onEvent)
+            (portsOfM (dispatchEnvOfM (εEx := εEx) h cfg w)))) :=
+  dispatchSuperviseM_eq h (throwUserError "the run asked for more than one action at once") cfg
+
+-- Non-vacuity witnesses for `mkDispatchHooks`, `mkDispatchCfg`, and `superviseWithHooksM`.
+private def sampleMkHooksId :
+    DispatchHooks (ExceptT String Id) (fun _ => String) (fun α => α) Unit UInt32 :=
+  mkDispatchHooks
+    (fun _ => pure ()) (fun sa => pure sa.cmd)
+    (pure (Std.Time.Timestamp.ofMillisecondsSinceUnixEpoch 1000))
+    (fun x => pure x) (fun x => pure x) (fun _ _ => pure ())
+    (fun _ => throw "enoent") (fun c => c) (fun _ => pure ())
+    (fun _ => pure none) (fun _ => pure 0) (fun _ => pure ()) (fun _ => pure ())
+
+private def sampleMkCfgId : DispatchCfg (ExceptT String Id) String :=
+  mkDispatchCfg
+    (fun _ _ _ _ => pure (.ok true)) (fun _ _ _ _ => pure (.ok true))
+    "pool" 7 2 120 150 20 2000 none #["true"] "/tmp" #[] "/tmp/p" "/tmp/r"
+    (pure ()) defaultFinishBody (fun _ => pure ()) (fun _ => pure ())
+
+example :
+    (dispatchStartM (m := ExceptT String Id) sampleMkHooksId sampleMkCfgId).run.map (·.startMs) = Except.ok 1000 := rfl
+
+example :
+    (superviseWithHooksM (m := ExceptT String Id)
+      { sampleMkHooksId with tryWait := fun _ => pure (some 0) }
+      (fun msg => throw msg)
+      sampleMkCfgId) =
+      dispatchSuperviseM (m := ExceptT String Id)
+        { sampleMkHooksId with tryWait := fun _ => pure (some 0) }
+        (throw "the run asked for more than one action at once")
+        sampleMkCfgId := rfl
+
 end LungSpec.DispatchRunWorld

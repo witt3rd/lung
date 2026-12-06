@@ -46,41 +46,43 @@ abbrev Child := IO.Process.Child workerStdio
 
 abbrev Live := LiveState Child IO.Ref
 
-private def ioHooks : DispatchHooks IO IO.Process.Child IO.Ref IO.Process.Output UInt32 where
-  removeFile := IO.FS.removeFile
-  spawn := IO.Process.spawn
-  now := Std.Time.Timestamp.now
-  mkRef := fun x => IO.mkRef x
-  getRef := ST.Ref.get
-  setRef := ST.Ref.set
-  readFile := IO.FS.readFile
-  childPid := fun c => toString c.pid
-  runOutput := IO.Process.output
-  tryWait := fun c => c.tryWait
-  waitChild := fun c => c.wait
-  sleep := fun ms => IO.sleep ms
-  eprintln := IO.eprintln
+private abbrev ioHooks : DispatchHooks IO IO.Process.Child IO.Ref IO.Process.Output UInt32 :=
+  mkDispatchHooks
+    IO.FS.removeFile
+    IO.Process.spawn
+    Std.Time.Timestamp.now
+    (fun a => IO.mkRef a)
+    ST.Ref.get
+    ST.Ref.set
+    IO.FS.readFile
+    (fun c => toString c.pid)
+    IO.Process.output
+    IO.Process.Child.tryWait
+    IO.Process.Child.wait
+    (fun ms => IO.sleep ms)
+    IO.eprintln
 
-private def cfgOf (sp : Spec) : DispatchCfg IO Lung.PoolQueue.Err where
-  renew := Lung.PoolQueue.renew sp.conn
-  finish := Lung.PoolQueue.finish sp.conn
-  queue := sp.queue
-  msg := sp.msg
-  gen := sp.gen
-  lease := sp.lease
-  beatMs := sp.beatMs
-  pollMs := sp.pollMs
-  killAfterMs := sp.killAfterMs
-  deadlineMs := sp.deadlineMs
-  command := sp.command
-  cwd := sp.cwd
-  env := sp.env
-  pidFile := sp.pidFile
-  reportFile := sp.reportFile
-  cleanup := sp.cleanup
-  finishBody := sp.finishBody
-  onFinish := sp.onFinish
-  onEvent := sp.onEvent
+private abbrev cfgOf (sp : Spec) : DispatchCfg IO Lung.PoolQueue.Err :=
+  mkDispatchCfg
+    (Lung.PoolQueue.renew sp.conn)
+    (Lung.PoolQueue.finish sp.conn)
+    sp.queue
+    sp.msg
+    sp.gen
+    sp.lease
+    sp.beatMs
+    sp.pollMs
+    sp.killAfterMs
+    sp.deadlineMs
+    sp.command
+    sp.cwd
+    sp.env
+    sp.pidFile
+    sp.reportFile
+    sp.cleanup
+    sp.finishBody
+    sp.onFinish
+    sp.onEvent
 
 def nowMs : IO Nat := nowMsM Std.Time.Timestamp.now
 
@@ -122,6 +124,6 @@ def emitRunEventLine (sp : Spec) (e : RunEvent) : IO Unit :=
 
 /-- Supervise one claimed item to the end: start the worker and drive the run machine. -/
 def supervise (sp : Spec) : IO RunPhase :=
-  dispatchSuperviseM ioHooks (throw (IO.userError "the run asked for more than one action at once")) (cfgOf sp)
+  superviseWithHooksM ioHooks (fun msg => throw (IO.userError msg)) (cfgOf sp)
 
 end Lung.DispatchRun
