@@ -677,4 +677,336 @@ example :
       (some ()) "m0" 42 "/tmp/j").run none |>.map (·.2)
     emitted = .ok (some (journalMark "m0" 42 journalReadErr)) := rfl
 
+
+/-! ## Hook-bundle wiring (`Spool`, `TelemetrySpoolHooks`, `mkTelemetrySpoolHooks`, `*H`) -/
+
+/-- A live telemetry spool handle: the validated `SpoolPlan` and a mutable reference to its loss/data/sunk `Acct`. -/
+structure Spool (Ref : Type → Type) where
+  plan : SpoolPlan
+  acct : Ref Acct
+
+/-- Complete effect-port bundle for `Lung.TelemetrySpool` (eliminating hook-wiring boilerplate in `impl/`). -/
+structure TelemetrySpoolHooks (m : Type → Type) (Ref : Type → Type) (Handle Timestamp : Type) where
+  now          : m Timestamp
+  toMs         : Timestamp → Nat
+  runGit       : IO.Process.SpawnArgs → m IO.Process.Output
+  getEnv       : String → m (Option String)
+  getPid       : m UInt32
+  mkAcctRef    : Acct → m (Ref Acct)
+  getAcct      : Ref Acct → m Acct
+  setAcct      : Ref Acct → Acct → m Unit
+  openAppend   : System.FilePath → m Handle
+  setRights    : System.FilePath → IO.FileRight → m Unit
+  lockHandle   : Handle → m Unit
+  readFile     : System.FilePath → m String
+  putStr       : Handle → String → m Unit
+  flush        : Handle → m Unit
+  unlockHandle : Handle → m Unit
+  ofExceptPath : Except IO.Error String → m String
+  pathExists   : System.FilePath → m Bool
+  createDirAll : System.FilePath → m Unit
+  readBinFile  : System.FilePath → m ByteArray
+
+/-- Assemble `TelemetrySpoolHooks` from raw OS/IO primitives, lifting `base` actions (such as `BaseIO`) into `m`. -/
+def mkTelemetrySpoolHooks {m base : Type → Type} {Ref : Type → Type} {Handle Timestamp : Type}
+    [Monad m] [MonadLiftT base m]
+    (now          : m Timestamp)
+    (toMs         : Timestamp → Nat)
+    (runGit       : IO.Process.SpawnArgs → m IO.Process.Output)
+    (getEnv       : String → base (Option String))
+    (getPid       : base UInt32)
+    (mkAcctRef    : Acct → base (Ref Acct))
+    (getAcct      : Ref Acct → m Acct)
+    (setAcct      : Ref Acct → Acct → m Unit)
+    (openHandle   : System.FilePath → IO.FS.Mode → m Handle)
+    (setRights    : System.FilePath → IO.FileRight → m Unit)
+    (lockHandle   : Handle → m Unit)
+    (readFile     : System.FilePath → m String)
+    (putStr       : Handle → String → m Unit)
+    (flush        : Handle → m Unit)
+    (unlockHandle : Handle → m Unit)
+    (ofExceptPath : Except IO.Error String → m String)
+    (pathExists   : System.FilePath → base Bool)
+    (createDirAll : System.FilePath → m Unit)
+    (readBinFile  : System.FilePath → m ByteArray) :
+    TelemetrySpoolHooks m Ref Handle Timestamp where
+  now          := now
+  toMs         := toMs
+  runGit       := runGit
+  getEnv       := fun k => liftM (getEnv k)
+  getPid       := liftM getPid
+  mkAcctRef    := fun a => liftM (mkAcctRef a)
+  getAcct      := getAcct
+  setAcct      := setAcct
+  openAppend   := fun p => openHandle p .append
+  setRights    := setRights
+  lockHandle   := lockHandle
+  readFile     := readFile
+  putStr       := putStr
+  flush        := flush
+  unlockHandle := unlockHandle
+  ofExceptPath := ofExceptPath
+  pathExists   := fun p => liftM (pathExists p)
+  createDirAll := createDirAll
+  readBinFile  := readBinFile
+
+/-- Read the current timestamp in milliseconds using `hk.now` and `hk.toMs`. -/
+def nowMsH {m : Type → Type} {Ref : Type → Type} {Handle Timestamp : Type} [Functor m]
+    (hk : TelemetrySpoolHooks m Ref Handle Timestamp) : m Nat :=
+  hk.toMs <$> hk.now
+
+/-- Open a spool for `(prof, id, role)` via `openCatchM` and `hk`, returning `none` when telemetry is off. -/
+def openH {m : Type → Type} {ε : Type} {Ref : Type → Type} {Handle Timestamp : Type}
+    [Monad m] [MonadExcept ε m]
+    (hk : TelemetrySpoolHooks m Ref Handle Timestamp)
+    (prof : Json) (id role : String) : m (Option (Spool Ref)) :=
+  openCatchM hk.runGit hk.getEnv hk.getPid
+    (fun plan => do pure ({ plan, acct := ← hk.mkAcctRef initAcct } : Spool Ref))
+    prof id role
+
+/-- Append formatted text under `rights` and an exclusive handle lock via `appendLockedFinallyM`. -/
+def appendLockedH {m : Type → Type} {Ref : Type → Type} {Handle Timestamp : Type}
+    [Monad m] [MonadFinally m]
+    (hk : TelemetrySpoolHooks m Ref Handle Timestamp)
+    (path : String) (rights : IO.FileRight) (format : String → String) : m Unit :=
+  appendLockedFinallyM
+    (fun p => hk.openAppend ⟨p⟩)
+    (fun p r => hk.setRights ⟨p⟩ r)
+    hk.lockHandle
+    (fun p => hk.readFile ⟨p⟩)
+    hk.putStr
+    hk.flush
+    hk.unlockHandle
+    path rights format
+
+/-- Write one batch whole under the spool file's lock via `writeM`. -/
+def writeH {m : Type → Type} {Ref : Type → Type} {Handle Timestamp : Type}
+    [Monad m] [MonadFinally m]
+    (hk : TelemetrySpoolHooks m Ref Handle Timestamp)
+    (sp : Spool Ref) (xs : List (Nat × TelemetryEvent.Kind)) : m Unit :=
+  writeM
+    hk.ofExceptPath
+    (fun p => hk.pathExists ⟨p⟩)
+    (fun d => hk.createDirAll ⟨d⟩)
+    (fun p r => hk.setRights ⟨p⟩ r)
+    (appendLockedH hk)
+    sp.plan xs
+
+/-- Emit a transition `Mark` to a live `Spool` via `emitMarkCatchM` (total: write errors are counted in `Acct`). -/
+def emitMarkH {m : Type → Type} {ε : Type} {Ref : Type → Type} {Handle Timestamp : Type}
+    [Monad m] [MonadExcept ε m] [MonadFinally m]
+    (hk : TelemetrySpoolHooks m Ref Handle Timestamp)
+    (sp : Spool Ref) (mk : Mark) : m Unit :=
+  emitMarkCatchM
+    (nowMsH hk)
+    (hk.getAcct sp.acct)
+    (hk.setAcct sp.acct)
+    (writeH hk sp)
+    sp.plan.who mk
+
+/-- Emit a transition `Mark` for an optional `Spool` (no-op when `none`). -/
+def emitH {m : Type → Type} {ε : Type} {Ref : Type → Type} {Handle Timestamp : Type}
+    [Monad m] [MonadExcept ε m] [MonadFinally m]
+    (hk : TelemetrySpoolHooks m Ref Handle Timestamp)
+    (sp : Option (Spool Ref)) (mk : Mark) : m Unit :=
+  sp.forM (emitMarkH hk · mk)
+
+/-- Emit a supervisor `VbmDispatcher.RunEvent` for an optional `Spool`. -/
+def emitRunH {m : Type → Type} {ε : Type} {Ref : Type → Type} {Handle Timestamp : Type}
+    [Monad m] [MonadExcept ε m] [MonadFinally m]
+    (hk : TelemetrySpoolHooks m Ref Handle Timestamp)
+    (sp : Option (Spool Ref)) (e : VbmDispatcher.RunEvent) : m Unit :=
+  emitH hk sp (mRun e)
+
+/-- Emit a run's journal bytes as a `Mark.journal` via `emitJournalCatchM`. -/
+def emitJournalH {m : Type → Type} {ε : Type} {Ref : Type → Type} {Handle Timestamp : Type}
+    [Monad m] [MonadExcept ε m] [MonadFinally m]
+    (hk : TelemetrySpoolHooks m Ref Handle Timestamp)
+    (sp : Option (Spool Ref)) (model : String) (start : Nat) (path : String) : m Unit :=
+  emitJournalCatchM
+    (fun p => hk.pathExists ⟨p⟩)
+    (fun p => hk.readBinFile ⟨p⟩)
+    (emitMarkH hk)
+    sp model start path
+
+/-! ### Theorems and non-vacuity witnesses for `TelemetrySpoolHooks` and `*H` -/
+
+theorem mkTelemetrySpoolHooks_now {m base : Type → Type} {Ref : Type → Type} {Handle Timestamp : Type}
+    [Monad m] [MonadLiftT base m]
+    (now : m Timestamp) (toMs : Timestamp → Nat)
+    (runGit : IO.Process.SpawnArgs → m IO.Process.Output)
+    (getEnv : String → base (Option String)) (getPid : base UInt32)
+    (mkAcctRef : Acct → base (Ref Acct)) (getAcct : Ref Acct → m Acct) (setAcct : Ref Acct → Acct → m Unit)
+    (openHandle : System.FilePath → IO.FS.Mode → m Handle) (setRights : System.FilePath → IO.FileRight → m Unit)
+    (lockHandle : Handle → m Unit) (readFile : System.FilePath → m String)
+    (putStr : Handle → String → m Unit) (flush : Handle → m Unit) (unlockHandle : Handle → m Unit)
+    (ofExceptPath : Except IO.Error String → m String) (pathExists : System.FilePath → base Bool)
+    (createDirAll : System.FilePath → m Unit) (readBinFile : System.FilePath → m ByteArray) :
+    (mkTelemetrySpoolHooks now toMs runGit getEnv getPid mkAcctRef getAcct setAcct
+      openHandle setRights lockHandle readFile putStr flush unlockHandle
+      ofExceptPath pathExists createDirAll readBinFile).now = now := rfl
+
+theorem nowMsH_pure {m : Type → Type} [Monad m] [LawfulMonad m]
+    {Ref : Type → Type} {Handle Timestamp : Type}
+    (hk : TelemetrySpoolHooks m Ref Handle Timestamp) (ts : Timestamp)
+    (h : hk.now = pure ts) :
+    nowMsH hk = pure (hk.toMs ts) := by
+  simp [nowMsH, h]
+
+theorem openH_off {m : Type → Type} {ε : Type} [Monad m] [LawfulMonad m] [MonadExcept ε m]
+    {Ref : Type → Type} {Handle Timestamp : Type}
+    (hk : TelemetrySpoolHooks m Ref Handle Timestamp)
+    (prof : Json) (id role : String) (h : Cfg.ofProfile prof = none) :
+    openH hk prof id role = pure none :=
+  openCatchM_off hk.runGit hk.getEnv hk.getPid
+    (fun plan => do pure ({ plan, acct := ← hk.mkAcctRef initAcct } : Spool Ref)) prof id role h
+
+theorem appendLockedH_seq {m : Type → Type} [Monad m] [LawfulMonad m] [MonadFinally m]
+    {Ref : Type → Type} {Handle Timestamp : Type}
+    (hk : TelemetrySpoolHooks m Ref Handle Timestamp)
+    (hfin : ∀ (a f : m Unit), tryFinally a f = (do a; f))
+    (path : String) (rights : IO.FileRight) (format : String → String) :
+    appendLockedH hk path rights format =
+      (do
+        let h ← hk.openAppend ⟨path⟩
+        hk.setRights ⟨path⟩ rights
+        hk.lockHandle h
+        let existing ← hk.readFile ⟨path⟩
+        hk.putStr h (format existing)
+        hk.flush h
+        hk.unlockHandle h) :=
+  appendLockedFinallyM_seq
+    (fun p => hk.openAppend ⟨p⟩)
+    (fun p r => hk.setRights ⟨p⟩ r)
+    hk.lockHandle
+    (fun p => hk.readFile ⟨p⟩)
+    hk.putStr
+    hk.flush
+    hk.unlockHandle
+    hfin path rights format
+
+theorem writeH_existed {m : Type → Type} [Monad m] [LawfulMonad m] [MonadFinally m]
+    {Ref : Type → Type} {Handle Timestamp : Type}
+    (hk : TelemetrySpoolHooks m Ref Handle Timestamp)
+    (sp : Spool Ref) (xs : List (Nat × TelemetryEvent.Kind)) (p : String)
+    (hp : sp.plan.path = some p) (ho : hk.ofExceptPath (.ok p) = pure p)
+    (he : hk.pathExists ⟨sp.plan.cfg.dir⟩ = pure true) :
+    writeH hk sp xs =
+      (do
+        hk.createDirAll ⟨sp.plan.cfg.dir⟩
+        appendLockedH hk p fileRights (fun existing => formatBatchText sp.plan.who existing xs)) :=
+  writeM_existed
+    hk.ofExceptPath
+    (fun p => hk.pathExists ⟨p⟩)
+    (fun d => hk.createDirAll ⟨d⟩)
+    (fun p r => hk.setRights ⟨p⟩ r)
+    (appendLockedH hk)
+    sp.plan xs p hp ho he
+
+theorem writeH_new_dir {m : Type → Type} [Monad m] [LawfulMonad m] [MonadFinally m]
+    {Ref : Type → Type} {Handle Timestamp : Type}
+    (hk : TelemetrySpoolHooks m Ref Handle Timestamp)
+    (sp : Spool Ref) (xs : List (Nat × TelemetryEvent.Kind)) (p : String)
+    (hp : sp.plan.path = some p) (ho : hk.ofExceptPath (.ok p) = pure p)
+    (he : hk.pathExists ⟨sp.plan.cfg.dir⟩ = pure false) :
+    writeH hk sp xs =
+      (do
+        hk.createDirAll ⟨sp.plan.cfg.dir⟩
+        hk.setRights ⟨sp.plan.cfg.dir⟩ dirRights
+        appendLockedH hk p fileRights (fun existing => formatBatchText sp.plan.who existing xs)) :=
+  writeM_new_dir
+    hk.ofExceptPath
+    (fun p => hk.pathExists ⟨p⟩)
+    (fun d => hk.createDirAll ⟨d⟩)
+    (fun p r => hk.setRights ⟨p⟩ r)
+    (appendLockedH hk)
+    sp.plan xs p hp ho he
+
+theorem emitMarkH_empty {m : Type → Type} {ε : Type} [Monad m] [LawfulMonad m] [MonadExcept ε m] [MonadFinally m]
+    {Ref : Type → Type} {Handle Timestamp : Type}
+    (hk : TelemetrySpoolHooks m Ref Handle Timestamp)
+    (sp : Spool Ref) (mk : Mark) (ts : Timestamp) (a : Acct)
+    (ht : hk.now = pure ts) (ha : hk.getAcct sp.acct = pure a)
+    (he : mk.items sp.plan.who (hk.toMs ts) = []) :
+    emitMarkH hk sp mk = hk.setAcct sp.acct a := by
+  have hnow : nowMsH hk = pure (hk.toMs ts) := nowMsH_pure hk ts ht
+  exact emitMarkCatchM_empty (nowMsH hk) (hk.getAcct sp.acct) (hk.setAcct sp.acct)
+    (writeH hk sp) sp.plan.who mk (hk.toMs ts) a hnow ha he
+
+theorem emitH_none {m : Type → Type} {ε : Type} [Monad m] [MonadExcept ε m] [MonadFinally m]
+    {Ref : Type → Type} {Handle Timestamp : Type}
+    (hk : TelemetrySpoolHooks m Ref Handle Timestamp) (mk : Mark) :
+    emitH hk none mk = pure () := rfl
+
+theorem emitH_some {m : Type → Type} {ε : Type} [Monad m] [MonadExcept ε m] [MonadFinally m]
+    {Ref : Type → Type} {Handle Timestamp : Type}
+    (hk : TelemetrySpoolHooks m Ref Handle Timestamp) (sp : Spool Ref) (mk : Mark) :
+    emitH hk (some sp) mk = emitMarkH hk sp mk := rfl
+
+theorem emitRunH_none {m : Type → Type} {ε : Type} [Monad m] [MonadExcept ε m] [MonadFinally m]
+    {Ref : Type → Type} {Handle Timestamp : Type}
+    (hk : TelemetrySpoolHooks m Ref Handle Timestamp) (e : VbmDispatcher.RunEvent) :
+    emitRunH hk none e = pure () := rfl
+
+theorem emitRunH_some {m : Type → Type} {ε : Type} [Monad m] [MonadExcept ε m] [MonadFinally m]
+    {Ref : Type → Type} {Handle Timestamp : Type}
+    (hk : TelemetrySpoolHooks m Ref Handle Timestamp) (sp : Spool Ref) (e : VbmDispatcher.RunEvent) :
+    emitRunH hk (some sp) e = emitMarkH hk sp (mRun e) := rfl
+
+theorem emitJournalH_missing {m : Type → Type} {ε : Type} [Monad m] [LawfulMonad m] [MonadExcept ε m] [MonadFinally m]
+    {Ref : Type → Type} {Handle Timestamp : Type}
+    (hk : TelemetrySpoolHooks m Ref Handle Timestamp)
+    (sp : Option (Spool Ref)) (model : String) (start : Nat) (path : String)
+    (he : hk.pathExists ⟨path⟩ = pure false) :
+    emitJournalH hk sp model start path =
+      sp.forM (emitMarkH hk · (journalMark model start journalMissing)) :=
+  emitJournalM_missing
+    (fun p => hk.pathExists ⟨p⟩)
+    (fun p => tryOptM (hk.readBinFile ⟨p⟩))
+    (emitMarkH hk)
+    sp model start path he
+
+theorem emitJournalH_none {m : Type → Type} {ε : Type} [Monad m] [LawfulMonad m] [MonadExcept ε m] [MonadFinally m]
+    {Ref : Type → Type} {Handle Timestamp : Type}
+    (hk : TelemetrySpoolHooks m Ref Handle Timestamp)
+    (model : String) (start : Nat) (path : String)
+    (he : hk.pathExists ⟨path⟩ = pure false) :
+    emitJournalH hk none model start path = pure () := by
+  simp [emitJournalH_missing hk none model start path he, Option.forM]
+
+private def sampleSpoolHooks (failWrite : Bool := false) :
+    TelemetrySpoolHooks (ExceptT String Id) (fun α => α) Unit Nat :=
+  mkTelemetrySpoolHooks (m := ExceptT String Id) (base := ExceptT String Id)
+    (pure 100)
+    id
+    (fun _ => throw "no git")
+    (fun _ => pure none)
+    (pure 7)
+    (fun a => pure a)
+    (fun a => pure a)
+    (fun _ _ => pure ())
+    (fun _ _ => if failWrite then throw "disk full" else pure ())
+    (fun _ _ => pure ())
+    (fun _ => pure ())
+    (fun _ => pure "")
+    (fun _ _ => pure ())
+    (fun _ => pure ())
+    (fun _ => pure ())
+    (fun | .ok s => pure s | .error _ => throw "bad path")
+    (fun _ => pure false)
+    (fun _ => pure ())
+    (fun _ => throw "eperm")
+
+example :
+    let hk := sampleSpoolHooks
+    let sp : Spool (fun α => α) :=
+      ⟨⟨⟨"/s", "t0"⟩, ⟨"t0", "r1", "r1", "h0-worker-7", "img", "c1"⟩, some "/s/r1.jsonl"⟩, ⟨2, 5, 0⟩⟩
+    (nowMsH hk).run = .ok 100 ∧
+    (openH hk (Json.mkObj []) "r1" "worker").run = .ok none ∧
+    (emitH hk none (.supervisor .beat)).run = .ok () ∧
+    (emitRunH hk none .beat).run = .ok () ∧
+    (emitJournalH hk none "m0" 42 "/tmp/j").run = .ok () ∧
+    (emitMarkH hk sp (.supervisor .beat)).run = .ok () := by
+  refine ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩
+
 end LungSpec.TelemetrySpoolPlan
