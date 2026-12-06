@@ -118,23 +118,31 @@ private def sqlOptText : Option String → String
   | none => "null"
   | some s => sqlQuote s
 
-/-- Generate idempotent SQL statements (without transaction wrapper) to upsert all projects in `ImportDoc`. -/
+/-- SQL expression resolving a project slug (or UUID) to its canonical `lung.projects.project_id`
+via `lung.resolve_project_id`, falling back to the deterministic UUID only when `lung.projects` has no row. -/
+private def canonicalPidExpr (projectOrUuid : String) : String :=
+  let fallbackPid := projectUuid projectOrUuid
+  s!"lung.resolve_project_id({sqlQuote projectOrUuid}, {sqlQuote fallbackPid}::uuid)"
+
+/-- Generate idempotent SQL statements (without transaction wrapper) to upsert all projects in `ImportDoc`.
+Always targets the canonical `lung.projects.project_id` when a matching slug exists in `lung.projects`. -/
 def importStmts (doc : ImportDoc) (actor : String := "cli") : List String :=
   doc.projects.flatMap fun item =>
-    let pid := projectUuid item.project.val
-    let pidQ := sqlQuote pid
-    let delRoutes := s!"delete from lung.project_model_routes where project_id = {pidQ}::uuid;"
-    let delProvs := s!"delete from lung.project_providers where project_id = {pidQ}::uuid;"
+    let slug := item.project.val
+    let pidExpr := canonicalPidExpr slug
+    let pidFallback := projectUuid slug
+    let delRoutes := s!"delete from lung.project_model_routes where project_id = {pidExpr};"
+    let delProvs := s!"delete from lung.project_providers where project_id = {pidExpr};"
     let insProvs := (item.profile.providers.zipIdx 0).map fun (p, idx) =>
       let adapterJson := (adapterToJson p.adapter).compress
-      s!"insert into lung.project_providers (project_id, provider_ref, provider_kind, priority, credential_source, credential_ref, allowance_id, adapter, version) values ({pidQ}::uuid, {sqlQuote p.ref.val}, {sqlQuote p.kind}, {idx}, {sqlQuote (credSourceStr p.credential)}, {sqlQuote p.credential.ref.val}, {sqlQuote p.allowance.id}, {sqlQuote adapterJson}::jsonb, 1);"
+      s!"insert into lung.project_providers (project_id, provider_ref, provider_kind, priority, credential_source, credential_ref, allowance_id, adapter, version) values ({pidExpr}, {sqlQuote p.ref.val}, {sqlQuote p.kind}, {idx}, {sqlQuote (credSourceStr p.credential)}, {sqlQuote p.credential.ref.val}, {sqlQuote p.allowance.id}, {sqlQuote adapterJson}::jsonb, 1);"
     let insRoutes := item.profile.models.routes.flatMap fun cr =>
       let isDef := if cr.cls == item.profile.models.routeDefault then "true" else "false"
       (cr.route.zipIdx 0).map fun (hop, idx) =>
-        s!"insert into lung.project_model_routes (project_id, model_class, hop_order, provider_ref, model_id, reasoning, cache_word, is_default, version) values ({pidQ}::uuid, {sqlQuote cr.cls.val}, {idx}, {sqlQuote hop.providerRef.val}, {sqlQuote hop.model}, {sqlOptJson hop.reasoning}, {sqlOptText hop.cache}, {isDef}, 1);"
-    let evId := LungSpec.RegisterView.deterministicUuid s!"provider_history:{pid}:{item.project.val}:{doc.version}"
-    let payload := (Json.mkObj [("project", Json.str item.project.val), ("providers", toJson item.profile.providers.length)]).compress
-    let insHist := s!"insert into lung.project_provider_history (event_id, project_id, actor, action, payload, version) values ({sqlQuote evId}::uuid, {pidQ}::uuid, {sqlQuote actor}, 'upsert_provider', {sqlQuote payload}::jsonb, coalesce((select max(version) from lung.project_provider_history where project_id = {pidQ}::uuid), 0) + 1) on conflict (event_id) do nothing;"
+        s!"insert into lung.project_model_routes (project_id, model_class, hop_order, provider_ref, model_id, reasoning, cache_word, is_default, version) values ({pidExpr}, {sqlQuote cr.cls.val}, {idx}, {sqlQuote hop.providerRef.val}, {sqlQuote hop.model}, {sqlOptJson hop.reasoning}, {sqlOptText hop.cache}, {isDef}, 1);"
+    let evId := LungSpec.RegisterView.deterministicUuid s!"provider_history:{pidFallback}:{slug}:{doc.version}"
+    let payload := (Json.mkObj [("project", Json.str slug), ("providers", toJson item.profile.providers.length)]).compress
+    let insHist := s!"insert into lung.project_provider_history (event_id, project_id, actor, action, payload, version) values ({sqlQuote evId}::uuid, {pidExpr}, {sqlQuote actor}, 'upsert_provider', {sqlQuote payload}::jsonb, coalesce((select max(version) from lung.project_provider_history where project_id = {pidExpr}), 0) + 1) on conflict (event_id) do nothing;"
     [delRoutes, delProvs] ++ insProvs ++ insRoutes ++ [insHist]
 
 /-- Generate transactional, idempotent SQL to upsert all projects in `ImportDoc` into
@@ -142,19 +150,20 @@ def importStmts (doc : ImportDoc) (actor : String := "cli") : List String :=
 def importSql (doc : ImportDoc) (actor : String := "cli") : String :=
   "\n".intercalate (["begin;"] ++ importStmts doc actor ++ ["commit;"])
 
-/-- SQL query selecting provider rows from `lung.project_providers` (with latest `project` slug from
-`lung.project_provider_history`), optionally filtered by `project_id`, ordered by `project_id, priority`. -/
-def selectProvidersSql (pidOpt : Option String) : String :=
-  let filter := match pidOpt with
-    | some pid => s!"where p.project_id = {sqlQuote pid}::uuid"
+/-- SQL query selecting provider rows from `lung.project_providers` (resolving project slug from
+`lung.projects` first, then `lung.project_provider_history`), optionally filtered by project slug or UUID,
+ordered by `project_id, priority`. -/
+def selectProvidersSql (projectOpt : Option String) : String :=
+  let filter := match projectOpt with
+    | some proj => s!"where p.project_id = {canonicalPidExpr proj}"
     | none => ""
-  s!"select json_build_object('project_id', p.project_id::text, 'project', (select h.payload->>'project' from lung.project_provider_history h where h.project_id = p.project_id order by h.recorded_at desc, h.version desc limit 1), 'provider_ref', p.provider_ref, 'provider_kind', p.provider_kind, 'priority', p.priority, 'credential_source', p.credential_source, 'credential_ref', p.credential_ref, 'allowance_id', p.allowance_id, 'adapter', p.adapter, 'version', p.version) from lung.project_providers p {filter} order by p.project_id, p.priority"
+  s!"select json_build_object('project_id', p.project_id::text, 'project', lung.resolve_project_slug(p.project_id), 'provider_ref', p.provider_ref, 'provider_kind', p.provider_kind, 'priority', p.priority, 'credential_source', p.credential_source, 'credential_ref', p.credential_ref, 'allowance_id', p.allowance_id, 'adapter', p.adapter, 'version', p.version) from lung.project_providers p {filter} order by p.project_id, p.priority"
 
-/-- SQL query selecting model route rows from `lung.project_model_routes`, optionally filtered by `project_id`,
+/-- SQL query selecting model route rows from `lung.project_model_routes`, optionally filtered by project slug or UUID,
 ordered by `project_id, model_class, hop_order`. -/
-def selectRoutesSql (pidOpt : Option String) : String :=
-  let filter := match pidOpt with
-    | some pid => s!"where r.project_id = {sqlQuote pid}::uuid"
+def selectRoutesSql (projectOpt : Option String) : String :=
+  let filter := match projectOpt with
+    | some proj => s!"where r.project_id = {canonicalPidExpr proj}"
     | none => ""
   s!"select json_build_object('project_id', r.project_id::text, 'model_class', r.model_class, 'hop_order', r.hop_order, 'provider_ref', r.provider_ref, 'model_id', r.model_id, 'reasoning', r.reasoning, 'cache_word', r.cache_word, 'is_default', r.is_default, 'version', r.version) from lung.project_model_routes r {filter} order by r.project_id, r.model_class, r.hop_order"
 
@@ -356,11 +365,10 @@ structure Ports (m : Type → Type) where
 
 /-- `lung-queue providers [PROJECT]`: read providers and routes from Postgres, decode, and print canonical `providers.v1` JSON. -/
 def runProviders {m : Type → Type} [Monad m] (p : Ports m) (project : Option String) (tenant : String := "default") : m Nat := do
-  let pidOpt := project.map projectUuid
-  match ← p.queryProviders pidOpt with
+  match ← p.queryProviders project with
   | .error e => do p.errLine e.message; pure e.exit
   | .ok pLines =>
-    match ← p.queryRoutes pidOpt with
+    match ← p.queryRoutes project with
     | .error e => do p.errLine e.message; pure e.exit
     | .ok rLines =>
       match decodeDbRows pLines rLines with
@@ -387,11 +395,10 @@ def runImport {m : Type → Type} [Monad m] (p : Ports m) (filePath : String) (t
 (or all projects if `none`), failing closed on DB or row-decode errors. -/
 def readFromDbM {m : Type → Type} [Monad m] (p : Ports m) (project : Option String) :
     m (Except String (List DbProviderRow × List DbRouteRow)) := do
-  let pidOpt := project.map projectUuid
-  match ← p.queryProviders pidOpt with
+  match ← p.queryProviders project with
   | .error e => pure (.error e.message)
   | .ok pLines =>
-    match ← p.queryRoutes pidOpt with
+    match ← p.queryRoutes project with
     | .error e => pure (.error e.message)
     | .ok rLines => pure (decodeDbRows pLines rLines)
 
@@ -476,7 +483,7 @@ theorem witness_import_multi_project :
 /-- Witness: empty database rows render a valid `providers.v1` envelope and exit 0. -/
 theorem witness_providers_empty :
     (runProviders (tracePorts (.ok []) (.ok [])) (some "lung") "default").run [] =
-      (QueueCli.exitOk, [.queryProviders (some (projectUuid "lung")), .queryRoutes (some (projectUuid "lung")), .nowMs,
+      (QueueCli.exitOk, [.queryProviders (some "lung"), .queryRoutes (some "lung"), .nowMs,
         .out (renderGatewayView "default" (some "lung") 1763800000000 [] [])]) := by
   simp [runProviders, tracePorts, decodeDbRows, StateT.run, bind, pure, StateT.bind, StateT.pure, modify, modifyGet, MonadStateOf.modifyGet, StateT.modifyGet]
   rfl
@@ -487,9 +494,9 @@ theorem rowsToProfile_empty (rs : List DbRouteRow) : rowsToProfile [] rs = .ok n
 
 example : rowsToProfile [] [] = .ok none := rowsToProfile_empty []
 
-/-- `selectProvidersSql (some pid)` embeds the SQL-quoted project UUID filter, whereas `none` omits it. -/
-theorem selectProvidersSql_some_ne_none (pid : String) :
-    selectProvidersSql (some pid) ≠ selectProvidersSql none := by
+/-- `selectProvidersSql (some proj)` embeds the canonical project filter, whereas `none` omits it. -/
+theorem selectProvidersSql_some_ne_none (proj : String) :
+    selectProvidersSql (some proj) ≠ selectProvidersSql none := by
   intro h
   have hlen := congrArg String.length h
   dsimp only [selectProvidersSql] at hlen
@@ -498,9 +505,9 @@ theorem selectProvidersSql_some_ne_none (pid : String) :
   have h1 : ("where p.project_id = " : String).length = 21 := rfl
   omega
 
-/-- `selectRoutesSql (some pid)` embeds the SQL-quoted project UUID filter, whereas `none` omits it. -/
-theorem selectRoutesSql_some_ne_none (pid : String) :
-    selectRoutesSql (some pid) ≠ selectRoutesSql none := by
+/-- `selectRoutesSql (some proj)` embeds the canonical project filter, whereas `none` omits it. -/
+theorem selectRoutesSql_some_ne_none (proj : String) :
+    selectRoutesSql (some proj) ≠ selectRoutesSql none := by
   intro h
   have hlen := congrArg String.length h
   dsimp only [selectRoutesSql] at hlen
@@ -518,14 +525,14 @@ example : selectRoutesSql (some "00000000-0000-7000-8000-000000000001") ≠ sele
 /-- `readFromDbM` fails closed on `queryProviders` error without calling `queryRoutes`. -/
 theorem readFromDbM_providers_error (e : QueueCli.Err) (project : Option String) :
     (readFromDbM (tracePorts (.error e) (.ok [])) project).run [] =
-      (.error e.message, [.queryProviders (project.map projectUuid)]) := by
+      (.error e.message, [.queryProviders project]) := by
   simp [readFromDbM, tracePorts, StateT.run, bind, pure, StateT.bind, StateT.pure,
     modify, modifyGet, MonadStateOf.modifyGet, StateT.modifyGet]
 
 /-- `readFromDbM` fails closed on `queryRoutes` error without decoding rows. -/
 theorem readFromDbM_routes_error (e : QueueCli.Err) (project : Option String) :
     (readFromDbM (tracePorts (.ok []) (.error e)) project).run [] =
-      (.error e.message, [.queryProviders (project.map projectUuid), .queryRoutes (project.map projectUuid)]) := by
+      (.error e.message, [.queryProviders project, .queryRoutes project]) := by
   simp [readFromDbM, tracePorts, StateT.run, bind, pure, StateT.bind, StateT.pure,
     modify, modifyGet, MonadStateOf.modifyGet, StateT.modifyGet]
 
@@ -533,14 +540,14 @@ theorem readFromDbM_routes_error (e : QueueCli.Err) (project : Option String) :
 theorem readFromDbM_decode_error (pLines rLines : List String) (msg : String)
     (project : Option String) (h : decodeDbRows pLines rLines = .error msg) :
     (readFromDbM (tracePorts (.ok pLines) (.ok rLines)) project).run [] =
-      (.error msg, [.queryProviders (project.map projectUuid), .queryRoutes (project.map projectUuid)]) := by
+      (.error msg, [.queryProviders project, .queryRoutes project]) := by
   simp [readFromDbM, h, tracePorts, StateT.run, bind, pure, StateT.bind, StateT.pure,
     modify, modifyGet, MonadStateOf.modifyGet, StateT.modifyGet]
 
 /-- `readProjectProfileM` returns `.ok none` when no provider rows exist for the project. -/
 theorem readProjectProfileM_empty_none (project : String) :
     (readProjectProfileM (tracePorts (.ok []) (.ok [])) project).run [] =
-      (.ok none, [.queryProviders (some (projectUuid project)), .queryRoutes (some (projectUuid project))]) := by
+      (.ok none, [.queryProviders (some project), .queryRoutes (some project)]) := by
   simp [readProjectProfileM, readFromDbM, decodeDbRows, rowsToProfile, tracePorts,
     StateT.run, bind, pure, StateT.bind, StateT.pure,
     modify, modifyGet, MonadStateOf.modifyGet, StateT.modifyGet]
@@ -549,7 +556,7 @@ theorem readProjectProfileM_empty_none (project : String) :
 /-- `readProjectProfileM` propagates DB errors from `readFromDbM`. -/
 theorem readProjectProfileM_providers_error (e : QueueCli.Err) (project : String) :
     (readProjectProfileM (tracePorts (.error e) (.ok [])) project).run [] =
-      (.error e.message, [.queryProviders (some (projectUuid project))]) := by
+      (.error e.message, [.queryProviders (some project)]) := by
   simp [readProjectProfileM, readFromDbM, tracePorts, StateT.run, bind, pure, StateT.bind, StateT.pure,
     modify, modifyGet, MonadStateOf.modifyGet, StateT.modifyGet]
 
@@ -582,8 +589,8 @@ example :
     let rEmpty := (readProjectProfileM (tracePorts (.ok []) (.ok [])) "lung").run []
     let rErr := (readFromDbM (tracePorts (.error (.unreachable "down")) (.ok [])) (some "lung")).run []
     let rBad := (writeImportJsonM (tracePorts (.ok []) (.ok [])) "{" "cli").run []
-    rEmpty = (.ok none, [.queryProviders (some (projectUuid "lung")), .queryRoutes (some (projectUuid "lung"))]) ∧
-    rErr = (.error (QueueCli.Err.unreachable "down").message, [.queryProviders (Option.map projectUuid (some "lung"))]) ∧
+    rEmpty = (.ok none, [.queryProviders (some "lung"), .queryRoutes (some "lung")]) ∧
+    rErr = (.error (QueueCli.Err.unreachable "down").message, [.queryProviders (some "lung")]) ∧
     (∀ msg, decodeImportDoc "{" = .error msg → rBad = (.error msg, [])) := by
   refine ⟨readProjectProfileM_empty_none "lung",
     readFromDbM_providers_error (.unreachable "down") (some "lung"), ?_⟩

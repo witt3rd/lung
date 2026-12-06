@@ -14,6 +14,38 @@
 
 create schema if not exists lung;
 
+-- 0. Helper: resolve a project slug (or UUID) to its canonical `lung.projects.project_id`
+-- when `lung.projects` exists, falling back to the provided UUID only when `lung.projects`
+-- has not been bootstrapped yet (e.g. minimal provider-only scratch tests).
+create or replace function lung.resolve_project_id(p_project text, p_fallback uuid) returns uuid
+language plpgsql stable set search_path = lung, pg_temp as $$
+declare v_id uuid;
+begin
+  if to_regclass('lung.projects') is not null then
+    execute 'select project_id from lung.projects where slug = $1 or project_id::text = $1 limit 1'
+      into v_id using btrim(coalesce(p_project, ''));
+    if v_id is not null then return v_id; end if;
+  end if;
+  return p_fallback;
+end $$;
+
+create or replace function lung.resolve_project_slug(p_project_id uuid) returns text
+language plpgsql stable set search_path = lung, pg_temp as $$
+declare v_slug text;
+begin
+  if to_regclass('lung.projects') is not null then
+    execute 'select slug from lung.projects where project_id = $1 limit 1'
+      into v_slug using p_project_id;
+    if v_slug is not null then return v_slug; end if;
+  end if;
+  select h.payload->>'project' into v_slug
+  from lung.project_provider_history h
+  where h.project_id = p_project_id
+  order by h.recorded_at desc, h.version desc
+  limit 1;
+  return v_slug;
+end $$;
+
 -- 1. project_providers: ordered provider backends per project (credential by reference only)
 create table if not exists lung.project_providers (
   project_id        uuid not null,
