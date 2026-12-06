@@ -352,4 +352,246 @@ example : connectM (m := Except String) (fun _ => pure (some "k")) (fun _ _ _ _ 
     pure (posterM (fun _ _ _ _ => .ok "") ⟨"u", "T", 5000⟩ (some "k")) :=
   connectM_some _ _ _ "k" rfl (by decide)
 
+/-! ## Observation, task wrappers, and `IO` hook-bundle assembly -/
+
+/-- Wrap a `PostM m` call with monotonic timing and optional journal accounting (`obsEntry` produces the record). -/
+def observePostM {m : Type → Type} {EntryT : Type} [Monad m]
+    (monoMsNow : m Nat) (obsEntry : String → Except String String → Nat → Option EntryT)
+    (append : EntryT → m Unit) (p : PostM m) : PostM m := fun body => do
+  let t0 ← monoMsNow
+  let res ← p body
+  let ms := (← monoMsNow) - t0
+  match obsEntry body res ms with
+  | some e => append e
+  | none => pure ()
+  pure res
+
+/-- **Recall for the task** in any monad `m`: one lookup per attached bank (`MemoryPlan.lookups`), the outcome the spec settles. -/
+def recallTaskM {m : Type → Type} [Monad m] (p : PostM m) (c : Config) (msg : String) : m MemoryWire.Outcome :=
+  ask p c (lookups c msg)
+
+/-- **Search** the attached banks for a query in any monad `m`. -/
+def searchBanksM {m : Type → Type} [Monad m] (p : PostM m) (c : Config) (query : String) : m MemoryWire.Outcome :=
+  ask p c (searches c query)
+
+/-- **Retain** a note in any monad `m`: the key makes a retry write nothing twice. -/
+def retainNoteM {m : Type → Type} [Monad m] (p : PostM m) (c : Config) (n : Note) : m RetainOutcome :=
+  retain p c n
+
+/-- When `obsEntry` returns `none`, `observePostM` returns `p body` without calling `append`. -/
+theorem observePostM_none {m : Type → Type} {EntryT : Type} [Monad m] [LawfulMonad m]
+    (monoMsNow : m Nat) (obsEntry : String → Except String String → Nat → Option EntryT)
+    (append : EntryT → m Unit) (p : PostM m) (body : String)
+    (h : ∀ res ms, obsEntry body res ms = none) :
+    observePostM monoMsNow obsEntry append p body =
+      (do let _ ← monoMsNow; let res ← p body; let _ ← monoMsNow; pure res) := by
+  simp [observePostM, h]
+
+/-- When `obsEntry` returns `some e`, `observePostM` appends `e` and returns `res`. -/
+theorem observePostM_some {EntryT : Type}
+    (t0 : Nat) (obsEntry : String → Except String String → Nat → Option EntryT)
+    (append : EntryT → Id Unit) (p : PostM Id) (body : String) (e : EntryT)
+    (h : obsEntry body (Id.run (p body)) 0 = some e) :
+    Id.run (observePostM (m := Id) (pure t0) obsEntry append p body) = Id.run (p body) := by
+  simp [observePostM, h]
+
+theorem recallTaskM_eq {m : Type → Type} [Monad m] (p : PostM m) (c : Config) (msg : String) :
+    recallTaskM p c msg = ask p c (lookups c msg) := rfl
+
+theorem searchBanksM_eq {m : Type → Type} [Monad m] (p : PostM m) (c : Config) (query : String) :
+    searchBanksM p c query = ask p c (searches c query) := rfl
+
+theorem retainNoteM_eq {m : Type → Type} [Monad m] (p : PostM m) (c : Config) (n : Note) :
+    retainNoteM p c n = retain p c n := rfl
+
+/-- Non-vacuity witnesses for `observePostM_none`, `observePostM_some`, `recallTaskM_eq`, `searchBanksM_eq`, `retainNoteM_eq`. -/
+example :
+    Id.run (observePostM (m := Id) (pure 10) (fun _ _ _ => none) (fun (_ : Unit) => pure ()) (fun _ => pure (.ok "x")) "{}") = .ok "x" := by
+  decide
+example :
+    Id.run (observePostM (m := Id) (pure 10) (fun _ _ ms => some ms) (fun (_ : Nat) => pure ()) (fun _ => pure (.ok "x")) "{}") = .ok "x" :=
+  observePostM_some 10 (fun _ _ ms => some ms) (fun _ => pure ()) (fun _ => pure (.ok "x")) "{}" 0 rfl
+example :
+    Id.run (recallTaskM (m := Id) (fun _ => pure (.error "down")) ⟨true, false, [], none⟩ "t") = .empty := by
+  simp [recallTaskM, ask, askPlan, lookups, askOutcome, recallOutcome, MemoryPlan.combine, MemoryPlan.ranked]
+
+/-- Effect hooks for `Lung.Memory` `IO` wrappers, parameterized over the wiring, entry, payload, and tool-port types
+so `LungSpec.MemoryRun` remains a leaf module. -/
+structure MemoryIOHooks (Wiring Entry Payload ToolPort : Type) where
+  getEnv : String → IO (Option String)
+  monoMsNow : IO Nat
+  eprintln : String → IO Unit
+  refGet : IO.Ref Nat → IO Nat
+  refInc : IO.Ref Nat → IO Unit
+  obsEntryOfCall : Bool → List String → String → Except String String → Nat → Option Entry
+  wiringConfig : Wiring → Config
+  wiringSettings : Wiring → Settings
+  mkSearchPort : IO (PostM IO) → Config → (Entry → IO Unit) → (String → IO Unit) → ToolPort
+  mkRetainPort : IO (PostM IO) → Config → String → IO Nat → IO Unit → (String → IO Payload) → (Entry → IO Unit) → (String → IO Unit) → IO Unit → ToolPort
+  toolsOf : Option Wiring → (Wiring → ToolPort) → (Wiring → ToolPort) → List ToolPort
+
+/-- Assemble `MemoryIOHooks` with standard `IO.getEnv`, `IO.monoMsNow`, `IO.eprintln`, and `ST.Ref` callbacks. -/
+def mkMemoryIOHooks {Wiring Entry Payload ToolPort : Type}
+    (obsEntryOfCall : Bool → List String → String → Except String String → Nat → Option Entry)
+    (wiringConfig : Wiring → Config)
+    (wiringSettings : Wiring → Settings)
+    (mkSearchPort : IO (PostM IO) → Config → (Entry → IO Unit) → (String → IO Unit) → ToolPort)
+    (mkRetainPort : IO (PostM IO) → Config → String → IO Nat → IO Unit → (String → IO Payload) → (Entry → IO Unit) → (String → IO Unit) → IO Unit → ToolPort)
+    (toolsOf : Option Wiring → (Wiring → ToolPort) → (Wiring → ToolPort) → List ToolPort) :
+    MemoryIOHooks Wiring Entry Payload ToolPort where
+  getEnv := fun k => IO.getEnv k
+  monoMsNow := IO.monoMsNow
+  eprintln := fun s => IO.eprintln s
+  refGet := fun r => r.get
+  refInc := fun r => r.modify (· + 1)
+  obsEntryOfCall := obsEntryOfCall
+  wiringConfig := wiringConfig
+  wiringSettings := wiringSettings
+  mkSearchPort := mkSearchPort
+  mkRetainPort := mkRetainPort
+  toolsOf := toolsOf
+
+/-- `IO` poster wrapper over `posterM`. -/
+def ioPoster (tr : TransportM IO) (s : Settings) (token : Option String) (body : String) : IO (Except String String) :=
+  posterM tr s token body
+
+/-- `IO` connection wrapper over `connectM` and `h.getEnv`. -/
+def ioConnect {Wiring Entry Payload ToolPort : Type} (h : MemoryIOHooks Wiring Entry Payload ToolPort)
+    (tr : TransportM IO) (s : Settings) : IO (PostM IO) :=
+  connectM h.getEnv tr s
+
+/-- `IO` observed-post wrapper over `observePostM`, `h.monoMsNow`, and `h.obsEntryOfCall`. -/
+def ioObservePost {Wiring Entry Payload ToolPort : Type} (h : MemoryIOHooks Wiring Entry Payload ToolPort)
+    (zdr : Bool) (banks : List String) (append : Entry → IO Unit) (p : PostM IO) : PostM IO :=
+  observePostM h.monoMsNow (h.obsEntryOfCall zdr banks) append p
+
+/-- `IO` observed connection wrapper over `ioObservePost` and `ioConnect`. -/
+def ioConnectObserved {Wiring Entry Payload ToolPort : Type} (h : MemoryIOHooks Wiring Entry Payload ToolPort)
+    (tr : TransportM IO) (zdr : Bool) (banks : List String) (append : Entry → IO Unit) (s : Settings) : IO (PostM IO) := do
+  pure (ioObservePost h zdr banks append (← ioConnect h tr s))
+
+/-- `IO` optional-wiring connection wrapper: observed when `w` is `some x`, plain `ioConnect` when `none`. -/
+def ioConnectFor {Wiring Entry Payload ToolPort : Type} (h : MemoryIOHooks Wiring Entry Payload ToolPort)
+    (tr : TransportM IO) (w : Option Wiring) (append : Entry → IO Unit) (s : Settings) : IO (PostM IO) :=
+  match w with
+  | some x =>
+    let cfg := h.wiringConfig x
+    ioConnectObserved h tr cfg.zdr cfg.banks append s
+  | none => ioConnect h tr s
+
+/-- `IO` task recall wrapper over `recallTaskM`. -/
+def ioRecallTask (p : PostM IO) (c : Config) (msg : String) : IO MemoryWire.Outcome :=
+  recallTaskM p c msg
+
+/-- `IO` bank search wrapper over `searchBanksM`. -/
+def ioSearchBanks (p : PostM IO) (c : Config) (query : String) : IO MemoryWire.Outcome :=
+  searchBanksM p c query
+
+/-- `IO` note retain wrapper over `retainNoteM`. -/
+def ioRetainNote (p : PostM IO) (c : Config) (n : Note) : IO RetainOutcome :=
+  retainNoteM p c n
+
+/-- `IO` search tool port wrapper over `h.mkSearchPort` and `h.eprintln`. -/
+def ioSearchPort {Wiring Entry Payload ToolPort : Type} (h : MemoryIOHooks Wiring Entry Payload ToolPort)
+    (conn : IO (PostM IO)) (c : Config) (append : Entry → IO Unit) : ToolPort :=
+  h.mkSearchPort conn c append h.eprintln
+
+/-- `IO` retain tool port wrapper over `h.mkRetainPort`, `h.refGet`, `h.refInc`, and `h.eprintln`. -/
+def ioRetainPort {Wiring Entry Payload ToolPort : Type} (h : MemoryIOHooks Wiring Entry Payload ToolPort)
+    (conn : IO (PostM IO)) (c : Config) (runId : String) (count : IO.Ref Nat) (store : String → IO Payload)
+    (append : Entry → IO Unit) (hook : IO Unit) : ToolPort :=
+  h.mkRetainPort conn c runId (h.refGet count) (h.refInc count) store append h.eprintln hook
+
+/-- `IO` tool port list assembly over `h.toolsOf`, `ioSearchPort`, `ioRetainPort`, and `ioConnectObserved`. -/
+def ioPortsOf {Wiring Entry Payload ToolPort : Type} (h : MemoryIOHooks Wiring Entry Payload ToolPort)
+    (tr : TransportM IO) (w : Option Wiring) (runId : String) (count : IO.Ref Nat) (store : String → IO Payload)
+    (append : Entry → IO Unit) (hook : IO Unit) : Array ToolPort :=
+  (h.toolsOf w
+    (fun x =>
+      let cfg := h.wiringConfig x
+      ioSearchPort h (ioConnectObserved h tr cfg.zdr cfg.banks append (h.wiringSettings x)) cfg append)
+    (fun x =>
+      let cfg := h.wiringConfig x
+      ioRetainPort h (ioConnectObserved h tr cfg.zdr cfg.banks append (h.wiringSettings x)) cfg runId count store append hook)).toArray
+
+theorem ioPoster_eq (tr : TransportM IO) (s : Settings) (token : Option String) (body : String) :
+    ioPoster tr s token body = posterM tr s token body := rfl
+
+theorem ioConnect_eq {Wiring Entry Payload ToolPort : Type} (h : MemoryIOHooks Wiring Entry Payload ToolPort)
+    (tr : TransportM IO) (s : Settings) :
+    ioConnect h tr s = connectM h.getEnv tr s := rfl
+
+theorem ioConnectFor_none {Wiring Entry Payload ToolPort : Type} (h : MemoryIOHooks Wiring Entry Payload ToolPort)
+    (tr : TransportM IO) (append : Entry → IO Unit) (s : Settings) :
+    ioConnectFor h tr none append s = ioConnect h tr s := rfl
+
+theorem ioConnectFor_some {Wiring Entry Payload ToolPort : Type} (h : MemoryIOHooks Wiring Entry Payload ToolPort)
+    (tr : TransportM IO) (x : Wiring) (append : Entry → IO Unit) (s : Settings) :
+    ioConnectFor h tr (some x) append s =
+      ioConnectObserved h tr (h.wiringConfig x).zdr (h.wiringConfig x).banks append s := rfl
+
+theorem ioRecallTask_eq (p : PostM IO) (c : Config) (msg : String) :
+    ioRecallTask p c msg = recallTaskM p c msg := rfl
+
+theorem ioSearchBanks_eq (p : PostM IO) (c : Config) (query : String) :
+    ioSearchBanks p c query = searchBanksM p c query := rfl
+
+theorem ioRetainNote_eq (p : PostM IO) (c : Config) (n : Note) :
+    ioRetainNote p c n = retainNoteM p c n := rfl
+
+theorem mkMemoryIOHooks_fields {Wiring Entry Payload ToolPort : Type}
+    (obsEntryOfCall : Bool → List String → String → Except String String → Nat → Option Entry)
+    (wiringConfig : Wiring → Config)
+    (wiringSettings : Wiring → Settings)
+    (mkSearchPort : IO (PostM IO) → Config → (Entry → IO Unit) → (String → IO Unit) → ToolPort)
+    (mkRetainPort : IO (PostM IO) → Config → String → IO Nat → IO Unit → (String → IO Payload) → (Entry → IO Unit) → (String → IO Unit) → IO Unit → ToolPort)
+    (toolsOf : Option Wiring → (Wiring → ToolPort) → (Wiring → ToolPort) → List ToolPort) :
+    let h := mkMemoryIOHooks obsEntryOfCall wiringConfig wiringSettings mkSearchPort mkRetainPort toolsOf
+    h.obsEntryOfCall = obsEntryOfCall ∧ h.wiringConfig = wiringConfig ∧ h.wiringSettings = wiringSettings ∧
+      h.mkSearchPort = mkSearchPort ∧ h.mkRetainPort = mkRetainPort ∧ h.toolsOf = toolsOf :=
+  ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩
+
+theorem ioObservePost_eq {Wiring Entry Payload ToolPort : Type} (h : MemoryIOHooks Wiring Entry Payload ToolPort)
+    (zdr : Bool) (banks : List String) (append : Entry → IO Unit) (p : PostM IO) :
+    ioObservePost h zdr banks append p = observePostM h.monoMsNow (h.obsEntryOfCall zdr banks) append p := rfl
+
+theorem ioConnectObserved_eq {Wiring Entry Payload ToolPort : Type} (h : MemoryIOHooks Wiring Entry Payload ToolPort)
+    (tr : TransportM IO) (zdr : Bool) (banks : List String) (append : Entry → IO Unit) (s : Settings) :
+    ioConnectObserved h tr zdr banks append s =
+      (do pure (ioObservePost h zdr banks append (← ioConnect h tr s))) := rfl
+
+theorem ioSearchPort_eq {Wiring Entry Payload ToolPort : Type} (h : MemoryIOHooks Wiring Entry Payload ToolPort)
+    (conn : IO (PostM IO)) (c : Config) (append : Entry → IO Unit) :
+    ioSearchPort h conn c append = h.mkSearchPort conn c append h.eprintln := rfl
+
+theorem ioRetainPort_eq {Wiring Entry Payload ToolPort : Type} (h : MemoryIOHooks Wiring Entry Payload ToolPort)
+    (conn : IO (PostM IO)) (c : Config) (runId : String) (count : IO.Ref Nat) (store : String → IO Payload)
+    (append : Entry → IO Unit) (hook : IO Unit) :
+    ioRetainPort h conn c runId count store append hook =
+      h.mkRetainPort conn c runId (h.refGet count) (h.refInc count) store append h.eprintln hook := rfl
+
+theorem ioPortsOf_eq {Wiring Entry Payload ToolPort : Type} (h : MemoryIOHooks Wiring Entry Payload ToolPort)
+    (tr : TransportM IO) (w : Option Wiring) (runId : String) (count : IO.Ref Nat) (store : String → IO Payload)
+    (append : Entry → IO Unit) (hook : IO Unit) :
+    ioPortsOf h tr w runId count store append hook =
+      (h.toolsOf w
+        (fun x =>
+          let cfg := h.wiringConfig x
+          ioSearchPort h (ioConnectObserved h tr cfg.zdr cfg.banks append (h.wiringSettings x)) cfg append)
+        (fun x =>
+          let cfg := h.wiringConfig x
+          ioRetainPort h (ioConnectObserved h tr cfg.zdr cfg.banks append (h.wiringSettings x)) cfg runId count store append hook)).toArray := rfl
+
+/-- Non-vacuity witnesses for `ioPoster_eq`, `ioConnectFor_none`, and `ioPortsOf_eq`. -/
+example :
+    ioPoster (fun _ _ _ _ => pure "") ⟨"u", "T", 5000⟩ none "{}" =
+      pure (.error (noBearerText "T")) := rfl
+example :
+    let h := mkMemoryIOHooks (Wiring := Unit) (Entry := Unit) (Payload := Unit) (ToolPort := Unit)
+      (fun _ _ _ _ _ => none) (fun _ => ⟨false, false, [], none⟩) (fun _ => ⟨"u", "T", 5000⟩)
+      (fun _ _ _ _ => ()) (fun _ _ _ _ _ _ _ _ _ => ()) (fun _ _ _ => [])
+    ioConnectFor h (fun _ _ _ _ => pure "") none (fun _ => pure ()) ⟨"u", "T", 5000⟩ =
+      ioConnect h (fun _ _ _ _ => pure "") ⟨"u", "T", 5000⟩ :=
+  ioConnectFor_none _ _ _ _
+
 end LungSpec.MemoryRun

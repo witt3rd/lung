@@ -21,49 +21,56 @@ open LungSpec
 namespace Lung.Memory
 
 /-- One POST: the url, the bearer, the body, the silence deadline in ms (`Lung.httpPost`'s shape). The seam the conformance suite replaces with an in-process provider. -/
-abbrev Transport := String → String → String → UInt32 → IO String
+abbrev Transport := MemoryRun.TransportM IO
 
 /-- The real transport: the substrate's HTTP request. -/
 def http : Transport := fun url bearer body ms => Lung.httpPost url bearer body ms
 
 /-- One call as the spec's programs take it: the body in, the result out; a failure is the error text, never an exception. -/
-abbrev Post := String → IO (Except String String)
+abbrev Post := MemoryRun.PostM IO
+
+private abbrev ioHooks :
+    MemoryRun.MemoryIOHooks MemoryWiring.Wiring Entry Payload Lung.Ports.ToolPort :=
+  MemoryRun.mkMemoryIOHooks
+    MemoryObs.obsEntryOfCall
+    (fun w => w.config)
+    (fun w => w.settings)
+    (fun conn c append say' => MemoryTools.searchPortM conn c append say')
+    (fun conn c runId nextCount incCount store append say' hook =>
+      MemoryTools.retainPortM conn c runId nextCount incCount store append say' hook)
+    (fun w s r => MemoryTools.toolsOf w s r)
 
 /-- The call with a bearer in hand: a transport failure is the error text; no bearer sends nothing (`MemoryRun.noBearerText`). -/
-def poster (tr : Transport) (s : MemoryRun.Settings) (token : Option String) (body : String) : IO (Except String String) :=
-  MemoryRun.posterM tr s token body
+abbrev poster : Transport → MemoryRun.Settings → Option String → String → IO (Except String String) :=
+  MemoryRun.ioPoster
 
 /-- **The connection**: the bearer is read from the environment variable the profile NAMES, now, and held by the returned call alone. -/
-def connect (tr : Transport) (s : MemoryRun.Settings) : IO Post :=
-  MemoryRun.connectM (fun k => IO.getEnv k) tr s
+abbrev connect : Transport → MemoryRun.Settings → IO Post :=
+  MemoryRun.ioConnect ioHooks
 
 /-- Wrap a `Post` call with monotonic timing (`IO.monoMsNow`) and `MemoryObs` journal accounting (`memory.call`). -/
-def observePost (zdr : Bool) (banks : List String) (append : Entry → IO Unit) (p : Post) : Post := fun body => do
-  let t0 ← IO.monoMsNow
-  let res ← p body
-  let ms := (← IO.monoMsNow) - t0
-  for e in MemoryObs.obsEntryOfCall zdr banks body res ms do
-    append e
-  pure res
+abbrev observePost : Bool → List String → (Entry → IO Unit) → Post → Post :=
+  MemoryRun.ioObservePost ioHooks
 
 /-- **The connection, with `memory.call` accounting**: reads the bearer, times each POST, and appends a `MemoryObs` record to the journal. -/
-def connectObserved (tr : Transport) (zdr : Bool) (banks : List String) (append : Entry → IO Unit) (s : MemoryRun.Settings) : IO Post := do
-  pure (observePost zdr banks append (← connect tr s))
+abbrev connectObserved : Transport → Bool → List String → (Entry → IO Unit) → MemoryRun.Settings → IO Post :=
+  MemoryRun.ioConnectObserved ioHooks
 
 /-- **The connection for an optional wiring**: records `memory.call` when `w` is present, otherwise plain `connect`. -/
-def connectFor (tr : Transport) (w : Option MemoryWiring.Wiring) (append : Entry → IO Unit) (s : MemoryRun.Settings) : IO Post :=
-  match w with
-  | some x => connectObserved tr x.config.zdr x.config.banks append s
-  | none => connect tr s
+abbrev connectFor : Transport → Option MemoryWiring.Wiring → (Entry → IO Unit) → MemoryRun.Settings → IO Post :=
+  MemoryRun.ioConnectFor ioHooks
 
 /-- **Recall for the task**: one lookup per attached bank (`MemoryPlan.lookups`), the outcome the spec settles. -/
-def recallTask (p : Post) (c : MemoryPlan.Config) (msg : String) : IO MemoryWire.Outcome := MemoryRun.ask p c (MemoryPlan.lookups c msg)
+abbrev recallTask : Post → MemoryPlan.Config → String → IO MemoryWire.Outcome :=
+  MemoryRun.ioRecallTask
 
 /-- **Search** the attached banks for a query. -/
-def searchBanks (p : Post) (c : MemoryPlan.Config) (query : String) : IO MemoryWire.Outcome := MemoryRun.ask p c (MemoryRun.searches c query)
+abbrev searchBanks : Post → MemoryPlan.Config → String → IO MemoryWire.Outcome :=
+  MemoryRun.ioSearchBanks
 
 /-- **Retain** a note (`MemoryPlan.Run.note`): the key makes a retry write nothing twice. -/
-def retainNote (p : Post) (c : MemoryPlan.Config) (n : MemoryPlan.Note) : IO MemoryWire.RetainOutcome := MemoryRun.retain p c n
+abbrev retainNote : Post → MemoryPlan.Config → MemoryPlan.Note → IO MemoryWire.RetainOutcome :=
+  MemoryRun.ioRetainNote
 
 /-! ## The two tools (slice 9, `LungSpec.MemoryTools`)
 
@@ -71,20 +78,18 @@ Ordinary tool ports (`Lung.Ports.ToolPort`): the machine decides whether a call 
 is the spec's (`MemoryTools.search`, `retainCall`); the port reads the bearer, posts, stores a text and appends a record. A call that fails is loud: one `memory.tool_unavailable` record and one `[memory] <tool> failed: ...` line (`MemoryTools.toolFailure`), while the model's result stays the fixed line. A failure of the handler itself (a store or a journal that threw) is the spec's one fixed line, never an exception. -/
 
 /-- **`memory_search`**: the attached banks asked for the query (`MemoryTools.search`), the outcome the spec settles, rendered in the recall's fence. `conn` makes the call (`connect`: the bearer read when the tool runs, never before). -/
-def searchPort (conn : IO Post) (c : MemoryPlan.Config) (append : Entry → IO Unit) : Lung.Ports.ToolPort :=
-  MemoryTools.searchPortM conn c append IO.eprintln
+abbrev searchPort : IO Post → MemoryPlan.Config → (Entry → IO Unit) → Lung.Ports.ToolPort :=
+  MemoryRun.ioSearchPort ioHooks
 
 /-- **`memory_retain`**: one note into the write bank (`MemoryTools.retainCall`). `count` is the number of notes this run holds (the next note's `n`; the hook that follows each intent moves it, so a note that was never intended never takes a number), `store` and `append` are
 the run's own (the text stored, the journal's records), `hook` is the interpreter's (the simulated death after an intent, the test's). -/
-def retainPort (conn : IO Post) (c : MemoryPlan.Config) (runId : String) (count : IO.Ref Nat) (store : String → IO Payload)
-    (append : Entry → IO Unit) (hook : IO Unit) : Lung.Ports.ToolPort :=
-  MemoryTools.retainPortM conn c runId count.get (count.modify (· + 1)) store append IO.eprintln hook
+abbrev retainPort : IO Post → MemoryPlan.Config → String → IO.Ref Nat → (String → IO Payload) →
+    (Entry → IO Unit) → IO Unit → Lung.Ports.ToolPort :=
+  MemoryRun.ioRetainPort ioHooks
 
 /-- **The memory tools of a run** (`MemoryTools.toolsOf`): none with the switch off; each call records `memory.call`. -/
-def portsOf (tr : Transport) (w : Option MemoryWiring.Wiring) (runId : String) (count : IO.Ref Nat) (store : String → IO Payload)
-    (append : Entry → IO Unit) (hook : IO Unit) : Array Lung.Ports.ToolPort :=
-  (MemoryTools.toolsOf w
-    (fun x => searchPort (connectObserved tr x.config.zdr x.config.banks append x.settings) x.config append)
-    (fun x => retainPort (connectObserved tr x.config.zdr x.config.banks append x.settings) x.config runId count store append hook)).toArray
+abbrev portsOf : Transport → Option MemoryWiring.Wiring → String → IO.Ref Nat → (String → IO Payload) →
+    (Entry → IO Unit) → IO Unit → Array Lung.Ports.ToolPort :=
+  MemoryRun.ioPortsOf ioHooks
 
 end Lung.Memory
