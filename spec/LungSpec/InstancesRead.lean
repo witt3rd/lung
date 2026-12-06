@@ -31,6 +31,7 @@ Here both the pure projections and the monadic orchestration (`homeM`, `offActiv
   - `envMsM`, `boundsM`, `readBeatM`: read millisecond bounds (`envMsM_none`, `boundsM_default`) and `<journal>.beat` (`readBeatM_none`, `readBeatM_some`).
   - `emitBeatM`, `beatLoopStepM`, `beatLoopM`, `startBeatM`: atomic `<journal>.beat.tmp` -> `<journal>.beat` emission (`emitBeatM_eq`), sidecar sleep/emit step (`beatLoopStepM_wait`, `beatLoopStepM_emit`), and clean-exit finalizer (`startBeatM_eq`).
   - `InstanceHooks`, `mkInstanceHooks`, and `*H` wrappers (`homeH`, `offActiveH`, `entriesH`, `registerH`, `listH`, `boundsH`, `progressVerdictH`, `readBeatH`, `startBeatH`, `lsRowsH`, `retireH`, `stopH`, `stopAllH`): hook-bundle wrappers with equational theorems (`*H_eq`, `mkInstanceHooks_getEnv`, `mkInstanceHooks_fail`) and non-vacuity witnesses (`sampleInstanceHooks`).
+  - `ioInstanceHooks` and `io*` wrappers (`ioHome`, `ioOffActive`, `ioEntries`, `ioRegister`, `ioList`, `ioBounds`, `ioProgressVerdict`, `ioReadBeat`, `ioStartBeat`, `ioLsRows`, `ioRetire`, `ioStop`, `ioStopAll`): `IO` hook-bundle assembly and wrappers with equational theorems (`ioInstanceHooks_fields`, `io*_eq`) and non-vacuity witnesses.
 
 What is **not** proved: that `Lung.Instances` binds real OS filesystem, lock, clock, and inbox ports faithfully (`Lung.InstancesCheck` tests the binary/FS boundary). -/
 namespace LungSpec.InstancesRead
@@ -1104,5 +1105,175 @@ example :
       | .ok fin => match fin with | .ok () => true | .error _ => false
       | .error _ => false) = true := by
   native_decide
+
+/-! ### `IO` hook-bundle assembly and wrappers (`ioInstanceHooks`, `io*`) -/
+
+/-- Assemble `InstanceHooks IO (_root_.Task (Except IO.Error Unit))` from domain callbacks, keeping
+`IO.getEnv`, `System.FilePath.pathExists`, `IO.FS.*`, `IO.monoMsNow`, `IO.monoNanosNow`,
+`IO.println`, `IO.mkRef`/`ST.Ref.*`, `IO.sleep`, `IO.asTask`, `IO.wait`, and `IO.userError`
+inside `LungSpec.InstancesRead`. -/
+def ioInstanceHooks
+    (sortedEntries : System.FilePath → IO (Array IO.FS.DirEntry))
+    (wallMs : IO Nat)
+    (judgeConfig : IO LungSpec.JudgeRead.Config)
+    (sendJudge : String → String → UInt32 → Option String → IO (Option Json))
+    (sendInbox : System.FilePath → String → String → IO Bool)
+    (defaultLive : String → IO Bool)
+    (leavingRef : IO.Ref Bool) : InstanceHooks IO (_root_.Task (Except IO.Error Unit)) :=
+  mkInstanceHooks
+    IO.getEnv System.FilePath.pathExists sortedEntries IO.FS.readFile
+    IO.FS.createDirAll IO.FS.realPath IO.monoMsNow IO.FS.writeFile IO.FS.rename
+    IO.monoNanosNow wallMs judgeConfig sendJudge
+    IO.println sendInbox defaultLive
+    IO.mkRef ST.Ref.get ST.Ref.set ST.Ref.modifyGet
+    leavingRef.get leavingRef.set IO.sleep (IO.asTask (prio := .dedicated)) IO.wait
+    IO.userError
+
+theorem ioInstanceHooks_fields
+    (sortedEntries : System.FilePath → IO (Array IO.FS.DirEntry))
+    (wallMs : IO Nat)
+    (judgeConfig : IO LungSpec.JudgeRead.Config)
+    (sendJudge : String → String → UInt32 → Option String → IO (Option Json))
+    (sendInbox : System.FilePath → String → String → IO Bool)
+    (defaultLive : String → IO Bool)
+    (leavingRef : IO.Ref Bool) :
+    let h := ioInstanceHooks sortedEntries wallMs judgeConfig sendJudge sendInbox defaultLive leavingRef
+    h.wallMs = wallMs ∧ h.judgeConfig = judgeConfig ∧ h.sendJudge = sendJudge ∧
+      h.sendInbox = sendInbox ∧ h.defaultLive = defaultLive :=
+  ⟨rfl, rfl, rfl, rfl, rfl⟩
+
+/-- `IO` wrapper for `homeH`. -/
+def ioHome (h : InstanceHooks IO (_root_.Task (Except IO.Error Unit))) : IO System.FilePath :=
+  homeH h
+
+theorem ioHome_eq (h : InstanceHooks IO (_root_.Task (Except IO.Error Unit))) :
+    ioHome h = homeH h := rfl
+
+/-- `IO` wrapper for `offActiveH`. -/
+def ioOffActive (h : InstanceHooks IO (_root_.Task (Except IO.Error Unit))) : IO Bool :=
+  offActiveH h
+
+theorem ioOffActive_eq (h : InstanceHooks IO (_root_.Task (Except IO.Error Unit))) :
+    ioOffActive h = offActiveH h := rfl
+
+/-- `IO` wrapper for `entriesH`. -/
+def ioEntries (h : InstanceHooks IO (_root_.Task (Except IO.Error Unit))) (dir : System.FilePath) : IO (Array Instance) :=
+  entriesH h dir
+
+theorem ioEntries_eq (h : InstanceHooks IO (_root_.Task (Except IO.Error Unit))) (dir : System.FilePath) :
+    ioEntries h dir = entriesH h dir := rfl
+
+/-- `IO` wrapper for `registerH`. -/
+def ioRegister (h : InstanceHooks IO (_root_.Task (Except IO.Error Unit)))
+    (dir : System.FilePath) (role journal inbox : String) : IO Instance :=
+  registerH h dir role journal inbox
+
+theorem ioRegister_eq (h : InstanceHooks IO (_root_.Task (Except IO.Error Unit)))
+    (dir : System.FilePath) (role journal inbox : String) :
+    ioRegister h dir role journal inbox = registerH h dir role journal inbox := rfl
+
+/-- `IO` wrapper for `listH`. -/
+def ioList (h : InstanceHooks IO (_root_.Task (Except IO.Error Unit)))
+    (dir : System.FilePath) (live : String → IO Bool := h.defaultLive) : IO (Array (Instance × Bool)) :=
+  listH h dir live
+
+theorem ioList_eq (h : InstanceHooks IO (_root_.Task (Except IO.Error Unit)))
+    (dir : System.FilePath) (live : String → IO Bool) :
+    ioList h dir live = listH h dir live := rfl
+
+/-- `IO` wrapper for `boundsH`. -/
+def ioBounds (h : InstanceHooks IO (_root_.Task (Except IO.Error Unit))) : IO LungSpec.HeartbeatProgress.Bounds :=
+  boundsH h
+
+theorem ioBounds_eq (h : InstanceHooks IO (_root_.Task (Except IO.Error Unit))) :
+    ioBounds h = boundsH h := rfl
+
+/-- `IO` wrapper for `progressVerdictH`. -/
+def ioProgressVerdict (h : InstanceHooks IO (_root_.Task (Except IO.Error Unit)))
+    (i : Instance) (live : Bool) (beat : Option LungSpec.Heartbeat.Beat) (now : Nat) :
+    IO LungSpec.ProcProgress.Verdict :=
+  progressVerdictH h i live beat now
+
+theorem ioProgressVerdict_eq (h : InstanceHooks IO (_root_.Task (Except IO.Error Unit)))
+    (i : Instance) (live : Bool) (beat : Option LungSpec.Heartbeat.Beat) (now : Nat) :
+    ioProgressVerdict h i live beat now = progressVerdictH h i live beat now := rfl
+
+/-- `IO` wrapper for `readBeatH`. -/
+def ioReadBeat (h : InstanceHooks IO (_root_.Task (Except IO.Error Unit)))
+    (journal : String) : IO (Option LungSpec.Heartbeat.Beat) :=
+  readBeatH h journal
+
+theorem ioReadBeat_eq (h : InstanceHooks IO (_root_.Task (Except IO.Error Unit))) (journal : String) :
+    ioReadBeat h journal = readBeatH h journal := rfl
+
+/-- `IO` wrapper for `startBeatH`. -/
+def ioStartBeat (h : InstanceHooks IO (_root_.Task (Except IO.Error Unit)))
+    (jrCount : IO Nat) (jrHead : IO String) (journal : String) : IO (IO Unit) :=
+  startBeatH h jrCount jrHead journal
+
+theorem ioStartBeat_eq (h : InstanceHooks IO (_root_.Task (Except IO.Error Unit)))
+    (jrCount : IO Nat) (jrHead : IO String) (journal : String) :
+    ioStartBeat h jrCount jrHead journal = startBeatH h jrCount jrHead journal := rfl
+
+/-- `IO` wrapper for `lsRowsH`. -/
+def ioLsRows (h : InstanceHooks IO (_root_.Task (Except IO.Error Unit))) (dir : System.FilePath) : IO UInt32 :=
+  lsRowsH h dir
+
+theorem ioLsRows_eq (h : InstanceHooks IO (_root_.Task (Except IO.Error Unit))) (dir : System.FilePath) :
+    ioLsRows h dir = lsRowsH h dir := rfl
+
+/-- `IO` wrapper for `retireH`. -/
+def ioRetire (h : InstanceHooks IO (_root_.Task (Except IO.Error Unit)))
+    (dir : System.FilePath) (id : String) : IO Bool :=
+  retireH h dir id
+
+theorem ioRetire_eq (h : InstanceHooks IO (_root_.Task (Except IO.Error Unit)))
+    (dir : System.FilePath) (id : String) :
+    ioRetire h dir id = retireH h dir id := rfl
+
+/-- `IO` wrapper for `stopH`. -/
+def ioStop (h : InstanceHooks IO (_root_.Task (Except IO.Error Unit)))
+    (dir : System.FilePath) (id reason : String) (live : String → IO Bool := h.defaultLive) :
+    IO (Except String Unit) :=
+  stopH h dir id reason live
+
+theorem ioStop_eq (h : InstanceHooks IO (_root_.Task (Except IO.Error Unit)))
+    (dir : System.FilePath) (id reason : String) (live : String → IO Bool) :
+    ioStop h dir id reason live = stopH h dir id reason live := rfl
+
+/-- `IO` wrapper for `stopAllH`. -/
+def ioStopAll (h : InstanceHooks IO (_root_.Task (Except IO.Error Unit)))
+    (dir : System.FilePath) (below : String) (live : String → IO Bool := h.defaultLive) :
+    IO (List String) :=
+  stopAllH h dir below live
+
+theorem ioStopAll_eq (h : InstanceHooks IO (_root_.Task (Except IO.Error Unit)))
+    (dir : System.FilePath) (below : String) (live : String → IO Bool) :
+    ioStopAll h dir below live = stopAllH h dir below live := rfl
+
+/-- Non-vacuity witnesses for `ioHome_eq`, `ioOffActive_eq`, `ioEntries_eq`, `ioRegister_eq`,
+`ioList_eq`, `ioBounds_eq`, `ioProgressVerdict_eq`, `ioReadBeat_eq`, `ioStartBeat_eq`,
+`ioLsRows_eq`, `ioRetire_eq`, `ioStop_eq`, and `ioStopAll_eq`. -/
+example (h : InstanceHooks IO (_root_.Task (Except IO.Error Unit))) :
+    ioHome h = homeH h ∧
+      ioOffActive h = offActiveH h ∧
+      ioEntries h "." = entriesH h "." ∧
+      ioRegister h "." "solo" "/j" "/j.inbox" = registerH h "." "solo" "/j" "/j.inbox" ∧
+      ioList h "." h.defaultLive = listH h "." h.defaultLive ∧
+      ioBounds h = boundsH h ∧
+      ioProgressVerdict h { id := "solo-0", role := "solo", journal := "/j", inbox := "/j.inbox", started := 1 } false none 0 =
+        progressVerdictH h { id := "solo-0", role := "solo", journal := "/j", inbox := "/j.inbox", started := 1 } false none 0 ∧
+      ioReadBeat h "/j" = readBeatH h "/j" ∧
+      ioStartBeat h (pure 0) (pure "") "/j" = startBeatH h (pure 0) (pure "") "/j" ∧
+      ioLsRows h "." = lsRowsH h "." ∧
+      ioRetire h "." "solo-0" = retireH h "." "solo-0" ∧
+      ioStop h "." "solo-0" "why" h.defaultLive = stopH h "." "solo-0" "why" h.defaultLive ∧
+      ioStopAll h "." "/below" h.defaultLive = stopAllH h "." "/below" h.defaultLive :=
+  ⟨ioHome_eq h, ioOffActive_eq h, ioEntries_eq h ".", ioRegister_eq h "." "solo" "/j" "/j.inbox",
+    ioList_eq h "." h.defaultLive, ioBounds_eq h,
+    ioProgressVerdict_eq h { id := "solo-0", role := "solo", journal := "/j", inbox := "/j.inbox", started := 1 } false none 0,
+    ioReadBeat_eq h "/j", ioStartBeat_eq h (pure 0) (pure "") "/j", ioLsRows_eq h ".",
+    ioRetire_eq h "." "solo-0", ioStop_eq h "." "solo-0" "why" h.defaultLive,
+    ioStopAll_eq h "." "/below" h.defaultLive⟩
 
 end LungSpec.InstancesRead
