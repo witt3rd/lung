@@ -1,0 +1,88 @@
+{
+  "initiative_id": "64e3d2f6-51b9-4263-880b-0726c9aa12e9",
+  "initiative_slug": "I-03",
+  "assessment": {
+    "current_state": "Offline ClosureGate measurements across all 12 scoreboard binaries on main (924aba3) show: (1) lung-agent: 9841 unspecified (down -1455 from 11296 banked floor, 0 deciding, 97.85% specified share \u2014 ready to bank; remaining 9584 handler mass led by Lung.CoreMain 1476, Lung.Interp 1245, Lung.Roles 814, Lung.ModelCall 659, Lung.Http 571, Lung.Instances 516, Lung.Llm 455, Lung.Ports 393, Lung.Python 374, Lung.Memory 314, Lung.Judge 283, Lung.Store 261, Lung.Verifier 258, Lung.Breaker 236, Lung.Env 221, Lung.Limits 208); (2) lung-orchestrate: 870 unspecified (down -492 from 1362 banked floor, 0 deciding, 99.39% specified share \u2014 ready to bank; remaining 346 handler incl. Lung.Judge 150, Lung.Http 69, Lung.Durable 68, Lung.Jnl 56 and 515 UNVERIFIED incl. Lung.CloudLander 162, Lung.OrchestrateLander 95, Lung.OrchestrateJudge 94); (3) lung-dispatch: 9420 unspecified (down -76 from 9496 banked floor, 0 deciding, 92.34% specified share \u2014 ready to bank); (4) lung-serve: 20395 unspecified (down -76 from 20471 banked floor, 0 deciding, 91.17% specified share \u2014 ready to bank); (5) lung-telemetry (275, 0 deciding, 99.64%), lung-protected (65, 0 deciding, 99.47%), and skeleton (880, 0 deciding, 83.95%) are at their 0-deciding floors; (6) lung-queue (14192 vs 9500 floor, 0 deciding, 93.56%) and lung-judge-report (657 vs 541 floor, 0 deciding, 98.45%) have 0 deciding mass (PoolQueue held by I-06/I-21, JudgeReportMain held by I-20); (7) lung-steward (8630 vs 12639 floor, 491 deciding in Lung.Steward held by I-07), lung-work (22446 vs 17827 floor, 1046 deciding in Lung.WorkMain held by I-13), and lung-onboard (14378 vs 31591 floor, 2145 deciding in Lung.CloudProbe/Lung.OnboardMain held by I-15) have deciding defs held by active initiatives.",
+    "rationale": "Per AGENTS.md (spec-first, proofs over tests, generic/open-source) and decision 0064 (absolute unspecified-mass floor), wave 79 banks all four newly improved 0-deciding floors (lung-agent 11296 -> <=9841, lung-orchestrate 1362 -> <=870, lung-dispatch 9496 -> <=9420, lung-serve 20471 -> <=20395) and burns down four unheld handler modules in lung-agent (and shared by lung-orchestrate) by moving remaining wrappers, hook-bundle assembly, and data records into LungSpec with theorems and non-vacuity witnesses, strictly avoiding every file held by active waves (I-06, I-07, I-08, I-09, I-12, I-13, I-14, I-15, I-20, I-21): (1) i03-bank-lung-agent-floor-79: bank improved 0-deciding lung-agent floor (11296 -> <=9841) in scripts/scoreboard/lung-agent.txt; (2) i03-bank-lung-orchestrate-floor-79: bank improved 0-deciding lung-orchestrate floor (1362 -> <=870) in scripts/scoreboard/lung-orchestrate.txt; (3) i03-bank-lung-dispatch-floor-79: bank improved 0-deciding lung-dispatch floor (9496 -> <=9420) in scripts/scoreboard/lung-dispatch.txt; (4) i03-bank-lung-serve-floor-79: bank improved 0-deciding lung-serve floor (20471 -> <=20395) in scripts/scoreboard/lung-serve.txt; (5) i03-http-wrappers-to-spec-79: move HttpProgress.Snapshot, request/watched/progress/cancel wrapper helpers into spec/LungSpec/HttpPlan.lean with theorems and non-vacuity witnesses (shrink 571 handler mass in lung-agent and 69 in lung-orchestrate); (6) i03-memory-hooks-to-spec-79: move Memory hook-bundle assembly and poster/connect/recall/retain/portsOf wrappers into spec/LungSpec/MemoryRun.lean with theorems and non-vacuity witnesses (shrink 314 handler mass in lung-agent); (7) i03-verifier-wrappers-to-spec-79: move Verifier Members/Cfg/observe/check hook-bundle assembly and wrappers into spec/LungSpec/VerifierRead.lean with theorems and non-vacuity witnesses (shrink 258 handler mass in lung-agent); (8) i03-breaker-hooks-to-spec-79: move Breaker hook-bundle assembly and logPath/checkAt/check wrappers into spec/LungSpec/Breaker.lean with theorems and non-vacuity witnesses (shrink 236 handler mass in lung-agent).",
+    "priorities": "P0: (1) i03-bank-lung-agent-floor-79 (bank 11296 -> <=9841); (2) i03-bank-lung-orchestrate-floor-79 (bank 1362 -> <=870); (3) i03-bank-lung-dispatch-floor-79 (bank 9496 -> <=9420); (4) i03-bank-lung-serve-floor-79 (bank 20471 -> <=20395). P1: (5) i03-http-wrappers-to-spec-79 (shrink Lung.Http 571 handler mass in lung-agent and 69 in lung-orchestrate); (6) i03-memory-hooks-to-spec-79 (shrink Lung.Memory 314 handler mass in lung-agent); (7) i03-verifier-wrappers-to-spec-79 (shrink Lung.Verifier 258 handler mass in lung-agent); (8) i03-breaker-hooks-to-spec-79 (shrink Lung.Breaker 236 handler mass in lung-agent).",
+    "risks": "Worker sandboxes are offline and cannot connect to Postgres, so all 8 items are strictly offline-verifiable via `lake env lean --run scripts/ClosureGate.lean --module ... --entry ... --handlers --top`, `lake build`, `lung-check`, `scripts/scoreboard.sh --selftest`, and `scripts/tier1.sh`. Remaining deciding defs in Steward.lean (I-07), WorkMain.lean (I-13), and CloudProbe.lean/OnboardMain.lean (I-15) are intentionally deferred while those initiatives hold them. Floor re-banking for lung-steward, lung-work, and lung-onboard (deciding > 0) is also deferred. None of the 8 items touch any file held by active waves (I-06..I-21), and all 8 items are strictly file-disjoint."
+  },
+  "items": [
+    {
+      "slug": "i03-bank-lung-agent-floor-79",
+      "title": "Scores (I-03): bank improved 0-deciding lung-agent unspecified-mass floor (11296 -> <=9841) in scripts/scoreboard/lung-agent.txt",
+      "files": [
+        "scripts/scoreboard/lung-agent.txt"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i03-bank-lung-orchestrate-floor-79",
+      "title": "Scores (I-03): bank improved 0-deciding lung-orchestrate unspecified-mass floor (1362 -> <=870) in scripts/scoreboard/lung-orchestrate.txt",
+      "files": [
+        "scripts/scoreboard/lung-orchestrate.txt"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i03-bank-lung-dispatch-floor-79",
+      "title": "Scores (I-03): bank improved 0-deciding lung-dispatch unspecified-mass floor (9496 -> <=9420) in scripts/scoreboard/lung-dispatch.txt",
+      "files": [
+        "scripts/scoreboard/lung-dispatch.txt"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i03-bank-lung-serve-floor-79",
+      "title": "Scores (I-03): bank improved 0-deciding lung-serve unspecified-mass floor (20471 -> <=20395) in scripts/scoreboard/lung-serve.txt",
+      "files": [
+        "scripts/scoreboard/lung-serve.txt"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i03-http-wrappers-to-spec-79",
+      "title": "Scores (I-03): move HttpProgress.Snapshot and HTTP request/progress/cancel wrappers into LungSpec.HttpPlan with theorems (shrink lung-agent 571 and lung-orchestrate 69 handler mass)",
+      "files": [
+        "spec/LungSpec/HttpPlan.lean",
+        "impl/Lung/Http.lean"
+      ],
+      "deps": [],
+      "priority": 1
+    },
+    {
+      "slug": "i03-memory-hooks-to-spec-79",
+      "title": "Scores (I-03): move Memory hook-bundle assembly and poster/connect/recall/retain/portsOf wrappers into LungSpec.MemoryRun with theorems (shrink lung-agent 314 handler mass)",
+      "files": [
+        "spec/LungSpec/MemoryRun.lean",
+        "impl/Lung/Memory.lean"
+      ],
+      "deps": [],
+      "priority": 1
+    },
+    {
+      "slug": "i03-verifier-wrappers-to-spec-79",
+      "title": "Scores (I-03): move Verifier Members/Cfg/observe/check wrappers into LungSpec.VerifierRead with theorems (shrink lung-agent 258 handler mass)",
+      "files": [
+        "spec/LungSpec/VerifierRead.lean",
+        "impl/Lung/Verifier.lean"
+      ],
+      "deps": [],
+      "priority": 1
+    },
+    {
+      "slug": "i03-breaker-hooks-to-spec-79",
+      "title": "Scores (I-03): move Breaker hook-bundle assembly and logPath/checkAt/check wrappers into LungSpec.Breaker with theorems (shrink lung-agent 236 handler mass)",
+      "files": [
+        "spec/LungSpec/Breaker.lean",
+        "impl/Lung/Breaker.lean"
+      ],
+      "deps": [],
+      "priority": 1
+    }
+  ]
+}
