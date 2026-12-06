@@ -329,6 +329,165 @@ theorem pythonPortM_no_writeStop {m : Type → Type} [Monad m] [LawfulMonad m]
       (pythonPortM schema strike roPaths workdir rec2).run args := by
   simp [pythonPortM, hs, hnone]
 
+/-! ### Hook-bundle wiring for `Lung.Ports` (`ToolPortHooks`, `mkToolPortHooks`, `*H`) -/
+
+/-- Effect callbacks required to assemble `pythonPort`, `finishPort`, `reportPort`, `recallPort`, and `dbQueryPort` without wrapper lambdas in `impl/`. -/
+structure ToolPortHooks (m : Type → Type) (Sandbox StopRef CallRef StoreRef : Type) where
+  pythonSchema : Json
+  strike       : Sandbox → String → m PyStrike.Reply
+  roPaths      : Sandbox → List String
+  workdir      : Sandbox → String
+  recordStop   : StopRef → VbmWork.Outcome → m Unit
+  getCallIds   : CallRef → m (List String)
+  getStore     : StoreRef → m (Array String)
+  getPsqlEnv   : m (Option String)
+  runPsql      : String → Array String → m DbQueryOutput
+
+/-- Assemble `ToolPortHooks` from concrete `IO`/`ST.Ref`/`IO.Process` primitives, keeping `or`/`some`, `map (·.id)`, `toString`, and `IO.Process.Output` unpacking in spec. -/
+def mkToolPortHooks {m base : Type → Type} [Functor m] [MonadLiftT base m]
+    {Sandbox StopRef Call CallRef StoreRef Path : Type}
+    (pythonTools : Json)
+    (strike : Sandbox → String → m PyStrike.Reply)
+    (sandboxProtect : Sandbox → Array Path)
+    (pathToString : Path → String)
+    (sandboxWorkdir : Sandbox → Path)
+    (modifyStop : StopRef → (Option VbmWork.Outcome → Option VbmWork.Outcome) → m Unit)
+    (getCalls : CallRef → m (Array Call))
+    (callId : Call → String)
+    (getStore : StoreRef → m (Array String))
+    (getEnv : String → base (Option String))
+    (runProcess : IO.Process.SpawnArgs → m IO.Process.Output) :
+    ToolPortHooks m Sandbox StopRef CallRef StoreRef where
+  pythonSchema := firstDeclared pythonTools
+  strike := strike
+  roPaths := fun sb => (sandboxProtect sb).toList.map pathToString
+  workdir := fun sb => pathToString (sandboxWorkdir sb)
+  recordStop := fun stop out => modifyStop stop (·.or (some out))
+  getCallIds := fun calls => (fun xs => xs.toList.map callId) <$> getCalls calls
+  getStore := getStore
+  getPsqlEnv := liftM (getEnv "LUNG_POOL_PSQL")
+  runPsql := fun cmd args =>
+    (fun out => { exitCode := out.exitCode, stdout := out.stdout, stderr := out.stderr }) <$>
+      runProcess { cmd, args }
+
+/-- Hook-bundled `pythonPort`. -/
+def pythonPortH {m : Type → Type} [Monad m] {Sandbox StopRef CallRef StoreRef : Type}
+    (h : ToolPortHooks m Sandbox StopRef CallRef StoreRef)
+    (sb : Sandbox) (stop : StopRef) : ToolPortM m :=
+  pythonPortM h.pythonSchema (h.strike sb) (h.roPaths sb) (h.workdir sb) (h.recordStop stop)
+
+/-- Hook-bundled `finishPort`. -/
+def finishPortH {m : Type → Type} [Monad m] {Sandbox StopRef CallRef StoreRef : Type}
+    (h : ToolPortHooks m Sandbox StopRef CallRef StoreRef)
+    (calls : CallRef) : ToolPortM m :=
+  finishPortM (h.getCallIds calls)
+
+/-- Hook-bundled `reportPort`. -/
+def reportPortH {m : Type → Type} [Applicative m] {Sandbox StopRef CallRef StoreRef : Type}
+    (_h : ToolPortHooks m Sandbox StopRef CallRef StoreRef) : ToolPortM m :=
+  reportPortM
+
+/-- Hook-bundled `recallPort`. -/
+def recallPortH {m : Type → Type} [Monad m] {Sandbox StopRef CallRef StoreRef : Type}
+    (h : ToolPortHooks m Sandbox StopRef CallRef StoreRef)
+    (store : StoreRef) : ToolPortM m :=
+  recallPortM (h.getStore store)
+
+/-- Hook-bundled `dbQueryPort`. -/
+def dbQueryPortH {m : Type → Type} [Monad m] {Sandbox StopRef CallRef StoreRef : Type}
+    (h : ToolPortHooks m Sandbox StopRef CallRef StoreRef) : ToolPortM m :=
+  dbQueryPortM h.getPsqlEnv h.runPsql
+
+/-! ### Hook-bundle theorems and non-vacuity witnesses (`ToolPortHooks`) -/
+
+theorem pythonPortH_name {m : Type → Type} [Monad m] {Sandbox StopRef CallRef StoreRef : Type}
+    (h : ToolPortHooks m Sandbox StopRef CallRef StoreRef) (sb : Sandbox) (stop : StopRef) :
+    (pythonPortH h sb stop).name = "python" := rfl
+
+theorem finishPortH_name {m : Type → Type} [Monad m] {Sandbox StopRef CallRef StoreRef : Type}
+    (h : ToolPortHooks m Sandbox StopRef CallRef StoreRef) (calls : CallRef) :
+    (finishPortH h calls).name = Outcome.finishName := rfl
+
+theorem reportPortH_name {m : Type → Type} [Applicative m] {Sandbox StopRef CallRef StoreRef : Type}
+    (h : ToolPortHooks m Sandbox StopRef CallRef StoreRef) :
+    (reportPortH h).name = ReviewTool.reportName := rfl
+
+theorem recallPortH_name {m : Type → Type} [Monad m] {Sandbox StopRef CallRef StoreRef : Type}
+    (h : ToolPortHooks m Sandbox StopRef CallRef StoreRef) (store : StoreRef) :
+    (recallPortH h store).name = "recall" := rfl
+
+theorem dbQueryPortH_name {m : Type → Type} [Monad m] {Sandbox StopRef CallRef StoreRef : Type}
+    (h : ToolPortHooks m Sandbox StopRef CallRef StoreRef) :
+    (dbQueryPortH h).name = "db_query" := rfl
+
+theorem mkToolPortHooks_adapters {m base : Type → Type} [Functor m] [MonadLiftT base m]
+    {Sandbox StopRef Call CallRef StoreRef Path : Type}
+    (pythonTools : Json)
+    (strike : Sandbox → String → m PyStrike.Reply)
+    (sandboxProtect : Sandbox → Array Path)
+    (pathToString : Path → String)
+    (sandboxWorkdir : Sandbox → Path)
+    (modifyStop : StopRef → (Option VbmWork.Outcome → Option VbmWork.Outcome) → m Unit)
+    (getCalls : CallRef → m (Array Call))
+    (callId : Call → String)
+    (getStore : StoreRef → m (Array String))
+    (getEnv : String → base (Option String))
+    (runProcess : IO.Process.SpawnArgs → m IO.Process.Output)
+    (sb : Sandbox) (stop : StopRef) (out : VbmWork.Outcome) :
+    let h := mkToolPortHooks (m := m) (base := base) pythonTools strike sandboxProtect pathToString sandboxWorkdir
+      modifyStop getCalls callId getStore getEnv runProcess
+    h.pythonSchema = firstDeclared pythonTools ∧
+    h.roPaths sb = (sandboxProtect sb).toList.map pathToString ∧
+    h.workdir sb = pathToString (sandboxWorkdir sb) ∧
+    h.recordStop stop out = modifyStop stop (·.or (some out)) ∧
+    h.getPsqlEnv = liftM (getEnv "LUNG_POOL_PSQL") :=
+  ⟨rfl, rfl, rfl, rfl, rfl⟩
+
+theorem pythonPortH_no_writeStop {m : Type → Type} [Monad m] [LawfulMonad m]
+    {Sandbox StopRef CallRef StoreRef : Type}
+    (h1 h2 : ToolPortHooks m Sandbox StopRef CallRef StoreRef)
+    (hsch : h1.pythonSchema = h2.pythonSchema)
+    (hstr : h1.strike = h2.strike)
+    (hro : h1.roPaths = h2.roPaths)
+    (hwd : h1.workdir = h2.workdir)
+    (sb : Sandbox) (stop1 stop2 : StopRef)
+    (r : PyStrike.Reply) (args : String)
+    (hs : h1.strike sb (pyCode args) = pure r)
+    (hnone : PyStrike.Reply.writeStop (h1.roPaths sb) (h1.workdir sb) r = none) :
+    (pythonPortH h1 sb stop1).run args = (pythonPortH h2 sb stop2).run args := by
+  have hs2 : h2.strike sb (pyCode args) = pure r := hstr ▸ hs
+  have hnone2 : PyStrike.Reply.writeStop (h2.roPaths sb) (h2.workdir sb) r = none := by
+    simpa [hro, hwd] using hnone
+  simp [pythonPortH, pythonPortM, hsch, hs, hs2, hnone, hnone2]
+
+theorem finishPortH_run_eq {m : Type → Type} [Monad m] [LawfulMonad m]
+    {Sandbox StopRef CallRef StoreRef : Type}
+    (h : ToolPortHooks m Sandbox StopRef CallRef StoreRef)
+    (calls : CallRef) (ids : List String) (args : String)
+    (hids : h.getCallIds calls = pure ids) :
+    (finishPortH h calls).run args = pure (Outcome.finishRun ids args) := by
+  simp [finishPortH, finishPortM, hids]
+
+theorem reportPortH_run_eq {m : Type → Type} [Applicative m]
+    {Sandbox StopRef CallRef StoreRef : Type}
+    (h : ToolPortHooks m Sandbox StopRef CallRef StoreRef) (args : String) :
+    (reportPortH h).run args = pure (ReviewTool.reportRun args) := rfl
+
+theorem recallPortH_run_eq {m : Type → Type} [Monad m] [LawfulMonad m]
+    {Sandbox StopRef CallRef StoreRef : Type}
+    (h : ToolPortHooks m Sandbox StopRef CallRef StoreRef)
+    (store : StoreRef) (texts : Array String) (args : String)
+    (hst : h.getStore store = pure texts) :
+    (recallPortH h store).run args = pure (readBack texts (recallArgs args)) := by
+  simp [recallPortH, recallPortM, hst]
+
+theorem dbQueryPortH_empty_sql_skips_runner {m : Type → Type} [Monad m]
+    {Sandbox StopRef CallRef StoreRef : Type}
+    (h1 h2 : ToolPortHooks m Sandbox StopRef CallRef StoreRef)
+    (args : String) (he : dbQuerySql args = "") :
+    (dbQueryPortH h1).run args = (dbQueryPortH h2).run args := by
+  simp [dbQueryPortH, dbQueryPortM, he]
+
 /-- Non-vacuity witness: `dbQuerySql` on non-JSON input returns `""` (empty-SQL short-circuit without touching `runPsql`). -/
 example (h : Json.parse "not-json" = .error "unexpected end of input") : dbQuerySql "not-json" = "" := by
   simp [dbQuerySql, h]
@@ -351,5 +510,27 @@ example (h : ("" : String).trimAscii.isEmpty = true) :
 example : PyStrike.Reply.writeStop ["/etc"] "/tmp/work"
     { ok := true, value := .null, stdout := "ok", stderr := "", error := none } = none := by
   decide +kernel
+
+private def sampleToolPortHooks (psqlEnv : Option String := none) (psqlOut : IO.Process.Output := { exitCode := 0, stdout := "1\n", stderr := "" }) :
+    ToolPortHooks Id Unit Unit (List String) (Array String) :=
+  mkToolPortHooks (m := Id) (base := Id)
+    (Json.arr #[Json.mkObj [("type", "function"), ("function", Json.mkObj [("name", "python")])]])
+    (fun _ _ => { ok := true, value := .null, stdout := "ok", stderr := "", error := none })
+    (fun _ => #[])
+    (fun s => s)
+    (fun _ => "/tmp/work")
+    (fun _ _ => ())
+    (fun ids => ids.toArray)
+    (fun s => s)
+    (fun store => store)
+    (fun _ => psqlEnv)
+    (fun _ => psqlOut)
+
+#guard (pythonPortH (sampleToolPortHooks) () ()).name == "python"
+#guard (finishPortH (sampleToolPortHooks) ["c1"]).name == Outcome.finishName
+#guard (reportPortH (sampleToolPortHooks)).name == ReviewTool.reportName
+#guard Id.run ((recallPortH (sampleToolPortHooks) #["hello"]).run "{\"handle\":0}") == (true, "hello")
+#guard Id.run ((dbQueryPortH (sampleToolPortHooks)).run "{}") == (false, "db_query: empty sql")
+#guard Id.run ((dbQueryPortH (sampleToolPortHooks (some "/usr/bin/psql"))).run "{\"sql\":\"SELECT 1\"}") == (true, "1\n")
 
 end LungSpec.ToolPorts
