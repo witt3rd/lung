@@ -1051,4 +1051,298 @@ example (sh : VbmJournal.Shims (Except String)) :
   · exact Or.inr rfl
   · exact Or.inl rfl
 
+/-! ## Generic hook-bundle assembly (`JnlHooks`, `mkJnlHooks`, `runExceptM`, `liftExceptM`, `*H`) -/
+
+/-- Build `FencedFilePorts m ref handle` from raw ref, lock, throw, and file-write primitives. -/
+def mkFencedFilePorts {m base : Type → Type} {ref handle ε : Type}
+    [Monad m] [MonadExcept ε m] [MonadLiftT base m]
+    (mkRef : Option handle → base ref)
+    (setRef : ref → Option handle → m Unit)
+    (openLockWrite : System.FilePath → m handle)
+    (tryLock : handle → m Bool)
+    (userErr : String → ε)
+    (writeFile : System.FilePath → String → m Unit) :
+    FencedFilePorts m ref handle where
+  mkRef := fun v => liftM (mkRef v)
+  setRef := setRef
+  openLock := fun p => openLockWrite (System.FilePath.mk p)
+  tryLock := tryLock
+  throwHeld := fun msg => throw (userErr msg)
+  writeFile := fun p s => writeFile (System.FilePath.mk p) s
+
+/-- Build `WriterLivePorts m handle` from raw path-existence and lock primitives. -/
+def mkWriterLivePorts {m base : Type → Type} {handle : Type}
+    [Monad m] [MonadLiftT base m]
+    (pathExists : System.FilePath → base Bool)
+    (openLockAppend : System.FilePath → m handle)
+    (tryLock : handle → m Bool)
+    (unlock : handle → m Unit) :
+    WriterLivePorts m handle where
+  lockExists := fun p => liftM (pathExists (System.FilePath.mk p))
+  openLock := fun p => openLockAppend (System.FilePath.mk p)
+  tryLock := tryLock
+  unlock := unlock
+
+/-- Build `MemLogPorts m (ExceptT String m)` from raw byte-ref and bool-ref primitives. -/
+def mkMemLogPorts {m : Type → Type} {byteRef boolRef ε : Type}
+    [Monad m] [MonadExcept ε m]
+    (modifyBytes : byteRef → (ByteArray → ByteArray) → m Unit)
+    (getBytes : byteRef → m ByteArray)
+    (setBytes : byteRef → ByteArray → m Unit)
+    (getBool : boolRef → m Bool)
+    (setBool : boolRef → Bool → m Unit)
+    (userErr : String → ε)
+    (store : byteRef) (held : Option boolRef) :
+    MemLogPorts m (ExceptT String m) where
+  write := fun b => ExceptT.lift (modifyBytes store (·.append b.toByteArray))
+  readAll := ExceptT.lift (getBytes store)
+  truncate := fun n => ExceptT.lift (modifyBytes store (·.extract 0 n))
+  putSigError := throw
+  reset := setBytes store ByteArray.empty
+  getHeld := match held with | some h => getBool h | none => pure false
+  setHeld := fun v => match held with | some h => setBool h v | none => pure ()
+  throwHeld := fun msg => throw (userErr msg)
+
+/-- Lift an `Except String α` into `m` using `userErr`. -/
+def liftExceptM {m : Type → Type} {ε : Type} [Monad m] [MonadExcept ε m]
+    (userErr : String → ε) {α : Type} : Except String α → m α
+  | .ok a => pure a
+  | .error e => throw (userErr e)
+
+/-- Run a `ExceptT String m α` action and lift its `Except String α` result into `m`. -/
+def runExceptM {m : Type → Type} {ε : Type} [Monad m] [MonadExcept ε m]
+    (userErr : String → ε) {α : Type} (x : ExceptT String m α) : m α := do
+  liftExceptM userErr (← x.run)
+
+/-- Complete journal effect-port bundle for `Lung.Jnl` (eliminating handler boilerplate in `impl/`). -/
+structure JnlHooks (m : Type → Type) (stRef handleRef handle byteRef boolRef : Type) where
+  fencedFile : FencedFilePorts m handleRef handle
+  writerLive : WriterLivePorts m handle
+  runSh      : ∀ {α}, ExceptT String m α → m α
+  liftEx     : ∀ {α}, Except String α → m α
+  removeFile : System.FilePath → m Unit
+  keyFor     : Option String → m String
+  loadKey    : m String
+  eprintln   : String → m Unit
+  mkStRef    : VbmJournal.St → m stRef
+  getStRef   : stRef → m VbmJournal.St
+  setStRef   : stRef → VbmJournal.St → m Unit
+  pathExists : System.FilePath → m Bool
+  realShims  : String → VbmJournal.Shims (ExceptT String m)
+  getBytes   : byteRef → m ByteArray
+  memPorts   : byteRef → Option boolRef → MemLogPorts m (ExceptT String m)
+
+/-- Assemble `JnlHooks` from raw OS/IO primitives using `MonadLiftT base m`. -/
+def mkJnlHooks {m base : Type → Type} {stRef handleRef handle byteRef boolRef ε : Type}
+    [Monad m] [MonadExcept ε m] [MonadLiftT base m]
+    (mkHandleRef : Option handle → base handleRef)
+    (setHandleRef : handleRef → Option handle → m Unit)
+    (openLockWrite : System.FilePath → m handle)
+    (openLockAppend : System.FilePath → m handle)
+    (tryLock : handle → m Bool)
+    (unlock : handle → m Unit)
+    (userErr : String → ε)
+    (writeFile : System.FilePath → String → m Unit)
+    (pathExists : System.FilePath → base Bool)
+    (removeFile : System.FilePath → m Unit)
+    (keyFor : Option String → m String)
+    (loadKey : m String)
+    (eprintln : String → m Unit)
+    (mkStRef : VbmJournal.St → base stRef)
+    (getStRef : stRef → m VbmJournal.St)
+    (setStRef : stRef → VbmJournal.St → m Unit)
+    (realShims : String → VbmJournal.Shims (ExceptT String m))
+    (modifyBytes : byteRef → (ByteArray → ByteArray) → m Unit)
+    (getBytes : byteRef → m ByteArray)
+    (setBytes : byteRef → ByteArray → m Unit)
+    (getBool : boolRef → m Bool)
+    (setBool : boolRef → Bool → m Unit) :
+    JnlHooks m stRef handleRef handle byteRef boolRef where
+  fencedFile := mkFencedFilePorts mkHandleRef setHandleRef openLockWrite tryLock userErr writeFile
+  writerLive := mkWriterLivePorts pathExists openLockAppend tryLock unlock
+  runSh := fun x => runExceptM userErr x
+  liftEx := fun r => liftExceptM userErr r
+  removeFile := removeFile
+  keyFor := keyFor
+  loadKey := loadKey
+  eprintln := eprintln
+  mkStRef := fun s => liftM (mkStRef s)
+  getStRef := getStRef
+  setStRef := setStRef
+  pathExists := fun p => liftM (pathExists p)
+  realShims := realShims
+  getBytes := getBytes
+  memPorts := mkMemLogPorts modifyBytes getBytes setBytes getBool setBool userErr
+
+def fileLogH {m : Type → Type} {stRef handleRef handle byteRef boolRef : Type}
+    [Applicative m] (hk : JnlHooks m stRef handleRef handle byteRef boolRef) (path : String) :
+    LogBackend m (ExceptT String m) :=
+  fileLogOf (hk.realShims path)
+
+def fileLogFencedH {m : Type → Type} {stRef handleRef handle byteRef boolRef : Type}
+    [Monad m] (hk : JnlHooks m stRef handleRef handle byteRef boolRef) (path : String) :
+    m (LogBackend m (ExceptT String m)) :=
+  fileLogFencedM hk.fencedFile (hk.realShims path) path
+
+def writerLiveH {m : Type → Type} {stRef handleRef handle byteRef boolRef : Type}
+    [Monad m] (hk : JnlHooks m stRef handleRef handle byteRef boolRef) (path : String) :
+    m Bool :=
+  writerLiveM hk.writerLive path
+
+def driveH {m : Type → Type} {stRef handleRef handle byteRef boolRef : Type}
+    [Monad m] (hk : JnlHooks m stRef handleRef handle byteRef boolRef)
+    (signed : Bool) (mac : Nat → VbmJournal.Digest → VbmJournal.Bytes)
+    (sh : VbmJournal.Shims (ExceptT String m)) (st : VbmJournal.St) (ev : VbmJournal.Event) :
+    m (VbmJournal.St × Option String) :=
+  driveShimsM sh hk.runSh signed mac st ev
+
+def journalOpenH {m : Type → Type} {ε stRef handleRef handle byteRef boolRef : Type}
+    [Monad m] [MonadExcept ε m]
+    (hk : JnlHooks m stRef handleRef handle byteRef boolRef)
+    (raw : LogBackend m (ExceptT String m))
+    (signPath : Option String := none) (writer : Bool := true) (fresh : Bool := false) (requireSig : Bool := true)
+    (keyHome : Option String := none) :
+    m (Journal m (ExceptT String m) stRef × Array LungSpec.Entry) :=
+  journalOpenM raw hk.runSh hk.removeFile hk.keyFor hk.eprintln hk.mkStRef hk.liftEx
+    signPath writer fresh requireSig keyHome
+
+def journalStateH {m : Type → Type} {stRef handleRef handle byteRef boolRef : Type}
+    [Monad m] (hk : JnlHooks m stRef handleRef handle byteRef boolRef)
+    (j : Journal m (ExceptT String m) stRef) : m (VbmJournal.Digest × Nat) := do
+  hk.liftEx (← stateM (hk.getStRef j.st))
+
+def journalHeadH {m : Type → Type} {stRef handleRef handle byteRef boolRef : Type}
+    [Monad m] (hk : JnlHooks m stRef handleRef handle byteRef boolRef)
+    (j : Journal m (ExceptT String m) stRef) : m String := do
+  hk.liftEx (← headM (hk.getStRef j.st))
+
+def journalCountH {m : Type → Type} {stRef handleRef handle byteRef boolRef : Type}
+    [Monad m] (hk : JnlHooks m stRef handleRef handle byteRef boolRef)
+    (j : Journal m (ExceptT String m) stRef) : m Nat := do
+  hk.liftEx (← countM (hk.getStRef j.st))
+
+def journalAppendH {m : Type → Type} {stRef handleRef handle byteRef boolRef : Type}
+    [Monad m] (hk : JnlHooks m stRef handleRef handle byteRef boolRef)
+    (j : Journal m (ExceptT String m) stRef) (e : LungSpec.Entry) : m Unit :=
+  journalAppendM j hk.getStRef hk.setStRef hk.runSh hk.liftEx e
+
+def inspectH {m : Type → Type} {stRef handleRef handle byteRef boolRef : Type}
+    [Monad m] (hk : JnlHooks m stRef handleRef handle byteRef boolRef) (path : String) :
+    m (Array LungSpec.Entry × Option (Nat × Nat)) :=
+  journalInspectM hk.pathExists hk.loadKey hk.runSh hk.realShims hk.liftEx path
+
+def memLinesH {m : Type → Type} {stRef handleRef handle byteRef boolRef : Type}
+    [Monad m] (hk : JnlHooks m stRef handleRef handle byteRef boolRef) (store : byteRef) :
+    m (Array String) :=
+  memLinesM (hk.getBytes store)
+
+def memLogH {m : Type → Type} {stRef handleRef handle byteRef boolRef : Type}
+    [Monad m] (hk : JnlHooks m stRef handleRef handle byteRef boolRef)
+    (store : byteRef) (held : Option boolRef := none) :
+    LogBackend m (ExceptT String m) :=
+  memLogM (hk.memPorts store held) held.isSome
+
+/-! ### Theorems and non-vacuity witnesses for `JnlHooks` and `*H` -/
+
+theorem liftExceptM_ok {m : Type → Type} {ε α : Type} [Monad m] [MonadExcept ε m]
+    (userErr : String → ε) (a : α) :
+    liftExceptM (m := m) userErr (.ok a) = pure a := rfl
+
+theorem liftExceptM_error {m : Type → Type} {ε α : Type} [Monad m] [MonadExcept ε m]
+    (userErr : String → ε) (e : String) :
+    liftExceptM (m := m) (α := α) userErr (.error e) = throw (userErr e) := rfl
+
+theorem runExceptM_pure {m : Type → Type} {ε α : Type} [Monad m] [LawfulMonad m] [MonadExcept ε m]
+    (userErr : String → ε) (a : α) :
+    runExceptM (m := m) userErr (pure a) = pure a := by
+  change (do let x ← (pure (Except.ok a) : m (Except String α)); liftExceptM userErr x) = pure a
+  simp [liftExceptM]
+
+theorem fileLogH_unfenced {m : Type → Type} {stRef handleRef handle byteRef boolRef : Type}
+    [Applicative m] (hk : JnlHooks m stRef handleRef handle byteRef boolRef) (path : String) :
+    (fileLogH hk path).fenced = false ∧ (fileLogH hk path).name = "file" := ⟨rfl, rfl⟩
+
+theorem memLogH_none_unfenced {m : Type → Type} {stRef handleRef handle byteRef boolRef : Type}
+    [Monad m] (hk : JnlHooks m stRef handleRef handle byteRef boolRef) (store : byteRef) :
+    (memLogH hk store none).fenced = false ∧ (memLogH hk store none).name = "memory" := ⟨rfl, rfl⟩
+
+theorem memLogH_some_fenced {m : Type → Type} {stRef handleRef handle byteRef boolRef : Type}
+    [Monad m] (hk : JnlHooks m stRef handleRef handle byteRef boolRef) (store : byteRef) (h : boolRef) :
+    (memLogH hk store (some h)).fenced = true ∧ (memLogH hk store (some h)).name = "memory" := ⟨rfl, rfl⟩
+
+theorem journalAppendH_bad_entry {m : Type → Type} {stRef handleRef handle byteRef boolRef : Type}
+    [Monad m] [LawfulMonad m] (hk : JnlHooks m stRef handleRef handle byteRef boolRef)
+    (j : Journal m (ExceptT String m) stRef) (e : LungSpec.Entry)
+    (hBad : LungSpec.JournalDrive.bodyEntry e = none) :
+    journalAppendH hk j e = hk.liftEx (.error newlineMsg) :=
+  journalAppendM_bad_entry j hk.getStRef hk.setStRef hk.runSh hk.liftEx e hBad
+
+theorem journalStateH_idle {m : Type → Type} {stRef handleRef handle byteRef boolRef : Type}
+    [Monad m] [LawfulMonad m] (hk : JnlHooks m stRef handleRef handle byteRef boolRef)
+    (j : Journal m (ExceptT String m) stRef) (hIdle : hk.getStRef j.st = pure ⟨1, .idle⟩) :
+    journalStateH hk j = hk.liftEx (.error notLiveMsg) := by
+  simp [journalStateH, stateM_idle _ 1 hIdle]
+
+theorem journalHeadH_idle {m : Type → Type} {stRef handleRef handle byteRef boolRef : Type}
+    [Monad m] [LawfulMonad m] (hk : JnlHooks m stRef handleRef handle byteRef boolRef)
+    (j : Journal m (ExceptT String m) stRef) (hIdle : hk.getStRef j.st = pure ⟨1, .idle⟩) :
+    journalHeadH hk j = hk.liftEx (.error notLiveMsg) := by
+  simp [journalHeadH, headM_idle _ 1 hIdle]
+
+theorem journalCountH_idle {m : Type → Type} {stRef handleRef handle byteRef boolRef : Type}
+    [Monad m] [LawfulMonad m] (hk : JnlHooks m stRef handleRef handle byteRef boolRef)
+    (j : Journal m (ExceptT String m) stRef) (hIdle : hk.getStRef j.st = pure ⟨1, .idle⟩) :
+    journalCountH hk j = hk.liftEx (.error notLiveMsg) := by
+  simp [journalCountH, countM_idle _ 1 hIdle]
+
+theorem writerLiveH_missing {m : Type → Type} [Monad m] [LawfulMonad m]
+    {stRef handleRef handle byteRef boolRef : Type}
+    (hk : JnlHooks m stRef handleRef handle byteRef boolRef) (path : String)
+    (hMissing : hk.writerLive.lockExists (lockPath path) = pure false) :
+    writerLiveH hk path = pure false :=
+  writerLiveM_missing hk.writerLive path hMissing
+
+private def sampleJnlHooks (sh : VbmJournal.Shims (ExceptT String (Except String))) :
+    JnlHooks (Except String) VbmJournal.St Unit Unit ByteArray Bool :=
+  mkJnlHooks (m := Except String) (base := Except String)
+    (fun _ => .ok ())
+    (fun _ _ => .ok ())
+    (fun _ => .ok ())
+    (fun _ => .ok ())
+    (fun _ => .ok true)
+    (fun _ => .ok ())
+    (fun e => e)
+    (fun _ _ => .ok ())
+    (fun _ => .ok false)
+    (fun _ => .ok ())
+    (fun _ => .ok "")
+    (.ok "")
+    (fun _ => .ok ())
+    (fun s => .ok s)
+    (fun s => .ok s)
+    (fun _ _ => .ok ())
+    (fun _ => sh)
+    (fun _ _ => .ok ())
+    (fun b => .ok b)
+    (fun _ _ => .ok ())
+    (fun b => .ok b)
+    (fun _ _ => .ok ())
+
+/-- Non-vacuity: `sampleJnlHooks` witnesses `fileLogH`, `memLogH`, `writerLiveH_missing`, `journalStateH_idle`, and `journalAppendH_bad_entry`. -/
+example (sh : VbmJournal.Shims (ExceptT String (Except String))) (e : LungSpec.Entry)
+    (hb : LungSpec.JournalDrive.bodyEntry e = none) :
+    let hk := sampleJnlHooks sh
+    let j : Journal (Except String) (ExceptT String (Except String)) VbmJournal.St :=
+      { raw := fileLogH hk "/tmp/a.j", st := ⟨1, .idle⟩, signed := false, mac := VbmJournal.macReal (asciiOf "") }
+    (fileLogH hk "/tmp/a.j").fenced = false ∧
+      (memLogH hk ByteArray.empty none).fenced = false ∧
+      (memLogH hk ByteArray.empty (some false)).fenced = true ∧
+      writerLiveH hk "/tmp/a.j" = .ok false ∧
+      journalStateH hk j = .error notLiveMsg ∧
+      journalAppendH hk j e = .error newlineMsg := by
+  refine ⟨rfl, rfl, rfl, writerLiveH_missing _ _ rfl, ?_, ?_⟩
+  · exact journalStateH_idle _ _ rfl
+  · exact journalAppendH_bad_entry _ _ e hb
+
 end LungSpec.JournalOpen
+

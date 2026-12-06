@@ -49,97 +49,96 @@ abbrev newlineMsg := LungSpec.JournalOpen.newlineMsg
 
 abbrev openPlan := LungSpec.JournalOpen.openPlan
 
-/-- A file: the library's real shims (the C shim table). -/
-def fileLog (path : String) : LogBackend := LungSpec.JournalOpen.fileLogOf (Shims.real path)
+private abbrev hooks :
+    LungSpec.JournalOpen.JnlHooks IO (IO.Ref St) (IO.Ref (Option IO.FS.Handle)) IO.FS.Handle (IO.Ref ByteArray) (IO.Ref Bool) :=
+  LungSpec.JournalOpen.mkJnlHooks
+    IO.mkRef
+    ST.Ref.set
+    (fun p => IO.FS.Handle.mk p .write)
+    (fun p => IO.FS.Handle.mk p .append)
+    (fun h => h.tryLock (exclusive := true))
+    IO.FS.Handle.unlock
+    IO.userError
+    IO.FS.writeFile
+    System.FilePath.pathExists
+    IO.FS.removeFile
+    Lung.Sign.keyFor
+    Lung.Sign.loadKey
+    IO.eprintln
+    IO.mkRef
+    ST.Ref.get
+    ST.Ref.set
+    Shims.real
+    ST.Ref.modify
+    ST.Ref.get
+    ST.Ref.set
+    ST.Ref.get
+    ST.Ref.set
 
-private def fencedFilePorts : LungSpec.JournalOpen.FencedFilePorts IO (IO.Ref (Option IO.FS.Handle)) IO.FS.Handle where
-  mkRef := fun v => IO.mkRef v
-  setRef := fun r v => r.set v
-  openLock := fun p => IO.FS.Handle.mk p .write
-  tryLock := fun h => h.tryLock (exclusive := true)
-  throwHeld := fun msg => throw (IO.userError msg)
-  writeFile := fun p s => IO.FS.writeFile p s
+/-- A file: the library's real shims (the C shim table). -/
+abbrev fileLog : String → LogBackend :=
+  LungSpec.JournalOpen.fileLogH hooks
 
 /-- A file with a writer's lock: an exclusive `flock` on `<path>.lock`, held for as long as the journal is open (a dead process releases it), so
 two live processes can never append to one journal and break its chain. -/
-def fileLogFenced (path : String) : IO LogBackend :=
-  LungSpec.JournalOpen.fileLogFencedM fencedFilePorts (Shims.real path) path
-
-private def writerLivePorts : LungSpec.JournalOpen.WriterLivePorts IO IO.FS.Handle where
-  lockExists := fun p => System.FilePath.pathExists p
-  openLock := fun p => IO.FS.Handle.mk p .append
-  tryLock := fun h => h.tryLock (exclusive := true)
-  unlock := IO.FS.Handle.unlock
+abbrev fileLogFenced : String → IO LogBackend :=
+  LungSpec.JournalOpen.fileLogFencedH hooks
 
 /-- Is a writer alive on this journal? It is when its `flock` is held; a crashed or finished writer has let go (the OS releases it). Reads only. -/
-def writerLive (path : String) : IO Bool :=
-  LungSpec.JournalOpen.writerLiveM writerLivePorts path
+abbrev writerLive : String → IO Bool :=
+  LungSpec.JournalOpen.writerLiveH hooks
 
 /-! ## The journal -/
 
-def run {α : Type} (x : RealM α) : IO α := do
-  match ← x.run with
-  | .ok a => pure a
-  | .error e => throw (IO.userError e)
+abbrev run {α : Type} : RealM α → IO α :=
+  hooks.runSh
 
-def ofExcept {α : Type} : Except String α → IO α
-  | .ok a => pure a
-  | .error e => throw (IO.userError e)
+abbrev ofExcept {α : Type} : Except String α → IO α :=
+  hooks.liftEx
 
 /-- An open journal: the table, the library's writer state, and whether the head is signed (the mac is the key's). -/
 abbrev Journal := LungSpec.JournalOpen.Journal IO RealM (IO.Ref St)
 
 /-- One event of the writer, driven by the library (signed or not): the writer's new state, and the message of a failure. -/
-def driveIO (signed : Bool) (mac : Nat → Digest → Bytes) (sh : Table) (st : St) (ev : VbmJournal.Event) : IO (St × Option String) :=
-  LungSpec.JournalOpen.driveShimsM sh run signed mac st ev
+abbrev driveIO (signed : Bool) (mac : Nat → Digest → Bytes) (sh : Table) (st : St) (ev : VbmJournal.Event) : IO (St × Option String) :=
+  LungSpec.JournalOpen.driveH hooks signed mac sh st ev
 
 /-- Open a journal over a backend: take the writer's place, drop a torn tail, verify the whole chain (fail closed), return what it holds. What opening does first,
 how a record is read and what the signature's verdict means are the spec's (`LungSpec.JournalOpen`, `LungSpec.JournalDrive`); the writer's recovery and the reading are the library's. -/
-def Journal.open (raw : LogBackend) (signPath : Option String := none) (writer : Bool := true) (fresh : Bool := false) (requireSig : Bool := true)
+abbrev Journal.open (raw : LogBackend) (signPath : Option String := none) (writer : Bool := true) (fresh : Bool := false) (requireSig : Bool := true)
     (keyHome : Option String := none) :
     IO (Journal × Array Entry) :=
-  LungSpec.JournalOpen.journalOpenM raw run IO.FS.removeFile Lung.Sign.keyFor IO.eprintln (fun s => IO.mkRef s) ofExcept
-    signPath writer fresh requireSig keyHome
+  LungSpec.JournalOpen.journalOpenH hooks raw signPath writer fresh requireSig keyHome
 
 /-- The head and the number of records of a live writer. -/
-def Journal.state (j : Journal) : IO (Digest × Nat) := do
-  ofExcept (← LungSpec.JournalOpen.stateM j.st.get)
+abbrev Journal.state : Journal → IO (Digest × Nat) :=
+  LungSpec.JournalOpen.journalStateH hooks
 
-def Journal.head (j : Journal) : IO String := do
-  ofExcept (← LungSpec.JournalOpen.headM j.st.get)
+abbrev Journal.head : Journal → IO String :=
+  LungSpec.JournalOpen.journalHeadH hooks
 
-def Journal.count (j : Journal) : IO Nat := do
-  ofExcept (← LungSpec.JournalOpen.countM j.st.get)
+abbrev Journal.count : Journal → IO Nat :=
+  LungSpec.JournalOpen.journalCountH hooks
 
 /-- Append a record durably and advance the head (and the signature, when the head is signed). Returns when the library has made the record, and its signature, durable. -/
-def Journal.append (j : Journal) (e : Entry) : IO Unit :=
-  LungSpec.JournalOpen.journalAppendM j (fun r => r.get) (fun r v => r.set v) run ofExcept e
+abbrev Journal.append : Journal → Entry → IO Unit :=
+  LungSpec.JournalOpen.journalAppendH hooks
 
 /-- Give up the writer's place (a process that ends does it by dying). -/
-def Journal.release (j : Journal) : IO Unit := j.raw.release
+abbrev Journal.release (j : Journal) : IO Unit := j.raw.release
 
 /-- `verify-journal`: the entries, and the signature's verdict as the index it was signed at and the records after it (`none`: unsigned). Never run on a live run's journal. -/
-def inspect (path : String) : IO (Array Entry × Option (Nat × Nat)) :=
-  LungSpec.JournalOpen.journalInspectM (fun p => p.pathExists) Lung.Sign.loadKey run Shims.real ofExcept path
+abbrev inspect : String → IO (Array Entry × Option (Nat × Nat)) :=
+  LungSpec.JournalOpen.inspectH hooks
 
 /-! ## Memory, for the suites (nothing in the agent reaches it) -/
 
 /-- The complete lines of a memory log (what a conformance suite looks at). -/
-def memLines (store : IO.Ref ByteArray) : IO (Array String) :=
-  LungSpec.JournalOpen.memLinesM store.get
-
-private def memLogPorts (store : IO.Ref ByteArray) (held : Option (IO.Ref Bool)) : LungSpec.JournalOpen.MemLogPorts IO RealM where
-  write := fun b => ExceptT.lift (store.modify (·.append b.toByteArray))
-  readAll := ExceptT.lift store.get
-  truncate := fun n => ExceptT.lift (store.modify (·.extract 0 n))
-  putSigError := throw
-  reset := store.set ByteArray.empty
-  getHeld := match held with | some h => h.get | none => pure false
-  setHeld := fun v => match held with | some h => h.set v | none => pure ()
-  throwHeld := fun msg => throw (IO.userError msg)
+abbrev memLines : IO.Ref ByteArray → IO (Array String) :=
+  LungSpec.JournalOpen.memLinesH hooks
 
 /-- Memory: a reference to the bytes. `reopen` shares the storage, as a restart of the process would find it. -/
-def memLog (store : IO.Ref ByteArray) (held : Option (IO.Ref Bool) := none) : LogBackend :=
-  LungSpec.JournalOpen.memLogM (memLogPorts store held) held.isSome
+abbrev memLog (store : IO.Ref ByteArray) (held : Option (IO.Ref Bool) := none) : LogBackend :=
+  LungSpec.JournalOpen.memLogH hooks store held
 
 end Lung.Jnl
