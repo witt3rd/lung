@@ -1053,4 +1053,322 @@ example :
       (.callLlm sampleReq) = [((.llmReply (.ref 0 1) 1 [] false : SEvent), none)] :=
   actM_drivePortsH_callLlm_go sampleInterpHooks () _ sampleReq rfl rfl
 
+/-! ## Raw hook-bundle assembly and remaining wrappers (`onlyIfM`, `dieM`, `rebuildWith`, `mkInterpHooks`) -/
+
+/-- Perform `act` when the flag says so, else answer `dflt`: the flag is the spec's decision, read and not made. -/
+def onlyIfM {m : Type → Type} [Monad m] {α : Type} (flag : Bool) (act : m α) (dflt : α) : m α :=
+  if flag then act else pure dflt
+
+theorem onlyIfM_true {m : Type → Type} [Monad m] {α : Type} (act : m α) (dflt : α) :
+    onlyIfM true act dflt = act := rfl
+
+theorem onlyIfM_false {m : Type → Type} [Monad m] {α : Type} (act : m α) (dflt : α) :
+    onlyIfM false act dflt = pure dflt := rfl
+
+example : onlyIfM (m := Id) true 7 0 = 7 := onlyIfM_true (m := Id) 7 0
+example : onlyIfM (m := Id) false 7 0 = 0 := onlyIfM_false (m := Id) 7 0
+
+/-- Simulated process death after the `n`th recorded event (`crashAfter`: the test hook). -/
+def dieM {m : Type → Type} [Monad m] {α : Type}
+    (eprintln : String → m Unit) (exitWith : UInt8 → m α) (n : Nat) : m α := do
+  eprintln s!"[crash] simulated process death after recording event {n}, before its effects"
+  exitWith 9
+
+theorem dieM_eq {m : Type → Type} [Monad m] {α : Type}
+    (eprintln : String → m Unit) (exitWith : UInt8 → m α) (n : Nat) :
+    dieM eprintln exitWith n =
+      (do eprintln s!"[crash] simulated process death after recording event {n}, before its effects"; exitWith 9) := rfl
+
+example : dieM (m := Id) (fun _ => ()) (fun code => code) 3 = 9 := rfl
+
+/-- Journal replay wrapper over a supplied limits parser (`LungSpec.rebuild`). -/
+def rebuildWith {Limits : Type}
+    (ofJson : LeanJson.Compat.Json → Option Limits)
+    (entries : Array Entry) : Except String (Limits × Array String × List SEvent × List String) :=
+  rebuild (InterpPlan.limitsOfHeader ofJson) entries
+
+theorem rebuildWith_eq {Limits : Type}
+    (ofJson : LeanJson.Compat.Json → Option Limits)
+    (entries : Array Entry) :
+    rebuildWith ofJson entries = rebuild (InterpPlan.limitsOfHeader ofJson) entries := rfl
+
+example :
+    rebuildWith (fun _ => some ()) #[] = .error "journal has no header record" := rfl
+
+/-- Assemble `InterpHooks` in `LungSpec` from raw `IO`/state primitives so `Lung.Interp` performs no
+lambda/hook-bundle assembly or orchestration. -/
+def mkInterpHooks {m : Type → Type} [Monad m]
+    {R : Type → Type} {Sandbox Gate Port Inbox Usage Amount MoneyCtx ReportRef Stats ToolOut MemberItem MsgBlock : Type}
+    [Inhabited Port]
+    (getRef : ∀ {α : Type}, R α → m α)
+    (modifyRef : ∀ {α : Type}, R α → (α → α) → m Unit)
+    (modifyGetRef : ∀ {α β : Type}, R α → (α → β × α) → m β)
+    (setRef : ∀ {α : Type}, R α → α → m Unit)
+    (sandbox : Option Sandbox)
+    (gate : Option Gate)
+    (inbox : Option Inbox)
+    (spend : Option SpendRun.Settings)
+    (admitCap : Nat)
+    (intent : String)
+    (replyEnds session outcomes : Bool)
+    (crashAfter : Option Nat)
+    (hasJournal : Bool)
+    (getEnv : String → m (Option String))
+    (strikeRun : Sandbox → String → m (Bool × String))
+    (gateWorkdir : Gate → String)
+    (runGitStatus : String → m String)
+    (verifierCheck : Gate → String → (String → m (Bool × String)) → m Bool → (String → m String) → m (Option String))
+    (storeRef : R (Array String))
+    (eprintln : String → m Unit)
+    (putText : String → m Payload)
+    (excerpt : String → String → m String)
+    (callsRef : R (Array Stored.Call))
+    (tools : Array Port)
+    (portName : Port → String)
+    (portRun : Port → String → m (Bool × String))
+    (monoNanosNow : m Nat)
+    (statsRef : R Stats)
+    (mergeTools : CallNumbers.Tools → Stats → Stats)
+    (pump : m (List String))
+    (pumpId : Nat → UInt64 → String)
+    (sendInbox : Inbox → String → String → m ToolOut)
+    (listInbox : Inbox → m (Array MemberItem))
+    (itemId : MemberItem → String)
+    (itemText : MemberItem → String)
+    (seenRef : R (List String))
+    (ackInbox : Inbox → String → m Unit)
+    (remindersRef : R Outcome.Reminders)
+    (reportedRef : R Bool)
+    (appendJournal : Entry → m Unit)
+    (statsLastUsage : Stats → Option Usage)
+    (statsLastReported : Stats → Option Amount)
+    (renderStore : Array String → List Block → Array MsgBlock)
+    (recentText : Array MsgBlock → String)
+    (moneyRef : R MoneyCtx)
+    (afterReply : Option SpendRun.Settings → MoneyCtx → String → String → Option Spend.Usage → Option Amount →
+                  m (MoneyCtx × Spend.Step))
+    (usageOf : Option Usage → Option Spend.Usage)
+    (persistedRef : R Nat)
+    (exitWith : UInt8 → m Unit)
+    (stopRef : R (Option VbmWork.Outcome))
+    (reportRefGet : ReportRef → m (Option String))
+    (reportRefSet : ReportRef → Option String → m Unit)
+    (callModel : LlmReq → m (List SEvent))
+    (noteGate : CallNumbers.Rec → m Unit)
+    (addGateMs : Nat → Stats → Stats) :
+    InterpHooks m Sandbox Gate Port Inbox Usage Amount MoneyCtx ReportRef where
+  sandbox := sandbox
+  gate := gate
+  inbox := inbox
+  spend := spend
+  admitCap := admitCap
+  intent := intent
+  replyEnds := replyEnds
+  session := session
+  outcomes := outcomes
+  crashAfter := crashAfter
+  hasJournal := hasJournal
+  getEnv := getEnv
+  strike := strikeRun
+  gateWorkdir := gateWorkdir
+  runGitStatus := runGitStatus
+  verifierCheck := verifierCheck
+  getStore := getRef storeRef
+  eprintln := eprintln
+  putText := putText
+  excerpt := excerpt
+  getCall := fun id => do
+    let arr ← getRef callsRef
+    pure (arr.getD id default)
+  getPort := fun slot => tools[slot]!
+  portName := portName
+  portRun := portRun
+  monoNanosNow := monoNanosNow
+  recordTools := fun t => modifyRef statsRef (mergeTools t)
+  pump := pump
+  pumpId := pumpId
+  sendInbox := fun ib id text => do let _ ← sendInbox ib id text; pure ()
+  listInbox := fun ib => do
+    let arr ← listInbox ib
+    pure (arr.toList.map fun it => (itemId it, itemText it))
+  getSeen := getRef seenRef
+  ackInbox := ackInbox
+  addSeen := fun ids => modifyRef seenRef (ids ++ ·)
+  getReminders := getRef remindersRef
+  getReported := getRef reportedRef
+  setReminders := setRef remindersRef
+  setReported := setRef reportedRef
+  appendJournal := appendJournal
+  getMoneyStats := do
+    let st ← getRef statsRef
+    pure (statsLastUsage st, statsLastReported st)
+  getRecentText := fun ctx => do
+    let st ← getRef storeRef
+    pure (recentText (renderStore st ctx))
+  getMoney := getRef moneyRef
+  afterReply := afterReply
+  usageOf := usageOf
+  setMoney := setRef moneyRef
+  incPersisted := modifyGetRef persistedRef fun n => (n + 1, n + 1)
+  die := dieM eprintln exitWith
+  getStop := getRef stopRef
+  getReport := reportRefGet
+  setReport := reportRefSet
+  callModel := callModel
+  noteGate := noteGate
+  addGateMs := fun ms => modifyRef statsRef (addGateMs ms)
+
+theorem mkInterpHooks_flags {m : Type → Type} [Monad m]
+    {R : Type → Type} {Sandbox Gate Port Inbox Usage Amount MoneyCtx ReportRef Stats ToolOut MemberItem MsgBlock : Type}
+    [Inhabited Port]
+    (getRef : ∀ {α : Type}, R α → m α)
+    (modifyRef : ∀ {α : Type}, R α → (α → α) → m Unit)
+    (modifyGetRef : ∀ {α β : Type}, R α → (α → β × α) → m β)
+    (setRef : ∀ {α : Type}, R α → α → m Unit)
+    (sandbox : Option Sandbox) (gate : Option Gate) (inbox : Option Inbox)
+    (spend : Option SpendRun.Settings) (admitCap : Nat) (intent : String)
+    (replyEnds session outcomes : Bool) (crashAfter : Option Nat) (hasJournal : Bool)
+    (getEnv : String → m (Option String)) (strikeRun : Sandbox → String → m (Bool × String))
+    (gateWorkdir : Gate → String) (runGitStatus : String → m String)
+    (verifierCheck : Gate → String → (String → m (Bool × String)) → m Bool → (String → m String) → m (Option String))
+    (storeRef : R (Array String)) (eprintln : String → m Unit) (putText : String → m Payload)
+    (excerpt : String → String → m String) (callsRef : R (Array Stored.Call)) (tools : Array Port)
+    (portName : Port → String) (portRun : Port → String → m (Bool × String)) (monoNanosNow : m Nat)
+    (statsRef : R Stats) (mergeTools : CallNumbers.Tools → Stats → Stats) (pump : m (List String))
+    (pumpId : Nat → UInt64 → String) (sendInbox : Inbox → String → String → m ToolOut)
+    (listInbox : Inbox → m (Array MemberItem)) (itemId : MemberItem → String) (itemText : MemberItem → String)
+    (seenRef : R (List String)) (ackInbox : Inbox → String → m Unit) (remindersRef : R Outcome.Reminders)
+    (reportedRef : R Bool) (appendJournal : Entry → m Unit) (statsLastUsage : Stats → Option Usage)
+    (statsLastReported : Stats → Option Amount) (renderStore : Array String → List Block → Array MsgBlock)
+    (recentText : Array MsgBlock → String) (moneyRef : R MoneyCtx)
+    (afterReply : Option SpendRun.Settings → MoneyCtx → String → String → Option Spend.Usage → Option Amount →
+                  m (MoneyCtx × Spend.Step))
+    (usageOf : Option Usage → Option Spend.Usage) (persistedRef : R Nat) (exitWith : UInt8 → m Unit)
+    (stopRef : R (Option VbmWork.Outcome)) (reportRefGet : ReportRef → m (Option String))
+    (reportRefSet : ReportRef → Option String → m Unit) (callModel : LlmReq → m (List SEvent))
+    (noteGate : CallNumbers.Rec → m Unit) (addGateMs : Nat → Stats → Stats) :
+    let hk := mkInterpHooks getRef modifyRef modifyGetRef setRef sandbox gate inbox spend admitCap intent
+      replyEnds session outcomes crashAfter hasJournal getEnv strikeRun gateWorkdir runGitStatus verifierCheck
+      storeRef eprintln putText excerpt callsRef tools portName portRun monoNanosNow statsRef mergeTools pump
+      pumpId sendInbox listInbox itemId itemText seenRef ackInbox remindersRef reportedRef appendJournal
+      statsLastUsage statsLastReported renderStore recentText moneyRef afterReply usageOf persistedRef exitWith
+      stopRef reportRefGet reportRefSet callModel noteGate addGateMs
+    hk.admitCap = admitCap ∧ hk.intent = intent ∧ hk.replyEnds = replyEnds ∧
+    hk.session = session ∧ hk.outcomes = outcomes ∧ hk.crashAfter = crashAfter ∧ hk.hasJournal = hasJournal :=
+  ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+
+theorem mkInterpHooks_runGateH_none {m : Type → Type} [Monad m] [LawfulMonad m]
+    {R : Type → Type} {Sandbox Gate Port Inbox Usage Amount MoneyCtx ReportRef Stats ToolOut MemberItem MsgBlock : Type}
+    [Inhabited Port]
+    (getRef : ∀ {α : Type}, R α → m α)
+    (modifyRef : ∀ {α : Type}, R α → (α → α) → m Unit)
+    (modifyGetRef : ∀ {α β : Type}, R α → (α → β × α) → m β)
+    (setRef : ∀ {α : Type}, R α → α → m Unit)
+    (sandbox : Option Sandbox) (inbox : Option Inbox)
+    (spend : Option SpendRun.Settings) (admitCap : Nat) (intent : String)
+    (replyEnds session outcomes : Bool) (crashAfter : Option Nat) (hasJournal : Bool)
+    (getEnv : String → m (Option String)) (strikeRun : Sandbox → String → m (Bool × String))
+    (gateWorkdir : Gate → String) (runGitStatus : String → m String)
+    (verifierCheck : Gate → String → (String → m (Bool × String)) → m Bool → (String → m String) → m (Option String))
+    (storeRef : R (Array String)) (eprintln : String → m Unit) (putText : String → m Payload)
+    (excerpt : String → String → m String) (callsRef : R (Array Stored.Call)) (tools : Array Port)
+    (portName : Port → String) (portRun : Port → String → m (Bool × String)) (monoNanosNow : m Nat)
+    (statsRef : R Stats) (mergeTools : CallNumbers.Tools → Stats → Stats) (pump : m (List String))
+    (pumpId : Nat → UInt64 → String) (sendInbox : Inbox → String → String → m ToolOut)
+    (listInbox : Inbox → m (Array MemberItem)) (itemId : MemberItem → String) (itemText : MemberItem → String)
+    (seenRef : R (List String)) (ackInbox : Inbox → String → m Unit) (remindersRef : R Outcome.Reminders)
+    (reportedRef : R Bool) (appendJournal : Entry → m Unit) (statsLastUsage : Stats → Option Usage)
+    (statsLastReported : Stats → Option Amount) (renderStore : Array String → List Block → Array MsgBlock)
+    (recentText : Array MsgBlock → String) (moneyRef : R MoneyCtx)
+    (afterReply : Option SpendRun.Settings → MoneyCtx → String → String → Option Spend.Usage → Option Amount →
+                  m (MoneyCtx × Spend.Step))
+    (usageOf : Option Usage → Option Spend.Usage) (persistedRef : R Nat) (exitWith : UInt8 → m Unit)
+    (stopRef : R (Option VbmWork.Outcome)) (reportRefGet : ReportRef → m (Option String))
+    (reportRefSet : ReportRef → Option String → m Unit) (callModel : LlmReq → m (List SEvent))
+    (noteGate : CallNumbers.Rec → m Unit) (addGateMs : Nat → Stats → Stats)
+    (reply : Payload) :
+    runGateH (mkInterpHooks getRef modifyRef modifyGetRef setRef sandbox (none : Option Gate) inbox spend admitCap intent
+      replyEnds session outcomes crashAfter hasJournal getEnv strikeRun gateWorkdir runGitStatus verifierCheck
+      storeRef eprintln putText excerpt callsRef tools portName portRun monoNanosNow statsRef mergeTools pump
+      pumpId sendInbox listInbox itemId itemText seenRef ackInbox remindersRef reportedRef appendJournal
+      statsLastUsage statsLastReported renderStore recentText moneyRef afterReply usageOf persistedRef exitWith
+      stopRef reportRefGet reportRefSet callModel noteGate addGateMs) reply =
+      pure (InterpPlan.gateDone none none) :=
+  runGateH_none _ rfl reply
+
+theorem mkInterpHooks_moneyStepH_off {m : Type → Type} [Monad m] [LawfulMonad m]
+    {R : Type → Type} {Sandbox Gate Port Inbox Usage Amount MoneyCtx ReportRef Stats ToolOut MemberItem MsgBlock : Type}
+    [Inhabited Port]
+    (getRef : ∀ {α : Type}, R α → m α)
+    (modifyRef : ∀ {α : Type}, R α → (α → α) → m Unit)
+    (modifyGetRef : ∀ {α β : Type}, R α → (α → β × α) → m β)
+    (setRef : ∀ {α : Type}, R α → α → m Unit)
+    (sandbox : Option Sandbox) (gate : Option Gate) (inbox : Option Inbox)
+    (admitCap : Nat) (intent : String)
+    (replyEnds session outcomes : Bool) (crashAfter : Option Nat) (hasJournal : Bool)
+    (getEnv : String → m (Option String)) (strikeRun : Sandbox → String → m (Bool × String))
+    (gateWorkdir : Gate → String) (runGitStatus : String → m String)
+    (verifierCheck : Gate → String → (String → m (Bool × String)) → m Bool → (String → m String) → m (Option String))
+    (storeRef : R (Array String)) (eprintln : String → m Unit) (putText : String → m Payload)
+    (excerpt : String → String → m String) (callsRef : R (Array Stored.Call)) (tools : Array Port)
+    (portName : Port → String) (portRun : Port → String → m (Bool × String)) (monoNanosNow : m Nat)
+    (statsRef : R Stats) (mergeTools : CallNumbers.Tools → Stats → Stats) (pump : m (List String))
+    (pumpId : Nat → UInt64 → String) (sendInbox : Inbox → String → String → m ToolOut)
+    (listInbox : Inbox → m (Array MemberItem)) (itemId : MemberItem → String) (itemText : MemberItem → String)
+    (seenRef : R (List String)) (ackInbox : Inbox → String → m Unit) (remindersRef : R Outcome.Reminders)
+    (reportedRef : R Bool) (appendJournal : Entry → m Unit) (statsLastUsage : Stats → Option Usage)
+    (statsLastReported : Stats → Option Amount) (renderStore : Array String → List Block → Array MsgBlock)
+    (recentText : Array MsgBlock → String) (moneyRef : R MoneyCtx)
+    (afterReply : Option SpendRun.Settings → MoneyCtx → String → String → Option Spend.Usage → Option Amount →
+                  m (MoneyCtx × Spend.Step))
+    (usageOf : Option Usage → Option Spend.Usage) (persistedRef : R Nat) (exitWith : UInt8 → m Unit)
+    (stopRef : R (Option VbmWork.Outcome)) (reportRefGet : ReportRef → m (Option String))
+    (reportRefSet : ReportRef → Option String → m Unit) (callModel : LlmReq → m (List SEvent))
+    (noteGate : CallNumbers.Rec → m Unit) (addGateMs : Nat → Stats → Stats)
+    (h : Host) (report : ReportRef) (evs : List SEvent) :
+    moneyStepH (mkInterpHooks getRef modifyRef modifyGetRef setRef sandbox gate inbox none admitCap intent
+      replyEnds session outcomes crashAfter hasJournal getEnv strikeRun gateWorkdir runGitStatus verifierCheck
+      storeRef eprintln putText excerpt callsRef tools portName portRun monoNanosNow statsRef mergeTools pump
+      pumpId sendInbox listInbox itemId itemText seenRef ackInbox remindersRef reportedRef appendJournal
+      statsLastUsage statsLastReported renderStore recentText moneyRef afterReply usageOf persistedRef exitWith
+      stopRef reportRefGet reportRefSet callModel noteGate addGateMs) h report evs = pure false :=
+  moneyStepH_off _ rfl h report evs
+
+theorem mkInterpHooks_pollH_none {m : Type → Type} [Monad m] [LawfulMonad m]
+    {R : Type → Type} {Sandbox Gate Port Inbox Usage Amount MoneyCtx ReportRef Stats ToolOut MemberItem MsgBlock : Type}
+    [Inhabited Port]
+    (getRef : ∀ {α : Type}, R α → m α)
+    (modifyRef : ∀ {α : Type}, R α → (α → α) → m Unit)
+    (modifyGetRef : ∀ {α β : Type}, R α → (α → β × α) → m β)
+    (setRef : ∀ {α : Type}, R α → α → m Unit)
+    (sandbox : Option Sandbox) (gate : Option Gate)
+    (spend : Option SpendRun.Settings) (admitCap : Nat) (intent : String)
+    (replyEnds session outcomes : Bool) (crashAfter : Option Nat) (hasJournal : Bool)
+    (getEnv : String → m (Option String)) (strikeRun : Sandbox → String → m (Bool × String))
+    (gateWorkdir : Gate → String) (runGitStatus : String → m String)
+    (verifierCheck : Gate → String → (String → m (Bool × String)) → m Bool → (String → m String) → m (Option String))
+    (storeRef : R (Array String)) (eprintln : String → m Unit) (putText : String → m Payload)
+    (excerpt : String → String → m String) (callsRef : R (Array Stored.Call)) (tools : Array Port)
+    (portName : Port → String) (portRun : Port → String → m (Bool × String)) (monoNanosNow : m Nat)
+    (statsRef : R Stats) (mergeTools : CallNumbers.Tools → Stats → Stats) (pump : m (List String))
+    (pumpId : Nat → UInt64 → String) (sendInbox : Inbox → String → String → m ToolOut)
+    (listInbox : Inbox → m (Array MemberItem)) (itemId : MemberItem → String) (itemText : MemberItem → String)
+    (seenRef : R (List String)) (ackInbox : Inbox → String → m Unit) (remindersRef : R Outcome.Reminders)
+    (reportedRef : R Bool) (appendJournal : Entry → m Unit) (statsLastUsage : Stats → Option Usage)
+    (statsLastReported : Stats → Option Amount) (renderStore : Array String → List Block → Array MsgBlock)
+    (recentText : Array MsgBlock → String) (moneyRef : R MoneyCtx)
+    (afterReply : Option SpendRun.Settings → MoneyCtx → String → String → Option Spend.Usage → Option Amount →
+                  m (MoneyCtx × Spend.Step))
+    (usageOf : Option Usage → Option Spend.Usage) (persistedRef : R Nat) (exitWith : UInt8 → m Unit)
+    (stopRef : R (Option VbmWork.Outcome)) (reportRefGet : ReportRef → m (Option String))
+    (reportRefSet : ReportRef → Option String → m Unit) (callModel : LlmReq → m (List SEvent))
+    (noteGate : CallNumbers.Rec → m Unit) (addGateMs : Nat → Stats → Stats) :
+    pollH (mkInterpHooks getRef modifyRef modifyGetRef setRef sandbox gate (none : Option Inbox) spend admitCap intent
+      replyEnds session outcomes crashAfter hasJournal getEnv strikeRun gateWorkdir runGitStatus verifierCheck
+      storeRef eprintln putText excerpt callsRef tools portName portRun monoNanosNow statsRef mergeTools pump
+      pumpId sendInbox listInbox itemId itemText seenRef ackInbox remindersRef reportedRef appendJournal
+      statsLastUsage statsLastReported renderStore recentText moneyRef afterReply usageOf persistedRef exitWith
+      stopRef reportRefGet reportRefSet callModel noteGate addGateMs) = pure [] :=
+  pollH_none _ rfl
+
 end LungSpec.InterpStep
