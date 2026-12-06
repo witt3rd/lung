@@ -31,6 +31,7 @@ export { default as InitiativeDrawer } from "./InitiativeDrawer.svelte";
 export { default as CaseNarrativeCard } from "./CaseNarrativeCard.svelte";
 export { default as NewProjectModal } from "./NewProjectModal.svelte";
 export { default as SubmitWorkModal } from "./SubmitWorkModal.svelte";
+export { default as SecretsPanel } from "./SecretsPanel.svelte";
 export { default as AccordionPanel } from "./AccordionPanel.svelte";
 export { default as Markdown } from "./Markdown.svelte";
 

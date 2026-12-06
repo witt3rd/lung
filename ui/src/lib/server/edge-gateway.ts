@@ -877,6 +877,32 @@ export async function handleLungGateway(request: Request, cfg: EdgeGatewayConfig
 		});
 	}
 
+	// 2c. Operator Vault Secrets (write-only): GET /v1/secrets (metadata only, never values), DELETE /v1/secrets/<name>
+	if (pathname === '/v1/secrets') {
+		if (request.method !== 'GET') return jsonResp(405, { error: 'method_not_allowed' });
+		const r = await callRpc(cfg, 'lung_gateway_list_secrets', { p_actor_email: actorEmail });
+		if (!r.ok) {
+			const status = r.detail.includes('forbidden') ? 403 : r.status;
+			return jsonResp(status, { error: 'secrets_list_failed', detail: r.detail });
+		}
+		return jsonResp(200, envelope('secrets.v1', cfg.tenant, r.data));
+	}
+
+	if (pathname.startsWith('/v1/secrets/')) {
+		if (request.method !== 'DELETE') return jsonResp(405, { error: 'method_not_allowed' });
+		const secretName = decodeURIComponent(pathname.slice('/v1/secrets/'.length).replace(/\/+$/, ''));
+		if (!secretName || secretName.includes('/')) return jsonResp(400, { error: 'bad_request' });
+		const r = await callRpc(cfg, 'lung_gateway_delete_secret', {
+			p_actor_email: actorEmail,
+			p_secret_name: secretName
+		});
+		if (!r.ok) {
+			const status = r.detail.includes('not_found') ? 404 : r.detail.includes('forbidden') ? 403 : r.status;
+			return jsonResp(status, { error: 'secret_delete_failed', detail: r.detail });
+		}
+		return jsonResp(200, r.data);
+	}
+
 	// 3a. GET /v1/views/domain.<ns>.<name>.v<N> (read-only namespaced domain views)
 	if (pathname.startsWith('/v1/views/domain.')) {
 		if (request.method !== 'GET') return jsonResp(405, { error: 'method_not_allowed' });

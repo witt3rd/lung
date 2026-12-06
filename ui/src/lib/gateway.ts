@@ -357,6 +357,14 @@ export interface AttachmentRow {
   created_at: string;
 }
 
+export interface VaultSecretMeta {
+  id: string;
+  name: string;
+  description: string;
+  created_at: string;
+  updated_at: string;
+}
+
 export interface AnsweredAskRecord {
   ask_id: string;
   question: string;
@@ -4372,6 +4380,36 @@ export class GatewayClient {
       secret_ref: asStr(raw.secret_ref, "secret_ref"),
       secret_name: asStr(raw.secret_name, "secret_name"),
     };
+  }
+
+  async listSecrets(): Promise<{ vault_available: boolean; secrets: VaultSecretMeta[] }> {
+    const res = await fetch(`${this.baseUrl}/v1/secrets`, {
+      method: "GET",
+      headers: this.authHeaders(),
+    });
+    const body = (await res.json().catch(() => null)) as {
+      data?: { vault_available?: boolean; secrets?: VaultSecretMeta[] };
+      error?: string;
+      detail?: string;
+    } | null;
+    if (!res.ok) {
+      throw new GatewayError(res.status, body?.error ?? "secrets_list_failed", body?.detail ?? `HTTP ${res.status}`);
+    }
+    return {
+      vault_available: Boolean(body?.data?.vault_available),
+      secrets: Array.isArray(body?.data?.secrets) ? body.data.secrets : [],
+    };
+  }
+
+  async deleteSecret(secretName: string): Promise<void> {
+    const res = await fetch(`${this.baseUrl}/v1/secrets/${encodeURIComponent(secretName)}`, {
+      method: "DELETE",
+      headers: this.authHeaders(),
+    });
+    const body = (await res.json().catch(() => null)) as { ok?: boolean; error?: string; detail?: string } | null;
+    if (!res.ok || body?.ok === false) {
+      throw new GatewayError(res.status, body?.error ?? "secret_delete_failed", body?.detail ?? `HTTP ${res.status}`);
+    }
   }
 
   async uploadAttachment(file: File, askId?: string, scopeId?: string): Promise<AttachmentRow> {
