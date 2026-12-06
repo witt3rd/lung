@@ -26,7 +26,7 @@ import LungSpec.PyStrike
 * `PyConfigPrep`, `pyConfigOf`: the Python sandbox configuration prepared from `RoleSetup.SoloSetup`, discovered skills, seen `AGENTS.md` files, timeout, and `LUNG_OAUTH_DIR`;
 * `kitSysText`, `withInstructions`: the role's system prompt assembly (preamble, outcome/reviewer notes, orientation, and optional `LUNG_INSTRUCTIONS` text);
 * `BuildEnvPlan`, `buildEnvPlan`, `buildEnvM`: the environment-building orchestration (session/outcomes switches, memory-port and `db_query`-port selection, `base0` and `toolPorts` assembly, `toolDecls`, `toolCount`, and `endSlot`) over typed effect callbacks;
-* `openQueueM`, `natEnvM`, `setupKitM`, `setupForM`, `gateFromEnvM`, `inboxForM`: monadic orchestration for queue opening, env nat parsing, role setup, verifier gate construction, and inbox resolution.
+* `openQueueM`, `openQueueWithFencedH`, `natEnvM`, `setupKitM`, `mkSetupKitWireHooks`, `setupForM`, `gateFromEnvM`, `inboxForM`, `metricsLine`, `printMetricsM`, `mkBuildEnvWireHooks`: monadic orchestration and hook-bundle builders for queue opening, env nat parsing, role setup, verifier gate construction, inbox resolution, metrics printing, and environment building.
 
 Proved, each beside a non-vacuity witness: `soloKit_iff`, `sessionOn_reviewer`, `sessionOn_iff`, `outcomesOf_reviewer`, `outcomesOf_solo`, `outcomesOf_off`, `workdirOf_unset`,
 `workdirOf_set`, `initialReminders_none`, `cachedPercent_zero_prompt`, `cachedPercent_le`,
@@ -1203,6 +1203,294 @@ example :
         mkEnv := fun _ _ toolPorts toolDecls _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ outcomes _ _ session replyEnds _ _ =>
           { session, replyEnds, outcomes, base0 := #[], toolPorts, toolDecls, toolCount := 0, endSlot := 0 }
         mkProfile := fun _ n _ s => (n, s) }
+    (buildEnvWithHooksM h () "m" "b" "k" #["py"] "sys" none [] (some ()) (some none) false #[] () "/j" [] none "" (fun _ => none) none 0 true false).2 = (3, 3) := by
+  decide
+
+/-! ## Wrapper & hook-bundle constructors (`metricsLine`, `printMetricsM`, `openQueueWithFencedH`, `mkSetupKitWireHooks`, `mkBuildEnvWireHooks`) -/
+
+/-- Format the `[metrics]` stderr summary line from run counters and store size. -/
+def metricsLine (calls prompt cached breaks drift storeSize : Nat) : String :=
+  s!"[metrics] model calls {calls}, prompt tokens {prompt}, cached {cached} ({cachedPercent prompt cached}%), explicit cache breaks {breaks}, model drift {drift}, store {storeSize} records"
+
+theorem metricsLine_zero :
+    metricsLine 0 0 0 0 0 0 =
+      "[metrics] model calls 0, prompt tokens 0, cached 0 (0%), explicit cache breaks 0, model drift 0, store 0 records" := by
+  decide
+
+theorem metricsLine_zero_prompt (calls cached breaks drift storeSize : Nat) :
+    metricsLine calls 0 cached breaks drift storeSize =
+      s!"[metrics] model calls {calls}, prompt tokens {0}, cached {cached} ({0}%), explicit cache breaks {breaks}, model drift {drift}, store {storeSize} records" := by
+  unfold metricsLine
+  rw [cachedPercent_zero_prompt]
+
+example :
+    metricsLine 4 200 50 1 0 7 =
+      "[metrics] model calls 4, prompt tokens 200, cached 50 (25%), explicit cache breaks 1, model drift 0, store 7 records" := by
+  decide
+
+/-- Monadic orchestration of `Lung.Roles.printMetrics`: reads stats and store refs and emits `metricsLine`. -/
+def printMetricsM {m : Type → Type} [Monad m] {Ref : Type → Type} {StatsT : Type}
+    (eprintln : String → m Unit)
+    (getRef : ∀ {α : Type}, Ref α → m α)
+    (getStatsRef : StatsT → Nat)
+    (getPrompt : StatsT → Nat)
+    (getCached : StatsT → Nat)
+    (getBreaks : StatsT → Nat)
+    (getDrift : StatsT → Nat)
+    (statsR : Ref StatsT) (storeR : Ref (Array String)) : m Unit := do
+  let x ← getRef statsR
+  let st ← getRef storeR
+  eprintln (metricsLine (getStatsRef x) (getPrompt x) (getCached x) (getBreaks x) (getDrift x) st.size)
+
+theorem printMetricsM_eq {StatsT : Type}
+    (eprintln : String → Id Unit)
+    (getCalls getPrompt getCached getBreaks getDrift : StatsT → Nat)
+    (x : StatsT) (st : Array String) :
+    printMetricsM (m := Id) (Ref := fun α => α) eprintln (fun a => a)
+      getCalls getPrompt getCached getBreaks getDrift x st =
+      eprintln (metricsLine (getCalls x) (getPrompt x) (getCached x) (getBreaks x) (getDrift x) st.size) := rfl
+
+example :
+    (StateT.run (printMetricsM (m := StateM String) (Ref := fun α => α)
+      (fun s => set s) (fun a => pure a)
+      (fun p => p.1) (fun p => p.2.1) (fun p => p.2.2.1) (fun p => p.2.2.2.1) (fun p => p.2.2.2.2)
+      (1, 200, 50, 0, 0) #["a", "b"]) "").2 =
+      "[metrics] model calls 1, prompt tokens 200, cached 50 (25%), explicit cache breaks 0, model drift 0, store 2 records" := rfl
+
+/-- Monadic orchestration of `Lung.Roles.openQueue` over `Journal.open`-shaped callbacks with default flags. -/
+def openQueueWithFencedH {m : Type → Type} [Monad m] {LogBackend Jr : Type}
+    (createDirAll : System.FilePath → m Unit)
+    (fileLogFenced : String → m LogBackend)
+    (openJournal : LogBackend → Option String → Bool → Bool → Bool → Option String → m (Jr × Array Entry))
+    (appendRecord : Jr → Entry → m Unit)
+    (dir : System.FilePath) : m ((String → String → m Unit) × Array (String × String)) :=
+  openQueueWithFencedM createDirAll fileLogFenced
+    (fun log path => openJournal log path true false true none)
+    appendRecord dir
+
+theorem openQueueWithFencedH_eq {LogBackend Jr : Type}
+    (createDirAll : System.FilePath → Id Unit)
+    (fileLogFenced : String → Id LogBackend)
+    (openJournal : LogBackend → Option String → Bool → Bool → Bool → Option String → Id (Jr × Array Entry))
+    (appendRecord : Jr → Entry → Id Unit)
+    (dir : System.FilePath) :
+    (openQueueWithFencedH createDirAll fileLogFenced openJournal appendRecord dir).2 =
+      queueRecords (openJournal (fileLogFenced (dir / "queue.journal").toString) (some (dir / "queue.journal").toString) true false true none).2 := rfl
+
+example :
+    (openQueueWithFencedH (m := Id) (fun _ => ()) (fun _ => ())
+      (fun _ _ _ _ _ _ => ((), #[.header "h", .record "task" "t1"])) (fun _ _ => ())
+      (System.FilePath.mk "/q")).2 = #[("task", "t1")] := by
+  decide
+
+/-- Assemble `SetupKitWireHooks` from raw I/O port callbacks, keeping `IO.currentDir.toString`,
+`IO.userError` wrapping, `System.FilePath.mk` coercions, and `Setup.mk` defaults inside `LungSpec.RolesRead`. -/
+def mkSetupKitWireHooks {m : Type → Type} [Monad m] {Ref : Type → Type}
+    {Err Sandbox MembersT OutcomeT ToolPort SetupOut : Type}
+    (getEnv : String → m (Option String))
+    (currentDir : m System.FilePath)
+    (throwErr : ∀ {α : Type}, Err → m α)
+    (userErr : String → Err)
+    (foundSkills : System.FilePath → Bool → m (Array Instructions.Skill))
+    (agentsFiles : System.FilePath → m (Array System.FilePath))
+    (newSandbox : PyStrike.Config m → m Sandbox)
+    (mkRef : ∀ {α : Type}, α → m (Ref α))
+    (orientation : Option String → Bool → Bool → Bool → m String)
+    (pythonPort : Sandbox → Ref (Option OutcomeT) → ToolPort)
+    (mkSetup : Array ToolPort → String → Option MembersT → m (List String) →
+      Option Sandbox → Bool → Option (Ref (Option OutcomeT)) → Bool → SetupOut) :
+    SetupKitWireHooks m Ref Sandbox OutcomeT ToolPort SetupOut where
+  getEnv := getEnv
+  currentDir := do pure (← currentDir).toString
+  throwErr := fun why => throwErr (userErr why)
+  foundSkills := fun w ns => foundSkills (System.FilePath.mk w) ns
+  agentsFiles := fun w => agentsFiles (System.FilePath.mk w)
+  newSandbox := newSandbox
+  mkRef := mkRef
+  orientation := orientation
+  pythonPort := pythonPort
+  mkSetup := fun ports sysText sb stop reviewer =>
+    mkSetup ports sysText none (pure []) (some sb) false (some stop) reviewer
+
+theorem mkSetupKitWireHooks_refusal {Ref : Type → Type} {Sandbox MembersT OutcomeT ToolPort SetupOut : Type}
+    (getEnv : String → Except String (Option String)) (currentDir : Except String System.FilePath)
+    (foundSkills : System.FilePath → Bool → Except String (Array Instructions.Skill))
+    (agentsFiles : System.FilePath → Except String (Array System.FilePath))
+    (newSandbox : PyStrike.Config (Except String) → Except String Sandbox)
+    (mkRef : ∀ {α : Type}, α → Except String (Ref α))
+    (orientation : Option String → Bool → Bool → Bool → Except String String)
+    (pythonPort : Sandbox → Ref (Option OutcomeT) → ToolPort)
+    (mkSetup : Array ToolPort → String → Option MembersT → Except String (List String) →
+      Option Sandbox → Bool → Option (Ref (Option OutcomeT)) → Bool → SetupOut)
+    (p : RoleSetup.Plan) (why : String) (href : p.refusal = some why)
+    (pyMs : Nat) (noOrient noSkills reviewerFlag : Bool) :
+    setupKitWithHooksM
+      (mkSetupKitWireHooks getEnv currentDir (fun e => .error e) id foundSkills agentsFiles
+        newSandbox mkRef orientation pythonPort mkSetup)
+      (some p) pyMs noOrient noSkills reviewerFlag = .error why :=
+  setupKitWithHooksM_refusal _ (fun _ => rfl) p why href pyMs noOrient noSkills reviewerFlag
+
+theorem mkSetupKitWireHooks_no_solo {Ref : Type → Type} {Sandbox MembersT OutcomeT ToolPort SetupOut : Type}
+    (getEnv : String → Except String (Option String)) (currentDir : Except String System.FilePath)
+    (foundSkills : System.FilePath → Bool → Except String (Array Instructions.Skill))
+    (agentsFiles : System.FilePath → Except String (Array System.FilePath))
+    (newSandbox : PyStrike.Config (Except String) → Except String Sandbox)
+    (mkRef : ∀ {α : Type}, α → Except String (Ref α))
+    (orientation : Option String → Bool → Bool → Bool → Except String String)
+    (pythonPort : Sandbox → Ref (Option OutcomeT) → ToolPort)
+    (mkSetup : Array ToolPort → String → Option MembersT → Except String (List String) →
+      Option Sandbox → Bool → Option (Ref (Option OutcomeT)) → Bool → SetupOut)
+    (p : RoleSetup.Plan) (href : p.refusal = none) (hsolo : p.solo = none)
+    (pyMs : Nat) (noOrient noSkills reviewerFlag : Bool) :
+    setupKitWithHooksM
+      (mkSetupKitWireHooks getEnv currentDir (fun e => .error e) id foundSkills agentsFiles
+        newSandbox mkRef orientation pythonPort mkSetup)
+      (some p) pyMs noOrient noSkills reviewerFlag = .error "no role" :=
+  setupKitWithHooksM_no_solo _ (fun _ => rfl) p href hsolo pyMs noOrient noSkills reviewerFlag
+
+example :
+    let h := mkSetupKitWireHooks (m := Except String) (Ref := fun α => α) (MembersT := Unit) (OutcomeT := Unit)
+      (fun _ => .ok none) (.ok (System.FilePath.mk ".")) (fun e => .error e) id
+      (fun _ _ => .ok #[]) (fun _ => .ok #[]) (fun _ => .ok ()) (fun a => .ok a)
+      (fun _ _ _ _ => .ok "") (fun _ _ => ()) (fun _ _ _ _ _ _ _ _ => ())
+    setupKitWithHooksM h (some { refusal := some "bad role" }) 1000 false false false = .error "bad role" := by
+  decide
+
+/-- Assemble `BuildEnvWireHooks` from raw I/O port callbacks, keeping the 29-field record construction
+and `sandboxCfg.store` projection inside `LungSpec.RolesRead`. -/
+def mkBuildEnvWireHooks {m : Type → Type} {Ref : Type → Type}
+    {Port Sandbox LimitsT RouteT JournalT ReasonCfgT StatsT SpendCtxT OutcomeT MembersT GateCfg InboxBackend MemTransport ByteT USizeT EnvOut ProfileOut : Type}
+    (startReason     : String → String → m ReasonCfgT)
+    (getEnv          : String → m (Option String))
+    (mkGateCfg       : Option MembersT → Option String → Option String → Bool → String → GateCfg)
+    (mkRef           : ∀ {α : Type}, α → m (Ref α))
+    (getRandomBytes  : USizeT → m ByteArray)
+    (natToUSize      : Nat → USizeT)
+    (byteToNat       : ByteT → Nat)
+    (byteArrayToList : ByteArray → List ByteT)
+    (storePut        : Ref (Array String) → Option JournalT → String → Option System.FilePath → m Payload)
+    (sandboxCfg      : Sandbox → PyStrike.Config m)
+    (modifyGetRef    : ∀ {α β : Type}, Ref α → (α → β × α) → m β)
+    (onlyIf          : Bool → m Unit → Unit → m Unit)
+    (die             : Nat → m Unit)
+    (memTransport    : MemTransport)
+    (memPortsOf      : MemTransport → Option MemoryWiring.Wiring → String → Ref Nat → (String → m Payload) → (Entry → m Unit) → m Unit → Array Port)
+    (journalAppend   : JournalT → Entry → m Unit)
+    (recallPort      : Ref (Array String) → Port)
+    (dbQueryPort     : Port)
+    (reportPort      : Port)
+    (finishPort      : Ref (Array Stored.Call) → Port)
+    (schemaOf        : Port → LeanJson.Compat.Json)
+    (parseData       : String → Option LeanJson.Value)
+    (dirBackend      : System.FilePath → InboxBackend)
+    (emptyStats      : StatsT)
+    (initialMoney    : SpendCtxT)
+    (routeModel      : RouteT → String)
+    (routeCopilot    : RouteT → Option String)
+    (mkEnv           :
+      Ref (Array String) → Ref (Array Stored.Call) → Array Port → List VbmLlm.OpenAI.Tool →
+      Option Sandbox → m (List String) → LimitsT → String → String → String → Option String →
+      String → Option JournalT → Option Nat → Ref Nat → Ref StatsT → Option InboxBackend →
+      Ref (List String) → Option GateCfg → Ref (Option OutcomeT) → Option ReasonCfgT →
+      Bool → Ref Outcome.Reminders → Ref Bool → Bool → Bool → Ref SpendCtxT → String → EnvOut)
+    (mkProfile       : LimitsT → Nat → Nat → ToolName → ProfileOut) :
+    BuildEnvWireHooks m Ref Port Sandbox LimitsT RouteT JournalT ReasonCfgT StatsT SpendCtxT OutcomeT MembersT GateCfg InboxBackend MemTransport ByteT USizeT EnvOut ProfileOut where
+  startReason := startReason
+  getEnv := getEnv
+  mkGateCfg := mkGateCfg
+  mkRef := mkRef
+  getRandomBytes := getRandomBytes
+  natToUSize := natToUSize
+  byteToNat := byteToNat
+  byteArrayToList := byteArrayToList
+  storePut := storePut
+  sandboxStore := fun sb => (sandboxCfg sb).store
+  modifyGetRef := modifyGetRef
+  onlyIf := onlyIf
+  die := die
+  memTransport := memTransport
+  memPortsOf := memPortsOf
+  journalAppend := journalAppend
+  recallPort := recallPort
+  dbQueryPort := dbQueryPort
+  reportPort := reportPort
+  finishPort := finishPort
+  schemaOf := schemaOf
+  parseData := parseData
+  dirBackend := dirBackend
+  emptyStats := emptyStats
+  initialMoney := initialMoney
+  routeModel := routeModel
+  routeCopilot := routeCopilot
+  mkEnv := mkEnv
+  mkProfile := mkProfile
+
+theorem mkBuildEnvWireHooks_no_mem_skips_memPorts {m : Type → Type} [Monad m] [LawfulMonad m] {Ref : Type → Type}
+    {Port Sandbox LimitsT RouteT JournalT ReasonCfgT StatsT SpendCtxT OutcomeT MembersT GateCfg InboxBackend MemTransport ByteT USizeT EnvOut ProfileOut : Type}
+    (startReason : String → String → m ReasonCfgT)
+    (getEnv : String → m (Option String))
+    (mkGateCfg : Option MembersT → Option String → Option String → Bool → String → GateCfg)
+    (mkRef : ∀ {α : Type}, α → m (Ref α))
+    (getRandomBytes1 getRandomBytes2 : USizeT → m ByteArray)
+    (natToUSize : Nat → USizeT) (byteToNat : ByteT → Nat) (byteArrayToList : ByteArray → List ByteT)
+    (storePut : Ref (Array String) → Option JournalT → String → Option System.FilePath → m Payload)
+    (sandboxCfg : Sandbox → PyStrike.Config m)
+    (modifyGetRef : ∀ {α β : Type}, Ref α → (α → β × α) → m β)
+    (onlyIf : Bool → m Unit → Unit → m Unit) (die : Nat → m Unit)
+    (memTransport : MemTransport)
+    (memPortsOf1 memPortsOf2 : MemTransport → Option MemoryWiring.Wiring → String → Ref Nat → (String → m Payload) → (Entry → m Unit) → m Unit → Array Port)
+    (journalAppend : JournalT → Entry → m Unit)
+    (recallPort : Ref (Array String) → Port) (dbQueryPort reportPort : Port) (finishPort : Ref (Array Stored.Call) → Port)
+    (schemaOf : Port → LeanJson.Compat.Json) (parseData : String → Option LeanJson.Value)
+    (dirBackend : System.FilePath → InboxBackend)
+    (emptyStats : StatsT) (initialMoney : SpendCtxT)
+    (routeModel : RouteT → String) (routeCopilot : RouteT → Option String)
+    (mkEnv :
+      Ref (Array String) → Ref (Array Stored.Call) → Array Port → List VbmLlm.OpenAI.Tool →
+      Option Sandbox → m (List String) → LimitsT → String → String → String → Option String →
+      String → Option JournalT → Option Nat → Ref Nat → Ref StatsT → Option InboxBackend →
+      Ref (List String) → Option GateCfg → Ref (Option OutcomeT) → Option ReasonCfgT →
+      Bool → Ref Outcome.Reminders → Ref Bool → Bool → Bool → Ref SpendCtxT → String → EnvOut)
+    (mkProfile : LimitsT → Nat → Nat → ToolName → ProfileOut)
+    (lim : LimitsT) (route : RouteT) (base key : String)
+    (setupPorts : Array Port) (setupSysText : String) (setupMembers : Option MembersT)
+    (setupPump : m (List String)) (setupSandbox : Option Sandbox)
+    (setupStop : Option (Ref (Option OutcomeT))) (setupReviewer : Bool)
+    (texts : Array String) (jr : JournalT) (jpath : String) (seen : List String)
+    (crashN : Option Nat) (intent : String) (get : String → m (Option String))
+    (priorNotes : Nat) (sessionFlag chatFlag : Bool) :
+    buildEnvWithHooksM
+      (mkBuildEnvWireHooks startReason getEnv mkGateCfg mkRef getRandomBytes1 natToUSize byteToNat byteArrayToList
+        storePut sandboxCfg modifyGetRef onlyIf die memTransport memPortsOf1 journalAppend
+        recallPort dbQueryPort reportPort finishPort schemaOf parseData dirBackend
+        emptyStats initialMoney routeModel routeCopilot mkEnv mkProfile)
+      lim route base key setupPorts setupSysText setupMembers setupPump setupSandbox
+      setupStop setupReviewer texts jr jpath seen crashN intent get none priorNotes sessionFlag chatFlag =
+    buildEnvWithHooksM
+      (mkBuildEnvWireHooks startReason getEnv mkGateCfg mkRef getRandomBytes2 natToUSize byteToNat byteArrayToList
+        storePut sandboxCfg modifyGetRef onlyIf die memTransport memPortsOf2 journalAppend
+        recallPort dbQueryPort reportPort finishPort schemaOf parseData dirBackend
+        emptyStats initialMoney routeModel routeCopilot mkEnv mkProfile)
+      lim route base key setupPorts setupSysText setupMembers setupPump setupSandbox
+      setupStop setupReviewer texts jr jpath seen crashN intent get none priorNotes sessionFlag chatFlag :=
+  buildEnvWithHooksM_no_mem_skips_memPorts _ _
+    rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl
+    lim route base key setupPorts setupSysText setupMembers setupPump setupSandbox
+    setupStop setupReviewer texts jr jpath seen crashN intent get priorNotes sessionFlag chatFlag
+
+example :
+    let h := mkBuildEnvWireHooks (m := Id) (Ref := fun α => α) (Sandbox := Unit) (MembersT := Unit) (OutcomeT := Unit)
+      (fun _ _ => ()) (fun _ => none) (fun _ _ _ _ _ => ()) (fun a => a)
+      (fun _ => ByteArray.empty) (fun n => n) (fun b => b) (fun _ => [])
+      (fun _ _ _ _ => .ref 0 0) (fun _ => (pyConfigToStrike (pyConfigOf { work := "/w", state := "/s", readOnlyPaths := [], protect := [], workReadOnly := false, pathExtra := "", network := false, workNamed := none } #[] #[] 0 none)))
+      (fun r f => (f r).1) (fun _ _ _ => ()) (fun _ => ())
+      () (fun _ _ _ _ _ _ _ => #[]) (fun _ _ => ())
+      (fun _ => "recall") "db" "report" (fun _ => "finish")
+      (fun _ => LeanJson.Compat.Json.null) (fun _ => none) (fun _ => ())
+      () () (fun r => r) (fun _ => none)
+      (fun _ _ toolPorts toolDecls _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ outcomes _ _ session replyEnds _ _ =>
+        ({ session, replyEnds, outcomes, base0 := #[], toolPorts, toolDecls, toolCount := 0, endSlot := 0 } : BuildEnvPlan String))
+      (fun _ n _ s => (n, s))
     (buildEnvWithHooksM h () "m" "b" "k" #["py"] "sys" none [] (some ()) (some none) false #[] () "/j" [] none "" (fun _ => none) none 0 true false).2 = (3, 3) := by
   decide
 
