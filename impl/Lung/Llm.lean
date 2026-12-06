@@ -29,19 +29,8 @@ def chatBody (model : String) (maxTokens : Option Nat) (msgs : Array LungSpec.St
 /-- The latencies of the calls this process has completed under the watch (the history `CallProgress.moment` reads). -/
 initialize latencies : IO.Ref (List LungSpec.CallProgress.Sample) ← IO.mkRef []
 
-private def readProgressSnap (p : Lung.HttpProgress) : IO (Nat × Bool × Option Nat) := do
-  let snap ← p.read
-  pure (snap.bytesReceived, snap.connected, snap.status)
-
-private def waitTaskOrTimer (task : Task (Except IO.Error String)) (dt : Nat) : IO Bool := do
-  let timer ← Std.Internal.UV.Timer.mk dt.toUInt64 false
-  let tick ← timer.next
-  let done ← IO.waitAny [task.map (fun _ => true), tick.result?.map (fun _ => false)]
-  if done then timer.stop
-  pure done
-
 private def hooks : LungSpec.LlmWatch.LlmHooks IO IO.Error Lung.HttpProgress UInt32 (Task (Except IO.Error String)) :=
-  LungSpec.LlmWatch.mkLlmHooks
+  LungSpec.LlmWatch.mkLlmHooksWith
     Lung.Breaker.check
     @Lung.httpPost
     @Lung.httpPostWatched
@@ -57,10 +46,16 @@ private def hooks : LungSpec.LlmWatch.LlmHooks IO IO.Error Lung.HttpProgress UIn
     Lung.Judge.send
     Lung.Judge.trailPath
     Lung.Judge.appendRecord
-    readProgressSnap
+    Lung.HttpProgress.read
+    (fun snap => (snap.bytesReceived, snap.connected, snap.status))
     IO.monoMsNow
     IO.wait
-    waitTaskOrTimer
+    (fun dt => Std.Internal.UV.Timer.mk dt.toUInt64 false)
+    Std.Internal.UV.Timer.next
+    Std.Internal.UV.Timer.stop
+    (fun task b => task.map (fun _ => b))
+    (fun prom b => prom.result?.map (fun _ => b))
+    (fun a b => IO.waitAny [a, b])
     IO.hasFinished
     Lung.Cancel.new
     Lung.Cancel.fire

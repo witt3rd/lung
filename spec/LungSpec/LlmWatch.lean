@@ -974,6 +974,95 @@ structure LlmHooks (m : Type → Type) (ε P C Tsk : Type) where
   sleepU32           : UInt32 → m Unit
   getEnv             : String → m (Option String)
 
+/-- Read a progress snapshot via `readSnap` and unpack `(bytes, connected, status)` with `unpack` (replaces `readProgressSnap` in `impl/`). -/
+def readProgressSnapM {m : Type → Type} [Monad m] {P Snap : Type}
+    (readSnap : P → m Snap) (unpack : Snap → Nat × Bool × Option Nat) (p : P) :
+    m (Nat × Bool × Option Nat) := do
+  let snap ← readSnap p
+  pure (unpack snap)
+
+/-- Race a task against a one-shot timer: create timer `dt`, arm `next`, wait on `[mapTask true, mapPromise false]`, stop the timer when the task won, and return whether the task finished first (replaces `waitTaskOrTimer` in `impl/`). -/
+def waitTaskOrTimerM {m : Type → Type} [Monad m] {Tsk Tmr Prom Wt : Type}
+    (mkTimer : Nat → m Tmr)
+    (timerNext : Tmr → m Prom)
+    (timerStop : Tmr → m Unit)
+    (mapTask : Tsk → Bool → Wt)
+    (mapProm : Prom → Bool → Wt)
+    (waitAny2 : Wt → Wt → m Bool)
+    (task : Tsk) (dt : Nat) : m Bool := do
+  let timer ← mkTimer dt
+  let tick ← timerNext timer
+  let done ← waitAny2 (mapTask task true) (mapProm tick false)
+  if done then timerStop timer
+  pure done
+
+/-- Build an `LlmHooks m ε P C Tsk` from raw `BaseIO`/`IO`-style primitives without wrapper lambdas in `impl/`,
+including generic `readProgressSnapM` and `waitTaskOrTimerM` orchestration. -/
+def mkLlmHooksWith {m base : Type → Type} {ε P C Tsk Snap Tmr Prom Wt : Type}
+    [Monad m] [MonadExcept ε m] [MonadLiftT base m]
+    (checkBreaker : m (Except String Unit))
+    (httpPost : String → String → String → UInt32 → C → m String)
+    (httpPostWatched : String → String → String → P → UInt32 → C → m String)
+    (httpRequest : String → String → String → String → String → String → UInt32 → C → m String)
+    (httpRequestWatched : String → String → String → String → String → String → P → UInt32 → C → m String)
+    (copilotBearer : String → Bool → (String → m (String × Nat)) → Option String → m (String × String))
+    (mintCopilot : String → m (String × Nat))
+    (mkUserErr : String → ε)
+    (decodeReply : String → Except String WireReply.Reply)
+    (judgeConfig : m JudgeRead.Config)
+    (readLatencies : base (List CallProgress.Sample))
+    (modifyLatencies : (List CallProgress.Sample → List CallProgress.Sample) → base Unit)
+    (judgeSend : String → String → UInt32 → Option String → m (Option Json))
+    (judgeTrailPath : m String)
+    (judgeAppendRecord : String → Json → m Unit)
+    (readSnap : P → m Snap)
+    (unpackSnap : Snap → Nat × Bool × Option Nat)
+    (monoMsNow : base Nat)
+    (waitTask : Tsk → base (Except ε String))
+    (mkTimer : Nat → m Tmr)
+    (timerNext : Tmr → m Prom)
+    (timerStop : Tmr → m Unit)
+    (mapTask : Tsk → Bool → Wt)
+    (mapProm : Prom → Bool → Wt)
+    (waitAny2 : Wt → Wt → base Bool)
+    (hasFinishedTask : Tsk → base Bool)
+    (cancelNew : m C)
+    (cancelFire : C → m Unit)
+    (cancelClose : C → m Unit)
+    (cancelNone : C)
+    (progressNew : m P)
+    (spawnTask : m String → base Tsk)
+    (sleepU32 : UInt32 → base Unit)
+    (getEnv : String → base (Option String)) : LlmHooks m ε P C Tsk where
+  checkBreaker := checkBreaker
+  httpPost := httpPost
+  httpPostWatched := httpPostWatched
+  httpRequest := httpRequest
+  httpRequestWatched := httpRequestWatched
+  copilotBearer := copilotBearer
+  mintCopilot := mintCopilot
+  throwMsg := fun msg => throw (mkUserErr msg)
+  decodeReply := decodeReply
+  judgeConfig := judgeConfig
+  readLatencies := liftM readLatencies
+  modifyLatencies := fun f => liftM (modifyLatencies f)
+  judgeSend := judgeSend
+  judgeTrailPath := judgeTrailPath
+  judgeAppendRecord := judgeAppendRecord
+  readProgress := readProgressSnapM readSnap unpackSnap
+  monoMsNow := liftM monoMsNow
+  waitTask := fun t => liftM (waitTask t)
+  waitTaskOrTimer := waitTaskOrTimerM mkTimer timerNext timerStop mapTask mapProm (fun a b => liftM (waitAny2 a b))
+  hasFinishedTask := fun t => liftM (hasFinishedTask t)
+  cancelNew := cancelNew
+  cancelFire := cancelFire
+  cancelClose := cancelClose
+  cancelNone := cancelNone
+  progressNew := progressNew
+  spawnTask := fun act => liftM (spawnTask act)
+  sleepU32 := fun ms => liftM (sleepU32 ms)
+  getEnv := fun k => liftM (getEnv k)
+
 /-- Build an `LlmHooks m ε P C Tsk` from raw `BaseIO`/`IO`-style primitives without wrapper lambdas in `impl/`. -/
 def mkLlmHooks {m base : Type → Type} {ε P C Tsk : Type}
     [Monad m] [MonadExcept ε m] [MonadLiftT base m]
@@ -1284,6 +1373,94 @@ theorem chatReplyWH_off_paced_off {m : Type → Type} {ε P C Tsk : Type}
   unfold chatReplyWH chatReplyWM RetryPace.chatReplyPacedDispatchM
   simp [hcp, hrp, CallProgress.dispatch_off none timeoutMs (by decide), RetryPace.enabledOf]
 
+theorem readProgressSnapM_eq {m : Type → Type} [Monad m] [LawfulMonad m] {P Snap : Type}
+    (snap : Snap) (unpack : Snap → Nat × Bool × Option Nat) (p : P) :
+    readProgressSnapM (m := m) (fun _ => pure snap) unpack p = pure (unpack snap) := by
+  simp [readProgressSnapM]
+
+theorem waitTaskOrTimerM_task_won {m : Type → Type} [Monad m] [LawfulMonad m] {Tsk Tmr Prom Wt : Type}
+    (tmr : Tmr) (prom : Prom)
+    (timerStop : Tmr → m Unit)
+    (mapTask : Tsk → Bool → Wt) (mapProm : Prom → Bool → Wt)
+    (task : Tsk) (dt : Nat) :
+    waitTaskOrTimerM (fun _ => pure tmr) (fun _ => pure prom) timerStop mapTask mapProm
+        (fun _ _ => pure true) task dt =
+      (do timerStop tmr; pure true) := by
+  simp [waitTaskOrTimerM]
+
+theorem waitTaskOrTimerM_timer_fired {m : Type → Type} [Monad m] [LawfulMonad m] {Tsk Tmr Prom Wt : Type}
+    (tmr : Tmr) (prom : Prom)
+    (timerStop : Tmr → m Unit)
+    (mapTask : Tsk → Bool → Wt) (mapProm : Prom → Bool → Wt)
+    (task : Tsk) (dt : Nat) :
+    waitTaskOrTimerM (fun _ => pure tmr) (fun _ => pure prom) timerStop mapTask mapProm
+        (fun _ _ => pure false) task dt =
+      pure false := by
+  simp [waitTaskOrTimerM]
+
+theorem mkLlmHooksWith_readProgress {m base : Type → Type} {ε P C Tsk Snap Tmr Prom Wt : Type}
+    [Monad m] [MonadExcept ε m] [MonadLiftT base m]
+    (checkBreaker : m (Except String Unit))
+    (httpPost : String → String → String → UInt32 → C → m String)
+    (httpPostWatched : String → String → String → P → UInt32 → C → m String)
+    (httpRequest : String → String → String → String → String → String → UInt32 → C → m String)
+    (httpRequestWatched : String → String → String → String → String → String → P → UInt32 → C → m String)
+    (copilotBearer : String → Bool → (String → m (String × Nat)) → Option String → m (String × String))
+    (mintCopilot : String → m (String × Nat))
+    (mkUserErr : String → ε)
+    (decodeReply : String → Except String WireReply.Reply)
+    (judgeConfig : m JudgeRead.Config)
+    (readLatencies : base (List CallProgress.Sample))
+    (modifyLatencies : (List CallProgress.Sample → List CallProgress.Sample) → base Unit)
+    (judgeSend : String → String → UInt32 → Option String → m (Option Json))
+    (judgeTrailPath : m String)
+    (judgeAppendRecord : String → Json → m Unit)
+    (readSnap : P → m Snap) (unpackSnap : Snap → Nat × Bool × Option Nat)
+    (monoMsNow : base Nat) (waitTask : Tsk → base (Except ε String))
+    (mkTimer : Nat → m Tmr) (timerNext : Tmr → m Prom) (timerStop : Tmr → m Unit)
+    (mapTask : Tsk → Bool → Wt) (mapProm : Prom → Bool → Wt) (waitAny2 : Wt → Wt → base Bool)
+    (hasFinishedTask : Tsk → base Bool)
+    (cancelNew : m C) (cancelFire : C → m Unit) (cancelClose : C → m Unit) (cancelNone : C)
+    (progressNew : m P) (spawnTask : m String → base Tsk) (sleepU32 : UInt32 → base Unit)
+    (getEnv : String → base (Option String)) :
+    (mkLlmHooksWith (m := m) (base := base) checkBreaker httpPost httpPostWatched httpRequest httpRequestWatched
+      copilotBearer mintCopilot mkUserErr decodeReply judgeConfig readLatencies modifyLatencies judgeSend
+      judgeTrailPath judgeAppendRecord readSnap unpackSnap monoMsNow waitTask mkTimer timerNext timerStop
+      mapTask mapProm waitAny2 hasFinishedTask cancelNew cancelFire cancelClose cancelNone progressNew
+      spawnTask sleepU32 getEnv).readProgress = readProgressSnapM readSnap unpackSnap := rfl
+
+theorem mkLlmHooksWith_waitTaskOrTimer {m base : Type → Type} {ε P C Tsk Snap Tmr Prom Wt : Type}
+    [Monad m] [MonadExcept ε m] [MonadLiftT base m]
+    (checkBreaker : m (Except String Unit))
+    (httpPost : String → String → String → UInt32 → C → m String)
+    (httpPostWatched : String → String → String → P → UInt32 → C → m String)
+    (httpRequest : String → String → String → String → String → String → UInt32 → C → m String)
+    (httpRequestWatched : String → String → String → String → String → String → P → UInt32 → C → m String)
+    (copilotBearer : String → Bool → (String → m (String × Nat)) → Option String → m (String × String))
+    (mintCopilot : String → m (String × Nat))
+    (mkUserErr : String → ε)
+    (decodeReply : String → Except String WireReply.Reply)
+    (judgeConfig : m JudgeRead.Config)
+    (readLatencies : base (List CallProgress.Sample))
+    (modifyLatencies : (List CallProgress.Sample → List CallProgress.Sample) → base Unit)
+    (judgeSend : String → String → UInt32 → Option String → m (Option Json))
+    (judgeTrailPath : m String)
+    (judgeAppendRecord : String → Json → m Unit)
+    (readSnap : P → m Snap) (unpackSnap : Snap → Nat × Bool × Option Nat)
+    (monoMsNow : base Nat) (waitTask : Tsk → base (Except ε String))
+    (mkTimer : Nat → m Tmr) (timerNext : Tmr → m Prom) (timerStop : Tmr → m Unit)
+    (mapTask : Tsk → Bool → Wt) (mapProm : Prom → Bool → Wt) (waitAny2 : Wt → Wt → base Bool)
+    (hasFinishedTask : Tsk → base Bool)
+    (cancelNew : m C) (cancelFire : C → m Unit) (cancelClose : C → m Unit) (cancelNone : C)
+    (progressNew : m P) (spawnTask : m String → base Tsk) (sleepU32 : UInt32 → base Unit)
+    (getEnv : String → base (Option String)) :
+    (mkLlmHooksWith (m := m) (base := base) checkBreaker httpPost httpPostWatched httpRequest httpRequestWatched
+      copilotBearer mintCopilot mkUserErr decodeReply judgeConfig readLatencies modifyLatencies judgeSend
+      judgeTrailPath judgeAppendRecord readSnap unpackSnap monoMsNow waitTask mkTimer timerNext timerStop
+      mapTask mapProm waitAny2 hasFinishedTask cancelNew cancelFire cancelClose cancelNone progressNew
+      spawnTask sleepU32 getEnv).waitTaskOrTimer =
+      waitTaskOrTimerM mkTimer timerNext timerStop mapTask mapProm (fun a b => liftM (waitAny2 a b)) := rfl
+
 private def sampleLlmHooks (breaker : Except String Unit) (env : String → Option String) :
     LlmHooks (Except String) String Unit Unit String :=
   mkLlmHooks (m := Except String) (base := Id)
@@ -1340,6 +1517,57 @@ example : (match watchH (sampleLlmHooks (.ok ()) (fun _ => none))
 
 example : chatReplyWH (sampleLlmHooks (.ok ()) (fun _ => none))
     none "b" "k" "{}" 1000 false .turn = .ok (.error "decode:post:b/chat/completions") := rfl
+
+example : readProgressSnapM (m := Id) (fun (_ : Unit) => (256, true, some 200)) id () =
+    (256, true, some 200) := rfl
+
+example : waitTaskOrTimerM (m := Id) (fun _ => ()) (fun _ => ()) (fun _ => ())
+    (fun _ b => b) (fun _ b => b) (fun a _ => a) "t" 10 = true := rfl
+
+example : waitTaskOrTimerM (m := Id) (fun _ => ()) (fun _ => ()) (fun _ => ())
+    (fun _ b => b) (fun _ b => b) (fun _ b => b) "t" 10 = false := rfl
+
+private def sampleLlmHooksWith :
+    LlmHooks (Except String) String Unit Unit String :=
+  mkLlmHooksWith (m := Except String) (base := Id)
+    (pure (.ok ()))
+    (fun u _ _ _ _ => pure s!"post:{u}")
+    (fun u _ _ _ _ _ => pure s!"postW:{u}")
+    (fun _ u _ _ _ _ _ _ => pure s!"req:{u}")
+    (fun _ u _ _ _ _ _ _ _ => pure s!"reqW:{u}")
+    (fun _ _ _ _ => pure ("tok", "base"))
+    (fun _ => pure ("tok", 1000))
+    id
+    (fun s => .error s!"decode:{s}")
+    (pure ⟨"m", "u", "k", 0⟩)
+    []
+    (fun _ => ())
+    (fun _ _ _ _ => pure none)
+    (pure "/t")
+    (fun _ _ => pure ())
+    (fun _ => pure (42, true, some 200))
+    id
+    0
+    (fun s => .ok s)
+    (fun _ => pure ())
+    (fun _ => pure ())
+    (fun _ => pure ())
+    (fun _ b => b)
+    (fun _ b => b)
+    (fun a _ => a)
+    (fun _ => true)
+    (pure ())
+    (fun _ => pure ())
+    (fun _ => pure ())
+    ()
+    (pure ())
+    (fun _ => "ok")
+    (fun _ => ())
+    (fun _ => none)
+
+example : sampleLlmHooksWith.readProgress () = .ok (42, true, some 200) := rfl
+
+example : sampleLlmHooksWith.waitTaskOrTimer "t" 10 = .ok true := rfl
 
 end LlmWatch
 end LungSpec
