@@ -40,9 +40,9 @@ structure Setup where
   stop    : Option (IO.Ref (Option VbmWork.Outcome)) := none   -- a coder's first-write stop (`Interp.drive` makes no further model call once it is set)
   reviewer : Bool := false               -- the reviewer profile (`--reviewer`): `report_findings` in the tool list, and the text that says so
 
-/-- A natural from the environment, delegating orchestration to `LungSpec.RolesRead.natEnvM`. -/
-def natEnv (k : String) (d : Nat) : IO Nat :=
-  LungSpec.RolesRead.natEnvM (fun x => (IO.getEnv x : IO (Option String))) k d
+/-- A natural from the environment, delegating orchestration to `LungSpec.RolesRead.ioNatEnv`. -/
+abbrev natEnv : String → Nat → IO Nat :=
+  LungSpec.RolesRead.ioNatEnv
 
 /-- Open a member's queue journal: its tasks or asks (and the chief's away state), as records in a chained, signed journal with one live writer,
 kept across runs. The queue is a projection of it (the last record for an id wins). -/
@@ -58,49 +58,40 @@ abbrev ofKind := LungSpec.RolesRead.ofKind
 
 private abbrev setupKitHooks :
     LungSpec.RolesRead.SetupKitWireHooks IO IO.Ref Lung.Py.Sandbox VbmWork.Outcome Lung.Ports.ToolPort Setup :=
-  LungSpec.RolesRead.mkSetupKitWireHooks
-    (fun k => (IO.getEnv k : IO (Option String)))
-    IO.currentDir
-    (@throw IO.Error IO _)
-    IO.userError
+  LungSpec.RolesRead.ioSetupKitHooks
     @Lung.Instructions.foundSkills
     Lung.Instructions.agentsFiles
     Lung.Py.Sandbox.new
-    (fun a => IO.mkRef a)
     @Lung.Instructions.orientation
     Lung.Ports.pythonPort
     Setup.mk
 
 /-- What a role is built from: the spec's plan of the process (`LungSpec.RoleSetup.plan`: its refusal, or the one role it is, with every directory, number and default),
-delegating hook assembly and orchestration to `LungSpec.RolesRead.setupKitWithHooksM`. -/
+delegating hook assembly and orchestration to `LungSpec.RolesRead.ioSetupKit`. -/
 def setupKit (lim : Lung.Limits) (vars : Lung.Vars) (noOrient : Bool := false) (noSkills : Bool := false) (reviewerFlag : Bool := false) : IO Setup :=
-  LungSpec.RolesRead.setupKitWithHooksM setupKitHooks vars.plan lim.pyMs noOrient noSkills reviewerFlag
+  LungSpec.RolesRead.ioSetupKit setupKitHooks vars.plan lim.pyMs noOrient noSkills reviewerFlag
 
 /-- The run's kit, with its profile's instructions (`LUNG_INSTRUCTIONS`, a file) after the kit's own text. -/
 def setupFor (lim : Lung.Limits) (vars : Lung.Vars := {}) (noOrient : Bool := false) (noSkills : Bool := false) (reviewerFlag : Bool := false) : IO Setup :=
-  LungSpec.RolesRead.setupForM
+  LungSpec.RolesRead.ioSetupFor
     (setupKit lim vars noOrient noSkills reviewerFlag)
     (·.sysText)
     (fun s t => { s with sysText := t })
     (vars.get "LUNG_INSTRUCTIONS")
-    (fun p => IO.FS.readFile p)
 
 /-- The verifier's checks for this run: the role's members, and whatever the environment asks for. -/
 def gateFromEnv (work : String) (members : Option Lung.Verifier.Members) (get : String → IO (Option String) := fun k => (IO.getEnv k : IO (Option String))) : IO (Option Lung.Verifier.Cfg × Nat) :=
-  LungSpec.RolesRead.gateFromEnvM
-    (fun k => (IO.getEnv k : IO (Option String)))
-    get
+  LungSpec.RolesRead.ioGateFromEnv
     (fun pattern verify requireChange workdir => { members, pattern, verify, requireChange, workdir })
     work
     members.isSome
+    get
 
 def inboxFor (_setup : Setup) (jpath : String) (get : String → IO (Option String) := fun k => (IO.getEnv k : IO (Option String))) : IO (Option Lung.InboxPort.Backend) :=
-  LungSpec.RolesRead.inboxForM get (fun p => Lung.InboxPort.dirBackend p) jpath
+  LungSpec.RolesRead.ioInboxFor Lung.InboxPort.dirBackend jpath get
 
 def printMetrics (env : Lung.Interp.Env) : IO Unit :=
-  LungSpec.RolesRead.printMetricsM
-    IO.eprintln
-    ST.Ref.get
+  LungSpec.RolesRead.ioPrintMetrics
     Lung.Interp.Stats.calls
     Lung.Interp.Stats.prompt
     Lung.Interp.Stats.cached
@@ -113,18 +104,11 @@ private abbrev buildEnvHooks :
     LungSpec.RolesRead.BuildEnvWireHooks IO IO.Ref Lung.Ports.ToolPort Lung.Py.Sandbox Lung.Limits Lung.Models.Route
       Lung.Jnl.Journal Lung.Reasoning.Cfg Lung.Interp.Stats Lung.Spend.Ctx VbmWork.Outcome Lung.Verifier.Members
       Lung.Verifier.Cfg Lung.InboxPort.Backend Lung.Memory.Transport UInt8 USize Lung.Interp.Env Profile :=
-  LungSpec.RolesRead.mkBuildEnvWireHooks
+  LungSpec.RolesRead.ioBuildEnvHooks
     Lung.Reasoning.start
-    (fun k => (IO.getEnv k : IO (Option String)))
     Lung.Verifier.Cfg.mk
-    (fun a => IO.mkRef a)
-    IO.getRandomBytes
-    USize.ofNat
-    UInt8.toNat
-    ByteArray.toList
     @Lung.Store.put
     LungSpec.PyStrike.Sandbox.cfg
-    ST.Ref.modifyGet
     Lung.Interp.onlyIf
     Lung.Interp.die
     Lung.Memory.http
@@ -152,6 +136,6 @@ def buildEnv (lim : Lung.Limits) (route : Lung.Models.Route) (base key : String)
     (intent : String := "") (get : String → IO (Option String) := fun k => (IO.getEnv k : IO (Option String)))
     (mem : Option LungSpec.MemoryWiring.Wiring := none) (priorNotes : Nat := 0) (sessionFlag : Bool := false) (chatFlag : Bool := false) :
     IO (Lung.Interp.Env × Profile) :=
-  LungSpec.RolesRead.buildEnvWithHooksM buildEnvHooks lim route base key
+  LungSpec.RolesRead.ioBuildEnv buildEnvHooks lim route base key
     setup.ports setup.sysText setup.members setup.pump setup.sandbox setup.stop setup.reviewer
     texts jr jpath seen crashN intent get mem priorNotes sessionFlag chatFlag

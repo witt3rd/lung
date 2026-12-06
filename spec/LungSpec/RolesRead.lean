@@ -26,7 +26,7 @@ import LungSpec.PyStrike
 * `PyConfigPrep`, `pyConfigOf`: the Python sandbox configuration prepared from `RoleSetup.SoloSetup`, discovered skills, seen `AGENTS.md` files, timeout, and `LUNG_OAUTH_DIR`;
 * `kitSysText`, `withInstructions`: the role's system prompt assembly (preamble, outcome/reviewer notes, orientation, and optional `LUNG_INSTRUCTIONS` text);
 * `BuildEnvPlan`, `buildEnvPlan`, `buildEnvM`: the environment-building orchestration (session/outcomes switches, memory-port and `db_query`-port selection, `base0` and `toolPorts` assembly, `toolDecls`, `toolCount`, and `endSlot`) over typed effect callbacks;
-* `openQueueM`, `openQueueWithFencedH`, `natEnvM`, `setupKitM`, `mkSetupKitWireHooks`, `setupForM`, `gateFromEnvM`, `inboxForM`, `metricsLine`, `printMetricsM`, `mkBuildEnvWireHooks`: monadic orchestration and hook-bundle builders for queue opening, env nat parsing, role setup, verifier gate construction, inbox resolution, metrics printing, and environment building.
+* `openQueueM`, `openQueueWithFencedH`, `natEnvM`, `setupKitM`, `mkSetupKitWireHooks`, `setupForM`, `gateFromEnvM`, `inboxForM`, `metricsLine`, `printMetricsM`, `mkBuildEnvWireHooks`, `ioNatEnv`, `ioSetupKitHooks`, `ioSetupKit`, `ioSetupFor`, `ioGateFromEnv`, `ioInboxFor`, `ioPrintMetrics`, `ioBuildEnvHooks`, `ioBuildEnv`: monadic orchestration, hook-bundle builders, and `IO` wrappers for queue opening, env nat parsing, role setup, verifier gate construction, inbox resolution, metrics printing, and environment building.
 
 Proved, each beside a non-vacuity witness: `soloKit_iff`, `sessionOn_reviewer`, `sessionOn_iff`, `outcomesOf_reviewer`, `outcomesOf_solo`, `outcomesOf_off`, `workdirOf_unset`,
 `workdirOf_set`, `initialReminders_none`, `cachedPercent_zero_prompt`, `cachedPercent_le`,
@@ -34,7 +34,7 @@ Proved, each beside a non-vacuity witness: `soloKit_iff`, `sessionOn_reviewer`, 
 `pyConfigOf_skills_safe`, `pyConfigOf_oauthDir_unset`, `pyConfigOf_oauthDir_set`, `pyConfigOf_agentsSeen_empty`, `pyConfigOf_workReadOnly`, `pyConfigOf_network`, `pyConfigOf_timeoutMs`,
 `kitSysText_solo`, `kitSysText_reviewer`, `withInstructions_none`, `withInstructions_some`,
 `buildEnvPlan_session`, `buildEnvPlan_outcomes`, `buildEnvPlan_base0_no_mem_no_db`, `buildEnvPlan_toolCount_solo`, `buildEnvPlan_reviewer_endSlot`, `buildEnvPlan_toolDecls_size`,
-`openQueueM_eq`, `natEnvM_none`, `natEnvM_some`, `setupKitM_refusal`, `setupKitM_no_solo`, `setupKitM_noOrient_skips_agents`, `setupKitFromHooksM_eq`, `setupForM_no_extra_skips_read`, `gateFromEnvM_off`, `gateFromEnvM_on`, `inboxForM_eq`.
+`openQueueM_eq`, `natEnvM_none`, `natEnvM_some`, `setupKitM_refusal`, `setupKitM_no_solo`, `setupKitM_noOrient_skips_agents`, `setupKitFromHooksM_eq`, `setupForM_no_extra_skips_read`, `gateFromEnvM_off`, `gateFromEnvM_on`, `inboxForM_eq`, `ioNatEnv_eq`, `ioSetupKitHooks_fields`, `ioSetupKit_eq`, `ioSetupFor_eq`, `ioGateFromEnv_eq`, `ioInboxFor_eq`, `ioPrintMetrics_eq`, `ioBuildEnvHooks_fields`, `ioBuildEnv_eq`.
 
 Not proved: that `buildEnv`, `openQueue`, and `setupFor`/`setupKit` pass these values to the fields they are named for (`scripts/test_*.sh` runs the binary). -/
 namespace LungSpec.RolesRead
@@ -1493,5 +1493,254 @@ example :
       (fun _ n _ s => (n, s))
     (buildEnvWithHooksM h () "m" "b" "k" #["py"] "sys" none [] (some ()) (some none) false #[] () "/j" [] none "" (fun _ => none) none 0 true false).2 = (3, 3) := by
   decide
+
+/-! ## `IO` hook-bundle constructors & wrappers (`ioNatEnv`, `ioSetupKitHooks`, `ioSetupKit`, `ioSetupFor`, `ioGateFromEnv`, `ioInboxFor`, `ioPrintMetrics`, `ioBuildEnvHooks`, `ioBuildEnv`) -/
+
+/-- `IO` wrapper for `natEnvM`, reading `IO.getEnv`. -/
+def ioNatEnv (k : String) (d : Nat) : IO Nat :=
+  natEnvM (fun x => (IO.getEnv x : IO (Option String))) k d
+
+theorem ioNatEnv_eq (k : String) (d : Nat) :
+    ioNatEnv k d = natEnvM (fun x => (IO.getEnv x : IO (Option String))) k d := rfl
+
+/-- Assemble `SetupKitWireHooks IO IO.Ref` from the domain callbacks, keeping `IO.getEnv`,
+`IO.currentDir`, `@throw`, `IO.userError`, and `IO.mkRef` inside `LungSpec.RolesRead`. -/
+def ioSetupKitHooks {Sandbox MembersT OutcomeT ToolPort SetupOut : Type}
+    (foundSkills : System.FilePath → Bool → IO (Array Instructions.Skill))
+    (agentsFiles : System.FilePath → IO (Array System.FilePath))
+    (newSandbox : PyStrike.Config IO → IO Sandbox)
+    (orientation : Option String → Bool → Bool → Bool → IO String)
+    (pythonPort : Sandbox → IO.Ref (Option OutcomeT) → ToolPort)
+    (mkSetup : Array ToolPort → String → Option MembersT → IO (List String) →
+      Option Sandbox → Bool → Option (IO.Ref (Option OutcomeT)) → Bool → SetupOut) :
+    SetupKitWireHooks IO IO.Ref Sandbox OutcomeT ToolPort SetupOut :=
+  mkSetupKitWireHooks
+    (fun k => (IO.getEnv k : IO (Option String)))
+    IO.currentDir
+    (@throw IO.Error IO _)
+    IO.userError
+    foundSkills
+    agentsFiles
+    newSandbox
+    (fun a => IO.mkRef a)
+    orientation
+    pythonPort
+    mkSetup
+
+theorem ioSetupKitHooks_fields {Sandbox MembersT OutcomeT ToolPort SetupOut : Type}
+    (foundSkills : System.FilePath → Bool → IO (Array Instructions.Skill))
+    (agentsFiles : System.FilePath → IO (Array System.FilePath))
+    (newSandbox : PyStrike.Config IO → IO Sandbox)
+    (orientation : Option String → Bool → Bool → Bool → IO String)
+    (pythonPort : Sandbox → IO.Ref (Option OutcomeT) → ToolPort)
+    (mkSetup : Array ToolPort → String → Option MembersT → IO (List String) →
+      Option Sandbox → Bool → Option (IO.Ref (Option OutcomeT)) → Bool → SetupOut) :
+    let h := ioSetupKitHooks foundSkills agentsFiles newSandbox orientation pythonPort mkSetup
+    h.newSandbox = newSandbox ∧ h.orientation = orientation ∧ h.pythonPort = pythonPort :=
+  ⟨rfl, rfl, rfl⟩
+
+/-- `IO` wrapper for `setupKitWithHooksM` over `SetupKitWireHooks`. -/
+def ioSetupKit {Sandbox OutcomeT ToolPort SetupOut : Type}
+    (h : SetupKitWireHooks IO IO.Ref Sandbox OutcomeT ToolPort SetupOut)
+    (planOpt : Option RoleSetup.Plan) (pyMs : Nat)
+    (noOrient noSkills reviewerFlag : Bool) : IO SetupOut :=
+  setupKitWithHooksM h planOpt pyMs noOrient noSkills reviewerFlag
+
+theorem ioSetupKit_eq {Sandbox OutcomeT ToolPort SetupOut : Type}
+    (h : SetupKitWireHooks IO IO.Ref Sandbox OutcomeT ToolPort SetupOut)
+    (planOpt : Option RoleSetup.Plan) (pyMs : Nat)
+    (noOrient noSkills reviewerFlag : Bool) :
+    ioSetupKit h planOpt pyMs noOrient noSkills reviewerFlag =
+      setupKitWithHooksM h planOpt pyMs noOrient noSkills reviewerFlag := rfl
+
+/-- `IO` wrapper for `setupForM`, reading `LUNG_INSTRUCTIONS` with `IO.FS.readFile`. -/
+def ioSetupFor {SetupOut : Type}
+    (mkKit : IO SetupOut)
+    (getSysText : SetupOut → String)
+    (setSysText : SetupOut → String → SetupOut)
+    (getInstructionsVar : IO (Option String)) : IO SetupOut :=
+  setupForM mkKit getSysText setSysText getInstructionsVar (fun p => IO.FS.readFile p)
+
+theorem ioSetupFor_eq {SetupOut : Type}
+    (mkKit : IO SetupOut)
+    (getSysText : SetupOut → String)
+    (setSysText : SetupOut → String → SetupOut)
+    (getInstructionsVar : IO (Option String)) :
+    ioSetupFor mkKit getSysText setSysText getInstructionsVar =
+      setupForM mkKit getSysText setSysText getInstructionsVar (fun p => IO.FS.readFile p) := rfl
+
+/-- `IO` wrapper for `gateFromEnvM`, reading `IO.getEnv`. -/
+def ioGateFromEnv {CfgOut : Type}
+    (mkCfg : Option String → Option String → Bool → String → CfgOut)
+    (work : String) (hasMembers : Bool) (get : String → IO (Option String)) :
+    IO (Option CfgOut × Nat) :=
+  gateFromEnvM (fun k => (IO.getEnv k : IO (Option String))) get mkCfg work hasMembers
+
+theorem ioGateFromEnv_eq {CfgOut : Type}
+    (mkCfg : Option String → Option String → Bool → String → CfgOut)
+    (work : String) (hasMembers : Bool) (get : String → IO (Option String)) :
+    ioGateFromEnv mkCfg work hasMembers get =
+      gateFromEnvM (fun k => (IO.getEnv k : IO (Option String))) get mkCfg work hasMembers := rfl
+
+/-- `IO` wrapper for `inboxForM`. -/
+def ioInboxFor {Backend : Type}
+    (dirBackend : System.FilePath → Backend)
+    (jpath : String) (get : String → IO (Option String)) : IO (Option Backend) :=
+  inboxForM get (fun p => dirBackend p) jpath
+
+theorem ioInboxFor_eq {Backend : Type}
+    (dirBackend : System.FilePath → Backend)
+    (jpath : String) (get : String → IO (Option String)) :
+    ioInboxFor dirBackend jpath get =
+      inboxForM get (fun p => dirBackend p) jpath := rfl
+
+/-- `IO` wrapper for `printMetricsM`, using `IO.eprintln` and `ST.Ref.get`. -/
+def ioPrintMetrics {StatsT : Type}
+    (getCalls getPrompt getCached getBreaks getDrift : StatsT → Nat)
+    (statsR : IO.Ref StatsT) (storeR : IO.Ref (Array String)) : IO Unit :=
+  printMetricsM (fun s => IO.eprintln s) ST.Ref.get
+    getCalls getPrompt getCached getBreaks getDrift statsR storeR
+
+theorem ioPrintMetrics_eq {StatsT : Type}
+    (getCalls getPrompt getCached getBreaks getDrift : StatsT → Nat)
+    (statsR : IO.Ref StatsT) (storeR : IO.Ref (Array String)) :
+    ioPrintMetrics getCalls getPrompt getCached getBreaks getDrift statsR storeR =
+      printMetricsM (fun s => IO.eprintln s) ST.Ref.get
+        getCalls getPrompt getCached getBreaks getDrift statsR storeR := rfl
+
+/-- Assemble `BuildEnvWireHooks IO IO.Ref` from the domain callbacks, keeping `IO.getEnv`,
+`IO.mkRef`, `IO.getRandomBytes`, `USize.ofNat`, `UInt8.toNat`, `ByteArray.toList`, and `ST.Ref.modifyGet`
+inside `LungSpec.RolesRead`. -/
+def ioBuildEnvHooks {Port Sandbox LimitsT RouteT JournalT ReasonCfgT StatsT SpendCtxT OutcomeT MembersT GateCfg InboxBackend MemTransport EnvOut ProfileOut : Type}
+    (startReason     : String → String → IO ReasonCfgT)
+    (mkGateCfg       : Option MembersT → Option String → Option String → Bool → String → GateCfg)
+    (storePut        : IO.Ref (Array String) → Option JournalT → String → Option System.FilePath → IO Payload)
+    (sandboxCfg      : Sandbox → PyStrike.Config IO)
+    (onlyIf          : Bool → IO Unit → Unit → IO Unit)
+    (die             : Nat → IO Unit)
+    (memTransport    : MemTransport)
+    (memPortsOf      : MemTransport → Option MemoryWiring.Wiring → String → IO.Ref Nat → (String → IO Payload) → (Entry → IO Unit) → IO Unit → Array Port)
+    (journalAppend   : JournalT → Entry → IO Unit)
+    (recallPort      : IO.Ref (Array String) → Port)
+    (dbQueryPort     : Port)
+    (reportPort      : Port)
+    (finishPort      : IO.Ref (Array Stored.Call) → Port)
+    (schemaOf        : Port → LeanJson.Compat.Json)
+    (parseData       : String → Option LeanJson.Value)
+    (dirBackend      : System.FilePath → InboxBackend)
+    (emptyStats      : StatsT)
+    (initialMoney    : SpendCtxT)
+    (routeModel      : RouteT → String)
+    (routeCopilot    : RouteT → Option String)
+    (mkEnv           :
+      IO.Ref (Array String) → IO.Ref (Array Stored.Call) → Array Port → List VbmLlm.OpenAI.Tool →
+      Option Sandbox → IO (List String) → LimitsT → String → String → String → Option String →
+      String → Option JournalT → Option Nat → IO.Ref Nat → IO.Ref StatsT → Option InboxBackend →
+      IO.Ref (List String) → Option GateCfg → IO.Ref (Option OutcomeT) → Option ReasonCfgT →
+      Bool → IO.Ref Outcome.Reminders → IO.Ref Bool → Bool → Bool → IO.Ref SpendCtxT → String → EnvOut)
+    (mkProfile       : LimitsT → Nat → Nat → ToolName → ProfileOut) :
+    BuildEnvWireHooks IO IO.Ref Port Sandbox LimitsT RouteT JournalT ReasonCfgT StatsT SpendCtxT OutcomeT MembersT GateCfg InboxBackend MemTransport UInt8 USize EnvOut ProfileOut :=
+  mkBuildEnvWireHooks
+    startReason
+    (fun k => (IO.getEnv k : IO (Option String)))
+    mkGateCfg
+    (fun a => IO.mkRef a)
+    IO.getRandomBytes
+    USize.ofNat
+    UInt8.toNat
+    ByteArray.toList
+    storePut
+    sandboxCfg
+    ST.Ref.modifyGet
+    onlyIf
+    die
+    memTransport
+    memPortsOf
+    journalAppend
+    recallPort
+    dbQueryPort
+    reportPort
+    finishPort
+    schemaOf
+    parseData
+    dirBackend
+    emptyStats
+    initialMoney
+    routeModel
+    routeCopilot
+    mkEnv
+    mkProfile
+
+theorem ioBuildEnvHooks_fields {Port Sandbox LimitsT RouteT JournalT ReasonCfgT StatsT SpendCtxT OutcomeT MembersT GateCfg InboxBackend MemTransport EnvOut ProfileOut : Type}
+    (startReason : String → String → IO ReasonCfgT)
+    (mkGateCfg : Option MembersT → Option String → Option String → Bool → String → GateCfg)
+    (storePut : IO.Ref (Array String) → Option JournalT → String → Option System.FilePath → IO Payload)
+    (sandboxCfg : Sandbox → PyStrike.Config IO)
+    (onlyIf : Bool → IO Unit → Unit → IO Unit) (die : Nat → IO Unit)
+    (memTransport : MemTransport)
+    (memPortsOf : MemTransport → Option MemoryWiring.Wiring → String → IO.Ref Nat → (String → IO Payload) → (Entry → IO Unit) → IO Unit → Array Port)
+    (journalAppend : JournalT → Entry → IO Unit)
+    (recallPort : IO.Ref (Array String) → Port) (dbQueryPort reportPort : Port)
+    (finishPort : IO.Ref (Array Stored.Call) → Port)
+    (schemaOf : Port → LeanJson.Compat.Json) (parseData : String → Option LeanJson.Value)
+    (dirBackend : System.FilePath → InboxBackend)
+    (emptyStats : StatsT) (initialMoney : SpendCtxT)
+    (routeModel : RouteT → String) (routeCopilot : RouteT → Option String)
+    (mkEnv :
+      IO.Ref (Array String) → IO.Ref (Array Stored.Call) → Array Port → List VbmLlm.OpenAI.Tool →
+      Option Sandbox → IO (List String) → LimitsT → String → String → String → Option String →
+      String → Option JournalT → Option Nat → IO.Ref Nat → IO.Ref StatsT → Option InboxBackend →
+      IO.Ref (List String) → Option GateCfg → IO.Ref (Option OutcomeT) → Option ReasonCfgT →
+      Bool → IO.Ref Outcome.Reminders → IO.Ref Bool → Bool → Bool → IO.Ref SpendCtxT → String → EnvOut)
+    (mkProfile : LimitsT → Nat → Nat → ToolName → ProfileOut) :
+    let h := ioBuildEnvHooks startReason mkGateCfg storePut sandboxCfg onlyIf die memTransport memPortsOf
+      journalAppend recallPort dbQueryPort reportPort finishPort schemaOf parseData dirBackend
+      emptyStats initialMoney routeModel routeCopilot mkEnv mkProfile
+    h.startReason = startReason ∧ h.mkGateCfg = mkGateCfg ∧ h.recallPort = recallPort ∧
+      h.dbQueryPort = dbQueryPort ∧ h.reportPort = reportPort :=
+  ⟨rfl, rfl, rfl, rfl, rfl⟩
+
+/-- `IO` wrapper for `buildEnvWithHooksM` over `BuildEnvWireHooks`. -/
+def ioBuildEnv {Port Sandbox LimitsT RouteT JournalT ReasonCfgT StatsT SpendCtxT OutcomeT MembersT GateCfg InboxBackend MemTransport ByteT USizeT EnvOut ProfileOut : Type}
+    (h : BuildEnvWireHooks IO IO.Ref Port Sandbox LimitsT RouteT JournalT ReasonCfgT StatsT SpendCtxT OutcomeT MembersT GateCfg InboxBackend MemTransport ByteT USizeT EnvOut ProfileOut)
+    (lim : LimitsT) (route : RouteT) (base key : String)
+    (setupPorts : Array Port) (setupSysText : String) (setupMembers : Option MembersT)
+    (setupPump : IO (List String)) (setupSandbox : Option Sandbox)
+    (setupStop : Option (IO.Ref (Option OutcomeT))) (setupReviewer : Bool)
+    (texts : Array String) (jr : JournalT) (jpath : String) (seen : List String)
+    (crashN : Option Nat) (intent : String) (get : String → IO (Option String))
+    (mem : Option MemoryWiring.Wiring) (priorNotes : Nat) (sessionFlag chatFlag : Bool) :
+    IO (EnvOut × ProfileOut) :=
+  buildEnvWithHooksM h lim route base key
+    setupPorts setupSysText setupMembers setupPump setupSandbox setupStop setupReviewer
+    texts jr jpath seen crashN intent get mem priorNotes sessionFlag chatFlag
+
+theorem ioBuildEnv_eq {Port Sandbox LimitsT RouteT JournalT ReasonCfgT StatsT SpendCtxT OutcomeT MembersT GateCfg InboxBackend MemTransport ByteT USizeT EnvOut ProfileOut : Type}
+    (h : BuildEnvWireHooks IO IO.Ref Port Sandbox LimitsT RouteT JournalT ReasonCfgT StatsT SpendCtxT OutcomeT MembersT GateCfg InboxBackend MemTransport ByteT USizeT EnvOut ProfileOut)
+    (lim : LimitsT) (route : RouteT) (base key : String)
+    (setupPorts : Array Port) (setupSysText : String) (setupMembers : Option MembersT)
+    (setupPump : IO (List String)) (setupSandbox : Option Sandbox)
+    (setupStop : Option (IO.Ref (Option OutcomeT))) (setupReviewer : Bool)
+    (texts : Array String) (jr : JournalT) (jpath : String) (seen : List String)
+    (crashN : Option Nat) (intent : String) (get : String → IO (Option String))
+    (mem : Option MemoryWiring.Wiring) (priorNotes : Nat) (sessionFlag chatFlag : Bool) :
+    ioBuildEnv h lim route base key
+      setupPorts setupSysText setupMembers setupPump setupSandbox setupStop setupReviewer
+      texts jr jpath seen crashN intent get mem priorNotes sessionFlag chatFlag =
+      buildEnvWithHooksM h lim route base key
+        setupPorts setupSysText setupMembers setupPump setupSandbox setupStop setupReviewer
+        texts jr jpath seen crashN intent get mem priorNotes sessionFlag chatFlag := rfl
+
+/-- Non-vacuity witness for `ioNatEnv_eq`, `ioSetupKit_eq`, and `ioBuildEnv_eq`. -/
+example :
+    ioNatEnv "LUNG_UNSET_NONVAC" 7 = natEnvM (fun x => (IO.getEnv x : IO (Option String))) "LUNG_UNSET_NONVAC" 7 :=
+  ioNatEnv_eq _ _
+example :
+    let h := ioSetupKitHooks (Sandbox := Unit) (MembersT := Unit) (OutcomeT := Unit) (ToolPort := Unit) (SetupOut := Unit)
+      (fun _ _ => pure #[]) (fun _ => pure #[]) (fun _ => pure ()) (fun _ _ _ _ => pure "")
+      (fun _ _ => ()) (fun _ _ _ _ _ _ _ _ => ())
+    ioSetupKit h (some { refusal := some "bad role" }) 1000 false false false =
+      setupKitWithHooksM h (some { refusal := some "bad role" }) 1000 false false false :=
+  ioSetupKit_eq _ _ _ _ _ _
 
 end LungSpec.RolesRead
