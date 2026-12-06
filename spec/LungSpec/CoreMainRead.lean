@@ -3,6 +3,9 @@ import LungSpec.RecoverPlan
 import LungSpec.RoleSetup
 import LungSpec.AgentCore
 import LungSpec.ChatTrace
+import LungSpec.CacheMark
+import LungSpec.RunLimits
+import LungSpec.SpendRead
 /-! # LungSpec.CoreMainRead: what `lung-agent`'s command line decides, as pure functions (decision 0043, decision 0047)
 
 `Lung.CoreMain` (the `lung-agent` interpreter) reads the environment and journals, runs the machine and prints. What it DECIDED beside the plans of `CliPlan`, `RecoverPlan` and `SessionRound` is here, as total functions of typed data, so that
@@ -295,5 +298,438 @@ example : reasoningDirPath "j" = "j.reasoning" := rfl
 example : chatEventsMissingMsg "j" = "chat-events: no journal at j" := rfl
 example : trimTrailingNewline "hello" = "hello" := by native_decide
 example : hydrateReasoningEntries [("a", some "hi\n"), ("b", none)] = [("a", "hi")] := by native_decide
+
+
+/-! ## Hook-bundle orchestration for `Lung.CoreMain` (`recoverH`, `runPromptH`, `continueSessionH`, `runH`) -/
+
+/-- Print `CliPlan.Output` (`err` on stderr, `out` on stdout) and return its exit code as `UInt32`. -/
+def emitM {m : Type → Type} [Monad m]
+    (println eprintln : String → m Unit) (o : CliPlan.Output) : m UInt32 := do
+  o.err.forM eprintln
+  o.out.forM println
+  pure o.exit.toUInt32
+
+theorem emitM_eq {m : Type → Type} [Monad m]
+    (println eprintln : String → m Unit) (o : CliPlan.Output) :
+    emitM println eprintln o = (do o.err.forM eprintln; o.out.forM println; pure o.exit.toUInt32) := rfl
+
+theorem emitM_exit_id (println eprintln : String → Id Unit) (o : CliPlan.Output) :
+    emitM println eprintln o = o.exit.toUInt32 := by
+  simp [emitM, bind, pure]
+
+/-- Effect callbacks for `Lung.CoreMain`'s `recover`, `runPrompt`, `continueSession`, and `run`. -/
+structure CoreMainHooks (m : Type → Type) (Wiring Jr Vars Setup Env ReportRef : Type) where
+  println          : String → m Unit
+  eprintln         : String → m Unit
+  getEnv           : String → m (Option String)
+  readWhole        : String → m (Option String)
+  memoryWiring     : m (Except String (Option Wiring))
+  apiKey           : m String
+  moneyRefusal     : m (Option String)
+  openReadOnly     : String → Bool → m (Array Entry)
+  openFenced       : String → Bool → m (Jr × Array Entry)
+  openFreshFenced  : String → Bool → m Jr
+  appendJournal    : Jr → Entry → m Unit
+  jrCount          : Jr → m Nat
+  startBeat        : Jr → String → m (m Unit)
+  rebuild          : Array Entry → Except String (RunLimits.Limits × Array String × List SEvent × List String)
+  loadVars         : m Vars
+  getVar           : Vars → String → m (Option String)
+  resolveThisRoute : Option Vars → Option String → m Policy.Route
+  resolveKindRoute : Policy.Kind → m Policy.Route
+  resolveLimits    : String → String → Policy.Route → Option Vars → m (Except String RunLimits.Limits)
+  setupFor         : RunLimits.Limits → Vars → Bool → Bool → Bool → m Setup
+  cleanNamespace   : Setup → m Unit
+  setupSysText     : Setup → String
+  buildEnv         : RunLimits.Limits → Policy.Route → String → String → Setup → Array String → Jr → String →
+                     List String → Option Nat → String → Vars → Option Wiring → Nat → Bool → Bool → m (Env × Profile)
+  envSession       : Env → Bool
+  setReminders     : Env → Outcome.Reminders → m Unit
+  putEnv           : Env → String → m Payload
+  newReportRef     : m ReportRef
+  getReport        : ReportRef → m (Option String)
+  drive            : Profile → Env → Host → ReportRef → m Turn
+  printMetrics     : Env → m Unit
+  recallCommission : Env → Option Wiring → String → Nat → m (Option (SEvent × Option String))
+  recallRound      : Env → Option Wiring → String → Nat → m (Option (SEvent × Option String))
+  startQueueOf     : Option (SEvent × Option String) → Payload → List (SEvent × Option String)
+  contQueueOf      : Option (SEvent × Option String) → List (SEvent × Option String) → List (SEvent × Option String)
+  noteCount        : List Entry → Nat
+  retainFront      : Env → Option Wiring → String → Option (String × String) → Bool → m Unit
+  resendEnded      : String → Option Wiring → List Entry → Bool → m Unit
+  registerInstance : Option String → String → Option String → m Unit
+  runVerify        : String → m UInt32
+  runUsage         : String → Bool → m UInt32
+  runOutcome       : String → Bool → m UInt32
+  runRoundEnd      : String → Bool → m UInt32
+  runChatEvents    : String → Nat → Bool → m UInt32
+  runReview        : String → Bool → m UInt32
+  runClose         : String → String → Bool → m UInt32
+  runJudge         : String → String → m UInt32
+  runRoute         : String → m UInt32
+  runLs            : m UInt32
+  runRetire        : String → m Bool
+  runStop          : String → String → m (Except String Unit)
+  runStopAll       : Option String → m (List String)
+  runWatch         : String → Nat → Bool → m UInt32
+  runLogin         : String → m Unit
+  runImportPi      : String → String → m Unit
+  runAuthStatus    : String → m (Option String)
+
+/-- Hook-bundled `lung-agent --recover JOURNAL`. -/
+def recoverH {m : Type → Type} [Monad m] {Wiring Jr Vars Setup Env ReportRef : Type}
+    (h : CoreMainHooks m Wiring Jr Vars Setup Env ReportRef)
+    (path : String) (requireSig : Bool := true) (sessionFlag : Bool := false) (chatFlag : Bool := false)
+    (noOrient : Bool := false) (noSkills : Bool := false) (reviewerFlag : Bool := false) : m UInt32 := do
+  let mem ← match ← h.memoryWiring with
+    | .ok w => pure w
+    | .error line => return ← emitM h.println h.eprintln (refusalOut line)
+  let ended ← h.openReadOnly path requireSig
+  if let some o := Outcome.outcomeOf ended.toList then
+    h.println (Outcome.recoverEnded path o)
+    h.resendEnded path mem ended.toList requireSig
+    return (Outcome.exitOf o).toUInt32
+  let (jr, entries) ← h.openFenced path requireSig
+  let finish ← h.startBeat jr path
+  let (lim, texts, evs, srcs) ← match h.rebuild entries with
+    | .ok r => pure r
+    | .error err => return ← emitM h.println h.eprintln (RecoverPlan.failedSay err)
+  let vars ← h.loadVars
+  let route ← h.resolveThisRoute (some vars) none
+  let setup ← h.setupFor lim vars noOrient noSkills reviewerFlag
+  let base := baseOf (← h.getEnv "LUNG_BASE_URL")
+  let (env, p) ← h.buildEnv lim route base (← h.apiKey) setup texts jr path srcs none
+    (SpendRead.intentOf texts evs) vars mem (h.noteCount entries.toList) sessionFlag chatFlag
+  h.setReminders env (Outcome.remindersOf entries.toList)
+  let t : Turn := replayHost p evs
+  h.eprintln (RecoverPlan.replayedSay evs.length path)
+  let note ← h.putEnv env interruptedNote
+  let (hd, n) := RecoverPlan.handleOf note
+  let plan := RecoverPlan.plan t hd n
+  plan.said.err.forM h.eprintln
+  match plan.drive with
+  | none =>
+    finish
+    pure 0
+  | some settle =>
+    let report ← h.newReportRef
+    let _ ← h.drive p env (hostOf t settle) report
+    let rep ← h.getReport report
+    h.retainFront env mem path (some (texts.getD 1 "", rep.getD "")) requireSig
+    finish
+    h.printMetrics env
+    emitM h.println h.eprintln (RecoverPlan.endSay (← h.getReport report))
+
+/-- Hook-bundled `lung-agent PROMPT` (default command). -/
+def runPromptH {m : Type → Type} [Monad m] {Wiring Jr Vars Setup Env ReportRef : Type}
+    (h : CoreMainHooks m Wiring Jr Vars Setup Env ReportRef)
+    (prompt : String) (requireSig : Bool := true) (sessionFlag : Bool := false) (chatFlag : Bool := false)
+    (noOrient : Bool := false) (noSkills : Bool := false) (crashAfter : Option Nat := none)
+    (reviewerFlag : Bool := false) (cacheArg : Option String := none) : m UInt32 := do
+  let mem ← match ← h.memoryWiring with
+    | .ok w => pure w
+    | .error line => return ← emitM h.println h.eprintln (refusalOut line)
+  let base := baseOf (← h.getEnv "LUNG_BASE_URL")
+  let vars ← h.loadVars
+  let route ← h.resolveThisRoute (some vars) cacheArg
+  let key ← h.apiKey
+  h.eprintln (modelSay route.describe)
+  let lim ← match ← h.resolveLimits base key route (some vars) with
+    | .ok l => pure l
+    | .error line => return ← emitM h.println h.eprintln (refusalOut line)
+  let jpath := journalPathOf (← h.getVar vars "LUNG_JOURNAL")
+  let jr ← h.openFreshFenced jpath requireSig
+  let finish ← h.startBeat jr jpath
+  h.registerInstance (← h.getEnv "LUNG_INSTANCE") jpath (← h.getVar vars "LUNG_INBOX")
+  h.appendJournal jr (headerEntry lim.toJson.compress)
+  let setup ← h.setupFor lim vars noOrient noSkills reviewerFlag
+  h.cleanNamespace setup
+  let (env, p) ← h.buildEnv lim route base key setup #[] jr jpath [] crashAfter prompt vars mem 0 sessionFlag chatFlag
+  let _ ← h.putEnv env (h.setupSysText setup)
+  let t0 : Turn := startTurn p
+  let first ← h.putEnv env prompt
+  let blk ← h.recallCommission env mem prompt 0
+  let report ← h.newReportRef
+  let _ ← h.drive p env (hostOf t0 (h.startQueueOf blk first)) report
+  let rep ← h.getReport report
+  h.retainFront env mem jpath (some (prompt, rep.getD "")) requireSig
+  finish
+  h.printMetrics env
+  emitM h.println h.eprintln (reportOut (h.envSession env) jpath (← h.getReport report))
+
+/-- Hook-bundled `lung-agent --continue JOURNAL --message TEXT`. -/
+def continueSessionH {m : Type → Type} [Monad m] {Wiring Jr Vars Setup Env ReportRef : Type}
+    (h : CoreMainHooks m Wiring Jr Vars Setup Env ReportRef)
+    (path message : String) (requireSig : Bool := true) (sessionFlag : Bool := false) (chatFlag : Bool := false)
+    (noOrient : Bool := false) (noSkills : Bool := false) (reviewerFlag : Bool := false) : m UInt32 := do
+  let session := sessionOn (sessionFlag || chatFlag) reviewerFlag
+  let ended ← h.openReadOnly path requireSig
+  if let some refusal := SessionRound.contRefusal path session ended.toList then
+    return ← emitM h.println h.eprintln refusal
+  let mem ← match ← h.memoryWiring with
+    | .ok w => pure w
+    | .error line => return ← emitM h.println h.eprintln (refusalOut line)
+  let (jr, entries) ← h.openFenced path requireSig
+  let finish ← h.startBeat jr path
+  let (lim, texts, evs, srcs) ← match h.rebuild entries with
+    | .ok r => pure r
+    | .error err => return ← emitM h.println h.eprintln (RecoverPlan.failedSay err)
+  let vars ← h.loadVars
+  let route ← h.resolveThisRoute (some vars) none
+  let setup ← h.setupFor lim vars noOrient noSkills reviewerFlag
+  let base := baseOf (← h.getEnv "LUNG_BASE_URL")
+  let (env, p) ← h.buildEnv lim route base (← h.apiKey) setup texts jr path srcs none
+    (SpendRead.intentOf texts evs) vars mem (h.noteCount entries.toList) sessionFlag chatFlag
+  h.setReminders env (Outcome.remindersOf entries.toList)
+  let t : Turn := SessionRound.resume (replayHost p evs)
+  h.eprintln (RecoverPlan.replayedSay evs.length path)
+  let payload ← h.putEnv env message
+  let (hd, n) := RecoverPlan.handleOf payload
+  let q := SessionRound.continueQueue srcs lim.admitCap (SessionRound.continueId (← h.jrCount jr) (hash message)) hd n
+  let blk ← h.recallRound env mem message (← h.jrCount jr)
+  let report ← h.newReportRef
+  let _ ← h.drive p env (hostOf t (h.contQueueOf blk q)) report
+  finish
+  h.printMetrics env
+  emitM h.println h.eprintln (reportOut (h.envSession env) path (← h.getReport report))
+
+/-- Hook-bundled `lung-agent ARGS` dispatcher. -/
+def runH {m : Type → Type} [Monad m] {Wiring Jr Vars Setup Env ReportRef : Type}
+    (h : CoreMainHooks m Wiring Jr Vars Setup Env ReportRef) (args : List String) : m UInt32 := do
+  let (cacheArg, args) := Cli.stripCache args
+  if let some line := CacheMark.verdict cacheArg then
+    return ← emitM h.println h.eprintln (refusalOut line)
+  if let some line := ← h.moneyRefusal then
+    return ← emitM h.println h.eprintln (refusalOut line)
+  let (noSig, args) := Cli.stripNoSig args
+  let (chatFlag, args) := Cli.stripChat args
+  let (sessionFlag, args) := Cli.stripSession args
+  let (noOrient, args) := Cli.stripNoOrient args
+  let (noSkills, args) := Cli.stripNoSkills args
+  let (reviewerFlag, args) := Cli.stripReviewer args
+  let (crashAfter, args) := Cli.stripTestCrashAfter args
+  let requireSig := !noSig
+  let p := CliPlan.plan (ctxOf (← h.getEnv Policy.profileVar) (← h.getEnv "HOME")) (Cli.parse args)
+  if let some path := p.recover then
+    return ← recoverH h path requireSig sessionFlag chatFlag noOrient noSkills reviewerFlag
+  if let some prompt := p.prompt then
+    return ← runPromptH h prompt requireSig sessionFlag chatFlag noOrient noSkills crashAfter reviewerFlag cacheArg
+  let mut out := p.said
+  if let some kinds := p.models then
+    for k in kinds do
+      h.println (CliPlan.modelLine k (← h.resolveKindRoute k).describe)
+  if let some () := p.limits then
+    let route ← h.resolveThisRoute none cacheArg
+    let base := baseOf (← h.getEnv "LUNG_BASE_URL")
+    let key ← h.apiKey
+    match ← h.resolveLimits base key route none with
+    | .ok l => out := CliPlan.limitsSay route.model route.copilot.isSome base l.describe
+    | .error line => out := refusalOut line
+  if let some path := p.verify then return ← h.runVerify path
+  if let some path := p.numbers then return ← h.runUsage path requireSig
+  if let some path := p.outcome then return ← h.runOutcome path requireSig
+  if let some path := p.roundEnd then return ← h.runRoundEnd path requireSig
+  if let some (path, n) := p.chatEvents then return ← h.runChatEvents path n requireSig
+  if let some path := p.review then return ← h.runReview path requireSig
+  if let some (path, json) := p.close then return ← h.runClose path json requireSig
+  if let some (path, file) := p.closeOf then
+    match ← h.readWhole file with
+    | some json => return ← h.runClose path json requireSig
+    | none => return ← emitM h.println h.eprintln (closeUnreadable file)
+  if let some (path, msg) := p.cont then
+    return ← continueSessionH h path msg requireSig sessionFlag chatFlag noOrient noSkills reviewerFlag
+  if let some (path, file) := p.contFile then
+    match ← h.readWhole file with
+    | some msg => return ← continueSessionH h path msg requireSig sessionFlag chatFlag noOrient noSkills reviewerFlag
+    | none => return ← emitM h.println h.eprintln (contUnreadable file)
+  if let some (setName, stateFile) := p.judge then return ← h.runJudge setName stateFile
+  if let some itemFile := p.route then return ← h.runRoute itemFile
+  if let some () := p.ls then return ← h.runLs
+  if let some id := p.retire then out := CliPlan.retireSay id (← h.runRetire id)
+  if let some (id, why) := p.stop then
+    let res := match ← h.runStop id why with | .ok _ => none | .error m => some m
+    out := CliPlan.stopSay id res
+  if let some d := p.stopAll then
+    out := CliPlan.stopAllSay (← h.runStopAll d)
+  if let some (arg, from_) := p.watch then return ← h.runWatch arg from_ requireSig
+  if let some prof := p.login then h.runLogin prof
+  if let some (prof, path) := p.importPi then h.runImportPi prof path
+  if let some prof := p.authStatus then out := CliPlan.authStatusSay prof (← h.runAuthStatus prof)
+  emitM h.println h.eprintln out
+
+/-! ### Hook-bundle theorems and non-vacuity witnesses (`CoreMainHooks`) -/
+
+theorem recoverH_memory_error {m : Type → Type} [Monad m] [LawfulMonad m]
+    {Wiring Jr Vars Setup Env ReportRef : Type}
+    (h : CoreMainHooks m Wiring Jr Vars Setup Env ReportRef)
+    (line : String) (hmem : h.memoryWiring = pure (.error line))
+    (path : String) (requireSig sessionFlag chatFlag noOrient noSkills reviewerFlag : Bool) :
+    recoverH h path requireSig sessionFlag chatFlag noOrient noSkills reviewerFlag =
+      emitM h.println h.eprintln (refusalOut line) := by
+  simp [recoverH, hmem]
+
+theorem recoverH_already_ended {m : Type → Type} [Monad m] [LawfulMonad m]
+    {Wiring Jr Vars Setup Env ReportRef : Type}
+    (h : CoreMainHooks m Wiring Jr Vars Setup Env ReportRef)
+    (w : Option Wiring) (hmem : h.memoryWiring = pure (.ok w))
+    (path : String) (requireSig sessionFlag chatFlag noOrient noSkills reviewerFlag : Bool)
+    (ended : Array Entry) (hopen : h.openReadOnly path requireSig = pure ended)
+    (o : VbmWork.Outcome) (ho : Outcome.outcomeOf ended.toList = some o) :
+    recoverH h path requireSig sessionFlag chatFlag noOrient noSkills reviewerFlag =
+      (do h.println (Outcome.recoverEnded path o)
+          h.resendEnded path w ended.toList requireSig
+          pure (Outcome.exitOf o).toUInt32) := by
+  simp [recoverH, hmem, hopen, ho]
+
+theorem recoverH_rebuild_error {m : Type → Type} [Monad m] [LawfulMonad m]
+    {Wiring Jr Vars Setup Env ReportRef : Type}
+    (h : CoreMainHooks m Wiring Jr Vars Setup Env ReportRef)
+    (w : Option Wiring) (hmem : h.memoryWiring = pure (.ok w))
+    (path : String) (requireSig sessionFlag chatFlag noOrient noSkills reviewerFlag : Bool)
+    (ended : Array Entry) (hopen : h.openReadOnly path requireSig = pure ended)
+    (ho : Outcome.outcomeOf ended.toList = none)
+    (jr : Jr) (entries : Array Entry) (hfenced : h.openFenced path requireSig = pure (jr, entries))
+    (fin : m Unit) (hbeat : h.startBeat jr path = pure fin)
+    (err : String) (hreb : h.rebuild entries = .error err) :
+    recoverH h path requireSig sessionFlag chatFlag noOrient noSkills reviewerFlag =
+      emitM h.println h.eprintln (RecoverPlan.failedSay err) := by
+  simp [recoverH, hmem, hopen, ho, hfenced, hbeat, hreb]
+
+theorem runPromptH_memory_error {m : Type → Type} [Monad m] [LawfulMonad m]
+    {Wiring Jr Vars Setup Env ReportRef : Type}
+    (h : CoreMainHooks m Wiring Jr Vars Setup Env ReportRef)
+    (line : String) (hmem : h.memoryWiring = pure (.error line))
+    (prompt : String) (requireSig sessionFlag chatFlag noOrient noSkills : Bool)
+    (crashAfter : Option Nat) (reviewerFlag : Bool) (cacheArg : Option String) :
+    runPromptH h prompt requireSig sessionFlag chatFlag noOrient noSkills crashAfter reviewerFlag cacheArg =
+      emitM h.println h.eprintln (refusalOut line) := by
+  simp [runPromptH, hmem]
+
+theorem runPromptH_limits_error {m : Type → Type} [Monad m] [LawfulMonad m]
+    {Wiring Jr Vars Setup Env ReportRef : Type}
+    (h : CoreMainHooks m Wiring Jr Vars Setup Env ReportRef)
+    (w : Option Wiring) (hmem : h.memoryWiring = pure (.ok w))
+    (baseOpt : Option String) (hbase : h.getEnv "LUNG_BASE_URL" = pure baseOpt)
+    (vars : Vars) (hvars : h.loadVars = pure vars)
+    (route : Policy.Route) (cacheArg : Option String) (hroute : h.resolveThisRoute (some vars) cacheArg = pure route)
+    (key : String) (hkey : h.apiKey = pure key)
+    (line : String) (hlim : h.resolveLimits (baseOf baseOpt) key route (some vars) = pure (.error line))
+    (prompt : String) (requireSig sessionFlag chatFlag noOrient noSkills : Bool)
+    (crashAfter : Option Nat) (reviewerFlag : Bool) :
+    runPromptH h prompt requireSig sessionFlag chatFlag noOrient noSkills crashAfter reviewerFlag cacheArg =
+      (do h.eprintln (modelSay route.describe)
+          emitM h.println h.eprintln (refusalOut line)) := by
+  simp [runPromptH, hmem, hbase, hvars, hroute, hkey, hlim]
+
+theorem continueSessionH_refused {m : Type → Type} [Monad m] [LawfulMonad m]
+    {Wiring Jr Vars Setup Env ReportRef : Type}
+    (h : CoreMainHooks m Wiring Jr Vars Setup Env ReportRef)
+    (path message : String) (requireSig sessionFlag chatFlag noOrient noSkills reviewerFlag : Bool)
+    (ended : Array Entry) (hopen : h.openReadOnly path requireSig = pure ended)
+    (refusal : CliPlan.Output)
+    (href : SessionRound.contRefusal path (sessionOn (sessionFlag || chatFlag) reviewerFlag) ended.toList = some refusal) :
+    continueSessionH h path message requireSig sessionFlag chatFlag noOrient noSkills reviewerFlag =
+      emitM h.println h.eprintln refusal := by
+  simp [continueSessionH, hopen, href]
+
+theorem continueSessionH_memory_error {m : Type → Type} [Monad m] [LawfulMonad m]
+    {Wiring Jr Vars Setup Env ReportRef : Type}
+    (h : CoreMainHooks m Wiring Jr Vars Setup Env ReportRef)
+    (path message : String) (requireSig sessionFlag chatFlag noOrient noSkills reviewerFlag : Bool)
+    (ended : Array Entry) (hopen : h.openReadOnly path requireSig = pure ended)
+    (href : SessionRound.contRefusal path (sessionOn (sessionFlag || chatFlag) reviewerFlag) ended.toList = none)
+    (line : String) (hmem : h.memoryWiring = pure (.error line)) :
+    continueSessionH h path message requireSig sessionFlag chatFlag noOrient noSkills reviewerFlag =
+      emitM h.println h.eprintln (refusalOut line) := by
+  simp [continueSessionH, hopen, href, hmem]
+
+theorem runH_cache_error {m : Type → Type} [Monad m] [LawfulMonad m]
+    {Wiring Jr Vars Setup Env ReportRef : Type}
+    (h : CoreMainHooks m Wiring Jr Vars Setup Env ReportRef)
+    (args : List String) (line : String)
+    (hver : CacheMark.verdict (Cli.stripCache args).1 = some line) :
+    runH h args = emitM h.println h.eprintln (refusalOut line) := by
+  simp [runH, hver]
+
+theorem runH_money_error {m : Type → Type} [Monad m] [LawfulMonad m]
+    {Wiring Jr Vars Setup Env ReportRef : Type}
+    (h : CoreMainHooks m Wiring Jr Vars Setup Env ReportRef)
+    (args : List String)
+    (hver : CacheMark.verdict (Cli.stripCache args).1 = none)
+    (line : String) (hmoney : h.moneyRefusal = pure (some line)) :
+    runH h args = emitM h.println h.eprintln (refusalOut line) := by
+  simp [runH, hver, hmoney]
+
+private def sampleCoreMainHooks
+    (mem : Except String (Option Unit) := .ok none)
+    (money : Option String := none)
+    (lim : Except String RunLimits.Limits := .ok {}) :
+    CoreMainHooks Id Unit Unit Unit Unit Bool (Option String) :=
+  { println := fun _ => ()
+    eprintln := fun _ => ()
+    getEnv := fun _ => none
+    readWhole := fun _ => none
+    memoryWiring := mem
+    apiKey := "k"
+    moneyRefusal := money
+    openReadOnly := fun _ _ => #[]
+    openFenced := fun _ _ => ((), #[])
+    openFreshFenced := fun _ _ => ()
+    appendJournal := fun _ _ => ()
+    jrCount := fun _ => 0
+    startBeat := fun _ _ => pure ()
+    rebuild := fun _ => .error "empty"
+    loadVars := ()
+    getVar := fun _ _ => none
+    resolveThisRoute := fun _ _ => { model := "m", source := "test", copilot := none }
+    resolveKindRoute := fun _ => { model := "m", source := "test", copilot := none }
+    resolveLimits := fun _ _ _ _ => lim
+    setupFor := fun _ _ _ _ _ => ()
+    cleanNamespace := fun _ => ()
+    setupSysText := fun _ => ""
+    buildEnv := fun _ _ _ _ _ _ _ _ _ _ _ _ _ _ s c =>
+      let lim0 : Limits :=
+        { window := 1000, reserve := 100, admitCap := 100, followCap := 100,
+          budget := 100, spendCap := 100, turnsPerMin := 10, quotaPerHour := 100 }
+      (s || c, { id := 0, reg := { known := fun _ => false, valid := fun _ _ => true }, limits := lim0, rules := [],
+                  route := 0, memoryScope := 0, kids := [], gateRounds := 0 })
+    envSession := fun s => s
+    setReminders := fun _ _ => ()
+    putEnv := fun _ _ => .ref 1 1
+    newReportRef := none
+    getReport := fun r => r
+    drive := fun _ _ h _ => h.turn
+    printMetrics := fun _ => ()
+    recallCommission := fun _ _ _ _ => none
+    recallRound := fun _ _ _ _ => none
+    startQueueOf := fun _ first => startQueue first
+    contQueueOf := fun _ q => q
+    noteCount := fun _ => 0
+    retainFront := fun _ _ _ _ _ => ()
+    resendEnded := fun _ _ _ _ => ()
+    registerInstance := fun _ _ _ => ()
+    runVerify := fun _ => 0
+    runUsage := fun _ _ => 0
+    runOutcome := fun _ _ => 0
+    runRoundEnd := fun _ _ => 0
+    runChatEvents := fun _ _ _ => 0
+    runReview := fun _ _ => 0
+    runClose := fun _ _ _ => 0
+    runJudge := fun _ _ => 0
+    runRoute := fun _ => 0
+    runLs := 0
+    runRetire := fun _ => false
+    runStop := fun _ _ => .ok ()
+    runStopAll := fun _ => []
+    runWatch := fun _ _ _ => 0
+    runLogin := fun _ => ()
+    runImportPi := fun _ _ => ()
+    runAuthStatus := fun _ => none }
+
+#guard Id.run (recoverH (sampleCoreMainHooks (mem := .error "bad mem")) "j") == 2
+#guard Id.run (runPromptH (sampleCoreMainHooks (lim := .error "bad lim")) "hi") == 2
+#guard Id.run (continueSessionH (sampleCoreMainHooks) "j" "msg") == 1
+#guard Id.run (runH (sampleCoreMainHooks (money := some "bad money")) ["hi"]) == 2
+#guard Id.run (runH (sampleCoreMainHooks) ["--cache", "bogus", "hi"]) == 2
 
 end LungSpec.CoreMainRead

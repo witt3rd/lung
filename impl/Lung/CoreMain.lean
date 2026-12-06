@@ -94,81 +94,6 @@ def resendEnded (path : String) (w : Option LungSpec.MemoryWiring.Wiring) (es : 
     retainWith w none es (fun _ => throw (IO.userError "no store: a recovery makes no fresh note")) jr.append (pure ())
     jr.release) ()
 
-/-- `lung-agent --recover JOURNAL`: replay the machine over the journal, then settle whatever was in flight at the crash. What is settled, and every line said, is the spec's
-(`LungSpec.RecoverPlan.plan`); this reads the journal and performs the plan. -/
-def recover (path : String) (requireSig : Bool := true) (sessionFlag : Bool := false) (chatFlag : Bool := false) (noOrient : Bool := false) (noSkills : Bool := false) (reviewerFlag : Bool := false) : IO UInt32 := do
-  let mem ← match ← memoryWiring with
-    | .ok w => pure w
-    | .error line => return ← emit (LungSpec.CoreMainRead.refusalOut line)
-  -- a run that already ended holds its outcome (`LungSpec.Outcome.record`): it is not resumed, whatever else is in flight, and no model is called. Read before the journal is opened for writing.
-  let (_, ended) ← Lung.Jnl.Journal.open (Lung.Jnl.fileLog path) (some path) (writer := false) (requireSig := requireSig)
-  if let some o := LungSpec.Outcome.outcomeOf ended.toList then
-    IO.println (LungSpec.Outcome.recoverEnded path o)
-    resendEnded path mem ended.toList requireSig          -- a retain the crash left with no terminal record (`LUNG_MEMORY=1` and a write bank only)
-    return (LungSpec.Outcome.exitOf o).toUInt32
-  let (jr, entries) ← Lung.Jnl.Journal.open (← Lung.Jnl.fileLogFenced path) (some path) (requireSig := requireSig)
-  let finish ← Lung.Instances.startBeat jr path
-  let (lim, texts, evs, srcs) ← match Lung.Interp.rebuild entries with
-    | .ok r => pure r
-    | .error err => return ← emit (LungSpec.RecoverPlan.failedSay err)
-  let vars ← Lung.Vars.load
-  let route ← Lung.Models.resolve (← Lung.Models.thisKind) vars.get
-  let setup ← setupFor lim vars noOrient noSkills reviewerFlag
-  let base := LungSpec.CoreMainRead.baseOf (← IO.getEnv "LUNG_BASE_URL")
-  let (env, p) ← buildEnv lim route base (← apiKey) setup texts jr path srcs none (Lung.Spend.intentOf texts evs) vars.get mem (LungSpec.MemoryTools.noteCount entries.toList) sessionFlag chatFlag
-  -- the reminder state the journal holds (`LungSpec.Outcome.remindersOf`): a run that already recorded its one reminder gives no second one
-  env.reminders.set (LungSpec.Outcome.remindersOf entries.toList)
-  let t : Turn := replayHost p evs
-  IO.eprintln (LungSpec.RecoverPlan.replayedSay evs.length path)
-  let note ← Lung.Interp.put env LungSpec.CoreMainRead.interruptedNote
-  let (h, n) := LungSpec.RecoverPlan.handleOf note
-  let plan := LungSpec.RecoverPlan.plan t h n
-  plan.said.err.forM IO.eprintln
-  let some settle := plan.drive | finish; pure 0
-  let report ← IO.mkRef none
-  let _ ← Lung.Interp.drive p env (LungSpec.CoreMainRead.hostOf t settle) report
-  retainFront env mem path (some (texts.getD 1 "", (← report.get).getD "")) requireSig
-  finish
-  printMetrics env
-  emit (LungSpec.RecoverPlan.endSay (← report.get))
-
-/-- The run (the default command): one prompt, to the machine, to its report. -/
-def runPrompt (prompt : String) (requireSig : Bool := true) (sessionFlag : Bool := false) (chatFlag : Bool := false) (noOrient : Bool := false) (noSkills : Bool := false) (crashAfter : Option Nat := none) (reviewerFlag : Bool := false) (cacheArg : Option String := none) : IO UInt32 := do
-  let mem ← match ← memoryWiring with
-    | .ok w => pure w
-    | .error line => return ← emit (LungSpec.CoreMainRead.refusalOut line)
-  let base := LungSpec.CoreMainRead.baseOf (← IO.getEnv "LUNG_BASE_URL")
-  let vars ← Lung.Vars.load
-  let route ← Lung.Models.resolve (← Lung.Models.thisKind) vars.get cacheArg
-  let key ← apiKey
-  IO.eprintln (LungSpec.CoreMainRead.modelSay route.describe)
-  let lim ← match ← Lung.resolveLimits base key route.model route.copilot vars.get route.cache with
-    | .ok l => pure l
-    | .error line => return ← emit (LungSpec.CoreMainRead.refusalOut line)
-  let jpath := LungSpec.CoreMainRead.journalPathOf (← vars.get "LUNG_JOURNAL")
-  let (jr, _) ← Lung.Jnl.Journal.open (← Lung.Jnl.fileLogFenced jpath) (some jpath) (fresh := true) (requireSig := requireSig)
-  let finish ← Lung.Instances.startBeat jr jpath
-  let _ ← Lung.Instances.register (← Lung.Instances.home) (LungSpec.Mesh.indexName (← IO.getEnv "LUNG_INSTANCE") (← Lung.Models.thisKind).name) jpath (LungSpec.Instances.inboxOf (← vars.get "LUNG_INBOX") jpath)
-  jr.append (LungSpec.CoreMainRead.headerEntry lim.toJson.compress)          -- the limits first: a replay runs under the profile the run had
-  let setup ← setupFor lim vars noOrient noSkills reviewerFlag
-  -- a fresh run starts with a clean namespace (`LungSpec.RoleSetup.staleNamespace`); `--recover` never clears it
-  if let some sb := setup.sandbox then
-    try IO.FS.removeFile (LungSpec.RoleSetup.staleNamespace sb.cfg.store.toString) catch _ => pure ()
-  let (env, p) ← buildEnv lim route base key setup #[] jr jpath [] crashAfter prompt vars.get mem (sessionFlag := sessionFlag) (chatFlag := chatFlag)
-  let _ ← Lung.Interp.put env setup.sysText           -- handle 0, the stable prefix
-  let t0 : Turn := LungSpec.CoreMainRead.startTurn p
-  let first ← Lung.Interp.put env prompt
-  let blk ← recallFront env mem .commission prompt 0
-  let report ← IO.mkRef none
-  let _ ← Lung.Interp.drive p env (LungSpec.CoreMainRead.hostOf t0 (LungSpec.MemoryWiring.startQueueOf blk first)) report
-  retainFront env mem jpath (some (prompt, (← report.get).getD "")) requireSig
-  finish
-  printMetrics env
-  -- under the session switch this process ended its ROUND, not the run: the spec says so (`reportOut`), and that the run's end is the harness's (`lung-agent close`)
-  let o := LungSpec.CoreMainRead.reportOut env.session jpath (← report.get)
-  o.out.forM IO.println
-  o.err.forM IO.eprintln
-  return o.exit.toUInt32
 
 /-- `verify-journal`: check a journal's hash chain and its signature (fails closed); never run on a live run's journal. -/
 def verifyJournal (path : String) : IO UInt32 := do
@@ -229,56 +154,6 @@ def closeFile (path file : String) (requireSig : Bool := true) : IO UInt32 := do
     return ← emit (LungSpec.CoreMainRead.closeUnreadable file)
 
 
-/-- `--continue JOURNAL --message TEXT`: wake the session by replaying its journal (`LungSpec.Session.wake`, the recovery's own `Interp.rebuild`
-and `replayHost`), put the replayed turn back to `idle` (`LungSpec.SessionRound.resume`: a round end leaves the agent `done`), append the message as
-ONE follow-up event from the commissioner with its intake id in the same journal record (`LungSpec.SessionRound.continueQueue`, so `intake` accepts it
-exactly once), and run the machine on to the next round end or run end. A journal at a run end, a call in flight, and the switch being off are
-refused before any model is called (`contVerdict`). -/
-def continueSession (path message : String) (requireSig : Bool := true) (sessionFlag : Bool := false) (chatFlag : Bool := false) (noOrient : Bool := false) (noSkills : Bool := false) (reviewerFlag : Bool := false) : IO UInt32 := do
-  let session := LungSpec.CoreMainRead.sessionOn (sessionFlag || chatFlag) reviewerFlag
-  let (_, ended) ← Lung.Jnl.Journal.open (Lung.Jnl.fileLog path) (some path) (writer := false) (requireSig := requireSig)
-  -- refused before anything is opened for writing and before any model call, with the spec's words and exit code (`contRefusal`: `some` when refused)
-  if let some refusal := LungSpec.SessionRound.contRefusal path session ended.toList then return ← emit refusal
-  let mem ← match ← memoryWiring with
-    | .ok w => pure w
-    | .error line => return ← emit (LungSpec.CoreMainRead.refusalOut line)
-  let (jr, entries) ← Lung.Jnl.Journal.open (← Lung.Jnl.fileLogFenced path) (some path) (requireSig := requireSig)
-  let finish ← Lung.Instances.startBeat jr path
-  let (lim, texts, evs, srcs) ← match Lung.Interp.rebuild entries with
-    | .ok r => pure r
-    | .error err => return ← emit (LungSpec.RecoverPlan.failedSay err)
-  let vars ← Lung.Vars.load
-  let route ← Lung.Models.resolve (← Lung.Models.thisKind) vars.get
-  let setup ← setupFor lim vars noOrient noSkills reviewerFlag
-  let base := LungSpec.CoreMainRead.baseOf (← IO.getEnv "LUNG_BASE_URL")
-  let (env, p) ← buildEnv lim route base (← apiKey) setup texts jr path srcs none (Lung.Spend.intentOf texts evs) vars.get mem (LungSpec.MemoryTools.noteCount entries.toList) sessionFlag chatFlag
-  -- the reminder state the journal holds (`LungSpec.Outcome.remindersOf`): a run that already recorded its one reminder gives no second one
-  env.reminders.set (LungSpec.Outcome.remindersOf entries.toList)
-  let t : Turn := LungSpec.SessionRound.resume (replayHost p evs)
-  IO.eprintln (LungSpec.RecoverPlan.replayedSay evs.length path)
-  -- the message is one stored text, and one inbox item whose id is recorded with the event it admits (`continueId`: the journal's count and the text's hash)
-  let payload ← Lung.Interp.put env message
-  let (h, n) := LungSpec.RecoverPlan.handleOf payload
-  let q := LungSpec.SessionRound.continueQueue srcs lim.admitCap (LungSpec.SessionRound.continueId (← jr.count) (hash message)) h n
-  let blk ← recallFront env mem .round message (← jr.count)
-  let report ← IO.mkRef none
-  let _ ← Lung.Interp.drive p env (LungSpec.CoreMainRead.hostOf t (LungSpec.MemoryWiring.contQueueOf blk q)) report
-  finish
-  printMetrics env
-  let o := LungSpec.CoreMainRead.reportOut env.session path (← report.get)
-  o.out.forM IO.println
-  o.err.forM IO.eprintln
-  pure o.exit.toUInt32
-
-/-- `--continue JOURNAL --message-file PATH`: `continueSession` with the message read WHOLE from a file (`LungSpec.Cli.contFile`). The
-message a repair round is given is the lander's complete output, which a command line cannot hold (and whose newlines a shell
-would eat); it is passed whole, and the store admits a long text as a pointer, never as a hole (`docs/limits.md`). An unreadable
-file is refused with one line and exit 2, and no model is called. -/
-def continueFile (path file : String) (requireSig : Bool := true) (sessionFlag : Bool := false) (chatFlag : Bool := false) (noOrient : Bool := false) (noSkills : Bool := false) (reviewerFlag : Bool := false) : IO UInt32 := do
-  match ← readWhole file with
-  | some msg => continueSession path msg requireSig sessionFlag chatFlag noOrient noSkills reviewerFlag
-  | none =>
-    return ← emit (LungSpec.CoreMainRead.contUnreadable file)
 
 /-- `review JOURNAL`: the reviewer run's typed result as ONE JSON line, read from the journal's own records by the spec's reader (`LungSpec.ReviewTool.verdictOfJournal`
 and the review it decoded, `LungSpec.ReviewTool.verdictLine`): `{"verdict":"clean|notes|blocked|unreviewed","findings":[...]}`. A run that never made a valid report is
@@ -312,65 +187,102 @@ def watch (arg : String) (from_ : Nat) (requireSig : Bool := true) : IO UInt32 :
   let path := LungSpec.Instances.journalOf (← Lung.Instances.list (← Lung.Instances.home)).toList arg
   readJournal path (LungSpec.CliPlan.watchSay from_) requireSig
 
-/-- `lung-agent ARGS`: the grammar is the spec's (`LungSpec.Cli.parse`) and so is the plan of the command (`LungSpec.CliPlan.plan`: the one effect it asks for, and the words and
-exit code of it); this is the interpreter over the plan: it performs the effect that is set and prints what the spec worded. -/
-def run (args : List String) : IO UInt32 := do
-  -- `--cache` is a closed set (`LungSpec.CacheMark`): unset or empty for a route that needs no marker, `breakpoint` for one that does, and any other value is a usage error naming the
-  -- set, refused here before any effect (never silently read as off). Stored on `Lung.Models.Route.cache`, and the limits record which setting the run had.
-  let (cacheArg, args) := LungSpec.Cli.stripCache args
-  if let some line := LungSpec.CacheMark.verdict cacheArg then
-    return ← emit (LungSpec.CoreMainRead.refusalOut line)
-  -- a money setting that cannot be read (decision 0032) is a usage error too: an allowance of zero, an
-  -- allowance above the fuse, an amount that is not a decimal. Refused here, before any effect, so no run starts under a
-  -- number nobody chose (`LungSpec.SpendRun.settingsOf`).
-  if let some line := ← Lung.moneyRefusal (fun k => (IO.getEnv k : IO (Option String))) then
-    return ← emit (LungSpec.CoreMainRead.refusalOut line)
-  let (noSig, args) := LungSpec.Cli.stripNoSig args
-  let (chatFlag, args) := LungSpec.Cli.stripChat args
-  let (sessionFlag, args) := LungSpec.Cli.stripSession args
-  let (noOrient, args) := LungSpec.Cli.stripNoOrient args
-  let (noSkills, args) := LungSpec.Cli.stripNoSkills args
-  let (reviewerFlag, args) := LungSpec.Cli.stripReviewer args
-  let (crashAfter, args) := LungSpec.Cli.stripTestCrashAfter args
-  let requireSig := !noSig
-  let p := LungSpec.CliPlan.plan (LungSpec.CoreMainRead.ctxOf (← IO.getEnv LungSpec.Policy.profileVar) (← IO.getEnv "HOME")) (LungSpec.Cli.parse args)
-  if let some path := p.recover then return ← recover path requireSig sessionFlag chatFlag noOrient noSkills reviewerFlag
-  if let some prompt := p.prompt then return ← runPrompt prompt requireSig sessionFlag chatFlag noOrient noSkills crashAfter reviewerFlag cacheArg
-  let mut out := p.said
-  if let some kinds := p.models then
-    for k in kinds do IO.println (LungSpec.CliPlan.modelLine k (← Lung.Models.resolve k).describe)
-  if let some () := p.limits then
-    let route ← Lung.Models.resolve (← Lung.Models.thisKind) (cache := cacheArg)
-    let base := LungSpec.CoreMainRead.baseOf (← IO.getEnv "LUNG_BASE_URL")
-    let key ← apiKey
-    match ← Lung.resolveLimits base key route.model route.copilot (cache := route.cache) with
-    | .ok l => out := LungSpec.CliPlan.limitsSay route.model route.copilot.isSome base l.describe
-    | .error line => out := LungSpec.CoreMainRead.refusalOut line
-  if let some path := p.verify then return ← verifyJournal path
-  if let some path := p.numbers then return ← usageJournal path requireSig
-  if let some path := p.outcome then return ← outcomeJournal path requireSig
-  if let some path := p.roundEnd then return ← roundEndJournal path requireSig
-  if let some (path, n) := p.chatEvents then return ← chatEventsJournal path n requireSig
-  if let some path := p.review then return ← reviewJournal path requireSig
-  if let some (path, json) := p.close then return ← closeJournal path json requireSig
-  if let some (path, file) := p.closeOf then return ← closeFile path file requireSig
-  if let some (path, msg) := p.cont then return ← continueSession path msg requireSig sessionFlag chatFlag noOrient noSkills reviewerFlag
-  if let some (path, file) := p.contFile then return ← continueFile path file requireSig sessionFlag chatFlag noOrient noSkills reviewerFlag
-  if let some (setName, stateFile) := p.judge then return ← Lung.Judge.run setName stateFile
-  if let some itemFile := p.route then return ← Lung.Route.run itemFile
-  if let some () := p.ls then return ← Lung.Instances.lsRows (← Lung.Instances.home)
-  if let some id := p.retire then out := LungSpec.CliPlan.retireSay id (← Lung.Instances.retire (← Lung.Instances.home) id)
-  if let some (id, why) := p.stop then
-    out := LungSpec.CliPlan.stopSay id (match ← Lung.Instances.stop (← Lung.Instances.home) id why with | .ok _ => none | .error m => some m)
-  if let some d := p.stopAll then
+private def hooks :
+    LungSpec.CoreMainRead.CoreMainHooks IO
+      LungSpec.MemoryWiring.Wiring Lung.Jnl.Journal Lung.Vars Setup Lung.Interp.Env (IO.Ref (Option String)) where
+  println := IO.println
+  eprintln := IO.eprintln
+  getEnv := fun k => (IO.getEnv k : IO (Option String))
+  readWhole := readWhole
+  memoryWiring := memoryWiring
+  apiKey := apiKey
+  moneyRefusal := Lung.moneyRefusal (fun k => (IO.getEnv k : IO (Option String)))
+  openReadOnly := fun path req => do pure (← Lung.Jnl.Journal.open (Lung.Jnl.fileLog path) (some path) (writer := false) (requireSig := req)).2
+  openFenced := fun path req => do Lung.Jnl.Journal.open (← Lung.Jnl.fileLogFenced path) (some path) (requireSig := req)
+  openFreshFenced := fun path req => do pure (← Lung.Jnl.Journal.open (← Lung.Jnl.fileLogFenced path) (some path) (fresh := true) (requireSig := req)).1
+  appendJournal := fun jr e => jr.append e
+  jrCount := fun jr => jr.count
+  startBeat := Lung.Instances.startBeat
+  rebuild := Lung.Interp.rebuild
+  loadVars := Lung.Vars.load
+  getVar := fun v k => v.get k
+  resolveThisRoute := fun varsOpt cacheArg => do
+    let k ← Lung.Models.thisKind
+    match varsOpt with
+    | some v => Lung.Models.resolve k v.get cacheArg
+    | none => Lung.Models.resolve k (cache := cacheArg)
+  resolveKindRoute := fun k => Lung.Models.resolve k
+  resolveLimits := fun base key route varsOpt =>
+    match varsOpt with
+    | some v => Lung.resolveLimits base key route.model route.copilot v.get route.cache
+    | none => Lung.resolveLimits base key route.model route.copilot (cache := route.cache)
+  setupFor := @setupFor
+  cleanNamespace := fun setup => do
+    if let some sb := setup.sandbox then
+      try IO.FS.removeFile (LungSpec.RoleSetup.staleNamespace sb.cfg.store.toString) catch _ => pure ()
+  setupSysText := fun s => s.sysText
+  buildEnv := fun lim route base key setup texts jr jpath seen crashAfter intent vars mem priorNotes sessionFlag chatFlag =>
+    buildEnv lim route base key setup texts jr jpath seen crashAfter intent vars.get mem priorNotes sessionFlag chatFlag
+  envSession := fun env => env.session
+  setReminders := fun env r => env.reminders.set r
+  putEnv := Lung.Interp.put
+  newReportRef := IO.mkRef none
+  getReport := ST.Ref.get
+  drive := Lung.Interp.drive
+  printMetrics := printMetrics
+  recallCommission := fun env w msg key => recallFront env w .commission msg key
+  recallRound := fun env w msg key => recallFront env w .round msg key
+  startQueueOf := LungSpec.MemoryWiring.startQueueOf
+  contQueueOf := LungSpec.MemoryWiring.contQueueOf
+  noteCount := LungSpec.MemoryTools.noteCount
+  retainFront := @retainFront
+  resendEnded := @resendEnded
+  registerInstance := fun instOpt jpath inboxOpt => do
+    let _ ← Lung.Instances.register (← Lung.Instances.home) (LungSpec.Mesh.indexName instOpt (← Lung.Models.thisKind).name) jpath (LungSpec.Instances.inboxOf inboxOpt jpath)
+  runVerify := verifyJournal
+  runUsage := @usageJournal
+  runOutcome := @outcomeJournal
+  runRoundEnd := @roundEndJournal
+  runChatEvents := @chatEventsJournal
+  runReview := @reviewJournal
+  runClose := @closeJournal
+  runJudge := Lung.Judge.run
+  runRoute := Lung.Route.run
+  runLs := do Lung.Instances.lsRows (← Lung.Instances.home)
+  runRetire := fun id => do Lung.Instances.retire (← Lung.Instances.home) id
+  runStop := fun id why => do Lung.Instances.stop (← Lung.Instances.home) id why
+  runStopAll := fun d => do
     let below := LungSpec.CoreMainRead.stopAllBelow d (← Lung.Instances.home).toString
-    out := LungSpec.CliPlan.stopAllSay (← Lung.Instances.stopAll (← Lung.Instances.home) below)
-  if let some (arg, from_) := p.watch then return ← watch arg from_ requireSig
-  -- the principal's channel (never run by an agent): log in
-  if let some prof := p.login then Lung.CopilotNet.login prof
-  if let some (prof, path) := p.importPi then Lung.Copilot.importFromPi prof path
-  if let some prof := p.authStatus then out := LungSpec.CliPlan.authStatusSay prof ((← Lung.Copilot.load prof).map toString)
-  emit out
+    Lung.Instances.stopAll (← Lung.Instances.home) below
+  runWatch := @watch
+  runLogin := Lung.CopilotNet.login
+  runImportPi := Lung.Copilot.importFromPi
+  runAuthStatus := fun prof => do pure ((← Lung.Copilot.load prof).map toString)
+
+/-- `lung-agent --recover JOURNAL`: replay the machine over the journal, then settle whatever was in flight at the crash. What is settled, and every line said, is the spec's
+(`LungSpec.RecoverPlan.plan`); this reads the journal and performs the plan. -/
+def recover (path : String) (requireSig : Bool := true) (sessionFlag : Bool := false) (chatFlag : Bool := false) (noOrient : Bool := false) (noSkills : Bool := false) (reviewerFlag : Bool := false) : IO UInt32 :=
+  LungSpec.CoreMainRead.recoverH hooks path requireSig sessionFlag chatFlag noOrient noSkills reviewerFlag
+
+/-- The run (the default command): one prompt, to the machine, to its report. -/
+def runPrompt (prompt : String) (requireSig : Bool := true) (sessionFlag : Bool := false) (chatFlag : Bool := false) (noOrient : Bool := false) (noSkills : Bool := false) (crashAfter : Option Nat := none) (reviewerFlag : Bool := false) (cacheArg : Option String := none) : IO UInt32 :=
+  LungSpec.CoreMainRead.runPromptH hooks prompt requireSig sessionFlag chatFlag noOrient noSkills crashAfter reviewerFlag cacheArg
+
+/-- `--continue JOURNAL --message TEXT`: wake the session by replaying its journal (`LungSpec.Session.wake`), put the replayed turn back to `idle` (`LungSpec.SessionRound.resume`), append the message as
+ONE follow-up event from the commissioner with its intake id in the same journal record (`LungSpec.SessionRound.continueQueue`), and run the machine on to the next round end or run end. -/
+def continueSession (path message : String) (requireSig : Bool := true) (sessionFlag : Bool := false) (chatFlag : Bool := false) (noOrient : Bool := false) (noSkills : Bool := false) (reviewerFlag : Bool := false) : IO UInt32 :=
+  LungSpec.CoreMainRead.continueSessionH hooks path message requireSig sessionFlag chatFlag noOrient noSkills reviewerFlag
+
+/-- `--continue JOURNAL --message-file PATH`: `continueSession` with the message read WHOLE from a file (`LungSpec.Cli.contFile`). -/
+def continueFile (path file : String) (requireSig : Bool := true) (sessionFlag : Bool := false) (chatFlag : Bool := false) (noOrient : Bool := false) (noSkills : Bool := false) (reviewerFlag : Bool := false) : IO UInt32 := do
+  match ← readWhole file with
+  | some msg => continueSession path msg requireSig sessionFlag chatFlag noOrient noSkills reviewerFlag
+  | none => return ← emit (LungSpec.CoreMainRead.contUnreadable file)
+
+/-- `lung-agent ARGS`: the grammar is the spec's (`LungSpec.Cli.parse`) and so is the plan of the command (`LungSpec.CliPlan.plan`);
+this delegates to `LungSpec.CoreMainRead.runH` over `hooks`. -/
+def run (args : List String) : IO UInt32 :=
+  LungSpec.CoreMainRead.runH hooks args
 
 /-- Whatever road `run` leaves by, the heartbeat sidecar is told to end (a clean end has already written its final `ended` beat; a failure has not, and is dead). -/
 def main (args : List String) : IO UInt32 := do
