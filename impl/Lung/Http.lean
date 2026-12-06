@@ -1,6 +1,8 @@
-import LungSpec.WireError
+import LungSpec.HttpPlan
 /-! Trusted substrate binding: one HTTP/1.1 POST, TLS-verified (`substrate/http.c`,
-docs/trust-boundary.md). UNVERIFIED: part of the trust boundary. -/
+docs/trust-boundary.md). UNVERIFIED: part of the trust boundary. All snapshot/request/cancel
+wrappers live in `LungSpec.HttpPlan`; this module declares only the `@[extern]` substrate bindings
+and thin `abbrev` exports. -/
 namespace Lung
 
 private opaque HttpProgressPointed : NonemptyType
@@ -12,23 +14,13 @@ instance : Nonempty HttpProgress := HttpProgressPointed.property
 /-- Snapshot of an in-flight HTTP call's live progress counters:
     `bytesReceived` (raw HTTP bytes read so far), `connected` (whether TCP/TLS is established),
     `status` (HTTP status code once headers are parsed), and `lastEventMs` (`CLOCK_MONOTONIC` ms of the last progress event). -/
-structure HttpProgress.Snapshot where
-  bytesReceived : Nat
-  connected : Bool
-  status : Option Nat
-  lastEventMs : Option Nat
-  deriving DecidableEq, Repr
+abbrev HttpProgress.Snapshot := LungSpec.HttpPlan.Snapshot
 
 @[extern "lung_http_progress_new"]
 opaque HttpProgress.new : IO HttpProgress
 
 @[extern "lung_http_progress_read"]
 private opaque httpProgressReadC (progress : @& HttpProgress) : IO (Nat × Bool × Option Nat × Option Nat)
-
-/-- Read a consistent atomic snapshot of `progress`. -/
-def HttpProgress.read (progress : HttpProgress) : IO HttpProgress.Snapshot := do
-  let (bytesReceived, connected, status, lastEventMs) ← httpProgressReadC progress
-  pure { bytesReceived, connected, status, lastEventMs }
 
 @[extern "lung_http_request"]
 private opaque httpRequestC (method : @& String) (url : @& String) (bearer : @& String)
@@ -46,33 +38,46 @@ private opaque httpRequestWatchedC (method : @& String) (url : @& String) (beare
 @[extern "lung_cancel_close"] opaque Cancel.close (fd : UInt32) : IO Unit
 
 /-- No cancel handle. -/
-def Cancel.none : UInt32 := 0xFFFFFFFF
+abbrev Cancel.none : UInt32 := LungSpec.HttpPlan.cancelNone
+
+private abbrev hooks : LungSpec.HttpPlan.HttpHooks IO HttpProgress :=
+  LungSpec.HttpPlan.mkHttpHooks httpProgressReadC httpRequestC httpRequestWatchedC
+
+/-- Read a consistent atomic snapshot of `progress`. -/
+abbrev HttpProgress.read (progress : HttpProgress) : IO HttpProgress.Snapshot :=
+  LungSpec.HttpPlan.readProgressM hooks progress
 
 /-- POST `body` (JSON) to `url` (`http://` or `https://`; no redirects). `bearer` empty = no
 Authorization header. Deadline `timeoutMs` of silence: every byte received restarts it (in an event stream, only a `data:` event does: comment keepalives are not progress), so a route that never answers ends the call and a long streamed answer does not. Errors on transport failure, TLS
 verification failure, or any non-2xx status. -/
-def httpPost (url bearer body : String) (timeoutMs : UInt32 := 120000) (cancel : UInt32 := Cancel.none) :
-    IO String :=
-  httpRequestC "POST" url bearer "" "application/json" body timeoutMs cancel
+abbrev httpPost (url bearer body : String)
+    (timeoutMs : UInt32 := LungSpec.HttpPlan.defaultTimeoutMs)
+    (cancel : UInt32 := LungSpec.HttpPlan.cancelNone) : IO String :=
+  LungSpec.HttpPlan.postM hooks url bearer body timeoutMs cancel
 
-/-- A general request: method `GET`, `POST` or `PUT`, extra header lines (`Name: value`, separated by `\n`, no
+/-- A general request: method `GET`, `POST` or `PUT`, extra header lines (`Name: value`, separated by `
+`, no
 control bytes), a content type, and a body. Same deadline, cancel and error classification as `httpPost`. -/
-def httpRequest (method url bearer headers ctype body : String) (timeoutMs : UInt32 := 120000)
-    (cancel : UInt32 := Cancel.none) : IO String :=
-  httpRequestC method url bearer headers ctype body timeoutMs cancel
+abbrev httpRequest (method url bearer headers ctype body : String)
+    (timeoutMs : UInt32 := LungSpec.HttpPlan.defaultTimeoutMs)
+    (cancel : UInt32 := LungSpec.HttpPlan.cancelNone) : IO String :=
+  LungSpec.HttpPlan.requestM hooks method url bearer headers ctype body timeoutMs cancel
 
 /-- Like `httpPost`, updating `progress` atomically during the call. -/
-def httpPostWatched (url bearer body : String) (progress : HttpProgress)
-    (timeoutMs : UInt32 := 120000) (cancel : UInt32 := Cancel.none) : IO String :=
-  httpRequestWatchedC "POST" url bearer "" "application/json" body timeoutMs cancel progress
+abbrev httpPostWatched (url bearer body : String) (progress : HttpProgress)
+    (timeoutMs : UInt32 := LungSpec.HttpPlan.defaultTimeoutMs)
+    (cancel : UInt32 := LungSpec.HttpPlan.cancelNone) : IO String :=
+  LungSpec.HttpPlan.postWatchedM hooks url bearer body progress timeoutMs cancel
 
 /-- Like `httpRequest`, updating `progress` atomically during the call. -/
-def httpRequestWatched (method url bearer headers ctype body : String) (progress : HttpProgress)
-    (timeoutMs : UInt32 := 120000) (cancel : UInt32 := Cancel.none) : IO String :=
-  httpRequestWatchedC method url bearer headers ctype body timeoutMs cancel progress
+abbrev httpRequestWatched (method url bearer headers ctype body : String) (progress : HttpProgress)
+    (timeoutMs : UInt32 := LungSpec.HttpPlan.defaultTimeoutMs)
+    (cancel : UInt32 := LungSpec.HttpPlan.cancelNone) : IO String :=
+  LungSpec.HttpPlan.requestWatchedM hooks method url bearer headers ctype body progress timeoutMs cancel
 
 /-- Map the substrate's `lung:<tag>:<retry_after_ms>:<message>` error to a classified provider failure (the closed `ProviderClass`) and its message: the spec's
 `WireError.classify`, which decides; anything unrecognised is `transport`. -/
-def classifyError (e : String) : LungSpec.ProviderFailure × String := LungSpec.WireError.classify e
+abbrev classifyError : String → LungSpec.ProviderFailure × String :=
+  LungSpec.HttpPlan.classifyError
 
 end Lung
