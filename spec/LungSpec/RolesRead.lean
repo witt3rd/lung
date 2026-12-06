@@ -10,6 +10,8 @@ import LungSpec.WireRequest
 import LungSpec.MemoryWiring
 import LungSpec.Instances
 import LungSpec.Policy
+import LungSpec.MemoryRetain
+import LungSpec.HostDrive
 /-! # LungSpec.RolesRead: what `Lung.Roles` decided, as pure functions (decision 0043)
 
 `Lung.Roles` opens the queue journal, builds the Python sandbox config and role setup, and builds the interpreter environment (`buildEnv`): it opens the store, the reasoning log, the sandbox, and the journal handles and fills records. What it DECIDED is here, as total functions of typed data, so that the handler only reads the environment, performs I/O, and moves values:
@@ -698,5 +700,212 @@ theorem inboxForM_eq {Backend : Type}
 
 example :
     inboxForM (m := Id) (fun _ => none) id "/tmp/run.journal" = some "/tmp/run.journal.inbox" := rfl
+
+/-! ## `setupKit` and `buildEnv` hook/effect assembly (`setupKitMFromHooks`, `mkMemPortsM`, `buildEnvFromHooksM`) -/
+
+/-- Run `setupKitFromHooksM` from raw effect callbacks rather than a `SetupKitHooks` record,
+keeping `SetupKitHooks` assembly out of `impl/Lung/Roles.lean`. -/
+def setupKitMFromHooks {m : Type → Type} [Monad m] {Sandbox StopRef ToolPort SetupOut : Type}
+    (getEnv : String → m (Option String))
+    (currentDir : m String)
+    (throwErr : ∀ {α : Type}, String → m α)
+    (foundSkills : String → Bool → m (Array Instructions.Skill))
+    (agentsFiles : String → m (Array System.FilePath))
+    (newSandbox : PyConfigPrep → m Sandbox)
+    (newStop : m StopRef)
+    (orientation : Option String → Bool → Bool → Bool → m String)
+    (pythonPort : Sandbox → StopRef → ToolPort)
+    (mkSetup : Array ToolPort → String → Sandbox → StopRef → Bool → SetupOut)
+    (planOpt : Option RoleSetup.Plan) (pyMs : Nat)
+    (noOrient noSkills reviewerFlag : Bool) : m SetupOut :=
+  setupKitFromHooksM
+    { getEnv, currentDir, throwErr, foundSkills, agentsFiles, newSandbox, newStop, orientation, pythonPort, mkSetup }
+    planOpt pyMs noOrient noSkills reviewerFlag
+
+theorem setupKitMFromHooks_eq {m : Type → Type} [Monad m] {Sandbox StopRef ToolPort SetupOut : Type}
+    (getEnv : String → m (Option String)) (currentDir : m String) (throwErr : ∀ {α : Type}, String → m α)
+    (foundSkills : String → Bool → m (Array Instructions.Skill)) (agentsFiles : String → m (Array System.FilePath))
+    (newSandbox : PyConfigPrep → m Sandbox) (newStop : m StopRef)
+    (orientation : Option String → Bool → Bool → Bool → m String)
+    (pythonPort : Sandbox → StopRef → ToolPort) (mkSetup : Array ToolPort → String → Sandbox → StopRef → Bool → SetupOut)
+    (planOpt : Option RoleSetup.Plan) (pyMs : Nat) (noOrient noSkills reviewerFlag : Bool) :
+    setupKitMFromHooks getEnv currentDir throwErr foundSkills agentsFiles newSandbox newStop orientation pythonPort mkSetup
+      planOpt pyMs noOrient noSkills reviewerFlag =
+      setupKitFromHooksM
+        { getEnv, currentDir, throwErr, foundSkills, agentsFiles, newSandbox, newStop, orientation, pythonPort, mkSetup }
+        planOpt pyMs noOrient noSkills reviewerFlag := rfl
+
+theorem setupKitMFromHooks_refusal {Sandbox StopRef ToolPort SetupOut : Type}
+    (getEnv : String → Except String (Option String)) (currentDir : Except String String)
+    (foundSkills : String → Bool → Except String (Array Instructions.Skill))
+    (agentsFiles : String → Except String (Array System.FilePath))
+    (newSandbox : PyConfigPrep → Except String Sandbox) (newStop : Except String StopRef)
+    (orientation : Option String → Bool → Bool → Bool → Except String String)
+    (pythonPort : Sandbox → StopRef → ToolPort) (mkSetup : Array ToolPort → String → Sandbox → StopRef → Bool → SetupOut)
+    (p : RoleSetup.Plan) (why : String) (h : p.refusal = some why)
+    (pyMs : Nat) (noOrient noSkills reviewerFlag : Bool) :
+    setupKitMFromHooks getEnv currentDir (fun w => .error w) foundSkills agentsFiles newSandbox newStop orientation pythonPort mkSetup
+      (some p) pyMs noOrient noSkills reviewerFlag = .error why :=
+  setupKitM_refusal _ (fun _ => rfl) p why h pyMs noOrient noSkills reviewerFlag
+
+example :
+    setupKitMFromHooks (m := Except String) (fun _ => .ok none) (.ok ".") (fun w => .error w)
+      (fun _ _ => .ok #[]) (fun _ => .ok #[]) (fun _ => .ok ()) (.ok ())
+      (fun _ _ _ _ => .ok "") (fun _ _ => ()) (fun _ _ _ _ _ => ())
+      (some { refusal := some "bad role" }) 1000 false false false = .error "bad role" := by
+  decide
+
+/-- Assemble memory tool ports for `buildEnv` over typed effect callbacks: resolves `runId` via
+`MemoryRetain.runIdOf` and `MemoryRetain.freshId`, allocates the note counter, increments `persistedR`
+on each persist hook and triggers `die n` when `HostDrive.crashesAt crashN n` holds. -/
+def mkMemPortsM {m : Type → Type} [Monad m] {Port StoreRef PersistedRef CountRef PayloadT : Type}
+    (getEnv : String → m (Option String))
+    (randomBytes : Nat → m (List Nat))
+    (mkCount : Nat → m CountRef)
+    (storePut : StoreRef → String → m PayloadT)
+    (modifyPersisted : PersistedRef → (Nat → Nat × Nat) → m Nat)
+    (onlyIf : Bool → m Unit → Unit → m Unit)
+    (die : Nat → m Unit)
+    (portsOf : String → CountRef → (String → m PayloadT) → m Unit → Array Port)
+    (priorNotes : Nat) (crashN : Option Nat)
+    (storeR : StoreRef) (persistedR : PersistedRef) : m (Array Port) := do
+  let runId := MemoryRetain.runIdOf (← getEnv MemoryRetain.runIdVar)
+    (MemoryRetain.freshId (← randomBytes 8))
+  let count ← mkCount priorNotes
+  let put (t : String) : m PayloadT := storePut storeR t
+  let hook : m Unit := do
+    let n ← modifyPersisted persistedR fun n => (n + 1, n + 1)
+    onlyIf (HostDrive.crashesAt crashN n) (die n) ()
+  pure (portsOf runId count put hook)
+
+theorem mkMemPortsM_runId {Port StoreRef PersistedRef CountRef PayloadT : Type}
+    (envRunId : Option String) (bs : List Nat) (count0 : CountRef)
+    (storePut : StoreRef → String → Id PayloadT)
+    (modifyPersisted : PersistedRef → (Nat → Nat × Nat) → Id Nat)
+    (onlyIf : Bool → Id Unit → Unit → Id Unit)
+    (die : Nat → Id Unit)
+    (portsOf : String → CountRef → (String → Id PayloadT) → Id Unit → Array Port)
+    (priorNotes : Nat) (crashN : Option Nat)
+    (storeR : StoreRef) (persistedR : PersistedRef) :
+    mkMemPortsM (m := Id) (fun _ => envRunId) (fun _ => bs) (fun _ => count0)
+      storePut modifyPersisted onlyIf die portsOf priorNotes crashN storeR persistedR =
+      portsOf (MemoryRetain.runIdOf envRunId (MemoryRetain.freshId bs)) count0 (storePut storeR)
+        (let n := modifyPersisted persistedR fun n => (n + 1, n + 1)
+         onlyIf (HostDrive.crashesAt crashN n) (die n) ()) := rfl
+
+theorem mkMemPortsM_no_crash {Port StoreRef PersistedRef CountRef PayloadT : Type}
+    (getEnv : String → Id (Option String)) (randomBytes : Nat → Id (List Nat))
+    (mkCount : Nat → Id CountRef) (storePut : StoreRef → String → Id PayloadT)
+    (modifyPersisted : PersistedRef → (Nat → Nat × Nat) → Id Nat)
+    (die : Nat → Id Unit)
+    (portsOf : String → CountRef → (String → Id PayloadT) → Id Unit → Array Port)
+    (priorNotes : Nat) (storeR : StoreRef) (persistedR : PersistedRef) :
+    mkMemPortsM getEnv randomBytes mkCount storePut modifyPersisted
+      (fun flag act dflt => if flag then act else dflt) die portsOf priorNotes none storeR persistedR =
+      portsOf (MemoryRetain.runIdOf (getEnv MemoryRetain.runIdVar) (MemoryRetain.freshId (randomBytes 8)))
+        (mkCount priorNotes) (storePut storeR) () := by
+  simp [mkMemPortsM, HostDrive.crashesAt_none, bind, pure]
+
+example :
+    mkMemPortsM (m := Id) (fun _ => some "run-1") (fun _ => [0, 1]) (fun n => n)
+      (fun _ _ => ()) (fun _ f => (f 0).1) (fun b a d => if b then a else d) (fun _ => ())
+      (fun rid cnt _ _ => #[rid ++ ":" ++ toString cnt]) 3 none () () = #["run-1:3"] := rfl
+
+/-- Bundle of raw effect callbacks for `buildEnvFromHooksM`, keeping `BuildEnvEffects` and `mkMemPorts`
+assembly out of `impl/Lung/Roles.lean`. -/
+structure BuildEnvHooks (m : Type → Type) (Port StoreRef CallsRef PersistedRef CountRef PayloadT GateCfg InboxBackend EnvOut : Type) where
+  startReason     : m Unit
+  getWorkdir      : m (Option String)
+  getGate         : String → m (Option GateCfg × Nat)
+  newStore        : m StoreRef
+  newCalls        : m CallsRef
+  newPersisted    : m PersistedRef
+  getEnv          : String → m (Option String)
+  randomBytes     : Nat → m (List Nat)
+  mkCount         : Nat → m CountRef
+  storePut        : StoreRef → String → m PayloadT
+  modifyPersisted : PersistedRef → (Nat → Nat × Nat) → m Nat
+  onlyIf          : Bool → m Unit → Unit → m Unit
+  die             : Nat → m Unit
+  memPortsOf      : String → CountRef → (String → m PayloadT) → m Unit → Array Port
+  getDbQueryEnv   : m (Option String)
+  recallPort      : StoreRef → Port
+  dbQueryPort     : Port
+  reportPort      : Port
+  finishPort      : CallsRef → Port
+  schemaOf        : Port → LeanJson.Compat.Json
+  parseData       : String → Option LeanJson.Value
+  getInbox        : m (Option InboxBackend)
+  buildResult     : StoreRef → CallsRef → PersistedRef → Option GateCfg → Nat → Option InboxBackend → BuildEnvPlan Port → m EnvOut
+
+/-- Assemble `BuildEnvEffects` (including `mkMemPortsM`) from `BuildEnvHooks` and run `buildEnvM`. -/
+def buildEnvFromHooksM {m : Type → Type} [Monad m]
+    {Port StoreRef CallsRef PersistedRef CountRef PayloadT GateCfg InboxBackend EnvOut : Type}
+    (h : BuildEnvHooks m Port StoreRef CallsRef PersistedRef CountRef PayloadT GateCfg InboxBackend EnvOut)
+    (priorNotes : Nat) (crashN : Option Nat)
+    (sessionFlag chatFlag reviewer hasMembers hasSandbox : Bool)
+    (setupPorts : Array Port) (mem : Option MemoryWiring.Wiring) : m EnvOut := do
+  h.startReason
+  let fx : BuildEnvEffects m Port StoreRef CallsRef PersistedRef GateCfg InboxBackend EnvOut :=
+    { getWorkdir := h.getWorkdir
+      getGate := h.getGate
+      newStore := h.newStore
+      startReason := pure ()
+      newCalls := h.newCalls
+      newPersisted := h.newPersisted
+      mkMemPorts := mkMemPortsM h.getEnv h.randomBytes h.mkCount h.storePut h.modifyPersisted h.onlyIf h.die h.memPortsOf priorNotes crashN
+      getDbQueryEnv := h.getDbQueryEnv
+      recallPort := h.recallPort
+      dbQueryPort := h.dbQueryPort
+      reportPort := h.reportPort
+      finishPort := h.finishPort
+      schemaOf := h.schemaOf
+      parseData := h.parseData
+      getInbox := h.getInbox
+      buildResult := h.buildResult }
+  buildEnvM fx sessionFlag chatFlag reviewer hasMembers hasSandbox setupPorts mem
+
+theorem buildEnvFromHooksM_no_mem_skips_memPorts {m : Type → Type} [Monad m]
+    {Port StoreRef CallsRef PersistedRef CountRef PayloadT GateCfg InboxBackend EnvOut : Type}
+    (h1 h2 : BuildEnvHooks m Port StoreRef CallsRef PersistedRef CountRef PayloadT GateCfg InboxBackend EnvOut)
+    (hsr : h1.startReason = h2.startReason)
+    (hwd : h1.getWorkdir = h2.getWorkdir)
+    (hgate : h1.getGate = h2.getGate)
+    (hstore : h1.newStore = h2.newStore)
+    (hcalls : h1.newCalls = h2.newCalls)
+    (hpers : h1.newPersisted = h2.newPersisted)
+    (hdb : h1.getDbQueryEnv = h2.getDbQueryEnv)
+    (hrec : h1.recallPort = h2.recallPort)
+    (hdbp : h1.dbQueryPort = h2.dbQueryPort)
+    (hrep : h1.reportPort = h2.reportPort)
+    (hfin : h1.finishPort = h2.finishPort)
+    (hsch : h1.schemaOf = h2.schemaOf)
+    (hparse : h1.parseData = h2.parseData)
+    (hinb : h1.getInbox = h2.getInbox)
+    (hres : h1.buildResult = h2.buildResult)
+    (priorNotes : Nat) (crashN : Option Nat)
+    (sessionFlag chatFlag reviewer hasMembers hasSandbox : Bool)
+    (setupPorts : Array Port) :
+    buildEnvFromHooksM h1 priorNotes crashN sessionFlag chatFlag reviewer hasMembers hasSandbox setupPorts none =
+      buildEnvFromHooksM h2 priorNotes crashN sessionFlag chatFlag reviewer hasMembers hasSandbox setupPorts none := by
+  cases h1; cases h2
+  simp only at hsr hwd hgate hstore hcalls hpers hdb hrec hdbp hrep hfin hsch hparse hinb hres
+  subst hsr hwd hgate hstore hcalls hpers hdb hrec hdbp hrep hfin hsch hparse hinb hres
+  simp only [buildEnvFromHooksM]
+  congr 1
+
+example :
+    let h : BuildEnvHooks Id String Unit Unit Unit Unit Unit Unit Unit (BuildEnvPlan String) :=
+      { startReason := (), getWorkdir := none, getGate := fun _ => (none, 0),
+        newStore := (), newCalls := (), newPersisted := (),
+        getEnv := fun _ => none, randomBytes := fun _ => [], mkCount := fun _ => (),
+        storePut := fun _ _ => (), modifyPersisted := fun _ _ => 0,
+        onlyIf := fun _ _ _ => (), die := fun _ => (), memPortsOf := fun _ _ _ _ => #[],
+        getDbQueryEnv := none, recallPort := fun _ => "recall", dbQueryPort := "db",
+        reportPort := "report", finishPort := fun _ => "finish",
+        schemaOf := fun _ => LeanJson.Compat.Json.null, parseData := fun _ => none,
+        getInbox := none, buildResult := fun _ _ _ _ _ _ plan => plan }
+    (buildEnvFromHooksM h 0 none true false false false true #["py"] none).toolCount = 3 := by
+  decide
 
 end LungSpec.RolesRead

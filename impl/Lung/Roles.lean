@@ -55,29 +55,26 @@ def openQueue (dir : System.FilePath) : IO ((String → String → IO Unit) × A
 
 abbrev ofKind := LungSpec.RolesRead.ofKind
 
-private def setupKitHooks :
-    LungSpec.RolesRead.SetupKitHooks IO Lung.Py.Sandbox (IO.Ref (Option VbmWork.Outcome)) Lung.Ports.ToolPort Setup where
-  getEnv := fun k => (IO.getEnv k : IO (Option String))
-  currentDir := do pure (← IO.currentDir).toString
-  throwErr := fun why => throw (IO.userError why)
-  foundSkills := fun w ns => Lung.Instructions.foundSkills w ns
-  agentsFiles := fun w => Lung.Instructions.agentsFiles w
-  newSandbox := fun prep =>
-    Lung.Py.Sandbox.new
-      { skills := prep.skills, agentsSeen := prep.agentsSeen, store := prep.store, workdir := prep.workdir,
-        workReadOnly := prep.workReadOnly, protect := prep.protect, roExtra := prep.roExtra,
-        pathExtra := prep.pathExtra, network := prep.network, timeoutMs := prep.timeoutMs,
-        oauthDir := prep.oauthDir }
-  newStop := IO.mkRef none
-  orientation := fun wn ws no ns => Lung.Instructions.orientation wn ws no ns
-  pythonPort := Lung.Ports.pythonPort
-  mkSetup := fun ports sysText sb stop reviewer =>
-    { ports, sysText, sandbox := some sb, stop := some stop, reviewer }
-
 /-- What a role is built from: the spec's plan of the process (`LungSpec.RoleSetup.plan`: its refusal, or the one role it is, with every directory, number and default),
-delegating effect assembly and orchestration to `LungSpec.RolesRead.setupKitFromHooksM`. -/
+delegating hook assembly and orchestration to `LungSpec.RolesRead.setupKitMFromHooks`. -/
 def setupKit (lim : Lung.Limits) (vars : Lung.Vars) (noOrient : Bool := false) (noSkills : Bool := false) (reviewerFlag : Bool := false) : IO Setup :=
-  LungSpec.RolesRead.setupKitFromHooksM setupKitHooks vars.plan lim.pyMs noOrient noSkills reviewerFlag
+  LungSpec.RolesRead.setupKitMFromHooks
+    (fun k => (IO.getEnv k : IO (Option String)))
+    (do pure (← IO.currentDir).toString)
+    (fun why => throw (IO.userError why))
+    (fun w ns => Lung.Instructions.foundSkills w ns)
+    (fun w => Lung.Instructions.agentsFiles w)
+    (fun prep =>
+      Lung.Py.Sandbox.new
+        { skills := prep.skills, agentsSeen := prep.agentsSeen, store := prep.store, workdir := prep.workdir,
+          workReadOnly := prep.workReadOnly, protect := prep.protect, roExtra := prep.roExtra,
+          pathExtra := prep.pathExtra, network := prep.network, timeoutMs := prep.timeoutMs,
+          oauthDir := prep.oauthDir })
+    (IO.mkRef none)
+    (fun wn ws no ns => Lung.Instructions.orientation wn ws no ns)
+    Lung.Ports.pythonPort
+    (fun ports sysText sb stop reviewer => { ports, sysText, sandbox := some sb, stop := some stop, reviewer })
+    vars.plan lim.pyMs noOrient noSkills reviewerFlag
 
 /-- The run's kit, with its profile's instructions (`LUNG_INSTRUCTIONS`, a file) after the kit's own text. -/
 def setupFor (lim : Lung.Limits) (vars : Lung.Vars := {}) (noOrient : Bool := false) (noSkills : Bool := false) (reviewerFlag : Bool := false) : IO Setup :=
@@ -113,23 +110,21 @@ def buildEnv (lim : Lung.Limits) (route : Lung.Models.Route) (base key : String)
     (mem : Option LungSpec.MemoryWiring.Wiring := none) (priorNotes : Nat := 0) (sessionFlag : Bool := false) (chatFlag : Bool := false) :
     IO (Lung.Interp.Env × Profile) := do
   let reasoning := some (← Lung.Reasoning.start jpath key)
-  let fx : LungSpec.RolesRead.BuildEnvEffects IO Lung.Ports.ToolPort (IO.Ref (Array String)) (IO.Ref (Array Lung.Native.Call))
-      (IO.Ref Nat) Lung.Verifier.Cfg Lung.InboxPort.Backend (Lung.Interp.Env × Profile) :=
-    { getWorkdir := IO.getEnv "LUNG_WORKDIR"
+  LungSpec.RolesRead.buildEnvFromHooksM
+    { startReason := pure ()
+      getWorkdir := IO.getEnv "LUNG_WORKDIR"
       getGate := fun wd => gateFromEnv wd setup.members get
       newStore := IO.mkRef texts
-      startReason := pure ()
       newCalls := IO.mkRef #[]
       newPersisted := IO.mkRef 0
-      mkMemPorts := fun storeR persistedR => do
-        let runId := LungSpec.MemoryRetain.runIdOf (← IO.getEnv LungSpec.MemoryRetain.runIdVar)
-          (LungSpec.MemoryRetain.freshId ((← IO.getRandomBytes 8).toList.map (·.toNat)))
-        let count ← IO.mkRef priorNotes
-        let put (t : String) : IO Payload := Lung.Store.put storeR (some jr) t (setup.sandbox.map (·.cfg.store / "handles"))
-        let hook : IO Unit := do
-          let n ← persistedR.modifyGet fun n => (n + 1, n + 1)
-          Lung.Interp.onlyIf (LungSpec.HostDrive.crashesAt crashN n) (Lung.Interp.die n) ()
-        pure (Lung.Memory.portsOf Lung.Memory.http mem runId count put jr.append hook)
+      getEnv := fun k => (IO.getEnv k : IO (Option String))
+      randomBytes := fun n => do pure ((← IO.getRandomBytes (USize.ofNat n)).toList.map (·.toNat))
+      mkCount := fun n => IO.mkRef n
+      storePut := fun storeR t => Lung.Store.put storeR (some jr) t (setup.sandbox.map (·.cfg.store / "handles"))
+      modifyPersisted := fun persistedR f => persistedR.modifyGet f
+      onlyIf := Lung.Interp.onlyIf
+      die := Lung.Interp.die
+      memPortsOf := fun runId count put hook => Lung.Memory.portsOf Lung.Memory.http mem runId count put jr.append hook
       getDbQueryEnv := get "LUNG_DB_QUERY"
       recallPort := Lung.Ports.recallPort
       dbQueryPort := Lung.Ports.dbQueryPort
@@ -149,5 +144,5 @@ def buildEnv (lim : Lung.Limits) (route : Lung.Models.Route) (base key : String)
             session := plan.session, replyEnds := plan.replyEnds,
             money := (← IO.mkRef Lung.Spend.Ctx.initial), intent := intent }
         pure (env, Lung.Interp.profileOf lim plan.toolCount gateRounds plan.endSlot) }
-  LungSpec.RolesRead.buildEnvM fx sessionFlag chatFlag setup.reviewer setup.members.isSome setup.sandbox.isSome setup.ports mem
+    priorNotes crashN sessionFlag chatFlag setup.reviewer setup.members.isSome setup.sandbox.isSome setup.ports mem
 
