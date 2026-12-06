@@ -9,6 +9,8 @@ import LungSpec.SpendRead
 import LungSpec.Instances
 import LungSpec.MemoryPlan
 import LungSpec.MeshPlan
+import LungSpec.CallTotals
+import LungSpec.HostDrive
 /-! # LungSpec.CoreMainRead: what `lung-agent`'s command line decides, as pure functions (decision 0043, decision 0047)
 
 `Lung.CoreMain` (the `lung-agent` interpreter) reads the environment and journals, runs the machine and prints. What it DECIDED beside the plans of `CliPlan`, `RecoverPlan` and `SessionRound` is here, as total functions of typed data, so that
@@ -1148,5 +1150,257 @@ theorem mkCoreMainHooks_recallCommission {m : Type → Type} [Monad m]
 #guard Id.run (closeFileM (fun _ => pure none) (fun _ _ _ => pure 0) (fun o => pure o.exit.toUInt32) "p" "f") == 2
 #guard Id.run (reviewJournalM (fun _ _ _ => pure 0) "j") == 0
 #guard Id.run (watchM (pure #[]) (fun p _ _ => pure (if p == "x" then 0 else 1)) "x" 0) == 0
+
+/-! ## Monadic wrappers for `emit`, `apiKey`, `memoryWiring`, memory retain/recall, and journal commands -/
+
+/-- Monadic `apiKey` wrapper: reads `LUNG_API_KEY`, `OPENROUTER_API_KEY`, and optionally `LUNG_CREDENTIAL_FILE` via `readWhole`,
+combining them with `keyOf` and `keyOrFile`. -/
+def apiKeyM {m : Type → Type} [Monad m]
+    (getEnv : String → m (Option String))
+    (readWhole : String → m (Option String)) : m String := do
+  let k := keyOf (← getEnv "LUNG_API_KEY") (← getEnv "OPENROUTER_API_KEY")
+  let fileText ← match ← getEnv "LUNG_CREDENTIAL_FILE" with
+    | some p => readWhole p
+    | none => pure none
+  pure (keyOrFile k fileText)
+
+/-- Monadic `memoryWiring` wrapper: reads `switchVar` and `profileVar` from `getEnv` and parses via `ofEnv`. -/
+def memoryWiringM {m : Type → Type} [Monad m] {Wiring : Type}
+    (getEnv : String → m (Option String))
+    (switchVar profileVar : String)
+    (ofEnv : Option String → Option String → Except String (Option Wiring)) :
+    m (Except String (Option Wiring)) := do
+  pure (ofEnv (← getEnv switchVar) (← getEnv profileVar))
+
+/-- Monadic `journalNote` wrapper: appends `e` to `j` when `j` is `some jr`, otherwise does nothing. -/
+def journalNoteM {m : Type → Type} [Monad m] {Jr : Type}
+    (appendJr : Jr → Entry → m Unit)
+    (j : Option Jr) (e : Entry) : m Unit := do
+  for jr in j do appendJr jr e
+
+/-- Monadic `unfailing` wrapper: catches any exception in `act` and prints the fixed `[memory] retain failed: ...` line via `eprintln`. -/
+def unfailingM {m : Type → Type} [Monad m] {ε : Type} [MonadExceptOf ε m] [ToString ε]
+    (eprintln : String → m Unit) (act : m Unit) : m Unit :=
+  try act catch e => eprintln s!"[memory] retain failed: {toString e} (the run is unaffected)"
+
+/-- Monadic `retainWith` wrapper: resolves the run id from `runIdVar` or `freshId` over `randomBytes 8`, then invokes `retainEnd`. -/
+def retainWithM {m : Type → Type} [Monad m] {Wiring : Type}
+    (getEnv : String → m (Option String))
+    (randomBytes : Nat → m (List Nat))
+    (runIdVar : String)
+    (runIdOf : Option String → String → String)
+    (freshId : List Nat → String)
+    (retainEnd : Option Wiring → String → Option (String × String) → List Entry → m Unit)
+    (w : Option Wiring) (ctx : Option (String × String)) (es : List Entry) : m Unit := do
+  let id := runIdOf (← getEnv runIdVar) (freshId (← randomBytes 8))
+  retainEnd w id ctx es
+
+/-- Monadic `retainFront` wrapper: guards with `owesRetain`, reads the journal read-only, runs `retainWith`, and fires `die` if `HostDrive.crashesAt` holds. -/
+def retainFrontM {m : Type → Type} [Monad m]
+    (onlyIf : Bool → m Unit → Unit → m Unit)
+    (unfailing : m Unit → m Unit)
+    (owesRetain : Bool)
+    (openReadOnly : m (Array Entry))
+    (retainWith : List Entry → m Unit → m Unit)
+    (incPersisted : m Nat)
+    (crashAfter : Option Nat)
+    (die : Nat → m Unit) : m Unit :=
+  onlyIf owesRetain (unfailing do
+    let es ← openReadOnly
+    retainWith es.toList do
+      let n ← incPersisted
+      onlyIf (HostDrive.crashesAt crashAfter n) (die n) ()) ()
+
+/-- Monadic `resendEnded` wrapper: guards with `resendOwed`, opens the fenced journal, runs `retainWith`, and releases the journal. -/
+def resendEndedM {m : Type → Type} [Monad m] {Jr : Type}
+    (onlyIf : Bool → m Unit → Unit → m Unit)
+    (unfailing : m Unit → m Unit)
+    (resendOwed : Bool)
+    (openFenced : m Jr)
+    (retainWith : Jr → m Unit)
+    (release : Jr → m Unit) : m Unit :=
+  onlyIf resendOwed (unfailing do
+    let jr ← openFenced
+    retainWith jr
+    release jr) ()
+
+/-- Monadic `verifyJournal` wrapper: inspects `path` and emits `CliPlan.verifySay path count verdict`. -/
+def verifyJournalM {m : Type → Type} [Monad m]
+    (inspect : String → m (Nat × Option (Nat × Nat)))
+    (emit : CliPlan.Output → m UInt32)
+    (path : String) : m UInt32 := do
+  let (count, verdict) ← inspect path
+  emit (CliPlan.verifySay path count verdict)
+
+/-- Monadic `readJournal` wrapper: opens `path` read-only and emits `f entries.toList`. -/
+def readJournalM {m : Type → Type} [Monad m]
+    (openReadOnly : String → Bool → m (Array Entry))
+    (emit : CliPlan.Output → m UInt32)
+    (path : String) (f : List Entry → CliPlan.Output) (requireSig : Bool := true) : m UInt32 := do
+  let entries ← openReadOnly path requireSig
+  emit (f entries.toList)
+
+/-- Pure `CliPlan.Output` for `usage JOURNAL` (`LungSpec.CallNumbers.render`). -/
+def usageOut (es : List Entry) : CliPlan.Output :=
+  { out := LungSpec.CallNumbers.render (LungSpec.CallNumbers.rows (LungSpec.CallNumbers.recsOf es)) }
+
+/-- Monadic `usage JOURNAL` wrapper. -/
+def usageJournalM {m : Type → Type} [Monad m]
+    (readJournal : String → (List Entry → CliPlan.Output) → Bool → m UInt32)
+    (path : String) (requireSig : Bool := true) : m UInt32 :=
+  readJournal path usageOut requireSig
+
+/-- Pure `CliPlan.Output` for `outcome JOURNAL` (`LungSpec.CliPlan.outcomeSay`). -/
+def outcomeOut (es : List Entry) : CliPlan.Output :=
+  CliPlan.outcomeSay (Outcome.outcomeOf es)
+
+/-- Monadic `outcome JOURNAL` wrapper. -/
+def outcomeJournalM {m : Type → Type} [Monad m]
+    (readJournal : String → (List Entry → CliPlan.Output) → Bool → m UInt32)
+    (path : String) (requireSig : Bool := true) : m UInt32 :=
+  readJournal path outcomeOut requireSig
+
+/-- Monadic `round-end JOURNAL` wrapper. -/
+def roundEndJournalM {m : Type → Type} [Monad m]
+    (readJournal : String → (List Entry → CliPlan.Output) → Bool → m UInt32)
+    (path : String) (requireSig : Bool := true) : m UInt32 :=
+  readJournal path roundEndOut requireSig
+
+/-- Monadic `close JOURNAL OUTCOME-JSON` wrapper: reads `path` read-only, appends `SessionRound.closeRecord` via fenced writer when `some en`, and emits `SessionRound.closeOut`. -/
+def closeJournalM {m : Type → Type} [Monad m] {Jr : Type}
+    (openReadOnly : String → Bool → m (Array Entry))
+    (openFenced : String → Bool → m Jr)
+    (appendJr : Jr → Entry → m Unit)
+    (releaseJr : Jr → m Unit)
+    (emit : CliPlan.Output → m UInt32)
+    (path json : String) (requireSig : Bool := true) : m UInt32 := do
+  let entries ← openReadOnly path requireSig
+  let log := entries.toList
+  if let some en := SessionRound.closeRecord log (some json) then
+    let jr ← openFenced path requireSig
+    appendJr jr en
+    releaseJr jr
+  emit (SessionRound.closeOut path log (some json))
+
+/-- Monadic `continueFile` wrapper: reads `file` whole via `readWhole`, calling `continueSession` on `some msg` or emitting `contUnreadable file` on `none`. -/
+def continueFileM {m : Type → Type} [Monad m]
+    (readWhole : String → m (Option String))
+    (continueSession : String → String → Bool → Bool → Bool → Bool → Bool → Bool → m UInt32)
+    (emit : CliPlan.Output → m UInt32)
+    (path file : String) (requireSig sessionFlag chatFlag noOrient noSkills reviewerFlag : Bool) : m UInt32 := do
+  match ← readWhole file with
+  | some msg => continueSession path msg requireSig sessionFlag chatFlag noOrient noSkills reviewerFlag
+  | none => emit (contUnreadable file)
+
+/-! ### Theorems and non-vacuity witnesses for `apiKeyM`, `memoryWiringM`, `journalNoteM`, `retainFrontM`, `resendEndedM`, and journal commands -/
+
+theorem apiKeyM_env {m : Type → Type} [Monad m] [LawfulMonad m]
+    (getEnv readWhole : String → m (Option String))
+    (k : String) (hk : getEnv "LUNG_API_KEY" = pure (some k))
+    (hopen : getEnv "OPENROUTER_API_KEY" = pure none)
+    (hcred : getEnv "LUNG_CREDENTIAL_FILE" = pure none)
+    (hne : k.isEmpty = false) :
+    apiKeyM getEnv readWhole = pure k := by
+  simp [apiKeyM, hk, hopen, hcred, keyOf_primary, keyOrFile_env k none hne]
+
+theorem apiKeyM_cred_file {m : Type → Type} [Monad m] [LawfulMonad m]
+    (getEnv readWhole : String → m (Option String))
+    (p txt : String)
+    (hk : getEnv "LUNG_API_KEY" = pure none)
+    (hopen : getEnv "OPENROUTER_API_KEY" = pure none)
+    (hcred : getEnv "LUNG_CREDENTIAL_FILE" = pure (some p))
+    (hread : readWhole p = pure (some txt)) :
+    apiKeyM getEnv readWhole = pure txt.trimAscii.toString := by
+  simp [apiKeyM, hk, hopen, hcred, hread, keyOf_none, keyOrFile_file]
+
+theorem memoryWiringM_eq {m : Type → Type} [Monad m] [LawfulMonad m] {Wiring : Type}
+    (sv pv : Option String)
+    (switchVar profileVar : String)
+    (ofEnv : Option String → Option String → Except String (Option Wiring)) :
+    memoryWiringM (m := m) (fun k => if k == switchVar then pure sv else pure pv) switchVar profileVar ofEnv =
+      pure (ofEnv sv (if profileVar == switchVar then sv else pv)) := by
+  by_cases h : profileVar == switchVar
+  · simp [memoryWiringM, h]
+  · simp [memoryWiringM, h]
+
+theorem journalNoteM_none {m : Type → Type} [Monad m] [LawfulMonad m] {Jr : Type}
+    (appendJr : Jr → Entry → m Unit) (e : Entry) :
+    journalNoteM appendJr none e = pure () := by
+  simp [journalNoteM]
+
+theorem journalNoteM_some {m : Type → Type} [Monad m] [LawfulMonad m] {Jr : Type}
+    (appendJr : Jr → Entry → m Unit) (jr : Jr) (e : Entry) :
+    journalNoteM appendJr (some jr) e = appendJr jr e := by
+  simp [journalNoteM]
+
+theorem retainFrontM_off {m : Type → Type} [Monad m]
+    (onlyIf : Bool → m Unit → Unit → m Unit)
+    (honly : ∀ act dflt, onlyIf false act dflt = pure dflt)
+    (unfailing : m Unit → m Unit)
+    (openReadOnly : m (Array Entry))
+    (retainWith : List Entry → m Unit → m Unit)
+    (incPersisted : m Nat) (crashAfter : Option Nat) (die : Nat → m Unit) :
+    retainFrontM onlyIf unfailing false openReadOnly retainWith incPersisted crashAfter die = pure () :=
+  honly _ ()
+
+theorem resendEndedM_off {m : Type → Type} [Monad m] {Jr : Type}
+    (onlyIf : Bool → m Unit → Unit → m Unit)
+    (honly : ∀ act dflt, onlyIf false act dflt = pure dflt)
+    (unfailing : m Unit → m Unit)
+    (openFenced : m Jr) (retainWith release : Jr → m Unit) :
+    resendEndedM onlyIf unfailing false openFenced retainWith release = pure () :=
+  honly _ ()
+
+theorem usageOut_eq (es : List Entry) :
+    usageOut es = { out := LungSpec.CallNumbers.render (LungSpec.CallNumbers.rows (LungSpec.CallNumbers.recsOf es)) } := rfl
+
+theorem outcomeOut_none : outcomeOut [] = CliPlan.outcomeSay none := rfl
+
+theorem roundEndJournalM_eq {m : Type → Type} [Monad m]
+    (readJournal : String → (List Entry → CliPlan.Output) → Bool → m UInt32)
+    (path : String) (requireSig : Bool) :
+    roundEndJournalM readJournal path requireSig = readJournal path roundEndOut requireSig := rfl
+
+theorem closeJournalM_none {m : Type → Type} [Monad m] [LawfulMonad m] {Jr : Type}
+    (openReadOnly : String → Bool → m (Array Entry))
+    (openFenced : String → Bool → m Jr)
+    (appendJr : Jr → Entry → m Unit)
+    (releaseJr : Jr → m Unit)
+    (emit : CliPlan.Output → m UInt32)
+    (path json : String) (requireSig : Bool)
+    (entries : Array Entry) (hopen : openReadOnly path requireSig = pure entries)
+    (hnone : SessionRound.closeRecord entries.toList (some json) = none) :
+    closeJournalM openReadOnly openFenced appendJr releaseJr emit path json requireSig =
+      emit (SessionRound.closeOut path entries.toList (some json)) := by
+  simp [closeJournalM, hopen, hnone]
+
+theorem continueFileM_some {m : Type → Type} [Monad m] [LawfulMonad m]
+    (readWhole : String → m (Option String))
+    (continueSession : String → String → Bool → Bool → Bool → Bool → Bool → Bool → m UInt32)
+    (emit : CliPlan.Output → m UInt32)
+    (path file msg : String) (requireSig sessionFlag chatFlag noOrient noSkills reviewerFlag : Bool)
+    (hread : readWhole file = pure (some msg)) :
+    continueFileM readWhole continueSession emit path file requireSig sessionFlag chatFlag noOrient noSkills reviewerFlag =
+      continueSession path msg requireSig sessionFlag chatFlag noOrient noSkills reviewerFlag := by
+  simp [continueFileM, hread]
+
+theorem continueFileM_none {m : Type → Type} [Monad m] [LawfulMonad m]
+    (readWhole : String → m (Option String))
+    (continueSession : String → String → Bool → Bool → Bool → Bool → Bool → Bool → m UInt32)
+    (emit : CliPlan.Output → m UInt32)
+    (path file : String) (requireSig sessionFlag chatFlag noOrient noSkills reviewerFlag : Bool)
+    (hread : readWhole file = pure none) :
+    continueFileM readWhole continueSession emit path file requireSig sessionFlag chatFlag noOrient noSkills reviewerFlag =
+      emit (contUnreadable file) := by
+  simp [continueFileM, hread]
+
+#guard Id.run (apiKeyM (fun k => pure (if k == "LUNG_API_KEY" then some "sk-1" else none)) (fun _ => pure none)) == "sk-1"
+#guard Id.run (apiKeyM (fun k => pure (if k == "LUNG_CREDENTIAL_FILE" then some "f" else none)) (fun _ => pure (some "sk-file
+"))) == "sk-file"
+#guard Id.run (verifyJournalM (fun _ => pure (0, none)) (fun o => pure o.exit.toUInt32) "j") == 3
+#guard Id.run (verifyJournalM (fun _ => pure (1, some (0, 0))) (fun o => pure o.exit.toUInt32) "j") == 0
+#guard Id.run (readJournalM (fun _ _ => pure #[]) (fun o => pure o.exit.toUInt32) "j" usageOut) == 0
+#guard Id.run (closeJournalM (Jr := Unit) (fun _ _ => pure #[]) (fun _ _ => pure ()) (fun _ _ => pure ()) (fun _ => pure ()) (fun o => pure o.exit.toUInt32) "j" "{}") == 1
+#guard Id.run (continueFileM (fun _ => pure none) (fun _ _ _ _ _ _ _ _ => pure 0) (fun o => pure o.exit.toUInt32) "j" "f" true false false false false false) == 2
 
 end LungSpec.CoreMainRead
