@@ -17,27 +17,11 @@ open VbmOrchestrator Lung.OrchestrateAgent
 /-- The agent step's spec: the decoded run spec's agent part (`LungSpec.OrchestrateMainRead.AgentSpec`: command, cwd, environment, worktree, journal, scratch, task id, prompt, session). -/
 abbrev Spec := LungSpec.OrchestrateMainRead.AgentSpec
 
-private abbrev hooks :
-    LungSpec.OrchestrateAgentRead.TaskAgentHooks IO IO.Process.Child IO.FS.Handle IO.FS.Stream (IO.Ref Nat) :=
-  LungSpec.OrchestrateAgentRead.mkTaskAgentHooksProcessM
-    IO.FS.createDirAll
-    IO.FS.writeFile
-    @Lung.OrchestrateWorkspace.git
-    IO.Process.spawn
-    IO.Process.Child.stdout
-    IO.FS.Stream.ofHandle
-    IO.FS.Handle.mk
-    pump
-    IO.Process.Child.wait
-    @Lung.OrchestrateEnd.readEnd
-    ST.Ref.get
-    ST.Ref.set
-
 abbrev headOf : String → IO (Option String) :=
-  LungSpec.OrchestrateAgentRead.headOfHooksM hooks
+  LungSpec.OrchestrateAgentRead.ioHeadOf @Lung.OrchestrateWorkspace.git pump @Lung.OrchestrateEnd.readEnd
 
 /-- One round of the worker, as the machine's event. `prev` holds the journal's spend after the previous round. -/
 abbrev runPort : Spec → IO.Ref Nat → Nat → AgentMode → IO Event :=
-  LungSpec.OrchestrateAgentRead.runTaskAgentHooksM hooks
+  LungSpec.OrchestrateAgentRead.ioRunTaskAgent @Lung.OrchestrateWorkspace.git pump @Lung.OrchestrateEnd.readEnd
 
 end Lung.OrchestrateTaskAgent

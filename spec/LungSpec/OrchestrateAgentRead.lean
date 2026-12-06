@@ -1008,4 +1008,96 @@ example : (runTaskAgentHooksM (sampleTaskAgentHooks "sha1\n") sampleAgentSpec ()
     (.agentFinished (.done []) (some "sha1\n".trimAscii.toString) 3, 15) := by
   simp [sampleTaskAgentHooks, mkTaskAgentHooksProcessM, runTaskAgentHooksM, runTaskPortM, headOfGitM, runCommandM, runPortM, feedbackOf, headOfM, StateT.run, StateT.bind, StateT.pure, get, MonadState.get, getThe, MonadStateOf.get, StateT.get, set, pure, bind, StateT.set, taskFinished, taskOutcome, roundCommit, roundCost]
 
+/-! ## IO-specialized hook-bundle assembly and wrappers (`ioTaskAgentHooks`, `ioHeadOf`, `ioRunTaskAgent`) -/
+
+/-- Assemble `TaskAgentHooks` in `IO` from the task agent's `git`, `pumpStream`, and `readEnd` callbacks,
+keeping all `IO.FS`, `IO.Process`, and `ST.Ref` wiring in `LungSpec.OrchestrateAgentRead`. -/
+def ioTaskAgentHooks
+    (git : String → Array String → Array (String × Option String) → IO (Except String String))
+    (pumpStream : IO.FS.Stream → IO.FS.Handle → IO Unit)
+    (readEnd : String → Bool → Option String → IO LungSpec.AgentEnd.End) :
+    TaskAgentHooks IO IO.Process.Child IO.FS.Handle IO.FS.Stream (IO.Ref Nat) :=
+  mkTaskAgentHooksProcessM
+    IO.FS.createDirAll
+    IO.FS.writeFile
+    git
+    IO.Process.spawn
+    IO.Process.Child.stdout
+    IO.FS.Stream.ofHandle
+    IO.FS.Handle.mk
+    pumpStream
+    IO.Process.Child.wait
+    readEnd
+    ST.Ref.get
+    ST.Ref.set
+
+/-- `headOf` in `IO` over `ioTaskAgentHooks`. -/
+def ioHeadOf
+    (git : String → Array String → Array (String × Option String) → IO (Except String String))
+    (pumpStream : IO.FS.Stream → IO.FS.Handle → IO Unit)
+    (readEnd : String → Bool → Option String → IO LungSpec.AgentEnd.End)
+    (workdir : String) : IO (Option String) :=
+  headOfHooksM (ioTaskAgentHooks git pumpStream readEnd) workdir
+
+/-- `runPort` in `IO` over `ioTaskAgentHooks` and `LungSpec.OrchestrateMainRead.AgentSpec`. -/
+def ioRunTaskAgent
+    (git : String → Array String → Array (String × Option String) → IO (Except String String))
+    (pumpStream : IO.FS.Stream → IO.FS.Handle → IO Unit)
+    (readEnd : String → Bool → Option String → IO LungSpec.AgentEnd.End)
+    (sp : LungSpec.OrchestrateMainRead.AgentSpec)
+    (prev : IO.Ref Nat) (round : Nat) (mode : AgentMode) : IO Event :=
+  runTaskAgentHooksM (ioTaskAgentHooks git pumpStream readEnd) sp prev round mode
+
+/-- `ioTaskAgentHooks` is `mkTaskAgentHooksProcessM` specialized to `IO`, `IO.FS`, `IO.Process`, and `ST.Ref`. -/
+theorem ioTaskAgentHooks_eq
+    (git : String → Array String → Array (String × Option String) → IO (Except String String))
+    (pumpStream : IO.FS.Stream → IO.FS.Handle → IO Unit)
+    (readEnd : String → Bool → Option String → IO LungSpec.AgentEnd.End) :
+    ioTaskAgentHooks git pumpStream readEnd =
+      mkTaskAgentHooksProcessM
+        IO.FS.createDirAll
+        IO.FS.writeFile
+        git
+        IO.Process.spawn
+        IO.Process.Child.stdout
+        IO.FS.Stream.ofHandle
+        IO.FS.Handle.mk
+        pumpStream
+        IO.Process.Child.wait
+        readEnd
+        ST.Ref.get
+        ST.Ref.set := rfl
+
+/-- `ioHeadOf` delegates to `headOfHooksM` with `ioTaskAgentHooks` (and hence `headOfGitM git`). -/
+theorem ioHeadOf_eq
+    (git : String → Array String → Array (String × Option String) → IO (Except String String))
+    (pumpStream : IO.FS.Stream → IO.FS.Handle → IO Unit)
+    (readEnd : String → Bool → Option String → IO LungSpec.AgentEnd.End)
+    (workdir : String) :
+    ioHeadOf git pumpStream readEnd workdir =
+      headOfHooksM (ioTaskAgentHooks git pumpStream readEnd) workdir := rfl
+
+/-- `ioRunTaskAgent` delegates to `runTaskAgentHooksM` with `ioTaskAgentHooks`. -/
+theorem ioRunTaskAgent_eq
+    (git : String → Array String → Array (String × Option String) → IO (Except String String))
+    (pumpStream : IO.FS.Stream → IO.FS.Handle → IO Unit)
+    (readEnd : String → Bool → Option String → IO LungSpec.AgentEnd.End)
+    (sp : LungSpec.OrchestrateMainRead.AgentSpec)
+    (prev : IO.Ref Nat) (round : Nat) (mode : AgentMode) :
+    ioRunTaskAgent git pumpStream readEnd sp prev round mode =
+      runTaskAgentHooksM (ioTaskAgentHooks git pumpStream readEnd) sp prev round mode := rfl
+
+/-- Non-vacuity: `ioTaskAgentHooks`, `ioHeadOf`, and `ioRunTaskAgent` witness concrete IO callbacks. -/
+example :
+    let git : String → Array String → Array (String × Option String) → IO (Except String String) :=
+      fun _ _ _ => pure (.ok "abc123")
+    let pumpStream : IO.FS.Stream → IO.FS.Handle → IO Unit := fun _ _ => pure ()
+    let readEnd : String → Bool → Option String → IO LungSpec.AgentEnd.End :=
+      fun _ _ _ => pure ⟨none, 0, true⟩
+    (ioTaskAgentHooks git pumpStream readEnd).openAppend "/tmp/out" = IO.FS.Handle.mk ⟨"/tmp/out"⟩ .append ∧
+      ioHeadOf git pumpStream readEnd "/wt" = headOfGitM git "/wt" ∧
+      ioRunTaskAgent git pumpStream readEnd sampleAgentSpec =
+        runTaskAgentHooksM (ioTaskAgentHooks git pumpStream readEnd) sampleAgentSpec :=
+  ⟨rfl, rfl, rfl⟩
+
 end LungSpec.OrchestrateAgentRead
