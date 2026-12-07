@@ -5896,7 +5896,29 @@ data: ${JSON.stringify({ session_id: sessionId, last_seq: cursor })}
             .catch(() => {});
         }
         inFlightTurns.set(sessionId, { pid: undefined, started_at_ms: nowMs });
+        const wantsStream = String(req.headers["accept"] ?? "").includes("text/event-stream");
+        let streamClosed = false;
+        if (wantsStream) {
+          res.writeHead(200, {
+            ...headers,
+            "Content-Type": "text/event-stream; charset=utf-8",
+            "Cache-Control": "no-cache, no-transform",
+            "Connection": "keep-alive",
+          });
+          req.on("close", () => {
+            streamClosed = true;
+          });
+        }
+        const pushSse = (eventName: string, data: unknown) => {
+          if (!wantsStream || streamClosed || res.writableEnded) return;
+          try {
+            res.write(`event: ${eventName}\ndata: ${JSON.stringify(data)}\n\n`);
+          } catch {
+            streamClosed = true;
+          }
+        };
         const persistEvent = async (ev: ChatRuntimeEvent) => {
+          pushSse("chat-event", { event: ev });
           const payload: Record<string, unknown> = { ...ev };
           delete payload.seq;
           delete payload.turn;
@@ -5907,7 +5929,7 @@ data: ${JSON.stringify({ session_id: sessionId, last_seq: cursor })}
             true,
           ).catch(() => {});
         };
-        void runChatTurn(
+        const turnPromise = runChatTurn(
           { kind: "steward", steward, project: nextMeta.project },
           text,
           {
@@ -5971,6 +5993,13 @@ data: ${JSON.stringify({ session_id: sessionId, last_seq: cursor })}
           .finally(() => {
             inFlightTurns.delete(sessionId);
           });
+
+        if (wantsStream) {
+          await turnPromise;
+          pushSse("idle", { session_id: sessionId });
+          if (!res.writableEnded) res.end();
+          return;
+        }
 
         const out: Record<string, unknown> = {
           accepted: true,
