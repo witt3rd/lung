@@ -6,6 +6,10 @@ import LungSpec.SpendRun
 import LungSpec.OutcomeEnd
 import LungSpec.SessionRound
 import LungSpec.ProcProgress
+import LungSpec.PyStrike
+import LungSpec.InboxFiles
+import LungSpec.VerifierRead
+import LungSpec.ToolPorts
 /-! # LungSpec.InterpStep: the interpreter's step decisions and monadic handler orchestration (decision 0043, slice: `Lung.Interp`)
 
 `Lung.Interp.drive` branched on a Bool inside the loop (`if stopped then pure () else ...`): whether the rest of a model call (the reminder and the events it produces) is
@@ -917,7 +921,7 @@ theorem afterCallH_unasked {P Gate Sandbox Inbox Usage Amount MoneyCtx ReportRef
     afterCallH hk h' req evs = evs.map (·, none) :=
   afterCallM_unasked (remindH hk) h'.turn.agent.parent req evs h
 
-theorem runGateH_none {m : Type → Type} [Monad m] [LawfulMonad m]
+theorem runGateH_none {m : Type → Type} [Monad m]
     {Sandbox Gate Port Inbox Usage Amount MoneyCtx ReportRef : Type}
     (hk : InterpHooks m Sandbox Gate Port Inbox Usage Amount MoneyCtx ReportRef)
     (hnone : hk.gate = none) (reply : Payload) :
@@ -925,7 +929,7 @@ theorem runGateH_none {m : Type → Type} [Monad m] [LawfulMonad m]
   unfold runGateH
   simp [hnone, runGateM]
 
-theorem moneyStepH_off {m : Type → Type} [Monad m] [LawfulMonad m]
+theorem moneyStepH_off {m : Type → Type} [Monad m]
     {Sandbox Gate Port Inbox Usage Amount MoneyCtx ReportRef : Type}
     (hk : InterpHooks m Sandbox Gate Port Inbox Usage Amount MoneyCtx ReportRef)
     (hoff : hk.spend = none) (h : Host) (report : ReportRef) (evs : List SEvent) :
@@ -933,7 +937,7 @@ theorem moneyStepH_off {m : Type → Type} [Monad m] [LawfulMonad m]
   unfold moneyStepH
   simp [hoff, moneyStepM]
 
-theorem pollH_none {m : Type → Type} [Monad m] [LawfulMonad m]
+theorem pollH_none {m : Type → Type} [Monad m]
     {Sandbox Gate Port Inbox Usage Amount MoneyCtx ReportRef : Type}
     (hk : InterpHooks m Sandbox Gate Port Inbox Usage Amount MoneyCtx ReportRef)
     (hnone : hk.inbox = none) :
@@ -1511,5 +1515,242 @@ example :
     runGateH hk (.ref 0 0) = InterpPlan.gateDone none none ∧
     pollH hk = [] :=
   ⟨rfl, rfl, rfl, rfl⟩
+
+/-! ## Concrete `IO` hook-bundle assembly (`ioInterpHooks`) -/
+
+/-- Assemble `InterpHooks` for `IO` in `LungSpec.InterpStep` from `Env` fields and concrete `IO` port
+callbacks, absorbing `ST.Ref`, `IO.getEnv`, `IO.eprintln`, `IO.monoNanosNow`, `IO.Process.exit`,
+`IO.Process.output`, `PyStrike.Reply`, `InboxFiles.Item`, `InboxFiles.Backend`, `FinishCheck.ioCfg`, and
+`ToolPorts.ToolPortM IO` projections out of `Lung.Interp`. -/
+def ioInterpHooks
+    {Sandbox Journal Usage Amount MoneyCtx Stats MsgBlock : Type}
+    (sandbox : Option Sandbox)
+    (gate : Option FinishCheck.ioCfg)
+    (inbox : Option InboxFiles.Backend)
+    (spend : Option SpendRun.Settings)
+    (admitCap : Nat)
+    (intent : String)
+    (replyEnds session outcomes : Bool)
+    (crashAfter : Option Nat)
+    (journal : Option Journal)
+    (journalAppend : Journal → Entry → IO Unit)
+    (strikeRun : Sandbox → String → IO PyStrike.Reply)
+    (storeRef : IO.Ref (Array String))
+    (putText : String → IO Payload)
+    (excerpt : String → String → IO String)
+    (callsRef : IO.Ref (Array Stored.Call))
+    (tools : Array (ToolPorts.ToolPortM IO))
+    (statsRef : IO.Ref Stats)
+    (mergeTools : CallNumbers.Tools → Stats → Stats)
+    (pump : IO (List String))
+    (pumpId : Nat → UInt64 → String)
+    (seenRef : IO.Ref (List String))
+    (remindersRef : IO.Ref Outcome.Reminders)
+    (reportedRef : IO.Ref Bool)
+    (statsLastUsage : Stats → Option Usage)
+    (statsLastReported : Stats → Option Amount)
+    (renderStore : Array String → List Block → Array MsgBlock)
+    (recentText : Array MsgBlock → String)
+    (moneyRef : IO.Ref MoneyCtx)
+    (afterReply : Option SpendRun.Settings → MoneyCtx → String → String → Option Spend.Usage → Option Amount →
+                  IO (MoneyCtx × Spend.Step))
+    (usageOf : Option Usage → Option Spend.Usage)
+    (persistedRef : IO.Ref Nat)
+    (stopRef : IO.Ref (Option VbmWork.Outcome))
+    (callModel : LlmReq → IO (List SEvent))
+    (noteGate : CallNumbers.Rec → IO Unit)
+    (addGateMs : Nat → Stats → Stats) :
+    InterpHooks IO Sandbox FinishCheck.ioCfg (ToolPorts.ToolPortM IO) InboxFiles.Backend
+      Usage Amount MoneyCtx (IO.Ref (Option String)) :=
+  mkInterpHooks
+    ST.Ref.get
+    ST.Ref.modify
+    ST.Ref.modifyGet
+    ST.Ref.set
+    sandbox
+    gate
+    inbox
+    spend
+    admitCap
+    intent
+    replyEnds
+    session
+    outcomes
+    crashAfter
+    journal
+    journalAppend
+    IO.getEnv
+    strikeRun
+    PyStrike.Reply.ok
+    PyStrike.Reply.render
+    (·.workdir)
+    (fun cmd args => do let o ← IO.Process.output { cmd, args }; pure o.stdout)
+    FinishCheck.ioCheck
+    storeRef
+    IO.eprintln
+    putText
+    excerpt
+    callsRef
+    tools
+    (·.name)
+    (·.run)
+    IO.monoNanosNow
+    statsRef
+    mergeTools
+    pump
+    pumpId
+    InboxFiles.BackendM.send
+    InboxFiles.BackendM.list
+    InboxFiles.Item.id
+    InboxFiles.Item.text
+    seenRef
+    InboxFiles.BackendM.ack
+    remindersRef
+    reportedRef
+    statsLastUsage
+    statsLastReported
+    renderStore
+    recentText
+    moneyRef
+    afterReply
+    usageOf
+    persistedRef
+    IO.Process.exit
+    stopRef
+    callModel
+    noteGate
+    addGateMs
+
+theorem ioInterpHooks_flags
+    {Sandbox Journal Usage Amount MoneyCtx Stats MsgBlock : Type}
+    (sandbox : Option Sandbox) (gate : Option FinishCheck.ioCfg) (inbox : Option InboxFiles.Backend)
+    (spend : Option SpendRun.Settings) (admitCap : Nat) (intent : String)
+    (replyEnds session outcomes : Bool) (crashAfter : Option Nat)
+    (journal : Option Journal) (journalAppend : Journal → Entry → IO Unit)
+    (strikeRun : Sandbox → String → IO PyStrike.Reply)
+    (storeRef : IO.Ref (Array String)) (putText : String → IO Payload)
+    (excerpt : String → String → IO String) (callsRef : IO.Ref (Array Stored.Call))
+    (tools : Array (ToolPorts.ToolPortM IO)) (statsRef : IO.Ref Stats)
+    (mergeTools : CallNumbers.Tools → Stats → Stats) (pump : IO (List String))
+    (pumpId : Nat → UInt64 → String) (seenRef : IO.Ref (List String))
+    (remindersRef : IO.Ref Outcome.Reminders) (reportedRef : IO.Ref Bool)
+    (statsLastUsage : Stats → Option Usage) (statsLastReported : Stats → Option Amount)
+    (renderStore : Array String → List Block → Array MsgBlock) (recentText : Array MsgBlock → String)
+    (moneyRef : IO.Ref MoneyCtx)
+    (afterReply : Option SpendRun.Settings → MoneyCtx → String → String → Option Spend.Usage → Option Amount →
+                  IO (MoneyCtx × Spend.Step))
+    (usageOf : Option Usage → Option Spend.Usage) (persistedRef : IO.Ref Nat)
+    (stopRef : IO.Ref (Option VbmWork.Outcome)) (callModel : LlmReq → IO (List SEvent))
+    (noteGate : CallNumbers.Rec → IO Unit) (addGateMs : Nat → Stats → Stats) :
+    let hk := ioInterpHooks sandbox gate inbox spend admitCap intent replyEnds session outcomes crashAfter
+      journal journalAppend strikeRun storeRef putText excerpt callsRef tools statsRef mergeTools pump
+      pumpId seenRef remindersRef reportedRef statsLastUsage statsLastReported renderStore recentText moneyRef
+      afterReply usageOf persistedRef stopRef callModel noteGate addGateMs
+    hk.admitCap = admitCap ∧ hk.intent = intent ∧ hk.replyEnds = replyEnds ∧
+    hk.session = session ∧ hk.outcomes = outcomes ∧ hk.crashAfter = crashAfter ∧ hk.hasJournal = journal.isSome :=
+  ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+
+theorem ioInterpHooks_runGateH_none
+    {Sandbox Journal Usage Amount MoneyCtx Stats MsgBlock : Type}
+    (sandbox : Option Sandbox) (inbox : Option InboxFiles.Backend)
+    (spend : Option SpendRun.Settings) (admitCap : Nat) (intent : String)
+    (replyEnds session outcomes : Bool) (crashAfter : Option Nat)
+    (journal : Option Journal) (journalAppend : Journal → Entry → IO Unit)
+    (strikeRun : Sandbox → String → IO PyStrike.Reply)
+    (storeRef : IO.Ref (Array String)) (putText : String → IO Payload)
+    (excerpt : String → String → IO String) (callsRef : IO.Ref (Array Stored.Call))
+    (tools : Array (ToolPorts.ToolPortM IO)) (statsRef : IO.Ref Stats)
+    (mergeTools : CallNumbers.Tools → Stats → Stats) (pump : IO (List String))
+    (pumpId : Nat → UInt64 → String) (seenRef : IO.Ref (List String))
+    (remindersRef : IO.Ref Outcome.Reminders) (reportedRef : IO.Ref Bool)
+    (statsLastUsage : Stats → Option Usage) (statsLastReported : Stats → Option Amount)
+    (renderStore : Array String → List Block → Array MsgBlock) (recentText : Array MsgBlock → String)
+    (moneyRef : IO.Ref MoneyCtx)
+    (afterReply : Option SpendRun.Settings → MoneyCtx → String → String → Option Spend.Usage → Option Amount →
+                  IO (MoneyCtx × Spend.Step))
+    (usageOf : Option Usage → Option Spend.Usage) (persistedRef : IO.Ref Nat)
+    (stopRef : IO.Ref (Option VbmWork.Outcome)) (callModel : LlmReq → IO (List SEvent))
+    (noteGate : CallNumbers.Rec → IO Unit) (addGateMs : Nat → Stats → Stats)
+    (reply : Payload) :
+    runGateH (ioInterpHooks sandbox none inbox spend admitCap intent replyEnds session outcomes crashAfter
+      journal journalAppend strikeRun storeRef putText excerpt callsRef tools statsRef mergeTools pump
+      pumpId seenRef remindersRef reportedRef statsLastUsage statsLastReported renderStore recentText moneyRef
+      afterReply usageOf persistedRef stopRef callModel noteGate addGateMs) reply =
+      pure (InterpPlan.gateDone none none) :=
+  runGateH_none _ rfl reply
+
+theorem ioInterpHooks_moneyStepH_off
+    {Sandbox Journal Usage Amount MoneyCtx Stats MsgBlock : Type}
+    (sandbox : Option Sandbox) (gate : Option FinishCheck.ioCfg) (inbox : Option InboxFiles.Backend)
+    (admitCap : Nat) (intent : String)
+    (replyEnds session outcomes : Bool) (crashAfter : Option Nat)
+    (journal : Option Journal) (journalAppend : Journal → Entry → IO Unit)
+    (strikeRun : Sandbox → String → IO PyStrike.Reply)
+    (storeRef : IO.Ref (Array String)) (putText : String → IO Payload)
+    (excerpt : String → String → IO String) (callsRef : IO.Ref (Array Stored.Call))
+    (tools : Array (ToolPorts.ToolPortM IO)) (statsRef : IO.Ref Stats)
+    (mergeTools : CallNumbers.Tools → Stats → Stats) (pump : IO (List String))
+    (pumpId : Nat → UInt64 → String) (seenRef : IO.Ref (List String))
+    (remindersRef : IO.Ref Outcome.Reminders) (reportedRef : IO.Ref Bool)
+    (statsLastUsage : Stats → Option Usage) (statsLastReported : Stats → Option Amount)
+    (renderStore : Array String → List Block → Array MsgBlock) (recentText : Array MsgBlock → String)
+    (moneyRef : IO.Ref MoneyCtx)
+    (afterReply : Option SpendRun.Settings → MoneyCtx → String → String → Option Spend.Usage → Option Amount →
+                  IO (MoneyCtx × Spend.Step))
+    (usageOf : Option Usage → Option Spend.Usage) (persistedRef : IO.Ref Nat)
+    (stopRef : IO.Ref (Option VbmWork.Outcome)) (callModel : LlmReq → IO (List SEvent))
+    (noteGate : CallNumbers.Rec → IO Unit) (addGateMs : Nat → Stats → Stats)
+    (h : Host) (report : IO.Ref (Option String)) (evs : List SEvent) :
+    moneyStepH (ioInterpHooks sandbox gate inbox none admitCap intent replyEnds session outcomes crashAfter
+      journal journalAppend strikeRun storeRef putText excerpt callsRef tools statsRef mergeTools pump
+      pumpId seenRef remindersRef reportedRef statsLastUsage statsLastReported renderStore recentText moneyRef
+      afterReply usageOf persistedRef stopRef callModel noteGate addGateMs) h report evs = pure false :=
+  moneyStepH_off _ rfl h report evs
+
+theorem ioInterpHooks_pollH_none
+    {Sandbox Journal Usage Amount MoneyCtx Stats MsgBlock : Type}
+    (sandbox : Option Sandbox) (gate : Option FinishCheck.ioCfg)
+    (spend : Option SpendRun.Settings) (admitCap : Nat) (intent : String)
+    (replyEnds session outcomes : Bool) (crashAfter : Option Nat)
+    (journal : Option Journal) (journalAppend : Journal → Entry → IO Unit)
+    (strikeRun : Sandbox → String → IO PyStrike.Reply)
+    (storeRef : IO.Ref (Array String)) (putText : String → IO Payload)
+    (excerpt : String → String → IO String) (callsRef : IO.Ref (Array Stored.Call))
+    (tools : Array (ToolPorts.ToolPortM IO)) (statsRef : IO.Ref Stats)
+    (mergeTools : CallNumbers.Tools → Stats → Stats) (pump : IO (List String))
+    (pumpId : Nat → UInt64 → String) (seenRef : IO.Ref (List String))
+    (remindersRef : IO.Ref Outcome.Reminders) (reportedRef : IO.Ref Bool)
+    (statsLastUsage : Stats → Option Usage) (statsLastReported : Stats → Option Amount)
+    (renderStore : Array String → List Block → Array MsgBlock) (recentText : Array MsgBlock → String)
+    (moneyRef : IO.Ref MoneyCtx)
+    (afterReply : Option SpendRun.Settings → MoneyCtx → String → String → Option Spend.Usage → Option Amount →
+                  IO (MoneyCtx × Spend.Step))
+    (usageOf : Option Usage → Option Spend.Usage) (persistedRef : IO.Ref Nat)
+    (stopRef : IO.Ref (Option VbmWork.Outcome)) (callModel : LlmReq → IO (List SEvent))
+    (noteGate : CallNumbers.Rec → IO Unit) (addGateMs : Nat → Stats → Stats) :
+    pollH (ioInterpHooks sandbox gate none spend admitCap intent replyEnds session outcomes crashAfter
+      journal journalAppend strikeRun storeRef putText excerpt callsRef tools statsRef mergeTools pump
+      pumpId seenRef remindersRef reportedRef statsLastUsage statsLastReported renderStore recentText moneyRef
+      afterReply usageOf persistedRef stopRef callModel noteGate addGateMs) = pure [] :=
+  pollH_none _ rfl
+
+/-- Non-vacuity witness for `ioInterpHooks`: `hasJournal`, `runGateH`, and `pollH`
+reduce in `IO` when all optional ports (`gate`, `inbox`, `spend`, `journal`) are `none`. -/
+example (storeRef : IO.Ref (Array String)) (callsRef : IO.Ref (Array Stored.Call))
+    (statsRef : IO.Ref Unit) (seenRef : IO.Ref (List String))
+    (remindersRef : IO.Ref Outcome.Reminders) (reportedRef : IO.Ref Bool)
+    (moneyRef : IO.Ref Unit) (persistedRef : IO.Ref Nat)
+    (stopRef : IO.Ref (Option VbmWork.Outcome)) :
+    let hk := ioInterpHooks (Sandbox := Unit) (Journal := Unit) (Usage := Unit) (Amount := Unit) (MsgBlock := Unit)
+      none none none none 100 "task" false false false none none (fun _ _ => pure ())
+      (fun _ _ => pure (PyStrike.Reply.mk false (.str "") "" "" none)) storeRef (fun _ => pure (.ref 0 0)) (fun _ s => pure s)
+      callsRef #[] statsRef (fun _ s => s) (pure []) (fun _ _ => "id") seenRef remindersRef reportedRef
+      (fun _ => none) (fun _ => none) (fun _ _ => #[]) (fun _ => "") moneyRef
+      (fun _ m _ _ _ _ => pure (m, .continue)) (fun _ => none) persistedRef stopRef
+      (fun _ => pure []) (fun _ => pure ()) (fun _ s => s)
+    hk.hasJournal = false ∧
+    runGateH hk (.ref 0 0) = pure (InterpPlan.gateDone none none) ∧
+    pollH hk = pure [] :=
+  ⟨rfl, runGateH_none _ rfl (.ref 0 0), pollH_none _ rfl⟩
 
 end LungSpec.InterpStep

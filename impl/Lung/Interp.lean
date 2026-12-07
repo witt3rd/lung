@@ -22,11 +22,7 @@ private abbrev hooks (e : Env) :
     LungSpec.InterpStep.InterpHooks IO
       Lung.Py.Sandbox Lung.Verifier.Cfg Lung.Ports.ToolPort Lung.InboxPort.Backend
       VbmLlm.OpenAI.Usage VbmLlm.Amount Lung.Spend.Ctx (IO.Ref (Option String)) :=
-  LungSpec.InterpStep.mkInterpHooks
-    ST.Ref.get
-    ST.Ref.modify
-    ST.Ref.modifyGet
-    ST.Ref.set
+  LungSpec.InterpStep.ioInterpHooks
     e.sandbox
     e.gate
     e.inbox
@@ -39,32 +35,17 @@ private abbrev hooks (e : Env) :
     e.crashAfter
     e.journal
     Lung.Jnl.Journal.append
-    IO.getEnv
     Lung.Py.Sandbox.strike
-    LungSpec.PyStrike.Reply.ok
-    LungSpec.PyStrike.Reply.render
-    (·.workdir)
-    (fun cmd args => do let o ← IO.Process.output { cmd, args }; pure o.stdout)
-    Lung.Verifier.check
     e.store
-    IO.eprintln
     (put e)
     (excerpt e)
     e.calls
     e.tools
-    (·.name)
-    (·.run)
-    IO.monoNanosNow
     e.stats
     (fun t x => { x with tools := x.tools.merge t })
     e.pump
     pumpId
-    Lung.InboxPort.Backend.send
-    Lung.InboxPort.Backend.list
-    LungSpec.InboxFiles.Item.id
-    LungSpec.InboxFiles.Item.text
     e.seen
-    Lung.InboxPort.Backend.ack
     e.reminders
     e.reported
     Stats.lastUsage
@@ -75,7 +56,6 @@ private abbrev hooks (e : Env) :
     Lung.Spend.afterReply
     Lung.Spend.usageOf
     e.persisted
-    IO.Process.exit
     e.stop
     (callModel e)
     (note e)
