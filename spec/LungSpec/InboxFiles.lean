@@ -204,6 +204,22 @@ def ioMemBackend (pending done : IO.Ref (Array Item)) : Backend :=
 def ioDirBackend (dir : System.FilePath) : Backend :=
   dirBackendM IO.FS.createDirAll (·.pathExists) (·.readDir) IO.FS.readFile IO.FS.writeFile IO.FS.rename dir
 
+/-- Concrete `IO` wrapper for `sendM` binding `IO.FS` ports. -/
+def ioSend (dir : System.FilePath) (cid text : String) : IO Bool :=
+  sendM IO.FS.createDirAll (·.pathExists) IO.FS.writeFile IO.FS.rename dir cid text
+
+/-- Concrete `IO` wrapper for `sortedEntriesM` binding `IO.FS` ports. -/
+def ioSortedEntries (dir : System.FilePath) : IO (Array IO.FS.DirEntry) :=
+  sortedEntriesM (·.readDir) dir
+
+/-- Concrete `IO` wrapper for `drainM` binding `IO.FS` ports. -/
+def ioDrain (dir : System.FilePath) : IO (Array String) :=
+  drainM (m := IO) (·.pathExists) ioSortedEntries IO.FS.readFile IO.FS.createDirAll IO.FS.rename dir
+
+/-- Concrete `IO` wrapper for `countM` binding `IO.FS` ports. -/
+def ioCount (dir : System.FilePath) : IO Nat :=
+  countM (m := IO) (·.pathExists) (·.readDir) dir
+
 /-! ## Theorems & non-vacuity witnesses -/
 
 theorem isItem_msg (n : String) (h : isItem n = true) : isMsg n = true := by
@@ -567,6 +583,20 @@ theorem ioDirBackend_eq (dir : System.FilePath) :
 theorem ioDirBackend_name (dir : System.FilePath) :
     (ioDirBackend dir).name = "directory" := rfl
 
+theorem ioSend_eq (dir : System.FilePath) (cid text : String) :
+    ioSend dir cid text =
+      sendM IO.FS.createDirAll (·.pathExists) IO.FS.writeFile IO.FS.rename dir cid text := rfl
+
+theorem ioSortedEntries_eq (dir : System.FilePath) :
+    ioSortedEntries dir = sortedEntriesM (·.readDir) dir := rfl
+
+theorem ioDrain_eq (dir : System.FilePath) :
+    ioDrain dir =
+      drainM (m := IO) (·.pathExists) ioSortedEntries IO.FS.readFile IO.FS.createDirAll IO.FS.rename dir := rfl
+
+theorem ioCount_eq (dir : System.FilePath) :
+    ioCount dir = countM (m := IO) (·.pathExists) (·.readDir) dir := rfl
+
 -- Non-vacuity witnesses for BackendM / ioMemBackend / ioDirBackend theorems
 example :
     let b := memBackendM (m := Id) (pure #[⟨"a", "first"⟩]) (fun _ => ()) (fun _ => ()) (pure #[]) (fun _ => ())
@@ -581,7 +611,12 @@ example :
   ⟨rfl, rfl, rfl⟩
 
 example (pending done : IO.Ref (Array Item)) :
-    (ioMemBackend pending done).name = "memory" ∧ (ioDirBackend "/ib").name = "directory" :=
-  ⟨ioMemBackend_name pending done, ioDirBackend_name "/ib"⟩
+    (ioMemBackend pending done).name = "memory" ∧ (ioDirBackend "/ib").name = "directory" ∧
+    ioSend "/ib" "c1" "hi" = sendM IO.FS.createDirAll (·.pathExists) IO.FS.writeFile IO.FS.rename "/ib" "c1" "hi" ∧
+    ioSortedEntries "/ib" = sortedEntriesM (·.readDir) "/ib" ∧
+    ioDrain "/ib" = drainM (m := IO) (·.pathExists) ioSortedEntries IO.FS.readFile IO.FS.createDirAll IO.FS.rename "/ib" ∧
+    ioCount "/ib" = countM (m := IO) (·.pathExists) (·.readDir) "/ib" :=
+  ⟨ioMemBackend_name pending done, ioDirBackend_name "/ib",
+   ioSend_eq "/ib" "c1" "hi", ioSortedEntries_eq "/ib", ioDrain_eq "/ib", ioCount_eq "/ib"⟩
 
 end LungSpec.InboxFiles

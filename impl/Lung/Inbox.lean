@@ -10,19 +10,15 @@ namespace Lung.Inbox
 open LungSpec.InboxFiles
 
 /-- Send `text` under correlation id `cid`. Returns whether it was newly queued. -/
-def send (dir : System.FilePath) (cid text : String) : IO Bool :=
-  sendM IO.FS.createDirAll (·.pathExists) IO.FS.writeFile IO.FS.rename dir cid text
+abbrev send : System.FilePath → String → String → IO Bool := ioSend
 
 /-- The entries of a directory, by file name: `readDir` is the filesystem's order, never to be relied on (scripts/lint-determinism.sh). -/
-def sortedEntries (dir : System.FilePath) : IO (Array IO.FS.DirEntry) :=
-  sortedEntriesM (·.readDir) dir
+abbrev sortedEntries : System.FilePath → IO (Array IO.FS.DirEntry) := ioSortedEntries
 
 /-- Take every pending item, oldest name first, moving each to `done/` so it is delivered once. -/
-def drain (dir : System.FilePath) : IO (Array String) :=
-  drainM (·.pathExists) sortedEntries IO.FS.readFile IO.FS.createDirAll IO.FS.rename dir
+abbrev drain : System.FilePath → IO (Array String) := ioDrain
 
 /-- How many items were ever sent (pending or done): the next sequence number (`LungSpec.InboxFiles.count` of the names in both directories). -/
-def count (dir : System.FilePath) : IO Nat :=
-  countM (·.pathExists) (·.readDir) dir
+abbrev count : System.FilePath → IO Nat := ioCount
 
 end Lung.Inbox
