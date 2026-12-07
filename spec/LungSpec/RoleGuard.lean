@@ -364,10 +364,77 @@ theorem excerptM_spill {m : Type → Type} [Monad m] [LawfulMonad m]
       pure (VbmContext.excerpt tool budget whole.handle out)) :=
   StorePlan.excerptM_spill putText tool budget out h
 
-/-- Non-vacuity witnesses for `profileOfLimits`, `noteM`, `putM`, and `excerptM`. -/
+/-! ### Concrete `IO` wrappers (`Lung.Interp.Env`) -/
+
+/-- Write a per-call number record to the journal when one is present (`IO` wrapper over `noteM`). -/
+def ioNote {J : Type} (appendJournal : J → Entry → IO Unit) (journal : Option J)
+    (r : CallNumbers.Rec) : IO Unit :=
+  noteM (fun entry => match journal with | some j => appendJournal j entry | none => pure ()) journal.isSome r
+
+/-- Without a journal, `ioNote` is a no-op. -/
+theorem ioNote_none {J : Type} (appendJournal : J → Entry → IO Unit) (r : CallNumbers.Rec) :
+    ioNote appendJournal (none : Option J) r = pure () := rfl
+
+/-- With a journal `j`, `ioNote` appends `r.toEntry`. -/
+theorem ioNote_some {J : Type} (appendJournal : J → Entry → IO Unit) (j : J) (r : CallNumbers.Rec) :
+    ioNote appendJournal (some j) r = appendJournal j r.toEntry := rfl
+
+/-- Store a text in the environment's store/journal/mirror (`IO` wrapper over `putFn`, deriving the
+optional mirror directory `sandboxStore s / "handles"` when a sandbox is present). -/
+def ioPut {J S : Type}
+    (putFn : IO.Ref (Array String) → Option J → String → Option System.FilePath → IO Payload)
+    (sandboxStore : S → System.FilePath)
+    (texts : IO.Ref (Array String)) (journal : Option J) (sandbox : Option S) (s0 : String) : IO Payload :=
+  putFn texts journal s0 (sandbox.map (fun s => sandboxStore s / "handles"))
+
+/-- Without a sandbox, `ioPut` passes `mirror = none` to `putFn`. -/
+theorem ioPut_none {J S : Type}
+    (putFn : IO.Ref (Array String) → Option J → String → Option System.FilePath → IO Payload)
+    (sandboxStore : S → System.FilePath)
+    (texts : IO.Ref (Array String)) (journal : Option J) (s0 : String) :
+    ioPut putFn sandboxStore texts journal (none : Option S) s0 = putFn texts journal s0 none := rfl
+
+/-- With a sandbox `sb`, `ioPut` passes `mirror = some (sandboxStore sb / "handles")` to `putFn`. -/
+theorem ioPut_some {J S : Type}
+    (putFn : IO.Ref (Array String) → Option J → String → Option System.FilePath → IO Payload)
+    (sandboxStore : S → System.FilePath)
+    (texts : IO.Ref (Array String)) (journal : Option J) (sb : S) (s0 : String) :
+    ioPut putFn sandboxStore texts journal (some sb) s0 =
+      putFn texts journal s0 (some (sandboxStore sb / "handles")) := rfl
+
+/-- Excerpt a text bound for the context (`IO` wrapper over `excerptM`). -/
+def ioExcerpt (putText : String → IO Payload) (budget : Nat) (tool : String) (out : String) : IO String :=
+  excerptM putText tool budget out
+
+/-- `ioExcerpt` delegates directly to `excerptM`. -/
+theorem ioExcerpt_eq (putText : String → IO Payload) (budget : Nat) (tool : String) (out : String) :
+    ioExcerpt putText budget tool out = excerptM putText tool budget out := rfl
+
+/-- When `out` fits within `budget`, `ioExcerpt` returns `out` without storing. -/
+theorem ioExcerpt_fits (putText : String → IO Payload) (budget : Nat) (tool : String) (out : String)
+    (hf : VbmContext.fits budget out = true) :
+    ioExcerpt putText budget tool out = pure out := by
+  simp [ioExcerpt, excerptM, StorePlan.excerptM, hf]
+
+/-- When `out` exceeds `budget`, `ioExcerpt` stores `out` via `putText` and returns `VbmContext.excerpt`. -/
+theorem ioExcerpt_spill (putText : String → IO Payload) (budget : Nat) (tool : String) (out : String)
+    (hf : VbmContext.fits budget out = false) :
+    ioExcerpt putText budget tool out = (do
+      let whole ← putText out
+      pure (VbmContext.excerpt tool budget whole.handle out)) := by
+  simp [ioExcerpt, excerptM, StorePlan.excerptM, hf]
+
+/-- Non-vacuity witnesses for `profileOfLimits`, `noteM`, `putM`, `excerptM`, and `io*` wrappers. -/
 example : (profileOfLimits {} 3 2 1).finishTool = 1 ∧ (profileOfLimits {} 3 2 1).gateRounds = 2 := ⟨rfl, rfl⟩
 example : (noteM (m := Id) (fun _ => ()) false (.gate 5) : Id Unit).run = () := rfl
 example : (excerptM (m := Id) (fun _ => .ref 0 1) "python" 10 "hello" : Id String).run = "hello" := by
   decide +kernel
+example : ioNote (fun (_ : Unit) (_ : Entry) => pure ()) none (.gate 5) = pure () := rfl
+example (texts : IO.Ref (Array String)) :
+    ioPut (fun _ _ s m => pure (.ref (if m.isSome then 1 else 0) s.length))
+      (fun (p : System.FilePath) => p) texts (none : Option Unit) (some ("/sb" : System.FilePath)) "hi" =
+      pure (.ref 1 2) := rfl
+example : ioExcerpt (fun _ => pure (.ref 0 1)) 10 "python" "hello" = pure "hello" :=
+  ioExcerpt_fits (fun _ => pure (.ref 0 1)) 10 "python" "hello" (by decide +kernel)
 
 end LungSpec.RoleGuard

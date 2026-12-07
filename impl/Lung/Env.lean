@@ -19,7 +19,7 @@ open LungSpec LungSpec.System Lean
 namespace Lung.Interp
 
 /-- A profile, from its limits and how many tools it has (delegates to `LungSpec.RoleGuard.profileOfLimits`). -/
-def profileOf (lim : Lung.Limits) (nTools : Nat) (gateRounds : Nat := 0) (finishTool : Nat := 0) : Profile :=
+abbrev profileOf (lim : Lung.Limits) (nTools : Nat) (gateRounds : Nat := 0) (finishTool : Nat := 0) : Profile :=
   LungSpec.RoleGuard.profileOfLimits lim nTools gateRounds finishTool
 
 /-- What a run measured (cache coherence, model drift). -/
@@ -68,16 +68,16 @@ structure Env where
   intent : String := ""                                       -- the item's INTENT: the first message of the run, as it was given (what a checkpoint's judge reads, `LungSpec.SpendQuestions.taskKey`)
 
 
-/-- Write a per-call number (`LungSpec.CallNumbers`) to the journal via `LungSpec.RoleGuard.noteM`. -/
-def note (e : Env) (r : LungSpec.CallNumbers.Rec) : IO Unit :=
-  LungSpec.RoleGuard.noteM (fun entry => match e.journal with | some j => j.append entry | none => pure ()) e.journal.isSome r
+/-- Write a per-call number (`LungSpec.CallNumbers`) to the journal via `LungSpec.RoleGuard.ioNote`. -/
+abbrev note (e : Env) : LungSpec.CallNumbers.Rec → IO Unit :=
+  LungSpec.RoleGuard.ioNote Lung.Jnl.Journal.append e.journal
 
-/-- Store a text (see `Lung.Store.put`). -/
-def put (e : Env) (s0 : String) : IO Payload :=
-  Lung.Store.put e.store e.journal s0 (e.sandbox.map (·.cfg.store / "handles"))
+/-- Store a text via `LungSpec.RoleGuard.ioPut` (see `Lung.Store.put`). -/
+abbrev put (e : Env) : String → IO Payload :=
+  LungSpec.RoleGuard.ioPut @Lung.Store.put (·.cfg.store) e.store e.journal e.sandbox
 
-/-- Excerpt a text bound for the context via `LungSpec.RoleGuard.excerptM`. -/
-def excerpt (e : Env) (tool : String) (out : String) : IO String :=
-  LungSpec.RoleGuard.excerptM (put e) tool e.lim.excerptBytes out
+/-- Excerpt a text bound for the context via `LungSpec.RoleGuard.ioExcerpt`. -/
+abbrev excerpt (e : Env) : String → String → IO String :=
+  LungSpec.RoleGuard.ioExcerpt (put e) e.lim.excerptBytes
 
 end Lung.Interp
