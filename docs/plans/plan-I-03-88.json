@@ -1,0 +1,90 @@
+{
+  "initiative_id": "64e3d2f6-51b9-4263-880b-0726c9aa12e9",
+  "initiative_slug": "I-03",
+  "assessment": {
+    "current_state": "Offline ClosureGate measurements across all 12 scoreboard binaries on main (a8d785c07) show: (1) lung-agent: 4616 unspecified (down -418 from 5034 banked floor, 0 deciding, 99.01% specified share \u2014 ready to bank; remaining 4523 handler mass led by Lung.CoreMain 1488 [held by I-12], Lung.ModelCall 461 [wave 87], Lung.Roles 397 [wave 87], Lung.Interp 363, Lung.Memory 215 [held by I-12], Lung.Http 171, Lung.Limits 149, Lung.Instructions 106, Lung.Instances 104, Lung.Jnl 100, Lung.JailPort 92, Lung.Native 89 [wave 85], Lung.Llm 89, Lung.Clock 79, Lung.Copilot 79, Lung.Env 78, Lung.Durable 77, Lung.Inbox 76, plus 84 UNVERIFIED in Lung.CopilotNet); (2) lung-telemetry: 213 unspecified (down -62 from 275 banked floor, 0 deciding, 99.72% specified share \u2014 ready to bank; remaining 53 handler in Lung.Http and 160 UNVERIFIED in Lung.SinkClickHouse 81, Lung.SinkOtlp 53, Lung.TelemetryShip 26); (3) lung-orchestrate (551, 0 deciding, 99.62%), lung-dispatch (8889, 0 deciding, 92.78%), lung-serve (19530, 0 deciding, 91.55%; remaining unheld UNVERIFIED incl. Lung.HostProfileDb 60, Lung.DispatchHost 34, Lung.DispatchRunCli 27), lung-protected (65, 0 deciding, 99.47%), and skeleton (880, 0 deciding, 83.95%) are at their 0-deciding floors; (4) lung-queue (14203 vs 9500 floor, 0 deciding, 93.56%) and lung-judge-report (657 vs 541 floor, 0 deciding, 98.45%) have 0 deciding mass; (5) lung-steward (8630 vs 12639 floor, 491 deciding in Lung.Steward held by I-07), lung-work (22200 vs 17827 floor, 1046 deciding in Lung.WorkMain held by I-13), and lung-onboard (14389 vs 31591 floor, 2145 deciding in Lung.CloudProbe/Lung.OnboardMain held by I-15) have deciding defs held by active initiatives.",
+    "rationale": "Per AGENTS.md (spec-first, proofs over tests, generic/open-source) and decision 0064 (absolute unspecified-mass floor), wave 88 banks both newly improved 0-deciding floors (lung-agent 5034 -> <=4616, lung-telemetry 275 -> <=213) and burns down six unheld handler/UNVERIFIED modules across lung-agent, lung-telemetry, and lung-serve by moving IO hook-bundle assembly, default-arg lambdas, and thin wrappers into LungSpec with theorems and non-vacuity witnesses, strictly avoiding every file held by active waves (I-06, I-07, I-08, I-09, I-12, I-13, I-14, I-15, I-20, I-21) and in-flight I-03 items: (1) i03-bank-lung-agent-floor-88: bank improved 0-deciding lung-agent floor (5034 -> <=4616) in scripts/scoreboard/lung-agent.txt; (2) i03-bank-lung-telemetry-floor-88: bank improved 0-deciding lung-telemetry floor (275 -> <=213) in scripts/scoreboard/lung-telemetry.txt; (3) i03-limits-io-to-spec-88: move Limits.toJson/ofJson/describeMoney/describe/resolveLimits IO wrappers and default env reader into spec/LungSpec/RunLimits.lean with theorems (shrink 149 handler mass in lung-agent); (4) i03-instances-io-to-spec-88: move Instances hooks/list/startBeat/stop/stopAll IO wrappers into spec/LungSpec/InstancesRead.lean with theorems (shrink 104 handler mass in lung-agent); (5) i03-jail-port-to-spec-88: move JailPort ioProcRunner/port/prepareGuestSpawn/cloudConfigFromEnv/guestEnv wrappers into spec/LungSpec/JailPort.lean with theorems (shrink 92 handler mass in lung-agent); (6) i03-copilot-net-io-to-spec-88: eliminate eta-expanded mint/login lambdas via spec/LungSpec/CopilotNetFlow.lean wrappers with theorems (shrink 84 UNVERIFIED mass in lung-agent); (7) i03-sink-clickhouse-to-spec-88: move SinkClickHouse httpTransport/openWith/Handle construction wrappers into spec/LungSpec/TelemetryShip.lean with theorems (shrink 81 UNVERIFIED mass in lung-telemetry); (8) i03-host-profile-db-to-spec-88: move HostProfileDb readHosts/readHost/upsertHosts/writeImportJson/resolveHostId/loadRuntimeProfileFromDb wrappers into spec/LungSpec/HostProfileDb.lean with theorems (shrink 60 UNVERIFIED mass in lung-serve).",
+    "priorities": "P0: (1) i03-bank-lung-agent-floor-88 (bank 5034 -> <=4616); (2) i03-bank-lung-telemetry-floor-88 (bank 275 -> <=213). P1: (3) i03-limits-io-to-spec-88 (shrink Lung.Limits 149 handler mass in lung-agent); (4) i03-instances-io-to-spec-88 (shrink Lung.Instances 104 handler mass in lung-agent); (5) i03-jail-port-to-spec-88 (shrink Lung.JailPort 92 handler mass in lung-agent); (6) i03-copilot-net-io-to-spec-88 (shrink Lung.CopilotNet 84 UNVERIFIED mass in lung-agent); (7) i03-sink-clickhouse-to-spec-88 (shrink Lung.SinkClickHouse 81 UNVERIFIED mass in lung-telemetry); (8) i03-host-profile-db-to-spec-88 (shrink Lung.HostProfileDb 60 UNVERIFIED mass in lung-serve).",
+    "risks": "Worker sandboxes are offline and cannot connect to Postgres, so all 8 items are strictly offline-verifiable via `lake env lean --run scripts/ClosureGate.lean --module ... --entry ... --handlers --top`, `lake build`, `lung-check`, `scripts/scoreboard.sh --selftest`, and `scripts/tier1.sh`. Remaining deciding defs in Steward.lean (I-07), WorkMain.lean (I-13), and CloudProbe.lean/OnboardMain.lean (I-15) are intentionally deferred while those initiatives hold them. Floor re-banking for lung-steward, lung-work, and lung-onboard (deciding > 0) is also deferred. None of the 8 items touch any file held by active waves (I-06..I-21) or in-flight I-03 items, and all 8 items are strictly file-disjoint."
+  },
+  "items": [
+    {
+      "slug": "i03-bank-lung-agent-floor-88",
+      "title": "Scores (I-03): bank improved 0-deciding lung-agent unspecified-mass floor (5034 -> <=4616) in scripts/scoreboard/lung-agent.txt",
+      "files": [
+        "scripts/scoreboard/lung-agent.txt"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i03-bank-lung-telemetry-floor-88",
+      "title": "Scores (I-03): bank improved 0-deciding lung-telemetry unspecified-mass floor (275 -> <=213) in scripts/scoreboard/lung-telemetry.txt",
+      "files": [
+        "scripts/scoreboard/lung-telemetry.txt"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i03-limits-io-to-spec-88",
+      "title": "Scores (I-03): move Limits.toJson/ofJson/describeMoney/describe/resolveLimits IO wrappers into LungSpec.RunLimits with theorems (shrink lung-agent 149 handler mass)",
+      "files": [
+        "spec/LungSpec/RunLimits.lean",
+        "impl/Lung/Limits.lean"
+      ],
+      "deps": [],
+      "priority": 1
+    },
+    {
+      "slug": "i03-instances-io-to-spec-88",
+      "title": "Scores (I-03): move Instances hooks/list/startBeat/stop/stopAll IO wrappers into LungSpec.InstancesRead with theorems (shrink lung-agent 104 handler mass)",
+      "files": [
+        "spec/LungSpec/InstancesRead.lean",
+        "impl/Lung/Instances.lean"
+      ],
+      "deps": [],
+      "priority": 1
+    },
+    {
+      "slug": "i03-jail-port-to-spec-88",
+      "title": "Scores (I-03): move JailPort ioProcRunner/port/prepareGuestSpawn/cloudConfigFromEnv/guestEnv wrappers into LungSpec.JailPort with theorems (shrink lung-agent 92 handler mass)",
+      "files": [
+        "spec/LungSpec/JailPort.lean",
+        "impl/Lung/JailPort.lean"
+      ],
+      "deps": [],
+      "priority": 1
+    },
+    {
+      "slug": "i03-copilot-net-io-to-spec-88",
+      "title": "Scores (I-03): eliminate CopilotNet mint/login eta-expanded lambdas via LungSpec.CopilotNetFlow wrappers with theorems (shrink lung-agent 84 UNVERIFIED mass)",
+      "files": [
+        "spec/LungSpec/CopilotNetFlow.lean",
+        "impl/Lung/CopilotNet.lean"
+      ],
+      "deps": [],
+      "priority": 1
+    },
+    {
+      "slug": "i03-sink-clickhouse-to-spec-88",
+      "title": "Scores (I-03): move SinkClickHouse httpTransport/openWith/Handle wrappers into LungSpec.TelemetryShip with theorems (shrink lung-telemetry 81 UNVERIFIED mass)",
+      "files": [
+        "spec/LungSpec/TelemetryShip.lean",
+        "impl/Lung/SinkClickHouse.lean"
+      ],
+      "deps": [],
+      "priority": 1
+    },
+    {
+      "slug": "i03-host-profile-db-to-spec-88",
+      "title": "Scores (I-03): move HostProfileDb IO wrappers into LungSpec.HostProfileDb with theorems (shrink lung-serve 60 UNVERIFIED mass)",
+      "files": [
+        "spec/LungSpec/HostProfileDb.lean",
+        "impl/Lung/HostProfileDb.lean"
+      ],
+      "deps": [],
+      "priority": 1
+    }
+  ]
+}
