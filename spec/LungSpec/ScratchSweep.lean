@@ -1227,5 +1227,82 @@ example : sweepWithPortM (m := Except String) (base := Id) (fun _ => false) (fun
   sweepWithPortM_list_err _ _ _ _ _ _ (Json.mkObj [("tmp", "/var/tmp"), ("scratch_grace_s", 60)])
     "/h/.lung" "/var/tmp" 60 _ (.ok 1000) rfl rfl rfl ⟨"enoent", rfl⟩
 
+
+/-! ## IO bindings for host `System.FilePath`, `IO.FS`, and `Std.Time.Timestamp` -/
+
+/-- Runtime clock source in `IO`: current epoch seconds. -/
+def ioNowSeconds : IO Nat :=
+  nowSecondsM Std.Time.Timestamp.now
+
+/-- Check whether `/proc/<pid>/stat` exists and is not a zombie (`Z`) in `IO`. -/
+def ioIsPidActive (pid : Nat) : IO Bool :=
+  isPidActiveM IO.FS.readFile pid
+
+/-- Scan `<home>/runs/` for claimed `scratch` paths and active-PID scratch paths in `IO`. -/
+def ioReadRunClaims (home : String) : IO (List String × List String) :=
+  readRunClaimsPortM System.FilePath.pathExists System.FilePath.readDir System.FilePath.isDir
+    IO.FS.readFile home
+
+/-- Inspect one directory entry under `root` into a `Candidate` in `IO`, failing closed on unreadable metadata. -/
+def ioReadCandidate (root : String) (activePidPaths : List String) (e : IO.FS.DirEntry) : IO Candidate :=
+  readCandidatePortM System.FilePath.symlinkMetadata IO.FS.readFile root activePidPaths e
+
+/-- List entries directly under `root` in deterministic filename order in `IO`, failing closed (`none`)
+when `root` does not exist or cannot be read. -/
+def ioListCandidates (root : String) (activePidPaths : List String) : IO (Option (List Candidate)) :=
+  listCandidatesPortM System.FilePath.readDir System.FilePath.symlinkMetadata IO.FS.readFile root activePidPaths
+
+/-- Execute `LungSpec.ScratchSweep.entries` over the host profile `prof` and run records under `home` in `IO`. -/
+def ioSweepWith (prof : Json) (home : String) (say : String → IO Unit)
+    (clock : IO Nat := ioNowSeconds) : IO SweepResult :=
+  sweepWithPortM System.FilePath.pathExists System.FilePath.readDir System.FilePath.isDir
+    System.FilePath.symlinkMetadata IO.FS.readFile IO.FS.removeDirAll prof home say clock
+
+theorem ioNowSeconds_eq :
+    ioNowSeconds = nowSecondsM Std.Time.Timestamp.now := rfl
+
+theorem ioIsPidActive_eq (pid : Nat) :
+    ioIsPidActive pid = isPidActiveM IO.FS.readFile pid := rfl
+
+theorem ioReadRunClaims_eq (home : String) :
+    ioReadRunClaims home =
+      readRunClaimsPortM System.FilePath.pathExists System.FilePath.readDir System.FilePath.isDir
+        IO.FS.readFile home := rfl
+
+theorem ioReadCandidate_eq (root : String) (activePidPaths : List String) (e : IO.FS.DirEntry) :
+    ioReadCandidate root activePidPaths e =
+      readCandidatePortM System.FilePath.symlinkMetadata IO.FS.readFile root activePidPaths e := rfl
+
+theorem ioListCandidates_eq (root : String) (activePidPaths : List String) :
+    ioListCandidates root activePidPaths =
+      listCandidatesPortM System.FilePath.readDir System.FilePath.symlinkMetadata IO.FS.readFile
+        root activePidPaths := rfl
+
+theorem ioSweepWith_eq (prof : Json) (home : String) (say : String → IO Unit) (clock : IO Nat) :
+    ioSweepWith prof home say clock =
+      sweepWithPortM System.FilePath.pathExists System.FilePath.readDir System.FilePath.isDir
+        System.FilePath.symlinkMetadata IO.FS.readFile IO.FS.removeDirAll prof home say clock := rfl
+
+/-- Non-vacuity witnesses for IO wrapper equations. -/
+example :
+    ioNowSeconds = nowSecondsM Std.Time.Timestamp.now ∧
+    ioIsPidActive 1 = isPidActiveM IO.FS.readFile 1 ∧
+    ioReadRunClaims "/h/.lung" =
+      readRunClaimsPortM System.FilePath.pathExists System.FilePath.readDir System.FilePath.isDir
+        IO.FS.readFile "/h/.lung" ∧
+    ioReadCandidate "/var/tmp" [] (IO.FS.DirEntry.mk ⟨"/var/tmp"⟩ "lung-run.1") =
+      readCandidatePortM System.FilePath.symlinkMetadata IO.FS.readFile
+        "/var/tmp" [] (IO.FS.DirEntry.mk ⟨"/var/tmp"⟩ "lung-run.1") ∧
+    ioListCandidates "/var/tmp" [] =
+      listCandidatesPortM System.FilePath.readDir System.FilePath.symlinkMetadata IO.FS.readFile
+        "/var/tmp" [] ∧
+    ioSweepWith (Json.mkObj []) "/h/.lung" (fun _ => pure ()) (pure 1000) =
+      sweepWithPortM System.FilePath.pathExists System.FilePath.readDir System.FilePath.isDir
+        System.FilePath.symlinkMetadata IO.FS.readFile IO.FS.removeDirAll
+        (Json.mkObj []) "/h/.lung" (fun _ => pure ()) (pure 1000) :=
+  ⟨ioNowSeconds_eq, ioIsPidActive_eq 1, ioReadRunClaims_eq "/h/.lung",
+   ioReadCandidate_eq "/var/tmp" [] _, ioListCandidates_eq "/var/tmp" [],
+   ioSweepWith_eq (Json.mkObj []) "/h/.lung" _ (pure 1000)⟩
+
 end LungSpec.ScratchSweep
 
