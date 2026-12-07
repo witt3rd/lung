@@ -131,4 +131,46 @@ example : (match Id.run (pushPortM (m := Id)
     | _ => false) = true := by
   decide +kernel
 
+/-! ## Concrete `IO` wrappers (`ioReadLogOpt`, `ioRunLander`, `ioValidatePort`, `ioPushPort`) -/
+
+/-- Concrete `IO` log-file reader: reads `p` via `IO.FS.readFile`, returning `none` on error. -/
+def ioReadLogOpt (p : String) : IO (Option String) :=
+  tryReadLogOptM (fun s => IO.FS.readFile s) p
+
+/-- Concrete `IO` lander process runner in `dir` with `args` and `command`. -/
+def ioRunLander (dir : String) (args : Array String)
+    (command : Array String := defaultCommandArgs) : IO (Except String Summary × String) :=
+  runLanderM IO.Process.output dir args command
+
+/-- Concrete `IO` validate port: `land-direct --validate COMMIT` in `dir`. -/
+def ioValidatePort (dir : String) (commit : String)
+    (command : Array String := defaultCommandArgs) : IO VbmOrchestrator.Event :=
+  validatePortM IO.Process.output ioReadLogOpt dir commit command
+
+/-- Concrete `IO` push port: `land-direct --push SHA` in `dir`. -/
+def ioPushPort (dir : String) (sha : String)
+    (command : Array String := defaultCommandArgs) : IO VbmOrchestrator.Event :=
+  pushPortM IO.Process.output dir sha command
+
+theorem ioReadLogOpt_eq (p : String) :
+    ioReadLogOpt p = tryReadLogOptM (fun s => IO.FS.readFile s) p := rfl
+
+theorem ioRunLander_eq (dir : String) (args : Array String) (command : Array String) :
+    ioRunLander dir args command = runLanderM IO.Process.output dir args command := rfl
+
+theorem ioValidatePort_eq (dir commit : String) (command : Array String) :
+    ioValidatePort dir commit command =
+      validatePortM IO.Process.output ioReadLogOpt dir commit command := rfl
+
+theorem ioPushPort_eq (dir sha : String) (command : Array String) :
+    ioPushPort dir sha command = pushPortM IO.Process.output dir sha command := rfl
+
+/-- Non-vacuity witness: concrete `IO` wrappers equal their monadic specs at `defaultCommandArgs`. -/
+example :
+    ioReadLogOpt "/tmp/l" = tryReadLogOptM (fun s => IO.FS.readFile s) "/tmp/l" ∧
+    ioRunLander "/w" #[] = runLanderM IO.Process.output "/w" #[] defaultCommandArgs ∧
+    ioValidatePort "/w" "abc" = validatePortM IO.Process.output ioReadLogOpt "/w" "abc" defaultCommandArgs ∧
+    ioPushPort "/w" "abc" = pushPortM IO.Process.output "/w" "abc" defaultCommandArgs :=
+  ⟨rfl, rfl, rfl, rfl⟩
+
 end LungSpec.LanderSteps

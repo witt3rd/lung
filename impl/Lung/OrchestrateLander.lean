@@ -14,19 +14,19 @@ open LeanJson.Compat VbmOrchestrator
 export LungSpec.OrchestrateLanderRead (LandResult LandResult.ofName? Summary Summary.ofJson optStr reportOf blank carried toValidate toPush)
 
 /-- Read a file if present and readable, returning `none` otherwise. -/
-def readLogOpt (p : String) : IO (Option String) :=
-  LungSpec.LanderSteps.tryReadLogOptM (fun s => IO.FS.readFile s) p
+abbrev readLogOpt : String → IO (Option String) :=
+  LungSpec.LanderSteps.ioReadLogOpt
 
 /-- Run the lander in `dir` and read its typed summary; the process's stderr rides along as text. -/
-def runLander (dir : String) (args : Array String) (command : Array String := LungSpec.OrchestrateLanderRead.defaultCommandArgs) : IO (Except String Summary × String) :=
-  LungSpec.LanderSteps.runLanderM IO.Process.output dir args command
+abbrev runLander (dir : String) (args : Array String) (command : Array String := LungSpec.OrchestrateLanderRead.defaultCommandArgs) : IO (Except String Summary × String) :=
+  LungSpec.LanderSteps.ioRunLander dir args command
 
 /-- The validate port: `land-direct --validate COMMIT` in the worktree. -/
-def validatePort (dir : String) (commit : String) (command : Array String := LungSpec.OrchestrateLanderRead.defaultCommandArgs) : IO Event :=
-  LungSpec.LanderSteps.validatePortM IO.Process.output readLogOpt dir commit command
+abbrev validatePort (dir : String) (commit : String) (command : Array String := LungSpec.OrchestrateLanderRead.defaultCommandArgs) : IO Event :=
+  LungSpec.LanderSteps.ioValidatePort dir commit command
 
 /-- The push port: `land-direct --push SHA`, exactly the commit validate returned. -/
-def pushPort (dir : String) (sha : String) (command : Array String := LungSpec.OrchestrateLanderRead.defaultCommandArgs) : IO Event :=
-  LungSpec.LanderSteps.pushPortM IO.Process.output dir sha command
+abbrev pushPort (dir : String) (sha : String) (command : Array String := LungSpec.OrchestrateLanderRead.defaultCommandArgs) : IO Event :=
+  LungSpec.LanderSteps.ioPushPort dir sha command
 
 end Lung.OrchestrateLander
