@@ -40,8 +40,8 @@ abbrev register : System.FilePath → String → String → String → IO Instan
   ioRegister hooks
 
 /-- All instances with their state (running or stopped); binds `entries` and `live` to `LungSpec.InstancesRead.ioList`. -/
-def list (dir : System.FilePath) (live : String → IO Bool := Jnl.writerLive) : IO (Array (Instance × Bool)) :=
-  ioList hooks dir live
+abbrev list : System.FilePath → optParam (String → IO Bool) Jnl.writerLive → IO (Array (Instance × Bool)) :=
+  @ioList hooks
 
 /-! ## The heartbeat (decision 0010; the decisions are `LungSpec.Heartbeat` and `LungSpec.HeartbeatProgress`, this is only I/O)
 
@@ -62,8 +62,8 @@ abbrev readBeat : String → IO (Option Beat) :=
 
 /-- Start the sidecar for a journal this process holds; returns what to call on a clean exit (stop the thread, write the final `ended` beat).
 A process that dies never calls it, which is what makes `ended` mean something. -/
-def startBeat (jr : Jnl.Journal) (journal : String) : IO (IO Unit) :=
-  ioStartBeat hooks jr.count jr.head journal
+abbrev startBeat : Jnl.Journal → String → IO (IO Unit) :=
+  ioStartBeatFrom hooks Jnl.Journal.count Jnl.Journal.head
 
 /-- `ls`: one row per member, the spec's state for each, exit 1 if any alarms (dead, stalled or unknown, and not retired). -/
 abbrev lsRows : System.FilePath → IO UInt32 :=
@@ -74,12 +74,12 @@ abbrev retire : System.FilePath → String → IO Bool :=
   ioRetire hooks
 
 /-- Ask an instance to stop: an inbox item stamped as the owner's stop (`LungSpec.Provenance.stopStamp`), carrying the reason. Refused for an instance that is not running. -/
-def stop (dir : System.FilePath) (id reason : String) (live : String → IO Bool := Jnl.writerLive) : IO (Except String Unit) :=
-  ioStop hooks dir id reason live
+abbrev stop : System.FilePath → String → String → optParam (String → IO Bool) Jnl.writerLive → IO (Except String Unit) :=
+  @ioStop hooks
 
 /-- `stop-all`: the owner's stop to every unretired running member whose journal is below `dir` (`LungSpec.Off.stopTargets` names them; each gets the plain `stop`'s owner-stamped
 envelope). Returns the ids asked. -/
-def stopAll (dir : System.FilePath) (below : String) (live : String → IO Bool := Jnl.writerLive) : IO (List String) :=
-  ioStopAll hooks dir below live
+abbrev stopAll : System.FilePath → String → optParam (String → IO Bool) Jnl.writerLive → IO (List String) :=
+  @ioStopAll hooks
 
 end Lung.Instances

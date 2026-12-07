@@ -31,7 +31,7 @@ Here both the pure projections and the monadic orchestration (`homeM`, `offActiv
   - `envMsM`, `boundsM`, `readBeatM`: read millisecond bounds (`envMsM_none`, `boundsM_default`) and `<journal>.beat` (`readBeatM_none`, `readBeatM_some`).
   - `emitBeatM`, `beatLoopStepM`, `beatLoopM`, `startBeatM`: atomic `<journal>.beat.tmp` -> `<journal>.beat` emission (`emitBeatM_eq`), sidecar sleep/emit step (`beatLoopStepM_wait`, `beatLoopStepM_emit`), and clean-exit finalizer (`startBeatM_eq`).
   - `InstanceHooks`, `mkInstanceHooks`, and `*H` wrappers (`homeH`, `offActiveH`, `entriesH`, `registerH`, `listH`, `boundsH`, `progressVerdictH`, `readBeatH`, `startBeatH`, `lsRowsH`, `retireH`, `stopH`, `stopAllH`): hook-bundle wrappers with equational theorems (`*H_eq`, `mkInstanceHooks_getEnv`, `mkInstanceHooks_fail`) and non-vacuity witnesses (`sampleInstanceHooks`).
-  - `ioInstanceHooks` and `io*` wrappers (`ioHome`, `ioOffActive`, `ioEntries`, `ioRegister`, `ioList`, `ioBounds`, `ioProgressVerdict`, `ioReadBeat`, `ioStartBeat`, `ioLsRows`, `ioRetire`, `ioStop`, `ioStopAll`): `IO` hook-bundle assembly and wrappers with equational theorems (`ioInstanceHooks_fields`, `io*_eq`) and non-vacuity witnesses.
+  - `ioInstanceHooks`, `io*` wrappers (`ioHome`, `ioOffActive`, `ioEntries`, `ioRegister`, `ioList`, `ioBounds`, `ioProgressVerdict`, `ioReadBeat`, `ioStartBeat`, `ioStartBeatFrom`, `ioLsRows`, `ioRetire`, `ioStop`, `ioStopAll`): `IO` hook-bundle assembly and wrappers with equational theorems (`ioInstanceHooks_fields`, `io*_eq`, `ioStartBeatFrom_eq`) and non-vacuity witnesses.
 
 What is **not** proved: that `Lung.Instances` binds real OS filesystem, lock, clock, and inbox ports faithfully (`Lung.InstancesCheck` tests the binary/FS boundary). -/
 namespace LungSpec.InstancesRead
@@ -1275,5 +1275,27 @@ example (h : InstanceHooks IO (_root_.Task (Except IO.Error Unit))) :
     ioReadBeat_eq h "/j", ioStartBeat_eq h (pure 0) (pure "") "/j", ioLsRows_eq h ".",
     ioRetire_eq h "." "solo-0", ioStop_eq h "." "solo-0" "why" h.defaultLive,
     ioStopAll_eq h "." "/below" h.defaultLive⟩
+
+/-! ### Projection-based `IO` wrapper (`ioStartBeatFrom`) -/
+
+/-- `IO` wrapper for `ioStartBeat` taking `countOf` and `headOf` projections so `Lung.Instances.startBeat` is an eta-free `abbrev`. -/
+def ioStartBeatFrom {Jr : Type}
+    (h : InstanceHooks IO (_root_.Task (Except IO.Error Unit)))
+    (countOf : Jr → IO Nat) (headOf : Jr → IO String)
+    (jr : Jr) (journal : String) : IO (IO Unit) :=
+  ioStartBeat h (countOf jr) (headOf jr) journal
+
+theorem ioStartBeatFrom_eq {Jr : Type}
+    (h : InstanceHooks IO (_root_.Task (Except IO.Error Unit)))
+    (countOf : Jr → IO Nat) (headOf : Jr → IO String)
+    (jr : Jr) (journal : String) :
+    ioStartBeatFrom h countOf headOf jr journal =
+      ioStartBeat h (countOf jr) (headOf jr) journal := rfl
+
+/-- Non-vacuity witness for `ioStartBeatFrom_eq`. -/
+example (h : InstanceHooks IO (_root_.Task (Except IO.Error Unit))) :
+    ioStartBeatFrom h (fun _ : Unit => pure 0) (fun _ => pure "") () "/j" =
+      ioStartBeat h (pure 0) (pure "") "/j" :=
+  ioStartBeatFrom_eq h (fun _ : Unit => pure 0) (fun _ => pure "") () "/j"
 
 end LungSpec.InstancesRead
