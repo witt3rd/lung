@@ -56,28 +56,35 @@ def openQueue (dir : System.FilePath) : IO ((String → String → IO Unit) × A
 
 abbrev ofKind := LungSpec.RolesRead.ofKind
 
-private abbrev setupKitHooks :
-    LungSpec.RolesRead.SetupKitWireHooks IO IO.Ref Lung.Py.Sandbox VbmWork.Outcome Lung.Ports.ToolPort Setup :=
-  LungSpec.RolesRead.ioSetupKitHooks
+/-- What a role is built from: the spec's plan of the process (`LungSpec.RoleSetup.plan`: its refusal, or the one role it is, with every directory, number and default),
+delegating hook assembly and orchestration to `LungSpec.RolesRead.ioSetupKitRun`. -/
+abbrev setupKit (lim : Lung.Limits) (vars : Lung.Vars) (noOrient : Bool := false) (noSkills : Bool := false) (reviewerFlag : Bool := false) : IO Setup :=
+  LungSpec.RolesRead.ioSetupKitRun
     @Lung.Instructions.foundSkills
     Lung.Instructions.agentsFiles
     Lung.Py.Sandbox.new
     @Lung.Instructions.orientation
     Lung.Ports.pythonPort
     Setup.mk
-
-/-- What a role is built from: the spec's plan of the process (`LungSpec.RoleSetup.plan`: its refusal, or the one role it is, with every directory, number and default),
-delegating hook assembly and orchestration to `LungSpec.RolesRead.ioSetupKit`. -/
-def setupKit (lim : Lung.Limits) (vars : Lung.Vars) (noOrient : Bool := false) (noSkills : Bool := false) (reviewerFlag : Bool := false) : IO Setup :=
-  LungSpec.RolesRead.ioSetupKit setupKitHooks vars.plan lim.pyMs noOrient noSkills reviewerFlag
+    LungSpec.Mesh.LoadedVars.plan
+    LungSpec.RunLimits.Limits.pyMs
+    lim vars noOrient noSkills reviewerFlag
 
 /-- The run's kit, with its profile's instructions (`LUNG_INSTRUCTIONS`, a file) after the kit's own text. -/
-def setupFor (lim : Lung.Limits) (vars : Lung.Vars := {}) (noOrient : Bool := false) (noSkills : Bool := false) (reviewerFlag : Bool := false) : IO Setup :=
-  LungSpec.RolesRead.ioSetupFor
-    (setupKit lim vars noOrient noSkills reviewerFlag)
-    (·.sysText)
+abbrev setupFor (lim : Lung.Limits) (vars : Lung.Vars := {}) (noOrient : Bool := false) (noSkills : Bool := false) (reviewerFlag : Bool := false) : IO Setup :=
+  LungSpec.RolesRead.ioSetupForKit
+    @Lung.Instructions.foundSkills
+    Lung.Instructions.agentsFiles
+    Lung.Py.Sandbox.new
+    @Lung.Instructions.orientation
+    Lung.Ports.pythonPort
+    Setup.mk
+    LungSpec.Mesh.LoadedVars.plan
+    LungSpec.RunLimits.Limits.pyMs
+    Setup.sysText
     (fun s t => { s with sysText := t })
-    (vars.get "LUNG_INSTRUCTIONS")
+    Lung.Vars.get
+    lim vars noOrient noSkills reviewerFlag
 
 /-- The verifier's checks for this run: the role's members, and whatever the environment asks for. -/
 def gateFromEnv (work : String) (members : Option Lung.Verifier.Members) (get : String → IO (Option String) := fun k => (IO.getEnv k : IO (Option String))) : IO (Option Lung.Verifier.Cfg × Nat) :=
@@ -100,11 +107,15 @@ def printMetrics (env : Lung.Interp.Env) : IO Unit :=
     env.stats
     env.store
 
-private abbrev buildEnvHooks :
-    LungSpec.RolesRead.BuildEnvWireHooks IO IO.Ref Lung.Ports.ToolPort Lung.Py.Sandbox Lung.Limits Lung.Models.Route
-      Lung.Jnl.Journal Lung.Reasoning.Cfg Lung.Interp.Stats Lung.Spend.Ctx VbmWork.Outcome Lung.Verifier.Members
-      Lung.Verifier.Cfg Lung.InboxPort.Backend Lung.Memory.Transport UInt8 USize Lung.Interp.Env Profile :=
-  LungSpec.RolesRead.ioBuildEnvHooks
+/-- The environment a run works in: the store, the tools, the journal, the limits and the switches. `intent` is the item's
+**INTENT** — the first message of the run, as it was given — which a money checkpoint hands to the decision model
+(`LungSpec.SpendQuestions.taskKey`): the request as it was given, never the agent's account of itself. -/
+abbrev buildEnv (lim : Lung.Limits) (route : Lung.Models.Route) (base key : String) (setup : Setup) (texts : Array String)
+    (jr : Lung.Jnl.Journal) (jpath : String) (seen : List String) (crashN : Option Nat)
+    (intent : String := "") (get : String → IO (Option String) := fun k => (IO.getEnv k : IO (Option String)))
+    (mem : Option LungSpec.MemoryWiring.Wiring := none) (priorNotes : Nat := 0) (sessionFlag : Bool := false) (chatFlag : Bool := false) :
+    IO (Lung.Interp.Env × Profile) :=
+  LungSpec.RolesRead.ioBuildEnvRun
     Lung.Reasoning.start
     Lung.Verifier.Cfg.mk
     @Lung.Store.put
@@ -127,15 +138,11 @@ private abbrev buildEnvHooks :
     LungSpec.Policy.Route.copilot
     Lung.Interp.Env.mk
     @Lung.Interp.profileOf
-
-/-- The environment a run works in: the store, the tools, the journal, the limits and the switches. `intent` is the item's
-**INTENT** — the first message of the run, as it was given — which a money checkpoint hands to the decision model
-(`LungSpec.SpendQuestions.taskKey`): the request as it was given, never the agent's account of itself. -/
-def buildEnv (lim : Lung.Limits) (route : Lung.Models.Route) (base key : String) (setup : Setup) (texts : Array String)
-    (jr : Lung.Jnl.Journal) (jpath : String) (seen : List String) (crashN : Option Nat)
-    (intent : String := "") (get : String → IO (Option String) := fun k => (IO.getEnv k : IO (Option String)))
-    (mem : Option LungSpec.MemoryWiring.Wiring := none) (priorNotes : Nat := 0) (sessionFlag : Bool := false) (chatFlag : Bool := false) :
-    IO (Lung.Interp.Env × Profile) :=
-  LungSpec.RolesRead.ioBuildEnv buildEnvHooks lim route base key
-    setup.ports setup.sysText setup.members setup.pump setup.sandbox setup.stop setup.reviewer
-    texts jr jpath seen crashN intent get mem priorNotes sessionFlag chatFlag
+    Setup.ports
+    Setup.sysText
+    Setup.members
+    Setup.pump
+    Setup.sandbox
+    Setup.stop
+    Setup.reviewer
+    lim route base key setup texts jr jpath seen crashN intent get mem priorNotes sessionFlag chatFlag
