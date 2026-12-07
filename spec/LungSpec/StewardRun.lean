@@ -654,6 +654,43 @@ def initiativeHasOpenItems (items : List ItemMeta) (initId : String) : Bool :=
 def isMechanicalBlock (kind : String) : Bool :=
   kind == "runFailed" || kind == "readOnlyPath" || kind == "providerStall" || kind == "redBase"
 
+/-- Kernel-reducible substring check: whether `sub` occurs anywhere in `s`. -/
+def containsSubstr (s sub : String) : Bool :=
+  let subl := sub.toList
+  let rec go : List Char → Bool
+    | [] => subl.isEmpty
+    | xs@(_ :: rest) => subl.isPrefixOf xs || go rest
+  go s.toList
+
+/-- Whether `slug` is already a decomposition child (contains `"-part-"`). -/
+def isDecompositionChild (slug : String) : Bool :=
+  containsSubstr slug "-part-"
+
+/-- Outcome kinds eligible for automatic oversized-item decomposition after retry. -/
+def isDecomposableBlockKind (kind : String) : Bool :=
+  kind == "fuse" || kind == "checksFailed" || kind == "runFailed"
+
+/-- Decision for an item blocked after retry: `.decompose` cancels the oversized item (triggering 0042 dep pruning)
+    and emits a single focused decomposition plan wave; `.escalate` opens an owner ask. -/
+inductive AutoDecomposeDecision where
+  | decompose
+  | escalate
+  deriving DecidableEq, Repr
+
+/-- Pure decision rule: when an item is blocked after retry (`afterRetry = true`) with `kind ∈ {"fuse", "checksFailed", "runFailed"}`,
+    `files.length > 1`, and `slug` does not already contain `"-part-"` (never decomposed twice), return `.decompose`;
+    otherwise (already a decomposition child, single-file, not after retry, or other kind) return `.escalate`. -/
+def autoDecomposeDecision (slug kind : String) (files : List String) (afterRetry : Bool := true) : AutoDecomposeDecision :=
+  if afterRetry && isDecomposableBlockKind kind && files.length > 1 && !isDecompositionChild slug then
+    .decompose
+  else
+    .escalate
+
+/-- Deterministic planning task id for an automatic decomposition wave. -/
+def decomposePlanTaskId (iniSlug itemSlug : String) : String :=
+  if iniSlug.isEmpty then s!"plan-decompose-{itemSlug}"
+  else s!"plan-{iniSlug}-decompose-{itemSlug}"
+
 /-- Strip dependencies that have already landed so `lung-dispatch` never holds an unblocked item on an older blocked attempt. -/
 def stripLandedDeps (deps landed : List String) : List String :=
   deps.filter fun d => !landed.contains d
@@ -1095,6 +1132,44 @@ def encodePlanPoolBody (wi : WakeInput) (ini : InitiativeMeta) (taskId replyTo :
     ("keys", Json.arr #[.str s!"plan:{ini.slug}"]),
     ("deps", Json.arr #[]),
     ("priority", toJson ini.priority),
+    ("reply_to", .str replyTo),
+    ("class", .str "impl"),
+    ("needs", Json.arr #[.str "lean"]),
+    ("retries", toJson 1),
+    ("task_kind", .str "plan_wave")
+  ]
+  let goalF := if ini.goalSlug == "" then [] else [("goal", .str ini.goalSlug)]
+  let initF := [("initiative", .str ini.slug)]
+  Json.mkObj (base ++ goalF ++ initF)
+
+/-- Encode a focused decomposition planning task pool body for an oversized item (`files.length > 1`)
+    that blocked after retry, instructing the planner to split it into single-file/single-area
+    `<slug>-part-<n>` items with explicit `deps`. -/
+def encodeDecomposePlanPoolBody (wi : WakeInput) (ini : InitiativeMeta) (item : ItemMeta)
+    (blockKind taskId replyTo : String) : Json :=
+  let projSlug := stewardProjectSlug wi.wake.steward
+  let planPath := planFilePath taskId
+  let filesStr := ", ".intercalate item.entry.files
+  let depsStr := if item.entry.deps.isEmpty then "none" else ", ".intercalate item.entry.deps
+  let intent :=
+    s!"AUTO-DECOMPOSE OVERSIZED BLOCKED ITEM '{item.entry.id}' (block_kind={blockKind}, files=[{filesStr}], deps=[{depsStr}]): " ++
+    s!"This multi-file item blocked after retry and was cancelled (triggering 0042 dep pruning). " ++
+    s!"Emit a single focused decomposition plan wave at '{planPath}' splitting '{item.entry.title}' into smaller single-file/single-area items " ++
+    s!"using '-part-1', '-part-2', ... suffixes on '{item.entry.id}' (e.g. '{item.entry.id}-part-1') with explicit 'deps' between parts. " ++
+    s!"Preserve initiative '{ini.slug}' (initiative_id={ini.initiativeId}, project_id={wi.projectId}, goal='{ini.goalSlug}'). " ++
+    "Leave the JSON file in the worktree and call finish(done); do NOT run git commit."
+  let doneWhen := s!"Typed JSON decomposition plan {planPath} written for {item.entry.id}, zero warnings, Tier 1 green"
+  let base : List (String × Json) := [
+    ("project", .str projSlug),
+    ("project_id", .str wi.projectId),
+    ("item_id", .str item.itemId),
+    ("title", .str s!"Decompose oversized item {item.entry.id} ({ini.slug})"),
+    ("intent", .str intent),
+    ("done_when", .str doneWhen),
+    ("files", .str planPath),
+    ("keys", Json.arr #[.str s!"plan:{ini.slug}", .str s!"decompose:{item.entry.id}"]),
+    ("deps", Json.arr #[]),
+    ("priority", toJson item.entry.priority),
     ("reply_to", .str replyTo),
     ("class", .str "impl"),
     ("needs", Json.arr #[.str "lean"]),
@@ -1795,54 +1870,170 @@ def sendPlanTaskNext {m : Type → Type} [Monad m] (p : Ports m) (wi : WakeInput
     | .ok (some _) => pure (.ok (some taskId))
     | .ok none => sendPlanTaskNext p wi ini (gen + 1) wiringOnly deadlockedPairs fuel
 
-/-- Dispatch planning tasks sequentially for selected initiatives, enforcing `WaveProgressGate` (decision 0085)
-    and ready-on-blocked dependency deadlock handling:
+/-- Build a 7-part `lung.asks` row when an item blocked after retry cannot be auto-decomposed
+    (already a `-part-` decomposition child or single-file) and must escalate to the owner. -/
+def blockedAfterRetryAskToRow (ctx : StewardAskPersist.AskContext) (itm : ItemMeta) (blockKind : String) :
+    StewardAskPersist.AskPersistRow :=
+  let tkey := s!"steward:{ctx.projectId}:blocked_after_retry:{itm.entry.id}"
+  let aid := uuidFromTag s!"ask:{ctx.projectId}:{tkey}"
+  let reasonNote :=
+    if isDecompositionChild itm.entry.id then "already a decomposition child (-part-)"
+    else if itm.entry.files.length <= 1 then "single-file item cannot be split further"
+    else s!"block kind '{blockKind}' is not auto-decomposable"
+  { askId := aid
+    tenantId := ctx.tenantId
+    projectId := ctx.projectId
+    question := s!"Item '{itm.entry.id}' blocked after retry ({blockKind}; {reasonNote}); intervene, re-scope, or cancel?"
+    reasonCode := "blocked_after_retry"
+    whyYours := s!"Automatic decomposition does not apply ({reasonNote}), so owner judgment is needed."
+    worstConsequence :=
+      { likelihood := "certain"
+        severity := "medium"
+        reversibility := "undoable"
+        summary := s!"Item '{itm.entry.id}' and any downstream dependents remain stalled." }
+    options :=
+      [ { id := "intervene_or_rescope", label := "Investigate, re-scope, or cancel manually", recommended := true }
+      , { id := "decline_and_park", label := "Keep item parked", recommended := false } ]
+    silenceDefault := .wait
+    controls := ["intervene_or_rescope", "decline_and_park"]
+    evidenceRefs :=
+      [ ("project_id", ctx.projectId)
+      , ("steward_identity_id", ctx.stewardIdentityId)
+      , ("wake_id", ctx.wakeId)
+      , ("ask_kind", "blocked_after_retry")
+      , ("item_slug", itm.entry.id)
+      , ("block_kind", blockKind) ]
+    status := .open
+    stage := .proposed
+    floored := false
+    priorityRank := 1
+    threadKey := tkey }
+
+/-- Triage items that blocked after retry (`Requeue.isRetry r.id = true`):
+    - If `autoDecomposeDecision` returns `.decompose`: cancels the oversized item (`status = "cancelled"`,
+      triggering 0042 dep pruning) and emits a single focused decomposition plan wave (`decomposePlanTaskId`)
+      unless already in `snapIds`.
+    - If `.escalate`: records the `(itm, r.kind)` pair for owner ask escalation.
+    Returns `(cancelledSlugs, decomposePlanTaskIds, escalatedPairs)`. -/
+def triageBlockedAfterRetry {m : Type → Type} [Monad m] (p : Ports m) (wi : WakeInput)
+    (initiatives : List InitiativeMeta) (items : List ItemMeta) (snapIds : List String) :
+    List BlockDigest.Row → List String → List String → List (ItemMeta × String) →
+    m (Except (String × Nat) (List String × List String × List (ItemMeta × String)))
+  | [], cancelled, plans, escalated => pure (.ok (cancelled, plans, escalated))
+  | r :: rest, cancelled, plans, escalated => do
+    if BlockDigest.isBlocked r && Requeue.isRetry r.id then
+      match items.find? (·.entry.id == r.id) with
+      | none => triageBlockedAfterRetry p wi initiatives items snapIds rest cancelled plans escalated
+      | some itm =>
+        if itm.status == "cancelled" || itm.status == "landed" then
+          triageBlockedAfterRetry p wi initiatives items snapIds rest cancelled plans escalated
+        else
+          match autoDecomposeDecision r.id r.kind itm.entry.files true with
+          | .escalate =>
+            triageBlockedAfterRetry p wi initiatives items snapIds rest cancelled plans (escalated ++ [(itm, r.kind)])
+          | .decompose =>
+            match ← p.updateItemStatus wi.projectId itm.entry.id "cancelled" with
+            | .error e => pure (.error (e.message, e.exit))
+            | .ok () =>
+              let ini := (initiatives.find? (·.initiativeId == itm.initiativeId)).getD
+                ⟨itm.initiativeId, itm.initiativeSlug, itm.initiativeSlug, "", "active", "plan_items", "", itm.entry.priority, itm.goalSlug, "", 0⟩
+              let taskId := decomposePlanTaskId ini.slug itm.entry.id
+              if snapIds.contains taskId || plans.contains taskId then
+                triageBlockedAfterRetry p wi initiatives items snapIds rest (cancelled ++ [itm.entry.id]) plans escalated
+              else
+                let body := encodeDecomposePlanPoolBody wi ini itm r.kind taskId wi.wake.steward
+                match ← p.sendPool wi.poolQueue taskId body.compress 0 with
+                | .error e => pure (.error (e.message, e.exit))
+                | .ok (some _) =>
+                  triageBlockedAfterRetry p wi initiatives items snapIds rest (cancelled ++ [itm.entry.id]) (plans ++ [taskId]) escalated
+                | .ok none =>
+                  triageBlockedAfterRetry p wi initiatives items snapIds rest (cancelled ++ [itm.entry.id]) plans escalated
+    else
+      triageBlockedAfterRetry p wi initiatives items snapIds rest cancelled plans escalated
+
+/-- Find the first deadlocked upstream item in `pairs` that blocked after retry and qualifies for `.decompose`. -/
+def findDecomposableDeadlockTarget (items : List ItemMeta) (allBlocked : List BlockDigest.Row)
+    (pairs : List DeadlockedPair) : Option (ItemMeta × String) :=
+  pairs.findSome? fun dp =>
+    match items.find? (·.entry.id == dp.blockedDepSlug) with
+    | none => none
+    | some bm =>
+      if Requeue.isRetry bm.entry.id then
+        match allBlocked.find? (·.id == bm.entry.id) with
+        | none => none
+        | some br =>
+          if autoDecomposeDecision bm.entry.id br.kind bm.entry.files true == .decompose then
+            some (bm, br.kind)
+          else none
+      else none
+
+/-- Dispatch planning tasks sequentially for selected initiatives, enforcing `WaveProgressGate` (decision 0085),
+    ready-on-blocked dependency deadlock handling, and oversized-item auto-decomposition:
+    - If `classifyInitiativeBacklog` is `.deadlocked pairs` and a deadlocked dep blocked after retry qualifies for
+      `autoDecomposeDecision = .decompose`, cancels the oversized item (triggering 0042 dep pruning) and emits a
+      single focused decomposition plan wave instead of a generic deadlock ask.
     - If `classifyInitiativeBacklog` is `.deadlocked pairs` and the same deadlock persisted across 2 consecutive wakes
       (`isPersistentDeadlock`), skips blind `plan-*` emission and queues a `depDeadlock:{ini.slug}:{compact}` ask.
     - If `.deadlocked pairs` on first detection, includes exact `ready_slug -> blocked_dep_slug` pairs in the planning brief. -/
 def dispatchPlanTasks {m : Type → Type} [Monad m] (p : Ports m) (wi : WakeInput)
     (items : List ItemMeta) (allOutcomeIds : List String) (st : EffectStats)
-    (landed : List String := []) (lastReportedStatus : String := "") :
+    (landed : List String := []) (lastReportedStatus : String := "")
+    (allBlocked : List BlockDigest.Row := []) :
     List InitiativeMeta → m (Except (String × Nat) EffectStats)
   | [] => pure (.ok st)
   | ini :: rest => do
     let deadPairs := match classifyInitiativeBacklog items landed ini with
       | .deadlocked pairs => pairs
       | _ => []
+    match findDecomposableDeadlockTarget items allBlocked deadPairs with
+    | some (bm, bkind) =>
+      match ← p.updateItemStatus wi.projectId bm.entry.id "cancelled" with
+      | .error e => pure (.error (e.message, e.exit))
+      | .ok () =>
+        let taskId := decomposePlanTaskId ini.slug bm.entry.id
+        let body := encodeDecomposePlanPoolBody wi ini bm bkind taskId wi.wake.steward
+        match ← p.sendPool wi.poolQueue taskId body.compress 0 with
+        | .error e => pure (.error (e.message, e.exit))
+        | .ok (some _) =>
+          let st' := { st with planDispatched := st.planDispatched ++ [taskId] }
+          dispatchPlanTasks p wi items allOutcomeIds st' landed lastReportedStatus allBlocked rest
+        | .ok none =>
+          dispatchPlanTasks p wi items allOutcomeIds st landed lastReportedStatus allBlocked rest
+    | none =>
     if !deadPairs.isEmpty && isPersistentDeadlock lastReportedStatus ini.slug deadPairs then
       let st' := { st with actions := st.actions ++ [.askOwner (.circuitOpen s!"depDeadlock:{ini.slug}:{formatDeadlockedPairsCompact deadPairs}")] }
-      dispatchPlanTasks p wi items allOutcomeIds st' landed lastReportedStatus rest
+      dispatchPlanTasks p wi items allOutcomeIds st' landed lastReportedStatus allBlocked rest
     else
       match initiativeWaveDecision items allOutcomeIds ini with
       | .pauseAndAsk _ =>
         let st' := { st with actions := st.actions ++ [.askOwner (.circuitOpen s!"antiSpin:{ini.slug}")] }
-        dispatchPlanTasks p wi items allOutcomeIds st' landed lastReportedStatus rest
+        dispatchPlanTasks p wi items allOutcomeIds st' landed lastReportedStatus allBlocked rest
       | .planWiringOnly =>
         let priorWiring := (allOutcomeIds.filter fun id => id.startsWith s!"plan-{ini.slug}-wiring").length
         match ← sendPlanTaskNext p wi ini priorWiring true deadPairs 16 with
         | .error err => pure (.error err)
         | .ok (some taskId) =>
           let st' := { st with planDispatched := st.planDispatched ++ [taskId] }
-          dispatchPlanTasks p wi items allOutcomeIds st' landed lastReportedStatus rest
+          dispatchPlanTasks p wi items allOutcomeIds st' landed lastReportedStatus allBlocked rest
         | .ok none =>
-          dispatchPlanTasks p wi items allOutcomeIds st landed lastReportedStatus rest
+          dispatchPlanTasks p wi items allOutcomeIds st landed lastReportedStatus allBlocked rest
       | .planNormal =>
         let priorCount := (allOutcomeIds.filter fun id => id.startsWith s!"plan-{ini.slug}-").length
         match ← sendPlanTaskNext p wi ini priorCount false deadPairs 16 with
         | .error err => pure (.error err)
         | .ok (some taskId) =>
           let st' := { st with planDispatched := st.planDispatched ++ [taskId] }
-          dispatchPlanTasks p wi items allOutcomeIds st' landed lastReportedStatus rest
+          dispatchPlanTasks p wi items allOutcomeIds st' landed lastReportedStatus allBlocked rest
         | .ok none =>
-          dispatchPlanTasks p wi items allOutcomeIds st landed lastReportedStatus rest
+          dispatchPlanTasks p wi items allOutcomeIds st landed lastReportedStatus allBlocked rest
 
 /-- Perform steward effects sequentially (structurally recursive on `effects`). -/
 def performEffects {m : Type → Type} [Monad m] (p : Ports m) (wi : WakeInput) (nowIso : String)
     (items : List ItemMeta) (initiatives : List InitiativeMeta) (snapIds allOutcomeIds landed : List String)
     (planFacts queueFacts : Json) (idx : Nat) (st : EffectStats) :
-    List StewardWakes.Effect → (planSlots : Nat := 1) → (lastReportedStatus : String := "") → m (Except (String × Nat) EffectStats)
-  | [], _, _ => pure (.ok st)
-  | .shadowProposal action :: rest, planSlots, lastReportedStatus => do
+    List StewardWakes.Effect → (planSlots : Nat := 1) → (lastReportedStatus : String := "") → (allBlocked : List BlockDigest.Row := []) → m (Except (String × Nat) EffectStats)
+  | [], _, _, _ => pure (.ok st)
+  | .shadowProposal action :: rest, planSlots, lastReportedStatus, allBlocked => do
     let prop : ShadowProposal := {
       proposalId := uuidFromTag s!"proposal:{wi.projectId}:{wi.wake.idempotencyKey}:{idx}"
       projectId := wi.projectId
@@ -1858,9 +2049,9 @@ def performEffects {m : Type → Type} [Monad m] (p : Ports m) (wi : WakeInput) 
     match ← p.writeProposal prop with
     | .ok () =>
       let st' := { st with actions := st.actions ++ [action], proposalsWritten := st.proposalsWritten + 1 }
-      performEffects p wi nowIso items initiatives snapIds allOutcomeIds landed planFacts queueFacts (idx + 1) st' rest planSlots lastReportedStatus
+      performEffects p wi nowIso items initiatives snapIds allOutcomeIds landed planFacts queueFacts (idx + 1) st' rest planSlots lastReportedStatus allBlocked
     | .error msg => pure (.error (s!"lung-steward: writeProposal: {msg}", QueueCli.exitRefused))
-  | .sendToPool entry files addr :: rest, planSlots, lastReportedStatus => do
+  | .sendToPool entry files addr :: rest, planSlots, lastReportedStatus, allBlocked => do
     let replyTo := addr.replyTo.getD wi.wake.steward
     let body := match items.find? (·.entry.id == entry) with
       | some m => encodePoolBody wi m.itemId entry m.entry.title files m.entry.deps m.entry.priority m.goalSlug m.initiativeSlug replyTo none landed
@@ -1872,22 +2063,22 @@ def performEffects {m : Type → Type} [Monad m] (p : Ports m) (wi : WakeInput) 
       | .error e => pure (.error (e.message, e.exit))
       | .ok () =>
         let st' := { st with actions := st.actions ++ [.submit entry files], dispatched := st.dispatched ++ [entry] }
-        performEffects p wi nowIso items initiatives snapIds allOutcomeIds landed planFacts queueFacts (idx + 1) st' rest planSlots lastReportedStatus
-  | .stewardAction .plan :: rest, planSlots, lastReportedStatus => do
+        performEffects p wi nowIso items initiatives snapIds allOutcomeIds landed planFacts queueFacts (idx + 1) st' rest planSlots lastReportedStatus allBlocked
+  | .stewardAction .plan :: rest, planSlots, lastReportedStatus, allBlocked => do
     let activePlanCount := (snapIds.filter isPlanTaskId).length
     let maxNewPlans := min maxConcurrentPlanTasks planSlots - activePlanCount
     let selected := selectPlanningInitiatives initiatives items landed snapIds maxNewPlans
     let selected := if selected.isEmpty && maxNewPlans > 0 then selectRecoveryPlanningInitiatives initiatives items landed snapIds maxNewPlans else selected
-    match ← dispatchPlanTasks p wi items allOutcomeIds { st with actions := st.actions ++ [.plan] } landed lastReportedStatus selected with
+    match ← dispatchPlanTasks p wi items allOutcomeIds { st with actions := st.actions ++ [.plan] } landed lastReportedStatus allBlocked selected with
     | .error err => pure (.error err)
     | .ok st' =>
-      performEffects p wi nowIso items initiatives snapIds allOutcomeIds landed planFacts queueFacts (idx + 1) st' rest planSlots lastReportedStatus
-  | .stewardAction action :: rest, planSlots, lastReportedStatus =>
-    performEffects p wi nowIso items initiatives snapIds allOutcomeIds landed planFacts queueFacts (idx + 1) { st with actions := st.actions ++ [action] } rest planSlots lastReportedStatus
-  | .postDelayedWake nextW delay :: rest, planSlots, lastReportedStatus => do
+      performEffects p wi nowIso items initiatives snapIds allOutcomeIds landed planFacts queueFacts (idx + 1) st' rest planSlots lastReportedStatus allBlocked
+  | .stewardAction action :: rest, planSlots, lastReportedStatus, allBlocked =>
+    performEffects p wi nowIso items initiatives snapIds allOutcomeIds landed planFacts queueFacts (idx + 1) { st with actions := st.actions ++ [action] } rest planSlots lastReportedStatus allBlocked
+  | .postDelayedWake nextW delay :: rest, planSlots, lastReportedStatus, allBlocked => do
     let wJson := encodeWake wi nextW
     match ← p.sendInbox wi.stewardInbox nextW.idempotencyKey wJson.compress delay with
-    | .ok _ => performEffects p wi nowIso items initiatives snapIds allOutcomeIds landed planFacts queueFacts idx { st with successorPosted := true } rest planSlots lastReportedStatus
+    | .ok _ => performEffects p wi nowIso items initiatives snapIds allOutcomeIds landed planFacts queueFacts idx { st with successorPosted := true } rest planSlots lastReportedStatus allBlocked
     | .error e => pure (.error (e.message, e.exit))
 
 /-- Blocked rows for `kind` that are newer than `(lastSeenAtUs, lastSeenMsgId)` (or `lastSeenMsgId` when `lastSeenAtUs = 0`) when `patternItems.length ≥ 2`, so historical outcomes already at or before the cursor are never replayed via `N*psql` on remote Postgres. -/
@@ -2303,24 +2494,29 @@ def runWakeJson {m : Type → Type} [Monad m] (p : Ports m) (wakeRaw : String) (
   let spend := allDecodedRows.map fun r =>
     ({ «at» := r.atUs / 1000000, project := wi.projectId, pico := r.spentPico } : Charter.Spend)
 
-  let (itemMetas, initiatives, healed, importedPlans, planAssessments, deliverablesRecorded) ← match mode with
-    | .shadow => pure (itemMetas, initiatives, [], [], [], 0)
+  let (itemMetas, initiatives, healed, decomposePlans, retryEscalations, importedPlans, planAssessments, deliverablesRecorded) ← match mode with
+    | .shadow => pure (itemMetas, initiatives, [], [], [], [], [], 0)
     | .live =>
       let hs ← match ← syncOutcomesAndHeal p wi itemMetas allBlocked allLanded (curAtUs, curMsgId) freshRows [] with
         | .ok hs => pure hs
         | .error (msg, code) => do p.errLine msg; return code
       -- Reflect freshly-synced landed/blocked statuses in memory so selectPlanningInitiatives & importLandedPlans see post-sync state on the same wake
-      let syncedMetas := itemMetas.map fun m =>
+      let syncedMetas0 := itemMetas.map fun m =>
         if freshRows.any fun r => r.id == m.entry.id && BlockDigest.isLanded r then { m with status := "landed" }
         else if freshRows.any fun r => r.id == m.entry.id && BlockDigest.isBlocked r && m.status != "landed" then { m with status := "blocked" }
         else m
+      let (cancelledSlugs, decPlans, escPairs) ← match ← triageBlockedAfterRetry p wi initiatives syncedMetas0 snapQueued freshRows [] [] [] with
+        | .ok res => pure res
+        | .error (msg, code) => do p.errLine msg; return code
+      let syncedMetas := syncedMetas0.map fun m =>
+        if cancelledSlugs.contains m.entry.id then { m with status := "cancelled" } else m
       let (metas', inits', imps, asms) ← match ← importLandedPlans p wi initiatives syncedMetas outcomeJsons freshRows [] [] with
         | .ok res => pure res
         | .error (msg, code) => do p.errLine msg; return code
       let delivCount ← match ← recordLandedDeliverables p wi metas' allLanded outcomeJsons freshRows 0 with
         | .ok n => pure n
         | .error (msg, code) => do p.errLine msg; return code
-      pure (metas', inits', hs, imps, asms, delivCount)
+      pure (metas', inits', hs, decPlans, escPairs, imps, asms, delivCount)
 
   let landedEarlier := itemMetas.filterMap fun m => if m.status == "landed" then some m.entry.id else none
   let blockedEarlier := itemMetas.filterMap fun m => if m.status == "blocked" then some m.entry.id else none
@@ -2390,7 +2586,8 @@ def runWakeJson {m : Type → Type} [Monad m] (p : Ports m) (wakeRaw : String) (
   let landedIds := StewardPlan.landedIds planInputs
   let allOutcomeIds := allDecodedRows.map (·.id)
   let planSlots := freeSlots - queued.length
-  let effStats0 ← match ← performEffects p wi nowIso itemMetas initiatives snapQueued allOutcomeIds landedIds planFacts queueFacts 0 {} effects planSlots lastReportedStatus with
+  let initStats : EffectStats := { planDispatched := decomposePlans }
+  let effStats0 ← match ← performEffects p wi nowIso itemMetas initiatives snapQueued allOutcomeIds landedIds planFacts queueFacts 0 initStats effects planSlots lastReportedStatus allBlocked with
     | .error (msg, code) => do p.errLine msg; return code
     | .ok res => pure res
   let effStats ← match mode with
@@ -2403,7 +2600,7 @@ def runWakeJson {m : Type → Type} [Monad m] (p : Ports m) (wakeRaw : String) (
       let extraPlanBudget := min (maxConcurrentPlanTasks - activePlans) spare
       if effStats0.planDispatched.isEmpty && extraPlanBudget > 0 && !effects.isEmpty && (!effStats0.dispatched.isEmpty || !queued.isEmpty) then
         let extraInis := selectPlanningInitiativesWithRecovery initiatives itemMetas landedIds (snapQueued ++ effStats0.dispatched) extraPlanBudget
-        match ← dispatchPlanTasks p wi itemMetas allOutcomeIds effStats0 landedIds lastReportedStatus extraInis with
+        match ← dispatchPlanTasks p wi itemMetas allOutcomeIds effStats0 landedIds lastReportedStatus allBlocked extraInis with
         | .error (msg, code) => do p.errLine msg; return code
         | .ok res => pure res
       else pure effStats0
@@ -2429,13 +2626,21 @@ def runWakeJson {m : Type → Type} [Monad m] (p : Ports m) (wakeRaw : String) (
           | _ => none
         else none
       StewardAskPersist.dedupRows existingAsks raw
+  let retryEscalationAsks : List StewardAskPersist.AskPersistRow :=
+    match mode with
+    | .shadow => []
+    | .live =>
+      let raw := retryEscalations.filterMap fun (itm, bkind) =>
+        let row := blockedAfterRetryAskToRow askCtx itm bkind
+        if StewardAskPersist.hasOpenAsk existingAsks row.threadKey then none else some row
+      StewardAskPersist.dedupRows existingAsks raw
   let newAsks := match mode with
     | .shadow => []
     | .live =>
       let planActions := effStats.actions.filter fun
         | .askOwner (.circuitOpen k) => !k.startsWith "depDeadlock:"
         | _ => true
-      StewardAskPersist.dedupRows existingAsks (deadlockAsks ++ StewardAskPersist.persistPlanAsks askCtx existingAsks planActions)
+      StewardAskPersist.dedupRows existingAsks (deadlockAsks ++ retryEscalationAsks ++ StewardAskPersist.persistPlanAsks askCtx existingAsks planActions)
   let asksWritten ← match ← persistAsks p newAsks 0 with
     | .ok n => pure n
     | .error (msg, code) => do p.errLine msg; return code
@@ -5064,9 +5269,9 @@ theorem classifyInitiativeBacklog_ready_on_blocked_is_deadlocked
   let readyItem : ItemMeta := ⟨⟨"it-ready", "Ready downstream", ["b.lean"], ["dep-blk"], 2, "", "", ""⟩, "i-rdy", "ready", true, "u1", "init-dl", "g-1"⟩
   let items := [blkDep, readyItem]
   let pair : DeadlockedPair := { readySlug := "it-ready", blockedDepSlug := "dep-blk" }
-  let logWake1 := ((dispatchPlanTasks (tracePorts) sampleWakeInput items [] {} [] "" [ini]).run []).2
+  let logWake1 := ((dispatchPlanTasks (tracePorts) sampleWakeInput items [] {} [] "" [] [ini]).run []).2
   let persistentStatus := s!"healthy|ready=0|blocked=1|asks=0|{deadlockCursorTag ini.slug [pair]}"
-  let resWake2 := (dispatchPlanTasks (tracePorts) sampleWakeInput items [] {} [] persistentStatus [ini]).run []
+  let resWake2 := (dispatchPlanTasks (tracePorts) sampleWakeInput items [] {} [] persistentStatus [] [ini]).run []
   let askCtx : StewardAskPersist.AskContext := ⟨"t1", "p1", "s1", "w2"⟩
   let askRow := depDeadlockAskToRow askCtx ini [pair]
   let planBody := encodePlanPoolBody sampleWakeInput ini "plan-init-dl-0" "steward_lung" false [pair]
@@ -5092,5 +5297,80 @@ theorem witness_classifyInitiativeBacklog_ready_on_blocked :
     classifyInitiativeBacklog [blkDep, readyItem] [] ini = .deadlocked [pair] ∧
     classifyInitiativeBacklog [blkDep, readyItem] [] ini ≠ .emptyBacklog := by
   decide +kernel
+
+/-! ## Auto-decompose decision & termination theorems + non-vacuity witnesses -/
+
+/-- Termination theorem (`no_double_decompose`): any item whose slug already contains `"-part-"`
+    (`isDecompositionChild slug = true`) always evaluates to `.escalate` (never `.decompose`),
+    regardless of `kind`, `files`, or `afterRetry`. -/
+theorem no_double_decompose (slug kind : String) (files : List String) (afterRetry : Bool)
+    (hchild : isDecompositionChild slug = true) :
+    autoDecomposeDecision slug kind files afterRetry = .escalate ∧
+    autoDecomposeDecision slug kind files afterRetry ≠ .decompose := by
+  unfold autoDecomposeDecision
+  simp [hchild]
+
+/-- Single-file (or zero-file) items cannot be decomposed further and always evaluate to `.escalate`. -/
+theorem autoDecomposeDecision_single_file_escalates (slug kind : String) (files : List String) (afterRetry : Bool)
+    (hsingle : files.length ≤ 1) :
+    autoDecomposeDecision slug kind files afterRetry = .escalate := by
+  unfold autoDecomposeDecision
+  have hgt : ¬(files.length > 1) := Nat.not_lt.mpr hsingle
+  simp [hgt]
+
+/-- Soundness: `autoDecomposeDecision` returns `.decompose` only when `afterRetry = true`,
+    `kind ∈ {"fuse", "checksFailed", "runFailed"}`, `files.length > 1`, and `slug` does not contain `"-part-"`. -/
+theorem autoDecomposeDecision_decompose_sound (slug kind : String) (files : List String) (afterRetry : Bool)
+    (h : autoDecomposeDecision slug kind files afterRetry = .decompose) :
+    afterRetry = true ∧ isDecomposableBlockKind kind = true ∧ files.length > 1 ∧ isDecompositionChild slug = false := by
+  unfold autoDecomposeDecision at h
+  split at h
+  · rename_i cond
+    simp only [Bool.and_eq_true, Bool.not_eq_true', decide_eq_true_eq] at cond
+    exact ⟨cond.1.1.1, cond.1.1.2, cond.1.2, cond.2⟩
+  · cases h
+
+/-- Kernel-reducible non-vacuity witnesses for `autoDecomposeDecision` and `no_double_decompose`:
+    - multi-file item blocked after retry with `fuse` / `checksFailed` / `runFailed` -> `.decompose`
+    - already-decomposed child containing `"-part-"` -> `.escalate` (`no_double_decompose`)
+    - single-file item -> `.escalate`
+    - other block kind (e.g. `"gate"`) -> `.escalate`. -/
+theorem witness_no_double_decompose :
+    autoDecomposeDecision "big-item-retry" "fuse" ["a.lean", "b.lean"] true = .decompose ∧
+    autoDecomposeDecision "big-item-retry" "checksFailed" ["a.lean", "b.lean"] true = .decompose ∧
+    autoDecomposeDecision "big-item-retry" "runFailed" ["a.lean", "b.lean"] true = .decompose ∧
+    isDecompositionChild "big-item-part-1-retry" = true ∧
+    autoDecomposeDecision "big-item-part-1-retry" "fuse" ["a.lean", "b.lean"] true = .escalate ∧
+    autoDecomposeDecision "small-item-retry" "fuse" ["a.lean"] true = .escalate ∧
+    autoDecomposeDecision "big-item-retry" "gate" ["a.lean", "b.lean"] true = .escalate := by
+  decide +kernel
+
+/- Non-vacuity witness for blocked triage and deadlock triage wiring:
+   1. `triageBlockedAfterRetry` cancels an oversized multi-file item blocked after retry (`big-item-retry`, `checksFailed`)
+      and emits a focused decomposition plan wave (`plan-init-1-decompose-big-item-retry`), while escalating a
+      `-part-` child (`big-item-part-1-retry`) to `blockedAfterRetryAskToRow`.
+   2. `dispatchPlanTasks` on a `.deadlocked` initiative whose blocked upstream dep (`big-item-retry`) qualifies for
+      `.decompose` cancels `big-item-retry` (triggering 0042 dep pruning) and emits `plan-init-1-decompose-big-item-retry`. -/
+#guard
+  let ini : InitiativeMeta := ⟨"u1", "init-1", "Init One", "Build it", "active", "plan_items", "", 1, "g-1", "Goal One", 0⟩
+  let bigItem : ItemMeta := ⟨⟨"big-item-retry", "Big Multi-File Item", ["a.lean", "b.lean"], [], 1, "", "", ""⟩, "i-big", "blocked", true, "u1", "init-1", "g-1"⟩
+  let childItem : ItemMeta := ⟨⟨"big-item-part-1-retry", "Part 1", ["a.lean", "c.lean"], [], 1, "", "", ""⟩, "i-p1", "blocked", true, "u1", "init-1", "g-1"⟩
+  let readyDown : ItemMeta := ⟨⟨"downstream-ready", "Downstream", ["d.lean"], ["big-item-retry"], 2, "", "", ""⟩, "i-dn", "ready", true, "u1", "init-1", "g-1"⟩
+  let rBig : BlockDigest.Row := ⟨10, "big-item-retry", "h1", "blocked", "checksFailed", "failed", 1, 1, 0, 1000⟩
+  let rChild : BlockDigest.Row := ⟨11, "big-item-part-1-retry", "h1", "blocked", "fuse", "fuse", 1, 1, 0, 2000⟩
+  let resTriage := (triageBlockedAfterRetry (tracePorts) sampleWakeInput [ini] [bigItem, childItem] [] [rBig, rChild] [] [] []).run []
+  let resDeadlock := (dispatchPlanTasks (tracePorts) sampleWakeInput [bigItem, readyDown] [] {} [] "" [rBig] [ini]).run []
+  let askCtx : StewardAskPersist.AskContext := ⟨"t1", "p1", "s1", "w1"⟩
+  let escAsk := blockedAfterRetryAskToRow askCtx childItem "fuse"
+  (resTriage.1.toOption.map fun (c, p, e) => (c, p, e.map fun (m, k) => (m.entry.id, k))) ==
+    some (["big-item-retry"], ["plan-init-1-decompose-big-item-retry"], [("big-item-part-1-retry", "fuse")]) &&
+  resTriage.2.contains (Seen.updateItemStatus "big-item-retry" "cancelled") &&
+  resTriage.2.contains (Seen.sendPool "pool" "plan-init-1-decompose-big-item-retry") &&
+  !(resTriage.2.contains (Seen.updateItemStatus "big-item-part-1-retry" "cancelled")) &&
+  resDeadlock.1.isOk &&
+  resDeadlock.2.contains (Seen.updateItemStatus "big-item-retry" "cancelled") &&
+  resDeadlock.2.contains (Seen.sendPool "pool" "plan-init-1-decompose-big-item-retry") &&
+  escAsk.wellFormed &&
+  escAsk.reasonCode == "blocked_after_retry"
 
 end LungSpec.StewardRun
