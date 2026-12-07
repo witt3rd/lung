@@ -1,0 +1,90 @@
+{
+  "initiative_id": "64e3d2f6-51b9-4263-880b-0726c9aa12e9",
+  "initiative_slug": "I-03",
+  "assessment": {
+    "current_state": "Offline ClosureGate measurements across all 12 scoreboard binaries on main (420949a2d) show: (1) lung-agent: 6474 unspecified (down -577 from 7051 banked floor, 0 deciding, 98.61% specified share \u2014 ready to bank; remaining 6233 handler mass led by Lung.CoreMain 1488 [held by I-12], Lung.Interp 769, Lung.ModelCall 659, Lung.Roles 474, Lung.Python 374, Lung.Env 221, Lung.Memory 215 [held by I-12], Lung.Limits 208, Lung.Vars 179, Lung.Http 171, Lung.Copilot 162, Lung.InboxPort 118, Lung.Models 107, Lung.Instructions 106, Lung.Instances 104, Lung.Jnl 100, plus 232 UNVERIFIED in Lung.CopilotNet); (2) lung-orchestrate: 755 unspecified (down -115 from 870 banked floor, 0 deciding, 99.47% specified share \u2014 ready to bank; remaining 231 handler incl. Lung.Http 80, Lung.Durable 68, Lung.Jnl 56 and 515 UNVERIFIED incl. Lung.CloudLander 162, Lung.OrchestrateLander 95, Lung.OrchestrateEnd 49, Lung.Orchestrate 41, Lung.OrchestrateAgent 33, Lung.OrchestrateMain 33); (3) lung-dispatch (9141 vs 9141 floor, 0 deciding, 92.57%; DispatchTick held by I-13, PoolQueue held by I-06/I-21, remaining unheld UNVERIFIED: Lung.DispatchRunCli 131, Lung.DispatchRun 96), lung-serve (20116, 0 deciding, 91.29%), lung-protected (65, 0 deciding, 99.47%), and skeleton (880, 0 deciding, 83.95%) are at their 0-deciding floors; (4) lung-queue (14203 vs 9500 floor, 0 deciding, 93.56%), lung-judge-report (657 vs 541 floor, 0 deciding, 98.45%), and lung-telemetry (286 vs 275 floor, 0 deciding, 99.63%) have 0 deciding mass; (5) lung-steward (8630 vs 12639 floor, 491 deciding in Lung.Steward held by I-07), lung-work (22457 vs 17827 floor, 1046 deciding in Lung.WorkMain held by I-13), and lung-onboard (14389 vs 31591 floor, 2145 deciding in Lung.CloudProbe/Lung.OnboardMain held by I-15) have deciding defs held by active initiatives.",
+    "rationale": "Per AGENTS.md (spec-first, proofs over tests, generic/open-source) and decision 0064 (absolute unspecified-mass floor), wave 82 banks both newly improved 0-deciding floors (lung-agent 7051 -> <=6474, lung-orchestrate 870 -> <=755) and burns down six unheld handler/UNVERIFIED modules across lung-agent, lung-orchestrate, and lung-dispatch by moving IO hook-bundle assembly and thin wrappers into LungSpec with theorems and non-vacuity witnesses, strictly avoiding every file held by active waves (I-06, I-07, I-08, I-09, I-12, I-13, I-14, I-15, I-20, I-21): (1) i03-bank-lung-agent-floor-82: bank improved 0-deciding lung-agent floor (7051 -> <=6474) in scripts/scoreboard/lung-agent.txt; (2) i03-bank-lung-orchestrate-floor-82: bank improved 0-deciding lung-orchestrate floor (870 -> <=755) in scripts/scoreboard/lung-orchestrate.txt; (3) i03-modelcall-io-hooks-to-spec-82: move ModelCall ioHooks/envOf/callModel/storeCalls IO hook assembly into spec/LungSpec/ModelCallPlan.lean with theorems (shrink 659 handler mass in lung-agent); (4) i03-roles-io-hooks-to-spec-82: move Roles setupKitHooks/buildEnvHooks/openQueue/setupKit/setupFor/gateFromEnv/inboxFor/printMetrics/buildEnv IO assembly into spec/LungSpec/RolesRead.lean with theorems (shrink 474 handler mass in lung-agent); (5) i03-env-ops-to-spec-82: move Env note/put/excerpt/profileOf and Stats projection helpers into spec/LungSpec/RoleGuard.lean with theorems (shrink 221 handler mass in lung-agent); (6) i03-limits-io-wrappers-to-spec-82: move Limits discoverWindow/resolveLimits/moneyRefusal IO hook assembly into spec/LungSpec/RunLimits.lean with theorems (shrink 208 handler mass in lung-agent); (7) i03-orchestrate-lander-io-to-spec-82: move OrchestrateLander readLogOpt/runLander/validatePort/pushPort IO wrappers into spec/LungSpec/LanderSteps.lean with theorems (shrink 95 UNVERIFIED mass in lung-orchestrate); (8) i03-dispatch-run-cli-to-spec-82: move DispatchRunCli.main IO wrapper into spec/LungSpec/DispatchRunWorld.lean with theorems (shrink 131 UNVERIFIED mass in lung-dispatch).",
+    "priorities": "P0: (1) i03-bank-lung-agent-floor-82 (bank 7051 -> <=6474); (2) i03-bank-lung-orchestrate-floor-82 (bank 870 -> <=755). P1: (3) i03-modelcall-io-hooks-to-spec-82 (shrink Lung.ModelCall 659 handler mass in lung-agent); (4) i03-roles-io-hooks-to-spec-82 (shrink Lung.Roles 474 handler mass in lung-agent); (5) i03-env-ops-to-spec-82 (shrink Lung.Env 221 handler mass in lung-agent); (6) i03-limits-io-wrappers-to-spec-82 (shrink Lung.Limits 208 handler mass in lung-agent); (7) i03-orchestrate-lander-io-to-spec-82 (shrink Lung.OrchestrateLander 95 UNVERIFIED mass in lung-orchestrate); (8) i03-dispatch-run-cli-to-spec-82 (shrink Lung.DispatchRunCli 131 UNVERIFIED mass in lung-dispatch).",
+    "risks": "Worker sandboxes are offline and cannot connect to Postgres, so all 8 items are strictly offline-verifiable via `lake env lean --run scripts/ClosureGate.lean --module ... --entry ... --handlers --top`, `lake build`, `lung-check`, `scripts/scoreboard.sh --selftest`, and `scripts/tier1.sh`. Remaining deciding defs in Steward.lean (I-07), WorkMain.lean (I-13), and CloudProbe.lean/OnboardMain.lean (I-15) are intentionally deferred while those initiatives hold them. Floor re-banking for lung-steward, lung-work, and lung-onboard (deciding > 0) is also deferred. None of the 8 items touch any file held by active waves (I-06..I-21), and all 8 items are strictly file-disjoint."
+  },
+  "items": [
+    {
+      "slug": "i03-bank-lung-agent-floor-82",
+      "title": "Scores (I-03): bank improved 0-deciding lung-agent unspecified-mass floor (7051 -> <=6474) in scripts/scoreboard/lung-agent.txt",
+      "files": [
+        "scripts/scoreboard/lung-agent.txt"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i03-bank-lung-orchestrate-floor-82",
+      "title": "Scores (I-03): bank improved 0-deciding lung-orchestrate unspecified-mass floor (870 -> <=755) in scripts/scoreboard/lung-orchestrate.txt",
+      "files": [
+        "scripts/scoreboard/lung-orchestrate.txt"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i03-modelcall-io-hooks-to-spec-82",
+      "title": "Scores (I-03): move ModelCall ioHooks/envOf/callModel IO hook assembly into LungSpec.ModelCallPlan with theorems (shrink lung-agent 659 handler mass)",
+      "files": [
+        "spec/LungSpec/ModelCallPlan.lean",
+        "impl/Lung/ModelCall.lean"
+      ],
+      "deps": [],
+      "priority": 1
+    },
+    {
+      "slug": "i03-roles-io-hooks-to-spec-82",
+      "title": "Scores (I-03): move Roles setupKitHooks/buildEnvHooks IO assembly into LungSpec.RolesRead with theorems (shrink lung-agent 474 handler mass)",
+      "files": [
+        "spec/LungSpec/RolesRead.lean",
+        "impl/Lung/Roles.lean"
+      ],
+      "deps": [],
+      "priority": 1
+    },
+    {
+      "slug": "i03-env-ops-to-spec-82",
+      "title": "Scores (I-03): move Env note/put/excerpt/profileOf helpers into LungSpec.RoleGuard with theorems (shrink lung-agent 221 handler mass)",
+      "files": [
+        "spec/LungSpec/RoleGuard.lean",
+        "impl/Lung/Env.lean"
+      ],
+      "deps": [],
+      "priority": 1
+    },
+    {
+      "slug": "i03-limits-io-wrappers-to-spec-82",
+      "title": "Scores (I-03): move Limits discoverWindow/resolveLimits IO hook assembly into LungSpec.RunLimits with theorems (shrink lung-agent 208 handler mass)",
+      "files": [
+        "spec/LungSpec/RunLimits.lean",
+        "impl/Lung/Limits.lean"
+      ],
+      "deps": [],
+      "priority": 1
+    },
+    {
+      "slug": "i03-orchestrate-lander-io-to-spec-82",
+      "title": "Scores (I-03): move OrchestrateLander readLogOpt/runLander/validatePort/pushPort IO wrappers into LungSpec.LanderSteps with theorems (shrink lung-orchestrate 95 UNVERIFIED mass)",
+      "files": [
+        "spec/LungSpec/LanderSteps.lean",
+        "impl/Lung/OrchestrateLander.lean"
+      ],
+      "deps": [],
+      "priority": 1
+    },
+    {
+      "slug": "i03-dispatch-run-cli-to-spec-82",
+      "title": "Scores (I-03): move DispatchRunCli.main IO wrapper into LungSpec.DispatchRunWorld with theorems (shrink lung-dispatch 131 UNVERIFIED mass)",
+      "files": [
+        "spec/LungSpec/DispatchRunWorld.lean",
+        "impl/Lung/DispatchRunCli.lean"
+      ],
+      "deps": [],
+      "priority": 1
+    }
+  ]
+}
