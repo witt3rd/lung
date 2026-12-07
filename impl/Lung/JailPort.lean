@@ -31,12 +31,8 @@ abbrev ProcOutput := LungSpec.JailPort.ProcOutput
 abbrev ProcRunner := LungSpec.JailPort.ProcRunnerM IO
 
 /-- Default process runner backed by `IO.Process.output`. -/
-def ioProcRunner : ProcRunner :=
-  LungSpec.JailPort.procRunnerWithM fun sa => do
-    try
-      pure (.ok (← IO.Process.output sa))
-    catch e =>
-      pure (.error (toString e))
+abbrev ioProcRunner : ProcRunner :=
+  LungSpec.JailPort.ioProcRunner
 
 /-- Human-readable refusal message for `LungSpec.JailPort.JailRefusal`. -/
 abbrev refusalMessage : JailRefusal → String := JailRefusal.message
@@ -46,22 +42,22 @@ abbrev portWith (runner : ProcRunner) (acfg : AdapterConfig := {}) : JailPort IO
   LungSpec.JailPort.portWithM runner acfg
 
 /-- Construct a `LungSpec.JailPort.JailPort IO` over `IO.Process.output`. -/
-def port (acfg : AdapterConfig := {}) : JailPort IO :=
-  portWith ioProcRunner acfg
+abbrev port (acfg : AdapterConfig := {}) : JailPort IO :=
+  LungSpec.JailPort.ioPort acfg
 
 /-- Validate a `JailConfig` and `JailRunRequest` for a persistent code-tool guest spawn.
 Returns `true` when the guest should run directly inside a cloud microVM without nested `bwrap`,
 `false` when `bwrap` should be used, or throws `IO.userError` on a fail-closed `JailRefusal`. -/
-def prepareGuestSpawn (cfg : JailConfig) (command : String) (args : List String) (workdir : String) : IO Bool :=
-  LungSpec.JailPort.prepareGuestSpawnM (fun msg => throw (IO.userError msg)) cfg command args workdir
+abbrev prepareGuestSpawn : JailConfig → String → List String → String → IO Bool :=
+  LungSpec.JailPort.ioPrepareGuestSpawn
 
 /-- Read optional cloud microVM jail configuration from the process environment. -/
-def cloudConfigFromEnv : IO (Option JailConfig) :=
-  LungSpec.JailPort.cloudConfigFromEnvM (m := IO) fun k => IO.getEnv k
+abbrev cloudConfigFromEnv : IO (Option JailConfig) :=
+  LungSpec.JailPort.ioCloudConfigFromEnv
 
 /-- Environment overrides for running `guest.py` directly inside an ephemeral cloud microVM. -/
-def guestEnv (p : LungSpec.Jail.Policy) : Array (String × Option String) :=
-  (guestEnvList p.store p.agentsSeen p.pathExtra (LungSpec.Jail.pathValue p)).toArray
+abbrev guestEnv : LungSpec.Jail.Policy → Array (String × Option String) :=
+  LungSpec.JailPort.guestEnvArray
 
 private def hasSub (s sub : String) : Bool := (s.splitOn sub).length > 1
 

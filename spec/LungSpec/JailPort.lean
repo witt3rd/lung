@@ -380,6 +380,31 @@ def prepareGuestSpawnM {m : Type → Type} [Monad m]
   | .ok direct => pure direct
   | .error r => throwError (JailRefusal.message r)
 
+/-- Default `IO` process runner backed by `IO.Process.output`, mapping exceptions to `Except.error`. -/
+def ioProcRunner : ProcRunnerM IO :=
+  procRunnerWithM fun sa => do
+    try
+      pure (.ok (← IO.Process.output sa))
+    catch e =>
+      pure (.error (toString e))
+
+/-- Construct an `IO` `JailPort` over `IO.Process.output` (`ioProcRunner`). -/
+def ioPort (acfg : AdapterConfig := {}) : JailPort IO :=
+  portWithM ioProcRunner acfg
+
+/-- Validate `cfg` and `(command, args, workdir)` in `IO` for a persistent code-tool guest spawn,
+throwing `IO.userError` on a fail-closed `JailRefusal`. -/
+def ioPrepareGuestSpawn (cfg : JailConfig) (command : String) (args : List String) (workdir : String) : IO Bool :=
+  prepareGuestSpawnM (fun msg => throw (IO.userError msg)) cfg command args workdir
+
+/-- Read optional cloud microVM jail configuration from the `IO` process environment via `IO.getEnv`. -/
+def ioCloudConfigFromEnv : IO (Option JailConfig) :=
+  cloudConfigFromEnvM (m := IO) fun k => IO.getEnv k
+
+/-- Environment overrides array for running the code guest directly inside an ephemeral cloud microVM. -/
+def guestEnvArray (p : LungSpec.Jail.Policy) : Array (String × Option String) :=
+  (guestEnvList p.store p.agentsSeen p.pathExtra (LungSpec.Jail.pathValue p)).toArray
+
 /-- Encode `JailBackend` as JSON. -/
 def JailBackend.toJson : JailBackend → Json
   | .hostBwrap    => Json.str "host_bwrap"
@@ -777,6 +802,43 @@ theorem procRunnerWithM_error {m : Type → Type} [Monad m] [LawfulMonad m]
     procRunnerWithM runProc cmd args cwd = pure (.error err) := by
   simp [procRunnerWithM, h]
 
+/-- **`ioPort` delegates to `portWithM ioProcRunner`.** -/
+theorem ioPort_eq (acfg : AdapterConfig) :
+    ioPort acfg = portWithM ioProcRunner acfg := rfl
+
+/-- **`ioPrepareGuestSpawn` delegates to `prepareGuestSpawnM` with `IO.userError`.** -/
+theorem ioPrepareGuestSpawn_eq (cfg : JailConfig) (command : String) (args : List String) (workdir : String) :
+    ioPrepareGuestSpawn cfg command args workdir =
+      prepareGuestSpawnM (fun msg => throw (IO.userError msg)) cfg command args workdir := rfl
+
+/-- **`ioPrepareGuestSpawn` returns the planned `direct` boolean when `planGuestSpawnFor` succeeds.** -/
+theorem ioPrepareGuestSpawn_ok (cfg : JailConfig) (command : String) (args : List String) (workdir : String)
+    (direct : Bool) (h : planGuestSpawnFor cfg command args workdir = .ok direct) :
+    ioPrepareGuestSpawn cfg command args workdir = pure direct := by
+  simp [ioPrepareGuestSpawn, prepareGuestSpawnM, h]
+
+/-- **`ioPrepareGuestSpawn` throws `IO.userError (JailRefusal.message r)` when `planGuestSpawnFor` refuses.** -/
+theorem ioPrepareGuestSpawn_error (cfg : JailConfig) (command : String) (args : List String) (workdir : String)
+    (r : JailRefusal) (h : planGuestSpawnFor cfg command args workdir = .error r) :
+    ioPrepareGuestSpawn cfg command args workdir = throw (IO.userError (JailRefusal.message r)) := by
+  simp [ioPrepareGuestSpawn, prepareGuestSpawnM, h]
+
+/-- **`ioCloudConfigFromEnv` delegates to `cloudConfigFromEnvM` over `IO.getEnv`.** -/
+theorem ioCloudConfigFromEnv_eq :
+    ioCloudConfigFromEnv = cloudConfigFromEnvM (m := IO) (fun k => IO.getEnv k) := rfl
+
+/-- **`guestEnvArray` converts `guestEnvList` for `Policy` into an `Array`.** -/
+theorem guestEnvArray_eq (p : LungSpec.Jail.Policy) :
+    guestEnvArray p = (guestEnvList p.store p.agentsSeen p.pathExtra (LungSpec.Jail.pathValue p)).toArray := rfl
+
+/-- **`guestEnvArray` always sets `PYTHONUNBUFFERED=1`, `LANG=C.UTF-8`, and `LUNG_PY_STORE`.** -/
+theorem guestEnvArray_has_core_vars (p : LungSpec.Jail.Policy) :
+    ("PYTHONUNBUFFERED", some "1") ∈ (guestEnvArray p).toList ∧
+    ("LANG", some "C.UTF-8") ∈ (guestEnvArray p).toList ∧
+    ("LUNG_PY_STORE", some p.store) ∈ (guestEnvArray p).toList := by
+  simp [guestEnvArray, guestEnvList]
+  split <;> simp
+
 /-! ## Non-Vacuity Witnesses -/
 
 private def sampleHostPolicy : HostJailPolicy :=
@@ -936,5 +998,16 @@ example :
 example :
     procRunnerWithM (m := Id) (fun _ => .error "enoent") "bad" #[] none =
       .error "enoent" := rfl
+
+-- Witness: ioPort, ioPrepareGuestSpawn, ioCloudConfigFromEnv, and guestEnvArray equations hold.
+example :
+    ioPort {} = portWithM ioProcRunner {} ∧
+    ioCloudConfigFromEnv = cloudConfigFromEnvM (m := IO) (fun k => IO.getEnv k) ∧
+    ioPrepareGuestSpawn (.cloud sampleMicroVm) "/usr/bin/python3" ["guest.py"] "/var/tmp/worktree-a" =
+      pure true ∧
+    ("PYTHONUNBUFFERED", some "1") ∈ (guestEnvArray { store := "/s", workdir := "/w" }).toList :=
+  ⟨ioPort_eq {}, ioCloudConfigFromEnv_eq,
+   ioPrepareGuestSpawn_ok (.cloud sampleMicroVm) "/usr/bin/python3" ["guest.py"] "/var/tmp/worktree-a" true rfl,
+   (guestEnvArray_has_core_vars { store := "/s", workdir := "/w" }).1⟩
 
 end LungSpec.JailPort
