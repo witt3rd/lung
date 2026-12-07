@@ -544,6 +544,48 @@ theorem superviseRunM_eq {m : Type → Type} [Monad m]
     (refuse : m RunPhase) (p : RunPortsM m) :
     superviseRunM refuse p = driveRunM refuse p Run.start.1 Run.start.2 := rfl
 
+/-! ### Concrete `IO` wrappers (`ioDriveTick`, `ioRunTick`, `ioDriveRun`, `ioSuperviseRun`) -/
+
+def ioRefuseTick : IO TickPhase :=
+  throw (IO.userError "the tick asked for more than one action at once")
+
+/-- Drive one tick to its end in `IO`. The machine asks for at most one action at a time. -/
+def ioDriveTick (cfg : TickConfig) (p : TickPortsM IO) (s : TickPhase) (acts : List TickAction) : IO TickPhase :=
+  driveTickM ioRefuseTick cfg p s acts
+
+/-- Run one tick from `Tick.start` in `IO`. -/
+def ioRunTick (cfg : TickConfig) (p : TickPortsM IO) : IO TickPhase :=
+  runTickM ioRefuseTick cfg p
+
+def ioRefuseRun : IO RunPhase :=
+  throw (IO.userError "the run asked for more than one action at once")
+
+/-- Drive one run until it is closed in `IO`. -/
+def ioDriveRun (p : RunPortsM IO) (s : RunPhase) (acts : List RunAction) : IO RunPhase :=
+  driveRunM ioRefuseRun p s acts
+
+/-- Supervise one run from `Run.start` in `IO`. -/
+def ioSuperviseRun (p : RunPortsM IO) : IO RunPhase :=
+  superviseRunM ioRefuseRun p
+
+theorem ioDriveTick_eq (cfg : TickConfig) (p : TickPortsM IO) (s : TickPhase) (acts : List TickAction) :
+    ioDriveTick cfg p s acts = driveTickM ioRefuseTick cfg p s acts := rfl
+
+theorem ioRunTick_eq (cfg : TickConfig) (p : TickPortsM IO) :
+    ioRunTick cfg p = runTickM ioRefuseTick cfg p := rfl
+
+theorem ioDriveRun_eq (p : RunPortsM IO) (s : RunPhase) (acts : List RunAction) :
+    ioDriveRun p s acts = driveRunM ioRefuseRun p s acts := rfl
+
+theorem ioSuperviseRun_eq (p : RunPortsM IO) :
+    ioSuperviseRun p = superviseRunM ioRefuseRun p := rfl
+
+theorem ioRunTick_starts (cfg : TickConfig) (p : TickPortsM IO) :
+    ioRunTick cfg p = ioDriveTick cfg p Tick.start.1 Tick.start.2 := rfl
+
+theorem ioSuperviseRun_starts (p : RunPortsM IO) :
+    ioSuperviseRun p = ioDriveRun p Run.start.1 Run.start.2 := rfl
+
 /-! ### Non-vacuity for monadic dispatch combinators -/
 
 example : performTickM (m := Id)
@@ -561,5 +603,17 @@ example : performRunM (m := Id)
 example : performRunM (m := Id)
     { renew := .renewed, stopWorker := .workerStopped, finish := fun _ => .finished, cleanup := .cleaned, poll := none, wait := none }
     .cleanup = .cleaned := rfl
+
+example :
+    let tp : TickPortsM IO :=
+      { readHost := pure .storeDown, readQueue := pure .storeDown, claim := fun _ => pure .claimLost, endTick := fun _ => pure () }
+    let rp : RunPortsM IO :=
+      { renew := pure .renewed, stopWorker := pure .workerStopped, finish := fun _ => pure .finished, cleanup := pure .cleaned, poll := pure none, wait := pure none }
+    let cfg : TickConfig :=
+      { params := { quantum := 1, patience := 1, pressureCeil := 100, memCeil := 900, diskFloor := 1, memFloor := 1, sysCpuCeil := 100, sysMemCeil := 100 }
+      , me := { id := 1, labels := [] } }
+    ioRunTick cfg tp = ioDriveTick cfg tp Tick.start.1 Tick.start.2 ∧
+    ioSuperviseRun rp = ioDriveRun rp Run.start.1 Run.start.2 :=
+  ⟨ioRunTick_starts _ _, ioSuperviseRun_starts _⟩
 
 end LungSpec.DispatchRunRead
