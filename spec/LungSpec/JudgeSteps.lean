@@ -542,6 +542,142 @@ theorem configFromEnvLiftM_no_profile {m base : Type → Type} [Monad m] [Lawful
         pure (configOf cfg trail (modelOfProfile none) (thresholdsOfProfile none) taskId)) :=
   configFromEnvM_no_profile (m := m) cfg (fun n => liftM (getEnv n)) trail modelOfProfile thresholdsOfProfile taskId
 
+/-! ## Concrete `IO` hook assembly (`ioShadowStep`, `ioAskWith`, `ioAsk`, `ioReadProfile`, `ioConfigFromEnv`) -/
+
+/-- Concrete `IO` shadow step binding `JudgeRead.ioPost httpPost`. -/
+def ioShadowStep {Call Decoded Facts : Type}
+    (callPlan : Option String → String → Bool → UInt32 → Facts → Option Call)
+    (callModel : Call → String) (callBody : Call → String) (callBound : Call → UInt32)
+    (httpPost : String → String → String → UInt32 → IO String)
+    (decode : Option LeanJson.Compat.Json → Decoded)
+    (c : Config) (facts : Facts) : IO (Option (String × Decoded)) :=
+  shadowStepM callPlan callModel callBody callBound (JudgeRead.ioPost httpPost) decode c facts
+
+/-- `ioShadowStep` delegates directly to `shadowStepM` with `JudgeRead.ioPost httpPost`. -/
+theorem ioShadowStep_eq {Call Decoded Facts : Type}
+    (callPlan : Option String → String → Bool → UInt32 → Facts → Option Call)
+    (callModel : Call → String) (callBody : Call → String) (callBound : Call → UInt32)
+    (httpPost : String → String → String → UInt32 → IO String)
+    (decode : Option LeanJson.Compat.Json → Decoded)
+    (c : Config) (facts : Facts) :
+    ioShadowStep callPlan callModel callBody callBound httpPost decode c facts =
+      shadowStepM callPlan callModel callBody callBound (JudgeRead.ioPost httpPost) decode c facts := rfl
+
+/-- When `callPlan` returns `none`, `ioShadowStep` makes no HTTP call and returns `pure none`. -/
+theorem ioShadowStep_none {Call Decoded Facts : Type}
+    (callPlan : Option String → String → Bool → UInt32 → Facts → Option Call)
+    (callModel : Call → String) (callBody : Call → String) (callBound : Call → UInt32)
+    (httpPost : String → String → String → UInt32 → IO String)
+    (decode : Option LeanJson.Compat.Json → Decoded)
+    (c : Config) (facts : Facts)
+    (h : callPlan c.shadowModel c.key c.trail.isSome c.bound facts = none) :
+    ioShadowStep callPlan callModel callBody callBound httpPost decode c facts = pure none :=
+  shadowStepM_none callPlan callModel callBody callBound (JudgeRead.ioPost httpPost) decode c facts h
+
+/-- Concrete `IO` `askWith` binding `JudgeRead.ioPost httpPost` and `IO.FS.createDirAll`. -/
+def ioAskWith {Call ShadowDecoded ShadowFacts RoundFacts : Type}
+    (httpPost : String → String → String → UInt32 → IO String)
+    (callPlan : Option String → String → Bool → UInt32 → ShadowFacts → Option Call)
+    (callModel : Call → String) (callBody : Call → String) (callBound : Call → UInt32)
+    (decodeShadow : Option LeanJson.Compat.Json → ShadowDecoded)
+    (mkShadowFacts : String → String → Nat → Nat → ShadowFacts)
+    (decodedOf : Option (String × ShadowDecoded) → ShadowDecoded)
+    (mkRoundFacts : String → Nat → VbmWork.Kind → Nat → String → RoundFacts)
+    (trailOf : RoundFacts → Option Judge.Thresholds → List (String × Judge.Judgment) → JudgeRun.Usage →
+      Option (String × ShadowDecoded) → VbmOrchestrator.JudgeAnswer → List LeanJson.Compat.Json)
+    (sha256 : String → String)
+    (appendDurable : String → ByteArray → IO Unit)
+    (combine : List (String × Judge.Judgment) → ShadowDecoded → VbmOrchestrator.JudgeAnswer)
+    (c : Config) (task : String) (round : Nat) (fb : VbmOrchestrator.Feedback) (spent : Nat) :
+    IO VbmOrchestrator.Event :=
+  askWithTrailM (JudgeRead.ioPost httpPost) callPlan callModel callBody callBound
+    decodeShadow mkShadowFacts decodedOf mkRoundFacts trailOf sha256
+    IO.FS.createDirAll appendDurable combine c task round fb spent
+
+/-- `ioAskWith` delegates directly to `askWithTrailM` with `JudgeRead.ioPost httpPost` and `IO.FS.createDirAll`. -/
+theorem ioAskWith_eq {Call ShadowDecoded ShadowFacts RoundFacts : Type}
+    (httpPost : String → String → String → UInt32 → IO String)
+    (callPlan : Option String → String → Bool → UInt32 → ShadowFacts → Option Call)
+    (callModel : Call → String) (callBody : Call → String) (callBound : Call → UInt32)
+    (decodeShadow : Option LeanJson.Compat.Json → ShadowDecoded)
+    (mkShadowFacts : String → String → Nat → Nat → ShadowFacts)
+    (decodedOf : Option (String × ShadowDecoded) → ShadowDecoded)
+    (mkRoundFacts : String → Nat → VbmWork.Kind → Nat → String → RoundFacts)
+    (trailOf : RoundFacts → Option Judge.Thresholds → List (String × Judge.Judgment) → JudgeRun.Usage →
+      Option (String × ShadowDecoded) → VbmOrchestrator.JudgeAnswer → List LeanJson.Compat.Json)
+    (sha256 : String → String)
+    (appendDurable : String → ByteArray → IO Unit)
+    (combine : List (String × Judge.Judgment) → ShadowDecoded → VbmOrchestrator.JudgeAnswer)
+    (c : Config) (task : String) (round : Nat) (fb : VbmOrchestrator.Feedback) (spent : Nat) :
+    ioAskWith httpPost callPlan callModel callBody callBound decodeShadow mkShadowFacts decodedOf
+      mkRoundFacts trailOf sha256 appendDurable combine c task round fb spent =
+      askWithTrailM (JudgeRead.ioPost httpPost) callPlan callModel callBody callBound
+        decodeShadow mkShadowFacts decodedOf mkRoundFacts trailOf sha256
+        IO.FS.createDirAll appendDurable combine c task round fb spent := rfl
+
+/-- When `c.bound = 0` or `c.key = ""` and `c.trail = none` and `callPlan` returns `none`, `ioAskWith` makes
+no HTTP call and no trail write, deciding with `combine (orchJudgmentsOfReply none) (decodedOf none)`. -/
+theorem ioAskWith_no_call_no_trail {Call ShadowDecoded ShadowFacts RoundFacts : Type}
+    (httpPost : String → String → String → UInt32 → IO String)
+    (callPlan : Option String → String → Bool → UInt32 → ShadowFacts → Option Call)
+    (callModel : Call → String) (callBody : Call → String) (callBound : Call → UInt32)
+    (decodeShadow : Option LeanJson.Compat.Json → ShadowDecoded)
+    (mkShadowFacts : String → String → Nat → Nat → ShadowFacts)
+    (decodedOf : Option (String × ShadowDecoded) → ShadowDecoded)
+    (mkRoundFacts : String → Nat → VbmWork.Kind → Nat → String → RoundFacts)
+    (trailOf : RoundFacts → Option Judge.Thresholds → List (String × Judge.Judgment) → JudgeRun.Usage →
+      Option (String × ShadowDecoded) → VbmOrchestrator.JudgeAnswer → List LeanJson.Compat.Json)
+    (sha256 : String → String)
+    (appendDurable : String → ByteArray → IO Unit)
+    (combine : List (String × Judge.Judgment) → ShadowDecoded → VbmOrchestrator.JudgeAnswer)
+    (c : Config) (task : String) (round : Nat) (fb : VbmOrchestrator.Feedback) (spent : Nat)
+    (hb : c.bound = 0 ∨ c.key = "") (ht : c.trail = none)
+    (hs : callPlan c.shadowModel c.key c.trail.isSome c.bound (mkShadowFacts task fb.text round spent) = none) :
+    ioAskWith httpPost callPlan callModel callBody callBound decodeShadow mkShadowFacts decodedOf
+      mkRoundFacts trailOf sha256 appendDurable combine c task round fb spent =
+      (do
+        let replyC ← pure (none : Option LeanJson.Compat.Json)
+        let js := orchJudgmentsOfReply replyC
+        let shadow ← pure (none : Option (String × ShadowDecoded))
+        let event := combine js (decodedOf shadow)
+        let _ ← (trailWrites none (trailOf (mkRoundFacts c.taskId round fb.kind spent
+          (sha256 (orchCallInput c.bound c.model c.key task fb.text round spent).2))
+          c.thresholds js (usageOfReply replyC) shadow event)).forM fun (t, parent, lines) =>
+            lines.forM fun line => appendTrailLineM IO.FS.createDirAll appendDurable t parent line
+        pure (.judged event)) := by
+  have hBody : (orchCallInput c.bound c.model c.key task fb.text round spent).1 = none := by
+    rcases hb with hb0 | hk0
+    · rw [hb0]; exact (orchCallInput_none c.model c.key task fb.text round spent).1
+    · rw [hk0]; simp [orchCallInput, orchBodyOf, orchCallOf, callOf, JudgeRead.requestFor]
+  simp only [ioAskWith, askWithTrailM, askWithM, hBody, ht,
+    shadowStepM_none callPlan callModel callBody callBound (JudgeRead.ioPost httpPost) decodeShadow c _ hs]
+  rfl
+
+/-- Concrete `IO` `readProfile` binding `IO.getEnv` and `JudgeRead.ioReadText?`. -/
+def ioReadProfile : IO (Option LeanJson.Compat.Json) :=
+  readProfileLiftM IO.getEnv JudgeRead.ioReadText?
+
+/-- `ioReadProfile` delegates directly to `readProfileLiftM IO.getEnv JudgeRead.ioReadText?`. -/
+theorem ioReadProfile_eq :
+    ioReadProfile = readProfileLiftM IO.getEnv JudgeRead.ioReadText? := rfl
+
+/-- Concrete `IO` `configFromEnv` binding `JudgeRead.ioConfig`, `IO.getEnv`, `JudgeRead.ioReadText?`, and `JudgeRead.ioTrailPath`. -/
+def ioConfigFromEnv
+    (modelOfProfile : Option LeanJson.Compat.Json → Option String)
+    (thresholdsOfProfile : Option LeanJson.Compat.Json → Option Judge.Thresholds)
+    (taskId : String) : IO Config :=
+  configFromEnvLiftM JudgeRead.ioConfig IO.getEnv JudgeRead.ioReadText? JudgeRead.ioTrailPath
+    modelOfProfile thresholdsOfProfile taskId
+
+/-- `ioConfigFromEnv` delegates directly to `configFromEnvLiftM` with `JudgeRead` ports and `IO.getEnv`. -/
+theorem ioConfigFromEnv_eq
+    (modelOfProfile : Option LeanJson.Compat.Json → Option String)
+    (thresholdsOfProfile : Option LeanJson.Compat.Json → Option Judge.Thresholds)
+    (taskId : String) :
+    ioConfigFromEnv modelOfProfile thresholdsOfProfile taskId =
+      configFromEnvLiftM JudgeRead.ioConfig IO.getEnv JudgeRead.ioReadText? JudgeRead.ioTrailPath
+        modelOfProfile thresholdsOfProfile taskId := rfl
+
 /-! ## Non-vacuity -/
 
 example : callOf 0 "m" "k" (LeanJson.Compat.Json.mkObj []) [] = none := (callOf_none _ _ _ _).1
@@ -617,6 +753,29 @@ example : (configFromEnvLiftM (m := Except String) (base := Id)
     (pure ⟨"m", "u", "k", 5000⟩) (fun _ => none) (fun _ => pure none) (pure "/t")
     (fun _ => none) (fun _ => none) "id").map Config.bound = pure 5000 := by
   rw [configFromEnvLiftM_no_profile]; rfl
+
+example :
+    let hp : String → String → String → UInt32 → IO String := fun _ _ _ _ => pure "{}"
+    let cp : Option String → String → Bool → UInt32 → Unit → Option Nat := fun _ _ _ _ _ => none
+    let cfg : Config := { model := "m", url := "u", key := "", bound := 0 }
+    ioShadowStep cp (fun _ => "m") (fun _ => "b") (fun _ => 1) hp (fun _ => ()) cfg () = pure none ∧
+    ioAskWith hp (fun _ _ _ _ _ => (none : Option Nat)) (fun _ => "m") (fun _ => "b") (fun _ => 1)
+      (fun _ => false) (fun _ _ _ _ => ()) (fun _ => false) (fun _ _ _ _ _ => ())
+      (fun _ _ _ _ _ _ => []) (fun s => s) (fun _ _ => pure ())
+      (fun _ _ => .progressing) cfg "t" 1 (.checks "x") 0 =
+      askWithTrailM (JudgeRead.ioPost hp) (fun _ _ _ _ _ => (none : Option Nat))
+        (fun _ => "m") (fun _ => "b") (fun _ => 1)
+        (fun _ => false) (fun _ _ _ _ => ()) (fun _ => false) (fun _ _ _ _ _ => ())
+        (fun _ _ _ _ _ _ => []) (fun s => s) IO.FS.createDirAll (fun _ _ => pure ())
+        (fun _ _ => .progressing) cfg "t" 1 (.checks "x") 0 ∧
+    ioReadProfile = readProfileLiftM IO.getEnv JudgeRead.ioReadText? ∧
+    ioConfigFromEnv (fun _ => none) (fun _ => none) "id" =
+      configFromEnvLiftM JudgeRead.ioConfig IO.getEnv JudgeRead.ioReadText? JudgeRead.ioTrailPath
+        (fun _ => none) (fun _ => none) "id" :=
+  ⟨ioShadowStep_none _ _ _ _ _ _ _ _ rfl,
+   ioAskWith_eq _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _,
+   ioReadProfile_eq,
+   ioConfigFromEnv_eq _ _ _⟩
 
 end JudgeSteps
 end LungSpec
