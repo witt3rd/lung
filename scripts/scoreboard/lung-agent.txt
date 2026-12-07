@@ -25,4 +25,5 @@
 # Re-banked down (I-03): unspecified mass 11296 -> 9841 (-1455 nodes, deciding 0, specified share 97.85%); exe-bytes floor kept at 9581528 (current build is 10422232, not regressed here).
 # Re-banked down (I-03): unspecified mass 9841 -> 7051 (-2790 nodes, deciding 0, specified share 98.48%); exe-bytes floor kept at 9581528 (current build is 10389208, not regressed here).
 # Re-banked down (I-03): unspecified mass 7051 -> 6217 (-834 nodes, deciding 0, specified share 98.67%); exe-bytes floor kept at 9581528 (current build is 10397400, not regressed here).
-lung-agent 6217 0 9581528
+# Re-banked down (I-03): unspecified mass 6217 -> 6140 (-77 nodes, deciding 0, specified share 98.68%); exe-bytes floor kept at 9581528 (current build is 10251224, not regressed here).
+lung-agent 6140 0 9581528
