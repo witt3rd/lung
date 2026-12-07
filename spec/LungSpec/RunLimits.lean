@@ -609,6 +609,28 @@ theorem moneyRefusalOfEnv_eq_some_iff (env : Env) (e : String) :
 
 /-! ### Monadic orchestration over pure effect ports -/
 
+/-- Pure effect hooks for resolving run limits and discovering a provider's context window
+without assembling `try ... catch` / adapter lambdas in `impl/Lung/Limits.lean`. -/
+structure LimitsHooks (m : Type → Type) where
+  tryOpt         : {α : Type} → m α → m (Option α)
+  copilotBearer  : String → m (String × String)
+  copilotHeaders : String
+  httpGet        : String → String → String → UInt32 → m String
+
+/-- Assemble `LimitsHooks` from `MonadExcept` (`try ... catch _ => pure none`), a Copilot bearer
+resolver `bearer profile force mint`, a mint callback `mint`, Copilot headers, and a general HTTP
+request primitive `httpRequest method url bearer headers ctype body timeoutMs cancel`. -/
+def mkLimitsHooks {m : Type → Type} {ε : Type} [Monad m] [MonadExcept ε m]
+    (bearer : String → Bool → (String → m (String × Nat)) → m (String × String))
+    (mint : String → m (String × Nat))
+    (copilotHeaders : String)
+    (httpRequest : String → String → String → String → String → String → UInt32 → m String) :
+    LimitsHooks m where
+  tryOpt         := fun act => try pure (some (← act)) catch _ => pure none
+  copilotBearer  := fun prof => bearer prof false mint
+  copilotHeaders := copilotHeaders
+  httpGet        := fun url tok hdrs ms => httpRequest "GET" url tok hdrs "" "" ms
+
 /-- Capture a list of environment variables as `(name, value)` pairs via `get`. -/
 def captureEnvM {m : Type → Type} [Monad m] (get : String → m (Option String)) (ks : List String) : m Env :=
   ks.mapM fun k => do pure (k, ← get k)
@@ -658,6 +680,18 @@ def resolveLimitsM {m : Type → Type} [Monad m]
     | some ask => discoverWindowM tryOpt copilotBearer copilotHeaders httpGet ask base key model copilot
     | none => pure none
   pure (fromEnv env provider cache)
+
+/-- Hook-bundled `discoverWindowM`. -/
+def discoverWindowH {m : Type → Type} [Monad m] (h : LimitsHooks m)
+    (ask : WindowAsk) (base key model : String) (copilot : Option String) : m (Option Nat) :=
+  discoverWindowM h.tryOpt h.copilotBearer h.copilotHeaders h.httpGet ask base key model copilot
+
+/-- Hook-bundled `resolveLimitsM`. -/
+def resolveLimitsH {m : Type → Type} [Monad m] (h : LimitsHooks m)
+    (get : String → m (Option String))
+    (base key model : String) (copilot : Option String) (cache : Option String := none) :
+    m (Except String Limits) :=
+  resolveLimitsM h.tryOpt h.copilotBearer h.copilotHeaders h.httpGet get base key model copilot cache
 
 /-- Plain `windowAuthM` uses `key`, `base`, and empty headers without calling `copilotBearer`. -/
 theorem windowAuthM_none {m : Type → Type} [Monad m]
@@ -753,5 +787,106 @@ example : Id.run (resolveLimitsM (m := Id) (fun x => some x) (fun _ => pure ("",
 example : Id.run (resolveLimitsM (m := Id) (fun _ => none) (fun _ => pure ("", "")) ""
     (fun _ _ _ _ => "") (fun _ => none) "b" "k" "m" none) =
     .error windowRefusal := rfl
+
+/-! ### Hook-bundle theorems and non-vacuity witnesses (`LimitsHooks`) -/
+
+/-- `mkLimitsHooks` forwards `copilotBearer prof = bearer prof false mint`, `copilotHeaders`,
+`httpGet`, and `tryOpt` (`try pure (some (← act)) catch _ => pure none`). -/
+theorem mkLimitsHooks_fields {m : Type → Type} {ε : Type} [Monad m] [MonadExcept ε m]
+    (bearer : String → Bool → (String → m (String × Nat)) → m (String × String))
+    (mint : String → m (String × Nat)) (copilotHeaders : String)
+    (httpRequest : String → String → String → String → String → String → UInt32 → m String)
+    (prof url tok hdrs : String) (ms : UInt32) :
+    let h := mkLimitsHooks (m := m) (ε := ε) bearer mint copilotHeaders httpRequest
+    h.copilotBearer prof = bearer prof false mint ∧
+    h.copilotHeaders = copilotHeaders ∧
+    h.httpGet url tok hdrs ms = httpRequest "GET" url tok hdrs "" "" ms :=
+  ⟨rfl, rfl, rfl⟩
+
+/-- When `act` throws `e`, `(mkLimitsHooks ...).tryOpt act` catches it and returns `pure none`. -/
+theorem mkLimitsHooks_tryOpt_err {ε α : Type}
+    (bearer : String → Bool → (String → Except ε (String × Nat)) → Except ε (String × String))
+    (mint : String → Except ε (String × Nat)) (copilotHeaders : String)
+    (httpRequest : String → String → String → String → String → String → UInt32 → Except ε String)
+    (e : ε) :
+    (mkLimitsHooks (m := Except ε) bearer mint copilotHeaders httpRequest).tryOpt (α := α) (throw e) =
+      pure none := rfl
+
+/-- When `act` succeeds with `a` in `Except ε`, `(mkLimitsHooks ...).tryOpt act` returns `pure (some a)`. -/
+theorem mkLimitsHooks_tryOpt_ok {ε α : Type}
+    (bearer : String → Bool → (String → Except ε (String × Nat)) → Except ε (String × String))
+    (mint : String → Except ε (String × Nat)) (copilotHeaders : String)
+    (httpRequest : String → String → String → String → String → String → UInt32 → Except ε String)
+    (a : α) :
+    (mkLimitsHooks (m := Except ε) bearer mint copilotHeaders httpRequest).tryOpt (pure a) =
+      pure (some a) := rfl
+
+/-- `discoverWindowH` equals `discoverWindowM` applied to `h`'s fields. -/
+theorem discoverWindowH_eq {m : Type → Type} [Monad m] (h : LimitsHooks m)
+    (ask : WindowAsk) (base key model : String) (copilot : Option String) :
+    discoverWindowH h ask base key model copilot =
+      discoverWindowM (fun {α} => h.tryOpt (α := α)) h.copilotBearer h.copilotHeaders h.httpGet ask base key model copilot := rfl
+
+/-- `resolveLimitsH` equals `resolveLimitsM` applied to `h`'s fields. -/
+theorem resolveLimitsH_eq {m : Type → Type} [Monad m] (h : LimitsHooks m)
+    (get : String → m (Option String))
+    (base key model : String) (copilot : Option String) (cache : Option String) :
+    resolveLimitsH h get base key model copilot cache =
+      resolveLimitsM (fun {α} => h.tryOpt (α := α)) h.copilotBearer h.copilotHeaders h.httpGet get base key model copilot cache := rfl
+
+/-- When `h.tryOpt` returns `none`, `discoverWindowH` returns `none`. -/
+theorem discoverWindowH_fail {m : Type → Type} [Monad m] [LawfulMonad m]
+    (h : LimitsHooks m) (htry : ∀ {α : Type} (act : m α), h.tryOpt act = pure none)
+    (ask : WindowAsk) (base key model : String) (copilot : Option String) :
+    discoverWindowH h ask base key model copilot = pure none := by
+  have hfn : (fun {α : Type} (act : m α) => h.tryOpt act) = (fun {α : Type} (_ : m α) => pure none) := by
+    funext α act; exact htry act
+  unfold discoverWindowH
+  rw [hfn]
+  exact discoverWindowM_fail h.copilotBearer h.copilotHeaders h.httpGet ask base key model copilot
+
+/-- When the environment already sets a valid window, `resolveLimitsH` does not query the provider. -/
+theorem resolveLimitsH_env_window {m : Type → Type} [Monad m] [LawfulMonad m]
+    (h : LimitsHooks m) (env : Env) (get : String → m (Option String))
+    (hcap : captureEnvM get vars = pure env)
+    (w : Nat) (hw : windowEnv env = some w)
+    (base key model : String) (copilot : Option String) (cache : Option String) :
+    resolveLimitsH h get base key model copilot cache = pure (fromEnv env none cache) :=
+  resolveLimitsM_env_window (fun {α} => h.tryOpt (α := α)) h.copilotBearer h.copilotHeaders h.httpGet env get hcap w hw base key model copilot cache
+
+/-- When `h.tryOpt` returns `none` and the environment names no window, `resolveLimitsH` returns `.error windowRefusal`. -/
+theorem resolveLimitsH_unknown {m : Type → Type} [Monad m] [LawfulMonad m]
+    (h : LimitsHooks m) (htry : ∀ {α : Type} (act : m α), h.tryOpt act = pure none)
+    (env : Env) (get : String → m (Option String))
+    (hcap : captureEnvM get vars = pure env)
+    (hw : windowEnv env = none)
+    (base key model : String) (copilot : Option String) (cache : Option String) :
+    resolveLimitsH h get base key model copilot cache = pure (.error windowRefusal) := by
+  have hfn : (fun {α : Type} (act : m α) => h.tryOpt act) = (fun {α : Type} (_ : m α) => pure none) := by
+    funext α act; exact htry act
+  unfold resolveLimitsH
+  rw [hfn]
+  exact resolveLimitsM_unknown h.copilotBearer h.copilotHeaders h.httpGet env get hcap hw base key model copilot cache
+
+private def sampleLimitsHooks (body : Except String String) : LimitsHooks (Except String) :=
+  mkLimitsHooks (m := Except String)
+    (fun _ _ _ => pure ("ctok", "https://c"))
+    (fun _ => pure ("mtok", 0))
+    "H"
+    (fun _ _ _ _ _ _ _ => body)
+
+example : discoverWindowH (sampleLimitsHooks (throw "boom")) {} "b" "k" "m" none = .ok none := rfl
+
+example : discoverWindowH (sampleLimitsHooks (pure "{\"data\":[{\"id\":\"m\",\"context_length\":64000}]}"))
+    {} "b" "k" "m" none =
+    .ok (discover false "m" "{\"data\":[{\"id\":\"m\",\"context_length\":64000}]}").window := rfl
+
+example : resolveLimitsH (sampleLimitsHooks (throw "boom")) (fun _ => pure none) "b" "k" "m" none =
+    .ok (.error windowRefusal) := rfl
+
+example : resolveLimitsH (sampleLimitsHooks (pure "{\"data\":[{\"id\":\"m\",\"context_length\":64000}]}"))
+    (fun _ => pure none) "b" "k" "m" none =
+    .ok (fromEnv (vars.map fun k => (k, none))
+      (discover false "m" "{\"data\":[{\"id\":\"m\",\"context_length\":64000}]}").window none) := rfl
 
 end LungSpec.RunLimits
