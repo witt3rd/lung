@@ -8,6 +8,8 @@ import LungSpec.Actor
 import LungSpec.Codec
 import LungSpec.HostDrive
 import LungSpec.Turn
+import LungSpec.MemoryRecallJudge
+import LungSpec.MemoryPromote
 import LeanJson.Compat
 /-! # MemoryWiring: automatic recall, behind `LUNG_MEMORY=1` (slice 7 of the Prospecta-as-memory plan)
 
@@ -386,5 +388,57 @@ example : toolsOf (Json.mkObj [(toolsKey, Json.arr #["search"])]) = .ok (some ["
 example : toolsOf (Json.mkObj [(toolsKey, Json.arr #["search", "retain"])]) = .ok (some ["search", "retain"]) := by decide +kernel
 example : toolsOf (Json.mkObj [(toolsKey, Json.arr #["delete"])]) = .error (badText toolsKey "a list of `search` or `retain`") := by decide +kernel
 example : toolsOf (Json.mkObj [(toolsKey, Json.str "search")]) = .error (badText toolsKey "a list of `search` or `retain`") := by decide +kernel
+
+/-! ## Judged recall wiring (I-12: `MemoryRecallJudge` + `MemoryPromote.filterRevoked`) -/
+
+/-- Typed configuration for judged recall in `MemoryWiring`: the recall task metadata, judge model,
+    threshold setting (`none` = invalid, injects nothing), and active revocation list. -/
+structure JudgedRecallConfig where
+  task : MemoryRecallJudge.RecallTask
+  judgeModel : String
+  thresholds : Option MemoryRecallJudge.Thresholds
+  revoked : List MemoryPromote.RevokedEntry
+  deriving DecidableEq, Repr
+
+/-- Pure filter helper for judged recall: removes revoked `(bank, id)` entries via `MemoryPromote.filterRevoked`
+    before applying `MemoryRecallJudge.injectedSet` to the surviving candidates. -/
+def judgedRecallFilter (cfg : JudgedRecallConfig) (candidates : List MemoryWire.Record)
+    (answers : List MemoryRecallJudge.CandidateAnswer) : List MemoryWire.Record :=
+  let active := MemoryPromote.filterRevoked cfg.revoked candidates
+  MemoryRecallJudge.injectedSet cfg.thresholds active answers
+
+/-- Pure judged-recall output: `none` when no candidate survives revocation + judging (emitting no `memoryReply`),
+    otherwise the admitted text via `MemoryRecallJudge.finalOutcome`. -/
+def judgedRecallOutcome (cfg : JudgedRecallConfig) (cap : Nat) (candidates : List MemoryWire.Record)
+    (answers : List MemoryRecallJudge.CandidateAnswer) : Option String :=
+  MemoryRecallJudge.finalOutcome cap (judgedRecallFilter cfg candidates answers)
+
+/-- **Revoked notes are excluded before recall output**: any candidate matching a `RevokedEntry` in `cfg.revoked`
+    never appears in `judgedRecallFilter` (and therefore never enters `judgedRecallOutcome`). -/
+theorem judgedRecall_excludes_revoked (cfg : JudgedRecallConfig) (candidates : List MemoryWire.Record)
+    (answers : List MemoryRecallJudge.CandidateAnswer) (r : MemoryWire.Record)
+    (e : MemoryPromote.RevokedEntry) (he : e ∈ cfg.revoked) (hb : e.bank = r.bank) (hi : e.id = r.id) :
+    r ∉ judgedRecallFilter cfg candidates answers := by
+  intro hmem
+  unfold judgedRecallFilter at hmem
+  have hsub : r ∈ MemoryPromote.filterRevoked cfg.revoked candidates :=
+    MemoryRecallJudge.injected_subset cfg.thresholds _ answers r hmem
+  exact MemoryPromote.revoked_not_candidate cfg.revoked candidates r e he hb hi hsub
+
+/-- Non-vacuity witness: a revoked note with passing judge scores `(900, 50)` is excluded from
+    `judgedRecallFilter` and `judgedRecallOutcome`, leaving `none` when no active candidate remains. -/
+example :
+    let rRev : MemoryWire.Record := ⟨"lung-domain-lung", "id-rev", "stale note", "src-rev", "2026-11-22"⟩
+    let rOk : MemoryWire.Record := ⟨"lung-domain-lung", "id-ok", "fresh note", "src-ok", "2026-11-22"⟩
+    let cfg : JudgedRecallConfig :=
+      { task := ⟨"fix bug", "lung", "engineer"⟩
+        judgeModel := "judge-model"
+        thresholds := some MemoryRecallJudge.Thresholds.default
+        revoked := [⟨"lung-domain-lung", "id-rev"⟩] }
+    let ans : List MemoryRecallJudge.CandidateAnswer := [⟨.answer 900, .answer 50⟩]
+    judgedRecallFilter cfg [rRev] ans = [] ∧
+      judgedRecallOutcome cfg 4096 [rRev] ans = none ∧
+      judgedRecallFilter cfg [rRev, rOk] ans = [rOk] := by
+  decide +kernel
 
 end LungSpec.MemoryWiring
