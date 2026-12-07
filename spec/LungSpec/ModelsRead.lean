@@ -2,14 +2,17 @@ import LungSpec.Policy
 
 /-! # LungSpec.ModelsRead: monadic orchestration for `Lung.Models` (Scores I-03)
 
-Moves `thisKind` and `resolve` orchestration out of `Lung.Models` (`impl/Lung/Models.lean`) into
-`LungSpec.ModelsRead` as polymorphic monadic functions over typed environment-lookup ports:
+Moves `thisKind` and `resolve` orchestration (and their `IO` wrappers) out of `Lung.Models`
+(`impl/Lung/Models.lean`) into `LungSpec.ModelsRead` as polymorphic monadic functions over typed
+environment-lookup ports and `IO` wrappers over `IO.getEnv`:
 
 * `thisKindM`: reads `Policy.roleVar` and `Policy.agentKindVar` via `getEnv` and delegates to
   `Policy.kindOf`.
 * `resolveM`: reads `Policy.profileVar` and `Policy.providerVar` via `getEnv`, and
   `Policy.modelVarOf kind` and `Policy.modelVar` via `getVar`, delegates to `Policy.routeOf`,
   and attaches `cache` as route data.
+* `ioThisKind`, `ioResolve`: concrete `IO` wrappers over `IO.getEnv` so `Lung.Models` is pure
+  `abbrev`s.
 
 Proved, each beside a non-vacuity witness:
 * `thisKindM_eq`, `thisKindM_chief`, `thisKindM_steward`, `thisKindM_solo`: `thisKindM` equals
@@ -23,6 +26,8 @@ Proved, each beside a non-vacuity witness:
 * `resolveM_model_nonempty`: resolved route always has a nonempty model name.
 * `resolveM_copilot_prefix`: `copilot:` prefix selects the Copilot route with `profile.getD "default"`.
 * `resolveM_openrouter_prefix`: `openrouter:` prefix selects the OpenRouter route (`copilot = none`).
+* `ioThisKind_eq`, `ioResolve_eq`: the `IO` wrappers delegate directly to `thisKindM` / `resolveM`
+  over `IO.getEnv`.
 
 Not proved: that `IO.getEnv` returns the OS process environment (`scripts/test_models.sh` tests
 the `lung-agent` binary). -/
@@ -51,6 +56,17 @@ open LungSpec.Policy
   let fleet ← getVar modelVar
   let r := routeOf kind profile provider per fleet
   pure { r with cache }
+
+/-- Read the process `Kind` from `IO.getEnv`. -/
+@[inline] def ioThisKind : IO Kind :=
+  thisKindM (fun k => (IO.getEnv k : IO (Option String)))
+
+/-- Resolve the `Route` for `kind` in `IO`, reading profile/provider from `IO.getEnv`
+and per-role/fleet model from `get` (defaulting to `IO.getEnv`), with `cache` attached. -/
+@[inline] def ioResolve (kind : Kind)
+    (get : String → IO (Option String) := fun k => (IO.getEnv k : IO (Option String)))
+    (cache : Option String := none) : IO Route :=
+  resolveM (fun k => (IO.getEnv k : IO (Option String))) get kind cache
 
 /-! ## Theorems and non-vacuity witnesses -/
 
@@ -127,6 +143,14 @@ theorem resolveM_openrouter_prefix (getEnv getVar : String → Id (Option String
     (resolveM getEnv getVar kind cache).copilot = none := by
   simp [resolveM_eq, hper, routeOf_openrouter_prefix, hpre, hno]
 
+theorem ioThisKind_eq :
+    ioThisKind = thisKindM (fun k => (IO.getEnv k : IO (Option String))) := rfl
+
+theorem ioResolve_eq (kind : Kind)
+    (get : String → IO (Option String)) (cache : Option String) :
+    ioResolve kind get cache =
+      resolveM (fun k => (IO.getEnv k : IO (Option String))) get kind cache := rfl
+
 example :
     let getEnv := fun _ => none
     let getVar := fun k => if k == modelVarOf .validator then some "openrouter:deepseek/y" else if k == modelVar then some "claude-z" else none
@@ -148,5 +172,9 @@ example :
     let r := resolveM (m := Id) getEnv getVar .crew none
     r.model = "claude-sonnet-5.5" ∧ r.copilot = some "default" ∧ r.source = "the house default" :=
   ⟨rfl, rfl, rfl⟩
+
+example : ioThisKind = thisKindM (fun k => (IO.getEnv k : IO (Option String))) ∧
+    ioResolve .solo = resolveM (fun k => (IO.getEnv k : IO (Option String))) (fun k => (IO.getEnv k : IO (Option String))) .solo none :=
+  ⟨ioThisKind_eq, ioResolve_eq _ _ _⟩
 
 end LungSpec.ModelsRead

@@ -16,12 +16,13 @@ open LungSpec.Policy (Kind)
 /-- Which model an agent runs and how it reaches it (`LungSpec.Policy.Route`). -/
 abbrev Route := LungSpec.Policy.Route
 
-/-- The kind of this process: delegates to `LungSpec.ModelsRead.thisKindM` over `IO.getEnv`. -/
-def thisKind : IO Kind :=
-  LungSpec.ModelsRead.thisKindM (fun k => (IO.getEnv k : IO (Option String)))
+/-- The kind of this process: delegates to `LungSpec.ModelsRead.ioThisKind`. -/
+abbrev thisKind : IO Kind := LungSpec.ModelsRead.ioThisKind
 
-/-- The route of a kind: delegates to `LungSpec.ModelsRead.resolveM` over `IO.getEnv` and `get`, with `cache` attached as route data. -/
-def resolve (kind : Kind) (get : String → IO (Option String) := fun k => (IO.getEnv k : IO (Option String))) (cache : Option String := none) : IO Route :=
-  LungSpec.ModelsRead.resolveM (fun k => (IO.getEnv k : IO (Option String))) get kind cache
+/-- The route of a kind: delegates to `LungSpec.ModelsRead.ioResolve`. -/
+abbrev resolve (kind : Kind)
+    (get : String → IO (Option String) := fun k => (IO.getEnv k : IO (Option String)))
+    (cache : Option String := none) : IO Route :=
+  LungSpec.ModelsRead.ioResolve kind get cache
 
 end Lung.Models
