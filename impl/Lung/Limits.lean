@@ -20,33 +20,36 @@ namespace Lung
 /-- The limits of a run: `LungSpec.RunLimits.Limits` (the fields, their defaults, the derived values and the header's text are the spec's). -/
 abbrev Limits := LungSpec.RunLimits.Limits
 
-def Limits.toJson (l : Limits) : Json := LungSpec.RunLimits.Limits.toJson l
+abbrev Limits.toJson : Limits → Json := LungSpec.RunLimits.Limits.toJson
 
-def Limits.ofJson (j : Json) : Option Limits := LungSpec.RunLimits.Limits.ofJson j
+abbrev Limits.ofJson : Json → Option Limits := LungSpec.RunLimits.Limits.ofJson
 
 /-- **The money settings' line**: `LungSpec.RunLimits.Limits.describeMoney`. -/
-def Limits.describeMoney (l : Limits) : String := LungSpec.RunLimits.Limits.describeMoney l
+abbrev Limits.describeMoney : Limits → String := LungSpec.RunLimits.Limits.describeMoney
 
 /-- **Human-readable summary of a run's limits**: `LungSpec.RunLimits.Limits.describe`. -/
-def Limits.describe (l : Limits) : String := LungSpec.RunLimits.Limits.describe l
+abbrev Limits.describe : Limits → String := LungSpec.RunLimits.Limits.describe
 
 private abbrev hooks : LungSpec.RunLimits.LimitsHooks IO :=
-  LungSpec.RunLimits.mkLimitsHooks
+  LungSpec.RunLimits.ioLimitsHooks
     (fun prof force mint => Lung.Copilot.bearer prof force mint)
     Lung.CopilotNet.mint
     (Lung.Copilot.requestHeaders false)
-    (fun m u t h c b ms => Lung.httpRequest m u t h c b (timeoutMs := ms))
+    @Lung.httpRequest
 
-/-- The context window the provider reports for `model`, if it says: delegates to `LungSpec.RunLimits.discoverWindowH`. -/
-abbrev discoverWindow (ask : LungSpec.RunLimits.WindowAsk) (base key model : String) (copilot : Option String) : IO (Option Nat) :=
-  LungSpec.RunLimits.discoverWindowH hooks ask base key model copilot
+/-- The context window the provider reports for `model`, if it says: delegates to `LungSpec.RunLimits.ioDiscoverWindow`. -/
+abbrev discoverWindow : LungSpec.RunLimits.WindowAsk → String → String → String → Option String → IO (Option Nat) :=
+  LungSpec.RunLimits.ioDiscoverWindow hooks
 
-/-- **A money setting that cannot be read, as the refusal it is**: delegates to `LungSpec.RunLimits.moneyRefusalM`. -/
-abbrev moneyRefusal (get : String → IO (Option String)) : IO (Option String) :=
-  LungSpec.RunLimits.moneyRefusalM get
+/-- **A money setting that cannot be read, as the refusal it is**: delegates to `LungSpec.RunLimits.ioMoneyRefusal`. -/
+abbrev moneyRefusal : (String → IO (Option String)) → IO (Option String) :=
+  LungSpec.RunLimits.ioMoneyRefusal
 
-/-- Resolve the limits of a run: delegates to `LungSpec.RunLimits.resolveLimitsH`. -/
-abbrev resolveLimits (base key model : String) (copilot : Option String) (get : String → IO (Option String) := fun k => (IO.getEnv k : IO (Option String))) (cache : Option String := none) : IO (Except String Limits) :=
-  LungSpec.RunLimits.resolveLimitsH hooks get base key model copilot cache
+/-- Resolve the limits of a run: delegates to `LungSpec.RunLimits.ioResolveLimits`. -/
+abbrev resolveLimits :
+    String → String → String → Option String →
+      optParam (String → IO (Option String)) LungSpec.RunLimits.ioGetEnv →
+      optParam (Option String) none → IO (Except String Limits) :=
+  @LungSpec.RunLimits.ioResolveLimits hooks
 
 end Lung

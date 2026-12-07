@@ -889,4 +889,80 @@ example : resolveLimitsH (sampleLimitsHooks (pure "{\"data\":[{\"id\":\"m\",\"co
     .ok (fromEnv (vars.map fun k => (k, none))
       (discover false "m" "{\"data\":[{\"id\":\"m\",\"context_length\":64000}]}").window none) := rfl
 
+/-! ### `IO` wrappers and default env reader -/
+
+/-- Default `IO` environment reader (`IO.getEnv k`), lifted to `IO` in `LungSpec` so `impl/Lung/Limits.lean`
+never constructs the default-argument lambda inline. -/
+def ioGetEnv (k : String) : IO (Option String) :=
+  IO.getEnv k
+
+/-- Assemble `LimitsHooks IO` in `LungSpec` from `bearer`, `mint`, `copilotHeaders`, and a `httpRequest`
+taking `(method, url, bearer, headers, ctype, body, timeoutMs, cancel)` with `cancel` defaulting to `0xFFFFFFFF`. -/
+def ioLimitsHooks
+    (bearer : String → Bool → (String → IO (String × Nat)) → IO (String × String))
+    (mint : String → IO (String × Nat))
+    (copilotHeaders : String)
+    (httpRequest : String → String → String → String → String → String → UInt32 → UInt32 → IO String) :
+    LimitsHooks IO :=
+  mkLimitsHooks bearer mint copilotHeaders (fun m u t h c b ms => httpRequest m u t h c b ms 0xFFFFFFFF)
+
+/-- `IO` wrapper for `discoverWindowH`. -/
+def ioDiscoverWindow (h : LimitsHooks IO)
+    (ask : WindowAsk) (base key model : String) (copilot : Option String) : IO (Option Nat) :=
+  discoverWindowH h ask base key model copilot
+
+/-- `IO` wrapper for `moneyRefusalM`. -/
+def ioMoneyRefusal (get : String → IO (Option String)) : IO (Option String) :=
+  moneyRefusalM get
+
+/-- `IO` wrapper for `resolveLimitsH` using `ioGetEnv` as the default environment reader. -/
+def ioResolveLimits (h : LimitsHooks IO)
+    (base key model : String) (copilot : Option String)
+    (get : String → IO (Option String) := ioGetEnv)
+    (cache : Option String := none) : IO (Except String Limits) :=
+  resolveLimitsH h get base key model copilot cache
+
+/-- `ioLimitsHooks` builds `mkLimitsHooks` passing `0xFFFFFFFF` as the cancel fd to `httpRequest`. -/
+theorem ioLimitsHooks_fields
+    (bearer : String → Bool → (String → IO (String × Nat)) → IO (String × String))
+    (mint : String → IO (String × Nat))
+    (copilotHeaders : String)
+    (httpRequest : String → String → String → String → String → String → UInt32 → UInt32 → IO String)
+    (prof url tok hdrs : String) (ms : UInt32) :
+    let h := ioLimitsHooks bearer mint copilotHeaders httpRequest
+    h.copilotBearer prof = bearer prof false mint ∧
+    h.copilotHeaders = copilotHeaders ∧
+    h.httpGet url tok hdrs ms = httpRequest "GET" url tok hdrs "" "" ms 0xFFFFFFFF :=
+  ⟨rfl, rfl, rfl⟩
+
+/-- `ioDiscoverWindow` equals `discoverWindowH`. -/
+theorem ioDiscoverWindow_eq (h : LimitsHooks IO)
+    (ask : WindowAsk) (base key model : String) (copilot : Option String) :
+    ioDiscoverWindow h ask base key model copilot = discoverWindowH h ask base key model copilot := rfl
+
+/-- `ioMoneyRefusal` equals `moneyRefusalM`. -/
+theorem ioMoneyRefusal_eq (get : String → IO (Option String)) :
+    ioMoneyRefusal get = moneyRefusalM get := rfl
+
+/-- `ioResolveLimits` equals `resolveLimitsH` with `get` defaulting to `ioGetEnv`. -/
+theorem ioResolveLimits_eq (h : LimitsHooks IO)
+    (base key model : String) (copilot : Option String)
+    (get : String → IO (Option String)) (cache : Option String) :
+    ioResolveLimits h base key model copilot get cache =
+      resolveLimitsH h get base key model copilot cache := rfl
+
+/-- `ioResolveLimits` with omitted `get` and `cache` uses `ioGetEnv` and `none`. -/
+theorem ioResolveLimits_default (h : LimitsHooks IO) (base key model : String) (copilot : Option String) :
+    ioResolveLimits h base key model copilot =
+      resolveLimitsH h ioGetEnv base key model copilot none := rfl
+
+/-- Non-vacuity witness for `ioLimitsHooks_fields`, `ioDiscoverWindow_eq`, `ioMoneyRefusal_eq`, and `ioResolveLimits_default`. -/
+example (h : LimitsHooks IO) :
+    (ioLimitsHooks (fun _ _ _ => pure ("", "")) (fun _ => pure ("", 0)) "H"
+      (fun _ _ _ _ _ _ _ _ => pure "")).copilotHeaders = "H" ∧
+    ioDiscoverWindow h {} "b" "k" "m" none = discoverWindowH h {} "b" "k" "m" none ∧
+    ioMoneyRefusal ioGetEnv = moneyRefusalM ioGetEnv ∧
+    ioResolveLimits h "b" "k" "m" none = resolveLimitsH h ioGetEnv "b" "k" "m" none none :=
+  ⟨rfl, rfl, rfl, rfl⟩
+
 end LungSpec.RunLimits
