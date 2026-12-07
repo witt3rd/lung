@@ -1,0 +1,10 @@
+{
+  "operations": [
+    {
+      "sql": {
+        "up": "-- 0041_close_superseded_retry_on_land: when `<slug>-retry` lands, automatically cancel the superseded blocked `<slug>` item\ncreate or replace function lung.close_superseded_retry_on_land()\nreturns trigger\nlanguage plpgsql security definer set search_path = public, lung, pg_temp as $$\ndeclare\n  v_base_slug text;\nbegin\n  if new.status = 'landed' and new.slug like '%-retry' then\n    v_base_slug := left(new.slug, length(new.slug) - 6);\n    update lung.items\n    set status = 'cancelled',\n        updated_at = now()\n    where project_id = new.project_id\n      and slug = v_base_slug\n      and status = 'blocked';\n  end if;\n  return new;\nend $$;\n\ndrop trigger if exists trg_close_superseded_retry_on_land on lung.items;\ncreate trigger trg_close_superseded_retry_on_land\n  after insert or update of status on lung.items\n  for each row\n  when (new.status = 'landed' and new.slug like '%-retry')\n  execute function lung.close_superseded_retry_on_land();\n\nupdate lung.items orig\nset status = 'cancelled',\n    updated_at = now()\nwhere orig.status = 'blocked'\n  and exists (\n    select 1 from lung.items r\n    where r.project_id = orig.project_id\n      and r.slug = orig.slug || '-retry'\n      and r.status = 'landed'\n  );",
+        "down": "drop trigger if exists trg_close_superseded_retry_on_land on lung.items; drop function if exists lung.close_superseded_retry_on_land();"
+      }
+    }
+  ]
+}
