@@ -160,6 +160,50 @@ def dirAckM {m : Type → Type} [Monad m]
     createDirAll (doneDir dir)
     rename f (donePath dir id)
 
+/-- Monadic inbox port backend over an effect type `m`. -/
+structure BackendM (m : Type → Type) where
+  name : String
+  list : m (Array Item)                 -- pending items, in id order; an item stays until acknowledged
+  ack  : String → m Unit                -- idempotent
+  send : String → String → m Bool       -- queue under an id; false when the id was ever sent
+
+/-- Concrete `IO` inbox port backend. -/
+abbrev Backend := BackendM IO
+
+/-- Monadic memory-backend builder over `pending`/`done` state ports. -/
+def memBackendM {m : Type → Type} [Monad m]
+    (getPending : m (Array Item))
+    (setPending : Array Item → m Unit)
+    (modifyPending : (Array Item → Array Item) → m Unit)
+    (getDone : m (Array Item))
+    (modifyDone : (Array Item → Array Item) → m Unit) : BackendM m where
+  name := "memory"
+  list := memListM getPending
+  ack id := memAckM getPending setPending modifyDone id
+  send id text := memSendM getPending getDone modifyPending id text
+
+/-- Monadic directory-backend builder over filesystem ports. -/
+def dirBackendM {m : Type → Type} [Monad m]
+    (createDirAll : System.FilePath → m Unit)
+    (pathExists : System.FilePath → m Bool)
+    (readDir : System.FilePath → m (Array IO.FS.DirEntry))
+    (readFile : System.FilePath → m String)
+    (writeFile : System.FilePath → String → m Unit)
+    (rename : System.FilePath → System.FilePath → m Unit)
+    (dir : System.FilePath) : BackendM m where
+  name := "directory"
+  list := dirListM pathExists (sortedEntriesM readDir) readFile dir
+  ack id := dirAckM pathExists createDirAll rename dir id
+  send id text := sendM createDirAll pathExists writeFile rename dir id text
+
+/-- Concrete `IO` memory-backend builder over `IO.Ref`s. -/
+def ioMemBackend (pending done : IO.Ref (Array Item)) : Backend :=
+  memBackendM pending.get pending.set pending.modify done.get done.modify
+
+/-- Concrete `IO` directory-backend builder binding `IO.FS` ports. -/
+def ioDirBackend (dir : System.FilePath) : Backend :=
+  dirBackendM IO.FS.createDirAll (·.pathExists) (·.readDir) IO.FS.readFile IO.FS.writeFile IO.FS.rename dir
+
 /-! ## Theorems & non-vacuity witnesses -/
 
 theorem isItem_msg (n : String) (h : isItem n = true) : isMsg n = true := by
@@ -433,5 +477,111 @@ example :
 
 example :
     dirListM (m := Id) (fun _ => false) (fun _ => #[]) (fun _ => "") "/ib" = #[] := rfl
+
+theorem memBackendM_name {m : Type → Type} [Monad m]
+    (getPending : m (Array Item))
+    (setPending : Array Item → m Unit)
+    (modifyPending : (Array Item → Array Item) → m Unit)
+    (getDone : m (Array Item))
+    (modifyDone : (Array Item → Array Item) → m Unit) :
+    (memBackendM getPending setPending modifyPending getDone modifyDone).name = "memory" := rfl
+
+theorem memBackendM_list {m : Type → Type} [Monad m]
+    (getPending : m (Array Item))
+    (setPending : Array Item → m Unit)
+    (modifyPending : (Array Item → Array Item) → m Unit)
+    (getDone : m (Array Item))
+    (modifyDone : (Array Item → Array Item) → m Unit) :
+    (memBackendM getPending setPending modifyPending getDone modifyDone).list = memListM getPending := rfl
+
+theorem memBackendM_ack_none {m : Type → Type} [Monad m] [LawfulMonad m]
+    (getPending : m (Array Item))
+    (setPending : Array Item → m Unit)
+    (modifyPending : (Array Item → Array Item) → m Unit)
+    (getDone : m (Array Item))
+    (modifyDone : (Array Item → Array Item) → m Unit)
+    (pending : Array Item) (id : String)
+    (hp : getPending = pure pending)
+    (hnone : pending.find? (·.id == id) = none) :
+    (memBackendM getPending setPending modifyPending getDone modifyDone).ack id = pure () :=
+  memAckM_none getPending setPending modifyDone pending id hp hnone
+
+theorem memBackendM_send_dup_pending {m : Type → Type} [Monad m] [LawfulMonad m]
+    (getPending : m (Array Item))
+    (setPending : Array Item → m Unit)
+    (modifyPending : (Array Item → Array Item) → m Unit)
+    (getDone : m (Array Item))
+    (modifyDone : (Array Item → Array Item) → m Unit)
+    (pending done : Array Item) (id text : String)
+    (hp : getPending = pure pending)
+    (hd : getDone = pure done)
+    (hdup : pending.any (·.id == id) = true) :
+    (memBackendM getPending setPending modifyPending getDone modifyDone).send id text = pure false :=
+  memSendM_dup_pending getPending getDone modifyPending pending done id text hp hd hdup
+
+theorem dirBackendM_name {m : Type → Type} [Monad m]
+    (createDirAll : System.FilePath → m Unit)
+    (pathExists : System.FilePath → m Bool)
+    (readDir : System.FilePath → m (Array IO.FS.DirEntry))
+    (readFile : System.FilePath → m String)
+    (writeFile : System.FilePath → String → m Unit)
+    (rename : System.FilePath → System.FilePath → m Unit)
+    (dir : System.FilePath) :
+    (dirBackendM createDirAll pathExists readDir readFile writeFile rename dir).name = "directory" := rfl
+
+theorem dirBackendM_list_missing {m : Type → Type} [Monad m] [LawfulMonad m]
+    (createDirAll : System.FilePath → m Unit)
+    (pathExists : System.FilePath → m Bool)
+    (readDir : System.FilePath → m (Array IO.FS.DirEntry))
+    (readFile : System.FilePath → m String)
+    (writeFile : System.FilePath → String → m Unit)
+    (rename : System.FilePath → System.FilePath → m Unit)
+    (dir : System.FilePath)
+    (hmissing : pathExists dir = pure false) :
+    (dirBackendM createDirAll pathExists readDir readFile writeFile rename dir).list = pure #[] :=
+  dirListM_missing_dir pathExists (sortedEntriesM readDir) readFile dir hmissing
+
+theorem dirBackendM_ack_missing {m : Type → Type} [Monad m] [LawfulMonad m]
+    (createDirAll : System.FilePath → m Unit)
+    (pathExists : System.FilePath → m Bool)
+    (readDir : System.FilePath → m (Array IO.FS.DirEntry))
+    (readFile : System.FilePath → m String)
+    (writeFile : System.FilePath → String → m Unit)
+    (rename : System.FilePath → System.FilePath → m Unit)
+    (dir : System.FilePath) (id : String)
+    (hmissing : pathExists (itemPath dir id) = pure false) :
+    (dirBackendM createDirAll pathExists readDir readFile writeFile rename dir).ack id = pure () :=
+  dirAckM_missing pathExists createDirAll rename dir id hmissing
+
+theorem ioMemBackend_eq (pending done : IO.Ref (Array Item)) :
+    ioMemBackend pending done =
+      memBackendM pending.get pending.set pending.modify done.get done.modify := rfl
+
+theorem ioMemBackend_name (pending done : IO.Ref (Array Item)) :
+    (ioMemBackend pending done).name = "memory" := rfl
+
+theorem ioDirBackend_eq (dir : System.FilePath) :
+    ioDirBackend dir =
+      dirBackendM IO.FS.createDirAll (·.pathExists) (·.readDir) IO.FS.readFile IO.FS.writeFile IO.FS.rename dir := rfl
+
+theorem ioDirBackend_name (dir : System.FilePath) :
+    (ioDirBackend dir).name = "directory" := rfl
+
+-- Non-vacuity witnesses for BackendM / ioMemBackend / ioDirBackend theorems
+example :
+    let b := memBackendM (m := Id) (pure #[⟨"a", "first"⟩]) (fun _ => ()) (fun _ => ()) (pure #[]) (fun _ => ())
+    b.name = "memory" ∧ b.ack "b" = () ∧ b.send "a" "again" = false := by
+  refine ⟨rfl, ?_, ?_⟩
+  · exact memBackendM_ack_none (m := Id) _ _ _ _ _ #[⟨"a", "first"⟩] "b" rfl (by decide)
+  · exact memBackendM_send_dup_pending (m := Id) _ _ _ _ _ #[⟨"a", "first"⟩] #[] "a" "again" rfl rfl (by simp)
+
+example :
+    let b := dirBackendM (m := Id) (fun _ => ()) (fun _ => false) (fun _ => #[]) (fun _ => "") (fun _ _ => ()) (fun _ _ => ()) "/ib"
+    b.name = "directory" ∧ b.list = #[] ∧ b.ack "c1" = () :=
+  ⟨rfl, rfl, rfl⟩
+
+example (pending done : IO.Ref (Array Item)) :
+    (ioMemBackend pending done).name = "memory" ∧ (ioDirBackend "/ib").name = "directory" :=
+  ⟨ioMemBackend_name pending done, ioDirBackend_name "/ib"⟩
 
 end LungSpec.InboxFiles
