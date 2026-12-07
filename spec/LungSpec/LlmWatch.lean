@@ -2,10 +2,14 @@ import LeanJson.Compat
 import LungSpec.CallProgress
 import LungSpec.ChatRequest
 import LungSpec.CopilotLogin
+import LungSpec.HttpPlan
 import LungSpec.JudgeSteps
 import LungSpec.JudgeRead
+import LungSpec.Policy
 import LungSpec.RetryPace
 import LungSpec.WireReply
+import LungSpec.WireRequest
+import Std.Internal.UV.Timer
 /-! # LlmWatch: watched model-call orchestration over effect ports (`LungSpec.CallProgress`)
 
 `Lung.Llm` used to hold the monadic orchestration of `judgeMoment`, `watch`, `chatRawWatched`, `chatReplyWatched`, and
@@ -1568,6 +1572,257 @@ private def sampleLlmHooksWith :
 example : sampleLlmHooksWith.readProgress () = .ok (42, true, some 200) := rfl
 
 example : sampleLlmHooksWith.waitTaskOrTimer "t" 10 = .ok true := rfl
+
+/-! ### `IO` hook-bundle assembly and wrappers (`ioLlmHooks`, `io*`) -/
+
+/-- The one size estimate (`LungSpec.Policy.estimateTokens`, in UTF-8 bytes). -/
+def ioEstimateTokens (text : String) : Nat :=
+  Policy.estimateTokens text.utf8ByteSize
+
+/-- The request body for a context (`LungSpec.WireRequest.body`). -/
+def ioChatBody (model : String) (maxTokens : Option Nat) (msgs : Array Stored.Msg)
+    (tools : List VbmLlm.OpenAI.Tool := []) (toolsOff : Bool := false) (stream : Bool := true)
+    (reasoning : Option String := none) (cacheAt : Option Nat := none) : String :=
+  WireRequest.body model maxTokens msgs tools toolsOff stream reasoning cacheAt
+
+/-- Concrete `IO` binding of `LlmHooks` over `IO.Ref`, `Std.Internal.UV.Timer`, `_root_.Task`,
+`HttpPlan.Snapshot`, `IO.userError`, `IO.monoMsNow`, `IO.wait`, `IO.waitAny`, `IO.hasFinished`,
+`IO.asTask`, `IO.sleep`, and `IO.getEnv`. -/
+def ioLlmHooks {P : Type}
+    (checkBreaker       : IO (Except String Unit))
+    (httpPost           : String → String → String → UInt32 → UInt32 → IO String)
+    (httpPostWatched    : String → String → String → P → UInt32 → UInt32 → IO String)
+    (httpRequest        : String → String → String → String → String → String → UInt32 → UInt32 → IO String)
+    (httpRequestWatched : String → String → String → String → String → String → P → UInt32 → UInt32 → IO String)
+    (copilotBearer      : String → Bool → (String → IO (String × Nat)) → Option String → IO (String × String))
+    (mintCopilot        : String → IO (String × Nat))
+    (decodeReply        : String → Except String WireReply.Reply)
+    (judgeConfig        : IO JudgeRead.Config)
+    (latencies          : IO.Ref (List CallProgress.Sample))
+    (judgeSend          : String → String → UInt32 → Option String → IO (Option Json))
+    (judgeTrailPath     : IO String)
+    (judgeAppendRecord  : String → Json → IO Unit)
+    (readProgressSnap   : P → IO HttpPlan.Snapshot)
+    (cancelNew          : IO UInt32)
+    (cancelFire         : UInt32 → IO Unit)
+    (cancelClose        : UInt32 → IO Unit)
+    (cancelNone         : UInt32)
+    (progressNew        : IO P) :
+    LlmHooks IO IO.Error P UInt32 (_root_.Task (Except IO.Error String)) :=
+  mkLlmHooksWith
+    checkBreaker
+    httpPost
+    httpPostWatched
+    httpRequest
+    httpRequestWatched
+    copilotBearer
+    mintCopilot
+    IO.userError
+    decodeReply
+    judgeConfig
+    latencies.get
+    latencies.modify
+    judgeSend
+    judgeTrailPath
+    judgeAppendRecord
+    readProgressSnap
+    (fun snap => (snap.bytesReceived, snap.connected, snap.status))
+    IO.monoMsNow
+    IO.wait
+    (fun dt => Std.Internal.UV.Timer.mk dt.toUInt64 false)
+    Std.Internal.UV.Timer.next
+    Std.Internal.UV.Timer.stop
+    (fun task b => task.map (fun _ => b))
+    (fun prom b => prom.result?.map (fun _ => b))
+    (fun a b => IO.waitAny [a, b])
+    IO.hasFinished
+    cancelNew
+    cancelFire
+    cancelClose
+    cancelNone
+    progressNew
+    (IO.asTask (prio := .dedicated))
+    IO.sleep
+    IO.getEnv
+
+/-- `IO` `chatRaw` wrapper over `LlmHooks`. -/
+def ioChatRaw {P : Type}
+    (h : LlmHooks IO IO.Error P UInt32 (_root_.Task (Except IO.Error String)))
+    (cp : Option String) (base key body : String) (timeoutMs : UInt32) (agentInit : Bool)
+    (cancel : UInt32 := h.cancelNone) (progress : Option P := none) : IO String :=
+  chatRawH h cp base key body timeoutMs agentInit cancel progress
+
+/-- `IO` `chatReply` wrapper over `LlmHooks` (runs `ioChatRaw` with `cancel` and `none` progress, then decodes). -/
+def ioChatReply {P : Type}
+    (h : LlmHooks IO IO.Error P UInt32 (_root_.Task (Except IO.Error String)))
+    (cp : Option String) (base key body : String) (timeoutMs : UInt32) (agentInit : Bool)
+    (cancel : UInt32 := h.cancelNone) : IO (Except String WireReply.Reply) := do
+  pure (h.decodeReply (← ioChatRaw h cp base key body timeoutMs agentInit cancel))
+
+/-- `IO` `judgeMoment` wrapper over `LlmHooks`. -/
+def ioJudgeMoment {P : Type}
+    (h : LlmHooks IO IO.Error P UInt32 (_root_.Task (Except IO.Error String)))
+    (progress : P) (since reqBytes : Nat) (kind : CallProgress.Kind)
+    (asked : Nat) (sess : CallProgress.Session) : IO Bool :=
+  judgeMomentH h progress since reqBytes kind asked sess
+
+/-- `IO` `watch` wrapper over `LlmHooks`. -/
+def ioWatch {P : Type}
+    (h : LlmHooks IO IO.Error P UInt32 (_root_.Task (Except IO.Error String)))
+    (task : _root_.Task (Except IO.Error String)) (cancel : UInt32) (progress : P)
+    (hist : List CallProgress.Sample) (kind : CallProgress.Kind) (reqBytes : Nat)
+    (sess : CallProgress.Session) (t0 asked : Nat) :
+    IO (Option (Except IO.Error String)) :=
+  watchH h task cancel progress hist kind reqBytes sess t0 asked
+
+/-- `IO` `chatRawWatched` wrapper over `LlmHooks`. -/
+def ioChatRawWatched {P : Type}
+    (h : LlmHooks IO IO.Error P UInt32 (_root_.Task (Except IO.Error String)))
+    (cp : Option String) (base key body : String) (agentInit : Bool)
+    (kind : CallProgress.Kind) (sess : CallProgress.Session) : IO String :=
+  chatRawWatchedH h cp base key body agentInit kind sess
+
+/-- `IO` `chatReplyWatched` wrapper over `LlmHooks`. -/
+def ioChatReplyWatched {P : Type}
+    (h : LlmHooks IO IO.Error P UInt32 (_root_.Task (Except IO.Error String)))
+    (cp : Option String) (base key body : String) (agentInit : Bool)
+    (kind : CallProgress.Kind) (sess : CallProgress.Session) : IO (Except String WireReply.Reply) :=
+  chatReplyWatchedH h cp base key body agentInit kind sess
+
+/-- `IO` `chatReplyPaced` wrapper over `LlmHooks`. -/
+def ioChatReplyPaced {P : Type}
+    (h : LlmHooks IO IO.Error P UInt32 (_root_.Task (Except IO.Error String)))
+    (action : IO (Except String WireReply.Reply)) :
+    IO (Except String WireReply.Reply) :=
+  chatReplyPacedH h action
+
+/-- `IO` `chatReplyW` wrapper over `LlmHooks`. -/
+def ioChatReplyW {P : Type}
+    (h : LlmHooks IO IO.Error P UInt32 (_root_.Task (Except IO.Error String)))
+    (cp : Option String) (base key body : String) (timeoutMs : UInt32) (agentInit : Bool)
+    (kind : CallProgress.Kind) : IO (Except String WireReply.Reply) :=
+  chatReplyWH h cp base key body timeoutMs agentInit kind
+
+/-! ### Theorems and non-vacuity witnesses for `ioLlmHooks` and `io*` -/
+
+theorem ioEstimateTokens_eq (text : String) :
+    ioEstimateTokens text = Policy.estimateTokens text.utf8ByteSize := rfl
+
+theorem ioChatBody_eq (model : String) (maxTokens : Option Nat) (msgs : Array Stored.Msg)
+    (tools : List VbmLlm.OpenAI.Tool) (toolsOff stream : Bool)
+    (reasoning : Option String) (cacheAt : Option Nat) :
+    ioChatBody model maxTokens msgs tools toolsOff stream reasoning cacheAt =
+      WireRequest.body model maxTokens msgs tools toolsOff stream reasoning cacheAt := rfl
+
+theorem ioLlmHooks_fields {P : Type}
+    (checkBreaker       : IO (Except String Unit))
+    (httpPost           : String → String → String → UInt32 → UInt32 → IO String)
+    (httpPostWatched    : String → String → String → P → UInt32 → UInt32 → IO String)
+    (httpRequest        : String → String → String → String → String → String → UInt32 → UInt32 → IO String)
+    (httpRequestWatched : String → String → String → String → String → String → P → UInt32 → UInt32 → IO String)
+    (copilotBearer      : String → Bool → (String → IO (String × Nat)) → Option String → IO (String × String))
+    (mintCopilot        : String → IO (String × Nat))
+    (decodeReply        : String → Except String WireReply.Reply)
+    (judgeConfig        : IO JudgeRead.Config)
+    (latencies          : IO.Ref (List CallProgress.Sample))
+    (judgeSend          : String → String → UInt32 → Option String → IO (Option Json))
+    (judgeTrailPath     : IO String)
+    (judgeAppendRecord  : String → Json → IO Unit)
+    (readProgressSnap   : P → IO HttpPlan.Snapshot)
+    (cancelNew          : IO UInt32)
+    (cancelFire         : UInt32 → IO Unit)
+    (cancelClose        : UInt32 → IO Unit)
+    (cancelNone         : UInt32)
+    (progressNew        : IO P) :
+    let h := ioLlmHooks checkBreaker httpPost httpPostWatched httpRequest httpRequestWatched
+      copilotBearer mintCopilot decodeReply judgeConfig latencies judgeSend judgeTrailPath
+      judgeAppendRecord readProgressSnap cancelNew cancelFire cancelClose cancelNone progressNew
+    h.checkBreaker = checkBreaker ∧
+      h.judgeConfig = judgeConfig ∧
+      h.cancelNone = cancelNone ∧
+      h.progressNew = progressNew :=
+  ⟨rfl, rfl, rfl, rfl⟩
+
+theorem ioChatRaw_eq {P : Type}
+    (h : LlmHooks IO IO.Error P UInt32 (_root_.Task (Except IO.Error String)))
+    (cp : Option String) (base key body : String) (timeoutMs : UInt32) (agentInit : Bool)
+    (cancel : UInt32) (progress : Option P) :
+    ioChatRaw h cp base key body timeoutMs agentInit cancel progress =
+      chatRawH h cp base key body timeoutMs agentInit cancel progress := rfl
+
+theorem ioChatReply_eq {P : Type}
+    (h : LlmHooks IO IO.Error P UInt32 (_root_.Task (Except IO.Error String)))
+    (cp : Option String) (base key body : String) (timeoutMs : UInt32) (agentInit : Bool) :
+    ioChatReply h cp base key body timeoutMs agentInit h.cancelNone =
+      chatReplyH h cp base key body timeoutMs agentInit := rfl
+
+theorem ioJudgeMoment_eq {P : Type}
+    (h : LlmHooks IO IO.Error P UInt32 (_root_.Task (Except IO.Error String)))
+    (progress : P) (since reqBytes : Nat) (kind : CallProgress.Kind)
+    (asked : Nat) (sess : CallProgress.Session) :
+    ioJudgeMoment h progress since reqBytes kind asked sess =
+      judgeMomentH h progress since reqBytes kind asked sess := rfl
+
+theorem ioWatch_eq {P : Type}
+    (h : LlmHooks IO IO.Error P UInt32 (_root_.Task (Except IO.Error String)))
+    (task : _root_.Task (Except IO.Error String)) (cancel : UInt32) (progress : P)
+    (hist : List CallProgress.Sample) (kind : CallProgress.Kind) (reqBytes : Nat)
+    (sess : CallProgress.Session) (t0 asked : Nat) :
+    ioWatch h task cancel progress hist kind reqBytes sess t0 asked =
+      watchH h task cancel progress hist kind reqBytes sess t0 asked := rfl
+
+theorem ioChatRawWatched_eq {P : Type}
+    (h : LlmHooks IO IO.Error P UInt32 (_root_.Task (Except IO.Error String)))
+    (cp : Option String) (base key body : String) (agentInit : Bool)
+    (kind : CallProgress.Kind) (sess : CallProgress.Session) :
+    ioChatRawWatched h cp base key body agentInit kind sess =
+      chatRawWatchedH h cp base key body agentInit kind sess := rfl
+
+theorem ioChatReplyWatched_eq {P : Type}
+    (h : LlmHooks IO IO.Error P UInt32 (_root_.Task (Except IO.Error String)))
+    (cp : Option String) (base key body : String) (agentInit : Bool)
+    (kind : CallProgress.Kind) (sess : CallProgress.Session) :
+    ioChatReplyWatched h cp base key body agentInit kind sess =
+      chatReplyWatchedH h cp base key body agentInit kind sess := rfl
+
+theorem ioChatReplyPaced_eq {P : Type}
+    (h : LlmHooks IO IO.Error P UInt32 (_root_.Task (Except IO.Error String)))
+    (action : IO (Except String WireReply.Reply)) :
+    ioChatReplyPaced h action = chatReplyPacedH h action := rfl
+
+theorem ioChatReplyW_eq {P : Type}
+    (h : LlmHooks IO IO.Error P UInt32 (_root_.Task (Except IO.Error String)))
+    (cp : Option String) (base key body : String) (timeoutMs : UInt32) (agentInit : Bool)
+    (kind : CallProgress.Kind) :
+    ioChatReplyW h cp base key body timeoutMs agentInit kind =
+      chatReplyWH h cp base key body timeoutMs agentInit kind := rfl
+
+example : ioEstimateTokens "abcd" = 2 := by decide
+
+example : ioChatBody "m" none #[] =
+    WireRequest.body "m" none #[] [] false true none none := rfl
+
+example (latencies : IO.Ref (List CallProgress.Sample)) :
+    (ioLlmHooks (P := Unit)
+      (pure (.ok ()))
+      (fun _ _ _ _ _ => pure "")
+      (fun _ _ _ _ _ _ => pure "")
+      (fun _ _ _ _ _ _ _ _ => pure "")
+      (fun _ _ _ _ _ _ _ _ _ => pure "")
+      (fun _ _ _ _ => pure ("", ""))
+      (fun _ => pure ("", 0))
+      (fun _ => .error "e")
+      (pure ⟨"m", "u", "k", 0⟩)
+      latencies
+      (fun _ _ _ _ => pure none)
+      (pure "")
+      (fun _ _ => pure ())
+      (fun _ => pure ⟨0, false, none, none⟩)
+      (pure 0)
+      (fun _ => pure ())
+      (fun _ => pure ())
+      0xFFFFFFFF
+      (pure ())).cancelNone = 0xFFFFFFFF := rfl
 
 end LlmWatch
 end LungSpec
