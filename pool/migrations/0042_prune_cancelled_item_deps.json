@@ -1,0 +1,10 @@
+{
+  "operations": [
+    {
+      "sql": {
+        "up": "-- 0042_prune_cancelled_item_deps: automatically prune lung.item_deps edges pointing to cancelled items\ncreate or replace function lung.prune_cancelled_item_deps()\nreturns trigger\nlanguage plpgsql security definer set search_path = public, lung, pg_temp as $$\nbegin\n  if new.status = 'cancelled' then\n    delete from lung.item_deps where depends_on_item_id = new.item_id;\n  end if;\n  return new;\nend $$;\n\ndrop trigger if exists trg_prune_cancelled_item_deps on lung.items;\ncreate trigger trg_prune_cancelled_item_deps\n  after update of status on lung.items\n  for each row\n  when (new.status = 'cancelled')\n  execute function lung.prune_cancelled_item_deps();\n\ndelete from lung.item_deps d\nusing lung.items dep\nwhere d.depends_on_item_id = dep.item_id\n  and dep.status = 'cancelled';",
+        "down": "drop trigger if exists trg_prune_cancelled_item_deps on lung.items; drop function if exists lung.prune_cancelled_item_deps();"
+      }
+    }
+  ]
+}
