@@ -260,4 +260,79 @@ example :
         (fun _ => pure 9)
         (fun msg => modify (· ++ [msg]))) []) == (exitRefused, ["dispatch: no db"])) = true := by decide +kernel
 
+/-- **IO wrapper for `Lung.DispatchMain.main`**: binds `dispatchMainM` to `IO.eprintln`. -/
+def ioDispatchMain {Conn : Type}
+    (args : List String)
+    (connFromHost : IO (Except String Conn))
+    (runCli : Conn → List String → IO UInt32)
+    (tick : List String → IO UInt32) : IO UInt32 :=
+  dispatchMainM args connFromHost runCli tick IO.eprintln
+
+theorem ioDispatchMain_eq {Conn : Type}
+    (args : List String)
+    (connFromHost : IO (Except String Conn))
+    (runCli : Conn → List String → IO UInt32)
+    (tick : List String → IO UInt32) :
+    ioDispatchMain args connFromHost runCli tick =
+      dispatchMainM args connFromHost runCli tick IO.eprintln := rfl
+
+theorem ioDispatchMain_tick {Conn : Type}
+    (args : List String) (h : runArgs args = none)
+    (connFromHost : IO (Except String Conn))
+    (runCli : Conn → List String → IO UInt32)
+    (tick : List String → IO UInt32) :
+    ioDispatchMain args connFromHost runCli tick = tick args :=
+  dispatchMainM_tick args h connFromHost runCli tick IO.eprintln
+
+theorem ioDispatchMain_run {Conn : Type}
+    (args rest : List String) (h : runArgs args = some rest)
+    (connFromHost : IO (Except String Conn))
+    (runCli : Conn → List String → IO UInt32)
+    (tick : List String → IO UInt32) :
+    ioDispatchMain args connFromHost runCli tick = (do
+      match ← connFromHost with
+      | .ok c => runCli c rest
+      | .error why =>
+        IO.eprintln (dispatchErrorLine why)
+        pure exitRefused) :=
+  dispatchMainM_run args rest h connFromHost runCli tick IO.eprintln
+
+theorem ioDispatchMain_run_ok {Conn : Type}
+    (rest : List String) (c : Conn)
+    (runCli : Conn → List String → IO UInt32)
+    (tick : List String → IO UInt32) :
+    ioDispatchMain ("run" :: rest) (pure (.ok c)) runCli tick = runCli c rest :=
+  rfl
+
+theorem ioDispatchMain_run_err {Conn : Type}
+    (rest : List String) (why : String)
+    (runCli : Conn → List String → IO UInt32)
+    (tick : List String → IO UInt32) :
+    ioDispatchMain ("run" :: rest) (pure (.error why) : IO (Except String Conn)) runCli tick =
+      (do IO.eprintln (dispatchErrorLine why); pure exitRefused) :=
+  rfl
+
+/-! ### Non-vacuity witnesses for `ioDispatchMain` -/
+
+example :
+    ioDispatchMain (Conn := Nat) ["p.json", "pool", "120"]
+      (pure (.error "unreachable"))
+      (fun _ _ => pure 9)
+      (fun _ => pure 0) = pure 0 :=
+  ioDispatchMain_tick ["p.json", "pool", "120"] rfl _ _ _
+
+example :
+    ioDispatchMain (Conn := Nat) ["run", "spec.json"]
+      (pure (.ok 7))
+      (fun c _ => pure c.toUInt32)
+      (fun _ => pure 9) = pure 7 :=
+  ioDispatchMain_run_ok ["spec.json"] 7 _ _
+
+example :
+    ioDispatchMain (Conn := Nat) ["run", "spec.json"]
+      (pure (.error "no db"))
+      (fun _ _ => pure 0)
+      (fun _ => pure 9) = (do IO.eprintln (dispatchErrorLine "no db"); pure exitRefused) :=
+  ioDispatchMain_run_err ["spec.json"] "no db" _ _
+
 end LungSpec.DispatchTickRead
