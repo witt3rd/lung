@@ -1100,4 +1100,161 @@ example :
         runTaskAgentHooksM (ioTaskAgentHooks git pumpStream readEnd) sampleAgentSpec :=
   ⟨rfl, rfl, rfl⟩
 
+
+/-! ## Direct-agent `IO` wrappers (`DirectAgentSpec`, `ioPump`, `ioRunProcess`, `ioRunAgentPort`) -/
+
+/-- Everything `Lung.OrchestrateAgent` needs, as data (the host profile and the workspace supply it). -/
+structure DirectAgentSpec where
+  /-- The launcher prefix (for instance a secrets wrapper), before the agent binary; empty for none. -/
+  launch : Array String := #[]
+  bin : String
+  /-- The directory the agent process starts in. -/
+  cwd : String
+  /-- Added to the inherited environment: the agent's journal, workspace and jail settings. `none` removes a variable. -/
+  env : Array (String × Option String) := #[]
+  /-- The worktree whose change is committed after a done-type end. -/
+  workdir : String
+  journal : String
+  /-- The evidence directory: `agent.out` and the feedback files are written here. -/
+  scratch : String
+  prompt : String
+  /-- Rounds are one session: the run's typed end is the LAST ROUND END of the journal. -/
+  session : Bool := true
+  excludesFile : Option String := none
+  taskId : String
+  subject : String
+  agentRun : Option String := none
+
+/-- Copy an `IO.FS.Stream` to an `IO.FS.Handle` one byte at a time via `pumpM`, flushing on every newline and at EOF. -/
+def ioPump (src : IO.FS.Stream) (dst : IO.FS.Handle) : IO Unit :=
+  pumpM (src.read 1) dst.write dst.flush
+
+/-- Run the agent in `IO` via `runProcessM`, merging stderr into stdout and appending output to `outFile` via `ioPump`. -/
+def ioRunProcess (sp : DirectAgentSpec) (args : Array String) (outFile : String) : IO UInt32 :=
+  runProcessM (Child := IO.Process.Child)
+    IO.Process.spawn
+    (fun child => IO.FS.Stream.ofHandle child.stdout)
+    (fun p => IO.FS.Handle.mk p .append)
+    ioPump
+    IO.Process.Child.wait
+    sp.launch sp.bin sp.cwd sp.env args outFile
+
+/-- One round of the direct agent in `IO` via `runAgentPortM`, using `ioRunProcess`, `LungSpec.AgentEnd.ioReadEnd`, and the supplied `commitWork` port. -/
+def ioRunAgentPort
+    (commitWork : String → Option String → String → String → Option String → IO (Except String (Option String)))
+    (sp : DirectAgentSpec) (prev : IO.Ref Nat) (round : Nat) (mode : AgentMode) : IO Event :=
+  runAgentPortM
+    (fun dir => IO.FS.createDirAll dir)
+    (fun p text => IO.FS.writeFile p text)
+    (ioRunProcess sp)
+    @LungSpec.AgentEnd.ioReadEnd
+    prev.get
+    prev.set
+    (commitWork sp.workdir sp.excludesFile sp.taskId sp.subject sp.agentRun)
+    sp.journal sp.scratch sp.prompt sp.session round mode
+
+/-- `ioPump` delegates to `pumpM` reading one byte at a time from `src` and writing/flushing to `dst`. -/
+theorem ioPump_eq (src : IO.FS.Stream) (dst : IO.FS.Handle) :
+    ioPump src dst = pumpM (src.read 1) dst.write dst.flush := rfl
+
+/-- `ioRunProcess` delegates to `runProcessM` with `IO.Process.spawn`, `IO.FS.Stream.ofHandle`, `.append`, `ioPump`, and `IO.Process.Child.wait`. -/
+theorem ioRunProcess_eq (sp : DirectAgentSpec) (args : Array String) (outFile : String) :
+    ioRunProcess sp args outFile =
+      runProcessM (Child := IO.Process.Child)
+        IO.Process.spawn
+        (fun child => IO.FS.Stream.ofHandle child.stdout)
+        (fun p => IO.FS.Handle.mk p .append)
+        ioPump
+        IO.Process.Child.wait
+        sp.launch sp.bin sp.cwd sp.env args outFile := rfl
+
+/-- `ioRunAgentPort` delegates to `runAgentPortM` with `ioRunProcess`, `LungSpec.AgentEnd.ioReadEnd`, `prev`, and `commitWork`. -/
+theorem ioRunAgentPort_eq
+    (commitWork : String → Option String → String → String → Option String → IO (Except String (Option String)))
+    (sp : DirectAgentSpec) (prev : IO.Ref Nat) (round : Nat) (mode : AgentMode) :
+    ioRunAgentPort commitWork sp prev round mode =
+      runAgentPortM
+        (fun dir => IO.FS.createDirAll dir)
+        (fun p text => IO.FS.writeFile p text)
+        (ioRunProcess sp)
+        @LungSpec.AgentEnd.ioReadEnd
+        prev.get
+        prev.set
+        (commitWork sp.workdir sp.excludesFile sp.taskId sp.subject sp.agentRun)
+        sp.journal sp.scratch sp.prompt sp.session round mode := rfl
+
+/-- On a `.first` round, `ioRunAgentPort` never writes a feedback file and passes `argsOf sp.prompt sp.journal none` to `ioRunProcess sp`. -/
+theorem ioRunAgentPort_first
+    (commitWork : String → Option String → String → String → Option String → IO (Except String (Option String)))
+    (sp : DirectAgentSpec) (prev : IO.Ref Nat) (round : Nat) :
+    ioRunAgentPort commitWork sp prev round .first =
+      (do
+        IO.FS.createDirAll sp.scratch
+        let feedback ← pure none
+        let code ← ioRunProcess sp (argsOf sp.prompt sp.journal feedback) (outFile sp.scratch)
+        let e ← LungSpec.AgentEnd.ioReadEnd sp.journal sp.session (some (keyHomeOf sp.scratch))
+        let before ← prev.get
+        let (after, cost) := roundCost before e.spent
+        prev.set after
+        match afterEnd code.toNat e.outcome cost with
+        | .error ev => pure ev
+        | .ok o =>
+          let r ← commitWork sp.workdir sp.excludesFile sp.taskId sp.subject sp.agentRun
+          pure (finished cost o r)) := by
+  simp [ioRunAgentPort, runAgentPortM, feedbackOf]
+
+/-- On a `.resume fb` round, `ioRunAgentPort` writes `framed fb` to `feedbackPath sp.scratch round` and passes `argsOf sp.prompt sp.journal (some (feedbackPath sp.scratch round))` to `ioRunProcess sp`. -/
+theorem ioRunAgentPort_resume
+    (commitWork : String → Option String → String → String → Option String → IO (Except String (Option String)))
+    (sp : DirectAgentSpec) (prev : IO.Ref Nat) (round : Nat) (fb : Feedback) :
+    ioRunAgentPort commitWork sp prev round (.resume fb) =
+      (do
+        IO.FS.createDirAll sp.scratch
+        let feedback ← do
+          IO.FS.writeFile (feedbackPath sp.scratch round) (framed fb)
+          pure (some (feedbackPath sp.scratch round))
+        let code ← ioRunProcess sp (argsOf sp.prompt sp.journal feedback) (outFile sp.scratch)
+        let e ← LungSpec.AgentEnd.ioReadEnd sp.journal sp.session (some (keyHomeOf sp.scratch))
+        let before ← prev.get
+        let (after, cost) := roundCost before e.spent
+        prev.set after
+        match afterEnd code.toNat e.outcome cost with
+        | .error ev => pure ev
+        | .ok o =>
+          let r ← commitWork sp.workdir sp.excludesFile sp.taskId sp.subject sp.agentRun
+          pure (finished cost o r)) := by
+  simp [ioRunAgentPort, runAgentPortM, feedbackOf]
+
+private def sampleDirectAgentSpec : DirectAgentSpec :=
+  { bin := "lung-agent", cwd := "/wt", workdir := "/wt", journal := "j", scratch := "/s",
+    prompt := "p", taskId := "t-1", subject := "s" }
+
+private def sampleCommitWork :
+    String → Option String → String → String → Option String → IO (Except String (Option String)) :=
+  fun _ _ _ _ _ => pure (.ok none)
+
+/-- Non-vacuity: `ioPump_eq`, `ioRunProcess_eq`, and `ioRunAgentPort_eq` hold for concrete inputs. -/
+example (src : IO.FS.Stream) (dst : IO.FS.Handle) (prev : IO.Ref Nat) :
+    ioPump src dst = pumpM (src.read 1) dst.write dst.flush ∧
+      ioRunProcess sampleDirectAgentSpec #["p"] "/s/agent.out" =
+        runProcessM (Child := IO.Process.Child)
+          IO.Process.spawn
+          (fun child => IO.FS.Stream.ofHandle child.stdout)
+          (fun p => IO.FS.Handle.mk p .append)
+          ioPump
+          IO.Process.Child.wait
+          #[] "lung-agent" "/wt" #[] #["p"] "/s/agent.out" ∧
+      ioRunAgentPort sampleCommitWork sampleDirectAgentSpec prev 1 .first =
+        runAgentPortM
+          (fun dir => IO.FS.createDirAll dir)
+          (fun p text => IO.FS.writeFile p text)
+          (ioRunProcess sampleDirectAgentSpec)
+          @LungSpec.AgentEnd.ioReadEnd
+          prev.get
+          prev.set
+          (sampleCommitWork "/wt" none "t-1" "s" none)
+          "j" "/s" "p" true 1 .first :=
+  ⟨ioPump_eq src dst, ioRunProcess_eq sampleDirectAgentSpec #["p"] "/s/agent.out",
+    ioRunAgentPort_eq sampleCommitWork sampleDirectAgentSpec prev 1 .first⟩
+
 end LungSpec.OrchestrateAgentRead
