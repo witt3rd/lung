@@ -564,16 +564,60 @@ def initiativeHasRunnableWork (items : List ItemMeta) (landed : List String) (in
     m.status == "queued" || m.status == "claimed" || m.status == "draft" ||
     (m.status == "ready" && m.entry.deps.all fun d => landed.contains d)
 
+/-- A deadlocked dependency pair `(readySlug -> blockedDepSlug)` where `readySlug` is `ready`
+    and `blockedDepSlug` is an upstream dependency in `lung.item_deps` that has not landed and is blocked (not `ready`, `queued`, `claimed`, `draft`, or `landed`). -/
+structure DeadlockedPair where
+  readySlug : String
+  blockedDepSlug : String
+  deriving DecidableEq, Repr
+
+/-- Classification of an active initiative's backlog when deciding whether to dispatch, plan, or escalate a dependency deadlock. -/
+inductive InitiativeBacklogClass where
+  /-- At least one item is dispatchable (`ready` with all deps landed) or in-flight (`queued`/`claimed`/`draft`). -/
+  | dispatchable
+  /-- Zero dispatchable/in-flight items, and at least one `ready` item depends on a blocked (non-ready/non-in-flight/non-landed) upstream dep. -/
+  | deadlocked (pairs : List DeadlockedPair)
+  /-- Zero dispatchable/in-flight items and zero deadlocked `ready` items (backlog is empty / needs fresh planning). -/
+  | emptyBacklog
+  deriving DecidableEq, Repr
+
+/-- Whether an upstream dependency status is blocked (not `ready`, `queued`, `claimed`, `draft`, or `landed`). -/
+def isBlockedDepStatus (status : String) : Bool :=
+  status != "ready" && status != "queued" && status != "claimed" && status != "draft" && status != "landed"
+
+/-- Collect all `(readySlug -> blockedDepSlug)` pairs for `ready` items in `ini` whose upstream dependency in `lung.item_deps`
+    is not landed and is blocked (not ready/in-flight). -/
+def deadlockedPairsForInitiative (items : List ItemMeta) (landed : List String) (ini : InitiativeMeta) : List DeadlockedPair :=
+  let iniItems := items.filter fun m => m.initiativeId == ini.initiativeId
+  iniItems.foldl (fun acc m =>
+    if m.status == "ready" then
+      let badDeps := m.entry.deps.filter fun d =>
+        !landed.contains d &&
+        match items.find? (·.entry.id == d) with
+        | none => true
+        | some dm => isBlockedDepStatus dm.status
+      acc ++ badDeps.map fun d => { readySlug := m.entry.id, blockedDepSlug := d }
+    else acc) []
+
+/-- Classify an active initiative's backlog as `.dispatchable`, `.deadlocked pairs`, or `.emptyBacklog`. -/
+def classifyInitiativeBacklog (items : List ItemMeta) (landed : List String) (ini : InitiativeMeta) : InitiativeBacklogClass :=
+  if initiativeHasRunnableWork items landed ini then .dispatchable
+  else
+    let pairs := deadlockedPairsForInitiative items landed ini
+    if pairs.isEmpty then .emptyBacklog
+    else .deadlocked pairs
+
+/-- Format deadlocked pairs as `ready_slug -> blocked_dep_slug, ...` for planning briefs and owner asks. -/
+def formatDeadlockedPairs (pairs : List DeadlockedPair) : String :=
+  ", ".intercalate (pairs.map fun p => s!"{p.readySlug} -> {p.blockedDepSlug}")
+
+/-- Compact canonical signature of deadlocked pairs for `steward_cursors.last_reported_status` and `thread_key`. -/
+def formatDeadlockedPairsCompact (pairs : List DeadlockedPair) : String :=
+  ",".intercalate (pairs.map fun p => s!"{p.readySlug}->{p.blockedDepSlug}")
+
 /-- Whether `ini` has at least one `ready` item stranded behind a `blocked`/`cancelled`/missing dep (and zero runnable work). -/
 def initiativeHasStrandedReadyItem (items : List ItemMeta) (landed : List String) (ini : InitiativeMeta) : Bool :=
-  let iniItems := items.filter fun m => m.initiativeId == ini.initiativeId
-  iniItems.any fun m =>
-    m.status == "ready" &&
-    m.entry.deps.any fun d =>
-      !landed.contains d &&
-      match items.find? (·.entry.id == d) with
-      | none => true
-      | some dm => dm.status == "blocked" || dm.status == "cancelled"
+  !(deadlockedPairsForInitiative items landed ini).isEmpty
 
 def selectRecoveryPlanningInitiatives (inis : List InitiativeMeta) (items : List ItemMeta := []) (landed : List String := [])
     (snapIds : List String := []) (maxCount : Nat := 1) : List InitiativeMeta :=
@@ -1020,7 +1064,7 @@ def initiativeWaveDecision (items : List ItemMeta) (allOutcomeIds : List String)
 /-- Encode a planning task pool body for `ini` that instructs the offline worker to write and commit a typed JSON plan file at `docs/plans/<taskId>.json`.
     When `wiringOnly = true` (auto-recovery from spec-only spin), prepends an explicit runtime/product wiring directive. -/
 def encodePlanPoolBody (wi : WakeInput) (ini : InitiativeMeta) (taskId replyTo : String)
-    (wiringOnly : Bool := false) : Json :=
+    (wiringOnly : Bool := false) (deadlockedPairs : List DeadlockedPair := []) : Json :=
   let projSlug := stewardProjectSlug wi.wake.steward
   let planPath := planFilePath taskId
   let modePrefix :=
@@ -1028,8 +1072,12 @@ def encodePlanPoolBody (wi : WakeInput) (ini : InitiativeMeta) (taskId replyTo :
       "WIRING-ONLY AUTO-RECOVERY (Decision 0085): Prior waves landed only spec/docs files with ZERO runtime/product wiring. Every item in this plan MUST touch runtime/product code (web/, ui/, impl/, gateway/, cloud/, pool/, or substrate/) and advance a measurable Goal Key Result. Do NOT emit standalone spec/ or docs/ items. "
     else
       ""
+  let deadlockPrefix :=
+    if deadlockedPairs.isEmpty then ""
+    else
+      s!"DEPENDENCY DEADLOCK DETECTED: Ready items are blocked on non-ready/non-in-flight upstream deps in lung.item_deps: {formatDeadlockedPairs deadlockedPairs}. Plan concrete remediation items (unblock, replace, or rewire these dependencies) instead of duplicating prior waves. "
   let intent :=
-    modePrefix ++
+    modePrefix ++ deadlockPrefix ++
     s!"Plan the next wave of bite-sized (~150-line) ready items for active initiative '{ini.slug}' (initiative_id={ini.initiativeId}, project_id={wi.projectId}, goal='{ini.goalSlug}': {ini.goalTitle}). " ++
     s!"Initiative title: {ini.title}. Summary: {ini.summary}. Next step: {ini.nextStep} ({ini.nextStepNote}). " ++
     s!"Every item must have a direct line of sight to the Goal and its Key Results (vertical-slice runtime/UI/API work preferred over unwired specs). " ++
@@ -1680,56 +1728,121 @@ structure EffectStats where
 /-- Maximum concurrent `plan-*` tasks dispatched on a single dry-queue wake when multiple fleet slots are free (`docs/limits.md`). -/
 def maxConcurrentPlanTasks : Nat := 3
 
+/-- Deadlock marker embedded in `steward_cursors.last_reported_status` to detect persistence across consecutive wakes. -/
+def deadlockCursorTag (iniSlug : String) (pairs : List DeadlockedPair) : String :=
+  s!"deadlock:{iniSlug}=[{formatDeadlockedPairsCompact pairs}]"
+
+/-- Whether `lastReportedStatus` already recorded the exact same deadlock for `iniSlug` on the previous wake. -/
+def isPersistentDeadlock (lastReportedStatus iniSlug : String) (pairs : List DeadlockedPair) : Bool :=
+  !pairs.isEmpty && (lastReportedStatus.splitOn (deadlockCursorTag iniSlug pairs)).length > 1
+
+/-- Build a concise 7-part `lung.asks` row for a persistent ready-on-blocked dependency deadlock. -/
+def depDeadlockAskToRow (ctx : StewardAskPersist.AskContext) (ini : InitiativeMeta)
+    (pairs : List DeadlockedPair) : StewardAskPersist.AskPersistRow :=
+  let pairStr := formatDeadlockedPairs pairs
+  let compact := formatDeadlockedPairsCompact pairs
+  let tkey := s!"steward:{ctx.projectId}:dep_deadlock:{ini.slug}:{compact}"
+  let aid := uuidFromTag s!"ask:{ctx.projectId}:{tkey}"
+  { askId := aid
+    tenantId := ctx.tenantId
+    projectId := ctx.projectId
+    question := s!"Initiative '{ini.slug}' is deadlocked across 2 consecutive wakes ({pairStr}); unblock upstream deps or cancel/rewire?"
+    reasonCode := "dep_deadlock"
+    whyYours := "Ready items cannot dispatch while upstream dependencies remain blocked across consecutive wakes."
+    worstConsequence :=
+      { likelihood := "certain"
+        severity := "medium"
+        reversibility := "undoable"
+        summary := s!"Initiative '{ini.slug}' stays stalled with 0 dispatchable items on {pairStr}." }
+    options :=
+      [ { id := "unblock_deps", label := "Unblock or rewire blocked upstream dependencies", recommended := true }
+      , { id := "decline_and_park", label := "Keep initiative parked until upstream resolves", recommended := false } ]
+    silenceDefault := .wait
+    controls := ["unblock_deps", "decline_and_park"]
+    evidenceRefs :=
+      [ ("project_id", ctx.projectId)
+      , ("steward_identity_id", ctx.stewardIdentityId)
+      , ("wake_id", ctx.wakeId)
+      , ("ask_kind", "dep_deadlock")
+      , ("initiative", ini.slug)
+      , ("deadlocked_pairs", pairStr) ]
+    status := .open
+    stage := .proposed
+    floored := false
+    priorityRank := 1
+    threadKey := tkey }
+
+/-- Collect `deadlockCursorTag`s for all active initiatives currently classified as `.deadlocked`. -/
+def activeDeadlockTags (inis : List InitiativeMeta) (items : List ItemMeta) (landed : List String) : List String :=
+  inis.filterMap fun ini =>
+    if ini.status == "active" then
+      match classifyInitiativeBacklog items landed ini with
+      | .deadlocked pairs => some (deadlockCursorTag ini.slug pairs)
+      | _ => none
+    else none
+
 /-- Send one planning task, advancing `gen` past any `lung.sent` dedup collision (`none`) up to `fuel` attempts.
     When `wiringOnly = true`, emits a `plan-<slug>-wiring-<gen>` task with the runtime-wiring recovery directive. -/
 def sendPlanTaskNext {m : Type → Type} [Monad m] (p : Ports m) (wi : WakeInput)
-    (ini : InitiativeMeta) (gen : Nat) (wiringOnly : Bool := false) : Nat → m (Except (String × Nat) (Option String))
+    (ini : InitiativeMeta) (gen : Nat) (wiringOnly : Bool := false)
+    (deadlockedPairs : List DeadlockedPair := []) : Nat → m (Except (String × Nat) (Option String))
   | 0 => pure (.ok none)
   | fuel + 1 => do
     let taskId := if wiringOnly then s!"plan-{ini.slug}-wiring-{gen}" else planTaskId ini gen
-    let body := encodePlanPoolBody wi ini taskId wi.wake.steward wiringOnly
+    let body := encodePlanPoolBody wi ini taskId wi.wake.steward wiringOnly deadlockedPairs
     match ← p.sendPool wi.poolQueue taskId body.compress 0 with
     | .error e => pure (.error (e.message, e.exit))
     | .ok (some _) => pure (.ok (some taskId))
-    | .ok none => sendPlanTaskNext p wi ini (gen + 1) wiringOnly fuel
+    | .ok none => sendPlanTaskNext p wi ini (gen + 1) wiringOnly deadlockedPairs fuel
 
-/-- Dispatch planning tasks sequentially for selected initiatives, enforcing `WaveProgressGate` (decision 0085):
-    auto-recovers first with a `.planWiringOnly` wave, and only escalates to the owner if that also fails to wire. -/
+/-- Dispatch planning tasks sequentially for selected initiatives, enforcing `WaveProgressGate` (decision 0085)
+    and ready-on-blocked dependency deadlock handling:
+    - If `classifyInitiativeBacklog` is `.deadlocked pairs` and the same deadlock persisted across 2 consecutive wakes
+      (`isPersistentDeadlock`), skips blind `plan-*` emission and queues a `depDeadlock:{ini.slug}:{compact}` ask.
+    - If `.deadlocked pairs` on first detection, includes exact `ready_slug -> blocked_dep_slug` pairs in the planning brief. -/
 def dispatchPlanTasks {m : Type → Type} [Monad m] (p : Ports m) (wi : WakeInput)
-    (items : List ItemMeta) (allOutcomeIds : List String) (st : EffectStats) :
+    (items : List ItemMeta) (allOutcomeIds : List String) (st : EffectStats)
+    (landed : List String := []) (lastReportedStatus : String := "") :
     List InitiativeMeta → m (Except (String × Nat) EffectStats)
   | [] => pure (.ok st)
   | ini :: rest => do
-    match initiativeWaveDecision items allOutcomeIds ini with
-    | .pauseAndAsk _ =>
-      let st' := { st with actions := st.actions ++ [.askOwner (.circuitOpen s!"antiSpin:{ini.slug}")] }
-      dispatchPlanTasks p wi items allOutcomeIds st' rest
-    | .planWiringOnly =>
-      let priorWiring := (allOutcomeIds.filter fun id => id.startsWith s!"plan-{ini.slug}-wiring").length
-      match ← sendPlanTaskNext p wi ini priorWiring true 16 with
-      | .error err => pure (.error err)
-      | .ok (some taskId) =>
-        let st' := { st with planDispatched := st.planDispatched ++ [taskId] }
-        dispatchPlanTasks p wi items allOutcomeIds st' rest
-      | .ok none =>
-        dispatchPlanTasks p wi items allOutcomeIds st rest
-    | .planNormal =>
-      let priorCount := (allOutcomeIds.filter fun id => id.startsWith s!"plan-{ini.slug}-").length
-      match ← sendPlanTaskNext p wi ini priorCount false 16 with
-      | .error err => pure (.error err)
-      | .ok (some taskId) =>
-        let st' := { st with planDispatched := st.planDispatched ++ [taskId] }
-        dispatchPlanTasks p wi items allOutcomeIds st' rest
-      | .ok none =>
-        dispatchPlanTasks p wi items allOutcomeIds st rest
+    let deadPairs := match classifyInitiativeBacklog items landed ini with
+      | .deadlocked pairs => pairs
+      | _ => []
+    if !deadPairs.isEmpty && isPersistentDeadlock lastReportedStatus ini.slug deadPairs then
+      let st' := { st with actions := st.actions ++ [.askOwner (.circuitOpen s!"depDeadlock:{ini.slug}:{formatDeadlockedPairsCompact deadPairs}")] }
+      dispatchPlanTasks p wi items allOutcomeIds st' landed lastReportedStatus rest
+    else
+      match initiativeWaveDecision items allOutcomeIds ini with
+      | .pauseAndAsk _ =>
+        let st' := { st with actions := st.actions ++ [.askOwner (.circuitOpen s!"antiSpin:{ini.slug}")] }
+        dispatchPlanTasks p wi items allOutcomeIds st' landed lastReportedStatus rest
+      | .planWiringOnly =>
+        let priorWiring := (allOutcomeIds.filter fun id => id.startsWith s!"plan-{ini.slug}-wiring").length
+        match ← sendPlanTaskNext p wi ini priorWiring true deadPairs 16 with
+        | .error err => pure (.error err)
+        | .ok (some taskId) =>
+          let st' := { st with planDispatched := st.planDispatched ++ [taskId] }
+          dispatchPlanTasks p wi items allOutcomeIds st' landed lastReportedStatus rest
+        | .ok none =>
+          dispatchPlanTasks p wi items allOutcomeIds st landed lastReportedStatus rest
+      | .planNormal =>
+        let priorCount := (allOutcomeIds.filter fun id => id.startsWith s!"plan-{ini.slug}-").length
+        match ← sendPlanTaskNext p wi ini priorCount false deadPairs 16 with
+        | .error err => pure (.error err)
+        | .ok (some taskId) =>
+          let st' := { st with planDispatched := st.planDispatched ++ [taskId] }
+          dispatchPlanTasks p wi items allOutcomeIds st' landed lastReportedStatus rest
+        | .ok none =>
+          dispatchPlanTasks p wi items allOutcomeIds st landed lastReportedStatus rest
 
 /-- Perform steward effects sequentially (structurally recursive on `effects`). -/
 def performEffects {m : Type → Type} [Monad m] (p : Ports m) (wi : WakeInput) (nowIso : String)
     (items : List ItemMeta) (initiatives : List InitiativeMeta) (snapIds allOutcomeIds landed : List String)
     (planFacts queueFacts : Json) (idx : Nat) (st : EffectStats) :
-    List StewardWakes.Effect → (planSlots : Nat := 1) → m (Except (String × Nat) EffectStats)
-  | [], _ => pure (.ok st)
-  | .shadowProposal action :: rest, planSlots => do
+    List StewardWakes.Effect → (planSlots : Nat := 1) → (lastReportedStatus : String := "") → m (Except (String × Nat) EffectStats)
+  | [], _, _ => pure (.ok st)
+  | .shadowProposal action :: rest, planSlots, lastReportedStatus => do
     let prop : ShadowProposal := {
       proposalId := uuidFromTag s!"proposal:{wi.projectId}:{wi.wake.idempotencyKey}:{idx}"
       projectId := wi.projectId
@@ -1745,9 +1858,9 @@ def performEffects {m : Type → Type} [Monad m] (p : Ports m) (wi : WakeInput) 
     match ← p.writeProposal prop with
     | .ok () =>
       let st' := { st with actions := st.actions ++ [action], proposalsWritten := st.proposalsWritten + 1 }
-      performEffects p wi nowIso items initiatives snapIds allOutcomeIds landed planFacts queueFacts (idx + 1) st' rest planSlots
+      performEffects p wi nowIso items initiatives snapIds allOutcomeIds landed planFacts queueFacts (idx + 1) st' rest planSlots lastReportedStatus
     | .error msg => pure (.error (s!"lung-steward: writeProposal: {msg}", QueueCli.exitRefused))
-  | .sendToPool entry files addr :: rest, planSlots => do
+  | .sendToPool entry files addr :: rest, planSlots, lastReportedStatus => do
     let replyTo := addr.replyTo.getD wi.wake.steward
     let body := match items.find? (·.entry.id == entry) with
       | some m => encodePoolBody wi m.itemId entry m.entry.title files m.entry.deps m.entry.priority m.goalSlug m.initiativeSlug replyTo none landed
@@ -1759,22 +1872,22 @@ def performEffects {m : Type → Type} [Monad m] (p : Ports m) (wi : WakeInput) 
       | .error e => pure (.error (e.message, e.exit))
       | .ok () =>
         let st' := { st with actions := st.actions ++ [.submit entry files], dispatched := st.dispatched ++ [entry] }
-        performEffects p wi nowIso items initiatives snapIds allOutcomeIds landed planFacts queueFacts (idx + 1) st' rest planSlots
-  | .stewardAction .plan :: rest, planSlots => do
+        performEffects p wi nowIso items initiatives snapIds allOutcomeIds landed planFacts queueFacts (idx + 1) st' rest planSlots lastReportedStatus
+  | .stewardAction .plan :: rest, planSlots, lastReportedStatus => do
     let activePlanCount := (snapIds.filter isPlanTaskId).length
     let maxNewPlans := min maxConcurrentPlanTasks planSlots - activePlanCount
     let selected := selectPlanningInitiatives initiatives items landed snapIds maxNewPlans
     let selected := if selected.isEmpty && maxNewPlans > 0 then selectRecoveryPlanningInitiatives initiatives items landed snapIds maxNewPlans else selected
-    match ← dispatchPlanTasks p wi items allOutcomeIds { st with actions := st.actions ++ [.plan] } selected with
+    match ← dispatchPlanTasks p wi items allOutcomeIds { st with actions := st.actions ++ [.plan] } landed lastReportedStatus selected with
     | .error err => pure (.error err)
     | .ok st' =>
-      performEffects p wi nowIso items initiatives snapIds allOutcomeIds landed planFacts queueFacts (idx + 1) st' rest planSlots
-  | .stewardAction action :: rest, planSlots =>
-    performEffects p wi nowIso items initiatives snapIds allOutcomeIds landed planFacts queueFacts (idx + 1) { st with actions := st.actions ++ [action] } rest planSlots
-  | .postDelayedWake nextW delay :: rest, planSlots => do
+      performEffects p wi nowIso items initiatives snapIds allOutcomeIds landed planFacts queueFacts (idx + 1) st' rest planSlots lastReportedStatus
+  | .stewardAction action :: rest, planSlots, lastReportedStatus =>
+    performEffects p wi nowIso items initiatives snapIds allOutcomeIds landed planFacts queueFacts (idx + 1) { st with actions := st.actions ++ [action] } rest planSlots lastReportedStatus
+  | .postDelayedWake nextW delay :: rest, planSlots, lastReportedStatus => do
     let wJson := encodeWake wi nextW
     match ← p.sendInbox wi.stewardInbox nextW.idempotencyKey wJson.compress delay with
-    | .ok _ => performEffects p wi nowIso items initiatives snapIds allOutcomeIds landed planFacts queueFacts idx { st with successorPosted := true } rest planSlots
+    | .ok _ => performEffects p wi nowIso items initiatives snapIds allOutcomeIds landed planFacts queueFacts idx { st with successorPosted := true } rest planSlots lastReportedStatus
     | .error e => pure (.error (e.message, e.exit))
 
 /-- Blocked rows for `kind` that are newer than `(lastSeenAtUs, lastSeenMsgId)` (or `lastSeenMsgId` when `lastSeenAtUs = 0`) when `patternItems.length ≥ 2`, so historical outcomes already at or before the cursor are never replayed via `N*psql` on remote Postgres. -/
@@ -2277,7 +2390,7 @@ def runWakeJson {m : Type → Type} [Monad m] (p : Ports m) (wakeRaw : String) (
   let landedIds := StewardPlan.landedIds planInputs
   let allOutcomeIds := allDecodedRows.map (·.id)
   let planSlots := freeSlots - queued.length
-  let effStats0 ← match ← performEffects p wi nowIso itemMetas initiatives snapQueued allOutcomeIds landedIds planFacts queueFacts 0 {} effects planSlots with
+  let effStats0 ← match ← performEffects p wi nowIso itemMetas initiatives snapQueued allOutcomeIds landedIds planFacts queueFacts 0 {} effects planSlots lastReportedStatus with
     | .error (msg, code) => do p.errLine msg; return code
     | .ok res => pure res
   let effStats ← match mode with
@@ -2290,7 +2403,7 @@ def runWakeJson {m : Type → Type} [Monad m] (p : Ports m) (wakeRaw : String) (
       let extraPlanBudget := min (maxConcurrentPlanTasks - activePlans) spare
       if effStats0.planDispatched.isEmpty && extraPlanBudget > 0 && !effects.isEmpty && (!effStats0.dispatched.isEmpty || !queued.isEmpty) then
         let extraInis := selectPlanningInitiativesWithRecovery initiatives itemMetas landedIds (snapQueued ++ effStats0.dispatched) extraPlanBudget
-        match ← dispatchPlanTasks p wi itemMetas allOutcomeIds effStats0 extraInis with
+        match ← dispatchPlanTasks p wi itemMetas allOutcomeIds effStats0 landedIds lastReportedStatus extraInis with
         | .error (msg, code) => do p.errLine msg; return code
         | .ok res => pure res
       else pure effStats0
@@ -2301,15 +2414,36 @@ def runWakeJson {m : Type → Type} [Monad m] (p : Ports m) (wakeRaw : String) (
     stewardIdentityId := wi.stewardIdentityId
     wakeId := wi.wake.idempotencyKey
   }
+  let deadlockAsks : List StewardAskPersist.AskPersistRow :=
+    match mode with
+    | .shadow => []
+    | .live =>
+      let raw := initiatives.filterMap fun ini =>
+        if ini.status == "active" then
+          match classifyInitiativeBacklog itemMetas landedIds ini with
+          | .deadlocked pairs =>
+            if isPersistentDeadlock lastReportedStatus ini.slug pairs then
+              let row := depDeadlockAskToRow askCtx ini pairs
+              if StewardAskPersist.hasOpenAsk existingAsks row.threadKey then none else some row
+            else none
+          | _ => none
+        else none
+      StewardAskPersist.dedupRows existingAsks raw
   let newAsks := match mode with
     | .shadow => []
-    | .live => StewardAskPersist.persistPlanAsks askCtx existingAsks effStats.actions
+    | .live =>
+      let planActions := effStats.actions.filter fun
+        | .askOwner (.circuitOpen k) => !k.startsWith "depDeadlock:"
+        | _ => true
+      StewardAskPersist.dedupRows existingAsks (deadlockAsks ++ StewardAskPersist.persistPlanAsks askCtx existingAsks planActions)
   let asksWritten ← match ← persistAsks p newAsks 0 with
     | .ok n => pure n
     | .error (msg, code) => do p.errLine msg; return code
   let openAsks := openAsks ++ newAsks.map askPersistToAskRow
 
-  let statusKey := s!"{healthStatusText healthSt}|ready={readyCount}|blocked={blockedCount}|asks={openAsks.length}"
+  let deadlockTags := activeDeadlockTags initiatives itemMetas landedIds
+  let deadlockSuffix := if deadlockTags.isEmpty then "" else "|" ++ "|".intercalate deadlockTags
+  let statusKey := s!"{healthStatusText healthSt}|ready={readyCount}|blocked={blockedCount}|asks={openAsks.length}{deadlockSuffix}"
   let freshOutcomes := dig.landed + dig.blocked.length + dig.other
   let changed := !planAssessments.isEmpty || (!effects.isEmpty && (freshOutcomes > 0 || !effStats.dispatched.isEmpty || !effStats.planDispatched.isEmpty || !healed.isEmpty || asksWritten > 0 || statusKey != lastReportedStatus))
 
@@ -4847,5 +4981,116 @@ theorem performAllowanceEffects_shadow_never_mutates
   rZero.1 == QueueCli.exitOk &&
   rZero.2.contains (Seen.writeAsk "steward:00000000-0000-7000-8000-000000000001:route_exhausted:2026-11" "route_exhausted") &&
   !(rZero.2.any fun s => match s with | .appendAllowanceEntryCas _ _ _ _ => true | _ => false)
+
+/-! ## Ready-on-blocked dependency deadlock theorems & non-vacuity witnesses -/
+
+/-- Pure classification theorem: if an initiative has 0 runnable work (`initiativeHasRunnableWork = false`)
+    and has a `ready` item `m` depending on `dep` where `dep ∉ landed` and `dep` is either missing or
+    has a blocked (non-ready/non-in-flight/non-landed) status, `classifyInitiativeBacklog` classifies the
+    initiative as `.deadlocked pairs` (with `{ readySlug := m.entry.id, blockedDepSlug := dep } ∈ pairs`),
+    never as `.emptyBacklog`. -/
+theorem classifyInitiativeBacklog_ready_on_blocked_is_deadlocked
+    (items : List ItemMeta) (landed : List String) (ini : InitiativeMeta)
+    (m : ItemMeta) (dep : String)
+    (hnotrun : initiativeHasRunnableWork items landed ini = false)
+    (hm : m ∈ items)
+    (hini : m.initiativeId = ini.initiativeId)
+    (hready : m.status = "ready")
+    (hdep : dep ∈ m.entry.deps)
+    (hnotlanded : dep ∉ landed)
+    (hblocked : (match items.find? (·.entry.id == dep) with
+      | none => true
+      | some dm => isBlockedDepStatus dm.status) = true) :
+    ∃ pairs, classifyInitiativeBacklog items landed ini = .deadlocked pairs ∧
+      { readySlug := m.entry.id, blockedDepSlug := dep } ∈ pairs := by
+  unfold classifyInitiativeBacklog
+  rw [hnotrun]
+  dsimp only
+  let step : List DeadlockedPair → ItemMeta → List DeadlockedPair := fun acc x =>
+    if x.status == "ready" then
+      let badDeps := x.entry.deps.filter fun d =>
+        !landed.contains d &&
+        match items.find? (·.entry.id == d) with
+        | none => true
+        | some dm => isBlockedDepStatus dm.status
+      acc ++ badDeps.map fun d => { readySlug := x.entry.id, blockedDepSlug := d }
+    else acc
+  have hstep_mono : ∀ (a : List DeadlockedPair) (x : ItemMeta) (p : DeadlockedPair), p ∈ a → p ∈ step a x := by
+    intro a x p hp
+    dsimp only [step]
+    split
+    · exact List.mem_append_left _ hp
+    · exact hp
+  have hfold_mono : ∀ (xs : List ItemMeta) (a : List DeadlockedPair) (p : DeadlockedPair),
+      p ∈ a → p ∈ xs.foldl step a := by
+    intro xs
+    induction xs with
+    | nil => intro a p hp; exact hp
+    | cons x rest ih =>
+      intro a p hp
+      exact ih (step a x) p (hstep_mono a x p hp)
+  have hmem_fold : ∀ (xs : List ItemMeta) (a : List DeadlockedPair),
+      m ∈ xs → { readySlug := m.entry.id, blockedDepSlug := dep } ∈ xs.foldl step a := by
+    intro xs
+    induction xs with
+    | nil => intro a h0; cases h0
+    | cons x rest ih =>
+      intro a hx
+      rcases List.mem_cons.1 hx with rfl | hrest
+      · apply hfold_mono rest (step a m)
+        dsimp only [step]
+        have hmready : (m.status == "ready") = true := by simp [hready]
+        simp [hmready, hdep, hnotlanded, hblocked]
+      · exact ih (step a x) hrest
+  have hmem_pairs : { readySlug := m.entry.id, blockedDepSlug := dep } ∈ deadlockedPairsForInitiative items landed ini := by
+    unfold deadlockedPairsForInitiative
+    apply hmem_fold
+    rw [List.mem_filter]
+    exact ⟨hm, beq_iff_eq.mpr hini⟩
+  have hnonempty : (deadlockedPairsForInitiative items landed ini).isEmpty = false := by
+    cases h : deadlockedPairsForInitiative items landed ini with
+    | nil => rw [h] at hmem_pairs; cases hmem_pairs
+    | cons _ _ => rfl
+  refine ⟨deadlockedPairsForInitiative items landed ini, ?_, hmem_pairs⟩
+  simp [hnonempty]
+
+/- Non-vacuity witness: a `ready` item depending on a `blocked` upstream item in `lung.item_deps`
+   is classified as `.deadlocked` (not `.emptyBacklog`); wake 1 includes the exact `ready_slug -> blocked_dep_slug`
+   pair in the planning brief; wake 2 with the same deadlock in `lastReportedStatus` skips blind `plan-*`
+   dispatch and opens a concise `dep_deadlock` owner ask. -/
+#guard
+  let ini : InitiativeMeta := ⟨"u1", "init-dl", "Deadlocked Init", "Fix deadlock", "active", "plan_items", "", 1, "g-1", "Goal One", 0⟩
+  let blkDep : ItemMeta := ⟨⟨"dep-blk", "Blocked upstream", ["a.lean"], [], 1, "", "", ""⟩, "i-blk", "blocked", true, "u1", "init-dl", "g-1"⟩
+  let readyItem : ItemMeta := ⟨⟨"it-ready", "Ready downstream", ["b.lean"], ["dep-blk"], 2, "", "", ""⟩, "i-rdy", "ready", true, "u1", "init-dl", "g-1"⟩
+  let items := [blkDep, readyItem]
+  let pair : DeadlockedPair := { readySlug := "it-ready", blockedDepSlug := "dep-blk" }
+  let logWake1 := ((dispatchPlanTasks (tracePorts) sampleWakeInput items [] {} [] "" [ini]).run []).2
+  let persistentStatus := s!"healthy|ready=0|blocked=1|asks=0|{deadlockCursorTag ini.slug [pair]}"
+  let resWake2 := (dispatchPlanTasks (tracePorts) sampleWakeInput items [] {} [] persistentStatus [ini]).run []
+  let askCtx : StewardAskPersist.AskContext := ⟨"t1", "p1", "s1", "w2"⟩
+  let askRow := depDeadlockAskToRow askCtx ini [pair]
+  let planBody := encodePlanPoolBody sampleWakeInput ini "plan-init-dl-0" "steward_lung" false [pair]
+  let hasPairInBrief := match planBody.getObjValAs? String "intent" with
+    | .ok s => (s.splitOn "it-ready -> dep-blk").length > 1
+    | .error _ => false
+  classifyInitiativeBacklog items [] ini == .deadlocked [pair] &&
+  logWake1.contains (Seen.sendPool "pool" "plan-init-dl-0") &&
+  hasPairInBrief &&
+  isPersistentDeadlock persistentStatus ini.slug [pair] &&
+  resWake2.2 == [] &&
+  (resWake2.1.toOption.map (·.actions) == some [.askOwner (.circuitOpen "depDeadlock:init-dl:it-ready->dep-blk")]) &&
+  askRow.wellFormed &&
+  askRow.reasonCode == "dep_deadlock"
+
+/-- Kernel-reducible non-vacuity witness for `classifyInitiativeBacklog_ready_on_blocked_is_deadlocked`:
+    a `ready` item depending on a `blocked` upstream item is classified as `.deadlocked`, not `.emptyBacklog`. -/
+theorem witness_classifyInitiativeBacklog_ready_on_blocked :
+    let ini : InitiativeMeta := ⟨"u1", "init-dl", "Deadlocked Init", "Fix deadlock", "active", "plan_items", "", 1, "g-1", "Goal One", 0⟩
+    let blkDep : ItemMeta := ⟨⟨"dep-blk", "Blocked upstream", ["a.lean"], [], 1, "", "", ""⟩, "i-blk", "blocked", true, "u1", "init-dl", "g-1"⟩
+    let readyItem : ItemMeta := ⟨⟨"it-ready", "Ready downstream", ["b.lean"], ["dep-blk"], 2, "", "", ""⟩, "i-rdy", "ready", true, "u1", "init-dl", "g-1"⟩
+    let pair : DeadlockedPair := { readySlug := "it-ready", blockedDepSlug := "dep-blk" }
+    classifyInitiativeBacklog [blkDep, readyItem] [] ini = .deadlocked [pair] ∧
+    classifyInitiativeBacklog [blkDep, readyItem] [] ini ≠ .emptyBacklog := by
+  decide +kernel
 
 end LungSpec.StewardRun
