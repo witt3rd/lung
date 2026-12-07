@@ -1,6 +1,6 @@
 ---
 name: lung
-description: Use a Lung agent as a subagent to do real work on a witt3rd repository: start a run (the pool with pool/task, or the direct route with scripts/task), monitor it (pool/task --status, the journal, lung-agent usage, the reasoning log), stop it by its own handle (queue.off, lung-agent stop, stop-all), read its typed outcome and land or verify the result, and report its behaviour (calls, seconds, cost, inference share, prompt sizes, landed sha). Use when delegating a small single-outcome task to Lung, or when asked how Lung is behaving.
+description: "Use a Lung agent as a subagent to do real work on a witt3rd repository: start a run (the pool with pool/task, or the direct route with scripts/task), monitor it (pool/task --status, the journal, lung-agent usage, the reasoning log), stop it by its own handle (queue.off, lung-agent stop, stop-all), read its typed outcome and land or verify the result, and report its behaviour (calls, seconds, cost, inference share, prompt sizes, landed sha). Use when delegating a small single-outcome task to Lung, or when asked how Lung is behaving."
 ---
 
 # Using a Lung agent as a subagent (a guide for an agent such as a pi session)
