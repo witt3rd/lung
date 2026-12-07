@@ -1922,7 +1922,111 @@ theorem mainS_badCli {m : Type → Type} [Monad m] [LawfulMonad m] {R H O : Type
     mainS h eprintln openOtlp errOtlp mkH insertH exportO args = (do eprintln r.message; pure 2) :=
   mainHooks_badCli h args r hCli eprintln openOtlp errOtlp mkH insertH exportO
 
--- Non-vacuity witnesses for `drainFileS`, `shipReadyS`, `shipOnceS`, and `mainS`.
+/-! ## Concrete `IO` hook bundle (`ioShipHooks`) and `IO` sink-dispatch entrypoints -/
+
+/-- Concrete `IO` binding of `ShipIOHooks` over `IO.FS`, `System.FilePath`, `Std.Time.Timestamp.now`, `IO.Process.getPID`, `IO.getEnv`, and `IO.sleep`. -/
+def ioShipHooks : ShipIOHooks IO :=
+  mkShipIOHooks IO.FS.readFile System.FilePath.pathExists IO.FS.createDirAll
+    IO.setAccessRights IO.FS.writeFile IO.FS.rename Std.Time.Timestamp.now
+    System.FilePath.readDir IO.Process.getPID IO.getEnv IO.sleep
+
+theorem ioShipHooks_eq :
+    ioShipHooks = mkShipIOHooks IO.FS.readFile System.FilePath.pathExists IO.FS.createDirAll
+      IO.setAccessRights IO.FS.writeFile IO.FS.rename Std.Time.Timestamp.now
+      System.FilePath.readDir IO.Process.getPID IO.getEnv IO.sleep := rfl
+
+theorem ioShipHooks_readOpt :
+    ioShipHooks.readOpt = readOptM IO.FS.readFile := rfl
+
+theorem ioShipHooks_readDirNames :
+    ioShipHooks.readDirNames = readDirNamesM System.FilePath.readDir := rfl
+
+theorem ioShipHooks_chmodDir (dir : String) :
+    (portsOfHooks ioShipHooks).chmodDir dir = IO.setAccessRights dir shipDirRights := rfl
+
+theorem ioShipHooks_chmodFile (tmp : String) :
+    (portsOfHooks ioShipHooks).chmodFile tmp = IO.setAccessRights tmp shipFileRights := rfl
+
+theorem ioShipHooks_sleep (w : Nat) :
+    (portsOfHooks ioShipHooks).sleep w = IO.sleep w.toUInt32 := rfl
+
+/-- Drain all currently available complete slices of one `<run>.jsonl` file in `IO` using `ioShipHooks`. -/
+def ioDrainFile {H O : Type}
+    (insertH : H → List TelEvent → IO (Except String Unit))
+    (exportO : O → List TelEvent → IO (Except String Unit))
+    (cfgOf : H → SinkCfg)
+    (snk : H) (spoolDir tenant inst image commit name run : String)
+    (otlp? : Option O := none) : IO ShipResult :=
+  drainFileS ioShipHooks insertH exportO cfgOf snk spoolDir tenant inst image commit name run otlp?
+
+/-- One pass across every `<run>.jsonl` in `ready.spoolDir` in `IO` using `ioShipHooks`. -/
+def ioShipReady {H O : Type}
+    (insertH : H → List TelEvent → IO (Except String Unit))
+    (exportO : O → List TelEvent → IO (Except String Unit))
+    (snk : H) (prof : Json) (ready : ShipReady)
+    (otlp? : Option O := none) : IO UInt32 :=
+  shipReadyS ioShipHooks insertH exportO snk prof ready otlp?
+
+/-- One pass from a parsed host profile JSON in `IO` using `ioShipHooks`. -/
+def ioShipOnce {R1 R2 H O : Type}
+    (openCh : Json → IO (Except R1 (Option H))) (errCh : R1 → String) (cfgOf : H → SinkCfg)
+    (insertH : H → List TelEvent → IO (Except String Unit))
+    (exportO : O → List TelEvent → IO (Except String Unit))
+    (openOtlp : Json → IO (Except R2 (Option O))) (errOtlp : R2 → String)
+    (prof : Json) : IO UInt32 :=
+  shipOnceS ioShipHooks openCh errCh cfgOf insertH exportO openOtlp errOtlp IO.eprintln prof
+
+/-- Forever daemon loop in `IO` using `ioShipHooks`. -/
+partial def ioLoopShip {H O : Type}
+    (insertH : H → List TelEvent → IO (Except String Unit))
+    (exportO : O → List TelEvent → IO (Except String Unit))
+    (snk : H) (prof : Json) (ready : ShipReady)
+    (otlp? : Option O := none) : IO UInt32 :=
+  loopShipS ioShipHooks insertH exportO snk prof ready otlp?
+
+/-- Full `lung-telemetry ship` orchestration in `IO` using `ioShipHooks`. -/
+def ioMain {R H O : Type}
+    (openOtlp : Json → IO (Except R (Option O))) (errOtlp : R → String)
+    (mkH : SinkCfg → String → H)
+    (insertH : H → List TelEvent → IO (Except String Unit))
+    (exportO : O → List TelEvent → IO (Except String Unit))
+    (args : List String) : IO UInt32 :=
+  mainS ioShipHooks IO.eprintln openOtlp errOtlp mkH insertH exportO args
+
+theorem ioDrainFile_eq {H O : Type}
+    (insertH : H → List TelEvent → IO (Except String Unit))
+    (exportO : O → List TelEvent → IO (Except String Unit))
+    (cfgOf : H → SinkCfg)
+    (snk : H) (spoolDir tenant inst image commit name run : String) (otlp? : Option O) :
+    ioDrainFile insertH exportO cfgOf snk spoolDir tenant inst image commit name run otlp? =
+      drainFileS ioShipHooks insertH exportO cfgOf snk spoolDir tenant inst image commit name run otlp? := rfl
+
+theorem ioShipReady_eq {H O : Type}
+    (insertH : H → List TelEvent → IO (Except String Unit))
+    (exportO : O → List TelEvent → IO (Except String Unit))
+    (snk : H) (prof : Json) (ready : ShipReady) (otlp? : Option O) :
+    ioShipReady insertH exportO snk prof ready otlp? =
+      shipReadyS ioShipHooks insertH exportO snk prof ready otlp? := rfl
+
+theorem ioShipOnce_off {R1 R2 H O : Type}
+    (openCh : Json → IO (Except R1 (Option H))) (errCh : R1 → String) (cfgOf : H → SinkCfg)
+    (insertH : H → List TelEvent → IO (Except String Unit))
+    (exportO : O → List TelEvent → IO (Except String Unit))
+    (openOtlp : Json → IO (Except R2 (Option O))) (errOtlp : R2 → String) :
+    ioShipOnce openCh errCh cfgOf insertH exportO openOtlp errOtlp (Json.mkObj []) = pure 0 :=
+  shipOnceS_off ioShipHooks openCh errCh cfgOf insertH exportO openOtlp errOtlp IO.eprintln
+
+theorem ioMain_badCli {R H O : Type}
+    (openOtlp : Json → IO (Except R (Option O))) (errOtlp : R → String)
+    (mkH : SinkCfg → String → H)
+    (insertH : H → List TelEvent → IO (Except String Unit))
+    (exportO : O → List TelEvent → IO (Except String Unit))
+    (args : List String) (r : Refusal) (hCli : parseCli args = .error r) :
+    ioMain openOtlp errOtlp mkH insertH exportO args = (do IO.eprintln r.message; pure 2) := by
+  simp [ioMain, mainS, mainHooks, mainP, mainM, bootM, hCli, runBootM]
+  rfl
+
+-- Non-vacuity witnesses for `drainFileS`, `shipReadyS`, `shipOnceS`, `mainS`, `ioShipHooks`, and `io*`.
 #guard
   (Id.run (StateT.run (drainFileS (O := Unit) witnessShipIOHooks
     (fun _ _ => pure (.ok ())) (fun _ _ => pure (.ok ())) id
@@ -1947,5 +2051,15 @@ theorem mainS_badCli {m : Type → Type} [Monad m] [LawfulMonad m] {R H O : Type
     (fun s => modify (· ++ [s!"err:{s}"])) (fun _ => pure (.ok none)) id
     (fun c _ => c) (fun _ _ => pure (.ok ())) (fun _ _ => pure (.ok ())) ["bogus"]) [])) ==
     (2, [s!"err:{Refusal.usage.message}"])
+
+example : ioShipHooks.readOpt = readOptM IO.FS.readFile ∧
+    ioShipHooks.readDirNames = readDirNamesM System.FilePath.readDir :=
+  ⟨rfl, rfl⟩
+
+example : ioMain (R := String) (H := SinkCfg) (O := Unit)
+    (fun _ => pure (.ok none)) id (fun c _ => c)
+    (fun _ _ => pure (.ok ())) (fun _ _ => pure (.ok ())) [] =
+    (do IO.eprintln Refusal.usage.message; pure 2) :=
+  ioMain_badCli _ _ _ _ _ [] .usage rfl
 
 end LungSpec.TelemetryShip
