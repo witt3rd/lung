@@ -42,8 +42,8 @@ abbrev validateWith (runner : SpawnRunner) (logReader : LogReader) (cfg : Config
   validateWithM runner logReader cfg dir commit
 
 /-- Phase 1 (`validate`) over `IO.Process.output` and `IO.FS.readFile`. -/
-abbrev validatePort (cfg : Config) (dir commit : String) : IO Event :=
-  validatePortM IO.Process.output (fun s => IO.FS.readFile s) cfg dir commit
+abbrev validatePort : Config → String → String → IO Event :=
+  ioValidatePort
 
 /-- Phase 2 (`push`): mint a ≤600s single-repo landing token in `.lander` phase, then run
 `land-direct --push SHA` with that token in the child environment only. -/
@@ -53,14 +53,12 @@ abbrev pushWith (tr : Lung.LandAuth.Transport) (runner : SpawnRunner) (bearer : 
 
 /-- Phase 2 (`push`) resolving the broker bearer token from `cfg.bearerEnvVar`. Fails closed
 if the env var is unset or empty. -/
-abbrev pushFromEnvWith (tr : Lung.LandAuth.Transport) (runner : SpawnRunner)
-    (cfg : Config) (dir sha : String) : IO Event :=
-  pushFromEnvTransportM (fun k => IO.getEnv k) tr runner cfg dir sha
+abbrev pushFromEnvWith : Lung.LandAuth.Transport → SpawnRunner → Config → String → String → IO Event :=
+  ioPushFromEnvWith
 
 /-- Phase 2 (`push`) over `Lung.httpRequest` and `IO.Process.output` using `cfg.bearerEnvVar`. -/
 abbrev pushPort (cfg : Config) (dir sha : String) : IO Event :=
-  pushPortM (fun m u a h c b t => Lung.httpRequest m u a h c b t) (fun k => IO.getEnv k)
-    IO.Process.output cfg dir sha
+  ioPushPort (fun m u a h c b t => Lung.httpRequest m u a h c b t) cfg dir sha
 
 /-- Offline conformance suite for `Lung.CloudLander` over mock `Transport` and `SpawnRunner`. -/
 def selfTest : IO UInt32 := do

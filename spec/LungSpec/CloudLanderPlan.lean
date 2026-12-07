@@ -247,6 +247,22 @@ def pushPortM {m : Type → Type} {ε : Type} [Monad m] [MonadExcept ε m] [ToSt
     (cfg : Config) (dir sha : String) : m Event :=
   pushFromEnvTransportM getEnv (fun m u h c b t => httpReq m u "" h c b t) runner cfg dir sha
 
+/-! ## Concrete `IO` wrappers (`ioValidatePort`, `ioPushFromEnvWith`, `ioPushPort`) -/
+
+/-- Concrete `IO` Phase 1 (`validate`) over `IO.Process.output` and `IO.FS.readFile`. -/
+def ioValidatePort (cfg : Config) (dir commit : String) : IO Event :=
+  validatePortM IO.Process.output (fun s => IO.FS.readFile s) cfg dir commit
+
+/-- Concrete `IO` Phase 2 (`push`) resolving `cfg.bearerEnvVar` via `IO.getEnv`. -/
+def ioPushFromEnvWith (tr : TransportM IO) (runner : IO.Process.SpawnArgs → IO IO.Process.Output)
+    (cfg : Config) (dir sha : String) : IO Event :=
+  pushFromEnvTransportM (m := IO) (fun k => IO.getEnv k) tr runner cfg dir sha
+
+/-- Concrete `IO` Phase 2 (`push`) over an HTTP request port `httpReq`, `IO.getEnv`, and `IO.Process.output`. -/
+def ioPushPort (httpReq : String → String → String → String → String → String → UInt32 → IO String)
+    (cfg : Config) (dir sha : String) : IO Event :=
+  pushPortM (m := IO) httpReq (fun k => IO.getEnv k) IO.Process.output cfg dir sha
+
 /-! ## Self-test check helpers -/
 
 /-- Exact `Repr`-based equality check for `VbmOrchestrator.Event`. -/
@@ -607,6 +623,22 @@ theorem pushPortM_blank_envName {m : Type → Type} {ε : Type} [Monad m] [Lawfu
       pure (.pushed (.refused (refusalMessage (.emptyField "bearerEnvVar")))) :=
   pushFromEnvTransportM_blank_envName getEnv (fun m u h c b t => httpReq m u "" h c b t) runner cfg dir sha h
 
+theorem ioValidatePort_eq (cfg : Config) (dir commit : String) :
+    ioValidatePort cfg dir commit =
+      validatePortM IO.Process.output (fun s => IO.FS.readFile s) cfg dir commit := rfl
+
+theorem ioPushFromEnvWith_eq (tr : TransportM IO)
+    (runner : IO.Process.SpawnArgs → IO IO.Process.Output)
+    (cfg : Config) (dir sha : String) :
+    ioPushFromEnvWith tr runner cfg dir sha =
+      pushFromEnvTransportM (m := IO) (fun k => IO.getEnv k) tr runner cfg dir sha := rfl
+
+theorem ioPushPort_eq
+    (httpReq : String → String → String → String → String → String → UInt32 → IO String)
+    (cfg : Config) (dir sha : String) :
+    ioPushPort httpReq cfg dir sha =
+      pushPortM (m := IO) httpReq (fun k => IO.getEnv k) IO.Process.output cfg dir sha := rfl
+
 theorem sameEvent_refl (e : Event) : sameEvent e e = true := by
   simp [sameEvent]
 
@@ -690,5 +722,16 @@ example : isPushedRefused (.pushed (.refused "x")) = true := rfl
 example : validateSpawnArgsOk (validateSpawnArgs sampleConfig "/wt" "c1") "/wt" "c1" = true := by decide +kernel
 example : pushSpawnArgsOk (pushSpawnArgs sampleConfig "/wt" "s1" "forge-lander[bot]" "tok")
     "s1" "tok" "forge-lander[bot]" "lander@example.invalid" = true := by decide +kernel
+example : ioValidatePort sampleConfig "/wt" "c1" =
+    validatePortM IO.Process.output (fun s => IO.FS.readFile s) sampleConfig "/wt" "c1" :=
+  ioValidatePort_eq sampleConfig "/wt" "c1"
+example : ioPushFromEnvWith (fun _ _ _ _ _ _ => pure "") (fun _ => pure { exitCode := 0, stdout := "", stderr := "" })
+    sampleConfig "/wt" "s1" =
+    pushFromEnvTransportM (m := IO) (fun k => IO.getEnv k) (fun _ _ _ _ _ _ => pure "")
+      (fun _ => pure { exitCode := 0, stdout := "", stderr := "" }) sampleConfig "/wt" "s1" :=
+  ioPushFromEnvWith_eq _ _ sampleConfig "/wt" "s1"
+example : ioPushPort (fun _ _ _ _ _ _ _ => pure "") sampleConfig "/wt" "s1" =
+    pushPortM (m := IO) (fun _ _ _ _ _ _ _ => pure "") (fun k => IO.getEnv k) IO.Process.output sampleConfig "/wt" "s1" :=
+  ioPushPort_eq _ sampleConfig "/wt" "s1"
 
 end LungSpec.CloudLanderPlan
