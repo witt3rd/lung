@@ -2,7 +2,6 @@ import LeanJson.Compat
 import LungSpec.CliPlan
 import LungSpec.JudgeRead
 import LungSpec.JudgeRun
-import LungSpec.Questions
 import Lung.Http
 import Lung.Durable
 import Lung.Breaker
@@ -12,7 +11,7 @@ HTTP request this repository has (`Lung.httpPost`, `substrate/http.c`: no new C)
 What is the spec's, and not this file's: the set of questions a name selects (`LungSpec.Questions.set`), the request's body
 (`LungSpec.JudgeWire.Request.toJson`), the reading of the reply (`JudgeWire.decode`, `judgmentOf`), the judgments of a whole
 set (`LungSpec.JudgeRun.judgmentsOf`), the usage and the audit record (`JudgeRun.usageOf`, `JudgeRun.record`) and the line
-(`JudgeRun.judgeLine`). This file only binds `IO` primitives to `LungSpec.JudgeRead` orchestrators. **Nothing here reads
+(`JudgeRun.judgeLine`). This file only binds `IO` primitives to `LungSpec.JudgeRead` wrappers. **Nothing here reads
 the reply's text**: the only reading of a reply is `JudgeWire.decode`. -/
 open LeanJson.Compat LungSpec
 
@@ -20,35 +19,35 @@ namespace Lung.Judge
 
 /-- The state file's text, or `none` when it cannot be read at all. -/
 abbrev readText? : String → IO (Option String) :=
-  JudgeRead.readTextM IO.FS.readFile
+  JudgeRead.ioReadText?
 
 /-- The one call: the set's request as `judge`'s bytes, posted to the endpoint with the bearer. `Except` on a transport
 failure, a TLS refusal or a non-2xx status (`Lung.httpPost`'s contract; the substrate's message). The only `httpPost` in a
 `try` of the judge's closure. -/
 abbrev post : String → String → String → UInt32 → IO (Except String String) :=
-  JudgeRead.postM (fun url key body timeoutMs => Lung.httpPost url key body timeoutMs)
+  JudgeRead.ioPost (fun url key body timeoutMs => Lung.httpPost url key body timeoutMs)
 
 /-- **The one judge call, for every caller** (`lung-agent judge`, the router, the money step, the orchestrator's port): the body
 the spec chose to send (`JudgeRead.requestFor`, `none` when no call is made) posted through `post`, and the reply as the spec
 reads it (`JudgeRead.replyOf`: a transport failure and a body that is not JSON are the same thing, no reply). -/
 abbrev send : String → String → UInt32 → Option String → IO (Option Json) :=
-  JudgeRead.sendM post
+  JudgeRead.ioSend (fun url key body timeoutMs => Lung.httpPost url key body timeoutMs)
 
 /-- **The judge's configuration from the environment**: the four words (`LUNG_JUDGE_MODEL`, `LUNG_JUDGE_URL`,
 `OPENROUTER_API_KEY`, `LUNG_JUDGE_TIMEOUT_MS`) read once, and every default is the spec's (`JudgeRead.configOf`). -/
 abbrev config : IO JudgeRead.Config :=
-  JudgeRead.configM (fun n => (IO.getEnv n : IO (Option String))) readText?
+  JudgeRead.ioConfig
 
 /-- Where the audit trail lives: `$LUNG_HOME/judgments.jsonl`, else `~/.lung/judgments.jsonl` (the directory is made
 first; a trail that cannot be written is not a reason to fail a judgment, so a failed append is ignored). -/
 abbrev trailPath : IO String :=
-  JudgeRead.trailPathM (fun n => (IO.getEnv n : IO (Option String)))
+  JudgeRead.ioTrailPath
 
 /-- **Append one record to the audit trail**, durably (`Lung.appendDurable`: write, fsync, fsync of the directory). A
 failure to append is ignored: the judgment the caller asked for is the line on stdout, and a read-only home must not turn a
 good judgment into a failed one. -/
 abbrev appendRecord : String → Json → IO Unit :=
-  JudgeRead.appendRecordM IO.FS.createDirAll Lung.appendDurable
+  JudgeRead.ioAppendRecord Lung.appendDurable
 
 /-- The hash of the state's text: what the audit record keeps instead of the state (the state itself can be large and can
 hold what should not be duplicated; the hash is enough to tell two calls' states apart). -/
@@ -58,19 +57,18 @@ abbrev stateHash : String → String := Lung.sha256Hex
 be read (`LungSpec.JudgeRun.stateReport_ofText`), and no text and no hash when it could not (`stateReport_absent_hash`). A
 file that could not be read is an absence, never the empty string: the two hash differently. -/
 abbrev readState : String → IO JudgeRun.StateReport :=
-  JudgeRead.readStateM readText? stateHash
+  JudgeRead.ioReadState stateHash
 
 /-- What a command printed and the exit code it ends with: the spec's words (`LungSpec.CliPlan.Output`) on stdout and
 stderr, in that order. It is `CoreMain.emit`'s one line (`CoreMain` imports this module, so the other direction is a
 cycle); the plan's wording is the spec's, this is only the printing. -/
 abbrev emit : LungSpec.CliPlan.Output → IO UInt32 :=
-  JudgeRead.emitM IO.eprintln IO.println
+  JudgeRead.ioEmit
 
 /-- **`lung-agent judge SET STATEFILE`**: the set's questions, asked once, and the line. Every failure is `failed` for the
 whole set (never an exception, never a guess), and one typed record of the call is appended to `$LUNG_HOME/judgments.jsonl`. -/
 abbrev run : String → String → IO UInt32 :=
-  JudgeRead.runLiftM IO.getEnv IO.FS.readFile
-    (fun url key body timeoutMs => Lung.httpPost url key body timeoutMs)
-    stateHash IO.FS.createDirAll Lung.appendDurable IO.eprintln IO.println
+  JudgeRead.ioRun (fun url key body timeoutMs => Lung.httpPost url key body timeoutMs)
+    stateHash Lung.appendDurable
 
 end Lung.Judge

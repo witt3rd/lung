@@ -706,4 +706,99 @@ example : Id.run (ExceptT.run (runLiftM (m := ExceptT String Id) (base := Id) (f
     "fidelity" "f")) = .ok 0 := by
   rfl
 
+/-! ## Concrete `IO` wrappers (`ioReadText?`, `ioPost`, `ioSend`, `ioConfig`, `ioTrailPath`, `ioAppendRecord`, `ioReadState`, `ioEmit`, `ioRun`) -/
+
+/-- Concrete `IO` state-file reader: reads `path` via `IO.FS.readFile`, returning `none` on error. -/
+def ioReadText? : String → IO (Option String) :=
+  readTextM IO.FS.readFile
+
+/-- Concrete `IO` judge HTTP POST wrapper over a raw `httpPost` hook. -/
+def ioPost (httpPost : String → String → String → UInt32 → IO String) :
+    String → String → String → UInt32 → IO (Except String String) :=
+  postM httpPost
+
+/-- Concrete `IO` judge `send` wrapper over a raw `httpPost` hook. -/
+def ioSend (httpPost : String → String → String → UInt32 → IO String) :
+    String → String → UInt32 → Option String → IO (Option Json) :=
+  sendM (ioPost httpPost)
+
+/-- Concrete `IO` judge configuration reader using `IO.getEnv` and `ioReadText?`. -/
+def ioConfig : IO Config :=
+  configM (fun n => (IO.getEnv n : IO (Option String))) ioReadText?
+
+/-- Concrete `IO` audit-trail path resolver using `IO.getEnv`. -/
+def ioTrailPath : IO String :=
+  trailPathM (fun n => (IO.getEnv n : IO (Option String)))
+
+/-- Concrete `IO` durable audit-record appender over `appendDurable`. -/
+def ioAppendRecord (appendDurable : String → ByteArray → IO Unit) : String → Json → IO Unit :=
+  appendRecordM IO.FS.createDirAll appendDurable
+
+/-- Concrete `IO` state-file report reader over a pure `hash` function. -/
+def ioReadState (hash : String → String) : String → IO JudgeRun.StateReport :=
+  readStateM ioReadText? hash
+
+/-- Concrete `IO` CLI output emitter using `IO.eprintln` and `IO.println`. -/
+def ioEmit : CliPlan.Output → IO UInt32 :=
+  emitM IO.eprintln IO.println
+
+/-- Concrete `IO` orchestrator for `lung-agent judge SET STATEFILE` over raw `httpPost`, `hash`, and `appendDurable` hooks. -/
+def ioRun (httpPost : String → String → String → UInt32 → IO String) (hash : String → String)
+    (appendDurable : String → ByteArray → IO Unit) : String → String → IO UInt32 :=
+  runLiftM IO.getEnv IO.FS.readFile httpPost hash IO.FS.createDirAll appendDurable IO.eprintln IO.println
+
+theorem ioReadText?_eq : ioReadText? = readTextM IO.FS.readFile := rfl
+
+theorem ioPost_eq (httpPost : String → String → String → UInt32 → IO String) :
+    ioPost httpPost = postM httpPost := rfl
+
+theorem ioSend_eq (httpPost : String → String → String → UInt32 → IO String) :
+    ioSend httpPost = sendM (ioPost httpPost) := rfl
+
+theorem ioSend_none (httpPost : String → String → String → UInt32 → IO String)
+    (url key : String) (bound : UInt32) :
+    ioSend httpPost url key bound none =
+      (do let sent ← pure (none : Option (Except String String)); pure (sent.bind replyOf)) := rfl
+
+theorem ioConfig_eq :
+    ioConfig = configM (fun n => (IO.getEnv n : IO (Option String))) ioReadText? := rfl
+
+theorem ioTrailPath_eq :
+    ioTrailPath = trailPathM (fun n => (IO.getEnv n : IO (Option String))) := rfl
+
+theorem ioAppendRecord_eq (appendDurable : String → ByteArray → IO Unit) :
+    ioAppendRecord appendDurable = appendRecordM IO.FS.createDirAll appendDurable := rfl
+
+theorem ioReadState_eq (hash : String → String) :
+    ioReadState hash = readStateM ioReadText? hash := rfl
+
+theorem ioEmit_eq : ioEmit = emitM IO.eprintln IO.println := rfl
+
+theorem ioEmit_empty (code : Nat) :
+    ioEmit { exit := code } =
+      (do ([] : List String).forM IO.eprintln; ([] : List String).forM IO.println; pure code.toUInt32) := rfl
+
+theorem ioRun_eq (httpPost : String → String → String → UInt32 → IO String) (hash : String → String)
+    (appendDurable : String → ByteArray → IO Unit) :
+    ioRun httpPost hash appendDurable =
+      runLiftM IO.getEnv IO.FS.readFile httpPost hash IO.FS.createDirAll appendDurable IO.eprintln IO.println := rfl
+
+theorem ioRun_unknown_set (httpPost : String → String → String → UInt32 → IO String)
+    (hash : String → String) (appendDurable : String → ByteArray → IO Unit)
+    (setName stateFile : String) (h : Questions.set setName = none) :
+    ioRun httpPost hash appendDurable setName stateFile =
+      ioEmit (CliPlan.usageSay .judge) := by
+  rw [ioRun_eq, ioEmit_eq, runLiftM_unknown_set IO.getEnv IO.FS.readFile httpPost hash IO.FS.createDirAll appendDurable IO.eprintln IO.println setName stateFile h]
+
+/-- Non-vacuity witness: `ioSend_none`, `ioEmit_empty`, and `ioRun_unknown_set` hold with concrete `IO` hooks. -/
+example (httpPost : String → String → String → UInt32 → IO String)
+    (hash : String → String) (appendDurable : String → ByteArray → IO Unit) :
+    ioSend httpPost "u" "k" 1 none =
+      (do let sent ← pure (none : Option (Except String String)); pure (sent.bind replyOf)) ∧
+    ioEmit { exit := 2 } =
+      (do ([] : List String).forM IO.eprintln; ([] : List String).forM IO.println; pure (2 : UInt32)) ∧
+    ioRun httpPost hash appendDurable "nonexistent" "f" = ioEmit (CliPlan.usageSay .judge) :=
+  ⟨ioSend_none httpPost "u" "k" 1, ioEmit_empty 2,
+   ioRun_unknown_set httpPost hash appendDurable "nonexistent" "f" rfl⟩
+
 end LungSpec.JudgeRead
