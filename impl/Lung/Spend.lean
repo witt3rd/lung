@@ -63,41 +63,30 @@ abbrev trail : IO String := Lung.Judge.trailPath
 /-- **The judgements of a checkpoint**: delegates to `LungSpec.SpendCall.judgments`. -/
 abbrev judgments : Option Json → List (String × Judge.Judgment) := LungSpec.SpendCall.judgments
 
-/-- **What the run does after one reply**, binding OS/substrate ports to `LungSpec.SpendCall.afterReplyM`. -/
-def afterReply (settings : Option LungSpec.SpendRun.Settings) (c : Ctx) (intent : String) (recent : String)
-    (usage : Option LungSpec.Spend.Usage) (reported : Option VbmLlm.Amount) : IO (Ctx × LungSpec.Spend.Step) :=
-  LungSpec.SpendCall.afterReplyM
-    Lung.Judge.config
-    Lung.Judge.send
-    trail
-    Lung.Judge.appendRecord
+/-- **What the run does after one reply**, binding OS/substrate ports to `LungSpec.SpendCall.ioAfterReply`. -/
+abbrev afterReply : Option LungSpec.SpendRun.Settings → Ctx → String → String →
+    Option LungSpec.Spend.Usage → Option VbmLlm.Amount → IO (Ctx × LungSpec.Spend.Step) :=
+  LungSpec.SpendCall.ioAfterReply
+    (fun url key body timeoutMs => Lung.httpPost url key body timeoutMs)
+    Lung.appendDurable
     Lung.sha256Hex
-    settings c intent recent usage reported
 
-/-- **The last events of the run, as TEXT for the model to read**: the messages the request carried, one after another,
-each with its role — the model's own words, the tools it called and what came back. No code parses this string: it is what
-a checkpoint's judge reads (`LungSpec.SpendQuestions.recentKey`), and nothing in the harness branches on it. It is whole:
-the run's own window is the only ceiling (AGENTS.md, `docs/limits.md`), and what a checkpoint should be shown is decision
-0032's open question, calibrated on our history and not cut here by a number nobody chose. -/
-def recentText (msgs : Array LungSpec.Stored.Msg) : String := LungSpec.SpendRead.recentText msgs
+/-- **The last events of the run, as TEXT for the model to read**: delegates to `LungSpec.SpendCall.ioRecentText`. -/
+abbrev recentText : Array LungSpec.Stored.Msg → String := LungSpec.SpendCall.ioRecentText
 
-/-- **The line a stop prints**, once: delegates to `LungSpec.SpendCall.stopSay`. -/
-def stopSay (r : LungSpec.Spend.StopReason) : String := LungSpec.SpendCall.stopSay r
+/-- **The line a stop prints**, once: delegates to `LungSpec.SpendCall.ioStopSay`. -/
+abbrev stopSay : LungSpec.Spend.StopReason → String := LungSpec.SpendCall.ioStopSay
 
-/-- **The item's intent, as a run's own journal holds it**: the text of the first delivery (the commission), whole, or `""`
-when the run's journal holds none (a run with no commission is not a run). A recovered run hands the checkpoint the same
-intent the first one had, and never the agent's account of itself (`LungSpec.SpendQuestions.taskKey`). -/
-def intentOf (texts : Array String) (evs : List LungSpec.System.SEvent) : String := LungSpec.SpendRead.intentOf texts evs
+/-- **The item's intent, as a run's own journal holds it**: delegates to `LungSpec.SpendCall.ioIntentOf`. -/
+abbrev intentOf : Array String → List LungSpec.System.SEvent → String := LungSpec.SpendCall.ioIntentOf
 
-/-- **The stop, as the run's end**: the spec's typed outcome (`LungSpec.SpendRun.stopOutcome`), which is one well-formed
-`blocked` outcome of the harness's own kinds (`LungSpec.SpendRun.stopOutcome_ok`). -/
-def stopOutcome (r : LungSpec.Spend.StopReason) : VbmWork.Outcome := LungSpec.SpendRun.stopOutcome r
+/-- **The stop, as the run's end**: delegates to `LungSpec.SpendCall.ioStopOutcome`. -/
+abbrev stopOutcome : LungSpec.Spend.StopReason → VbmWork.Outcome := LungSpec.SpendCall.ioStopOutcome
 
 /-- **A stop ends the run**: `blocked(fuse)`, `blocked(noProgress)` or `blocked(unpriced)`, and the outcome is the one the
 harness records and reports like any other. -/
 theorem stopOutcome_ok (r : LungSpec.Spend.StopReason) :
     (stopOutcome r).tag = VbmWork.Tag.blocked ∧ (stopOutcome r).ok = true :=
-  let h := LungSpec.SpendRun.stopOutcome_ok r
-  ⟨h.1, h.2.1⟩
+  LungSpec.SpendCall.ioStopOutcome_ok r
 
 end Lung.Spend
