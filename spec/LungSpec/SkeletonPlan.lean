@@ -1,5 +1,4 @@
 import LungSpec.Actor
-import Std.Data.String.ToNat
 /-! # The plan of `skeleton` and `Lung.Runtime`'s step decisions
 
 `impl/Lung/Skeleton.lean` and `impl/Lung/Runtime.lean` only move bytes and update arrays;
@@ -21,10 +20,22 @@ def defaultHops : Nat := 20
 def mailboxCap : Nat := 8
 def procStatusPath : String := "/proc/self/status"
 
+private def parseDigits (acc : Nat) : List Char → Option Nat
+  | [] => some acc
+  | c :: cs =>
+    if '0' ≤ c ∧ c ≤ '9' then parseDigits (acc * 10 + (c.toNat - '0'.toNat)) cs
+    else none
+
+/-- Parse a non-empty ASCII decimal string into a `Nat`. -/
+def parseNat (s : String) : Option Nat :=
+  match s.toList with
+  | [] => none
+  | cs => parseDigits 0 cs
+
 /-- Parse actor count from CLI arguments; empty args use `defaultActors`. -/
 def parseActors : List String → Nat
   | [] => defaultActors
-  | s :: _ => match s.toNat? with | some n => n | none => 0
+  | s :: _ => match parseNat s with | some n => n | none => 0
 
 /-- Stub actor state. -/
 structure StubState where
@@ -131,11 +142,11 @@ theorem defaults_eq :
 
 theorem parseActors_nil : parseActors [] = defaultActors := rfl
 
-theorem parseActors_set (s : String) (n : Nat) (h : s.toNat? = some n) :
+theorem parseActors_set (s : String) (n : Nat) (h : parseNat s = some n) :
     parseActors [s] = n := by
   simp [parseActors, h]
 
-example : parseActors ["42"] = 42 := parseActors_set _ _ (Nat.toNat?_repr 42)
+example : parseActors ["42"] = 42 := parseActors_set _ _ rfl
 
 theorem stub_forwards (s : StubState) (sender h sz : Nat) (hh : h > 0) :
     stub s (.deliver ⟨sender, .ref h sz⟩) =
@@ -372,7 +383,7 @@ example : ((runSkeletonM (m := StateM (List String))
     (fun _ => pure "") (fun l => modify (· ++ [l]))
     (fun _ _ => ()) (fun _ _ _ => ()) (fun _ _ => []) (fun _ _ => ()) ["0"]).run []).2.length = 3 := by
   rw [runSkeletonM_zero (rss := "") (args := ["0"]) _ _ _ _ _
-    (parseActors_set "0" 0 (Nat.toNat?_repr 0))]
+    (parseActors_set "0" 0 rfl)]
   rfl
 
 end LungSpec.SkeletonPlan
