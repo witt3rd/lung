@@ -16,6 +16,7 @@ so `Lung.CopilotNet` only binds `IO` ports (`httpRequest`, `monoMsNow`, `sleep`,
 * **`pollStepM`** / **`pollLoopM`**: performs one sleep-and-poll step (`pollStepM_expired`, `pollStepM_token`, `pollStepM_wait`, `pollStepM_bad_reply`) and repeats until a token is saved or an error is raised.
 * **`httpGetExceptM` / `mintWithHttpM`**: wraps a raw HTTP request port with `tryCatch` into `Except String String` and drives `mintM` with `throw`, so `Lung.CopilotNet.mint` only passes `Lung.httpRequest` (`httpGetExceptM_ok`, `httpGetExceptM_err`, `mintWithHttpM_ok`, `mintWithHttpM_http_err`, `mintWithHttpM_bad_body`).
 * **`loginM`** / **`loginWithHttpM`**: requests a device code, decodes the grant, prints the user prompt, and runs `pollLoopM` (`loginM_ok`, `loginM_bad_grant`, `loginWithHttpM_bad_grant`, `loginWithHttpM_ok`).
+* **`ioMint`** / **`ioLogin`**: concrete `IO` port assembly over `IO.monoMsNow`, `IO.sleep`, `IO.eprintln`, `IO.userError`, an HTTP request port, and a credential store (`ioMint_eq`, `ioLogin_eq`, `ioLogin_bad_grant`, `ioMint_ok`, `ioMint_http_err`).
 
 Not proved: that the `IO` interpreter's HTTP transport, monotonic clock, sleep, and credential store
 behave as specified (they need the live GitHub service). `Lung.CopilotNet` is covered by `DeviceFlowCheck`
@@ -152,6 +153,21 @@ def loginWithHttpM {m : Type → Type} [Monad m]
     (fail : {α : Type} → String → m α)
     (profile : String) : m Unit :=
   loginM monoMsNow sleep (fun url hdrs ctype body => httpRequest "POST" url "" hdrs ctype body) save eprintln fail profile
+
+/-- Concrete `IO` port assembly for Copilot token minting over an HTTP request port and `IO.userError`. -/
+def ioMint
+    (httpRequest : String → String → String → String → String → String → IO String)
+    (refresh : String) : IO (String × Nat) :=
+  mintWithHttpM (m := IO) (ε := IO.Error) httpRequest (fun msg => throw (IO.userError msg)) refresh
+
+/-- Concrete `IO` port assembly for device-code login over `IO.monoMsNow`, `IO.sleep`, `IO.eprintln`,
+`IO.userError`, an HTTP request port, and a credential store `save`. -/
+def ioLogin
+    (httpRequest : String → String → String → String → String → String → IO String)
+    (save : String → Login → IO Unit)
+    (profile : String) : IO Unit :=
+  loginWithHttpM (m := IO) IO.monoMsNow (fun ms => IO.sleep ms) httpRequest save IO.eprintln
+    (fun msg => throw (IO.userError msg)) profile
 
 /-! ### Theorems and non-vacuity witnesses -/
 
@@ -310,6 +326,48 @@ theorem loginWithHttpM_ok {m : Type → Type} [Monad m] [LawfulMonad m]
         pollLoopM (pure t0) sleep (fun _ _ _ _ => pure dev) save eprintln fail profile t0 g g.interval) :=
   loginM_ok t0 sleep dev g save eprintln fail profile hg
 
+theorem ioMint_eq
+    (httpRequest : String → String → String → String → String → String → IO String)
+    (refresh : String) :
+    ioMint httpRequest refresh =
+      mintWithHttpM (m := IO) (ε := IO.Error) httpRequest (fun msg => throw (IO.userError msg)) refresh := rfl
+
+theorem ioLogin_eq
+    (httpRequest : String → String → String → String → String → String → IO String)
+    (save : String → Login → IO Unit)
+    (profile : String) :
+    ioLogin httpRequest save profile =
+      loginWithHttpM (m := IO) IO.monoMsNow (fun ms => IO.sleep ms) httpRequest save IO.eprintln
+        (fun msg => throw (IO.userError msg)) profile := rfl
+
+theorem ioMint_ok
+    (body tok : String) (exp : Nat) (refresh : String)
+    (hp : parseMint body = .ok (tok, exp)) :
+    ioMint (fun _ _ _ _ _ _ => pure body) refresh = pure (tok, exp) := by
+  change (match parseMint body with
+    | .ok pair => (pure pair : IO (String × Nat))
+    | .error e => throw (IO.userError e)) = pure (tok, exp)
+  rw [hp]
+
+theorem ioMint_http_err
+    (err : IO.Error) (refresh : String) :
+    ioMint (fun _ _ _ _ _ _ => throw err) refresh =
+      throw (IO.userError (mintFailure (WireError.classify (toString err)).1.cls)) := by
+  rfl
+
+theorem ioLogin_bad_grant
+    (dev err : String) (save : String → Login → IO Unit) (profile : String)
+    (hg : (parseOAuthReply dev).bind grant = .error err) :
+    ioLogin (fun _ _ _ _ _ _ => pure dev) save profile = throw (IO.userError err) := by
+  change (match (parseOAuthReply dev).bind grant with
+    | .error e => (throw (IO.userError e) : IO Unit)
+    | .ok g => do
+      IO.eprintln (promptLine g.uri g.userCode)
+      let t0 ← IO.monoMsNow
+      pollLoopM IO.monoMsNow (fun ms => IO.sleep ms) (fun _ _ _ _ => pure dev) save IO.eprintln
+        (fun msg => throw (IO.userError msg)) profile t0 g g.interval) = throw (IO.userError err)
+  rw [hg]
+
 /-! ### Non-vacuity witnesses -/
 
 example :
@@ -429,5 +487,31 @@ example :
     revert h1
     cases (parseOAuthReply "not json").bind grant <;> simp
   exact loginWithHttpM_bad_grant (m := Except String) (pure 0) _ "not json" notJson _ _ _ "p" hg
+
+example :
+    ioMint (fun _ _ _ _ _ _ => pure "ok") "gh" =
+      mintWithHttpM (m := IO) (ε := IO.Error) (fun _ _ _ _ _ _ => pure "ok") (fun msg => throw (IO.userError msg)) "gh" ∧
+    ioLogin (fun _ _ _ _ _ _ => pure "ok") (fun _ _ => pure ()) "p" =
+      loginWithHttpM (m := IO) IO.monoMsNow (fun ms => IO.sleep ms) (fun _ _ _ _ _ _ => pure "ok")
+        (fun _ _ => pure ()) IO.eprintln (fun msg => throw (IO.userError msg)) "p" :=
+  ⟨rfl, rfl⟩
+
+example :
+    ioMint (fun _ _ _ _ _ _ => pure r#"{"token":"tok","expires_at":400}"#) "gh" =
+      pure ("tok", 100000) := by
+  have hp : parseMint r#"{"token":"tok","expires_at":400}"# = .ok ("tok", 100000) := by
+    have h1 : (match parseMint r#"{"token":"tok","expires_at":400}"# with | .ok p => p == ("tok", 100000) | _ => false) = true := by native_decide
+    revert h1
+    cases parseMint r#"{"token":"tok","expires_at":400}"# <;> simp
+  exact ioMint_ok r#"{"token":"tok","expires_at":400}"# "tok" 100000 "gh" hp
+
+example :
+    ioLogin (fun _ _ _ _ _ _ => pure "not json") (fun _ _ => pure ()) "p" =
+      throw (IO.userError notJson) := by
+  have hg : (parseOAuthReply "not json").bind grant = .error notJson := by
+    have h1 : (match (parseOAuthReply "not json").bind grant with | .error e => e == notJson | _ => false) = true := by native_decide
+    revert h1
+    cases (parseOAuthReply "not json").bind grant <;> simp
+  exact ioLogin_bad_grant "not json" notJson (fun _ _ => pure ()) "p" hg
 
 end LungSpec.CopilotNetFlow
