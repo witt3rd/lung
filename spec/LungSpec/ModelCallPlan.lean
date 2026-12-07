@@ -2,6 +2,7 @@ import Std.Time
 import LungSpec.Reply
 import LungSpec.Off
 import LungSpec.CacheMark
+import LungSpec.ToolPorts
 /-! # Model-call handler orchestration (`Lung.Interp.storeCalls`, `Lung.Interp.callModel`)
 
 Moves the monadic orchestration of `Lung.Interp.storeCalls` and `Lung.Interp.callModel`
@@ -949,5 +950,222 @@ example :
   rw [callModelH_off (m := Id) (sampleMkHooksId true) (sampleMkEnvId 1000 1000) _
     #["sys"] sampleStatsId rfl rfl rfl rfl rfl]
   rfl
+
+/-! ### `IO` hook-bundle assembly and wrappers (`ioModelCallHooks`, `ioModelCallEnv`, `ioStoreCalls`, `ioCallModel`) -/
+
+/-- Concrete `IO` binding of `ModelCallHooks` over `IO.Ref`, `IO.eprintln`, `IO.rand`, `IO.sleep`,
+`IO.monoNanosNow`, `Std.Time.Timestamp.now`, `EIO.toBaseIO`, `toString`, and
+`ToolPorts.ToolPortM.name`/`ToolPorts.ToolPortM.valid`. -/
+def ioModelCallHooks {S RC J : Type}
+    (statsRef : IO.Ref S)
+    (snapOf : S → StatsSnap)
+    (setIntake : List Block → Nat → Nat → S → S)
+    (setPostCall : Nat → S → S)
+    (applyReply : ReplyAction → S → S)
+    (offActive : IO Bool)
+    (renderCtx : Array String → List Block → Array Stored.Msg)
+    (chatReplyW :
+      Option String → String → String → String → UInt32 → Bool → CallProgress.Kind →
+        IO (Except String WireReply.Reply))
+    (chatBody :
+      String → Option Nat → Array Stored.Msg → List VbmLlm.OpenAI.Tool → Bool → Bool →
+        Option String → Option Nat → String)
+    (classifyError : String → ProviderFailure × String)
+    (noteRec : CallNumbers.Rec → IO Unit)
+    (putText : String → IO Payload)
+    (recordReasoning : RC → J → Option String → Option Nat → IO Unit)
+    (weigh : Option VbmLlm.OpenAI.Usage → Nat) :
+    ModelCallHooks IO IO.Ref (ToolPorts.ToolPortM IO) IO.Error RC J :=
+  mkModelCallHooks
+    ST.Ref.get
+    ST.Ref.modify
+    statsRef
+    snapOf
+    setIntake
+    setPostCall
+    applyReply
+    IO.eprintln
+    IO.rand
+    IO.sleep
+    offActive
+    renderCtx
+    IO.monoNanosNow
+    Std.Time.Timestamp.now
+    ToolPorts.ToolPortM.name
+    ToolPorts.ToolPortM.valid
+    EIO.toBaseIO
+    chatReplyW
+    chatBody
+    classifyError
+    toString
+    noteRec
+    putText
+    recordReasoning
+    weigh
+
+/-- Concrete `IO` assembly of `ModelCallEnv` for `ToolPorts.ToolPortM IO`. -/
+def ioModelCallEnv {RC J : Type}
+    (storeRef : IO.Ref (Array String))
+    (callsRef : IO.Ref (Array Stored.Call))
+    (tools : Array (ToolPorts.ToolPortM IO))
+    (toolDecls : List VbmLlm.OpenAI.Tool)
+    (model base key : String)
+    (cp : Option String)
+    (sysText : String)
+    (maxTokens : Option Nat)
+    (httpMs : Nat)
+    (reasoningOpt : Option String)
+    (window ctxLimit : Nat)
+    (cache : Option String)
+    (spend : Option SpendRun.Settings)
+    (outcomes : Bool)
+    (reasoningCfg : Option RC)
+    (journal : Option J) :
+    ModelCallEnv IO.Ref (ToolPorts.ToolPortM IO) RC J :=
+  mkModelCallEnv
+    storeRef callsRef tools toolDecls model base key cp sysText maxTokens httpMs reasoningOpt
+    window ctxLimit cache spend outcomes reasoningCfg journal
+
+/-- `IO` `storeCalls` wrapper over `ToolPorts.ToolPortM IO`. -/
+def ioStoreCalls
+    (put : String → IO Payload) (tools : Array (ToolPorts.ToolPortM IO))
+    (base : Nat) (native : Array Stored.Call) : IO (List ToolCall) :=
+  storeCallsH ToolPorts.ToolPortM.name ToolPorts.ToolPortM.valid put tools base native
+
+/-- `IO` `callModel` wrapper over `ModelCallHooks` and `ModelCallEnv`. -/
+def ioCallModel {RC J : Type}
+    (h : ModelCallHooks IO IO.Ref (ToolPorts.ToolPortM IO) IO.Error RC J)
+    (e : ModelCallEnv IO.Ref (ToolPorts.ToolPortM IO) RC J)
+    (req : LlmReq) : IO (List SEvent) :=
+  callModelH h e req
+
+/-! ### Theorems and non-vacuity witnesses for `ioModelCallHooks`, `ioModelCallEnv`, `ioStoreCalls`, `ioCallModel` -/
+
+theorem ioModelCallHooks_fields {S RC J : Type}
+    (statsRef : IO.Ref S)
+    (snapOf : S → StatsSnap)
+    (setIntake : List Block → Nat → Nat → S → S)
+    (setPostCall : Nat → S → S)
+    (applyReply : ReplyAction → S → S)
+    (offActive : IO Bool)
+    (renderCtx : Array String → List Block → Array Stored.Msg)
+    (chatReplyW :
+      Option String → String → String → String → UInt32 → Bool → CallProgress.Kind →
+        IO (Except String WireReply.Reply))
+    (chatBody :
+      String → Option Nat → Array Stored.Msg → List VbmLlm.OpenAI.Tool → Bool → Bool →
+        Option String → Option Nat → String)
+    (classifyError : String → ProviderFailure × String)
+    (noteRec : CallNumbers.Rec → IO Unit)
+    (putText : String → IO Payload)
+    (recordReasoning : RC → J → Option String → Option Nat → IO Unit)
+    (weigh : Option VbmLlm.OpenAI.Usage → Nat) :
+    let h := ioModelCallHooks statsRef snapOf setIntake setPostCall applyReply offActive renderCtx
+      chatReplyW chatBody classifyError noteRec putText recordReasoning weigh
+    h.offActive = offActive ∧
+      h.toolName = ToolPorts.ToolPortM.name ∧
+      h.toolValid = ToolPorts.ToolPortM.valid ∧
+      h.classifyError = classifyError :=
+  ⟨rfl, rfl, rfl, rfl⟩
+
+theorem ioModelCallHooks_setIntakeStats {S RC J : Type}
+    (statsRef : IO.Ref S)
+    (snapOf : S → StatsSnap)
+    (setIntake : List Block → Nat → Nat → S → S)
+    (setPostCall : Nat → S → S)
+    (applyReply : ReplyAction → S → S)
+    (offActive : IO Bool)
+    (renderCtx : Array String → List Block → Array Stored.Msg)
+    (chatReplyW :
+      Option String → String → String → String → UInt32 → Bool → CallProgress.Kind →
+        IO (Except String WireReply.Reply))
+    (chatBody :
+      String → Option Nat → Array Stored.Msg → List VbmLlm.OpenAI.Tool → Bool → Bool →
+        Option String → Option Nat → String)
+    (classifyError : String → ProviderFailure × String)
+    (noteRec : CallNumbers.Rec → IO Unit)
+    (putText : String → IO Payload)
+    (recordReasoning : RC → J → Option String → Option Nat → IO Unit)
+    (weigh : Option VbmLlm.OpenAI.Usage → Nat)
+    (prevCtx : List Block) (prevEpoch breaks : Nat) :
+    (ioModelCallHooks statsRef snapOf setIntake setPostCall applyReply offActive renderCtx
+      chatReplyW chatBody classifyError noteRec putText recordReasoning weigh).setIntakeStats prevCtx prevEpoch breaks =
+      ST.Ref.modify statsRef (setIntake prevCtx prevEpoch breaks) := rfl
+
+theorem ioModelCallEnv_window {RC J : Type}
+    (storeRef : IO.Ref (Array String)) (callsRef : IO.Ref (Array Stored.Call))
+    (tools : Array (ToolPorts.ToolPortM IO)) (toolDecls : List VbmLlm.OpenAI.Tool)
+    (model base key : String) (cp : Option String) (sysText : String)
+    (maxTokens : Option Nat) (httpMs : Nat) (reasoningOpt : Option String)
+    (window ctxLimit : Nat) (cache : Option String) (spend : Option SpendRun.Settings)
+    (outcomes : Bool) (reasoningCfg : Option RC) (journal : Option J) :
+    (ioModelCallEnv storeRef callsRef tools toolDecls model base key cp sysText maxTokens httpMs
+      reasoningOpt window ctxLimit cache spend outcomes reasoningCfg journal).window = window := rfl
+
+theorem ioStoreCalls_eq
+    (put : String → IO Payload) (tools : Array (ToolPorts.ToolPortM IO))
+    (base : Nat) (native : Array Stored.Call) :
+    ioStoreCalls put tools base native =
+      storeCallsH ToolPorts.ToolPortM.name ToolPorts.ToolPortM.valid put tools base native := rfl
+
+theorem ioStoreCalls_nil
+    [LawfulMonad IO]
+    (put : String → IO Payload) (tools : Array (ToolPorts.ToolPortM IO)) (base : Nat) :
+    ioStoreCalls put tools base #[] = pure [] :=
+  storeCallsH_nil ToolPorts.ToolPortM.name ToolPorts.ToolPortM.valid put tools base
+
+theorem ioCallModel_eq {RC J : Type}
+    (h : ModelCallHooks IO IO.Ref (ToolPorts.ToolPortM IO) IO.Error RC J)
+    (e : ModelCallEnv IO.Ref (ToolPorts.ToolPortM IO) RC J)
+    (req : LlmReq) :
+    ioCallModel h e req = callModelH h e req := rfl
+
+theorem ioCallModel_refused {RC J : Type} [LawfulMonad IO]
+    (h : ModelCallHooks IO IO.Ref (ToolPorts.ToolPortM IO) IO.Error RC J)
+    (e : ModelCallEnv IO.Ref (ToolPorts.ToolPortM IO) RC J) (req : LlmReq)
+    (st : Array String) (sx : StatsSnap) (line : String) (ev : SEvent)
+    (hst : h.getRef e.storeRef = pure st)
+    (hsx : h.getStatsSnap = pure sx)
+    (href : (intake e.window sx.prevCtx sx.prevEpoch sx.breaks req).refused = some (line, ev)) :
+    ioCallModel h e req = (do
+      let plan := intake e.window sx.prevCtx sx.prevEpoch sx.breaks req
+      h.log plan.say
+      plan.warn.forM h.log
+      h.setIntakeStats plan.prevCtx plan.prevEpoch plan.breaks
+      h.log line
+      pure [ev]) :=
+  callModelH_refused h e req st sx line ev hst hsx href
+
+theorem ioCallModel_off {RC J : Type} [LawfulMonad IO]
+    (h : ModelCallHooks IO IO.Ref (ToolPorts.ToolPortM IO) IO.Error RC J)
+    (e : ModelCallEnv IO.Ref (ToolPorts.ToolPortM IO) RC J) (req : LlmReq)
+    (st : Array String) (sx : StatsSnap)
+    (hst : h.getRef e.storeRef = pure st)
+    (hsx : h.getStatsSnap = pure sx)
+    (hoff : h.offActive = pure true)
+    (href : (intake e.window sx.prevCtx sx.prevEpoch sx.breaks req).refused = none)
+    (hdel : (intake e.window sx.prevCtx sx.prevEpoch sx.breaks req).delay = none) :
+    ioCallModel h e req = (do
+      let plan := intake e.window sx.prevCtx sx.prevEpoch sx.breaks req
+      h.log plan.say
+      plan.warn.forM h.log
+      h.setIntakeStats plan.prevCtx plan.prevEpoch plan.breaks
+      h.log Off.offSay
+      pure [Off.callEvent]) :=
+  callModelH_off h e req st sx hst hsx hoff href hdel
+
+example (statsRef : IO.Ref StatsSnap) :
+    let h := ioModelCallHooks (RC := Unit) (J := Unit) statsRef id
+      (fun _ _ _ s => s) (fun _ s => s) (fun _ s => s) (pure false)
+      (fun _ _ => #[]) (fun _ _ _ _ _ _ _ => pure (.error "unreachable"))
+      (fun _ _ _ _ _ _ _ _ => "") (fun msg => (⟨.output, none⟩, msg))
+      (fun _ => pure ()) (fun _ => pure (.ref 0 0)) (fun _ _ _ _ => pure ()) (fun _ => 1)
+    h.toolName = ToolPorts.ToolPortM.name ∧
+      h.toolValid = ToolPorts.ToolPortM.valid :=
+  ⟨rfl, rfl⟩
+
+example (storeRef : IO.Ref (Array String)) (callsRef : IO.Ref (Array Stored.Call)) :
+    (ioModelCallEnv (RC := Unit) (J := Unit) storeRef callsRef #[] [] "m" "" "" none "sys"
+      none 1000 none 10 10 none none false none none).window = 10 := rfl
 
 end LungSpec.ModelCallPlan
