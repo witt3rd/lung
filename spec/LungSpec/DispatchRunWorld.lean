@@ -1,5 +1,6 @@
 import Std.Time
 import LungSpec.DispatchRunRead
+import LungSpec.DispatchRunCliRead
 /-! # DispatchRunWorld: the run supervisor's stop protocol and its look at the world, as proved functions (decision 0043; roadmap section 3; study `docs/studies/unverified-mass/part-b.md`, item D2)
 
 `impl/Lung/DispatchRun.lean` stops the worker's session (`stopSession`), raises the world's events (`worldEvent`) and waits for one (`waitWorld`). The order of those steps was written in the interpreter. Here it is a pure function of typed data and
@@ -1296,5 +1297,131 @@ example : ioDispatchHooks.removeFile = IO.FS.removeFile ∧ ioDispatchHooks.epri
 example (cfg : DispatchCfg IO String) :
     ioDispatchEmitRunEventLine cfg .beat = pure () :=
   ioDispatchEmitRunEventLine_beat cfg
+
+
+/-- Build a `DispatchCfg m ε` from `DispatchRunCliRead.bindSpec` fields with `cleanup := pure ()`. -/
+def mkCliDispatchCfg {m : Type → Type} [Applicative m] {ε : Type}
+    (renew : String → Nat → Nat → Nat → m (Except ε Bool))
+    (finish : String → Nat → Nat → String → m (Except ε Bool))
+    (onEvent : RunEvent → m Unit)
+    (queue : String) (msg gen lease beatMs pollMs killAfterMs : Nat) (deadlineMs : Option Nat)
+    (command : Array String) (cwd : String) (env : Array (String × Option String))
+    (pidFile reportFile : String)
+    (finishBody : Report → Option Json → Nat → String)
+    (onFinish : String → m Unit) : DispatchCfg m ε :=
+  mkDispatchCfg renew finish queue msg gen lease beatMs pollMs killAfterMs deadlineMs
+    command cwd env pidFile reportFile (pure ()) finishBody onFinish onEvent
+
+/-- Generic monadic CLI runner for `lung-dispatch run SPEC.json`: reads/decodes the spec via `DispatchRunCliRead.runWithHooksM`, builds `DispatchCfg`, and supervises via `superviseWithHooksM`. -/
+def dispatchRunCliM {m : Type → Type} {εEx εQ : Type} [Monad m] [MonadExcept εEx m]
+    {C : IO.Process.StdioConfig → Type} {R : Type → Type} {O E : Type}
+    (h : DispatchHooks m C R O E)
+    (throwUserError : String → m RunPhase)
+    (readFile : System.FilePath → m String)
+    (removeFile : System.FilePath → m Unit)
+    (writeFile : String → String → m Unit)
+    (fileExists : String → m Bool)
+    (eprintln : String → m Unit)
+    (renew : String → Nat → Nat → Nat → m (Except εQ Bool))
+    (finish : String → Nat → Nat → String → m (Except εQ Bool))
+    (onEvent : RunEvent → m Unit)
+    (args : List String) : m UInt32 :=
+  DispatchRunCliRead.runWithHooksM
+    readFile removeFile writeFile fileExists eprintln
+    (mkCliDispatchCfg renew finish onEvent)
+    (superviseWithHooksM (εEx := εEx) h throwUserError)
+    args
+
+/-- `IO` CLI runner for `Lung.DispatchRunCli.main`, binding `ioDispatchSupervise` and `DispatchRunCliRead.ioRunWithHooks`. -/
+def ioDispatchRunCli {ε : Type}
+    (renew : String → Nat → Nat → Nat → IO (Except ε Bool))
+    (finish : String → Nat → Nat → String → IO (Except ε Bool))
+    (onEvent : RunEvent → IO Unit)
+    (args : List String) : IO UInt32 :=
+  DispatchRunCliRead.ioRunWithHooks
+    (mkCliDispatchCfg renew finish onEvent)
+    ioDispatchSupervise
+    args
+
+theorem mkCliDispatchCfg_queue {m : Type → Type} [Applicative m] {ε : Type}
+    (renew : String → Nat → Nat → Nat → m (Except ε Bool))
+    (finish : String → Nat → Nat → String → m (Except ε Bool))
+    (onEvent : RunEvent → m Unit)
+    (queue : String) (msg gen lease beatMs pollMs killAfterMs : Nat) (deadlineMs : Option Nat)
+    (command : Array String) (cwd : String) (env : Array (String × Option String))
+    (pidFile reportFile : String)
+    (finishBody : Report → Option Json → Nat → String)
+    (onFinish : String → m Unit) :
+    (mkCliDispatchCfg renew finish onEvent queue msg gen lease beatMs pollMs killAfterMs deadlineMs
+      command cwd env pidFile reportFile finishBody onFinish).queue = queue := rfl
+
+theorem dispatchRunCliM_eq {m : Type → Type} {εEx εQ : Type} [Monad m] [MonadExcept εEx m]
+    {C : IO.Process.StdioConfig → Type} {R : Type → Type} {O E : Type}
+    (h : DispatchHooks m C R O E) (throwUserError : String → m RunPhase)
+    (readFile : System.FilePath → m String) (removeFile : System.FilePath → m Unit)
+    (writeFile : String → String → m Unit) (fileExists : String → m Bool)
+    (eprintln : String → m Unit)
+    (renew : String → Nat → Nat → Nat → m (Except εQ Bool))
+    (finish : String → Nat → Nat → String → m (Except εQ Bool))
+    (onEvent : RunEvent → m Unit) (args : List String) :
+    dispatchRunCliM (εEx := εEx) h throwUserError readFile removeFile writeFile fileExists eprintln renew finish onEvent args =
+      DispatchRunCliRead.runWithHooksM readFile removeFile writeFile fileExists eprintln
+        (mkCliDispatchCfg renew finish onEvent)
+        (superviseWithHooksM (εEx := εEx) h throwUserError)
+        args := rfl
+
+theorem dispatchRunCliM_badArgs {m : Type → Type} {εEx εQ : Type} [Monad m] [LawfulMonad m] [MonadExcept εEx m]
+    {C : IO.Process.StdioConfig → Type} {R : Type → Type} {O E : Type}
+    (h : DispatchHooks m C R O E) (throwUserError : String → m RunPhase)
+    (readFile : System.FilePath → m String) (removeFile : System.FilePath → m Unit)
+    (writeFile : String → String → m Unit) (fileExists : String → m Bool)
+    (eprintln : String → m Unit)
+    (renew : String → Nat → Nat → Nat → m (Except εQ Bool))
+    (finish : String → Nat → Nat → String → m (Except εQ Bool))
+    (onEvent : RunEvent → m Unit) (args : List String)
+    (hargs : DispatchRunCliRead.specPathOf args = .error DispatchRunCliRead.usage) :
+    dispatchRunCliM (εEx := εEx) h throwUserError readFile removeFile writeFile fileExists eprintln renew finish onEvent args =
+      (do eprintln DispatchRunCliRead.usage; pure DispatchRunCliRead.exitRefused) :=
+  DispatchRunCliRead.runWithHooksM_badArgs readFile removeFile writeFile fileExists eprintln
+    (mkCliDispatchCfg renew finish onEvent)
+    (superviseWithHooksM (εEx := εEx) h throwUserError)
+    args hargs
+
+theorem ioDispatchRunCli_eq {ε : Type}
+    (renew : String → Nat → Nat → Nat → IO (Except ε Bool))
+    (finish : String → Nat → Nat → String → IO (Except ε Bool))
+    (onEvent : RunEvent → IO Unit) (args : List String) :
+    ioDispatchRunCli renew finish onEvent args =
+      DispatchRunCliRead.ioRunWithHooks (mkCliDispatchCfg renew finish onEvent) ioDispatchSupervise args := rfl
+
+theorem ioDispatchRunCli_badArgs {ε : Type}
+    (renew : String → Nat → Nat → Nat → IO (Except ε Bool))
+    (finish : String → Nat → Nat → String → IO (Except ε Bool))
+    (onEvent : RunEvent → IO Unit) (args : List String)
+    (hargs : DispatchRunCliRead.specPathOf args = .error DispatchRunCliRead.usage) :
+    ioDispatchRunCli renew finish onEvent args =
+      (do IO.eprintln DispatchRunCliRead.usage; pure DispatchRunCliRead.exitRefused) :=
+  DispatchRunCliRead.ioRunWithHooks_badArgs (mkCliDispatchCfg renew finish onEvent) ioDispatchSupervise args hargs
+
+-- Non-vacuity witnesses for `mkCliDispatchCfg`, `dispatchRunCliM`, and `ioDispatchRunCli`.
+example :
+    (mkCliDispatchCfg (m := ExceptT String Id) (ε := String)
+      (fun _ _ _ _ => pure (.ok true)) (fun _ _ _ _ => pure (.ok true)) (fun _ => pure ())
+      "pool" 7 2 120 150 20 2000 none #["true"] "/tmp" #[] "/tmp/p" "/tmp/r"
+      defaultFinishBody (fun _ => pure ())).queue = "pool" := rfl
+
+example :
+    (dispatchRunCliM (m := ExceptT String Id) (εEx := String) (εQ := String)
+      sampleMkHooksId (fun msg => throw msg)
+      (fun _ => throw "enoent") (fun _ => pure ()) (fun _ _ => pure ()) (fun _ => pure false) (fun _ => pure ())
+      (fun _ _ _ _ => pure (.ok true)) (fun _ _ _ _ => pure (.ok true)) (fun _ => pure ())
+      []).run = Except.ok DispatchRunCliRead.exitRefused := by
+  rw [dispatchRunCliM_badArgs _ _ _ _ _ _ _ _ _ _ [] rfl]; rfl
+
+example :
+    ioDispatchRunCli (ε := String)
+      (fun _ _ _ _ => pure (.ok true)) (fun _ _ _ _ => pure (.ok true)) (fun _ => pure ()) [] =
+      (do IO.eprintln DispatchRunCliRead.usage; pure DispatchRunCliRead.exitRefused) :=
+  ioDispatchRunCli_badArgs _ _ _ [] rfl
 
 end LungSpec.DispatchRunWorld
