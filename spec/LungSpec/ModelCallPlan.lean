@@ -3,6 +3,8 @@ import LungSpec.Reply
 import LungSpec.Off
 import LungSpec.CacheMark
 import LungSpec.ToolPorts
+import LungSpec.WireError
+import LungSpec.NativeTools
 /-! # Model-call handler orchestration (`Lung.Interp.storeCalls`, `Lung.Interp.callModel`)
 
 Moves the monadic orchestration of `Lung.Interp.storeCalls` and `Lung.Interp.callModel`
@@ -1167,5 +1169,218 @@ example (statsRef : IO.Ref StatsSnap) :
 example (storeRef : IO.Ref (Array String)) (callsRef : IO.Ref (Array Stored.Call)) :
     (ioModelCallEnv (RC := Unit) (J := Unit) storeRef callsRef #[] [] "m" "" "" none "sys"
       none 1000 none 10 10 none none false none none).window = 10 := rfl
+
+
+/-! ### `IO` limits-bundled wrapper (`ioRenderCtx`, `ioCallModelOfLimits`) -/
+
+/-- Render context blocks into provider messages using out-of-line stored strings. -/
+def ioRenderCtx (st : Array String) (bs : List Block) : Array Stored.Msg :=
+  (Stored.render (fun h => st[h]!) bs).toArray
+
+/-- `IO` `callModel` wrapper that assembles `ioModelCallHooks` and `ioModelCallEnv` from
+`RunLimits.Limits`, `ioRenderCtx`, `WireRequest.body`, `WireError.classify`, and `NativeTools.weigh`. -/
+def ioCallModelOfLimits {S RC J : Type}
+    (statsRef : IO.Ref S)
+    (snapOf : S → StatsSnap)
+    (setIntake : List Block → Nat → Nat → S → S)
+    (setPostCall : Nat → S → S)
+    (applyReply : ReplyAction → S → S)
+    (offActive : IO Bool)
+    (chatReplyW :
+      Option String → String → String → String → UInt32 → Bool → CallProgress.Kind →
+        IO (Except String WireReply.Reply))
+    (noteRec : CallNumbers.Rec → IO Unit)
+    (putText : String → IO Payload)
+    (recordReasoning : RC → J → Option String → Option Nat → IO Unit)
+    (storeRef : IO.Ref (Array String))
+    (callsRef : IO.Ref (Array Stored.Call))
+    (tools : Array (ToolPorts.ToolPortM IO))
+    (toolDecls : List VbmLlm.OpenAI.Tool)
+    (model base key : String)
+    (cp : Option String)
+    (sysText : String)
+    (lim : RunLimits.Limits)
+    (outcomes : Bool)
+    (reasoningCfg : Option RC)
+    (journal : Option J)
+    (req : LlmReq) : IO (List SEvent) :=
+  ioCallModel
+    (ioModelCallHooks statsRef snapOf setIntake setPostCall applyReply offActive
+      ioRenderCtx chatReplyW
+      (fun model maxTokens msgs toolDecls toolsOff stream reasoningOpt cacheAt =>
+        WireRequest.body model maxTokens msgs toolDecls toolsOff stream reasoningOpt cacheAt)
+      WireError.classify noteRec putText
+      recordReasoning (NativeTools.weigh lim))
+    (ioModelCallEnv storeRef callsRef tools toolDecls model base key cp sysText
+      lim.maxTokens lim.httpMs lim.reasoning lim.window (RunLimits.Limits.ctxLimit lim)
+      lim.cache lim.spend outcomes reasoningCfg journal)
+    req
+
+theorem ioRenderCtx_eq (st : Array String) (bs : List Block) :
+    ioRenderCtx st bs = (Stored.render (fun h => st[h]!) bs).toArray := rfl
+
+theorem ioRenderCtx_nil (st : Array String) :
+    ioRenderCtx st [] = #[] := by
+  simp [ioRenderCtx, Stored.render]
+
+theorem ioCallModelOfLimits_eq {S RC J : Type}
+    (statsRef : IO.Ref S)
+    (snapOf : S → StatsSnap)
+    (setIntake : List Block → Nat → Nat → S → S)
+    (setPostCall : Nat → S → S)
+    (applyReply : ReplyAction → S → S)
+    (offActive : IO Bool)
+    (chatReplyW :
+      Option String → String → String → String → UInt32 → Bool → CallProgress.Kind →
+        IO (Except String WireReply.Reply))
+    (noteRec : CallNumbers.Rec → IO Unit)
+    (putText : String → IO Payload)
+    (recordReasoning : RC → J → Option String → Option Nat → IO Unit)
+    (storeRef : IO.Ref (Array String))
+    (callsRef : IO.Ref (Array Stored.Call))
+    (tools : Array (ToolPorts.ToolPortM IO))
+    (toolDecls : List VbmLlm.OpenAI.Tool)
+    (model base key : String)
+    (cp : Option String)
+    (sysText : String)
+    (lim : RunLimits.Limits)
+    (outcomes : Bool)
+    (reasoningCfg : Option RC)
+    (journal : Option J)
+    (req : LlmReq) :
+    ioCallModelOfLimits statsRef snapOf setIntake setPostCall applyReply offActive chatReplyW
+      noteRec putText recordReasoning storeRef callsRef tools toolDecls model base key cp sysText
+      lim outcomes reasoningCfg journal req =
+      ioCallModel
+        (ioModelCallHooks statsRef snapOf setIntake setPostCall applyReply offActive
+          ioRenderCtx chatReplyW
+          (fun model maxTokens msgs toolDecls toolsOff stream reasoningOpt cacheAt =>
+            WireRequest.body model maxTokens msgs toolDecls toolsOff stream reasoningOpt cacheAt)
+          WireError.classify noteRec putText
+          recordReasoning (NativeTools.weigh lim))
+        (ioModelCallEnv storeRef callsRef tools toolDecls model base key cp sysText
+          lim.maxTokens lim.httpMs lim.reasoning lim.window (RunLimits.Limits.ctxLimit lim)
+          lim.cache lim.spend outcomes reasoningCfg journal)
+        req := rfl
+
+theorem ioCallModelOfLimits_refused {S RC J : Type} [LawfulMonad IO]
+    (statsRef : IO.Ref S)
+    (snapOf : S → StatsSnap)
+    (setIntake : List Block → Nat → Nat → S → S)
+    (setPostCall : Nat → S → S)
+    (applyReply : ReplyAction → S → S)
+    (offActive : IO Bool)
+    (chatReplyW :
+      Option String → String → String → String → UInt32 → Bool → CallProgress.Kind →
+        IO (Except String WireReply.Reply))
+    (noteRec : CallNumbers.Rec → IO Unit)
+    (putText : String → IO Payload)
+    (recordReasoning : RC → J → Option String → Option Nat → IO Unit)
+    (storeRef : IO.Ref (Array String))
+    (callsRef : IO.Ref (Array Stored.Call))
+    (tools : Array (ToolPorts.ToolPortM IO))
+    (toolDecls : List VbmLlm.OpenAI.Tool)
+    (model base key : String)
+    (cp : Option String)
+    (sysText : String)
+    (lim : RunLimits.Limits)
+    (outcomes : Bool)
+    (reasoningCfg : Option RC)
+    (journal : Option J)
+    (req : LlmReq)
+    (st : Array String) (s : S) (line : String) (ev : SEvent)
+    (hst : (storeRef.get : IO (Array String)) = pure st)
+    (hs : (statsRef.get : IO S) = pure s)
+    (href : (intake lim.window (snapOf s).prevCtx (snapOf s).prevEpoch (snapOf s).breaks req).refused =
+      some (line, ev)) :
+    ioCallModelOfLimits statsRef snapOf setIntake setPostCall applyReply offActive chatReplyW
+      noteRec putText recordReasoning storeRef callsRef tools toolDecls model base key cp sysText
+      lim outcomes reasoningCfg journal req = (do
+      let plan := intake lim.window (snapOf s).prevCtx (snapOf s).prevEpoch (snapOf s).breaks req
+      IO.eprintln plan.say
+      plan.warn.forM IO.eprintln
+      ST.Ref.modify statsRef (setIntake plan.prevCtx plan.prevEpoch plan.breaks)
+      IO.eprintln line
+      pure [ev]) := by
+  let h := ioModelCallHooks statsRef snapOf setIntake setPostCall applyReply offActive
+    ioRenderCtx chatReplyW
+    (fun model maxTokens msgs toolDecls toolsOff stream reasoningOpt cacheAt =>
+      WireRequest.body model maxTokens msgs toolDecls toolsOff stream reasoningOpt cacheAt)
+    WireError.classify noteRec putText
+    recordReasoning (NativeTools.weigh lim)
+  have hsx : h.getStatsSnap = pure (snapOf s) := by
+    simp [h, ioModelCallHooks, mkModelCallHooks, hs]
+  exact ioCallModel_refused h _ req st (snapOf s) line ev hst hsx href
+
+theorem ioCallModelOfLimits_off {S RC J : Type} [LawfulMonad IO]
+    (statsRef : IO.Ref S)
+    (snapOf : S → StatsSnap)
+    (setIntake : List Block → Nat → Nat → S → S)
+    (setPostCall : Nat → S → S)
+    (applyReply : ReplyAction → S → S)
+    (chatReplyW :
+      Option String → String → String → String → UInt32 → Bool → CallProgress.Kind →
+        IO (Except String WireReply.Reply))
+    (noteRec : CallNumbers.Rec → IO Unit)
+    (putText : String → IO Payload)
+    (recordReasoning : RC → J → Option String → Option Nat → IO Unit)
+    (storeRef : IO.Ref (Array String))
+    (callsRef : IO.Ref (Array Stored.Call))
+    (tools : Array (ToolPorts.ToolPortM IO))
+    (toolDecls : List VbmLlm.OpenAI.Tool)
+    (model base key : String)
+    (cp : Option String)
+    (sysText : String)
+    (lim : RunLimits.Limits)
+    (outcomes : Bool)
+    (reasoningCfg : Option RC)
+    (journal : Option J)
+    (req : LlmReq)
+    (st : Array String) (s : S)
+    (hst : (storeRef.get : IO (Array String)) = pure st)
+    (hs : (statsRef.get : IO S) = pure s)
+    (href : (intake lim.window (snapOf s).prevCtx (snapOf s).prevEpoch (snapOf s).breaks req).refused = none)
+    (hdel : (intake lim.window (snapOf s).prevCtx (snapOf s).prevEpoch (snapOf s).breaks req).delay = none) :
+    ioCallModelOfLimits statsRef snapOf setIntake setPostCall applyReply (pure true) chatReplyW
+      noteRec putText recordReasoning storeRef callsRef tools toolDecls model base key cp sysText
+      lim outcomes reasoningCfg journal req = (do
+      let plan := intake lim.window (snapOf s).prevCtx (snapOf s).prevEpoch (snapOf s).breaks req
+      IO.eprintln plan.say
+      plan.warn.forM IO.eprintln
+      ST.Ref.modify statsRef (setIntake plan.prevCtx plan.prevEpoch plan.breaks)
+      IO.eprintln Off.offSay
+      pure [Off.callEvent]) := by
+  let h := ioModelCallHooks statsRef snapOf setIntake setPostCall applyReply (pure true)
+    ioRenderCtx chatReplyW
+    (fun model maxTokens msgs toolDecls toolsOff stream reasoningOpt cacheAt =>
+      WireRequest.body model maxTokens msgs toolDecls toolsOff stream reasoningOpt cacheAt)
+    WireError.classify noteRec putText
+    recordReasoning (NativeTools.weigh lim)
+  have hsx : h.getStatsSnap = pure (snapOf s) := by
+    simp [h, ioModelCallHooks, mkModelCallHooks, hs]
+  exact ioCallModel_off h _ req st (snapOf s) hst hsx rfl href hdel
+
+example : ioRenderCtx #["sys"] [] = #[] := ioRenderCtx_nil #["sys"]
+
+example (statsRef : IO.Ref StatsSnap) (storeRef : IO.Ref (Array String))
+    (callsRef : IO.Ref (Array Stored.Call)) (lim : RunLimits.Limits) :
+    ioCallModelOfLimits (RC := Unit) (J := Unit) statsRef id
+      (fun _ _ _ s => s) (fun _ s => s) (fun _ s => s) (pure false)
+      (fun _ _ _ _ _ _ _ => pure (.error "unreachable"))
+      (fun _ => pure ()) (fun _ => pure (.ref 0 0)) (fun _ _ _ _ => pure ())
+      storeRef callsRef #[] [] "m" "" "" none "sys" lim false none none
+      ⟨[], false, 0, 0, false, false⟩ =
+      ioCallModel
+        (ioModelCallHooks (RC := Unit) (J := Unit) statsRef id (fun _ _ _ s => s) (fun _ s => s) (fun _ s => s)
+          (pure false) ioRenderCtx (fun _ _ _ _ _ _ _ => pure (.error "unreachable"))
+          (fun model maxTokens msgs toolDecls toolsOff stream reasoningOpt cacheAt =>
+            WireRequest.body model maxTokens msgs toolDecls toolsOff stream reasoningOpt cacheAt)
+          WireError.classify (fun _ => pure ())
+          (fun _ => pure (.ref 0 0)) (fun _ _ _ _ => pure ()) (NativeTools.weigh lim))
+        (ioModelCallEnv (RC := Unit) (J := Unit) storeRef callsRef #[] [] "m" "" "" none "sys"
+          lim.maxTokens lim.httpMs lim.reasoning lim.window (RunLimits.Limits.ctxLimit lim)
+          lim.cache lim.spend false none none)
+        ⟨[], false, 0, 0, false, false⟩ :=
+  rfl
 
 end LungSpec.ModelCallPlan
