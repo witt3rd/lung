@@ -1591,6 +1591,259 @@ theorem sandboxStrikeH_unsent {m : Type → Type} [Monad m] [LawfulMonad m]
     (sb.cfg.store / "guest.py").toString sb.cfg.procProgress sb.cfg.wallMs sb.cfg.judgeThresholds
     sb.cfg.judgeAsk sb.cfg.timeoutMs code c id hchild hn hsend
 
+/-! ### `IO` hook assembly and entrypoints (`ioPyHooks`, `ioSandboxNew`, `ioGitCommonDir`, `ioConfigJailPolicy`, `ioSandboxSpawn`, `ioSandboxClose`, `ioSandboxSettle`, `ioReadProcSnap`, `ioSandboxStrike`) -/
+
+/-- Assemble the `IO` `PyHooks` bundle in `LungSpec.PyStrike` from `Lung.JailPort` and `Lung.Judge` callbacks,
+so `impl/Lung/Python.lean` holds no `hooks` definition. -/
+def ioPyHooks
+    (cloudConfigFromEnv : IO (Option LungSpec.JailPort.JailConfig))
+    (prepareGuestSpawn : LungSpec.JailPort.JailConfig → String → List String → String → IO Bool)
+    (judgeConfig : IO JudgeRead.Config)
+    (judgeSend : String → String → UInt32 → Option String → IO (Option Json))
+    (judgeTrailPath : IO String)
+    (judgeAppendRecord : String → Json → IO Unit) :
+    PyHooks IO IO.Process.Child IO.FS.Handle IO.Ref (_root_.Task (Except IO.Error String)) :=
+  mkPyHooks
+    System.FilePath.pathExists
+    System.FilePath.isDir
+    IO.FS.readFile
+    System.FilePath.readDir
+    IO.FS.writeFile
+    IO.FS.createDirAll
+    IO.getEnv
+    cloudConfigFromEnv
+    prepareGuestSpawn
+    IO.Process.spawn
+    IO.Process.Child.kill
+    IO.Process.Child.wait
+    IO.Process.Child.pid
+    IO.Process.Child.stdin
+    IO.Process.Child.stdout
+    IO.FS.Handle.putStr
+    IO.FS.Handle.flush
+    IO.FS.Handle.getLine
+    (@IO.asTask String)
+    IO.hasFinished
+    IO.wait
+    IO.mkRef
+    ST.Ref.get
+    ST.Ref.set
+    ST.Ref.modify
+    ST.Ref.modifyGet
+    IO.monoMsNow
+    IO.sleep
+    judgeConfig
+    judgeSend
+    judgeTrailPath
+    judgeAppendRecord
+
+/-- `IO` entrypoint for `sandboxNewH (ioPyHooks ...)`. -/
+def ioSandboxNew
+    (cloudConfigFromEnv : IO (Option LungSpec.JailPort.JailConfig))
+    (prepareGuestSpawn : LungSpec.JailPort.JailConfig → String → List String → String → IO Bool)
+    (judgeConfig : IO JudgeRead.Config)
+    (judgeSend : String → String → UInt32 → Option String → IO (Option Json))
+    (judgeTrailPath : IO String)
+    (judgeAppendRecord : String → Json → IO Unit)
+    (cfg : Config IO) : IO (Sandbox IO IO.Process.Child IO.Ref) :=
+  sandboxNewH (ioPyHooks cloudConfigFromEnv prepareGuestSpawn judgeConfig judgeSend judgeTrailPath judgeAppendRecord) cfg
+
+/-- `IO` entrypoint for `gitCommonDirH (ioPyHooks ...)`. -/
+def ioGitCommonDir
+    (cloudConfigFromEnv : IO (Option LungSpec.JailPort.JailConfig))
+    (prepareGuestSpawn : LungSpec.JailPort.JailConfig → String → List String → String → IO Bool)
+    (judgeConfig : IO JudgeRead.Config)
+    (judgeSend : String → String → UInt32 → Option String → IO (Option Json))
+    (judgeTrailPath : IO String)
+    (judgeAppendRecord : String → Json → IO Unit)
+    (workdir : System.FilePath) : IO (Option System.FilePath) :=
+  gitCommonDirH (ioPyHooks cloudConfigFromEnv prepareGuestSpawn judgeConfig judgeSend judgeTrailPath judgeAppendRecord) workdir
+
+/-- `IO` entrypoint for `configJailPolicyH (ioPyHooks ...)`. -/
+def ioConfigJailPolicy
+    (cloudConfigFromEnv : IO (Option LungSpec.JailPort.JailConfig))
+    (prepareGuestSpawn : LungSpec.JailPort.JailConfig → String → List String → String → IO Bool)
+    (judgeConfig : IO JudgeRead.Config)
+    (judgeSend : String → String → UInt32 → Option String → IO (Option Json))
+    (judgeTrailPath : IO String)
+    (judgeAppendRecord : String → Json → IO Unit)
+    (cfg : Config IO) : IO LungSpec.Jail.Policy :=
+  configJailPolicyH (ioPyHooks cloudConfigFromEnv prepareGuestSpawn judgeConfig judgeSend judgeTrailPath judgeAppendRecord) cfg
+
+/-- `IO` entrypoint for `sandboxSpawnH (ioPyHooks ...)`. -/
+def ioSandboxSpawn
+    (cloudConfigFromEnv : IO (Option LungSpec.JailPort.JailConfig))
+    (prepareGuestSpawn : LungSpec.JailPort.JailConfig → String → List String → String → IO Bool)
+    (judgeConfig : IO JudgeRead.Config)
+    (judgeSend : String → String → UInt32 → Option String → IO (Option Json))
+    (judgeTrailPath : IO String)
+    (judgeAppendRecord : String → Json → IO Unit)
+    (guestSource : String) (sb : Sandbox IO IO.Process.Child IO.Ref) : IO (IO.Process.Child pyStdio) :=
+  sandboxSpawnH (ioPyHooks cloudConfigFromEnv prepareGuestSpawn judgeConfig judgeSend judgeTrailPath judgeAppendRecord) guestSource sb
+
+/-- `IO` entrypoint for `sandboxCloseH (ioPyHooks ...)`. -/
+def ioSandboxClose
+    (cloudConfigFromEnv : IO (Option LungSpec.JailPort.JailConfig))
+    (prepareGuestSpawn : LungSpec.JailPort.JailConfig → String → List String → String → IO Bool)
+    (judgeConfig : IO JudgeRead.Config)
+    (judgeSend : String → String → UInt32 → Option String → IO (Option Json))
+    (judgeTrailPath : IO String)
+    (judgeAppendRecord : String → Json → IO Unit)
+    (sb : Sandbox IO IO.Process.Child IO.Ref) : IO Unit :=
+  sandboxCloseH (ioPyHooks cloudConfigFromEnv prepareGuestSpawn judgeConfig judgeSend judgeTrailPath judgeAppendRecord) sb
+
+/-- `IO` entrypoint for `sandboxSettleH (ioPyHooks ...)`. -/
+def ioSandboxSettle
+    (cloudConfigFromEnv : IO (Option LungSpec.JailPort.JailConfig))
+    (prepareGuestSpawn : LungSpec.JailPort.JailConfig → String → List String → String → IO Bool)
+    (judgeConfig : IO JudgeRead.Config)
+    (judgeSend : String → String → UInt32 → Option String → IO (Option Json))
+    (judgeTrailPath : IO String)
+    (judgeAppendRecord : String → Json → IO Unit)
+    (sb : Sandbox IO IO.Process.Child IO.Ref) (v : Verdict) : IO Reply :=
+  sandboxSettleH (ioPyHooks cloudConfigFromEnv prepareGuestSpawn judgeConfig judgeSend judgeTrailPath judgeAppendRecord) sb v
+
+/-- `IO` entrypoint for `readProcSnapH (ioPyHooks ...)`. -/
+def ioReadProcSnap
+    (cloudConfigFromEnv : IO (Option LungSpec.JailPort.JailConfig))
+    (prepareGuestSpawn : LungSpec.JailPort.JailConfig → String → List String → String → IO Bool)
+    (judgeConfig : IO JudgeRead.Config)
+    (judgeSend : String → String → UInt32 → Option String → IO (Option Json))
+    (judgeTrailPath : IO String)
+    (judgeAppendRecord : String → Json → IO Unit)
+    (rootPid : Nat) : IO ProcSnap :=
+  readProcSnapH (ioPyHooks cloudConfigFromEnv prepareGuestSpawn judgeConfig judgeSend judgeTrailPath judgeAppendRecord) rootPid
+
+/-- `IO` entrypoint for `sandboxStrikeH (ioPyHooks ...)`. -/
+def ioSandboxStrike
+    (cloudConfigFromEnv : IO (Option LungSpec.JailPort.JailConfig))
+    (prepareGuestSpawn : LungSpec.JailPort.JailConfig → String → List String → String → IO Bool)
+    (judgeConfig : IO JudgeRead.Config)
+    (judgeSend : String → String → UInt32 → Option String → IO (Option Json))
+    (judgeTrailPath : IO String)
+    (judgeAppendRecord : String → Json → IO Unit)
+    (guestSource : String) (sb : Sandbox IO IO.Process.Child IO.Ref) (code : String) : IO Reply :=
+  sandboxStrikeH (ioPyHooks cloudConfigFromEnv prepareGuestSpawn judgeConfig judgeSend judgeTrailPath judgeAppendRecord) guestSource sb code
+
+theorem ioSandboxNew_eq
+    (cloudConfigFromEnv : IO (Option LungSpec.JailPort.JailConfig))
+    (prepareGuestSpawn : LungSpec.JailPort.JailConfig → String → List String → String → IO Bool)
+    (judgeConfig : IO JudgeRead.Config)
+    (judgeSend : String → String → UInt32 → Option String → IO (Option Json))
+    (judgeTrailPath : IO String)
+    (judgeAppendRecord : String → Json → IO Unit)
+    (cfg : Config IO) :
+    ioSandboxNew cloudConfigFromEnv prepareGuestSpawn judgeConfig judgeSend judgeTrailPath judgeAppendRecord cfg =
+      sandboxNewH (ioPyHooks cloudConfigFromEnv prepareGuestSpawn judgeConfig judgeSend judgeTrailPath judgeAppendRecord) cfg := rfl
+
+theorem ioGitCommonDir_eq
+    (cloudConfigFromEnv : IO (Option LungSpec.JailPort.JailConfig))
+    (prepareGuestSpawn : LungSpec.JailPort.JailConfig → String → List String → String → IO Bool)
+    (judgeConfig : IO JudgeRead.Config)
+    (judgeSend : String → String → UInt32 → Option String → IO (Option Json))
+    (judgeTrailPath : IO String)
+    (judgeAppendRecord : String → Json → IO Unit)
+    (workdir : System.FilePath) :
+    ioGitCommonDir cloudConfigFromEnv prepareGuestSpawn judgeConfig judgeSend judgeTrailPath judgeAppendRecord workdir =
+      gitCommonDirH (ioPyHooks cloudConfigFromEnv prepareGuestSpawn judgeConfig judgeSend judgeTrailPath judgeAppendRecord) workdir := rfl
+
+theorem ioConfigJailPolicy_eq
+    (cloudConfigFromEnv : IO (Option LungSpec.JailPort.JailConfig))
+    (prepareGuestSpawn : LungSpec.JailPort.JailConfig → String → List String → String → IO Bool)
+    (judgeConfig : IO JudgeRead.Config)
+    (judgeSend : String → String → UInt32 → Option String → IO (Option Json))
+    (judgeTrailPath : IO String)
+    (judgeAppendRecord : String → Json → IO Unit)
+    (cfg : Config IO) :
+    ioConfigJailPolicy cloudConfigFromEnv prepareGuestSpawn judgeConfig judgeSend judgeTrailPath judgeAppendRecord cfg =
+      configJailPolicyH (ioPyHooks cloudConfigFromEnv prepareGuestSpawn judgeConfig judgeSend judgeTrailPath judgeAppendRecord) cfg := rfl
+
+theorem ioSandboxSpawn_eq
+    (cloudConfigFromEnv : IO (Option LungSpec.JailPort.JailConfig))
+    (prepareGuestSpawn : LungSpec.JailPort.JailConfig → String → List String → String → IO Bool)
+    (judgeConfig : IO JudgeRead.Config)
+    (judgeSend : String → String → UInt32 → Option String → IO (Option Json))
+    (judgeTrailPath : IO String)
+    (judgeAppendRecord : String → Json → IO Unit)
+    (guestSource : String) (sb : Sandbox IO IO.Process.Child IO.Ref) :
+    ioSandboxSpawn cloudConfigFromEnv prepareGuestSpawn judgeConfig judgeSend judgeTrailPath judgeAppendRecord guestSource sb =
+      sandboxSpawnH (ioPyHooks cloudConfigFromEnv prepareGuestSpawn judgeConfig judgeSend judgeTrailPath judgeAppendRecord) guestSource sb := rfl
+
+theorem ioSandboxClose_eq
+    (cloudConfigFromEnv : IO (Option LungSpec.JailPort.JailConfig))
+    (prepareGuestSpawn : LungSpec.JailPort.JailConfig → String → List String → String → IO Bool)
+    (judgeConfig : IO JudgeRead.Config)
+    (judgeSend : String → String → UInt32 → Option String → IO (Option Json))
+    (judgeTrailPath : IO String)
+    (judgeAppendRecord : String → Json → IO Unit)
+    (sb : Sandbox IO IO.Process.Child IO.Ref) :
+    ioSandboxClose cloudConfigFromEnv prepareGuestSpawn judgeConfig judgeSend judgeTrailPath judgeAppendRecord sb =
+      sandboxCloseH (ioPyHooks cloudConfigFromEnv prepareGuestSpawn judgeConfig judgeSend judgeTrailPath judgeAppendRecord) sb := rfl
+
+theorem ioSandboxSettle_eq
+    (cloudConfigFromEnv : IO (Option LungSpec.JailPort.JailConfig))
+    (prepareGuestSpawn : LungSpec.JailPort.JailConfig → String → List String → String → IO Bool)
+    (judgeConfig : IO JudgeRead.Config)
+    (judgeSend : String → String → UInt32 → Option String → IO (Option Json))
+    (judgeTrailPath : IO String)
+    (judgeAppendRecord : String → Json → IO Unit)
+    (sb : Sandbox IO IO.Process.Child IO.Ref) (v : Verdict) :
+    ioSandboxSettle cloudConfigFromEnv prepareGuestSpawn judgeConfig judgeSend judgeTrailPath judgeAppendRecord sb v =
+      sandboxSettleH (ioPyHooks cloudConfigFromEnv prepareGuestSpawn judgeConfig judgeSend judgeTrailPath judgeAppendRecord) sb v := rfl
+
+theorem ioReadProcSnap_eq
+    (cloudConfigFromEnv : IO (Option LungSpec.JailPort.JailConfig))
+    (prepareGuestSpawn : LungSpec.JailPort.JailConfig → String → List String → String → IO Bool)
+    (judgeConfig : IO JudgeRead.Config)
+    (judgeSend : String → String → UInt32 → Option String → IO (Option Json))
+    (judgeTrailPath : IO String)
+    (judgeAppendRecord : String → Json → IO Unit)
+    (rootPid : Nat) :
+    ioReadProcSnap cloudConfigFromEnv prepareGuestSpawn judgeConfig judgeSend judgeTrailPath judgeAppendRecord rootPid =
+      readProcSnapH (ioPyHooks cloudConfigFromEnv prepareGuestSpawn judgeConfig judgeSend judgeTrailPath judgeAppendRecord) rootPid := rfl
+
+theorem ioSandboxStrike_eq
+    (cloudConfigFromEnv : IO (Option LungSpec.JailPort.JailConfig))
+    (prepareGuestSpawn : LungSpec.JailPort.JailConfig → String → List String → String → IO Bool)
+    (judgeConfig : IO JudgeRead.Config)
+    (judgeSend : String → String → UInt32 → Option String → IO (Option Json))
+    (judgeTrailPath : IO String)
+    (judgeAppendRecord : String → Json → IO Unit)
+    (guestSource : String) (sb : Sandbox IO IO.Process.Child IO.Ref) (code : String) :
+    ioSandboxStrike cloudConfigFromEnv prepareGuestSpawn judgeConfig judgeSend judgeTrailPath judgeAppendRecord guestSource sb code =
+      sandboxStrikeH (ioPyHooks cloudConfigFromEnv prepareGuestSpawn judgeConfig judgeSend judgeTrailPath judgeAppendRecord) guestSource sb code := rfl
+
+theorem ioPyHooks_childPid
+    (cloudConfigFromEnv : IO (Option LungSpec.JailPort.JailConfig))
+    (prepareGuestSpawn : LungSpec.JailPort.JailConfig → String → List String → String → IO Bool)
+    (judgeConfig : IO JudgeRead.Config)
+    (judgeSend : String → String → UInt32 → Option String → IO (Option Json))
+    (judgeTrailPath : IO String)
+    (judgeAppendRecord : String → Json → IO Unit)
+    (c : IO.Process.Child pyStdio) :
+    (ioPyHooks cloudConfigFromEnv prepareGuestSpawn judgeConfig judgeSend judgeTrailPath judgeAppendRecord).childPid c =
+      (IO.Process.Child.pid c).toNat := rfl
+
+/- Non-vacuity witnesses for `ioPyHooks` and `io*` entrypoints: -/
+example :
+    ioSandboxNew (pure none) (fun _ _ _ _ => pure false) (pure ⟨"m", "u", "k", 0⟩) (fun _ _ _ _ => pure none) (pure "") (fun _ _ => pure ())
+      { store := "/s", workdir := "/w" } =
+      sandboxNewH (ioPyHooks (pure none) (fun _ _ _ _ => pure false) (pure ⟨"m", "u", "k", 0⟩) (fun _ _ _ _ => pure none) (pure "") (fun _ _ => pure ()))
+        { store := "/s", workdir := "/w" } :=
+  ioSandboxNew_eq _ _ _ _ _ _ _
+
+example (sb : Sandbox IO IO.Process.Child IO.Ref) :
+    ioSandboxStrike (pure none) (fun _ _ _ _ => pure false) (pure ⟨"m", "u", "k", 0⟩) (fun _ _ _ _ => pure none) (pure "") (fun _ _ => pure ())
+      "guest" sb "1+1" =
+      sandboxStrikeH (ioPyHooks (pure none) (fun _ _ _ _ => pure false) (pure ⟨"m", "u", "k", 0⟩) (fun _ _ _ _ => pure none) (pure "") (fun _ _ => pure ()))
+        "guest" sb "1+1" :=
+  ioSandboxStrike_eq _ _ _ _ _ _ _ _ _
+
+example (c : IO.Process.Child pyStdio) :
+    (ioPyHooks (pure none) (fun _ _ _ _ => pure false) (pure ⟨"m", "u", "k", 0⟩) (fun _ _ _ _ => pure none) (pure "") (fun _ _ => pure ())).childPid c =
+      (IO.Process.Child.pid c).toNat :=
+  ioPyHooks_childPid _ _ _ _ _ _ _
+
 /- Non-vacuity witnesses for `PyHooks`, `mkPyHooks`, and `*H`: -/
 private def samplePyHooks (line? : Option String := some "{\"ok\":true,\"value\":2,\"stdout\":\"\",\"stderr\":\"\",\"error\":null}") :
     PyHooks (Except String) (fun _ => String) Unit (fun α => α) Unit :=

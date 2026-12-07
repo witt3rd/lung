@@ -38,65 +38,66 @@ abbrev Config.policy : Config → LungSpec.Jail.Policy :=
 abbrev bwrapArgs : Config → String → Array String :=
   LungSpec.PyStrike.bwrapArgs
 
-private abbrev hooks :
-    LungSpec.PyStrike.PyHooks IO IO.Process.Child IO.FS.Handle IO.Ref (Task (Except IO.Error String)) :=
-  LungSpec.PyStrike.mkPyHooks
-    System.FilePath.pathExists
-    System.FilePath.isDir
-    IO.FS.readFile
-    System.FilePath.readDir
-    IO.FS.writeFile
-    IO.FS.createDirAll
-    IO.getEnv
+/-- Create a sandbox (`LungSpec.PyStrike.ioSandboxNew`). -/
+abbrev Sandbox.new : Config → IO Sandbox :=
+  LungSpec.PyStrike.ioSandboxNew
     Lung.JailPort.cloudConfigFromEnv
     Lung.JailPort.prepareGuestSpawn
-    IO.Process.spawn
-    IO.Process.Child.kill
-    IO.Process.Child.wait
-    IO.Process.Child.pid
-    IO.Process.Child.stdin
-    IO.Process.Child.stdout
-    IO.FS.Handle.putStr
-    IO.FS.Handle.flush
-    IO.FS.Handle.getLine
-    (@IO.asTask String)
-    IO.hasFinished
-    IO.wait
-    IO.mkRef
-    ST.Ref.get
-    ST.Ref.set
-    ST.Ref.modify
-    ST.Ref.modifyGet
-    IO.monoMsNow
-    IO.sleep
     Lung.Judge.config
     Lung.Judge.send
     Lung.Judge.trailPath
     Lung.Judge.appendRecord
 
-/-- Create a sandbox (`LungSpec.PyStrike.sandboxNewH`). -/
-abbrev Sandbox.new : Config → IO Sandbox :=
-  LungSpec.PyStrike.sandboxNewH hooks
-
-/-- The repository a linked worktree belongs to (none for a plain clone, whose `.git` is protected as it is; `LungSpec.PyStrike.gitCommonDirH`). -/
+/-- The repository a linked worktree belongs to (none for a plain clone, whose `.git` is protected as it is; `LungSpec.PyStrike.ioGitCommonDir`). -/
 abbrev gitCommonDir : System.FilePath → IO (Option System.FilePath) :=
-  LungSpec.PyStrike.gitCommonDirH hooks
+  LungSpec.PyStrike.ioGitCommonDir
+    Lung.JailPort.cloudConfigFromEnv
+    Lung.JailPort.prepareGuestSpawn
+    Lung.Judge.config
+    Lung.Judge.send
+    Lung.Judge.trailPath
+    Lung.Judge.appendRecord
 
-/-- The jail policy of a spawn (`LungSpec.PyStrike.configJailPolicyH`). -/
+/-- The jail policy of a spawn (`LungSpec.PyStrike.ioConfigJailPolicy`). -/
 abbrev Sandbox.jailPolicy : Config → IO LungSpec.Jail.Policy :=
-  LungSpec.PyStrike.configJailPolicyH hooks
+  LungSpec.PyStrike.ioConfigJailPolicy
+    Lung.JailPort.cloudConfigFromEnv
+    Lung.JailPort.prepareGuestSpawn
+    Lung.Judge.config
+    Lung.Judge.send
+    Lung.Judge.trailPath
+    Lung.Judge.appendRecord
 
-/-- Start (or restart) the guest (`LungSpec.PyStrike.sandboxSpawnH`). -/
+/-- Start (or restart) the guest (`LungSpec.PyStrike.ioSandboxSpawn`). -/
 abbrev Sandbox.spawn : Sandbox → IO Child :=
-  LungSpec.PyStrike.sandboxSpawnH hooks guestSource
+  LungSpec.PyStrike.ioSandboxSpawn
+    Lung.JailPort.cloudConfigFromEnv
+    Lung.JailPort.prepareGuestSpawn
+    Lung.Judge.config
+    Lung.Judge.send
+    Lung.Judge.trailPath
+    Lung.Judge.appendRecord
+    guestSource
 
-/-- Close the current guest process if one is running (`LungSpec.PyStrike.sandboxCloseH`). -/
+/-- Close the current guest process if one is running (`LungSpec.PyStrike.ioSandboxClose`). -/
 abbrev Sandbox.close : Sandbox → IO Unit :=
-  LungSpec.PyStrike.sandboxCloseH hooks
+  LungSpec.PyStrike.ioSandboxClose
+    Lung.JailPort.cloudConfigFromEnv
+    Lung.JailPort.prepareGuestSpawn
+    Lung.Judge.config
+    Lung.Judge.send
+    Lung.Judge.trailPath
+    Lung.Judge.appendRecord
 
-/-- Do what a verdict says to the guest (`LungSpec.PyStrike.sandboxSettleH`). -/
+/-- Do what a verdict says to the guest (`LungSpec.PyStrike.ioSandboxSettle`). -/
 abbrev Sandbox.settle : Sandbox → LungSpec.PyStrike.Verdict → IO Reply :=
-  LungSpec.PyStrike.sandboxSettleH hooks
+  LungSpec.PyStrike.ioSandboxSettle
+    Lung.JailPort.cloudConfigFromEnv
+    Lung.JailPort.prepareGuestSpawn
+    Lung.Judge.config
+    Lung.Judge.send
+    Lung.Judge.trailPath
+    Lung.Judge.appendRecord
 
 /-! ### `/proc` process-tree observation for `LungSpec.ProcProgress` (`LungSpec.PyStrike` parsers + `readProcSnapH`) -/
 
@@ -115,16 +116,29 @@ abbrev parseStatusRssKb := LungSpec.PyStrike.parseStatusRssKb
 /-- Whitespace-separated child PIDs from `/proc/<pid>/task/<tid>/children` (`LungSpec.PyStrike.parseChildrenPids`). -/
 abbrev parseChildrenPids := LungSpec.PyStrike.parseChildrenPids
 
-/-- Read a `ProcSnap` for the process tree rooted at `rootPid` (`LungSpec.PyStrike.readProcSnapH`); unreadable `/proc` fields stay `none`. -/
+/-- Read a `ProcSnap` for the process tree rooted at `rootPid` (`LungSpec.PyStrike.ioReadProcSnap`); unreadable `/proc` fields stay `none`. -/
 abbrev readProcSnap : Nat → IO ProcSnap :=
-  LungSpec.PyStrike.readProcSnapH hooks
+  LungSpec.PyStrike.ioReadProcSnap
+    Lung.JailPort.cloudConfigFromEnv
+    Lung.JailPort.prepareGuestSpawn
+    Lung.Judge.config
+    Lung.Judge.send
+    Lung.Judge.trailPath
+    Lung.Judge.appendRecord
 
 /-- Build a `LungSpec.ProcProgress.Obs` from two consecutive `ProcSnap`s (`LungSpec.PyStrike.obsFromSnaps`). -/
 abbrev obsFromSnaps := LungSpec.PyStrike.obsFromSnaps
 
-/-- One strike (`LungSpec.PyStrike.sandboxStrikeH`): binds the child process, stdio task, clock, `/proc` snapshot reader, judge port, and verdict settlement to `IO`. -/
+/-- One strike (`LungSpec.PyStrike.ioSandboxStrike`): binds the child process, stdio task, clock, `/proc` snapshot reader, judge port, and verdict settlement to `IO`. -/
 abbrev Sandbox.strike : Sandbox → String → IO Reply :=
-  LungSpec.PyStrike.sandboxStrikeH hooks guestSource
+  LungSpec.PyStrike.ioSandboxStrike
+    Lung.JailPort.cloudConfigFromEnv
+    Lung.JailPort.prepareGuestSpawn
+    Lung.Judge.config
+    Lung.Judge.send
+    Lung.Judge.trailPath
+    Lung.Judge.appendRecord
+    guestSource
 
 /-! ### Recognising Python in a model reply (rung's rule: the guest never sees bash waffle) -/
 
