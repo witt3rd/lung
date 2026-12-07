@@ -10,6 +10,7 @@
     type InitiativeRow,
   } from "./gateway";
   import Markdown from "./Markdown.svelte";
+  import AnnotationsPanel from "./AnnotationsPanel.svelte";
   import { nextStepBadge } from "./okr";
   import { shortTaskTitle } from "./taskTitle";
 
@@ -280,6 +281,8 @@
             <Markdown text={detail.initiative.summary} class="section-body" />
           </section>
         {/if}
+
+        <AnnotationsPanel {client} targetKind="initiative" targetId={slug} />
 
         <section class="drawer-section">
           <div class="section-label">Status &amp; next step</div>

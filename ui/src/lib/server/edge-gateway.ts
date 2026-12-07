@@ -903,6 +903,61 @@ export async function handleLungGateway(request: Request, cfg: EdgeGatewayConfig
 		return jsonResp(200, r.data);
 	}
 
+	// 2d. Goal / Initiative / Scope / Item Annotations: GET/POST /v1/annotations, DELETE /v1/annotations/<id>
+	if (pathname === '/v1/annotations') {
+		if (request.method === 'GET') {
+			const targetKind = (url.searchParams.get('target_kind') ?? '').trim();
+			const targetId = (url.searchParams.get('target_id') ?? '').trim();
+			if (!targetKind || !targetId) {
+				return jsonResp(400, { error: 'bad_request', detail: 'target_kind and target_id required' });
+			}
+			const r = await callRpc(cfg, 'lung_gateway_annotations_list', {
+				p_target_kind: targetKind,
+				p_target_id: targetId
+			});
+			if (!r.ok) return jsonResp(r.status, { error: 'annotations_list_failed', detail: r.detail });
+			return jsonResp(200, envelope('annotations.v1', cfg.tenant, r.data));
+		}
+		if (request.method === 'POST') {
+			const body = (await request.json().catch(() => null)) as Record<string, unknown> | null;
+			if (!body) return jsonResp(400, { error: 'bad_request', detail: 'JSON body required' });
+			const targetKind = typeof body.target_kind === 'string' ? body.target_kind.trim() : '';
+			const targetId = typeof body.target_id === 'string' ? body.target_id.trim() : '';
+			const text = typeof body.body === 'string' ? body.body.trim() : '';
+			const kind = typeof body.kind === 'string' ? body.kind.trim() : 'note';
+			const pinned = Boolean(body.pinned);
+			if (!targetKind || !targetId || !text) {
+				return jsonResp(400, { error: 'bad_request', detail: 'target_kind, target_id, and body required' });
+			}
+			const r = await callRpc(cfg, 'lung_gateway_annotation_create', {
+				p_actor_email: actorEmail,
+				p_target_kind: targetKind,
+				p_target_id: targetId,
+				p_body: text,
+				p_kind: kind,
+				p_pinned: pinned
+			});
+			if (!r.ok) return jsonResp(r.status, { error: 'annotation_create_failed', detail: r.detail });
+			return jsonResp(201, { ok: true, annotation: r.data });
+		}
+		return jsonResp(405, { error: 'method_not_allowed' });
+	}
+
+	if (pathname.startsWith('/v1/annotations/')) {
+		if (request.method !== 'DELETE') return jsonResp(405, { error: 'method_not_allowed' });
+		const annId = pathname.slice('/v1/annotations/'.length).replace(/\/+$/, '');
+		if (!annId || annId.includes('/')) return jsonResp(400, { error: 'bad_request' });
+		const r = await callRpc(cfg, 'lung_gateway_annotation_delete', {
+			p_actor_email: actorEmail,
+			p_annotation_id: annId
+		});
+		if (!r.ok) {
+			const status = r.detail.includes('not_found') ? 404 : r.status;
+			return jsonResp(status, { error: 'annotation_delete_failed', detail: r.detail });
+		}
+		return jsonResp(200, r.data);
+	}
+
 	// 3a. GET /v1/views/domain.<ns>.<name>.v<N> (read-only namespaced domain views)
 	if (pathname.startsWith('/v1/views/domain.')) {
 		if (request.method !== 'GET') return jsonResp(405, { error: 'method_not_allowed' });

@@ -12,6 +12,7 @@
     type InitiativeRow,
   } from "./gateway";
   import InitiativeDrawer from "./InitiativeDrawer.svelte";
+  import AnnotationsPanel from "./AnnotationsPanel.svelte";
   import DecisionDrawer from "./DecisionDrawer.svelte";
   import WorkUnitDrawer from "./WorkUnitDrawer.svelte";
   import { shortTaskTitle } from "./taskTitle";
@@ -353,6 +354,8 @@
       </div>
     </section>
   {/if}
+
+  <AnnotationsPanel {client} targetKind="goal" targetId={goalId} />
 
   {#if loading && !detail}
     <section class="panel"><p class="muted">Loading goal details…</p></section>

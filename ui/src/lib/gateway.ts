@@ -365,6 +365,21 @@ export interface VaultSecretMeta {
   updated_at: string;
 }
 
+export type AnnotationKind = "note" | "rationale" | "blocker" | "handoff";
+
+export interface AnnotationRow {
+  annotation_id: string;
+  target_kind: "goal" | "initiative" | "scope" | "item";
+  target_id: string;
+  kind: AnnotationKind;
+  body: string;
+  author_name: string;
+  author_email: string;
+  pinned: boolean;
+  created_at: string;
+  updated_at: string;
+}
+
 export interface AnsweredAskRecord {
   ask_id: string;
   question: string;
@@ -4409,6 +4424,60 @@ export class GatewayClient {
     const body = (await res.json().catch(() => null)) as { ok?: boolean; error?: string; detail?: string } | null;
     if (!res.ok || body?.ok === false) {
       throw new GatewayError(res.status, body?.error ?? "secret_delete_failed", body?.detail ?? `HTTP ${res.status}`);
+    }
+  }
+
+  async listAnnotations(
+    targetKind: "goal" | "initiative" | "scope" | "item",
+    targetId: string,
+  ): Promise<AnnotationRow[]> {
+    const qs = `?target_kind=${encodeURIComponent(targetKind)}&target_id=${encodeURIComponent(targetId)}`;
+    const res = await fetch(`${this.baseUrl}/v1/annotations${qs}`, {
+      method: "GET",
+      headers: this.authHeaders(),
+    });
+    const body = (await res.json().catch(() => null)) as {
+      data?: { annotations?: AnnotationRow[] };
+      error?: string;
+      detail?: string;
+    } | null;
+    if (!res.ok) {
+      throw new GatewayError(res.status, body?.error ?? "annotations_list_failed", body?.detail ?? `HTTP ${res.status}`);
+    }
+    return Array.isArray(body?.data?.annotations) ? body.data.annotations : [];
+  }
+
+  async createAnnotation(payload: {
+    target_kind: "goal" | "initiative" | "scope" | "item";
+    target_id: string;
+    body: string;
+    kind?: AnnotationKind;
+    pinned?: boolean;
+  }): Promise<AnnotationRow> {
+    const res = await fetch(`${this.baseUrl}/v1/annotations`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", ...this.authHeaders() },
+      body: JSON.stringify(payload),
+    });
+    const body = (await res.json().catch(() => null)) as {
+      annotation?: AnnotationRow;
+      error?: string;
+      detail?: string;
+    } | null;
+    if (!res.ok || !body?.annotation) {
+      throw new GatewayError(res.status, body?.error ?? "annotation_create_failed", body?.detail ?? `HTTP ${res.status}`);
+    }
+    return body.annotation;
+  }
+
+  async deleteAnnotation(annotationId: string): Promise<void> {
+    const res = await fetch(`${this.baseUrl}/v1/annotations/${encodeURIComponent(annotationId)}`, {
+      method: "DELETE",
+      headers: this.authHeaders(),
+    });
+    const body = (await res.json().catch(() => null)) as { ok?: boolean; error?: string; detail?: string } | null;
+    if (!res.ok || body?.ok === false) {
+      throw new GatewayError(res.status, body?.error ?? "annotation_delete_failed", body?.detail ?? `HTTP ${res.status}`);
     }
   }
 
