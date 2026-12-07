@@ -34,12 +34,12 @@ abbrev upsertHosts (c : Conn) (rows : List LungSpec.HostProfileDb.HostProfileRow
 abbrev writeImportJson (c : Conn) (rawJson : String) : IO (Except String Unit) :=
   LungSpec.HostProfileDb.writeImportJsonWithM (run c) rawJson
 
-/-- Resolve the host id via `LungSpec.HostProfileDb.resolveHostIdWithM` (`LUNG_HOST`, else `hostname -s`). -/
+/-- Resolve the host id via `LungSpec.HostProfileDb.ioResolveHostId` (`LUNG_HOST`, else `hostname -s`). -/
 abbrev resolveHostId : IO (Except String String) :=
-  LungSpec.HostProfileDb.resolveHostIdWithM IO.getEnv IO.Process.output
+  LungSpec.HostProfileDb.ioResolveHostId
 
-/-- Load a host profile from Postgres `lung.host_profiles` via `LungSpec.HostProfileDb.loadRuntimeProfileFromDbWithM`. -/
+/-- Load a host profile from Postgres `lung.host_profiles` via `LungSpec.HostProfileDb.ioLoadRuntimeProfileFromDb`. -/
 abbrev loadRuntimeProfileFromDb : IO (Except String LeanJson.Compat.Json) :=
-  LungSpec.HostProfileDb.loadRuntimeProfileFromDbWithM Lung.PoolQueue.connFromEnvOnly IO.getEnv IO.Process.output ports
+  LungSpec.HostProfileDb.ioLoadRuntimeProfileFromDb Lung.PoolQueue.connFromEnvOnly ports
 
 end Lung.HostProfileDb

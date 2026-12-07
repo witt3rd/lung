@@ -1638,5 +1638,46 @@ example : (loadRuntimeProfileFromDbWithM (m := ExceptT String Id) (base := Id) (
       out := fun _ => pure ()
       errLine := fun _ => pure ()
     })).run.isOk = true := by decide
+
+/-- Concrete `IO` `resolveHostId` binding `IO.getEnv` and `IO.Process.output`. -/
+def ioResolveHostId : IO (Except String String) :=
+  resolveHostIdWithM IO.getEnv IO.Process.output
+
+/-- Concrete `IO` `loadRuntimeProfileFromDb` binding `connFromEnvOnly`, `IO.getEnv`, `IO.Process.output`, and `portsOf`. -/
+def ioLoadRuntimeProfileFromDb {conn : Type}
+    (connFromEnvOnly : IO (Except String conn))
+    (portsOf : conn → Ports IO) : IO (Except String Json) :=
+  loadRuntimeProfileFromDbWithM connFromEnvOnly IO.getEnv IO.Process.output portsOf
+
+theorem ioResolveHostId_eq :
+    ioResolveHostId = resolveHostIdWithM IO.getEnv IO.Process.output := rfl
+
+theorem ioLoadRuntimeProfileFromDb_eq {conn : Type}
+    (connFromEnvOnly : IO (Except String conn))
+    (portsOf : conn → Ports IO) :
+    ioLoadRuntimeProfileFromDb connFromEnvOnly portsOf =
+      loadRuntimeProfileFromDbWithM connFromEnvOnly IO.getEnv IO.Process.output portsOf := rfl
+
+-- Non-vacuity witnesses for `ioResolveHostId` and `ioLoadRuntimeProfileFromDb`:
+example : ioResolveHostId = resolveHostIdWithM IO.getEnv IO.Process.output :=
+  ioResolveHostId_eq
+
+example : ioLoadRuntimeProfileFromDb (conn := Unit) (pure (.ok ())) (fun _ => {
+    queryHosts := fun _ => pure (.ok [])
+    readFile := fun _ => pure none
+    execSql := fun _ => pure (.ok "")
+    nowMs := pure 0
+    out := fun _ => pure ()
+    errLine := fun _ => pure ()
+  }) = loadRuntimeProfileFromDbWithM (conn := Unit) (pure (.ok ())) IO.getEnv IO.Process.output (fun _ => {
+    queryHosts := fun _ => pure (.ok [])
+    readFile := fun _ => pure none
+    execSql := fun _ => pure (.ok "")
+    nowMs := pure 0
+    out := fun _ => pure ()
+    errLine := fun _ => pure ()
+  }) :=
+  ioLoadRuntimeProfileFromDb_eq _ _
+
 end LungSpec.HostProfileDb
 
