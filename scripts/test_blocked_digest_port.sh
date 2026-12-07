@@ -20,7 +20,7 @@ fail() { echo "tier1: blocked-digest-port: $1" >&2; [ ! -f "$T/err" ] || sed 's/
 mkdir -p "$T/bin" "$T/home"
 
 # 0. Ensure Lung.BlockedDigestPort is built (unwired module: not imported by Lung.lean or any exe yet)
-lake build Lung.BlockedDigestPort > "$T/build.out" 2> "$T/err" || { cat "$T/build.out" >&2; fail "lake build Lung.BlockedDigestPort failed"; }
+lake build Lung.BlockedDigestPort LungSpec > "$T/build.out" 2> "$T/err" || { cat "$T/build.out" >&2; fail "lake build Lung.BlockedDigestPort failed"; }
 
 # 1. ClosureGate 0-deciding check on Lung.BlockedDigestPort
 lake env lean --run scripts/ClosureGate.lean --module Lung.BlockedDigestPort --entry Lung.BlockedDigestPort.runWake --json > "$T/gate.out" 2> "$T/err"   || fail "ClosureGate failed on Lung.BlockedDigestPort"
