@@ -25,13 +25,13 @@ abbrev readText? : String → IO (Option String) :=
 failure, a TLS refusal or a non-2xx status (`Lung.httpPost`'s contract; the substrate's message). The only `httpPost` in a
 `try` of the judge's closure. -/
 abbrev post : String → String → String → UInt32 → IO (Except String String) :=
-  JudgeRead.ioPost (fun url key body timeoutMs => Lung.httpPost url key body timeoutMs)
+  JudgeRead.ioPostC @Lung.httpPost
 
 /-- **The one judge call, for every caller** (`lung-agent judge`, the router, the money step, the orchestrator's port): the body
 the spec chose to send (`JudgeRead.requestFor`, `none` when no call is made) posted through `post`, and the reply as the spec
 reads it (`JudgeRead.replyOf`: a transport failure and a body that is not JSON are the same thing, no reply). -/
 abbrev send : String → String → UInt32 → Option String → IO (Option Json) :=
-  JudgeRead.ioSend (fun url key body timeoutMs => Lung.httpPost url key body timeoutMs)
+  JudgeRead.ioSendC @Lung.httpPost
 
 /-- **The judge's configuration from the environment**: the four words (`LUNG_JUDGE_MODEL`, `LUNG_JUDGE_URL`,
 `OPENROUTER_API_KEY`, `LUNG_JUDGE_TIMEOUT_MS`) read once, and every default is the spec's (`JudgeRead.configOf`). -/
@@ -68,7 +68,6 @@ abbrev emit : LungSpec.CliPlan.Output → IO UInt32 :=
 /-- **`lung-agent judge SET STATEFILE`**: the set's questions, asked once, and the line. Every failure is `failed` for the
 whole set (never an exception, never a guess), and one typed record of the call is appended to `$LUNG_HOME/judgments.jsonl`. -/
 abbrev run : String → String → IO UInt32 :=
-  JudgeRead.ioRun (fun url key body timeoutMs => Lung.httpPost url key body timeoutMs)
-    stateHash Lung.appendDurable
+  JudgeRead.ioRunC @Lung.httpPost stateHash Lung.appendDurable
 
 end Lung.Judge

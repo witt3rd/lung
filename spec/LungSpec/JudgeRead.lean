@@ -1,5 +1,6 @@
 import LeanJson.Compat
 import LungSpec.CliPlan
+import LungSpec.HttpPlan
 import LungSpec.JudgeRun
 import LungSpec.Questions
 import LungSpec.RoleGuard
@@ -706,7 +707,7 @@ example : Id.run (ExceptT.run (runLiftM (m := ExceptT String Id) (base := Id) (f
     "fidelity" "f")) = .ok 0 := by
   rfl
 
-/-! ## Concrete `IO` wrappers (`ioReadText?`, `ioPost`, `ioSend`, `ioConfig`, `ioTrailPath`, `ioAppendRecord`, `ioReadState`, `ioEmit`, `ioRun`) -/
+/-! ## Concrete `IO` wrappers (`ioReadText?`, `ioPost`, `ioPostC`, `ioSend`, `ioSendC`, `ioConfig`, `ioTrailPath`, `ioAppendRecord`, `ioReadState`, `ioEmit`, `ioRun`, `ioRunC`) -/
 
 /-- Concrete `IO` state-file reader: reads `path` via `IO.FS.readFile`, returning `none` on error. -/
 def ioReadText? : String → IO (Option String) :=
@@ -717,10 +718,20 @@ def ioPost (httpPost : String → String → String → UInt32 → IO String) :
     String → String → String → UInt32 → IO (Except String String) :=
   postM httpPost
 
+/-- Concrete `IO` judge HTTP POST wrapper over a cancel-parameterized `httpPost` hook (passing `HttpPlan.cancelNone`). -/
+def ioPostC (httpPost : String → String → String → UInt32 → UInt32 → IO String) :
+    String → String → String → UInt32 → IO (Except String String) :=
+  ioPost (fun url key body timeoutMs => httpPost url key body timeoutMs HttpPlan.cancelNone)
+
 /-- Concrete `IO` judge `send` wrapper over a raw `httpPost` hook. -/
 def ioSend (httpPost : String → String → String → UInt32 → IO String) :
     String → String → UInt32 → Option String → IO (Option Json) :=
   sendM (ioPost httpPost)
+
+/-- Concrete `IO` judge `send` wrapper over a cancel-parameterized `httpPost` hook (passing `HttpPlan.cancelNone`). -/
+def ioSendC (httpPost : String → String → String → UInt32 → UInt32 → IO String) :
+    String → String → UInt32 → Option String → IO (Option Json) :=
+  ioSend (fun url key body timeoutMs => httpPost url key body timeoutMs HttpPlan.cancelNone)
 
 /-- Concrete `IO` judge configuration reader using `IO.getEnv` and `ioReadText?`. -/
 def ioConfig : IO Config :=
@@ -747,17 +758,33 @@ def ioRun (httpPost : String → String → String → UInt32 → IO String) (ha
     (appendDurable : String → ByteArray → IO Unit) : String → String → IO UInt32 :=
   runLiftM IO.getEnv IO.FS.readFile httpPost hash IO.FS.createDirAll appendDurable IO.eprintln IO.println
 
+/-- Concrete `IO` orchestrator for `lung-agent judge SET STATEFILE` over a cancel-parameterized `httpPost` hook (passing `HttpPlan.cancelNone`). -/
+def ioRunC (httpPost : String → String → String → UInt32 → UInt32 → IO String) (hash : String → String)
+    (appendDurable : String → ByteArray → IO Unit) : String → String → IO UInt32 :=
+  ioRun (fun url key body timeoutMs => httpPost url key body timeoutMs HttpPlan.cancelNone) hash appendDurable
+
 theorem ioReadText?_eq : ioReadText? = readTextM IO.FS.readFile := rfl
 
 theorem ioPost_eq (httpPost : String → String → String → UInt32 → IO String) :
     ioPost httpPost = postM httpPost := rfl
 
+theorem ioPostC_eq (httpPost : String → String → String → UInt32 → UInt32 → IO String) :
+    ioPostC httpPost = ioPost (fun url key body timeoutMs => httpPost url key body timeoutMs HttpPlan.cancelNone) := rfl
+
 theorem ioSend_eq (httpPost : String → String → String → UInt32 → IO String) :
     ioSend httpPost = sendM (ioPost httpPost) := rfl
+
+theorem ioSendC_eq (httpPost : String → String → String → UInt32 → UInt32 → IO String) :
+    ioSendC httpPost = ioSend (fun url key body timeoutMs => httpPost url key body timeoutMs HttpPlan.cancelNone) := rfl
 
 theorem ioSend_none (httpPost : String → String → String → UInt32 → IO String)
     (url key : String) (bound : UInt32) :
     ioSend httpPost url key bound none =
+      (do let sent ← pure (none : Option (Except String String)); pure (sent.bind replyOf)) := rfl
+
+theorem ioSendC_none (httpPost : String → String → String → UInt32 → UInt32 → IO String)
+    (url key : String) (bound : UInt32) :
+    ioSendC httpPost url key bound none =
       (do let sent ← pure (none : Option (Except String String)); pure (sent.bind replyOf)) := rfl
 
 theorem ioConfig_eq :
@@ -790,15 +817,32 @@ theorem ioRun_unknown_set (httpPost : String → String → String → UInt32 �
       ioEmit (CliPlan.usageSay .judge) := by
   rw [ioRun_eq, ioEmit_eq, runLiftM_unknown_set IO.getEnv IO.FS.readFile httpPost hash IO.FS.createDirAll appendDurable IO.eprintln IO.println setName stateFile h]
 
-/-- Non-vacuity witness: `ioSend_none`, `ioEmit_empty`, and `ioRun_unknown_set` hold with concrete `IO` hooks. -/
+theorem ioRunC_eq (httpPost : String → String → String → UInt32 → UInt32 → IO String)
+    (hash : String → String) (appendDurable : String → ByteArray → IO Unit) :
+    ioRunC httpPost hash appendDurable =
+      ioRun (fun url key body timeoutMs => httpPost url key body timeoutMs HttpPlan.cancelNone) hash appendDurable := rfl
+
+theorem ioRunC_unknown_set (httpPost : String → String → String → UInt32 → UInt32 → IO String)
+    (hash : String → String) (appendDurable : String → ByteArray → IO Unit)
+    (setName stateFile : String) (h : Questions.set setName = none) :
+    ioRunC httpPost hash appendDurable setName stateFile =
+      ioEmit (CliPlan.usageSay .judge) :=
+  ioRun_unknown_set _ hash appendDurable setName stateFile h
+
+/-- Non-vacuity witness: `ioSend_none`, `ioSendC_none`, `ioEmit_empty`, `ioRun_unknown_set`, and `ioRunC_unknown_set` hold with concrete `IO` hooks. -/
 example (httpPost : String → String → String → UInt32 → IO String)
+    (httpPostC : String → String → String → UInt32 → UInt32 → IO String)
     (hash : String → String) (appendDurable : String → ByteArray → IO Unit) :
     ioSend httpPost "u" "k" 1 none =
       (do let sent ← pure (none : Option (Except String String)); pure (sent.bind replyOf)) ∧
+    ioSendC httpPostC "u" "k" 1 none =
+      (do let sent ← pure (none : Option (Except String String)); pure (sent.bind replyOf)) ∧
     ioEmit { exit := 2 } =
       (do ([] : List String).forM IO.eprintln; ([] : List String).forM IO.println; pure (2 : UInt32)) ∧
-    ioRun httpPost hash appendDurable "nonexistent" "f" = ioEmit (CliPlan.usageSay .judge) :=
-  ⟨ioSend_none httpPost "u" "k" 1, ioEmit_empty 2,
-   ioRun_unknown_set httpPost hash appendDurable "nonexistent" "f" rfl⟩
+    ioRun httpPost hash appendDurable "nonexistent" "f" = ioEmit (CliPlan.usageSay .judge) ∧
+    ioRunC httpPostC hash appendDurable "nonexistent" "f" = ioEmit (CliPlan.usageSay .judge) :=
+  ⟨ioSend_none httpPost "u" "k" 1, ioSendC_none httpPostC "u" "k" 1, ioEmit_empty 2,
+   ioRun_unknown_set httpPost hash appendDurable "nonexistent" "f" rfl,
+   ioRunC_unknown_set httpPostC hash appendDurable "nonexistent" "f" rfl⟩
 
 end LungSpec.JudgeRead
