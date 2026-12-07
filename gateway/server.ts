@@ -5645,6 +5645,7 @@ left join lung.asks a on a.ask_id::text = :'id'`;
             project: typeof dbObj.project === "string" ? dbObj.project : null,
             title: typeof dbObj.title === "string" ? dbObj.title : null,
             status: inFlightTurns.has(sessionId) ? "in_flight" : "idle",
+            after_seq: afterSeq,
             last_seq: typeof dbObj.last_seq === "number" ? dbObj.last_seq : summary.last_seq,
             events: visibleEvents,
             messages: visibleEvents.filter((e) => e.kind === "user" || e.kind === "assistant"),
