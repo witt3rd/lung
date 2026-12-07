@@ -1009,4 +1009,88 @@ example :
     (emitMarkH hk sp (.supervisor .beat)).run = .ok () := by
   refine ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩
 
+/-! ## Concrete `IO` `TelemetrySpoolHooks` assembly and wrappers (`ioSpoolHooks`, `io*`) -/
+
+/-- Concrete `IO` binding of `TelemetrySpoolHooks` over `Std.Time.Timestamp.now`, `IO.Process`, `IO.getEnv`, `IO.mkRef`, `ST.Ref`, `IO.FS`, `IO.setAccessRights`, and `System.FilePath`. -/
+def ioSpoolHooks :
+    TelemetrySpoolHooks IO IO.Ref IO.FS.Handle Std.Time.Timestamp :=
+  mkTelemetrySpoolHooks
+    Std.Time.Timestamp.now
+    timestampToMs
+    (fun args => IO.Process.output args)
+    IO.getEnv
+    IO.Process.getPID
+    IO.mkRef
+    ST.Ref.get
+    ST.Ref.set
+    IO.FS.Handle.mk
+    IO.setAccessRights
+    (fun h => h.lock)
+    IO.FS.readFile
+    IO.FS.Handle.putStr
+    IO.FS.Handle.flush
+    IO.FS.Handle.unlock
+    IO.ofExcept
+    System.FilePath.pathExists
+    IO.FS.createDirAll
+    IO.FS.readBinFile
+
+/-- Concrete `IO` timestamp in milliseconds via `ioSpoolHooks`. -/
+def ioNowMs : IO Nat := nowMsH ioSpoolHooks
+
+/-- Concrete `IO` spool opener via `ioSpoolHooks` (`none` when telemetry is off). -/
+def ioOpen? : Json → String → String → IO (Option (Spool IO.Ref)) := openH ioSpoolHooks
+
+/-- Concrete `IO` transition emitter via `ioSpoolHooks` (total: write errors are counted). -/
+def ioEmitMark : Spool IO.Ref → Mark → IO Unit := emitMarkH ioSpoolHooks
+
+/-- Concrete `IO` optional-spool transition emitter via `ioSpoolHooks`. -/
+def ioEmit : Option (Spool IO.Ref) → Mark → IO Unit := emitH ioSpoolHooks
+
+/-- Concrete `IO` supervisor `VbmDispatcher.RunEvent` emitter via `ioSpoolHooks`. -/
+def ioEmitRun : Option (Spool IO.Ref) → VbmDispatcher.RunEvent → IO Unit := emitRunH ioSpoolHooks
+
+/-- Concrete `IO` journal-bytes emitter via `ioSpoolHooks`. -/
+def ioEmitJournal : Option (Spool IO.Ref) → String → Nat → String → IO Unit := emitJournalH ioSpoolHooks
+
+/-! ### Theorems and non-vacuity witnesses for `ioSpoolHooks` and `io*` -/
+
+theorem ioSpoolHooks_now : ioSpoolHooks.now = Std.Time.Timestamp.now := rfl
+
+theorem ioSpoolHooks_toMs : ioSpoolHooks.toMs = timestampToMs := rfl
+
+theorem ioSpoolHooks_getEnv : ioSpoolHooks.getEnv = (fun k => liftM (IO.getEnv k)) := rfl
+
+theorem ioSpoolHooks_getPid : ioSpoolHooks.getPid = liftM IO.Process.getPID := rfl
+
+theorem ioNowMs_eq : ioNowMs = nowMsH ioSpoolHooks := rfl
+
+theorem ioOpen?_eq : ioOpen? = openH ioSpoolHooks := rfl
+
+theorem ioEmitMark_eq : ioEmitMark = emitMarkH ioSpoolHooks := rfl
+
+theorem ioEmit_eq : ioEmit = emitH ioSpoolHooks := rfl
+
+theorem ioEmit_none (mk : Mark) : ioEmit none mk = pure () := rfl
+
+theorem ioEmit_some (sp : Spool IO.Ref) (mk : Mark) :
+    ioEmit (some sp) mk = ioEmitMark sp mk := rfl
+
+theorem ioEmitRun_eq : ioEmitRun = emitRunH ioSpoolHooks := rfl
+
+theorem ioEmitRun_none (e : VbmDispatcher.RunEvent) : ioEmitRun none e = pure () := rfl
+
+theorem ioEmitRun_some (sp : Spool IO.Ref) (e : VbmDispatcher.RunEvent) :
+    ioEmitRun (some sp) e = ioEmitMark sp (mRun e) := rfl
+
+theorem ioEmitJournal_eq : ioEmitJournal = emitJournalH ioSpoolHooks := rfl
+
+/-- Non-vacuity witness: `ioSpoolHooks` exposes the concrete `IO` clock/rights/no-op laws. -/
+example :
+    ioSpoolHooks.now = Std.Time.Timestamp.now ∧
+    ioSpoolHooks.toMs = timestampToMs ∧
+    ioEmit none (.supervisor .beat) = pure () ∧
+    ioEmitRun none .beat = pure () :=
+  ⟨rfl, rfl, rfl, rfl⟩
+
 end LungSpec.TelemetrySpoolPlan
