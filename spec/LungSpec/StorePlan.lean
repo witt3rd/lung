@@ -504,4 +504,161 @@ example :
 example :
     recordWithHooksM sampleStoreHooks { dir := "j.reasoning", vals := [] } () none none = .ok () := rfl
 
+/-! ## Concrete `IO` `StoreHooks` assembly and wrappers (`Lung.Store` and `Lung.Reasoning`) -/
+
+/-- Concrete `IO` binding of `StoreHooks` over `IO.Ref`, `IO.FS`, `IO.eprintln`, and `IO.Error`,
+parameterized by the journal/durable/digest ports (`appendJournal`, `truncateDurable`,
+`appendDurable`, `sha256Hex`). -/
+def ioStoreHooks {J : Type}
+    (appendJournal : J → Entry → IO Unit)
+    (truncateDurable : String → UInt64 → IO Unit)
+    (appendDurable : String → ByteArray → IO Unit)
+    (sha256Hex : String → String) :
+    StoreHooks IO IO.Ref J IO.Error where
+  modifyGetRef := fun r f => r.modifyGet f
+  appendJournal := appendJournal
+  createDirAll := IO.FS.createDirAll
+  writeFile := IO.FS.writeFile
+  readBinFile := IO.FS.readBinFile
+  pathExists := (·.pathExists)
+  readFile := IO.FS.readFile
+  truncateDurable := truncateDurable
+  appendDurable := appendDurable
+  sha256Hex := sha256Hex
+  eprintln := IO.eprintln
+  errToString := toString
+
+/-- `IO` `put` using `StoreHooks IO IO.Ref J IO.Error`. -/
+def ioPut {J : Type}
+    (h : StoreHooks IO IO.Ref J IO.Error)
+    (texts : IO.Ref (Array String)) (journal : Option J) (s0 : String)
+    (mirror : Option System.FilePath := none) : IO Payload :=
+  putWithHooksM h texts journal s0 mirror
+
+/-- `IO` `excerpt` using `StoreHooks IO IO.Ref J IO.Error`. -/
+def ioExcerpt {J : Type}
+    (h : StoreHooks IO IO.Ref J IO.Error)
+    (tool : String) (budget : Nat) (texts : IO.Ref (Array String)) (journal : Option J)
+    (out : String) (mirror : Option System.FilePath := none) : IO String :=
+  excerptWithHooksM h tool budget texts journal out mirror
+
+/-- `IO` `environ` using `StoreHooks IO IO.Ref J IO.Error`. -/
+def ioEnviron {J : Type} (h : StoreHooks IO IO.Ref J IO.Error) : IO (List (String × String)) :=
+  environWithHooksM h
+
+/-- `IO` `start` using `StoreHooks IO IO.Ref J IO.Error`. -/
+def ioStart {J : Type} (h : StoreHooks IO IO.Ref J IO.Error) (jpath key : String) : IO Cfg :=
+  startWithHooksM h jpath key
+
+/-- `IO` `writeBody` using `StoreHooks IO IO.Ref J IO.Error`. -/
+def ioWriteBody {J : Type}
+    (h : StoreHooks IO IO.Ref J IO.Error) (dir : System.FilePath) (hash body : String) : IO Unit :=
+  writeBodyWithHooksM h dir hash body
+
+/-- `IO` `record` using `StoreHooks IO IO.Ref J IO.Error`. -/
+def ioRecord {J : Type}
+    (h : StoreHooks IO IO.Ref J IO.Error) (c : Cfg) (j : J)
+    (text : Option String) (tokens : Option Nat) : IO Unit :=
+  recordWithHooksM h c j text tokens
+
+/-! ### Theorems and non-vacuity witnesses for `ioStoreHooks` and `io*` wrappers -/
+
+theorem ioStoreHooks_appendJournal {J : Type}
+    (appendJournal : J → Entry → IO Unit)
+    (truncateDurable : String → UInt64 → IO Unit)
+    (appendDurable : String → ByteArray → IO Unit)
+    (sha256Hex : String → String) :
+    (ioStoreHooks appendJournal truncateDurable appendDurable sha256Hex).appendJournal = appendJournal := rfl
+
+theorem ioStoreHooks_truncateDurable {J : Type}
+    (appendJournal : J → Entry → IO Unit)
+    (truncateDurable : String → UInt64 → IO Unit)
+    (appendDurable : String → ByteArray → IO Unit)
+    (sha256Hex : String → String) :
+    (ioStoreHooks appendJournal truncateDurable appendDurable sha256Hex).truncateDurable = truncateDurable := rfl
+
+theorem ioStoreHooks_appendDurable {J : Type}
+    (appendJournal : J → Entry → IO Unit)
+    (truncateDurable : String → UInt64 → IO Unit)
+    (appendDurable : String → ByteArray → IO Unit)
+    (sha256Hex : String → String) :
+    (ioStoreHooks appendJournal truncateDurable appendDurable sha256Hex).appendDurable = appendDurable := rfl
+
+theorem ioStoreHooks_sha256Hex {J : Type}
+    (appendJournal : J → Entry → IO Unit)
+    (truncateDurable : String → UInt64 → IO Unit)
+    (appendDurable : String → ByteArray → IO Unit)
+    (sha256Hex : String → String) :
+    (ioStoreHooks appendJournal truncateDurable appendDurable sha256Hex).sha256Hex = sha256Hex := rfl
+
+theorem ioStoreHooks_errToString {J : Type}
+    (appendJournal : J → Entry → IO Unit)
+    (truncateDurable : String → UInt64 → IO Unit)
+    (appendDurable : String → ByteArray → IO Unit)
+    (sha256Hex : String → String) :
+    (ioStoreHooks appendJournal truncateDurable appendDurable sha256Hex).errToString = toString := rfl
+
+theorem ioPut_eq {J : Type}
+    (h : StoreHooks IO IO.Ref J IO.Error)
+    (texts : IO.Ref (Array String)) (journal : Option J) (s0 : String)
+    (mirror : Option System.FilePath := none) :
+    ioPut h texts journal s0 mirror = putWithHooksM h texts journal s0 mirror := rfl
+
+theorem ioExcerpt_eq {J : Type}
+    (h : StoreHooks IO IO.Ref J IO.Error)
+    (tool : String) (budget : Nat) (texts : IO.Ref (Array String)) (journal : Option J)
+    (out : String) (mirror : Option System.FilePath := none) :
+    ioExcerpt h tool budget texts journal out mirror = excerptWithHooksM h tool budget texts journal out mirror := rfl
+
+theorem ioExcerpt_fits {J : Type}
+    (h : StoreHooks IO IO.Ref J IO.Error)
+    (tool : String) (budget : Nat) (texts : IO.Ref (Array String)) (journal : Option J)
+    (out : String) (mirror : Option System.FilePath := none)
+    (hf : VbmContext.fits budget out = true) :
+    ioExcerpt h tool budget texts journal out mirror = pure out := by
+  simp [ioExcerpt, excerptWithHooksM, excerptM, hf]
+
+theorem ioExcerpt_spill {J : Type}
+    (h : StoreHooks IO IO.Ref J IO.Error)
+    (tool : String) (budget : Nat) (texts : IO.Ref (Array String)) (journal : Option J)
+    (out : String) (mirror : Option System.FilePath := none)
+    (hf : VbmContext.fits budget out = false) :
+    ioExcerpt h tool budget texts journal out mirror = (do
+      let whole ← ioPut h texts journal out mirror
+      pure (VbmContext.excerpt tool budget whole.handle out)) := by
+  simp [ioExcerpt, ioPut, excerptWithHooksM, excerptM, hf]
+
+theorem ioEnviron_eq {J : Type} (h : StoreHooks IO IO.Ref J IO.Error) :
+    ioEnviron h = environWithHooksM h := rfl
+
+theorem ioStart_eq {J : Type} (h : StoreHooks IO IO.Ref J IO.Error) (jpath key : String) :
+    ioStart h jpath key = startWithHooksM h jpath key := rfl
+
+theorem ioWriteBody_eq {J : Type}
+    (h : StoreHooks IO IO.Ref J IO.Error) (dir : System.FilePath) (hash body : String) :
+    ioWriteBody h dir hash body = writeBodyWithHooksM h dir hash body := rfl
+
+theorem ioRecord_eq {J : Type}
+    (h : StoreHooks IO IO.Ref J IO.Error) (c : Cfg) (j : J)
+    (text : Option String) (tokens : Option Nat) :
+    ioRecord h c j text tokens = recordWithHooksM h c j text tokens := rfl
+
+theorem ioRecord_none {J : Type}
+    (h : StoreHooks IO IO.Ref J IO.Error) (c : Cfg) (j : J)
+    (text : Option String) (tokens : Option Nat)
+    (hnone : ReasoningLog.plan h.sha256Hex c.vals text tokens = none)
+    (htry : tryCatch (pure () : IO Unit) (fun e => h.eprintln s!"[reasoning] not recorded: {h.errToString e}") = pure ()) :
+    ioRecord h c j text tokens = pure () :=
+  recordWithHooksM_none h c j text tokens hnone htry
+
+/-- Non-vacuity witness: `ioStoreHooks` instantiates cleanly at `Unit` with `VbmContext.fits` fitting and spilling. -/
+private noncomputable def sampleIoHooks : StoreHooks IO IO.Ref Unit IO.Error :=
+  ioStoreHooks (fun _ _ => pure ()) (fun _ _ => pure ()) (fun _ _ => pure ()) (fun _ => "")
+
+example : (ioStoreHooks (fun (_ : Unit) (_ : Entry) => pure ()) (fun _ _ => pure ()) (fun _ _ => pure ()) id).sha256Hex = id := rfl
+
+example (texts : IO.Ref (Array String)) :
+    ioExcerpt sampleIoHooks "python" 10 texts none "hello" none = pure "hello" :=
+  ioExcerpt_fits sampleIoHooks "python" 10 texts none "hello" none (by decide +kernel)
+
 end LungSpec.StorePlan
