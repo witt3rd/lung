@@ -21,6 +21,9 @@ specification, so `Lung.Copilot` only binds `IO` ports.
   fresh token, persists `Login.renew`, and returns `(tok, baseFor tok)` (`bearerM_minted`).
 * **`importFromPiM`**: reads pi's auth file, extracts the refresh token via `CopilotLogin.piRefresh`, fails
   on error (`importFromPiM_error`), or saves `Login.fresh` (`importFromPiM_ok`).
+* **`ioHooks` / `ioStorePath` / `ioSave` / `ioLoad` / `ioBearer` / `ioImportFromPi`**: concrete `IO` port
+  bundle and wrappers parameterized by `nowMs : IO Nat`, so `Lung.Copilot` is pure `abbrev`s
+  (`ioHooks_eq`, `ioStorePath_eq`, `ioSave_eq`, `ioLoad_eq`, `ioBearer_eq`, `ioImportFromPi_eq`).
 
 What is **not** proved: that the OS filesystem permissions (`0700`/`0600`), atomic rename, clock, or
 remote GitHub token exchange behave as specified (`impl/Lung/CopilotLoginCheck.lean` tests these at
@@ -534,5 +537,73 @@ example :
         "p" "/tmp/pi.json" none with
       | .ok () => true | .error _ => false) = true := by
   native_decide
+
+/-! ### Concrete `IO` port bundle and wrappers (`ioHooks`, `ioStorePath`, `ioSave`, `ioLoad`, `ioBearer`, `ioImportFromPi`) -/
+
+/-- Concrete `IO` `CopilotHooks` over the supplied `nowMs : IO Nat` clock port. -/
+def ioHooks (nowMs : IO Nat) : CopilotHooks IO :=
+  mkCopilotHooks
+    IO.getEnv IO.FS.createDirAll IO.setAccessRights IO.Process.getPID IO.monoNanosNow
+    IO.FS.writeFile IO.FS.rename System.FilePath.pathExists IO.FS.readFile nowMs IO.userError
+
+/-- Concrete `IO` `storePathH` over `ioHooks nowMs`. -/
+def ioStorePath (nowMs : IO Nat) (profile : String) (dir : Option String := none) : IO System.FilePath :=
+  storePathH (ioHooks nowMs) profile dir
+
+/-- Concrete `IO` `saveH` over `ioHooks nowMs`. -/
+def ioSave (nowMs : IO Nat) (profile : String) (l : Login) (dir : Option String := none) : IO Unit :=
+  saveH (ioHooks nowMs) profile l dir
+
+/-- Concrete `IO` `loadH` over `ioHooks nowMs`. -/
+def ioLoad (nowMs : IO Nat) (profile : String) (dir : Option String := none) : IO (Option Login) :=
+  loadH (ioHooks nowMs) profile dir
+
+/-- Concrete `IO` `bearerH` over `ioHooks nowMs`. -/
+def ioBearer (nowMs : IO Nat) (profile : String) (force : Bool := false)
+    (mint : String → IO (String × Nat)) (dir : Option String := none) : IO (String × String) :=
+  bearerH (ioHooks nowMs) profile force mint dir
+
+/-- Concrete `IO` `importFromPiH` over `ioHooks nowMs`. -/
+def ioImportFromPi (nowMs : IO Nat) (profile : String) (path : String) (dir : Option String := none) : IO Unit :=
+  importFromPiH (ioHooks nowMs) profile path dir
+
+theorem ioHooks_eq (nowMs : IO Nat) :
+    ioHooks nowMs =
+      mkCopilotHooks
+        IO.getEnv IO.FS.createDirAll IO.setAccessRights IO.Process.getPID IO.monoNanosNow
+        IO.FS.writeFile IO.FS.rename System.FilePath.pathExists IO.FS.readFile nowMs IO.userError := rfl
+
+theorem ioHooks_nowMs (nowMs : IO Nat) :
+    (ioHooks nowMs).nowMs = nowMs := rfl
+
+theorem ioStorePath_eq (nowMs : IO Nat) (profile : String) (dir : Option String) :
+    ioStorePath nowMs profile dir = storePathH (ioHooks nowMs) profile dir := rfl
+
+theorem ioSave_eq (nowMs : IO Nat) (profile : String) (l : Login) (dir : Option String) :
+    ioSave nowMs profile l dir = saveH (ioHooks nowMs) profile l dir := rfl
+
+theorem ioLoad_eq (nowMs : IO Nat) (profile : String) (dir : Option String) :
+    ioLoad nowMs profile dir = loadH (ioHooks nowMs) profile dir := rfl
+
+theorem ioBearer_eq (nowMs : IO Nat) (profile : String) (force : Bool)
+    (mint : String → IO (String × Nat)) (dir : Option String) :
+    ioBearer nowMs profile force mint dir = bearerH (ioHooks nowMs) profile force mint dir := rfl
+
+theorem ioImportFromPi_eq (nowMs : IO Nat) (profile path : String) (dir : Option String) :
+    ioImportFromPi nowMs profile path dir = importFromPiH (ioHooks nowMs) profile path dir := rfl
+
+/-- Non-vacuity witness: `ioHooks_nowMs`, `ioStorePath_eq`, `ioSave_eq`, `ioLoad_eq`, `ioBearer_eq`,
+and `ioImportFromPi_eq` hold for a concrete `nowMs` clock port. -/
+example :
+    let clk : IO Nat := pure 12345
+    (ioHooks clk).nowMs = clk ∧
+    ioStorePath clk "default" none = storePathH (ioHooks clk) "default" none ∧
+    ioSave clk "default" (Login.fresh "gh") none = saveH (ioHooks clk) "default" (Login.fresh "gh") none ∧
+    ioLoad clk "default" none = loadH (ioHooks clk) "default" none ∧
+    ioBearer clk "default" false (fun _ => pure ("tok", 999)) none =
+      bearerH (ioHooks clk) "default" false (fun _ => pure ("tok", 999)) none ∧
+    ioImportFromPi clk "default" "/tmp/pi.json" none =
+      importFromPiH (ioHooks clk) "default" "/tmp/pi.json" none :=
+  ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩
 
 end LungSpec.CopilotRead
