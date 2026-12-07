@@ -1,0 +1,89 @@
+{
+  "initiative_id": "64e3d2f6-51b9-4263-880b-0726c9aa12e9",
+  "initiative_slug": "I-03",
+  "assessment": {
+    "current_state": "Offline ClosureGate measurements across all 12 scoreboard binaries on main (e5de25e9) show: (1) lung-agent: 5034 unspecified (down -249 from 5283 banked floor, 0 deciding, 98.92% specified share \u2014 ready to bank; remaining 4941 handler mass led by Lung.CoreMain 1488 [held by I-12], Lung.Interp 769, Lung.ModelCall 461, Lung.Roles 397, Lung.Memory 215 [held by I-12], Lung.Http 171, Lung.Limits 149, Lung.Instructions 106, Lung.Instances 104, Lung.Jnl 100, Lung.JailPort 92, Lung.Native 89, Lung.Llm 89, Lung.Clock 79, Lung.Copilot 79, Lung.Env 78, Lung.Durable 77, Lung.Inbox 76, plus 84 UNVERIFIED in Lung.CopilotNet); (2) lung-orchestrate: 551 unspecified (down -59 from 610 banked floor, 0 deciding, 99.62% specified share \u2014 ready to bank; remaining 206 handler in Lung.Http 80, Lung.Durable 68, Lung.Jnl 56, Lung.Sign 2 and 336 UNVERIFIED in Lung.CloudLander 162, Lung.OrchestrateJudge 60, Lung.Orchestrate 41, Lung.OrchestrateMain 33 [held by I-01-28], Lung.OrchestrateLander 30 [held by I-01-28], Lung.OrchestrateTaskAgent 7); (3) lung-serve: 19787 unspecified (down -89 from 19876 banked floor, 0 deciding, 91.44% specified share \u2014 ready to bank; remaining unheld UNVERIFIED incl. Lung.TelemetrySpool 263, Lung.HostProfileDb 60, Lung.DispatchHost 34, Lung.DispatchRunCli 27); (4) lung-dispatch (8889, 0 deciding, 92.78%), lung-protected (65, 0 deciding, 99.47%), and skeleton (880, 0 deciding, 83.95%) are at their 0-deciding floors; (5) lung-queue (14203 vs 9500 floor, 0 deciding, 93.56%), lung-judge-report (657 vs 541 floor, 0 deciding, 98.45%), and lung-telemetry (286 vs 275 floor, 0 deciding, 99.63%, 53 handler in Lung.Http, 233 UNVERIFIED in Lung.TelemetryShip 99, Lung.SinkClickHouse 81, Lung.SinkOtlp 53) have 0 deciding mass; (6) lung-steward (8630 vs 12639 floor, 491 deciding in Lung.Steward held by I-07), lung-work (22457 vs 17827 floor, 1046 deciding in Lung.WorkMain held by I-13), and lung-onboard (14389 vs 31591 floor, 2145 deciding in Lung.CloudProbe/Lung.OnboardMain held by I-15) have deciding defs held by active initiatives.",
+    "rationale": "Per AGENTS.md (spec-first, proofs over tests, generic/open-source) and decision 0064 (absolute unspecified-mass floor), wave 87 banks the three newly improved 0-deciding floors (lung-agent 5283 -> <=5034, lung-orchestrate 610 -> <=551, lung-serve 19876 -> <=19787) and burns down five unheld handler/UNVERIFIED modules across lung-agent, lung-serve, and lung-telemetry by moving IO hook-bundle assembly and wrapper lambdas into LungSpec with theorems and non-vacuity witnesses, strictly avoiding every file held by active waves (I-01-25, I-01-28, I-06, I-07, I-08, I-09, I-12, I-13, I-14, I-15, I-20, I-21): (1) i03-bank-lung-agent-floor-87: bank improved 0-deciding lung-agent floor (5283 -> <=5034) in scripts/scoreboard/lung-agent.txt; (2) i03-bank-lung-orchestrate-floor-87: bank improved 0-deciding lung-orchestrate floor (610 -> <=551) in scripts/scoreboard/lung-orchestrate.txt; (3) i03-bank-lung-serve-floor-87: bank improved 0-deciding lung-serve floor (19876 -> <=19787) in scripts/scoreboard/lung-serve.txt; (4) i03-telemetry-spool-io-to-spec-87: move TelemetrySpool IO hook-bundle assembly (ioTelemetrySpoolHooks / ioOpen? / ioEmitMark / ioEmit / ioEmitRun / ioEmitJournal) into spec/LungSpec/TelemetrySpoolPlan.lean with theorems (shrink 263 UNVERIFIED mass in lung-serve); (5) i03-roles-io-to-spec-87: move Roles openQueue/gateFromEnv/inboxFor/printMetrics/setupKit/setupFor/buildEnv IO hook assembly into spec/LungSpec/RolesRead.lean with theorems (shrink 397 handler mass in lung-agent); (6) i03-model-call-io-to-spec-87: move ModelCall ioHooks/envOf IO hook assembly and wrappers into spec/LungSpec/ModelCallPlan.lean with theorems (shrink 461 handler mass in lung-agent); (7) i03-interp-io-to-spec-87: move Interp hooks IO hook-bundle assembly and wrappers into spec/LungSpec/InterpStep.lean with theorems (shrink 769 handler mass in lung-agent); (8) i03-telemetry-ship-io-to-spec-87: move TelemetryShip ioHooks IO hook-bundle assembly into spec/LungSpec/TelemetryShip.lean with theorems (shrink 99 UNVERIFIED mass in lung-telemetry).",
+    "priorities": "P0: (1) i03-bank-lung-agent-floor-87 (bank 5283 -> <=5034); (2) i03-bank-lung-orchestrate-floor-87 (bank 610 -> <=551); (3) i03-bank-lung-serve-floor-87 (bank 19876 -> <=19787). P1: (4) i03-telemetry-spool-io-to-spec-87 (shrink Lung.TelemetrySpool 263 UNVERIFIED mass in lung-serve); (5) i03-roles-io-to-spec-87 (shrink Lung.Roles 397 handler mass in lung-agent); (6) i03-model-call-io-to-spec-87 (shrink Lung.ModelCall 461 handler mass in lung-agent); (7) i03-interp-io-to-spec-87 (shrink Lung.Interp 769 handler mass in lung-agent); (8) i03-telemetry-ship-io-to-spec-87 (shrink Lung.TelemetryShip 99 UNVERIFIED mass in lung-telemetry).",
+    "risks": "Worker sandboxes are offline and cannot connect to Postgres, so all 8 items are strictly offline-verifiable via `lake env lean --run scripts/ClosureGate.lean --module ... --entry ... --handlers --top`, `lake build`, `lung-check`, `scripts/scoreboard.sh --selftest`, and `scripts/tier1.sh`. Remaining deciding defs in Steward.lean (I-07), WorkMain.lean (I-13), and CloudProbe.lean/OnboardMain.lean (I-15) are intentionally deferred while those initiatives hold them. Floor re-banking for lung-steward, lung-work, and lung-onboard (deciding > 0) is also deferred. None of the 8 items touch any file held by active waves (I-01-25, I-01-28, I-06..I-21), and all 8 items are strictly file-disjoint."
+  },
+  "items": [
+    {
+      "slug": "i03-bank-lung-agent-floor-87",
+      "title": "Scores (I-03): bank improved 0-deciding lung-agent unspecified-mass floor (5283 -> <=5034) in scripts/scoreboard/lung-agent.txt",
+      "files": [
+        "scripts/scoreboard/lung-agent.txt"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i03-bank-lung-orchestrate-floor-87",
+      "title": "Scores (I-03): bank improved 0-deciding lung-orchestrate unspecified-mass floor (610 -> <=551) in scripts/scoreboard/lung-orchestrate.txt",
+      "files": [
+        "scripts/scoreboard/lung-orchestrate.txt"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i03-bank-lung-serve-floor-87",
+      "title": "Scores (I-03): bank improved 0-deciding lung-serve unspecified-mass floor (19876 -> <=19787) in scripts/scoreboard/lung-serve.txt",
+      "files": [
+        "scripts/scoreboard/lung-serve.txt"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i03-telemetry-spool-io-to-spec-87",
+      "title": "Scores (I-03): move TelemetrySpool IO hook-bundle assembly into LungSpec.TelemetrySpoolPlan with theorems (shrink lung-serve 263 UNVERIFIED mass)",
+      "files": [
+        "spec/LungSpec/TelemetrySpoolPlan.lean",
+        "impl/Lung/TelemetrySpool.lean"
+      ],
+      "deps": [],
+      "priority": 1
+    },
+    {
+      "slug": "i03-roles-io-to-spec-87",
+      "title": "Scores (I-03): move Roles openQueue/gateFromEnv/inboxFor/printMetrics/setupKit/setupFor/buildEnv IO hook assembly into LungSpec.RolesRead with theorems (shrink lung-agent 397 handler mass)",
+      "files": [
+        "spec/LungSpec/RolesRead.lean",
+        "impl/Lung/Roles.lean"
+      ],
+      "deps": [],
+      "priority": 1
+    },
+    {
+      "slug": "i03-model-call-io-to-spec-87",
+      "title": "Scores (I-03): move ModelCall ioHooks/envOf IO hook assembly into LungSpec.ModelCallPlan with theorems (shrink lung-agent 461 handler mass)",
+      "files": [
+        "spec/LungSpec/ModelCallPlan.lean",
+        "impl/Lung/ModelCall.lean"
+      ],
+      "deps": [],
+      "priority": 1
+    },
+    {
+      "slug": "i03-interp-io-to-spec-87",
+      "title": "Scores (I-03): move Interp hooks IO hook-bundle assembly into LungSpec.InterpStep with theorems (shrink lung-agent 769 handler mass)",
+      "files": [
+        "spec/LungSpec/InterpStep.lean",
+        "impl/Lung/Interp.lean"
+      ],
+      "deps": [],
+      "priority": 1
+    },
+    {
+      "slug": "i03-telemetry-ship-io-to-spec-87",
+      "title": "Scores (I-03): move TelemetryShip ioHooks IO hook-bundle assembly into LungSpec.TelemetryShip with theorems (shrink lung-telemetry 99 UNVERIFIED mass)",
+      "files": [
+        "spec/LungSpec/TelemetryShip.lean",
+        "impl/Lung/TelemetryShip.lean"
+      ],
+      "deps": [],
+      "priority": 1
+    }
+  ]
+}
