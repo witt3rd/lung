@@ -34,17 +34,17 @@ abbrev wireQuestions : List (String × LungSpec.JudgeWire.Question) :=
 /-- **The shadow step**: what the plan says to call (`LungSpec.JudgeShadow.callPlan`: no model, no key, no trail or a zero bound is no call), the call, the typed decode of its reply, and the record appended to the trail. Any failure is a refusal in
 the record; this never throws and returns the decoded answer only so that the caller can hand it to `decisionOf`, which ignores it. -/
 abbrev shadowStep : Config → LungSpec.JudgeShadow.Facts → IO (Option (String × LungSpec.JudgeShadow.Decoded)) :=
-  LungSpec.JudgeSteps.ioShadowStep
+  LungSpec.JudgeSteps.ioShadowStepC
     LungSpec.JudgeShadow.callPlan
     LungSpec.JudgeShadow.Call.model LungSpec.JudgeShadow.Call.body LungSpec.JudgeShadow.Call.bound
-    (fun url key body timeoutMs => Lung.httpPost url key body timeoutMs)
+    @Lung.httpPost
     LungSpec.JudgeShadow.decodeReply
 
 /-- **Ask the decision model**, with `combine` as the one place the Judge's judgments and the shadow's answer meet. `ask` is this with `LungSpec.JudgeShadow.decisionOf`; the suite runs it with a `combine` that lets the shadow decide, to see its cases fail. -/
 abbrev askWith : (List (String × LungSpec.Judge.Judgment) → LungSpec.JudgeShadow.Decoded → JudgeAnswer) →
     Config → String → Nat → Feedback → Nat → IO Event :=
-  LungSpec.JudgeSteps.ioAskWith
-    (fun url key body timeoutMs => Lung.httpPost url key body timeoutMs)
+  LungSpec.JudgeSteps.ioAskWithC
+    @Lung.httpPost
     LungSpec.JudgeShadow.callPlan
     LungSpec.JudgeShadow.Call.model LungSpec.JudgeShadow.Call.body LungSpec.JudgeShadow.Call.bound
     LungSpec.JudgeShadow.decodeReply

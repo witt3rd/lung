@@ -574,6 +574,38 @@ theorem ioShadowStep_none {Call Decoded Facts : Type}
     ioShadowStep callPlan callModel callBody callBound httpPost decode c facts = pure none :=
   shadowStepM_none callPlan callModel callBody callBound (JudgeRead.ioPost httpPost) decode c facts h
 
+/-- Concrete `IO` shadow step binding a cancel-parameterized `httpPost` hook (passing `HttpPlan.cancelNone`). -/
+def ioShadowStepC {Call Decoded Facts : Type}
+    (callPlan : Option String → String → Bool → UInt32 → Facts → Option Call)
+    (callModel : Call → String) (callBody : Call → String) (callBound : Call → UInt32)
+    (httpPost : String → String → String → UInt32 → UInt32 → IO String)
+    (decode : Option LeanJson.Compat.Json → Decoded)
+    (c : Config) (facts : Facts) : IO (Option (String × Decoded)) :=
+  ioShadowStep callPlan callModel callBody callBound
+    (fun url key body timeoutMs => httpPost url key body timeoutMs HttpPlan.cancelNone) decode c facts
+
+/-- `ioShadowStepC` delegates directly to `ioShadowStep` with `HttpPlan.cancelNone`. -/
+theorem ioShadowStepC_eq {Call Decoded Facts : Type}
+    (callPlan : Option String → String → Bool → UInt32 → Facts → Option Call)
+    (callModel : Call → String) (callBody : Call → String) (callBound : Call → UInt32)
+    (httpPost : String → String → String → UInt32 → UInt32 → IO String)
+    (decode : Option LeanJson.Compat.Json → Decoded)
+    (c : Config) (facts : Facts) :
+    ioShadowStepC callPlan callModel callBody callBound httpPost decode c facts =
+      ioShadowStep callPlan callModel callBody callBound
+        (fun url key body timeoutMs => httpPost url key body timeoutMs HttpPlan.cancelNone) decode c facts := rfl
+
+/-- When `callPlan` returns `none`, `ioShadowStepC` makes no HTTP call and returns `pure none`. -/
+theorem ioShadowStepC_none {Call Decoded Facts : Type}
+    (callPlan : Option String → String → Bool → UInt32 → Facts → Option Call)
+    (callModel : Call → String) (callBody : Call → String) (callBound : Call → UInt32)
+    (httpPost : String → String → String → UInt32 → UInt32 → IO String)
+    (decode : Option LeanJson.Compat.Json → Decoded)
+    (c : Config) (facts : Facts)
+    (h : callPlan c.shadowModel c.key c.trail.isSome c.bound facts = none) :
+    ioShadowStepC callPlan callModel callBody callBound httpPost decode c facts = pure none :=
+  ioShadowStep_none callPlan callModel callBody callBound _ decode c facts h
+
 /-- Concrete `IO` `askWith` binding `JudgeRead.ioPost httpPost` and `IO.FS.createDirAll`. -/
 def ioAskWith {Call ShadowDecoded ShadowFacts RoundFacts : Type}
     (httpPost : String → String → String → UInt32 → IO String)
@@ -652,6 +684,80 @@ theorem ioAskWith_no_call_no_trail {Call ShadowDecoded ShadowFacts RoundFacts : 
   simp only [ioAskWith, askWithTrailM, askWithM, hBody, ht,
     shadowStepM_none callPlan callModel callBody callBound (JudgeRead.ioPost httpPost) decodeShadow c _ hs]
   rfl
+
+/-- Concrete `IO` `askWith` binding a cancel-parameterized `httpPost` hook (passing `HttpPlan.cancelNone`) and `IO.FS.createDirAll`. -/
+def ioAskWithC {Call ShadowDecoded ShadowFacts RoundFacts : Type}
+    (httpPost : String → String → String → UInt32 → UInt32 → IO String)
+    (callPlan : Option String → String → Bool → UInt32 → ShadowFacts → Option Call)
+    (callModel : Call → String) (callBody : Call → String) (callBound : Call → UInt32)
+    (decodeShadow : Option LeanJson.Compat.Json → ShadowDecoded)
+    (mkShadowFacts : String → String → Nat → Nat → ShadowFacts)
+    (decodedOf : Option (String × ShadowDecoded) → ShadowDecoded)
+    (mkRoundFacts : String → Nat → VbmWork.Kind → Nat → String → RoundFacts)
+    (trailOf : RoundFacts → Option Judge.Thresholds → List (String × Judge.Judgment) → JudgeRun.Usage →
+      Option (String × ShadowDecoded) → VbmOrchestrator.JudgeAnswer → List LeanJson.Compat.Json)
+    (sha256 : String → String)
+    (appendDurable : String → ByteArray → IO Unit)
+    (combine : List (String × Judge.Judgment) → ShadowDecoded → VbmOrchestrator.JudgeAnswer)
+    (c : Config) (task : String) (round : Nat) (fb : VbmOrchestrator.Feedback) (spent : Nat) :
+    IO VbmOrchestrator.Event :=
+  ioAskWith (fun url key body timeoutMs => httpPost url key body timeoutMs HttpPlan.cancelNone)
+    callPlan callModel callBody callBound decodeShadow mkShadowFacts decodedOf mkRoundFacts
+    trailOf sha256 appendDurable combine c task round fb spent
+
+/-- `ioAskWithC` delegates directly to `ioAskWith` with `HttpPlan.cancelNone`. -/
+theorem ioAskWithC_eq {Call ShadowDecoded ShadowFacts RoundFacts : Type}
+    (httpPost : String → String → String → UInt32 → UInt32 → IO String)
+    (callPlan : Option String → String → Bool → UInt32 → ShadowFacts → Option Call)
+    (callModel : Call → String) (callBody : Call → String) (callBound : Call → UInt32)
+    (decodeShadow : Option LeanJson.Compat.Json → ShadowDecoded)
+    (mkShadowFacts : String → String → Nat → Nat → ShadowFacts)
+    (decodedOf : Option (String × ShadowDecoded) → ShadowDecoded)
+    (mkRoundFacts : String → Nat → VbmWork.Kind → Nat → String → RoundFacts)
+    (trailOf : RoundFacts → Option Judge.Thresholds → List (String × Judge.Judgment) → JudgeRun.Usage →
+      Option (String × ShadowDecoded) → VbmOrchestrator.JudgeAnswer → List LeanJson.Compat.Json)
+    (sha256 : String → String)
+    (appendDurable : String → ByteArray → IO Unit)
+    (combine : List (String × Judge.Judgment) → ShadowDecoded → VbmOrchestrator.JudgeAnswer)
+    (c : Config) (task : String) (round : Nat) (fb : VbmOrchestrator.Feedback) (spent : Nat) :
+    ioAskWithC httpPost callPlan callModel callBody callBound decodeShadow mkShadowFacts decodedOf
+      mkRoundFacts trailOf sha256 appendDurable combine c task round fb spent =
+      ioAskWith (fun url key body timeoutMs => httpPost url key body timeoutMs HttpPlan.cancelNone)
+        callPlan callModel callBody callBound decodeShadow mkShadowFacts decodedOf mkRoundFacts
+        trailOf sha256 appendDurable combine c task round fb spent := rfl
+
+/-- When `c.bound = 0` or `c.key = ""` and `c.trail = none` and `callPlan` returns `none`, `ioAskWithC` makes
+no HTTP call and no trail write, deciding with `combine (orchJudgmentsOfReply none) (decodedOf none)`. -/
+theorem ioAskWithC_no_call_no_trail {Call ShadowDecoded ShadowFacts RoundFacts : Type}
+    (httpPost : String → String → String → UInt32 → UInt32 → IO String)
+    (callPlan : Option String → String → Bool → UInt32 → ShadowFacts → Option Call)
+    (callModel : Call → String) (callBody : Call → String) (callBound : Call → UInt32)
+    (decodeShadow : Option LeanJson.Compat.Json → ShadowDecoded)
+    (mkShadowFacts : String → String → Nat → Nat → ShadowFacts)
+    (decodedOf : Option (String × ShadowDecoded) → ShadowDecoded)
+    (mkRoundFacts : String → Nat → VbmWork.Kind → Nat → String → RoundFacts)
+    (trailOf : RoundFacts → Option Judge.Thresholds → List (String × Judge.Judgment) → JudgeRun.Usage →
+      Option (String × ShadowDecoded) → VbmOrchestrator.JudgeAnswer → List LeanJson.Compat.Json)
+    (sha256 : String → String)
+    (appendDurable : String → ByteArray → IO Unit)
+    (combine : List (String × Judge.Judgment) → ShadowDecoded → VbmOrchestrator.JudgeAnswer)
+    (c : Config) (task : String) (round : Nat) (fb : VbmOrchestrator.Feedback) (spent : Nat)
+    (hb : c.bound = 0 ∨ c.key = "") (ht : c.trail = none)
+    (hs : callPlan c.shadowModel c.key c.trail.isSome c.bound (mkShadowFacts task fb.text round spent) = none) :
+    ioAskWithC httpPost callPlan callModel callBody callBound decodeShadow mkShadowFacts decodedOf
+      mkRoundFacts trailOf sha256 appendDurable combine c task round fb spent =
+      (do
+        let replyC ← pure (none : Option LeanJson.Compat.Json)
+        let js := orchJudgmentsOfReply replyC
+        let shadow ← pure (none : Option (String × ShadowDecoded))
+        let event := combine js (decodedOf shadow)
+        let _ ← (trailWrites none (trailOf (mkRoundFacts c.taskId round fb.kind spent
+          (sha256 (orchCallInput c.bound c.model c.key task fb.text round spent).2))
+          c.thresholds js (usageOfReply replyC) shadow event)).forM fun (t, parent, lines) =>
+            lines.forM fun line => appendTrailLineM IO.FS.createDirAll appendDurable t parent line
+        pure (.judged event)) :=
+  ioAskWith_no_call_no_trail _ callPlan callModel callBody callBound decodeShadow mkShadowFacts decodedOf
+    mkRoundFacts trailOf sha256 appendDurable combine c task round fb spent hb ht hs
 
 /-- Concrete `IO` `readProfile` binding `IO.getEnv` and `JudgeRead.ioReadText?`. -/
 def ioReadProfile : IO (Option LeanJson.Compat.Json) :=
@@ -776,6 +882,22 @@ example :
    ioAskWith_eq _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _,
    ioReadProfile_eq,
    ioConfigFromEnv_eq _ _ _⟩
+
+example (hpc : String → String → String → UInt32 → UInt32 → IO String) :
+    let cp : Option String → String → Bool → UInt32 → Unit → Option Nat := fun _ _ _ _ _ => none
+    let cfg : Config := { model := "m", url := "u", key := "", bound := 0 }
+    ioShadowStepC cp (fun _ => "m") (fun _ => "b") (fun _ => 1) hpc (fun _ => ()) cfg () = pure none ∧
+    ioAskWithC hpc (fun _ _ _ _ _ => (none : Option Nat)) (fun _ => "m") (fun _ => "b") (fun _ => 1)
+      (fun _ => false) (fun _ _ _ _ => ()) (fun _ => false) (fun _ _ _ _ _ => ())
+      (fun _ _ _ _ _ _ => []) (fun s => s) (fun _ _ => pure ())
+      (fun _ _ => .progressing) cfg "t" 1 (.checks "x") 0 =
+      ioAskWith (fun url key body timeoutMs => hpc url key body timeoutMs HttpPlan.cancelNone)
+        (fun _ _ _ _ _ => (none : Option Nat)) (fun _ => "m") (fun _ => "b") (fun _ => 1)
+        (fun _ => false) (fun _ _ _ _ => ()) (fun _ => false) (fun _ _ _ _ _ => ())
+        (fun _ _ _ _ _ _ => []) (fun s => s) (fun _ _ => pure ())
+        (fun _ _ => .progressing) cfg "t" 1 (.checks "x") 0 :=
+  ⟨ioShadowStepC_none _ _ _ _ _ _ _ _ rfl,
+   ioAskWithC_eq _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _⟩
 
 end JudgeSteps
 end LungSpec
