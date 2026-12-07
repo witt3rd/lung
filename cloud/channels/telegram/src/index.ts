@@ -29,6 +29,25 @@ export interface TelegramAdapterEnv {
 	TELEGRAM_API_BASE?: string;
 	/** Optional bearer token for manual POST /notify trigger. */
 	NOTIFY_BEARER_TOKEN?: string | SecretsStoreSecret;
+	/** Optional service secret (e.g. LIVEKIT_API_SECRET) for calling /v1/commands/send_chat on behalf of linked operators. */
+	GATEWAY_SERVICE_SECRET?: string | SecretsStoreSecret;
+	LIVEKIT_API_SECRET?: string | SecretsStoreSecret;
+}
+
+let commandsSynced = false;
+
+async function ensureBotCommandsSynced(apiBase: string, botToken: string): Promise<void> {
+	if (commandsSynced) return;
+	commandsSynced = true;
+	await tgApi(apiBase, botToken, 'setMyCommands', {
+		commands: [
+			{ command: 'steward', description: 'Live fleet status or ask the steward' },
+			{ command: 'help', description: 'Show available commands' },
+			{ command: 'whoami', description: 'Show your Telegram ID and link status' }
+		]
+	}).catch(() => {
+		commandsSynced = false;
+	});
 }
 
 async function readSecret(v: string | SecretsStoreSecret | undefined): Promise<string> {
@@ -208,6 +227,7 @@ async function handleStewardCommand(
 	question: string,
 	msg: NonNullable<TelegramUpdate['message']>,
 	p: LinkedPrincipal,
+	env: TelegramAdapterEnv,
 	supaUrl: string,
 	supaKey: string,
 	botToken: string,
@@ -336,11 +356,30 @@ async function handleStewardCommand(
 	}
 
 	const sessionId = `tg-steward-${Math.abs(msg.chat.id)}-${msg.message_thread_id ?? 0}`;
-	const askRes = await fetch(`${appBase}/api/ask/sessions/${sessionId}/messages`, {
-		method: 'POST',
-		headers: { 'content-type': 'application/json' },
-		body: JSON.stringify({ text: groundedPrompt })
-	});
+	const serviceSecret =
+		(await readSecret(env.GATEWAY_SERVICE_SECRET)) || (await readSecret(env.LIVEKIT_API_SECRET));
+
+	const useUnifiedSteward = Boolean(serviceSecret && p.email);
+	const askRes = useUnifiedSteward
+		? await fetch(`${appBase}/v1/commands/send_chat`, {
+				method: 'POST',
+				headers: {
+					'content-type': 'application/json',
+					accept: 'text/event-stream',
+					authorization: `Bearer ${serviceSecret}`,
+					'x-lung-voice-email': p.email ?? ''
+				},
+				body: JSON.stringify({
+					session_id: sessionId,
+					steward: 'steward:fleet',
+					text: question
+				})
+			})
+		: await fetch(`${appBase}/api/ask/sessions/${sessionId}/messages`, {
+				method: 'POST',
+				headers: { 'content-type': 'application/json' },
+				body: JSON.stringify({ text: groundedPrompt })
+			});
 	if (!askRes.ok || !askRes.body) {
 		await tgApi(apiBase, botToken, 'sendMessage', {
 			chat_id: msg.chat.id,
@@ -354,6 +393,33 @@ async function handleStewardCommand(
 	const dec = new TextDecoder();
 	let buf = '';
 	let finalAnswer = '';
+	let lastEditMs = 0;
+	let lastStatus = '';
+
+	const pushLiveStatus = async (statusText: string) => {
+		const clean = statusText.trim().slice(0, 180);
+		if (!clean || clean === lastStatus) return;
+		const now = Date.now();
+		if (now - lastEditMs < 1100) return;
+		lastEditMs = now;
+		lastStatus = clean;
+		const line = `⏳ ${clean}`;
+		if (isPrivate && !editId) {
+			await tgApi(apiBase, botToken, 'sendRichMessageDraft', {
+				chat_id: msg.chat.id,
+				...threadOpt,
+				draft_id: draftId,
+				rich_message: { markdown: line }
+			});
+		} else if (editId) {
+			await tgApi(apiBase, botToken, 'editMessageText', {
+				chat_id: msg.chat.id,
+				message_id: editId,
+				text: line
+			});
+		}
+	};
+
 	while (true) {
 		const { done, value } = await reader.read();
 		if (done) break;
@@ -364,8 +430,19 @@ async function handleStewardCommand(
 			const dataLine = frame.split('\n').find((l) => l.startsWith('data:'));
 			if (!dataLine) continue;
 			try {
-				const ev = JSON.parse(dataLine.slice(5).trim()) as Record<string, unknown>;
-				if (ev.kind === 'assistant' && typeof ev.text === 'string') finalAnswer = ev.text.trim();
+				const raw = JSON.parse(dataLine.slice(5).trim()) as Record<string, unknown>;
+				const ev =
+					raw.event && typeof raw.event === 'object'
+						? (raw.event as Record<string, unknown>)
+						: raw;
+				const kind = typeof ev.kind === 'string' ? ev.kind : '';
+				if ((kind === 'status' || kind === 'thinking') && typeof ev.text === 'string') {
+					await pushLiveStatus(ev.text);
+				} else if (kind === 'toolStart' && typeof ev.tool === 'string') {
+					await pushLiveStatus(`Running ${ev.tool}…`);
+				} else if (kind === 'assistant' && typeof ev.text === 'string') {
+					finalAnswer = ev.text.trim();
+				}
 			} catch {
 				// ignore malformed frame
 			}
@@ -516,10 +593,11 @@ async function handleTextMessage(
 	// Role-gated `/steward [question]` for owner/admin/operator fleet oversight
 	if (text === '/steward' || text.startsWith('/steward ') || text.startsWith('/steward@')) {
 		const q = text.replace(/^\/steward(?:@\S+)?\s*/, '').trim();
-		await handleStewardCommand(q, msg, p, supaUrl, supaKey, botToken, apiBase, appBase, threadOpt);
+		await handleStewardCommand(q, msg, p, env, supaUrl, supaKey, botToken, apiBase, appBase, threadOpt);
 		return;
 	}
 	if (text === '/help') {
+		await ensureBotCommandsSynced(apiBase, botToken);
 		const helpMd = [
 			'### Available Commands',
 			'- Send any message directly to chat with the product assistant.',
@@ -794,6 +872,9 @@ export default {
 	},
 
 	async scheduled(_event: unknown, env: TelegramAdapterEnv): Promise<void> {
+		const botToken = await readSecret(env.TELEGRAM_BOT_TOKEN);
+		const apiBase = (env.TELEGRAM_API_BASE ?? 'https://api.telegram.org').trim();
+		if (botToken) await ensureBotCommandsSynced(apiBase, botToken);
 		await dispatchPendingAskNotices(env);
 	}
 };
