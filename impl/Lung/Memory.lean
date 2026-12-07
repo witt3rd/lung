@@ -2,6 +2,8 @@ import LungSpec.MemoryRun
 import LungSpec.MemoryWiring
 import LungSpec.MemoryTools
 import LungSpec.MemoryObs
+import LungSpec.MemoryRecallJudge
+import LungSpec.MemoryPromote
 import Lung.Http
 import Lung.Ports
 /-! `Lung.Memory`: the memory provider (`lung-memory/1`, `LungSpec.MemoryWire`) reached through the one HTTP request this repository has (`Lung.httpPost`, `substrate/http.c`): no new C, no new extern.
@@ -71,6 +73,22 @@ abbrev searchBanks : Post → MemoryPlan.Config → String → IO MemoryWire.Out
 /-- **Retain** a note (`MemoryPlan.Run.note`): the key makes a retry write nothing twice. -/
 abbrev retainNote : Post → MemoryPlan.Config → MemoryPlan.Note → IO MemoryWire.RetainOutcome :=
   MemoryRun.ioRetainNote
+
+/-- **Filter revoked recall candidates** (`MemoryPromote.filterRevoked`). -/
+abbrev filterRevoked : List MemoryPromote.RevokedEntry → List MemoryWire.Record → List MemoryWire.Record :=
+  MemoryPromote.filterRevoked
+
+/-- **Filter judged recall candidates** (`MemoryWiring.judgedRecallFilter`): removes revoked notes then applies `MemoryRecallJudge.injectedSet`. -/
+abbrev judgedFilter : MemoryWiring.JudgedRecallConfig → List MemoryWire.Record → List MemoryRecallJudge.CandidateAnswer → List MemoryWire.Record :=
+  MemoryWiring.judgedRecallFilter
+
+/-- **Render judged recall output** (`MemoryWiring.judgedRecallOutcome`): `none` when nothing survives, else admitted block. -/
+abbrev judgedOutcome : MemoryWiring.JudgedRecallConfig → Nat → List MemoryWire.Record → List MemoryRecallJudge.CandidateAnswer → Option String :=
+  MemoryWiring.judgedRecallOutcome
+
+/-- **Decode recall-judge answers** (`MemoryRecallJudge.answersOfReply`). -/
+abbrev judgedAnswers : String → List MemoryWire.Record → LeanJson.Compat.Json → List MemoryRecallJudge.CandidateAnswer :=
+  MemoryRecallJudge.answersOfReply
 
 /-! ## The two tools (slice 9, `LungSpec.MemoryTools`)
 

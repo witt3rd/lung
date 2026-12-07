@@ -27,6 +27,8 @@ import LungSpec.MemoryPlan
 import LungSpec.MemoryTools
 import LungSpec.MemoryWiring
 import LungSpec.MemoryRetain
+import LungSpec.MemoryRecallJudge
+import LungSpec.MemoryPromote
 import LungSpec.RecoverPlan
 import LungSpec.SessionRound
 import LungSpec.CoreMainRead
@@ -55,6 +57,18 @@ abbrev memoryWiring : IO (Except String (Option LungSpec.MemoryWiring.Wiring)) :
 /-- Append a record of the agent's own to the journal, when there is one. -/
 abbrev journalNote (j : Option Lung.Jnl.Journal) (e : Lung.Jnl.Entry) : IO Unit :=
   LungSpec.CoreMainRead.journalNoteM Lung.Jnl.Journal.append j e
+
+/-- **Filter revoked recall candidates** (`LungSpec.MemoryPromote.filterRevoked`). -/
+abbrev recallFilterRevoked : List LungSpec.MemoryPromote.RevokedEntry → List LungSpec.MemoryWire.Record → List LungSpec.MemoryWire.Record :=
+  Lung.Memory.filterRevoked
+
+/-- **Judged recall filter** (`LungSpec.MemoryWiring.judgedRecallFilter`): removes revoked `(bank, id)` entries then applies `MemoryRecallJudge.injectedSet`. -/
+abbrev recallJudgedFilter : LungSpec.MemoryWiring.JudgedRecallConfig → List LungSpec.MemoryWire.Record → List LungSpec.MemoryRecallJudge.CandidateAnswer → List LungSpec.MemoryWire.Record :=
+  Lung.Memory.judgedFilter
+
+/-- **Judged recall outcome** (`LungSpec.MemoryWiring.judgedRecallOutcome`): `none` when no candidate survives revocation + judging. -/
+abbrev recallJudgedOutcome : LungSpec.MemoryWiring.JudgedRecallConfig → Nat → List LungSpec.MemoryWire.Record → List LungSpec.MemoryRecallJudge.CandidateAnswer → Option String :=
+  Lung.Memory.judgedOutcome
 
 /-- **The recall of a commission or a round** (`LungSpec.MemoryWiring.recallBlock`, slice 7; `LUNG_MEMORY=1`), with `memory.call` accounting. -/
 abbrev recallFront (env : Lung.Interp.Env) (w : Option LungSpec.MemoryWiring.Wiring) (m : LungSpec.MemoryPlan.Moment) (msg : String) (key : Nat) : IO (Option (SEvent × Option String)) :=
