@@ -675,6 +675,90 @@ example : openWithLiftM (m := Except String) (base := Id) (fun _ => some "tok-1"
     .ok (.ok (some ⟨"http://127.0.0.1:4318", "lung-worker", some "OTLP_BEARER_TOKEN", 10000⟩)) :=
   openWithLiftM_some_ok _ _ sampleProf _ "OTLP_BEARER_TOKEN" "tok-1" rfl rfl rfl
 
+/-! ## Concrete `IO` sink handle & wrappers (`Handle`, `ioMkHandle`, `ioOpenWith`, `ioOpen?`) -/
+
+/-- OTLP HTTP/TLS sink handle: `exportBatch` posts a non-empty batch to `<endpoint>/v1/logs` and returns `.ok ()` on HTTP 2xx or `.error rawSubstrateTag` on failure (never throws). -/
+structure Handle where
+  cfg : Cfg
+  exportBatch : List TelemetryEvent.Event → IO (Except String Unit)
+
+/-- Build the batch-export boundary over `tr` with an already-resolved optional bearer token. -/
+def ioMkHandle (tr : TransportM IO) (cfg : Cfg) (bearer : Option String) : Handle :=
+  ⟨cfg, exportBatchWithM tr cfg bearer⟩
+
+/-- Open the OTLP sink from a host profile JSON: returns `.ok none` when `telemetry` or `telemetry.otlp` is absent/`false` (feature off by default), `.ok (some handle)` when configured (and any named `bearer_env` is set), or `.error refusal` (never containing a secret value). -/
+def ioOpenWith (tr : TransportM IO) (prof : Json) : IO (Except Refusal (Option Handle)) :=
+  openWithLiftM IO.getEnv tr Handle.mk prof
+
+/-- Open the OTLP sink over an injected `httpTransport` on the real HTTP/TLS substrate. -/
+def ioOpen? (httpTransport : TransportM IO) (prof : Json) : IO (Except Refusal (Option Handle)) :=
+  ioOpenWith httpTransport prof
+
+theorem ioMkHandle_eq (tr : TransportM IO) (cfg : Cfg) (bearer : Option String) :
+    ioMkHandle tr cfg bearer = ⟨cfg, exportBatchWithM tr cfg bearer⟩ := rfl
+
+theorem ioMkHandle_cfg (tr : TransportM IO) (cfg : Cfg) (bearer : Option String) :
+    (ioMkHandle tr cfg bearer).cfg = cfg := rfl
+
+theorem ioMkHandle_exportBatch (tr : TransportM IO) (cfg : Cfg) (bearer : Option String) :
+    (ioMkHandle tr cfg bearer).exportBatch = exportBatchWithM tr cfg bearer := rfl
+
+theorem ioOpenWith_eq (tr : TransportM IO) (prof : Json) :
+    ioOpenWith tr prof = openWithLiftM IO.getEnv tr Handle.mk prof := rfl
+
+theorem ioOpenWith_absent (tr : TransportM IO) :
+    ioOpenWith tr (Json.mkObj []) =
+      (do
+        let x ← (pure (Except.ok none) : IO (Except Refusal (Option (Cfg × Option String))))
+        match x with
+        | .error r => pure (.error r)
+        | .ok none => pure (.ok none)
+        | .ok (some (cfg, bearer)) => pure (.ok (some (Handle.mk cfg (exportBatchWithM tr cfg bearer))))) := rfl
+
+theorem ioOpenWith_ofProfile_err (tr : TransportM IO) (prof : Json) (r : Refusal)
+    (h : Cfg.ofProfile prof = .error r) :
+    ioOpenWith tr prof =
+      (do
+        let x ← (pure (Except.error r) : IO (Except Refusal (Option (Cfg × Option String))))
+        match x with
+        | .error r => pure (.error r)
+        | .ok none => pure (.ok none)
+        | .ok (some (cfg, bearer)) => pure (.ok (some (Handle.mk cfg (exportBatchWithM tr cfg bearer))))) := by
+  simp [ioOpenWith, openWithLiftM, openWithTransportM, openWithM, openPlanM, h]
+
+theorem ioOpen?_eq (httpTransport : TransportM IO) (prof : Json) :
+    ioOpen? httpTransport prof = ioOpenWith httpTransport prof := rfl
+
+theorem ioOpen?_absent (httpTransport : TransportM IO) :
+    ioOpen? httpTransport (Json.mkObj []) = ioOpenWith httpTransport (Json.mkObj []) := rfl
+
+theorem ioOpen?_ofProfile_err (httpTransport : TransportM IO) (prof : Json) (r : Refusal)
+    (h : Cfg.ofProfile prof = .error r) :
+    ioOpen? httpTransport prof =
+      (do
+        let x ← (pure (Except.error r) : IO (Except Refusal (Option (Cfg × Option String))))
+        match x with
+        | .error r => pure (.error r)
+        | .ok none => pure (.ok none)
+        | .ok (some (cfg, bearer)) => pure (.ok (some (Handle.mk cfg (exportBatchWithM httpTransport cfg bearer))))) :=
+  ioOpenWith_ofProfile_err httpTransport prof r h
+
+-- Non-vacuity witnesses for `ioMkHandle`, `ioOpenWith`, and `ioOpen?`
+example (tr : TransportM IO) (cfg : Cfg) :
+    (ioMkHandle tr cfg none).cfg = cfg ∧
+    ioOpenWith tr (Json.mkObj []) = openWithLiftM IO.getEnv tr Handle.mk (Json.mkObj []) ∧
+    ioOpenWith tr (Json.mkObj [("telemetry", Json.bool true)]) =
+      (do
+        let x ← (pure (Except.error (.badValue "telemetry")) : IO (Except Refusal (Option (Cfg × Option String))))
+        match x with
+        | .error r => pure (.error r)
+        | .ok none => pure (.ok none)
+        | .ok (some (cfg, bearer)) => pure (.ok (some (Handle.mk cfg (exportBatchWithM tr cfg bearer))))) ∧
+    ioOpen? tr (Json.mkObj []) = ioOpenWith tr (Json.mkObj []) :=
+  ⟨ioMkHandle_cfg tr cfg none, ioOpenWith_eq tr (Json.mkObj []),
+   ioOpenWith_ofProfile_err tr _ (.badValue "telemetry") rfl,
+   ioOpen?_absent tr⟩
+
 -- Non-vacuity witnesses for `exportBatchM`
 private def sampleCfg : Cfg := ⟨"http://127.0.0.1:4318", "lung-worker", none, 5000⟩
 example : exportBatchM (m := Id) (fun _ => .error "down") sampleCfg none [] = .ok () := rfl
