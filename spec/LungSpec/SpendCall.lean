@@ -1,4 +1,5 @@
 import LeanJson.Compat
+import LungSpec.HttpPlan
 import LungSpec.SpendRead
 import LungSpec.JudgeRead
 import VbmLlm.OpenAI.Response
@@ -13,10 +14,10 @@ import VbmLlm.OpenAI.Response
 * **The judgements of a reply** (`judgments`): the two answers of a decoded reply; with no reply, the reading of a reply that carries nothing (every question `failed`).
 * **The usage the audit record carries** (`auditUsage`) and **the audit record itself** (`auditRecord`): the set `spend`, the answers, the usage of the reply (none, when no reply) and the hash of the state.
 * **The decision after the answers** (`settle`): the extensions taken and the decision, from the two answers of the set.
-* **The checkpoint/judge orchestration** (`Ctx`, `afterReplyM`, `ioAfterReply`): the monadic step after a reply over pure effect ports (`readConfig`, `sendJudge`, `readTrailPath`, `appendRecord`, `sha256Hex`) and the `IO` wrapper binding `JudgeRead.ioConfig`, `JudgeRead.ioSend`, `JudgeRead.ioTrailPath`, and `JudgeRead.ioAppendRecord`.
+* **The checkpoint/judge orchestration** (`Ctx`, `afterReplyM`, `ioAfterReply`, `ioAfterReplyC`): the monadic step after a reply over pure effect ports (`readConfig`, `sendJudge`, `readTrailPath`, `appendRecord`, `sha256Hex`) and the `IO` wrappers binding `JudgeRead.ioConfig`, `JudgeRead.ioSend`, `JudgeRead.ioTrailPath`, and `JudgeRead.ioAppendRecord` (with `ioAfterReplyC` taking a 5-argument `httpPostC` with cancel fd and filling `HttpPlan.cancelNone` in spec so `Lung.Spend.afterReply` needs no eta-expanded lambda).
 * **Concrete `IO` / spec wrappers** (`ioRecentText`, `ioStopSay`, `ioIntentOf`, `ioStopOutcome`): direct spec-side wrappers so `Lung.Spend` is pure `abbrev`s.
 
-Proved, each beside a non-vacuity witness: `usageOf_none`, `usageOf_some`, `state_keys`, `stopSay_eq`, `callOf_none`, `callOf_zero`, `callOf_some`, `callOf_none_iff`, `judgments_none`, `judgments_some`, `judgments_names`, `auditUsage_none`, `auditUsage_some`, `auditRecord_set`, `auditRecord_hash`, `settle_fst`, `settle_snd`, `settle_empty`, `settle_fuse`, `afterReplyM_none`, `afterReplyM_non_ask`, `afterReplyM_ask_no_bound`, `afterReplyM_ask_call_none`, `afterReplyM_ask_call_fuse`, `ioAfterReply_eq`, `ioAfterReply_none`, `ioAfterReply_non_ask`, `ioRecentText_eq`, `ioStopSay_eq`, `ioIntentOf_eq`, `ioStopOutcome_eq`, `ioStopOutcome_ok`.
+Proved, each beside a non-vacuity witness: `usageOf_none`, `usageOf_some`, `state_keys`, `stopSay_eq`, `callOf_none`, `callOf_zero`, `callOf_some`, `callOf_none_iff`, `judgments_none`, `judgments_some`, `judgments_names`, `auditUsage_none`, `auditUsage_some`, `auditRecord_set`, `auditRecord_hash`, `settle_fst`, `settle_snd`, `settle_empty`, `settle_fuse`, `afterReplyM_none`, `afterReplyM_non_ask`, `afterReplyM_ask_no_bound`, `afterReplyM_ask_call_none`, `afterReplyM_ask_call_fuse`, `ioAfterReply_eq`, `ioAfterReply_none`, `ioAfterReply_non_ask`, `ioAfterReplyC_eq`, `ioAfterReplyC_none`, `ioAfterReplyC_non_ask`, `ioRecentText_eq`, `ioStopSay_eq`, `ioIntentOf_eq`, `ioStopOutcome_eq`, `ioStopOutcome_ok`.
 
 Not proved: that the audit record's content or the judge's answers are right (those are the judge's and `LungSpec.JudgeRun`'s). -/
 namespace LungSpec.SpendCall
@@ -376,6 +377,18 @@ def ioAfterReply
     sha256Hex
     settings c intent recent usage reported
 
+/-- **Concrete `IO` money step after one reply** over a 5-argument `httpPostC` port (taking a cancel fd), passing
+`HttpPlan.cancelNone` in the spec so `Lung.Spend.afterReply` needs no eta-expanded lambda. -/
+def ioAfterReplyC
+    (httpPostC : String → String → String → UInt32 → UInt32 → IO String)
+    (appendDurable : String → ByteArray → IO Unit)
+    (sha256Hex : String → String)
+    (settings : Option SpendRun.Settings) (c : Ctx) (intent recent : String)
+    (usage : Option Spend.Usage) (reported : Option LeanJson.Number) : IO (Ctx × Spend.Step) :=
+  ioAfterReply
+    (fun url key body timeoutMs => httpPostC url key body timeoutMs HttpPlan.cancelNone)
+    appendDurable sha256Hex settings c intent recent usage reported
+
 /-- **The last events of the run, as text for the model to read**: delegates to `SpendRead.recentText`. -/
 def ioRecentText (msgs : Array Stored.Msg) : String :=
   SpendRead.recentText msgs
@@ -431,6 +444,41 @@ theorem ioAfterReply_non_ask
       pure ({ account := step.account, k := c.k }, step.plan) :=
   afterReplyM_non_ask _ _ _ _ _ st c intent recent usage reported hna
 
+/-- `ioAfterReplyC` delegates directly to `ioAfterReply` with `HttpPlan.cancelNone`. -/
+theorem ioAfterReplyC_eq
+    (httpPostC : String → String → String → UInt32 → UInt32 → IO String)
+    (appendDurable : String → ByteArray → IO Unit)
+    (sha256Hex : String → String)
+    (settings : Option SpendRun.Settings) (c : Ctx) (intent recent : String)
+    (usage : Option Spend.Usage) (reported : Option LeanJson.Number) :
+    ioAfterReplyC httpPostC appendDurable sha256Hex settings c intent recent usage reported =
+      ioAfterReply
+        (fun url key body timeoutMs => httpPostC url key body timeoutMs HttpPlan.cancelNone)
+        appendDurable sha256Hex settings c intent recent usage reported := rfl
+
+/-- When `settings` is `none`, `ioAfterReplyC` performs no effects, keeps `c` unchanged, and returns `SpendRead.idle`. -/
+theorem ioAfterReplyC_none
+    (httpPostC : String → String → String → UInt32 → UInt32 → IO String)
+    (appendDurable : String → ByteArray → IO Unit)
+    (sha256Hex : String → String)
+    (c : Ctx) (intent recent : String)
+    (usage : Option Spend.Usage) (reported : Option LeanJson.Number) :
+    ioAfterReplyC httpPostC appendDurable sha256Hex none c intent recent usage reported =
+      pure (c, SpendRead.idle) := rfl
+
+/-- When `step.plan ≠ .ask`, `ioAfterReplyC` performs no judge effects, keeps `c.k`, and returns `step.plan`. -/
+theorem ioAfterReplyC_non_ask
+    (httpPostC : String → String → String → UInt32 → UInt32 → IO String)
+    (appendDurable : String → ByteArray → IO Unit)
+    (sha256Hex : String → String)
+    (st : SpendRun.Settings) (c : Ctx) (intent recent : String)
+    (usage : Option Spend.Usage) (reported : Option LeanJson.Number)
+    (hna : (SpendRun.afterReply st c.k c.account usage reported).plan ≠ .ask) :
+    ioAfterReplyC httpPostC appendDurable sha256Hex (some st) c intent recent usage reported =
+      let step := SpendRun.afterReply st c.k c.account usage reported
+      pure ({ account := step.account, k := c.k }, step.plan) :=
+  ioAfterReply_non_ask _ appendDurable sha256Hex st c intent recent usage reported hna
+
 /-- `ioRecentText` equals `SpendRead.recentText`. -/
 theorem ioRecentText_eq (msgs : Array Stored.Msg) :
     ioRecentText msgs = SpendRead.recentText msgs := rfl
@@ -453,11 +501,14 @@ theorem ioStopOutcome_ok (r : Spend.StopReason) :
   let h := SpendRun.stopOutcome_ok r
   ⟨h.1, h.2.1⟩
 
-/-- Non-vacuity witness: `ioAfterReply_none`, `ioRecentText_eq`, `ioStopSay_eq`, `ioIntentOf_eq`, and `ioStopOutcome_ok` hold on concrete inputs. -/
+/-- Non-vacuity witness: `ioAfterReply_none`, `ioAfterReplyC_none`, `ioRecentText_eq`, `ioStopSay_eq`, `ioIntentOf_eq`, and `ioStopOutcome_ok` hold on concrete inputs. -/
 example (httpPost : String → String → String → UInt32 → IO String)
+    (httpPostC : String → String → String → UInt32 → UInt32 → IO String)
     (appendDurable : String → ByteArray → IO Unit)
     (sha256Hex : String → String) :
     ioAfterReply httpPost appendDurable sha256Hex none Ctx.initial "task" "recent" none none =
+      pure (Ctx.initial, SpendRead.idle) ∧
+    ioAfterReplyC httpPostC appendDurable sha256Hex none Ctx.initial "task" "recent" none none =
       pure (Ctx.initial, SpendRead.idle) ∧
     ioRecentText #[] = SpendRead.recentText #[] ∧
     ioStopSay .fuse = "[spend] the run stops: " ++ SpendRun.stopReason .fuse ∧
@@ -465,6 +516,7 @@ example (httpPost : String → String → String → UInt32 → IO String)
     (ioStopOutcome .fuse).tag = VbmWork.Tag.blocked ∧
     (ioStopOutcome .fuse).ok = true :=
   ⟨ioAfterReply_none httpPost appendDurable sha256Hex Ctx.initial "task" "recent" none none,
+   ioAfterReplyC_none httpPostC appendDurable sha256Hex Ctx.initial "task" "recent" none none,
    ioRecentText_eq #[],
    ioStopSay_eq .fuse,
    ioIntentOf_eq #[] [],

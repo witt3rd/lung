@@ -63,11 +63,11 @@ abbrev trail : IO String := Lung.Judge.trailPath
 /-- **The judgements of a checkpoint**: delegates to `LungSpec.SpendCall.judgments`. -/
 abbrev judgments : Option Json → List (String × Judge.Judgment) := LungSpec.SpendCall.judgments
 
-/-- **What the run does after one reply**, binding OS/substrate ports to `LungSpec.SpendCall.ioAfterReply`. -/
+/-- **What the run does after one reply**, binding OS/substrate ports to `LungSpec.SpendCall.ioAfterReplyC`. -/
 abbrev afterReply : Option LungSpec.SpendRun.Settings → Ctx → String → String →
     Option LungSpec.Spend.Usage → Option VbmLlm.Amount → IO (Ctx × LungSpec.Spend.Step) :=
-  LungSpec.SpendCall.ioAfterReply
-    (fun url key body timeoutMs => Lung.httpPost url key body timeoutMs)
+  LungSpec.SpendCall.ioAfterReplyC
+    @Lung.httpPost
     Lung.appendDurable
     Lung.sha256Hex
 
