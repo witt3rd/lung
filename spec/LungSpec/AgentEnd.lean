@@ -1,6 +1,7 @@
 import VbmWork
 import LungSpec.CallNumbers
 import LungSpec.CallTotals
+import LungSpec.JournalOpen
 import LungSpec.Outcome
 import LungSpec.SessionRound
 /-! # What the harness does with a finished run, decided from its typed end alone (the orchestrator's agent port)
@@ -226,5 +227,67 @@ example (hp : LungSpec.Session.endReads (.done [])) :
   change (fun e => e.outcome) <$> readEndM (m := Id) (fun _ _ => pure ((), #[LungSpec.Outcome.record (.done [])])) "j" true none = pure (some (.done [])) ∧
          (fun e => e.outcome) <$> readEndM (m := Id) (fun _ _ => pure ((), #[LungSpec.Session.roundRecord (.done [])])) "j" true none = pure (some (.done []))
   exact ⟨ha, by rw [hb, h3]⟩
+
+/-- **Open a journal read-only in `IO`** using `LungSpec.SignRead` key lookup (`ioKeyFor`, `ioLoadKey`),
+`VbmJournal.Shims.real`, and an unfenced `ioFileLog` at `journal` (never locking or writing a live run's journal). -/
+def ioOpenReadOnly (journal : String) (keyHome : Option String := none) :
+    IO (LungSpec.JournalOpen.Journal IO (ExceptT String IO) (IO.Ref VbmJournal.St) × Array LungSpec.Entry) :=
+  LungSpec.JournalOpen.ioJournalOpen
+    LungSpec.SignRead.ioKeyFor
+    LungSpec.SignRead.ioLoadKey
+    VbmJournal.Shims.real
+    (LungSpec.JournalOpen.ioFileLog
+      LungSpec.SignRead.ioKeyFor
+      LungSpec.SignRead.ioLoadKey
+      VbmJournal.Shims.real
+      journal)
+    (some journal) (writer := false) (keyHome := keyHome)
+
+/-- **Read a run's end from its journal in `IO`.** `round` chooses which end the harness asks for: `true` the run's end if present else
+the LAST round end of a session, `false` the run's end only (round ends are ignored). The journal is opened read-only via `ioOpenReadOnly`,
+so a live run's journal is never locked or written. -/
+def ioReadEnd (journal : String) (round : Bool) (keyHome : Option String := none) : IO End :=
+  readEndM (fun j kh => ioOpenReadOnly j kh) journal round keyHome
+
+/-- `ioOpenReadOnly` opens the unfenced file log read-only via `JournalOpen.ioJournalOpen` and `SignRead`. -/
+theorem ioOpenReadOnly_eq (journal : String) (keyHome : Option String) :
+    ioOpenReadOnly journal keyHome =
+      LungSpec.JournalOpen.ioJournalOpen
+        LungSpec.SignRead.ioKeyFor
+        LungSpec.SignRead.ioLoadKey
+        VbmJournal.Shims.real
+        (LungSpec.JournalOpen.ioFileLog
+          LungSpec.SignRead.ioKeyFor
+          LungSpec.SignRead.ioLoadKey
+          VbmJournal.Shims.real
+          journal)
+        (some journal) (writer := false) (keyHome := keyHome) := rfl
+
+/-- `ioReadEnd` delegates directly to `readEndM` with `ioOpenReadOnly`. -/
+theorem ioReadEnd_eq (journal : String) (round : Bool) (keyHome : Option String) :
+    ioReadEnd journal round keyHome = readEndM (fun j kh => ioOpenReadOnly j kh) journal round keyHome := rfl
+
+/-- `ioReadEnd` binds `ioOpenReadOnly` and returns `endOf round` over the journal's entries without inspecting the handle. -/
+theorem ioReadEnd_bind (journal : String) (round : Bool) (keyHome : Option String) :
+    ioReadEnd journal round keyHome =
+      (do let (_, entries) ← ioOpenReadOnly journal keyHome; pure (endOf round entries.toList)) := rfl
+
+/-- Non-vacuity: `ioOpenReadOnly_eq`, `ioReadEnd_eq`, and `ioReadEnd_bind` hold for concrete arguments. -/
+example :
+    ioOpenReadOnly "j" none =
+      LungSpec.JournalOpen.ioJournalOpen
+        LungSpec.SignRead.ioKeyFor
+        LungSpec.SignRead.ioLoadKey
+        VbmJournal.Shims.real
+        (LungSpec.JournalOpen.ioFileLog
+          LungSpec.SignRead.ioKeyFor
+          LungSpec.SignRead.ioLoadKey
+          VbmJournal.Shims.real
+          "j")
+        (some "j") (writer := false) (keyHome := none) ∧
+    ioReadEnd "j" false none = readEndM (fun j kh => ioOpenReadOnly j kh) "j" false none ∧
+    ioReadEnd "j" true (some "/h") =
+      (do let (_, entries) ← ioOpenReadOnly "j" (some "/h"); pure (endOf true entries.toList)) :=
+  ⟨ioOpenReadOnly_eq "j" none, ioReadEnd_eq "j" false none, ioReadEnd_bind "j" true (some "/h")⟩
 
 end LungSpec.AgentEnd
