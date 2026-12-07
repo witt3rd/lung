@@ -1,20 +1,15 @@
 import LungSpec.MeshPlan
 /-! # The run's knobs, read once, first
 
-Thin IO wrapper over `LungSpec.Mesh.getVarM` and `LungSpec.Mesh.loadVarsM`. -/
+Thin `abbrev` over `LungSpec.Mesh.ioGetVar` and `LungSpec.Mesh.ioLoadVars`. -/
 namespace Lung
 
 abbrev Vars := LungSpec.Mesh.LoadedVars
 
-def Vars.get (v : Vars) (k : String) : IO (Option String) :=
-  LungSpec.Mesh.getVarM (fun x => (IO.getEnv x : IO (Option String))) v.mesh k
+abbrev Vars.get : Vars → String → IO (Option String) :=
+  LungSpec.Mesh.ioGetVar
 
-def Vars.load : IO Vars :=
-  LungSpec.Mesh.loadVarsM
-    (fun x => (IO.getEnv x : IO (Option String)))
-    (fun p => IO.FS.readFile p)
-    (do pure (← IO.currentDir).toString)
-    (fun d => IO.FS.createDirAll d)
-    (fun why => throw (IO.userError why))
+abbrev Vars.load : IO Vars :=
+  LungSpec.Mesh.ioLoadVars
 
 end Lung

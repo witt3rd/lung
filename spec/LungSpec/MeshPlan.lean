@@ -262,4 +262,43 @@ example : getVarM (m := Id) (fun _ => some "override") [("LUNG_MODEL", "mesh-m")
 example : getVarM (m := Id) (fun _ => none) [("LUNG_MODEL", "mesh-m")] "LUNG_MODEL" = some "mesh-m" := rfl
 example : loadVarsM (m := Id) (fun _ => none) (fun _ => "") "" (fun _ => ()) (fun _ => {}) = {} := rfl
 
+/-! ## Concrete `IO` wrappers (`ioGetVar`, `ioLoadVars`) -/
+
+/-- Concrete `IO` knob reader over `IO.getEnv` and `getVarM`. -/
+def ioGetVar (v : LoadedVars) (k : String) : IO (Option String) :=
+  getVarM (fun x => (IO.getEnv x : IO (Option String))) v.mesh k
+
+/-- Concrete `IO` mesh loader over `IO.getEnv`, `IO.FS.readFile`, `IO.currentDir`, `IO.FS.createDirAll`, and `IO.userError`. -/
+def ioLoadVars : IO LoadedVars :=
+  loadVarsM
+    (fun x => (IO.getEnv x : IO (Option String)))
+    (fun p => IO.FS.readFile p)
+    (do pure (← IO.currentDir).toString)
+    (fun d => IO.FS.createDirAll d)
+    (fun why => throw (IO.userError why))
+
+/-- **`ioGetVar` delegates directly to `getVarM` over `IO.getEnv`.** -/
+theorem ioGetVar_eq (v : LoadedVars) (k : String) :
+    ioGetVar v k = getVarM (fun x => (IO.getEnv x : IO (Option String))) v.mesh k := rfl
+
+/-- **`ioLoadVars` delegates directly to `loadVarsM` over the standard `IO` hooks.** -/
+theorem ioLoadVars_eq :
+    ioLoadVars = loadVarsM
+      (fun x => (IO.getEnv x : IO (Option String)))
+      (fun p => IO.FS.readFile p)
+      (do pure (← IO.currentDir).toString)
+      (fun d => IO.FS.createDirAll d)
+      (fun why => throw (IO.userError why)) := rfl
+
+/-- Non-vacuity witness: `ioGetVar_eq` and `ioLoadVars_eq` hold for concrete `LoadedVars` and `k`. -/
+example : ioGetVar { mesh := [("LUNG_MODEL", "m")] } "LUNG_MODEL" =
+    getVarM (fun x => (IO.getEnv x : IO (Option String))) [("LUNG_MODEL", "m")] "LUNG_MODEL" ∧
+    ioLoadVars = loadVarsM
+      (fun x => (IO.getEnv x : IO (Option String)))
+      (fun p => IO.FS.readFile p)
+      (do pure (← IO.currentDir).toString)
+      (fun d => IO.FS.createDirAll d)
+      (fun why => throw (IO.userError why)) :=
+  ⟨ioGetVar_eq _ _, ioLoadVars_eq⟩
+
 end LungSpec.Mesh
