@@ -18,10 +18,6 @@ abbrev onlyIf {α : Type} : Bool → IO α → α → IO α :=
 abbrev die : Nat → IO Unit :=
   LungSpec.InterpStep.dieM IO.eprintln IO.Process.exit
 
-private def runGitStatus (wd : String) : IO String := do
-  let o ← IO.Process.output { cmd := "git", args := #["-C", wd, "status", "--porcelain"] }
-  pure o.stdout
-
 private abbrev hooks (e : Env) :
     LungSpec.InterpStep.InterpHooks IO
       Lung.Py.Sandbox Lung.Verifier.Cfg Lung.Ports.ToolPort Lung.InboxPort.Backend
@@ -41,11 +37,14 @@ private abbrev hooks (e : Env) :
     e.session
     e.outcomes
     e.crashAfter
-    e.journal.isSome
-    (fun k => (IO.getEnv k : IO (Option String)))
-    (fun sb c => do let r ← sb.strike c; pure (r.ok, r.render))
-    (fun g => g.workdir)
-    runGitStatus
+    e.journal
+    Lung.Jnl.Journal.append
+    IO.getEnv
+    Lung.Py.Sandbox.strike
+    LungSpec.PyStrike.Reply.ok
+    LungSpec.PyStrike.Reply.render
+    (·.workdir)
+    (fun cmd args => do let o ← IO.Process.output { cmd, args }; pure o.stdout)
     Lung.Verifier.check
     e.store
     IO.eprintln
@@ -60,17 +59,16 @@ private abbrev hooks (e : Env) :
     (fun t x => { x with tools := x.tools.merge t })
     e.pump
     pumpId
-    (fun ib id text => ib.send id text)
-    (fun ib => ib.list)
+    Lung.InboxPort.Backend.send
+    Lung.InboxPort.Backend.list
     LungSpec.InboxFiles.Item.id
     LungSpec.InboxFiles.Item.text
     e.seen
-    (fun ib id => ib.ack id)
+    Lung.InboxPort.Backend.ack
     e.reminders
     e.reported
-    (fun en => do if let some j := e.journal then j.append en)
-    (·.lastUsage)
-    (·.lastReported)
+    Stats.lastUsage
+    Stats.lastReported
     Lung.Native.render
     Lung.Spend.recentText
     e.money
@@ -79,8 +77,6 @@ private abbrev hooks (e : Env) :
     e.persisted
     IO.Process.exit
     e.stop
-    ST.Ref.get
-    ST.Ref.set
     (callModel e)
     (note e)
     (fun ms x => { x with gateMs := x.gateMs + ms })
