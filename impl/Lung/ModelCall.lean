@@ -3,13 +3,31 @@ import Lung.Env
 import Lung.Instances
 /-! # The model-call handler (decision 0007): one call, answered by events
 
-Thin I/O port binding over `LungSpec.ModelCallPlan`: `ioStoreCalls` and `ioCallModelOfLimits`
+Thin I/O port binding over `LungSpec.ModelCallPlan`: `ioStoreCalls` and `ioCallModelWithStats`
 hold all orchestration, `IO` hook assembly, request-body encoding, error classification, context
 rendering, and limits/environment wiring; this file only binds `Env` (`Lung.Instances.offActive`,
-`Lung.Llm.chatReplyW`, `Lung.Reasoning.record`, `note`, `put`, and `Stats` accessors). -/
+`Lung.Llm.chatReplyW`, `Lung.Reasoning.record`, `note`, `put`, and `statsAdapter`). -/
 open LungSpec LungSpec.System LungSpec.ModelCallPlan
 
 namespace Lung.Interp
+
+/-- `StatsAdapter` for `Lung.Interp.Stats`, delegating `StatsSnap` projection and intake,
+post-call, and reply updates to `LungSpec.ModelCallPlan.StatsAdapter`. -/
+def statsAdapter : StatsAdapter Stats where
+  prevCtx := Stats.prevCtx
+  prevEpoch := Stats.prevEpoch
+  breaks := Stats.breaks
+  lastEnd := Stats.lastEnd
+  gateMs := Stats.gateMs
+  tools := Stats.tools
+  drift := Stats.drift
+  calls := Stats.calls
+  prompt := Stats.prompt
+  cached := Stats.cached
+  setIntake := fun x prevCtx prevEpoch breaks => { x with prevCtx, prevEpoch, breaks }
+  setPostCall := fun x lastEnd tools gateMs => { x with lastEnd, tools, gateMs }
+  applyReply := fun x lastUsage lastReported drift calls prompt cached =>
+    { x with lastUsage, lastReported, drift, calls, prompt, cached }
 
 /-- The machine's calls for the calls the provider made, delegating to
 `LungSpec.ModelCallPlan.ioStoreCalls`. -/
@@ -18,21 +36,11 @@ abbrev storeCalls :
   ioStoreCalls
 
 /-- One model call, delegating orchestration and hook/limits wiring to
-`LungSpec.ModelCallPlan.ioCallModelOfLimits`. -/
+`LungSpec.ModelCallPlan.ioCallModelWithStats`. -/
 def callModel (e : Env) (req : LlmReq) : IO (List SEvent) :=
-  ioCallModelOfLimits
+  ioCallModelWithStats
+    statsAdapter
     e.stats
-    (fun sx => ⟨sx.prevCtx, sx.prevEpoch, sx.breaks, sx.lastEnd, sx.gateMs, sx.tools⟩)
-    (fun prevCtx prevEpoch breaks x => { x with prevCtx, prevEpoch, breaks })
-    (fun tEnd x => { x with lastEnd := tEnd, tools := .none, gateMs := 0 })
-    (fun act x =>
-      { x with
-        lastUsage := act.lastUsage
-        lastReported := act.lastReported
-        drift := x.drift + act.driftDelta
-        calls := x.calls + act.callsDelta
-        prompt := x.prompt + act.promptDelta
-        cached := x.cached + act.cachedDelta })
     Lung.Instances.offActive
     Lung.Llm.chatReplyW
     (note e)
