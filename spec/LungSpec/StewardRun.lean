@@ -1115,10 +1115,10 @@ def encodePlanPoolBody (wi : WakeInput) (ini : InitiativeMeta) (taskId replyTo :
       s!"DEPENDENCY DEADLOCK DETECTED: Ready items are blocked on non-ready/non-in-flight upstream deps in lung.item_deps: {formatDeadlockedPairs deadlockedPairs}. Plan concrete remediation items (unblock, replace, or rewire these dependencies) instead of duplicating prior waves. "
   let intent :=
     modePrefix ++ deadlockPrefix ++
-    s!"Plan the next wave of bite-sized (~150-line) ready items for active initiative '{ini.slug}' (initiative_id={ini.initiativeId}, project_id={wi.projectId}, goal='{ini.goalSlug}': {ini.goalTitle}). " ++
+    s!"FEATURE-FIRST PARALLEL DAG PLANNING for active initiative '{ini.slug}' (initiative_id={ini.initiativeId}, project_id={wi.projectId}, goal='{ini.goalSlug}': {ini.goalTitle}). " ++
     s!"Initiative title: {ini.title}. Summary: {ini.summary}. Next step: {ini.nextStep} ({ini.nextStepNote}). " ++
-    s!"Every item must have a direct line of sight to the Goal and its Key Results (vertical-slice runtime/UI/API work preferred over unwired specs). " ++
-    s!"If done or blocked externally, write items=[] (auto-completes); never invent busywork. Else factor ~150-line file-disjoint items into a typed JSON plan file at '{planPath}' (leave it in the worktree and call finish(done); do NOT run git commit — .git is read-only and the harness commits and lands your diff) with schema " ++
+    s!"Act as a tech lead: select the SINGLE highest-impact unshipped end-to-end deliverable advancing the Goal and Key Results, and decompose THAT deliverable into a tight 3-5 item parallelizable vertical-slice DAG (contract/schema -> parallel server/core + UI/surface -> route/integration wiring) where concurrent items have DISJOINT files so multiple workers swarm the same feature in parallel and land it end-to-end. " ++
+    s!"Keep each individual worker slice focused (~150-300 lines), NEVER scatter waves across unrelated micro-polish or utility refactors while high-value deliverables remain open, and if all deliverables are landed or blocked externally write items=[] (idle is healthy). Write the typed JSON plan file at '{planPath}' (leave it in the worktree and call finish(done); do NOT run git commit — .git is read-only and the harness commits and lands your diff) with schema " ++
     "{\"initiative_id\": \"<uuid>\", \"initiative_slug\": \"<slug>\", \"assessment\": {\"current_state\": \"<concise state>\", \"rationale\": \"<why this wave>\", \"priorities\": \"<what is prioritized>\", \"risks\": \"<key risks>\"}, \"items\": [{\"slug\": \"<slug>\", \"title\": \"<title>\", \"files\": [\"<path>\"], \"deps\": [\"<dep-slug>\"], \"priority\": 0, \"initiative_slug\": \"<optional-item-initiative-slug>\"}]} so lung-steward imports them into lung.items on wake."
   let doneWhen := s!"Typed JSON plan file {planPath} written in the worktree for initiative {ini.slug} (harness commits and lands it), zero warnings, Tier 1 green"
   let base : List (String × Json) := [
@@ -1136,7 +1136,8 @@ def encodePlanPoolBody (wi : WakeInput) (ini : InitiativeMeta) (taskId replyTo :
     ("class", .str "impl"),
     ("needs", Json.arr #[.str "lean"]),
     ("retries", toJson 1),
-    ("task_kind", .str "plan_wave")
+    ("task_kind", .str "plan_wave"),
+    ("route_class", .str "frontier")
   ]
   let goalF := if ini.goalSlug == "" then [] else [("goal", .str ini.goalSlug)]
   let initF := [("initiative", .str ini.slug)]
@@ -1174,7 +1175,8 @@ def encodeDecomposePlanPoolBody (wi : WakeInput) (ini : InitiativeMeta) (item : 
     ("class", .str "impl"),
     ("needs", Json.arr #[.str "lean"]),
     ("retries", toJson 1),
-    ("task_kind", .str "plan_wave")
+    ("task_kind", .str "plan_wave"),
+    ("route_class", .str "frontier")
   ]
   let goalF := if ini.goalSlug == "" then [] else [("goal", .str ini.goalSlug)]
   let initF := [("initiative", .str ini.slug)]
@@ -4159,26 +4161,26 @@ theorem decode_encodePlanPoolBody (wi : WakeInput) (ini : InitiativeMeta) (taskI
     (hproj : WorkItem.validProject (stewardProjectSlug wi.wake.steward) = true) :
     WorkItem.decode (encodePlanPoolBody wi ini taskId replyTo) =
       .ok { intent :=
-              s!"Plan the next wave of bite-sized (~150-line) ready items for active initiative '{ini.slug}' (initiative_id={ini.initiativeId}, project_id={wi.projectId}, goal='{ini.goalSlug}': {ini.goalTitle}). " ++
+              s!"FEATURE-FIRST PARALLEL DAG PLANNING for active initiative '{ini.slug}' (initiative_id={ini.initiativeId}, project_id={wi.projectId}, goal='{ini.goalSlug}': {ini.goalTitle}). " ++
               s!"Initiative title: {ini.title}. Summary: {ini.summary}. Next step: {ini.nextStep} ({ini.nextStepNote}). " ++
-              s!"Every item must have a direct line of sight to the Goal and its Key Results (vertical-slice runtime/UI/API work preferred over unwired specs). " ++
-              s!"If done or blocked externally, write items=[] (auto-completes); never invent busywork. Else factor ~150-line file-disjoint items into a typed JSON plan file at '{planFilePath taskId}' (leave it in the worktree and call finish(done); do NOT run git commit — .git is read-only and the harness commits and lands your diff) with schema " ++
+              s!"Act as a tech lead: select the SINGLE highest-impact unshipped end-to-end deliverable advancing the Goal and Key Results, and decompose THAT deliverable into a tight 3-5 item parallelizable vertical-slice DAG (contract/schema -> parallel server/core + UI/surface -> route/integration wiring) where concurrent items have DISJOINT files so multiple workers swarm the same feature in parallel and land it end-to-end. " ++
+              s!"Keep each individual worker slice focused (~150-300 lines), NEVER scatter waves across unrelated micro-polish or utility refactors while high-value deliverables remain open, and if all deliverables are landed or blocked externally write items=[] (idle is healthy). Write the typed JSON plan file at '{planFilePath taskId}' (leave it in the worktree and call finish(done); do NOT run git commit — .git is read-only and the harness commits and lands your diff) with schema " ++
               "{\"initiative_id\": \"<uuid>\", \"initiative_slug\": \"<slug>\", \"assessment\": {\"current_state\": \"<concise state>\", \"rationale\": \"<why this wave>\", \"priorities\": \"<what is prioritized>\", \"risks\": \"<key risks>\"}, \"items\": [{\"slug\": \"<slug>\", \"title\": \"<title>\", \"files\": [\"<path>\"], \"deps\": [\"<dep-slug>\"], \"priority\": 0, \"initiative_slug\": \"<optional-item-initiative-slug>\"}]} so lung-steward imports them into lung.items on wake."
           , doneWhen := s!"Typed JSON plan file {planFilePath taskId} written in the worktree for initiative {ini.slug} (harness commits and lands it), zero warnings, Tier 1 green"
           , files := some (planFilePath taskId)
           , project := stewardProjectSlug wi.wake.steward
           , mock := none
-          , routeClass := none
+          , routeClass := some "frontier"
           , routeReasoning := none } := by
   unfold encodePlanPoolBody
   dsimp only
   let projSlug := stewardProjectSlug wi.wake.steward
   let planPath := planFilePath taskId
   let intent :=
-    s!"Plan the next wave of bite-sized (~150-line) ready items for active initiative '{ini.slug}' (initiative_id={ini.initiativeId}, project_id={wi.projectId}, goal='{ini.goalSlug}': {ini.goalTitle}). " ++
+    s!"FEATURE-FIRST PARALLEL DAG PLANNING for active initiative '{ini.slug}' (initiative_id={ini.initiativeId}, project_id={wi.projectId}, goal='{ini.goalSlug}': {ini.goalTitle}). " ++
     s!"Initiative title: {ini.title}. Summary: {ini.summary}. Next step: {ini.nextStep} ({ini.nextStepNote}). " ++
-    s!"Every item must have a direct line of sight to the Goal and its Key Results (vertical-slice runtime/UI/API work preferred over unwired specs). " ++
-    s!"If done or blocked externally, write items=[] (auto-completes); never invent busywork. Else factor ~150-line file-disjoint items into a typed JSON plan file at '{planPath}' (leave it in the worktree and call finish(done); do NOT run git commit — .git is read-only and the harness commits and lands your diff) with schema " ++
+    s!"Act as a tech lead: select the SINGLE highest-impact unshipped end-to-end deliverable advancing the Goal and Key Results, and decompose THAT deliverable into a tight 3-5 item parallelizable vertical-slice DAG (contract/schema -> parallel server/core + UI/surface -> route/integration wiring) where concurrent items have DISJOINT files so multiple workers swarm the same feature in parallel and land it end-to-end. " ++
+    s!"Keep each individual worker slice focused (~150-300 lines), NEVER scatter waves across unrelated micro-polish or utility refactors while high-value deliverables remain open, and if all deliverables are landed or blocked externally write items=[] (idle is healthy). Write the typed JSON plan file at '{planPath}' (leave it in the worktree and call finish(done); do NOT run git commit — .git is read-only and the harness commits and lands your diff) with schema " ++
     "{\"initiative_id\": \"<uuid>\", \"initiative_slug\": \"<slug>\", \"assessment\": {\"current_state\": \"<concise state>\", \"rationale\": \"<why this wave>\", \"priorities\": \"<what is prioritized>\", \"risks\": \"<key risks>\"}, \"items\": [{\"slug\": \"<slug>\", \"title\": \"<title>\", \"files\": [\"<path>\"], \"deps\": [\"<dep-slug>\"], \"priority\": 0, \"initiative_slug\": \"<optional-item-initiative-slug>\"}]} so lung-steward imports them into lung.items on wake."
   let doneWhen := s!"Typed JSON plan file {planPath} written in the worktree for initiative {ini.slug} (harness commits and lands it), zero warnings, Tier 1 green"
   let base : List (String × Json) := [
@@ -4196,13 +4198,14 @@ theorem decode_encodePlanPoolBody (wi : WakeInput) (ini : InitiativeMeta) (taskI
     ("class", .str "impl"),
     ("needs", Json.arr #[.str "lean"]),
     ("retries", toJson 1),
-    ("task_kind", .str "plan_wave")
+    ("task_kind", .str "plan_wave"),
+    ("route_class", .str "frontier")
   ]
   let goalF : List (String × Json) := if ini.goalSlug == "" then [] else [("goal", .str ini.goalSlug)]
   let initF : List (String × Json) := [("initiative", .str ini.slug)]
   let members := base ++ goalF ++ initF
   have hkeys_eq : members.map Prod.fst =
-      ["project", "project_id", "item_id", "title", "intent", "done_when", "files", "keys", "deps", "priority", "reply_to", "class", "needs", "retries", "task_kind"] ++
+      ["project", "project_id", "item_id", "title", "intent", "done_when", "files", "keys", "deps", "priority", "reply_to", "class", "needs", "retries", "task_kind", "route_class"] ++
       (if ini.goalSlug == "" then [] else ["goal"]) ++
       ["initiative"] := by
     by_cases hg : ini.goalSlug == "" <;> simp [members, base, goalF, initF, hg]
@@ -4221,10 +4224,8 @@ theorem decode_encodePlanPoolBody (wi : WakeInput) (ini : InitiativeMeta) (taskI
     apply pool_raw_none members "mock"
     rw [hkeys_eq]
     by_cases hg : ini.goalSlug == "" <;> simp [hg]
-  have h_rc : WorkItem.raw (Json.mkObj members) "route_class" = none := by
-    apply pool_raw_none members "route_class"
-    rw [hkeys_eq]
-    by_cases hg : ini.goalSlug == "" <;> simp [hg]
+  have h_rc : WorkItem.raw (Json.mkObj members) "route_class" = some (Json.str "frontier") :=
+    pool_raw_mem members hnd "route_class" (Json.str "frontier") (by simp [members, base])
   have h_rr : WorkItem.raw (Json.mkObj members) "route_reasoning" = none := by
     apply pool_raw_none members "route_reasoning"
     rw [hkeys_eq]
