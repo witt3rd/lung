@@ -10,6 +10,7 @@
     type ProviderEntry,
     type RouteHop,
   } from "./gateway";
+  import ModelCombobox, { type ComboboxOption } from "./ModelCombobox.svelte";
 
   let {
     client,
@@ -73,6 +74,7 @@
   let catalogLoading = $state(false);
   let chatModels = $state.raw<CatalogModel[]>([]);
   let embedModels = $state.raw<CatalogModel[]>([]);
+  let decisionModels = $state.raw<CatalogModel[]>([]);
 
   function parseCatalogList(raw: unknown): CatalogModel[] {
     if (!Array.isArray(raw)) return [];
@@ -103,7 +105,7 @@
     return out;
   }
 
-  const CATALOG_CACHE_KEY = "lung:openrouter-catalog:v1";
+  const CATALOG_CACHE_KEY = "lung:openrouter-catalog:v2";
   const CATALOG_TTL_MS = 60 * 60 * 1000; // 1 hour
 
   async function ensureOpenRouterCatalog(force = false) {
@@ -118,6 +120,7 @@
             fetchedAt?: number;
             chatModels?: CatalogModel[];
             embedModels?: CatalogModel[];
+            decisionModels?: CatalogModel[];
           };
           if (
             typeof cached.fetchedAt === "number" &&
@@ -127,6 +130,7 @@
           ) {
             chatModels = cached.chatModels;
             embedModels = Array.isArray(cached.embedModels) ? cached.embedModels : [];
+            decisionModels = Array.isArray(cached.decisionModels) ? cached.decisionModels : [];
             catalogLoaded = true;
             return;
           }
@@ -138,9 +142,10 @@
 
     catalogLoading = true;
     try {
-      const [mRes, eRes] = await Promise.all([
+      const [mRes, eRes, dRes] = await Promise.all([
         fetch("https://openrouter.ai/api/v1/models").catch(() => null),
         fetch("https://openrouter.ai/api/v1/embeddings/models").catch(() => null),
+        fetch("https://openrouter.ai/api/v1/models?output_modalities=decisions").catch(() => null),
       ]);
       if (mRes?.ok) {
         const j = (await mRes.json().catch(() => null)) as { data?: unknown } | null;
@@ -150,12 +155,16 @@
         const j = (await eRes.json().catch(() => null)) as { data?: unknown } | null;
         embedModels = parseCatalogList(j?.data);
       }
+      if (dRes?.ok) {
+        const j = (await dRes.json().catch(() => null)) as { data?: unknown } | null;
+        decisionModels = parseCatalogList(j?.data);
+      }
       catalogLoaded = true;
       if (typeof localStorage !== "undefined" && chatModels.length > 0) {
         try {
           localStorage.setItem(
             CATALOG_CACHE_KEY,
-            JSON.stringify({ fetchedAt: Date.now(), chatModels, embedModels }),
+            JSON.stringify({ fetchedAt: Date.now(), chatModels, embedModels, decisionModels }),
           );
         } catch {
           // ignore storage quota errors
@@ -168,6 +177,7 @@
 
   function modelsForClass(cls: string): CatalogModel[] {
     const low = cls.trim().toLowerCase();
+    if (low === "decision" || low === "judge") return decisionModels;
     if (low === "embedding" || low === "embed") return embedModels;
     if (low === "tts" || low === "voice_tts") {
       const audioOut = chatModels.filter((m) => m.outputModalities.includes("audio"));
@@ -568,7 +578,7 @@
               <span class="muted">Loading OpenRouter model catalog…</span>
             {:else if catalogLoaded}
               <span class="muted mono">
-                OpenRouter catalog: {chatModels.length} models · {embedModels.length} embeddings (cached 1h)
+                OpenRouter: {chatModels.length} chat · {decisionModels.length} decision · {embedModels.length} embed (1h cache)
                 <button type="button" class="btn-ghost btn-sm" onclick={() => ensureOpenRouterCatalog(true)}>↻</button>
               </span>
             {/if}
@@ -594,8 +604,11 @@
                 </div>
               </div>
               {#each cr.hops as hop, hopIdx (hopIdx)}
-                {@const classOptions = modelsForClass(cr.cls)}
-                {@const listId = `or-models-${cr.cls}`}
+                {@const classOptions: ComboboxOption[] = modelsForClass(cr.cls).map((cm) => ({
+                  id: cm.id,
+                  name: cm.name,
+                  meta: [cm.promptPerM && cm.completionPerM ? `${cm.promptPerM}/${cm.completionPerM}` : "", cm.contextK].filter(Boolean).join(" · "),
+                }))}
                 <div class="hop-row">
                   <span class="badge">{hopIdx === 0 ? "Primary" : `Fallback ${hopIdx}`}</span>
                   <select bind:value={hop.providerRef} onchange={syncAdvancedPreview}>
@@ -603,12 +616,12 @@
                       <option value={pr.ref}>{pr.ref}</option>
                     {/each}
                   </select>
-                  <input
-                    class="mono"
-                    list={listId}
+                  <ModelCombobox
                     bind:value={hop.model}
-                    placeholder="search or enter model id"
-                    oninput={syncAdvancedPreview}
+                    options={classOptions}
+                    classFilterLabel={`${cr.cls} models`}
+                    placeholder={`Search ${cr.cls} models…`}
+                    onChange={syncAdvancedPreview}
                   />
                   {#if isTtsClass(cr.cls)}
                     {@const voices = voicesForTtsModel(hop.model)}
@@ -627,13 +640,6 @@
                     <button type="button" class="btn-ghost btn-sm" onclick={() => removeHop(clsIdx, hopIdx)} disabled={cr.hops.length <= 1}>×</button>
                   </div>
                 </div>
-                {#if hopIdx === 0}
-                  <datalist id={listId}>
-                    {#each classOptions as cm (cm.id)}
-                      <option value={cm.id}>{modelOptionLabel(cm)}</option>
-                    {/each}
-                  </datalist>
-                {/if}
               {/each}
             </div>
           {/each}
