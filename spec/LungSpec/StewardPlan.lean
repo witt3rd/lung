@@ -40,6 +40,67 @@ inductive GoalWhy where
   | metricStalled
   deriving DecidableEq, Repr
 
+/-- Typed recommendation when a planning worker returns `items = []` instead of a new item wave. -/
+inductive RecommendedStatus where
+  /-- All initiative deliverables are landed; recommend closing the initiative. -/
+  | completed
+  /-- Initiative is blocked on an external dependency/decision; recommend parking until resolved. -/
+  | waitingExternal
+  deriving DecidableEq, Repr
+
+/-- Stable wire string for `RecommendedStatus`. -/
+def RecommendedStatus.toCode : RecommendedStatus → String
+  | .completed => "completed"
+  | .waitingExternal => "waiting_external"
+
+/-- Parse `RecommendedStatus` from its wire string (`"completed"` | `"waiting_external"`). -/
+def RecommendedStatus.ofString? : String → Option RecommendedStatus
+  | "completed" => some .completed
+  | "waiting_external" => some .waitingExternal
+  | _ => none
+
+/-- First-class typed outcome of a `plan-*` worker wave. -/
+inductive PlannerOutcome (α : Type) where
+  /-- Non-empty wave of planned items to import. -/
+  | itemsWave (items : List α)
+  /-- Empty `items: []` with an explicit `recommended_status` (`completed` | `waiting_external`) and `reason`. -/
+  | emptyWithStatus (status : RecommendedStatus) (reason : String)
+  /-- Legacy empty `items: []` without `recommended_status`. -/
+  | emptyLegacy
+  deriving DecidableEq, Repr
+
+/-- Classify raw `(items, recommendedStatus?, reason)` into a typed `PlannerOutcome`. -/
+def classifyPlannerOutcome {α : Type} (items : List α)
+    (recommendedStatus? : Option RecommendedStatus) (reason : String) : PlannerOutcome α :=
+  if items.isEmpty then
+    match recommendedStatus? with
+    | some st => .emptyWithStatus st reason
+    | none => .emptyLegacy
+  else
+    .itemsWave items
+
+/-- Steward disposition for a `PlannerOutcome`. -/
+inductive PlannerDisposition where
+  /-- Import the non-empty item wave. -/
+  | importItems
+  /-- Set `next_step = none` and open one concise Owner Ask (never emit a new plan wave). -/
+  | parkAndAsk (status : RecommendedStatus) (reason : String)
+  /-- Legacy empty-items completion check. -/
+  | legacyEmpty
+  deriving DecidableEq, Repr
+
+/-- Map a typed `PlannerOutcome` to its `PlannerDisposition`. -/
+def decidePlannerOutcome {α : Type} : PlannerOutcome α → PlannerDisposition
+  | .itemsWave _ => .importItems
+  | .emptyWithStatus st reason => .parkAndAsk st reason
+  | .emptyLegacy => .legacyEmpty
+
+/-- Whether a `PlannerDisposition` allows emitting a new plan wave (`false` for `parkAndAsk`). -/
+def PlannerDisposition.allowsNewPlanWave : PlannerDisposition → Bool
+  | .importItems => true
+  | .parkAndAsk _ _ => false
+  | .legacyEmpty => false
+
 /-- What the steward must ask the owner. -/
 inductive Ask where
   /-- There is no budget to feed from (none set, or used up in its window). -/
@@ -672,5 +733,28 @@ theorem witness_total :
     (∃ a as, plan base = a :: as) ∧ plan { base with freeSlots := 0 } = [.quiet] ∧
     plan { base with backlog := ⟨[]⟩ } = [.plan] :=
   ⟨plan_total base, by decide +kernel⟩
+
+/-- Empty `items` with a `RecommendedStatus` always classifies as `.emptyWithStatus`, maps to `.parkAndAsk`,
+    and never allows emitting a new plan wave (`allowsNewPlanWave = false`). -/
+theorem empty_with_recommended_status_never_emits_plan_wave {α : Type}
+    (st : RecommendedStatus) (reason : String) :
+    let out : PlannerOutcome α := classifyPlannerOutcome [] (some st) reason
+    let disp := decidePlannerOutcome out
+    out = .emptyWithStatus st reason ∧
+    disp = .parkAndAsk st reason ∧
+    disp.allowsNewPlanWave = false := by
+  simp [classifyPlannerOutcome, decidePlannerOutcome, PlannerDisposition.allowsNewPlanWave]
+
+/-- Non-vacuity witness for `empty_with_recommended_status_never_emits_plan_wave`:
+    both `"completed"` and `"waiting_external"` with empty items decode cleanly, classify as `.emptyWithStatus`,
+    and forbid emitting a new plan wave. -/
+theorem witness_empty_with_recommended_status_never_emits_plan_wave :
+    RecommendedStatus.ofString? "completed" = some .completed ∧
+    RecommendedStatus.ofString? "waiting_external" = some .waitingExternal ∧
+    RecommendedStatus.ofString? "unknown" = none ∧
+    (decidePlannerOutcome (classifyPlannerOutcome ([] : List Nat) (some .completed) "all done")).allowsNewPlanWave = false ∧
+    (decidePlannerOutcome (classifyPlannerOutcome ([] : List Nat) (some .waitingExternal) "blocked on API")).allowsNewPlanWave = false ∧
+    (decidePlannerOutcome (classifyPlannerOutcome [1] (some .completed) "")).allowsNewPlanWave = true := by
+  decide +kernel
 
 end LungSpec.StewardPlan
