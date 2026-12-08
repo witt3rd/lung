@@ -1,0 +1,10 @@
+{
+  "operations": [
+    {
+      "sql": {
+        "up": "-- 0043_initiative_deliverables: finite deliverable checklists on lung.initiatives\nalter table lung.initiatives\n  add column if not exists deliverables jsonb not null default '[]'::jsonb;\n\ncreate or replace function public.lung_initiative_deliverables_done(p_deliverables jsonb)\nreturns boolean\nlanguage sql immutable as $$\n  select\n    jsonb_typeof(coalesce(p_deliverables, '[]'::jsonb)) = 'array'\n    and jsonb_array_length(coalesce(p_deliverables, '[]'::jsonb)) > 0\n    and not exists (\n      select 1\n      from jsonb_array_elements(coalesce(p_deliverables, '[]'::jsonb)) elem\n      where coalesce(elem->>'status', 'open') not in ('landed', 'waived')\n    );\n$$;\n\ncreate or replace function lung.stop_planning_when_deliverables_done()\nreturns trigger\nlanguage plpgsql security definer set search_path = public, lung, pg_temp as $$\nbegin\n  if new.status = 'active'\n     and public.lung_initiative_deliverables_done(new.deliverables)\n     and new.next_step = 'plan_items'\n  then\n    new.next_step := 'none';\n    new.next_step_note := coalesce(nullif(new.next_step_note, ''), 'All deliverables landed; idle pending owner review or next milestone.');\n  end if;\n  return new;\nend $$;\n\ndrop trigger if exists trg_stop_planning_when_deliverables_done on lung.initiatives;\ncreate trigger trg_stop_planning_when_deliverables_done\n  before insert or update of deliverables, next_step, status on lung.initiatives\n  for each row execute function lung.stop_planning_when_deliverables_done();",
+        "down": "drop trigger if exists trg_stop_planning_when_deliverables_done on lung.initiatives; drop function if exists lung.stop_planning_when_deliverables_done(); drop function if exists public.lung_initiative_deliverables_done(jsonb); alter table lung.initiatives drop column if exists deliverables;"
+      }
+    }
+  ]
+}
