@@ -5,6 +5,7 @@ import Lung.CopilotNet
 import Lung.Native
 import Lung.Judge
 import LungSpec.LlmWatch
+import LungSpec.ProviderConfig
 /-! The model-call plumbing shared by every driver: the chat-completions request body, the call (with the Copilot bearer
 and the machine-wide breaker), reply parsing, and the watch/retry hooks. All orchestration, `LlmHooks` assembly, and `IO`
 wrappers live in `LungSpec.LlmWatch`; this module only binds OS/substrate I/O ports (`IO.Ref`, `Lung.Cancel`,
@@ -93,6 +94,32 @@ When `LUNG_RETRY_UNBOUNDED=1`, transient failures pace unboundedly via `LungSpec
 abbrev chatReplyW : Option String → String → String → String → UInt32 → Bool →
     LungSpec.CallProgress.Kind → IO (Except String LungSpec.WireReply.Reply) :=
   LungSpec.LlmWatch.ioChatReplyW hooks
+
+/-- Resolve the effective bearer token for a custom or cloud provider route, delegating all auth
+decisions to `LungSpec.ProviderConfig.resolveRouteBearer` (0 deciding glue in `impl/`). -/
+abbrev resolveRouteBearer : String → Option String → LungSpec.ProviderConfig.AuthMode → Option String → Except String String :=
+  LungSpec.ProviderConfig.resolveRouteBearer
+
+/-- Resolve `AuthMode` and effective bearer token for a `DbProviderRow`, delegating to
+`LungSpec.ProviderConfig.resolveRowBearer` (0 deciding glue in `impl/`). -/
+abbrev resolveRowBearer : LungSpec.ProviderConfig.DbProviderRow → Option String → Except String String :=
+  LungSpec.ProviderConfig.resolveRowBearer
+
+/-- Decode `AuthMode` (`bearer | none`) from adapter metadata, delegating to
+`LungSpec.ProviderConfig.decodeAuthMode` (0 deciding glue in `impl/`). -/
+abbrev decodeAuthMode : LungSpec.ProviderProfile.AdapterData → Except String LungSpec.ProviderConfig.AuthMode :=
+  LungSpec.ProviderConfig.decodeAuthMode
+
+/-- Model call for a configured provider route (`kind`, `baseUrl`, `authMode`, `bearerOpt`):
+delegates auth resolution to `LungSpec.ProviderConfig.resolveRouteBearer` (so cloud providers fail
+closed on missing bearer and custom local OpenAI-compatible routes with `auth = .none` and a custom
+`base_url` send `key = ""` without a fake API key), then delegates the HTTP call to `chatReplyW`. -/
+def chatReplyRouteW (kind base : String) (authMode : LungSpec.ProviderConfig.AuthMode)
+    (bearerOpt : Option String) (body : String) (timeoutMs : UInt32) (agentInit : Bool)
+    (callKind : LungSpec.CallProgress.Kind) : IO (Except String LungSpec.WireReply.Reply) :=
+  match LungSpec.ProviderConfig.resolveRouteBearer kind (some base) authMode bearerOpt with
+  | .error msg => pure (.error msg)
+  | .ok key => chatReplyW none base key body timeoutMs agentInit callKind
 
 /-! The three standing instructions are spec data now (`LungSpec.Preamble`): the text a role reads, and the names it quotes, are decided there and
 this module only sends them. The bytes are pinned by `Lung.PreambleCheck` (the oracle is the text that lived here). -/

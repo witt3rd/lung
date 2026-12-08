@@ -30,6 +30,66 @@ open LeanJson.Compat
 open LungSpec.ProviderProfile
 open LungSpec.SortCore
 
+/-! ## Explicit provider route `AuthMode` (`bearer | none`) -/
+
+/-- Explicit authentication mode for a provider route.
+* `bearer`: requires a non-empty bearer token; missing/blank token fails closed.
+* `none`: unauthenticated route, permitted ONLY for custom OpenAI-compatible local routes
+  with a custom `base_url` (never for cloud providers). -/
+inductive AuthMode where
+  | bearer
+  | none
+  deriving DecidableEq, Repr
+
+/-- Known cloud provider kinds that MUST always use `AuthMode.bearer` and never fall back to `AuthMode.none`. -/
+def isCloudProviderKind (kind : String) : Bool :=
+  kind == "openrouter" || kind == "anthropic" || kind == "openai" || kind == "copilot"
+
+/-- A route's `kind` and optional `base_url` permit `AuthMode.none` iff it is a custom OpenAI-compatible
+provider route with a non-empty custom `base_url` (and not a cloud provider). -/
+def permitsNoAuth (kind : String) (baseUrl : Option String) : Bool :=
+  let customKind := kind == "openai-compatible" || kind == "custom" || kind == "local"
+  let hasCustomBase := match baseUrl with
+    | some u => !u.isEmpty
+    | none => false
+  customKind && !isCloudProviderKind kind && hasCustomBase
+
+/-- Decode `AuthMode` from an adapter metadata list (`"auth": "bearer" | "none"`), defaulting to `.bearer`. -/
+def decodeAuthMode (adapter : AdapterData) : Except String AuthMode :=
+  match adapter.find? (fun kv => kv.1 == "auth") with
+  | none => .ok .bearer
+  | some (_, v) =>
+    match v with
+    | "bearer" => .ok .bearer
+    | "none" => .ok .none
+    | _ => .error s!"invalid auth mode: {v} (expected bearer or none)"
+
+/-- Extract optional `base_url` from an adapter metadata list. -/
+def adapterBaseUrl (adapter : AdapterData) : Option String :=
+  (adapter.find? (fun kv => kv.1 == "base_url")).map (·.2)
+
+/-- Resolve the effective bearer token for a provider route (`kind`, `baseUrl`, `authMode`, `bearerOpt`),
+failing closed when `authMode = .bearer` and `bearerOpt` is missing/blank, or when `authMode = .none`
+is requested for a cloud provider or without a custom `base_url`. -/
+def resolveRouteBearer (kind : String) (baseUrl : Option String) (authMode : AuthMode)
+    (bearerOpt : Option String) : Except String String :=
+  match authMode with
+  | .bearer =>
+    match bearerOpt with
+    | some tok =>
+      if tok.isEmpty then
+        .error s!"missing bearer token for provider {kind}"
+      else
+        .ok tok
+    | none => .error s!"missing bearer token for provider {kind}"
+  | .none =>
+    if permitsNoAuth kind baseUrl then
+      .ok ""
+    else
+      .error s!"auth=none is only permitted on custom OpenAI-compatible routes with a custom base_url (refused for {kind})"
+
+
+
 /-- Deterministic UUID for a project slug (or pass-through if already a 36-char UUID). -/
 def projectUuid (project : String) : String :=
   if project.length == 36 && (project.splitOn "-").length == 5 then project
@@ -179,6 +239,11 @@ structure DbProviderRow where
   adapter          : AdapterData
   version          : Nat
   deriving DecidableEq, Repr
+
+/-- Resolve `AuthMode` and effective bearer token directly from a `DbProviderRow` and optional token. -/
+def resolveRowBearer (row : DbProviderRow) (bearerOpt : Option String) : Except String String := do
+  let mode ← decodeAuthMode row.adapter
+  resolveRouteBearer row.kind (adapterBaseUrl row.adapter) mode bearerOpt
 
 /-- A decoded row from `lung.project_model_routes`. -/
 structure DbRouteRow where
@@ -596,5 +661,62 @@ example :
     readFromDbM_providers_error (.unreachable "down") (some "lung"), ?_⟩
   intro msg hdec
   exact writeImportJsonM_invalid_no_sql "{" msg "cli" hdec
+
+/-- **Cloud providers always fail closed when bearer token is missing**:
+for any cloud provider (`openrouter`, `anthropic`, `openai`, `copilot`), regardless of `baseUrl` and
+regardless of `authMode` (`bearer` or `none`), `resolveRouteBearer kind baseUrl authMode none`
+always returns `.error _` (never `.ok ""`, never silently falling back to `none`). -/
+theorem cloud_provider_missing_bearer_fails_closed
+    (kind : String) (hcloud : isCloudProviderKind kind = true)
+    (baseUrl : Option String) (authMode : AuthMode) :
+    ∃ msg, resolveRouteBearer kind baseUrl authMode none = .error msg := by
+  cases authMode with
+  | bearer =>
+    exact ⟨s!"missing bearer token for provider {kind}", rfl⟩
+  | none =>
+    have hperm : permitsNoAuth kind baseUrl = false := by
+      simp [permitsNoAuth, hcloud]
+    exact ⟨s!"auth=none is only permitted on custom OpenAI-compatible routes with a custom base_url (refused for {kind})",
+      by simp [resolveRouteBearer, hperm]⟩
+
+/-- **Cloud providers always fail closed on blank bearer token**:
+even with `authMode = .none` or whitespace token, a cloud provider without a non-empty token fails closed. -/
+theorem cloud_provider_blank_bearer_fails_closed
+    (kind tok : String) (hcloud : isCloudProviderKind kind = true)
+    (htok : tok.isEmpty = true)
+    (baseUrl : Option String) (authMode : AuthMode) :
+    ∃ msg, resolveRouteBearer kind baseUrl authMode (some tok) = .error msg := by
+  cases authMode with
+  | bearer =>
+    exact ⟨s!"missing bearer token for provider {kind}", by simp [resolveRouteBearer, htok]⟩
+  | none =>
+    have hperm : permitsNoAuth kind baseUrl = false := by
+      simp [permitsNoAuth, hcloud]
+    exact ⟨s!"auth=none is only permitted on custom OpenAI-compatible routes with a custom base_url (refused for {kind})",
+      by simp [resolveRouteBearer, hperm]⟩
+
+/-- **Custom local OpenAI-compatible route with `auth = none` and custom `base_url` succeeds with empty bearer**:
+no fake API key is needed. -/
+theorem custom_local_no_auth_ok
+    (baseUrl : String) (hnonempty : baseUrl.isEmpty = false) :
+    resolveRouteBearer "openai-compatible" (some baseUrl) .none none = .ok "" := by
+  simp [resolveRouteBearer, permitsNoAuth, isCloudProviderKind, hnonempty]
+
+/-- **Non-vacuity witness** for `cloud_provider_missing_bearer_fails_closed`,
+`cloud_provider_blank_bearer_fails_closed`, and `custom_local_no_auth_ok`:
+* OpenRouter, Anthropic, and OpenAI default all fail closed (`isOk = false`) when bearer is `none` (even if `auth = none` is requested).
+* Local GPU server (`kind = "openai-compatible"`, `base_url = "http://127.0.0.1:8000/v1"`, `auth = none`) resolves to `.ok ""` with no API key. -/
+example :
+    (resolveRouteBearer "openrouter" none .bearer none).isOk = false ∧
+    (resolveRouteBearer "openrouter" none .none none).isOk = false ∧
+    (resolveRouteBearer "anthropic" none .bearer none).isOk = false ∧
+    (resolveRouteBearer "anthropic" none .none none).isOk = false ∧
+    (resolveRouteBearer "openai" none .bearer none).isOk = false ∧
+    (resolveRouteBearer "openai" none .none none).isOk = false ∧
+    resolveRouteBearer "openai-compatible" (some "http://127.0.0.1:8000/v1") .none none = .ok "" ∧
+    decodeAuthMode [("base_url", "http://127.0.0.1:8000/v1"), ("auth", "none")] = .ok .none ∧
+    decodeAuthMode [("base_url", "http://127.0.0.1:8000/v1")] = .ok .bearer := by
+  refine ⟨rfl, rfl, rfl, rfl, rfl, rfl, ?_, rfl, rfl⟩
+  exact custom_local_no_auth_ok "http://127.0.0.1:8000/v1" (by decide)
 
 end LungSpec.ProviderConfig
