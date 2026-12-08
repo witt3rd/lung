@@ -1383,4 +1383,293 @@ example (statsRef : IO.Ref StatsSnap) (storeRef : IO.Ref (Array String))
         ⟨[], false, 0, 0, false, false⟩ :=
   rfl
 
+/-! ### `Stats` projection/update adapter (`StatsAdapter`, `ioCallModelWithStats`) -/
+
+/-- Projection and update adapter for a caller-owned stats record `S`, bundling the field
+accessors/updaters needed to project `StatsSnap` and apply intake, post-call, and reply updates
+in `LungSpec.ModelCallPlan` without exposing inline stats lambdas in `impl/`. -/
+structure StatsAdapter (S : Type) where
+  prevCtx : S → List Block
+  prevEpoch : S → Nat
+  breaks : S → Nat
+  lastEnd : S → Nat
+  gateMs : S → Nat
+  tools : S → CallNumbers.Tools
+  drift : S → Nat
+  calls : S → Nat
+  prompt : S → Nat
+  cached : S → Nat
+  setIntake : S → List Block → Nat → Nat → S
+  setPostCall : S → Nat → CallNumbers.Tools → Nat → S
+  applyReply :
+    S → Option VbmLlm.OpenAI.Usage → Option VbmLlm.Amount → Nat → Nat → Nat → Nat → S
+
+/-- Project a `StatsSnap` from `S` using `StatsAdapter`. -/
+def StatsAdapter.snapOf {S : Type} (sa : StatsAdapter S) (s : S) : StatsSnap :=
+  ⟨sa.prevCtx s, sa.prevEpoch s, sa.breaks s, sa.lastEnd s, sa.gateMs s, sa.tools s⟩
+
+/-- Apply intake context/epoch/break updates to `S` using `StatsAdapter`. -/
+def StatsAdapter.intakeUpdate {S : Type} (sa : StatsAdapter S)
+    (prevCtx : List Block) (prevEpoch breaks : Nat) (s : S) : S :=
+  sa.setIntake s prevCtx prevEpoch breaks
+
+/-- Apply post-call timing/tools/gateMs reset to `S` using `StatsAdapter`. -/
+def StatsAdapter.postCallUpdate {S : Type} (sa : StatsAdapter S) (tEnd : Nat) (s : S) : S :=
+  sa.setPostCall s tEnd .none 0
+
+/-- Apply reply usage, reported cost, and accumulated drift/calls/prompt/cached deltas to `S`
+using `StatsAdapter`. -/
+def StatsAdapter.replyUpdate {S : Type} (sa : StatsAdapter S) (act : ReplyAction) (s : S) : S :=
+  sa.applyReply s act.lastUsage act.lastReported
+    (sa.drift s + act.driftDelta)
+    (sa.calls s + act.callsDelta)
+    (sa.prompt s + act.promptDelta)
+    (sa.cached s + act.cachedDelta)
+
+/-- `IO` `callModel` wrapper parameterized by `StatsAdapter S`, delegating to `ioCallModelOfLimits`. -/
+def ioCallModelWithStats {S RC J : Type}
+    (sa : StatsAdapter S)
+    (statsRef : IO.Ref S)
+    (offActive : IO Bool)
+    (chatReplyW :
+      Option String → String → String → String → UInt32 → Bool → CallProgress.Kind →
+        IO (Except String WireReply.Reply))
+    (noteRec : CallNumbers.Rec → IO Unit)
+    (putText : String → IO Payload)
+    (recordReasoning : RC → J → Option String → Option Nat → IO Unit)
+    (storeRef : IO.Ref (Array String))
+    (callsRef : IO.Ref (Array Stored.Call))
+    (tools : Array (ToolPorts.ToolPortM IO))
+    (toolDecls : List VbmLlm.OpenAI.Tool)
+    (model base key : String)
+    (cp : Option String)
+    (sysText : String)
+    (lim : RunLimits.Limits)
+    (outcomes : Bool)
+    (reasoningCfg : Option RC)
+    (journal : Option J)
+    (req : LlmReq) : IO (List SEvent) :=
+  ioCallModelOfLimits
+    statsRef
+    sa.snapOf
+    sa.intakeUpdate
+    sa.postCallUpdate
+    sa.replyUpdate
+    offActive
+    chatReplyW
+    noteRec
+    putText
+    recordReasoning
+    storeRef
+    callsRef
+    tools
+    toolDecls
+    model
+    base
+    key
+    cp
+    sysText
+    lim
+    outcomes
+    reasoningCfg
+    journal
+    req
+
+theorem StatsAdapter.snapOf_eq {S : Type} (sa : StatsAdapter S) (s : S) :
+    sa.snapOf s =
+      ⟨sa.prevCtx s, sa.prevEpoch s, sa.breaks s, sa.lastEnd s, sa.gateMs s, sa.tools s⟩ := rfl
+
+theorem StatsAdapter.intakeUpdate_eq {S : Type} (sa : StatsAdapter S)
+    (prevCtx : List Block) (prevEpoch breaks : Nat) (s : S) :
+    sa.intakeUpdate prevCtx prevEpoch breaks s = sa.setIntake s prevCtx prevEpoch breaks := rfl
+
+theorem StatsAdapter.postCallUpdate_eq {S : Type} (sa : StatsAdapter S) (tEnd : Nat) (s : S) :
+    sa.postCallUpdate tEnd s = sa.setPostCall s tEnd .none 0 := rfl
+
+theorem StatsAdapter.replyUpdate_eq {S : Type} (sa : StatsAdapter S) (act : ReplyAction) (s : S) :
+    sa.replyUpdate act s =
+      sa.applyReply s act.lastUsage act.lastReported
+        (sa.drift s + act.driftDelta)
+        (sa.calls s + act.callsDelta)
+        (sa.prompt s + act.promptDelta)
+        (sa.cached s + act.cachedDelta) := rfl
+
+theorem ioCallModelWithStats_eq {S RC J : Type}
+    (sa : StatsAdapter S)
+    (statsRef : IO.Ref S)
+    (offActive : IO Bool)
+    (chatReplyW :
+      Option String → String → String → String → UInt32 → Bool → CallProgress.Kind →
+        IO (Except String WireReply.Reply))
+    (noteRec : CallNumbers.Rec → IO Unit)
+    (putText : String → IO Payload)
+    (recordReasoning : RC → J → Option String → Option Nat → IO Unit)
+    (storeRef : IO.Ref (Array String))
+    (callsRef : IO.Ref (Array Stored.Call))
+    (tools : Array (ToolPorts.ToolPortM IO))
+    (toolDecls : List VbmLlm.OpenAI.Tool)
+    (model base key : String)
+    (cp : Option String)
+    (sysText : String)
+    (lim : RunLimits.Limits)
+    (outcomes : Bool)
+    (reasoningCfg : Option RC)
+    (journal : Option J)
+    (req : LlmReq) :
+    ioCallModelWithStats sa statsRef offActive chatReplyW noteRec putText recordReasoning
+      storeRef callsRef tools toolDecls model base key cp sysText lim outcomes reasoningCfg journal req =
+      ioCallModelOfLimits statsRef sa.snapOf sa.intakeUpdate sa.postCallUpdate sa.replyUpdate
+        offActive chatReplyW noteRec putText recordReasoning storeRef callsRef tools toolDecls
+        model base key cp sysText lim outcomes reasoningCfg journal req := rfl
+
+theorem ioCallModelWithStats_refused {S RC J : Type} [LawfulMonad IO]
+    (sa : StatsAdapter S)
+    (statsRef : IO.Ref S)
+    (offActive : IO Bool)
+    (chatReplyW :
+      Option String → String → String → String → UInt32 → Bool → CallProgress.Kind →
+        IO (Except String WireReply.Reply))
+    (noteRec : CallNumbers.Rec → IO Unit)
+    (putText : String → IO Payload)
+    (recordReasoning : RC → J → Option String → Option Nat → IO Unit)
+    (storeRef : IO.Ref (Array String))
+    (callsRef : IO.Ref (Array Stored.Call))
+    (tools : Array (ToolPorts.ToolPortM IO))
+    (toolDecls : List VbmLlm.OpenAI.Tool)
+    (model base key : String)
+    (cp : Option String)
+    (sysText : String)
+    (lim : RunLimits.Limits)
+    (outcomes : Bool)
+    (reasoningCfg : Option RC)
+    (journal : Option J)
+    (req : LlmReq)
+    (st : Array String) (s : S) (line : String) (ev : SEvent)
+    (hst : (storeRef.get : IO (Array String)) = pure st)
+    (hs : (statsRef.get : IO S) = pure s)
+    (href : (intake lim.window (sa.prevCtx s) (sa.prevEpoch s) (sa.breaks s) req).refused =
+      some (line, ev)) :
+    ioCallModelWithStats sa statsRef offActive chatReplyW noteRec putText recordReasoning
+      storeRef callsRef tools toolDecls model base key cp sysText lim outcomes reasoningCfg journal req = (do
+      let plan := intake lim.window (sa.prevCtx s) (sa.prevEpoch s) (sa.breaks s) req
+      IO.eprintln plan.say
+      plan.warn.forM IO.eprintln
+      ST.Ref.modify statsRef (sa.intakeUpdate plan.prevCtx plan.prevEpoch plan.breaks)
+      IO.eprintln line
+      pure [ev]) :=
+  ioCallModelOfLimits_refused statsRef sa.snapOf sa.intakeUpdate sa.postCallUpdate sa.replyUpdate
+    offActive chatReplyW noteRec putText recordReasoning storeRef callsRef tools toolDecls
+    model base key cp sysText lim outcomes reasoningCfg journal req st s line ev hst hs href
+
+theorem ioCallModelWithStats_off {S RC J : Type} [LawfulMonad IO]
+    (sa : StatsAdapter S)
+    (statsRef : IO.Ref S)
+    (chatReplyW :
+      Option String → String → String → String → UInt32 → Bool → CallProgress.Kind →
+        IO (Except String WireReply.Reply))
+    (noteRec : CallNumbers.Rec → IO Unit)
+    (putText : String → IO Payload)
+    (recordReasoning : RC → J → Option String → Option Nat → IO Unit)
+    (storeRef : IO.Ref (Array String))
+    (callsRef : IO.Ref (Array Stored.Call))
+    (tools : Array (ToolPorts.ToolPortM IO))
+    (toolDecls : List VbmLlm.OpenAI.Tool)
+    (model base key : String)
+    (cp : Option String)
+    (sysText : String)
+    (lim : RunLimits.Limits)
+    (outcomes : Bool)
+    (reasoningCfg : Option RC)
+    (journal : Option J)
+    (req : LlmReq)
+    (st : Array String) (s : S)
+    (hst : (storeRef.get : IO (Array String)) = pure st)
+    (hs : (statsRef.get : IO S) = pure s)
+    (href : (intake lim.window (sa.prevCtx s) (sa.prevEpoch s) (sa.breaks s) req).refused = none)
+    (hdel : (intake lim.window (sa.prevCtx s) (sa.prevEpoch s) (sa.breaks s) req).delay = none) :
+    ioCallModelWithStats sa statsRef (pure true) chatReplyW noteRec putText recordReasoning
+      storeRef callsRef tools toolDecls model base key cp sysText lim outcomes reasoningCfg journal req = (do
+      let plan := intake lim.window (sa.prevCtx s) (sa.prevEpoch s) (sa.breaks s) req
+      IO.eprintln plan.say
+      plan.warn.forM IO.eprintln
+      ST.Ref.modify statsRef (sa.intakeUpdate plan.prevCtx plan.prevEpoch plan.breaks)
+      IO.eprintln Off.offSay
+      pure [Off.callEvent]) :=
+  ioCallModelOfLimits_off statsRef sa.snapOf sa.intakeUpdate sa.postCallUpdate sa.replyUpdate
+    chatReplyW noteRec putText recordReasoning storeRef callsRef tools toolDecls
+    model base key cp sysText lim outcomes reasoningCfg journal req st s hst hs href hdel
+
+private structure SampleStats where
+  prevCtx : List Block := []
+  prevEpoch : Nat := 0
+  breaks : Nat := 0
+  lastEnd : Nat := 0
+  gateMs : Nat := 0
+  tools : CallNumbers.Tools := .none
+  drift : Nat := 0
+  calls : Nat := 0
+  prompt : Nat := 0
+  cached : Nat := 0
+  lastUsage : Option VbmLlm.OpenAI.Usage := none
+  lastReported : Option VbmLlm.Amount := none
+  deriving DecidableEq, Inhabited
+
+private def sampleStatsAdapter : StatsAdapter SampleStats where
+  prevCtx := SampleStats.prevCtx
+  prevEpoch := SampleStats.prevEpoch
+  breaks := SampleStats.breaks
+  lastEnd := SampleStats.lastEnd
+  gateMs := SampleStats.gateMs
+  tools := SampleStats.tools
+  drift := SampleStats.drift
+  calls := SampleStats.calls
+  prompt := SampleStats.prompt
+  cached := SampleStats.cached
+  setIntake := fun s prevCtx prevEpoch breaks =>
+    { s with prevCtx := prevCtx, prevEpoch := prevEpoch, breaks := breaks }
+  setPostCall := fun s tEnd tools gateMs =>
+    { s with lastEnd := tEnd, tools := tools, gateMs := gateMs }
+  applyReply := fun s lastUsage lastReported drift calls prompt cached =>
+    { s with
+      lastUsage := lastUsage
+      lastReported := lastReported
+      drift := drift
+      calls := calls
+      prompt := prompt
+      cached := cached }
+
+private def sampleReplyAct : ReplyAction :=
+  ⟨.gate 0, none, none, 1, 2, 10, 4, [], false, #[], "", none, none, none, 1⟩
+
+example :
+    sampleStatsAdapter.snapOf { (default : SampleStats) with breaks := 3, gateMs := 7 } =
+      ⟨[], 0, 3, 0, 7, .none⟩ := rfl
+
+example :
+    (sampleStatsAdapter.intakeUpdate [Block.user 0 (.ref 1 2)] 2 5 {}).breaks = 5 := rfl
+
+example :
+    (sampleStatsAdapter.postCallUpdate 99 { (default : SampleStats) with gateMs := 12, tools := .none }).lastEnd = 99 :=
+  rfl
+
+example :
+    let s1 := sampleStatsAdapter.replyUpdate sampleReplyAct { (default : SampleStats) with drift := 2, calls := 3, prompt := 5, cached := 1 }
+    s1.drift = 3 ∧ s1.calls = 5 ∧ s1.prompt = 15 ∧ s1.cached = 5 :=
+  ⟨rfl, rfl, rfl, rfl⟩
+
+example (statsRef : IO.Ref SampleStats) (storeRef : IO.Ref (Array String))
+    (callsRef : IO.Ref (Array Stored.Call)) (lim : RunLimits.Limits) :
+    ioCallModelWithStats (RC := Unit) (J := Unit) sampleStatsAdapter statsRef (pure false)
+      (fun _ _ _ _ _ _ _ => pure (.error "unreachable"))
+      (fun _ => pure ()) (fun _ => pure (.ref 0 0)) (fun _ _ _ _ => pure ())
+      storeRef callsRef #[] [] "m" "" "" none "sys" lim false none none
+      ⟨[], false, 0, 0, false, false⟩ =
+      ioCallModelOfLimits (RC := Unit) (J := Unit) statsRef sampleStatsAdapter.snapOf sampleStatsAdapter.intakeUpdate
+        sampleStatsAdapter.postCallUpdate sampleStatsAdapter.replyUpdate (pure false)
+        (fun _ _ _ _ _ _ _ => pure (.error "unreachable"))
+        (fun _ => pure ()) (fun _ => pure (.ref 0 0)) (fun _ _ _ _ => pure ())
+        storeRef callsRef #[] [] "m" "" "" none "sys" lim false none none
+        ⟨[], false, 0, 0, false, false⟩ :=
+  rfl
+
 end LungSpec.ModelCallPlan
