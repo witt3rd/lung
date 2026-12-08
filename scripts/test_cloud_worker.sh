@@ -69,9 +69,9 @@ done
 cat > "$T/bin/lung-serve" <<SERVE
 #!/bin/sh
 printf '%s\n' "\$*" > "$T/serve.args"
-printf '%s|%s|%s|%s|%s|%s|%s|%s\n' \
+printf '%s|%s|%s|%s|%s|%s|%s|%s|%s\n' \
   "\$PGHOST" "\$PGPORT" "\$PGDATABASE" "\$PGUSER" "\$PGSSLMODE" "\${PGPASSWORD-unset}" \
-  "\${LUNG_HOST_PROFILE-unset}" "\$LUNG_BROKER_URL" > "$T/serve.env"
+  "\${LUNG_HOST_PROFILE-unset}" "\$LUNG_BROKER_URL" "\${LUNG_JAIL_MODE-unset}" > "$T/serve.env"
 exit 0
 SERVE
 chmod +x "$T/bin/lung-serve"
@@ -102,8 +102,14 @@ rc=0; run_ep \
   LUNG_BROKER_TOKEN="tok123" || rc=$?
 [ "$rc" = 0 ] &&
   [ "$(cat "$T/serve.args")" = "@db pool 120 30" ] &&
-  [ "$(cat "$T/serve.env")" = "db.supabase.co|6543|postgres|app.ref|require|secret123|unset|https://broker.example" ] &&
+  [ "$(cat "$T/serve.env")" = "db.supabase.co|6543|postgres|app.ref|require|secret123|unset|https://broker.example|container" ] &&
   ran_case || fail "entrypoint once mode failed (rc=$rc, args=$(cat "$T/serve.args" 2>/dev/null), env=$(cat "$T/serve.env" 2>/dev/null))"
+
+# 7b. Explicit LUNG_JAIL_MODE override is preserved (e.g. bwrap)
+rc=0; run_ep   LUNG_WORKER_MODE=once   LUNG_JAIL_MODE=bwrap   LUNG_POSTGRES_URL="postgres://app.ref:secret123@db.supabase.co:6543/postgres"   LUNG_BROKER_URL="https://broker.example"   LUNG_BROKER_TOKEN="tok123" || rc=$?
+[ "$rc" = 0 ] &&
+  [ "$(cat "$T/serve.env")" = "db.supabase.co|6543|postgres|app.ref|require|secret123|unset|https://broker.example|bwrap" ] &&
+  ran_case || fail "entrypoint LUNG_JAIL_MODE override failed (rc=$rc, env=$(cat "$T/serve.env" 2>/dev/null))"
 
 # 8. Graceful drain on SIGTERM in serve mode
 rm -f "$T/serve.ready"

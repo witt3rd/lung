@@ -341,6 +341,27 @@ vm_x + 2").render
   bad := bad + (← refused "cloud microVM refuses push token" { vmSpec with hasPushToken := true })
   bad := bad + (← refused "cloud microVM refuses root secrets" { vmSpec with hasRootSecrets := true })
   bad := bad + (← refused "cloud microVM refuses zero wallSeconds" { vmSpec with wallSeconds := 0 })
+  -- Container mode (.container): runs directly without bwrap, sets HOME=/tmp and GIT_CONFIG_GLOBAL=/dev/null,
+  -- persists namespace across close/respawn, and uses workdir
+  let sbCtr ← Sandbox.new { cfg with store := tmp / "store-ctr", workdir := tmp / "work-ctr", jailMode := .container }
+  let ctrVal := (← sbCtr.strike "ctr_x = 40
+ctr_x + 2").render
+  sbCtr.close
+  let ctrSurvives := (← sbCtr.strike "ctr_x").render
+  let ctrEnv ← sbCtr.strike "import os; print(os.environ.get('HOME', '') + '|' + os.environ.get('GIT_CONFIG_GLOBAL', '') + '|' + ('OPENROUTER_API_KEY' in os.environ).__str__() + '|' + ('DOPPLER_TOKEN' in os.environ).__str__())"
+  let ctrFile := (tmp / "work-ctr" / "ctr_out.txt").toString
+  let ctrWrite := (← sbCtr.strike s!"write({repr ctrFile}, 'container-ok')").render
+  let ctrRead := (← sbCtr.strike s!"read({repr ctrFile})").render
+  sbCtr.close
+  bad := bad + (← check "container mode executes without bwrap, persists state, and sanitizes env"
+    (ctrVal == "42" && ctrSurvives == "40" && ctrEnv.render.contains "/tmp|/dev/null|False|False" && ctrWrite.contains "wrote" && ctrRead.contains "container-ok"))
+  let ctrArgs := LungSpec.PyStrike.containerProcessArgs
+    { store := (tmp / "store-ctr").toString, workdir := (tmp / "work-ctr").toString, mode := .container }
+    (some 1234) ((tmp / "store-ctr" / "guest.py").toString)
+  bad := bad + (← check "containerProcessArgs launches python3 directly without bwrap and sets LUNG_EXCERPT_BYTES"
+    (ctrArgs.cmd == LungSpec.Jail.guestCmd && ctrArgs.args == #[((tmp / "store-ctr" / "guest.py").toString)] &&
+      ("HOME", some "/tmp") ∈ ctrArgs.env.toList && ("GIT_CONFIG_GLOBAL", some "/dev/null") ∈ ctrArgs.env.toList &&
+      ("LUNG_EXCERPT_BYTES", some "1234") ∈ ctrArgs.env.toList && ("OPENROUTER_API_KEY", none) ∈ ctrArgs.env.toList))
   bad := bad + (← procProgressSelfTest tmp)
   IO.println s!"python executor: {if bad == 0 then "all checks ok" else s!"{bad} FAILED"}"
   return if bad == 0 then 0 else 1
