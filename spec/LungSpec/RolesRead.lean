@@ -26,7 +26,7 @@ import LungSpec.PyStrike
 * `PyConfigPrep`, `pyConfigOf`: the Python sandbox configuration prepared from `RoleSetup.SoloSetup`, discovered skills, seen `AGENTS.md` files, timeout, and `LUNG_OAUTH_DIR`;
 * `kitSysText`, `withInstructions`: the role's system prompt assembly (preamble, outcome/reviewer notes, orientation, and optional `LUNG_INSTRUCTIONS` text);
 * `BuildEnvPlan`, `buildEnvPlan`, `buildEnvM`: the environment-building orchestration (session/outcomes switches, memory-port and `db_query`-port selection, `base0` and `toolPorts` assembly, `toolDecls`, `toolCount`, and `endSlot`) over typed effect callbacks;
-* `openQueueM`, `openQueueWithFencedH`, `natEnvM`, `setupKitM`, `mkSetupKitWireHooks`, `setupForM`, `gateFromEnvM`, `inboxForM`, `metricsLine`, `printMetricsM`, `mkBuildEnvWireHooks`, `ioNatEnv`, `ioSetupKitHooks`, `ioSetupKit`, `ioSetupKitRun`, `ioSetupFor`, `ioSetupForKit`, `ioGateFromEnv`, `ioInboxFor`, `ioPrintMetrics`, `ioBuildEnvHooks`, `ioBuildEnv`, `ioBuildEnvRun`: monadic orchestration, hook-bundle builders, and `IO` wrappers for queue opening, env nat parsing, role setup, verifier gate construction, inbox resolution, metrics printing, and environment building.
+* `openQueueM`, `openQueueWithFencedH`, `ioOpenQueue`, `natEnvM`, `setupKitM`, `mkSetupKitWireHooks`, `setupForM`, `gateFromEnvM`, `inboxForM`, `metricsLine`, `printMetricsM`, `mkBuildEnvWireHooks`, `ioNatEnv`, `ioSetupKitHooks`, `ioSetupKit`, `ioSetupKitRun`, `ioSetupFor`, `ioSetupForKit`, `ioGateFromEnv`, `ioGateFromEnvRun`, `ioInboxFor`, `ioInboxForRun`, `ioPrintMetrics`, `ioPrintMetricsRun`, `ioBuildEnvHooks`, `ioBuildEnv`, `ioBuildEnvRun`: monadic orchestration, hook-bundle builders, and `IO` wrappers for queue opening, env nat parsing, role setup, verifier gate construction, inbox resolution, metrics printing, and environment building.
 
 Proved, each beside a non-vacuity witness: `soloKit_iff`, `sessionOn_reviewer`, `sessionOn_iff`, `outcomesOf_reviewer`, `outcomesOf_solo`, `outcomesOf_off`, `workdirOf_unset`,
 `workdirOf_set`, `initialReminders_none`, `cachedPercent_zero_prompt`, `cachedPercent_le`,
@@ -34,7 +34,7 @@ Proved, each beside a non-vacuity witness: `soloKit_iff`, `sessionOn_reviewer`, 
 `pyConfigOf_skills_safe`, `pyConfigOf_oauthDir_unset`, `pyConfigOf_oauthDir_set`, `pyConfigOf_agentsSeen_empty`, `pyConfigOf_workReadOnly`, `pyConfigOf_network`, `pyConfigOf_timeoutMs`,
 `kitSysText_solo`, `kitSysText_reviewer`, `withInstructions_none`, `withInstructions_some`,
 `buildEnvPlan_session`, `buildEnvPlan_outcomes`, `buildEnvPlan_base0_no_mem_no_db`, `buildEnvPlan_toolCount_solo`, `buildEnvPlan_reviewer_endSlot`, `buildEnvPlan_toolDecls_size`,
-`openQueueM_eq`, `natEnvM_none`, `natEnvM_some`, `setupKitM_refusal`, `setupKitM_no_solo`, `setupKitM_noOrient_skips_agents`, `setupKitFromHooksM_eq`, `setupForM_no_extra_skips_read`, `gateFromEnvM_off`, `gateFromEnvM_on`, `inboxForM_eq`, `ioNatEnv_eq`, `ioSetupKitHooks_fields`, `ioSetupKit_eq`, `ioSetupKitRun_eq`, `ioSetupFor_eq`, `ioSetupForKit_eq`, `ioGateFromEnv_eq`, `ioInboxFor_eq`, `ioPrintMetrics_eq`, `ioBuildEnvHooks_fields`, `ioBuildEnv_eq`, `ioBuildEnvRun_eq`.
+`openQueueM_eq`, `ioOpenQueue_eq`, `natEnvM_none`, `natEnvM_some`, `setupKitM_refusal`, `setupKitM_no_solo`, `setupKitM_noOrient_skips_agents`, `setupKitFromHooksM_eq`, `setupForM_no_extra_skips_read`, `gateFromEnvM_off`, `gateFromEnvM_on`, `inboxForM_eq`, `ioNatEnv_eq`, `ioSetupKitHooks_fields`, `ioSetupKit_eq`, `ioSetupKitRun_eq`, `ioSetupFor_eq`, `ioSetupForKit_eq`, `ioGateFromEnv_eq`, `ioGateFromEnvRun_eq`, `ioInboxFor_eq`, `ioInboxForRun_eq`, `ioPrintMetrics_eq`, `ioPrintMetricsRun_eq`, `ioBuildEnvHooks_fields`, `ioBuildEnv_eq`, `ioBuildEnvRun_eq`.
 
 Not proved: that `buildEnv`, `openQueue`, and `setupFor`/`setupKit` pass these values to the fields they are named for (`scripts/test_*.sh` runs the binary). -/
 namespace LungSpec.RolesRead
@@ -1973,5 +1973,91 @@ example :
           (fun _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ => ()) (fun _ _ _ _ => ()))
         () () "" "" #[] "" none (pure []) none none false #[] () "" [] none "" (fun _ => pure none) none 0 false false :=
   rfl
+
+/-- `IO` wrapper for `openQueueWithFencedH`, supplying `IO.FS.createDirAll` so `impl/Lung/Roles.lean` holds no `openQueue` wrapper body. -/
+def ioOpenQueue {LogBackend Jr : Type}
+    (fileLogFenced : String → IO LogBackend)
+    (openJournal : LogBackend → Option String → Bool → Bool → Bool → Option String → IO (Jr × Array Entry))
+    (appendRecord : Jr → Entry → IO Unit)
+    (dir : System.FilePath) : IO ((String → String → IO Unit) × Array (String × String)) :=
+  openQueueWithFencedH IO.FS.createDirAll fileLogFenced openJournal appendRecord dir
+
+theorem ioOpenQueue_eq {LogBackend Jr : Type}
+    (fileLogFenced : String → IO LogBackend)
+    (openJournal : LogBackend → Option String → Bool → Bool → Bool → Option String → IO (Jr × Array Entry))
+    (appendRecord : Jr → Entry → IO Unit)
+    (dir : System.FilePath) :
+    ioOpenQueue fileLogFenced openJournal appendRecord dir =
+      openQueueWithFencedH IO.FS.createDirAll fileLogFenced openJournal appendRecord dir := rfl
+
+/-- `IO` wrapper for `ioGateFromEnv` that takes `mkCfg` with `members` first and computes `members.isSome`
+inside `LungSpec.RolesRead`, so `impl/Lung/Roles.lean` holds no `gateFromEnv` wrapper body. -/
+def ioGateFromEnvRun {MembersT CfgOut : Type}
+    (mkCfg : Option MembersT → Option String → Option String → Bool → String → CfgOut)
+    (work : String) (members : Option MembersT)
+    (get : String → IO (Option String) := fun k => (IO.getEnv k : IO (Option String))) :
+    IO (Option CfgOut × Nat) :=
+  ioGateFromEnv (mkCfg members) work members.isSome get
+
+theorem ioGateFromEnvRun_eq {MembersT CfgOut : Type}
+    (mkCfg : Option MembersT → Option String → Option String → Bool → String → CfgOut)
+    (work : String) (members : Option MembersT) (get : String → IO (Option String)) :
+    ioGateFromEnvRun mkCfg work members get =
+      gateFromEnvM (fun k => (IO.getEnv k : IO (Option String))) get (mkCfg members) work members.isSome := rfl
+
+/-- `IO` wrapper for `ioInboxFor` that accepts `_setup` and defaults `get` to `IO.getEnv` inside
+`LungSpec.RolesRead`, so `impl/Lung/Roles.lean` holds no `inboxFor` wrapper body. -/
+def ioInboxForRun {SetupOut Backend : Type}
+    (dirBackend : System.FilePath → Backend)
+    (_setup : SetupOut) (jpath : String)
+    (get : String → IO (Option String) := fun k => (IO.getEnv k : IO (Option String))) :
+    IO (Option Backend) :=
+  ioInboxFor dirBackend jpath get
+
+theorem ioInboxForRun_eq {SetupOut Backend : Type}
+    (dirBackend : System.FilePath → Backend)
+    (setup : SetupOut) (jpath : String) (get : String → IO (Option String)) :
+    ioInboxForRun dirBackend setup jpath get =
+      inboxForM get (fun p => dirBackend p) jpath := rfl
+
+/-- `IO` wrapper for `ioPrintMetrics` that projects `statsR` and `storeR` from `Env` inside
+`LungSpec.RolesRead`, so `impl/Lung/Roles.lean` holds no `printMetrics` wrapper body. -/
+def ioPrintMetricsRun {EnvT StatsT : Type}
+    (getCalls getPrompt getCached getBreaks getDrift : StatsT → Nat)
+    (envStats : EnvT → IO.Ref StatsT)
+    (envStore : EnvT → IO.Ref (Array String))
+    (env : EnvT) : IO Unit :=
+  ioPrintMetrics getCalls getPrompt getCached getBreaks getDrift (envStats env) (envStore env)
+
+theorem ioPrintMetricsRun_eq {EnvT StatsT : Type}
+    (getCalls getPrompt getCached getBreaks getDrift : StatsT → Nat)
+    (envStats : EnvT → IO.Ref StatsT)
+    (envStore : EnvT → IO.Ref (Array String))
+    (env : EnvT) :
+    ioPrintMetricsRun getCalls getPrompt getCached getBreaks getDrift envStats envStore env =
+      printMetricsM (fun s => IO.eprintln s) ST.Ref.get
+        getCalls getPrompt getCached getBreaks getDrift (envStats env) (envStore env) := rfl
+
+/-- Non-vacuity witness for `ioOpenQueue_eq`, `ioGateFromEnvRun_eq`, `ioInboxForRun_eq`, and `ioPrintMetricsRun_eq`. -/
+example :
+    ioOpenQueue (LogBackend := Unit) (Jr := Unit) (fun _ => pure ()) (fun _ _ _ _ _ _ => pure ((), #[])) (fun _ _ => pure ()) (System.FilePath.mk "/q") =
+      openQueueWithFencedH IO.FS.createDirAll (fun _ => pure ()) (fun _ _ _ _ _ _ => pure ((), #[])) (fun _ _ => pure ()) (System.FilePath.mk "/q") :=
+  ioOpenQueue_eq _ _ _ _
+example :
+    ioGateFromEnvRun (MembersT := Unit) (CfgOut := String) (fun _ _ _ _ w => w) "/w" none (fun _ => pure none) =
+      gateFromEnvM (fun k => (IO.getEnv k : IO (Option String))) (fun _ => pure none) (fun _ _ _ w => w) "/w" false :=
+  ioGateFromEnvRun_eq _ _ _ _
+example :
+    ioInboxForRun (SetupOut := Unit) (Backend := System.FilePath) (fun p => p) () "/j" (fun _ => pure none) =
+      inboxForM (m := IO) (fun _ => pure none) (fun p => System.FilePath.mk p) "/j" :=
+  ioInboxForRun_eq _ _ _ _
+example (statsR : IO.Ref (Nat × Nat × Nat × Nat × Nat)) (storeR : IO.Ref (Array String)) :
+    ioPrintMetricsRun (EnvT := IO.Ref (Nat × Nat × Nat × Nat × Nat) × IO.Ref (Array String))
+      (fun p => p.1) (fun p => p.2.1) (fun p => p.2.2.1) (fun p => p.2.2.2.1) (fun p => p.2.2.2.2)
+      Prod.fst Prod.snd (statsR, storeR) =
+      printMetricsM (fun s => IO.eprintln s) ST.Ref.get
+        (fun p => p.1) (fun p => p.2.1) (fun p => p.2.2.1) (fun p => p.2.2.2.1) (fun p => p.2.2.2.2)
+        statsR storeR :=
+  ioPrintMetricsRun_eq _ _ _ _ _ _ _ _
 
 end LungSpec.RolesRead

@@ -46,9 +46,8 @@ abbrev natEnv : String → Nat → IO Nat :=
 
 /-- Open a member's queue journal: its tasks or asks (and the chief's away state), as records in a chained, signed journal with one live writer,
 kept across runs. The queue is a projection of it (the last record for an id wins). -/
-def openQueue (dir : System.FilePath) : IO ((String → String → IO Unit) × Array (String × String)) :=
-  LungSpec.RolesRead.openQueueWithFencedH
-    IO.FS.createDirAll
+abbrev openQueue (dir : System.FilePath) : IO ((String → String → IO Unit) × Array (String × String)) :=
+  LungSpec.RolesRead.ioOpenQueue
     Lung.Jnl.fileLogFenced
     @Lung.Jnl.Journal.open
     Lung.Jnl.Journal.append
@@ -87,25 +86,26 @@ abbrev setupFor (lim : Lung.Limits) (vars : Lung.Vars := {}) (noOrient : Bool :=
     lim vars noOrient noSkills reviewerFlag
 
 /-- The verifier's checks for this run: the role's members, and whatever the environment asks for. -/
-def gateFromEnv (work : String) (members : Option Lung.Verifier.Members) (get : String → IO (Option String) := fun k => (IO.getEnv k : IO (Option String))) : IO (Option Lung.Verifier.Cfg × Nat) :=
-  LungSpec.RolesRead.ioGateFromEnv
-    (fun pattern verify requireChange workdir => { members, pattern, verify, requireChange, workdir })
+abbrev gateFromEnv (work : String) (members : Option Lung.Verifier.Members) (get : String → IO (Option String) := fun k => (IO.getEnv k : IO (Option String))) : IO (Option Lung.Verifier.Cfg × Nat) :=
+  LungSpec.RolesRead.ioGateFromEnvRun
+    Lung.Verifier.Cfg.mk
     work
-    members.isSome
+    members
     get
 
-def inboxFor (_setup : Setup) (jpath : String) (get : String → IO (Option String) := fun k => (IO.getEnv k : IO (Option String))) : IO (Option Lung.InboxPort.Backend) :=
-  LungSpec.RolesRead.ioInboxFor Lung.InboxPort.dirBackend jpath get
+abbrev inboxFor (_setup : Setup) (jpath : String) (get : String → IO (Option String) := fun k => (IO.getEnv k : IO (Option String))) : IO (Option Lung.InboxPort.Backend) :=
+  LungSpec.RolesRead.ioInboxForRun Lung.InboxPort.dirBackend _setup jpath get
 
-def printMetrics (env : Lung.Interp.Env) : IO Unit :=
-  LungSpec.RolesRead.ioPrintMetrics
+abbrev printMetrics (env : Lung.Interp.Env) : IO Unit :=
+  LungSpec.RolesRead.ioPrintMetricsRun
     Lung.Interp.Stats.calls
     Lung.Interp.Stats.prompt
     Lung.Interp.Stats.cached
     Lung.Interp.Stats.breaks
     Lung.Interp.Stats.drift
-    env.stats
-    env.store
+    Lung.Interp.Env.stats
+    Lung.Interp.Env.store
+    env
 
 /-- The environment a run works in: the store, the tools, the journal, the limits and the switches. `intent` is the item's
 **INTENT** — the first message of the run, as it was given — which a money checkpoint hands to the decision model
