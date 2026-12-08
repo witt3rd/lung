@@ -141,6 +141,142 @@ theorem witness_wave_progress_gate :
     decideNextWave 2 [specOnly, specOnly] (some .wiringNeeded) = .planWiringOnly := by
   decide
 
+/-! ## Extended anti-spin gate: plumbing/docs-only waves without route/API/KR progress -/
+
+/-- Extended summary facts for one completed wave, distinguishing genuine route/API/KR progress
+    from plumbing-only or docs-only churn (decision 0085 extension). -/
+structure WaveProgress where
+  /-- True iff at least one Key Result of the initiative's Goal improved during this wave. -/
+  krMoved : Bool
+  /-- True iff at least one landed commit in this wave delivered route or API progress. -/
+  routeApiTouch : Bool
+  /-- True iff the wave touched only internal plumbing, scripts, or documentation. -/
+  plumbingOrDocsOnly : Bool
+  deriving DecidableEq, Repr
+
+/-- Project `WaveProgress` onto the base `WaveSummary` where only KR or non-plumbing/docs
+    route/API progress counts as `wiredTouch`. -/
+def WaveProgress.toWaveSummary (w : WaveProgress) : WaveSummary :=
+  ⟨w.krMoved, w.routeApiTouch && !w.plumbingOrDocsOnly⟩
+
+/-- Whether a completed wave demonstrated measurable KR or route/API progress.
+    Plumbing/docs-only waves without KR movement return `false`. -/
+def waveHasProgress (w : WaveProgress) : Bool :=
+  w.krMoved || (w.routeApiTouch && !w.plumbingOrDocsOnly)
+
+/-- Count consecutive waves without route/API/KR progress starting from the most recent wave
+    (`history` is newest-first). -/
+def noProgressStreak : List WaveProgress → Nat
+  | [] => 0
+  | w :: rest => if waveHasProgress w then 0 else 1 + noProgressStreak rest
+
+/-- Extended anti-spin gate: halts automatic `.planNormal` once `noProgressStreak history ≥ reviewAfter`
+    (e.g. `≥ 2` consecutive plumbing/docs-only waves without route/API/KR progress). -/
+def decideNextWaveProgress (reviewAfter : Nat) (history : List WaveProgress)
+    (judge : Option WaveJudgeVerdict) : WaveDecision :=
+  if noProgressStreak history < reviewAfter then
+    .planNormal
+  else
+    verdictToDecision judge
+
+theorem noProgressStreak_eq_unproductiveStreak (history : List WaveProgress) :
+    noProgressStreak history = unproductiveStreak (history.map WaveProgress.toWaveSummary) := by
+  induction history with
+  | nil => rfl
+  | cons w rest ih =>
+    simp [noProgressStreak, unproductiveStreak, waveHasProgress, waveProductive,
+      WaveProgress.toWaveSummary, ih]
+
+theorem decideNextWaveProgress_eq_decideNextWave (reviewAfter : Nat)
+    (history : List WaveProgress) (judge : Option WaveJudgeVerdict) :
+    decideNextWaveProgress reviewAfter history judge =
+      decideNextWave reviewAfter (history.map WaveProgress.toWaveSummary) judge := by
+  simp [decideNextWaveProgress, decideNextWave, noProgressStreak_eq_unproductiveStreak]
+
+/-- A plumbing/docs-only wave without KR movement never counts as progress. -/
+theorem plumbing_docs_only_unproductive (w : WaveProgress)
+    (hkr : w.krMoved = false) (hpd : w.plumbingOrDocsOnly = true) :
+    waveHasProgress w = false := by
+  simp [waveHasProgress, hkr, hpd]
+
+/-- A wave with no KR movement and no route/API touch never counts as progress. -/
+theorem no_route_api_kr_unproductive (w : WaveProgress)
+    (hkr : w.krMoved = false) (hra : w.routeApiTouch = false) :
+    waveHasProgress w = false := by
+  simp [waveHasProgress, hkr, hra]
+
+/-- A wave that moved a KR or delivered non-plumbing/docs route/API progress resets the streak to `0`
+    and proceeds with `.planNormal` when `reviewAfter > 0`. -/
+theorem progress_wave_proceeds (reviewAfter : Nat) (w : WaveProgress) (rest : List WaveProgress)
+    (judge : Option WaveJudgeVerdict) (hr : 0 < reviewAfter) (hp : waveHasProgress w = true) :
+    decideNextWaveProgress reviewAfter (w :: rest) judge = .planNormal := by
+  have hp' : waveProductive w.toWaveSummary = true := by
+    simpa [waveProductive, waveHasProgress, WaveProgress.toWaveSummary] using hp
+  rw [decideNextWaveProgress_eq_decideNextWave, List.map_cons]
+  exact productive_wave_proceeds reviewAfter w.toWaveSummary (rest.map WaveProgress.toWaveSummary)
+    judge hr hp'
+
+/-- Two or more consecutive plumbing/docs-only waves without KR progress (or without route/API/KR
+    progress) produce `noProgressStreak ≥ 2`. -/
+theorem two_plumbing_docs_waves_streak (w₁ w₂ : WaveProgress) (rest : List WaveProgress)
+    (h₁ : waveHasProgress w₁ = false) (h₂ : waveHasProgress w₂ = false) :
+    2 ≤ noProgressStreak (w₁ :: w₂ :: rest) := by
+  simp [noProgressStreak, h₁, h₂]
+  omega
+
+/-- Once `noProgressStreak history ≥ reviewAfter` (e.g. `≥ 2` consecutive plumbing/docs-only waves),
+    an unavailable Judge (`none`) fails closed with `.pauseAndAsk .judgeUnavailable`. -/
+theorem plumbing_docs_streak_fails_closed (reviewAfter : Nat) (history : List WaveProgress)
+    (h : reviewAfter ≤ noProgressStreak history) :
+    decideNextWaveProgress reviewAfter history none = .pauseAndAsk .judgeUnavailable := by
+  rw [decideNextWaveProgress_eq_decideNextWave]
+  apply fail_closed_on_missing_judge
+  simpa [noProgressStreak_eq_unproductiveStreak] using h
+
+/-- Once `noProgressStreak history ≥ reviewAfter`, `.speculativeSpin` pauses and asks the owner. -/
+theorem plumbing_docs_streak_speculative_spin_pauses (reviewAfter : Nat)
+    (history : List WaveProgress) (h : reviewAfter ≤ noProgressStreak history) :
+    decideNextWaveProgress reviewAfter history (some .speculativeSpin) =
+      .pauseAndAsk .speculativeSpin := by
+  rw [decideNextWaveProgress_eq_decideNextWave]
+  apply speculative_spin_pauses
+  simpa [noProgressStreak_eq_unproductiveStreak] using h
+
+/-- Once `noProgressStreak history ≥ reviewAfter`, `.missingExternalInput` pauses and asks the owner. -/
+theorem plumbing_docs_streak_missing_input_pauses (reviewAfter : Nat)
+    (history : List WaveProgress) (h : reviewAfter ≤ noProgressStreak history) :
+    decideNextWaveProgress reviewAfter history (some .missingExternalInput) =
+      .pauseAndAsk .missingExternalInput := by
+  unfold decideNextWaveProgress
+  have hnot : ¬ (noProgressStreak history < reviewAfter) := Nat.not_lt.mpr h
+  simp [hnot, verdictToDecision]
+
+/-- Non-vacuity witness for the extended plumbing/docs-only anti-spin gate:
+    1. A route/API wave resets a prior plumbing/docs-only streak and proceeds normally.
+    2. A KR-moved wave resets a prior plumbing/docs-only streak and proceeds normally.
+    3. A single plumbing/docs-only wave after a route/API wave still proceeds (`streak = 1 < 2`).
+    4. Two consecutive plumbing/docs-only waves without route/API/KR progress halt:
+       - `none` fails closed (`.pauseAndAsk .judgeUnavailable`)
+       - `some .speculativeSpin` pauses (`.pauseAndAsk .speculativeSpin`)
+       - `some .missingExternalInput` pauses (`.pauseAndAsk .missingExternalInput`)
+       - `some .wiringNeeded` forces `.planWiringOnly`. -/
+theorem witness_plumbing_docs_anti_spin :
+    let routeApi : WaveProgress := ⟨false, true, false⟩
+    let krWave : WaveProgress := ⟨true, false, true⟩
+    let plumbingOnly : WaveProgress := ⟨false, false, true⟩
+    let docsOnly : WaveProgress := ⟨false, false, true⟩
+    decideNextWaveProgress 2 [routeApi, plumbingOnly, docsOnly] none = .planNormal ∧
+    decideNextWaveProgress 2 [krWave, plumbingOnly, docsOnly] none = .planNormal ∧
+    decideNextWaveProgress 2 [plumbingOnly, routeApi] none = .planNormal ∧
+    decideNextWaveProgress 2 [plumbingOnly, docsOnly, routeApi] none =
+      .pauseAndAsk .judgeUnavailable ∧
+    decideNextWaveProgress 2 [plumbingOnly, docsOnly] (some .speculativeSpin) =
+      .pauseAndAsk .speculativeSpin ∧
+    decideNextWaveProgress 2 [plumbingOnly, docsOnly] (some .missingExternalInput) =
+      .pauseAndAsk .missingExternalInput ∧
+    decideNextWaveProgress 2 [plumbingOnly, docsOnly] (some .wiringNeeded) = .planWiringOnly := by
+  decide
+
 end LungSpec.WaveProgressGate
 
 end
