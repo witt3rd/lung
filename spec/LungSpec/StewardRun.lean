@@ -586,17 +586,33 @@ inductive InitiativeBacklogClass where
 def isBlockedDepStatus (status : String) : Bool :=
   status != "ready" && status != "queued" && status != "claimed" && status != "draft" && status != "landed"
 
+/-- Unlanded, uncancelled dependency edges for `ini`, projected to `ItemDep` for cycle detection. -/
+def initiativeItemDeps (items : List ItemMeta) (landed : List String) (ini : InitiativeMeta) : List ItemDep :=
+  (items.filter fun m => m.initiativeId == ini.initiativeId && m.status != "landed" && m.status != "cancelled").flatMap fun m =>
+    (m.entry.deps.filter fun d => !landed.contains d).map fun d => ⟨m.entry.id, d⟩
+
+/-- Slugs of `ready` items in `ini` that participate in a dependency cycle (`canReach iniDeps id id`). -/
+def cyclicReadyItemsForInitiative (items : List ItemMeta) (landed : List String) (ini : InitiativeMeta) : List String :=
+  let iniDeps := initiativeItemDeps items landed ini
+  (items.filter fun m =>
+    m.initiativeId == ini.initiativeId &&
+    m.status == "ready" &&
+    canReach iniDeps m.entry.id m.entry.id).map (·.entry.id)
+
 /-- Collect all `(readySlug -> blockedDepSlug)` pairs for `ready` items in `ini` whose upstream dependency in `lung.item_deps`
-    is not landed and is blocked (not ready/in-flight). -/
+    is not landed and is either blocked (not ready/in-flight) or part of a dependency cycle. -/
 def deadlockedPairsForInitiative (items : List ItemMeta) (landed : List String) (ini : InitiativeMeta) : List DeadlockedPair :=
   let iniItems := items.filter fun m => m.initiativeId == ini.initiativeId
+  let iniDeps := initiativeItemDeps items landed ini
   iniItems.foldl (fun acc m =>
     if m.status == "ready" then
       let badDeps := m.entry.deps.filter fun d =>
         !landed.contains d &&
-        match items.find? (·.entry.id == d) with
-        | none => true
-        | some dm => isBlockedDepStatus dm.status
+        ((match items.find? (·.entry.id == d) with
+          | none => true
+          | some dm => isBlockedDepStatus dm.status) ||
+         canReach iniDeps d m.entry.id ||
+         canReach iniDeps d d)
       acc ++ badDeps.map fun d => { readySlug := m.entry.id, blockedDepSlug := d }
     else acc) []
 
@@ -1830,9 +1846,47 @@ def maxConcurrentPlanTasks : Nat := 3
 def deadlockCursorTag (iniSlug : String) (pairs : List DeadlockedPair) : String :=
   s!"deadlock:{iniSlug}=[{formatDeadlockedPairsCompact pairs}]"
 
-/-- Whether `lastReportedStatus` already recorded the exact same deadlock for `iniSlug` on the previous wake. -/
-def isPersistentDeadlock (lastReportedStatus iniSlug : String) (pairs : List DeadlockedPair) : Bool :=
-  !pairs.isEmpty && (lastReportedStatus.splitOn (deadlockCursorTag iniSlug pairs)).length > 1
+/-- Rewire cursor marker embedded in `steward_cursors.last_reported_status` after an automatic frontier
+    rewire wave has been dispatched for `iniSlug` on `pairs`. -/
+def deadlockRewireCursorTag (iniSlug : String) (pairs : List DeadlockedPair) : String :=
+  s!"deadlock_rewired:{iniSlug}=[{formatDeadlockedPairsCompact pairs}]"
+
+/-- Whether an automatic frontier rewire wave has already been attempted for this deadlock on `iniSlug`.
+    Matches either a `plan-<ini.slug>-rewire*` outcome/task id or the `deadlock_rewired:` cursor tag. -/
+def hasAttemptedDeadlockRewire (lastReportedStatus iniSlug : String) (pairs : List DeadlockedPair)
+    (allOutcomeIds : List String := []) : Bool :=
+  !pairs.isEmpty &&
+    (containsSubstr lastReportedStatus (deadlockRewireCursorTag iniSlug pairs) ||
+     containsSubstr lastReportedStatus (deadlockCursorTag iniSlug pairs) ||
+     allOutcomeIds.any fun id => id.startsWith s!"plan-{iniSlug}-rewire")
+
+/-- Deterministic 2-step state machine for `dep_deadlock` self-healing:
+    - `none`: initiative is not deadlocked (`pairs = []`).
+    - `rewire`: first deadlock/cycle detection — cancel any cyclic ready items and emit ONE automatic
+      frontier rewire wave (`plan-<slug>-rewire-<gen>`) carrying `pairs` as typed context.
+    - `escalate`: initiative remains deadlocked AFTER the automatic frontier rewire attempt — escalate
+      a `dep_deadlock` Owner Ask. -/
+inductive DeadlockStep where
+  | none
+  | rewire (pairs : List DeadlockedPair) (cyclicSlugs : List String)
+  | escalate (pairs : List DeadlockedPair)
+  deriving DecidableEq, Repr
+
+/-- Pure 2-step deadlock state machine decision. -/
+def decideDeadlockStep (items : List ItemMeta) (landed : List String) (ini : InitiativeMeta)
+    (lastReportedStatus : String) (allOutcomeIds : List String := []) : DeadlockStep :=
+  match classifyInitiativeBacklog items landed ini with
+  | .deadlocked pairs =>
+    if hasAttemptedDeadlockRewire lastReportedStatus ini.slug pairs allOutcomeIds then
+      .escalate pairs
+    else
+      .rewire pairs (cyclicReadyItemsForInitiative items landed ini)
+  | _ => .none
+
+/-- Whether `lastReportedStatus` (or `allOutcomeIds`) already recorded a prior rewire attempt for `pairs` on `iniSlug`. -/
+def isPersistentDeadlock (lastReportedStatus iniSlug : String) (pairs : List DeadlockedPair)
+    (allOutcomeIds : List String := []) : Bool :=
+  hasAttemptedDeadlockRewire lastReportedStatus iniSlug pairs allOutcomeIds
 
 /-- Build a concise 7-part `lung.asks` row for a persistent ready-on-blocked dependency deadlock. -/
 def depDeadlockAskToRow (ctx : StewardAskPersist.AskContext) (ini : InitiativeMeta)
@@ -1870,23 +1924,40 @@ def depDeadlockAskToRow (ctx : StewardAskPersist.AskContext) (ini : InitiativeMe
     priorityRank := 1
     threadKey := tkey }
 
-/-- Collect `deadlockCursorTag`s for all active initiatives currently classified as `.deadlocked`. -/
-def activeDeadlockTags (inis : List InitiativeMeta) (items : List ItemMeta) (landed : List String) : List String :=
+/-- Collect deadlock cursor tags for all active initiatives currently classified as `.deadlocked`.
+    Uses `deadlockRewireCursorTag` once a rewire attempt has occurred (in `lastReportedStatus`,
+    `allOutcomeIds`, or `dispatchedPlans`), so wake 1 records `deadlock_rewired:` and wake 2
+    escalates only if still deadlocked after the rewire attempt. -/
+def activeDeadlockTags (inis : List InitiativeMeta) (items : List ItemMeta) (landed : List String)
+    (lastReportedStatus : String := "") (allOutcomeIds : List String := []) (dispatchedPlans : List String := []) : List String :=
   inis.filterMap fun ini =>
     if ini.status == "active" then
       match classifyInitiativeBacklog items landed ini with
-      | .deadlocked pairs => some (deadlockCursorTag ini.slug pairs)
+      | .deadlocked pairs =>
+        if hasAttemptedDeadlockRewire lastReportedStatus ini.slug pairs (allOutcomeIds ++ dispatchedPlans) then
+          some (deadlockRewireCursorTag ini.slug pairs)
+        else
+          some (deadlockCursorTag ini.slug pairs)
       | _ => none
     else none
 
+/-- Deterministic planning task queue id for an automatic deadlock frontier rewire wave. -/
+def rewirePlanTaskId (ini : InitiativeMeta) (gen : Nat) : String :=
+  s!"plan-{ini.slug}-rewire-{gen}"
+
 /-- Send one planning task, advancing `gen` past any `lung.sent` dedup collision (`none`) up to `fuel` attempts.
-    When `wiringOnly = true`, emits a `plan-<slug>-wiring-<gen>` task with the runtime-wiring recovery directive. -/
+    When `wiringOnly = true`, emits a `plan-<slug>-wiring-<gen>` task with the runtime-wiring recovery directive.
+    When `deadlockedPairs` is non-empty (and `wiringOnly = false`), emits a `plan-<slug>-rewire-<gen>` frontier
+    rewire wave carrying the deadlocked pairs as typed context. -/
 def sendPlanTaskNext {m : Type → Type} [Monad m] (p : Ports m) (wi : WakeInput)
     (ini : InitiativeMeta) (gen : Nat) (wiringOnly : Bool := false)
     (deadlockedPairs : List DeadlockedPair := []) : Nat → m (Except (String × Nat) (Option String))
   | 0 => pure (.ok none)
   | fuel + 1 => do
-    let taskId := if wiringOnly then s!"plan-{ini.slug}-wiring-{gen}" else planTaskId ini gen
+    let taskId :=
+      if wiringOnly then s!"plan-{ini.slug}-wiring-{gen}"
+      else if !deadlockedPairs.isEmpty then rewirePlanTaskId ini gen
+      else planTaskId ini gen
     let body := encodePlanPoolBody wi ini taskId wi.wake.steward wiringOnly deadlockedPairs
     match ← p.sendPool wi.poolQueue taskId body.compress 0 with
     | .error e => pure (.error (e.message, e.exit))
@@ -1990,14 +2061,26 @@ def findDecomposableDeadlockTarget (items : List ItemMeta) (allBlocked : List Bl
           else none
       else none
 
+/-- Cancel a list of item slugs (e.g. cyclic ready items on first cycle detection) via `Ports.updateItemStatus`. -/
+def cancelItemsM {m : Type → Type} [Monad m] (p : Ports m) (projectId : String) :
+    List String → m (Except (String × Nat) Unit)
+  | [] => pure (.ok ())
+  | slug :: rest => do
+    match ← p.updateItemStatus projectId slug "cancelled" with
+    | .error e => pure (.error (e.message, e.exit))
+    | .ok () => cancelItemsM p projectId rest
+
 /-- Dispatch planning tasks sequentially for selected initiatives, enforcing `WaveProgressGate` (decision 0085),
-    ready-on-blocked dependency deadlock handling, and oversized-item auto-decomposition:
+    a 2-step `dep_deadlock` self-healing state machine (`decideDeadlockStep`), and oversized-item auto-decomposition:
     - If `classifyInitiativeBacklog` is `.deadlocked pairs` and a deadlocked dep blocked after retry qualifies for
       `autoDecomposeDecision = .decompose`, cancels the oversized item (triggering 0042 dep pruning) and emits a
       single focused decomposition plan wave instead of a generic deadlock ask.
-    - If `classifyInitiativeBacklog` is `.deadlocked pairs` and the same deadlock persisted across 2 consecutive wakes
-      (`isPersistentDeadlock`), skips blind `plan-*` emission and queues a `depDeadlock:{ini.slug}:{compact}` ask.
-    - If `.deadlocked pairs` on first detection, includes exact `ready_slug -> blocked_dep_slug` pairs in the planning brief. -/
+    - Step 1 (`DeadlockStep.rewire pairs cyclicSlugs`): on first deadlock or cycle detection, cancels any
+      `cyclicSlugs` (`status = "cancelled"`) and emits ONE automatic frontier rewire wave (`plan-<slug>-rewire-<gen>`)
+      carrying `pairs` as typed context (`encodePlanPoolBody` with `deadlockedPairs = pairs`).
+    - Step 2 (`DeadlockStep.escalate pairs`): only if the initiative remains deadlocked AFTER the automatic
+      frontier rewire attempt (`hasAttemptedDeadlockRewire`), skips blind `plan-*` emission and queues a
+      `depDeadlock:{ini.slug}:{compact}` Owner Ask. -/
 def dispatchPlanTasks {m : Type → Type} [Monad m] (p : Ports m) (wi : WakeInput)
     (items : List ItemMeta) (allOutcomeIds : List String) (st : EffectStats)
     (landed : List String := []) (lastReportedStatus : String := "")
@@ -2005,9 +2088,11 @@ def dispatchPlanTasks {m : Type → Type} [Monad m] (p : Ports m) (wi : WakeInpu
     List InitiativeMeta → m (Except (String × Nat) EffectStats)
   | [] => pure (.ok st)
   | ini :: rest => do
-    let deadPairs := match classifyInitiativeBacklog items landed ini with
-      | .deadlocked pairs => pairs
-      | _ => []
+    let deadStep := decideDeadlockStep items landed ini lastReportedStatus allOutcomeIds
+    let deadPairs := match deadStep with
+      | .rewire pairs _ => pairs
+      | .escalate pairs => pairs
+      | .none => []
     match findDecomposableDeadlockTarget items allBlocked deadPairs with
     | some (bm, bkind) =>
       match ← p.updateItemStatus wi.projectId bm.entry.id "cancelled" with
@@ -2023,17 +2108,30 @@ def dispatchPlanTasks {m : Type → Type} [Monad m] (p : Ports m) (wi : WakeInpu
         | .ok none =>
           dispatchPlanTasks p wi items allOutcomeIds st landed lastReportedStatus allBlocked rest
     | none =>
-    if !deadPairs.isEmpty && isPersistentDeadlock lastReportedStatus ini.slug deadPairs then
-      let st' := { st with actions := st.actions ++ [.askOwner (.circuitOpen s!"depDeadlock:{ini.slug}:{formatDeadlockedPairsCompact deadPairs}")] }
+    match deadStep with
+    | .escalate pairs =>
+      let st' := { st with actions := st.actions ++ [.askOwner (.circuitOpen s!"depDeadlock:{ini.slug}:{formatDeadlockedPairsCompact pairs}")] }
       dispatchPlanTasks p wi items allOutcomeIds st' landed lastReportedStatus allBlocked rest
-    else
+    | .rewire pairs cyclicSlugs =>
+      match ← cancelItemsM p wi.projectId cyclicSlugs with
+      | .error e => pure (.error e)
+      | .ok () =>
+        let priorRewire := (allOutcomeIds.filter fun id => id.startsWith s!"plan-{ini.slug}-rewire").length
+        match ← sendPlanTaskNext p wi ini priorRewire false pairs 16 with
+        | .error err => pure (.error err)
+        | .ok (some taskId) =>
+          let st' := { st with planDispatched := st.planDispatched ++ [taskId] }
+          dispatchPlanTasks p wi items allOutcomeIds st' landed lastReportedStatus allBlocked rest
+        | .ok none =>
+          dispatchPlanTasks p wi items allOutcomeIds st landed lastReportedStatus allBlocked rest
+    | .none =>
       match initiativeWaveDecision items allOutcomeIds ini with
       | .pauseAndAsk _ =>
         let st' := { st with actions := st.actions ++ [.askOwner (.circuitOpen s!"antiSpin:{ini.slug}")] }
         dispatchPlanTasks p wi items allOutcomeIds st' landed lastReportedStatus allBlocked rest
       | .planWiringOnly =>
         let priorWiring := (allOutcomeIds.filter fun id => id.startsWith s!"plan-{ini.slug}-wiring").length
-        match ← sendPlanTaskNext p wi ini priorWiring true deadPairs 16 with
+        match ← sendPlanTaskNext p wi ini priorWiring true [] 16 with
         | .error err => pure (.error err)
         | .ok (some taskId) =>
           let st' := { st with planDispatched := st.planDispatched ++ [taskId] }
@@ -2042,7 +2140,7 @@ def dispatchPlanTasks {m : Type → Type} [Monad m] (p : Ports m) (wi : WakeInpu
           dispatchPlanTasks p wi items allOutcomeIds st landed lastReportedStatus allBlocked rest
       | .planNormal =>
         let priorCount := (allOutcomeIds.filter fun id => id.startsWith s!"plan-{ini.slug}-").length
-        match ← sendPlanTaskNext p wi ini priorCount false deadPairs 16 with
+        match ← sendPlanTaskNext p wi ini priorCount false [] 16 with
         | .error err => pure (.error err)
         | .ok (some taskId) =>
           let st' := { st with planDispatched := st.planDispatched ++ [taskId] }
@@ -2700,12 +2798,10 @@ def runWakeJson {m : Type → Type} [Monad m] (p : Ports m) (wakeRaw : String) (
     | .live =>
       let raw := initiatives.filterMap fun ini =>
         if ini.status == "active" then
-          match classifyInitiativeBacklog itemMetas landedIds ini with
-          | .deadlocked pairs =>
-            if isPersistentDeadlock lastReportedStatus ini.slug pairs then
-              let row := depDeadlockAskToRow askCtx ini pairs
-              if StewardAskPersist.hasOpenAsk existingAsks row.threadKey then none else some row
-            else none
+          match decideDeadlockStep itemMetas landedIds ini lastReportedStatus allOutcomeIds with
+          | .escalate pairs =>
+            let row := depDeadlockAskToRow askCtx ini pairs
+            if StewardAskPersist.hasOpenAsk existingAsks row.threadKey then none else some row
           | _ => none
         else none
       StewardAskPersist.dedupRows existingAsks raw
@@ -2737,7 +2833,7 @@ def runWakeJson {m : Type → Type} [Monad m] (p : Ports m) (wakeRaw : String) (
     | .error (msg, code) => do p.errLine msg; return code
   let openAsks := openAsks ++ newAsks.map askPersistToAskRow
 
-  let deadlockTags := activeDeadlockTags initiatives itemMetas landedIds
+  let deadlockTags := activeDeadlockTags initiatives itemMetas landedIds lastReportedStatus allOutcomeIds effStats.planDispatched
   let deadlockSuffix := if deadlockTags.isEmpty then "" else "|" ++ "|".intercalate deadlockTags
   let statusKey := s!"{healthStatusText healthSt}|ready={readyCount}|blocked={blockedCount}|asks={openAsks.length}{deadlockSuffix}"
   let freshOutcomes := dig.landed + dig.blocked.length + dig.other
@@ -5304,13 +5400,16 @@ theorem classifyInitiativeBacklog_ready_on_blocked_is_deadlocked
   unfold classifyInitiativeBacklog
   rw [hnotrun]
   dsimp only
+  let iniDeps := initiativeItemDeps items landed ini
   let step : List DeadlockedPair → ItemMeta → List DeadlockedPair := fun acc x =>
     if x.status == "ready" then
       let badDeps := x.entry.deps.filter fun d =>
         !landed.contains d &&
-        match items.find? (·.entry.id == d) with
-        | none => true
-        | some dm => isBlockedDepStatus dm.status
+        ((match items.find? (·.entry.id == d) with
+          | none => true
+          | some dm => isBlockedDepStatus dm.status) ||
+         canReach iniDeps d x.entry.id ||
+         canReach iniDeps d d)
       acc ++ badDeps.map fun d => { readySlug := x.entry.id, blockedDepSlug := d }
     else acc
   have hstep_mono : ∀ (a : List DeadlockedPair) (x : ItemMeta) (p : DeadlockedPair), p ∈ a → p ∈ step a x := by
@@ -5352,33 +5451,93 @@ theorem classifyInitiativeBacklog_ready_on_blocked_is_deadlocked
   refine ⟨deadlockedPairsForInitiative items landed ini, ?_, hmem_pairs⟩
   simp [hnonempty]
 
-/- Non-vacuity witness: a `ready` item depending on a `blocked` upstream item in `lung.item_deps`
-   is classified as `.deadlocked` (not `.emptyBacklog`); wake 1 includes the exact `ready_slug -> blocked_dep_slug`
-   pair in the planning brief; wake 2 with the same deadlock in `lastReportedStatus` skips blind `plan-*`
-   dispatch and opens a concise `dep_deadlock` owner ask. -/
+/-- **2-step deadlock state machine — Step 1 (first detection -> automatic frontier rewire)**:
+    On first deadlock or cycle detection (`hasAttemptedDeadlockRewire = false`), `decideDeadlockStep`
+    transitions to `.rewire pairs (cyclicReadyItemsForInitiative items landed ini)` and NEVER escalates. -/
+theorem decideDeadlockStep_first_is_rewire
+    (items : List ItemMeta) (landed : List String) (ini : InitiativeMeta)
+    (lastReportedStatus : String) (allOutcomeIds : List String)
+    (pairs : List DeadlockedPair)
+    (hclass : classifyInitiativeBacklog items landed ini = .deadlocked pairs)
+    (hfirst : hasAttemptedDeadlockRewire lastReportedStatus ini.slug pairs allOutcomeIds = false) :
+    decideDeadlockStep items landed ini lastReportedStatus allOutcomeIds =
+      .rewire pairs (cyclicReadyItemsForInitiative items landed ini) := by
+  unfold decideDeadlockStep
+  simp [hclass, hfirst]
+
+/-- **2-step deadlock state machine — Step 2 (persistent after rewire -> Owner Ask escalation)**:
+    Only when the initiative remains `.deadlocked pairs` AFTER a prior rewire attempt
+    (`hasAttemptedDeadlockRewire = true`), `decideDeadlockStep` transitions to `.escalate pairs`. -/
+theorem decideDeadlockStep_after_rewire_is_escalate
+    (items : List ItemMeta) (landed : List String) (ini : InitiativeMeta)
+    (lastReportedStatus : String) (allOutcomeIds : List String)
+    (pairs : List DeadlockedPair)
+    (hclass : classifyInitiativeBacklog items landed ini = .deadlocked pairs)
+    (hafter : hasAttemptedDeadlockRewire lastReportedStatus ini.slug pairs allOutcomeIds = true) :
+    decideDeadlockStep items landed ini lastReportedStatus allOutcomeIds = .escalate pairs := by
+  unfold decideDeadlockStep
+  simp [hclass, hafter]
+
+/-- Kernel-reducible non-vacuity witness for both transitions of the 2-step `dep_deadlock` state machine
+    (`decideDeadlockStep_first_is_rewire` and `decideDeadlockStep_after_rewire_is_escalate`), covering both:
+    1. A `ready` item blocked on a `blocked` upstream dependency (`it-ready -> dep-blk`):
+       - Step 1 (`lastReportedStatus = ""`, `allOutcomeIds = []`): emits `.rewire [pair] []`.
+       - Step 2 (after `deadlockRewireCursorTag` or `plan-init-dl-rewire-0` outcome): emits `.escalate [pair]`.
+    2. A 2-cycle of `ready` items (`cyc-a <-> cyc-b`):
+       - Step 1: classifies as `.deadlocked`, identifies both cyclic ready slugs `["cyc-a", "cyc-b"]`,
+         and emits `.rewire` carrying both pairs and cancelling both cyclic ready items.
+       - Step 2: if still deadlocked after `plan-init-dl-rewire-0`, transitions to `.escalate`. -/
+theorem witness_deadlock_two_step_transitions :
+    let ini : InitiativeMeta := ⟨"u1", "init-dl", "Deadlocked Init", "Fix deadlock", "active", "plan_items", "", 1, "g-1", "Goal One", 0⟩
+    let blkDep : ItemMeta := ⟨⟨"dep-blk", "Blocked upstream", ["a.lean"], [], 1, "", "", ""⟩, "i-blk", "blocked", true, "u1", "init-dl", "g-1"⟩
+    let readyItem : ItemMeta := ⟨⟨"it-ready", "Ready downstream", ["b.lean"], ["dep-blk"], 2, "", "", ""⟩, "i-rdy", "ready", true, "u1", "init-dl", "g-1"⟩
+    let pair : DeadlockedPair := { readySlug := "it-ready", blockedDepSlug := "dep-blk" }
+    let cycA : ItemMeta := ⟨⟨"cyc-a", "Cycle A", ["c.lean"], ["cyc-b"], 1, "", "", ""⟩, "i-ca", "ready", true, "u1", "init-dl", "g-1"⟩
+    let cycB : ItemMeta := ⟨⟨"cyc-b", "Cycle B", ["d.lean"], ["cyc-a"], 2, "", "", ""⟩, "i-cb", "ready", true, "u1", "init-dl", "g-1"⟩
+    let cycPairs : List DeadlockedPair := [{ readySlug := "cyc-a", blockedDepSlug := "cyc-b" }, { readySlug := "cyc-b", blockedDepSlug := "cyc-a" }]
+    let rewiredStatus := s!"healthy|ready=0|blocked=1|asks=0|{deadlockRewireCursorTag ini.slug [pair]}"
+    decideDeadlockStep [blkDep, readyItem] [] ini "" [] = .rewire [pair] [] ∧
+    decideDeadlockStep [blkDep, readyItem] [] ini rewiredStatus [] = .escalate [pair] ∧
+    decideDeadlockStep [blkDep, readyItem] [] ini "" ["plan-init-dl-rewire-0"] = .escalate [pair] ∧
+    decideDeadlockStep [cycA, cycB] [] ini "" [] = .rewire cycPairs ["cyc-a", "cyc-b"] ∧
+    decideDeadlockStep [cycA, cycB] [] ini "" ["plan-init-dl-rewire-0"] = .escalate cycPairs := by
+  decide +kernel
+
+/- Non-vacuity witness: a `ready` item depending on a `blocked` upstream item (or a `ready` cycle)
+   is classified as `.deadlocked` (not `.emptyBacklog`); wake 1 emits ONE automatic frontier rewire wave
+   (`plan-init-dl-rewire-0`) carrying the exact `ready_slug -> blocked_dep_slug` pairs (and cancelling cyclic
+   ready items when a cycle is detected) with ZERO `dep_deadlock` Owner Ask; wake 2 after rewire with the
+   same deadlock still present skips blind `plan-*` dispatch and opens a concise `dep_deadlock` owner ask. -/
 #guard
   let ini : InitiativeMeta := ⟨"u1", "init-dl", "Deadlocked Init", "Fix deadlock", "active", "plan_items", "", 1, "g-1", "Goal One", 0⟩
   let blkDep : ItemMeta := ⟨⟨"dep-blk", "Blocked upstream", ["a.lean"], [], 1, "", "", ""⟩, "i-blk", "blocked", true, "u1", "init-dl", "g-1"⟩
   let readyItem : ItemMeta := ⟨⟨"it-ready", "Ready downstream", ["b.lean"], ["dep-blk"], 2, "", "", ""⟩, "i-rdy", "ready", true, "u1", "init-dl", "g-1"⟩
   let items := [blkDep, readyItem]
   let pair : DeadlockedPair := { readySlug := "it-ready", blockedDepSlug := "dep-blk" }
-  let logWake1 := ((dispatchPlanTasks (tracePorts) sampleWakeInput items [] {} [] "" [] [ini]).run []).2
-  let persistentStatus := s!"healthy|ready=0|blocked=1|asks=0|{deadlockCursorTag ini.slug [pair]}"
-  let resWake2 := (dispatchPlanTasks (tracePorts) sampleWakeInput items [] {} [] persistentStatus [] [ini]).run []
+  let resWake1 := (dispatchPlanTasks (tracePorts) sampleWakeInput items [] {} [] "" [] [ini]).run []
+  let rewiredStatus := s!"healthy|ready=0|blocked=1|asks=0|{deadlockRewireCursorTag ini.slug [pair]}"
+  let resWake2 := (dispatchPlanTasks (tracePorts) sampleWakeInput items [] {} [] rewiredStatus [] [ini]).run []
   let askCtx : StewardAskPersist.AskContext := ⟨"t1", "p1", "s1", "w2"⟩
   let askRow := depDeadlockAskToRow askCtx ini [pair]
-  let planBody := encodePlanPoolBody sampleWakeInput ini "plan-init-dl-0" "steward_lung" false [pair]
+  let planBody := encodePlanPoolBody sampleWakeInput ini "plan-init-dl-rewire-0" "steward_lung" false [pair]
   let hasPairInBrief := match planBody.getObjValAs? String "intent" with
     | .ok s => (s.splitOn "it-ready -> dep-blk").length > 1
     | .error _ => false
+  let cycA : ItemMeta := ⟨⟨"cyc-a", "Cycle A", ["c.lean"], ["cyc-b"], 1, "", "", ""⟩, "i-ca", "ready", true, "u1", "init-dl", "g-1"⟩
+  let cycB : ItemMeta := ⟨⟨"cyc-b", "Cycle B", ["d.lean"], ["cyc-a"], 2, "", "", ""⟩, "i-cb", "ready", true, "u1", "init-dl", "g-1"⟩
+  let resCycWake1 := (dispatchPlanTasks (tracePorts) sampleWakeInput [cycA, cycB] [] {} [] "" [] [ini]).run []
   classifyInitiativeBacklog items [] ini == .deadlocked [pair] &&
-  logWake1.contains (Seen.sendPool "pool" "plan-init-dl-0") &&
+  resWake1.2.contains (Seen.sendPool "pool" "plan-init-dl-rewire-0") &&
+  (resWake1.1.toOption.map (·.actions) == some []) &&
   hasPairInBrief &&
-  isPersistentDeadlock persistentStatus ini.slug [pair] &&
+  isPersistentDeadlock rewiredStatus ini.slug [pair] &&
   resWake2.2 == [] &&
   (resWake2.1.toOption.map (·.actions) == some [.askOwner (.circuitOpen "depDeadlock:init-dl:it-ready->dep-blk")]) &&
   askRow.wellFormed &&
-  askRow.reasonCode == "dep_deadlock"
+  askRow.reasonCode == "dep_deadlock" &&
+  resCycWake1.2.contains (Seen.updateItemStatus "cyc-a" "cancelled") &&
+  resCycWake1.2.contains (Seen.updateItemStatus "cyc-b" "cancelled") &&
+  resCycWake1.2.contains (Seen.sendPool "pool" "plan-init-dl-rewire-0")
 
 /-- Kernel-reducible non-vacuity witness for `classifyInitiativeBacklog_ready_on_blocked_is_deadlocked`:
     a `ready` item depending on a `blocked` upstream item is classified as `.deadlocked`, not `.emptyBacklog`. -/
