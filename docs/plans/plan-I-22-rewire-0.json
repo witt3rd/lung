@@ -1,0 +1,67 @@
+{
+  "initiative_id": "10f8f8b5-0f76-42fd-9081-2c8649ce42e3",
+  "initiative_slug": "I-22",
+  "assessment": {
+    "current_state": "Voice Slice 4 (E.164 phone linking in UsersView.svelte, SIP DTMF PIN step-up in cloud/channels/voice/agent.py, and hashed voice PIN + E.164 RPCs in pool/migrations/0050_voice_sip_pin_and_phone_link.json) has NOT landed on main. However, the first wave in plan-I-22-0.json hit a dependency deadlock in lung.item_deps: i22-voice-s4-gateway-phone-pin -> i22-voice-s4-schema-pin-rpcs and i22-voice-s4-sip-dtmf-stepup -> i22-voice-s4-schema-pin-rpcs are blocked because the upstream item i22-voice-s4-schema-pin-rpcs is non-ready/non-in-flight (failed/blocked or superseded).",
+    "rationale": "Remediate the Voice Slice 4 dependency deadlock cleanly without duplicating landed work or colliding with existing slugs (since createPlannedItemSql uses ON CONFLICT (project_id, slug) DO NOTHING): replace the deadlocked chain with fresh, unblocked -v2 slugs covering the full Voice Slice 4 vertical slice with strictly disjoint files and zero overlap against I-20: (1) i22-voice-s4-schema-pin-rpcs-v2 (pool/migrations/0050_voice_sip_pin_and_phone_link.json, deps=[]): add hashed per-principal SIP DTMF PIN storage + lung_voice_set_pin and lung_voice_verify_sip_pin RPCs (fail-closed, constant-time hash verify, active owner/admin/operator role check, auth_audit logging, no plaintext PINs) plus E.164 normalization/validation in lung_channel_link_principal for channel_kind='phone'; (2) i22-voice-s4-gateway-phone-pin-v2 (ui/src/lib/gateway.ts, ui/src/lib/server/edge-gateway.ts, deps=[i22-voice-s4-schema-pin-rpcs-v2]): extend GatewayClient.linkChannel channel_kind union to include 'phone', add E.164 validation in edge-gateway.ts channel-link handler, and add /v1/commands/voice-pin + GatewayClient.setVoicePin; (3) i22-voice-s4-sip-dtmf-stepup-v2 (cloud/channels/voice/agent.py, cloud/channels/voice/docker-compose.yml, deps=[i22-voice-s4-schema-pin-rpcs-v2], parallel with item 2): keep SIP callers fail-closed as product_user initially, prompt for DTMF PIN, buffer sip_dtmf_received digits, verify via lung_voice_verify_sip_pin, and step up to steward only on verified=true; (4) i22-voice-s4-users-view-phone-ui-v2 (ui/src/lib/UsersView.svelte, deps=[i22-voice-s4-gateway-phone-pin-v2], parallel with item 3 & 5): add E.164 phone linking column/badges and voice DTMF PIN set/rotate controls in UsersView.svelte; (5) i22-voice-s4-edge-gateway-tests-v2 (scripts/test_edge_gateway.sh, deps=[i22-voice-s4-gateway-phone-pin-v2]): add offline contract tests for E.164 phone channel-link validation and /v1/commands/voice-pin fail-closed paths. Steward should cancel/close the superseded v1 slugs (i22-voice-s4-schema-pin-rpcs, i22-voice-s4-gateway-phone-pin, i22-voice-s4-sip-dtmf-stepup, i22-voice-s4-users-view-phone-ui, i22-voice-s4-edge-gateway-tests) in lung.items.",
+    "priorities": "P0 (Voice Slice 4 deadlock remediation): (1) i22-voice-s4-schema-pin-rpcs-v2 (pool/migrations/0050_voice_sip_pin_and_phone_link.json, deps=[]); (2) i22-voice-s4-gateway-phone-pin-v2 (ui/src/lib/gateway.ts, ui/src/lib/server/edge-gateway.ts, deps=[i22-voice-s4-schema-pin-rpcs-v2]); (3) i22-voice-s4-sip-dtmf-stepup-v2 (cloud/channels/voice/agent.py, cloud/channels/voice/docker-compose.yml, deps=[i22-voice-s4-schema-pin-rpcs-v2]). P1: (4) i22-voice-s4-users-view-phone-ui-v2 (ui/src/lib/UsersView.svelte, deps=[i22-voice-s4-gateway-phone-pin-v2]); (5) i22-voice-s4-edge-gateway-tests-v2 (scripts/test_edge_gateway.sh, deps=[i22-voice-s4-gateway-phone-pin-v2]).",
+    "risks": "Fresh -v2 slugs avoid ON CONFLICT (project_id, slug) DO NOTHING collisions with the deadlocked v1 rows in lung.items. All 5 items have strictly disjoint file lists and zero overlap with I-20 (spec/, impl/, test_cli.sh). SIP callers remain fail-closed as product_user until lung_voice_verify_sip_pin returns verified=true, and plaintext PINs are never stored or logged."
+  },
+  "items": [
+    {
+      "slug": "i22-voice-s4-schema-pin-rpcs-v2",
+      "title": "Voice Slice 4 (I-22, deadlock remediation): add hashed SIP DTMF PIN storage, lung_voice_set_pin / lung_voice_verify_sip_pin RPCs, and E.164 phone link validation in pool/migrations/0050_voice_sip_pin_and_phone_link.json",
+      "files": [
+        "pool/migrations/0050_voice_sip_pin_and_phone_link.json"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i22-voice-s4-gateway-phone-pin-v2",
+      "title": "Voice Slice 4 (I-22, deadlock remediation): add 'phone' channel_kind E.164 validation and /v1/commands/voice-pin endpoint in edge-gateway.ts and GatewayClient",
+      "files": [
+        "ui/src/lib/gateway.ts",
+        "ui/src/lib/server/edge-gateway.ts"
+      ],
+      "deps": [
+        "i22-voice-s4-schema-pin-rpcs-v2"
+      ],
+      "priority": 0
+    },
+    {
+      "slug": "i22-voice-s4-sip-dtmf-stepup-v2",
+      "title": "Voice Slice 4 (I-22, deadlock remediation): implement SIP DTMF PIN step-up via lung_voice_verify_sip_pin in cloud/channels/voice/agent.py and SIP ingress env wiring",
+      "files": [
+        "cloud/channels/voice/agent.py",
+        "cloud/channels/voice/docker-compose.yml"
+      ],
+      "deps": [
+        "i22-voice-s4-schema-pin-rpcs-v2"
+      ],
+      "priority": 0
+    },
+    {
+      "slug": "i22-voice-s4-users-view-phone-ui-v2",
+      "title": "Voice Slice 4 (I-22, deadlock remediation): add E.164 phone linking and voice DTMF PIN management controls in ui/src/lib/UsersView.svelte",
+      "files": [
+        "ui/src/lib/UsersView.svelte"
+      ],
+      "deps": [
+        "i22-voice-s4-gateway-phone-pin-v2"
+      ],
+      "priority": 1
+    },
+    {
+      "slug": "i22-voice-s4-edge-gateway-tests-v2",
+      "title": "Voice Slice 4 (I-22, deadlock remediation): add offline contract tests for E.164 phone channel linking and voice-pin command in scripts/test_edge_gateway.sh",
+      "files": [
+        "scripts/test_edge_gateway.sh"
+      ],
+      "deps": [
+        "i22-voice-s4-gateway-phone-pin-v2"
+      ],
+      "priority": 1
+    }
+  ]
+}
