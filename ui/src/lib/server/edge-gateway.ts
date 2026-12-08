@@ -97,6 +97,8 @@ export interface AuthMePayload {
 
 const SAFE_ID_RE = /^[A-Za-z0-9._:/-]{1,160}$/;
 const SAFE_PROJECT_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
+const E164_RE = /^\+[1-9][0-9]{6,14}$/;
+const VOICE_PIN_RE = /^[0-9]{4,12}$/;
 const DOMAIN_VIEW_NAME_RE = /^domain\.([a-z0-9][a-z0-9_-]{0,62})\.([a-z0-9][a-z0-9_-]{0,62})\.v([1-9][0-9]*)$/;
 const JSON_HEADERS = {
 	'content-type': 'application/json; charset=utf-8',
@@ -1792,12 +1794,40 @@ export async function handleLungGateway(request: Request, cfg: EdgeGatewayConfig
 
 		if (cmd === 'channel-link') {
 			const principalId = typeof body.principal_id === 'string' ? body.principal_id.trim() : '';
-			const channelKind = typeof body.channel_kind === 'string' ? body.channel_kind.trim() : 'telegram';
-			const externalUserId = typeof body.external_user_id === 'string' ? body.external_user_id.trim() : '';
-			const externalChatId = typeof body.external_chat_id === 'string' && body.external_chat_id.trim() ? body.external_chat_id.trim() : externalUserId;
+			const channelKind = typeof body.channel_kind === 'string' && body.channel_kind.trim() ? body.channel_kind.trim().toLowerCase() : 'telegram';
+			if (
+				channelKind !== 'telegram' &&
+				channelKind !== 'slack' &&
+				channelKind !== 'sms' &&
+				channelKind !== 'email' &&
+				channelKind !== 'phone' &&
+				channelKind !== 'webrtc'
+			) {
+				return jsonResp(400, { error: 'bad_request', detail: `invalid channel_kind: ${channelKind}` });
+			}
+			let externalUserId = typeof body.external_user_id === 'string' ? body.external_user_id.trim() : '';
+			let externalChatId = typeof body.external_chat_id === 'string' && body.external_chat_id.trim() ? body.external_chat_id.trim() : '';
 			const displayHandle = typeof body.display_handle === 'string' ? body.display_handle.trim() : '';
 			if (!principalId || !externalUserId) {
 				return jsonResp(400, { error: 'bad_request', detail: 'principal_id and external_user_id are required' });
+			}
+			if (channelKind === 'phone') {
+				externalUserId = externalUserId.replace(/[\s\-().]+/g, '');
+				if (!E164_RE.test(externalUserId)) {
+					return jsonResp(400, {
+						error: 'bad_request',
+						detail: 'phone channel requires valid E.164 number (e.g. +14155550100)'
+					});
+				}
+				externalChatId = externalChatId ? externalChatId.replace(/[\s\-().]+/g, '') : externalUserId;
+				if (!E164_RE.test(externalChatId)) {
+					return jsonResp(400, {
+						error: 'bad_request',
+						detail: 'phone external_chat_id must be valid E.164 number'
+					});
+				}
+			} else if (!externalChatId) {
+				externalChatId = externalUserId;
 			}
 			const r = await callRpc(cfg, 'lung_channel_link_principal', {
 				p_actor_email: actorEmail,
@@ -1808,6 +1838,33 @@ export async function handleLungGateway(request: Request, cfg: EdgeGatewayConfig
 				p_display_handle: displayHandle
 			});
 			if (!r.ok) return jsonResp(r.status, { error: 'channel_link_failed', detail: r.detail });
+			return jsonResp(200, r.data);
+		}
+
+		if (cmd === 'voice-pin') {
+			const principalId = typeof body.principal_id === 'string' ? body.principal_id.trim() : '';
+			const pin = typeof body.pin === 'string' ? body.pin.trim() : '';
+			if (!principalId || !pin) {
+				return jsonResp(400, { error: 'bad_request', detail: 'principal_id and pin are required' });
+			}
+			if (!VOICE_PIN_RE.test(pin)) {
+				return jsonResp(400, { error: 'bad_request', detail: 'voice PIN must be 4 to 12 digits' });
+			}
+			const r = await callRpc(cfg, 'lung_voice_set_pin', {
+				p_actor_email: actorEmail,
+				p_principal_id: principalId,
+				p_pin: pin
+			});
+			if (!r.ok) {
+				const st = r.detail.includes('forbidden')
+					? 403
+					: r.detail.includes('not_found')
+						? 404
+						: r.detail.includes('bad_request')
+							? 400
+							: r.status;
+				return jsonResp(st, { error: 'voice_pin_failed', detail: r.detail });
+			}
 			return jsonResp(200, r.data);
 		}
 

@@ -3564,6 +3564,7 @@ export interface AuthPrincipalRow {
   display_name: string;
   email: string | null;
   provider: string | null;
+  has_voice_pin?: boolean;
   created_at: string;
   updated_at: string;
   memberships: AuthScopeMembership[];
@@ -3648,6 +3649,7 @@ function decodeAuthPrincipal(raw: unknown, idx: number): AuthPrincipalRow {
     display_name: asStr(raw.display_name, `principals[${idx}].display_name`),
     email: typeof raw.email === "string" ? raw.email : null,
     provider: typeof raw.provider === "string" ? raw.provider : null,
+    has_voice_pin: typeof raw.has_voice_pin === "boolean" ? raw.has_voice_pin : undefined,
     created_at: typeof raw.created_at === "string" ? raw.created_at : "",
     updated_at: typeof raw.updated_at === "string" ? raw.updated_at : "",
     memberships: Array.isArray(raw.memberships) ? raw.memberships.map((m, j) => decodeAuthMembership(m, j)) : [],
@@ -4878,17 +4880,36 @@ export class GatewayClient {
 
   async linkChannel(payload: {
     principal_id: string;
-    channel_kind?: "telegram" | "slack" | "sms" | "email";
+    channel_kind?: "telegram" | "slack" | "sms" | "email" | "phone";
     external_user_id: string;
     external_chat_id?: string;
     display_handle?: string;
-  }): Promise<{ ok: boolean; link_id: string }> {
+  }): Promise<{ ok: boolean; link_id: string; channel_kind?: string; external_user_id?: string }> {
     const raw = await this.postCommand("/v1/commands/channel-link", {
       channel_kind: payload.channel_kind ?? "telegram",
       ...payload,
     });
     if (!isObj(raw)) throw new GatewayError(502, "decode_error", "channel-link response must be object");
-    return { ok: Boolean(raw.ok), link_id: asStr(raw.link_id, "link_id") };
+    return {
+      ok: Boolean(raw.ok),
+      link_id: asStr(raw.link_id, "link_id"),
+      channel_kind: typeof raw.channel_kind === "string" ? raw.channel_kind : undefined,
+      external_user_id: typeof raw.external_user_id === "string" ? raw.external_user_id : undefined,
+    };
+  }
+
+  async setVoicePin(payload: {
+    principal_id: string;
+    pin: string;
+    idempotency_key?: string;
+  }): Promise<{ ok: boolean; principal_id: string; has_voice_pin: boolean }> {
+    const raw = await this.postCommand("/v1/commands/voice-pin", payload);
+    if (!isObj(raw)) throw new GatewayError(502, "decode_error", "voice-pin response must be object");
+    return {
+      ok: Boolean(raw.ok),
+      principal_id: asStr(raw.principal_id, "principal_id"),
+      has_voice_pin: raw.has_voice_pin === undefined ? true : Boolean(raw.has_voice_pin),
+    };
   }
 
   async setUserStatus(payload: AuthSetStatusPayload): Promise<AuthPrincipalRow> {
