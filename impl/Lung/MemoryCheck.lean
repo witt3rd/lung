@@ -242,6 +242,17 @@ def toolHandlerClauses : IO (List String) := do
   let w : LungSpec.MemoryWiring.Wiring := ⟨settings, cfg⟩
   bad := chk "on-both-tools" ((Lung.Memory.portsOf Lung.Memory.http (some w) "r" count put append (pure ())).map (·.name) == #["memory_search", "memory_retain"]) bad
   bad := chk "no-write-bank-no-retain" ((Lung.Memory.portsOf Lung.Memory.http (some { w with config := { cfg with writeBank := none } }) "r" count put append (pure ())).map (·.name) == #["memory_search"]) bad
+  -- S10 memory_tools gating: retain_auto=true, retain_tool=false sets memory_tools=["search"] while writeBank remains some
+  let s10Names (ts : Option (List String)) (wOpt : Option LungSpec.MemoryWiring.Wiring := some w) : Array String :=
+    (LungSpec.MemoryTools.toolsOf wOpt
+      (fun x => Lung.Memory.searchPort (pure (callOf f)) x.config append)
+      (fun x => Lung.Memory.retainPort (pure (callOf f)) x.config "r" count put append (pure ()))
+      ts).map (·.name) |>.toArray
+  bad := chk "s10-off-ignores-tools" (s10Names (some ["search", "retain"]) none |>.isEmpty) bad
+  bad := chk "s10-search-only-omits-retain" (s10Names (some ["search"]) == #["memory_search"]) bad
+  bad := chk "s10-retain-only-omits-search" (s10Names (some ["retain"]) == #["memory_retain"]) bad
+  bad := chk "s10-empty-omits-both" (s10Names (some []) |>.isEmpty) bad
+  bad := chk "s10-both-allows-both" (s10Names (some ["search", "retain"]) == #["memory_search", "memory_retain"]) bad
   return bad
 
 /-- **S0: what a retain posts equals the journal's stored text** (`postText` / `notesOf` redact credential-shaped words); the mutant (`unredactedMutant = true`, posting `n.text` directly on an unredacted note) fails this clause. -/

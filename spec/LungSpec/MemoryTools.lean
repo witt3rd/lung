@@ -42,48 +42,87 @@ def retainName : String := "memory_retain"
 
 /-! ## Which tools a run has -/
 
-/-- **Search exists** when memory is on and a bank is attached. -/
-def searchOn (x : Wiring) : Bool := x.config.on && !x.config.banks.isEmpty
+/-- Whether a tool name is permitted by the optional S10 `memory_tools` list (`none` = legacy: tools follow `banks` / `writeBank`). -/
+def toolAllowed (memoryTools : Option (List String)) (name : String) : Bool :=
+  match memoryTools with
+  | none => true
+  | some ts => ts.contains name
 
-/-- **Retain exists** when memory is on and the profile names a write bank (which is an attached bank: `MemoryWiring.wiringOf_write_attached`). -/
-def retainOn (x : Wiring) : Bool := x.config.on && x.config.writeBank.isSome
+/-- **Search exists** when memory is on, a bank is attached, and S10 `memory_tools` (when present) includes `"search"`. -/
+def searchOn (x : Wiring) (memoryTools : Option (List String) := none) : Bool :=
+  x.config.on && !x.config.banks.isEmpty && toolAllowed memoryTools "search"
 
-/-- **The memory tools of a run**, in the order the request declares them (after the base tools, before `report_findings` and `finish`): search, then retain. No wiring (the switch off) is no tool. -/
-def toolsOf {α : Type} (w : Option Wiring) (search retain : Wiring → α) : List α :=
+/-- **Retain exists** when memory is on, the profile names a write bank (which is an attached bank: `MemoryWiring.wiringOf_write_attached`), and S10 `memory_tools` (when present) includes `"retain"`. -/
+def retainOn (x : Wiring) (memoryTools : Option (List String) := none) : Bool :=
+  x.config.on && x.config.writeBank.isSome && toolAllowed memoryTools "retain"
+
+/-- **The memory tools of a run**, in the order the request declares them (after the base tools, before `report_findings` and `finish`): search, then retain. No wiring (the switch off) is no tool. When `memoryTools` (`MemoryWiring.toolsOf`) is `some ts`, each tool is gated by `ts`; `none` preserves legacy `banks` / `writeBank` behaviour. -/
+def toolsOf {α : Type} (w : Option Wiring) (search retain : Wiring → α)
+    (memoryTools : Option (List String) := none) : List α :=
   match w with
   | none => []
-  | some x => (if searchOn x then [search x] else []) ++ (if retainOn x then [retain x] else [])
+  | some x =>
+    (if searchOn x memoryTools then [search x] else []) ++
+    (if retainOn x memoryTools then [retain x] else [])
 
-/-- **Off is today**: with the switch off the run has no memory tool, so its tool list, its tool count and the number of the tool that ends it are what they always were. -/
-theorem toolsOf_off {α : Type} (search retain : Wiring → α) : toolsOf none search retain = [] := rfl
+/-- **Off is today**: with the switch off the run has no memory tool (even if `memoryTools` is `some`), so its tool list, its tool count and the number of the tool that ends it are what they always were. -/
+theorem toolsOf_off {α : Type} (search retain : Wiring → α) (memoryTools : Option (List String) := none) :
+    toolsOf none search retain memoryTools = [] := rfl
 
 /-- With no bank attached there is no memory tool (a write bank is an attached bank, so none can be named either). -/
-theorem toolsOf_no_banks {α : Type} (x : Wiring) (search retain : Wiring → α) (h : x.config.banks = []) (hw : x.config.writeBank = none) :
-    toolsOf (some x) search retain = [] := by
+theorem toolsOf_no_banks {α : Type} (x : Wiring) (search retain : Wiring → α) (h : x.config.banks = []) (hw : x.config.writeBank = none)
+    (memoryTools : Option (List String) := none) :
+    toolsOf (some x) search retain memoryTools = [] := by
   simp [toolsOf, searchOn, retainOn, h, hw]
 
-/-- **Both tools exist** for a wiring that is on, with a bank and a write bank: search first, retain second (non-vacuity of the two predicates). -/
-theorem toolsOf_both {α : Type} (x : Wiring) (search retain : Wiring → α) (hon : x.config.on = true) (hb : x.config.banks ≠ []) (hw : x.config.writeBank.isSome = true) :
-    toolsOf (some x) search retain = [search x, retain x] := by
-  have h1 : searchOn x = true := by simp [searchOn, hon]; exact hb
+/-- **Both tools exist** for a wiring that is on, with a bank and a write bank, when `memoryTools` allows both (or is `none`): search first, retain second (non-vacuity of the two predicates). -/
+theorem toolsOf_both {α : Type} (x : Wiring) (search retain : Wiring → α) (hon : x.config.on = true) (hb : x.config.banks ≠ []) (hw : x.config.writeBank.isSome = true)
+    (memoryTools : Option (List String) := none)
+    (hs : toolAllowed memoryTools "search" = true := by rfl)
+    (hr : toolAllowed memoryTools "retain" = true := by rfl) :
+    toolsOf (some x) search retain memoryTools = [search x, retain x] := by
+  have h1 : searchOn x memoryTools = true := by simp [searchOn, hon, hs]; exact hb
+  simp [toolsOf, h1, retainOn, hon, hw, hr]
+
+/-- Search alone, when no write bank is named (or when `memoryTools` excludes `"retain"`). -/
+theorem toolsOf_search_only {α : Type} (x : Wiring) (search retain : Wiring → α) (hon : x.config.on = true) (hb : x.config.banks ≠ []) (hw : x.config.writeBank = none)
+    (memoryTools : Option (List String) := none)
+    (hs : toolAllowed memoryTools "search" = true := by rfl) :
+    toolsOf (some x) search retain memoryTools = [search x] := by
+  have h1 : searchOn x memoryTools = true := by simp [searchOn, hon, hs]; exact hb
   simp [toolsOf, h1, retainOn, hon, hw]
 
-/-- Search alone, when no write bank is named. -/
-theorem toolsOf_search_only {α : Type} (x : Wiring) (search retain : Wiring → α) (hon : x.config.on = true) (hb : x.config.banks ≠ []) (hw : x.config.writeBank = none) :
-    toolsOf (some x) search retain = [search x] := by
-  have h1 : searchOn x = true := by simp [searchOn, hon]; exact hb
-  simp [toolsOf, h1, retainOn, hon, hw]
+/-- **S10 capability gating**: with `memoryTools = some ["search"]`, `memory_retain` is omitted even when `writeBank` is present (`retain_auto = true, retain_tool = false`). -/
+theorem toolsOf_s10_search_only {α : Type} (x : Wiring) (search retain : Wiring → α) (hon : x.config.on = true) (hb : x.config.banks ≠ []) :
+    toolsOf (some x) search retain (some ["search"]) = [search x] := by
+  have h1 : searchOn x (some ["search"]) = true := by simp [searchOn, toolAllowed, hon]; exact hb
+  have h2 : retainOn x (some ["search"]) = false := by simp [retainOn, toolAllowed]
+  simp [toolsOf, h1, h2]
+
+/-- **S10 capability gating**: with `memoryTools = some ["retain"]`, `memory_search` is omitted even when `banks` is non-empty. -/
+theorem toolsOf_s10_retain_only {α : Type} (x : Wiring) (search retain : Wiring → α) (hon : x.config.on = true) (hw : x.config.writeBank.isSome = true) :
+    toolsOf (some x) search retain (some ["retain"]) = [retain x] := by
+  have h1 : searchOn x (some ["retain"]) = false := by simp [searchOn, toolAllowed]
+  have h2 : retainOn x (some ["retain"]) = true := by simp [retainOn, toolAllowed, hon, hw]
+  simp [toolsOf, h1, h2]
+
+/-- **S10 capability gating**: with `memoryTools = some []`, neither tool is offered. -/
+theorem toolsOf_s10_empty {α : Type} (x : Wiring) (search retain : Wiring → α) :
+    toolsOf (some x) search retain (some []) = [] := by
+  simp [toolsOf, searchOn, retainOn, toolAllowed]
 
 /-- **The tools are the wiring's**: a tool is in the list only for a wiring that is on (the switch is on exactly when `ofEnv` made a wiring). -/
-theorem toolsOf_on {α : Type} (w : Option Wiring) (search retain : Wiring → α) (a : α) (h : a ∈ toolsOf w search retain) : ∃ x, w = some x ∧ x.config.on = true := by
+theorem toolsOf_on {α : Type} (w : Option Wiring) (search retain : Wiring → α) (a : α)
+    (memoryTools : Option (List String) := none)
+    (h : a ∈ toolsOf w search retain memoryTools) : ∃ x, w = some x ∧ x.config.on = true := by
   cases w with
   | none => simp [toolsOf] at h
   | some x =>
     refine ⟨x, rfl, ?_⟩
     simp only [toolsOf, List.mem_append, List.mem_ite_nil_right, List.mem_singleton] at h
     rcases h with ⟨h1, _⟩ | ⟨h1, _⟩
-    · simp [searchOn] at h1; exact h1.1
-    · simp [retainOn] at h1; exact h1.1
+    · simp [searchOn] at h1; exact h1.1.1
+    · simp [retainOn] at h1; exact h1.1.1
 
 /-! ## What the model sees, and what the arguments say -/
 
