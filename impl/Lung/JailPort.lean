@@ -55,6 +55,20 @@ abbrev prepareGuestSpawn : JailConfig → String → List String → String → 
 abbrev cloudConfigFromEnv : IO (Option JailConfig) :=
   LungSpec.JailPort.ioCloudConfigFromEnv
 
+/-- Explicit jail isolation mode (`bwrap` | `container`). -/
+abbrev JailMode := LungSpec.Jail.JailMode
+
+/-- Parse a `JailMode` from `"bwrap"` or `"container"`, failing closed on any other value. -/
+abbrev jailModeOfString? : String → Option JailMode := LungSpec.Jail.JailMode.ofString?
+
+/-- Planned command and argv for launching the guest under `Policy` (`bwrap` vs `container`). -/
+abbrev launchCmd : LungSpec.Jail.Policy → String → String → String × List String :=
+  LungSpec.Jail.launchCmd
+
+/-- Sanitized environment pairs for `.container` mode (when user namespaces are unavailable). -/
+abbrev containerEnv : LungSpec.Jail.Policy → List (String × String) :=
+  LungSpec.Jail.containerEnv
+
 /-- Environment overrides for running `guest.py` directly inside an ephemeral cloud microVM. -/
 abbrev guestEnv : LungSpec.Jail.Policy → Array (String × Option String) :=
   LungSpec.JailPort.guestEnvArray
@@ -174,6 +188,26 @@ def selfTest : IO UInt32 := do
   | .error (.backendUnavailable msg) =>
     unless hasSub msg "spawn failed" do note s!"backend error missing detail: {msg}"
   | other => note s!"runner error expected backendUnavailable, got {repr other}"
+
+  -- 5. Explicit JailMode (bwrap | container) parsing, launchCmd, and sanitized containerEnv
+  unless jailModeOfString? "bwrap" == some .bwrap &&
+      jailModeOfString? "container" == some .container &&
+      jailModeOfString? "unknown" == none do
+    note "jailModeOfString? did not roundtrip bwrap/container or failed to refuse unknown mode"
+
+  let containerPol : LungSpec.Jail.Policy :=
+    { store := "/var/tmp/store", workdir := "/var/tmp/work", mode := .container }
+  let (cCmd, cArgs) := launchCmd containerPol "/home/mock" "/var/tmp/store/guest.py"
+  unless !containerPol.usesBwrap && cCmd == LungSpec.Jail.guestCmd &&
+      cArgs == ["/var/tmp/store/guest.py"] &&
+      ("HOME", "/tmp") ∈ containerEnv containerPol &&
+      ("GIT_CONFIG_GLOBAL", "/dev/null") ∈ containerEnv containerPol do
+    note s!"container mode launchCmd/containerEnv mismatch: cmd={cCmd} args={repr cArgs}"
+
+  let bwrapPol : LungSpec.Jail.Policy := { containerPol with mode := .bwrap }
+  let (bCmd, bArgs) := launchCmd bwrapPol "/home/mock" "/var/tmp/store/guest.py"
+  unless bwrapPol.usesBwrap && bCmd == "bwrap" && bArgs.contains "--unshare-net" do
+    note s!"bwrap mode launchCmd mismatch: cmd={bCmd}"
 
   let bad ← badR.get
   if bad == 0 then IO.println "jail-port conformance: ok"; return 0 else return 1

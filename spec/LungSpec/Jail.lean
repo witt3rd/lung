@@ -26,6 +26,26 @@ Theorems (the order of mounts is what bubblewrap executes: a later mount shadows
   so a hook or the config cannot be planted from inside: they run outside the jail. -/
 namespace LungSpec.Jail
 
+/-- Execution isolation mode for the jail:
+* `bwrap`: full bubblewrap user-namespace sandbox (`argv` / `invocation`);
+* `container`: container-level isolation (for container runtimes without unprivileged user namespaces, such as Azure Container Apps),
+  running the guest directly in `workdir` with sanitized environment variables (`containerEnv`) instead of `bwrap`. -/
+inductive JailMode where
+  | bwrap
+  | container
+  deriving DecidableEq, Repr, Inhabited
+
+/-- Parse a `JailMode` from a string (`"bwrap"` or `"container"`), failing closed on any other value. -/
+def JailMode.ofString? : String → Option JailMode
+  | "bwrap"     => some .bwrap
+  | "container" => some .container
+  | _           => none
+
+/-- Canonical string label for a `JailMode`. -/
+def JailMode.toString : JailMode → String
+  | .bwrap     => "bwrap"
+  | .container => "container"
+
 /-- Everything the jail's shape depends on (the executor's `Config` without the timeout). Paths are strings. -/
 structure Policy where
   store      : String
@@ -39,6 +59,8 @@ structure Policy where
   network    : Bool := false
   /-- The host's login store (`oauth_dir`, `LUNG_OAUTH_DIR`): the agent's CORE reads it outside the jail, the shell tools inside must never. Empty = none named (the argv is then what it always was). -/
   oauthDir   : String := ""
+  /-- Explicit isolation mode (`bwrap` | `container`). Defaults to `.bwrap`; `.container` runs without user namespaces. -/
+  mode       : JailMode := .bwrap
 
 /-- One bubblewrap option with its operands. -/
 inductive Op where
@@ -133,6 +155,24 @@ def guestCmd : String := "/usr/bin/python3"
 
 /-- The whole command line after `bwrap`: the jail, `--`, the guest interpreter and the guest script. -/
 def invocation (p : Policy) (home script : String) : List String := argv p home ++ ["--", guestCmd, script]
+
+/-- Whether the policy uses `bwrap` user-namespace sandboxing (false for `.container`). -/
+def Policy.usesBwrap (p : Policy) : Bool := p.mode == .bwrap
+
+/-- Sanitized environment pairs for `.container` mode (when user namespaces / `bwrap` are unavailable, e.g. Azure Container Apps):
+the exact `setenv` pairs of `envOps p`, preserving `HOME=/tmp`, `GIT_CONFIG_GLOBAL=/dev/null`, and no host credentials. -/
+def containerEnv (p : Policy) : List (String × String) :=
+  (envOps p).filterMap fun
+    | .setenv k v => some (k, v)
+    | _ => none
+
+/-- Planned command and argv for launching the guest under `p`:
+* `.bwrap`: `("bwrap", invocation p home script)`
+* `.container`: `(guestCmd, [script])` (no `bwrap`, no user namespaces). -/
+def launchCmd (p : Policy) (home script : String) : String × List String :=
+  match p.mode with
+  | .bwrap     => ("bwrap", invocation p home script)
+  | .container => (guestCmd, [script])
 
 /-! ### The theorems -/
 
@@ -370,5 +410,56 @@ theorem git_protected_after_workdir (p : Policy) (common : Option String) (home 
 
 /-- A repository path is never granted BEFORE the workdir bind: the grants before it are exactly the policy's own. -/
 theorem withGit_grants (p : Policy) (common : Option String) : grantOps (withGit p common) = grantOps p := rfl
+
+/-- **`JailMode.ofString?` roundtrips `JailMode.toString` and refuses unknown modes fail-closed.** -/
+theorem jailMode_roundtrip (m : JailMode) : JailMode.ofString? (JailMode.toString m) = some m := by
+  cases m <;> rfl
+
+theorem jailMode_unknown_refused (s : String) (hb : s ≠ "bwrap") (hc : s ≠ "container") :
+    JailMode.ofString? s = none := by
+  unfold JailMode.ofString?
+  split <;> simp_all
+
+/-- **`usesBwrap` is `true` iff `p.mode = .bwrap`, and `false` for `.container`.** -/
+theorem usesBwrap_iff (p : Policy) : p.usesBwrap = true ↔ p.mode = .bwrap := by
+  simp [Policy.usesBwrap]
+
+theorem container_no_bwrap (p : Policy) (home script : String) (h : p.mode = .container) :
+    p.usesBwrap = false ∧ launchCmd p home script = (guestCmd, [script]) := by
+  simp [Policy.usesBwrap, launchCmd, h]
+
+theorem bwrap_launchCmd (p : Policy) (home script : String) (h : p.mode = .bwrap) :
+    launchCmd p home script = ("bwrap", invocation p home script) := by
+  simp [launchCmd, h]
+
+/-- **`containerEnv` preserves every `setenv` pair from `envOps p`, including `HOME=/tmp` and `GIT_CONFIG_GLOBAL=/dev/null`.** -/
+theorem containerEnv_mem_iff (p : Policy) (k v : String) :
+    (k, v) ∈ containerEnv p ↔ Op.setenv k v ∈ envOps p := by
+  simp [containerEnv, envOps]
+
+theorem containerEnv_home_is_tmp (p : Policy) (v : String) (h : ("HOME", v) ∈ containerEnv p) :
+    v = "/tmp" := by
+  rw [containerEnv_mem_iff] at h
+  simp only [envOps, List.mem_cons, List.not_mem_nil, or_false, Op.setenv.injEq] at h
+  rcases h with h | h | h | h | h | h | h | h | h <;> simp_all
+
+/-! ### Non-vacuity witnesses for `JailMode` -/
+
+example : JailMode.ofString? "bwrap" = some .bwrap ∧
+    JailMode.ofString? "container" = some .container ∧
+    JailMode.ofString? "invalid" = none := by decide
+
+example :
+    let p : Policy := { store := "/s", workdir := "/w", mode := .container }
+    p.usesBwrap = false ∧
+    launchCmd p "/home/u" "/s/guest.py" = (guestCmd, ["/s/guest.py"]) ∧
+    ("HOME", "/tmp") ∈ containerEnv p := by
+  decide
+
+example :
+    let p : Policy := { store := "/s", workdir := "/w", mode := .bwrap }
+    p.usesBwrap = true ∧
+    (launchCmd p "/home/u" "/s/guest.py").1 = "bwrap" := by
+  decide
 
 end LungSpec.Jail
