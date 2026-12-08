@@ -36,5 +36,15 @@ run_py "$T/ja.journal" "print('secret' in globals())"
 grep -q "python call 0 -> 5 chars" "$T/py.out" && ran_case || fail "a fresh run did not start with a clean namespace"
 run_py "$T/jc.journal" "secret = 42" LUNG_PY_STATE="$T/named"
 [ -f "$T/named/namespace.pkl" ] && [ -f "$T/named/guest.py" ] && [ ! -e "$T/jc.journal.py" ] && ran_case || fail "a named store (LUNG_PY_STATE) is not used as named"
+# --output-format ndjson streams valid NDJSON lines to stdout (one per event) and omits plain-text report on stdout.
+kill $srv 2>/dev/null || true
+MOCK_LOG="$T/mock.log" mock_serve '{"replies":[{"tool_calls":[{"name":"python","arguments":{"code":"print(6*7)"}}]},{"tool_calls":[{"name":"finish","arguments":{"outcome":"done"}}]}]}'
+HOME="$T/h" LUNG_HOME="$T/home" LUNG_BASE_URL="http://127.0.0.1:$port/v1" LUNG_MODEL=mock LUNG_API_KEY=x LUNG_CALLS_PER_HOUR=1000   LUNG_JOURNAL="$T/ndjson.journal" LUNG_WORKDIR="$T" timeout 60 .lake/build/bin/lung-agent --output-format ndjson "Compute 6*7." > "$T/ndjson.out" 2> "$T/ndjson.err" || { cat "$T/ndjson.err" >&2; exit 1; }
+grep -q '"type":"turn_start","turn":1' "$T/ndjson.out" && ran_case || fail "ndjson: missing turn_start"
+grep -q '"type":"tool_call"' "$T/ndjson.out" && ran_case || fail "ndjson: missing tool_call"
+grep -q '"type":"tool_result"' "$T/ndjson.out" && ran_case || fail "ndjson: missing tool_result"
+grep -q '"type":"turn_end","turn":1,"outcome":"answered"' "$T/ndjson.out" && ran_case || fail "ndjson: missing turn_end"
+! grep -q "report from agent:" "$T/ndjson.out" && ran_case || fail "ndjson: stdout must not contain plain-text report"
+python3 -c 'import json, sys; [json.loads(line) for line in open(sys.argv[1])]' "$T/ndjson.out" && ran_case || fail "ndjson: invalid JSON line"
 ran_done test_core
 echo "core: the proved machine drives a real tool turn (a held reply, a refused call answered by the machine, one batch, results paired in call order, the loop continues): ok"

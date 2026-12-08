@@ -128,6 +128,20 @@ def reportOut (session : Bool) (path : String) (report : Option String) : CliPla
   | some r => { out := [s!"report from agent: {r}"], err := if session then [SessionRound.roundEndSay path r] else [] }
   | none => { err := ["no report"], exit := 1 }
 
+/-- Format-aware `reportOut`: `.text` emits `reportOut`; `.ndjson` suppresses the plain-text stdout report
+line (events already streamed as NDJSON) while keeping stderr and exit status. -/
+def reportOutFor (fmt : Cli.OutputFormat) (session : Bool) (path : String) (report : Option String) : CliPlan.Output :=
+  match fmt with
+  | .text => reportOut session path report
+  | .ndjson => { reportOut session path report with out := [] }
+
+/-- Format-aware `RecoverPlan.endSay`: `.text` emits `RecoverPlan.endSay`; `.ndjson` suppresses the plain-text
+stdout report line while keeping stderr and exit status. -/
+def endSayFor (fmt : Cli.OutputFormat) (report : Option String) : CliPlan.Output :=
+  match fmt with
+  | .text => RecoverPlan.endSay report
+  | .ndjson => { RecoverPlan.endSay report with out := [] }
+
 theorem reportOut_some (s : Bool) (p r : String) : (reportOut s p (some r)).out = [s!"report from agent: {r}"] ∧ (reportOut s p (some r)).exit = 0 := ⟨rfl, rfl⟩
 
 theorem reportOut_session (p r : String) : (reportOut true p (some r)).err = [SessionRound.roundEndSay p r] := rfl
@@ -385,13 +399,14 @@ structure CoreMainHooks (m : Type → Type) (Wiring Jr Vars Setup Env ReportRef 
 def recoverH {m : Type → Type} [Monad m] {Wiring Jr Vars Setup Env ReportRef : Type}
     (h : CoreMainHooks m Wiring Jr Vars Setup Env ReportRef)
     (path : String) (requireSig : Bool := true) (sessionFlag : Bool := false) (chatFlag : Bool := false)
-    (noOrient : Bool := false) (noSkills : Bool := false) (reviewerFlag : Bool := false) : m UInt32 := do
+    (noOrient : Bool := false) (noSkills : Bool := false) (reviewerFlag : Bool := false)
+    (fmt : Cli.OutputFormat := .text) : m UInt32 := do
   let mem ← match ← h.memoryWiring with
     | .ok w => pure w
     | .error line => return ← emitM h.println h.eprintln (refusalOut line)
   let ended ← h.openReadOnly path requireSig
   if let some o := Outcome.outcomeOf ended.toList then
-    h.println (Outcome.recoverEnded path o)
+    if fmt == .text then h.println (Outcome.recoverEnded path o)
     h.resendEnded path mem ended.toList requireSig
     return (Outcome.exitOf o).toUInt32
   let (jr, entries) ← h.openFenced path requireSig
@@ -423,14 +438,15 @@ def recoverH {m : Type → Type} [Monad m] {Wiring Jr Vars Setup Env ReportRef :
     h.retainFront env mem path (some (texts.getD 1 "", rep.getD "")) requireSig
     finish
     h.printMetrics env
-    emitM h.println h.eprintln (RecoverPlan.endSay (← h.getReport report))
+    emitM h.println h.eprintln (endSayFor fmt (← h.getReport report))
 
 /-- Hook-bundled `lung-agent PROMPT` (default command). -/
 def runPromptH {m : Type → Type} [Monad m] {Wiring Jr Vars Setup Env ReportRef : Type}
     (h : CoreMainHooks m Wiring Jr Vars Setup Env ReportRef)
     (prompt : String) (requireSig : Bool := true) (sessionFlag : Bool := false) (chatFlag : Bool := false)
     (noOrient : Bool := false) (noSkills : Bool := false) (crashAfter : Option Nat := none)
-    (reviewerFlag : Bool := false) (cacheArg : Option String := none) : m UInt32 := do
+    (reviewerFlag : Bool := false) (cacheArg : Option String := none)
+    (fmt : Cli.OutputFormat := .text) : m UInt32 := do
   let mem ← match ← h.memoryWiring with
     | .ok w => pure w
     | .error line => return ← emitM h.println h.eprintln (refusalOut line)
@@ -460,13 +476,14 @@ def runPromptH {m : Type → Type} [Monad m] {Wiring Jr Vars Setup Env ReportRef
   h.retainFront env mem jpath (some (prompt, rep.getD "")) requireSig
   finish
   h.printMetrics env
-  emitM h.println h.eprintln (reportOut (h.envSession env) jpath (← h.getReport report))
+  emitM h.println h.eprintln (reportOutFor fmt (h.envSession env) jpath (← h.getReport report))
 
 /-- Hook-bundled `lung-agent --continue JOURNAL --message TEXT`. -/
 def continueSessionH {m : Type → Type} [Monad m] {Wiring Jr Vars Setup Env ReportRef : Type}
     (h : CoreMainHooks m Wiring Jr Vars Setup Env ReportRef)
     (path message : String) (requireSig : Bool := true) (sessionFlag : Bool := false) (chatFlag : Bool := false)
-    (noOrient : Bool := false) (noSkills : Bool := false) (reviewerFlag : Bool := false) : m UInt32 := do
+    (noOrient : Bool := false) (noSkills : Bool := false) (reviewerFlag : Bool := false)
+    (fmt : Cli.OutputFormat := .text) : m UInt32 := do
   let session := sessionOn (sessionFlag || chatFlag) reviewerFlag
   let ended ← h.openReadOnly path requireSig
   if let some refusal := SessionRound.contRefusal path session ended.toList then
@@ -496,7 +513,7 @@ def continueSessionH {m : Type → Type} [Monad m] {Wiring Jr Vars Setup Env Rep
   let _ ← h.drive p env (hostOf t (h.contQueueOf blk q)) report
   finish
   h.printMetrics env
-  emitM h.println h.eprintln (reportOut (h.envSession env) path (← h.getReport report))
+  emitM h.println h.eprintln (reportOutFor fmt (h.envSession env) path (← h.getReport report))
 
 /-- Hook-bundled `lung-agent ARGS` dispatcher. -/
 def runH {m : Type → Type} [Monad m] {Wiring Jr Vars Setup Env ReportRef : Type}
@@ -506,6 +523,10 @@ def runH {m : Type → Type} [Monad m] {Wiring Jr Vars Setup Env ReportRef : Typ
     return ← emitM h.println h.eprintln (refusalOut line)
   if let some line := ← h.moneyRefusal then
     return ← emitM h.println h.eprintln (refusalOut line)
+  let (fmtRes, args) := Cli.stripOutputFormat args
+  let fmt ← match fmtRes with
+    | .ok f => pure f
+    | .error line => return ← emitM h.println h.eprintln (refusalOut line)
   let (noSig, args) := Cli.stripNoSig args
   let (chatFlag, args) := Cli.stripChat args
   let (sessionFlag, args) := Cli.stripSession args
@@ -516,9 +537,9 @@ def runH {m : Type → Type} [Monad m] {Wiring Jr Vars Setup Env ReportRef : Typ
   let requireSig := !noSig
   let p := CliPlan.plan (ctxOf (← h.getEnv Policy.profileVar) (← h.getEnv "HOME")) (Cli.parse args)
   if let some path := p.recover then
-    return ← recoverH h path requireSig sessionFlag chatFlag noOrient noSkills reviewerFlag
+    return ← recoverH h path requireSig sessionFlag chatFlag noOrient noSkills reviewerFlag fmt
   if let some prompt := p.prompt then
-    return ← runPromptH h prompt requireSig sessionFlag chatFlag noOrient noSkills crashAfter reviewerFlag cacheArg
+    return ← runPromptH h prompt requireSig sessionFlag chatFlag noOrient noSkills crashAfter reviewerFlag cacheArg fmt
   let mut out := p.said
   if let some kinds := p.models then
     for k in kinds do
@@ -542,10 +563,10 @@ def runH {m : Type → Type} [Monad m] {Wiring Jr Vars Setup Env ReportRef : Typ
     | some json => return ← h.runClose path json requireSig
     | none => return ← emitM h.println h.eprintln (closeUnreadable file)
   if let some (path, msg) := p.cont then
-    return ← continueSessionH h path msg requireSig sessionFlag chatFlag noOrient noSkills reviewerFlag
+    return ← continueSessionH h path msg requireSig sessionFlag chatFlag noOrient noSkills reviewerFlag fmt
   if let some (path, file) := p.contFile then
     match ← h.readWhole file with
-    | some msg => return ← continueSessionH h path msg requireSig sessionFlag chatFlag noOrient noSkills reviewerFlag
+    | some msg => return ← continueSessionH h path msg requireSig sessionFlag chatFlag noOrient noSkills reviewerFlag fmt
     | none => return ← emitM h.println h.eprintln (contUnreadable file)
   if let some (setName, stateFile) := p.judge then return ← h.runJudge setName stateFile
   if let some itemFile := p.route then return ← h.runRoute itemFile
@@ -1870,5 +1891,93 @@ example : (NdjsonEvent.turnEnd 1 .answered none).toLine = "{\"type\":\"turn_end\
 example : (ndjsonEventOfOutcome 2 (.blocked .fuse "limit" []) false).toLine = "{\"type\":\"refusal\",\"turn\":2,\"reason\":\"limit\"}" := by native_decide
 example : ndjsonLinesOfChatEvents [⟨1, 1, .user "hi"⟩, ⟨2, 1, .notice "rem"⟩, ⟨3, 1, .assistant "ok"⟩] =
     ["{\"type\":\"turn_start\",\"turn\":1}", "{\"type\":\"assistant\",\"seq\":3,\"turn\":1,\"text\":\"ok\"}"] := by native_decide
+
+/-! ## Incremental NDJSON streaming sink (`--output-format ndjson`) -/
+
+/-- Incremental state of the live NDJSON stream: the `ChatTrace` reader state and the next record index. -/
+structure NdjsonStreamState where
+  st : ChatTrace.St
+  idx : Nat := 0
+
+/-- Initial NDJSON stream state, optionally seeded from already-recorded journal entries
+(for `--continue` and `--recover`, so prior `puts`, `calls`, `turn`, and `seq` are preserved without re-emitting). -/
+def ndjsonInit (prices : Option Spend.Prices := none) (seed : List Entry := []) : NdjsonStreamState :=
+  let (st', _) := ChatTrace.go (ChatTrace.St.init prices) 0 seed
+  { st := st', idx := seed.length }
+
+/-- Advance the incremental NDJSON stream by one newly appended journal `Entry`,
+returning the updated state and the formatted NDJSON lines to emit immediately. -/
+def ndjsonStep (s : NdjsonStreamState) (e : Entry) : NdjsonStreamState × List String :=
+  let (st', evs) := ChatTrace.step s.st s.idx e
+  let lines := evs.filterMap fun (_, ev) => (ndjsonEventOfChatEvent ev).map NdjsonEvent.toLine
+  ({ st := st', idx := s.idx + 1 }, lines)
+
+/-- Print one NDJSON line to stdout and flush immediately so pipe consumers see each event live. -/
+def ioPrintlnFlush (line : String) : IO Unit := do
+  IO.println line
+  (← IO.getStdout).flush
+
+/-- Atomically advance an `IO.Ref NdjsonStreamState` on each appended `Entry` and emit any resulting NDJSON lines. -/
+def ioNdjsonSink (ref : IO.Ref NdjsonStreamState) (emitLine : String → IO Unit) (e : Entry) : IO Unit := do
+  let lines ← ref.modifyGet fun s =>
+    let (s', lines) := ndjsonStep s e
+    (lines, s')
+  lines.forM emitLine
+
+/-- Wrap a journal `append` function so every durable append is immediately mirrored to `onAppend`. -/
+def ioAppendStream {Jr : Type} (append : Jr → Entry → IO Unit) (onAppend : Entry → IO Unit) (jr : Jr) (e : Entry) : IO Unit := do
+  append jr e
+  onAppend e
+
+/-- Open a fenced journal and seed the `IO.Ref NdjsonStreamState` with its existing entries before resuming. -/
+def ioOpenFencedSeed {Jr : Type}
+    (openFenced : String → Bool → IO (Jr × Array Entry))
+    (ref : IO.Ref NdjsonStreamState) (prices : Option Spend.Prices)
+    (path : String) (req : Bool) : IO (Jr × Array Entry) := do
+  let (jr, entries) ← openFenced path req
+  ref.set (ndjsonInit prices entries.toList)
+  pure (jr, entries)
+
+/-- Top-level `IO` entry point for `lung-agent` with live NDJSON streaming when `--output-format ndjson` is passed. -/
+def ioMainNdjson {Wiring Jr Vars Setup Env ReportRef : Type}
+    (mkHooks : Option (IO.Ref NdjsonStreamState) → CoreMainHooks IO Wiring Jr Vars Setup Env ReportRef)
+    (leaving : IO.Ref Bool) (args : List String) : IO UInt32 := do
+  match (Cli.stripOutputFormat args).1 with
+  | .ok .ndjson =>
+    let ref ← IO.mkRef (ndjsonInit none [])
+    ioMain (mkHooks (some ref)) leaving args
+  | _ =>
+    ioMain (mkHooks none) leaving args
+
+theorem ndjsonInit_empty_idx (prices : Option Spend.Prices) :
+    (ndjsonInit prices []).idx = 0 := rfl
+
+theorem ndjsonStep_idx (s : NdjsonStreamState) (e : Entry) :
+    (ndjsonStep s e).1.idx = s.idx + 1 := rfl
+
+theorem ndjsonStep_header (s : NdjsonStreamState) (h : String) :
+    (ndjsonStep s (.header h)).2 = [] := by
+  simp only [ndjsonStep, ChatTrace.step, ChatTrace.emit, ChatTrace.bodies]
+  by_cases h0 : s.st.ctx.turn = 0 <;> simp [h0, ChatTrace.number]
+
+theorem reportOutFor_ndjson_out (session : Bool) (path : String) (report : Option String) :
+    (reportOutFor .ndjson session path report).out = [] := rfl
+
+theorem endSayFor_ndjson_out (report : Option String) :
+    (endSayFor .ndjson report).out = [] := rfl
+
+-- Non-vacuity witnesses for `ndjsonStep`, `reportOutFor`, and `endSayFor`
+example :
+    let (s1, l1) := ndjsonStep (ndjsonInit none []) (Entry.put 1 "hello")
+    let (s2, l2) := ndjsonStep s1 (Entry.ev (.deliver .owner ⟨0, .ref 1 2⟩) none)
+    s1.idx = 1 ∧ l1 = [] ∧ s2.idx = 2 ∧ l2 = ["{\"type\":\"turn_start\",\"turn\":1}"] := by
+  native_decide
+
+example :
+    (reportOutFor .ndjson true "j" (some "ok")).out = [] ∧
+    (reportOutFor .ndjson true "j" (some "ok")).exit = 0 ∧
+    (reportOutFor .ndjson false "j" none).exit = 1 ∧
+    (endSayFor .ndjson (some "ok")).out = [] := by
+  decide
 
 end LungSpec.CoreMainRead

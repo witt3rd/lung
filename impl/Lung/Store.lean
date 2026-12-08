@@ -8,19 +8,29 @@ Handles into an append-only store; orchestration, `StoreHooks` assembly (`ioStor
 live in `LungSpec.StorePlan`. This module only binds `Lung.Jnl.Journal` and `Lung.Durable` ports. -/
 open LungSpec
 
-private abbrev storeHooks : StorePlan.StoreHooks IO IO.Ref Lung.Jnl.Journal IO.Error :=
+private abbrev storeHooksWith (append : Lung.Jnl.Journal → Entry → IO Unit) :
+    StorePlan.StoreHooks IO IO.Ref Lung.Jnl.Journal IO.Error :=
   StorePlan.ioStoreHooks
-    Lung.Jnl.Journal.append
+    append
     Lung.truncateDurable
     Lung.appendDurable
     Lung.sha256Hex
 
+private abbrev storeHooks : StorePlan.StoreHooks IO IO.Ref Lung.Jnl.Journal IO.Error :=
+  storeHooksWith Lung.Jnl.Journal.append
+
 namespace Lung.Store
+
+/-- Store a text using a custom journal `append` callback (used for live NDJSON streaming). -/
+abbrev putWith (append : Lung.Jnl.Journal → Entry → IO Unit)
+    (texts : IO.Ref (Array String)) (journal : Option Lung.Jnl.Journal) (s0 : String)
+    (mirror : Option System.FilePath := none) : IO Payload :=
+  StorePlan.ioPut (storeHooksWith append) texts journal s0 mirror
 
 /-- Store a text: redacted, appended, recorded in the journal first. Returns its handle and estimated size. -/
 abbrev put (texts : IO.Ref (Array String)) (journal : Option Lung.Jnl.Journal) (s0 : String)
     (mirror : Option System.FilePath := none) : IO Payload :=
-  StorePlan.ioPut storeHooks texts journal s0 mirror
+  putWith Lung.Jnl.Journal.append texts journal s0 mirror
 
 /-- Text that goes into the context is never refused for being big (`LungSpec.StorePlan.ioExcerpt`). -/
 abbrev excerpt (tool : String) (budget : Nat) (texts : IO.Ref (Array String))

@@ -15,5 +15,6 @@ grep -q "usage: lung-agent auth" <<<"$out" && ran_case || { echo "tier1: cli: an
 must_fail "recovering a journal that does not exist" .lake/build/bin/lung-agent --recover "$H/nope.journal"
 out=$(.lake/build/bin/lung-agent --version 2>&1)
 [ "$out" = "lung-agent inbox-envelope/1" ] && ran_case || { echo "tier1: cli: --version must print the capability line and start nothing: $out" >&2; exit 1; }   # a unit's pre-step checks it before filing a stop (docs/queue.md)
+must_fail "unknown --output-format" .lake/build/bin/lung-agent --output-format bogus --version
 ran_done test_cli
 echo "cli: auth status and the usage messages are plain, a missing journal is refused: ok"

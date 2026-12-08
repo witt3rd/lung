@@ -113,18 +113,19 @@ abbrev printMetrics (env : Lung.Interp.Env) : IO Unit :=
 abbrev buildEnv (lim : Lung.Limits) (route : Lung.Models.Route) (base key : String) (setup : Setup) (texts : Array String)
     (jr : Lung.Jnl.Journal) (jpath : String) (seen : List String) (crashN : Option Nat)
     (intent : String := "") (get : String → IO (Option String) := fun k => (IO.getEnv k : IO (Option String)))
-    (mem : Option LungSpec.MemoryWiring.Wiring := none) (priorNotes : Nat := 0) (sessionFlag : Bool := false) (chatFlag : Bool := false) :
+    (mem : Option LungSpec.MemoryWiring.Wiring := none) (priorNotes : Nat := 0) (sessionFlag : Bool := false) (chatFlag : Bool := false)
+    (append : Lung.Jnl.Journal → LungSpec.Entry → IO Unit := Lung.Jnl.Journal.append) :
     IO (Lung.Interp.Env × Profile) :=
   LungSpec.RolesRead.ioBuildEnvRun
     Lung.Reasoning.start
     Lung.Verifier.Cfg.mk
-    @Lung.Store.put
+    (@Lung.Store.putWith append)
     LungSpec.PyStrike.Sandbox.cfg
     Lung.Interp.onlyIf
     Lung.Interp.die
     Lung.Memory.http
     Lung.Memory.portsOf
-    Lung.Jnl.Journal.append
+    append
     Lung.Ports.recallPort
     Lung.Ports.dbQueryPort
     Lung.Ports.reportPort
@@ -136,7 +137,8 @@ abbrev buildEnv (lim : Lung.Limits) (route : Lung.Models.Route) (base key : Stri
     Lung.Spend.Ctx.initial
     LungSpec.Policy.Route.model
     LungSpec.Policy.Route.copilot
-    Lung.Interp.Env.mk
+    (fun a b c d e f g h i j k l m n o p q r s t u v w x y z aa ab =>
+      Lung.Interp.Env.mk a b c d e f g h i j k l m n o p q r s t u v w x y z aa ab append)
     @Lung.Interp.profileOf
     Setup.ports
     Setup.sysText

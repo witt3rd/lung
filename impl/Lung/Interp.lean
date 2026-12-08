@@ -45,7 +45,7 @@ private abbrev hooks (e : Env) :
     e.outcomes
     e.crashAfter
     e.journal
-    Lung.Jnl.Journal.append
+    e.append
     Lung.Py.Sandbox.strike
     e.store
     (put e)
@@ -114,7 +114,7 @@ abbrev drive (p : Profile) (e : Env) (h : Host) (report : IO.Ref (Option String)
     e.outcomes
     e.crashAfter
     e.journal
-    Lung.Jnl.Journal.append
+    e.append
     Lung.Py.Sandbox.strike
     e.store
     (put e)

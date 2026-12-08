@@ -66,15 +66,16 @@ structure Env where
   replyEnds : Bool := false                                  -- a plain reply ends the round as `finish done` does (`LungSpec.SessionRound.replyEnds`, `lung-agent chat`, only with session mode; off by default)
   money : IO.Ref Lung.Spend.Ctx   -- the run's exact spend (decision 0032, `LUNG_SPEND=1`): the account and the extensions the judge granted; off, it never moves
   intent : String := ""                                       -- the item's INTENT: the first message of the run, as it was given (what a checkpoint's judge reads, `LungSpec.SpendQuestions.taskKey`)
+  append : Lung.Jnl.Journal → LungSpec.Entry → IO Unit := Lung.Jnl.Journal.append -- journal append callback (may mirror to NDJSON stream)
 
 
 /-- Write a per-call number (`LungSpec.CallNumbers`) to the journal via `LungSpec.RoleGuard.ioNote`. -/
 abbrev note (e : Env) : LungSpec.CallNumbers.Rec → IO Unit :=
-  LungSpec.RoleGuard.ioNote Lung.Jnl.Journal.append e.journal
+  LungSpec.RoleGuard.ioNote e.append e.journal
 
 /-- Store a text via `LungSpec.RoleGuard.ioPut` (see `Lung.Store.put`). -/
 abbrev put (e : Env) : String → IO Payload :=
-  LungSpec.RoleGuard.ioPut @Lung.Store.put (·.cfg.store) e.store e.journal e.sandbox
+  LungSpec.RoleGuard.ioPut (@Lung.Store.putWith e.append) (·.cfg.store) e.store e.journal e.sandbox
 
 /-- Excerpt a text bound for the context via `LungSpec.RoleGuard.ioExcerpt`. -/
 abbrev excerpt (e : Env) : String → String → IO String :=

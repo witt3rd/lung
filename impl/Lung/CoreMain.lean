@@ -145,16 +145,28 @@ abbrev chatEventsJournal (path : String) (after : Nat) (requireSig : Bool := tru
 abbrev watch (arg : String) (from_ : Nat) (requireSig : Bool := true) : IO UInt32 :=
   LungSpec.CoreMainRead.ioWatch (do Lung.Instances.list (← Lung.Instances.home)) openReadOnly arg from_ requireSig
 
-private abbrev hooks :
+private def mkHooks (sink : Option (IO.Ref LungSpec.CoreMainRead.NdjsonStreamState)) :
     LungSpec.CoreMainRead.CoreMainHooks IO
       LungSpec.MemoryWiring.Wiring Lung.Jnl.Journal Lung.Vars Setup Lung.Interp.Env (IO.Ref (Option String)) :=
+  let append : Lung.Jnl.Journal → LungSpec.Entry → IO Unit :=
+    match sink with
+    | some ref =>
+      LungSpec.CoreMainRead.ioAppendStream Lung.Jnl.Journal.append
+        (LungSpec.CoreMainRead.ioNdjsonSink ref LungSpec.CoreMainRead.ioPrintlnFlush)
+    | none => Lung.Jnl.Journal.append
+  let openFencedRaw (path : String) (req : Bool) : IO (Lung.Jnl.Journal × Array Entry) := do
+    Lung.Jnl.Journal.open (← Lung.Jnl.fileLogFenced path) (some path) (requireSig := req)
+  let openFenced :=
+    match sink with
+    | some ref => LungSpec.CoreMainRead.ioOpenFencedSeed openFencedRaw ref none
+    | none => openFencedRaw
   LungSpec.CoreMainRead.ioCoreMainHooks
     memoryWiring
     Lung.moneyRefusal
     openReadOnly
-    (fun path req => do Lung.Jnl.Journal.open (← Lung.Jnl.fileLogFenced path) (some path) (requireSig := req))
+    openFenced
     (fun path req => do pure (← Lung.Jnl.Journal.open (← Lung.Jnl.fileLogFenced path) (some path) (fresh := true) (requireSig := req)).1)
-    Lung.Jnl.Journal.append
+    append
     Lung.Jnl.Journal.count
     Lung.Instances.startBeat
     Lung.Interp.rebuild
@@ -166,7 +178,8 @@ private abbrev hooks :
     @setupFor
     (fun s => s.sandbox.map (·.cfg.store.toString))
     Setup.sysText
-    @buildEnv
+    (fun lim route base key setup texts jr jpath seen crashN intent vars mem priorNotes sessionFlag chatFlag =>
+      buildEnv lim route base key setup texts jr jpath seen crashN intent vars mem priorNotes sessionFlag chatFlag append)
     Lung.Interp.Env.session
     (fun env r => env.reminders.set r)
     Lung.Interp.put
@@ -196,6 +209,11 @@ private abbrev hooks :
     (fun prof => Lung.Copilot.load prof)
     toString
 
+private abbrev hooks :
+    LungSpec.CoreMainRead.CoreMainHooks IO
+      LungSpec.MemoryWiring.Wiring Lung.Jnl.Journal Lung.Vars Setup Lung.Interp.Env (IO.Ref (Option String)) :=
+  mkHooks none
+
 /-- `lung-agent --recover JOURNAL`: replay the machine over the journal, then settle whatever was in flight at the crash. -/
 abbrev recover (path : String) (requireSig : Bool := true) (sessionFlag : Bool := false) (chatFlag : Bool := false) (noOrient : Bool := false) (noSkills : Bool := false) (reviewerFlag : Bool := false) : IO UInt32 :=
   LungSpec.CoreMainRead.recoverH hooks path requireSig sessionFlag chatFlag noOrient noSkills reviewerFlag
@@ -218,4 +236,4 @@ abbrev run : List String → IO UInt32 :=
 
 /-- Whatever road `run` leaves by, the heartbeat sidecar is told to end. -/
 abbrev main : List String → IO UInt32 :=
-  LungSpec.CoreMainRead.ioMain hooks Lung.Instances.leaving
+  LungSpec.CoreMainRead.ioMainNdjson mkHooks Lung.Instances.leaving
