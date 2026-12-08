@@ -1343,6 +1343,16 @@ def ioDispatchRunCli {ε : Type}
     ioDispatchSupervise
     args
 
+/-- Default no-op `onEvent` handler in spec so `impl/` needs no default-arg lambda. -/
+def defaultOnEvent : RunEvent → IO Unit := fun _ => pure ()
+
+/-- `IO` CLI runner with the default no-op `onEvent` handler (`defaultOnEvent`) in spec so `impl/` needs no default-arg lambda. -/
+def ioDispatchRunCliDefault {ε : Type}
+    (renew : String → Nat → Nat → Nat → IO (Except ε Bool))
+    (finish : String → Nat → Nat → String → IO (Except ε Bool))
+    (args : List String) : IO UInt32 :=
+  ioDispatchRunCli renew finish defaultOnEvent args
+
 theorem mkCliDispatchCfg_queue {m : Type → Type} [Applicative m] {ε : Type}
     (renew : String → Nat → Nat → Nat → m (Except ε Bool))
     (finish : String → Nat → Nat → String → m (Except ε Bool))
@@ -1403,6 +1413,25 @@ theorem ioDispatchRunCli_badArgs {ε : Type}
       (do IO.eprintln DispatchRunCliRead.usage; pure DispatchRunCliRead.exitRefused) :=
   DispatchRunCliRead.ioRunWithHooks_badArgs (mkCliDispatchCfg renew finish onEvent) ioDispatchSupervise args hargs
 
+theorem defaultOnEvent_eq (e : RunEvent) :
+    defaultOnEvent e = pure () := rfl
+
+theorem ioDispatchRunCliDefault_eq {ε : Type}
+    (renew : String → Nat → Nat → Nat → IO (Except ε Bool))
+    (finish : String → Nat → Nat → String → IO (Except ε Bool))
+    (args : List String) :
+    ioDispatchRunCliDefault renew finish args =
+      ioDispatchRunCli renew finish defaultOnEvent args := rfl
+
+theorem ioDispatchRunCliDefault_badArgs {ε : Type}
+    (renew : String → Nat → Nat → Nat → IO (Except ε Bool))
+    (finish : String → Nat → Nat → String → IO (Except ε Bool))
+    (args : List String)
+    (hargs : DispatchRunCliRead.specPathOf args = .error DispatchRunCliRead.usage) :
+    ioDispatchRunCliDefault renew finish args =
+      (do IO.eprintln DispatchRunCliRead.usage; pure DispatchRunCliRead.exitRefused) :=
+  ioDispatchRunCli_badArgs renew finish (fun _ => pure ()) args hargs
+
 -- Non-vacuity witnesses for `mkCliDispatchCfg`, `dispatchRunCliM`, and `ioDispatchRunCli`.
 example :
     (mkCliDispatchCfg (m := ExceptT String Id) (ε := String)
@@ -1423,5 +1452,11 @@ example :
       (fun _ _ _ _ => pure (.ok true)) (fun _ _ _ _ => pure (.ok true)) (fun _ => pure ()) [] =
       (do IO.eprintln DispatchRunCliRead.usage; pure DispatchRunCliRead.exitRefused) :=
   ioDispatchRunCli_badArgs _ _ _ [] rfl
+
+example :
+    ioDispatchRunCliDefault (ε := String)
+      (fun _ _ _ _ => pure (.ok true)) (fun _ _ _ _ => pure (.ok true)) [] =
+      (do IO.eprintln DispatchRunCliRead.usage; pure DispatchRunCliRead.exitRefused) :=
+  ioDispatchRunCliDefault_badArgs _ _ [] rfl
 
 end LungSpec.DispatchRunWorld

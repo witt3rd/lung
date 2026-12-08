@@ -9,7 +9,8 @@ namespace Lung.DispatchRunCli
 open VbmDispatcher
 
 -- the summary is written only by a finish: its absence afterwards is how this says the run ended WITHOUT one (a worker that left no typed report, was stopped, or passed the deadline: the machine finishes nothing then and the lease lapses)
-abbrev main (conn : Lung.PoolQueue.Conn) (args : List String) (onEvent : RunEvent → IO Unit := fun _ => pure ()) : IO UInt32 :=
+abbrev main (conn : Lung.PoolQueue.Conn) (args : List String)
+    (onEvent : RunEvent → IO Unit := LungSpec.DispatchRunWorld.defaultOnEvent) : IO UInt32 :=
   LungSpec.DispatchRunWorld.ioDispatchRunCli
     (Lung.PoolQueue.renew conn)
     (Lung.PoolQueue.finish conn)
