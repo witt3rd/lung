@@ -134,6 +134,7 @@ def defaultEnvRegistry : List EnvEntry :=
   , { name := "LUNG_IMAGE_DIGEST", kind := .data }
   , { name := "LUNG_INBOX", kind := .data }
   , { name := "LUNG_INSTANCE", kind := .data }
+  , { name := "LUNG_JAIL_MODE", kind := .data }
   , { name := "LUNG_JAIL_PROTECT", kind := .data }
   , { name := "LUNG_JAIL_WORK_RO", kind := .data }
   , { name := "LUNG_JOURNAL", kind := .data }

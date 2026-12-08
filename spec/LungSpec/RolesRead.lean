@@ -31,7 +31,7 @@ import LungSpec.PyStrike
 Proved, each beside a non-vacuity witness: `soloKit_iff`, `sessionOn_reviewer`, `sessionOn_iff`, `outcomesOf_reviewer`, `outcomesOf_solo`, `outcomesOf_off`, `workdirOf_unset`,
 `workdirOf_set`, `initialReminders_none`, `cachedPercent_zero_prompt`, `cachedPercent_le`,
 `queueRecords_empty`, `queueRecords_mem_iff`, `queueRecords_size_le`, `ofKind_empty`, `ofKind_mem_iff`, `ofKind_size_le`, `ofKind_queueRecords_mem_iff`,
-`pyConfigOf_skills_safe`, `pyConfigOf_oauthDir_unset`, `pyConfigOf_oauthDir_set`, `pyConfigOf_agentsSeen_empty`, `pyConfigOf_workReadOnly`, `pyConfigOf_network`, `pyConfigOf_timeoutMs`,
+`pyConfigOf_skills_safe`, `pyConfigOf_oauthDir_unset`, `pyConfigOf_oauthDir_set`, `pyConfigOf_agentsSeen_empty`, `pyConfigOf_workReadOnly`, `pyConfigOf_network`, `pyConfigOf_timeoutMs`, `pyConfigOf_jailMode`, `pyConfigToStrike_jailMode`,
 `kitSysText_solo`, `kitSysText_reviewer`, `withInstructions_none`, `withInstructions_some`,
 `buildEnvPlan_session`, `buildEnvPlan_outcomes`, `buildEnvPlan_base0_no_mem_no_db`, `buildEnvPlan_toolCount_solo`, `buildEnvPlan_reviewer_endSlot`, `buildEnvPlan_toolDecls_size`,
 `openQueueM_eq`, `ioOpenQueue_eq`, `natEnvM_none`, `natEnvM_some`, `setupKitM_refusal`, `setupKitM_no_solo`, `setupKitM_noOrient_skips_agents`, `setupKitFromHooksM_eq`, `setupForM_no_extra_skips_read`, `gateFromEnvM_off`, `gateFromEnvM_on`, `inboxForM_eq`, `ioNatEnv_eq`, `ioSetupKitHooks_fields`, `ioSetupKit_eq`, `ioSetupKitRun_eq`, `ioSetupFor_eq`, `ioSetupForKit_eq`, `ioGateFromEnv_eq`, `ioGateFromEnvRun_eq`, `ioInboxFor_eq`, `ioInboxForRun_eq`, `ioPrintMetrics_eq`, `ioPrintMetricsRun_eq`, `ioBuildEnvHooks_fields`, `ioBuildEnv_eq`, `ioBuildEnvRun_eq`.
@@ -172,6 +172,7 @@ structure PyConfigPrep where
   network      : Bool
   oauthDir     : String
   timeoutMs    : Nat
+  jailMode     : Jail.JailMode := .bwrap
 
 /-- Prepare `PyConfigPrep` from a solo role's setup and the discovered workspace inputs. -/
 def pyConfigOf (s : RoleSetup.SoloSetup) (found : Array Instructions.Skill)
@@ -187,7 +188,8 @@ def pyConfigOf (s : RoleSetup.SoloSetup) (found : Array Instructions.Skill)
     pathExtra    := s.pathExtra
     network      := s.network
     oauthDir     := oauthDirEnv.getD ""
-    timeoutMs    := timeoutMs }
+    timeoutMs    := timeoutMs
+    jailMode     := s.jailMode }
 
 theorem pyConfigOf_skills_safe (s : RoleSetup.SoloSetup) (found : Array Instructions.Skill)
     (seen : Array System.FilePath) (timeoutMs : Nat) (oauthDirEnv : Option String) :
@@ -221,9 +223,14 @@ theorem pyConfigOf_timeoutMs (s : RoleSetup.SoloSetup) (found : Array Instructio
     (seen : Array System.FilePath) (timeoutMs : Nat) (oauthDirEnv : Option String) :
     (pyConfigOf s found seen timeoutMs oauthDirEnv).timeoutMs = timeoutMs := rfl
 
+theorem pyConfigOf_jailMode (s : RoleSetup.SoloSetup) (found : Array Instructions.Skill)
+    (seen : Array System.FilePath) (timeoutMs : Nat) (oauthDirEnv : Option String) :
+    (pyConfigOf s found seen timeoutMs oauthDirEnv).jailMode = s.jailMode := rfl
+
 example :
-    let s : RoleSetup.SoloSetup := { work := "/w", state := "/s", readOnlyPaths := ["/ro"], protect := [".git"], workReadOnly := false, pathExtra := "", network := false, workNamed := none }
-    (pyConfigOf s #[] #[] 5000 (some "/oauth")).oauthDir = "/oauth" := by decide
+    let s : RoleSetup.SoloSetup := { work := "/w", state := "/s", readOnlyPaths := ["/ro"], protect := [".git"], workReadOnly := false, pathExtra := "", network := false, workNamed := none, jailMode := .container }
+    (pyConfigOf s #[] #[] 5000 (some "/oauth")).oauthDir = "/oauth" ∧
+    (pyConfigOf s #[] #[] 5000 (some "/oauth")).jailMode = .container := by decide
 
 /-- The role's initial system text: preamble, typed-outcome or reviewer note, and workspace orientation. -/
 def kitSysText (reviewer : Bool) (orient : String) : String :=
@@ -911,7 +918,7 @@ example :
 
 /-! ## Hook-bundle wiring for `openQueue`, `setupKit`, and `buildEnv` (`pyConfigToStrike`, `openQueueWithFencedM`, `SetupKitWireHooks`, `BuildEnvWireHooks`) -/
 
-/-- Convert `PyConfigPrep` into `PyStrike.Config m`, keeping the 11-field record construction in `LungSpec.RolesRead`. -/
+/-- Convert `PyConfigPrep` into `PyStrike.Config m`, keeping the 12-field record construction in `LungSpec.RolesRead`. -/
 def pyConfigToStrike {m : Type → Type} (p : PyConfigPrep) : PyStrike.Config m :=
   { store := p.store
     workdir := p.workdir
@@ -923,13 +930,17 @@ def pyConfigToStrike {m : Type → Type} (p : PyConfigPrep) : PyStrike.Config m 
     pathExtra := p.pathExtra
     network := p.network
     oauthDir := p.oauthDir
-    timeoutMs := p.timeoutMs }
+    timeoutMs := p.timeoutMs
+    jailMode := p.jailMode }
 
 theorem pyConfigToStrike_store {m : Type → Type} (p : PyConfigPrep) :
     (pyConfigToStrike (m := m) p).store = p.store := rfl
 
 theorem pyConfigToStrike_timeoutMs {m : Type → Type} (p : PyConfigPrep) :
     (pyConfigToStrike (m := m) p).timeoutMs = p.timeoutMs := rfl
+
+theorem pyConfigToStrike_jailMode {m : Type → Type} (p : PyConfigPrep) :
+    (pyConfigToStrike (m := m) p).jailMode = p.jailMode := rfl
 
 theorem pyConfigToStrike_policy {m : Type → Type} (p : PyConfigPrep) :
     (pyConfigToStrike (m := m) p).policy =
@@ -942,13 +953,16 @@ theorem pyConfigToStrike_policy {m : Type → Type} (p : PyConfigPrep) :
         roExtra := (p.roExtra.map (·.toString)).toList
         pathExtra := p.pathExtra
         network := p.network
-        oauthDir := p.oauthDir } := rfl
+        oauthDir := p.oauthDir
+        mode := p.jailMode } := rfl
 
 example :
     let s : RoleSetup.SoloSetup :=
       { work := "/w", state := "/s", readOnlyPaths := ["/ro"], protect := [".git"],
-        workReadOnly := false, pathExtra := "", network := false, workNamed := none }
-    (pyConfigToStrike (m := Id) (pyConfigOf s #[] #[] 5000 (some "/oauth"))).oauthDir = "/oauth" := by
+        workReadOnly := false, pathExtra := "", network := false, workNamed := none,
+        jailMode := .container }
+    let cfg := pyConfigToStrike (m := Id) (pyConfigOf s #[] #[] 5000 (some "/oauth"))
+    cfg.oauthDir = "/oauth" ∧ cfg.jailMode = .container ∧ cfg.policy.usesBwrap = false := by
   decide
 
 /-- Monadic orchestration of `Lung.Roles.openQueue` over fenced-log and journal primitives. -/

@@ -842,9 +842,36 @@ def excerptArgs (excerptBytes : Option Nat) : List String :=
 def bwrapSpawnArgs (pol : LungSpec.Jail.Policy) (home : String) (excerptBytes : Option Nat) (script : String) : List String :=
   LungSpec.Jail.argv pol home ++ excerptArgs excerptBytes ++ ["--", LungSpec.Jail.guestCmd, script]
 
+/-- Host secret and credential keys explicitly cleared (`none`) when spawning the Python guest in `.container` mode without `bwrap`. -/
+def containerClearedEnvKeys : List String :=
+  [ "OPENROUTER_API_KEY"
+  , "LUNG_API_KEY"
+  , "DOPPLER_TOKEN"
+  , "GITHUB_TOKEN"
+  , "GH_TOKEN"
+  , "LUNG_PUSH_TOKEN"
+  , "LUNG_ADMIN_TOKEN"
+  , "LUNG_SUPABASE_SERVICE_ROLE_KEY"
+  , "LUNG_CREDENTIAL_FILE"
+  , "LUNG_OAUTH_DIR"
+  , "LUNG_BROKER_TOKEN"
+  , "LUNG_LAND_TOKEN"
+  , "LUNG_R2_ACCESS_KEY_ID"
+  , "LUNG_R2_SECRET_ACCESS_KEY"
+  , "LUNG_R2_SESSION_TOKEN"
+  , "LUNG_CLICKHOUSE_PASSWORD" ]
+
 /-- Environment overrides for spawning the Python guest directly inside an ephemeral cloud microVM. -/
 def directGuestEnv (pol : LungSpec.Jail.Policy) (excerptBytes : Option Nat) : List (String × Option String) :=
   LungSpec.JailPort.guestEnvList pol.store pol.agentsSeen pol.pathExtra (LungSpec.Jail.pathValue pol) ++ excerptEnv excerptBytes
+
+/-- Sanitized environment overrides for spawning the Python guest in `.container` mode without `bwrap`:
+carries `LungSpec.Jail.containerEnv pol` (`HOME=/tmp`, `GIT_CONFIG_GLOBAL=/dev/null`, etc.),
+clears inherited host secret keys via `none`, and appends `excerptEnv excerptBytes`. -/
+def containerGuestEnv (pol : LungSpec.Jail.Policy) (excerptBytes : Option Nat) : List (String × Option String) :=
+  (LungSpec.Jail.containerEnv pol).map (fun (k, v) => (k, some v)) ++
+    containerClearedEnvKeys.map (fun k => (k, none)) ++
+    excerptEnv excerptBytes
 
 theorem excerptEnv_none : excerptEnv none = [] := rfl
 
@@ -930,7 +957,9 @@ theorem jailPolicyM_none_exist {m : Type → Type} [Monad m] [LawfulMonad m]
       pure { LungSpec.Jail.withGit base common with protect := [] } := by
   simp [jailPolicyM, filterM_pure_false]
 
-/-- Spawn (or restart) the Python guest over effect ports, choosing direct cloud microVM execution or host `bwrap` via `prepareGuestSpawn`. -/
+/-- Spawn (or restart) the Python guest over effect ports: when `pol.usesBwrap = false` (`.container` mode),
+launches directly via `spawnDirect` + `containerGuestEnv` without invoking `bwrap`; otherwise chooses direct
+cloud microVM execution or host `bwrap` via `prepareGuestSpawn`. -/
 def spawnM {m : Type → Type} [Monad m] {Child : Type}
     (writeGuestScript : String → m Unit)
     (cloudConfigFromEnv : m (Option LungSpec.JailPort.JailConfig))
@@ -945,20 +974,43 @@ def spawnM {m : Type → Type} [Monad m] {Child : Type}
     (excerptBytes : Option Nat)
     (script : String) : m Child := do
   writeGuestScript script
-  let cfgOpt ← match jailCfg with
-    | some j => pure (some j)
-    | none => cloudConfigFromEnv
-  let direct ← match cfgOpt with
-    | some j => prepareGuestSpawn j LungSpec.Jail.guestCmd [script] pol.workdir
-    | none => pure false
-  let c ← if direct then
-    spawnDirect LungSpec.Jail.guestCmd [script] pol.workdir (directGuestEnv pol excerptBytes)
+  let c ← if !pol.usesBwrap then
+    spawnDirect LungSpec.Jail.guestCmd [script] pol.workdir (containerGuestEnv pol excerptBytes)
   else
-    let home ← getHome
-    let jailPol ← resolveJailPolicy pol
-    spawnBwrap (bwrapSpawnArgs jailPol home excerptBytes script)
+    let cfgOpt ← match jailCfg with
+      | some j => pure (some j)
+      | none => cloudConfigFromEnv
+    let direct ← match cfgOpt with
+      | some j => prepareGuestSpawn j LungSpec.Jail.guestCmd [script] pol.workdir
+      | none => pure false
+    if direct then
+      spawnDirect LungSpec.Jail.guestCmd [script] pol.workdir (directGuestEnv pol excerptBytes)
+    else
+      let home ← getHome
+      let jailPol ← resolveJailPolicy pol
+      spawnBwrap (bwrapSpawnArgs jailPol home excerptBytes script)
   setChild c
   pure c
+
+theorem spawnM_container {m : Type → Type} [Monad m] [LawfulMonad m] {Child : Type}
+    (writeGuestScript : String → m Unit)
+    (cloudConfigFromEnv : m (Option LungSpec.JailPort.JailConfig))
+    (prepareGuestSpawn : LungSpec.JailPort.JailConfig → String → List String → String → m Bool)
+    (getHome : m String)
+    (resolveJailPolicy : LungSpec.Jail.Policy → m LungSpec.Jail.Policy)
+    (spawnDirect : String → List String → String → List (String × Option String) → m Child)
+    (spawnBwrap : List String → m Child)
+    (setChild : Child → m Unit)
+    (pol : LungSpec.Jail.Policy) (hm : pol.usesBwrap = false)
+    (jailCfg : Option LungSpec.JailPort.JailConfig) (excerptBytes : Option Nat) (script : String) :
+    spawnM writeGuestScript cloudConfigFromEnv prepareGuestSpawn getHome resolveJailPolicy
+      spawnDirect spawnBwrap setChild pol jailCfg excerptBytes script =
+      (do
+        writeGuestScript script
+        let c ← spawnDirect LungSpec.Jail.guestCmd [script] pol.workdir (containerGuestEnv pol excerptBytes)
+        setChild c
+        pure c) := by
+  simp [spawnM, hm]
 
 theorem spawnM_no_jail {m : Type → Type} [Monad m] [LawfulMonad m] {Child : Type}
     (writeGuestScript : String → m Unit)
@@ -967,7 +1019,7 @@ theorem spawnM_no_jail {m : Type → Type} [Monad m] [LawfulMonad m] {Child : Ty
     (spawnDirect : String → List String → String → List (String × Option String) → m Child)
     (spawnBwrap : List String → m Child)
     (setChild : Child → m Unit)
-    (pol : LungSpec.Jail.Policy) (excerptBytes : Option Nat) (script : String) :
+    (pol : LungSpec.Jail.Policy) (hm : pol.usesBwrap = true) (excerptBytes : Option Nat) (script : String) :
     spawnM writeGuestScript (pure none) prepareGuestSpawn (pure home) (fun _ => pure jailPol)
       spawnDirect spawnBwrap setChild pol none excerptBytes script =
       (do
@@ -975,7 +1027,7 @@ theorem spawnM_no_jail {m : Type → Type} [Monad m] [LawfulMonad m] {Child : Ty
         let c ← spawnBwrap (bwrapSpawnArgs jailPol home excerptBytes script)
         setChild c
         pure c) := by
-  simp [spawnM]
+  simp [spawnM, hm]
 
 theorem spawnM_direct {m : Type → Type} [Monad m] [LawfulMonad m] {Child : Type}
     (writeGuestScript : String → m Unit)
@@ -986,7 +1038,7 @@ theorem spawnM_direct {m : Type → Type} [Monad m] [LawfulMonad m] {Child : Typ
     (spawnDirect : String → List String → String → List (String × Option String) → m Child)
     (spawnBwrap : List String → m Child)
     (setChild : Child → m Unit)
-    (pol : LungSpec.Jail.Policy) (excerptBytes : Option Nat) (script : String) :
+    (pol : LungSpec.Jail.Policy) (hm : pol.usesBwrap = true) (excerptBytes : Option Nat) (script : String) :
     spawnM writeGuestScript cloudConfigFromEnv (fun _ _ _ _ => pure true) getHome resolveJailPolicy
       spawnDirect spawnBwrap setChild pol (some j) excerptBytes script =
       (do
@@ -994,7 +1046,7 @@ theorem spawnM_direct {m : Type → Type} [Monad m] [LawfulMonad m] {Child : Typ
         let c ← spawnDirect LungSpec.Jail.guestCmd [script] pol.workdir (directGuestEnv pol excerptBytes)
         setChild c
         pure c) := by
-  simp [spawnM]
+  simp [spawnM, hm]
 
 /-- Close the current guest process if one is running: kill, wait, and clear the child handle. -/
 def closeM {m : Type → Type} [Monad m] {Child : Type}
@@ -1052,6 +1104,13 @@ theorem settleM_answer_keeps {m : Type → Type} [Monad m] [LawfulMonad m]
 #guard Id.run (spawnM (m := Id) (fun _ => ()) none (fun _ _ _ _ => false) "/home/u" (fun p => p)
   (fun _ _ _ _ => "direct") (fun args => if args.contains "--setenv" then "bwrap-env" else "bwrap")
   (fun _ => ()) { store := "/s", workdir := "/w" } none (some 2048) "/s/guest.py") == "bwrap-env"
+#guard Id.run (spawnM (m := Id) (fun _ => ()) none (fun _ _ _ _ => false) "/home/u" (fun p => p)
+  (fun cmd args _ env =>
+    if cmd == LungSpec.Jail.guestCmd && args == ["/s/guest.py"] &&
+       ("HOME", some "/tmp") ∈ env && ("OPENROUTER_API_KEY", none) ∈ env && ("DOPPLER_TOKEN", none) ∈ env
+    then "container-ok" else "container-bad")
+  (fun _ => "bwrap-unexpected")
+  (fun _ => ()) { store := "/s", workdir := "/w", mode := .container } none (some 2048) "/s/guest.py") == "container-ok"
 #guard Id.run (closeM (m := Id) (pure (none : Option Nat)) (fun _ => ()) ()) == ()
 #guard (Id.run (settleM (m := Id) () () (late 5000))).ok == false
 
@@ -1072,6 +1131,12 @@ def directProcessArgs (pol : LungSpec.Jail.Policy) (excerptBytes : Option Nat) (
   { toStdioConfig := pyStdio, cmd := LungSpec.Jail.guestCmd, args := #[script],
     cwd := some (System.FilePath.mk pol.workdir), env := (directGuestEnv pol excerptBytes).toArray }
 
+/-- `IO.Process.SpawnArgs` for spawning the Python guest in `.container` mode without `bwrap`. -/
+def containerProcessArgs (pol : LungSpec.Jail.Policy) (excerptBytes : Option Nat) (script : String) :
+    IO.Process.SpawnArgs :=
+  { toStdioConfig := pyStdio, cmd := LungSpec.Jail.guestCmd, args := #[script],
+    cwd := some (System.FilePath.mk pol.workdir), env := (containerGuestEnv pol excerptBytes).toArray }
+
 /-- Configuration for the Python sandbox (`Lung.Py.Config`). -/
 structure Config (m : Type → Type) where
   store           : System.FilePath
@@ -1087,6 +1152,7 @@ structure Config (m : Type → Type) where
   excerptBytes    : Option Nat := none
   timeoutMs       : Nat := 120000
   jail            : Option LungSpec.JailPort.JailConfig := none
+  jailMode        : LungSpec.Jail.JailMode := .bwrap
   procProgress    : Bool := false
   wallMs          : Option Nat := none
   judgeThresholds : Judge.Thresholds := Judge.Thresholds.default
@@ -1096,7 +1162,8 @@ structure Config (m : Type → Type) where
 def Config.policy {m : Type → Type} (cfg : Config m) : LungSpec.Jail.Policy :=
   { store := cfg.store.toString, workdir := cfg.workdir.toString, skills := (cfg.skills.map fun (m, d) => (m, d.toString)).toList,
     agentsSeen := cfg.agentsSeen, workReadOnly := cfg.workReadOnly, protect := (cfg.protect.map (·.toString)).toList,
-    roExtra := (cfg.roExtra.map (·.toString)).toList, pathExtra := cfg.pathExtra, network := cfg.network, oauthDir := cfg.oauthDir }
+    roExtra := (cfg.roExtra.map (·.toString)).toList, pathExtra := cfg.pathExtra, network := cfg.network, oauthDir := cfg.oauthDir,
+    mode := cfg.jailMode }
 
 /-- The argv of the jail (`LungSpec.Jail.argv`). -/
 def bwrapArgs {m : Type → Type} (cfg : Config m) (home : String) : Array String :=
@@ -1378,6 +1445,9 @@ theorem config_policy_workReadOnly {m : Type → Type} (cfg : Config m) :
 theorem config_policy_network {m : Type → Type} (cfg : Config m) :
     cfg.policy.network = cfg.network := rfl
 
+theorem config_policy_mode {m : Type → Type} (cfg : Config m) :
+    cfg.policy.mode = cfg.jailMode := rfl
+
 theorem bwrapArgs_toList {m : Type → Type} (cfg : Config m) (home : String) :
     (bwrapArgs cfg home).toList = LungSpec.Jail.argv cfg.policy home := rfl
 
@@ -1429,10 +1499,24 @@ theorem jailPolicyH_plain_all_exist {m : Type → Type} [Monad m] [LawfulMonad m
   rw [hgcd, hpe]
   exact jailPolicyM_all_exist none pol
 
+theorem spawnH_container {m : Type → Type} [Monad m] [LawfulMonad m]
+    {Child : IO.Process.StdioConfig → Type} {Handle : Type} {R : Type → Type} {Tsk : Type}
+    (h : PyHooks m Child Handle R Tsk) (guestSource : String) (childRef : R (Option (Child pyStdio)))
+    (pol : LungSpec.Jail.Policy) (hm : pol.usesBwrap = false)
+    (jailCfg : Option LungSpec.JailPort.JailConfig) (excerptBytes : Option Nat) (script : String) :
+    spawnH h guestSource childRef pol jailCfg excerptBytes script =
+      (do
+        h.writeFile script guestSource
+        let c ← h.spawn (containerProcessArgs pol excerptBytes script)
+        h.refSet childRef (some c)
+        pure c) := by
+  unfold spawnH
+  simp [spawnM, hm, containerProcessArgs]
+
 theorem spawnH_no_jail {m : Type → Type} [Monad m] [LawfulMonad m]
     {Child : IO.Process.StdioConfig → Type} {Handle : Type} {R : Type → Type} {Tsk : Type}
     (h : PyHooks m Child Handle R Tsk) (guestSource : String) (childRef : R (Option (Child pyStdio)))
-    (pol : LungSpec.Jail.Policy) (excerptBytes : Option Nat) (script home : String)
+    (pol : LungSpec.Jail.Policy) (hm : pol.usesBwrap = true) (excerptBytes : Option Nat) (script home : String)
     (hc : h.cloudConfigFromEnv = pure none)
     (hhome : h.getEnv "HOME" = pure (some home))
     (hpe : h.pathExists = fun _ => pure true)
@@ -1445,12 +1529,12 @@ theorem spawnH_no_jail {m : Type → Type} [Monad m] [LawfulMonad m]
         pure c) := by
   have hj : jailPolicyH h pol = pure (LungSpec.Jail.withGit pol none) := jailPolicyH_plain_all_exist h pol hpe hdir
   unfold spawnH
-  simp [spawnM, hc, hhome, hj, bwrapProcessArgs]
+  simp [spawnM, hm, hc, hhome, hj, bwrapProcessArgs]
 
 theorem spawnH_direct {m : Type → Type} [Monad m] [LawfulMonad m]
     {Child : IO.Process.StdioConfig → Type} {Handle : Type} {R : Type → Type} {Tsk : Type}
     (h : PyHooks m Child Handle R Tsk) (guestSource : String) (childRef : R (Option (Child pyStdio)))
-    (pol : LungSpec.Jail.Policy) (j : LungSpec.JailPort.JailConfig) (excerptBytes : Option Nat) (script : String)
+    (pol : LungSpec.Jail.Policy) (hm : pol.usesBwrap = true) (j : LungSpec.JailPort.JailConfig) (excerptBytes : Option Nat) (script : String)
     (hprep : h.prepareGuestSpawn = fun _ _ _ _ => pure true) :
     spawnH h guestSource childRef pol (some j) excerptBytes script =
       (do
@@ -1459,7 +1543,7 @@ theorem spawnH_direct {m : Type → Type} [Monad m] [LawfulMonad m]
         h.refSet childRef (some c)
         pure c) := by
   unfold spawnH
-  simp [spawnM, hprep, directProcessArgs]
+  simp [spawnM, hm, hprep, directProcessArgs]
 
 theorem closeH_none {m : Type → Type} [Monad m] [LawfulMonad m]
     {Child : IO.Process.StdioConfig → Type} {Handle : Type} {R : Type → Type} {Tsk : Type}
@@ -1546,9 +1630,25 @@ theorem configJailPolicyH_plain_all_exist {m : Type → Type} [Monad m] [LawfulM
     configJailPolicyH h cfg = pure (LungSpec.Jail.withGit cfg.policy none) :=
   jailPolicyH_plain_all_exist h cfg.policy hpe hdir
 
+theorem sandboxSpawnH_container {m : Type → Type} [Monad m] [LawfulMonad m]
+    {Child : IO.Process.StdioConfig → Type} {Handle : Type} {R : Type → Type} {Tsk : Type}
+    (h : PyHooks m Child Handle R Tsk) (guestSource : String) (sb : Sandbox m Child R)
+    (hm : sb.cfg.jailMode = .container) :
+    sandboxSpawnH h guestSource sb =
+      (do
+        h.writeFile (sb.cfg.store / "guest.py").toString guestSource
+        let c ← h.spawn (containerProcessArgs sb.cfg.policy sb.cfg.excerptBytes (sb.cfg.store / "guest.py").toString)
+        h.refSet sb.child (some c)
+        pure c) := by
+  have hpol : sb.cfg.policy.usesBwrap = false := by
+    simp [Config.policy, LungSpec.Jail.Policy.usesBwrap, hm]
+  exact spawnH_container h guestSource sb.child sb.cfg.policy hpol sb.cfg.jail sb.cfg.excerptBytes
+    (sb.cfg.store / "guest.py").toString
+
 theorem sandboxSpawnH_no_jail {m : Type → Type} [Monad m] [LawfulMonad m]
     {Child : IO.Process.StdioConfig → Type} {Handle : Type} {R : Type → Type} {Tsk : Type}
     (h : PyHooks m Child Handle R Tsk) (guestSource : String) (sb : Sandbox m Child R) (home : String)
+    (hm : sb.cfg.jailMode = .bwrap)
     (hnone : sb.cfg.jail = none)
     (hc : h.cloudConfigFromEnv = pure none)
     (hhome : h.getEnv "HOME" = pure (some home))
@@ -1561,9 +1661,11 @@ theorem sandboxSpawnH_no_jail {m : Type → Type} [Monad m] [LawfulMonad m]
           (sb.cfg.store / "guest.py").toString)
         h.refSet sb.child (some c)
         pure c) := by
+  have hpol : sb.cfg.policy.usesBwrap = true := by
+    simp [Config.policy, LungSpec.Jail.Policy.usesBwrap, hm]
   unfold sandboxSpawnH
   rw [hnone]
-  exact spawnH_no_jail h guestSource sb.child sb.cfg.policy sb.cfg.excerptBytes
+  exact spawnH_no_jail h guestSource sb.child sb.cfg.policy hpol sb.cfg.excerptBytes
     (sb.cfg.store / "guest.py").toString home hc hhome hpe hdir
 
 theorem sandboxCloseH_none {m : Type → Type} [Monad m] [LawfulMonad m]
@@ -1890,7 +1992,9 @@ example : (match jailPolicyH (samplePyHooks) { store := "/s", workdir := "/w", p
     | .error _ => ["err"]) = [] := rfl
 
 #guard spawnH (samplePyHooks) "guest" (none : Option String) { store := "/s", workdir := "/w" } none none "/s/guest.py" ==
-    .ok "bwrap" 
+    .ok "bwrap"
+#guard spawnH (samplePyHooks) "guest" (none : Option String) { store := "/s", workdir := "/w", mode := .container } none none "/s/guest.py" ==
+    .ok LungSpec.Jail.guestCmd
 
 example : closeH (samplePyHooks) (none : Option String) = .ok () := rfl
 
