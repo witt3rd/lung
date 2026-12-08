@@ -1,0 +1,47 @@
+{
+  "initiative_id": "9593faac-65fb-422a-8df3-38287ea78f96",
+  "initiative_slug": "I-20",
+  "assessment": {
+    "current_state": "All 4 shadow-gate tracks (ShadowGate, JudgeShadowGate, StewardShadowGate, ShadowGatePort, MemoryShadowGate, and CallProgressReport) are landed on main, including the CallProgressReport spec/CLI/test vertical slice (3020168, 4a06bef, e7f8631) that supersedes the deadlocked v1/v3 CallProgressReport items in lung.item_deps (i20-test-call-progress-report-gate -> i20-wire-call-progress-report-cli and i20-test-call-progress-report-gate-v3 -> i20-wire-call-progress-report-cli-v3-retry). For Spire Readiness (Side A: A3 -> A4 -> A5 -> A2 -> A1), A3 (container jail) landed JailMode (bwrap | container), Policy.usesBwrap, containerEnv, and launchCmd in spec/LungSpec/Jail.lean and impl/Lung/JailPort.lean (28d823b), but RoleSetup, RolesRead, PyStrike.spawnM, FlagCheck, PythonCheck, and cloud/worker/entrypoint.sh do not yet read LUNG_JAIL_MODE or execute .container mode without bwrap. A4 (NDJSON streaming), A5 (host-gw), A2 (MCP client), and A1 (ACP v1) remain unstarted.",
+    "rationale": "First, do NOT duplicate the already-landed CallProgressReport vertical slice (3020168, 4a06bef, e7f8631): those deadlocked v1/v3 test/wire edges in lung.item_deps are superseded by main and should be retired/cancelled by steward rather than re-queued. Second, complete A3 (container jail) end-to-end as the first deliverable in the Spire Readiness checklist (A3 -> A4 -> A5 -> A2 -> A1) via a tight, file-disjoint 3-item vertical-slice DAG that avoids all files touched by active I-03, I-12, and I-21 waves: (1) i20-a3-jail-mode-env-spec (deps=[]): add jailMode : Jail.JailMode to RoleSetup.SoloSetup, read LUNG_JAIL_MODE in RoleSetup.vars/soloOf (defaulting to .bwrap when unset/empty), and fail closed in RoleSetup.plan on any invalid LUNG_JAIL_MODE value with theorems and non-vacuity witnesses; (2) i20-a3-wire-container-jail-runtime (deps=[i20-a3-jail-mode-env-spec]): propagate jailMode through RolesRead (PyConfigPrep, pyConfigOf, pyConfigToStrike), update PyStrike.Config/Config.policy/spawnM/spawnH to launch via spawnDirect + containerEnv when pol.usesBwrap = false (without invoking bwrap), and register LUNG_JAIL_MODE as .data in impl/Lung/FlagCheck.lean; and (3) i20-a3-container-jail-tests (deps=[i20-a3-wire-container-jail-runtime]): add offline container-mode conformance tests in impl/Lung/PythonCheck.lean, default LUNG_JAIL_MODE=container in cloud/worker/entrypoint.sh, and assert both in scripts/test_cloud_worker.sh.",
+    "priorities": "P0: (1) i20-a3-jail-mode-env-spec (spec/LungSpec/RoleSetup.lean, deps=[]); (2) i20-a3-wire-container-jail-runtime (spec/LungSpec/RolesRead.lean, spec/LungSpec/PyStrike.lean, impl/Lung/FlagCheck.lean, deps=[i20-a3-jail-mode-env-spec]). P1: (3) i20-a3-container-jail-tests (impl/Lung/PythonCheck.lean, cloud/worker/entrypoint.sh, scripts/test_cloud_worker.sh, deps=[i20-a3-wire-container-jail-runtime]).",
+    "risks": "Because container mode runs python3 directly without bwrap user namespaces, PyStrike.spawnM must preserve sanitized containerEnv (HOME=/tmp, GIT_CONFIG_GLOBAL=/dev/null, and clearing inherited host secrets such as OPENROUTER_API_KEY / DOPPLER_TOKEN via explicit Option.none entries or sanitized env) and test that in PythonCheck.lean. None of the 3 items touch lakefile.lean, .land/areas.json, CoreMain.lean, Memory*.lean, ModelCall*.lean, PresenceBlackboard.lean, or ui/gateway files."
+  },
+  "items": [
+    {
+      "slug": "i20-a3-jail-mode-env-spec",
+      "title": "Spire Readiness (I-20 A3): parse LUNG_JAIL_MODE fail-closed in RoleSetup.SoloSetup and RoleSetup.plan",
+      "files": [
+        "spec/LungSpec/RoleSetup.lean"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i20-a3-wire-container-jail-runtime",
+      "title": "Spire Readiness (I-20 A3): propagate JailMode through RolesRead and PyStrike.spawnM without bwrap, and register LUNG_JAIL_MODE in FlagCheck",
+      "files": [
+        "spec/LungSpec/RolesRead.lean",
+        "spec/LungSpec/PyStrike.lean",
+        "impl/Lung/FlagCheck.lean"
+      ],
+      "deps": [
+        "i20-a3-jail-mode-env-spec"
+      ],
+      "priority": 0
+    },
+    {
+      "slug": "i20-a3-container-jail-tests",
+      "title": "Spire Readiness (I-20 A3): add container-mode conformance tests in PythonCheck, default LUNG_JAIL_MODE=container in cloud/worker/entrypoint.sh, and test in test_cloud_worker.sh",
+      "files": [
+        "impl/Lung/PythonCheck.lean",
+        "cloud/worker/entrypoint.sh",
+        "scripts/test_cloud_worker.sh"
+      ],
+      "deps": [
+        "i20-a3-wire-container-jail-runtime"
+      ],
+      "priority": 1
+    }
+  ]
+}
