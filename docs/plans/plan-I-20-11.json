@@ -1,0 +1,45 @@
+{
+  "initiative_id": "9593faac-65fb-422a-8df3-38287ea78f96",
+  "initiative_slug": "I-20",
+  "assessment": {
+    "current_state": "CallProgressReport spec/CLI/test (3020168, 4a06bef, e7f8631) is already landed on main, superseding the deadlocked i20-test-call-progress-report-gate -> i20-wire-call-progress-report-cli chain in lung.item_deps. For Spire Readiness (Side A: A3 -> A4 -> A5 -> A2 -> A1), the first two A3 items from plan-I-20-10 have now landed on main: RoleSetup LUNG_JAIL_MODE fail-closed parsing (d7a7b5e, i20-a3-jail-mode-env-spec-v2) and RolesRead/PyStrike/FlagCheck JailMode propagation without bwrap (b42e932, i20-a3-wire-container-jail-runtime-v2), leaving only the A3 conformance/entrypoint test slice (i20-a3-container-jail-tests-v2, deps=[i20-a3-wire-container-jail-runtime-v2]) open. A4 (NDJSON streaming for lung-agent), A5 (host-gw), A2 (MCP client), and A1 (ACP v1) remain unstarted.",
+    "rationale": "Do NOT re-queue CallProgressReport (landed at 3020168/4a06bef/e7f8631) or the already-landed A3 spec/runtime items (d7a7b5e, b42e932); the two deadlocked dependency chains in lung.item_deps (i20-a3-wire-container-jail-runtime -> i20-a3-jail-mode-env-spec-retry and i20-test-call-progress-report-gate -> i20-wire-call-progress-report-cli) are already superseded on main and should be retired/cancelled by steward. With A3's final test slice (i20-a3-container-jail-tests-v2) already queued in plan-I-20-10, advance Spire Readiness (Side A: A3 -> A4 -> A5 -> A2 -> A1) to the next unstarted deliverable: A4 (NDJSON streaming on lung-agent). Decompose A4 into a tight, file-disjoint 3-item vertical-slice DAG following decision 0081 (spec first, then wiring, then process-boundary test): (1) i20-a4-ndjson-stream-spec (deps=[]): add --output-format text|ndjson flag stripping and fail-closed OutputFormat parsing in spec/LungSpec/Cli.lean (with parse_render/stripOutputFormat_absent theorems and non-vacuity witnesses) and define typed NDJSON event line constructors (turn_start, text_delta/assistant, tool_call, tool_result, usage, turn_end, refusal) over LungSpec.ChatTrace/Outcome in spec/LungSpec/CoreMainRead.lean; (2) i20-a4-wire-ndjson-stream-cli (deps=[i20-a4-ndjson-stream-spec]): wire OutputFormat (.text | .ndjson) into impl/Lung/CoreMain.lean and impl/Lung/Interp.lean so lung-agent --output-format ndjson streams newline-delimited JSON events to stdout as each turn/tool/outcome event is journaled while preserving --output-format text (default) byte-for-byte; and (3) i20-a4-ndjson-stream-tests (deps=[i20-a4-wire-ndjson-stream-cli]): add offline process-boundary tests in scripts/test_cli.sh verifying --output-format ndjson emits valid newline-delimited JSON event lines, rejects invalid --output-format values with exit 2, and leaves default text output unchanged.",
+    "priorities": "P0 (A4 NDJSON streaming vertical slice): (1) i20-a4-ndjson-stream-spec (spec/LungSpec/Cli.lean, spec/LungSpec/CoreMainRead.lean, deps=[]); (2) i20-a4-wire-ndjson-stream-cli (impl/Lung/CoreMain.lean, impl/Lung/Interp.lean, deps=[i20-a4-ndjson-stream-spec]). P1: (3) i20-a4-ndjson-stream-tests (scripts/test_cli.sh, deps=[i20-a4-wire-ndjson-stream-cli]).",
+    "risks": "All 3 items are file-disjoint from the pending A3 test item (i20-a3-container-jail-tests-v2: PythonCheck.lean, cloud/worker/entrypoint.sh, scripts/test_cloud_worker.sh) and from active I-21/self-healing files (ui/, gateway/, Steward*.lean, lakefile.lean, .land/areas.json). Keep --output-format text as the default when the flag is absent so existing CLI callers and goldens remain unaffected, and fail closed with exit 2 on any unknown --output-format value."
+  },
+  "items": [
+    {
+      "slug": "i20-a4-ndjson-stream-spec",
+      "title": "Spire Readiness (I-20 A4): specify --output-format text|ndjson fail-closed parsing in Cli and NDJSON event line encoding in CoreMainRead",
+      "files": [
+        "spec/LungSpec/Cli.lean",
+        "spec/LungSpec/CoreMainRead.lean"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i20-a4-wire-ndjson-stream-cli",
+      "title": "Spire Readiness (I-20 A4): wire --output-format ndjson streaming in CoreMain and Interp while preserving default text output",
+      "files": [
+        "impl/Lung/CoreMain.lean",
+        "impl/Lung/Interp.lean"
+      ],
+      "deps": [
+        "i20-a4-ndjson-stream-spec"
+      ],
+      "priority": 0
+    },
+    {
+      "slug": "i20-a4-ndjson-stream-tests",
+      "title": "Spire Readiness (I-20 A4): add offline process-boundary tests for --output-format ndjson and invalid format refusal in scripts/test_cli.sh",
+      "files": [
+        "scripts/test_cli.sh"
+      ],
+      "deps": [
+        "i20-a4-wire-ndjson-stream-cli"
+      ],
+      "priority": 1
+    }
+  ]
+}
