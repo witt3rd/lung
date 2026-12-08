@@ -15,6 +15,43 @@ export type ChatProfile =
 	| { kind: 'steward'; steward: string; project: string | null }
 	| { kind: 'productUser'; tenant: string; scopeId?: string | null; systemPrompt?: string; contextJson?: unknown };
 
+export type PresenceStatus = 'active' | 'idle' | 'paused' | 'ended';
+export type PresenceMode = 'companion' | 'steward' | 'worker' | 'observer';
+export type BlackboardKind = 'note' | 'focus' | 'status' | 'context' | 'handoff' | 'alert' | 'artifact';
+
+export interface PresenceHeartbeatRequest {
+	sessionId: string;
+	actorKey?: string;
+	status?: PresenceStatus;
+	mode?: PresenceMode;
+	channel?: string;
+	project?: string | null;
+	summary?: string;
+	metadata?: Record<string, unknown>;
+	ttlSeconds?: number | null;
+}
+
+export interface BlackboardReadRequest {
+	scopeKey?: string;
+	entryKey?: string;
+	kind?: BlackboardKind;
+	project?: string | null;
+	limit?: number;
+}
+
+export interface BlackboardWriteRequest {
+	scopeKey: string;
+	entryKey: string;
+	value?: unknown;
+	kind?: BlackboardKind;
+	summary?: string;
+	author?: string;
+	sessionId?: string | null;
+	project?: string | null;
+	expectedVersion?: number | null;
+	ttlSeconds?: number | null;
+}
+
 export interface ChatRuntimeEvent {
 	seq: number;
 	turn: number;
@@ -65,6 +102,12 @@ export interface ChatRuntimePorts {
 		status: 'active' | 'paused' | 'completed';
 		note?: string;
 	}) => Promise<{ ok: boolean; output: string }>;
+	/** Optional typed continuous-presence heartbeat port (`lung.presence_sessions`). */
+	presenceHeartbeat?: (req: PresenceHeartbeatRequest) => Promise<{ ok: boolean; output: string }>;
+	/** Optional typed blackboard read port (`lung.blackboard_entries`). */
+	blackboardRead?: (req: BlackboardReadRequest) => Promise<{ ok: boolean; output: string }>;
+	/** Optional typed blackboard write port with optimistic CAS (`lung.blackboard_entries`). */
+	blackboardWrite?: (req: BlackboardWriteRequest) => Promise<{ ok: boolean; output: string }>;
 	/** Optional prior conversation history (user & assistant messages). */
 	priorMessages?: Array<{ role: 'user' | 'assistant'; content: string }>;
 	/** Callback invoked for every emitted event (caller persists to journal/DB and/or streams over SSE). */
@@ -142,6 +185,85 @@ const DB_QUERY_TOOL = {
 				sql: { type: 'string', description: 'A single read-only SELECT or WITH SQL query.' }
 			},
 			required: ['sql']
+		}
+	}
+};
+
+const PRESENCE_STATUSES = new Set<PresenceStatus>(['active', 'idle', 'paused', 'ended']);
+const PRESENCE_MODES = new Set<PresenceMode>(['companion', 'steward', 'worker', 'observer']);
+const BLACKBOARD_KINDS = new Set<BlackboardKind>(['note', 'focus', 'status', 'context', 'handoff', 'alert', 'artifact']);
+
+const PRESENCE_HEARTBEAT_TOOL = {
+	type: 'function',
+	function: {
+		name: 'presence_heartbeat',
+		description:
+			'Update the live continuous presence heartbeat for a session (`lung.presence_sessions`). Use to signal active/idle/paused/ended status, mode, and a concise summary.',
+		parameters: {
+			type: 'object',
+			properties: {
+				session_id: { type: 'string', description: 'Session identifier (required).' },
+				actor_key: { type: 'string', description: 'Actor key (default: "companion").' },
+				status: { type: 'string', enum: ['active', 'idle', 'paused', 'ended'], description: 'Presence status.' },
+				mode: { type: 'string', enum: ['companion', 'steward', 'worker', 'observer'], description: 'Participant mode.' },
+				channel: { type: 'string', description: 'Channel name (e.g. web, lan, voice, telegram).' },
+				project: { type: 'string', description: 'Optional project slug.' },
+				summary: { type: 'string', description: 'Concise status summary.' },
+				ttl_seconds: { type: 'number', description: 'Optional TTL in seconds (positive integer).' }
+			},
+			required: ['session_id']
+		}
+	}
+};
+
+const BLACKBOARD_READ_TOOL = {
+	type: 'function',
+	function: {
+		name: 'blackboard_read',
+		description:
+			'Read live (unexpired) entries from the shared Postgres blackboard (`lung.blackboard_entries`), optionally filtered by scope_key, entry_key, kind, or project.',
+		parameters: {
+			type: 'object',
+			properties: {
+				scope_key: { type: 'string', description: 'Optional scope key (e.g. session:<id> or project:<slug>).' },
+				entry_key: { type: 'string', description: 'Optional entry key.' },
+				kind: {
+					type: 'string',
+					enum: ['note', 'focus', 'status', 'context', 'handoff', 'alert', 'artifact'],
+					description: 'Optional entry kind filter.'
+				},
+				project: { type: 'string', description: 'Optional project slug.' },
+				limit: { type: 'number', description: 'Optional max entries (1..200).' }
+			}
+		}
+	}
+};
+
+const BLACKBOARD_WRITE_TOOL = {
+	type: 'function',
+	function: {
+		name: 'blackboard_write',
+		description:
+			'Write or update an entry on the shared Postgres blackboard (`lung.blackboard_entries`) with optional optimistic CAS (`expected_version`).',
+		parameters: {
+			type: 'object',
+			properties: {
+				scope_key: { type: 'string', description: 'Scope key (required, e.g. session:<id> or project:<slug>).' },
+				entry_key: { type: 'string', description: 'Entry key within scope (required, e.g. focus or handoff).' },
+				kind: {
+					type: 'string',
+					enum: ['note', 'focus', 'status', 'context', 'handoff', 'alert', 'artifact'],
+					description: 'Entry kind (default: note).'
+				},
+				summary: { type: 'string', description: 'Short human-readable summary.' },
+				value: { type: 'object', description: 'Structured JSON object payload.' },
+				author: { type: 'string', description: 'Author key (default: companion).' },
+				session_id: { type: 'string', description: 'Optional associated session_id.' },
+				project: { type: 'string', description: 'Optional project slug.' },
+				expected_version: { type: 'number', description: 'Optional CAS expected version (non-negative integer).' },
+				ttl_seconds: { type: 'number', description: 'Optional TTL in seconds (positive integer).' }
+			},
+			required: ['scope_key', 'entry_key']
 		}
 	}
 };
@@ -292,10 +414,16 @@ export async function runChatTurn(
 	const canQueryDb = profile.kind === 'steward' && typeof ports.runReadOnlySql === 'function';
 	const canSubmitWork = profile.kind === 'steward' && typeof ports.submitWork === 'function';
 	const canSetInit = profile.kind === 'steward' && typeof ports.setInitiativeStatus === 'function';
+	const canPresenceHeartbeat = profile.kind === 'steward' && typeof ports.presenceHeartbeat === 'function';
+	const canBlackboardRead = profile.kind === 'steward' && typeof ports.blackboardRead === 'function';
+	const canBlackboardWrite = profile.kind === 'steward' && typeof ports.blackboardWrite === 'function';
 	const toolList: Array<Record<string, unknown>> = [];
 	if (canQueryDb) toolList.push(DB_QUERY_TOOL);
 	if (canSubmitWork) toolList.push(SUBMIT_WORK_TOOL);
 	if (canSetInit) toolList.push(SET_INITIATIVE_STATUS_TOOL);
+	if (canPresenceHeartbeat) toolList.push(PRESENCE_HEARTBEAT_TOOL);
+	if (canBlackboardRead) toolList.push(BLACKBOARD_READ_TOOL);
+	if (canBlackboardWrite) toolList.push(BLACKBOARD_WRITE_TOOL);
 	const hasTools = toolList.length > 0;
 	const tools = hasTools ? toolList : undefined;
 
@@ -475,6 +603,111 @@ export async function runChatTurn(
 					}
 				} catch (err) {
 					resultText = `Error updating initiative: ${err instanceof Error ? err.message : String(err)}`;
+				}
+			} else if (fnName === 'presence_heartbeat' && ports.presenceHeartbeat) {
+				try {
+					const parsed = JSON.parse(rawArgs) as Record<string, unknown>;
+					const sessionId = typeof parsed.session_id === 'string' ? parsed.session_id.trim() : '';
+					const actorKey = typeof parsed.actor_key === 'string' && parsed.actor_key.trim() ? parsed.actor_key.trim() : undefined;
+					const rawStatus = typeof parsed.status === 'string' ? parsed.status.trim().toLowerCase() : undefined;
+					const rawMode = typeof parsed.mode === 'string' ? parsed.mode.trim().toLowerCase() : undefined;
+					const channel = typeof parsed.channel === 'string' && parsed.channel.trim() ? parsed.channel.trim() : undefined;
+					const project = typeof parsed.project === 'string' && parsed.project.trim() ? parsed.project.trim() : undefined;
+					const summary = typeof parsed.summary === 'string' ? parsed.summary : undefined;
+					const ttlSeconds =
+						typeof parsed.ttl_seconds === 'number' && Number.isInteger(parsed.ttl_seconds) && parsed.ttl_seconds > 0
+							? parsed.ttl_seconds
+							: undefined;
+					if (!sessionId) {
+						resultText = 'Error: session_id is required.';
+					} else if (rawStatus !== undefined && !PRESENCE_STATUSES.has(rawStatus as PresenceStatus)) {
+						resultText = `Error: invalid presence status '${rawStatus}'.`;
+					} else if (rawMode !== undefined && !PRESENCE_MODES.has(rawMode as PresenceMode)) {
+						resultText = `Error: invalid presence mode '${rawMode}'.`;
+					} else {
+						const r = await ports.presenceHeartbeat({
+							sessionId,
+							actorKey,
+							status: rawStatus as PresenceStatus | undefined,
+							mode: rawMode as PresenceMode | undefined,
+							channel,
+							project,
+							summary,
+							ttlSeconds
+						});
+						ok = r.ok;
+						resultText = r.output;
+					}
+				} catch (err) {
+					resultText = `Error updating presence: ${err instanceof Error ? err.message : String(err)}`;
+				}
+			} else if (fnName === 'blackboard_read' && ports.blackboardRead) {
+				try {
+					const parsed = JSON.parse(rawArgs) as Record<string, unknown>;
+					const scopeKey = typeof parsed.scope_key === 'string' && parsed.scope_key.trim() ? parsed.scope_key.trim() : undefined;
+					const entryKey = typeof parsed.entry_key === 'string' && parsed.entry_key.trim() ? parsed.entry_key.trim() : undefined;
+					const rawKind = typeof parsed.kind === 'string' ? parsed.kind.trim().toLowerCase() : undefined;
+					const project = typeof parsed.project === 'string' && parsed.project.trim() ? parsed.project.trim() : undefined;
+					const limit =
+						typeof parsed.limit === 'number' && Number.isInteger(parsed.limit) && parsed.limit >= 1
+							? Math.min(parsed.limit, 200)
+							: undefined;
+					if (rawKind !== undefined && !BLACKBOARD_KINDS.has(rawKind as BlackboardKind)) {
+						resultText = `Error: invalid blackboard kind '${rawKind}'.`;
+					} else {
+						const r = await ports.blackboardRead({
+							scopeKey,
+							entryKey,
+							kind: rawKind as BlackboardKind | undefined,
+							project,
+							limit
+						});
+						ok = r.ok;
+						resultText = r.output;
+					}
+				} catch (err) {
+					resultText = `Error reading blackboard: ${err instanceof Error ? err.message : String(err)}`;
+				}
+			} else if (fnName === 'blackboard_write' && ports.blackboardWrite) {
+				try {
+					const parsed = JSON.parse(rawArgs) as Record<string, unknown>;
+					const scopeKey = typeof parsed.scope_key === 'string' ? parsed.scope_key.trim() : '';
+					const entryKey = typeof parsed.entry_key === 'string' ? parsed.entry_key.trim() : '';
+					const rawKind = typeof parsed.kind === 'string' ? parsed.kind.trim().toLowerCase() : undefined;
+					const summary = typeof parsed.summary === 'string' ? parsed.summary : undefined;
+					const author = typeof parsed.author === 'string' && parsed.author.trim() ? parsed.author.trim() : undefined;
+					const sessionId = typeof parsed.session_id === 'string' && parsed.session_id.trim() ? parsed.session_id.trim() : undefined;
+					const project = typeof parsed.project === 'string' && parsed.project.trim() ? parsed.project.trim() : undefined;
+					const expectedVersion =
+						typeof parsed.expected_version === 'number' && Number.isInteger(parsed.expected_version) && parsed.expected_version >= 0
+							? parsed.expected_version
+							: undefined;
+					const ttlSeconds =
+						typeof parsed.ttl_seconds === 'number' && Number.isInteger(parsed.ttl_seconds) && parsed.ttl_seconds > 0
+							? parsed.ttl_seconds
+							: undefined;
+					if (!scopeKey || !entryKey) {
+						resultText = 'Error: scope_key and entry_key are required.';
+					} else if (rawKind !== undefined && !BLACKBOARD_KINDS.has(rawKind as BlackboardKind)) {
+						resultText = `Error: invalid blackboard kind '${rawKind}'.`;
+					} else {
+						const r = await ports.blackboardWrite({
+							scopeKey,
+							entryKey,
+							value: parsed.value,
+							kind: rawKind as BlackboardKind | undefined,
+							summary,
+							author,
+							sessionId,
+							project,
+							expectedVersion,
+							ttlSeconds
+						});
+						ok = r.ok;
+						resultText = r.output;
+					}
+				} catch (err) {
+					resultText = `Error writing blackboard: ${err instanceof Error ? err.message : String(err)}`;
 				}
 			} else {
 				resultText = `Unknown or unavailable tool: ${fnName}`;

@@ -1,5 +1,12 @@
 import { mintLiveKitToken } from './livekit-token.ts';
-import { generateChatTitle, runChatTurn, type ChatRuntimeEvent } from './chat-runtime.ts';
+import {
+	generateChatTitle,
+	runChatTurn,
+	type BlackboardKind,
+	type ChatRuntimeEvent,
+	type PresenceMode,
+	type PresenceStatus
+} from './chat-runtime.ts';
 /**
  * Shared edge/cloud gateway handler for `@lung/ui/server`.
  *
@@ -1325,6 +1332,46 @@ export async function handleLungGateway(request: Request, cfg: EdgeGatewayConfig
 							});
 							return r.ok ? { ok: true, output: JSON.stringify(r.data) } : { ok: false, output: r.detail };
 						},
+						presenceHeartbeat: async (req) => {
+							const r = await callRpc(cfg, 'lung_presence_heartbeat', {
+								p_session_id: req.sessionId,
+								p_actor_key: req.actorKey ?? 'companion',
+								p_status: req.status ?? 'active',
+								p_mode: req.mode ?? 'companion',
+								p_channel: req.channel ?? 'web',
+								p_project: req.project ?? project,
+								p_summary: req.summary ?? '',
+								p_metadata: req.metadata ?? {},
+								p_ttl_seconds: req.ttlSeconds ?? 300,
+								p_actor_email: actorEmail || null
+							});
+							return r.ok ? { ok: true, output: JSON.stringify(r.data) } : { ok: false, output: r.detail };
+						},
+						blackboardRead: async (req) => {
+							const r = await callRpc(cfg, 'lung_blackboard_read', {
+								p_scope_key: req.scopeKey ?? null,
+								p_entry_key: req.entryKey ?? null,
+								p_kind: req.kind ?? null,
+								p_project: req.project ?? project,
+								p_limit: req.limit ?? 50
+							});
+							return r.ok ? { ok: true, output: JSON.stringify(r.data) } : { ok: false, output: r.detail };
+						},
+						blackboardWrite: async (req) => {
+							const r = await callRpc(cfg, 'lung_blackboard_write', {
+								p_scope_key: req.scopeKey,
+								p_entry_key: req.entryKey,
+								p_value: req.value ?? {},
+								p_kind: req.kind ?? 'note',
+								p_summary: req.summary ?? '',
+								p_author: req.author ?? 'companion',
+								p_session_id: req.sessionId ?? sessionId,
+								p_project: req.project ?? project,
+								p_expected_version: req.expectedVersion ?? null,
+								p_ttl_seconds: req.ttlSeconds ?? null
+							});
+							return r.ok ? { ok: true, output: JSON.stringify(r.data) } : { ok: false, output: r.detail };
+						},
 						submitWork: async (w) => {
 							const cleanFiles = (w.files ?? []).map((f) => String(f).trim()).filter(Boolean);
 							const r = await callRpc(cfg, 'lung_gateway_command', {
@@ -1431,6 +1478,23 @@ export async function handleLungGateway(request: Request, cfg: EdgeGatewayConfig
 			steward,
 			project
 		});
+	}
+
+	if (pathname === '/v1/views/presence.v1') {
+		if (request.method !== 'GET') return jsonResp(405, { error: 'method_not_allowed' });
+		const proj = url.searchParams.get('project')?.trim() || null;
+		const scopeKey = url.searchParams.get('scope_key')?.trim() || null;
+		const sessionId = url.searchParams.get('session_id')?.trim() || null;
+		const rawLimit = url.searchParams.get('limit');
+		const limit = rawLimit && /^[0-9]+$/.test(rawLimit) ? Math.min(200, Math.max(1, Number(rawLimit))) : 50;
+		const r = await callRpc(cfg, 'lung_presence_v1', {
+			p_project: proj,
+			p_scope_key: scopeKey,
+			p_session_id: sessionId,
+			p_limit: limit
+		});
+		if (!r.ok) return jsonResp(r.status, { error: 'presence_view_failed', detail: r.detail });
+		return jsonResp(200, envelope('presence.v1', cfg.tenant, r.data ?? { ok: true, sessions: [], blackboard: [] }));
 	}
 
 	if (pathname.startsWith('/v1/views/')) {
@@ -1635,6 +1699,94 @@ export async function handleLungGateway(request: Request, cfg: EdgeGatewayConfig
 				p_description: desc
 			});
 			if (!r.ok) return jsonResp(r.status, { error: 'deposit_secret_failed', detail: r.detail });
+			return jsonResp(200, r.data);
+		}
+
+		if (cmd === 'presence_update') {
+			const sessionId = typeof body.session_id === 'string' ? body.session_id.trim() : '';
+			if (!sessionId || !SAFE_ID_RE.test(sessionId)) {
+				return jsonResp(400, { error: 'bad_request', detail: 'valid session_id is required' });
+			}
+			const actorKey = typeof body.actor_key === 'string' && body.actor_key.trim() ? body.actor_key.trim() : 'companion';
+			const rawStatus = typeof body.status === 'string' && body.status.trim() ? body.status.trim().toLowerCase() : 'active';
+			if (rawStatus !== 'active' && rawStatus !== 'idle' && rawStatus !== 'paused' && rawStatus !== 'ended') {
+				return jsonResp(400, { error: 'bad_request', detail: 'status must be active, idle, paused, or ended' });
+			}
+			const rawMode = typeof body.mode === 'string' && body.mode.trim() ? body.mode.trim().toLowerCase() : 'companion';
+			if (rawMode !== 'companion' && rawMode !== 'steward' && rawMode !== 'worker' && rawMode !== 'observer') {
+				return jsonResp(400, { error: 'bad_request', detail: 'mode must be companion, steward, worker, or observer' });
+			}
+			const channel = typeof body.channel === 'string' && body.channel.trim() ? body.channel.trim().toLowerCase() : 'web';
+			const project = typeof body.project === 'string' && body.project.trim() ? body.project.trim() : null;
+			const summary = typeof body.summary === 'string' ? body.summary : '';
+			const metadata =
+				body.metadata && typeof body.metadata === 'object' && !Array.isArray(body.metadata) ? body.metadata : {};
+			const ttlSeconds =
+				typeof body.ttl_seconds === 'number' && Number.isInteger(body.ttl_seconds) && body.ttl_seconds > 0
+					? body.ttl_seconds
+					: 300;
+			const r = await callRpc(cfg, 'lung_presence_heartbeat', {
+				p_session_id: sessionId,
+				p_actor_key: actorKey,
+				p_status: rawStatus as PresenceStatus,
+				p_mode: rawMode as PresenceMode,
+				p_channel: channel,
+				p_project: project,
+				p_summary: summary,
+				p_metadata: metadata,
+				p_ttl_seconds: ttlSeconds,
+				p_actor_email: actorEmail || null
+			});
+			if (!r.ok) return jsonResp(r.status, { error: 'presence_update_failed', detail: r.detail });
+			return jsonResp(200, r.data);
+		}
+
+		if (cmd === 'blackboard_write') {
+			const scopeKey = typeof body.scope_key === 'string' ? body.scope_key.trim() : '';
+			const entryKey = typeof body.entry_key === 'string' ? body.entry_key.trim() : '';
+			if (!scopeKey || !entryKey) {
+				return jsonResp(400, { error: 'bad_request', detail: 'scope_key and entry_key are required' });
+			}
+			const rawKind = typeof body.kind === 'string' && body.kind.trim() ? body.kind.trim().toLowerCase() : 'note';
+			if (
+				rawKind !== 'note' &&
+				rawKind !== 'focus' &&
+				rawKind !== 'status' &&
+				rawKind !== 'context' &&
+				rawKind !== 'handoff' &&
+				rawKind !== 'alert' &&
+				rawKind !== 'artifact'
+			) {
+				return jsonResp(400, { error: 'bad_request', detail: 'invalid blackboard kind' });
+			}
+			const summary = typeof body.summary === 'string' ? body.summary : '';
+			const author = typeof body.author === 'string' && body.author.trim() ? body.author.trim() : 'companion';
+			const sessionId = typeof body.session_id === 'string' && body.session_id.trim() ? body.session_id.trim() : null;
+			const project = typeof body.project === 'string' && body.project.trim() ? body.project.trim() : null;
+			const expectedVersion =
+				typeof body.expected_version === 'number' && Number.isInteger(body.expected_version) && body.expected_version >= 0
+					? body.expected_version
+					: null;
+			const ttlSeconds =
+				typeof body.ttl_seconds === 'number' && Number.isInteger(body.ttl_seconds) && body.ttl_seconds > 0
+					? body.ttl_seconds
+					: null;
+			const r = await callRpc(cfg, 'lung_blackboard_write', {
+				p_scope_key: scopeKey,
+				p_entry_key: entryKey,
+				p_value: body.value ?? {},
+				p_kind: rawKind as BlackboardKind,
+				p_summary: summary,
+				p_author: author,
+				p_session_id: sessionId,
+				p_project: project,
+				p_expected_version: expectedVersion,
+				p_ttl_seconds: ttlSeconds
+			});
+			if (!r.ok) {
+				const st = r.detail.includes('conflict:') ? 409 : r.status;
+				return jsonResp(st, { error: 'blackboard_write_failed', detail: r.detail });
+			}
 			return jsonResp(200, r.data);
 		}
 

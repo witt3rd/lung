@@ -5984,6 +5984,58 @@ data: ${JSON.stringify({ session_id: sessionId, last_seq: cursor })}
               if (!r.ok || !r.json) return { ok: false, output: `Failed to update initiative '${req.slug}': ${r.error ?? "not found"}` };
               return { ok: true, output: `Updated initiative ${JSON.stringify(r.json)}.` };
             },
+            presenceHeartbeat: async (req) => {
+              const r = await runPsql(
+                `select public.lung_presence_heartbeat(:'sid', :'akey', :'st', :'mode', :'chan', nullif(:'proj',''), :'sum', :'meta'::jsonb, :'ttl'::int, nullif(:'email',''))::text;`,
+                [
+                  ["sid", req.sessionId],
+                  ["akey", req.actorKey ?? "companion"],
+                  ["st", req.status ?? "active"],
+                  ["mode", req.mode ?? "companion"],
+                  ["chan", req.channel ?? "lan"],
+                  ["proj", req.project ?? nextMeta.project ?? ""],
+                  ["sum", req.summary ?? ""],
+                  ["meta", JSON.stringify(req.metadata ?? {})],
+                  ["ttl", String(req.ttlSeconds ?? 300)],
+                  ["email", currentPrincipal?.email ?? ""],
+                ],
+                true,
+              );
+              return r.ok ? { ok: true, output: JSON.stringify(r.json) } : { ok: false, output: r.error ?? "presence_heartbeat failed" };
+            },
+            blackboardRead: async (req) => {
+              const r = await runPsql(
+                `select public.lung_blackboard_read(nullif(:'sk',''), nullif(:'ek',''), nullif(:'kind',''), nullif(:'proj',''), :'lim'::int)::text;`,
+                [
+                  ["sk", req.scopeKey ?? ""],
+                  ["ek", req.entryKey ?? ""],
+                  ["kind", req.kind ?? ""],
+                  ["proj", req.project ?? nextMeta.project ?? ""],
+                  ["lim", String(req.limit ?? 50)],
+                ],
+                true,
+              );
+              return r.ok ? { ok: true, output: JSON.stringify(r.json) } : { ok: false, output: r.error ?? "blackboard_read failed" };
+            },
+            blackboardWrite: async (req) => {
+              const r = await runPsql(
+                `select public.lung_blackboard_write(:'sk', :'ek', :'val'::jsonb, :'kind', :'sum', :'auth', nullif(:'sid',''), nullif(:'proj',''), nullif(:'exp','')::bigint, nullif(:'ttl','')::int)::text;`,
+                [
+                  ["sk", req.scopeKey],
+                  ["ek", req.entryKey],
+                  ["val", JSON.stringify(req.value ?? {})],
+                  ["kind", req.kind ?? "note"],
+                  ["sum", req.summary ?? ""],
+                  ["auth", req.author ?? "companion"],
+                  ["sid", req.sessionId ?? sessionId],
+                  ["proj", req.project ?? nextMeta.project ?? ""],
+                  ["exp", req.expectedVersion !== undefined && req.expectedVersion !== null ? String(req.expectedVersion) : ""],
+                  ["ttl", req.ttlSeconds !== undefined && req.ttlSeconds !== null ? String(req.ttlSeconds) : ""],
+                ],
+                true,
+              );
+              return r.ok ? { ok: true, output: JSON.stringify(r.json) } : { ok: false, output: r.error ?? "blackboard_write failed" };
+            },
             onEvent: persistEvent,
           },
         )
