@@ -441,4 +441,127 @@ example :
       judgedRecallFilter cfg [rRev, rOk] ans = [rOk] := by
   decide +kernel
 
+/-- Journal record kind for judged recall (`MemoryRecallJudge.recordJson`). -/
+def judgedKind : String := "memory.recall_judged"
+
+/-- Typed judge reply outcome passed to `judgedRecallBlock` from the `Judge` port. -/
+structure JudgedReply where
+  reply : Option Json
+  ms : Nat := 0
+
+/-- Pure `memory.recall_judged` journal `Entry` emission helper: builds `MemoryRecallJudge.recordJson`
+    and wraps it in `Entry.record judgedKind ...`. -/
+def judgedRec (taskHash : String) (banks : List String) (candidates : List MemoryWire.Record) (handles : List String)
+    (answers : List MemoryRecallJudge.CandidateAnswer) (t : Option MemoryRecallJudge.Thresholds)
+    (usage : JudgeRun.Usage) (ms : Nat) (status : MemoryRecallJudge.JudgedStatus) : Entry :=
+  .record judgedKind (MemoryRecallJudge.recordJson taskHash banks candidates handles answers t usage ms status).compress
+
+/-- Pure handle formatter for out-of-line candidate texts stored as `Payload`s in the journal. -/
+def payloadHandle : Payload → String
+  | .ref h _ => toString h
+  | .failure _ => "failed"
+
+/-- Status of a judged recall step given profile thresholds and whether a judge reply was received. -/
+def judgedStatusOf (t : Option MemoryRecallJudge.Thresholds) (reply : Option Json) : MemoryRecallJudge.JudgedStatus :=
+  match t, reply with
+  | none, _ => .thresholdsInvalid
+  | some _, none => .unavailable
+  | some _, some _ => .ok
+
+/-- Say line for judged recall: when a recall was unavailable, uses `say (.unavailable r)`; when candidates
+    were judged, reports how many survived into the injected block (or nothing relevant). -/
+def judgedSay (injected : List MemoryWire.Record) (o : MemoryWire.Outcome) : String :=
+  match o with
+  | .unavailable r => say (.unavailable r)
+  | .empty => say .empty
+  | .found _ =>
+    if injected.isEmpty then say .empty
+    else s!"[memory] recalled {injected.length} judged record(s) before the first call"
+
+/-- **Judged recall of a commission or a round, as a program over its effects** (`MemoryRecallJudge` + `MemoryPromote.filterRevoked`):
+    when a recall is due, asks the memory provider (`MemoryRun.ask` over `MemoryPlan.lookups` with `MemoryRecallJudge.taskOf cfg.task`),
+    filters revoked entries (`MemoryPromote.filterRevoked`), stores candidate texts out of line (`store`) for the `memory.recall_judged` record,
+    asks the judge (`judge` over `MemoryRecallJudge.requestOf cfg.judgeModel cfg.task active`), emits ONE `memory.recall_judged` entry (`note`)
+    BEFORE any `memoryReply`, and only emits a `memoryReply` event when `judgedRecallOutcome` produces `some block` (`finalOutcome [] = none`).
+    When nothing is due (`due w mo = none`), NONE of the effects run (`judgedRecallBlock_off`). -/
+def judgedRecallBlock {m : Type → Type} [Monad m]
+    (connect : Settings → m (String → m (Except String String)))
+    (judge : JudgeWire.Request → m JudgedReply)
+    (store : String → m Payload)
+    (say' : String → m Unit)
+    (note : Entry → m Unit)
+    (hashText : String → String)
+    (cfg : JudgedRecallConfig) (cap : Nat) (w : Option Wiring) (mo : Moment) (key : Nat) :
+    m (Option (SEvent × Option String)) :=
+  match due w mo with
+  | none => pure none
+  | some x => do
+    let query := MemoryRecallJudge.taskOf cfg.task
+    let o ← MemoryRun.ask (← connect x.settings) x.config (MemoryPlan.lookups x.config query)
+    match o with
+    | .unavailable r =>
+      say' (say (.unavailable r))
+      note (unavailableRec r)
+      pure none
+    | .empty =>
+      say' (say .empty)
+      pure none
+    | .found rs =>
+      let active := MemoryPromote.filterRevoked cfg.revoked rs
+      if active.isEmpty then
+        say' (say .empty)
+        pure none
+      else
+        let payloads ← active.mapM (fun r => store r.text)
+        let handles := payloads.map payloadHandle
+        let jr ← judge (MemoryRecallJudge.requestOf cfg.judgeModel cfg.task active)
+        let answers : List MemoryRecallJudge.CandidateAnswer :=
+          match jr.reply with
+          | none => active.map (fun _ => ⟨.failed, .failed⟩)
+          | some rep => MemoryRecallJudge.answersOfReply cfg.judgeModel active rep
+        let usage : JudgeRun.Usage :=
+          match jr.reply with
+          | none => {}
+          | some rep => JudgeRun.usageOf rep
+        let status := judgedStatusOf cfg.thresholds jr.reply
+        let taskHash := hashText query
+        note (judgedRec taskHash x.config.banks active handles answers cfg.thresholds usage jr.ms status)
+        let injected := MemoryRecallJudge.injectedSet cfg.thresholds active answers
+        say' (judgedSay injected o)
+        match MemoryRecallJudge.finalOutcome cap injected with
+        | none => pure none
+        | some block => pure (front key (← store block))
+
+/-- **Nothing due, nothing performed**: whatever the effects, a judged recall that is not due answers `none` and runs none of them. -/
+theorem judgedRecallBlock_off {m : Type → Type} [Monad m]
+    (connect : Settings → m (String → m (Except String String)))
+    (judge : JudgeWire.Request → m JudgedReply)
+    (store : String → m Payload)
+    (say' : String → m Unit)
+    (note : Entry → m Unit)
+    (hashText : String → String)
+    (cfg : JudgedRecallConfig) (cap : Nat) (w : Option Wiring) (mo : Moment) (key : Nat)
+    (h : due w mo = none) :
+    judgedRecallBlock connect judge store say' note hashText cfg cap w mo key = pure none := by
+  simp [judgedRecallBlock, h]
+
+/-- **Unavailable judge or invalid thresholds inject nothing**: `judgedSay [] (.found rs)` is `say .empty`
+    and `judgedStatusOf` distinguishes `thresholdsInvalid` from `unavailable`. -/
+theorem judgedStatusOf_invalid (reply : Option Json) :
+    judgedStatusOf none reply = .thresholdsInvalid := rfl
+
+theorem judgedStatusOf_unavailable (th : MemoryRecallJudge.Thresholds) :
+    judgedStatusOf (some th) none = .unavailable := rfl
+
+/-- Non-vacuity witnesses for `judgedRec`, `judgedStatusOf`, `judgedSay`, and `judgedRecallBlock_off`. -/
+example :
+    let rOk : MemoryWire.Record := ⟨"lung-domain-lung", "id-ok", "fresh note", "src-ok", "2026-11-22"⟩
+    let ans : List MemoryRecallJudge.CandidateAnswer := [⟨.answer 900, .answer 50⟩]
+    let e := judgedRec "thash" ["lung-domain-lung"] [rOk] ["7"] ans (some MemoryRecallJudge.Thresholds.default) {} 12 .ok
+    (match e with | .record k _ => k == judgedKind | _ => false) = true ∧
+      judgedStatusOf none (some Json.null) = .thresholdsInvalid ∧
+      judgedStatusOf (some MemoryRecallJudge.Thresholds.default) none = .unavailable ∧
+      judgedSay [] (.found [rOk]) = say .empty := by
+  decide +kernel
+
 end LungSpec.MemoryWiring
