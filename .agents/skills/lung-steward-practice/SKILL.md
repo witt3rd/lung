@@ -55,3 +55,8 @@ Before queuing ANY item or approving ANY wave, ask:
 - **Do NOT leave stale statements in `AGENTS.md`** that contradict the live codebase.
 - **Do NOT add own repository skills to `.land/skills.lock`** (they are reviewed in the commit, not vendored).
 - **Do NOT edit protected gate or lander files** without the owner's word.
+
+## Anti-Drift & Finite Deliverables (Idle Is Healthy)
+- **Never invent make-work to fill open worker slots.** Empty slots when all user-visible deliverables are landed or waiting on an external partner is **SUCCESS ($0 spend)**, not a failure.
+- **No micro-polish churn:** Never queue consecutive waves of tiny utility helpers (`bytes.ts`, `heading-level.ts`, `table-align.ts`) or `README.md` tweaks when an initiative has no concrete user-visible deliverable left.
+- **Finite deliverable checklists (`lung.initiatives.deliverables`):** Every active initiative should track 3–7 concrete, user-visible deliverables. When all deliverables are landed (or externally blocked), return **`items: []`** with `recommended_status: "completed"` (or `"waiting_external"`) and open ONE concise Owner Ask rather than re-planning indefinitely.
