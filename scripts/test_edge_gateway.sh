@@ -867,6 +867,193 @@ await test('presence_v1_and_blackboard_commands', async () => {
   assert.equal(conflictRes.status, 409);
 });
 
+// 13. Voice Slice 4 (I-22): E.164 phone channel linking & voice-pin command
+await test('phone_channel_linking_and_voice_pin', async () => {
+  const rpcCalls = [];
+  const cfg = baseCfg({
+    authenticate: approvedAuth(),
+    rpc: async (name, payload) => {
+      rpcCalls.push({ name, payload });
+      if (name === 'lung_channel_link_principal') {
+        return {
+          ok: true,
+          data: {
+            ok: true,
+            link_id: 'link-phone-1',
+            channel_kind: payload.p_channel_kind,
+            external_user_id: payload.p_external_user_id
+          }
+        };
+      }
+      if (name === 'lung_voice_set_pin') {
+        if (payload.p_principal_id === 'p-missing') {
+          return { ok: false, status: 404, detail: 'not_found: principal not found' };
+        }
+        if (payload.p_principal_id === 'p-forbidden') {
+          return { ok: false, status: 403, detail: 'forbidden: owner required' };
+        }
+        return {
+          ok: true,
+          data: {
+            ok: true,
+            principal_id: payload.p_principal_id,
+            has_voice_pin: true
+          }
+        };
+      }
+      throw new Error(`unexpected rpc: ${name}`);
+    }
+  });
+
+  // Invalid channel_kind -> 400
+  const badKind = await handleLungGateway(
+    req('/v1/commands/channel-link', {
+      method: 'POST',
+      body: JSON.stringify({ principal_id: 'p-1', channel_kind: 'fax', external_user_id: '+14155550100' })
+    }),
+    cfg
+  );
+  assert.equal(badKind.status, 400);
+  assert.match((await badKind.json()).detail, /invalid channel_kind/);
+
+  // Invalid phone E.164 -> 400 (no leading +, too short, letters)
+  for (const badNum of ['4155550100', '+123', '+04155550100', '+1415abc0100']) {
+    const res = await handleLungGateway(
+      req('/v1/commands/channel-link', {
+        method: 'POST',
+        body: JSON.stringify({ principal_id: 'p-1', channel_kind: 'phone', external_user_id: badNum })
+      }),
+      cfg
+    );
+    assert.equal(res.status, 400, `expected 400 for ${badNum}`);
+    assert.match((await res.json()).detail, /valid E\.164/);
+  }
+
+  // Invalid phone external_chat_id -> 400
+  const badChat = await handleLungGateway(
+    req('/v1/commands/channel-link', {
+      method: 'POST',
+      body: JSON.stringify({
+        principal_id: 'p-1',
+        channel_kind: 'phone',
+        external_user_id: '+14155550100',
+        external_chat_id: 'not-e164'
+      })
+    }),
+    cfg
+  );
+  assert.equal(badChat.status, 400);
+  assert.match((await badChat.json()).detail, /external_chat_id must be valid E\.164/);
+
+  // Valid phone link normalizes whitespace/dashes/parens & defaults external_chat_id to normalized number
+  const okPhone = await handleLungGateway(
+    req('/v1/commands/channel-link', {
+      method: 'POST',
+      body: JSON.stringify({
+        principal_id: 'p-1',
+        channel_kind: ' PHONE ',
+        external_user_id: '+1 (415) 555-0100',
+        display_handle: 'Alice Cell'
+      })
+    }),
+    cfg
+  );
+  assert.equal(okPhone.status, 200);
+  const okPhoneJson = await okPhone.json();
+  assert.equal(okPhoneJson.link_id, 'link-phone-1');
+  assert.equal(okPhoneJson.channel_kind, 'phone');
+  assert.equal(okPhoneJson.external_user_id, '+14155550100');
+  assert.deepEqual(rpcCalls.at(-1), {
+    name: 'lung_channel_link_principal',
+    payload: {
+      p_actor_email: 'alice@example.com',
+      p_principal_id: 'p-1',
+      p_channel_kind: 'phone',
+      p_external_user_id: '+14155550100',
+      p_external_chat_id: '+14155550100',
+      p_display_handle: 'Alice Cell'
+    }
+  });
+
+  // voice-pin: missing principal_id or pin -> 400
+  const missingPin = await handleLungGateway(
+    req('/v1/commands/voice-pin', {
+      method: 'POST',
+      body: JSON.stringify({ principal_id: 'p-1', pin: '   ' })
+    }),
+    cfg
+  );
+  assert.equal(missingPin.status, 400);
+
+  // voice-pin: invalid PIN format (too short, too long, non-digits) -> 400
+  for (const badPin of ['123', '1234567890123', '12ab']) {
+    const res = await handleLungGateway(
+      req('/v1/commands/voice-pin', {
+        method: 'POST',
+        body: JSON.stringify({ principal_id: 'p-1', pin: badPin })
+      }),
+      cfg
+    );
+    assert.equal(res.status, 400, `expected 400 for pin ${badPin}`);
+    assert.match((await res.json()).detail, /4 to 12 digits/);
+  }
+
+  // voice-pin: RPC error status mapping (403 forbidden, 404 not_found)
+  const pin403 = await handleLungGateway(
+    req('/v1/commands/voice-pin', {
+      method: 'POST',
+      body: JSON.stringify({ principal_id: 'p-forbidden', pin: '1234' })
+    }),
+    cfg
+  );
+  assert.equal(pin403.status, 403);
+  assert.equal((await pin403.json()).error, 'voice_pin_failed');
+
+  const pin404 = await handleLungGateway(
+    req('/v1/commands/voice-pin', {
+      method: 'POST',
+      body: JSON.stringify({ principal_id: 'p-missing', pin: '123456' })
+    }),
+    cfg
+  );
+  assert.equal(pin404.status, 404);
+
+  // voice-pin: valid 4-12 digit PIN -> 200 & GatewayClient linkChannel/setVoicePin round-trip
+  const origFetch = globalThis.fetch;
+  globalThis.fetch = async (input, init) => {
+    const u = typeof input === 'string' ? input : input.url;
+    const pathAndQs = u.startsWith('https://edge.test') ? u.slice('https://edge.test'.length) : u;
+    return handleLungGateway(req(pathAndQs, init), cfg);
+  };
+  try {
+    const client = new GatewayClient('https://edge.test');
+    const linked = await client.linkChannel({
+      principal_id: 'p-1',
+      channel_kind: 'phone',
+      external_user_id: '+1 415-555-0199'
+    });
+    assert.equal(linked.ok, true);
+    assert.equal(linked.channel_kind, 'phone');
+    assert.equal(linked.external_user_id, '+14155550199');
+
+    const pinRes = await client.setVoicePin({
+      principal_id: 'p-1',
+      pin: '482910'
+    });
+    assert.deepEqual(pinRes, { ok: true, principal_id: 'p-1', has_voice_pin: true });
+    assert.deepEqual(rpcCalls.at(-1), {
+      name: 'lung_voice_set_pin',
+      payload: {
+        p_actor_email: 'alice@example.com',
+        p_principal_id: 'p-1',
+        p_pin: '482910'
+      }
+    });
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+});
+
 console.log(JSON.stringify({ ok: true, cases: ran }));
 EOF
 
