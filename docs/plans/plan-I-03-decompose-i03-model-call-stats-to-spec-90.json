@@ -1,0 +1,32 @@
+{
+  "initiative_id": "64e3d2f6-51b9-4263-880b-0726c9aa12e9",
+  "initiative_slug": "I-03",
+  "assessment": {
+    "current_state": "Item i03-model-call-stats-to-spec-90-retry (Goal G2, project 00000000-0000-7000-8000-000000000001) blocked with runFailed after retry because it bundled both spec/LungSpec/ModelCallPlan.lean and impl/Lung/ModelCall.lean into one multi-file item. On main, impl/Lung/ModelCall.lean still passes four inline Stats projection/update lambdas to ioCallModelOfLimits (contributing 347 handler mass in lung-agent).",
+    "rationale": "Per AGENTS.md (spec-first, small focused diffs) and 0042 dep pruning, decompose i03-model-call-stats-to-spec-90-retry into two strictly single-file items executed sequentially: part-1 adds the Stats projection/update adapter, theorems, and non-vacuity witnesses to spec/LungSpec/ModelCallPlan.lean (unwired spec-first); part-2 wires impl/Lung/ModelCall.lean to that spec adapter, eliminating the inline Stats lambdas and shrinking Lung.ModelCall 347 handler mass.",
+    "priorities": "P0: i03-model-call-stats-to-spec-90-retry-part-1 (spec/LungSpec/ModelCallPlan.lean). P1: i03-model-call-stats-to-spec-90-retry-part-2 (impl/Lung/ModelCall.lean, depending on part-1).",
+    "risks": "Worker sandboxes are offline; both parts are offline-verifiable via lake build, scripts/ClosureGate.lean, and scripts/tier1.sh. Part-1 must keep spec/LungSpec/ModelCallPlan.lean generic over the impl Stats type (no impl imports) and include theorems + non-vacuity witnesses so part-2 only needs a thin adapter binding."
+  },
+  "items": [
+    {
+      "slug": "i03-model-call-stats-to-spec-90-retry-part-1",
+      "title": "Scores (I-03, G2): add ModelCall Stats projection/update adapter with theorems and non-vacuity witnesses to spec/LungSpec/ModelCallPlan.lean",
+      "files": [
+        "spec/LungSpec/ModelCallPlan.lean"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i03-model-call-stats-to-spec-90-retry-part-2",
+      "title": "Scores (I-03, G2): wire impl/Lung/ModelCall.lean to LungSpec.ModelCallPlan Stats adapter (shrink lung-agent 347 handler mass)",
+      "files": [
+        "impl/Lung/ModelCall.lean"
+      ],
+      "deps": [
+        "i03-model-call-stats-to-spec-90-retry-part-1"
+      ],
+      "priority": 1
+    }
+  ]
+}
