@@ -1758,4 +1758,117 @@ example :
     ioCloseFile (fun _ _ _ => pure 0) "j" "f" true = closeFileM ioReadWhole (fun _ _ _ => pure 0) ioEmit "j" "f" true :=
   ⟨rfl, rfl⟩
 
+/-! ## NDJSON streaming event line encoding (`--output-format ndjson`) -/
+
+/-- Typed NDJSON stream event for `lung-agent --output-format ndjson`, covering turn lifecycle,
+assistant text, tool calls/results, usage, and refusals over `ChatTrace`/`Outcome`. -/
+inductive NdjsonEvent where
+  | turnStart (turn : Nat)
+  | assistant (seq turn : Nat) (text : String)
+  | toolCall (seq turn : Nat) (id tool input : String)
+  | toolResult (seq turn : Nat) (id : String) (ok : Bool) (output : String) (size : Nat)
+  | usage (seq turn promptTokens cachedTokens outputTokens : Nat) (spentPico : Option String)
+  | turnEnd (turn : Nat) (outcome : ChatTrace.TurnOutcome) (reason : Option String)
+  | refusal (turn : Nat) (reason : String)
+  deriving DecidableEq, Repr
+
+/-- The event kind tag written in the NDJSON `"type"` field. -/
+def NdjsonEvent.typeName : NdjsonEvent → String
+  | .turnStart .. => "turn_start"
+  | .assistant .. => "assistant"
+  | .toolCall .. => "tool_call"
+  | .toolResult .. => "tool_result"
+  | .usage .. => "usage"
+  | .turnEnd .. => "turn_end"
+  | .refusal .. => "refusal"
+
+/-- Encode an `NdjsonEvent` as one compact JSON object line (no embedded newline). -/
+def NdjsonEvent.toLine (e : NdjsonEvent) : String :=
+  let fields : List String := match e with
+    | .turnStart turn =>
+      ["\"type\":" ++ ChatTrace.jstr e.typeName, "\"turn\":" ++ ChatTrace.jnum turn]
+    | .assistant seq turn text =>
+      ["\"type\":" ++ ChatTrace.jstr e.typeName, "\"seq\":" ++ ChatTrace.jnum seq,
+       "\"turn\":" ++ ChatTrace.jnum turn, "\"text\":" ++ ChatTrace.jstr text]
+    | .toolCall seq turn id tool input =>
+      ["\"type\":" ++ ChatTrace.jstr e.typeName, "\"seq\":" ++ ChatTrace.jnum seq,
+       "\"turn\":" ++ ChatTrace.jnum turn, "\"id\":" ++ ChatTrace.jstr id,
+       "\"tool\":" ++ ChatTrace.jstr tool, "\"input\":" ++ ChatTrace.jstr input]
+    | .toolResult seq turn id ok output size =>
+      ["\"type\":" ++ ChatTrace.jstr e.typeName, "\"seq\":" ++ ChatTrace.jnum seq,
+       "\"turn\":" ++ ChatTrace.jnum turn, "\"id\":" ++ ChatTrace.jstr id,
+       "\"ok\":" ++ (if ok then "true" else "false"), "\"output\":" ++ ChatTrace.jstr output,
+       "\"size\":" ++ ChatTrace.jnum size]
+    | .usage seq turn prompt cached out spentPico =>
+      ["\"type\":" ++ ChatTrace.jstr e.typeName, "\"seq\":" ++ ChatTrace.jnum seq,
+       "\"turn\":" ++ ChatTrace.jnum turn, "\"promptTokens\":" ++ ChatTrace.jnum prompt,
+       "\"cachedTokens\":" ++ ChatTrace.jnum cached, "\"outputTokens\":" ++ ChatTrace.jnum out,
+       "\"spentPico\":" ++ ChatTrace.jopt spentPico]
+    | .turnEnd turn outcome reason =>
+      ["\"type\":" ++ ChatTrace.jstr e.typeName, "\"turn\":" ++ ChatTrace.jnum turn,
+       "\"outcome\":" ++ ChatTrace.jstr outcome.name, "\"reason\":" ++ ChatTrace.jopt reason]
+    | .refusal turn reason =>
+      ["\"type\":" ++ ChatTrace.jstr e.typeName, "\"turn\":" ++ ChatTrace.jnum turn,
+       "\"reason\":" ++ ChatTrace.jstr reason]
+  "{" ++ ",".intercalate fields ++ "}"
+
+/-- Project a `ChatTrace.ChatEvent` into an `NdjsonEvent` when the event is part of the
+streaming NDJSON surface (`user` starts a turn; `notice`/`thinking` are omitted as `none`). -/
+def ndjsonEventOfChatEvent (e : ChatTrace.ChatEvent) : Option NdjsonEvent :=
+  match e.body with
+  | .user _ => some (.turnStart e.turn)
+  | .assistant text => some (.assistant e.seq e.turn text)
+  | .toolCall id tool input => some (.toolCall e.seq e.turn id tool input)
+  | .toolResult id ok output size _ => some (.toolResult e.seq e.turn id ok output size)
+  | .usage p c o spent => some (.usage e.seq e.turn p c o spent)
+  | .turnEnd outcome reason => some (.turnEnd e.turn outcome reason)
+  | .refusal reason => some (.refusal e.turn reason)
+  | .notice _ => none
+  | .thinking _ _ => none
+
+/-- Encode a typed `VbmWork.Outcome` directly as a terminal `turn_end` or `refusal` NDJSON event,
+using `ChatTrace.endBody` so spend-governor stops map to `refusal` and all other outcomes to `turn_end`. -/
+def ndjsonEventOfOutcome (turn : Nat) (o : VbmWork.Outcome) (cancelled : Bool := false) : NdjsonEvent :=
+  match ChatTrace.endBody o cancelled with
+  | .refusal reason => .refusal turn reason
+  | .turnEnd outcome reason => .turnEnd turn outcome reason
+  | _ => .turnEnd turn .answered none
+
+/-- Encode a list of `ChatTrace.ChatEvent`s as NDJSON lines, keeping only events mapped by `ndjsonEventOfChatEvent`. -/
+def ndjsonLinesOfChatEvents (es : List ChatTrace.ChatEvent) : List String :=
+  es.filterMap fun e => (ndjsonEventOfChatEvent e).map NdjsonEvent.toLine
+
+theorem NdjsonEvent.toLine_nonempty (e : NdjsonEvent) : (e.toLine).isEmpty = false := by
+  cases e <;> simp [NdjsonEvent.toLine]
+
+theorem ndjsonEventOfChatEvent_user (seq turn : Nat) (txt : String) :
+    ndjsonEventOfChatEvent ⟨seq, turn, .user txt⟩ = some (.turnStart turn) := rfl
+
+theorem ndjsonEventOfChatEvent_assistant (seq turn : Nat) (txt : String) :
+    ndjsonEventOfChatEvent ⟨seq, turn, .assistant txt⟩ = some (.assistant seq turn txt) := rfl
+
+theorem ndjsonEventOfChatEvent_toolCall (seq turn : Nat) (id tool input : String) :
+    ndjsonEventOfChatEvent ⟨seq, turn, .toolCall id tool input⟩ = some (.toolCall seq turn id tool input) := rfl
+
+theorem ndjsonEventOfChatEvent_toolResult (seq turn : Nat) (id : String) (ok : Bool) (out : String) (sz : Nat) (ptr : Option String) :
+    ndjsonEventOfChatEvent ⟨seq, turn, .toolResult id ok out sz ptr⟩ = some (.toolResult seq turn id ok out sz) := rfl
+
+theorem ndjsonEventOfChatEvent_usage (seq turn p c o : Nat) (sp : Option String) :
+    ndjsonEventOfChatEvent ⟨seq, turn, .usage p c o sp⟩ = some (.usage seq turn p c o sp) := rfl
+
+theorem ndjsonEventOfOutcome_done (turn : Nat) (ev : List VbmWork.Citation) :
+    ndjsonEventOfOutcome turn (.done ev) false = .turnEnd turn .answered none := rfl
+
+theorem ndjsonEventOfOutcome_fuse (turn : Nat) (r : String) (ev : List VbmWork.Citation) :
+    ndjsonEventOfOutcome turn (.blocked .fuse r ev) false = .refusal turn r := rfl
+
+theorem ndjsonEventOfOutcome_cancelled (turn : Nat) (o : VbmWork.Outcome) :
+    ndjsonEventOfOutcome turn o true = .turnEnd turn .aborted none := rfl
+
+example : (NdjsonEvent.turnStart 1).toLine = "{\"type\":\"turn_start\",\"turn\":1}" := by native_decide
+example : (NdjsonEvent.turnEnd 1 .answered none).toLine = "{\"type\":\"turn_end\",\"turn\":1,\"outcome\":\"answered\",\"reason\":null}" := by native_decide
+example : (ndjsonEventOfOutcome 2 (.blocked .fuse "limit" []) false).toLine = "{\"type\":\"refusal\",\"turn\":2,\"reason\":\"limit\"}" := by native_decide
+example : ndjsonLinesOfChatEvents [⟨1, 1, .user "hi"⟩, ⟨2, 1, .notice "rem"⟩, ⟨3, 1, .assistant "ok"⟩] =
+    ["{\"type\":\"turn_start\",\"turn\":1}", "{\"type\":\"assistant\",\"seq\":3,\"turn\":1,\"text\":\"ok\"}"] := by native_decide
+
 end LungSpec.CoreMainRead

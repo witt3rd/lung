@@ -292,6 +292,97 @@ theorem stripCache_absent (args : List String) (h : "--cache" ∉ args) :
 example : stripCache ["--cache", "breakpoint", "Fix it."] = (some "breakpoint", ["Fix it."]) := rfl
 example : stripCache ["Fix it."] = (none, ["Fix it."]) := rfl
 
+/-- Output format for `lung-agent` stdout (`text` default, or `ndjson` streaming). -/
+inductive OutputFormat where
+  | text
+  | ndjson
+  deriving DecidableEq, Repr
+
+/-- The canonical CLI spelling of an `OutputFormat`. -/
+def OutputFormat.word : OutputFormat → String
+  | .text => "text"
+  | .ndjson => "ndjson"
+
+/-- The closed list of `--output-format` values. -/
+def OutputFormat.values : List String := ["text", "ndjson"]
+
+/-- Parse `--output-format` fail-closed: only `"text"` and `"ndjson"` are accepted. -/
+def OutputFormat.ofString? : String → Option OutputFormat
+  | "text" => some .text
+  | "ndjson" => some .ndjson
+  | _ => none
+
+theorem OutputFormat.ofString?_text : OutputFormat.ofString? "text" = some .text := rfl
+theorem OutputFormat.ofString?_ndjson : OutputFormat.ofString? "ndjson" = some .ndjson := rfl
+
+theorem OutputFormat.ofString?_word (f : OutputFormat) : OutputFormat.ofString? f.word = some f := by
+  cases f <;> rfl
+
+theorem OutputFormat.word_inj {a b : OutputFormat} (h : a.word = b.word) : a = b := by
+  cases a <;> cases b <;> simp_all [OutputFormat.word]
+
+theorem OutputFormat.ofString?_closed (s : String) :
+    (OutputFormat.ofString? s).isSome = true ↔ s = "text" ∨ s = "ndjson" := by
+  by_cases h1 : s = "text"
+  · subst h1; simp [OutputFormat.ofString?]
+  · by_cases h2 : s = "ndjson"
+    · subst h2; simp [OutputFormat.ofString?]
+    · simp [OutputFormat.ofString?, h1, h2]
+
+theorem OutputFormat.ofString?_none (s : String) (h1 : s ≠ "text") (h2 : s ≠ "ndjson") :
+    OutputFormat.ofString? s = none := by
+  rw [← Option.not_isSome_iff_eq_none]
+  intro hs
+  rcases (OutputFormat.ofString?_closed s).1 hs with rfl | rfl
+  · exact h1 rfl
+  · exact h2 rfl
+
+/-- Usage refusal line for an invalid or missing `--output-format` argument. -/
+def outputFormatUsage (v : Option String) : String :=
+  match v with
+  | none => "usage: lung-agent --output-format text|ndjson (missing value)"
+  | some raw => s!"usage: lung-agent --output-format text|ndjson (got: {raw})"
+
+/-- Strip `--output-format text|ndjson` from `args`, defaulting to `.ok .text` when absent and failing closed on missing or invalid values. -/
+def stripOutputFormat : List String → Except String OutputFormat × List String
+  | [] => (.ok .text, [])
+  | ["--output-format"] => (.error (outputFormatUsage none), [])
+  | "--output-format" :: v :: rest =>
+    match OutputFormat.ofString? v with
+    | some fmt => (.ok fmt, rest)
+    | none => (.error (outputFormatUsage (some v)), rest)
+  | x :: rest =>
+    let (fmt, rest') := stripOutputFormat rest
+    (fmt, x :: rest')
+
+theorem stripOutputFormat_absent (args : List String) (h : "--output-format" ∉ args) :
+    stripOutputFormat args = (.ok .text, args) := by
+  induction args with
+  | nil => rfl
+  | cons x rest ih =>
+    have hx : x ≠ "--output-format" := fun he => h (he ▸ List.mem_cons_self ..)
+    have hr : "--output-format" ∉ rest := fun hm => h (List.mem_cons_of_mem x hm)
+    cases rest with
+    | nil => simp [stripOutputFormat, hx]
+    | cons y ys => simp [stripOutputFormat, hx, ih hr]
+
+theorem stripOutputFormat_missing :
+    stripOutputFormat ["--output-format"] = (.error (outputFormatUsage none), []) := rfl
+
+theorem stripOutputFormat_valid (fmt : OutputFormat) (rest : List String) :
+    stripOutputFormat ("--output-format" :: fmt.word :: rest) = (.ok fmt, rest) := by
+  cases fmt <;> rfl
+
+theorem stripOutputFormat_invalid (v : String) (rest : List String) (h : OutputFormat.ofString? v = none) :
+    stripOutputFormat ("--output-format" :: v :: rest) = (.error (outputFormatUsage (some v)), rest) := by
+  simp [stripOutputFormat, h]
+
+example : stripOutputFormat ["Fix it."] = (.ok .text, ["Fix it."]) := rfl
+example : stripOutputFormat ["--output-format", "ndjson", "Fix it."] = (.ok .ndjson, ["Fix it."]) := rfl
+example : stripOutputFormat ["--output-format", "text", "Fix it."] = (.ok .text, ["Fix it."]) := rfl
+example : stripOutputFormat ["--output-format"] = (.error (outputFormatUsage none), []) := rfl
+example : stripOutputFormat ["--output-format", "yaml", "Fix it."] = (.error (outputFormatUsage (some "yaml")), ["Fix it."]) := rfl
+
 /-- Strip the `--test-crash-after N` fault-injection test hook from `args`, returning `(crashAfter, rest)`. -/
 def stripTestCrashAfter : List String → Option Nat × List String
   | [] => (none, [])
