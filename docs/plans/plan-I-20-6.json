@@ -1,0 +1,43 @@
+{
+  "initiative_id": "9593faac-65fb-422a-8df3-38287ea78f96",
+  "initiative_slug": "I-20",
+  "assessment": {
+    "current_state": "Waves 1-5 landed ShadowGate, JudgeShadowGate (wired into JudgeReportMain / lung-judge-report + scripts/test_judge_report.sh), StewardShadowGate (wired into PoolQueue steward-report + StewardRun/Steward + scripts/test_steward_report.sh), ShadowGatePort (with offline selfTest), and unwired MemoryShadowGate (d1b8b48, over MemoryMeasure.Tally). However, CallProgressReport (spec/LungSpec/CallProgressReport.lean) is still absent on main, and in lung.item_deps `i20-test-call-progress-report-gate` (ready) is deadlocked on non-ready/non-in-flight `i20-wire-call-progress-report-cli` (which in turn depended on `i20-call-progress-report-spec`) because `createPlannedItemSql` uses `ON CONFLICT (project_id, slug) DO NOTHING`.",
+    "rationale": "Per AGENTS.md (spec-first, branch-by-abstraction with unwired proved modules before wiring per decision 0081, generic/open-source, no hardcoded numeric caps per docs/limits.md, and all state/triggers in Postgres/pgmq per decision 0080), wave 6 remediates the `i20-test-call-progress-report-gate -> i20-wire-call-progress-report-cli -> i20-call-progress-report-spec` dependency deadlock using fresh, unblocked `-v2` slugs that replace the deadlocked chain end-to-end without colliding with existing slugs in `lung.items`, while remaining strictly file-disjoint from all active waves (I-03, I-04, I-06, I-07, I-08, I-09, I-12, I-13, I-14, I-15, I-21) and leaving lakefile.lean / .land/areas.json untouched: (1) `i20-call-progress-report-spec-v2` (deps=[]): add unwired `spec/LungSpec/CallProgressReport.lean` joining `CallProgress.Record` (`{\"call_progress\": ...}`) and `JudgeReport.End` (`{\"end\": ...}`) records, computing watched calls, `providerStall` drops, false-stuck retry rate in permille, and evaluating `ShadowGate` with `callProgressDecisive` self-addressed inbox triggers (plus a pure `runOutput` helper for CLI wiring so `JudgeReportMain` stays at 0 deciding mass); (2) `i20-wire-call-progress-report-cli-v2` (deps=[`i20-call-progress-report-spec-v2`]): wire `CallProgressReport` evaluation into `impl/Lung/JudgeReportMain.lean` when `LUNG_CALL_PROGRESS_GATE_FLOORS` is configured; and (3) `i20-test-call-progress-report-gate-v2` (deps=[`i20-wire-call-progress-report-cli-v2`]): extend `scripts/test_judge_report.sh` with offline process-boundary coverage for `LUNG_CALL_PROGRESS_GATE_FLOORS` (`decisive_promote`, `futile_uncollected`, `continue_sampling`, and exit-2 refusal).",
+    "priorities": "P0 (deadlock remediation): (1) `i20-call-progress-report-spec-v2` (unwired `LungSpec.CallProgressReport` spec, closing Call Progress Watch in `docs/studies/shadow-gates.md`); (2) `i20-wire-call-progress-report-cli-v2` (wire `CallProgressReport` into `impl/Lung/JudgeReportMain.lean`, depends on `i20-call-progress-report-spec-v2`). P1: (3) `i20-test-call-progress-report-gate-v2` (extend `scripts/test_judge_report.sh` for `LUNG_CALL_PROGRESS_GATE_FLOORS`, depends on `i20-wire-call-progress-report-cli-v2`).",
+    "risks": "Worker sandboxes are offline and cannot connect to Postgres, pgmq, or live judgments.jsonl trails; `JudgeReportMain` uses local JSONL files and `scripts/test_judge_report.sh` uses synthetic JSONL trails. Because `createPlannedItemSql` uses `ON CONFLICT (project_id, slug) DO NOTHING`, fresh `-v2` slugs ensure `lung-steward` creates clean `ready` items and valid `lung.item_deps` edges; the old deadlocked `i20-test-call-progress-report-gate` / `i20-wire-call-progress-report-cli` / `i20-call-progress-report-spec` items remain inert in Postgres unless cancelled by steward/owner. None of the 3 items touch `Memory*.lean`, `CoreMain.lean`, `PoolQueue.lean`, `Steward*.lean`, `lakefile.lean`, or `.land/areas.json`."
+  },
+  "items": [
+    {
+      "slug": "i20-call-progress-report-spec-v2",
+      "title": "Shadow gates (I-20, deadlock remediation): add unwired LungSpec.CallProgressReport spec joining call_progress and end records for providerStall/false-stuck gating",
+      "files": [
+        "spec/LungSpec/CallProgressReport.lean"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i20-wire-call-progress-report-cli-v2",
+      "title": "Shadow gates (I-20, deadlock remediation): wire CallProgressReport gate evaluation into impl/Lung/JudgeReportMain.lean",
+      "files": [
+        "impl/Lung/JudgeReportMain.lean"
+      ],
+      "deps": [
+        "i20-call-progress-report-spec-v2"
+      ],
+      "priority": 0
+    },
+    {
+      "slug": "i20-test-call-progress-report-gate-v2",
+      "title": "Shadow gates (I-20, deadlock remediation): extend scripts/test_judge_report.sh with offline boundary tests for LUNG_CALL_PROGRESS_GATE_FLOORS",
+      "files": [
+        "scripts/test_judge_report.sh"
+      ],
+      "deps": [
+        "i20-wire-call-progress-report-cli-v2"
+      ],
+      "priority": 1
+    }
+  ]
+}
