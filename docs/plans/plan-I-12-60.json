@@ -1,0 +1,75 @@
+{
+  "initiative_id": "c1607982-42d7-4395-8bc3-de3937f56e26",
+  "initiative_slug": "I-12",
+  "assessment": {
+    "current_state": "On main (628675e), Prospecta shared memory bank client & recall accounting (MemoryObs.obsEntryOfCall in CoreMain/Memory/MemoryCheck), MemoryRun/Memory hook-bundle assembly, WorkProfile S10/S11 memory capability/visibility/projects parsing, the unwired 0076 specs (MemoryNote, MemoryRecallJudge, MemoryRoute, MemoryReflect, MemoryStage, MemoryPromote, MemoryHealth, MemoryObs), and the judged-recall filter/outcome helpers (MemoryWiring.judgedRecallFilter/judgedRecallOutcome, Memory.judgedFilter/judgedOutcome/judgedAnswers, CoreMain.recallJudgedFilter/recallJudgedOutcome) are landed. In lung.item_deps, three ready items are deadlocked on non-ready/non-in-flight upstream deps because `createPlannedItemSql` uses `ON CONFLICT (project_id, slug) DO NOTHING` and `addPlannedItemDepSql` only adds edges: (1) `i12-test-judged-recall-boundary` is still blocked on `i12-wire-judged-recall-runtime` (oversized 3-file blocked item); (2) `i12-wire-judged-recall-spec` is blocked on `i12-memory-measure-spec` and `i12-memory-tools-s10-gating` (both non-ready/non-in-flight in `lung.items`). Meanwhile, the actual codebase still lacks: (a) `spec/LungSpec/MemoryMeasure.lean`, (b) S10 `memory_tools` gating in `spec/LungSpec/MemoryTools.lean` + `impl/Lung/MemoryCheck.lean`, (c) S11 `MemoryBanks.attachFor` + `memory_requires_telemetry` in `spec/LungSpec/WorkPlan.lean`, (d) `judgedRecallBlock` / `memory.recall_judged` emission in `spec/LungSpec/MemoryWiring.lean`, (e) judged recall wiring in `impl/Lung/Memory.lean` + `impl/Lung/CoreMain.lean`, and (f) offline judged-recall boundary tests in `scripts/test_core_recover.sh`.",
+    "rationale": "Remediates the three dependency deadlocks (`i12-test-judged-recall-boundary -> i12-wire-judged-recall-runtime`, `i12-wire-judged-recall-spec -> i12-memory-measure-spec`, `i12-wire-judged-recall-spec -> i12-memory-tools-s10-gating`) by emitting fresh, unblocked `-v2` slugs that replace the deadlocked chain end-to-end without colliding with the existing blocked/cancelled slugs in `lung.items` (`ON CONFLICT DO NOTHING`), while keeping every item ~150 lines, file-disjoint, and disjoint from all other active initiatives' latest plans (I-03, I-06, I-07, I-08, I-09, I-13, I-14, I-15, I-20, I-21). Specifically: (1) `i12-memory-measure-spec-v2` (deps=[]) creates unwired `spec/LungSpec/MemoryMeasure.lean` (slice 12b: recall precision `Tally`, per-note `NoteTally`, and evidence-gated `reviewTrigger` proofs); (2) `i12-memory-tools-s10-gating-v2` (deps=[]) wires S10 `memory_tools` gating into `spec/LungSpec/MemoryTools.lean` and `impl/Lung/MemoryCheck.lean`; (3) `i12-workplan-s11-visibility-telemetry-v2` (deps=[]) wires `MemoryBanks.attachFor` visibility/ZDR and `memory_requires_telemetry` refusal into `spec/LungSpec/WorkPlan.lean`; (4) `i12-wire-judged-recall-spec-v2` (deps=[`i12-memory-measure-spec-v2`, `i12-memory-tools-s10-gating-v2`]) adds pure `judgedRecallBlock` and `memory.recall_judged` emission helpers in `spec/LungSpec/MemoryWiring.lean`; (5) `i12-wire-judged-recall-coremain-v2` (deps=[`i12-wire-judged-recall-spec-v2`]) wires judged recall into `impl/Lung/Memory.lean` and `impl/Lung/CoreMain.lean`; and (6) `i12-test-judged-recall-boundary-v2` (deps=[`i12-wire-judged-recall-coremain-v2`]) adds offline judged-recall shadow/live boundary tests to `scripts/test_core_recover.sh`.",
+    "priorities": "P0 (deadlock remediation with fresh unblocked slugs): (1) `i12-memory-measure-spec-v2`; (2) `i12-memory-tools-s10-gating-v2`; (3) `i12-workplan-s11-visibility-telemetry-v2`; (4) `i12-wire-judged-recall-spec-v2` (deps: `i12-memory-measure-spec-v2`, `i12-memory-tools-s10-gating-v2`); (5) `i12-wire-judged-recall-coremain-v2` (deps: `i12-wire-judged-recall-spec-v2`). P1: (6) `i12-test-judged-recall-boundary-v2` (deps: `i12-wire-judged-recall-coremain-v2`).",
+    "risks": "Worker sandboxes are offline and cannot connect to Postgres, ClickHouse, Prospecta memory service, or OpenRouter decision models; all items are offline-verifiable via `lake build`, `lung-check` (`MemoryCheck`), `scripts/test_core_recover.sh` (mock provider/judge), and `scripts/tier1.sh`. Because `createPlannedItemSql` uses `ON CONFLICT DO NOTHING`, fresh `-v2` slugs ensure `lung-steward` creates clean `ready` items and valid `lung.item_deps` edges; old deadlocked items (`i12-test-judged-recall-boundary`, `i12-wire-judged-recall-spec`) remain inert in Postgres unless cancelled by steward/owner."
+  },
+  "items": [
+    {
+      "slug": "i12-memory-measure-spec-v2",
+      "title": "Memory (I-12 slice 12b, deadlock remediation): add unwired LungSpec.MemoryMeasure spec with recall precision Tally, per-note NoteTally accounting, and evidence-gated reviewTrigger proofs",
+      "files": [
+        "spec/LungSpec/MemoryMeasure.lean"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i12-memory-tools-s10-gating-v2",
+      "title": "Memory (I-12 S10, deadlock remediation): gate LungSpec.MemoryTools.toolsOf on S10 memory_tools (search vs retain) and verify in impl/Lung/MemoryCheck.lean",
+      "files": [
+        "spec/LungSpec/MemoryTools.lean",
+        "impl/Lung/MemoryCheck.lean"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i12-workplan-s11-visibility-telemetry-v2",
+      "title": "Memory (I-12 S11): wire MemoryBanks.attachFor visibility/ZDR and memory_requires_telemetry refusal into LungSpec.WorkPlan",
+      "files": [
+        "spec/LungSpec/WorkPlan.lean"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i12-wire-judged-recall-spec-v2",
+      "title": "Memory (I-12 slice 13, part 1 \u2014 deadlock remediation): add judgedRecallBlock and memory.recall_judged emission helpers in spec/LungSpec/MemoryWiring.lean",
+      "files": [
+        "spec/LungSpec/MemoryWiring.lean"
+      ],
+      "deps": [
+        "i12-memory-measure-spec-v2",
+        "i12-memory-tools-s10-gating-v2"
+      ],
+      "priority": 0
+    },
+    {
+      "slug": "i12-wire-judged-recall-coremain-v2",
+      "title": "Memory (I-12 slice 13, part 2 \u2014 deadlock remediation): wire judged recall and memory.recall_judged into impl/Lung/Memory.lean and impl/Lung/CoreMain.lean",
+      "files": [
+        "impl/Lung/Memory.lean",
+        "impl/Lung/CoreMain.lean"
+      ],
+      "deps": [
+        "i12-wire-judged-recall-spec-v2"
+      ],
+      "priority": 0
+    },
+    {
+      "slug": "i12-test-judged-recall-boundary-v2",
+      "title": "Memory (I-12 slice 13 \u2014 deadlock remediation): add offline judged-recall shadow/live boundary tests to scripts/test_core_recover.sh",
+      "files": [
+        "scripts/test_core_recover.sh"
+      ],
+      "deps": [
+        "i12-wire-judged-recall-coremain-v2"
+      ],
+      "priority": 1
+    }
+  ]
+}
