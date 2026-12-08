@@ -28,6 +28,131 @@
     providerRef: string;
     model: string;
     cache: string;
+    voice?: string;
+  }
+
+  interface CatalogModel {
+    id: string;
+    name: string;
+    inputModalities: string[];
+    outputModalities: string[];
+    promptPerM: string;
+    completionPerM: string;
+    contextK: string;
+  }
+
+  const DEDICATED_TTS_MODELS: CatalogModel[] = [
+    { id: "qwen/qwen3-tts-1.7b", name: "Qwen3 TTS 1.7B", inputModalities: ["text"], outputModalities: ["audio"], promptPerM: "", completionPerM: "", contextK: "" },
+    { id: "openai/gpt-4o-mini-tts", name: "OpenAI GPT-4o Mini TTS", inputModalities: ["text"], outputModalities: ["audio"], promptPerM: "", completionPerM: "", contextK: "" },
+    { id: "openai/tts-1", name: "OpenAI TTS-1", inputModalities: ["text"], outputModalities: ["audio"], promptPerM: "", completionPerM: "", contextK: "" },
+    { id: "openai/tts-1-hd", name: "OpenAI TTS-1 HD", inputModalities: ["text"], outputModalities: ["audio"], promptPerM: "", completionPerM: "", contextK: "" },
+    { id: "x-ai/grok-tts-2.0", name: "xAI Grok TTS 2.0", inputModalities: ["text"], outputModalities: ["audio"], promptPerM: "", completionPerM: "", contextK: "" },
+  ];
+
+  const DEDICATED_STT_MODELS: CatalogModel[] = [
+    { id: "x-ai/grok-stt-2.0", name: "xAI Grok STT 2.0", inputModalities: ["audio"], outputModalities: ["text"], promptPerM: "", completionPerM: "", contextK: "" },
+    { id: "openai/whisper-1", name: "OpenAI Whisper 1", inputModalities: ["audio"], outputModalities: ["text"], promptPerM: "", completionPerM: "", contextK: "" },
+    { id: "deepgram/nova-3", name: "Deepgram Nova 3", inputModalities: ["audio"], outputModalities: ["text"], promptPerM: "", completionPerM: "", contextK: "" },
+  ];
+
+  function voicesForTtsModel(modelId: string): string[] {
+    const m = modelId.trim().toLowerCase();
+    if (m.includes("qwen3-tts")) {
+      return ["default", "serena", "vivian", "ryan", "aiden", "uncle_fu", "dylan", "eric", "ono_anna", "sohee"];
+    }
+    if (m.includes("grok-tts")) {
+      return ["eve", "ara", "rex", "sal", "leo"];
+    }
+    if (m.includes("openai/tts") || m.includes("gpt-4o-mini-tts") || m.includes("gpt-audio")) {
+      return ["alloy", "ash", "ballad", "coral", "echo", "fable", "nova", "onyx", "sage", "shimmer"];
+    }
+    return ["default", "alloy", "nova", "echo", "shimmer"];
+  }
+
+  let catalogLoaded = $state(false);
+  let catalogLoading = $state(false);
+  let chatModels = $state.raw<CatalogModel[]>([]);
+  let embedModels = $state.raw<CatalogModel[]>([]);
+
+  function parseCatalogList(raw: unknown): CatalogModel[] {
+    if (!Array.isArray(raw)) return [];
+    const out: CatalogModel[] = [];
+    for (const item of raw) {
+      if (!item || typeof item !== "object") continue;
+      const r = item as Record<string, unknown>;
+      const id = typeof r.id === "string" ? r.id.trim() : "";
+      if (!id) continue;
+      const name = typeof r.name === "string" ? r.name : id;
+      const arch = (r.architecture ?? {}) as Record<string, unknown>;
+      const inMod = Array.isArray(arch.input_modalities) ? (arch.input_modalities as string[]) : ["text"];
+      const outMod = Array.isArray(arch.output_modalities) ? (arch.output_modalities as string[]) : ["text"];
+      const pricing = (r.pricing ?? {}) as Record<string, unknown>;
+      const pIn = Number(pricing.prompt ?? NaN);
+      const pOut = Number(pricing.completion ?? NaN);
+      const ctx = Number(r.context_length ?? NaN);
+      out.push({
+        id,
+        name,
+        inputModalities: inMod,
+        outputModalities: outMod,
+        promptPerM: Number.isFinite(pIn) && pIn > 0 ? `$${(pIn * 1_000_000).toFixed(2)}` : "",
+        completionPerM: Number.isFinite(pOut) && pOut > 0 ? `$${(pOut * 1_000_000).toFixed(2)}` : "",
+        contextK: Number.isFinite(ctx) && ctx > 0 ? `${Math.round(ctx / 1000)}k` : "",
+      });
+    }
+    return out;
+  }
+
+  async function ensureOpenRouterCatalog() {
+    if (catalogLoaded || catalogLoading) return;
+    catalogLoading = true;
+    try {
+      const [mRes, eRes] = await Promise.all([
+        fetch("https://openrouter.ai/api/v1/models").catch(() => null),
+        fetch("https://openrouter.ai/api/v1/embeddings/models").catch(() => null),
+      ]);
+      if (mRes?.ok) {
+        const j = (await mRes.json().catch(() => null)) as { data?: unknown } | null;
+        chatModels = parseCatalogList(j?.data);
+      }
+      if (eRes?.ok) {
+        const j = (await eRes.json().catch(() => null)) as { data?: unknown } | null;
+        embedModels = parseCatalogList(j?.data);
+      }
+      catalogLoaded = true;
+    } finally {
+      catalogLoading = false;
+    }
+  }
+
+  function modelsForClass(cls: string): CatalogModel[] {
+    const low = cls.trim().toLowerCase();
+    if (low === "embedding" || low === "embed") return embedModels;
+    if (low === "tts" || low === "voice_tts") {
+      const audioOut = chatModels.filter((m) => m.outputModalities.includes("audio"));
+      const seen = new Set(DEDICATED_TTS_MODELS.map((m) => m.id));
+      return [...DEDICATED_TTS_MODELS, ...audioOut.filter((m) => !seen.has(m.id))];
+    }
+    if (low === "stt" || low === "voice_stt") {
+      const audioIn = chatModels.filter((m) => m.inputModalities.includes("audio"));
+      const seen = new Set(DEDICATED_STT_MODELS.map((m) => m.id));
+      return [...DEDICATED_STT_MODELS, ...audioIn.filter((m) => !seen.has(m.id))];
+    }
+    return chatModels;
+  }
+
+  function modelOptionLabel(m: CatalogModel): string {
+    const parts = [m.name];
+    if (m.promptPerM || m.completionPerM) {
+      parts.push(`${m.promptPerM || "$0"}/${m.completionPerM || "$0"} per 1M`);
+    }
+    if (m.contextK) parts.push(`${m.contextK} ctx`);
+    return parts.join(" · ");
+  }
+
+  function isTtsClass(cls: string): boolean {
+    const low = cls.trim().toLowerCase();
+    return low === "tts" || low === "voice_tts";
   }
 
   interface EditableClassRoute {
@@ -103,6 +228,7 @@
           providerRef: h.providerRef,
           model: h.model.trim(),
           ...(h.cache.trim() ? { cache: h.cache.trim() } : {}),
+          ...(isTtsClass(cls) && h.voice?.trim() ? { voice: h.voice.trim() } : {}),
         };
       });
     }
@@ -161,6 +287,7 @@
 
   function openEditor(proj: ProjectProviders) {
     editingProject = proj;
+    void ensureOpenRouterCatalog();
     validationError = null;
     saveNotice = null;
     advancedOpen = false;
@@ -178,6 +305,7 @@
           providerRef: h.providerRef,
           model: h.model,
           cache: h.cache ?? "",
+          voice: typeof (h as unknown as { voice?: unknown }).voice === "string" ? (h as unknown as { voice: string }).voice : "",
         })),
       });
     }
@@ -393,7 +521,14 @@
 
       <div class="editor-section">
         <div class="panel-head">
-          <h3>Model Class Routes</h3>
+          <div>
+            <h3>Model Class Routes</h3>
+            {#if catalogLoading}
+              <span class="muted">Loading OpenRouter model catalog…</span>
+            {:else if catalogLoaded}
+              <span class="muted mono">OpenRouter catalog: {chatModels.length} models · {embedModels.length} embeddings</span>
+            {/if}
+          </div>
           <label class="filter-field">
             <span>Default class</span>
             <select bind:value={draftDefaultClass} onchange={syncAdvancedPreview}>
@@ -415,6 +550,8 @@
                 </div>
               </div>
               {#each cr.hops as hop, hopIdx (hopIdx)}
+                {@const classOptions = modelsForClass(cr.cls)}
+                {@const listId = `or-models-${cr.cls}`}
                 <div class="hop-row">
                   <span class="badge">{hopIdx === 0 ? "Primary" : `Fallback ${hopIdx}`}</span>
                   <select bind:value={hop.providerRef} onchange={syncAdvancedPreview}>
@@ -422,14 +559,37 @@
                       <option value={pr.ref}>{pr.ref}</option>
                     {/each}
                   </select>
-                  <input class="mono" bind:value={hop.model} placeholder="model name" oninput={syncAdvancedPreview} />
-                  <input class="mono" bind:value={hop.cache} placeholder="cache (optional)" oninput={syncAdvancedPreview} />
+                  <input
+                    class="mono"
+                    list={listId}
+                    bind:value={hop.model}
+                    placeholder="search or enter model id"
+                    oninput={syncAdvancedPreview}
+                  />
+                  {#if isTtsClass(cr.cls)}
+                    {@const voices = voicesForTtsModel(hop.model)}
+                    <select bind:value={hop.voice} onchange={syncAdvancedPreview} aria-label="TTS voice">
+                      <option value="">voice (default)</option>
+                      {#each voices as v (v)}
+                        <option value={v}>{v}</option>
+                      {/each}
+                    </select>
+                  {:else}
+                    <input class="mono" bind:value={hop.cache} placeholder="cache (optional)" oninput={syncAdvancedPreview} />
+                  {/if}
                   <div class="hop-actions">
                     <button type="button" class="btn-ghost btn-sm" onclick={() => moveHop(clsIdx, hopIdx, -1)} disabled={hopIdx === 0}>↑</button>
                     <button type="button" class="btn-ghost btn-sm" onclick={() => moveHop(clsIdx, hopIdx, 1)} disabled={hopIdx === cr.hops.length - 1}>↓</button>
                     <button type="button" class="btn-ghost btn-sm" onclick={() => removeHop(clsIdx, hopIdx)} disabled={cr.hops.length <= 1}>×</button>
                   </div>
                 </div>
+                {#if hopIdx === 0}
+                  <datalist id={listId}>
+                    {#each classOptions as cm (cm.id)}
+                      <option value={cm.id}>{modelOptionLabel(cm)}</option>
+                    {/each}
+                  </datalist>
+                {/if}
               {/each}
             </div>
           {/each}
