@@ -1,0 +1,47 @@
+{
+  "initiative_id": "4d40fe35-da67-4623-83e6-c414a4442b74",
+  "initiative_slug": "I-21",
+  "assessment": {
+    "current_state": "D1 (multimodal vbm-llm), D2 (local no-auth in gateway/server.ts), and D3 (reply-ends-round via replyEndsTurn=true in ChatSession/chat-runtime.ts) are landed. For D4 (typed presence tools + Postgres blackboard), `i21-presence-blackboard-schema` already landed (`c684871`, `pool/migrations/0047_presence_blackboard.json` with `lung.presence_sessions`, `lung.blackboard_entries`, `lung_presence_heartbeat`, `lung_presence_list`, `lung_blackboard_write`, `lung_blackboard_read`, `lung_blackboard_delete`, `lung_presence_v1`, and `presence.v1` in `lung_gateway_view`). However, `spec/LungSpec/PresenceBlackboard.lean` does not exist on main, and `lung.item_deps` has a dependency deadlock (`i21-presence-tools-runtime -> i21-presence-blackboard-spec`) because `i21-presence-blackboard-spec` is non-ready/non-in-flight while `createPlannedItemSql` uses `ON CONFLICT (project_id, slug) DO NOTHING`.",
+    "rationale": "Remediate the `i21-presence-tools-runtime -> i21-presence-blackboard-spec` dependency deadlock using fresh `-v2` slugs so `lung-steward` creates clean `ready` items and valid `lung.item_deps` edges without colliding with the deadlocked slugs in `lung.items`, and finish D4 end-to-end (leaving already-landed `pool/migrations/0047_presence_blackboard.json` untouched). Decompose the remaining D4 work into a 3-item file-disjoint vertical-slice DAG: (1) `i21-presence-blackboard-spec-v2` (deps=[]): add unwired `spec/LungSpec/PresenceBlackboard.lean` proving typed blackboard CAS/versioning, kind/status validation, and presence heartbeat/expiry invariants with `module` + `@[expose] public section` and non-vacuity witnesses; (2) `i21-presence-tools-runtime-v2` (deps=[`i21-presence-blackboard-spec-v2`]): wire typed `presence_heartbeat`, `blackboard_read`, and `blackboard_write` tools into `ui/src/lib/server/chat-runtime.ts`, and wire `/v1/views/presence.v1` + `/v1/commands/presence_update` / `/v1/commands/blackboard_write` + steward tool ports into `ui/src/lib/server/edge-gateway.ts` and `gateway/server.ts`; (3) `i21-presence-ui-and-test-v2` (deps=[`i21-presence-tools-runtime-v2`]): decode `presence.v1` in `ui/src/lib/gateway.ts`, surface live companion presence & blackboard entries in `ui/src/lib/StewardChat.svelte`, and verify end-to-end in `scripts/test_edge_gateway.sh`.",
+    "priorities": "P0 (deadlock remediation): (1) `i21-presence-blackboard-spec-v2` (`spec/LungSpec/PresenceBlackboard.lean`, deps=[]); (2) `i21-presence-tools-runtime-v2` (`ui/src/lib/server/chat-runtime.ts`, `ui/src/lib/server/edge-gateway.ts`, `gateway/server.ts`, deps=[`i21-presence-blackboard-spec-v2`]). P1: (3) `i21-presence-ui-and-test-v2` (`ui/src/lib/gateway.ts`, `ui/src/lib/StewardChat.svelte`, `scripts/test_edge_gateway.sh`, deps=[`i21-presence-tools-runtime-v2`]).",
+    "risks": "Offline worker sandboxes cannot run live Postgres, so `i21-presence-tools-runtime-v2` and `i21-presence-ui-and-test-v2` are verified via `scripts/test_edge_gateway.sh` RPC mocks + TypeScript/Svelte build checks, while `LungSpec.PresenceBlackboard` uses `module` + `@[expose] public section` with non-vacuity witnesses and zero `sorry`/`axiom`. Using fresh `-v2` slugs avoids `ON CONFLICT DO NOTHING` collisions with the deadlocked `i21-presence-blackboard-spec` / `i21-presence-tools-runtime` / `i21-presence-ui-and-test` rows (which remain inert unless cancelled by steward/owner)."
+  },
+  "items": [
+    {
+      "slug": "i21-presence-blackboard-spec-v2",
+      "title": "Continuous Presence (I-21 D4, deadlock remediation): add LungSpec.PresenceBlackboard spec proving typed blackboard & presence invariants",
+      "files": [
+        "spec/LungSpec/PresenceBlackboard.lean"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i21-presence-tools-runtime-v2",
+      "title": "Continuous Presence (I-21 D4, deadlock remediation): wire typed presence & blackboard tools into chat-runtime and edge/LAN gateways",
+      "files": [
+        "ui/src/lib/server/chat-runtime.ts",
+        "ui/src/lib/server/edge-gateway.ts",
+        "gateway/server.ts"
+      ],
+      "deps": [
+        "i21-presence-blackboard-spec-v2"
+      ],
+      "priority": 0
+    },
+    {
+      "slug": "i21-presence-ui-and-test-v2",
+      "title": "Continuous Presence (I-21 D4, deadlock remediation): decode presence.v1 in gateway client, surface live companion blackboard in StewardChat, and test in test_edge_gateway.sh",
+      "files": [
+        "ui/src/lib/gateway.ts",
+        "ui/src/lib/StewardChat.svelte",
+        "scripts/test_edge_gateway.sh"
+      ],
+      "deps": [
+        "i21-presence-tools-runtime-v2"
+      ],
+      "priority": 1
+    }
+  ]
+}
