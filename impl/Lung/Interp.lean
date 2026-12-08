@@ -19,7 +19,7 @@ abbrev onlyIf {α : Type} : Bool → IO α → α → IO α :=
 abbrev die : Nat → IO Unit :=
   LungSpec.InterpStep.ioDie
 
-private abbrev statsAdapter :
+private abbrev interpStatsAdapter :
     LungSpec.InterpStep.InterpStatsAdapter Stats VbmLlm.OpenAI.Usage VbmLlm.Amount where
   tools := Stats.tools
   setTools := fun s t => { s with tools := t }
@@ -33,7 +33,7 @@ private abbrev hooks (e : Env) :
       Lung.Py.Sandbox Lung.Verifier.Cfg Lung.Ports.ToolPort Lung.InboxPort.Backend
       VbmLlm.OpenAI.Usage VbmLlm.Amount Lung.Spend.Ctx (IO.Ref (Option String)) :=
   LungSpec.InterpStep.ioInterpHooksWithStats
-    statsAdapter
+    interpStatsAdapter
     e.sandbox
     e.gate
     e.inbox
@@ -102,7 +102,7 @@ abbrev afterCall (e : Env) (h' : Host) (req : LlmReq) (evs : List SEvent) : IO (
 /-- Run the host loop to quiescence (`LungSpec.InterpStep.ioDriveWithStats`). -/
 abbrev drive (p : Profile) (e : Env) (h : Host) (report : IO.Ref (Option String)) : IO Turn :=
   LungSpec.InterpStep.ioDriveWithStats
-    statsAdapter
+    interpStatsAdapter
     e.sandbox
     e.gate
     e.inbox
