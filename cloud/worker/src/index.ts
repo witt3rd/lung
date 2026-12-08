@@ -89,6 +89,14 @@ export interface WorkerEnv {
   LUNG_SUPABASE_KEY?: string;
   LUNG_SUPABASE_SERVICE_ROLE_KEY?: string;
   SUPABASE_SERVICE_ROLE_KEY?: string;
+  SUPABASE_SECRET_KEY?: string;
+  LUNG_HOST_ID?: string;
+  LUNG_POSTGRES_USER?: string;
+  LUNG_POSTGRES_HOST?: string;
+  LUNG_POSTGRES_PORT?: string;
+  LUNG_POSTGRES_DB?: string;
+  BROKER_BEARER_TOKEN?: { get(): Promise<string> } | string;
+  SUPABASE_DB_PASSWORD?: { get(): Promise<string> } | string;
   [key: string]: unknown;
 }
 
@@ -248,10 +256,11 @@ export function buildContainerEnv(
     LUNG_IMAGE_TAG: (env.LUNG_IMAGE_TAG ?? "").trim(),
     LUNG_IMAGE_DIGEST: resolveImageDigest(env),
     LUNG_COMMIT: resolveLungCommit(env),
-    LUNG_HOST: hostId,
+    LUNG_HOST: (env.LUNG_HOST_ID ?? "").trim() || hostId,
   };
   if (overrides.msgId !== undefined && overrides.msgId !== null) {
     envVars.LUNG_MSG_ID = String(overrides.msgId);
+    envVars.LUNG_TARGET_MSG_ID = String(overrides.msgId);
   }
 
   return { ok: true, envVars: stripPushAndAdminTokens(envVars) };
@@ -449,7 +458,7 @@ export class LungWorkerContainer {
 
     this.envVars = stripPushAndAdminTokens(this.envVars);
     if (typeof this.ctx.container?.start === "function") {
-      await this.ctx.container.start();
+      await (this.ctx.container as { start(opts?: Record<string, unknown>): Promise<void> }).start({ env: this.envVars, enableInternet: true });
     }
 
     return jsonResponse(200, {
@@ -489,7 +498,7 @@ export class LungWorkerContainer {
       return jsonResponse(400, { error: "bad_request", detail: "invalid queue name" });
     }
 
-    const built = buildContainerEnv(this.env, this.ctx.id.toString(), {
+    const built = buildContainerEnv(await resolveSecretsStoreEnv(this.env), this.ctx.id.toString(), {
       mode: "once",
       msgId,
       queue,
@@ -519,7 +528,7 @@ export class LungWorkerContainer {
 
     this.envVars = stripPushAndAdminTokens(this.envVars);
     if (typeof this.ctx.container?.start === "function") {
-      await this.ctx.container.start();
+      await (this.ctx.container as { start(opts?: Record<string, unknown>): Promise<void> }).start({ env: this.envVars, enableInternet: true });
     }
     this.monitorAndTeardown();
 
@@ -542,7 +551,7 @@ export class LungWorkerContainer {
   }
 
   async fetch(req: Request): Promise<Response> {
-    const built = buildContainerEnv(this.env, this.ctx.id.toString());
+    const built = buildContainerEnv(await resolveSecretsStoreEnv(this.env), this.ctx.id.toString());
     if (!built.ok) {
       return jsonResponse(503, {
         error: "worker_misconfigured",
@@ -696,6 +705,35 @@ export async function dispatchReadyItems(env: WorkerEnv, deps: WorkerDeps = {}):
     };
   }
 
+  if (upstream.status === 406) {
+    try {
+      upstream = await fetcher(`${supabaseUrl}/rest/v1/rpc/lung_ready_queue`, {
+        method: "POST",
+        headers: {
+          "accept": "application/json",
+          "content-type": "application/json",
+          "apikey": supabaseKey,
+          "authorization": `Bearer ${supabaseKey}`,
+        },
+        body: JSON.stringify({ p_queue: queue, p_limit: maxInstances }),
+      });
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : String(err);
+      return {
+        ok: false,
+        status: 502,
+        queue,
+        ready: 0,
+        dispatched: 0,
+        running_containers: 0,
+        max_instances: maxInstances,
+        items: [],
+        error: "upstream_unreachable",
+        detail: msg,
+      };
+    }
+  }
+
   if (!upstream.ok) {
     return {
       ok: false,
@@ -713,7 +751,12 @@ export async function dispatchReadyItems(env: WorkerEnv, deps: WorkerDeps = {}):
 
   let rows: unknown;
   try {
-    rows = await upstream.json();
+    const rawBody = (await upstream.json()) as unknown;
+    rows = Array.isArray(rawBody)
+      ? rawBody
+      : (rawBody && typeof rawBody === "object" && Array.isArray((rawBody as { ready?: unknown }).ready)
+          ? (rawBody as { ready: unknown[] }).ready
+          : rawBody);
   } catch {
     return {
       ok: false,
@@ -896,12 +939,46 @@ export async function handleWorkerRequest(req: Request, env: WorkerEnv, deps: Wo
   return jsonResponse(404, { error: "not_found", path: url.pathname });
 }
 
+
+/**
+ * Resolve optional Cloudflare Secrets Store bindings (`.get()`) and split Postgres vars
+ * without breaking non-enumerable Cloudflare `env` Proxy getters.
+ */
+export async function resolveSecretsStoreEnv(raw: WorkerEnv): Promise<WorkerEnv> {
+  const overrides: Record<string, unknown> = {};
+  if (!raw.LUNG_BROKER_TOKEN && raw.BROKER_BEARER_TOKEN) {
+    overrides.LUNG_BROKER_TOKEN = typeof raw.BROKER_BEARER_TOKEN === "string"
+      ? raw.BROKER_BEARER_TOKEN
+      : await raw.BROKER_BEARER_TOKEN.get();
+  }
+  if (!raw.LUNG_SUPABASE_KEY && raw.SUPABASE_SECRET_KEY) {
+    overrides.LUNG_SUPABASE_KEY = raw.SUPABASE_SECRET_KEY;
+  }
+  if (!raw.LUNG_POSTGRES_URL && raw.SUPABASE_DB_PASSWORD && raw.LUNG_POSTGRES_HOST) {
+    const pw = typeof raw.SUPABASE_DB_PASSWORD === "string"
+      ? raw.SUPABASE_DB_PASSWORD
+      : await raw.SUPABASE_DB_PASSWORD.get();
+    const user = (raw.LUNG_POSTGRES_USER ?? "postgres").trim() || "postgres";
+    const port = (raw.LUNG_POSTGRES_PORT ?? "5432").trim() || "5432";
+    const db = (raw.LUNG_POSTGRES_DB ?? "postgres").trim() || "postgres";
+    overrides.LUNG_POSTGRES_URL = `postgresql://${user}:${encodeURIComponent(pw)}@${raw.LUNG_POSTGRES_HOST.trim()}:${port}/${db}?sslmode=require`;
+  }
+  if (Object.keys(overrides).length === 0) return raw;
+  return new Proxy(raw, {
+    get(target, prop, receiver) {
+      if (typeof prop === "string" && prop in overrides) return overrides[prop];
+      return Reflect.get(target, prop, receiver);
+    },
+  });
+}
+
 export default {
   async fetch(req: Request, env: WorkerEnv): Promise<Response> {
-    return handleWorkerRequest(req, env);
+    const resolved = await resolveSecretsStoreEnv(env);
+    return handleWorkerRequest(req, resolved);
   },
   async scheduled(_event: ScheduledEventLike, env: WorkerEnv, ctx?: ExecutionContextLike): Promise<void> {
-    const run = dispatchReadyItems(env);
+    const run = resolveSecretsStoreEnv(env).then((resolved) => dispatchReadyItems(resolved));
     if (ctx && typeof ctx.waitUntil === "function") {
       ctx.waitUntil(run);
     } else {
