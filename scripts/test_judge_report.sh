@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Offline process-boundary test of `lung-judge-report [TRAIL]` (LungSpec.JudgeReport + LungSpec.JudgeShadowGate):
-# - Baseline report output (no LUNG_JUDGE_GATE_FLOORS): prints JudgeReport JSON with rounds/ends/judge/decision_model and no shadow_gate.
+# Offline process-boundary test of `lung-judge-report [TRAIL]` (LungSpec.JudgeReport + LungSpec.JudgeShadowGate + LungSpec.CallProgressReport):
+# - Baseline report output (no gate floors): prints JudgeReport JSON with rounds/ends/judge/decision_model and no shadow_gate or call_progress_gate.
 # - Usage / missing trail / extra args: exits 2 with empty stdout.
 # - LUNG_JUDGE_GATE_FLOORS configured: merges `shadow_gate` into the output JSON and evaluates sequential verdicts:
 #   * decisive_promote (non-worse stops, non-zero disagreements, resolved band) -> decisive=true + judgeShadowDecisive self-trigger
@@ -9,6 +9,7 @@
 #   * futile_uncollected (0 shadow records across >= min_cycles_for_uncollected) -> decisive=true + judgeShadowDecisive self-trigger
 #   * continue_sampling (below min_samples or band_resolved=false) -> decisive=false + trigger=null
 # - Invalid LUNG_JUDGE_GATE_FLOORS (malformed JSON, zero min_samples/min_cycles_for_uncollected, blank reminder_schedule): exits 2 with empty stdout.
+# - LUNG_CALL_PROGRESS_GATE_FLOORS configured: merges `call_progress_gate` into the output JSON and evaluates sequential verdicts (decisive_promote, decisive_delete, futile_zero_disagreement, futile_uncollected, continue_sampling, LUNG_HOST fallback, invalid/zero floors exit 2).
 # - Default trail path via LUNG_HOME/judgments.jsonl when no TRAIL arg is passed.
 export LC_ALL=C
 set -euo pipefail
@@ -64,7 +65,7 @@ mk_end() {
 # 1. Baseline (no LUNG_JUDGE_GATE_FLOORS): prints JudgeReport JSON without shadow_gate
 ARGS=("$T/promote.jsonl")
 rc=0; run_jr || rc=$?
-[ "$rc" = 0 ] && jq -e '.rounds == 2 and .ends == 2 and .judge.tasks_would_stop == 1 and .decision_model.tasks_would_stop == 1 and has("shadow_gate") == false' "$T/out" >/dev/null && ran_case   || fail "baseline report check failed (exit $rc)"
+[ "$rc" = 0 ] && jq -e '.rounds == 2 and .ends == 2 and .judge.tasks_would_stop == 1 and .decision_model.tasks_would_stop == 1 and has("shadow_gate") == false and has("call_progress_gate") == false' "$T/out" >/dev/null && ran_case   || fail "baseline report check failed (exit $rc)"
 
 # 2. Default trail path ($LUNG_HOME/judgments.jsonl) when no positional TRAIL arg is passed
 cp "$T/promote.jsonl" "$T/home/judgments.jsonl"
@@ -193,5 +194,158 @@ rc=0; run_jr || rc=$?
 ARGS=("$T/promote.jsonl" "$T/extra.jsonl")
 rc=0; run_jr || rc=$?
 [ "$rc" = 2 ] && [ ! -s "$T/out" ] && grep -q 'usage: lung-judge-report' "$T/err" && ran_case   || fail "extra args did not exit 2 with empty stdout (got $rc)"
+
+
+# 12. LUNG_CALL_PROGRESS_GATE_FLOORS: Call Progress Watch boundary tests (LungSpec.CallProgressReport)
+mk_cp() {
+  local task=$1 asked=$2 answer=$3 action=$4
+  if [ -n "$task" ]; then
+    jq -cn --arg t "$task" --argjson k "$asked" --arg ans "$answer" --arg act "$action" \
+      '{call_progress:{task:$t, asked:$k, answer:$ans, action:$act}}'
+  else
+    jq -cn --argjson k "$asked" --arg ans "$answer" --arg act "$action" \
+      '{call_progress:{asked:$k, answer:$ans, action:$act}}'
+  fi
+}
+
+# 12a. decisive_promote: 2 watched calls, 0 false-stuck, shadow_provider_stalls=0 < baseline_provider_stalls=3
+{
+  mk_cp t1 0 progressing wait
+  mk_cp t2 0 progressing wait
+  mk_end t1 done "" main
+  mk_end t2 done "" main
+} > "$T/cp_promote.jsonl"
+ARGS=("$T/cp_promote.jsonl")
+CP_PROMOTE='{"min_samples":2,"min_cycles_for_uncollected":2,"max_false_stuck_permille":50,"baseline_provider_stalls":3,"enabled_cycles":3,"self_identity":"steward:proj","silence_default":"wait","reminder_schedule":"owner-cadence","evidence_refs":["cp-t1-0","cp-t2-0"]}'
+rc=0; run_jr LUNG_CALL_PROGRESS_GATE_FLOORS="$CP_PROMOTE" || rc=$?
+[ "$rc" = 0 ] && jq -e '
+  has("shadow_gate") == false and
+  .call_progress_gate.verdict == "decisive_promote" and
+  .call_progress_gate.decisive == true and
+  .call_progress_gate.watched_calls == 2 and
+  .call_progress_gate.stuck_retries == 0 and
+  .call_progress_gate.false_stuck_retries == 0 and
+  .call_progress_gate.false_stuck_permille == 0 and
+  .call_progress_gate.baseline_provider_stalls == 3 and
+  .call_progress_gate.shadow_provider_stalls == 0 and
+  .call_progress_gate.shadow_landed == 2 and
+  .call_progress_gate.stall_drop == 3 and
+  .call_progress_gate.enabled_cycles == 3 and
+  .call_progress_gate.trigger.trigger_kind == "callProgressDecisive" and
+  .call_progress_gate.trigger.gate_id == "call-progress-watch" and
+  .call_progress_gate.trigger.verdict == "decisive_promote" and
+  .call_progress_gate.trigger.address.to == "steward:proj" and
+  (.call_progress_gate.trigger.address | has("reply_to") | not) and
+  (.call_progress_gate.trigger.address | has("profile") | not) and
+  .call_progress_gate.trigger.silence_default == "wait" and
+  (.call_progress_gate.trigger.evidence == ["cp-t1-0", "cp-t2-0"])
+' "$T/out" >/dev/null && ran_case \
+  || fail "call_progress_gate decisive_promote check failed (exit $rc)"
+
+# 12b. decisive_delete: false_stuck_permille (500) > max_false_stuck_permille (50)
+{
+  mk_cp t1 1 stuck resume
+  mk_cp t2 0 progressing wait
+  mk_end t1 done "" main
+  mk_end t2 done "" main
+} > "$T/cp_delete.jsonl"
+ARGS=("$T/cp_delete.jsonl")
+rc=0; run_jr LUNG_CALL_PROGRESS_GATE_FLOORS="$CP_PROMOTE" || rc=$?
+[ "$rc" = 0 ] && jq -e '
+  .call_progress_gate.verdict == "decisive_delete" and
+  .call_progress_gate.decisive == true and
+  .call_progress_gate.watched_calls == 2 and
+  .call_progress_gate.stuck_retries == 1 and
+  .call_progress_gate.false_stuck_retries == 1 and
+  .call_progress_gate.false_stuck_permille == 500 and
+  .call_progress_gate.trigger.trigger_kind == "callProgressDecisive" and
+  .call_progress_gate.trigger.verdict == "decisive_delete"
+' "$T/out" >/dev/null && ran_case \
+  || fail "call_progress_gate decisive_delete check failed (exit $rc)"
+
+# 12c. futile_zero_disagreement: shadow_provider_stalls == baseline_provider_stalls (stall_drop == 0)
+{
+  mk_cp t1 0 progressing wait
+  mk_cp t2 0 progressing wait
+  mk_end t1 blocked providerStall
+  mk_end t2 blocked providerStall
+  mk_end t3 blocked providerStall
+} > "$T/cp_zerodrop.jsonl"
+ARGS=("$T/cp_zerodrop.jsonl")
+rc=0; run_jr LUNG_CALL_PROGRESS_GATE_FLOORS="$CP_PROMOTE" || rc=$?
+[ "$rc" = 0 ] && jq -e '
+  .call_progress_gate.verdict == "futile_zero_disagreement" and
+  .call_progress_gate.decisive == true and
+  .call_progress_gate.shadow_provider_stalls == 3 and
+  .call_progress_gate.baseline_provider_stalls == 3 and
+  .call_progress_gate.stall_drop == 0 and
+  .call_progress_gate.trigger.trigger_kind == "callProgressDecisive" and
+  .call_progress_gate.trigger.verdict == "futile_zero_disagreement"
+' "$T/out" >/dev/null && ran_case \
+  || fail "call_progress_gate futile_zero_disagreement check failed (exit $rc)"
+
+# 12d. futile_uncollected: 0 call_progress records across >= min_cycles_for_uncollected cycles
+: > "$T/cp_uncollected.jsonl"
+ARGS=("$T/cp_uncollected.jsonl")
+CP_UNCOLL='{"min_samples":2,"min_cycles_for_uncollected":2,"max_false_stuck_permille":50,"baseline_provider_stalls":3,"enabled_cycles":2,"self_identity":"steward:proj","silence_default":"decline_and_park"}'
+rc=0; run_jr LUNG_CALL_PROGRESS_GATE_FLOORS="$CP_UNCOLL" || rc=$?
+[ "$rc" = 0 ] && jq -e '
+  .call_progress_gate.verdict == "futile_uncollected" and
+  .call_progress_gate.decisive == true and
+  .call_progress_gate.watched_calls == 0 and
+  .call_progress_gate.enabled_cycles == 2 and
+  .call_progress_gate.trigger.trigger_kind == "callProgressDecisive" and
+  .call_progress_gate.trigger.verdict == "futile_uncollected" and
+  .call_progress_gate.trigger.silence_default == "decline_and_park"
+' "$T/out" >/dev/null && ran_case \
+  || fail "call_progress_gate futile_uncollected check failed (exit $rc)"
+
+# 12e. continue_sampling when watched_calls < min_samples -> trigger is null
+{
+  mk_cp t1 0 progressing wait
+} > "$T/cp_continue.jsonl"
+ARGS=("$T/cp_continue.jsonl")
+CP_BELOW='{"min_samples":5,"min_cycles_for_uncollected":2,"max_false_stuck_permille":50,"baseline_provider_stalls":3,"enabled_cycles":1,"self_identity":"steward:proj"}'
+rc=0; run_jr LUNG_CALL_PROGRESS_GATE_FLOORS="$CP_BELOW" || rc=$?
+[ "$rc" = 0 ] && jq -e '
+  .call_progress_gate.verdict == "continue_sampling" and
+  .call_progress_gate.decisive == false and
+  .call_progress_gate.watched_calls == 1 and
+  .call_progress_gate.trigger == null
+' "$T/out" >/dev/null && ran_case \
+  || fail "call_progress_gate continue_sampling check failed (exit $rc)"
+
+# 12f. self_identity defaults to LUNG_HOST when omitted from LUNG_CALL_PROGRESS_GATE_FLOORS
+ARGS=("$T/cp_promote.jsonl")
+CP_NO_SELF='{"min_samples":2,"min_cycles_for_uncollected":2,"max_false_stuck_permille":50,"baseline_provider_stalls":3,"enabled_cycles":3}'
+rc=0; run_jr LUNG_HOST="host-beta" LUNG_CALL_PROGRESS_GATE_FLOORS="$CP_NO_SELF" || rc=$?
+[ "$rc" = 0 ] && jq -e '.call_progress_gate.trigger.address.to == "host-beta"' "$T/out" >/dev/null && ran_case \
+  || fail "LUNG_HOST fallback for call_progress_gate self_identity failed (exit $rc)"
+
+# 12g. Both LUNG_JUDGE_GATE_FLOORS and LUNG_CALL_PROGRESS_GATE_FLOORS configured -> merges both gates
+{
+  cat "$T/promote.jsonl"
+  cat "$T/cp_promote.jsonl"
+} > "$T/both.jsonl"
+ARGS=("$T/both.jsonl")
+rc=0; run_jr LUNG_JUDGE_GATE_FLOORS="$FLOORS_PROMOTE" LUNG_CALL_PROGRESS_GATE_FLOORS="$CP_PROMOTE" || rc=$?
+[ "$rc" = 0 ] && jq -e '
+  .shadow_gate.verdict == "decisive_promote" and
+  .call_progress_gate.verdict == "decisive_promote"
+' "$T/out" >/dev/null && ran_case \
+  || fail "combined shadow_gate + call_progress_gate check failed (exit $rc)"
+
+# 12h. Refusal paths for LUNG_CALL_PROGRESS_GATE_FLOORS: zero min_samples, zero min_cycles_for_uncollected, blank reminder_schedule, missing required field, malformed JSON -> exit 2, empty stdout
+ARGS=("$T/cp_promote.jsonl")
+for bad_cp_floors in \
+  '{"min_samples":0,"min_cycles_for_uncollected":2,"max_false_stuck_permille":50,"baseline_provider_stalls":3}' \
+  '{"min_samples":2,"min_cycles_for_uncollected":0,"max_false_stuck_permille":50,"baseline_provider_stalls":3}' \
+  '{"min_samples":2,"min_cycles_for_uncollected":2,"max_false_stuck_permille":50,"baseline_provider_stalls":3,"reminder_schedule":"   "}' \
+  '{"min_samples":2,"min_cycles_for_uncollected":2}' \
+  'not-json'; do
+  rc=0; run_jr LUNG_CALL_PROGRESS_GATE_FLOORS="$bad_cp_floors" || rc=$?
+  [ "$rc" = 2 ] && [ ! -s "$T/out" ] && grep -q 'invalid LUNG_CALL_PROGRESS_GATE_FLOORS' "$T/err" && ran_case \
+    || fail "invalid LUNG_CALL_PROGRESS_GATE_FLOORS ($bad_cp_floors) did not exit 2 with empty stdout (got $rc)"
+done
 
 ran_done test_judge_report
