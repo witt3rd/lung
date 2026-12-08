@@ -90,6 +90,7 @@ def ports (c : Conn) (profJson : LeanJson.Compat.Json := .null) (home : String :
   recordDeliverable wd := execSql c recordDeliverableSql (recordDeliverableVars wd)
   recordIncident incId patKey title q msgId itemSlug :=
     execSql c recordIncidentSql [("incident_id", incId), ("pattern_key", patKey), ("title", title), ("q", q), ("msg_id", toString msgId), ("item_id", itemSlug)]
+  drainHost hostId _ := execSql c drainHostSql [("host_id", hostId)]
   saveCursor pid sid atUs msgId statusKey :=
     execSql c saveCursorSql [("project_id", pid), ("steward_id", sid), ("at_us", toString atUs), ("msg_id", toString msgId), ("status_key", statusKey)]
   queryComparedProposals pid := queryRows c (LungSpec.StewardAgreement.selectComparedSql (some pid)) [("project_id", pid)]

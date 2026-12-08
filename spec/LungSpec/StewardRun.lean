@@ -672,6 +672,51 @@ def initiativeHasOpenItems (items : List ItemMeta) (initId : String) : Bool :=
 def isMechanicalBlock (kind : String) : Bool :=
   kind == "runFailed" || kind == "readOnlyPath" || kind == "providerStall" || kind == "redBase"
 
+/-- Number of consecutive `setupStep` exit-124 timeouts on a worker host before the steward auto-drains it. -/
+def hostSetupTimeoutThreshold : Nat := 3
+
+/-- Whether an outcome JSON row from `lung.outcomes` carries a typed `RunFailedCause.setupStep _ 124` timeout. -/
+def isSetupStepTimeoutJson (j : Json) : Bool :=
+  match (j.getObjVal? "body").toOption with
+  | none => false
+  | some b =>
+    match RunFailedCause.ofBody b with
+    | some rec =>
+      match rec.cause with
+      | .setupStep _ 124 => true
+      | _ => false
+    | none => false
+
+/-- Collect `msg_id`s of outcome rows in `outcomeJsons` whose typed `RunFailedCause` is `.setupStep _ 124`. -/
+def setupStepTimeoutMsgIds (outcomeJsons : List Json) : List Nat :=
+  outcomeJsons.filterMap fun j =>
+    if isSetupStepTimeoutJson j then
+      (j.getObjVal? "msg_id").toOption >>= (·.getNat?.toOption)
+    else none
+
+/-- Whether a decoded `BlockDigest.Row` is a `setupStep` exit-124 timeout (`isBlocked r` and `r.msgId ∈ timeoutMsgIds`). -/
+def isSetupStepTimeoutRow (timeoutMsgIds : List Nat) (r : BlockDigest.Row) : Bool :=
+  BlockDigest.isBlocked r && timeoutMsgIds.contains r.msgId
+
+/-- Trailing consecutive `setupStep` exit-124 timeout count for `host` across chronologically sorted `rows`.
+    Any non-timeout outcome on `host` resets the streak to 0. -/
+def trailingSetupTimeoutStreak (rows : List BlockDigest.Row) (timeoutMsgIds : List Nat) (host : String) : Nat :=
+  if host.isEmpty then 0
+  else
+    (BlockDigest.sortRows rows).foldl (fun streak r =>
+      if r.host == host then
+        if isSetupStepTimeoutRow timeoutMsgIds r then streak + 1 else 0
+      else streak) 0
+
+/-- Worker hosts that reached `>= hostSetupTimeoutThreshold` (3) consecutive `setupStep` exit-124 timeouts
+    in `allRows` AND experienced at least one fresh `setupStep` exit-124 timeout in `freshRows`. -/
+def hostsToAutoDrain (allRows freshRows : List BlockDigest.Row) (timeoutMsgIds : List Nat) : List String :=
+  let freshTimeoutHosts := (freshRows.filterMap fun r =>
+    if !r.host.isEmpty && isSetupStepTimeoutRow timeoutMsgIds r then some r.host else none).eraseDups
+  let sorted := BlockDigest.sortRows allRows
+  freshTimeoutHosts.filter fun h =>
+    trailingSetupTimeoutStreak sorted timeoutMsgIds h >= hostSetupTimeoutThreshold
+
 /-- Kernel-reducible substring check: whether `sub` occurs anywhere in `s`. -/
 def containsSubstr (s sub : String) : Bool :=
   let subl := sub.toList
@@ -716,7 +761,7 @@ def stripLandedDeps (deps landed : List String) : List String :=
 /-- Encode a pool work-item body tagging `goal`, `initiative`, `item_id`, `title`, and `reply_to`. -/
 def encodePoolBody (wi : WakeInput) (itemUuid _slug : String) (title : String) (files deps : List String)
     (priority : Nat) (goalSlug initiativeSlug replyTo : String) (retryOf : Option String := none)
-    (landed : List String := []) : Json :=
+    (landed : List String := []) (excludedHosts : List String := []) : Json :=
   let projSlug := if wi.wake.steward.startsWith "steward:" then (wi.wake.steward.drop 8).toString else "lung"
   let filesJson : Json := if files.isEmpty then .str "discover" else .str (",".intercalate files)
   let activeDeps := stripLandedDeps deps landed
@@ -739,7 +784,8 @@ def encodePoolBody (wi : WakeInput) (itemUuid _slug : String) (title : String) (
   let goalF := if goalSlug == "" then [] else [("goal", .str goalSlug)]
   let initF := if initiativeSlug == "" then [] else [("initiative", .str initiativeSlug)]
   let retryF := match retryOf with | some r => [("retry_of", .str r)] | none => []
-  Json.mkObj (base ++ goalF ++ initF ++ retryF)
+  let excludedF := if excludedHosts.isEmpty then [] else [("excluded_hosts", Json.arr (excludedHosts.map Json.str).toArray)]
+  Json.mkObj (base ++ goalF ++ initF ++ retryF ++ excludedF)
 
 /-- Project slug extracted from a steward identity (`steward:<project>` -> `<project>`, else `lung`). -/
 def stewardProjectSlug (steward : String) : String :=
@@ -1758,6 +1804,10 @@ def recordDeliverableVars (wd : WorkDeliverable) : List (String × String) :=
 def recordIncidentSql : String :=
   "with ins as (insert into lung.incidents (incident_id, pattern_key, title, status) values (:'incident_id'::uuid, :'pattern_key', :'title', 'open') on conflict do nothing returning incident_id), inc as (select incident_id from ins union all select incident_id from lung.incidents where pattern_key = :'pattern_key' and status <> 'resolved' limit 1) insert into lung.incident_occurrences (incident_id, q, msg_id, item_id) select incident_id, :'q', :'msg_id'::bigint, :'item_id' from inc on conflict (incident_id, q, msg_id) do nothing"
 
+/-- Parameterised SQL statement for draining a worker host in `lung.capacity_pools` after consecutive setup timeouts. -/
+def drainHostSql : String :=
+  "update lung.capacity_pools set draining = true, updated_at = now() where pool_id = :'host_id' and not draining"
+
 /-- Parameterised SQL statement for upserting `lung.steward_cursors`. -/
 def saveCursorSql : String :=
   "insert into lung.steward_cursors (project_id, steward_identity_id, last_seen_outcome_at, last_seen_outcome_msg_id, last_reported_status, updated_at) values (:'project_id'::uuid, :'steward_id'::uuid, to_timestamp(:'at_us'::double precision / 1000000.0), :'msg_id'::bigint, :'status_key', now()) on conflict (project_id, steward_identity_id) do update set last_seen_outcome_at = excluded.last_seen_outcome_at, last_seen_outcome_msg_id = excluded.last_seen_outcome_msg_id, last_reported_at = now(), last_reported_status = excluded.last_reported_status, updated_at = now()"
@@ -1789,6 +1839,7 @@ structure Ports (m : Type → Type) where
   readCommitMeta : String → String → m (Except String (Option CommitMeta))
   recordDeliverable : WorkDeliverable → m (Except QueueCli.Err Unit)
   recordIncident : String → String → String → String → Nat → String → m (Except QueueCli.Err Unit)
+  drainHost : String → String → m (Except QueueCli.Err Unit)
   saveCursor : String → String → Nat → Nat → String → m (Except QueueCli.Err Unit)
   queryComparedProposals : String → m (Except QueueCli.Err (List String))
   readShadowGateArgs : String → m (Except String (Option StewardShadowGateArgs))
@@ -2260,13 +2311,28 @@ def syncOutcomesAndHeal {m : Type → Type} [Monad m] (p : Ports m) (wi : WakeIn
               | .ok () =>
                 let landedIds := (items.filterMap fun m => if m.status == "landed" then some m.entry.id else none) ++
                   (allLanded.map (·.id))
-                let body := encodePoolBody wi newItemId retrySlug itm.entry.title itm.entry.files itm.entry.deps itm.entry.priority itm.goalSlug itm.initiativeSlug wi.wake.steward (some r.id) landedIds
+                let excludedHosts := if r.host.isEmpty then [] else [r.host]
+                let body := encodePoolBody wi newItemId retrySlug itm.entry.title itm.entry.files itm.entry.deps itm.entry.priority itm.goalSlug itm.initiativeSlug wi.wake.steward (some r.id) landedIds excludedHosts
                 match ← p.sendPool wi.poolQueue retrySlug body.compress 0 with
                 | .error e => pure (.error (e.message, e.exit))
                 | .ok _ => syncOutcomesAndHeal p wi items allBlocked allLanded cursor rest (healed ++ [retrySlug])
             else syncOutcomesAndHeal p wi items allBlocked allLanded cursor rest healed
       | none => syncOutcomesAndHeal p wi items allBlocked allLanded cursor rest healed
     else syncOutcomesAndHeal p wi items allBlocked allLanded cursor rest healed
+
+/-- Auto-drain worker hosts that hit `>= hostSetupTimeoutThreshold` (3) consecutive `setupStep` exit-124 timeouts. -/
+def autoDrainTimeoutHosts {m : Type → Type} [Monad m] (p : Ports m)
+    (allRows freshRows : List BlockDigest.Row) (timeoutMsgIds : List Nat) :
+    m (Except (String × Nat) (List String)) := do
+  let targets := hostsToAutoDrain allRows freshRows timeoutMsgIds
+  let rec go : List String → List String → m (Except (String × Nat) (List String))
+    | [], drained => pure (.ok drained)
+    | h :: rest, drained => do
+      let reason := s!"auto-drain after {hostSetupTimeoutThreshold} consecutive setupStep exit-124 timeouts"
+      match ← p.drainHost h reason with
+      | .error e => pure (.error (e.message, e.exit))
+      | .ok () => go rest (drained ++ [h])
+  go targets []
 
 private def insertPlannedItems {m : Type → Type} [Monad m] (p : Ports m) (projectId defaultInitId : String)
     (initiatives : List InitiativeMeta) :
@@ -2672,14 +2738,18 @@ def runWakeJson {m : Type → Type} [Monad m] (p : Ports m) (wakeRaw : String) (
   let freshRows := allDecodedRows.filter fun r => decide (BlockDigest.ltK (curAtUs, curMsgId) r.key)
   let allBlocked := allDecodedRows.filter BlockDigest.isBlocked
   let allLanded := allDecodedRows.filter BlockDigest.isLanded
+  let timeoutMsgIds := setupStepTimeoutMsgIds outcomeJsons
   let spend := allDecodedRows.map fun r =>
     ({ «at» := r.atUs / 1000000, project := wi.projectId, pico := r.spentPico } : Charter.Spend)
 
-  let (itemMetas, initiatives, healed, decomposePlans, retryEscalations, importedPlans, planAssessments, plannerOutcomeAsksRaw, deliverablesRecorded) ← match mode with
-    | .shadow => pure (itemMetas, initiatives, [], [], [], [], [], [], 0)
+  let (itemMetas, initiatives, healed, drainedHosts, decomposePlans, retryEscalations, importedPlans, planAssessments, plannerOutcomeAsksRaw, deliverablesRecorded) ← match mode with
+    | .shadow => pure (itemMetas, initiatives, [], [], [], [], [], [], [], 0)
     | .live =>
       let hs ← match ← syncOutcomesAndHeal p wi itemMetas allBlocked allLanded (curAtUs, curMsgId) freshRows [] with
         | .ok hs => pure hs
+        | .error (msg, code) => do p.errLine msg; return code
+      let dh ← match ← autoDrainTimeoutHosts p allDecodedRows freshRows timeoutMsgIds with
+        | .ok ds => pure ds
         | .error (msg, code) => do p.errLine msg; return code
       -- Reflect freshly-synced landed/blocked statuses in memory so selectPlanningInitiatives & importLandedPlans see post-sync state on the same wake
       let syncedMetas0 := itemMetas.map fun m =>
@@ -2697,7 +2767,7 @@ def runWakeJson {m : Type → Type} [Monad m] (p : Ports m) (wakeRaw : String) (
       let delivCount ← match ← recordLandedDeliverables p wi metas' allLanded outcomeJsons freshRows 0 with
         | .ok n => pure n
         | .error (msg, code) => do p.errLine msg; return code
-      pure (metas', inits', hs, decPlans, escPairs, imps, asms, recAsks, delivCount)
+      pure (metas', inits', hs, dh, decPlans, escPairs, imps, asms, recAsks, delivCount)
 
   let landedEarlier := itemMetas.filterMap fun m => if m.status == "landed" then some m.entry.id else none
   let blockedEarlier := itemMetas.filterMap fun m => if m.status == "blocked" then some m.entry.id else none
@@ -2837,7 +2907,7 @@ def runWakeJson {m : Type → Type} [Monad m] (p : Ports m) (wakeRaw : String) (
   let deadlockSuffix := if deadlockTags.isEmpty then "" else "|" ++ "|".intercalate deadlockTags
   let statusKey := s!"{healthStatusText healthSt}|ready={readyCount}|blocked={blockedCount}|asks={openAsks.length}{deadlockSuffix}"
   let freshOutcomes := dig.landed + dig.blocked.length + dig.other
-  let changed := !planAssessments.isEmpty || (!effects.isEmpty && (freshOutcomes > 0 || !effStats.dispatched.isEmpty || !effStats.planDispatched.isEmpty || !healed.isEmpty || asksWritten > 0 || statusKey != lastReportedStatus))
+  let changed := !planAssessments.isEmpty || (!effects.isEmpty && (freshOutcomes > 0 || !effStats.dispatched.isEmpty || !effStats.planDispatched.isEmpty || !healed.isEmpty || !drainedHosts.isEmpty || asksWritten > 0 || statusKey != lastReportedStatus))
 
   let narrativeMd := "\n\n".intercalate planAssessments
   let reportSent ← if !changed then pure false else do
@@ -2899,6 +2969,7 @@ def runWakeJson {m : Type → Type} [Monad m] (p : Ports m) (wakeRaw : String) (
     ("plans_imported", toJson importedPlans.length),
     ("deliverables_recorded", toJson deliverablesRecorded),
     ("healed", toJson healed.length),
+    ("drained_hosts", toJson drainedHosts.length),
     ("report_sent", toJson reportSent),
     ("successor_posted", toJson effStats.successorPosted)
   ] ++ shadowGateFields)
@@ -3781,6 +3852,7 @@ inductive Seen where
   | readCommitMeta (proj sha : String)
   | recordDeliverable (sha : String) (unlocked : List String)
   | recordIncident (patternKey itemId : String)
+  | drainHost (hostId reason : String)
   | saveCursor
   | queryComparedProposals
   | sendShadowTrigger (q id : String)
@@ -3843,6 +3915,7 @@ def tracePorts (goalsRes : Except QueueCli.Err (List String) := .ok [])
   readCommitMeta proj sha := do modify (· ++ [.readCommitMeta proj sha]); pure commitMetaRes
   recordDeliverable wd := do modify (· ++ [.recordDeliverable wd.commitSha wd.unlockedItems]); pure (.ok ())
   recordIncident _ pat _ _ _ itemId := do modify (· ++ [.recordIncident pat itemId]); pure (.ok ())
+  drainHost hostId reason := do modify (· ++ [.drainHost hostId reason]); pure (.ok ())
   saveCursor _ _ _ _ _ := do modify (· ++ [.saveCursor]); pure (.ok ())
   queryComparedProposals _ := do modify (· ++ [.queryComparedProposals]); pure comparedRes
   readShadowGateArgs _ := pure shadowGateArgsRes
@@ -4077,9 +4150,9 @@ private theorem pool_raw_none (l : List (String × Json)) (k : String) (absent :
 /-- Formal seam proof: `encodePoolBody` always produces a JSON object that `WorkItem.decode` accepts when `projSlug` is a valid project name. -/
 theorem decode_encodePoolBody (wi : WakeInput) (itemUuid slug title : String) (files deps : List String)
     (priority : Nat) (goalSlug initiativeSlug replyTo : String) (retryOf : Option String := none)
-    (landed : List String := [])
+    (landed : List String := []) (excludedHosts : List String := [])
     (hproj : WorkItem.validProject (if wi.wake.steward.startsWith "steward:" then (wi.wake.steward.drop 8).toString else "lung") = true) :
-    WorkItem.decode (encodePoolBody wi itemUuid slug title files deps priority goalSlug initiativeSlug replyTo retryOf landed) =
+    WorkItem.decode (encodePoolBody wi itemUuid slug title files deps priority goalSlug initiativeSlug replyTo retryOf landed excludedHosts) =
       .ok { intent := title
           , doneWhen := "implemented cleanly, zero warnings, Tier 1 green"
           , files := some (if files.isEmpty then "discover" else ",".intercalate files)
@@ -4115,17 +4188,20 @@ theorem decode_encodePoolBody (wi : WakeInput) (itemUuid slug title : String) (f
   let goalF : List (String × Json) := if goalSlug == "" then [] else [("goal", .str goalSlug)]
   let initF : List (String × Json) := if initiativeSlug == "" then [] else [("initiative", .str initiativeSlug)]
   let retryF : List (String × Json) := match retryOf with | some r => [("retry_of", .str r)] | none => []
-  let members := base ++ goalF ++ initF ++ retryF
+  let excludedF : List (String × Json) := if excludedHosts.isEmpty then [] else [("excluded_hosts", Json.arr (excludedHosts.map Json.str).toArray)]
+  let members := base ++ goalF ++ initF ++ retryF ++ excludedF
   have hkeys_eq : members.map Prod.fst =
       ["project", "project_id", "item_id", "title", "intent", "done_when", "files", "keys", "deps", "priority", "reply_to", "class", "needs", "retries"] ++
       (if goalSlug == "" then [] else ["goal"]) ++
       (if initiativeSlug == "" then [] else ["initiative"]) ++
-      (match retryOf with | some _ => ["retry_of"] | none => []) := by
-    by_cases hg : goalSlug == "" <;> by_cases hi : initiativeSlug == "" <;> cases retryOf <;>
-      simp [members, base, goalF, initF, retryF, hg, hi]
+      (match retryOf with | some _ => ["retry_of"] | none => []) ++
+      (if excludedHosts.isEmpty then [] else ["excluded_hosts"]) := by
+    by_cases hg : goalSlug == "" <;> by_cases hi : initiativeSlug == "" <;> cases retryOf <;> by_cases he : excludedHosts.isEmpty <;>
+      simp [members, base, goalF, initF, retryF, excludedF, hg, hi, he]
   have hnd : (members.map Prod.fst).Nodup := by
     rw [hkeys_eq]
-    by_cases hg : goalSlug == "" <;> by_cases hi : initiativeSlug == "" <;> cases retryOf <;> simp [hg, hi] <;> decide
+    by_cases hg : goalSlug == "" <;> by_cases hi : initiativeSlug == "" <;> cases retryOf <;> by_cases he : excludedHosts.isEmpty <;>
+      simp [hg, hi, he] <;> decide
   have h_intent : WorkItem.raw (Json.mkObj members) "intent" = some (Json.str title) :=
     pool_raw_mem members hnd "intent" (Json.str title) (by simp [members, base])
   have h_done : WorkItem.raw (Json.mkObj members) "done_when" = some (Json.str "implemented cleanly, zero warnings, Tier 1 green") :=
@@ -4138,15 +4214,15 @@ theorem decode_encodePoolBody (wi : WakeInput) (itemUuid slug title : String) (f
   have h_mock : WorkItem.raw (Json.mkObj members) "mock" = none := by
     apply pool_raw_none members "mock"
     rw [hkeys_eq]
-    by_cases hg : goalSlug == "" <;> by_cases hi : initiativeSlug == "" <;> cases retryOf <;> simp [hg, hi]
+    by_cases hg : goalSlug == "" <;> by_cases hi : initiativeSlug == "" <;> cases retryOf <;> by_cases he : excludedHosts.isEmpty <;> simp [hg, hi, he]
   have h_rc : WorkItem.raw (Json.mkObj members) "route_class" = none := by
     apply pool_raw_none members "route_class"
     rw [hkeys_eq]
-    by_cases hg : goalSlug == "" <;> by_cases hi : initiativeSlug == "" <;> cases retryOf <;> simp [hg, hi]
+    by_cases hg : goalSlug == "" <;> by_cases hi : initiativeSlug == "" <;> cases retryOf <;> by_cases he : excludedHosts.isEmpty <;> simp [hg, hi, he]
   have h_rr : WorkItem.raw (Json.mkObj members) "route_reasoning" = none := by
     apply pool_raw_none members "route_reasoning"
     rw [hkeys_eq]
-    by_cases hg : goalSlug == "" <;> by_cases hi : initiativeSlug == "" <;> cases retryOf <;> simp [hg, hi]
+    by_cases hg : goalSlug == "" <;> by_cases hi : initiativeSlug == "" <;> cases retryOf <;> by_cases he : excludedHosts.isEmpty <;> simp [hg, hi, he]
   change WorkItem.decode (Json.mkObj members) = _
   have hobj : WorkItem.decode (Json.mkObj members) = WorkItem.decodeFields (WorkItem.raw (Json.mkObj members)) := rfl
   rw [hobj]
@@ -4167,7 +4243,7 @@ theorem witness_decode_encodePoolBody_full :
           , routeClass := none
           , routeReasoning := none } := by
   dsimp only
-  rw [decode_encodePoolBody _ "u1" "it1" "Item 1" ["a.lean", "b.lean"] ["d1"] 1 "g1" "init1" "steward:lung" (some "r0") [] (by decide +kernel)]
+  rw [decode_encodePoolBody _ "u1" "it1" "Item 1" ["a.lean", "b.lean"] ["d1"] 1 "g1" "init1" "steward:lung" (some "r0") [] [] (by decide +kernel)]
   simp
   decide +kernel
 
@@ -4181,7 +4257,7 @@ theorem witness_decode_encodePoolBody_minimal :
           , mock := none
           , routeClass := none
           , routeReasoning := none } := by
-  rw [decode_encodePoolBody sampleWakeInput "u1" "it1" "Item 1" [] [] 0 "" "" "steward_lung" none [] (by decide +kernel)]
+  rw [decode_encodePoolBody sampleWakeInput "u1" "it1" "Item 1" [] [] 0 "" "" "steward_lung" none [] [] (by decide +kernel)]
   simp [sampleWakeInput]
   decide +kernel
 
@@ -4202,9 +4278,9 @@ theorem stripLandedDeps_mem (deps landed : List String) (d : String) :
 /-- When all dependencies are in `landed`, `encodePoolBody` writes `"deps": []` in the JSON payload. -/
 theorem encodePoolBody_deps_empty_when_all_landed (wi : WakeInput) (itemUuid slug title : String)
     (files deps : List String) (priority : Nat) (goalSlug initiativeSlug replyTo : String)
-    (retryOf : Option String := none) (landed : List String)
+    (retryOf : Option String := none) (landed : List String) (excludedHosts : List String := [])
     (h : ∀ d ∈ deps, d ∈ landed) :
-    (encodePoolBody wi itemUuid slug title files deps priority goalSlug initiativeSlug replyTo retryOf landed).getObjVal? "deps" =
+    (encodePoolBody wi itemUuid slug title files deps priority goalSlug initiativeSlug replyTo retryOf landed excludedHosts).getObjVal? "deps" =
       .ok (Json.arr #[]) := by
   unfold encodePoolBody
   dsimp only
@@ -4230,17 +4306,20 @@ theorem encodePoolBody_deps_empty_when_all_landed (wi : WakeInput) (itemUuid slu
   let goalF : List (String × Json) := if goalSlug == "" then [] else [("goal", .str goalSlug)]
   let initF : List (String × Json) := if initiativeSlug == "" then [] else [("initiative", .str initiativeSlug)]
   let retryF : List (String × Json) := match retryOf with | some r => [("retry_of", .str r)] | none => []
-  let members := base ++ goalF ++ initF ++ retryF
+  let excludedF : List (String × Json) := if excludedHosts.isEmpty then [] else [("excluded_hosts", Json.arr (excludedHosts.map Json.str).toArray)]
+  let members := base ++ goalF ++ initF ++ retryF ++ excludedF
   have hkeys_eq : members.map Prod.fst =
       ["project", "project_id", "item_id", "title", "intent", "done_when", "files", "keys", "deps", "priority", "reply_to", "class", "needs", "retries"] ++
       (if goalSlug == "" then [] else ["goal"]) ++
       (if initiativeSlug == "" then [] else ["initiative"]) ++
-      (match retryOf with | some _ => ["retry_of"] | none => []) := by
-    by_cases hg : goalSlug == "" <;> by_cases hi : initiativeSlug == "" <;> cases retryOf <;>
-      simp [members, base, goalF, initF, retryF, hg, hi]
+      (match retryOf with | some _ => ["retry_of"] | none => []) ++
+      (if excludedHosts.isEmpty then [] else ["excluded_hosts"]) := by
+    by_cases hg : goalSlug == "" <;> by_cases hi : initiativeSlug == "" <;> cases retryOf <;> by_cases he : excludedHosts.isEmpty <;>
+      simp [members, base, goalF, initF, retryF, excludedF, hg, hi, he]
   have hnd : (members.map Prod.fst).Nodup := by
     rw [hkeys_eq]
-    by_cases hg : goalSlug == "" <;> by_cases hi : initiativeSlug == "" <;> cases retryOf <;> simp [hg, hi] <;> decide
+    by_cases hg : goalSlug == "" <;> by_cases hi : initiativeSlug == "" <;> cases retryOf <;> by_cases he : excludedHosts.isEmpty <;>
+      simp [hg, hi, he] <;> decide
   have hraw := pool_raw_mem members hnd "deps" (Json.arr #[]) (by simp [members, base])
   unfold WorkItem.raw at hraw
   change (Json.mkObj members).getObjVal? "deps" = .ok (Json.arr #[])
@@ -4255,7 +4334,7 @@ theorem witness_strip_landed_deps :
     (encodePoolBody sampleWakeInput "u1" "it2" "Item 2" ["a.lean"] ["d1", "d2"] 1 "g1" "init1" "steward_lung" none ["d1"]).getObjVal? "deps" =
       .ok (Json.arr #[.str "d2"]) := by
   constructor
-  · exact encodePoolBody_deps_empty_when_all_landed sampleWakeInput "u1" "it2" "Item 2" ["a.lean"] ["d1"] 1 "g1" "init1" "steward_lung" none ["d1"] (by simp)
+  · exact encodePoolBody_deps_empty_when_all_landed sampleWakeInput "u1" "it2" "Item 2" ["a.lean"] ["d1"] 1 "g1" "init1" "steward_lung" none ["d1"] [] (by simp)
   · rfl
 
 private theorem insertSortedIni_mem (cur : InitiativeMeta) (l : List InitiativeMeta) (y : InitiativeMeta)
@@ -5745,5 +5824,124 @@ theorem plannerOutcomeAskToRow_wellFormed (ctx : StewardAskPersist.AskContext)
   selectPlanningInitiativesWithRecovery parkedInis [] [] [] 3 == [] &&
   ask1.wellFormed && ask1.reasonCode == "planner_completed" &&
   ask2.wellFormed && ask2.reasonCode == "planner_waiting_external"
+
+/-! ## Host setup-timeout breaker & retry host-exclusion theorems + non-vacuity witnesses -/
+
+/-- When `excludedHosts` is non-empty, `encodePoolBody` writes `"excluded_hosts"` as a JSON array of those hosts. -/
+theorem encodePoolBody_excludedHosts_nonempty (wi : WakeInput) (itemUuid slug title : String)
+    (files deps : List String) (priority : Nat) (goalSlug initiativeSlug replyTo : String)
+    (retryOf : Option String := none) (landed excludedHosts : List String)
+    (hne : excludedHosts.isEmpty = false) :
+    (encodePoolBody wi itemUuid slug title files deps priority goalSlug initiativeSlug replyTo retryOf landed excludedHosts).getObjVal? "excluded_hosts" =
+      .ok (Json.arr (excludedHosts.map Json.str).toArray) := by
+  unfold encodePoolBody
+  dsimp only
+  let projSlug := if wi.wake.steward.startsWith "steward:" then (wi.wake.steward.drop 8).toString else "lung"
+  let filesJson : Json := if files.isEmpty then .str "discover" else .str (",".intercalate files)
+  let activeDeps := stripLandedDeps deps landed
+  let base : List (String × Json) := [
+    ("project", .str projSlug),
+    ("project_id", .str wi.projectId),
+    ("item_id", .str itemUuid),
+    ("title", .str title),
+    ("intent", .str title),
+    ("done_when", .str "implemented cleanly, zero warnings, Tier 1 green"),
+    ("files", filesJson),
+    ("keys", Json.arr (files.map fun f => Json.str s!"file:{f}").toArray),
+    ("deps", Json.arr (activeDeps.map Json.str).toArray),
+    ("priority", toJson priority),
+    ("reply_to", .str replyTo),
+    ("class", .str "impl"),
+    ("needs", Json.arr #[.str "lean"]),
+    ("retries", toJson 1)
+  ]
+  let goalF : List (String × Json) := if goalSlug == "" then [] else [("goal", .str goalSlug)]
+  let initF : List (String × Json) := if initiativeSlug == "" then [] else [("initiative", .str initiativeSlug)]
+  let retryF : List (String × Json) := match retryOf with | some r => [("retry_of", .str r)] | none => []
+  let excludedF : List (String × Json) := [("excluded_hosts", Json.arr (excludedHosts.map Json.str).toArray)]
+  let members := base ++ goalF ++ initF ++ retryF ++ excludedF
+  have hkeys_eq : members.map Prod.fst =
+      ["project", "project_id", "item_id", "title", "intent", "done_when", "files", "keys", "deps", "priority", "reply_to", "class", "needs", "retries"] ++
+      (if goalSlug == "" then [] else ["goal"]) ++
+      (if initiativeSlug == "" then [] else ["initiative"]) ++
+      (match retryOf with | some _ => ["retry_of"] | none => []) ++
+      ["excluded_hosts"] := by
+    by_cases hg : goalSlug == "" <;> by_cases hi : initiativeSlug == "" <;> cases retryOf <;>
+      simp [members, base, goalF, initF, retryF, excludedF, hg, hi]
+  have hnd : (members.map Prod.fst).Nodup := by
+    rw [hkeys_eq]
+    by_cases hg : goalSlug == "" <;> by_cases hi : initiativeSlug == "" <;> cases retryOf <;>
+      simp [hg, hi] <;> decide
+  have hmem : ("excluded_hosts", Json.arr (excludedHosts.map Json.str).toArray) ∈ members := by
+    simp [members, excludedF]
+  have hraw := pool_raw_mem members hnd "excluded_hosts" (Json.arr (excludedHosts.map Json.str).toArray) hmem
+  have hget : (Json.mkObj members).getObjVal? "excluded_hosts" =
+      .ok (Json.arr (excludedHosts.map Json.str).toArray) := by
+    change WorkItem.raw (Json.mkObj members) "excluded_hosts" = some (Json.arr (excludedHosts.map Json.str).toArray) at hraw
+    simp only [WorkItem.raw] at hraw
+    cases hg : (Json.mkObj members).getObjVal? "excluded_hosts" with
+    | error e => rw [hg] at hraw; cases hraw
+    | ok v => rw [hg] at hraw; cases hraw; rfl
+  change (Json.mkObj (base ++ goalF ++ initF ++ retryF ++
+    (if excludedHosts.isEmpty then [] else [("excluded_hosts", Json.arr (excludedHosts.map Json.str).toArray)]))).getObjVal? "excluded_hosts" = _
+  simp only [hne, Bool.false_eq_true, ↓reduceIte]
+  exact hget
+
+/-- An empty host name never accumulates a setup-timeout streak. -/
+theorem trailingSetupTimeoutStreak_empty_host (rows : List BlockDigest.Row) (timeoutMsgIds : List Nat) :
+    trailingSetupTimeoutStreak rows timeoutMsgIds "" = 0 := by
+  simp [trailingSetupTimeoutStreak]
+
+/- Non-vacuity witness:
+   1. `isSetupStepTimeoutJson` matches typed `RunFailedCause.setupStep _ 124` and rejects exit != 124 or non-setupStep causes.
+   2. `hostsToAutoDrain` fires at >= 3 consecutive `setupStep` exit-124 timeouts on a host with a fresh timeout,
+      resets to 0 when a non-timeout outcome (e.g. `landed`) occurs after earlier timeouts, and skips hosts with no fresh timeout.
+   3. `syncOutcomesAndHeal` attaches `excluded_hosts: [r.host]` to the retry payload (verified via `encodePoolBody_excludedHosts_nonempty`),
+      and `autoDrainTimeoutHosts` calls `drainHost` for the 3-timeout host. -/
+#guard
+  let outTimeout (id : Nat) := Json.mkObj [
+    ("msg_id", toJson id),
+    ("body", Json.mkObj [
+      ("outcome", .str "blocked"),
+      ("kind", .str "runFailed"),
+      ("cause", Json.mkObj [("cause", .str "setupStep"), ("step", .str "build"), ("exit", toJson (124 : Nat))])
+    ])
+  ]
+  let outOtherExit := Json.mkObj [
+    ("msg_id", toJson 90),
+    ("body", Json.mkObj [
+      ("outcome", .str "blocked"),
+      ("kind", .str "runFailed"),
+      ("cause", Json.mkObj [("cause", .str "setupStep"), ("step", .str "build"), ("exit", toJson (1 : Nat))])
+    ])
+  ]
+  let outStall := Json.mkObj [
+    ("msg_id", toJson 91),
+    ("body", Json.mkObj [
+      ("outcome", .str "blocked"),
+      ("kind", .str "runFailed"),
+      ("cause", Json.mkObj [("cause", .str "commitFailed"), ("exit", toJson (124 : Nat))])
+    ])
+  ]
+  let msgIds := setupStepTimeoutMsgIds [outTimeout 1, outTimeout 2, outTimeout 3, outOtherExit, outStall]
+  let r1 : BlockDigest.Row := ⟨1, "it-1", "bad-host", "blocked", "runFailed", "setup", 1, 1, 0, 1000⟩
+  let r2 : BlockDigest.Row := ⟨2, "it-2", "bad-host", "blocked", "runFailed", "setup", 1, 1, 0, 2000⟩
+  let r3 : BlockDigest.Row := ⟨3, "it-3", "bad-host", "blocked", "runFailed", "setup", 1, 1, 0, 3000⟩
+  let rOk : BlockDigest.Row := ⟨99, "it-ok", "reset-host", "landed", "verified", "", 1, 1, 0, 2500⟩
+  let rReset1 : BlockDigest.Row := ⟨1, "it-a", "reset-host", "blocked", "runFailed", "setup", 1, 1, 0, 1000⟩
+  let rReset2 : BlockDigest.Row := ⟨2, "it-b", "reset-host", "blocked", "runFailed", "setup", 1, 1, 0, 2000⟩
+  let rReset3 : BlockDigest.Row := ⟨3, "it-c", "reset-host", "blocked", "runFailed", "setup", 1, 1, 0, 3000⟩
+  let drainRes := (autoDrainTimeoutHosts (tracePorts) [r1, r2, r3] [r3] msgIds).run []
+  let retryBody := encodePoolBody sampleWakeInput "u-new" "it-1-retry" "Item 1" ["a.lean"] [] 1 "g1" "init1" "steward:lung" (some "it-1") [] ["bad-host"]
+  isSetupStepTimeoutJson (outTimeout 1) &&
+  !isSetupStepTimeoutJson outOtherExit &&
+  !isSetupStepTimeoutJson outStall &&
+  msgIds == [1, 2, 3] &&
+  hostsToAutoDrain [r1, r2, r3] [r3] msgIds == ["bad-host"] &&
+  hostsToAutoDrain [r1, r2, r3] [] msgIds == [] &&
+  hostsToAutoDrain [rReset1, rReset2, rOk, rReset3] [rReset3] msgIds == [] &&
+  drainRes.1 == .ok ["bad-host"] &&
+  drainRes.2 == [Seen.drainHost "bad-host" "auto-drain after 3 consecutive setupStep exit-124 timeouts"] &&
+  (retryBody.getObjVal? "excluded_hosts").toOption == some (Json.arr #[.str "bad-host"])
 
 end LungSpec.StewardRun
