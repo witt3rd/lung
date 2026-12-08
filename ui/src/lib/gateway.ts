@@ -4638,6 +4638,8 @@ export class GatewayClient {
 
   attachmentDownloadUrl(attachmentId: string): string {
     const base = `${this.baseUrl}/v1/attachments/${encodeURIComponent(attachmentId)}/download`;
+    // Same-origin requests rely on the HttpOnly session cookie so bearer tokens never leak into URLs/logs.
+    if (!this.baseUrl) return base;
     return this.accessToken ? `${base}?token=${encodeURIComponent(this.accessToken)}` : base;
   }
 

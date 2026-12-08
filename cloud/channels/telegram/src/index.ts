@@ -490,6 +490,14 @@ async function handleCallbackQuery(
 		});
 		return;
 	}
+	if (!isFleetOperator(p)) {
+		await tgApi(apiBase, botToken, 'answerCallbackQuery', {
+			callback_query_id: cb.id,
+			text: 'Owner, admin, or operator role required.',
+			show_alert: true
+		});
+		return;
+	}
 
 	const raw = cb.data ?? '';
 	if (!raw.startsWith('ask:')) {
