@@ -1,4 +1,5 @@
 import LungSpec.RoleGuard
+import LungSpec.Jail
 /-! # What a role is built from: the plan of `Roles.setupFor` as data (decision 0007, the plan-record design: `setupFor` becomes one interpreter)
 
 `Lung.Roles.setupFor` read about seventeen environment variables, chose by the mode which role to build (the chief, the steward or the solo coder),
@@ -22,7 +23,7 @@ open LungSpec LungSpec.RoleGuard
 /-- The variables `setupFor` reads, in the order it read them. -/
 def vars : List String :=
   ["HOME", "LUNG_ROLE", "LUNG_REPO", "LUNG_PROJECT", "LUNG_DEPTH", "LUNG_CHIEF_DIR", "LUNG_MAX_ITEMS", "LUNG_FLEET_DIR", "LUNG_REQUEST", "LUNG_MAX_TASKS",
-   "LUNG_WORKDIR", "LUNG_PY_STATE", "LUNG_JAIL_RO", "LUNG_JAIL_PROTECT", "LUNG_JAIL_WORK_RO", "LUNG_JAIL_PATH", "LUNG_JOURNAL"]
+   "LUNG_WORKDIR", "LUNG_PY_STATE", "LUNG_JAIL_RO", "LUNG_JAIL_PROTECT", "LUNG_JAIL_WORK_RO", "LUNG_JAIL_PATH", "LUNG_JAIL_MODE", "LUNG_JOURNAL"]
 
 /-- What the handler read: the environment as a list of the variables `vars` names and what each held. -/
 abbrev Env := List (String × Option String)
@@ -76,6 +77,7 @@ structure SoloSetup where
   pathExtra : String
   network : Bool
   workNamed : Option String
+  jailMode : Jail.JailMode := .bwrap
   deriving DecidableEq, Repr
 
 /-- What a process builds: its refusal, or the one role it is. -/
@@ -102,6 +104,17 @@ def chiefDirOf (e : Env) : String := (e.get "LUNG_CHIEF_DIR").getD (homeOf e ++ 
 def fleetDirOf (e : Env) : String := (e.get "LUNG_FLEET_DIR").getD (homeOf e ++ s!"/.lung/fleet/{projectOf e}")
 def modeOf (e : Env) : Mode := Mode.ofEnv (e.get "LUNG_ROLE")
 
+/-- Parse `LUNG_JAIL_MODE` fail-closed: unset or empty defaults to `.bwrap`; `"bwrap"` and `"container"`
+map to `.bwrap` and `.container`; any other value is refused with an explicit error. -/
+def jailModeOf (e : Env) : Except String Jail.JailMode :=
+  match e.get "LUNG_JAIL_MODE" with
+  | none => .ok .bwrap
+  | some "" => .ok .bwrap
+  | some raw =>
+    match Jail.JailMode.ofString? raw with
+    | some m => .ok m
+    | none => .error s!"invalid LUNG_JAIL_MODE={raw}: expected bwrap or container"
+
 def chiefOf (e : Env) (cwd : String) : ChiefSetup :=
   { dir := chiefDirOf e, repo := repoOf e cwd, project := projectOf e, maxItems := parseNat (e.get "LUNG_MAX_ITEMS") 8 }
 
@@ -111,19 +124,23 @@ def stewardOf (e : Env) (cwd : String) : StewardSetup :=
 
 def soloOf (e : Env) (cwd : String) : SoloSetup :=
   let work := (e.get "LUNG_WORKDIR").getD cwd
+  let jailMode := match jailModeOf e with | .ok m => m | .error _ => .bwrap
   { work, state := stateOf e cwd, readOnlyPaths := splitPaths (e.get "LUNG_JAIL_RO"),
     protect := (splitPaths (e.get "LUNG_JAIL_PROTECT")).map (protectPath work), workReadOnly := (e.get "LUNG_JAIL_WORK_RO").isSome,
-    pathExtra := (e.get "LUNG_JAIL_PATH").getD "", network := false, workNamed := e.get "LUNG_WORKDIR" }
+    pathExtra := (e.get "LUNG_JAIL_PATH").getD "", network := false, workNamed := e.get "LUNG_WORKDIR", jailMode }
 
-/-- **The plan of a process**: refused by the guard, or the one role its mode names, with its directories and numbers. -/
+/-- **The plan of a process**: refused by the guard or an invalid `LUNG_JAIL_MODE`, or the one role its mode names, with its directories and numbers. -/
 def plan (e : Env) (cwd : String) : Plan :=
   match refusal (modeOf e) (depthOf e) with
   | some why => { refusal := some why }
   | none =>
-    match modeOf e with
-    | .chief => { chief := some (chiefOf e cwd) }
-    | .steward => { steward := some (stewardOf e cwd) }
-    | .solo => { solo := some (soloOf e cwd) }
+    match jailModeOf e with
+    | .error why => { refusal := some why }
+    | .ok _ =>
+      match modeOf e with
+      | .chief => { chief := some (chiefOf e cwd) }
+      | .steward => { steward := some (stewardOf e cwd) }
+      | .solo => { solo := some (soloOf e cwd) }
 
 theorem stateOf_named (e : Env) (cwd s : String) (h : e.get "LUNG_PY_STATE" = some s) : stateOf e cwd = s := by simp [stateOf, h]
 
@@ -146,28 +163,33 @@ theorem plan_refused (e : Env) (cwd : String) (why : String) (h : refusal (modeO
   simp [plan, h, Plan.asks]
 
 /-- **An admitted process builds one role.** -/
-theorem plan_asks (e : Env) (cwd : String) (h : refusal (modeOf e) (depthOf e) = none) : (plan e cwd).refusal = none ∧ (plan e cwd).asks = 1 := by
-  unfold plan; rw [h]; dsimp only; cases modeOf e <;> simp [Plan.asks]
+theorem plan_asks (e : Env) (cwd : String) (h : refusal (modeOf e) (depthOf e) = none)
+    (m : Jail.JailMode) (hj : jailModeOf e = .ok m) :
+    (plan e cwd).refusal = none ∧ (plan e cwd).asks = 1 := by
+  unfold plan; rw [h, hj]; dsimp only; cases modeOf e <;> simp [Plan.asks]
 
 theorem plan_chief_iff (e : Env) (cwd : String) (c : ChiefSetup) :
-    (plan e cwd).chief = some c ↔ refusal (modeOf e) (depthOf e) = none ∧ modeOf e = .chief ∧ c = chiefOf e cwd := by
-  unfold plan; cases hr : refusal (modeOf e) (depthOf e) <;> cases hm : modeOf e <;> simp [eq_comm]
+    (plan e cwd).chief = some c ↔
+      refusal (modeOf e) (depthOf e) = none ∧ (∃ m, jailModeOf e = .ok m) ∧ modeOf e = .chief ∧ c = chiefOf e cwd := by
+  unfold plan; cases hr : refusal (modeOf e) (depthOf e) <;> cases hj : jailModeOf e <;> cases hm : modeOf e <;> simp [eq_comm]
 
 theorem plan_steward_iff (e : Env) (cwd : String) (s : StewardSetup) :
-    (plan e cwd).steward = some s ↔ refusal (modeOf e) (depthOf e) = none ∧ modeOf e = .steward ∧ s = stewardOf e cwd := by
-  unfold plan; cases hr : refusal (modeOf e) (depthOf e) <;> cases hm : modeOf e <;> simp [eq_comm]
+    (plan e cwd).steward = some s ↔
+      refusal (modeOf e) (depthOf e) = none ∧ (∃ m, jailModeOf e = .ok m) ∧ modeOf e = .steward ∧ s = stewardOf e cwd := by
+  unfold plan; cases hr : refusal (modeOf e) (depthOf e) <;> cases hj : jailModeOf e <;> cases hm : modeOf e <;> simp [eq_comm]
 
 theorem plan_solo_iff (e : Env) (cwd : String) (s : SoloSetup) :
-    (plan e cwd).solo = some s ↔ refusal (modeOf e) (depthOf e) = none ∧ modeOf e = .solo ∧ s = soloOf e cwd := by
-  unfold plan; cases hr : refusal (modeOf e) (depthOf e) <;> cases hm : modeOf e <;> simp [eq_comm]
+    (plan e cwd).solo = some s ↔
+      refusal (modeOf e) (depthOf e) = none ∧ (∃ m, jailModeOf e = .ok m) ∧ modeOf e = .solo ∧ s = soloOf e cwd := by
+  unfold plan; cases hr : refusal (modeOf e) (depthOf e) <;> cases hj : jailModeOf e <;> cases hm : modeOf e <;> simp [eq_comm]
 
 /-- **A chief is built only at the top, a steward at the top or under a chief**: never deeper than its place. -/
 theorem plan_chief_top (e : Env) (cwd : String) (c : ChiefSetup) (h : (plan e cwd).chief = some c) : depthOf e = 0 := by
-  obtain ⟨hr, hm, _⟩ := (plan_chief_iff e cwd c).1 h
+  obtain ⟨hr, _, hm, _⟩ := (plan_chief_iff e cwd c).1 h
   rw [hm] at hr; simp [refusal] at hr; omega
 
 theorem plan_steward_depth (e : Env) (cwd : String) (s : StewardSetup) (h : (plan e cwd).steward = some s) : s.depth ≤ 1 := by
-  obtain ⟨hr, hm, hs⟩ := (plan_steward_iff e cwd s).1 h
+  obtain ⟨hr, _, hm, hs⟩ := (plan_steward_iff e cwd s).1 h
   rw [hm] at hr; simp [refusal] at hr; subst hs; simp [stewardOf]; omega
 
 /-- The project the role runs for is the environment's, 1 when it names none (or not a number). -/
@@ -175,8 +197,8 @@ theorem plan_project (e : Env) (cwd : String) (c : ChiefSetup) (s : StewardSetup
     ((plan e cwd).chief = some c → c.project = parseNat (e.get "LUNG_PROJECT") 1) ∧
     ((plan e cwd).steward = some s → s.project = parseNat (e.get "LUNG_PROJECT") 1) := by
   constructor
-  · intro h; obtain ⟨_, _, rfl⟩ := (plan_chief_iff e cwd c).1 h; rfl
-  · intro h; obtain ⟨_, _, rfl⟩ := (plan_steward_iff e cwd s).1 h; rfl
+  · intro h; obtain ⟨_, _, _, rfl⟩ := (plan_chief_iff e cwd c).1 h; rfl
+  · intro h; obtain ⟨_, _, _, rfl⟩ := (plan_steward_iff e cwd s).1 h; rfl
 
 /-- The chief's directory is the one the environment named, else its place under the home directory (the working directory when there is none), per project. -/
 theorem chief_dir_default (e : Env) (h : e.get "LUNG_CHIEF_DIR" = none) : chiefDirOf e = homeOf e ++ s!"/.lung/chief/{projectOf e}" := by
@@ -184,13 +206,88 @@ theorem chief_dir_default (e : Env) (h : e.get "LUNG_CHIEF_DIR" = none) : chiefD
 
 theorem plan_steward_caps (e : Env) (cwd : String) (s : StewardSetup) (h : (plan e cwd).steward = some s) :
     s.maxTasks = parseNat (e.get "LUNG_MAX_TASKS") 8 ∧ s.request = parseNat (e.get "LUNG_REQUEST") 0 := by
-  obtain ⟨_, _, rfl⟩ := (plan_steward_iff e cwd s).1 h; exact ⟨rfl, rfl⟩
+  obtain ⟨_, _, _, rfl⟩ := (plan_steward_iff e cwd s).1 h; exact ⟨rfl, rfl⟩
 
 /-- The solo coder's jail: every protected path is one the environment listed, under the work tree when it was not absolute. -/
 theorem plan_solo_protect (e : Env) (cwd : String) (s : SoloSetup) (h : (plan e cwd).solo = some s) (p : String) (hp : p ∈ s.protect) :
     ∃ q ∈ splitPaths (e.get "LUNG_JAIL_PROTECT"), q ≠ "" ∧ p = protectPath s.work q := by
-  obtain ⟨_, _, rfl⟩ := (plan_solo_iff e cwd s).1 h
+  obtain ⟨_, _, _, rfl⟩ := (plan_solo_iff e cwd s).1 h
   obtain ⟨q, hq, rfl⟩ := List.mem_map.1 hp
   exact ⟨q, hq, splitPaths_ne_empty _ q hq, rfl⟩
+
+/-- **Unset `LUNG_JAIL_MODE` defaults to `.bwrap`.** -/
+theorem jailModeOf_unset (e : Env) (h : e.get "LUNG_JAIL_MODE" = none) :
+    jailModeOf e = .ok .bwrap := by
+  simp [jailModeOf, h]
+
+/-- **Empty `LUNG_JAIL_MODE=""` defaults to `.bwrap`.** -/
+theorem jailModeOf_empty (e : Env) (h : e.get "LUNG_JAIL_MODE" = some "") :
+    jailModeOf e = .ok .bwrap := by
+  simp [jailModeOf, h]
+
+/-- **`LUNG_JAIL_MODE=bwrap` parses to `.bwrap`.** -/
+theorem jailModeOf_bwrap (e : Env) (h : e.get "LUNG_JAIL_MODE" = some "bwrap") :
+    jailModeOf e = .ok .bwrap := by
+  simp [jailModeOf, h, Jail.JailMode.ofString?]
+
+/-- **`LUNG_JAIL_MODE=container` parses to `.container`.** -/
+theorem jailModeOf_container (e : Env) (h : e.get "LUNG_JAIL_MODE" = some "container") :
+    jailModeOf e = .ok .container := by
+  simp [jailModeOf, h, Jail.JailMode.ofString?]
+
+/-- **Any other `LUNG_JAIL_MODE` value fails closed with an error.** -/
+theorem jailModeOf_invalid (e : Env) (raw : String) (h : e.get "LUNG_JAIL_MODE" = some raw)
+    (hne : raw ≠ "") (hb : raw ≠ "bwrap") (hc : raw ≠ "container") :
+    jailModeOf e = .error s!"invalid LUNG_JAIL_MODE={raw}: expected bwrap or container" := by
+  simp [jailModeOf, h, Jail.jailMode_unknown_refused raw hb hc]
+
+/-- **When `jailModeOf` succeeds, `soloOf` records that `JailMode`.** -/
+theorem soloOf_jailMode (e : Env) (cwd : String) (m : Jail.JailMode) (h : jailModeOf e = .ok m) :
+    (soloOf e cwd).jailMode = m := by
+  simp [soloOf, h]
+
+/-- **Invalid `LUNG_JAIL_MODE` fails closed in `plan`**: no role is built and a refusal is returned. -/
+theorem plan_jailMode_invalid (e : Env) (cwd : String) (why : String) (h : jailModeOf e = .error why) :
+    (plan e cwd).refusal.isSome = true ∧ (plan e cwd).asks = 0 := by
+  unfold plan
+  cases hr : refusal (modeOf e) (depthOf e) with
+  | some w => simp [Plan.asks]
+  | none => simp [h, Plan.asks]
+
+/-- **When the depth guard admits the process and `jailModeOf` refuses, `plan` surfaces that exact refusal.** -/
+theorem plan_jailMode_refused (e : Env) (cwd : String) (why : String)
+    (hr : refusal (modeOf e) (depthOf e) = none) (hj : jailModeOf e = .error why) :
+    (plan e cwd).refusal = some why ∧ (plan e cwd).asks = 0 := by
+  simp [plan, hr, hj, Plan.asks]
+
+/-- **A solo plan carries the parsed `JailMode`.** -/
+theorem plan_solo_jailMode (e : Env) (cwd : String) (s : SoloSetup) (m : Jail.JailMode)
+    (hp : (plan e cwd).solo = some s) (hm : jailModeOf e = .ok m) :
+    s.jailMode = m := by
+  obtain ⟨_, _, _, rfl⟩ := (plan_solo_iff e cwd s).1 hp
+  exact soloOf_jailMode e cwd m hm
+
+/-! ### Non-vacuity witnesses for `LUNG_JAIL_MODE` -/
+
+example : "LUNG_JAIL_MODE" ∈ vars := by decide
+
+example :
+    (plan [] "/w").refusal = none ∧
+    ((plan [] "/w").solo.map (·.jailMode)) = some .bwrap := by decide
+
+example :
+    let e : Env := [("LUNG_JAIL_MODE", some "")]
+    (plan e "/w").refusal = none ∧
+    ((plan e "/w").solo.map (·.jailMode)) = some .bwrap := by decide
+
+example :
+    let e : Env := [("LUNG_JAIL_MODE", some "container")]
+    (plan e "/w").refusal = none ∧
+    ((plan e "/w").solo.map (·.jailMode)) = some .container := by decide
+
+example :
+    let e : Env := [("LUNG_JAIL_MODE", some "podman")]
+    (plan e "/w").refusal = some "invalid LUNG_JAIL_MODE=podman: expected bwrap or container" ∧
+    (plan e "/w").asks = 0 := by decide
 
 end LungSpec.RoleSetup
