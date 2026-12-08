@@ -1,0 +1,11 @@
+{
+  "initiative_id": "4d40fe35-da67-4623-83e6-c414a4442b74",
+  "initiative_slug": "I-21",
+  "assessment": {
+    "current_state": "All I-21 deliverables are landed on main: D1 (multimodal vbm-llm v0.3.0), D2 (local no-auth in gateway/server.ts), D3 (reply-ends-round via LungSpec.ChatSession.replyEndsTurn and chat-runtime.ts), and D4 (typed presence tools + Postgres blackboard: pool/migrations/0047_presence_blackboard.json in c684871, spec/LungSpec/PresenceBlackboard.lean in 5f596ee via i21-presence-blackboard-spec-v2, server/gateway runtime wiring in 88c3722 via i21-presence-tools-runtime, and UI/client/test wiring in 2104b8e via i21-presence-ui-and-test). The reported deadlock (i21-presence-ui-and-test-v2 -> i21-presence-tools-runtime-v2) exists only because the work already landed under the original slugs (i21-presence-tools-runtime and i21-presence-ui-and-test), leaving the -v2 rows redundant in lung.items.",
+    "rationale": "Because every file targeted by i21-presence-tools-runtime-v2 (gateway/server.ts, ui/src/lib/server/chat-runtime.ts, ui/src/lib/server/edge-gateway.ts) and i21-presence-ui-and-test-v2 (ui/src/lib/gateway.ts, ui/src/lib/StewardChat.svelte, scripts/test_edge_gateway.sh) already has the complete D4 implementation landed on main, queuing new remediation items would duplicate landed work. Emitting items=[] keeps the queue idle and allows the obsolete -v2 rows in lung.items to be cancelled without further code changes.",
+    "priorities": "P0: none remaining for I-21; all D1-D4 deliverables are landed on main. Cancel/close the redundant i21-presence-tools-runtime-v2 and i21-presence-ui-and-test-v2 rows in lung.items if still open.",
+    "risks": "None: items=[] introduces no file conflicts or duplicate work on main."
+  },
+  "items": []
+}
