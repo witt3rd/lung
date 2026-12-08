@@ -1,0 +1,10 @@
+{
+  "operations": [
+    {
+      "sql": {
+        "up": "-- 0049_close_superseded_versions_on_land: when any version/retry of an item lands, cancel all sibling blocked/ready versions sharing the same base slug (which also fires 0044 to prune stale dep edges).\ncreate or replace function lung.item_base_slug(p_slug text)\nreturns text\nlanguage sql immutable strict as $$\n  select regexp_replace(p_slug, '(-v[0-9]+|-retry)+$', '');\n$$;\n\ncreate or replace function lung.close_superseded_versions_on_land()\nreturns trigger\nlanguage plpgsql security definer set search_path = public, lung, pg_temp as $$\ndeclare\n  v_base text;\nbegin\n  if new.status = 'landed' then\n    v_base := lung.item_base_slug(new.slug);\n    update lung.items\n    set status = 'cancelled',\n        updated_at = now()\n    where project_id = new.project_id\n      and item_id <> new.item_id\n      and (new.initiative_id is null or initiative_id = new.initiative_id)\n      and status in ('blocked', 'ready')\n      and lung.item_base_slug(slug) = v_base;\n  end if;\n  return new;\nend $$;\n\ndrop trigger if exists trg_close_superseded_versions_on_land on lung.items;\ncreate trigger trg_close_superseded_versions_on_land\n  after insert or update of status on lung.items\n  for each row\n  when (new.status = 'landed')\n  execute function lung.close_superseded_versions_on_land();\n\n-- Backfill any existing blocked/ready siblings whose base slug already landed\nupdate lung.items sib\nset status = 'cancelled',\n    updated_at = now()\nwhere sib.status in ('blocked', 'ready')\n  and exists (\n    select 1 from lung.items l\n    where l.project_id = sib.project_id\n      and l.item_id <> sib.item_id\n      and (l.initiative_id is null or sib.initiative_id is null or l.initiative_id = sib.initiative_id)\n      and l.status = 'landed'\n      and lung.item_base_slug(l.slug) = lung.item_base_slug(sib.slug)\n  );",
+        "down": "drop trigger if exists trg_close_superseded_versions_on_land on lung.items; drop function if exists lung.close_superseded_versions_on_land(); drop function if exists lung.item_base_slug(text);"
+      }
+    }
+  ]
+}
