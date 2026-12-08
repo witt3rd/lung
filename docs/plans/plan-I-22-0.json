@@ -1,0 +1,67 @@
+{
+  "initiative_id": "10f8f8b5-0f76-42fd-9081-2c8649ce42e3",
+  "initiative_slug": "I-22",
+  "assessment": {
+    "current_state": "Voice Slice 1-3 (spec/LungSpec/VoiceChannel.lean, pool/migrations/0028_voice_channel.json, POST /v1/voice/token + VoiceCallDrawer.svelte, and cloud/channels/voice/agent.py WebRTC+SIP cascade) are landed on main, but Voice Slice 4 remains unshipped: (1) UsersView.svelte and GatewayClient.linkChannel only support Telegram linking (channel_kind?: 'telegram'|'slack'|'sms'|'email') and have no E.164 phone linking UI or E.164 validation; (2) cloud/channels/voice/agent.py line 248 hardcodes profile = 'product_user' with comment 'SIP steward requires explicit DTMF PIN step-up (Slice 4)' because there is no SIP DTMF PIN verification RPC, edge-gateway/client PIN management, or LiveKit DTMF handler; (3) pool/migrations/ has no scope_id === project_id unification or PlanningOntology closed-enum CHECK constraints yet.",
+    "rationale": "Select the highest-impact unshipped end-to-end deliverable in I-22: Voice Slice 4 (E.164 phone linking in UsersView.svelte + SIP DTMF PIN step-up to steward profile in cloud/channels/voice/agent.py), fulfilling Decision 0087 Slice 4 and enforcing LungSpec.VoiceChannel.sip_steward_without_pin_refused at the process boundary. Decompose it into a tight 4-item parallelizable vertical-slice DAG with strictly disjoint files and zero overlap against I-20 (spec/LungSpec/Cli.lean, CoreMainRead.lean, impl/Lung/CoreMain.lean, Interp.lean, scripts/test_cli.sh): (1) Postgres schema & RPCs (pool/migrations/0050_voice_sip_pin_and_phone_link.json, deps=[]): add hashed per-principal voice PIN column/table + lung_voice_set_pin and lung_voice_verify_sip_pin RPCs (fail-closed, constant-time hash verify, operator role check, auth_audit logging) plus E.164 normalization/validation in lung_channel_link_principal for channel_kind='phone'; (2) Server gateway + client contract (ui/src/lib/gateway.ts, ui/src/lib/server/edge-gateway.ts, deps=[i22-voice-s4-schema-pin-rpcs]): extend GatewayClient.linkChannel channel_kind union to include 'phone', add setVoicePin RPC command (/v1/commands/voice-pin) and E.164 validation in edge-gateway.ts; (3) UI surface in parallel with voice worker (ui/src/lib/UsersView.svelte, deps=[i22-voice-s4-gateway-phone-pin]): add E.164 phone linking column/badges and voice PIN set/rotate control in UsersView.svelte; (4) SIP DTMF PIN step-up in voice worker in parallel with UI (cloud/channels/voice/agent.py, cloud/channels/voice/docker-compose.yml, deps=[i22-voice-s4-schema-pin-rpcs]): prompt SIP operators for DTMF PIN, buffer sip_dtmf_received digits, verify via lung_voice_verify_sip_pin, and step up to steward profile only on verified=true; (5) Offline contract tests (scripts/test_edge_gateway.sh, deps=[i22-voice-s4-gateway-phone-pin]): test phone channel-link E.164 validation and voice-pin command fail-closed paths.",
+    "priorities": "P0 (Voice Slice 4): (1) i22-voice-s4-schema-pin-rpcs (pool/migrations/0050_voice_sip_pin_and_phone_link.json, deps=[]); (2) i22-voice-s4-gateway-phone-pin (ui/src/lib/gateway.ts, ui/src/lib/server/edge-gateway.ts, deps=[i22-voice-s4-schema-pin-rpcs]); (3) i22-voice-s4-sip-dtmf-stepup (cloud/channels/voice/agent.py, cloud/channels/voice/docker-compose.yml, deps=[i22-voice-s4-schema-pin-rpcs], parallel with item 2 & 4). P1: (4) i22-voice-s4-users-view-phone-ui (ui/src/lib/UsersView.svelte, deps=[i22-voice-s4-gateway-phone-pin], parallel with item 3 & 5); (5) i22-voice-s4-edge-gateway-tests (scripts/test_edge_gateway.sh, deps=[i22-voice-s4-gateway-phone-pin]).",
+    "risks": "Zero overlap with I-20 (spec/impl/test_cli.sh). All 5 items have strictly disjoint file lists so items 2 & 3 and items 4 & 5 run in parallel without merge conflicts. Keep SIP callers fail-closed as product_user (never steward) until lung_voice_verify_sip_pin returns verified=true, and never store or log plaintext PINs in Postgres or auth_audit."
+  },
+  "items": [
+    {
+      "slug": "i22-voice-s4-schema-pin-rpcs",
+      "title": "Voice Slice 4 (I-22): add hashed SIP DTMF PIN storage, lung_voice_set_pin / lung_voice_verify_sip_pin RPCs, and E.164 phone link validation in pool/migrations/0050_voice_sip_pin_and_phone_link.json",
+      "files": [
+        "pool/migrations/0050_voice_sip_pin_and_phone_link.json"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i22-voice-s4-gateway-phone-pin",
+      "title": "Voice Slice 4 (I-22): add 'phone' channel_kind E.164 validation and /v1/commands/voice-pin endpoint in edge-gateway.ts and GatewayClient",
+      "files": [
+        "ui/src/lib/gateway.ts",
+        "ui/src/lib/server/edge-gateway.ts"
+      ],
+      "deps": [
+        "i22-voice-s4-schema-pin-rpcs"
+      ],
+      "priority": 0
+    },
+    {
+      "slug": "i22-voice-s4-sip-dtmf-stepup",
+      "title": "Voice Slice 4 (I-22): implement SIP DTMF PIN step-up via lung_voice_verify_sip_pin in cloud/channels/voice/agent.py and SIP ingress env wiring",
+      "files": [
+        "cloud/channels/voice/agent.py",
+        "cloud/channels/voice/docker-compose.yml"
+      ],
+      "deps": [
+        "i22-voice-s4-schema-pin-rpcs"
+      ],
+      "priority": 0
+    },
+    {
+      "slug": "i22-voice-s4-users-view-phone-ui",
+      "title": "Voice Slice 4 (I-22): add E.164 phone linking and voice DTMF PIN management controls in ui/src/lib/UsersView.svelte",
+      "files": [
+        "ui/src/lib/UsersView.svelte"
+      ],
+      "deps": [
+        "i22-voice-s4-gateway-phone-pin"
+      ],
+      "priority": 1
+    },
+    {
+      "slug": "i22-voice-s4-edge-gateway-tests",
+      "title": "Voice Slice 4 (I-22): add offline contract tests for E.164 phone channel linking and voice-pin command in scripts/test_edge_gateway.sh",
+      "files": [
+        "scripts/test_edge_gateway.sh"
+      ],
+      "deps": [
+        "i22-voice-s4-gateway-phone-pin"
+      ],
+      "priority": 1
+    }
+  ]
+}
