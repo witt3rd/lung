@@ -1260,3 +1260,40 @@ begin
     'pools', v_pools
   );
 end $$;
+
+-- 0048_reject_item_deps_cycles: structurally reject 2+ node dependency cycles on lung.item_deps at the DB boundary
+create or replace function lung.reject_item_deps_cycle()
+returns trigger
+language plpgsql security definer set search_path = lung, pg_temp as $$
+begin
+  if new.item_id = new.depends_on_item_id then
+    raise exception 'lung.item_deps: self-dependency cycle detected (% -> %)', new.item_id, new.depends_on_item_id
+      using errcode = '23514';
+  end if;
+
+  if exists (
+    with recursive anc(item_id) as (
+      select new.depends_on_item_id
+      union
+      select d.depends_on_item_id
+      from lung.item_deps d
+      join anc a on a.item_id = d.item_id
+    )
+    select 1 from anc where item_id = new.item_id limit 1
+  ) then
+    raise exception 'lung.item_deps: dependency cycle detected (% -> %)', new.item_id, new.depends_on_item_id
+      using errcode = '23514';
+  end if;
+
+  return new;
+end $$;
+
+do $$
+begin
+  if to_regclass('lung.item_deps') is not null then
+    drop trigger if exists trg_reject_item_deps_cycle on lung.item_deps;
+    create trigger trg_reject_item_deps_cycle
+      before insert or update on lung.item_deps
+      for each row execute function lung.reject_item_deps_cycle();
+  end if;
+end $$;

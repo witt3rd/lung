@@ -1,0 +1,10 @@
+{
+  "operations": [
+    {
+      "sql": {
+        "up": "-- 0048_reject_item_deps_cycles: structurally reject 2+ node dependency cycles on lung.item_deps at the DB boundary\ncreate or replace function lung.reject_item_deps_cycle()\nreturns trigger\nlanguage plpgsql security definer set search_path = lung, pg_temp as $$\nbegin\n  if new.item_id = new.depends_on_item_id then\n    raise exception 'lung.item_deps: self-dependency cycle detected (% -> %)', new.item_id, new.depends_on_item_id\n      using errcode = '23514';\n  end if;\n\n  if exists (\n    with recursive anc(item_id) as (\n      select new.depends_on_item_id\n      union\n      select d.depends_on_item_id\n      from lung.item_deps d\n      join anc a on a.item_id = d.item_id\n    )\n    select 1 from anc where item_id = new.item_id limit 1\n  ) then\n    raise exception 'lung.item_deps: dependency cycle detected (% -> %)', new.item_id, new.depends_on_item_id\n      using errcode = '23514';\n  end if;\n\n  return new;\nend $$;\n\ndrop trigger if exists trg_reject_item_deps_cycle on lung.item_deps;\ncreate trigger trg_reject_item_deps_cycle\n  before insert or update on lung.item_deps\n  for each row execute function lung.reject_item_deps_cycle();",
+        "down": "drop trigger if exists trg_reject_item_deps_cycle on lung.item_deps; drop function if exists lung.reject_item_deps_cycle();"
+      }
+    }
+  ]
+}
