@@ -233,19 +233,35 @@ async def entrypoint(ctx: JobContext) -> None:
     actor_email = str(meta.get("email") or "").strip().lower()
     steward = f"steward:{project}" if project else "steward:fleet"
 
-    # SIP fail-closed caller check via lung_channel_resolve_principal('phone', e164)
-    if participant.identity.startswith("sip_") or participant.attributes.get("sip.phoneNumber"):
-        e164 = participant.attributes.get("sip.phoneNumber", "")
+    is_sip = bool(participant.identity.startswith("sip_") or participant.attributes.get("sip.phoneNumber"))
+    sip_e164 = ""
+    sip_principal_id = ""
+    sip_can_steward = False
+    if is_sip:
+        # SIP fail-closed caller check via lung_channel_resolve_principal('phone', e164)
+        sip_e164 = str(participant.attributes.get("sip.phoneNumber") or "").strip()
         resolved = await _call_rpc(
             "lung_channel_resolve_principal",
-            {"p_channel_kind": "phone", "p_external_user_id": e164},
+            {"p_channel_kind": "phone", "p_external_user_id": sip_e164},
         )
         if not resolved or not resolved.get("linked"):
-            logger.info("Refusing unlinked SIP caller %s", e164)
+            logger.info("Refusing unlinked SIP caller %s", sip_e164)
             await ctx.room.disconnect()
             return
         actor_email = str(resolved.get("email") or actor_email).strip().lower()
-        profile = "product_user"  # SIP steward requires explicit DTMF PIN step-up (Slice 4)
+        sip_principal_id = str(resolved.get("principal_id") or "").strip()
+        roles = resolved.get("roles") if isinstance(resolved.get("roles"), list) else []
+        sip_can_steward = any(
+            isinstance(r, dict) and r.get("role") in ("owner", "admin", "operator")
+            for r in roles
+        )
+        if not project:
+            env_proj = os.environ.get("LUNG_VOICE_STEWARD_PROJECT", "").strip()
+            if env_proj:
+                project = env_proj
+                steward = f"steward:{project}"
+        # Fail closed: SIP callers ALWAYS start as product_user until DTMF PIN verifies via lung_voice_verify_sip_pin.
+        profile = "product_user" 
 
     api_key = os.environ.get("OPENROUTER_API_KEY", "").strip()
     base_url = os.environ.get("OPENROUTER_BASE_URL", "https://openrouter.ai/api/v1").strip()
@@ -314,13 +330,77 @@ async def entrypoint(ctx: JobContext) -> None:
         tts_model,
         tts_voice,
     )
+    # SIP DTMF PIN step-up (Decision 0087 Slice 4 / LungSpec.VoiceChannel.sip_steward_without_pin_refused):
+    # Buffer sip_dtmf_received digits; '#' submits, '*' clears; never log plaintext PIN digits.
+    if is_sip and sip_can_steward and sip_principal_id:
+        dtmf_buf: list[str] = []
+        dtmf_lock = asyncio.Lock()
+
+        async def _verify_sip_pin(pin_value: str) -> None:
+            res = await _call_rpc(
+                "lung_voice_verify_sip_pin",
+                {
+                    "p_principal_id": sip_principal_id,
+                    "p_pin": pin_value,
+                    "p_caller_e164": sip_e164 or None,
+                    "p_project": project,
+                },
+            )
+            if isinstance(res, dict) and res.get("verified") is True and res.get("profile") == "steward":
+                lung_llm.profile = "steward"
+                logger.info("SIP steward step-up verified room=%s principal=%s", ctx.room.name, sip_principal_id)
+                await session.say("Steward mode unlocked. Go ahead.", allow_interruptions=True, add_to_chat_ctx=False)
+                return
+            reason = res.get("reason") if isinstance(res, dict) else "verify_failed"
+            logger.info("SIP steward step-up refused room=%s principal=%s reason=%s", ctx.room.name, sip_principal_id, reason)
+            if reason == "pin_locked":
+                await session.say("Too many incorrect PIN attempts. PIN is locked.", allow_interruptions=True, add_to_chat_ctx=False)
+            elif reason == "pin_not_set":
+                await session.say("No voice PIN is configured for this account.", allow_interruptions=True, add_to_chat_ctx=False)
+            else:
+                await session.say("Invalid PIN. Press your PIN followed by pound to unlock steward mode.", allow_interruptions=True, add_to_chat_ctx=False)
+
+        async def _handle_dtmf(ev: Any) -> None:
+            if lung_llm.profile == "steward":
+                return
+            if hasattr(ev, "participant") and getattr(ev, "participant", None) is not None:
+                p_ident = getattr(ev.participant, "identity", None)
+                if p_ident and p_ident != participant.identity:
+                    return
+            digit = str(getattr(ev, "digit", "") or "").strip()
+            if not digit:
+                code = getattr(ev, "code", None)
+                if isinstance(code, int):
+                    digit = {10: "*", 11: "#"}.get(code, str(code) if 0 <= code <= 9 else "")
+            if not digit:
+                return
+            pin_to_verify: str | None = None
+            async with dtmf_lock:
+                if digit == "*":
+                    dtmf_buf.clear()
+                    return
+                if digit == "#":
+                    if dtmf_buf:
+                        pin_to_verify = "".join(dtmf_buf)
+                        dtmf_buf.clear()
+                elif digit.isdigit() and len(dtmf_buf) < 12:
+                    dtmf_buf.append(digit)
+            if pin_to_verify is not None:
+                await _verify_sip_pin(pin_to_verify)
+
+        def _on_sip_dtmf(ev: Any) -> None:
+            asyncio.create_task(_handle_dtmf(ev))
+
+        ctx.room.on("sip_dtmf_received", _on_sip_dtmf)
+
     await session.start(agent=Agent(instructions=""), room=ctx.room)
     try:
-        greeting = (
-            "Steward connected. Go ahead."
-            if profile == "steward"
-            else "Loamis connected. How can I help?"
-        )
+        if is_sip and sip_can_steward and sip_principal_id:
+            greeting = "Loamis connected. Enter your steward PIN followed by pound to unlock steward mode, or speak normally."
+        elif lung_llm.profile == "steward":
+            greeting = "Steward connected. Go ahead."
+        else:
+            greeting = "Loamis connected. How can I help?"
         await session.say(greeting, allow_interruptions=True, add_to_chat_ctx=False)
     except Exception:
         logger.exception("voice greeting failed room=%s", ctx.room.name)

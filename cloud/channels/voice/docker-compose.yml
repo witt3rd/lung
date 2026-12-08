@@ -39,9 +39,10 @@ services:
         ws_url: ws://127.0.0.1:7880
         redis:
           address: 127.0.0.1:6379
-        sip_port: 5060
-        rtp_port: 10000-20000
+        sip_port: ${LIVEKIT_SIP_PORT:-5060}
+        rtp_port: ${LIVEKIT_SIP_RTP_RANGE:-10000-20000}
         use_external_ip: ${LIVEKIT_USE_EXTERNAL_IP:-true}
+        log_level: ${LIVEKIT_SIP_LOG_LEVEL:-info}
 
   voice-agent:
     build: .
@@ -62,3 +63,4 @@ services:
       LUNG_DATABASE_URL: "${LUNG_DATABASE_URL:-}"
       LUNG_SUPABASE_URL: "${LUNG_SUPABASE_URL:-}"
       LUNG_SUPABASE_SECRET_KEY: "${LUNG_SUPABASE_SECRET_KEY:-}"
+      LUNG_VOICE_STEWARD_PROJECT: "${LUNG_VOICE_STEWARD_PROJECT:-}"
