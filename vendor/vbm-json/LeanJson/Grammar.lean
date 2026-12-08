@@ -1,4 +1,6 @@
-import LeanJson.Value
+module
+
+public import LeanJson.Value
 /-! # `LeanJson.Grammar`: RFC 8259 as an inductive relation over bytes
 
 `Json bs v` says the byte string `bs` is a JSON-text (RFC 8259 section 2) and denotes `v`. Each production of the ABNF is a relation; a constructor is one
@@ -8,6 +10,8 @@ The strict-text policy (`Policy.lean`) is part of the relation: there is no deri
 no `String` value denotes them. The relation is stated here and checked against the RFC by review (ledger slug `grammar-is-rfc8259`: a prose standard has no machine check);
 `Reference.lean` is the executable reading of it and the theorems in `LeanJsonProofs` tie the two. Nothing in this file is run. -/
 namespace LeanJson
+
+@[expose] public section
 
 /-! ## Byte classes (the terminals) -/
 
@@ -163,5 +167,7 @@ end
 /-- `JSON-text = ws value ws`. -/
 inductive Json : Bytes → Value → Prop
   | mk {w₁ b w₂ : Bytes} {v : Value} : Ws w₁ → Val b v → Ws w₂ → Json (w₁ ++ b ++ w₂) v
+
+end
 
 end LeanJson

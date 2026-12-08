@@ -1,7 +1,9 @@
-import LeanJson.Compat.Value
-import LeanJson.Compat.Classes
-import LeanJson.Compat.Print
-import LeanJson.Compat.Parse
+module
+
+public import LeanJson.Compat.Value
+public import LeanJson.Compat.Classes
+public import LeanJson.Compat.Print
+public import LeanJson.Compat.Parse
 /-! # `LeanJson.Compat`: a drop-in, Init-only replacement for the slice of the toolchain's `Lean.Json` that products use
 
 Goal: the same names as `Lean.Json` / `Lean.JsonNumber` / `Lean.ToJson` / `Lean.FromJson`, with no import beyond `Init`, so that an executable that reads or writes JSON does not link the toolchain's

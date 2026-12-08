@@ -12,7 +12,7 @@ lean_sources() { find LeanJson LeanJsonProofs abi -name '*.lean' 2>/dev/null; ls
 bad=$(grep -HnE '\b(sorry|admit|axiom|unsafe|implemented_by|csimp)\b' $(lean_sources) | grep -v 'tier1-allow' || true)
 if [ -n "$bad" ]; then echo "tier1: forbidden construct(s):" >&2; echo "$bad" >&2; exit 1; fi
 # 1a. LeanJson imports Init (implicit) and its own modules only.
-bad=$(grep -HnE '^[[:space:]]*((public|meta|private)[[:space:]]+)*(import|prelude)\b' $(find LeanJson -name '*.lean') LeanJson.lean | grep -vE ':[0-9]+:import LeanJson(\.[A-Za-z0-9_]+)*[[:space:]]*$' || true)
+bad=$(grep -HnE '^[[:space:]]*((public|meta|private)[[:space:]]+)*(import|prelude)\b' $(find LeanJson -name '*.lean') LeanJson.lean | grep -vE ':[0-9]+:(public[[:space:]]+(meta[[:space:]]+)?)?import LeanJson(\.[A-Za-z0-9_]+)*[[:space:]]*$' || true)
 if [ -n "$bad" ]; then echo "tier1: LeanJson may import only LeanJson modules:" >&2; echo "$bad" >&2; exit 1; fi
 # 2. Build (warningAsError is set in lakefile.lean), once, for the guards and every test.
 lake build LeanJson LeanJsonProofs vbm-json-vectors compat-size LeanJson:static LeanJsonSimd VbmSimd VbmSimdProofs LandLedger

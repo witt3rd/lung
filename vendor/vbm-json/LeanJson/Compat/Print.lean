@@ -1,4 +1,7 @@
-import LeanJson.Compat.Value
+module
+
+public import LeanJson.Compat.Value
+public meta import LeanJson.Compat.Value
 /-! # `LeanJson.Compat.Print`: `Json.compress` and `Json.pretty`, byte-identical to the toolchain (Init only)
 
 `escape` / `renderString` render a string as the toolchain does: `"` `\` `\n` `\r` escaped by name; every other character below U+0020 (so `\t`, `\b`, `\f` too) as `\u` and four lowercase hex digits; DEL, the
@@ -7,6 +10,8 @@ solidus and everything else (non-BMP characters included) as themselves, never a
 Both are structural-by-size recursions (no `partial`). Differences from the toolchain: none intended; the toolchain's work-queue `compress` is replaced by direct recursion on an accumulator, equal on the corpus of
 `LeanJsonProofs/CompatDiff.lean` (a differential run, not a theorem). -/
 namespace LeanJson.Compat
+
+@[expose] public section
 namespace Json
 
 /-- One character inside a string (the toolchain's `escapeAux`). -/
@@ -88,4 +93,6 @@ instance : ToString Json := ⟨fun j => pretty j⟩
 #guard (str "a\tb/\x7f").compress = "\"a\\u0009b/\x7f\""
 
 end Json
+end
+
 end LeanJson.Compat

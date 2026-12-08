@@ -1,4 +1,6 @@
-import LeanJson.PrintBytes
+module
+
+public import LeanJson.PrintBytes
 /-! # `LeanJson.PrintTape`: the compact JSON of a tape (the code of `vbm_json_print_tape`) and the checked string literal (`vbm_json_escape_string`)
 
 `printTape w x` reads the tape `w` (the words, as `parseTape` writes them: `LeanJson/Tape.lean`) and its text region `x`, and writes the compact form straight into one buffer: no `Value`, no list.
@@ -8,6 +10,8 @@ holds, the nesting is at most `maxDepth`, the whole tape is consumed. A string's
 prints is JSON-shaped (structure, strings' UTF-8 and number characters are checked) but only a tape from `parseTape` is claimed to print to the value it stands for.
 `escapeChecked a` is `escapeString a` when `a` is valid UTF-8 and `none` otherwise. -/
 namespace LeanJson
+
+@[expose] public section
 
 /-- The little-endian word at word index `i`: eight loads after one bounds test (`0` when the word is not inside `a`; the printer tests before it reads). -/
 def ldw (a : ByteArray) (i : Nat) : UInt64 :=
@@ -187,5 +191,7 @@ def printTape (w x : ByteArray) : Option ByteArray := printTapeG ldw pleaf w x
 /-- The string literal of `a`, when `a` is valid UTF-8. -/
 def escapeChecked (a : ByteArray) : Option ByteArray :=
   if utf8Range a 0 a.size then some (escapeString a) else none
+
+end
 
 end LeanJson

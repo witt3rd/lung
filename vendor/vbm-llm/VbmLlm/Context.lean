@@ -28,9 +28,16 @@ def OneAction.messages (p : RenderPolicy) (c : OneAction) : List RequestMessage 
 /-- The request of one call: the three parts under a model name (opaque), nothing else changed from the defaults. -/
 def OneAction.request (p : RenderPolicy) (model : String) (c : OneAction) : Request := { model, messages := c.messages p }
 
-/-- The bytes a message carries (text, tool call ids, names and arguments). -/
+/-- The bytes a content part carries. -/
+def ContentPart.bytes : ContentPart → Nat
+  | .text c => c.utf8ByteSize
+  | .imageUrl u d => u.utf8ByteSize + (d.getD "").utf8ByteSize
+  | .inputAudio d f => d.utf8ByteSize + f.utf8ByteSize
+
+/-- The bytes a message carries (text, content parts, tool call ids, names and arguments). -/
 def RequestMessage.bytes : RequestMessage → Nat
   | .system c | .developer c | .user c => c.utf8ByteSize
+  | .userParts ps => (ps.map ContentPart.bytes).sum
   | .assistant c cs => (c.getD "").utf8ByteSize + (cs.map fun k => k.id.utf8ByteSize + k.name.utf8ByteSize + k.arguments.utf8ByteSize).sum
   | .tool i c => i.utf8ByteSize + c.utf8ByteSize
 

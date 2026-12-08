@@ -1,4 +1,6 @@
-import LeanJson.Reference
+module
+
+public import LeanJson.Reference
 /-! # `LeanJson.Parse`: the fast parser (PR 2)
 
 The code the exports run. `parseFast` reads a `ByteArray` with an index and an explicit stack of open containers (`Stack`): no recursion except tail calls (each loop is a
@@ -9,6 +11,8 @@ unshared; a string is built with `String.push`; the element lists are built reve
 Every leaf below (`...A`) is the reference leaf of `Reference.lean` with the list replaced by the pair (array, index): same case order, same results, so the two can be compared
 one leaf at a time. -/
 namespace LeanJson
+
+@[expose] public section
 
 /-- The byte at `i`, if there is one. -/
 @[inline] def byteAt (a : ByteArray) (i : Nat) : Option UInt8 := if h : i < a.size then some a[i] else none
@@ -220,5 +224,7 @@ def run : Nat → ByteArray → Nat → Bool → Value → Stack → Nat → Exc
 /-- The fast parser: the entry point of the closure gate. -/
 def parseFast (a : ByteArray) : Except Error Value :=
   run (a.size + 2) a (skipWsA a 0) false .null .nil maxDepth
+
+end
 
 end LeanJson

@@ -124,6 +124,14 @@ theorem encode_get_reasoning (r : Request) : get r.encode "reasoning" = orNull e
   simp (disch := decide) only [lookup_cons_ne, lookup_opt_ne]
   exact lookup_opt_self _ _ _ _ (by repeat (first | exact fresh_nil _ | apply fresh_opt _ _ (by decide) | apply fresh_cons _ (by decide)))
 
+/-- **`modalities` is written as an array of strings**, omitted when `none` or `some []`. -/
+theorem encode_get_modalities (r : Request) :
+    get r.encode "modalities" = orNull (fun ms => .arr (ms.map .str)) (normModalities r.modalities) := by
+  unfold Request.encode
+  rw [get_obj]
+  simp (disch := decide) only [lookup_cons_ne, lookup_opt_ne]
+  exact lookup_opt_self _ _ _ _ (by repeat (first | exact fresh_nil _ | apply fresh_opt _ _ (by decide) | apply fresh_cons _ (by decide)))
+
 /-- The `effort` of a written reasoning object is the level itself. -/
 theorem encodeReasoning_get (s : String) : get (encodeReasoning s) "effort" = .str s := by
   simp [encodeReasoning, get, lookup, go]
@@ -221,11 +229,53 @@ theorem decodeEach_encode {α : Type} (f : Value → Except Fault α) (g : α �
     simp [decodeEach, underStep, hg, bind, Except.bind, pure, Except.pure]
     rw [decodeEach_encode f g hg as (i + 1)]
 
+theorem decodeContentPart_encodeContentPart (p : ContentPart) : decodeContentPart (encodeContentPart p) = .ok p := by
+  cases p with
+  | text c => simp [encodeContentPart, decodeContentPart, reqStr, get, lookup, go, Functor.map, Except.map]
+  | imageUrl u d =>
+    cases d <;> simp [encodeContentPart, decodeContentPart, reqStr, reqObj, optStr, opt, underStep, get, lookup, go, bind, Except.bind, pure, Except.pure]
+  | inputAudio d f =>
+    simp [encodeContentPart, decodeContentPart, reqStr, reqObj, underStep, get, lookup, go, bind, Except.bind, pure, Except.pure]
+
+theorem partHasMarker_encodeContentPart (p : ContentPart) : partHasMarker (encodeContentPart p) = false := by
+  cases p with
+  | text c => simp [partHasMarker, encodeContentPart, get, lookup, go, isNull]
+  | imageUrl u d => simp [partHasMarker, encodeContentPart, get, lookup, go, isNull]
+  | inputAudio d f => simp [partHasMarker, encodeContentPart, get, lookup, go, isNull]
+
+theorem any_partHasMarker_encodeContentPart (ps : List ContentPart) :
+    (ps.map encodeContentPart).any partHasMarker = false := by
+  induction ps with
+  | nil => rfl
+  | cons p ps ih => simp [partHasMarker_encodeContentPart, ih]
+
+theorem forall_partHasMarker_encodeContentPart (ps : List ContentPart) :
+    ∀ x ∈ ps, partHasMarker (encodeContentPart x) = false :=
+  fun x _ => partHasMarker_encodeContentPart x
+
+theorem markedText?_map_encodeContentPart (ps : List ContentPart) :
+    markedText? (.arr (ps.map encodeContentPart)) = none := by
+  cases ps with
+  | nil => rfl
+  | cons p ps =>
+    cases ps with
+    | nil =>
+      cases p with
+      | text c => simp [encodeContentPart, markedText?, get, lookup, go]
+      | imageUrl u d => simp [encodeContentPart, markedText?, get, lookup, go]
+      | inputAudio d f => simp [encodeContentPart, markedText?, get, lookup, go]
+    | cons p2 ps => simp [markedText?]
+
 theorem decodeReqMessage_encodeMessage (m : RequestMessage) : decodeReqMessage (encodeMessage m) = .ok m := by
   cases m with
   | system c => simp [encodeMessage, decodeReqMessage, decodeContentStr, reqStr, get, lookup, go, Functor.map, Except.map]
   | developer c => simp [encodeMessage, decodeReqMessage, decodeContentStr, reqStr, get, lookup, go, Functor.map, Except.map]
-  | user c => simp [encodeMessage, decodeReqMessage, decodeContentStr, reqStr, get, lookup, go, Functor.map, Except.map]
+  | user c => simp [encodeMessage, decodeReqMessage, decodeUserContent, reqStr, get, lookup, go]
+  | userParts ps =>
+    have hnone : (List.map encodeContentPart ps).any partHasMarker = false := any_partHasMarker_encodeContentPart ps
+    simp [encodeMessage, decodeReqMessage, decodeUserContent, reqStr, get, lookup, go,
+      markedText?_map_encodeContentPart, hnone, underStep,
+      decodeEach_encode _ _ decodeContentPart_encodeContentPart, Functor.map, Except.map]
   | tool i c => simp [encodeMessage, decodeReqMessage, decodeContentStr, reqStr, get, lookup, go, bind, Except.bind, pure, Except.pure]
   | assistant c cs =>
     cases cs with
@@ -317,8 +367,28 @@ theorem decodeReasoning_encode (v : Value) (o : Option String) (h : get v "reaso
     rw [h]
     simp [encodeReasoning, underStep, optStr, get, lookup, go]
 
-/-- **The round trip.** Decoding an encoded request gives the request back, for every request that has a message (the schema requires one). -/
-theorem decode_encode (r : Request) (h : r.messages ≠ []) : Request.decode r.encode = .ok r := by
+theorem decodeModalities_encode (v : Value) (o : Option (List String))
+    (h : get v "modalities" = orNull (fun ms => .arr (ms.map .str)) (normModalities o)) :
+    decodeModalities v = .ok (normModalities o) := by
+  cases o with
+  | none => simp [decodeModalities, normModalities, orNull, h]
+  | some ms =>
+    cases ms with
+    | nil => simp [decodeModalities, normModalities, orNull, h]
+    | cons m ms =>
+      simp only [normModalities, orNull] at h
+      unfold decodeModalities
+      rw [h]
+      simp only [List.map_cons]
+      rw [← List.map_cons]
+      have hd : underStep (.key "modalities") (decodeEach (fun x => match x with | .str s => .ok s | _ => .error (Fault.here (.wrongType .string))) ((m :: ms).map .str) 0) = .ok (m :: ms) :=
+        (underStep_ok _ _ _).2 (decodeEach_encode _ .str (fun s => rfl) (m :: ms) 0)
+      change some <$> underStep (.key "modalities") (decodeEach (fun x => match x with | .str s => .ok s | _ => .error (Fault.here (.wrongType .string))) ((m :: ms).map .str) 0) = _
+      rw [hd]
+      rfl
+
+/-- **The round trip.** Decoding an encoded request gives the request back, for every request that has a message (the schema requires one) and non-empty modalities when present (`some []` normalises to `none`). -/
+theorem decode_encode (r : Request) (h : r.messages ≠ []) (hm : r.modalities ≠ some []) : Request.decode r.encode = .ok r := by
   obtain ⟨ms, hms⟩ := encode_object r
   have g1 := encode_get_model r
   have g2 := encode_get_messages r
@@ -332,10 +402,18 @@ theorem decode_encode (r : Request) (h : r.messages ≠ []) : Request.decode r.e
   have g10 := encode_get_temperature r
   have g11 := encode_get_top_p r
   have g12 := encode_get_reasoning r
-  rw [hms] at g1 g2 g3 g4 g5 g6 g7 g8 g9 g10 g11 g12 ⊢
+  have g13 := encode_get_modalities r
+  have hnorm : normModalities r.modalities = r.modalities := by
+    cases hmod : r.modalities with
+    | none => rfl
+    | some xs =>
+      cases xs with
+      | nil => exact absurd hmod hm
+      | cons _ _ => rfl
+  rw [hms] at g1 g2 g3 g4 g5 g6 g7 g8 g9 g10 g11 g12 g13 ⊢
   simp only [Request.decode, Request.decodeBody, bind, Except.bind, (reqStr_ok_iff _ _ _).2 g1, decodeMessages_encode _ _ h g2, decodeTools_encode _ _ g3, decodeToolChoice_encode _ _ g4,
     optBool_orNull _ _ _ g5, optBool_orNull _ _ _ g6, decodeIncludeUsage_encode _ _ g7, optNat_orNull _ _ _ g8, optNat_orNull _ _ _ g9, optNum_orNull _ _ _ g10, optNum_orNull _ _ _ g11,
-    decodeReasoning_encode _ _ g12, pure, Except.pure]
+    decodeReasoning_encode _ _ g12, decodeModalities_encode _ _ g13, hnorm, pure, Except.pure]
 
 /-! ### Refusals (fail closed) -/
 
@@ -389,19 +467,21 @@ theorem decodeContentStr_not_str (o : Value) (k : String) (h : ∀ s, get o k �
   · exact h _ h1
   · exact hm _ h2
 
-/-- A `content` that is neither a string nor the one-part marked text array (an array of two parts, an image part, a part with no marker: `markedText?` is `none`) is refused for a user message,
-never dropped. -/
+/-- A `content` that is neither a string nor an array is refused for a user message, never dropped. -/
 theorem decodeReqMessage_user_content (v : Value) (hv : ∃ ms, v = .obj ms) (h : get v "role" = .str "user") (hc : ∀ s, get v "content" ≠ .str s)
-    (hm : ∀ t, markedText? (get v "content") ≠ some t) (m : RequestMessage) :
+    (ha : ∀ xs, get v "content" ≠ .arr xs) (m : RequestMessage) :
     decodeReqMessage v ≠ .ok m := by
   obtain ⟨ms, rfl⟩ := hv
   intro hcontra
-  simp only [decodeReqMessage, reqStr, h, Functor.map, Except.map] at hcontra
-  cases h5 : decodeContentStr (Value.obj ms) "content"
-  case error e => simp [h5] at hcontra
-  case ok a =>
-    simp [h5] at hcontra
-    exact decodeContentStr_not_str _ _ hc hm a h5
+  simp only [decodeReqMessage, reqStr, h] at hcontra
+  unfold decodeUserContent at hcontra
+  cases hg : get (Value.obj ms) "content"
+  case null => simp [hg] at hcontra
+  case bool b => simp [hg] at hcontra
+  case num n => simp [hg] at hcontra
+  case obj m' => simp [hg] at hcontra
+  case str s => exact hc s hg
+  case arr xs => exact ha xs hg
 
 /-- A `tool_choice` word outside `none`, `auto`, `required` is refused. -/
 theorem decodeToolChoice_unsupported (v : Value) (w : String) (h : get v "tool_choice" = .str w) (hw : w ≠ "none" ∧ w ≠ "auto" ∧ w ≠ "required") :
@@ -429,13 +509,35 @@ theorem decodeMessages_ne_nil (v : Value) (ms : List RequestMessage) (h : decode
   | nil => cases h
   | cons x xs => exact decodeEach_cons_ne_nil _ _ _ _ _ ((underStep_ok _ _ _).1 h)
 
+theorem decodeModalities_ne_empty (v : Value) (ms : List String) (h : decodeModalities v = .ok (some ms)) : ms ≠ [] := by
+  unfold decodeModalities at h
+  cases hg : get v "modalities" <;> simp only [hg] at h <;> try (cases h; done)
+  rename_i xs
+  cases xs with
+  | nil => cases h
+  | cons x xs =>
+    have hmap : ∀ (e : Except Fault (List String)),
+        (some <$> e) = Except.ok (some ms) → ∃ as, e = Except.ok as ∧ as = ms := by
+      intro e he
+      cases e with
+      | error err => cases he
+      | ok as => exact ⟨as, rfl, Option.some.inj (Except.ok.inj he)⟩
+    obtain ⟨as, hd, rfl⟩ := hmap _ h
+    exact decodeEach_cons_ne_nil _ _ _ _ _ ((underStep_ok _ _ _).1 hd)
+
 /-- **A request that decodes is read back from its own encoding**: whatever a decode yields, `decode (encode r) = r` (a decoded request always has a message). -/
 theorem decode_ok_stable (v : Value) (r : Request) (h : Request.decode v = .ok r) : Request.decode r.encode = .ok r := by
-  apply decode_encode
   cases v <;> simp only [Request.decode] at h <;> try (cases h; done)
   simp only [Request.decodeBody, bind_ok_iff, pure_ok_iff] at h
-  obtain ⟨_, _, ms, hms, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, rfl⟩ := h
-  exact decodeMessages_ne_nil _ _ hms
+  obtain ⟨_, _, ms, hms, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, mod, hmod, rfl⟩ := h
+  refine decode_encode _ (decodeMessages_ne_nil _ _ hms) ?_
+  intro hsome
+  cases mod with
+  | none => cases hsome
+  | some xs =>
+    injection hsome with hxs
+    subst hxs
+    exact decodeModalities_ne_empty _ _ hmod rfl
 
 /-- **The request as bytes is the reference printer's**: `encodeBytes r` is exactly the bytes of `print (encode r)` (from `printBytes_eq`), so everything proved of the printed request holds of these bytes. -/
 theorem Request.encodeBytes_eq (r : Request) : r.encodeBytes = ⟨(LeanJson.print r.encode).toArray⟩ := LeanJson.printBytes_eq r.encode
@@ -468,6 +570,7 @@ theorem encodeMessage_content_text (m : RequestMessage) (t : String) (ht : msgTe
   | system c => simp [msgText] at ht; subst ht; simp [encodeMessage, get, lookup, go]
   | developer c => simp [msgText] at ht; subst ht; simp [encodeMessage, get, lookup, go]
   | user c => simp [msgText] at ht; subst ht; simp [encodeMessage, get, lookup, go]
+  | userParts ps => simp [msgText] at ht
   | assistant c cs =>
     simp only [msgText] at ht
     cases c with
@@ -487,6 +590,7 @@ theorem encodeMessageMarked_content (m : RequestMessage) (t : String) (ht : msgT
   | system c => simp [msgText] at ht; subst ht; simp [encodeMessageMarked, get, lookup, go]
   | developer c => simp [msgText] at ht; subst ht; simp [encodeMessageMarked, get, lookup, go]
   | user c => simp [msgText] at ht; subst ht; simp [encodeMessageMarked, get, lookup, go]
+  | userParts ps => simp [msgText] at ht
   | assistant c cs =>
     simp only [msgText] at ht
     cases c with
@@ -507,6 +611,7 @@ theorem markedText?_plain (m : RequestMessage) : markedText? (get (encodeMessage
   | system c => simp [encodeMessage, get, lookup, go, markedText?_str]
   | developer c => simp [encodeMessage, get, lookup, go, markedText?_str]
   | user c => simp [encodeMessage, get, lookup, go, markedText?_str]
+  | userParts ps => simp [encodeMessage, get, lookup, go, markedText?_map_encodeContentPart]
   | assistant c cs =>
     cases c with
     | none =>
@@ -519,12 +624,18 @@ theorem markedText?_plain (m : RequestMessage) : markedText? (get (encodeMessage
       | cons x xs => simp [encodeMessage, orNullStr, get, lookup, go, markedText?_str]
   | tool i c => simp [encodeMessage, get, lookup, go, markedText?_str]
 
-/-- A message can carry a marker exactly when it carries a text. -/
-theorem markable_iff (m : RequestMessage) : markable m = true ↔ ∃ t, msgText m = some t := by
-  unfold markable
-  cases msgText m with
-  | none => simp
-  | some t => exact ⟨fun _ => ⟨t, rfl⟩, fun _ => rfl⟩
+/-- A message can carry a marker when it carries a text or is `userParts` with at least one `.text` part. -/
+theorem markable_iff (m : RequestMessage) : markable m = true ↔ (∃ t, msgText m = some t) ∨ (∃ ps, m = .userParts ps ∧ ps.any ContentPart.isText = true) := by
+  cases m with
+  | userParts ps =>
+    simp only [markable, msgText, reduceCtorEq, exists_false, false_or]
+    exact ⟨fun h => ⟨ps, rfl, h⟩, fun ⟨ps', h', hp⟩ => by cases h'; exact hp⟩
+  | system c => simp [markable, msgText]
+  | developer c => simp [markable, msgText]
+  | user c => simp [markable, msgText]
+  | tool _ c => simp [markable, msgText]
+  | assistant c _ =>
+    cases c <;> simp [markable, msgText]
 
 /-! #### The encoding, message by message -/
 
@@ -720,6 +831,9 @@ theorem carriesMarker_encodeMessage (m : RequestMessage) : carriesMarker (encode
   | system c => simp [encodeMessage, get, lookup, go]
   | developer c => simp [encodeMessage, get, lookup, go]
   | user c => simp [encodeMessage, get, lookup, go]
+  | userParts ps =>
+    have hnone : (List.map encodeContentPart ps).any partHasMarker = false := any_partHasMarker_encodeContentPart ps
+    simp [encodeMessage, get, lookup, go, hnone]
   | assistant c cs =>
     cases c with
     | none =>
@@ -732,12 +846,30 @@ theorem carriesMarker_encodeMessage (m : RequestMessage) : carriesMarker (encode
       | cons x xs => simp [encodeMessage, orNullStr, get, lookup, go]
   | tool i c => simp [encodeMessage, get, lookup, go]
 
+/-- A `encodePartsMarked` list carries a marker iff the parts list has at least one `.text` part. -/
+theorem any_partHasMarker_encodePartsMarked : ∀ (ps : List ContentPart),
+    (encodePartsMarked ps).any partHasMarker = ps.any ContentPart.isText
+  | [] => rfl
+  | p :: ps => by
+    unfold encodePartsMarked
+    cases h : ps.any ContentPart.isText
+    · simp only [Bool.false_eq_true, ↓reduceIte]
+      cases p with
+      | text c =>
+        simp [partHasMarker, cacheControl, get, lookup, go, isNull, ContentPart.isText, h]
+      | imageUrl u d =>
+        simp [partHasMarker_encodeContentPart, ContentPart.isText, any_partHasMarker_encodePartsMarked ps, h]
+      | inputAudio d f =>
+        simp [partHasMarker_encodeContentPart, ContentPart.isText, any_partHasMarker_encodePartsMarked ps, h]
+    · simp only [↓reduceIte, List.any_cons, partHasMarker_encodeContentPart, Bool.false_or, h, Bool.or_true]
+      rw [any_partHasMarker_encodePartsMarked ps, h]
+
 /-- A message written with the marker carries one (its content is the one-part array, whose part has `cache_control`). -/
 theorem carriesMarker_encodeMessageMarked (m : RequestMessage) (t : String) (ht : msgText m = some t) :
     carriesMarker (encodeMessageMarked m) = true := by
   unfold carriesMarker
   rw [encodeMessageMarked_content m t ht]
-  simp [markedContent, cacheControl, get, lookup, go, isNull]
+  simp [markedContent, cacheControl, partHasMarker, get, lookup, go, isNull]
 
 /-- **A message written by `encodeMessageAt` carries a marker exactly when its message can**: the marker goes where the message has text, and nowhere else. -/
 theorem carriesMarker_encodeMessageAt (m : RequestMessage) : carriesMarker (encodeMessageAt m) = markable m := by
@@ -745,8 +877,9 @@ theorem carriesMarker_encodeMessageAt (m : RequestMessage) : carriesMarker (enco
   | false => rw [encodeMessageAt_eq m hm]; exact carriesMarker_encodeMessage m
   | true =>
     rw [encodeMessageAt_marked m hm]
-    obtain ⟨t, ht⟩ := (markable_iff m).1 hm
-    exact carriesMarker_encodeMessageMarked m t ht
+    rcases (markable_iff m).1 hm with ⟨t, ht⟩ | ⟨ps, rfl, hp⟩
+    · exact carriesMarker_encodeMessageMarked m t ht
+    · simp [carriesMarker, encodeMessageMarked, get, lookup, go, any_partHasMarker_encodePartsMarked, hp]
 
 /-- A list of plain encodings carries no marker, so the count of marked messages among them is zero. -/
 theorem countP_encodeMessage_zero (ms : List RequestMessage) : (ms.map encodeMessage).countP carriesMarker = 0 := by
@@ -790,8 +923,8 @@ theorem encodeWith_at_most_one_marker (r : Request) (cacheAt : Option Nat) (vs :
 
 /-! #### Reading a marked body back -/
 
-/-- The marked message decodes to the message it was written from, when that message can carry the marker. -/
-theorem decodeReqMessage_encodeMessageMarked (m : RequestMessage) (hm : markable m = true) :
+/-- The marked message decodes to the message it was written from, when that message has text and can carry the marker. -/
+theorem decodeReqMessage_encodeMessageMarked (m : RequestMessage) (t : String) (ht : msgText m = some t) :
     decodeReqMessage (encodeMessageMarked m) = .ok m := by
   cases m with
   | system c =>
@@ -801,14 +934,13 @@ theorem decodeReqMessage_encodeMessageMarked (m : RequestMessage) (hm : markable
     simp [encodeMessageMarked, markedContent, cacheControl, markedText?, decodeReqMessage, decodeContentStr,
       reqStr, get, lookup, go, Functor.map, Except.map]
   | user c =>
-    simp [encodeMessageMarked, markedContent, cacheControl, markedText?, decodeReqMessage, decodeContentStr,
-      reqStr, get, lookup, go, Functor.map, Except.map]
+    simp [encodeMessageMarked, markedContent, cacheControl, markedText?, decodeReqMessage, decodeUserContent,
+      reqStr, get, lookup, go]
+  | userParts ps => simp [msgText] at ht
   | tool i c =>
     simp [encodeMessageMarked, markedContent, cacheControl, markedText?, decodeReqMessage, decodeContentStr,
       reqStr, get, lookup, go, bind, Except.bind, pure, Except.pure]
   | assistant c cs =>
-    rw [markable_iff] at hm
-    obtain ⟨t, ht⟩ := hm
     simp only [msgText] at ht
     cases c with
     | none => simp at ht
@@ -828,31 +960,26 @@ theorem decodeReqMessage_encodeMessageMarked (m : RequestMessage) (hm : markable
 theorem firstMarkedFrom_plain : ∀ (k : Nat) (ms : List RequestMessage), firstMarkedFrom k (ms.map encodeMessage) = none
   | k, [] => rfl
   | k, m :: ms => by
-    show (match markedText? (get (encodeMessage m) "content") with
-      | some _ => some k
-      | none => firstMarkedFrom (k + 1) (ms.map encodeMessage)) = none
-    rw [markedText?_plain, firstMarkedFrom_plain (k + 1) ms]
+    show (if carriesMarker (encodeMessage m) then some k else firstMarkedFrom (k + 1) (ms.map encodeMessage)) = none
+    simp [carriesMarker_encodeMessage, firstMarkedFrom_plain (k + 1) ms]
 
 /-- Reading a list from index `k`, the first marked message of a list that is plain everywhere except at position `i` is at `k + i`. -/
 theorem firstMarkedFrom_set : ∀ (k : Nat) (ws : List Value) (w : Value) (i : Nat),
-    (∀ v ∈ ws, markedText? (get v "content") = none) → markedText? (get w "content") ≠ none → i < ws.length →
+    (∀ v ∈ ws, carriesMarker v = false) → carriesMarker w = true → i < ws.length →
     firstMarkedFrom k (ws.set i w) = some (k + i)
   | k, [], w, i, _, _, h => by simp at h
   | k, x :: xs, w, 0, hw, hw', _ => by
-    simp only [List.set_cons_zero, firstMarkedFrom]
-    cases hm : markedText? (get w "content") with
-    | none => exact absurd hm hw'
-    | some t => rfl
+    simp [List.set_cons_zero, firstMarkedFrom, hw']
   | k, x :: xs, w, i + 1, hw, hw', h => by
-    have hx : markedText? (get x "content") = none := hw x (by simp)
-    have hxs : ∀ v ∈ xs, markedText? (get v "content") = none := fun v hv => hw v (by simp [hv])
+    have hx : carriesMarker x = false := hw x (by simp)
+    have hxs : ∀ v ∈ xs, carriesMarker v = false := fun v hv => hw v (by simp [hv])
     have hi : i < xs.length := by
       have := h
       simp only [List.length_cons] at this
       omega
     have ih : firstMarkedFrom (k+1) (xs.set i w) = some (k+1+i) := firstMarkedFrom_set (k+1) xs w i hxs hw' hi
     rw [show (x :: xs).set (i+1) w = x :: xs.set i w from rfl]
-    simp only [firstMarkedFrom, hx, ih]
+    simp only [firstMarkedFrom, hx, Bool.false_eq_true, ↓reduceIte, ih]
     rw [show k + 1 + i = k + (i + 1) from by omega]
 
 /-- The marker request read from a body with no marker is none. -/
@@ -865,17 +992,16 @@ theorem markerAt_encodeWith_none (r : Request) : Request.markerAt (r.encodeWith 
 theorem markerAt_encodeWith_some (r : Request) (i : Nat) (m : RequestMessage) (t : String)
     (h : r.messages[i]? = some m) (ht : msgText m = some t) : Request.markerAt (r.encodeWith (some i)) = some i := by
   have hlt : i < r.messages.length := (List.getElem?_eq_some_iff.1 h).1
-  have hm : markable m = true := (markable_iff m).2 ⟨t, ht⟩
-  have hcontent : get (encodeMessageAt m) "content" = markedContent t := encodeMessageAt_content m t hm ht
-  have hmarked : markedText? (get (encodeMessageAt m) "content") ≠ none := by
-    rw [hcontent, markedText?_markedContent]; simp
+  have hm : markable m = true := (markable_iff m).2 (Or.inl ⟨t, ht⟩)
+  have hmarked : carriesMarker (encodeMessageAt m) = true := by
+    rw [carriesMarker_encodeMessageAt, hm]
   have hlen : i < (r.messages.map encodeMessage).length := by
     rw [List.length_map]; exact hlt
   simp only [Request.markerAt, Request.encodeWith_messages_some, encodeMessagesFrom_lt i _ m h]
   rw [firstMarkedFrom_set 0 _ _ i (by
         intro v hv
         obtain ⟨m', -, rfl⟩ := List.mem_map.1 hv
-        exact markedText?_plain m') hmarked hlen]
+        exact carriesMarker_encodeMessage m') hmarked hlen]
   simp
 
 /-! #### Concrete cases: the shape on the wire, and the witnesses that the hypotheses can hold -/
@@ -982,7 +1108,7 @@ theorem decodeContentStr_two_parts_refused :
 /-- The codec of a marked message, applied: the marked message decodes to the message it was written from. -/
 theorem decodeReqMessage_encodeMessageMarked_witness :
     decodeReqMessage (encodeMessageMarked (.user "hi")) = .ok (.user "hi") :=
-  decodeReqMessage_encodeMessageMarked _ rfl
+  decodeReqMessage_encodeMessageMarked _ "hi" rfl
 
 /-- `lastMarkable`'s corollaries, applied to a hand-built conversation `[user, tool, assistant-calls]`: the index is `1`, the message there can carry a marker, and the message at the **next** index — which
 exists, an assistant turn of calls only — cannot; and a list of assistant calls only has `lastMarkable` `none`. -/
@@ -1008,5 +1134,62 @@ theorem encodeWith_at_most_one_marker_witness :
 theorem decodeContentStr_marked_witness :
     decodeContentStr (.obj [("content", markedContent "hi")]) "content" = .ok "hi" := by
   simp [decodeContentStr, markedContent, cacheControl, markedText?, get, lookup, go]
+
+/-! ### Multimodal content parts, cache-marker preservation, and modalities -/
+
+/-- Text-only preservation: `encodeWith r none = r.encode` for every request (including `userParts` and `modalities`). -/
+theorem encodeWith_none_byte_identical (r : Request) : r.encodeBytesWith none = r.encodeBytes := by
+  simp [Request.encodeBytesWith, Request.encodeBytes, encodeWith_none]
+
+/-- Absent `modalities` (`none` or `some []`) is omitted from the encoded request object. -/
+theorem encode_modalities_omitted (r : Request) (h : r.modalities = none ∨ r.modalities = some []) :
+    get r.encode "modalities" = .null := by
+  have g := encode_get_modalities r
+  rcases h with h1 | h2
+  · simp [h1, normModalities, orNull] at g; exact g
+  · simp [h2, normModalities, orNull] at g; exact g
+
+/-- Absent `detail` (`none`) is omitted from an encoded `image_url` part's `image_url` object. -/
+theorem encodeContentPart_imageUrl_no_detail (u : String) :
+    get (get (encodeContentPart (.imageUrl u none)) "image_url") "detail" = .null := by
+  simp [encodeContentPart, opt, get, lookup, go]
+
+/-- `encodePartsMarked` attaches `cache_control` to the last `.text` part, or leaves parts identical to `ps.map encodeContentPart` when there is no `.text` part. -/
+theorem encodePartsMarked_no_text : ∀ (ps : List ContentPart),
+    ps.any ContentPart.isText = false → encodePartsMarked ps = ps.map encodeContentPart
+  | [], _ => rfl
+  | p :: ps, h => by
+    simp only [List.any_cons, Bool.or_eq_false_iff] at h
+    obtain ⟨hp, hps⟩ := h
+    unfold encodePartsMarked
+    simp only [hps, Bool.false_eq_true, ↓reduceIte, List.map_cons]
+    cases p with
+    | text c => simp [ContentPart.isText] at hp
+    | imageUrl u d => simp [encodePartsMarked_no_text ps hps]
+    | inputAudio d f => simp [encodePartsMarked_no_text ps hps]
+
+/-- `RequestMessage.user` encoding is byte-identical: a plain string `content`. -/
+theorem encodeMessage_user_byte_identical (c : String) :
+    LeanJson.printBytes (encodeMessage (.user c)) =
+      LeanJson.printBytes (.obj [("role", .str "user"), ("content", .str c)]) := rfl
+
+set_option maxRecDepth 8000 in
+/-- Golden vector: `[text, inputAudio, imageUrl]` + `modalities: ["text"]`, plus absent `detail` and `cacheAt` targeting `userParts`. -/
+theorem golden_multimodal_vector :
+    let parts : List ContentPart :=
+      [.text "Analyze", .inputAudio "AAAA" "wav", .imageUrl "https://example.com/a.png" none]
+    let r : Request :=
+      { model := "gpt-4o"
+      , messages := [.userParts parts]
+      , modalities := some ["text"] }
+    String.fromUTF8! ⟨(LeanJson.print r.encode).toArray⟩ =
+      "{\"model\":\"gpt-4o\",\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"Analyze\"},{\"type\":\"input_audio\",\"input_audio\":{\"data\":\"AAAA\",\"format\":\"wav\"}},{\"type\":\"image_url\",\"image_url\":{\"url\":\"https://example.com/a.png\"}}]}],\"modalities\":[\"text\"]}" ∧
+    String.fromUTF8! ⟨(LeanJson.print (r.encodeWith (some 0))).toArray⟩ =
+      "{\"model\":\"gpt-4o\",\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"Analyze\",\"cache_control\":{\"type\":\"ephemeral\"}},{\"type\":\"input_audio\",\"input_audio\":{\"data\":\"AAAA\",\"format\":\"wav\"}},{\"type\":\"image_url\",\"image_url\":{\"url\":\"https://example.com/a.png\"}}]}],\"modalities\":[\"text\"]}" ∧
+    String.fromUTF8! ⟨(LeanJson.print (encodeMessage (.userParts [.inputAudio "AAAA" "wav", .imageUrl "https://example.com/a.png" (some "high")]))).toArray⟩ =
+      "{\"role\":\"user\",\"content\":[{\"type\":\"input_audio\",\"input_audio\":{\"data\":\"AAAA\",\"format\":\"wav\"}},{\"type\":\"image_url\",\"image_url\":{\"url\":\"https://example.com/a.png\",\"detail\":\"high\"}}]}" ∧
+    encodeMessageAt (.userParts [.inputAudio "AAAA" "wav", .imageUrl "https://example.com/a.png" none]) =
+      encodeMessage (.userParts [.inputAudio "AAAA" "wav", .imageUrl "https://example.com/a.png" none]) := by
+  refine ⟨rfl, rfl, rfl, rfl⟩
 
 end VbmLlm.OpenAI

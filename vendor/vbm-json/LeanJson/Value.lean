@@ -1,3 +1,5 @@
+module
+
 /-! # `LeanJson.Value`: the JSON value, and the byte alphabet
 
 Imports nothing but `Init`, like every module under `LeanJson/`. The type is built so that every inhabitant is a legal JSON value (no side proofs to carry):
@@ -6,6 +8,8 @@ Imports nothing but `Init`, like every module under `LeanJson/`. The type is bui
 - **strings are `String`**: a sequence of Unicode scalar values, so a lone surrogate or invalid UTF-8 cannot be represented (policy `policy-no-lone-surrogates-no-invalid-utf8`);
 - **objects are ordered key/value lists**, duplicates kept in input order (policy `policy-duplicate-keys-kept-in-order`). -/
 namespace LeanJson
+
+@[expose] public section
 
 /-- The input and output of every codec function is a list of bytes (the reference is a specification, not the fast code). -/
 abbrev Bytes := List UInt8
@@ -47,6 +51,8 @@ def depthList : List Value → Nat
 def depthMembers : List (String × Value) → Nat
   | [] => 0
   | (_, v) :: ms => max v.depth (depthMembers ms)
+end
+
 end
 
 end LeanJson

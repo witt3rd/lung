@@ -1,4 +1,7 @@
-import LeanJson.Compat.Print
+module
+
+public import LeanJson.Compat.Print
+public meta import LeanJson.Compat.Print
 /-! # `LeanJson.Compat.Parse`: `Json.parse`, the toolchain's accept/refuse decisions (Init only)
 
 `Json.parse : String → Except String Json` decides exactly as the toolchain's `Lean.Json.parse` does (`Lean/Data/Json/Parser.lean`), step for step: whitespace is tab, newline, carriage return, space;
@@ -16,6 +19,8 @@ Differences, all listed: (1) the error TEXT: the toolchain's is `offset N: messa
 (2) The input is held as an array of characters and the recursion is by fuel (`4 * size + 4`, each level and each element spends one step, so it never runs out on a text that is a value; the fuel is what makes the functions
 total, not `partial`). (3) Nothing else is intended; the differential suite of `LeanJsonProofs/CompatDiff.lean` (a differential run, not a theorem) compares accept/refuse and the value on 250+ texts. -/
 namespace LeanJson.Compat
+
+@[expose] public section
 
 namespace JsonNumber
 /-- Shift left: the toolchain's `shiftl` (the mantissa is padded, the exponent subtracted in `Nat`). -/
@@ -231,4 +236,6 @@ def parse (s : String) : Except String Json :=
 #guard (parse "01").toOption.isNone
 
 end Json
+end
+
 end LeanJson.Compat

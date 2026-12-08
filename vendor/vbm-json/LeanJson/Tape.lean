@@ -1,5 +1,7 @@
-import LeanJson.Print
-import LeanJson.Parse
+module
+
+public import LeanJson.Print
+public import LeanJson.Parse
 /-! # `LeanJson.Tape`: the flat tape, and the one function the C ABI calls (`vbm_json_parse_tape`)
 
 The tape is the `Value` flattened in document order, so that a caller in any language reads it with no knowledge of Lean's object layout. It is built here, in Lean, and the C edge
@@ -16,6 +18,8 @@ The tape is the `Value` flattened in document order, so that a caller in any lan
 Where a string is already in the input without escapes, a later slice may point into the input instead (the ABI does not promise either); today every text is copied into the text region.
 The layout is proved (`encValue_layout`, `LeanJsonProofs/Layout.lean`); the open claim is the reader; the tests in `scripts/test_abi.sh` read the tape back and compare it with the reference's canonical form. -/
 namespace LeanJson
+
+@[expose] public section
 
 /-- The word `w`, little-endian: the definition of the layout (eight pushes). The code runs `pushWordFast`, equal to it (`pushWordFast_eq`, `LeanJsonProofs/Tape.lean`). -/
 def pushWord (b : ByteArray) (w : UInt64) : ByteArray :=
@@ -303,5 +307,7 @@ def runT : Nat → ByteArray → Nat → Bool → TapeBuf → FStack → Nat →
 /-- The fused parser: the tape of `parseTape`, without the `Value`: the bytes are `parseTape`'s on every input (`parseTapeFast_eq`). It is the fallback of the export `vbm_json_parse_tape`, `LeanJson.parseTapeSimd` (`LeanJsonSimd/ParseSimd.lean`, equal to it: `parseTapeSimd_eq`). -/
 def parseTapeFast (a : ByteArray) : ByteArray :=
   runT (a.size + 2) a (skipWsA a 0) false ⟨.empty, .empty⟩ .nil maxDepth
+
+end
 
 end LeanJson

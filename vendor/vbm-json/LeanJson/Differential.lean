@@ -1,12 +1,16 @@
-import LeanJson.Parse
-import LeanJson.Vectors
-import LeanJson.Tape
+module
+
+public import LeanJson.Parse
+public import LeanJson.Vectors
+public import LeanJson.Tape
 /-! # `LeanJson.Differential`: the fast parser against the reference, row by row
 
 The check that stood alone before the refinement proof existed and stays as its executable cross-check (the proof is `LeanJsonProofs/Fast.lean`): for every input of the shared
 vector sets (the exhaustive enumeration of every byte string up to a length over the 12-byte alphabet, and the number, escape, UTF-8, depth and hand-picked sets) the fast
 parser must return exactly the reference's `Except Error Value`: the same verdict, the same error code, the same value. Not reachable from any export. -/
 namespace LeanJson
+
+@[expose] public section
 
 /-- Same verdict, same error code, same value. -/
 def sameResult : Except Error Value → Except Error Value → Bool
@@ -101,5 +105,7 @@ def mutantTapeLastByte (a : ByteArray) : ByteArray :=
 def mutantTapeStatus (a : ByteArray) : ByteArray :=
   let r := parseTapeFast a
   if r.size == 0 then r else r.set! 0 (r.get! 0 + 1)
+
+end
 
 end LeanJson

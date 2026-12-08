@@ -1,5 +1,7 @@
-import LeanJson.Grammar
-import LeanJson.Policy
+module
+
+public import LeanJson.Grammar
+public import LeanJson.Policy
 /-! # `LeanJson.Reference`: the slow reference parser, read straight off the grammar
 
 One function per nonterminal of `Grammar.lean`, in the same order, each deterministic: the next byte decides the alternative. It is a specification of the
@@ -7,6 +9,8 @@ verdict, not the code that ships: it is slow (lists), recursive, and total by **
 (each array or object spends one; at zero the verdict is `Error.depth`, reported as soon as it is seen, before any later syntax error). `LeanJsonProofs/Reference.lean`
 proves it sound and complete against the relation. Vectors are generated from `parse` and from nothing else. -/
 namespace LeanJson
+
+@[expose] public section
 
 /-- `ws`: drop leading whitespace. -/
 def skipWs : Bytes → Bytes
@@ -255,5 +259,7 @@ def parse (bs : Bytes) : Except Error Value :=
   match parseVal maxDepth (2 * bs.length + 2) (skipWs bs) with
   | .error e => .error e
   | .ok (v, r) => if (skipWs r).isEmpty then .ok v else .error .syntax
+
+end
 
 end LeanJson

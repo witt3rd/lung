@@ -15,11 +15,19 @@ One argument of the encoder is the caller's alone: the **cache marker** (`Reques
 namespace VbmLlm.OpenAI
 open LeanJson
 
-/-- A message of the conversation: text content only (an array of content parts is not modelled). -/
+/-- A multimodal content part of a `user` message: text, an image URL (with optional `detail`), or base64-encoded input audio. -/
+inductive ContentPart where
+  | text (content : String)
+  | imageUrl (url : String) (detail : Option String := none)
+  | inputAudio (data : String) (format : String)
+  deriving DecidableEq, Repr
+
+/-- A message of the conversation: text content, or a multimodal `user` content-part array (`userParts`). -/
 inductive RequestMessage where
   | system (content : String)
   | developer (content : String)
   | user (content : String)
+  | userParts (parts : List ContentPart)
   /-- the assistant's text (absent when the turn is only calls) and its tool calls, as the provider sent them -/
   | assistant (content : Option String) (toolCalls : List ToolCall)
   /-- the answer to the call `callId` -/
@@ -59,6 +67,8 @@ structure Request where
   topP : Option Number := none
   /-- the model's own reasoning level (`max`, `xhigh`, `high`, `medium`, `low`, `minimal`, `none`, or another word the provider's model list allows): an opaque string -/
   reasoningEffort : Option String := none
+  /-- output modalities requested (omitted when `none` or empty) -/
+  modalities : Option (List String) := none
   deriving Repr
 
 /-! ### A count as a number lexeme -/
@@ -92,10 +102,16 @@ def orNullStr : Option String → Value
   | none => .null
   | some s => .str s
 
+def encodeContentPart : ContentPart → Value
+  | .text c => .obj [("type", .str "text"), ("text", .str c)]
+  | .imageUrl u d => .obj [("type", .str "image_url"), ("image_url", .obj (("url", .str u) :: opt "detail" .str d []))]
+  | .inputAudio d f => .obj [("type", .str "input_audio"), ("input_audio", .obj [("data", .str d), ("format", .str f)])]
+
 def encodeMessage : RequestMessage → Value
   | .system c => .obj [("role", .str "system"), ("content", .str c)]
   | .developer c => .obj [("role", .str "developer"), ("content", .str c)]
   | .user c => .obj [("role", .str "user"), ("content", .str c)]
+  | .userParts ps => .obj [("role", .str "user"), ("content", .arr (ps.map encodeContentPart))]
   | .assistant c [] => .obj (("role", .str "assistant") :: opt "content" .str c [])
   | .assistant c cs => .obj (("role", .str "assistant") :: ("content", orNullStr c) :: [("tool_calls", .arr (cs.map encodeToolCall))])
   | .tool i c => .obj [("role", .str "tool"), ("tool_call_id", .str i), ("content", .str c)]
@@ -122,16 +138,24 @@ at all: a hint that cannot be honoured is dropped, never refused, and never a re
 
 The marker word and the shape are the convention's, not ours: nothing here looks at a model or a provider name. -/
 
-/-- The text a message carries; `none` for an assistant message whose turn is only tool calls (and so has no `content` to carry a marker). -/
+/-- Whether a content part is a `.text` part. -/
+def ContentPart.isText : ContentPart → Bool
+  | .text _ => true
+  | _ => false
+
+/-- The text a message carries (excluding `userParts`, which carries a list of parts); `none` for an assistant message whose turn is only tool calls or `userParts`. -/
 def msgText : RequestMessage → Option String
   | .system c => some c
   | .developer c => some c
   | .user c => some c
+  | .userParts _ => none
   | .assistant c _ => c
   | .tool _ c => some c
 
-/-- **Whether a message can carry the cache marker**: the marker sits on a content part, so only a message with text can carry one. A caller asks it of each message, or takes the index `lastMarkable` gives. -/
-def markable (m : RequestMessage) : Bool := (msgText m).isSome
+/-- **Whether a message can carry the cache marker**: the marker sits on a text content part, so a message with text or a `userParts` message containing at least one `.text` part can carry one. -/
+def markable : RequestMessage → Bool
+  | .userParts ps => ps.any ContentPart.isText
+  | m => (msgText m).isSome
 
 /-- **The index of the last message that can carry the cache marker**: `none` when no message can (the empty list, or one of assistant calls only). The message at that index is markable and no later one is. -/
 def lastMarkable : List RequestMessage → Option Nat
@@ -159,13 +183,24 @@ def markedText? : Value → Option String
      | _, _, _ => none)
   | _ => none
 
-/-- An encoded message with its content as the one-part marked array (`markedContent <its text>`): every other member is the one `encodeMessage` writes. Only a message that can carry a marker is written
-this way: `encodeMessageAt` writes a message with no text exactly as `encodeMessage` does, never through this function (the one difference for such a message is `"content": null`, which this shape replaces
-with the marked array, and there is no text to carry). -/
+/-- Whether a JSON value represents a part with a `cache_control` marker. -/
+def partHasMarker (p : Value) : Bool := !(isNull (get p "cache_control"))
+
+/-- Encode a content-part list with `cache_control: {"type": "ephemeral"}` attached to the last `.text` part, or identical to `ps.map encodeContentPart` if there is no `.text` part. -/
+def encodePartsMarked : List ContentPart → List Value
+  | [] => []
+  | p :: ps =>
+    if ps.any ContentPart.isText then encodeContentPart p :: encodePartsMarked ps
+    else match p with
+      | .text c => .obj [("type", .str "text"), ("text", .str c), ("cache_control", cacheControl)] :: ps.map encodeContentPart
+      | _ => encodeContentPart p :: encodePartsMarked ps
+
+/-- An encoded message with its content marked (`markedContent <its text>` for text messages, or `encodePartsMarked` for `userParts` attaching the marker to the last `.text` part): every other member is the one `encodeMessage` writes. -/
 def encodeMessageMarked : RequestMessage → Value
   | .system c => .obj [("role", .str "system"), ("content", markedContent c)]
   | .developer c => .obj [("role", .str "developer"), ("content", markedContent c)]
   | .user c => .obj [("role", .str "user"), ("content", markedContent c)]
+  | .userParts ps => .obj [("role", .str "user"), ("content", .arr (encodePartsMarked ps))]
   | .assistant c cs =>
     .obj (("role", .str "assistant") :: ("content", (match c with | none => .null | some t => markedContent t)) ::
       (match cs with | [] => [] | _ => [("tool_calls", .arr (cs.map encodeToolCall))]))
@@ -183,6 +218,11 @@ def encodeMessagesFrom : Option Nat → List RequestMessage → List Value
     (match fuel with | some 0 => encodeMessageAt m | _ => encodeMessage m) ::
       encodeMessagesFrom (match fuel with | some (k + 1) => some k | _ => none) ms
 
+/-- Normalise `modalities`: `none` and `some []` both omit the member. -/
+def normModalities : Option (List String) → Option (List String)
+  | none | some [] => none
+  | some ms => some ms
+
 /-- **Encode a request with a cache marker request**: `cacheAt` is the index of the one message to mark, `none` for no marker (the encoding is then exactly `Request.encode`'s). -/
 def Request.encodeWith (r : Request) (cacheAt : Option Nat) : Value :=
   .obj (("model", .str r.model) :: ("messages", .arr (encodeMessagesFrom cacheAt r.messages)) ::
@@ -190,7 +230,8 @@ def Request.encodeWith (r : Request) (cacheAt : Option Nat) : Value :=
     (opt "tool_choice" encodeToolChoice r.toolChoice (opt "parallel_tool_calls" .bool r.parallelToolCalls (opt "stream" .bool r.stream
       (opt "stream_options" (fun b => .obj [("include_usage", .bool b)]) r.includeUsage (opt "max_completion_tokens" (fun n => .num (natNumber n)) r.maxCompletionTokens
         (opt "max_tokens" (fun n => .num (natNumber n)) r.maxTokens (opt "temperature" .num r.temperature (opt "top_p" .num r.topP
-          (opt "reasoning" encodeReasoning r.reasoningEffort []))))))))))
+          (opt "reasoning" encodeReasoning r.reasoningEffort
+            (opt "modalities" (fun ms => .arr (ms.map .str)) (normModalities r.modalities) [])))))))))))
 
 /-- **The request with the marker as bytes, in one call**: the printed `encodeWith`, written straight into one buffer by `LeanJson.printBytes` (`encodeBytesWith_eq` says it is the bytes of the reference
 printer, as `encodeBytes_eq` does for `encodeBytes`). -/
@@ -199,7 +240,7 @@ def Request.encodeBytesWith (r : Request) (cacheAt : Option Nat) : ByteArray := 
 /-- Whether an encoded message carries a cache marker in its `content` (an array with a part that has a `cache_control` member). -/
 def carriesMarker (v : Value) : Bool :=
   match get v "content" with
-  | .arr parts => parts.any (fun p => !(isNull (get p "cache_control")))
+  | .arr parts => parts.any partHasMarker
   | _ => false
 
 /-- **Encode a request**: the members in a fixed order, absent ones left out. -/
@@ -209,7 +250,8 @@ def Request.encode (r : Request) : Value :=
     (opt "tool_choice" encodeToolChoice r.toolChoice (opt "parallel_tool_calls" .bool r.parallelToolCalls (opt "stream" .bool r.stream
       (opt "stream_options" (fun b => .obj [("include_usage", .bool b)]) r.includeUsage (opt "max_completion_tokens" (fun n => .num (natNumber n)) r.maxCompletionTokens
         (opt "max_tokens" (fun n => .num (natNumber n)) r.maxTokens (opt "temperature" .num r.temperature (opt "top_p" .num r.topP
-          (opt "reasoning" encodeReasoning r.reasoningEffort []))))))))))
+          (opt "reasoning" encodeReasoning r.reasoningEffort
+            (opt "modalities" (fun ms => .arr (ms.map .str)) (normModalities r.modalities) [])))))))))))
 
 /-- **The request as bytes, in one call**: the printed `encode`, written straight into one buffer by `LeanJson.printBytes` (no list of bytes: `encodeBytes_eq` says it is the bytes of the reference printer). -/
 def Request.encodeBytes (r : Request) : ByteArray := LeanJson.printBytes r.encode
@@ -256,6 +298,39 @@ def decodeContentStr (o : Value) (k : String) : Except Fault String :=
     | some t => .ok t
     | none => .error { path := [.key k], kind := .wrongType .string }
 
+/-- Decode one multimodal content part (`text`, `image_url`, or `input_audio`). -/
+def decodeContentPart (v : Value) : Except Fault ContentPart :=
+  match v with
+  | .obj _ =>
+    match reqStr v "type" with
+    | .ok "text" => ContentPart.text <$> reqStr v "text"
+    | .ok "image_url" => do
+      let img ← reqObj v "image_url"
+      let url ← underStep (.key "image_url") (reqStr img "url")
+      let detail ← underStep (.key "image_url") (optStr img "detail")
+      pure (.imageUrl url detail)
+    | .ok "input_audio" => do
+      let aud ← reqObj v "input_audio"
+      let data ← underStep (.key "input_audio") (reqStr aud "data")
+      let fmt ← underStep (.key "input_audio") (reqStr aud "format")
+      pure (.inputAudio data fmt)
+    | .ok other => .error { path := [.key "type"], kind := .unsupported other }
+    | .error e => .error e
+  | _ => .error (Fault.here (.wrongType .object))
+
+/-- Decode a user message's `content`: a string, a one-part marked text array (backwards-compatible with `RequestMessage.user`), or a multimodal content-part array (`RequestMessage.userParts`). -/
+def decodeUserContent (o : Value) (k : String) : Except Fault RequestMessage :=
+  match get o k with
+  | .null => .error { path := [.key k], kind := .missing }
+  | .str s => .ok (.user s)
+  | .arr xs =>
+    match markedText? (.arr xs) with
+    | some t => .ok (.user t)
+    | none =>
+      if xs.any partHasMarker then .error { path := [.key k], kind := .wrongType .string }
+      else RequestMessage.userParts <$> underStep (.key k) (decodeEach decodeContentPart xs 0)
+  | _ => .error { path := [.key k], kind := .wrongType .string }
+
 /-- An optional `content` (an assistant message's): absent or `null` is no text, a string or the one-part marked text array is the text each carries, anything else is refused as not a string. -/
 def optContentStr (o : Value) (k : String) : Except Fault (Option String) :=
   match get o k with
@@ -272,7 +347,7 @@ def decodeReqMessage (v : Value) : Except Fault RequestMessage :=
     match reqStr v "role" with
     | .ok "system" => RequestMessage.system <$> decodeContentStr v "content"
     | .ok "developer" => RequestMessage.developer <$> decodeContentStr v "content"
-    | .ok "user" => RequestMessage.user <$> decodeContentStr v "content"
+    | .ok "user" => decodeUserContent v "content"
     | .ok "assistant" => do
       let c ← optContentStr v "content"
       let cs ← decodeCalls v
@@ -324,9 +399,7 @@ def decodeMessages (v : Value) : Except Fault (List RequestMessage) :=
 def firstMarkedFrom : Nat → List Value → Option Nat
   | _, [] => none
   | i, m :: ms =>
-    (match markedText? (get m "content") with
-     | some _ => some i
-     | none => firstMarkedFrom (i + 1) ms)
+    if carriesMarker m then some i else firstMarkedFrom (i + 1) ms
 
 /-- **The cache marker request a request body carries**: the index of the marked message, `none` when it carries none. Read from the body, beside `Request.decode`, which reads the messages. -/
 def Request.markerAt (v : Value) : Option Nat :=
@@ -353,6 +426,14 @@ def decodeReasoning (v : Value) : Except Fault (Option String) :=
   | .obj ms => underStep (.key "reasoning") (optStr (.obj ms) "effort")
   | _ => .error { path := [.key "reasoning"], kind := .wrongType .object }
 
+/-- `modalities`: absent or `null` is `none`; an empty array is `none` (normalised); otherwise an array of strings. -/
+def decodeModalities (v : Value) : Except Fault (Option (List String)) :=
+  match get v "modalities" with
+  | .null => .ok none
+  | .arr [] => .ok none
+  | .arr xs => some <$> underStep (.key "modalities") (decodeEach (fun x => match x with | .str s => .ok s | _ => .error (Fault.here (.wrongType .string))) xs 0)
+  | _ => .error { path := [.key "modalities"], kind := .wrongType .array }
+
 def Request.decodeBody (v : Value) : Except Fault Request := do
   let model ← reqStr v "model"
   let messages ← decodeMessages v
@@ -366,7 +447,8 @@ def Request.decodeBody (v : Value) : Except Fault Request := do
   let temperature ← optNum v "temperature"
   let topP ← optNum v "top_p"
   let reasoningEffort ← decodeReasoning v
-  pure { model, messages, tools, toolChoice, parallelToolCalls, stream, includeUsage, maxCompletionTokens, maxTokens, temperature, topP, reasoningEffort }
+  let modalities ← decodeModalities v
+  pure { model, messages, tools, toolChoice, parallelToolCalls, stream, includeUsage, maxCompletionTokens, maxTokens, temperature, topP, reasoningEffort, modalities }
 
 /-- **Decode a request.** -/
 def Request.decode (v : Value) : Except Fault Request :=

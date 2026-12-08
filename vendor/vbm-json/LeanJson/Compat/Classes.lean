@@ -1,10 +1,14 @@
-import LeanJson.Compat.Value
+module
+
+public import LeanJson.Compat.Value
 /-! # `LeanJson.Compat.Classes`: `ToJson` / `FromJson` and their instances (Init only)
 
 The classes and instances of the toolchain's `Lean.Data.Json.FromToJson`, for `Json`, `JsonNumber`, `Unit`, `Bool`, `Nat`, `Int`, `String`, `Option`, `List`, `Array` and pairs; plus
 `Json.getObjValAs?` and `Json.opt`. Same decisions as the toolchain. One difference: the toolchain's error text for a mismatched array, unit, pair or `Empty` embeds the
 printed value (`... got '{j}'`); printing is the next slice, so here the text stops before the value (`expected JSON array`, `expected {} to decode Unit`, `expected pair`). -/
 namespace LeanJson.Compat
+
+@[expose] public section
 
 class FromJson (α : Type) where
   fromJson? : Json → Except String α
@@ -112,4 +116,6 @@ example : (mkObj [("k", toJson (4 : Nat))]).getObjValAs? (Option Nat) "z" = .ok 
 example : (fromJson? (toJson true) : Except String Nat) = .error "Natural number expected" := by rfl
 
 end Json
+end
+
 end LeanJson.Compat

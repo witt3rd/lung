@@ -1,4 +1,6 @@
-import LeanJson.Grammar
+module
+
+public import LeanJson.Grammar
 /-! # `LeanJson.Struct`: the structural index, as a byte-at-a-time machine (the specification of stage 1 of the bit-parallel parser)
 
 `docs/perf/simd-plan.md`. The bit-parallel stage 1 (`LeanJson.Stage1`, proved against this file) classifies 64 bytes at a time into one mask of the *structural* positions; stage 2 walks those positions instead of scanning
@@ -15,6 +17,8 @@ The state after: `esc` is `c = \` and not `esc`; `str` flips on `q`; `scal` is `
 Two decisions that shape the code and are worth the owner's attention: both quotes of a string are indexed (stage 2 reads a string's extent from the index), and escapes are tracked outside strings too (a backslash outside a
 string is a syntax error that stage 2 sees as a scalar token and rejects; this is what the word-parallel kernel computes without a branch). -/
 namespace LeanJson
+
+@[expose] public section
 
 /-- `{ } [ ] : ,`. -/
 @[inline] def isOp (c : UInt8) : Bool := c == 0x7B || c == 0x7D || c == 0x5B || c == 0x5D || c == 0x3A || c == 0x2C
@@ -51,5 +55,7 @@ def isStruct (a : ByteArray) (k : Nat) : Bool := (sStep (sAt a k) (byteD a k)).2
 
 /-- The structural index: the positions of the structural bytes, in order. -/
 def specIndex (a : ByteArray) : List Nat := (List.range a.size).filter (isStruct a)
+
+end
 
 end LeanJson

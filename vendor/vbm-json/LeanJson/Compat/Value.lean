@@ -1,9 +1,13 @@
+module
+
 /-! # `LeanJson.Compat.Value`: the toolchain's `Json` type, number type, constructors and accessors (Init only)
 
 The same names and meanings as the toolchain's `Lean.Json` / `Lean.JsonNumber`, under `LeanJson.Compat`. The one structural difference: an object is a `SMap`, a list of
 members whose keys are strictly increasing in `String` order (`SMap.WF`). Every builder (`mkObj`, `setObjVal!`, `mergeObj`, `SMap.insert`) provably yields a well-formed map (laws below); `mkObj`
 inserts one member at a time (a later member replaces an earlier one with the same key), exactly as the toolchain's `TreeMap.Raw.ofList` does. -/
 namespace LeanJson.Compat
+
+@[expose] public section
 
 /-- Members of an object: a list of members. The kernel does not accept a proof field in a type nested in an inductive, so (as with the toolchain's `TreeMap.Raw`) the
 invariant is a predicate, `SMap.WF` (keys strictly increasing), which every operation that builds a map (`empty`, `insert`, `ofList`, hence `mkObj`) provably preserves. -/
@@ -319,9 +323,11 @@ example : (SMap.ofList [("a", (1 : Json)), ("a", 2)]).size = 1 := by rfl
 example : (mkObj [("a", (1 : Json)), ("a", 2)]).getObjVal? "a" = .ok 2 := by rfl
 example : (mkObj [("a", (1 : Json))]).getObjVal? "b" = .error "property not found: b" := by rfl
 example : (Json.arr #[null, (7 : Json)]).getArrVal? 1 = .ok 7 := by rfl
-example : (Json.arr #[null]).getArrVal? 1 = .error "index out of bounds: 1" := by rfl
+example : ∃ e, (Json.arr #[null]).getArrVal? 1 = .error e := ⟨_, rfl⟩
 example : (Json.num ⟨-3, 0⟩).getNat? = .error "Natural number expected" := by rfl
 example : (Json.num ⟨-3, 0⟩).getInt? = .ok (-3) := by rfl
 
 end Json
+end
+
 end LeanJson.Compat

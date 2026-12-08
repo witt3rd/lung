@@ -1,10 +1,14 @@
-import LeanJson.Value
+module
+
+public import LeanJson.Value
 /-! # `LeanJson.Print`: the printer
 
 The compact form: no whitespace, `e` for the exponent with no `+`, strings escaped minimally (`\"`, `\\`, `\b \f \n \r \t`, other controls as lowercase `\u00xx`, everything else as UTF-8;
 `/` and DEL are not escaped). Specified in the same terms as the grammar: `LeanJsonProofs/Print.lean` proves its output is derivable and that the reference reads it back. The byte-equality of this
 form with `Lean.Json.compress` (policy `print-reproduces-lean-compress`) is a one-time differential run, not a theorem. -/
 namespace LeanJson
+
+@[expose] public section
 
 def digitByte (d : Digit) : UInt8 := UInt8.ofNat (0x30 + d.val)
 
@@ -65,6 +69,8 @@ def printMembers : List (String × Value) → Bytes
   | [] => []
   | [(k, v)] => printString k ++ 0x3A :: print v
   | (k, v) :: ms => printString k ++ 0x3A :: print v ++ 0x2C :: printMembers ms
+end
+
 end
 
 end LeanJson

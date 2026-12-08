@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.3.0 — 2026-12-08
+
+- Added typed multimodal `VbmLlm.OpenAI.ContentPart` (`text | imageUrl | inputAudio`), `RequestMessage.userParts`, and optional `Request.modalities` with cache-marker interaction and byte-identical text-only preservation proofs (`880c20d`).
+
 ## 0.2.0
 
 - The library is released from the family repository (`lib/vbm-llm`), where its gate, its areas and its signed `vbm-llm/vX.Y.Z` tags now live. It requires `vbm-json` by the relative path `../vbm-json` (released as 0.2.1, with `vbm-simd` 0.2.0): the tree this tag records for its dependencies is a released one. The specification and the proofs are unchanged; the old standalone repository is archived.

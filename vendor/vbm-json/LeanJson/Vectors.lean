@@ -1,5 +1,7 @@
-import LeanJson.Print
-import LeanJson.Reference
+module
+
+public import LeanJson.Print
+public import LeanJson.Reference
 /-! # `LeanJson.Vectors`: the shared test vectors, `vbm-json-vectors-1`
 
 Every row is computed by the REFERENCE (`parse`) and the printer, and by nothing else: the fast parser, the C artifact and every binding are checked against these rows, never the
@@ -7,6 +9,8 @@ other way round. A row is one JSON object per line: `set`, `id`, `input` (hex of
 `Error` name) for `err`. Sets: `enum` (every byte string up to a length over a 12-byte alphabet), `number`, `escape`, `utf8`, `depth`, `misc`. Pure functions only (`Init`);
 the executable `vectors/Main.lean` writes the files. -/
 namespace LeanJson
+
+@[expose] public section
 
 structure Row where
   set : String
@@ -90,5 +94,7 @@ def allRows (enumN : Nat) : List Row :=
 def fnv1a (bs : ByteArray) : UInt64 := bs.foldl (fun h b => (h ^^^ b.toUInt64) * 0x100000001b3) 0xcbf29ce484222325
 
 def hex64 (h : UInt64) : String := hex ((List.range 8).reverse.map fun i => (h >>> (UInt64.ofNat (8 * i))).toUInt8)
+
+end
 
 end LeanJson

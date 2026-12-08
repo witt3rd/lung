@@ -1,4 +1,6 @@
-import LeanJson.Tape
+module
+
+public import LeanJson.Tape
 /-! # `LeanJson.PrintBytes`: the byte printer
 
 `printBytes v` is the compact form of `v` (`print v`, `LeanJson/Print.lean`) as a `ByteArray`, written straight into one buffer: no list of the output, no intermediate string, a buffer pushed byte by byte
@@ -6,6 +8,8 @@ import LeanJson.Tape
 `escapeString a` is the quoted, escaped JSON string of the UTF-8 text `a` (what `printString` writes for the string `a` encodes): an encoder that already holds a string as bytes builds an object around it with this.
 What is escaped is the printer's policy (`printScalar`), unchanged: `"` `\` the controls below 0x20 (`\b \f \n \r \t` or `\u00xx`); every other byte, `/` and DEL included, goes through. -/
 namespace LeanJson
+
+@[expose] public section
 
 /-- One byte of the UTF-8 of a string, as the printer writes it. A byte of a multi-byte sequence is at least 0x80: it passes through. (`printScalar`, byte by byte: `printChar_flatMap`, `LeanJsonProofs/PrintBytes.lean`.) -/
 def escByte (x : UInt8) : Bytes :=
@@ -64,5 +68,7 @@ end
 
 /-- The compact form of `v`, as bytes. -/
 def printBytes (v : Value) : ByteArray := pushVal (ByteArray.emptyWithCapacity 256) v
+
+end
 
 end LeanJson

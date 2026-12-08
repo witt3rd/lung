@@ -329,7 +329,9 @@ def main (args : List String) : IO UInt32 := do
     let rwant ← IO.FS.readFile (rp.withExtension "expect")
     if (rwant ++ "x") == (← decodeRequestFile rp) || !rwant.startsWith "ok\n" then IO.eprintln "vbm-llm-vectors: the request check cannot fail (or the first request is not read)"; return 1
     let img ← decodeRequestFile (dir / "openai-chat-request" / "002-image-input.json")
-    if !img.startsWith "error\n" then IO.eprintln "vbm-llm-vectors: a message with content parts was not refused"; return 1
+    if !img.startsWith "ok\n" then IO.eprintln "vbm-llm-vectors: the multimodal image-input request was not decoded"; return 1
+    let badpart ← decodeRequestFile (dir / "openai-chat-request" / "116-second-message-refused.json")
+    if !badpart.startsWith "error\n" then IO.eprintln "vbm-llm-vectors: a malformed content part was not refused"; return 1
     -- the cache marker: a marked body keeps its marker in the canonical encoding (the check can fail: the same body written with no marker request differs)
     let mk ← decodeRequestFile (dir / "openai-chat-request" / "020-cache-marker-user.json")
     if !mk.startsWith "ok\n" || (mk.splitOn "cache_control").length < 2 then IO.eprintln "vbm-llm-vectors: the cache marker was dropped from a marked request"; return 1

@@ -316,12 +316,15 @@ void lean_initialize_runtime_module(void) {}
 /* `ByteArray.empty` (an Init constant: the only one the closure reads), initialised by initialize_Init as the real one is. An unresolved data symbol would silently read address 0, so
  * scripts/build_wasm.sh links WITHOUT --allow-undefined: any other Init constant the closure grows to need is a link error, not garbage. */
 lean_object *l_ByteArray_empty;
-lean_object *initialize_Init(uint8_t builtin) {
+lean_object *runtime_initialize_Init(uint8_t builtin) {
   (void)builtin;
-  l_ByteArray_empty = lean_alloc_sarray(1, 0, 0);
-  lean_mark_persistent(l_ByteArray_empty);
+  if (!l_ByteArray_empty) {
+    l_ByteArray_empty = lean_alloc_sarray(1, 0, 0);
+    lean_mark_persistent(l_ByteArray_empty);
+  }
   return lean_io_result_mk_ok(lean_box(0));
 }
+lean_object *initialize_Init(uint8_t builtin) { return runtime_initialize_Init(builtin); }
 void lean_io_mark_end_initialization(void) {}
 
 /* ---- the host's view ---- */

@@ -471,6 +471,7 @@ theorem plain_content (m : RequestMessage) (t : String) (ht : msgText m = some t
   | system c => simp [msgText] at ht; subst ht; simp [encodeMessage, VbmLlm.get, VbmLlm.lookup, VbmLlm.go]
   | developer c => simp [msgText] at ht; subst ht; simp [encodeMessage, VbmLlm.get, VbmLlm.lookup, VbmLlm.go]
   | user c => simp [msgText] at ht; subst ht; simp [encodeMessage, VbmLlm.get, VbmLlm.lookup, VbmLlm.go]
+  | userParts _ => simp [msgText] at ht
   | assistant c cs =>
     simp only [msgText] at ht
     cases c with
@@ -493,6 +494,7 @@ theorem marked_content (m : RequestMessage) (t : String) (ht : msgText m = some 
     | system c => simp [msgText] at ht; subst ht; simp [encodeMessageMarked, VbmLlm.get, VbmLlm.lookup, VbmLlm.go]
     | developer c => simp [msgText] at ht; subst ht; simp [encodeMessageMarked, VbmLlm.get, VbmLlm.lookup, VbmLlm.go]
     | user c => simp [msgText] at ht; subst ht; simp [encodeMessageMarked, VbmLlm.get, VbmLlm.lookup, VbmLlm.go]
+    | userParts _ => simp [msgText] at ht
     | assistant c cs =>
       simp only [msgText] at ht
       cases c with
@@ -507,11 +509,16 @@ theorem marked_content (m : RequestMessage) (t : String) (ht : msgText m = some 
   simp [markedContent, cacheControl, markedText?, VbmLlm.get, VbmLlm.lookup, VbmLlm.go]
 
 /-- **A message can carry a marker exactly when it has text** (the library's `markable` reads `msgText`). -/
-theorem markable_iff (m : RequestMessage) : markable m = true ↔ ∃ t, msgText m = some t := by
-  unfold markable
-  cases msgText m with
-  | none => simp
-  | some t => exact ⟨fun _ => ⟨t, rfl⟩, fun _ => rfl⟩
+theorem markable_iff (m : RequestMessage) :
+    markable m = true ↔ (∃ t, msgText m = some t) ∨ (∃ ps, m = .userParts ps ∧ ps.any ContentPart.isText = true) := by
+  cases m with
+  | userParts ps => simp [markable, msgText]
+  | system c => simp [markable, msgText]
+  | developer c => simp [markable, msgText]
+  | user c => simp [markable, msgText]
+  | assistant c cs =>
+    cases c <;> simp [markable, msgText]
+  | tool i c => simp [markable, msgText]
 
 /-- A message that can carry a marker is written with it; a message that cannot is written plainly (the library's `encodeMessageAt`). -/
 theorem messageAt_marked (m : RequestMessage) (h : markable m = true) : encodeMessageAt m = encodeMessageMarked m :=
