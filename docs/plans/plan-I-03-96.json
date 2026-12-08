@@ -1,0 +1,89 @@
+{
+  "initiative_id": "64e3d2f6-51b9-4263-880b-0726c9aa12e9",
+  "initiative_slug": "I-03",
+  "assessment": {
+    "current_state": "Offline ClosureGate measurements on main (95344dd) show: (1) The `i03-model-call-stats-part-2-v2 -> i03-model-call-stats-part-1-v2` dependency deadlock is obsolete on main: `spec/LungSpec/ModelCallPlan.lean` (000640a) and `impl/Lung/ModelCall.lean` (858abb1) already landed under `-retry-part-1-retry` / `-retry-part-2`; (2) Three 0-deciding floors are ready to bank immediately: `lung-agent` (3874 vs 4018 floor, -144, 0 deciding, 99.18% share), `lung-orchestrate` (359 vs 377 floor, -18, 0 deciding, 99.75% share), and `lung-telemetry` (163 vs 213 floor, -50, 0 deciding, 99.79% share); `lung-dispatch` is at 8869 vs 8889 floor (-20, 0 deciding, 92.79% share); (3) In `lung-agent`, unheld handler mass remains in `Lung.Roles` (397), `Lung.Interp` (291), `Lung.ModelCall` (270), `Lung.Http` (170), `Lung.Instructions` (106), `Lung.Jnl` (100), and `Lung.Native` (89), while `Lung.CoreMain` (1488) and `Lung.Memory` (221) are held by I-12.",
+    "rationale": "Per AGENTS.md (spec-first, proofs over tests, generic/open-source) and decision 0064 (absolute unspecified-mass floor), wave 96 remediates the stale `i03-model-call-stats-part-2-v2 -> i03-model-call-stats-part-1-v2` deadlock by creating fresh unblocked `-v3` verification/cleanup items (or banking the already-achieved ModelCall reduction), banks the three newly improved 0-deciding floors (`lung-agent` 4018 -> <=3874, `lung-orchestrate` 377 -> <=359, `lung-telemetry` 213 -> <=163), and burns down unheld handler mass in `lung-agent` while strictly avoiding every file held by active waves (I-06, I-07, I-08, I-09, I-11, I-12, I-13, I-14, I-15, I-19, I-20).",
+    "priorities": "P0 (deadlock remediation + floor banking): (1) `i03-bank-lung-agent-floor-96`: bank improved 0-deciding `lung-agent` floor (4018 -> <=3874) in `scripts/scoreboard/lung-agent.txt`; (2) `i03-bank-lung-orchestrate-floor-96`: bank improved 0-deciding `lung-orchestrate` floor (377 -> <=359) in `scripts/scoreboard/lung-orchestrate.txt`; (3) `i03-bank-lung-telemetry-floor-96`: bank improved 0-deciding `lung-telemetry` floor (213 -> <=163) in `scripts/scoreboard/lung-telemetry.txt`; (4) `i03-model-call-stats-part-1-v3` (deps=[]): add missing `ModelCallPlan` non-vacuity/edge-case theorems in `spec/LungSpec/ModelCallPlan.lean` to unblock `-v2` deadlock chain; (5) `i03-model-call-stats-part-2-v3` (deps=[`i03-model-call-stats-part-1-v3`]): audit and tighten remaining 270 handler mass in `impl/Lung/ModelCall.lean`. P1 (unheld handler burn-down in lung-agent): (6) `i03-roles-io-to-spec-96`: move `Roles` `openQueue`/`gateFromEnv`/`inboxFor`/`printMetrics` wrappers into `spec/LungSpec/RolesRead.lean` with theorems (shrink `Lung.Roles` 397 handler mass); (7) `i03-native-render-decode-to-spec-96`: move `Native.render`/`parseData`/`streamReply`/`plainReply`/`decodeReply` wiring into `spec/LungSpec/NativeTools.lean` with theorems (shrink `Lung.Native` 89 handler mass); (8) `i03-instructions-hooks-to-spec-96`: move `Instructions` default-arg wrappers (`foundSkills`, `orientation`) into `spec/LungSpec/InstructionsPlan.lean` with theorems (shrink `Lung.Instructions` 106 handler mass).",
+    "risks": "All 8 items are strictly file-disjoint and avoid every file held by active initiatives (I-06..I-20). Because `createPlannedItemSql` uses `ON CONFLICT (project_id, slug) DO NOTHING`, fresh `-v3` slugs ensure `lung-steward` creates clean `ready` items and a valid `lung.item_deps` edge while the stale `-v2` items remain inert until pruned. All items are offline-verifiable via `lake env lean --run scripts/ClosureGate.lean`, `lake build`, `lung-check`, and `scripts/scoreboard.sh --selftest`."
+  },
+  "items": [
+    {
+      "slug": "i03-bank-lung-agent-floor-96",
+      "title": "Scores (I-03): bank improved 0-deciding lung-agent unspecified-mass floor (4018 -> <=3874) in scripts/scoreboard/lung-agent.txt",
+      "files": [
+        "scripts/scoreboard/lung-agent.txt"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i03-bank-lung-orchestrate-floor-96",
+      "title": "Scores (I-03): bank improved 0-deciding lung-orchestrate unspecified-mass floor (377 -> <=359) in scripts/scoreboard/lung-orchestrate.txt",
+      "files": [
+        "scripts/scoreboard/lung-orchestrate.txt"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i03-bank-lung-telemetry-floor-96",
+      "title": "Scores (I-03): bank improved 0-deciding lung-telemetry unspecified-mass floor (213 -> <=163) in scripts/scoreboard/lung-telemetry.txt",
+      "files": [
+        "scripts/scoreboard/lung-telemetry.txt"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i03-model-call-stats-part-1-v3",
+      "title": "Scores (I-03, G2, deadlock remediation): add remaining ModelCallPlan adapter theorems and witnesses to spec/LungSpec/ModelCallPlan.lean",
+      "files": [
+        "spec/LungSpec/ModelCallPlan.lean"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i03-model-call-stats-part-2-v3",
+      "title": "Scores (I-03, G2, deadlock remediation): wire remaining ModelCall helpers in impl/Lung/ModelCall.lean to LungSpec.ModelCallPlan (shrink 270 handler mass)",
+      "files": [
+        "impl/Lung/ModelCall.lean"
+      ],
+      "deps": [
+        "i03-model-call-stats-part-1-v3"
+      ],
+      "priority": 0
+    },
+    {
+      "slug": "i03-roles-io-to-spec-96",
+      "title": "Scores (I-03): move Roles openQueue/gateFromEnv/inboxFor/printMetrics wrappers into LungSpec.RolesRead with theorems (shrink lung-agent 397 handler mass)",
+      "files": [
+        "spec/LungSpec/RolesRead.lean",
+        "impl/Lung/Roles.lean"
+      ],
+      "deps": [],
+      "priority": 1
+    },
+    {
+      "slug": "i03-native-render-decode-to-spec-96",
+      "title": "Scores (I-03): move Native render/parseData/streamReply/plainReply/decodeReply helpers into LungSpec.NativeTools with theorems (shrink lung-agent 89 handler mass)",
+      "files": [
+        "spec/LungSpec/NativeTools.lean",
+        "impl/Lung/Native.lean"
+      ],
+      "deps": [],
+      "priority": 1
+    },
+    {
+      "slug": "i03-instructions-hooks-to-spec-96",
+      "title": "Scores (I-03): move Instructions default-arg wrappers into LungSpec.InstructionsPlan with theorems (shrink lung-agent 106 handler mass)",
+      "files": [
+        "spec/LungSpec/InstructionsPlan.lean",
+        "impl/Lung/Instructions.lean"
+      ],
+      "deps": [],
+      "priority": 1
+    }
+  ]
+}
