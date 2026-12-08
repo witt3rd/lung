@@ -3,9 +3,10 @@ import Lung.ModelCall
 import LungSpec.InterpStep
 /-! # The interpreter (decision 0007)
 
-Thin I/O port binding over `LungSpec.InterpStep`: `mkInterpHooks`, `onlyIfM`, `dieM`,
-`rebuildWith`, and `runGateH`/`moneyStepH`/`drivePortsH`/`driveH` hold all hook-bundle assembly,
-wrappers, and step orchestration; this module only binds `Env` and OS/process primitives. -/
+Thin I/O port binding over `LungSpec.InterpStep`: `InterpStatsAdapter`, `ioDie`, `ioRebuild`,
+`ioInterpHooksWithStats`, `ioDriveWithStats`, `onlyIfM`, and `runGateH`/`moneyStepH`/`drivePortsH`
+hold all `Stats` update helpers, `IO` wrappers, hook-bundle assembly, and step orchestration; this
+module only binds `Env` fields and `Stats` accessors. -/
 open LungSpec LungSpec.System
 
 namespace Lung.Interp
@@ -16,13 +17,23 @@ abbrev onlyIf {α : Type} : Bool → IO α → α → IO α :=
 
 /-- The simulated process death after the `n`th recorded event (`crashAfter`: the test hook). -/
 abbrev die : Nat → IO Unit :=
-  LungSpec.InterpStep.dieM IO.eprintln IO.Process.exit
+  LungSpec.InterpStep.ioDie
+
+private abbrev statsAdapter :
+    LungSpec.InterpStep.InterpStatsAdapter Stats VbmLlm.OpenAI.Usage VbmLlm.Amount where
+  tools := Stats.tools
+  setTools := fun s t => { s with tools := t }
+  gateMs := Stats.gateMs
+  setGateMs := fun s ms => { s with gateMs := ms }
+  lastUsage := Stats.lastUsage
+  lastReported := Stats.lastReported
 
 private abbrev hooks (e : Env) :
     LungSpec.InterpStep.InterpHooks IO
       Lung.Py.Sandbox Lung.Verifier.Cfg Lung.Ports.ToolPort Lung.InboxPort.Backend
       VbmLlm.OpenAI.Usage VbmLlm.Amount Lung.Spend.Ctx (IO.Ref (Option String)) :=
-  LungSpec.InterpStep.ioInterpHooks
+  LungSpec.InterpStep.ioInterpHooksWithStats
+    statsAdapter
     e.sandbox
     e.gate
     e.inbox
@@ -42,14 +53,10 @@ private abbrev hooks (e : Env) :
     e.calls
     e.tools
     e.stats
-    (fun t x => { x with tools := x.tools.merge t })
     e.pump
-    pumpId
     e.seen
     e.reminders
     e.reported
-    Stats.lastUsage
-    Stats.lastReported
     Lung.Native.render
     Lung.Spend.recentText
     e.money
@@ -59,7 +66,6 @@ private abbrev hooks (e : Env) :
     e.stop
     (callModel e)
     (note e)
-    (fun ms x => { x with gateMs := x.gateMs + ms })
 
 /-- Perform a run's end as the spec decided it (`LungSpec.InterpStep.applyEndH`). -/
 abbrev applyEnd (e : Env) (report : IO.Ref (Option String)) (r : Option (Option LungSpec.Entry × String)) : IO Unit :=
@@ -93,12 +99,46 @@ abbrev moneyStep (e : Env) (h : Host) (report : IO.Ref (Option String)) (evs : L
 abbrev afterCall (e : Env) (h' : Host) (req : LlmReq) (evs : List SEvent) : IO (List (SEvent × Option String)) :=
   LungSpec.InterpStep.afterCallH (hooks e) h' req evs
 
-/-- Run the host loop to quiescence (`LungSpec.InterpStep.driveH`). -/
+/-- Run the host loop to quiescence (`LungSpec.InterpStep.ioDriveWithStats`). -/
 abbrev drive (p : Profile) (e : Env) (h : Host) (report : IO.Ref (Option String)) : IO Turn :=
-  LungSpec.InterpStep.driveH (hooks e) p h report
+  LungSpec.InterpStep.ioDriveWithStats
+    statsAdapter
+    e.sandbox
+    e.gate
+    e.inbox
+    e.lim.spend
+    e.lim.admitCap
+    e.intent
+    e.replyEnds
+    e.session
+    e.outcomes
+    e.crashAfter
+    e.journal
+    Lung.Jnl.Journal.append
+    Lung.Py.Sandbox.strike
+    e.store
+    (put e)
+    (excerpt e)
+    e.calls
+    e.tools
+    e.stats
+    e.pump
+    e.seen
+    e.reminders
+    e.reported
+    Lung.Native.render
+    Lung.Spend.recentText
+    e.money
+    Lung.Spend.afterReply
+    Lung.Spend.usageOf
+    e.persisted
+    e.stop
+    (callModel e)
+    (note e)
+    p h report
 
 /-- The state a journal holds: its limits, the stored texts, and the machine replayed over the recorded events. -/
 abbrev rebuild : Array Lung.Jnl.Entry → Except String (Lung.Limits × Array String × List SEvent × List String) :=
-  LungSpec.InterpStep.rebuildWith Lung.Limits.ofJson
+  LungSpec.InterpStep.ioRebuild Lung.Limits.ofJson
 
 end Lung.Interp
