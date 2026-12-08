@@ -2,9 +2,11 @@
   import {
     GatewayClient,
     GatewayError,
+    type BlackboardEntryRow,
     type ChatSessionRow,
     type ChatTraceEvent,
     type ChatUsage,
+    type PresenceSessionRow,
   } from "./gateway";
   import Conversation from "./agent-elements/Conversation.svelte";
   import Message from "./agent-elements/Message.svelte";
@@ -88,6 +90,11 @@
   let pendingUserText = $state<string | null>(null);
   let lastSeedId = $state<number | null>(null);
   let activeContextLabel = $state<string | null>(null);
+  let presenceSessions = $state.raw<PresenceSessionRow[]>([]);
+  let blackboardEntries = $state.raw<BlackboardEntryRow[]>([]);
+  let presenceError = $state<string | null>(null);
+  let presenceTimer: ReturnType<typeof setInterval> | null = null;
+  let refreshingPresence = false;
 
   const usageSummary = $derived.by((): ChatUsage => {
     let promptTokens = 0;
@@ -187,6 +194,46 @@
     }
     return "Working on your question…";
   });
+
+  function stopPresencePoll() {
+    if (presenceTimer !== null) {
+      clearInterval(presenceTimer);
+      presenceTimer = null;
+    }
+  }
+
+  async function refreshPresenceOnce(scope = selectedScope, sessionId = activeSessionId) {
+    if (refreshingPresence) return;
+    refreshingPresence = true;
+    try {
+      const res = await client.presence({
+        project: scope || undefined,
+        session_id: sessionId || undefined,
+      });
+      if (scope !== selectedScope) return;
+      presenceSessions = res.data.sessions;
+      blackboardEntries = res.data.blackboard;
+      presenceError = null;
+    } catch (err) {
+      presenceError = err instanceof GatewayError ? `${err.code}: ${err.message}` : null;
+    } finally {
+      refreshingPresence = false;
+    }
+  }
+
+  function presenceStatusClass(status: PresenceSessionRow["status"]): string {
+    if (status === "active") return "ready";
+    if (status === "paused") return "warn";
+    if (status === "ended") return "blocked";
+    return "queued";
+  }
+
+  function blackboardKindClass(kind: BlackboardEntryRow["kind"]): string {
+    if (kind === "alert") return "failure";
+    if (kind === "focus" || kind === "handoff") return "insight";
+    if (kind === "status") return "progress";
+    return "";
+  }
 
   function closeStream() {
     if (streamSource) {
@@ -385,9 +432,21 @@
   });
 
   $effect(() => {
+    const scope = selectedScope;
+    const sessionId = activeSessionId;
+    void refreshPresenceOnce(scope, sessionId);
+    stopPresencePoll();
+    presenceTimer = setInterval(() => {
+      void refreshPresenceOnce(scope, sessionId);
+    }, 5000);
+    return () => stopPresencePoll();
+  });
+
+  $effect(() => {
     return () => {
       closeStream();
       stopPoll();
+      stopPresencePoll();
     };
   });
 </script>
@@ -483,6 +542,42 @@
 
     {#if chatError}
       <div class="banner-error" role="alert">{chatError}</div>
+    {/if}
+
+    {#if presenceSessions.length > 0 || blackboardEntries.length > 0 || presenceError}
+      <section class="companion-presence" aria-label="Live companion presence and blackboard">
+        <div class="row-between">
+          <div class="presence-badges">
+            <span class="badge insight">Presence</span>
+            {#each presenceSessions as ps (ps.presence_id)}
+              <span
+                class="badge {presenceStatusClass(ps.status)}"
+                title={ps.summary || `${ps.actor_key} (${ps.mode} · ${ps.channel})`}
+              >
+                {ps.actor_key} · {ps.mode} · {ps.status}{ps.summary ? ` — ${ps.summary}` : ""}
+              </span>
+            {/each}
+          </div>
+          {#if blackboardEntries.length > 0}
+            <span class="badge mono">{blackboardEntries.length} blackboard</span>
+          {/if}
+        </div>
+        {#if presenceError}
+          <p class="muted presence-note">{presenceError}</p>
+        {/if}
+        {#if blackboardEntries.length > 0}
+          <ul class="blackboard-list">
+            {#each blackboardEntries as entry (entry.entry_id)}
+              <li class="blackboard-item">
+                <span class="badge {blackboardKindClass(entry.kind)}">{entry.kind}</span>
+                <span class="mono blackboard-key">{entry.scope_key}/{entry.entry_key}</span>
+                <span class="blackboard-summary">{entry.summary || JSON.stringify(entry.value)}</span>
+                <span class="muted mono">v{entry.version} · {entry.author}</span>
+              </li>
+            {/each}
+          </ul>
+        {/if}
+      </section>
     {/if}
 
     <Conversation
@@ -644,6 +739,50 @@
     border: 2px solid var(--lung-semantic-progress);
     border-top-color: transparent;
     animation: steward-spin 0.8s linear infinite;
+  }
+  .companion-presence {
+    display: grid;
+    gap: 8px;
+    padding: 8px 10px;
+    background: var(--lung-surface-muted);
+    border: 1px solid var(--lung-border);
+    border-radius: 6px;
+    min-width: 0;
+  }
+  .presence-badges {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+  }
+  .presence-note {
+    margin: 0;
+    font-size: 12px;
+  }
+  .blackboard-list {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    display: grid;
+    gap: 4px;
+    min-width: 0;
+  }
+  .blackboard-item {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+    font-size: 12px;
+    min-width: 0;
+  }
+  .blackboard-key {
+    color: var(--lung-text-muted);
+  }
+  .blackboard-summary {
+    flex: 1 1 180px;
+    min-width: 0;
+    overflow-wrap: break-word;
   }
   .steward-status-text {
     min-width: 0;

@@ -30,7 +30,8 @@ export type ViewName =
   | "queue.v1"
   | "holds.v1"
   | "backlog.v1"
-  | "users.v1";
+  | "users.v1"
+  | "presence.v1";
 
 export type DomainViewName = `domain.${string}.${string}.v${number}`;
 
@@ -877,6 +878,77 @@ export interface ChatViewData {
   last_seq: number;
   events: ChatTraceEvent[];
   usage: ChatUsage;
+}
+
+export type PresenceSessionStatus = "active" | "idle" | "paused" | "ended";
+export type PresenceSessionMode = "companion" | "steward" | "worker" | "observer";
+export type BlackboardEntryKind = "note" | "focus" | "status" | "context" | "handoff" | "alert" | "artifact";
+
+export interface PresenceSessionRow {
+  presence_id: string;
+  session_id: string;
+  actor_key: string;
+  project: string | null;
+  channel: string;
+  status: PresenceSessionStatus;
+  mode: PresenceSessionMode;
+  summary: string;
+  metadata: Record<string, unknown>;
+  last_heartbeat_at_ms: number;
+  expires_at_ms: number | null;
+}
+
+export interface BlackboardEntryRow {
+  entry_id: string;
+  scope_key: string;
+  entry_key: string;
+  kind: BlackboardEntryKind;
+  value: Record<string, unknown>;
+  summary: string;
+  author: string;
+  session_id: string | null;
+  project: string | null;
+  version: number;
+  expires_at_ms: number | null;
+  updated_at_ms: number;
+}
+
+export interface PresenceViewData {
+  ok: boolean;
+  sessions: PresenceSessionRow[];
+  blackboard: BlackboardEntryRow[];
+}
+
+export interface PresenceQueryParams {
+  project?: string;
+  scope_key?: string;
+  session_id?: string;
+  limit?: number;
+}
+
+export interface PresenceUpdatePayload {
+  session_id: string;
+  actor_key?: string;
+  status?: PresenceSessionStatus;
+  mode?: PresenceSessionMode;
+  channel?: string;
+  project?: string | null;
+  summary?: string;
+  metadata?: Record<string, unknown>;
+  ttl_seconds?: number;
+}
+
+export interface BlackboardWritePayload {
+  scope_key: string;
+  entry_key: string;
+  kind?: BlackboardEntryKind;
+  value?: Record<string, unknown>;
+  summary?: string;
+  author?: string;
+  session_id?: string | null;
+  project?: string | null;
+  expected_version?: number | null;
+  ttl_seconds?: number | null;
 }
 
 export interface SendChatResult {
@@ -3350,6 +3422,72 @@ function decodeChatViewData(raw: unknown): ChatViewData {
   };
 }
 
+function decodePresenceSessionRow(raw: unknown, idx: number): PresenceSessionRow {
+  if (!isObj(raw)) throw new GatewayError(502, "decode_error", `sessions[${idx}] invalid`);
+  const status = asStr(raw.status, `sessions[${idx}].status`);
+  if (status !== "active" && status !== "idle" && status !== "paused" && status !== "ended") {
+    throw new GatewayError(502, "decode_error", `invalid presence status: ${status}`);
+  }
+  const mode = asStr(raw.mode, `sessions[${idx}].mode`);
+  if (mode !== "companion" && mode !== "steward" && mode !== "worker" && mode !== "observer") {
+    throw new GatewayError(502, "decode_error", `invalid presence mode: ${mode}`);
+  }
+  return {
+    presence_id: asStr(raw.presence_id, `sessions[${idx}].presence_id`),
+    session_id: asStr(raw.session_id, `sessions[${idx}].session_id`),
+    actor_key: asStr(raw.actor_key, `sessions[${idx}].actor_key`),
+    project: raw.project === undefined ? null : asOptStr(raw.project, `sessions[${idx}].project`),
+    channel: asStr(raw.channel, `sessions[${idx}].channel`),
+    status,
+    mode,
+    summary: typeof raw.summary === "string" ? raw.summary : "",
+    metadata: isObj(raw.metadata) ? raw.metadata : {},
+    last_heartbeat_at_ms: asNum(raw.last_heartbeat_at_ms, `sessions[${idx}].last_heartbeat_at_ms`),
+    expires_at_ms: raw.expires_at_ms === undefined ? null : asOptNum(raw.expires_at_ms, `sessions[${idx}].expires_at_ms`),
+  };
+}
+
+function decodeBlackboardEntryRow(raw: unknown, idx: number): BlackboardEntryRow {
+  if (!isObj(raw)) throw new GatewayError(502, "decode_error", `blackboard[${idx}] invalid`);
+  const kind = asStr(raw.kind, `blackboard[${idx}].kind`);
+  if (
+    kind !== "note" &&
+    kind !== "focus" &&
+    kind !== "status" &&
+    kind !== "context" &&
+    kind !== "handoff" &&
+    kind !== "alert" &&
+    kind !== "artifact"
+  ) {
+    throw new GatewayError(502, "decode_error", `invalid blackboard kind: ${kind}`);
+  }
+  return {
+    entry_id: asStr(raw.entry_id, `blackboard[${idx}].entry_id`),
+    scope_key: asStr(raw.scope_key, `blackboard[${idx}].scope_key`),
+    entry_key: asStr(raw.entry_key, `blackboard[${idx}].entry_key`),
+    kind,
+    value: isObj(raw.value) ? raw.value : {},
+    summary: typeof raw.summary === "string" ? raw.summary : "",
+    author: asStr(raw.author, `blackboard[${idx}].author`),
+    session_id: raw.session_id === undefined ? null : asOptStr(raw.session_id, `blackboard[${idx}].session_id`),
+    project: raw.project === undefined ? null : asOptStr(raw.project, `blackboard[${idx}].project`),
+    version: asNum(raw.version, `blackboard[${idx}].version`),
+    expires_at_ms: raw.expires_at_ms === undefined ? null : asOptNum(raw.expires_at_ms, `blackboard[${idx}].expires_at_ms`),
+    updated_at_ms: asNum(raw.updated_at_ms, `blackboard[${idx}].updated_at_ms`),
+  };
+}
+
+export function decodePresenceViewData(raw: unknown): PresenceViewData {
+  if (!isObj(raw)) throw new GatewayError(502, "decode_error", "presence.v1 data must be object");
+  const sessions = asArr(raw.sessions ?? [], "sessions").map((s, i) => decodePresenceSessionRow(s, i));
+  const blackboard = asArr(raw.blackboard ?? [], "blackboard").map((b, i) => decodeBlackboardEntryRow(b, i));
+  return {
+    ok: raw.ok === undefined ? true : Boolean(raw.ok),
+    sessions,
+    blackboard,
+  };
+}
+
 /** Exact integer formatting from pico-dollars (1 USD = 10^12 pico-dollars), never via float. */
 export function formatPicoUsd(pico: string | null): string {
   if (pico === null) return "—";
@@ -4757,6 +4895,38 @@ export class GatewayClient {
       throw new GatewayError(502, "decode_error", "auth-set-status response must contain principal");
     }
     return decodeAuthPrincipal(raw.principal, 0);
+  }
+
+  async presence(params?: PresenceQueryParams): Promise<ViewEnvelope<"presence.v1", PresenceViewData>> {
+    const qs = new URLSearchParams();
+    if (params?.project) qs.set("project", params.project);
+    if (params?.scope_key) qs.set("scope_key", params.scope_key);
+    if (params?.session_id) qs.set("session_id", params.session_id);
+    if (params?.limit !== undefined) qs.set("limit", String(params.limit));
+    const suffix = qs.toString() ? `?${qs.toString()}` : "";
+    const res = await fetch(`${this.baseUrl}/v1/views/presence.v1${suffix}`, {
+      headers: this.authHeaders({ Accept: "application/json" }),
+    });
+    const body = await res.json().catch(() => null);
+    if (!res.ok) {
+      const errObj = isObj(body) ? body : {};
+      throw new GatewayError(
+        res.status,
+        typeof errObj.error === "string" ? errObj.error : `http_${res.status}`,
+        typeof errObj.detail === "string" ? errObj.detail : `gateway returned ${res.status}`,
+      );
+    }
+    return decodeEnvelope(body, "presence.v1", decodePresenceViewData);
+  }
+
+  async updatePresence(payload: PresenceUpdatePayload): Promise<PresenceSessionRow> {
+    const raw = await this.postCommand("/v1/commands/presence_update", payload);
+    return decodePresenceSessionRow(raw, 0);
+  }
+
+  async writeBlackboard(payload: BlackboardWritePayload): Promise<BlackboardEntryRow> {
+    const raw = await this.postCommand("/v1/commands/blackboard_write", payload);
+    return decodeBlackboardEntryRow(raw, 0);
   }
 }
 

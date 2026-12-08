@@ -25,6 +25,8 @@ import { pathToFileURL } from 'node:url';
 
 const modUrl = pathToFileURL(path.resolve('ui/src/lib/server/edge-gateway.ts')).href;
 const { handleLungGateway, resolveAuthMe, verifySupabaseBearer } = await import(modUrl);
+const clientModUrl = pathToFileURL(path.resolve('ui/src/lib/gateway.ts')).href;
+const { GatewayClient, decodePresenceViewData } = await import(clientModUrl);
 
 let ran = 0;
 async function test(name, fn) {
@@ -714,6 +716,155 @@ await test('steward_chat_views_and_streaming_send_chat', async () => {
   assert.ok(sseText.includes('"kind":"turnEnd"'), 'expected turnEnd event in SSE');
   assert.ok(fetchUrls.some((u) => u.endsWith('/v1/openrouter/mint')), 'expected /v1/openrouter/mint');
   assert.ok(fetchUrls.some((u) => u.endsWith('/v1/openrouter/revoke')), 'expected /v1/openrouter/revoke');
+});
+
+// 12. Continuous Presence (I-21 D4): presence.v1 view, presence_update, blackboard_write + gateway.ts decodePresenceViewData
+await test('presence_v1_and_blackboard_commands', async () => {
+  const rpcCalls = [];
+  const sampleSession = {
+    presence_id: 'pres-1',
+    session_id: 'chat-pres-1',
+    actor_key: 'companion',
+    project: 'proj-a',
+    channel: 'web',
+    status: 'active',
+    mode: 'companion',
+    summary: 'Reviewing backlog',
+    metadata: { source: 'ui' },
+    last_heartbeat_at_ms: 1700000001000,
+    expires_at_ms: 1700000301000
+  };
+  const sampleEntry = {
+    entry_id: 'bb-1',
+    scope_key: 'session:chat-pres-1',
+    entry_key: 'focus',
+    kind: 'focus',
+    value: { topic: 'D4 presence' },
+    summary: 'Focusing on D4 presence UI',
+    author: 'companion',
+    session_id: 'chat-pres-1',
+    project: 'proj-a',
+    version: 2,
+    expires_at_ms: null,
+    updated_at_ms: 1700000002000
+  };
+
+  const cfg = baseCfg({
+    authenticate: approvedAuth(),
+    rpc: async (name, payload) => {
+      rpcCalls.push({ name, payload });
+      if (name === 'lung_presence_v1') {
+        return {
+          ok: true,
+          data: { ok: true, sessions: [sampleSession], blackboard: [sampleEntry] }
+        };
+      }
+      if (name === 'lung_presence_heartbeat') {
+        return { ok: true, data: sampleSession };
+      }
+      if (name === 'lung_blackboard_write') {
+        if (payload.p_expected_version === 99) {
+          return { ok: false, status: 409, detail: 'conflict: blackboard version mismatch (expected 99, actual 2)' };
+        }
+        return { ok: true, data: sampleEntry };
+      }
+      throw new Error(`unexpected rpc: ${name}`);
+    }
+  });
+
+  // GET /v1/views/presence.v1 -> envelope + GatewayClient decodePresenceViewData
+  const presRes = await handleLungGateway(
+    req('/v1/views/presence.v1?project=proj-a&scope_key=session:chat-pres-1&session_id=chat-pres-1&limit=25'),
+    cfg
+  );
+  assert.equal(presRes.status, 200);
+  const presEnv = await presRes.json();
+  assert.equal(presEnv.view, 'presence.v1');
+  assert.equal(rpcCalls[0].name, 'lung_presence_v1');
+  assert.deepEqual(rpcCalls[0].payload, {
+    p_project: 'proj-a',
+    p_scope_key: 'session:chat-pres-1',
+    p_session_id: 'chat-pres-1',
+    p_limit: 25
+  });
+  const decoded = decodePresenceViewData(presEnv.data);
+  assert.equal(decoded.ok, true);
+  assert.equal(decoded.sessions.length, 1);
+  assert.equal(decoded.sessions[0].actor_key, 'companion');
+  assert.equal(decoded.sessions[0].status, 'active');
+  assert.equal(decoded.blackboard.length, 1);
+  assert.equal(decoded.blackboard[0].kind, 'focus');
+  assert.equal(decoded.blackboard[0].version, 2);
+
+  // Fail closed on invalid status/kind in decodePresenceViewData
+  assert.throws(
+    () => decodePresenceViewData({ sessions: [{ ...sampleSession, status: 'bogus' }], blackboard: [] }),
+    /invalid presence status/
+  );
+  assert.throws(
+    () => decodePresenceViewData({ sessions: [], blackboard: [{ ...sampleEntry, kind: 'bogus' }] }),
+    /invalid blackboard kind/
+  );
+
+  // GatewayClient.presence() end-to-end against handleLungGateway
+  const origFetch = globalThis.fetch;
+  globalThis.fetch = async (input, init) => {
+    const u = typeof input === 'string' ? input : input.url;
+    const pathAndQs = u.startsWith('https://edge.test') ? u.slice('https://edge.test'.length) : u;
+    return handleLungGateway(req(pathAndQs, init), cfg);
+  };
+  try {
+    const client = new GatewayClient('https://edge.test');
+    const clientRes = await client.presence({ project: 'proj-a', session_id: 'chat-pres-1' });
+    assert.equal(clientRes.view, 'presence.v1');
+    assert.equal(clientRes.data.sessions[0].presence_id, 'pres-1');
+    assert.equal(clientRes.data.blackboard[0].entry_id, 'bb-1');
+
+    const updated = await client.updatePresence({
+      session_id: 'chat-pres-1',
+      status: 'active',
+      mode: 'companion',
+      project: 'proj-a',
+      summary: 'Reviewing backlog'
+    });
+    assert.equal(updated.session_id, 'chat-pres-1');
+
+    const written = await client.writeBlackboard({
+      scope_key: 'session:chat-pres-1',
+      entry_key: 'focus',
+      kind: 'focus',
+      summary: 'Focusing on D4 presence UI',
+      expected_version: 1
+    });
+    assert.equal(written.version, 2);
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+
+  // POST /v1/commands/presence_update validation -> 400 on invalid status
+  const badStatus = await handleLungGateway(
+    req('/v1/commands/presence_update', {
+      method: 'POST',
+      body: JSON.stringify({ session_id: 'chat-pres-1', status: 'flying' })
+    }),
+    cfg
+  );
+  assert.equal(badStatus.status, 400);
+
+  // POST /v1/commands/blackboard_write CAS conflict -> 409
+  const conflictRes = await handleLungGateway(
+    req('/v1/commands/blackboard_write', {
+      method: 'POST',
+      body: JSON.stringify({
+        scope_key: 'session:chat-pres-1',
+        entry_key: 'focus',
+        kind: 'focus',
+        expected_version: 99
+      })
+    }),
+    cfg
+  );
+  assert.equal(conflictRes.status, 409);
 });
 
 console.log(JSON.stringify({ ok: true, cases: ran }));
