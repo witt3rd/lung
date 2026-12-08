@@ -40,34 +40,7 @@
     promptPerM: string;
     completionPerM: string;
     contextK: string;
-  }
-
-  const DEDICATED_TTS_MODELS: CatalogModel[] = [
-    { id: "qwen/qwen3-tts-1.7b", name: "Qwen3 TTS 1.7B", inputModalities: ["text"], outputModalities: ["audio"], promptPerM: "", completionPerM: "", contextK: "" },
-    { id: "openai/gpt-4o-mini-tts", name: "OpenAI GPT-4o Mini TTS", inputModalities: ["text"], outputModalities: ["audio"], promptPerM: "", completionPerM: "", contextK: "" },
-    { id: "openai/tts-1", name: "OpenAI TTS-1", inputModalities: ["text"], outputModalities: ["audio"], promptPerM: "", completionPerM: "", contextK: "" },
-    { id: "openai/tts-1-hd", name: "OpenAI TTS-1 HD", inputModalities: ["text"], outputModalities: ["audio"], promptPerM: "", completionPerM: "", contextK: "" },
-    { id: "x-ai/grok-tts-2.0", name: "xAI Grok TTS 2.0", inputModalities: ["text"], outputModalities: ["audio"], promptPerM: "", completionPerM: "", contextK: "" },
-  ];
-
-  const DEDICATED_STT_MODELS: CatalogModel[] = [
-    { id: "x-ai/grok-stt-2.0", name: "xAI Grok STT 2.0", inputModalities: ["audio"], outputModalities: ["text"], promptPerM: "", completionPerM: "", contextK: "" },
-    { id: "openai/whisper-1", name: "OpenAI Whisper 1", inputModalities: ["audio"], outputModalities: ["text"], promptPerM: "", completionPerM: "", contextK: "" },
-    { id: "deepgram/nova-3", name: "Deepgram Nova 3", inputModalities: ["audio"], outputModalities: ["text"], promptPerM: "", completionPerM: "", contextK: "" },
-  ];
-
-  function voicesForTtsModel(modelId: string): string[] {
-    const m = modelId.trim().toLowerCase();
-    if (m.includes("qwen3-tts")) {
-      return ["default", "serena", "vivian", "ryan", "aiden", "uncle_fu", "dylan", "eric", "ono_anna", "sohee"];
-    }
-    if (m.includes("grok-tts")) {
-      return ["eve", "ara", "rex", "sal", "leo"];
-    }
-    if (m.includes("openai/tts") || m.includes("gpt-4o-mini-tts") || m.includes("gpt-audio")) {
-      return ["alloy", "ash", "ballad", "coral", "echo", "fable", "nova", "onyx", "sage", "shimmer"];
-    }
-    return ["default", "alloy", "nova", "echo", "shimmer"];
+    supportedVoices: string[];
   }
 
   let catalogLoaded = $state(false);
@@ -75,6 +48,15 @@
   let chatModels = $state.raw<CatalogModel[]>([]);
   let embedModels = $state.raw<CatalogModel[]>([]);
   let decisionModels = $state.raw<CatalogModel[]>([]);
+  let speechModels = $state.raw<CatalogModel[]>([]);
+  let sttModels = $state.raw<CatalogModel[]>([]);
+
+  function voicesForTtsModel(modelId: string): string[] {
+    const id = modelId.trim().toLowerCase();
+    const hit = speechModels.find((m) => m.id.toLowerCase() === id);
+    if (hit && hit.supportedVoices.length > 0) return hit.supportedVoices;
+    return ["default"];
+  }
 
   function parseCatalogList(raw: unknown): CatalogModel[] {
     if (!Array.isArray(raw)) return [];
@@ -92,6 +74,9 @@
       const pIn = Number(pricing.prompt ?? NaN);
       const pOut = Number(pricing.completion ?? NaN);
       const ctx = Number(r.context_length ?? NaN);
+      const voices = Array.isArray(r.supported_voices)
+        ? (r.supported_voices as unknown[]).filter((v): v is string => typeof v === "string" && v.trim().length > 0)
+        : [];
       out.push({
         id,
         name,
@@ -100,12 +85,13 @@
         promptPerM: Number.isFinite(pIn) && pIn > 0 ? `$${(pIn * 1_000_000).toFixed(2)}` : "",
         completionPerM: Number.isFinite(pOut) && pOut > 0 ? `$${(pOut * 1_000_000).toFixed(2)}` : "",
         contextK: Number.isFinite(ctx) && ctx > 0 ? `${Math.round(ctx / 1000)}k` : "",
+        supportedVoices: voices,
       });
     }
     return out;
   }
 
-  const CATALOG_CACHE_KEY = "lung:openrouter-catalog:v2";
+  const CATALOG_CACHE_KEY = "lung:openrouter-catalog:v3";
   const CATALOG_TTL_MS = 60 * 60 * 1000; // 1 hour
 
   async function ensureOpenRouterCatalog(force = false) {
@@ -121,6 +107,8 @@
             chatModels?: CatalogModel[];
             embedModels?: CatalogModel[];
             decisionModels?: CatalogModel[];
+            speechModels?: CatalogModel[];
+            sttModels?: CatalogModel[];
           };
           if (
             typeof cached.fetchedAt === "number" &&
@@ -131,6 +119,8 @@
             chatModels = cached.chatModels;
             embedModels = Array.isArray(cached.embedModels) ? cached.embedModels : [];
             decisionModels = Array.isArray(cached.decisionModels) ? cached.decisionModels : [];
+            speechModels = Array.isArray(cached.speechModels) ? cached.speechModels : [];
+            sttModels = Array.isArray(cached.sttModels) ? cached.sttModels : [];
             catalogLoaded = true;
             return;
           }
@@ -142,10 +132,12 @@
 
     catalogLoading = true;
     try {
-      const [mRes, eRes, dRes] = await Promise.all([
+      const [mRes, eRes, dRes, sRes, tRes] = await Promise.all([
         fetch("https://openrouter.ai/api/v1/models").catch(() => null),
         fetch("https://openrouter.ai/api/v1/embeddings/models").catch(() => null),
         fetch("https://openrouter.ai/api/v1/models?output_modalities=decisions").catch(() => null),
+        fetch("https://openrouter.ai/api/v1/models?output_modalities=speech").catch(() => null),
+        fetch("https://openrouter.ai/api/v1/models?output_modalities=transcription").catch(() => null),
       ]);
       if (mRes?.ok) {
         const j = (await mRes.json().catch(() => null)) as { data?: unknown } | null;
@@ -159,12 +151,20 @@
         const j = (await dRes.json().catch(() => null)) as { data?: unknown } | null;
         decisionModels = parseCatalogList(j?.data);
       }
+      if (sRes?.ok) {
+        const j = (await sRes.json().catch(() => null)) as { data?: unknown } | null;
+        speechModels = parseCatalogList(j?.data);
+      }
+      if (tRes?.ok) {
+        const j = (await tRes.json().catch(() => null)) as { data?: unknown } | null;
+        sttModels = parseCatalogList(j?.data);
+      }
       catalogLoaded = true;
       if (typeof localStorage !== "undefined" && chatModels.length > 0) {
         try {
           localStorage.setItem(
             CATALOG_CACHE_KEY,
-            JSON.stringify({ fetchedAt: Date.now(), chatModels, embedModels, decisionModels }),
+            JSON.stringify({ fetchedAt: Date.now(), chatModels, embedModels, decisionModels, speechModels, sttModels }),
           );
         } catch {
           // ignore storage quota errors
@@ -179,16 +179,8 @@
     const low = cls.trim().toLowerCase();
     if (low === "decision" || low === "judge") return decisionModels;
     if (low === "embedding" || low === "embed") return embedModels;
-    if (low === "tts" || low === "voice_tts") {
-      const audioOut = chatModels.filter((m) => m.outputModalities.includes("audio"));
-      const seen = new Set(DEDICATED_TTS_MODELS.map((m) => m.id));
-      return [...DEDICATED_TTS_MODELS, ...audioOut.filter((m) => !seen.has(m.id))];
-    }
-    if (low === "stt" || low === "voice_stt") {
-      const audioIn = chatModels.filter((m) => m.inputModalities.includes("audio"));
-      const seen = new Set(DEDICATED_STT_MODELS.map((m) => m.id));
-      return [...DEDICATED_STT_MODELS, ...audioIn.filter((m) => !seen.has(m.id))];
-    }
+    if (low === "tts" || low === "voice_tts" || low === "speech") return speechModels;
+    if (low === "stt" || low === "voice_stt" || low === "transcription") return sttModels;
     return chatModels;
   }
 
@@ -578,7 +570,7 @@
               <span class="muted">Loading OpenRouter model catalog…</span>
             {:else if catalogLoaded}
               <span class="muted mono">
-                OpenRouter: {chatModels.length} chat · {decisionModels.length} decision · {embedModels.length} embed (1h cache)
+                OpenRouter: {chatModels.length} chat · {decisionModels.length} decision · {speechModels.length} speech · {sttModels.length} stt · {embedModels.length} embed (1h cache)
                 <button type="button" class="btn-ghost btn-sm" onclick={() => ensureOpenRouterCatalog(true)}>↻</button>
               </span>
             {/if}
