@@ -1,0 +1,58 @@
+{
+  "initiative_id": "9593faac-65fb-422a-8df3-38287ea78f96",
+  "initiative_slug": "I-20",
+  "assessment": {
+    "current_state": "For Spire Readiness (Side A: A3 -> A4 -> A5 -> A2 -> A1), A3 (container jail: d7a7b5e, b42e932, 7e90bb0) and A4 (NDJSON streaming on lung-agent: a13a2a5, 81cc459, e3306a7) are now landed end-to-end on main. The remaining deliverables in the finite 5-deliverable checklist are A5 (host-gw), A2 (MCP client), and A1 (ACP v1), all unstarted.",
+    "rationale": "Select the next unshipped deliverable in the Spire Readiness checklist order: A5 (host-gw \u2014 HTTP tool-call gateway allowing a containerized or jailed agent to invoke declared host-side capabilities over HTTP/bearer auth without exposing host credentials or mounting host sockets into the sandbox). Decompose A5 into a tight, file-disjoint 4-item parallelizable vertical-slice DAG following decision 0081 (spec first -> parallel runtime server/host-side gateway + agent ToolPort client -> offline process-boundary tests): (1) i20-a5-host-gw-spec (deps=[]): add spec/LungSpec/HostGw.lean defining the typed HostGw request/response JSON codecs, capability allowlist & fail-closed validation, bearer auth header/token verification, and tool-port schema/argument validation (`host_gw` ToolPortM) with proved theorems and non-vacuity witnesses; (2) i20-a5-host-gw-server (deps=[i20-a5-host-gw-spec]): add the host-side HTTP gateway adapter in impl/Lung/HostGwPort.lean (plus `lung-queue host-gw` or standalone HTTP listener binding HostGw spec, executing allowlisted host commands/ports with constant-time bearer verification and failing closed on unknown capabilities or missing auth, plus offline `selfTest` auto-registered in `lung-check`); (3) i20-a5-host-gw-client (deps=[i20-a5-host-gw-spec], parallel with item 2): add the agent-side `hostGwPort` in impl/Lung/Ports.lean and wire `LUNG_HOST_GW_URL` / `LUNG_HOST_GW_TOKEN` into spec/LungSpec/RolesRead.lean, impl/Lung/Roles.lean, and impl/Lung/FlagCheck.lean (following the `dbQueryPort` pattern in `ToolPorts`/`RolesRead` so `host_gw` is registered only when configured and never leaks secrets); and (4) i20-a5-host-gw-tests (deps=[i20-a5-host-gw-server, i20-a5-host-gw-client]): add offline process-boundary tests in scripts/test_host_gw.sh exercising `lung-agent` + host-gw HTTP roundtrip against a local loopback server, bearer refusal (401), unknown-capability refusal, and invalid-JSON fail-closed exit behavior.",
+    "priorities": "P0 (A5 host-gw vertical slice): (1) i20-a5-host-gw-spec (spec/LungSpec/HostGw.lean, deps=[]); (2) i20-a5-host-gw-server (impl/Lung/HostGwPort.lean, deps=[i20-a5-host-gw-spec], parallel with item 3); (3) i20-a5-host-gw-client (impl/Lung/Ports.lean, spec/LungSpec/RolesRead.lean, impl/Lung/Roles.lean, impl/Lung/FlagCheck.lean, deps=[i20-a5-host-gw-spec], parallel with item 2). P1: (4) i20-a5-host-gw-tests (scripts/test_host_gw.sh, deps=[i20-a5-host-gw-server, i20-a5-host-gw-client]).",
+    "risks": "All 4 items have strictly disjoint file lists and avoid all files touched by active I-22 Voice Slice 4 items (pool/migrations/0050_voice_sip_pin_and_phone_link.json, ui/src/lib/gateway.ts, ui/src/lib/server/edge-gateway.ts, ui/src/lib/UsersView.svelte, cloud/channels/voice/*, scripts/test_edge_gateway.sh) as well as lakefile.lean and .land/areas.json. Note that adding spec/LungSpec/HostGw.lean and impl/Lung/HostGwPort.lean (with `def selfTest : IO UInt32`) requires no manual edits to spec/LungSpec.lean or impl/Lung/Registry.lean because scripts/gen-aggregates.sh regenerates both automatically. Keep LUNG_HOST_GW_URL and LUNG_HOST_GW_TOKEN registered as .data in FlagCheck.lean and ensure HostGwPort fails closed on missing/mismatched bearer tokens."
+  },
+  "items": [
+    {
+      "slug": "i20-a5-host-gw-spec",
+      "title": "Spire Readiness (I-20 A5): specify HostGw typed capability allowlist, bearer auth, JSON codecs, and host_gw ToolPort in spec/LungSpec/HostGw.lean",
+      "files": [
+        "spec/LungSpec/HostGw.lean"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i20-a5-host-gw-server",
+      "title": "Spire Readiness (I-20 A5): implement host-side HostGwPort HTTP/bearer capability dispatcher and offline selfTest in impl/Lung/HostGwPort.lean",
+      "files": [
+        "impl/Lung/HostGwPort.lean"
+      ],
+      "deps": [
+        "i20-a5-host-gw-spec"
+      ],
+      "priority": 0
+    },
+    {
+      "slug": "i20-a5-host-gw-client",
+      "title": "Spire Readiness (I-20 A5): wire host_gw ToolPort into Ports, RolesRead, Roles, and FlagCheck",
+      "files": [
+        "impl/Lung/Ports.lean",
+        "spec/LungSpec/RolesRead.lean",
+        "impl/Lung/Roles.lean",
+        "impl/Lung/FlagCheck.lean"
+      ],
+      "deps": [
+        "i20-a5-host-gw-spec"
+      ],
+      "priority": 0
+    },
+    {
+      "slug": "i20-a5-host-gw-tests",
+      "title": "Spire Readiness (I-20 A5): add offline process-boundary tests for host-gw HTTP roundtrip and fail-closed auth/capability refusal in scripts/test_host_gw.sh",
+      "files": [
+        "scripts/test_host_gw.sh"
+      ],
+      "deps": [
+        "i20-a5-host-gw-server",
+        "i20-a5-host-gw-client"
+      ],
+      "priority": 1
+    }
+  ]
+}
