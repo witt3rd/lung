@@ -1,0 +1,57 @@
+{
+  "initiative_id": "4d40fe35-da67-4623-83e6-c414a4442b74",
+  "initiative_slug": "I-21",
+  "assessment": {
+    "current_state": "D1 (multimodal vbm-llm v0.3.0 pinned in 36c27e48d) and D2 (local no-auth in gateway/server.ts) are landed. D3 (reply-ends-round) is landed for lung-agent chat CLI (218ac659d) and @lung/ui/server chat-runtime.ts (replyEndsTurn = true), with LUNG_REPLY_ENDS_ROUND already retired. D4 (typed presence tools + Postgres blackboard) is completely unshipped: no lung.blackboard table or RPCs exist in pool/migrations/, no PresenceBlackboard Lean spec exists, and neither chat-runtime.ts nor edge-gateway.ts/gateway/server.ts nor StewardChat.svelte exposes typed presence/blackboard tools or live presence state.",
+    "rationale": "Select D4 (typed presence tools + Postgres blackboard) as the single highest-impact unshipped vertical-slice deliverable for I-21. Decompose D4 into a 4-item file-disjoint parallel DAG: (1) Postgres schema/RPCs + proved Lean spec (`LungSpec.PresenceBlackboard`) in parallel as the contract/schema layer (two disjoint items); (2) server runtime & gateway wiring (`chat-runtime.ts`, `edge-gateway.ts`, `gateway/server.ts`) exposing typed `blackboard_read` / `blackboard_write` / `presence_heartbeat` tools and `/v1/views/presence.v1` + `/v1/commands/presence_update`; (3) UI surface (`gateway.ts` + `StewardChat.svelte`) rendering live companion presence & blackboard entries and testing it end-to-end in `scripts/test_edge_gateway.sh`.",
+    "priorities": "P0: (1) `i21-presence-blackboard-spec` (`spec/LungSpec/PresenceBlackboard.lean`) and (2) `i21-presence-blackboard-schema` (`pool/migrations/0047_presence_blackboard.json`) in parallel with zero file overlap. P1: (3) `i21-presence-tools-runtime` (`ui/src/lib/server/chat-runtime.ts`, `ui/src/lib/server/edge-gateway.ts`, `gateway/server.ts`) depending on both P0 items. P2: (4) `i21-presence-ui-and-test` (`ui/src/lib/gateway.ts`, `ui/src/lib/StewardChat.svelte`, `scripts/test_edge_gateway.sh`) depending on P1.",
+    "risks": "Offline worker sandboxes cannot run live Postgres, so `0047_presence_blackboard.json` is verified via `scripts/test_edge_gateway.sh` RPC mocks + JSON/SQL syntax checks, while `LungSpec.PresenceBlackboard` uses `module` + `@[expose] public section` with non-vacuity witnesses and zero `sorry`/`axiom`. Keeping `i21-presence-blackboard-spec` and `i21-presence-blackboard-schema` completely file-disjoint allows immediate parallel execution before P1/P2 wiring."
+  },
+  "items": [
+    {
+      "slug": "i21-presence-blackboard-spec",
+      "title": "Continuous Presence (I-21 D4): add LungSpec.PresenceBlackboard spec proving typed blackboard & presence invariants",
+      "files": [
+        "spec/LungSpec/PresenceBlackboard.lean"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i21-presence-blackboard-schema",
+      "title": "Continuous Presence (I-21 D4): add Postgres lung.presence_sessions + lung.blackboard_entries migration 0047 and RPCs",
+      "files": [
+        "pool/migrations/0047_presence_blackboard.json"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i21-presence-tools-runtime",
+      "title": "Continuous Presence (I-21 D4): wire typed presence & blackboard tools into chat-runtime and edge/LAN gateways",
+      "files": [
+        "ui/src/lib/server/chat-runtime.ts",
+        "ui/src/lib/server/edge-gateway.ts",
+        "gateway/server.ts"
+      ],
+      "deps": [
+        "i21-presence-blackboard-spec",
+        "i21-presence-blackboard-schema"
+      ],
+      "priority": 0
+    },
+    {
+      "slug": "i21-presence-ui-and-test",
+      "title": "Continuous Presence (I-21 D4): decode presence.v1 in gateway client, surface live companion blackboard in StewardChat, and test in test_edge_gateway.sh",
+      "files": [
+        "ui/src/lib/gateway.ts",
+        "ui/src/lib/StewardChat.svelte",
+        "scripts/test_edge_gateway.sh"
+      ],
+      "deps": [
+        "i21-presence-tools-runtime"
+      ],
+      "priority": 0
+    }
+  ]
+}
