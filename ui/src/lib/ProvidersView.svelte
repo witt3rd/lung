@@ -103,8 +103,39 @@
     return out;
   }
 
-  async function ensureOpenRouterCatalog() {
-    if (catalogLoaded || catalogLoading) return;
+  const CATALOG_CACHE_KEY = "lung:openrouter-catalog:v1";
+  const CATALOG_TTL_MS = 60 * 60 * 1000; // 1 hour
+
+  async function ensureOpenRouterCatalog(force = false) {
+    if (catalogLoading) return;
+    if (!force && catalogLoaded) return;
+
+    if (!force && typeof localStorage !== "undefined") {
+      try {
+        const raw = localStorage.getItem(CATALOG_CACHE_KEY);
+        if (raw) {
+          const cached = JSON.parse(raw) as {
+            fetchedAt?: number;
+            chatModels?: CatalogModel[];
+            embedModels?: CatalogModel[];
+          };
+          if (
+            typeof cached.fetchedAt === "number" &&
+            Date.now() - cached.fetchedAt < CATALOG_TTL_MS &&
+            Array.isArray(cached.chatModels) &&
+            cached.chatModels.length > 0
+          ) {
+            chatModels = cached.chatModels;
+            embedModels = Array.isArray(cached.embedModels) ? cached.embedModels : [];
+            catalogLoaded = true;
+            return;
+          }
+        }
+      } catch {
+        // ignore corrupted cache entry
+      }
+    }
+
     catalogLoading = true;
     try {
       const [mRes, eRes] = await Promise.all([
@@ -120,6 +151,16 @@
         embedModels = parseCatalogList(j?.data);
       }
       catalogLoaded = true;
+      if (typeof localStorage !== "undefined" && chatModels.length > 0) {
+        try {
+          localStorage.setItem(
+            CATALOG_CACHE_KEY,
+            JSON.stringify({ fetchedAt: Date.now(), chatModels, embedModels }),
+          );
+        } catch {
+          // ignore storage quota errors
+        }
+      }
     } finally {
       catalogLoading = false;
     }
@@ -526,7 +567,10 @@
             {#if catalogLoading}
               <span class="muted">Loading OpenRouter model catalog…</span>
             {:else if catalogLoaded}
-              <span class="muted mono">OpenRouter catalog: {chatModels.length} models · {embedModels.length} embeddings</span>
+              <span class="muted mono">
+                OpenRouter catalog: {chatModels.length} models · {embedModels.length} embeddings (cached 1h)
+                <button type="button" class="btn-ghost btn-sm" onclick={() => ensureOpenRouterCatalog(true)}>↻</button>
+              </span>
             {/if}
           </div>
           <label class="filter-field">
