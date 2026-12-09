@@ -61,6 +61,7 @@ def defaultAllowSwitches : List Name :=
   , `LungSpec.HostGw.hostGwValid
   , `LungSpec.HostProfileDb.needsHostnameLookup
   , `LungSpec.JailProtect.ownList
+  , `LungSpec.McpClient.mcpToolValid
   , `LungSpec.MemoryTools.retainValid
   , `LungSpec.MemoryTools.searchValid
   , `LungSpec.OrchestrateMainRead.bool
@@ -146,6 +147,7 @@ def defaultEnvRegistry : List EnvEntry :=
   , { name := "LUNG_LAND_REPO", kind := .data }
   , { name := "LUNG_LAND_TOKEN", kind := .data }
   , { name := "LUNG_LOOP_UNIT", kind := .data }
+  , { name := "LUNG_MCP_SERVERS", kind := .data }
   , { name := "LUNG_MEMORY_PROFILE", kind := .data }
   , { name := "LUNG_MESH", kind := .data }
   , { name := "LUNG_MICROVM_ID", kind := .data }

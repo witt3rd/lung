@@ -13,6 +13,7 @@ import LungSpec.Policy
 import LungSpec.MemoryRetain
 import LungSpec.HostDrive
 import LungSpec.HostGw
+import LungSpec.McpClient
 import LungSpec.PyStrike
 /-! # LungSpec.RolesRead: what `Lung.Roles` decided, as pure functions (decision 0043)
 
@@ -26,7 +27,7 @@ import LungSpec.PyStrike
 * `queueRecords`, `ofKind`: the queue journal's `.record` projection and kind filter;
 * `PyConfigPrep`, `pyConfigOf`: the Python sandbox configuration prepared from `RoleSetup.SoloSetup`, discovered skills, seen `AGENTS.md` files, timeout, and `LUNG_OAUTH_DIR`;
 * `kitSysText`, `withInstructions`: the role's system prompt assembly (preamble, outcome/reviewer notes, orientation, and optional `LUNG_INSTRUCTIONS` text);
-* `BuildEnvPlan`, `buildEnvPlan`, `buildEnvM`: the environment-building orchestration (session/outcomes switches, memory-port, `db_query`-port, and `host_gw`-port selection, `base0` and `toolPorts` assembly, `toolDecls`, `toolCount`, and `endSlot`) over typed effect callbacks;
+* `BuildEnvPlan`, `buildEnvPlan`, `discoverMcpPortsM`, `buildEnvM`: the environment-building orchestration (session/outcomes switches, memory-port, `db_query`-port, `host_gw`-port, and MCP-port discovery/selection, `base0` and `toolPorts` assembly, `toolDecls`, `toolCount`, and `endSlot`) over typed effect callbacks;
 * `openQueueM`, `openQueueWithFencedH`, `ioOpenQueue`, `natEnvM`, `setupKitM`, `mkSetupKitWireHooks`, `setupForM`, `gateFromEnvM`, `inboxForM`, `metricsLine`, `printMetricsM`, `mkBuildEnvWireHooks`, `ioNatEnv`, `ioSetupKitHooks`, `ioSetupKit`, `ioSetupKitRun`, `ioSetupFor`, `ioSetupForKit`, `ioGateFromEnv`, `ioGateFromEnvRun`, `ioInboxFor`, `ioInboxForRun`, `ioPrintMetrics`, `ioPrintMetricsRun`, `ioBuildEnvHooks`, `ioBuildEnv`, `ioBuildEnvRun`: monadic orchestration, hook-bundle builders, and `IO` wrappers for queue opening, env nat parsing, role setup, verifier gate construction, inbox resolution, metrics printing, and environment building.
 
 Proved, each beside a non-vacuity witness: `soloKit_iff`, `sessionOn_reviewer`, `sessionOn_iff`, `outcomesOf_reviewer`, `outcomesOf_solo`, `outcomesOf_off`, `workdirOf_unset`,
@@ -34,7 +35,7 @@ Proved, each beside a non-vacuity witness: `soloKit_iff`, `sessionOn_reviewer`, 
 `queueRecords_empty`, `queueRecords_mem_iff`, `queueRecords_size_le`, `ofKind_empty`, `ofKind_mem_iff`, `ofKind_size_le`, `ofKind_queueRecords_mem_iff`,
 `pyConfigOf_skills_safe`, `pyConfigOf_oauthDir_unset`, `pyConfigOf_oauthDir_set`, `pyConfigOf_agentsSeen_empty`, `pyConfigOf_workReadOnly`, `pyConfigOf_network`, `pyConfigOf_timeoutMs`, `pyConfigOf_jailMode`, `pyConfigToStrike_jailMode`,
 `kitSysText_solo`, `kitSysText_reviewer`, `withInstructions_none`, `withInstructions_some`,
-`buildEnvPlan_session`, `buildEnvPlan_outcomes`, `buildEnvPlan_base0_no_mem_no_db`, `buildEnvPlan_toolCount_solo`, `buildEnvPlan_reviewer_endSlot`, `buildEnvPlan_toolDecls_size`,
+`buildEnvPlan_session`, `buildEnvPlan_outcomes`, `buildEnvPlan_base0_no_mem_no_db`, `buildEnvPlan_toolCount_solo`, `buildEnvPlan_reviewer_endSlot`, `buildEnvPlan_toolDecls_size`, `buildEnvPlan_no_mcp_preserves`, `discoverMcpPortsM_none_skips_discover`, `discoverMcpPortsM_bad_json_fails_closed`, `buildEnvM_no_mcp_skips_discover`,
 `openQueueM_eq`, `ioOpenQueue_eq`, `natEnvM_none`, `natEnvM_some`, `setupKitM_refusal`, `setupKitM_no_solo`, `setupKitM_noOrient_skips_agents`, `setupKitFromHooksM_eq`, `setupForM_no_extra_skips_read`, `gateFromEnvM_off`, `gateFromEnvM_on`, `inboxForM_eq`, `ioNatEnv_eq`, `ioSetupKitHooks_fields`, `ioSetupKit_eq`, `ioSetupKitRun_eq`, `ioSetupFor_eq`, `ioSetupForKit_eq`, `ioGateFromEnv_eq`, `ioGateFromEnvRun_eq`, `ioInboxFor_eq`, `ioInboxForRun_eq`, `ioPrintMetrics_eq`, `ioPrintMetricsRun_eq`, `ioBuildEnvHooks_fields`, `ioBuildEnv_eq`, `ioBuildEnvRun_eq`.
 
 Not proved: that `buildEnv`, `openQueue`, and `setupFor`/`setupKit` pass these values to the fields they are named for (`scripts/test_*.sh` runs the binary). -/
@@ -274,13 +275,14 @@ structure BuildEnvPlan (Port : Type) where
   toolCount : Nat
   endSlot   : ToolName
 
-/-- Compute the pure `BuildEnvPlan` from switches, ports, optional `dbQueryPort`, optional `hostGwPort`, memory ports, and schemas. -/
+/-- Compute the pure `BuildEnvPlan` from switches, ports, optional `dbQueryPort`, optional `hostGwPort`, memory ports, discovered MCP ports, and schemas. -/
 def buildEnvPlan {Port : Type}
     (sessionFlag chatFlag reviewer hasMembers hasSandbox : Bool)
     (setupPorts : Array Port) (recallPort : Port)
     (dbQueryEnv : Option String) (dbQueryPort : Port)
     (hostGwUrlEnv hostGwTokenEnv : Option String) (hostGwPort : Port)
     (memPorts : Array Port)
+    (mcpPorts : Array Port := #[])
     (reportPort finishPort : Port)
     (schemaOf : Port → LeanJson.Compat.Json)
     (parseData : String → Option LeanJson.Value) : BuildEnvPlan Port :=
@@ -289,7 +291,7 @@ def buildEnvPlan {Port : Type}
   let outcomes := outcomesOf reviewer hasMembers hasSandbox
   let dbPorts := if ToolPorts.dbQueryEnabled dbQueryEnv then #[dbQueryPort] else #[]
   let gwPorts := if HostGw.hostGwEnabled hostGwUrlEnv hostGwTokenEnv then #[hostGwPort] else #[]
-  let base0 := (setupPorts.push recallPort) ++ dbPorts ++ gwPorts ++ memPorts
+  let base0 := (setupPorts.push recallPort) ++ dbPorts ++ gwPorts ++ memPorts ++ mcpPorts
   let toolPorts := (ReviewTool.toolsFor reviewer outcomes base0.toList reportPort finishPort).toArray
   let toolDecls := WireRequest.toolList parseData (some (LeanJson.Compat.Json.arr (toolPorts.map schemaOf)))
   { session, replyEnds, outcomes, base0, toolPorts, toolDecls,
@@ -304,7 +306,7 @@ theorem buildEnvPlan_session {Port : Type}
     (memPorts : Array Port) (reportPort finishPort : Port)
     (schemaOf : Port → LeanJson.Compat.Json)
     (parseData : String → Option LeanJson.Value) :
-    (buildEnvPlan sessionFlag chatFlag reviewer hasMembers hasSandbox setupPorts recallPort dbQueryEnv dbQueryPort hostGwUrlEnv hostGwTokenEnv hostGwPort memPorts reportPort finishPort schemaOf parseData).session =
+    (buildEnvPlan sessionFlag chatFlag reviewer hasMembers hasSandbox setupPorts recallPort dbQueryEnv dbQueryPort hostGwUrlEnv hostGwTokenEnv hostGwPort memPorts #[] reportPort finishPort schemaOf parseData).session =
       sessionOn (sessionFlag || chatFlag) reviewer hasMembers hasSandbox := rfl
 
 theorem buildEnvPlan_replyEnds {Port : Type}
@@ -315,7 +317,7 @@ theorem buildEnvPlan_replyEnds {Port : Type}
     (memPorts : Array Port) (reportPort finishPort : Port)
     (schemaOf : Port → LeanJson.Compat.Json)
     (parseData : String → Option LeanJson.Value) :
-    (buildEnvPlan sessionFlag chatFlag reviewer hasMembers hasSandbox setupPorts recallPort dbQueryEnv dbQueryPort hostGwUrlEnv hostGwTokenEnv hostGwPort memPorts reportPort finishPort schemaOf parseData).replyEnds =
+    (buildEnvPlan sessionFlag chatFlag reviewer hasMembers hasSandbox setupPorts recallPort dbQueryEnv dbQueryPort hostGwUrlEnv hostGwTokenEnv hostGwPort memPorts #[] reportPort finishPort schemaOf parseData).replyEnds =
       SessionRound.replyEndsS chatFlag (sessionOn (sessionFlag || chatFlag) reviewer hasMembers hasSandbox) := rfl
 
 theorem buildEnvPlan_outcomes {Port : Type}
@@ -326,7 +328,7 @@ theorem buildEnvPlan_outcomes {Port : Type}
     (memPorts : Array Port) (reportPort finishPort : Port)
     (schemaOf : Port → LeanJson.Compat.Json)
     (parseData : String → Option LeanJson.Value) :
-    (buildEnvPlan sessionFlag chatFlag reviewer hasMembers hasSandbox setupPorts recallPort dbQueryEnv dbQueryPort hostGwUrlEnv hostGwTokenEnv hostGwPort memPorts reportPort finishPort schemaOf parseData).outcomes =
+    (buildEnvPlan sessionFlag chatFlag reviewer hasMembers hasSandbox setupPorts recallPort dbQueryEnv dbQueryPort hostGwUrlEnv hostGwTokenEnv hostGwPort memPorts #[] reportPort finishPort schemaOf parseData).outcomes =
       outcomesOf reviewer hasMembers hasSandbox := rfl
 
 theorem buildEnvPlan_base0_no_mem_no_db {Port : Type}
@@ -334,7 +336,7 @@ theorem buildEnvPlan_base0_no_mem_no_db {Port : Type}
     (setupPorts : Array Port) (recallPort dbQueryPort hostGwPort reportPort finishPort : Port)
     (schemaOf : Port → LeanJson.Compat.Json)
     (parseData : String → Option LeanJson.Value) :
-    (buildEnvPlan sessionFlag chatFlag reviewer hasMembers hasSandbox setupPorts recallPort none dbQueryPort none none hostGwPort #[] reportPort finishPort schemaOf parseData).base0 =
+    (buildEnvPlan sessionFlag chatFlag reviewer hasMembers hasSandbox setupPorts recallPort none dbQueryPort none none hostGwPort #[] #[] reportPort finishPort schemaOf parseData).base0 =
       setupPorts.push recallPort := by
   simp [buildEnvPlan, ToolPorts.dbQueryEnabled, HostGw.hostGwEnabled, HostGw.trimWs]
 
@@ -342,14 +344,14 @@ theorem buildEnvPlan_toolCount_solo {Port : Type}
     (sessionFlag chatFlag : Bool) (setupPort recallPort dbQueryPort hostGwPort reportPort finishPort : Port)
     (schemaOf : Port → LeanJson.Compat.Json)
     (parseData : String → Option LeanJson.Value) :
-    (buildEnvPlan sessionFlag chatFlag false false true #[setupPort] recallPort none dbQueryPort none none hostGwPort #[] reportPort finishPort schemaOf parseData).toolCount = 3 := by
+    (buildEnvPlan sessionFlag chatFlag false false true #[setupPort] recallPort none dbQueryPort none none hostGwPort #[] #[] reportPort finishPort schemaOf parseData).toolCount = 3 := by
   simp [buildEnvPlan, ToolPorts.dbQueryEnabled, HostGw.hostGwEnabled, HostGw.trimWs, outcomesOf, ReviewTool.outcomesOn, soloKit, Outcome.enabled, ReviewTool.toolCountFor]
 
 theorem buildEnvPlan_reviewer_endSlot {Port : Type}
     (sessionFlag chatFlag : Bool) (setupPort recallPort dbQueryPort hostGwPort reportPort finishPort : Port)
     (schemaOf : Port → LeanJson.Compat.Json)
     (parseData : String → Option LeanJson.Value) :
-    (buildEnvPlan sessionFlag chatFlag true false true #[setupPort] recallPort none dbQueryPort none none hostGwPort #[] reportPort finishPort schemaOf parseData).endSlot =
+    (buildEnvPlan sessionFlag chatFlag true false true #[setupPort] recallPort none dbQueryPort none none hostGwPort #[] #[] reportPort finishPort schemaOf parseData).endSlot =
       ReviewTool.reportNumber := by
   simp [buildEnvPlan, ToolPorts.dbQueryEnabled, HostGw.hostGwEnabled, HostGw.trimWs, outcomesOf, ReviewTool.outcomesOn, soloKit, Outcome.enabled, ReviewTool.endSlot, ReviewTool.reportNumber, ReviewTool.reviewerTools]
 
@@ -358,24 +360,66 @@ theorem buildEnvPlan_toolDecls_size {Port : Type}
     (setupPorts : Array Port) (recallPort : Port)
     (dbQueryEnv : Option String) (dbQueryPort : Port)
     (hostGwUrlEnv hostGwTokenEnv : Option String) (hostGwPort : Port)
+    (memPorts mcpPorts : Array Port) (reportPort finishPort : Port)
+    (schemaOf : Port → LeanJson.Compat.Json)
+    (parseData : String → Option LeanJson.Value) :
+    (buildEnvPlan sessionFlag chatFlag reviewer hasMembers hasSandbox setupPorts recallPort dbQueryEnv dbQueryPort hostGwUrlEnv hostGwTokenEnv hostGwPort memPorts mcpPorts reportPort finishPort schemaOf parseData).toolDecls.length ≤
+      (buildEnvPlan sessionFlag chatFlag reviewer hasMembers hasSandbox setupPorts recallPort dbQueryEnv dbQueryPort hostGwUrlEnv hostGwTokenEnv hostGwPort memPorts mcpPorts reportPort finishPort schemaOf parseData).toolPorts.size := by
+  simp only [buildEnvPlan]
+  have h := WireRequest.toolList_length parseData ((ReviewTool.toolsFor reviewer (outcomesOf reviewer hasMembers hasSandbox) ((setupPorts.push recallPort ++ (if ToolPorts.dbQueryEnabled dbQueryEnv then #[dbQueryPort] else #[]) ++ (if HostGw.hostGwEnabled hostGwUrlEnv hostGwTokenEnv then #[hostGwPort] else #[]) ++ memPorts ++ mcpPorts).toList) reportPort finishPort).toArray.map schemaOf)
+  simpa using h
+
+theorem buildEnvPlan_no_mcp_preserves {Port : Type}
+    (sessionFlag chatFlag reviewer hasMembers hasSandbox : Bool)
+    (setupPorts : Array Port) (recallPort : Port)
+    (dbQueryEnv : Option String) (dbQueryPort : Port)
+    (hostGwUrlEnv hostGwTokenEnv : Option String) (hostGwPort : Port)
     (memPorts : Array Port) (reportPort finishPort : Port)
     (schemaOf : Port → LeanJson.Compat.Json)
     (parseData : String → Option LeanJson.Value) :
-    (buildEnvPlan sessionFlag chatFlag reviewer hasMembers hasSandbox setupPorts recallPort dbQueryEnv dbQueryPort hostGwUrlEnv hostGwTokenEnv hostGwPort memPorts reportPort finishPort schemaOf parseData).toolDecls.length ≤
-      (buildEnvPlan sessionFlag chatFlag reviewer hasMembers hasSandbox setupPorts recallPort dbQueryEnv dbQueryPort hostGwUrlEnv hostGwTokenEnv hostGwPort memPorts reportPort finishPort schemaOf parseData).toolPorts.size := by
-  simp only [buildEnvPlan]
-  have h := WireRequest.toolList_length parseData ((ReviewTool.toolsFor reviewer (outcomesOf reviewer hasMembers hasSandbox) ((setupPorts.push recallPort ++ (if ToolPorts.dbQueryEnabled dbQueryEnv then #[dbQueryPort] else #[]) ++ (if HostGw.hostGwEnabled hostGwUrlEnv hostGwTokenEnv then #[hostGwPort] else #[]) ++ memPorts).toList) reportPort finishPort).toArray.map schemaOf)
-  simpa using h
+    (buildEnvPlan sessionFlag chatFlag reviewer hasMembers hasSandbox setupPorts recallPort dbQueryEnv dbQueryPort hostGwUrlEnv hostGwTokenEnv hostGwPort memPorts #[] reportPort finishPort schemaOf parseData).base0 =
+      (setupPorts.push recallPort) ++
+        (if ToolPorts.dbQueryEnabled dbQueryEnv then #[dbQueryPort] else #[]) ++
+        (if HostGw.hostGwEnabled hostGwUrlEnv hostGwTokenEnv then #[hostGwPort] else #[]) ++ memPorts := by
+  simp [buildEnvPlan]
 
 example :
-    let p := buildEnvPlan true false false false true #["py"] "recall" none "db" none none "gw" #[] "report" "finish" (fun _ => LeanJson.Compat.Json.null) (fun _ => none)
+    let p := buildEnvPlan true false false false true #["py"] "recall" none "db" none none "gw" #[] #[] "report" "finish" (fun _ => LeanJson.Compat.Json.null) (fun _ => none)
     p.session = true ∧ p.replyEnds = false ∧ p.outcomes = true ∧ p.toolCount = 3 ∧ p.endSlot = 3 := by
   decide
 
 example :
-    let p := buildEnvPlan false true false false true #["py"] "recall" none "db" (some "http://127.0.0.1:8080") (some "tok") "gw" #[] "report" "finish" (fun _ => LeanJson.Compat.Json.null) (fun _ => none)
+    let p := buildEnvPlan false true false false true #["py"] "recall" none "db" (some "http://127.0.0.1:8080") (some "tok") "gw" #[] #[] "report" "finish" (fun _ => LeanJson.Compat.Json.null) (fun _ => none)
     p.session = true ∧ p.replyEnds = true ∧ p.toolCount = 4 := by
   decide
+
+/-- Parse `LUNG_MCP_SERVERS` fail-closed and invoke `discover` only when at least one server is configured. -/
+def discoverMcpPortsM {m : Type → Type} [Monad m] {Port : Type}
+    (mcpServersEnv : Option String)
+    (discover : List McpClient.McpServerConfig → m (Array Port))
+    (onErr : String → m (Array Port)) : m (Array Port) := do
+  match McpClient.parseServerConfigs mcpServersEnv with
+  | .error ref => onErr ref.message
+  | .ok [] => pure #[]
+  | .ok cfgs => discover cfgs
+
+theorem discoverMcpPortsM_none_skips_discover {m : Type → Type} [Monad m] {Port : Type}
+    (d1 d2 : List McpClient.McpServerConfig → m (Array Port))
+    (e1 e2 : String → m (Array Port)) :
+    discoverMcpPortsM none d1 e1 = discoverMcpPortsM none d2 e2 := rfl
+
+theorem discoverMcpPortsM_bad_json_fails_closed {m : Type → Type} [Monad m] {Port : Type}
+    (raw : String) (hne : (McpClient.trimWs raw).isEmpty = false)
+    (e : String) (hp : LeanJson.Compat.Json.parse (McpClient.trimWs raw) = .error e)
+    (discover : List McpClient.McpServerConfig → m (Array Port))
+    (onErr : String → m (Array Port)) :
+    discoverMcpPortsM (some raw) discover onErr = onErr (McpClient.McpRefusal.invalidJson e).message := by
+  simp [discoverMcpPortsM, McpClient.parseServerConfigs_bad_json raw hne e hp]
+
+example :
+    discoverMcpPortsM (m := Id) (Port := String) none (fun _ => #["x"]) (fun _ => #["err"]) = #[] := rfl
+
+#guard (discoverMcpPortsM (m := Except String) (Port := String) (some "{bad") (fun _ => .ok #[]) (fun e => .error e)).isOk == false
 
 /-- Effect callbacks for `buildEnvM`: every side-effecting step of building the environment, with no policy decisions. -/
 structure BuildEnvEffects (m : Type → Type) (Port StoreRef CallsRef PersistedRef GateCfg InboxBackend EnvOut : Type) where
@@ -389,6 +433,9 @@ structure BuildEnvEffects (m : Type → Type) (Port StoreRef CallsRef PersistedR
   getDbQueryEnv     : m (Option String)
   getHostGwUrlEnv   : m (Option String)
   getHostGwTokenEnv : m (Option String)
+  getMcpServersEnv  : m (Option String)
+  discoverMcpPorts  : List McpClient.McpServerConfig → m (Array Port)
+  onMcpErr          : String → m (Array Port)
   recallPort        : StoreRef → Port
   dbQueryPort       : Port
   hostGwPort        : Port
@@ -416,8 +463,10 @@ def buildEnvM {m : Type → Type} [Monad m] {Port StoreRef CallsRef PersistedRef
   let dbQueryEnv ← fx.getDbQueryEnv
   let hostGwUrlEnv ← fx.getHostGwUrlEnv
   let hostGwTokenEnv ← fx.getHostGwTokenEnv
+  let mcpServersEnv ← fx.getMcpServersEnv
+  let mcpPorts ← discoverMcpPortsM mcpServersEnv fx.discoverMcpPorts fx.onMcpErr
   let plan := buildEnvPlan sessionFlag chatFlag reviewer hasMembers hasSandbox
-    setupPorts (fx.recallPort storeR) dbQueryEnv fx.dbQueryPort hostGwUrlEnv hostGwTokenEnv fx.hostGwPort memPorts
+    setupPorts (fx.recallPort storeR) dbQueryEnv fx.dbQueryPort hostGwUrlEnv hostGwTokenEnv fx.hostGwPort memPorts mcpPorts
     fx.reportPort (fx.finishPort callsR) fx.schemaOf fx.parseData
   let inbox ← fx.getInbox
   fx.buildResult storeR callsR persistedR gateCfg gateRounds inbox plan
@@ -434,6 +483,9 @@ theorem buildEnvM_no_mem_skips_mkMemPorts {m : Type → Type} [Monad m]
     (hdb : fx1.getDbQueryEnv = fx2.getDbQueryEnv)
     (hgwu : fx1.getHostGwUrlEnv = fx2.getHostGwUrlEnv)
     (hgwt : fx1.getHostGwTokenEnv = fx2.getHostGwTokenEnv)
+    (hmcpEnv : fx1.getMcpServersEnv = fx2.getMcpServersEnv)
+    (hmcpDisc : fx1.discoverMcpPorts = fx2.discoverMcpPorts)
+    (hmcpErr : fx1.onMcpErr = fx2.onMcpErr)
     (hrec : fx1.recallPort = fx2.recallPort)
     (hdbp : fx1.dbQueryPort = fx2.dbQueryPort)
     (hgwp : fx1.hostGwPort = fx2.hostGwPort)
@@ -448,9 +500,44 @@ theorem buildEnvM_no_mem_skips_mkMemPorts {m : Type → Type} [Monad m]
     buildEnvM fx1 sessionFlag chatFlag reviewer hasMembers hasSandbox setupPorts none =
       buildEnvM fx2 sessionFlag chatFlag reviewer hasMembers hasSandbox setupPorts none := by
   cases fx1; cases fx2
-  simp only at hgate hwd hstore hreason hcalls hpers hdb hgwu hgwt hrec hdbp hgwp hrep hfin hsch hparse hinb hres
-  subst hgate hwd hstore hreason hcalls hpers hdb hgwu hgwt hrec hdbp hgwp hrep hfin hsch hparse hinb hres
+  simp only at hgate hwd hstore hreason hcalls hpers hdb hgwu hgwt hmcpEnv hmcpDisc hmcpErr hrec hdbp hgwp hrep hfin hsch hparse hinb hres
+  subst hgate hwd hstore hreason hcalls hpers hdb hgwu hgwt hmcpEnv hmcpDisc hmcpErr hrec hdbp hgwp hrep hfin hsch hparse hinb hres
   rfl
+
+theorem buildEnvM_no_mcp_skips_discover {m : Type → Type} [Monad m] [LawfulMonad m]
+    {Port StoreRef CallsRef PersistedRef GateCfg InboxBackend EnvOut : Type}
+    (fx1 fx2 : BuildEnvEffects m Port StoreRef CallsRef PersistedRef GateCfg InboxBackend EnvOut)
+    (hgate : fx1.getGate = fx2.getGate)
+    (hwd : fx1.getWorkdir = fx2.getWorkdir)
+    (hstore : fx1.newStore = fx2.newStore)
+    (hreason : fx1.startReason = fx2.startReason)
+    (hcalls : fx1.newCalls = fx2.newCalls)
+    (hpers : fx1.newPersisted = fx2.newPersisted)
+    (hmem : fx1.mkMemPorts = fx2.mkMemPorts)
+    (hdb : fx1.getDbQueryEnv = fx2.getDbQueryEnv)
+    (hgwu : fx1.getHostGwUrlEnv = fx2.getHostGwUrlEnv)
+    (hgwt : fx1.getHostGwTokenEnv = fx2.getHostGwTokenEnv)
+    (hmcp1 : fx1.getMcpServersEnv = pure none)
+    (hmcp2 : fx2.getMcpServersEnv = pure none)
+    (hrec : fx1.recallPort = fx2.recallPort)
+    (hdbp : fx1.dbQueryPort = fx2.dbQueryPort)
+    (hgwp : fx1.hostGwPort = fx2.hostGwPort)
+    (hrep : fx1.reportPort = fx2.reportPort)
+    (hfin : fx1.finishPort = fx2.finishPort)
+    (hsch : fx1.schemaOf = fx2.schemaOf)
+    (hparse : fx1.parseData = fx2.parseData)
+    (hinb : fx1.getInbox = fx2.getInbox)
+    (hres : fx1.buildResult = fx2.buildResult)
+    (sessionFlag chatFlag reviewer hasMembers hasSandbox : Bool)
+    (setupPorts : Array Port) (mem : Option MemoryWiring.Wiring) :
+    buildEnvM fx1 sessionFlag chatFlag reviewer hasMembers hasSandbox setupPorts mem =
+      buildEnvM fx2 sessionFlag chatFlag reviewer hasMembers hasSandbox setupPorts mem := by
+  cases fx1; cases fx2
+  simp only at hgate hwd hstore hreason hcalls hpers hmem hdb hgwu hgwt hmcp1 hmcp2 hrec hdbp hgwp hrep hfin hsch hparse hinb hres
+  subst hgate hwd hstore hreason hcalls hpers hmem hdb hgwu hgwt hrec hdbp hgwp hrep hfin hsch hparse hinb hres
+  have hnone : McpClient.parseServerConfigs none = .ok [] :=
+    McpClient.parseServerConfigs_empty none rfl
+  simp only [buildEnvM, hmcp1, hmcp2, pure_bind, discoverMcpPortsM, hnone]
 
 /-! ## Queue opening, setup, gate, and inbox orchestration (`openQueue`, `setupKit`, `setupFor`, `gateFromEnv`, `inboxFor`) -/
 
@@ -854,6 +941,9 @@ structure BuildEnvHooks (m : Type → Type) (Port StoreRef CallsRef PersistedRef
   getDbQueryEnv     : m (Option String)
   getHostGwUrlEnv   : m (Option String)
   getHostGwTokenEnv : m (Option String)
+  getMcpServersEnv  : m (Option String)
+  discoverMcpPorts  : List McpClient.McpServerConfig → m (Array Port)
+  onMcpErr          : String → m (Array Port)
   recallPort        : StoreRef → Port
   dbQueryPort       : Port
   hostGwPort        : Port
@@ -883,6 +973,9 @@ def buildEnvFromHooksM {m : Type → Type} [Monad m]
       getDbQueryEnv := h.getDbQueryEnv
       getHostGwUrlEnv := h.getHostGwUrlEnv
       getHostGwTokenEnv := h.getHostGwTokenEnv
+      getMcpServersEnv := h.getMcpServersEnv
+      discoverMcpPorts := h.discoverMcpPorts
+      onMcpErr := h.onMcpErr
       recallPort := h.recallPort
       dbQueryPort := h.dbQueryPort
       hostGwPort := h.hostGwPort
@@ -906,6 +999,9 @@ theorem buildEnvFromHooksM_no_mem_skips_memPorts {m : Type → Type} [Monad m]
     (hdb : h1.getDbQueryEnv = h2.getDbQueryEnv)
     (hgwu : h1.getHostGwUrlEnv = h2.getHostGwUrlEnv)
     (hgwt : h1.getHostGwTokenEnv = h2.getHostGwTokenEnv)
+    (hmcpEnv : h1.getMcpServersEnv = h2.getMcpServersEnv)
+    (hmcpDisc : h1.discoverMcpPorts = h2.discoverMcpPorts)
+    (hmcpErr : h1.onMcpErr = h2.onMcpErr)
     (hrec : h1.recallPort = h2.recallPort)
     (hdbp : h1.dbQueryPort = h2.dbQueryPort)
     (hgwp : h1.hostGwPort = h2.hostGwPort)
@@ -921,8 +1017,8 @@ theorem buildEnvFromHooksM_no_mem_skips_memPorts {m : Type → Type} [Monad m]
     buildEnvFromHooksM h1 priorNotes crashN sessionFlag chatFlag reviewer hasMembers hasSandbox setupPorts none =
       buildEnvFromHooksM h2 priorNotes crashN sessionFlag chatFlag reviewer hasMembers hasSandbox setupPorts none := by
   cases h1; cases h2
-  simp only at hsr hwd hgate hstore hcalls hpers hdb hgwu hgwt hrec hdbp hgwp hrep hfin hsch hparse hinb hres
-  subst hsr hwd hgate hstore hcalls hpers hdb hgwu hgwt hrec hdbp hgwp hrep hfin hsch hparse hinb hres
+  simp only at hsr hwd hgate hstore hcalls hpers hdb hgwu hgwt hmcpEnv hmcpDisc hmcpErr hrec hdbp hgwp hrep hfin hsch hparse hinb hres
+  subst hsr hwd hgate hstore hcalls hpers hdb hgwu hgwt hmcpEnv hmcpDisc hmcpErr hrec hdbp hgwp hrep hfin hsch hparse hinb hres
   simp only [buildEnvFromHooksM]
   congr 1
 
@@ -934,6 +1030,7 @@ example :
         storePut := fun _ _ => (), modifyPersisted := fun _ _ => 0,
         onlyIf := fun _ _ _ => (), die := fun _ => (), memPortsOf := fun _ _ _ _ => #[],
         getDbQueryEnv := none, getHostGwUrlEnv := none, getHostGwTokenEnv := none,
+        getMcpServersEnv := none, discoverMcpPorts := fun _ => #[], onMcpErr := fun _ => #[],
         recallPort := fun _ => "recall", dbQueryPort := "db", hostGwPort := "gw",
         reportPort := "report", finishPort := fun _ => "finish",
         schemaOf := fun _ => LeanJson.Compat.Json.null, parseData := fun _ => none,
@@ -1097,6 +1194,8 @@ structure BuildEnvWireHooks (m : Type → Type) (Ref : Type → Type)
   memTransport    : MemTransport
   memPortsOf      : MemTransport → Option MemoryWiring.Wiring → String → Ref Nat → (String → m Payload) → (Entry → m Unit) → m Unit → Array Port
   journalAppend   : JournalT → Entry → m Unit
+  discoverMcpPorts : List McpClient.McpServerConfig → m (Array Port)
+  onMcpErr         : String → m (Array Port)
   recallPort      : Ref (Array String) → Port
   dbQueryPort     : Port
   hostGwPort      : Port
@@ -1153,6 +1252,9 @@ def buildEnvWithHooksM {m : Type → Type} [Monad m] {Ref : Type → Type}
       getDbQueryEnv := get "LUNG_DB_QUERY"
       getHostGwUrlEnv := get "LUNG_HOST_GW_URL"
       getHostGwTokenEnv := get "LUNG_HOST_GW_TOKEN"
+      getMcpServersEnv := get "LUNG_MCP_SERVERS"
+      discoverMcpPorts := h.discoverMcpPorts
+      onMcpErr := h.onMcpErr
       recallPort := h.recallPort
       dbQueryPort := h.dbQueryPort
       hostGwPort := h.hostGwPort
@@ -1184,6 +1286,8 @@ theorem buildEnvWithHooksM_no_mem_skips_memPorts {m : Type → Type} [Monad m] [
     (henv : h1.getEnv = h2.getEnv)
     (hgate : h1.mkGateCfg = h2.mkGateCfg)
     (hmref : @h1.mkRef = @h2.mkRef)
+    (hmcpDisc : h1.discoverMcpPorts = h2.discoverMcpPorts)
+    (hmcpErr : h1.onMcpErr = h2.onMcpErr)
     (hrec : h1.recallPort = h2.recallPort)
     (hdbp : h1.dbQueryPort = h2.dbQueryPort)
     (hgwp : h1.hostGwPort = h2.hostGwPort)
@@ -1210,8 +1314,8 @@ theorem buildEnvWithHooksM_no_mem_skips_memPorts {m : Type → Type} [Monad m] [
     buildEnvWithHooksM h2 lim route base key setupPorts setupSysText setupMembers setupPump setupSandbox
       setupStop setupReviewer texts jr jpath seen crashN intent get none priorNotes sessionFlag chatFlag := by
   cases h1; cases h2
-  simp only at hsr henv hgate hmref hrec hdbp hgwp hrep hfin hsch hparse hdir hest hmoney hrm hrcp henvMk hprof
-  subst hsr henv hgate hmref hrec hdbp hgwp hrep hfin hsch hparse hdir hest hmoney hrm hrcp henvMk hprof
+  simp only at hsr henv hgate hmref hmcpDisc hmcpErr hrec hdbp hgwp hrep hfin hsch hparse hdir hest hmoney hrm hrcp henvMk hprof
+  subst hsr henv hgate hmref hmcpDisc hmcpErr hrec hdbp hgwp hrep hfin hsch hparse hdir hest hmoney hrm hrcp henvMk hprof
   simp only [buildEnvWithHooksM]
   congr 1
 
@@ -1233,6 +1337,8 @@ example :
         memTransport := ()
         memPortsOf := fun _ _ _ _ _ _ _ => #[]
         journalAppend := fun _ _ => ()
+        discoverMcpPorts := fun _ => #[]
+        onMcpErr := fun _ => #[]
         recallPort := fun _ => "recall"
         dbQueryPort := "db"
         hostGwPort := "gw"
@@ -1403,7 +1509,7 @@ example :
 
 /-- Assemble `BuildEnvWireHooks` from raw I/O port callbacks, keeping the 29-field record construction
 and `sandboxCfg.store` projection inside `LungSpec.RolesRead`. -/
-def mkBuildEnvWireHooks {m : Type → Type} {Ref : Type → Type}
+def mkBuildEnvWireHooks {m : Type → Type} [Monad m] {Ref : Type → Type}
     {Port Sandbox LimitsT RouteT JournalT ReasonCfgT StatsT SpendCtxT OutcomeT MembersT GateCfg InboxBackend MemTransport ByteT USizeT EnvOut ProfileOut : Type}
     (startReason     : String → String → m ReasonCfgT)
     (getEnv          : String → m (Option String))
@@ -1457,6 +1563,8 @@ def mkBuildEnvWireHooks {m : Type → Type} {Ref : Type → Type}
   memTransport := memTransport
   memPortsOf := memPortsOf
   journalAppend := journalAppend
+  discoverMcpPorts := fun _ => pure (f := m) #[]
+  onMcpErr := fun _ => pure (f := m) #[]
   recallPort := recallPort
   dbQueryPort := dbQueryPort
   hostGwPort := hostGwPort
@@ -1521,7 +1629,7 @@ theorem mkBuildEnvWireHooks_no_mem_skips_memPorts {m : Type → Type} [Monad m] 
       lim route base key setupPorts setupSysText setupMembers setupPump setupSandbox
       setupStop setupReviewer texts jr jpath seen crashN intent get none priorNotes sessionFlag chatFlag :=
   buildEnvWithHooksM_no_mem_skips_memPorts _ _
-    rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl
+    rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl
     lim route base key setupPorts setupSysText setupMembers setupPump setupSandbox
     setupStop setupReviewer texts jr jpath seen crashN intent get priorNotes sessionFlag chatFlag
 
@@ -1903,12 +2011,16 @@ def ioBuildEnvRun {Port Sandbox LimitsT RouteT JournalT ReasonCfgT StatsT SpendC
     (lim : LimitsT) (route : RouteT) (base key : String) (setup : SetupOut)
     (texts : Array String) (jr : JournalT) (jpath : String) (seen : List String)
     (crashN : Option Nat) (intent : String) (get : String → IO (Option String))
-    (mem : Option MemoryWiring.Wiring) (priorNotes : Nat) (sessionFlag chatFlag : Bool) :
+    (mem : Option MemoryWiring.Wiring) (priorNotes : Nat) (sessionFlag chatFlag : Bool)
+    (discoverMcpPorts : List McpClient.McpServerConfig → IO (Array Port) := fun _ => pure #[])
+    (onMcpErr         : String → IO (Array Port) := fun msg => throw (IO.userError msg)) :
     IO (EnvOut × ProfileOut) :=
   ioBuildEnv
-    (ioBuildEnvHooks startReason mkGateCfg storePut sandboxCfg onlyIf die memTransport memPortsOf
-      journalAppend recallPort dbQueryPort hostGwPort reportPort finishPort schemaOf parseData dirBackend
-      emptyStats initialMoney routeModel routeCopilot mkEnv mkProfile)
+    { ioBuildEnvHooks startReason mkGateCfg storePut sandboxCfg onlyIf die memTransport memPortsOf
+        journalAppend recallPort dbQueryPort hostGwPort reportPort finishPort schemaOf parseData dirBackend
+        emptyStats initialMoney routeModel routeCopilot mkEnv mkProfile with
+      discoverMcpPorts := discoverMcpPorts
+      onMcpErr := onMcpErr }
     lim route base key
     (setupPorts setup) (setupSysText setup) (setupMembers setup) (setupPump setup)
     (setupSandbox setup) (setupStop setup) (setupReviewer setup)
@@ -1953,16 +2065,21 @@ theorem ioBuildEnvRun_eq {Port Sandbox LimitsT RouteT JournalT ReasonCfgT StatsT
     (lim : LimitsT) (route : RouteT) (base key : String) (setup : SetupOut)
     (texts : Array String) (jr : JournalT) (jpath : String) (seen : List String)
     (crashN : Option Nat) (intent : String) (get : String → IO (Option String))
-    (mem : Option MemoryWiring.Wiring) (priorNotes : Nat) (sessionFlag chatFlag : Bool) :
+    (mem : Option MemoryWiring.Wiring) (priorNotes : Nat) (sessionFlag chatFlag : Bool)
+    (discoverMcpPorts : List McpClient.McpServerConfig → IO (Array Port) := fun _ => pure #[])
+    (onMcpErr         : String → IO (Array Port) := fun msg => throw (IO.userError msg)) :
     ioBuildEnvRun startReason mkGateCfg storePut sandboxCfg onlyIf die memTransport memPortsOf
       journalAppend recallPort dbQueryPort hostGwPort reportPort finishPort schemaOf parseData dirBackend
       emptyStats initialMoney routeModel routeCopilot mkEnv mkProfile
       setupPorts setupSysText setupMembers setupPump setupSandbox setupStop setupReviewer
-      lim route base key setup texts jr jpath seen crashN intent get mem priorNotes sessionFlag chatFlag =
+      lim route base key setup texts jr jpath seen crashN intent get mem priorNotes sessionFlag chatFlag
+      discoverMcpPorts onMcpErr =
       buildEnvWithHooksM
-        (ioBuildEnvHooks startReason mkGateCfg storePut sandboxCfg onlyIf die memTransport memPortsOf
-          journalAppend recallPort dbQueryPort hostGwPort reportPort finishPort schemaOf parseData dirBackend
-          emptyStats initialMoney routeModel routeCopilot mkEnv mkProfile)
+        { ioBuildEnvHooks startReason mkGateCfg storePut sandboxCfg onlyIf die memTransport memPortsOf
+            journalAppend recallPort dbQueryPort hostGwPort reportPort finishPort schemaOf parseData dirBackend
+            emptyStats initialMoney routeModel routeCopilot mkEnv mkProfile with
+          discoverMcpPorts := discoverMcpPorts
+          onMcpErr := onMcpErr }
         lim route base key
         (setupPorts setup) (setupSysText setup) (setupMembers setup) (setupPump setup)
         (setupSandbox setup) (setupStop setup) (setupReviewer setup)
@@ -2011,17 +2128,20 @@ example :
       () () (fun _ => "") (fun _ => none)
       (fun _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ => ()) (fun _ _ _ _ => ())
       (fun _ => #[]) (fun _ => "") (fun _ => none) (fun _ => pure []) (fun _ => none) (fun _ => none) (fun _ => false)
-      () () "" "" () #[] () "" [] none "" (fun _ => pure none) none 0 false false =
+      () () "" "" () #[] () "" [] none "" (fun _ => pure none) none 0 false false
+      (fun _ => pure #[]) (fun msg => throw (IO.userError msg)) =
       buildEnvWithHooksM
-        (ioBuildEnvHooks (Port := Unit) (Sandbox := Unit) (LimitsT := Unit) (RouteT := Unit) (JournalT := Unit)
-          (ReasonCfgT := Unit) (StatsT := Unit) (SpendCtxT := Unit) (OutcomeT := Unit) (MembersT := Unit)
-          (GateCfg := Unit) (InboxBackend := Unit) (MemTransport := Unit) (EnvOut := Unit) (ProfileOut := Unit)
-          (fun _ _ => pure ()) (fun _ _ _ _ _ => ()) (fun _ _ _ _ => pure (.ref 0 0))
-          (fun _ => pyConfigToStrike (pyConfigOf { work := "/w", state := "/s", readOnlyPaths := [], protect := [], workReadOnly := false, pathExtra := "", network := false, workNamed := none } #[] #[] 0 none))
-          (fun _ _ _ => pure ()) (fun _ => pure ()) () (fun _ _ _ _ _ _ _ => #[]) (fun _ _ => pure ())
-          (fun _ => ()) () () () (fun _ => ()) (fun _ => LeanJson.Compat.Json.null) (fun _ => none) (fun _ => ())
-          () () (fun _ => "") (fun _ => none)
-          (fun _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ => ()) (fun _ _ _ _ => ()))
+        { ioBuildEnvHooks (Port := Unit) (Sandbox := Unit) (LimitsT := Unit) (RouteT := Unit) (JournalT := Unit)
+            (ReasonCfgT := Unit) (StatsT := Unit) (SpendCtxT := Unit) (OutcomeT := Unit) (MembersT := Unit)
+            (GateCfg := Unit) (InboxBackend := Unit) (MemTransport := Unit) (EnvOut := Unit) (ProfileOut := Unit)
+            (fun _ _ => pure ()) (fun _ _ _ _ _ => ()) (fun _ _ _ _ => pure (.ref 0 0))
+            (fun _ => pyConfigToStrike (pyConfigOf { work := "/w", state := "/s", readOnlyPaths := [], protect := [], workReadOnly := false, pathExtra := "", network := false, workNamed := none } #[] #[] 0 none))
+            (fun _ _ _ => pure ()) (fun _ => pure ()) () (fun _ _ _ _ _ _ _ => #[]) (fun _ _ => pure ())
+            (fun _ => ()) () () () (fun _ => ()) (fun _ => LeanJson.Compat.Json.null) (fun _ => none) (fun _ => ())
+            () () (fun _ => "") (fun _ => none)
+            (fun _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ => ()) (fun _ _ _ _ => ()) with
+          discoverMcpPorts := fun _ => pure #[]
+          onMcpErr := fun msg => throw (IO.userError msg) }
         () () "" "" #[] "" none (pure []) none none false #[] () "" [] none "" (fun _ => pure none) none 0 false false :=
   rfl
 
