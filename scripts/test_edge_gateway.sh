@@ -26,7 +26,22 @@ import { pathToFileURL } from 'node:url';
 const modUrl = pathToFileURL(path.resolve('ui/src/lib/server/edge-gateway.ts')).href;
 const { handleLungGateway, resolveAuthMe, verifySupabaseBearer } = await import(modUrl);
 const clientModUrl = pathToFileURL(path.resolve('ui/src/lib/gateway.ts')).href;
-const { GatewayClient, decodePresenceViewData, decodeScopeViewData, resolveCanonicalScopeId } = await import(clientModUrl);
+const {
+  GatewayClient,
+  GatewayError,
+  asInitiativeStatus,
+  asNextStep,
+  asWaitingOnKind,
+  asItemStatus,
+  asBacklogItemState,
+  asChannelKind,
+  asScopeAssignmentType,
+  asChatEventKind,
+  decodePresenceViewData,
+  decodeScopeViewData,
+  decodeUsersViewData,
+  resolveCanonicalScopeId
+} = await import(clientModUrl);
 
 let ran = 0;
 async function test(name, fn) {
@@ -1280,6 +1295,299 @@ await test('unified_scope_id_project_id_routing', async () => {
     assert.equal(listed.attachments[0].project_id, projectUuid);
     assert.equal(rpcCalls.at(-1).name, 'lung_gateway_attachments_for_actor');
     assert.equal(rpcCalls.at(-1).payload.p_scope_id, projectUuid);
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+});
+
+
+// 15. Platform Coherency (I-22): PlanningOntology closed-enum validation in edge-gateway & gateway.ts decoders
+await test('planning_ontology_closed_enums', async () => {
+  const rpcCalls = [];
+  let rejectRpc = false;
+  const cfg = baseCfg({
+    authenticate: approvedAuth(),
+    rpc: async (name, payload) => {
+      if (rejectRpc) {
+        throw new Error(`RPC ${name} must not be called on invalid enum`);
+      }
+      rpcCalls.push({ name, payload });
+      if (name === 'lung_gateway_auth_invite' || name === 'lung_gateway_auth_set_status') {
+        return { ok: true, data: { principals: [], scopes: [], audit: [] } };
+      }
+      if (name === 'lung_gateway_auth_set_role') {
+        return { ok: true, data: { principals: [], scopes: [], audit: [] } };
+      }
+      if (name === 'lung_channel_link_principal') {
+        return {
+          ok: true,
+          data: {
+            ok: true,
+            link_id: 'link-1',
+            channel_kind: payload.p_channel_kind,
+            external_user_id: payload.p_external_user_id
+          }
+        };
+      }
+      return { ok: true, data: { ok: true } };
+    }
+  });
+
+  // A. edge-gateway.ts command handlers fail closed (400) before calling RPC
+  rejectRpc = true;
+  const badCommands = [
+    {
+      cmd: 'auth-invite',
+      body: { email: 'a@example.com', kind: 'robot', role: 'viewer' },
+      match: /invalid principal kind/
+    },
+    {
+      cmd: 'auth-invite',
+      body: { email: 'a@example.com', kind: 'human', role: 'superuser' },
+      match: /invalid role/
+    },
+    {
+      cmd: 'auth-set-role',
+      body: { principal_id: 'p-1', scope_id: 's-1', role: 'root' },
+      match: /invalid role/
+    },
+    {
+      cmd: 'auth-set-status',
+      body: { principal_id: 'p-1', status: 'deleted' },
+      match: /invalid principal status/
+    },
+    {
+      cmd: 'initiative-upsert',
+      body: { slug: 'i-1', title: 'Init', goal_id: '' },
+      match: /slug, title, and goal_id are required/
+    },
+    {
+      cmd: 'initiative-upsert',
+      body: { slug: 'i-1', title: 'Init', goal_id: 'g-1', status: 'waiting_decision' },
+      match: /invalid initiative status/
+    },
+    {
+      cmd: 'initiative-set-status',
+      body: { slug: 'i-1', status: '' },
+      match: /slug and status are required/
+    },
+    {
+      cmd: 'initiative-set-status',
+      body: { slug: 'i-1', status: 'unknown_state' },
+      match: /invalid initiative status/
+    },
+    {
+      cmd: 'kr-upsert',
+      body: { goal_id: 'g-1', metric_key: 'k', label: 'L', comparator: '!=' },
+      match: /invalid comparator/
+    },
+    {
+      cmd: 'channel-link',
+      body: { principal_id: 'p-1', channel_kind: 'irc', external_user_id: 'alice' },
+      match: /invalid channel_kind/
+    }
+  ];
+
+  for (const tc of badCommands) {
+    const res = await handleLungGateway(
+      req(`/v1/commands/${tc.cmd}`, { method: 'POST', body: JSON.stringify(tc.body) }),
+      cfg
+    );
+    assert.equal(res.status, 400, `${tc.cmd} expected 400 for ${JSON.stringify(tc.body)}`);
+    const json = await res.json();
+    assert.equal(json.error, 'bad_request');
+    assert.match(json.detail, tc.match);
+  }
+
+  // B. Valid closed enums normalize and reach RPC
+  rejectRpc = false;
+  const okCommands = [
+    {
+      cmd: 'auth-invite',
+      body: { email: 'bot@example.com', kind: 'AGENT', role: 'OPERATOR' },
+      rpcName: 'lung_gateway_auth_invite',
+      check: (p) => {
+        assert.equal(p.p_kind, 'agent');
+        assert.equal(p.p_role, 'operator');
+      }
+    },
+    {
+      cmd: 'auth-set-role',
+      body: { principal_id: 'p-1', scope_id: 's-1', role: 'ADMIN' },
+      rpcName: 'lung_gateway_auth_set_role',
+      check: (p) => assert.equal(p.p_role, 'admin')
+    },
+    {
+      cmd: 'auth-set-status',
+      body: { principal_id: 'p-1', status: 'SUSPENDED' },
+      rpcName: 'lung_gateway_auth_set_status',
+      check: (p) => assert.equal(p.p_status, 'suspended')
+    },
+    {
+      cmd: 'initiative-upsert',
+      body: { slug: 'i-1', title: 'Init', goal_id: 'g-1', status: 'proposed' },
+      rpcName: 'lung_gateway_initiative_upsert',
+      check: (p) => assert.equal(p.p_status, 'proposed')
+    },
+    {
+      cmd: 'initiative-set-status',
+      body: { slug: 'i-1', status: 'waiting_decision' },
+      rpcName: 'lung_gateway_initiative_set_status',
+      check: (p) => assert.equal(p.p_status, 'waiting_decision')
+    },
+    {
+      cmd: 'initiative-set-status',
+      body: { slug: 'i-1', status: 'blocked' },
+      rpcName: 'lung_gateway_initiative_set_status',
+      check: (p) => assert.equal(p.p_status, 'blocked')
+    },
+    {
+      cmd: 'kr-upsert',
+      body: { goal_id: 'g-1', metric_key: 'k', label: 'L', comparator: '>=' },
+      rpcName: 'lung_gateway_kr_upsert',
+      check: (p) => assert.equal(p.p_comparator, '>=')
+    },
+    {
+      cmd: 'channel-link',
+      body: { principal_id: 'p-1', channel_kind: 'WEBRTC', external_user_id: 'rtc-1' },
+      rpcName: 'lung_channel_link_principal',
+      check: (p) => assert.equal(p.p_channel_kind, 'webrtc')
+    }
+  ];
+
+  for (const tc of okCommands) {
+    const res = await handleLungGateway(
+      req(`/v1/commands/${tc.cmd}`, { method: 'POST', body: JSON.stringify(tc.body) }),
+      cfg
+    );
+    assert.equal(res.status, 200, `${tc.cmd} expected 200 for ${JSON.stringify(tc.body)}`);
+    const last = rpcCalls.at(-1);
+    assert.equal(last.name, tc.rpcName);
+    tc.check(last.payload);
+  }
+
+  // C. gateway.ts closed-enum decoders: accept canonical values, fail closed with GatewayError(502, 'decode_error')
+  const decoderCases = [
+    { fn: asInitiativeStatus, valid: ['proposed', 'active', 'waiting_decision', 'blocked', 'paused', 'completed', 'abandoned'], bad: 'stale' },
+    { fn: asNextStep, valid: ['plan_items', 'dispatch_ready', 'wait_for_ask', 'wait_for_upstream', 'verify_outcome', 'close', 'none'], bad: 'skip' },
+    { fn: asWaitingOnKind, valid: ['none', 'ask', 'upstream_project', 'item_block', 'capacity', 'hold'], bad: 'human' },
+    { fn: asItemStatus, valid: ['draft', 'ready', 'queued', 'claimed', 'landed', 'blocked', 'cancelled'], bad: 'held' },
+    { fn: asBacklogItemState, valid: ['draft', 'ready', 'queued', 'claimed', 'landed', 'blocked', 'cancelled', 'held'], bad: 'archived' },
+    { fn: asChannelKind, valid: ['telegram', 'slack', 'sms', 'email', 'phone', 'webrtc'], bad: 'fax' },
+    { fn: asScopeAssignmentType, valid: ['tenant', 'organisation', 'portfolio', 'project'], bad: 'workspace' },
+    { fn: asChatEventKind, valid: ['user', 'status', 'thinking', 'toolCall', 'toolResult', 'assistant', 'usage', 'turnEnd', 'refusal'], bad: 'system' }
+  ];
+
+  for (const dc of decoderCases) {
+    for (const v of dc.valid) {
+      assert.equal(dc.fn(v), v);
+    }
+    assert.throws(
+      () => dc.fn(dc.bad),
+      (err) => err instanceof GatewayError && err.status === 502 && err.code === 'decode_error'
+    );
+    assert.throws(
+      () => dc.fn(123),
+      (err) => err instanceof GatewayError && err.status === 502 && err.code === 'decode_error'
+    );
+  }
+
+  // D. End-to-end GatewayClient view decoding fails closed on invalid PlanningOntology enums
+  assert.throws(
+    () =>
+      decodeUsersViewData({
+        principals: [
+          {
+            principal_id: 'p-1',
+            kind: 'human',
+            display_name: 'Alice',
+            email: 'alice@example.com',
+            status: 'active',
+            created_at_ms: 1,
+            memberships: [],
+            channel_links: [{ channel_kind: 'fax', display_handle: 'x' }]
+          }
+        ],
+        scopes: [],
+        audit: []
+      }),
+    (err) => err instanceof GatewayError && err.code === 'decode_error'
+  );
+
+  let viewPayload = null;
+  const viewCfg = baseCfg({
+    authenticate: approvedAuth(),
+    rpc: async (name) => {
+      if (name === 'lung_chat_events_list') return { ok: true, data: viewPayload };
+      return { ok: true, data: viewPayload };
+    }
+  });
+  const origFetch = globalThis.fetch;
+  globalThis.fetch = async (input, init) => {
+    const u = typeof input === 'string' ? input : input.url;
+    const pathAndQs = u.startsWith('https://edge.test') ? u.slice('https://edge.test'.length) : u;
+    return handleLungGateway(req(pathAndQs, init), viewCfg);
+  };
+  try {
+    const client = new GatewayClient('https://edge.test');
+
+    viewPayload = {
+      goals: [],
+      initiatives: [
+        { initiative_id: 'i-1', slug: 'I-1', goal_slug: null, title: 'T', status: 'bogus', next_step: 'none', waits_on: '', priority: 0 }
+      ],
+      open_asks: []
+    };
+    await assert.rejects(() => client.register(), (e) => e instanceof GatewayError && e.code === 'decode_error');
+
+    viewPayload = {
+      initiative: {
+        initiative_id: 'i-1',
+        slug: 'I-1',
+        goal_slug: null,
+        title: 'T',
+        summary: '',
+        status: 'active',
+        next_step: 'plan_items',
+        next_step_note: '',
+        waiting_on_kind: 'bogus_wait',
+        waiting_on_ref: '',
+        waiting_ask_id: null,
+        priority: 0
+      },
+      items: [],
+      open_asks: []
+    };
+    await assert.rejects(() => client.initiativeDetail('I-1'), (e) => e instanceof GatewayError && e.code === 'decode_error');
+
+    viewPayload = {
+      decisions: [
+        {
+          decision_id: 'd-1',
+          decision_number: 1,
+          scope_type: 'bogus_scope',
+          scope_id: 's-1',
+          areas: [],
+          title: 'D1',
+          status: 'accepted',
+          decided_at: null,
+          superseded_by: null,
+          sections: {}
+        }
+      ],
+      answered_asks: []
+    };
+    await assert.rejects(() => client.decisionsLog(), (e) => e instanceof GatewayError && e.code === 'decode_error');
+
+    viewPayload = {
+      steward: 'steward:fleet',
+      project: 'demo',
+      title: 'Chat',
+      status: 'idle',
+      last_seq: 1,
+      events: [{ seq: 1, turn: 1, kind: 'bogus_event', text: 'hi' }]
+    };
+    await assert.rejects(() => client.chat('chat-1'), (e) => e instanceof GatewayError && e.code === 'decode_error');
   } finally {
     globalThis.fetch = origFetch;
   }
