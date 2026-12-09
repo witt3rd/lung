@@ -14,7 +14,7 @@ Use when authoring or refactoring Lean specs/proofs, adding binary tests, changi
 
 ## Steps
 
-1. **Split proof-heavy work.** Land definitions first and theorems in later items so workers do not hit their money fuse mid-proof ([measured]: 6 of 11 fuse kills in one day were 900-1,700 line items). Never leave `sorry`: prove the smaller true statement and state what remains.
+1. **Factor small, single-responsibility modules (time, RAM, conflicts, blast radius).** Target ~150-250 lines per Lean module: split heavy specs into `FooTypes.lean` (definitions, DecidableEq, core witnesses) and `FooProofs.lean` (invariants/theorems) in separate items, opt every new file into Lean 4.35.0 `module` + `@[expose] public section` (keeps proof terms in `.olean.private`), and minimize imports (`#min_imports`). Large single-file proof items hit worker wall/lease limits and block downstream DAG parallelism ([measured]: 6 of 11 fuse kills were 900-1,700 line items, and 450+ line single-file specs hit 15-25 min `leaseLapsed` on cloud containers). Never leave `sorry`: prove the smaller true statement and state what remains.
 2. **Measure before multi-module refactors.** Benchmark the suspected cause on ONE module before refactoring others ([measured]: an inferred-cause refactor slowed 3 of 4 modules and was reverted).
 3. **Add non-vacuity witnesses.** Beside every conditional theorem (`AGENTS.md`), write a concrete `decide` or `simp` example showing its hypothesis can hold.
 4. **Watch Lean 4.35 gotchas.** Beyond `AGENTS.md` ("Lean 4.35.0 gotchas"): `show` is reserved; `String.splitOn` and `toNat?` do not reduce under `decide`; never stack two doc comments; and the forbidden-construct scan is a text match, so mark any intentional comment mention per `scripts/tier1.sh`.
