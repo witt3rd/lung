@@ -58,6 +58,7 @@ def defaultAllowSwitches : List Name :=
   , `Lung.WorkMain.executable?
   , `Lung.WorkMain.exists?
   , `LungSpec.BlockedDigestWake.isBlockedDigestWake
+  , `LungSpec.HostGw.hostGwValid
   , `LungSpec.HostProfileDb.needsHostnameLookup
   , `LungSpec.JailProtect.ownList
   , `LungSpec.MemoryTools.retainValid
@@ -130,6 +131,8 @@ def defaultEnvRegistry : List EnvEntry :=
   , { name := "LUNG_GATE_CACHE", kind := .data }
   , { name := "LUNG_HOME", kind := .data }
   , { name := "LUNG_HOST", kind := .data }
+  , { name := "LUNG_HOST_GW_TOKEN", kind := .data }
+  , { name := "LUNG_HOST_GW_URL", kind := .data }
   , { name := "LUNG_HOST_PROFILE", kind := .data }
   , { name := "LUNG_IMAGE_DIGEST", kind := .data }
   , { name := "LUNG_INBOX", kind := .data }

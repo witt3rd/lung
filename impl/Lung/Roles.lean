@@ -128,6 +128,7 @@ abbrev buildEnv (lim : Lung.Limits) (route : Lung.Models.Route) (base key : Stri
     append
     Lung.Ports.recallPort
     Lung.Ports.dbQueryPort
+    Lung.Ports.hostGwPort
     Lung.Ports.reportPort
     Lung.Ports.finishPort
     LungSpec.ToolPorts.ToolPortM.schema

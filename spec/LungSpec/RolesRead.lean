@@ -12,6 +12,7 @@ import LungSpec.Instances
 import LungSpec.Policy
 import LungSpec.MemoryRetain
 import LungSpec.HostDrive
+import LungSpec.HostGw
 import LungSpec.PyStrike
 /-! # LungSpec.RolesRead: what `Lung.Roles` decided, as pure functions (decision 0043)
 
@@ -25,7 +26,7 @@ import LungSpec.PyStrike
 * `queueRecords`, `ofKind`: the queue journal's `.record` projection and kind filter;
 * `PyConfigPrep`, `pyConfigOf`: the Python sandbox configuration prepared from `RoleSetup.SoloSetup`, discovered skills, seen `AGENTS.md` files, timeout, and `LUNG_OAUTH_DIR`;
 * `kitSysText`, `withInstructions`: the role's system prompt assembly (preamble, outcome/reviewer notes, orientation, and optional `LUNG_INSTRUCTIONS` text);
-* `BuildEnvPlan`, `buildEnvPlan`, `buildEnvM`: the environment-building orchestration (session/outcomes switches, memory-port and `db_query`-port selection, `base0` and `toolPorts` assembly, `toolDecls`, `toolCount`, and `endSlot`) over typed effect callbacks;
+* `BuildEnvPlan`, `buildEnvPlan`, `buildEnvM`: the environment-building orchestration (session/outcomes switches, memory-port, `db_query`-port, and `host_gw`-port selection, `base0` and `toolPorts` assembly, `toolDecls`, `toolCount`, and `endSlot`) over typed effect callbacks;
 * `openQueueM`, `openQueueWithFencedH`, `ioOpenQueue`, `natEnvM`, `setupKitM`, `mkSetupKitWireHooks`, `setupForM`, `gateFromEnvM`, `inboxForM`, `metricsLine`, `printMetricsM`, `mkBuildEnvWireHooks`, `ioNatEnv`, `ioSetupKitHooks`, `ioSetupKit`, `ioSetupKitRun`, `ioSetupFor`, `ioSetupForKit`, `ioGateFromEnv`, `ioGateFromEnvRun`, `ioInboxFor`, `ioInboxForRun`, `ioPrintMetrics`, `ioPrintMetricsRun`, `ioBuildEnvHooks`, `ioBuildEnv`, `ioBuildEnvRun`: monadic orchestration, hook-bundle builders, and `IO` wrappers for queue opening, env nat parsing, role setup, verifier gate construction, inbox resolution, metrics printing, and environment building.
 
 Proved, each beside a non-vacuity witness: `soloKit_iff`, `sessionOn_reviewer`, `sessionOn_iff`, `outcomesOf_reviewer`, `outcomesOf_solo`, `outcomesOf_off`, `workdirOf_unset`,
@@ -273,11 +274,12 @@ structure BuildEnvPlan (Port : Type) where
   toolCount : Nat
   endSlot   : ToolName
 
-/-- Compute the pure `BuildEnvPlan` from switches, ports, optional `dbQueryPort`, memory ports, and schemas. -/
+/-- Compute the pure `BuildEnvPlan` from switches, ports, optional `dbQueryPort`, optional `hostGwPort`, memory ports, and schemas. -/
 def buildEnvPlan {Port : Type}
     (sessionFlag chatFlag reviewer hasMembers hasSandbox : Bool)
     (setupPorts : Array Port) (recallPort : Port)
     (dbQueryEnv : Option String) (dbQueryPort : Port)
+    (hostGwUrlEnv hostGwTokenEnv : Option String) (hostGwPort : Port)
     (memPorts : Array Port)
     (reportPort finishPort : Port)
     (schemaOf : Port → LeanJson.Compat.Json)
@@ -286,7 +288,8 @@ def buildEnvPlan {Port : Type}
   let replyEnds := SessionRound.replyEndsS chatFlag session
   let outcomes := outcomesOf reviewer hasMembers hasSandbox
   let dbPorts := if ToolPorts.dbQueryEnabled dbQueryEnv then #[dbQueryPort] else #[]
-  let base0 := (setupPorts.push recallPort) ++ dbPorts ++ memPorts
+  let gwPorts := if HostGw.hostGwEnabled hostGwUrlEnv hostGwTokenEnv then #[hostGwPort] else #[]
+  let base0 := (setupPorts.push recallPort) ++ dbPorts ++ gwPorts ++ memPorts
   let toolPorts := (ReviewTool.toolsFor reviewer outcomes base0.toList reportPort finishPort).toArray
   let toolDecls := WireRequest.toolList parseData (some (LeanJson.Compat.Json.arr (toolPorts.map schemaOf)))
   { session, replyEnds, outcomes, base0, toolPorts, toolDecls,
@@ -297,77 +300,81 @@ theorem buildEnvPlan_session {Port : Type}
     (sessionFlag chatFlag reviewer hasMembers hasSandbox : Bool)
     (setupPorts : Array Port) (recallPort : Port)
     (dbQueryEnv : Option String) (dbQueryPort : Port)
+    (hostGwUrlEnv hostGwTokenEnv : Option String) (hostGwPort : Port)
     (memPorts : Array Port) (reportPort finishPort : Port)
     (schemaOf : Port → LeanJson.Compat.Json)
     (parseData : String → Option LeanJson.Value) :
-    (buildEnvPlan sessionFlag chatFlag reviewer hasMembers hasSandbox setupPorts recallPort dbQueryEnv dbQueryPort memPorts reportPort finishPort schemaOf parseData).session =
+    (buildEnvPlan sessionFlag chatFlag reviewer hasMembers hasSandbox setupPorts recallPort dbQueryEnv dbQueryPort hostGwUrlEnv hostGwTokenEnv hostGwPort memPorts reportPort finishPort schemaOf parseData).session =
       sessionOn (sessionFlag || chatFlag) reviewer hasMembers hasSandbox := rfl
 
 theorem buildEnvPlan_replyEnds {Port : Type}
     (sessionFlag chatFlag reviewer hasMembers hasSandbox : Bool)
     (setupPorts : Array Port) (recallPort : Port)
     (dbQueryEnv : Option String) (dbQueryPort : Port)
+    (hostGwUrlEnv hostGwTokenEnv : Option String) (hostGwPort : Port)
     (memPorts : Array Port) (reportPort finishPort : Port)
     (schemaOf : Port → LeanJson.Compat.Json)
     (parseData : String → Option LeanJson.Value) :
-    (buildEnvPlan sessionFlag chatFlag reviewer hasMembers hasSandbox setupPorts recallPort dbQueryEnv dbQueryPort memPorts reportPort finishPort schemaOf parseData).replyEnds =
+    (buildEnvPlan sessionFlag chatFlag reviewer hasMembers hasSandbox setupPorts recallPort dbQueryEnv dbQueryPort hostGwUrlEnv hostGwTokenEnv hostGwPort memPorts reportPort finishPort schemaOf parseData).replyEnds =
       SessionRound.replyEndsS chatFlag (sessionOn (sessionFlag || chatFlag) reviewer hasMembers hasSandbox) := rfl
 
 theorem buildEnvPlan_outcomes {Port : Type}
     (sessionFlag chatFlag reviewer hasMembers hasSandbox : Bool)
     (setupPorts : Array Port) (recallPort : Port)
     (dbQueryEnv : Option String) (dbQueryPort : Port)
+    (hostGwUrlEnv hostGwTokenEnv : Option String) (hostGwPort : Port)
     (memPorts : Array Port) (reportPort finishPort : Port)
     (schemaOf : Port → LeanJson.Compat.Json)
     (parseData : String → Option LeanJson.Value) :
-    (buildEnvPlan sessionFlag chatFlag reviewer hasMembers hasSandbox setupPorts recallPort dbQueryEnv dbQueryPort memPorts reportPort finishPort schemaOf parseData).outcomes =
+    (buildEnvPlan sessionFlag chatFlag reviewer hasMembers hasSandbox setupPorts recallPort dbQueryEnv dbQueryPort hostGwUrlEnv hostGwTokenEnv hostGwPort memPorts reportPort finishPort schemaOf parseData).outcomes =
       outcomesOf reviewer hasMembers hasSandbox := rfl
 
 theorem buildEnvPlan_base0_no_mem_no_db {Port : Type}
     (sessionFlag chatFlag reviewer hasMembers hasSandbox : Bool)
-    (setupPorts : Array Port) (recallPort dbQueryPort reportPort finishPort : Port)
+    (setupPorts : Array Port) (recallPort dbQueryPort hostGwPort reportPort finishPort : Port)
     (schemaOf : Port → LeanJson.Compat.Json)
     (parseData : String → Option LeanJson.Value) :
-    (buildEnvPlan sessionFlag chatFlag reviewer hasMembers hasSandbox setupPorts recallPort none dbQueryPort #[] reportPort finishPort schemaOf parseData).base0 =
+    (buildEnvPlan sessionFlag chatFlag reviewer hasMembers hasSandbox setupPorts recallPort none dbQueryPort none none hostGwPort #[] reportPort finishPort schemaOf parseData).base0 =
       setupPorts.push recallPort := by
-  simp [buildEnvPlan, ToolPorts.dbQueryEnabled]
+  simp [buildEnvPlan, ToolPorts.dbQueryEnabled, HostGw.hostGwEnabled, HostGw.trimWs]
 
 theorem buildEnvPlan_toolCount_solo {Port : Type}
-    (sessionFlag chatFlag : Bool) (setupPort recallPort dbQueryPort reportPort finishPort : Port)
+    (sessionFlag chatFlag : Bool) (setupPort recallPort dbQueryPort hostGwPort reportPort finishPort : Port)
     (schemaOf : Port → LeanJson.Compat.Json)
     (parseData : String → Option LeanJson.Value) :
-    (buildEnvPlan sessionFlag chatFlag false false true #[setupPort] recallPort none dbQueryPort #[] reportPort finishPort schemaOf parseData).toolCount = 3 := by
-  simp [buildEnvPlan, ToolPorts.dbQueryEnabled, outcomesOf, ReviewTool.outcomesOn, soloKit, Outcome.enabled, ReviewTool.toolCountFor]
+    (buildEnvPlan sessionFlag chatFlag false false true #[setupPort] recallPort none dbQueryPort none none hostGwPort #[] reportPort finishPort schemaOf parseData).toolCount = 3 := by
+  simp [buildEnvPlan, ToolPorts.dbQueryEnabled, HostGw.hostGwEnabled, HostGw.trimWs, outcomesOf, ReviewTool.outcomesOn, soloKit, Outcome.enabled, ReviewTool.toolCountFor]
 
 theorem buildEnvPlan_reviewer_endSlot {Port : Type}
-    (sessionFlag chatFlag : Bool) (setupPort recallPort dbQueryPort reportPort finishPort : Port)
+    (sessionFlag chatFlag : Bool) (setupPort recallPort dbQueryPort hostGwPort reportPort finishPort : Port)
     (schemaOf : Port → LeanJson.Compat.Json)
     (parseData : String → Option LeanJson.Value) :
-    (buildEnvPlan sessionFlag chatFlag true false true #[setupPort] recallPort none dbQueryPort #[] reportPort finishPort schemaOf parseData).endSlot =
+    (buildEnvPlan sessionFlag chatFlag true false true #[setupPort] recallPort none dbQueryPort none none hostGwPort #[] reportPort finishPort schemaOf parseData).endSlot =
       ReviewTool.reportNumber := by
-  simp [buildEnvPlan, ToolPorts.dbQueryEnabled, outcomesOf, ReviewTool.outcomesOn, soloKit, Outcome.enabled, ReviewTool.endSlot, ReviewTool.reportNumber, ReviewTool.reviewerTools]
+  simp [buildEnvPlan, ToolPorts.dbQueryEnabled, HostGw.hostGwEnabled, HostGw.trimWs, outcomesOf, ReviewTool.outcomesOn, soloKit, Outcome.enabled, ReviewTool.endSlot, ReviewTool.reportNumber, ReviewTool.reviewerTools]
 
 theorem buildEnvPlan_toolDecls_size {Port : Type}
     (sessionFlag chatFlag reviewer hasMembers hasSandbox : Bool)
     (setupPorts : Array Port) (recallPort : Port)
     (dbQueryEnv : Option String) (dbQueryPort : Port)
+    (hostGwUrlEnv hostGwTokenEnv : Option String) (hostGwPort : Port)
     (memPorts : Array Port) (reportPort finishPort : Port)
     (schemaOf : Port → LeanJson.Compat.Json)
     (parseData : String → Option LeanJson.Value) :
-    (buildEnvPlan sessionFlag chatFlag reviewer hasMembers hasSandbox setupPorts recallPort dbQueryEnv dbQueryPort memPorts reportPort finishPort schemaOf parseData).toolDecls.length ≤
-      (buildEnvPlan sessionFlag chatFlag reviewer hasMembers hasSandbox setupPorts recallPort dbQueryEnv dbQueryPort memPorts reportPort finishPort schemaOf parseData).toolPorts.size := by
+    (buildEnvPlan sessionFlag chatFlag reviewer hasMembers hasSandbox setupPorts recallPort dbQueryEnv dbQueryPort hostGwUrlEnv hostGwTokenEnv hostGwPort memPorts reportPort finishPort schemaOf parseData).toolDecls.length ≤
+      (buildEnvPlan sessionFlag chatFlag reviewer hasMembers hasSandbox setupPorts recallPort dbQueryEnv dbQueryPort hostGwUrlEnv hostGwTokenEnv hostGwPort memPorts reportPort finishPort schemaOf parseData).toolPorts.size := by
   simp only [buildEnvPlan]
-  have h := WireRequest.toolList_length parseData ((ReviewTool.toolsFor reviewer (outcomesOf reviewer hasMembers hasSandbox) ((setupPorts.push recallPort ++ (if ToolPorts.dbQueryEnabled dbQueryEnv then #[dbQueryPort] else #[]) ++ memPorts).toList) reportPort finishPort).toArray.map schemaOf)
+  have h := WireRequest.toolList_length parseData ((ReviewTool.toolsFor reviewer (outcomesOf reviewer hasMembers hasSandbox) ((setupPorts.push recallPort ++ (if ToolPorts.dbQueryEnabled dbQueryEnv then #[dbQueryPort] else #[]) ++ (if HostGw.hostGwEnabled hostGwUrlEnv hostGwTokenEnv then #[hostGwPort] else #[]) ++ memPorts).toList) reportPort finishPort).toArray.map schemaOf)
   simpa using h
 
 example :
-    let p := buildEnvPlan true false false false true #["py"] "recall" none "db" #[] "report" "finish" (fun _ => LeanJson.Compat.Json.null) (fun _ => none)
+    let p := buildEnvPlan true false false false true #["py"] "recall" none "db" none none "gw" #[] "report" "finish" (fun _ => LeanJson.Compat.Json.null) (fun _ => none)
     p.session = true ∧ p.replyEnds = false ∧ p.outcomes = true ∧ p.toolCount = 3 ∧ p.endSlot = 3 := by
   decide
 
 example :
-    let p := buildEnvPlan false true false false true #["py"] "recall" none "db" #[] "report" "finish" (fun _ => LeanJson.Compat.Json.null) (fun _ => none)
-    p.session = true ∧ p.replyEnds = true := by
+    let p := buildEnvPlan false true false false true #["py"] "recall" none "db" (some "http://127.0.0.1:8080") (some "tok") "gw" #[] "report" "finish" (fun _ => LeanJson.Compat.Json.null) (fun _ => none)
+    p.session = true ∧ p.replyEnds = true ∧ p.toolCount = 4 := by
   decide
 
 /-- Effect callbacks for `buildEnvM`: every side-effecting step of building the environment, with no policy decisions. -/
@@ -379,9 +386,12 @@ structure BuildEnvEffects (m : Type → Type) (Port StoreRef CallsRef PersistedR
   newCalls      : m CallsRef
   newPersisted  : m PersistedRef
   mkMemPorts    : StoreRef → PersistedRef → m (Array Port)
-  getDbQueryEnv : m (Option String)
-  recallPort    : StoreRef → Port
-  dbQueryPort   : Port
+  getDbQueryEnv     : m (Option String)
+  getHostGwUrlEnv   : m (Option String)
+  getHostGwTokenEnv : m (Option String)
+  recallPort        : StoreRef → Port
+  dbQueryPort       : Port
+  hostGwPort        : Port
   reportPort    : Port
   finishPort    : CallsRef → Port
   schemaOf      : Port → LeanJson.Compat.Json
@@ -404,8 +414,10 @@ def buildEnvM {m : Type → Type} [Monad m] {Port StoreRef CallsRef PersistedRef
     | none => pure #[]
     | some _ => fx.mkMemPorts storeR persistedR
   let dbQueryEnv ← fx.getDbQueryEnv
+  let hostGwUrlEnv ← fx.getHostGwUrlEnv
+  let hostGwTokenEnv ← fx.getHostGwTokenEnv
   let plan := buildEnvPlan sessionFlag chatFlag reviewer hasMembers hasSandbox
-    setupPorts (fx.recallPort storeR) dbQueryEnv fx.dbQueryPort memPorts
+    setupPorts (fx.recallPort storeR) dbQueryEnv fx.dbQueryPort hostGwUrlEnv hostGwTokenEnv fx.hostGwPort memPorts
     fx.reportPort (fx.finishPort callsR) fx.schemaOf fx.parseData
   let inbox ← fx.getInbox
   fx.buildResult storeR callsR persistedR gateCfg gateRounds inbox plan
@@ -420,8 +432,11 @@ theorem buildEnvM_no_mem_skips_mkMemPorts {m : Type → Type} [Monad m]
     (hcalls : fx1.newCalls = fx2.newCalls)
     (hpers : fx1.newPersisted = fx2.newPersisted)
     (hdb : fx1.getDbQueryEnv = fx2.getDbQueryEnv)
+    (hgwu : fx1.getHostGwUrlEnv = fx2.getHostGwUrlEnv)
+    (hgwt : fx1.getHostGwTokenEnv = fx2.getHostGwTokenEnv)
     (hrec : fx1.recallPort = fx2.recallPort)
     (hdbp : fx1.dbQueryPort = fx2.dbQueryPort)
+    (hgwp : fx1.hostGwPort = fx2.hostGwPort)
     (hrep : fx1.reportPort = fx2.reportPort)
     (hfin : fx1.finishPort = fx2.finishPort)
     (hsch : fx1.schemaOf = fx2.schemaOf)
@@ -433,8 +448,8 @@ theorem buildEnvM_no_mem_skips_mkMemPorts {m : Type → Type} [Monad m]
     buildEnvM fx1 sessionFlag chatFlag reviewer hasMembers hasSandbox setupPorts none =
       buildEnvM fx2 sessionFlag chatFlag reviewer hasMembers hasSandbox setupPorts none := by
   cases fx1; cases fx2
-  simp only at hgate hwd hstore hreason hcalls hpers hdb hrec hdbp hrep hfin hsch hparse hinb hres
-  subst hgate hwd hstore hreason hcalls hpers hdb hrec hdbp hrep hfin hsch hparse hinb hres
+  simp only at hgate hwd hstore hreason hcalls hpers hdb hgwu hgwt hrec hdbp hgwp hrep hfin hsch hparse hinb hres
+  subst hgate hwd hstore hreason hcalls hpers hdb hgwu hgwt hrec hdbp hgwp hrep hfin hsch hparse hinb hres
   rfl
 
 /-! ## Queue opening, setup, gate, and inbox orchestration (`openQueue`, `setupKit`, `setupFor`, `gateFromEnv`, `inboxFor`) -/
@@ -836,9 +851,12 @@ structure BuildEnvHooks (m : Type → Type) (Port StoreRef CallsRef PersistedRef
   onlyIf          : Bool → m Unit → Unit → m Unit
   die             : Nat → m Unit
   memPortsOf      : String → CountRef → (String → m PayloadT) → m Unit → Array Port
-  getDbQueryEnv   : m (Option String)
-  recallPort      : StoreRef → Port
-  dbQueryPort     : Port
+  getDbQueryEnv     : m (Option String)
+  getHostGwUrlEnv   : m (Option String)
+  getHostGwTokenEnv : m (Option String)
+  recallPort        : StoreRef → Port
+  dbQueryPort       : Port
+  hostGwPort        : Port
   reportPort      : Port
   finishPort      : CallsRef → Port
   schemaOf        : Port → LeanJson.Compat.Json
@@ -863,8 +881,11 @@ def buildEnvFromHooksM {m : Type → Type} [Monad m]
       newPersisted := h.newPersisted
       mkMemPorts := mkMemPortsM h.getEnv h.randomBytes h.mkCount h.storePut h.modifyPersisted h.onlyIf h.die h.memPortsOf priorNotes crashN
       getDbQueryEnv := h.getDbQueryEnv
+      getHostGwUrlEnv := h.getHostGwUrlEnv
+      getHostGwTokenEnv := h.getHostGwTokenEnv
       recallPort := h.recallPort
       dbQueryPort := h.dbQueryPort
+      hostGwPort := h.hostGwPort
       reportPort := h.reportPort
       finishPort := h.finishPort
       schemaOf := h.schemaOf
@@ -883,8 +904,11 @@ theorem buildEnvFromHooksM_no_mem_skips_memPorts {m : Type → Type} [Monad m]
     (hcalls : h1.newCalls = h2.newCalls)
     (hpers : h1.newPersisted = h2.newPersisted)
     (hdb : h1.getDbQueryEnv = h2.getDbQueryEnv)
+    (hgwu : h1.getHostGwUrlEnv = h2.getHostGwUrlEnv)
+    (hgwt : h1.getHostGwTokenEnv = h2.getHostGwTokenEnv)
     (hrec : h1.recallPort = h2.recallPort)
     (hdbp : h1.dbQueryPort = h2.dbQueryPort)
+    (hgwp : h1.hostGwPort = h2.hostGwPort)
     (hrep : h1.reportPort = h2.reportPort)
     (hfin : h1.finishPort = h2.finishPort)
     (hsch : h1.schemaOf = h2.schemaOf)
@@ -897,8 +921,8 @@ theorem buildEnvFromHooksM_no_mem_skips_memPorts {m : Type → Type} [Monad m]
     buildEnvFromHooksM h1 priorNotes crashN sessionFlag chatFlag reviewer hasMembers hasSandbox setupPorts none =
       buildEnvFromHooksM h2 priorNotes crashN sessionFlag chatFlag reviewer hasMembers hasSandbox setupPorts none := by
   cases h1; cases h2
-  simp only at hsr hwd hgate hstore hcalls hpers hdb hrec hdbp hrep hfin hsch hparse hinb hres
-  subst hsr hwd hgate hstore hcalls hpers hdb hrec hdbp hrep hfin hsch hparse hinb hres
+  simp only at hsr hwd hgate hstore hcalls hpers hdb hgwu hgwt hrec hdbp hgwp hrep hfin hsch hparse hinb hres
+  subst hsr hwd hgate hstore hcalls hpers hdb hgwu hgwt hrec hdbp hgwp hrep hfin hsch hparse hinb hres
   simp only [buildEnvFromHooksM]
   congr 1
 
@@ -909,7 +933,8 @@ example :
         getEnv := fun _ => none, randomBytes := fun _ => [], mkCount := fun _ => (),
         storePut := fun _ _ => (), modifyPersisted := fun _ _ => 0,
         onlyIf := fun _ _ _ => (), die := fun _ => (), memPortsOf := fun _ _ _ _ => #[],
-        getDbQueryEnv := none, recallPort := fun _ => "recall", dbQueryPort := "db",
+        getDbQueryEnv := none, getHostGwUrlEnv := none, getHostGwTokenEnv := none,
+        recallPort := fun _ => "recall", dbQueryPort := "db", hostGwPort := "gw",
         reportPort := "report", finishPort := fun _ => "finish",
         schemaOf := fun _ => LeanJson.Compat.Json.null, parseData := fun _ => none,
         getInbox := none, buildResult := fun _ _ _ _ _ _ plan => plan }
@@ -1074,6 +1099,7 @@ structure BuildEnvWireHooks (m : Type → Type) (Ref : Type → Type)
   journalAppend   : JournalT → Entry → m Unit
   recallPort      : Ref (Array String) → Port
   dbQueryPort     : Port
+  hostGwPort      : Port
   reportPort      : Port
   finishPort      : Ref (Array Stored.Call) → Port
   schemaOf        : Port → LeanJson.Compat.Json
@@ -1125,8 +1151,11 @@ def buildEnvWithHooksM {m : Type → Type} [Monad m] {Ref : Type → Type}
       memPortsOf := fun runId count put hook =>
         h.memPortsOf h.memTransport mem runId count put (h.journalAppend jr) hook
       getDbQueryEnv := get "LUNG_DB_QUERY"
+      getHostGwUrlEnv := get "LUNG_HOST_GW_URL"
+      getHostGwTokenEnv := get "LUNG_HOST_GW_TOKEN"
       recallPort := h.recallPort
       dbQueryPort := h.dbQueryPort
+      hostGwPort := h.hostGwPort
       reportPort := h.reportPort
       finishPort := h.finishPort
       schemaOf := h.schemaOf
@@ -1157,6 +1186,7 @@ theorem buildEnvWithHooksM_no_mem_skips_memPorts {m : Type → Type} [Monad m] [
     (hmref : @h1.mkRef = @h2.mkRef)
     (hrec : h1.recallPort = h2.recallPort)
     (hdbp : h1.dbQueryPort = h2.dbQueryPort)
+    (hgwp : h1.hostGwPort = h2.hostGwPort)
     (hrep : h1.reportPort = h2.reportPort)
     (hfin : h1.finishPort = h2.finishPort)
     (hsch : h1.schemaOf = h2.schemaOf)
@@ -1180,8 +1210,8 @@ theorem buildEnvWithHooksM_no_mem_skips_memPorts {m : Type → Type} [Monad m] [
     buildEnvWithHooksM h2 lim route base key setupPorts setupSysText setupMembers setupPump setupSandbox
       setupStop setupReviewer texts jr jpath seen crashN intent get none priorNotes sessionFlag chatFlag := by
   cases h1; cases h2
-  simp only at hsr henv hgate hmref hrec hdbp hrep hfin hsch hparse hdir hest hmoney hrm hrcp henvMk hprof
-  subst hsr henv hgate hmref hrec hdbp hrep hfin hsch hparse hdir hest hmoney hrm hrcp henvMk hprof
+  simp only at hsr henv hgate hmref hrec hdbp hgwp hrep hfin hsch hparse hdir hest hmoney hrm hrcp henvMk hprof
+  subst hsr henv hgate hmref hrec hdbp hgwp hrep hfin hsch hparse hdir hest hmoney hrm hrcp henvMk hprof
   simp only [buildEnvWithHooksM]
   congr 1
 
@@ -1205,6 +1235,7 @@ example :
         journalAppend := fun _ _ => ()
         recallPort := fun _ => "recall"
         dbQueryPort := "db"
+        hostGwPort := "gw"
         reportPort := "report"
         finishPort := fun _ => "finish"
         schemaOf := fun _ => LeanJson.Compat.Json.null
@@ -1392,6 +1423,7 @@ def mkBuildEnvWireHooks {m : Type → Type} {Ref : Type → Type}
     (journalAppend   : JournalT → Entry → m Unit)
     (recallPort      : Ref (Array String) → Port)
     (dbQueryPort     : Port)
+    (hostGwPort      : Port)
     (reportPort      : Port)
     (finishPort      : Ref (Array Stored.Call) → Port)
     (schemaOf        : Port → LeanJson.Compat.Json)
@@ -1427,6 +1459,7 @@ def mkBuildEnvWireHooks {m : Type → Type} {Ref : Type → Type}
   journalAppend := journalAppend
   recallPort := recallPort
   dbQueryPort := dbQueryPort
+  hostGwPort := hostGwPort
   reportPort := reportPort
   finishPort := finishPort
   schemaOf := schemaOf
@@ -1454,7 +1487,7 @@ theorem mkBuildEnvWireHooks_no_mem_skips_memPorts {m : Type → Type} [Monad m] 
     (memTransport : MemTransport)
     (memPortsOf1 memPortsOf2 : MemTransport → Option MemoryWiring.Wiring → String → Ref Nat → (String → m Payload) → (Entry → m Unit) → m Unit → Array Port)
     (journalAppend : JournalT → Entry → m Unit)
-    (recallPort : Ref (Array String) → Port) (dbQueryPort reportPort : Port) (finishPort : Ref (Array Stored.Call) → Port)
+    (recallPort : Ref (Array String) → Port) (dbQueryPort hostGwPort reportPort : Port) (finishPort : Ref (Array Stored.Call) → Port)
     (schemaOf : Port → LeanJson.Compat.Json) (parseData : String → Option LeanJson.Value)
     (dirBackend : System.FilePath → InboxBackend)
     (emptyStats : StatsT) (initialMoney : SpendCtxT)
@@ -1476,19 +1509,19 @@ theorem mkBuildEnvWireHooks_no_mem_skips_memPorts {m : Type → Type} [Monad m] 
     buildEnvWithHooksM
       (mkBuildEnvWireHooks startReason getEnv mkGateCfg mkRef getRandomBytes1 natToUSize byteToNat byteArrayToList
         storePut sandboxCfg modifyGetRef onlyIf die memTransport memPortsOf1 journalAppend
-        recallPort dbQueryPort reportPort finishPort schemaOf parseData dirBackend
+        recallPort dbQueryPort hostGwPort reportPort finishPort schemaOf parseData dirBackend
         emptyStats initialMoney routeModel routeCopilot mkEnv mkProfile)
       lim route base key setupPorts setupSysText setupMembers setupPump setupSandbox
       setupStop setupReviewer texts jr jpath seen crashN intent get none priorNotes sessionFlag chatFlag =
     buildEnvWithHooksM
       (mkBuildEnvWireHooks startReason getEnv mkGateCfg mkRef getRandomBytes2 natToUSize byteToNat byteArrayToList
         storePut sandboxCfg modifyGetRef onlyIf die memTransport memPortsOf2 journalAppend
-        recallPort dbQueryPort reportPort finishPort schemaOf parseData dirBackend
+        recallPort dbQueryPort hostGwPort reportPort finishPort schemaOf parseData dirBackend
         emptyStats initialMoney routeModel routeCopilot mkEnv mkProfile)
       lim route base key setupPorts setupSysText setupMembers setupPump setupSandbox
       setupStop setupReviewer texts jr jpath seen crashN intent get none priorNotes sessionFlag chatFlag :=
   buildEnvWithHooksM_no_mem_skips_memPorts _ _
-    rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl
+    rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl
     lim route base key setupPorts setupSysText setupMembers setupPump setupSandbox
     setupStop setupReviewer texts jr jpath seen crashN intent get priorNotes sessionFlag chatFlag
 
@@ -1499,7 +1532,7 @@ example :
       (fun _ _ _ _ => .ref 0 0) (fun _ => (pyConfigToStrike (pyConfigOf { work := "/w", state := "/s", readOnlyPaths := [], protect := [], workReadOnly := false, pathExtra := "", network := false, workNamed := none } #[] #[] 0 none)))
       (fun r f => (f r).1) (fun _ _ _ => ()) (fun _ => ())
       () (fun _ _ _ _ _ _ _ => #[]) (fun _ _ => ())
-      (fun _ => "recall") "db" "report" (fun _ => "finish")
+      (fun _ => "recall") "db" "gw" "report" (fun _ => "finish")
       (fun _ => LeanJson.Compat.Json.null) (fun _ => none) (fun _ => ())
       () () (fun r => r) (fun _ => none)
       (fun _ _ toolPorts toolDecls _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ outcomes _ _ session replyEnds _ _ =>
@@ -1637,6 +1670,7 @@ def ioBuildEnvHooks {Port Sandbox LimitsT RouteT JournalT ReasonCfgT StatsT Spen
     (journalAppend   : JournalT → Entry → IO Unit)
     (recallPort      : IO.Ref (Array String) → Port)
     (dbQueryPort     : Port)
+    (hostGwPort      : Port)
     (reportPort      : Port)
     (finishPort      : IO.Ref (Array Stored.Call) → Port)
     (schemaOf        : Port → LeanJson.Compat.Json)
@@ -1673,6 +1707,7 @@ def ioBuildEnvHooks {Port Sandbox LimitsT RouteT JournalT ReasonCfgT StatsT Spen
     journalAppend
     recallPort
     dbQueryPort
+    hostGwPort
     reportPort
     finishPort
     schemaOf
@@ -1694,7 +1729,7 @@ theorem ioBuildEnvHooks_fields {Port Sandbox LimitsT RouteT JournalT ReasonCfgT 
     (memTransport : MemTransport)
     (memPortsOf : MemTransport → Option MemoryWiring.Wiring → String → IO.Ref Nat → (String → IO Payload) → (Entry → IO Unit) → IO Unit → Array Port)
     (journalAppend : JournalT → Entry → IO Unit)
-    (recallPort : IO.Ref (Array String) → Port) (dbQueryPort reportPort : Port)
+    (recallPort : IO.Ref (Array String) → Port) (dbQueryPort hostGwPort reportPort : Port)
     (finishPort : IO.Ref (Array Stored.Call) → Port)
     (schemaOf : Port → LeanJson.Compat.Json) (parseData : String → Option LeanJson.Value)
     (dirBackend : System.FilePath → InboxBackend)
@@ -1708,7 +1743,7 @@ theorem ioBuildEnvHooks_fields {Port Sandbox LimitsT RouteT JournalT ReasonCfgT 
       Bool → IO.Ref Outcome.Reminders → IO.Ref Bool → Bool → Bool → IO.Ref SpendCtxT → String → EnvOut)
     (mkProfile : LimitsT → Nat → Nat → ToolName → ProfileOut) :
     let h := ioBuildEnvHooks startReason mkGateCfg storePut sandboxCfg onlyIf die memTransport memPortsOf
-      journalAppend recallPort dbQueryPort reportPort finishPort schemaOf parseData dirBackend
+      journalAppend recallPort dbQueryPort hostGwPort reportPort finishPort schemaOf parseData dirBackend
       emptyStats initialMoney routeModel routeCopilot mkEnv mkProfile
     h.startReason = startReason ∧ h.mkGateCfg = mkGateCfg ∧ h.recallPort = recallPort ∧
       h.dbQueryPort = dbQueryPort ∧ h.reportPort = reportPort :=
@@ -1841,6 +1876,7 @@ def ioBuildEnvRun {Port Sandbox LimitsT RouteT JournalT ReasonCfgT StatsT SpendC
     (journalAppend   : JournalT → Entry → IO Unit)
     (recallPort      : IO.Ref (Array String) → Port)
     (dbQueryPort     : Port)
+    (hostGwPort      : Port)
     (reportPort      : Port)
     (finishPort      : IO.Ref (Array Stored.Call) → Port)
     (schemaOf        : Port → LeanJson.Compat.Json)
@@ -1871,7 +1907,7 @@ def ioBuildEnvRun {Port Sandbox LimitsT RouteT JournalT ReasonCfgT StatsT SpendC
     IO (EnvOut × ProfileOut) :=
   ioBuildEnv
     (ioBuildEnvHooks startReason mkGateCfg storePut sandboxCfg onlyIf die memTransport memPortsOf
-      journalAppend recallPort dbQueryPort reportPort finishPort schemaOf parseData dirBackend
+      journalAppend recallPort dbQueryPort hostGwPort reportPort finishPort schemaOf parseData dirBackend
       emptyStats initialMoney routeModel routeCopilot mkEnv mkProfile)
     lim route base key
     (setupPorts setup) (setupSysText setup) (setupMembers setup) (setupPump setup)
@@ -1890,6 +1926,7 @@ theorem ioBuildEnvRun_eq {Port Sandbox LimitsT RouteT JournalT ReasonCfgT StatsT
     (journalAppend   : JournalT → Entry → IO Unit)
     (recallPort      : IO.Ref (Array String) → Port)
     (dbQueryPort     : Port)
+    (hostGwPort      : Port)
     (reportPort      : Port)
     (finishPort      : IO.Ref (Array Stored.Call) → Port)
     (schemaOf        : Port → LeanJson.Compat.Json)
@@ -1918,13 +1955,13 @@ theorem ioBuildEnvRun_eq {Port Sandbox LimitsT RouteT JournalT ReasonCfgT StatsT
     (crashN : Option Nat) (intent : String) (get : String → IO (Option String))
     (mem : Option MemoryWiring.Wiring) (priorNotes : Nat) (sessionFlag chatFlag : Bool) :
     ioBuildEnvRun startReason mkGateCfg storePut sandboxCfg onlyIf die memTransport memPortsOf
-      journalAppend recallPort dbQueryPort reportPort finishPort schemaOf parseData dirBackend
+      journalAppend recallPort dbQueryPort hostGwPort reportPort finishPort schemaOf parseData dirBackend
       emptyStats initialMoney routeModel routeCopilot mkEnv mkProfile
       setupPorts setupSysText setupMembers setupPump setupSandbox setupStop setupReviewer
       lim route base key setup texts jr jpath seen crashN intent get mem priorNotes sessionFlag chatFlag =
       buildEnvWithHooksM
         (ioBuildEnvHooks startReason mkGateCfg storePut sandboxCfg onlyIf die memTransport memPortsOf
-          journalAppend recallPort dbQueryPort reportPort finishPort schemaOf parseData dirBackend
+          journalAppend recallPort dbQueryPort hostGwPort reportPort finishPort schemaOf parseData dirBackend
           emptyStats initialMoney routeModel routeCopilot mkEnv mkProfile)
         lim route base key
         (setupPorts setup) (setupSysText setup) (setupMembers setup) (setupPump setup)
@@ -1970,7 +2007,7 @@ example :
       (fun _ _ => pure ()) (fun _ _ _ _ _ => ()) (fun _ _ _ _ => pure (.ref 0 0))
       (fun _ => pyConfigToStrike (pyConfigOf { work := "/w", state := "/s", readOnlyPaths := [], protect := [], workReadOnly := false, pathExtra := "", network := false, workNamed := none } #[] #[] 0 none))
       (fun _ _ _ => pure ()) (fun _ => pure ()) () (fun _ _ _ _ _ _ _ => #[]) (fun _ _ => pure ())
-      (fun _ => ()) () () (fun _ => ()) (fun _ => LeanJson.Compat.Json.null) (fun _ => none) (fun _ => ())
+      (fun _ => ()) () () () (fun _ => ()) (fun _ => LeanJson.Compat.Json.null) (fun _ => none) (fun _ => ())
       () () (fun _ => "") (fun _ => none)
       (fun _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ => ()) (fun _ _ _ _ => ())
       (fun _ => #[]) (fun _ => "") (fun _ => none) (fun _ => pure []) (fun _ => none) (fun _ => none) (fun _ => false)
@@ -1982,7 +2019,7 @@ example :
           (fun _ _ => pure ()) (fun _ _ _ _ _ => ()) (fun _ _ _ _ => pure (.ref 0 0))
           (fun _ => pyConfigToStrike (pyConfigOf { work := "/w", state := "/s", readOnlyPaths := [], protect := [], workReadOnly := false, pathExtra := "", network := false, workNamed := none } #[] #[] 0 none))
           (fun _ _ _ => pure ()) (fun _ => pure ()) () (fun _ _ _ _ _ _ _ => #[]) (fun _ _ => pure ())
-          (fun _ => ()) () () (fun _ => ()) (fun _ => LeanJson.Compat.Json.null) (fun _ => none) (fun _ => ())
+          (fun _ => ()) () () () (fun _ => ()) (fun _ => LeanJson.Compat.Json.null) (fun _ => none) (fun _ => ())
           () () (fun _ => "") (fun _ => none)
           (fun _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ => ()) (fun _ _ _ _ => ()))
         () () "" "" #[] "" none (pure []) none none false #[] () "" [] none "" (fun _ => pure none) none 0 false false :=
