@@ -1902,14 +1902,13 @@ def deadlockCursorTag (iniSlug : String) (pairs : List DeadlockedPair) : String 
 def deadlockRewireCursorTag (iniSlug : String) (pairs : List DeadlockedPair) : String :=
   s!"deadlock_rewired:{iniSlug}=[{formatDeadlockedPairsCompact pairs}]"
 
-/-- Whether an automatic frontier rewire wave has already been attempted for this deadlock on `iniSlug`.
-    Matches either a `plan-<ini.slug>-rewire*` outcome/task id or the `deadlock_rewired:` cursor tag. -/
-def hasAttemptedDeadlockRewire (lastReportedStatus iniSlug : String) (pairs : List DeadlockedPair)
-    (allOutcomeIds : List String := []) : Bool :=
+/-- Whether an automatic frontier rewire wave has already been attempted for these exact deadlocked `pairs` on `iniSlug`.
+    Scoped strictly to `pairs` via the `deadlock_rewired:` / `deadlock:` cursor tags so an earlier resolved rewire
+    never permanently disables self-healing when a different deadlock occurs later. -/
+def hasAttemptedDeadlockRewire (lastReportedStatus iniSlug : String) (pairs : List DeadlockedPair) : Bool :=
   !pairs.isEmpty &&
     (containsSubstr lastReportedStatus (deadlockRewireCursorTag iniSlug pairs) ||
-     containsSubstr lastReportedStatus (deadlockCursorTag iniSlug pairs) ||
-     allOutcomeIds.any fun id => id.startsWith s!"plan-{iniSlug}-rewire")
+     containsSubstr lastReportedStatus (deadlockCursorTag iniSlug pairs))
 
 /-- Deterministic 2-step state machine for `dep_deadlock` self-healing:
     - `none`: initiative is not deadlocked (`pairs = []`).
@@ -1925,19 +1924,18 @@ inductive DeadlockStep where
 
 /-- Pure 2-step deadlock state machine decision. -/
 def decideDeadlockStep (items : List ItemMeta) (landed : List String) (ini : InitiativeMeta)
-    (lastReportedStatus : String) (allOutcomeIds : List String := []) : DeadlockStep :=
+    (lastReportedStatus : String) (_allOutcomeIds : List String := []) : DeadlockStep :=
   match classifyInitiativeBacklog items landed ini with
   | .deadlocked pairs =>
-    if hasAttemptedDeadlockRewire lastReportedStatus ini.slug pairs allOutcomeIds then
+    if hasAttemptedDeadlockRewire lastReportedStatus ini.slug pairs then
       .escalate pairs
     else
       .rewire pairs (cyclicReadyItemsForInitiative items landed ini)
   | _ => .none
 
-/-- Whether `lastReportedStatus` (or `allOutcomeIds`) already recorded a prior rewire attempt for `pairs` on `iniSlug`. -/
-def isPersistentDeadlock (lastReportedStatus iniSlug : String) (pairs : List DeadlockedPair)
-    (allOutcomeIds : List String := []) : Bool :=
-  hasAttemptedDeadlockRewire lastReportedStatus iniSlug pairs allOutcomeIds
+/-- Whether `lastReportedStatus` already recorded a prior rewire attempt for `pairs` on `iniSlug`. -/
+def isPersistentDeadlock (lastReportedStatus iniSlug : String) (pairs : List DeadlockedPair) : Bool :=
+  hasAttemptedDeadlockRewire lastReportedStatus iniSlug pairs
 
 /-- Build a concise 7-part `lung.asks` row for a persistent ready-on-blocked dependency deadlock. -/
 def depDeadlockAskToRow (ctx : StewardAskPersist.AskContext) (ini : InitiativeMeta)
@@ -1976,16 +1974,17 @@ def depDeadlockAskToRow (ctx : StewardAskPersist.AskContext) (ini : InitiativeMe
     threadKey := tkey }
 
 /-- Collect deadlock cursor tags for all active initiatives currently classified as `.deadlocked`.
-    Uses `deadlockRewireCursorTag` once a rewire attempt has occurred (in `lastReportedStatus`,
-    `allOutcomeIds`, or `dispatchedPlans`), so wake 1 records `deadlock_rewired:` and wake 2
-    escalates only if still deadlocked after the rewire attempt. -/
+    Uses `deadlockRewireCursorTag` once a rewire attempt has occurred for `pairs` (in `lastReportedStatus`
+    or `dispatchedPlans` on this wake), so wake 1 records `deadlock_rewired:` and wake 2
+    escalates only if the same `pairs` remain deadlocked after the rewire attempt. -/
 def activeDeadlockTags (inis : List InitiativeMeta) (items : List ItemMeta) (landed : List String)
-    (lastReportedStatus : String := "") (allOutcomeIds : List String := []) (dispatchedPlans : List String := []) : List String :=
+    (lastReportedStatus : String := "") (_allOutcomeIds : List String := []) (dispatchedPlans : List String := []) : List String :=
   inis.filterMap fun ini =>
     if ini.status == "active" then
       match classifyInitiativeBacklog items landed ini with
       | .deadlocked pairs =>
-        if hasAttemptedDeadlockRewire lastReportedStatus ini.slug pairs (allOutcomeIds ++ dispatchedPlans) then
+        if hasAttemptedDeadlockRewire lastReportedStatus ini.slug pairs ||
+           dispatchedPlans.any fun id => id.startsWith s!"plan-{ini.slug}-rewire" then
           some (deadlockRewireCursorTag ini.slug pairs)
         else
           some (deadlockCursorTag ini.slug pairs)
@@ -5532,54 +5531,60 @@ theorem classifyInitiativeBacklog_ready_on_blocked_is_deadlocked
 
 /-- **2-step deadlock state machine — Step 1 (first detection -> automatic frontier rewire)**:
     On first deadlock or cycle detection (`hasAttemptedDeadlockRewire = false`), `decideDeadlockStep`
-    transitions to `.rewire pairs (cyclicReadyItemsForInitiative items landed ini)` and NEVER escalates. -/
+    transitions to `.rewire pairs (cyclicReadyItemsForInitiative items landed ini)` and NEVER escalates,
+    even if an earlier `plan-<slug>-rewire-*` task exists in `allOutcomeIds` for a different deadlock. -/
 theorem decideDeadlockStep_first_is_rewire
     (items : List ItemMeta) (landed : List String) (ini : InitiativeMeta)
     (lastReportedStatus : String) (allOutcomeIds : List String)
     (pairs : List DeadlockedPair)
     (hclass : classifyInitiativeBacklog items landed ini = .deadlocked pairs)
-    (hfirst : hasAttemptedDeadlockRewire lastReportedStatus ini.slug pairs allOutcomeIds = false) :
+    (hfirst : hasAttemptedDeadlockRewire lastReportedStatus ini.slug pairs = false) :
     decideDeadlockStep items landed ini lastReportedStatus allOutcomeIds =
       .rewire pairs (cyclicReadyItemsForInitiative items landed ini) := by
   unfold decideDeadlockStep
   simp [hclass, hfirst]
 
 /-- **2-step deadlock state machine — Step 2 (persistent after rewire -> Owner Ask escalation)**:
-    Only when the initiative remains `.deadlocked pairs` AFTER a prior rewire attempt
+    Only when the initiative remains `.deadlocked pairs` AFTER a prior rewire attempt for those exact `pairs`
     (`hasAttemptedDeadlockRewire = true`), `decideDeadlockStep` transitions to `.escalate pairs`. -/
 theorem decideDeadlockStep_after_rewire_is_escalate
     (items : List ItemMeta) (landed : List String) (ini : InitiativeMeta)
     (lastReportedStatus : String) (allOutcomeIds : List String)
     (pairs : List DeadlockedPair)
     (hclass : classifyInitiativeBacklog items landed ini = .deadlocked pairs)
-    (hafter : hasAttemptedDeadlockRewire lastReportedStatus ini.slug pairs allOutcomeIds = true) :
+    (hafter : hasAttemptedDeadlockRewire lastReportedStatus ini.slug pairs = true) :
     decideDeadlockStep items landed ini lastReportedStatus allOutcomeIds = .escalate pairs := by
   unfold decideDeadlockStep
   simp [hclass, hafter]
 
 /-- Kernel-reducible non-vacuity witness for both transitions of the 2-step `dep_deadlock` state machine
-    (`decideDeadlockStep_first_is_rewire` and `decideDeadlockStep_after_rewire_is_escalate`), covering both:
+    (`decideDeadlockStep_first_is_rewire` and `decideDeadlockStep_after_rewire_is_escalate`), covering:
     1. A `ready` item blocked on a `blocked` upstream dependency (`it-ready -> dep-blk`):
-       - Step 1 (`lastReportedStatus = ""`, `allOutcomeIds = []`): emits `.rewire [pair] []`.
-       - Step 2 (after `deadlockRewireCursorTag` or `plan-init-dl-rewire-0` outcome): emits `.escalate [pair]`.
+       - Step 1 (`lastReportedStatus = ""`, even with historical `plan-init-dl-rewire-0` in `allOutcomeIds`): emits `.rewire [pair] []`.
+       - Step 1 with a *different* prior rewire tag in `lastReportedStatus`: still emits `.rewire [pair] []`.
+       - Step 2 (after `deadlockRewireCursorTag ini.slug [pair]`): emits `.escalate [pair]`.
     2. A 2-cycle of `ready` items (`cyc-a <-> cyc-b`):
        - Step 1: classifies as `.deadlocked`, identifies both cyclic ready slugs `["cyc-a", "cyc-b"]`,
          and emits `.rewire` carrying both pairs and cancelling both cyclic ready items.
-       - Step 2: if still deadlocked after `plan-init-dl-rewire-0`, transitions to `.escalate`. -/
+       - Step 2: if still deadlocked after `deadlockRewireCursorTag ini.slug cycPairs`, transitions to `.escalate`. -/
 theorem witness_deadlock_two_step_transitions :
     let ini : InitiativeMeta := ⟨"u1", "init-dl", "Deadlocked Init", "Fix deadlock", "active", "plan_items", "", 1, "g-1", "Goal One", 0⟩
     let blkDep : ItemMeta := ⟨⟨"dep-blk", "Blocked upstream", ["a.lean"], [], 1, "", "", ""⟩, "i-blk", "blocked", true, "u1", "init-dl", "g-1"⟩
     let readyItem : ItemMeta := ⟨⟨"it-ready", "Ready downstream", ["b.lean"], ["dep-blk"], 2, "", "", ""⟩, "i-rdy", "ready", true, "u1", "init-dl", "g-1"⟩
     let pair : DeadlockedPair := { readySlug := "it-ready", blockedDepSlug := "dep-blk" }
+    let otherPair : DeadlockedPair := { readySlug := "old-ready", blockedDepSlug := "old-blk" }
     let cycA : ItemMeta := ⟨⟨"cyc-a", "Cycle A", ["c.lean"], ["cyc-b"], 1, "", "", ""⟩, "i-ca", "ready", true, "u1", "init-dl", "g-1"⟩
     let cycB : ItemMeta := ⟨⟨"cyc-b", "Cycle B", ["d.lean"], ["cyc-a"], 2, "", "", ""⟩, "i-cb", "ready", true, "u1", "init-dl", "g-1"⟩
     let cycPairs : List DeadlockedPair := [{ readySlug := "cyc-a", blockedDepSlug := "cyc-b" }, { readySlug := "cyc-b", blockedDepSlug := "cyc-a" }]
     let rewiredStatus := s!"healthy|ready=0|blocked=1|asks=0|{deadlockRewireCursorTag ini.slug [pair]}"
+    let otherRewiredStatus := s!"healthy|ready=0|blocked=1|asks=0|{deadlockRewireCursorTag ini.slug [otherPair]}"
+    let cycRewiredStatus := s!"healthy|ready=0|blocked=0|asks=0|{deadlockRewireCursorTag ini.slug cycPairs}"
     decideDeadlockStep [blkDep, readyItem] [] ini "" [] = .rewire [pair] [] ∧
+    decideDeadlockStep [blkDep, readyItem] [] ini "" ["plan-init-dl-rewire-0"] = .rewire [pair] [] ∧
+    decideDeadlockStep [blkDep, readyItem] [] ini otherRewiredStatus ["plan-init-dl-rewire-0"] = .rewire [pair] [] ∧
     decideDeadlockStep [blkDep, readyItem] [] ini rewiredStatus [] = .escalate [pair] ∧
-    decideDeadlockStep [blkDep, readyItem] [] ini "" ["plan-init-dl-rewire-0"] = .escalate [pair] ∧
     decideDeadlockStep [cycA, cycB] [] ini "" [] = .rewire cycPairs ["cyc-a", "cyc-b"] ∧
-    decideDeadlockStep [cycA, cycB] [] ini "" ["plan-init-dl-rewire-0"] = .escalate cycPairs := by
+    decideDeadlockStep [cycA, cycB] [] ini cycRewiredStatus ["plan-init-dl-rewire-0"] = .escalate cycPairs := by
   decide +kernel
 
 /- Non-vacuity witness: a `ready` item depending on a `blocked` upstream item (or a `ready` cycle)
