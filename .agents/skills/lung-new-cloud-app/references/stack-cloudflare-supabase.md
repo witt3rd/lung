@@ -137,3 +137,9 @@ Because the app already has a GCP project for Google OAuth, host LiveKit WebRTC/
    - Every value inside `lung.project_providers.adapter` must be a JSON **string** (e.g. `"wall_seconds": "21600"`, never a JSON number).
    - Seed `_default` *before* creating `<app>-dev` / `<app>-prod` (so `trg_projects_inherit_default_routes` copies `_default` automatically on `INSERT`), keep `is_default = true` on `everyday` (`hop_order = 0`), and keep `stt`/`tts`/`embedding` on `_default` only (never marked `is_default = true` on coding projects).
    - Every `credential_ref` in `lung.host_profiles.credentials` must reference a project that is also listed in `lung.host_profiles.repo_urls`.
+9. **ClickHouse Live Worker Tail & Broker Vars:**
+   - Create `lung_telemetry.telemetry_events` in ClickHouse during Step 4 (not just the `lung_telemetry` database).
+   - Set **`CLICKHOUSE_ENDPOINT`** (not `CLICKHOUSE_URL`), **`CLICKHOUSE_DATABASE = "lung_telemetry"`**, and **`CLICKHOUSE_TABLE = "telemetry_events"`** on `<app>-credential-broker`, and verify `POST /v1/clickhouse/mint` returns `{"ok": true}`.
+   - Never reuse a tenant-specific worker entrypoint image with hardcoded tenant/ClickHouse URLs — worker entrypoints must read `LUNG_TENANT` and `telemetry_sink.url` from `lung.host_profiles` / env dynamically.
+10. **Allow Cloud Bot in `.land/land.conf` (`LAND_AUTHORS`):**
+    - Add `<github-app-id>+<bot-slug>[bot]@users.noreply.github.com` to `LAND_AUTHORS` in the app repo's `.land/land.conf` (landed with `LAND_OWNER=1 .land/land-direct`) before dispatching workers, or `.land/land-direct` will refuse cloud worker commits in 1 s.
