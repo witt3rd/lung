@@ -1,0 +1,57 @@
+{
+  "initiative_id": "9593faac-65fb-422a-8df3-38287ea78f96",
+  "initiative_slug": "I-20",
+  "assessment": {
+    "current_state": "For Spire Readiness (Side A: A3 -> A4 -> A5 -> A2 -> A1), A3 (container jail: d7a7b5e, b42e932, 7e90bb0), A4 (NDJSON streaming on lung-agent: a13a2a5, 81cc459, e3306a7), and A5 (host-gw: abf7df9, ffe9344, 9ca534b, 3456f69) are all landed end-to-end on main. Two deliverables remain on the finite 5-deliverable checklist: A2 (MCP client) and A1 (ACP v1), both unstarted.",
+    "rationale": "Select the next unshipped deliverable in the Spire Readiness checklist order: A2 (MCP client \u2014 Model Context Protocol JSON-RPC 2.0 client enabling `lung-agent` to discover and invoke external MCP server tools over stdio or HTTP/bearer transport with fail-closed server config parsing, schema validation, and tool-port registration). Decompose A2 into a tight, file-disjoint 4-item parallelizable vertical-slice DAG following decision 0081 (spec -> parallel transport adapter & RolesRead/FlagCheck spec-wiring -> runtime Roles wiring -> offline process-boundary tests): (1) i20-a2-mcp-client-spec (deps=[]): add `spec/LungSpec/McpClient.lean` defining typed `McpServerConfig` (stdio command/args/env or HTTP URL/bearer token), JSON-RPC 2.0 `initialize` / `tools/list` / `tools/call` request/response codecs, fail-closed `parseServerConfigs` (`LUNG_MCP_SERVERS` JSON), deterministic tool-name qualification (`mcp__<server>__<tool>`) with collision/empty-name refusal, and `mcpToolPortM` (`ToolPorts.ToolPortM`) with proved round-trip/fail-closed theorems and non-vacuity witnesses; (2) i20-a2-mcp-client-transport (deps=[i20-a2-mcp-client-spec]): add `impl/Lung/McpPort.lean` implementing the thin stdio (`IO.Process.spawn` JSON-RPC line framing) and HTTP (`Lung.httpPost`) MCP transport adapter, `discoverPorts` (`initialize` + `tools/list` -> `Array Lung.Ports.ToolPort`), and offline `selfTest` (auto-registered in `lung-check` via `scripts/gen-aggregates.sh`) exercising stdio subprocess & mock HTTP roundtrips plus fail-closed refusal on malformed JSON-RPC or error responses; (3) i20-a2-mcp-client-rolesread (deps=[i20-a2-mcp-client-spec], parallel with item 2): add `mcpPorts` / `discoverMcpPorts` orchestration into `spec/LungSpec/RolesRead.lean` (`BuildEnvPlan` / `BuildEnvEffects` / `buildEnvM` / `ioBuildEnvRun`) with proofs preserving existing no-MCP behavior, and register `LUNG_MCP_SERVERS` as `.data` (plus any `mcpToolValid` predicate if needed) in `impl/Lung/FlagCheck.lean`; and (4) i20-a2-mcp-client-wire-and-tests (deps=[i20-a2-mcp-client-transport, i20-a2-mcp-client-rolesread]): wire `Lung.McpPort.discoverPorts` into `impl/Lung/Roles.lean` (so `lung-agent` registers discovered MCP tool ports when `LUNG_MCP_SERVERS` is configured and fails closed on invalid config) and add offline process-boundary tests in `scripts/test_mcp.sh` exercising `lung-agent` end-to-end with a local mock MCP stdio server and mock HTTP MCP server, verifying `tools/list` discovery, `tools/call` invocation -> `finish`, fail-closed refusal on invalid `LUNG_MCP_SERVERS` / server JSON-RPC error, and `lung-check Lung.McpPort`.",
+    "priorities": "P0 (A2 MCP client vertical slice): (1) i20-a2-mcp-client-spec (spec/LungSpec/McpClient.lean, deps=[]); (2) i20-a2-mcp-client-transport (impl/Lung/McpPort.lean, deps=[i20-a2-mcp-client-spec], parallel with item 3); (3) i20-a2-mcp-client-rolesread (spec/LungSpec/RolesRead.lean, impl/Lung/FlagCheck.lean, deps=[i20-a2-mcp-client-spec], parallel with item 2). P1: (4) i20-a2-mcp-client-wire-and-tests (impl/Lung/Roles.lean, scripts/test_mcp.sh, deps=[i20-a2-mcp-client-transport, i20-a2-mcp-client-rolesread]).",
+    "risks": "All 4 items have strictly disjoint file lists and avoid lakefile.lean and .land/areas.json (scripts/gen-aggregates.sh auto-registers spec/LungSpec/McpClient.lean into spec/LungSpec.lean and impl/Lung/McpPort.lean's `def selfTest : IO UInt32` into impl/Lung/Registry.lean). Keeping `impl/Lung/Roles.lean` in item 4 (after both `impl/Lung/McpPort.lean` and `spec/LungSpec/RolesRead.lean` land) guarantees items 2 and 3 build cleanly in parallel without missing-import hazards. Keep `LUNG_MCP_SERVERS` registered as `.data` in `FlagCheck.lean` and fail closed on malformed JSON, unknown transport kind, or duplicate/empty tool names."
+  },
+  "items": [
+    {
+      "slug": "i20-a2-mcp-client-spec",
+      "title": "Spire Readiness (I-20 A2): specify MCP JSON-RPC 2.0 codecs, fail-closed LUNG_MCP_SERVERS config parser, tool qualification, and mcpToolPortM in spec/LungSpec/McpClient.lean",
+      "files": [
+        "spec/LungSpec/McpClient.lean"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i20-a2-mcp-client-transport",
+      "title": "Spire Readiness (I-20 A2): implement stdio and HTTP MCP transport adapter, tool discovery, and offline selfTest in impl/Lung/McpPort.lean",
+      "files": [
+        "impl/Lung/McpPort.lean"
+      ],
+      "deps": [
+        "i20-a2-mcp-client-spec"
+      ],
+      "priority": 0
+    },
+    {
+      "slug": "i20-a2-mcp-client-rolesread",
+      "title": "Spire Readiness (I-20 A2): add MCP port discovery orchestration to RolesRead.buildEnvM and register LUNG_MCP_SERVERS in FlagCheck",
+      "files": [
+        "spec/LungSpec/RolesRead.lean",
+        "impl/Lung/FlagCheck.lean"
+      ],
+      "deps": [
+        "i20-a2-mcp-client-spec"
+      ],
+      "priority": 0
+    },
+    {
+      "slug": "i20-a2-mcp-client-wire-and-tests",
+      "title": "Spire Readiness (I-20 A2): wire Lung.McpPort.discoverPorts into Roles.lean and add offline process-boundary tests in scripts/test_mcp.sh",
+      "files": [
+        "impl/Lung/Roles.lean",
+        "scripts/test_mcp.sh"
+      ],
+      "deps": [
+        "i20-a2-mcp-client-transport",
+        "i20-a2-mcp-client-rolesread"
+      ],
+      "priority": 1
+    }
+  ]
+}
