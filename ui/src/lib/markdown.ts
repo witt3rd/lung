@@ -38,6 +38,18 @@ function renderInline(escaped: string): string {
     .join("");
 }
 
+
+function splitTableRow(row: string): string[] {
+  const trimmed = row.trim().replace(/^\|/, "").replace(/\|$/, "");
+  return trimmed.split("|").map((c) => c.trim());
+}
+
+function isTableSeparator(line: string): boolean {
+  const t = line.trim();
+  if (!t.includes("-")) return false;
+  return /^\|?\s*:?-{3,}:?\s*(\|\s*:?-{3,}:?\s*)*\|?$/.test(t);
+}
+
 export function renderMarkdown(src: string): string {
   if (!src) return "";
   const lines = escapeHtml(src.replace(/\r\n?/g, "\n")).split("\n");
@@ -72,6 +84,28 @@ export function renderMarkdown(src: string): string {
       const level = headingMatch[1].length;
       out.push(`<h${level}>${renderInline(headingMatch[2].trim())}</h${level}>`);
       i += 1;
+      continue;
+    }
+
+    if (/^\s{0,3}([-*_])(\s*\1){2,}\s*$/.test(line)) {
+      out.push("<hr>");
+      i += 1;
+      continue;
+    }
+
+    if (line.includes("|") && i + 1 < lines.length && isTableSeparator(lines[i + 1])) {
+      const headers = splitTableRow(line);
+      i += 2;
+      const bodyRows: string[][] = [];
+      while (i < lines.length && lines[i].trim() !== "" && lines[i].includes("|")) {
+        bodyRows.push(splitTableRow(lines[i]));
+        i += 1;
+      }
+      const thead = `<thead><tr>${headers.map((h) => `<th>${renderInline(h)}</th>`).join("")}</tr></thead>`;
+      const tbody = bodyRows.length
+        ? `<tbody>${bodyRows.map((r) => `<tr>${headers.map((_, idx) => `<td>${renderInline(r[idx] ?? "")}</td>`).join("")}</tr>`).join("")}</tbody>`
+        : "";
+      out.push(`<div class="md-table-wrap"><table>${thead}${tbody}</table></div>`);
       continue;
     }
 
@@ -113,7 +147,9 @@ export function renderMarkdown(src: string): string {
       !/^(#{1,4})\s+/.test(lines[i]) &&
       !/^&gt;\s?/.test(lines[i]) &&
       !/^\s*[-*+]\s+/.test(lines[i]) &&
-      !/^\s*\d+\.\s+/.test(lines[i])
+      !/^\s*\d+\.\s+/.test(lines[i]) &&
+      !/^\s{0,3}([-*_])(\s*\1){2,}\s*$/.test(lines[i]) &&
+      !(lines[i].includes("|") && i + 1 < lines.length && isTableSeparator(lines[i + 1]))
     ) {
       if (paraLines.length > 0 && /^\*\*[^*\n]+:\*\*/.test(lines[i].trim())) {
         break;
