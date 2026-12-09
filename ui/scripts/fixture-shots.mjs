@@ -2346,6 +2346,17 @@ async function runChromiumChecks(baseUrl, outDir) {
     await cdp("Page.enable", {}, sessionId);
     await cdp("Runtime.enable", {}, sessionId);
 
+    // Wait for the initial page load & DOM render (under parallel load Chromium may still be parsing/executing).
+    const deadline = Date.now() + 10000;
+    while (Date.now() < deadline) {
+      const readyRes = await cdp("Runtime.evaluate", {
+        expression: `Boolean(window.__setView && (document.querySelector("main.content")?.innerText || "").trim().length > 0)`,
+        returnByValue: true,
+      }, sessionId);
+      if (readyRes?.result?.value) break;
+      await new Promise((r) => setTimeout(r, 50));
+    }
+
     const viewports = [
       { name: "desktop", width: 1280, height: 800 },
       { name: "mobile", width: 390, height: 844 },
