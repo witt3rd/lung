@@ -1,0 +1,55 @@
+{
+  "initiative_id": "10f8f8b5-0f76-42fd-9081-2c8649ce42e3",
+  "initiative_slug": "I-22",
+  "assessment": {
+    "current_state": "Three of the four I-22 deliverables have landed on main: (1) E.164 phone linking in UsersView.svelte (845d38f), (2) SIP DTMF PIN step-up in cloud/channels/voice/agent.py + 0050_voice_sip_pin_and_phone_link.json (deca6b5, a4c7763), and (3) scope_id === project_id schema unification in 0052_unify_scope_project_id.json + gateway/UI/conformance tests (09ad946, d9ca089, baf8d28, 81e795b). One I-22 deliverable remains unshipped: PlanningOntology closed-enum CHECK constraints across Postgres and the Gateway/UI contract (notably: lung.initiatives.deliverables has no array/status CHECK constraint; lung.notification_outbox.channel_kind still lacks 'phone'|'webrtc' from 0028; lung.scope_assignments.scope_type lacks 'tenant'; lung.chat_events.kind lacks a closed-enum CHECK matching chat-runtime.ts; and ui/src/lib/gateway.ts + edge-gateway.ts still type and decode InitiativeStatus, NextStep, WaitingOnKind, and ItemStatus as open strings).",
+    "rationale": "Select the final unshipped I-22 deliverable \u2014 PlanningOntology closed-enum CHECK constraints \u2014 and decompose it into a tight, 4-item parallelizable vertical-slice DAG with strictly disjoint files and zero overlap against I-20 (spec/, impl/, scripts/test_host_gw.sh): (1) i22-planning-ontology-schema-checks (pool/migrations/0053_planning_ontology_closed_enums.json, deps=[]): add immutable lung.deliverables_valid(jsonb) + CHECK constraint on lung.initiatives.deliverables enforcing array-of-objects with closed status in ('open','in_progress','landed','waived') and fail-closed validation in lung_steward_set_initiative_deliverables, align lung.notification_outbox.channel_kind with ('telegram','slack','sms','email','phone','webrtc'), align lung.scope_assignments.scope_type with ('tenant','organisation','portfolio','project'), add closed-enum CHECK on lung.chat_events.kind ('user','status','thinking','toolCall','toolResult','assistant','usage','turnEnd','refusal'), and idempotently verify/name canonical PlanningOntology CHECKs; (2) i22-planning-ontology-gateway-enums (ui/src/lib/gateway.ts, ui/src/lib/server/edge-gateway.ts, deps=[i22-planning-ontology-schema-checks]): export closed PlanningOntology union types and fail-closed decoders in gateway.ts and validate closed enums in edge-gateway.ts authoring/mutation handlers; (3) i22-planning-ontology-pg-tests (pool/plan-conformance.sh, deps=[i22-planning-ontology-schema-checks], parallel with items 2 & 4): apply 0053 in plan-conformance.sh and add positive + negative (must_fail) tests for deliverables, notification_outbox.channel_kind, scope_assignments.scope_type, and chat_events.kind; (4) i22-planning-ontology-gw-tests (scripts/test_edge_gateway.sh, deps=[i22-planning-ontology-gateway-enums]): add offline contract tests verifying fail-closed PlanningOntology enum validation in edge-gateway.ts and gateway.ts decoders.",
+    "priorities": "P0 (PlanningOntology closed-enum coherency): (1) i22-planning-ontology-schema-checks (pool/migrations/0053_planning_ontology_closed_enums.json, deps=[]); (2) i22-planning-ontology-gateway-enums (ui/src/lib/gateway.ts, ui/src/lib/server/edge-gateway.ts, deps=[i22-planning-ontology-schema-checks]). P1 (parallel conformance & contract verification): (3) i22-planning-ontology-pg-tests (pool/plan-conformance.sh, deps=[i22-planning-ontology-schema-checks]); (4) i22-planning-ontology-gw-tests (scripts/test_edge_gateway.sh, deps=[i22-planning-ontology-gateway-enums]).",
+    "risks": "All 4 items have strictly disjoint file lists and zero overlap with I-20 (spec/, impl/, scripts/test_host_gw.sh). Migration 0053 must normalize any legacy rows before adding CHECK constraints (e.g., default missing deliverable item status to 'open' or backfill cleanly) so existing databases upgrade idempotently without constraint-violation failures."
+  },
+  "items": [
+    {
+      "slug": "i22-planning-ontology-schema-checks",
+      "title": "Platform Coherency (I-22): add PlanningOntology closed-enum CHECK constraints for deliverables, notification_outbox, scope_assignments, and chat_events in pool/migrations/0053_planning_ontology_closed_enums.json",
+      "files": [
+        "pool/migrations/0053_planning_ontology_closed_enums.json"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i22-planning-ontology-gateway-enums",
+      "title": "Platform Coherency (I-22): enforce closed PlanningOntology union types, decoders, and authoring validation in ui/src/lib/gateway.ts and ui/src/lib/server/edge-gateway.ts",
+      "files": [
+        "ui/src/lib/gateway.ts",
+        "ui/src/lib/server/edge-gateway.ts"
+      ],
+      "deps": [
+        "i22-planning-ontology-schema-checks"
+      ],
+      "priority": 0
+    },
+    {
+      "slug": "i22-planning-ontology-pg-tests",
+      "title": "Platform Coherency (I-22): add Postgres conformance tests for PlanningOntology closed-enum CHECK constraints in pool/plan-conformance.sh",
+      "files": [
+        "pool/plan-conformance.sh"
+      ],
+      "deps": [
+        "i22-planning-ontology-schema-checks"
+      ],
+      "priority": 1
+    },
+    {
+      "slug": "i22-planning-ontology-gw-tests",
+      "title": "Platform Coherency (I-22): add offline edge-gateway contract tests for PlanningOntology closed-enum validation in scripts/test_edge_gateway.sh",
+      "files": [
+        "scripts/test_edge_gateway.sh"
+      ],
+      "deps": [
+        "i22-planning-ontology-gateway-enums"
+      ],
+      "priority": 1
+    }
+  ]
+}
