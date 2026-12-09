@@ -8,6 +8,7 @@
 #   1. web/vendor/lung-ui/        (synced from lung/ui/, excluding node_modules/.svelte-kit/dist)
 #   2. lung-app.json              (records pinned framework_ref & framework_sha)
 #   3. cloud/worker/Dockerfile    (if present and uses ghcr.io/witt3rd/lung-worker:*, bumps tag when ref is v*)
+#   4. .agents/skills/lung-*      (syncs framework skills: lung-engineer-practice, lung-steward-practice, lung-new-cloud-app)
 #
 # Zero hardcoded projects, hosts, or accounts. Safe to run in any Lung App Framework repo.
 set -euo pipefail
@@ -42,7 +43,7 @@ TMP=$(mktemp -d "${TMPDIR:-/tmp}/lung-upgrade.XXXXXX")
 trap 'rm -rf "$TMP"' EXIT
 
 if [ -d "$SOURCE/.git" ]; then
-  git -C "$SOURCE" archive --format=tar "$REF" ui/ pool/migrations/ cloud/worker/entrypoint.sh | tar -x -C "$TMP"
+  git -C "$SOURCE" archive --format=tar "$REF" ui/ pool/migrations/ cloud/worker/entrypoint.sh .agents/skills/ | tar -x -C "$TMP"
   SHA=$(git -C "$SOURCE" rev-parse "$REF")
 else
   git clone --quiet --depth 1 --branch "$REF" "$SOURCE" "$TMP/repo" 2>/dev/null || {
@@ -52,6 +53,7 @@ else
   SHA=$(git -C "$TMP/repo" rev-parse HEAD)
   mv "$TMP/repo/ui" "$TMP/ui"
   [ -d "$TMP/repo/pool/migrations" ] && mkdir -p "$TMP/pool" && mv "$TMP/repo/pool/migrations" "$TMP/pool/migrations"
+  [ -d "$TMP/repo/.agents/skills" ] && mkdir -p "$TMP/.agents" && mv "$TMP/repo/.agents/skills" "$TMP/.agents/skills"
 fi
 
 SHORT_SHA="${SHA:0:8}"
@@ -80,6 +82,20 @@ if [[ "$REF" == v* ]]; then
     if [ -f "$df" ] && grep -q 'ghcr.io/witt3rd/lung-worker:' "$df"; then
       sed -i -E "s|ghcr\.io/witt3rd/lung-worker:[^[:space:]]+|ghcr.io/witt3rd/lung-worker:${REF}|g" "$df"
       echo "lung-upgrade: bumped $df -> ghcr.io/witt3rd/lung-worker:${REF}"
+    fi
+  done
+fi
+
+
+# 4. Sync framework agent skills (lung-engineer-practice, lung-steward-practice, lung-new-cloud-app)
+#    Preserves all app-specific skills in $TARGET/.agents/skills/.
+if [ -d "$TMP/.agents/skills" ]; then
+  mkdir -p "$TARGET/.agents/skills"
+  for sk in lung-engineer-practice lung-steward-practice lung-new-cloud-app; do
+    if [ -d "$TMP/.agents/skills/$sk" ]; then
+      rm -rf "$TARGET/.agents/skills/$sk"
+      cp -a "$TMP/.agents/skills/$sk" "$TARGET/.agents/skills/$sk"
+      echo "lung-upgrade: synced .agents/skills/$sk/"
     fi
   done
 fi
