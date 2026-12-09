@@ -133,3 +133,7 @@ Because the app already has a GCP project for Google OAuth, host LiveKit WebRTC/
    - Bind **`LUNG_POSTGRES_URL`**, **`LUNG_BROKER_TOKEN`**, and **`LUNG_SUPABASE_KEY`** via `wrangler secret put` on `<app>-worker` so the Durable Object (`buildContainerEnv`) receives plain strings directly.
    - Set **`LUNG_GITHUB_APP_ID`**, **`LUNG_GITHUB_INSTALLATION_ID`**, **`LUNG_GITHUB_REPO`** (repo name without org prefix), and the app's bot git identity (`<app-bot>[bot]`) in the worker container image so `/usr/local/bin/lung-git-cred` mints installation tokens via `<app>-broker.<domain>/v1/github/mint`.
    - Smoke-test before dispatching: `git ls-remote https://github.com/<org>/<repo>.git HEAD` inside the worker image with `LUNG_BROKER_URL` + `LUNG_BROKER_TOKEN` must return the live `HEAD` SHA.
+8. **Strict String `adapter` Values & Default Model Class (`0052`):**
+   - Every value inside `lung.project_providers.adapter` must be a JSON **string** (e.g. `"wall_seconds": "21600"`, never a JSON number).
+   - Seed `_default` *before* creating `<app>-dev` / `<app>-prod` (so `trg_projects_inherit_default_routes` copies `_default` automatically on `INSERT`), keep `is_default = true` on `everyday` (`hop_order = 0`), and keep `stt`/`tts`/`embedding` on `_default` only (never marked `is_default = true` on coding projects).
+   - Every `credential_ref` in `lung.host_profiles.credentials` must reference a project that is also listed in `lung.host_profiles.repo_urls`.

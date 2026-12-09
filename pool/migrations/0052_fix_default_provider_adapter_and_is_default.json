@@ -1,0 +1,11 @@
+{
+  "name": "0052_fix_default_provider_adapter_and_is_default",
+  "operations": [
+    {
+      "sql": {
+        "up": "UPDATE lung.project_providers SET adapter = jsonb_set(adapter, '{wall_seconds}', to_jsonb((adapter->>'wall_seconds')::text)), updated_at = now() WHERE adapter ? 'wall_seconds' AND jsonb_typeof(adapter->'wall_seconds') <> 'string';\n\nUPDATE lung.project_model_routes SET is_default = false, updated_at = now() WHERE model_class IN ('stt', 'tts', 'embedding') AND is_default = true;\n\nUPDATE lung.project_model_routes r SET is_default = true, updated_at = now() WHERE r.model_class = 'everyday' AND r.hop_order = 0 AND NOT EXISTS (SELECT 1 FROM lung.project_model_routes x WHERE x.project_id = r.project_id AND x.is_default = true);",
+        "down": "SELECT 1;"
+      }
+    }
+  ]
+}
