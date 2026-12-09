@@ -5033,7 +5033,7 @@ select case
         'item_id', it.item_id::text,
         'slug', it.slug,
         'title', it.title,
-        'status', it.live_status,
+        'status', case when it.live_status = 'running' then 'claimed' else it.live_status end,
         'priority', it.priority
       ) order by
         case it.live_status when 'running' then 0 when 'queued' then 1 when 'ready' then 2 when 'blocked' then 3 when 'landed' then 4 else 5 end,
