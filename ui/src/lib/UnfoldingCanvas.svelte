@@ -5,6 +5,7 @@
     GatewayClient,
     GatewayError,
     isConfirmationRequired,
+    resolveCanonicalScopeId,
     type ConfirmationChallenge,
     type SetHoldPayload,
     type TodayInFlightItem,
@@ -233,9 +234,30 @@
     void refreshHolds();
   });
 
+  function canonicalNodeProjectId(node: ScopeNode | null | undefined): string | null {
+    if (!node) return null;
+    if (node.kind === "project") {
+      return resolveCanonicalScopeId(node.scope_id, node.project_id);
+    }
+    return resolveCanonicalScopeId(node.project_id);
+  }
+
+  function scopeMatchesId(node: ScopeNode, candidate: string | null | undefined): boolean {
+    const id = candidate?.trim();
+    if (!id) return false;
+    return (
+      node.scope_id === id ||
+      node.slug === id ||
+      (node.kind === "project" && canonicalNodeProjectId(node) === id) ||
+      node.project_id === id
+    );
+  }
+
+  const activeCanonicalProjectId = $derived(canonicalNodeProjectId(activeScopeNode));
+
   const scopedProjectSlug = $derived.by((): string | null => {
     if (!activeScopeNode || activeScopeNode.kind === "portfolio") return null;
-    return activeScopeNode.slug || activeScopeNode.project_id || null;
+    return activeScopeNode.slug || activeCanonicalProjectId || null;
   });
 
   const submitProjectOptions = $derived.by((): { slug: string; label?: string }[] => {
@@ -264,7 +286,7 @@
   const projectHeld = $derived.by(() => {
     const slug = scopedProjectSlug;
     if (!slug || !effectiveHolds) return false;
-    const pid = activeScopeNode?.project_id ?? null;
+    const pid = activeCanonicalProjectId;
     return effectiveHolds.holds.some(
       (h) => h.active && h.scope_type === "project" && (h.target_id === slug || (pid !== null && h.target_id === pid)),
     );
@@ -394,7 +416,7 @@
         title: newGoalTitle.trim(),
         horizon: newGoalHorizon.trim(),
         priority: Number(newGoalPriority) || 0,
-        project_id: activeScopeNode?.project_id ?? undefined,
+        project_id: activeCanonicalProjectId ?? undefined,
       });
       newGoalOpen = false;
       newGoalSlug = "";
@@ -450,37 +472,69 @@
 
   const rollupByScope = $derived.by(() => {
     const map = new Map<string, { reachable: number; queued: number; active: number; deliverables: number }>();
+    const nodeByAnyId = new Map<string, ScopeNode>();
+    for (const n of scopeNodes) {
+      nodeByAnyId.set(n.scope_id, n);
+      const pid = canonicalNodeProjectId(n);
+      if (pid) nodeByAnyId.set(pid, n);
+    }
     for (const r of scopeData?.rollups ?? []) {
-      map.set(r.scope_id, {
+      const entry = {
         reachable: r.reachable_count,
         queued: r.queued_items,
         active: r.active_slots,
         deliverables: r.deliverables_count,
-      });
+      };
+      map.set(r.scope_id, entry);
+      const node = nodeByAnyId.get(r.scope_id);
+      if (node) {
+        map.set(node.scope_id, entry);
+        const pid = canonicalNodeProjectId(node);
+        if (pid) map.set(pid, entry);
+      }
     }
     return map;
   });
 
+  function rollupForScope(node: ScopeNode) {
+    return (
+      rollupByScope.get(node.scope_id) ??
+      (canonicalNodeProjectId(node) ? rollupByScope.get(canonicalNodeProjectId(node)!) : undefined)
+    );
+  }
+
   const activeScopeNode = $derived.by((): ScopeNode | null => {
     if (selectedScopeId) {
-      return scopeNodes.find((n) => n.scope_id === selectedScopeId || n.slug === selectedScopeId) ?? null;
+      return scopeNodes.find((n) => scopeMatchesId(n, selectedScopeId)) ?? null;
     }
     if (scopeData?.selected_scope) return scopeData.selected_scope;
     if (scopeData?.root_scope_id) {
-      return scopeNodes.find((n) => n.scope_id === scopeData.root_scope_id) ?? null;
+      return scopeNodes.find((n) => scopeMatchesId(n, scopeData.root_scope_id)) ?? null;
     }
     return scopeNodes[0] ?? null;
   });
 
   const childScopes = $derived.by((): ScopeNode[] => {
-    const curId = activeScopeNode?.scope_id ?? scopeData?.root_scope_id ?? null;
-    if (!curId) return scopeNodes.filter((n) => n.kind === "project" || n.kind === "org_unit");
+    const curNode = activeScopeNode;
+    const curIds = new Set<string>();
+    if (curNode) {
+      curIds.add(curNode.scope_id);
+      const pid = canonicalNodeProjectId(curNode);
+      if (pid) curIds.add(pid);
+    } else if (scopeData?.root_scope_id) {
+      curIds.add(scopeData.root_scope_id);
+    }
+    if (curIds.size === 0) return scopeNodes.filter((n) => n.kind === "project" || n.kind === "org_unit");
     const childIds = new Set(
       scopeEdges
-        .filter((e) => e.parent_scope_id === curId && e.edge_kind === "contains")
+        .filter((e) => curIds.has(e.parent_scope_id) && e.edge_kind === "contains")
         .map((e) => e.child_scope_id),
     );
-    return scopeNodes.filter((n) => childIds.has(n.scope_id));
+    return scopeNodes.filter((n) => {
+      if (childIds.has(n.scope_id)) return true;
+      const pid = canonicalNodeProjectId(n);
+      return pid !== null && childIds.has(pid);
+    });
   });
 
   const breadcrumbs = $derived.by((): OversightScopeCrumb[] => {
@@ -507,8 +561,10 @@
   const sortedGoals = $derived.by(() => {
     const list = [...(goalsData?.goals ?? [])].filter((g) => !isEmptyUnassignedGoal(g));
     list.sort((a, b) => a.priority - b.priority || a.slug.localeCompare(b.slug));
-    if (activeScopeNode?.project_id) {
-      const scoped = list.filter((g) => g.project_id === activeScopeNode.project_id);
+    if (activeCanonicalProjectId) {
+      const scoped = list.filter(
+        (g) => g.project_id === activeCanonicalProjectId || g.project_id === activeScopeNode?.scope_id,
+      );
       if (scoped.length > 0) return scoped;
     }
     return list;
@@ -546,7 +602,7 @@
   }
 
   function scopeDisplayName(id: string): string {
-    const n = scopeNodes.find((x) => x.scope_id === id || x.slug === id);
+    const n = scopeNodes.find((x) => scopeMatchesId(x, id));
     return n ? `${n.title} (${n.slug})` : id;
   }
 
@@ -729,11 +785,16 @@
         const id = queue.shift()!;
         if (visited.has(id)) continue;
         visited.add(id);
-        const node = scopeNodes.find((n) => n.scope_id === id);
-        if (node?.project_id) descendantProjects.add(node.project_id);
+        const node = scopeNodes.find((n) => scopeMatchesId(n, id));
+        const pid = canonicalNodeProjectId(node);
+        if (pid) descendantProjects.add(pid);
+        if (node?.scope_id) descendantProjects.add(node.scope_id);
         if (node?.slug) descendantProjects.add(node.slug);
         for (const edge of scopeEdges) {
-          if (edge.parent_scope_id === id && !visited.has(edge.child_scope_id)) {
+          const parentMatch =
+            edge.parent_scope_id === id ||
+            (node !== undefined && scopeMatchesId(node, edge.parent_scope_id));
+          if (parentMatch && !visited.has(edge.child_scope_id)) {
             queue.push(edge.child_scope_id);
           }
         }
@@ -997,7 +1058,7 @@
         {#if childScopes.length > 0}
           <div class="scope-grid">
             {#each childScopes as node (node.scope_id)}
-              {@const rollup = rollupByScope.get(node.scope_id)}
+              {@const rollup = rollupForScope(node)}
               <button type="button" class="scope-card" onclick={() => onSelectScope(node.scope_id)}>
                 <div class="row-between">
                   <span class="badge">{node.kind}</span>
@@ -1512,7 +1573,7 @@
   {onAskSteward}
   onSelectProject={(projectSlug) => {
     closeAllDrawers();
-    const match = scopeNodes.find((n) => n.slug === projectSlug || n.scope_id === projectSlug);
+    const match = scopeNodes.find((n) => scopeMatchesId(n, projectSlug));
     onSelectScope(match ? match.scope_id : projectSlug);
   }}
   onSelectInitiative={(slug) => {
