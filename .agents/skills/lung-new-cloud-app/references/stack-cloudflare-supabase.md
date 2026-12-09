@@ -126,3 +126,10 @@ Because the app already has a GCP project for Google OAuth, host LiveKit WebRTC/
    - `/v1/auth/me` returns **`approved: boolean`** (not `authenticated`) and `principal.memberships[0].role`.
    - Gate every app route behind Google/GitHub OAuth **except `/privacy` and `/terms`** (required for Google OAuth verification).
    - Wire `/fleet` to a stateful `GatewayClient('')` controller passing `client.setAccessToken(loadStoredSession()?.access_token)` into `UnfoldingCanvas` + `StewardDrawer`.
+6. **Seed `lung.host_profiles` for the Cloud Worker:**
+   - Insert `<app>-worker-1` into `lung.host_profiles` with **`repos = ARRAY['lung']`** (only local pre-cloned paths belong in `repos`; putting a remote HTTPS URL in `repos` breaks `git worktree`), **`repo_urls = {"lung": "/opt/lung", "<app>-dev": "https://github.com/<org>/<repo>.git"}`**, `repo_url_template = NULL` (not `''`), `credentials` pointing to `https://<app>-broker.<domain>`, and `telemetry_sink` pointing to the app's ClickHouse endpoint.
+   - Set **`LUNG_HOST_ID = "<app>-worker-1"`** in `worker/wrangler.jsonc`.
+7. **Worker Durable Object Secrets & GitHub App Env:**
+   - Bind **`LUNG_POSTGRES_URL`**, **`LUNG_BROKER_TOKEN`**, and **`LUNG_SUPABASE_KEY`** via `wrangler secret put` on `<app>-worker` so the Durable Object (`buildContainerEnv`) receives plain strings directly.
+   - Set **`LUNG_GITHUB_APP_ID`**, **`LUNG_GITHUB_INSTALLATION_ID`**, **`LUNG_GITHUB_REPO`** (repo name without org prefix), and the app's bot git identity (`<app-bot>[bot]`) in the worker container image so `/usr/local/bin/lung-git-cred` mints installation tokens via `<app>-broker.<domain>/v1/github/mint`.
+   - Smoke-test before dispatching: `git ls-remote https://github.com/<org>/<repo>.git HEAD` inside the worker image with `LUNG_BROKER_URL` + `LUNG_BROKER_TOKEN` must return the live `HEAD` SHA.
