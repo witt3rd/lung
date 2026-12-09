@@ -1,0 +1,10 @@
+{
+  "operations": [
+    {
+      "sql": {
+        "up": "-- 0052_auto_close_resolved_item_asks: when an item lands or is cancelled, automatically close any open blocked_after_retry or dep_deadlock Ask that references that item (or its base slug) so self-healed items never leave stale open Asks behind.\ncreate or replace function lung.auto_close_resolved_item_asks()\nreturns trigger\nlanguage plpgsql security definer set search_path = public, lung, pg_temp as $$\ndeclare\n  v_base text;\nbegin\n  if new.status in ('landed', 'cancelled') then\n    v_base := lung.item_base_slug(new.slug);\n    update lung.asks\n    set status = 'answered',\n        updated_at = now()\n    where project_id = new.project_id\n      and status = 'open'\n      and reason_code in ('blocked_after_retry', 'dep_deadlock')\n      and (\n        coalesce(thread_key, '') like '%' || new.slug || '%'\n        or coalesce(thread_key, '') like '%' || v_base || '%'\n        or coalesce(question, '') like '%' || new.slug || '%'\n        or coalesce(question, '') like '%' || v_base || '%'\n      );\n  end if;\n  return new;\nend $$;\n\ndrop trigger if exists trg_auto_close_resolved_item_asks on lung.items;\ncreate trigger trg_auto_close_resolved_item_asks\n  after insert or update of status on lung.items\n  for each row\n  when (new.status in ('landed', 'cancelled'))\n  execute function lung.auto_close_resolved_item_asks();",
+        "down": "drop trigger if exists trg_auto_close_resolved_item_asks on lung.items; drop function if exists lung.auto_close_resolved_item_asks();"
+      }
+    }
+  ]
+}
