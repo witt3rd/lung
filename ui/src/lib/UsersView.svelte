@@ -34,6 +34,11 @@
   let roleDraftByPrincipal = $state<Record<string, { scope_id: string; role: ScopedRoleName }>>({});
   let confirmRevokeId = $state<string | null>(null);
   let tgDraftByPrincipal = $state<Record<string, string>>({});
+  let phoneDraftByPrincipal = $state<Record<string, string>>({});
+  let pinDraftByPrincipal = $state<Record<string, string>>({});
+
+  const E164_RE = /^\+[1-9][0-9]{6,14}$/;
+  const VOICE_PIN_RE = /^[0-9]{4,12}$/;
 
   async function handleLinkTelegram(p: AuthPrincipalRow) {
     const extId = (tgDraftByPrincipal[p.principal_id] ?? "").trim();
@@ -54,6 +59,58 @@
       });
       tgDraftByPrincipal = { ...tgDraftByPrincipal, [p.principal_id]: "" };
       formNotice = `Linked Telegram ID ${extId} to ${p.display_name}.`;
+      await onRefresh();
+    } catch (err) {
+      formError = err instanceof GatewayError ? `${err.code}: ${err.message}` : String(err);
+    } finally {
+      busy = false;
+    }
+  }
+
+  async function handleLinkPhone(p: AuthPrincipalRow) {
+    const rawPhone = (phoneDraftByPrincipal[p.principal_id] ?? "").trim();
+    const normalized = rawPhone.replace(/[\s\-().]+/g, "");
+    if (!E164_RE.test(normalized)) {
+      formError = "Enter a valid E.164 phone number (e.g. +14155550100).";
+      return;
+    }
+    formError = null;
+    formNotice = null;
+    busy = true;
+    try {
+      await client.linkChannel({
+        principal_id: p.principal_id,
+        channel_kind: "phone",
+        external_user_id: normalized,
+        external_chat_id: normalized,
+        display_handle: p.display_name,
+      });
+      phoneDraftByPrincipal = { ...phoneDraftByPrincipal, [p.principal_id]: "" };
+      formNotice = `Linked phone ${normalized} to ${p.display_name}.`;
+      await onRefresh();
+    } catch (err) {
+      formError = err instanceof GatewayError ? `${err.code}: ${err.message}` : String(err);
+    } finally {
+      busy = false;
+    }
+  }
+
+  async function handleSetVoicePin(p: AuthPrincipalRow) {
+    const pin = (pinDraftByPrincipal[p.principal_id] ?? "").trim();
+    if (!VOICE_PIN_RE.test(pin)) {
+      formError = "Voice DTMF PIN must be 4 to 12 digits.";
+      return;
+    }
+    formError = null;
+    formNotice = null;
+    busy = true;
+    try {
+      await client.setVoicePin({
+        principal_id: p.principal_id,
+        pin,
+      });
+      pinDraftByPrincipal = { ...pinDraftByPrincipal, [p.principal_id]: "" };
+      formNotice = `${p.has_voice_pin ? "Rotated" : "Set"} voice DTMF PIN for ${p.display_name}.`;
       await onRefresh();
     } catch (err) {
       formError = err instanceof GatewayError ? `${err.code}: ${err.message}` : String(err);
@@ -244,6 +301,8 @@
             <th>Scoped memberships</th>
             <th>Assign role</th>
             <th>Telegram</th>
+            <th>Phone (E.164)</th>
+            <th>Voice PIN</th>
             <th>Lifecycle</th>
           </tr>
         </thead>
@@ -251,6 +310,7 @@
           {#each principals as p (p.principal_id)}
             {@const draft = getRoleDraft(p)}
             {@const tgLinks = (p.channel_links ?? []).filter((l) => l.channel_kind === "telegram" && l.status === "active")}
+            {@const phoneLinks = (p.channel_links ?? []).filter((l) => l.channel_kind === "phone" && l.status === "active")}
             <tr>
               <td>
                 <div class="principal-name">{p.display_name}</div>
@@ -318,6 +378,56 @@
                   />
                   <button type="button" class="btn-ghost btn-sm" onclick={() => handleLinkTelegram(p)} disabled={busy}>
                     {tgLinks.length > 0 ? "Update" : "Link"}
+                  </button>
+                </div>
+              </td>
+              <td>
+                {#if phoneLinks.length > 0}
+                  <div class="membership-list" style="margin-bottom: 6px;">
+                    {#each phoneLinks as pl (pl.link_id || pl.external_user_id)}
+                      <span class="badge ready mono" title={pl.display_handle || "Linked Phone"}>{pl.external_user_id}</span>
+                    {/each}
+                  </div>
+                {/if}
+                <div class="role-assign">
+                  <input
+                    type="tel"
+                    placeholder={phoneLinks.length > 0 ? "Change E.164" : "+14155550100"}
+                    aria-label="Phone (E.164) for {p.display_name}"
+                    value={phoneDraftByPrincipal[p.principal_id] ?? ""}
+                    oninput={(e) => (phoneDraftByPrincipal = { ...phoneDraftByPrincipal, [p.principal_id]: (e.currentTarget as HTMLInputElement).value })}
+                    disabled={busy}
+                    style="width: 126px;"
+                  />
+                  <button type="button" class="btn-ghost btn-sm" onclick={() => handleLinkPhone(p)} disabled={busy}>
+                    {phoneLinks.length > 0 ? "Update" : "Link"}
+                  </button>
+                </div>
+              </td>
+              <td>
+                <div class="membership-list" style="margin-bottom: 6px;">
+                  {#if p.has_voice_pin}
+                    <span class="badge ready mono">PIN set</span>
+                  {:else}
+                    <span class="badge mono">No PIN</span>
+                  {/if}
+                </div>
+                <div class="role-assign">
+                  <input
+                    type="password"
+                    inputmode="numeric"
+                    pattern="[0-9]{4,12}"
+                    maxlength="12"
+                    autocomplete="new-password"
+                    placeholder={p.has_voice_pin ? "Rotate PIN" : "4-12 digit PIN"}
+                    aria-label="Voice DTMF PIN for {p.display_name}"
+                    value={pinDraftByPrincipal[p.principal_id] ?? ""}
+                    oninput={(e) => (pinDraftByPrincipal = { ...pinDraftByPrincipal, [p.principal_id]: (e.currentTarget as HTMLInputElement).value })}
+                    disabled={busy}
+                    style="width: 112px;"
+                  />
+                  <button type="button" class="btn-ghost btn-sm" onclick={() => handleSetVoicePin(p)} disabled={busy}>
+                    {p.has_voice_pin ? "Rotate" : "Set PIN"}
                   </button>
                 </div>
               </td>
