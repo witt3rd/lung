@@ -26,7 +26,7 @@ import { pathToFileURL } from 'node:url';
 const modUrl = pathToFileURL(path.resolve('ui/src/lib/server/edge-gateway.ts')).href;
 const { handleLungGateway, resolveAuthMe, verifySupabaseBearer } = await import(modUrl);
 const clientModUrl = pathToFileURL(path.resolve('ui/src/lib/gateway.ts')).href;
-const { GatewayClient, decodePresenceViewData } = await import(clientModUrl);
+const { GatewayClient, decodePresenceViewData, decodeScopeViewData, resolveCanonicalScopeId } = await import(clientModUrl);
 
 let ran = 0;
 async function test(name, fn) {
@@ -1049,6 +1049,237 @@ await test('phone_channel_linking_and_voice_pin', async () => {
         p_pin: '482910'
       }
     });
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+});
+
+// 14. Platform Coherency (I-22): unified scope_id === project_id routing across edge-gateway & gateway.ts
+await test('unified_scope_id_project_id_routing', async () => {
+  const rpcCalls = [];
+  const bucketStore = new Map();
+  const bucket = {
+    async put(key, value, opts) {
+      bucketStore.set(key, { value, opts });
+    },
+    async get() {
+      return null;
+    }
+  };
+
+  // Membership carries project_id === scope_id without scope_slug matching
+  const projectUuid = '11111111-1111-4111-8111-111111111111';
+  const cfg = baseCfg({
+    authenticate: async () => ({
+      auth_required: true,
+      approved: true,
+      supabase_url: 'https://proj.supabase.co',
+      supabase_anon_key: 'anon-key',
+      principal: {
+        id: 'p-1',
+        email: 'alice@example.com',
+        memberships: [{ scope_slug: 'proj-a', scope_id: projectUuid, project_id: projectUuid, role: 'operator' }]
+      }
+    }),
+    attachmentsBucket: bucket,
+    domainViewProviders: { 'domain.ops.health.v1': 'https://provider.test/health' },
+    fetch: async (u) => {
+      const parsed = new URL(u);
+      return new Response(
+        JSON.stringify({
+          view: 'domain.ops.health.v1',
+          tenant: 'acme',
+          project: parsed.searchParams.get('project'),
+          as_of_ms: 1700000000000,
+          freshness: 'live',
+          data: { ok: true }
+        }),
+        { status: 200 }
+      );
+    },
+    rpc: async (name, payload) => {
+      rpcCalls.push({ name, payload });
+      if (name === 'lung_gateway_attachments_for_actor') {
+        return {
+          ok: true,
+          data: {
+            is_owner: false,
+            scopes: [{ scope_id: projectUuid, slug: 'proj-a', title: 'Project A', kind: 'project' }],
+            attachments: [
+              {
+                attachment_id: 'att-scope',
+                ask_id: null,
+                scope_id: projectUuid,
+                filename: 'notes.txt',
+                content_type: 'text/plain',
+                byte_size: 5,
+                created_at_ms: 1700000000000
+              }
+            ]
+          }
+        };
+      }
+      if (name === 'lung_gateway_attachment_create') {
+        return { ok: true, data: { id: 'att-up', scope_id: payload.p_scope_id } };
+      }
+      return { ok: true, data: { ok: true } };
+    }
+  });
+
+  // 1) Domain view access authorized by project_id === scope_id
+  const domByUuid = await handleLungGateway(
+    req(`/v1/views/domain.ops.health.v1?project=${projectUuid}`),
+    cfg
+  );
+  assert.equal(domByUuid.status, 200);
+  assert.equal((await domByUuid.json()).project, projectUuid);
+
+  // Also authorized when membership only provides project_id (legacy shape)
+  const domLegacyMem = await handleLungGateway(
+    req(`/v1/views/domain.ops.health.v1?project=${projectUuid}`),
+    baseCfg({
+      ...cfg,
+      authenticate: async () => ({
+        auth_required: true,
+        approved: true,
+        supabase_url: null,
+        supabase_anon_key: null,
+        principal: {
+          id: 'p-1',
+          email: 'alice@example.com',
+          memberships: [{ scope_slug: 'other', project_id: projectUuid, role: 'viewer' }]
+        }
+      })
+    })
+  );
+  assert.equal(domLegacyMem.status, 200);
+
+  // 2) GET /v1/attachments?project_id=... resolves p_scope_id; scope_id takes precedence when both provided
+  const attByProj = await handleLungGateway(req(`/v1/attachments?project_id=${projectUuid}`), cfg);
+  assert.equal(attByProj.status, 200);
+  assert.equal(rpcCalls.at(-1).name, 'lung_gateway_attachments_for_actor');
+  assert.equal(rpcCalls.at(-1).payload.p_scope_id, projectUuid);
+
+  const attBoth = await handleLungGateway(
+    req(`/v1/attachments?scope_id=${projectUuid}&project_id=22222222-2222-4222-8222-222222222222`),
+    cfg
+  );
+  assert.equal(attBoth.status, 200);
+  assert.equal(rpcCalls.at(-1).payload.p_scope_id, projectUuid);
+
+  // 3) POST /v1/attachments accepts project_id fallback and maps to p_scope_id
+  const form = new FormData();
+  form.append('file', new File(['hello'], 'scope.txt', { type: 'text/plain' }));
+  form.append('project_id', projectUuid);
+  const upRes = await handleLungGateway(req('/v1/attachments', { method: 'POST', body: form }), cfg);
+  assert.equal(upRes.status, 201);
+  assert.equal(rpcCalls.at(-1).name, 'lung_gateway_attachment_create');
+  assert.equal(rpcCalls.at(-1).payload.p_scope_id, projectUuid);
+
+  // 4) Commands accept either scope_id or project_id and normalize to the expected RPC param
+  const cmdCases = [
+    {
+      cmd: 'auth-invite',
+      body: { email: 'new@example.com', display_name: 'New', project_id: projectUuid, role: 'operator' },
+      rpcName: 'lung_gateway_auth_invite',
+      field: 'p_scope_id',
+      expected: projectUuid
+    },
+    {
+      cmd: 'auth-set-role',
+      body: { principal_id: 'p-2', project_id: projectUuid, role: 'operator' },
+      rpcName: 'lung_gateway_auth_set_role',
+      field: 'p_scope_id',
+      expected: projectUuid
+    },
+    {
+      cmd: 'goal-upsert',
+      body: { slug: 'g-1', title: 'Goal 1', scope_id: projectUuid },
+      rpcName: 'lung_gateway_goal_upsert',
+      field: 'p_project_id',
+      expected: projectUuid
+    },
+    {
+      cmd: 'initiative-upsert',
+      body: { slug: 'i-1', title: 'Init 1', goal_id: 'g-1', scope_id: projectUuid },
+      rpcName: 'lung_gateway_initiative_upsert',
+      field: 'p_project_id',
+      expected: projectUuid
+    },
+    {
+      cmd: 'metric-record',
+      body: { metric_key: 'k-1', value: 42, scope_id: projectUuid },
+      rpcName: 'lung_gateway_record_metric',
+      field: 'p_project_id',
+      expected: projectUuid
+    }
+  ];
+
+  for (const c of cmdCases) {
+    const res = await handleLungGateway(
+      req(`/v1/commands/${c.cmd}`, { method: 'POST', body: JSON.stringify(c.body) }),
+      cfg
+    );
+    assert.equal(res.status, 200, `${c.cmd} expected 200`);
+    const last = rpcCalls.at(-1);
+    assert.equal(last.name, c.rpcName);
+    assert.equal(last.payload[c.field], c.expected, `${c.cmd} ${c.field}`);
+  }
+
+  // 5) gateway.ts helpers: resolveCanonicalScopeId, decodeScopeViewData, listScopedAttachments
+  assert.equal(resolveCanonicalScopeId('  ', projectUuid), projectUuid);
+  assert.equal(resolveCanonicalScopeId(projectUuid, 'other'), projectUuid);
+  assert.equal(resolveCanonicalScopeId(null, undefined), null);
+
+  const scopeView = decodeScopeViewData({
+    root_scope_id: 'root-1',
+    selected_scope_id: projectUuid,
+    nodes: [
+      {
+        kind: 'project',
+        slug: 'proj-a',
+        title: 'Project A',
+        project_id: projectUuid,
+        budget_pico: null,
+        slot_cap: 4,
+        status: 'paused'
+      }
+    ],
+    edges: [],
+    objective_links: [],
+    rollups: [],
+    deliverables: [
+      {
+        deliverable_id: 'del-1',
+        item_id: 'item-1',
+        project_id: projectUuid,
+        commit_sha: 'abc123',
+        commit_summary: 'ship',
+        files_changed: [],
+        recorded_at: '2026-12-08T00:00:00Z'
+      }
+    ],
+    smells: []
+  });
+  assert.equal(scopeView.nodes[0].scope_id, projectUuid);
+  assert.equal(scopeView.nodes[0].project_id, projectUuid);
+  assert.equal(scopeView.deliverables[0].scope_id, projectUuid);
+  assert.equal(scopeView.deliverables[0].project_id, projectUuid);
+
+  const origFetch = globalThis.fetch;
+  globalThis.fetch = async (input, init) => {
+    const u = typeof input === 'string' ? input : input.url;
+    const pathAndQs = u.startsWith('https://edge.test') ? u.slice('https://edge.test'.length) : u;
+    return handleLungGateway(req(pathAndQs, init), cfg);
+  };
+  try {
+    const client = new GatewayClient('https://edge.test');
+    const listed = await client.listScopedAttachments({ projectId: projectUuid });
+    assert.equal(listed.attachments.length, 1);
+    assert.equal(listed.attachments[0].scope_id, projectUuid);
+    assert.equal(listed.attachments[0].project_id, projectUuid);
+    assert.equal(rpcCalls.at(-1).name, 'lung_gateway_attachments_for_actor');
+    assert.equal(rpcCalls.at(-1).payload.p_scope_id, projectUuid);
   } finally {
     globalThis.fetch = origFetch;
   }
