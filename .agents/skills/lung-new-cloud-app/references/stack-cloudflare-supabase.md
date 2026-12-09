@@ -109,3 +109,20 @@ Because the app already has a GCP project for Google OAuth, host LiveKit WebRTC/
 - **`web/src/routes/v1/[...path]/+server.ts`:** Pass `brokerUrl`, `brokerBearerToken` *(note exact field name in `EdgeGatewayConfig`)*, `openrouterApiKey`, `attachmentsBucket: env.FILES`, and export all 5 verbs (`GET`, `POST`, `PUT`, `PATCH`, `DELETE`).
 - **`cloud/broker`:** Deploy as `<app>-credential-broker` on `https://<app>-broker.<domain>` bound to Secrets Store secrets (`BROKER_BEARER_TOKEN`, `OPENROUTER_MGMT_KEY`, `GITHUB_APP_PRIVATE_KEY_PEM`, `CLICKHOUSE_INSERT_USER`, `CLICKHOUSE_INSERT_PASSWORD`).
 - **`cloud/worker`:** Deploy as `<app>-worker` on `https://<app>-worker.<domain>` with pinned `vX.Y.Z` `lung-*` binaries (`standard-4`, `max_instances: 4`), bound to `LUNG_POSTGRES_URL`, `LUNG_BROKER_TOKEN`, and `LUNG_CLICKHOUSE_PASSWORD` from Secrets Store.
+
+---
+
+## 7. Hard-Won Operational Checklist (Avoid These 5 Pitfalls)
+
+1. **Portfolio → Two-Project Topology:** Seed `<app>` as a `kind = 'portfolio'` root scope (`project_id = NULL`) and create TWO `lung.projects` rows (`<app>-dev` with `repo_url` for the Software Factory; `<app>-prod` with `repo_url = ''` for the Operating Economy), each with a matching `kind = 'project'` scope where `scope_id === project_id`.
+2. **Standard 7 Model Classes on `_default` Only:** Seed `openrouter-default` (`allowance_id = 'default'`) and all 7 standard Lung model classes (`fast`, `everyday`, `frontier`, `decision`, `embedding`, `stt`, `tts`) on `_default` (`00000000-0000-0000-0000-000000000000`) — do NOT add per-project overrides on `<app>-dev` or `<app>-prod`, so both inherit cleanly.
+3. **Expose `pgmq` in PostgREST for Worker Cron Dispatch:** Set `db_schema = "public, graphql_public, lung, pgmq"` via Supabase Management API and run `GRANT USAGE ON SCHEMA pgmq TO service_role; GRANT SELECT ON ALL TABLES IN SCHEMA pgmq TO service_role;` — otherwise `dispatchReadyItems` cannot poll `pgmq.q_pool`.
+4. **Exact `cloud/worker` Bindings & Cron Trigger:**
+   - Include `"triggers": { "crons": ["* * * * *"] }` and `"workers_dev": false`.
+   - Bind `SUPABASE_DB_PASSWORD` and `BROKER_BEARER_TOKEN` from Secrets Store alongside `LUNG_POSTGRES_HOST`, `LUNG_POSTGRES_USER`, and `LUNG_SUPABASE_URL` (`resolveSecretsStoreEnv` assembles `LUNG_POSTGRES_URL` automatically).
+   - Set **`LUNG_SUPABASE_KEY`** via `wrangler secret put LUNG_SUPABASE_KEY` (read as a plain Worker secret by `dispatchReadyItems`).
+   - Verify live dispatch with `POST https://<app>-worker.<domain>/v1/dispatch` (`Authorization: Bearer $BROKER_BEARER_TOKEN`) → `200 { "ok": true, "dispatched": 1 }`.
+5. **OAuth Front-Door, Public Legal Routes & Stateful `/fleet`:**
+   - `/v1/auth/me` returns **`approved: boolean`** (not `authenticated`) and `principal.memberships[0].role`.
+   - Gate every app route behind Google/GitHub OAuth **except `/privacy` and `/terms`** (required for Google OAuth verification).
+   - Wire `/fleet` to a stateful `GatewayClient('')` controller passing `client.setAccessToken(loadStoredSession()?.access_token)` into `UnfoldingCanvas` + `StewardDrawer`.
