@@ -52,7 +52,8 @@ def hostGwPort : ToolPort :=
     (IO.getEnv "LUNG_HOST_GW_TOKEN")
     fun url authHeader body => do
       let tok :=
-        if authHeader.startsWith "Bearer " then (authHeader.drop 7).toString
+        if authHeader.startsWith "Authorization: Bearer " then (authHeader.drop 22).toString
+        else if authHeader.startsWith "Bearer " then (authHeader.drop 7).toString
         else authHeader
       try
         pure (.ok (← Lung.httpPost url tok body))
