@@ -2607,7 +2607,7 @@ function decodeItemDetailData(raw: unknown): ItemDetailData {
         if (!isObj(raw.outcome)) throw new GatewayError(502, "decode_error", "item.v1 outcome invalid");
         const o = raw.outcome;
         return {
-          msg_id: asNum(o.msg_id, "outcome.msg_id"),
+          msg_id: asOptNum(o.msg_id, "outcome.msg_id") ?? 0,
           host: asStr(o.host, "outcome.host"),
           at: asNum(o.at, "outcome.at"),
           outcome: asOptStr(o.outcome, "outcome.outcome"),
