@@ -86,7 +86,7 @@ else
   adm < "$HERE/sql/steward_shadow.sql" >/dev/null || { echo "FAIL steward_shadow apply 2 (idempotence)"; exit 1; }
   adm < "$HERE/sql/decisions.sql" >/dev/null || { echo "FAIL decisions apply 1"; exit 1; }
   adm < "$HERE/sql/decisions.sql" >/dev/null || { echo "FAIL decisions apply 2 (idempotence)"; exit 1; }
-  for mf in "$HERE"/migrations/000[2-9]_*.json "$HERE"/migrations/001[0-3]_*.json "$HERE"/migrations/0024_incidents_0078.json "$HERE"/migrations/0052_unify_scope_project_id.json; do
+  for mf in "$HERE"/migrations/000[2-9]_*.json "$HERE"/migrations/001[0-3]_*.json "$HERE"/migrations/0015_auth_principals.json "$HERE"/migrations/0023_channel_links.json "$HERE"/migrations/0024_incidents_0078.json "$HERE"/migrations/0027_chat_sessions.json "$HERE"/migrations/0043_initiative_deliverables.json "$HERE"/migrations/0045_steward_set_deliverables_rpc.json "$HERE"/migrations/0052_unify_scope_project_id.json "$HERE"/migrations/0053_planning_ontology_closed_enums.json; do
     [ -e "$mf" ] || continue
     mname=$(basename "$mf" .json)
     python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["operations"][0]["sql"]["up"])' "$mf" | adm >/dev/null || { echo "FAIL $mname apply 1"; exit 1; }
@@ -107,11 +107,11 @@ must_fail() {
   fi
 }
 
-# Read-back verification: 36 state tables in lung schema (18 base + 17 from migrations 0005..0013 + incident_events from 0024)
-chk "read-back: 36 tables in lung schema" "$(adm -c "select count(*) from information_schema.tables where table_schema='lung' and table_name in ('goals','initiatives','items','item_deps','asks','ask_answers','steward_cursors','project_providers','project_model_routes','project_provider_history','steward_shadow_proposals','steward_reports','decisions','decision_links','host_profiles','incidents','incident_occurrences','incident_events','item_lineage','projects','scopes','scope_edges','objective_links','work_deliverables','key_results','limits','allowances','allowance_ledger','agent_profiles','identities','scope_assignments','runs','holds','publish_cursors','scoreboard_floors','scoreboard_resets')")" "36"
+# Read-back verification: 43 state tables in lung schema (36 + principals, scope_memberships, auth_audit from 0015 + channel_links, notification_outbox from 0023 + chat_sessions, chat_events from 0027)
+chk "read-back: 43 tables in lung schema" "$(adm -c "select count(*) from information_schema.tables where table_schema='lung' and table_name in ('goals','initiatives','items','item_deps','asks','ask_answers','steward_cursors','project_providers','project_model_routes','project_provider_history','steward_shadow_proposals','steward_reports','decisions','decision_links','host_profiles','incidents','incident_occurrences','incident_events','item_lineage','projects','scopes','scope_edges','objective_links','work_deliverables','key_results','limits','allowances','allowance_ledger','agent_profiles','identities','scope_assignments','runs','holds','publish_cursors','scoreboard_floors','scoreboard_resets','principals','scope_memberships','auth_audit','channel_links','notification_outbox','chat_sessions','chat_events')")" "43"
 chk "read-back: lung.plan_migrations deleted" "$(adm -c "select count(*) from information_schema.tables where table_schema='lung' and table_name='plan_migrations'")" "0"
 if [ "$USE_PGROLL" = 1 ]; then
-  chk "read-back: pgroll.migrations recorded 0001..0013 + 0024 + 0052" "$(adm -c "select count(*) from pgroll.migrations where name in ('0001_plan_init','0002_host_profiles','0003_outcome_indexes','0004_incidents_lineage','0005_projects','0006_fractal_scopes','0007_steward_reports_narrative','0008_key_results','0009_scope_rollup_contains','0010_work_deliverables_unique_sha','0011_limits_allowances','0012_identities_profiles','0013_runs_holds_scoreboard','0024_incidents_0078','0052_unify_scope_project_id') and done=true")" "15"
+  chk "read-back: pgroll.migrations recorded 0001..0013 + 0015 + 0023 + 0024 + 0027 + 0043 + 0045 + 0052 + 0053" "$(adm -c "select count(*) from pgroll.migrations where name in ('0001_plan_init','0002_host_profiles','0003_outcome_indexes','0004_incidents_lineage','0005_projects','0006_fractal_scopes','0007_steward_reports_narrative','0008_key_results','0009_scope_rollup_contains','0010_work_deliverables_unique_sha','0011_limits_allowances','0012_identities_profiles','0013_runs_holds_scoreboard','0015_auth_principals','0023_channel_links','0024_incidents_0078','0027_chat_sessions','0043_initiative_deliverables','0045_steward_set_deliverables_rpc','0052_unify_scope_project_id','0053_planning_ontology_closed_enums') and done=true")" "21"
   chk "read-back: versioned schema access via search_path" "$(adm -c "select set_config('search_path', '$SCHEMA_VER, public', true); select count(*) from goals")" "0"
 else
   chk "read-back: search_path set_config succeeds for lung" "$(adm -c "select set_config('search_path', 'lung, public', true); select count(*) from goals" | tail -n1)" "0"
@@ -374,6 +374,46 @@ must_fail "N94 scopes: kind='project' with unknown project_id FK refused" "inser
 must_fail "N95 scopes: invalid status refused (only active, paused, archived allowed)" "insert into lung.scopes (scope_id, kind, slug, title, project_id, status) values (gen_random_uuid(), 'org_unit', 'bad-scope-st', 'Bad Status', null, 'suspended')"
 must_fail "N96 scopes: updating project scope to break scope_id = project_id refused" "update lung.scopes set project_id = '$P2' where scope_id = '$P1'"
 must_fail "N97 scopes: updating project scope to null project_id refused" "update lung.scopes set project_id = null where scope_id = '$P1'"
+
+
+# PlanningOntology closed-enum CHECK constraints (0053_planning_ontology_closed_enums)
+chk "PlanningOntology (0053): 8 canonical named CHECK constraints present" "$(adm -c "select count(*) from pg_constraint where contype='c' and conname in ('initiatives_status_check','initiatives_next_step_check','initiatives_waiting_on_kind_check','initiatives_deliverables_valid_check','items_status_check','notification_outbox_channel_kind_check','scope_assignments_scope_type_check','chat_events_kind_check')")" "8"
+
+PROF1='00000000-0000-7000-8000-000000006001'
+IDN1='00000000-0000-7000-8000-000000006002'
+ASGN1='00000000-0000-7000-8000-000000006003'
+adm >/dev/null <<SQL || { echo "FAIL seed PlanningOntology 0053"; exit 1; }
+  select public.lung_steward_set_initiative_deliverables(
+    'init-1',
+    '[{"id":"d1","title":"Doc","status":"open"},{"id":"d2","status":"in_progress"},{"id":"d3","status":"landed"},{"id":"d4","status":"waived"},{"title":"NoStatus"}]'::jsonb
+  );
+  insert into lung.notification_outbox (project_id, ask_id, channel_kind, payload)
+  values
+    ('$P1', '$A1', 'phone', '{"to":"+15551234567"}'::jsonb),
+    ('$P1', '$A1', 'webrtc', '{"room":"room-1"}'::jsonb);
+  insert into lung.agent_profiles (profile_id, tenant_id, scope_type, scope_id, profile_name, default_class)
+  values ('$PROF1', '$T1', 'tenant', '$T1', 'steward-default', 'everyday');
+  insert into lung.identities (identity_id, tenant_id, slug, display_name, kind_label, profile_id)
+  values ('$IDN1', '$T1', 'steward-tenant', 'Tenant Steward', 'portfolio_steward', '$PROF1');
+  insert into lung.scope_assignments (assignment_id, tenant_id, scope_type, scope_id, identity_id)
+  values ('$ASGN1', '$T1', 'tenant', '$T1', '$IDN1');
+  select public.lung_chat_event_append('sess-0053', 1, 1, 'user', '{"text":"hi"}'::jsonb);
+  select public.lung_chat_event_append('sess-0053', 2, 1, 'toolCall', '{"name":"read"}'::jsonb);
+  select public.lung_chat_event_append('sess-0053', 3, 1, 'turnEnd', '{}'::jsonb);
+  select public.lung_chat_event_append('sess-0053', 4, 1, 'refusal', '{"reason":"policy"}'::jsonb);
+SQL
+chk "PlanningOntology (0053): valid deliverables, phone/webrtc outbox, tenant scope_assignment, and chat_events inserted" "1" "1"
+
+# Negative tests for 0053_planning_ontology_closed_enums constraints & RPCs:
+must_fail "N98 initiatives: non-array deliverables refused" "update lung.initiatives set deliverables = '{}'::jsonb where initiative_id = '$I1'"
+must_fail "N99 initiatives: non-object deliverable element refused" 'update lung.initiatives set deliverables = '''["bad"]'''::jsonb where initiative_id = ''''"$I1"'''''
+must_fail "N100 initiatives: invalid deliverable status refused" 'update lung.initiatives set deliverables = '''[{"title":"X","status":"done"}]'''::jsonb where initiative_id = ''''"$I1"'''''
+must_fail "N101 initiatives: non-string deliverable status refused" 'update lung.initiatives set deliverables = '''[{"title":"X","status":123}]'''::jsonb where initiative_id = ''''"$I1"'''''
+must_fail "N102 RPC lung_steward_set_initiative_deliverables: invalid status refused fail-closed" 'select public.lung_steward_set_initiative_deliverables('''init-1''', '''[{"title":"X","status":"bogus"}]'''::jsonb)' 
+must_fail "N103 notification_outbox: invalid channel_kind refused" "insert into lung.notification_outbox (project_id, ask_id, channel_kind) values ('$P1', '$A1', 'fax')"
+must_fail "N104 scope_assignments: invalid scope_type refused" "insert into lung.scope_assignments (assignment_id, tenant_id, scope_type, scope_id, identity_id) values (gen_random_uuid(), '$T1', 'team', '$T1', '$IDN1')"
+must_fail "N105 chat_events: invalid kind refused" "insert into lung.chat_events (session_id, seq, turn, kind) values ('sess-0053', 99, 1, 'bogus_kind')"
+must_fail "N106 RPC lung_chat_event_append: invalid kind refused fail-closed" "select public.lung_chat_event_append('sess-0053', 100, 1, 'bogus_kind', '{}'::jsonb)"
 
 AU=$AU_SAVED
 echo "plan-conformance: $ok passed, $bad failed"
