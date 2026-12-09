@@ -1,0 +1,66 @@
+{
+  "initiative_id": "10f8f8b5-0f76-42fd-9081-2c8649ce42e3",
+  "initiative_slug": "I-22",
+  "assessment": {
+    "current_state": "Voice Slice 4 (E.164 phone linking in UsersView.svelte, SIP DTMF PIN step-up in cloud/channels/voice/agent.py, and pool/migrations/0050_voice_sip_pin_and_phone_link.json) has landed on main (deca6b5, a4c7763, 23745a1, 48d2436, 845d38f). Two I-22 schema coherency deliverables remain unshipped: (1) scope_id === project_id schema unification across Postgres (lung.scopes currently assigns a separate scope_id UUID from project_id with no FK or equality CHECK, causing split-brain lookups in scope_projection, capacity_projection, attachments, work_deliverables, and edge-gateway.ts, plus lung.gateway_command updates lung.scopes.status='paused' against a CHECK allowing only active|archived); and (2) PlanningOntology closed-enum CHECK constraints.",
+    "rationale": "Select the highest-impact unshipped end-to-end deliverable in I-22: scope_id === project_id schema unification across Postgres, Edge Gateway, and UI. Decompose it into a tight 5-item parallelizable vertical-slice DAG with strictly disjoint files and zero overlap against I-20 (spec/LungSpec/HostGw.lean, impl/Lung/HostGwPort.lean, impl/Lung/Ports.lean, spec/LungSpec/RolesRead.lean, impl/Lung/Roles.lean, impl/Lung/FlagCheck.lean, scripts/test_host_gw.sh): (1) Postgres schema & RPC unification (pool/migrations/0051_unify_scope_project_id.json, deps=[]): backfill/re-key project-kind lung.scopes rows and referencing FKs (scope_edges, scope_memberships, objective_links, work_deliverables, auth_audit, attachments) so scope_id = project_id for kind='project', add CHECK (kind <> 'project' or (project_id is not null and scope_id = project_id)) and FK project_id -> lung.projects(project_id), allow 'paused' in lung.scopes.status CHECK for 0029 hold mirroring, and align scope_projection / capacity_projection / lung_gateway_attachment_create to treat scope_id === project_id canonically; (2) Server gateway & client contract (ui/src/lib/gateway.ts, ui/src/lib/server/edge-gateway.ts, deps=[i22-scope-project-unify-schema]): unify project_id and scope_id resolution in edge-gateway.ts membership/project checks, attachment/command handlers, and GatewayClient decoders; (3) UI surface in parallel with tests (ui/src/lib/UnfoldingCanvas.svelte, deps=[i22-scope-project-unify-gateway]): canonicalize project scope card selection, breadcrumbs, and deliverable/capacity lookups using unified scope_id === project_id; (4) Postgres conformance tests in parallel with item 2 & 3 (pool/plan-conformance.sh, deps=[i22-scope-project-unify-schema]): verify kind='project' requires scope_id = project_id, mismatched/null project_id is refused, and paused scope status + projections succeed; (5) Edge gateway offline contract tests (scripts/test_edge_gateway.sh, deps=[i22-scope-project-unify-gateway]): test unified scope_id === project_id authorization and command routing.",
+    "priorities": "P0 (scope_id === project_id unification): (1) i22-scope-project-unify-schema (pool/migrations/0051_unify_scope_project_id.json, deps=[]); (2) i22-scope-project-unify-gateway (ui/src/lib/gateway.ts, ui/src/lib/server/edge-gateway.ts, deps=[i22-scope-project-unify-schema]). P1 (parallel surface & verification): (3) i22-scope-project-unify-ui (ui/src/lib/UnfoldingCanvas.svelte, deps=[i22-scope-project-unify-gateway]); (4) i22-scope-project-unify-pg-tests (pool/plan-conformance.sh, deps=[i22-scope-project-unify-schema]); (5) i22-scope-project-unify-gw-tests (scripts/test_edge_gateway.sh, deps=[i22-scope-project-unify-gateway]).",
+    "risks": "All 5 items have strictly disjoint file lists and zero overlap with I-20 (spec/, impl/, scripts/test_host_gw.sh). Migration 0051 must re-key child FKs (scope_edges, scope_memberships, objective_links, work_deliverables, auth_audit) safely in dependency order before adding the scope_id = project_id CHECK constraint, and must be idempotent for re-runs."
+  },
+  "items": [
+    {
+      "slug": "i22-scope-project-unify-schema",
+      "title": "Platform Coherency (I-22): unify scope_id === project_id for project scopes, add CHECK + FK constraints, and align scope/capacity RPCs in pool/migrations/0051_unify_scope_project_id.json",
+      "files": [
+        "pool/migrations/0051_unify_scope_project_id.json"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i22-scope-project-unify-gateway",
+      "title": "Platform Coherency (I-22): unify scope_id === project_id resolution and decoders in ui/src/lib/gateway.ts and ui/src/lib/server/edge-gateway.ts",
+      "files": [
+        "ui/src/lib/gateway.ts",
+        "ui/src/lib/server/edge-gateway.ts"
+      ],
+      "deps": [
+        "i22-scope-project-unify-schema"
+      ],
+      "priority": 0
+    },
+    {
+      "slug": "i22-scope-project-unify-ui",
+      "title": "Platform Coherency (I-22): canonicalize project scope_id === project_id selection and rollups in ui/src/lib/UnfoldingCanvas.svelte",
+      "files": [
+        "ui/src/lib/UnfoldingCanvas.svelte"
+      ],
+      "deps": [
+        "i22-scope-project-unify-gateway"
+      ],
+      "priority": 1
+    },
+    {
+      "slug": "i22-scope-project-unify-pg-tests",
+      "title": "Platform Coherency (I-22): add Postgres conformance tests for scope_id === project_id invariant and paused scope status in pool/plan-conformance.sh",
+      "files": [
+        "pool/plan-conformance.sh"
+      ],
+      "deps": [
+        "i22-scope-project-unify-schema"
+      ],
+      "priority": 1
+    },
+    {
+      "slug": "i22-scope-project-unify-gw-tests",
+      "title": "Platform Coherency (I-22): add offline edge-gateway contract tests for unified scope_id === project_id routing in scripts/test_edge_gateway.sh",
+      "files": [
+        "scripts/test_edge_gateway.sh"
+      ],
+      "deps": [
+        "i22-scope-project-unify-gateway"
+      ],
+      "priority": 1
+    }
+  ]
+}
