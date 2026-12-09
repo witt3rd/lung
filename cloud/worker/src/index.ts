@@ -138,7 +138,7 @@ export interface DispatchResult {
 }
 
 const DEFAULT_CONTAINER_PORT = 8080;
-const DEFAULT_SLEEP_AFTER = "10m";
+const DEFAULT_SLEEP_AFTER = "2h";
 const DEFAULT_MAX_INSTANCES = 8;
 const SIGTERM = 15;
 const SAFE_IDENT_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
