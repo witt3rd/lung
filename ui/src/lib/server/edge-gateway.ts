@@ -120,6 +120,37 @@ function envelope(view: string, tenant: string, data: unknown): Record<string, u
 	};
 }
 
+/** Canonical scope_id === project_id resolution for project-scoped payloads/queries (I-22). */
+function resolveCanonicalScopeOrProjectId(
+	...candidates: Array<unknown>
+): string | null {
+	for (const raw of candidates) {
+		if (typeof raw === 'string') {
+			const trimmed = raw.trim();
+			if (trimmed) return trimmed;
+		}
+	}
+	return null;
+}
+
+function principalHasProjectScopeAccess(
+	principal: Record<string, unknown>,
+	projectOrScope: string
+): boolean {
+	const memberships = Array.isArray(principal.memberships)
+		? (principal.memberships as Array<Record<string, unknown>>)
+		: [];
+	const hasProjectAccess = memberships.some(
+		(m) =>
+			m.scope_slug === projectOrScope ||
+			m.scope_id === projectOrScope ||
+			m.project_id === projectOrScope ||
+			m.scope_slug === 'fleet'
+	);
+	const isAdmin = memberships.some((m) => m.role === 'admin' || m.role === 'owner');
+	return hasProjectAccess || isAdmin;
+}
+
 /** Verify a Supabase Auth JWT by calling Supabase Auth `/auth/v1/user` (fails closed). */
 export async function verifySupabaseBearer(
 	cfg: EdgeGatewayConfig,
@@ -787,7 +818,10 @@ export async function handleLungGateway(request: Request, cfg: EdgeGatewayConfig
 	if (pathname === '/v1/attachments') {
 		if (request.method === 'GET') {
 			const askId = url.searchParams.get('ask_id') ?? null;
-			const scopeId = url.searchParams.get('scope_id') ?? null;
+			const scopeId = resolveCanonicalScopeOrProjectId(
+				url.searchParams.get('scope_id'),
+				url.searchParams.get('project_id')
+			);
 			const r = await callRpc(cfg, 'lung_gateway_attachments_for_actor', {
 				p_actor_email: actorEmail,
 				p_ask_id: askId,
@@ -808,8 +842,7 @@ export async function handleLungGateway(request: Request, cfg: EdgeGatewayConfig
 			}
 			const askIdRaw = form.get('ask_id');
 			const askId = typeof askIdRaw === 'string' && askIdRaw.trim() ? askIdRaw.trim() : null;
-			const scopeIdRaw = form.get('scope_id');
-			const scopeId = typeof scopeIdRaw === 'string' && scopeIdRaw.trim() ? scopeIdRaw.trim() : null;
+			const scopeId = resolveCanonicalScopeOrProjectId(form.get('scope_id'), form.get('project_id'));
 			const safeName = file.name.replace(/[^A-Za-z0-9._-]/g, '_').slice(0, 160) || 'attachment.bin';
 			const buf = await file.arrayBuffer();
 			const hashBuf = await crypto.subtle.digest('SHA-256', buf);
@@ -989,22 +1022,13 @@ export async function handleLungGateway(request: Request, cfg: EdgeGatewayConfig
 				detail: 'project must be a valid non-empty identifier'
 			});
 		}
-		if (projVal) {
-			const memberships = Array.isArray(me.principal.memberships)
-				? (me.principal.memberships as Array<Record<string, unknown>>)
-				: [];
-			const hasProjectAccess = memberships.some(
-				(m) => m.scope_slug === projVal || m.scope_id === projVal || m.scope_slug === 'fleet'
-			);
-			const isAdmin = memberships.some((m) => m.role === 'admin' || m.role === 'owner');
-			if (!hasProjectAccess && !isAdmin) {
-				return jsonResp(403, {
-					error: 'forbidden',
-					refusal: 'unauthorized',
-					view: viewName,
-					detail: `principal lacks scope membership for project ${projVal}`
-				});
-			}
+		if (projVal && !principalHasProjectScopeAccess(me.principal, projVal)) {
+			return jsonResp(403, {
+				error: 'forbidden',
+				refusal: 'unauthorized',
+				view: viewName,
+				detail: `principal lacks scope membership for project ${projVal}`
+			});
 		}
 
 		const rawProviderBase = cfg.domainViewProviders?.[viewName];
@@ -1581,7 +1605,7 @@ export async function handleLungGateway(request: Request, cfg: EdgeGatewayConfig
 				p_display_name: typeof body.display_name === 'string' ? body.display_name : '',
 				p_email: typeof body.email === 'string' ? body.email : '',
 				p_kind: typeof body.kind === 'string' ? body.kind : 'human',
-				p_scope_id: typeof body.scope_id === 'string' ? body.scope_id : null,
+				p_scope_id: resolveCanonicalScopeOrProjectId(body.scope_id, body.project_id),
 				p_role: typeof body.role === 'string' ? body.role : 'viewer'
 			});
 			if (!r.ok) return jsonResp(r.status, { error: 'auth_invite_failed', detail: r.detail });
@@ -1592,7 +1616,7 @@ export async function handleLungGateway(request: Request, cfg: EdgeGatewayConfig
 			const r = await callRpc(cfg, 'lung_gateway_auth_set_role', {
 				p_actor_email: actorEmail,
 				p_principal_id: typeof body.principal_id === 'string' ? body.principal_id : '',
-				p_scope_id: typeof body.scope_id === 'string' ? body.scope_id : '',
+				p_scope_id: resolveCanonicalScopeOrProjectId(body.scope_id, body.project_id) ?? '',
 				p_role: typeof body.role === 'string' ? body.role : 'viewer'
 			});
 			if (!r.ok) return jsonResp(r.status, { error: 'auth_set_role_failed', detail: r.detail });
@@ -1618,7 +1642,7 @@ export async function handleLungGateway(request: Request, cfg: EdgeGatewayConfig
 				p_metric: typeof body.metric === 'string' ? body.metric : '',
 				p_horizon: typeof body.horizon === 'string' ? body.horizon : '',
 				p_priority: typeof body.priority === 'number' ? body.priority : 0,
-				p_project_id: typeof body.project_id === 'string' ? body.project_id : null
+				p_project_id: resolveCanonicalScopeOrProjectId(body.project_id, body.scope_id)
 			});
 			if (!r.ok) return jsonResp(r.status, { error: 'goal_upsert_failed', detail: r.detail });
 			return jsonResp(200, r.data);
@@ -1633,7 +1657,7 @@ export async function handleLungGateway(request: Request, cfg: EdgeGatewayConfig
 				p_summary: typeof body.summary === 'string' ? body.summary : '',
 				p_status: typeof body.status === 'string' ? body.status : 'active',
 				p_priority: typeof body.priority === 'number' ? body.priority : 0,
-				p_project_id: typeof body.project_id === 'string' ? body.project_id : null
+				p_project_id: resolveCanonicalScopeOrProjectId(body.project_id, body.scope_id)
 			});
 			if (!r.ok) return jsonResp(r.status, { error: 'initiative_upsert_failed', detail: r.detail });
 			return jsonResp(200, r.data);
@@ -1679,7 +1703,7 @@ export async function handleLungGateway(request: Request, cfg: EdgeGatewayConfig
 				p_metric_key: typeof body.metric_key === 'string' ? body.metric_key : '',
 				p_value: typeof body.value === 'number' ? Math.round(body.value) : 0,
 				p_source: typeof body.source === 'string' ? body.source : 'manual',
-				p_project_id: typeof body.project_id === 'string' ? body.project_id : null
+				p_project_id: resolveCanonicalScopeOrProjectId(body.project_id, body.scope_id)
 			});
 			if (!r.ok) return jsonResp(r.status, { error: 'metric_record_failed', detail: r.detail });
 			return jsonResp(200, r.data);

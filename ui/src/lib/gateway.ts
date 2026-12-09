@@ -348,6 +348,7 @@ export interface AttachmentRow {
   attachment_id: string;
   ask_id: string | null;
   scope_id?: string | null;
+  project_id?: string | null;
   scope_slug?: string | null;
   filename: string;
   content_type: string;
@@ -1362,7 +1363,7 @@ export interface ScopeNode {
   project_id: string | null;
   budget_pico: string | null;
   slot_cap: number | null;
-  status: "active" | "archived";
+  status: "active" | "paused" | "archived";
 }
 
 export interface ScopeEdge {
@@ -3004,6 +3005,16 @@ function decodeCausalityNodeRef(raw: unknown, label: string): CausalityNodeRef {
 }
 
 
+export function resolveCanonicalScopeId(
+  scopeId?: string | null,
+  projectId?: string | null,
+): string | null {
+  const s = typeof scopeId === "string" ? scopeId.trim() : "";
+  if (s) return s;
+  const p = typeof projectId === "string" ? projectId.trim() : "";
+  return p || null;
+}
+
 function decodeScopeNode(raw: unknown, label: string): ScopeNode {
   if (!isObj(raw)) throw new GatewayError(502, "decode_error", `${label} invalid`);
   const kind = asStr(raw.kind, `${label}.kind`);
@@ -3011,22 +3022,28 @@ function decodeScopeNode(raw: unknown, label: string): ScopeNode {
     throw new GatewayError(502, "decode_error", `unknown scope kind: ${kind}`);
   }
   const status = asStr(raw.status, `${label}.status`);
-  if (status !== "active" && status !== "archived") {
+  if (status !== "active" && status !== "paused" && status !== "archived") {
     throw new GatewayError(502, "decode_error", `unknown scope status: ${status}`);
   }
+  const rawProjectId = raw.project_id === undefined ? null : asOptStr(raw.project_id, `${label}.project_id`);
+  const scope_id =
+    raw.scope_id === undefined && kind === "project" && rawProjectId !== null
+      ? rawProjectId
+      : asStr(raw.scope_id, `${label}.scope_id`);
+  const project_id = kind === "project" ? (rawProjectId ?? scope_id) : rawProjectId;
   return {
-    scope_id: asStr(raw.scope_id, `${label}.scope_id`),
+    scope_id,
     kind,
     slug: asStr(raw.slug, `${label}.slug`),
     title: asStr(raw.title, `${label}.title`),
-    project_id: asOptStr(raw.project_id, `${label}.project_id`),
+    project_id,
     budget_pico: asOptPico(raw.budget_pico, `${label}.budget_pico`),
     slot_cap: asOptNum(raw.slot_cap, `${label}.slot_cap`),
     status,
   };
 }
 
-function decodeScopeViewData(raw: unknown): ScopeViewData {
+export function decodeScopeViewData(raw: unknown): ScopeViewData {
   if (!isObj(raw)) throw new GatewayError(502, "decode_error", "scope.v1 data must be object");
   const nodes = asArr(raw.nodes, "nodes").map((n, idx) => decodeScopeNode(n, `nodes[${idx}]`));
   const edges = asArr(raw.edges, "edges").map((e, idx) => {
@@ -3060,11 +3077,13 @@ function decodeScopeViewData(raw: unknown): ScopeViewData {
   });
   const deliverables = asArr(raw.deliverables ?? [], "deliverables").map((d, idx) => {
     if (!isObj(d)) throw new GatewayError(502, "decode_error", `deliverables[${idx}] invalid`);
+    const rawScopeId = d.scope_id === undefined ? null : asOptStr(d.scope_id, `deliverables[${idx}].scope_id`);
+    const rawProjectId = d.project_id === undefined ? null : asOptStr(d.project_id, `deliverables[${idx}].project_id`);
     return {
       deliverable_id: asStr(d.deliverable_id, `deliverables[${idx}].deliverable_id`),
       item_id: asOptStr(d.item_id, `deliverables[${idx}].item_id`),
-      scope_id: asOptStr(d.scope_id, `deliverables[${idx}].scope_id`),
-      project_id: asOptStr(d.project_id, `deliverables[${idx}].project_id`),
+      scope_id: rawScopeId ?? rawProjectId,
+      project_id: rawProjectId ?? rawScopeId,
       commit_sha: asStr(d.commit_sha, `deliverables[${idx}].commit_sha`),
       commit_summary: asStr(d.commit_summary, `deliverables[${idx}].commit_summary`),
       files_changed: asArr(d.files_changed ?? [], `deliverables[${idx}].files_changed`).map((f, j) => asStr(f, `files_changed[${j}]`)),
@@ -3632,7 +3651,7 @@ function decodeAuthMembership(raw: unknown, idx: number): AuthScopeMembership {
   if (!isObj(raw)) throw new GatewayError(502, "decode_error", `memberships[${idx}] must be object`);
   return {
     membership_id: asStr(raw.membership_id, `memberships[${idx}].membership_id`),
-    scope_id: asStr(raw.scope_id, `memberships[${idx}].scope_id`),
+    scope_id: asStr(raw.scope_id ?? raw.project_id, `memberships[${idx}].scope_id`),
     scope_slug: typeof raw.scope_slug === "string" ? raw.scope_slug : "",
     scope_title: typeof raw.scope_title === "string" ? raw.scope_title : "",
     role: asStr(raw.role, `memberships[${idx}].role`) as ScopedRoleName,
@@ -4500,14 +4519,15 @@ export class GatewayClient {
     return Array.isArray(raw) ? (raw as AttachmentRow[]) : [];
   }
 
-  async listScopedAttachments(opts?: { askId?: string; scopeId?: string }): Promise<{
+  async listScopedAttachments(opts?: { askId?: string; scopeId?: string; projectId?: string }): Promise<{
     is_owner: boolean;
     scopes: Array<{ scope_id: string; slug: string; title: string; kind: string }>;
     attachments: AttachmentRow[];
   }> {
     const qs = new URLSearchParams();
     if (opts?.askId) qs.set("ask_id", opts.askId);
-    if (opts?.scopeId) qs.set("scope_id", opts.scopeId);
+    const scopeId = resolveCanonicalScopeId(opts?.scopeId, opts?.projectId);
+    if (scopeId) qs.set("scope_id", scopeId);
     const suffix = qs.toString() ? `?${qs.toString()}` : "";
     const res = await fetch(`${this.baseUrl}/v1/attachments${suffix}`, {
       headers: this.authHeaders({ Accept: "application/json" }),
@@ -4516,10 +4536,17 @@ export class GatewayClient {
     const body = (await res.json().catch(() => null)) as {
       data?: { is_owner?: boolean; scopes?: Array<{ scope_id: string; slug: string; title: string; kind: string }>; attachments?: AttachmentRow[] };
     } | null;
+    const attachments = Array.isArray(body?.data?.attachments)
+      ? body.data.attachments.map((att) => ({
+          ...att,
+          scope_id: att.scope_id ?? att.project_id ?? null,
+          project_id: att.project_id ?? att.scope_id ?? null,
+        }))
+      : [];
     return {
       is_owner: Boolean(body?.data?.is_owner),
       scopes: Array.isArray(body?.data?.scopes) ? body.data.scopes : [],
-      attachments: Array.isArray(body?.data?.attachments) ? body.data.attachments : [],
+      attachments,
     };
   }
 
