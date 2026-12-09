@@ -1,0 +1,10 @@
+{
+  "operations": [
+    {
+      "sql": {
+        "up": "-- 0051_coerce_superseded_block_to_cancelled: close the in-flight race where a retry/older version finishes blocked (e.g. noProgress) AFTER a sibling sharing lung.item_base_slug(slug) has already landed.\ncreate or replace function lung.coerce_superseded_block_to_cancelled()\nreturns trigger\nlanguage plpgsql security definer set search_path = public, lung, pg_temp as $$\nbegin\n  if new.status in ('blocked', 'ready') then\n    if exists (\n      select 1 from lung.items l\n      where l.project_id = new.project_id\n        and l.item_id <> new.item_id\n        and (new.initiative_id is null or l.initiative_id is null or l.initiative_id = new.initiative_id)\n        and l.status = 'landed'\n        and lung.item_base_slug(l.slug) = lung.item_base_slug(new.slug)\n    ) then\n      new.status := 'cancelled';\n    end if;\n  end if;\n  return new;\nend $$;\n\ndrop trigger if exists trg_coerce_superseded_block_to_cancelled on lung.items;\ncreate trigger trg_coerce_superseded_block_to_cancelled\n  before insert or update of status on lung.items\n  for each row\n  when (new.status in ('blocked', 'ready'))\n  execute function lung.coerce_superseded_block_to_cancelled();",
+        "down": "drop trigger if exists trg_coerce_superseded_block_to_cancelled on lung.items; drop function if exists lung.coerce_superseded_block_to_cancelled();"
+      }
+    }
+  ]
+}
