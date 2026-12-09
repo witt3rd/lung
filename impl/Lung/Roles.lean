@@ -5,6 +5,7 @@ import Lung.Instructions
 import Lung.Jnl
 import Lung.CopilotNet
 import Lung.Memory
+import Lung.McpPort
 import LungSpec.Actor
 import LungSpec.HostDrive
 import LungSpec.Instances
@@ -149,3 +150,4 @@ abbrev buildEnv (lim : Lung.Limits) (route : Lung.Models.Route) (base key : Stri
     Setup.stop
     Setup.reviewer
     lim route base key setup texts jr jpath seen crashN intent get mem priorNotes sessionFlag chatFlag
+    Lung.McpPort.discoverPorts

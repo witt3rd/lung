@@ -456,3 +456,12 @@ vanishes only if that text is deleted, and then its entry covers nothing and fai
 - **Owner:** the host (Docker engine); captain.
 - **Plan:** accept, because pinned Postgres images are container artifacts managed by the host's Docker daemon and pulled by digest/tag during preflight.
 - **Covers:** `tool:docker`
+
+### T54. `Lung.McpPort`: external MCP server stdio and HTTP/bearer JSON-RPC 2.0 client
+- **What:** `Lung.McpPort` (`impl/Lung/McpPort.lean`) implements stdio (`IO.Process.spawn` newline-delimited JSON-RPC 2.0) and HTTP/bearer (`Lung.httpPost`) transport for external MCP servers configured via `LUNG_MCP_SERVERS`, discovering tools via `initialize` -> `notifications/initialized` -> `tools/list` and binding qualified `mcp__<server>__<tool>` `ToolPort`s via `LungSpec.McpClient.mcpToolPortM`.
+- **Enters:** `impl/Lung/McpPort.lean`, wired into `impl/Lung/Roles.lean` (`buildEnv` -> `Lung.McpPort.discoverPorts`).
+- **Assumes:** `spec/LungSpec/McpClient.lean` (typed config, JSON-RPC 2.0 codecs, fail-closed qualification and refusal) and T02 (`Lung.httpPost` HTTP/1.1 + TLS framing) / `IO.Process.spawn` stdio pipe framing.
+- **Test:** `lung-check Lung.McpPort` (stdio subprocess, loopback HTTP/bearer, qualification, and fail-closed JSON-RPC checks) and `scripts/test_mcp.sh` (end-to-end `lung-agent` process-boundary tests).
+- **Owner:** captain; the lung caretaker.
+- **Plan:** accept, because `Lung.McpPort` is a thin I/O boundary over `LungSpec.McpClient` and `Lung.httpPost`, with all config parsing, JSON-RPC validation, and tool-name qualification in the Lean specification.
+- **Covers:** `module:Lung.McpPort`
