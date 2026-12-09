@@ -100,6 +100,22 @@ const SAFE_PROJECT_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 const E164_RE = /^\+[1-9][0-9]{6,14}$/;
 const VOICE_PIN_RE = /^[0-9]{4,12}$/;
 const DOMAIN_VIEW_NAME_RE = /^domain\.([a-z0-9][a-z0-9_-]{0,62})\.([a-z0-9][a-z0-9_-]{0,62})\.v([1-9][0-9]*)$/;
+
+const INITIATIVE_UPSERT_STATUSES = new Set(['proposed', 'active', 'paused', 'completed', 'abandoned']);
+const INITIATIVE_ALL_STATUSES = new Set([
+	'proposed',
+	'active',
+	'waiting_decision',
+	'blocked',
+	'paused',
+	'completed',
+	'abandoned'
+]);
+const KR_COMPARATORS = new Set(['<=', '>=', '==']);
+const PRINCIPAL_KINDS = new Set(['human', 'agent', 'service']);
+const PRINCIPAL_STATUSES = new Set(['invited', 'active', 'suspended', 'revoked']);
+const SCOPED_ROLES = new Set(['viewer', 'operator', 'admin', 'owner']);
+const CHANNEL_KINDS = new Set(['telegram', 'slack', 'sms', 'email', 'phone', 'webrtc']);
 const JSON_HEADERS = {
 	'content-type': 'application/json; charset=utf-8',
 	'cache-control': 'no-store'
@@ -1600,34 +1616,50 @@ export async function handleLungGateway(request: Request, cfg: EdgeGatewayConfig
 		}
 
 		if (cmd === 'auth-invite') {
+			const rawKind = typeof body.kind === 'string' && body.kind.trim() ? body.kind.trim().toLowerCase() : 'human';
+			if (!PRINCIPAL_KINDS.has(rawKind)) {
+				return jsonResp(400, { error: 'bad_request', detail: `invalid principal kind: ${rawKind}` });
+			}
+			const rawRole = typeof body.role === 'string' && body.role.trim() ? body.role.trim().toLowerCase() : 'viewer';
+			if (!SCOPED_ROLES.has(rawRole)) {
+				return jsonResp(400, { error: 'bad_request', detail: `invalid role: ${rawRole}` });
+			}
 			const r = await callRpc(cfg, 'lung_gateway_auth_invite', {
 				p_actor_email: actorEmail,
 				p_display_name: typeof body.display_name === 'string' ? body.display_name : '',
 				p_email: typeof body.email === 'string' ? body.email : '',
-				p_kind: typeof body.kind === 'string' ? body.kind : 'human',
+				p_kind: rawKind,
 				p_scope_id: resolveCanonicalScopeOrProjectId(body.scope_id, body.project_id),
-				p_role: typeof body.role === 'string' ? body.role : 'viewer'
+				p_role: rawRole
 			});
 			if (!r.ok) return jsonResp(r.status, { error: 'auth_invite_failed', detail: r.detail });
 			return jsonResp(200, envelope('users.v1', cfg.tenant, r.data));
 		}
 
 		if (cmd === 'auth-set-role') {
+			const rawRole = typeof body.role === 'string' && body.role.trim() ? body.role.trim().toLowerCase() : 'viewer';
+			if (!SCOPED_ROLES.has(rawRole)) {
+				return jsonResp(400, { error: 'bad_request', detail: `invalid role: ${rawRole}` });
+			}
 			const r = await callRpc(cfg, 'lung_gateway_auth_set_role', {
 				p_actor_email: actorEmail,
 				p_principal_id: typeof body.principal_id === 'string' ? body.principal_id : '',
 				p_scope_id: resolveCanonicalScopeOrProjectId(body.scope_id, body.project_id) ?? '',
-				p_role: typeof body.role === 'string' ? body.role : 'viewer'
+				p_role: rawRole
 			});
 			if (!r.ok) return jsonResp(r.status, { error: 'auth_set_role_failed', detail: r.detail });
 			return jsonResp(200, envelope('users.v1', cfg.tenant, r.data));
 		}
 
 		if (cmd === 'auth-set-status') {
+			const rawStatus = typeof body.status === 'string' && body.status.trim() ? body.status.trim().toLowerCase() : 'suspended';
+			if (!PRINCIPAL_STATUSES.has(rawStatus)) {
+				return jsonResp(400, { error: 'bad_request', detail: `invalid principal status: ${rawStatus}` });
+			}
 			const r = await callRpc(cfg, 'lung_gateway_auth_set_status', {
 				p_actor_email: actorEmail,
 				p_principal_id: typeof body.principal_id === 'string' ? body.principal_id : '',
-				p_status: typeof body.status === 'string' ? body.status : 'suspended',
+				p_status: rawStatus,
 				p_reason: typeof body.reason === 'string' ? body.reason : ''
 			});
 			if (!r.ok) return jsonResp(r.status, { error: 'auth_set_status_failed', detail: r.detail });
@@ -1649,13 +1681,23 @@ export async function handleLungGateway(request: Request, cfg: EdgeGatewayConfig
 		}
 
 		if (cmd === 'initiative-upsert') {
+			const slug = typeof body.slug === 'string' ? body.slug.trim() : '';
+			const title = typeof body.title === 'string' ? body.title.trim() : '';
+			const goalId = typeof body.goal_id === 'string' ? body.goal_id.trim() : '';
+			if (!slug || !title || !goalId) {
+				return jsonResp(400, { error: 'bad_request', detail: 'slug, title, and goal_id are required' });
+			}
+			const rawStatus = typeof body.status === 'string' && body.status.trim() ? body.status.trim() : 'active';
+			if (!INITIATIVE_UPSERT_STATUSES.has(rawStatus)) {
+				return jsonResp(400, { error: 'bad_request', detail: `invalid initiative status: ${rawStatus}` });
+			}
 			const r = await callRpc(cfg, 'lung_gateway_initiative_upsert', {
 				p_actor_email: actorEmail,
-				p_slug: typeof body.slug === 'string' ? body.slug : '',
-				p_title: typeof body.title === 'string' ? body.title : '',
-				p_goal_id: typeof body.goal_id === 'string' ? body.goal_id : '',
+				p_slug: slug,
+				p_title: title,
+				p_goal_id: goalId,
 				p_summary: typeof body.summary === 'string' ? body.summary : '',
-				p_status: typeof body.status === 'string' ? body.status : 'active',
+				p_status: rawStatus,
 				p_priority: typeof body.priority === 'number' ? body.priority : 0,
 				p_project_id: resolveCanonicalScopeOrProjectId(body.project_id, body.scope_id)
 			});
@@ -1664,22 +1706,34 @@ export async function handleLungGateway(request: Request, cfg: EdgeGatewayConfig
 		}
 
 		if (cmd === 'initiative-set-status') {
+			const slug = typeof body.slug === 'string' ? body.slug.trim() : '';
+			const rawStatus = typeof body.status === 'string' ? body.status.trim() : '';
+			if (!slug || !rawStatus) {
+				return jsonResp(400, { error: 'bad_request', detail: 'slug and status are required' });
+			}
+			if (!INITIATIVE_ALL_STATUSES.has(rawStatus)) {
+				return jsonResp(400, { error: 'bad_request', detail: `invalid initiative status: ${rawStatus}` });
+			}
 			const r = await callRpc(cfg, 'lung_gateway_initiative_set_status', {
 				p_actor_email: actorEmail,
-				p_slug: typeof body.slug === 'string' ? body.slug : '',
-				p_status: typeof body.status === 'string' ? body.status : ''
+				p_slug: slug,
+				p_status: rawStatus
 			});
 			if (!r.ok) return jsonResp(r.status, { error: 'initiative_set_status_failed', detail: r.detail });
 			return jsonResp(200, r.data);
 		}
 
 		if (cmd === 'kr-upsert') {
+			const comparator = typeof body.comparator === 'string' && body.comparator.trim() ? body.comparator.trim() : '<=';
+			if (!KR_COMPARATORS.has(comparator)) {
+				return jsonResp(400, { error: 'bad_request', detail: `invalid comparator: ${comparator}` });
+			}
 			const r = await callRpc(cfg, 'lung_gateway_kr_upsert', {
 				p_actor_email: actorEmail,
 				p_goal_id: typeof body.goal_id === 'string' ? body.goal_id : '',
 				p_metric_key: typeof body.metric_key === 'string' ? body.metric_key : '',
 				p_label: typeof body.label === 'string' ? body.label : '',
-				p_comparator: typeof body.comparator === 'string' ? body.comparator : '<=',
+				p_comparator: comparator,
 				p_target: typeof body.target === 'number' ? Math.round(body.target) : 0,
 				p_unit: typeof body.unit === 'string' ? body.unit : '',
 				p_priority: typeof body.priority === 'number' ? body.priority : 0
@@ -1819,14 +1873,7 @@ export async function handleLungGateway(request: Request, cfg: EdgeGatewayConfig
 		if (cmd === 'channel-link') {
 			const principalId = typeof body.principal_id === 'string' ? body.principal_id.trim() : '';
 			const channelKind = typeof body.channel_kind === 'string' && body.channel_kind.trim() ? body.channel_kind.trim().toLowerCase() : 'telegram';
-			if (
-				channelKind !== 'telegram' &&
-				channelKind !== 'slack' &&
-				channelKind !== 'sms' &&
-				channelKind !== 'email' &&
-				channelKind !== 'phone' &&
-				channelKind !== 'webrtc'
-			) {
+			if (!CHANNEL_KINDS.has(channelKind)) {
 				return jsonResp(400, { error: 'bad_request', detail: `invalid channel_kind: ${channelKind}` });
 			}
 			let externalUserId = typeof body.external_user_id === 'string' ? body.external_user_id.trim() : '';

@@ -57,6 +57,58 @@ export interface KeyedRow<R> {
   row: R;
 }
 
+export type InitiativeStatus =
+  | "proposed"
+  | "active"
+  | "waiting_decision"
+  | "blocked"
+  | "paused"
+  | "completed"
+  | "abandoned";
+
+export type NextStep =
+  | "plan_items"
+  | "dispatch_ready"
+  | "wait_for_ask"
+  | "wait_for_upstream"
+  | "verify_outcome"
+  | "close"
+  | "none";
+
+export type WaitingOnKind =
+  | "none"
+  | "ask"
+  | "upstream_project"
+  | "item_block"
+  | "capacity"
+  | "hold";
+
+export type ItemStatus =
+  | "draft"
+  | "ready"
+  | "queued"
+  | "claimed"
+  | "landed"
+  | "blocked"
+  | "cancelled";
+
+export type DeliverableStatus = "open" | "in_progress" | "landed" | "waived";
+
+export type ChannelKind = "telegram" | "slack" | "sms" | "email" | "phone" | "webrtc";
+
+export type ScopeAssignmentType = "tenant" | "organisation" | "portfolio" | "project";
+
+export type ChatEventKind =
+  | "user"
+  | "status"
+  | "thinking"
+  | "toolCall"
+  | "toolResult"
+  | "assistant"
+  | "usage"
+  | "turnEnd"
+  | "refusal";
+
 export interface PortfolioRow {
   project: string;
   ready: number;
@@ -300,8 +352,8 @@ export interface InitiativeRow {
   slug: string;
   goal_slug: string | null;
   title: string;
-  status: string;
-  next_step: string;
+  status: InitiativeStatus;
+  next_step: NextStep;
   waits_on: string;
   priority: number;
 }
@@ -327,7 +379,7 @@ export interface DecisionsData {
 export interface DecisionRecord {
   decision_id: string;
   decision_number: number;
-  scope_type: string;
+  scope_type: ScopeAssignmentType;
   scope_id: string;
   areas: string[];
   title: string;
@@ -540,14 +592,14 @@ export interface BacklogDepRef {
   item_id: string;
   slug: string;
   title: string;
-  status: string;
+  status: ItemStatus;
 }
 
 export interface BacklogEntry {
   item_id: string;
   slug: string;
   title: string;
-  status: BacklogItemState | string;
+  status: BacklogItemState;
   priority: number;
   files: string[];
   deps: string[];
@@ -852,7 +904,7 @@ export interface ChatSessionsData {
 export interface ChatTraceEvent {
   seq: number;
   turn: number;
-  kind: string;
+  kind: ChatEventKind;
   text?: string | null;
   tokens?: number | null;
   id?: string;
@@ -1027,7 +1079,7 @@ export interface ItemDetailData {
     title: string;
     prompt?: string | null;
     intent?: string | null;
-    status: string;
+    status: ItemStatus;
     priority: number;
     files: string[];
     project: string | null;
@@ -1069,7 +1121,7 @@ export interface IncidentDetailData {
     item_id: string;
     slug: string;
     title: string;
-    status: string;
+    status: ItemStatus;
   } | null;
   case_narrative?: CaseNarrative | null;
 }
@@ -1095,10 +1147,10 @@ export interface InitiativeDetailData {
     goal_slug: string | null;
     title: string;
     summary: string;
-    status: string;
-    next_step: string;
+    status: InitiativeStatus;
+    next_step: NextStep;
     next_step_note: string;
-    waiting_on_kind: string;
+    waiting_on_kind: WaitingOnKind;
     waiting_on_ref: string;
     waiting_ask_id: string | null;
     priority: number;
@@ -1108,7 +1160,7 @@ export interface InitiativeDetailData {
     item_id: string;
     slug: string;
     title: string;
-    status: string;
+    status: ItemStatus;
     priority: number;
   }>;
   open_asks: InitiativeAskDetail[];
@@ -1166,8 +1218,8 @@ export interface GoalInitiativeSummary {
   initiative_id: string;
   slug: string;
   title: string;
-  status: string;
-  next_step: string;
+  status: InitiativeStatus;
+  next_step: NextStep;
   items_split: ItemsCompletionSplit;
   priority: number;
 }
@@ -1203,17 +1255,17 @@ export interface GoalDetailDependencyRef {
   item_id: string;
   slug: string;
   title: string;
-  status: string;
+  status: ItemStatus;
 }
 
 export interface GoalDetailInitiative {
   initiative_id: string;
   slug: string;
   title: string;
-  status: string;
-  next_step: string;
+  status: InitiativeStatus;
+  next_step: NextStep;
   items_split: ItemsCompletionSplit;
-  waiting_on_kind: string;
+  waiting_on_kind: WaitingOnKind;
   waiting_ask_id: string | null;
   priority: number;
 }
@@ -1231,7 +1283,7 @@ export interface GoalDetailWaitingItem {
   item_id: string;
   slug: string;
   title: string;
-  status: string;
+  status: ItemStatus;
   priority: number;
   initiative_slug: string | null;
   rests_on: GoalDetailDependencyRef[];
@@ -1282,9 +1334,9 @@ export interface CausalityInitiative {
   initiative_id: string;
   slug: string;
   title: string;
-  status: string;
-  next_step: string;
-  waiting_on_kind: string;
+  status: InitiativeStatus;
+  next_step: NextStep;
+  waiting_on_kind: WaitingOnKind;
   waiting_on_ref: string;
   waiting_ask_id: string | null;
   priority: number;
@@ -1299,7 +1351,7 @@ export interface CausalityItem {
   item_id: string;
   slug: string;
   title: string;
-  status: string;
+  status: ItemStatus;
   priority: number;
   initiative_id: string | null;
   initiative_slug: string;
@@ -1774,6 +1826,96 @@ const asArr = (v: unknown, f: string): unknown[] => {
   return v;
 };
 
+const INITIATIVE_STATUSES: readonly InitiativeStatus[] = [
+  "proposed",
+  "active",
+  "waiting_decision",
+  "blocked",
+  "paused",
+  "completed",
+  "abandoned",
+];
+const NEXT_STEPS: readonly NextStep[] = [
+  "plan_items",
+  "dispatch_ready",
+  "wait_for_ask",
+  "wait_for_upstream",
+  "verify_outcome",
+  "close",
+  "none",
+];
+const WAITING_ON_KINDS: readonly WaitingOnKind[] = [
+  "none",
+  "ask",
+  "upstream_project",
+  "item_block",
+  "capacity",
+  "hold",
+];
+const ITEM_STATUSES: readonly ItemStatus[] = [
+  "draft",
+  "ready",
+  "queued",
+  "claimed",
+  "landed",
+  "blocked",
+  "cancelled",
+];
+const BACKLOG_ITEM_STATES: readonly BacklogItemState[] = [
+  ...ITEM_STATUSES,
+  "held",
+];
+const CHANNEL_KINDS: readonly ChannelKind[] = [
+  "telegram",
+  "slack",
+  "sms",
+  "email",
+  "phone",
+  "webrtc",
+];
+const SCOPE_ASSIGNMENT_TYPES: readonly ScopeAssignmentType[] = [
+  "tenant",
+  "organisation",
+  "portfolio",
+  "project",
+];
+const CHAT_EVENT_KINDS: readonly ChatEventKind[] = [
+  "user",
+  "status",
+  "thinking",
+  "toolCall",
+  "toolResult",
+  "assistant",
+  "usage",
+  "turnEnd",
+  "refusal",
+];
+
+function asEnum<T extends string>(v: unknown, allowed: readonly T[], f: string): T {
+  const s = asStr(v, f);
+  if (!(allowed as readonly string[]).includes(s)) {
+    throw new GatewayError(502, "decode_error", `invalid ${f}: ${s}`);
+  }
+  return s as T;
+}
+
+export const asInitiativeStatus = (v: unknown, f = "status"): InitiativeStatus =>
+  asEnum(v, INITIATIVE_STATUSES, f);
+export const asNextStep = (v: unknown, f = "next_step"): NextStep =>
+  asEnum(v, NEXT_STEPS, f);
+export const asWaitingOnKind = (v: unknown, f = "waiting_on_kind"): WaitingOnKind =>
+  asEnum(v, WAITING_ON_KINDS, f);
+export const asItemStatus = (v: unknown, f = "status"): ItemStatus =>
+  asEnum(v, ITEM_STATUSES, f);
+export const asBacklogItemState = (v: unknown, f = "status"): BacklogItemState =>
+  asEnum(v, BACKLOG_ITEM_STATES, f);
+export const asChannelKind = (v: unknown, f = "channel_kind"): ChannelKind =>
+  asEnum(v, CHANNEL_KINDS, f);
+export const asScopeAssignmentType = (v: unknown, f = "scope_type"): ScopeAssignmentType =>
+  asEnum(v, SCOPE_ASSIGNMENT_TYPES, f);
+export const asChatEventKind = (v: unknown, f = "kind"): ChatEventKind =>
+  asEnum(v, CHAT_EVENT_KINDS, f);
+
 function decodeEnvelope<V extends ViewName | DomainViewName, D>(raw: unknown, view: V, decodeData: (d: unknown) => D): ViewEnvelope<V, D> {
   if (!isObj(raw)) throw new GatewayError(502, "decode_error", "envelope must be an object");
   if (raw.view !== view) throw new GatewayError(502, "decode_error", `expected view ${view}, got ${String(raw.view)}`);
@@ -2005,7 +2147,7 @@ function decodeBacklogDepRef(raw: unknown, label: string): BacklogDepRef {
     item_id: asStr(raw.item_id, `${label}.item_id`),
     slug: asStr(raw.slug, `${label}.slug`),
     title: typeof raw.title === "string" ? raw.title : "",
-    status: asStr(raw.status, `${label}.status`),
+    status: asItemStatus(raw.status, `${label}.status`),
   };
 }
 
@@ -2015,7 +2157,7 @@ export function decodeBacklogViewData(raw: unknown): BacklogViewData {
     if (!isObj(entry)) throw new GatewayError(502, "decode_error", `items[${i}] invalid`);
     const itemId = asStr(entry.item_id ?? entry.id, `items[${i}].item_id`);
     const slug = typeof entry.slug === "string" ? entry.slug : itemId;
-    const status = asStr(entry.status, `items[${i}].status`);
+    const status = asBacklogItemState(entry.status, `items[${i}].status`);
     const deps = asArr(entry.deps ?? [], `items[${i}].deps`).map((d, j) => asStr(d, `items[${i}].deps[${j}]`));
     const unmet_deps = asArr(entry.unmet_deps ?? [], `items[${i}].unmet_deps`).map((d, j) =>
       asStr(d, `items[${i}].unmet_deps[${j}]`),
@@ -2426,8 +2568,8 @@ const decodeInitiative = (r: unknown): InitiativeRow => {
     slug: asStr(r.slug, "slug"),
     goal_slug: asOptStr(r.goal_slug, "goal_slug"),
     title: asStr(r.title, "title"),
-    status: asStr(r.status, "status"),
-    next_step: asStr(r.next_step, "next_step"),
+    status: asInitiativeStatus(r.status, "initiative.status"),
+    next_step: asNextStep(r.next_step, "initiative.next_step"),
     waits_on: asStr(r.waits_on, "waits_on"),
     priority: asNum(r.priority, "priority"),
   };
@@ -2462,7 +2604,7 @@ function decodeDecisionRecord(r: unknown): DecisionRecord {
   return {
     decision_id: asStr(r.decision_id, "decision_id"),
     decision_number: asNum(r.decision_number, "decision_number"),
-    scope_type: asStr(r.scope_type, "scope_type"),
+    scope_type: asScopeAssignmentType(r.scope_type, "decision.scope_type"),
     scope_id: asStr(r.scope_id, "scope_id"),
     areas: asArr(r.areas, "areas").map((a, i) => asStr(a, `areas[${i}]`)),
     title: asStr(r.title, "title"),
@@ -2579,7 +2721,7 @@ function decodeChatEvent(raw: unknown, idx: number): ChatTraceEvent {
   return {
     seq: asNum(raw.seq, `events[${idx}].seq`),
     turn: asNum(raw.turn, `events[${idx}].turn`),
-    kind: asStr(raw.kind, `events[${idx}].kind`),
+    kind: asChatEventKind(raw.kind, `events[${idx}].kind`),
     text: raw.text === undefined ? undefined : asOptStr(raw.text, `events[${idx}].text`),
     tokens: raw.tokens === undefined ? undefined : asOptNum(raw.tokens, `events[${idx}].tokens`),
     id: raw.id === undefined ? undefined : asStr(raw.id, `events[${idx}].id`),
@@ -2652,7 +2794,7 @@ function decodeItemDetailData(raw: unknown): ItemDetailData {
       title: asStr(it.title, "item.title"),
       prompt: it.prompt === undefined ? null : asOptStr(it.prompt, "item.prompt"),
       intent: it.intent === undefined ? null : asOptStr(it.intent, "item.intent"),
-      status: asStr(it.status, "item.status"),
+      status: asItemStatus(it.status, "item.status"),
       priority: asNum(it.priority, "item.priority"),
       files: asArr(it.files, "item.files").map((f, idx) => asStr(f, `item.files[${idx}]`)),
       project: asOptStr(it.project, "item.project"),
@@ -2728,7 +2870,7 @@ function decodeIncidentDetailData(raw: unknown): IncidentDetailData {
           item_id: asStr(raw.fix_item.item_id, "fix_item.item_id"),
           slug: asStr(raw.fix_item.slug, "fix_item.slug"),
           title: asStr(raw.fix_item.title, "fix_item.title"),
-          status: asStr(raw.fix_item.status, "fix_item.status"),
+          status: asItemStatus(raw.fix_item.status, "fix_item.status"),
         };
       })();
   return {
@@ -2757,7 +2899,7 @@ function decodeInitiativeDetailData(raw: unknown): InitiativeDetailData {
       item_id: asStr(entry.item_id, `items[${idx}].item_id`),
       slug: asStr(entry.slug, `items[${idx}].slug`),
       title: asStr(entry.title, `items[${idx}].title`),
-      status: asStr(entry.status, `items[${idx}].status`),
+      status: asItemStatus(entry.status, `items[${idx}].status`),
       priority: asNum(entry.priority, `items[${idx}].priority`),
     };
   });
@@ -2784,10 +2926,10 @@ function decodeInitiativeDetailData(raw: unknown): InitiativeDetailData {
       goal_slug: asOptStr(ini.goal_slug, "initiative.goal_slug"),
       title: asStr(ini.title, "initiative.title"),
       summary: asStr(ini.summary, "initiative.summary"),
-      status: asStr(ini.status, "initiative.status"),
-      next_step: asStr(ini.next_step, "initiative.next_step"),
+      status: asInitiativeStatus(ini.status, "initiative.status"),
+      next_step: asNextStep(ini.next_step, "initiative.next_step"),
       next_step_note: asStr(ini.next_step_note, "initiative.next_step_note"),
-      waiting_on_kind: asStr(ini.waiting_on_kind, "initiative.waiting_on_kind"),
+      waiting_on_kind: asWaitingOnKind(ini.waiting_on_kind, "initiative.waiting_on_kind"),
       waiting_on_ref: asStr(ini.waiting_on_ref, "initiative.waiting_on_ref"),
       waiting_ask_id: asOptStr(ini.waiting_ask_id, "initiative.waiting_ask_id"),
       priority: asNum(ini.priority, "initiative.priority"),
@@ -2862,8 +3004,8 @@ function decodeGoalsViewData(raw: unknown): GoalsViewData {
         initiative_id: asStr(it.initiative_id, "initiative_id"),
         slug: asStr(it.slug, "slug"),
         title: asStr(it.title, "title"),
-        status: asStr(it.status, "status"),
-        next_step: asStr(it.next_step, "next_step"),
+        status: asInitiativeStatus(it.status, `goals[${idx}].initiatives.items[${j}].status`),
+        next_step: asNextStep(it.next_step, `goals[${idx}].initiatives.items[${j}].next_step`),
         items_split: decodeItemsSplit(it.items_split),
         priority: asNum(it.priority, "priority"),
       };
@@ -2904,7 +3046,7 @@ function decodeGoalDepRef(raw: unknown, label: string): GoalDetailDependencyRef 
     item_id: asStr(raw.item_id, `${label}.item_id`),
     slug: asStr(raw.slug, `${label}.slug`),
     title: asStr(raw.title, `${label}.title`),
-    status: asStr(raw.status, `${label}.status`),
+    status: asItemStatus(raw.status, `${label}.status`),
   };
 }
 
@@ -2914,7 +3056,7 @@ function decodeGoalDetailItem(entry: unknown, label: string): GoalDetailWaitingI
     item_id: asStr(entry.item_id, `${label}.item_id`),
     slug: asStr(entry.slug, `${label}.slug`),
     title: typeof entry.title === "string" ? entry.title : "",
-    status: asStr(entry.status, `${label}.status`),
+    status: asItemStatus(entry.status, `${label}.status`),
     priority: asNum(entry.priority, `${label}.priority`),
     initiative_slug: asOptStr(entry.initiative_slug, `${label}.initiative_slug`),
     rests_on: asArr(entry.rests_on, `${label}.rests_on`).map((d, j) =>
@@ -2941,10 +3083,10 @@ function decodeGoalDetailData(raw: unknown): GoalDetailData {
       initiative_id: asStr(entry.initiative_id, `initiatives[${idx}].initiative_id`),
       slug: asStr(entry.slug, `initiatives[${idx}].slug`),
       title: asStr(entry.title, `initiatives[${idx}].title`),
-      status: asStr(entry.status, `initiatives[${idx}].status`),
-      next_step: typeof entry.next_step === "string" ? entry.next_step : "",
+      status: asInitiativeStatus(entry.status, `initiatives[${idx}].status`),
+      next_step: asNextStep(entry.next_step === undefined || entry.next_step === null ? "none" : entry.next_step, `initiatives[${idx}].next_step`),
       items_split: decodeItemsSplit(entry.items_split),
-      waiting_on_kind: typeof entry.waiting_on_kind === "string" ? entry.waiting_on_kind : "none",
+      waiting_on_kind: asWaitingOnKind(entry.waiting_on_kind === undefined || entry.waiting_on_kind === null ? "none" : entry.waiting_on_kind, `initiatives[${idx}].waiting_on_kind`),
       waiting_ask_id: asOptStr(entry.waiting_ask_id, `initiatives[${idx}].waiting_ask_id`),
       priority: asNum(entry.priority, `initiatives[${idx}].priority`),
     };
@@ -3138,9 +3280,9 @@ function decodeCausalityData(raw: unknown): CausalityData {
       initiative_id: asStr(entry.initiative_id, `initiatives[${idx}].initiative_id`),
       slug: asStr(entry.slug, `initiatives[${idx}].slug`),
       title: asStr(entry.title, `initiatives[${idx}].title`),
-      status: asStr(entry.status, `initiatives[${idx}].status`),
-      next_step: typeof entry.next_step === "string" ? entry.next_step : "",
-      waiting_on_kind: typeof entry.waiting_on_kind === "string" ? entry.waiting_on_kind : "none",
+      status: asInitiativeStatus(entry.status, `initiatives[${idx}].status`),
+      next_step: asNextStep(entry.next_step === undefined || entry.next_step === null ? "none" : entry.next_step, `initiatives[${idx}].next_step`),
+      waiting_on_kind: asWaitingOnKind(entry.waiting_on_kind === undefined || entry.waiting_on_kind === null ? "none" : entry.waiting_on_kind, `initiatives[${idx}].waiting_on_kind`),
       waiting_on_ref: typeof entry.waiting_on_ref === "string" ? entry.waiting_on_ref : "",
       waiting_ask_id: asOptStr(entry.waiting_ask_id, `initiatives[${idx}].waiting_ask_id`),
       priority: asNum(entry.priority, `initiatives[${idx}].priority`),
@@ -3161,7 +3303,7 @@ function decodeCausalityData(raw: unknown): CausalityData {
       item_id: asStr(entry.item_id, `items[${idx}].item_id`),
       slug: asStr(entry.slug, `items[${idx}].slug`),
       title: typeof entry.title === "string" ? entry.title : "",
-      status: asStr(entry.status, `items[${idx}].status`),
+      status: asItemStatus(entry.status, `items[${idx}].status`),
       priority: asNum(entry.priority, `items[${idx}].priority`),
       initiative_id: entry.initiative_id === undefined ? null : asOptStr(entry.initiative_id, `items[${idx}].initiative_id`),
       initiative_slug: typeof entry.initiative_slug === "string" ? entry.initiative_slug : "", 
@@ -3569,7 +3711,7 @@ export interface AuthScopeMembership {
 
 export interface AuthChannelLink {
   link_id: string;
-  channel_kind: string;
+  channel_kind: ChannelKind;
   external_user_id: string;
   display_handle: string;
   status: string;
@@ -3673,9 +3815,9 @@ function decodeAuthPrincipal(raw: unknown, idx: number): AuthPrincipalRow {
     updated_at: typeof raw.updated_at === "string" ? raw.updated_at : "",
     memberships: Array.isArray(raw.memberships) ? raw.memberships.map((m, j) => decodeAuthMembership(m, j)) : [],
     channel_links: Array.isArray(raw.channel_links)
-      ? raw.channel_links.filter(isObj).map((cl) => ({
+      ? raw.channel_links.filter(isObj).map((cl, j) => ({
           link_id: typeof cl.link_id === "string" ? cl.link_id : "",
-          channel_kind: typeof cl.channel_kind === "string" ? cl.channel_kind : "telegram",
+          channel_kind: asChannelKind(cl.channel_kind ?? "telegram", `principals[${idx}].channel_links[${j}].channel_kind`),
           external_user_id: typeof cl.external_user_id === "string" ? cl.external_user_id : "",
           display_handle: typeof cl.display_handle === "string" ? cl.display_handle : "",
           status: typeof cl.status === "string" ? cl.status : "active",
@@ -4907,7 +5049,7 @@ export class GatewayClient {
 
   async linkChannel(payload: {
     principal_id: string;
-    channel_kind?: "telegram" | "slack" | "sms" | "email" | "phone";
+    channel_kind?: ChannelKind;
     external_user_id: string;
     external_chat_id?: string;
     display_handle?: string;
