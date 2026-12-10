@@ -232,4 +232,24 @@ def allPortsOf (tr : Transport) (w : Option MemoryWiring.Wiring) (docs : MemoryW
     (hook : IO Unit) : Array Lung.Ports.ToolPort :=
   portsOf tr w runId count store append hook ++ docPortsFor tr w docs runId count store append hook
 
+/-- **Whether `--recover` has any unsettled `doc.write` intents** when memory is on (`MemoryRetain.docResendOwed`). -/
+abbrev docResendOwed : Option MemoryWiring.Wiring → List Entry → Bool :=
+  MemoryRetain.docResendOwed
+
+/-- **Replay unsettled `doc.write` intents** for `--recover`: guarded by `docResendOwed`, connects with
+`memory.call` accounting, and posts each pending `doc_put` via `MemoryRetain.sendDocWrites`, never throwing. -/
+def resendDocWrites (tr : Transport) (w : Option MemoryWiring.Wiring)
+    (append : Entry → IO Unit) (es : List Entry) : IO Unit := do
+  match w with
+  | none => pure ()
+  | some x =>
+    let pend := MemoryRetain.pendingDocWrites es
+    if pend.isEmpty then pure ()
+    else
+      try
+        let post ← connectObserved tr x.config.zdr x.config.banks append x.settings
+        MemoryRetain.sendDocWrites post append IO.eprintln x.config pend
+      catch e =>
+        IO.eprintln s!"[memory] doc replay failed: {e}"
+
 end Lung.Memory
