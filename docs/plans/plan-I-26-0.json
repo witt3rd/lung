@@ -1,0 +1,120 @@
+{
+  "initiative_id": "0e560a11-605e-422b-966f-5dd0d6da4344",
+  "initiative_slug": "I-26",
+  "assessment": {
+    "current_state": "On main: spec/LungSpec/TurnMeter.lean is landed but unwired (impl/Lung/CoreMain.lean does not inject [meter] and PrefixInvariance.lean does not exist); impl/Lung/guest.py sh() passes cmd_timeout directly to subprocess.run without clamping against remaining round budget; Store.excerpt uses fixed excerptBytes without profile-configurable spill thresholds or Policy.redactText on previews; AcpV1.SessionNewParams lacks ToolPermissions (nativeTools + allowedMcps) and SessionPromptResult lacks typed WorkArtifact + Outcome; McpClient/McpPort lack tools/list allowlist pinning (anti-rug-pull) and Policy.redactText on MCP outputs; and no --acp --continue JOURNAL ephemeral microVM resume conformance test exists.",
+    "rationale": "Per AGENTS.md (spec-first, branch-by-abstraction per decision 0081, lean4-vbm line-1 module and Types/Proofs split, zero sorry/axiom, 100% generic/open-source clean), Wave 0 fans out 5 disjoint items across D1-D5 in parallel (RunLimits/guest.py timeout clamp, PrefixInvariance.lean, ToolSpill.lean, AcpV1 ToolPermissions, McpClient allowlist+redaction), Wave 1 wires D2/D3/D5 and adds D6 WorkArtifact+Outcome to AcpV1.lean (depth 1), and Wave 2 completes D4+D6 in AcpPort.lean, Cli.lean, and scripts/test_acp.sh (depth 2).",
+    "priorities": "P0: (1) i26-d1-cmd-timeout-clamp (hard cmd_timeout <= remaining_round_budget clamp); (2) i26-d2-prefix-invariance-spec + i26-d2-wire-turnmeter-coremain (TurnMeter + SHA-256 wire prefix check + 10-turn byte-diff in lung-check); (3) i26-d3-tool-spill-spec + i26-d3-wire-tool-spill (data-driven profile spill + recall preview + Policy.redactText); (4) i26-d4-acp-tool-permissions-spec; (5) i26-d5-mcp-allowlist-redact-spec + i26-d5-mcp-allowlist-redact-port; (6) i26-d4-d6-acp-port-and-resume-test. P1: i26-d6-acp-artifact-outcome-spec (serialized behind i26-d4-acp-tool-permissions-spec on AcpV1.lean).",
+    "risks": "AcpV1.lean is touched by both D4 (ToolPermissions) and D6 (WorkArtifact + Outcome), so D6 is serialized behind D4 at depth 1 to avoid merge conflicts; CoreMain.lean is touched only by i26-d2-wire-turnmeter-coremain; all tests run offline against mock servers and scratch directories without network or credentials."
+  },
+  "items": [
+    {
+      "slug": "i26-d1-cmd-timeout-clamp",
+      "title": "D1 (I-26): hard cmd_timeout <= remaining_round_budget clamp in RunLimits.lean, guest.py, and test_limits.sh",
+      "files": [
+        "spec/LungSpec/RunLimits.lean",
+        "impl/Lung/guest.py",
+        "scripts/test_limits.sh"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i26-d2-prefix-invariance-spec",
+      "title": "D2 (I-26): add unwired spec/LungSpec/PrefixInvariance.lean for SHA-256 wire prefix invariance with TurnMeter tail",
+      "files": [
+        "spec/LungSpec/PrefixInvariance.lean"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i26-d3-tool-spill-spec",
+      "title": "D3 (I-26): add unwired spec/LungSpec/ToolSpill.lean for data-driven tool-result spill, recall preview, and Policy.redactText",
+      "files": [
+        "spec/LungSpec/ToolSpill.lean"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i26-d4-acp-tool-permissions-spec",
+      "title": "D4 (I-26): add declarative ToolPermissions (nativeTools + allowedMcps) to ACP session/new in spec/LungSpec/AcpV1.lean",
+      "files": [
+        "spec/LungSpec/AcpV1.lean"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i26-d5-mcp-allowlist-redact-spec",
+      "title": "D5 (I-26): add tools/list allowlist pinning (anti-rug-pull) and Policy.redactText output redaction in spec/LungSpec/McpClient.lean",
+      "files": [
+        "spec/LungSpec/McpClient.lean"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i26-d2-wire-turnmeter-coremain",
+      "title": "D2 (I-26): wire TurnMeter into impl/Lung/CoreMain.lean and add 10-turn SHA-256 byte-diff check in PrefixInvarianceCheck.lean",
+      "files": [
+        "impl/Lung/CoreMain.lean",
+        "impl/Lung/PrefixInvarianceCheck.lean"
+      ],
+      "deps": [
+        "i26-d2-prefix-invariance-spec"
+      ],
+      "priority": 0
+    },
+    {
+      "slug": "i26-d3-wire-tool-spill",
+      "title": "D3 (I-26): wire profile-configurable tool-result spill threshold, recall preview, and Policy.redactText into HostProfileDb and Store",
+      "files": [
+        "spec/LungSpec/HostProfileDb.lean",
+        "impl/Lung/Store.lean"
+      ],
+      "deps": [
+        "i26-d3-tool-spill-spec"
+      ],
+      "priority": 0
+    },
+    {
+      "slug": "i26-d5-mcp-allowlist-redact-port",
+      "title": "D5 (I-26): wire tools/list allowlist pinning and Policy.redactText output redaction into impl/Lung/McpPort.lean and test_mcp.sh",
+      "files": [
+        "impl/Lung/McpPort.lean",
+        "scripts/test_mcp.sh"
+      ],
+      "deps": [
+        "i26-d5-mcp-allowlist-redact-spec"
+      ],
+      "priority": 0
+    },
+    {
+      "slug": "i26-d6-acp-artifact-outcome-spec",
+      "title": "D6 (I-26): add typed WorkArtifact and Outcome to ACP SessionPromptResult in spec/LungSpec/AcpV1.lean",
+      "files": [
+        "spec/LungSpec/AcpV1.lean"
+      ],
+      "deps": [
+        "i26-d4-acp-tool-permissions-spec"
+      ],
+      "priority": 1
+    },
+    {
+      "slug": "i26-d4-d6-acp-port-and-resume-test",
+      "title": "D4/D6 (I-26): wire ToolPermissions and WorkArtifact+Outcome into AcpPort.lean, Cli.lean (--acp --continue), and test_acp.sh",
+      "files": [
+        "impl/Lung/AcpPort.lean",
+        "spec/LungSpec/Cli.lean",
+        "scripts/test_acp.sh"
+      ],
+      "deps": [
+        "i26-d6-acp-artifact-outcome-spec",
+        "i26-d2-wire-turnmeter-coremain"
+      ],
+      "priority": 0
+    }
+  ]
+}
