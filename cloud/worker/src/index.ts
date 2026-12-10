@@ -616,7 +616,8 @@ function isItemReady(row: unknown, nowMs: number): row is PgmqRow {
   }
   if (typeof r.read_ct === "number" && typeof r.message === "object" && r.message !== null && !Array.isArray(r.message)) {
     const retries = (r.message as Record<string, unknown>).retries;
-    if (typeof retries === "number" && Number.isInteger(retries) && r.read_ct > retries) {
+    // Allow one reap pass (read_ct == retries + 1) so scale-to-zero containers still boot once to reap exhausted leases and wake steward.
+    if (typeof retries === "number" && Number.isInteger(retries) && r.read_ct > retries + 1) {
       return false;
     }
   }

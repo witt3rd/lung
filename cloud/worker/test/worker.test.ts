@@ -356,8 +356,8 @@ test("dispatchReadyItems dispatches up to max_instances ephemeral DO containers 
   const nowMs = Date.UTC(2026, 10, 24, 12, 0, 0);
   const rows = [
     { msg_id: 101, read_ct: 0, vt: "2026-11-24T11:59:00.000Z", message: { retries: 2 } },
-    // Exhausted item (read_ct > retries) should be skipped
-    { msg_id: 102, read_ct: 3, vt: "2026-11-24T11:59:00.000Z", message: { retries: 2 } },
+    // Exhausted item past its reap pass (read_ct > retries + 1) should be skipped
+    { msg_id: 102, read_ct: 4, vt: "2026-11-24T11:59:00.000Z", message: { retries: 2 } },
     // Future vt should be skipped
     { msg_id: 103, read_ct: 0, vt: "2026-11-24T12:05:00.000Z", message: { retries: 2 } },
     { msg_id: 104, read_ct: 1, vt: "2026-11-24T11:59:30.000Z", message: { retries: 2 } },
