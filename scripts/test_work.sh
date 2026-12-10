@@ -182,6 +182,19 @@ grep -q 'memory.token_env' "$T/out.membad" && [ ! -e "$T/kept/membad/orch-spec.j
 jq '. + {memory:{url:"http://m/memory", token_env:"MEMORY_TOKEN", zdr:false, profile:"coder", class_prefix:"lung-class-", domain_prefix:"lung-domain-"}}' "$T/home/host.json.noid" > "$T/home/host.json"
 jq --arg oauth "$T/oauth" '.repos.cached = .repos.proj | .credentials["cached-login"] = {project:"cached", login:{store:$oauth}}' "$T/home/host.json" > "$T/home/host.json.m" && mv "$T/home/host.json.m" "$T/home/host.json"
 claim memdom cached; work memdom MEMORY_TOKEN=$secret && [ "$(memprof memdom | jq -c '[.memory_banks, .memory_write_bank, has("memory_timeout_ms")]')" = '[["lung-class-coder","lung-domain-cached"],"lung-domain-cached",false]' ] && ran_case || fail "another project does not get its own domain bank: $(memprof memdom)"
+# Zero-Disk Docs (I-23): host-profile static_docs and dynamic_docs pass-through into LUNG_MEMORY_PROFILE, null omits both, and malformed values refuse cleanly
+jq '. + {memory:{url:"http://m/memory", token_env:"MEMORY_TOKEN", zdr:false, profile:"coder", class_prefix:"lung-class-", domain_prefix:"lung-domain-", static_docs:["AGENTS.md","docs/arch.md"], dynamic_docs:["STATUS.md"]}}' "$T/home/host.json.noid" > "$T/home/host.json"
+claim memdocs proj; work memdocs MEMORY_TOKEN=$secret && ran_case || fail "a profile with static_docs/dynamic_docs failed the worker: $(cat "$T/out.memdocs")"
+[ "$(memprof memdocs | wc -l)" = 1 ] && [ "$(memprof memdocs | jq -c '{static_docs, dynamic_docs}')" = '{"static_docs":["AGENTS.md","docs/arch.md"],"dynamic_docs":["STATUS.md"]}' ] && ran_case || fail "static_docs/dynamic_docs did not pass through into LUNG_MEMORY_PROFILE: $(memprof memdocs)"
+jq '. + {memory:{url:"http://m/memory", token_env:"MEMORY_TOKEN", zdr:false, profile:"coder", class_prefix:"lung-class-", domain_prefix:"lung-domain-", static_docs:null, dynamic_docs:null}}' "$T/home/host.json.noid" > "$T/home/host.json"
+claim memdocsnull proj; work memdocsnull MEMORY_TOKEN=$secret && ran_case || fail "a profile with null static_docs/dynamic_docs failed the worker: $(cat "$T/out.memdocsnull")"
+[ "$(memprof memdocsnull | jq -c '[has("static_docs"), has("dynamic_docs")]')" = '[false,false]' ] && ran_case || fail "null static_docs/dynamic_docs were not omitted from LUNG_MEMORY_PROFILE: $(memprof memdocsnull)"
+jq '. + {memory:{url:"http://m/memory", token_env:"MEMORY_TOKEN", zdr:false, profile:"coder", class_prefix:"lung-class-", domain_prefix:"lung-domain-", static_docs:["bad doc"]}}' "$T/home/host.json.noid" > "$T/home/host.json"
+claim membadstatic proj; work membadstatic MEMORY_TOKEN=$secret && ran_case || fail "a bad static_docs failed the worker"
+grep -q 'memory.static_docs' "$T/out.membadstatic" && [ ! -e "$T/kept/membadstatic/orch-spec.json" ] && ran_case || fail "invalid static_docs was not refused naming memory.static_docs: $(cat "$T/out.membadstatic")"
+jq '. + {memory:{url:"http://m/memory", token_env:"MEMORY_TOKEN", zdr:false, profile:"coder", class_prefix:"lung-class-", domain_prefix:"lung-domain-", dynamic_docs:[1]}}' "$T/home/host.json.noid" > "$T/home/host.json"
+claim membaddyn proj; work membaddyn MEMORY_TOKEN=$secret && ran_case || fail "a bad dynamic_docs failed the worker"
+grep -q 'memory.dynamic_docs' "$T/out.membaddyn" && [ ! -e "$T/kept/membaddyn/orch-spec.json" ] && ran_case || fail "invalid dynamic_docs was not refused naming memory.dynamic_docs: $(cat "$T/out.membaddyn")"
 cp "$T/home/host.json.noid" "$T/home/host.json"
 # the mutants of the route (a route that ignores `to`, an item's profile overriding an identity's) are the real reader's, shown to fail in Lung.IdentityCheck
 # stage timing (`LungSpec.PoolEvent.Stages`): the report always carries `stagesS` with the six stages as whole seconds that sum to at most the run's wall time (the orchestrator's trace gives the agent and validate spans)
