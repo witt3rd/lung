@@ -1,0 +1,58 @@
+{
+  "initiative_id": "9593faac-65fb-422a-8df3-38287ea78f96",
+  "initiative_slug": "I-20",
+  "assessment": {
+    "current_state": "For Spire Readiness (Side A: A3 -> A4 -> A5 -> A2 -> A1), four of the five deliverables are now landed end-to-end on main: A3 (container jail: d7a7b5e, b42e932, 7e90bb0), A4 (NDJSON streaming on lung-agent: a13a2a5, 81cc459, e3306a7), A5 (host-gw: abf7df9, ffe9344, 9ca534b, 3456f69), and A2 (MCP client: 550935b, fae8a4b, 2c1b54c, 74e97c1). Only the final deliverable on the finite 5-deliverable checklist remains unstarted: A1 (ACP v1 \u2014 Agent Client Protocol JSON-RPC 2.0 stdio transport for lung-agent).",
+    "rationale": "Select the final unshipped deliverable in the Spire Readiness checklist order: A1 (ACP v1 \u2014 Agent Client Protocol JSON-RPC 2.0 stdio server on `lung-agent --acp`, enabling an external ACP client such as an editor or harness to drive `initialize`, `session/new`, `session/prompt`, `session/cancel`, and receive `session/update` notifications over newline-delimited JSON-RPC 2.0 stdio). Decompose A1 into a tight, file-disjoint 4-item parallelizable vertical-slice DAG following decision 0081 (spec first -> parallel runtime stdio adapter + Cli/CoreMainRead/CliPlan spec-wiring -> CoreMain wiring -> offline process-boundary tests): (1) i20-a1-acp-v1-spec (deps=[]): add `spec/LungSpec/AcpV1.lean` defining typed ACP v1 JSON-RPC 2.0 request/response/notification codecs (`initialize`, `session/new`, `session/prompt`, `session/cancel`, `session/update`), fail-closed protocol version/method/params validation, `AcpSessionState` (`sessionId`, `journalPath`, `turn`, `cancelled`), and deterministic `ChatTrace.ChatEvent`/`VbmWork.Outcome` -> `session/update` & `StopReason` (`end_turn`, `cancelled`, `refusal`) mapping with proved round-trip/fail-closed theorems and non-vacuity witnesses; (2) i20-a1-acp-v1-adapter (deps=[i20-a1-acp-v1-spec]): add `impl/Lung/AcpPort.lean` implementing the thin newline-delimited JSON-RPC 2.0 stdio loop (`serveStdio` reading stdin line-by-line, dispatching `initialize` / `session/new` / `session/prompt` / `session/cancel` over injectable prompt/continue/journal callbacks, flushing `session/update` notifications to stdout), plus offline `selfTest` (auto-registered in `lung-check` via `scripts/gen-aggregates.sh`) exercising `initialize`, `session/new`, `session/prompt`, `session/cancel`, and fail-closed refusal on malformed JSON-RPC; (3) i20-a1-acp-v1-cli-spec (deps=[i20-a1-acp-v1-spec], parallel with item 2): add `.acp` command variant (`lung-agent --acp`) to `spec/LungSpec/Cli.lean` (updating `verbs`, `parseVerb`, `Command.render`, and `parse_render` theorems), `acp : Option Unit` to `spec/LungSpec/CliPlan.lean` (updating `Plan.asks`), and `runAcp : m UInt32` hook to `CoreMainHooks`/`runH` in `spec/LungSpec/CoreMainRead.lean` preserving all existing non-ACP CLI behavior; and (4) i20-a1-acp-v1-wire-and-tests (deps=[i20-a1-acp-v1-adapter, i20-a1-acp-v1-cli-spec]): wire `Lung.AcpPort.serveStdio` into `impl/Lung/CoreMain.lean`'s `runAcp` hook (so `lung-agent --acp` serves ACP v1 JSON-RPC 2.0 over stdio using the existing `lung-agent` session/journal/model core) and add offline process-boundary tests in `scripts/test_acp.sh` exercising `lung-agent --acp` against `scripts/mock-serve.sh`, verifying `initialize` -> `session/new` -> `session/prompt` (`session/update` streaming + `end_turn`), multi-turn session continuation, malformed JSON-RPC error response, and `lung-check Lung.AcpPort`.",
+    "priorities": "P0 (A1 ACP v1 vertical slice): (1) i20-a1-acp-v1-spec (spec/LungSpec/AcpV1.lean, deps=[]); (2) i20-a1-acp-v1-adapter (impl/Lung/AcpPort.lean, deps=[i20-a1-acp-v1-spec], parallel with item 3); (3) i20-a1-acp-v1-cli-spec (spec/LungSpec/Cli.lean, spec/LungSpec/CliPlan.lean, spec/LungSpec/CoreMainRead.lean, deps=[i20-a1-acp-v1-spec], parallel with item 2). P1: (4) i20-a1-acp-v1-wire-and-tests (impl/Lung/CoreMain.lean, scripts/test_acp.sh, deps=[i20-a1-acp-v1-adapter, i20-a1-acp-v1-cli-spec]).",
+    "risks": "Items 1-3 are strictly file-disjoint with each other and with all active initiatives' latest plans (I-03, I-06..I-09, I-13..I-15, I-22); item 4 touches `impl/Lung/CoreMain.lean` (also listed in I-12's wave 60 `i12-wire-judged-recall-coremain-v2`), so `CoreMain.lean` merges cleanly if serialized or rebased around the single `runAcp` hook line in `mkHooks`. Avoid `lakefile.lean` and `.land/areas.json` (`scripts/gen-aggregates.sh` auto-registers `spec/LungSpec/AcpV1.lean` into `spec/LungSpec.lean` and `impl/Lung/AcpPort.lean`'s `def selfTest : IO UInt32` into `impl/Lung/Registry.lean`). Keep `lung-agent --acp` strictly fail-closed on unsupported protocol versions or malformed JSON-RPC requests, and flush stdout after every NDJSON notification/response line."
+  },
+  "items": [
+    {
+      "slug": "i20-a1-acp-v1-spec",
+      "title": "Spire Readiness (I-20 A1): specify ACP v1 JSON-RPC 2.0 codecs, session state, and ChatTrace/Outcome -> session/update mapping in spec/LungSpec/AcpV1.lean",
+      "files": [
+        "spec/LungSpec/AcpV1.lean"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i20-a1-acp-v1-adapter",
+      "title": "Spire Readiness (I-20 A1): implement ACP v1 stdio JSON-RPC 2.0 adapter and offline selfTest in impl/Lung/AcpPort.lean",
+      "files": [
+        "impl/Lung/AcpPort.lean"
+      ],
+      "deps": [
+        "i20-a1-acp-v1-spec"
+      ],
+      "priority": 0
+    },
+    {
+      "slug": "i20-a1-acp-v1-cli-spec",
+      "title": "Spire Readiness (I-20 A1): add --acp command to Cli, CliPlan, and CoreMainHooks in CoreMainRead",
+      "files": [
+        "spec/LungSpec/Cli.lean",
+        "spec/LungSpec/CliPlan.lean",
+        "spec/LungSpec/CoreMainRead.lean"
+      ],
+      "deps": [
+        "i20-a1-acp-v1-spec"
+      ],
+      "priority": 0
+    },
+    {
+      "slug": "i20-a1-acp-v1-wire-and-tests",
+      "title": "Spire Readiness (I-20 A1): wire Lung.AcpPort.serveStdio into CoreMain.lean and add offline process-boundary tests in scripts/test_acp.sh",
+      "files": [
+        "impl/Lung/CoreMain.lean",
+        "scripts/test_acp.sh"
+      ],
+      "deps": [
+        "i20-a1-acp-v1-adapter",
+        "i20-a1-acp-v1-cli-spec"
+      ],
+      "priority": 1
+    }
+  ]
+}
