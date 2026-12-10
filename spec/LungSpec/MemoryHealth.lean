@@ -10,7 +10,7 @@ In the style of `LungSpec.HealthReport`: `report window events` takes a half-ope
 * **Deduplication (`dedup`)**: events sharing `(run, seq)` are counted once (`dedup_nodupKeys`, `report_redelivery`).
 * **Coverage**: distinct runs in the window (`runsInWindow`), distinct runs with at least one `memoryCall` (`runsWithMemory`).
 * **Outcome partition (`report_partition`)**: `calls = found + empty + unavailable + retained`.
-* **Reason breakdown (`reasonRows`)**: closed list of all 7 `MemReason`s (`reasonRows_nodup`, `reasonRows_complete`, `reasonRows_sum`), plus `scopeRefusals` and `retentionRefusals`.
+* **Reason breakdown (`reasonRows`)**: closed list of all 8 `MemReason`s (`reasonRows_nodup`, `reasonRows_complete`, `reasonRows_sum`), plus `scopeRefusals` and `retentionRefusals`.
 * **Bank groups (`bankGroups`)**: one `BankGroup` per distinct bank (`bankGroups_nodup`, `bankGroups_cover`, `bankGroup_split`).
 * **Shares & quantiles**: recall & search hit shares, records per found recall (median & millionths), availability & unattested shares, recall latency quantiles (`p50`, `p90`, `p99`, `max` via `Flow.quantile`, reusing `HealthReport.quantile?_mem` and `HealthReport.quantile_share`), and retained-per-run distribution.
 * **Cost (`costPico`, `costUnreported`)**: sum of reported decimal `costPico` values only; unreported calls (`none`) are counted beside it and never folded into zero (`cost_partition`, `costSum_cons_none`, `costUnreported_cons_none`).
@@ -140,9 +140,9 @@ theorem dedup_redelivery (a b : TEvent) (es : List TEvent) (hres : resolve a b =
 
 /-! ## Unavailable reason breakdown -/
 
-/-- Closed list of all 7 `MemReason` values. -/
+/-- Closed list of all 8 `MemReason` values. -/
 def allReasons : List MemReason :=
-  [.transport, .timeout, .malformed, .scope, .cost, .provider, .retention]
+  [.transport, .timeout, .malformed, .scope, .cost, .provider, .retention, .conflict]
 
 structure ReasonRow where
   reason : MemReason
@@ -196,7 +196,7 @@ private theorem reasonRows_sum_cons_unavailable (c : Call) (t : List Call)
        List.map_nil, List.sum_cons, List.sum_nil, List.countP_cons, ho, hr];
      simp; omega)
 
-/-- When every `unavailable` call carries a `reason`, the 7 reason rows sum to `unavailable`. -/
+/-- When every `unavailable` call carries a `reason`, the 8 reason rows sum to `unavailable`. -/
 theorem reasonRows_sum (cs : List Call) (hwf : ∀ c ∈ cs, c.outcome = .unavailable → c.reason.isSome = true) :
     ((reasonRows cs).map (·.count)).sum = cs.countP isUnavailable := by
   induction cs with
@@ -471,7 +471,8 @@ private def sampleEvents : List TEvent :=
   [ sampleHead
   , mkMem 2 1500 .recall "b0" .empty none .attested 0 20 none
   , mkMem 3 2000 .search "b1" .unavailable (some .scope) .none 0 10 none
-  , mkMem 4 2500 .retain "b0" .retained none .unattested 0 30 (some "10000") ]
+  , mkMem 4 2500 .retain "b0" .retained none .unattested 0 30 (some "10000")
+  , mkMem 5 2600 .retain "b0" .unavailable (some .conflict) .attested 0 12 none ]
 
 private def sampleWin : Window := ⟨1000, 2000⟩
 
@@ -490,10 +491,10 @@ example :
 /-- Witness: outcome partition, reason breakdown, scope refusal, and redelivery idempotence on `sampleEvents`. -/
 example :
     let r := report sampleWin sampleEvents
-    r.calls = 4 ∧ r.found = 1 ∧ r.empty = 1 ∧ r.unavailable = 1 ∧ r.retained = 1 ∧
+    r.calls = 5 ∧ r.found = 1 ∧ r.empty = 1 ∧ r.unavailable = 2 ∧ r.retained = 1 ∧
     r.scopeRefusals = 1 ∧ r.recallHitShare = some 500000 ∧
-    r.unattestedShare = some 333333 ∧
-    r.costPico = 60000 ∧ r.costUnreported = 2 ∧
+    r.unattestedShare = some 250000 ∧
+    r.costPico = 60000 ∧ r.costUnreported = 3 ∧
     report sampleWin (sampleHead :: sampleEvents) = r := by
   refine ⟨by decide, by decide, by decide, by decide, by decide, by decide, by decide, by decide,
     by decide, by decide, ?_⟩

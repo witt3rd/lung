@@ -99,7 +99,7 @@ inductive MemOutcome where
 
 /-- Why a memory provider call was unavailable (matching `MemoryWire.Reason.Kind`). -/
 inductive MemReason where
-  | transport | timeout | malformed | scope | cost | provider | retention
+  | transport | timeout | malformed | scope | cost | provider | retention | conflict
   deriving DecidableEq, Repr
 
 /-- Whether the memory provider attested zero data retention (`none` when no reply was read). -/
@@ -212,10 +212,12 @@ def MemOutcome.ofName : String → Option MemOutcome
 def MemReason.name : MemReason → String
   | .transport => "transport" | .timeout => "timeout" | .malformed => "malformed"
   | .scope => "scope" | .cost => "cost" | .provider => "provider" | .retention => "retention"
+  | .conflict => "conflict"
 
 def MemReason.ofName : String → Option MemReason
   | "transport" => some .transport | "timeout" => some .timeout | "malformed" => some .malformed
-  | "scope" => some .scope | "cost" => some .cost | "provider" => some .provider | "retention" => some .retention | _ => none
+  | "scope" => some .scope | "cost" => some .cost | "provider" => some .provider | "retention" => some .retention
+  | "conflict" => some .conflict | _ => none
 
 def MemRetention.name : MemRetention → String
   | .attested => "attested" | .unattested => "unattested" | .none => "none"
@@ -625,6 +627,7 @@ def samples : List Event :=
    .memoryCall .recall "b0" .found none .attested 2 512 45 (some "50000"),
    .memoryCall .search "b0" .empty none .unattested 0 12 20 none,
    .memoryCall .retain "b0" .unavailable (some .timeout) .none 0 0 30000 none,
+   .memoryCall .retain "b0" .unavailable (some .conflict) .attested 0 32 15 none,
    .memoryCall .retain "b0" .retained none .attested 0 64 18 (some "12345")].map fun k => ⟨env0, k⟩
 
 /-- Non-vacuity of `decode_encode`: every sample is well formed. -/

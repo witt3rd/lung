@@ -135,6 +135,7 @@ def memReasonOf : MemoryWire.Reason.Kind → TelemetryEvent.MemReason
   | .cost => .cost
   | .provider => .provider
   | .retention => .retention
+  | .conflict => .conflict
 
 def memRetentionOf : MemoryObs.Retention → TelemetryEvent.MemRetention
   | .attested => .attested
@@ -587,7 +588,16 @@ example : (project ctx0 [.record MemoryObs.kind "not-json"]).map (·.kind) =
 example : (project ctx0 [.record MemoryObs.kind "{\"kind\":\"memory.call\",\"op\":\"bogus\"}"]).map (·.kind) =
     [.loss 1 "journal:rec:memory.call"] := by native_decide
 
-example : ∀ e ∈ project ctx0 [memEntry0, memEntry1],
+private def memObsConflict : MemoryObs.Obs :=
+  MemoryObs.obsOf .retain "b1" (.unavailable ⟨.conflict, "expected version 1"⟩) ⟨.unavailable ⟨.conflict, "expected version 1"⟩, .attested⟩ 15 0 none
+
+private def memEntryConflict : Entry := .record MemoryObs.kind memObsConflict.toJson.compress
+
+example : (project ctx0 [memEntry0, memEntry1, memEntryConflict]).map (·.kind) =
+    [memoryKind memObs0, memoryKind memObs1, memoryKind memObsConflict] := by
+  native_decide
+
+example : ∀ e ∈ project ctx0 [memEntry0, memEntry1, memEntryConflict],
     TelemetryEvent.decode (TelemetryEvent.encode e) = .ok e := project_roundtrip _ ctx0_ok _
 
 end LungSpec.JournalEvents
