@@ -47,6 +47,8 @@ def banksKey : String := "memory_banks"
 def zdrKey : String := "memory_zdr"
 def writeBankKey : String := "memory_write_bank"
 def toolsKey : String := "memory_tools"
+def staticDocsKey : String := "static_docs"
+def dynamicDocsKey : String := "dynamic_docs"
 
 /-- The switch as a value of a closed set: unset, empty or `0` is off, `1` is on, anything else is no setting (`none`: refused). -/
 def switchOf : Option String → Option Bool
@@ -117,18 +119,52 @@ def toolsOf (prof : Json) : Except String (Option (List String)) :=
     (a.toList.mapM dec).map some
   | .ok _ => .error (badText toolsKey "a list of `search` or `retain`")
 
+/-- Optional doc-path list key (`static_docs` or `dynamic_docs`, I-23): absent (or `null`) is `none` (legacy: no doc hydration); present, a list of non-empty doc paths. -/
+def docListOfKey (prof : Json) (key : String) : Except String (Option (List String)) :=
+  match prof.getObjVal? key with
+  | .error _ => .ok none
+  | .ok .null => .ok none
+  | .ok (.arr a) =>
+    let dec : Json → Except String String
+      | .str s => if s = "" then .error (badText key "a list of non-empty texts") else .ok s
+      | _ => .error (badText key "a list of non-empty texts")
+    (a.toList.mapM dec).map some
+  | .ok _ => .error (badText key "a list of non-empty texts")
+
+/-- Optional `static_docs` key (I-23): document paths hydrated once at run start into the KV prefix-cached head. -/
+def staticDocsOf (prof : Json) : Except String (Option (List String)) :=
+  docListOfKey prof staticDocsKey
+
+/-- Optional `dynamic_docs` key (I-23): document paths hydrated per-turn into the tail. -/
+def dynamicDocsOf (prof : Json) : Except String (Option (List String)) :=
+  docListOfKey prof dynamicDocsKey
+
 /-- Where and how to reach the provider, and what is attached. -/
 structure Wiring where
   settings : Settings
   config : Config
 
-/-- The wiring of a profile: the first key that is wrong refuses. The write bank is the profile's, when it names one (slice 8), and `memory_tools` is validated (S10). -/
+/-- Doc-hydration configuration parsed from the profile (`static_docs`, `dynamic_docs`). -/
+structure DocHydrationConfig where
+  staticDocs : Option (List String) := none
+  dynamicDocs : Option (List String) := none
+  deriving DecidableEq, Repr
+
+/-- Extract `DocHydrationConfig` (`static_docs` and `dynamic_docs`) from a profile JSON object. -/
+def docHydrationOf (prof : Json) : Except String DocHydrationConfig := do
+  let staticDocs ← staticDocsOf prof
+  let dynamicDocs ← dynamicDocsOf prof
+  pure { staticDocs, dynamicDocs }
+
+/-- The wiring of a profile: the first key that is wrong refuses. The write bank is the profile's, when it names one (slice 8), `memory_tools` is validated (S10), and `static_docs`/`dynamic_docs` are validated (I-23). -/
 def wiringOf (prof : Json) : Except String Wiring := do
   let settings ← settingsOf prof
   let banks ← banksOf prof
   let zdr ← zdrOf prof
   let writeBank ← writeBankOf prof banks
   let _tools ← toolsOf prof
+  let _staticDocs ← staticDocsOf prof
+  let _dynamicDocs ← dynamicDocsOf prof
   pure { settings, config := { on := true, zdr, banks, writeBank } }
 
 theorem writeBankOf_attached (prof : Json) (banks : List String) (b : String) (h : writeBankOf prof banks = .ok (some b)) : b ∈ banks := by
@@ -159,11 +195,17 @@ theorem wiringOf_write_attached (prof : Json) (w : Wiring) (h : wiringOf prof = 
           cases h5 : toolsOf prof with
           | error e => simp [h1, h2, h3, h4, h5, bind, Except.bind] at h
           | ok ts =>
-            simp [h1, h2, h3, h4, h5, bind, Except.bind, pure, Except.pure] at h
-            subst h
-            simp only at hb ⊢
-            rw [hb] at h4
-            exact writeBankOf_attached prof banks b h4
+            cases h6 : staticDocsOf prof with
+            | error e => simp [h1, h2, h3, h4, h5, h6, bind, Except.bind] at h
+            | ok sds =>
+              cases h7 : dynamicDocsOf prof with
+              | error e => simp [h1, h2, h3, h4, h5, h6, h7, bind, Except.bind] at h
+              | ok dds =>
+                simp [h1, h2, h3, h4, h5, h6, h7, bind, Except.bind, pure, Except.pure] at h
+                subst h
+                simp only at hb ⊢
+                rw [hb] at h4
+                exact writeBankOf_attached prof banks b h4
 
 /-- **What a run reads**: the switch's value and the profile's text. Off is `none` (nothing else is read); on is the wiring, or the one line that refuses the run. -/
 def ofEnv (flag prof : Option String) : Except String (Option Wiring) :=
@@ -343,8 +385,8 @@ agent accepts the object it builds, with the banks, the ZDR flag and the write b
 theorem banks_keys_agree :
     MemoryBanks.urlKey = MemoryRun.urlKey ∧ MemoryBanks.tokenEnvKey = MemoryRun.tokenEnvKey ∧ MemoryBanks.timeoutKey = MemoryRun.timeoutKey ∧
     MemoryBanks.banksKey = banksKey ∧ MemoryBanks.zdrKey = zdrKey ∧ MemoryBanks.writeBankKey = writeBankKey ∧
-    MemoryBanks.toolsKey = toolsKey ∧
-    MemoryBanks.switchVar = var ∧ MemoryBanks.profileVar = profileVar := ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+    MemoryBanks.toolsKey = toolsKey ∧ MemoryBanks.staticDocsKey = staticDocsKey ∧ MemoryBanks.dynamicDocsKey = dynamicDocsKey ∧
+    MemoryBanks.switchVar = var ∧ MemoryBanks.profileVar = profileVar := ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
 
 /-- **The agent accepts what the pool builds** (witnesses): the documented rule (with and without a deadline and an identity bank) and the S10 capability rules (`witnessRecallOnly`, `witnessAutoRetainOnly`, plus full-capability) give a wiring whose settings, banks, ZDR flag, write bank, and parsed `memory_tools` (`toolsOf`) are the rule's, and whose write bank (when enabled) is the domain bank. -/
 theorem banks_profile_accepted :
@@ -563,5 +605,297 @@ example :
       judgedStatusOf (some MemoryRecallJudge.Thresholds.default) none = .unavailable ∧
       judgedSay [] (.found [rOk]) = say .empty := by
   decide +kernel
+
+
+/-! ## Zero-Disk Docs hydration (I-23: `static_docs` head and `dynamic_docs` tail)
+
+Profile-level `static_docs` (hydrated once at run start into the KV prefix-cached head) and `dynamic_docs`
+(hydrated per-turn into the tail) as pure total functions over typed profile fields and `MemoryWire.DocRequest`/
+`DocGetReply`.
+
+* **When due**: `staticDocsDue` fires only at `.commission` when `staticDocs` is non-empty and `banks` is non-empty;
+  `dynamicDocsDue` fires at `.commission` or `.round` when `dynamicDocs` is non-empty and `banks` is non-empty;
+  neither fires at `.call`, when `Wiring` is `none`, or when the doc list is absent/empty.
+* **Off is today** (`hydrateStartQueue_none`, `hydrateContQueue_none`): when no static/dynamic doc events exist,
+  the queue is byte-for-byte identical to `startQueueOf` / `contQueueOf`.
+* **Head/tail ordering for KV prefix-cache coherence**: `staticDocs` head precedes `recall` / `brief` / `dynamicDocs`
+  tail (`hydrateStartQueue_order`, `hydrateContQueue_order`). Static docs stay fixed at the prefix of the context;
+  dynamic docs are appended at the tail per turn without mutating the cached head.
+* **Fail-closed scope & ZDR** (`docGetRequests_scoped`, `docGetSettle_safe`): every `DocRequest.docGet` targets
+  attached banks only, and every settled `DocRecord` passes `MemoryWire.settleDocGet` (ZDR attestation + scope check). -/
+
+/-- Whether `static_docs` hydration is due at `mo`: only at `.commission`, when `w` is `some x`, `x.config.on`,
+    `x.config.banks` is non-empty, and `docs.staticDocs` is `some ds` with `ds ≠ []`. -/
+def staticDocsDue (w : Option Wiring) (docs : DocHydrationConfig) (mo : Moment) : Option (Wiring × List String) :=
+  match w, mo with
+  | some x, .commission =>
+    match docs.staticDocs with
+    | some ds => if x.config.on && !x.config.banks.isEmpty && !ds.isEmpty then some (x, ds) else none
+    | none => none
+  | _, _ => none
+
+/-- Whether `dynamic_docs` hydration is due at `mo`: at `.commission` or `.round` (never `.call`), when `w` is `some x`,
+    `x.config.on`, `x.config.banks` is non-empty, and `docs.dynamicDocs` is `some ds` with `ds ≠ []`. -/
+def dynamicDocsDue (w : Option Wiring) (docs : DocHydrationConfig) (mo : Moment) : Option (Wiring × List String) :=
+  match w, mo with
+  | some x, .commission | some x, .round =>
+    match docs.dynamicDocs with
+    | some ds => if x.config.on && !x.config.banks.isEmpty && !ds.isEmpty then some (x, ds) else none
+    | none => none
+  | _, _ => none
+
+theorem staticDocsDue_off (docs : DocHydrationConfig) (mo : Moment) : staticDocsDue none docs mo = none := by
+  cases mo <;> rfl
+
+theorem dynamicDocsDue_off (docs : DocHydrationConfig) (mo : Moment) : dynamicDocsDue none docs mo = none := by
+  cases mo <;> rfl
+
+theorem staticDocsDue_call (w : Option Wiring) (docs : DocHydrationConfig) : staticDocsDue w docs .call = none := by
+  cases w <;> rfl
+
+theorem dynamicDocsDue_call (w : Option Wiring) (docs : DocHydrationConfig) : dynamicDocsDue w docs .call = none := by
+  cases w <;> rfl
+
+theorem staticDocsDue_round (w : Option Wiring) (docs : DocHydrationConfig) : staticDocsDue w docs .round = none := by
+  cases w <;> rfl
+
+theorem staticDocsDue_absent (w : Wiring) (docs : DocHydrationConfig) (mo : Moment)
+    (h : docs.staticDocs = none ∨ docs.staticDocs = some []) :
+    staticDocsDue (some w) docs mo = none := by
+  rcases h with h | h <;> cases mo <;> simp [staticDocsDue, h]
+
+theorem dynamicDocsDue_absent (w : Wiring) (docs : DocHydrationConfig) (mo : Moment)
+    (h : docs.dynamicDocs = none ∨ docs.dynamicDocs = some []) :
+    dynamicDocsDue (some w) docs mo = none := by
+  rcases h with h | h <;> cases mo <;> simp [dynamicDocsDue, h]
+
+/-- Build `DocRequest.docGet` requests for each `(bank, path)` pair across attached banks and doc paths,
+    preserving deterministic bank-major then path order. -/
+def docGetRequests (banks : List String) (paths : List String) : List MemoryWire.DocRequest :=
+  banks.flatMap fun b => paths.map fun p => MemoryWire.DocRequest.docGet b p none
+
+/-- Every generated `docGet` request is permitted within `banks` (fail-closed scope). -/
+theorem docGetRequests_scoped (banks paths : List String) :
+    ∀ q ∈ docGetRequests banks paths, q.permitted banks = true := by
+  intro q hq
+  simp only [docGetRequests, List.mem_flatMap, List.mem_map] at hq
+  obtain ⟨b, hb, p, _, rfl⟩ := hq
+  simp [MemoryWire.DocRequest.permitted, hb]
+
+/-- Settle a list of `DocGetReply` values through `MemoryWire.settleDocGet` (enforcing ZDR and scope) and collect
+    surviving `DocRecord`s; any `unavailable` reply is returned as `Except.error r` (first failure wins), while
+    `notFound` is skipped cleanly. -/
+private def settleDocStep (zdr : Bool) (banks : List String)
+    (acc : Except MemoryWire.Reason (List MemoryWire.DocRecord))
+    (rep : MemoryWire.DocGetReply) : Except MemoryWire.Reason (List MemoryWire.DocRecord) :=
+  match acc with
+  | .error r => .error r
+  | .ok ds =>
+    match MemoryWire.settleDocGet zdr banks rep with
+    | .found d => .ok (ds ++ [d])
+    | .notFound => .ok ds
+    | .unavailable r => .error r
+
+def settleDocGets (zdr : Bool) (banks : List String) (reps : List MemoryWire.DocGetReply) :
+    Except MemoryWire.Reason (List MemoryWire.DocRecord) :=
+  reps.foldl (settleDocStep zdr banks) (.ok [])
+
+private theorem foldl_settleDocGets_error (zdr : Bool) (banks : List String) (reps : List MemoryWire.DocGetReply)
+    (r : MemoryWire.Reason) :
+    reps.foldl (settleDocStep zdr banks) (.error r) = .error r := by
+  induction reps with
+  | nil => rfl
+  | cons rep rest ih => exact ih
+
+private theorem foldl_settleDocGets_safe (zdr : Bool) (banks : List String) (reps : List MemoryWire.DocGetReply)
+    (init ds : List MemoryWire.DocRecord)
+    (hinit : ∀ d ∈ init, d.bank ∈ banks)
+    (h : reps.foldl (settleDocStep zdr banks) (.ok init) = .ok ds) :
+    ∀ d ∈ ds, d.bank ∈ banks := by
+  induction reps generalizing init with
+  | nil =>
+    simp only [List.foldl_nil, Except.ok.injEq] at h
+    subst h; exact hinit
+  | cons rep rest ih =>
+    simp only [List.foldl_cons, settleDocStep] at h
+    cases hs : MemoryWire.settleDocGet zdr banks rep with
+    | unavailable r =>
+      rw [hs] at h
+      change rest.foldl (settleDocStep zdr banks) (.error r) = .ok ds at h
+      rw [foldl_settleDocGets_error] at h
+      cases h
+    | notFound =>
+      rw [hs] at h
+      exact ih init hinit h
+    | found d =>
+      rw [hs] at h
+      have hd : d.bank ∈ banks := (MemoryWire.settleDocGet_found_safe zdr banks rep d hs).2.2
+      apply ih (init ++ [d]) _ h
+      intro x hx
+      simp only [List.mem_append, List.mem_cons, List.not_mem_nil, or_false] at hx
+      rcases hx with hx | rfl
+      · exact hinit x hx
+      · exact hd
+
+/-- **Scope and ZDR safety of doc hydration**: every `DocRecord` surviving `settleDocGets` belongs to an attached bank
+    (and passed ZDR attestation in `MemoryWire.settleDocGet`). -/
+theorem settleDocGets_scoped (zdr : Bool) (banks : List String) (reps : List MemoryWire.DocGetReply)
+    (ds : List MemoryWire.DocRecord) (h : settleDocGets zdr banks reps = .ok ds) :
+    ∀ d ∈ ds, d.bank ∈ banks :=
+  foldl_settleDocGets_safe zdr banks reps [] ds (fun _ hx => by cases hx) h
+
+/-- Render hydrated `DocRecord`s through quotation fencing (`MemoryWire.renderDocs`) and admission (`MemoryPlan.door`). -/
+def renderHydratedDocs (cap : Nat) (ds : List MemoryWire.DocRecord) : Option String :=
+  if ds.isEmpty then none else some (MemoryPlan.door cap (MemoryWire.renderDocs ds))
+
+theorem renderHydratedDocs_empty (cap : Nat) : renderHydratedDocs cap [] = none := rfl
+
+/-- Journal record kind for doc hydration failure (`static_docs` or `dynamic_docs`). -/
+def docUnavailableKind : String := "memory.doc_unavailable"
+
+/-- Journal record for an unavailable doc hydration. -/
+def docUnavailableRec (phase : String) (r : MemoryWire.Reason) : Entry :=
+  .record docUnavailableKind (Json.mkObj ([("phase", .str phase)] ++ r.fields)).compress
+
+/-- Say line for doc hydration outcomes. -/
+def docHydrationSay (phase : String) : Except MemoryWire.Reason (List MemoryWire.DocRecord) → String
+  | .ok [] => s!"[memory] {phase}: no documents found"
+  | .ok ds => s!"[memory] {phase}: hydrated {ds.length} document(s)"
+  | .error r => s!"[memory] {phase}: not consulted: {r.say}"
+
+/-- Hydrate a list of doc paths (`static_docs` or `dynamic_docs`) over effects, returning `some (.memoryReply key h n, none)`
+    when at least one document survives ZDR and scope checks, or `none` when nothing is due / no docs found / unavailable. -/
+def hydrateDocsBlock {m : Type → Type} [Monad m]
+    (connect : Settings → m (String → m (Except String String)))
+    (store : String → m Payload)
+    (say' : String → m Unit)
+    (note : Entry → m Unit)
+    (phase : String)
+    (cap : Nat)
+    (dueDocs : Option (Wiring × List String))
+    (key : Nat) : m (Option (SEvent × Option String)) :=
+  match dueDocs with
+  | none => pure none
+  | some (x, paths) => do
+    let post ← connect x.settings
+    let reqs := docGetRequests x.config.banks paths
+    let rawReplies ← reqs.mapM fun q => post q.toJson.compress
+    let reps := rawReplies.map fun
+      | .ok body =>
+        match Json.parse body with
+        | .ok j => MemoryWire.decodeDocGet j
+        | .error _ => ⟨.unavailable .malformed, .unattested, none⟩
+      | .error e => ⟨.unavailable (MemoryRun.reasonOfError e), .unattested, none⟩
+    let res := settleDocGets x.config.zdr x.config.banks reps
+    say' (docHydrationSay phase res)
+    match res with
+    | .error r =>
+      note (docUnavailableRec phase r)
+      pure none
+    | .ok ds =>
+      match renderHydratedDocs cap ds with
+      | none => pure none
+      | some txt => pure (front key (← store txt))
+
+/-- **Nothing due, nothing performed** for `hydrateDocsBlock`: when `dueDocs = none`, no effect runs. -/
+theorem hydrateDocsBlock_off {m : Type → Type} [Monad m]
+    (connect : Settings → m (String → m (Except String String)))
+    (store : String → m Payload)
+    (say' : String → m Unit)
+    (note : Entry → m Unit)
+    (phase : String) (cap : Nat) (key : Nat) :
+    hydrateDocsBlock connect store say' note phase cap none key = pure none := rfl
+
+/-- Commission queue with optional `static_docs` head (before recall and brief for KV prefix-cache coherence)
+    and optional `dynamic_docs` tail (after recall and brief). -/
+def hydrateStartQueue (staticHead : Option (SEvent × Option String)) (recallBlk : Option (SEvent × Option String))
+    (dynamicTail : Option (SEvent × Option String)) (first : Payload) : List (SEvent × Option String) :=
+  staticHead.toList ++ startQueueOf recallBlk first ++ dynamicTail.toList
+
+/-- Round queue with optional `dynamic_docs` tail appended after recall and round delivery, preserving the
+    prefix-cached head unchanged across turns. -/
+def hydrateContQueue (recallBlk : Option (SEvent × Option String)) (dynamicTail : Option (SEvent × Option String))
+    (q : List (SEvent × Option String)) : List (SEvent × Option String) :=
+  contQueueOf recallBlk q ++ dynamicTail.toList
+
+/-- **Off is today for `hydrateStartQueue`**: with no static/dynamic docs, the queue equals `startQueueOf`. -/
+theorem hydrateStartQueue_none (recallBlk : Option (SEvent × Option String)) (first : Payload) :
+    hydrateStartQueue none recallBlk none first = startQueueOf recallBlk first := by
+  simp [hydrateStartQueue]
+
+/-- **Off is today for `hydrateContQueue`**: with no dynamic docs, the queue equals `contQueueOf`. -/
+theorem hydrateContQueue_none (recallBlk : Option (SEvent × Option String)) (q : List (SEvent × Option String)) :
+    hydrateContQueue recallBlk none q = contQueueOf recallBlk q := by
+  simp [hydrateContQueue]
+
+/-- **KV prefix-cache head/tail ordering**: when `staticHead` and `dynamicTail` are present at commission,
+    `staticHead` is strictly first (before recall and the commission's delivery) and `dynamicTail` is strictly last. -/
+theorem hydrateStartQueue_order (sh rc dt : SEvent × Option String) (first : Payload) :
+    hydrateStartQueue (some sh) (some rc) (some dt) first =
+      [sh, rc, (.deliver .owner ⟨1, first⟩, none), dt] := rfl
+
+/-- **Per-turn tail ordering**: in a follow-up round, `dynamicTail` is appended after the round's recall and delivery,
+    leaving all earlier prefix events untouched. -/
+theorem hydrateContQueue_order (rc dt : SEvent × Option String) (q : List (SEvent × Option String)) :
+    hydrateContQueue (some rc) (some dt) q = [rc] ++ q ++ [dt] := by
+  simp [hydrateContQueue, contQueueOf]
+
+/-! ### I-23 Doc hydration witnesses -/
+
+private def docProfWithDocs : Json :=
+  Json.mkObj [
+    (MemoryRun.urlKey, "http://p/memory"),
+    (MemoryRun.tokenEnvKey, "T"),
+    (MemoryRun.timeoutKey, Json.num 5000),
+    (banksKey, Json.arr #["b1"]),
+    (zdrKey, Json.bool true),
+    (staticDocsKey, Json.arr #["AGENTS.md", "docs/arch.md"]),
+    (dynamicDocsKey, Json.arr #["STATUS.md"])
+  ]
+
+example : docHydrationOf docProfWithDocs =
+    .ok ⟨some ["AGENTS.md", "docs/arch.md"], some ["STATUS.md"]⟩ := by decide +kernel
+
+example : docHydrationOf goodProf = .ok ⟨none, none⟩ := by decide +kernel
+
+example : (wiringOf (Json.mkObj [(MemoryRun.urlKey, "u"), (MemoryRun.tokenEnvKey, "T"), (banksKey, Json.arr #["b1"]), (zdrKey, Json.bool true), (staticDocsKey, Json.arr #[""])])).map (fun w => w.config.on) =
+    .error (badText staticDocsKey "a list of non-empty texts") := by decide +kernel
+
+example : (wiringOf (Json.mkObj [(MemoryRun.urlKey, "u"), (MemoryRun.tokenEnvKey, "T"), (banksKey, Json.arr #["b1"]), (zdrKey, Json.bool true), (dynamicDocsKey, Json.str "bad")])).map (fun w => w.config.on) =
+    .error (badText dynamicDocsKey "a list of non-empty texts") := by decide +kernel
+
+-- `MemoryBanks` -> `MemoryWiring` round-trip with `static_docs` and `dynamic_docs`
+example :
+    let r : MemoryBanks.Rule :=
+      { MemoryBanks.witnessRule with
+        staticDocs := some ["AGENTS.md", "docs/spec.md"]
+        dynamicDocs := some ["STATUS.md"] }
+    ((MemoryBanks.attach r "lung").map fun a =>
+      let j := MemoryBanks.profileJson r a
+      ((wiringOf j).bind fun _ => docHydrationOf j)) =
+    some (.ok ⟨some ["AGENTS.md", "docs/spec.md"], some ["STATUS.md"]⟩) := by
+  have ha : MemoryBanks.attach
+      { MemoryBanks.witnessRule with staticDocs := some ["AGENTS.md", "docs/spec.md"], dynamicDocs := some ["STATUS.md"] }
+      "lung" = some ⟨["lung-class-coder", "lung-domain-lung"], "lung-domain-lung"⟩ := by decide +kernel
+  simp only [ha, Option.map_some]
+  decide +kernel
+
+-- `staticDocsDue` / `dynamicDocsDue` moment gating & `settleDocGets` ZDR/scope enforcement
+example :
+    let w : Wiring := ⟨⟨"u", "T", 5000⟩, ⟨true, true, ["b1"], some "b1"⟩⟩
+    let docs : DocHydrationConfig := ⟨some ["AGENTS.md"], some ["STATUS.md"]⟩
+    (staticDocsDue (some w) docs .commission).isSome = true ∧
+    staticDocsDue (some w) docs .round = none ∧
+    staticDocsDue (some w) docs .call = none ∧
+    (dynamicDocsDue (some w) docs .commission).isSome = true ∧
+    (dynamicDocsDue (some w) docs .round).isSome = true ∧
+    dynamicDocsDue (some w) docs .call = none := by decide +kernel
+
+example :
+    let d1 : MemoryWire.DocRecord := ⟨"b1", "AGENTS.md", 1, "rules", "2026-12-01", "agent"⟩
+    let dForeign : MemoryWire.DocRecord := ⟨"other", "AGENTS.md", 1, "rules", "2026-12-01", "agent"⟩
+    settleDocGets true ["b1"] [⟨.found d1, .attested, none⟩, ⟨.notFound, .attested, none⟩] = .ok [d1] ∧
+    settleDocGets true ["b1"] [⟨.found d1, .unattested, none⟩] = .error .retention ∧
+    settleDocGets true ["b1"] [⟨.found dForeign, .attested, none⟩] = .error .scope := by decide +kernel
 
 end LungSpec.MemoryWiring

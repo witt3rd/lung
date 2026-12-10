@@ -37,6 +37,8 @@ def banksKey : String := "memory_banks"
 def zdrKey : String := "memory_zdr"
 def writeBankKey : String := "memory_write_bank"
 def toolsKey : String := "memory_tools"
+def staticDocsKey : String := "static_docs"
+def dynamicDocsKey : String := "dynamic_docs"
 /-- The two variables the agent reads (`MemoryWiring.var`, `profileVar`). -/
 def switchVar : String := "LUNG_MEMORY"
 def profileVar : String := "LUNG_MEMORY_PROFILE"
@@ -136,15 +138,24 @@ structure Rule where
   retainTool : Option Bool := none
   /-- `projects`: optional allow-list of projects with per-project overrides (S10). `none` applies to every project of the host. -/
   projects : Option (List ProjectRule) := none
+  /-- `static_docs`: optional list of document paths hydrated into the KV prefix-cached head at run start (I-23). `none` preserves legacy behavior. -/
+  staticDocs : Option (List String) := none
+  /-- `dynamic_docs`: optional list of document paths hydrated into the per-turn tail (I-23). `none` preserves legacy behavior. -/
+  dynamicDocs : Option (List String) := none
   deriving Repr, DecidableEq
 
-/-- **A rule is usable**: every text well formed, the two prefixes unrelated, and every project row (if present) well formed. -/
+/-- A doc path in `static_docs` or `dynamic_docs`: non-empty, visible ASCII without quotes, backslashes, or spaces (`urlOk`). -/
+def docPathOk (s : String) : Bool := urlOk s
+
+/-- **A rule is usable**: every text well formed, the two prefixes unrelated, every project row (if present) well formed, and any `static_docs`/`dynamic_docs` paths usable. -/
 def Rule.ok (r : Rule) : Bool :=
   urlOk r.url && envNameOk r.tokenEnv && wellFormed r.profile && wellFormed r.classPrefix && wellFormed r.domainPrefix &&
     !related r.classPrefix r.domainPrefix && (match r.identity with | none => true | some i => wellFormed i) &&
-    (match r.projects with | none => true | some rows => rows.all ProjectRule.ok)
+    (match r.projects with | none => true | some rows => rows.all ProjectRule.ok) &&
+    (match r.staticDocs with | none => true | some ds => ds.all docPathOk) &&
+    (match r.dynamicDocs with | none => true | some ds => ds.all docPathOk)
 
-/-- The key of the first thing wrong with a rule (for the refusal's words), `memory.projects` last. -/
+/-- The key of the first thing wrong with a rule (for the refusal's words), `memory.projects` / `static_docs` / `dynamic_docs` last. -/
 def Rule.badKey (r : Rule) : String :=
   if !urlOk r.url then "memory.url"
   else if !envNameOk r.tokenEnv then "memory.token_env"
@@ -152,7 +163,9 @@ def Rule.badKey (r : Rule) : String :=
   else if !wellFormed r.classPrefix then "memory.class_prefix"
   else if !wellFormed r.domainPrefix || related r.classPrefix r.domainPrefix then "memory.domain_prefix"
   else if !(match r.identity with | none => true | some i => wellFormed i) then "memory.identity_bank"
-  else "memory.projects"
+  else if !(match r.projects with | none => true | some rows => rows.all ProjectRule.ok) then "memory.projects"
+  else if !(match r.staticDocs with | none => true | some ds => ds.all docPathOk) then "memory.static_docs"
+  else "memory.dynamic_docs"
 
 /-- The class bank: `class_prefix ++ profile`. -/
 def classBank (r : Rule) : String := r.classPrefix ++ r.profile
@@ -286,7 +299,7 @@ theorem classBank_inj (r r' : Rule) (h : r.classPrefix = r'.classPrefix) (e : cl
 theorem Rule.ok_unrelated (r : Rule) (h : r.ok = true) : related r.classPrefix r.domainPrefix = false := by
   unfold Rule.ok at h
   simp only [Bool.and_eq_true, Bool.not_eq_true'] at h
-  exact h.1.1.2
+  exact h.1.1.1.1.2
 
 theorem Rule.ok_parts (r : Rule) (h : r.ok = true) :
     wellFormed r.profile = true ∧ wellFormed r.classPrefix = true ∧ wellFormed r.domainPrefix = true ∧
@@ -294,7 +307,7 @@ theorem Rule.ok_parts (r : Rule) (h : r.ok = true) :
       (∀ rows, r.projects = some rows → ∀ row ∈ rows, ProjectRule.ok row = true) := by
   unfold Rule.ok at h
   simp only [Bool.and_eq_true, Bool.not_eq_true'] at h
-  obtain ⟨⟨⟨⟨⟨⟨_, hp⟩, hc⟩, hd⟩, _⟩, hi⟩, hproj⟩ := h
+  obtain ⟨⟨⟨⟨⟨⟨⟨⟨_, hp⟩, hc⟩, hd⟩, _⟩, hi⟩, hproj⟩, _⟩, _⟩ := h
   refine ⟨hp, hc, hd, fun i hi' => ?_, fun rows hr row hmem => ?_⟩
   · rw [hi'] at hi; exact hi
   · rw [hr] at hproj
@@ -513,7 +526,9 @@ def profileJsonWith (r : Rule) (zdr : Bool) (a : Attached) : Json :=
   Json.mkObj ([(urlKey, Json.str r.url), (tokenEnvKey, Json.str r.tokenEnv), (banksKey, Json.arr (a.banks.map Json.str).toArray), (zdrKey, Json.bool zdr)]
     ++ (if r.writeEnabled then [(writeBankKey, Json.str a.write)] else [])
     ++ (match r.timeoutMs with | some n => [(timeoutKey, Json.num n)] | none => [])
-    ++ (if r.hasCapabilityKeys then [(toolsKey, Json.arr (r.memoryTools.map Json.str).toArray)] else []))
+    ++ (if r.hasCapabilityKeys then [(toolsKey, Json.arr (r.memoryTools.map Json.str).toArray)] else [])
+    ++ (match r.staticDocs with | some ds => [(staticDocsKey, Json.arr (ds.map Json.str).toArray)] | none => [])
+    ++ (match r.dynamicDocs with | some ds => [(dynamicDocsKey, Json.arr (ds.map Json.str).toArray)] | none => []))
 
 /-- The profile object the agent reads (`MemoryWiring.wiringOf`): the rule's url, token variable NAME, optional deadline and ZDR flag, and the run's banks and write bank. -/
 def profileJson (r : Rule) (a : Attached) : Json :=
