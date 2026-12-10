@@ -291,7 +291,7 @@ static lean_obj_res io_err(const char *msg) {
 static lean_obj_res http_request_impl(b_lean_obj_arg method, b_lean_obj_arg url, b_lean_obj_arg bearer,
                                       b_lean_obj_arg headers, b_lean_obj_arg ctype,
                                       b_lean_obj_arg body, uint32_t timeout_ms, uint32_t cancel_fd,
-                                      progress_t *prog) {
+                                      progress_t *prog, int with_headers) {
   if (prog) {
     atomic_store_explicit(&prog->bytes_received, 0, memory_order_relaxed);
     atomic_store_explicit(&prog->connected, 0, memory_order_relaxed);
@@ -426,7 +426,15 @@ static lean_obj_res http_request_impl(b_lean_obj_arg method, b_lean_obj_arg url,
     fail_t(&c, t, m);
     goto out;
   }
-  result = lean_io_result_mk_ok(lean_mk_string_from_bytes(outp, outn));
+  if (with_headers) {
+    size_t hdr_len = (size_t)(hend - raw.p);
+    lean_object *pair = lean_alloc_ctor(0, 2, 0);
+    lean_ctor_set(pair, 0, lean_mk_string_from_bytes(raw.p, hdr_len));
+    lean_ctor_set(pair, 1, lean_mk_string_from_bytes(outp, outn));
+    result = lean_io_result_mk_ok(pair);
+  } else {
+    result = lean_io_result_mk_ok(lean_mk_string_from_bytes(outp, outn));
+  }
 
 out:
   if (c.prog) atomic_store_explicit(&c.prog->connected, 0, memory_order_release);
@@ -495,7 +503,7 @@ LEAN_EXPORT lean_obj_res lung_http_progress_read(b_lean_obj_arg prog) {
 LEAN_EXPORT lean_obj_res lung_http_request(b_lean_obj_arg method, b_lean_obj_arg url, b_lean_obj_arg bearer,
                                            b_lean_obj_arg headers, b_lean_obj_arg ctype,
                                            b_lean_obj_arg body, uint32_t timeout_ms, uint32_t cancel_fd) {
-  return http_request_impl(method, url, bearer, headers, ctype, body, timeout_ms, cancel_fd, NULL);
+  return http_request_impl(method, url, bearer, headers, ctype, body, timeout_ms, cancel_fd, NULL, 0);
 }
 
 LEAN_EXPORT lean_obj_res lung_http_request_watched(b_lean_obj_arg method, b_lean_obj_arg url, b_lean_obj_arg bearer,
@@ -503,7 +511,13 @@ LEAN_EXPORT lean_obj_res lung_http_request_watched(b_lean_obj_arg method, b_lean
                                                    b_lean_obj_arg body, uint32_t timeout_ms, uint32_t cancel_fd,
                                                    b_lean_obj_arg progress) {
   progress_t *p = (progress_t *)lean_get_external_data(progress);
-  return http_request_impl(method, url, bearer, headers, ctype, body, timeout_ms, cancel_fd, p);
+  return http_request_impl(method, url, bearer, headers, ctype, body, timeout_ms, cancel_fd, p, 0);
+}
+
+LEAN_EXPORT lean_obj_res lung_http_request_with_headers(b_lean_obj_arg method, b_lean_obj_arg url, b_lean_obj_arg bearer,
+                                                        b_lean_obj_arg headers, b_lean_obj_arg ctype,
+                                                        b_lean_obj_arg body, uint32_t timeout_ms, uint32_t cancel_fd) {
+  return http_request_impl(method, url, bearer, headers, ctype, body, timeout_ms, cancel_fd, NULL, 1);
 }
 
 // A cancel handle: an eventfd. Firing it makes a call in `lung_http_request` that polls it fail as

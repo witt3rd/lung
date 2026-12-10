@@ -27,6 +27,11 @@ private opaque httpRequestC (method : @& String) (url : @& String) (bearer : @& 
     (headers : @& String) (ctype : @& String) (body : @& String)
     (timeoutMs : UInt32) (cancelFd : UInt32) : IO String
 
+@[extern "lung_http_request_with_headers"]
+private opaque httpRequestWithHeadersC (method : @& String) (url : @& String) (bearer : @& String)
+    (headers : @& String) (ctype : @& String) (body : @& String)
+    (timeoutMs : UInt32) (cancelFd : UInt32) : IO (String × String)
+
 @[extern "lung_http_request_watched"]
 private opaque httpRequestWatchedC (method : @& String) (url : @& String) (bearer : @& String)
     (headers : @& String) (ctype : @& String) (body : @& String)
@@ -62,6 +67,13 @@ abbrev httpRequest (method url bearer headers ctype body : String)
     (timeoutMs : UInt32 := LungSpec.HttpPlan.defaultTimeoutMs)
     (cancel : UInt32 := LungSpec.HttpPlan.cancelNone) : IO String :=
   LungSpec.HttpPlan.requestM hooks method url bearer headers ctype body timeoutMs cancel
+
+/-- Like `httpRequest`, returning `(rawResponseHeaders, decodedBody)` so protocols like MCP Streamable HTTP
+    can read response headers such as `Mcp-Session-Id` directly from `substrate/http.c`. -/
+def httpRequestWithHeaders (method url bearer headers ctype body : String)
+    (timeoutMs : UInt32 := LungSpec.HttpPlan.defaultTimeoutMs)
+    (cancel : UInt32 := LungSpec.HttpPlan.cancelNone) : IO (String × String) :=
+  httpRequestWithHeadersC method url bearer headers ctype body timeoutMs cancel
 
 /-- Like `httpPost`, updating `progress` atomically during the call. -/
 abbrev httpPostWatched (url bearer body : String) (progress : HttpProgress)

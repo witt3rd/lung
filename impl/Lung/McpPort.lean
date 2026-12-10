@@ -41,17 +41,56 @@ open LungSpec.McpClient
 open Std.Net
 open Std.Async.TCP
 
-/-- Injectable HTTP POST callback `(url, bearerToken, body) -> IO (Except String String)`. -/
-abbrev HttpPostFn := String → Option String → String → IO (Except String String)
+/-- HTTP POST response carrying body and optional `Mcp-Session-Id` header. -/
+structure HttpResponse where
+  body : String
+  sessionId : Option String := none
+  deriving Repr, DecidableEq
+
+/-- Injectable HTTP POST callback `(url, bearerToken, sessionId, body) -> IO (Except String HttpResponse)`. -/
+abbrev HttpPostFn := String → Option String → Option String → String → IO (Except String HttpResponse)
 
 /-- Required `Accept` header for Streamable HTTP MCP servers (MCP 2025-03-26; omitting it triggers HTTP 406). -/
 def mcpAcceptHeader : String := "Accept: application/json, text/event-stream"
 
-/-- Default HTTP POST implementation backed by `Lung.httpRequest` with the MCP Streamable HTTP `Accept` header. -/
-def defaultHttpPost : HttpPostFn := fun url bearerOpt body => do
+/-- Extract `Mcp-Session-Id` (case-insensitive) from raw HTTP response header text. -/
+def parseMcpSessionId (hdrStr : String) : Option String :=
+  (hdrStr.splitOn "\n").foldl (fun acc rawLine =>
+    let line := rawLine.trimAscii.toString
+    let low := String.ofList (line.toList.map Char.toLower)
+    if low.startsWith "mcp-session-id:" then
+      let v := ((line.drop 15).toString.trimAscii.toString)
+      if v.isEmpty then acc else some v
+    else acc) none
+
+/-- Unwrap an SSE `text/event-stream` response body (`data: {...}`) into its JSON-RPC payload.
+    Plain JSON bodies (`{...}` / `[...]`) pass through unchanged. -/
+def unwrapSseBody (raw : String) : String :=
+  let t := raw.trimAscii.toString
+  if t.startsWith "{" || t.startsWith "[" then t
+  else
+    let dataLines := (raw.splitOn "\n").filterMap fun rawLine =>
+      let line := rawLine.trimAscii.toString
+      if line.startsWith "data:" then
+        let payload := (line.drop 5).toString.trimAscii.toString
+        if payload.isEmpty then none else some payload
+      else none
+    match dataLines.reverse.head? with
+    | some j => j
+    | none => t
+
+/-- Default HTTP POST implementation backed by `Lung.httpRequestWithHeaders` (`substrate/http.c` C23/TLS),
+    sending `Accept: application/json, text/event-stream`, forwarding `Mcp-Session-Id`, and capturing
+    `Mcp-Session-Id` from the response headers. -/
+def defaultHttpPost : HttpPostFn := fun url bearerOpt sessionIdOpt body => do
   try
-    let resp ← Lung.httpRequest "POST" url (bearerOpt.getD "") mcpAcceptHeader "application/json" body
-    pure (.ok resp)
+    let extraHdrs := match sessionIdOpt with
+      | some sid =>
+        if sid.isEmpty then mcpAcceptHeader
+        else s!"{mcpAcceptHeader}\nMcp-Session-Id: {sid}"
+      | none => mcpAcceptHeader
+    let (respHdrs, respBody) ← Lung.httpRequestWithHeaders "POST" url (bearerOpt.getD "") extraHdrs "application/json" body
+    pure (.ok { body := respBody, sessionId := parseMcpSessionId respHdrs })
   catch e =>
     pure (.error (toString e))
 
@@ -153,25 +192,35 @@ def stdioCallRpc (command : String) (args : List String) (env : List (String × 
     finally
       closeStdio stdin child
 
-/-- Execute a single JSON-RPC 2.0 request over HTTP POST with optional bearer token. -/
-def httpCallRpc (httpPost : HttpPostFn) (url : String) (bearer : Option String)
-    (req : JsonRpcRequest) : IO (Except String JsonRpcResponse) := do
+/-- Execute a single JSON-RPC 2.0 request over HTTP POST with optional bearer token and `Mcp-Session-Id`,
+    unwrapping `text/event-stream` SSE responses and returning any `Mcp-Session-Id` from the server. -/
+def httpCallRpcWithSession (httpPost : HttpPostFn) (url : String) (bearer : Option String)
+    (sessionId : Option String) (req : JsonRpcRequest) :
+    IO (Except String (JsonRpcResponse × Option String)) := do
   let body := (encodeRequest req).compress
-  match ← httpPost url bearer body with
+  match ← httpPost url bearer sessionId body with
   | .error e => pure (.error e)
-  | .ok raw =>
-    match parseResponse raw with
+  | .ok httpResp =>
+    let payload := unwrapSseBody httpResp.body
+    match parseResponse payload with
     | .error ref => pure (.error ref.message)
     | .ok resp =>
       if idMatches req.id resp.id then
-        pure (.ok resp)
+        pure (.ok (resp, httpResp.sessionId.orElse (fun _ => sessionId)))
       else
         pure (.error "json-rpc response id mismatch")
 
-/-- Send a JSON-RPC 2.0 notification over HTTP POST (best-effort after `initialize` succeeds). -/
+/-- Execute a single JSON-RPC 2.0 request over HTTP POST with optional bearer token and `Mcp-Session-Id`. -/
+def httpCallRpc (httpPost : HttpPostFn) (url : String) (bearer : Option String)
+    (req : JsonRpcRequest) (sessionId : Option String := none) : IO (Except String JsonRpcResponse) := do
+  match ← httpCallRpcWithSession httpPost url bearer sessionId req with
+  | .error e => pure (.error e)
+  | .ok (resp, _) => pure (.ok resp)
+
+/-- Send a JSON-RPC 2.0 notification over HTTP POST (forwarding `Mcp-Session-Id` after `initialize`). -/
 private def httpNotify (httpPost : HttpPostFn) (url : String) (bearer : Option String)
-    (notif : Json) : IO (Except String Unit) := do
-  match ← httpPost url bearer notif.compress with
+    (sessionId : Option String) (notif : Json) : IO (Except String Unit) := do
+  match ← httpPost url bearer sessionId notif.compress with
   | .error e => pure (.error e)
   | .ok _ => pure (.ok ())
 
@@ -183,9 +232,10 @@ private def checkRpcResult (resp : JsonRpcResponse) : Except String Json :=
     | some r => .ok r
     | none => .error (McpRefusal.missingField "result").message
 
-/-- Discover all tools exposed by one `McpServerConfig` via `initialize` → `notifications/initialized` → `tools/list`. -/
+/-- Discover all tools exposed by one `McpServerConfig` via `initialize` → `notifications/initialized` → `tools/list`,
+    returning discovered `(serverName, tool)` pairs alongside any negotiated HTTP `Mcp-Session-Id`. -/
 def discoverServerTools (httpPost : HttpPostFn) (cfg : McpServerConfig) :
-    IO (Except String (List (String × McpToolInfo))) := do
+    IO (Except String (List (String × McpToolInfo) × Option String)) := do
   match cfg.transport with
   | .stdio command args env =>
     match ← spawnStdio command args env with
@@ -212,46 +262,50 @@ def discoverServerTools (httpPost : HttpPostFn) (cfg : McpServerConfig) :
             | .ok resJson =>
               match decodeToolsListResult resJson with
               | .error ref => return .error s!"server '{cfg.name}' tools/list: {ref.message}"
-              | .ok tools => return .ok (tools.map (fun t => (cfg.name, t)))
+              | .ok tools => return .ok (tools.map (fun t => (cfg.name, t)), none)
       finally
         closeStdio stdin child
   | .http url bearer =>
     let initReq := encodeInitializeRequest (.num 1)
-    match ← httpCallRpc httpPost url bearer initReq with
+    match ← httpCallRpcWithSession httpPost url bearer none initReq with
     | .error e => pure (.error s!"server '{cfg.name}' initialize: {e}")
-    | .ok initResp =>
+    | .ok (initResp, sid) =>
       match checkRpcResult initResp with
       | .error e => pure (.error s!"server '{cfg.name}' initialize: {e}")
       | .ok _ =>
-        match ← httpNotify httpPost url bearer encodeInitializedNotification with
+        match ← httpNotify httpPost url bearer sid encodeInitializedNotification with
         | .error e => pure (.error s!"server '{cfg.name}' initialized: {e}")
         | .ok () =>
           let listReq := encodeToolsListRequest (.num 2)
-          match ← httpCallRpc httpPost url bearer listReq with
+          match ← httpCallRpcWithSession httpPost url bearer sid listReq with
           | .error e => pure (.error s!"server '{cfg.name}' tools/list: {e}")
-          | .ok listResp =>
+          | .ok (listResp, sid2) =>
             match checkRpcResult listResp with
             | .error e => pure (.error s!"server '{cfg.name}' tools/list: {e}")
             | .ok resJson =>
               match decodeToolsListResult resJson with
-              | .error ref => pure (.error s!"server '{cfg.name}' tools/list: {ref.message}" )
-              | .ok tools => pure (.ok (tools.map (fun t => (cfg.name, t))))
+              | .error ref => pure (.error s!"server '{cfg.name}' tools/list: {ref.message}")
+              | .ok tools => pure (.ok (tools.map (fun t => (cfg.name, t)), sid2))
 
-/-- Build a `JsonRpcRequest → IO (Except String JsonRpcResponse)` runner for a server config. -/
-def rpcRunnerFor (httpPost : HttpPostFn) (cfg : McpServerConfig) :
+/-- Build a `JsonRpcRequest → IO (Except String JsonRpcResponse)` runner for a server config
+    (forwarding any negotiated HTTP `Mcp-Session-Id`). -/
+def rpcRunnerFor (httpPost : HttpPostFn) (cfg : McpServerConfig) (sessionId : Option String := none) :
     JsonRpcRequest → IO (Except String JsonRpcResponse) :=
   match cfg.transport with
   | .stdio command args env => stdioCallRpc command args env
-  | .http url bearer => httpCallRpc httpPost url bearer
+  | .http url bearer => fun req => httpCallRpc httpPost url bearer req sessionId
 
 /-- Discover tools across all configured servers, qualify names fail-closed, and build `ToolPort`s. -/
 def discoverPortsWith (httpPost : HttpPostFn) (configs : List McpServerConfig) :
     IO (Except String (Array Lung.Ports.ToolPort)) := do
   let mut discovered : List (String × McpToolInfo) := []
+  let mut sessions : List (String × Option String) := []
   for cfg in configs do
     match ← discoverServerTools httpPost cfg with
     | .error e => return .error e
-    | .ok items => discovered := discovered ++ items
+    | .ok (items, sid) =>
+      discovered := discovered ++ items
+      sessions := sessions ++ [(trimWs cfg.name, sid)]
   let qualified ← match registerDiscoveredTools discovered with
     | .error ref => return .error ref.message
     | .ok q => pure q
@@ -260,7 +314,8 @@ def discoverPortsWith (httpPost : HttpPostFn) (configs : List McpServerConfig) :
     match configs.find? (fun c => trimWs c.name == qtool.serverName) with
     | none => return .error s!"internal error: missing server config '{qtool.serverName}'"
     | some cfg =>
-      ports := ports.push (mcpToolPortM qtool (rpcRunnerFor httpPost cfg))
+      let sid := (sessions.find? (fun p => p.1 == qtool.serverName)).bind (·.2)
+      ports := ports.push (mcpToolPortM qtool (rpcRunnerFor httpPost cfg sid))
   pure (.ok ports)
 
 /-- Discover MCP tool ports using `Lung.httpPost` for HTTP servers and `IO.Process.spawn` for stdio servers.
@@ -307,8 +362,8 @@ private def findHeaderEnd (bytes : ByteArray) : Option (Nat × Nat) := Id.run do
       return some (i, i + 4)
   return none
 
-private def tcpHttpPost (addr : SocketAddress) (bearerOpt : Option String) (body : String) :
-    IO (Except String String) := do
+private def tcpHttpPost (addr : SocketAddress) (bearerOpt : Option String) (sessionIdOpt : Option String) (body : String) :
+    IO (Except String HttpResponse) := do
   try
     let client ← Socket.Client.mk
     (client.connect addr).block
@@ -316,9 +371,12 @@ private def tcpHttpPost (addr : SocketAddress) (bearerOpt : Option String) (body
     let authLine := match bearerOpt with
       | none => ""
       | some tok => s!"Authorization: Bearer {tok}\r\n"
+    let sessLine := match sessionIdOpt with
+      | none => ""
+      | some sid => s!"Mcp-Session-Id: {sid}\r\n"
     let head :=
       s!"POST /mcp HTTP/1.1\r\nHost: {addr}\r\nContent-Type: application/json\r\nAccept: application/json, text/event-stream\r\n" ++
-      authLine ++
+      authLine ++ sessLine ++
       s!"Content-Length: {bodyBytes.size}\r\nConnection: close\r\n\r\n"
     (client.send (head.toUTF8 ++ bodyBytes)).block
     (client.shutdown).block
@@ -327,12 +385,13 @@ private def tcpHttpPost (addr : SocketAddress) (bearerOpt : Option String) (body
       match ← (client.recv? 65536).block with
       | none => break
       | some chunk => raw := raw ++ chunk
-    let (_, bodyStart) ← match findHeaderEnd raw with
+    let (hdrEnd, bodyStart) ← match findHeaderEnd raw with
       | none => return .error "incomplete HTTP response"
       | some p => pure p
+    let hdrStr := (String.fromUTF8? (raw.extract 0 hdrEnd)).getD ""
     match String.fromUTF8? (raw.extract bodyStart raw.size) with
     | none => pure (.error "non-UTF8 HTTP response body")
-    | some s => pure (.ok s)
+    | some bodyStr => pure (.ok { body := bodyStr, sessionId := parseMcpSessionId hdrStr })
   catch e =>
     pure (.error (toString e))
 
@@ -360,11 +419,18 @@ private def serveMockHttpMcpOnce (sock : Socket.Server) (expectedTok : String) :
     let bodyStr := (String.fromUTF8? (raw.extract bStart raw.size)).getD ""
     let hasAuth := hdrStr.contains s!"Bearer {expectedTok}"
     let hasAccept := hdrStr.contains "Accept: application/json, text/event-stream"
+    let hasSess := hdrStr.contains "Mcp-Session-Id: sess-42"
+    let methodName := match Json.parse bodyStr with
+      | .ok reqJ => ((reqJ.getObjVal? "method").toOption.bind (·.getStr?.toOption)).getD ""
+      | .error _ => ""
+    let isInit := methodName == "initialize"
     let respBody :=
       if !hasAccept then
         "{\"jsonrpc\":\"2.0\",\"id\":0,\"error\":{\"code\":-32006,\"message\":\"HTTP 406: missing Accept header\"}}"
       else if !hasAuth then
         "{\"jsonrpc\":\"2.0\",\"id\":0,\"error\":{\"code\":-32001,\"message\":\"unauthorized\"}}"
+      else if !isInit && !hasSess then
+        "{\"jsonrpc\":\"2.0\",\"id\":0,\"error\":{\"code\":-32000,\"message\":\"No valid session ID provided\"}}"
       else
         match Json.parse bodyStr with
         | .error _ => "{\"jsonrpc\":\"2.0\",\"id\":0,\"error\":{\"code\":-32700,\"message\":\"parse error\"}}"
@@ -399,9 +465,12 @@ private def serveMockHttpMcpOnce (sock : Socket.Server) (expectedTok : String) :
           else
             (Json.mkObj [("jsonrpc", Json.str "2.0"), ("id", idJ),
               ("error", Json.mkObj [("code", ((-32601 : Int) : Json)), ("message", Json.str "method not found")])]).compress
-    let respBytes := respBody.toUTF8
+    let wireBody := if isInit then s!"event: message\ndata: {respBody}\n\n" else respBody
+    let ctype := if isInit then "text/event-stream" else "application/json"
+    let sessHdr := if isInit then "Mcp-Session-Id: sess-42\r\n" else ""
+    let respBytes := wireBody.toUTF8
     let httpResp :=
-      s!"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {respBytes.size}\r\nConnection: close\r\n\r\n".toUTF8 ++ respBytes
+      s!"HTTP/1.1 200 OK\r\nContent-Type: {ctype}\r\n{sessHdr}Content-Length: {respBytes.size}\r\nConnection: close\r\n\r\n".toUTF8 ++ respBytes
     (client.send httpResp).block
     (client.shutdown).block
   catch _ => pure ()
@@ -438,7 +507,7 @@ def selfTest : IO UInt32 := do
     | .ok c => pure c
     | .error ref => note s!"parseServerConfigs failed: {ref.message}"; return 1
 
-  let httpSeam : HttpPostFn := fun _url bearer body => tcpHttpPost bound bearer body
+  let httpSeam : HttpPostFn := fun _url bearer sid body => tcpHttpPost bound bearer sid body
   let ports ← match ← discoverPortsWith httpSeam cfgs with
     | .ok ps => pure ps
     | .error e => note s!"discoverPortsWith failed: {e}"; return 1
@@ -469,36 +538,36 @@ def selfTest : IO UInt32 := do
   | .error e => note s!"mock HTTP server task failed: {e}"
 
   -- 2. Fail-closed checks on malformed JSON-RPC, wrong version, id mismatch, and duplicate tools
-  let badJsonHttp : HttpPostFn := fun _ _ _ => pure (.ok "{not-json")
+  let badJsonHttp : HttpPostFn := fun _ _ _ _ => pure (.ok { body := "{not-json" })
   match ← httpCallRpc badJsonHttp "http://127.0.0.1:1/mcp" none (encodeToolsListRequest (.num 1)) with
   | .error _ => pure ()
   | .ok _ => note "httpCallRpc accepted malformed JSON"
 
-  let badVerHttp : HttpPostFn := fun _ _ _ => pure (.ok "{\"jsonrpc\":\"1.0\",\"id\":1,\"result\":{}}")
+  let badVerHttp : HttpPostFn := fun _ _ _ _ => pure (.ok { body := "{\"jsonrpc\":\"1.0\",\"id\":1,\"result\":{}}" })
   match ← httpCallRpc badVerHttp "http://127.0.0.1:1/mcp" none (encodeToolsListRequest (.num 1)) with
   | .error _ => pure ()
   | .ok _ => note "httpCallRpc accepted jsonrpc 1.0"
 
-  let mismatchIdHttp : HttpPostFn := fun _ _ _ => pure (.ok "{\"jsonrpc\":\"2.0\",\"id\":99,\"result\":{}}")
+  let mismatchIdHttp : HttpPostFn := fun _ _ _ _ => pure (.ok { body := "{\"jsonrpc\":\"2.0\",\"id\":99,\"result\":{}}" })
   match ← httpCallRpc mismatchIdHttp "http://127.0.0.1:1/mcp" none (encodeToolsListRequest (.num 1)) with
   | .error _ => pure ()
   | .ok _ => note "httpCallRpc accepted mismatched id"
 
-  let dupHttp : HttpPostFn := fun _ _ reqBody =>
+  let dupHttp : HttpPostFn := fun _ _ _ reqBody =>
     match Json.parse reqBody with
     | .ok j =>
       let idJ := (j.getObjVal? "id").toOption.getD (0 : Json)
       let m := ((j.getObjVal? "method").toOption.bind (·.getStr?.toOption)).getD ""
       if m == "initialize" then
-        pure (.ok (Json.mkObj [("jsonrpc", Json.str "2.0"), ("id", idJ), ("result", Json.mkObj [])]).compress)
+        pure (.ok { body := (Json.mkObj [("jsonrpc", Json.str "2.0"), ("id", idJ), ("result", Json.mkObj [])]).compress })
       else if m == "tools/list" then
-        pure (.ok (Json.mkObj [("jsonrpc", Json.str "2.0"), ("id", idJ),
+        pure (.ok { body := (Json.mkObj [("jsonrpc", Json.str "2.0"), ("id", idJ),
           ("result", Json.mkObj [("tools", Json.arr #[
             Json.mkObj [("name", Json.str "ping")],
             Json.mkObj [("name", Json.str "ping")]
-          ])])]).compress)
-      else pure (.ok "{}")
-    | .error _ => pure (.ok "{}")
+          ])])]).compress })
+      else pure (.ok { body := "{}" })
+    | .error _ => pure (.ok { body := "{}" })
   match ← discoverPortsWith dupHttp [{ name := "srv", transport := .http "http://127.0.0.1:1/mcp" none }] with
   | .error e =>
     unless e.contains "duplicate qualified tool name" do
