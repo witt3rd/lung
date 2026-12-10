@@ -998,8 +998,8 @@
   {:else if activeUtility === "under-hood"}
     <UnderHoodView
       {client}
-      {activeScope}
-      {scopes}
+      activeScope={activeScopeNode?.kind === "project" ? activeScopeNode.slug : "all"}
+      scopes={(projectsData ?? []).map((p) => ({ slug: p.slug, label: p.slug }))}
       health={healthData}
       fleetHealth={fleetHealthData}
       costs={costsData}
