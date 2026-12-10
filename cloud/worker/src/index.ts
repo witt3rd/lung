@@ -39,6 +39,8 @@ export interface DurableObjectStorageLike {
   get<T = unknown>(key: string): Promise<T | undefined>;
   put<T = unknown>(key: string, value: T): Promise<void>;
   deleteAll?: () => Promise<void>;
+  setAlarm?: (scheduledTime: number) => Promise<void>;
+  deleteAlarm?: () => Promise<void>;
 }
 
 export interface DurableObjectStateLike {
@@ -139,6 +141,7 @@ export interface DispatchResult {
 
 const DEFAULT_CONTAINER_PORT = 8080;
 const DEFAULT_SLEEP_AFTER = "2h";
+const KEEPALIVE_INTERVAL_MS = 4 * 60 * 1000;
 const DEFAULT_MAX_INSTANCES = 8;
 const SIGTERM = 15;
 const SAFE_IDENT_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
@@ -318,6 +321,9 @@ export class LungWorkerContainer {
         if (typeof this.ctx.container?.destroy === "function") {
           await this.ctx.container.destroy();
         }
+        if (typeof this.ctx.storage?.deleteAlarm === "function") {
+          await this.ctx.storage.deleteAlarm();
+        }
         if (typeof this.ctx.storage?.deleteAll === "function") {
           await this.ctx.storage.deleteAll();
         }
@@ -460,6 +466,9 @@ export class LungWorkerContainer {
     if (typeof this.ctx.container?.start === "function") {
       await (this.ctx.container as { start(opts?: Record<string, unknown>): Promise<void> }).start({ env: this.envVars, enableInternet: true });
     }
+    if (typeof this.ctx.storage?.setAlarm === "function") {
+      await this.ctx.storage.setAlarm(Date.now() + KEEPALIVE_INTERVAL_MS);
+    }
 
     return jsonResponse(200, {
       ok: true,
@@ -530,6 +539,9 @@ export class LungWorkerContainer {
     if (typeof this.ctx.container?.start === "function") {
       await (this.ctx.container as { start(opts?: Record<string, unknown>): Promise<void> }).start({ env: this.envVars, enableInternet: true });
     }
+    if (typeof this.ctx.storage?.setAlarm === "function") {
+      await this.ctx.storage.setAlarm(Date.now() + KEEPALIVE_INTERVAL_MS);
+    }
     this.monitorAndTeardown();
 
     return jsonResponse(202, {
@@ -548,6 +560,23 @@ export class LungWorkerContainer {
       last_error: this.lastError,
       ...this.metadata(),
     });
+  }
+
+  async alarm(): Promise<void> {
+    if (!this.ctx.container?.running || this.draining) {
+      return;
+    }
+    try {
+      const port = this.ctx.container.getTcpPort?.(this.defaultPort);
+      if (port) {
+        await port.fetch(new Request(`http://container:${this.defaultPort}/healthz`));
+      }
+    } catch {
+      // ignore transient probe errors; monitorAndTeardown owns exit cleanup
+    }
+    if (this.ctx.container?.running && !this.draining && typeof this.ctx.storage?.setAlarm === "function") {
+      await this.ctx.storage.setAlarm(Date.now() + KEEPALIVE_INTERVAL_MS);
+    }
   }
 
   async fetch(req: Request): Promise<Response> {
