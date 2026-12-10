@@ -78,6 +78,34 @@ abbrev recallJudgedOutcome : LungSpec.MemoryWiring.JudgedRecallConfig → Nat �
 abbrev recallFront (env : Lung.Interp.Env) (w : Option LungSpec.MemoryWiring.Wiring) (m : LungSpec.MemoryPlan.Moment) (msg : String) (key : Nat) : IO (Option (SEvent × Option String)) :=
   LungSpec.MemoryWiring.recallBlock (Lung.Memory.connectFor Lung.Memory.http w (journalNote env.journal)) (Lung.Interp.put env) IO.eprintln (journalNote env.journal) env.lim.admitCap w m msg key
 
+/-- Whether zero-disk doc hydration is active (`LUNG_MEMORY=1`, attached banks, and non-empty `static_docs` or `dynamic_docs`). -/
+def docHydrationActiveFront (w : Option LungSpec.MemoryWiring.Wiring) (get : String → IO (Option String)) : IO Bool := do
+  match w with
+  | none => pure false
+  | some _ =>
+    let docs ← Lung.Memory.docHydrationOfEnv get
+    pure ((LungSpec.MemoryWiring.staticDocsDue w docs .commission).isSome ||
+          (LungSpec.MemoryWiring.dynamicDocsDue w docs .commission).isSome)
+
+/-- Hydrate `static_docs` once at `.commission` into the KV prefix-cached head. -/
+def hydrateStaticFront (env : Lung.Interp.Env) (w : Option LungSpec.MemoryWiring.Wiring)
+    (get : String → IO (Option String)) (key : Nat) : IO (Option (SEvent × Option String)) := do
+  match w with
+  | none => pure none
+  | some _ =>
+    let docs ← Lung.Memory.docHydrationOfEnv get
+    Lung.Memory.hydrateStaticDocs Lung.Memory.http w docs (Lung.Interp.put env) (journalNote env.journal) env.lim.admitCap key
+
+/-- Hydrate `dynamic_docs` at `.commission` or `.round` into the per-turn tail. -/
+def hydrateDynamicFront (env : Lung.Interp.Env) (w : Option LungSpec.MemoryWiring.Wiring)
+    (get : String → IO (Option String)) (isCommission : Bool) (key : Nat) : IO (Option (SEvent × Option String)) := do
+  match w with
+  | none => pure none
+  | some _ =>
+    let docs ← Lung.Memory.docHydrationOfEnv get
+    let mo : LungSpec.MemoryPlan.Moment := if isCommission then .commission else .round
+    Lung.Memory.hydrateDynamicDocs Lung.Memory.http w docs mo (Lung.Interp.put env) (journalNote env.journal) env.lim.admitCap key
+
 /-- Run a memory effect that must never fail the run: any exception is one line on standard error. -/
 abbrev unfailing : IO Unit → IO Unit :=
   LungSpec.CoreMainRead.ioUnfailing
@@ -179,16 +207,19 @@ private def runAcpSessionTurn (sess : LungSpec.AcpV1.AcpSessionState) (prompt : 
       let finish ← Lung.Instances.startBeat jr jpath
       try
         acpAppend jr (LungSpec.CoreMainRead.headerEntry lim.toJson.compress)
-        let setup ← setupFor lim vars false false false
+        let docActive ← docHydrationActiveFront mem (Lung.Vars.get vars)
+        let setup ← setupFor lim vars docActive false false
         if let some store := setup.sandbox.map (·.cfg.store.toString) then
           try IO.FS.removeFile (LungSpec.RoleSetup.staleNamespace store) catch _ => pure ()
         let (env, p) ← buildEnv lim route base key setup #[] jr jpath [] none prompt (Lung.Vars.get vars) mem 0 true false acpAppend
         let _ ← Lung.Interp.put env setup.sysText
         let t0 : Turn := LungSpec.CoreMainRead.startTurn p
+        let staticHead ← hydrateStaticFront env mem (Lung.Vars.get vars) 0
         let first ← Lung.Interp.put env prompt
         let blk ← recallFront env mem .commission prompt 0
+        let dynamicTail ← hydrateDynamicFront env mem (Lung.Vars.get vars) true 0
         let report ← IO.mkRef (none : Option String)
-        let _ ← Lung.Interp.drive p env (LungSpec.CoreMainRead.hostOf t0 (LungSpec.MemoryWiring.startQueueOf blk first)) report
+        let _ ← Lung.Interp.drive p env (LungSpec.CoreMainRead.hostOf t0 (Lung.Memory.hydrateStartQueue staticHead blk dynamicTail first)) report
         let r ← report.get
         retainFront env mem jpath (some (prompt, r.getD "")) true
         pure r
@@ -206,18 +237,21 @@ private def runAcpSessionTurn (sess : LungSpec.AcpV1.AcpSessionState) (prompt : 
         let (lim, texts, evs, srcs) ← match Lung.Interp.rebuild entries with
           | .ok r => pure r
           | .error err => return .error err
-        let setup ← setupFor lim vars false false false
+        let docActive ← docHydrationActiveFront mem (Lung.Vars.get vars)
+        let setup ← setupFor lim vars docActive false false
         let (env, p) ← buildEnv lim route base key setup texts jr jpath srcs none
           (LungSpec.SpendRead.intentOf texts evs) (Lung.Vars.get vars) mem (LungSpec.MemoryTools.noteCount entries.toList) true false acpAppend
         env.reminders.set (LungSpec.Outcome.remindersOf entries.toList)
         let t : Turn := LungSpec.SessionRound.resume (replayHost p evs)
         let payload ← Lung.Interp.put env prompt
         let (hd, n) := LungSpec.RecoverPlan.handleOf payload
+        let cnt ← Lung.Jnl.Journal.count jr
         let q := LungSpec.SessionRound.continueQueue srcs lim.admitCap
-          (LungSpec.SessionRound.continueId (← Lung.Jnl.Journal.count jr) (hash prompt)) hd n
-        let blk ← recallFront env mem .round prompt (← Lung.Jnl.Journal.count jr)
+          (LungSpec.SessionRound.continueId cnt (hash prompt)) hd n
+        let blk ← recallFront env mem .round prompt cnt
+        let dynamicTail ← hydrateDynamicFront env mem (Lung.Vars.get vars) false cnt
         let report ← IO.mkRef (none : Option String)
-        let _ ← Lung.Interp.drive p env (LungSpec.CoreMainRead.hostOf t (LungSpec.MemoryWiring.contQueueOf blk q)) report
+        let _ ← Lung.Interp.drive p env (LungSpec.CoreMainRead.hostOf t (Lung.Memory.hydrateContQueue blk dynamicTail q)) report
         report.get
       finally
         finish
@@ -310,6 +344,10 @@ private def mkHooks (sink : Option (IO.Ref LungSpec.CoreMainRead.NdjsonStreamSta
     (fun prof => Lung.Copilot.load prof)
     toString
     runAcpServer
+    docHydrationActiveFront
+    hydrateStaticFront
+    hydrateDynamicFront
+    (fun jr w es => Lung.Memory.resendDocWrites Lung.Memory.http w (append jr) es)
 
 private abbrev hooks :
     LungSpec.CoreMainRead.CoreMainHooks IO
