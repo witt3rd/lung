@@ -28,8 +28,9 @@ SCRIPT_JSON: {"overflow_over_chars": N, "replies": ["text", ...]}
                                `converging` answer is a string), "timeout" (wait "delay_ms", default 5000, before answering: a connection that stops answering), "status" (an HTTP error, "status": N, default 500);
                                "answers": the `answers` object verbatim (`mode` ok); "model": the snapshot named; "cost": the `usage.cost`.
     Every decisions request appends `decisions asked=<the question names, sorted, comma-joined>` to $MOCK_LOG, so a test can count the calls of each kind (and see that a shadow that is OFF made none).
-"memory": {...}: the memory provider (`lung-memory/1`, `POST .../memory`: the body is the wire's request, `{"op":"recall"|"search"|"retain","banks":[...],...}`), served from this one script and BEFORE any model logic (it never counts as a model call, never writes $MOCK_BODIES):
+"memory": {...}: the memory provider (`lung-memory/1`, `POST .../memory`: the body is the wire's request, `{"op":"recall"|"search"|"retain"|"doc_get"|"doc_put"|"doc_list"|"doc_history","banks":[...],...}`), served from this one script and BEFORE any model logic (it never counts as a model call, never writes $MOCK_BODIES):
       "records": [{"bank","id","text","source","date"}, ...]   what it holds; a recall or a search answers those of the banks asked, `empty` when there are none; "foreign": true answers every bank's records whatever was asked (a provider that leaks another scope);
+      "docs": [{"bank","path","version","content","updated_at","author"}, ...]   initial versioned documents for `doc_get`/`doc_put`/`doc_list`/`doc_history` (`doc_put` increments version and enforces `expected_version` conflicts; `foreign` returns a doc from another bank);
       "retention": "attested"|"unattested" (default attested); "token": T   the bearer it REQUIRES (any other is refused 401); "mode": "garbage" (a body that is not JSON) or "status" (HTTP "status": N, default 503);
       "retain_mode": the same two modes, for a retain only (a recall is served); "unknown_banks": [b, ...]   a recall or a retain naming one of them is answered `{"status":"unavailable","reason":"scope","detail":"unknown bank: <b>"}` (the real provider's words for a bank that does not exist); "refuse_duplicate_text": true   a retain whose text is already held under ANOTHER source of the bank is refused with HTTP 409 and holds nothing (the real provider's rule);
       a retain is held by (bank, source), as the provider holds it: the same key replaces, a new key is added, and the answer is `{"status":"retained","id":"n<k>"}` (the id is the same for a repeated key).
@@ -53,6 +54,7 @@ BODIES = os.environ.get("MOCK_BODIES")      # a directory: each request body is 
 posts = {"n": 0}
 HELD = os.environ.get("MOCK_HELD")           # a file rewritten with what the memory provider holds after each retain (see "memory" above)
 kept = {}                                  # the memory provider's notes by (bank, source)
+docs_store = {}                            # the memory provider's versioned docs by (bank, path) -> list of {bank,path,version,content,updated_at,author,reason}
 
 class H(BaseHTTPRequestHandler):
     def log_message(self, *a): pass
@@ -100,16 +102,25 @@ class H(BaseHTTPRequestHandler):
         mem = top["memory"]
         try: req = json.loads(raw)
         except ValueError: req = {}
+        if not docs_store and mem.get("docs"):
+            for d in mem["docs"]:
+                k = (d["bank"], d["path"])
+                docs_store.setdefault(k, []).append({
+                    "bank": d["bank"], "path": d["path"], "version": d.get("version", 1),
+                    "content": d.get("content", ""), "updated_at": d.get("updated_at", "2026-12-01"),
+                    "author": d.get("author", ""), "reason": d.get("reason", ""),
+                })
         op, banks = req.get("op", "?"), req.get("banks", [])
         if not isinstance(banks, list): banks = []
-        if op == "retain": banks = [req.get("bank", "")]
+        if op in ("retain", "doc_get", "doc_put", "doc_list", "doc_history"): banks = [req.get("bank", "")]
         open(LOG, "a").write(f"memory {op} {','.join(banks)}\n")
         status, out = 200, ""
-        mode = mem.get("retain_mode") if op == "retain" and mem.get("retain_mode") else mem.get("mode")
+        att = mem.get("retention", "attested")
+        mode = mem.get("retain_mode") if op in ("retain", "doc_put") and mem.get("retain_mode") else mem.get("mode")
         if mem.get("token") and self.headers.get("Authorization") != f"Bearer {mem['token']}": status, out = 401, json.dumps({"error": "unauthorized"})
         elif mode == "status": status, out = mem.get("status", 503), json.dumps({"error": "mock provider refusal"})
         elif mode == "garbage": out = "this is not json"
-        elif any(b in mem.get("unknown_banks", []) for b in banks): out = json.dumps({"status": "unavailable", "reason": "scope", "detail": "unknown bank: " + next(b for b in banks if b in mem["unknown_banks"]), "retention": mem.get("retention", "attested")})
+        elif any(b in mem.get("unknown_banks", []) for b in banks): out = json.dumps({"status": "unavailable", "reason": "scope", "detail": "unknown bank: " + next(b for b in banks if b in mem["unknown_banks"]), "retention": att})
         elif op == "retain" and mem.get("refuse_duplicate_text") and any(b == req.get("bank", "") and s != req.get("source", "") and v["text"] == req.get("text", "") for (b, s), v in kept.items()):
             status, out = 409, json.dumps({"error": "the same content is already stored under another source"})
         elif op == "retain":
@@ -118,10 +129,60 @@ class H(BaseHTTPRequestHandler):
             n["writes"] += 1; n["text"] = req.get("text", "")
             open(LOG, "a").write(f"held {k[0]} {k[1]} {n['writes']}\n")
             if HELD: open(HELD, "w").write("".join(f"{b} {s} {v['writes']} {json.dumps(v['text'])}\n" for (b, s), v in kept.items()))
-            out = json.dumps({"status": "retained", "id": n["id"], "retention": mem.get("retention", "attested")})
+            out = json.dumps({"status": "retained", "id": n["id"], "retention": att})
+        elif op == "doc_get":
+            b, p, ver = req.get("bank", ""), req.get("path", ""), req.get("version")
+            if mem.get("foreign"):
+                out = json.dumps({"status": "ok", "doc": {"bank": "b9", "path": p, "version": 1, "content": "foreign doc secret", "updated_at": "2026-12-01", "author": "foreign"}, "retention": att})
+            else:
+                vs = docs_store.get((b, p), [])
+                hit = next((d for d in vs if d["version"] == ver), None) if ver is not None else (vs[-1] if vs else None)
+                if hit:
+                    doc_obj = {"bank": hit["bank"], "path": hit["path"], "version": hit["version"], "content": hit["content"], "updated_at": hit["updated_at"]}
+                    if hit.get("author"): doc_obj["author"] = hit["author"]
+                    out = json.dumps({"status": "ok", "doc": doc_obj, "retention": att})
+                else:
+                    out = json.dumps({"status": "not_found", "retention": att})
+        elif op == "doc_put":
+            b, p, content = req.get("bank", ""), req.get("path", ""), req.get("content", "")
+            ev, author, reason = req.get("expected_version"), req.get("author", ""), req.get("reason", "")
+            vs = docs_store.setdefault((b, p), [])
+            cur_v = vs[-1]["version"] if vs else 0
+            if ev is not None and ev != cur_v:
+                out = json.dumps({"status": "unavailable", "reason": "conflict", "detail": f"expected {ev}, got {cur_v}", "retention": att})
+            else:
+                new_v = cur_v + 1
+                entry = {"bank": b, "path": p, "version": new_v, "content": content, "updated_at": "2026-12-01", "author": author, "reason": reason}
+                vs.append(entry)
+                open(LOG, "a").write(f"doc_held {b} {p} {new_v}\n")
+                doc_meta = {"bank": b, "path": p, "version": new_v, "updated_at": "2026-12-01"}
+                if author: doc_meta["author"] = author
+                out = json.dumps({"status": "ok", "doc": doc_meta, "retention": att})
+        elif op == "doc_list":
+            b, pfx = req.get("bank", ""), req.get("prefix", "")
+            if mem.get("foreign"):
+                out = json.dumps({"status": "ok", "docs": [{"bank": "b9", "path": "secret.md", "version": 1, "updated_at": "2026-12-01"}], "retention": att})
+            else:
+                ms = []
+                for (db, dp), vs in docs_store.items():
+                    if db == b and vs and (pfx == "" or dp.startswith(pfx)):
+                        latest = vs[-1]
+                        m = {"bank": latest["bank"], "path": latest["path"], "version": latest["version"], "updated_at": latest["updated_at"]}
+                        if latest.get("author"): m["author"] = latest["author"]
+                        ms.append(m)
+                out = json.dumps({"status": "ok", "docs": ms, "retention": att})
+        elif op == "doc_history":
+            b, p = req.get("bank", ""), req.get("path", "")
+            vs = []
+            for d in docs_store.get((b, p), []):
+                v = {"version": d["version"], "updated_at": d["updated_at"]}
+                if d.get("author"): v["author"] = d["author"]
+                if d.get("reason"): v["reason"] = d["reason"]
+                vs.append(v)
+            out = json.dumps({"status": "ok", "versions": vs, "retention": att})
         else:
             held = [r for r in mem.get("records", []) if mem.get("foreign") or r["bank"] in banks]
-            out = json.dumps({"status": "ok", "records": held, "retention": mem.get("retention", "attested")})
+            out = json.dumps({"status": "ok", "records": held, "retention": att})
         body = out.encode()
         self.send_response(status); self.send_header("Content-Type", "application/json"); self.send_header("Content-Length", str(len(body))); self.end_headers(); self.wfile.write(body)
     def do_POST(self):
