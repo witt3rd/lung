@@ -1,0 +1,21 @@
+{
+  "initiative_id": "c6de146c-bc6f-49e2-b04d-2686aadce4f4",
+  "initiative_slug": "I-24",
+  "assessment": {
+    "current_state": "All core I-24 deliverables are already landed on main: StewardPlanSubmit.lean (commit 947ca22), DeliverableMarksSql.lean (commit 190a556), wiring into spec/LungSpec/StewardRun.lean and impl/Lung/Steward.lean (commit 6e7d9ce), the offline scratch-Postgres boundary test scripts/test_steward_plan_submit.sh + scripts/tests-map.txt (commit cf35a0c), and 12 of 13 String.le_*/lt_* Lean 4.36.0 prep modules (commits 2ee95a2, d3d4726, ee3bdb9). Only one small item from plan-I-24-1.json remains unlanded: spec/LungSpec/InstructionsPlan.lean lines 100-103 (String.not_lt, String.le_trans, String.le_total).",
+    "rationale": "Only a single disjoint, self-contained item remains to complete I-24: replacing the deprecated String.le_trans / String.le_total (and String.not_lt if needed) in spec/LungSpec/InstructionsPlan.lean lines 100-103 with Std.le_trans / Std.le_total (and Std.not_lt). Everything else in the initiative is already landed and tested on main.",
+    "priorities": "P1: i24-lean436-string-le-instructions-plan (replace deprecated String.le_trans / String.le_total in spec/LungSpec/InstructionsPlan.lean).",
+    "risks": "spec/LungSpec/InstructionsPlan.lean must build with zero warnings under Lean 4.35.0 and pass Tier 1."
+  },
+  "items": [
+    {
+      "slug": "i24-lean436-string-le-instructions-plan",
+      "title": "Lean 4.36.0 prep (I-24): replace deprecated String.le_trans / String.le_total lemmas in spec/LungSpec/InstructionsPlan.lean",
+      "files": [
+        "spec/LungSpec/InstructionsPlan.lean"
+      ],
+      "deps": [],
+      "priority": 1
+    }
+  ]
+}
