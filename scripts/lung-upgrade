@@ -8,7 +8,7 @@
 #   1. web/vendor/lung-ui/        (synced from lung/ui/, excluding node_modules/.svelte-kit/dist)
 #   2. lung-app.json              (records pinned framework_ref & framework_sha)
 #   3. cloud/worker/Dockerfile    (if present and uses ghcr.io/witt3rd/lung-worker:*, bumps tag when ref is v*)
-#   4. .agents/skills/lung-*      (syncs framework skills: lung-engineer-practice, lung-steward-practice, lung-new-cloud-app)
+#   4. .agents/skills/lung-*      (syncs framework skills: lung-engineer-practice, lung-steward-practice, lung-new-cloud-app, lean4-vbm)
 #
 # Zero hardcoded projects, hosts, or accounts. Safe to run in any Lung App Framework repo.
 set -euo pipefail
@@ -87,11 +87,11 @@ if [[ "$REF" == v* ]]; then
 fi
 
 
-# 4. Sync framework agent skills (lung-engineer-practice, lung-steward-practice, lung-new-cloud-app)
+# 4. Sync framework agent skills (lung-engineer-practice, lung-steward-practice, lung-new-cloud-app, lean4-vbm)
 #    Preserves all app-specific skills in $TARGET/.agents/skills/.
 if [ -d "$TMP/.agents/skills" ]; then
   mkdir -p "$TARGET/.agents/skills"
-  for sk in lung-engineer-practice lung-steward-practice lung-new-cloud-app; do
+  for sk in lung-engineer-practice lung-steward-practice lung-new-cloud-app lean4-vbm; do
     if [ -d "$TMP/.agents/skills/$sk" ]; then
       rm -rf "$TARGET/.agents/skills/$sk"
       cp -a "$TMP/.agents/skills/$sk" "$TARGET/.agents/skills/$sk"
