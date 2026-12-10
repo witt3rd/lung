@@ -327,17 +327,17 @@ grep -q 'NOTES.md' "$T/bo/5.json" && grep -q 'AGENTS.md' "$T/bo/5.json" && ran_c
 [ "$(recs "$T/jz" doc.write)" = 2 ] && [ "$(recs "$T/jz" doc.written)" = 1 ] && [ "$(recs "$T/jz" doc.unwritten)" = 1 ] && ran_case || fail "Z: expected 2 doc.write intents, 1 doc.written, 1 doc.unwritten"
 p=$(lineof 'hello zero-disk' "$T/jz"); i=$(lineof '"kind":"doc.write"' "$T/jz"); w1=$(lineof '"kind":"doc.written"' "$T/jz")
 [ -n "$p" ] && [ "$p" -lt "$i" ] && [ "$i" -lt "$w1" ] && ran_case || fail "Z: journal order must be put -> doc.write -> doc.written ($p $i $w1)"
-[ "$(count '^memory doc_put b1$')" = 2 ] && [ "$(count '^memory doc_get b1$')" = 1 ] && [ "$(count '^memory doc_list b1$')" = 1 ] && ran_case || fail "Z: expected 2 doc_put, 1 doc_get, 1 doc_list in mock log"
+[ "$(count '^memory doc_put b1$')" = 2 ] && [ "$(count '^memory doc_get b1$')" = 2 ] && [ "$(count '^memory doc_list b1$')" = 1 ] && ran_case || fail "Z: expected 2 doc_put, 2 doc_get, 1 doc_list in mock log"
 
 # Z2: --recover with unsettled `doc.write` intent (crash right after `doc.write` intent is journaled, before `doc_put` posts)
-#     and off-is-today (memory off -> zero doc_* calls, tools absent).
+#     replays the unsettled `doc.write` intent once (`doc_put` = 1, `doc.written` = 1) while settling the aborted tool turn as interrupted.
 nb=$(awk '/"kind":"doc.write"/{exit} /"k":"ev"/{c++} END{print c+0}' "$T/jz")
 docmock "$DOC_SCRIPT"
 wenv run-z2 "$(dprofile "$port")" LUNG_JOURNAL="$T/jz2" timeout 60 .lake/build/bin/lung-agent --test-crash-after $((nb + 1)) "Compute." > "$T/out1" 2>&1 && fail "Z2: the simulated crash did not happen"
 [ "$(recs "$T/jz2" doc.write)" = 1 ] && [ "$(recs "$T/jz2" doc.written)" = 0 ] && [ "$(count '^memory doc_put')" = 0 ] && ran_case || fail "Z2: crash must leave doc.write intent and zero doc_put posts"
 wenv run-z2 "$(dprofile "$port")" timeout 60 .lake/build/bin/lung-agent --recover "$T/jz2" > "$T/out2" 2>&1 || true
 grep -q "settled as interrupted" "$T/out2" && ran_case || fail "Z2: recovery did not settle interrupted run"
-[ "$(count '^memory doc_put')" = 0 ] && ran_case || fail "Z2: recovery must not re-issue aborted tool turn"
+[ "$(count '^memory doc_put')" = 1 ] && [ "$(recs "$T/jz2" doc.written)" = 1 ] && ran_case || fail "Z2: recovery must replay unsettled doc.write intent once"
 
 # Z3: ZDR required with unattested provider: `doc_read`, `doc_write`, `doc_list` all fail closed with `retention`, nothing is written
 DOC_ZDR='{"replies":[{"tool_calls":[{"name":"doc_write","arguments":{"bank":"b1","path":"Z.md","content":"secret"}}]},{"tool_calls":[{"name":"doc_read","arguments":{"bank":"b1","path":"AGENTS.md"}}]},{"tool_calls":[{"name":"doc_list","arguments":{"bank":"b1"}}]},{"tool_calls":[{"name":"finish","arguments":{"outcome":"done"}}]}],"memory":{"token":"mt","retention":"unattested","records":[],"docs":[{"bank":"b1","path":"AGENTS.md","version":1,"content":"be clean","updated_at":"2026-12-01"}]}}'
