@@ -1244,7 +1244,10 @@ def initiativeWaveDecision (items : List ItemMeta) (allOutcomeIds : List String)
     else
       .planNormal
 
-/-- Encode a planning task pool body for `ini` that instructs the offline worker to write and commit a typed JSON plan file at `docs/plans/<taskId>.json`.
+/-- Encode a planning task pool body for `ini` for DB-only plan submission (`task_kind = "plan_wave"`):
+    instructs the worker to write the typed JSON plan at `docs/plans/<taskId>.json` in the worktree without
+    committing or landing to git (the harness submits it directly to `public.lung_steward_submit_plan` and
+    attaches `body.plan` to the outcome, skipping `git commit` and `land-direct`).
     When `wiringOnly = true` (auto-recovery from spec-only spin), prepends an explicit runtime/product wiring directive. -/
 def encodePlanPoolBody (wi : WakeInput) (ini : InitiativeMeta) (taskId replyTo : String)
     (wiringOnly : Bool := false) (deadlockedPairs : List DeadlockedPair := []) : Json :=
@@ -1264,9 +1267,9 @@ def encodePlanPoolBody (wi : WakeInput) (ini : InitiativeMeta) (taskId replyTo :
     s!"FEATURE-FIRST PARALLEL DAG PLANNING for active initiative '{ini.slug}' (initiative_id={ini.initiativeId}, project_id={wi.projectId}, goal='{ini.goalSlug}': {ini.goalTitle}). " ++
     s!"Initiative title: {ini.title}. Summary: {ini.summary}. Next step: {ini.nextStep} ({ini.nextStepNote}). " ++
     s!"Act as a tech lead: select up to 2-3 DISJOINT-FILE unshipped end-to-end deliverables advancing the Goal and Key Results, and decompose them into a wide 6-10 item parallelizable vertical-slice DAG (keeping linear deps chains <= 2 deep so 5+ workers swarm disjoint modules in parallel and land features end-to-end). " ++
-    s!"Keep each individual worker slice focused (~150-300 lines), NEVER scatter waves across unrelated micro-polish or utility refactors while high-value deliverables remain open, and if all deliverables are landed or blocked externally write items=[] (idle is healthy). Write the typed JSON plan file at '{planPath}' (leave it in the worktree and call finish(done); do NOT run git commit — .git is read-only and the harness commits and lands your diff) with schema " ++
+    s!"Keep each individual worker slice focused (~150-300 lines), NEVER scatter waves across unrelated micro-polish or utility refactors while high-value deliverables remain open, and if all deliverables are landed or blocked externally write items=[] (idle is healthy). Write the typed JSON plan at '{planPath}' (DB-only plan wave: leave it in the worktree and call finish(done); do NOT run git commit or land-direct — the harness submits it directly to Postgres via public.lung_steward_submit_plan and attaches body.plan to the outcome) with schema " ++
     "{\"initiative_id\": \"<uuid>\", \"initiative_slug\": \"<slug>\", \"assessment\": {\"current_state\": \"<concise state>\", \"rationale\": \"<why this wave>\", \"priorities\": \"<what is prioritized>\", \"risks\": \"<key risks>\"}, \"items\": [{\"slug\": \"<slug>\", \"title\": \"<title>\", \"files\": [\"<path>\"], \"deps\": [\"<dep-slug>\"], \"priority\": 0, \"initiative_slug\": \"<optional-item-initiative-slug>\"}]} so lung-steward imports them into lung.items on wake."
-  let doneWhen := s!"Typed JSON plan file {planPath} written in the worktree for initiative {ini.slug} (harness commits and lands it), zero warnings, Tier 1 green"
+  let doneWhen := s!"Typed JSON plan {planPath} written for DB-only submission for initiative {ini.slug} (no git commit or land-direct; harness submits to public.lung_steward_submit_plan), zero warnings, Tier 1 green"
   let base : List (String × Json) := [
     ("project", .str projSlug),
     ("project_id", .str wi.projectId),
@@ -1315,8 +1318,8 @@ def encodeDecomposePlanPoolBody (wi : WakeInput) (ini : InitiativeMeta) (item : 
     s!"AUTO-DECOMPOSE OVERSIZED BLOCKED ITEM '{item.entry.id}' (block_kind={blockKind}, files=[{filesStr}], deps=[{depsStr}]): " ++
     splitGuidance ++
     s!"Preserve initiative '{ini.slug}' (initiative_id={ini.initiativeId}, project_id={wi.projectId}, goal='{ini.goalSlug}'). " ++
-    "Leave the JSON file in the worktree and call finish(done); do NOT run git commit."
-  let doneWhen := s!"Typed JSON decomposition plan {planPath} written for {item.entry.id}, zero warnings, Tier 1 green"
+    "DB-only plan wave: leave the JSON file in the worktree and call finish(done); do NOT run git commit or land-direct — the harness submits it directly to Postgres via public.lung_steward_submit_plan and attaches body.plan to the outcome."
+  let doneWhen := s!"Typed JSON decomposition plan {planPath} written for DB-only submission for {item.entry.id} (no git commit or land-direct; harness submits to public.lung_steward_submit_plan), zero warnings, Tier 1 green"
   let base : List (String × Json) := [
     ("project", .str projSlug),
     ("project_id", .str wi.projectId),
@@ -4646,9 +4649,9 @@ theorem decode_encodePlanPoolBody (wi : WakeInput) (ini : InitiativeMeta) (taskI
               s!"FEATURE-FIRST PARALLEL DAG PLANNING for active initiative '{ini.slug}' (initiative_id={ini.initiativeId}, project_id={wi.projectId}, goal='{ini.goalSlug}': {ini.goalTitle}). " ++
               s!"Initiative title: {ini.title}. Summary: {ini.summary}. Next step: {ini.nextStep} ({ini.nextStepNote}). " ++
               s!"Act as a tech lead: select up to 2-3 DISJOINT-FILE unshipped end-to-end deliverables advancing the Goal and Key Results, and decompose them into a wide 6-10 item parallelizable vertical-slice DAG (keeping linear deps chains <= 2 deep so 5+ workers swarm disjoint modules in parallel and land features end-to-end). " ++
-              s!"Keep each individual worker slice focused (~150-300 lines), NEVER scatter waves across unrelated micro-polish or utility refactors while high-value deliverables remain open, and if all deliverables are landed or blocked externally write items=[] (idle is healthy). Write the typed JSON plan file at '{planFilePath taskId}' (leave it in the worktree and call finish(done); do NOT run git commit — .git is read-only and the harness commits and lands your diff) with schema " ++
+              s!"Keep each individual worker slice focused (~150-300 lines), NEVER scatter waves across unrelated micro-polish or utility refactors while high-value deliverables remain open, and if all deliverables are landed or blocked externally write items=[] (idle is healthy). Write the typed JSON plan at '{planFilePath taskId}' (DB-only plan wave: leave it in the worktree and call finish(done); do NOT run git commit or land-direct — the harness submits it directly to Postgres via public.lung_steward_submit_plan and attaches body.plan to the outcome) with schema " ++
               "{\"initiative_id\": \"<uuid>\", \"initiative_slug\": \"<slug>\", \"assessment\": {\"current_state\": \"<concise state>\", \"rationale\": \"<why this wave>\", \"priorities\": \"<what is prioritized>\", \"risks\": \"<key risks>\"}, \"items\": [{\"slug\": \"<slug>\", \"title\": \"<title>\", \"files\": [\"<path>\"], \"deps\": [\"<dep-slug>\"], \"priority\": 0, \"initiative_slug\": \"<optional-item-initiative-slug>\"}]} so lung-steward imports them into lung.items on wake."
-          , doneWhen := s!"Typed JSON plan file {planFilePath taskId} written in the worktree for initiative {ini.slug} (harness commits and lands it), zero warnings, Tier 1 green"
+          , doneWhen := s!"Typed JSON plan {planFilePath taskId} written for DB-only submission for initiative {ini.slug} (no git commit or land-direct; harness submits to public.lung_steward_submit_plan), zero warnings, Tier 1 green"
           , files := some (planFilePath taskId)
           , project := stewardProjectSlug wi.wake.steward
           , mock := none
@@ -4662,9 +4665,9 @@ theorem decode_encodePlanPoolBody (wi : WakeInput) (ini : InitiativeMeta) (taskI
     s!"FEATURE-FIRST PARALLEL DAG PLANNING for active initiative '{ini.slug}' (initiative_id={ini.initiativeId}, project_id={wi.projectId}, goal='{ini.goalSlug}': {ini.goalTitle}). " ++
     s!"Initiative title: {ini.title}. Summary: {ini.summary}. Next step: {ini.nextStep} ({ini.nextStepNote}). " ++
     s!"Act as a tech lead: select up to 2-3 DISJOINT-FILE unshipped end-to-end deliverables advancing the Goal and Key Results, and decompose them into a wide 6-10 item parallelizable vertical-slice DAG (keeping linear deps chains <= 2 deep so 5+ workers swarm disjoint modules in parallel and land features end-to-end). " ++
-    s!"Keep each individual worker slice focused (~150-300 lines), NEVER scatter waves across unrelated micro-polish or utility refactors while high-value deliverables remain open, and if all deliverables are landed or blocked externally write items=[] (idle is healthy). Write the typed JSON plan file at '{planPath}' (leave it in the worktree and call finish(done); do NOT run git commit — .git is read-only and the harness commits and lands your diff) with schema " ++
+    s!"Keep each individual worker slice focused (~150-300 lines), NEVER scatter waves across unrelated micro-polish or utility refactors while high-value deliverables remain open, and if all deliverables are landed or blocked externally write items=[] (idle is healthy). Write the typed JSON plan at '{planPath}' (DB-only plan wave: leave it in the worktree and call finish(done); do NOT run git commit or land-direct — the harness submits it directly to Postgres via public.lung_steward_submit_plan and attaches body.plan to the outcome) with schema " ++
     "{\"initiative_id\": \"<uuid>\", \"initiative_slug\": \"<slug>\", \"assessment\": {\"current_state\": \"<concise state>\", \"rationale\": \"<why this wave>\", \"priorities\": \"<what is prioritized>\", \"risks\": \"<key risks>\"}, \"items\": [{\"slug\": \"<slug>\", \"title\": \"<title>\", \"files\": [\"<path>\"], \"deps\": [\"<dep-slug>\"], \"priority\": 0, \"initiative_slug\": \"<optional-item-initiative-slug>\"}]} so lung-steward imports them into lung.items on wake."
-  let doneWhen := s!"Typed JSON plan file {planPath} written in the worktree for initiative {ini.slug} (harness commits and lands it), zero warnings, Tier 1 green"
+  let doneWhen := s!"Typed JSON plan {planPath} written for DB-only submission for initiative {ini.slug} (no git commit or land-direct; harness submits to public.lung_steward_submit_plan), zero warnings, Tier 1 green"
   let base : List (String × Json) := [
     ("project", .str projSlug),
     ("project_id", .str wi.projectId),
