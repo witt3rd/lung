@@ -46,6 +46,14 @@ private def gitRevertInRepo (repo sha : String) : IO (Except String Unit) :=
 private def queryHead (c : Conn) (sql : String) (vars : List (String × String)) : IO (Except Err (Option String)) := do
   pure ((← run c sql vars).map fun out => (LungSpec.QueueCli.rows out).head?)
 
+private def queryHeadIfProc (c : Conn) (sig sql : String) (vars : List (String × String)) : IO (Except Err (Option String)) := do
+  match ← queryHead c "select coalesce(to_regprocedure(:'sig')::text, '')" [("sig", sig)] with
+  | .error e => pure (.error e)
+  | .ok none => pure (.ok none)
+  | .ok (some s) =>
+    if s.trimAscii.toString.isEmpty then pure (.ok none)
+    else queryHead c sql vars
+
 private def execSql (c : Conn) (sql : String) (vars : List (String × String)) : IO (Except Err Unit) := do
   pure ((← run c sql vars).map fun _ => ())
 
@@ -83,11 +91,15 @@ def ports (c : Conn) (profJson : LeanJson.Compat.Json := .null) (home : String :
   createPlannedItem pid itemId initId slug title files priority :=
     execSql c createPlannedItemSql (createPlannedItemVars pid itemId initId slug title files priority)
   addPlannedItemDep pid itemSlug depSlug := execSql c addPlannedItemDepSql [("project_id", pid), ("item_slug", itemSlug), ("dep_slug", depSlug)]
+  submitPlan call :=
+    decodePlanSubmitHead <$> queryHeadIfProc c submitPlanProcSig LungSpec.StewardPlanSubmit.submitPlanSql (LungSpec.StewardPlanSubmit.submitPlanVars call)
   readPlanFile projSlug shaOpt relPath :=
     readPlanFromReposM (fun p => System.FilePath.pathExists p) gitShowAt gitFetch relPath (gitRevCandidates shaOpt) (repoCandidates profJson home projSlug)
   readCommitMeta projSlug sha :=
     readCommitMetaFromReposM (fun p => System.FilePath.pathExists p) readCommitMetaFromRepo gitFetch sha (repoCandidates profJson home projSlug)
   recordDeliverable wd := execSql c recordDeliverableSql (recordDeliverableVars wd)
+  recordDeliverableMark call :=
+    decodeRecordMarkHead <$> queryHeadIfProc c recordDeliverableMarkProcSig LungSpec.DeliverableMarksSql.recordDeliverableMarkSql (LungSpec.DeliverableMarksSql.recordDeliverableMarkVars call)
   recordIncident incId patKey title q msgId itemSlug :=
     execSql c recordIncidentSql [("incident_id", incId), ("pattern_key", patKey), ("title", title), ("q", q), ("msg_id", toString msgId), ("item_id", itemSlug)]
   drainHost hostId _ := execSql c drainHostSql [("host_id", hostId)]

@@ -17,6 +17,8 @@ import LungSpec.StewardHostRollWake
 import LungSpec.StewardRedMain
 import LungSpec.ServeRun
 import LungSpec.QueueConn
+import LungSpec.StewardPlanSubmit
+import LungSpec.DeliverableMarksSql
 /-! # LungSpec.StewardRun: `lung-steward` shadow-mode program (self-governance slice 0, part 7)
 
 Pure program over typed `Ports m` for the project steward in **shadow mode**:
@@ -1866,6 +1868,69 @@ def recordDeliverableVars (wd : WorkDeliverable) : List (String × String) :=
     ("unlocked_items", unlockedJson)
   ]
 
+/-- Signature checked via `to_regprocedure` before calling `StewardPlanSubmit.submitPlanSql`. -/
+def submitPlanProcSig : String := "public.lung_steward_submit_plan(jsonb,text)"
+
+/-- Decode `queryHead` output from `StewardPlanSubmit.submitPlanSql`, returning `none` when the RPC is absent. -/
+def decodePlanSubmitHead : Except QueueCli.Err (Option String) → Except QueueCli.Err (Option StewardPlanSubmit.PlanSubmitResult)
+  | .error e => .error e
+  | .ok none => .ok none
+  | .ok (some raw) =>
+    if raw.trimAscii.toString.isEmpty then .ok none
+    else ((StewardPlanSubmit.decodePlanSubmitResult raw).map some).mapError (fun r => .refused r.message)
+
+/-- Convert `StewardPlan.RecommendedStatus` to `StewardPlanSubmit.RecommendedStatus`. -/
+def toSubmitRecommendedStatus : StewardPlan.RecommendedStatus → StewardPlanSubmit.RecommendedStatus
+  | .completed => .completed
+  | .waitingExternal => .waitingExternal
+
+/-- Build a validated `StewardPlanSubmit.PlanSubmitCall` from a decoded `PlanWaveDoc`. -/
+def planWaveToSubmitCall (wi : WakeInput) (defaultInitId : String) (doc : PlanWaveDoc) :
+    Except StewardPlanSubmit.SubmitRefusal StewardPlanSubmit.PlanSubmitCall :=
+  let initId := if doc.initiativeId.isEmpty then defaultInitId else doc.initiativeId
+  let items : List StewardPlanSubmit.PlanItemInput := doc.items.map fun it =>
+    { slug := it.slug
+      title := it.title
+      files := it.files
+      deps := it.deps
+      priority := it.priority
+      initiativeSlug := it.initiativeSlug }
+  StewardPlanSubmit.buildPlanSubmitCall {
+    initiativeId := initId
+    initiativeSlug := doc.initiativeSlug
+    projectId := wi.projectId
+    projectSlug := stewardProjectSlug wi.wake.steward
+    recommendedStatus := doc.recommendedStatus.map toSubmitRecommendedStatus
+    reason := doc.reason
+    items := items
+    actor := "plan_wave"
+  }
+
+/-- Signature checked via `to_regprocedure` before calling `DeliverableMarksSql.recordDeliverableMarkSql`. -/
+def recordDeliverableMarkProcSig : String := "public.lung_record_deliverable_mark(uuid,text,text,text,text,text,text,text)"
+
+/-- Decode `queryHead` output from `DeliverableMarksSql.recordDeliverableMarkSql`, returning `none` when the RPC is absent. -/
+def decodeRecordMarkHead : Except QueueCli.Err (Option String) → Except QueueCli.Err (Option DeliverableMarksSql.RecordMarkResult)
+  | .error e => .error e
+  | .ok none => .ok none
+  | .ok (some raw) =>
+    if raw.trimAscii.toString.isEmpty then .ok none
+    else ((DeliverableMarksSql.decodeRecordMarkResult raw).map some).mapError (fun r => .refused r.message)
+
+/-- Build a validated `DeliverableMarksSql.RecordMarkCall` for a landed item (`actor = .runtime`, never `.model`). -/
+def buildLandedMarkCall (initiativeId deliverableId sha summary : String) :
+    Except DeliverableMarksSql.SqlCallRefusal DeliverableMarksSql.RecordMarkCall :=
+  DeliverableMarksSql.buildRecordMarkCall {
+    initiativeId := initiativeId
+    deliverableId := deliverableId
+    verifierKind := .tier1Script
+    verifierRef := deliverableId
+    commitSha := some sha
+    status := .verified
+    actor := .runtime
+    detail := summary
+  }
+
 /-- Parameterised SQL statement for recording an incident and occurrence. -/
 def recordIncidentSql : String :=
   "with ins as (insert into lung.incidents (incident_id, pattern_key, title, status) values (:'incident_id'::uuid, :'pattern_key', :'title', 'open') on conflict do nothing returning incident_id), inc as (select incident_id from ins union all select incident_id from lung.incidents where pattern_key = :'pattern_key' and status <> 'resolved' limit 1) insert into lung.incident_occurrences (incident_id, q, msg_id, item_id) select incident_id, :'q', :'msg_id'::bigint, :'item_id' from inc on conflict (incident_id, q, msg_id) do nothing"
@@ -1901,9 +1966,11 @@ structure Ports (m : Type → Type) where
   createRetryItem : String → String → String → String → String → List String → Nat → String → String → m (Except QueueCli.Err Unit)
   createPlannedItem : String → String → String → String → String → List String → Nat → m (Except QueueCli.Err Unit)
   addPlannedItemDep : String → String → String → m (Except QueueCli.Err Unit)
+  submitPlan : StewardPlanSubmit.PlanSubmitCall → m (Except QueueCli.Err (Option StewardPlanSubmit.PlanSubmitResult))
   readPlanFile : String → Option String → String → m (Except String (Option String))
   readCommitMeta : String → String → m (Except String (Option CommitMeta))
   recordDeliverable : WorkDeliverable → m (Except QueueCli.Err Unit)
+  recordDeliverableMark : DeliverableMarksSql.RecordMarkCall → m (Except QueueCli.Err (Option DeliverableMarksSql.RecordMarkResult))
   recordIncident : String → String → String → String → Nat → String → m (Except QueueCli.Err Unit)
   drainHost : String → String → m (Except QueueCli.Err Unit)
   saveCursor : String → String → Nat → Nat → String → m (Except QueueCli.Err Unit)
@@ -2497,39 +2564,72 @@ def importLandedPlans {m : Type → Type} [Monad m] (p : Ports m) (wi : WakeInpu
       | .error msg => pure (.error (s!"lung-steward: plan import {r.id}: {msg}", QueueCli.exitRefused))
       | .ok doc =>
         let defaultInitId := (resolvePlanInitiativeId r.id doc initiatives).getD ""
-        match ← insertPlannedItems p wi.projectId defaultInitId initiatives doc.items with
+        let submitRes : Except (String × Nat) (Option StewardPlanSubmit.PlanSubmitResult) ← match planWaveToSubmitCall wi defaultInitId doc with
+          | .error ref => pure (.error (s!"lung-steward: plan submit {r.id}: {ref.message}", QueueCli.exitRefused))
+          | .ok call =>
+            match ← p.submitPlan call with
+            | .error e => pure (.error (e.message, e.exit))
+            | .ok resOpt => pure (.ok resOpt)
+        match submitRes with
         | .error err => pure (.error err)
-        | .ok () =>
-          match ← insertAllPlannedDeps p wi.projectId doc.items with
+        | .ok (some subRes) =>
+          let effInitId := if defaultInitId.isEmpty then subRes.initiativeId else defaultInitId
+          let items' := mergePlannedItems items effInitId initiatives wi.projectId doc.items
+          let disp := StewardPlan.decidePlannerOutcome doc.toOutcome
+          let (initiatives', recAsks') := match disp with
+            | .parkAndAsk st reason =>
+              let note := if reason.isEmpty then s!"planner: {st.toCode}" else reason
+              let inis' := if effInitId != "" then
+                  initiatives.map fun ini =>
+                    if ini.initiativeId == effInitId then { ini with nextStep := "none", nextStepNote := note } else ini
+                else initiatives
+              let iniSlug := (initiatives.find? (·.initiativeId == effInitId)).map (·.slug) |>.getD subRes.initiativeSlug
+              (inis', recAsks ++ [(if iniSlug.isEmpty then effInitId else iniSlug, st, reason)])
+            | .legacyEmpty =>
+              let shouldComplete := effInitId != "" && !initiativeHasOpenItems items' effInitId
+              let inis' := if shouldComplete then
+                  initiatives.map fun ini =>
+                    if ini.initiativeId == effInitId then { ini with status := "completed", nextStep := "none" } else ini
+                else initiatives
+              (inis', recAsks)
+            | .importItems => (initiatives, recAsks)
+          let md := renderPlanAssessmentMd doc
+          let assessments' := if md.isEmpty then assessments else assessments ++ [md]
+          importLandedPlans p wi initiatives' items' outcomeJsons rest (imported ++ [r.id]) assessments' recAsks'
+        | .ok none =>
+          match ← insertPlannedItems p wi.projectId defaultInitId initiatives doc.items with
           | .error err => pure (.error err)
           | .ok () =>
-            let items' := mergePlannedItems items defaultInitId initiatives wi.projectId doc.items
-            let disp := StewardPlan.decidePlannerOutcome doc.toOutcome
-            let (stepRes, initiatives', recAsks') ← match disp with
-              | .parkAndAsk st reason =>
-                let note := if reason.isEmpty then s!"planner: {st.toCode}" else reason
-                let parkRes ← if defaultInitId != "" then p.parkInitiativeNextStep wi.projectId defaultInitId note else pure (.ok ())
-                let inis' := if defaultInitId != "" then
-                    initiatives.map fun ini =>
-                      if ini.initiativeId == defaultInitId then { ini with nextStep := "none", nextStepNote := note } else ini
-                  else initiatives
-                let iniSlug := (initiatives.find? (·.initiativeId == defaultInitId)).map (·.slug) |>.getD doc.initiativeSlug
-                pure (parkRes, inis', recAsks ++ [(if iniSlug.isEmpty then defaultInitId else iniSlug, st, reason)])
-              | .legacyEmpty =>
-                let shouldComplete := defaultInitId != "" && !initiativeHasOpenItems items' defaultInitId
-                let compRes ← if shouldComplete then p.completeInitiative wi.projectId defaultInitId else pure (.ok ())
-                let inis' := if shouldComplete then
-                    initiatives.map fun ini =>
-                      if ini.initiativeId == defaultInitId then { ini with status := "completed", nextStep := "none" } else ini
-                  else initiatives
-                pure (compRes, inis', recAsks)
-              | .importItems => pure (.ok (), initiatives, recAsks)
-            match stepRes with
-            | .error e => pure (.error (e.message, e.exit))
+            match ← insertAllPlannedDeps p wi.projectId doc.items with
+            | .error err => pure (.error err)
             | .ok () =>
-              let md := renderPlanAssessmentMd doc
-              let assessments' := if md.isEmpty then assessments else assessments ++ [md]
-              importLandedPlans p wi initiatives' items' outcomeJsons rest (imported ++ [r.id]) assessments' recAsks'
+              let items' := mergePlannedItems items defaultInitId initiatives wi.projectId doc.items
+              let disp := StewardPlan.decidePlannerOutcome doc.toOutcome
+              let (stepRes, initiatives', recAsks') ← match disp with
+                | .parkAndAsk st reason =>
+                  let note := if reason.isEmpty then s!"planner: {st.toCode}" else reason
+                  let parkRes ← if defaultInitId != "" then p.parkInitiativeNextStep wi.projectId defaultInitId note else pure (.ok ())
+                  let inis' := if defaultInitId != "" then
+                      initiatives.map fun ini =>
+                        if ini.initiativeId == defaultInitId then { ini with nextStep := "none", nextStepNote := note } else ini
+                    else initiatives
+                  let iniSlug := (initiatives.find? (·.initiativeId == defaultInitId)).map (·.slug) |>.getD doc.initiativeSlug
+                  pure (parkRes, inis', recAsks ++ [(if iniSlug.isEmpty then defaultInitId else iniSlug, st, reason)])
+                | .legacyEmpty =>
+                  let shouldComplete := defaultInitId != "" && !initiativeHasOpenItems items' defaultInitId
+                  let compRes ← if shouldComplete then p.completeInitiative wi.projectId defaultInitId else pure (.ok ())
+                  let inis' := if shouldComplete then
+                      initiatives.map fun ini =>
+                        if ini.initiativeId == defaultInitId then { ini with status := "completed", nextStep := "none" } else ini
+                    else initiatives
+                  pure (compRes, inis', recAsks)
+                | .importItems => pure (.ok (), initiatives, recAsks)
+              match stepRes with
+              | .error e => pure (.error (e.message, e.exit))
+              | .ok () =>
+                let md := renderPlanAssessmentMd doc
+                let assessments' := if md.isEmpty then assessments else assessments ++ [md]
+                importLandedPlans p wi initiatives' items' outcomeJsons rest (imported ++ [r.id]) assessments' recAsks'
     else
       importLandedPlans p wi initiatives items outcomeJsons rest imported assessments recAsks
 
@@ -2574,7 +2674,21 @@ def recordLandedDeliverables {m : Type → Type} [Monad m] (p : Ports m) (wi : W
           | some wd =>
             match ← p.recordDeliverable wd with
             | .error e => pure (.error (e.message, e.exit))
-            | .ok () => recordLandedDeliverables p wi items allLanded outcomeJsons rest (recorded + 1)
+            | .ok () =>
+              let markRes : Except (String × Nat) Unit ← match itemOpt with
+                | some m =>
+                  if m.initiativeId.isEmpty then pure (.ok ())
+                  else
+                    match buildLandedMarkCall m.initiativeId r.id sha cm.summary with
+                    | .error ref => pure (.error (s!"lung-steward: deliverable mark {r.id}: {ref.message}", QueueCli.exitRefused))
+                    | .ok call =>
+                      match ← p.recordDeliverableMark call with
+                      | .error e => pure (.error (e.message, e.exit))
+                      | .ok _ => pure (.ok ())
+                | none => pure (.ok ())
+              match markRes with
+              | .error err => pure (.error err)
+              | .ok () => recordLandedDeliverables p wi items allLanded outcomeJsons rest (recorded + 1)
     else
       recordLandedDeliverables p wi items allLanded outcomeJsons rest recorded
 
@@ -3928,9 +4042,11 @@ inductive Seen where
   | createRetryItem (slug oldId : String)
   | createPlannedItem (slug initId : String)
   | addPlannedItemDep (slug depSlug : String)
+  | submitPlan (initiativeId : String) (itemCount : Nat)
   | readPlanFile (proj : String) (sha : Option String) (path : String)
   | readCommitMeta (proj sha : String)
   | recordDeliverable (sha : String) (unlocked : List String)
+  | recordDeliverableMark (initiativeId deliverableId : String)
   | recordIncident (patternKey itemId : String)
   | drainHost (hostId reason : String)
   | saveCursor
@@ -3969,7 +4085,9 @@ def tracePorts (goalsRes : Except QueueCli.Err (List String) := .ok [])
     (execHostRollRes : Except String String := .ok "rolled")
     (allowanceLedgerLookup : String → Except String (Option AllowanceLedger.Ledger) := fun _ => .ok none)
     (appendCasRes : Except String (Option Nat) := .ok (some 1))
-    (recordDriftRes : Except String (Option AllowanceWire.DiscrepancyRecord) := .ok none) : Ports (StateM (List Seen)) where
+    (recordDriftRes : Except String (Option AllowanceWire.DiscrepancyRecord) := .ok none)
+    (submitPlanRes : Except QueueCli.Err (Option StewardPlanSubmit.PlanSubmitResult) := .ok none)
+    (recordDeliverableMarkRes : Except QueueCli.Err (Option DeliverableMarksSql.RecordMarkResult) := .ok none) : Ports (StateM (List Seen)) where
   queryGoals _ := do modify (· ++ [.queryGoals]); pure goalsRes
   queryInitiatives _ := do modify (· ++ [.queryInitiatives]); pure initsRes
   queryItems _ := do modify (· ++ [.queryItems]); pure itemsRes
@@ -3991,9 +4109,11 @@ def tracePorts (goalsRes : Except QueueCli.Err (List String) := .ok [])
   createRetryItem _ _ _ slug _ _ _ oldId _ := do modify (· ++ [.createRetryItem slug oldId]); pure (.ok ())
   createPlannedItem _ _ initId slug _ _ _ := do modify (· ++ [.createPlannedItem slug initId]); pure (.ok ())
   addPlannedItemDep _ slug depSlug := do modify (· ++ [.addPlannedItemDep slug depSlug]); pure (.ok ())
+  submitPlan call := do modify (· ++ [.submitPlan call.initiativeId call.items.length]); pure submitPlanRes
   readPlanFile proj sha path := do modify (· ++ [.readPlanFile proj sha path]); pure planFileRes
   readCommitMeta proj sha := do modify (· ++ [.readCommitMeta proj sha]); pure commitMetaRes
   recordDeliverable wd := do modify (· ++ [.recordDeliverable wd.commitSha wd.unlockedItems]); pure (.ok ())
+  recordDeliverableMark call := do modify (· ++ [.recordDeliverableMark call.initiativeId call.deliverableId]); pure recordDeliverableMarkRes
   recordIncident _ pat _ _ _ itemId := do modify (· ++ [.recordIncident pat itemId]); pure (.ok ())
   drainHost hostId reason := do modify (· ++ [.drainHost hostId reason]); pure (.ok ())
   saveCursor _ _ _ _ _ := do modify (· ++ [.saveCursor]); pure (.ok ())
@@ -6131,5 +6251,128 @@ theorem selectLookaheadPlanningInitiatives_witness :
     selectLookaheadPlanningInitiatives [ini1, ini2]
       [mkItem "a" "i-1" "claimed", mkItem "b" "i-2" "claimed", mkItem "c" "i-2" "ready"] [] 2 = [ini1] := by
   decide
+
+/-! ## Direct-to-DB plan submit (`StewardPlanSubmit`) & deliverable marks (`DeliverableMarksSql`) wiring witnesses -/
+
+/-- `decodePlanSubmitHead` returns `.ok none` when `queryHead` returns `none`. -/
+theorem decodePlanSubmitHead_none :
+    decodePlanSubmitHead (.ok none) = .ok none := rfl
+
+#guard (decodePlanSubmitHead (.ok (some "   "))).toOption == some none
+
+/- Non-vacuity witness (`Json.parse` is well-founded so `#guard` runs the compiled path):
+   `decodePlanSubmitHead` refuses `ok = false` and decodes valid `public.lung_steward_submit_plan` JSON. -/
+#guard
+  let okJson := "{\"ok\":true,\"actor\":\"plan_wave\",\"project_id\":\"p1\",\"initiative_id\":\"u1\",\"initiative_slug\":\"init-1\",\"items_submitted\":2,\"items_inserted\":2,\"deps_inserted\":1,\"recommended_status\":null}"
+  let badJson := "{\"ok\":false}"
+  !(decodePlanSubmitHead (.ok (some badJson))).isOk &&
+  match decodePlanSubmitHead (.ok (some okJson)) with
+  | .ok (some res) =>
+    res == {
+      actor := "plan_wave"
+      projectId := "p1"
+      initiativeId := "u1"
+      initiativeSlug := "init-1"
+      itemsSubmitted := 2
+      itemsInserted := 2
+      depsInserted := 1
+      recommendedStatus := none
+    }
+  | _ => false
+
+/-- `decodeRecordMarkHead` returns `.ok none` when `queryHead` returns `none`. -/
+theorem decodeRecordMarkHead_none :
+    decodeRecordMarkHead (.ok none) = .ok none := rfl
+
+#guard (decodeRecordMarkHead (.ok (some ""))).toOption == some none
+
+/- Non-vacuity witness (`Json.parse` is well-founded so `#guard` runs the compiled path):
+   `decodeRecordMarkHead` refuses `recorded_by = "model"` and decodes valid `public.lung_record_deliverable_mark` JSON. -/
+#guard
+  let okJson := "{\"ok\":true,\"mark_id\":\"m1\",\"initiative_id\":\"u1\",\"deliverable_id\":\"item-1\",\"status\":\"verified\",\"recorded_by\":\"runtime\"}"
+  let modelJson := "{\"ok\":true,\"mark_id\":\"m1\",\"initiative_id\":\"u1\",\"deliverable_id\":\"item-1\",\"status\":\"verified\",\"recorded_by\":\"model\"}"
+  !(decodeRecordMarkHead (.ok (some modelJson))).isOk &&
+  match decodeRecordMarkHead (.ok (some okJson)) with
+  | .ok (some res) =>
+    res == {
+      markId := "m1"
+      initiativeId := "u1"
+      deliverableId := "item-1"
+      status := .verified
+      recordedBy := .runtime
+    }
+  | _ => false
+
+/-- `buildLandedMarkCall` always stamps with `recordedBy = .runtime` (never `.model`) when `initiativeId` and `deliverableId` are non-empty. -/
+theorem buildLandedMarkCall_runtime (initiativeId deliverableId sha summary : String)
+    (hi : (DeliverableMarks.trimAsciiStr initiativeId).isEmpty = false)
+    (hd : (DeliverableMarks.trimAsciiStr deliverableId).isEmpty = false) :
+    ∃ c, buildLandedMarkCall initiativeId deliverableId sha summary = .ok c ∧
+      c.recordedBy = .runtime ∧ c.status = .verified := by
+  unfold buildLandedMarkCall DeliverableMarksSql.buildRecordMarkCall
+  simp [DeliverableMarks.MarkActor.toRecorder?, hi, hd]
+
+example :
+    ∃ c, buildLandedMarkCall "u1" "item-1" "abc1234" "Ship item 1" = .ok c ∧
+      c.recordedBy = .runtime ∧ c.status = .verified :=
+  ⟨_, rfl, rfl, rfl⟩
+
+/-- Witness: when `submitPlan` returns `some res` (migration 0054 present), `importLandedPlans` submits via
+    `public.lung_steward_submit_plan` once without calling legacy `createPlannedItem`/`addPlannedItemDep`,
+    and still updates in-memory items and assessments. -/
+theorem witness_importLandedPlans_direct_submit :
+    let ini : InitiativeMeta := ⟨"u1", "init-1", "Init One", "Build it", "active", "plan_items", "", 1, "g-1", "Goal One", 0⟩
+    let planRow : BlockDigest.Row := ⟨10, "plan-init-1-0", "h1", "landed", "verified", "", 1, 1, 0, 5000⟩
+    let planObj := Json.mkObj [
+      ("initiative_slug", .str "init-1"),
+      ("assessment", Json.mkObj [("current_state", .str "Init One active"), ("rationale", .str "Split A/B")]),
+      ("items", Json.arr #[
+        Json.mkObj [("slug", .str "it-a"), ("title", .str "Item A"), ("files", Json.arr #[.str "a.lean"]), ("deps", Json.arr #[]), ("priority", toJson 1)],
+        Json.mkObj [("slug", .str "it-b"), ("title", .str "Item B"), ("files", Json.arr #[.str "b.lean"]), ("deps", Json.arr #[.str "it-a"]), ("priority", toJson 2)]
+      ])
+    ]
+    let outReport := Json.mkObj [("msg_id", toJson 10), ("body", Json.mkObj [("outcome", .str "landed"), ("plan", planObj)])]
+    let subRes : StewardPlanSubmit.PlanSubmitResult := {
+      actor := "plan_wave"
+      projectId := sampleWakeInput.projectId
+      initiativeId := "u1"
+      initiativeSlug := "init-1"
+      itemsSubmitted := 2
+      itemsInserted := 2
+      depsInserted := 1
+      recommendedStatus := none
+    }
+    let res := (importLandedPlans (tracePorts (submitPlanRes := .ok (some subRes))) sampleWakeInput [ini] [] [outReport] [planRow] [] [] []).run []
+    (res.1.toOption.map (fun (ms, _, imps, asms, _) => (ms.map (·.entry.id), imps, asms.length)) = some (["it-a", "it-b"], ["plan-init-1-0"], 1)) ∧
+    Seen.submitPlan "u1" 2 ∈ res.2 ∧
+    Seen.createPlannedItem "it-a" "u1" ∉ res.2 ∧
+    Seen.addPlannedItemDep "it-b" "it-a" ∉ res.2 := by
+  decide +kernel
+
+/-- Witness: `recordLandedDeliverables` stamps `lung.deliverable_marks` via `recordDeliverableMark` when the landed item
+    belongs to an initiative, and skips `recordDeliverableMark` when `initiativeId` is empty. -/
+theorem witness_recordLandedDeliverables_marks :
+    let m1 : ItemMeta := ⟨⟨"item-1", "Item 1", ["impl/A.lean"], [], 1, "", "", ""⟩, "u-1", "queued", true, "init-uuid-1", "init-1", "g-1"⟩
+    let mNoInit : ItemMeta := ⟨⟨"item-2", "Item 2", ["impl/B.lean"], [], 2, "", "", ""⟩, "u-2", "queued", true, "", "", ""⟩
+    let r1 : BlockDigest.Row := ⟨10, "item-1", "h1", "landed", "verified", "", 1, 1, 0, 1000⟩
+    let r2 : BlockDigest.Row := ⟨11, "item-2", "h1", "landed", "verified", "", 1, 1, 0, 1100⟩
+    let out1 := Json.mkObj [("msg_id", toJson 10), ("body", Json.mkObj [("outcome", .str "landed"), ("landedSha", .str "abc1234")])]
+    let out2 := Json.mkObj [("msg_id", toJson 11), ("body", Json.mkObj [("outcome", .str "landed"), ("landedSha", .str "def5678")])]
+    let cm : CommitMeta := { summary := "Ship item", filesChanged := ["impl/A.lean"] }
+    let markRes : DeliverableMarksSql.RecordMarkResult := {
+      markId := "mk-1"
+      initiativeId := "init-uuid-1"
+      deliverableId := "item-1"
+      status := .verified
+      recordedBy := .runtime
+    }
+    let res := (recordLandedDeliverables (tracePorts (commitMetaRes := .ok (some cm)) (recordDeliverableMarkRes := .ok (some markRes)))
+      sampleWakeInput [m1, mNoInit] [r1, r2] [out1, out2] [r1, r2] 0).run []
+    res.1 = .ok 2 ∧
+    Seen.recordDeliverable "abc1234" [] ∈ res.2 ∧
+    Seen.recordDeliverableMark "init-uuid-1" "item-1" ∈ res.2 ∧
+    Seen.recordDeliverable "def5678" [] ∈ res.2 ∧
+    Seen.recordDeliverableMark "" "item-2" ∉ res.2 := by
+  decide +kernel
 
 end LungSpec.StewardRun
