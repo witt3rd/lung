@@ -34,6 +34,10 @@ import LungSpec.SessionRound
 import LungSpec.CoreMainRead
 import LungSpec.CallTotals
 import LungSpec.ChatTrace
+import LungSpec.AgentEnd
+import LungSpec.SpendRead
+import LungSpec.AcpV1
+import Lung.AcpPort
 /-! `lung-agent`: the interpreter over the proved machine, as an executable (decision 0007). One agent core; a role is a profile: a
 list of tool ports, a system text and a gate, chosen by `LUNG_ROLE` (`chief`, `steward`, or a solo coder). The machine is the same
 for all of them. Journal, recovery, steering, the finish gate: all in the machine. This file is the command line: the subcommands and the run. -/
@@ -145,6 +149,103 @@ abbrev chatEventsJournal (path : String) (after : Nat) (requireSig : Bool := tru
 abbrev watch (arg : String) (from_ : Nat) (requireSig : Bool := true) : IO UInt32 :=
   LungSpec.CoreMainRead.ioWatch (do Lung.Instances.list (← Lung.Instances.home)) openReadOnly arg from_ requireSig
 
+
+private def runAcpSessionTurn (sess : LungSpec.AcpV1.AcpSessionState) (prompt : String)
+    (emitUpdate : LungSpec.AcpV1.SessionUpdate → IO Unit) :
+    IO (Except String Lung.AcpPort.PromptTurnResult) := do
+  let mem ← match ← memoryWiring with
+    | .ok w => pure w
+    | .error line => return .error line
+  let base := LungSpec.CoreMainRead.baseOf (← IO.getEnv "LUNG_BASE_URL")
+  let streamRef ← IO.mkRef (LungSpec.CoreMainRead.ndjsonInit none [])
+  let acpAppend : Lung.Jnl.Journal → LungSpec.Entry → IO Unit :=
+    LungSpec.CoreMainRead.ioAppendStream Lung.Jnl.Journal.append fun e => do
+      let evs ← streamRef.modifyGet fun s =>
+        let (st', evs) := LungSpec.ChatTrace.step s.st s.idx e
+        (evs, { st := st', idx := s.idx + 1 })
+      for (_, ev) in evs do
+        if let some upd := LungSpec.AcpV1.sessionUpdateOfChatEvent ev then
+          emitUpdate upd
+  let vars ← Lung.Vars.load
+  let route ← Lung.Models.resolve (← Lung.Models.thisKind) (Lung.Vars.get vars) none
+  let key ← apiKey
+  let jpath := sess.journalPath
+  let rep ←
+    if sess.turn <= 1 then
+      let lim ← match ← Lung.resolveLimits base key route.model route.copilot (Lung.Vars.get vars) route.cache with
+        | .ok l => pure l
+        | .error line => return .error line
+      let jr ← do pure (← Lung.Jnl.Journal.open (← Lung.Jnl.fileLogFenced jpath) (some jpath) (fresh := true) (requireSig := true)).1
+      let finish ← Lung.Instances.startBeat jr jpath
+      try
+        acpAppend jr (LungSpec.CoreMainRead.headerEntry lim.toJson.compress)
+        let setup ← setupFor lim vars false false false
+        if let some store := setup.sandbox.map (·.cfg.store.toString) then
+          try IO.FS.removeFile (LungSpec.RoleSetup.staleNamespace store) catch _ => pure ()
+        let (env, p) ← buildEnv lim route base key setup #[] jr jpath [] none prompt (Lung.Vars.get vars) mem 0 true false acpAppend
+        let _ ← Lung.Interp.put env setup.sysText
+        let t0 : Turn := LungSpec.CoreMainRead.startTurn p
+        let first ← Lung.Interp.put env prompt
+        let blk ← recallFront env mem .commission prompt 0
+        let report ← IO.mkRef (none : Option String)
+        let _ ← Lung.Interp.drive p env (LungSpec.CoreMainRead.hostOf t0 (LungSpec.MemoryWiring.startQueueOf blk first)) report
+        let r ← report.get
+        retainFront env mem jpath (some (prompt, r.getD "")) true
+        pure r
+      finally
+        finish
+        Lung.Jnl.Journal.release jr
+    else
+      let ended ← openReadOnly jpath true
+      if let some refusal := LungSpec.SessionRound.contRefusal jpath true ended.toList then
+        return .error (String.intercalate "; " refusal.err)
+      let (jr, entries) ← Lung.Jnl.Journal.open (← Lung.Jnl.fileLogFenced jpath) (some jpath) (requireSig := true)
+      let finish ← Lung.Instances.startBeat jr jpath
+      try
+        streamRef.set (LungSpec.CoreMainRead.ndjsonInit none entries.toList)
+        let (lim, texts, evs, srcs) ← match Lung.Interp.rebuild entries with
+          | .ok r => pure r
+          | .error err => return .error err
+        let setup ← setupFor lim vars false false false
+        let (env, p) ← buildEnv lim route base key setup texts jr jpath srcs none
+          (LungSpec.SpendRead.intentOf texts evs) (Lung.Vars.get vars) mem (LungSpec.MemoryTools.noteCount entries.toList) true false acpAppend
+        env.reminders.set (LungSpec.Outcome.remindersOf entries.toList)
+        let t : Turn := LungSpec.SessionRound.resume (replayHost p evs)
+        let payload ← Lung.Interp.put env prompt
+        let (hd, n) := LungSpec.RecoverPlan.handleOf payload
+        let q := LungSpec.SessionRound.continueQueue srcs lim.admitCap
+          (LungSpec.SessionRound.continueId (← Lung.Jnl.Journal.count jr) (hash prompt)) hd n
+        let blk ← recallFront env mem .round prompt (← Lung.Jnl.Journal.count jr)
+        let report ← IO.mkRef (none : Option String)
+        let _ ← Lung.Interp.drive p env (LungSpec.CoreMainRead.hostOf t (LungSpec.MemoryWiring.contQueueOf blk q)) report
+        report.get
+      finally
+        finish
+        Lung.Jnl.Journal.release jr
+  let entries ← openReadOnly jpath true
+  let outcome := (LungSpec.AgentEnd.selectOutcome true entries.toList).getD
+    (.blocked .noFinish (rep.getD "no outcome") [])
+  pure (.ok { outcome })
+
+private def runAcpServer : IO UInt32 := do
+  let nextIdRef ← IO.mkRef (0 : Nat)
+  let handlers : Lung.AcpPort.AcpHandlers :=
+    { createSession := fun cwd => do
+        let n ← nextIdRef.modifyGet fun k => (k + 1, k + 1)
+        let rand ← IO.getRandomBytes 4
+        let hex := String.intercalate "" (rand.toList.map fun b =>
+          let hi := b.toNat / 16
+          let lo := b.toNat % 16
+          let ch (d : Nat) := Char.ofNat (if d < 10 then 48 + d else 87 + d)
+          String.ofList [ch hi, ch lo])
+        let sid := s!"acp-{n}-{hex}"
+        let baseDir := (← IO.getEnv "LUNG_HOME").getD (cwd.getD ".")
+        IO.FS.createDirAll baseDir
+        pure (.ok (LungSpec.AcpV1.AcpSessionState.new sid s!"{baseDir}/{sid}.journal"))
+    , runPrompt := runAcpSessionTurn
+    }
+  Lung.AcpPort.serveStdio handlers
+
 private def mkHooks (sink : Option (IO.Ref LungSpec.CoreMainRead.NdjsonStreamState)) :
     LungSpec.CoreMainRead.CoreMainHooks IO
       LungSpec.MemoryWiring.Wiring Lung.Jnl.Journal Lung.Vars Setup Lung.Interp.Env (IO.Ref (Option String)) :=
@@ -208,6 +309,7 @@ private def mkHooks (sink : Option (IO.Ref LungSpec.CoreMainRead.NdjsonStreamSta
     Lung.Copilot.importFromPi
     (fun prof => Lung.Copilot.load prof)
     toString
+    runAcpServer
 
 private abbrev hooks :
     LungSpec.CoreMainRead.CoreMainHooks IO

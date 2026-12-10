@@ -465,3 +465,12 @@ vanishes only if that text is deleted, and then its entry covers nothing and fai
 - **Owner:** captain; the lung caretaker.
 - **Plan:** accept, because `Lung.McpPort` is a thin I/O boundary over `LungSpec.McpClient` and `Lung.httpPost`, with all config parsing, JSON-RPC validation, and tool-name qualification in the Lean specification.
 - **Covers:** `module:Lung.McpPort`
+
+### T55. `Lung.AcpPort`: ACP v1 JSON-RPC 2.0 stdio server adapter
+- **What:** `Lung.AcpPort` (`impl/Lung/AcpPort.lean`) implements the newline-delimited JSON-RPC 2.0 stdio server (`serveWith`, `serveStdio`) for `lung-agent --acp`, dispatching `initialize`, `session/new`, `session/prompt`, and `session/cancel` over injectable session/prompt/cancel callbacks and streaming `session/update` notifications to stdout.
+- **Enters:** `impl/Lung/AcpPort.lean`, wired into `impl/Lung/CoreMain.lean` (`runAcpServer` -> `Lung.AcpPort.serveStdio`).
+- **Assumes:** `spec/LungSpec/AcpV1.lean` (JSON-RPC 2.0 envelope and ACP v1 method codecs, fail-closed protocol version/method/params validation, `AcpSessionState`, and `ChatTrace.ChatEvent` / `VbmWork.Outcome` -> `session/update` & `StopReason` mapping) and OS `stdin`/`stdout` line framing.
+- **Test:** `lung-check Lung.AcpPort` (offline stdio JSON-RPC 2.0 dispatch, `session/update` streaming, cancel/refusal stop reasons, and fail-closed errors) and `scripts/test_acp.sh` (end-to-end `lung-agent --acp` process-boundary tests).
+- **Owner:** captain; the lung caretaker.
+- **Plan:** accept, because `Lung.AcpPort` is a thin I/O boundary over `LungSpec.AcpV1` and `LungSpec.ChatTrace`, with all JSON-RPC decoding, validation, session state transitions, and event/outcome mapping in the Lean specification.
+- **Covers:** `module:Lung.AcpPort`
