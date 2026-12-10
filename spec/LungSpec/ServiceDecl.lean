@@ -558,9 +558,9 @@ def fileNameLe (a b : String) : Bool := decide (a ≤ b)
 /-- `fileNameLe` is a total preorder (`SortCore.TotalPre`), enabling `SortCore.sortBy_sorted`. -/
 theorem fileNameLe_totalPre : LungSpec.SortCore.TotalPre fileNameLe where
   trans a b c h1 h2 := by
-    simp only [fileNameLe, decide_eq_true_eq] at *; exact String.le_trans h1 h2
+    simp only [fileNameLe, decide_eq_true_eq] at *; exact Std.le_trans h1 h2
   total a b := by
-    simp only [fileNameLe, Bool.or_eq_true, decide_eq_true_eq]; exact String.le_total a b
+    simp only [fileNameLe, Bool.or_eq_true, decide_eq_true_eq]; exact Std.le_total
 
 /-- Filter directory filenames to `.json` / `.sql` migration files and sort them deterministically. -/
 def filterAndSortMigrationNames (names : List String) : List String :=

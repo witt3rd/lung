@@ -137,9 +137,9 @@ def byteLe (a b : String) : Bool := decide (a ≤ b)
 /-- Byte order is a total preorder: the hypothesis of `SortCore.sortBy_sorted`. -/
 theorem byteLe_totalPre : SortCore.TotalPre byteLe where
   trans a b c h1 h2 := by
-    simp only [byteLe, decide_eq_true_eq] at *; exact String.le_trans h1 h2
+    simp only [byteLe, decide_eq_true_eq] at *; exact Std.le_trans h1 h2
   total a b := by
-    simp only [byteLe, Bool.or_eq_true, decide_eq_true_eq]; exact String.le_total a b
+    simp only [byteLe, Bool.or_eq_true, decide_eq_true_eq]; exact Std.le_total
 
 /-- **The names to strip**: every matching ambient variable, sorted in byte order. -/
 def strip (names : List String) : List String := SortCore.sortBy byteLe (names.filter matchesPattern)

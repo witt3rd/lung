@@ -381,7 +381,7 @@ private theorem betterDeliverable_asymm (a b : Deliverable)
     beq_eq_false_iff_ne, decide_eq_false_iff_not, Nat.not_lt]
   rcases h with hgt | ⟨heq, hlt⟩
   · refine ⟨Nat.le_of_lt hgt, Or.inl (Nat.ne_of_gt hgt).symm⟩
-  · refine ⟨Nat.le_of_eq heq.symm, Or.inr (String.lt_asymm hlt)⟩
+  · refine ⟨Nat.le_of_eq heq.symm, Or.inr (fun hba => Std.lt_irrefl (Std.lt_trans hlt hba))⟩
 
 private theorem betterDeliverable_trans {a b c : Deliverable}
     (hab : betterDeliverable a b = true) (hbc : betterDeliverable b c = true) :
@@ -392,7 +392,7 @@ private theorem betterDeliverable_trans {a b c : Deliverable}
   · exact Or.inl (Nat.lt_trans h2 h1)
   · rw [← e2]; exact Or.inl h1
   · rw [e1]; exact Or.inl h2
-  · exact Or.inr ⟨e1.trans e2, String.lt_trans l1 l2⟩
+  · exact Or.inr ⟨e1.trans e2, Std.lt_trans l1 l2⟩
 
 private theorem pickBestAux_better_or_eq (best : Deliverable) (ds : List Deliverable) :
     pickBestAux best ds = best ∨ betterDeliverable (pickBestAux best ds) best = true := by
@@ -419,7 +419,7 @@ private theorem pickBestAux_optimal (best : Deliverable) (ds : List Deliverable)
     · split
       · next h =>
         rcases pickBestAux_better_or_eq d' rest with hr | hr
-        · rw [hr]; unfold betterDeliverable; simp [Nat.lt_irrefl, String.lt_irrefl]
+        · rw [hr]; unfold betterDeliverable; simp [Std.lt_irrefl]
         · exact betterDeliverable_asymm _ _ hr
       · next h =>
         simp only [Bool.and_eq_true, hsel, true_and, Bool.not_eq_true] at h
@@ -450,7 +450,7 @@ theorem selectDeliverable_optimal {ds : List Deliverable} {d : Deliverable}
       · rcases pickBestAux_better_or_eq d' rest with hr | hr
         · rw [hr]
           unfold betterDeliverable
-          simp [Nat.lt_irrefl, String.lt_irrefl]
+          simp [Std.lt_irrefl]
         · exact betterDeliverable_asymm _ _ hr
       · exact pickBestAux_optimal x rest d' hd' hsel
     · next hns =>

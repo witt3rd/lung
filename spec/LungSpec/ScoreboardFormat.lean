@@ -509,10 +509,10 @@ def floorLe (f g : Floor) : Bool := decide (f.metric ≤ g.metric)
 theorem floorLe_totalPre : SortCore.TotalPre floorLe where
   trans a b c hab hbc := by
     simp only [floorLe, decide_eq_true_eq] at hab hbc ⊢
-    exact String.le_trans hab hbc
+    exact Std.le_trans hab hbc
   total a b := by
     simp only [floorLe, Bool.or_eq_true, decide_eq_true_eq]
-    exact String.le_total _ _
+    exact Std.le_total
 
 /-- A baseline in the order of its metrics' names (the core's stable merge sort). -/
 def sortFloors (l : List Floor) : List Floor := SortCore.sortBy floorLe l
