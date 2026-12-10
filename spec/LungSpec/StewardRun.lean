@@ -693,6 +693,17 @@ def initiativeHasOpenItems (items : List ItemMeta) (initId : String) : Bool :=
 def isMechanicalBlock (kind : String) : Bool :=
   kind == "runFailed" || kind == "readOnlyPath" || kind == "providerStall" || kind == "redBase"
 
+/-- Delay in seconds before dispatching a mechanical retry: `providerStall` backs off 180s so we do not
+    immediately hammer a rate-limited/stalled upstream provider. -/
+def mechanicalRetryDelaySec (kind : String) : Nat :=
+  if kind == "providerStall" then 180 else 0
+
+theorem mechanicalRetryDelaySec_providerStall :
+    mechanicalRetryDelaySec "providerStall" = 180 := rfl
+
+theorem mechanicalRetryDelaySec_other :
+    mechanicalRetryDelaySec "runFailed" = 0 := rfl
+
 /-- Number of consecutive `setupStep` exit-124 timeouts on a worker host before the steward auto-drains it. -/
 def hostSetupTimeoutThreshold : Nat := 3
 
@@ -2151,7 +2162,11 @@ def sendPlanTaskNext {m : Type → Type} [Monad m] (p : Ports m) (wi : WakeInput
     (already a `-part-` decomposition child or single-file) and must escalate to the owner. -/
 def blockedAfterRetryAskToRow (ctx : StewardAskPersist.AskContext) (itm : ItemMeta) (blockKind : String) :
     StewardAskPersist.AskPersistRow :=
-  let tkey := s!"steward:{ctx.projectId}:blocked_after_retry:{itm.entry.id}"
+  let tkey :=
+    if blockKind == "providerStall" then
+      s!"steward:{ctx.projectId}:blocked_after_retry:providerStall"
+    else
+      s!"steward:{ctx.projectId}:blocked_after_retry:{itm.entry.id}"
   let aid := uuidFromTag s!"ask:{ctx.projectId}:{tkey}"
   let reasonNote :=
     if isDecompositionChild itm.entry.id then "already a decomposition child (-part-)"
@@ -2450,7 +2465,7 @@ def syncOutcomesAndHeal {m : Type → Type} [Monad m] (p : Ports m) (wi : WakeIn
                   (allLanded.map (·.id))
                 let excludedHosts := if r.host.isEmpty then [] else [r.host]
                 let body := encodePoolBody wi newItemId retrySlug itm.entry.title itm.entry.files itm.entry.deps itm.entry.priority itm.goalSlug itm.initiativeSlug wi.wake.steward (some r.id) landedIds excludedHosts
-                match ← p.sendPool wi.poolQueue retrySlug body.compress 0 with
+                match ← p.sendPool wi.poolQueue retrySlug body.compress (mechanicalRetryDelaySec r.kind) with
                 | .error e => pure (.error (e.message, e.exit))
                 | .ok _ => syncOutcomesAndHeal p wi items allBlocked allLanded cursor rest (healed ++ [retrySlug])
             else syncOutcomesAndHeal p wi items allBlocked allLanded cursor rest healed
