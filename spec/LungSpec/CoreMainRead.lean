@@ -394,6 +394,7 @@ structure CoreMainHooks (m : Type → Type) (Wiring Jr Vars Setup Env ReportRef 
   runLogin         : String → m Unit
   runImportPi      : String → String → m Unit
   runAuthStatus    : String → m (Option String)
+  runAcp           : m UInt32
 
 /-- Hook-bundled `lung-agent --recover JOURNAL`. -/
 def recoverH {m : Type → Type} [Monad m] {Wiring Jr Vars Setup Env ReportRef : Type}
@@ -581,6 +582,7 @@ def runH {m : Type → Type} [Monad m] {Wiring Jr Vars Setup Env ReportRef : Typ
   if let some prof := p.login then h.runLogin prof
   if let some (prof, path) := p.importPi then h.runImportPi prof path
   if let some prof := p.authStatus then out := CliPlan.authStatusSay prof (← h.runAuthStatus prof)
+  if let some () := p.acp then return ← h.runAcp
   emitM h.println h.eprintln out
 
 /-! ### Hook-bundle theorems and non-vacuity witnesses (`CoreMainHooks`) -/
@@ -750,7 +752,8 @@ private def sampleCoreMainHooks
     runWatch := fun _ _ _ => 0
     runLogin := fun _ => ()
     runImportPi := fun _ _ => ()
-    runAuthStatus := fun _ => none }
+    runAuthStatus := fun _ => none
+    runAcp := 0 }
 
 #guard Id.run (recoverH (sampleCoreMainHooks (mem := .error "bad mem")) "j") == 2
 #guard Id.run (runPromptH (sampleCoreMainHooks (lim := .error "bad lim")) "hi") == 2
@@ -850,7 +853,8 @@ def mkCoreMainHooks {m : Type → Type} [Monad m]
     (runLogin : String → m Unit)
     (runImportPi : String → String → m Unit)
     (loadCopilot : String → m (Option Login))
-    (loginToString : Login → String) :
+    (loginToString : Login → String)
+    (runAcp : m UInt32 := pure 0) :
     CoreMainHooks m Wiring Jr Vars Setup Env ReportRef where
   println := println
   eprintln := eprintln
@@ -922,6 +926,7 @@ def mkCoreMainHooks {m : Type → Type} [Monad m]
   runLogin := runLogin
   runImportPi := runImportPi
   runAuthStatus := fun prof => do pure ((← loadCopilot prof).map loginToString)
+  runAcp := runAcp
 
 /-! ### Theorems and non-vacuity witnesses for `closeFileM`, `reviewJournalM`, `watchM`, and `mkCoreMainHooks` -/
 
@@ -1595,7 +1600,8 @@ def ioCoreMainHooks
     (runLogin : String → IO Unit)
     (runImportPi : String → String → IO Unit)
     (loadCopilot : String → IO (Option Login))
-    (loginToString : Login → String) :
+    (loginToString : Login → String)
+    (runAcp : IO UInt32 := pure 0) :
     CoreMainHooks IO Wiring Jr Vars Setup Env (IO.Ref (Option String)) :=
   mkCoreMainHooks
     IO.println IO.eprintln (fun k => (IO.getEnv k : IO (Option String))) ioReadWhole
@@ -1615,7 +1621,7 @@ def ioCoreMainHooks
     (@ioCloseJournal Jr openReadOnly closeFenced appendJournal releaseJournal)
     runJudge runRoute lsRows retireInst stopInst stopAllInst
     (@watchM IO _ listInstances (@ioReadJournal openReadOnly))
-    runLogin runImportPi loadCopilot loginToString
+    runLogin runImportPi loadCopilot loginToString runAcp
 
 /-- Run `lung-agent ARGS` in `IO` via `runH` and `finally leaving.set true`. -/
 def ioMain {Wiring Jr Vars Setup Env ReportRef : Type}

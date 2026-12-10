@@ -123,12 +123,13 @@ inductive Command
   | stopAll (dir : Option String)          -- `stop-all [CHIEF_DIR]`: the owner's stop to every unretired running member below the directory
   | watch (arg : String) (from_ : Nat)
   | auth (v : AuthVerb)
+  | acp                            -- `--acp`: serve ACP v1 JSON-RPC 2.0 over stdio
   | version
   | usage (u : Usage)
 
 /-- The words that open a command; any other first word is the prompt of a run. -/
 def verbs : List String :=
-  ["--recover", "models", "limits", "verify-journal", "usage", "outcome", "round-end", "chat-events", "review", "close", "--continue", "judge", "route", "ls", "retire", "stop", "stop-all", "watch", "auth", "--version"]
+  ["--recover", "models", "limits", "verify-journal", "usage", "outcome", "round-end", "chat-events", "review", "close", "--continue", "judge", "route", "ls", "retire", "stop", "stop-all", "watch", "auth", "--acp", "--version"]
 
 def parseAuth (r : List String) : Command :=
   match r.getD 0 "" with
@@ -191,6 +192,7 @@ def parseVerb (w : String) (r : List String) : Command :=
   | "stop-all" => .stopAll r.head?
   | "watch" => parseWatch r
   | "auth" => parseAuth r
+  | "--acp" => .acp
   | "--version" => .version
   | _ => .run w
 
@@ -444,6 +446,7 @@ def Command.render : Command → List String
   | .stopAll d => "stop-all" :: d.toList
   | .watch a n => ["watch", a, Nat.repr n]
   | .auth v => ["auth", v.word]
+  | .acp => ["--acp"]
   | .version => ["--version"]
   | .usage .stop => ["stop"]
   | .usage .auth => ["auth"]
@@ -487,6 +490,7 @@ theorem parse_render (c : Command) (h : c.Canonical) : parse c.render = c := by
   | stopAll d => cases d <;> rfl
   | watch a n => simp [Command.render, parse, parseVerb, parseWatch, Nat.toNat?_repr]
   | auth v => cases v <;> rfl
+  | acp => rfl
   | version => rfl
   | usage u => cases u <;> rfl
 

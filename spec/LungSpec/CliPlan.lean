@@ -67,12 +67,14 @@ structure Plan where
   login      : Option String := none
   importPi   : Option (String × String) := none
   authStatus : Option String := none
+  acp        : Option Unit := none
 
 /-- How many effects the plan asks for. -/
 def Plan.asks (p : Plan) : Nat :=
   p.recover.isSome.toNat + p.prompt.isSome.toNat + p.models.isSome.toNat + p.limits.isSome.toNat + p.verify.isSome.toNat + p.numbers.isSome.toNat + p.outcome.isSome.toNat + p.roundEnd.isSome.toNat + p.chatEvents.isSome.toNat + p.review.isSome.toNat + p.judge.isSome.toNat + p.route.isSome.toNat + p.ls.isSome.toNat +
   p.retire.isSome.toNat + p.stop.isSome.toNat + p.stopAll.isSome.toNat + p.watch.isSome.toNat + p.login.isSome.toNat + p.importPi.isSome.toNat + p.authStatus.isSome.toNat +
-  p.close.isSome.toNat + p.closeOf.isSome.toNat + p.cont.isSome.toNat + p.contFile.isSome.toNat
+  p.close.isSome.toNat + p.closeOf.isSome.toNat + p.cont.isSome.toNat + p.contFile.isSome.toNat +
+  p.acp.isSome.toNat
 
 /-! ### The words -/
 
@@ -245,6 +247,7 @@ def plan (x : Ctx) : Command → Plan
   | .auth .login => { login := some x.prof }
   | .auth .importPi => { importPi := some (x.prof, x.piAuth), said := importPiSay x.prof }
   | .auth .status => { authStatus := some x.prof }
+  | .acp => { acp := some () }
   | .version => { said := { out := [versionLine] } }
   | .usage u => { said := usageSay u }
 
@@ -331,5 +334,17 @@ theorem plan_route (x : Ctx) (f : String) :
 /-- **`route` is the command's own effect, and its file is the one parsed.** -/
 theorem plan_route_iff (x : Ctx) (c : Command) (f : String) : (plan x c).route = some f ↔ c = .routeCommand f := by
   cases c <;> simp [plan] <;> (try rename_i v; cases v) <;> simp
+
+/-- **`--acp` asks for one effect (`acp = some ()`) and prints nothing up front.** -/
+theorem plan_acp (x : Ctx) :
+    (plan x .acp).asks = 1 ∧ (plan x .acp).acp = some () ∧
+      (plan x .acp).said = ({} : Plan).said :=
+  ⟨rfl, rfl, rfl⟩
+
+/-- **`--acp` is the command's own effect.** -/
+theorem plan_acp_iff (x : Ctx) (c : Command) : (plan x c).acp = some () ↔ c = .acp := by
+  cases c <;> simp [plan] <;> (try rename_i v; cases v) <;> simp
+
+example : Cli.parse Cli.Command.acp.render = .acp := Cli.parse_render _ trivial
 
 end LungSpec.CliPlan
