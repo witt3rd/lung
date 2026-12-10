@@ -35,7 +35,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 
 # Install pinned Lean 4.35.0 release tarball into /opt/lean
 RUN set -eu; \
-    url="https://releases.lean-lang.org/lean/${LEAN_VERSION}/lean-${LEAN_VERSION#v}-linux.tar.zst"; \
+    url="https://github.com/leanprover/lean4/releases/download/${LEAN_VERSION}/lean-${LEAN_VERSION#v}-linux.tar.zst"; \
     curl -fsSL "$url" -o /tmp/lean.tar.zst; \
     if [ -n "${LEAN_SHA256}" ]; then \
       echo "${LEAN_SHA256}  /tmp/lean.tar.zst" | sha256sum -c -; \
