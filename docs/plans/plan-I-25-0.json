@@ -1,0 +1,78 @@
+{
+  "initiative_id": "a039ff1a-7d74-49e0-95dc-b5f8cf53b453",
+  "initiative_slug": "I-25",
+  "assessment": {
+    "current_state": "Migration 0054 (public.lung_steward_submit_plan) and StewardRun.importLandedPlans (inline body.plan support via StewardPlanSubmit) are landed on main, and scripts/test_steward_plan_submit.sh verifies lung-steward importing inline body.plan. However, the producer side still goes through git commit + land-direct: StewardRun.encodePlanPoolBody / encodeDecomposePlanPoolBody still instruct plan_wave workers to write docs/plans/<taskId>.json; WorkItem.decode does not carry task_kind; WorkSteps / WorkPlan / WorkSpec / RunSpecRead / OrchestrateMainRead / OrchestrateAgentRead do not propagate task_kind or a direct-DB plan submission path; and WorkMain / OrchestrateMain still run git commit + land-direct on every plan_wave instead of submitting the plan JSON directly to public.lung_steward_submit_plan and attaching body.plan to the outcome.",
+    "rationale": "Per AGENTS.md (spec-first, branch-by-abstraction per decision 0081, lean4-vbm line-1 module, zero sorry/axiom, all state in Postgres per decision 0080), we decompose I-25 into a wide 2-deliverable vertical-slice DAG (depth <= 2): Deliverable 1 (spec/LungSpec/PlanWaveSubmit.lean + WorkItem/WorkPlan/WorkSpec/OrchestrateMainRead/WorkMain) adds typed task_kind + direct-DB plan submission for plan_wave in WorkMain/OrchestrateMain (skipping git commit and land-direct, calling public.lung_steward_submit_plan via psql or forwarding body.plan); Deliverable 2 (StewardRun.lean prompt/encoding update + offline boundary test) updates encodePlanPoolBody/encodeDecomposePlanPoolBody to instruct plan_wave workers to submit DB-only plans without docs/plans/*.json churn, and adds an offline process-boundary test verifying WorkMain + OrchestrateMain skip land-direct and submit to public.lung_steward_submit_plan.",
+    "priorities": "P0: (1) i25-plan-wave-submit-spec (unwired spec/LungSpec/PlanWaveSubmit.lean for direct-DB plan_wave submission and outcome body.plan payload); (2) i25-work-item-task-kind-spec (propagate optional task_kind in WorkItem/WorkPlan/WorkSpec); (3) i25-orchestrate-skip-land-spec (propagate task_kind / directPlanSubmit mode in OrchestrateMainRead/OrchestrateAgentRead so plan_wave skips git commit & land-direct); (4) i25-wire-work-orchestrate-plan-wave (wire PlanWaveSubmit into impl/Lung/WorkMain.lean and impl/Lung/OrchestrateMain.lean); (5) i25-steward-db-only-plan-prompt (update StewardRun.lean encodePlanPoolBody/encodeDecomposePlanPoolBody for DB-only plan_wave); (6) i25-test-db-only-plan-wave (offline scratch-Postgres boundary test verifying plan_wave skips land-direct and submits to public.lung_steward_submit_plan).",
+    "risks": "WorkItem.decode, WorkPlan.planWith, and StewardRun.decode_encodePlanPoolBody have existing seam proofs and differential checks (WorkItemCheck, WorkSpecCheck, test_work.sh, test_steward_autonomy.sh) that must keep passing; keeping task_kind optional (none by default) preserves backward compatibility for all non-plan_wave items while enabling fail-closed DB-only submission when task_kind = \"plan_wave\"."
+  },
+  "items": [
+    {
+      "slug": "i25-plan-wave-submit-spec",
+      "title": "DB-only plan waves (I-25): add unwired spec/LungSpec/PlanWaveSubmit.lean for direct-DB plan_wave submission and outcome body.plan",
+      "files": [
+        "spec/LungSpec/PlanWaveSubmit.lean"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i25-work-item-task-kind-spec",
+      "title": "DB-only plan waves (I-25): propagate optional task_kind through WorkItem, WorkPlan, and WorkSpec",
+      "files": [
+        "spec/LungSpec/WorkItem.lean",
+        "spec/LungSpec/WorkPlan.lean",
+        "spec/LungSpec/WorkSpec.lean"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i25-orchestrate-skip-land-spec",
+      "title": "DB-only plan waves (I-25): add task_kind / directPlanSubmit mode in OrchestrateMainRead and OrchestrateAgentRead to skip git commit and land-direct",
+      "files": [
+        "spec/LungSpec/OrchestrateMainRead.lean",
+        "spec/LungSpec/OrchestrateAgentRead.lean"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i25-steward-db-only-plan-prompt",
+      "title": "DB-only plan waves (I-25): update encodePlanPoolBody and encodeDecomposePlanPoolBody in StewardRun.lean for DB-only plan submission",
+      "files": [
+        "spec/LungSpec/StewardRun.lean"
+      ],
+      "deps": [],
+      "priority": 1
+    },
+    {
+      "slug": "i25-wire-work-orchestrate-plan-wave",
+      "title": "DB-only plan waves (I-25): wire direct-DB public.lung_steward_submit_plan and skip-land into impl/Lung/WorkMain.lean and impl/Lung/OrchestrateMain.lean",
+      "files": [
+        "impl/Lung/WorkMain.lean",
+        "impl/Lung/OrchestrateMain.lean"
+      ],
+      "deps": [
+        "i25-plan-wave-submit-spec",
+        "i25-work-item-task-kind-spec",
+        "i25-orchestrate-skip-land-spec"
+      ],
+      "priority": 0
+    },
+    {
+      "slug": "i25-test-db-only-plan-wave",
+      "title": "DB-only plan waves (I-25): add offline scratch-Postgres boundary test scripts/test_db_only_plan_wave.sh",
+      "files": [
+        "scripts/test_db_only_plan_wave.sh",
+        "scripts/tests-map.txt"
+      ],
+      "deps": [
+        "i25-wire-work-orchestrate-plan-wave",
+        "i25-steward-db-only-plan-prompt"
+      ],
+      "priority": 0
+    }
+  ]
+}
