@@ -193,7 +193,7 @@ theorem json_router (r : Routed) :
         = .ok (LeanJson.Compat.Json.str (RouteRun.sourceName r.classSource)) ∧
       (RouteOf.json (.router r)).getObjVal? "routeLevelSource"
         = .ok (LeanJson.Compat.Json.str (RouteRun.sourceName r.levelSource)) :=
-  by simp [RouteOf.json, LeanJson.Compat.Json.mkObj, LeanJson.Compat.Json.getObjVal?,
+  by simp +decide [RouteOf.json, LeanJson.Compat.Json.mkObj, LeanJson.Compat.Json.getObjVal?,
     LeanJson.Compat.SMap.ofList, LeanJson.Compat.SMap.insert, LeanJson.Compat.SMap.get?,
     LeanJson.Compat.SMap.insertEntry, LeanJson.Compat.SMap.lookup, LeanJson.Compat.SMap.empty,
     pure, Except.pure]
@@ -206,7 +206,7 @@ theorem json_configured (m : String) (v : Option String) :
       (RouteOf.json (.configured m v)).getObjVal? "routeModel" = .ok (LeanJson.Compat.Json.str m) ∧
       (RouteOf.json (.configured m v)).getObjVal? "routeClassSource" = .ok (LeanJson.Compat.Json.str "default") ∧
       (RouteOf.json (.configured m v)).getObjVal? "routeLevelSource" = .ok (LeanJson.Compat.Json.str "default") :=
-  by simp [RouteOf.json, LeanJson.Compat.Json.mkObj, LeanJson.Compat.Json.getObjVal?,
+  by simp +decide [RouteOf.json, LeanJson.Compat.Json.mkObj, LeanJson.Compat.Json.getObjVal?,
     LeanJson.Compat.SMap.ofList, LeanJson.Compat.SMap.insert, LeanJson.Compat.SMap.get?,
     LeanJson.Compat.SMap.insertEntry, LeanJson.Compat.SMap.lookup, LeanJson.Compat.SMap.empty,
     pure, Except.pure]

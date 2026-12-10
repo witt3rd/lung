@@ -609,39 +609,39 @@ theorem json_roundtrip_scopeKind (k : ScopeKind) :
 
 theorem json_roundtrip_scopeEdge (e : ScopeEdge) :
     (fromJson? (toJson e) : Except String ScopeEdge) = .ok e := by
-  cases e; simp [toJson, fromJson?, Json.getObjValAs?, Json.getObjValD, Json.getObjVal?,
+  cases e; simp +decide [toJson, fromJson?, Json.getObjValAs?, Json.getObjValD, Json.getObjVal?,
     Json.mkObj, SMap.ofList, SMap.insert, SMap.empty, SMap.insertEntry, SMap.get?, SMap.lookup,
     Json.getStr?, pure, Except.pure, bind, Except.bind, Except.toOption, Option.getD]
 
 theorem json_roundtrip_objective (o : Objective) :
     (fromJson? (toJson o) : Except String Objective) = .ok o := by
-  cases o; simp [toJson, fromJson?, Json.getObjValAs?, Json.getObjValD, Json.getObjVal?,
+  cases o; simp +decide [toJson, fromJson?, Json.getObjValAs?, Json.getObjValD, Json.getObjVal?,
     Json.mkObj, SMap.ofList, SMap.insert, SMap.empty, SMap.insertEntry, SMap.get?, SMap.lookup,
     Json.getStr?, Json.getNat?, JsonNumber.fromNat, pure, Except.pure, bind, Except.bind, Except.toOption, Option.getD]; rfl
 
 theorem json_roundtrip_objectiveLink (l : ObjectiveLink) :
     (fromJson? (toJson l) : Except String ObjectiveLink) = .ok l := by
-  cases l; simp [toJson, fromJson?, Json.getObjValAs?, Json.getObjValD, Json.getObjVal?,
+  cases l; simp +decide [toJson, fromJson?, Json.getObjValAs?, Json.getObjValD, Json.getObjVal?,
     Json.mkObj, SMap.ofList, SMap.insert, SMap.empty, SMap.insertEntry, SMap.get?, SMap.lookup,
     Json.getStr?, pure, Except.pure, bind, Except.bind, Except.toOption, Option.getD]
 
 theorem json_roundtrip_scopeActivity (a : ScopeActivity) :
     (fromJson? (toJson a) : Except String ScopeActivity) = .ok a := by
-  cases a; simp [toJson, fromJson?, Json.getObjValAs?, Json.getObjValD, Json.getObjVal?,
+  cases a; simp +decide [toJson, fromJson?, Json.getObjValAs?, Json.getObjValD, Json.getObjVal?,
     Json.mkObj, SMap.ofList, SMap.insert, SMap.empty, SMap.insertEntry, SMap.get?, SMap.lookup,
     Json.getStr?, Json.getNat?, JsonNumber.fromNat, pure, Except.pure, bind, Except.bind,
     Except.toOption, Option.getD]; rfl
 
 theorem json_roundtrip_scopeRollup (r : ScopeRollup) :
     (fromJson? (toJson r) : Except String ScopeRollup) = .ok r := by
-  cases r; simp [toJson, fromJson?, Json.getObjValAs?, Json.getObjValD, Json.getObjVal?,
+  cases r; simp +decide [toJson, fromJson?, Json.getObjValAs?, Json.getObjValD, Json.getObjVal?,
     Json.mkObj, SMap.ofList, SMap.insert, SMap.empty, SMap.insertEntry, SMap.get?, SMap.lookup,
     Json.getStr?, Json.getNat?, JsonNumber.fromNat, pure, Except.pure, bind, Except.bind,
     Except.toOption, Option.getD]; rfl
 
 theorem json_roundtrip_smell (s : Smell) :
     (fromJson? (toJson s) : Except String Smell) = .ok s := by
-  cases s <;> simp [toJson, fromJson?, Json.getObjValAs?, Json.getObjValD, Json.getObjVal?,
+  cases s <;> simp +decide [toJson, fromJson?, Json.getObjValAs?, Json.getObjValD, Json.getObjVal?,
     Json.mkObj, SMap.ofList, SMap.insert, SMap.empty, SMap.insertEntry, SMap.get?, SMap.lookup,
     Json.getStr?, pure, Except.pure, bind, Except.bind, Except.toOption, Option.getD]
 

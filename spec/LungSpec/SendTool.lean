@@ -130,7 +130,7 @@ theorem raw_mem (l : List (String × Json)) (nd : (l.map Prod.fst).Nodup) (k : S
 
 private theorem lookup_insertEntry_ne {α : Type} {k k' : String} {v : α} (hne : k ≠ k') :
     ∀ l : List (String × α), SMap.lookup k (SMap.insertEntry k' v l) = SMap.lookup k l
-  | [] => by simp [SMap.insertEntry, SMap.lookup, hne]
+  | [] => by simp +decide [SMap.insertEntry, SMap.lookup, hne]
   | (k'', v'') :: t => by
     unfold SMap.insertEntry
     split
@@ -526,7 +526,7 @@ theorem outcomeText_carries_reason (kind tag reason sha : String) :
     (∃ pre, outcomeText kind (Json.mkObj [("outcome", Json.str tag), ("reason", Json.str reason)]) = pre ++ (", reason: " ++ reason)) ∧
     (∃ pre, outcomeText kind (Json.mkObj [("outcome", Json.str tag), ("landedSha", Json.str sha), ("reason", Json.str reason)]) = pre ++ (", reason: " ++ reason)) := by
   refine ⟨⟨"outcome: " ++ tag ++ ", kind: " ++ kind, ?_⟩, ⟨"outcome: " ++ tag ++ ", kind: " ++ kind ++ ", landed: " ++ sha, ?_⟩⟩ <;>
-    simp [outcomeText, strField, WorkItem.raw, Json.mkObj, SMap.ofList, SMap.insert, SMap.insertEntry, SMap.empty,
+    simp +decide [outcomeText, strField, WorkItem.raw, Json.mkObj, SMap.ofList, SMap.insert, SMap.insertEntry, SMap.empty,
       Json.getObjVal?, SMap.get?, SMap.lookup, Except.toOption, pure, Except.pure, throw, throwThe, MonadExceptOf.throw,
       String.append_assoc]
 

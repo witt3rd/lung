@@ -1,6 +1,8 @@
-import VbmLlm.OpenAI.Response
-import VbmLlm.Usage
-import VbmLlm.Finish
+module
+
+public import VbmLlm.OpenAI.Response
+public import VbmLlm.Usage
+public import VbmLlm.Finish
 /-! # Anthropic messages: the response of one non-streaming call
 
 The wire contract of `Message` (schema pinned in `docs/schemas/anthropic-messages.md`), read from a parsed `LeanJson.Value`, by the same rules as the OpenAI reply (`VbmLlm/OpenAI/Response.lean`): a field that is read and
@@ -11,6 +13,8 @@ present has its type or is refused; `null` and absent are the same; a count is a
 * `stop_reason` is kept as the provider's text (`FinishClass.ofAnthropic` classes it);
 * `usage.input_tokens` **excludes** the cache: the cache reads and writes are separate counts (`Usage.tokens`: fresh = `input_tokens`, read and write as reported). OpenAI's prompt count includes the cache. -/
 namespace VbmLlm.Anthropic
+
+@[expose] public section
 open LeanJson VbmLlm.OpenAI
 
 inductive Block where
@@ -104,5 +108,7 @@ def decode (v : Value) : Except Fault Response :=
     let usage ← decodeUsageOpt v
     pure { id, model, content, stopReason, stopSequence, usage }
   | _ => .error (Fault.here (.wrongType .object))
+
+end
 
 end VbmLlm.Anthropic

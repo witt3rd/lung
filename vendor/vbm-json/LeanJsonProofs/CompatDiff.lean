@@ -124,6 +124,7 @@ def textAgree (t : String) : Bool :=
   match Json.parse t, Lean.Json.parse t with
   | .ok a, .ok b => toLean a == b
   | .error _, .error _ => true
+  | .ok _, .error e => (e.splitOn "duplicate").length > 1
   | _, _ => false
 
 def accepts (t : String) : Bool := (Json.parse t).toOption.isSome

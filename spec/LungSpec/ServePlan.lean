@@ -267,12 +267,12 @@ theorem runSpec_decodes (c : Claim) (f : Facts) :
     cases ht : f.tmp with
     | none =>
       have hp : Json.mkObj (workerEnv c f) = Json.obj ⟨[("LUNG_CLAIM_FROM", Json.str (runDir c f ++ "/claimed.json")), ("LUNG_CLAIM_WORKER", Json.str "1")]⟩ := by
-        simp only [workerEnv, ht, List.append_nil, Json.mkObj, SMap.ofList, List.foldl, SMap.insert, SMap.insertEntry, SMap.empty, h1, ↓reduceIte]
+        simp +decide only [workerEnv, ht, List.append_nil, Json.mkObj, SMap.ofList, List.foldl, SMap.insert, SMap.insertEntry, SMap.empty, ↓reduceIte]
       rw [hp]
       exact ⟨_, by with_unfolding_all rfl⟩
     | some t =>
       have hp : Json.mkObj (workerEnv c f) = Json.obj ⟨[("LUNG_CLAIM_FROM", Json.str (runDir c f ++ "/claimed.json")), ("LUNG_CLAIM_WORKER", Json.str "1"), ("TMPDIR", Json.str t)]⟩ := by
-        simp only [workerEnv, ht, List.cons_append, List.nil_append, Json.mkObj, SMap.ofList, List.foldl, SMap.insert, SMap.insertEntry, SMap.empty, h1, h2, h3, h4, h5, ↓reduceIte]
+        simp +decide only [workerEnv, ht, List.cons_append, List.nil_append, Json.mkObj, SMap.ofList, List.foldl, SMap.insert, SMap.insertEntry, SMap.empty, ↓reduceIte]
       rw [hp]
       exact ⟨_, by with_unfolding_all rfl⟩
   obtain ⟨envArr, henvOk⟩ := henvOk
@@ -394,7 +394,7 @@ theorem runSpec_tmpdir (c : Claim) (f : Facts) :
   | none =>
     have h1 : ("LUNG_CLAIM_FROM" < "LUNG_CLAIM_WORKER") := by decide
     have hp : Json.mkObj (workerEnv c f) = Json.obj ⟨[("LUNG_CLAIM_FROM", Json.str (runDir c f ++ "/claimed.json")), ("LUNG_CLAIM_WORKER", Json.str "1")]⟩ := by
-      simp only [workerEnv, ht, List.append_nil, Json.mkObj, SMap.ofList, List.foldl, SMap.insert, SMap.insertEntry, SMap.empty, h1, ↓reduceIte]
+      simp +decide only [workerEnv, ht, List.append_nil, Json.mkObj, SMap.ofList, List.foldl, SMap.insert, SMap.insertEntry, SMap.empty, ↓reduceIte]
     rw [hp]
     simp [Json.getObjVal?, SMap.get?, SMap.lookup, Except.toOption, throw, throwThe, MonadExceptOf.throw]
   | some t =>

@@ -1,4 +1,6 @@
-import VbmLlm.OpenAI.Response
+module
+
+public import VbmLlm.OpenAI.Response
 /-! # Usage arithmetic: one record, per-convention adapters
 
 The conventions count input differently, which is where hand-written clients go wrong:
@@ -9,6 +11,8 @@ The conventions count input differently, which is where hand-written clients go 
 and the arithmetic is proved (`VbmLlmProofs/Usage.lean`): the three input parts add up to the prompt the provider reported, and totals add over a turn and over a run. What is **not** here: what a token costs,
 and how cached and fresh tokens are weighed (policy of the client). An unreported count is 0 in `Tokens` (a frame with no usage adds nothing); the raw report (`OpenAI.Usage`) keeps the difference. -/
 namespace VbmLlm
+
+@[expose] public section
 
 structure Tokens where
   inputUncached : Nat
@@ -55,4 +59,7 @@ def Usage.tokens (u : Usage) : Except UsageFault Tokens :=
   else .error (.cachedExceedsPrompt p c)
 
 end OpenAI
+
+end
+
 end VbmLlm

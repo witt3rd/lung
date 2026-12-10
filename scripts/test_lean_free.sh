@@ -20,7 +20,8 @@ lake env lean --run scripts/ClosureGate.lean --lean-free-selftest > "$T/selftest
 }
 grep -q 'lean-free selftest ok' "$T/selftest.out" && ran_case || fail "unexpected --lean-free-selftest output: $(cat "$T/selftest.out")"
 
-# 2. Lean-free executable roots
+# 2. Lean-free executable roots (ensure Lung.Skeleton is freshly built for the active Lean toolchain)
+lake build Lung.Skeleton >/dev/null
 ROOTS=(Lung.Skeleton Lung.ProtectedExe Lung.JudgeReportExe Lung.TelemetryExe Lung.WorkExe Lung.ServeExe Lung.DispatchExe Lung.QueueExe Lung.CoreMain)
 lake env lean --run scripts/ClosureGate.lean --lean-free "${ROOTS[@]}" > "$T/roots.out" 2>&1 || {
   cat "$T/roots.out" >&2

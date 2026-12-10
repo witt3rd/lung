@@ -318,8 +318,7 @@ example :
       (fun k => if k = imageVar then some "img1" else some "c1")
       (7 : UInt32) (fun p => p) prof "r1" "worker"
     out.map (·.path) = some (some "/s/r1.jsonl") := by
-  simp [openM, openPlanM, Cfg.ofProfile, Json.getObjVal?, Json.mkObj, SMap.ofList, SMap.insert, SMap.insertEntry, SMap.empty, SMap.get?, SMap.lookup, commitDir, WorkSteps.repoPath, WorkSteps.strKey, mkSpoolPlan, openPlan, Cfg.file, pure, Except.pure]
-  decide +kernel
+  simp +decide [openM, openPlanM, Cfg.ofProfile, Json.getObjVal?, Json.mkObj, SMap.ofList, SMap.insert, SMap.insertEntry, SMap.empty, SMap.get?, SMap.lookup, commitDir, mkSpoolPlan, openPlan, Cfg.file, pure, Except.pure]
 
 theorem writeM_existed {m : Type → Type} [Monad m] [LawfulMonad m]
     (ofExceptPath : Except IO.Error String → m String)

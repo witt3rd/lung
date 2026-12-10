@@ -15,7 +15,7 @@ structure SMap (α : Type) where
   entries : List (String × α)
 
 /-- Keys strictly increasing in `String` order: sorted and unique. -/
-def SMap.WF {α : Type} (m : SMap α) : Prop := m.entries.Pairwise (fun a b => a.1 < b.1)
+def SMap.WF {α : Type} (m : SMap α) : Prop := m.entries.Pairwise (fun a b => a.1.toList < b.1.toList)
 
 namespace SMap
 
@@ -25,7 +25,7 @@ variable {α β : Type}
 def insertEntry (k : String) (v : α) : List (String × α) → List (String × α)
   | [] => [(k, v)]
   | (k', v') :: t =>
-    if k < k' then (k, v) :: (k', v') :: t
+    if k.toList < k'.toList then (k, v) :: (k', v') :: t
     else if k = k' then (k, v) :: t
     else (k', v') :: insertEntry k v t
 
@@ -43,7 +43,7 @@ theorem mem_insertEntry {k : String} {v : α} {x : String × α} :
         · rcases mem_insertEntry h with h | h <;> simp [h]
 
 theorem insertEntry_sorted (k : String) (v : α) :
-    ∀ {l : List (String × α)}, l.Pairwise (fun a b => a.1 < b.1) → (insertEntry k v l).Pairwise (fun a b => a.1 < b.1)
+    ∀ {l : List (String × α)}, l.Pairwise (fun a b => a.1.toList < b.1.toList) → (insertEntry k v l).Pairwise (fun a b => a.1.toList < b.1.toList)
   | [], _ => by simp [insertEntry]
   | (k', v') :: t, h => by
     rw [List.pairwise_cons] at h
@@ -56,13 +56,14 @@ theorem insertEntry_sorted (k : String) (v : α) :
       simp only [List.mem_cons] at hb
       rcases hb with rfl | hb
       · exact hk
-      · exact String.lt_trans hk (h.1 b hb)
+      · exact Std.lt_trans hk (h.1 b hb)
     · split
       · rename_i _ he; subst he
         rw [List.pairwise_cons]
         exact ⟨h.1, h.2⟩
       · rename_i hk he
-        have hlt : k' < k := Std.lt_of_le_of_ne (String.not_lt.1 hk) (Ne.symm he)
+        have hne : k'.toList ≠ k.toList := fun h => he (String.toList_inj.mp h.symm)
+        have hlt : k'.toList < k.toList := Std.lt_of_le_of_ne (Std.not_lt.1 hk) hne
         rw [List.pairwise_cons]
         refine ⟨?_, insertEntry_sorted k v h.2⟩
         intro b hb
@@ -283,7 +284,7 @@ theorem keys_nodup {m : SMap α} (h : m.WF) : m.keys.Nodup := by
     obtain ⟨q, hq, hqk⟩ := List.mem_map.1 hm
     have := h.1 q hq
     rw [hqk] at this
-    exact String.lt_irrefl _ this
+    exact Std.lt_irrefl this
 
 end SMap
 

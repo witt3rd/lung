@@ -1,5 +1,7 @@
-import VbmLlm.Wire
-import VbmLlm.Fault
+module
+
+public import VbmLlm.Wire
+public import VbmLlm.Fault
 /-! # OpenAI chat-completions: the response of one non-streaming call
 
 The wire contract of `CreateChatCompletionResponse` (schema pinned in `docs/schemas/openai-chat.md`), read from a parsed `LeanJson.Value`. **No client behaviour**: nothing here says what to do with a
@@ -22,6 +24,8 @@ Reading rules (the policy, stated once; each is a theorem in `VbmLlmProofs/OpenA
   present; the served **provider** is the reply's `provider` member (OpenRouter names the upstream that served the call): an opaque string, read when present, never looked at;
 * unread fields (`logprobs`, `system_fingerprint`, `created`, `service_tier`, annotations, audio, ...) are ignored. -/
 namespace VbmLlm.OpenAI
+
+@[expose] public section
 open LeanJson
 
 /-- A tool call of an assistant message: the provider's id, the function's name, and its arguments as the text the model wrote. -/
@@ -237,5 +241,7 @@ def decode (v : Value) : Except Fault Response :=
     let provider ← optStr v "provider"
     pure { id, model, choices, usage, provider }
   | _ => .error (Fault.here (.wrongType .object))
+
+end
 
 end VbmLlm.OpenAI

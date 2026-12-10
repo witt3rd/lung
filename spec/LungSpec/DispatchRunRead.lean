@@ -364,26 +364,26 @@ theorem defaultFinishBody_eq (r : Report) (j : Option Json) (w : Nat) :
 /-- `reportJson` sets the `"outcome"` field to `outcomeJson r.outcome` and `"landed"` to `r.landed`. -/
 theorem reportJson_outcome (r : Report) :
     (reportJson r).getObjVal? "outcome" = .ok (outcomeJson r.outcome) := by
-  simp [reportJson, Json.getObjVal?, Json.mkObj, SMap.ofList, SMap.insert, SMap.insertEntry, SMap.empty, SMap.get?, SMap.lookup, pure, Except.pure]
+  simp +decide [reportJson, Json.getObjVal?, Json.mkObj, SMap.ofList, SMap.insert, SMap.insertEntry, SMap.empty, SMap.get?, SMap.lookup, pure, Except.pure]
 
 theorem reportJson_landed_none (o : VbmWork.Outcome) :
     (reportJson ⟨o, none⟩).getObjVal? "landed" = .ok .null := by
-  simp [reportJson, Json.getObjVal?, Json.mkObj, SMap.ofList, SMap.insert, SMap.insertEntry, SMap.empty, SMap.get?, SMap.lookup, pure, Except.pure]
+  simp +decide [reportJson, Json.getObjVal?, Json.mkObj, SMap.ofList, SMap.insert, SMap.insertEntry, SMap.empty, SMap.get?, SMap.lookup, pure, Except.pure]
 
 theorem reportJson_landed_some (o : VbmWork.Outcome) (s : String) :
     (reportJson ⟨o, some s⟩).getObjVal? "landed" = .ok (Json.str s) := by
-  simp [reportJson, Json.getObjVal?, Json.mkObj, SMap.ofList, SMap.insert, SMap.insertEntry, SMap.empty, SMap.get?, SMap.lookup, pure, Except.pure]
+  simp +decide [reportJson, Json.getObjVal?, Json.mkObj, SMap.ofList, SMap.insert, SMap.insertEntry, SMap.empty, SMap.get?, SMap.lookup, pure, Except.pure]
 
 /-- `citationJson` carries the citation's `call` and `span`. -/
 theorem citationJson_fields (c : Citation) :
     (citationJson c).getObjVal? "call" = .ok (Json.str c.call) ∧
     (citationJson c).getObjVal? "span" = .ok (Json.str c.span) := by
-  constructor <;> simp [citationJson, Json.getObjVal?, Json.mkObj, SMap.ofList, SMap.insert, SMap.insertEntry, SMap.empty, SMap.get?, SMap.lookup, pure, Except.pure]
+  constructor <;> simp +decide [citationJson, Json.getObjVal?, Json.mkObj, SMap.ofList, SMap.insert, SMap.insertEntry, SMap.empty, SMap.get?, SMap.lookup, pure, Except.pure]
 
 /-- `outcomeJson` preserves the outcome tag for every constructor. -/
 theorem outcomeJson_tag (o : VbmWork.Outcome) :
     (outcomeJson o).getObjVal? "outcome" = .ok (Json.str o.tag.name) := by
-  cases o <;> simp [outcomeJson, VbmWork.Outcome.tag, VbmWork.Tag.name, Json.getObjVal?, Json.mkObj, SMap.ofList, SMap.insert, SMap.insertEntry, SMap.empty, SMap.get?, SMap.lookup, pure, Except.pure]
+  cases o <;> simp +decide [outcomeJson, VbmWork.Outcome.tag, VbmWork.Tag.name, Json.getObjVal?, Json.mkObj, SMap.ofList, SMap.insert, SMap.insertEntry, SMap.empty, SMap.get?, SMap.lookup, pure, Except.pure]
 
 /-! ### Non-vacuity: concrete runs -/
 

@@ -311,7 +311,7 @@ private theorem getNat_fromNat (n : Nat) :
 theorem decodeTrigger_encodeTrigger (t : HygieneTrigger) :
     decodeTrigger? (Json.mkObj (encodeTrigger t)) = some t := by
   cases t <;>
-    simp [decodeTrigger?, encodeTrigger, getStr?, getNat?,
+    simp +decide [decodeTrigger?, encodeTrigger, getStr?, getNat?,
       Json.mkObj, SMap.ofList, SMap.insert, SMap.insertEntry, SMap.empty,
       Json.getObjVal?, SMap.get?, SMap.lookup, Except.toOption, toJson, getNat_fromNat,
       pure, Except.pure, bind, Option.bind]
@@ -321,7 +321,7 @@ theorem decodeWake_encodeWake (w : HygieneWake) :
     decodeWake? (encodeWake w) = some w ∧ isHygieneWake (encodeWake w) = true := by
   rcases w with ⟨s, p, h, wid, trig, atSec⟩
   cases trig <;>
-    simp [decodeWake?, encodeWake, isHygieneWake, hygieneWakeKind, decodeTrigger?, encodeTrigger,
+    simp +decide [decodeWake?, encodeWake, isHygieneWake, hygieneWakeKind, decodeTrigger?, encodeTrigger,
       getStr?, getNat?, Json.mkObj, SMap.ofList, SMap.insert, SMap.insertEntry, SMap.empty,
       Json.getObjVal?, SMap.get?, SMap.lookup, Except.toOption, toJson, getNat_fromNat,
       pure, Except.pure, bind, Option.bind]

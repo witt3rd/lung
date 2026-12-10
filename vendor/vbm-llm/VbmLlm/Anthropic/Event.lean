@@ -1,5 +1,7 @@
-import VbmLlm.Anthropic.Response
-import VbmLlm.Sse
+module
+
+public import VbmLlm.Anthropic.Response
+public import VbmLlm.Sse
 /-! # Anthropic messages: one streamed event
 
 The wire contract of `RawMessageStreamEvent` (schema pinned in `docs/schemas/anthropic-messages.md`), read from a server-sent event whose data is a JSON object with a `type`. The convention names its
@@ -8,6 +10,8 @@ equal the data's `type` (a mismatch is refused); an event with a data type outsi
 `input_json_delta`, `thinking_delta`, `signature_delta`; any other delta, a citations delta say, is read and ignored) are merged by the fold. Same reading rules as the reply: a present field of the wrong type
 is refused, `null` and absent are the same, a count is a plain natural. -/
 namespace VbmLlm.Anthropic
+
+@[expose] public section
 open LeanJson VbmLlm.OpenAI
 
 /-- A delta of a content block. -/
@@ -88,5 +92,7 @@ def decodeEventData (evType : String) (v : Value) : Except Fault Item :=
     | .ok t => if evType == "" || evType == t then decodeItemOf t v else .error { path := [.key "type"], kind := .unsupported evType }
     | .error e => .error e
   | _ => .error (Fault.here (.wrongType .object))
+
+end
 
 end VbmLlm.Anthropic

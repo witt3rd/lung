@@ -1,5 +1,7 @@
-import VbmLlm.OpenAI.Chunk
-import VbmLlm.Sse
+module
+
+public import VbmLlm.OpenAI.Chunk
+public import VbmLlm.Sse
 /-! # OpenAI chat-completions: folding a stream into one reply
 
 A stream of events folds to **exactly one outcome**; the outcome is never a silent guess:
@@ -14,6 +16,8 @@ Merge rules (the contract, proved in `VbmLlmProofs/OpenAI/Stream.lean`): the fir
 A tool-call fragment with no `index` is a fault unless the policy reads it as 0 (`Policy.missingIndexIsZero`, off by default: the schema requires it). An event with a type other than the default, or one
 that follows the sentinel, is a fault. An event with empty data is ignored. A completed tool call with no `id` or no `name` is a fault, and so is a sentinel that follows no choice at all: a `complete` reply always has a choice, as the single-shot decode requires. -/
 namespace VbmLlm.OpenAI
+
+@[expose] public section
 open LeanJson
 
 structure Policy where
@@ -203,5 +207,7 @@ def decodeItem (parse : String → Option Value) (i : Nat) (e : Event) : Except 
 /-- **Fold a stream of events.** `parse` is the pinned parser's `LeanJson.parseFast` on the data's bytes (a parameter so the fold stays a pure function of what it is given). -/
 def foldEvents (pol : Policy) (parse : String → Option Value) (es : List Event) : Except StreamFault Outcome :=
   foldWith pol (decodeItem parse) es 0 State.empty
+
+end
 
 end VbmLlm.OpenAI

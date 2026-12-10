@@ -47,7 +47,7 @@ def closingTier (openInIni : Nat) : Nat :=
 
 /-- Strict total order on items within the same initiative: `(itemPriority, id)`. -/
 def itemLt (a b : SchedItem) : Bool :=
-  a.itemPriority < b.itemPriority || (a.itemPriority == b.itemPriority && a.id < b.id)
+  a.itemPriority < b.itemPriority || (a.itemPriority == b.itemPriority && a.id.toList < b.id.toList)
 
 /-- Rank (`0, 1, 2, ...`) of `item` among the candidate items of its own initiative:
     the number of other candidate items in the same initiative strictly before `item` by `(itemPriority, id)`. -/

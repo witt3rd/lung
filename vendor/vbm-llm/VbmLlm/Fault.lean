@@ -1,8 +1,12 @@
+module
+
 /-! # Typed refusals: where a reply is malformed, and how
 
 A decoder never guesses. A reply that does not fit the convention is refused with a `Fault`: a **path** (the keys and indices from the root of the reply to the offending value, built on the way
 out so a successful decode allocates none of it) and a **kind**. The kinds are a closed set; a consumer matches on them, and the text of `Fault.render` is for humans and carries nothing a consumer needs. -/
 namespace VbmLlm
+
+@[expose] public section
 
 /-- One step of a path: an object key or an array index. -/
 inductive Step where
@@ -70,5 +74,7 @@ def Step.render : Step → String
 /-- A human-readable line: `reply.choices[0].message.content is not a string`. -/
 def Fault.render (f : Fault) : String :=
   "reply" ++ String.join (f.path.map Step.render) ++ " " ++ f.kind.render
+
+end
 
 end VbmLlm

@@ -1,4 +1,6 @@
-import VbmLlm.Anthropic.Event
+module
+
+public import VbmLlm.Anthropic.Event
 /-! # Anthropic messages: folding a stream of named events into one reply
 
 A stream folds to **exactly one outcome**, with the same three cases as the OpenAI fold:
@@ -12,6 +14,8 @@ Merge rules (proved in `VbmLlmProofs/Anthropic/Stream.lean`): a block is keyed b
 `signature_delta` **concatenate in order**, so chunk boundaries do not matter; a delta that does not fit its block, a delta or a stop for a block that never started, a block started twice, and any event before
 `message_start` or a second `message_start` are faults; the stop reason and sequence of `message_delta` and each usage count are the **last non-null** seen (the counts of a `message_delta` are cumulative). -/
 namespace VbmLlm.Anthropic
+
+@[expose] public section
 open LeanJson
 
 /-- A block while it is being built: its start, and the `partial_json` pieces of a call so far. -/
@@ -140,5 +144,7 @@ def decodeEvent (parse : String → Option Value) (i : Nat) (e : Event) : Except
 /-- **Fold a stream of events.** `parse` is the pinned parser's `LeanJson.parseFast` on the data's bytes (a parameter so the fold stays a pure function of what it is given). -/
 def foldEvents (parse : String → Option Value) (es : List Event) : Except StreamFault Outcome :=
   foldWith parse (decodeEvent parse) es 0 State.empty
+
+end
 
 end VbmLlm.Anthropic

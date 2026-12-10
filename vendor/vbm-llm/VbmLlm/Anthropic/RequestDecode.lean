@@ -1,4 +1,6 @@
-import VbmLlm.Anthropic.Request
+module
+
+public import VbmLlm.Anthropic.Request
 /-! # Anthropic messages: the request, read back (fail closed)
 
 The same typed request as `Request.lean`, decoded from a parsed `LeanJson.Value` (for tests, replays and servers: a consumer that only sends never calls it). Reading rules: `model`, `max_tokens` and
@@ -6,6 +8,8 @@ The same typed request as `Request.lean`, decoded from a parsed `LeanJson.Value`
 outside `user` and `assistant`, a block `type` outside the five modelled (an image, a document, a server-tool block) and a `content` that is not a string (the array of parts form of a result, the array form
 of the system prompt) are refused as not modelled, never dropped; a message `content` that is a bare string is read as one text block; members the type does not model are ignored. -/
 namespace VbmLlm.Anthropic
+
+@[expose] public section
 open LeanJson VbmLlm.OpenAI
 
 /-- A required object member, as its members. -/
@@ -101,5 +105,7 @@ def Request.decode (v : Value) : Except Fault Request :=
   match v with
   | .obj _ => Request.decodeBody v
   | _ => .error (Fault.here (.wrongType .object))
+
+end
 
 end VbmLlm.Anthropic

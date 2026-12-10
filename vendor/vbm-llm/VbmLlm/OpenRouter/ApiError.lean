@@ -1,4 +1,6 @@
-import VbmLlm.OpenAI.Response
+module
+
+public import VbmLlm.OpenAI.Response
 /-! # OpenRouter chat-completions: the body of a failed call
 
 OpenRouter's chat profile is OpenAI's with four deviations (the pinned pages: `docs/schemas/openrouter-chat.md`): the final usage frame of a stream carries `choices`; each choice carries a `native_finish_reason`;
@@ -6,6 +8,8 @@ a failure after the stream began arrives as a chunk with a top-level `error` and
 Reading these needs no new decoder: unread members are ignored, a usage report is read from any frame, an `error` member makes a chunk an error chunk, comments are the event splitter's. What differs for a **failed call** is
 the `code` of the error body: before the stream is committed it is a **number** (the HTTP status: `{"error": {"code": 400, "message": ...}}`), mid-stream a string. `decodeApiError` reads either, as itself, never one as the other. -/
 namespace VbmLlm.OpenRouter
+
+@[expose] public section
 open LeanJson VbmLlm.OpenAI
 
 /-- An error's `code`: a word, or a plain natural (the status). -/
@@ -39,5 +43,7 @@ def decodeApiError (v : Value) : Except Fault ApiError :=
       let code ← optCode e
       pure { message, code })
   | _ => .error (Fault.here (.wrongType .object))
+
+end
 
 end VbmLlm.OpenRouter

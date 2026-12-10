@@ -307,10 +307,10 @@ theorem decodeKey_encodeKey (k : Key)
     (heidTrim : trimStr k.externalId = k.externalId) (heidNe : k.externalId.isEmpty = false) :
     decodeKey (encodeKey k) = .ok k := by
   have hc : (encodeKey k).getObjVal? "channel" = .ok (.str k.channel) := by
-    simp [encodeKey, Json.mkObj, SMap.ofList, SMap.insert, SMap.insertEntry, SMap.empty,
+    simp +decide [encodeKey, Json.mkObj, SMap.ofList, SMap.insert, SMap.insertEntry, SMap.empty,
       Json.getObjVal?, SMap.get?, SMap.lookup, pure, Except.pure]
   have he : (encodeKey k).getObjVal? "external_id" = .ok (.str k.externalId) := by
-    simp [encodeKey, Json.mkObj, SMap.ofList, SMap.insert, SMap.insertEntry, SMap.empty,
+    simp +decide [encodeKey, Json.mkObj, SMap.ofList, SMap.insert, SMap.insertEntry, SMap.empty,
       Json.getObjVal?, SMap.get?, SMap.lookup, pure, Except.pure]
   simp only [decodeKey, reqString, hc, he, Json.getStr?, requireNonEmpty,
     bind, Except.bind, pure, Except.pure]
@@ -352,7 +352,7 @@ theorem encodeOutbound_fields (o : Outbound) :
     (encodeOutbound o).getObjVal? "channel" = .ok (.str o.channel) ∧
     (encodeOutbound o).getObjVal? "to_identity" = .ok (.str o.toIdentity) ∧
     (encodeOutbound o).getObjVal? "text" = .ok (.str o.text) := by
-  simp [encodeOutbound, Json.mkObj, SMap.ofList, SMap.insert, SMap.insertEntry, SMap.empty,
+  simp +decide [encodeOutbound, Json.mkObj, SMap.ofList, SMap.insert, SMap.insertEntry, SMap.empty,
     Json.getObjVal?, SMap.get?, SMap.lookup, pure, Except.pure]
 
 /-- Fail-closed: `decodeInbound` refuses missing `channel` with `.missing "channel"`. -/

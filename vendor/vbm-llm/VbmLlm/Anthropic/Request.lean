@@ -1,5 +1,7 @@
-import LeanJson.PrintBytes
-import VbmLlm.OpenAI.Request
+module
+
+public import LeanJson.PrintBytes
+public import VbmLlm.OpenAI.Request
 /-! # Anthropic messages: the request of one call
 
 The wire contract of `MessageCreateParams` (the same pinned type document as the reply: `docs/schemas/anthropic-messages.md`) as a **typed request** and its encoding to a `LeanJson.Value`
@@ -10,6 +12,8 @@ a tool declares an `input_schema`. Content is modelled as text only (an image or
 Encoding rules (each a theorem in `VbmLlmProofs/Anthropic/Request.lean`): a member that is `none` (or an empty `tools` or `stop_sequences` list) is **left out**, never written as `null`;
 a count is written as a plain natural; a tool call's `input` is written as the object it is. No client behaviour: nothing says which fields a provider honours. -/
 namespace VbmLlm.Anthropic
+
+@[expose] public section
 open LeanJson VbmLlm.OpenAI
 
 /-- A block of a message to send. `toolUse.input` is the members of the input object. -/
@@ -96,5 +100,7 @@ def Request.encode (r : Request) : Value :=
 
 /-- **The request as bytes, in one call**: the printed `encode`, written straight into one buffer by `LeanJson.printBytes` (no list of bytes: `encodeBytes_eq` says it is the bytes of the reference printer). -/
 def Request.encodeBytes (r : Request) : ByteArray := LeanJson.printBytes r.encode
+
+end
 
 end VbmLlm.Anthropic

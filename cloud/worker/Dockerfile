@@ -3,9 +3,9 @@
 #
 # Multi-stage build:
 #   1. builder: builds the tiny (~4 MB) stripped lung-* binaries from this repo
-#      with Lean 4.35.0 (or accepts pre-built binaries via --build-arg PREBUILT_BIN_DIR).
+#      with Lean 4.36.0 (or accepts pre-built binaries via --build-arg PREBUILT_BIN_DIR).
 #   2. runtime: pinned debian:bookworm-slim@sha256:... containing ONLY:
-#      - Lean 4.35.0 (pinned release tarball, SHA-256 verified)
+#      - Lean 4.36.0 (pinned release tarball, SHA-256 verified)
 #      - Node.js 22 (pinned version) + pnpm (via corepack/npm, pinned)
 #      - git, psql (postgresql-client), jq, curl, ca-certificates, python3, bash, coreutils
 #      - pgroll (pinned release, SHA-256 verified)
@@ -15,7 +15,7 @@
 # Zero host.json, zero project/machine/secret literals.
 
 ARG DEBIAN_BASE=debian:bookworm-slim@sha256:4724b8d51e344427a7a693d9aa73957f80967335584a835a1474636895b91a91
-ARG LEAN_VERSION=v4.35.0
+ARG LEAN_VERSION=v4.36.0
 ARG LEAN_SHA256=
 ARG NODE_MAJOR=22
 ARG PGROLL_VERSION=v0.16.0
@@ -23,7 +23,7 @@ ARG PGROLL_SHA256=
 ARG PREBUILT_BIN_DIR=.lake/build/bin
 
 # ---------------------------------------------------------------------------
-# Stage 1: Lean 4.35.0 toolchain & lung-* binaries
+# Stage 1: Lean 4.36.0 toolchain & lung-* binaries
 # ---------------------------------------------------------------------------
 FROM --platform=linux/amd64 ${DEBIAN_BASE} AS toolchain
 ARG LEAN_VERSION
@@ -33,7 +33,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
       ca-certificates curl xz-utils zstd \
     && rm -rf /var/lib/apt/lists/*
 
-# Install pinned Lean 4.35.0 release tarball into /opt/lean
+# Install pinned Lean 4.36.0 release tarball into /opt/lean
 RUN set -eu; \
     url="https://github.com/leanprover/lean4/releases/download/${LEAN_VERSION}/lean-${LEAN_VERSION#v}-linux.tar.zst"; \
     curl -fsSL "$url" -o /tmp/lean.tar.zst; \
@@ -70,7 +70,7 @@ ARG LUNG_IMAGE_TAG=dev
 ARG LUNG_COMMIT=unknown
 
 LABEL org.opencontainers.image.title="lung-cloud-worker" \
-      org.opencontainers.image.description="Generic Cloud Factory S3 worker (Lean 4.35.0, Node 22, pnpm, git, psql, pgroll, lung-*)" \
+      org.opencontainers.image.description="Generic Cloud Factory S3 worker (Lean 4.36.0, Node 22, pnpm, git, psql, pgroll, lung-*)" \
       org.opencontainers.image.revision="${LUNG_COMMIT}" \
       org.opencontainers.image.version="${LUNG_IMAGE_TAG}"
 
@@ -117,7 +117,7 @@ RUN set -eu; \
     chmod 0755 /usr/local/bin/pgroll; \
     rm -f /tmp/pgroll.tar.gz
 
-# Lean 4.35.0 toolchain
+# Lean 4.36.0 toolchain
 COPY --from=toolchain /opt/lean /opt/lean
 
 # Tiny (~4 MB) stripped lung-* binaries from builder

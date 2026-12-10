@@ -405,7 +405,7 @@ theorem decodeWake_encodeWake (w : OnboardWake) :
     decodeWake? (encodeWake w) = some w ∧ isOnboardWake (encodeWake w) = true := by
   rcases w with ⟨s, pid, wid, slug, act, atSec⟩
   cases act <;>
-    simp [decodeWake?, encodeWake, isOnboardWake, onboardRequestKind,
+    simp +decide [decodeWake?, encodeWake, isOnboardWake, onboardRequestKind,
       OnboardAction.toName, OnboardAction.ofName?,
       getStr?, getNat?, Json.mkObj, SMap.ofList, SMap.insert, SMap.insertEntry, SMap.empty,
       Json.getObjVal?, SMap.get?, SMap.lookup, Except.toOption, toJson, getNat_fromNat,

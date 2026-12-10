@@ -1,6 +1,8 @@
-import LeanJson
-import VbmLlm.Turn
-import VbmLlm.Anthropic.RequestDecode
+module
+
+public import LeanJson
+public import VbmLlm.Turn
+public import VbmLlm.Anthropic.RequestDecode
 /-! # The turn machine in Anthropic's shape: one user message of results
 
 `render` shows the segments of `VbmLlm.pair` as the messages of the next request: a turn is **one assistant message** (its text, then one `tool_use` block per call) and, when it made calls, **one user message
@@ -10,6 +12,8 @@ joined (a consecutive pair is the provider's to combine), which keeps what was r
 text that is not a JSON object is shown as `badArguments` (a policy of the consumer: the provider refuses a non-object input). System and developer text is shown as user text: a consumer puts the system prompt in the
 request's `system` member instead. The texts and the bad-arguments object are policy. -/
 namespace VbmLlm.Anthropic
+
+@[expose] public section
 open LeanJson
 
 structure RenderPolicy where
@@ -52,5 +56,7 @@ def renderSegs (p : RenderPolicy) : List VbmLlm.Seg → List Message
 
 /-- **The messages of the next request** for a recorded conversation. -/
 def render (p : RenderPolicy) (items : List VbmLlm.Entry) : List Message := renderSegs p (VbmLlm.pair items)
+
+end
 
 end VbmLlm.Anthropic

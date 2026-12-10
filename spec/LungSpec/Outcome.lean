@@ -207,7 +207,7 @@ theorem evJson_get (ev : List Evidence) : (evJson ev).getArr? = .ok (ev.map Cita
 
 private theorem lookup_insertEntry_ne {α : Type} {k k' : String} {v : α} (hne : k ≠ k') :
     ∀ l : List (String × α), SMap.lookup k (SMap.insertEntry k' v l) = SMap.lookup k l
-  | [] => by simp [SMap.insertEntry, SMap.lookup, hne]
+  | [] => by simp +decide [SMap.insertEntry, SMap.lookup, hne]
   | (k'', _) :: t => by
     unfold SMap.insertEntry
     split

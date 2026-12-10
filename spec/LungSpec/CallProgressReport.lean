@@ -284,7 +284,7 @@ theorem progressRowOf_record (r : CallProgress.Record) :
     progressRowOf (CallProgress.Record.toJson r) =
       some ({ task := none, asked := r.asked, answer := r.answer, action := r.action } : ProgressRow) := by
   cases ha : r.answer <;> cases hb : r.action <;>
-    simp [progressRowOf, CallProgress.Record.toJson, CallProgress.key, field?, strField?, natField?,
+    simp +decide [progressRowOf, CallProgress.Record.toJson, CallProgress.key, field?, strField?, natField?,
       answerOfName?, actionOfName?, CallProgress.answerName, CallProgress.Action.name,
       Json.mkObj, Json.getObjVal?, SMap.ofList, SMap.insert, SMap.insertEntry, SMap.empty,
       SMap.get?, SMap.lookup, Json.getStr?, getNat?_fromNat, pure, Except.pure, Except.toOption, ha, hb]

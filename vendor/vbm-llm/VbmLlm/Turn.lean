@@ -1,4 +1,6 @@
-import VbmLlm.OpenAI.Response
+module
+
+public import VbmLlm.OpenAI.Response
 /-! # The tool-call turn machine: pairing what the model asked with what came back
 
 A conversation is recorded as `Entry`s, in order: text under a role, an assistant **turn** that made tool calls, and tool **results** (each names the call it answers). Whatever order the results were recorded in,
@@ -15,6 +17,8 @@ The rules (each a theorem in `VbmLlmProofs/Turn.lean`):
 
 Not here: what text an orphan or a placeholder is shown as (the adapter's policy parameter), and whether a provider accepts the sequence (the theorem is "the sequence satisfies the documented rule"). -/
 namespace VbmLlm
+
+@[expose] public section
 open OpenAI
 
 inductive Role where
@@ -69,5 +73,7 @@ def pairFrom : Option Open → List Entry → List Seg
 
 /-- **Pair the results with the calls** of a conversation. -/
 def pair (items : List Entry) : List Seg := pairFrom none items
+
+end
 
 end VbmLlm

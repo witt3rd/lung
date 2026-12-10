@@ -105,7 +105,7 @@ theorem decode_encode (a : Addressing) (hv : a.valid = true) : decode (encode a)
   cases t <;> cases p <;> cases r <;> cases b <;> cases h <;>
     first
     | (simp [Addressing.valid] at hv; done)
-    | simp [decode, encode, decodeFields, raw, member, Json.mkObj, SMap.ofList, SMap.insert, SMap.insertEntry, SMap.empty, Json.getObjVal?, SMap.get?, SMap.lookup, optStr, bind, Except.bind, pure, Except.pure, throw, throwThe, MonadExceptOf.throw, Except.toOption]
+    | simp +decide [decode, encode, decodeFields, raw, member, Json.mkObj, SMap.ofList, SMap.insert, SMap.insertEntry, SMap.empty, Json.getObjVal?, SMap.get?, SMap.lookup, optStr, bind, Except.bind, pure, Except.pure, throw, throwThe, MonadExceptOf.throw, Except.toOption]
 
 /-- Witness: an address with every field a valid one allows, and the all-none one. -/
 example : decode (encode ⟨none, some "worker", some "chief", some "item7", some "t1"⟩) = .ok ⟨none, some "worker", some "chief", some "item7", some "t1"⟩ :=
@@ -134,13 +134,13 @@ example : decode (Json.obj (SMap.empty : SMap Json)) = .ok {} :=
 
 /-- Today's pool items, as `WorkItem.encode` writes them, decode to the all-none address. -/
 theorem today_item_decodes_unchanged (i : WorkItem.Item) : decode (WorkItem.encode i) = .ok {} := by
-  simp [WorkItem.encode, WorkItem.build, Json.mkObj, SMap.ofList, SMap.insert, SMap.insertEntry, SMap.empty,
+  simp +decide [WorkItem.encode, WorkItem.build, Json.mkObj, SMap.ofList, SMap.insert, SMap.insertEntry, SMap.empty,
     decode, decodeFields, raw, Json.getObjVal?, SMap.get?, SMap.lookup, optStr, bind, Except.bind, pure, Except.pure,
     throw, throwThe, MonadExceptOf.throw, Except.toOption]
 
 private theorem lookup_insertEntry_ne {α : Type} {k k' : String} {v : α} (hne : k ≠ k') :
     ∀ l : List (String × α), SMap.lookup k (SMap.insertEntry k' v l) = SMap.lookup k l
-  | [] => by simp [SMap.insertEntry, SMap.lookup, hne]
+  | [] => by simp +decide [SMap.insertEntry, SMap.lookup, hne]
   | (k'', v'') :: t => by
     unfold SMap.insertEntry
     split

@@ -1,4 +1,6 @@
-import VbmLlm.OpenAI.Turn
+module
+
+public import VbmLlm.OpenAI.Turn
 /-! # The one-action context: the prompt of each call is three parts and no transcript
 
 A caller that keeps its working state outside the conversation sends, for every model call, only (a) a **stable system prefix** (the same bytes at every step, so a provider's prefix cache can hold it), (b) a **state
@@ -6,6 +8,8 @@ block**, an opaque string the caller rendered from its own state, and (c) the **
 this request and of no other, and the caller's next call is built without it. There is no history: nothing the model said or saw earlier is in the prompt. Not here: what the
 state means, how it is rendered or compacted (the caller's), prices (a parameter of whoever weighs the sizes). Theorems: `VbmLlmProofs/Context.lean`. -/
 namespace VbmLlm
+
+@[expose] public section
 open OpenAI
 
 structure OneAction where
@@ -50,5 +54,7 @@ def OneAction.cost4 (a b c t : Nat) : Nat := OneAction.cost a b c + t
 
 /-- The bytes of the tail (none: no bytes). -/
 def OneAction.tailBytes (c : OneAction) : Nat := (c.tail.getD "").utf8ByteSize
+
+end
 
 end VbmLlm

@@ -255,7 +255,7 @@ theorem shouldEnqueueWake_coalesces (pending : List String) (w : WakeMessage) :
 /-- **Wake non-recursion**: a wake message can never trigger another wake. -/
 theorem wakeFor_wakeAsMsg_none (w : WakeMessage) : wakeFor (wakeAsMsg w) = none := by
   cases w <;>
-    simp [wakeFor, wakeAsMsg, isWakeKind, strField, Json.mkObj, SMap.ofList, SMap.insert,
+    simp +decide [wakeFor, wakeAsMsg, isWakeKind, strField, Json.mkObj, SMap.ofList, SMap.insert,
       SMap.insertEntry, SMap.empty, Json.getObjVal?, SMap.get?, SMap.lookup, Except.toOption,
       pure, Except.pure]
 

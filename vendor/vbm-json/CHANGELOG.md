@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.2.4
+
+- Sync diamond-free release with vbm-simd/v0.2.2 and vbm-llm/v0.3.1 on Lean 4.36.0.
+
+## 0.2.3
+
+- Upgrade to Lean 4.36.0: kernel-reducible `SMap` string ordering (`toList < toList`), `Std.*` order lemmas, and `LEAN_VERSION_MINOR < 36` guard for `lean_string_push` in `runtime/rt.c`.
+
 ## 0.2.1
 
 - A release cut after `vbm-simd` 0.2.0, so that the tree this tag records for its dependency is a RELEASED `vbm-simd` (0.2.0 recorded the unreleased tree it was built against, which a consumer cannot pin together with the library). No change to the code.

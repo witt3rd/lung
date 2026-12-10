@@ -33,7 +33,7 @@ theorem mkObj_keys_sorted_unique (o : List (String × Json)) :
     refine ⟨?_, ih h.2⟩
     intro k hk
     obtain ⟨q, hq, rfl⟩ := List.mem_map.1 hk
-    exact h.1 q hq
+    exact String.toList_lt_toList_iff.mp (h.1 q hq)
 
 theorem setObjVal!_keys_sorted_unique (m : SMap Json) (h : m.WF) (k : String) (v : Json) :
     ∃ m', setObjVal! (obj m) k v = obj m' ∧ m'.WF ∧ m'.keys.Nodup :=
@@ -858,12 +858,12 @@ theorem valOK_arr (es : Array Json) (hg : ∀ e ∈ es, Round e ∧ ValOK e) : V
 /-! ### Objects -/
 
 theorem insertEntry_append {α : Type} (k : String) (v : α) :
-    ∀ l : List (String × α), (∀ p ∈ l, p.1 < k) → SMap.insertEntry k v l = l ++ [(k, v)]
+    ∀ l : List (String × α), (∀ p ∈ l, p.1.toList < k.toList) → SMap.insertEntry k v l = l ++ [(k, v)]
   | [], _ => rfl
   | (k', v') :: t, h => by
-    have h1 : k' < k := h _ List.mem_cons_self
-    have h2 : ¬ k < k' := fun hh => String.lt_irrefl _ (String.lt_trans hh h1)
-    have h3 : k ≠ k' := fun hh => String.lt_irrefl _ (hh ▸ h1)
+    have h1 : k'.toList < k.toList := h _ List.mem_cons_self
+    have h2 : ¬ k.toList < k'.toList := fun hh => Std.lt_irrefl (Std.lt_trans hh h1)
+    have h3 : k ≠ k' := fun hh => Std.lt_irrefl (hh ▸ h1)
     simp only [SMap.insertEntry, h2, h3, ite_false, List.cons_append, List.cons.injEq, true_and]
     exact insertEntry_append k v t (fun p hp => h p (List.mem_cons_of_mem _ hp))
 
@@ -899,7 +899,7 @@ theorem term_et (p : String × Json) (R : List Char) : Term (ET p ++ R) := by
 
 theorem objLoop_ok (a : Array Char) (R : List Char) (hT : Term R) :
     ∀ (l : List (String × Json)) (x : String × Json) (f i : Nat) (m : SMap Json),
-    (x :: l).Pairwise (fun p q => p.1 < q.1) → (∀ p ∈ m.entries, ∀ q ∈ x :: l, p.1 < q.1) →
+    (x :: l).Pairwise (fun p q => p.1.toList < q.1.toList) → (∀ p ∈ m.entries, ∀ q ∈ x :: l, p.1.toList < q.1.toList) →
     (∀ p ∈ x :: l, Round p.2 ∧ ValOK p.2) →
     a.toList.drop i = ET x ++ commL ET l ++ '}' :: R →
     (ET x ++ commL ET l).length + 1 ≤ f →
@@ -977,7 +977,7 @@ theorem valOK_obj (m : SMap Json) (hw : m.WF) (hg : ∀ p ∈ m.entries, Round p
       (by simpa [List.append_assoc] using term_et x (commL ET t ++ '}' :: R))
     have g1 : a[i + 1]? = some '"' := get_first (t := x.1.toList.flatMap ec ++ '"' :: ':' :: (cs x.2 ++ (commL ET t ++ '}' :: R)))
       (by rw [hd2]; simp [ET, rsL])
-    have hwf : (x :: t).Pairwise (fun p q => p.1 < q.1) := hw
+    have hwf : (x :: t).Pairwise (fun p q => p.1.toList < q.1.toList) := hw
     have ha := objLoop_ok a R hT t x f (i + 1) SMap.empty hwf (by simp [SMap.empty]) hg hd2 (by simp at hF ⊢; omega)
     simp only [Parser.val, g0, hs, g1]
     rw [ha]

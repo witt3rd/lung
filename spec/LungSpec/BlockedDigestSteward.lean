@@ -140,7 +140,7 @@ def handleBlockedDigestWake (ctx : WakeContext) (seen : List String) (j : Json) 
     `WakePayload`, so a `blocked_digest_wake` can never trigger another wake. -/
 theorem wakeForSafe_encodeWake_none (w : WakePayload) :
     wakeForSafe (encodeWake w) = none := by
-  simp [wakeForSafe, isWakeKindWithBlockedDigest, encodeWake, strField, wakeKind,
+  simp +decide [wakeForSafe, isWakeKindWithBlockedDigest, encodeWake, strField, wakeKind,
     Json.mkObj, SMap.ofList, SMap.insert, SMap.insertEntry, SMap.empty,
     Json.getObjVal?, SMap.get?, SMap.lookup, Except.toOption, pure, Except.pure]
 
@@ -149,7 +149,7 @@ theorem wakeForSafe_encodeWake_none (w : WakePayload) :
 theorem wakeForSafe_wakeAsMsg_none (w : StewardWakes.WakeMessage) :
     wakeForSafe (StewardWakes.wakeAsMsg w) = none := by
   cases w <;>
-    simp [wakeForSafe, isWakeKindWithBlockedDigest, StewardWakes.isWakeKind,
+    simp +decide [wakeForSafe, isWakeKindWithBlockedDigest, StewardWakes.isWakeKind,
       StewardWakes.wakeAsMsg, strField, Json.mkObj, SMap.ofList, SMap.insert,
       SMap.insertEntry, SMap.empty, Json.getObjVal?, SMap.get?, SMap.lookup,
       Except.toOption, pure, Except.pure]

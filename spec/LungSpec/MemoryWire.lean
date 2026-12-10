@@ -1109,7 +1109,7 @@ def mergeByScore (xs : List (Nat × Record)) : List (Nat × Record) :=
 
 private theorem lookup_insertEntry_ne' {α : Type} {k k' : String} {v : α} (hne : k ≠ k') :
     ∀ l : List (String × α), SMap.lookup k (SMap.insertEntry k' v l) = SMap.lookup k l
-  | [] => by simp [SMap.insertEntry, SMap.lookup, hne]
+  | [] => by simp +decide [SMap.insertEntry, SMap.lookup, hne]
   | (k'', v'') :: t => by
     unfold SMap.insertEntry
     split

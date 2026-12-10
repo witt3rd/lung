@@ -75,7 +75,7 @@ theorem state_keys (intent : String) (spent allowance : Nat) (recent : String) :
         = .ok (Json.str (Money.toDecimal allowance)) ∧
     (state intent spent allowance recent).getObjVal? SpendQuestions.recentKey.name
         = .ok (Json.str recent) := by
-  refine ⟨?_, ?_, ?_, ?_⟩ <;> simp [state, SpendQuestions.taskKey, SpendQuestions.spentKey, SpendQuestions.allowanceKey, SpendQuestions.recentKey, Json.mkObj, Json.getObjVal?, SMap.ofList, SMap.insert, SMap.insertEntry, SMap.empty, SMap.get?, SMap.lookup, pure, Except.pure]
+  refine ⟨?_, ?_, ?_, ?_⟩ <;> simp +decide [state, SpendQuestions.taskKey, SpendQuestions.spentKey, SpendQuestions.allowanceKey, SpendQuestions.recentKey, Json.mkObj, Json.getObjVal?, SMap.ofList, SMap.insert, SMap.insertEntry, SMap.empty, SMap.get?, SMap.lookup, pure, Except.pure]
 
 example : (state "fix bug" 0 1000000000000 "user: hi").getObjVal? "task" = .ok (Json.str "fix bug") :=
   (state_keys "fix bug" 0 1000000000000 "user: hi").1

@@ -422,26 +422,26 @@ def line (d : Route.Decision) (r : Route.Route) : String := (json d r).compress
 /-- **The line names the decided class**, under `class`, beside its source. -/
 theorem line_class (d : Route.Decision) (r : Route.Route) :
     (json d r).getObjVal? "class" = .ok (Json.str (className d.class)) :=
-  by simp [json, Json.mkObj, Json.getObjVal?, SMap.ofList, SMap.insert, SMap.get?,
+  by simp +decide [json, Json.mkObj, Json.getObjVal?, SMap.ofList, SMap.insert, SMap.get?,
     SMap.insertEntry, SMap.lookup, SMap.empty, pure, Except.pure]
 
 /-- **The line names the decided level**, under `level`, beside its source. -/
 theorem line_level (d : Route.Decision) (r : Route.Route) :
     (json d r).getObjVal? "level" = .ok (Json.str (levelName d.level)) :=
-  by simp [json, Json.mkObj, Json.getObjVal?, SMap.ofList, SMap.insert, SMap.get?,
+  by simp +decide [json, Json.mkObj, Json.getObjVal?, SMap.ofList, SMap.insert, SMap.get?,
     SMap.insertEntry, SMap.lookup, SMap.empty, pure, Except.pure]
 
 /-- **The line names the route's model**, under `model`. -/
 theorem line_model (d : Route.Decision) (r : Route.Route) :
     (json d r).getObjVal? "model" = .ok (Json.str r.model) :=
-  by simp [json, Json.mkObj, Json.getObjVal?, SMap.ofList, SMap.insert, SMap.get?,
+  by simp +decide [json, Json.mkObj, Json.getObjVal?, SMap.ofList, SMap.insert, SMap.get?,
     SMap.insertEntry, SMap.lookup, SMap.empty, pure, Except.pure]
 
 /-- **The line names the provider's reasoning parameter, or JSON `null` when the registry sets none** — an absent
 parameter is written as absent, never as an empty string a provider would be sent. -/
 theorem line_reasoning (d : Route.Decision) (r : Route.Route) :
     (json d r).getObjVal? "reasoning" = .ok (r.reasoning.map Json.str |>.getD Json.null) :=
-  by simp [json, Json.mkObj, Json.getObjVal?, SMap.ofList, SMap.insert, SMap.get?,
+  by simp +decide [json, Json.mkObj, Json.getObjVal?, SMap.ofList, SMap.insert, SMap.get?,
     SMap.insertEntry, SMap.lookup, SMap.empty, pure, Except.pure]
 
 /-- **The line says where each field came from**: `item`, `router` or `default`, so a run the configured default routed
@@ -449,7 +449,7 @@ can be told from one the judgement routed. -/
 theorem line_sources (d : Route.Decision) (r : Route.Route) :
     (json d r).getObjVal? "classSource" = .ok (Json.str (sourceName d.classSource)) ∧
       (json d r).getObjVal? "levelSource" = .ok (Json.str (sourceName d.levelSource)) :=
-  by simp [json, Json.mkObj, Json.getObjVal?, SMap.ofList, SMap.insert, SMap.get?,
+  by simp +decide [json, Json.mkObj, Json.getObjVal?, SMap.ofList, SMap.insert, SMap.get?,
     SMap.insertEntry, SMap.lookup, SMap.empty, pure, Except.pure]
 
 /-- **A line, shown**: the six members of an item the router put on the `everyday` route at `normal`, in the JSON's own

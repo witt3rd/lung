@@ -32,7 +32,7 @@ TST="$PWD/cloud/worker/test/worker.test.ts"
 
 # 1. Dockerfile sanity: pinned linux/amd64, required tools, zero doppler/host.json
 grep -q -- '--platform=linux/amd64' "$DF" &&
-  grep -q 'LEAN_VERSION=v4.35.0' "$DF" &&
+  grep -q 'LEAN_VERSION=v4.36.0' "$DF" &&
   grep -q 'NODE_MAJOR=22' "$DF" &&
   grep -q 'pnpm' "$DF" &&
   grep -q 'postgresql-client' "$DF" &&

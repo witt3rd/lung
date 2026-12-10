@@ -279,6 +279,7 @@ lean_obj_res lean_byte_array_mk(lean_obj_arg a) {
 }
 
 /* `String.push s c` (s owned; c a Unicode scalar value): in place when s is unshared and has room. */
+#if !defined(LEAN_VERSION_MINOR) || LEAN_VERSION_MINOR < 36
 lean_obj_res lean_string_push(lean_obj_arg s, uint32_t c) {
   unsigned char b[4]; size_t k;
   if (c < 0x80) { b[0] = (unsigned char)c; k = 1; }
@@ -298,6 +299,7 @@ lean_obj_res lean_string_push(lean_obj_arg s, uint32_t c) {
   o->m_size = nsz; o->m_length = len + 1;
   return r;
 }
+#endif
 
 /* `List.reverse` (Init, l_List_reverse___redArg: the only Init function the closure of the exports calls): the list is consumed (owned); a cons cell nobody else holds is reused. */
 lean_object *l_List_reverse___redArg(lean_object *l) {

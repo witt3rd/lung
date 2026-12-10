@@ -1,4 +1,6 @@
-import VbmLlm.OpenAI.Response
+module
+
+public import VbmLlm.OpenAI.Response
 /-! # OpenAI chat-completions: one streamed chunk
 
 The wire contract of `CreateChatCompletionStreamResponse` (schema pinned in `docs/schemas/openai-chat.md`), read from a parsed `LeanJson.Value`, with the reading rules of `Response.lean`: `null` and absent are the same,
@@ -11,6 +13,8 @@ a present field has its type or is refused, unread fields are ignored. Differenc
 * the reasoning text of a delta (`reasoning`, else `reasoning_content`) and the `provider` of a chunk are read as the reply reads them (`Response.lean`);
 * an `error` member anywhere makes the chunk an **error chunk** (OpenRouter's mid-stream error arrives after content with HTTP 200): its message is kept when it is a string or an object with a string `message`. -/
 namespace VbmLlm.OpenAI
+
+@[expose] public section
 open LeanJson
 
 /-- A fragment of a tool call: merged by `index`; `id` and `name` normally arrive once, `arguments` in pieces. -/
@@ -124,5 +128,7 @@ def decodeChunk (v : Value) : Except Fault Chunk :=
     let provider ← optStr v "provider"
     pure { id, model, choices, usage, error := errorOf v, provider }
   | _ => .error (Fault.here (.wrongType .object))
+
+end
 
 end VbmLlm.OpenAI

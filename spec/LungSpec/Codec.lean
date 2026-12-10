@@ -119,7 +119,7 @@ def SEvent.ofJson (j : Json) : Except String SEvent := do
 
 private theorem lookup_insertEntry_ne {α : Type} {k k' : String} {v : α} (hne : k ≠ k') :
     ∀ l : List (String × α), SMap.lookup k (SMap.insertEntry k' v l) = SMap.lookup k l
-  | [] => by simp [SMap.insertEntry, SMap.lookup, hne]
+  | [] => by simp +decide [SMap.insertEntry, SMap.lookup, hne]
   | (k'', v'') :: t => by
     unfold SMap.insertEntry
     split
@@ -231,7 +231,7 @@ theorem completion_failed_roundtrip (f : ProviderFailure) : Completion.ofJson (C
     rfl
 
 theorem outcome_roundtrip (o : ToolOutcome) : outcomeOfJson (outcomeJson o) = .ok o := by
-  cases o <;> simp [outcomeJson, outcomeOfJson, Json.mkObj, Json.getObjVal?, SMap.ofList, SMap.insert, SMap.insertEntry, SMap.empty, SMap.get?, SMap.lookup, Json.getStr?, getNat_fromNat, bind, Except.bind, pure, Except.pure]
+  cases o <;> simp +decide [outcomeJson, outcomeOfJson, Json.mkObj, Json.getObjVal?, SMap.ofList, SMap.insert, SMap.insertEntry, SMap.empty, SMap.get?, SMap.lookup, Json.getStr?, getNat_fromNat, bind, Except.bind, pure, Except.pure]
 
 theorem call_roundtrip (c : ToolCall) : callOfJson (callJson c) = .ok c := by
   have h0 : (callJson c).getObjVal? "id" = .ok (c.id : Json) := mkObj_get_compat _ ["id", "tool", "args"] rfl (by decide) (by simp)

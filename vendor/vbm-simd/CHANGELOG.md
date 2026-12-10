@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.2
+
+- Upgrade to Lean 4.36.0.
+
 ## 0.2.0
 
 - The library is released from the family repository (`lib/vbm-simd`), where its gate, its areas and its signed `vbm-simd/vX.Y.Z` tags now live. The specification, the shims, the models and the proofs are unchanged; the old standalone repository is archived. A dependent (`vbm-json`, `vbm-sse`) requires it by the relative path `../vbm-simd` and records its tree in its own signed tag.

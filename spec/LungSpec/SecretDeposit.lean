@@ -437,7 +437,7 @@ theorem DepositRef.roundTrip (r : DepositRef) :
     fromJson? (toJson r) = Except.ok r := by
   cases r with
   | mk ok secretRef secretName storedWriteOnly =>
-    simp [toJson, fromJson?, Json.getObjValAs?, Json.getObjValD, Json.getObjVal?,
+    simp +decide [toJson, fromJson?, Json.getObjValAs?, Json.getObjValD, Json.getObjVal?,
       Json.mkObj, SMap.ofList, SMap.insert, SMap.empty, SMap.insertEntry, SMap.get?, SMap.lookup,
       Json.getBool?, Json.getStr?, pure, Except.pure, bind, Except.bind,
       Except.toOption, Option.getD]
@@ -447,7 +447,7 @@ theorem AuditRecord.roundTrip (a : AuditRecord) :
     fromJson? (toJson a) = Except.ok a := by
   cases a with
   | mk tenantId actorId targetId actionKind decision reason =>
-    simp [toJson, fromJson?, Json.getObjValAs?, Json.getObjValD, Json.getObjVal?,
+    simp +decide [toJson, fromJson?, Json.getObjValAs?, Json.getObjValD, Json.getObjVal?,
       Json.mkObj, SMap.ofList, SMap.insert, SMap.empty, SMap.insertEntry, SMap.get?, SMap.lookup,
       Json.getStr?, pure, Except.pure, bind, Except.bind,
       Except.toOption, Option.getD]

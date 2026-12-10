@@ -1,5 +1,7 @@
-import LeanJson.PrintBytes
-import VbmLlm.OpenAI.Response
+module
+
+public import LeanJson.PrintBytes
+public import VbmLlm.OpenAI.Response
 /-! # OpenAI chat-completions: the request of one call
 
 The wire contract of `CreateChatCompletionRequest` (schema pinned in `docs/schemas/openai-chat.md`) as a **typed request** and its encoding to a `LeanJson.Value` (printing the value to bytes is `Request.encodeBytes`, equal to
@@ -13,6 +15,8 @@ a tool call's arguments are written verbatim; a count is written as a plain natu
 
 One argument of the encoder is the caller's alone: the **cache marker** (`Request.encodeWith r cacheAt`). Some providers cache a prompt prefix only when one content part carries `cache_control: {"type": "ephemeral"}`, and re-bill the whole prompt without it; the caller names the index of the message to mark (`lastMarkable` gives the last one that can carry it, `markable` asks of one), and that message's content becomes the one-part text array `[{"type": "text", "text": <the text>, "cache_control": {"type": "ephemeral"}}]` with the text unchanged. Every other message is written exactly as before, `encodeWith r none` is `r.encode` byte for byte, and an index that names no message that can carry a marker (an assistant turn of calls only has no content part, an index past the end names no message) writes **no marker at all**: a hint that cannot be honoured is dropped, never refused and never moved elsewhere. At most one message of a request carries it. Reading: `decodeContentStr` accepts that one-part shape back (and refuses any other array, never dropping a part), and `Request.markerAt` reads the index a body carries. -/
 namespace VbmLlm.OpenAI
+
+@[expose] public section
 open LeanJson
 
 /-- A multimodal content part of a `user` message: text, an image URL (with optional `detail`), or base64-encoded input audio. -/
@@ -455,5 +459,7 @@ def Request.decode (v : Value) : Except Fault Request :=
   match v with
   | .obj _ => Request.decodeBody v
   | _ => .error (Fault.here (.wrongType .object))
+
+end
 
 end VbmLlm.OpenAI

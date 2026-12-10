@@ -240,7 +240,7 @@ theorem buildRequest_questions_names {inp : AssessorInput} {req : JudgeWire.Requ
 
 private theorem lookup_insertEntry_mem_ne {α : Type} {k k' : String} {v : α} (hne : k ≠ k') :
     ∀ {l : List (String × α)}, SMap.lookup k l = none → SMap.lookup k (SMap.insertEntry k' v l) = none
-  | [], _ => by simp [SMap.insertEntry, SMap.lookup, hne]
+  | [], _ => by simp +decide [SMap.insertEntry, SMap.lookup, hne]
   | (k'', v'') :: t, hl => by
       unfold SMap.lookup at hl
       by_cases h1 : k = k''

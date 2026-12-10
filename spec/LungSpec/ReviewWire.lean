@@ -194,7 +194,7 @@ def reviewJson (xs : List Json) : Json :=
 private theorem finding_smap (decl sev why : String) :
     SMap.ofList [("declaration", Json.str decl), ("severity", Json.str sev), ("why", Json.str why)] =
       ⟨[("declaration", Json.str decl), ("severity", Json.str sev), ("why", Json.str why)]⟩ := by
-  simp [SMap.ofList, SMap.empty, SMap.insert, SMap.insertEntry]
+  simp +decide [SMap.ofList, SMap.empty, SMap.insert, SMap.insertEntry]
 
 theorem decode_one (decl sev why : String) (s : Severity) (hs : sev = s.name) :
     decodeFinding (oneJson decl sev why) = .ok ⟨decl, s, why⟩ := by

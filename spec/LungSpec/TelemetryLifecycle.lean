@@ -319,7 +319,7 @@ theorem endKinds_costOk (r : Option Json) (c : Nat) : ∀ k ∈ endKinds r c, k.
 
 /-- Non-vacuity: a clean exit and a landed report is one `landed`; a killed one with no report is the exit's reason; a clean one with no report says nothing. -/
 example : endKinds (some (Json.mkObj [("landed", Json.str "abc")])) 0 = [.landed "abc"] := by
-  simp [endKinds, strOf, Json.getObjVal?, Json.mkObj, SMap.ofList, SMap.insert, SMap.insertEntry, SMap.empty, SMap.get?, SMap.lookup, pure, Except.pure]
+  decide
 example : endKinds none 124 = [.infraFailure .timedOut] := by simp [endKinds, reasonOfExit]
 example : endKinds none 0 = [] := rfl
 

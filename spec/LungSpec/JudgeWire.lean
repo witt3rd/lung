@@ -53,7 +53,7 @@ open LeanJson.Compat
 
 private theorem lookup_insertEntry_ne {α : Type} {k k' : String} {v : α} (hne : k ≠ k') :
     ∀ l : List (String × α), SMap.lookup k (SMap.insertEntry k' v l) = SMap.lookup k l
-  | [] => by simp [SMap.insertEntry, SMap.lookup, hne]
+  | [] => by simp +decide [SMap.insertEntry, SMap.lookup, hne]
   | (k'', v'') :: t => by
     unfold SMap.insertEntry
     split
@@ -471,10 +471,10 @@ theorem decodeChoice_probability {v : JsonNumber} (h : Permille.permilleOf v = n
   have hc : (["a", "b"] : List String).contains "a" = true := rfl
   have hnm : namesMatch (objectNames (SMap.ofList [("a", Json.num v), ("b", Json.num ⟨1, 0⟩)]))
       ["a", "b"] = true := by
-    simp [namesMatch, objectNames, SMap.toList, SMap.ofList, SMap.insert, SMap.empty, SMap.insertEntry]
+    simp +decide [namesMatch, objectNames, SMap.toList, SMap.ofList, SMap.insert, SMap.empty, SMap.insertEntry]
   have hget : (SMap.ofList [("a", Json.num v), ("b", Json.num ⟨1, 0⟩)]).get? "a"
       = some (.num v) := by
-    simp [SMap.ofList, SMap.insert, SMap.empty, SMap.insertEntry, SMap.get?, SMap.lookup]
+    simp +decide [SMap.ofList, SMap.insert, SMap.empty, SMap.insertEntry, SMap.get?, SMap.lookup]
   unfold decodeChoice
   simp only [List.map]
   rw [ite_eq_left ht]

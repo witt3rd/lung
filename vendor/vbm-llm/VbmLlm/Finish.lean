@@ -1,9 +1,13 @@
+module
+
 /-! # The finish reason: a closed set of classes
 
 A convention names why a generation stopped with its own words. The consumer needs one decision, so the words map **totally** onto a closed set of classes. The words themselves stay
 available (a choice keeps the provider's text); the class never replaces them. A word the convention does not list is `unknown`: preserved, never guessed at, never an error (a provider adds
 words; a decoder that refused them would stop working the day one appears). -/
 namespace VbmLlm
+
+@[expose] public section
 
 /-- Why a generation stopped, as a decision. -/
 inductive FinishClass where
@@ -60,4 +64,7 @@ def ofOpenRouter : String → FinishClass
   | w => ofOpenAI w
 
 end FinishClass
+
+end
+
 end VbmLlm

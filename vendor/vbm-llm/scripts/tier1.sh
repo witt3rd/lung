@@ -34,13 +34,13 @@ echo "-- a comment that says sorry" > "$st"; [ -n "$(forbidden "$st")" ] || { ec
 echo "tier1: forbidden-constructs scan: negative self-tests ok (each forbidden word is flagged, the tier1-allow marker is honoured)"
 
 # 1a. VbmLlm/ imports Init (implicitly), the pinned LeanJson and other VbmLlm modules: no Std, no Lean, no VbmLlmProofs, no `prelude`, nothing else.
-bad_imports() { grep -HnE '^[[:space:]]*((public|meta|private)[[:space:]]+)*(import|prelude)\b' "$@" | grep -vE ':[0-9]+:import (VbmLlm|LeanJson)(\.[A-Za-z0-9_]+)*[[:space:]]*$' || true; }
+bad_imports() { grep -HnE '^[[:space:]]*((public|meta|private)[[:space:]]+)*(import|prelude)\b' "$@" | grep -vE ':[0-9]+:(public[[:space:]]+)?import (VbmLlm|LeanJson)(\.[A-Za-z0-9_]+)*[[:space:]]*$' || true; }
 bad=$(bad_imports $(find VbmLlm -name '*.lean') VbmLlm.lean)
 if [ -n "$bad" ]; then echo "tier1: VbmLlm may import only VbmLlm and LeanJson modules (Init is implicit):" >&2; echo "$bad" >&2; exit 1; fi
 for imp in 'import Lean' 'import Std.Data.HashMap' 'import VbmLlmProofs.Ledger' 'prelude' 'public import Lean.Data.Json' 'import LeanJsonX' 'import LeanJsonProofs.Ledger'; do
   printf '%s\n' "$imp" > "$st"; [ -n "$(bad_imports "$st")" ] || { echo "tier1: the import scan does not flag: $imp" >&2; exit 1; }
 done
-printf 'import LeanJson.Value\nimport VbmLlm.Wire\n' > "$st"; [ -z "$(bad_imports "$st")" ] || { echo "tier1: the import scan flags an allowed import" >&2; exit 1; }
+printf 'import LeanJson.Value\nimport VbmLlm.Wire\npublic import LeanJson.Value\npublic import VbmLlm.Wire\n' > "$st"; [ -z "$(bad_imports "$st")" ] || { echo "tier1: the import scan flags an allowed import" >&2; exit 1; }
 echo "tier1: import scan: negative self-tests ok (each import outside Init, LeanJson and VbmLlm is flagged)"
 
 # 1b. Pipefail-unsafe pipelines (an early-exiting consumer) are flaky by construction; the lint has a negative self-test.

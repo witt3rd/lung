@@ -46,7 +46,7 @@ theorem instance_roundtrip (i : Instance) : Instance.ofJson i.toJson = some i :=
   obtain ⟨id, role, journal, inbox, started⟩ := i
   have hj : Instance.toJson ⟨id, role, journal, inbox, started⟩ =
       Json.obj ⟨[("id", (id : Json)), ("inbox", (inbox : Json)), ("journal", (journal : Json)), ("role", (role : Json)), ("started", (started : Json))]⟩ := by
-    simp [Instance.toJson, Json.mkObj, SMap.ofList, SMap.insert, SMap.empty, SMap.insertEntry]
+    simp +decide [Instance.toJson, Json.mkObj, SMap.ofList, SMap.insert, SMap.empty, SMap.insertEntry]
   have e1 : (Instance.toJson ⟨id, role, journal, inbox, started⟩).getObjVal? "id" = .ok (id : Json) := by rw [hj]; rfl
   have e2 : (Instance.toJson ⟨id, role, journal, inbox, started⟩).getObjVal? "role" = .ok (role : Json) := by rw [hj]; rfl
   have e3 : (Instance.toJson ⟨id, role, journal, inbox, started⟩).getObjVal? "journal" = .ok (journal : Json) := by rw [hj]; rfl

@@ -235,14 +235,14 @@ def poolEndOutcome (kind : String) : Json :=
 
 /-- The `outcome` member of the report is `poolEndOutcome`. -/
 theorem poolEnd_outcome (kind : String) : (poolEnd kind).getObjVal? "outcome" = .ok (poolEndOutcome kind) := by
-  simp [poolEnd, poolEndOutcome, Json.mkObj, SMap.ofList, SMap.insert, SMap.insertEntry, SMap.empty, SMap.get?, SMap.lookup, Json.getObjVal?, pure, Except.pure]
+  simp +decide [poolEnd, poolEndOutcome, Json.mkObj, SMap.ofList, SMap.insert, SMap.insertEntry, SMap.empty, SMap.get?, SMap.lookup, Json.getObjVal?, pure, Except.pure]
 
 /-- **The pool's end is a `runFailed` block**: its `outcome.outcome` is `"blocked"` and its `outcome.kind` is `"runFailed"`, whatever the word. -/
 theorem poolEnd_blocked (kind : String) :
     ((poolEnd kind).getObjVal? "outcome").bind (fun o => o.getObjVal? "outcome") = .ok (Json.str "blocked") ∧
     ((poolEnd kind).getObjVal? "outcome").bind (fun o => o.getObjVal? "kind") = .ok (Json.str "runFailed") := by
   rw [poolEnd_outcome]
-  simp [poolEndOutcome, Json.mkObj, SMap.ofList, SMap.insert, SMap.insertEntry, SMap.empty, SMap.get?, SMap.lookup, Json.getObjVal?, pure, Except.pure, Except.bind]
+  simp +decide [poolEndOutcome, Json.mkObj, SMap.ofList, SMap.insert, SMap.insertEntry, SMap.empty, SMap.get?, SMap.lookup, Json.getObjVal?, pure, Except.pure, Except.bind]
 
 example : ((poolEnd "timeout").getObjVal? "outcome").bind (fun o => o.getObjVal? "outcome") = .ok (Json.str "blocked") := (poolEnd_blocked _).1
 
@@ -250,13 +250,13 @@ example : ((poolEnd "timeout").getObjVal? "outcome").bind (fun o => o.getObjVal?
 theorem poolEnd_reason_carries (kind : String) :
     ((poolEnd kind).getObjVal? "outcome").bind (fun o => o.getObjVal? "reason") = .ok (Json.str ("the pool ended the item: " ++ kind)) := by
   rw [poolEnd_outcome]
-  simp [poolEndOutcome, Json.mkObj, SMap.ofList, SMap.insert, SMap.insertEntry, SMap.empty, SMap.get?, SMap.lookup, Json.getObjVal?, pure, Except.pure, Except.bind]
+  simp +decide [poolEndOutcome, Json.mkObj, SMap.ofList, SMap.insert, SMap.insertEntry, SMap.empty, SMap.get?, SMap.lookup, Json.getObjVal?, pure, Except.pure, Except.bind]
 
 example : ((poolEnd "unknown").getObjVal? "outcome").bind (fun o => o.getObjVal? "reason") = .ok (Json.str "the pool ended the item: unknown") := poolEnd_reason_carries _
 
 /-- **No landed sha**: `landed` is null. -/
 theorem poolEnd_landed_null (kind : String) : (poolEnd kind).getObjVal? "landed" = .ok Json.null := by
-  simp [poolEnd, Json.mkObj, SMap.ofList, SMap.insert, SMap.insertEntry, SMap.empty, SMap.get?, SMap.lookup, Json.getObjVal?, pure, Except.pure]
+  simp +decide [poolEnd, Json.mkObj, SMap.ofList, SMap.insert, SMap.insertEntry, SMap.empty, SMap.get?, SMap.lookup, Json.getObjVal?, pure, Except.pure]
 
 example : (poolEnd "x\"y").getObjVal? "landed" = .ok Json.null := poolEnd_landed_null _
 
@@ -276,21 +276,21 @@ def poolEndCause (kind : String) (r : RunFailedCause.Recorded) : Json :=
 
 /-- The `outcome` member of the report is `poolEndCauseOutcome`. -/
 theorem poolEndCause_outcome (kind : String) (r : RunFailedCause.Recorded) : (poolEndCause kind r).getObjVal? "outcome" = .ok (poolEndCauseOutcome kind r) := by
-  simp [poolEndCause, Json.mkObj, SMap.ofList, SMap.insert, SMap.insertEntry, SMap.empty, SMap.get?, SMap.lookup, Json.getObjVal?, pure, Except.pure]
+  simp +decide [poolEndCause, Json.mkObj, SMap.ofList, SMap.insert, SMap.insertEntry, SMap.empty, SMap.get?, SMap.lookup, Json.getObjVal?, pure, Except.pure]
 
 /-- **Still a `runFailed` block**: the tag and the kind are those of `poolEnd`, whatever the cause, so every old reader is unchanged. -/
 theorem poolEndCause_kind (kind : String) (r : RunFailedCause.Recorded) :
     (poolEndCauseOutcome kind r).getObjVal? "outcome" = .ok (Json.str "blocked") ∧ (poolEndCauseOutcome kind r).getObjVal? "kind" = .ok (Json.str "runFailed") := by
-  simp [poolEndCauseOutcome, Json.mkObj, SMap.ofList, SMap.insert, SMap.insertEntry, SMap.empty, SMap.get?, SMap.lookup, Json.getObjVal?, pure, Except.pure]
+  simp +decide [poolEndCauseOutcome, Json.mkObj, SMap.ofList, SMap.insert, SMap.insertEntry, SMap.empty, SMap.get?, SMap.lookup, Json.getObjVal?, pure, Except.pure]
 
 /-- **The reason is `poolEnd`'s, verbatim.** -/
 theorem poolEndCause_reason (kind : String) (r : RunFailedCause.Recorded) :
     (poolEndCauseOutcome kind r).getObjVal? "reason" = .ok (Json.str ("the pool ended the item: " ++ kind)) := by
-  simp [poolEndCauseOutcome, Json.mkObj, SMap.ofList, SMap.insert, SMap.insertEntry, SMap.empty, SMap.get?, SMap.lookup, Json.getObjVal?, pure, Except.pure]
+  simp +decide [poolEndCauseOutcome, Json.mkObj, SMap.ofList, SMap.insert, SMap.insertEntry, SMap.empty, SMap.get?, SMap.lookup, Json.getObjVal?, pure, Except.pure]
 
 /-- The `cause` member of the inner report is the record's object. -/
 theorem poolEndCause_cause (kind : String) (r : RunFailedCause.Recorded) : (poolEndCauseOutcome kind r).getObjVal? "cause" = .ok r.toJson := by
-  simp [poolEndCauseOutcome, Json.mkObj, SMap.ofList, SMap.insert, SMap.insertEntry, SMap.empty, SMap.get?, SMap.lookup, Json.getObjVal?, pure, Except.pure]
+  simp +decide [poolEndCauseOutcome, Json.mkObj, SMap.ofList, SMap.insert, SMap.insertEntry, SMap.empty, SMap.get?, SMap.lookup, Json.getObjVal?, pure, Except.pure]
 
 /-- **The cause written is the cause given**, step and exit code verbatim: the outcome's body reads back as the record. -/
 theorem poolEndCause_carries (kind : String) (r : RunFailedCause.Recorded) : RunFailedCause.ofBody (poolEndCauseOutcome kind r) = some r := by
@@ -298,7 +298,7 @@ theorem poolEndCause_carries (kind : String) (r : RunFailedCause.Recorded) : Run
 
 /-- **No landed sha**, as for `poolEnd`. -/
 theorem poolEndCause_landed_null (kind : String) (r : RunFailedCause.Recorded) : (poolEndCause kind r).getObjVal? "landed" = .ok Json.null := by
-  simp [poolEndCause, Json.mkObj, SMap.ofList, SMap.insert, SMap.insertEntry, SMap.empty, SMap.get?, SMap.lookup, Json.getObjVal?, pure, Except.pure]
+  simp +decide [poolEndCause, Json.mkObj, SMap.ofList, SMap.insert, SMap.insertEntry, SMap.empty, SMap.get?, SMap.lookup, Json.getObjVal?, pure, Except.pure]
 
 /-- **The report a worker writes for an item**: the word, the typed cause, and the item's own `retryOf` (`RunFailedCause.recordFor`). -/
 def poolEndFor (item : Json) (kind : String) (cause : RunFailedCause.RunFailedCause) : Json := poolEndCause kind (RunFailedCause.recordFor item cause)

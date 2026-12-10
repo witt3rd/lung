@@ -1,4 +1,6 @@
-import LeanJson.Value
+module
+
+public import LeanJson.Value
 /-! # Reading a parsed JSON value: keys, naturals, strings
 
 Every decoder of this library reads a `LeanJson.Value` (the value type of the pinned library `vbm-json`; the parse itself is `LeanJson.parseFast`, proved in that library to equal the RFC 8259
@@ -13,6 +15,8 @@ reference). The reading rules are stated once, here, and proved in `VbmLlmProofs
 
 The functions are written as scans that carry their answer (no list is rebuilt, no `Option` is allocated on the success path): a decoder built from them allocates no more than the code it replaces. -/
 namespace VbmLlm
+
+@[expose] public section
 open LeanJson
 
 /-- The JSON number the wire contract reads: the pinned parser's number **lexeme**, kept as the provider wrote it (a sign, an integer part, an optional fraction and exponent), never a float. -/
@@ -58,5 +62,7 @@ def str? (v : Value) : Option String :=
 def isNull : Value → Bool
   | .null => true
   | _ => false
+
+end
 
 end VbmLlm

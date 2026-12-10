@@ -459,12 +459,12 @@ theorem decodeWake_encodeWake (w : AllowanceWake) :
     decodeWake? (encodeWake w) = some w ∧ isAllowanceWake (encodeWake w) = true := by
   cases w with
   | allowanceLow s p i h per aid t =>
-    simp [decodeWake?, encodeWake, isAllowanceWake, isAllowanceWakeKind, getStr?, getNat?,
+    simp +decide [decodeWake?, encodeWake, isAllowanceWake, isAllowanceWakeKind, getStr?, getNat?,
       allowanceLowKind, Json.mkObj, SMap.ofList, SMap.insert, SMap.insertEntry, SMap.empty,
       Json.getObjVal?, SMap.get?, SMap.lookup, Except.toOption, toJson, getNat_fromNat,
       pure, Except.pure, bind, Option.bind]
   | providerFailure s p i h per ref fk t =>
-    simp [decodeWake?, encodeWake, isAllowanceWake, isAllowanceWakeKind, getStr?, getNat?,
+    simp +decide [decodeWake?, encodeWake, isAllowanceWake, isAllowanceWakeKind, getStr?, getNat?,
       providerFailureKind, allowanceLowKind, decodeFailureKind_encode,
       Json.mkObj, SMap.ofList, SMap.insert, SMap.insertEntry, SMap.empty,
       Json.getObjVal?, SMap.get?, SMap.lookup, Except.toOption, toJson, getNat_fromNat,

@@ -349,9 +349,9 @@ theorem causeField_none (kind : String) : causeField kind none = [] := by
 theorem causeOfReport_poolEnd (kind : String) (r : RunFailedCause.Recorded) :
     causeOfReport (some (WorkOutcome.poolEndCause kind r)) = some r.toJson := by
   have ho : (WorkOutcome.poolEndCause kind r).getObjVal? "outcome" = .ok (WorkOutcome.poolEndCauseOutcome kind r) := by
-    simp [WorkOutcome.poolEndCause, Json.mkObj, Json.getObjVal?, SMap.ofList, SMap.insert, SMap.insertEntry, SMap.empty, SMap.get?, SMap.lookup, pure, Except.pure]
+    simp +decide [WorkOutcome.poolEndCause, Json.mkObj, Json.getObjVal?, SMap.ofList, SMap.insert, SMap.insertEntry, SMap.empty, SMap.get?, SMap.lookup, pure, Except.pure]
   have hc : (WorkOutcome.poolEndCauseOutcome kind r).getObjVal? "cause" = .ok r.toJson := by
-    simp [WorkOutcome.poolEndCauseOutcome, Json.mkObj, Json.getObjVal?, SMap.ofList, SMap.insert, SMap.insertEntry, SMap.empty, SMap.get?, SMap.lookup, pure, Except.pure]
+    simp +decide [WorkOutcome.poolEndCauseOutcome, Json.mkObj, Json.getObjVal?, SMap.ofList, SMap.insert, SMap.insertEntry, SMap.empty, SMap.get?, SMap.lookup, pure, Except.pure]
   unfold causeOfReport
   simp [ho, hc, RunFailedCause.ofJson_toJson, Except.toOption]
 
@@ -377,7 +377,7 @@ def event (base : Json) (r : Report) (t : Telemetry) (wallS : Nat) (rj : Option 
 
 private theorem lookup_insertEntry_ne {α : Type} {k k' : String} {v : α} (hne : k ≠ k') :
     ∀ l : List (String × α), SMap.lookup k (SMap.insertEntry k' v l) = SMap.lookup k l
-  | [] => by simp [SMap.insertEntry, SMap.lookup, hne]
+  | [] => by simp +decide [SMap.insertEntry, SMap.lookup, hne]
   | (k'', v'') :: t => by
     unfold SMap.insertEntry
     split

@@ -342,7 +342,7 @@ theorem json_roundtrip_keyResult (kr : KeyResult) :
     (fromJson? (toJson kr) : Except String KeyResult) = .ok kr := by
   cases kr with
   | mk metricKey label comparator target current unit status =>
-    simp [toJson, fromJson?, KeyResult.toJson, KeyResult.fromJson?,
+    simp +decide [toJson, fromJson?, KeyResult.toJson, KeyResult.fromJson?,
       Json.getObjValAs?, Json.getObjValD, Json.getObjVal?,
       Json.mkObj, SMap.ofList, SMap.insert, SMap.empty, SMap.insertEntry, SMap.get?, SMap.lookup,
       Json.getStr?, Json.getNat?, JsonNumber.fromNat, pure, Except.pure, bind, Except.bind,

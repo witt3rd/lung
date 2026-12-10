@@ -1,12 +1,16 @@
-import VbmLlm.OpenAI.Response
-import VbmLlm.Finish
-import VbmLlm.Usage
-import VbmLlm.OpenAI.Stream
+module
+
+public import VbmLlm.OpenAI.Response
+public import VbmLlm.Finish
+public import VbmLlm.Usage
+public import VbmLlm.OpenAI.Stream
 /-! # A plain-text rendering of a decoded reply, and of a refusal
 
 For the recorded conformance vectors (`vectors/`) and for diagnostics: one line per fact, strings quoted, nothing that depends on the machine. The rendering is **not** a wire format and
 nothing parses it. -/
 namespace VbmLlm.OpenAI
+
+@[expose] public section
 
 def optS (o : Option String) : String :=
   match o with
@@ -75,5 +79,7 @@ def renderOutcome : Except StreamFault Outcome → String
   | .ok (.truncated r) => "truncated\n" ++ r.render ++ "\n"
   | .ok (.errorChunk m r) => s!"error chunk message={optS m}\n" ++ r.render ++ "\n"
   | .error f => "fault\n" ++ f.render ++ "\n"
+
+end
 
 end VbmLlm.OpenAI

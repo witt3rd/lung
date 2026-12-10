@@ -25,7 +25,7 @@ Licensed under **Apache License 2.0** (`LICENSE`, `NOTICE`). Built and maintaine
 ## What ships in the box
 
 ### 1. Verified Bare-Metal Binaries (`spec/` + `impl/` + `substrate/`)
-Built from Lean 4.35.0 + C23 static OpenSSL into standalone native executables:
+Built from Lean 4.36.0 + C23 static OpenSSL into standalone native executables:
 - **`lung-agent`** — the verified single-core agent runtime (streaming, parallel tool calling, hash-chained journal + redacted reasoning log, crash recovery, steering, provider failover, ACP v1 stdio server `--acp`, MCP client `McpPort` over stdio/Streamable HTTP, NDJSON streaming `--output-format ndjson`, `bwrap | container` jail mode, host-gw relay, zero-disk DB context hydration `static_docs`/`dynamic_docs` + `doc_read`/`doc_write`/`doc_list`, continuous presence tools, judged memory recall via `vbm-memory`, and cache-coherent per-turn `[meter]`).
 - **`lung-steward`** — autonomous project steward: ingests outcomes, records git deliverables and runtime-stamped deliverable marks (`0046`), auto-heals mechanical blocks (pair-scoped `dep_deadlock` 1-pass frontier rewire, single-file lease-lapse auto-decompose, host `setupStep` auto-drain breaker), dispatches finish-first + breadth-first work (`LungSpec.ScheduleScore`), and runs lookahead + wide 6–10 item multi-deliverable frontier DAG planning (`PlanningOntology`, `FeatureDagPlan`, `WaveProgressGate`, direct-DB `lung_steward_submit_plan`).
 - **`lung-serve` / `lung-dispatch` / `lung-work` / `lung-orchestrate`** — claim-loop host daemon, sandboxed worktree launcher (`bwrap` / container isolation), and task-cycle orchestrator.
@@ -83,7 +83,7 @@ docs/        Architecture decisions (0001..0087), trust boundary & framework gui
 ## Quick Start
 
 ### Prerequisites
-- [mise](https://mise.jdx.dev/) (installs pinned **Lean 4.35.0** from `mise.toml` — no `elan` needed)
+- [mise](https://mise.jdx.dev/) (installs pinned **Lean 4.36.0** from `mise.toml` — no `elan` needed)
 - C23 compiler (`cc` / `clang`), `git`, `node` (for UI/gateway), `psql` (for pool DB)
 
 ### Build & Verify

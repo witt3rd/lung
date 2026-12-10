@@ -364,7 +364,7 @@ theorem planWake_exhausted_wakes (recipient : String) (hrec : recipient ≠ "") 
 /-- **Encoded wake is recognised by `isBlockedDigestWake`.** -/
 theorem isBlockedDigestWake_encodeWake (w : WakePayload) :
     isBlockedDigestWake (encodeWake w) = true := by
-  simp [isBlockedDigestWake, encodeWake, getStr?, wakeKind, Json.mkObj, SMap.ofList, SMap.insert,
+  simp +decide [isBlockedDigestWake, encodeWake, getStr?, wakeKind, Json.mkObj, SMap.ofList, SMap.insert,
     SMap.insertEntry, SMap.empty, Json.getObjVal?, SMap.get?, SMap.lookup, Except.toOption, pure, Except.pure]
 
 /-- **Header round-trip:** `decodeWakeHeader (encodeWake w)` recovers the exact recipient, cursors, counts, and text. -/
@@ -385,7 +385,7 @@ theorem decodeWakeHeader_encodeWake (w : WakePayload) :
           other := w.notice.other
           skipped := w.notice.skipped
           reportText := w.notice.reportText } := by
-  simp [decodeWakeHeader, encodeWake, getStr?, getNat?, wakeKind, Json.mkObj, SMap.ofList, SMap.insert,
+  simp +decide [decodeWakeHeader, encodeWake, getStr?, getNat?, wakeKind, Json.mkObj, SMap.ofList, SMap.insert,
     SMap.insertEntry, SMap.empty, Json.getObjVal?, SMap.get?, SMap.lookup, Except.toOption,
     toJson, getNat_fromNat, pure, Except.pure, bind, Option.bind]
 

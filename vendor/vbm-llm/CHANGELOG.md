@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.3.1
+
+- Upgrade to Lean 4.36.0 + Lean 4.35+ module hygiene.
+
 ## 0.3.0 — 2026-12-08
 
 - Added typed multimodal `VbmLlm.OpenAI.ContentPart` (`text | imageUrl | inputAudio`), `RequestMessage.userParts`, and optional `Request.modalities` with cache-marker interaction and byte-identical text-only preservation proofs (`880c20d`).

@@ -450,18 +450,18 @@ theorem readingOfJson_readingJson (r : Reading) : readingOfJson (readingJson r) 
   cases u
   · have hunit : optField (Json.obj { entries := [("metric", Json.str m), ("v", natJ 1), ("value", natJ v)] }) "unit" = .ok none :=
       optField_obj_none "unit" _ rfl
-    simp [readingOfJson, readingJson, checkVersion, natField, strField, optStrField,
+    simp +decide [readingOfJson, readingJson, checkVersion, natField, strField, optStrField,
       field, version, Json.mkObj, SMap.ofList, SMap.insert, SMap.empty,
       SMap.insertEntry, Json.getObjVal?, SMap.get?, SMap.lookup, getNat?_natJ, Json.getStr?,
       pure, Except.pure, hunit]
-  · simp [readingOfJson, readingJson, checkVersion, natField, strField, optStrField,
+  · simp +decide [readingOfJson, readingJson, checkVersion, natField, strField, optStrField,
       field, optField, version, Json.mkObj, SMap.ofList, SMap.insert, SMap.empty,
       SMap.insertEntry, Json.getObjVal?, SMap.get?, SMap.lookup, getNat?_natJ, Json.getStr?,
       pure, Except.pure]
 
 theorem floorOfJson_floorJson (f : Floor) : floorOfJson (floorJson f) = .ok f := by
   obtain ⟨m, d, n⟩ := f
-  cases d <;> simp [floorOfJson, floorJson, checkVersion, natField, strField, field,
+  cases d <;> simp +decide [floorOfJson, floorJson, checkVersion, natField, strField, field,
     directionWord, directionOf, version, Json.mkObj, SMap.ofList, SMap.insert, SMap.empty,
     SMap.insertEntry, Json.getObjVal?, SMap.get?, SMap.lookup, getNat?_natJ, Json.getStr?,
     pure, Except.pure]
@@ -469,32 +469,32 @@ theorem floorOfJson_floorJson (f : Floor) : floorOfJson (floorJson f) = .ok f :=
 theorem entryOfJson_entryJson (e : Entry) : entryOfJson (entryJson e) = .ok e := by
   obtain ⟨t, m, ev, b, a, r, au⟩ := e
   have hv : natField (entryJson ⟨t, m, ev, b, a, r, au⟩) "v" = .ok 1 := by
-    simp [entryJson, natField, field, version, Json.mkObj, SMap.ofList, SMap.insert, SMap.empty,
+    simp +decide [entryJson, natField, field, version, Json.mkObj, SMap.ofList, SMap.insert, SMap.empty,
       SMap.insertEntry, Json.getObjVal?, SMap.get?, SMap.lookup, getNat?_natJ, pure, Except.pure]
   have ht : natField (entryJson ⟨t, m, ev, b, a, r, au⟩) "at" = .ok t := by
-    simp [entryJson, natField, field, version, Json.mkObj, SMap.ofList, SMap.insert, SMap.empty,
+    simp +decide [entryJson, natField, field, version, Json.mkObj, SMap.ofList, SMap.insert, SMap.empty,
       SMap.insertEntry, Json.getObjVal?, SMap.get?, SMap.lookup, getNat?_natJ, pure, Except.pure]
   have hm : strField (entryJson ⟨t, m, ev, b, a, r, au⟩) "metric" = .ok m := by
-    simp [entryJson, strField, field, version, Json.mkObj, SMap.ofList, SMap.insert, SMap.empty,
+    simp +decide [entryJson, strField, field, version, Json.mkObj, SMap.ofList, SMap.insert, SMap.empty,
       SMap.insertEntry, Json.getObjVal?, SMap.get?, SMap.lookup, Json.getStr?, pure, Except.pure]
   have he : strField (entryJson ⟨t, m, ev, b, a, r, au⟩) "event" = .ok (eventWord ev) := by
-    simp [entryJson, strField, field, version, Json.mkObj, SMap.ofList, SMap.insert, SMap.empty,
+    simp +decide [entryJson, strField, field, version, Json.mkObj, SMap.ofList, SMap.insert, SMap.empty,
       SMap.insertEntry, Json.getObjVal?, SMap.get?, SMap.lookup, Json.getStr?, pure, Except.pure]
   have hev : eventOf (eventWord ev) = some ev := by cases ev <;> rfl
   have hb : optNatField (entryJson ⟨t, m, ev, b, a, r, au⟩) "before" = .ok b := by
-    cases b <;> simp [entryJson, optNatField, optField, optNatJ, natJ, JsonNumber.fromNat, version,
+    cases b <;> simp +decide [entryJson, optNatField, optField, optNatJ, natJ, JsonNumber.fromNat, version,
       Json.mkObj, SMap.ofList, SMap.insert, SMap.empty, SMap.insertEntry, Json.getObjVal?, SMap.get?,
       SMap.lookup, getNat?_num_ofNat, pure, Except.pure]
   have ha : optNatField (entryJson ⟨t, m, ev, b, a, r, au⟩) "after" = .ok a := by
-    cases a <;> simp [entryJson, optNatField, optField, optNatJ, natJ, JsonNumber.fromNat, version,
+    cases a <;> simp +decide [entryJson, optNatField, optField, optNatJ, natJ, JsonNumber.fromNat, version,
       Json.mkObj, SMap.ofList, SMap.insert, SMap.empty, SMap.insertEntry, Json.getObjVal?, SMap.get?,
       SMap.lookup, getNat?_num_ofNat, pure, Except.pure]
   have hr : optStrField (entryJson ⟨t, m, ev, b, a, r, au⟩) "reason" = .ok r := by
-    cases r <;> simp [entryJson, optStrField, optField, optStrJ, version, Json.mkObj, SMap.ofList,
+    cases r <;> simp +decide [entryJson, optStrField, optField, optStrJ, version, Json.mkObj, SMap.ofList,
       SMap.insert, SMap.empty, SMap.insertEntry, Json.getObjVal?, SMap.get?, SMap.lookup, Json.getStr?,
       pure, Except.pure]
   have hu : optStrField (entryJson ⟨t, m, ev, b, a, r, au⟩) "author" = .ok au := by
-    cases au <;> simp [entryJson, optStrField, optField, optStrJ, version, Json.mkObj, SMap.ofList,
+    cases au <;> simp +decide [entryJson, optStrField, optField, optStrJ, version, Json.mkObj, SMap.ofList,
       SMap.insert, SMap.empty, SMap.insertEntry, Json.getObjVal?, SMap.get?, SMap.lookup, Json.getStr?,
       pure, Except.pure]
   simp only [entryOfJson, checkVersion, hv, ht, hm, he, hev, hb, ha, hr, hu, version]
