@@ -4678,7 +4678,7 @@ select case
         'id', ti.item_id::text,
         'slug', ti.slug,
         'title', coalesce((select nullif(aq.message->>'title', '') from all_q aq order by aq.msg_id desc limit 1), ti.title),
-        'status', case when exists (select 1 from live_q lq where lq.holder is not null) then 'running' else ti.status end,
+        'status', case when exists (select 1 from live_q lq where lq.holder is not null) then 'claimed' else ti.status end,
         'project', coalesce(nullif(ti.project_slug, ''), (select nullif(aq.message->>'project', '') from all_q aq order by aq.msg_id desc limit 1), (select nullif(o.body->>'project', '') from outcome_rows o order by o.at desc limit 1)),
         'created_at', ti.created_at,
         'updated_at', ti.updated_at,
@@ -4834,7 +4834,7 @@ select case
       (select jsonb_build_object(
         'id', ti.item_id::text, 'slug', ti.slug,
         'title', coalesce((select nullif(lm.message->>'title', '') from live_msg lm), (select nullif(lo.archived_message->>'title', '') from latest_out lo), ti.title),
-        'status', case when exists (select 1 from live_msg lm where lm.live_status = 'claimed') then 'running' else ti.status end,
+        'status', case when exists (select 1 from live_msg lm where lm.live_status = 'claimed') then 'claimed' else ti.status end,
         'priority', ti.priority, 'files', ti.files,
         'project', coalesce(nullif(ti.project_slug, ''), (select nullif(lm.message->>'project', '') from live_msg lm), (select nullif(lo.body->>'project', '') from latest_out lo)),
         'initiative_slug', ti.initiative_slug, 'initiative_title', ti.initiative_title,
