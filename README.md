@@ -26,8 +26,8 @@ Licensed under **Apache License 2.0** (`LICENSE`, `NOTICE`). Built and maintaine
 
 ### 1. Verified Bare-Metal Binaries (`spec/` + `impl/` + `substrate/`)
 Built from Lean 4.35.0 + C23 static OpenSSL into standalone native executables:
-- **`lung-agent`** — the verified single-core agent runtime (streaming, parallel tool calling, hash-chained journal + redacted reasoning log, crash recovery, steering, provider failover).
-- **`lung-steward`** — autonomous project steward: ingests outcomes, records git deliverables, auto-heals mechanical blocks, groups repeated incidents, dispatches finish-first + breadth-first work (`LungSpec.ScheduleScore`), and plans new waves across initiatives.
+- **`lung-agent`** — the verified single-core agent runtime (streaming, parallel tool calling, hash-chained journal + redacted reasoning log, crash recovery, steering, provider failover, ACP v1 stdio server `--acp`, MCP client `McpPort` over stdio/Streamable HTTP, NDJSON streaming `--output-format ndjson`, `bwrap | container` jail mode, host-gw relay, zero-disk DB context hydration `static_docs`/`dynamic_docs` + `doc_read`/`doc_write`/`doc_list`, continuous presence tools, judged memory recall via `vbm-memory`, and cache-coherent per-turn `[meter]`).
+- **`lung-steward`** — autonomous project steward: ingests outcomes, records git deliverables and runtime-stamped deliverable marks (`0046`), auto-heals mechanical blocks (pair-scoped `dep_deadlock` 1-pass frontier rewire, single-file lease-lapse auto-decompose, host `setupStep` auto-drain breaker), dispatches finish-first + breadth-first work (`LungSpec.ScheduleScore`), and runs lookahead + wide 6–10 item multi-deliverable frontier DAG planning (`PlanningOntology`, `FeatureDagPlan`, `WaveProgressGate`, direct-DB `lung_steward_submit_plan`).
 - **`lung-serve` / `lung-dispatch` / `lung-work` / `lung-orchestrate`** — claim-loop host daemon, sandboxed worktree launcher (`bwrap` / container isolation), and task-cycle orchestrator.
 - **`lung-queue`** — Postgres + `pgmq` durable queue, lease, hold, and projection CLI.
 - **`lung-telemetry` / `lung-protected` / `lung-judge-report` / `lung-onboard` / `lung-check` / `lung-sim`** — ClickHouse telemetry shipper, protected-path verifier, decision-model reporter, project onboarder, proof/boundary checker, and 20,000-agent simulator.
@@ -39,16 +39,17 @@ Built from Lean 4.35.0 + C23 static OpenSSL into standalone native executables:
 
 ### 3. Shared Oversight & Product UI (`@lung/ui` + `@lung/ui/server` in `ui/`)
 - **Drop-in Svelte 5 + Tailwind component library (`@lung/ui`):** Unfolding Canvas (Goals & OKRs, Initiatives, Work Units, Live Worker Tail with hydrated reasoning folds, Decisions / 7-part Asks, Incidents, Files, Providers, Users & Roles, Spend & Health), scoped cleanly under `.lung-ui-host` so product apps keep their own typography and design system.
-- **Shared Edge Gateway (`@lung/ui/server`):** One `handleLungGateway` catch-all handler backed by PostgREST RPCs (`0018`–`0024`), unifying LAN and Cloudflare Workers deployments.
+- **Shared Edge Gateway (`@lung/ui/server`):** One `handleLungGateway` catch-all handler (`0086`) backed by PostgREST RPCs (`0018`–`0054`), unifying LAN and Cloudflare Workers deployments.
 - **Unified Interactive Chat (`LungSpec.ChatSession`):** One conversational engine powering both operator **Steward Chat** (with harness-mediated read-only `db_query`) and product-facing **User Ask** drawers, with fast-model live status lines and zero invented caps.
 - **Private Files & Write-Only Secret Deposit:** Operator/user uploads live in private R2 (`lung.attachments`, never Git); credentials go straight to Cloudflare Secrets Store / Supabase Vault write-only.
 
-### 4. Multi-Channel Gateways (`cloud/channels/telegram/`)
-- **Native Telegram Bot API 10.1+ adapters:** One bot per product or fleet, role-gated via `lung.channel_links` and `LungSpec.Authz`, with live streaming drafts (`sendRichMessageDraft`), GFM tables (`sendRichMessage`), inline Ask resolution buttons, and multi-project steward switching (`/project`, `/steward`).
+### 4. Multi-Channel Gateways (`cloud/channels/telegram/`, `cloud/channels/voice/`)
+- **Native Telegram Bot API 10.1+ adapters:** One bot per product or fleet, role-gated via `lung.channel_links` and `LungSpec.Authz`, with live SSE streaming via `/v1/commands/send_chat`, inline Ask resolution buttons, and multi-project steward switching (`/project`, `/steward`).
+- **LiveKit Voice & SIP Channel (`0087`, `0050`):** Full-duplex voice agent (`cloud/channels/voice/`) with E.164 phone linking, SIP DTMF PIN step-up verification, and live transcripts synced into the shared Postgres chat session.
 
 ### 5. Zero-Human Trunk-Based Landing (`.land/` + `scripts/lung-upgrade`)
-- **Direct to `main` via `vbm-land` (`.land/land-direct`):** No PRs, no locks — git fast-forward is the arbiter, with area-scoped Tier 1 validation (`.land/areas.json`) and cross-area validation reuse (`LAND_REUSE=1`).
-- **One-command framework upgrades (`scripts/lung-upgrade`):** Product repositories pin a signed `witt3rd/lung` release tag and sync `@lung/ui`, `@lung/ui/server`, worker base image tags, and `lung-app.json` in one command.
+- **Direct to `main` via `vbm-land` (`.land/land-direct`):** No PRs, no locks — git fast-forward is the arbiter, with area-scoped Tier 1 validation (`.land/areas.json`), cross-area reuse (`LAND_REUSE=1`), and **dual-kernel release-candidate verification** (`leanchecker --fresh` + independent Rust `nano-lean` `nl-fast` on `LAND_RC=1`).
+- **One-command framework upgrades (`scripts/lung-upgrade`):** Product repositories pin a signed `witt3rd/lung` release tag and sync `@lung/ui`, `@lung/ui/server`, framework skills (`lung-engineer-practice`, `lung-steward-practice`, `lung-new-cloud-app`, `lean4-vbm`), worker base image tags, and `lung-app.json` in one command.
 
 ---
 
@@ -59,7 +60,7 @@ Built from Lean 4.35.0 + C23 static OpenSSL into standalone native executables:
 | Layer | Libraries |
 |---|---|
 | **Data & Wire** | `vbm-simd` (`VbmSimd`), `vbm-json` (`LeanJson` — verified JSON), `vbm-llm` (`VbmLlm` — LLM wire contract) |
-| **Agent Substrates** | `vbm-journal` (`VbmJournal` — hash-chained journal + C shim), `vbm-context` (`VbmContext` — pointers & elision) |
+| **Agent Substrates** | `vbm-journal` (`VbmJournal` — hash-chained journal + C shim), `vbm-context` (`VbmContext` — pointers & elision), `vbm-memory` (`VbmMemory` — scoped ZDR memory contract) |
 | **Coordination** | `vbm-work` (`VbmWork`), `vbm-orchestrator` (`VbmOrchestrator`), `vbm-dispatcher` (`VbmDispatcher`) |
 | **Landing & Ledger** | `vbm-land` (`.land/` — `land-direct`, `land-pin`, `land-release`, `land-ledger`) |
 
@@ -70,11 +71,11 @@ impl/        Lean 4 port bindings & executable entrypoints (Lung)
 substrate/   Minimal C23 HTTP/TLS execution substrate (docs/trust-boundary.md)
 vendor/      Signed, pinned vbm-* Lean libraries (.land/pins.lock)
 ui/          @lung/ui Svelte 5 components & @lung/ui/server edge gateway
-cloud/       Cloudflare Worker container, credential broker & Telegram adapters
-pool/        Postgres + pgmq schema, pgroll migrations (0001..0024) & host loop
+cloud/       Cloudflare Worker container, credential broker, Telegram & LiveKit Voice adapters
+pool/        Postgres + pgmq schema, pgroll migrations (0001..0054) & host loop
 gateway/     Local Node/TS gateway for LAN fleets
 scripts/     Tier 1 gates, scoreboard, lung-upgrade & boundary tests
-docs/        Architecture decisions (0001..0084), trust boundary & framework guides
+docs/        Architecture decisions (0001..0087), trust boundary & framework guides
 ```
 
 ---
@@ -101,7 +102,7 @@ OPENROUTER_API_KEY=... LUNG_MODEL='deepseek/deepseek-v4-flash-latest' \
 ### Upgrade a Lung App Framework Product
 ```bash
 # Sync @lung/ui, @lung/ui/server, worker image tag & lung-app.json from a signed release
-scripts/lung-upgrade /path/to/your-app --ref v0.1.0
+scripts/lung-upgrade /path/to/your-app --ref v0.1.4
 ```
 
 ---
@@ -116,3 +117,6 @@ scripts/lung-upgrade /path/to/your-app --ref v0.1.0
 - [`0080-state-in-postgres-output-in-clickhouse.md`](docs/decisions/0080-state-in-postgres-output-in-clickhouse.md) — Operational state vs. telemetry output
 - [`0083-lung-app-framework.md`](docs/decisions/0083-lung-app-framework.md) — Lung as an Application Framework
 - [`0084-capacity-model.md`](docs/decisions/0084-capacity-model.md) — Unified fixed + elastic capacity algebra
+- [`0085-wave-progress-gate.md`](docs/decisions/0085-wave-progress-gate.md) — Anti-spin & spec-to-wire progress gate
+- [`0086-single-gateway-core.md`](docs/decisions/0086-single-gateway-core.md) — Single gateway core across LAN and edge
+- [`0087-livekit-voice-channel.md`](docs/decisions/0087-livekit-voice-channel.md) — LiveKit Voice & SIP channel
