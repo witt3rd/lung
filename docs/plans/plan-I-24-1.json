@@ -1,0 +1,31 @@
+{
+  "initiative_id": "c6de146c-bc6f-49e2-b04d-2686aadce4f4",
+  "initiative_slug": "I-24",
+  "assessment": {
+    "current_state": "On main, StewardPlanSubmit.lean and DeliverableMarksSql.lean are landed and wired into spec/LungSpec/StewardRun.lean and impl/Lung/Steward.lean (commit 6e7d9ce), and 12 of 13 String.le_*/lt_* modules are already fixed. Remaining work from I-24: (1) scripts/test_steward_plan_submit.sh (offline scratch-Postgres process-boundary test for migration 0054 public.lung_steward_submit_plan + migration 0046 lung.deliverable_marks auto-stamping) is not yet landed; (2) spec/LungSpec/InstructionsPlan.lean lines 102-103 still use deprecated String.le_trans and String.le_total (previously deferred to avoid colliding with I-03, which no longer touches InstructionsPlan.lean).",
+    "rationale": "Only two disjoint, small, concrete items remain to finish I-24 completely: the offline scratch-Postgres boundary test script (scripts/test_steward_plan_submit.sh + scripts/tests-map.txt) and the last String.le_* deprecation cleanup in spec/LungSpec/InstructionsPlan.lean. Both are independent (deps: []), focused (<150 lines each), and advance P1 directly.",
+    "priorities": "P0: i24-test-steward-plan-submit-and-marks (offline scratch-Postgres boundary test verifying lung_steward_submit_plan and runtime deliverable_marks auto-stamping end-to-end through lung-steward). P1: i24-lean436-string-le-instructions-plan (replace deprecated String.le_trans / String.le_total in spec/LungSpec/InstructionsPlan.lean).",
+    "risks": "scripts/test_steward_plan_submit.sh must follow scripts/test_steward_autonomy.sh's hermetic scratch-Postgres pattern (and pass scripts/select-tests.sh --write-map / tests-map.txt check in Tier 1); InstructionsPlan.lean must build with zero warnings and pass land-lean recheck."
+  },
+  "items": [
+    {
+      "slug": "i24-test-steward-plan-submit-and-marks",
+      "title": "Direct-to-DB plan submit & deliverable marks (I-24): add offline scratch-Postgres boundary test scripts/test_steward_plan_submit.sh",
+      "files": [
+        "scripts/test_steward_plan_submit.sh",
+        "scripts/tests-map.txt"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i24-lean436-string-le-instructions-plan",
+      "title": "Lean 4.36.0 prep (I-24): replace deprecated String.le_trans / String.le_total lemmas in spec/LungSpec/InstructionsPlan.lean",
+      "files": [
+        "spec/LungSpec/InstructionsPlan.lean"
+      ],
+      "deps": [],
+      "priority": 1
+    }
+  ]
+}
