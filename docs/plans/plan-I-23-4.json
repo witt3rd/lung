@@ -1,0 +1,32 @@
+{
+  "initiative_id": "de80bc56-d1b3-476b-b042-aa3eacbbb346",
+  "initiative_slug": "I-23",
+  "assessment": {
+    "current_state": "On main (6e7d9ce), all core deliverables of I-23 (Zero-Disk DB Context Hydration & Typed doc_* Tools) are landed and green: MemoryWire doc_get/doc_put/doc_list/doc_history + Reason.Kind.conflict + TelemetryEvent/JournalEvents/MemoryHealth alignment (af389e5), MemoryWiring/MemoryBanks static_docs/dynamic_docs hydration specs + hydrateStartQueue/hydrateContQueue (363ab66), MemoryTools/MemoryRetain doc_read/doc_write/doc_list + doc.write/doc.written/doc.unwritten intent-before-post journaling + pendingDocWrites/sendDocWrites (abdba2c), impl/Lung/Memory.lean + impl/Lung/Roles.lean + impl/Lung/MemoryCheck.lean doc_* HTTP ops, docHydrationOfEnv, docPortsFor/allPortsOf, resendDocWrites/docResendOwed, and mutant-verified conformance (577c693, 2d97296), scripts/mock_llm.py stateful doc_* handlers (bb1b4c9), docs/memory-operations.md section 10 (fe805d9), spec/LungSpec/CoreMainRead.lean docHydrationActive/hydrateStatic/hydrateDynamic/resendDocWrites + effectiveNoOrient/withDocBlocks (ee584ec), docs/trust-ledger.md T51 alignment (64c2af8), impl/Lung/CoreMain.lean runtime wiring (3390610), and scripts/test_core_recover.sh Z-Z5 e2e tests (5bf06a0). Only one optional pool-profile convenience remains: WorkProfile.memoryFieldsOf currently omits static_docs/dynamic_docs when parsing a host profile's memory object for pool workers, while direct LUNG_MEMORY_PROFILE already supports them.",
+    "rationale": "All primary I-23 deliverables are landed (CoreMain hydration + orientation-skip + --recover doc.write replay + Z-Z5 e2e tests). One small, clean 2-item vertical slice remains to pass static_docs and dynamic_docs through host profiles into pool workers end-to-end: (1) i23-workprofile-static-dynamic-docs (spec/LungSpec/WorkProfile.lean, deps=[]): decode optional static_docs and dynamic_docs string lists in WorkProfile.memoryFieldsOf (absent/null = none, malformed = wrongType memory.static_docs / memory.dynamic_docs, validated by MemoryBanks.Rule.ok), preserving memoryOf_absent and existing witnesses byte-for-byte; (2) i23-workplan-doc-hydration-tests (scripts/test_work.sh, deps=[i23-workprofile-static-dynamic-docs]): add pool worker boundary tests verifying static_docs/dynamic_docs flow from host profile memory rule into LUNG_MEMORY_PROFILE and malformed static_docs/dynamic_docs refuse cleanly.",
+    "priorities": "P0 (Pool host-profile pass-through): (1) i23-workprofile-static-dynamic-docs (spec/LungSpec/WorkProfile.lean, deps=[]). P1 (Process-boundary verification): (2) i23-workplan-doc-hydration-tests (scripts/test_work.sh, deps=[i23-workprofile-static-dynamic-docs]).",
+    "risks": "Both items have strictly disjoint files and zero overlap with I-24 (StewardPlanSubmitSql, DeliverableMarksSql, Health/Backlog/FilePolicy). Preserve WorkProfile.memoryOf_absent and existing memory witnesses byte-for-byte when static_docs/dynamic_docs are absent, and keep all fixtures 100% generic/open-source clean."
+  },
+  "items": [
+    {
+      "slug": "i23-workprofile-static-dynamic-docs",
+      "title": "Zero-Disk Docs (I-23): decode optional static_docs and dynamic_docs in WorkProfile.memoryFieldsOf with typed refusals and witnesses",
+      "files": [
+        "spec/LungSpec/WorkProfile.lean"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i23-workplan-doc-hydration-tests",
+      "title": "Zero-Disk Docs (I-23): verify host-profile static_docs/dynamic_docs pass-through into LUNG_MEMORY_PROFILE in scripts/test_work.sh",
+      "files": [
+        "scripts/test_work.sh"
+      ],
+      "deps": [
+        "i23-workprofile-static-dynamic-docs"
+      ],
+      "priority": 1
+    }
+  ]
+}
