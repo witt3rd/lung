@@ -1,0 +1,22 @@
+{
+  "initiative_id": "9593faac-65fb-422a-8df3-38287ea78f96",
+  "initiative_slug": "I-20",
+  "assessment": {
+    "current_state": "For Spire Readiness (Side A: A3 -> A4 -> A5 -> A2 -> A1), A3 (container jail: d7a7b5e, b42e932, 7e90bb0), A4 (NDJSON streaming: a13a2a5, 81cc459, e3306a7), A5 (host-gw: abf7df9, ffe9344, 9ca534b, 3456f69), and A2 (MCP client: 550935b, fae8a4b, 2c1b54c, 74e97c1) are all landed end-to-end on main. For the final deliverable A1 (ACP v1), the first three slices from plan-I-20-15 have now landed on main: spec/LungSpec/AcpV1.lean (691f439), impl/Lung/AcpPort.lean (47525cd), and --acp in spec/LungSpec/{Cli,CliPlan,CoreMainRead}.lean (b3bd65b). Only the final A1 wiring + process-boundary test slice (wiring Lung.AcpPort.serveStdio into impl/Lung/CoreMain.lean's runAcp hook and adding offline tests in scripts/test_acp.sh) remains unlanded.",
+    "rationale": "Select the single remaining unshipped item for A1 (ACP v1) to complete the finite 5-deliverable Spire Readiness (Side A) checklist (A3 -> A4 -> A5 -> A2 -> A1) end-to-end: wire Lung.AcpPort.serveStdio into impl/Lung/CoreMain.lean's runAcp hook (with fresh -v2 slug to avoid ON CONFLICT DO NOTHING collision in lung.items if the previous slug is still terminal/reaping) and add offline process-boundary tests in scripts/test_acp.sh exercising `lung-agent --acp` against `scripts/mock-serve.sh` (`initialize` -> `session/new` -> `session/prompt` with `session/update` streaming + `end_turn`, multi-turn continuation, malformed JSON-RPC error response, and `lung-check Lung.AcpPort`). Keep the plan strictly scoped to that single unshipped vertical slice without inventing unrelated refactors or duplicating already-landed A1-A5 work.",
+    "priorities": "P0 (A1 ACP v1 completion): i20-a1-acp-v1-wire-and-tests-v2 (impl/Lung/CoreMain.lean, scripts/test_acp.sh, deps=[] \u2014 all three prerequisites AcpV1, AcpPort, and Cli/CliPlan/CoreMainRead are already landed on main).",
+    "risks": "impl/Lung/CoreMain.lean and scripts/test_acp.sh have zero file overlap with I-23 (Memory*/Roles.lean/MemoryCheck.lean/mock_llm.py/test_core_recover.sh) or I-22 (pool/migrations/ui/voice). Using a fresh `-v2` slug avoids any `ON CONFLICT (project_id, slug) DO NOTHING` collision with the prior `i20-a1-acp-v1-wire-and-tests` row in `lung.items`."
+  },
+  "items": [
+    {
+      "slug": "i20-a1-acp-v1-wire-and-tests-v2",
+      "title": "Spire Readiness (I-20 A1): wire Lung.AcpPort.serveStdio into CoreMain.lean and add offline process-boundary tests in scripts/test_acp.sh",
+      "files": [
+        "impl/Lung/CoreMain.lean",
+        "scripts/test_acp.sh"
+      ],
+      "deps": [],
+      "priority": 0
+    }
+  ]
+}
