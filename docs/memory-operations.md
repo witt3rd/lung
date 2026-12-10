@@ -8,8 +8,8 @@ Words: **proved** = a theorem in `spec/`; **tested** = Tier 1 against a stand-in
 
 | Need | Requirement |
 |---|---|
-| The wire | `POST` to the memory service URL, JSON, `lung-memory/1` (`MemoryWire`: decoder proved, fails closed). HTTP 200 for every well-formed request. Ops: `recall` (task, banks), `search` (query, banks), `retain` (bank, text, source), `delete_bank` (exact name, ONLY `lung-scratch-*`; the service refuses any other). Lung itself sends `recall`, `search` and `retain`; `delete_bank` is for test cleanup. |
-| Replies | Every reply carries `retention: attested\|unattested` (absent or another word = malformed, proved). A record carries `bank, id, text, source, date`. A failure is `{"status":"unavailable","reason":<word>,"detail":...}`; reasons: `transport timeout malformed scope cost provider retention`. |
+| The wire | `POST` to the memory service URL, JSON, `lung-memory/1` (`MemoryWire`: decoder proved, fails closed). HTTP 200 for every well-formed request (optimistic-concurrency `doc_put` conflict may also be `unavailable`/`conflict`). Ops: `recall` (task, banks), `search` (query, banks), `retain` (bank, text, source), `delete_bank` (exact name, ONLY `lung-scratch-*`; the service refuses any other), and Zero-Disk Docs ops `doc_get`, `doc_put`, `doc_list`, `doc_history` (section 10). Lung itself sends `recall`, `search`, `retain`, and `doc_*`; `delete_bank` is for test cleanup. |
+| Replies | Every reply carries `retention: attested\|unattested` (absent or another word = malformed, proved). A memory record carries `bank, id, text, source, date`; `doc_*` replies carry `DocRecord`, `DocMeta`, or `DocVersion` (section 10). A failure is `{"status":"unavailable","reason":<word>,"detail":...}`; reasons: `transport timeout malformed scope cost provider retention conflict`. |
 | Idempotent retain | `source` is the key (`lung:<run id>:<part>`); a resend returns the same id (observed). The service refuses the same text under another key (HTTP 409 in the service log, `provider` to lung); lung's texts name the run, so this does not collide. |
 | Unknown bank | The whole request is `unavailable`, reason `scope`, detail `unknown bank: <name>` (observed). A bank is created by its first `retain`, so a profile whose bank was never written to starts as `scope` until then. |
 | Auth | `Authorization: Bearer <token>`; no or a wrong token is HTTP 401 with a body that is not the wire's shape, so lung reports it as `transport` (observed). |
@@ -23,7 +23,7 @@ Failure never stops a run: a failed recall is one fixed line and the run goes on
 ## 2. Configuration (names only)
 
 - `LUNG_MEMORY`: unset, empty or `0` is off (today's request bytes and journal: proved, tested), `1` on; any other value is refused. **Default off.**
-- `LUNG_MEMORY_PROFILE`: a JSON object with `memory_url`, `memory_token_env`, `memory_timeout_ms` (optional), `memory_banks` (the attached banks), `memory_zdr`, `memory_write_bank` (optional; must be one of `memory_banks`; absent means no retain and no `memory_retain` tool).
+- `LUNG_MEMORY_PROFILE`: a JSON object with `memory_url`, `memory_token_env`, `memory_timeout_ms` (optional), `memory_banks` (the attached banks), `memory_zdr`, `memory_write_bank` (optional; must be one of `memory_banks`; absent means no retain and no `memory_retain` tool), `static_docs` (optional; `null` or list of non-empty doc paths hydrated once at run start), and `dynamic_docs` (optional; `null` or list of non-empty doc paths hydrated per turn; section 10).
 - The token: the profile's `memory_token_env` NAMES a variable; the convention is `PROSPECTA_LUNG_MEMORY_TOKEN`, held in the secret store (Doppler). The value is never in the profile, a body, a journal or this repository.
 - Three bank scopes, attached per run (one lookup per attached bank, merged by the provider's score; no compound bank): `lung-class-<profile>`, `lung-domain-<project>`, and the identity's own bank. A record from a bank that is not attached makes the whole call `unavailable scope` (proved). The service must report a record's bank truthfully (claimed).
 - Service side, by name: the bind address and port, the service token (the same value the lung side reads), `DATABASE_URL`, `OPENROUTER_API_KEY`, the embedder model and its dimension, the query-writer model, `PROSPECTA_ZDR_ATTESTED`, and the Postgres session options that bound a parallel index build (`PGOPTIONS`: required where shared memory is small, or a new bank's index build fails and leaves an invalid index). Bind to the private network, never to all interfaces.
@@ -75,7 +75,7 @@ Nothing in `spec/` or `impl/` changes for the cloud: the profile is data.
 - **Idempotency after a purge:** because `lung:<run_id>:<part>` is the idempotent `source` key, re-running `lung-agent --recover` on a journal whose `memory.retain` / `memory.note` intents have no terminal record would re-retain them; purge after runs have reached terminal journal records (`memory.retained` / `memory.unretained`), or clear the pending intent before replaying.
 
 ### Egress (what leaves the host)
-- **To the memory service:** recall tasks (`recall`), search queries (`search`), and retained notes (`retain`: the brief, the typed outcome, the report, and any `memory_retain(text)` tool notes—never raw tool output or model reasoning). Redaction (`Redactor`) runs on stored texts before `memory_retain` sends them.
+- **To the memory service:** recall tasks (`recall`), search queries (`search`), retained notes (`retain`: the brief, the typed outcome, the report, and any `memory_retain(text)` tool notes—never raw tool output or model reasoning), and—when Zero-Disk Docs (`static_docs`/`dynamic_docs`) is active—document paths/prefixes (`doc_get`, `doc_list`, `doc_history`) and redacted document contents (`doc_put`). Redaction (`Redactor`) runs on stored texts before `memory_retain` or `doc_write` sends them.
 - **Onward to model providers:** the memory service forwards queries and retained texts to its OpenRouter endpoints (embedder, reranker, and query writer). Where `memory_zdr` is `true`, the operator must attest zero data retention (`PROSPECTA_ZDR_ATTESTED`) and ensure no intermediate proxy or edge logs request bodies (sections 1 and 8).
 - **Secrets:** the bearer token is read from the environment variable named by `memory_token_env` and sent only in the `Authorization: Bearer` header; it never enters a request body, journal record, or profile.
 
@@ -83,6 +83,38 @@ Nothing in `spec/` or `impl/` changes for the cloud: the profile is data.
 - **Naming convention (`spec/LungSpec/MemoryBanks.lean`):** `lung-class-<profile>` (class scope), `lung-domain-<project>` (domain scope), identity bank verbatim (e.g. an agent identity name), and `lung-scratch-*` (disposable test banks).
 - **Audit:** list active banks and per-bank document counts directly from Postgres (verifying section 5.7: counts only grow outside intentional purges, and no `lung-scratch-*` bank or invalid HNSW index lingers after tests).
 
-## 10. Not verified
+## 10. Zero-Disk Docs (`doc_*` wire, profile hydration, and crash-safe journaling)
+
+Zero-Disk Docs (`spec/LungSpec/MemoryWire.lean`, `MemoryWiring.lean`, `MemoryTools.lean`, `MemoryRetain.lean`) lets an agent hydrate orientation and status documents directly from attached memory banks instead of reading/writing local files.
+
+### Wire operations (`lung-memory/1`)
+Every `doc_*` request is a `POST` to `memory_url` and every reply carries `retention: attested|unattested` (plus optional `cost_pico`). Under `memory_zdr: true`, an `unattested` reply is refused as `unavailable retention`; any returned `DocRecord` or `DocMeta` whose `bank` is not in `memory_banks` is refused as `unavailable scope` (proved).
+
+| Op | Request fields | `status: "ok"` payload | Notes |
+|---|---|---|---|
+| `doc_get` | `op`, `bank`, `path`, optional `version` (`Nat`) | `doc`: `{bank, path, version, content, updated_at[, author]}` | May also return `{"status":"not_found","retention":...}`; `version >= 1`. |
+| `doc_put` | `op`, `bank`, `path`, `content`, optional `expected_version` (`Nat`), `author`, `reason` | `doc`: `{bank, path, version, updated_at[, author]}` | Version mismatch returns `unavailable` with `reason: "conflict"` and `detail`. |
+| `doc_list` | `op`, `bank`, optional `prefix` | `docs`: `[{bank, path, version, updated_at[, author]}, ...]` | `(bank, path)` pairs must be unique (`Nodup`); empty list is valid. |
+| `doc_history` | `op`, `bank`, `path` | `versions`: `[{version, updated_at[, author][, reason]}, ...]` | `version` numbers must be unique (`Nodup`); empty list is valid. |
+
+### Profile hydration (`static_docs` and `dynamic_docs`)
+- **Configuration:** `static_docs` and `dynamic_docs` in `LUNG_MEMORY_PROFILE` (and `MemoryBanks.Rule`) are optional (`null`/absent = `none`). When present, each must be a JSON array of non-empty document paths (visible ASCII without spaces, quotes, or backslashes).
+- **Off is today:** when both `static_docs` and `dynamic_docs` are absent, `null`, or empty, no `doc_*` hydration runs, no `doc_*` tools are exposed, and the context queue is byte-for-byte identical to legacy behaviour (proved).
+- **KV prefix-cache coherence:**
+  - `static_docs` is hydrated **once at `.commission`** (run start) across attached `memory_banks` in deterministic bank-major, path order, and placed at the **head** of the queue before `recall` and the brief (`hydrateStartQueue`), keeping the prefix-cached head immutable across turns.
+  - `dynamic_docs` is hydrated at `.commission` and on every `.round` (never on `.call`), and appended at the **tail** after `recall`, the brief, and round messages (`hydrateStartQueue`, `hydrateContQueue`).
+- **Fail-open hydration:** `not_found` paths are skipped cleanly; provider, scope, or ZDR failures log `[memory] <phase>: not consulted: <reason>`, append a `memory.doc_unavailable` journal record, and never stop the run. Hydrated content is quotation-fenced (`renderDocs`) and bounded by `MemoryPlan.door`.
+
+### `doc_read`, `doc_write`, `doc_list` tools & crash-safe journaling
+- **Gating:** emitted only when `LUNG_MEMORY=1`, `memory_banks` is non-empty, and at least one of `static_docs` or `dynamic_docs` is configured.
+- **`doc_read` / `doc_list`:** arguments are decoded fail-closed; responses are quotation-fenced (or fixed typed lines such as `(document not found)`, `(no documents found)`, `(doc_read unavailable: <reason>)`).
+- **`doc_write` intent-before-post & `--recover`:**
+  1. Redacts `content` via `Policy.redactText` and verifies `bank` is in `memory_banks`.
+  2. Stores the redacted body in the journal and appends a `doc.write` intent (`key: "doc:<runId>:<n>"`, `bank`, `path`, `text` handle, optional `expected_version`, `author`, `reason`).
+  3. Posts `doc_put` and appends one terminal record: `doc.written` (`key`, `bank`, `path`, `version`) or `doc.unwritten` (`key`, `reason`, `detail`).
+  4. Optimistic-concurrency conflicts return `(doc_write conflict: <detail>)` (or `(doc_write conflict)`) and journal `doc.unwritten` with `reason: "conflict"`.
+  5. On `lung-agent --recover`, `pendingDocWrites` finds every `doc.write` intent with no `doc.written`/`doc.unwritten` terminal record and `sendDocWrites` replays `doc_put` (checking `bank` is still attached) and appends the terminal record.
+
+## 11. Not verified
 
 That the provider reports banks and retention truthfully (claimed); behaviour under load, with a large bank, or with many clients; a real refusal of `unattested` under `memory_zdr` (tested against the stand-in only); that every deployment's token rotation and the edge limits work (nothing here has been run in a cloud).
