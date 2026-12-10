@@ -1,0 +1,91 @@
+{
+  "initiative_id": "c6de146c-bc6f-49e2-b04d-2686aadce4f4",
+  "initiative_slug": "I-24",
+  "assessment": {
+    "current_state": "Migration 0054 (public.lung_steward_submit_plan) and migration 0046 (lung.deliverable_marks + public.lung_record_deliverable_mark) are present in pool/migrations/, and unwired spec/LungSpec/DeliverableMarks.lean is landed on main. However, spec/LungSpec/StewardRun.lean and impl/Lung/Steward.lean still import plans via multi-step createPlannedItem/addPlannedItemDep or git readPlanFile without calling public.lung_steward_submit_plan, recordLandedDeliverables only writes lung.work_deliverables without auto-stamping lung.deliverable_marks, and 13 spec/LungSpec modules still use String.le_*/String.lt_* lemmas deprecated ahead of Lean 4.36.0.",
+    "rationale": "Per AGENTS.md (spec-first, branch-by-abstraction per decision 0081, lean4-vbm line-1 module and Types/Proofs split, zero sorry/axiom, all state in Postgres per decision 0080), wave 0 fans out 5 disjoint items in parallel (2 unwired spec/SQL contract modules + 3 Lean 4.36.0 String.le_*/lt_* cleanup batches covering 12 unheld spec modules, intentionally leaving InstructionsPlan.lean to avoid colliding with I-03-96), followed by a single depth-1 wiring slice into StewardRun.lean + impl/Lung/Steward.lean and a depth-2 offline scratch-Postgres process-boundary test.",
+    "priorities": "P0: (1) i24-steward-plan-submit-spec and i24-deliverable-marks-sql-spec (unwired Lean 4 module specs for migrations 0054 and 0046); (2) i24-wire-plan-submit-and-marks (wire public.lung_steward_submit_plan and runtime deliverable_marks auto-stamping into StewardRun.lean + impl/Lung/Steward.lean); (3) i24-test-steward-plan-submit-and-marks (offline scratch-Postgres boundary test). P1: (4) i24-lean436-string-le-batch1, i24-lean436-string-le-batch2, and i24-lean436-string-lt-batch3 (replace deprecated String.le_*/lt_* across 12 spec/LungSpec modules).",
+    "risks": "Worker sandboxes are offline and cannot connect to live Postgres, so i24-test-steward-plan-submit-and-marks uses a scratch Postgres container (matching scripts/test_steward_autonomy.sh) and StewardRun.lean / impl/Lung/Steward.lean edits are serialized behind both spec items and kept disjoint from all active waves in I-03, I-06, I-08, I-09, I-12, I-13, I-14, I-15, and I-23."
+  },
+  "items": [
+    {
+      "slug": "i24-steward-plan-submit-spec",
+      "title": "Direct-to-DB plan submit (I-24): add unwired spec/LungSpec/StewardPlanSubmit.lean for public.lung_steward_submit_plan (migration 0054)",
+      "files": [
+        "spec/LungSpec/StewardPlanSubmit.lean"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i24-deliverable-marks-sql-spec",
+      "title": "Deliverable marks (I-24): add unwired spec/LungSpec/DeliverableMarksSql.lean for public.lung_record_deliverable_mark (migration 0046)",
+      "files": [
+        "spec/LungSpec/DeliverableMarksSql.lean"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i24-lean436-string-le-batch1",
+      "title": "Lean 4.36.0 prep (I-24): replace deprecated String.le_* lemmas in Backlog, CharterDb, DecisionsRun, and FleetViewRun",
+      "files": [
+        "spec/LungSpec/Backlog.lean",
+        "spec/LungSpec/CharterDb.lean",
+        "spec/LungSpec/DecisionsRun.lean",
+        "spec/LungSpec/FleetViewRun.lean"
+      ],
+      "deps": [],
+      "priority": 1
+    },
+    {
+      "slug": "i24-lean436-string-le-batch2",
+      "title": "Lean 4.36.0 prep (I-24): replace deprecated String.le_* lemmas in Health, HostProfileDb, IdentityDb, and RegisterView",
+      "files": [
+        "spec/LungSpec/Health.lean",
+        "spec/LungSpec/HostProfileDb.lean",
+        "spec/LungSpec/IdentityDb.lean",
+        "spec/LungSpec/RegisterView.lean"
+      ],
+      "deps": [],
+      "priority": 1
+    },
+    {
+      "slug": "i24-lean436-string-lt-batch3",
+      "title": "Lean 4.36.0 prep (I-24): replace deprecated String.le_*/lt_* lemmas in FeatureDagPlan, ScoreboardFormat, ServiceDecl, and WorkLaunch",
+      "files": [
+        "spec/LungSpec/FeatureDagPlan.lean",
+        "spec/LungSpec/ScoreboardFormat.lean",
+        "spec/LungSpec/ServiceDecl.lean",
+        "spec/LungSpec/WorkLaunch.lean"
+      ],
+      "deps": [],
+      "priority": 1
+    },
+    {
+      "slug": "i24-wire-plan-submit-and-marks",
+      "title": "Direct-to-DB plan submit & deliverable marks (I-24): wire StewardPlanSubmit and DeliverableMarksSql into StewardRun.lean and impl/Lung/Steward.lean",
+      "files": [
+        "spec/LungSpec/StewardRun.lean",
+        "impl/Lung/Steward.lean"
+      ],
+      "deps": [
+        "i24-steward-plan-submit-spec",
+        "i24-deliverable-marks-sql-spec"
+      ],
+      "priority": 0
+    },
+    {
+      "slug": "i24-test-steward-plan-submit-and-marks",
+      "title": "Direct-to-DB plan submit & deliverable marks (I-24): add offline scratch-Postgres boundary test scripts/test_steward_plan_submit.sh",
+      "files": [
+        "scripts/test_steward_plan_submit.sh",
+        "scripts/tests-map.txt"
+      ],
+      "deps": [
+        "i24-wire-plan-submit-and-marks"
+      ],
+      "priority": 0
+    }
+  ]
+}
