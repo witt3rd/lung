@@ -388,7 +388,7 @@ theorem order_total (a b : Row) : rowLe a b ∨ rowLe b a := by
   · exact Or.inl (Or.inl h)
   · rcases Nat.lt_trichotomy a.rem b.rem with h2 | h2 | h2
     · exact Or.inr (Or.inr ⟨h.symm, Or.inl h2⟩)
-    · rcases String.le_total a.name b.name with h3 | h3
+    · rcases Std.le_total (a := a.name) (b := b.name) with h3 | h3
       · exact Or.inl (Or.inr ⟨h, Or.inr ⟨h2, h3⟩⟩)
       · exact Or.inr (Or.inr ⟨h.symm, Or.inr ⟨h2.symm, h3⟩⟩)
     · exact Or.inl (Or.inr ⟨h, Or.inl h2⟩)
@@ -405,7 +405,7 @@ theorem rowLe_trans (a b c : Row) (h1 : rowLe a b) (h2 : rowLe b c) : rowLe a c 
     · exact Or.inl (by omega)
     · exact Or.inl (by omega)
     · exact Or.inl (by omega)
-    · exact Or.inr ⟨by omega, String.le_trans n1 n2⟩
+    · exact Or.inr ⟨by omega, Std.le_trans n1 n2⟩
 
 theorem rowLe_antisymm (a b : Row) (h1 : rowLe a b) (h2 : rowLe b a) : a = b := by
   unfold rowLe at *
@@ -418,7 +418,7 @@ theorem rowLe_antisymm (a b : Row) (h1 : rowLe a b) (h2 : rowLe b a) : a = b := 
       · omega
       · cases a; cases b
         simp only at *
-        have := String.le_antisymm n1 n2
+        have := Std.le_antisymm n1 n2
         subst this; subst e1; subst f1; rfl
 
 /-- `rowLe` as a Boolean order, the shape the shared sort takes. -/

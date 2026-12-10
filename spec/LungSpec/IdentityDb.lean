@@ -753,10 +753,10 @@ def identityRowBefore (a b : IdentityRow) : Bool :=
 theorem identityRowBefore_totalPre : TotalPre identityRowBefore where
   trans _ _ _ hab hbc := by
     simp only [identityRowBefore, decide_eq_true_eq] at *
-    exact String.le_trans hab hbc
+    exact Std.le_trans hab hbc
   total a b := by
     simp only [Bool.or_eq_true, identityRowBefore, decide_eq_true_eq]
-    exact String.le_total a.slug b.slug
+    exact Std.le_total (a := a.slug) (b := b.slug)
 
 /-- Project active `IdentityRow`s and `AgentProfileRow`s into `LungSpec.Identity.Registry`.
 Fails closed if any active identity references an unknown `profile_id` or produces duplicate/invalid registry ids. -/

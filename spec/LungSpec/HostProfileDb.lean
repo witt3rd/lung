@@ -1035,15 +1035,15 @@ def hostBefore (a b : HostProfileRow) : Bool :=
 theorem hostBefore_totalPre : TotalPre hostBefore where
   trans _ _ _ hab hbc := by
     simp only [hostBefore, decide_eq_true_eq] at *
-    exact String.le_trans hab hbc
+    exact Std.le_trans hab hbc
   total a b := by
     simp only [Bool.or_eq_true, hostBefore, decide_eq_true_eq]
-    exact String.le_total a.hostId b.hostId
+    exact Std.le_total (a := a.hostId) (b := b.hostId)
 
 theorem hostBefore_antisymm {a b : HostProfileRow} (h1 : hostBefore a b = true) (h2 : hostBefore b a = true) :
     a.hostId = b.hostId := by
   simp only [hostBefore, decide_eq_true_eq] at *
-  exact String.le_antisymm h1 h2
+  exact Std.le_antisymm h1 h2
 
 private def optStrJson : Option String → Json
   | none => Json.null

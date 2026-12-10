@@ -72,12 +72,12 @@ theorem goalBefore_totalPre : TotalPre goalBefore where
     · exact Or.inl (Nat.lt_trans h h2)
     · exact Or.inl (h2 ▸ h)
     · exact Or.inl (h ▸ h2)
-    · exact Or.inr ⟨h.trans h2, String.le_trans h' h2'⟩
+    · exact Or.inr ⟨h.trans h2, Std.le_trans h' h2'⟩
   total a b := by
     simp only [Bool.or_eq_true, goalBefore, decide_eq_true_eq]
     rcases Nat.lt_trichotomy a.priority b.priority with h | h | h
     · exact Or.inl (Or.inl h)
-    · rcases String.le_total a.slug b.slug with hs | hs
+    · rcases Std.le_total (a := a.slug) (b := b.slug) with hs | hs
       · exact Or.inl (Or.inr ⟨h, hs⟩)
       · exact Or.inr (Or.inr ⟨h.symm, hs⟩)
     · exact Or.inr (Or.inl h)
@@ -89,7 +89,7 @@ theorem goalBefore_antisymm {a b : GoalRow} (h1 : goalBefore a b = true) (h2 : g
   · omega
   · omega
   · omega
-  · exact ⟨h1, String.le_antisymm h1' h2'⟩
+  · exact ⟨h1, Std.le_antisymm h1' h2'⟩
 
 theorem initBefore_totalPre : TotalPre initBefore where
   trans a b c hab hbc := by
@@ -98,12 +98,12 @@ theorem initBefore_totalPre : TotalPre initBefore where
     · exact Or.inl (Nat.lt_trans h h2)
     · exact Or.inl (h2 ▸ h)
     · exact Or.inl (h ▸ h2)
-    · exact Or.inr ⟨h.trans h2, String.le_trans h' h2'⟩
+    · exact Or.inr ⟨h.trans h2, Std.le_trans h' h2'⟩
   total a b := by
     simp only [Bool.or_eq_true, initBefore, decide_eq_true_eq]
     rcases Nat.lt_trichotomy a.priority b.priority with h | h | h
     · exact Or.inl (Or.inl h)
-    · rcases String.le_total a.slug b.slug with hs | hs
+    · rcases Std.le_total (a := a.slug) (b := b.slug) with hs | hs
       · exact Or.inl (Or.inr ⟨h, hs⟩)
       · exact Or.inr (Or.inr ⟨h.symm, hs⟩)
     · exact Or.inr (Or.inl h)
@@ -115,7 +115,7 @@ theorem initBefore_antisymm {a b : InitiativeRow} (h1 : initBefore a b = true) (
   · omega
   · omega
   · omega
-  · exact ⟨h1, String.le_antisymm h1' h2'⟩
+  · exact ⟨h1, Std.le_antisymm h1' h2'⟩
 
 theorem askBefore_totalPre : TotalPre askBefore where
   trans a b c hab hbc := by
@@ -124,12 +124,12 @@ theorem askBefore_totalPre : TotalPre askBefore where
     · exact Or.inl (Nat.lt_trans h h2)
     · exact Or.inl (h2 ▸ h)
     · exact Or.inl (h ▸ h2)
-    · exact Or.inr ⟨h.trans h2, String.le_trans h' h2'⟩
+    · exact Or.inr ⟨h.trans h2, Std.le_trans h' h2'⟩
   total a b := by
     simp only [Bool.or_eq_true, askBefore, decide_eq_true_eq]
     rcases Nat.lt_trichotomy a.priorityRank b.priorityRank with h | h | h
     · exact Or.inl (Or.inl h)
-    · rcases String.le_total a.askId b.askId with hs | hs
+    · rcases Std.le_total (a := a.askId) (b := b.askId) with hs | hs
       · exact Or.inl (Or.inr ⟨h, hs⟩)
       · exact Or.inr (Or.inr ⟨h.symm, hs⟩)
     · exact Or.inr (Or.inl h)
@@ -141,7 +141,7 @@ theorem askBefore_antisymm {a b : AskRow} (h1 : askBefore a b = true) (h2 : askB
   · omega
   · omega
   · omega
-  · exact ⟨h1, String.le_antisymm h1' h2'⟩
+  · exact ⟨h1, Std.le_antisymm h1' h2'⟩
 
 def sortGoals (gs : List GoalRow) : List GoalRow := sortBy goalBefore gs
 def sortInitiatives (is : List InitiativeRow) : List InitiativeRow := sortBy initBefore is
