@@ -289,7 +289,7 @@ theorem profileOf_carries_model_witness :
 /-! ## The memory rule (`memory`, slice 10 of the Prospecta-as-memory plan, decision 0073)
 
 The host profile may carry ONE optional object `memory` (`LungSpec.MemoryBanks.Rule`): `url`, `token_env` (the NAME of the variable that holds the bearer), `timeout_ms` (optional), `zdr`, `profile`, `class_prefix`,
-`domain_prefix`, `identity_bank` (optional), plus S10/S11 optional keys `recall`, `retain_auto`, `retain_tool` (booleans) and `projects` (array of `{project, identity_bank?, zdr?, visibility?}` where absent `visibility` defaults to `private`, and unknown `visibility` is refused). **Absent (or `null`) is no memory at all** (`memoryOf_absent`): nothing in the worker's environment changes. Present, every key but the optional ones is required (no default of ours:
+`domain_prefix`, `identity_bank` (optional), plus S10/S11 optional keys `recall`, `retain_auto`, `retain_tool` (booleans), `projects` (array of `{project, identity_bank?, zdr?, visibility?}` where absent `visibility` defaults to `private`, and unknown `visibility` is refused), and I-23 optional keys `static_docs` and `dynamic_docs` (string arrays of document paths). **Absent (or `null`) is no memory at all** (`memoryOf_absent`): nothing in the worker's environment changes. Present, every key but the optional ones is required (no default of ours:
 a default would be a policy), a wrong type is `wrongType "memory.<key>"`, a text that is not usable (`MemoryBanks.Rule.ok`) is `wrongType` of the first key at fault, and the object itself not an object is `wrongType "memory"`. -/
 
 /-- A required text of the memory object. -/
@@ -350,7 +350,18 @@ def memProjectsOf (m : Json) : Except Refusal (Option (List MemoryBanks.ProjectR
   | some (.arr xs) => (xs.toList.mapM projectRuleOf).map some
   | some _ => .error (.wrongType "memory.projects")
 
-/-- The keys of the memory object, read in the order `url`, `token_env`, `timeout_ms`, `zdr`, `profile`, `class_prefix`, `domain_prefix`, `identity_bank`, `recall`, `retain_auto`, `retain_tool`, `projects`; the first wrong one is the refusal. -/
+/-- An optional list of strings of the memory object (`static_docs`, `dynamic_docs`): absent or `null` is `none`, an array of strings decodes to `some xs`, any other type or non-string element is `wrongType "memory.<k>"`. -/
+def memOptStrList (m : Json) (k : String) : Except Refusal (Option (List String)) :=
+  match fieldOf m k with
+  | none => .ok none
+  | some (.arr xs) =>
+    let dec : Json → Except Refusal String
+      | .str s => .ok s
+      | _ => .error (.wrongType ("memory." ++ k))
+    (xs.toList.mapM dec).map some
+  | some _ => .error (.wrongType ("memory." ++ k))
+
+/-- The keys of the memory object, read in the order `url`, `token_env`, `timeout_ms`, `zdr`, `profile`, `class_prefix`, `domain_prefix`, `identity_bank`, `recall`, `retain_auto`, `retain_tool`, `projects`, `static_docs`, `dynamic_docs`; the first wrong one is the refusal. -/
 def memoryFieldsOf (m : Json) : Except Refusal MemoryBanks.Rule := do
   let url ← memStr m "url"
   let tokenEnv ← memStr m "token_env"
@@ -371,8 +382,10 @@ def memoryFieldsOf (m : Json) : Except Refusal MemoryBanks.Rule := do
   let retainAuto ← memOptBool m "retain_auto"
   let retainTool ← memOptBool m "retain_tool"
   let projects ← memProjectsOf m
+  let staticDocs ← memOptStrList m "static_docs"
+  let dynamicDocs ← memOptStrList m "dynamic_docs"
   pure { url, tokenEnv, timeoutMs, zdr, profile, classPrefix, domainPrefix, identity,
-         recallOn, retainAuto, retainTool, projects }
+         recallOn, retainAuto, retainTool, projects, staticDocs, dynamicDocs }
 
 /-- A rule is kept only when it is usable (`MemoryBanks.Rule.ok`); else the refusal names the first key at fault. -/
 def memoryRuleOf (r : MemoryBanks.Rule) : Except Refusal (Option MemoryBanks.Rule) :=
@@ -483,6 +496,62 @@ example : memoryOf (Json.mkObj [("memory", Json.mkObj [("url", Json.str "u"), ("
     = .error (.wrongType "memory.projects.visibility") := by rfl
 example : memoryOf (Json.mkObj [("memory", Json.mkObj [("url", Json.str "u"), ("token_env", Json.str "T"), ("zdr", Json.bool false), ("profile", Json.str "p"), ("class_prefix", Json.str "c-"), ("domain_prefix", Json.str "d-"), ("projects", Json.arr #[Json.mkObj [("project", Json.str "bad proj")]])])])
     = .error (.wrongType "memory.projects") := by rfl
+
+/-- **Absent `static_docs` or `dynamic_docs` decodes to `none`**: legacy profiles without doc keys are unchanged. -/
+theorem memOptStrList_absent (m : Json) (k : String) (h : fieldOf m k = none) :
+    memOptStrList m k = .ok none := by
+  unfold memOptStrList; rw [h]
+
+/-- **Accepted `static_docs` and `dynamic_docs` are valid doc paths**: when `memoryOf` succeeds, every path in `staticDocs` and `dynamicDocs` satisfies `MemoryBanks.docPathOk`. -/
+theorem memoryOf_docs_ok (j : Json) (r : MemoryBanks.Rule) (h : memoryOf j = .ok (some r)) :
+    (match r.staticDocs with | none => true | some ds => ds.all MemoryBanks.docPathOk) = true ∧
+    (match r.dynamicDocs with | none => true | some ds => ds.all MemoryBanks.docPathOk) = true := by
+  have hok := memoryOf_ok j r h
+  unfold MemoryBanks.Rule.ok at hok
+  simp only [Bool.and_eq_true] at hok
+  exact ⟨hok.1.2, hok.2⟩
+
+/-- **I-23 `static_docs` / `dynamic_docs` decoding**: optional string lists decoded in `memoryFieldsOf`, `null` = `none`, and typed refusals on non-array, non-string element, or invalid doc path. -/
+def witnessMemoryDocs : Json :=
+  Json.mkObj [
+    ("url", Json.str "http://memory:8080/memory"),
+    ("token_env", Json.str "MEMORY_TOKEN"),
+    ("timeout_ms", (30000 : Nat)),
+    ("zdr", Json.bool true),
+    ("profile", Json.str "coder"),
+    ("class_prefix", Json.str "lung-class-"),
+    ("domain_prefix", Json.str "lung-domain-"),
+    ("static_docs", Json.arr #[Json.str "AGENTS.md", Json.str "docs/arch.md"]),
+    ("dynamic_docs", Json.arr #[Json.str "STATUS.md"])
+  ]
+
+theorem memoryOf_docs_ok_witness :
+    ∃ r, memoryOf (Json.mkObj [("memory", witnessMemoryDocs)]) = .ok (some r) ∧
+      r.staticDocs = some ["AGENTS.md", "docs/arch.md"] ∧
+      r.dynamicDocs = some ["STATUS.md"] :=
+  ⟨{ MemoryBanks.witnessRule with staticDocs := some ["AGENTS.md", "docs/arch.md"], dynamicDocs := some ["STATUS.md"] }, rfl, rfl, rfl⟩
+
+example : memOptStrList (Json.mkObj [("static_docs", Json.null)]) "static_docs" = .ok none :=
+  memOptStrList_absent _ _ rfl
+example : memoryOf (Json.mkObj [("memory", Json.mkObj [("url", Json.str "u"), ("token_env", Json.str "T"), ("zdr", Json.bool false), ("profile", Json.str "p"), ("class_prefix", Json.str "c-"), ("domain_prefix", Json.str "d-"), ("static_docs", Json.null), ("dynamic_docs", Json.null)])])
+    = .ok (some { url := "u", tokenEnv := "T", zdr := false, profile := "p", classPrefix := "c-", domainPrefix := "d-" }) := by rfl
+-- I-23 typed refusals: non-array, non-string element, empty/whitespace doc path for `static_docs` and `dynamic_docs`
+example : memoryOf (Json.mkObj [("memory", Json.mkObj [("url", Json.str "u"), ("token_env", Json.str "T"), ("zdr", Json.bool false), ("profile", Json.str "p"), ("class_prefix", Json.str "c-"), ("domain_prefix", Json.str "d-"), ("static_docs", Json.str "AGENTS.md")])])
+    = .error (.wrongType "memory.static_docs") := by rfl
+example : memoryOf (Json.mkObj [("memory", Json.mkObj [("url", Json.str "u"), ("token_env", Json.str "T"), ("zdr", Json.bool false), ("profile", Json.str "p"), ("class_prefix", Json.str "c-"), ("domain_prefix", Json.str "d-"), ("static_docs", Json.arr #[(1 : Nat)])])])
+    = .error (.wrongType "memory.static_docs") := by rfl
+example : memoryOf (Json.mkObj [("memory", Json.mkObj [("url", Json.str "u"), ("token_env", Json.str "T"), ("zdr", Json.bool false), ("profile", Json.str "p"), ("class_prefix", Json.str "c-"), ("domain_prefix", Json.str "d-"), ("static_docs", Json.arr #[Json.str ""])])])
+    = .error (.wrongType "memory.static_docs") := by rfl
+example : memoryOf (Json.mkObj [("memory", Json.mkObj [("url", Json.str "u"), ("token_env", Json.str "T"), ("zdr", Json.bool false), ("profile", Json.str "p"), ("class_prefix", Json.str "c-"), ("domain_prefix", Json.str "d-"), ("static_docs", Json.arr #[Json.str "bad doc"])])])
+    = .error (.wrongType "memory.static_docs") := by rfl
+example : memoryOf (Json.mkObj [("memory", Json.mkObj [("url", Json.str "u"), ("token_env", Json.str "T"), ("zdr", Json.bool false), ("profile", Json.str "p"), ("class_prefix", Json.str "c-"), ("domain_prefix", Json.str "d-"), ("dynamic_docs", Json.bool true)])])
+    = .error (.wrongType "memory.dynamic_docs") := by rfl
+example : memoryOf (Json.mkObj [("memory", Json.mkObj [("url", Json.str "u"), ("token_env", Json.str "T"), ("zdr", Json.bool false), ("profile", Json.str "p"), ("class_prefix", Json.str "c-"), ("domain_prefix", Json.str "d-"), ("dynamic_docs", Json.arr #[Json.null])])])
+    = .error (.wrongType "memory.dynamic_docs") := by rfl
+example : memoryOf (Json.mkObj [("memory", Json.mkObj [("url", Json.str "u"), ("token_env", Json.str "T"), ("zdr", Json.bool false), ("profile", Json.str "p"), ("class_prefix", Json.str "c-"), ("domain_prefix", Json.str "d-"), ("dynamic_docs", Json.arr #[Json.str ""])])])
+    = .error (.wrongType "memory.dynamic_docs") := by rfl
+example : memoryOf (Json.mkObj [("memory", Json.mkObj [("url", Json.str "u"), ("token_env", Json.str "T"), ("zdr", Json.bool false), ("profile", Json.str "p"), ("class_prefix", Json.str "c-"), ("domain_prefix", Json.str "d-"), ("dynamic_docs", Json.arr #[Json.str "bad doc"])])])
+    = .error (.wrongType "memory.dynamic_docs") := by rfl
 
 /-! ## The kept host ceilings and the call-breaker setting (caps audit, slice 3)
 
