@@ -149,6 +149,26 @@ def deadlineOf (j : Json) : Except Refusal (Option Nat) :=
   | .ok .null => pure none
   | .ok v => match v.getNat? with | .ok n => pure (some n) | .error _ => throw (.notNat "deadlineMs")
 
+/-- An optional string field `k`: absent or `null` is `none`; a string is `some`; anything else is refused naming `k`. -/
+def optStr (j : Json) (k : String) : Except Refusal (Option String) :=
+  match j.getObjVal? k with
+  | .error _ => pure none
+  | .ok .null => pure none
+  | .ok v => match v.getStr? with | .ok s => pure (some s) | .error _ => throw (.notString k)
+
+/-- The optional `taskKind` (accepting `"taskKind"` or `"task_kind"`): absent or `null` is `none`; non-string is refused. -/
+def taskKindOf (j : Json) : Except Refusal (Option String) := do
+  match ← optStr j "taskKind" with
+  | some s => pure (some s)
+  | none => optStr j "task_kind"
+
+/-- The optional `directPlanSubmit` boolean flag: absent or `null` is `none`; non-boolean is refused. -/
+def directPlanSubmitOf (j : Json) : Except Refusal (Option Bool) :=
+  match j.getObjVal? "directPlanSubmit" with
+  | .error _ => pure none
+  | .ok .null => pure none
+  | .ok v => match v.getBool? with | .ok b => pure (some b) | .error _ => throw (.notBool "directPlanSubmit")
+
 /-- The agent's part of the run spec: the command that runs the task, where and with what environment, and the task. The interpreter's agent port takes exactly this record. -/
 structure AgentSpec where
   /-- The command that runs `scripts/task` (the claim's `bash -c '... scripts/task "${@:3}"' _ TOOLDIR WALL`), before the task's own arguments. -/
@@ -162,6 +182,14 @@ structure AgentSpec where
   taskId : String
   prompt : String
   session : Bool := true
+  /-- Optional task kind (e.g. `"plan_wave"` for DB-only plan submission). -/
+  taskKind : Option String := none
+  /-- Explicit DB-only plan submission mode (skips git commit and `land-direct`). -/
+  directPlanSubmit : Bool := false
+
+/-- Whether `AgentSpec` runs in DB-only `directPlanSubmit` mode (explicit flag or `taskKind = some "plan_wave"`). -/
+def AgentSpec.isDirectPlanSubmit (sp : AgentSpec) : Bool :=
+  sp.directPlanSubmit || sp.taskKind == some "plan_wave"
 
 /-- The run spec, decoded: everything the entry point needs, as plain data, in the shape the interpreter drives (the machine's configuration, the deadline, the agent, the lander's command). -/
 structure Decoded where
@@ -172,16 +200,23 @@ structure Decoded where
   /-- The lander's command, before `--validate COMMIT` / `--push SHA`; run in the worktree. -/
   lander : Array String
 
-/-- **The decode.** The first problem in the order the fields are read (`agent` with its `command`, then `lander`, `reviewers`, `deadlineMs`, `fuse`, the agent's `cwd`, `env`, `session`, then `workdir`, `journal`, `scratch`, `taskId`, `prompt`) is the refusal. -/
+/-- Whether `Decoded` runs in DB-only `directPlanSubmit` mode (skips git commit and `land-direct`). -/
+def Decoded.isDirectPlanSubmit (sp : Decoded) : Bool :=
+  sp.agent.isDirectPlanSubmit
+
+/-- **The decode.** The first problem in the order the fields are read (`agent` with its `command`, then `lander`, `reviewers`, `deadlineMs`, `taskKind`/`task_kind`, `directPlanSubmit`, `fuse`, the agent's `cwd`, `env`, `session`, then `workdir`, `journal`, `scratch`, `taskId`, `prompt`) is the refusal. -/
 def read (j : Json) : Except Refusal Decoded := do
   let a ← req j "agent"
   let command ← strs a "command"
   let lander ← strs j "lander"
   let reviewers ← strs j "reviewers"
   let deadlineMs ← deadlineOf j
+  let taskKind ← taskKindOf j
+  let directPlanSubmit := (← directPlanSubmitOf j).getD (taskKind == some "plan_wave")
   pure { cfg := { fuse := ← nat j "fuse", reviewers := reviewers.toList }, deadlineMs, lander
          agent := { command, cwd := ← str a "cwd", env := ← envOf (← req a "env"), workdir := ← str j "workdir", journal := ← str j "journal", scratch := ← str j "scratch",
-                    taskId := ← str j "taskId", prompt := ← str j "prompt", session := ← bool a "session" } }
+                    taskId := ← str j "taskId", prompt := ← str j "prompt", session := ← bool a "session",
+                    taskKind, directPlanSubmit } }
 
 /-! ## How an entry fails -/
 
@@ -444,13 +479,17 @@ def portsOfM {m : Type → Type} [Monad m] (env : PortsEnv m) (sp : Decoded)
       env.updateCommit (commitAfter · e)
       pure e
     askJudge := env.askJudge
-    validate := fun c => match cloudLander with
-      | some cfg => env.validateCloud cfg c
-      | none => env.validateLocal c
+    validate := fun c =>
+      if sp.isDirectPlanSubmit then pure (.validated (.passed c))
+      else match cloudLander with
+        | some cfg => env.validateCloud cfg c
+        | none => env.validateLocal c
     review := fun _ => pure (.reviewed [])
-    push := fun c => match cloudLander with
-      | some cfg => env.pushCloud cfg c
-      | none => env.pushLocal c
+    push := fun c =>
+      if sp.isDirectPlanSubmit then pure (.pushed (.landed c))
+      else match cloudLander with
+        | some cfg => env.pushCloud cfg c
+        | none => env.pushLocal c
     cleanup := pure .cleaned
     report := fun o l => do
       let spent ← env.getSpent
@@ -1102,29 +1141,47 @@ theorem portsOfM_cleanup {m : Type → Type} [Monad m] [LawfulMonad m]
     (do let p ← portsOfM env sp cl; p.cleanup) = (do let _ ← env.monoMsNow; pure .cleaned) := by
   simp [portsOfM]
 
-/-- Without cloud lander config, `portsOfM.validate` delegates to `env.validateLocal`. -/
+/-- Without cloud lander config and outside `directPlanSubmit` mode, `portsOfM.validate` delegates to `env.validateLocal`. -/
 theorem portsOfM_validate_none {m : Type → Type} [Monad m] [LawfulMonad m]
-    (env : PortsEnv m) (sp : Decoded) (c : String) :
+    (env : PortsEnv m) (sp : Decoded) (c : String)
+    (h : sp.isDirectPlanSubmit = false) :
     (do let p ← portsOfM env sp none; p.validate c) = (do let _ ← env.monoMsNow; env.validateLocal c) := by
-  simp [portsOfM]
+  simp [portsOfM, h]
 
-/-- With cloud lander config `cfg`, `portsOfM.validate` delegates to `env.validateCloud cfg`. -/
+/-- With cloud lander config `cfg` and outside `directPlanSubmit` mode, `portsOfM.validate` delegates to `env.validateCloud cfg`. -/
 theorem portsOfM_validate_some {m : Type → Type} [Monad m] [LawfulMonad m]
-    (env : PortsEnv m) (sp : Decoded) (cfg : LungSpec.CloudLanderPlan.Config) (c : String) :
+    (env : PortsEnv m) (sp : Decoded) (cfg : LungSpec.CloudLanderPlan.Config) (c : String)
+    (h : sp.isDirectPlanSubmit = false) :
     (do let p ← portsOfM env sp (some cfg); p.validate c) = (do let _ ← env.monoMsNow; env.validateCloud cfg c) := by
-  simp [portsOfM]
+  simp [portsOfM, h]
 
-/-- Without cloud lander config, `portsOfM.push` delegates to `env.pushLocal`. -/
+/-- Without cloud lander config and outside `directPlanSubmit` mode, `portsOfM.push` delegates to `env.pushLocal`. -/
 theorem portsOfM_push_none {m : Type → Type} [Monad m] [LawfulMonad m]
-    (env : PortsEnv m) (sp : Decoded) (c : String) :
+    (env : PortsEnv m) (sp : Decoded) (c : String)
+    (h : sp.isDirectPlanSubmit = false) :
     (do let p ← portsOfM env sp none; p.push c) = (do let _ ← env.monoMsNow; env.pushLocal c) := by
-  simp [portsOfM]
+  simp [portsOfM, h]
 
-/-- With cloud lander config `cfg`, `portsOfM.push` delegates to `env.pushCloud cfg`. -/
+/-- With cloud lander config `cfg` and outside `directPlanSubmit` mode, `portsOfM.push` delegates to `env.pushCloud cfg`. -/
 theorem portsOfM_push_some {m : Type → Type} [Monad m] [LawfulMonad m]
-    (env : PortsEnv m) (sp : Decoded) (cfg : LungSpec.CloudLanderPlan.Config) (c : String) :
+    (env : PortsEnv m) (sp : Decoded) (cfg : LungSpec.CloudLanderPlan.Config) (c : String)
+    (h : sp.isDirectPlanSubmit = false) :
     (do let p ← portsOfM env sp (some cfg); p.push c) = (do let _ ← env.monoMsNow; env.pushCloud cfg c) := by
-  simp [portsOfM]
+  simp [portsOfM, h]
+
+/-- In `directPlanSubmit` mode (`plan_wave` / `directPlanSubmit = true`), `portsOfM.validate` skips `land-direct` and passes immediately. -/
+theorem portsOfM_validate_directPlanSubmit {m : Type → Type} [Monad m] [LawfulMonad m]
+    (env : PortsEnv m) (sp : Decoded) (cl : Option LungSpec.CloudLanderPlan.Config) (c : String)
+    (h : sp.isDirectPlanSubmit = true) :
+    (do let p ← portsOfM env sp cl; p.validate c) = (do let _ ← env.monoMsNow; pure (.validated (.passed c))) := by
+  simp [portsOfM, h]
+
+/-- In `directPlanSubmit` mode (`plan_wave` / `directPlanSubmit = true`), `portsOfM.push` skips `land-direct` and lands immediately. -/
+theorem portsOfM_push_directPlanSubmit {m : Type → Type} [Monad m] [LawfulMonad m]
+    (env : PortsEnv m) (sp : Decoded) (cl : Option LungSpec.CloudLanderPlan.Config) (c : String)
+    (h : sp.isDirectPlanSubmit = true) :
+    (do let p ← portsOfM env sp cl; p.push c) = (do let _ ← env.monoMsNow; pure (.pushed (.landed c))) := by
+  simp [portsOfM, h]
 
 /-- `portsOfM.prepare` checks `env.isDir sp.agent.workdir` and passes the result to `prepareEvent`. -/
 theorem portsOfM_prepare {m : Type → Type} [Monad m] [LawfulMonad m]
@@ -1585,6 +1642,19 @@ private def samplePortsEnvId (isDirVal : Bool) (nowVal : Nat) : PortsEnv Id :=
 example : (portsOfM (samplePortsEnvId true 5) sampleDecodedForCloud none).prepare = .preparedOk := rfl
 example : (portsOfM (samplePortsEnvId false 5) sampleDecodedForCloud none).validate "c1" = .validated (.failed "c1") := rfl
 example : (portsOfM (samplePortsEnvId true 5) sampleDecodedForCloud none).cleanup = .cleaned := rfl
+
+private def samplePlanWaveDecoded : Decoded :=
+  { sampleDecodedForCloud with
+    agent := { sampleDecodedForCloud.agent with taskKind := some "plan_wave", directPlanSubmit := true } }
+
+example : samplePlanWaveDecoded.isDirectPlanSubmit = true := rfl
+example : sampleDecodedForCloud.isDirectPlanSubmit = false := rfl
+example : (portsOfM (samplePortsEnvId true 5) samplePlanWaveDecoded none).validate "plan_wave" = .validated (.passed "plan_wave") := rfl
+example : (portsOfM (samplePortsEnvId true 5) samplePlanWaveDecoded none).push "plan_wave" = .pushed (.landed "plan_wave") := rfl
+example : ((read ((sample).setObjVal! "task_kind" (Json.str "plan_wave"))).toOption.map (fun s => (s.agent.taskKind, s.isDirectPlanSubmit))) = some (some "plan_wave", true) := by decide +kernel
+example : ((read ((sample).setObjVal! "directPlanSubmit" (Json.bool true))).toOption.map (·.isDirectPlanSubmit)) = some true := by decide +kernel
+example : refusalOf ((sample).setObjVal! "taskKind" (Json.num 3)) = some (.notString "taskKind") := by decide +kernel
+example : refusalOf ((sample).setObjVal! "directPlanSubmit" (Json.str "yes")) = some (.notBool "directPlanSubmit") := by decide +kernel
 example : mainM (m := Id) Failure.exitCode (fun _ => none) (fun _ => ()) (fun _ => none) (fun _ _ => ()) [] = 2 := rfl
 example : mainM (m := Id) Failure.exitCode (fun _ => none) (fun _ => ()) (fun _ => none) (fun _ _ => ()) ["missing.json"] = 2 := rfl
 example (f : Failure) (h : decodeText "{" = .error f) :

@@ -146,9 +146,21 @@ def finished (cost : Nat) (o : VbmWork.Outcome) (r : Except String (Option Strin
 def taskOutcome (code : Nat) (outcome : Option VbmWork.Outcome) : VbmWork.Outcome :=
   outcome.getD (LungSpec.AgentEnd.noEnd code)
 
-/-- The machine's event for a `scripts/task` round: the typed outcome (`taskOutcome`), the commit (`roundCommit`), and the round's cost. -/
-def taskFinished (code : Nat) (outcome : Option VbmWork.Outcome) (mode : AgentMode) (headBefore head : Option String) (cost : Nat) : Event :=
-  .agentFinished (taskOutcome code outcome) (roundCommit mode headBefore head) cost
+/-- The commit marker carried by `VbmOrchestrator` in DB-only `directPlanSubmit` mode (no git commit is made). -/
+def directPlanSubmitCommit : String := "plan_wave"
+
+/-- The commit reported by a `scripts/task` round in `directPlanSubmit` mode: `some directPlanSubmitCommit` on done-type outcomes (so the orchestrator advances without a git commit) and `none` otherwise. -/
+def taskCommit (directPlanSubmit : Bool) (outcome : VbmWork.Outcome) (mode : AgentMode) (headBefore head : Option String) : Option String :=
+  if directPlanSubmit then
+    if LungSpec.AgentEnd.commits outcome.tag then some directPlanSubmitCommit else none
+  else
+    roundCommit mode headBefore head
+
+/-- The machine's event for a `scripts/task` round: the typed outcome (`taskOutcome`), the commit (`taskCommit` / `roundCommit`), and the round's cost. -/
+def taskFinished (code : Nat) (outcome : Option VbmWork.Outcome) (mode : AgentMode) (headBefore head : Option String) (cost : Nat)
+    (directPlanSubmit : Bool := false) : Event :=
+  let o := taskOutcome code outcome
+  .agentFinished o (taskCommit directPlanSubmit o mode headBefore head) cost
 
 /-- One step of the copy of the agent's output: `none` when the stream ended (flush and stop); `some nl` for a chunk to write, `nl` saying the file is flushed after it (the chunk starts with a newline: it is read one byte at a time). -/
 def pumpStep (bytes : ByteArray) : Option Bool :=
@@ -243,7 +255,7 @@ def runAgentPortM {m : Type → Type} [Monad m]
 1. Creates the scratch directory (`createDir`).
 2. When `feedbackOf scratch round mode` is `some (p, text)`, writes `p` via `writeFile` and passes `some p`; otherwise passes `none`.
 3. Reads the worktree's `HEAD` before the round (`headOf`), runs the shell command (`taskCommandArgs command taskId prompt feedback`) outputting to `outFile scratch` (`runTask`), and reads the journal end (`readEnd journal session (some (keyHomeOf scratch))`).
-4. Updates the running spend via `roundCost` (`getPrev` / `setPrev`), reads the worktree's `HEAD` after the round (`headOf`), and returns `taskFinished code outcome mode headBefore head cost`. -/
+4. Updates the running spend via `roundCost` (`getPrev` / `setPrev`), reads the worktree's `HEAD` after the round (`headOf`), and returns `taskFinished code outcome mode headBefore head cost directPlanSubmit`. -/
 def runPortM {m : Type → Type} [Monad m]
     (createDir : String → m Unit)
     (writeFile : String → String → m Unit)
@@ -253,7 +265,7 @@ def runPortM {m : Type → Type} [Monad m]
     (getPrev : m Nat)
     (setPrev : Nat → m Unit)
     (command : Array String) (workdir journal scratch taskId prompt : String) (session : Bool)
-    (round : Nat) (mode : AgentMode) : m Event := do
+    (round : Nat) (mode : AgentMode) (directPlanSubmit : Bool := false) : m Event := do
   createDir scratch
   let feedback ← match feedbackOf scratch round mode with
     | none => pure none
@@ -265,7 +277,7 @@ def runPortM {m : Type → Type} [Monad m]
   let (after, cost) := roundCost before e.spent
   setPrev after
   let head ← headOf workdir
-  pure (taskFinished code e.outcome mode headBefore head cost)
+  pure (taskFinished code e.outcome mode headBefore head cost directPlanSubmit)
 
 /-- `headOf` hook binding over a `git` runner port with default empty environment (`headOfM`). -/
 def headOfGitM {m : Type → Type} [Monad m]
@@ -288,7 +300,7 @@ def runTaskPortM {m : Type → Type} [Monad m] {Child : IO.Process.StdioConfig �
     (refSet : Ref → Nat → m Unit)
     (command : Array String) (cwd : String) (env : Array (String × Option String))
     (workdir journal scratch taskId prompt : String) (session : Bool)
-    (prev : Ref) (round : Nat) (mode : AgentMode) : m Event :=
+    (prev : Ref) (round : Nat) (mode : AgentMode) (directPlanSubmit : Bool := false) : m Event :=
   runPortM
     (fun dir => createDir dir)
     (fun p text => writeFile p text)
@@ -297,7 +309,7 @@ def runTaskPortM {m : Type → Type} [Monad m] {Child : IO.Process.StdioConfig �
     readEnd
     (refGet prev)
     (refSet prev)
-    command workdir journal scratch taskId prompt session round mode
+    command workdir journal scratch taskId prompt session round mode directPlanSubmit
 
 /-! ## Hook-bundle wiring for `Lung.OrchestrateTaskAgent` -/
 
@@ -347,12 +359,12 @@ def headOfHooksM {m : Type → Type} [Monad m] {Child : IO.Process.StdioConfig �
     (h : TaskAgentHooks m Child Handle Stream Ref) (workdir : String) : m (Option String) :=
   headOfGitM h.git workdir
 
-/-- `runPort` over `TaskAgentHooks` and `LungSpec.OrchestrateMainRead.AgentSpec`, delegating to `runTaskPortM`. -/
+/-- `runPort` over `TaskAgentHooks` and `LungSpec.OrchestrateMainRead.AgentSpec`, delegating to `runTaskPortM`, forwarding `sp.isDirectPlanSubmit`. -/
 def runTaskAgentHooksM {m : Type → Type} [Monad m] {Child : IO.Process.StdioConfig → Type} {Handle Stream Ref : Type}
     (h : TaskAgentHooks m Child Handle Stream Ref) (sp : LungSpec.OrchestrateMainRead.AgentSpec)
     (prev : Ref) (round : Nat) (mode : AgentMode) : m Event :=
   runTaskPortM h.createDir h.writeFile h.git h.spawn h.childStdout h.openAppend h.pumpStream h.waitChild h.readEnd h.refGet h.refSet
-    sp.command sp.cwd sp.env sp.workdir sp.journal sp.scratch sp.taskId sp.prompt sp.session prev round mode
+    sp.command sp.cwd sp.env sp.workdir sp.journal sp.scratch sp.taskId sp.prompt sp.session prev round mode sp.isDirectPlanSubmit
 
 /-! ## What is proved -/
 
@@ -491,6 +503,22 @@ theorem taskOutcome_none (code : Nat) : taskOutcome code none = LungSpec.AgentEn
 /-- A `scripts/task` round that left a typed end reports it verbatim. -/
 theorem taskOutcome_some (code : Nat) (o : VbmWork.Outcome) : taskOutcome code (some o) = o := rfl
 
+/-- Outside `directPlanSubmit` mode, `taskCommit` delegates to `roundCommit`. -/
+theorem taskCommit_false (o : VbmWork.Outcome) (mode : AgentMode) (headBefore head : Option String) :
+    taskCommit false o mode headBefore head = roundCommit mode headBefore head := rfl
+
+/-- In `directPlanSubmit` mode, `taskCommit` reports `some directPlanSubmitCommit` for done-type outcomes without running git commit. -/
+theorem taskCommit_directPlanSubmit_done (o : VbmWork.Outcome) (mode : AgentMode) (headBefore head : Option String)
+    (h : LungSpec.AgentEnd.commits o.tag = true) :
+    taskCommit true o mode headBefore head = some directPlanSubmitCommit := by
+  simp [taskCommit, h]
+
+/-- In `directPlanSubmit` mode, `taskCommit` reports `none` for non-done outcomes (`blocked` / `needsClarification`). -/
+theorem taskCommit_directPlanSubmit_nonDone (o : VbmWork.Outcome) (mode : AgentMode) (headBefore head : Option String)
+    (h : LungSpec.AgentEnd.commits o.tag = false) :
+    taskCommit true o mode headBefore head = none := by
+  simp [taskCommit, h]
+
 /-- A `scripts/task` round with no typed end reports `noEnd` and the round's commit and cost. -/
 theorem taskFinished_none (code cost : Nat) (mode : AgentMode) (headBefore head : Option String) :
     taskFinished code none mode headBefore head cost = .agentFinished (LungSpec.AgentEnd.noEnd code) (roundCommit mode headBefore head) cost := rfl
@@ -498,6 +526,12 @@ theorem taskFinished_none (code cost : Nat) (mode : AgentMode) (headBefore head 
 /-- A `scripts/task` round with a typed end reports it verbatim with the round's commit and cost. -/
 theorem taskFinished_some (code cost : Nat) (o : VbmWork.Outcome) (mode : AgentMode) (headBefore head : Option String) :
     taskFinished code (some o) mode headBefore head cost = .agentFinished o (roundCommit mode headBefore head) cost := rfl
+
+/-- In `directPlanSubmit` mode, `taskFinished` on a done-type outcome reports `some directPlanSubmitCommit` even when git `HEAD` did not move. -/
+theorem taskFinished_directPlanSubmit_done (code cost : Nat) (o : VbmWork.Outcome) (mode : AgentMode) (headBefore head : Option String)
+    (h : LungSpec.AgentEnd.commits o.tag = true) :
+    taskFinished code (some o) mode headBefore head cost true = .agentFinished o (some directPlanSubmitCommit) cost := by
+  simp [taskFinished, taskOutcome, taskCommit, h]
 
 /-- The end of the stream stops the copy. -/
 theorem pumpStep_empty : pumpStep ByteArray.empty = none := by
@@ -525,9 +559,9 @@ theorem runPortM_first {m : Type → Type} [Monad m] [LawfulMonad m]
     (getPrev : m Nat)
     (setPrev : Nat → m Unit)
     (command : Array String) (workdir journal scratch taskId prompt : String) (session : Bool)
-    (round : Nat) :
+    (round : Nat) (directPlanSubmit : Bool := false) :
     runPortM createDir writeFile headOf runTask readEnd getPrev setPrev
-      command workdir journal scratch taskId prompt session round .first =
+      command workdir journal scratch taskId prompt session round .first directPlanSubmit =
     (do
       createDir scratch
       let headBefore ← headOf workdir
@@ -537,7 +571,7 @@ theorem runPortM_first {m : Type → Type} [Monad m] [LawfulMonad m]
       let (after, cost) := roundCost before e.spent
       setPrev after
       let head ← headOf workdir
-      pure (taskFinished code e.outcome .first headBefore head cost)) := by
+      pure (taskFinished code e.outcome .first headBefore head cost directPlanSubmit)) := by
   simp [runPortM, feedbackOf]
 
 /-- On a `.resume fb` round, `runPortM` writes `framed fb` to `feedbackPath scratch round` and passes `some (feedbackPath scratch round)` to `taskCommandArgs`. -/
@@ -550,9 +584,9 @@ theorem runPortM_resume {m : Type → Type} [Monad m] [LawfulMonad m]
     (getPrev : m Nat)
     (setPrev : Nat → m Unit)
     (command : Array String) (workdir journal scratch taskId prompt : String) (session : Bool)
-    (round : Nat) (fb : Feedback) :
+    (round : Nat) (fb : Feedback) (directPlanSubmit : Bool := false) :
     runPortM createDir writeFile headOf runTask readEnd getPrev setPrev
-      command workdir journal scratch taskId prompt session round (.resume fb) =
+      command workdir journal scratch taskId prompt session round (.resume fb) directPlanSubmit =
     (do
       createDir scratch
       writeFile (feedbackPath scratch round) (framed fb)
@@ -563,7 +597,7 @@ theorem runPortM_resume {m : Type → Type} [Monad m] [LawfulMonad m]
       let (after, cost) := roundCost before e.spent
       setPrev after
       let head ← headOf workdir
-      pure (taskFinished code e.outcome (.resume fb) headBefore head cost)) := by
+      pure (taskFinished code e.outcome (.resume fb) headBefore head cost directPlanSubmit)) := by
   simp [runPortM, feedbackOf]
 
 /-- With pure `Id` ports, `runPortM` on a first round returns `taskFinished` with `roundCommit .first headVal headVal` and `(roundCost before endData.spent).2`. -/
@@ -887,7 +921,7 @@ theorem runTaskAgentHooksM_eq {m : Type → Type} [Monad m] {Child : IO.Process.
     (prev : Ref) (round : Nat) (mode : AgentMode) :
     runTaskAgentHooksM h sp prev round mode =
       runTaskPortM h.createDir h.writeFile h.git h.spawn h.childStdout h.openAppend h.pumpStream h.waitChild h.readEnd h.refGet h.refSet
-        sp.command sp.cwd sp.env sp.workdir sp.journal sp.scratch sp.taskId sp.prompt sp.session prev round mode := rfl
+        sp.command sp.cwd sp.env sp.workdir sp.journal sp.scratch sp.taskId sp.prompt sp.session prev round mode sp.isDirectPlanSubmit := rfl
 
 /-- On a `.first` round, `runTaskAgentHooksM` never writes a feedback file and passes `taskCommandArgs sp.command sp.taskId sp.prompt none` to `runCommandM`. -/
 theorem runTaskAgentHooksM_first {m : Type → Type} [Monad m] [LawfulMonad m] {Child : IO.Process.StdioConfig → Type} {Handle Stream Ref : Type}
@@ -904,9 +938,12 @@ theorem runTaskAgentHooksM_first {m : Type → Type} [Monad m] [LawfulMonad m] {
         let (after, cost) := roundCost before e.spent
         h.refSet prev after
         let head ← headOfGitM h.git sp.workdir
-        pure (taskFinished code e.outcome .first headBefore head cost)) :=
-  runTaskPortM_first h.createDir h.writeFile h.git h.spawn h.childStdout h.openAppend h.pumpStream h.waitChild h.readEnd h.refGet h.refSet
-    sp.command sp.cwd sp.env sp.workdir sp.journal sp.scratch sp.taskId sp.prompt sp.session prev round
+        pure (taskFinished code e.outcome .first headBefore head cost sp.isDirectPlanSubmit)) := by
+  simpa [runTaskAgentHooksM, runTaskPortM] using
+    runPortM_first (fun dir => h.createDir dir) (fun p text => h.writeFile p text) (headOfGitM h.git)
+      (runCommandM h.spawn h.childStdout h.openAppend h.pumpStream h.waitChild sp.cwd sp.env)
+      h.readEnd (h.refGet prev) (h.refSet prev)
+      sp.command sp.workdir sp.journal sp.scratch sp.taskId sp.prompt sp.session round sp.isDirectPlanSubmit
 
 /-- On a `.resume fb` round, `runTaskAgentHooksM` writes `framed fb` to `feedbackPath sp.scratch round` and passes `some (feedbackPath sp.scratch round)` to `taskCommandArgs`. -/
 theorem runTaskAgentHooksM_resume {m : Type → Type} [Monad m] [LawfulMonad m] {Child : IO.Process.StdioConfig → Type} {Handle Stream Ref : Type}
@@ -924,12 +961,12 @@ theorem runTaskAgentHooksM_resume {m : Type → Type} [Monad m] [LawfulMonad m] 
         let (after, cost) := roundCost before e.spent
         h.refSet prev after
         let head ← headOfGitM h.git sp.workdir
-        pure (taskFinished code e.outcome (.resume fb) headBefore head cost)) := by
+        pure (taskFinished code e.outcome (.resume fb) headBefore head cost sp.isDirectPlanSubmit)) := by
   simpa [runTaskAgentHooksM, runTaskPortM] using
     runPortM_resume (fun dir => h.createDir dir) (fun p text => h.writeFile p text) (headOfGitM h.git)
       (runCommandM h.spawn h.childStdout h.openAppend h.pumpStream h.waitChild sp.cwd sp.env)
       h.readEnd (h.refGet prev) (h.refSet prev)
-      sp.command sp.workdir sp.journal sp.scratch sp.taskId sp.prompt sp.session round fb
+      sp.command sp.workdir sp.journal sp.scratch sp.taskId sp.prompt sp.session round fb sp.isDirectPlanSubmit
 
 /-- With `StateM Nat` ports tracking `prev`, `runTaskAgentHooksM` updates `prev` to `(roundCost before endData.spent).1` and returns `taskFinished` with `(roundCost before endData.spent).2`. -/
 theorem runTaskAgentHooksM_state_updates_prev
@@ -942,10 +979,11 @@ theorem runTaskAgentHooksM_state_updates_prev
         (fun _ => pure ()) (fun _ => ()) (fun _ => ()) (fun _ _ => pure ()) (fun _ _ => pure ()) (fun _ => pure exitCode)
         (fun _ _ _ => pure endData) (fun _ => get) (fun _ n => set n))
       sp () round mode).run before =
-    (taskFinished exitCode.toNat endData.outcome mode (some headVal.trimAscii.toString) (some headVal.trimAscii.toString) (roundCost before endData.spent).2,
-     (roundCost before endData.spent).1) :=
-  runTaskPortM_state_updates_prev headVal exitCode before endData
-    sp.command sp.cwd sp.env sp.workdir sp.journal sp.scratch sp.taskId sp.prompt sp.session round mode
+    (taskFinished exitCode.toNat endData.outcome mode (some headVal.trimAscii.toString) (some headVal.trimAscii.toString) (roundCost before endData.spent).2 sp.isDirectPlanSubmit,
+     (roundCost before endData.spent).1) := by
+  cases mode <;> simp [runTaskAgentHooksM, runTaskPortM, headOfGitM, runCommandM, runPortM, feedbackOf, headOfM,
+    mkTaskAgentHooksProcessM, StateT.run, StateT.bind, StateT.pure, get, MonadState.get, getThe, MonadStateOf.get,
+    StateT.get, set, pure, bind, StateT.set]
 
 /-! ### Non-vacuity: concrete cases -/
 
@@ -987,7 +1025,7 @@ example : (runTaskPortM (m := StateM Nat) (Child := fun _ => Unit) (Handle := Un
     (fun _ _ _ => pure ⟨some (.done []), 15, true⟩) (fun _ => get) (fun _ n => set n)
     #["scripts/task"] "/wt" #[] "/wt" "j" "/s" "t-1" "p" true () 1 .first).run 12 =
   (.agentFinished (.done []) none 3, 15) := by
-  simp [runTaskPortM, headOfGitM, runCommandM, runPortM, feedbackOf, headOfM, StateT.run, StateT.bind, StateT.pure, get, MonadState.get, getThe, MonadStateOf.get, StateT.get, set, pure, bind, StateT.set, taskFinished, taskOutcome, roundCommit, roundCost]
+  simp [runTaskPortM, headOfGitM, runCommandM, runPortM, feedbackOf, headOfM, StateT.run, StateT.bind, StateT.pure, get, MonadState.get, getThe, MonadStateOf.get, StateT.get, set, pure, bind, StateT.set, taskFinished, taskOutcome, taskCommit, roundCommit, roundCost]
 
 private def sampleTaskAgentHooks (headVal : String) :
     TaskAgentHooks (StateM Nat) (fun _ => Unit) Unit Unit Unit :=
@@ -1003,10 +1041,19 @@ private def sampleAgentSpec : LungSpec.OrchestrateMainRead.AgentSpec :=
 example : (headOfHooksM (sampleTaskAgentHooks "abc123\n") "/wt").run' 0 = some ("abc123\n".trimAscii.toString) := rfl
 example : (runTaskAgentHooksM (sampleTaskAgentHooks "sha1\n") sampleAgentSpec () 1 .first).run 12 =
     (.agentFinished (.done []) none 3, 15) := by
-  simp [sampleTaskAgentHooks, mkTaskAgentHooksProcessM, runTaskAgentHooksM, runTaskPortM, headOfGitM, runCommandM, runPortM, feedbackOf, headOfM, StateT.run, StateT.bind, StateT.pure, get, MonadState.get, getThe, MonadStateOf.get, StateT.get, set, pure, bind, StateT.set, taskFinished, taskOutcome, roundCommit, roundCost]
+  simp [sampleAgentSpec, LungSpec.OrchestrateMainRead.AgentSpec.isDirectPlanSubmit, sampleTaskAgentHooks, mkTaskAgentHooksProcessM, runTaskAgentHooksM, runTaskPortM, headOfGitM, runCommandM, runPortM, feedbackOf, headOfM, StateT.run, StateT.bind, StateT.pure, get, MonadState.get, getThe, MonadStateOf.get, StateT.get, set, pure, bind, StateT.set, taskFinished, taskOutcome, taskCommit, roundCommit, roundCost]
 example : (runTaskAgentHooksM (sampleTaskAgentHooks "sha1\n") sampleAgentSpec () 2 (.resume (.checks "boom"))).run 12 =
     (.agentFinished (.done []) (some "sha1\n".trimAscii.toString) 3, 15) := by
-  simp [sampleTaskAgentHooks, mkTaskAgentHooksProcessM, runTaskAgentHooksM, runTaskPortM, headOfGitM, runCommandM, runPortM, feedbackOf, headOfM, StateT.run, StateT.bind, StateT.pure, get, MonadState.get, getThe, MonadStateOf.get, StateT.get, set, pure, bind, StateT.set, taskFinished, taskOutcome, roundCommit, roundCost]
+  simp [sampleAgentSpec, LungSpec.OrchestrateMainRead.AgentSpec.isDirectPlanSubmit, sampleTaskAgentHooks, mkTaskAgentHooksProcessM, runTaskAgentHooksM, runTaskPortM, headOfGitM, runCommandM, runPortM, feedbackOf, headOfM, StateT.run, StateT.bind, StateT.pure, get, MonadState.get, getThe, MonadStateOf.get, StateT.get, set, pure, bind, StateT.set, taskFinished, taskOutcome, taskCommit, roundCommit, roundCost]
+
+private def sampleDirectPlanSpec : LungSpec.OrchestrateMainRead.AgentSpec :=
+  { sampleAgentSpec with taskKind := some "plan_wave", directPlanSubmit := true }
+
+example : taskCommit true (.done []) .first (some "a") (some "a") = some directPlanSubmitCommit := by decide
+example : taskCommit true (.blocked .budget "spent" []) .first (some "a") (some "a") = none := by decide
+example : (runTaskAgentHooksM (sampleTaskAgentHooks "sha1\n") sampleDirectPlanSpec () 1 .first).run 12 =
+    (.agentFinished (.done []) (some directPlanSubmitCommit) 3, 15) := by
+  simp [sampleDirectPlanSpec, sampleAgentSpec, LungSpec.OrchestrateMainRead.AgentSpec.isDirectPlanSubmit, LungSpec.AgentEnd.commits, VbmWork.Outcome.tag, sampleTaskAgentHooks, mkTaskAgentHooksProcessM, runTaskAgentHooksM, runTaskPortM, headOfGitM, runCommandM, runPortM, feedbackOf, headOfM, StateT.run, StateT.bind, StateT.pure, get, MonadState.get, getThe, MonadStateOf.get, StateT.get, set, pure, bind, StateT.set, taskFinished, taskOutcome, taskCommit, roundCost]
 
 /-! ## IO-specialized hook-bundle assembly and wrappers (`ioTaskAgentHooks`, `ioHeadOf`, `ioRunTaskAgent`) -/
 
