@@ -558,6 +558,25 @@ def selectPlanningInitiatives (inis : List InitiativeMeta) (items : List ItemMet
   let sorted := eligible.foldl (fun acc cur => insertSortedIni cur acc) []
   sorted.take maxCount
 
+/-- Count of currently pending/in-flight items (`ready`, `queued`, `claimed`, `draft`) for `ini`. -/
+def initiativePendingCount (items : List ItemMeta) (ini : InitiativeMeta) : Nat :=
+  (items.filter fun m =>
+    m.initiativeId == ini.initiativeId &&
+    (m.status == "ready" || m.status == "queued" || m.status == "claimed" || m.status == "draft")).length
+
+/-- Lookahead planning: select up to `maxCount` active initiatives ordered by `(goalPriority, priority, slug)`
+    ascending that are down to their final pending/in-flight item (`initiativePendingCount = 1`) and have no
+    active `plan-*` task in `snapIds`, so wave N+1 is planned before wave N hits zero and stalls the fleet. -/
+def selectLookaheadPlanningInitiatives (inis : List InitiativeMeta) (items : List ItemMeta)
+    (snapIds : List String := []) (maxCount : Nat := 1) : List InitiativeMeta :=
+  let eligible := inis.filter fun ini =>
+    ini.status == "active" &&
+    ini.nextStep != "none" &&
+    initiativePendingCount items ini == 1 &&
+    !(snapIds.any fun id => id.startsWith s!"plan-{ini.slug}-")
+  let sorted := eligible.foldl (fun acc cur => insertSortedIni cur acc) []
+  sorted.take maxCount
+
 /-- Whether `ini` has any currently runnable work: a `queued`/`claimed`/`draft` item, or a `ready` item whose dependencies have all landed. -/
 def initiativeHasRunnableWork (items : List ItemMeta) (landed : List String) (ini : InitiativeMeta) : Bool :=
   let iniItems := items.filter fun m => m.initiativeId == ini.initiativeId
@@ -1231,7 +1250,7 @@ def encodePlanPoolBody (wi : WakeInput) (ini : InitiativeMeta) (taskId replyTo :
     modePrefix ++ deadlockPrefix ++
     s!"FEATURE-FIRST PARALLEL DAG PLANNING for active initiative '{ini.slug}' (initiative_id={ini.initiativeId}, project_id={wi.projectId}, goal='{ini.goalSlug}': {ini.goalTitle}). " ++
     s!"Initiative title: {ini.title}. Summary: {ini.summary}. Next step: {ini.nextStep} ({ini.nextStepNote}). " ++
-    s!"Act as a tech lead: select the SINGLE highest-impact unshipped end-to-end deliverable advancing the Goal and Key Results, and decompose THAT deliverable into a tight 3-5 item parallelizable vertical-slice DAG (contract/schema -> parallel server/core + UI/surface -> route/integration wiring) where concurrent items have DISJOINT files so multiple workers swarm the same feature in parallel and land it end-to-end. " ++
+    s!"Act as a tech lead: select up to 2-3 DISJOINT-FILE unshipped end-to-end deliverables advancing the Goal and Key Results, and decompose them into a wide 6-10 item parallelizable vertical-slice DAG (keeping linear deps chains <= 2 deep so 5+ workers swarm disjoint modules in parallel and land features end-to-end). " ++
     s!"Keep each individual worker slice focused (~150-300 lines), NEVER scatter waves across unrelated micro-polish or utility refactors while high-value deliverables remain open, and if all deliverables are landed or blocked externally write items=[] (idle is healthy). Write the typed JSON plan file at '{planPath}' (leave it in the worktree and call finish(done); do NOT run git commit — .git is read-only and the harness commits and lands your diff) with schema " ++
     "{\"initiative_id\": \"<uuid>\", \"initiative_slug\": \"<slug>\", \"assessment\": {\"current_state\": \"<concise state>\", \"rationale\": \"<why this wave>\", \"priorities\": \"<what is prioritized>\", \"risks\": \"<key risks>\"}, \"items\": [{\"slug\": \"<slug>\", \"title\": \"<title>\", \"files\": [\"<path>\"], \"deps\": [\"<dep-slug>\"], \"priority\": 0, \"initiative_slug\": \"<optional-item-initiative-slug>\"}]} so lung-steward imports them into lung.items on wake."
   let doneWhen := s!"Typed JSON plan file {planPath} written in the worktree for initiative {ini.slug} (harness commits and lands it), zero warnings, Tier 1 green"
@@ -2902,7 +2921,16 @@ def runWakeJson {m : Type → Type} [Monad m] (p : Ports m) (wakeRaw : String) (
       let activePlans := (snapQueued.filter isPlanTaskId).length + effStats0.planDispatched.length
       let extraPlanBudget := min (maxConcurrentPlanTasks - activePlans) spare
       if effStats0.planDispatched.isEmpty && extraPlanBudget > 0 && !effects.isEmpty && (!effStats0.dispatched.isEmpty || !queued.isEmpty) then
-        let extraInis := selectPlanningInitiativesWithRecovery initiatives itemMetas landedIds (snapQueued ++ effStats0.dispatched) extraPlanBudget
+        let snapAll := snapQueued ++ effStats0.dispatched
+        let dryInis := selectPlanningInitiativesWithRecovery initiatives itemMetas landedIds snapAll extraPlanBudget
+        let remBudget := extraPlanBudget - dryInis.length
+        let lookaheadInis :=
+          if remBudget > 0 && freeSlots ≥ 6 then
+            let pickedIds := dryInis.map (·.initiativeId)
+            (selectLookaheadPlanningInitiatives initiatives itemMetas snapAll remBudget).filter fun ini =>
+              !pickedIds.contains ini.initiativeId
+          else []
+        let extraInis := dryInis ++ lookaheadInis
         match ← dispatchPlanTasks p wi itemMetas allOutcomeIds effStats0 landedIds lastReportedStatus allBlocked leaseLapsedIds extraInis with
         | .error (msg, code) => do p.errLine msg; return code
         | .ok res => pure res
@@ -4482,7 +4510,7 @@ theorem decode_encodePlanPoolBody (wi : WakeInput) (ini : InitiativeMeta) (taskI
       .ok { intent :=
               s!"FEATURE-FIRST PARALLEL DAG PLANNING for active initiative '{ini.slug}' (initiative_id={ini.initiativeId}, project_id={wi.projectId}, goal='{ini.goalSlug}': {ini.goalTitle}). " ++
               s!"Initiative title: {ini.title}. Summary: {ini.summary}. Next step: {ini.nextStep} ({ini.nextStepNote}). " ++
-              s!"Act as a tech lead: select the SINGLE highest-impact unshipped end-to-end deliverable advancing the Goal and Key Results, and decompose THAT deliverable into a tight 3-5 item parallelizable vertical-slice DAG (contract/schema -> parallel server/core + UI/surface -> route/integration wiring) where concurrent items have DISJOINT files so multiple workers swarm the same feature in parallel and land it end-to-end. " ++
+              s!"Act as a tech lead: select up to 2-3 DISJOINT-FILE unshipped end-to-end deliverables advancing the Goal and Key Results, and decompose them into a wide 6-10 item parallelizable vertical-slice DAG (keeping linear deps chains <= 2 deep so 5+ workers swarm disjoint modules in parallel and land features end-to-end). " ++
               s!"Keep each individual worker slice focused (~150-300 lines), NEVER scatter waves across unrelated micro-polish or utility refactors while high-value deliverables remain open, and if all deliverables are landed or blocked externally write items=[] (idle is healthy). Write the typed JSON plan file at '{planFilePath taskId}' (leave it in the worktree and call finish(done); do NOT run git commit — .git is read-only and the harness commits and lands your diff) with schema " ++
               "{\"initiative_id\": \"<uuid>\", \"initiative_slug\": \"<slug>\", \"assessment\": {\"current_state\": \"<concise state>\", \"rationale\": \"<why this wave>\", \"priorities\": \"<what is prioritized>\", \"risks\": \"<key risks>\"}, \"items\": [{\"slug\": \"<slug>\", \"title\": \"<title>\", \"files\": [\"<path>\"], \"deps\": [\"<dep-slug>\"], \"priority\": 0, \"initiative_slug\": \"<optional-item-initiative-slug>\"}]} so lung-steward imports them into lung.items on wake."
           , doneWhen := s!"Typed JSON plan file {planFilePath taskId} written in the worktree for initiative {ini.slug} (harness commits and lands it), zero warnings, Tier 1 green"
@@ -4498,7 +4526,7 @@ theorem decode_encodePlanPoolBody (wi : WakeInput) (ini : InitiativeMeta) (taskI
   let intent :=
     s!"FEATURE-FIRST PARALLEL DAG PLANNING for active initiative '{ini.slug}' (initiative_id={ini.initiativeId}, project_id={wi.projectId}, goal='{ini.goalSlug}': {ini.goalTitle}). " ++
     s!"Initiative title: {ini.title}. Summary: {ini.summary}. Next step: {ini.nextStep} ({ini.nextStepNote}). " ++
-    s!"Act as a tech lead: select the SINGLE highest-impact unshipped end-to-end deliverable advancing the Goal and Key Results, and decompose THAT deliverable into a tight 3-5 item parallelizable vertical-slice DAG (contract/schema -> parallel server/core + UI/surface -> route/integration wiring) where concurrent items have DISJOINT files so multiple workers swarm the same feature in parallel and land it end-to-end. " ++
+    s!"Act as a tech lead: select up to 2-3 DISJOINT-FILE unshipped end-to-end deliverables advancing the Goal and Key Results, and decompose them into a wide 6-10 item parallelizable vertical-slice DAG (keeping linear deps chains <= 2 deep so 5+ workers swarm disjoint modules in parallel and land features end-to-end). " ++
     s!"Keep each individual worker slice focused (~150-300 lines), NEVER scatter waves across unrelated micro-polish or utility refactors while high-value deliverables remain open, and if all deliverables are landed or blocked externally write items=[] (idle is healthy). Write the typed JSON plan file at '{planPath}' (leave it in the worktree and call finish(done); do NOT run git commit — .git is read-only and the harness commits and lands your diff) with schema " ++
     "{\"initiative_id\": \"<uuid>\", \"initiative_slug\": \"<slug>\", \"assessment\": {\"current_state\": \"<concise state>\", \"rationale\": \"<why this wave>\", \"priorities\": \"<what is prioritized>\", \"risks\": \"<key risks>\"}, \"items\": [{\"slug\": \"<slug>\", \"title\": \"<title>\", \"files\": [\"<path>\"], \"deps\": [\"<dep-slug>\"], \"priority\": 0, \"initiative_slug\": \"<optional-item-initiative-slug>\"}]} so lung-steward imports them into lung.items on wake."
   let doneWhen := s!"Typed JSON plan file {planPath} written in the worktree for initiative {ini.slug} (harness commits and lands it), zero warnings, Tier 1 green"
@@ -6040,5 +6068,68 @@ theorem trailingSetupTimeoutStreak_empty_host (rows : List BlockDigest.Row) (tim
   drainRes.1 == .ok ["bad-host"] &&
   drainRes.2 == [Seen.drainHost "bad-host" "auto-drain after 3 consecutive setupStep exit-124 timeouts"] &&
   (retryBody.getObjVal? "excluded_hosts").toOption == some (Json.arr #[.str "bad-host"])
+
+
+/-- Every initiative selected by `selectLookaheadPlanningInitiatives` is `active`, not parked (`nextStep != "none"`),
+    has exactly 1 pending/in-flight item (down to its straggler), has no active `plan-*` task in `snapIds`,
+    and the returned list has length at most `maxCount`. -/
+theorem selectLookaheadPlanningInitiatives_sound
+    (inis : List InitiativeMeta) (items : List ItemMeta) (snapIds : List String) (maxCount : Nat) :
+    let res := selectLookaheadPlanningInitiatives inis items snapIds maxCount
+    res.length ≤ maxCount ∧
+    ∀ ini ∈ res,
+      ini ∈ inis ∧
+      ini.status == "active" ∧
+      ini.nextStep != "none" ∧
+      initiativePendingCount items ini == 1 ∧
+      !(snapIds.any fun id => id.startsWith s!"plan-{ini.slug}-") = true := by
+  unfold selectLookaheadPlanningInitiatives
+  dsimp only
+  refine ⟨List.length_take_le _ _, ?_⟩
+  intro ini hini
+  have hsorted : ini ∈ (inis.filter fun ini =>
+      ini.status == "active" &&
+      ini.nextStep != "none" &&
+      initiativePendingCount items ini == 1 &&
+      !(snapIds.any fun id => id.startsWith s!"plan-{ini.slug}-")).foldl (fun acc cur => insertSortedIni cur acc) [] :=
+    List.mem_of_mem_take hini
+  have hpred : ∀ (l acc : List InitiativeMeta),
+      (∀ z ∈ acc, z ∈ inis ∧ z.status == "active" ∧ z.nextStep != "none" ∧
+        initiativePendingCount items z == 1 ∧
+        !(snapIds.any fun id => id.startsWith s!"plan-{z.slug}-") = true) →
+      (∀ z ∈ l, z ∈ inis ∧ z.status == "active" ∧ z.nextStep != "none" ∧
+        initiativePendingCount items z == 1 ∧
+        !(snapIds.any fun id => id.startsWith s!"plan-{z.slug}-") = true) →
+      ∀ y ∈ l.foldl (fun acc cur => insertSortedIni cur acc) acc,
+        y ∈ inis ∧ y.status == "active" ∧ y.nextStep != "none" ∧
+        initiativePendingCount items y == 1 ∧
+        !(snapIds.any fun id => id.startsWith s!"plan-{y.slug}-") = true := by
+    intro l
+    induction l with
+    | nil => intro acc hacc _ y hy; exact hacc y hy
+    | cons c cs ih =>
+      intro acc hacc hl y hy
+      apply ih (insertSortedIni c acc) _ (fun z hz => hl z (List.mem_cons_of_mem _ hz)) y hy
+      intro z hz
+      rcases insertSortedIni_mem c acc z hz with rfl | hmem
+      · exact hl z (List.mem_cons_self ..)
+      · exact hacc z hmem
+  apply hpred _ [] (fun _ h0 => by cases h0) _ ini hsorted
+  intro z hz
+  have hf := List.mem_filter.1 hz
+  simp only [Bool.and_eq_true] at hf
+  exact ⟨hf.1, hf.2.1.1.1, hf.2.1.1.2, hf.2.1.2, hf.2.2⟩
+
+/-- Non-vacuity witness: an active initiative with 1 in-flight straggler and no active `plan-*` task
+    is selected by `selectLookaheadPlanningInitiatives`, while a 2-item busy initiative is skipped. -/
+theorem selectLookaheadPlanningInitiatives_witness :
+    let ini1 : InitiativeMeta := { initiativeId := "i-1", slug := "I-1", title := "One", summary := "", status := "active", nextStep := "dispatch_ready", nextStepNote := "", goalSlug := "", goalTitle := "", priority := 1, goalPriority := 1 }
+    let ini2 : InitiativeMeta := { initiativeId := "i-2", slug := "I-2", title := "Two", summary := "", status := "active", nextStep := "dispatch_ready", nextStepNote := "", goalSlug := "", goalTitle := "", priority := 2, goalPriority := 1 }
+    let mkItem (id iniId st : String) : ItemMeta :=
+      { itemId := id, initiativeId := iniId, initiativeActive := true, initiativeSlug := iniId, goalSlug := "", status := st,
+        entry := { id := id, title := id, files := [], deps := [], priority := 0, cls := "impl", doneWhen := "", brief := "" } }
+    selectLookaheadPlanningInitiatives [ini1, ini2]
+      [mkItem "a" "i-1" "claimed", mkItem "b" "i-2" "claimed", mkItem "c" "i-2" "ready"] [] 2 = [ini1] := by
+  decide
 
 end LungSpec.StewardRun
