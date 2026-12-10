@@ -111,12 +111,13 @@ abbrev printMetrics (env : Lung.Interp.Env) : IO Unit :=
 /-- The environment a run works in: the store, the tools, the journal, the limits and the switches. `intent` is the item's
 **INTENT** — the first message of the run, as it was given — which a money checkpoint hands to the decision model
 (`LungSpec.SpendQuestions.taskKey`): the request as it was given, never the agent's account of itself. -/
-abbrev buildEnv (lim : Lung.Limits) (route : Lung.Models.Route) (base key : String) (setup : Setup) (texts : Array String)
+def buildEnv (lim : Lung.Limits) (route : Lung.Models.Route) (base key : String) (setup : Setup) (texts : Array String)
     (jr : Lung.Jnl.Journal) (jpath : String) (seen : List String) (crashN : Option Nat)
     (intent : String := "") (get : String → IO (Option String) := fun k => (IO.getEnv k : IO (Option String)))
     (mem : Option LungSpec.MemoryWiring.Wiring := none) (priorNotes : Nat := 0) (sessionFlag : Bool := false) (chatFlag : Bool := false)
     (append : Lung.Jnl.Journal → LungSpec.Entry → IO Unit := Lung.Jnl.Journal.append) :
-    IO (Lung.Interp.Env × Profile) :=
+    IO (Lung.Interp.Env × Profile) := do
+  let docs ← if mem.isSome then Lung.Memory.docHydrationOfEnv get else pure {}
   LungSpec.RolesRead.ioBuildEnvRun
     Lung.Reasoning.start
     Lung.Verifier.Cfg.mk
@@ -125,7 +126,7 @@ abbrev buildEnv (lim : Lung.Limits) (route : Lung.Models.Route) (base key : Stri
     Lung.Interp.onlyIf
     Lung.Interp.die
     Lung.Memory.http
-    Lung.Memory.portsOf
+    (fun tr w runId count store note hook => Lung.Memory.allPortsOf tr w docs runId count store note hook)
     append
     Lung.Ports.recallPort
     Lung.Ports.dbQueryPort

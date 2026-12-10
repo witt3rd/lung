@@ -110,4 +110,126 @@ abbrev portsOf : Transport → Option MemoryWiring.Wiring → String → IO.Ref 
     (Entry → IO Unit) → IO Unit → Array Lung.Ports.ToolPort :=
   MemoryRun.ioPortsOf ioHooks
 
+
+/-! ## Zero-Disk Docs (I-23): HTTP ops, hydration, and `doc_read`/`doc_write`/`doc_list` ports -/
+
+private def postDoc {α : Type} (post : Post) (c : MemoryPlan.Config) (req : MemoryWire.DocRequest)
+    (decode : LeanJson.Compat.Json → α) (unavail : MemoryWire.Reason → α) : IO α := do
+  if !(req.permitted c.banks && req.ok) then
+    pure (unavail .scope)
+  else
+    match ← post req.toJson.compress with
+    | .ok body =>
+      match LeanJson.Compat.Json.parse body with
+      | .ok j => pure (decode j)
+      | .error _ => pure (unavail .malformed)
+    | .error e => pure (unavail (MemoryRun.reasonOfError e))
+
+/-- **`doc_get`**: fetch a document (latest or specific version) from an attached bank. -/
+def docGet (post : Post) (c : MemoryPlan.Config) (bank path : String) (version : Option Nat := none) :
+    IO MemoryWire.DocGetOutcome :=
+  postDoc post c (.docGet bank path version)
+    (fun j => MemoryWire.settleDocGet c.zdr c.banks (MemoryWire.decodeDocGet j))
+    MemoryWire.DocGetOutcome.unavailable
+
+/-- **`doc_put`**: write or update a document in an attached bank with optional optimistic-concurrency `expected_version`. -/
+def docPut (post : Post) (c : MemoryPlan.Config) (bank path content : String)
+    (expectedVersion : Option Nat := none) (author : String := "") (reason : String := "") :
+    IO MemoryWire.DocPutOutcome :=
+  postDoc post c (.docPut bank path content expectedVersion author reason)
+    (fun j => MemoryWire.settleDocPut c.zdr c.banks (MemoryWire.decodeDocPut j))
+    MemoryWire.DocPutOutcome.unavailable
+
+/-- **`doc_list`**: list document metadata in an attached bank, optionally filtered by path prefix. -/
+def docList (post : Post) (c : MemoryPlan.Config) (bank : String) (prefix_ : String := "") :
+    IO MemoryWire.DocListOutcome :=
+  postDoc post c (.docList bank prefix_)
+    (fun j => MemoryWire.settleDocList c.zdr c.banks (MemoryWire.decodeDocList j))
+    MemoryWire.DocListOutcome.unavailable
+
+/-- **`doc_history`**: list version history entries for a document in an attached bank. -/
+def docHistory (post : Post) (c : MemoryPlan.Config) (bank path : String) :
+    IO MemoryWire.DocHistoryOutcome :=
+  postDoc post c (.docHistory bank path)
+    (fun j => MemoryWire.settleDocHistory c.zdr (MemoryWire.decodeDocHistory j))
+    MemoryWire.DocHistoryOutcome.unavailable
+
+/-- Extract `static_docs` and `dynamic_docs` hydration config from a memory profile JSON object. -/
+abbrev docHydrationOf : LeanJson.Compat.Json → Except String MemoryWiring.DocHydrationConfig :=
+  MemoryWiring.docHydrationOf
+
+/-- Read `DocHydrationConfig` from `LUNG_MEMORY_PROFILE` via `get` (absent or invalid JSON yields empty config). -/
+def docHydrationOfEnv (get : String → IO (Option String) := fun k => (IO.getEnv k : IO (Option String))) :
+    IO MemoryWiring.DocHydrationConfig := do
+  match ← get MemoryWiring.profileVar with
+  | none => pure {}
+  | some t =>
+    match LeanJson.Compat.Json.parse t with
+    | .error _ => pure {}
+    | .ok j => pure ((MemoryWiring.docHydrationOf j).toOption.getD {})
+
+/-- Hydrate `static_docs` once at `.commission` into the KV prefix-cached head. -/
+def hydrateStaticDocs (tr : Transport) (w : Option MemoryWiring.Wiring) (docs : MemoryWiring.DocHydrationConfig)
+    (store : String → IO Payload) (append : Entry → IO Unit) (cap key : Nat) :
+    IO (Option (LungSpec.System.SEvent × Option String)) :=
+  MemoryWiring.hydrateDocsBlock (connectFor tr w append) store IO.eprintln append
+    "static_docs" cap (MemoryWiring.staticDocsDue w docs .commission) key
+
+/-- Hydrate `dynamic_docs` at `.commission` or `.round` into the per-turn tail. -/
+def hydrateDynamicDocs (tr : Transport) (w : Option MemoryWiring.Wiring) (docs : MemoryWiring.DocHydrationConfig)
+    (mo : MemoryPlan.Moment) (store : String → IO Payload) (append : Entry → IO Unit) (cap key : Nat) :
+    IO (Option (LungSpec.System.SEvent × Option String)) :=
+  MemoryWiring.hydrateDocsBlock (connectFor tr w append) store IO.eprintln append
+    "dynamic_docs" cap (MemoryWiring.dynamicDocsDue w docs mo) key
+
+/-- Commission queue with `static_docs` head and `dynamic_docs` tail (`MemoryWiring.hydrateStartQueue`). -/
+abbrev hydrateStartQueue : Option (LungSpec.System.SEvent × Option String) → Option (LungSpec.System.SEvent × Option String) →
+    Option (LungSpec.System.SEvent × Option String) → Payload → List (LungSpec.System.SEvent × Option String) :=
+  MemoryWiring.hydrateStartQueue
+
+/-- Round queue with `dynamic_docs` tail (`MemoryWiring.hydrateContQueue`). -/
+abbrev hydrateContQueue : Option (LungSpec.System.SEvent × Option String) → Option (LungSpec.System.SEvent × Option String) →
+    List (LungSpec.System.SEvent × Option String) → List (LungSpec.System.SEvent × Option String) :=
+  MemoryWiring.hydrateContQueue
+
+/-- **`doc_read`** tool port (`MemoryTools.docReadPortM`). -/
+def docReadPort (conn : IO Post) (c : MemoryPlan.Config) (append : Entry → IO Unit) : Lung.Ports.ToolPort :=
+  MemoryTools.docReadPortM conn c append IO.eprintln
+
+/-- **`doc_write`** tool port (`MemoryTools.docWritePortM`) with intent-before-post journaling. -/
+def docWritePort (conn : IO Post) (c : MemoryPlan.Config) (runId : String) (count : IO.Ref Nat)
+    (store : String → IO Payload) (append : Entry → IO Unit) (hook : IO Unit) : Lung.Ports.ToolPort :=
+  MemoryTools.docWritePortM conn c runId count.get (count.modify (· + 1)) store append IO.eprintln hook
+
+/-- **`doc_list`** tool port (`MemoryTools.docListPortM`). -/
+def docListPort (conn : IO Post) (c : MemoryPlan.Config) (append : Entry → IO Unit) : Lung.Ports.ToolPort :=
+  MemoryTools.docListPortM conn c append IO.eprintln
+
+/-- **The `doc_*` tool ports of a run**: `doc_read`, `doc_write`, `doc_list` when memory is on with attached banks. -/
+def docPortsOf (tr : Transport) (w : Option MemoryWiring.Wiring) (runId : String) (count : IO.Ref Nat)
+    (store : String → IO Payload) (append : Entry → IO Unit) (hook : IO Unit) : Array Lung.Ports.ToolPort :=
+  match w with
+  | none => #[]
+  | some x =>
+    if !x.config.on || x.config.banks.isEmpty then #[]
+    else
+      let conn := connectObserved tr x.config.zdr x.config.banks append x.settings
+      #[ docReadPort conn x.config append
+       , docWritePort conn x.config runId count store append hook
+       , docListPort conn x.config append ]
+
+/-- **The `doc_*` tool ports gated by `DocHydrationConfig`**: emitted when `static_docs` or `dynamic_docs` is configured. -/
+def docPortsFor (tr : Transport) (w : Option MemoryWiring.Wiring) (docs : MemoryWiring.DocHydrationConfig)
+    (runId : String) (count : IO.Ref Nat) (store : String → IO Payload) (append : Entry → IO Unit)
+    (hook : IO Unit) : Array Lung.Ports.ToolPort :=
+  if docs.staticDocs.isSome || docs.dynamicDocs.isSome then
+    docPortsOf tr w runId count store append hook
+  else #[]
+
+/-- **All memory + doc tool ports of a run**: `portsOf` plus `docPortsFor` when doc hydration is configured. -/
+def allPortsOf (tr : Transport) (w : Option MemoryWiring.Wiring) (docs : MemoryWiring.DocHydrationConfig)
+    (runId : String) (count : IO.Ref Nat) (store : String → IO Payload) (append : Entry → IO Unit)
+    (hook : IO Unit) : Array Lung.Ports.ToolPort :=
+  portsOf tr w runId count store append hook ++ docPortsFor tr w docs runId count store append hook
+
 end Lung.Memory
