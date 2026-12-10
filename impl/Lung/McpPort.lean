@@ -44,10 +44,13 @@ open Std.Async.TCP
 /-- Injectable HTTP POST callback `(url, bearerToken, body) -> IO (Except String String)`. -/
 abbrev HttpPostFn := String → Option String → String → IO (Except String String)
 
-/-- Default HTTP POST implementation backed by `Lung.httpPost`. -/
+/-- Required `Accept` header for Streamable HTTP MCP servers (MCP 2025-03-26; omitting it triggers HTTP 406). -/
+def mcpAcceptHeader : String := "Accept: application/json, text/event-stream"
+
+/-- Default HTTP POST implementation backed by `Lung.httpRequest` with the MCP Streamable HTTP `Accept` header. -/
 def defaultHttpPost : HttpPostFn := fun url bearerOpt body => do
   try
-    let resp ← Lung.httpPost url (bearerOpt.getD "") body
+    let resp ← Lung.httpRequest "POST" url (bearerOpt.getD "") mcpAcceptHeader "application/json" body
     pure (.ok resp)
   catch e =>
     pure (.error (toString e))
@@ -314,7 +317,7 @@ private def tcpHttpPost (addr : SocketAddress) (bearerOpt : Option String) (body
       | none => ""
       | some tok => s!"Authorization: Bearer {tok}\r\n"
     let head :=
-      s!"POST /mcp HTTP/1.1\r\nHost: {addr}\r\nContent-Type: application/json\r\n" ++
+      s!"POST /mcp HTTP/1.1\r\nHost: {addr}\r\nContent-Type: application/json\r\nAccept: application/json, text/event-stream\r\n" ++
       authLine ++
       s!"Content-Length: {bodyBytes.size}\r\nConnection: close\r\n\r\n"
     (client.send (head.toUTF8 ++ bodyBytes)).block
@@ -356,8 +359,11 @@ private def serveMockHttpMcpOnce (sock : Socket.Server) (expectedTok : String) :
     let hdrStr := (String.fromUTF8? (raw.extract 0 bStart)).getD ""
     let bodyStr := (String.fromUTF8? (raw.extract bStart raw.size)).getD ""
     let hasAuth := hdrStr.contains s!"Bearer {expectedTok}"
+    let hasAccept := hdrStr.contains "Accept: application/json, text/event-stream"
     let respBody :=
-      if !hasAuth then
+      if !hasAccept then
+        "{\"jsonrpc\":\"2.0\",\"id\":0,\"error\":{\"code\":-32006,\"message\":\"HTTP 406: missing Accept header\"}}"
+      else if !hasAuth then
         "{\"jsonrpc\":\"2.0\",\"id\":0,\"error\":{\"code\":-32001,\"message\":\"unauthorized\"}}"
       else
         match Json.parse bodyStr with
