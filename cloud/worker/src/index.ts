@@ -1002,13 +1002,67 @@ export async function resolveSecretsStoreEnv(raw: WorkerEnv): Promise<WorkerEnv>
   });
 }
 
+
+/**
+ * External 1-minute keepalive for in-flight containers (`vt > now()`).
+ * Hits each active Durable Object externally at `/healthz` (which forwards to container:8080/healthz),
+ * resetting Cloudflare Containers' 15-minute idle-inactivity timer without ever waking idle containers.
+ */
+export async function keepaliveInFlightContainers(env: WorkerEnv, deps: WorkerDeps = {}): Promise<number> {
+  const queue = (env.LUNG_QUEUE ?? "pool").trim() || "pool";
+  if (!isSafeQueueName(queue) || !env.LUNG_WORKER) return 0;
+  const supabaseUrl = (env.LUNG_SUPABASE_URL ?? env.SUPABASE_URL ?? "").trim().replace(/\/+$/, "");
+  const supabaseKey = (
+    env.LUNG_SUPABASE_KEY ??
+    env.LUNG_SUPABASE_SERVICE_ROLE_KEY ??
+    env.SUPABASE_SERVICE_ROLE_KEY ??
+    ""
+  ).trim();
+  if (!supabaseUrl || !supabaseKey) return 0;
+  const maxInstances = parseMaxInstances(env.LUNG_MAX_INSTANCES);
+  const nowIso = new Date((deps.now ?? Date.now)()).toISOString();
+  const fetcher = deps.fetch ?? globalThis.fetch;
+  const url =
+    `${supabaseUrl}/rest/v1/q_${encodeURIComponent(queue)}` +
+    `?select=msg_id&vt=gt.${encodeURIComponent(nowIso)}&order=msg_id.asc&limit=${maxInstances}`;
+  try {
+    const res = await fetcher(url, {
+      method: "GET",
+      headers: {
+        apikey: supabaseKey,
+        Authorization: `Bearer ${supabaseKey}`,
+        "Accept-Profile": "pgmq",
+        Accept: "application/json",
+      },
+    });
+    if (!res.ok) return 0;
+    const rows = (await res.json()) as Array<{ msg_id?: number }>;
+    if (!Array.isArray(rows) || rows.length === 0) return 0;
+    let pinged = 0;
+    await Promise.all(
+      rows.map(async (r) => {
+        if (typeof r.msg_id !== "number" || !Number.isInteger(r.msg_id) || r.msg_id <= 0) return;
+        const name = itemContainerName(queue, r.msg_id);
+        const stub = env.LUNG_WORKER!.get(env.LUNG_WORKER!.idFromName(name));
+        await stub.fetch(new Request("https://worker.internal/healthz", { method: "GET" })).catch(() => undefined);
+        pinged += 1;
+      }),
+    );
+    return pinged;
+  } catch {
+    return 0;
+  }
+}
+
 export default {
   async fetch(req: Request, env: WorkerEnv): Promise<Response> {
     const resolved = await resolveSecretsStoreEnv(env);
     return handleWorkerRequest(req, resolved);
   },
   async scheduled(_event: ScheduledEventLike, env: WorkerEnv, ctx?: ExecutionContextLike): Promise<void> {
-    const run = resolveSecretsStoreEnv(env).then((resolved) => dispatchReadyItems(resolved));
+    const run = resolveSecretsStoreEnv(env).then(async (resolved) => {
+      await Promise.all([dispatchReadyItems(resolved), keepaliveInFlightContainers(resolved)]);
+    });
     if (ctx && typeof ctx.waitUntil === "function") {
       ctx.waitUntil(run);
     } else {
