@@ -197,8 +197,8 @@ theorem sortSec_nodupKeys (s : Section) (h : nodupKeys s) : nodupKeys (sortSec s
 
 theorem sortSec_sorted (s : Section) : (sortSec s).Pairwise (fun a b => a.1 ≤ b.1) := by
   have h := List.pairwise_mergeSort (le := fun a b : String × Json => decide (a.1 ≤ b.1))
-    (fun a b c hab hbc => by simp only [decide_eq_true_eq] at *; exact String.le_trans hab hbc)
-    (fun a b => by simpa using String.le_total a.1 b.1) s
+    (fun a b c hab hbc => by simp only [decide_eq_true_eq] at *; exact Std.le_trans hab hbc)
+    (fun a b => by simpa using Std.le_total (a := a.1) (b := b.1)) s
   exact h.imp (fun hab => by simpa using hab)
 
 /-- Non-vacuity of the sort lemmas: a section with two keys. -/

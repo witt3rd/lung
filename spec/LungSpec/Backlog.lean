@@ -514,7 +514,7 @@ theorem before_total (a b : Entry) : before a b = true ∨ before b a = true := 
   simp only [before, decide_eq_true_eq]
   rcases Nat.lt_trichotomy a.priority b.priority with h | h | h
   · exact Or.inl (Or.inl h)
-  · rcases String.le_total a.id b.id with h' | h'
+  · rcases Std.le_total (a := a.id) (b := b.id) with h' | h'
     · exact Or.inl (Or.inr ⟨h, h'⟩)
     · exact Or.inr (Or.inr ⟨h.symm, h'⟩)
   · exact Or.inr (Or.inl h)
@@ -525,7 +525,7 @@ theorem before_trans {a b c : Entry} (h1 : before a b = true) (h2 : before b c =
   · exact Or.inl (Nat.lt_trans h1 h2)
   · exact Or.inl (h2 ▸ h1)
   · exact Or.inl (h1 ▸ h2)
-  · exact Or.inr ⟨h1.trans h2, String.le_trans h1' h2'⟩
+  · exact Or.inr ⟨h1.trans h2, Std.le_trans h1' h2'⟩
 
 theorem before_antisymm {a b : Entry} (h1 : before a b = true) (h2 : before b a = true) :
     a.priority = b.priority ∧ a.id = b.id := by
@@ -534,7 +534,7 @@ theorem before_antisymm {a b : Entry} (h1 : before a b = true) (h2 : before b a 
   · omega
   · omega
   · omega
-  · exact ⟨h1, String.le_antisymm h1' h2'⟩
+  · exact ⟨h1, Std.le_antisymm h1' h2'⟩
 
 theorem before_totalPre : SortCore.TotalPre before where
   trans a b c h1 h2 := before_trans h1 h2

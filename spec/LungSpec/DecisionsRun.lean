@@ -244,12 +244,12 @@ theorem decisionBefore_totalPre : TotalPre decisionBefore where
     · exact Or.inl (Nat.lt_trans h h2)
     · exact Or.inl (h2 ▸ h)
     · exact Or.inl (h ▸ h2)
-    · exact Or.inr ⟨h.trans h2, String.le_trans h' h2'⟩
+    · exact Or.inr ⟨h.trans h2, Std.le_trans h' h2'⟩
   total a b := by
     simp only [Bool.or_eq_true, decisionBefore, decide_eq_true_eq]
     rcases Nat.lt_trichotomy a.decisionNumber b.decisionNumber with h | h | h
     · exact Or.inl (Or.inl h)
-    · rcases String.le_total a.decisionId b.decisionId with hs | hs
+    · rcases Std.le_total (a := a.decisionId) (b := b.decisionId) with hs | hs
       · exact Or.inl (Or.inr ⟨h, hs⟩)
       · exact Or.inr (Or.inr ⟨h.symm, hs⟩)
     · exact Or.inr (Or.inl h)
@@ -261,7 +261,7 @@ theorem decisionBefore_antisymm {a b : DecisionRecord} (h1 : decisionBefore a b 
   · omega
   · omega
   · omega
-  · exact ⟨h1, String.le_antisymm h1' h2'⟩
+  · exact ⟨h1, Std.le_antisymm h1' h2'⟩
 
 private def optStrJson : Option String → Json
   | none => Json.null
@@ -428,10 +428,10 @@ theorem selectDecisionFiles_all_supported (names : List String) :
 private theorem string_le_totalPre : TotalPre (fun a b : String => decide (a ≤ b)) where
   trans a b c hab hbc := by
     simp only [decide_eq_true_eq] at *
-    exact String.le_trans hab hbc
+    exact Std.le_trans hab hbc
   total a b := by
     simp only [Bool.or_eq_true, decide_eq_true_eq]
-    exact String.le_total a b
+    exact Std.le_total
 
 /-- `selectDecisionFiles` is sorted lexicographically (`a ≤ b`). -/
 theorem selectDecisionFiles_sorted (names : List String) :
@@ -452,6 +452,6 @@ theorem witness_selectDecisionFiles :
     (selectDecisionFiles_sorted _) hpair hperm
   intro x y _ _ hxy hyx
   simp only [decide_eq_true_eq] at hxy hyx
-  exact String.le_antisymm hxy hyx
+  exact Std.le_antisymm hxy hyx
 
 end LungSpec.DecisionsRun

@@ -502,15 +502,15 @@ def charterBefore (a b : Charter.Charter) : Bool :=
 theorem charterBefore_totalPre : TotalPre charterBefore where
   trans _ _ _ hab hbc := by
     simp only [charterBefore, decide_eq_true_eq] at *
-    exact String.le_trans hab hbc
+    exact Std.le_trans hab hbc
   total a b := by
     simp only [Bool.or_eq_true, charterBefore, decide_eq_true_eq]
-    exact String.le_total a.project b.project
+    exact Std.le_total
 
 theorem charterBefore_antisymm {a b : Charter.Charter} (h1 : charterBefore a b = true) (h2 : charterBefore b a = true) :
     a.project = b.project := by
   simp only [charterBefore, decide_eq_true_eq] at *
-  exact String.le_antisymm h1 h2
+  exact Std.le_antisymm h1 h2
 
 /-- Decode JSON lines from `lung.projects`, `lung.goals`, and `lung.charters` into sorted `Charter.Charter`s. -/
 def decodeDbCharters (projLines goalLines charterLines : List String) : Except String (List Charter.Charter) := do
