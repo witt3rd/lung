@@ -371,4 +371,261 @@ theorem retainEnd_nothing_owed {m : Type → Type} [Monad m] (connect : Settings
     retainEnd connect store append afterIntent say' w runId ctx es = pure () := by
   simp [retainEnd, hw, h1, h2]
 
+
+
+private theorem lookup_insertEntry_ne' {α : Type} {k k' : String} {v : α} (hne : k ≠ k') :
+    ∀ l : List (String × α), SMap.lookup k (SMap.insertEntry k' v l) = SMap.lookup k l
+  | [] => by simp [SMap.insertEntry, SMap.lookup, hne]
+  | (k'', v'') :: t => by
+    unfold SMap.insertEntry
+    split
+    · simp [SMap.lookup, hne]
+    · split
+      · rename_i heq; subst heq; simp [SMap.lookup, hne]
+      · by_cases h1 : k = k''
+        · subst h1; simp [SMap.lookup]
+        · simp [SMap.lookup, h1, lookup_insertEntry_ne' hne t]
+
+private theorem mkObj_get_miss (l : List (String × Json)) (k : String)
+    (hm : ∀ p ∈ l, p.1 ≠ k) :
+    (Json.mkObj l).getObjVal? k = .error s!"property not found: {k}" := by
+  have hnone : (SMap.ofList l).get? k = none := by
+    change (l.foldl (fun acc p => acc.insert p.1 p.2) SMap.empty).get? k = none
+    have go : ∀ (m : SMap Json) (rest : List (String × Json)),
+        m.get? k = none → (∀ p ∈ rest, p.1 ≠ k) →
+        (rest.foldl (fun acc p => acc.insert p.1 p.2) m).get? k = none := by
+      intro m rest hm0 hne
+      induction rest generalizing m with
+      | nil => exact hm0
+      | cons p t ih =>
+        rw [List.foldl_cons]
+        apply ih
+        · change SMap.lookup k (SMap.insertEntry p.1 p.2 m.entries) = none
+          rw [lookup_insertEntry_ne' (Ne.symm (hne p (List.mem_cons_self ..)))]
+          exact hm0
+        · intro q hq; exact hne q (List.mem_cons_of_mem _ hq)
+    exact go SMap.empty l rfl hm
+  simp [Json.mkObj, Json.getObjVal?, hnone, throw, throwThe, MonadExceptOf.throw]
+
+/-! ## Zero-Disk Docs write-ahead journaling (`doc.write` / `doc.written` / `doc.unwritten`) -/
+
+/-- Journal record kinds for `doc_write` intent-before-post journaling and `--recover` replay. -/
+def docIntentKind : String := "doc.write"
+def docWrittenKind : String := "doc.written"
+def docUnwrittenKind : String := "doc.unwritten"
+
+/-- A document write intent as the journal holds it (keyed by `key = doc:<runId>:<n>`, content stored in-journal under `text` handle). -/
+structure DocIntent where
+  key : String
+  bank : String
+  path : String
+  text : Nat
+  expectedVersion : Option Nat := none
+  author : String := ""
+  reason : String := ""
+  deriving DecidableEq, Repr
+
+/-- JSON representation of a `DocIntent` record (`doc.write`). -/
+def docIntentJson (key bank path : String) (h : Nat)
+    (expectedVersion : Option Nat := none) (author : String := "") (reason : String := "") : Json :=
+  Json.mkObj ([("key", Json.str key), ("bank", Json.str bank), ("path", Json.str path), ("text", (h : Json))] ++
+    (match expectedVersion with | some n => [("expected_version", (n : Json))] | none => []) ++
+    (if author != "" then [("author", .str author)] else []) ++
+    (if reason != "" then [("reason", .str reason)] else []))
+
+/-- Write-ahead record `doc.write`. -/
+def docIntentRec (key bank path : String) (h : Nat)
+    (expectedVersion : Option Nat := none) (author : String := "") (reason : String := "") : Entry :=
+  .record docIntentKind (docIntentJson key bank path h expectedVersion author reason).compress
+
+/-- Terminal record `doc.written` or `doc.unwritten` for a `doc.write` intent. -/
+def docSettledRec (key : String) : DocPutOutcome → Entry
+  | .written m => .record docWrittenKind
+      (Json.mkObj [("key", .str key), ("bank", .str m.bank), ("path", .str m.path), ("version", (m.version : Json))]).compress
+  | .unavailable r => .record docUnwrittenKind
+      (Json.mkObj (("key", Json.str key) :: r.fields.map (fun p => (p.1, p.2)))).compress
+
+/-- Decode a `DocIntent` from JSON (`none` if any required field is missing or malformed). -/
+def DocIntent.ofJson (j : Json) : Option DocIntent := do
+  let key ← getS j "key"
+  let bank ← getS j "bank"
+  let path ← getS j "path"
+  let text ← getN j "text"
+  let expectedVersion ← optNat j "expected_version"
+  let author := (← optStr j "author").getD ""
+  let reason := (← optStr j "reason").getD ""
+  if key != "" && bank != "" && path != "" then
+    pure ⟨key, bank, path, text, expectedVersion, author, reason⟩
+  else none
+
+/-- Read a `doc.write` intent entry from the journal. -/
+def docIntentOf : Entry → Option DocIntent
+  | .record k j => if k = docIntentKind then (Json.parse j).toOption.bind DocIntent.ofJson else none
+  | _ => none
+
+/-- Read the key settled by a `doc.written` or `doc.unwritten` terminal record. -/
+def docSettledKey : Entry → Option String
+  | .record k j => if k = docWrittenKind ∨ k = docUnwrittenKind then (Json.parse j).toOption.bind (getS · "key") else none
+  | _ => none
+
+/-- A pending `doc_write` ready for `--recover` replay: the intent together with its stored redacted content. -/
+structure PendingDocWrite where
+  intent : DocIntent
+  content : String
+  deriving DecidableEq, Repr
+
+/-- **Pending `doc_write` intents for `--recover`**: every `doc.write` intent with no `doc.written`/`doc.unwritten` terminal record, paired with its stored text. -/
+def pendingDocWrites (es : List Entry) : List PendingDocWrite :=
+  (es.filterMap docIntentOf).filterMap fun i =>
+    if es.any (fun e => docSettledKey e == some i.key) then none
+    else (textAt es i.text).map fun c => ⟨i, c⟩
+
+/-- **Only an unsettled `doc.write` intent is pending** for `--recover`, with its stored text. -/
+theorem pendingDocWrites_pending (es : List Entry) (p : PendingDocWrite) (h : p ∈ pendingDocWrites es) :
+    p.intent ∈ es.filterMap docIntentOf ∧ es.any (fun e => docSettledKey e == some p.intent.key) = false ∧ textAt es p.intent.text = some p.content := by
+  unfold pendingDocWrites at h
+  obtain ⟨i, hi, hp⟩ := List.mem_filterMap.1 h
+  by_cases hs : es.any (fun e => docSettledKey e == some i.key) = true
+  · simp [hs] at hp
+  · have hs' : es.any (fun e => docSettledKey e == some i.key) = false := by simpa using hs
+    simp only [hs', Bool.false_eq_true, ↓reduceIte] at hp
+    obtain ⟨c, hc, hpc⟩ := Option.map_eq_some_iff.1 hp
+    subst hpc
+    exact ⟨hi, hs', hc⟩
+
+/-- **A settled `doc.write` key is never pending** in `--recover`. -/
+theorem pendingDocWrites_settled (es : List Entry) (p : PendingDocWrite)
+    (h : es.any (fun e => docSettledKey e == some p.intent.key) = true) : p ∉ pendingDocWrites es := by
+  intro hm
+  have ⟨_, hf, _⟩ := pendingDocWrites_pending es p hm
+  simp [h] at hf
+
+/-- **Round trip of `docIntentJson`**: when `key`, `bank`, `path` are non-empty, `DocIntent.ofJson` recovers the exact `DocIntent`. -/
+theorem docIntent_roundtrip (key bank path : String) (h : Nat)
+    (ev : Option Nat) (au rs : String)
+    (hk : key ≠ "") (hb : bank ≠ "") (hp : path ≠ "") :
+    DocIntent.ofJson (docIntentJson key bank path h ev au rs) = some ⟨key, bank, path, h, ev, au, rs⟩ := by
+  have g : ∀ {k : String} {v : Json}, (k, v) ∈ ([("key", .str key), ("bank", .str bank), ("path", .str path), ("text", (h : Json))] ++
+      (match ev with | some n => [("expected_version", (n : Json))] | none => []) ++
+      (if au != "" then [("author", .str au)] else []) ++
+      (if rs != "" then [("reason", .str rs)] else [])) →
+      (docIntentJson key bank path h ev au rs).getObjVal? k = .ok v := fun {k} {v} hm => by
+    unfold docIntentJson
+    cases ev <;> by_cases ha : au != "" <;> by_cases hr : rs != ""
+    all_goals simp only [ha, hr, Bool.false_eq_true, ↓reduceIte, List.append_nil] at hm ⊢
+    · exact mkObj_get _ ["key", "bank", "path", "text", "author", "reason"] rfl (by decide +kernel) hm
+    · exact mkObj_get _ ["key", "bank", "path", "text", "author"] rfl (by decide +kernel) hm
+    · exact mkObj_get _ ["key", "bank", "path", "text", "reason"] rfl (by decide +kernel) hm
+    · exact mkObj_get _ ["key", "bank", "path", "text"] rfl (by decide +kernel) hm
+    · exact mkObj_get _ ["key", "bank", "path", "text", "expected_version", "author", "reason"] rfl (by decide +kernel) hm
+    · exact mkObj_get _ ["key", "bank", "path", "text", "expected_version", "author"] rfl (by decide +kernel) hm
+    · exact mkObj_get _ ["key", "bank", "path", "text", "expected_version", "reason"] rfl (by decide +kernel) hm
+    · exact mkObj_get _ ["key", "bank", "path", "text", "expected_version"] rfl (by decide +kernel) hm
+  have ekey := getS_of (g (k := "key") (v := .str key) (by simp))
+  have ebank := getS_of (g (k := "bank") (v := .str bank) (by simp))
+  have epath := getS_of (g (k := "path") (v := .str path) (by simp))
+  have etext : getN (docIntentJson key bank path h ev au rs) "text" = some h := by
+    have := g (k := "text") (v := (h : Json)) (by simp)
+    simp [getN, this, LungSpec.getNat_coe, Except.toOption]
+  have eev : optNat (docIntentJson key bank path h ev au rs) "expected_version" = some ev := by
+    cases ev with
+    | none =>
+      have hm : (docIntentJson key bank path h none au rs).getObjVal? "expected_version" = .error "property not found: expected_version" := by
+        unfold docIntentJson
+        apply mkObj_get_miss
+        intro pr hpr
+        simp only [List.mem_append, List.mem_cons, List.not_mem_nil, or_false] at hpr
+        rcases hpr with ((h1 | h1 | h1 | h1) | h1) | h1
+        all_goals try (subst h1; simp)
+        all_goals try (by_cases ha : au != "" <;> simp [ha] at h1 <;> subst h1 <;> simp)
+        all_goals try (by_cases hr : rs != "" <;> simp [hr] at h1 <;> subst h1 <;> simp)
+      simp [optNat, hm]
+    | some n =>
+      have hm := g (k := "expected_version") (v := (n : Json)) (by simp)
+      simp [optNat, hm, LungSpec.getNat_coe]
+  have eau : optStr (docIntentJson key bank path h ev au rs) "author" = some (if au != "" then some au else none) := by
+    by_cases ha : au != ""
+    · have hm := g (k := "author") (v := .str au) (by simp [ha])
+      simp [optStr, hm, ha]
+    · have hm : (docIntentJson key bank path h ev au rs).getObjVal? "author" = .error "property not found: author" := by
+        unfold docIntentJson
+        apply mkObj_get_miss
+        intro pr hpr
+        simp only [ha, Bool.false_eq_true, ↓reduceIte, List.append_nil, List.mem_append, List.mem_cons, List.not_mem_nil, or_false] at hpr
+        rcases hpr with ((h1 | h1 | h1 | h1) | h1) | h1
+        all_goals try (subst h1; simp)
+        all_goals try (cases ev <;> simp at h1 <;> subst h1 <;> simp)
+        all_goals try (split at h1 <;> simp at h1 <;> subst h1 <;> simp)
+      simp [optStr, hm, ha]
+  have ers : optStr (docIntentJson key bank path h ev au rs) "reason" = some (if rs != "" then some rs else none) := by
+    by_cases hr : rs != ""
+    · have hm := g (k := "reason") (v := .str rs) (by simp [hr])
+      simp [optStr, hm, hr]
+    · have hm : (docIntentJson key bank path h ev au rs).getObjVal? "reason" = .error "property not found: reason" := by
+        unfold docIntentJson
+        apply mkObj_get_miss
+        intro pr hpr
+        simp only [hr, Bool.false_eq_true, ↓reduceIte, List.append_nil, List.mem_append, List.mem_cons, List.not_mem_nil, or_false] at hpr
+        rcases hpr with ((h1 | h1 | h1 | h1) | h1) | h1
+        all_goals try (subst h1; simp)
+        all_goals try (cases ev <;> simp at h1 <;> subst h1 <;> simp)
+        all_goals try (split at h1 <;> simp at h1 <;> subst h1 <;> simp)
+      simp [optStr, hm, hr]
+  simp only [DocIntent.ofJson, ekey, ebank, epath, etext, eev, eau, ers, bind, Option.bind, pure]
+  by_cases ha : au != "" <;> by_cases hr : rs != ""
+  · simp [hk, hb, hp, ha, hr]
+  · have hre : rs = "" := by simpa using hr
+    subst hre; simp [hk, hb, hp, ha]
+  · have hae : au = "" := by simpa using ha
+    subst hae; simp [hk, hb, hp, hr]
+  · have hae : au = "" := by simpa using ha
+    have hre : rs = "" := by simpa using hr
+    subst hae; subst hre; simp [hk, hb, hp]
+
+/-- A `doc.write` intent does not count as an automatic `memory.retain` (`autoIntent`). -/
+theorem docIntent_not_autoIntent (key bank path : String) (h : Nat) (ev : Option Nat) (au rs : String) :
+    autoIntent (docIntentRec key bank path h ev au rs) = false := by
+  simp [autoIntent, docIntentRec, docIntentKind, intentKind]
+
+/-- **Words said on stderr for a settled `doc_write`** (typed, never includes document body). -/
+def sayDocWrite (key : String) : DocPutOutcome → String
+  | .written m => s!"[memory] doc written {key} ({m.bank}/{m.path} v{m.version})"
+  | .unavailable r => s!"[memory] doc NOT written {key}: {r.say} (journaled as {docUnwrittenKind})"
+
+/-- **Whether `--recover` has any unsettled `doc.write` intents** when memory is on. -/
+def docResendOwed (w : Option Wiring) (es : List Entry) : Bool :=
+  w.isSome && !(pendingDocWrites es).isEmpty
+
+theorem docResendOwed_off (es : List Entry) : docResendOwed none es = false := rfl
+
+/-- **Replay one pending `doc_write`** for `--recover`: only if its bank is attached (`DocRequest.permitted`), post `doc_put` and append `doc.written` / `doc.unwritten`. -/
+def sendDocWrites {m : Type → Type} [Monad m] (post : String → m (Except String String))
+    (append : Entry → m Unit) (say' : String → m Unit) (c : Config) : List PendingDocWrite → m Unit
+  | [] => pure ()
+  | p :: ps => do
+    let req : DocRequest := .docPut p.intent.bank p.intent.path (Policy.redactText p.content) p.intent.expectedVersion p.intent.author p.intent.reason
+    let o ←
+      if req.permitted c.banks && req.ok then
+        match ← post req.toJson.compress with
+        | .ok body =>
+          match Json.parse body with
+          | .ok j => pure (settleDocPut c.zdr c.banks (decodeDocPut j))
+          | .error _ => pure (.unavailable .malformed)
+        | .error e => pure (.unavailable (reasonOfError e))
+      else pure (.unavailable .scope)
+    append (docSettledRec p.intent.key o)
+    say' (sayDocWrite p.intent.key o)
+    sendDocWrites post append say' c ps
+
+/-- Non-vacuity witnesses for `doc.write` intent round trip and `pendingDocWrites`. -/
+example : DocIntent.ofJson (docIntentJson "doc:r1:0" "b1" "AGENTS.md" 7 (some 2) "agent" "sync") =
+    some ⟨"doc:r1:0", "b1", "AGENTS.md", 7, some 2, "agent", "sync"⟩ := by native_decide
+example : pendingDocWrites
+    [ .put 7 "hello"
+    , docIntentRec "doc:r1:0" "b1" "AGENTS.md" 7 (some 2) "agent" "sync"
+    , .put 8 "done"
+    , docIntentRec "doc:r1:1" "b1" "TODO.md" 8
+    , docSettledRec "doc:r1:1" (.written ⟨"b1", "TODO.md", 1, "2026-12-01", "agent"⟩) ]
+    = [⟨⟨"doc:r1:0", "b1", "AGENTS.md", 7, some 2, "agent", "sync"⟩, "hello"⟩] := by native_decide
+
 end LungSpec.MemoryRetain
