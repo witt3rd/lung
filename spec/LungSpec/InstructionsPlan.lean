@@ -99,8 +99,8 @@ theorem skillsIn_sorted (ps : List Probe) : (sortProbes ps).Pairwise fun a b => 
   have key : ∀ a b : String, (!entryLt b a) = true ↔ a ≤ b := by
     intro a b; simp [entryLt, String.not_lt]
   have := List.pairwise_mergeSort (le := fun (a b : Probe) => !entryLt b.1 a.1)
-    (by intro a b c hab hbc; exact (key _ _).2 (String.le_trans ((key _ _).1 hab) ((key _ _).1 hbc)))
-    (by intro a b; simp only [Bool.or_eq_true]; exact (String.le_total a.1 b.1).elim (fun h => Or.inl ((key _ _).2 h)) fun h => Or.inr ((key _ _).2 h)) ps
+    (by intro a b c hab hbc; exact (key _ _).2 (Std.le_trans ((key _ _).1 hab) ((key _ _).1 hbc)))
+    (by intro a b; simp only [Bool.or_eq_true]; exact (Std.le_total (a := a.1) (b := b.1)).elim (fun h => Or.inl ((key _ _).2 h)) fun h => Or.inr ((key _ _).2 h)) ps
   exact this.imp fun h => (key _ _).1 h
 
 /-! ### What the system text is built from -/
