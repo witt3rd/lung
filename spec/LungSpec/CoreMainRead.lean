@@ -395,6 +395,22 @@ structure CoreMainHooks (m : Type → Type) (Wiring Jr Vars Setup Env ReportRef 
   runImportPi      : String → String → m Unit
   runAuthStatus    : String → m (Option String)
   runAcp           : m UInt32
+  docHydrationActive : Option Wiring → Vars → m Bool
+  hydrateStatic      : Env → Option Wiring → Vars → Nat → m (Option (SEvent × Option String))
+  hydrateDynamic     : Env → Option Wiring → Vars → Bool → Nat → m (Option (SEvent × Option String))
+  resendDocWrites    : Jr → Option Wiring → List Entry → m Unit
+
+/-- Effective `noOrient` flag: skips on-disk orientation (`AGENTS.md`, `LUNG_ORIENT_FILES`) when `--no-orient`
+is set OR zero-disk doc hydration is active (`docHydrationActive = true`). -/
+def effectiveNoOrient (noOrient docActive : Bool) : Bool :=
+  noOrient || docActive
+
+/-- Wrap a queue with optional `static_docs` head (for KV prefix-cache coherence) and optional `dynamic_docs` tail.
+When both are `none`, returns `base` unchanged (off is today). -/
+def withDocBlocks (staticHead : Option (SEvent × Option String))
+    (base : List (SEvent × Option String))
+    (dynamicTail : Option (SEvent × Option String)) : List (SEvent × Option String) :=
+  staticHead.toList ++ base ++ dynamicTail.toList
 
 /-- Hook-bundled `lung-agent --recover JOURNAL`. -/
 def recoverH {m : Type → Type} [Monad m] {Wiring Jr Vars Setup Env ReportRef : Type}
@@ -416,8 +432,10 @@ def recoverH {m : Type → Type} [Monad m] {Wiring Jr Vars Setup Env ReportRef :
     | .ok r => pure r
     | .error err => return ← emitM h.println h.eprintln (RecoverPlan.failedSay err)
   let vars ← h.loadVars
+  h.resendDocWrites jr mem entries.toList
+  let docActive ← h.docHydrationActive mem vars
   let route ← h.resolveThisRoute (some vars) none
-  let setup ← h.setupFor lim vars noOrient noSkills reviewerFlag
+  let setup ← h.setupFor lim vars (effectiveNoOrient noOrient docActive) noSkills reviewerFlag
   let base := baseOf (← h.getEnv "LUNG_BASE_URL")
   let (env, p) ← h.buildEnv lim route base (← h.apiKey) setup texts jr path srcs none
     (SpendRead.intentOf texts evs) vars mem (h.noteCount entries.toList) sessionFlag chatFlag
@@ -464,15 +482,18 @@ def runPromptH {m : Type → Type} [Monad m] {Wiring Jr Vars Setup Env ReportRef
   let finish ← h.startBeat jr jpath
   h.registerInstance (← h.getEnv "LUNG_INSTANCE") jpath (← h.getVar vars "LUNG_INBOX")
   h.appendJournal jr (headerEntry lim.toJson.compress)
-  let setup ← h.setupFor lim vars noOrient noSkills reviewerFlag
+  let docActive ← h.docHydrationActive mem vars
+  let setup ← h.setupFor lim vars (effectiveNoOrient noOrient docActive) noSkills reviewerFlag
   h.cleanNamespace setup
   let (env, p) ← h.buildEnv lim route base key setup #[] jr jpath [] crashAfter prompt vars mem 0 sessionFlag chatFlag
   let _ ← h.putEnv env (h.setupSysText setup)
   let t0 : Turn := startTurn p
+  let staticHead ← h.hydrateStatic env mem vars 0
   let first ← h.putEnv env prompt
   let blk ← h.recallCommission env mem prompt 0
+  let dynamicTail ← h.hydrateDynamic env mem vars true 0
   let report ← h.newReportRef
-  let _ ← h.drive p env (hostOf t0 (h.startQueueOf blk first)) report
+  let _ ← h.drive p env (hostOf t0 (withDocBlocks staticHead (h.startQueueOf blk first) dynamicTail)) report
   let rep ← h.getReport report
   h.retainFront env mem jpath (some (prompt, rep.getD "")) requireSig
   finish
@@ -498,8 +519,9 @@ def continueSessionH {m : Type → Type} [Monad m] {Wiring Jr Vars Setup Env Rep
     | .ok r => pure r
     | .error err => return ← emitM h.println h.eprintln (RecoverPlan.failedSay err)
   let vars ← h.loadVars
+  let docActive ← h.docHydrationActive mem vars
   let route ← h.resolveThisRoute (some vars) none
-  let setup ← h.setupFor lim vars noOrient noSkills reviewerFlag
+  let setup ← h.setupFor lim vars (effectiveNoOrient noOrient docActive) noSkills reviewerFlag
   let base := baseOf (← h.getEnv "LUNG_BASE_URL")
   let (env, p) ← h.buildEnv lim route base (← h.apiKey) setup texts jr path srcs none
     (SpendRead.intentOf texts evs) vars mem (h.noteCount entries.toList) sessionFlag chatFlag
@@ -508,10 +530,12 @@ def continueSessionH {m : Type → Type} [Monad m] {Wiring Jr Vars Setup Env Rep
   h.eprintln (RecoverPlan.replayedSay evs.length path)
   let payload ← h.putEnv env message
   let (hd, n) := RecoverPlan.handleOf payload
-  let q := SessionRound.continueQueue srcs lim.admitCap (SessionRound.continueId (← h.jrCount jr) (hash message)) hd n
-  let blk ← h.recallRound env mem message (← h.jrCount jr)
+  let cnt ← h.jrCount jr
+  let q := SessionRound.continueQueue srcs lim.admitCap (SessionRound.continueId cnt (hash message)) hd n
+  let blk ← h.recallRound env mem message cnt
+  let dynamicTail ← h.hydrateDynamic env mem vars false cnt
   let report ← h.newReportRef
-  let _ ← h.drive p env (hostOf t (h.contQueueOf blk q)) report
+  let _ ← h.drive p env (hostOf t (withDocBlocks none (h.contQueueOf blk q) dynamicTail)) report
   finish
   h.printMetrics env
   emitM h.println h.eprintln (reportOutFor fmt (h.envSession env) path (← h.getReport report))
@@ -753,13 +777,111 @@ private def sampleCoreMainHooks
     runLogin := fun _ => ()
     runImportPi := fun _ _ => ()
     runAuthStatus := fun _ => none
-    runAcp := 0 }
+    runAcp := 0
+    docHydrationActive := fun _ _ => false
+    hydrateStatic := fun _ _ _ _ => none
+    hydrateDynamic := fun _ _ _ _ _ => none
+    resendDocWrites := fun _ _ _ => () }
 
 #guard Id.run (recoverH (sampleCoreMainHooks (mem := .error "bad mem")) "j") == 2
 #guard Id.run (runPromptH (sampleCoreMainHooks (lim := .error "bad lim")) "hi") == 2
 #guard Id.run (continueSessionH (sampleCoreMainHooks) "j" "msg") == 1
 #guard Id.run (runH (sampleCoreMainHooks (money := some "bad money")) ["hi"]) == 2
 #guard Id.run (runH (sampleCoreMainHooks) ["--cache", "bogus", "hi"]) == 2
+
+theorem effectiveNoOrient_false_false : effectiveNoOrient false false = false := rfl
+theorem effectiveNoOrient_true (noOrient : Bool) : effectiveNoOrient noOrient true = true := by
+  cases noOrient <;> rfl
+theorem effectiveNoOrient_flag (docActive : Bool) : effectiveNoOrient true docActive = true := rfl
+
+theorem withDocBlocks_none (base : List (SEvent × Option String)) :
+    withDocBlocks none base none = base := by
+  simp [withDocBlocks]
+
+theorem withDocBlocks_order (sh : SEvent × Option String) (base : List (SEvent × Option String))
+    (dt : SEvent × Option String) :
+    withDocBlocks (some sh) base (some dt) = [sh] ++ base ++ [dt] := rfl
+
+theorem recoverH_zero_disk_orient {m : Type → Type} [Monad m] [LawfulMonad m]
+    {Wiring Jr Vars Setup Env ReportRef : Type}
+    (h : CoreMainHooks m Wiring Jr Vars Setup Env ReportRef)
+    (w : Option Wiring) (hmem : h.memoryWiring = pure (.ok w))
+    (path : String) (requireSig sessionFlag chatFlag noOrient noSkills reviewerFlag : Bool)
+    (ended : Array Entry) (hopen : h.openReadOnly path requireSig = pure ended)
+    (ho : Outcome.outcomeOf ended.toList = none)
+    (jr : Jr) (entries : Array Entry) (hfenced : h.openFenced path requireSig = pure (jr, entries))
+    (fin : m Unit) (hbeat : h.startBeat jr path = pure fin)
+    (lim : RunLimits.Limits) (texts : Array String) (evs : List SEvent) (srcs : List String)
+    (hreb : h.rebuild entries = .ok (lim, texts, evs, srcs))
+    (vars : Vars) (hvars : h.loadVars = pure vars)
+    (hres : h.resendDocWrites jr w entries.toList = pure ())
+    (hdoc : h.docHydrationActive w vars = pure true)
+    (route : Policy.Route) (hroute : h.resolveThisRoute (some vars) none = pure route)
+    (setup : Setup) (hsetup : h.setupFor lim vars true noSkills reviewerFlag = pure setup)
+    (baseOpt : Option String) (hbase : h.getEnv "LUNG_BASE_URL" = pure baseOpt)
+    (key : String) (hkey : h.apiKey = pure key)
+    (env : Env) (p : Profile)
+    (henv : h.buildEnv lim route (baseOf baseOpt) key setup texts jr path srcs none
+      (SpendRead.intentOf texts evs) vars w (h.noteCount entries.toList) sessionFlag chatFlag = pure (env, p))
+    (hrem : h.setReminders env (Outcome.remindersOf entries.toList) = pure ())
+    (hrep : h.eprintln (RecoverPlan.replayedSay evs.length path) = pure ())
+    (note : Payload) (hnote : h.putEnv env interruptedNote = pure note)
+    (hplan : (RecoverPlan.plan (replayHost p evs) (RecoverPlan.handleOf note).1 (RecoverPlan.handleOf note).2).drive = none) :
+    recoverH h path requireSig sessionFlag chatFlag noOrient noSkills reviewerFlag =
+      (do (RecoverPlan.plan (replayHost p evs) (RecoverPlan.handleOf note).1 (RecoverPlan.handleOf note).2).said.err.forM h.eprintln
+          fin
+          pure 0) := by
+  simp [recoverH, hmem, hopen, ho, hfenced, hbeat, hreb, hvars, hres, hdoc, hroute, effectiveNoOrient_true,
+    hsetup, hbase, hkey, henv, hrem, hrep, hnote, hplan]
+
+theorem runPromptH_doc_hydration_off_is_today {m : Type → Type} [Monad m] [LawfulMonad m]
+    {Wiring Jr Vars Setup Env ReportRef : Type}
+    (h : CoreMainHooks m Wiring Jr Vars Setup Env ReportRef)
+    (w : Option Wiring) (hmem : h.memoryWiring = pure (.ok w))
+    (baseOpt : Option String) (hbase : h.getEnv "LUNG_BASE_URL" = pure baseOpt)
+    (vars : Vars) (hvars : h.loadVars = pure vars)
+    (route : Policy.Route) (cacheArg : Option String) (hroute : h.resolveThisRoute (some vars) cacheArg = pure route)
+    (key : String) (hkey : h.apiKey = pure key)
+    (hsay : h.eprintln (modelSay route.describe) = pure ())
+    (lim : RunLimits.Limits) (hlim : h.resolveLimits (baseOf baseOpt) key route (some vars) = pure (.ok lim))
+    (jopt : Option String) (hjvar : h.getVar vars "LUNG_JOURNAL" = pure jopt)
+    (jr : Jr) (requireSig : Bool) (hfresh : h.openFreshFenced (journalPathOf jopt) requireSig = pure jr)
+    (fin : m Unit) (hbeat : h.startBeat jr (journalPathOf jopt) = pure fin)
+    (instOpt : Option String) (hinst : h.getEnv "LUNG_INSTANCE" = pure instOpt)
+    (inboxOpt : Option String) (hinbox : h.getVar vars "LUNG_INBOX" = pure inboxOpt)
+    (hreg : h.registerInstance instOpt (journalPathOf jopt) inboxOpt = pure ())
+    (happ : h.appendJournal jr (headerEntry lim.toJson.compress) = pure ())
+    (hdoc : h.docHydrationActive w vars = pure false)
+    (noOrient noSkills reviewerFlag sessionFlag chatFlag : Bool) (crashAfter : Option Nat)
+    (setup : Setup) (hsetup : h.setupFor lim vars noOrient noSkills reviewerFlag = pure setup)
+    (hclean : h.cleanNamespace setup = pure ())
+    (prompt : String) (env : Env) (p : Profile)
+    (henv : h.buildEnv lim route (baseOf baseOpt) key setup #[] jr (journalPathOf jopt) [] crashAfter
+      prompt vars w 0 sessionFlag chatFlag = pure (env, p))
+    (sysP : Payload) (hsys : h.putEnv env (h.setupSysText setup) = pure sysP)
+    (hsh : h.hydrateStatic env w vars 0 = pure none)
+    (first : Payload) (hfirst : h.putEnv env prompt = pure first)
+    (blk : Option (SEvent × Option String)) (hblk : h.recallCommission env w prompt 0 = pure blk)
+    (hdt : h.hydrateDynamic env w vars true 0 = pure none)
+    (repRef : ReportRef) (hnew : h.newReportRef = pure repRef)
+    (tEnd : Turn) (hdrive : h.drive p env (hostOf (startTurn p) (h.startQueueOf blk first)) repRef = pure tEnd) :
+    runPromptH h prompt requireSig sessionFlag chatFlag noOrient noSkills crashAfter reviewerFlag cacheArg =
+      (do let rep ← h.getReport repRef
+          h.retainFront env w (journalPathOf jopt) (some (prompt, rep.getD "")) requireSig
+          fin
+          h.printMetrics env
+          emitM h.println h.eprintln (reportOutFor .text (h.envSession env) (journalPathOf jopt) (← h.getReport repRef))) := by
+  simp [runPromptH, hmem, hbase, hvars, hroute, hkey, hsay, hlim, hjvar, hfresh, hbeat, hinst, hinbox,
+    hreg, happ, hdoc, effectiveNoOrient, hsetup, hclean, henv, hsys, hsh, hfirst,
+    hblk, hdt, hnew, withDocBlocks_none, hdrive]
+
+example :
+    effectiveNoOrient false false = false ∧
+    effectiveNoOrient false true = true ∧
+    withDocBlocks none [(.deliver .owner ⟨1, .ref 1 1⟩, none)] none = [(.deliver .owner ⟨1, .ref 1 1⟩, none)] ∧
+    withDocBlocks (some (.memoryReply 0 2 3, none)) [(.deliver .owner ⟨1, .ref 1 1⟩, none)] (some (.memoryReply 1 4 5, none)) =
+      [(.memoryReply 0 2 3, none), (.deliver .owner ⟨1, .ref 1 1⟩, none), (.memoryReply 1 4 5, none)] := by
+  exact ⟨rfl, rfl, rfl, rfl⟩
 
 /-! ## Command & hook-bundle wrappers (`closeFileM`, `reviewJournalM`, `watchM`, `mkCoreMainHooks`) -/
 
@@ -854,7 +976,11 @@ def mkCoreMainHooks {m : Type → Type} [Monad m]
     (runImportPi : String → String → m Unit)
     (loadCopilot : String → m (Option Login))
     (loginToString : Login → String)
-    (runAcp : m UInt32 := pure 0) :
+    (runAcp : m UInt32 := pure 0)
+    (docHydrationActive : Option Wiring → (String → m (Option String)) → m Bool := fun _ _ => pure false)
+    (hydrateStatic : Env → Option Wiring → (String → m (Option String)) → Nat → m (Option (SEvent × Option String)) := fun _ _ _ _ => pure none)
+    (hydrateDynamic : Env → Option Wiring → (String → m (Option String)) → Bool → Nat → m (Option (SEvent × Option String)) := fun _ _ _ _ _ => pure none)
+    (resendDocWrites : Jr → Option Wiring → List Entry → m Unit := fun _ _ _ => pure ()) :
     CoreMainHooks m Wiring Jr Vars Setup Env ReportRef where
   println := println
   eprintln := eprintln
@@ -927,6 +1053,10 @@ def mkCoreMainHooks {m : Type → Type} [Monad m]
   runImportPi := runImportPi
   runAuthStatus := fun prof => do pure ((← loadCopilot prof).map loginToString)
   runAcp := runAcp
+  docHydrationActive := fun w vars => docHydrationActive w (getVar vars)
+  hydrateStatic := fun env w vars key => hydrateStatic env w (getVar vars) key
+  hydrateDynamic := fun env w vars isCommission key => hydrateDynamic env w (getVar vars) isCommission key
+  resendDocWrites := resendDocWrites
 
 /-! ### Theorems and non-vacuity witnesses for `closeFileM`, `reviewJournalM`, `watchM`, and `mkCoreMainHooks` -/
 
@@ -1601,7 +1731,11 @@ def ioCoreMainHooks
     (runImportPi : String → String → IO Unit)
     (loadCopilot : String → IO (Option Login))
     (loginToString : Login → String)
-    (runAcp : IO UInt32 := pure 0) :
+    (runAcp : IO UInt32 := pure 0)
+    (docHydrationActive : Option Wiring → (String → IO (Option String)) → IO Bool := fun _ _ => pure false)
+    (hydrateStatic : Env → Option Wiring → (String → IO (Option String)) → Nat → IO (Option (SEvent × Option String)) := fun _ _ _ _ => pure none)
+    (hydrateDynamic : Env → Option Wiring → (String → IO (Option String)) → Bool → Nat → IO (Option (SEvent × Option String)) := fun _ _ _ _ _ => pure none)
+    (resendDocWrites : Jr → Option Wiring → List Entry → IO Unit := fun _ _ _ => pure ()) :
     CoreMainHooks IO Wiring Jr Vars Setup Env (IO.Ref (Option String)) :=
   mkCoreMainHooks
     IO.println IO.eprintln (fun k => (IO.getEnv k : IO (Option String))) ioReadWhole
@@ -1622,6 +1756,7 @@ def ioCoreMainHooks
     runJudge runRoute lsRows retireInst stopInst stopAllInst
     (@watchM IO _ listInstances (@ioReadJournal openReadOnly))
     runLogin runImportPi loadCopilot loginToString runAcp
+    docHydrationActive hydrateStatic hydrateDynamic resendDocWrites
 
 /-- Run `lung-agent ARGS` in `IO` via `runH` and `finally leaving.set true`. -/
 def ioMain {Wiring Jr Vars Setup Env ReportRef : Type}
