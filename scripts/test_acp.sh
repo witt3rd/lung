@@ -127,7 +127,7 @@ assert any(m.get("role") == "user" and "Follow up." in (m.get("content") or "") 
 PY
 
 # Offline conformance suite via lung-check
-.lake/build/bin/lung-check Lung.AcpPort > "$T/check.out" 2> "$T/check.err" && ran_case || { echo "tier1: test_acp: lung-check Lung.AcpPort failed" >&2; cat "$T/check.err" >&2; exit 1; }
+.lake/build/bin/lung-check --only Lung.AcpPort > "$T/check.out" 2> "$T/check.err" && ran_case || { echo "tier1: test_acp: lung-check Lung.AcpPort failed" >&2; cat "$T/check.err" >&2; exit 1; }
 grep -q "acp-port: stdio JSON-RPC 2.0 dispatch, session/update streaming, cancel/refusal stop reasons, and fail-closed errors ok" "$T/check.out" && ran_case || { echo "tier1: test_acp: unexpected lung-check output" >&2; cat "$T/check.out" >&2; exit 1; }
 
 ran_done test_acp
