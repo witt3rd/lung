@@ -1,0 +1,72 @@
+{
+  "initiative_id": "de80bc56-d1b3-476b-b042-aa3eacbbb346",
+  "initiative_slug": "I-23",
+  "assessment": {
+    "current_state": "On main (a2c1676), items 1-4 of plan-I-23-0 have landed: MemoryWire doc_get/doc_put/doc_list/doc_history + Reason.Kind.conflict + TelemetryEvent/JournalEvents/MemoryHealth alignment (af389e5), MemoryWiring/MemoryBanks static_docs/dynamic_docs hydration specs + hydrateStartQueue/hydrateContQueue (363ab66), MemoryTools/MemoryRetain doc_read/doc_write/doc_list + doc.write/doc.written/doc.unwritten intent-before-post journaling + pendingDocWrites/sendDocWrites (abdba2c), and impl/Lung/Memory.lean + impl/Lung/Roles.lean + impl/Lung/MemoryCheck.lean doc_* HTTP ops, docHydrationOfEnv, docPortsFor/allPortsOf, and MemoryCheck mutant-verified conformance (577c693). Remaining unlanded deliverables for I-23: (1) item 5 of plan-I-23-0 (scripts/mock_llm.py /lung-memory/1 doc_get/doc_put/doc_list/doc_history mock handlers + scripts/test_core_recover.sh e2e tests) has not landed; (2) impl/Lung/Memory.lean lacks an IO wrapper (resendDocWrites / docResendOwed) for --recover replay of unsettled doc.write intents, and spec/LungSpec/CoreMainRead.lean + impl/Lung/CoreMain.lean are not yet wired to hydrate static_docs/dynamic_docs into startQueueOf/contQueueOf, replay pending doc.write intents on --recover, or skip on-disk orientation when zero-disk docs are active; and (3) docs/memory-operations.md does not yet document the doc_get/doc_put/doc_list/doc_history wire contract and zero-disk profile fields.",
+    "rationale": "Complete the remaining end-to-end deliverables for I-23 in a 6-item parallelizable vertical-slice DAG with strictly disjoint files: (1) i23-core-recover-doc-spec (deps=[]): extend spec/LungSpec/CoreMainRead.lean with optional doc hydration hooks (hydrateStatic, hydrateDynamic, docHydrationActive) in CoreMainHooks/mkCoreMainHooks/runPromptH/continueSessionH/recoverH, preserving off-is-today byte-for-byte when docs are absent; (2) i23-memory-doc-recover-impl (deps=[], parallel with item 1): add resendDocWrites / docResendOwed wrapper in impl/Lung/Memory.lean for --recover replay of unsettled doc.write intents (mirroring resendEnded) and verify in impl/Lung/MemoryCheck.lean if needed or via CoreMain; (3) i23-mock-memory-docs (deps=[], parallel with items 1 & 2): extend scripts/mock_llm.py /lung-memory/1 handler with stateful doc_get/doc_put/doc_list/doc_history (including optimistic-concurrency 409/conflict, version history, ZDR retention, and foreign-scope mutant); (4) i23-docs-operations-contract (deps=[], parallel with items 1, 2, 3): document /lung-memory/1 doc_get/doc_put/doc_list/doc_history wire ops, static_docs/dynamic_docs profile keys, and doc_read/doc_write/doc_list crash-safe journaling in docs/memory-operations.md (100% generic/open-source clean); (5) i23-coremain-doc-hydration-wire (deps=[i23-core-recover-doc-spec, i23-memory-doc-recover-impl]): wire hydrateStaticDocs/hydrateDynamicDocs, hydrateStartQueue/hydrateContQueue, zero-disk on-disk orientation skip, and --recover doc.write replay into impl/Lung/CoreMain.lean; (6) i23-doc-e2e-boundary-tests-v2 (deps=[i23-mock-memory-docs, i23-coremain-doc-hydration-wire]): add end-to-end process-boundary tests in scripts/test_core_recover.sh covering zero-disk static_docs head / dynamic_docs tail hydration, doc_read/doc_write/doc_list, version conflict handling, and --recover doc.write intent replay.",
+    "priorities": "P0 (Complete I-23 end-to-end wiring & e2e boundary tests): (1) i23-core-recover-doc-spec (spec/LungSpec/CoreMainRead.lean, deps=[]); (2) i23-memory-doc-recover-impl (impl/Lung/Memory.lean, deps=[]); (3) i23-mock-memory-docs (scripts/mock_llm.py, deps=[]); (4) i23-docs-operations-contract (docs/memory-operations.md, deps=[]). P1: (5) i23-coremain-doc-hydration-wire (impl/Lung/CoreMain.lean, deps=[i23-core-recover-doc-spec, i23-memory-doc-recover-impl]); (6) i23-doc-e2e-boundary-tests-v2 (scripts/test_core_recover.sh, deps=[i23-mock-memory-docs, i23-coremain-doc-hydration-wire]).",
+    "risks": "All 6 items have strictly disjoint file lists within the DAG (zero overlap across parallel items) and zero overlap with I-20 A1 or I-22. Keep max DAG depth at 2 (4 root items in parallel -> CoreMain wiring -> test_core_recover.sh e2e). Preserve off-is-today byte-for-byte behavior in CoreMainRead.lean and CoreMain.lean when static_docs/dynamic_docs are absent, and keep all schemas, mock fixtures, and docs 100% generic/open-source clean."
+  },
+  "items": [
+    {
+      "slug": "i23-core-recover-doc-spec",
+      "title": "Zero-Disk Docs (I-23): extend CoreMainRead with doc hydration hooks and zero-disk orientation gating in runPromptH/continueSessionH/recoverH",
+      "files": [
+        "spec/LungSpec/CoreMainRead.lean"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i23-memory-doc-recover-impl",
+      "title": "Zero-Disk Docs (I-23): add resendDocWrites / docResendOwed --recover replay wrapper in impl/Lung/Memory.lean",
+      "files": [
+        "impl/Lung/Memory.lean"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i23-mock-memory-docs",
+      "title": "Zero-Disk Docs (I-23): add stateful doc_get/doc_put/doc_list/doc_history handlers (incl. 409 conflict) to scripts/mock_llm.py",
+      "files": [
+        "scripts/mock_llm.py"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i23-docs-operations-contract",
+      "title": "Zero-Disk Docs (I-23): document /lung-memory/1 doc_* wire ops and static_docs/dynamic_docs profile hydration in docs/memory-operations.md",
+      "files": [
+        "docs/memory-operations.md"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i23-coremain-doc-hydration-wire",
+      "title": "Zero-Disk Docs (I-23): wire static_docs/dynamic_docs hydration, hydrateStartQueue/hydrateContQueue, and --recover doc.write replay in impl/Lung/CoreMain.lean",
+      "files": [
+        "impl/Lung/CoreMain.lean"
+      ],
+      "deps": [
+        "i23-core-recover-doc-spec",
+        "i23-memory-doc-recover-impl"
+      ],
+      "priority": 1
+    },
+    {
+      "slug": "i23-doc-e2e-boundary-tests-v2",
+      "title": "Zero-Disk Docs (I-23): add end-to-end zero-disk static_docs/dynamic_docs hydration, doc_read/doc_write/doc_list, conflict, and --recover tests in scripts/test_core_recover.sh",
+      "files": [
+        "scripts/test_core_recover.sh"
+      ],
+      "deps": [
+        "i23-mock-memory-docs",
+        "i23-coremain-doc-hydration-wire"
+      ],
+      "priority": 1
+    }
+  ]
+}
