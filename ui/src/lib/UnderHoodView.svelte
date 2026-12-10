@@ -5,8 +5,10 @@
     type CostsViewData,
     type HealthGroup,
     type HealthViewData,
+    type GatewayClient,
     type HealthzResult,
   } from "./gateway";
+  import StewardBriefsPanel from "./StewardBriefsPanel.svelte";
 
   let {
     health,
@@ -17,6 +19,9 @@
     lastViewName,
     rawPayload,
     onRefreshHealth,
+    client = null,
+    activeScope = "all",
+    scopes = [],
   }: {
     health: HealthzResult | null;
     fleetHealth?: HealthViewData | null;
@@ -26,6 +31,9 @@
     lastViewName: string;
     rawPayload: unknown;
     onRefreshHealth: () => Promise<void>;
+    client?: GatewayClient | null;
+    activeScope?: string;
+    scopes?: Array<{ slug: string; label: string }>;
   } = $props();
 
   let showDiagnostics = $state(false);
@@ -63,6 +71,10 @@
       </button>
     </div>
   </div>
+
+  {#if client}
+    <StewardBriefsPanel {client} {activeScope} {scopes} />
+  {/if}
 
   {#if fleetHealth}
     <div class="hood-card">

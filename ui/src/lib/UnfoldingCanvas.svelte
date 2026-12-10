@@ -997,6 +997,9 @@
     <UsersView {client} data={usersData} {onRefresh} />
   {:else if activeUtility === "under-hood"}
     <UnderHoodView
+      {client}
+      {activeScope}
+      {scopes}
       health={healthData}
       fleetHealth={fleetHealthData}
       costs={costsData}
