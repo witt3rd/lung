@@ -143,3 +143,5 @@ Because the app already has a GCP project for Google OAuth, host LiveKit WebRTC/
    - Never reuse a tenant-specific worker entrypoint image with hardcoded tenant/ClickHouse URLs — worker entrypoints must read `LUNG_TENANT` and `telemetry_sink.url` from `lung.host_profiles` / env dynamically.
 10. **Allow Cloud Bot in `.land/land.conf` (`LAND_AUTHORS`):**
     - Add `<github-app-id>+<bot-slug>[bot]@users.noreply.github.com` to `LAND_AUTHORS` in the app repo's `.land/land.conf` (landed with `LAND_OWNER=1 .land/land-direct`) before dispatching workers, or `.land/land-direct` will refuse cloud worker commits in 1 s.
+11. **Non-Disruptive Container Rollouts (`rollout_active_grace_period`):**
+    - Always set `"rollout_step_percentage": 25` **and** `"rollout_active_grace_period": 1800` (30 min) in `worker/wrangler.jsonc`. Without `rollout_active_grace_period`, Cloudflare defaults to `0` seconds and immediately sends `SIGTERM` to in-flight containers during every rollout step.

@@ -32,7 +32,8 @@
       "instance_type": "standard-4",
       "max_instances": 8,
       "rollout_step_percentage": 25,
-      "rollout_kind": "full_auto"
+      "rollout_kind": "full_auto",
+      "rollout_active_grace_period": 1800
     }
   ],
 
