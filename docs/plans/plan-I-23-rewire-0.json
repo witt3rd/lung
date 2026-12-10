@@ -1,0 +1,32 @@
+{
+  "initiative_id": "de80bc56-d1b3-476b-b042-aa3eacbbb346",
+  "initiative_slug": "I-23",
+  "assessment": {
+    "current_state": "On main (947ca22), almost all of I-23 has landed: MemoryWire doc_get/doc_put/doc_list/doc_history + Reason.Kind.conflict + TelemetryEvent/JournalEvents/MemoryHealth alignment (af389e5), MemoryWiring/MemoryBanks static_docs/dynamic_docs hydration specs (363ab66), MemoryTools/MemoryRetain doc_read/doc_write/doc_list + intent-before-post journaling (abdba2c), impl/Lung/Memory.lean + impl/Lung/Roles.lean + impl/Lung/MemoryCheck.lean doc_* HTTP ops, docHydrationOfEnv, docPortsFor/allPortsOf, resendDocWrites/docResendOwed, and MemoryCheck conformance (577c693, 2d97296), scripts/mock_llm.py stateful doc_* handlers + initial Z-Z4 tool tests in scripts/test_core_recover.sh (bb1b4c9), docs/memory-operations.md section 10 (fe805d9), spec/LungSpec/CoreMainRead.lean docHydrationActive/hydrateStatic/hydrateDynamic/resendDocWrites hooks + effectiveNoOrient/withDocBlocks (ee584ec), and docs/trust-ledger.md T51 alignment (64c2af8). However, plan-I-23-2.json hit a dependency deadlock in lung.item_deps: i23-doc-e2e-hydration-and-recover-tests -> i23-coremain-doc-hydration-wire is blocked because i23-coremain-doc-hydration-wire is non-ready/non-in-flight.",
+    "rationale": "Remediate the I-23 dependency deadlock cleanly without duplicating already-landed work or colliding with existing slugs in lung.items (createPlannedItemSql uses ON CONFLICT (project_id, slug) DO NOTHING): replace the deadlocked 2-item chain with fresh -v2 slugs covering the two remaining unshipped deliverables with strictly disjoint files and depth <= 1: (1) i23-coremain-doc-hydration-wire-v2 (impl/Lung/CoreMain.lean, deps=[]): wire docHydrationActive, hydrateStatic, hydrateDynamic, and resendDocWrites into mkHooks (ioCoreMainHooks) in impl/Lung/CoreMain.lean using Lung.Memory.docHydrationOfEnv, hydrateStaticDocs, hydrateDynamicDocs, and resendDocWrites (preserving off-is-today byte-for-byte when static_docs/dynamic_docs are absent); (2) i23-doc-e2e-hydration-and-recover-tests-v2 (scripts/test_core_recover.sh, deps=[i23-coremain-doc-hydration-wire-v2]): extend scripts/test_core_recover.sh with end-to-end boundary tests verifying static_docs head hydration at commission, dynamic_docs tail hydration at commission and --continue round (without re-fetching static_docs), zero-disk on-disk orientation skip, and --recover doc.write intent replay (updating Z2 for resendDocWrites replay). Steward should cancel/close the superseded v1 slugs (i23-coremain-doc-hydration-wire, i23-doc-e2e-hydration-and-recover-tests) in lung.items.",
+    "priorities": "P0 (Deadlock remediation - runtime wiring): (1) i23-coremain-doc-hydration-wire-v2 (impl/Lung/CoreMain.lean, deps=[]). P1 (End-to-end conformance): (2) i23-doc-e2e-hydration-and-recover-tests-v2 (scripts/test_core_recover.sh, deps=[i23-coremain-doc-hydration-wire-v2]).",
+    "risks": "Fresh -v2 slugs avoid ON CONFLICT (project_id, slug) DO NOTHING collisions with the deadlocked v1 rows in lung.items. Both items have strictly disjoint file lists and zero overlap with I-24 (StewardPlanSubmitSql, DeliverableMarksSql, Health/Backlog/FilePolicy). Wiring resendDocWrites in CoreMain.lean means --recover will replay unsettled doc.write intents, so Z2 in scripts/test_core_recover.sh must be updated alongside the new hydration and orientation-skip assertions. Keep all tests 100% generic/open-source clean."
+  },
+  "items": [
+    {
+      "slug": "i23-coremain-doc-hydration-wire-v2",
+      "title": "Zero-Disk Docs (I-23, deadlock remediation): wire docHydrationActive, hydrateStatic, hydrateDynamic, and resendDocWrites into mkHooks in impl/Lung/CoreMain.lean",
+      "files": [
+        "impl/Lung/CoreMain.lean"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i23-doc-e2e-hydration-and-recover-tests-v2",
+      "title": "Zero-Disk Docs (I-23, deadlock remediation): add e2e static_docs/dynamic_docs hydration, --continue round, orientation-skip, and --recover doc.write replay tests in scripts/test_core_recover.sh",
+      "files": [
+        "scripts/test_core_recover.sh"
+      ],
+      "deps": [
+        "i23-coremain-doc-hydration-wire-v2"
+      ],
+      "priority": 1
+    }
+  ]
+}
