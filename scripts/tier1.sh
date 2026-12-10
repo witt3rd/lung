@@ -79,6 +79,11 @@ scripts/build-all.sh
 .land/tool/bin/land-lean trust
 # 2d. The proof recheck (vbm-land docs/lean-gates.md, `land-lean recheck`): every proof of LungSpec and Lung and of everything they import (the vendored libraries and Lean's core included) replayed by a second kernel, leanchecker --fresh; its own negative self-test first. About 2 minutes, so it runs in the background beside the tests and is collected at the end.
 .land/tool/bin/land-lean recheck --selftest >"$run/recheck.out" 2>&1 & recheck_pid=$!
+# 2d-rc. Independent Rust NbE kernel check (nano-lean nl-fast) on release candidates (LAND_RC=1): runs in parallel beside tests (~25s).
+nl_pid=""
+if [ "${LAND_RC:-0}" = "1" ] && command -v nl-fast >/dev/null 2>&1; then
+  (lake env nl-fast --olean LungSpec && lake env nl-fast --olean Lung) >"$run/nl-fast.out" 2>&1 & nl_pid=$!
+fi
 # 2e. The obligation ledger (vbm-land docs/lean-gates.md, `land-lean ledger`): docs/proof-ledger.md rendered, every theorem a claim names checked, and each claim classed by whether its theorems are about code `lung-agent` runs. Reported, never gated (decision 0022): .land/lean.conf names no baseline.
 .land/tool/bin/land-lean ledger --selftest
 tstage 3
@@ -112,4 +117,9 @@ mapfile -t tests <<<"$list"   # (a failing list-tests, e.g. a misnamed test scri
 
 wait "$recheck_pid" || { cat "$run/recheck.out" >&2; echo "tier1: the proof recheck failed" >&2; exit 1; }
 cat "$run/recheck.out"
+if [ -n "$nl_pid" ]; then
+  wait "$nl_pid" || { cat "$run/nl-fast.out" >&2; echo "tier1: independent nano-lean kernel check failed" >&2; exit 1; }
+  echo "nano-lean: independent Rust kernel check ok"
+  tail -n 6 "$run/nl-fast.out"
+fi
 echo "tier1: ok"
