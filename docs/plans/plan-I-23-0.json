@@ -1,0 +1,74 @@
+{
+  "initiative_id": "de80bc56-d1b3-476b-b042-aa3eacbbb346",
+  "initiative_slug": "I-23",
+  "assessment": {
+    "current_state": "On main, lung's Prospecta memory client (lung-memory/1) supports recall, search, and retain (spec/LungSpec/MemoryWire.lean, MemoryPlan.lean, MemoryRun.lean, MemoryWiring.lean, MemoryRetain.lean, MemoryTools.lean, MemoryBanks.lean, impl/Lung/Memory.lean, impl/Lung/MemoryCheck.lean, scripts/mock_llm.py, scripts/test_core_recover.sh), while agent orientation and docs still load from on-disk files (agentsFiles, foundSkills, LUNG_INSTRUCTIONS) and there are no doc_get/doc_put/doc_list/doc_history wire ops, no conflict Reason.Kind, no static_docs/dynamic_docs profile hydration, and no doc_read/doc_write/doc_list tools.",
+    "rationale": "Select the core end-to-end deliverable for I-23: Zero-Disk DB Context Hydration & Typed doc_* Tools over /lung-memory/1, decomposed into a tight 5-item parallelizable vertical-slice DAG with strictly disjoint files and zero overlap with I-20 A1 (AcpV1/AcpPort/Cli/CliPlan/CoreMainRead/CoreMain/test_acp.sh) or I-22 (pool/migrations/ui/voice): (1) i23-doc-wire-and-telemetry-spec (deps=[]): extend spec/LungSpec/MemoryWire.lean with doc_get/doc_put/doc_list/doc_history Request/Reply codecs, DocRecord/DocMeta/DocVersion types, and Reason.Kind.conflict ('conflict') + proved round-trip, fail-closed decode, ZDR, checkScope, and quotation-fencing theorems, alongside TelemetryEvent.MemReason.conflict, JournalEvents.memReasonOf, and MemoryHealth.allReasons exhaustive alignment; (2) i23-doc-hydration-wiring-spec (deps=[i23-doc-wire-and-telemetry-spec], parallel with item 3): add profile-level static_docs (KV prefix-cached head) and dynamic_docs (per-turn tail) hydration in spec/LungSpec/MemoryWiring.lean and spec/LungSpec/MemoryBanks.lean (total pure functions over typed profile fields, deterministic head/tail ordering preserving KV prefix cache coherence, fail-closed scope/ZDR checks, and off-is-today guarantees); (3) i23-doc-tools-spec (deps=[i23-doc-wire-and-telemetry-spec], parallel with item 2): specify typed doc_read, doc_write, and doc_list tool contracts in spec/LungSpec/MemoryTools.lean and spec/LungSpec/MemoryRetain.lean with fail-closed argument decoders, typed conflict handling, intent-before-post journaling (doc.write / doc.written / doc.unwritten) for --recover crash safety, and quotation-fenced output; (4) i23-doc-runtime-and-conformance (deps=[i23-doc-hydration-wiring-spec, i23-doc-tools-spec]): wire doc_get/doc_put/doc_list/doc_history HTTP transport, static_docs/dynamic_docs hydration, and doc_read/doc_write/doc_list ToolPorts into impl/Lung/Memory.lean and impl/Lung/Roles.lean, and add mutant-verified conformance tests in impl/Lung/MemoryCheck.lean; (5) i23-doc-e2e-boundary-tests (deps=[i23-doc-runtime-and-conformance]): add /lung-memory/1 doc_get/doc_put/doc_list/doc_history stateful mock support (including version conflict 409/conflict) in scripts/mock_llm.py and end-to-end process-boundary tests in scripts/test_core_recover.sh covering zero-disk static_docs/dynamic_docs hydration, doc_read/doc_write/doc_list, conflict handling, and --recover intent replay.",
+    "priorities": "P0 (Zero-Disk DB Context Hydration & Typed doc_* Tools): (1) i23-doc-wire-and-telemetry-spec (spec/LungSpec/MemoryWire.lean, spec/LungSpec/TelemetryEvent.lean, spec/LungSpec/JournalEvents.lean, spec/LungSpec/MemoryHealth.lean, deps=[]); (2) i23-doc-hydration-wiring-spec (spec/LungSpec/MemoryWiring.lean, spec/LungSpec/MemoryBanks.lean, deps=[i23-doc-wire-and-telemetry-spec], parallel with item 3); (3) i23-doc-tools-spec (spec/LungSpec/MemoryTools.lean, spec/LungSpec/MemoryRetain.lean, deps=[i23-doc-wire-and-telemetry-spec], parallel with item 2). P1: (4) i23-doc-runtime-and-conformance (impl/Lung/Memory.lean, impl/Lung/Roles.lean, impl/Lung/MemoryCheck.lean, deps=[i23-doc-hydration-wiring-spec, i23-doc-tools-spec]); (5) i23-doc-e2e-boundary-tests (scripts/mock_llm.py, scripts/test_core_recover.sh, deps=[i23-doc-runtime-and-conformance]).",
+    "risks": "All 5 items have strictly disjoint file lists within the DAG and zero file overlap with I-20 A1 or I-22. Because MemoryWire.Reason.Kind.conflict extends the closed reason alphabet, item 1 bundles TelemetryEvent.lean, JournalEvents.lean, and MemoryHealth.lean together so exhaustive pattern matches compile atomically in a single commit. Keep all doc_* wire schemas, profile keys, and mock/test fixtures 100% generic/open-source clean with zero hardcoded hostnames, repos, or credentials, and preserve off-is-today byte-for-byte behavior when static_docs/dynamic_docs are absent."
+  },
+  "items": [
+    {
+      "slug": "i23-doc-wire-and-telemetry-spec",
+      "title": "Zero-Disk Docs (I-23): extend MemoryWire with doc_get/doc_put/doc_list/doc_history + Reason.Kind.conflict and proofs, and align TelemetryEvent/JournalEvents/MemoryHealth",
+      "files": [
+        "spec/LungSpec/MemoryWire.lean",
+        "spec/LungSpec/TelemetryEvent.lean",
+        "spec/LungSpec/JournalEvents.lean",
+        "spec/LungSpec/MemoryHealth.lean"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i23-doc-hydration-wiring-spec",
+      "title": "Zero-Disk Docs (I-23): specify profile-level static_docs (KV prefix-cached head) and dynamic_docs (per-turn tail) hydration in MemoryWiring and MemoryBanks",
+      "files": [
+        "spec/LungSpec/MemoryWiring.lean",
+        "spec/LungSpec/MemoryBanks.lean"
+      ],
+      "deps": [
+        "i23-doc-wire-and-telemetry-spec"
+      ],
+      "priority": 0
+    },
+    {
+      "slug": "i23-doc-tools-spec",
+      "title": "Zero-Disk Docs (I-23): specify typed doc_read/doc_write/doc_list tools and intent-before-post journaling for --recover in MemoryTools and MemoryRetain",
+      "files": [
+        "spec/LungSpec/MemoryTools.lean",
+        "spec/LungSpec/MemoryRetain.lean"
+      ],
+      "deps": [
+        "i23-doc-wire-and-telemetry-spec"
+      ],
+      "priority": 0
+    },
+    {
+      "slug": "i23-doc-runtime-and-conformance",
+      "title": "Zero-Disk Docs (I-23): wire doc_* HTTP ops, static_docs/dynamic_docs hydration, and doc_read/doc_write/doc_list ToolPorts in Memory/Roles with MemoryCheck conformance",
+      "files": [
+        "impl/Lung/Memory.lean",
+        "impl/Lung/Roles.lean",
+        "impl/Lung/MemoryCheck.lean"
+      ],
+      "deps": [
+        "i23-doc-hydration-wiring-spec",
+        "i23-doc-tools-spec"
+      ],
+      "priority": 1
+    },
+    {
+      "slug": "i23-doc-e2e-boundary-tests",
+      "title": "Zero-Disk Docs (I-23): add /lung-memory/1 doc_* mock handlers in scripts/mock_llm.py and end-to-end zero-disk + --recover tests in scripts/test_core_recover.sh",
+      "files": [
+        "scripts/mock_llm.py",
+        "scripts/test_core_recover.sh"
+      ],
+      "deps": [
+        "i23-doc-runtime-and-conformance"
+      ],
+      "priority": 1
+    }
+  ]
+}
