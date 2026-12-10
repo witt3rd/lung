@@ -1,0 +1,41 @@
+{
+  "initiative_id": "de80bc56-d1b3-476b-b042-aa3eacbbb346",
+  "initiative_slug": "I-23",
+  "assessment": {
+    "current_state": "On main (ee584ec), almost all of I-23 has landed: MemoryWire doc_get/doc_put/doc_list/doc_history + Reason.Kind.conflict + TelemetryEvent/JournalEvents/MemoryHealth alignment (af389e5), MemoryWiring/MemoryBanks static_docs/dynamic_docs hydration specs + hydrateStartQueue/hydrateContQueue (363ab66), MemoryTools/MemoryRetain doc_read/doc_write/doc_list + doc.write/doc.written/doc.unwritten intent-before-post journaling + pendingDocWrites/sendDocWrites (abdba2c), impl/Lung/Memory.lean + impl/Lung/Roles.lean + impl/Lung/MemoryCheck.lean doc_* HTTP ops, docHydrationOfEnv, docPortsFor/allPortsOf, resendDocWrites/docResendOwed, and MemoryCheck mutant-verified conformance (577c693, 2d97296), scripts/mock_llm.py stateful doc_* handlers + initial Z-Z4 tool tests in scripts/test_core_recover.sh (bb1b4c9), docs/memory-operations.md section 10 (fe805d9), and spec/LungSpec/CoreMainRead.lean docHydrationActive/hydrateStatic/hydrateDynamic/resendDocWrites hooks + effectiveNoOrient/withDocBlocks (ee584ec). Only the final runtime wiring in impl/Lung/CoreMain.lean, end-to-end hydration/orientation-skip/--recover-doc-replay assertions in scripts/test_core_recover.sh, and T51 trust-ledger alignment in docs/trust-ledger.md remain.",
+    "rationale": "Finish the remaining end-to-end deliverables for I-23 in a 3-item disjoint-file DAG (depth <= 1): (1) i23-coremain-doc-hydration-wire (deps=[]): wire docHydrationActive, hydrateStatic, hydrateDynamic, and resendDocWrites into mkHooks (ioCoreMainHooks) in impl/Lung/CoreMain.lean using Lung.Memory.docHydrationOfEnv, hydrateStaticDocs, hydrateDynamicDocs, and resendDocWrites; (2) i23-trust-ledger-zero-disk-docs (deps=[], parallel with item 1): update T51 in docs/trust-ledger.md for Zero-Disk Docs (doc_* ops, static_docs/dynamic_docs hydration, doc_read/doc_write/doc_list tools, intent-before-post journaling, and --recover replay); (3) i23-doc-e2e-hydration-and-recover-tests (deps=[i23-coremain-doc-hydration-wire]): extend scripts/test_core_recover.sh with end-to-end boundary tests verifying static_docs head hydration at commission, dynamic_docs tail hydration at commission and --continue round (without re-fetching static_docs), zero-disk on-disk orientation skip, and --recover doc.write intent replay.",
+    "priorities": "P0 (Complete I-23 runtime wiring and trust-ledger alignment): (1) i23-coremain-doc-hydration-wire (impl/Lung/CoreMain.lean, deps=[]); (2) i23-trust-ledger-zero-disk-docs (docs/trust-ledger.md, deps=[]). P1: (3) i23-doc-e2e-hydration-and-recover-tests (scripts/test_core_recover.sh, deps=[i23-coremain-doc-hydration-wire]).",
+    "risks": "All 3 items have strictly disjoint file lists within the DAG and zero overlap with other initiatives. Preserve off-is-today byte-for-byte behavior in impl/Lung/CoreMain.lean when static_docs/dynamic_docs are absent, and note that wiring resendDocWrites in CoreMain.lean means --recover will replay unsettled doc.write intents (so test_core_recover.sh Z2 should be updated accordingly if needed). Keep all tests and docs 100% generic/open-source clean."
+  },
+  "items": [
+    {
+      "slug": "i23-coremain-doc-hydration-wire",
+      "title": "Zero-Disk Docs (I-23): wire docHydrationActive, hydrateStatic, hydrateDynamic, and resendDocWrites into mkHooks in impl/Lung/CoreMain.lean",
+      "files": [
+        "impl/Lung/CoreMain.lean"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i23-trust-ledger-zero-disk-docs",
+      "title": "Zero-Disk Docs (I-23): update T51 in docs/trust-ledger.md for doc_* ops, static_docs/dynamic_docs hydration, and doc_read/doc_write/doc_list",
+      "files": [
+        "docs/trust-ledger.md"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i23-doc-e2e-hydration-and-recover-tests",
+      "title": "Zero-Disk Docs (I-23): add e2e static_docs/dynamic_docs hydration, --continue round, orientation-skip, and --recover doc.write replay tests in scripts/test_core_recover.sh",
+      "files": [
+        "scripts/test_core_recover.sh"
+      ],
+      "deps": [
+        "i23-coremain-doc-hydration-wire"
+      ],
+      "priority": 1
+    }
+  ]
+}
