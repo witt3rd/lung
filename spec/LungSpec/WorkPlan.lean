@@ -118,7 +118,7 @@ def planWith (envOf : List (String × String) → List (String × Option String)
                 spec := WorkSpec.spec
                   { fusePico := pico, deadlineMs := f.deadlineMs, workdir := f.workdir, journal := f.journal, scratch := f.scratch,
                     taskId := f.taskId, prompt, landCmd := f.landCmd, agentCommand := f.agentCommand, agentCwd := f.agentCwd,
-                    agentEnv := envOf env } }
+                    agentEnv := envOf env, taskKind := it.taskKind } }
 
 /-- **The plan** with the spec's agent environment as the plain members (the first form of this module; `planWith` takes the builder the launch needs: `LungSpec.WorkLaunch.envList`). -/
 def plan (item : Json) (profile : Json) (cls : Option String) (f : Facts) : Except Refusal Plan :=
@@ -154,9 +154,7 @@ theorem plan_spec_carries (item profile : Json) (cls : Option String) (f : Facts
         · cases h
         · cases h
           unfold WorkSpec.spec WorkSpec.specWith
-          refine ⟨?_, ?_⟩
-          · exact WorkSpec.mkObj_get _ "taskId" (Json.str f.taskId) (by simp) (by simp)
-          · exact WorkSpec.mkObj_get _ "prompt" (Json.str (WorkPrompt.prompt it.intent it.doneWhen it.files)) (by simp) (by simp)
+          exact ⟨(WorkSpec.spec_carries _).2.1, (WorkSpec.spec_carries _).1⟩
 
 /-- **An item refusal is the plan's refusal**, whatever the profile and the facts. -/
 theorem plan_refuses_item (item profile : Json) (cls : Option String) (f : Facts) (r : WorkItem.Refusal)
@@ -292,7 +290,7 @@ def witnessFacts : Facts :=
 
 /-- `plan` answers on the witness inputs. -/
 private theorem witnessItem_decode :
-    WorkItem.decode witnessItem = .ok ⟨"fix it\n", "it builds", none, "lung", none, none, none⟩ := by
+    WorkItem.decode witnessItem = .ok ⟨"fix it\n", "it builds", none, "lung", none, none, none, none⟩ := by
   rfl
 
 private theorem witnessProfile_decode :
@@ -342,6 +340,40 @@ theorem plan_refuses_profile_witness :
 theorem plan_deterministic_witness :
     plan witnessItem witnessProfile none witnessFacts = plan witnessItem witnessProfile none witnessFacts :=
   plan_deterministic _ _ _ _ _ _ _ _ rfl rfl rfl rfl
+
+/-- **A `task_kind` on the item propagates to the spec's `taskKind`**: when `it.taskKind = some k`, `p.spec.getObjVal? "taskKind" = .ok (Json.str k)`. -/
+theorem plan_spec_carries_taskKind (item profile : Json) (cls : Option String) (f : Facts) (p : Plan)
+    (it : WorkItem.Item) (k : String)
+    (hi : WorkItem.decode item = .ok it) (htk : it.taskKind = some k)
+    (h : plan item profile cls f = .ok p) :
+    p.spec.getObjVal? "taskKind" = .ok (Json.str k) := by
+  unfold plan planWith at h
+  rw [hi] at h
+  dsimp only at h
+  split at h
+  · cases h
+  · split at h
+    · cases h
+    · split at h
+      · cases h
+      · cases h
+        exact WorkSpec.spec_taskKind_some _ k htk
+
+theorem plan_spec_carries_taskKind_witness :
+    ∃ p, plan (Json.mkObj [("intent", Json.str "fix it\n"), ("done_when", Json.str "it builds"), ("project", Json.str "lung"), ("task_kind", Json.str "plan_wave")])
+      witnessProfile none witnessFacts = .ok p ∧ p.spec.getObjVal? "taskKind" = .ok (Json.str "plan_wave") := by
+  let item := Json.mkObj [("intent", Json.str "fix it\n"), ("done_when", Json.str "it builds"), ("project", Json.str "lung"), ("task_kind", Json.str "plan_wave")]
+  have hdec : WorkItem.decode item = .ok ⟨"fix it\n", "it builds", none, "lung", none, none, none, some "plan_wave"⟩ := rfl
+  have hok : ∃ p, plan item witnessProfile none witnessFacts = .ok p := by
+    unfold plan planWith
+    rw [hdec]
+    simp only [witnessProfile_decode]
+    have hu : WorkPrompt.picoOfUsd "2.5" = some 2500000000000 := by decide +kernel
+    simp only [hu]
+    rw [memoryMembersOf_absent witnessProfile "lung" witnessProfile_no_memory witnessFacts.taskId]
+    exact ⟨_, rfl⟩
+  obtain ⟨p, hp⟩ := hok
+  exact ⟨p, hp, plan_spec_carries_taskKind item witnessProfile none witnessFacts p _ "plan_wave" hdec rfl hp⟩
 
 /-! ## Memory witnesses: on, off, refused -/
 

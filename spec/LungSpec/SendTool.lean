@@ -76,7 +76,8 @@ def decodeSend (args : Json) : Except Refusal SendArgs :=
 /-- The work item's members, as `WorkItem.encode` writes them (`encode_work` says so). -/
 def workMembers (i : WorkItem.Item) : List (String × Json) :=
   [("intent", Json.str i.intent), ("done_when", Json.str i.doneWhen), ("files", WorkItem.optJson i.files), ("project", Json.str i.project),
-   ("mock", WorkItem.optJson i.mock), ("route_class", WorkItem.optJson i.routeClass), ("route_reasoning", WorkItem.optJson i.routeReasoning)]
+   ("mock", WorkItem.optJson i.mock), ("route_class", WorkItem.optJson i.routeClass), ("route_reasoning", WorkItem.optJson i.routeReasoning),
+   ("task_kind", WorkItem.optJson i.taskKind)]
 
 /-- The address's members, as `Addressing.encode` writes them (`encode_addressing` says so). -/
 def addrMembers (a : Addressing.Addressing) : List (String × Json) :=
@@ -213,7 +214,7 @@ theorem work_fields_congr (g g' : String → Option Json) (h : ∀ k ∈ WorkIte
   unfold WorkItem.decodeFields
   rw [h "intent" (by simp [WorkItem.known]), h "done_when" (by simp [WorkItem.known]), h "files" (by simp [WorkItem.known]),
     h "project" (by simp [WorkItem.known]), h "mock" (by simp [WorkItem.known]), h "route_class" (by simp [WorkItem.known]),
-    h "route_reasoning" (by simp [WorkItem.known])]
+    h "route_reasoning" (by simp [WorkItem.known]), h "task_kind" (by simp [WorkItem.known])]
 
 theorem addr_fields_congr (g g' : String → Option Json) (h : ∀ k ∈ Addressing.known, g k = g' k) :
     Addressing.decodeFields g = Addressing.decodeFields g' := by
@@ -238,15 +239,15 @@ theorem decodeSend_encodeSend (s : SendArgs) (hp : WorkItem.validProject s.item.
   rw [h1, h2]
 
 /-- Witness: a call with every field, one with only the required three, and a steer. -/
-example : decodeSend (encodeSend ⟨⟨"do it", "it builds", some "a.lean", "lung", none, none, none⟩, ⟨none, some "worker", some "chief", none, some "t1"⟩⟩) =
-    .ok ⟨⟨"do it", "it builds", some "a.lean", "lung", none, none, none⟩, ⟨none, some "worker", some "chief", none, some "t1"⟩⟩ :=
+example : decodeSend (encodeSend ⟨⟨"do it", "it builds", some "a.lean", "lung", none, none, none, none⟩, ⟨none, some "worker", some "chief", none, some "t1"⟩⟩) =
+    .ok ⟨⟨"do it", "it builds", some "a.lean", "lung", none, none, none, none⟩, ⟨none, some "worker", some "chief", none, some "t1"⟩⟩ :=
   decodeSend_encodeSend _ (by decide) (by decide)
 
-example : decodeSend (encodeSend ⟨⟨"i", "d", none, "lung", none, none, none⟩, {}⟩) = .ok ⟨⟨"i", "d", none, "lung", none, none, none⟩, {}⟩ :=
+example : decodeSend (encodeSend ⟨⟨"i", "d", none, "lung", none, none, none, none⟩, {}⟩) = .ok ⟨⟨"i", "d", none, "lung", none, none, none, none⟩, {}⟩ :=
   decodeSend_encodeSend _ (by decide) (by decide)
 
-example : decodeSend (encodeSend ⟨⟨"hold on", "d", none, "lung", none, none, none⟩, ⟨some "cookie", none, none, some "item7", none⟩⟩) =
-    .ok ⟨⟨"hold on", "d", none, "lung", none, none, none⟩, ⟨some "cookie", none, none, some "item7", none⟩⟩ :=
+example : decodeSend (encodeSend ⟨⟨"hold on", "d", none, "lung", none, none, none, none⟩, ⟨some "cookie", none, none, some "item7", none⟩⟩) =
+    .ok ⟨⟨"hold on", "d", none, "lung", none, none, none, none⟩, ⟨some "cookie", none, none, some "item7", none⟩⟩ :=
   decodeSend_encodeSend _ (by decide) (by decide)
 
 /-- A call without `intent` is refused naming `intent`, whatever else it holds. -/
@@ -314,7 +315,7 @@ example : ∃ s, decodeSend (Json.mkObj [("intent", "i"), ("done_when", "d"), ("
   ⟨_, rfl, rfl, rfl⟩
 
 /-- Witness: the keys of a call with every address field, one by one. -/
-example : (workMembers ⟨"i", "d", none, "lung", none, none, none⟩).map Prod.fst = ["intent", "done_when", "files", "project", "mock", "route_class", "route_reasoning"] ∧
+example : (workMembers ⟨"i", "d", none, "lung", none, none, none, none⟩).map Prod.fst = ["intent", "done_when", "files", "project", "mock", "route_class", "route_reasoning", "task_kind"] ∧
     (addrMembers ⟨some "a", none, some "b", some "c", some "d"⟩).map Prod.fst = ["to", "reply_to", "about", "thread"] := ⟨rfl, rfl⟩
 
 /-- A call with none of the five address keys decodes to the all-none address: a nameless worker, today's items. -/
@@ -324,9 +325,9 @@ theorem decodeSend_worker_default (m : SMap Json) (none5 : ∀ k ∈ Addressing.
   rw [hi, Addressing.decode_empty_object m none5]
 
 /-- Witness: today's pool item (as `pool/enqueue` writes it) is a call to a nameless worker. -/
-example : decodeSend (WorkItem.encode ⟨"i", "d", some "x", "lung", none, none, none⟩) = .ok ⟨⟨"i", "d", some "x", "lung", none, none, none⟩, {}⟩ := rfl
+example : decodeSend (WorkItem.encode ⟨"i", "d", some "x", "lung", none, none, none, none⟩) = .ok ⟨⟨"i", "d", some "x", "lung", none, none, none, none⟩, {}⟩ := rfl
 
-example : decodeSend (Json.mkObj [("intent", "i"), ("done_when", "d"), ("project", "lung")]) = .ok ⟨⟨"i", "d", none, "lung", none, none, none⟩, {}⟩ := rfl
+example : decodeSend (Json.mkObj [("intent", "i"), ("done_when", "d"), ("project", "lung")]) = .ok ⟨⟨"i", "d", none, "lung", none, none, none, none⟩, {}⟩ := rfl
 
 /-! ### `outcome` -/
 
@@ -426,7 +427,7 @@ theorem schemas_required_match :
     rfl
 
 /-- Witness: the samples with everything present decode, so the refusals above are not for a sample that is wrong anyway. -/
-example : decodeSend (Json.mkObj sendSample) = .ok ⟨⟨"x", "y", none, "lung", none, none, none⟩, {}⟩ := rfl
+example : decodeSend (Json.mkObj sendSample) = .ok ⟨⟨"x", "y", none, "lung", none, none, none, none⟩, {}⟩ := rfl
 
 example : decodeOutcome (Json.mkObj [("item", "i1")]) = .ok ⟨"i1"⟩ := rfl
 
@@ -487,7 +488,7 @@ theorem dispatch_names (name : String) : (∀ args, dispatch name args ≠ .erro
       cases hd : decodeOutcome args <;> simp_all
 
 /-- Witness: both names dispatch a good call, to the call of their kind. -/
-example : dispatch "send" (Json.mkObj sendSample) = .ok (.send ⟨⟨"x", "y", none, "lung", none, none, none⟩, {}⟩) := rfl
+example : dispatch "send" (Json.mkObj sendSample) = .ok (.send ⟨⟨"x", "y", none, "lung", none, none, none, none⟩, {}⟩) := rfl
 
 example : ∃ a, dispatch "outcome" (Json.mkObj [("item", "i1")]) = .ok (.outcome a) := ⟨_, rfl⟩
 

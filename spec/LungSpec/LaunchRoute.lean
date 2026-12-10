@@ -161,7 +161,7 @@ theorem decide_today_item (registry : Json) (i : WorkItem.Item) :
   simp [decide, decideWith, Addressing.today_item_decodes_unchanged]
 
 /-- Witness: a concrete item. -/
-example : decide true (Json.mkObj []) (WorkItem.encode ⟨"fix it\n", "it builds", none, "lung", none, none, none⟩) = .today := by
+example : decide true (Json.mkObj []) (WorkItem.encode ⟨"fix it\n", "it builds", none, "lung", none, none, none, none⟩) = .today := by
   decide +kernel
 
 /-- **A nameless item never depends on the registry**: with no `to`, any two registries give the same verdict. -/

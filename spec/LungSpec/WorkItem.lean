@@ -132,6 +132,8 @@ structure Item where
   routeClass : Option String
   /-- The reasoning level the item asks for (`.route_reasoning`). -/
   routeReasoning : Option String
+  /-- The optional task kind (`.task_kind`), e.g. `"plan_wave"`. -/
+  taskKind : Option String := none
 
 /-- A character a repository name may hold after its first: letters, digits, `.`, `_`, `-`. -/
 def nameChar (c : Char) : Bool := c.isAlphanum || c == '.' || c == '_' || c == '-'
@@ -172,10 +174,10 @@ def optStr (k : String) : Option Json → Except Refusal (Option String)
   | some (Json.str s) => .ok (some s)
   | some _ => .error (.wrongType k)
 
-/-- The seven members the worker reads. -/
-def known : List String := ["intent", "done_when", "files", "project", "mock", "route_class", "route_reasoning"]
+/-- The eight members the worker reads. -/
+def known : List String := ["intent", "done_when", "files", "project", "mock", "route_class", "route_reasoning", "task_kind"]
 
-/-- The item from a way to look a member up: the only place the seven names are spelled. -/
+/-- The item from a way to look a member up: the only place the eight names are spelled. -/
 def decodeFields (g : String → Option Json) : Except Refusal Item := do
   let intent ← reqStr "intent" (g "intent")
   let doneWhen ← reqStr "done_when" (g "done_when")
@@ -184,7 +186,8 @@ def decodeFields (g : String → Option Json) : Except Refusal Item := do
   let mock ← optStr "mock" (g "mock")
   let routeClass ← optStr "route_class" (g "route_class")
   let routeReasoning ← optStr "route_reasoning" (g "route_reasoning")
-  pure { intent, doneWhen, files, project, mock, routeClass, routeReasoning }
+  let taskKind ← optStr "task_kind" (g "task_kind")
+  pure { intent, doneWhen, files, project, mock, routeClass, routeReasoning, taskKind }
 
 /-- Decode a pool item. -/
 def decode (j : Json) : Except Refusal Item :=
@@ -201,7 +204,8 @@ def optJson : Option String → Json
 def build (i : Item) (files : Json) : Json :=
   Json.mkObj
     [("intent", Json.str i.intent), ("done_when", Json.str i.doneWhen), ("files", files), ("project", Json.str i.project),
-     ("mock", optJson i.mock), ("route_class", optJson i.routeClass), ("route_reasoning", optJson i.routeReasoning)]
+     ("mock", optJson i.mock), ("route_class", optJson i.routeClass), ("route_reasoning", optJson i.routeReasoning),
+     ("task_kind", optJson i.taskKind)]
 
 /-- An item as the object `decode` reads back. -/
 def encode (i : Item) : Json := build i (optJson i.files)
@@ -255,15 +259,16 @@ theorem raw_build (i : Item) (fj : Json) :
     raw (build i fj) "intent" = some (Json.str i.intent) ∧ raw (build i fj) "done_when" = some (Json.str i.doneWhen) ∧
     raw (build i fj) "files" = some fj ∧ raw (build i fj) "project" = some (Json.str i.project) ∧
     raw (build i fj) "mock" = some (optJson i.mock) ∧ raw (build i fj) "route_class" = some (optJson i.routeClass) ∧
-    raw (build i fj) "route_reasoning" = some (optJson i.routeReasoning) := by
+    raw (build i fj) "route_reasoning" = some (optJson i.routeReasoning) ∧ raw (build i fj) "task_kind" = some (optJson i.taskKind) := by
   have key : ∀ (k : String) (v : Json), (k, v) ∈ [("intent", Json.str i.intent), ("done_when", Json.str i.doneWhen), ("files", fj), ("project", Json.str i.project),
-      ("mock", optJson i.mock), ("route_class", optJson i.routeClass), ("route_reasoning", optJson i.routeReasoning)] →
+      ("mock", optJson i.mock), ("route_class", optJson i.routeClass), ("route_reasoning", optJson i.routeReasoning),
+      ("task_kind", optJson i.taskKind)] →
       raw (build i fj) k = some v := by
     intro k v mem
     unfold raw build
     rw [mkObj_get _ k v (by simp) mem]
     rfl
-  refine ⟨key _ _ (by simp), key _ _ (by simp), key _ _ (by simp), key _ _ (by simp), key _ _ (by simp), key _ _ (by simp), key _ _ (by simp)⟩
+  refine ⟨key _ _ (by simp), key _ _ (by simp), key _ _ (by simp), key _ _ (by simp), key _ _ (by simp), key _ _ (by simp), key _ _ (by simp), key _ _ (by simp)⟩
 
 /-- A built object is an object: decoding it reads its members. -/
 theorem decode_build_eq (i : Item) (fj : Json) : decode (build i fj) = decodeFields (raw (build i fj)) := by
@@ -273,14 +278,15 @@ theorem decode_build_eq (i : Item) (fj : Json) : decode (build i fj) = decodeFie
 /-- Reading a built object gives the item, with the `files` the member reads as. -/
 theorem decode_build (i : Item) (fj : Json) (o : Option String) (hv : validProject i.project = true)
     (ho : optStr "files" (some fj) = .ok o) : decode (build i fj) = .ok { i with files := o } := by
-  obtain ⟨h1, h2, h3, h4, h5, h6, h7⟩ := raw_build i fj
+  obtain ⟨h1, h2, h3, h4, h5, h6, h7, h8⟩ := raw_build i fj
   rw [decode_build_eq]
   unfold decodeFields
-  rw [h1, h2, h3, h4, h5, h6, h7]
+  rw [h1, h2, h3, h4, h5, h6, h7, h8]
   have hm : ∀ m : Option String, optStr "mock" (some (optJson m)) = .ok m := by intro m; cases m <;> rfl
   have hc : ∀ m : Option String, optStr "route_class" (some (optJson m)) = .ok m := by intro m; cases m <;> rfl
   have hr : ∀ m : Option String, optStr "route_reasoning" (some (optJson m)) = .ok m := by intro m; cases m <;> rfl
-  simp [reqStr, reqProject, ho, hm, hc, hr, hv] <;> rfl
+  have htk : ∀ m : Option String, optStr "task_kind" (some (optJson m)) = .ok m := by intro m; cases m <;> rfl
+  simp [reqStr, reqProject, ho, hm, hc, hr, htk, hv] <;> rfl
 
 /-- The round trip: an item whose project is a repository name is decoded back from its encoding. -/
 theorem decode_encode (i : Item) (hv : validProject i.project = true) : decode (encode i) = .ok i := by
@@ -289,10 +295,10 @@ theorem decode_encode (i : Item) (hv : validProject i.project = true) : decode (
   simpa [encode] using this
 
 /-- Witness: an item with every member present, and one with none of the optional ones. -/
-example : decode (encode ⟨"do it", "it builds", some "a.lean,b.lean", "lung", some "ok", some "fast", some "low"⟩)
-    = .ok ⟨"do it", "it builds", some "a.lean,b.lean", "lung", some "ok", some "fast", some "low"⟩ := decode_encode _ (by decide)
+example : decode (encode ⟨"do it", "it builds", some "a.lean,b.lean", "lung", some "ok", some "fast", some "low", some "plan_wave"⟩)
+    = .ok ⟨"do it", "it builds", some "a.lean,b.lean", "lung", some "ok", some "fast", some "low", some "plan_wave"⟩ := decode_encode _ (by decide)
 
-example : decode (encode ⟨"", "", none, "vbm-land.v2", none, none, none⟩) = .ok ⟨"", "", none, "vbm-land.v2", none, none, none⟩ :=
+example : decode (encode ⟨"", "", none, "vbm-land.v2", none, none, none, none⟩) = .ok ⟨"", "", none, "vbm-land.v2", none, none, none, none⟩ :=
   decode_encode _ (by decide)
 
 /-- An object without an `intent` member is refused as `missing "intent"`, whatever else it holds. -/
@@ -323,7 +329,8 @@ theorem decode_ignores_unknown_keys (m : SMap Json) (_wf : m.WF) (k : String) (v
     simp only [h1]
   unfold decode decodeFields
   rw [same "intent" (by simp [known]), same "done_when" (by simp [known]), same "files" (by simp [known]), same "project" (by simp [known]),
-    same "mock" (by simp [known]), same "route_class" (by simp [known]), same "route_reasoning" (by simp [known])]
+    same "mock" (by simp [known]), same "route_class" (by simp [known]), same "route_reasoning" (by simp [known]),
+    same "task_kind" (by simp [known])]
 
 /-- Witness: a concrete object, the extra key `class` (the work class, which `pool/enqueue` writes and the worker never reads). -/
 example : decode (Json.obj ((SMap.empty : SMap Json).insert "class" (Json.str "impl"))) =
@@ -336,7 +343,7 @@ theorem files_false_is_none (i : Item) (hv : validProject i.project = true) :
   decode_build i _ none hv rfl
 
 /-- Witness: the item carries `some "x"` in its record and `false` in its object, and the decoded item has none. -/
-example : decode (build ⟨"i", "d", some "x", "lung", none, none, none⟩ (Json.bool false)) = .ok ⟨"i", "d", none, "lung", none, none, none⟩ :=
+example : decode (build ⟨"i", "d", some "x", "lung", none, none, none, none⟩ (Json.bool false)) = .ok ⟨"i", "d", none, "lung", none, none, none, none⟩ :=
   files_false_is_none _ (by decide)
 
 /-- A project with a slash in it is refused as not a repository name (whatever the optional members hold). -/
@@ -357,7 +364,7 @@ theorem project_refused_with_slash (i : Item) (slash : '/' ∈ i.project.toList)
           have := (List.all_eq_true.mp hall) '/' h
           simp [nameChar, Char.isAlphanum, Char.isAlpha, Char.isUpper, Char.isLower, Char.isDigit] at this
         simp [this]
-  obtain ⟨h1, h2, h3, h4, h5, h6, h7⟩ := raw_build i (optJson i.files)
+  obtain ⟨h1, h2, h3, h4, h5, h6, h7, h8⟩ := raw_build i (optJson i.files)
   unfold encode
   rw [decode_build_eq]
   unfold decodeFields
@@ -365,7 +372,7 @@ theorem project_refused_with_slash (i : Item) (slash : '/' ∈ i.project.toList)
   simp [reqStr, reqProject, hv] <;> rfl
 
 /-- Witness: the project `a/b` contains a slash, and an item of it is refused. -/
-example : decode (encode ⟨"i", "d", none, "a/b", none, none, none⟩) = .error (.badProject "a/b") :=
+example : decode (encode ⟨"i", "d", none, "a/b", none, none, none, none⟩) = .error (.badProject "a/b") :=
   project_refused_with_slash _ (by decide)
 
 end LungSpec.WorkItem

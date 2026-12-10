@@ -4441,11 +4441,15 @@ theorem decode_encodePoolBody (wi : WakeInput) (itemUuid slug title : String) (f
     apply pool_raw_none members "route_reasoning"
     rw [hkeys_eq]
     by_cases hg : goalSlug == "" <;> by_cases hi : initiativeSlug == "" <;> cases retryOf <;> by_cases he : excludedHosts.isEmpty <;> simp [hg, hi, he]
+  have h_tk : WorkItem.raw (Json.mkObj members) "task_kind" = none := by
+    apply pool_raw_none members "task_kind"
+    rw [hkeys_eq]
+    by_cases hg : goalSlug == "" <;> by_cases hi : initiativeSlug == "" <;> cases retryOf <;> by_cases he : excludedHosts.isEmpty <;> simp [hg, hi, he]
   change WorkItem.decode (Json.mkObj members) = _
   have hobj : WorkItem.decode (Json.mkObj members) = WorkItem.decodeFields (WorkItem.raw (Json.mkObj members)) := rfl
   rw [hobj]
   unfold WorkItem.decodeFields
-  rw [h_intent, h_done, h_proj, h_files, h_mock, h_rc, h_rr]
+  rw [h_intent, h_done, h_proj, h_files, h_mock, h_rc, h_rr, h_tk]
   simp only [WorkItem.reqStr, WorkItem.reqProject, WorkItem.optStr, projSlug, filesStr, hproj]
   rfl
 
@@ -4656,7 +4660,8 @@ theorem decode_encodePlanPoolBody (wi : WakeInput) (ini : InitiativeMeta) (taskI
           , project := stewardProjectSlug wi.wake.steward
           , mock := none
           , routeClass := some "frontier"
-          , routeReasoning := none } := by
+          , routeReasoning := none
+          , taskKind := some "plan_wave" } := by
   unfold encodePlanPoolBody
   dsimp only
   let projSlug := stewardProjectSlug wi.wake.steward
@@ -4715,11 +4720,13 @@ theorem decode_encodePlanPoolBody (wi : WakeInput) (ini : InitiativeMeta) (taskI
     apply pool_raw_none members "route_reasoning"
     rw [hkeys_eq]
     by_cases hg : ini.goalSlug == "" <;> simp [hg]
+  have h_tk : WorkItem.raw (Json.mkObj members) "task_kind" = some (Json.str "plan_wave") :=
+    pool_raw_mem members hnd "task_kind" (Json.str "plan_wave") (by simp [members, base])
   change WorkItem.decode (Json.mkObj members) = _
   have hobj : WorkItem.decode (Json.mkObj members) = WorkItem.decodeFields (WorkItem.raw (Json.mkObj members)) := rfl
   rw [hobj]
   unfold WorkItem.decodeFields
-  rw [h_intent, h_done, h_proj, h_files, h_mock, h_rc, h_rr]
+  rw [h_intent, h_done, h_proj, h_files, h_mock, h_rc, h_rr, h_tk]
   simp only [WorkItem.reqStr, WorkItem.reqProject, WorkItem.optStr, projSlug, hproj]
   rfl
 
@@ -5063,7 +5070,8 @@ theorem decode_encodeFixItemPoolBody (ctx : RedMainWakeContext) (offendingSha : 
           , project := stewardProjectSlug ctx.steward
           , mock := none
           , routeClass := none
-          , routeReasoning := none } := by
+          , routeReasoning := none
+          , taskKind := some "red_main_fix" } := by
   unfold encodeFixItemPoolBody
   dsimp only
   let projSlug := stewardProjectSlug ctx.steward
@@ -5098,11 +5106,12 @@ theorem decode_encodeFixItemPoolBody (ctx : RedMainWakeContext) (offendingSha : 
   have h_mock := pool_raw_none members "mock" (by rw [hkeys_eq]; decide)
   have h_rc := pool_raw_none members "route_class" (by rw [hkeys_eq]; decide)
   have h_rr := pool_raw_none members "route_reasoning" (by rw [hkeys_eq]; decide)
+  have h_tk := pool_raw_mem members hnd "task_kind" (.str "red_main_fix") (by simp [members])
   change WorkItem.decode (Json.mkObj members) = _
   have hobj : WorkItem.decode (Json.mkObj members) = WorkItem.decodeFields (WorkItem.raw (Json.mkObj members)) := rfl
   rw [hobj]
   unfold WorkItem.decodeFields
-  rw [h_intent, h_done, h_proj, h_files, h_mock, h_rc, h_rr]
+  rw [h_intent, h_done, h_proj, h_files, h_mock, h_rc, h_rr, h_tk]
   simp only [WorkItem.reqStr, WorkItem.reqProject, WorkItem.optStr, projSlug, filesStr, hproj]
   rfl
 
@@ -5115,7 +5124,8 @@ theorem decode_encodeRescueItemPoolBody (ctx : RedMainWakeContext) (itemId patch
           , project := stewardProjectSlug ctx.steward
           , mock := none
           , routeClass := none
-          , routeReasoning := none } := by
+          , routeReasoning := none
+          , taskKind := some "kept_patch_rescue" } := by
   unfold encodeRescueItemPoolBody
   dsimp only
   let projSlug := stewardProjectSlug ctx.steward
@@ -5150,11 +5160,12 @@ theorem decode_encodeRescueItemPoolBody (ctx : RedMainWakeContext) (itemId patch
   have h_mock := pool_raw_none members "mock" (by rw [hkeys_eq]; decide)
   have h_rc := pool_raw_none members "route_class" (by rw [hkeys_eq]; decide)
   have h_rr := pool_raw_none members "route_reasoning" (by rw [hkeys_eq]; decide)
+  have h_tk := pool_raw_mem members hnd "task_kind" (.str "kept_patch_rescue") (by simp [members])
   change WorkItem.decode (Json.mkObj members) = _
   have hobj : WorkItem.decode (Json.mkObj members) = WorkItem.decodeFields (WorkItem.raw (Json.mkObj members)) := rfl
   rw [hobj]
   unfold WorkItem.decodeFields
-  rw [h_intent, h_done, h_proj, h_files, h_mock, h_rc, h_rr]
+  rw [h_intent, h_done, h_proj, h_files, h_mock, h_rc, h_rr, h_tk]
   simp only [WorkItem.reqStr, WorkItem.reqProject, WorkItem.optStr, projSlug, filesStr, hproj]
   rfl
 

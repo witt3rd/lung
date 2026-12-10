@@ -43,6 +43,8 @@ structure Plan where
   agentCwd : String
   /-- The agent's environment: `(key, some value)` sets, `(key, none)` removes (null). -/
   agentEnv : List (String × Option String)
+  /-- Optional task kind (`.task_kind`), e.g. `"plan_wave"`, propagated to `taskKind` when `some`. -/
+  taskKind : Option String := none
 
 /-- The lander's argv: `mise exec --` and then the command split on single spaces, empty pieces kept. -/
 def landerArgv (cmd : String) : List String := ["mise", "exec", "--"] ++ cmd.splitOn " "
@@ -64,16 +66,24 @@ def envObject (l : List (String × Option String)) : Json := Json.obj (l.foldl e
 /-- A list of strings as a JSON array. -/
 def strArr (l : List String) : Json := Json.arr (l.map Json.str).toArray
 
+/-- Optional `taskKind` member: omitted when `none`, `("taskKind", Json.str k)` when `some k`. -/
+def taskKindMembers : Option String → List (String × Json)
+  | none => []
+  | some k => [("taskKind", Json.str k)]
+
+/-- The spec's members for `specWith`. -/
+def specMembers (revs : List Json) (env : List (String × Option String) → Json) (p : Plan) : List (String × Json) :=
+  [("fuse", Json.num (JsonNumber.fromNat p.fusePico)), ("reviewers", Json.arr revs.toArray),
+   ("deadlineMs", Json.num (JsonNumber.fromNat p.deadlineMs)), ("workdir", Json.str p.workdir),
+   ("journal", Json.str p.journal), ("scratch", Json.str p.scratch), ("taskId", Json.str p.taskId),
+   ("prompt", Json.str p.prompt), ("lander", strArr (landerArgv p.landCmd)),
+   ("agent", Json.mkObj
+      [("command", strArr p.agentCommand), ("cwd", Json.str p.agentCwd), ("session", Json.bool true),
+       ("env", env p.agentEnv)])] ++ taskKindMembers p.taskKind
+
 /-- The spec with its two variable parts open (the reviewers and the environment builder), so the suite can state its mutants; `spec` is the one instance that matters. -/
 def specWith (revs : List Json) (env : List (String × Option String) → Json) (p : Plan) : Json :=
-  Json.mkObj
-    [("fuse", Json.num (JsonNumber.fromNat p.fusePico)), ("reviewers", Json.arr revs.toArray),
-     ("deadlineMs", Json.num (JsonNumber.fromNat p.deadlineMs)), ("workdir", Json.str p.workdir),
-     ("journal", Json.str p.journal), ("scratch", Json.str p.scratch), ("taskId", Json.str p.taskId),
-     ("prompt", Json.str p.prompt), ("lander", strArr (landerArgv p.landCmd)),
-     ("agent", Json.mkObj
-        [("command", strArr p.agentCommand), ("cwd", Json.str p.agentCwd), ("session", Json.bool true),
-         ("env", env p.agentEnv)])]
+  Json.mkObj (specMembers revs env p)
 
 /-- The orchestrator's input spec for a plan. -/
 def spec (p : Plan) : Json := specWith [] envObject p
@@ -122,23 +132,26 @@ theorem mkObj_get (l : List (String × Json)) (k : String) (v : Json)
       · exact ih _ hnd'.2 ht
   exact Json.getObjVal?_obj _ k v (go SMap.empty l hnd mem)
 
-/-- The reviewers member is the empty array, whatever the plan. -/
-theorem spec_reviewers_empty (p : Plan) : (spec p).getObjVal? "reviewers" = .ok (Json.arr #[]) :=
-  by
-  unfold spec specWith
-  exact mkObj_get _ _ _ (by simp) (by simp)
+private theorem specMembers_distinct (revs : List Json) (env : List (String × Option String) → Json) (p : Plan) :
+    (specMembers revs env p).Pairwise (fun a b => ¬ compare a.1 b.1 = .eq) := by
+  cases h : p.taskKind <;> simp [specMembers, taskKindMembers, h]
 
-example : (spec ⟨1, 2, "w", "j", "s", "t", "p", "l", [], "c", []⟩).getObjVal? "reviewers" = .ok (Json.arr #[]) := spec_reviewers_empty _
+/-- The reviewers member is the empty array, whatever the plan. -/
+theorem spec_reviewers_empty (p : Plan) : (spec p).getObjVal? "reviewers" = .ok (Json.arr #[]) := by
+  unfold spec specWith
+  exact mkObj_get _ _ _ (specMembers_distinct _ _ _) (by simp [specMembers])
+
+example : (spec ⟨1, 2, "w", "j", "s", "t", "p", "l", [], "c", [], none⟩).getObjVal? "reviewers" = .ok (Json.arr #[]) := spec_reviewers_empty _
 
 /-- The agent's `session` member is true. -/
 theorem spec_session_true (p : Plan) : ((spec p).getObjVal? "agent").bind (fun a => a.getObjVal? "session") = .ok (Json.bool true) := by
   have h : (spec p).getObjVal? "agent" = .ok (Json.mkObj [("command", strArr p.agentCommand), ("cwd", Json.str p.agentCwd), ("session", Json.bool true), ("env", envObject p.agentEnv)]) := by
     unfold spec specWith
-    exact mkObj_get _ _ _ (by simp) (by simp)
+    exact mkObj_get _ _ _ (specMembers_distinct _ _ _) (by simp [specMembers])
   rw [h]
   exact mkObj_get [("command", strArr p.agentCommand), ("cwd", Json.str p.agentCwd), ("session", Json.bool true), ("env", envObject p.agentEnv)] "session" (Json.bool true) (by simp) (by simp)
 
-example : ((spec ⟨1, 2, "w", "j", "s", "t", "p", "l", [], "c", []⟩).getObjVal? "agent").bind (fun a => a.getObjVal? "session") = .ok (Json.bool true) := spec_session_true _
+example : ((spec ⟨1, 2, "w", "j", "s", "t", "p", "l", [], "c", [], none⟩).getObjVal? "agent").bind (fun a => a.getObjVal? "session") = .ok (Json.bool true) := spec_session_true _
 
 /-- The prompt, the task id, the workdir, the journal and the scratch directory are the plan's strings verbatim. -/
 theorem spec_carries (p : Plan) :
@@ -146,9 +159,18 @@ theorem spec_carries (p : Plan) :
     (spec p).getObjVal? "workdir" = .ok (Json.str p.workdir) ∧ (spec p).getObjVal? "journal" = .ok (Json.str p.journal) ∧
     (spec p).getObjVal? "scratch" = .ok (Json.str p.scratch) := by
   unfold spec specWith
-  refine ⟨?_, ?_, ?_, ?_, ?_⟩ <;> exact mkObj_get _ _ _ (by simp) (by simp)
+  refine ⟨?_, ?_, ?_, ?_, ?_⟩ <;> exact mkObj_get _ _ _ (specMembers_distinct _ _ _) (by simp [specMembers])
 
-example : (spec ⟨1, 2, "w", "j", "s", "t", "p\n\"q\"", "l", [], "c", []⟩).getObjVal? "prompt" = .ok (Json.str "p\n\"q\"") := (spec_carries _).1
+example : (spec ⟨1, 2, "w", "j", "s", "t", "p\n\"q\"", "l", [], "c", [], none⟩).getObjVal? "prompt" = .ok (Json.str "p\n\"q\"") := (spec_carries _).1
+
+/-- When `taskKind` is `some k`, the spec carries `"taskKind"` as `Json.str k`. -/
+theorem spec_taskKind_some (p : Plan) (k : String) (hk : p.taskKind = some k) :
+    (spec p).getObjVal? "taskKind" = .ok (Json.str k) := by
+  unfold spec specWith
+  exact mkObj_get _ _ _ (specMembers_distinct _ _ _) (by simp [specMembers, taskKindMembers, hk])
+
+example : (spec ⟨1, 2, "w", "j", "s", "t", "p", "l", [], "c", [], some "plan_wave"⟩).getObjVal? "taskKind" = .ok (Json.str "plan_wave") :=
+  spec_taskKind_some _ "plan_wave" rfl
 
 /-- The lander's argv starts with `mise exec --` and its tail is the command split on single spaces. -/
 theorem lander_prefix (c : String) :
