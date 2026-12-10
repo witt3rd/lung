@@ -574,8 +574,12 @@ def SessionUpdate.toJson : SessionUpdate → Json
       , ("rawOutput", Json.str output)
       ]
   | .usageUpdate prompt cached out spentPico =>
+    let used := prompt + out
+    let size := if used > 128000 then used else 128000
     let base : List (String × Json) :=
       [ ("sessionUpdate", Json.str "usage_update")
+      , ("used", (used : Json))
+      , ("size", (size : Json))
       , ("promptTokens", (prompt : Json))
       , ("cachedTokens", (cached : Json))
       , ("outputTokens", (out : Json))

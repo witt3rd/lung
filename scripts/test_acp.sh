@@ -85,6 +85,8 @@ try:
     kinds4 = [m["params"]["update"]["sessionUpdate"] for m in n4]
     assert all(m["method"] == "session/update" and m["params"]["sessionId"] == sid for m in n4), n4
     assert "tool_call" in kinds4 and "tool_call_update" in kinds4 and "usage_update" in kinds4 and "turn_end" in kinds4, kinds4
+    usage_evts = [u for u in updates4 if u.get("sessionUpdate") == "usage_update"]
+    assert usage_evts and isinstance(usage_evts[0].get("used"), int) and isinstance(usage_evts[0].get("size"), int) and usage_evts[0]["size"] >= usage_evts[0]["used"], usage_evts
 
     # 5. session/prompt turn 2 -> multi-turn continuation
     send({"jsonrpc": "2.0", "id": 5, "method": "session/prompt", "params": {"sessionId": sid, "prompt": [{"type": "text", "text": "Follow up."}]}})
