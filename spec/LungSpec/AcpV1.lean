@@ -1,0 +1,832 @@
+import LeanJson.Compat
+import LungSpec.JsonRead
+import LungSpec.ChatTrace
+import LungSpec.Outcome
+
+/-! # LungSpec.AcpV1: Agent Client Protocol (ACP) v1 JSON-RPC 2.0 codecs, session state, and `session/update` mapping (I-20 A1, **unwired**)
+
+Unwired specification module (branch by abstraction, decision 0081): imported by nothing in `impl/` yet.
+Defines the pure contract for Lung's ACP v1 JSON-RPC 2.0 stdio server (`lung-agent --acp`):
+
+* **JSON-RPC 2.0 envelopes (`JsonRpcId`, `JsonRpcRequest`, `JsonRpcError`, `JsonRpcResponse`, `JsonRpcNotification`)**:
+  encodes and decodes JSON-RPC 2.0 requests, responses, and notifications (`"jsonrpc": "2.0"`),
+  failing closed on malformed JSON, wrong `jsonrpc` version, missing `id`, or missing `method`.
+* **ACP v1 method codecs (`initialize`, `session/new`, `session/prompt`, `session/cancel`)**:
+  typed parameter/result structures and fail-closed decoders enforcing `protocolVersion = 1`,
+  non-empty `sessionId`, and non-empty `prompt` text blocks. Unknown methods fail closed with `-32601`.
+* **Session state (`AcpSessionState`)**:
+  tracks `sessionId`, `journalPath`, `turn`, and `cancelled` with pure turn-begin, cancel, and lookup helpers.
+* **`ChatTrace.ChatEvent` / `VbmWork.Outcome` -> `session/update` & `StopReason` mapping**:
+  deterministic projection of `ChatTrace.ChatEvent` into `session/update` notifications
+  (`agent_message_chunk`, `agent_thought_chunk`, `tool_call`, `tool_call_update`, `usage_update`, `turn_end`, `refusal`)
+  and `VbmWork.Outcome` into `StopReason` (`end_turn`, `cancelled`, `refusal`) via `ChatTrace.endBody`.
+
+Generic: names no machine, network address, project, forge, or person.
+Every conditional theorem has a concrete non-vacuity witness beside it. -/
+
+namespace LungSpec.AcpV1
+
+open LeanJson.Compat
+open LungSpec.Records (mkObj_get)
+
+private instance {ε α : Type} [DecidableEq ε] [DecidableEq α] : DecidableEq (Except ε α) := fun a b =>
+  match a, b with
+  | .error x, .error y => if h : x = y then isTrue (by rw [h]) else isFalse (by intro e; cases e; exact h rfl)
+  | .ok x, .ok y => if h : x = y then isTrue (by rw [h]) else isFalse (by intro e; cases e; exact h rfl)
+  | .error _, .ok _ => isFalse (by intro e; cases e)
+  | .ok _, .error _ => isFalse (by intro e; cases e)
+
+/-- Trim leading and trailing ASCII whitespace (kernel-reducible). -/
+def trimWs (s : String) : String :=
+  String.ofList ((s.toList.dropWhile Char.isWhitespace).reverse.dropWhile Char.isWhitespace).reverse
+
+/-- ACP protocol version supported by this server. -/
+def acpProtocolVersion : Nat := 1
+
+/-! ## Typed Refusals & JSON-RPC 2.0 Error Mapping -/
+
+/-- Typed refusal reasons for ACP v1 JSON-RPC 2.0 parsing, validation, and dispatch. -/
+inductive AcpRefusal where
+  | invalidJson (detail : String)
+  | invalidRequest (detail : String)
+  | methodNotFound (method : String)
+  | invalidParams (detail : String)
+  | unsupportedVersion (version : Nat)
+  | unknownSession (sessionId : String)
+  | internalError (detail : String)
+  deriving DecidableEq, Repr
+
+/-- Standard JSON-RPC 2.0 error code for an `AcpRefusal`. -/
+def AcpRefusal.rpcCode : AcpRefusal → Int
+  | .invalidJson _ => -32700
+  | .invalidRequest _ => -32600
+  | .methodNotFound _ => -32601
+  | .invalidParams _ | .unsupportedVersion _ | .unknownSession _ => -32602
+  | .internalError _ => -32603
+
+/-- Human-readable refusal message. -/
+def AcpRefusal.message : AcpRefusal → String
+  | .invalidJson d => s!"acp: invalid json: {d}"
+  | .invalidRequest d => s!"acp: invalid request: {d}"
+  | .methodNotFound m => s!"acp: method not found: {m}"
+  | .invalidParams d => s!"acp: invalid params: {d}"
+  | .unsupportedVersion v => s!"acp: unsupported protocolVersion: {v}"
+  | .unknownSession sid => s!"acp: unknown session: {sid}"
+  | .internalError d => s!"acp: internal error: {d}"
+
+/-! ## JSON-RPC 2.0 Envelopes -/
+
+/-- JSON-RPC 2.0 request/response identifier. -/
+inductive JsonRpcId where
+  | num (n : Nat)
+  | str (s : String)
+  deriving DecidableEq, Repr
+
+def JsonRpcId.toJson : JsonRpcId → Json
+  | .num n => (n : Json)
+  | .str s => Json.str s
+
+def JsonRpcId.fromJson (j : Json) : Except AcpRefusal JsonRpcId :=
+  match j.getNat? with
+  | .ok n => .ok (.num n)
+  | .error _ =>
+    match j.getStr? with
+    | .ok s => .ok (.str s)
+    | .error _ => .error (.invalidRequest "id must be integer or string")
+
+/-- JSON-RPC 2.0 error object. -/
+structure JsonRpcError where
+  code    : Int
+  message : String
+  deriving DecidableEq, Repr
+
+/-- Convert an `AcpRefusal` into a JSON-RPC 2.0 error object. -/
+def AcpRefusal.toRpcError (r : AcpRefusal) : JsonRpcError :=
+  { code := r.rpcCode, message := r.message }
+
+/-- JSON-RPC 2.0 request envelope. -/
+structure JsonRpcRequest where
+  id     : JsonRpcId
+  method : String
+  params : Option Json := none
+
+/-- JSON-RPC 2.0 response envelope. -/
+structure JsonRpcResponse where
+  id     : JsonRpcId
+  result : Option Json := none
+  error  : Option JsonRpcError := none
+
+/-- JSON-RPC 2.0 notification envelope (no `id`). -/
+structure JsonRpcNotification where
+  method : String
+  params : Option Json := none
+
+private def reqNonEmptyStr (j : Json) (field : String) (mkErr : String → AcpRefusal) :
+    Except AcpRefusal String := do
+  match j.getObjVal? field with
+  | .error _ => throw (mkErr s!"missing required field: {field}")
+  | .ok v =>
+    match v.getStr? with
+    | .error _ => throw (mkErr s!"wrong type for field: {field}")
+    | .ok s =>
+      let t := trimWs s
+      if t.isEmpty then throw (mkErr s!"empty required field: {field}")
+      else pure t
+
+/-- Encode a `JsonRpcError`. -/
+def encodeRpcError (e : JsonRpcError) : Json :=
+  Json.mkObj
+    [ ("code", (e.code : Json))
+    , ("message", Json.str e.message)
+    ]
+
+/-- Decode a `JsonRpcError` fail-closed. -/
+def decodeRpcError (j : Json) : Except AcpRefusal JsonRpcError := do
+  let code ← match j.getObjVal? "code" with
+    | .error _ => throw (.invalidRequest "missing error.code")
+    | .ok v =>
+      match v.getInt? with
+      | .ok i => pure i
+      | .error _ => throw (.invalidRequest "wrong type for error.code")
+  let msg ← match j.getObjVal? "message" with
+    | .error _ => throw (.invalidRequest "missing error.message")
+    | .ok v =>
+      match v.getStr? with
+      | .ok s => pure s
+      | .error _ => throw (.invalidRequest "wrong type for error.message")
+  pure { code, message := msg }
+
+/-- Encode a `JsonRpcRequest` with `"jsonrpc": "2.0"`. -/
+def encodeRequest (req : JsonRpcRequest) : Json :=
+  let base : List (String × Json) :=
+    [ ("jsonrpc", Json.str "2.0")
+    , ("id", req.id.toJson)
+    , ("method", Json.str req.method)
+    ]
+  let fields := match req.params with
+    | none => base
+    | some p => base ++ [("params", p)]
+  Json.mkObj fields
+
+/-- Decode a `JsonRpcRequest`, enforcing `"jsonrpc" = "2.0"`, valid `id`, and non-empty `method`. -/
+def decodeRequest (j : Json) : Except AcpRefusal JsonRpcRequest := do
+  if !(j.getObj?).isOk then throw (.invalidRequest "request must be a JSON object")
+  let ver ← reqNonEmptyStr j "jsonrpc" AcpRefusal.invalidRequest
+  if ver != "2.0" then throw (.invalidRequest s!"invalid jsonrpc version: {ver}")
+  let idJson ← match j.getObjVal? "id" with
+    | .error _ => throw (.invalidRequest "missing required field: id")
+    | .ok v => pure v
+  let id ← JsonRpcId.fromJson idJson
+  let method ← reqNonEmptyStr j "method" AcpRefusal.invalidRequest
+  let params := match j.getObjVal? "params" with
+    | .ok .null | .error _ => none
+    | .ok p => some p
+  pure { id, method, params }
+
+/-- Parse raw JSON text into a `JsonRpcRequest`. -/
+def parseRequest (raw : String) : Except AcpRefusal JsonRpcRequest :=
+  match Json.parse raw with
+  | .error e => .error (.invalidJson e)
+  | .ok j => decodeRequest j
+
+/-- Encode a `JsonRpcResponse` with `"jsonrpc": "2.0"`. -/
+def encodeResponse (resp : JsonRpcResponse) : Json :=
+  let base : List (String × Json) :=
+    [ ("jsonrpc", Json.str "2.0")
+    , ("id", resp.id.toJson)
+    ]
+  let withRes := match resp.result with
+    | none => base
+    | some r => base ++ [("result", r)]
+  let fields := match resp.error with
+    | none => withRes
+    | some e => withRes ++ [("error", encodeRpcError e)]
+  Json.mkObj fields
+
+/-- Decode a `JsonRpcResponse` fail-closed: requires `"jsonrpc": "2.0"`, `id`, and either `error` or `result`. -/
+def decodeResponse (j : Json) : Except AcpRefusal JsonRpcResponse := do
+  if !(j.getObj?).isOk then throw (.invalidRequest "response must be a JSON object")
+  let ver ← reqNonEmptyStr j "jsonrpc" AcpRefusal.invalidRequest
+  if ver != "2.0" then throw (.invalidRequest s!"invalid jsonrpc version: {ver}")
+  let idJson ← match j.getObjVal? "id" with
+    | .error _ => throw (.invalidRequest "missing required field: id")
+    | .ok v => pure v
+  let id ← JsonRpcId.fromJson idJson
+  let errOpt ← match j.getObjVal? "error" with
+    | .error _ | .ok .null => pure none
+    | .ok ej => some <$> decodeRpcError ej
+  let resOpt := match j.getObjVal? "result" with
+    | .error _ | .ok .null => none
+    | .ok rj => some rj
+  match errOpt, resOpt with
+  | none, none => throw (.invalidRequest "response missing both result and error")
+  | _, _ => pure { id, result := resOpt, error := errOpt }
+
+/-- Parse raw JSON text into a `JsonRpcResponse`. -/
+def parseResponse (raw : String) : Except AcpRefusal JsonRpcResponse :=
+  match Json.parse raw with
+  | .error e => .error (.invalidJson e)
+  | .ok j => decodeResponse j
+
+/-- Build a success JSON-RPC 2.0 response. -/
+def okResponse (id : JsonRpcId) (result : Json) : JsonRpcResponse :=
+  { id, result := some result, error := none }
+
+/-- Build an error JSON-RPC 2.0 response from a typed `AcpRefusal`. -/
+def errResponse (id : JsonRpcId) (ref : AcpRefusal) : JsonRpcResponse :=
+  { id, result := none, error := some ref.toRpcError }
+
+/-- Encode a `JsonRpcNotification` with `"jsonrpc": "2.0"` and no `id`. -/
+def encodeNotification (n : JsonRpcNotification) : Json :=
+  let base : List (String × Json) :=
+    [ ("jsonrpc", Json.str "2.0")
+    , ("method", Json.str n.method)
+    ]
+  let fields := match n.params with
+    | none => base
+    | some p => base ++ [("params", p)]
+  Json.mkObj fields
+
+/-- Decode a `JsonRpcNotification` fail-closed. -/
+def decodeNotification (j : Json) : Except AcpRefusal JsonRpcNotification := do
+  if !(j.getObj?).isOk then throw (.invalidRequest "notification must be a JSON object")
+  let ver ← reqNonEmptyStr j "jsonrpc" AcpRefusal.invalidRequest
+  if ver != "2.0" then throw (.invalidRequest s!"invalid jsonrpc version: {ver}")
+  let method ← reqNonEmptyStr j "method" AcpRefusal.invalidRequest
+  let params := match j.getObjVal? "params" with
+    | .ok .null | .error _ => none
+    | .ok p => some p
+  pure { method, params }
+
+/-! ## ACP v1 Method Codecs (`initialize`, `session/new`, `session/prompt`, `session/cancel`) -/
+
+/-- `initialize` request parameters. -/
+structure InitializeParams where
+  protocolVersion : Nat := acpProtocolVersion
+  clientName      : Option String := none
+  clientVersion   : Option String := none
+  deriving DecidableEq, Repr
+
+/-- `initialize` response result. -/
+structure InitializeResult where
+  protocolVersion : Nat := acpProtocolVersion
+  agentName       : String := "lung-agent"
+  agentVersion    : String := "0.1.0"
+  deriving DecidableEq, Repr
+
+/-- Encode `InitializeParams`. -/
+def encodeInitializeParams (p : InitializeParams) : Json :=
+  let base : List (String × Json) := [("protocolVersion", (p.protocolVersion : Json))]
+  let infoFields : List (String × Json) :=
+    (match p.clientName with | some n => [("name", Json.str n)] | none => []) ++
+    (match p.clientVersion with | some v => [("version", Json.str v)] | none => [])
+  let fields := if infoFields.isEmpty then base else base ++ [("clientInfo", Json.mkObj infoFields)]
+  Json.mkObj fields
+
+/-- Decode `initialize` parameters fail-closed, enforcing `protocolVersion = acpProtocolVersion`. -/
+def decodeInitializeParams (params : Option Json) : Except AcpRefusal InitializeParams := do
+  let j ← match params with
+    | none => throw (.invalidParams "initialize requires params")
+    | some v =>
+      if (v.getObj?).isOk then pure v
+      else throw (.invalidParams "initialize params must be an object")
+  let ver ← match j.getObjVal? "protocolVersion" with
+    | .error _ => throw (.invalidParams "missing protocolVersion")
+    | .ok v =>
+      match v.getNat? with
+      | .ok n => pure n
+      | .error _ => throw (.invalidParams "protocolVersion must be an integer")
+  if ver != acpProtocolVersion then
+    throw (.unsupportedVersion ver)
+  let (clientName, clientVersion) := match j.getObjVal? "clientInfo" with
+    | .ok info =>
+      if (info.getObj?).isOk then
+        ( (info.getObjVal? "name").toOption.bind (·.getStr?.toOption)
+        , (info.getObjVal? "version").toOption.bind (·.getStr?.toOption)
+        )
+      else (none, none)
+    | .error _ => (none, none)
+  pure { protocolVersion := ver, clientName, clientVersion }
+
+/-- Encode `InitializeResult`. -/
+def encodeInitializeResult (r : InitializeResult) : Json :=
+  Json.mkObj
+    [ ("protocolVersion", (r.protocolVersion : Json))
+    , ("agentCapabilities", Json.mkObj [("loadSession", Json.bool false)])
+    , ("agentInfo", Json.mkObj [("name", Json.str r.agentName), ("version", Json.str r.agentVersion)])
+    ]
+
+/-- Decode `InitializeResult` fail-closed. -/
+def decodeInitializeResult (j : Json) : Except AcpRefusal InitializeResult := do
+  let ver ← match j.getObjVal? "protocolVersion" with
+    | .error _ => throw (.invalidParams "missing protocolVersion")
+    | .ok v =>
+      match v.getNat? with
+      | .ok n => pure n
+      | .error _ => throw (.invalidParams "protocolVersion must be an integer")
+  let (agentName, agentVersion) := match j.getObjVal? "agentInfo" with
+    | .ok info =>
+      ( ((info.getObjVal? "name").toOption.bind (·.getStr?.toOption)).getD "lung-agent"
+      , ((info.getObjVal? "version").toOption.bind (·.getStr?.toOption)).getD "0.1.0"
+      )
+    | .error _ => ("lung-agent", "0.1.0")
+  pure { protocolVersion := ver, agentName, agentVersion }
+
+/-- `session/new` request parameters. -/
+structure SessionNewParams where
+  cwd : Option String := none
+  deriving DecidableEq, Repr
+
+/-- `session/new` response result. -/
+structure SessionNewResult where
+  sessionId : String
+  deriving DecidableEq, Repr
+
+/-- Encode `SessionNewParams`. -/
+def encodeSessionNewParams (p : SessionNewParams) : Json :=
+  match p.cwd with
+  | none => Json.mkObj []
+  | some d => Json.mkObj [("cwd", Json.str d)]
+
+/-- Decode `session/new` parameters fail-closed. -/
+def decodeSessionNewParams (params : Option Json) : Except AcpRefusal SessionNewParams := do
+  match params with
+  | none => pure { cwd := none }
+  | some j =>
+    if !(j.getObj?).isOk then throw (.invalidParams "session/new params must be an object")
+    match j.getObjVal? "cwd" with
+    | .error _ | .ok .null => pure { cwd := none }
+    | .ok v =>
+      match v.getStr? with
+      | .ok s =>
+        let t := trimWs s
+        pure { cwd := if t.isEmpty then none else some t }
+      | .error _ => throw (.invalidParams "cwd must be a string")
+
+/-- Encode `SessionNewResult`. -/
+def encodeSessionNewResult (r : SessionNewResult) : Json :=
+  Json.mkObj [("sessionId", Json.str r.sessionId)]
+
+/-- Decode `SessionNewResult` fail-closed. -/
+def decodeSessionNewResult (j : Json) : Except AcpRefusal SessionNewResult := do
+  let sid ← reqNonEmptyStr j "sessionId" AcpRefusal.invalidParams
+  pure { sessionId := sid }
+
+/-- `session/prompt` request parameters (extracted prompt text). -/
+structure SessionPromptParams where
+  sessionId : String
+  prompt    : String
+  deriving DecidableEq, Repr
+
+/-- ACP v1 `session/prompt` stop reason. -/
+inductive StopReason where
+  | endTurn
+  | cancelled
+  | refusal
+  deriving DecidableEq, Repr
+
+/-- Wire string for `StopReason`. -/
+def StopReason.wireName : StopReason → String
+  | .endTurn => "end_turn"
+  | .cancelled => "cancelled"
+  | .refusal => "refusal"
+
+/-- Decode `StopReason` from its wire string fail-closed. -/
+def StopReason.ofWireName? : String → Option StopReason
+  | "end_turn" => some .endTurn
+  | "cancelled" => some .cancelled
+  | "refusal" => some .refusal
+  | _ => none
+
+/-- `session/prompt` response result. -/
+structure SessionPromptResult where
+  stopReason : StopReason
+  reason     : Option String := none
+  deriving DecidableEq, Repr
+
+/-- Encode `SessionPromptParams` using ACP v1 text content blocks. -/
+def encodeSessionPromptParams (p : SessionPromptParams) : Json :=
+  Json.mkObj
+    [ ("sessionId", Json.str p.sessionId)
+    , ("prompt", Json.arr #[Json.mkObj [("type", Json.str "text"), ("text", Json.str p.prompt)]])
+    ]
+
+private def decodePromptBlock (j : Json) : Except AcpRefusal String := do
+  if !(j.getObj?).isOk then throw (.invalidParams "prompt block must be an object")
+  let ty ← reqNonEmptyStr j "type" AcpRefusal.invalidParams
+  if ty != "text" then throw (.invalidParams s!"unsupported prompt block type: {ty}")
+  match j.getObjVal? "text" with
+  | .error _ => throw (.invalidParams "missing text in prompt block")
+  | .ok v =>
+    match v.getStr? with
+    | .ok s => pure s
+    | .error _ => throw (.invalidParams "prompt block text must be a string")
+
+/-- Decode `session/prompt` parameters fail-closed.
+    Requires non-empty `sessionId` and a non-empty `prompt` array of `text` blocks. -/
+def decodeSessionPromptParams (params : Option Json) : Except AcpRefusal SessionPromptParams := do
+  let j ← match params with
+    | none => throw (.invalidParams "session/prompt requires params")
+    | some v =>
+      if (v.getObj?).isOk then pure v
+      else throw (.invalidParams "session/prompt params must be an object")
+  let sessionId ← reqNonEmptyStr j "sessionId" AcpRefusal.invalidParams
+  let arrJson ← match j.getObjVal? "prompt" with
+    | .error _ => throw (.invalidParams "missing prompt")
+    | .ok v => pure v
+  let arr ← match arrJson.getArr? with
+    | .error _ => throw (.invalidParams "prompt must be an array")
+    | .ok a => pure a
+  if arr.isEmpty then throw (.invalidParams "prompt must not be empty")
+  let parts ← arr.toList.mapM decodePromptBlock
+  let prompt := String.intercalate "\n" parts
+  if (trimWs prompt).isEmpty then throw (.invalidParams "prompt text must not be empty")
+  pure { sessionId, prompt }
+
+/-- Encode `SessionPromptResult`. -/
+def encodeSessionPromptResult (r : SessionPromptResult) : Json :=
+  let base : List (String × Json) := [("stopReason", Json.str r.stopReason.wireName)]
+  let fields := match r.reason with
+    | none => base
+    | some msg => base ++ [("reason", Json.str msg)]
+  Json.mkObj fields
+
+/-- Decode `SessionPromptResult` fail-closed. -/
+def decodeSessionPromptResult (j : Json) : Except AcpRefusal SessionPromptResult := do
+  let srStr ← reqNonEmptyStr j "stopReason" AcpRefusal.invalidParams
+  let sr ← match StopReason.ofWireName? srStr with
+    | some s => pure s
+    | none => throw (.invalidParams s!"unknown stopReason: {srStr}")
+  let reason := match j.getObjVal? "reason" with
+    | .ok v => v.getStr?.toOption
+    | .error _ => none
+  pure { stopReason := sr, reason }
+
+/-- `session/cancel` request parameters. -/
+structure SessionCancelParams where
+  sessionId : String
+  deriving DecidableEq, Repr
+
+/-- Encode `SessionCancelParams`. -/
+def encodeSessionCancelParams (p : SessionCancelParams) : Json :=
+  Json.mkObj [("sessionId", Json.str p.sessionId)]
+
+/-- Decode `session/cancel` parameters fail-closed. -/
+def decodeSessionCancelParams (params : Option Json) : Except AcpRefusal SessionCancelParams := do
+  let j ← match params with
+    | none => throw (.invalidParams "session/cancel requires params")
+    | some v =>
+      if (v.getObj?).isOk then pure v
+      else throw (.invalidParams "session/cancel params must be an object")
+  let sessionId ← reqNonEmptyStr j "sessionId" AcpRefusal.invalidParams
+  pure { sessionId }
+
+/-- Decoded ACP v1 request method & typed parameters. -/
+inductive AcpMethod where
+  | initialize (params : InitializeParams)
+  | sessionNew (params : SessionNewParams)
+  | sessionPrompt (params : SessionPromptParams)
+  | sessionCancel (params : SessionCancelParams)
+  deriving DecidableEq, Repr
+
+/-- Dispatch a decoded `JsonRpcRequest` into a typed `AcpMethod`, failing closed on unknown methods. -/
+def decodeAcpMethod (req : JsonRpcRequest) : Except AcpRefusal AcpMethod :=
+  match req.method with
+  | "initialize" => .initialize <$> decodeInitializeParams req.params
+  | "session/new" => .sessionNew <$> decodeSessionNewParams req.params
+  | "session/prompt" => .sessionPrompt <$> decodeSessionPromptParams req.params
+  | "session/cancel" => .sessionCancel <$> decodeSessionCancelParams req.params
+  | m => .error (.methodNotFound m)
+
+/-! ## Session State -/
+
+/-- State of an active ACP v1 session in `lung-agent --acp`. -/
+structure AcpSessionState where
+  sessionId   : String
+  journalPath : String
+  turn        : Nat := 0
+  cancelled   : Bool := false
+  deriving DecidableEq, Repr
+
+/-- Create a fresh ACP session state at turn 0. -/
+def AcpSessionState.new (sessionId journalPath : String) : AcpSessionState :=
+  { sessionId, journalPath, turn := 0, cancelled := false }
+
+/-- Advance to the next turn and clear the per-turn cancellation flag. -/
+def AcpSessionState.beginTurn (s : AcpSessionState) : AcpSessionState :=
+  { s with turn := s.turn + 1, cancelled := false }
+
+/-- Mark the current session turn as cancelled. -/
+def AcpSessionState.markCancelled (s : AcpSessionState) : AcpSessionState :=
+  { s with cancelled := true }
+
+/-- Check whether `sid` matches this session's id. -/
+def AcpSessionState.matchesSession (s : AcpSessionState) (sid : String) : Bool :=
+  s.sessionId == sid
+
+/-! ## `session/update` Notifications & `ChatTrace` / `Outcome` Mapping -/
+
+/-- Typed ACP v1 `session/update` payload variants. -/
+inductive SessionUpdate where
+  | agentMessageChunk (text : String)
+  | agentThoughtChunk (text : String)
+  | toolCall (toolCallId title input : String)
+  | toolCallUpdate (toolCallId status output : String)
+  | usageUpdate (promptTokens cachedTokens outputTokens : Nat) (spentPico : Option String)
+  | turnEnd (outcome : ChatTrace.TurnOutcome) (reason : Option String)
+  | refusal (reason : String)
+  deriving DecidableEq, Repr
+
+/-- The `"sessionUpdate"` discriminator string. -/
+def SessionUpdate.kindName : SessionUpdate → String
+  | .agentMessageChunk _ => "agent_message_chunk"
+  | .agentThoughtChunk _ => "agent_thought_chunk"
+  | .toolCall .. => "tool_call"
+  | .toolCallUpdate .. => "tool_call_update"
+  | .usageUpdate .. => "usage_update"
+  | .turnEnd .. => "turn_end"
+  | .refusal _ => "refusal"
+
+/-- Encode a `SessionUpdate` as its JSON object body. -/
+def SessionUpdate.toJson : SessionUpdate → Json
+  | .agentMessageChunk text =>
+    Json.mkObj
+      [ ("sessionUpdate", Json.str "agent_message_chunk")
+      , ("content", Json.mkObj [("type", Json.str "text"), ("text", Json.str text)])
+      ]
+  | .agentThoughtChunk text =>
+    Json.mkObj
+      [ ("sessionUpdate", Json.str "agent_thought_chunk")
+      , ("content", Json.mkObj [("type", Json.str "text"), ("text", Json.str text)])
+      ]
+  | .toolCall id title input =>
+    Json.mkObj
+      [ ("sessionUpdate", Json.str "tool_call")
+      , ("toolCallId", Json.str id)
+      , ("title", Json.str title)
+      , ("rawInput", Json.str input)
+      ]
+  | .toolCallUpdate id status output =>
+    Json.mkObj
+      [ ("sessionUpdate", Json.str "tool_call_update")
+      , ("toolCallId", Json.str id)
+      , ("status", Json.str status)
+      , ("rawOutput", Json.str output)
+      ]
+  | .usageUpdate prompt cached out spentPico =>
+    let base : List (String × Json) :=
+      [ ("sessionUpdate", Json.str "usage_update")
+      , ("promptTokens", (prompt : Json))
+      , ("cachedTokens", (cached : Json))
+      , ("outputTokens", (out : Json))
+      ]
+    let fields := match spentPico with
+      | none => base
+      | some sp => base ++ [("spentPico", Json.str sp)]
+    Json.mkObj fields
+  | .turnEnd outcome reason =>
+    let base : List (String × Json) :=
+      [ ("sessionUpdate", Json.str "turn_end")
+      , ("outcome", Json.str outcome.name)
+      ]
+    let fields := match reason with
+      | none => base
+      | some r => base ++ [("reason", Json.str r)]
+    Json.mkObj fields
+  | .refusal reason =>
+    Json.mkObj
+      [ ("sessionUpdate", Json.str "refusal")
+      , ("reason", Json.str reason)
+      ]
+
+/-- Wrap a `SessionUpdate` into an ACP `session/update` JSON-RPC 2.0 notification. -/
+def encodeSessionUpdateNotification (sessionId : String) (u : SessionUpdate) : JsonRpcNotification :=
+  { method := "session/update"
+  , params := some (Json.mkObj [("sessionId", Json.str sessionId), ("update", u.toJson)])
+  }
+
+/-- Encode one `session/update` notification as a single compact JSON line (no embedded newline). -/
+def sessionUpdateLine (sessionId : String) (u : SessionUpdate) : String :=
+  (encodeNotification (encodeSessionUpdateNotification sessionId u)).compress
+
+/-- Deterministically project a `ChatTrace.ChatEvent` into an ACP `SessionUpdate`
+    (`user`, `notice`, and unhydrated `thinking none _` emit `none`). -/
+def sessionUpdateOfChatEvent (e : ChatTrace.ChatEvent) : Option SessionUpdate :=
+  match e.body with
+  | .assistant text => some (.agentMessageChunk text)
+  | .thinking (some text) _ => some (.agentThoughtChunk text)
+  | .thinking none _ => none
+  | .toolCall id tool input => some (.toolCall id tool input)
+  | .toolResult id ok out _ _ => some (.toolCallUpdate id (if ok then "completed" else "failed") out)
+  | .usage p c o spent => some (.usageUpdate p c o spent)
+  | .turnEnd outcome reason => some (.turnEnd outcome reason)
+  | .refusal reason => some (.refusal reason)
+  | .user _ => none
+  | .notice _ => none
+
+/-- Deterministically map a list of `ChatTrace.ChatEvent`s to `session/update` notification lines. -/
+def sessionUpdateLinesOfChatEvents (sessionId : String) (es : List ChatTrace.ChatEvent) : List String :=
+  es.filterMap fun e => (sessionUpdateOfChatEvent e).map (sessionUpdateLine sessionId)
+
+/-- Map a typed `VbmWork.Outcome` and cancellation flag to an ACP `StopReason` via `ChatTrace.endBody`. -/
+def stopReasonOfOutcome (o : VbmWork.Outcome) (cancelled : Bool := false) : StopReason :=
+  match ChatTrace.endBody o cancelled with
+  | .turnEnd .aborted _ => .cancelled
+  | .refusal _ => .refusal
+  | _ => .endTurn
+
+/-- Map a typed `VbmWork.Outcome` and cancellation flag to a complete `SessionPromptResult`. -/
+def sessionPromptResultOfOutcome (o : VbmWork.Outcome) (cancelled : Bool := false) : SessionPromptResult :=
+  match ChatTrace.endBody o cancelled with
+  | .turnEnd .aborted r => { stopReason := .cancelled, reason := r }
+  | .refusal r => { stopReason := .refusal, reason := some r }
+  | .turnEnd _ r => { stopReason := .endTurn, reason := r }
+  | _ => { stopReason := .endTurn, reason := none }
+
+/-! ## Theorems & Non-Vacuity Witnesses -/
+
+/-- **`JsonRpcId.toJson` round-trips through `JsonRpcId.fromJson`**. -/
+theorem jsonRpcId_roundtrip (id : JsonRpcId) : JsonRpcId.fromJson id.toJson = .ok id := by
+  cases id with
+  | num n => rfl
+  | str s => rfl
+
+/-- **`encodeRpcError` round-trips through `decodeRpcError`**. -/
+theorem decodeRpcError_encodeRpcError (e : JsonRpcError) :
+    decodeRpcError (encodeRpcError e) = .ok e := by
+  have h1 : (encodeRpcError e).getObjVal? "code" = .ok (e.code : Json) :=
+    mkObj_get _ ["code", "message"] rfl (by decide) (by simp)
+  have h2 : (encodeRpcError e).getObjVal? "message" = .ok (Json.str e.message) :=
+    mkObj_get _ ["code", "message"] rfl (by decide) (by simp)
+  cases e with
+  | mk code msg =>
+    simp only at h1 h2
+    simp [decodeRpcError, h1, h2, Json.getInt?, Json.getStr?, bind, Except.bind, pure, Except.pure]
+    rfl
+
+example : decodeRpcError (encodeRpcError { code := -32601, message := "method not found" }) =
+    .ok { code := -32601, message := "method not found" } := by decide
+
+/-- **Wrong `jsonrpc` version fails closed in `decodeRequest`**. -/
+theorem decodeRequest_bad_version (j : Json) (ho : (j.getObj?).isOk = true) (v : String)
+    (hver : reqNonEmptyStr j "jsonrpc" AcpRefusal.invalidRequest = .ok v) (hne : v ≠ "2.0") :
+    decodeRequest j = .error (.invalidRequest s!"invalid jsonrpc version: {v}") := by
+  have hb : (v != "2.0") = true := bne_iff_ne.mpr hne
+  simp [decodeRequest, ho, hver, hb, bind, Except.bind, throw, throwThe, MonadExceptOf.throw]
+
+#guard match decodeRequest (Json.mkObj [("jsonrpc", Json.str "1.0"), ("id", (1 : Json)), ("method", Json.str "initialize")]) with
+  | .error (.invalidRequest "invalid jsonrpc version: 1.0") => true
+  | _ => false
+
+/-- **Malformed JSON fails closed in `parseRequest`**. -/
+theorem parseRequest_bad_json (raw e : String) (hp : Json.parse raw = .error e) :
+    parseRequest raw = .error (.invalidJson e) := by
+  simp [parseRequest, hp]
+
+#guard (parseRequest "{not-json").isOk == false
+
+/-- **Unsupported ACP `protocolVersion` fails closed in `decodeInitializeParams`**. -/
+theorem decodeInitializeParams_bad_version (ver : Nat) (hne : ver ≠ acpProtocolVersion) :
+    decodeInitializeParams (some (encodeInitializeParams { protocolVersion := ver })) =
+      .error (.unsupportedVersion ver) := by
+  have hobj : (encodeInitializeParams { protocolVersion := ver }).getObj?.isOk = true := rfl
+  have hget : (encodeInitializeParams { protocolVersion := ver }).getObjVal? "protocolVersion" = .ok (ver : Json) :=
+    mkObj_get _ ["protocolVersion"] rfl (by decide) (by simp)
+  have hb : (ver != acpProtocolVersion) = true := bne_iff_ne.mpr hne
+  simp only [decodeInitializeParams, hobj, ↓reduceIte, bind, Except.bind, pure, Except.pure, hget,
+    Json.getNat?, throw, throwThe, MonadExceptOf.throw]
+  change (if (ver != acpProtocolVersion) = true then Except.error (AcpRefusal.unsupportedVersion ver) else _) = _
+  rw [hb]; rfl
+
+example : decodeInitializeParams (some (encodeInitializeParams { protocolVersion := 2 })) =
+    .error (.unsupportedVersion 2) := by decide
+
+example : decodeInitializeParams (some (encodeInitializeParams { protocolVersion := 1, clientName := some "ed" })) =
+    .ok { protocolVersion := 1, clientName := some "ed", clientVersion := none } := by decide
+
+/-- **`session/new` accepts absent params with `cwd := none`**. -/
+theorem decodeSessionNewParams_none :
+    decodeSessionNewParams none = .ok { cwd := none } := rfl
+
+example : decodeSessionNewParams none = .ok { cwd := none } := by decide
+
+/-- **`session/prompt` round-trips `encodeSessionPromptParams` when `sessionId` and `prompt` are non-empty**. -/
+theorem decodeSessionPromptParams_encode (sid prompt : String)
+    (hsid : (trimWs sid).isEmpty = false) (hpr : (trimWs prompt).isEmpty = false) :
+    decodeSessionPromptParams (some (encodeSessionPromptParams { sessionId := sid, prompt })) =
+      .ok { sessionId := trimWs sid, prompt } := by
+  have hobj : (encodeSessionPromptParams { sessionId := sid, prompt }).getObj?.isOk = true := rfl
+  have hsidGet : (encodeSessionPromptParams { sessionId := sid, prompt }).getObjVal? "sessionId" = .ok (Json.str sid) :=
+    mkObj_get _ ["sessionId", "prompt"] rfl (by decide) (by simp)
+  have hprGet : (encodeSessionPromptParams { sessionId := sid, prompt }).getObjVal? "prompt" =
+      .ok (Json.arr #[Json.mkObj [("type", Json.str "text"), ("text", Json.str prompt)]]) :=
+    mkObj_get _ ["sessionId", "prompt"] rfl (by decide) (by simp)
+  have hblkObj : (Json.mkObj [("type", Json.str "text"), ("text", Json.str prompt)]).getObj?.isOk = true := rfl
+  have hblkTy : (Json.mkObj [("type", Json.str "text"), ("text", Json.str prompt)]).getObjVal? "type" = .ok (Json.str "text") :=
+    mkObj_get _ ["type", "text"] rfl (by decide) (by simp)
+  have hblkTxt : (Json.mkObj [("type", Json.str "text"), ("text", Json.str prompt)]).getObjVal? "text" = .ok (Json.str prompt) :=
+    mkObj_get _ ["type", "text"] rfl (by decide) (by simp)
+  have hne : (#[Json.mkObj [("type", Json.str "text"), ("text", Json.str prompt)]]).isEmpty = false := rfl
+  have hlist : (#[Json.mkObj [("type", Json.str "text"), ("text", Json.str prompt)]]).toList =
+      [Json.mkObj [("type", Json.str "text"), ("text", Json.str prompt)]] := rfl
+  have hblk : decodePromptBlock (Json.mkObj [("type", Json.str "text"), ("text", Json.str prompt)]) = .ok prompt := by
+    have htx : (trimWs "text").isEmpty = false := by decide
+    have hneTy : (trimWs "text" != "text") = false := by decide
+    simp only [decodePromptBlock, reqNonEmptyStr, hblkObj, ↓reduceIte, bind, Except.bind, pure, Except.pure,
+      hblkTy, hblkTxt, Json.getStr?, htx, Bool.false_eq_true, hneTy]
+    rfl
+  have hinter : String.intercalate "\n" [prompt] = prompt := rfl
+  simp only [decodeSessionPromptParams, reqNonEmptyStr, hobj, ↓reduceIte, bind, Except.bind, pure, Except.pure,
+    hsidGet, hprGet, Json.getStr?, Json.getArr?, hsid, Bool.false_eq_true, hne,
+    List.mapM_cons, List.mapM_nil, hblk, hinter, hpr]
+
+example : decodeSessionPromptParams (some (encodeSessionPromptParams { sessionId := "s1", prompt := "hello" })) =
+    .ok { sessionId := "s1", prompt := "hello" } := by decide
+
+example : (decodeSessionPromptParams (some (encodeSessionPromptParams { sessionId := "s1", prompt := "   " }))).isOk = false := by decide
+
+/-- **`session/cancel` round-trips `encodeSessionCancelParams` when `sessionId` is non-empty**. -/
+theorem decodeSessionCancelParams_encode (sid : String) (hsid : (trimWs sid).isEmpty = false) :
+    decodeSessionCancelParams (some (encodeSessionCancelParams { sessionId := sid })) =
+      .ok { sessionId := trimWs sid } := by
+  have hobj : (encodeSessionCancelParams { sessionId := sid }).getObj?.isOk = true := rfl
+  have hsidGet : (encodeSessionCancelParams { sessionId := sid }).getObjVal? "sessionId" = .ok (Json.str sid) :=
+    mkObj_get _ ["sessionId"] rfl (by decide) (by simp)
+  simp only [decodeSessionCancelParams, reqNonEmptyStr, hobj, ↓reduceIte, bind, Except.bind, pure, Except.pure,
+    hsidGet, Json.getStr?, hsid, Bool.false_eq_true]
+
+example : decodeSessionCancelParams (some (encodeSessionCancelParams { sessionId := "s1" })) =
+    .ok { sessionId := "s1" } := by decide
+
+/-- **Unknown ACP method fails closed with `.methodNotFound` (`-32601`)**. -/
+theorem decodeAcpMethod_unknown (req : JsonRpcRequest)
+    (h1 : req.method ≠ "initialize") (h2 : req.method ≠ "session/new")
+    (h3 : req.method ≠ "session/prompt") (h4 : req.method ≠ "session/cancel") :
+    decodeAcpMethod req = .error (.methodNotFound req.method) := by
+  unfold decodeAcpMethod
+  split <;> simp_all
+
+example : decodeAcpMethod { id := .num 1, method := "session/bogus" } =
+    .error (.methodNotFound "session/bogus") := by decide
+example : (AcpRefusal.methodNotFound "session/bogus").rpcCode = -32601 := rfl
+
+/-- **`StopReason.wireName` round-trips through `StopReason.ofWireName?`**. -/
+theorem stopReason_roundtrip (sr : StopReason) : StopReason.ofWireName? sr.wireName = some sr := by
+  cases sr <;> rfl
+
+example : StopReason.ofWireName? StopReason.endTurn.wireName = some .endTurn := by decide
+example : StopReason.ofWireName? "unknown" = none := by decide
+
+/-- **`AcpSessionState.beginTurn` increments `turn` and clears `cancelled`**. -/
+theorem AcpSessionState.beginTurn_props (s : AcpSessionState) :
+    s.beginTurn.turn = s.turn + 1 ∧ s.beginTurn.cancelled = false := ⟨rfl, rfl⟩
+
+/-- **`AcpSessionState.markCancelled` sets `cancelled = true`**. -/
+theorem AcpSessionState.markCancelled_props (s : AcpSessionState) :
+    s.markCancelled.cancelled = true := rfl
+
+example : ((AcpSessionState.new "s1" "j.journal").markCancelled.beginTurn).cancelled = false := by decide
+
+/-- **`ChatTrace.ChatEvent` -> `SessionUpdate` projection equations**. -/
+theorem sessionUpdateOfChatEvent_assistant (seq turn : Nat) (txt : String) :
+    sessionUpdateOfChatEvent ⟨seq, turn, .assistant txt⟩ = some (.agentMessageChunk txt) := rfl
+
+theorem sessionUpdateOfChatEvent_toolCall (seq turn : Nat) (id tool input : String) :
+    sessionUpdateOfChatEvent ⟨seq, turn, .toolCall id tool input⟩ = some (.toolCall id tool input) := rfl
+
+theorem sessionUpdateOfChatEvent_toolResult (seq turn : Nat) (id : String) (ok : Bool) (out : String) (sz : Nat) (ptr : Option String) :
+    sessionUpdateOfChatEvent ⟨seq, turn, .toolResult id ok out sz ptr⟩ =
+      some (.toolCallUpdate id (if ok then "completed" else "failed") out) := rfl
+
+theorem sessionUpdateOfChatEvent_usage (seq turn p c o : Nat) (sp : Option String) :
+    sessionUpdateOfChatEvent ⟨seq, turn, .usage p c o sp⟩ = some (.usageUpdate p c o sp) := rfl
+
+theorem sessionUpdateOfChatEvent_refusal (seq turn : Nat) (r : String) :
+    sessionUpdateOfChatEvent ⟨seq, turn, .refusal r⟩ = some (.refusal r) := rfl
+
+/-- **`VbmWork.Outcome` -> `StopReason` & `SessionPromptResult` equations**. -/
+theorem stopReasonOfOutcome_done (ev : List VbmWork.Citation) :
+    stopReasonOfOutcome (.done ev) false = .endTurn := rfl
+
+theorem stopReasonOfOutcome_fuse (r : String) (ev : List VbmWork.Citation) :
+    stopReasonOfOutcome (.blocked .fuse r ev) false = .refusal := rfl
+
+theorem stopReasonOfOutcome_cancelled (o : VbmWork.Outcome) :
+    stopReasonOfOutcome o true = .cancelled := rfl
+
+theorem sessionPromptResultOfOutcome_fuse (r : String) (ev : List VbmWork.Citation) :
+    sessionPromptResultOfOutcome (.blocked .fuse r ev) false = { stopReason := .refusal, reason := some r } := rfl
+
+theorem sessionPromptResultOfOutcome_cancelled (o : VbmWork.Outcome) :
+    sessionPromptResultOfOutcome o true = { stopReason := .cancelled, reason := none } := rfl
+
+-- Non-vacuity witnesses for `sessionUpdateLinesOfChatEvents` and `errResponse`
+example :
+    (sessionUpdateLinesOfChatEvents "s1"
+      [⟨1, 1, .user "hi"⟩, ⟨2, 1, .assistant "ok"⟩, ⟨3, 1, .refusal "limit"⟩]).length = 2 := by
+  decide
+
+example : (errResponse (.num 7) (.invalidParams "bad")).error =
+    some { code := -32602, message := "acp: invalid params: bad" } := by decide
+
+end LungSpec.AcpV1
