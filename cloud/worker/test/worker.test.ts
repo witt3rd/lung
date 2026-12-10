@@ -164,6 +164,24 @@ test("buildContainerEnv fails closed when required boot variables are missing an
   });
   assert.deepEqual(stripped, { LUNG_HOST: "h1" });
 
+  const withGh = buildContainerEnv(
+    makeEnv({ GITHUB_APP_ID: "5862814", GITHUB_APP_INSTALLATION_ID: "184362711", GITHUB_APP_REPO: "loamis" }),
+    "h1",
+  );
+  assert.equal(withGh.ok, true);
+  if (withGh.ok) {
+    assert.equal(withGh.envVars.LUNG_GITHUB_APP_ID, "5862814");
+    assert.equal(withGh.envVars.LUNG_GITHUB_INSTALLATION_ID, "184362711");
+    assert.equal(withGh.envVars.LUNG_GITHUB_REPO, "loamis");
+  }
+
+  const noGh = buildContainerEnv(makeEnv(), "h1");
+  assert.equal(noGh.ok, true);
+  if (noGh.ok) {
+    assert.equal(noGh.envVars.LUNG_GITHUB_APP_ID, undefined);
+    assert.equal(noGh.envVars.LUNG_GITHUB_REPO, undefined);
+  }
+
   const once = buildContainerEnv(makeEnv(), "pool-msg-42", { mode: "once", msgId: 42 });
   assert.equal(once.ok, true);
   if (once.ok) {

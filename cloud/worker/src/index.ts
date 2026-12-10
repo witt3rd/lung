@@ -99,6 +99,11 @@ export interface WorkerEnv {
   LUNG_POSTGRES_DB?: string;
   BROKER_BEARER_TOKEN?: { get(): Promise<string> } | string;
   SUPABASE_DB_PASSWORD?: { get(): Promise<string> } | string;
+  /** GitHub App identity the container's git credential helper (`lung-git-cred`) mints tokens with. */
+  GITHUB_APP_ID?: string;
+  GITHUB_APP_INSTALLATION_ID?: string;
+  GITHUB_APP_REPO?: string;
+  GITHUB_REPO?: string;
   [key: string]: unknown;
 }
 
@@ -261,6 +266,14 @@ export function buildContainerEnv(
     LUNG_COMMIT: resolveLungCommit(env),
     LUNG_HOST: (env.LUNG_HOST_ID ?? "").trim() || hostId,
   };
+  // The container's git credential helper mints a per-run GitHub App token from these; without them
+  // `pool/repo-cache` exits 2 and every run fails at the `cache` setup step (`repoUnreadable`).
+  const ghAppId = (env.GITHUB_APP_ID ?? "").trim();
+  const ghInstall = (env.GITHUB_APP_INSTALLATION_ID ?? "").trim();
+  const ghRepo = ((env.GITHUB_APP_REPO ?? env.GITHUB_REPO ?? "") as string).trim();
+  if (ghAppId) envVars.LUNG_GITHUB_APP_ID = ghAppId;
+  if (ghInstall) envVars.LUNG_GITHUB_INSTALLATION_ID = ghInstall;
+  if (ghRepo) envVars.LUNG_GITHUB_REPO = ghRepo;
   if (overrides.msgId !== undefined && overrides.msgId !== null) {
     envVars.LUNG_MSG_ID = String(overrides.msgId);
     envVars.LUNG_TARGET_MSG_ID = String(overrides.msgId);
