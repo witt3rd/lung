@@ -332,7 +332,7 @@ assert not any(n.startswith("mcp__") for n in tool_names), f"unexpected mcp tool
 PY
 
 # 7. `lung-check Lung.McpPort` offline conformance suite (includes discoverServerToolsPinned, verifyServerPin rug-pull refusal, and Policy.redactText)
-"$CHECK" Lung.McpPort > "$T/check.out" 2> "$T/check.err" && ran_case || { tail -n 20 "$T/check.out" "$T/check.err" >&2; fail "lung-check Lung.McpPort failed"; }
+"$CHECK" --only Lung.McpPort > "$T/check.out" 2> "$T/check.err" && ran_case || { tail -n 20 "$T/check.out" "$T/check.err" >&2; fail "lung-check Lung.McpPort failed"; }
 grep -q "mcp-port: stdio subprocess, loopback HTTP/bearer, tool qualification, and fail-closed JSON-RPC 2.0 ok" "$T/check.out" && ran_case || fail "unexpected lung-check output: $(cat "$T/check.out")"
 
 # 8. Offline `lake env lean --stdin` process-boundary check of `verifyToolsListPin` rug-pull refusal

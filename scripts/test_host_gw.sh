@@ -302,7 +302,7 @@ assert gw_reqs == [] and exec_lines == [], (gw_reqs, exec_lines)
 PY
 
 # 6. `lung-check Lung.HostGwPort` offline conformance suite (constant-time auth, allowlist, HTTP/1.1 framing, TCP roundtrip).
-"$CHECK" Lung.HostGwPort > "$T/check.out" 2> "$T/check.err" && ran_case || fail "lung-check Lung.HostGwPort failed"
+"$CHECK" --only Lung.HostGwPort > "$T/check.out" 2> "$T/check.err" && ran_case || fail "lung-check Lung.HostGwPort failed"
 grep -q "host-gw-port: allowlist, constant-time bearer auth, HTTP/1.1 framing, and loopback TCP roundtrip ok" "$T/check.out" && ran_case || fail "unexpected lung-check output: $(cat "$T/check.out")"
 
 ran_done test_host_gw
