@@ -749,6 +749,50 @@ def hostsToAutoDrain (allRows freshRows : List BlockDigest.Row) (timeoutMsgIds :
   freshTimeoutHosts.filter fun h =>
     trailingSetupTimeoutStreak sorted timeoutMsgIds h >= hostSetupTimeoutThreshold
 
+/-- Number of consecutive `badItem` failures on `plan-<ini>-*` waves before the steward trips the
+    plan circuit breaker and stops spawning `plan-<ini>-(N+1)` waves (prevents infinite spin across all Lung apps). -/
+def planBadItemThreshold : Nat := 2
+
+/-- Whether a decoded outcome row is for a `plan-<iniSlug>-*` wave of `iniSlug`. -/
+def isPlanRowForInitiative (iniSlug : String) (r : BlockDigest.Row) : Bool :=
+  !iniSlug.isEmpty && r.id.startsWith s!"plan-{iniSlug}-"
+
+/-- Whether a decoded outcome row is a `badItem` failure on a `plan-<iniSlug>-*` wave. -/
+def isPlanBadItemRow (iniSlug : String) (r : BlockDigest.Row) : Bool :=
+  isPlanRowForInitiative iniSlug r && BlockDigest.isBlocked r && r.kind == "badItem"
+
+/-- Trailing consecutive `badItem` failure count on `plan-<iniSlug>-*` waves across chronologically
+    sorted `rows`. Any non-`badItem` outcome on `plan-<iniSlug>-*` resets the streak to 0. -/
+def trailingPlanBadItemStreak (rows : List BlockDigest.Row) (iniSlug : String) : Nat :=
+  if iniSlug.isEmpty then 0
+  else
+    (BlockDigest.sortRows rows).foldl (fun streak r =>
+      if isPlanRowForInitiative iniSlug r then
+        if BlockDigest.isBlocked r && r.kind == "badItem" then streak + 1 else 0
+      else streak) 0
+
+/-- Whether the `badItem` circuit breaker is open for `iniSlug` (`>= planBadItemThreshold` consecutive
+    `badItem` failures on `plan-<iniSlug>-*` waves). -/
+def isPlanBadItemCircuitOpen (rows : List BlockDigest.Row) (iniSlug : String) : Bool :=
+  trailingPlanBadItemStreak rows iniSlug >= planBadItemThreshold
+
+theorem isPlanBadItemCircuitOpen_empty (iniSlug : String) :
+    isPlanBadItemCircuitOpen [] iniSlug = false := by
+  unfold isPlanBadItemCircuitOpen trailingPlanBadItemStreak
+  split <;> rfl
+
+/-- Non-vacuity witness: 1 `badItem` plan failure does not trip; 2 consecutive `badItem` plan failures trip;
+    a subsequent non-`badItem` (e.g. `landed`) plan wave resets the streak to 0. -/
+example :
+    let r1 : BlockDigest.Row := { msgId := 1, id := "plan-L-H3-1", outcome := "blocked", kind := "badItem", what := "", rounds := 0, calls := 0, spentPico := 0, host := "w1", atUs := 10 }
+    let r2 : BlockDigest.Row := { msgId := 2, id := "plan-L-H3-2", outcome := "blocked", kind := "badItem", what := "", rounds := 0, calls := 0, spentPico := 0, host := "w1", atUs := 20 }
+    let r3 : BlockDigest.Row := { msgId := 3, id := "plan-L-H3-3", outcome := "landed", kind := "", what := "", rounds := 0, calls := 0, spentPico := 0, host := "w1", atUs := 30 }
+    isPlanBadItemCircuitOpen [r1] "L-H3" = false ∧
+    isPlanBadItemCircuitOpen [r1, r2] "L-H3" = true ∧
+    isPlanBadItemCircuitOpen [r1, r2, r3] "L-H3" = false := by
+  simp +decide [isPlanBadItemCircuitOpen, trailingPlanBadItemStreak, isPlanRowForInitiative,
+    BlockDigest.sortRows, BlockDigest.isBlocked, planBadItemThreshold]
+
 /-- Kernel-reducible substring check: whether `sub` occurs anywhere in `s`. -/
 def containsSubstr (s sub : String) : Bool :=
   let subl := sub.toList
@@ -2289,10 +2333,15 @@ def cancelItemsM {m : Type → Type} [Monad m] (p : Ports m) (projectId : String
 def dispatchPlanTasks {m : Type → Type} [Monad m] (p : Ports m) (wi : WakeInput)
     (items : List ItemMeta) (allOutcomeIds : List String) (st : EffectStats)
     (landed : List String := []) (lastReportedStatus : String := "")
-    (allBlocked : List BlockDigest.Row := []) (leaseLapsedIds : List Nat := []) :
+    (allBlocked : List BlockDigest.Row := []) (leaseLapsedIds : List Nat := [])
+    (allDecodedRows : List BlockDigest.Row := []) :
     List InitiativeMeta → m (Except (String × Nat) EffectStats)
   | [] => pure (.ok st)
   | ini :: rest => do
+    if isPlanBadItemCircuitOpen allDecodedRows ini.slug then
+      let st' := { st with actions := st.actions ++ [.askOwner (.circuitOpen s!"planBadItem:{ini.slug}")] }
+      dispatchPlanTasks p wi items allOutcomeIds st' landed lastReportedStatus allBlocked leaseLapsedIds allDecodedRows rest
+    else
     let deadStep := decideDeadlockStep items landed ini lastReportedStatus allOutcomeIds
     let deadPairs := match deadStep with
       | .rewire pairs _ => pairs
@@ -2309,14 +2358,14 @@ def dispatchPlanTasks {m : Type → Type} [Monad m] (p : Ports m) (wi : WakeInpu
         | .error e => pure (.error (e.message, e.exit))
         | .ok (some _) =>
           let st' := { st with planDispatched := st.planDispatched ++ [taskId] }
-          dispatchPlanTasks p wi items allOutcomeIds st' landed lastReportedStatus allBlocked leaseLapsedIds rest
+          dispatchPlanTasks p wi items allOutcomeIds st' landed lastReportedStatus allBlocked leaseLapsedIds allDecodedRows rest
         | .ok none =>
-          dispatchPlanTasks p wi items allOutcomeIds st landed lastReportedStatus allBlocked leaseLapsedIds rest
+          dispatchPlanTasks p wi items allOutcomeIds st landed lastReportedStatus allBlocked leaseLapsedIds allDecodedRows rest
     | none =>
     match deadStep with
     | .escalate pairs =>
       let st' := { st with actions := st.actions ++ [.askOwner (.circuitOpen s!"depDeadlock:{ini.slug}:{formatDeadlockedPairsCompact pairs}")] }
-      dispatchPlanTasks p wi items allOutcomeIds st' landed lastReportedStatus allBlocked leaseLapsedIds rest
+      dispatchPlanTasks p wi items allOutcomeIds st' landed lastReportedStatus allBlocked leaseLapsedIds allDecodedRows rest
     | .rewire pairs cyclicSlugs =>
       match ← cancelItemsM p wi.projectId cyclicSlugs with
       | .error e => pure (.error e)
@@ -2326,41 +2375,41 @@ def dispatchPlanTasks {m : Type → Type} [Monad m] (p : Ports m) (wi : WakeInpu
         | .error err => pure (.error err)
         | .ok (some taskId) =>
           let st' := { st with planDispatched := st.planDispatched ++ [taskId] }
-          dispatchPlanTasks p wi items allOutcomeIds st' landed lastReportedStatus allBlocked leaseLapsedIds rest
+          dispatchPlanTasks p wi items allOutcomeIds st' landed lastReportedStatus allBlocked leaseLapsedIds allDecodedRows rest
         | .ok none =>
-          dispatchPlanTasks p wi items allOutcomeIds st landed lastReportedStatus allBlocked leaseLapsedIds rest
+          dispatchPlanTasks p wi items allOutcomeIds st landed lastReportedStatus allBlocked leaseLapsedIds allDecodedRows rest
     | .none =>
       match initiativeWaveDecision items allOutcomeIds ini with
       | .pauseAndAsk _ =>
         let st' := { st with actions := st.actions ++ [.askOwner (.circuitOpen s!"antiSpin:{ini.slug}")] }
-        dispatchPlanTasks p wi items allOutcomeIds st' landed lastReportedStatus allBlocked leaseLapsedIds rest
+        dispatchPlanTasks p wi items allOutcomeIds st' landed lastReportedStatus allBlocked leaseLapsedIds allDecodedRows rest
       | .planWiringOnly =>
         let priorWiring := (allOutcomeIds.filter fun id => id.startsWith s!"plan-{ini.slug}-wiring").length
         match ← sendPlanTaskNext p wi ini priorWiring true [] 16 with
         | .error err => pure (.error err)
         | .ok (some taskId) =>
           let st' := { st with planDispatched := st.planDispatched ++ [taskId] }
-          dispatchPlanTasks p wi items allOutcomeIds st' landed lastReportedStatus allBlocked leaseLapsedIds rest
+          dispatchPlanTasks p wi items allOutcomeIds st' landed lastReportedStatus allBlocked leaseLapsedIds allDecodedRows rest
         | .ok none =>
-          dispatchPlanTasks p wi items allOutcomeIds st landed lastReportedStatus allBlocked leaseLapsedIds rest
+          dispatchPlanTasks p wi items allOutcomeIds st landed lastReportedStatus allBlocked leaseLapsedIds allDecodedRows rest
       | .planNormal =>
         let priorCount := (allOutcomeIds.filter fun id => id.startsWith s!"plan-{ini.slug}-").length
         match ← sendPlanTaskNext p wi ini priorCount false [] 16 with
         | .error err => pure (.error err)
         | .ok (some taskId) =>
           let st' := { st with planDispatched := st.planDispatched ++ [taskId] }
-          dispatchPlanTasks p wi items allOutcomeIds st' landed lastReportedStatus allBlocked leaseLapsedIds rest
+          dispatchPlanTasks p wi items allOutcomeIds st' landed lastReportedStatus allBlocked leaseLapsedIds allDecodedRows rest
         | .ok none =>
-          dispatchPlanTasks p wi items allOutcomeIds st landed lastReportedStatus allBlocked leaseLapsedIds rest
+          dispatchPlanTasks p wi items allOutcomeIds st landed lastReportedStatus allBlocked leaseLapsedIds allDecodedRows rest
 
 /-- Perform steward effects sequentially (structurally recursive on `effects`). -/
 def performEffects {m : Type → Type} [Monad m] (p : Ports m) (wi : WakeInput) (nowIso : String)
     (items : List ItemMeta) (initiatives : List InitiativeMeta) (snapIds allOutcomeIds landed : List String)
     (planFacts queueFacts : Json) (idx : Nat) (st : EffectStats) :
     List StewardWakes.Effect → (planSlots : Nat := 1) → (lastReportedStatus : String := "") →
-    (allBlocked : List BlockDigest.Row := []) → (leaseLapsedIds : List Nat := []) → m (Except (String × Nat) EffectStats)
-  | [], _, _, _, _ => pure (.ok st)
-  | .shadowProposal action :: rest, planSlots, lastReportedStatus, allBlocked, leaseLapsedIds => do
+    (allBlocked : List BlockDigest.Row := []) → (leaseLapsedIds : List Nat := []) → (allDecodedRows : List BlockDigest.Row := []) → m (Except (String × Nat) EffectStats)
+  | [], _, _, _, _, _ => pure (.ok st)
+  | .shadowProposal action :: rest, planSlots, lastReportedStatus, allBlocked, leaseLapsedIds, allDecodedRows => do
     let prop : ShadowProposal := {
       proposalId := uuidFromTag s!"proposal:{wi.projectId}:{wi.wake.idempotencyKey}:{idx}"
       projectId := wi.projectId
@@ -2376,9 +2425,9 @@ def performEffects {m : Type → Type} [Monad m] (p : Ports m) (wi : WakeInput) 
     match ← p.writeProposal prop with
     | .ok () =>
       let st' := { st with actions := st.actions ++ [action], proposalsWritten := st.proposalsWritten + 1 }
-      performEffects p wi nowIso items initiatives snapIds allOutcomeIds landed planFacts queueFacts (idx + 1) st' rest planSlots lastReportedStatus allBlocked leaseLapsedIds
+      performEffects p wi nowIso items initiatives snapIds allOutcomeIds landed planFacts queueFacts (idx + 1) st' rest planSlots lastReportedStatus allBlocked leaseLapsedIds allDecodedRows
     | .error msg => pure (.error (s!"lung-steward: writeProposal: {msg}", QueueCli.exitRefused))
-  | .sendToPool entry files addr :: rest, planSlots, lastReportedStatus, allBlocked, leaseLapsedIds => do
+  | .sendToPool entry files addr :: rest, planSlots, lastReportedStatus, allBlocked, leaseLapsedIds, allDecodedRows => do
     let replyTo := addr.replyTo.getD wi.wake.steward
     let body := match items.find? (·.entry.id == entry) with
       | some m => encodePoolBody wi m.itemId entry m.entry.title files m.entry.deps m.entry.priority m.goalSlug m.initiativeSlug replyTo none landed
@@ -2390,22 +2439,22 @@ def performEffects {m : Type → Type} [Monad m] (p : Ports m) (wi : WakeInput) 
       | .error e => pure (.error (e.message, e.exit))
       | .ok () =>
         let st' := { st with actions := st.actions ++ [.submit entry files], dispatched := st.dispatched ++ [entry] }
-        performEffects p wi nowIso items initiatives snapIds allOutcomeIds landed planFacts queueFacts (idx + 1) st' rest planSlots lastReportedStatus allBlocked leaseLapsedIds
-  | .stewardAction .plan :: rest, planSlots, lastReportedStatus, allBlocked, leaseLapsedIds => do
+        performEffects p wi nowIso items initiatives snapIds allOutcomeIds landed planFacts queueFacts (idx + 1) st' rest planSlots lastReportedStatus allBlocked leaseLapsedIds allDecodedRows
+  | .stewardAction .plan :: rest, planSlots, lastReportedStatus, allBlocked, leaseLapsedIds, allDecodedRows => do
     let activePlanCount := (snapIds.filter isPlanTaskId).length
     let maxNewPlans := min maxConcurrentPlanTasks planSlots - activePlanCount
     let selected := selectPlanningInitiatives initiatives items landed snapIds maxNewPlans
     let selected := if selected.isEmpty && maxNewPlans > 0 then selectRecoveryPlanningInitiatives initiatives items landed snapIds maxNewPlans else selected
-    match ← dispatchPlanTasks p wi items allOutcomeIds { st with actions := st.actions ++ [.plan] } landed lastReportedStatus allBlocked leaseLapsedIds selected with
+    match ← dispatchPlanTasks p wi items allOutcomeIds { st with actions := st.actions ++ [.plan] } landed lastReportedStatus allBlocked leaseLapsedIds allDecodedRows selected with
     | .error err => pure (.error err)
     | .ok st' =>
-      performEffects p wi nowIso items initiatives snapIds allOutcomeIds landed planFacts queueFacts (idx + 1) st' rest planSlots lastReportedStatus allBlocked leaseLapsedIds
-  | .stewardAction action :: rest, planSlots, lastReportedStatus, allBlocked, leaseLapsedIds =>
-    performEffects p wi nowIso items initiatives snapIds allOutcomeIds landed planFacts queueFacts (idx + 1) { st with actions := st.actions ++ [action] } rest planSlots lastReportedStatus allBlocked leaseLapsedIds
-  | .postDelayedWake nextW delay :: rest, planSlots, lastReportedStatus, allBlocked, leaseLapsedIds => do
+      performEffects p wi nowIso items initiatives snapIds allOutcomeIds landed planFacts queueFacts (idx + 1) st' rest planSlots lastReportedStatus allBlocked leaseLapsedIds allDecodedRows
+  | .stewardAction action :: rest, planSlots, lastReportedStatus, allBlocked, leaseLapsedIds, allDecodedRows =>
+    performEffects p wi nowIso items initiatives snapIds allOutcomeIds landed planFacts queueFacts (idx + 1) { st with actions := st.actions ++ [action] } rest planSlots lastReportedStatus allBlocked leaseLapsedIds allDecodedRows
+  | .postDelayedWake nextW delay :: rest, planSlots, lastReportedStatus, allBlocked, leaseLapsedIds, allDecodedRows => do
     let wJson := encodeWake wi nextW
     match ← p.sendInbox wi.stewardInbox nextW.idempotencyKey wJson.compress delay with
-    | .ok _ => performEffects p wi nowIso items initiatives snapIds allOutcomeIds landed planFacts queueFacts idx { st with successorPosted := true } rest planSlots lastReportedStatus allBlocked leaseLapsedIds
+    | .ok _ => performEffects p wi nowIso items initiatives snapIds allOutcomeIds landed planFacts queueFacts idx { st with successorPosted := true } rest planSlots lastReportedStatus allBlocked leaseLapsedIds allDecodedRows
     | .error e => pure (.error (e.message, e.exit))
 
 /-- Blocked rows for `kind` that are newer than `(lastSeenAtUs, lastSeenMsgId)` (or `lastSeenMsgId` when `lastSeenAtUs = 0`) when `patternItems.length ≥ 2`, so historical outcomes already at or before the cursor are never replayed via `N*psql` on remote Postgres. -/
@@ -3041,7 +3090,7 @@ def runWakeJson {m : Type → Type} [Monad m] (p : Ports m) (wakeRaw : String) (
   let allOutcomeIds := allDecodedRows.map (·.id)
   let planSlots := freeSlots - queued.length
   let initStats : EffectStats := { planDispatched := decomposePlans }
-  let effStats0 ← match ← performEffects p wi nowIso itemMetas initiatives snapQueued allOutcomeIds landedIds planFacts queueFacts 0 initStats effects planSlots lastReportedStatus allBlocked leaseLapsedIds with
+  let effStats0 ← match ← performEffects p wi nowIso itemMetas initiatives snapQueued allOutcomeIds landedIds planFacts queueFacts 0 initStats effects planSlots lastReportedStatus allBlocked leaseLapsedIds allDecodedRows with
     | .error (msg, code) => do p.errLine msg; return code
     | .ok res => pure res
   let effStats ← match mode with
@@ -3063,7 +3112,7 @@ def runWakeJson {m : Type → Type} [Monad m] (p : Ports m) (wakeRaw : String) (
               !pickedIds.contains ini.initiativeId
           else []
         let extraInis := dryInis ++ lookaheadInis
-        match ← dispatchPlanTasks p wi itemMetas allOutcomeIds effStats0 landedIds lastReportedStatus allBlocked leaseLapsedIds extraInis with
+        match ← dispatchPlanTasks p wi itemMetas allOutcomeIds effStats0 landedIds lastReportedStatus allBlocked leaseLapsedIds allDecodedRows extraInis with
         | .error (msg, code) => do p.errLine msg; return code
         | .ok res => pure res
       else pure effStats0
@@ -5828,9 +5877,9 @@ theorem witness_deadlock_two_step_transitions :
   let readyItem : ItemMeta := ⟨⟨"it-ready", "Ready downstream", ["b.lean"], ["dep-blk"], 2, "", "", ""⟩, "i-rdy", "ready", true, "u1", "init-dl", "g-1"⟩
   let items := [blkDep, readyItem]
   let pair : DeadlockedPair := { readySlug := "it-ready", blockedDepSlug := "dep-blk" }
-  let resWake1 := (dispatchPlanTasks (tracePorts) sampleWakeInput items [] {} [] "" [] [] [ini]).run []
+  let resWake1 := (dispatchPlanTasks (tracePorts) sampleWakeInput items [] {} [] "" [] [] [] [ini]).run []
   let rewiredStatus := s!"healthy|ready=0|blocked=1|asks=0|{deadlockRewireCursorTag ini.slug [pair]}"
-  let resWake2 := (dispatchPlanTasks (tracePorts) sampleWakeInput items [] {} [] rewiredStatus [] [] [ini]).run []
+  let resWake2 := (dispatchPlanTasks (tracePorts) sampleWakeInput items [] {} [] rewiredStatus [] [] [] [ini]).run []
   let askCtx : StewardAskPersist.AskContext := ⟨"t1", "p1", "s1", "w2"⟩
   let askRow := depDeadlockAskToRow askCtx ini [pair]
   let planBody := encodePlanPoolBody sampleWakeInput ini "plan-init-dl-rewire-0" "steward_lung" false [pair]
@@ -5839,7 +5888,7 @@ theorem witness_deadlock_two_step_transitions :
     | .error _ => false
   let cycA : ItemMeta := ⟨⟨"cyc-a", "Cycle A", ["c.lean"], ["cyc-b"], 1, "", "", ""⟩, "i-ca", "ready", true, "u1", "init-dl", "g-1"⟩
   let cycB : ItemMeta := ⟨⟨"cyc-b", "Cycle B", ["d.lean"], ["cyc-a"], 2, "", "", ""⟩, "i-cb", "ready", true, "u1", "init-dl", "g-1"⟩
-  let resCycWake1 := (dispatchPlanTasks (tracePorts) sampleWakeInput [cycA, cycB] [] {} [] "" [] [] [ini]).run []
+  let resCycWake1 := (dispatchPlanTasks (tracePorts) sampleWakeInput [cycA, cycB] [] {} [] "" [] [] [] [ini]).run []
   classifyInitiativeBacklog items [] ini == .deadlocked [pair] &&
   resWake1.2.contains (Seen.sendPool "pool" "plan-init-dl-rewire-0") &&
   (resWake1.1.toOption.map (·.actions) == some []) &&
@@ -5961,7 +6010,7 @@ theorem witness_no_double_decompose :
   ]
   let lapsedIds := leaseLapsedMsgIds [outLapsed]
   let resTriage := (triageBlockedAfterRetry (tracePorts) sampleWakeInput [ini] [bigItem, childItem, specItem] [] lapsedIds [rBig, rChild, rSpec] [] [] []).run []
-  let resDeadlock := (dispatchPlanTasks (tracePorts) sampleWakeInput [bigItem, readyDown] [] {} [] "" [rBig] [] [ini]).run []
+  let resDeadlock := (dispatchPlanTasks (tracePorts) sampleWakeInput [bigItem, readyDown] [] {} [] "" [rBig] [] [] [ini]).run []
   let askCtx : StewardAskPersist.AskContext := ⟨"t1", "p1", "s1", "w1"⟩
   let escAsk := blockedAfterRetryAskToRow askCtx childItem "fuse"
   lapsedIds == [12] &&
