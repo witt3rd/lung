@@ -1,0 +1,32 @@
+{
+  "initiative_id": "a039ff1a-7d74-49e0-95dc-b5f8cf53b453",
+  "initiative_slug": "I-25",
+  "assessment": {
+    "current_state": "Core I-25 implementation is landed on main: spec/LungSpec/PlanWaveSubmit.lean (2a1e72c), task_kind propagation in WorkItem/WorkPlan/WorkSpec (d3c3d40), directPlanSubmit skip-land mode in OrchestrateMainRead/OrchestrateAgentRead (88cf001), DB-only plan_wave prompts in StewardRun.lean (4305824), and direct-DB public.lung_steward_submit_plan wiring in impl/Lung/WorkMain.lean (d16ca46). However, the remaining test wave hit a dependency deadlock in lung.item_deps: i25-test-db-only-plan-wave-retry-part-2 -> i25-test-db-only-plan-wave-retry-part-1 is blocked because i25-test-db-only-plan-wave-retry-part-1 is non-ready/non-in-flight, and neither scripts/test_db_only_plan_wave.sh nor its scripts/tests-map.txt entry is on main.",
+    "rationale": "Remediate the I-25 dependency deadlock cleanly without duplicating landed work or colliding with existing slugs in lung.items (public.lung_steward_submit_plan uses ON CONFLICT (project_id, slug) DO NOTHING): replace the deadlocked 2-item chain with fresh -v2 slugs covering the two remaining single-file deliverables (depth 1): (1) i25-test-db-only-plan-wave-v2 (scripts/test_db_only_plan_wave.sh, deps=[]): add an offline scratch-Postgres process-boundary test verifying that lung-orchestrate skips git commit and land-direct in directPlanSubmit mode and that lung-work submits plan_wave JSON directly to public.lung_steward_submit_plan, attaches body.plan, and fails closed on missing/invalid plans or unreachable Postgres (cleaning up scratch containers and temp dirs in an EXIT trap); (2) i25-tests-map-db-only-plan-wave-v2 (scripts/tests-map.txt, deps=[i25-test-db-only-plan-wave-v2]): regenerate scripts/tests-map.txt via scripts/select-tests.sh --write-map. Steward should cancel/close the superseded deadlocked slugs (i25-test-db-only-plan-wave-retry-part-1, i25-test-db-only-plan-wave-retry-part-2) in lung.items.",
+    "priorities": "P0 (Deadlock remediation): (1) i25-test-db-only-plan-wave-v2 (scripts/test_db_only_plan_wave.sh, deps=[]); (2) i25-tests-map-db-only-plan-wave-v2 (scripts/tests-map.txt, deps=[i25-test-db-only-plan-wave-v2]).",
+    "risks": "Fresh -v2 slugs avoid ON CONFLICT (project_id, slug) DO NOTHING collisions with the deadlocked rows in lung.items. Worker sandboxes are offline, so scripts/test_db_only_plan_wave.sh must use a scratch Postgres container (local pool/PGIMAGE) and clean up containers and temp dirs in an EXIT trap, while scripts/tests-map.txt must be regenerated via scripts/select-tests.sh --write-map rather than hand-edited."
+  },
+  "items": [
+    {
+      "slug": "i25-test-db-only-plan-wave-v2",
+      "title": "DB-only plan waves (I-25, deadlock remediation): add offline scratch-Postgres boundary test scripts/test_db_only_plan_wave.sh",
+      "files": [
+        "scripts/test_db_only_plan_wave.sh"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i25-tests-map-db-only-plan-wave-v2",
+      "title": "DB-only plan waves (I-25, deadlock remediation): regenerate scripts/tests-map.txt for scripts/test_db_only_plan_wave.sh via scripts/select-tests.sh --write-map",
+      "files": [
+        "scripts/tests-map.txt"
+      ],
+      "deps": [
+        "i25-test-db-only-plan-wave-v2"
+      ],
+      "priority": 0
+    }
+  ]
+}
