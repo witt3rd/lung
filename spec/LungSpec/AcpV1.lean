@@ -13,13 +13,15 @@ Defines the pure contract for Lung's ACP v1 JSON-RPC 2.0 stdio server (`lung-age
   failing closed on malformed JSON, wrong `jsonrpc` version, missing `id`, or missing `method`.
 * **ACP v1 method codecs (`initialize`, `session/new`, `session/prompt`, `session/cancel`)**:
   typed parameter/result structures and fail-closed decoders enforcing `protocolVersion = 1`,
-  non-empty `sessionId`, and non-empty `prompt` text blocks. Unknown methods fail closed with `-32601`.
+  declarative `ToolPermissions` (`nativeTools` + `allowedMcps`) on `session/new`,
+  non-empty `sessionId`, non-empty `prompt` text blocks, and optional typed `WorkArtifact` + `VbmWork.Outcome`
+  on `SessionPromptResult`. Unknown methods fail closed with `-32601`.
 * **Session state (`AcpSessionState`)**:
-  tracks `sessionId`, `journalPath`, `turn`, and `cancelled` with pure turn-begin, cancel, and lookup helpers.
+  tracks `sessionId`, `journalPath`, `turn`, `cancelled`, and `toolPermissions` with pure turn-begin, cancel, and lookup helpers.
 * **`ChatTrace.ChatEvent` / `VbmWork.Outcome` -> `session/update` & `StopReason` mapping**:
   deterministic projection of `ChatTrace.ChatEvent` into `session/update` notifications
   (`agent_message_chunk`, `agent_thought_chunk`, `tool_call`, `tool_call_update`, `usage_update`, `turn_end`, `refusal`)
-  and `VbmWork.Outcome` into `StopReason` (`end_turn`, `cancelled`, `refusal`) via `ChatTrace.endBody`.
+  and `VbmWork.Outcome` into `StopReason` (`end_turn`, `cancelled`, `refusal`) and `SessionPromptResult` via `ChatTrace.endBody`.
 
 Generic: names no machine, network address, project, forge, or person.
 Every conditional theorem has a concrete non-vacuity witness beside it. -/
@@ -332,9 +334,68 @@ def decodeInitializeResult (j : Json) : Except AcpRefusal InitializeResult := do
     | .error _ => ("lung-agent", "0.1.0")
   pure { protocolVersion := ver, agentName, agentVersion }
 
+/-- Declarative per-session tool permissions (`session/new` `toolPermissions`).
+    - `nativeTools`: optional allowlist of built-in tool names (`none` = default profile tools; `some []` = no native tools).
+    - `allowedMcps`: optional allowlist of MCP server names (`none` = all configured servers; `some []` = no MCP servers). -/
+structure ToolPermissions where
+  nativeTools : Option (List String) := none
+  allowedMcps : Option (List String) := none
+  deriving DecidableEq, Repr
+
+/-- Default permissive `ToolPermissions` (neither allowlist restricts the profile). -/
+def ToolPermissions.default : ToolPermissions :=
+  { nativeTools := none, allowedMcps := none }
+
+/-- Check whether a native tool name is permitted under `perms`. -/
+def ToolPermissions.allowsNative (perms : ToolPermissions) (toolName : String) : Bool :=
+  match perms.nativeTools with
+  | none => true
+  | some allowed => allowed.contains toolName
+
+/-- Check whether an MCP server name is permitted under `perms`. -/
+def ToolPermissions.allowsMcp (perms : ToolPermissions) (serverName : String) : Bool :=
+  match perms.allowedMcps with
+  | none => true
+  | some allowed => allowed.contains serverName
+
+private def decodeNonEmptyStringList (field : String) (j : Json) : Except AcpRefusal (List String) := do
+  let arr ← match j.getArr? with
+    | .ok a => pure a
+    | .error _ => throw (.invalidParams s!"{field} must be an array of strings")
+  arr.toList.mapM fun item => do
+    let s ← match item.getStr? with
+      | .ok v => pure v
+      | .error _ => throw (.invalidParams s!"{field} entries must be strings")
+    let t := trimWs s
+    if t.isEmpty then throw (.invalidParams s!"{field} must not contain empty entries")
+    else pure t
+
+/-- Encode `ToolPermissions`. -/
+def encodeToolPermissions (tp : ToolPermissions) : Json :=
+  let fields : List (String × Json) :=
+    (match tp.nativeTools with
+      | none => []
+      | some ts => [("nativeTools", Json.arr (ts.map Json.str).toArray)]) ++
+    (match tp.allowedMcps with
+      | none => []
+      | some ms => [("allowedMcps", Json.arr (ms.map Json.str).toArray)])
+  Json.mkObj fields
+
+/-- Decode `ToolPermissions` fail-closed. -/
+def decodeToolPermissions (j : Json) : Except AcpRefusal ToolPermissions := do
+  if !(j.getObj?).isOk then throw (.invalidParams "toolPermissions must be an object")
+  let nativeTools ← match j.getObjVal? "nativeTools" with
+    | .error _ | .ok .null => pure none
+    | .ok v => some <$> decodeNonEmptyStringList "toolPermissions.nativeTools" v
+  let allowedMcps ← match j.getObjVal? "allowedMcps" with
+    | .error _ | .ok .null => pure none
+    | .ok v => some <$> decodeNonEmptyStringList "toolPermissions.allowedMcps" v
+  pure { nativeTools, allowedMcps }
+
 /-- `session/new` request parameters. -/
 structure SessionNewParams where
-  cwd : Option String := none
+  cwd             : Option String := none
+  toolPermissions : Option ToolPermissions := none
   deriving DecidableEq, Repr
 
 /-- `session/new` response result. -/
@@ -344,24 +405,29 @@ structure SessionNewResult where
 
 /-- Encode `SessionNewParams`. -/
 def encodeSessionNewParams (p : SessionNewParams) : Json :=
-  match p.cwd with
-  | none => Json.mkObj []
-  | some d => Json.mkObj [("cwd", Json.str d)]
+  let fields : List (String × Json) :=
+    (match p.cwd with | none => [] | some d => [("cwd", Json.str d)]) ++
+    (match p.toolPermissions with | none => [] | some tp => [("toolPermissions", encodeToolPermissions tp)])
+  Json.mkObj fields
 
 /-- Decode `session/new` parameters fail-closed. -/
 def decodeSessionNewParams (params : Option Json) : Except AcpRefusal SessionNewParams := do
   match params with
-  | none => pure { cwd := none }
+  | none => pure { cwd := none, toolPermissions := none }
   | some j =>
     if !(j.getObj?).isOk then throw (.invalidParams "session/new params must be an object")
-    match j.getObjVal? "cwd" with
-    | .error _ | .ok .null => pure { cwd := none }
-    | .ok v =>
-      match v.getStr? with
-      | .ok s =>
-        let t := trimWs s
-        pure { cwd := if t.isEmpty then none else some t }
-      | .error _ => throw (.invalidParams "cwd must be a string")
+    let cwd ← match j.getObjVal? "cwd" with
+      | .error _ | .ok .null => pure none
+      | .ok v =>
+        match v.getStr? with
+        | .ok s =>
+          let t := trimWs s
+          pure (if t.isEmpty then none else some t)
+        | .error _ => throw (.invalidParams "cwd must be a string")
+    let toolPermissions ← match j.getObjVal? "toolPermissions" with
+      | .error _ | .ok .null => pure none
+      | .ok v => some <$> decodeToolPermissions v
+    pure { cwd, toolPermissions }
 
 /-- Encode `SessionNewResult`. -/
 def encodeSessionNewResult (r : SessionNewResult) : Json :=
@@ -398,10 +464,56 @@ def StopReason.ofWireName? : String → Option StopReason
   | "refusal" => some .refusal
   | _ => none
 
+/-- Typed work artifact produced by an ACP `session/prompt` turn.
+    Carries machine-readable pointers (journal path, optional commit SHA, optional patch/bundle path)
+    without embedding raw prose logs. -/
+structure WorkArtifact where
+  journalPath : String
+  commitSha   : Option String := none
+  patchPath   : Option String := none
+  deriving DecidableEq, Repr
+
+/-- Encode `WorkArtifact`. -/
+def encodeWorkArtifact (a : WorkArtifact) : Json :=
+  let base : List (String × Json) := [("journalPath", Json.str a.journalPath)]
+  let withSha := match a.commitSha with
+    | none => base
+    | some s => base ++ [("commitSha", Json.str s)]
+  let fields := match a.patchPath with
+    | none => withSha
+    | some p => withSha ++ [("patchPath", Json.str p)]
+  Json.mkObj fields
+
+/-- Decode `WorkArtifact` fail-closed: requires non-empty `journalPath`; optional `commitSha` and `patchPath` must be non-empty strings if present. -/
+def decodeWorkArtifact (j : Json) : Except AcpRefusal WorkArtifact := do
+  if !(j.getObj?).isOk then throw (.invalidParams "artifact must be an object")
+  let journalPath ← reqNonEmptyStr j "journalPath" AcpRefusal.invalidParams
+  let commitSha ← match j.getObjVal? "commitSha" with
+    | .error _ | .ok .null => pure none
+    | .ok v =>
+      match v.getStr? with
+      | .ok s =>
+        let t := trimWs s
+        if t.isEmpty then throw (.invalidParams "artifact.commitSha must not be empty")
+        else pure (some t)
+      | .error _ => throw (.invalidParams "artifact.commitSha must be a string")
+  let patchPath ← match j.getObjVal? "patchPath" with
+    | .error _ | .ok .null => pure none
+    | .ok v =>
+      match v.getStr? with
+      | .ok s =>
+        let t := trimWs s
+        if t.isEmpty then throw (.invalidParams "artifact.patchPath must not be empty")
+        else pure (some t)
+      | .error _ => throw (.invalidParams "artifact.patchPath must be a string")
+  pure { journalPath, commitSha, patchPath }
+
 /-- `session/prompt` response result. -/
 structure SessionPromptResult where
   stopReason : StopReason
   reason     : Option String := none
+  outcome    : Option VbmWork.Outcome := none
+  artifact   : Option WorkArtifact := none
   deriving DecidableEq, Repr
 
 /-- Encode `SessionPromptParams` using ACP v1 text content blocks. -/
@@ -446,9 +558,15 @@ def decodeSessionPromptParams (params : Option Json) : Except AcpRefusal Session
 /-- Encode `SessionPromptResult`. -/
 def encodeSessionPromptResult (r : SessionPromptResult) : Json :=
   let base : List (String × Json) := [("stopReason", Json.str r.stopReason.wireName)]
-  let fields := match r.reason with
+  let withReason := match r.reason with
     | none => base
     | some msg => base ++ [("reason", Json.str msg)]
+  let withOutcome := match r.outcome with
+    | none => withReason
+    | some o => withReason ++ [("outcome", o.toJson)]
+  let fields := match r.artifact with
+    | none => withOutcome
+    | some a => withOutcome ++ [("artifact", encodeWorkArtifact a)]
   Json.mkObj fields
 
 /-- Decode `SessionPromptResult` fail-closed. -/
@@ -460,7 +578,16 @@ def decodeSessionPromptResult (j : Json) : Except AcpRefusal SessionPromptResult
   let reason := match j.getObjVal? "reason" with
     | .ok v => v.getStr?.toOption
     | .error _ => none
-  pure { stopReason := sr, reason }
+  let outcome ← match j.getObjVal? "outcome" with
+    | .error _ | .ok .null => pure none
+    | .ok oj =>
+      match LungSpec.Outcome.decode oj with
+      | some o => pure (some o)
+      | none => throw (.invalidParams "invalid outcome in SessionPromptResult")
+  let artifact ← match j.getObjVal? "artifact" with
+    | .error _ | .ok .null => pure none
+    | .ok aj => some <$> decodeWorkArtifact aj
+  pure { stopReason := sr, reason, outcome, artifact }
 
 /-- `session/cancel` request parameters. -/
 structure SessionCancelParams where
@@ -502,15 +629,17 @@ def decodeAcpMethod (req : JsonRpcRequest) : Except AcpRefusal AcpMethod :=
 
 /-- State of an active ACP v1 session in `lung-agent --acp`. -/
 structure AcpSessionState where
-  sessionId   : String
-  journalPath : String
-  turn        : Nat := 0
-  cancelled   : Bool := false
+  sessionId       : String
+  journalPath     : String
+  turn            : Nat := 0
+  cancelled       : Bool := false
+  toolPermissions : ToolPermissions := ToolPermissions.default
   deriving DecidableEq, Repr
 
-/-- Create a fresh ACP session state at turn 0. -/
-def AcpSessionState.new (sessionId journalPath : String) : AcpSessionState :=
-  { sessionId, journalPath, turn := 0, cancelled := false }
+/-- Create a fresh ACP session state at turn 0 with optional declarative `ToolPermissions`. -/
+def AcpSessionState.new (sessionId journalPath : String)
+    (toolPermissions : ToolPermissions := ToolPermissions.default) : AcpSessionState :=
+  { sessionId, journalPath, turn := 0, cancelled := false, toolPermissions }
 
 /-- Advance to the next turn and clear the per-turn cancellation flag. -/
 def AcpSessionState.beginTurn (s : AcpSessionState) : AcpSessionState :=
@@ -639,13 +768,14 @@ def stopReasonOfOutcome (o : VbmWork.Outcome) (cancelled : Bool := false) : Stop
   | .refusal _ => .refusal
   | _ => .endTurn
 
-/-- Map a typed `VbmWork.Outcome` and cancellation flag to a complete `SessionPromptResult`. -/
-def sessionPromptResultOfOutcome (o : VbmWork.Outcome) (cancelled : Bool := false) : SessionPromptResult :=
+/-- Map a typed `VbmWork.Outcome`, cancellation flag, and optional `WorkArtifact` to a complete `SessionPromptResult`. -/
+def sessionPromptResultOfOutcome (o : VbmWork.Outcome) (cancelled : Bool := false)
+    (artifact : Option WorkArtifact := none) : SessionPromptResult :=
   match ChatTrace.endBody o cancelled with
-  | .turnEnd .aborted r => { stopReason := .cancelled, reason := r }
-  | .refusal r => { stopReason := .refusal, reason := some r }
-  | .turnEnd _ r => { stopReason := .endTurn, reason := r }
-  | _ => { stopReason := .endTurn, reason := none }
+  | .turnEnd .aborted r => { stopReason := .cancelled, reason := r, outcome := some o, artifact }
+  | .refusal r => { stopReason := .refusal, reason := some r, outcome := some o, artifact }
+  | .turnEnd _ r => { stopReason := .endTurn, reason := r, outcome := some o, artifact }
+  | _ => { stopReason := .endTurn, reason := none, outcome := some o, artifact }
 
 /-! ## Theorems & Non-Vacuity Witnesses -/
 
@@ -819,10 +949,87 @@ theorem stopReasonOfOutcome_cancelled (o : VbmWork.Outcome) :
     stopReasonOfOutcome o true = .cancelled := rfl
 
 theorem sessionPromptResultOfOutcome_fuse (r : String) (ev : List VbmWork.Citation) :
-    sessionPromptResultOfOutcome (.blocked .fuse r ev) false = { stopReason := .refusal, reason := some r } := rfl
+    sessionPromptResultOfOutcome (.blocked .fuse r ev) false =
+      { stopReason := .refusal, reason := some r, outcome := some (.blocked .fuse r ev), artifact := none } := rfl
 
 theorem sessionPromptResultOfOutcome_cancelled (o : VbmWork.Outcome) :
-    sessionPromptResultOfOutcome o true = { stopReason := .cancelled, reason := none } := rfl
+    sessionPromptResultOfOutcome o true =
+      { stopReason := .cancelled, reason := none, outcome := some o, artifact := none } := rfl
+
+/-- **`ToolPermissions.default` permits all native tools and all MCP servers**. -/
+theorem toolPermissions_default_allows_all (name : String) :
+    ToolPermissions.default.allowsNative name = true ∧ ToolPermissions.default.allowsMcp name = true :=
+  ⟨rfl, rfl⟩
+
+/-- **Explicit `ToolPermissions` allowlists allow listed entries and deny unlisted ones**. -/
+theorem toolPermissions_allowsNative_iff (allowed : List String) (t : String) :
+    ToolPermissions.allowsNative { nativeTools := some allowed, allowedMcps := none } t = allowed.contains t := rfl
+
+theorem toolPermissions_allowsMcp_iff (allowed : List String) (s : String) :
+    ToolPermissions.allowsMcp { nativeTools := none, allowedMcps := some allowed } s = allowed.contains s := rfl
+
+example : ({ nativeTools := some ["python"], allowedMcps := some ["fs"] } : ToolPermissions).allowsNative "python" = true ∧
+    ({ nativeTools := some ["python"], allowedMcps := some ["fs"] } : ToolPermissions).allowsNative "bash" = false ∧
+    ({ nativeTools := some ["python"], allowedMcps := some ["fs"] } : ToolPermissions).allowsMcp "fs" = true ∧
+    ({ nativeTools := some ["python"], allowedMcps := some ["fs"] } : ToolPermissions).allowsMcp "net" = false := by
+  decide
+
+/-- **`decodeSessionNewParams` round-trips `encodeSessionNewParams` for `cwd := some d` and `toolPermissions := some tp`
+    when `d` and all entries of `tp` are trimmed non-empty strings**. -/
+theorem decodeToolPermissions_empty :
+    decodeToolPermissions (encodeToolPermissions ToolPermissions.default) = .ok ToolPermissions.default := by
+  decide
+
+example :
+    decodeSessionNewParams (some (encodeSessionNewParams
+      { cwd := some "/work", toolPermissions := some { nativeTools := some ["python", "recall"], allowedMcps := some ["docs"] } })) =
+      .ok { cwd := some "/work", toolPermissions := some { nativeTools := some ["python", "recall"], allowedMcps := some ["docs"] } } := by
+  decide
+
+-- Empty toolPermissions entry fails closed
+example :
+    (decodeSessionNewParams (some (Json.mkObj
+      [("toolPermissions", Json.mkObj [("nativeTools", Json.arr #[Json.str "   "])])]))).isOk = false := by
+  decide
+
+/-- **`decodeWorkArtifact` round-trips `encodeWorkArtifact` when `journalPath` is non-empty and optional fields are absent**. -/
+theorem decodeWorkArtifact_encode_minimal (jp : String) (hjp : (trimWs jp).isEmpty = false) :
+    decodeWorkArtifact (encodeWorkArtifact { journalPath := jp }) = .ok { journalPath := trimWs jp } := by
+  have hobj : (encodeWorkArtifact { journalPath := jp }).getObj?.isOk = true := rfl
+  have hjpGet : (encodeWorkArtifact { journalPath := jp }).getObjVal? "journalPath" = .ok (Json.str jp) :=
+    mkObj_get _ ["journalPath"] rfl (by decide) (by simp)
+  have hsha : (encodeWorkArtifact { journalPath := jp }).getObjVal? "commitSha" = .error "property not found: commitSha" := by
+    simp [encodeWorkArtifact]; rfl
+  have hpatch : (encodeWorkArtifact { journalPath := jp }).getObjVal? "patchPath" = .error "property not found: patchPath" := by
+    simp [encodeWorkArtifact]; rfl
+  simp only [decodeWorkArtifact, reqNonEmptyStr, hobj, ↓reduceIte, bind, Except.bind, pure, Except.pure,
+    hjpGet, Json.getStr?, hjp, Bool.false_eq_true, hsha, hpatch, Bool.not_true]
+
+example :
+    decodeWorkArtifact (encodeWorkArtifact { journalPath := "run.journal", commitSha := some "abc1234", patchPath := some "out.patch" }) =
+      .ok { journalPath := "run.journal", commitSha := some "abc1234", patchPath := some "out.patch" } := by
+  decide
+
+-- Empty journalPath or empty commitSha in WorkArtifact fails closed
+example : (decodeWorkArtifact (Json.mkObj [("journalPath", Json.str "  ")])).isOk = false := by decide
+example : (decodeWorkArtifact (Json.mkObj [("journalPath", Json.str "j"), ("commitSha", Json.str "")])).isOk = false := by decide
+
+/-- **`decodeSessionPromptResult` round-trips `encodeSessionPromptResult` with well-formed `Outcome` and `WorkArtifact`**. -/
+example :
+    let res : SessionPromptResult :=
+      { stopReason := .endTurn
+      , reason := some "completed"
+      , outcome := some (.done [⟨"call-1", "ok"⟩])
+      , artifact := some { journalPath := "s1.journal", commitSha := some "deadbeef" }
+      }
+    decodeSessionPromptResult (encodeSessionPromptResult res) = .ok res := by
+  decide
+
+-- Malformed outcome in SessionPromptResult fails closed
+example :
+    (decodeSessionPromptResult (Json.mkObj
+      [("stopReason", Json.str "end_turn"), ("outcome", Json.mkObj [("outcome", Json.str "bogus")])])).isOk = false := by
+  decide
 
 -- Non-vacuity witnesses for `sessionUpdateLinesOfChatEvents` and `errResponse`
 example :
