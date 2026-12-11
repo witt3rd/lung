@@ -965,4 +965,100 @@ example (h : LimitsHooks IO) :
     ioResolveLimits h "b" "k" "m" none = resolveLimitsH h ioGetEnv "b" "k" "m" none none :=
   ⟨rfl, rfl, rfl, rfl⟩
 
+/-! ### Shell command timeout clamp against remaining round budget -/
+
+/-- Clamp a shell command's requested timeout (`cmdTimeout`) to at most `remainingRoundBudget`,
+preventing a single `sh()` call from outliving the remaining round budget. When `cmdTimeout` is
+`none`, the remaining round budget itself is the effective timeout. -/
+def clampCmdTimeout (cmdTimeout : Option Nat) (remainingRoundBudget : Nat) : Nat :=
+  match cmdTimeout with
+  | none => remainingRoundBudget
+  | some t => min t remainingRoundBudget
+
+/-- Optional-budget form of `clampCmdTimeout`: when a round budget `some b` is active, clamps
+`cmdTimeout` to at most `b` via `clampCmdTimeout`; when no round budget is configured (`none`),
+leaves `cmdTimeout` unchanged. -/
+def clampCmdTimeoutOpt (cmdTimeout remainingRoundBudget : Option Nat) : Option Nat :=
+  match cmdTimeout, remainingRoundBudget with
+  | _, some b => some (clampCmdTimeout cmdTimeout b)
+  | t, none => t
+
+/-- **The effective timeout never exceeds the remaining round budget.** -/
+theorem clampCmdTimeout_le_budget (cmdTimeout : Option Nat) (b : Nat) :
+    clampCmdTimeout cmdTimeout b ≤ b := by
+  cases cmdTimeout with
+  | none => exact Nat.le_refl b
+  | some t => exact Nat.min_le_right t b
+
+/-- **An explicit command timeout is never extended beyond what the caller asked for.** -/
+theorem clampCmdTimeout_le_cmd (t b : Nat) :
+    clampCmdTimeout (some t) b ≤ t :=
+  Nat.min_le_left t b
+
+/-- **When no command timeout is specified, the remaining round budget is used.** -/
+theorem clampCmdTimeout_none (b : Nat) :
+    clampCmdTimeout none b = b := rfl
+
+/-- **A command timeout within the remaining round budget is preserved.** -/
+theorem clampCmdTimeout_some_le {t b : Nat} (h : t ≤ b) :
+    clampCmdTimeout (some t) b = t :=
+  Nat.min_eq_left h
+
+/-- **A command timeout above the remaining round budget is clamped to the budget.** -/
+theorem clampCmdTimeout_some_gt {t b : Nat} (h : b ≤ t) :
+    clampCmdTimeout (some t) b = b :=
+  Nat.min_eq_right h
+
+/-- **An exhausted round budget (`0`) clamps any command timeout to `0`.** -/
+theorem clampCmdTimeout_zero (cmdTimeout : Option Nat) :
+    clampCmdTimeout cmdTimeout 0 = 0 := by
+  cases cmdTimeout <;> simp [clampCmdTimeout]
+
+/-- **When a round budget `some b` is active, `clampCmdTimeoutOpt` returns `some (clampCmdTimeout cmdTimeout b)`.** -/
+theorem clampCmdTimeoutOpt_some (cmdTimeout : Option Nat) (b : Nat) :
+    clampCmdTimeoutOpt cmdTimeout (some b) = some (clampCmdTimeout cmdTimeout b) := by
+  cases cmdTimeout <;> rfl
+
+/-- **When no round budget is configured (`none`), `clampCmdTimeoutOpt` leaves `cmdTimeout` unchanged.** -/
+theorem clampCmdTimeoutOpt_none (cmdTimeout : Option Nat) :
+    clampCmdTimeoutOpt cmdTimeout none = cmdTimeout := by
+  cases cmdTimeout <;> rfl
+
+/-- **Any effective timeout produced under an active round budget `some b` is at most `b`.** -/
+theorem clampCmdTimeoutOpt_le_budget {cmdTimeout : Option Nat} {b eff : Nat}
+    (h : clampCmdTimeoutOpt cmdTimeout (some b) = some eff) : eff ≤ b := by
+  rw [clampCmdTimeoutOpt_some] at h
+  cases h
+  exact clampCmdTimeout_le_budget cmdTimeout b
+
+/-- **Any effective timeout produced for an explicit request `some t` is at most `t`.** -/
+theorem clampCmdTimeoutOpt_le_cmd {t : Nat} {rb : Option Nat} {eff : Nat}
+    (h : clampCmdTimeoutOpt (some t) rb = some eff) : eff ≤ t := by
+  cases rb with
+  | none =>
+    rw [clampCmdTimeoutOpt_none] at h
+    cases h
+    exact Nat.le_refl t
+  | some b =>
+    rw [clampCmdTimeoutOpt_some] at h
+    cases h
+    exact clampCmdTimeout_le_cmd t b
+
+/-! ### Non-vacuity witnesses for command timeout clamping -/
+
+example : clampCmdTimeout (some 120) 30 = 30 := rfl
+example : clampCmdTimeout (some 10) 30 = 10 := rfl
+example : clampCmdTimeout none 30 = 30 := rfl
+example : clampCmdTimeout (some 10) 0 = 0 := rfl
+
+example : clampCmdTimeoutOpt (some 120) (some 30) = some 30 := rfl
+example : clampCmdTimeoutOpt (some 120) none = some 120 := rfl
+example : clampCmdTimeoutOpt none none = none := rfl
+
+-- Non-vacuity witnesses for conditional theorems
+example : 10 ≤ 30 ∧ clampCmdTimeout (some 10) 30 = 10 := ⟨by decide, rfl⟩
+example : 30 ≤ 120 ∧ clampCmdTimeout (some 120) 30 = 30 := ⟨by decide, rfl⟩
+example : clampCmdTimeoutOpt (some 120) (some 30) = some 30 ∧ 30 ≤ 30 := ⟨rfl, by decide⟩
+example : clampCmdTimeoutOpt (some 10) none = some 10 ∧ 10 ≤ 10 := ⟨rfl, by decide⟩
+
 end LungSpec.RunLimits
