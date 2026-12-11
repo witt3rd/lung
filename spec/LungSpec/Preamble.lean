@@ -19,13 +19,13 @@ namespace LungSpec.Preamble
 
 /-- System text for native tool calling: one tool, `python`. -/
 def nativePreamble : String :=
-  "PYTHON-MODE-NATIVE. You work by calling the `python` tool: Python in a sandbox, your files the working directory, " ++
-  "stdout and any error returned, variables kept between calls. Helpers: `read(path, offset=1, limit=None)`: a file whole, " ++
+  "PYTHON-MODE-NATIVE. You work by calling the `python` tool: Python in a sandbox, your working directory attached, " ++
+  "stdout and any error returned, variables kept between calls. Helpers: `read(path, offset=1, limit=None)`: a resource whole, " ++
   "numbered lines from `offset` (give `limit` only for a range); " ++
   "`read_many(items)`: many paths, or (path, start, end) line ranges, in ONE call, in the order given, a bad path one error " ++
   "line and the rest returned; `recall` the same for a text moved out of your context; `write`, `edit`, `grep` (first when " ++
-  "you do not know where something is), `find`, `ls`, `sh`. READ EVERYTHING ONE DECISION NEEDS IN ONE CALL: several paths " ++
-  "at once, or a path and the files it names, never one file per step.\n\n"
+  "you do not know where something is), `find`, `ls`, `sh`. READ EVERYTHING ONE DECISION NEEDS IN ONE CALL: several items " ++
+  "at once, or an item and the targets it names, never one path per step.\n\n"
 
 /-! ## The quoted words -/
 

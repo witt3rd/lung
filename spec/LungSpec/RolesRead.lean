@@ -234,9 +234,14 @@ example :
     (pyConfigOf s #[] #[] 5000 (some "/oauth")).oauthDir = "/oauth" ∧
     (pyConfigOf s #[] #[] 5000 (some "/oauth")).jailMode = .container := by decide
 
-/-- The role's initial system text: preamble, typed-outcome or reviewer note, and workspace orientation. -/
-def kitSysText (reviewer : Bool) (orient : String) : String :=
-  Preamble.nativePreamble ++ Outcome.sysNote (Outcome.enabled (!reviewer)) ++ ReviewTool.sysNote reviewer ++ orient
+/-- The role's initial system text: optional python preamble, optional typed-outcome or reviewer note, and workspace orientation.
+When `pythonEnabled = false`, `Preamble.nativePreamble` is omitted.
+When `replyEnds = true`, `Outcome.sysNote` is omitted (plain replies end the round). -/
+def kitSysText (reviewer : Bool) (orient : String)
+    (pythonEnabled : Bool := true) (replyEnds : Bool := false) : String :=
+  (if pythonEnabled then Preamble.nativePreamble else "") ++
+    Outcome.sysNote (Outcome.enabled (!reviewer) && !replyEnds) ++
+    ReviewTool.sysNote reviewer ++ orient
 
 theorem kitSysText_solo (orient : String) :
     kitSysText false orient = Preamble.nativePreamble ++ Outcome.sysNote true ++ orient := by
@@ -246,8 +251,21 @@ theorem kitSysText_reviewer (orient : String) :
     kitSysText true orient = Preamble.nativePreamble ++ ReviewTool.sysNote true ++ orient := by
   simp [kitSysText, Outcome.enabled, Outcome.sysNote]
 
+theorem kitSysText_replyEnds_omits_outcome (reviewer pythonEnabled : Bool) (orient : String) :
+    kitSysText reviewer orient pythonEnabled true =
+      (if pythonEnabled then Preamble.nativePreamble else "") ++ ReviewTool.sysNote reviewer ++ orient := by
+  simp [kitSysText, Outcome.sysNote]
+
+theorem kitSysText_no_python_omits_preamble (reviewer replyEnds : Bool) (orient : String) :
+    kitSysText reviewer orient false replyEnds =
+      Outcome.sysNote (Outcome.enabled (!reviewer) && !replyEnds) ++ ReviewTool.sysNote reviewer ++ orient := by
+  simp [kitSysText]
+
 example : ∃ rest, kitSysText true "OR" = Preamble.nativePreamble ++ rest :=
   ⟨ReviewTool.sysNote true ++ "OR", by simp [kitSysText_reviewer, String.append_assoc]⟩
+example : kitSysText false "OR" false true = "OR" := by decide
+example : kitSysText false "OR" true true = Preamble.nativePreamble ++ "OR" := by
+  simp [kitSysText_replyEnds_omits_outcome, ReviewTool.sysNote]
 
 /-- Append optional `LUNG_INSTRUCTIONS` text to the kit's system prompt. -/
 def withInstructions (base : String) (extra : Option String) : String :=
