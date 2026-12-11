@@ -2,7 +2,7 @@ import LeanJson.Compat
 import LungSpec.AcpV1
 import LungSpec.ChatTrace
 
-/-! # `Lung.AcpPort`: ACP v1 stdio JSON-RPC 2.0 adapter and offline `selfTest` (I-20 A1, **unwired**)
+/-! # `Lung.AcpPort`: ACP v1 stdio JSON-RPC 2.0 adapter and offline `selfTest` (I-20 A1 / I-26 D4+D6)
 
 Thin I/O boundary over `LungSpec.AcpV1` (decision 0081):
 * **Newline-delimited JSON-RPC 2.0 stdio server (`serveWith`, `serveStdio`)**:
@@ -21,7 +21,7 @@ Thin I/O boundary over `LungSpec.AcpV1` (decision 0081):
   (with live `session/update` streaming and `end_turn`), multi-turn continuation,
   `session/cancel` -> `cancelled`, spend refusal -> `refusal`, and fail-closed JSON-RPC errors.
 
-Unwired (`Lung/CoreMain.lean` does not import this module yet; wiring follows in the next slice).
+Wired into `Lung/CoreMain.lean` (`runAcpServer` -> `Lung.AcpPort.serveStdio`).
 Generic: names no machine, network address, project, forge, or person. -/
 
 namespace Lung.AcpPort
@@ -36,7 +36,27 @@ structure PromptTurnResult where
   outcome   : VbmWork.Outcome
   cancelled : Bool := false
   events    : List LungSpec.ChatTrace.ChatEvent := []
+  artifact  : Option WorkArtifact := none
   deriving Repr
+
+/-- Extract the MCP server name from a qualified `mcp__<server>__<tool>` name (`none` for native tools). -/
+def mcpServerOfQualified? (toolName : String) : Option String :=
+  if !toolName.startsWith "mcp__" then none
+  else
+    let rest := (toolName.drop 5).toString
+    match rest.splitOn "__" with
+    | srv :: _ :: _ => if srv.isEmpty then none else some srv
+    | _ => none
+
+/-- Check whether `toolName` (native or `mcp__<server>__<tool>`) is permitted under `perms`. -/
+def toolPermitted (perms : ToolPermissions) (toolName : String) : Bool :=
+  match mcpServerOfQualified? toolName with
+  | some srv => perms.allowsMcp srv
+  | none => perms.allowsNative toolName
+
+/-- Filter a tool-port array (or any array of named tools) against `perms`. -/
+def filterToolPorts {α : Type} (nameOf : α → String) (perms : ToolPermissions) (ports : Array α) : Array α :=
+  ports.filter (fun p => toolPermitted perms (nameOf p))
 
 /-- Injectable callbacks for `serveWith` / `serveStdio`. -/
 structure AcpHandlers where
@@ -115,8 +135,10 @@ def handleLine (handlers : AcpHandlers) (stRef : IO.Ref ServerState)
     | .error e =>
       emitResponse out (errResponse req.id (.internalError e))
     | .ok sess =>
-      stRef.modify (fun s => upsertSession s sess)
-      emitResponse out (okResponse req.id (encodeSessionNewResult { sessionId := sess.sessionId }))
+      let perms := p.toolPermissions.getD sess.toolPermissions
+      let sess' := { sess with toolPermissions := perms }
+      stRef.modify (fun s => upsertSession s sess')
+      emitResponse out (okResponse req.id (encodeSessionNewResult { sessionId := sess'.sessionId }))
   | .sessionPrompt p =>
     let st ← stRef.get
     match findSession? st p.sessionId with
@@ -141,7 +163,8 @@ def handleLine (handlers : AcpHandlers) (stRef : IO.Ref ServerState)
           | some cur => cur.cancelled
           | none => false
         let cancelled := turnRes.cancelled || latestCancelled
-        let result := sessionPromptResultOfOutcome turnRes.outcome cancelled
+        let artifact := turnRes.artifact.or (some { journalPath := sess'.journalPath })
+        let result := sessionPromptResultOfOutcome turnRes.outcome cancelled artifact
         emitResponse out (okResponse req.id (encodeSessionPromptResult result))
   | .sessionCancel p =>
     let st ← stRef.get
@@ -189,6 +212,7 @@ def selfTest : IO UInt32 := do
   let nextIdRef ← IO.mkRef (0 : Nat)
   let cancelledLogRef ← IO.mkRef ([] : List String)
   let turnPromptsRef ← IO.mkRef ([] : List (String × Nat × String))
+  let observedPermsRef ← IO.mkRef ([] : List (String × ToolPermissions))
 
   let handlers : AcpHandlers :=
     { createSession := fun _cwd => do
@@ -196,12 +220,20 @@ def selfTest : IO UInt32 := do
         pure (.ok (AcpSessionState.new s!"acp-s{n}" s!"/tmp/acp-s{n}.journal"))
     , runPrompt := fun sess prompt emitUpdate => do
         turnPromptsRef.modify (fun xs => xs ++ [(sess.sessionId, sess.turn, prompt)])
+        observedPermsRef.modify (fun xs => xs ++ [(sess.sessionId, sess.toolPermissions)])
         if prompt == "cancel-me" then
           emitUpdate (.agentMessageChunk "partial")
           pure (.ok { outcome := .done [], cancelled := true })
         else if prompt == "spend-stop" then
           emitUpdate (.refusal "budget fuse")
           pure (.ok { outcome := .blocked .fuse "budget fuse" [] })
+        else if prompt == "with-artifact" then
+          emitUpdate (.agentMessageChunk "artifact-ok")
+          emitUpdate (.turnEnd .answered none)
+          pure (.ok
+            { outcome := .done [⟨"call-1", "ok"⟩]
+            , artifact := some { journalPath := sess.journalPath, commitSha := some "deadbeef" }
+            })
         else
           emitUpdate (.agentMessageChunk s!"turn{sess.turn}:{prompt}")
           emitUpdate (.toolCall "tc1" "python" "1+1")
@@ -224,6 +256,8 @@ def selfTest : IO UInt32 := do
     , (encodeRequest { id := .num 9, method := "session/prompt", params := some (encodeSessionPromptParams { sessionId := "unknown-sid", prompt := "hi" }) }).compress
     , (encodeRequest { id := .num 10, method := "session/bogus" }).compress
     , "{bad-json"
+    , (encodeRequest { id := .num 11, method := "session/new", params := some (encodeSessionNewParams { cwd := some "/work", toolPermissions := some { nativeTools := some ["python"], allowedMcps := some ["docs"] } }) }).compress
+    , (encodeRequest { id := .num 12, method := "session/prompt", params := some (encodeSessionPromptParams { sessionId := "acp-s2", prompt := "with-artifact" }) }).compress
     ]
 
   -- Build connected memory streams sharing the output buffer
@@ -286,8 +320,8 @@ def selfTest : IO UInt32 := do
             | none => ""
           updates := updates ++ [(notif.method, updKind)]
 
-  unless responses.length == 11 do
-    note s!"expected 11 responses, got {responses.length}"
+  unless responses.length == 13 do
+    note s!"expected 13 responses, got {responses.length}"
 
   let findResp (id : JsonRpcId) : Option JsonRpcResponse :=
     responses.find? (fun r => r.id == id)
@@ -336,8 +370,8 @@ def selfTest : IO UInt32 := do
       | some resJ =>
         match decodeSessionPromptResult resJ with
         | .ok pr =>
-          unless pr.stopReason == .endTurn do
-            note s!"expected end_turn for id={rid}, got {repr pr}"
+          unless pr.stopReason == .endTurn && pr.outcome == some (.done []) && pr.artifact == some { journalPath := "/tmp/acp-s1.journal" } do
+            note s!"expected end_turn + outcome + artifact for id={rid}, got {repr pr}"
         | .error ref => note s!"decodeSessionPromptResult id={rid} failed: {ref.message}"
       | none => note s!"session/prompt id={rid} missing result"
     | none => note s!"missing response id={rid}"
@@ -359,8 +393,8 @@ def selfTest : IO UInt32 := do
     | some resJ =>
       match decodeSessionPromptResult resJ with
       | .ok pr =>
-        unless pr.stopReason == .cancelled do
-          note s!"expected cancelled for id=7, got {repr pr}"
+        unless pr.stopReason == .cancelled && pr.outcome == some (.done []) && pr.artifact == some { journalPath := "/tmp/acp-s1.journal" } do
+          note s!"expected cancelled + outcome + artifact for id=7, got {repr pr}"
       | .error ref => note s!"decodeSessionPromptResult id=7 failed: {ref.message}"
     | none => note "session/prompt id=7 missing result"
   | none => note "missing response id=7"
@@ -372,8 +406,9 @@ def selfTest : IO UInt32 := do
     | some resJ =>
       match decodeSessionPromptResult resJ with
       | .ok pr =>
-        unless pr.stopReason == .refusal && pr.reason == some "budget fuse" do
-          note s!"expected refusal for id=8, got {repr pr}"
+        unless pr.stopReason == .refusal && pr.reason == some "budget fuse" &&
+            pr.outcome == some (.blocked .fuse "budget fuse" []) && pr.artifact == some { journalPath := "/tmp/acp-s1.journal" } do
+          note s!"expected refusal + outcome + artifact for id=8, got {repr pr}"
       | .error ref => note s!"decodeSessionPromptResult id=8 failed: {ref.message}"
     | none => note "session/prompt id=8 missing result"
   | none => note "missing response id=8"
@@ -408,13 +443,50 @@ def selfTest : IO UInt32 := do
     | none => note "malformed json id=0 expected error"
   | none => note "missing response id=0"
 
-  -- Verify session/update notifications were streamed (5 + 5 + 1 + 1 = 12)
-  unless updates.length == 12 do
-    note s!"expected 12 session/update notifications, got {updates.length}"
+  -- 12. session/new with ToolPermissions -> acp-s2
+  match findResp (.num 11) with
+  | some r =>
+    match r.result with
+    | some resJ =>
+      match decodeSessionNewResult resJ with
+      | .ok sn =>
+        unless sn.sessionId == "acp-s2" do
+          note s!"expected acp-s2, got {sn.sessionId}"
+      | .error ref => note s!"decodeSessionNewResult id=11 failed: {ref.message}"
+    | none => note "session/new id=11 missing result"
+  | none => note "missing response id=11"
+
+  -- 13. session/prompt on acp-s2 -> WorkArtifact with commitSha + Outcome
+  match findResp (.num 12) with
+  | some r =>
+    match r.result with
+    | some resJ =>
+      match decodeSessionPromptResult resJ with
+      | .ok pr =>
+        let expectedArt : WorkArtifact := { journalPath := "/tmp/acp-s2.journal", commitSha := some "deadbeef" }
+        unless pr.stopReason == .endTurn && pr.outcome == some (.done [⟨"call-1", "ok"⟩]) && pr.artifact == some expectedArt do
+          note s!"unexpected result for id=12: {repr pr}"
+      | .error ref => note s!"decodeSessionPromptResult id=12 failed: {ref.message}"
+    | none => note "session/prompt id=12 missing result"
+  | none => note "missing response id=12"
+
+  -- Verify ToolPermissions propagation and filterToolPorts enforcement
+  let obsPerms ← observedPermsRef.get
+  let restrictedPerms : ToolPermissions := { nativeTools := some ["python"], allowedMcps := some ["docs"] }
+  unless obsPerms.any (fun (sid, tp) => sid == "acp-s2" && tp == restrictedPerms) do
+    note s!"acp-s2 did not receive expected ToolPermissions: {repr obsPerms}"
+  let allTools : Array String := #["python", "recall", "mcp__docs__search", "mcp__net__fetch"]
+  let filtered := filterToolPorts id restrictedPerms allTools
+  unless filtered == #["python", "mcp__docs__search"] do
+    note s!"filterToolPorts mismatch: {repr filtered}"
+
+  -- Verify session/update notifications were streamed (5 + 5 + 1 + 1 + 2 = 14)
+  unless updates.length == 14 do
+    note s!"expected 14 session/update notifications, got {updates.length}"
 
   -- Verify turn numbers incremented across turns on the same session
   let prompts ← turnPromptsRef.get
-  unless prompts == [("acp-s1", 1, "hello"), ("acp-s1", 2, "follow-up"), ("acp-s1", 3, "cancel-me"), ("acp-s1", 4, "spend-stop")] do
+  unless prompts == [("acp-s1", 1, "hello"), ("acp-s1", 2, "follow-up"), ("acp-s1", 3, "cancel-me"), ("acp-s1", 4, "spend-stop"), ("acp-s2", 1, "with-artifact")] do
     note s!"unexpected turn progression: {repr prompts}"
 
   let bad ← badR.get
