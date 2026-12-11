@@ -473,6 +473,13 @@ structure WorkArtifact where
   patchPath   : Option String := none
   deriving DecidableEq, Repr
 
+/-- Well-formedness of a `WorkArtifact`: `journalPath` is trimmed and non-empty,
+    and any present `commitSha` or `patchPath` is trimmed and non-empty. -/
+def WorkArtifact.wf (a : WorkArtifact) : Bool :=
+  !(trimWs a.journalPath).isEmpty && trimWs a.journalPath == a.journalPath &&
+  (match a.commitSha with | none => true | some s => !(trimWs s).isEmpty && trimWs s == s) &&
+  (match a.patchPath with | none => true | some p => !(trimWs p).isEmpty && trimWs p == p)
+
 /-- Encode `WorkArtifact`. -/
 def encodeWorkArtifact (a : WorkArtifact) : Json :=
   let base : List (String × Json) := [("journalPath", Json.str a.journalPath)]
@@ -1014,15 +1021,260 @@ example :
 example : (decodeWorkArtifact (Json.mkObj [("journalPath", Json.str "  ")])).isOk = false := by decide
 example : (decodeWorkArtifact (Json.mkObj [("journalPath", Json.str "j"), ("commitSha", Json.str "")])).isOk = false := by decide
 
-/-- **`decodeSessionPromptResult` round-trips `encodeSessionPromptResult` with well-formed `Outcome` and `WorkArtifact`**. -/
+private theorem lookup_insertEntry_ne' {α : Type} {k k' : String} {v : α} (hne : k ≠ k') :
+    ∀ l : List (String × α), SMap.lookup k (SMap.insertEntry k' v l) = SMap.lookup k l
+  | [] => by simp +decide [SMap.insertEntry, SMap.lookup, hne]
+  | (k'', _) :: t => by
+    unfold SMap.insertEntry
+    split
+    · simp [SMap.lookup, hne]
+    · split
+      · rename_i heq; subst heq; simp [SMap.lookup, hne]
+      · by_cases h1 : k = k''
+        · subst h1; simp [SMap.lookup]
+        · simp [SMap.lookup, h1, lookup_insertEntry_ne' hne t]
+
+private theorem mkObj_get_miss (l : List (String × Json)) (k : String)
+    (hm : ∀ p ∈ l, p.1 ≠ k) :
+    (Json.mkObj l).getObjVal? k = .error s!"property not found: {k}" := by
+  have hnone : (SMap.ofList l).get? k = none := by
+    change (l.foldl (fun acc p => acc.insert p.1 p.2) SMap.empty).get? k = none
+    have go : ∀ (m : SMap Json) (rest : List (String × Json)),
+        m.get? k = none → (∀ p ∈ rest, p.1 ≠ k) →
+        (rest.foldl (fun acc p => acc.insert p.1 p.2) m).get? k = none := by
+      intro m rest hm0 hne
+      induction rest generalizing m with
+      | nil => exact hm0
+      | cons p t ih =>
+        rw [List.foldl_cons]
+        apply ih
+        · change SMap.lookup k (SMap.insertEntry p.1 p.2 m.entries) = none
+          rw [lookup_insertEntry_ne' (Ne.symm (hne p (List.mem_cons_self ..)))]
+          exact hm0
+        · intro q hq; exact hne q (List.mem_cons_of_mem _ hq)
+    exact go SMap.empty l rfl hm
+  simp [Json.mkObj, Json.getObjVal?, hnone, throw, throwThe, MonadExceptOf.throw]
+
+/-- **`decodeWorkArtifact` round-trips `encodeWorkArtifact` for every well-formed `WorkArtifact`**. -/
+theorem decodeWorkArtifact_encodeWorkArtifact (a : WorkArtifact) (hwf : a.wf = true) :
+    decodeWorkArtifact (encodeWorkArtifact a) = .ok a := by
+  rcases a with ⟨jp, sha, patch⟩
+  simp only [WorkArtifact.wf, Bool.and_eq_true, Bool.not_eq_true', beq_iff_eq] at hwf
+  rcases hwf with ⟨⟨⟨hjp, htjp⟩, hsha⟩, hpatch⟩
+  have hjp' : jp.isEmpty = false := htjp ▸ hjp
+  cases sha <;> cases patch
+  · have := decodeWorkArtifact_encode_minimal jp hjp
+    simpa [htjp] using this
+  · rename_i p
+    simp only [Bool.and_eq_true, Bool.not_eq_true', beq_iff_eq] at hpatch
+    rcases hpatch with ⟨hp1, hp2⟩
+    have hp1' : p.isEmpty = false := hp2 ▸ hp1
+    have hobj : (encodeWorkArtifact { journalPath := jp, commitSha := none, patchPath := some p }).getObj?.isOk = true := rfl
+    have hjpGet : (encodeWorkArtifact { journalPath := jp, commitSha := none, patchPath := some p }).getObjVal? "journalPath" = .ok (Json.str jp) :=
+      mkObj_get _ ["journalPath", "patchPath"] rfl (by decide) (by simp)
+    have hshaGet : (encodeWorkArtifact { journalPath := jp, commitSha := none, patchPath := some p }).getObjVal? "commitSha" =
+        .error "property not found: commitSha" :=
+      mkObj_get_miss _ "commitSha" (by intro q hq; simp at hq; rcases hq with rfl | rfl <;> simp)
+    have hpGet : (encodeWorkArtifact { journalPath := jp, commitSha := none, patchPath := some p }).getObjVal? "patchPath" = .ok (Json.str p) :=
+      mkObj_get _ ["journalPath", "patchPath"] rfl (by decide) (by simp)
+    simp [decodeWorkArtifact, reqNonEmptyStr, hobj, hjpGet, hshaGet, hpGet, Json.getStr?, htjp, hp2, hjp', hp1',
+      bind, Except.bind, pure, Except.pure]
+  · rename_i s
+    simp only [Bool.and_eq_true, Bool.not_eq_true', beq_iff_eq] at hsha
+    rcases hsha with ⟨hs1, hs2⟩
+    have hs1' : s.isEmpty = false := hs2 ▸ hs1
+    have hobj : (encodeWorkArtifact { journalPath := jp, commitSha := some s, patchPath := none }).getObj?.isOk = true := rfl
+    have hjpGet : (encodeWorkArtifact { journalPath := jp, commitSha := some s, patchPath := none }).getObjVal? "journalPath" = .ok (Json.str jp) :=
+      mkObj_get _ ["journalPath", "commitSha"] rfl (by decide) (by simp)
+    have hsGet : (encodeWorkArtifact { journalPath := jp, commitSha := some s, patchPath := none }).getObjVal? "commitSha" = .ok (Json.str s) :=
+      mkObj_get _ ["journalPath", "commitSha"] rfl (by decide) (by simp)
+    have hpGet : (encodeWorkArtifact { journalPath := jp, commitSha := some s, patchPath := none }).getObjVal? "patchPath" =
+        .error "property not found: patchPath" :=
+      mkObj_get_miss _ "patchPath" (by intro q hq; simp at hq; rcases hq with rfl | rfl <;> simp)
+    simp [decodeWorkArtifact, reqNonEmptyStr, hobj, hjpGet, hsGet, hpGet, Json.getStr?, htjp, hs2, hjp', hs1',
+      bind, Except.bind, pure, Except.pure]
+  · rename_i s p
+    simp only [Bool.and_eq_true, Bool.not_eq_true', beq_iff_eq] at hsha hpatch
+    rcases hsha with ⟨hs1, hs2⟩
+    rcases hpatch with ⟨hp1, hp2⟩
+    have hs1' : s.isEmpty = false := hs2 ▸ hs1
+    have hp1' : p.isEmpty = false := hp2 ▸ hp1
+    have hobj : (encodeWorkArtifact { journalPath := jp, commitSha := some s, patchPath := some p }).getObj?.isOk = true := rfl
+    have hjpGet : (encodeWorkArtifact { journalPath := jp, commitSha := some s, patchPath := some p }).getObjVal? "journalPath" = .ok (Json.str jp) :=
+      mkObj_get _ ["journalPath", "commitSha", "patchPath"] rfl (by decide) (by simp)
+    have hsGet : (encodeWorkArtifact { journalPath := jp, commitSha := some s, patchPath := some p }).getObjVal? "commitSha" = .ok (Json.str s) :=
+      mkObj_get _ ["journalPath", "commitSha", "patchPath"] rfl (by decide) (by simp)
+    have hpGet : (encodeWorkArtifact { journalPath := jp, commitSha := some s, patchPath := some p }).getObjVal? "patchPath" = .ok (Json.str p) :=
+      mkObj_get _ ["journalPath", "commitSha", "patchPath"] rfl (by decide) (by simp)
+    simp [decodeWorkArtifact, reqNonEmptyStr, hobj, hjpGet, hsGet, hpGet, Json.getStr?, htjp, hs2, hp2, hjp', hs1', hp1',
+      bind, Except.bind, pure, Except.pure]
+
+private theorem trimWs_stopReason (sr : StopReason) :
+    (trimWs sr.wireName).isEmpty = false ∧ StopReason.ofWireName? (trimWs sr.wireName) = some sr := by
+  cases sr <;> exact ⟨by decide, by decide⟩
+
+/-- **`decodeSessionPromptResult` round-trips `encodeSessionPromptResult` for any well-formed
+    `Outcome` and `WorkArtifact`**. -/
+theorem decodeSessionPromptResult_encodeSessionPromptResult (r : SessionPromptResult)
+    (ho : ∀ o, r.outcome = some o → o.ok = true)
+    (ha : ∀ a, r.artifact = some a → a.wf = true) :
+    decodeSessionPromptResult (encodeSessionPromptResult r) = .ok r := by
+  rcases r with ⟨sr, reason, outcome, artifact⟩
+  obtain ⟨hsrNe, hsrRt⟩ := trimWs_stopReason sr
+  cases reason <;> cases outcome <;> cases artifact
+  · have hsr : (encodeSessionPromptResult ⟨sr, none, none, none⟩).getObjVal? "stopReason" = .ok (Json.str sr.wireName) :=
+      mkObj_get _ ["stopReason"] rfl (by decide) (by simp)
+    have hr : (encodeSessionPromptResult ⟨sr, none, none, none⟩).getObjVal? "reason" = .error "property not found: reason" :=
+      mkObj_get_miss _ "reason" (by intro q hq; simp at hq; subst hq; simp)
+    have ho' : (encodeSessionPromptResult ⟨sr, none, none, none⟩).getObjVal? "outcome" = .error "property not found: outcome" :=
+      mkObj_get_miss _ "outcome" (by intro q hq; simp at hq; subst hq; simp)
+    have ha' : (encodeSessionPromptResult ⟨sr, none, none, none⟩).getObjVal? "artifact" = .error "property not found: artifact" :=
+      mkObj_get_miss _ "artifact" (by intro q hq; simp at hq; subst hq; simp)
+    simp [decodeSessionPromptResult, reqNonEmptyStr, hsr, hr, ho', ha', Json.getStr?, hsrNe, hsrRt,
+      bind, Except.bind, pure, Except.pure]
+  · rename_i a
+    have hart : decodeWorkArtifact (encodeWorkArtifact a) = .ok a := decodeWorkArtifact_encodeWorkArtifact a (ha a rfl)
+    obtain ⟨ma, hma⟩ : ∃ m, encodeWorkArtifact a = Json.obj m := ⟨_, rfl⟩
+    have hsr : (encodeSessionPromptResult ⟨sr, none, none, some a⟩).getObjVal? "stopReason" = .ok (Json.str sr.wireName) :=
+      mkObj_get _ ["stopReason", "artifact"] rfl (by decide) (by simp)
+    have hr : (encodeSessionPromptResult ⟨sr, none, none, some a⟩).getObjVal? "reason" = .error "property not found: reason" :=
+      mkObj_get_miss _ "reason" (by intro q hq; simp at hq; rcases hq with rfl | rfl <;> simp)
+    have ho' : (encodeSessionPromptResult ⟨sr, none, none, some a⟩).getObjVal? "outcome" = .error "property not found: outcome" :=
+      mkObj_get_miss _ "outcome" (by intro q hq; simp at hq; rcases hq with rfl | rfl <;> simp)
+    have ha' : (encodeSessionPromptResult ⟨sr, none, none, some a⟩).getObjVal? "artifact" = .ok (encodeWorkArtifact a) :=
+      mkObj_get _ ["stopReason", "artifact"] rfl (by decide) (by simp)
+    simp [decodeSessionPromptResult, reqNonEmptyStr, hsr, hr, ho', ha', hma, Json.getStr?, hsrNe, hsrRt,
+      bind, Except.bind, pure, Except.pure, Functor.map, Except.map]
+    rw [← hma, hart]
+  · rename_i o
+    have hod : LungSpec.Outcome.decode o.toJson = some o := LungSpec.Outcome.decode_toJson (ho o rfl)
+    obtain ⟨mo, hmo⟩ : ∃ m, o.toJson = Json.obj m := ⟨_, rfl⟩
+    have hsr : (encodeSessionPromptResult ⟨sr, none, some o, none⟩).getObjVal? "stopReason" = .ok (Json.str sr.wireName) :=
+      mkObj_get _ ["stopReason", "outcome"] rfl (by decide) (by simp)
+    have hr : (encodeSessionPromptResult ⟨sr, none, some o, none⟩).getObjVal? "reason" = .error "property not found: reason" :=
+      mkObj_get_miss _ "reason" (by intro q hq; simp at hq; rcases hq with rfl | rfl <;> simp)
+    have ho' : (encodeSessionPromptResult ⟨sr, none, some o, none⟩).getObjVal? "outcome" = .ok o.toJson :=
+      mkObj_get _ ["stopReason", "outcome"] rfl (by decide) (by simp)
+    have ha' : (encodeSessionPromptResult ⟨sr, none, some o, none⟩).getObjVal? "artifact" = .error "property not found: artifact" :=
+      mkObj_get_miss _ "artifact" (by intro q hq; simp at hq; rcases hq with rfl | rfl <;> simp)
+    simp [decodeSessionPromptResult, reqNonEmptyStr, hsr, hr, ho', ha', hmo, Json.getStr?, hsrNe, hsrRt,
+      bind, Except.bind, pure, Except.pure]
+    rw [← hmo, hod]
+  · rename_i o a
+    have hod : LungSpec.Outcome.decode o.toJson = some o := LungSpec.Outcome.decode_toJson (ho o rfl)
+    have hart : decodeWorkArtifact (encodeWorkArtifact a) = .ok a := decodeWorkArtifact_encodeWorkArtifact a (ha a rfl)
+    obtain ⟨mo, hmo⟩ : ∃ m, o.toJson = Json.obj m := ⟨_, rfl⟩
+    obtain ⟨ma, hma⟩ : ∃ m, encodeWorkArtifact a = Json.obj m := ⟨_, rfl⟩
+    have hsr : (encodeSessionPromptResult ⟨sr, none, some o, some a⟩).getObjVal? "stopReason" = .ok (Json.str sr.wireName) :=
+      mkObj_get _ ["stopReason", "outcome", "artifact"] rfl (by decide) (by simp)
+    have hr : (encodeSessionPromptResult ⟨sr, none, some o, some a⟩).getObjVal? "reason" = .error "property not found: reason" :=
+      mkObj_get_miss _ "reason" (by intro q hq; simp at hq; rcases hq with rfl | rfl | rfl <;> simp)
+    have ho' : (encodeSessionPromptResult ⟨sr, none, some o, some a⟩).getObjVal? "outcome" = .ok o.toJson :=
+      mkObj_get _ ["stopReason", "outcome", "artifact"] rfl (by decide) (by simp)
+    have ha' : (encodeSessionPromptResult ⟨sr, none, some o, some a⟩).getObjVal? "artifact" = .ok (encodeWorkArtifact a) :=
+      mkObj_get _ ["stopReason", "outcome", "artifact"] rfl (by decide) (by simp)
+    simp [decodeSessionPromptResult, reqNonEmptyStr, hsr, hr, ho', ha', hmo, hma, Json.getStr?, hsrNe, hsrRt,
+      bind, Except.bind, pure, Except.pure, Functor.map, Except.map]
+    rw [← hmo, hod]; dsimp only; rw [← hma, hart]
+  · rename_i msg
+    have hsr : (encodeSessionPromptResult ⟨sr, some msg, none, none⟩).getObjVal? "stopReason" = .ok (Json.str sr.wireName) :=
+      mkObj_get _ ["stopReason", "reason"] rfl (by decide) (by simp)
+    have hr : (encodeSessionPromptResult ⟨sr, some msg, none, none⟩).getObjVal? "reason" = .ok (Json.str msg) :=
+      mkObj_get _ ["stopReason", "reason"] rfl (by decide) (by simp)
+    have ho' : (encodeSessionPromptResult ⟨sr, some msg, none, none⟩).getObjVal? "outcome" = .error "property not found: outcome" :=
+      mkObj_get_miss _ "outcome" (by intro q hq; simp at hq; rcases hq with rfl | rfl <;> simp)
+    have ha' : (encodeSessionPromptResult ⟨sr, some msg, none, none⟩).getObjVal? "artifact" = .error "property not found: artifact" :=
+      mkObj_get_miss _ "artifact" (by intro q hq; simp at hq; rcases hq with rfl | rfl <;> simp)
+    simp [decodeSessionPromptResult, reqNonEmptyStr, hsr, hr, ho', ha', Json.getStr?, Except.toOption, hsrNe, hsrRt,
+      bind, Except.bind, pure, Except.pure]
+  · rename_i msg a
+    have hart : decodeWorkArtifact (encodeWorkArtifact a) = .ok a := decodeWorkArtifact_encodeWorkArtifact a (ha a rfl)
+    obtain ⟨ma, hma⟩ : ∃ m, encodeWorkArtifact a = Json.obj m := ⟨_, rfl⟩
+    have hsr : (encodeSessionPromptResult ⟨sr, some msg, none, some a⟩).getObjVal? "stopReason" = .ok (Json.str sr.wireName) :=
+      mkObj_get _ ["stopReason", "reason", "artifact"] rfl (by decide) (by simp)
+    have hr : (encodeSessionPromptResult ⟨sr, some msg, none, some a⟩).getObjVal? "reason" = .ok (Json.str msg) :=
+      mkObj_get _ ["stopReason", "reason", "artifact"] rfl (by decide) (by simp)
+    have ho' : (encodeSessionPromptResult ⟨sr, some msg, none, some a⟩).getObjVal? "outcome" = .error "property not found: outcome" :=
+      mkObj_get_miss _ "outcome" (by intro q hq; simp at hq; rcases hq with rfl | rfl | rfl <;> simp)
+    have ha' : (encodeSessionPromptResult ⟨sr, some msg, none, some a⟩).getObjVal? "artifact" = .ok (encodeWorkArtifact a) :=
+      mkObj_get _ ["stopReason", "reason", "artifact"] rfl (by decide) (by simp)
+    simp [decodeSessionPromptResult, reqNonEmptyStr, hsr, hr, ho', ha', hma, Json.getStr?, Except.toOption, hsrNe, hsrRt,
+      bind, Except.bind, pure, Except.pure, Functor.map, Except.map]
+    rw [← hma, hart]
+  · rename_i msg o
+    have hod : LungSpec.Outcome.decode o.toJson = some o := LungSpec.Outcome.decode_toJson (ho o rfl)
+    obtain ⟨mo, hmo⟩ : ∃ m, o.toJson = Json.obj m := ⟨_, rfl⟩
+    have hsr : (encodeSessionPromptResult ⟨sr, some msg, some o, none⟩).getObjVal? "stopReason" = .ok (Json.str sr.wireName) :=
+      mkObj_get _ ["stopReason", "reason", "outcome"] rfl (by decide) (by simp)
+    have hr : (encodeSessionPromptResult ⟨sr, some msg, some o, none⟩).getObjVal? "reason" = .ok (Json.str msg) :=
+      mkObj_get _ ["stopReason", "reason", "outcome"] rfl (by decide) (by simp)
+    have ho' : (encodeSessionPromptResult ⟨sr, some msg, some o, none⟩).getObjVal? "outcome" = .ok o.toJson :=
+      mkObj_get _ ["stopReason", "reason", "outcome"] rfl (by decide) (by simp)
+    have ha' : (encodeSessionPromptResult ⟨sr, some msg, some o, none⟩).getObjVal? "artifact" = .error "property not found: artifact" :=
+      mkObj_get_miss _ "artifact" (by intro q hq; simp at hq; rcases hq with rfl | rfl | rfl <;> simp)
+    simp [decodeSessionPromptResult, reqNonEmptyStr, hsr, hr, ho', ha', hmo, Json.getStr?, Except.toOption, hsrNe, hsrRt,
+      bind, Except.bind, pure, Except.pure]
+    rw [← hmo, hod]
+  · rename_i msg o a
+    have hod : LungSpec.Outcome.decode o.toJson = some o := LungSpec.Outcome.decode_toJson (ho o rfl)
+    have hart : decodeWorkArtifact (encodeWorkArtifact a) = .ok a := decodeWorkArtifact_encodeWorkArtifact a (ha a rfl)
+    obtain ⟨mo, hmo⟩ : ∃ m, o.toJson = Json.obj m := ⟨_, rfl⟩
+    obtain ⟨ma, hma⟩ : ∃ m, encodeWorkArtifact a = Json.obj m := ⟨_, rfl⟩
+    have hsr : (encodeSessionPromptResult ⟨sr, some msg, some o, some a⟩).getObjVal? "stopReason" = .ok (Json.str sr.wireName) :=
+      mkObj_get _ ["stopReason", "reason", "outcome", "artifact"] rfl (by decide) (by simp)
+    have hr : (encodeSessionPromptResult ⟨sr, some msg, some o, some a⟩).getObjVal? "reason" = .ok (Json.str msg) :=
+      mkObj_get _ ["stopReason", "reason", "outcome", "artifact"] rfl (by decide) (by simp)
+    have ho' : (encodeSessionPromptResult ⟨sr, some msg, some o, some a⟩).getObjVal? "outcome" = .ok o.toJson :=
+      mkObj_get _ ["stopReason", "reason", "outcome", "artifact"] rfl (by decide) (by simp)
+    have ha' : (encodeSessionPromptResult ⟨sr, some msg, some o, some a⟩).getObjVal? "artifact" = .ok (encodeWorkArtifact a) :=
+      mkObj_get _ ["stopReason", "reason", "outcome", "artifact"] rfl (by decide) (by simp)
+    simp [decodeSessionPromptResult, reqNonEmptyStr, hsr, hr, ho', ha', hmo, hma, Json.getStr?, Except.toOption, hsrNe, hsrRt,
+      bind, Except.bind, pure, Except.pure, Functor.map, Except.map]
+    rw [← hmo, hod]; dsimp only; rw [← hma, hart]
+
+theorem sessionPromptResultOfOutcome_outcome (o : VbmWork.Outcome) (cancelled : Bool)
+    (artifact : Option WorkArtifact) :
+    (sessionPromptResultOfOutcome o cancelled artifact).outcome = some o := by
+  unfold sessionPromptResultOfOutcome
+  split <;> rfl
+
+theorem sessionPromptResultOfOutcome_artifact (o : VbmWork.Outcome) (cancelled : Bool)
+    (artifact : Option WorkArtifact) :
+    (sessionPromptResultOfOutcome o cancelled artifact).artifact = artifact := by
+  unfold sessionPromptResultOfOutcome
+  split <;> rfl
+
+/-- **`sessionPromptResultOfOutcome` round-trips through `encodeSessionPromptResult` / `decodeSessionPromptResult`**
+    whenever `o.ok = true` and any attached `WorkArtifact` is well-formed. -/
+theorem sessionPromptResultOfOutcome_roundtrip (o : VbmWork.Outcome) (cancelled : Bool)
+    (artifact : Option WorkArtifact) (ho : o.ok = true)
+    (ha : ∀ a, artifact = some a → a.wf = true) :
+    decodeSessionPromptResult (encodeSessionPromptResult (sessionPromptResultOfOutcome o cancelled artifact)) =
+      .ok (sessionPromptResultOfOutcome o cancelled artifact) := by
+  apply decodeSessionPromptResult_encodeSessionPromptResult
+  · intro o' h
+    rw [sessionPromptResultOfOutcome_outcome] at h
+    cases h; exact ho
+  · intro a h
+    rw [sessionPromptResultOfOutcome_artifact] at h
+    exact ha a h
+
+-- Non-vacuity witnesses for `WorkArtifact.wf`, `decodeSessionPromptResult_encodeSessionPromptResult`, and `sessionPromptResultOfOutcome_roundtrip`
 example :
     let res : SessionPromptResult :=
       { stopReason := .endTurn
       , reason := some "completed"
       , outcome := some (.done [⟨"call-1", "ok"⟩])
-      , artifact := some { journalPath := "s1.journal", commitSha := some "deadbeef" }
+      , artifact := some { journalPath := "s1.journal", commitSha := some "deadbeef", patchPath := some "s1.patch" }
       }
     decodeSessionPromptResult (encodeSessionPromptResult res) = .ok res := by
+  decide
+
+example :
+    let art : WorkArtifact := { journalPath := "s1.journal", commitSha := some "deadbeef" }
+    art.wf = true ∧
+      decodeSessionPromptResult (encodeSessionPromptResult (sessionPromptResultOfOutcome (.done []) false (some art))) =
+        .ok { stopReason := .endTurn, reason := none, outcome := some (.done []), artifact := some art } := by
   decide
 
 -- Malformed outcome in SessionPromptResult fails closed

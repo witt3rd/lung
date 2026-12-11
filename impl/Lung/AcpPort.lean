@@ -163,7 +163,8 @@ def handleLine (handlers : AcpHandlers) (stRef : IO.Ref ServerState)
           | some cur => cur.cancelled
           | none => false
         let cancelled := turnRes.cancelled || latestCancelled
-        let artifact := turnRes.artifact.or (some { journalPath := sess'.journalPath })
+        let fallbackArt := if (trimWs sess'.journalPath).isEmpty then none else some { journalPath := sess'.journalPath }
+        let artifact := turnRes.artifact.or fallbackArt
         let result := sessionPromptResultOfOutcome turnRes.outcome cancelled artifact
         emitResponse out (okResponse req.id (encodeSessionPromptResult result))
   | .sessionCancel p =>
@@ -232,7 +233,7 @@ def selfTest : IO UInt32 := do
           emitUpdate (.turnEnd .answered none)
           pure (.ok
             { outcome := .done [⟨"call-1", "ok"⟩]
-            , artifact := some { journalPath := sess.journalPath, commitSha := some "deadbeef" }
+            , artifact := some { journalPath := sess.journalPath, commitSha := some "deadbeef", patchPath := some "/tmp/acp-s2.patch" }
             })
         else
           emitUpdate (.agentMessageChunk s!"turn{sess.turn}:{prompt}")
@@ -463,7 +464,7 @@ def selfTest : IO UInt32 := do
     | some resJ =>
       match decodeSessionPromptResult resJ with
       | .ok pr =>
-        let expectedArt : WorkArtifact := { journalPath := "/tmp/acp-s2.journal", commitSha := some "deadbeef" }
+        let expectedArt : WorkArtifact := { journalPath := "/tmp/acp-s2.journal", commitSha := some "deadbeef", patchPath := some "/tmp/acp-s2.patch" }
         unless pr.stopReason == .endTurn && pr.outcome == some (.done [⟨"call-1", "ok"⟩]) && pr.artifact == some expectedArt do
           note s!"unexpected result for id=12: {repr pr}"
       | .error ref => note s!"decodeSessionPromptResult id=12 failed: {ref.message}"
