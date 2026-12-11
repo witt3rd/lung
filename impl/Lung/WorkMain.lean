@@ -24,6 +24,7 @@ import LungSpec.ProviderReaders
 import Lung.ProviderConfig
 import Lung.HostProfileDb
 import Lung.ScopePreflight
+import LungSpec.PlanWaveSubmit
 
 /-! # `lung-work`: the pool's supervised worker, as a program (decision 0043, slices 4 and 5)
 
@@ -365,9 +366,45 @@ def run (c : Ctx) : IO UInt32 := do
     let err ← IO.ofExcept errTask.get
     IO.FS.writeFile (WorkSteps.scratchPath scratch "orch-report.json") out
     IO.FS.writeFile (WorkSteps.scratchPath scratch "orch.err") err
-    let report := WorkRun.reportOf out
-    let landed := WorkRun.landedOf report
+    let mut report := WorkRun.reportOf out
+    let mut landed := WorkRun.landedOf report
     say c s!"ORCH {c.id}: exit {code} in {((← nowMs) - t1) / 1000}s, landed {landed}"
+    if PlanWaveSubmit.isPlanWaveTaskKind (WorkSteps.strKey c.item "task_kind") then
+      if let some rep := report then
+        let relPath := PlanWaveSubmit.resolvePlanFilePath c.id (WorkSteps.strKey c.item "files")
+        let planPath := s!"{work}/{relPath}"
+        let submitRes : Except PlanWaveSubmit.PlanWaveRefusal (Json × StewardPlanSubmit.PlanSubmitResult) ←
+          if !landed then
+            pure (.error (.invalidJson "not landed"))
+          else
+            match ← readOpt planPath with
+            | none => pure (.error (.invalidJson s!"missing plan file {planPath}"))
+            | some raw =>
+              let dInitId := (WorkSteps.strKey c.item "item_id").getD ""
+              let dInitSlug := (WorkSteps.strKey c.item "initiative").getD ""
+              let dProjId := (WorkSteps.strKey c.item "project_id").getD ""
+              match PlanWaveSubmit.parseAndBuildSubmitCall dInitId dInitSlug dProjId project raw with
+              | .error r => pure (.error r)
+              | .ok (planJson, call) =>
+                let connRes ← if c.profPath.isEmpty then Lung.PoolQueue.connFromEnvOnly else Lung.PoolQueue.connFromProfile c.profPath
+                match connRes with
+                | .error e => pure (.error (.dbSubmitFailed e))
+                | .ok conn =>
+                  match ← Lung.PoolQueue.run conn StewardPlanSubmit.submitPlanSql (StewardPlanSubmit.submitPlanVars call) with
+                  | .error e => pure (.error (.dbSubmitFailed e.message))
+                  | .ok rawRes =>
+                    match StewardPlanSubmit.decodePlanSubmitResult rawRes with
+                    | .error r => pure (.error (.dbSubmitFailed r.message))
+                    | .ok res => pure (.ok (planJson, res))
+        let disp := PlanWaveSubmit.decidePlanWaveEnd landed rep submitRes
+        report := some disp.report
+        landed := WorkRun.landedOf report
+        match disp with
+        | .notLanded _ => pure ()
+        | .submitted _ res =>
+          say c s!"plan_wave {c.id}: submitted {res.itemsSubmitted} item(s) ({res.itemsInserted} inserted, {res.depsInserted} deps) to public.lung_steward_submit_plan"
+        | .failedClosed _ refusal =>
+          say c s!"plan_wave {c.id}: direct-DB submit failed closed: {refusal.message}"
     if let some (ep, tok, mk) := mintedBroker then
       if let some rev := BrokerMint.endRevokes mk (WorkSteps.brokerRevokeReason landed code.toNat) then
         match ← Lung.ScopePreflight.revokeKey ep tok rev with
