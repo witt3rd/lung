@@ -286,17 +286,42 @@ def ls(path: str = ".") -> str:
     return note + (_head("\n".join(names), "entries") if names else "(empty)")
 
 
-def sh(cmd: str, timeout: int | None = None, cwd: str | None = None) -> str:
-    """Run a shell command (bash -c). Returns the exit status and the *tail* of the combined output
-    (the full output is spilled to a file when long). A command over `timeout` seconds, when one is given, is killed; the strike's own timeout bounds every call."""
+def _clamp_cmd_timeout(cmd_timeout: float | int | None, remaining_round_budget: float | int | None) -> float | int | None:
+    """Clamp `cmd_timeout` to at most `remaining_round_budget` (mirrors `LungSpec.RunLimits.clampCmdTimeoutOpt`)."""
+    if remaining_round_budget is None:
+        return cmd_timeout
+    budget = max(0, remaining_round_budget)
+    if cmd_timeout is None:
+        return budget
+    return min(max(0, cmd_timeout), budget)
+
+
+def _active_round_budget() -> float | None:
+    """Remaining round budget from `LUNG_ROUND_BUDGET_S` when set, else None."""
+    raw = os.environ.get("LUNG_ROUND_BUDGET_S", "").strip()
+    if not raw:
+        return None
     try:
-        r = subprocess.run(["bash", "-c", cmd], capture_output=True, text=True, timeout=timeout, cwd=cwd)
+        return max(0.0, float(raw))
+    except ValueError:
+        return None
+
+
+def sh(cmd: str, timeout: float | int | None = None, cwd: str | None = None,
+       remaining_round_budget: float | int | None = None) -> str:
+    """Run a shell command (bash -c). Returns the exit status and the *tail* of the combined output
+    (the full output is spilled to a file when long). A command over `timeout` seconds, when one is given,
+    is killed, and `timeout` is hard-clamped to at most `remaining_round_budget` (and any active round budget)."""
+    budget = _clamp_cmd_timeout(remaining_round_budget, _active_round_budget())
+    effective_timeout = _clamp_cmd_timeout(timeout, budget)
+    try:
+        r = subprocess.run(["bash", "-c", cmd], capture_output=True, text=True, timeout=effective_timeout, cwd=cwd)
         out = (r.stdout or "") + (r.stderr or "")
         code = r.returncode
     except subprocess.TimeoutExpired as e:
         raw = e.stdout or b""
         raw = raw.decode("utf-8", "replace") if isinstance(raw, (bytes, bytearray)) else raw
-        return _tail(raw, "output") + f"\n[killed: still running after {timeout}s]"
+        return _tail(raw, "output") + f"\n[killed: still running after {effective_timeout}s]"
     body = _tail(out.rstrip("\n"), "output")
     return f"[exit {code}]\n{body}" if code != 0 else (body if body else "[exit 0]")
 
@@ -320,7 +345,12 @@ def _par_call(call: Any) -> str:
         raise ValueError(f"par runs only {', '.join(PAR_ALLOWED)}, not {name!r}: a write could conflict with a sibling call")
     if name == "sh":
         cmd = kw.get("cmd", args[0] if args else None)
-        return sh(cmd, timeout=kw.get("timeout", args[1] if len(args) > 1 else None), cwd=kw.get("cwd", args[2] if len(args) > 2 else None))
+        return sh(
+            cmd,
+            timeout=kw.get("timeout", args[1] if len(args) > 1 else None),
+            cwd=kw.get("cwd", args[2] if len(args) > 2 else None),
+            remaining_round_budget=kw.get("remaining_round_budget", args[3] if len(args) > 3 else None),
+        )
     return HELPERS[name](*args, **kw)
 
 
@@ -582,6 +612,25 @@ def _self_test() -> int:
         assert "2" in _strike(f"read({str(f)!r})")["value"]
         assert not _strike(f"edit({str(f)!r}, 'zzz', 'y')")["ok"]
         assert "exit 3" in _strike("sh('exit 3')")["value"]
+        # cmd_timeout <= remaining_round_budget clamp (mirrors LungSpec.RunLimits.clampCmdTimeoutOpt)
+        assert _clamp_cmd_timeout(120, 30) == 30
+        assert _clamp_cmd_timeout(10, 30) == 10
+        assert _clamp_cmd_timeout(None, 30) == 30
+        assert _clamp_cmd_timeout(10, 0) == 0
+        assert _clamp_cmd_timeout(120, None) == 120
+        assert _clamp_cmd_timeout(None, None) is None
+        clamped = _strike("sh('sleep 5', timeout=10, remaining_round_budget=0.2)")["value"]
+        assert "killed: still running after 0.2s" in clamped, clamped
+        clamped_none = _strike("sh('sleep 5', remaining_round_budget=0.2)")["value"]
+        assert "killed: still running after 0.2s" in clamped_none, clamped_none
+        clamped_zero = _strike("sh('sleep 1', timeout=10, remaining_round_budget=0)")["value"]
+        assert "killed: still running after 0s" in clamped_zero, clamped_zero
+        os.environ["LUNG_ROUND_BUDGET_S"] = "0.2"
+        try:
+            clamped_env = _strike("sh('sleep 5', timeout=10)")["value"]
+            assert "killed: still running after 0.2s" in clamped_env, clamped_env
+        finally:
+            os.environ.pop("LUNG_ROUND_BUDGET_S", None)
         EXCERPT_BYTES = 65536
         not_big = _strike("sh('seq 1 5000')")["value"]
         assert "truncated" not in not_big and "5000" in not_big, not_big[:200]
