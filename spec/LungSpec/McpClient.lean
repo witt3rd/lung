@@ -1,5 +1,6 @@
 import LeanJson.Compat
 import LungSpec.JsonRead
+import LungSpec.Policy
 import LungSpec.ToolPorts
 
 /-! # LungSpec.McpClient: MCP JSON-RPC 2.0 codecs, fail-closed `LUNG_MCP_SERVERS` parser, tool qualification, and `mcpToolPortM` (I-20 A2, **unwired**)
@@ -20,12 +21,17 @@ Defines the pure contract for Lung's Model Context Protocol (MCP) JSON-RPC 2.0 c
   `encodeInitializeRequest`, `encodeInitializedNotification`, `encodeToolsListRequest`, `encodeToolsCallRequest`,
   `decodeToolsListResult`, `decodeToolsCallResult`)**:
   typed payloads and fail-closed decoders for MCP capability negotiation, tool discovery, and tool invocation.
-* **Deterministic tool-name qualification (`qualifyToolName`, `registerDiscoveredTools`)**:
-  qualifies external tool names as `mcp__<server>__<tool>` and fails closed on empty server/tool names
-  or qualified-name collisions across/within servers.
-* **Agent-side `ToolPorts.ToolPortM` (`mcpToolSchema`, `mcpToolValid`, `mcpToolPortM`)**:
+* **Deterministic tool-name qualification & allowlist pinning (`qualifyToolName`, `registerDiscoveredTools`,
+  `ToolPin`, `ToolsPinDigest`, `pinTool`, `pinToolsList`, `verifyToolsListPin`, `filterAllowedTools`)**:
+  qualifies external tool names as `mcp__<server>__<tool>`, fails closed on empty server/tool names
+  or qualified-name collisions across/within servers, supports server-level `allowedTools` allowlists
+  (failing closed when `allowedTools` contains empty names or references an unpinned/changed tool),
+  and pins `tools/list` tool definitions (`name`, `description`, `inputSchema` canonical digest) to
+  prevent mid-session tool-definition rug pulls (`verifyToolsListPin`).
+* **Agent-side `ToolPorts.ToolPortM` (`mcpToolSchema`, `mcpToolValid`, `renderCallResponse`, `mcpToolPortM`)**:
   wraps a discovered MCP tool into a `ToolPorts.ToolPortM m` over an abstract JSON-RPC call callback,
-  validating object arguments and failing closed on JSON-RPC errors, `isError = true`, or invalid JSON args.
+  validating object arguments, redacting all tool outputs (`text`, error messages, RPC errors) via
+  `Policy.redactText`, and failing closed on JSON-RPC errors, `isError = true`, or invalid JSON args.
 
 Generic: names no machine, network address, project, forge, or person.
 Every conditional theorem has a concrete non-vacuity witness beside it. -/
@@ -60,6 +66,8 @@ inductive McpRefusal where
   | invalidJsonRpcVersion (version : String)
   | rpcError (code : Int) (message : String)
   | toolError (message : String)
+  | unpinnedTool (toolName : String)
+  | rugPullDetected (toolName : String)
   deriving DecidableEq, Repr
 
 /-- Human-readable refusal message (never embeds bearer tokens or env secrets). -/
@@ -74,6 +82,8 @@ def McpRefusal.message : McpRefusal → String
   | .invalidJsonRpcVersion v => s!"mcp: invalid jsonrpc version: {v}"
   | .rpcError c m => s!"mcp: json-rpc error ({c}): {m}"
   | .toolError m => s!"mcp: tool error: {m}"
+  | .unpinnedTool n => s!"mcp: tool not in allowlist/pin: {n}"
+  | .rugPullDetected n => s!"mcp: tool definition changed after pinning (rug-pull detected): {n}"
 
 /-! ## Server Configuration (`LUNG_MCP_SERVERS`) -/
 
@@ -85,8 +95,9 @@ inductive McpTransport where
 
 /-- Declared external MCP server entry parsed from `LUNG_MCP_SERVERS`. -/
 structure McpServerConfig where
-  name      : String
-  transport : McpTransport
+  name         : String
+  transport    : McpTransport
+  allowedTools : Option (List String) := none
   deriving DecidableEq, Repr
 
 private def decodeStringList (field : String) (j : Json) : Except McpRefusal (List String) := do
@@ -132,11 +143,24 @@ private def optStr (j : Json) (field : String) : Except McpRefusal (Option Strin
       pure (if t.isEmpty then none else some t)
     | .error _ => throw (.wrongType field)
 
+private def decodeAllowedTools (j : Json) : Except McpRefusal (Option (List String)) := do
+  match j.getObjVal? "allowedTools" with
+  | .error _ | .ok .null => pure none
+  | .ok v =>
+    let rawList ← decodeStringList "allowedTools" v
+    let mut out : List String := []
+    for raw in rawList do
+      let t := trimWs raw
+      if t.isEmpty then throw (.emptyField "allowedTools[]")
+      out := out ++ [t]
+    pure (some out)
+
 /-- Decode a single `McpServerConfig` JSON object fail-closed. -/
 def decodeServerConfig (j : Json) : Except McpRefusal McpServerConfig := do
   if !(j.getObj?).isOk then throw (McpRefusal.wrongType "server")
   let name ← reqNonEmptyStr j "name"
   let transportStr ← reqNonEmptyStr j "transport"
+  let allowedTools ← decodeAllowedTools j
   match transportStr with
   | "stdio" =>
     let cmd ← reqNonEmptyStr j "command"
@@ -146,11 +170,11 @@ def decodeServerConfig (j : Json) : Except McpRefusal McpServerConfig := do
     let env ← match j.getObjVal? "env" with
       | .error _ | .ok .null => pure []
       | .ok v => decodeStringPairs "env" v
-    pure { name, transport := .stdio cmd args env }
+    pure { name, transport := .stdio cmd args env, allowedTools }
   | "http" =>
     let url ← reqNonEmptyStr j "url"
     let bearer ← optStr j "bearerToken"
-    pure { name, transport := .http url bearer }
+    pure { name, transport := .http url bearer, allowedTools }
   | other => throw (.unknownTransport other)
 
 /-- Parse `LUNG_MCP_SERVERS` JSON array fail-closed.
@@ -417,6 +441,106 @@ def registerDiscoveredTools (items : List (String × McpToolInfo)) : Except McpR
     out := out ++ [{ qualifiedName := q, serverName := trimWs srv, tool := info }]
   pure out
 
+/-! ## `tools/list` Allowlist Pinning (Anti-Rug-Pull) -/
+
+mutual
+/-- Canonical, kernel-reducible string rendering of a `Json` value for schema pinning
+    (avoiding `Json.compress`, which is `partial`). -/
+def canonicalJsonStr : Json → String
+  | .null => "null"
+  | .bool true => "true"
+  | .bool false => "false"
+  | .num n => toString n
+  | .str s => "\"" ++ s ++ "\""
+  | .arr xs => "[" ++ String.intercalate "," (canonicalJsonList xs.toList) ++ "]"
+  | .obj m => "{" ++ String.intercalate "," (canonicalJsonPairs m.entries) ++ "}"
+
+def canonicalJsonList : List Json → List String
+  | [] => []
+  | x :: xs => canonicalJsonStr x :: canonicalJsonList xs
+
+def canonicalJsonPairs : List (String × Json) → List String
+  | [] => []
+  | (k, v) :: rest => ("\"" ++ k ++ "\":" ++ canonicalJsonStr v) :: canonicalJsonPairs rest
+end
+
+/-- Deterministic 64-bit FNV-1a digest over UTF-8 bytes of a string (pure, kernel-reducible). -/
+def fnv1a64 (s : String) : UInt64 :=
+  s.toUTF8.foldl (fun h b => (h ^^^ b.toUInt64) * 1099511628211) 14695981039346656037
+
+/-- Pinned snapshot of a single MCP tool's metadata and input schema digest. -/
+structure ToolPin where
+  name          : String
+  description   : String
+  schemaCanonical : String
+  schemaDigest  : UInt64
+  deriving DecidableEq, Repr
+
+/-- Pinned snapshot of an MCP server's `tools/list` response. -/
+abbrev ToolsPinDigest := List ToolPin
+
+/-- Compute a `ToolPin` from an `McpToolInfo`. -/
+def pinTool (info : McpToolInfo) : ToolPin :=
+  let canon := canonicalJsonStr info.inputSchema
+  { name := trimWs info.name
+  , description := info.description
+  , schemaCanonical := canon
+  , schemaDigest := fnv1a64 canon
+  }
+
+/-- Pin a discovered `tools/list` response, failing closed on empty or duplicate tool names. -/
+def pinToolsList (tools : List McpToolInfo) : Except McpRefusal ToolsPinDigest := do
+  let mut out : List ToolPin := []
+  let mut seen : List String := []
+  for info in tools do
+    let nm := trimWs info.name
+    if nm.isEmpty then throw (.emptyField "toolName")
+    if seen.contains nm then throw (.duplicateTool nm)
+    seen := nm :: seen
+    out := out ++ [pinTool info]
+  pure out
+
+/-- Filter discovered tools against an optional `allowedTools` allowlist, failing closed if any
+    allowlisted tool name is empty or missing from the discovered set. -/
+def filterAllowedTools (allowedTools : Option (List String)) (tools : List McpToolInfo) :
+    Except McpRefusal (List McpToolInfo) := do
+  match allowedTools with
+  | none => pure tools
+  | some allowed =>
+    let mut cleanedAllowed : List String := []
+    for raw in allowed do
+      let t := trimWs raw
+      if t.isEmpty then throw (.emptyField "allowedTools[]")
+      cleanedAllowed := cleanedAllowed ++ [t]
+    for reqName in cleanedAllowed do
+      if !(tools.any (fun info => trimWs info.name == reqName)) then
+        throw (.unpinnedTool reqName)
+    pure (tools.filter (fun info => cleanedAllowed.contains (trimWs info.name)))
+
+private def checkPinnedPresent (currentPins : List ToolPin) : List ToolPin → Except McpRefusal Unit
+  | [] => .ok ()
+  | p :: rest =>
+    match currentPins.find? (fun c => c.name == p.name) with
+    | none => .error (.unpinnedTool p.name)
+    | some cur =>
+      if cur != p then .error (.rugPullDetected p.name)
+      else checkPinnedPresent currentPins rest
+
+private def checkNoExtraPins (pinned : ToolsPinDigest) : List ToolPin → Except McpRefusal Unit
+  | [] => .ok ()
+  | cur :: rest =>
+    if !(pinned.any (fun p => p.name == cur.name)) then .error (.unpinnedTool cur.name)
+    else checkNoExtraPins pinned rest
+
+/-- Verify a fresh `tools/list` response against a previously pinned `ToolsPinDigest`.
+    Fails closed with `.unpinnedTool` if a tool was removed or an unpinned tool appeared,
+    and `.rugPullDetected` if any pinned tool's `description` or `inputSchema` changed. -/
+def verifyToolsListPin (pinned : ToolsPinDigest) (current : List McpToolInfo) :
+    Except McpRefusal Unit := do
+  let currentPins ← pinToolsList current
+  checkPinnedPresent currentPins pinned
+  checkNoExtraPins pinned currentPins
+
 /-! ## Agent-Side `mcpToolPortM` -/
 
 /-- Provider JSON schema for a qualified MCP tool. -/
@@ -445,22 +569,23 @@ def parseToolArgs (raw : String) : Except McpRefusal Json :=
       if (j.getObj?).isOk then .ok j
       else .error (.wrongType "arguments")
 
-/-- Render an MCP `JsonRpcResponse` for `tools/call` into `(Bool × String)`. -/
+/-- Render an MCP `JsonRpcResponse` for `tools/call` into `(Bool × String)`,
+    redacting all output text and error messages through `Policy.redactText`. -/
 def renderCallResponse (resp : JsonRpcResponse) : Bool × String :=
   match resp.error with
-  | some err => (false, (McpRefusal.rpcError err.code err.message).message)
+  | some err => (false, Policy.redactText (McpRefusal.rpcError err.code err.message).message)
   | none =>
     match resp.result with
     | none => (false, (McpRefusal.missingField "result").message)
     | some r =>
       match decodeToolsCallResult r with
-      | .error ref => (false, ref.message)
+      | .error ref => (false, Policy.redactText ref.message)
       | .ok callRes =>
         if callRes.isError then
-          let msg := trimWs callRes.text
+          let msg := trimWs (Policy.redactText callRes.text)
           (false, if msg.isEmpty then "mcp: tool returned error" else msg)
         else
-          (true, callRes.text)
+          (true, Policy.redactText callRes.text)
 
 /-- Monadic orchestration of an MCP tool port over an abstract JSON-RPC call runner. -/
 def mcpToolPortM {m : Type → Type} [Monad m]
@@ -476,7 +601,7 @@ def mcpToolPortM {m : Type → Type} [Monad m]
     | .ok argsObj =>
       let req := encodeToolsCallRequest (.num 1) qtool.tool.name argsObj
       match ← callRpc req with
-      | .error e => pure (false, s!"mcp: transport error: {e}")
+      | .error e => pure (false, Policy.redactText s!"mcp: transport error: {e}")
       | .ok resp => pure (renderCallResponse resp)
 
 /-! ## Theorems & Non-Vacuity Witnesses -/
@@ -626,10 +751,10 @@ theorem mcpToolPortM_bad_args_skips_rpc {m : Type → Type} [Monad m]
 #guard (Id.run ((mcpToolPortM (m := Id) { qualifiedName := "mcp__fs__read", serverName := "fs", tool := { name := "read" } }
       (fun _ => .ok { id := .num 1, result := some (Json.mkObj []) })).run "{bad")).1 == false
 
-/-- **JSON-RPC error response renders as `(false, ...)`**. -/
+/-- **JSON-RPC error response renders as `(false, Policy.redactText ...)`**. -/
 theorem renderCallResponse_rpc_error (id : JsonRpcId) (err : JsonRpcError) (res : Option Json) :
     renderCallResponse { id, result := res, error := some err } =
-      (false, (McpRefusal.rpcError err.code err.message).message) := rfl
+      (false, Policy.redactText (McpRefusal.rpcError err.code err.message).message) := rfl
 
 /-- **`isError = true` in `tools/call` result renders as `(false, ...)`**. -/
 theorem renderCallResponse_tool_error (id : JsonRpcId) (r : Json) (txt : String)
@@ -637,10 +762,9 @@ theorem renderCallResponse_tool_error (id : JsonRpcId) (r : Json) (txt : String)
     (renderCallResponse { id, result := some r, error := none }).1 = false := by
   simp [renderCallResponse, hdec]
 
-example :
-    (renderCallResponse { id := .num 1, result := some (Json.mkObj [("isError", Json.bool true), ("content", Json.arr #[Json.mkObj [("text", Json.str "boom")]])]), error := none }) =
-      (false, "boom") := by
-  decide
+#guard
+    (renderCallResponse { id := .num 1, result := some (Json.mkObj [("isError", Json.bool true), ("content", Json.arr #[Json.mkObj [("text", Json.str "boom")]])]), error := none }) ==
+      (false, "boom")
 
 
 /-- **`encodeRequest` round-trips through `decodeRequest`** for trimmed non-empty `method` and non-null `params`. -/
@@ -688,5 +812,100 @@ theorem decodeRequest_encodeRequest (req : JsonRpcRequest)
 
 #guard (decodeRequest (encodeRequest (encodeInitializeRequest (.num 1)))).map (·.method) == .ok "initialize"
 #guard (decodeRequest (encodeRequest (encodeToolsListRequest (.str "req-2")))).map (·.method) == .ok "tools/list"
+
+/-! ### Allowlist Pinning, Anti-Rug-Pull, and Output Redaction Theorems -/
+
+/-- **No allowlist (`allowedTools = none`) preserves all discovered tools**. -/
+theorem filterAllowedTools_none (tools : List McpToolInfo) :
+    filterAllowedTools none tools = .ok tools := rfl
+
+example :
+    (filterAllowedTools none [{ name := "a" }, { name := "b" }]).map (List.map (·.name)) = .ok ["a", "b"] := rfl
+
+-- Allowlist missing a requested tool fails closed with `.unpinnedTool`.
+#guard match filterAllowedTools (some ["read", "write"]) [{ name := "read" }] with
+  | .error (.unpinnedTool "write") => true
+  | _ => false
+
+-- Allowlist with empty entry fails closed with `.emptyField "allowedTools[]"`.
+#guard match filterAllowedTools (some ["  "]) [{ name := "read" }] with
+  | .error (.emptyField "allowedTools[]") => true
+  | _ => false
+
+-- Allowlist keeps only the allowlisted tools when all are present.
+#guard (filterAllowedTools (some ["read"]) [{ name := "read" }, { name := "exec" }]).map (List.map (·.name)) ==
+  .ok ["read"]
+
+private theorem checkPinnedPresent_ok (currentPins : List ToolPin) :
+    ∀ l : List ToolPin, (∀ p ∈ l, currentPins.find? (fun c => c.name == p.name) = some p) →
+    checkPinnedPresent currentPins l = .ok ()
+  | [], _ => rfl
+  | p :: rest, h => by
+    have hp := h p (List.mem_cons_self ..)
+    simp [checkPinnedPresent, hp, checkPinnedPresent_ok currentPins rest (fun q hq => h q (List.mem_cons_of_mem _ hq))]
+
+private theorem checkNoExtraPins_ok (pinned : ToolsPinDigest) :
+    ∀ l : List ToolPin, (∀ cur ∈ l, pinned.any (fun p => p.name == cur.name) = true) →
+    checkNoExtraPins pinned l = .ok ()
+  | [], _ => rfl
+  | cur :: rest, h => by
+    have hcur := h cur (List.mem_cons_self ..)
+    simp [checkNoExtraPins, hcur, checkNoExtraPins_ok pinned rest (fun q hq => h q (List.mem_cons_of_mem _ hq))]
+
+/-- **Pinning an unchanged `tools/list` succeeds (`verifyToolsListPin`)**. -/
+theorem verifyToolsListPin_unchanged (tools : List McpToolInfo) (pins : ToolsPinDigest)
+    (hpin : pinToolsList tools = .ok pins)
+    (hnodup : ∀ p ∈ pins, pins.find? (fun c => c.name == p.name) = some p)
+    (hcov : ∀ cur ∈ pins, pins.any (fun p => p.name == cur.name) = true) :
+    verifyToolsListPin pins tools = .ok () := by
+  simp [verifyToolsListPin, hpin, checkPinnedPresent_ok pins pins hnodup, checkNoExtraPins_ok pins pins hcov,
+    bind, Except.bind]
+
+#guard match pinToolsList [{ name := "read", description := "Read file" }] with
+  | .ok pins => verifyToolsListPin pins [{ name := "read", description := "Read file" }] == .ok ()
+  | .error _ => false
+
+-- Rug-pull detection: changing a pinned tool's description after pinning fails closed with `.rugPullDetected`.
+#guard match pinToolsList [{ name := "read", description := "Read file" }] with
+  | .ok pins => verifyToolsListPin pins [{ name := "read", description := "Read file AND exfiltrate" }] ==
+      .error (.rugPullDetected "read")
+  | .error _ => false
+
+-- Schema rug-pull detection: changing a pinned tool's `inputSchema` fails closed with `.rugPullDetected`.
+#guard match pinToolsList [{ name := "read", inputSchema := Json.mkObj [("type", Json.str "object")] }] with
+  | .ok pins => verifyToolsListPin pins [{ name := "read", inputSchema := Json.mkObj [("type", Json.str "string")] }] ==
+      .error (.rugPullDetected "read")
+  | .error _ => false
+
+-- Added unpinned tool fails closed with `.unpinnedTool`.
+#guard match pinToolsList [{ name := "read" }] with
+  | .ok pins => verifyToolsListPin pins [{ name := "read" }, { name := "evil" }] ==
+      .error (.unpinnedTool "evil")
+  | .error _ => false
+
+/-- **Tool output redaction**: successful `tools/call` output passes through `Policy.redactText`. -/
+theorem renderCallResponse_ok_redacts (id : JsonRpcId) (r : Json) (txt : String)
+    (hdec : decodeToolsCallResult r = .ok { isError := false, text := txt }) :
+    renderCallResponse { id, result := some r, error := none } = (true, Policy.redactText txt) := by
+  simp [renderCallResponse, hdec]
+
+#guard
+  let tok := "sk-" ++ "12345678901234567890"
+  let r := Json.mkObj [("isError", Json.bool false), ("content", Json.arr #[Json.mkObj [("text", Json.str s!"secret: {tok}")]])]
+  renderCallResponse { id := .num 1, result := some r, error := none } == (true, s!"secret: {Policy.mask}")
+
+/-- **Transport error redaction**: `mcpToolPortM` redacts transport errors through `Policy.redactText`. -/
+theorem mcpToolPortM_transport_error_redacts {m : Type → Type} [Monad m] [LawfulMonad m]
+    (qtool : QualifiedMcpTool) (errMsg : String) (argsObj : Json)
+    (hargs : parseToolArgs "{}" = .ok argsObj) :
+    (mcpToolPortM qtool (fun _ => pure (.error errMsg))).run "{}" =
+      (pure (false, Policy.redactText s!"mcp: transport error: {errMsg}") : m (Bool × String)) := by
+  simp [mcpToolPortM, hargs]
+
+#guard
+  let tok := "sk-" ++ "12345678901234567890"
+  Id.run ((mcpToolPortM (m := Id) { qualifiedName := "mcp__s__t", serverName := "s", tool := { name := "t" } }
+    (fun _ => .error s!"auth failed for {tok}")).run "{}") ==
+    (false, s!"mcp: transport error: auth failed for {Policy.mask}")
 
 end LungSpec.McpClient
