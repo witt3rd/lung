@@ -1,0 +1,32 @@
+{
+  "initiative_id": "0e560a11-605e-422b-966f-5dd0d6da4344",
+  "initiative_slug": "I-26",
+  "assessment": {
+    "current_state": "Item i26-d5-mcp-allowlist-redact-port-retry (Goal P1, project 00000000-0000-7000-8000-000000000001) blocked with runFailed after retry because it bundled two distinct files across Lean impl and bash process-boundary tests (impl/Lung/McpPort.lean and scripts/test_mcp.sh) into one multi-file item. On main, spec/LungSpec/McpClient.lean already defines McpServerConfig.allowedTools, filterAllowedTools, pinToolsList, verifyToolsListPin, and Policy.redactText redaction in renderCallResponse/mcpToolPortM, while impl/Lung/McpPort.lean does not yet enforce allowedTools filtering or tools/list pin verification and scripts/test_mcp.sh does not yet test allowlist pinning, rug-pull refusal, or output redaction.",
+    "rationale": "Per AGENTS.md (small focused diffs) and 0042 dep pruning, decompose i26-d5-mcp-allowlist-redact-port-retry into two strictly single-file items executed sequentially: part-1 wires filterAllowedTools, pinToolsList/verifyToolsListPin anti-rug-pull checks, and Policy.redactText output-redaction selfTest cases into impl/Lung/McpPort.lean; part-2 adds offline process-boundary conformance tests for allowlist pinning, rug-pull refusal, and output redaction to scripts/test_mcp.sh.",
+    "priorities": "P0: i26-d5-mcp-allowlist-redact-port-retry-part-1 (impl/Lung/McpPort.lean) followed by i26-d5-mcp-allowlist-redact-port-retry-part-2 (scripts/test_mcp.sh, depending on part-1).",
+    "risks": "Worker sandboxes are offline; both parts are offline-verifiable via lake build, lung-check Lung.McpPort, scripts/test_mcp.sh, and scripts/tier1.sh with zero warnings."
+  },
+  "items": [
+    {
+      "slug": "i26-d5-mcp-allowlist-redact-port-retry-part-1",
+      "title": "D5 (I-26, P1): wire allowedTools filtering, tools/list pin verification (anti-rug-pull), and Policy.redactText selfTest coverage into impl/Lung/McpPort.lean",
+      "files": [
+        "impl/Lung/McpPort.lean"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i26-d5-mcp-allowlist-redact-port-retry-part-2",
+      "title": "D5 (I-26, P1): add offline allowlist pinning, rug-pull refusal, and Policy.redactText output-redaction tests to scripts/test_mcp.sh",
+      "files": [
+        "scripts/test_mcp.sh"
+      ],
+      "deps": [
+        "i26-d5-mcp-allowlist-redact-port-retry-part-1"
+      ],
+      "priority": 0
+    }
+  ]
+}
