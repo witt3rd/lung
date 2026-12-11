@@ -6,9 +6,9 @@ report from agent: [done]
 [model] mock via openrouter (from LUNG_MODEL)
 [core] request: 1 blocks, ~12 tokens (window 1000000), epoch 0, extends previous: true
 [core] LLM call -> mock (1 blocks)
-[core] usage: prompt 1530 tokens, cached 0
+[core] usage: prompt 1532 tokens, cached 0
 [core] finish call 0 -> 24 chars
-[metrics] model calls 1, prompt tokens 1530, cached 0 (0%), explicit cache breaks 0, model drift 0, store 5 records
+[metrics] model calls 1, prompt tokens 1532, cached 0 (0%), explicit cache breaks 0, model drift 0, store 5 records
 == lung-agent [hello]
 exit 0
 -- stdout
@@ -17,9 +17,9 @@ report from agent: [done]
 [model] mock via openrouter (from LUNG_MODEL)
 [core] request: 1 blocks, ~2 tokens (window 1000000), epoch 0, extends previous: true
 [core] LLM call -> mock (1 blocks)
-[core] usage: prompt 1521 tokens, cached 0
+[core] usage: prompt 1523 tokens, cached 0
 [core] finish call 0 -> 24 chars
-[metrics] model calls 1, prompt tokens 1521, cached 0 (0%), explicit cache breaks 0, model drift 0, store 5 records
+[metrics] model calls 1, prompt tokens 1523, cached 0 (0%), explicit cache breaks 0, model drift 0, store 5 records
 == lung-agent [hello] [ignored] [--recover]
 exit 0
 -- stdout
@@ -28,9 +28,9 @@ report from agent: [done]
 [model] mock via openrouter (from LUNG_MODEL)
 [core] request: 1 blocks, ~2 tokens (window 1000000), epoch 0, extends previous: true
 [core] LLM call -> mock (1 blocks)
-[core] usage: prompt 1521 tokens, cached 0
+[core] usage: prompt 1523 tokens, cached 0
 [core] finish call 0 -> 24 chars
-[metrics] model calls 1, prompt tokens 1521, cached 0 (0%), explicit cache breaks 0, model drift 0, store 5 records
+[metrics] model calls 1, prompt tokens 1523, cached 0 (0%), explicit cache breaks 0, model drift 0, store 5 records
 == lung-agent [-x]
 exit 0
 -- stdout
@@ -39,9 +39,9 @@ report from agent: [done]
 [model] mock via openrouter (from LUNG_MODEL)
 [core] request: 1 blocks, ~1 tokens (window 1000000), epoch 0, extends previous: true
 [core] LLM call -> mock (1 blocks)
-[core] usage: prompt 1520 tokens, cached 0
+[core] usage: prompt 1522 tokens, cached 0
 [core] finish call 0 -> 24 chars
-[metrics] model calls 1, prompt tokens 1520, cached 0 (0%), explicit cache breaks 0, model drift 0, store 5 records
+[metrics] model calls 1, prompt tokens 1522, cached 0 (0%), explicit cache breaks 0, model drift 0, store 5 records
 == lung-agent []
 exit 0
 -- stdout
@@ -50,9 +50,9 @@ report from agent: [done]
 [model] mock via openrouter (from LUNG_MODEL)
 [core] request: 1 blocks, ~0 tokens (window 1000000), epoch 0, extends previous: true
 [core] LLM call -> mock (1 blocks)
-[core] usage: prompt 1519 tokens, cached 0
+[core] usage: prompt 1521 tokens, cached 0
 [core] finish call 0 -> 24 chars
-[metrics] model calls 1, prompt tokens 1519, cached 0 (0%), explicit cache breaks 0, model drift 0, store 5 records
+[metrics] model calls 1, prompt tokens 1521, cached 0 (0%), explicit cache breaks 0, model drift 0, store 5 records
 == lung-agent [Models]
 exit 0
 -- stdout
@@ -61,9 +61,9 @@ report from agent: [done]
 [model] mock via openrouter (from LUNG_MODEL)
 [core] request: 1 blocks, ~2 tokens (window 1000000), epoch 0, extends previous: true
 [core] LLM call -> mock (1 blocks)
-[core] usage: prompt 1521 tokens, cached 0
+[core] usage: prompt 1523 tokens, cached 0
 [core] finish call 0 -> 24 chars
-[metrics] model calls 1, prompt tokens 1521, cached 0 (0%), explicit cache breaks 0, model drift 0, store 5 records
+[metrics] model calls 1, prompt tokens 1523, cached 0 (0%), explicit cache breaks 0, model drift 0, store 5 records
 == lung-agent [grant3]
 exit 0
 -- stdout
@@ -72,9 +72,9 @@ report from agent: [done]
 [model] mock via openrouter (from LUNG_MODEL)
 [core] request: 1 blocks, ~2 tokens (window 1000000), epoch 0, extends previous: true
 [core] LLM call -> mock (1 blocks)
-[core] usage: prompt 1521 tokens, cached 0
+[core] usage: prompt 1523 tokens, cached 0
 [core] finish call 0 -> 24 chars
-[metrics] model calls 1, prompt tokens 1521, cached 0 (0%), explicit cache breaks 0, model drift 0, store 5 records
+[metrics] model calls 1, prompt tokens 1523, cached 0 (0%), explicit cache breaks 0, model drift 0, store 5 records
 == lung-agent [--recover]
 exit 1
 -- stdout
@@ -357,13 +357,13 @@ exit 0
 exit 0
 -- stdout
 0	{"k":"meta","t":"{\"budget\":5000000,\"cache\":null,\"calls_per_hour\":1000,\"cost_cached_per_mille\":100,\"cost_output_per_mille\":4000,\"ctx_budget\":1000000,\"excerpt_bytes\":750000,\"follow_cap\":
-1	{"h":0,"k":"put","t":"PYTHON-MODE-NATIVE. You work by calling the `python` tool: Python in a sandbox, your files the working directory, stdout and any error returned, variables kept between calls. Hel
+1	{"h":0,"k":"put","t":"PYTHON-MODE-NATIVE. You work by calling the `python` tool: Python in a sandbox, your working directory attached, stdout and any error returned, variables kept between calls. Help
 2	{"h":1,"k":"put","t":"Reply with exactly one word: pong."}
 3	{"e":{"ch":"owner","k":"deliver","p":{"ref":1,"size":12},"s":1},"k":"ev"}
-4	{"j":"{\"at\":<N>,\"c\":0,\"h\":<N>,\"m\":<N>,\"mo\":<N>,\"n\":1,\"o\":0,\"ok\":true,\"p\":1530,\"pc\":null,\"pv\":null,\"r\":null,\"t\":{\"conc\":false,\"ms\":<N>,\"per\":[]},\"u\":1530 <rest cut: its length depends on the digits above>
+4	{"j":"{\"at\":<N>,\"c\":0,\"h\":<N>,\"m\":<N>,\"mo\":<N>,\"n\":1,\"o\":0,\"ok\":true,\"p\":1532,\"pc\":null,\"pv\":null,\"r\":null,\"t\":{\"conc\":false,\"ms\":<N>,\"per\":[]},\"u\":1532 <rest cut: its length depends on the digits above>
 5	{"h":2,"k":"put","t":"{\"outcome\": \"done\"}"}
 6	{"h":3,"k":"put","t":"{\"calls\":[{\"args\":\"{\\\"outcome\\\": \\\"done\\\"}\",\"id\":\"call_1_0\",\"name\":\"finish\"}],\"content\":\"\",\"lung\":\"asst\"}"}
-7	{"e":{"calls":[{"args":2,"id":0,"tool":3}],"k":"llm_reply","t":{"ref":3,"size":35},"trunc":false,"u":1530},"k":"ev"}
+7	{"e":{"calls":[{"args":2,"id":0,"tool":3}],"k":"llm_reply","t":{"ref":3,"size":35},"trunc":false,"u":1532},"k":"ev"}
 8	{"h":4,"k":"put","t":"{\"content\":\"[outcome recorded: done]\",\"id\":\"call_1_0\",\"lung\":\"tool\"}"}
 9	{"e":{"h":4,"id":0,"k":"tool_done","r":{"n":23,"o":"ok"},"sz":23},"k":"ev"}
 10	{"j":"{\"evidence\":[],\"outcome\":\"done\"}","k":"rec","kind":"outcome"}
@@ -372,13 +372,13 @@ exit 0
 exit 0
 -- stdout
 0	{"k":"meta","t":"{\"budget\":5000000,\"cache\":null,\"calls_per_hour\":1000,\"cost_cached_per_mille\":100,\"cost_output_per_mille\":4000,\"ctx_budget\":1000000,\"excerpt_bytes\":750000,\"follow_cap\":
-1	{"h":0,"k":"put","t":"PYTHON-MODE-NATIVE. You work by calling the `python` tool: Python in a sandbox, your files the working directory, stdout and any error returned, variables kept between calls. Hel
+1	{"h":0,"k":"put","t":"PYTHON-MODE-NATIVE. You work by calling the `python` tool: Python in a sandbox, your working directory attached, stdout and any error returned, variables kept between calls. Help
 2	{"h":1,"k":"put","t":"Reply with exactly one word: pong."}
 3	{"e":{"ch":"owner","k":"deliver","p":{"ref":1,"size":12},"s":1},"k":"ev"}
-4	{"j":"{\"at\":<N>,\"c\":0,\"h\":<N>,\"m\":<N>,\"mo\":<N>,\"n\":1,\"o\":0,\"ok\":true,\"p\":1530,\"pc\":null,\"pv\":null,\"r\":null,\"t\":{\"conc\":false,\"ms\":<N>,\"per\":[]},\"u\":1530 <rest cut: its length depends on the digits above>
+4	{"j":"{\"at\":<N>,\"c\":0,\"h\":<N>,\"m\":<N>,\"mo\":<N>,\"n\":1,\"o\":0,\"ok\":true,\"p\":1532,\"pc\":null,\"pv\":null,\"r\":null,\"t\":{\"conc\":false,\"ms\":<N>,\"per\":[]},\"u\":1532 <rest cut: its length depends on the digits above>
 5	{"h":2,"k":"put","t":"{\"outcome\": \"done\"}"}
 6	{"h":3,"k":"put","t":"{\"calls\":[{\"args\":\"{\\\"outcome\\\": \\\"done\\\"}\",\"id\":\"call_1_0\",\"name\":\"finish\"}],\"content\":\"\",\"lung\":\"asst\"}"}
-7	{"e":{"calls":[{"args":2,"id":0,"tool":3}],"k":"llm_reply","t":{"ref":3,"size":35},"trunc":false,"u":1530},"k":"ev"}
+7	{"e":{"calls":[{"args":2,"id":0,"tool":3}],"k":"llm_reply","t":{"ref":3,"size":35},"trunc":false,"u":1532},"k":"ev"}
 8	{"h":4,"k":"put","t":"{\"content\":\"[outcome recorded: done]\",\"id\":\"call_1_0\",\"lung\":\"tool\"}"}
 9	{"e":{"h":4,"id":0,"k":"tool_done","r":{"n":23,"o":"ok"},"sz":23},"k":"ev"}
 10	{"j":"{\"evidence\":[],\"outcome\":\"done\"}","k":"rec","kind":"outcome"}
@@ -388,10 +388,10 @@ exit 0
 -- stdout
 2	{"h":1,"k":"put","t":"Reply with exactly one word: pong."}
 3	{"e":{"ch":"owner","k":"deliver","p":{"ref":1,"size":12},"s":1},"k":"ev"}
-4	{"j":"{\"at\":<N>,\"c\":0,\"h\":<N>,\"m\":<N>,\"mo\":<N>,\"n\":1,\"o\":0,\"ok\":true,\"p\":1530,\"pc\":null,\"pv\":null,\"r\":null,\"t\":{\"conc\":false,\"ms\":<N>,\"per\":[]},\"u\":1530 <rest cut: its length depends on the digits above>
+4	{"j":"{\"at\":<N>,\"c\":0,\"h\":<N>,\"m\":<N>,\"mo\":<N>,\"n\":1,\"o\":0,\"ok\":true,\"p\":1532,\"pc\":null,\"pv\":null,\"r\":null,\"t\":{\"conc\":false,\"ms\":<N>,\"per\":[]},\"u\":1532 <rest cut: its length depends on the digits above>
 5	{"h":2,"k":"put","t":"{\"outcome\": \"done\"}"}
 6	{"h":3,"k":"put","t":"{\"calls\":[{\"args\":\"{\\\"outcome\\\": \\\"done\\\"}\",\"id\":\"call_1_0\",\"name\":\"finish\"}],\"content\":\"\",\"lung\":\"asst\"}"}
-7	{"e":{"calls":[{"args":2,"id":0,"tool":3}],"k":"llm_reply","t":{"ref":3,"size":35},"trunc":false,"u":1530},"k":"ev"}
+7	{"e":{"calls":[{"args":2,"id":0,"tool":3}],"k":"llm_reply","t":{"ref":3,"size":35},"trunc":false,"u":1532},"k":"ev"}
 8	{"h":4,"k":"put","t":"{\"content\":\"[outcome recorded: done]\",\"id\":\"call_1_0\",\"lung\":\"tool\"}"}
 9	{"e":{"h":4,"id":0,"k":"tool_done","r":{"n":23,"o":"ok"},"sz":23},"k":"ev"}
 10	{"j":"{\"evidence\":[],\"outcome\":\"done\"}","k":"rec","kind":"outcome"}
@@ -404,13 +404,13 @@ exit 0
 exit 0
 -- stdout
 0	{"k":"meta","t":"{\"budget\":5000000,\"cache\":null,\"calls_per_hour\":1000,\"cost_cached_per_mille\":100,\"cost_output_per_mille\":4000,\"ctx_budget\":1000000,\"excerpt_bytes\":750000,\"follow_cap\":
-1	{"h":0,"k":"put","t":"PYTHON-MODE-NATIVE. You work by calling the `python` tool: Python in a sandbox, your files the working directory, stdout and any error returned, variables kept between calls. Hel
+1	{"h":0,"k":"put","t":"PYTHON-MODE-NATIVE. You work by calling the `python` tool: Python in a sandbox, your working directory attached, stdout and any error returned, variables kept between calls. Help
 2	{"h":1,"k":"put","t":"Reply with exactly one word: pong."}
 3	{"e":{"ch":"owner","k":"deliver","p":{"ref":1,"size":12},"s":1},"k":"ev"}
-4	{"j":"{\"at\":<N>,\"c\":0,\"h\":<N>,\"m\":<N>,\"mo\":<N>,\"n\":1,\"o\":0,\"ok\":true,\"p\":1530,\"pc\":null,\"pv\":null,\"r\":null,\"t\":{\"conc\":false,\"ms\":<N>,\"per\":[]},\"u\":1530 <rest cut: its length depends on the digits above>
+4	{"j":"{\"at\":<N>,\"c\":0,\"h\":<N>,\"m\":<N>,\"mo\":<N>,\"n\":1,\"o\":0,\"ok\":true,\"p\":1532,\"pc\":null,\"pv\":null,\"r\":null,\"t\":{\"conc\":false,\"ms\":<N>,\"per\":[]},\"u\":1532 <rest cut: its length depends on the digits above>
 5	{"h":2,"k":"put","t":"{\"outcome\": \"done\"}"}
 6	{"h":3,"k":"put","t":"{\"calls\":[{\"args\":\"{\\\"outcome\\\": \\\"done\\\"}\",\"id\":\"call_1_0\",\"name\":\"finish\"}],\"content\":\"\",\"lung\":\"asst\"}"}
-7	{"e":{"calls":[{"args":2,"id":0,"tool":3}],"k":"llm_reply","t":{"ref":3,"size":35},"trunc":false,"u":1530},"k":"ev"}
+7	{"e":{"calls":[{"args":2,"id":0,"tool":3}],"k":"llm_reply","t":{"ref":3,"size":35},"trunc":false,"u":1532},"k":"ev"}
 8	{"h":4,"k":"put","t":"{\"content\":\"[outcome recorded: done]\",\"id\":\"call_1_0\",\"lung\":\"tool\"}"}
 9	{"e":{"h":4,"id":0,"k":"tool_done","r":{"n":23,"o":"ok"},"sz":23},"k":"ev"}
 10	{"j":"{\"evidence\":[],\"outcome\":\"done\"}","k":"rec","kind":"outcome"}
@@ -419,13 +419,13 @@ exit 0
 exit 0
 -- stdout
 0	{"k":"meta","t":"{\"budget\":5000000,\"cache\":null,\"calls_per_hour\":1000,\"cost_cached_per_mille\":100,\"cost_output_per_mille\":4000,\"ctx_budget\":1000000,\"excerpt_bytes\":750000,\"follow_cap\":
-1	{"h":0,"k":"put","t":"PYTHON-MODE-NATIVE. You work by calling the `python` tool: Python in a sandbox, your files the working directory, stdout and any error returned, variables kept between calls. Hel
+1	{"h":0,"k":"put","t":"PYTHON-MODE-NATIVE. You work by calling the `python` tool: Python in a sandbox, your working directory attached, stdout and any error returned, variables kept between calls. Help
 2	{"h":1,"k":"put","t":"Reply with exactly one word: pong."}
 3	{"e":{"ch":"owner","k":"deliver","p":{"ref":1,"size":12},"s":1},"k":"ev"}
-4	{"j":"{\"at\":<N>,\"c\":0,\"h\":<N>,\"m\":<N>,\"mo\":<N>,\"n\":1,\"o\":0,\"ok\":true,\"p\":1530,\"pc\":null,\"pv\":null,\"r\":null,\"t\":{\"conc\":false,\"ms\":<N>,\"per\":[]},\"u\":1530 <rest cut: its length depends on the digits above>
+4	{"j":"{\"at\":<N>,\"c\":0,\"h\":<N>,\"m\":<N>,\"mo\":<N>,\"n\":1,\"o\":0,\"ok\":true,\"p\":1532,\"pc\":null,\"pv\":null,\"r\":null,\"t\":{\"conc\":false,\"ms\":<N>,\"per\":[]},\"u\":1532 <rest cut: its length depends on the digits above>
 5	{"h":2,"k":"put","t":"{\"outcome\": \"done\"}"}
 6	{"h":3,"k":"put","t":"{\"calls\":[{\"args\":\"{\\\"outcome\\\": \\\"done\\\"}\",\"id\":\"call_1_0\",\"name\":\"finish\"}],\"content\":\"\",\"lung\":\"asst\"}"}
-7	{"e":{"calls":[{"args":2,"id":0,"tool":3}],"k":"llm_reply","t":{"ref":3,"size":35},"trunc":false,"u":1530},"k":"ev"}
+7	{"e":{"calls":[{"args":2,"id":0,"tool":3}],"k":"llm_reply","t":{"ref":3,"size":35},"trunc":false,"u":1532},"k":"ev"}
 8	{"h":4,"k":"put","t":"{\"content\":\"[outcome recorded: done]\",\"id\":\"call_1_0\",\"lung\":\"tool\"}"}
 9	{"e":{"h":4,"id":0,"k":"tool_done","r":{"n":23,"o":"ok"},"sz":23},"k":"ev"}
 10	{"j":"{\"evidence\":[],\"outcome\":\"done\"}","k":"rec","kind":"outcome"}
@@ -434,13 +434,13 @@ exit 0
 exit 0
 -- stdout
 0	{"k":"meta","t":"{\"budget\":5000000,\"cache\":null,\"calls_per_hour\":1000,\"cost_cached_per_mille\":100,\"cost_output_per_mille\":4000,\"ctx_budget\":1000000,\"excerpt_bytes\":750000,\"follow_cap\":
-1	{"h":0,"k":"put","t":"PYTHON-MODE-NATIVE. You work by calling the `python` tool: Python in a sandbox, your files the working directory, stdout and any error returned, variables kept between calls. Hel
+1	{"h":0,"k":"put","t":"PYTHON-MODE-NATIVE. You work by calling the `python` tool: Python in a sandbox, your working directory attached, stdout and any error returned, variables kept between calls. Help
 2	{"h":1,"k":"put","t":"Reply with exactly one word: pong."}
 3	{"e":{"ch":"owner","k":"deliver","p":{"ref":1,"size":12},"s":1},"k":"ev"}
-4	{"j":"{\"at\":<N>,\"c\":0,\"h\":<N>,\"m\":<N>,\"mo\":<N>,\"n\":1,\"o\":0,\"ok\":true,\"p\":1530,\"pc\":null,\"pv\":null,\"r\":null,\"t\":{\"conc\":false,\"ms\":<N>,\"per\":[]},\"u\":1530 <rest cut: its length depends on the digits above>
+4	{"j":"{\"at\":<N>,\"c\":0,\"h\":<N>,\"m\":<N>,\"mo\":<N>,\"n\":1,\"o\":0,\"ok\":true,\"p\":1532,\"pc\":null,\"pv\":null,\"r\":null,\"t\":{\"conc\":false,\"ms\":<N>,\"per\":[]},\"u\":1532 <rest cut: its length depends on the digits above>
 5	{"h":2,"k":"put","t":"{\"outcome\": \"done\"}"}
 6	{"h":3,"k":"put","t":"{\"calls\":[{\"args\":\"{\\\"outcome\\\": \\\"done\\\"}\",\"id\":\"call_1_0\",\"name\":\"finish\"}],\"content\":\"\",\"lung\":\"asst\"}"}
-7	{"e":{"calls":[{"args":2,"id":0,"tool":3}],"k":"llm_reply","t":{"ref":3,"size":35},"trunc":false,"u":1530},"k":"ev"}
+7	{"e":{"calls":[{"args":2,"id":0,"tool":3}],"k":"llm_reply","t":{"ref":3,"size":35},"trunc":false,"u":1532},"k":"ev"}
 8	{"h":4,"k":"put","t":"{\"content\":\"[outcome recorded: done]\",\"id\":\"call_1_0\",\"lung\":\"tool\"}"}
 9	{"e":{"h":4,"id":0,"k":"tool_done","r":{"n":23,"o":"ok"},"sz":23},"k":"ev"}
 10	{"j":"{\"evidence\":[],\"outcome\":\"done\"}","k":"rec","kind":"outcome"}
@@ -454,13 +454,13 @@ exit 0
 exit 0
 -- stdout
 0	{"k":"meta","t":"{\"budget\":5000000,\"cache\":null,\"calls_per_hour\":1000,\"cost_cached_per_mille\":100,\"cost_output_per_mille\":4000,\"ctx_budget\":1000000,\"excerpt_bytes\":750000,\"follow_cap\":
-1	{"h":0,"k":"put","t":"PYTHON-MODE-NATIVE. You work by calling the `python` tool: Python in a sandbox, your files the working directory, stdout and any error returned, variables kept between calls. Hel
+1	{"h":0,"k":"put","t":"PYTHON-MODE-NATIVE. You work by calling the `python` tool: Python in a sandbox, your working directory attached, stdout and any error returned, variables kept between calls. Help
 2	{"h":1,"k":"put","t":"Reply with exactly one word: pong."}
 3	{"e":{"ch":"owner","k":"deliver","p":{"ref":1,"size":12},"s":1},"k":"ev"}
-4	{"j":"{\"at\":<N>,\"c\":0,\"h\":<N>,\"m\":<N>,\"mo\":<N>,\"n\":1,\"o\":0,\"ok\":true,\"p\":1530,\"pc\":null,\"pv\":null,\"r\":null,\"t\":{\"conc\":false,\"ms\":<N>,\"per\":[]},\"u\":1530 <rest cut: its length depends on the digits above>
+4	{"j":"{\"at\":<N>,\"c\":0,\"h\":<N>,\"m\":<N>,\"mo\":<N>,\"n\":1,\"o\":0,\"ok\":true,\"p\":1532,\"pc\":null,\"pv\":null,\"r\":null,\"t\":{\"conc\":false,\"ms\":<N>,\"per\":[]},\"u\":1532 <rest cut: its length depends on the digits above>
 5	{"h":2,"k":"put","t":"{\"outcome\": \"done\"}"}
 6	{"h":3,"k":"put","t":"{\"calls\":[{\"args\":\"{\\\"outcome\\\": \\\"done\\\"}\",\"id\":\"call_1_0\",\"name\":\"finish\"}],\"content\":\"\",\"lung\":\"asst\"}"}
-7	{"e":{"calls":[{"args":2,"id":0,"tool":3}],"k":"llm_reply","t":{"ref":3,"size":35},"trunc":false,"u":1530},"k":"ev"}
+7	{"e":{"calls":[{"args":2,"id":0,"tool":3}],"k":"llm_reply","t":{"ref":3,"size":35},"trunc":false,"u":1532},"k":"ev"}
 8	{"h":4,"k":"put","t":"{\"content\":\"[outcome recorded: done]\",\"id\":\"call_1_0\",\"lung\":\"tool\"}"}
 9	{"e":{"h":4,"id":0,"k":"tool_done","r":{"n":23,"o":"ok"},"sz":23},"k":"ev"}
 10	{"j":"{\"evidence\":[],\"outcome\":\"done\"}","k":"rec","kind":"outcome"}
@@ -468,13 +468,13 @@ exit 0
 == lung-agent [watch] [<T>/j-1] [1] [2] [3]
 exit 0
 -- stdout
-1	{"h":0,"k":"put","t":"PYTHON-MODE-NATIVE. You work by calling the `python` tool: Python in a sandbox, your files the working directory, stdout and any error returned, variables kept between calls. Hel
+1	{"h":0,"k":"put","t":"PYTHON-MODE-NATIVE. You work by calling the `python` tool: Python in a sandbox, your working directory attached, stdout and any error returned, variables kept between calls. Help
 2	{"h":1,"k":"put","t":"Reply with exactly one word: pong."}
 3	{"e":{"ch":"owner","k":"deliver","p":{"ref":1,"size":12},"s":1},"k":"ev"}
-4	{"j":"{\"at\":<N>,\"c\":0,\"h\":<N>,\"m\":<N>,\"mo\":<N>,\"n\":1,\"o\":0,\"ok\":true,\"p\":1530,\"pc\":null,\"pv\":null,\"r\":null,\"t\":{\"conc\":false,\"ms\":<N>,\"per\":[]},\"u\":1530 <rest cut: its length depends on the digits above>
+4	{"j":"{\"at\":<N>,\"c\":0,\"h\":<N>,\"m\":<N>,\"mo\":<N>,\"n\":1,\"o\":0,\"ok\":true,\"p\":1532,\"pc\":null,\"pv\":null,\"r\":null,\"t\":{\"conc\":false,\"ms\":<N>,\"per\":[]},\"u\":1532 <rest cut: its length depends on the digits above>
 5	{"h":2,"k":"put","t":"{\"outcome\": \"done\"}"}
 6	{"h":3,"k":"put","t":"{\"calls\":[{\"args\":\"{\\\"outcome\\\": \\\"done\\\"}\",\"id\":\"call_1_0\",\"name\":\"finish\"}],\"content\":\"\",\"lung\":\"asst\"}"}
-7	{"e":{"calls":[{"args":2,"id":0,"tool":3}],"k":"llm_reply","t":{"ref":3,"size":35},"trunc":false,"u":1530},"k":"ev"}
+7	{"e":{"calls":[{"args":2,"id":0,"tool":3}],"k":"llm_reply","t":{"ref":3,"size":35},"trunc":false,"u":1532},"k":"ev"}
 8	{"h":4,"k":"put","t":"{\"content\":\"[outcome recorded: done]\",\"id\":\"call_1_0\",\"lung\":\"tool\"}"}
 9	{"e":{"h":4,"id":0,"k":"tool_done","r":{"n":23,"o":"ok"},"sz":23},"k":"ev"}
 10	{"j":"{\"evidence\":[],\"outcome\":\"done\"}","k":"rec","kind":"outcome"}
@@ -504,10 +504,10 @@ solo-<ID>	stopped	dead	<AGE>	<AGE>	retired	<T>/j-7
 == lung-agent [watch] [solo-<ID>] [4]
 exit 0
 -- stdout
-4	{"j":"{\"at\":<N>,\"c\":0,\"h\":<N>,\"m\":<N>,\"mo\":<N>,\"n\":1,\"o\":0,\"ok\":true,\"p\":1530,\"pc\":null,\"pv\":null,\"r\":null,\"t\":{\"conc\":false,\"ms\":<N>,\"per\":[]},\"u\":1530 <rest cut: its length depends on the digits above>
+4	{"j":"{\"at\":<N>,\"c\":0,\"h\":<N>,\"m\":<N>,\"mo\":<N>,\"n\":1,\"o\":0,\"ok\":true,\"p\":1532,\"pc\":null,\"pv\":null,\"r\":null,\"t\":{\"conc\":false,\"ms\":<N>,\"per\":[]},\"u\":1532 <rest cut: its length depends on the digits above>
 5	{"h":2,"k":"put","t":"{\"outcome\": \"done\"}"}
 6	{"h":3,"k":"put","t":"{\"calls\":[{\"args\":\"{\\\"outcome\\\": \\\"done\\\"}\",\"id\":\"call_1_0\",\"name\":\"finish\"}],\"content\":\"\",\"lung\":\"asst\"}"}
-7	{"e":{"calls":[{"args":2,"id":0,"tool":3}],"k":"llm_reply","t":{"ref":3,"size":35},"trunc":false,"u":1530},"k":"ev"}
+7	{"e":{"calls":[{"args":2,"id":0,"tool":3}],"k":"llm_reply","t":{"ref":3,"size":35},"trunc":false,"u":1532},"k":"ev"}
 8	{"h":4,"k":"put","t":"{\"content\":\"[outcome recorded: done]\",\"id\":\"call_1_0\",\"lung\":\"tool\"}"}
 9	{"e":{"h":4,"id":0,"k":"tool_done","r":{"n":23,"o":"ok"},"sz":23},"k":"ev"}
 10	{"j":"{\"evidence\":[],\"outcome\":\"done\"}","k":"rec","kind":"outcome"}
