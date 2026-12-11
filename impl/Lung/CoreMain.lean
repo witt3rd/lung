@@ -37,6 +37,8 @@ import LungSpec.ChatTrace
 import LungSpec.AgentEnd
 import LungSpec.SpendRead
 import LungSpec.AcpV1
+import LungSpec.TurnMeter
+import LungSpec.PrefixInvariance
 import Lung.AcpPort
 /-! `lung-agent`: the interpreter over the proved machine, as an executable (decision 0007). One agent core; a role is a profile: a
 list of tool ports, a system text and a gate, chosen by `LUNG_ROLE` (`chief`, `steward`, or a solo coder). The machine is the same
@@ -57,6 +59,30 @@ abbrev apiKey : IO String :=
 /-- The memory switch and profile of this process (`LungSpec.MemoryWiring.ofEnv`). -/
 abbrev memoryWiring : IO (Except String (Option LungSpec.MemoryWiring.Wiring)) :=
   LungSpec.CoreMainRead.ioMemoryWiring LungSpec.MemoryWiring.var LungSpec.MemoryWiring.profileVar LungSpec.MemoryWiring.ofEnv
+
+/-- Build a `LungSpec.TurnMeter.MeterInput` from live `Env`, `Stats`, `Spend.Ctx`, turn number, and elapsed ms. -/
+def meterInputOf (env : Lung.Interp.Env) (sx : Lung.Interp.Stats) (money : Lung.Spend.Ctx)
+    (turn ctxTokens elapsedMs : Nat) : LungSpec.TurnMeter.MeterInput :=
+  { turn := turn
+    ctxTokens := ctxTokens
+    ctxWindow := env.lim.window
+    promptTokens := (sx.lastUsage.bind (·.promptTokens)).getD 0
+    cachedTokens := (sx.lastUsage.bind (·.cachedTokens)).getD 0
+    spentPico := env.lim.spend.map fun _ => money.account.spent
+    fusePico := env.lim.spend.map (·.fuse)
+    elapsedMs := elapsedMs }
+
+/-- Format the single-line `[meter]` self-awareness tail (`LungSpec.TurnMeter.formatMeter`). -/
+abbrev formatTurnMeter : LungSpec.TurnMeter.MeterInput → String :=
+  LungSpec.TurnMeter.formatMeter
+
+/-- Attach the ephemeral `[meter]` tail to `prefixMsgs` without mutating the cached prefix (`LungSpec.PrefixInvariance.turnMessages`). -/
+abbrev attachTurnMeterTail : Array LungSpec.Stored.Msg → LungSpec.TurnMeter.MeterInput → Array LungSpec.Stored.Msg :=
+  LungSpec.PrefixInvariance.turnMessages
+
+/-- Compute the SHA-256 hex digest of the wire-encoded prefix alone (`LungSpec.PrefixInvariance.prefixHash`). -/
+abbrev turnPrefixHash : LungSpec.PrefixInvariance.WirePrefixCfg → Array LungSpec.Stored.Msg → String :=
+  LungSpec.PrefixInvariance.prefixHash
 
 /-- Append a record of the agent's own to the journal, when there is one. -/
 abbrev journalNote (j : Option Lung.Jnl.Journal) (e : Lung.Jnl.Entry) : IO Unit :=
