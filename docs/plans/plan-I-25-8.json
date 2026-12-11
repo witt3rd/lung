@@ -1,0 +1,11 @@
+{
+  "initiative_id": "a039ff1a-7d74-49e0-95dc-b5f8cf53b453",
+  "initiative_slug": "I-25",
+  "assessment": {
+    "current_state": "All I-25 (DB-Only Plan Waves) deliverables are landed on main: pool/migrations/0054_direct_db_plan_submit.json (public.lung_steward_submit_plan), spec/LungSpec/PlanWaveSubmit.lean, task_kind propagation in WorkItem/WorkPlan/WorkSpec, directPlanSubmit skip-land mode in OrchestrateMainRead/OrchestrateAgentRead, DB-only plan_wave prompts in StewardRun.lean, direct-DB wiring in impl/Lung/WorkMain.lean, offline scratch-Postgres boundary test scripts/test_db_only_plan_wave.sh (b608ee5), and regenerated scripts/tests-map.txt (e58a4b2).",
+    "rationale": "All I-25 deliverables are already landed and verified on main. Per plan_wave instructions, when all deliverables for the initiative are landed, emit items=[] rather than duplicating landed work or inventing micro-polish.",
+    "priorities": "Idle / closeout: no further implementation or test items needed for I-25.",
+    "risks": "None in code; if any superseded/deadlocked rows remain open in lung.items, steward closeout or manual cleanup resolves them."
+  },
+  "items": []
+}
