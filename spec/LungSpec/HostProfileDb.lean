@@ -19,7 +19,7 @@ Unwired spec module: imported by nothing in `impl/`.
    - `repoUrlTemplate`: optional clone URL template (`{name}` placeholder, checked via `RepoUrl.cnt`)
    - `credentials`: credential bindings referencing secret-manager scopes, OAuth login stores, or brokers
      (reusing `HostCredentials.CredentialBinding` — never raw secret values)
-   - `limits`: machine/money protection limits (`HostLimits`: `callsPerHour`, `httpMs`, `pyMs`, `fusePico`, `claimReserveGb`)
+   - `limits`: machine/money protection limits (`HostLimits`: `callsPerHour`, `httpMs`, `pyMs`, `fusePico`, `claimReserveGb`, `spillBytes`)
    - `telemetrySink`: optional telemetry sink (`TelemetrySinkConfig`: `url`, `table`, `batchSize`)
    - `judge`: optional judge configuration (`JudgeConfig`: `model`, `url`, `timeoutMs` — never raw API keys)
    - `updatedAt`: ISO-8601 / RFC-3339 timestamp string (non-empty)
@@ -66,6 +66,7 @@ structure HostLimits where
   pyMs           : Nat := 600000
   fusePico       : Option Nat := none
   claimReserveGb : Nat := 0
+  spillBytes     : Option Nat := none
   deriving DecidableEq, Repr
 
 /-- Telemetry sink destination stored on a host profile (never raw credentials). -/
@@ -96,10 +97,11 @@ structure HostProfileRow where
   updatedAt       : String
   deriving DecidableEq, Repr
 
-/-- Well-formedness of `HostLimits`: `callsPerHour`, `httpMs`, `pyMs`, and any `fusePico` are strictly positive. -/
+/-- Well-formedness of `HostLimits`: `callsPerHour`, `httpMs`, `pyMs`, any `fusePico`, and any `spillBytes` are strictly positive. -/
 def HostLimits.wellFormed (l : HostLimits) : Bool :=
   0 < l.callsPerHour && 0 < l.httpMs && 0 < l.pyMs &&
-  match l.fusePico with | none => true | some f => 0 < f
+  (match l.fusePico with | none => true | some f => 0 < f) &&
+  (match l.spillBytes with | none => true | some s => 0 < s)
 
 /-- Well-formedness of `JudgeConfig`: `model` and `url` are non-empty and `timeoutMs > 0`. -/
 def JudgeConfig.wellFormed (j : JudgeConfig) : Bool :=
@@ -142,7 +144,8 @@ private def limitsToJson (l : HostLimits) : Json :=
     ("http_ms", (l.httpMs : Json)),
     ("py_ms", (l.pyMs : Json)),
     ("fuse_pico", match l.fusePico with | none => Json.null | some n => (n : Json)),
-    ("claim_reserve_gb", (l.claimReserveGb : Json))
+    ("claim_reserve_gb", (l.claimReserveGb : Json)),
+    ("spill_bytes", match l.spillBytes with | none => Json.null | some n => (n : Json))
   ]
 
 private def sinkToJson (s : TelemetrySinkConfig) : Json :=
@@ -326,7 +329,8 @@ private def decodeLimits (j : Json) : Except Refusal HostLimits :=
     let pms ← reqPosNat lj "py_ms"
     let fp ← optPosNat lj "fuse_pico"
     let cr ← optNat0 lj "claim_reserve_gb"
-    .ok ⟨cph, hms, pms, fp, cr⟩
+    let sb ← optPosNat lj "spill_bytes"
+    .ok ⟨cph, hms, pms, fp, cr, sb⟩
   | some _ => .error (.wrongType "limits")
 
 private def decodeSink (j : Json) : Except Refusal (Option TelemetrySinkConfig) :=
@@ -689,13 +693,17 @@ private theorem decodeLimits_wellFormed (j : Json) (limits : HostLimits)
             cases hcr : optNat0 (Json.obj _) "claim_reserve_gb" with
             | error e => rw [hcr] at hlim; cases hlim
             | ok cr =>
-              rw [hcr] at hlim
-              simp only [Except.ok.injEq] at hlim
-              subst hlim
-              have hp := optPosNat_pos hfp
-              cases fp with
-              | none => simp [HostLimits.wellFormed, reqPosNat_pos hcph, reqPosNat_pos hhms, reqPosNat_pos hpms]
-              | some f => simp [HostLimits.wellFormed, reqPosNat_pos hcph, reqPosNat_pos hhms, reqPosNat_pos hpms, hp]
+              rw [hcr] at hlim; dsimp only at hlim
+              cases hsb : optPosNat (Json.obj _) "spill_bytes" with
+              | error e => rw [hsb] at hlim; cases hlim
+              | ok sb =>
+                rw [hsb] at hlim
+                simp only [Except.ok.injEq] at hlim
+                subst hlim
+                have hp := optPosNat_pos hfp
+                have hsp := optPosNat_pos hsb
+                cases fp <;> cases sb <;>
+                  simp [HostLimits.wellFormed, reqPosNat_pos hcph, reqPosNat_pos hhms, reqPosNat_pos hpms, hp, hsp]
   · cases hlim
 
 private theorem decodeSink_wellFormed (j : Json) (sink : Option TelemetrySinkConfig)
@@ -850,7 +858,7 @@ def sampleHostProfile : HostProfileRow :=
   , credentials :=
       [ ⟨"api-scope", "alpha", .scope ["secret-exec", "run", "--"] ["secret-exec", "names"]⟩
       , ⟨"oauth-sub", "alpha", .login "/var/lib/lung/oauth-store"⟩ ]
-  , limits := { callsPerHour := 300, httpMs := 90000, pyMs := 600000, fusePico := some 1000000000000, claimReserveGb := 8 }
+  , limits := { callsPerHour := 300, httpMs := 90000, pyMs := 600000, fusePico := some 1000000000000, claimReserveGb := 8, spillBytes := some 16384 }
   , telemetrySink := some { url := "http://127.0.0.1:8443", table := "lung.events", batchSize := 64 }
   , judge := some { model := "decisions-model", url := "http://127.0.0.1:8080/api", timeoutMs := 100000 }
   , updatedAt := "2026-11-26T00:00:00Z" }
@@ -893,6 +901,18 @@ example : HostProfileRow.ofJson (Json.mkObj [
     ("repo_url_template", Json.str "git@forge.example:org/fixed.git"),
     ("updated_at", Json.str "2026-11-26T00:00:00Z")]) =
     .error (.invalidTemplate "repo_url_template") := by decide
+-- 7. Zero spill_bytes refused
+example : HostProfileRow.ofJson (Json.mkObj [
+    ("host_id", Json.str "worker-01"),
+    ("limits", Json.mkObj [("calls_per_hour", (300 : Json)), ("http_ms", (90000 : Json)), ("py_ms", (600000 : Json)), ("spill_bytes", (0 : Json))]),
+    ("updated_at", Json.str "2026-11-26T00:00:00Z")]) =
+    .error (.nonPositiveLimit "spill_bytes") := by decide
+-- 8. Non-numeric spill_bytes refused
+example : HostProfileRow.ofJson (Json.mkObj [
+    ("host_id", Json.str "worker-01"),
+    ("limits", Json.mkObj [("calls_per_hour", (300 : Json)), ("http_ms", (90000 : Json)), ("py_ms", (600000 : Json)), ("spill_bytes", Json.str "big")]),
+    ("updated_at", Json.str "2026-11-26T00:00:00Z")]) =
+    .error (.wrongType "spill_bytes") := by decide
 
 
 /-! ## DB Projection, Import Decoding, and Gateway View -/
@@ -947,7 +967,7 @@ private def normalizeLegacyHost (j : Json) (defaultHostId : Option String := non
       extras := extras ++ [("repo_urls", Json.mkObj urlPairs)]
   | _ => pure ()
   if (fieldOf j "limits").isNone then
-    let topLimitKeys := ["calls_per_hour", "http_ms", "py_ms", "fuse_pico", "claim_reserve_gb"]
+    let topLimitKeys := ["calls_per_hour", "http_ms", "py_ms", "fuse_pico", "claim_reserve_gb", "spill_bytes"]
     if topLimitKeys.any (fun k => (fieldOf j k).isSome) then
       let defaults : HostLimits := {}
       let cph := (fieldOf j "calls_per_hour").getD (defaults.callsPerHour : Json)
@@ -955,9 +975,10 @@ private def normalizeLegacyHost (j : Json) (defaultHostId : Option String := non
       let pms := (fieldOf j "py_ms").getD (defaults.pyMs : Json)
       let fp := (fieldOf j "fuse_pico").getD Json.null
       let cr := (fieldOf j "claim_reserve_gb").getD (defaults.claimReserveGb : Json)
+      let sb := (fieldOf j "spill_bytes").getD Json.null
       extras := extras ++ [("limits", Json.mkObj [
         ("calls_per_hour", cph), ("http_ms", hms), ("py_ms", pms),
-        ("fuse_pico", fp), ("claim_reserve_gb", cr)])]
+        ("fuse_pico", fp), ("claim_reserve_gb", cr), ("spill_bytes", sb)])]
   pure (mergeObjFields kvs extras)
 
 /-- Decode a single host profile or multi-host JSON import document (`host.json`, array, or `{"hosts": ...}`). -/
@@ -1238,9 +1259,12 @@ def HostProfileRow.toRuntimeJson (r : HostProfileRow) : Json :=
   let withFuse := match r.limits.fusePico with
     | none => withTmpl
     | some f => withTmpl ++ [("fuse_pico", (f : Json)), ("orchestrate_fuse_usd", Json.str (toString (f / 1000000000000)))]
-  let withSink := match r.telemetrySink with
+  let withSpill := match r.limits.spillBytes with
     | none => withFuse
-    | some s => withFuse ++ [("telemetry_sink", sinkToJson s)]
+    | some sb => withFuse ++ [("spill_bytes", (sb : Json))]
+  let withSink := match r.telemetrySink with
+    | none => withSpill
+    | some s => withSpill ++ [("telemetry_sink", sinkToJson s)]
   let withJudge := match r.judge with
     | none => withSink
     | some j => withSink ++ [("judge", judgeToJson j)]
@@ -1273,6 +1297,7 @@ example : resolveHostId (some "") "" = .error "cannot determine host id (set LUN
 example : requireHostRow "w1" (.ok none) = .error "host profile not found in lung.host_profiles for host_id=w1" := rfl
 example : (sampleHostProfile.toRuntimeJson.getObjValAs? String "id") = .ok "worker-01" := by decide
 example : (sampleHostProfile.toRuntimeJson.getObjValAs? Nat "calls_per_hour") = .ok 300 := by decide
+example : (sampleHostProfile.toRuntimeJson.getObjValAs? Nat "spill_bytes") = .ok 16384 := by decide
 example : (sampleHostProfile.toRuntimeJson.getObjValAs? Nat "quantum") = .ok 600 ∧
     (sampleHostProfile.toRuntimeJson.getObjValAs? Nat "patience") = .ok 120 ∧
     (sampleHostProfile.toRuntimeJson.getObjValAs? Nat "pressureCeil") = .ok 250 ∧
