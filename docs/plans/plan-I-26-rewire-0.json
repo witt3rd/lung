@@ -1,0 +1,105 @@
+{
+  "initiative_id": "0e560a11-605e-422b-966f-5dd0d6da4344",
+  "initiative_slug": "I-26",
+  "assessment": {
+    "current_state": "On main (8d4ef09), D2 (TurnMeter + PrefixInvariance + CoreMain + 10-turn byte-diff check), D3 (ToolSpill + HostProfileDb spill_bytes + Store wiring), D1 spec (RunLimits.clampCmdTimeout), and D5 spec (McpClient.allowedTools/pinToolsList/verifyToolsListPin/Policy.redactText) have landed. However, three dependency chains in lung.item_deps are deadlocked on non-ready/non-in-flight upstream items: (1) i26-d1-cmd-timeout-clamp-retry-part-3 -> i26-d1-cmd-timeout-clamp-retry-part-2-retry (impl/Lung/guest.py sh() still passes cmd_timeout directly to subprocess.run without clamping against remaining_round_budget, and scripts/test_limits.sh lacks clamp conformance cases); (2) i26-d5-mcp-allowlist-redact-port-retry-part-2 -> i26-d5-mcp-allowlist-redact-port-retry-part-1-retry (impl/Lung/McpPort.lean does not yet enforce allowedTools/verifyToolsListPin, and scripts/test_mcp.sh lacks allowlist/rug-pull/redaction tests); (3) i26-d6-work-artifact-acp-wire -> i26-d6-work-artifact-types-retry (spec/LungSpec/AcpV1.lean lacks ToolPermissions from D4 and WorkArtifact+Outcome from D6; impl/Lung/AcpPort.lean, spec/LungSpec/Cli.lean --acp --continue, impl/Lung/CoreMain.lean, and scripts/test_acp.sh are not yet wired).",
+    "rationale": "Remediate all three I-26 dependency deadlocks cleanly with fresh -v2 slugs (avoiding ON CONFLICT (project_id, slug) DO NOTHING collisions with deadlocked rows in lung.items) while completing all remaining unshipped deliverables of I-26 (D1 runtime+test, D5 runtime+test, D4+D6 spec/port/CLI/test) in a wide, strictly single-file-per-item DAG with max linear chain depth = 2: Wave 0 (4 parallel items, deps=[]): (1) i26-d1-guest-clamp-v2 (impl/Lung/guest.py): enforce hard cmd_timeout <= remaining_round_budget clamp in sh() and _self_test(); (2) i26-d5-mcp-port-allowlist-v2 (impl/Lung/McpPort.lean): wire filterAllowedTools, pinToolsList/verifyToolsListPin anti-rug-pull checks, and Policy.redactText selfTest coverage; (3) i26-d4-d6-acp-v1-spec-v2 (spec/LungSpec/AcpV1.lean): add declarative ToolPermissions (nativeTools + allowedMcps) to SessionNewParams AND typed WorkArtifact + Outcome to SessionPromptResult with codecs, theorems, and non-vacuity witnesses; (4) i26-d6-cli-acp-continue-spec-v2 (spec/LungSpec/Cli.lean): add --acp --continue JOURNAL flag/mode parsing and roundtrip proofs. Wave 1 (4 parallel items, depth 1): (5) i26-d1-test-limits-clamp-v2 (scripts/test_limits.sh, deps=[i26-d1-guest-clamp-v2]): offline cmd_timeout <= remaining_round_budget clamp conformance cases; (6) i26-d5-test-mcp-allowlist-v2 (scripts/test_mcp.sh, deps=[i26-d5-mcp-port-allowlist-v2]): offline allowlist pinning, rug-pull refusal, and Policy.redactText output-redaction tests; (7) i26-d4-d6-acp-port-wire-v2 (impl/Lung/AcpPort.lean, deps=[i26-d4-d6-acp-v1-spec-v2]): wire ToolPermissions enforcement and WorkArtifact + Outcome emission into AcpPort.lean and selfTest; (8) i26-d6-coremain-acp-continue-wire-v2 (impl/Lung/CoreMain.lean, deps=[i26-d4-d6-acp-v1-spec-v2, i26-d6-cli-acp-continue-spec-v2]): wire --acp --continue JOURNAL ephemeral microVM resume and ToolPermissions/WorkArtifact hooks in CoreMain.lean. Wave 2 (1 item, depth 2): (9) i26-d4-d6-test-acp-resume-v2 (scripts/test_acp.sh, deps=[i26-d4-d6-acp-port-wire-v2, i26-d6-coremain-acp-continue-wire-v2]): add ToolPermissions, WorkArtifact+Outcome, and --acp --continue JOURNAL ephemeral microVM resume conformance tests.",
+    "priorities": "P0 (Deadlock remediation & core wiring): i26-d1-guest-clamp-v2, i26-d5-mcp-port-allowlist-v2, i26-d4-d6-acp-v1-spec-v2, i26-d6-cli-acp-continue-spec-v2 (Wave 0); i26-d1-test-limits-clamp-v2, i26-d5-test-mcp-allowlist-v2, i26-d4-d6-acp-port-wire-v2, i26-d6-coremain-acp-continue-wire-v2 (Wave 1). P1 (E2E ACP conformance): i26-d4-d6-test-acp-resume-v2 (Wave 2). Steward should cancel/close the superseded deadlocked v1 slugs in lung.items.",
+    "risks": "Fresh -v2 slugs avoid ON CONFLICT (project_id, slug) DO NOTHING collisions with deadlocked rows in lung.items. Every item touches exactly 1 file, keeping diffs focused (~150-300 lines) and avoiding the multi-file runFailed failures seen in prior waves. All 9 items are offline-verifiable via lake build, lung-check, guest.py --self-test, test_limits.sh, test_mcp.sh, test_acp.sh, and scripts/tier1.sh. 100% generic/open-source clean; line-1 module, zero sorry/axiom, non-vacuity witnesses."
+  },
+  "items": [
+    {
+      "slug": "i26-d1-guest-clamp-v2",
+      "title": "D1 (I-26, deadlock remediation): enforce hard cmd_timeout <= remaining_round_budget clamp in impl/Lung/guest.py sh() and _self_test()",
+      "files": [
+        "impl/Lung/guest.py"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i26-d5-mcp-port-allowlist-v2",
+      "title": "D5 (I-26, deadlock remediation): wire allowedTools filtering, tools/list pin verification (anti-rug-pull), and Policy.redactText selfTest coverage into impl/Lung/McpPort.lean",
+      "files": [
+        "impl/Lung/McpPort.lean"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i26-d4-d6-acp-v1-spec-v2",
+      "title": "D4/D6 (I-26, deadlock remediation): add declarative ToolPermissions (nativeTools + allowedMcps) to SessionNewParams and typed WorkArtifact + Outcome to SessionPromptResult in spec/LungSpec/AcpV1.lean",
+      "files": [
+        "spec/LungSpec/AcpV1.lean"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i26-d6-cli-acp-continue-spec-v2",
+      "title": "D6 (I-26, P1): add --acp --continue JOURNAL ephemeral resume flag parsing and roundtrip proofs to spec/LungSpec/Cli.lean",
+      "files": [
+        "spec/LungSpec/Cli.lean"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i26-d1-test-limits-clamp-v2",
+      "title": "D1 (I-26, deadlock remediation): add offline cmd_timeout <= remaining_round_budget clamp conformance cases to scripts/test_limits.sh",
+      "files": [
+        "scripts/test_limits.sh"
+      ],
+      "deps": [
+        "i26-d1-guest-clamp-v2"
+      ],
+      "priority": 0
+    },
+    {
+      "slug": "i26-d5-test-mcp-allowlist-v2",
+      "title": "D5 (I-26, deadlock remediation): add offline allowlist pinning, rug-pull refusal, and Policy.redactText output-redaction tests to scripts/test_mcp.sh",
+      "files": [
+        "scripts/test_mcp.sh"
+      ],
+      "deps": [
+        "i26-d5-mcp-port-allowlist-v2"
+      ],
+      "priority": 0
+    },
+    {
+      "slug": "i26-d4-d6-acp-port-wire-v2",
+      "title": "D4/D6 (I-26, deadlock remediation): wire ToolPermissions enforcement and typed WorkArtifact + Outcome emission into impl/Lung/AcpPort.lean and selfTest",
+      "files": [
+        "impl/Lung/AcpPort.lean"
+      ],
+      "deps": [
+        "i26-d4-d6-acp-v1-spec-v2"
+      ],
+      "priority": 0
+    },
+    {
+      "slug": "i26-d6-coremain-acp-continue-wire-v2",
+      "title": "D4/D6 (I-26, deadlock remediation): wire --acp --continue JOURNAL resume, ToolPermissions, and WorkArtifact + Outcome into impl/Lung/CoreMain.lean",
+      "files": [
+        "impl/Lung/CoreMain.lean"
+      ],
+      "deps": [
+        "i26-d4-d6-acp-v1-spec-v2",
+        "i26-d6-cli-acp-continue-spec-v2"
+      ],
+      "priority": 0
+    },
+    {
+      "slug": "i26-d4-d6-test-acp-resume-v2",
+      "title": "D4/D6 (I-26, P1): add ToolPermissions, WorkArtifact + Outcome, and --acp --continue JOURNAL ephemeral microVM resume conformance tests to scripts/test_acp.sh",
+      "files": [
+        "scripts/test_acp.sh"
+      ],
+      "deps": [
+        "i26-d4-d6-acp-port-wire-v2",
+        "i26-d6-coremain-acp-continue-wire-v2"
+      ],
+      "priority": 1
+    }
+  ]
+}
