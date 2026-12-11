@@ -1,0 +1,11 @@
+{
+  "initiative_id": "a039ff1a-7d74-49e0-95dc-b5f8cf53b453",
+  "initiative_slug": "I-25",
+  "assessment": {
+    "current_state": "All I-25 deliverables are already landed on main: pool/migrations/0054_direct_db_plan_submit.json (public.lung_steward_submit_plan), spec/LungSpec/PlanWaveSubmit.lean (2a1e72c), task_kind propagation in WorkItem/WorkPlan/WorkSpec (d3c3d40), directPlanSubmit skip-land mode in OrchestrateMainRead/OrchestrateAgentRead (88cf001), DB-only plan_wave prompts in StewardRun.lean (4305824), direct-DB wiring in impl/Lung/WorkMain.lean (d16ca46), the offline scratch-Postgres boundary test scripts/test_db_only_plan_wave.sh (b608ee5, i25-test-db-only-plan-wave-v3), and the regenerated scripts/tests-map.txt (e58a4b2, i25-tests-map-db-only-plan-wave-v3).",
+    "rationale": "The deadlocked dependency edge i25-test-db-only-plan-wave-retry-part-2 -> i25-test-db-only-plan-wave-retry-part-1-retry is completely superseded by the landed -v3 remediation items (b608ee5 and e58a4b2). Per plan_wave instructions, when all deliverables are landed, emit items=[] rather than duplicating landed work or inventing busywork. Steward should close/cancel the superseded deadlocked items (i25-test-db-only-plan-wave-retry-part-1-retry, i25-test-db-only-plan-wave-retry-part-2) in lung.items.",
+    "priorities": "Idle / closeout: no new implementation or test items needed for I-25; close superseded deadlocked items in lung.items.",
+    "risks": "None in code; leaving the superseded deadlocked rows open in lung.items keeps lung.initiatives from auto-completing until steward closes them."
+  },
+  "items": []
+}
