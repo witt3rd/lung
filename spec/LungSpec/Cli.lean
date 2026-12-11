@@ -54,7 +54,7 @@ def AuthVerb.word : AuthVerb → String
   | .login => "login" | .importPi => "import-pi" | .status => "status"
 
 /-- The commands that refuse a line they do not understand, each with its own usage text. -/
-inductive Usage | stop | auth | judge | route | chat
+inductive Usage | stop | auth | judge | route | chat | acp
   deriving DecidableEq
 
 /-- **The names the question table has a row for**: `Questions.setNames`, the table's own list (`setNames_eq`), so the usage
@@ -87,6 +87,7 @@ def Usage.text : Usage → String
   | .judge => judgeUsage
   | .route => "usage: lung-agent route ITEM-JSON-FILE"
   | .chat => "usage: lung-agent chat-events JOURNAL [--after N]"
+  | .acp => "usage: lung-agent --acp [--continue JOURNAL]"
 
 /-- **`judge`'s refusal lists the table's sets and only them**: the `SET:` words are `setNames`, which is `Questions.set`'s
 rows (`verb_mem_iff`), so the usage text has no second copy of the table to fall out of step. -/
@@ -123,7 +124,7 @@ inductive Command
   | stopAll (dir : Option String)          -- `stop-all [CHIEF_DIR]`: the owner's stop to every unretired running member below the directory
   | watch (arg : String) (from_ : Nat)
   | auth (v : AuthVerb)
-  | acp                            -- `--acp`: serve ACP v1 JSON-RPC 2.0 over stdio
+  | acp (continueJournal : Option String := none) -- `--acp [--continue JOURNAL]`: serve ACP v1 JSON-RPC 2.0 over stdio, optionally resuming an existing journal
   | version
   | usage (u : Usage)
 
@@ -171,6 +172,13 @@ def parseChat (r : List String) : Command :=
 def parseWatch (r : List String) : Command :=
   .watch (r.getD 0 defaultJournal) (((r.getD 1 "0").toNat?).getD 0)
 
+/-- `--acp [--continue JOURNAL]`: serve ACP v1 JSON-RPC 2.0 over stdio, optionally resuming an existing journal.
+Any other trailing arguments fail closed with `.usage .acp`. -/
+def parseAcp : List String → Command
+  | [] => .acp none
+  | ["--continue", j] => .acp (some j)
+  | _ => .usage .acp
+
 def parseVerb (w : String) (r : List String) : Command :=
   match w with
   | "--recover" => .recover (r.getD 0 defaultJournal)
@@ -192,7 +200,7 @@ def parseVerb (w : String) (r : List String) : Command :=
   | "stop-all" => .stopAll r.head?
   | "watch" => parseWatch r
   | "auth" => parseAuth r
-  | "--acp" => .acp
+  | "--acp" => parseAcp r
   | "--version" => .version
   | _ => .run w
 
@@ -446,13 +454,15 @@ def Command.render : Command → List String
   | .stopAll d => "stop-all" :: d.toList
   | .watch a n => ["watch", a, Nat.repr n]
   | .auth v => ["auth", v.word]
-  | .acp => ["--acp"]
+  | .acp none => ["--acp"]
+  | .acp (some j) => ["--acp", "--continue", j]
   | .version => ["--version"]
   | .usage .stop => ["stop"]
   | .usage .auth => ["auth"]
   | .usage .judge => ["judge"]
   | .usage .route => ["route"]
   | .usage .chat => ["chat-events", "a", "b", "c"]
+  | .usage .acp => ["--acp", "--bad"]
 
 /-- The commands whose rendering is read back as themselves: a run whose prompt is not a verb (it would be read as that verb). Every other command is canonical as it stands. -/
 def Command.Canonical : Command → Prop
@@ -490,8 +500,22 @@ theorem parse_render (c : Command) (h : c.Canonical) : parse c.render = c := by
   | stopAll d => cases d <;> rfl
   | watch a n => simp [Command.render, parse, parseVerb, parseWatch, Nat.toNat?_repr]
   | auth v => cases v <;> rfl
-  | acp => rfl
+  | acp j => cases j <;> rfl
   | version => rfl
   | usage u => cases u <;> rfl
+
+/-- `--acp` with no arguments parses to `.acp none` and roundtrips. -/
+theorem parse_acp_empty : parse ["--acp"] = .acp none := rfl
+
+/-- `--acp --continue JOURNAL` parses to `.acp (some j)` and roundtrips. -/
+theorem parse_acp_continue (j : String) : parse ["--acp", "--continue", j] = .acp (some j) := rfl
+
+/-- `--acp` with any invalid trailing arguments fails closed to `.usage .acp` (exit 2). -/
+theorem parse_acp_missing_journal : parse ["--acp", "--continue"] = .usage .acp := rfl
+
+example : parse (Command.acp none).render = .acp none := parse_render _ trivial
+example : parse (Command.acp (some "session.journal")).render = .acp (some "session.journal") :=
+  parse_render _ trivial
+example : parse (Command.usage .acp).render = .usage .acp := parse_render _ trivial
 
 end LungSpec.Cli

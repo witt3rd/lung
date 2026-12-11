@@ -247,7 +247,7 @@ def plan (x : Ctx) : Command → Plan
   | .auth .login => { login := some x.prof }
   | .auth .importPi => { importPi := some (x.prof, x.piAuth), said := importPiSay x.prof }
   | .auth .status => { authStatus := some x.prof }
-  | .acp => { acp := some () }
+  | .acp _ => { acp := some () }
   | .version => { said := { out := [versionLine] } }
   | .usage u => { said := usageSay u }
 
@@ -336,15 +336,15 @@ theorem plan_route_iff (x : Ctx) (c : Command) (f : String) : (plan x c).route =
   cases c <;> simp [plan] <;> (try rename_i v; cases v) <;> simp
 
 /-- **`--acp` asks for one effect (`acp = some ()`) and prints nothing up front.** -/
-theorem plan_acp (x : Ctx) :
-    (plan x .acp).asks = 1 ∧ (plan x .acp).acp = some () ∧
-      (plan x .acp).said = ({} : Plan).said :=
+theorem plan_acp (x : Ctx) (j : Option String := none) :
+    (plan x (.acp j)).asks = 1 ∧ (plan x (.acp j)).acp = some () ∧
+      (plan x (.acp j)).said = ({} : Plan).said :=
   ⟨rfl, rfl, rfl⟩
 
 /-- **`--acp` is the command's own effect.** -/
-theorem plan_acp_iff (x : Ctx) (c : Command) : (plan x c).acp = some () ↔ c = .acp := by
+theorem plan_acp_iff (x : Ctx) (c : Command) : (plan x c).acp = some () ↔ ∃ j, c = .acp j := by
   cases c <;> simp [plan] <;> (try rename_i v; cases v) <;> simp
 
-example : Cli.parse Cli.Command.acp.render = .acp := Cli.parse_render _ trivial
+example : Cli.parse (Cli.Command.acp none).render = .acp none := Cli.parse_render _ trivial
 
 end LungSpec.CliPlan
