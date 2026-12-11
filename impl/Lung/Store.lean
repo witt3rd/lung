@@ -1,11 +1,14 @@
 import LungSpec.StorePlan
+import LungSpec.ToolSpill
 import Lung.Jnl
 import Lung.Durable
 /-! # The store: every text out of line (decision 0002, 0007)
 
 Handles into an append-only store; orchestration, `StoreHooks` assembly (`ioStoreHooks`), and
-`IO` wrappers for `put`, `excerpt`, and `Reasoning` (`environ`, `start`, `writeBody`, `record`)
-live in `LungSpec.StorePlan`. This module only binds `Lung.Jnl.Journal` and `Lung.Durable` ports. -/
+`IO` wrappers for `put` and `Reasoning` (`environ`, `start`, `writeBody`, `record`) live in
+`LungSpec.StorePlan`, while profile-configurable tool-result spill, `recallPreview`, and
+`Policy.redactText` redaction live in `LungSpec.ToolSpill`. This module only binds
+`Lung.Jnl.Journal` and `Lung.Durable` ports. -/
 open LungSpec
 
 private abbrev storeHooksWith (append : Lung.Jnl.Journal → Entry → IO Unit) :
@@ -32,10 +35,37 @@ abbrev put (texts : IO.Ref (Array String)) (journal : Option Lung.Jnl.Journal) (
     (mirror : Option System.FilePath := none) : IO Payload :=
   putWith Lung.Jnl.Journal.append texts journal s0 mirror
 
-/-- Text that goes into the context is never refused for being big (`LungSpec.StorePlan.ioExcerpt`). -/
+/-- Spill or inline a tool output using a custom journal `append` callback and `LungSpec.ToolSpill.spillM`:
+applies `Policy.redactText`, checks `ToolSpill.effectiveBudget pol`, and stores out of line on spill. -/
+abbrev spillWith (append : Lung.Jnl.Journal → Entry → IO Unit)
+    (pol : ToolSpill.SpillPolicy) (tool : String) (texts : IO.Ref (Array String))
+    (journal : Option Lung.Jnl.Journal) (rawOut : String)
+    (mirror : Option System.FilePath := none) : IO ToolSpill.SpillOutcome :=
+  ToolSpill.spillM (fun s => do pure (← putWith append texts journal s mirror).handle) pol tool rawOut
+
+/-- Spill or inline a tool output using `LungSpec.ToolSpill.spillM` and `Policy.redactText`. -/
+abbrev spill (pol : ToolSpill.SpillPolicy) (tool : String) (texts : IO.Ref (Array String))
+    (journal : Option Lung.Jnl.Journal) (rawOut : String)
+    (mirror : Option System.FilePath := none) : IO ToolSpill.SpillOutcome :=
+  spillWith Lung.Jnl.Journal.append pol tool texts journal rawOut mirror
+
+/-- Render a redacted recall preview (`LungSpec.ToolSpill.recallPreview`) for a stored handle
+under a profile-configured `ToolSpill.SpillPolicy`. -/
+abbrev recallPreview (tool : String) (pol : ToolSpill.SpillPolicy)
+    (handle : VbmContext.Handle) (rawOut : String) : String :=
+  ToolSpill.recallPreview tool (ToolSpill.effectiveBudget pol) handle rawOut
+
+/-- Excerpt a tool output under a profile-configured `ToolSpill.SpillPolicy`, redacting both
+stored text and context preview via `Policy.redactText`. -/
+abbrev excerptWithPolicy (pol : ToolSpill.SpillPolicy) (tool : String) (texts : IO.Ref (Array String))
+    (journal : Option Lung.Jnl.Journal) (out : String) (mirror : Option System.FilePath := none) : IO String := do
+  pure (← spill pol tool texts journal out mirror).contextText
+
+/-- Text that goes into the context is never refused for being big (`LungSpec.ToolSpill.spillM`
+with `Policy.redactText` and `recallPreview`). -/
 abbrev excerpt (tool : String) (budget : Nat) (texts : IO.Ref (Array String))
     (journal : Option Lung.Jnl.Journal) (out : String) (mirror : Option System.FilePath := none) : IO String :=
-  StorePlan.ioExcerpt storeHooks tool budget texts journal out mirror
+  excerptWithPolicy { spillBytes := some budget, ctxLimit := 0 } tool texts journal out mirror
 
 end Lung.Store
 
