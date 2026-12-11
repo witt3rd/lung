@@ -325,8 +325,8 @@ private def runAcpSessionTurn (sess : LungSpec.AcpV1.AcpSessionState) (prompt : 
   let entries ← openReadOnly jpath true
   let outcome := (LungSpec.AgentEnd.selectOutcome true entries.toList).getD
     (.blocked .noFinish (rep.getD "no outcome") [])
-  let _artifact := acpWorkArtifact jpath
-  pure (.ok { outcome })
+  let artifact := acpWorkArtifact jpath
+  pure (.ok { outcome, artifact := some artifact })
 
 private def runAcpServer (continueJournal : Option String := none) : IO UInt32 := do
   let nextIdRef ← IO.mkRef (0 : Nat)
