@@ -58,7 +58,7 @@ abbrev ofKind := LungSpec.RolesRead.ofKind
 
 /-- What a role is built from: the spec's plan of the process (`LungSpec.RoleSetup.plan`: its refusal, or the one role it is, with every directory, number and default),
 delegating hook assembly and orchestration to `LungSpec.RolesRead.ioSetupKitRun`. -/
-abbrev setupKit (lim : Lung.Limits) (vars : Lung.Vars) (noOrient : Bool := false) (noSkills : Bool := false) (reviewerFlag : Bool := false) : IO Setup :=
+abbrev setupKit (lim : Lung.Limits) (vars : Lung.Vars) (noOrient : Bool := false) (noSkills : Bool := false) (reviewerFlag : Bool := false) (pythonEnabled : Bool := true) (replyEnds : Bool := false) : IO Setup :=
   LungSpec.RolesRead.ioSetupKitRun
     @Lung.Instructions.foundSkills
     Lung.Instructions.agentsFiles
@@ -68,10 +68,10 @@ abbrev setupKit (lim : Lung.Limits) (vars : Lung.Vars) (noOrient : Bool := false
     Setup.mk
     LungSpec.Mesh.LoadedVars.plan
     LungSpec.RunLimits.Limits.pyMs
-    lim vars noOrient noSkills reviewerFlag
+    lim vars noOrient noSkills reviewerFlag pythonEnabled replyEnds
 
 /-- The run's kit, with its profile's instructions (`LUNG_INSTRUCTIONS`, a file) after the kit's own text. -/
-abbrev setupFor (lim : Lung.Limits) (vars : Lung.Vars := {}) (noOrient : Bool := false) (noSkills : Bool := false) (reviewerFlag : Bool := false) : IO Setup :=
+abbrev setupFor (lim : Lung.Limits) (vars : Lung.Vars := {}) (noOrient : Bool := false) (noSkills : Bool := false) (reviewerFlag : Bool := false) (pythonEnabled : Bool := true) (replyEnds : Bool := false) : IO Setup :=
   LungSpec.RolesRead.ioSetupForKit
     @Lung.Instructions.foundSkills
     Lung.Instructions.agentsFiles
@@ -84,7 +84,7 @@ abbrev setupFor (lim : Lung.Limits) (vars : Lung.Vars := {}) (noOrient : Bool :=
     Setup.sysText
     (fun s t => { s with sysText := t })
     Lung.Vars.get
-    lim vars noOrient noSkills reviewerFlag
+    lim vars noOrient noSkills reviewerFlag pythonEnabled replyEnds
 
 /-- The verifier's checks for this run: the role's members, and whatever the environment asks for. -/
 abbrev gateFromEnv (work : String) (members : Option Lung.Verifier.Members) (get : String → IO (Option String) := fun k => (IO.getEnv k : IO (Option String))) : IO (Option Lung.Verifier.Cfg × Nat) :=

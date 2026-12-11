@@ -357,7 +357,7 @@ structure CoreMainHooks (m : Type → Type) (Wiring Jr Vars Setup Env ReportRef 
   resolveThisRoute : Option Vars → Option String → m Policy.Route
   resolveKindRoute : Policy.Kind → m Policy.Route
   resolveLimits    : String → String → Policy.Route → Option Vars → m (Except String RunLimits.Limits)
-  setupFor         : RunLimits.Limits → Vars → Bool → Bool → Bool → m Setup
+  setupFor         : RunLimits.Limits → Vars → Bool → Bool → Bool → Bool → m Setup
   cleanNamespace   : Setup → m Unit
   setupSysText     : Setup → String
   buildEnv         : RunLimits.Limits → Policy.Route → String → String → Setup → Array String → Jr → String →
@@ -435,7 +435,7 @@ def recoverH {m : Type → Type} [Monad m] {Wiring Jr Vars Setup Env ReportRef :
   h.resendDocWrites jr mem entries.toList
   let docActive ← h.docHydrationActive mem vars
   let route ← h.resolveThisRoute (some vars) none
-  let setup ← h.setupFor lim vars (effectiveNoOrient noOrient docActive) noSkills reviewerFlag
+  let setup ← h.setupFor lim vars (effectiveNoOrient noOrient docActive) noSkills reviewerFlag chatFlag
   let base := baseOf (← h.getEnv "LUNG_BASE_URL")
   let (env, p) ← h.buildEnv lim route base (← h.apiKey) setup texts jr path srcs none
     (SpendRead.intentOf texts evs) vars mem (h.noteCount entries.toList) sessionFlag chatFlag
@@ -483,7 +483,7 @@ def runPromptH {m : Type → Type} [Monad m] {Wiring Jr Vars Setup Env ReportRef
   h.registerInstance (← h.getEnv "LUNG_INSTANCE") jpath (← h.getVar vars "LUNG_INBOX")
   h.appendJournal jr (headerEntry lim.toJson.compress)
   let docActive ← h.docHydrationActive mem vars
-  let setup ← h.setupFor lim vars (effectiveNoOrient noOrient docActive) noSkills reviewerFlag
+  let setup ← h.setupFor lim vars (effectiveNoOrient noOrient docActive) noSkills reviewerFlag chatFlag
   h.cleanNamespace setup
   let (env, p) ← h.buildEnv lim route base key setup #[] jr jpath [] crashAfter prompt vars mem 0 sessionFlag chatFlag
   let _ ← h.putEnv env (h.setupSysText setup)
@@ -521,7 +521,7 @@ def continueSessionH {m : Type → Type} [Monad m] {Wiring Jr Vars Setup Env Rep
   let vars ← h.loadVars
   let docActive ← h.docHydrationActive mem vars
   let route ← h.resolveThisRoute (some vars) none
-  let setup ← h.setupFor lim vars (effectiveNoOrient noOrient docActive) noSkills reviewerFlag
+  let setup ← h.setupFor lim vars (effectiveNoOrient noOrient docActive) noSkills reviewerFlag chatFlag
   let base := baseOf (← h.getEnv "LUNG_BASE_URL")
   let (env, p) ← h.buildEnv lim route base (← h.apiKey) setup texts jr path srcs none
     (SpendRead.intentOf texts evs) vars mem (h.noteCount entries.toList) sessionFlag chatFlag
@@ -736,7 +736,7 @@ private def sampleCoreMainHooks
     resolveThisRoute := fun _ _ => { model := "m", source := "test", copilot := none }
     resolveKindRoute := fun _ => { model := "m", source := "test", copilot := none }
     resolveLimits := fun _ _ _ _ => lim
-    setupFor := fun _ _ _ _ _ => ()
+    setupFor := fun _ _ _ _ _ _ => ()
     cleanNamespace := fun _ => ()
     setupSysText := fun _ => ""
     buildEnv := fun _ _ _ _ _ _ _ _ _ _ _ _ _ _ s c =>
@@ -817,7 +817,7 @@ theorem recoverH_zero_disk_orient {m : Type → Type} [Monad m] [LawfulMonad m]
     (hres : h.resendDocWrites jr w entries.toList = pure ())
     (hdoc : h.docHydrationActive w vars = pure true)
     (route : Policy.Route) (hroute : h.resolveThisRoute (some vars) none = pure route)
-    (setup : Setup) (hsetup : h.setupFor lim vars true noSkills reviewerFlag = pure setup)
+    (setup : Setup) (hsetup : h.setupFor lim vars true noSkills reviewerFlag chatFlag = pure setup)
     (baseOpt : Option String) (hbase : h.getEnv "LUNG_BASE_URL" = pure baseOpt)
     (key : String) (hkey : h.apiKey = pure key)
     (env : Env) (p : Profile)
@@ -853,7 +853,7 @@ theorem runPromptH_doc_hydration_off_is_today {m : Type → Type} [Monad m] [Law
     (happ : h.appendJournal jr (headerEntry lim.toJson.compress) = pure ())
     (hdoc : h.docHydrationActive w vars = pure false)
     (noOrient noSkills reviewerFlag sessionFlag chatFlag : Bool) (crashAfter : Option Nat)
-    (setup : Setup) (hsetup : h.setupFor lim vars noOrient noSkills reviewerFlag = pure setup)
+    (setup : Setup) (hsetup : h.setupFor lim vars noOrient noSkills reviewerFlag chatFlag = pure setup)
     (hclean : h.cleanNamespace setup = pure ())
     (prompt : String) (env : Env) (p : Profile)
     (henv : h.buildEnv lim route (baseOf baseOpt) key setup #[] jr (journalPathOf jopt) [] crashAfter
@@ -936,7 +936,7 @@ def mkCoreMainHooks {m : Type → Type} [Monad m]
     (thisKind : m Policy.Kind)
     (resolveRoute : Policy.Kind → (String → m (Option String)) → Option String → m Policy.Route)
     (resolveLimitsWith : String → String → String → Option String → (String → m (Option String)) → Option String → m (Except String RunLimits.Limits))
-    (setupFor : RunLimits.Limits → Vars → Bool → Bool → Bool → m Setup)
+    (setupFor : RunLimits.Limits → Vars → Bool → Bool → Bool → Bool → m Setup)
     (setupStore : Setup → Option String)
     (removeFile : String → m Unit)
     (setupSysText : Setup → String)
@@ -1111,7 +1111,7 @@ theorem mkCoreMainHooks_cleanNamespace_none {m : Type → Type} [Monad m] [Lawfu
     (thisKind : m Policy.Kind)
     (resolveRoute : Policy.Kind → (String → m (Option String)) → Option String → m Policy.Route)
     (resolveLimitsWith : String → String → String → Option String → (String → m (Option String)) → Option String → m (Except String RunLimits.Limits))
-    (setupFor : RunLimits.Limits → Vars → Bool → Bool → Bool → m Setup)
+    (setupFor : RunLimits.Limits → Vars → Bool → Bool → Bool → Bool → m Setup)
     (setupStore : Setup → Option String)
     (removeFile : String → m Unit)
     (setupSysText : Setup → String)
@@ -1181,7 +1181,7 @@ theorem mkCoreMainHooks_cleanNamespace_some {m : Type → Type} [Monad m]
     (thisKind : m Policy.Kind)
     (resolveRoute : Policy.Kind → (String → m (Option String)) → Option String → m Policy.Route)
     (resolveLimitsWith : String → String → String → Option String → (String → m (Option String)) → Option String → m (Except String RunLimits.Limits))
-    (setupFor : RunLimits.Limits → Vars → Bool → Bool → Bool → m Setup)
+    (setupFor : RunLimits.Limits → Vars → Bool → Bool → Bool → Bool → m Setup)
     (setupStore : Setup → Option String)
     (removeFile : String → m Unit)
     (setupSysText : Setup → String)
@@ -1252,7 +1252,7 @@ theorem mkCoreMainHooks_recallCommission {m : Type → Type} [Monad m]
     (thisKind : m Policy.Kind)
     (resolveRoute : Policy.Kind → (String → m (Option String)) → Option String → m Policy.Route)
     (resolveLimitsWith : String → String → String → Option String → (String → m (Option String)) → Option String → m (Except String RunLimits.Limits))
-    (setupFor : RunLimits.Limits → Vars → Bool → Bool → Bool → m Setup)
+    (setupFor : RunLimits.Limits → Vars → Bool → Bool → Bool → Bool → m Setup)
     (setupStore : Setup → Option String)
     (removeFile : String → m Unit)
     (setupSysText : Setup → String)
@@ -1698,7 +1698,7 @@ def ioCoreMainHooks
     (thisKind : IO Policy.Kind)
     (resolveRoute : Policy.Kind → (String → IO (Option String)) → Option String → IO Policy.Route)
     (resolveLimitsWith : String → String → String → Option String → (String → IO (Option String)) → Option String → IO (Except String RunLimits.Limits))
-    (setupFor : RunLimits.Limits → Vars → Bool → Bool → Bool → IO Setup)
+    (setupFor : RunLimits.Limits → Vars → Bool → Bool → Bool → Bool → IO Setup)
     (setupStore : Setup → Option String)
     (setupSysText : Setup → String)
     (buildEnvWith : RunLimits.Limits → Policy.Route → String → String → Setup → Array String → Jr → String →
@@ -1869,7 +1869,7 @@ theorem ioCoreMainHooks_println
     (thisKind : IO Policy.Kind)
     (resolveRoute : Policy.Kind → (String → IO (Option String)) → Option String → IO Policy.Route)
     (resolveLimitsWith : String → String → String → Option String → (String → IO (Option String)) → Option String → IO (Except String RunLimits.Limits))
-    (setupFor : RunLimits.Limits → Vars → Bool → Bool → Bool → IO Setup)
+    (setupFor : RunLimits.Limits → Vars → Bool → Bool → Bool → Bool → IO Setup)
     (setupStore : Setup → Option String) (setupSysText : Setup → String)
     (buildEnvWith : RunLimits.Limits → Policy.Route → String → String → Setup → Array String → Jr → String →
                     List String → Option Nat → String → (String → IO (Option String)) → Option Wiring → Nat → Bool → Bool → IO (Env × Profile))

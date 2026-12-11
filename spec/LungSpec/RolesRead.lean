@@ -620,7 +620,7 @@ discovers skills/agents, builds `PyConfigPrep`, starts the sandbox and stop ref,
 def setupKitM {m : Type → Type} [Monad m] {Sandbox StopRef SetupOut : Type}
     (fx : SetupKitEffects m Sandbox StopRef SetupOut)
     (planOpt : Option RoleSetup.Plan) (pyMs : Nat)
-    (noOrient noSkills reviewerFlag : Bool) : m SetupOut := do
+    (noOrient noSkills reviewerFlag : Bool) (pythonEnabled : Bool := true) (replyEnds : Bool := false) : m SetupOut := do
   let p ← match planOpt with
     | some p => pure p
     | none => do
@@ -639,7 +639,11 @@ def setupKitM {m : Type → Type} [Monad m] {Sandbox StopRef SetupOut : Type}
       let stop ← fx.newStop
       let reviewer := ReviewTool.modeOn reviewerFlag
       let orient ← fx.orientation s.workNamed true noOrient noSkills
-      pure (fx.buildSetup sb stop (kitSysText reviewer orient) reviewer)
+      let noPyEnv ← fx.getEnv "LUNG_NO_PYTHON"
+      let replyEndsEnv ← fx.getEnv "LUNG_REPLY_ENDS_ROUND"
+      let pyOn := pythonEnabled && (noPyEnv != some "1")
+      let replyOn := replyEnds || (replyEndsEnv == some "1")
+      pure (fx.buildSetup sb stop (kitSysText reviewer orient pyOn replyOn) reviewer)
 
 theorem setupKitM_refusal {Sandbox StopRef SetupOut : Type}
     (fx : SetupKitEffects (Except String) Sandbox StopRef SetupOut)
@@ -704,7 +708,7 @@ structure SetupKitHooks (m : Type → Type) (Sandbox StopRef ToolPort SetupOut :
 def setupKitFromHooksM {m : Type → Type} [Monad m] {Sandbox StopRef ToolPort SetupOut : Type}
     (h : SetupKitHooks m Sandbox StopRef ToolPort SetupOut)
     (planOpt : Option RoleSetup.Plan) (pyMs : Nat)
-    (noOrient noSkills reviewerFlag : Bool) : m SetupOut :=
+    (noOrient noSkills reviewerFlag : Bool) (pythonEnabled : Bool := true) (replyEnds : Bool := false) : m SetupOut :=
   let fx : SetupKitEffects m Sandbox StopRef SetupOut :=
     { getEnv := h.getEnv
       currentDir := h.currentDir
@@ -716,7 +720,7 @@ def setupKitFromHooksM {m : Type → Type} [Monad m] {Sandbox StopRef ToolPort S
       orientation := h.orientation
       buildSetup := fun sb stop sysText reviewer =>
         h.mkSetup #[h.pythonPort sb stop] sysText sb stop reviewer }
-  setupKitM fx planOpt pyMs noOrient noSkills reviewerFlag
+  setupKitM fx planOpt pyMs noOrient noSkills reviewerFlag pythonEnabled replyEnds
 
 theorem setupKitFromHooksM_eq {m : Type → Type} [Monad m] {Sandbox StopRef ToolPort SetupOut : Type}
     (h : SetupKitHooks m Sandbox StopRef ToolPort SetupOut)
@@ -845,10 +849,10 @@ def setupKitMFromHooks {m : Type → Type} [Monad m] {Sandbox StopRef ToolPort S
     (pythonPort : Sandbox → StopRef → ToolPort)
     (mkSetup : Array ToolPort → String → Sandbox → StopRef → Bool → SetupOut)
     (planOpt : Option RoleSetup.Plan) (pyMs : Nat)
-    (noOrient noSkills reviewerFlag : Bool) : m SetupOut :=
+    (noOrient noSkills reviewerFlag : Bool) (pythonEnabled : Bool := true) (replyEnds : Bool := false) : m SetupOut :=
   setupKitFromHooksM
     { getEnv, currentDir, throwErr, foundSkills, agentsFiles, newSandbox, newStop, orientation, pythonPort, mkSetup }
-    planOpt pyMs noOrient noSkills reviewerFlag
+    planOpt pyMs noOrient noSkills reviewerFlag pythonEnabled replyEnds
 
 theorem setupKitMFromHooks_eq {m : Type → Type} [Monad m] {Sandbox StopRef ToolPort SetupOut : Type}
     (getEnv : String → m (Option String)) (currentDir : m String) (throwErr : ∀ {α : Type}, String → m α)
@@ -1151,7 +1155,7 @@ def setupKitWithHooksM {m : Type → Type} [Monad m] {Ref : Type → Type}
     {Sandbox OutcomeT ToolPort SetupOut : Type}
     (h : SetupKitWireHooks m Ref Sandbox OutcomeT ToolPort SetupOut)
     (planOpt : Option RoleSetup.Plan) (pyMs : Nat)
-    (noOrient noSkills reviewerFlag : Bool) : m SetupOut :=
+    (noOrient noSkills reviewerFlag : Bool) (pythonEnabled : Bool := true) (replyEnds : Bool := false) : m SetupOut :=
   setupKitMFromHooks
     h.getEnv
     h.currentDir
@@ -1163,7 +1167,7 @@ def setupKitWithHooksM {m : Type → Type} [Monad m] {Ref : Type → Type}
     h.orientation
     h.pythonPort
     h.mkSetup
-    planOpt pyMs noOrient noSkills reviewerFlag
+    planOpt pyMs noOrient noSkills reviewerFlag pythonEnabled replyEnds
 
 theorem setupKitWithHooksM_refusal {Ref : Type → Type} {Sandbox OutcomeT ToolPort SetupOut : Type}
     (h : SetupKitWireHooks (Except String) Ref Sandbox OutcomeT ToolPort SetupOut)
@@ -1716,8 +1720,8 @@ theorem ioSetupKitHooks_fields {Sandbox MembersT OutcomeT ToolPort SetupOut : Ty
 def ioSetupKit {Sandbox OutcomeT ToolPort SetupOut : Type}
     (h : SetupKitWireHooks IO IO.Ref Sandbox OutcomeT ToolPort SetupOut)
     (planOpt : Option RoleSetup.Plan) (pyMs : Nat)
-    (noOrient noSkills reviewerFlag : Bool) : IO SetupOut :=
-  setupKitWithHooksM h planOpt pyMs noOrient noSkills reviewerFlag
+    (noOrient noSkills reviewerFlag : Bool) (pythonEnabled : Bool := true) (replyEnds : Bool := false) : IO SetupOut :=
+  setupKitWithHooksM h planOpt pyMs noOrient noSkills reviewerFlag pythonEnabled replyEnds
 
 theorem ioSetupKit_eq {Sandbox OutcomeT ToolPort SetupOut : Type}
     (h : SetupKitWireHooks IO IO.Ref Sandbox OutcomeT ToolPort SetupOut)
@@ -1919,10 +1923,10 @@ def ioSetupKitRun {Sandbox MembersT OutcomeT ToolPort LimitsT VarsT SetupOut : T
     (planOf : VarsT → Option RoleSetup.Plan)
     (pyMsOf : LimitsT → Nat)
     (lim : LimitsT) (vars : VarsT)
-    (noOrient noSkills reviewerFlag : Bool) : IO SetupOut :=
+    (noOrient noSkills reviewerFlag : Bool) (pythonEnabled : Bool := true) (replyEnds : Bool := false) : IO SetupOut :=
   ioSetupKit
     (ioSetupKitHooks foundSkills agentsFiles newSandbox orientation pythonPort mkSetup)
-    (planOf vars) (pyMsOf lim) noOrient noSkills reviewerFlag
+    (planOf vars) (pyMsOf lim) noOrient noSkills reviewerFlag pythonEnabled replyEnds
 
 theorem ioSetupKitRun_eq {Sandbox MembersT OutcomeT ToolPort LimitsT VarsT SetupOut : Type}
     (foundSkills : System.FilePath → Bool → IO (Array Instructions.Skill))
@@ -1958,10 +1962,10 @@ def ioSetupForKit {Sandbox MembersT OutcomeT ToolPort LimitsT VarsT SetupOut : T
     (setSysText : SetupOut → String → SetupOut)
     (getVar : VarsT → String → IO (Option String))
     (lim : LimitsT) (vars : VarsT)
-    (noOrient noSkills reviewerFlag : Bool) : IO SetupOut :=
+    (noOrient noSkills reviewerFlag : Bool) (pythonEnabled : Bool := true) (replyEnds : Bool := false) : IO SetupOut :=
   ioSetupFor
     (ioSetupKitRun foundSkills agentsFiles newSandbox orientation pythonPort mkSetup
-      planOf pyMsOf lim vars noOrient noSkills reviewerFlag)
+      planOf pyMsOf lim vars noOrient noSkills reviewerFlag pythonEnabled replyEnds)
     getSysText
     setSysText
     (getVar vars "LUNG_INSTRUCTIONS")

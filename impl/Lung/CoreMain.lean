@@ -336,7 +336,7 @@ private def mkHooks (sink : Option (IO.Ref LungSpec.CoreMainRead.NdjsonStreamSta
     Lung.Models.thisKind
     @Lung.Models.resolve
     @Lung.resolveLimits
-    @setupFor
+    (fun lim vars noOrient noSkills reviewerFlag replyEnds => setupFor lim vars noOrient noSkills reviewerFlag true replyEnds)
     (fun s => s.sandbox.map (·.cfg.store.toString))
     Setup.sysText
     (fun lim route base key setup texts jr jpath seen crashN intent vars mem priorNotes sessionFlag chatFlag =>
