@@ -17,10 +17,11 @@ scripts/test_core.sh: .land/tool/lib/ran.sh bin:lung-agent scripts/mock-serve.sh
 scripts/test_core_gate.sh: .land/tool/lib/ran.sh bin:lung-agent scripts/mock-serve.sh
 scripts/test_core_recover.sh: .land/tool/lib/ran.sh AGENTS.md bin:lung-agent scripts/mock-serve.sh
 scripts/test_core_steer.sh: .land/tool/lib/ran.sh bin:lung-agent scripts/mock-serve.sh
+scripts/test_db_only_plan_wave.sh: .land/tool/lib/ran.sh README.md bin:lung-agent bin:lung-orchestrate bin:lung-work docs/plans/ pool/PGIMAGE pool/PGIMAGE.plain pool/migrations/0002_host_profiles.json pool/migrations/0004_incidents_lineage.json pool/migrations/0005_projects.json pool/migrations/0006_fractal_scopes.json pool/migrations/0010_work_deliverables_unique_sha.json pool/migrations/0043_initiative_deliverables.json pool/migrations/0046_deliverable_marks_and_triggers.json pool/migrations/0048_reject_item_deps_cycles.json pool/migrations/0054_direct_db_plan_submit.json pool/sql/ pool/sql/pgmq.sql scripts/land-direct scripts/mock-serve.sh scripts/task
 scripts/test_decisions.sh: .land/tool/lib/ran.sh bin:lung-queue docs/decisions/ pool/PGIMAGE.plain pool/sql/decisions.sql
 scripts/test_doctor.sh: .land/tool/lib/ran.sh bin:lung-queue pool/PGIMAGE pool/PGIMAGE.plain
 scripts/test_edge_gateway.sh: .land/tool/lib/ran.sh ui/src/lib/gateway.ts ui/src/lib/server/edge-gateway.ts
-scripts/test_flag_check.sh: .land/tool/lib/ran.sh bin:lung-check
+scripts/test_flag_check.sh: .land/tool/lib/ran.sh bin:lung-check lean:*
 scripts/test_fleet_publish.sh: .land/tool/lib/ran.sh bin:lung-queue scripts/mock-serve.sh
 scripts/test_fleet_view.sh: .land/tool/lib/ran.sh bin:lung-queue scripts/golden/ scripts/golden/fleet_view.json
 scripts/test_gateway_read.sh: .land/tool/lib/ran.sh README.md bin:lung-queue docs/plan.md gateway/server.ts pool/sql/plan.sql scripts/task ui/src/lib/GoalDetailView.svelte
@@ -76,5 +77,5 @@ scripts/test_telemetry_otlp.sh: .land/tool/lib/ran.sh bin:lung-telemetry bin:lun
 scripts/test_telemetry_ship.sh: .land/tool/lib/ran.sh bin:lung-telemetry
 scripts/test_telemetry_trace.sh: .land/tool/lib/ran.sh bin:lung-telemetry
 scripts/test_ui_fixtures.sh: .land/tool/lib/ran.sh ui/STYLEGUIDE.md ui/UX_REVIEW_RUBRIC.md ui/package.json ui/scripts/fixture-shots.mjs ui/src/ ui/src/app.css ui/src/lib/agent-elements/index.ts ui/src/lib/index.ts
-scripts/test_work.sh: .land/tool/lib/ran.sh bin:lung-agent bin:lung-orchestrate bin:lung-work pool/repo-cache scripts/land-direct scripts/task scripts/validate
+scripts/test_work.sh: .land/tool/lib/ran.sh AGENTS.md bin:lung-agent bin:lung-orchestrate bin:lung-work pool/repo-cache scripts/land-direct scripts/task scripts/validate
 scripts/test_write_stop.sh: .land/tool/lib/ran.sh bin:lung-agent scripts/mock-serve.sh
