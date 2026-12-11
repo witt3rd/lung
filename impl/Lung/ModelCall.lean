@@ -37,7 +37,8 @@ abbrev storeCalls :
 
 /-- One model call, delegating orchestration and hook/limits wiring to
 `LungSpec.ModelCallPlan.ioCallModelWithStats`. -/
-def callModel (e : Env) (req : LlmReq) : IO (List SEvent) :=
+def callModel (e : Env) (req : LlmReq) : IO (List SEvent) := do
+  let modalities := WireRequest.parseModalities (← IO.getEnv "LUNG_MODALITIES")
   ioCallModelWithStats
     statsAdapter
     e.stats
@@ -60,5 +61,6 @@ def callModel (e : Env) (req : LlmReq) : IO (List SEvent) :=
     e.reasoning
     e.journal
     req
+    modalities
 
 end Lung.Interp

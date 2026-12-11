@@ -61,13 +61,46 @@ theorem toolList_length (parse : String → Option Value) (xs : Array LeanJson.C
   simp only [toolList]
   exact Nat.le_trans (List.length_filterMap_le _ _) (by simp)
 
-/-- **The request of a call.** The model, each block as a message in order, `max_tokens` when one was asked for, streaming (with the usage) when asked, the tools, and `tool_choice: none` when tools are switched off. -/
-def request (model : String) (maxTokens : Option Nat) (msgs : Array Stored.Msg) (ts : List Tool) (toolsOff stream : Bool) (reasoning : Option String := none) : Request :=
+/-- Parse optional comma-separated `LUNG_MODALITIES` (e.g. `"text"` or `"text,audio"`).
+    Absent or empty yields `none` so normal cloud requests omit `"modalities"` byte-identically. -/
+private def isWs (c : Char) : Bool :=
+  c == ' ' || c == '\t' || c == '\n' || c == '\r'
+
+private def trimChars (cs : List Char) : List Char :=
+  ((cs.dropWhile isWs).reverse.dropWhile isWs).reverse
+
+private def splitCommas : List Char → List Char → List (List Char)
+  | [], acc => [acc.reverse]
+  | c :: cs, acc =>
+    if c == ',' then acc.reverse :: splitCommas cs []
+    else splitCommas cs (c :: acc)
+
+def parseModalities : Option String → Option (List String)
+  | none => none
+  | some raw =>
+    let xs := (splitCommas raw.toList []).filterMap fun cs =>
+      match trimChars cs with
+      | [] => none
+      | t => some (String.ofList t)
+    if xs.isEmpty then none else some xs
+
+theorem parseModalities_none : parseModalities none = none := rfl
+
+theorem parseModalities_empty : parseModalities (some "") = none := by decide
+
+example : parseModalities (some "text") = some ["text"] := by decide
+example : parseModalities (some " text , audio ") = some ["text", "audio"] := by decide
+
+/-- **The request of a call.** The model, each block as a message in order, `max_tokens` when one was asked for, streaming (with the usage) when asked, the tools, `tool_choice: none` when tools are switched off, and optional `modalities` when opted in (`LUNG_MODALITIES`). -/
+def request (model : String) (maxTokens : Option Nat) (msgs : Array Stored.Msg) (ts : List Tool) (toolsOff stream : Bool) (reasoning : Option String := none) (modalities : Option (List String) := none) : Request :=
   { model, messages := msgs.toList.map message, tools := ts,
     toolChoice := if toolsOff && !ts.isEmpty then some .never else none,
     stream := if stream then some true else none,
     includeUsage := if stream then some true else none,
-    maxTokens, reasoningEffort := reasoning }
+    maxTokens, reasoningEffort := reasoning, modalities }
+
+theorem request_modalities (model : String) (mt : Option Nat) (msgs : Array Stored.Msg) (ts : List Tool) (o s : Bool) (r : Option String) (mod : Option (List String)) :
+    (request model mt msgs ts o s r mod).modalities = mod := rfl
 
 theorem messages_length (model : String) (mt : Option Nat) (msgs : Array Stored.Msg) (ts : List Tool) (o s : Bool) :
     (request model mt msgs ts o s).messages.length = msgs.size := by
@@ -102,13 +135,13 @@ theorem request_tools (model : String) (mt : Option Nat) (msgs : Array Stored.Ms
 /-- **The body of a call, as bytes**: the library's one-buffer encoding of the request, with the cache marker request `cacheAt` (the index of the one message to mark, `none` for no marker:
 `LungSpec.CacheMark` decides it, and with it `none` these are the bytes of a call that never carried one). -/
 def bodyBytes (model : String) (maxTokens : Option Nat) (msgs : Array Stored.Msg) (tools : List Tool := []) (toolsOff : Bool := false) (stream : Bool := true) (reasoning : Option String := none)
-    (cacheAt : Option Nat := none) : ByteArray :=
-  (request model maxTokens msgs tools toolsOff stream reasoning).encodeBytesWith cacheAt
+    (cacheAt : Option Nat := none) (modalities : Option (List String) := none) : ByteArray :=
+  (request model maxTokens msgs tools toolsOff stream reasoning modalities).encodeBytesWith cacheAt
 
 /-- The body as the text the substrate posts (the printer writes UTF-8: a body that is not is the empty text, which a provider refuses). -/
 def body (model : String) (maxTokens : Option Nat) (msgs : Array Stored.Msg) (tools : List Tool := []) (toolsOff : Bool := false) (stream : Bool := true) (reasoning : Option String := none)
-    (cacheAt : Option Nat := none) : String :=
-  (String.fromUTF8? (bodyBytes model maxTokens msgs tools toolsOff stream reasoning cacheAt)).getD ""
+    (cacheAt : Option Nat := none) (modalities : Option (List String) := none) : String :=
+  (String.fromUTF8? (bodyBytes model maxTokens msgs tools toolsOff stream reasoning cacheAt modalities)).getD ""
 
 /-- A list of messages written with no marker request is the library's plain encoding of each, in order (the library's own `encodeMessagesFrom` at `none`). -/
 theorem encodeMessagesFrom_none : ∀ (ms : List RequestMessage), encodeMessagesFrom none ms = ms.map encodeMessage

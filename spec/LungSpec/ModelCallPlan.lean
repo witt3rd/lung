@@ -1203,12 +1203,13 @@ def ioCallModelOfLimits {S RC J : Type}
     (outcomes : Bool)
     (reasoningCfg : Option RC)
     (journal : Option J)
-    (req : LlmReq) : IO (List SEvent) :=
+    (req : LlmReq)
+    (modalities : Option (List String) := none) : IO (List SEvent) :=
   ioCallModel
     (ioModelCallHooks statsRef snapOf setIntake setPostCall applyReply offActive
       ioRenderCtx chatReplyW
       (fun model maxTokens msgs toolDecls toolsOff stream reasoningOpt cacheAt =>
-        WireRequest.body model maxTokens msgs toolDecls toolsOff stream reasoningOpt cacheAt)
+        WireRequest.body model maxTokens msgs toolDecls toolsOff stream reasoningOpt cacheAt modalities)
       WireError.classify noteRec putText
       recordReasoning (NativeTools.weigh lim))
     (ioModelCallEnv storeRef callsRef tools toolDecls model base key cp sysText
@@ -1448,7 +1449,7 @@ def ioCallModelWithStats {S RC J : Type}
     (outcomes : Bool)
     (reasoningCfg : Option RC)
     (journal : Option J)
-    (req : LlmReq) : IO (List SEvent) :=
+    (req : LlmReq) (modalities : Option (List String) := none) : IO (List SEvent) :=
   ioCallModelOfLimits
     statsRef
     sa.snapOf
@@ -1473,7 +1474,7 @@ def ioCallModelWithStats {S RC J : Type}
     outcomes
     reasoningCfg
     journal
-    req
+    req modalities
 
 theorem StatsAdapter.snapOf_eq {S : Type} (sa : StatsAdapter S) (s : S) :
     sa.snapOf s =
