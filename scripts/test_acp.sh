@@ -1,11 +1,16 @@
 #!/usr/bin/env bash
-# Offline process-boundary test (mock model, no network, no paid call) of `lung-agent --acp` (ACP v1 JSON-RPC 2.0 stdio server, I-20 A1):
+# Offline process-boundary test (mock model, no network, no paid call) of `lung-agent --acp` (ACP v1 JSON-RPC 2.0 stdio server, I-20 A1 / I-26 D4+D6):
 # 1. `initialize` (protocolVersion 1 -> ok; unsupported protocolVersion -> -32602).
 # 2. `session/new` -> returns a non-empty `sessionId`.
-# 3. `session/prompt` (turn 1) -> streams `session/update` notifications (`tool_call`, `tool_call_update`, `usage_update`, `turn_end`) and returns `stopReason: "end_turn"`.
-# 4. `session/prompt` (turn 2 on the same `sessionId`) -> multi-turn continuation preserves the prior conversation as a byte-identical prefix (decision 0002) and returns `stopReason: "end_turn"`.
+# 3. `session/prompt` (turn 1) -> streams `session/update` notifications (`tool_call`, `tool_call_update`, `usage_update`, `turn_end`) and returns `stopReason: "end_turn"`, `outcome`, and `artifact.journalPath`.
+# 4. `session/prompt` (turn 2 on the same `sessionId`) -> multi-turn continuation preserves the prior conversation as a byte-identical prefix (decision 0002) and returns `stopReason: "end_turn"`, `outcome`, and `artifact.journalPath`.
 # 5. Fail-closed JSON-RPC 2.0 errors: malformed JSON (`-32700`), unknown method (`-32601`), unknown sessionId (`-32602`).
-# 6. `lung-check Lung.AcpPort` offline conformance suite passes at the process boundary.
+# 6. `ToolPermissions` enforcement (`session/new` with `toolPermissions: {nativeTools: ["recall"], allowedMcps: ["allowed_srv"]}`):
+#    only `recall`, `finish`, and `mcp__allowed_srv__*` appear in the model's `tools` declaration; unallowed native tools (`python`) and unallowed MCP servers (`blocked_srv`) are excluded.
+# 7. Ephemeral microVM resume (`lung-agent --acp --continue JOURNAL`):
+#    resumes from an existing journal produced by a prior ACP session, preserves the prior messages as a byte-identical prefix, and returns `outcome` + `artifact.journalPath` pointing to the resumed journal;
+#    invalid CLI trailing args fail closed with exit 2; missing journal fails closed on `session/new` with `-32603`.
+# 8. `lung-check Lung.AcpPort` offline conformance suite passes at the process boundary.
 export LC_ALL=C
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -77,21 +82,26 @@ try:
     r3, _ = read_until_id(3)
     sid = r3["result"]["sessionId"]
     assert isinstance(sid, str) and len(sid) > 0, r3
+    expected_jpath = os.path.join(T, "home", f"{sid}.journal")
 
-    # 4. session/prompt turn 1 -> live session/update notifications + end_turn
+    # 4. session/prompt turn 1 -> live session/update notifications + end_turn + WorkArtifact + Outcome
     send({"jsonrpc": "2.0", "id": 4, "method": "session/prompt", "params": {"sessionId": sid, "prompt": [{"type": "text", "text": "Compute 40+2."}]}})
     r4, n4 = read_until_id(4)
     assert r4["result"]["stopReason"] == "end_turn", r4
+    assert r4["result"].get("outcome", {}).get("outcome") == "done", r4
+    assert r4["result"].get("artifact", {}).get("journalPath") == expected_jpath, r4
     kinds4 = [m["params"]["update"]["sessionUpdate"] for m in n4]
     assert all(m["method"] == "session/update" and m["params"]["sessionId"] == sid for m in n4), n4
     assert "tool_call" in kinds4 and "tool_call_update" in kinds4 and "usage_update" in kinds4 and "turn_end" in kinds4, kinds4
     usage_evts = [m["params"]["update"] for m in n4 if m["params"]["update"].get("sessionUpdate") == "usage_update"]
     assert usage_evts and isinstance(usage_evts[0].get("used"), int) and isinstance(usage_evts[0].get("size"), int) and usage_evts[0]["size"] >= usage_evts[0]["used"], usage_evts
 
-    # 5. session/prompt turn 2 -> multi-turn continuation
+    # 5. session/prompt turn 2 -> multi-turn continuation + WorkArtifact + Outcome
     send({"jsonrpc": "2.0", "id": 5, "method": "session/prompt", "params": {"sessionId": sid, "prompt": [{"type": "text", "text": "Follow up."}]}})
     r5, n5 = read_until_id(5)
     assert r5["result"]["stopReason"] == "end_turn", r5
+    assert r5["result"].get("outcome", {}).get("outcome") == "done", r5
+    assert r5["result"].get("artifact", {}).get("journalPath") == expected_jpath, r5
     kinds5 = [m["params"]["update"]["sessionUpdate"] for m in n5]
     assert "usage_update" in kinds5 and "turn_end" in kinds5, kinds5
 
@@ -112,6 +122,7 @@ try:
     proc.stdin.close()
     rc = proc.wait(timeout=15)
     assert rc == 0, f"lung-agent --acp exited {rc}: {proc.stderr.read()}"
+    assert os.path.isfile(expected_jpath), f"missing session journal: {expected_jpath}"
 finally:
     if proc.poll() is None:
         proc.kill()
@@ -126,6 +137,259 @@ b3 = json.load(open(sys.argv[2]))
 m1, m3 = b1["messages"], b3["messages"]
 assert len(m1) >= 2 and m3[:len(m1)] == m1, "turn 1 messages are not a prefix of turn 2"
 assert any(m.get("role") == "user" and "Follow up." in (m.get("content") or "") for m in m3[len(m1):]), "turn 2 prompt missing"
+PY
+
+# Ephemeral microVM resume (`--acp --continue JOURNAL`):
+# Seed a session-mode round-ended journal (simulating a microVM turn suspended at roundEnd), then resume it via `lung-agent --acp --continue JOURNAL` in a fresh process.
+stopmock; srv=
+mkdir -p "$T/bodies_seed" "$T/bodies_resume" "$T/home_resume" "$T/state_seed" "$T/state_resume"
+RESUME_JOURNAL="$T/home_resume/vm-session.journal"
+MOCK_BODIES="$T/bodies_seed" MOCK_LOG="$T/mock_seed.log" mock_serve '{"replies":[{"text":"Seed round 1.","tool_calls":[{"name":"finish","arguments":{"outcome":"done"}}]}]}'
+env LUNG_HOME="$T/home_resume" LUNG_BASE_URL="http://127.0.0.1:$port/v1" LUNG_MODEL=mock LUNG_API_KEY=x LUNG_CALLS_PER_HOUR=1000 \
+  LUNG_JOURNAL="$RESUME_JOURNAL" LUNG_WORKDIR="$T/work" LUNG_PY_STATE="$T/state_seed" \
+  .lake/build/bin/lung-agent --session "Start in microVM." > "$T/seed.out" 2>&1 || { cat "$T/seed.out" >&2; echo "tier1: test_acp: seed --session failed" >&2; exit 1; }
+
+stopmock; srv=
+MOCK_BODIES="$T/bodies_resume" MOCK_LOG="$T/mock_resume.log" mock_serve '{"replies":[{"text":"Resumed in microVM.","tool_calls":[{"name":"finish","arguments":{"outcome":"done"}}]}]}'
+
+python3 - "$port" "$T" "$RESUME_JOURNAL" <<'PY' && ran_case || { echo "tier1: test_acp: --acp --continue JOURNAL resume check failed" >&2; exit 1; }
+import json, os, subprocess, sys
+
+port, T, jpath = sys.argv[1], sys.argv[2], sys.argv[3]
+env = os.environ.copy()
+env.update({
+    "LUNG_HOME": os.path.join(T, "home_resume"),
+    "LUNG_BASE_URL": f"http://127.0.0.1:{port}/v1",
+    "LUNG_MODEL": "mock",
+    "LUNG_API_KEY": "x",
+    "LUNG_CALLS_PER_HOUR": "1000",
+    "LUNG_WORKDIR": os.path.join(T, "work"),
+    "LUNG_PY_STATE": os.path.join(T, "state_resume"),
+})
+
+proc = subprocess.Popen(
+    [".lake/build/bin/lung-agent", "--acp", "--continue", jpath],
+    stdin=subprocess.PIPE,
+    stdout=subprocess.PIPE,
+    stderr=subprocess.PIPE,
+    text=True,
+    env=env,
+    bufsize=1,
+)
+
+def send(obj):
+    proc.stdin.write(json.dumps(obj) + "\n")
+    proc.stdin.flush()
+
+def read_until_id(target_id):
+    notifs = []
+    while True:
+        line = proc.stdout.readline()
+        assert line, f"EOF before response id={target_id}"
+        msg = json.loads(line)
+        if "id" in msg:
+            assert msg["id"] == target_id, f"expected id={target_id}, got {msg}"
+            return msg, notifs
+        notifs.append(msg)
+
+try:
+    send({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": 1}})
+    r1, _ = read_until_id(1)
+    assert r1["result"]["protocolVersion"] == 1, r1
+
+    send({"jsonrpc": "2.0", "id": 2, "method": "session/new", "params": {"cwd": os.path.join(T, "work")}})
+    r2, _ = read_until_id(2)
+    sid = r2["result"]["sessionId"]
+    assert isinstance(sid, str) and len(sid) > 0, r2
+
+    send({"jsonrpc": "2.0", "id": 3, "method": "session/prompt", "params": {"sessionId": sid, "prompt": [{"type": "text", "text": "Continue from microVM."}]}})
+    r3, n3 = read_until_id(3)
+    assert r3["result"]["stopReason"] == "end_turn", r3
+    assert r3["result"].get("outcome", {}).get("outcome") == "done", r3
+    assert r3["result"].get("artifact", {}).get("journalPath") == jpath, r3
+    kinds3 = [m["params"]["update"]["sessionUpdate"] for m in n3]
+    assert "usage_update" in kinds3 and "turn_end" in kinds3, kinds3
+
+    proc.stdin.close()
+    rc = proc.wait(timeout=15)
+    assert rc == 0, f"lung-agent --acp --continue exited {rc}: {proc.stderr.read()}"
+finally:
+    if proc.poll() is None:
+        proc.kill()
+        proc.wait()
+PY
+
+# Verify resumed request kept the prior conversation as a byte-identical prefix
+python3 - "$T/bodies_seed/1.json" "$T/bodies_resume/1.json" <<'PY' && ran_case || { echo "tier1: test_acp: --acp --continue prefix check failed" >&2; exit 1; }
+import json, sys
+b_prev = json.load(open(sys.argv[1]))
+b_res = json.load(open(sys.argv[2]))
+m_prev, m_res = b_prev["messages"], b_res["messages"]
+assert len(m_res) > len(m_prev) and m_res[:len(m_prev)] == m_prev, "resumed microVM messages did not preserve prior prefix"
+assert any(m.get("role") == "user" and "Continue from microVM." in (m.get("content") or "") for m in m_res[len(m_prev):]), "resume prompt missing"
+PY
+
+# Fail-closed CLI & missing-journal checks for --acp --continue
+set +e
+.lake/build/bin/lung-agent --acp --continue >/dev/null 2>"$T/cli_bad.err"
+bad_rc=$?
+set -e
+[ "$bad_rc" -eq 2 ] && grep -q "usage: lung-agent --acp" "$T/cli_bad.err" && ran_case || { echo "tier1: test_acp: --acp --continue without JOURNAL did not exit 2" >&2; exit 1; }
+
+python3 - "$port" "$T" <<'PY' && ran_case || { echo "tier1: test_acp: missing-journal --acp --continue fail-closed check failed" >&2; exit 1; }
+import json, os, subprocess, sys
+
+port, T = sys.argv[1], sys.argv[2]
+env = os.environ.copy()
+env.update({
+    "LUNG_HOME": os.path.join(T, "home_resume"),
+    "LUNG_BASE_URL": f"http://127.0.0.1:{port}/v1",
+    "LUNG_MODEL": "mock",
+    "LUNG_API_KEY": "x",
+    "LUNG_CALLS_PER_HOUR": "1000",
+    "LUNG_WORKDIR": os.path.join(T, "work"),
+    "LUNG_PY_STATE": os.path.join(T, "state_resume"),
+})
+proc = subprocess.Popen(
+    [".lake/build/bin/lung-agent", "--acp", "--continue", os.path.join(T, "does-not-exist.journal")],
+    stdin=subprocess.PIPE,
+    stdout=subprocess.PIPE,
+    stderr=subprocess.PIPE,
+    text=True,
+    env=env,
+    bufsize=1,
+)
+try:
+    proc.stdin.write(json.dumps({"jsonrpc": "2.0", "id": 1, "method": "session/new", "params": {}}) + "\n")
+    proc.stdin.flush()
+    resp = json.loads(proc.stdout.readline())
+    assert resp["id"] == 1 and resp["error"]["code"] == -32603, resp
+    proc.stdin.close()
+    assert proc.wait(timeout=15) == 0
+finally:
+    if proc.poll() is None:
+        proc.kill()
+        proc.wait()
+PY
+
+# ToolPermissions conformance: declarative nativeTools + allowedMcps allowlists filter model tool declarations
+cat > "$T/mcp_perm_mock.py" <<'PY'
+import json, sys
+
+label = sys.argv[1]
+for raw in sys.stdin:
+    line = raw.strip()
+    if not line:
+        continue
+    msg = json.loads(line)
+    if "id" not in msg:
+        continue
+    rid = msg["id"]
+    m = msg.get("method", "")
+    if m == "initialize":
+        resp = {"jsonrpc": "2.0", "id": rid, "result": {"protocolVersion": "2024-11-05", "capabilities": {}}}
+    elif m == "tools/list":
+        resp = {
+            "jsonrpc": "2.0",
+            "id": rid,
+            "result": {
+                "tools": [
+                    {
+                        "name": "ping",
+                        "description": f"Ping {label}",
+                        "inputSchema": {"type": "object", "properties": {}},
+                    }
+                ]
+            },
+        }
+    else:
+        resp = {"jsonrpc": "2.0", "id": rid, "error": {"code": -32601, "message": f"unknown {m}"}}
+    sys.stdout.write(json.dumps(resp) + "\n")
+    sys.stdout.flush()
+PY
+
+stopmock; srv=
+mkdir -p "$T/bodies_perms" "$T/home_perms" "$T/state_perms"
+MOCK_BODIES="$T/bodies_perms" MOCK_LOG="$T/mock_perms.log" mock_serve '{"replies":[{"text":"Restricted ok.","tool_calls":[{"name":"finish","arguments":{"outcome":"done"}}]}]}'
+
+python3 - "$port" "$T" <<'PY' && ran_case || { echo "tier1: test_acp: ToolPermissions enforcement check failed" >&2; exit 1; }
+import json, os, subprocess, sys
+
+port, T = sys.argv[1], sys.argv[2]
+mcp_cfg = [
+    {"name": "allowed_srv", "transport": "stdio", "command": sys.executable, "args": [os.path.join(T, "mcp_perm_mock.py"), "allowed"]},
+    {"name": "blocked_srv", "transport": "stdio", "command": sys.executable, "args": [os.path.join(T, "mcp_perm_mock.py"), "blocked"]},
+]
+env = os.environ.copy()
+env.update({
+    "LUNG_HOME": os.path.join(T, "home_perms"),
+    "LUNG_BASE_URL": f"http://127.0.0.1:{port}/v1",
+    "LUNG_MODEL": "mock",
+    "LUNG_API_KEY": "x",
+    "LUNG_CALLS_PER_HOUR": "1000",
+    "LUNG_WORKDIR": os.path.join(T, "work"),
+    "LUNG_PY_STATE": os.path.join(T, "state_perms"),
+    "LUNG_MCP_SERVERS": json.dumps(mcp_cfg),
+})
+
+proc = subprocess.Popen(
+    [".lake/build/bin/lung-agent", "--acp"],
+    stdin=subprocess.PIPE,
+    stdout=subprocess.PIPE,
+    stderr=subprocess.PIPE,
+    text=True,
+    env=env,
+    bufsize=1,
+)
+
+def send(obj):
+    proc.stdin.write(json.dumps(obj) + "\n")
+    proc.stdin.flush()
+
+def read_until_id(target_id):
+    notifs = []
+    while True:
+        line = proc.stdout.readline()
+        assert line, f"EOF before response id={target_id}"
+        msg = json.loads(line)
+        if "id" in msg:
+            assert msg["id"] == target_id, f"expected id={target_id}, got {msg}"
+            return msg, notifs
+        notifs.append(msg)
+
+try:
+    send({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": 1}})
+    assert read_until_id(1)[0]["result"]["protocolVersion"] == 1
+
+    send({
+        "jsonrpc": "2.0",
+        "id": 2,
+        "method": "session/new",
+        "params": {
+            "cwd": os.path.join(T, "work"),
+            "toolPermissions": {"nativeTools": ["recall"], "allowedMcps": ["allowed_srv"]},
+        },
+    })
+    r2, _ = read_until_id(2)
+    sid = r2["result"]["sessionId"]
+
+    send({"jsonrpc": "2.0", "id": 3, "method": "session/prompt", "params": {"sessionId": sid, "prompt": [{"type": "text", "text": "Use only permitted tools."}]}})
+    r3, _ = read_until_id(3)
+    assert r3["result"]["stopReason"] == "end_turn", r3
+    assert r3["result"].get("outcome", {}).get("outcome") == "done", r3
+    assert r3["result"].get("artifact", {}).get("journalPath") == os.path.join(T, "home_perms", f"{sid}.journal"), r3
+
+    proc.stdin.close()
+    assert proc.wait(timeout=15) == 0
+finally:
+    if proc.poll() is None:
+        proc.kill()
+        proc.wait()
+
+req = json.load(open(os.path.join(T, "bodies_perms", "1.json")))
+tool_names = [t["function"]["name"] for t in req.get("tools", [])]
+assert set(tool_names) == {"recall", "finish", "mcp__allowed_srv__ping"}, f"unexpected filtered tool list: {tool_names}"
+assert "python" not in tool_names and "mcp__blocked_srv__ping" not in tool_names, tool_names
 PY
 
 # Offline conformance suite via lung-check
