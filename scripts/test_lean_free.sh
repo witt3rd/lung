@@ -13,16 +13,17 @@ T=$(mktemp -d "${TMPDIR:-/tmp}/lung-lean-free.XXXXXX")
 trap 'rm -rf "$T"' EXIT
 fail() { echo "tier1: lean-free: $1" >&2; exit 1; }
 
-# 1. Self-test (positive: Lung.ProtectedExe; negative: Lung.Check)
+# 1. Ensure ClosureGate imports (LungSpec, Lung) are built for the active Lean toolchain, then run self-test
+lake build LungSpec Lung >/dev/null
 lake env lean --run scripts/ClosureGate.lean --lean-free-selftest > "$T/selftest.out" 2>&1 || {
   cat "$T/selftest.out" >&2
   fail "ClosureGate --lean-free-selftest failed"
 }
 grep -q 'lean-free selftest ok' "$T/selftest.out" && ran_case || fail "unexpected --lean-free-selftest output: $(cat "$T/selftest.out")"
 
-# 2. Lean-free executable roots (ensure Lung.Skeleton is freshly built for the active Lean toolchain)
-lake build Lung.Skeleton >/dev/null
+# 2. Lean-free executable roots (ensure all checked roots are freshly built for the active Lean toolchain)
 ROOTS=(Lung.Skeleton Lung.ProtectedExe Lung.JudgeReportExe Lung.TelemetryExe Lung.WorkExe Lung.ServeExe Lung.DispatchExe Lung.QueueExe Lung.CoreMain)
+lake build "${ROOTS[@]}" >/dev/null
 lake env lean --run scripts/ClosureGate.lean --lean-free "${ROOTS[@]}" > "$T/roots.out" 2>&1 || {
   cat "$T/roots.out" >&2
   fail "ClosureGate --lean-free ${ROOTS[*]} failed"
