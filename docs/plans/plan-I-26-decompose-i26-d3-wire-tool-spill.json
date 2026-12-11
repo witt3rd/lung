@@ -1,0 +1,32 @@
+{
+  "initiative_id": "0e560a11-605e-422b-966f-5dd0d6da4344",
+  "initiative_slug": "I-26",
+  "assessment": {
+    "current_state": "Item i26-d3-wire-tool-spill-retry (Goal P1, project 00000000-0000-7000-8000-000000000001) blocked with runFailed after retry because it bundled two distinct Lean modules across spec and impl (spec/LungSpec/HostProfileDb.lean and impl/Lung/Store.lean) into one multi-file item. On main, spec/LungSpec/ToolSpill.lean is landed and unwired, while HostProfileDb.lean lacks the profile-configurable tool-result spill threshold field/codec and impl/Lung/Store.lean still delegates excerpt directly to StorePlan.ioExcerpt without ToolSpill profile threshold, recallPreview, or Policy.redactText.",
+    "rationale": "Per AGENTS.md (spec-first, small focused diffs) and 0042 dep pruning, decompose i26-d3-wire-tool-spill-retry into two strictly single-file items executed sequentially: part-1 adds the optional profile-configurable spill threshold (spillBytes : Option Nat, positive when present) to HostProfileDb.lean with canonical JSON encode/decode, well-formedness soundness, and non-vacuity witnesses; part-2 wires LungSpec.ToolSpill (profile-configurable spill threshold, recallPreview, and Policy.redactText) into impl/Lung/Store.lean.",
+    "priorities": "P0: i26-d3-wire-tool-spill-retry-part-1 (spec/LungSpec/HostProfileDb.lean) and i26-d3-wire-tool-spill-retry-part-2 (impl/Lung/Store.lean, depending on part-1).",
+    "risks": "Worker sandboxes are offline; both parts are offline-verifiable via lake build and scripts/tier1.sh with zero warnings and zero sorry/axiom."
+  },
+  "items": [
+    {
+      "slug": "i26-d3-wire-tool-spill-retry-part-1",
+      "title": "D3 (I-26, P1): add profile-configurable tool-result spill threshold field, JSON codec, and well-formedness proofs to spec/LungSpec/HostProfileDb.lean",
+      "files": [
+        "spec/LungSpec/HostProfileDb.lean"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i26-d3-wire-tool-spill-retry-part-2",
+      "title": "D3 (I-26, P1): wire ToolSpill profile-configurable spill threshold, recallPreview, and Policy.redactText into impl/Lung/Store.lean",
+      "files": [
+        "impl/Lung/Store.lean"
+      ],
+      "deps": [
+        "i26-d3-wire-tool-spill-retry-part-1"
+      ],
+      "priority": 0
+    }
+  ]
+}
