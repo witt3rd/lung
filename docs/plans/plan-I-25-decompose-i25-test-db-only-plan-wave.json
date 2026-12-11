@@ -1,0 +1,32 @@
+{
+  "initiative_id": "a039ff1a-7d74-49e0-95dc-b5f8cf53b453",
+  "initiative_slug": "I-25",
+  "assessment": {
+    "current_state": "Item i25-test-db-only-plan-wave-retry (Goal P1, project 00000000-0000-7000-8000-000000000001) blocked with runFailed after retry because it bundled two files (scripts/test_db_only_plan_wave.sh and scripts/tests-map.txt) into one multi-file item. Core I-25 implementation is already landed on main (spec/LungSpec/PlanWaveSubmit.lean, task_kind propagation in WorkItem/WorkPlan/WorkSpec, directPlanSubmit skip-land mode in OrchestrateMainRead/OrchestrateAgentRead, DB-only plan_wave prompts in StewardRun.lean, and direct-DB public.lung_steward_submit_plan wiring in impl/Lung/WorkMain.lean). Only the offline scratch-Postgres process-boundary test scripts/test_db_only_plan_wave.sh and the regenerated scripts/tests-map.txt entry remain.",
+    "rationale": "Per AGENTS.md (small focused diffs, test product binaries at their process boundary) and 0042 dep pruning, decompose i25-test-db-only-plan-wave-retry into two strictly single-file items executed sequentially: part-1 adds the offline scratch-Postgres boundary test scripts/test_db_only_plan_wave.sh verifying that lung-orchestrate skips git commit and land-direct in directPlanSubmit mode and that lung-work submits plan_wave JSON directly to public.lung_steward_submit_plan, attaches body.plan, and fails closed on missing/invalid plans or unreachable Postgres; part-2 regenerates scripts/tests-map.txt via scripts/select-tests.sh --write-map.",
+    "priorities": "P0: i25-test-db-only-plan-wave-retry-part-1 (scripts/test_db_only_plan_wave.sh) followed by i25-test-db-only-plan-wave-retry-part-2 (scripts/tests-map.txt, depending on part-1).",
+    "risks": "Worker sandboxes are offline; part-1 uses a scratch Postgres container (or local PGIMAGE) and cleans up containers and temp dirs in an EXIT trap. part-2 must regenerate scripts/tests-map.txt via scripts/select-tests.sh --write-map rather than hand-editing."
+  },
+  "items": [
+    {
+      "slug": "i25-test-db-only-plan-wave-retry-part-1",
+      "title": "DB-only plan waves (I-25, P1): add offline scratch-Postgres boundary test scripts/test_db_only_plan_wave.sh",
+      "files": [
+        "scripts/test_db_only_plan_wave.sh"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i25-test-db-only-plan-wave-retry-part-2",
+      "title": "DB-only plan waves (I-25, P1): regenerate scripts/tests-map.txt for scripts/test_db_only_plan_wave.sh via scripts/select-tests.sh --write-map",
+      "files": [
+        "scripts/tests-map.txt"
+      ],
+      "deps": [
+        "i25-test-db-only-plan-wave-retry-part-1"
+      ],
+      "priority": 0
+    }
+  ]
+}
