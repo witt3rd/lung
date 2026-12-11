@@ -832,9 +832,9 @@ def leaseLapsedMsgIds (outcomeJsons : List Json) : List Nat :=
 def isDecompositionChild (slug : String) : Bool :=
   containsSubstr slug "-part-"
 
-/-- Outcome kinds eligible for automatic oversized-item decomposition after retry. -/
+/-- Outcome kinds eligible for automatic oversized-item decomposition. -/
 def isDecomposableBlockKind (kind : String) : Bool :=
-  kind == "fuse" || kind == "checksFailed" || kind == "runFailed"
+  kind == "fuse" || kind == "checksFailed" || kind == "runFailed" || kind == "noProgress"
 
 /-- Decision for an item blocked after retry: `.decompose` cancels the oversized item (triggering 0042 dep pruning)
     and emits a single focused decomposition plan wave; `.escalate` opens an owner ask. -/
@@ -851,15 +851,28 @@ inductive AutoDecomposeDecision where
     - otherwise return `.escalate`. -/
 def autoDecomposeDecision (slug kind : String) (files : List String) (afterRetry : Bool := true)
     (isLeaseLapsed : Bool := false) : AutoDecomposeDecision :=
-  if afterRetry && !isDecompositionChild slug then
-    if isDecomposableBlockKind kind && files.length > 1 then
+  if !isDecompositionChild slug then
+    if kind == "noProgress" && files.length > 1 then
       .decompose
-    else if isSingleFileLeanSpec files && (kind == "timeout" || (kind == "runFailed" && isLeaseLapsed)) then
-      .decompose
+    else if afterRetry then
+      if isDecomposableBlockKind kind && files.length > 1 then
+        .decompose
+      else if isSingleFileLeanSpec files && (kind == "timeout" || (kind == "runFailed" && isLeaseLapsed)) then
+        .decompose
+      else
+        .escalate
     else
       .escalate
   else
     .escalate
+
+/-- Non-vacuity witness: multi-file `noProgress` decomposes immediately (even without `-retry`),
+    while a `-part-` child or single-file `noProgress` still escalates. -/
+example :
+    autoDecomposeDecision "batch-a" "noProgress" ["a.lean", "b.lean"] false false = .decompose ∧
+    autoDecomposeDecision "batch-a-part-1" "noProgress" ["a.lean", "b.lean"] false false = .escalate ∧
+    autoDecomposeDecision "single-a" "noProgress" ["a.lean"] false false = .escalate := by
+  decide
 
 /-- Deterministic planning task id for an automatic decomposition wave. -/
 def decomposePlanTaskId (iniSlug itemSlug : String) : String :=
@@ -2301,14 +2314,13 @@ def findDecomposableDeadlockTarget (items : List ItemMeta) (allBlocked : List Bl
     match items.find? (·.entry.id == dp.blockedDepSlug) with
     | none => none
     | some bm =>
-      if Requeue.isRetry bm.entry.id then
-        match allBlocked.find? (·.id == bm.entry.id) with
-        | none => none
-        | some br =>
-          if autoDecomposeDecision bm.entry.id br.kind bm.entry.files true (leaseLapsedIds.contains br.msgId) == .decompose then
-            some (bm, br.kind)
-          else none
-      else none
+      let isRet := Requeue.isRetry bm.entry.id
+      match allBlocked.find? (·.id == bm.entry.id) with
+      | none => none
+      | some br =>
+        if autoDecomposeDecision bm.entry.id br.kind bm.entry.files isRet (leaseLapsedIds.contains br.msgId) == .decompose then
+          some (bm, br.kind)
+        else none
 
 /-- Cancel a list of item slugs (e.g. cyclic ready items on first cycle detection) via `Ports.updateItemStatus`. -/
 def cancelItemsM {m : Type → Type} [Monad m] (p : Ports m) (projectId : String) :
@@ -2367,7 +2379,12 @@ def dispatchPlanTasks {m : Type → Type} [Monad m] (p : Ports m) (wi : WakeInpu
       let st' := { st with actions := st.actions ++ [.askOwner (.circuitOpen s!"depDeadlock:{ini.slug}:{formatDeadlockedPairsCompact pairs}")] }
       dispatchPlanTasks p wi items allOutcomeIds st' landed lastReportedStatus allBlocked leaseLapsedIds allDecodedRows rest
     | .rewire pairs cyclicSlugs =>
-      match ← cancelItemsM p wi.projectId cyclicSlugs with
+      let blockedDeps := (pairs.filterMap fun dp =>
+        match items.find? (·.entry.id == dp.blockedDepSlug) with
+        | some m => if m.status == "blocked" then some m.entry.id else none
+        | none => none).eraseDups
+      let toCancel := (cyclicSlugs ++ blockedDeps).eraseDups
+      match ← cancelItemsM p wi.projectId toCancel with
       | .error e => pure (.error e)
       | .ok () =>
         let priorRewire := (allOutcomeIds.filter fun id => id.startsWith s!"plan-{ini.slug}-rewire").length
@@ -5943,22 +5960,30 @@ theorem autoDecomposeDecision_single_file_escalates (slug kind : String) (files 
 theorem autoDecomposeDecision_decompose_sound (slug kind : String) (files : List String) (afterRetry : Bool)
     (isLeaseLapsed : Bool := false)
     (h : autoDecomposeDecision slug kind files afterRetry isLeaseLapsed = .decompose) :
-    afterRetry = true ∧ isDecompositionChild slug = false ∧
+    (afterRetry = true ∨ kind = "noProgress") ∧ isDecompositionChild slug = false ∧
     ((isDecomposableBlockKind kind = true ∧ files.length > 1) ∨
      (isSingleFileLeanSpec files = true ∧ (kind = "timeout" ∨ (kind = "runFailed" ∧ isLeaseLapsed = true)))) := by
   unfold autoDecomposeDecision at h
   split at h
-  · rename_i houter
-    simp only [Bool.and_eq_true, Bool.not_eq_true'] at houter
-    refine ⟨houter.1, houter.2, ?_⟩
+  · rename_i hnotchild
+    simp only [Bool.not_eq_true'] at hnotchild
     split at h
-    · rename_i hmulti
-      simp only [Bool.and_eq_true, decide_eq_true_eq] at hmulti
-      exact Or.inl hmulti
+    · rename_i hnp
+      simp only [Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq] at hnp
+      refine ⟨Or.inr hnp.1, hnotchild, Or.inl ⟨?_, hnp.2⟩⟩
+      simp [isDecomposableBlockKind, hnp.1]
     · split at h
-      · rename_i hslean
-        simp only [Bool.and_eq_true, Bool.or_eq_true, beq_iff_eq] at hslean
-        exact Or.inr hslean
+      · rename_i hret
+        refine ⟨Or.inl hret, hnotchild, ?_⟩
+        split at h
+        · rename_i hmulti
+          simp only [Bool.and_eq_true, decide_eq_true_eq] at hmulti
+          exact Or.inl hmulti
+        · split at h
+          · rename_i hslean
+            simp only [Bool.and_eq_true, Bool.or_eq_true, beq_iff_eq] at hslean
+            exact Or.inr hslean
+          · cases h
       · cases h
   · cases h
 
