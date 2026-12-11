@@ -32,5 +32,63 @@ grep -q "follow-up queue   : 3 at once" <<<"$out" && ! grep -q "follow-up queue 
   && ran_case || { echo "tier1: limits: LUNG_FOLLOW_CAP did not change the printed follow-up bound: $out" >&2; exit 1; }
 rc=0; out=$(lim "http://127.0.0.1:9/v1" env) || rc=$?
 [ "$rc" = 2 ] && grep -q "LUNG_WINDOW" <<<"$out" && ran_case || { echo "tier1: limits: unknown window was not refused naming LUNG_WINDOW (exit $rc): $out" >&2; exit 1; }
+# cmd_timeout <= remaining_round_budget clamp conformance (guest process boundary, offline)
+mkdir -p "$T/clamp-store" "$T/clamp-ws"
+python3 - "$T/clamp-store" "$T/clamp-ws" <<'PY' || { echo "tier1: limits: cmd_timeout <= remaining_round_budget clamp failed" >&2; exit 1; }
+import json, os, subprocess, sys
+from pathlib import Path
+store, ws = Path(sys.argv[1]), Path(sys.argv[2])
+guest_path = str(Path("impl/Lung/guest.py").resolve())
+
+def run_guest(extra_env=None):
+    env = {**os.environ, "LUNG_PY_STORE": str(store), "LUNG_AGENTS_SEEN": ""}
+    if extra_env:
+        env.update(extra_env)
+    return subprocess.Popen(
+        [sys.executable, guest_path],
+        stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, env=env, cwd=str(ws),
+    )
+
+def strike(proc, req_id, code):
+    proc.stdin.write(json.dumps({"id": req_id, "op": "strike", "code": code}) + "\n")
+    proc.stdin.flush()
+    r = json.loads(proc.stdout.readline())
+    assert r["ok"], (req_id, code, r)
+    return r["value"]
+
+def shutdown(proc):
+    proc.stdin.write(json.dumps({"id": "end", "op": "shutdown"}) + "\n")
+    proc.stdin.flush()
+    proc.wait(timeout=30)
+
+g = run_guest()
+try:
+    # 1. Explicit cmd_timeout > remaining_round_budget -> clamped to remaining_round_budget
+    v1 = strike(g, "c1", "sh('sleep 5', timeout=10, remaining_round_budget=0.2)")
+    assert "killed: still running after 0.2s" in v1, v1
+    # 2. Unbounded cmd_timeout (None) with remaining_round_budget -> clamped to remaining_round_budget
+    v2 = strike(g, "c2", "sh('sleep 5', remaining_round_budget=0.2)")
+    assert "killed: still running after 0.2s" in v2, v2
+    # 3. Explicit cmd_timeout < remaining_round_budget -> preserves cmd_timeout
+    v3 = strike(g, "c3", "sh('sleep 5', timeout=0.15, remaining_round_budget=10)")
+    assert "killed: still running after 0.15s" in v3, v3
+    # 4. Zero remaining_round_budget -> clamped to 0s
+    v4 = strike(g, "c4", "sh('sleep 1', timeout=10, remaining_round_budget=0)")
+    assert "killed: still running after 0s" in v4, v4
+finally:
+    shutdown(g)
+
+# 5. LUNG_ROUND_BUDGET_S env var clamps sh(timeout=10) at the process boundary
+g_env = run_guest({"LUNG_ROUND_BUDGET_S": "0.2"})
+try:
+    v5 = strike(g_env, "c5", "sh('sleep 5', timeout=10)")
+    assert "killed: still running after 0.2s" in v5, v5
+    # 6. Explicit remaining_round_budget smaller than LUNG_ROUND_BUDGET_S wins (min)
+    v6 = strike(g_env, "c6", "sh('sleep 5', timeout=10, remaining_round_budget=0.1)")
+    assert "killed: still running after 0.1s" in v6, v6
+finally:
+    shutdown(g_env)
+PY
+for _ in 1 2 3 4 5 6; do ran_case; done
 ran_done test_limits
 echo "limits: window from the environment, then the provider, else typed refusal naming LUNG_WINDOW; caps derived from it; no max_tokens invented: ok"
