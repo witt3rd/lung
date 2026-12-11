@@ -1,0 +1,43 @@
+{
+  "initiative_id": "0e560a11-605e-422b-966f-5dd0d6da4344",
+  "initiative_slug": "I-26",
+  "assessment": {
+    "current_state": "Item i26-d1-cmd-timeout-clamp-retry (Goal P1, project 00000000-0000-7000-8000-000000000001) blocked with runFailed after retry because it bundled three files across Lean spec, Python guest runtime, and bash test script (spec/LungSpec/RunLimits.lean, impl/Lung/guest.py, scripts/test_limits.sh) into one multi-file item. On main, impl/Lung/guest.py sh() passes cmd_timeout directly to subprocess.run without clamping against remaining_round_budget.",
+    "rationale": "Per AGENTS.md (spec-first, small focused diffs) and 0042 dep pruning, decompose i26-d1-cmd-timeout-clamp-retry into three strictly single-file items executed sequentially: part-1 adds the pure cmd_timeout <= remaining_round_budget clamp definition, theorems, and non-vacuity witnesses to spec/LungSpec/RunLimits.lean; part-2 enforces the hard clamp in impl/Lung/guest.py sh() and its _self_test(); part-3 adds offline conformance cases to scripts/test_limits.sh.",
+    "priorities": "P0: i26-d1-cmd-timeout-clamp-retry-part-1 (spec/LungSpec/RunLimits.lean) and i26-d1-cmd-timeout-clamp-retry-part-2 (impl/Lung/guest.py, depending on part-1). P1: i26-d1-cmd-timeout-clamp-retry-part-3 (scripts/test_limits.sh, depending on part-2).",
+    "risks": "Worker sandboxes are offline; all three parts are offline-verifiable via lake build, python3 impl/Lung/guest.py --self-test, scripts/test_limits.sh, and scripts/tier1.sh."
+  },
+  "items": [
+    {
+      "slug": "i26-d1-cmd-timeout-clamp-retry-part-1",
+      "title": "D1 (I-26, P1): add pure cmd_timeout <= remaining_round_budget clamp spec, theorems, and non-vacuity witnesses to spec/LungSpec/RunLimits.lean",
+      "files": [
+        "spec/LungSpec/RunLimits.lean"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i26-d1-cmd-timeout-clamp-retry-part-2",
+      "title": "D1 (I-26, P1): enforce hard cmd_timeout <= remaining_round_budget clamp in impl/Lung/guest.py sh() and _self_test()",
+      "files": [
+        "impl/Lung/guest.py"
+      ],
+      "deps": [
+        "i26-d1-cmd-timeout-clamp-retry-part-1"
+      ],
+      "priority": 0
+    },
+    {
+      "slug": "i26-d1-cmd-timeout-clamp-retry-part-3",
+      "title": "D1 (I-26, P1): add offline cmd_timeout <= remaining_round_budget clamp conformance cases to scripts/test_limits.sh",
+      "files": [
+        "scripts/test_limits.sh"
+      ],
+      "deps": [
+        "i26-d1-cmd-timeout-clamp-retry-part-2"
+      ],
+      "priority": 1
+    }
+  ]
+}
