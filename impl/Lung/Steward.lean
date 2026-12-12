@@ -1,6 +1,8 @@
 import Lung.AllowanceWireDb
 import Lung.BlockedDigestPort
 import Lung.HostRollPort
+import Lung.HygienePort
+import Lung.OnboardPort
 import Lung.PoolQueue
 import Lung.ShadowGatePort
 import Lung.StewardShadow
@@ -19,6 +21,7 @@ Thin I/O boundary over `LungSpec.StewardRun.run` and `LungSpec.StewardRun.runMai
 -/
 namespace Lung.Steward
 open Lung.PoolQueue Lung.StewardShadow LungSpec.StewardRun
+open LungSpec.StewardRun.PlanWave (CommitMeta parseCommitMeta)
 
 private def queryRows (c : Conn) (sql : String) (vars : List (String × String)) : IO (Except Err (List String)) := do
   pure ((← run c sql vars).map LungSpec.QueueCli.rows)
@@ -124,6 +127,12 @@ def ports (c : Conn) (profJson : LeanJson.Compat.Json := .null) (home : String :
   appendAllowanceEntryCas := Lung.AllowanceWireDb.appendEntryCas c
   writeAllowanceShadowLog := Lung.AllowanceWireDb.writeShadowLog c
   recordAllowanceDrift := Lung.AllowanceWireDb.recordDiscrepancy c
+  loadOnboardInputs mode askCtx existingAsks servicePath migrationsDir? requiresProvisioning isProd :=
+    Lung.OnboardPort.loadOnboardInputs c mode askCtx existingAsks servicePath (migrationsDir?.map System.FilePath.mk) requiresProvisioning isProd
+  execOnboardEffect := Lung.OnboardPort.execEffect (Lung.OnboardPort.defaultPorts c (logDryRun := fun _ => pure ()))
+  listHygieneScopes := some <$> Lung.HygienePort.listScopes
+  listHygieneScratch root activePids := Lung.HygienePort.listScratchCandidates root activePids
+  execHygieneEffect := Lung.HygienePort.execEffect (Lung.HygienePort.defaultPorts c (sayLine := fun _ => pure ()) (logDryRun := fun _ => pure ()))
   nowMs := do pure (← Std.Time.Timestamp.now).toMillisecondsSinceUnixEpoch.val.toNat
   out := IO.println
   errLine := IO.eprintln

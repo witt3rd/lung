@@ -1,5 +1,9 @@
 import LeanJson.Compat
 import LungSpec.StewardRun.Sql
+import LungSpec.StewardRun.Deadlock
+import LungSpec.StewardRun.PlanWaveTypes
+import LungSpec.StewardOnboardWake
+import LungSpec.StewardHygieneWake
 import LungSpec.PlanState
 import LungSpec.RegisterView
 import LungSpec.StewardWakes
@@ -43,6 +47,8 @@ Proved, each beside a non-vacuity witness:
 -/
 namespace LungSpec.StewardRun
 open LeanJson.Compat LungSpec.PlanState LungSpec.RegisterView LungSpec.StewardWakes LungSpec.StewardShadow LungSpec.BlockedDigestSteward
+open LungSpec.StewardRun.Deadlock
+open LungSpec.StewardRun.PlanWave hiding strOr natOr planWaveToSubmitCall
 
 /-- How the wake payload is supplied on the command line. -/
 inductive WakeSource where
@@ -313,12 +319,6 @@ structure WakeInput where
   readings : List Health.Reading
   deriving Repr
 
-private def strOr (j : Json) (k d : String) : String :=
-  match j.getObjVal? k with | .ok (.str s) => s | _ => d
-
-private def natOr (j : Json) (k : String) (d : Nat) : Nat :=
-  match j.getObjVal? k with | .ok v => v.getNat?.toOption.getD d | _ => d
-
 private def boolOr (j : Json) (k : String) (d : Bool) : Bool :=
   match j.getObjVal? k with | .ok (.bool b) => b | _ => d
 
@@ -423,11 +423,6 @@ def encodeWake (wi : WakeInput) (w : WakeMessage) : Json :=
   Json.mkObj (kindFields ++ base ++ freeSlotsFields ++ budgetFields)
 
 
-private def decodeStringArr (j : Json) (k : String) : List String :=
-  match j.getObjVal? k with
-  | .ok (.arr xs) => xs.toList.filterMap fun v => v.getStr?.toOption
-  | _ => []
-
 /-- Whether a pool snapshot message is a steward wake rather than a worker item. -/
 def isStewardWakeBody (b : Json) : Bool :=
   let k := strOr b "kind" ""
@@ -453,21 +448,6 @@ def decodeGoalRow (line : String) : Option Health.Goal := do
   let target := (j.getObjValAs? Nat "target").toOption
   pure ⟨id, metric, priority, target⟩
 
-/-- Typed initiative row from `lung.initiatives` joined with `lung.goals`. -/
-structure InitiativeMeta where
-  initiativeId : String
-  slug : String
-  title : String
-  summary : String
-  status : String
-  nextStep : String
-  nextStepNote : String
-  priority : Nat
-  goalSlug : String
-  goalTitle : String
-  goalPriority : Nat := 0
-  deriving DecidableEq, Repr
-
 /-- Decode one initiative row from `lung.initiatives` joined with `lung.goals`. -/
 def decodeInitiativeRow (line : String) : Option InitiativeMeta := do
   let j ← (Json.parse line).toOption
@@ -483,17 +463,6 @@ def decodeInitiativeRow (line : String) : Option InitiativeMeta := do
   let goalTitle := strOr j "goal_title" ""
   let goalPriority := natOr j "goal_priority" 0
   pure { initiativeId, slug, title, summary, status, nextStep, nextStepNote, priority, goalSlug, goalTitle, goalPriority }
-
-/-- Typed item row from `lung.items` joined with `item_deps`, `initiatives`, and `goals`. -/
-structure ItemMeta where
-  entry : Backlog.Entry
-  itemId : String
-  status : String
-  initiativeActive : Bool
-  initiativeId : String
-  initiativeSlug : String
-  goalSlug : String
-  deriving Repr
 
 /-- Decode one item row from `lung.items` (joined with `item_deps`, `initiatives`, and `goals`). -/
 def decodeItemRow (line : String) : Option ItemMeta := do
@@ -566,84 +535,6 @@ def selectLookaheadPlanningInitiatives (inis : List InitiativeMeta) (items : Lis
   let sorted := eligible.foldl (fun acc cur => insertSortedIni cur acc) []
   sorted.take maxCount
 
-/-- Whether `ini` has any currently runnable work: a `queued`/`claimed`/`draft` item, or a `ready` item whose dependencies have all landed. -/
-def initiativeHasRunnableWork (items : List ItemMeta) (landed : List String) (ini : InitiativeMeta) : Bool :=
-  let iniItems := items.filter fun m => m.initiativeId == ini.initiativeId
-  iniItems.any fun m =>
-    m.status == "queued" || m.status == "claimed" || m.status == "draft" ||
-    (m.status == "ready" && m.entry.deps.all fun d => landed.contains d)
-
-/-- A deadlocked dependency pair `(readySlug -> blockedDepSlug)` where `readySlug` is `ready`
-    and `blockedDepSlug` is an upstream dependency in `lung.item_deps` that has not landed and is blocked (not `ready`, `queued`, `claimed`, `draft`, or `landed`). -/
-structure DeadlockedPair where
-  readySlug : String
-  blockedDepSlug : String
-  deriving DecidableEq, Repr
-
-/-- Classification of an active initiative's backlog when deciding whether to dispatch, plan, or escalate a dependency deadlock. -/
-inductive InitiativeBacklogClass where
-  /-- At least one item is dispatchable (`ready` with all deps landed) or in-flight (`queued`/`claimed`/`draft`). -/
-  | dispatchable
-  /-- Zero dispatchable/in-flight items, and at least one `ready` item depends on a blocked (non-ready/non-in-flight/non-landed) upstream dep. -/
-  | deadlocked (pairs : List DeadlockedPair)
-  /-- Zero dispatchable/in-flight items and zero deadlocked `ready` items (backlog is empty / needs fresh planning). -/
-  | emptyBacklog
-  deriving DecidableEq, Repr
-
-/-- Whether an upstream dependency status is blocked (not `ready`, `queued`, `claimed`, `draft`, or `landed`). -/
-def isBlockedDepStatus (status : String) : Bool :=
-  status != "ready" && status != "queued" && status != "claimed" && status != "draft" && status != "landed"
-
-/-- Unlanded, uncancelled dependency edges for `ini`, projected to `ItemDep` for cycle detection. -/
-def initiativeItemDeps (items : List ItemMeta) (landed : List String) (ini : InitiativeMeta) : List ItemDep :=
-  (items.filter fun m => m.initiativeId == ini.initiativeId && m.status != "landed" && m.status != "cancelled").flatMap fun m =>
-    (m.entry.deps.filter fun d => !landed.contains d).map fun d => ⟨m.entry.id, d⟩
-
-/-- Slugs of `ready` items in `ini` that participate in a dependency cycle (`canReach iniDeps id id`). -/
-def cyclicReadyItemsForInitiative (items : List ItemMeta) (landed : List String) (ini : InitiativeMeta) : List String :=
-  let iniDeps := initiativeItemDeps items landed ini
-  (items.filter fun m =>
-    m.initiativeId == ini.initiativeId &&
-    m.status == "ready" &&
-    canReach iniDeps m.entry.id m.entry.id).map (·.entry.id)
-
-/-- Collect all `(readySlug -> blockedDepSlug)` pairs for `ready` items in `ini` whose upstream dependency in `lung.item_deps`
-    is not landed and is either blocked (not ready/in-flight) or part of a dependency cycle. -/
-def deadlockedPairsForInitiative (items : List ItemMeta) (landed : List String) (ini : InitiativeMeta) : List DeadlockedPair :=
-  let iniItems := items.filter fun m => m.initiativeId == ini.initiativeId
-  let iniDeps := initiativeItemDeps items landed ini
-  iniItems.foldl (fun acc m =>
-    if m.status == "ready" then
-      let badDeps := m.entry.deps.filter fun d =>
-        !landed.contains d &&
-        ((match items.find? (·.entry.id == d) with
-          | none => true
-          | some dm => isBlockedDepStatus dm.status) ||
-         canReach iniDeps d m.entry.id ||
-         canReach iniDeps d d)
-      acc ++ badDeps.map fun d => { readySlug := m.entry.id, blockedDepSlug := d }
-    else acc) []
-
-/-- Classify an active initiative's backlog as `.dispatchable`, `.deadlocked pairs`, or `.emptyBacklog`. -/
-def classifyInitiativeBacklog (items : List ItemMeta) (landed : List String) (ini : InitiativeMeta) : InitiativeBacklogClass :=
-  if initiativeHasRunnableWork items landed ini then .dispatchable
-  else
-    let pairs := deadlockedPairsForInitiative items landed ini
-    if pairs.isEmpty then .emptyBacklog
-    else .deadlocked pairs
-
-/-- Format deadlocked pairs as `ready_slug -> blocked_dep_slug, ...` for planning briefs and owner asks. -/
-def formatDeadlockedPairs (pairs : List DeadlockedPair) : String :=
-  ", ".intercalate (pairs.map fun p => s!"{p.readySlug} -> {p.blockedDepSlug}")
-
-/-- Compact canonical signature of deadlocked pairs for `steward_cursors.last_reported_status` and `thread_key`. -/
-def formatDeadlockedPairsCompact (pairs : List DeadlockedPair) : String :=
-  ",".intercalate (pairs.map fun p => s!"{p.readySlug}->{p.blockedDepSlug}")
-
-/-- Whether `ini` has at least one `ready` item stranded behind a `blocked`/`cancelled`/missing dep (and zero runnable work). -/
-def initiativeHasStrandedReadyItem (items : List ItemMeta) (landed : List String) (ini : InitiativeMeta) : Bool :=
-  !(deadlockedPairsForInitiative items landed ini).isEmpty
-
 def selectRecoveryPlanningInitiatives (inis : List InitiativeMeta) (items : List ItemMeta := []) (landed : List String := [])
     (snapIds : List String := []) (maxCount : Nat := 1) : List InitiativeMeta :=
   let eligible := inis.filter fun ini =>
@@ -691,51 +582,6 @@ theorem mechanicalRetryDelaySec_providerStall :
 theorem mechanicalRetryDelaySec_other :
     mechanicalRetryDelaySec "runFailed" = 0 := rfl
 
-/-- Number of consecutive `setupStep` exit-124 timeouts on a worker host before the steward auto-drains it. -/
-def hostSetupTimeoutThreshold : Nat := 3
-
-/-- Whether an outcome JSON row from `lung.outcomes` carries a typed `RunFailedCause.setupStep _ 124` timeout. -/
-def isSetupStepTimeoutJson (j : Json) : Bool :=
-  match (j.getObjVal? "body").toOption with
-  | none => false
-  | some b =>
-    match RunFailedCause.ofBody b with
-    | some rec =>
-      match rec.cause with
-      | .setupStep _ 124 => true
-      | _ => false
-    | none => false
-
-/-- Collect `msg_id`s of outcome rows in `outcomeJsons` whose typed `RunFailedCause` is `.setupStep _ 124`. -/
-def setupStepTimeoutMsgIds (outcomeJsons : List Json) : List Nat :=
-  outcomeJsons.filterMap fun j =>
-    if isSetupStepTimeoutJson j then
-      (j.getObjVal? "msg_id").toOption >>= (·.getNat?.toOption)
-    else none
-
-/-- Whether a decoded `BlockDigest.Row` is a `setupStep` exit-124 timeout (`isBlocked r` and `r.msgId ∈ timeoutMsgIds`). -/
-def isSetupStepTimeoutRow (timeoutMsgIds : List Nat) (r : BlockDigest.Row) : Bool :=
-  BlockDigest.isBlocked r && timeoutMsgIds.contains r.msgId
-
-/-- Trailing consecutive `setupStep` exit-124 timeout count for `host` across chronologically sorted `rows`.
-    Any non-timeout outcome on `host` resets the streak to 0. -/
-def trailingSetupTimeoutStreak (rows : List BlockDigest.Row) (timeoutMsgIds : List Nat) (host : String) : Nat :=
-  if host.isEmpty then 0
-  else
-    (BlockDigest.sortRows rows).foldl (fun streak r =>
-      if r.host == host then
-        if isSetupStepTimeoutRow timeoutMsgIds r then streak + 1 else 0
-      else streak) 0
-
-/-- Worker hosts that reached `>= hostSetupTimeoutThreshold` (3) consecutive `setupStep` exit-124 timeouts
-    in `allRows` AND experienced at least one fresh `setupStep` exit-124 timeout in `freshRows`. -/
-def hostsToAutoDrain (allRows freshRows : List BlockDigest.Row) (timeoutMsgIds : List Nat) : List String :=
-  let freshTimeoutHosts := (freshRows.filterMap fun r =>
-    if !r.host.isEmpty && isSetupStepTimeoutRow timeoutMsgIds r then some r.host else none).eraseDups
-  let sorted := BlockDigest.sortRows allRows
-  freshTimeoutHosts.filter fun h =>
-    trailingSetupTimeoutStreak sorted timeoutMsgIds h >= hostSetupTimeoutThreshold
-
 /-- Number of consecutive `badItem` failures on `plan-<ini>-*` waves before the steward trips the
     plan circuit breaker and stops spawning `plan-<ini>-(N+1)` waves (prevents infinite spin across all Lung apps). -/
 def planBadItemThreshold : Nat := 2
@@ -780,92 +626,6 @@ example :
   simp +decide [isPlanBadItemCircuitOpen, trailingPlanBadItemStreak, isPlanRowForInitiative,
     BlockDigest.sortRows, BlockDigest.isBlocked, planBadItemThreshold]
 
-/-- Kernel-reducible substring check: whether `sub` occurs anywhere in `s`. -/
-def containsSubstr (s sub : String) : Bool :=
-  let subl := sub.toList
-  let rec go : List Char → Bool
-    | [] => subl.isEmpty
-    | xs@(_ :: rest) => subl.isPrefixOf xs || go rest
-  go s.toList
-
-/-- Whether `path` is a Lean source file (`*.lean`). -/
-def isLeanFile (path : String) : Bool :=
-  path.endsWith ".lean"
-
-/-- Whether `files` targets a single Lean file (`[f]` with `f.endsWith ".lean"`). -/
-def isSingleFileLeanSpec (files : List String) : Bool :=
-  files.length == 1 && files.all isLeanFile
-
-/-- Whether an outcome JSON row from `lung.outcomes` carries a typed `RunFailedCause.leaseLapsed`. -/
-def isLeaseLapsedOutcomeJson (j : Json) : Bool :=
-  match (j.getObjVal? "body").toOption with
-  | none => false
-  | some b =>
-    match RunFailedCause.ofBody b with
-    | some rec =>
-      match rec.cause with
-      | .leaseLapsed _ _ => true
-      | _ => false
-    | none => false
-
-/-- Collect `msg_id`s of outcome rows in `outcomeJsons` whose typed `RunFailedCause` is `.leaseLapsed`. -/
-def leaseLapsedMsgIds (outcomeJsons : List Json) : List Nat :=
-  outcomeJsons.filterMap fun j =>
-    if isLeaseLapsedOutcomeJson j then
-      (j.getObjVal? "msg_id").toOption >>= (·.getNat?.toOption)
-    else none
-
-/-- Whether `slug` is already a decomposition child (contains `"-part-"`). -/
-def isDecompositionChild (slug : String) : Bool :=
-  containsSubstr slug "-part-"
-
-/-- Outcome kinds eligible for automatic oversized-item decomposition. -/
-def isDecomposableBlockKind (kind : String) : Bool :=
-  kind == "fuse" || kind == "checksFailed" || kind == "runFailed" || kind == "noProgress"
-
-/-- Decision for an item blocked after retry: `.decompose` cancels the oversized item (triggering 0042 dep pruning)
-    and emits a single focused decomposition plan wave; `.escalate` opens an owner ask. -/
-inductive AutoDecomposeDecision where
-  | decompose
-  | escalate
-  deriving DecidableEq, Repr
-
-/-- Pure decision rule: when an item is blocked after retry (`afterRetry = true`) and `slug` does not already
-    contain `"-part-"` (never decomposed twice):
-    - multi-file items (`files.length > 1`) with `kind ∈ {"fuse", "checksFailed", "runFailed"}` return `.decompose`;
-    - single-file Lean specs (`isSingleFileLeanSpec files`) blocking on `"timeout"` or `"runFailed"` with
-      `isLeaseLapsed = true` return `.decompose` (to split into `Types` + `Proofs` modules);
-    - otherwise return `.escalate`. -/
-def autoDecomposeDecision (slug kind : String) (files : List String) (afterRetry : Bool := true)
-    (isLeaseLapsed : Bool := false) : AutoDecomposeDecision :=
-  if !isDecompositionChild slug then
-    if kind == "noProgress" && files.length > 1 then
-      .decompose
-    else if afterRetry then
-      if isDecomposableBlockKind kind && files.length > 1 then
-        .decompose
-      else if isSingleFileLeanSpec files && (kind == "timeout" || (kind == "runFailed" && isLeaseLapsed)) then
-        .decompose
-      else
-        .escalate
-    else
-      .escalate
-  else
-    .escalate
-
-/-- Non-vacuity witness: multi-file `noProgress` decomposes immediately (even without `-retry`),
-    while a `-part-` child or single-file `noProgress` still escalates. -/
-example :
-    autoDecomposeDecision "batch-a" "noProgress" ["a.lean", "b.lean"] false false = .decompose ∧
-    autoDecomposeDecision "batch-a-part-1" "noProgress" ["a.lean", "b.lean"] false false = .escalate ∧
-    autoDecomposeDecision "single-a" "noProgress" ["a.lean"] false false = .escalate := by
-  decide
-
-/-- Deterministic planning task id for an automatic decomposition wave. -/
-def decomposePlanTaskId (iniSlug itemSlug : String) : String :=
-  if iniSlug.isEmpty then s!"plan-decompose-{itemSlug}"
-  else s!"plan-{iniSlug}-decompose-{itemSlug}"
-
 /-- Strip dependencies that have already landed so `lung-dispatch` never holds an unblocked item on an older blocked attempt. -/
 def stripLandedDeps (deps landed : List String) : List String :=
   deps.filter fun d => !landed.contains d
@@ -899,10 +659,6 @@ def encodePoolBody (wi : WakeInput) (itemUuid _slug : String) (title : String) (
   let excludedF := if excludedHosts.isEmpty then [] else [("excluded_hosts", Json.arr (excludedHosts.map Json.str).toArray)]
   Json.mkObj (base ++ goalF ++ initF ++ retryF ++ excludedF)
 
-/-- Project slug extracted from a steward identity (`steward:<project>` -> `<project>`, else `lung`). -/
-def stewardProjectSlug (steward : String) : String :=
-  if steward.startsWith "steward:" then (steward.drop 8).toString else "lung"
-
 /-- Deterministic planning task queue id for an initiative (with generation suffix to avoid colliding with completed/archived planning tasks). -/
 def planTaskId (ini : InitiativeMeta) (existingCount : Nat) : String :=
   s!"plan-{ini.slug}-{existingCount}"
@@ -924,111 +680,14 @@ def planFilePath (taskId : String) : String :=
 def hasActivePlanTask (snapIds : List String) (ini : InitiativeMeta) : Bool :=
   snapIds.any fun id => id.startsWith s!"plan-{ini.slug}-"
 
-/-- One planned work item in a typed JSON plan wave file written by an offline planning worker. -/
-structure PlannedItem where
-  slug : String
-  title : String
-  files : List String := []
-  deps : List String := []
-  priority : Nat := 0
-  initiativeSlug : String := ""
-  deriving DecidableEq, Repr
-
-/-- Concise human-readable verbal assessment included in a plan wave document. -/
-structure PlanAssessment where
-  currentState : String := ""
-  rationale : String := ""
-  priorities : String := ""
-  risks : String := ""
-  deriving DecidableEq, Repr
-
-/-- Typed JSON plan wave document written to `docs/plans/<taskId>.json` (or `body.plan` in outcome) by a planning task. -/
-structure PlanWaveDoc where
-  initiativeId : String := ""
-  initiativeSlug : String := ""
-  assessment : Option PlanAssessment := none
-  narrativeMd : String := ""
-  recommendedStatus : Option StewardPlan.RecommendedStatus := none
-  reason : String := ""
-  items : List PlannedItem
-  deriving DecidableEq, Repr
+/-- Convert `StewardPlanSubmit.RecommendedStatus` to `StewardPlan.RecommendedStatus`. -/
+def ofSubmitRecommendedStatus : StewardPlanSubmit.RecommendedStatus → StewardPlan.RecommendedStatus
+  | .completed => .completed
+  | .waitingExternal => .waitingExternal
 
 /-- Project a decoded `PlanWaveDoc` into the first-class `StewardPlan.PlannerOutcome`. -/
 def PlanWaveDoc.toOutcome (doc : PlanWaveDoc) : StewardPlan.PlannerOutcome PlannedItem :=
-  StewardPlan.classifyPlannerOutcome doc.items doc.recommendedStatus doc.reason
-
-/-- Decode one `PlannedItem` from JSON, failing closed on missing/empty `slug` or `title` or self-dependency. -/
-def decodePlannedItem (j : Json) : Except String PlannedItem := do
-  let slug ← j.getObjValAs? String "slug"
-  if slug.isEmpty then throw "planned item slug must be non-empty"
-  let title ← j.getObjValAs? String "title"
-  if title.isEmpty then throw s!"planned item '{slug}' title must be non-empty"
-  let files := decodeStringArr j "files"
-  let deps := decodeStringArr j "deps"
-  if deps.contains slug then throw s!"planned item '{slug}' cannot depend on itself"
-  let priority := natOr j "priority" 0
-  let initiativeSlug := strOr j "initiative_slug" ""
-  pure { slug, title, files, deps, priority, initiativeSlug }
-
-private def hasDupStrings : List String → Bool
-  | [] => false
-  | x :: xs => xs.contains x || hasDupStrings xs
-
-/-- Decode an optional `PlanAssessment` from `assessment` object (or top-level `narrative_md` / `assessment_md` string). -/
-def decodePlanAssessment (j : Json) : Option PlanAssessment :=
-  match j.getObjVal? "assessment" with
-  | .ok aj@(.obj _) =>
-    let currentState := strOr aj "current_state" ""
-    let rationale := strOr aj "rationale" ""
-    let priorities := strOr aj "priorities" ""
-    let risks := strOr aj "risks" ""
-    if currentState.isEmpty && rationale.isEmpty && priorities.isEmpty && risks.isEmpty then none
-    else some { currentState, rationale, priorities, risks }
-  | _ => none
-
-/-- Render a `PlanWaveDoc`'s verbal assessment as concise Markdown (empty if none supplied). -/
-def renderPlanAssessmentMd (doc : PlanWaveDoc) : String :=
-  if !doc.narrativeMd.isEmpty then doc.narrativeMd
-  else match doc.assessment with
-    | none => ""
-    | some a =>
-      let header := if doc.initiativeSlug.isEmpty then "### Steward Assessment" else s!"### Steward Assessment ({doc.initiativeSlug})"
-      let parts := [
-        if a.currentState.isEmpty then none else some s!"**Current state:** {a.currentState}",
-        if a.rationale.isEmpty then none else some s!"**Rationale:** {a.rationale}",
-        if a.priorities.isEmpty then none else some s!"**Priorities:** {a.priorities}",
-        if a.risks.isEmpty then none else some s!"**Risks:** {a.risks}"
-      ].filterMap id
-      if parts.isEmpty then "" else "\n".intercalate (header :: parts)
-
-/-- Decode a `PlanWaveDoc` from JSON, failing closed on invalid items, duplicate item slugs, or unknown `recommended_status`. -/
-def decodePlanWaveJson (j : Json) : Except String PlanWaveDoc := do
-  let initiativeId := strOr j "initiative_id" ""
-  let initiativeSlug := strOr j "initiative_slug" ""
-  let assessment := decodePlanAssessment j
-  let narrativeMd :=
-    let nm := strOr j "narrative_md" ""
-    if !nm.isEmpty then nm else strOr j "assessment_md" ""
-  let recommendedStatus ← match (j.getObjValAs? String "recommended_status").toOption with
-    | none => pure none
-    | some raw =>
-      if raw.isEmpty then pure none
-      else match StewardPlan.RecommendedStatus.ofString? raw with
-        | some st => pure (some st)
-        | none => throw s!"plan wave has invalid recommended_status '{raw}'"
-  let reason := strOr j "reason" ""
-  let arr ← match j.getObjVal? "items" with
-    | .ok (.arr xs) => pure xs
-    | _ => throw "plan wave must have an 'items' array"
-  let items ← arr.toList.mapM decodePlannedItem
-  if hasDupStrings (items.map (·.slug)) then
-    throw "plan wave contains duplicate item slugs"
-  pure { initiativeId, initiativeSlug, assessment, narrativeMd, recommendedStatus, reason, items }
-
-/-- Decode a `PlanWaveDoc` from raw JSON text. -/
-def decodePlanWave (raw : String) : Except String PlanWaveDoc :=
-  Json.parse raw >>= decodePlanWaveJson
-
+  StewardPlan.classifyPlannerOutcome doc.items (doc.recommendedStatus.map ofSubmitRecommendedStatus) doc.reason
 /-- Resolve the target `initiative_id` for a landed planning task. -/
 def resolvePlanInitiativeId (taskId : String) (doc : PlanWaveDoc) (initiatives : List InitiativeMeta) : Option String :=
   if doc.initiativeId != "" then some doc.initiativeId
@@ -1042,68 +701,6 @@ def resolvePlannedItemInitiativeId (it : PlannedItem) (defaultInitId : String) (
     | some ini => ini.initiativeId
     | none => defaultInitId
   else defaultInitId
-
-/-- Extract optional inline `body.plan` and `landedSha` (or `sha`) for `msgId` from `lung.outcomes` JSON lines. -/
-def extractOutcomePlanInfo (outcomeJsons : List Json) (msgId : Nat) : Option Json × Option String :=
-  match outcomeJsons.find? (fun j => (j.getObjValAs? Nat "msg_id").toOption == some msgId) with
-  | none => (none, none)
-  | some j =>
-    match j.getObjVal? "body" with
-    | .ok b =>
-      let planOpt := match b.getObjVal? "plan" with
-        | .ok pj@(.obj _) => some pj
-        | _ => none
-      let shaOpt := match b.getObjValAs? String "landedSha" with
-        | .ok s => if s.isEmpty then none else some s
-        | .error _ =>
-          match b.getObjValAs? String "sha" with
-          | .ok s => if s.isEmpty then none else some s
-          | .error _ => none
-      (planOpt, shaOpt)
-    | .error _ => (none, none)
-
-/-- Extract optional `body.landedSha` for `msgId` from `lung.outcomes` JSON lines. -/
-def extractLandedSha (outcomeJsons : List Json) (msgId : Nat) : Option String :=
-  match outcomeJsons.find? (fun j => (j.getObjValAs? Nat "msg_id").toOption == some msgId) with
-  | none => none
-  | some j =>
-    match j.getObjVal? "body" with
-    | .ok b =>
-      match b.getObjValAs? String "landedSha" with
-      | .ok s => if s.isEmpty then none else some s
-      | .error _ => none
-    | .error _ => none
-
-/-- Git commit metadata inspected for a landed deliverable. -/
-structure CommitMeta where
-  summary : String
-  filesChanged : List String := []
-  deriving DecidableEq, Repr
-
-/-- Parse `git show -s --format=%s` and `git diff-tree --name-only` outputs into `CommitMeta`.
-Returns `none` when `sumExit != 0` or the trimmed summary is empty; ignores `filesOut` when `filesExit != 0`. -/
-def parseCommitMeta (sumExit : UInt32) (sumStdout : String)
-    (filesExit : UInt32) (filesStdout : String) : Option CommitMeta :=
-  if sumExit != 0 then none
-  else
-    let summary := sumStdout.trimAscii.toString
-    if summary.isEmpty then none
-    else
-      let filesChanged :=
-        if filesExit == 0 then
-          (filesStdout.splitOn "\n").filterMap fun s =>
-            let t := s.trimAscii.toString
-            if t.isEmpty then none else some t
-        else []
-      some { summary, filesChanged }
-
-/-- Whether a repository-relative path is a documentation file (`docs/...` or `*.md`). -/
-def isDocPath (path : String) : Bool :=
-  path.startsWith "docs/" || path.endsWith ".md"
-
-/-- Filter changed files to documentation paths (`docs/...` or `*.md`). -/
-def docsFromFiles (files : List String) : List String :=
-  files.filter isDocPath
 
 /-- Downstream items in `lung.item_deps` directly unlocked when `landedSlug` lands (all deps now landed, item not landed/cancelled). -/
 def unlockedByLanding (items : List ItemMeta) (landedSlugs : List String) (landedSlug : String) : List String :=
@@ -1723,33 +1320,10 @@ def encodeRescueItemPoolBody (ctx : RedMainWakeContext) (itemId patchDir : Strin
     ("patch_dir", .str patchDir)
   ]
 
-/-- Convert `StewardPlan.RecommendedStatus` to `StewardPlanSubmit.RecommendedStatus`. -/
-def toSubmitRecommendedStatus : StewardPlan.RecommendedStatus → StewardPlanSubmit.RecommendedStatus
-  | .completed => .completed
-  | .waitingExternal => .waitingExternal
-
 /-- Build a validated `StewardPlanSubmit.PlanSubmitCall` from a decoded `PlanWaveDoc`. -/
 def planWaveToSubmitCall (wi : WakeInput) (defaultInitId : String) (doc : PlanWaveDoc) :
     Except StewardPlanSubmit.SubmitRefusal StewardPlanSubmit.PlanSubmitCall :=
-  let initId := if doc.initiativeId.isEmpty then defaultInitId else doc.initiativeId
-  let items : List StewardPlanSubmit.PlanItemInput := doc.items.map fun it =>
-    { slug := it.slug
-      title := it.title
-      files := it.files
-      deps := it.deps
-      priority := it.priority
-      initiativeSlug := it.initiativeSlug }
-  StewardPlanSubmit.buildPlanSubmitCall {
-    initiativeId := initId
-    initiativeSlug := doc.initiativeSlug
-    projectId := wi.projectId
-    projectSlug := stewardProjectSlug wi.wake.steward
-    recommendedStatus := doc.recommendedStatus.map toSubmitRecommendedStatus
-    reason := doc.reason
-    items := items
-    actor := "plan_wave"
-  }
-
+  PlanWave.planWaveToSubmitCall wi.projectId wi.wake.steward defaultInitId doc
 /-- Build a validated `DeliverableMarksSql.RecordMarkCall` for a landed item (`actor = .runtime`, never `.model`). -/
 def buildLandedMarkCall (initiativeId deliverableId sha summary : String) :
     Except DeliverableMarksSql.SqlCallRefusal DeliverableMarksSql.RecordMarkCall :=
@@ -1807,6 +1381,11 @@ structure Ports (m : Type → Type) where
   appendAllowanceEntryCas : String → Nat → AllowanceLedger.LedgerEntry → m (Except String (Option Nat))
   writeAllowanceShadowLog : String → String → String → AllowanceWire.ShadowLogRecord → m (Except String Unit)
   recordAllowanceDrift : String → String → String → String → String → Nat → Nat → Nat → m (Except String (Option AllowanceWire.DiscrepancyRecord))
+  loadOnboardInputs : StewardWakes.Mode → StewardAskPersist.AskContext → List StewardAskPersist.ExistingAsk → String → Option String → Bool → Bool → m StewardOnboardWake.OnboardInputs
+  execOnboardEffect : StewardOnboardWake.OnboardEffect → m (Except String Unit)
+  listHygieneScopes : m (Option (List ScopeSweep.Scope))
+  listHygieneScratch : String → List String → m (Option (List ScratchSweep.Candidate))
+  execHygieneEffect : StewardHygieneWake.HygieneEffect → m (Except String Unit)
   nowMs : m Nat
   out : String → m Unit
   errLine : String → m Unit
@@ -1847,50 +1426,6 @@ structure EffectStats where
 /-- Maximum concurrent `plan-*` tasks dispatched on a single dry-queue wake when multiple fleet slots are free (`docs/limits.md`). -/
 def maxConcurrentPlanTasks : Nat := 3
 
-/-- Deadlock marker embedded in `steward_cursors.last_reported_status` to detect persistence across consecutive wakes. -/
-def deadlockCursorTag (iniSlug : String) (pairs : List DeadlockedPair) : String :=
-  s!"deadlock:{iniSlug}=[{formatDeadlockedPairsCompact pairs}]"
-
-/-- Rewire cursor marker embedded in `steward_cursors.last_reported_status` after an automatic frontier
-    rewire wave has been dispatched for `iniSlug` on `pairs`. -/
-def deadlockRewireCursorTag (iniSlug : String) (pairs : List DeadlockedPair) : String :=
-  s!"deadlock_rewired:{iniSlug}=[{formatDeadlockedPairsCompact pairs}]"
-
-/-- Whether an automatic frontier rewire wave has already been attempted for these exact deadlocked `pairs` on `iniSlug`.
-    Scoped strictly to `pairs` via the `deadlock_rewired:` / `deadlock:` cursor tags so an earlier resolved rewire
-    never permanently disables self-healing when a different deadlock occurs later. -/
-def hasAttemptedDeadlockRewire (lastReportedStatus iniSlug : String) (pairs : List DeadlockedPair) : Bool :=
-  !pairs.isEmpty &&
-    (containsSubstr lastReportedStatus (deadlockRewireCursorTag iniSlug pairs) ||
-     containsSubstr lastReportedStatus (deadlockCursorTag iniSlug pairs))
-
-/-- Deterministic 2-step state machine for `dep_deadlock` self-healing:
-    - `none`: initiative is not deadlocked (`pairs = []`).
-    - `rewire`: first deadlock/cycle detection — cancel any cyclic ready items and emit ONE automatic
-      frontier rewire wave (`plan-<slug>-rewire-<gen>`) carrying `pairs` as typed context.
-    - `escalate`: initiative remains deadlocked AFTER the automatic frontier rewire attempt — escalate
-      a `dep_deadlock` Owner Ask. -/
-inductive DeadlockStep where
-  | none
-  | rewire (pairs : List DeadlockedPair) (cyclicSlugs : List String)
-  | escalate (pairs : List DeadlockedPair)
-  deriving DecidableEq, Repr
-
-/-- Pure 2-step deadlock state machine decision. -/
-def decideDeadlockStep (items : List ItemMeta) (landed : List String) (ini : InitiativeMeta)
-    (lastReportedStatus : String) (_allOutcomeIds : List String := []) : DeadlockStep :=
-  match classifyInitiativeBacklog items landed ini with
-  | .deadlocked pairs =>
-    if hasAttemptedDeadlockRewire lastReportedStatus ini.slug pairs then
-      .escalate pairs
-    else
-      .rewire pairs (cyclicReadyItemsForInitiative items landed ini)
-  | _ => .none
-
-/-- Whether `lastReportedStatus` already recorded a prior rewire attempt for `pairs` on `iniSlug`. -/
-def isPersistentDeadlock (lastReportedStatus iniSlug : String) (pairs : List DeadlockedPair) : Bool :=
-  hasAttemptedDeadlockRewire lastReportedStatus iniSlug pairs
-
 /-- Build a concise 7-part `lung.asks` row for a persistent ready-on-blocked dependency deadlock. -/
 def depDeadlockAskToRow (ctx : StewardAskPersist.AskContext) (ini : InitiativeMeta)
     (pairs : List DeadlockedPair) : StewardAskPersist.AskPersistRow :=
@@ -1926,28 +1461,6 @@ def depDeadlockAskToRow (ctx : StewardAskPersist.AskContext) (ini : InitiativeMe
     floored := false
     priorityRank := 1
     threadKey := tkey }
-
-/-- Collect deadlock cursor tags for all active initiatives currently classified as `.deadlocked`.
-    Uses `deadlockRewireCursorTag` once a rewire attempt has occurred for `pairs` (in `lastReportedStatus`
-    or `dispatchedPlans` on this wake), so wake 1 records `deadlock_rewired:` and wake 2
-    escalates only if the same `pairs` remain deadlocked after the rewire attempt. -/
-def activeDeadlockTags (inis : List InitiativeMeta) (items : List ItemMeta) (landed : List String)
-    (lastReportedStatus : String := "") (_allOutcomeIds : List String := []) (dispatchedPlans : List String := []) : List String :=
-  inis.filterMap fun ini =>
-    if ini.status == "active" then
-      match classifyInitiativeBacklog items landed ini with
-      | .deadlocked pairs =>
-        if hasAttemptedDeadlockRewire lastReportedStatus ini.slug pairs ||
-           dispatchedPlans.any fun id => id.startsWith s!"plan-{ini.slug}-rewire" then
-          some (deadlockRewireCursorTag ini.slug pairs)
-        else
-          some (deadlockCursorTag ini.slug pairs)
-      | _ => none
-    else none
-
-/-- Deterministic planning task queue id for an automatic deadlock frontier rewire wave. -/
-def rewirePlanTaskId (ini : InitiativeMeta) (gen : Nat) : String :=
-  s!"plan-{ini.slug}-rewire-{gen}"
 
 /-- Send one planning task, advancing `gen` past any `lung.sent` dedup collision (`none`) up to `fuel` attempts.
     When `wiringOnly = true`, emits a `plan-<slug>-wiring-<gen>` task with the runtime-wiring recovery directive.
@@ -2409,7 +1922,7 @@ def importLandedPlans {m : Type → Type} [Monad m] (p : Ports m) (wi : WakeInpu
         | .ok (some subRes) =>
           let effInitId := if defaultInitId.isEmpty then subRes.initiativeId else defaultInitId
           let items' := mergePlannedItems items effInitId initiatives wi.projectId doc.items
-          let disp := StewardPlan.decidePlannerOutcome doc.toOutcome
+          let disp := StewardPlan.decidePlannerOutcome (PlanWaveDoc.toOutcome doc)
           let (initiatives', recAsks') := match disp with
             | .parkAndAsk st reason =>
               let note := if reason.isEmpty then s!"planner: {st.toCode}" else reason
@@ -2438,7 +1951,7 @@ def importLandedPlans {m : Type → Type} [Monad m] (p : Ports m) (wi : WakeInpu
             | .error err => pure (.error err)
             | .ok () =>
               let items' := mergePlannedItems items defaultInitId initiatives wi.projectId doc.items
-              let disp := StewardPlan.decidePlannerOutcome doc.toOutcome
+              let disp := StewardPlan.decidePlannerOutcome (PlanWaveDoc.toOutcome doc)
               let (stepRes, initiatives', recAsks') ← match disp with
                 | .parkAndAsk st reason =>
                   let note := if reason.isEmpty then s!"planner: {st.toCode}" else reason
@@ -2664,6 +2177,556 @@ def runBlockedDigestWake {m : Type → Type} [Monad m] (p : Ports m) (j : Json)
     ("notified", toJson notified),
     ("successor_posted", toJson successorPosted),
     ("seen_count", toJson seenAfter.length)
+  ]
+  p.out outJson.compress
+  pure QueueCli.exitOk
+
+
+/-! ## Duty 8 (`onboard_request`) over `StewardOnboardWake` -/
+
+/-- Encode a `StewardOnboardWake.OnboardEffect` as JSON (used for shadow proposals, reports, and stdout). -/
+def encodeOnboardEffect : StewardOnboardWake.OnboardEffect → Json
+  | .logDryRun sum =>
+    Json.mkObj [
+      ("effect", .str "log_dry_run"),
+      ("project_slug", .str sum.projectSlug),
+      ("action", .str sum.action.toName),
+      ("project_id", .str sum.projectId),
+      ("wake_key", .str sum.wakeKey),
+      ("additive_migration_count", toJson sum.additiveMigrationCount),
+      ("non_additive_migration_count", toJson sum.nonAdditiveMigrationCount)
+    ]
+  | .applyOnboardSql plan =>
+    Json.mkObj [
+      ("effect", .str "apply_onboard_sql"),
+      ("project_id", .str plan.keys.projectId),
+      ("wake_key", .str plan.keys.wakeKey),
+      ("migration_count", toJson plan.migrations.length)
+    ]
+  | .applyAdditiveMigration ver name checksum =>
+    Json.mkObj [
+      ("effect", .str "apply_additive_migration"),
+      ("version", toJson ver),
+      ("name", .str name),
+      ("checksum", .str checksum)
+    ]
+  | .applyDeactivateSql slug _ =>
+    Json.mkObj [
+      ("effect", .str "apply_deactivate_sql"),
+      ("project_slug", .str slug)
+    ]
+  | .askOwner row =>
+    Json.mkObj [
+      ("effect", .str "ask_owner"),
+      ("ask_id", .str row.askId),
+      ("reason_code", .str row.reasonCode),
+      ("thread_key", .str row.threadKey),
+      ("floored", toJson row.floored)
+    ]
+  | .refuse reason =>
+    Json.mkObj [
+      ("effect", .str "refuse"),
+      ("reason", .str reason)
+    ]
+
+/-- Accumulated execution counts for Duty 8 (`StewardOnboardWake`). -/
+structure OnboardWakeStats where
+  proposalsWritten     : Nat := 0
+  dryRuns              : Nat := 0
+  onboardSqlApplied    : Nat := 0
+  migrationsApplied    : Nat := 0
+  deactivationsApplied : Nat := 0
+  asksWritten          : Nat := 0
+  refusals             : Nat := 0
+  deriving DecidableEq, Repr
+
+/-- Execute `StewardOnboardWake.OnboardEffect`s sequentially via `Ports m`
+    (idempotent; shadow mode writes proposals only and never mutates DB or asks). -/
+def performOnboardEffects {m : Type → Type} [Monad m] (p : Ports m)
+    (askCtx : StewardAskPersist.AskContext) (nowIso : String) (mode : StewardWakes.Mode)
+    (existingAsks : List StewardAskPersist.ExistingAsk) (factsJson : Json) (idx : Nat)
+    (st : OnboardWakeStats) : List StewardOnboardWake.OnboardEffect → m (Except (String × Nat) OnboardWakeStats)
+  | [] => pure (.ok st)
+  | eff :: rest => do
+    match mode with
+    | .shadow =>
+      let prop : ShadowProposal := {
+        proposalId := uuidFromTag s!"proposal:{askCtx.projectId}:{askCtx.wakeId}:onboard:{idx}"
+        projectId := askCtx.projectId
+        stewardIdentityId := askCtx.stewardIdentityId
+        wakeId := askCtx.wakeId
+        wakeKind := .outcomeWake
+        actionKind := match eff with
+          | .askOwner _ => .askOwner
+          | _ => .alert
+        proposedAction := encodeOnboardEffect eff
+        planFacts := factsJson
+        queueFacts := Json.mkObj [("onboard_request", .bool true)]
+        proposedAt := nowIso
+      }
+      match ← p.writeProposal prop with
+      | .ok () =>
+        let dryInc := match eff with | .logDryRun _ => 1 | _ => 0
+        let refInc := match eff with | .refuse _ => 1 | _ => 0
+        performOnboardEffects p askCtx nowIso mode existingAsks factsJson (idx + 1)
+          { st with
+            proposalsWritten := st.proposalsWritten + 1
+            dryRuns := st.dryRuns + dryInc
+            refusals := st.refusals + refInc } rest
+      | .error msg => pure (.error (s!"lung-steward: writeProposal: {msg}", QueueCli.exitRefused))
+    | .live =>
+      match eff with
+      | .logDryRun _ =>
+        performOnboardEffects p askCtx nowIso mode existingAsks factsJson (idx + 1)
+          { st with dryRuns := st.dryRuns + 1 } rest
+      | .applyOnboardSql _ =>
+        match ← p.execOnboardEffect eff with
+        | .error msg => pure (.error (s!"lung-steward: execOnboardEffect: {msg}", QueueCli.exitRefused))
+        | .ok () =>
+          performOnboardEffects p askCtx nowIso mode existingAsks factsJson (idx + 1)
+            { st with onboardSqlApplied := st.onboardSqlApplied + 1 } rest
+      | .applyAdditiveMigration .. =>
+        match ← p.execOnboardEffect eff with
+        | .error msg => pure (.error (s!"lung-steward: execOnboardEffect: {msg}", QueueCli.exitRefused))
+        | .ok () =>
+          performOnboardEffects p askCtx nowIso mode existingAsks factsJson (idx + 1)
+            { st with migrationsApplied := st.migrationsApplied + 1 } rest
+      | .applyDeactivateSql .. =>
+        match ← p.execOnboardEffect eff with
+        | .error msg => pure (.error (s!"lung-steward: execOnboardEffect: {msg}", QueueCli.exitRefused))
+        | .ok () =>
+          performOnboardEffects p askCtx nowIso mode existingAsks factsJson (idx + 1)
+            { st with deactivationsApplied := st.deactivationsApplied + 1 } rest
+      | .askOwner row =>
+        if StewardAskPersist.hasOpenAsk existingAsks row.threadKey then
+          performOnboardEffects p askCtx nowIso mode existingAsks factsJson (idx + 1) st rest
+        else
+          match ← p.writeAsk row with
+          | .error e => pure (.error (e.message, e.exit))
+          | .ok () =>
+            let existing' := { askId := row.askId, threadKey := row.threadKey, status := .open } :: existingAsks
+            performOnboardEffects p askCtx nowIso mode existing' factsJson (idx + 1)
+              { st with asksWritten := st.asksWritten + 1 } rest
+      | .refuse _ =>
+        performOnboardEffects p askCtx nowIso mode existingAsks factsJson (idx + 1)
+          { st with refusals := st.refusals + 1 } rest
+
+/-- Handle a Duty 8 `onboard_request` wake via `StewardOnboardWake.stepOnboardWake`. -/
+def runOnboardWake {m : Type → Type} [Monad m] (p : Ports m) (j : Json)
+    (mode : StewardWakes.Mode := .live) : m Nat := do
+  let w ← match StewardOnboardWake.decodeWake? j with
+    | some w => pure w
+    | none => do p.errLine "lung-steward: invalid onboard_request"; return QueueCli.exitRefused
+  let wakeId := strOr j "wake_id" w.idempotencyKey
+  if wakeId.isEmpty then
+    p.errLine "lung-steward: wake_id must be non-empty"
+    return QueueCli.exitRefused
+  let seenWakes ← match ← p.querySeenWakes w.projectId with
+    | .ok ls => pure ls
+    | .error e => do p.errLine e.message; return e.exit
+  let duplicate := seenWakes.contains wakeId
+  let modeStr := match mode with | .shadow => "shadow" | .live => "live"
+  if duplicate then
+    let outJson := Json.mkObj [
+      ("mode", .str modeStr),
+      ("kind", .str StewardOnboardWake.onboardRequestKind),
+      ("wake_id", .str wakeId),
+      ("project_id", .str w.projectId),
+      ("project_slug", .str w.projectSlug),
+      ("duplicate", toJson true),
+      ("effects", Json.arr #[]),
+      ("proposals_written", toJson 0),
+      ("dry_runs", toJson 0),
+      ("onboard_sql_applied", toJson 0),
+      ("migrations_applied", toJson 0),
+      ("deactivations_applied", toJson 0),
+      ("asks_written", toJson 0),
+      ("refusals", toJson 0)
+    ]
+    p.out outJson.compress
+    return QueueCli.exitOk
+  let tenantId := strOr j "tenant_id" (uuidFromTag "tenant:default")
+  let stewardIdentityId := strOr j "steward_identity_id" (uuidFromTag s!"steward:{w.projectId}:{w.steward}")
+  let askCtx : StewardAskPersist.AskContext := {
+    tenantId := tenantId
+    projectId := w.projectId
+    stewardIdentityId := stewardIdentityId
+    wakeId := wakeId
+  }
+  let askLines ← match ← p.queryAsks w.projectId with
+    | .ok ls => pure ls
+    | .error e => do p.errLine e.message; return e.exit
+  let existingAsks := (askLines.filterMap decodeAskRowWithThread).map (·.2)
+  let requiresProvisioning := boolOr j "requires_provisioning" false
+  let isProd := boolOr j "is_prod" false
+  let impactCut := natOr j "impact_cut" 1
+  let assessedRank := natOr j "assessed_rank" 1
+  let delegateMayAnswer := boolOr j "delegate_may_answer" false
+  let inp ← match (j.getObjVal? "service_json").toOption with
+    | some sj =>
+      pure {
+        mode := mode
+        askCtx := askCtx
+        existingAsks := existingAsks
+        serviceJson := sj
+        localMigrations := []
+        appliedMigrations := []
+        preflightOk := boolOr j "preflight_ok" true
+        preflightError := (j.getObjValAs? String "preflight_error").toOption
+        requiresProvisioning := requiresProvisioning
+        isProd := isProd
+        impactCut := impactCut
+        assessedRank := assessedRank
+        delegateMayAnswer := delegateMayAnswer
+      }
+    | none =>
+      let servicePath := strOr j "service_path" "service.json"
+      let migrationsDir? := (j.getObjValAs? String "migrations_dir").toOption
+      let inp0 ← p.loadOnboardInputs mode askCtx existingAsks servicePath migrationsDir? requiresProvisioning isProd
+      pure { inp0 with impactCut := impactCut, assessedRank := assessedRank, delegateMayAnswer := delegateMayAnswer }
+  let nowSec := (← p.nowMs) / 1000
+  let nowIso := isoNow nowSec
+  let effs := StewardOnboardWake.stepOnboardWake w inp
+  let factsJson := Json.mkObj [
+    ("kind", .str StewardOnboardWake.onboardRequestKind),
+    ("project_slug", .str w.projectSlug),
+    ("action", .str w.action.toName),
+    ("requires_provisioning", toJson requiresProvisioning),
+    ("is_prod", toJson isProd)
+  ]
+  let st ← match ← performOnboardEffects p askCtx nowIso mode existingAsks factsJson 0 {} effs with
+    | .error (msg, code) => do p.errLine msg; return code
+    | .ok res => pure res
+  let reportBody := Json.mkObj [
+    ("kind", .str StewardOnboardWake.onboardRequestKind),
+    ("wake_id", .str wakeId),
+    ("project_id", .str w.projectId),
+    ("project_slug", .str w.projectSlug),
+    ("action", .str w.action.toName),
+    ("effects", Json.arr (effs.map encodeOnboardEffect).toArray)
+  ]
+  if mode == .live then
+    let rep : StewardReportRow := {
+      reportId := uuidFromTag s!"report:{w.projectId}:{wakeId}"
+      projectId := w.projectId
+      stewardIdentityId := stewardIdentityId
+      recipient := strOr j "recipient" (stewardProjectSlug w.steward)
+      reportBody := reportBody
+      summaryText := s!"{StewardOnboardWake.onboardRequestKind} {w.projectSlug} ({w.action.toName}): {effs.length} effect(s)"
+      narrativeMd := ""
+      cursorOutcomeAtUs := 0
+      cursorOutcomeMsgId := 0
+      reportedAt := nowIso
+    }
+    match ← p.writeReport rep with
+    | .ok () => pure ()
+    | .error msg => do p.errLine s!"lung-steward: writeReport: {msg}"; return QueueCli.exitRefused
+  let outJson := Json.mkObj [
+    ("mode", .str modeStr),
+    ("kind", .str StewardOnboardWake.onboardRequestKind),
+    ("wake_id", .str wakeId),
+    ("project_id", .str w.projectId),
+    ("project_slug", .str w.projectSlug),
+    ("duplicate", toJson false),
+    ("effects", Json.arr (effs.map encodeOnboardEffect).toArray),
+    ("proposals_written", toJson st.proposalsWritten),
+    ("dry_runs", toJson st.dryRuns),
+    ("onboard_sql_applied", toJson st.onboardSqlApplied),
+    ("migrations_applied", toJson st.migrationsApplied),
+    ("deactivations_applied", toJson st.deactivationsApplied),
+    ("asks_written", toJson st.asksWritten),
+    ("refusals", toJson st.refusals)
+  ]
+  p.out outJson.compress
+  pure (if st.refusals > 0 then QueueCli.exitRefused else QueueCli.exitOk)
+
+/-! ## Duty 10 (`hygiene_wake`) over `StewardHygieneWake` -/
+
+private def decodeWorktreeCandidateOpt (j : Json) : Option StewardHygieneWake.WorktreeCandidate := do
+  let path ← (j.getObjValAs? String "path").toOption
+  let branch := strOr j "branch" ""
+  let mergedIntoMain := boolOr j "merged_into_main" false
+  let hasUncommittedChanges := boolOr j "has_uncommitted_changes" true
+  let hasActiveWorker := boolOr j "has_active_worker" false
+  let safePath := boolOr j "safe_path" false
+  pure { path, branch, mergedIntoMain, hasUncommittedChanges, hasActiveWorker, safePath }
+
+private def decodeRepoCacheCandidateOpt (j : Json) : Option StewardHygieneWake.RepoCacheCandidate := do
+  let repoId ← (j.getObjValAs? String "repo_id").toOption
+  let path ← (j.getObjValAs? String "path").toOption
+  let archived := boolOr j "archived" false
+  let hasActiveWorker := boolOr j "has_active_worker" false
+  let lastUsedSec := (j.getObjValAs? Nat "last_used_sec").toOption
+  let safePath := boolOr j "safe_path" false
+  pure { repoId, path, archived, hasActiveWorker, lastUsedSec, safePath }
+
+/-- Encode a `StewardHygieneWake.HygieneEffect` as JSON (used for shadow proposals, reports, and stdout). -/
+def encodeHygieneEffect : StewardHygieneWake.HygieneEffect → Json
+  | .say line =>
+    Json.mkObj [("effect", .str "say"), ("line", .str line)]
+  | .logDryRun sum =>
+    Json.mkObj [
+      ("effect", .str "log_dry_run"),
+      ("host_id", .str sum.hostId),
+      ("would_stop_scopes", Json.arr (sum.wouldStopScopes.map Json.str).toArray),
+      ("would_remove_scratch", Json.arr (sum.wouldRemoveScratch.map Json.str).toArray),
+      ("would_prune_worktrees", Json.arr (sum.wouldPruneWorktrees.map Json.str).toArray),
+      ("would_prune_repo_caches", Json.arr (sum.wouldPruneRepoCaches.map Json.str).toArray)
+    ]
+  | .stopScope unit =>
+    Json.mkObj [("effect", .str "stop_scope"), ("unit", .str unit)]
+  | .removeScratch path =>
+    Json.mkObj [("effect", .str "remove_scratch"), ("path", .str path)]
+  | .pruneWorktree path =>
+    Json.mkObj [("effect", .str "prune_worktree"), ("path", .str path)]
+  | .pruneRepoCache path =>
+    Json.mkObj [("effect", .str "prune_repo_cache"), ("path", .str path)]
+  | .updateHostProfileTimestamp hostId atSec =>
+    Json.mkObj [("effect", .str "update_host_profile_timestamp"), ("host_id", .str hostId), ("at_sec", toJson atSec)]
+  | .askOwner row =>
+    Json.mkObj [
+      ("effect", .str "ask_owner"),
+      ("ask_id", .str row.askId),
+      ("reason_code", .str row.reasonCode),
+      ("thread_key", .str row.threadKey),
+      ("floored", toJson row.floored)
+    ]
+
+/-- Accumulated execution counts for Duty 10 (`StewardHygieneWake`). -/
+structure HygieneWakeStats where
+  proposalsWritten  : Nat := 0
+  says              : Nat := 0
+  dryRuns           : Nat := 0
+  scopesStopped     : Nat := 0
+  scratchRemoved    : Nat := 0
+  worktreesPruned   : Nat := 0
+  repoCachesPruned  : Nat := 0
+  timestampsUpdated : Nat := 0
+  asksWritten       : Nat := 0
+  deriving DecidableEq, Repr
+
+/-- Execute `StewardHygieneWake.HygieneEffect`s sequentially via `Ports m`
+    (idempotent; shadow mode writes proposals only and never mutates host/repo/asks). -/
+def performHygieneEffects {m : Type → Type} [Monad m] (p : Ports m)
+    (askCtx : StewardAskPersist.AskContext) (nowIso : String) (mode : StewardWakes.Mode)
+    (existingAsks : List StewardAskPersist.ExistingAsk) (factsJson : Json) (idx : Nat)
+    (st : HygieneWakeStats) : List StewardHygieneWake.HygieneEffect → m (Except (String × Nat) HygieneWakeStats)
+  | [] => pure (.ok st)
+  | eff :: rest => do
+    match mode with
+    | .shadow =>
+      let prop : ShadowProposal := {
+        proposalId := uuidFromTag s!"proposal:{askCtx.projectId}:{askCtx.wakeId}:hygiene:{idx}"
+        projectId := askCtx.projectId
+        stewardIdentityId := askCtx.stewardIdentityId
+        wakeId := askCtx.wakeId
+        wakeKind := .outcomeWake
+        actionKind := match eff with
+          | .askOwner _ => .askOwner
+          | .say _ | .logDryRun _ => .quiet
+          | _ => .alert
+        proposedAction := encodeHygieneEffect eff
+        planFacts := factsJson
+        queueFacts := Json.mkObj [("hygiene_wake", .bool true)]
+        proposedAt := nowIso
+      }
+      match ← p.writeProposal prop with
+      | .ok () =>
+        let dryInc := match eff with | .logDryRun _ => 1 | _ => 0
+        let sayInc := match eff with | .say _ => 1 | _ => 0
+        performHygieneEffects p askCtx nowIso mode existingAsks factsJson (idx + 1)
+          { st with
+            proposalsWritten := st.proposalsWritten + 1
+            dryRuns := st.dryRuns + dryInc
+            says := st.says + sayInc } rest
+      | .error msg => pure (.error (s!"lung-steward: writeProposal: {msg}", QueueCli.exitRefused))
+    | .live =>
+      match eff with
+      | .say _ =>
+        performHygieneEffects p askCtx nowIso mode existingAsks factsJson (idx + 1)
+          { st with says := st.says + 1 } rest
+      | .logDryRun _ =>
+        performHygieneEffects p askCtx nowIso mode existingAsks factsJson (idx + 1)
+          { st with dryRuns := st.dryRuns + 1 } rest
+      | .stopScope _ =>
+        match ← p.execHygieneEffect eff with
+        | .error msg => pure (.error (s!"lung-steward: execHygieneEffect: {msg}", QueueCli.exitRefused))
+        | .ok () =>
+          performHygieneEffects p askCtx nowIso mode existingAsks factsJson (idx + 1)
+            { st with scopesStopped := st.scopesStopped + 1 } rest
+      | .removeScratch _ =>
+        match ← p.execHygieneEffect eff with
+        | .error msg => pure (.error (s!"lung-steward: execHygieneEffect: {msg}", QueueCli.exitRefused))
+        | .ok () =>
+          performHygieneEffects p askCtx nowIso mode existingAsks factsJson (idx + 1)
+            { st with scratchRemoved := st.scratchRemoved + 1 } rest
+      | .pruneWorktree _ =>
+        match ← p.execHygieneEffect eff with
+        | .error msg => pure (.error (s!"lung-steward: execHygieneEffect: {msg}", QueueCli.exitRefused))
+        | .ok () =>
+          performHygieneEffects p askCtx nowIso mode existingAsks factsJson (idx + 1)
+            { st with worktreesPruned := st.worktreesPruned + 1 } rest
+      | .pruneRepoCache _ =>
+        match ← p.execHygieneEffect eff with
+        | .error msg => pure (.error (s!"lung-steward: execHygieneEffect: {msg}", QueueCli.exitRefused))
+        | .ok () =>
+          performHygieneEffects p askCtx nowIso mode existingAsks factsJson (idx + 1)
+            { st with repoCachesPruned := st.repoCachesPruned + 1 } rest
+      | .updateHostProfileTimestamp .. =>
+        match ← p.execHygieneEffect eff with
+        | .error msg => pure (.error (s!"lung-steward: execHygieneEffect: {msg}", QueueCli.exitRefused))
+        | .ok () =>
+          performHygieneEffects p askCtx nowIso mode existingAsks factsJson (idx + 1)
+            { st with timestampsUpdated := st.timestampsUpdated + 1 } rest
+      | .askOwner row =>
+        if StewardAskPersist.hasOpenAsk existingAsks row.threadKey then
+          performHygieneEffects p askCtx nowIso mode existingAsks factsJson (idx + 1) st rest
+        else
+          match ← p.writeAsk row with
+          | .error e => pure (.error (e.message, e.exit))
+          | .ok () =>
+            let existing' := { askId := row.askId, threadKey := row.threadKey, status := .open } :: existingAsks
+            performHygieneEffects p askCtx nowIso mode existing' factsJson (idx + 1)
+              { st with asksWritten := st.asksWritten + 1 } rest
+
+/-- Handle a Duty 10 `hygiene_wake` via `StewardHygieneWake.stepHygieneWake`. -/
+def runHygieneWake {m : Type → Type} [Monad m] (p : Ports m) (j : Json)
+    (mode : StewardWakes.Mode := .live) : m Nat := do
+  let w ← match StewardHygieneWake.decodeWake? j with
+    | some w => pure w
+    | none => do p.errLine "lung-steward: invalid hygiene_wake"; return QueueCli.exitRefused
+  let wakeId := strOr j "wake_id" w.idempotencyKey
+  if wakeId.isEmpty then
+    p.errLine "lung-steward: wake_id must be non-empty"
+    return QueueCli.exitRefused
+  let seenWakes ← match ← p.querySeenWakes w.projectId with
+    | .ok ls => pure ls
+    | .error e => do p.errLine e.message; return e.exit
+  let duplicate := seenWakes.contains wakeId
+  let modeStr := match mode with | .shadow => "shadow" | .live => "live"
+  if duplicate then
+    let outJson := Json.mkObj [
+      ("mode", .str modeStr),
+      ("kind", .str StewardHygieneWake.hygieneWakeKind),
+      ("wake_id", .str wakeId),
+      ("project_id", .str w.projectId),
+      ("host_id", .str w.hostId),
+      ("duplicate", toJson true),
+      ("effects", Json.arr #[]),
+      ("proposals_written", toJson 0),
+      ("says", toJson 0),
+      ("dry_runs", toJson 0),
+      ("scopes_stopped", toJson 0),
+      ("scratch_removed", toJson 0),
+      ("worktrees_pruned", toJson 0),
+      ("repo_caches_pruned", toJson 0),
+      ("timestamps_updated", toJson 0),
+      ("asks_written", toJson 0)
+    ]
+    p.out outJson.compress
+    return QueueCli.exitOk
+  let tenantId := strOr j "tenant_id" (uuidFromTag "tenant:default")
+  let stewardIdentityId := strOr j "steward_identity_id" (uuidFromTag s!"steward:{w.projectId}:{w.steward}")
+  let askCtx : StewardAskPersist.AskContext := {
+    tenantId := tenantId
+    projectId := w.projectId
+    stewardIdentityId := stewardIdentityId
+    wakeId := wakeId
+  }
+  let askLines ← match ← p.queryAsks w.projectId with
+    | .ok ls => pure ls
+    | .error e => do p.errLine e.message; return e.exit
+  let existingAsks := (askLines.filterMap decodeAskRowWithThread).map (·.2)
+  let includesCredentialAction := boolOr j "includes_credential_action" false
+  let scopeSlice := (j.getObjValAs? String "scope_slice").toOption
+  let orphanScopeGraceS := (j.getObjValAs? Nat "orphan_scope_grace_s").toOption
+  let claimedScopes := decodeStringArr j "claimed_scopes"
+  let scratchRoot := (j.getObjValAs? String "scratch_root").toOption
+  let scratchGraceS := (j.getObjValAs? Nat "scratch_grace_s").toOption
+  let claimedScratch := decodeStringArr j "claimed_scratch"
+  let repoCacheGraceS := (j.getObjValAs? Nat "repo_cache_grace_s").toOption
+  let worktrees := decodeObjArray j "worktrees" decodeWorktreeCandidateOpt
+  let repoCaches := decodeObjArray j "repo_caches" decodeRepoCacheCandidateOpt
+  let listedScopes ←
+    if includesCredentialAction then pure none
+    else match scopeSlice with
+      | some _ => p.listHygieneScopes
+      | none => pure none
+  let scratchCandidates ←
+    if includesCredentialAction then pure none
+    else match scratchRoot with
+      | some root => p.listHygieneScratch root claimedScratch
+      | none => pure none
+  let inp : StewardHygieneWake.HygieneInputs := {
+    mode := mode
+    askCtx := askCtx
+    existingAsks := existingAsks
+    scopeSlice := scopeSlice
+    orphanScopeGraceS := orphanScopeGraceS
+    claimedScopes := claimedScopes
+    listedScopes := listedScopes
+    scratchRoot := scratchRoot
+    scratchGraceS := scratchGraceS
+    claimedScratch := claimedScratch
+    scratchCandidates := scratchCandidates
+    worktrees := worktrees
+    repoCaches := repoCaches
+    repoCacheGraceS := repoCacheGraceS
+    includesCredentialAction := includesCredentialAction
+  }
+  let nowSec := (← p.nowMs) / 1000
+  let nowIso := isoNow nowSec
+  let effs := StewardHygieneWake.stepHygieneWake w inp
+  let factsJson := Json.mkObj [
+    ("kind", .str StewardHygieneWake.hygieneWakeKind),
+    ("host_id", .str w.hostId),
+    ("includes_credential_action", toJson includesCredentialAction),
+    ("worktree_count", toJson worktrees.length),
+    ("repo_cache_count", toJson repoCaches.length)
+  ]
+  let st ← match ← performHygieneEffects p askCtx nowIso mode existingAsks factsJson 0 {} effs with
+    | .error (msg, code) => do p.errLine msg; return code
+    | .ok res => pure res
+  let reportBody := Json.mkObj [
+    ("kind", .str StewardHygieneWake.hygieneWakeKind),
+    ("wake_id", .str wakeId),
+    ("project_id", .str w.projectId),
+    ("host_id", .str w.hostId),
+    ("effects", Json.arr (effs.map encodeHygieneEffect).toArray)
+  ]
+  if mode == .live then
+    let rep : StewardReportRow := {
+      reportId := uuidFromTag s!"report:{w.projectId}:{wakeId}"
+      projectId := w.projectId
+      stewardIdentityId := stewardIdentityId
+      recipient := strOr j "recipient" (stewardProjectSlug w.steward)
+      reportBody := reportBody
+      summaryText := s!"{StewardHygieneWake.hygieneWakeKind} {w.hostId}: {effs.length} effect(s)"
+      narrativeMd := ""
+      cursorOutcomeAtUs := 0
+      cursorOutcomeMsgId := 0
+      reportedAt := nowIso
+    }
+    match ← p.writeReport rep with
+    | .ok () => pure ()
+    | .error msg => do p.errLine s!"lung-steward: writeReport: {msg}"; return QueueCli.exitRefused
+  let outJson := Json.mkObj [
+    ("mode", .str modeStr),
+    ("kind", .str StewardHygieneWake.hygieneWakeKind),
+    ("wake_id", .str wakeId),
+    ("project_id", .str w.projectId),
+    ("host_id", .str w.hostId),
+    ("duplicate", toJson false),
+    ("effects", Json.arr (effs.map encodeHygieneEffect).toArray),
+    ("proposals_written", toJson st.proposalsWritten),
+    ("says", toJson st.says),
+    ("dry_runs", toJson st.dryRuns),
+    ("scopes_stopped", toJson st.scopesStopped),
+    ("scratch_removed", toJson st.scratchRemoved),
+    ("worktrees_pruned", toJson st.worktreesPruned),
+    ("repo_caches_pruned", toJson st.repoCachesPruned),
+    ("timestamps_updated", toJson st.timestampsUpdated),
+    ("asks_written", toJson st.asksWritten)
   ]
   p.out outJson.compress
   pure QueueCli.exitOk
@@ -3857,6 +3920,10 @@ def run {m : Type → Type} [Monad m] (p : Ports m) (wakeRaw : String) (mode : S
       runHostRollWake p j mode
     else if StewardAllowanceWake.isAllowanceWake j then
       runAllowanceWake p j mode
+    else if StewardOnboardWake.isOnboardWake j then
+      runOnboardWake p j mode
+    else if StewardHygieneWake.isHygieneWake j then
+      runHygieneWake p j mode
     else
       runWakeJson p wakeRaw mode
   | .error _ => runWakeJson p wakeRaw mode
@@ -3895,6 +3962,11 @@ inductive Seen where
   | appendAllowanceEntryCas (tenantId allowanceId : String) (expectedVer nextVer : Nat)
   | writeAllowanceShadowLog (projectId wakeId : String) (wouldSwitch : Bool) (chosenRef : Option String)
   | recordAllowanceDrift (tenantId allowanceId : String) (delta : Nat)
+  | loadOnboardInputs (servicePath : String) (requiresProvisioning isProd : Bool)
+  | execOnboardEffect (eff : StewardOnboardWake.OnboardEffect)
+  | listHygieneScopes
+  | listHygieneScratch (root : String)
+  | execHygieneEffect (eff : StewardHygieneWake.HygieneEffect)
   | out (t : String)
   | errLine (t : String)
   deriving DecidableEq, Repr
@@ -3921,7 +3993,10 @@ def tracePorts (goalsRes : Except QueueCli.Err (List String) := .ok [])
     (appendCasRes : Except String (Option Nat) := .ok (some 1))
     (recordDriftRes : Except String (Option AllowanceWire.DiscrepancyRecord) := .ok none)
     (submitPlanRes : Except QueueCli.Err (Option StewardPlanSubmit.PlanSubmitResult) := .ok none)
-    (recordDeliverableMarkRes : Except QueueCli.Err (Option DeliverableMarksSql.RecordMarkResult) := .ok none) : Ports (StateM (List Seen)) where
+    (recordDeliverableMarkRes : Except QueueCli.Err (Option DeliverableMarksSql.RecordMarkResult) := .ok none)
+    (onboardInputsRes : Option StewardOnboardWake.OnboardInputs := none)
+    (hygieneScopesRes : Option (List ScopeSweep.Scope) := none)
+    (hygieneScratchRes : Option (List ScratchSweep.Candidate) := none) : Ports (StateM (List Seen)) where
   queryGoals _ := do modify (· ++ [.queryGoals]); pure goalsRes
   queryInitiatives _ := do modify (· ++ [.queryInitiatives]); pure initsRes
   queryItems _ := do modify (· ++ [.queryItems]); pure itemsRes
@@ -3963,6 +4038,23 @@ def tracePorts (goalsRes : Except QueueCli.Err (List String) := .ok [])
   appendAllowanceEntryCas tid expVer entry := do modify (· ++ [.appendAllowanceEntryCas tid entry.allowanceId expVer entry.version]); pure appendCasRes
   writeAllowanceShadowLog pid _ wid log := do modify (· ++ [.writeAllowanceShadowLog pid wid log.wouldSwitch log.chosenRef]); pure (.ok ())
   recordAllowanceDrift tid aid _ _ _ _ comp rep := do modify (· ++ [.recordAllowanceDrift tid aid (rep - comp)]); pure recordDriftRes
+  loadOnboardInputs mode askCtx existingAsks servicePath _ requiresProvisioning isProd := do
+    modify (· ++ [.loadOnboardInputs servicePath requiresProvisioning isProd])
+    pure (onboardInputsRes.getD {
+      mode := mode
+      askCtx := askCtx
+      existingAsks := existingAsks
+      serviceJson := .null
+      localMigrations := []
+      appliedMigrations := []
+      preflightOk := false
+      requiresProvisioning := requiresProvisioning
+      isProd := isProd
+    })
+  execOnboardEffect eff := do modify (· ++ [.execOnboardEffect eff]); pure (.ok ())
+  listHygieneScopes := do modify (· ++ [.listHygieneScopes]); pure hygieneScopesRes
+  listHygieneScratch root _ := do modify (· ++ [.listHygieneScratch root]); pure hygieneScratchRes
+  execHygieneEffect eff := do modify (· ++ [.execHygieneEffect eff]); pure (.ok ())
   nowMs := pure 1700000000000
   out t := modify (· ++ [.out t])
   errLine t := modify (· ++ [.errLine t])
@@ -5445,137 +5537,6 @@ theorem performAllowanceEffects_shadow_never_mutates
 
 /-! ## Ready-on-blocked dependency deadlock theorems & non-vacuity witnesses -/
 
-/-- Pure classification theorem: if an initiative has 0 runnable work (`initiativeHasRunnableWork = false`)
-    and has a `ready` item `m` depending on `dep` where `dep ∉ landed` and `dep` is either missing or
-    has a blocked (non-ready/non-in-flight/non-landed) status, `classifyInitiativeBacklog` classifies the
-    initiative as `.deadlocked pairs` (with `{ readySlug := m.entry.id, blockedDepSlug := dep } ∈ pairs`),
-    never as `.emptyBacklog`. -/
-theorem classifyInitiativeBacklog_ready_on_blocked_is_deadlocked
-    (items : List ItemMeta) (landed : List String) (ini : InitiativeMeta)
-    (m : ItemMeta) (dep : String)
-    (hnotrun : initiativeHasRunnableWork items landed ini = false)
-    (hm : m ∈ items)
-    (hini : m.initiativeId = ini.initiativeId)
-    (hready : m.status = "ready")
-    (hdep : dep ∈ m.entry.deps)
-    (hnotlanded : dep ∉ landed)
-    (hblocked : (match items.find? (·.entry.id == dep) with
-      | none => true
-      | some dm => isBlockedDepStatus dm.status) = true) :
-    ∃ pairs, classifyInitiativeBacklog items landed ini = .deadlocked pairs ∧
-      { readySlug := m.entry.id, blockedDepSlug := dep } ∈ pairs := by
-  unfold classifyInitiativeBacklog
-  rw [hnotrun]
-  dsimp only
-  let iniDeps := initiativeItemDeps items landed ini
-  let step : List DeadlockedPair → ItemMeta → List DeadlockedPair := fun acc x =>
-    if x.status == "ready" then
-      let badDeps := x.entry.deps.filter fun d =>
-        !landed.contains d &&
-        ((match items.find? (·.entry.id == d) with
-          | none => true
-          | some dm => isBlockedDepStatus dm.status) ||
-         canReach iniDeps d x.entry.id ||
-         canReach iniDeps d d)
-      acc ++ badDeps.map fun d => { readySlug := x.entry.id, blockedDepSlug := d }
-    else acc
-  have hstep_mono : ∀ (a : List DeadlockedPair) (x : ItemMeta) (p : DeadlockedPair), p ∈ a → p ∈ step a x := by
-    intro a x p hp
-    dsimp only [step]
-    split
-    · exact List.mem_append_left _ hp
-    · exact hp
-  have hfold_mono : ∀ (xs : List ItemMeta) (a : List DeadlockedPair) (p : DeadlockedPair),
-      p ∈ a → p ∈ xs.foldl step a := by
-    intro xs
-    induction xs with
-    | nil => intro a p hp; exact hp
-    | cons x rest ih =>
-      intro a p hp
-      exact ih (step a x) p (hstep_mono a x p hp)
-  have hmem_fold : ∀ (xs : List ItemMeta) (a : List DeadlockedPair),
-      m ∈ xs → { readySlug := m.entry.id, blockedDepSlug := dep } ∈ xs.foldl step a := by
-    intro xs
-    induction xs with
-    | nil => intro a h0; cases h0
-    | cons x rest ih =>
-      intro a hx
-      rcases List.mem_cons.1 hx with rfl | hrest
-      · apply hfold_mono rest (step a m)
-        dsimp only [step]
-        have hmready : (m.status == "ready") = true := by simp [hready]
-        simp [hmready, hdep, hnotlanded, hblocked]
-      · exact ih (step a x) hrest
-  have hmem_pairs : { readySlug := m.entry.id, blockedDepSlug := dep } ∈ deadlockedPairsForInitiative items landed ini := by
-    unfold deadlockedPairsForInitiative
-    apply hmem_fold
-    rw [List.mem_filter]
-    exact ⟨hm, beq_iff_eq.mpr hini⟩
-  have hnonempty : (deadlockedPairsForInitiative items landed ini).isEmpty = false := by
-    cases h : deadlockedPairsForInitiative items landed ini with
-    | nil => rw [h] at hmem_pairs; cases hmem_pairs
-    | cons _ _ => rfl
-  refine ⟨deadlockedPairsForInitiative items landed ini, ?_, hmem_pairs⟩
-  simp [hnonempty]
-
-/-- **2-step deadlock state machine — Step 1 (first detection -> automatic frontier rewire)**:
-    On first deadlock or cycle detection (`hasAttemptedDeadlockRewire = false`), `decideDeadlockStep`
-    transitions to `.rewire pairs (cyclicReadyItemsForInitiative items landed ini)` and NEVER escalates,
-    even if an earlier `plan-<slug>-rewire-*` task exists in `allOutcomeIds` for a different deadlock. -/
-theorem decideDeadlockStep_first_is_rewire
-    (items : List ItemMeta) (landed : List String) (ini : InitiativeMeta)
-    (lastReportedStatus : String) (allOutcomeIds : List String)
-    (pairs : List DeadlockedPair)
-    (hclass : classifyInitiativeBacklog items landed ini = .deadlocked pairs)
-    (hfirst : hasAttemptedDeadlockRewire lastReportedStatus ini.slug pairs = false) :
-    decideDeadlockStep items landed ini lastReportedStatus allOutcomeIds =
-      .rewire pairs (cyclicReadyItemsForInitiative items landed ini) := by
-  unfold decideDeadlockStep
-  simp [hclass, hfirst]
-
-/-- **2-step deadlock state machine — Step 2 (persistent after rewire -> Owner Ask escalation)**:
-    Only when the initiative remains `.deadlocked pairs` AFTER a prior rewire attempt for those exact `pairs`
-    (`hasAttemptedDeadlockRewire = true`), `decideDeadlockStep` transitions to `.escalate pairs`. -/
-theorem decideDeadlockStep_after_rewire_is_escalate
-    (items : List ItemMeta) (landed : List String) (ini : InitiativeMeta)
-    (lastReportedStatus : String) (allOutcomeIds : List String)
-    (pairs : List DeadlockedPair)
-    (hclass : classifyInitiativeBacklog items landed ini = .deadlocked pairs)
-    (hafter : hasAttemptedDeadlockRewire lastReportedStatus ini.slug pairs = true) :
-    decideDeadlockStep items landed ini lastReportedStatus allOutcomeIds = .escalate pairs := by
-  unfold decideDeadlockStep
-  simp [hclass, hafter]
-
-/-- Kernel-reducible non-vacuity witness for both transitions of the 2-step `dep_deadlock` state machine
-    (`decideDeadlockStep_first_is_rewire` and `decideDeadlockStep_after_rewire_is_escalate`), covering:
-    1. A `ready` item blocked on a `blocked` upstream dependency (`it-ready -> dep-blk`):
-       - Step 1 (`lastReportedStatus = ""`, even with historical `plan-init-dl-rewire-0` in `allOutcomeIds`): emits `.rewire [pair] []`.
-       - Step 1 with a *different* prior rewire tag in `lastReportedStatus`: still emits `.rewire [pair] []`.
-       - Step 2 (after `deadlockRewireCursorTag ini.slug [pair]`): emits `.escalate [pair]`.
-    2. A 2-cycle of `ready` items (`cyc-a <-> cyc-b`):
-       - Step 1: classifies as `.deadlocked`, identifies both cyclic ready slugs `["cyc-a", "cyc-b"]`,
-         and emits `.rewire` carrying both pairs and cancelling both cyclic ready items.
-       - Step 2: if still deadlocked after `deadlockRewireCursorTag ini.slug cycPairs`, transitions to `.escalate`. -/
-theorem witness_deadlock_two_step_transitions :
-    let ini : InitiativeMeta := ⟨"u1", "init-dl", "Deadlocked Init", "Fix deadlock", "active", "plan_items", "", 1, "g-1", "Goal One", 0⟩
-    let blkDep : ItemMeta := ⟨⟨"dep-blk", "Blocked upstream", ["a.lean"], [], 1, "", "", ""⟩, "i-blk", "blocked", true, "u1", "init-dl", "g-1"⟩
-    let readyItem : ItemMeta := ⟨⟨"it-ready", "Ready downstream", ["b.lean"], ["dep-blk"], 2, "", "", ""⟩, "i-rdy", "ready", true, "u1", "init-dl", "g-1"⟩
-    let pair : DeadlockedPair := { readySlug := "it-ready", blockedDepSlug := "dep-blk" }
-    let otherPair : DeadlockedPair := { readySlug := "old-ready", blockedDepSlug := "old-blk" }
-    let cycA : ItemMeta := ⟨⟨"cyc-a", "Cycle A", ["c.lean"], ["cyc-b"], 1, "", "", ""⟩, "i-ca", "ready", true, "u1", "init-dl", "g-1"⟩
-    let cycB : ItemMeta := ⟨⟨"cyc-b", "Cycle B", ["d.lean"], ["cyc-a"], 2, "", "", ""⟩, "i-cb", "ready", true, "u1", "init-dl", "g-1"⟩
-    let cycPairs : List DeadlockedPair := [{ readySlug := "cyc-a", blockedDepSlug := "cyc-b" }, { readySlug := "cyc-b", blockedDepSlug := "cyc-a" }]
-    let rewiredStatus := s!"healthy|ready=0|blocked=1|asks=0|{deadlockRewireCursorTag ini.slug [pair]}"
-    let otherRewiredStatus := s!"healthy|ready=0|blocked=1|asks=0|{deadlockRewireCursorTag ini.slug [otherPair]}"
-    let cycRewiredStatus := s!"healthy|ready=0|blocked=0|asks=0|{deadlockRewireCursorTag ini.slug cycPairs}"
-    decideDeadlockStep [blkDep, readyItem] [] ini "" [] = .rewire [pair] [] ∧
-    decideDeadlockStep [blkDep, readyItem] [] ini "" ["plan-init-dl-rewire-0"] = .rewire [pair] [] ∧
-    decideDeadlockStep [blkDep, readyItem] [] ini otherRewiredStatus ["plan-init-dl-rewire-0"] = .rewire [pair] [] ∧
-    decideDeadlockStep [blkDep, readyItem] [] ini rewiredStatus [] = .escalate [pair] ∧
-    decideDeadlockStep [cycA, cycB] [] ini "" [] = .rewire cycPairs ["cyc-a", "cyc-b"] ∧
-    decideDeadlockStep [cycA, cycB] [] ini cycRewiredStatus ["plan-init-dl-rewire-0"] = .escalate cycPairs := by
-  decide +kernel
-
 /- Non-vacuity witness: a `ready` item depending on a `blocked` upstream item (or a `ready` cycle)
    is classified as `.deadlocked` (not `.emptyBacklog`); wake 1 emits ONE automatic frontier rewire wave
    (`plan-init-dl-rewire-0`) carrying the exact `ready_slug -> blocked_dep_slug` pairs (and cancelling cyclic
@@ -5611,97 +5572,6 @@ theorem witness_deadlock_two_step_transitions :
   resCycWake1.2.contains (Seen.updateItemStatus "cyc-a" "cancelled") &&
   resCycWake1.2.contains (Seen.updateItemStatus "cyc-b" "cancelled") &&
   resCycWake1.2.contains (Seen.sendPool "pool" "plan-init-dl-rewire-0")
-
-/-- Kernel-reducible non-vacuity witness for `classifyInitiativeBacklog_ready_on_blocked_is_deadlocked`:
-    a `ready` item depending on a `blocked` upstream item is classified as `.deadlocked`, not `.emptyBacklog`. -/
-theorem witness_classifyInitiativeBacklog_ready_on_blocked :
-    let ini : InitiativeMeta := ⟨"u1", "init-dl", "Deadlocked Init", "Fix deadlock", "active", "plan_items", "", 1, "g-1", "Goal One", 0⟩
-    let blkDep : ItemMeta := ⟨⟨"dep-blk", "Blocked upstream", ["a.lean"], [], 1, "", "", ""⟩, "i-blk", "blocked", true, "u1", "init-dl", "g-1"⟩
-    let readyItem : ItemMeta := ⟨⟨"it-ready", "Ready downstream", ["b.lean"], ["dep-blk"], 2, "", "", ""⟩, "i-rdy", "ready", true, "u1", "init-dl", "g-1"⟩
-    let pair : DeadlockedPair := { readySlug := "it-ready", blockedDepSlug := "dep-blk" }
-    classifyInitiativeBacklog [blkDep, readyItem] [] ini = .deadlocked [pair] ∧
-    classifyInitiativeBacklog [blkDep, readyItem] [] ini ≠ .emptyBacklog := by
-  decide +kernel
-
-/-! ## Auto-decompose decision & termination theorems + non-vacuity witnesses -/
-
-/-- Termination theorem (`no_double_decompose`): any item whose slug already contains `"-part-"`
-    (`isDecompositionChild slug = true`) always evaluates to `.escalate` (never `.decompose`),
-    regardless of `kind`, `files`, `afterRetry`, or `isLeaseLapsed`. -/
-theorem no_double_decompose (slug kind : String) (files : List String) (afterRetry : Bool)
-    (isLeaseLapsed : Bool := false)
-    (hchild : isDecompositionChild slug = true) :
-    autoDecomposeDecision slug kind files afterRetry isLeaseLapsed = .escalate ∧
-    autoDecomposeDecision slug kind files afterRetry isLeaseLapsed ≠ .decompose := by
-  unfold autoDecomposeDecision
-  simp [hchild]
-
-/-- Non-Lean single-file (or zero-file) items cannot be decomposed further and always evaluate to `.escalate`. -/
-theorem autoDecomposeDecision_single_file_escalates (slug kind : String) (files : List String) (afterRetry : Bool)
-    (isLeaseLapsed : Bool := false)
-    (hsingle : files.length ≤ 1)
-    (hnotlean : isSingleFileLeanSpec files = false) :
-    autoDecomposeDecision slug kind files afterRetry isLeaseLapsed = .escalate := by
-  unfold autoDecomposeDecision
-  have hgt : ¬(files.length > 1) := Nat.not_lt.mpr hsingle
-  simp [hgt, hnotlean]
-
-/-- Soundness: `autoDecomposeDecision` returns `.decompose` only when `afterRetry = true`,
-    `slug` does not contain `"-part-"`, and either:
-    - multi-file (`files.length > 1`) with `isDecomposableBlockKind kind = true`, or
-    - single-file Lean spec (`isSingleFileLeanSpec files = true`) with `kind = "timeout"` or `(kind = "runFailed" ∧ isLeaseLapsed = true)`. -/
-theorem autoDecomposeDecision_decompose_sound (slug kind : String) (files : List String) (afterRetry : Bool)
-    (isLeaseLapsed : Bool := false)
-    (h : autoDecomposeDecision slug kind files afterRetry isLeaseLapsed = .decompose) :
-    (afterRetry = true ∨ kind = "noProgress") ∧ isDecompositionChild slug = false ∧
-    ((isDecomposableBlockKind kind = true ∧ files.length > 1) ∨
-     (isSingleFileLeanSpec files = true ∧ (kind = "timeout" ∨ (kind = "runFailed" ∧ isLeaseLapsed = true)))) := by
-  unfold autoDecomposeDecision at h
-  split at h
-  · rename_i hnotchild
-    simp only [Bool.not_eq_true'] at hnotchild
-    split at h
-    · rename_i hnp
-      simp only [Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq] at hnp
-      refine ⟨Or.inr hnp.1, hnotchild, Or.inl ⟨?_, hnp.2⟩⟩
-      simp [isDecomposableBlockKind, hnp.1]
-    · split at h
-      · rename_i hret
-        refine ⟨Or.inl hret, hnotchild, ?_⟩
-        split at h
-        · rename_i hmulti
-          simp only [Bool.and_eq_true, decide_eq_true_eq] at hmulti
-          exact Or.inl hmulti
-        · split at h
-          · rename_i hslean
-            simp only [Bool.and_eq_true, Bool.or_eq_true, beq_iff_eq] at hslean
-            exact Or.inr hslean
-          · cases h
-      · cases h
-  · cases h
-
-/-- Kernel-reducible non-vacuity witnesses for `autoDecomposeDecision` and `no_double_decompose`:
-    - multi-file item blocked after retry with `fuse` / `checksFailed` / `runFailed` -> `.decompose`
-    - single-file Lean spec blocked after retry with `timeout` or `runFailed` (`isLeaseLapsed = true`) -> `.decompose`
-    - single-file Lean spec with `runFailed` (`isLeaseLapsed = false`) or `fuse` -> `.escalate`
-    - single-file non-Lean item (`.rs`) with `timeout` or `runFailed` (`isLeaseLapsed = true`) -> `.escalate`
-    - already-decomposed child containing `"-part-"` -> `.escalate` (`no_double_decompose`)
-    - other block kind (e.g. `"gate"`) -> `.escalate`. -/
-theorem witness_no_double_decompose :
-    autoDecomposeDecision "big-item-retry" "fuse" ["a.lean", "b.lean"] true = .decompose ∧
-    autoDecomposeDecision "big-item-retry" "checksFailed" ["a.lean", "b.lean"] true = .decompose ∧
-    autoDecomposeDecision "big-item-retry" "runFailed" ["a.lean", "b.lean"] true = .decompose ∧
-    autoDecomposeDecision "spec-item-retry" "timeout" ["spec/LungSpec/Foo.lean"] true false = .decompose ∧
-    autoDecomposeDecision "spec-item-retry" "runFailed" ["spec/LungSpec/Foo.lean"] true true = .decompose ∧
-    autoDecomposeDecision "spec-item-retry" "runFailed" ["spec/LungSpec/Foo.lean"] true false = .escalate ∧
-    autoDecomposeDecision "small-item-retry" "fuse" ["a.lean"] true = .escalate ∧
-    autoDecomposeDecision "rust-item-retry" "timeout" ["src/main.rs"] true false = .escalate ∧
-    autoDecomposeDecision "rust-item-retry" "runFailed" ["src/main.rs"] true true = .escalate ∧
-    isDecompositionChild "big-item-part-1-retry" = true ∧
-    autoDecomposeDecision "big-item-part-1-retry" "fuse" ["a.lean", "b.lean"] true = .escalate ∧
-    autoDecomposeDecision "spec-item-part-1-retry" "runFailed" ["spec/LungSpec/Foo.lean"] true true = .escalate ∧
-    autoDecomposeDecision "big-item-retry" "gate" ["a.lean", "b.lean"] true = .escalate := by
-  decide +kernel
 
 /- Non-vacuity witness for blocked triage and deadlock triage wiring:
    1. `triageBlockedAfterRetry` cancels an oversized multi-file item blocked after retry (`big-item-retry`, `checksFailed`)
@@ -5928,11 +5798,6 @@ theorem encodePoolBody_excludedHosts_nonempty (wi : WakeInput) (itemUuid slug ti
   simp only [hne, Bool.false_eq_true, ↓reduceIte]
   exact hget
 
-/-- An empty host name never accumulates a setup-timeout streak. -/
-theorem trailingSetupTimeoutStreak_empty_host (rows : List BlockDigest.Row) (timeoutMsgIds : List Nat) :
-    trailingSetupTimeoutStreak rows timeoutMsgIds "" = 0 := by
-  simp [trailingSetupTimeoutStreak]
-
 /- Non-vacuity witness:
    1. `isSetupStepTimeoutJson` matches typed `RunFailedCause.setupStep _ 124` and rejects exit != 124 or non-setupStep causes.
    2. `hostsToAutoDrain` fires at >= 3 consecutive `setupStep` exit-124 timeouts on a host with a fresh timeout,
@@ -6121,5 +5986,121 @@ theorem witness_recordLandedDeliverables_marks :
     Seen.recordDeliverable "def5678" [] ∈ res.2 ∧
     Seen.recordDeliverableMark "" "item-2" ∉ res.2 := by
   decide +kernel
+
+
+/-! ## Duty 8 (`StewardOnboardWake`) & Duty 10 (`StewardHygieneWake`) theorems & non-vacuity witnesses -/
+
+/-- `runOnboardWake` deduplicates on `wakeId ∈ seenWakes` without loading onboard inputs,
+    executing onboard effects, or persisting asks. -/
+theorem runOnboardWake_duplicate_no_side_effects (j : Json) (w : StewardOnboardWake.OnboardWake)
+    (hdec : StewardOnboardWake.decodeWake? j = some w)
+    (hnonempty : (strOr j "wake_id" w.idempotencyKey).isEmpty = false)
+    (mode : StewardWakes.Mode) :
+    let wakeId := strOr j "wake_id" w.idempotencyKey
+    let res := (runOnboardWake (tracePorts (seenRes := .ok [wakeId])) j mode).run []
+    res.1 = QueueCli.exitOk ∧
+    (∀ sp rp ip, Seen.loadOnboardInputs sp rp ip ∉ res.2) ∧
+    (∀ eff, Seen.execOnboardEffect eff ∉ res.2) ∧
+    (∀ a b, Seen.writeAsk a b ∉ res.2) := by
+  simp [runOnboardWake, hdec, hnonempty, tracePorts, StateT.run, bind, StateT.bind, pure, StateT.pure,
+    modify, modifyGet, MonadStateOf.modifyGet, StateT.modifyGet]
+
+/-- `runHygieneWake` deduplicates on `wakeId ∈ seenWakes` without listing scopes/scratch,
+    executing hygiene effects, or persisting asks. -/
+theorem runHygieneWake_duplicate_no_side_effects (j : Json) (w : StewardHygieneWake.HygieneWake)
+    (hdec : StewardHygieneWake.decodeWake? j = some w)
+    (hnonempty : (strOr j "wake_id" w.idempotencyKey).isEmpty = false)
+    (mode : StewardWakes.Mode) :
+    let wakeId := strOr j "wake_id" w.idempotencyKey
+    let res := (runHygieneWake (tracePorts (seenRes := .ok [wakeId])) j mode).run []
+    res.1 = QueueCli.exitOk ∧
+    Seen.listHygieneScopes ∉ res.2 ∧
+    (∀ r, Seen.listHygieneScratch r ∉ res.2) ∧
+    (∀ eff, Seen.execHygieneEffect eff ∉ res.2) ∧
+    (∀ a b, Seen.writeAsk a b ∉ res.2) := by
+  simp [runHygieneWake, hdec, hnonempty, tracePorts, StateT.run, bind, StateT.bind, pure, StateT.pure,
+    modify, modifyGet, MonadStateOf.modifyGet, StateT.modifyGet]
+
+/- Non-vacuity witness: `run` dispatches `onboard_request` (shadow dry-run, duplicate idempotency,
+   live `floor_credential` escalation, and live dev onboard execution) and `hygiene_wake`
+   (shadow dry-run, duplicate idempotency, live `floor_credential` escalation, and live worktree prune). -/
+#guard
+  let svcJson := ServiceDecl.sampleServiceJson "operational_no_repo" false
+  let onboardShadowJ := Json.mkObj [
+    ("kind", .str "onboard_request"),
+    ("steward", .str "steward:svc-a"),
+    ("project_id", .str "00000000-0000-7000-8000-000000000001"),
+    ("wake_id", .str "ob-1"),
+    ("project_slug", .str "svc-a"),
+    ("action", .str "onboard"),
+    ("at_sec", toJson (100 : Nat)),
+    ("service_json", svcJson)
+  ]
+  let onboardCredJ := Json.mkObj [
+    ("kind", .str "onboard_request"),
+    ("steward", .str "steward:svc-a"),
+    ("project_id", .str "00000000-0000-7000-8000-000000000001"),
+    ("wake_id", .str "ob-cred"),
+    ("project_slug", .str "svc-a"),
+    ("action", .str "onboard"),
+    ("at_sec", toJson (100 : Nat)),
+    ("requires_provisioning", .bool true),
+    ("service_json", svcJson)
+  ]
+  let hygieneShadowJ := Json.mkObj [
+    ("kind", .str "hygiene_wake"),
+    ("steward", .str "steward:lung"),
+    ("project_id", .str "00000000-0000-7000-8000-000000000001"),
+    ("host_id", .str "host-a"),
+    ("wake_id", .str "hyg-1"),
+    ("trigger_kind", .str "scheduled_slot"),
+    ("period", toJson (60 : Nat)),
+    ("slot", toJson (1 : Nat)),
+    ("at_sec", toJson (100 : Nat)),
+    ("worktrees", Json.arr #[
+      Json.mkObj [("path", .str "/wt/old"), ("branch", .str "agent/old"), ("merged_into_main", .bool true), ("has_uncommitted_changes", .bool false), ("has_active_worker", .bool false), ("safe_path", .bool true)]
+    ])
+  ]
+  let hygieneCredJ := Json.mkObj [
+    ("kind", .str "hygiene_wake"),
+    ("steward", .str "steward:lung"),
+    ("project_id", .str "00000000-0000-7000-8000-000000000001"),
+    ("host_id", .str "host-a"),
+    ("wake_id", .str "hyg-cred"),
+    ("trigger_kind", .str "scheduled_slot"),
+    ("period", toJson (60 : Nat)),
+    ("slot", toJson (2 : Nat)),
+    ("at_sec", toJson (100 : Nat)),
+    ("includes_credential_action", .bool true)
+  ]
+  let rObShadow := (run (tracePorts) onboardShadowJ.compress .shadow).run []
+  let rObDup := (run (tracePorts (seenRes := .ok ["ob-1"])) onboardShadowJ.compress .live).run []
+  let rObCred := (run (tracePorts) onboardCredJ.compress .live).run []
+  let rObLive := (run (tracePorts) onboardShadowJ.compress .live).run []
+  let rHygShadow := (run (tracePorts) hygieneShadowJ.compress .shadow).run []
+  let rHygDup := (run (tracePorts (seenRes := .ok ["hyg-1"])) hygieneShadowJ.compress .live).run []
+  let rHygCred := (run (tracePorts) hygieneCredJ.compress .live).run []
+  let rHygLive := (run (tracePorts) hygieneShadowJ.compress .live).run []
+  rObShadow.1 == QueueCli.exitOk &&
+  rObShadow.2.contains (Seen.writeProposal .alert) &&
+  !(rObShadow.2.any fun s => match s with | .execOnboardEffect _ => true | .writeAsk _ _ => true | _ => false) &&
+  rObDup.1 == QueueCli.exitOk &&
+  !(rObDup.2.any fun s => match s with | .execOnboardEffect _ => true | .writeAsk _ _ => true | _ => false) &&
+  rObCred.1 == QueueCli.exitOk &&
+  rObCred.2.contains (Seen.writeAsk "steward:00000000-0000-7000-8000-000000000001:onboard_floor_credential:svc-a:ob-cred" "floor_credential") &&
+  !(rObCred.2.any fun s => match s with | .execOnboardEffect _ => true | _ => false) &&
+  rObLive.1 == QueueCli.exitOk &&
+  (rObLive.2.any fun s => match s with | .execOnboardEffect (.applyOnboardSql _) => true | _ => false) &&
+  rHygShadow.1 == QueueCli.exitOk &&
+  rHygShadow.2.contains (Seen.writeProposal .quiet) &&
+  !(rHygShadow.2.any fun s => match s with | .execHygieneEffect _ => true | .writeAsk _ _ => true | _ => false) &&
+  rHygDup.1 == QueueCli.exitOk &&
+  !(rHygDup.2.any fun s => match s with | .execHygieneEffect _ => true | .writeAsk _ _ => true | _ => false) &&
+  rHygCred.1 == QueueCli.exitOk &&
+  rHygCred.2.contains (Seen.writeAsk "steward:00000000-0000-7000-8000-000000000001:hygiene_floor_credential:host-a:hyg-cred" "floor_credential") &&
+  !(rHygCred.2.any fun s => match s with | .execHygieneEffect _ => true | _ => false) &&
+  rHygLive.1 == QueueCli.exitOk &&
+  rHygLive.2.contains (Seen.execHygieneEffect (.pruneWorktree "/wt/old")) &&
+  rHygLive.2.contains (Seen.execHygieneEffect (.updateHostProfileTimestamp "host-a" 100))
 
 end LungSpec.StewardRun
