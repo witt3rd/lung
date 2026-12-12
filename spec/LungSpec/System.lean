@@ -143,7 +143,7 @@ structure HandlerSpec where
 
 /-- **Non-vacuity**: the clauses of `HandlerSpec` can all hold at once. A handler that answers a model call with a reply or a failure, a tool batch with one result per call id, a memory read with a
 `memoryReply` of its key, and a memory write with nothing, is a `HandlerSpec`. -/
-noncomputable def exampleHandler : HandlerSpec where
+def exampleHandler : HandlerSpec where
   answers x e := match x, e with
     | .callLlm _, .llmReply .. => True
     | .callLlm _, .llmFailed _ => True

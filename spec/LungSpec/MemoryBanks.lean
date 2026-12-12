@@ -599,15 +599,15 @@ example : urlOk "http://h:1/m" = true ∧ urlOk "http://h 1" = false ∧ urlOk "
 example : members none (attach witnessRule "lung") = [] := rfl
 example : (members (some witnessRule) (attach witnessRule "lung")).map Prod.fst = ["LUNG_MEMORY", "LUNG_MEMORY_PROFILE"] := by decide +kernel
 -- the profile object the agent reads: its members, by key (the exact compact text is checked in `scripts/test_work.sh`)
-private noncomputable def strOf : Except String Json → Option String
+private def strOf : Except String Json → Option String
   | .ok (.str s) => some s
   | _ => none
 
-private noncomputable def strsOf : Except String Json → Option (List String)
+private def strsOf : Except String Json → Option (List String)
   | .ok (.arr xs) => xs.toList.mapM fun | .str s => some s | _ => none
   | _ => none
 
-private noncomputable def natOf : Except String Json → Option Nat
+private def natOf : Except String Json → Option Nat
   | .ok j => j.getNat?.toOption
   | _ => none
 

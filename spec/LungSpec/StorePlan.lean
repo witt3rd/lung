@@ -652,7 +652,7 @@ theorem ioRecord_none {J : Type}
   recordWithHooksM_none h c j text tokens hnone htry
 
 /-- Non-vacuity witness: `ioStoreHooks` instantiates cleanly at `Unit` with `VbmContext.fits` fitting and spilling. -/
-private noncomputable def sampleIoHooks : StoreHooks IO IO.Ref Unit IO.Error :=
+private def sampleIoHooks : StoreHooks IO IO.Ref Unit IO.Error :=
   ioStoreHooks (fun _ _ => pure ()) (fun _ _ => pure ()) (fun _ _ => pure ()) (fun _ => "")
 
 example : (ioStoreHooks (fun (_ : Unit) (_ : Entry) => pure ()) (fun _ _ => pure ()) (fun _ _ => pure ()) id).sha256Hex = id := rfl
