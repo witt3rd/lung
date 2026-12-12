@@ -1,0 +1,118 @@
+{
+  "initiative_id": "8228f8a5-4ad1-4a02-8f2b-db54ec691e20",
+  "initiative_slug": "I-27",
+  "assessment": {
+    "current_state": "On main, I-27 has landed constructive/computable cleanup (0 Classical.* or unnecessary noncomputable in spec/LungSpec), StewardRun/{Sql,Deadlock,PlanWaveTypes,PlanWave}.lean, Duty 8/10 wiring in Steward.lean, and line-1 `module` hygiene on 21/343 spec modules. However, `i27-stewardrun-wire-planwave-redmain` is deadlocked in `lung.item_deps` on `i27-stewardrun-split-redmain-v5-retry` (which tried to extract all ~620 lines of RedMain codecs, runtime actions, and seam proofs in one shot). `StewardRun.lean` remains 6106 lines; `PlanWave.lean` is not yet wired into `StewardRun.lean`; `ServeRead.isStewardWakeBody` still routes only 4 of 13 steward wake kinds; `PoolQueue.runStewardReport` still duplicates inline pgmq send logic instead of calling `ShadowGatePort.sendTrigger`; `pool/plan-conformance.sh` lacks `refresh_key_results` parity checks; and core/high-theorem specs (`PlanState`, `StewardWakes`, `StewardRedMain`, `StewardPlan`, `Requeue`, `Outcome`, `CacheMark`) still lack line-1 `module` hygiene.",
+    "rationale": "To break the `i27-stewardrun-wire-planwave-redmain` dependency deadlock and keep 6-8 workers swarming disjoint files in parallel (max chain depth 2): (1) decompose the oversized RedMain extraction into two focused <=300-line slices (`StewardRun/RedMainCodecs.lean` for wake/context/pool-body codecs + `redMainAskToRow`, and `StewardRun/RedMain.lean` for `RedMainStats`/`performRedMainActions`/`runRedMainWake`/`runKeptPatchWake` + non-vacuity witnesses, importing `RedMainCodecs`), then wire `StewardRun/{PlanWave,RedMainCodecs,RedMain}.lean` into `StewardRun.lean`, `LungSpec.lean`, and `FlagCheck.lean` via `i27-stewardrun-wire-v6`; (2) advance P1 runtime wiring in parallel across disjoint files (`ServeRead`+`ServeMain` -> `test_serve.sh`, `PoolQueue`+`ShadowGatePort`, `pool/sql/lung.sql`+`pool/plan-conformance.sh`); (3) adopt Lean 4.36.0 line-1 `module` hygiene (`@[expose] public section` + `#min_imports`) across `PlanState`+`StewardWakes`+`StewardRedMain`, `StewardPlan`+`Requeue`, and `Outcome`+`CacheMark`.",
+    "priorities": "P0: (1) Break the RedMain deadlock by splitting `StewardRun/RedMainCodecs.lean` -> `StewardRun/RedMain.lean` -> `i27-stewardrun-wire-v6` (`StewardRun.lean`, `LungSpec.lean`, `FlagCheck.lean`); (2) Complete P1 runtime wiring across `ServeRead`/`ServeMain` (all 13 steward wake kinds), `PoolQueue`/`ShadowGatePort.sendTrigger`, and `pool/plan-conformance.sh` (`refresh_key_results` + `next_step` parity). P1: (3) Adopt Lean 4.36.0 line-1 `module` hygiene and `#min_imports` on `PlanState`, `StewardWakes`, `StewardRedMain`, `StewardPlan`, `Requeue`, `Outcome`, and `CacheMark`.",
+    "risks": "`StewardRun/RedMainCodecs.lean` and `StewardRun/RedMain.lean` must NOT import `StewardRun` (only `StewardRun.Sql`, `StewardRun.PlanWaveTypes`, `StewardRedMain`, and upstream `LungSpec.*` modules) to avoid import cycles; `i27-stewardrun-wire-v6` must preserve all symbols in `namespace LungSpec.StewardRun` and align `FlagCheck.lean` allowlists; each slice touches strictly disjoint files, stays focused (~150-300 lines), and must pass `lake build` with zero warnings and Tier 1."
+  },
+  "items": [
+    {
+      "slug": "i27-stewardrun-redmain-codecs-v6",
+      "title": "Extract StewardRun RedMainWakeContext, wake decoders, redMainAskToRow, and fix/rescue pool-body codecs + seam proofs into spec/LungSpec/StewardRun/RedMainCodecs.lean (line-1 module hygiene)",
+      "files": [
+        "spec/LungSpec/StewardRun/RedMainCodecs.lean"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i27-stewardrun-redmain-wake-v6",
+      "title": "Extract StewardRun RedMainStats, performRedMainActions, runRedMainWake, runKeptPatchWake, and Duty 4/9 non-vacuity witnesses into spec/LungSpec/StewardRun/RedMain.lean (line-1 module hygiene)",
+      "files": [
+        "spec/LungSpec/StewardRun/RedMain.lean"
+      ],
+      "deps": [
+        "i27-stewardrun-redmain-codecs-v6"
+      ],
+      "priority": 0
+    },
+    {
+      "slug": "i27-stewardrun-wire-v6",
+      "title": "Wire StewardRun/{PlanWave,RedMainCodecs,RedMain}.lean into spec/LungSpec/StewardRun.lean, spec/LungSpec.lean, and impl/Lung/FlagCheck.lean and delete duplicates",
+      "files": [
+        "spec/LungSpec/StewardRun.lean",
+        "spec/LungSpec.lean",
+        "impl/Lung/FlagCheck.lean"
+      ],
+      "deps": [
+        "i27-stewardrun-redmain-wake-v6"
+      ],
+      "priority": 0
+    },
+    {
+      "slug": "i27-wire-serve-all-steward-wakes-v3",
+      "title": "Route all 13 steward wake kinds in ServeRead.isStewardWakeBody/claimOf and impl/Lung/ServeMain.lean",
+      "files": [
+        "spec/LungSpec/ServeRead.lean",
+        "impl/Lung/ServeMain.lean"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i27-test-serve-steward-wakes-v3",
+      "title": "Verify all steward wake kind routing in impl/Lung/ReattachCheck.lean and scripts/test_serve.sh",
+      "files": [
+        "impl/Lung/ReattachCheck.lean",
+        "scripts/test_serve.sh"
+      ],
+      "deps": [
+        "i27-wire-serve-all-steward-wakes-v3"
+      ],
+      "priority": 1
+    },
+    {
+      "slug": "i27-wire-poolqueue-shadowgate-v3",
+      "title": "Wire ShadowGatePort.sendTrigger into PoolQueue.runStewardReport and clean unwired markers in ShadowGatePort.lean",
+      "files": [
+        "impl/Lung/PoolQueue.lean",
+        "impl/Lung/ShadowGatePort.lean"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i27-wire-pool-kr-refresh-conformance-v3",
+      "title": "Add lung.refresh_key_results and next_step parity assertions to pool/sql/lung.sql and pool/plan-conformance.sh",
+      "files": [
+        "pool/sql/lung.sql",
+        "pool/plan-conformance.sh"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i27-module-hygiene-steward-core-v6",
+      "title": "Adopt Lean 4.36.0 line-1 module hygiene (@[expose] public section) and #min_imports on PlanState.lean, StewardWakes.lean, and StewardRedMain.lean",
+      "files": [
+        "spec/LungSpec/PlanState.lean",
+        "spec/LungSpec/StewardWakes.lean",
+        "spec/LungSpec/StewardRedMain.lean"
+      ],
+      "deps": [],
+      "priority": 1
+    },
+    {
+      "slug": "i27-module-hygiene-stewardplan-requeue-v6",
+      "title": "Adopt Lean 4.36.0 line-1 module hygiene (@[expose] public section) and #min_imports on StewardPlan.lean and Requeue.lean",
+      "files": [
+        "spec/LungSpec/StewardPlan.lean",
+        "spec/LungSpec/Requeue.lean"
+      ],
+      "deps": [],
+      "priority": 1
+    },
+    {
+      "slug": "i27-module-hygiene-outcome-cachemark-v6",
+      "title": "Adopt Lean 4.36.0 line-1 module hygiene (@[expose] public section) and #min_imports on Outcome.lean and CacheMark.lean",
+      "files": [
+        "spec/LungSpec/Outcome.lean",
+        "spec/LungSpec/CacheMark.lean"
+      ],
+      "deps": [],
+      "priority": 1
+    }
+  ]
+}
