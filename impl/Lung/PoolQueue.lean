@@ -446,4 +446,12 @@ def main (args : List String) : IO UInt32 := do
   | .error why => IO.eprintln s!"lung-queue: {why}"; pure 2
   | .ok c => cli c args
 
+/-- Whether `hostId` is marked `draining` or disabled (`not enabled`) in `lung.capacity_pools`.
+    Returns `false` when the table or row does not exist (offline mocks / unmigrated stores). -/
+def isHostDraining (c : Conn) (hostId : String) : IO Bool := do
+  let sql := "select case when exists (select 1 from lung.capacity_pools where pool_id = :'host_id' and (draining or not enabled)) then 't' else 'f' end"
+  match ← run c sql [("host_id", hostId)] with
+  | .ok out => pure (trimmed out == "t")
+  | .error _ => pure false
+
 end Lung.PoolQueue

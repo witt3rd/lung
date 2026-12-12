@@ -49,7 +49,13 @@ abbrev Result := LungSpec.DispatchTickPlan.Result
 
 def ports (e : Env) (localR : IO.Ref (Option Pool.Local)) (rows : IO.Ref (Option Lung.PoolRows.Rows)) (won : IO.Ref (Option (String × Json))) (enq : IO.Ref (Option Nat)) (dbNow : IO.Ref (Option Nat)) (ended : IO.Ref (Option TickResult)) : TickPorts where
   readHost := do
-    let lc ← Lung.DispatchHost.readLocal (LungSpec.DispatchTickRead.localPathsForTick e.paths (← e.clock) e.profile)
+    let lc0 ← Lung.DispatchHost.readLocal (LungSpec.DispatchTickRead.localPathsForTick e.paths (← e.clock) e.profile)
+    let lc ←
+      if lc0.off then
+        pure lc0
+      else do
+        let dr ← Lung.PoolQueue.isHostDraining e.conn e.profile.id
+        pure (if dr then { lc0 with off := true } else lc0)
     localR.set (some lc)
     pure (.readings lc)
   readQueue := do
