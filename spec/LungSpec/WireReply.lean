@@ -25,7 +25,8 @@ is here, as functions with theorems, so that the handler (`Lung.Native`, `Lung.M
 What is **not** proved: that `Lung.Native.decodeReply` feeds `read` the parse of the provider's text and `events` its bytes (two calls: `LeanJson.parseFast`, then the library's decode or fold);
 `impl/Lung/WireReplyCheck.lean` pins the whole against the `Lean.Json` code it replaced (`Native.normalize`, `parseReply`, `servedModel`, `finishReason`, `Llm.parseCache`) and the library's recorded replies.
 The differences from that code are deliberate: a tool call with no id or name is refused (it was dropped), a call's name is the first one seen (it was concatenated), a stream with no sentinel and
-no finish reason is refused (it was taken), a usage count that is not a natural refuses the reply (it read as absent), and the pinned parser is strict (RFC 8259) where `Lean.Json.parse` was lenient. -/
+no finish reason is refused (it was taken), a usage count that is not a natural refuses the reply (it read as absent), and the pinned parser is strict (RFC 8259) where `Lean.Json.parse` was lenient.
+Every conditional theorem has a concrete non-vacuity witness at the bottom of the file. -/
 namespace LungSpec.WireReply
 open VbmLlm VbmLlm.OpenAI LungSpec.Stored
 
@@ -289,5 +290,78 @@ theorem read_reasoning (r : Response) (c : Choice) (cs : List Choice) (h : r.cho
   split at hr
   · simp at hr
   · simp at hr; subst hr; rfl
+
+/-! ### Non-vacuity witnesses -/
+
+private def sampleChoiceOk : Choice :=
+  { index := some 0
+  , message := { content := some "hello", refusal := none, reasoning := some "thought", toolCalls := [] }
+  , finishReason := some "stop" }
+
+private def sampleChoiceEmpty : Choice :=
+  { index := some 0
+  , message := { content := some "   ", refusal := none, reasoning := none, toolCalls := [] }
+  , finishReason := none }
+
+private def sampleUsageSplit : Usage :=
+  { promptTokens := some 100
+  , completionTokens := some 20
+  , totalTokens := some 120
+  , cachedTokens := some 40
+  , reasoningTokens := none
+  , cost := none }
+
+private def sampleUsageBare : Usage :=
+  { promptTokens := none
+  , completionTokens := none
+  , totalTokens := some 55
+  , cachedTokens := none
+  , reasoningTokens := none
+  , cost := none }
+
+private def sampleResponseOk : Response :=
+  { id := "resp-1", model := some "deepseek-chat", choices := [sampleChoiceOk], usage := some sampleUsageSplit, provider := some "openrouter" }
+
+private def sampleResponseEmpty : Response :=
+  { id := "resp-2", model := some "deepseek-chat", choices := [sampleChoiceEmpty], usage := none, provider := none }
+
+/- Non-vacuity for `events_comment`, `args_empty`, `args_ne`, `decode_json`, and `decode_stream`
+   (`String.endsWith` and `String.trimAscii` do not reduce in the kernel, so `#guard` runs the compiled path):
+   a `:ping` comment line, whitespace vs non-empty args, and `{...}` vs SSE stream dispatch. -/
+#guard String.Pos.Raw.get ":ping" 0 == ':'
+#guard (":ping" : String).endsWith "
+" == false
+#guard (":ping" : String).isEmpty == false
+#guard args "   " == "{}"
+#guard args "{\"x\":1}" == "{\"x\":1}"
+#guard isJson " {\"id\":\"1\"}" == true
+#guard isJson "data: {}" == false
+
+/-- Non-vacuity for `cost_split` and `cost_total`: split counts weigh via `weightedCost`, and bare total falls back to `totalTokens`. -/
+example : cost (fun _ _ => (none, none)) 100 4000 (some sampleUsageSplit) =
+      LungSpec.Policy.weightedCost 100 4000 100 40 20 ∧
+    cost (fun _ c => (none, c)) 100 4000 (some sampleUsageBare) = 55 := ⟨rfl, rfl⟩
+
+/-- Non-vacuity for `nonEmpty_ne`: `nonEmpty (some "openrouter") = some "openrouter"` and `"openrouter" ≠ ""`. -/
+example : nonEmpty (some "openrouter") = some "openrouter" ∧ ("openrouter" : String) ≠ "" :=
+  ⟨rfl, by decide⟩
+
+/-- Non-vacuity for `ofOutcome_truncated_unfinished` and `ofPlain_notJson`:
+    a truncated stream without `finishReason` returns `unfinished`, and unparsed plain text returns `notJson`. -/
+example : ofOutcome (.ok (.truncated sampleResponseEmpty)) = .error unfinished ∧
+    ofPlain (fun _ => none) "not-json" = .error notJson := ⟨rfl, rfl⟩
+
+/- Non-vacuity for `read_empty`, `read_first`, `read_reportedCost`, `read_usage`, `read_route`, and `read_reasoning`:
+   `sampleResponseEmpty` fails with `"empty reply"`, while `sampleResponseOk` succeeds and preserves all reply fields. -/
+#guard match read sampleResponseEmpty with | .error "empty reply" => true | _ => false
+#guard match read sampleResponseOk with
+  | .ok rep =>
+    rep.content == "hello" &&
+    rep.finish == some "stop" &&
+    rep.served == some "deepseek-chat" &&
+    rep.provider == some "openrouter" &&
+    rep.reasoning == some "thought" &&
+    rep.reportedCost.isNone
+  | .error _ => false
 
 end LungSpec.WireReply

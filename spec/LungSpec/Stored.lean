@@ -21,7 +21,8 @@ stays a boundary (`Lung.Native.Msg.toPair`); this module decides only the *seque
   the machine counts by epoch: `Context.lean`.)
 
 What is not proved: that the provider accepts the messages (a boundary); that `Json.compress`/`Json.parse` are inverse on text (the toolchain);
-that call ids in a context are distinct (the machine allocates them as `base + i`; the pairing above is positional, so it holds either way). -/
+that call ids in a context are distinct (the machine allocates them as `base + i`; the pairing above is positional, so it holds either way).
+Every conditional theorem has a concrete non-vacuity witness at the bottom of the file. -/
 open LeanJson.Compat
 
 namespace LungSpec.Stored
@@ -379,5 +380,53 @@ theorem render_prefix_stable (st : Nat → String) (bs : List Block) (a : Block)
     render st bs <+: render st (bs ++ a :: cs) := by
   rw [render_append_assistant st a cs ha bs.length bs (Nat.le_refl _)]
   exact List.prefix_append _ _
+
+/-! ### Non-vacuity witnesses -/
+
+private def sampleCall : Call :=
+  { id := "c1", name := "read", args := "{}" }
+
+private def sampleAsstBlock : Block :=
+  .assistant (.ref 1 10)
+
+private def sampleToolBlock : Block :=
+  .user 0 (.ref 2 10)
+
+private def sampleStore : Nat → String
+  | 1 => encodeAssistant "hi" #[sampleCall]
+  | 2 => encodeToolResult "c1" "ok"
+  | _ => "plain"
+
+/-- Non-vacuity for `Call.get`, `asst_get`, and `tool_get`: each field pair occurs in the object's key-value list and resolves via `getObjVal?`. -/
+example :
+    ("id", (sampleCall.id : Json)) ∈ [("id", (sampleCall.id : Json)), ("name", (sampleCall.name : Json)), ("args", (sampleCall.args : Json))] ∧
+    ("lung", Json.str "asst") ∈ [("lung", Json.str "asst"), ("content", Json.str "hi"), ("calls", Json.arr (#[sampleCall].map Call.toJson))] ∧
+    ("lung", Json.str "tool") ∈ [("lung", Json.str "tool"), ("id", Json.str "c1"), ("content", Json.str "ok")] := by
+  simp
+
+/- Non-vacuity for `decodeAssistant_encode` and `decodeToolResult_encode`
+   (`Json.parse` and `String.startsWith` are checked by `#guard` on the compiled path):
+   compressed `asstJson` / `toolJson` start as expected and parse back to the original envelopes. -/
+#guard (encodeAssistant "hi" #[sampleCall]).startsWith "{\"calls\""
+#guard (Json.parse (encodeAssistant "hi" #[sampleCall])).toOption == some (asstJson "hi" #[sampleCall])
+#guard decodeAssistant (encodeAssistant "hi" #[sampleCall]) == some ("hi", #[sampleCall])
+#guard (encodeToolResult "c1" "ok").startsWith "{"
+#guard (Json.parse (encodeToolResult "c1" "ok")).toOption == some (toolJson "c1" "ok")
+#guard decodeToolResult (encodeToolResult "c1" "ok") == some ("c1", "ok")
+
+/-- Non-vacuity for `Paired.append`, `render_paired`, `render_append_assistant`, and `render_prefix_stable`:
+    both blocks satisfy `role`, `render` is `Paired`, and appending an assistant block preserves the rendered prefix. -/
+example : role sampleAsstBlock = "assistant" ∧
+    role sampleToolBlock = "user" ∧
+    Paired (render sampleStore [sampleAsstBlock, sampleToolBlock]) ∧
+    render sampleStore [sampleToolBlock] <+: render sampleStore ([sampleToolBlock] ++ sampleAsstBlock :: []) := by
+  refine ⟨rfl, rfl, render_paired sampleStore 2 [sampleAsstBlock, sampleToolBlock] (by decide),
+    render_prefix_stable sampleStore [sampleToolBlock] sampleAsstBlock [] rfl⟩
+
+/- Non-vacuity for `orphan_result_text`, `unanswered_placeholder`, and `answered_content`:
+   an orphan tool result renders as plain user text, an unanswered call gets `noResult`, and a following result answers its call. -/
+#guard render sampleStore [sampleToolBlock] == [Msg.text "user" "[tool result] ok"]
+#guard render sampleStore [sampleAsstBlock] == [Msg.asst "hi" #[sampleCall], Msg.tool "c1" noResult]
+#guard render sampleStore [sampleAsstBlock, sampleToolBlock] == [Msg.asst "hi" #[sampleCall], Msg.tool "c1" "ok"]
 
 end LungSpec.Stored

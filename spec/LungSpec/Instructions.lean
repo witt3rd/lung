@@ -23,7 +23,8 @@ What is proved (all weak on purpose: they rule out the failures that matter, the
   (`skillLines`).
 
 What is not proved: that a frontmatter means what its author meant (YAML is not parsed, only the forms the skills in use take, kept byte for byte by the
-golden suite). -/
+golden suite).
+Every conditional theorem has a concrete non-vacuity witness at the bottom of the file. -/
 namespace LungSpec.Instructions
 
 structure Skill where
@@ -411,5 +412,77 @@ private theorem extras_nodup (agents : List String) (extras : List (String × Bo
 /-- **No file is stacked twice**, whatever the environment lists. -/
 theorem withExtras_nodup (agents : List String) (extras : List (String × Bool)) (h : agents.Nodup) : (withExtras agents extras).Nodup :=
   extras_nodup agents extras [] (by simpa using h)
+
+/-! ### Non-vacuity witnesses -/
+
+private def sampleAlpha : Skill :=
+  { name := "alpha", description := "first", dir := ⟨"/a"⟩, mount := "/tmp/skills/alpha" }
+
+private def sampleAlphaInner : Skill :=
+  { name := "alpha", description := "second", dir := ⟨"/b"⟩, mount := "/tmp/skills/alpha" }
+
+private def sampleBeta : Skill :=
+  { name := "beta", description := "beta desc", dir := ⟨"/c"⟩, mount := "/tmp/skills/beta" }
+
+private def sampleBad : Skill :=
+  { name := "../evil", description := "bad", dir := ⟨"/bad"⟩, mount := "/tmp/skills/../evil" }
+
+/-- Non-vacuity for `vet_safe`, `vet_partition`, and `verdict_ok_iff` (admitted branch): `sampleAlpha` is admitted, not refused, and passes `verdict`. -/
+example : sampleAlpha ∈ [sampleAlpha, sampleBad] ∧
+    sampleAlpha ∈ (vet [sampleAlpha, sampleBad]).1 ∧
+    SkillRefusal.unsafeName sampleAlpha.name ∉ (vet [sampleAlpha, sampleBad]).2 ∧
+    LungSpec.Jail.safeComponent sampleAlpha.name = true ∧
+    (∃ t, verdict sampleAlpha = .ok t) := by
+  refine ⟨by simp, ?_, ?_, ?_, ⟨sampleAlpha, ?_⟩⟩
+  · simp [vet, sampleAlpha, sampleBad, LungSpec.Jail.safeComponent, String.contains]
+  · simp [vet, sampleAlpha, sampleBad, LungSpec.Jail.safeComponent, String.contains]
+  · simp [sampleAlpha, LungSpec.Jail.safeComponent, String.contains]
+  · simp [verdict, sampleAlpha, LungSpec.Jail.safeComponent, String.contains]
+
+/-- Non-vacuity for `vet_partition` and `verdict_ok_iff` (refused branch): `sampleBad` is in the input, omitted from `(vet _).1`, and named in `(vet _).2`. -/
+example : sampleBad ∈ [sampleAlpha, sampleBad] ∧
+    sampleBad ∉ (vet [sampleAlpha, sampleBad]).1 ∧
+    SkillRefusal.unsafeName sampleBad.name ∈ (vet [sampleAlpha, sampleBad]).2 ∧
+    LungSpec.Jail.safeComponent sampleBad.name = false := by
+  simp [vet, sampleAlpha, sampleBad, LungSpec.Jail.safeComponent, String.contains]
+
+/- Non-vacuity for `parseFrontmatter_ne_empty`, `frontmatterBody_fenced`, and `parseFrontmatter_fenced`
+   (`String.splitOn` and `String.trimAscii` do not reduce in the kernel, so `#guard` runs the compiled path):
+   a fenced `SKILL.md` produces a body and non-empty `name` and `description`. -/
+#guard (frontmatterBody "---
+name: alpha
+description: first
+---
+").isSome == true
+#guard parseFrontmatter "---
+name: alpha
+description: first
+---
+" == some ("alpha", "first")
+#guard (("---
+name: alpha
+description: first
+---
+".splitOn "
+").head?.map (·.trimAscii.toString)) == some "---"
+
+/-- Non-vacuity for `addSkill_keeps`, `addSkill_names_nodup`, `stack_mem`, and `stack_names`:
+    distinct-named skills keep `Nodup`, `sampleAlpha` stays in `stack [sampleAlpha, sampleBeta]`, and `sampleAlphaInner` replaces `sampleAlpha`. -/
+example : ([sampleAlpha].map (·.name)).Nodup ∧
+    sampleAlpha ∈ [sampleAlpha] ∧
+    sampleAlpha.name ≠ sampleBeta.name ∧
+    sampleAlpha ∈ addSkill [sampleAlpha] sampleBeta ∧
+    sampleBeta ∈ stack [sampleAlpha, sampleBeta] ∧
+    (stack [sampleAlpha, sampleAlphaInner]).find? (·.name == "alpha") = some sampleAlphaInner := by
+  refine ⟨by decide, by simp, by decide, ?_, ?_, ?_⟩
+  · simp [addSkill, sampleAlpha, sampleBeta]
+  · simp [stack, addSkill, sampleAlpha, sampleBeta]
+  · simp [stack, addSkill, sampleAlpha, sampleAlphaInner]
+
+/-- Non-vacuity for `withExtras_nodup`: `["/a/AGENTS.md"]` is `Nodup` and `withExtras` appends only unseen existing files. -/
+example : (["/a/AGENTS.md"] : List String).Nodup ∧
+    withExtras ["/a/AGENTS.md"] [("/b/AGENTS.md", true), ("/a/AGENTS.md", true)] =
+      ["/a/AGENTS.md", "/b/AGENTS.md"] := by
+  refine ⟨by decide, by simp [withExtras]⟩
 
 end LungSpec.Instructions
