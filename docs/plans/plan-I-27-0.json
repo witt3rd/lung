@@ -1,0 +1,117 @@
+{
+  "initiative_id": "8228f8a5-4ad1-4a02-8f2b-db54ec691e20",
+  "initiative_slug": "I-27",
+  "assessment": {
+    "current_state": "On main: spec/LungSpec/StewardRun.lean is a 6481-line monolith with 337 top-level declarations; 325/339 spec/LungSpec/*.lean modules have not yet adopted Lean 4.36.0 line-1 module hygiene (@[expose] public section); 26 lines across CopilotLogin, MemoryBlock, MemoryBanks, System, StorePlan, Backlog, FlightRecord, Liveness, ProjectAdmission, and SendTool still use noncomputable or Classical.* on computable/decidable definitions; and 45 spec modules with >=5 theorems (led by QueueCli with 80, Provenance with 46, Policy with 36, Chief with 33) have zero concrete non-vacuity witnesses.",
+    "rationale": "Per AGENTS.md and lean4-vbm, Wave 0 fans out 9 completely disjoint items across all 4 I-27 audit pillars in parallel: (1-4) extract cohesive StewardRun/{Sql,PlanWave,RedMain,Deadlock} module-system submodules without touching StewardRun.lean yet; (5) migrate core steward specs to line-1 module + #min_imports; (6-7) eliminate unnecessary noncomputable and Classical.* on computable/decidable definitions; (8-9) add concrete decide/simp non-vacuity witnesses and module hygiene to the highest-theorem-count unwitnessed specs. Wave 1 (depth 1) wires StewardRun.lean to re-export the 4 split submodules and deletes the duplicated definitions, preserving all downstream callers (Steward.lean, PoolQueue.lean, FlagCheck.lean, DeploymentManifest.lean).",
+    "priorities": "P0: (1) StewardRun split into StewardRun/{Sql,PlanWave,RedMain,Deadlock} + Wave 1 wiring in StewardRun.lean; (2) module hygiene on PlanState, StewardWakes, StewardPlan, StewardRedMain; (3) constructive/computable cleanup removing unnecessary noncomputable and Classical.* across 7 spec modules. P1: concrete non-vacuity witnesses + module hygiene for QueueCli, Provenance, Policy, and Chief.",
+    "risks": "StewardRun.lean is imported by impl/Lung/Steward.lean, impl/Lung/PoolQueue.lean, impl/Lung/FlagCheck.lean, and spec/LungSpec/DeploymentManifest.lean, so Wave 1 must re-export all moved symbols under LungSpec.StewardRun (or abbrev/export) to avoid breaking callers; Wave 0 StewardRun/* submodules must only import existing LungSpec.* modules (never StewardRun) to avoid import cycles; all changes must pass lake build with zero warnings and Tier 1."
+  },
+  "items": [
+    {
+      "slug": "i27-stewardrun-split-sql",
+      "title": "Split StewardRun SQL templates and parameter bindings into spec/LungSpec/StewardRun/Sql.lean (module hygiene)",
+      "files": [
+        "spec/LungSpec/StewardRun/Sql.lean"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i27-stewardrun-split-planwave",
+      "title": "Split StewardRun PlanWaveDoc, CommitMeta, WorkDeliverable, and wave decision helpers into spec/LungSpec/StewardRun/PlanWave.lean (module hygiene)",
+      "files": [
+        "spec/LungSpec/StewardRun/PlanWave.lean"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i27-stewardrun-split-redmain",
+      "title": "Split StewardRun Duty 4/9 red-main and kept-patch codecs and pool-body builders into spec/LungSpec/StewardRun/RedMain.lean (module hygiene)",
+      "files": [
+        "spec/LungSpec/StewardRun/RedMain.lean"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i27-stewardrun-split-deadlock",
+      "title": "Split StewardRun initiative selection, deadlock classification, setup-timeout breaker, and auto-decompose into spec/LungSpec/StewardRun/Deadlock.lean (module hygiene)",
+      "files": [
+        "spec/LungSpec/StewardRun/Deadlock.lean"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i27-module-hygiene-steward-specs",
+      "title": "Adopt Lean 4.36.0 module system (@[expose] public section) and #min_imports cleanup on PlanState, StewardWakes, StewardPlan, and StewardRedMain",
+      "files": [
+        "spec/LungSpec/PlanState.lean",
+        "spec/LungSpec/StewardWakes.lean",
+        "spec/LungSpec/StewardPlan.lean",
+        "spec/LungSpec/StewardRedMain.lean"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i27-constructive-noncomputable-cleanup",
+      "title": "Remove unnecessary noncomputable annotations in CopilotLogin, MemoryBlock, and MemoryBanks",
+      "files": [
+        "spec/LungSpec/CopilotLogin.lean",
+        "spec/LungSpec/MemoryBlock.lean",
+        "spec/LungSpec/MemoryBanks.lean"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i27-constructive-classical-cleanup",
+      "title": "Replace Classical.byContradiction/not_forall/not_not on decidable predicates with constructive Decidable proofs in Backlog, FlightRecord, ProjectAdmission, and SendTool",
+      "files": [
+        "spec/LungSpec/Backlog.lean",
+        "spec/LungSpec/FlightRecord.lean",
+        "spec/LungSpec/ProjectAdmission.lean",
+        "spec/LungSpec/SendTool.lean"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i27-nonvacuity-queuecli-provenance",
+      "title": "Add concrete non-vacuity witnesses and module hygiene to QueueCli.lean (80 theorems) and Provenance.lean (46 theorems)",
+      "files": [
+        "spec/LungSpec/QueueCli.lean",
+        "spec/LungSpec/Provenance.lean"
+      ],
+      "deps": [],
+      "priority": 1
+    },
+    {
+      "slug": "i27-nonvacuity-policy-chief",
+      "title": "Add concrete non-vacuity witnesses and module hygiene to Policy.lean (36 theorems) and Chief.lean (33 theorems)",
+      "files": [
+        "spec/LungSpec/Policy.lean",
+        "spec/LungSpec/Chief.lean"
+      ],
+      "deps": [],
+      "priority": 1
+    },
+    {
+      "slug": "i27-stewardrun-wire-split",
+      "title": "Wire StewardRun.lean to import and re-export StewardRun/{Sql,PlanWave,RedMain,Deadlock}, delete duplicated definitions, and adopt module hygiene",
+      "files": [
+        "spec/LungSpec/StewardRun.lean"
+      ],
+      "deps": [
+        "i27-stewardrun-split-sql",
+        "i27-stewardrun-split-planwave",
+        "i27-stewardrun-split-redmain",
+        "i27-stewardrun-split-deadlock"
+      ],
+      "priority": 0
+    }
+  ]
+}
