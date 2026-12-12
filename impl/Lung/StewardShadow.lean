@@ -1,9 +1,9 @@
 import Lung.PoolQueue
 import LungSpec.StewardShadow
-/-! # Lung.StewardShadow: typed Postgres writer and reader for `steward_shadow_proposals` and `steward_reports` (Slice 0 part 5), **unwired**
+/-! # Lung.StewardShadow: typed Postgres writer and reader for `steward_shadow_proposals` and `steward_reports` (Slice 0 part 5)
 
 Implements `LungSpec.StewardShadow.Ports IO` over `Lung.PoolQueue.Conn` using parameterised `psql` (`-v` variables, never spliced into SQL).
-Nothing in the live steward or `lung-queue` CLI wires this yet.
+Wired into `Lung.Steward.ports` (`writeShadowProposal` and `writeStewardReport`); `statePorts` bundles the full `Ports IO` record.
 -/
 namespace Lung.StewardShadow
 open Lung.PoolQueue LungSpec.StewardShadow
