@@ -476,4 +476,14 @@ theorem witness_rounds_mono_remaining : (4 : Nat) ≤ 7 ∧ rounds 4 3 ≤ round
 theorem witness_rounds_anti_capacity : (0 : Nat) < 3 ∧ 3 ≤ 4 ∧ rounds 7 4 ≤ rounds 7 3 :=
   ⟨by decide, by decide, by decide⟩
 
+/-- Concrete non-vacuity: `servedAfter_flat` when `4 * 1 ≤ 5` and `4 * 1 ≤ 50`. -/
+theorem witness_servedAfter_flat :
+    4 * 1 ≤ 5 ∧ 4 * 1 ≤ 50 ∧ servedAfter 5 4 1 = servedAfter 50 4 1 := by decide +kernel
+
+/-- Concrete non-vacuity: `forecast_interval_of` with `0 < 3` and non-empty `[5, 1, 9, 3]`. -/
+theorem witness_forecast_interval_of :
+    (0 : Nat) < 3 ∧ ([5, 1, 9, 3] : List Nat) ≠ [] ∧
+    forecast 7 3 [5, 1, 9, 3] 100 900 = .interval (rounds 7 3 * quantile [5, 1, 9, 3] 100) (rounds 7 3 * quantile [5, 1, 9, 3] 900) := by
+  simp [forecast, rounds, quantile_ex]
+
 end LungSpec.Flow

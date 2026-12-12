@@ -591,5 +591,19 @@ theorem witness_exitWithExhausted :
     exitWithExhausted 11 [⟨2, 3, "lost-1", "h1"⟩] = 11 := by
   decide +kernel
 
+/-- Concrete non-vacuity: `natOf_null`, `natOf_absent`, and `natOf_wrong_type`. -/
+theorem witness_natOf :
+    let obj := Json.mkObj [("a", .null), ("b", .str "x")]
+    obj.getObjVal? "a" = .ok .null ∧ natOf obj "a" = some 0 ∧
+    (obj.getObjVal? "missing").isOk = false ∧ natOf obj "missing" = some 0 ∧
+    obj.getObjVal? "b" = .ok (.str "x") ∧ natOf obj "b" = none :=
+  ⟨rfl, by decide +kernel, by decide +kernel, by decide +kernel, rfl, by decide +kernel⟩
+
+/-- Concrete non-vacuity: `startCursor_missing_quiet` on `sample`. -/
+theorem witness_startCursor_missing_quiet :
+    startCursor none sample = some ((8000000, 8), false) ∧
+    (digest (8000000, 8) sample).blocked = [] := by
+  decide +kernel
+
 end BlockDigest
 end LungSpec
