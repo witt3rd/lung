@@ -82,9 +82,9 @@ def defaultAllowSwitches : List Name :=
   , `LungSpec.StewardOnboardWake.isOnboardWake
   , `LungSpec.StewardRun.Deadlock.isLeaseLapsedOutcomeJson
   , `LungSpec.StewardRun.Deadlock.isSetupStepTimeoutJson
-  , `LungSpec.StewardRun.isKeptPatchWake
+  , `LungSpec.StewardRun.RedMain.isKeptPatchWake
+  , `LungSpec.StewardRun.RedMain.isRedMainWake
   , `LungSpec.StewardRun.isLeaseLapsedOutcomeJson
-  , `LungSpec.StewardRun.isRedMainWake
   , `LungSpec.StewardRun.isSetupStepTimeoutJson
   , `LungSpec.StewardRun.isStewardWakeBody
   , `LungSpec.ToolPorts.dbQueryValid
@@ -709,9 +709,11 @@ def selfTest : IO UInt32 := do
   let hOnboardWake : SwitchHit := { name := `LungSpec.StewardOnboardWake.isOnboardWake, modName := `LungSpec.StewardOnboardWake, sigKind := "Json -> Bool" }
   let hDeadlockTimeout : SwitchHit := { name := `LungSpec.StewardRun.Deadlock.isSetupStepTimeoutJson, modName := `LungSpec.StewardRun.Deadlock, sigKind := "Json -> Bool" }
   let hDeadlockLapsed : SwitchHit := { name := `LungSpec.StewardRun.Deadlock.isLeaseLapsedOutcomeJson, modName := `LungSpec.StewardRun.Deadlock, sigKind := "Json -> Bool" }
+  let hRedMainWake : SwitchHit := { name := `LungSpec.StewardRun.RedMain.isRedMainWake, modName := `LungSpec.StewardRun.RedMainCodecs, sigKind := "Json -> Bool" }
+  let hKeptPatchWake : SwitchHit := { name := `LungSpec.StewardRun.RedMain.isKeptPatchWake, modName := `LungSpec.StewardRun.RedMainCodecs, sigKind := "Json -> Bool" }
   let hPlanWaveTaskKind : SwitchHit := { name := `LungSpec.PlanWaveSubmit.isPlanWaveTaskKind, modName := `LungSpec.PlanWaveSubmit, sigKind := "Option String -> Bool" }
   let hForbidden : SwitchHit := { name := `LungSpec.NewFlag.enabled, modName := `LungSpec.NewFlag, sigKind := "Option String -> Bool" }
-  check ((unlistedSwitchHits defaultAllowSwitches [hAllowed, hBoolDecoder, hFlagDecoder, hHygieneWake, hOnboardWake, hDeadlockTimeout, hDeadlockLapsed, hPlanWaveTaskKind]).isEmpty)
+  check ((unlistedSwitchHits defaultAllowSwitches [hAllowed, hBoolDecoder, hFlagDecoder, hHygieneWake, hOnboardWake, hDeadlockTimeout, hDeadlockLapsed, hRedMainWake, hKeptPatchWake, hPlanWaveTaskKind]).isEmpty)
     "allowlisted switches and non-flag JSON decoders must pass"
   check ((unlistedSwitchHits defaultAllowSwitches [hAllowed, hForbidden]) == [hForbidden])
     "unlisted switch must be refused"
