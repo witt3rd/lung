@@ -386,6 +386,38 @@ def selfTest : IO UInt32 := do
   unless asks.length == 1 && asks.head?.map (·.reasonCode) == some "floor_credential" do
     note s!"expected 1 floor_credential ask, got {repr asks}"
 
+  -- 6. Wake JSON roundtrip & duplicate floor_credential ask deduplication
+  unless decodeWake? (encodeWake wCred) == some wCred && isHygieneWake (encodeWake wCred) do
+    note "HygieneWake encodeWake/decodeWake? roundtrip failed"
+  let credTkey := credentialThreadKey credCtx.projectId wCred.hostId wCred.wakeId
+  let credDupInp : HygieneInputs :=
+    { credInp with existingAsks := [{ askId := "existing-cred-1", threadKey := credTkey, status := .open }] }
+  let asksDupR ← IO.mkRef ([] : List LungSpec.StewardAskPersist.AskPersistRow)
+  let credDupPorts := { credPorts with writeAsk := fun row => do asksDupR.modify (· ++ [row]); pure (.ok ()) }
+  let (dupEffs, dupErrs) ← runWake credDupPorts wCred credDupInp
+  unless dupEffs.isEmpty && dupErrs.isEmpty && (← asksDupR.get).isEmpty do
+    note s!"expected deduplicated empty credential effects/asks, got effs={repr dupEffs} errs={repr dupErrs}"
+
+  -- 7. Symlink safety: removeScratch and pruneRepoCache refuse symlinks without deleting target
+  withTempDir "hygiene-symlink" fun dir => do
+    let targetDir := s!"{dir}/real-target"
+    let scratchLink := s!"{dir}/scratch-link"
+    let cacheLink := s!"{dir}/cache-link"
+    IO.FS.createDirAll targetDir
+    let mkLink (target linkPath : String) : IO Unit := do
+      let o ← IO.Process.output { cmd := "sh", args := #["-c", "ln -s \"$1\" \"$2\"", "sh", target, linkPath] }
+      if o.exitCode != 0 then note s!"ln -s failed: {o.stderr}"
+    mkLink targetDir scratchLink
+    mkLink targetDir cacheLink
+    match ← removeScratch scratchLink with
+    | .error msg => unless hasSub msg "symlink" do note s!"expected symlink error for scratch, got: {msg}"
+    | .ok () => note "removeScratch should refuse symlinks"
+    match ← pruneRepoCache cacheLink with
+    | .error msg => unless hasSub msg "symlink" do note s!"expected symlink error for repo cache, got: {msg}"
+    | .ok () => note "pruneRepoCache should refuse symlinks"
+    unless ← System.FilePath.pathExists targetDir do
+      note "symlink refusal deleted target directory"
+
   let bad ← badR.get
   IO.println s!"hygiene-port: {if bad == 0 then "ok" else s!"{bad} FAILED"}"
   pure (if bad == 0 then 0 else 1)

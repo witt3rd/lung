@@ -159,4 +159,212 @@ docker exec -i "$ID" psql -X -qtA -U postgres -d postgres -v ON_ERROR_STOP=1 -c 
 w_pos=$(runq snapshot inbox_steward_proj | jq -s '[.[] | select(.body.kind == "outcome_wake" and .body.item_id == "work-pos-1")] | length')
 [ "$w_pos" = "1" ] && ran_case || fail "positive control enqueue_outcome_wake failed (w_pos=$w_pos)"
 
+# 7. End-to-end Duty 8 (`onboard_request`) wake dispatch through `lung-steward`
+TENANT="00000000-0000-7000-8000-000000000010"
+SVC_JSON=$(jq -cn '{
+  version: 1,
+  tenant: "acme",
+  organisation: "acme-org",
+  portfolio: "core",
+  project: { slug: "demo-app", name: "Demo App", kind: "operational_no_repo" },
+  charter: {
+    owner_principal: "owner@example.invalid",
+    budget: { amount_pico: 1000000000000, window_s: 86400 },
+    stall_window_s: 3600,
+    limits: { fuse_pico: 500000000000, wall_seconds: 1800 },
+    autonomy_cap: 2,
+    silence_default: "wait"
+  },
+  provider: {
+    providers: [{
+      ref: "primary",
+      kind: "openrouter",
+      credential: { source: "broker", ref: "primary-cred" },
+      allowance: {
+        id: "allow-primary",
+        unit: "money(USD)",
+        grant: { balance: null },
+        period: "none",
+        source: "counted",
+        overage: "refused",
+        floor: 1000,
+        check: ["claim"]
+      }
+    }],
+    models: {
+      fast: [{ providerRef: "primary", model: "m-default" }],
+      everyday: [{ providerRef: "primary", model: "m-default" }],
+      frontier: [{ providerRef: "primary", model: "m-default" }],
+      routeDefault: "everyday"
+    }
+  },
+  secrets: { runtime_store: "doppler", scope_ref: "dev_work", provisioning_holder: "owner" },
+  steward: {
+    identity: "steward-demo-app",
+    profile: "steward",
+    orientation_ref: "AGENTS.md",
+    memory_banks: { class_prefix: "class", domain_prefix: "domain", identity_bank: "demo-bank" },
+    cadence_delay_s: 300
+  },
+  execution: { pool_kind: "cloud_container", pool_ref: "pool-default", telemetry_tenant: "acme", evidence_prefix: "ev/demo" }
+}')
+
+# 7a. Shadow mode on onboard_request: writes steward_shadow_proposals, 0 asks, 0 reports
+jq -cn --arg pid "$PROJ_ID" --arg tid "$TENANT" --argjson sj "$SVC_JSON" '{
+  kind: "onboard_request",
+  wake_id: "w-ob-shadow-1",
+  steward: "steward_proj",
+  project_id: $pid,
+  tenant_id: $tid,
+  project_slug: "demo-app",
+  action: "onboard",
+  at_sec: 1000,
+  service_json: $sj
+}' > "$T/wake_ob_shadow.json"
+rc=0; runs --shadow --wake-file "$T/wake_ob_shadow.json" || rc=$?
+ob_sh_cnt=$(docker exec "$ID" psql -U postgres -d postgres -qtAc "select count(*) from lung.steward_shadow_proposals where project_id = '$PROJ_ID' and wake_id = 'w-ob-shadow-1' and queue_facts->>'onboard_request' = 'true' and proposed_action->>'effect' = 'log_dry_run';")
+ob_sh_asks=$(docker exec "$ID" psql -U postgres -d postgres -qtAc "select count(*) from lung.asks where project_id = '$PROJ_ID' and reason_code = 'floor_credential';")
+ob_sh_reps=$(docker exec "$ID" psql -U postgres -d postgres -qtAc "select count(*) from lung.steward_reports where project_id = '$PROJ_ID' and report_body->>'wake_id' = 'w-ob-shadow-1';")
+[ "$rc" = 0 ] && jq -e '.mode == "shadow" and .kind == "onboard_request" and .duplicate == false and .proposals_written == 1 and .dry_runs == 1 and .asks_written == 0 and .refusals == 0' "$T/out" >/dev/null && [ "$ob_sh_cnt" = "1" ] && [ "$ob_sh_asks" = "0" ] && [ "$ob_sh_reps" = "0" ] && ran_case || fail "shadow onboard_request failed: rc=$rc sh=$ob_sh_cnt asks=$ob_sh_asks reps=$ob_sh_reps out=$(cat "$T/out")"
+
+# 7b. Live mode on onboard_request with requires_provisioning=true: persists floor_credential ask + steward_report, idempotent on duplicate
+jq -cn --arg pid "$PROJ_ID" --arg tid "$TENANT" --argjson sj "$SVC_JSON" '{
+  kind: "onboard_request",
+  wake_id: "w-ob-cred-1",
+  steward: "steward_proj",
+  project_id: $pid,
+  tenant_id: $tid,
+  project_slug: "demo-app",
+  action: "onboard",
+  at_sec: 1000,
+  requires_provisioning: true,
+  service_json: $sj
+}' > "$T/wake_ob_cred.json"
+rc=0; runs --wake-file "$T/wake_ob_cred.json" || rc=$?
+ob_ask_cnt=$(docker exec "$ID" psql -U postgres -d postgres -qtAc "select count(*) from lung.asks where project_id = '$PROJ_ID' and reason_code = 'floor_credential' and floored = true and status = 'open';")
+ob_rep_cnt=$(docker exec "$ID" psql -U postgres -d postgres -qtAc "select count(*) from lung.steward_reports where project_id = '$PROJ_ID' and report_body->>'wake_id' = 'w-ob-cred-1' and report_body->>'kind' = 'onboard_request';")
+[ "$rc" = 0 ] && jq -e '.mode == "live" and .kind == "onboard_request" and .duplicate == false and .asks_written == 1 and .refusals == 0' "$T/out" >/dev/null && [ "$ob_ask_cnt" = "1" ] && [ "$ob_rep_cnt" = "1" ] && ran_case || fail "live onboard_request floor_credential failed: rc=$rc ask=$ob_ask_cnt rep=$ob_rep_cnt out=$(cat "$T/out")"
+
+rc=0; runs --wake-file "$T/wake_ob_cred.json" || rc=$?
+[ "$rc" = 0 ] && jq -e '.duplicate == true and .asks_written == 0 and .refusals == 0' "$T/out" >/dev/null && ran_case || fail "duplicate onboard_request not idempotent: rc=$rc out=$(cat "$T/out")"
+
+# 7c. Live mode on onboard_request with inline secret refuses fail-closed (exit 2, refusals == 1, 0 new asks)
+SVC_SECRET_JSON=$(jq -c --arg sec "sk-live-secret-12345" '.secrets.scope_ref = $sec' <<<"$SVC_JSON")
+jq -cn --arg pid "$PROJ_ID" --arg tid "$TENANT" --argjson sj "$SVC_SECRET_JSON" '{
+  kind: "onboard_request",
+  wake_id: "w-ob-secret-1",
+  steward: "steward_proj",
+  project_id: $pid,
+  tenant_id: $tid,
+  project_slug: "demo-app",
+  action: "onboard",
+  at_sec: 1000,
+  service_json: $sj
+}' > "$T/wake_ob_secret.json"
+rc=0; runs --wake-file "$T/wake_ob_secret.json" || rc=$?
+ob_ask_after=$(docker exec "$ID" psql -U postgres -d postgres -qtAc "select count(*) from lung.asks where project_id = '$PROJ_ID' and reason_code = 'floor_credential';")
+[ "$rc" = 2 ] && jq -e '.mode == "live" and .kind == "onboard_request" and .duplicate == false and .refusals == 1 and .asks_written == 0' "$T/out" >/dev/null && [ "$ob_ask_after" = "1" ] && ran_case || fail "onboard_request inline secret refusal failed: rc=$rc asks=$ob_ask_after out=$(cat "$T/out")"
+
+# 8. End-to-end Duty 10 (`hygiene_wake`) wake dispatch through `lung-steward`
+docker exec -i "$ID" psql -X -qtA -U postgres -d postgres -v ON_ERROR_STOP=1 <<SQL >/dev/null
+insert into lung.host_profiles (host_id, labels, updated_at) values
+  ('host-hyg-1', array['fleet'], '2020-01-01T00:00:00Z'::timestamptz)
+on conflict (host_id) do update set updated_at = excluded.updated_at;
+SQL
+
+HYG_SCRATCH="$T/hyg_scratch"
+HYG_STALE="$HYG_SCRATCH/lung-run.stale"
+HYG_CLAIMED="$HYG_SCRATCH/lung-run.claimed"
+mkdir -p "$HYG_STALE" "$HYG_CLAIMED"
+
+HYG_REPO="$T/hyg_repo"
+HYG_WT="$T/hyg_wt_clean"
+git init -q "$HYG_REPO"
+git -C "$HYG_REPO" config user.email "test@example.com"
+git -C "$HYG_REPO" config user.name "Test"
+printf 'init\n' > "$HYG_REPO/README"
+git -C "$HYG_REPO" add README
+git -C "$HYG_REPO" commit -q -m "init"
+git -C "$HYG_REPO" worktree add -q -b agent/hyg-done "$HYG_WT"
+
+HYG_AT=$(( $(date +%s) + 120 ))
+
+# 8a. Shadow mode on hygiene_wake: writes steward_shadow_proposals, leaves scratch & worktree untouched on disk
+jq -cn   --arg pid "$PROJ_ID"   --arg tid "$TENANT"   --arg sroot "$HYG_SCRATCH"   --arg sclaimed "$HYG_CLAIMED"   --arg wt "$HYG_WT"   --argjson at "$HYG_AT" '{
+  kind: "hygiene_wake",
+  wake_id: "w-hyg-shadow-1",
+  steward: "steward_proj",
+  project_id: $pid,
+  tenant_id: $tid,
+  host_id: "host-hyg-1",
+  trigger_kind: "scheduled_slot",
+  period: 3600,
+  slot: 1,
+  at_sec: $at,
+  scratch_root: $sroot,
+  scratch_grace_s: 60,
+  claimed_scratch: [$sclaimed],
+  worktrees: [{
+    path: $wt,
+    branch: "agent/hyg-done",
+    merged_into_main: true,
+    has_uncommitted_changes: false,
+    has_active_worker: false,
+    safe_path: true
+  }]
+}' > "$T/wake_hyg_shadow.json"
+rc=0; runs --shadow --wake-file "$T/wake_hyg_shadow.json" || rc=$?
+hyg_sh_cnt=$(docker exec "$ID" psql -U postgres -d postgres -qtAc "select count(*) from lung.steward_shadow_proposals where project_id = '$PROJ_ID' and wake_id = 'w-hyg-shadow-1' and queue_facts->>'hygiene_wake' = 'true' and proposed_action->>'effect' = 'log_dry_run';")
+[ "$rc" = 0 ] && jq -e '.mode == "shadow" and .kind == "hygiene_wake" and .duplicate == false and .dry_runs == 1 and .scratch_removed == 0 and .worktrees_pruned == 0' "$T/out" >/dev/null && [ "$hyg_sh_cnt" = "1" ] && [ -d "$HYG_STALE" ] && [ -d "$HYG_WT" ] && ran_case || fail "shadow hygiene_wake failed: rc=$rc sh=$hyg_sh_cnt out=$(cat "$T/out")"
+
+# 8b. Live mode on hygiene_wake: removes stale scratch, spares claimed scratch, prunes clean merged worktree, updates host_profiles.updated_at, writes steward_report
+jq -cn   --arg pid "$PROJ_ID"   --arg tid "$TENANT"   --arg sroot "$HYG_SCRATCH"   --arg sclaimed "$HYG_CLAIMED"   --arg wt "$HYG_WT"   --argjson at "$HYG_AT" '{
+  kind: "hygiene_wake",
+  wake_id: "w-hyg-live-1",
+  steward: "steward_proj",
+  project_id: $pid,
+  tenant_id: $tid,
+  host_id: "host-hyg-1",
+  trigger_kind: "scheduled_slot",
+  period: 3600,
+  slot: 2,
+  at_sec: $at,
+  scratch_root: $sroot,
+  scratch_grace_s: 60,
+  claimed_scratch: [$sclaimed],
+  worktrees: [{
+    path: $wt,
+    branch: "agent/hyg-done",
+    merged_into_main: true,
+    has_uncommitted_changes: false,
+    has_active_worker: false,
+    safe_path: true
+  }]
+}' > "$T/wake_hyg_live.json"
+rc=0; runs --wake-file "$T/wake_hyg_live.json" || rc=$?
+hyg_ts_ok=$(docker exec "$ID" psql -U postgres -d postgres -qtAc "select (updated_at > '2021-01-01T00:00:00Z'::timestamptz)::text from lung.host_profiles where host_id = 'host-hyg-1';")
+hyg_rep_cnt=$(docker exec "$ID" psql -U postgres -d postgres -qtAc "select count(*) from lung.steward_reports where project_id = '$PROJ_ID' and report_body->>'wake_id' = 'w-hyg-live-1' and report_body->>'kind' = 'hygiene_wake';")
+[ "$rc" = 0 ] && jq -e '.mode == "live" and .kind == "hygiene_wake" and .duplicate == false and .scratch_removed == 1 and .worktrees_pruned == 1 and .timestamps_updated == 1 and .asks_written == 0' "$T/out" >/dev/null && [ ! -d "$HYG_STALE" ] && [ -d "$HYG_CLAIMED" ] && [ ! -d "$HYG_WT" ] && [ "$hyg_ts_ok" = "true" ] && [ "$hyg_rep_cnt" = "1" ] && ran_case || fail "live hygiene_wake failed: rc=$rc ts=$hyg_ts_ok rep=$hyg_rep_cnt out=$(cat "$T/out")"
+
+# 8c. Duplicate hygiene_wake idempotency
+rc=0; runs --wake-file "$T/wake_hyg_live.json" || rc=$?
+[ "$rc" = 0 ] && jq -e '.duplicate == true and .scratch_removed == 0 and .worktrees_pruned == 0 and .timestamps_updated == 0' "$T/out" >/dev/null && ran_case || fail "duplicate hygiene_wake not idempotent: rc=$rc out=$(cat "$T/out")"
+
+# 8d. Live hygiene_wake with includes_credential_action=true persists floor_credential ask with 0 mutations
+jq -cn --arg pid "$PROJ_ID" --arg tid "$TENANT" --argjson at "$HYG_AT" '{
+  kind: "hygiene_wake",
+  wake_id: "w-hyg-cred-1",
+  steward: "steward_proj",
+  project_id: $pid,
+  tenant_id: $tid,
+  host_id: "host-hyg-1",
+  trigger_kind: "retired_repo",
+  repo_id: "repo-old",
+  at_sec: $at,
+  includes_credential_action: true
+}' > "$T/wake_hyg_cred.json"
+rc=0; runs --wake-file "$T/wake_hyg_cred.json" || rc=$?
+hyg_ask_cnt=$(docker exec "$ID" psql -U postgres -d postgres -qtAc "select count(*) from lung.asks where project_id = '$PROJ_ID' and reason_code = 'floor_credential' and floored = true and status = 'open';")
+[ "$rc" = 0 ] && jq -e '.mode == "live" and .kind == "hygiene_wake" and .duplicate == false and .asks_written == 1 and .scratch_removed == 0 and .worktrees_pruned == 0 and .timestamps_updated == 0' "$T/out" >/dev/null && [ "$hyg_ask_cnt" = "2" ] && ran_case || fail "hygiene_wake floor_credential failed: rc=$rc asks=$hyg_ask_cnt out=$(cat "$T/out")"
+
 ran_done test_steward_wakes_wire

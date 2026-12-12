@@ -289,6 +289,64 @@ def selfTest : IO UInt32 := do
         let writes ← if ← (d / "writes.log").pathExists then IO.FS.readFile (d / "writes.log") else pure ""
         unless hasSub writes "status = 'archived'" do note s!"deactivate SQL missing: {writes}"
 
+    -- 7. Live prod onboard & prod deactivate escalate to askOwner with zero DB mutations
+    withFakePsql "[]" 0 fun c d => do
+      let migAddDir := dir / "migs_add"
+      IO.FS.createDirAll migAddDir
+      IO.FS.writeFile (migAddDir / "0001_init.json") m1Body
+      let inpOnb ← loadOnboardInputs c .live askCtx [] (dir / "service.json") (some migAddDir) (isProd := true)
+      let asksR ← IO.mkRef ([] : List LungSpec.StewardAskPersist.AskPersistRow)
+      let ports := defaultPorts c (writeAsk := fun r => do asksR.modify (· ++ [r]); pure (.ok ()))
+      let (_, resOnb) ← runWake ports (sampleWake .onboard) inpOnb
+      match resOnb with
+      | .error e => note s!"prod onboard runWake failed: {e}"
+      | .ok () =>
+        let asks ← asksR.get
+        unless asks.length == 1 && asks.head?.map (·.reasonCode) == some "prod_onboard" do
+          note s!"expected 1 prod_onboard ask, got {repr asks}"
+      let inpDeact ← loadOnboardInputs c .live askCtx [] (dir / "service.json") none (isProd := true)
+      let (_, resDeact) ← runWake ports (sampleWake .deactivate) inpDeact
+      match resDeact with
+      | .error e => note s!"prod deactivate runWake failed: {e}"
+      | .ok () =>
+        let asks ← asksR.get
+        unless asks.length == 2 && asks.getLast?.map (·.reasonCode) == some "deactivate_prod" do
+          note s!"expected deactivate_prod ask, got {repr asks}"
+      if ← (d / "writes.log").pathExists then note "prod onboard/deactivate wrote SQL to DB"
+
+    -- 8. DB unreachable preflight failure & wake JSON roundtrip fail closed with zero DB mutations
+    withFakePsql "[]" 2 fun c d => do
+      let migAddDir := dir / "migs_add"
+      let inp ← loadOnboardInputs c .live askCtx [] (dir / "service.json") (some migAddDir)
+      if inp.preflightOk then note "expected preflightOk = false when psql exits 2"
+      let ports := defaultPorts c
+      let wake := sampleWake .onboard
+      unless decodeWake? (encodeWake wake) == some wake && isOnboardWake (encodeWake wake) do
+        note "OnboardWake encodeWake/decodeWake? roundtrip failed"
+      let (_, res) ← runWake ports wake inp
+      match res with
+      | .error e =>
+        unless hasSub e "database unreachable" do note s!"expected database unreachable refusal, got: {e}"
+        if ← (d / "writes.log").pathExists then note "db-unreachable refusal wrote SQL to DB"
+      | .ok () => note "expected db-unreachable preflight to fail closed"
+
+    -- 9. Duplicate open ask in existingAsks deduplicates cleanly without writing asks or DB mutations
+    withFakePsql "[]" 0 fun c d => do
+      let wake := sampleWake .onboard
+      let tkey := provisioningThreadKey askCtx.projectId wake.projectSlug wake.wakeId
+      let existing : List LungSpec.StewardAskPersist.ExistingAsk :=
+        [{ askId := "existing-1", threadKey := tkey, status := .open }]
+      let inp ← loadOnboardInputs c .live askCtx existing (dir / "service.json") none (requiresProvisioning := true)
+      let asksR ← IO.mkRef ([] : List LungSpec.StewardAskPersist.AskPersistRow)
+      let ports := defaultPorts c (writeAsk := fun r => do asksR.modify (· ++ [r]); pure (.ok ()))
+      let (effs, res) ← runWake ports wake inp
+      match res with
+      | .error e => note s!"dedup runWake failed: {e}"
+      | .ok () =>
+        unless effs.isEmpty && (← asksR.get).isEmpty do
+          note s!"expected deduplicated empty effects/asks, got effs={repr effs}"
+        if ← (d / "writes.log").pathExists then note "dedup runWake wrote SQL to DB"
+
   let bad ← badR.get
   IO.println s!"onboard-port: {if bad == 0 then "ok" else s!"{bad} FAILED"}"
   pure (if bad == 0 then 0 else 1)
