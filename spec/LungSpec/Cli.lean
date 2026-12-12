@@ -54,7 +54,7 @@ def AuthVerb.word : AuthVerb → String
   | .login => "login" | .importPi => "import-pi" | .status => "status"
 
 /-- The commands that refuse a line they do not understand, each with its own usage text. -/
-inductive Usage | stop | auth | judge | route | chat | acp
+inductive Usage | stop | auth | judge | route | chat | acp | messageFile
   deriving DecidableEq
 
 /-- **The names the question table has a row for**: `Questions.setNames`, the table's own list (`setNames_eq`), so the usage
@@ -88,6 +88,7 @@ def Usage.text : Usage → String
   | .route => "usage: lung-agent route ITEM-JSON-FILE"
   | .chat => "usage: lung-agent chat-events JOURNAL [--after N]"
   | .acp => "usage: lung-agent --acp [--continue JOURNAL]"
+  | .messageFile => "usage: lung-agent [chat] --message-file PATH|-"
 
 /-- **`judge`'s refusal lists the table's sets and only them**: the `SET:` words are `setNames`, which is `Questions.set`'s
 rows (`verb_mem_iff`), so the usage text has no second copy of the table to fall out of step. -/
@@ -103,6 +104,7 @@ theorem usage_exit (u : Usage) : u.exit = 2 := rfl
 
 inductive Command
   | run (prompt : String)
+  | runFile (file : String)
   | recover (path : String)
   | models
   | limits
@@ -130,7 +132,7 @@ inductive Command
 
 /-- The words that open a command; any other first word is the prompt of a run. -/
 def verbs : List String :=
-  ["--recover", "models", "limits", "verify-journal", "usage", "outcome", "round-end", "chat-events", "review", "close", "--continue", "judge", "route", "ls", "retire", "stop", "stop-all", "watch", "auth", "--acp", "--version"]
+  ["--recover", "models", "limits", "verify-journal", "usage", "outcome", "round-end", "chat-events", "review", "close", "--continue", "--message-file", "judge", "route", "ls", "retire", "stop", "stop-all", "watch", "auth", "--acp", "--version"]
 
 def parseAuth (r : List String) : Command :=
   match r.getD 0 "" with
@@ -192,6 +194,7 @@ def parseVerb (w : String) (r : List String) : Command :=
   | "review" => .review (r.getD 0 defaultJournal)
   | "close" => parseClose r
   | "--continue" => parseContinue r
+  | "--message-file" => match r with | f :: _ => .runFile f | [] => .usage .messageFile
   | "judge" => match r with | set :: f :: _ => .judge set f | _ => .usage .judge
   | "route" => match r with | f :: _ => .routeCommand f | [] => .usage .route
   | "ls" => .ls
@@ -433,6 +436,7 @@ def parse : List String → Command
 
 def Command.render : Command → List String
   | .run p => [p]
+  | .runFile f => ["--message-file", f]
   | .recover p => ["--recover", p]
   | .models => ["models"]
   | .limits => ["limits"]
@@ -463,6 +467,7 @@ def Command.render : Command → List String
   | .usage .route => ["route"]
   | .usage .chat => ["chat-events", "a", "b", "c"]
   | .usage .acp => ["--acp", "--bad"]
+  | .usage .messageFile => ["--message-file"]
 
 /-- The commands whose rendering is read back as themselves: a run whose prompt is not a verb (it would be read as that verb). Every other command is canonical as it stands. -/
 def Command.Canonical : Command → Prop
@@ -479,6 +484,7 @@ theorem parse_render (c : Command) (h : c.Canonical) : parse c.render = c := by
     simp only [Command.Canonical, verbs] at h
     simp only [Command.render, parse, parseVerb]
     split <;> simp_all
+  | runFile f => rfl
   | recover p => rfl
   | models => rfl
   | limits => rfl
@@ -517,5 +523,9 @@ example : parse (Command.acp none).render = .acp none := parse_render _ trivial
 example : parse (Command.acp (some "session.journal")).render = .acp (some "session.journal") :=
   parse_render _ trivial
 example : parse (Command.usage .acp).render = .usage .acp := parse_render _ trivial
+
+example : parse ["--message-file", "/tmp/prompt.txt"] = .runFile "/tmp/prompt.txt" := rfl
+example : parse ["--message-file", "-"] = .runFile "-" := rfl
+example : parse ["--message-file"] = .usage .messageFile := rfl
 
 end LungSpec.Cli

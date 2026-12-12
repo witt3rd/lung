@@ -85,7 +85,8 @@ theorem stopAllBelow_none (home : String) : stopAllBelow none home = home := rfl
 example : stopAllBelow (some "d") "h" = "d" ∧ stopAllBelow none "h" = "h" := ⟨rfl, rfl⟩
 
 /-- What the plan is given of the world: the profile variable and `HOME`. -/
-def ctxOf (profile home : Option String) : CliPlan.Ctx := { profile := profile, home := home }
+def ctxOf (profile home : Option String) (piAuthOverride : Option String := none) : CliPlan.Ctx :=
+  { profile := profile, home := home, piAuthOverride := piAuthOverride }
 
 example : (ctxOf (some "p") none).profile = some "p" := rfl
 
@@ -560,11 +561,17 @@ def runH {m : Type → Type} [Monad m] {Wiring Jr Vars Setup Env ReportRef : Typ
   let (reviewerFlag, args) := Cli.stripReviewer args
   let (crashAfter, args) := Cli.stripTestCrashAfter args
   let requireSig := !noSig
-  let p := CliPlan.plan (ctxOf (← h.getEnv Policy.profileVar) (← h.getEnv "HOME")) (Cli.parse args)
+  let p := CliPlan.plan (ctxOf (← h.getEnv Policy.profileVar) (← h.getEnv "HOME") (← h.getEnv "LUNG_PI_AUTH")) (Cli.parse args)
   if let some path := p.recover then
     return ← recoverH h path requireSig sessionFlag chatFlag noOrient noSkills reviewerFlag fmt
   if let some prompt := p.prompt then
     return ← runPromptH h prompt requireSig sessionFlag chatFlag noOrient noSkills crashAfter reviewerFlag cacheArg fmt
+  if let some file := p.promptFile then
+    match ← h.readWhole file with
+    | some prompt =>
+      return ← runPromptH h prompt requireSig sessionFlag chatFlag noOrient noSkills crashAfter reviewerFlag cacheArg fmt
+    | none =>
+      return ← emitM h.println h.eprintln (contUnreadable file)
   let mut out := p.said
   if let some kinds := p.models then
     for k in kinds do
@@ -1564,8 +1571,13 @@ theorem continueFileM_none {m : Type → Type} [Monad m] [LawfulMonad m]
 /-- Read a file whole in `IO`, returning `none` if reading fails. -/
 def ioReadWhole (file : String) : IO (Option String) := do
   try
-    let t ← IO.FS.readFile file
-    return some t
+    if file == "-" then
+      let stdin ← IO.getStdin
+      let t ← stdin.readToEnd
+      return some t
+    else
+      let t ← IO.FS.readFile file
+      return some t
   catch _ => return none
 
 /-- Resolve the API key in `IO` via `apiKeyM` and `ioReadWhole`. -/
@@ -1797,7 +1809,7 @@ theorem ioUnfailing_eq (act : IO Unit) :
     ioUnfailing act = unfailingM (ε := IO.Error) IO.eprintln act := rfl
 
 theorem ioReadWhole_eq (file : String) :
-    ioReadWhole file = (do try let t ← IO.FS.readFile file; return some t catch _ => return none) := rfl
+    ioReadWhole file = (do try if file == "-" then let stdin ← IO.getStdin; let t ← stdin.readToEnd; return some t else let t ← IO.FS.readFile file; return some t catch _ => return none) := rfl
 
 theorem ioApiKey_eq :
     ioApiKey = apiKeyM (fun k => (IO.getEnv k : IO (Option String))) ioReadWhole := rfl

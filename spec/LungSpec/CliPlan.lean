@@ -45,6 +45,7 @@ structure Plan where
   said : Output := {}
   recover    : Option String := none
   prompt     : Option String := none
+  promptFile : Option String := none
   models     : Option (List Policy.Kind) := none
   limits     : Option Unit := none
   verify     : Option String := none
@@ -71,7 +72,7 @@ structure Plan where
 
 /-- How many effects the plan asks for. -/
 def Plan.asks (p : Plan) : Nat :=
-  p.recover.isSome.toNat + p.prompt.isSome.toNat + p.models.isSome.toNat + p.limits.isSome.toNat + p.verify.isSome.toNat + p.numbers.isSome.toNat + p.outcome.isSome.toNat + p.roundEnd.isSome.toNat + p.chatEvents.isSome.toNat + p.review.isSome.toNat + p.judge.isSome.toNat + p.route.isSome.toNat + p.ls.isSome.toNat +
+  p.recover.isSome.toNat + p.prompt.isSome.toNat + p.promptFile.isSome.toNat + p.models.isSome.toNat + p.limits.isSome.toNat + p.verify.isSome.toNat + p.numbers.isSome.toNat + p.outcome.isSome.toNat + p.roundEnd.isSome.toNat + p.chatEvents.isSome.toNat + p.review.isSome.toNat + p.judge.isSome.toNat + p.route.isSome.toNat + p.ls.isSome.toNat +
   p.retire.isSome.toNat + p.stop.isSome.toNat + p.stopAll.isSome.toNat + p.watch.isSome.toNat + p.login.isSome.toNat + p.importPi.isSome.toNat + p.authStatus.isSome.toNat +
   p.close.isSome.toNat + p.closeOf.isSome.toNat + p.cont.isSome.toNat + p.contFile.isSome.toNat +
   p.acp.isSome.toNat
@@ -215,15 +216,27 @@ def authStatusSay (prof : String) : Option String → Output
 structure Ctx where
   profile : Option String
   home : Option String
+  piAuthOverride : Option String := none
 
 def Ctx.prof (x : Ctx) : String := x.profile.getD defaultProfile
 
-/-- The store of pi's login, read-only: under the home directory (the working directory when there is none). -/
-def Ctx.piAuth (x : Ctx) : String := x.home.getD "." ++ "/.pi/agent/auth.json"
+/-- The store of pi's login, read-only: `LUNG_PI_AUTH` when non-empty, else `$HOME/.pi/agent/auth.json`. -/
+def Ctx.piAuth (x : Ctx) : String :=
+  match x.piAuthOverride with
+  | some p => if p.isEmpty then x.home.getD "." ++ "/.pi/agent/auth.json" else p
+  | none => x.home.getD "." ++ "/.pi/agent/auth.json"
+
+theorem Ctx.piAuth_override (prof home : Option String) (p : String) (hne : p.isEmpty = false) :
+    Ctx.piAuth { profile := prof, home := home, piAuthOverride := some p } = p := by
+  simp [Ctx.piAuth, hne]
+
+example : Ctx.piAuth { profile := none, home := some "/home/u", piAuthOverride := some "/custom/auth.json" } = "/custom/auth.json" := rfl
+example : Ctx.piAuth { profile := none, home := some "/home/u", piAuthOverride := none } = "/home/u/.pi/agent/auth.json" := rfl
 
 /-- **The plan of a command.** -/
 def plan (x : Ctx) : Command → Plan
   | .run p => { prompt := some p }
+  | .runFile f => { promptFile := some f }
   | .recover p => { recover := some p }
   | .models => { models := some modelKinds }
   | .limits => { limits := some () }
