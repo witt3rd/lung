@@ -1,0 +1,99 @@
+{
+  "initiative_id": "8228f8a5-4ad1-4a02-8f2b-db54ec691e20",
+  "initiative_slug": "I-27",
+  "assessment": {
+    "current_state": "On main (42e46dd): constructive/computable cleanup is 100% complete (0 Classical.* or unnecessary noncomputable in spec/LungSpec/); StewardRun/{Sql,Deadlock,PlanWaveTypes,PlanWave,RedMainCodecs,RedMain}.lean are extracted and wired into StewardRun.lean (now 5463 LOC, down from 6481); StewardRun/Allowance.lean (Duty 11, 687 LOC) was just extracted but is not yet wired into StewardRun.lean; Duty 5 (HostRoll, ~110 LOC + theorems), Duty 8 (Onboard, ~140 LOC + theorems), Duty 10 (Hygiene, ~170 LOC + theorems), and Duty 12 (BlockedDigest, ~80 LOC + theorems) remain inline in StewardRun.lean; 23/347 spec/LungSpec modules have line-1 module hygiene; and 67 spec modules with >=10 theorems (including Outcome 80, SessionRound 87, Session 75, Flow 70, Route 66, ReviewTool 66, BlockDigest 61, Provenance 50, StewardWakes 15, StewardRedMain 17) still have 0 non-vacuity witnesses.",
+    "rationale": "Advance Goal P1 and the remaining I-27 audit pillars via a wide 9-item parallelizable DAG (8 disjoint root items, 1 depth-1 wiring item, max depth 2) across 3 disjoint-file deliverables: (1) complete StewardRun modularization by extracting Duty 5 (HostRoll), Duty 8 (Onboard), and Duty 10 (Hygiene) into cohesive StewardRun/{HostRoll,Onboard,Hygiene}.lean submodules and wiring StewardRun/Allowance.lean into StewardRun.lean (deleting Duty 11 duplicates); (2) adopt Lean 4.36.0 line-1 module hygiene (@[expose] public section + #min_imports) on StewardWakes, StewardRedMain, StewardPlan, StewardOnboardWake, and StewardHygieneWake (which also unblocks line-1 module opt-in for StewardRun submodules); (3) add concrete decide/simp non-vacuity witnesses and line-1 module hygiene to the highest-theorem-count unwitnessed specs (Outcome 80, SessionRound 87, Session 75, Flow 70, Provenance 50, BlockDigest 61).",
+    "priorities": "P0: (1) Extract StewardRun/{HostRoll,Onboard,Hygiene}.lean and wire StewardRun/Allowance.lean into StewardRun.lean; (2) Line-1 module hygiene + non-vacuity witnesses on core steward specs (StewardWakes, StewardRedMain, StewardPlan, StewardOnboardWake, StewardHygieneWake). P1: (3) Concrete non-vacuity witnesses + line-1 module hygiene on top unwitnessed specs (Outcome, SessionRound, Session, Flow, Provenance, BlockDigest).",
+    "risks": "StewardRun/{HostRoll,Onboard,Hygiene}.lean must not import StewardRun.lean (use minimal port slices like AllowancePorts or import only StewardRun.{Sql,PlanWaveTypes} + Wake specs) to avoid import cycles before downstream wiring; wiring Allowance.lean into StewardRun.lean must preserve all symbols in LungSpec.StewardRun for Steward.lean and theorems; line-1 module hygiene on Steward*Wake specs must keep @[expose] public section around exported declarations so downstream decide/rfl witnesses still reduce; all 9 items touch strictly disjoint files and must pass lake build with zero warnings and Tier 1."
+  },
+  "items": [
+    {
+      "slug": "i27-stewardrun-split-hostroll",
+      "title": "Extract Duty 5 (HostRoll decoders, HostRollStats, performHostRollActions, runHostRollWake, and duplicate witness) into spec/LungSpec/StewardRun/HostRoll.lean",
+      "files": [
+        "spec/LungSpec/StewardRun/HostRoll.lean"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i27-stewardrun-split-onboard",
+      "title": "Extract Duty 8 (Onboard effect encoder, OnboardWakeStats, performOnboardEffects, runOnboardWake, and duplicate witness) into spec/LungSpec/StewardRun/Onboard.lean",
+      "files": [
+        "spec/LungSpec/StewardRun/Onboard.lean"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i27-stewardrun-split-hygiene",
+      "title": "Extract Duty 10 (Hygiene decoders, encodeHygieneEffect, HygieneWakeStats, performHygieneEffects, runHygieneWake, and duplicate witness) into spec/LungSpec/StewardRun/Hygiene.lean",
+      "files": [
+        "spec/LungSpec/StewardRun/Hygiene.lean"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i27-stewardrun-wire-allowance",
+      "title": "Wire StewardRun/Allowance.lean into StewardRun.lean (via toAllowancePorts adapter) and delete duplicated Duty 11 definitions/theorems",
+      "files": [
+        "spec/LungSpec/StewardRun.lean"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i27-hygiene-witness-stewardwakes-redmain",
+      "title": "Adopt Lean 4.36.0 line-1 module hygiene (#min_imports, @[expose] public section) and add concrete non-vacuity witnesses to StewardWakes.lean and StewardRedMain.lean",
+      "files": [
+        "spec/LungSpec/StewardWakes.lean",
+        "spec/LungSpec/StewardRedMain.lean"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i27-hygiene-witness-steward-wake-specs",
+      "title": "Adopt line-1 module hygiene and add concrete non-vacuity witnesses to StewardPlan.lean, StewardOnboardWake.lean, and StewardHygieneWake.lean",
+      "files": [
+        "spec/LungSpec/StewardPlan.lean",
+        "spec/LungSpec/StewardOnboardWake.lean",
+        "spec/LungSpec/StewardHygieneWake.lean"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i27-nonvacuity-outcome-provenance",
+      "title": "Add concrete non-vacuity witnesses and line-1 module hygiene to Outcome.lean (80 theorems) and Provenance.lean (50 theorems)",
+      "files": [
+        "spec/LungSpec/Outcome.lean",
+        "spec/LungSpec/Provenance.lean"
+      ],
+      "deps": [],
+      "priority": 1
+    },
+    {
+      "slug": "i27-nonvacuity-session-round",
+      "title": "Add concrete non-vacuity witnesses and line-1 module hygiene to SessionRound.lean (87 theorems) and Session.lean (75 theorems)",
+      "files": [
+        "spec/LungSpec/SessionRound.lean",
+        "spec/LungSpec/Session.lean"
+      ],
+      "deps": [],
+      "priority": 1
+    },
+    {
+      "slug": "i27-nonvacuity-flow-blockdigest",
+      "title": "Add concrete non-vacuity witnesses and line-1 module hygiene to Flow.lean (70 theorems) and BlockDigest.lean (61 theorems)",
+      "files": [
+        "spec/LungSpec/Flow.lean",
+        "spec/LungSpec/BlockDigest.lean"
+      ],
+      "deps": [],
+      "priority": 1
+    }
+  ]
+}
