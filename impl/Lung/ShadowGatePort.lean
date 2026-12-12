@@ -3,7 +3,7 @@ import LungSpec.ShadowGate
 import LungSpec.QueueCli
 import Lung.PoolQueue
 
-/-! # Lung.ShadowGatePort: thin Postgres/pgmq I/O port for `ShadowGate.SelfTriggerMessage` delivery (I-20), **unwired**
+/-! # Lung.ShadowGatePort: thin Postgres/pgmq I/O port for `ShadowGate.SelfTriggerMessage` delivery (I-20)
 
 Thin I/O boundary over `Lung.PoolQueue.Conn` (`psql` subprocess) delivering
 `LungSpec.ShadowGate.SelfTriggerMessage` payloads to a `pgmq` inbox via `lung.send`:
@@ -17,8 +17,8 @@ Thin I/O boundary over `Lung.PoolQueue.Conn` (`psql` subprocess) delivering
   `sendTrigger?`.
 * `selfTest`: offline conformance suite against a fake `psql` boundary script.
 
-Unwired (`PoolQueue.lean`, `Steward.lean`, and `Lung.lean` do not import this module yet; wiring
-follows in a later wave per decision 0081). Decides nothing: all gate evaluation, futility
+Wired into `Lung.Steward.ports` (`sendShadowTrigger`) and `Lung.PoolQueue.runStewardReport`
+(via `LungSpec.ShadowGate.sendTriggerM`). Decides nothing: all gate evaluation, futility
 detection, card construction, and JSON encoding live in `LungSpec.ShadowGate`.
 -/
 

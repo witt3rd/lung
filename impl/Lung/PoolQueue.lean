@@ -255,12 +255,13 @@ def runStewardReport (c : Conn) (projOpt : Option String) : IO UInt32 := do
         let baseJ := LungSpec.StewardAgreement.reportJson obs (some gateArgs.cfg.policy)
         let deliv ← match LungSpec.QueueCli.nonEmpty gateArgs.targetInbox, trig? with
           | some inbox, some msg =>
-            match ← send c inbox msg.idempotencyKey msg.toJson.compress 0 with
+            match ← LungSpec.ShadowGate.sendTriggerM (run c) inbox msg 0 with
             | .error e =>
               ports.errLine e.message
               return e.exit.toUInt32
-            | .ok (some msgId) => pure (.enqueued msgId)
-            | .ok none => pure .deduplicated
+            | .ok .skipped => pure .skipped
+            | .ok (.enqueued msgId) => pure (.enqueued msgId)
+            | .ok .deduplicated => pure .deduplicated
           | _, _ => pure .skipped
         let shadowGateJ := LungSpec.StewardRun.shadowGateReportWithDelivery gateJ deliv
         ports.out (baseJ.mergeObj (Json.mkObj [("shadow_gate", shadowGateJ)])).compress
