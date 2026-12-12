@@ -1,9 +1,13 @@
+module
+
 /-! # LungSpec.PlanState: the plan layer's typed state machine (decision 0080, `docs/studies/state-db/schema.md` §1 & §3), **unwired**
 
 Pure specification of the plan layer: `Goal`, `Initiative`, `Item`, `ItemDep`, `Ask`, `StewardCursor`, and `PlanState`;
 legal transitions of initiatives, asks, and item dependencies as a total `step` function with typed `Refusal`s;
 and proved invariants with non-vacuity witnesses. Nothing imports it; no `impl/` binds it; no SQL here.
 Generic: no project, host, person, or vendor is named. -/
+@[expose] public section
+
 namespace LungSpec.PlanState
 
 /-! ## Records (schema.md §1 & §3) -/
@@ -1032,3 +1036,5 @@ theorem witness_acyclic :
   exact path_nil hp
 
 end LungSpec.PlanState
+
+end
