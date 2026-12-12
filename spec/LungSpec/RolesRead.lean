@@ -66,9 +66,12 @@ example : sessionOn true false false true = true := by decide
 example : sessionOn true false true true = false := by decide
 example : sessionOn false false false true = false := by decide
 
-/-- The typed-outcome contract of a run: off for a reviewer, else on for a solo kit. -/
-def outcomesOf (reviewer hasMembers hasSandbox : Bool) : Bool :=
-  ReviewTool.outcomesOn reviewer (soloKit hasMembers hasSandbox)
+/-- The typed-outcome contract of a run: off when `replyEnds = true` (`lung-agent chat`) or for a reviewer, else on for a solo kit. -/
+def outcomesOf (reviewer hasMembers hasSandbox : Bool) (replyEnds : Bool := false) : Bool :=
+  !replyEnds && ReviewTool.outcomesOn reviewer (soloKit hasMembers hasSandbox)
+
+theorem outcomesOf_replyEnds (r m s : Bool) : outcomesOf r m s true = false := rfl
+example : outcomesOf false false true true = false := by decide
 
 theorem outcomesOf_reviewer (m s : Bool) : outcomesOf true m s = false := rfl
 
@@ -306,7 +309,7 @@ def buildEnvPlan {Port : Type}
     (parseData : String → Option LeanJson.Value) : BuildEnvPlan Port :=
   let session := sessionOn (sessionFlag || chatFlag) reviewer hasMembers hasSandbox
   let replyEnds := SessionRound.replyEndsS chatFlag session
-  let outcomes := outcomesOf reviewer hasMembers hasSandbox
+  let outcomes := outcomesOf reviewer hasMembers hasSandbox replyEnds
   let dbPorts := if ToolPorts.dbQueryEnabled dbQueryEnv then #[dbQueryPort] else #[]
   let gwPorts := if HostGw.hostGwEnabled hostGwUrlEnv hostGwTokenEnv then #[hostGwPort] else #[]
   let base0 := (setupPorts.push recallPort) ++ dbPorts ++ gwPorts ++ memPorts ++ mcpPorts
@@ -347,7 +350,8 @@ theorem buildEnvPlan_outcomes {Port : Type}
     (schemaOf : Port → LeanJson.Compat.Json)
     (parseData : String → Option LeanJson.Value) :
     (buildEnvPlan sessionFlag chatFlag reviewer hasMembers hasSandbox setupPorts recallPort dbQueryEnv dbQueryPort hostGwUrlEnv hostGwTokenEnv hostGwPort memPorts #[] reportPort finishPort schemaOf parseData).outcomes =
-      outcomesOf reviewer hasMembers hasSandbox := rfl
+      outcomesOf reviewer hasMembers hasSandbox
+        (SessionRound.replyEndsS chatFlag (sessionOn (sessionFlag || chatFlag) reviewer hasMembers hasSandbox)) := rfl
 
 theorem buildEnvPlan_base0_no_mem_no_db {Port : Type}
     (sessionFlag chatFlag reviewer hasMembers hasSandbox : Bool)
@@ -359,11 +363,11 @@ theorem buildEnvPlan_base0_no_mem_no_db {Port : Type}
   simp [buildEnvPlan, ToolPorts.dbQueryEnabled, HostGw.hostGwEnabled, HostGw.trimWs]
 
 theorem buildEnvPlan_toolCount_solo {Port : Type}
-    (sessionFlag chatFlag : Bool) (setupPort recallPort dbQueryPort hostGwPort reportPort finishPort : Port)
+    (sessionFlag : Bool) (setupPort recallPort dbQueryPort hostGwPort reportPort finishPort : Port)
     (schemaOf : Port → LeanJson.Compat.Json)
     (parseData : String → Option LeanJson.Value) :
-    (buildEnvPlan sessionFlag chatFlag false false true #[setupPort] recallPort none dbQueryPort none none hostGwPort #[] #[] reportPort finishPort schemaOf parseData).toolCount = 3 := by
-  simp [buildEnvPlan, ToolPorts.dbQueryEnabled, HostGw.hostGwEnabled, HostGw.trimWs, outcomesOf, ReviewTool.outcomesOn, soloKit, Outcome.enabled, ReviewTool.toolCountFor]
+    (buildEnvPlan sessionFlag false false false true #[setupPort] recallPort none dbQueryPort none none hostGwPort #[] #[] reportPort finishPort schemaOf parseData).toolCount = 3 := by
+  simp [buildEnvPlan, SessionRound.replyEndsS, SessionRound.replyEnds, ToolPorts.dbQueryEnabled, HostGw.hostGwEnabled, HostGw.trimWs, outcomesOf, ReviewTool.outcomesOn, soloKit, Outcome.enabled, ReviewTool.toolCountFor]
 
 theorem buildEnvPlan_reviewer_endSlot {Port : Type}
     (sessionFlag chatFlag : Bool) (setupPort recallPort dbQueryPort hostGwPort reportPort finishPort : Port)
@@ -384,7 +388,7 @@ theorem buildEnvPlan_toolDecls_size {Port : Type}
     (buildEnvPlan sessionFlag chatFlag reviewer hasMembers hasSandbox setupPorts recallPort dbQueryEnv dbQueryPort hostGwUrlEnv hostGwTokenEnv hostGwPort memPorts mcpPorts reportPort finishPort schemaOf parseData).toolDecls.length ≤
       (buildEnvPlan sessionFlag chatFlag reviewer hasMembers hasSandbox setupPorts recallPort dbQueryEnv dbQueryPort hostGwUrlEnv hostGwTokenEnv hostGwPort memPorts mcpPorts reportPort finishPort schemaOf parseData).toolPorts.size := by
   simp only [buildEnvPlan]
-  have h := WireRequest.toolList_length parseData ((ReviewTool.toolsFor reviewer (outcomesOf reviewer hasMembers hasSandbox) ((setupPorts.push recallPort ++ (if ToolPorts.dbQueryEnabled dbQueryEnv then #[dbQueryPort] else #[]) ++ (if HostGw.hostGwEnabled hostGwUrlEnv hostGwTokenEnv then #[hostGwPort] else #[]) ++ memPorts ++ mcpPorts).toList) reportPort finishPort).toArray.map schemaOf)
+  have h := WireRequest.toolList_length parseData ((ReviewTool.toolsFor reviewer (outcomesOf reviewer hasMembers hasSandbox (SessionRound.replyEndsS chatFlag (sessionOn (sessionFlag || chatFlag) reviewer hasMembers hasSandbox))) ((setupPorts.push recallPort ++ (if ToolPorts.dbQueryEnabled dbQueryEnv then #[dbQueryPort] else #[]) ++ (if HostGw.hostGwEnabled hostGwUrlEnv hostGwTokenEnv then #[hostGwPort] else #[]) ++ memPorts ++ mcpPorts).toList) reportPort finishPort).toArray.map schemaOf)
   simpa using h
 
 theorem buildEnvPlan_no_mcp_preserves {Port : Type}
@@ -408,7 +412,7 @@ example :
 
 example :
     let p := buildEnvPlan false true false false true #["py"] "recall" none "db" (some "http://127.0.0.1:8080") (some "tok") "gw" #[] #[] "report" "finish" (fun _ => LeanJson.Compat.Json.null) (fun _ => none)
-    p.session = true ∧ p.replyEnds = true ∧ p.toolCount = 4 := by
+    p.session = true ∧ p.replyEnds = true ∧ p.outcomes = false ∧ p.toolCount = 3 ∧ p.endSlot = 0 ∧ p.toolPorts = #["py", "recall", "gw"] := by
   decide
 
 /-- Parse `LUNG_MCP_SERVERS` fail-closed and invoke `discover` only when at least one server is configured. -/
