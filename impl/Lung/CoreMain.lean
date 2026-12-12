@@ -103,8 +103,18 @@ abbrev recallJudgedOutcome : LungSpec.MemoryWiring.JudgedRecallConfig → Nat �
   Lung.Memory.judgedOutcome
 
 /-- **The recall of a commission or a round** (`LungSpec.MemoryWiring.recallBlock`, slice 7; `LUNG_MEMORY=1`), with `memory.call` accounting. -/
-abbrev recallFront (env : Lung.Interp.Env) (w : Option LungSpec.MemoryWiring.Wiring) (m : LungSpec.MemoryPlan.Moment) (msg : String) (key : Nat) : IO (Option (SEvent × Option String)) :=
-  LungSpec.MemoryWiring.recallBlock (Lung.Memory.connectFor Lung.Memory.http w (journalNote env.journal)) (Lung.Interp.put env) IO.eprintln (journalNote env.journal) env.lim.admitCap w m msg key
+def recallFront (env : Lung.Interp.Env) (w : Option LungSpec.MemoryWiring.Wiring) (m : LungSpec.MemoryPlan.Moment) (msg : String) (key : Nat) : IO (Option (SEvent × Option String)) := do
+  let base ← LungSpec.MemoryWiring.recallBlock (Lung.Memory.connectFor Lung.Memory.http w (journalNote env.journal)) (Lung.Interp.put env) IO.eprintln (journalNote env.journal) env.lim.admitCap w m msg key
+  match base with
+  | none => pure none
+  | some blk =>
+    match ← Lung.Memory.ambientProbe Lung.Memory.http w m msg (journalNote env.journal) with
+    | none => pure (some blk)
+    | some ghostTxt =>
+      let merged := match blk.2 with
+        | some existing => existing ++ "\n" ++ ghostTxt
+        | none => ghostTxt
+      pure (LungSpec.MemoryWiring.front key (← Lung.Interp.put env merged))
 
 /-- Whether zero-disk doc hydration is active (`LUNG_MEMORY=1`, attached banks, and non-empty `static_docs` or `dynamic_docs`). -/
 def docHydrationActiveFront (w : Option LungSpec.MemoryWiring.Wiring) (get : String → IO (Option String)) : IO Bool := do
@@ -147,10 +157,14 @@ abbrev retainWith (w : Option LungSpec.MemoryWiring.Wiring) (ctx : Option (Strin
     w ctx es
 
 /-- **The retain at the end of a run**: guarded by `owesRetain`, under `unfailing`. -/
-abbrev retainFront (env : Lung.Interp.Env) (w : Option LungSpec.MemoryWiring.Wiring) (jpath : String) (ctx : Option (String × String)) (requireSig : Bool := true) : IO Unit :=
+def retainFront (env : Lung.Interp.Env) (w : Option LungSpec.MemoryWiring.Wiring) (jpath : String) (ctx : Option (String × String)) (requireSig : Bool := true) : IO Unit :=
   LungSpec.CoreMainRead.ioRetainFront Lung.Interp.onlyIf (LungSpec.MemoryRetain.owesRetain w)
     (fun p req => do pure (← Lung.Jnl.Journal.open (Lung.Jnl.fileLog p) (some p) (writer := false) (requireSig := req)).2)
-    (fun es hook => retainWith w ctx es (Lung.Interp.put env) (journalNote env.journal) hook)
+    (fun es hook => do
+      retainWith w ctx es (Lung.Interp.put env) (journalNote env.journal) hook
+      let sid := (← IO.getEnv LungSpec.MemoryRetain.runIdVar).getD jpath
+      let aid := (← IO.getEnv "LUNG_IDENTITY").getD sid
+      Lung.Memory.archiveEpochs Lung.Memory.http w aid sid jpath es (journalNote env.journal))
     env.persisted env.crashAfter Lung.Interp.die jpath requireSig
 
 /-- **The resend of a recovery of a finished run**: guarded by `resendOwed`, under `unfailing`. -/

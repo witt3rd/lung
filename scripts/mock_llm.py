@@ -110,9 +110,23 @@ class H(BaseHTTPRequestHandler):
                     "content": d.get("content", ""), "updated_at": d.get("updated_at", "2026-12-01"),
                     "author": d.get("author", ""), "reason": d.get("reason", ""),
                 })
-        op, banks = req.get("op", "?"), req.get("banks", [])
-        if not isinstance(banks, list): banks = []
-        if op in ("retain", "doc_get", "doc_put", "doc_list", "doc_history"): banks = [req.get("bank", "")]
+        path_op = {
+            "/lookup": "recall",
+            "/retain": "retain",
+            "/docs/get": "doc_get",
+            "/docs/put": "doc_put",
+            "/docs/list": "doc_list",
+            "/docs/history": "doc_history",
+            "/epochs/put": "epoch_put",
+            "/ghost-probe": "ghost_probe",
+        }
+        inferred = next((v for k, v in path_op.items() if self.path.endswith(k)), "?")
+        op = req.get("op", inferred)
+        if op == "recall" and self.path.endswith("/lookup") and "questions" in req and "task" not in req:
+            op = "search"
+        banks = req.get("banks", [])
+        if not isinstance(banks, list) or not banks:
+            banks = [req.get("bank", "")] if req.get("bank") else []
         open(LOG, "a").write(f"memory {op} {','.join(banks)}\n")
         status, out = 200, ""
         att = mem.get("retention", "attested")
@@ -121,17 +135,17 @@ class H(BaseHTTPRequestHandler):
         elif mode == "status": status, out = mem.get("status", 503), json.dumps({"error": "mock provider refusal"})
         elif mode == "garbage": out = "this is not json"
         elif any(b in mem.get("unknown_banks", []) for b in banks): out = json.dumps({"status": "unavailable", "reason": "scope", "detail": "unknown bank: " + next(b for b in banks if b in mem["unknown_banks"]), "retention": att})
-        elif op == "retain" and mem.get("refuse_duplicate_text") and any(b == req.get("bank", "") and s != req.get("source", "") and v["text"] == req.get("text", "") for (b, s), v in kept.items()):
+        elif op == "retain" and mem.get("refuse_duplicate_text") and any(b == req.get("bank", "") and s != req.get("source", "") and v["text"] == req.get("text", req.get("content", "")) for (b, s), v in kept.items()):
             status, out = 409, json.dumps({"error": "the same content is already stored under another source"})
         elif op == "retain":
             k = (req.get("bank", ""), req.get("source", ""))
             n = kept.setdefault(k, {"id": f"n{len(kept)}", "writes": 0, "text": ""})
-            n["writes"] += 1; n["text"] = req.get("text", "")
+            n["writes"] += 1; n["text"] = req.get("text", req.get("content", ""))
             open(LOG, "a").write(f"held {k[0]} {k[1]} {n['writes']}\n")
             if HELD: open(HELD, "w").write("".join(f"{b} {s} {v['writes']} {json.dumps(v['text'])}\n" for (b, s), v in kept.items()))
             out = json.dumps({"status": "retained", "id": n["id"], "retention": att})
         elif op == "doc_get":
-            b, p, ver = req.get("bank", ""), req.get("path", ""), req.get("version")
+            b, p, ver = req.get("bank", ""), req.get("path", req.get("source", "")), req.get("version", req.get("rev"))
             if mem.get("foreign"):
                 out = json.dumps({"status": "ok", "doc": {"bank": "b9", "path": p, "version": 1, "content": "foreign doc secret", "updated_at": "2026-12-01", "author": "foreign"}, "retention": att})
             else:
@@ -144,8 +158,8 @@ class H(BaseHTTPRequestHandler):
                 else:
                     out = json.dumps({"status": "not_found", "retention": att})
         elif op == "doc_put":
-            b, p, content = req.get("bank", ""), req.get("path", ""), req.get("content", "")
-            ev, author, reason = req.get("expected_version"), req.get("author", ""), req.get("reason", "")
+            b, p, content = req.get("bank", ""), req.get("path", req.get("source", "")), req.get("content", "")
+            ev, author, reason = req.get("expected_version", req.get("expected_rev")), req.get("author", ""), req.get("reason", req.get("message", ""))
             vs = docs_store.setdefault((b, p), [])
             cur_v = vs[-1]["version"] if vs else 0
             if ev is not None and ev != cur_v:
@@ -171,8 +185,12 @@ class H(BaseHTTPRequestHandler):
                         if latest.get("author"): m["author"] = latest["author"]
                         ms.append(m)
                 out = json.dumps({"status": "ok", "docs": ms, "retention": att})
+        elif op == "epoch_put":
+            out = json.dumps({"status": "ok", "epoch_id": f"{req.get('session_id', 's')}:{req.get('epoch_seq', 0)}"})
+        elif op == "ghost_probe":
+            out = json.dumps({"engine": req.get("engine", "A"), "visible_epoch_count": 0, "answers": [], "clues": [], "escalated": [], "citations": [], "degraded": False})
         elif op == "doc_history":
-            b, p = req.get("bank", ""), req.get("path", "")
+            b, p = req.get("bank", ""), req.get("path", req.get("source", ""))
             vs = []
             for d in docs_store.get((b, p), []):
                 v = {"version": d["version"], "updated_at": d["updated_at"]}
@@ -188,7 +206,7 @@ class H(BaseHTTPRequestHandler):
     def do_POST(self):
         n = int(self.headers.get("Content-Length", 0))
         raw = self.rfile.read(n).decode()
-        if "memory" in top and self.path.endswith("/memory"): return self.memory(raw)
+        if "memory" in top and any(self.path.endswith(sfx) for sfx in ("/memory", "/lookup", "/retain", "/docs/get", "/docs/put", "/docs/list", "/docs/history", "/epochs/put", "/ghost-probe")): return self.memory(raw)
         if BODIES:
             posts["n"] += 1; os.makedirs(BODIES, exist_ok=True); open(os.path.join(BODIES, f"{posts['n']}.json"), "w").write(raw)
         if ARRIVE: open(ARRIVE, "a").write("1\n")      # the request has ARRIVED (the reply is still to come): a test waits on this, not on a sleep

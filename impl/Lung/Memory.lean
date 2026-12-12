@@ -1,6 +1,7 @@
 import LungSpec.MemoryRun
 import LungSpec.MemoryWiring
 import LungSpec.MemoryTools
+import LungSpec.QueryableMemory
 import LungSpec.MemoryObs
 import LungSpec.MemoryRecallJudge
 import LungSpec.MemoryPromote
@@ -254,5 +255,53 @@ def resendDocWrites (tr : Transport) (w : Option MemoryWiring.Wiring)
         MemoryRetain.sendDocWrites post append IO.eprintln x.config pend
       catch e =>
         IO.eprintln s!"[memory] doc replay failed: {e}"
+
+
+
+/-! ## Queryable Memory: Write-time Skeletal Epochs (`/epochs/put`) & Ambient Pre-Turn Ghost Probe (`/ghost-probe`) -/
+
+/-- **`memory_probe`** tool port (`POST /ghost-probe`) when memory is on with attached banks. -/
+def probePortsOf (tr : Transport) (w : Option MemoryWiring.Wiring) (append : Entry → IO Unit) : Array Lung.Ports.ToolPort :=
+  match w with
+  | none => #[]
+  | some x =>
+    if !x.config.on || x.config.banks.isEmpty then #[]
+    else
+      let conn := connectObserved tr x.config.zdr x.config.banks append x.settings
+      #[ QueryableMemory.probePortM conn x.config append IO.eprintln ]
+
+/-- Archive orthogonal session epochs (`POST /epochs/put`) at the end of a run.
+    Best-effort & unfailing: never throws and never alters the run's outcome or exit code. -/
+def archiveEpochs (tr : Transport) (w : Option MemoryWiring.Wiring)
+    (agentId sessionId rawWireUri : String) (es : List Entry) (append : Entry → IO Unit) : IO Unit := do
+  match w with
+  | none => pure ()
+  | some x =>
+    match x.config.writeBank with
+    | none => pure ()
+    | some bank =>
+      if !x.config.on then pure ()
+      else
+        let reqs := QueryableMemory.epochPutRequestsOf bank agentId sessionId rawWireUri es
+        if reqs.isEmpty then pure ()
+        else
+          try
+            let post ← connectFor tr w append x.settings
+            for r in reqs do
+              let _ ← post r.toJson.compress
+          catch _ => pure ()
+
+/-- Pre-turn ambient Ghost Rehydration (`POST /ghost-probe`, Approach A).
+    Returns `some fencedClues` only when the provider replies with non-degraded, non-empty clues;
+    never throws and returns `none` on any failure or degraded response. -/
+def ambientProbe (tr : Transport) (w : Option MemoryWiring.Wiring)
+    (mo : MemoryPlan.Moment) (msg : String) (append : Entry → IO Unit) : IO (Option String) := do
+  match QueryableMemory.ambientProbeBank w mo msg with
+  | none => pure none
+  | some (x, bank) =>
+    try
+      let post ← connectFor tr w append x.settings
+      QueryableMemory.ambientProbeCall post bank msg
+    catch _ => pure none
 
 end Lung.Memory

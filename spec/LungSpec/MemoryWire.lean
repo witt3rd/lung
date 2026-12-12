@@ -2759,7 +2759,13 @@ def nativeMemoryCall (url body : String) : String × String × String × String 
         (match str j "bank" with | some b => [("bank", .str b)] | none => []) ++
         (match str j "path" with | some p => [("source", .str p)] | none => [])
       (op, bank, base ++ "/docs/history", (Json.mkObj fs).compress)
-    | "search" | "recall" =>
+    | "recall" =>
+      let t := (str j "task").getD ((str j "query").getD "")
+      let fs : List (String × Json) :=
+        (if bank != "" then [("bank", .str bank)] else []) ++
+        [("task", Json.mkObj [("title", .str t), ("ask", .str t)])]
+      (op, bank, base ++ "/lookup", (Json.mkObj fs).compress)
+    | "search" =>
       let q := (str j "query").getD ((str j "task").getD "")
       let fs : List (String × Json) :=
         (if bank != "" then [("bank", .str bank)] else []) ++
@@ -2767,13 +2773,29 @@ def nativeMemoryCall (url body : String) : String × String × String × String 
         (match (optNat j "k").join with | some n => [("limit", (n : Json))] | none => [])
       (op, bank, base ++ "/lookup", (Json.mkObj fs).compress)
     | "retain" =>
-      let source := (str j "key").getD ((str j "idempotency_key").getD "note")
+      let source := (str j "source").getD ((str j "key").getD ((str j "idempotency_key").getD "note"))
       let content := (str j "text").getD ""
       let fs : List (String × Json) :=
         (if bank != "" then [("bank", .str bank)] else []) ++
         [("source", .str source), ("content", .str content), ("create", Json.bool true)] ++
         (match j.getObjVal? "tags" with | .ok t@(.arr _) => [("tags", t)] | _ => [])
       (op, bank, base ++ "/retain", (Json.mkObj fs).compress)
+    | "epoch_put" =>
+      let fs : List (String × Json) :=
+        (match str j "bank" with | some b => [("bank", .str b)] | none => []) ++
+        (match str j "agent_id" with | some a => [("agent_id", .str a)] | none => []) ++
+        (match str j "session_id" with | some s => [("session_id", .str s)] | none => []) ++
+        (match (optNat j "epoch_seq").join with | some n => [("epoch_seq", (n : Json))] | none => [("epoch_seq", (0 : Json))]) ++
+        (match (optStr j "raw_wire_uri").join with | some u => [("raw_wire_uri", .str u)] | none => []) ++
+        (match j.getObjVal? "turns" with | .ok t@(.arr _) => [("turns", t)] | _ => [("turns", Json.arr #[])])
+      (op, bank, base ++ "/epochs/put", (Json.mkObj fs).compress)
+    | "ghost_probe" =>
+      let fs : List (String × Json) :=
+        (match str j "bank" with | some b => [("bank", .str b)] | none => []) ++
+        (match str j "query" with | some q => [("query", .str q)] | none => []) ++
+        (match (optStr j "engine").join with | some e => [("engine", .str e)] | none => []) ++
+        (match j.getObjVal? "questions" with | .ok q@(.arr _) => [("questions", q)] | _ => [])
+      (op, bank, base ++ "/ghost-probe", (Json.mkObj fs).compress)
     | _ => (op, bank, url, body)
 
 private def lookupItemToRecord (bank : String) (item : Json) : Option Json :=

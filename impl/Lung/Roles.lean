@@ -126,7 +126,7 @@ def buildEnv (lim : Lung.Limits) (route : Lung.Models.Route) (base key : String)
     Lung.Interp.onlyIf
     Lung.Interp.die
     Lung.Memory.http
-    (fun tr w runId count store note hook => Lung.Memory.allPortsOf tr w docs runId count store note hook)
+    (fun tr w runId count store note hook => Lung.Memory.allPortsOf tr w docs runId count store note hook ++ Lung.Memory.probePortsOf tr w note)
     append
     Lung.Ports.recallPort
     Lung.Ports.dbQueryPort
