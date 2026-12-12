@@ -1,0 +1,32 @@
+{
+  "initiative_id": "8228f8a5-4ad1-4a02-8f2b-db54ec691e20",
+  "initiative_slug": "I-27",
+  "assessment": {
+    "current_state": "Item i27-stewardrun-planwave-v4-retry (Goal P1, project 00000000-0000-7000-8000-000000000001) blocked with runFailed after retry while extracting PlanWaveDoc, PlanAssessment, PlannedItem, CommitMeta, and JSON/commit plan decoders plus their proofs/witnesses into a single spec/LungSpec/StewardRun/PlanWave.lean file. On main, spec/LungSpec/StewardRun.lean (6125 lines) still contains all PlanWave and CommitMeta definitions (lines 927-1153, 1726-1752) and theorems/witnesses (lines 4566-4729), while spec/LungSpec/StewardRun/Sql.lean and Deadlock.lean are already landed.",
+    "rationale": "Per AGENTS.md (small focused diffs, Lean 4.36.0 module hygiene) and 0042 dep pruning, decompose i27-stewardrun-planwave-v4-retry into two strictly single-file items executed sequentially: part-1 creates spec/LungSpec/StewardRun/PlanWaveTypes.lean (line-1 module with @[expose] public section and #min_imports) containing PlannedItem, PlanAssessment, PlanWaveDoc, CommitMeta, JSON/commit plan decoders/renderers, and merge/deliverable helpers (importing only StewardRun.Sql, StewardRun.Deadlock, and upstream LungSpec.* modules \u2014 never StewardRun.lean); part-2 creates spec/LungSpec/StewardRun/PlanWave.lean (line-1 module importing StewardRun.PlanWaveTypes) containing the pure theorems and non-vacuity witnesses (decodePlanWaveJson validation, unlockedByLanding_sound, parseCommitMeta_fail_closed, parseCommitMeta_files_ignored_on_error, #guard witnesses), leaving StewardRun.lean untouched until the downstream wiring item.",
+    "priorities": "P0: i27-stewardrun-planwave-v4-retry-part-1 (spec/LungSpec/StewardRun/PlanWaveTypes.lean) followed by i27-stewardrun-planwave-v4-retry-part-2 (spec/LungSpec/StewardRun/PlanWave.lean, depending on part-1).",
+    "risks": "Neither PlanWaveTypes.lean nor PlanWave.lean may import StewardRun.lean (to avoid import cycles before wiring); both must use line-1 `module` with `@[expose] public section` and minimal imports (`#min_imports`), keep diffs focused, and pass `lake build` + `scripts/tier1.sh` with zero warnings and zero sorry/axiom."
+  },
+  "items": [
+    {
+      "slug": "i27-stewardrun-planwave-v4-retry-part-1",
+      "title": "Decompose PlanWave (I-27, P1): extract PlanWaveDoc, PlanAssessment, PlannedItem, CommitMeta, and JSON/commit plan decoders into spec/LungSpec/StewardRun/PlanWaveTypes.lean (line-1 module hygiene)",
+      "files": [
+        "spec/LungSpec/StewardRun/PlanWaveTypes.lean"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i27-stewardrun-planwave-v4-retry-part-2",
+      "title": "Decompose PlanWave (I-27, P1): add pure PlanWave/CommitMeta theorems and non-vacuity witnesses in spec/LungSpec/StewardRun/PlanWave.lean (line-1 module hygiene)",
+      "files": [
+        "spec/LungSpec/StewardRun/PlanWave.lean"
+      ],
+      "deps": [
+        "i27-stewardrun-planwave-v4-retry-part-1"
+      ],
+      "priority": 0
+    }
+  ]
+}
