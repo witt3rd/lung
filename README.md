@@ -26,8 +26,8 @@ Licensed under **Apache License 2.0** (`LICENSE`, `NOTICE`). Built and maintaine
 
 ### 1. Verified Bare-Metal Binaries (`spec/` + `impl/` + `substrate/`)
 Built from Lean 4.36.0 + C23 static OpenSSL into standalone native executables:
-- **`lung-agent`** — the verified single-core agent runtime (streaming, parallel tool calling, hash-chained journal + redacted reasoning log, crash recovery, steering, provider failover, ACP v1 stdio server `--acp`, MCP client `McpPort` over stdio/Streamable HTTP, NDJSON streaming `--output-format ndjson`, `bwrap | container` jail mode, host-gw relay, zero-disk DB context hydration `static_docs`/`dynamic_docs` + `doc_read`/`doc_write`/`doc_list`, continuous presence tools, judged memory recall via `vbm-memory`, and cache-coherent per-turn `[meter]`).
-- **`lung-steward`** — autonomous project steward: ingests outcomes, records git deliverables and runtime-stamped deliverable marks (`0046`), auto-heals mechanical blocks (pair-scoped `dep_deadlock` 1-pass frontier rewire, single-file lease-lapse auto-decompose, host `setupStep` auto-drain breaker), dispatches finish-first + breadth-first work (`LungSpec.ScheduleScore`), and runs lookahead + wide 6–10 item multi-deliverable frontier DAG planning (`PlanningOntology`, `FeatureDagPlan`, `WaveProgressGate`, direct-DB `lung_steward_submit_plan`).
+- **`lung-agent`** — the verified single-core agent runtime (OpenRouter & GitHub Copilot providers with `LUNG_PI_AUTH` import, streaming, parallel tool calling, **multimodal image input** via `--image <path>`, ACP `ContentBlock.image`, and mid-turn `guest.py` `read_image()` with out-of-line `<journal>.media/` sidecars and byte-identical text-only turns, safe `--message-file <path|->` prompt delivery, `LUNG_MODALITIES`, hash-chained journal + redacted reasoning log, crash recovery, steering, provider failover, Direct-ACP v1 stdio server `--acp [--continue JOURNAL]` with declarative `ToolPermissions` & `WorkArtifact`, MCP client `McpPort` over stdio/Streamable HTTP with `allowedTools` pinning & `Policy.redact`, NDJSON streaming `--output-format ndjson`, `bwrap | container` jail mode, `cmd_timeout <= remaining_round_ms` clamp, host-gw relay, zero-disk DB context hydration `static_docs`/`dynamic_docs` + `doc_read`/`doc_write`/`doc_list`, continuous presence tools, judged memory recall via `vbm-memory`, and cache-coherent per-turn `[meter]`).
+- **`lung-steward`** — autonomous project steward: ingests outcomes, records git deliverables and runtime-stamped deliverable marks (`0046`), auto-heals mechanical blocks (pair-scoped `dep_deadlock` 1-pass frontier rewire with automatic blocked-dep cancellation, multi-file `noProgress` & single-file lease-lapse auto-decompose, `planBadItem` 2-strike circuit breaker, and any-non-zero-exit host `setupStep` auto-drain breaker), dispatches finish-first + breadth-first work (`LungSpec.ScheduleScore`), and runs lookahead + wide 6–10 item multi-deliverable frontier DAG planning (`PlanningOntology`, `FeatureDagPlan`, `WaveProgressGate`, direct-DB `lung_steward_submit_plan`).
 - **`lung-serve` / `lung-dispatch` / `lung-work` / `lung-orchestrate`** — claim-loop host daemon, sandboxed worktree launcher (`bwrap` / container isolation), and task-cycle orchestrator.
 - **`lung-queue`** — Postgres + `pgmq` durable queue, lease, hold, and projection CLI.
 - **`lung-telemetry` / `lung-protected` / `lung-judge-report` / `lung-onboard` / `lung-check` / `lung-sim`** — ClickHouse telemetry shipper, protected-path verifier, decision-model reporter, project onboarder, proof/boundary checker, and 20,000-agent simulator.
@@ -86,6 +86,12 @@ docs/        Architecture decisions (0001..0087), trust boundary & framework gui
 - [mise](https://mise.jdx.dev/) (installs pinned **Lean 4.36.0** from `mise.toml` — no `elan` needed)
 - C23 compiler (`cc` / `clang`), `git`, `node` (for UI/gateway), `psql` (for pool DB)
 
+### Prebuilt Linux x86_64 Binaries ([GitHub Releases](https://github.com/witt3rd/lung/releases))
+```bash
+gh release download v0.1.6 -R witt3rd/lung -p 'lung-v0.1.6-linux-x86_64.tar.gz' -p 'SHA256SUMS.txt'
+sha256sum -c SHA256SUMS.txt && tar -xzf lung-v0.1.6-linux-x86_64.tar.gz
+```
+
 ### Build & Verify
 ```bash
 # Build all verified binaries (zero warnings)
@@ -102,7 +108,7 @@ OPENROUTER_API_KEY=... LUNG_MODEL='deepseek/deepseek-v4-flash-latest' \
 ### Upgrade a Lung App Framework Product
 ```bash
 # Sync @lung/ui, @lung/ui/server, worker image tag & lung-app.json from a signed release
-scripts/lung-upgrade /path/to/your-app --ref v0.1.4
+scripts/lung-upgrade /path/to/your-app --ref v0.1.6
 ```
 
 ---
