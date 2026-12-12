@@ -324,4 +324,38 @@ theorem witness_wakeFor_wakeAsMsg_none :
   refine ⟨wakeFor_wakeAsMsg_none _, wakeFor_wakeAsMsg_none _, wakeFor_wakeAsMsg_none _,
     wakeFor_wakeAsMsg_none _, by decide +kernel, by decide +kernel, by decide +kernel⟩
 
+/-- Non-vacuity witness for `wake_idempotent` in `.live` mode (`toLiveEffect` attaches `reply_to` on `submit`). -/
+example :
+    let r1 := stepWake .live [] sampleWake samplePlanState sampleSnap
+    sampleWake.idempotencyKey ∉ ([] : List String) ∧
+    Effect.sendToPool "a" ["x"] (attachSteward "steward-lung" {}) ∈ r1.2 ∧
+    stepWake .live r1.1 sampleWake samplePlanState sampleSnap = (r1.1, []) := by
+  refine ⟨by decide, ?_, wake_idempotent .live [] sampleWake samplePlanState sampleSnap (by decide)⟩
+  have hsub : StewardPlan.Action.submit "a" ["x"] ∈ StewardPlan.plan sampleSnap.planInputs := by
+    rw [show sampleSnap.planInputs = StewardPlan.base from rfl, StewardPlan.witness_feed]
+    decide
+  simp only [stepWake, sampleWake, List.not_mem_nil, decide_false, Bool.false_eq_true, ↓reduceIte]
+  exact List.mem_append_left _ (List.mem_map.2 ⟨_, hsub, rfl⟩)
+
+/-- Non-vacuity witness for `successor_wake_posted` when `deliberateQuiet = true` (no successor wake is posted). -/
+example :
+    let snapQuiet : QueueSnapshot := { sampleSnap with deliberateQuiet := true }
+    (stepWake .shadow [] sampleWake samplePlanState snapQuiet).2 =
+      [Effect.shadowProposal (.submit "a" ["x"]), Effect.shadowProposal (.submit "b" ["y"])] := by
+  simp only [stepWake, sampleWake, sampleSnap, List.not_mem_nil, decide_false, Bool.false_eq_true, ↓reduceIte,
+    Bool.true_or, List.append_nil]
+  rw [StewardPlan.witness_feed]
+  rfl
+
+/-- Non-vacuity witness for `implicit_steward_wake_unconditional` and `shouldEnqueueWake_coalesces`. -/
+example :
+    let addr : Addressing.Addressing := {}
+    addr.replyTo = none ∧
+    ("proj" : String) ≠ "" ∧
+    outcomeWakeFor addr "proj" "item-1" 1 "landed" 100 =
+      some (.outcomeWake (implicitSteward "proj") "item-1" 1 "landed" 100) ∧
+    shouldEnqueueWake ["steward:proj"] (.outcomeWake "steward:proj" "item-2" 1 "landed" 101) = false := by
+  refine ⟨rfl, by decide, ?_, (shouldEnqueueWake_coalesces ["steward:proj"] _).2 (by decide)⟩
+  exact implicit_steward_wake_unconditional {} rfl "proj" "item-1" (by decide) 1 "landed" 100
+
 end LungSpec.StewardWakes

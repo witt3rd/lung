@@ -406,4 +406,53 @@ theorem witness_keptPatch_discard_asks_owner :
     triageKeptPatch pol kp = [.askOwner .unmergedDiscard "it-3" ["src/B.lean"]] := by
   decide +kernel
 
+/-- Duty 4 witness: `alreadyReverted = true` suppresses `gitRevert` while still emitting `OutcomeFact` and `submitFixItem`. -/
+example :
+    let ev : RedMainEvent :=
+      { eventId := "ev-4", source := .tier1Main, offendingSha := "deadbeef", actingAgent := "worker-1",
+        decisionId := "dec-4", touchedPaths := ["src/Main.lean"], alreadyReverted := true,
+        fixAlreadyQueued := false, riskRank := 2, createdAt := 300 }
+    let fact : OutcomeFact :=
+      ⟨"ev-4", "dec-4", "worker-1", "ci-runner", .redMain, 2, some "deadbeef", none, none, 300⟩
+    triageRedMain samplePolicy ev =
+      [.emitOutcome fact, .submitFixItem "deadbeef" ["src/Main.lean"]] ∧
+    (∀ a ∈ triageRedMain samplePolicy ev, a.isRevert = false) := by
+  refine ⟨by decide +kernel, redMain_already_reverted_no_duplicate_revert samplePolicy _ rfl⟩
+
+/-- Duty 4 witness: `redMain_harmful_signal` projects an accepted `red_main` `OutcomeFact` to `.harmful ev.riskRank`. -/
+example :
+    let ev : RedMainEvent :=
+      { eventId := "ev-5", source := .releaseCandidate, offendingSha := "deadbeef", actingAgent := "worker-1",
+        decisionId := "dec-5", touchedPaths := ["src/Main.lean"], riskRank := 3, createdAt := 400 }
+    let fact : OutcomeFact :=
+      ⟨"ev-5", "dec-5", "worker-1", "ci-runner", .redMain, 3, some "deadbeef", none, none, 400⟩
+    fromRedMain ev.eventId ev.decisionId ev.actingAgent samplePolicy.recorderId ev.riskRank ev.offendingSha ev.createdAt = .ok fact ∧
+    toLearnSignal fact true true false = .harmful 3 := by
+  intro ev fact
+  refine ⟨by decide +kernel, redMain_harmful_signal ev samplePolicy.recorderId fact (by decide +kernel) true true false⟩
+
+/-- Duty 4 witness: invalid/escaping path (`../secret`) never reverts or submits fix and escalates with `.invalidOrOutsidePath`. -/
+example :
+    let ev : RedMainEvent :=
+      { eventId := "ev-6", source := .tier1Main, offendingSha := "deadbeef", actingAgent := "worker-1",
+        decisionId := "dec-6", touchedPaths := ["../secret"], riskRank := 1, createdAt := 500 }
+    let fact : OutcomeFact :=
+      ⟨"ev-6", "dec-6", "worker-1", "ci-runner", .redMain, 1, some "deadbeef", none, none, 500⟩
+    hasInvalidPath ev.touchedPaths = true ∧
+    triageRedMain samplePolicy ev =
+      [.emitOutcome fact, .askOwner .invalidOrOutsidePath "deadbeef" ["../secret"]] := by
+  decide +kernel
+
+/-- Duty 9 witness: empty or already-landed kept patch emits `[.noop]`. -/
+example :
+    let kpLanded : KeptPatch :=
+      { itemId := "it-4", patchDir := "kept/it-4/", touchedPaths := ["src/C.lean"],
+        nonEmpty := true, refusalKind := .other, alreadyLanded := true }
+    let kpEmpty : KeptPatch :=
+      { itemId := "it-5", patchDir := "kept/it-5/", touchedPaths := [],
+        nonEmpty := false, refusalKind := .other }
+    triageKeptPatch samplePolicy kpLanded = [.noop] ∧
+    triageKeptPatch samplePolicy kpEmpty = [.noop] := by
+  decide +kernel
+
 end LungSpec.StewardRedMain
