@@ -14,7 +14,8 @@ code that runs:
 * landing is started only for a `done` task and only with the principal's authority; a task is `retired` only when the landing
   merged;
 * delivery (opening the task's pull request) is started only for a `done` task, once, and never retires it: the PR is the proposal,
-  the merge is the principal's. -/
+  the merge is the principal's.
+Every conditional theorem has a concrete non-vacuity witness at the bottom of the file. -/
 namespace LungSpec.Steward
 open LungSpec
 
@@ -597,5 +598,92 @@ theorem deliver_never_retires (s : State) (id : Nat) (url : String) :
   simp only [verb, Out.keep, Out.act] at hs
   repeat' split at hs
   all_goals first | exact keep hs | (simp only [State.start] at hs; exact keep hs)
+
+
+/-! ### Non-vacuity witnesses -/
+
+private def sampleBrief : Brief :=
+  { goal := some 1, doneWhen := some 1, delivery := some .pullRequest, autonomy := some .editAndCommit }
+
+private def sampleEmpty : State :=
+  { maxTasks := 2, slots := [], running := [], facts := {} }
+
+private def sampleActiveSlot : Slot :=
+  { id := 1, task := { stage := .active, author := some (authorOf 1), brief := some sampleBrief } }
+
+private def sampleDoneSlot : Slot :=
+  { id := 1, task := { stage := .done, author := some (authorOf 1), brief := some sampleBrief }, crewDone := true }
+
+private def sampleActiveState : State :=
+  { maxTasks := 2, slots := [sampleActiveSlot], running := [] }
+
+private def sampleDoneState : State :=
+  { maxTasks := 2, slots := [sampleDoneSlot], running := [] }
+
+/-- Non-vacuity for `verb_cap`, `delegate_needs_complete_brief`, `delegate_assigned_feasible`, `delegateSlot_active`,
+    `assigned_needs_four_fields`, and `assigned_call_feasible`: a complete feasible call is assigned under cap,
+    activates slot 1, and keeps `slots.length ≤ maxTasks`. -/
+example : sampleEmpty.slots.length ≤ sampleEmpty.maxTasks ∧
+    (verb sampleEmpty (.delegate sampleBrief ["src/a.lean"])).reply =
+      .assigned 1 (authorOf 1) [] ∧
+    (verb sampleEmpty (.delegate sampleBrief ["src/a.lean"])).state.slots.length ≤
+      sampleEmpty.maxTasks ∧
+    (delegateSlot 1 sampleBrief).map (·.task.stage) = some .active := by
+  have hk : Feasibility.check ({} : Feasibility.Facts) .editAndCommit ["src/a.lean"] = .allow [] := by
+    decide +kernel
+  refine ⟨by decide, ?_, ?_, rfl⟩
+  · simp [verb, sampleEmpty, sampleBrief, delegateSlot, Task.step, Brief.complete, hk, State.start]
+  · simp [verb, sampleEmpty, sampleBrief, delegateSlot, Task.step, Brief.complete, hk, State.start]
+
+#guard match (verb sampleEmpty ((LungSpec.Calls.Call.delegate "goal" "done" "pr" "edit_and_commit" "src/a.lean").verb true)).reply with
+  | .assigned 1 _ [] => true
+  | _ => false
+
+/-- Non-vacuity for `delegate_infeasible_starts_nothing` and `delegate_scripts_refused`:
+    a delegation naming only a read-only path is refused with `refusedInfeasible` and leaves state/acts unchanged. -/
+example : sampleBrief.autonomy = some .editAndCommit ∧
+    sampleBrief.complete = true ∧
+    (1 : Nat) ≤ 2 ∧
+    (verb { maxTasks := 2, slots := [], running := [], facts := { jailRO := ["ro/a"] } }
+      (.delegate sampleBrief ["ro/a"])).reply = .refusedInfeasible (.paths [⟨.readOnly, "ro/a"⟩]) ∧
+    (verb { maxTasks := 2, slots := [], running := [], facts := { jailRO := ["ro/a"] } }
+      (.delegate sampleBrief ["ro/a"])).acts = [] := by
+  refine ⟨rfl, rfl, by decide, ?_, ?_⟩
+  · exact delegate_scripts_refused 2 sampleBrief rfl rfl (by decide)
+  · exact (delegate_infeasible_starts_nothing
+      { maxTasks := 2, slots := [], running := [], facts := { jailRO := ["ro/a"] } }
+      sampleBrief ["ro/a"] (.paths [⟨.readOnly, "ro/a"⟩])
+      (delegate_scripts_refused 2 sampleBrief rfl rfl (by decide))).2
+
+/-- Non-vacuity for `land_needs_authority`: landing a `.done` task with `auth = true` emits `Act.startLand 1`. -/
+example : Act.startLand 1 ∈ (verb sampleDoneState (.land 1 true)).acts ∧
+    (verb sampleDoneState (.land 1 false)).reply = .refusedAuthority 1 := by
+  refine ⟨?_, rfl⟩
+  · simp [verb, sampleDoneState, State.find, sampleDoneSlot]
+
+/-- Non-vacuity for `mem_modify`, `mod_cases`, `verb_never_done`, `complete_stage_done`, and `memberDone_done`:
+    a validator pass moves active slot 1 to `.done`, and `verb` on a `.done` slot (`deliver`) keeps its `.done` stage. -/
+example : sampleActiveSlot ∈ sampleActiveState.slots ∧
+    sampleActiveSlot.task.stage = .active ∧
+    (memberDone sampleActiveState (.validatorDone 1 true)).slots.map (·.task.stage) = [.done] ∧
+    (verb sampleDoneState (.deliver 1)).state.slots.map (·.task.stage) = [.done] := by
+  refine ⟨by simp [sampleActiveState], rfl, rfl, rfl⟩
+
+/-- Non-vacuity for `retire_from` and `memberDone_retired`:
+    a merged landing moves done slot 1 to `.retired`. -/
+example : (sampleDoneSlot.task.step (.retire (some .merged))).map (·.stage) = some .retired ∧
+    (memberDone sampleDoneState (.landDone 1 true)).slots.map (·.task.stage) = [.retired] := ⟨rfl, rfl⟩
+
+/-- Non-vacuity for `deliver_needs_done`, `deliver_once`, `deliverDone_stage`, and `deliver_never_retires`:
+    delivering done slot 1 with empty `pr` and not running emits `Act.startDeliver 1`, and `deliverDone` sets `pr` without changing stage. -/
+example : sampleDoneState.find 1 = some sampleDoneSlot ∧
+    sampleDoneSlot.task.stage = .done ∧
+    sampleDoneSlot.pr.isEmpty = true ∧
+    (1, Member.deliver) ∉ sampleDoneState.running ∧
+    Act.startDeliver 1 ∈ (verb sampleDoneState (.deliver 1)).acts ∧
+    (memberDone sampleDoneState (.deliverDone 1 "pr-1")).slots.map (fun x => (x.task.stage, x.pr)) =
+      [(.done, "pr-1")] := by
+  refine ⟨rfl, rfl, rfl, by simp [sampleDoneState], ?_, rfl⟩
+  · simp [verb, sampleDoneState, State.find, sampleDoneSlot]
 
 end LungSpec.Steward

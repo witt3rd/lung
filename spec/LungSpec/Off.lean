@@ -19,7 +19,8 @@ the owner's stop to every member of a chief directory.
   nothing (`spawnAllowed_on`, `spawnAllowed_none`).
 
 Not proved: that the handler reads the file as `isOff` is given it and asks the gate at every boundary (one `if let` in `callModel`, one `if` in each spawn
-path; the incident test runs the shape end to end), and that the provider request already in flight ends (its own timeout bounds it). -/
+path; the incident test runs the shape end to end), and that the provider request already in flight ends (its own timeout bounds it).
+Every conditional theorem has a concrete non-vacuity witness at the bottom of the file. -/
 namespace LungSpec.Off
 open LungSpec LungSpec.System LungSpec.Instances
 
@@ -179,5 +180,67 @@ def stopAllSay (ids : List String) : String :=
   s!"stop requested for {ids.length} member(s){if ids.isEmpty then "" else ": " ++ ", ".intercalate ids}"
 
 theorem stopAllSay_empty : stopAllSay [] = "stop requested for 0 member(s)" := rfl
+
+
+/-! ### Non-vacuity witnesses -/
+
+private def sampleProfile : Profile where
+  id := 1
+  reg := { known := fun _ => true, valid := fun _ _ => true }
+  rules := []
+  route := 0
+  limits := { window := 1000, reserve := 10, admitCap := 100, followCap := 4, budget := 100, spendCap := 1000, turnsPerMin := 60, quotaPerHour := 1000 }
+  memoryScope := 0
+  finishTool := 1
+  kids := []
+  gateRounds := 0
+
+private def sampleAgent : Agent :=
+  { agentInit sampleProfile with phase := .awaitLlm, cancelled := false }
+
+private def sampleTurn : Turn :=
+  { agent := sampleAgent, held := none }
+
+private def sampleInstActive : Instance :=
+  { id := "crew-1", role := "crew", journal := dirPrefix "/c/lung" ++ "j1", inbox := "/c/lung/in1", started := 10 }
+
+private def sampleInstRetired : Instance :=
+  { id := "crew-2", role := "crew", journal := "/c/lung/j2", inbox := "/c/lung/in2", started := 11 }
+
+private def sampleRows : Rows :=
+  [(sampleInstActive, true), (sampleInstRetired, true)]
+
+/-- Non-vacuity for `callGate_iff`, `callGate_failed`, `off_ends_agent`, `off_ends_agentH`, `off_ends_turn`, and `off_no_call`:
+    when `off = true`, `callGate` emits `some (offSay, callEvent)`, which moves an awaiting uncancelled `Agent`/`Turn` to `.failed` with no `.callLlm` effect. -/
+example : (callGate true).isSome = true ∧
+    callGate true = some (offSay, callEvent) ∧
+    sampleAgent.phase = .awaitLlm ∧
+    sampleAgent.cancelled = false ∧
+    sampleTurn.held = none ∧
+    (turnStep sampleProfile sampleTurn (.llmFailed ⟨.off, none⟩)).1.agent.phase = .failed ∧
+    (∀ x ∈ (agentStep (fun _ => false) sampleAgent (.sys (.llmFailed ⟨.off, none⟩))).2, ∀ q, x ≠ .callLlm q) := by
+  refine ⟨rfl, rfl, rfl, rfl, rfl, rfl, ?_⟩
+  exact off_no_call (fun _ => false) sampleAgent none rfl rfl
+
+/-- Non-vacuity for `spawnAllowed_off`: `0 < 1` and `spawnAllowed true 1 = false`. -/
+example : (0 : Nat) < 1 ∧ spawnAllowed true 1 = false := ⟨by decide, rfl⟩
+
+/-- Non-vacuity for `mem_stopTargets_iff`, `stopTargets_retired`, `nodup_map_inj`, and `stopTargets_reachable`:
+    an unretired live instance under `/c/lung` is selected by `stopTargets`, a retired one is excluded, and `stopVerdict` reaches the selected one. -/
+example : (sampleRows.map (·.1.id)).Nodup ∧
+    underDir "/c/lung" sampleInstActive.journal = true ∧
+    sampleInstActive ∈ stopTargets "/c/lung" (· == "crew-2") sampleRows ∧
+    sampleInstRetired ∉ stopTargets "/c/lung" (· == "crew-2") sampleRows ∧
+    stopVerdict sampleRows sampleInstActive.id = .send sampleInstActive.inbox := by
+  have hu : underDir "/c/lung" sampleInstActive.journal = true := underDir_below "/c/lung" "j1"
+  have hin : sampleInstActive ∈ stopTargets "/c/lung" (· == "crew-2") sampleRows :=
+    (mem_stopTargets_iff "/c/lung" (· == "crew-2") sampleRows sampleInstActive).mpr
+      ⟨by simp [sampleRows], rfl, hu⟩
+  refine ⟨by decide, hu, hin, ?_, ?_⟩
+  · simp [stopTargets, sampleRows, sampleInstActive, sampleInstRetired]
+  · exact stopTargets_reachable "/c/lung" (· == "crew-2") sampleRows (by decide) sampleInstActive hin
+
+#guard sampleInstActive ∈ stopTargets "/c/lung" (· == "crew-2") sampleRows
+#guard stopVerdict sampleRows sampleInstActive.id == .send sampleInstActive.inbox
 
 end LungSpec.Off
