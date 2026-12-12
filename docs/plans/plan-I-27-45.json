@@ -1,0 +1,107 @@
+{
+  "initiative_id": "8228f8a5-4ad1-4a02-8f2b-db54ec691e20",
+  "initiative_slug": "I-27",
+  "assessment": {
+    "current_state": "On main, I-27 has landed constructive/computable cleanup (0 Classical.* or unnecessary noncomputable remaining in spec/LungSpec), StewardRun/{Sql,Deadlock,PlanWaveTypes,PlanWave}.lean, Duty 8/10 wiring in Steward.lean, and non-vacuity/module hygiene on 21/344 spec modules. However, StewardRun.lean (6106 lines) still retains duplicated PlanWave witnesses and all RedMain wake definitions/theorems (StewardRun/RedMain.lean is not yet extracted and PlanWave.lean is not yet wired into StewardRun.lean); ServeRead.isStewardWakeBody still only routes 4 of 13 steward wake kinds; PoolQueue.runStewardReport still duplicates inline pgmq send logic instead of calling ShadowGatePort.sendTrigger; pool/plan-conformance.sh lacks refresh_key_results parity checks; and core steward specs (PlanState, StewardWakes, StewardRedMain, StewardPlan) plus high-theorem-count specs (Outcome 80, Requeue 49, CacheMark 71) still lack line-1 module hygiene and/or non-vacuity witnesses.",
+    "rationale": "Advance Goal P1 and all remaining I-27 audit pillars in a 9-item parallelizable DAG (7 disjoint root items, 2 depth-1 items, max depth 2) across 3 disjoint-file deliverables: (1) extract StewardRun/RedMain.lean and wire both PlanWave and RedMain into StewardRun.lean + FlagCheck.lean; (2) complete runtime P1 wiring across ServeRead/ServeMain (all 13 steward wake kinds + test_serve.sh), PoolQueue/ShadowGatePort, and pool/plan-conformance.sh; (3) adopt Lean 4.36.0 line-1 module hygiene (@[expose] public section + #min_imports) and concrete non-vacuity witnesses on PlanState, StewardWakes, StewardRedMain, StewardPlan, Requeue, Outcome, and CacheMark.",
+    "priorities": "P0: (1) Extract StewardRun/RedMain.lean and wire StewardRun/{PlanWave,RedMain}.lean into StewardRun.lean; (2) Wire all 13 steward wake kinds into ServeRead/ServeMain + test_serve.sh, ShadowGatePort.sendTrigger into PoolQueue.runStewardReport, and KR refresh parity into pool/plan-conformance.sh. P1: (3) Line-1 module hygiene and concrete non-vacuity witnesses on PlanState, StewardWakes, StewardRedMain, StewardPlan, Requeue, Outcome, and CacheMark.",
+    "risks": "StewardRun/RedMain.lean must not import StewardRun.lean to avoid import cycles before wiring; wiring StewardRun.lean must preserve all symbols in namespace LungSpec.StewardRun for downstream callers (Steward.lean, PoolQueue.lean, FlagCheck.lean) and keep FlagCheck.lean allowlists aligned; all 9 items touch strictly disjoint files and must pass lake build with zero warnings and Tier 1."
+  },
+  "items": [
+    {
+      "slug": "i27-stewardrun-split-redmain-v5",
+      "title": "Extract StewardRun RedMain wake decoders, row encoders, actions, and theorems into StewardRun/RedMain.lean",
+      "files": [
+        "spec/LungSpec/StewardRun/RedMain.lean"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i27-stewardrun-wire-planwave-redmain",
+      "title": "Wire StewardRun/{PlanWave,RedMain}.lean into StewardRun.lean, LungSpec.lean, and FlagCheck.lean and delete duplicates",
+      "files": [
+        "spec/LungSpec/StewardRun.lean",
+        "spec/LungSpec.lean",
+        "impl/Lung/FlagCheck.lean"
+      ],
+      "deps": [
+        "i27-stewardrun-split-redmain-v5"
+      ],
+      "priority": 0
+    },
+    {
+      "slug": "i27-wire-serve-all-steward-wakes-v2",
+      "title": "Route all 13 steward wake kinds in ServeRead.isStewardWakeBody and impl/Lung/ServeMain.lean",
+      "files": [
+        "spec/LungSpec/ServeRead.lean",
+        "impl/Lung/ServeMain.lean"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i27-test-serve-steward-wakes-v2",
+      "title": "Verify all steward wake kind routing in scripts/test_serve.sh and ReattachCheck.lean",
+      "files": [
+        "impl/Lung/ReattachCheck.lean",
+        "scripts/test_serve.sh"
+      ],
+      "deps": [
+        "i27-wire-serve-all-steward-wakes-v2"
+      ],
+      "priority": 1
+    },
+    {
+      "slug": "i27-wire-poolqueue-shadowgate-v2",
+      "title": "Wire ShadowGatePort.sendTrigger into PoolQueue.runStewardReport",
+      "files": [
+        "impl/Lung/PoolQueue.lean",
+        "impl/Lung/ShadowGatePort.lean"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i27-wire-pool-kr-refresh-conformance-v2",
+      "title": "Add lung.refresh_key_results and next_step parity assertions to pool/plan-conformance.sh",
+      "files": [
+        "pool/sql/lung.sql",
+        "pool/plan-conformance.sh"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i27-module-hygiene-steward-core-v5",
+      "title": "Adopt Lean 4.36.0 line-1 module hygiene and #min_imports on PlanState, StewardWakes, and StewardRedMain",
+      "files": [
+        "spec/LungSpec/PlanState.lean",
+        "spec/LungSpec/StewardWakes.lean",
+        "spec/LungSpec/StewardRedMain.lean"
+      ],
+      "deps": [],
+      "priority": 1
+    },
+    {
+      "slug": "i27-nonvacuity-stewardplan-requeue",
+      "title": "Add concrete non-vacuity witnesses and line-1 module hygiene to StewardPlan.lean and Requeue.lean",
+      "files": [
+        "spec/LungSpec/StewardPlan.lean",
+        "spec/LungSpec/Requeue.lean"
+      ],
+      "deps": [],
+      "priority": 1
+    },
+    {
+      "slug": "i27-nonvacuity-outcome-cachemark",
+      "title": "Add concrete non-vacuity witnesses and line-1 module hygiene to Outcome.lean and CacheMark.lean",
+      "files": [
+        "spec/LungSpec/Outcome.lean",
+        "spec/LungSpec/CacheMark.lean"
+      ],
+      "deps": [],
+      "priority": 1
+    }
+  ]
+}
