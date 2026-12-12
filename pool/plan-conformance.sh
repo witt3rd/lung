@@ -43,7 +43,13 @@ if [ -z "${LUNGQ_SERVER_HOST:-}" ]; then
   own=1; pw=$(openssl rand -hex 16); umask 077; echo "POSTGRES_PASSWORD=$pw" > "$T/env"
   docker volume create --label "$LABEL" "$ID-data" >/dev/null || exit 2
   docker run -d --name "$ID" --label "$LABEL" --env-file "$T/env" --memory 1g --cpus 2 --shm-size 128m -v "$ID-data:/var/lib/postgresql/data" "$IMG" >/dev/null || exit 2
-  for _ in $(seq 120); do docker exec "$ID" psql -U postgres -qtAc 'select 1' >/dev/null 2>&1 && break; sleep 0.5; done
+  for _ in $(seq 120); do
+    if docker exec "$ID" psql -U postgres -qtAc 'select 1' >/dev/null 2>&1; then
+      sleep 0.5
+      docker exec "$ID" psql -U postgres -qtAc 'select 1' >/dev/null 2>&1 && break
+    fi
+    sleep 0.5
+  done
   docker exec "$ID" psql -U postgres -qtAc 'select 1' >/dev/null 2>&1 || { echo "plan-conformance: container failed to answer" >&2; exit 2; }
   adm() { docker exec -i "$ID" psql -X -qtA -U "${AU:-postgres}" -d "${ADB:-postgres}" -v ON_ERROR_STOP=1 "$@"; }
 else
@@ -86,7 +92,7 @@ else
   adm < "$HERE/sql/steward_shadow.sql" >/dev/null || { echo "FAIL steward_shadow apply 2 (idempotence)"; exit 1; }
   adm < "$HERE/sql/decisions.sql" >/dev/null || { echo "FAIL decisions apply 1"; exit 1; }
   adm < "$HERE/sql/decisions.sql" >/dev/null || { echo "FAIL decisions apply 2 (idempotence)"; exit 1; }
-  for mf in "$HERE"/migrations/000[2-9]_*.json "$HERE"/migrations/001[0-3]_*.json "$HERE"/migrations/0015_auth_principals.json "$HERE"/migrations/0023_channel_links.json "$HERE"/migrations/0024_incidents_0078.json "$HERE"/migrations/0027_chat_sessions.json "$HERE"/migrations/0043_initiative_deliverables.json "$HERE"/migrations/0045_steward_set_deliverables_rpc.json "$HERE"/migrations/0052_unify_scope_project_id.json "$HERE"/migrations/0053_planning_ontology_closed_enums.json; do
+  for mf in "$HERE"/migrations/000[2-9]_*.json "$HERE"/migrations/001[0-3]_*.json "$HERE"/migrations/0015_auth_principals.json "$HERE"/migrations/0020_kr_metrics_and_authoring.json "$HERE"/migrations/0023_channel_links.json "$HERE"/migrations/0024_incidents_0078.json "$HERE"/migrations/0027_chat_sessions.json "$HERE"/migrations/0043_initiative_deliverables.json "$HERE"/migrations/0045_steward_set_deliverables_rpc.json "$HERE"/migrations/0052_unify_scope_project_id.json "$HERE"/migrations/0053_planning_ontology_closed_enums.json; do
     [ -e "$mf" ] || continue
     mname=$(basename "$mf" .json)
     python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["operations"][0]["sql"]["up"])' "$mf" | adm >/dev/null || { echo "FAIL $mname apply 1"; exit 1; }
@@ -414,6 +420,112 @@ must_fail "N103 notification_outbox: invalid channel_kind refused" "insert into 
 must_fail "N104 scope_assignments: invalid scope_type refused" "insert into lung.scope_assignments (assignment_id, tenant_id, scope_type, scope_id, identity_id) values (gen_random_uuid(), '$T1', 'team', '$T1', '$IDN1')"
 must_fail "N105 chat_events: invalid kind refused" "insert into lung.chat_events (session_id, seq, turn, kind) values ('sess-0053', 99, 1, 'bogus_kind')"
 must_fail "N106 RPC lung_chat_event_append: invalid kind refused fail-closed" "select public.lung_chat_event_append('sess-0053', 100, 1, 'bogus_kind', '{}'::jsonb)"
+
+# KeyResults & next_step parity (0008_key_results + 0020_kr_metrics_and_authoring, matching LungSpec.KeyResults)
+chk "KR (0020): metric_definitions and metric_readings tables present" "$(adm -c "select count(*) from information_schema.tables where table_schema='lung' and table_name in ('metric_definitions','metric_readings')")" "2"
+chk "KR (0020): 8 builtin metric_definitions seeded" "$(adm -c "select count(*) from lung.metric_definitions where source_kind='builtin'")" "8"
+
+# 1. lung.derive_kr_status (0008) parity with LungSpec.KeyResults.deriveStatus
+chk "derive_kr_status(<=, 100, 80) = met" "$(adm -c "select lung.derive_kr_status('<=', 100, 80)")" "met"
+chk "derive_kr_status(<=, 100, 115) = on_track" "$(adm -c "select lung.derive_kr_status('<=', 100, 115)")" "on_track"
+chk "derive_kr_status(<=, 100, 160) = at_risk" "$(adm -c "select lung.derive_kr_status('<=', 100, 160)")" "at_risk"
+chk "derive_kr_status(<=, 100, 250) = red" "$(adm -c "select lung.derive_kr_status('<=', 100, 250)")" "red"
+chk "derive_kr_status(<=, 0, 0) = met" "$(adm -c "select lung.derive_kr_status('<=', 0, 0)")" "met"
+chk "derive_kr_status(<=, 0, 1) = at_risk" "$(adm -c "select lung.derive_kr_status('<=', 0, 1)")" "at_risk"
+chk "derive_kr_status(<=, 0, 2) = red" "$(adm -c "select lung.derive_kr_status('<=', 0, 2)")" "red"
+chk "derive_kr_status(>=, 10, 10) = met" "$(adm -c "select lung.derive_kr_status('>=', 10, 10)")" "met"
+chk "derive_kr_status(>=, 10, 8) = on_track" "$(adm -c "select lung.derive_kr_status('>=', 10, 8)")" "on_track"
+chk "derive_kr_status(>=, 10, 5) = at_risk" "$(adm -c "select lung.derive_kr_status('>=', 10, 5)")" "at_risk"
+chk "derive_kr_status(>=, 10, 2) = red" "$(adm -c "select lung.derive_kr_status('>=', 10, 2)")" "red"
+chk "derive_kr_status(==, 0, 0) = met" "$(adm -c "select lung.derive_kr_status('==', 0, 0)")" "met"
+chk "derive_kr_status(==, 0, 1) = at_risk" "$(adm -c "select lung.derive_kr_status('==', 0, 1)")" "at_risk"
+chk "derive_kr_status(==, 0, 2) = red" "$(adm -c "select lung.derive_kr_status('==', 0, 2)")" "red"
+chk "derive_kr_status(==, 100, 120) = on_track" "$(adm -c "select lung.derive_kr_status('==', 100, 120)")" "on_track"
+chk "derive_kr_status(==, 100, 140) = at_risk" "$(adm -c "select lung.derive_kr_status('==', 100, 140)")" "at_risk"
+chk "derive_kr_status(==, 100, 200) = red" "$(adm -c "select lung.derive_kr_status('==', 100, 200)")" "red"
+
+# 2. lung.eval_kr_status (0020) parity
+chk "eval_kr_status(80, <=, 100) = met" "$(adm -c "select lung.eval_kr_status(80, '<=', 100)")" "met"
+chk "eval_kr_status(150, <=, 100) = at_risk" "$(adm -c "select lung.eval_kr_status(150, '<=', 100)")" "at_risk"
+chk "eval_kr_status(151, <=, 100) = red" "$(adm -c "select lung.eval_kr_status(151, '<=', 100)")" "red"
+chk "eval_kr_status(10, <=, 0) = red" "$(adm -c "select lung.eval_kr_status(10, '<=', 0)")" "red"
+chk "eval_kr_status(8, >=, 10) = on_track" "$(adm -c "select lung.eval_kr_status(8, '>=', 10)")" "on_track"
+chk "eval_kr_status(4, >=, 10) = at_risk" "$(adm -c "select lung.eval_kr_status(4, '>=', 10)")" "at_risk"
+chk "eval_kr_status(3, >=, 10) = red" "$(adm -c "select lung.eval_kr_status(3, '>=', 10)")" "red"
+chk "eval_kr_status(5, ==, 5) = met" "$(adm -c "select lung.eval_kr_status(5, '==', 5)")" "met"
+chk "eval_kr_status(6, ==, 5) = red" "$(adm -c "select lung.eval_kr_status(6, '==', 5)")" "red"
+
+# 3. lung.refresh_key_results('pool') live evaluation (builtins + custom metric_readings)
+adm -c "
+  insert into lung.key_results (goal_id, metric_key, label, comparator, target, unit, priority) values
+    ('$G1', 'open_incidents', 'Open incidents', '<=', 0, 'incidents', 0),
+    ('$G1', 'open_asks', 'Open asks', '<=', 5, 'asks', 1),
+    ('$G1', 'active_telemetry_hosts', 'Active telemetry hosts', '>=', 1, 'hosts', 2),
+    ('$G1', 'goal_completion_pm', 'Goal completion', '>=', 500, 'permille', 3),
+    ('$G1', 'custom_probe_score', 'Custom probe score', '>=', 100, 'pts', 4);
+  insert into lung.metric_readings (project_id, metric_key, value, source)
+  values ('$P1', 'custom_probe_score', 80, 'conformance');
+" >/dev/null || { echo "FAIL seed key_results"; exit 1; }
+chk "lung.refresh_key_results('pool') updates 5 KRs" "$(adm -c "select lung.refresh_key_results('pool')")" "5"
+chk "refresh_key_results: open_incidents = 2 / red" "$(adm -c "select current || ':' || status from lung.key_results where goal_id='$G1' and metric_key='open_incidents'")" "2:red"
+chk "refresh_key_results: open_asks = 2 / met" "$(adm -c "select current || ':' || status from lung.key_results where goal_id='$G1' and metric_key='open_asks'")" "2:met"
+chk "refresh_key_results: active_telemetry_hosts = 1 / met" "$(adm -c "select current || ':' || status from lung.key_results where goal_id='$G1' and metric_key='active_telemetry_hosts'")" "1:met"
+chk "refresh_key_results: goal_completion_pm = 0 / red" "$(adm -c "select current || ':' || status from lung.key_results where goal_id='$G1' and metric_key='goal_completion_pm'")" "0:red"
+chk "refresh_key_results: custom_probe_score = 80 / on_track" "$(adm -c "select current || ':' || status from lung.key_results where goal_id='$G1' and metric_key='custom_probe_score'")" "80:on_track"
+
+must_fail "N107 key_results: empty metric_key refused" "insert into lung.key_results (goal_id, metric_key, label, comparator, target) values ('$G1', '  ', 'Empty', '<=', 0)"
+must_fail "N108 key_results: invalid comparator refused" "insert into lung.key_results (goal_id, metric_key, label, comparator, target) values ('$G1', 'k_bad_cmp', 'Bad', '>', 0)"
+must_fail "N109 key_results: negative target refused" "insert into lung.key_results (goal_id, metric_key, label, comparator, target) values ('$G1', 'k_neg_tgt', 'Bad', '<=', -1)"
+must_fail "N110 key_results: invalid status refused" "insert into lung.key_results (goal_id, metric_key, label, comparator, target, status) values ('$G1', 'k_bad_st', 'Bad', '<=', 0, 'green')"
+must_fail "N111 metric_readings: negative value refused" "insert into lung.metric_readings (project_id, metric_key, value) values ('$P1', 'custom_probe_score', -1)"
+
+# 4. lung.refresh_key_results_and_steps('pool') & next_step parity with LungSpec.KeyResults.deriveNextStep
+I_COMP='00000000-0000-7000-8000-000000007001'
+I_PAUSED='00000000-0000-7000-8000-000000007002'
+I_WD='00000000-0000-7000-8000-000000007003'
+I_BLK_ASK='00000000-0000-7000-8000-000000007004'
+I_BLK_UP='00000000-0000-7000-8000-000000007005'
+I_BLK_NONE='00000000-0000-7000-8000-000000007006'
+I_EMPTY='00000000-0000-7000-8000-000000007007'
+I_READY='00000000-0000-7000-8000-000000007008'
+I_CLAIMED='00000000-0000-7000-8000-000000007009'
+I_CLOSE='00000000-0000-7000-8000-000000007010'
+I_CANCEL='00000000-0000-7000-8000-000000007011'
+I_OPEN_ASK='00000000-0000-7000-8000-000000007012'
+adm -c "
+  insert into lung.initiatives (initiative_id, project_id, goal_id, slug, title, status, waiting_on_kind, waiting_ask_id) values
+    ('$I_COMP',     '$P1', '$G1', 'ini-comp',     'Completed',    'completed',        'none',             null),
+    ('$I_PAUSED',   '$P1', '$G1', 'ini-paused',   'Paused',       'paused',           'none',             null),
+    ('$I_WD',       '$P1', '$G1', 'ini-wd',       'WaitDecision', 'waiting_decision', 'ask',              '$A1'),
+    ('$I_BLK_ASK',  '$P1', '$G1', 'ini-blk-ask',  'BlkAsk',       'blocked',          'ask',              '$A1'),
+    ('$I_BLK_UP',   '$P1', '$G1', 'ini-blk-up',   'BlkUpstream',  'blocked',          'upstream_project', null),
+    ('$I_BLK_NONE', '$P1', '$G1', 'ini-blk-none', 'BlkNone',      'blocked',          'none',             null),
+    ('$I_EMPTY',    '$P1', '$G1', 'ini-empty',    'ActiveEmpty',  'active',           'none',             null),
+    ('$I_READY',    '$P1', '$G1', 'ini-ready',    'ActiveReady',  'active',           'none',             null),
+    ('$I_CLAIMED',  '$P1', '$G1', 'ini-claimed',  'ActiveClaim',  'active',           'none',             null),
+    ('$I_CLOSE',    '$P1', '$G1', 'ini-close',    'ActiveClose',  'active',           'none',             null),
+    ('$I_CANCEL',   '$P1', '$G1', 'ini-cancel',   'ActiveCancel', 'active',           'none',             null),
+    ('$I_OPEN_ASK', '$P1', '$G1', 'ini-open-ask', 'ActiveAsk',    'active',           'none',             '$A1');
+  insert into lung.items (item_id, project_id, initiative_id, slug, title, status) values
+    (gen_random_uuid(), '$P1', '$I_READY',   'it-ready-1',   'Ready 1',   'ready'),
+    (gen_random_uuid(), '$P1', '$I_CLAIMED', 'it-claimed-1', 'Claimed 1', 'claimed'),
+    (gen_random_uuid(), '$P1', '$I_CLOSE',   'it-close-1',   'Close 1',   'landed'),
+    (gen_random_uuid(), '$P1', '$I_CLOSE',   'it-close-2',   'Close 2',   'cancelled'),
+    (gen_random_uuid(), '$P1', '$I_CANCEL',  'it-cancel-1',  'Cancel 1',  'cancelled');
+" >/dev/null || { echo "FAIL seed next_step parity initiatives"; exit 1; }
+chk "refresh_key_results_and_steps('pool') updates steps" "$(adm -c "select ((lung.refresh_key_results_and_steps('pool'))->>'steps_updated')::int >= 8")" "t"
+chk "next_step parity: completed -> none" "$(adm -c "select next_step from lung.initiatives where initiative_id='$I_COMP'")" "none"
+chk "next_step parity: paused -> none" "$(adm -c "select next_step from lung.initiatives where initiative_id='$I_PAUSED'")" "none"
+chk "next_step parity: waiting_decision -> wait_for_ask" "$(adm -c "select next_step from lung.initiatives where initiative_id='$I_WD'")" "wait_for_ask"
+chk "next_step parity: blocked(ask) -> wait_for_ask" "$(adm -c "select next_step from lung.initiatives where initiative_id='$I_BLK_ASK'")" "wait_for_ask"
+chk "next_step parity: blocked(upstream_project) -> wait_for_upstream" "$(adm -c "select next_step from lung.initiatives where initiative_id='$I_BLK_UP'")" "wait_for_upstream"
+chk "next_step parity: blocked(none) -> plan_items" "$(adm -c "select next_step from lung.initiatives where initiative_id='$I_BLK_NONE'")" "plan_items"
+chk "next_step parity: active(0 items) -> plan_items" "$(adm -c "select next_step from lung.initiatives where initiative_id='$I_EMPTY'")" "plan_items"
+chk "next_step parity: active(ready) -> dispatch_ready" "$(adm -c "select next_step from lung.initiatives where initiative_id='$I_READY'")" "dispatch_ready"
+chk "next_step parity: active(claimed) -> verify_outcome" "$(adm -c "select next_step from lung.initiatives where initiative_id='$I_CLAIMED'")" "verify_outcome"
+chk "next_step parity: active(landed+cancelled) -> close" "$(adm -c "select next_step from lung.initiatives where initiative_id='$I_CLOSE'")" "close"
+chk "next_step parity: active(cancelled only) -> plan_items" "$(adm -c "select next_step from lung.initiatives where initiative_id='$I_CANCEL'")" "plan_items"
+chk "next_step parity: active(open ask) -> wait_for_ask" "$(adm -c "select next_step from lung.initiatives where initiative_id='$I_OPEN_ASK'")" "wait_for_ask"
 
 AU=$AU_SAVED
 echo "plan-conformance: $ok passed, $bad failed"
