@@ -3,7 +3,10 @@ import LungSpec.Verifier
 
 * **A model call needs budget.** A new model call is emitted only when the agent can still pay for it (`canCall`); the one exception is
   the retry of the call already in flight, after a transient failure, which spends nothing new. So the spend cap is a hard stop.
-* **The channel rule over the closed alphabets.** The machine addresses only its commissioner (or the sender of an input it refused). -/
+* **The channel rule over the closed alphabets.** The machine addresses only its commissioner (or the sender of an input it refused).
+
+Every conditional theorem has a concrete non-vacuity witness at the bottom of the file. -/
+
 namespace LungSpec.System
 open LungSpec
 
@@ -371,5 +374,172 @@ theorem journaled_turn_effects_permitted (p : Profile) (t : Turn) (e : SEvent) (
 /-- **The stop says why.** When the agent cannot pay for the next call it ends, and tells its commissioner that the budget is exhausted. -/
 theorem proceed_exhausted (s3 : Agent) (h : s3.canCall = false) : s3.proceed = s3.failWith .budgetExhausted s3.parent := by
   simp [Agent.proceed, h]
+
+/-! ### Non-vacuity witnesses -/
+
+private def witnessAgentIdle : Agent :=
+  { agentInit witnessProfile with parent := 1 }
+
+private def witnessAgentAwait : Agent :=
+  { witnessAgentIdle with phase := .awaitLlm, attempts := 3 }
+
+private def witnessAgentZero : Agent :=
+  { witnessAgentAwait with budget := 0, grace := false }
+
+private def witnessTurnAwait : Turn :=
+  { agent := witnessAgentAwait }
+
+private def witnessCall1 : ToolCall :=
+  ⟨1, 1, 5⟩
+
+private def witnessTurnHeld : Turn :=
+  { agent := witnessAgentAwait
+    batch := [witnessCall1]
+    got := [(⟨1, .ok 1⟩, .ref 1 1)]
+    held := some (.ref 2 2, 1) }
+
+private def witnessTurnHeldZero : Turn :=
+  { witnessTurnHeld with agent := witnessAgentZero }
+
+private def witnessTurnChecking : Turn :=
+  { agent := witnessAgentAwait
+    held := some (.ref 2 2, 1)
+    checking := true }
+
+private def witnessEndProfile : Profile :=
+  { witnessProfile with finishTool := 99 }
+
+private def witnessTurnHeldEnd : Turn :=
+  { agent := witnessAgentAwait
+    batch := [⟨1, 99, 0⟩]
+    got := [(⟨1, .ok 0⟩, .ref 1 0)]
+    held := some (.ref 2 2, 1) }
+
+private def witnessFail : ProviderFailure :=
+  ⟨.transport, none⟩
+
+private def witnessEnv : Envelope :=
+  ⟨7, .ref 3 3⟩
+
+/-- Non-vacuity for `canCall_iff`, `charge_canCall`, and `proceed_exhausted`:
+    `witnessAgentIdle` can pay (`0 < spent`), charging preserves `canCall`, and `witnessAgentZero` cannot pay and fails with `budgetExhausted`. -/
+example :
+    witnessAgentIdle.canCall = true ∧ 0 < witnessAgentIdle.spent ∧
+    (witnessAgentAwait.charge 1).canCall = true ∧
+    witnessAgentZero.canCall = false ∧
+    witnessAgentZero.proceed = witnessAgentZero.failWith .budgetExhausted witnessAgentZero.parent := by
+  refine ⟨rfl, by decide, by decide, rfl, proceed_exhausted witnessAgentZero rfl⟩
+
+/-- Non-vacuity for `call_needs_budget`, `stepH_call_needs_budget`, and `lift_call`:
+    both a budget-backed delivery and a retry on `llmFailed` emit `callLlm` (and lift through `liftEff`). -/
+example :
+    (∃ r, Effect.callLlm r ∈ (agentStep (fun _ => false) witnessAgentIdle (.deliver witnessEnv)).2 ∧
+      SEffect.callLlm r ∈ (agentStep (fun _ => false) witnessAgentIdle (.deliver witnessEnv)).2.map liftEff) ∧
+    (∃ r, Effect.callLlm r ∈ (agentStepH (fun _ => false) witnessAgentZero (.sys (.llmFailed witnessFail))).2) := by
+  refine ⟨⟨(agentStep (fun _ => false) witnessAgentIdle (.deliver witnessEnv)).1.req, ?_, ?_⟩,
+    ⟨{ witnessAgentZero.req with delayMs := retryDelay (maxAttempts - 3) witnessFail }, ?_⟩⟩
+  · simp [agentStep, witnessAgentIdle, witnessEnv, Agent.canCall, Agent.issue, Agent.fit, Agent.fitCtx,
+      Agent.init, ctxSize, Policy.elideAtOf, agentInit, witnessProfile, Payload.size]
+  · simp [agentStep, liftEff, witnessAgentIdle, witnessEnv, Agent.canCall, Agent.issue, Agent.fit, Agent.fitCtx,
+      Agent.init, ctxSize, Policy.elideAtOf, agentInit, witnessProfile, Payload.size]
+  · simp [agentStepH, overflowApplies, agentStep, witnessAgentZero, witnessAgentAwait, witnessAgentIdle,
+      agentInit, witnessProfile, Agent.init, witnessFail, ProviderClass.retryable, ProviderClass.floor]
+
+/-- Non-vacuity for `stepH_deliver_pay` and `injectAll_canCall`:
+    buffering a delivery while `awaitLlm` leaves budget, grace, and `canCall` unchanged. -/
+example :
+    witnessAgentAwait.phase = .awaitLlm ∧
+    (agentStepH (fun _ => false) witnessAgentAwait (.deliver witnessEnv)).1.budget = witnessAgentAwait.budget ∧
+    (agentStepH (fun _ => false) witnessAgentAwait (.deliver witnessEnv)).1.grace = witnessAgentAwait.grace ∧
+    (injectAll witnessAgentAwait [.ref 1 1]).canCall = witnessAgentAwait.canCall :=
+  ⟨rfl,
+    (stepH_deliver_pay witnessAgentAwait witnessEnv rfl).1,
+    (stepH_deliver_pay witnessAgentAwait witnessEnv rfl).2,
+    injectAll_canCall [.ref 1 1] witnessAgentAwait rfl⟩
+
+/-- Non-vacuity for `settle_call`, `settleGate_call`, and `settleOr_call`:
+    settling a held tool turn, a refused finish gate, or `settleOr` emits `SEffect.callLlm` when `awaitLlm`. -/
+example :
+    witnessTurnHeld.agent.phase = .awaitLlm ∧
+    (∃ r, SEffect.callLlm r ∈ (Turn.settle witnessTurnHeld).2) ∧
+    (∃ r, SEffect.callLlm r ∈ (Turn.settleGate witnessTurnChecking false (.failure .config)).2) ∧
+    (∃ r, SEffect.callLlm r ∈ (Turn.settleOr witnessProfile witnessTurnHeld).2) := by
+  refine ⟨rfl,
+    ⟨(Turn.settle witnessTurnHeld).1.agent.req, ?_⟩,
+    ⟨(Turn.settleGate witnessTurnChecking false (.failure .config)).1.agent.req, ?_⟩,
+    ⟨(Turn.settleOr witnessProfile witnessTurnHeld).1.agent.req, ?_⟩⟩
+  · simp [Turn.settle, witnessTurnHeld, orderedResults, witnessCall1, injectAll, agentStepH, agentStep,
+      witnessAgentAwait, witnessAgentIdle, agentInit, witnessProfile, Agent.init, Agent.charge,
+      Agent.canCall, Agent.issue, Agent.fit, Agent.fitCtx, Agent.wouldStop, ctxSize, Policy.elideAtOf,
+      Payload.size, Block.size, liftEff]
+  · simp [Turn.settleGate, witnessTurnChecking, injectAll, agentStepH, agentStep,
+      witnessAgentAwait, witnessAgentIdle, agentInit, witnessProfile, Agent.init, Agent.charge,
+      Agent.canCall, Agent.issue, Agent.fit, Agent.fitCtx, Agent.wouldStop, ctxSize, Policy.elideAtOf,
+      Payload.size, Block.size, liftEff]
+  · simp [Turn.settleOr, Turn.endsRun, witnessProfile, Turn.settle, witnessTurnHeld, orderedResults,
+      witnessCall1, injectAll, agentStepH, agentStep, witnessAgentAwait, witnessAgentIdle, agentInit,
+      Agent.init, Agent.charge, Agent.canCall, Agent.issue, Agent.fit, Agent.fitCtx, Agent.wouldStop,
+      ctxSize, Policy.elideAtOf, Payload.size, Block.size, liftEff]
+
+/-- Non-vacuity for `turnStep_call_needs_budget` and `turnCore_calls_need_budget`:
+    delivering to an idle turn satisfies `Turn.Inv`, emits `SEffect.callLlm`, and has `0 < spent`. -/
+example :
+    Turn.Inv witnessProfile { agent := witnessAgentIdle } ∧
+    (∃ r, SEffect.callLlm r ∈ (turnStep witnessProfile { agent := witnessAgentIdle } (.deliver .owner witnessEnv)).2) ∧
+    0 < witnessAgentIdle.spent := by
+  have hI : Turn.Inv witnessProfile { agent := witnessAgentIdle } := by
+    refine ⟨⟨Agent.init_wf 1000 100 250 1000 8 true, ?_⟩, ?_, ?_, ?_⟩
+    · simp [witnessAgentIdle, agentInit, Agent.init, Agent.spent, witnessProfile]
+    · intro _; exact ⟨rfl, rfl⟩
+    · intro h; simp at h
+    · intro h; simp at h
+  refine ⟨hI, ⟨(turnStep witnessProfile { agent := witnessAgentIdle } (.deliver .owner witnessEnv)).1.agent.req, ?_⟩, by decide⟩
+  simp [turnStep, delegate, agentStepH, agentStep, witnessAgentIdle, witnessEnv, Agent.canCall, Agent.issue,
+    Agent.fit, Agent.fitCtx, Agent.init, ctxSize, Policy.elideAtOf, agentInit, witnessProfile, Payload.size, liftEff]
+
+/-- Non-vacuity for `rebase_parent`, `stepH_sends`, `lift_send`, `settle_sends`, `settleGate_sends`,
+    `settleOr_sends`, `pair_eq`, and `turnStep_sends`:
+    replies send to the commissioner (`parent`) and observer deliveries refuse back to `sender`. -/
+example :
+    (witnessAgentAwait.rebase (.ref 1 1)).parent = witnessAgentAwait.parent ∧
+    (∃ p, Effect.send witnessAgentAwait.parent p ∈ (agentStepH (fun _ => false) witnessAgentAwait (.sys (.llmReply (.ref 1 1) 1))).2 ∧
+      SEffect.send witnessAgentAwait.parent p ∈ (agentStepH (fun _ => false) witnessAgentAwait (.sys (.llmReply (.ref 1 1) 1))).2.map liftEff) ∧
+    (∃ p, SEffect.send (Turn.settle witnessTurnHeldZero).1.agent.parent p ∈ (Turn.settle witnessTurnHeldZero).2) ∧
+    (∃ p, SEffect.send (Turn.settleGate witnessTurnChecking true (.failure .config)).1.agent.parent p ∈
+      (Turn.settleGate witnessTurnChecking true (.failure .config)).2) ∧
+    (∃ p, SEffect.send (Turn.settleOr witnessEndProfile witnessTurnHeldEnd).1.agent.parent p ∈
+      (Turn.settleOr witnessEndProfile witnessTurnHeldEnd).2) ∧
+    ((1, 2) : Nat × Nat).1 = 1 ∧
+    SEffect.send witnessEnv.sender (.failure .forbidden) ∈
+      (turnStep witnessProfile witnessTurnAwait (.deliver .observer witnessEnv)).2 := by
+  refine ⟨rebase_parent _ _, ⟨.ref 1 1, ?_, ?_⟩, ⟨.failure .budgetExhausted, ?_⟩, ⟨.ref 2 2, ?_⟩, ⟨.ref 2 2, ?_⟩,
+    (pair_eq (rfl : ((1, 2) : Nat × Nat) = (1, 2))).1, ?_⟩
+  · simp [agentStepH, agentStep, witnessAgentAwait, witnessAgentIdle, agentInit, witnessProfile, Agent.init,
+      Agent.charge, Agent.wouldStop]
+  · simp [agentStepH, agentStep, liftEff, witnessAgentAwait, witnessAgentIdle, agentInit, witnessProfile,
+      Agent.init, Agent.charge, Agent.wouldStop]
+  · simp [Turn.settle, witnessTurnHeldZero, witnessTurnHeld, orderedResults, witnessCall1, injectAll,
+      agentStepH, agentStep, witnessAgentZero, witnessAgentAwait, witnessAgentIdle, agentInit, witnessProfile,
+      Agent.init, Agent.charge, Agent.canCall, Agent.failWith, Agent.wouldStop, Payload.size, liftEff]
+  · simp [Turn.settleGate, witnessTurnChecking, agentStepH, agentStep, witnessAgentAwait, witnessAgentIdle,
+      agentInit, witnessProfile, Agent.init, Agent.charge, Agent.wouldStop, liftEff]
+  · simp [Turn.settleOr, Turn.endsRun, witnessEndProfile, witnessTurnHeldEnd, ToolOutcome.isOk, Turn.settleEnd,
+      Turn.settleGate, agentStepH, agentStep, witnessAgentAwait, witnessAgentIdle, agentInit, witnessProfile,
+      Agent.init, Agent.charge, Agent.wouldStop, liftEff]
+  · simp [turnStep]
+
+/-- Non-vacuity for `turnCore_effects_permitted` and `journaled_turn_effects_permitted`:
+    `turnCore.Inv` holds on the initial turn and every emitted effect is permitted by the policy. -/
+example :
+    turnCore.Inv witnessProfile (turnCore.init witnessProfile) ∧
+    (∀ x ∈ (turnCore.step witnessProfile (turnCore.init witnessProfile) (.deliver .owner witnessEnv)).2,
+      turnCore.policy.permitted witnessProfile (turnCore.init witnessProfile) x) ∧
+    (∀ x ∈ ((journaled turnCore).step witnessProfile (turnCore.init witnessProfile) (.deliver .owner witnessEnv)).2,
+      (journaled turnCore).policy.permitted witnessProfile (turnCore.init witnessProfile) x) := by
+  have hI : turnCore.Inv witnessProfile (turnCore.init witnessProfile) :=
+    turnCore.inv_init witnessProfile witnessProfile_wf
+  exact ⟨hI,
+    turnCore_effects_permitted witnessProfile (turnCore.init witnessProfile) (.deliver .owner witnessEnv) hI,
+    journaled_turn_effects_permitted witnessProfile (turnCore.init witnessProfile) (.deliver .owner witnessEnv) hI⟩
 
 end LungSpec.System

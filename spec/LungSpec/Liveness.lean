@@ -9,7 +9,9 @@ or a held turn waiting for answers), then what is outstanding (attempts left for
 * a reply spends budget (`loop_call_spends`, `handoff_spends`), or ends the agent;
 * a transient failure spends an attempt, or ends the agent;
 * a tool answer lowers what is owed, until the last one releases the held reply (which then spends or ends);
-* a verdict releases the held finish (which then spends or ends), and a refusal is bounded (`turn_rounds_reach`). -/
+* a verdict releases the held finish (which then spends or ends), and a refusal is bounded (`turn_rounds_reach`).
+
+Every conditional theorem has a concrete non-vacuity witness at the bottom of the file. -/
 namespace LungSpec.System
 open LungSpec
 
@@ -331,5 +333,118 @@ theorem answer_exists (p : Profile) (t : Turn) (hI : Turn.Inv p t) (hp : t.agent
       simpa using hca
   · have hn : t.held = none := by cases hx : t.held <;> simp_all
     exact ⟨.llmFailed ⟨.transport, none⟩, .fail _ hp hn⟩
+
+/-! ### Non-vacuity witnesses -/
+
+private def liveAgentAwait : Agent :=
+  { agentInit witnessProfile with phase := .awaitLlm, attempts := 3 }
+
+private def liveAgentZero : Agent :=
+  { liveAgentAwait with budget := 0, grace := false }
+
+private def liveTurnAwait : Turn :=
+  { agent := liveAgentAwait }
+
+private def liveTurnHeld : Turn :=
+  { agent := liveAgentAwait
+    batch := [⟨1, 1, 5⟩]
+    got := []
+    held := some (.ref 2 2, 1) }
+
+private def liveTurnHeldDone : Turn :=
+  { liveTurnHeld with got := [(⟨1, .ok 1⟩, .ref 1 1)] }
+
+private def liveTurnChecking : Turn :=
+  { agent := liveAgentAwait
+    held := some (.ref 2 2, 1)
+    checking := true }
+
+private theorem liveAgentAwait_wf : liveAgentAwait.Wf := by
+  have h := Agent.init_wf 1000 100 250 1000 8 true
+  simp only [Agent.Wf, Agent.paceBounded, Agent.init, Agent.later, liveAgentAwait, agentInit, witnessProfile] at h ⊢
+  refine ⟨by decide, by decide, fun _ => by decide, fun _ => List.nil_prefix, fun _ => trivial, h.2.2.2.2.2⟩
+
+private theorem liveTurnAwait_inv : Turn.Inv witnessProfile liveTurnAwait := by
+  refine ⟨⟨liveAgentAwait_wf, ?_⟩, ?_, ?_, ?_⟩
+  · simp [liveTurnAwait, liveAgentAwait, agentInit, witnessProfile, Agent.init, Agent.spent]
+  · intro _; exact ⟨rfl, rfl⟩
+  · intro h; simp [liveTurnAwait] at h
+  · intro h; simp [liveTurnAwait] at h
+
+/-- Non-vacuity for `reply_no_call_terminal`, `handoff_no_call_terminal`, `stepH_reply_progress`, and `stepH_failed_progress`:
+    a stopping reply reaches `Terminal`, a zero-budget handoff reaches `Terminal`, a continuing reply lowers `spent`,
+    and a retryable failure lowers `attempts` at unchanged `spent`. -/
+example :
+    Terminal (agentStep (fun _ => false) liveAgentAwait (.sys (.llmReply (.ref 1 1) 1))).1 ∧
+    Terminal (handoffReply liveAgentZero (.ref 1 1) 1).1 ∧
+    (agentStepH (fun _ => true) liveAgentAwait (.sys (.llmReply (.ref 1 1) 1))).1.spent < liveAgentAwait.spent ∧
+    (agentStepH (fun _ => false) liveAgentAwait (.sys (.llmFailed ⟨.transport, none⟩))).1.attempts < liveAgentAwait.attempts := by
+  refine ⟨?_, ?_, ?_, ?_⟩
+  · left; simp [agentStep, liveAgentAwait, agentInit, witnessProfile, Agent.init, Agent.wouldStop]
+  · right; simp [handoffReply, liveAgentZero, liveAgentAwait, agentInit, witnessProfile, Agent.init,
+      Agent.charge, Agent.proceed, Agent.canCall, Agent.failWith, Payload.size, Agent.rebase]
+  · simp [agentStepH, agentStep, liveAgentAwait, agentInit, witnessProfile, Agent.init, Agent.wouldStop,
+      Agent.charge, Agent.canCall, Agent.issue, Agent.spent]
+  · simp [agentStepH, overflowApplies, agentStep, liveAgentAwait, agentInit, witnessProfile, Agent.init,
+      ProviderClass.retryable, ProviderClass.floor]
+
+/-- Non-vacuity for `mu_free`, `mu_held`, `mu_term`, `mu_fst`, `mu_rank_pos`, `mu_lt_of_progress`,
+    `mu_free_to_held`, `mu_free_to_free`, and `mu_held_to_held`:
+    every branch of `Turn.mu` and every `MuLt` transition is inhabited. -/
+example :
+    liveTurnAwait.mu = (liveTurnAwait.agent.spent, 2, liveTurnAwait.agent.attempts) ∧
+    liveTurnHeld.mu = (liveTurnHeld.agent.spent, 1, liveTurnHeld.pending) ∧
+    ({ agent := { liveAgentAwait with phase := .done } } : Turn).mu = (0, 0, 0) ∧
+    liveTurnAwait.mu.1 = liveTurnAwait.agent.spent ∧
+    0 < liveTurnAwait.mu.2.1 ∧
+    MuLt ({ agent := { liveAgentAwait with phase := .done } } : Turn).mu liveTurnAwait.mu ∧
+    MuLt liveTurnHeld.mu liveTurnAwait.mu ∧
+    MuLt ({ agent := { liveAgentAwait with attempts := 2 } } : Turn).mu liveTurnAwait.mu ∧
+    MuLt liveTurnHeldDone.mu liveTurnHeld.mu := by
+  refine ⟨mu_free liveTurnAwait (by simp [liveTurnAwait, liveAgentAwait]) rfl,
+    mu_held liveTurnHeld (by simp [liveTurnHeld, liveAgentAwait]) (by simp [liveTurnHeld]),
+    mu_term _ (Or.inl rfl),
+    mu_fst liveTurnAwait (by simp [liveTurnAwait, liveAgentAwait]),
+    mu_rank_pos liveTurnAwait (by simp [liveTurnAwait, liveAgentAwait]),
+    mu_lt_of_progress liveTurnAwait { agent := { liveAgentAwait with phase := .done } }
+      (by simp [liveTurnAwait, liveAgentAwait]) (Or.inl (Or.inl rfl)),
+    mu_free_to_held liveTurnAwait liveTurnHeld (by simp [liveTurnAwait, liveAgentAwait]) rfl
+      (by simp [liveTurnHeld, liveAgentAwait]) (by simp [liveTurnHeld]) rfl,
+    mu_free_to_free liveTurnAwait { agent := { liveAgentAwait with attempts := 2 } }
+      (by simp [liveTurnAwait, liveAgentAwait]) rfl (by simp [liveAgentAwait]) rfl rfl (by decide),
+    mu_held_to_held liveTurnHeld liveTurnHeldDone (by simp [liveTurnHeld, liveAgentAwait])
+      (by simp [liveTurnHeld]) (by simp [liveTurnHeldDone, liveTurnHeld, liveAgentAwait])
+      (by simp [liveTurnHeldDone, liveTurnHeld]) rfl (by decide)⟩
+
+/-- Non-vacuity for `settle_progress`, `settleGate_progress`, `settleOr_progress`, `filter_len_le`, and `filter_len_lt`:
+    settling a held turn or gate progresses, and filtering a stricter predicate strictly reduces length. -/
+example :
+    (Turn.settle liveTurnHeldDone).1.agent.spent < liveTurnHeldDone.agent.spent ∧
+    Terminal (Turn.settleGate liveTurnChecking true (.failure .config)).1.agent ∧
+    (Turn.settleOr witnessProfile liveTurnHeldDone).1.agent.spent < liveTurnHeldDone.agent.spent ∧
+    ([1, 2, 3].filter (· == 1)).length ≤ ([1, 2, 3].filter (· < 3)).length ∧
+    ([1, 2, 3].filter (· == 1)).length < ([1, 2, 3].filter (· < 3)).length := by
+  refine ⟨?_, ?_, ?_, by decide, by decide⟩
+  · simp [Turn.settle, liveTurnHeldDone, liveTurnHeld, orderedResults, injectAll, agentStepH, agentStep,
+      liveAgentAwait, agentInit, witnessProfile, Agent.init, Agent.charge, Agent.canCall, Agent.issue,
+      Agent.wouldStop, Agent.spent, Payload.size]
+  · left; simp [Turn.settleGate, liveTurnChecking, agentStepH, agentStep, liveAgentAwait, agentInit,
+      witnessProfile, Agent.init, Agent.wouldStop]
+  · simp [Turn.settleOr, Turn.endsRun, witnessProfile, Turn.settle, liveTurnHeldDone, liveTurnHeld,
+      orderedResults, injectAll, agentStepH, agentStep, liveAgentAwait, agentInit, Agent.init, Agent.charge,
+      Agent.canCall, Agent.issue, Agent.wouldStop, Agent.spent, Payload.size]
+
+/-- Non-vacuity for `mu_decreases`, `muLt_wf`, `commission_ends`, and `answer_exists`:
+    `liveTurnAwait` satisfies `Turn.Inv`, has an enabled answer, takes an `AnswerStep`, and strictly lowers `Turn.mu`. -/
+example :
+    Turn.Inv witnessProfile liveTurnAwait ∧
+    (∃ e, Enabled liveTurnAwait e) ∧
+    AnswerStep witnessProfile (turnStep witnessProfile liveTurnAwait (.llmFailed ⟨.transport, none⟩)).1 liveTurnAwait ∧
+    MuLt (turnStep witnessProfile liveTurnAwait (.llmFailed ⟨.transport, none⟩)).1.mu liveTurnAwait.mu := by
+  have hE : Enabled liveTurnAwait (.llmFailed ⟨.transport, none⟩) := .fail ⟨.transport, none⟩ rfl rfl
+  exact ⟨liveTurnAwait_inv,
+    answer_exists witnessProfile liveTurnAwait liveTurnAwait_inv rfl,
+    ⟨liveTurnAwait_inv, .llmFailed ⟨.transport, none⟩, hE, rfl⟩,
+    mu_decreases witnessProfile liveTurnAwait liveTurnAwait_inv (.llmFailed ⟨.transport, none⟩) hE⟩
 
 end LungSpec.System
