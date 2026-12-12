@@ -58,12 +58,12 @@ assert len(user_msgs) == 1 and isinstance(user_msgs[0]["content"], str), user_ms
 PY
 kill "$srv" 2>/dev/null || true; srv=""
 
-# 2. Up-front --image fixture.jpg on lung-agent chat --output-format ndjson
+# 2. Up-front --image fixture.jpg on lung-agent chat --output-format ndjson (stays hydrated across tool-call rounds!)
 mkdir -p "$T/b2"
-MOCK_BODIES="$T/b2" mock_serve '{"replies":["I see a JPEG fixture."]}'
+MOCK_BODIES="$T/b2" mock_serve '{"replies":[{"tool_calls":[{"name":"python","arguments":{"code":"print(1+1)"}}]},"I still see the JPEG fixture after python."]}'
 LUNG_BASE_URL="http://127.0.0.1:$port/v1" LUNG_API_KEY="k" LUNG_MODEL="m" LUNG_JOURNAL="$T/j2.jsonl" \
   "$AGENT" chat --no-orient --no-skills --output-format ndjson --image "$W/fixture.jpg" "What is in this image?" > "$T/o2" 2> "$T/err" || fail "--image chat turn failed"
-python3 - "$T/b2/1.json" "$T/j2.jsonl" "$T/j2.jsonl.media" <<'PY' && ran_case || fail "--image wire/journal check failed"
+python3 - "$T/b2/1.json" "$T/b2/2.json" "$T/j2.jsonl" "$T/j2.jsonl.media" <<'PY' && ran_case || fail "--image wire/journal check failed"
 import json, pathlib, sys
 req = json.load(open(sys.argv[1]))
 user_msgs = [m for m in req["messages"] if m["role"] == "user"]
@@ -73,9 +73,15 @@ img_parts = [p for p in parts if p.get("type") == "image_url"]
 assert len(img_parts) == 1, parts
 url = img_parts[0]["image_url"]["url"]
 assert url.startswith("data:image/jpeg;base64,/9j/"), url
-jtxt = pathlib.Path(sys.argv[2]).read_text()
+# Turn 2 (after python tool call) MUST still have the user's --image hydrated!
+req2 = json.load(open(sys.argv[2]))
+user_msgs2 = [m for m in req2["messages"] if m["role"] == "user"]
+assert len(user_msgs2) == 1 and isinstance(user_msgs2[0]["content"], list), user_msgs2
+img_parts2 = [p for p in user_msgs2[0]["content"] if p.get("type") == "image_url"]
+assert len(img_parts2) == 1 and img_parts2[0]["image_url"]["url"] == url, img_parts2
+jtxt = pathlib.Path(sys.argv[3]).read_text()
 assert "data:image/jpeg;base64," not in jtxt, "base64 leaked into journal!"
-media_files = list(pathlib.Path(sys.argv[3]).glob("*.jpg"))
+media_files = list(pathlib.Path(sys.argv[4]).glob("*.jpg"))
 assert len(media_files) == 1, media_files
 PY
 kill "$srv" 2>/dev/null || true; srv=""

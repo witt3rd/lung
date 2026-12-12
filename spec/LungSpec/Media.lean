@@ -182,21 +182,24 @@ def parseMarkerLine (line : String) : Option ImageRef :=
 def extractImageRefs (text : String) : List ImageRef :=
   (text.splitOn "\n").filterMap (fun ln => parseMarkerLine ln.trimAscii.toString)
 
-/-- Index of the last assistant message in `msgs` (`none` if no assistant turn yet). -/
-def lastAssistantIdx (msgs : List RequestMessage) : Option Nat :=
+/-- Index of the last `.user` message in `msgs` (`none` if no user turn yet). -/
+def lastUserIdx (msgs : List RequestMessage) : Option Nat :=
   let rec go (i : Nat) (acc : Option Nat) : List RequestMessage → Option Nat
     | [] => acc
-    | .assistant _ _ :: rest => go (i + 1) (some i) rest
+    | .user _ :: rest => go (i + 1) (some i) rest
+    | .userParts _ :: rest => go (i + 1) (some i) rest
     | _ :: rest => go (i + 1) acc rest
   go 0 none msgs
 
-/-- Hydrate `ContentPart.imageUrl` ONLY for image markers in the latest turn (messages strictly after
-    the last `.assistant` message). Text-only messages and all older turns are left untouched
-    byte-for-byte (`expandLatestTurn_no_markers`). -/
+/-- Hydrate `ContentPart.imageUrl` for the current user turn (from the most recent `.user` message
+    onward, across all tool-call rounds of that turn). Prior user turns stay as compact text
+    placeholders so old images are never re-sent forever, and text-only messages are left untouched
+    byte-for-byte (`expandLatestTurn_none_resolver`), keeping prompt-cache prefix invariance intact
+    across tool-call rounds. -/
 def expandLatestTurn (resolve : ImageRef → Option String) (msgs : List RequestMessage) : List RequestMessage :=
-  let cutoff : Nat := match lastAssistantIdx msgs with
+  let cutoff : Nat := match lastUserIdx msgs with
     | none => 0
-    | some k => k + 1
+    | some k => k
   let rec go (i : Nat) (toolImgs : List ContentPart) : List RequestMessage → List RequestMessage
     | [] =>
       if toolImgs.isEmpty then []
@@ -262,6 +265,14 @@ example : detectMagic (ByteArray.mk #[0x47, 0x49, 0x46, 0x38, 0x39, 0x61]) = som
 example : detectMagic (ByteArray.mk #[0x00, 0x01, 0x02, 0x03]) = none := by decide
 example : (validateBase64Image "application/pdf" "AAAA").isOk = false := by decide
 example : (validateBase64Image "image/jpeg" "/9j/").isOk = true := by decide
+
+
+/-- Non-vacuity witness: `lastUserIdx` points to the current user message across tool-call rounds
+    (so Turn 1's `--image` stays hydrated after `[python]` tool calls while prior user turns stay collapsed). -/
+example :
+    lastUserIdx
+      [ .user "old", .assistant (some "ok") [], .user "cur",
+        .assistant none [⟨"c1", "python", "{}"⟩], .tool "c1" "done" ] = some 2 := rfl
 
 end LungSpec.Media
 
