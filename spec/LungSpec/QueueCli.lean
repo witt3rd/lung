@@ -1,4 +1,7 @@
-import LeanJson.Compat
+module
+
+public import LeanJson.Compat
+
 /-! # QueueCli: what `lung-queue` decides, as typed data
 
 `impl/Lung/PoolQueue.lean` is a boundary: it starts `psql` and moves bytes. What it used to decide inline is here, pure and proved: the command line read as a typed command (or a refusal), the failure kind and the exit code each answer of the
@@ -15,6 +18,8 @@ Theorems:
 * `parse_wrong_arity`, `parse_not_number`: a verb with the wrong number of words is a usage refusal, and a number that is not one is refused naming it.
 * `dispatch_id`: giving `Cmd.dispatch` the constructors as handlers returns the command: a handler is handed exactly the command's fields.
 * `nonEmpty_empty`, `nonEmpty_some`, `readBool_t`, `readBool_f`, `readBool_empty`, `readBool_other`, `readMsg_empty`, `readClaim_empty`, `readClaim_not_json`, `ofJson_ok`, `ofJson_lacks_body`, `ofJson_example`: the readings of the store's answers, with the claim's row read only when it has all three fields. -/
+@[expose] public section
+
 namespace LungSpec
 namespace QueueCli
 open LeanJson.Compat
@@ -436,7 +441,17 @@ theorem parse_cancel : parse ["cancel", "pool", "x"] = .ok (.cancel "pool" "x") 
 /-- The wrong number of words for a verb is a usage refusal. -/
 theorem parse_wrong_arity : parse ["snapshot"] = .error .usage ∧ parse ["ping", "x"] = .error .usage ∧ parse ["renew", "pool", "1"] = .error .usage := ⟨rfl, rfl, rfl⟩
 
+theorem parse_today_summary : parse ["today-summary", "--json"] = .ok (.todaySummary true) := rfl
+theorem parse_items_page : parse ["items-page", "--status", "open"] = .ok (.itemsPage 20 0 (some "open") none none) := rfl
+
+theorem parseHosts_witness : ∃ c, parseHosts ["--json", "worker-01"] = .ok c ∧ c.word = "hosts" := ⟨_, rfl, rfl⟩
+theorem parseDecisions_witness : ∃ c, parseDecisions ["--json", "alpha"] = .ok c ∧ c.word = "decisions" := ⟨_, rfl, rfl⟩
+theorem parseHealth_witness : ∃ c, parseHealth ["--human"] = .ok c ∧ c.word = "health" := ⟨_, rfl, rfl⟩
+theorem parseTodaySummary_witness : ∃ c, parseTodaySummary ["--json"] = .ok c ∧ c.word = "today-summary" := ⟨_, rfl, rfl⟩
+theorem parseItemsPage_witness : ∃ c, parseItemsPage ["--status", "open"] = .ok c ∧ c.word = "items-page" := ⟨_, rfl, rfl⟩
+theorem parse_word_witness : ∃ c, parse ["ping"] = .ok c ∧ ["ping"].head? = some c.word := ⟨_, rfl, rfl⟩
 theorem parse_unknown_example : parse ["bogus"] = .error .usage := rfl
+theorem parse_unknown_witness : "bogus" ∉ verbs ∧ parse ["bogus"] = .error .usage := ⟨by decide, rfl⟩
 
 theorem parse_claim_head (n : Nat) (h : num "120" = .ok n) : parse ["claim", "pool", "-", "120"] = .ok (.claim "pool" none n) := by
   simp [parse, h, bind, Except.bind, pure, Except.pure]
@@ -606,6 +621,11 @@ theorem ofJson_example : ∃ c, Claimed.ofJson (Json.mkObj [("msg_id", toJson 5)
 theorem ofJson_missing_example : (Claimed.ofJson (Json.mkObj [("msg_id", toJson 5)])).toOption.isNone = true := by
   rfl
 
+theorem ofJson_lacks_body_witness :
+    (Json.mkObj [("msg_id", toJson 5)]).getObjVal? "body" = .error "property not found: body" ∧
+    Claimed.ofJson (Json.mkObj [("msg_id", toJson 5)]) = .error "claim: the answer lacks msg_id, gen or body" :=
+  ⟨rfl, rfl⟩
+
 /-- An answer that is not JSON is a refusal (the word is the parser's own: `Json.parse` never accepts it). -/
 theorem readClaim_not_json (r : String) (e : String) (h : Json.parse r = .error e) (hne : r ≠ "") : readClaim r = .error s!"claim: the answer is not JSON: {e}" := by
   unfold readClaim
@@ -632,3 +652,5 @@ def shortHost (hostname : String) : String := (hostname.splitOn ".").headD hostn
 
 end QueueCli
 end LungSpec
+
+end

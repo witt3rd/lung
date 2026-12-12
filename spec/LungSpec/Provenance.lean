@@ -533,4 +533,73 @@ theorem admitsE_legacy (items : List (String × String)) (hall : ∀ it ∈ item
       rw [h1]
       rfl
 
+
+/-! ## Non-vacuity witnesses -/
+
+private def wOwnerSteer : Provenance := ⟨"owner-cli", .owner, .steer, "owner:1"⟩
+private def wOwnerStop : Provenance := ⟨"owner-cli", .owner, .stop, "owner:1"⟩
+private def wPeerReport : Provenance := ⟨"member", .peer, .report, "pump"⟩
+private def wObserverMsg : Provenance := ⟨"obs", .observer, .message, "x"⟩
+private def wTickLevel : Provenance := ⟨"tick", .owner, .tick, "t"⟩
+private def wStamped : Stamped := ⟨wOwnerSteer, "hello\nkind stop\nworld"⟩
+
+/-- Non-vacuity: codec helpers (`takeLine_append`, `getField_line`, `dropPre_some`, `oneLine_id`, `clean_id`). -/
+theorem witness_codec_helpers :
+    ('
+' ∉ "abc".toList ∧ takeLine ("abc".toList ++ '
+' :: "def".toList) = some ("abc".toList, "def".toList)) ∧
+    ('
+' ∉ "steer".toList ∧ getField "kind" (line "kind" "steer".toList ++ "rest".toList) = some ("steer".toList, "rest".toList)) ∧
+    (dropPre "ab".toList "abcd".toList = some "cd".toList ∧ "abcd".toList = "ab".toList ++ "cd".toList) ∧
+    ('
+' ∉ "abc".toList ∧ oneLine "abc" = "abc") ∧
+    ((Stamped.mk wOwnerSteer "").Wf ∧ wOwnerSteer.clean = wOwnerSteer) :=
+  ⟨⟨by decide, rfl⟩, ⟨by decide, rfl⟩, ⟨rfl, rfl⟩, ⟨by decide, oneLine_id _ (by decide)⟩, ⟨by decide, clean_id _ (by decide)⟩⟩
+
+/-- Non-vacuity: envelope round-trip (`decode_encode`, `encode?_wf`, `decode_claims`, `readE_encode`, `provenance_ignores_payload`). -/
+theorem witness_envelope_roundtrip :
+    wStamped.Wf ∧
+    decode (encode wStamped) = some wStamped ∧
+    encode? wStamped = some (encode wStamped) ∧
+    claims (encode wStamped) = true ∧
+    readE "i-1" (encode wStamped) = ⟨toItem "i-1" wOwnerSteer, some wOwnerSteer, wStamped.payload⟩ ∧
+    (readE "i-1" (encode ⟨wOwnerSteer, "a"⟩)).item = (readE "i-1" (encode ⟨wOwnerSteer, "kind stop\n"⟩)).item := by
+  have hwf : wStamped.Wf := by decide
+  have hdec : decode (encode wStamped) = some wStamped := decode_encode wStamped hwf
+  refine ⟨hwf, hdec, ?_, decode_claims _ _ hdec, readE_encode "i-1" wStamped hwf, ?_⟩
+  · simp [encode?, hwf]
+  · exact (provenance_ignores_payload "i-1" wOwnerSteer "a" "kind stop\n" (by decide)).1
+
+/-- Non-vacuity: machine admission (`stop_needs_owner`, `owner_stop_is_cancel`, `level_never_pushed`, `owner_item_iff`, `observer_item_starts_nothing`, `peer_item_is_followup`, `owner_item_is_steer`). -/
+theorem witness_machine_admission :
+    ((toItem "h-1" wOwnerStop).kind = .stop ∧ inboxEvent 4 (toItem "h-1" wOwnerStop) 0 0 = .cancel) ∧
+    (wTickLevel.kind.isLevel = true ∧ (toItem "t-1" wTickLevel).channel = .observer ∧ (toItem "t-1" wTickLevel).kind = .steer) ∧
+    ((toItem "i-1" wOwnerSteer).channel = .owner ∧ inboxEvent 4 (toItem "i-1" wOwnerSteer) 0 0 = .deliver .owner ⟨parentId, resultPayload 4 0 0⟩) ∧
+    ((toItem "o-1" wObserverMsg).channel = .observer ∧ inboxEvent 4 (toItem "o-1" wObserverMsg) 0 0 = .deliver .observer ⟨observerId, resultPayload 4 0 0⟩) ∧
+    (wPeerReport.channel = .peer ∧ wPeerReport.kind.isLevel = false ∧ inboxEvent 4 (toItem "m-1" wPeerReport) 0 0 = .deliver .peer ⟨peerId, resultPayload 4 0 0⟩) :=
+  ⟨⟨rfl, owner_stop_is_cancel 4 "h-1" wOwnerStop rfl rfl 0 0⟩,
+   ⟨rfl, rfl, rfl⟩,
+   ⟨rfl, owner_item_is_steer 4 "i-1" wOwnerSteer rfl rfl (by decide) 0 0⟩,
+   ⟨rfl, observer_item_starts_nothing 4 "o-1" wObserverMsg rfl 0 0⟩,
+   ⟨rfl, rfl, (peer_item_is_followup 4 "m-1" wPeerReport rfl rfl 0 0).1⟩⟩
+
+/-- Non-vacuity: file reading & legacy compatibility (`bare_is_legacy`, `malformed_never_owner`, `owner_only_from_stamp`, `textOf_cons_ne`, `attach_congr`, `admitsE_legacy`). -/
+theorem witness_reading_and_legacy :
+    (claims "hello" = false ∧ readE "i-1" "hello" = ⟨pollItem "i-1", none, "hello"⟩ ∧ (readE "i-1" "hello").item.channel = .owner) ∧
+    (decode "lung-envelope 1\nbad" = none ∧ claims "lung-envelope 1\nbad" = true ∧ (readE "i-1" "lung-envelope 1\nbad").item.channel = .observer) ∧
+    ("b" ≠ "a" ∧ InterpPlan.textOf [("a", "x"), ("b", "y")] "b" = "y") ∧
+    ([pollItem "b"].map (fun m => (⟨m, InterpPlan.textOf [("a", "x"), ("b", "y")] m.id⟩ : InterpPlan.Admit)) =
+      [pollItem "b"].map (fun m => ⟨m, InterpPlan.textOf [("b", "y")] m.id⟩)) ∧
+    ((admitsE [] [("a", "hello")]).map (fun a => (a.item, a.text)) =
+      (InterpPlan.admits [] [("a", "hello")]).map (fun a => (a.item, a.text))) := by
+  have hb : claims "hello" = false := by decide
+  have hm : claims "lung-envelope 1\nbad" = true := by decide
+  refine ⟨⟨hb, bare_is_legacy "i-1" "hello" hb, ?_⟩,
+          ⟨rfl, hm, (malformed_never_owner "i-1" "lung-envelope 1\nbad" rfl hm).1⟩,
+          ⟨by decide, rfl⟩,
+          attach_congr ("a", "x") [("b", "y")] [pollItem "b"] (by decide),
+          admitsE_legacy [("a", "hello")] (by intro it hit; simp at hit; subst hit; exact hb) []⟩
+  rw [bare_is_legacy "i-1" "hello" hb]
+  rfl
+
 end LungSpec.Provenance
