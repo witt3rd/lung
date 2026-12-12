@@ -757,4 +757,40 @@ theorem witness_empty_with_recommended_status_never_emits_plan_wave :
     (decidePlannerOutcome (classifyPlannerOutcome [1] (some .completed) "")).allowsNewPlanWave = true := by
   decide +kernel
 
+/-! ## Additional Non-Vacuity Witnesses -/
+
+/-- Non-vacuity witness for `goalAction_some`: a reached goal on `goalI` yields `some (.proposeGoalChange "cover" .targetReached)`. -/
+example :
+    goalAction goalI (Health.progressOf goalI.stallWindow goalI.goals goalI.readings goalI.floors goalI.history)
+      ⟨"g", "cover", 1, some 80⟩ = some (.proposeGoalChange "cover" .targetReached) := by
+  decide +kernel
+
+/-- Non-vacuity witness for `select_ne_nil`: selecting 1 item from `ready base` with empty `held` is non-empty. -/
+example :
+    Backlog.select [] 1 (ready base) ≠ [] := by
+  rw [select_ready_cba base (by decide +kernel)]
+  decide +kernel
+
+/-- Non-vacuity witness for `select_of_sorted`: sorting `ready base` gives `[a, b, c]` and `select` matches `pick`. -/
+example :
+    Backlog.select [] 2 (ready base) =
+      Backlog.pick [] 2 [Backlog.en "a" ["x"] [] 1, Backlog.en "b" ["y"] [] 2, Backlog.en "c" ["x"] [] 3] :=
+  select_ready_cba base (by decide +kernel) [] 2
+
+/-- Non-vacuity witness for `select_ready_c`: a single-entry ready list sorts to itself. -/
+example :
+    let i := { base with backlog := ⟨[Backlog.en "c" ["x"] [] 3]⟩ }
+    ready i = [Backlog.en "c" ["x"] [] 3] ∧
+    Backlog.select [] 1 (ready i) = [Backlog.en "c" ["x"] [] 3] := by
+  refine ⟨by decide +kernel, ?_⟩
+  rw [select_ready_c { base with backlog := ⟨[Backlog.en "c" ["x"] [] 3]⟩ } (by decide +kernel)]
+  decide +kernel
+
+/-- Non-vacuity witness for `select_ready_nil`: an empty ready list selects nothing. -/
+example :
+    let i := { base with backlog := ⟨[]⟩ }
+    ready i = [] ∧ Backlog.select [] 1 (ready i) = [] := by
+  refine ⟨by decide +kernel, ?_⟩
+  exact select_ready_nil { base with backlog := ⟨[]⟩ } (by decide +kernel) [] 1
+
 end LungSpec.StewardPlan

@@ -398,5 +398,41 @@ theorem witness_planWithCause :
     planWithCause defaultRetryKinds (row 1 "a" "runFailed") true none CauseChange.obsA = .resubmit "a-retry" := by
   decide +kernel
 
+/-! ## Additional Non-Vacuity Witnesses -/
+
+/-- Non-vacuity witness for `noBadPair_append` and `validRef_append`: `"agent-1"` satisfies both `noBadPair` and `validRef`, and appending `"-retry"` preserves both. -/
+example :
+    noBadPair "agent-1".toList = true ∧
+    noBadPair ("agent-1".toList ++ "-retry".toList) = true ∧
+    validRef "agent-1".toList = true ∧
+    validRef ("agent-1".toList ++ "-retry".toList) = true := by
+  decide +kernel
+
+/-- Non-vacuity witness for `plan_retryId_never`: a row whose `id = retryId "a"` is never resubmitted. -/
+example :
+    (row 1 "a-retry" "runFailed").id = retryId "a" ∧
+    plan defaultRetryKinds (row 1 "a-retry" "runFailed") true = .leave .alreadyRetried := by
+  decide +kernel
+
+/-- Non-vacuity witness for `exitPlanned_resubmitted`: when all plans have `isLeave = false`, `exitPlanned` returns `0`. -/
+example :
+    (∀ p ∈ ([.resubmit "a-retry", .resubmit "b-retry"] : List Plan), p.isLeave = false) ∧
+    exitPlanned [.resubmit "a-retry", .resubmit "b-retry"] = 0 := by
+  decide +kernel
+
+/-- Non-vacuity witness for `settle_keeps_exit`: when `alert ≠ some false`, `settle` preserves the exit code. -/
+example :
+    (some true : Option Bool) ≠ some false ∧
+    (settle 10 (some true)).1 = 10 ∧
+    (none : Option Bool) ≠ some false ∧
+    (settle 10 none).1 = 10 := by
+  decide +kernel
+
+/-- Non-vacuity witness for `planWithCause_other_kinds`: a non-retryable kind (`"checksFailed" ∉ defaultRetryKinds`) is left as `notRetryKind` even when `CauseChange` changed. -/
+example :
+    (row 1 "a" "checksFailed").kind ∉ defaultRetryKinds ∧
+    planWithCause defaultRetryKinds (row 1 "a" "checksFailed") true (some CauseChange.obsA) CauseChange.obsB = .leave .notRetryKind := by
+  decide +kernel
+
 end Requeue
 end LungSpec
