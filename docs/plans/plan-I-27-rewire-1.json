@@ -1,0 +1,101 @@
+{
+  "initiative_id": "8228f8a5-4ad1-4a02-8f2b-db54ec691e20",
+  "initiative_slug": "I-27",
+  "assessment": {
+    "current_state": "Five I-27 slices have landed on main (StewardRun/Sql.lean split, Classical.* constructive cleanup, and non-vacuity/module hygiene for QueueCli, Provenance, Policy, Chief, Permille, Session, Flow), while i27-stewardrun-wire-v2 is deadlocked in lung.item_deps on non-ready/non-in-flight upstream deps (i27-stewardrun-deadlock-v2-retry, i27-stewardrun-planwave-v2-retry, i27-stewardrun-redmain-v2-retry). StewardRun.lean remains 6125 lines; PlanState/StewardWakes/StewardPlan/StewardRedMain and 324/340 spec modules still lack line-1 `module` hygiene; CopilotLogin/MemoryBlock/MemoryBanks/StorePlan/System still retain 11 `noncomputable` definitions; and high-theorem-count specs (Instructions 26, Stored 25, WireReply 25, Steward 24, Laws 23, Off 23, Liveness 22, Tools 19, Delegation 18) still lack concrete non-vacuity witnesses.",
+    "rationale": "To break the i27-stewardrun-wire-v2 dependency deadlock and keep 6-8 workers swarming disjoint files in parallel (max chain depth 2): (1) replace the three blocked retry items with fresh, tightly scoped single-file extraction slices for StewardRun/PlanWave.lean, StewardRun/RedMain.lean, and StewardRun/Deadlock.lean (each ~250-350 lines, importing only StewardRun.Sql and existing LungSpec.* modules, using namespace LungSpec.StewardRun), followed by a single depth-1 wiring item (i27-stewardrun-wire-v3) that imports all 4 submodules into StewardRun.lean and deletes the duplicated definitions; (2) run parallel disjoint waves for module hygiene on core steward specs, removing the remaining 11 `noncomputable` annotations across CopilotLogin/MemoryBlock/MemoryBanks/StorePlan/System, and adding concrete non-vacuity witnesses + module hygiene to the top unwitnessed theorem-dense spec modules.",
+    "priorities": "P0: Unblock and complete the StewardRun split (PlanWave, RedMain, Deadlock -> wire StewardRun.lean); adopt line-1 `module` hygiene on PlanState, StewardWakes, StewardPlan, StewardRedMain; remove remaining unnecessary `noncomputable` annotations in CopilotLogin, MemoryBlock, MemoryBanks, StorePlan, and System. P1: Add concrete non-vacuity witnesses and module hygiene to Instructions (26 thms), Stored (25 thms), WireReply (25 thms), Steward (24 thms), Laws (23 thms), Off (23 thms), and Liveness (22 thms).",
+    "risks": "StewardRun/{PlanWave,RedMain,Deadlock}.lean must NOT import StewardRun (only StewardRun.Sql and upstream LungSpec.* modules) to prevent import cycles; i27-stewardrun-wire-v3 must preserve all symbols in namespace LungSpec.StewardRun and update spec/LungSpec.lean imports so impl/Lung/{Steward,PoolQueue,FlagCheck}.lean and spec/LungSpec/DeploymentManifest.lean compile with zero warnings; all slices must keep diffs focused (~150-300 lines) and pass lake build + Tier 1."
+  },
+  "items": [
+    {
+      "slug": "i27-stewardrun-planwave-v3",
+      "title": "Extract StewardRun PlanWaveDoc, PlanAssessment, PlannedItem, and JSON/commit plan decoders into spec/LungSpec/StewardRun/PlanWave.lean (module hygiene)",
+      "files": [
+        "spec/LungSpec/StewardRun/PlanWave.lean"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i27-stewardrun-redmain-v3",
+      "title": "Extract StewardRun Duty 4/9 red-main and kept-patch codecs and pool-body builders into spec/LungSpec/StewardRun/RedMain.lean (module hygiene)",
+      "files": [
+        "spec/LungSpec/StewardRun/RedMain.lean"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i27-stewardrun-deadlock-v3",
+      "title": "Extract StewardRun deadlock classification, 2-step DeadlockStep state machine, setup-timeout breaker, and autoDecomposeDecision into spec/LungSpec/StewardRun/Deadlock.lean (module hygiene)",
+      "files": [
+        "spec/LungSpec/StewardRun/Deadlock.lean"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i27-stewardrun-wire-v3",
+      "title": "Wire spec/LungSpec/StewardRun.lean (and spec/LungSpec.lean) to import StewardRun/{Sql,PlanWave,RedMain,Deadlock} and delete duplicated definitions",
+      "files": [
+        "spec/LungSpec/StewardRun.lean",
+        "spec/LungSpec.lean"
+      ],
+      "deps": [
+        "i27-stewardrun-planwave-v3",
+        "i27-stewardrun-redmain-v3",
+        "i27-stewardrun-deadlock-v3"
+      ],
+      "priority": 0
+    },
+    {
+      "slug": "i27-module-hygiene-steward-specs-v3",
+      "title": "Adopt Lean 4.36.0 line-1 module hygiene (@[expose] public section) and #min_imports cleanup on PlanState, StewardWakes, StewardPlan, and StewardRedMain",
+      "files": [
+        "spec/LungSpec/PlanState.lean",
+        "spec/LungSpec/StewardWakes.lean",
+        "spec/LungSpec/StewardPlan.lean",
+        "spec/LungSpec/StewardRedMain.lean"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i27-constructive-noncomputable-v3",
+      "title": "Remove unnecessary noncomputable annotations and adopt module hygiene in CopilotLogin, MemoryBlock, MemoryBanks, StorePlan, and System",
+      "files": [
+        "spec/LungSpec/CopilotLogin.lean",
+        "spec/LungSpec/MemoryBlock.lean",
+        "spec/LungSpec/MemoryBanks.lean",
+        "spec/LungSpec/StorePlan.lean",
+        "spec/LungSpec/System.lean"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i27-nonvacuity-instructions-stored-wirereply",
+      "title": "Add concrete non-vacuity witnesses and module hygiene to Instructions.lean (26 theorems), Stored.lean (25 theorems), and WireReply.lean (25 theorems)",
+      "files": [
+        "spec/LungSpec/Instructions.lean",
+        "spec/LungSpec/Stored.lean",
+        "spec/LungSpec/WireReply.lean"
+      ],
+      "deps": [],
+      "priority": 1
+    },
+    {
+      "slug": "i27-nonvacuity-steward-laws-off-liveness",
+      "title": "Add concrete non-vacuity witnesses and module hygiene to Steward.lean (24 theorems), Laws.lean (23 theorems), Off.lean (23 theorems), and Liveness.lean (22 theorems)",
+      "files": [
+        "spec/LungSpec/Steward.lean",
+        "spec/LungSpec/Laws.lean",
+        "spec/LungSpec/Off.lean",
+        "spec/LungSpec/Liveness.lean"
+      ],
+      "deps": [],
+      "priority": 1
+    }
+  ]
+}
