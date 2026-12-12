@@ -260,6 +260,32 @@ theorem stripReviewer_absent (args : List String) (h : "--reviewer" ∉ args) : 
 example : stripReviewer ["--reviewer", "Review the change."] = (true, ["Review the change."]) := rfl
 example : stripReviewer ["Review the change."] = (false, ["Review the change."]) := rfl
 
+/-- Strip repeatable `--image PATH` flags from `args`, returning `(imagePaths, rest)`. -/
+def stripImages : List String → List String × List String
+  | [] => ([], [])
+  | x :: rest =>
+    if x == "--image" then
+      match rest with
+      | p :: rest' =>
+        let (ps, r) := stripImages rest'
+        (p :: ps, r)
+      | [] => ([], [x])
+    else
+      let (ps, r) := stripImages rest
+      (ps, x :: r)
+
+theorem stripImages_absent (args : List String) (h : "--image" ∉ args) : stripImages args = ([], args) := by
+  induction args with
+  | nil => rfl
+  | cons a rest ih =>
+    have ha : (a == "--image") = false := beq_false_of_ne (fun he => h (he ▸ List.mem_cons_self ..))
+    have hr : "--image" ∉ rest := fun hm => h (List.mem_cons_of_mem a hm)
+    unfold stripImages
+    simp [ha, ih hr]
+
+example : stripImages ["--image", "a.jpg", "chat", "--image", "b.png", "describe"] = (["a.jpg", "b.png"], ["chat", "describe"]) := rfl
+example : stripImages ["chat", "hello"] = ([], ["chat", "hello"]) := rfl
+
 /-- Strip the `--no-orient` test/golden opt-out flag from `args`, returning `(noOrient, rest)`. -/
 def stripNoOrient (args : List String) : Bool × List String :=
   (args.contains "--no-orient", args.filter (· != "--no-orient"))

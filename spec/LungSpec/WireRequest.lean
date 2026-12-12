@@ -1,6 +1,7 @@
 import VbmLlm.OpenAI.Request
 import LeanJson.Compat
 import LungSpec.Stored
+import LungSpec.Media
 /-! # The chat-completions request of a call: lung's context in, the pinned library's request out (lane R3)
 
 The **wire contract** of the request (which members, in which order, how an absent one is left out, how a message and a tool declaration are shaped, the bytes) is the pinned library `vbm-llm` (decision 0015):
@@ -92,8 +93,8 @@ example : parseModalities (some "text") = some ["text"] := by decide
 example : parseModalities (some " text , audio ") = some ["text", "audio"] := by decide
 
 /-- **The request of a call.** The model, each block as a message in order, `max_tokens` when one was asked for, streaming (with the usage) when asked, the tools, `tool_choice: none` when tools are switched off, and optional `modalities` when opted in (`LUNG_MODALITIES`). -/
-def request (model : String) (maxTokens : Option Nat) (msgs : Array Stored.Msg) (ts : List Tool) (toolsOff stream : Bool) (reasoning : Option String := none) (modalities : Option (List String) := none) : Request :=
-  { model, messages := msgs.toList.map message, tools := ts,
+def request (model : String) (maxTokens : Option Nat) (msgs : Array Stored.Msg) (ts : List Tool) (toolsOff stream : Bool) (reasoning : Option String := none) (modalities : Option (List String) := none) (resolveMedia : Media.ImageRef → Option String := fun _ => none) : Request :=
+  { model, messages := Media.expandLatestTurn resolveMedia (msgs.toList.map message), tools := ts,
     toolChoice := if toolsOff && !ts.isEmpty then some .never else none,
     stream := if stream then some true else none,
     includeUsage := if stream then some true else none,
@@ -104,7 +105,7 @@ theorem request_modalities (model : String) (mt : Option Nat) (msgs : Array Stor
 
 theorem messages_length (model : String) (mt : Option Nat) (msgs : Array Stored.Msg) (ts : List Tool) (o s : Bool) :
     (request model mt msgs ts o s).messages.length = msgs.size := by
-  simp [request]
+  simp [request, Media.expandLatestTurn_none_resolver]
 
 theorem request_model (model : String) (mt : Option Nat) (msgs : Array Stored.Msg) (ts : List Tool) (o s : Bool) :
     (request model mt msgs ts o s).model = model := rfl
@@ -135,13 +136,13 @@ theorem request_tools (model : String) (mt : Option Nat) (msgs : Array Stored.Ms
 /-- **The body of a call, as bytes**: the library's one-buffer encoding of the request, with the cache marker request `cacheAt` (the index of the one message to mark, `none` for no marker:
 `LungSpec.CacheMark` decides it, and with it `none` these are the bytes of a call that never carried one). -/
 def bodyBytes (model : String) (maxTokens : Option Nat) (msgs : Array Stored.Msg) (tools : List Tool := []) (toolsOff : Bool := false) (stream : Bool := true) (reasoning : Option String := none)
-    (cacheAt : Option Nat := none) (modalities : Option (List String) := none) : ByteArray :=
-  (request model maxTokens msgs tools toolsOff stream reasoning modalities).encodeBytesWith cacheAt
+    (cacheAt : Option Nat := none) (modalities : Option (List String) := none) (resolveMedia : Media.ImageRef → Option String := fun _ => none) : ByteArray :=
+  (request model maxTokens msgs tools toolsOff stream reasoning modalities resolveMedia).encodeBytesWith cacheAt
 
 /-- The body as the text the substrate posts (the printer writes UTF-8: a body that is not is the empty text, which a provider refuses). -/
 def body (model : String) (maxTokens : Option Nat) (msgs : Array Stored.Msg) (tools : List Tool := []) (toolsOff : Bool := false) (stream : Bool := true) (reasoning : Option String := none)
-    (cacheAt : Option Nat := none) (modalities : Option (List String) := none) : String :=
-  (String.fromUTF8? (bodyBytes model maxTokens msgs tools toolsOff stream reasoning cacheAt modalities)).getD ""
+    (cacheAt : Option Nat := none) (modalities : Option (List String) := none) (resolveMedia : Media.ImageRef → Option String := fun _ => none) : String :=
+  (String.fromUTF8? (bodyBytes model maxTokens msgs tools toolsOff stream reasoning cacheAt modalities resolveMedia)).getD ""
 
 /-- A list of messages written with no marker request is the library's plain encoding of each, in order (the library's own `encodeMessagesFrom` at `none`). -/
 theorem encodeMessagesFrom_none : ∀ (ms : List RequestMessage), encodeMessagesFrom none ms = ms.map encodeMessage

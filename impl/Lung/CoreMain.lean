@@ -32,6 +32,8 @@ import LungSpec.MemoryPromote
 import LungSpec.RecoverPlan
 import LungSpec.SessionRound
 import LungSpec.CoreMainRead
+import LungSpec.Media
+import VbmJournal.Sha256
 import LungSpec.CallTotals
 import LungSpec.ChatTrace
 import LungSpec.AgentEnd
@@ -454,6 +456,48 @@ abbrev continueFile (path file : String) (requireSig : Bool := true) (sessionFla
 abbrev run : List String → IO UInt32 :=
   LungSpec.CoreMainRead.runH hooks
 
+private def ingestCliImages (imgPaths : List String) (restArgs : List String) : IO (Except String String) := do
+  if imgPaths.isEmpty then return .ok ""
+  let mediaDir ← do
+    match ← IO.getEnv "LUNG_MEDIA_DIR" with
+    | some d => if !d.isEmpty then pure d else pure ""
+    | none => pure ""
+  let mediaDir ←
+    if !mediaDir.isEmpty then pure mediaDir
+    else
+      let jPath ← match ← IO.getEnv "LUNG_JOURNAL" with
+        | some j => if !j.isEmpty then pure j else pure "lung.journal"
+        | none =>
+          match restArgs with
+          | "--continue" :: j :: _ => pure j
+          | "chat" :: "--continue" :: j :: _ => pure j
+          | _ => pure "lung.journal"
+      pure (jPath ++ ".media")
+  IO.FS.createDirAll (System.FilePath.mk mediaDir)
+  let mut markers : List String := []
+  for p in imgPaths do
+    let fp := System.FilePath.mk p
+    if !(← fp.pathExists) then
+      return .error s!"--image: file not found: {p}"
+    let bs ← try IO.FS.readBinFile fp catch e => return .error s!"--image: cannot read {p}: {e}"
+    let mime ← match LungSpec.Media.validateImageBytes bs with
+      | .ok m => pure m
+      | .error msg => return .error s!"--image {p}: {msg}"
+    let sha := (String.fromUTF8? (VbmJournal.hexOf (VbmJournal.sha256 bs).toList).toByteArray).getD ""
+    let name := fp.fileName.getD p
+    let ref : LungSpec.Media.ImageRef := { name, mime, sha256 := sha, detail := some "auto" }
+    let outFile := System.FilePath.mk s!"{mediaDir}/{LungSpec.Media.sidecarFileName ref}"
+    if !(← outFile.pathExists) then
+      IO.FS.writeBinFile outFile bs
+    markers := markers ++ [LungSpec.Media.marker ref]
+  return .ok ("\n".intercalate markers ++ "\n")
+
 /-- Whatever road `run` leaves by, the heartbeat sidecar is told to end. -/
-def main (args : List String) : IO UInt32 :=
-  LungSpec.CoreMainRead.ioMainNdjson (mkHooksWithAcp (acpContinueJournal args)) Lung.Instances.leaving args
+def main (args : List String) : IO UInt32 := do
+  let (imgPaths, restArgs) := LungSpec.Cli.stripImages args
+  let imgPrefix ← match ← ingestCliImages imgPaths restArgs with
+    | .ok pfx => pure pfx
+    | .error err =>
+      IO.eprintln s!"lung-agent: {err}"
+      return 2
+  LungSpec.CoreMainRead.ioMainNdjson (mkHooksWithAcp (acpContinueJournal restArgs)) Lung.Instances.leaving restArgs imgPrefix

@@ -1,4 +1,5 @@
 import LeanJson.Compat
+import LungSpec.Media
 import LungSpec.JsonRead
 import LungSpec.ChatTrace
 import LungSpec.Outcome
@@ -439,9 +440,16 @@ def decodeSessionNewResult (j : Json) : Except AcpRefusal SessionNewResult := do
   pure { sessionId := sid }
 
 /-- `session/prompt` request parameters (extracted prompt text). -/
+structure AcpImageBlock where
+  mimeType : String
+  data     : String
+  detail   : Option String := none
+  deriving DecidableEq, Repr
+
 structure SessionPromptParams where
   sessionId : String
   prompt    : String
+  images    : List AcpImageBlock := []
   deriving DecidableEq, Repr
 
 /-- ACP v1 `session/prompt` stop reason. -/
@@ -530,19 +538,35 @@ def encodeSessionPromptParams (p : SessionPromptParams) : Json :=
     , ("prompt", Json.arr #[Json.mkObj [("type", Json.str "text"), ("text", Json.str p.prompt)]])
     ]
 
-private def decodePromptBlock (j : Json) : Except AcpRefusal String := do
+private inductive DecodedPromptBlock where
+  | text (s : String)
+  | image (img : AcpImageBlock)
+
+private def decodePromptBlock (j : Json) : Except AcpRefusal DecodedPromptBlock := do
   if !(j.getObj?).isOk then throw (.invalidParams "prompt block must be an object")
   let ty ← reqNonEmptyStr j "type" AcpRefusal.invalidParams
-  if ty != "text" then throw (.invalidParams s!"unsupported prompt block type: {ty}")
-  match j.getObjVal? "text" with
-  | .error _ => throw (.invalidParams "missing text in prompt block")
-  | .ok v =>
-    match v.getStr? with
-    | .ok s => pure s
-    | .error _ => throw (.invalidParams "prompt block text must be a string")
+  if ty == "text" then
+    match j.getObjVal? "text" with
+    | .error _ => throw (.invalidParams "missing text in prompt block")
+    | .ok v =>
+      match v.getStr? with
+      | .ok s => pure (.text s)
+      | .error _ => throw (.invalidParams "prompt block text must be a string")
+  else if ty == "image" then
+    let mime ← reqNonEmptyStr j "mimeType" AcpRefusal.invalidParams
+    let data ← reqNonEmptyStr j "data" AcpRefusal.invalidParams
+    match LungSpec.Media.validateBase64Image mime data with
+    | .error e => throw (.invalidParams e)
+    | .ok _ =>
+      let detail := match j.getObjVal? "detail" with
+        | .ok v => v.getStr?.toOption
+        | .error _ => none
+      pure (.image { mimeType := mime, data, detail })
+  else
+    throw (.invalidParams s!"unsupported prompt block type: {ty}")
 
 /-- Decode `session/prompt` parameters fail-closed.
-    Requires non-empty `sessionId` and a non-empty `prompt` array of `text` blocks. -/
+    Requires non-empty `sessionId` and a non-empty `prompt` array of `text` and/or `image` blocks. -/
 def decodeSessionPromptParams (params : Option Json) : Except AcpRefusal SessionPromptParams := do
   let j ← match params with
     | none => throw (.invalidParams "session/prompt requires params")
@@ -557,10 +581,13 @@ def decodeSessionPromptParams (params : Option Json) : Except AcpRefusal Session
     | .error _ => throw (.invalidParams "prompt must be an array")
     | .ok a => pure a
   if arr.isEmpty then throw (.invalidParams "prompt must not be empty")
-  let parts ← arr.toList.mapM decodePromptBlock
+  let blocks ← arr.toList.mapM decodePromptBlock
+  let parts := blocks.filterMap fun | .text s => some s | .image _ => none
+  let imgs  := blocks.filterMap fun | .image i => some i | .text _ => none
   let prompt := String.intercalate "\n" parts
-  if (trimWs prompt).isEmpty then throw (.invalidParams "prompt text must not be empty")
-  pure { sessionId, prompt }
+  if (trimWs prompt).isEmpty && imgs.isEmpty then
+    throw (.invalidParams "prompt must contain text or image content")
+  pure { sessionId, prompt, images := imgs }
 
 /-- Encode `SessionPromptResult`. -/
 def encodeSessionPromptResult (r : SessionPromptResult) : Json :=
@@ -870,16 +897,16 @@ theorem decodeSessionPromptParams_encode (sid prompt : String)
   have hne : (#[Json.mkObj [("type", Json.str "text"), ("text", Json.str prompt)]]).isEmpty = false := rfl
   have hlist : (#[Json.mkObj [("type", Json.str "text"), ("text", Json.str prompt)]]).toList =
       [Json.mkObj [("type", Json.str "text"), ("text", Json.str prompt)]] := rfl
-  have hblk : decodePromptBlock (Json.mkObj [("type", Json.str "text"), ("text", Json.str prompt)]) = .ok prompt := by
+  have hblk : decodePromptBlock (Json.mkObj [("type", Json.str "text"), ("text", Json.str prompt)]) = .ok (.text prompt) := by
     have htx : (trimWs "text").isEmpty = false := by decide
     have hneTy : (trimWs "text" != "text") = false := by decide
     simp only [decodePromptBlock, reqNonEmptyStr, hblkObj, ↓reduceIte, bind, Except.bind, pure, Except.pure,
-      hblkTy, hblkTxt, Json.getStr?, htx, Bool.false_eq_true, hneTy]
+      hblkTy, hblkTxt, Json.getStr?, htx, Bool.false_eq_true]
     rfl
   have hinter : String.intercalate "\n" [prompt] = prompt := rfl
   simp only [decodeSessionPromptParams, reqNonEmptyStr, hobj, ↓reduceIte, bind, Except.bind, pure, Except.pure,
     hsidGet, hprGet, Json.getStr?, Json.getArr?, hsid, Bool.false_eq_true, hne,
-    List.mapM_cons, List.mapM_nil, hblk, hinter, hpr]
+    List.mapM_cons, List.mapM_nil, hblk, List.filterMap, hinter, hpr, Bool.false_and, ↓reduceIte]
 
 example : decodeSessionPromptParams (some (encodeSessionPromptParams { sessionId := "s1", prompt := "hello" })) =
     .ok { sessionId := "s1", prompt := "hello" } := by decide

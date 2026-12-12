@@ -1,5 +1,7 @@
 import LeanJson.Compat
 import LungSpec.AcpV1
+import LungSpec.Media
+import VbmJournal.Sha256
 import LungSpec.ChatTrace
 
 /-! # `Lung.AcpPort`: ACP v1 stdio JSON-RPC 2.0 adapter and offline `selfTest` (I-20 A1 / I-26 D4+D6)
@@ -151,7 +153,28 @@ def handleLine (handlers : AcpHandlers) (stRef : IO.Ref ServerState)
       let emitOne : SessionUpdate → IO Unit := fun u => do
         streamedRef.set true
         emitSessionUpdate out sess'.sessionId u
-      match ← handlers.runPrompt sess' p.prompt emitOne with
+      let mut imgMarkers : List String := []
+      if !p.images.isEmpty then
+        let mdir ← do
+          match ← IO.getEnv "LUNG_MEDIA_DIR" with
+          | some d => if !d.isEmpty then pure d else pure (if (trimWs sess'.journalPath).isEmpty then "lung.journal.media" else sess'.journalPath ++ ".media")
+          | none => pure (if (trimWs sess'.journalPath).isEmpty then "lung.journal.media" else sess'.journalPath ++ ".media")
+        IO.FS.createDirAll (System.FilePath.mk mdir)
+        for img in p.images do
+          match LungSpec.Media.ImageMime.ofMimeString? img.mimeType with
+          | none => pure ()
+          | some mime =>
+            let sha := (String.fromUTF8? (VbmJournal.hexOf (VbmJournal.sha256 img.data.toUTF8).toList).toByteArray).getD ""
+            let ref : LungSpec.Media.ImageRef := { name := s!"acp-{sha.take 8}.{mime.toExt}", mime, sha256 := sha, detail := img.detail }
+            let b64File := System.FilePath.mk s!"{mdir}/{LungSpec.Media.sidecarFileName ref}.b64"
+            if !(← b64File.pathExists) then
+              IO.FS.writeFile b64File img.data
+            imgMarkers := imgMarkers ++ [LungSpec.Media.marker ref]
+      let promptWithImgs :=
+        if imgMarkers.isEmpty then p.prompt
+        else if p.prompt.isEmpty then "\n".intercalate imgMarkers
+        else "\n".intercalate imgMarkers ++ "\n" ++ p.prompt
+      match ← handlers.runPrompt sess' promptWithImgs emitOne with
       | .error e =>
         emitResponse out (errResponse req.id (.internalError e))
       | .ok turnRes =>

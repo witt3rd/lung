@@ -139,6 +139,53 @@ def _lines(path: str, offset: int = 1, limit: int | None = None) -> str:
     return "\n".join(f"{i + 1:>6}\t{lines[i]}" for i in range(start - 1, stop))
 
 
+_MAX_IMAGE_BYTES = 20 * 1024 * 1024
+
+
+def _detect_image_mime(data: bytes) -> tuple[str, str] | None:
+    if len(data) >= 3 and data[:3] == b"\xff\xd8\xff":
+        return ("image/jpeg", "jpg")
+    if len(data) >= 8 and data[:8] == b"\x89PNG\r\n\x1a\n":
+        return ("image/png", "png")
+    if len(data) >= 4 and data[:4] == b"GIF8":
+        return ("image/gif", "gif")
+    if len(data) >= 12 and data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        return ("image/webp", "webp")
+    return None
+
+
+def read_image(path: str, detail: str = "auto") -> str:
+    """Read a JPEG, PNG, WebP, or GIF image (<= 20 MiB), store it out-of-line in the session media
+    sidecar directory ($LUNG_MEDIA_DIR or <LUNG_JOURNAL>.media), and return a typed image marker so
+    the harness attaches it as an OpenAI-compatible image_url content part on the next model turn."""
+    import hashlib
+    p = Path(path).expanduser()
+    if p.is_dir():
+        return f"read_image error: {path} is a directory"
+    if not p.exists():
+        return f"read_image error: {path} does not exist"
+    data = p.read_bytes()
+    if len(data) == 0:
+        return f"read_image error: {path} is empty (0 bytes)"
+    if len(data) > _MAX_IMAGE_BYTES:
+        return f"read_image error: {path} exceeds {_MAX_IMAGE_BYTES} byte limit ({len(data)} bytes)"
+    detected = _detect_image_mime(data)
+    if detected is None:
+        return f"read_image error: {path} is not a supported image (expected JPEG, PNG, WebP, or GIF)"
+    mime, ext = detected
+    digest = hashlib.sha256(data).hexdigest()
+    media_dir = os.environ.get("LUNG_MEDIA_DIR", "").strip()
+    if not media_dir:
+        media_dir = ".lung-media"
+    mdir = Path(media_dir)
+    mdir.mkdir(parents=True, exist_ok=True)
+    out_file = mdir / f"{digest}.{ext}"
+    if not out_file.exists():
+        out_file.write_bytes(data)
+    det = (detail or "auto").strip() or "auto"
+    return f"[image: {p.name} ({mime}, sha256:{digest}, detail:{det})]"
+
+
 def read(path: str, offset: int = 1, limit: int | None = None) -> str:
     """Read a text file WHOLE, as numbered lines from `offset` (1-based). There is no page limit: a long file comes back in full,
     and the harness admits the result like any other (a long one is kept out of line as a pointer), so the reader never cuts it.
@@ -382,7 +429,7 @@ def par(calls: Any) -> ParResults:
     return res
 
 
-HELPERS = {"read": read, "read_many": read_many, "recall": recall, "write": write, "edit": edit, "grep": grep, "find": find, "ls": ls, "sh": sh, "par": par}
+HELPERS = {"read": read, "read_image": read_image, "read_many": read_many, "recall": recall, "write": write, "edit": edit, "grep": grep, "find": find, "ls": ls, "sh": sh, "par": par}
 
 NS: dict[str, Any] = {"__name__": "__guest__"}
 

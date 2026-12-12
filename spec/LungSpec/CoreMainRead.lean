@@ -543,7 +543,7 @@ def continueSessionH {m : Type → Type} [Monad m] {Wiring Jr Vars Setup Env Rep
 
 /-- Hook-bundled `lung-agent ARGS` dispatcher. -/
 def runH {m : Type → Type} [Monad m] {Wiring Jr Vars Setup Env ReportRef : Type}
-    (h : CoreMainHooks m Wiring Jr Vars Setup Env ReportRef) (args : List String) : m UInt32 := do
+    (h : CoreMainHooks m Wiring Jr Vars Setup Env ReportRef) (args : List String) (imgPrefix : String := "") : m UInt32 := do
   let (cacheArg, args) := Cli.stripCache args
   if let some line := CacheMark.verdict cacheArg then
     return ← emitM h.println h.eprintln (refusalOut line)
@@ -565,11 +565,13 @@ def runH {m : Type → Type} [Monad m] {Wiring Jr Vars Setup Env ReportRef : Typ
   if let some path := p.recover then
     return ← recoverH h path requireSig sessionFlag chatFlag noOrient noSkills reviewerFlag fmt
   if let some prompt := p.prompt then
-    return ← runPromptH h prompt requireSig sessionFlag chatFlag noOrient noSkills crashAfter reviewerFlag cacheArg fmt
+    let prompt' := if imgPrefix.isEmpty then prompt else imgPrefix ++ prompt
+    return ← runPromptH h prompt' requireSig sessionFlag chatFlag noOrient noSkills crashAfter reviewerFlag cacheArg fmt
   if let some file := p.promptFile then
     match ← h.readWhole file with
     | some prompt =>
-      return ← runPromptH h prompt requireSig sessionFlag chatFlag noOrient noSkills crashAfter reviewerFlag cacheArg fmt
+      let prompt' := if imgPrefix.isEmpty then prompt else imgPrefix ++ prompt
+      return ← runPromptH h prompt' requireSig sessionFlag chatFlag noOrient noSkills crashAfter reviewerFlag cacheArg fmt
     | none =>
       return ← emitM h.println h.eprintln (contUnreadable file)
   let mut out := p.said
@@ -595,7 +597,8 @@ def runH {m : Type → Type} [Monad m] {Wiring Jr Vars Setup Env ReportRef : Typ
     | some json => return ← h.runClose path json requireSig
     | none => return ← emitM h.println h.eprintln (closeUnreadable file)
   if let some (path, msg) := p.cont then
-    return ← continueSessionH h path msg requireSig sessionFlag chatFlag noOrient noSkills reviewerFlag fmt
+    let msg' := if imgPrefix.isEmpty then msg else imgPrefix ++ msg
+    return ← continueSessionH h path msg' requireSig sessionFlag chatFlag noOrient noSkills reviewerFlag fmt
   if let some (path, file) := p.contFile then
     match ← h.readWhole file with
     | some msg => return ← continueSessionH h path msg requireSig sessionFlag chatFlag noOrient noSkills reviewerFlag fmt
@@ -1773,8 +1776,8 @@ def ioCoreMainHooks
 /-- Run `lung-agent ARGS` in `IO` via `runH` and `finally leaving.set true`. -/
 def ioMain {Wiring Jr Vars Setup Env ReportRef : Type}
     (hooks : CoreMainHooks IO Wiring Jr Vars Setup Env ReportRef)
-    (leaving : IO.Ref Bool) (args : List String) : IO UInt32 := do
-  try runH hooks args finally leaving.set true
+    (leaving : IO.Ref Bool) (args : List String) (imgPrefix : String := "") : IO UInt32 := do
+  try runH hooks args imgPrefix finally leaving.set true
 
 /-! ### Theorems and non-vacuity witnesses for the `IO` wrappers -/
 
@@ -2094,13 +2097,13 @@ def ioOpenFencedSeed {Jr : Type}
 /-- Top-level `IO` entry point for `lung-agent` with live NDJSON streaming when `--output-format ndjson` is passed. -/
 def ioMainNdjson {Wiring Jr Vars Setup Env ReportRef : Type}
     (mkHooks : Option (IO.Ref NdjsonStreamState) → CoreMainHooks IO Wiring Jr Vars Setup Env ReportRef)
-    (leaving : IO.Ref Bool) (args : List String) : IO UInt32 := do
+    (leaving : IO.Ref Bool) (args : List String) (imgPrefix : String := "") : IO UInt32 := do
   match (Cli.stripOutputFormat args).1 with
   | .ok .ndjson =>
     let ref ← IO.mkRef (ndjsonInit none [])
-    ioMain (mkHooks (some ref)) leaving args
+    ioMain (mkHooks (some ref)) leaving args imgPrefix
   | _ =>
-    ioMain (mkHooks none) leaving args
+    ioMain (mkHooks none) leaving args imgPrefix
 
 theorem ndjsonInit_empty_idx (prices : Option Spend.Prices) :
     (ndjsonInit prices []).idx = 0 := rfl
