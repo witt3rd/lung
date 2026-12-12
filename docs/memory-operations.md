@@ -8,7 +8,7 @@ Words: **proved** = a theorem in `spec/`; **tested** = Tier 1 against a stand-in
 
 | Need | Requirement |
 |---|---|
-| The wire | `POST` to the memory service URL, JSON, `lung-memory/1` (`MemoryWire`: decoder proved, fails closed). HTTP 200 for every well-formed request (optimistic-concurrency `doc_put` conflict may also be `unavailable`/`conflict`). Ops: `recall` (task, banks), `search` (query, banks), `retain` (bank, text, source), `delete_bank` (exact name, ONLY `lung-scratch-*`; the service refuses any other), and Zero-Disk Docs ops `doc_get`, `doc_put`, `doc_list`, `doc_history` (section 10). Lung itself sends `recall`, `search`, `retain`, and `doc_*`; `delete_bank` is for test cleanup. |
+| The wire | `POST` to standalone REST endpoints derived from `memory_url` (`MemoryWire.stripMemoryBaseUrl` strips any trailing `/` or legacy `/lung-memory/1` suffix, then `MemoryWire.nativeMemoryCall` routes each operation): `POST /lookup` (`recall` with `task: {title, ask}`, `search` with `questions: [q]`), `POST /retain` (`bank, source, content, create: true`), Zero-Disk Docs `POST /docs/{get,put,list,history}` (section 10), and Queryable Memory `POST /epochs/put` & `POST /ghost-probe` (section 11). |
 | Replies | Every reply carries `retention: attested\|unattested` (absent or another word = malformed, proved). A memory record carries `bank, id, text, source, date`; `doc_*` replies carry `DocRecord`, `DocMeta`, or `DocVersion` (section 10). A failure is `{"status":"unavailable","reason":<word>,"detail":...}`; reasons: `transport timeout malformed scope cost provider retention conflict`. |
 | Idempotent retain | `source` is the key (`lung:<run id>:<part>`); a resend returns the same id (observed). The service refuses the same text under another key (HTTP 409 in the service log, `provider` to lung); lung's texts name the run, so this does not collide. |
 | Unknown bank | The whole request is `unavailable`, reason `scope`, detail `unknown bank: <name>` (observed). A bank is created by its first `retain`, so a profile whose bank was never written to starts as `scope` until then. |
@@ -87,15 +87,15 @@ Nothing in `spec/` or `impl/` changes for the cloud: the profile is data.
 
 Zero-Disk Docs (`spec/LungSpec/MemoryWire.lean`, `MemoryWiring.lean`, `MemoryTools.lean`, `MemoryRetain.lean`) lets an agent hydrate orientation and status documents directly from attached memory banks instead of reading/writing local files.
 
-### Wire operations (`lung-memory/1`)
-Every `doc_*` request is a `POST` to `memory_url` and every reply carries `retention: attested|unattested` (plus optional `cost_pico`). Under `memory_zdr: true`, an `unattested` reply is refused as `unavailable retention`; any returned `DocRecord` or `DocMeta` whose `bank` is not in `memory_banks` is refused as `unavailable scope` (proved).
+### Wire operations (standalone `/docs/*` REST)
+Every `doc_*` request is translated by `MemoryWire.nativeMemoryCall` to `<base>/docs/{get,put,list,history}` (stripping any legacy `/lung-memory/1` suffix from `memory_url`) and every reply carries `retention: attested|unattested` (plus optional `cost_pico`). Under `memory_zdr: true`, an `unattested` reply is refused as `unavailable retention`; any returned `DocRecord` or `DocMeta` whose `bank` is not in `memory_banks` is refused as `unavailable scope` (proved).
 
-| Op | Request fields | `status: "ok"` payload | Notes |
+| Endpoint | Request fields | `status: "ok"` payload | Notes |
 |---|---|---|---|
-| `doc_get` | `op`, `bank`, `path`, optional `version` (`Nat`) | `doc`: `{bank, path, version, content, updated_at[, author]}` | May also return `{"status":"not_found","retention":...}`; `version >= 1`. |
-| `doc_put` | `op`, `bank`, `path`, `content`, optional `expected_version` (`Nat`), `author`, `reason` | `doc`: `{bank, path, version, updated_at[, author]}` | Version mismatch returns `unavailable` with `reason: "conflict"` and `detail`. |
-| `doc_list` | `op`, `bank`, optional `prefix` | `docs`: `[{bank, path, version, updated_at[, author]}, ...]` | `(bank, path)` pairs must be unique (`Nodup`); empty list is valid. |
-| `doc_history` | `op`, `bank`, `path` | `versions`: `[{version, updated_at[, author][, reason]}, ...]` | `version` numbers must be unique (`Nodup`); empty list is valid. |
+| `POST /docs/get` | `bank`, `source`, optional `rev` (`Nat`), optional `offset` (`Nat >= 1`), optional `limit` (`Nat >= 1`) | `doc`: `{bank, path, version, content, updated_at[, author, total_lines, line_offset, lines_returned, truncated]}` | Supports Lean-verified line-range reading via `doc_read(offset, limit)`. May also return `{"status":"not_found","retention":...}`. |
+| `POST /docs/put` | `bank`, `source`, `content`, optional `expected_rev` (`Nat`), `author`, `message` | `doc`: `{bank, path, version, updated_at[, author]}` | Version mismatch returns `unavailable` with `reason: "conflict"` and `detail`. |
+| `POST /docs/list` | `bank`, optional `prefix` | `docs`: `[{bank, path, version, updated_at[, author]}, ...]` | `(bank, path)` pairs must be unique (`Nodup`); empty list is valid. |
+| `POST /docs/history` | `bank`, `source` | `versions`: `[{version, updated_at[, author][, reason]}, ...]` | `version` numbers must be unique (`Nodup`); empty list is valid. |
 
 ### Profile hydration (`static_docs` and `dynamic_docs`)
 - **Configuration:** `static_docs` and `dynamic_docs` in `LUNG_MEMORY_PROFILE` (and `MemoryBanks.Rule`) are optional (`null`/absent = `none`). When present, each must be a JSON array of non-empty document paths (visible ASCII without spaces, quotes, or backslashes).
@@ -115,6 +115,15 @@ Every `doc_*` request is a `POST` to `memory_url` and every reply carries `reten
   4. Optimistic-concurrency conflicts return `(doc_write conflict: <detail>)` (or `(doc_write conflict)`) and journal `doc.unwritten` with `reason: "conflict"`.
   5. On `lung-agent --recover`, `pendingDocWrites` finds every `doc.write` intent with no `doc.written`/`doc.unwritten` terminal record and `sendDocWrites` replays `doc_put` (checking `bank` is still attached) and appends the terminal record.
 
-## 11. Not verified
+## 11. Queryable Memory (`POST /epochs/put` & `POST /ghost-probe`)
+
+Queryable Memory (`spec/LungSpec/QueryableMemory.lean`, wired in `impl/Lung/Memory.lean`, `Roles.lean`, `CoreMain.lean`) connects Lung to Prospecta's Skeletal Epochs and Ghost Rehydration (`v1.4.0+`):
+
+- **Write-time Skeletal Epoch archival (`POST /epochs/put`):** at run end (`retainFront` -> `Memory.archiveEpochs`), Lung deterministically splits the journal's primary turns on compaction/handoff boundaries into orthogonal `(epoch_seq, turns)` pairs (`0`-compaction swarm run = `epoch_seq: 0`; `k`-compaction session = `0..k`) and posts them to `POST <base>/epochs/put`. Best-effort & unfailing: never alters the run's outcome or exit code.
+- **Query-time `memory_probe` tool (`POST /ghost-probe`):** attached automatically whenever `LUNG_MEMORY=1` with attached banks (`Memory.probePortsOf`). Supports **Approach A** (open-ended `query`) and **Approach C** (2–4 structured multiple-choice `questions: [{id, prompt, options}]`). All returned answers/clues/escalations/citations are rendered inside `MemoryWire`'s unforgeable quotation fence (`ghostProbeFence_unforgeable`).
+- **Ambient pre-turn ghost probe:** on ongoing/post-compaction `.round` turns (`recallFront` -> `Memory.ambientProbe`), Lung fires a best-effort Approach A `POST /ghost-probe` and appends any non-degraded, non-empty fenced clues into the admitted pre-turn recall block.
+- **Provider activation & graceful degradation:** on the Prospecta side, apply migrations `0024_acl_provenance_graph_overlay.sql`, `0025_queryable_epochs.sql`, and `0026_ghost_probe_trace.sql`, and set **`PROSPECTA_QUERYABLE_MEMORY=1`** in the service environment. When disabled on a server, `/ghost-probe` returns `{"degraded":true,"reason":"feature_disabled"}` and Lung treats it as a clean no-op (`renderGhostProbe_degraded_none`).
+
+## 12. Not verified
 
 That the provider reports banks and retention truthfully (claimed); behaviour under load, with a large bank, or with many clients; a real refusal of `unattested` under `memory_zdr` (tested against the stand-in only); that every deployment's token rotation and the edge limits work (nothing here has been run in a cloud).
