@@ -1,0 +1,87 @@
+{
+  "initiative_id": "8228f8a5-4ad1-4a02-8f2b-db54ec691e20",
+  "initiative_slug": "I-27",
+  "assessment": {
+    "current_state": "On main, prior I-27 waves landed spec-only modules (StewardRun/Sql.lean, StewardRun/Deadlock.lean, StewardRun/PlanWaveTypes.lean, constructive/noncomputable cleanups, and non-vacuity/module-hygiene updates) with zero runtime/product wiring, triggering Decision 0085 wiring-only auto-recovery. Meanwhile, StewardOnboardWake/OnboardPort and StewardHygieneWake/HygienePort are implemented and self-tested but not yet wired into StewardRun.run or impl/Lung/Steward.lean; ServeRead.isStewardWakeBody and impl/Lung/ServeMain.lean only route 4 of 13 steward wake kinds; PoolQueue.runStewardReport duplicates inline pgmq send logic instead of calling ShadowGatePort.sendTrigger and fleetView reads file-based charters instead of CharterDb; and pool/plan-conformance.sh does not yet assert lung.refresh_key_results / lung.refresh_key_results_and_steps parity.",
+    "rationale": "Per Decision 0085 (WIRING-ONLY AUTO-RECOVERY), every item in this wave touches runtime/product code (impl/ or pool/) and advances Goal P1 ('Responsibility moves from the oversight agent to lung: state in Postgres, a steward runs, oversight only') across 3 disjoint-file deliverables in a 7-item DAG (5 parallel root items, max dep depth 1): (1) wire StewardRun/{Deadlock,PlanWaveTypes} and Duty 8/10 steward wakes (OnboardPort/HygienePort) into impl/Lung/Steward.lean + end-to-end boundary tests; (2) wire all steward wake kinds and SchemaCompat into impl/Lung/ServeMain.lean + scripts/test_serve.sh; (3) wire ShadowGatePort, CharterDb, StewardShadow, FlagCheck, and pool/ KR refresh conformance across impl/Lung/PoolQueue.lean, impl/Lung/FlagCheck.lean, and pool/.",
+    "priorities": "P0: (1) i27-wire-steward-submodules-and-duties (wire StewardRun.Deadlock/PlanWaveTypes + OnboardPort/HygienePort into StewardRun.lean & impl/Lung/Steward.lean); (2) i27-wire-serve-all-steward-wakes (route all 13 steward wake kinds in ServeRead.lean + impl/Lung/ServeMain.lean); (3) i27-wire-poolqueue-shadowgate-charters (wire ShadowGatePort.sendTrigger & CharterDb into impl/Lung/PoolQueue.lean); (4) i27-wire-flagcheck-stewardshadow (align FlagCheck.lean allowlists & StewardShadow.lean for wired Duty 8/10 wakes); (5) i27-wire-pool-kr-refresh-conformance (verify lung.refresh_key_results & next_step derivation in pool/sql/lung.sql + pool/plan-conformance.sh). P1: (6) i27-test-steward-onboard-hygiene & (7) i27-test-serve-steward-wakes (depth-1 end-to-end process-boundary verification).",
+    "risks": "All 5 root items touch strictly disjoint files (StewardRun+Steward, ServeRead+ServeMain, PoolQueue+ShadowGatePort, FlagCheck+StewardShadow, pool/sql+plan-conformance) so 5 workers can run in parallel without merge conflicts. Depth-1 test items depend only on their corresponding wiring slice. Each slice stays focused (~150-300 lines) and must pass lake build with zero warnings and Tier 1."
+  },
+  "items": [
+    {
+      "slug": "i27-wire-steward-submodules-and-duties",
+      "title": "Wire StewardRun/{Deadlock,PlanWaveTypes} and Duty 8/10 (OnboardPort/HygienePort) into spec/LungSpec/StewardRun.lean and impl/Lung/Steward.lean",
+      "files": [
+        "spec/LungSpec/StewardRun.lean",
+        "impl/Lung/Steward.lean"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i27-test-steward-onboard-hygiene",
+      "title": "Extend OnboardPort/HygienePort selfTest and scripts/test_steward_wakes_wire.sh for end-to-end lung-steward Duty 8/10 wake dispatch",
+      "files": [
+        "impl/Lung/OnboardPort.lean",
+        "impl/Lung/HygienePort.lean",
+        "scripts/test_steward_wakes_wire.sh"
+      ],
+      "deps": [
+        "i27-wire-steward-submodules-and-duties"
+      ],
+      "priority": 1
+    },
+    {
+      "slug": "i27-wire-serve-all-steward-wakes",
+      "title": "Extend ServeRead.isStewardWakeBody/claimOf for all steward wake kinds and wire SchemaCompat into impl/Lung/ServeMain.lean",
+      "files": [
+        "spec/LungSpec/ServeRead.lean",
+        "impl/Lung/ServeMain.lean"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i27-test-serve-steward-wakes",
+      "title": "Verify all steward wake kinds routing and SchemaCompat startup gate in impl/Lung/ReattachCheck.lean and scripts/test_serve.sh",
+      "files": [
+        "impl/Lung/ReattachCheck.lean",
+        "scripts/test_serve.sh"
+      ],
+      "deps": [
+        "i27-wire-serve-all-steward-wakes"
+      ],
+      "priority": 1
+    },
+    {
+      "slug": "i27-wire-poolqueue-shadowgate-charters",
+      "title": "Wire Lung.ShadowGatePort.sendTrigger and Lung.CharterDb.readCharters into impl/Lung/PoolQueue.lean and remove unwired markers in ShadowGatePort.lean",
+      "files": [
+        "impl/Lung/PoolQueue.lean",
+        "impl/Lung/ShadowGatePort.lean"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i27-wire-flagcheck-stewardshadow",
+      "title": "Align FlagCheck.lean bool-switch/unwired-spec allowlists and StewardShadow.lean port status for wired steward wakes",
+      "files": [
+        "impl/Lung/FlagCheck.lean",
+        "impl/Lung/StewardShadow.lean"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i27-wire-pool-kr-refresh-conformance",
+      "title": "Wire and verify lung.refresh_key_results and initiative next_step derivation parity in pool/sql/lung.sql and pool/plan-conformance.sh",
+      "files": [
+        "pool/sql/lung.sql",
+        "pool/plan-conformance.sh"
+      ],
+      "deps": [],
+      "priority": 0
+    }
+  ]
+}
