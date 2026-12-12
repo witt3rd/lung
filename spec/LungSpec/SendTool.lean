@@ -475,8 +475,9 @@ theorem decodeOutcome_not_unknown (args : Json) (n : String) : decodeOutcome arg
 theorem dispatch_names (name : String) : (∀ args, dispatch name args ≠ .error (.unknownTool name)) ↔ name ∈ toolNames := by
   constructor
   · intro h
-    refine Classical.byContradiction fun hn => ?_
-    exact h (Json.mkObj []) (dispatch_unknown_refused name _ hn)
+    by_cases hn : name ∈ toolNames
+    · exact hn
+    · exact False.elim (h (Json.mkObj []) (dispatch_unknown_refused name _ hn))
   · intro h args
     simp only [toolNames, List.mem_cons, List.not_mem_nil, or_false] at h
     rcases h with rfl | rfl

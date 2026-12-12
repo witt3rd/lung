@@ -321,11 +321,10 @@ theorem answer_exists (p : Profile) (t : Turn) (hI : Turn.Inv p t) (hp : t.agent
     · exact ⟨.gateDone true 0 0, .gate true 0 0 hc hh⟩
     · have hnc : complete t = false := by simpa [Turn.waiting, hc] using hw
       have hn : ¬ (t.batch.all fun c => t.got.any (·.1.callId == c.id)) = true := by simp [complete] at hnc; simpa [complete] using hnc
-      obtain ⟨c, hcm, hca⟩ : ∃ c ∈ t.batch, ¬ (t.got.any (·.1.callId == c.id) = true) := by
-        refine Classical.byContradiction fun hne => hn ?_
-        simp only [List.all_eq_true]
-        intro c hc
-        exact Classical.byContradiction fun hca => hne ⟨c, hc, hca⟩
+      have hfalse : (t.batch.all fun c => t.got.any (·.1.callId == c.id)) = false := Bool.eq_false_iff.mpr hn
+      simp only [List.all_eq_false] at hfalse
+      obtain ⟨c, hcm, hca_false⟩ := hfalse
+      have hca : ¬ (t.got.any (·.1.callId == c.id) = true) := by simp [hca_false]
       refine ⟨.toolDone ⟨c.id, .failed⟩ 0 0, .tool _ 0 0 ?_⟩
       simp only [outstanding, Bool.and_eq_true, List.any_eq_true, beq_iff_eq, Bool.not_eq_true']
       refine ⟨⟨hh, c, hcm, rfl⟩, ?_⟩

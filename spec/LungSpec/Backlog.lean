@@ -372,31 +372,34 @@ theorem cycleId_none_iff {es : List Entry} (hk : ∀ e ∈ es, ∀ d ∈ e.deps,
     rw [h] at hmem
     simp at hmem
   · intro h
-    refine Classical.byContradiction fun hne => ?_
-    apply h
-    have hfix := fuel_enough es es.length [] (by
-      have := List.length_filter_le (fun e => !decide (e.id ∈ ([] : List String))) es
-      simpa [unresolved] using this)
-    refine ⟨(unresolved es (resolve es.length es [])).map (·.id), ?_, ?_⟩
-    · obtain ⟨x, hx⟩ := List.exists_mem_of_ne_nil _ hne
-      exact ⟨x, (mem_unresolved.1 hx).1, List.mem_map_of_mem hx⟩
-    · intro e he heS
-      obtain ⟨x, hx, hxe⟩ := List.mem_map.1 heS
-      have hnr : e.id ∉ resolve es.length es [] := by
-        rw [← hxe]; exact (mem_unresolved.1 hx).2
-      have : ¬ (∀ d ∈ e.deps, d ∈ resolve es.length es []) := by
-        intro hall
-        have : e ∈ addable es (resolve es.length es []) := by
-          simp only [addable, List.mem_filter, Bool.and_eq_true, Bool.not_eq_true', decide_eq_false_iff_not,
-            List.all_eq_true, decide_eq_true_eq]
-          exact ⟨he, hnr, hall⟩
-        rw [hfix] at this
-        simp at this
-      obtain ⟨d, hdn'⟩ := Classical.not_forall.1 this
-      obtain ⟨hd, hdn⟩ := Classical.not_imp.1 hdn'
-      refine ⟨d, hd, ?_⟩
-      obtain ⟨e2, he2, rfl⟩ := List.mem_map.1 (hk e he d hd)
-      exact List.mem_map.2 ⟨e2, mem_unresolved.2 ⟨he2, hdn⟩, rfl⟩
+    cases hu : unresolved es (resolve es.length es []) with
+    | nil => rfl
+    | cons x xs =>
+      exfalso
+      apply h
+      have hfix := fuel_enough es es.length [] (by
+        have := List.length_filter_le (fun e => !decide (e.id ∈ ([] : List String))) es
+        simpa [unresolved] using this)
+      refine ⟨(unresolved es (resolve es.length es [])).map (·.id), ?_, ?_⟩
+      · have hx : x ∈ unresolved es (resolve es.length es []) := by rw [hu]; simp
+        exact ⟨x, (mem_unresolved.1 hx).1, List.mem_map_of_mem hx⟩
+      · intro e he heS
+        obtain ⟨y, hy, hye⟩ := List.mem_map.1 heS
+        have hnr : e.id ∉ resolve es.length es [] := by
+          rw [← hye]; exact (mem_unresolved.1 hy).2
+        have hnall : e.deps.all (fun d => decide (d ∈ resolve es.length es [])) = false := by
+          by_cases ha : e.deps.all (fun d => decide (d ∈ resolve es.length es [])) = true
+          · have : e ∈ addable es (resolve es.length es []) := by
+              simp only [addable, List.mem_filter, Bool.and_eq_true, Bool.not_eq_true', decide_eq_false_iff_not]
+              exact ⟨he, hnr, by simpa using ha⟩
+            rw [hfix] at this
+            simp at this
+          · exact Bool.eq_false_iff.mpr ha
+        simp only [List.all_eq_false, decide_eq_true_eq] at hnall
+        obtain ⟨d, hd, hdn⟩ := hnall
+        refine ⟨d, hd, ?_⟩
+        obtain ⟨e2, he2, rfl⟩ := List.mem_map.1 (hk e he d hd)
+        exact List.mem_map.2 ⟨e2, mem_unresolved.2 ⟨he2, hdn⟩, rfl⟩
 
 theorem cycleId_some {es : List Entry} {i : String} (h : cycleId es = some i) : ∃ e ∈ es, e.id = i := by
   unfold cycleId at h
@@ -658,10 +661,10 @@ theorem pick_skipped (l : List Entry) (hs : l.Pairwise (fun a b => before a b = 
       · simp only [pick, hc] at hn ⊢
         rcases List.mem_cons.1 he with rfl | he
         · right; left
-          have : ¬ ∀ k ∈ e.files, k ∉ h := fun hh => hc (List.all_eq_true.2 fun k hk => by simpa using hh k hk)
-          obtain ⟨k, hk'⟩ := Classical.not_forall.1 this
-          obtain ⟨hk, hkh⟩ := Classical.not_imp.1 hk'
-          exact ⟨k, hk, Classical.not_not.1 hkh⟩
+          have hfalse : e.files.all (fun k => !decide (k ∈ h)) = false := Bool.eq_false_iff.mpr hc
+          simp only [List.all_eq_false, Bool.not_eq_true', decide_eq_false_iff_not] at hfalse
+          obtain ⟨k, hk, hkh⟩ := hfalse
+          exact ⟨k, hk, Decidable.of_not_not hkh⟩
         · exact ih hxs _ _ e he hn
 
 /-- An entry of the list that is not selected is passed over only because `n` was reached, or because it clashes with `held`, or with a selected entry that runs before it: no entry that is conflict-free and has priority is passed over. -/

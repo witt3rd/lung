@@ -213,10 +213,12 @@ theorem conflictSeq_none_iff (evs : List Event) :
     intro a ha b hb hab
     rw [List.filter_eq_nil_iff] at h3
     have := h3 a ha
-    refine Classical.byContradiction fun hne => ?_
-    apply this
-    simp only [clashes, List.any_eq_true, Bool.and_eq_true, beq_iff_eq, bne_iff_ne, ne_eq]
-    exact ⟨b, hb, hab, hne⟩
+    by_cases hne : a = b
+    · exact hne
+    · exfalso
+      apply this
+      simp only [clashes, List.any_eq_true, Bool.and_eq_true, beq_iff_eq, bne_iff_ne, ne_eq]
+      exact ⟨b, hb, hab, hne⟩
   · intro h
     have h3 : evs.filter (clashes evs) = [] := by
       rw [List.filter_eq_nil_iff]
@@ -506,23 +508,24 @@ theorem firstMissing_least (l : List Event) (n : Nat) (h : (missingSeqs l).head?
     simp only [List.head?_cons, Option.some.injEq] at h
     subst h
     refine ⟨by simp, fun m hm1 hmn => ?_⟩
-    refine Classical.byContradiction fun hno => ?_
-    have hmem : m ∈ missingSeqs l := by
-      rw [mem_missingSeqs]
-      have := (mem_missingSeqs l m)
-      have hn := (mem_missingSeqs l m).2
-      have hnmem : m ∈ missingSeqs l := by
+    by_cases hhas : l.any (fun e => e.env.seq == m) = true
+    · simp only [List.any_eq_true, beq_iff_eq] at hhas
+      exact hhas
+    · exfalso
+      have hno : ¬ ∃ e ∈ l, e.env.seq = m := by
+        intro ⟨e, he, hq⟩
+        exact hhas (List.any_eq_true.mpr ⟨e, he, beq_iff_eq.mpr hq⟩)
+      have hmem : m ∈ missingSeqs l := by
         rw [mem_missingSeqs]
         have ha : a ∈ missingSeqs l := by rw [hl]; simp
         obtain ⟨_, ⟨e, he, hlt⟩, _⟩ := (mem_missingSeqs l a).1 ha
         exact ⟨hm1, ⟨e, he, by omega⟩, fun e he hq => hno ⟨e, he, hq⟩⟩
-      exact (mem_missingSeqs l m).1 hnmem
-    rw [hl] at hmem
-    simp only [List.mem_cons] at hmem
-    rcases hmem with rfl | hmt
-    · omega
-    · have := (List.pairwise_cons.1 hs).1 m hmt
-      omega
+      rw [hl] at hmem
+      simp only [List.mem_cons] at hmem
+      rcases hmem with rfl | hmt
+      · omega
+      · have := (List.pairwise_cons.1 hs).1 m hmt
+        omega
 
 /-! ## The V8 rule -/
 
@@ -531,12 +534,12 @@ theorem dead_complete (r : FlightRecord) (hd : dead r.events = true) (hc : Compl
     hasKind r.events isUnknownFailure = false ∧ lapseClosed r.events = true := by
   unfold Complete gaps at hc
   constructor
-  · refine Classical.byContradiction fun hk => ?_
-    have hk' : hasKind r.events isUnknownFailure = true := by simpa using hk
-    simp [hk'] at hc
-  · refine Classical.byContradiction fun hk => ?_
-    have hk' : lapseClosed r.events = false := by simpa using hk
-    simp [hd, hk'] at hc
+  · cases hk : hasKind r.events isUnknownFailure with
+    | false => rfl
+    | true => simp [hk] at hc
+  · cases hk : lapseClosed r.events with
+    | true => rfl
+    | false => simp [hd, hk] at hc
 
 /-- A record that is `Complete` has no gap of any kind: the converse of naming them (witnesses below). -/
 theorem complete_no_gap (r : FlightRecord) (hc : Complete r) (g : Gap) : g ∉ gaps r := by

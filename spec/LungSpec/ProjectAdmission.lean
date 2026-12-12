@@ -142,7 +142,7 @@ private theorem validateGoals_sound {pid : String} {gs : List Goal}
       · rename_i hpid hfields
         intro x hx
         rcases List.mem_cons.1 hx with rfl | hx
-        · simp only [bne_iff_ne, ne_eq, Classical.not_not] at hpid
+        · have hpid : x.projectId = pid := Decidable.byContradiction fun hne => hpid (bne_iff_ne.mpr hne)
           simp only [Bool.or_eq_true, Bool.not_eq_true', not_or] at hfields
           exact ⟨hpid,
             by cases h1 : nonEmptyText x.slug <;> simp_all,
@@ -175,7 +175,7 @@ private theorem validateInitiatives_sound {pid : String} {gs : List Goal} {is : 
         rename_i hpid
         intro x hx
         rcases List.mem_cons.1 hx with rfl | hx
-        · simp only [bne_iff_ne, ne_eq, Classical.not_not] at hpid
+        · have hpid : x.projectId = pid := Decidable.byContradiction fun hne => hpid (bne_iff_ne.mpr hne)
           have hg := List.find?_some hf
           simp only [beq_iff_eq] at hg
           exact ⟨hpid, g, List.mem_of_find?_eq_some hf, hg⟩
