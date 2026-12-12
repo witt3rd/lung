@@ -26,7 +26,10 @@ namespace Lung.Memory
 abbrev Transport := MemoryRun.TransportM IO
 
 /-- The real transport: the substrate's HTTP request. -/
-def http : Transport := fun url bearer body ms => Lung.httpPost url bearer body ms
+def http : Transport := fun url bearer body ms => do
+  let (op, bank, targetUrl, targetBody) := MemoryWire.nativeMemoryCall url body
+  let resp ← Lung.httpPost targetUrl bearer targetBody ms
+  pure (MemoryWire.normalizeNativeResponse op bank resp)
 
 /-- One call as the spec's programs take it: the body in, the result out; a failure is the error text, never an exception. -/
 abbrev Post := MemoryRun.PostM IO

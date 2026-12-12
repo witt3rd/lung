@@ -2690,3 +2690,142 @@ example : settleDocGet false ["b2"] ⟨.found doc1, .attested, none⟩ = .unavai
 example : settleDocPut true ["b1"] ⟨.unavailable ⟨.conflict, "v1"⟩, .unattested, none⟩ = .unavailable ⟨.conflict, "v1"⟩ := by decide +kernel
 example : (docBlockLines [docEvil]).count closeLine = 1 := by decide +kernel
 example : splitLines (renderDocs [doc1, docEvil]).toList = docBlockLines [doc1, docEvil] := renderDocs_lines _
+
+/-! ## Standalone REST transport translation (`nativeMemoryCall` / `normalizeNativeResponse`) -/
+
+private def stripSuffixChars (cs suf : List Char) : List Char :=
+  let rc := cs.reverse
+  let rs := suf.reverse
+  if rs.isPrefixOf rc then (rc.drop rs.length).reverse else cs
+
+/-- Normalize a memory service base URL by stripping trailing `/` and any legacy `/lung-memory/1` suffix. -/
+def stripMemoryBaseUrl (url : String) : String :=
+  let c1 := stripSuffixChars url.toList ['/']
+  let c2 := stripSuffixChars c1 "/lung-memory/1".toList
+  String.ofList c2
+
+private def firstBankOf (j : Json) : String :=
+  match str j "bank" with
+  | some b => b
+  | none =>
+    match j.getObjVal? "banks" with
+    | .ok (.arr a) =>
+      match a.toList with
+      | (.str b) :: _ => b
+      | _ => ""
+    | _ => ""
+
+/-- Translate a `MemoryWire` JSON request body to standalone REST endpoint + native JSON payload:
+    - `doc_get`     -> `POST <base>/docs/get`     (`bank`, `source`, `rev?`, `offset?`, `limit?`)
+    - `doc_put`     -> `POST <base>/docs/put`     (`bank`, `source`, `content`, `expected_rev?`, `author?`, `message?`)
+    - `doc_list`    -> `POST <base>/docs/list`    (`bank`, `prefix?`)
+    - `doc_history` -> `POST <base>/docs/history` (`bank`, `source`)
+    - `search`      -> `POST <base>/lookup`       (`bank`, `questions`, `limit?`)
+    - `recall`      -> `POST <base>/lookup`       (`bank`, `questions`, `limit?`)
+    - `retain`      -> `POST <base>/retain`       (`bank`, `source`, `content`, `create`, `tags?`)
+    Returns `(op, bank, targetUrl, targetBody)`. -/
+def nativeMemoryCall (url body : String) : String × String × String × String :=
+  match Json.parse body with
+  | .error _ => ("", "", url, body)
+  | .ok j =>
+    let op := (str j "op").getD ""
+    let bank := firstBankOf j
+    let base := stripMemoryBaseUrl url
+    match op with
+    | "doc_get" =>
+      let fs : List (String × Json) :=
+        (match str j "bank" with | some b => [("bank", .str b)] | none => []) ++
+        (match str j "path" with | some p => [("source", .str p)] | none => []) ++
+        (match (optNat j "version").join with | some n => [("rev", (n : Json))] | none => []) ++
+        (match (optNat j "offset").join with | some n => [("offset", (n : Json))] | none => []) ++
+        (match (optNat j "limit").join with | some n => [("limit", (n : Json))] | none => [])
+      (op, bank, base ++ "/docs/get", (Json.mkObj fs).compress)
+    | "doc_put" =>
+      let fs : List (String × Json) :=
+        (match str j "bank" with | some b => [("bank", .str b)] | none => []) ++
+        (match str j "path" with | some p => [("source", .str p)] | none => []) ++
+        (match str j "content" with | some c => [("content", .str c)] | none => []) ++
+        (match (optNat j "expected_version").join with | some n => [("expected_rev", (n : Json))] | none => []) ++
+        (match (optStr j "author").join with | some a => if a != "" then [("author", .str a)] else [] | none => []) ++
+        (match (optStr j "reason").join with | some r => if r != "" then [("message", .str r)] else [] | none => [])
+      (op, bank, base ++ "/docs/put", (Json.mkObj fs).compress)
+    | "doc_list" =>
+      let fs : List (String × Json) :=
+        (match str j "bank" with | some b => [("bank", .str b)] | none => []) ++
+        (match (optStr j "prefix").join with | some p => if p != "" then [("prefix", .str p)] else [] | none => [])
+      (op, bank, base ++ "/docs/list", (Json.mkObj fs).compress)
+    | "doc_history" =>
+      let fs : List (String × Json) :=
+        (match str j "bank" with | some b => [("bank", .str b)] | none => []) ++
+        (match str j "path" with | some p => [("source", .str p)] | none => [])
+      (op, bank, base ++ "/docs/history", (Json.mkObj fs).compress)
+    | "search" | "recall" =>
+      let q := (str j "query").getD ((str j "task").getD "")
+      let fs : List (String × Json) :=
+        (if bank != "" then [("bank", .str bank)] else []) ++
+        [("questions", Json.arr #[.str q])] ++
+        (match (optNat j "k").join with | some n => [("limit", (n : Json))] | none => [])
+      (op, bank, base ++ "/lookup", (Json.mkObj fs).compress)
+    | "retain" =>
+      let source := (str j "key").getD ((str j "idempotency_key").getD "note")
+      let content := (str j "text").getD ""
+      let fs : List (String × Json) :=
+        (if bank != "" then [("bank", .str bank)] else []) ++
+        [("source", .str source), ("content", .str content), ("create", Json.bool true)] ++
+        (match j.getObjVal? "tags" with | .ok t@(.arr _) => [("tags", t)] | _ => [])
+      (op, bank, base ++ "/retain", (Json.mkObj fs).compress)
+    | _ => (op, bank, url, body)
+
+private def lookupItemToRecord (bank : String) (item : Json) : Option Json :=
+  let id := (str item "record_id").getD ((str item "document_id").getD "")
+  let text := (str item "content").getD ((str item "exact_snippet").getD "")
+  let kind := (str item "kind").getD "note"
+  let atStr := (str item "created_on").getD ""
+  if id = "" || text = "" then none
+  else some (Json.mkObj [
+    ("id", .str id),
+    ("bank", .str bank),
+    ("kind", .str kind),
+    ("text", .str text),
+    ("at", .str atStr)
+  ])
+
+/-- Normalize a standalone REST response from `/lookup` or `/retain` into the `MemoryWire` envelope.
+    Responses that already carry `"retention"` (including `/docs/*`) pass through unchanged. -/
+def normalizeNativeResponse (op bank body : String) : String :=
+  match Json.parse body with
+  | .error _ => body
+  | .ok j =>
+    match str j "retention" with
+    | some _ => body
+    | none =>
+      match op with
+      | "retain" =>
+        match str j "document_id" with
+        | some id =>
+          (Json.mkObj [("status", "retained"), ("id", .str id), ("retention", "unattested")]).compress
+        | none => body
+      | "search" | "recall" =>
+        let rawItems : List Json :=
+          match j.getObjVal? "results" with
+          | .ok (.arr qs) =>
+            qs.toList.flatMap fun qObj =>
+              match qObj.getObjVal? "results" with
+              | .ok (.arr rs) => rs.toList
+              | _ => []
+          | _ =>
+            match j.getObjVal? "items" with
+            | .ok (.arr rs) => rs.toList
+            | _ => []
+        let recs := rawItems.filterMap (lookupItemToRecord bank)
+        (Json.mkObj [
+          ("status", "ok"),
+          ("retention", "unattested"),
+          ("records", Json.arr recs.toArray)
+        ]).compress
+      | _ => body
+
+/-- Concrete kernel witnesses for `stripMemoryBaseUrl`. -/
+example : stripMemoryBaseUrl "http://127.0.0.1:8099/lung-memory/1" = "http://127.0.0.1:8099" := by decide +kernel
+example : stripMemoryBaseUrl "http://127.0.0.1:8099/" = "http://127.0.0.1:8099" := by decide +kernel
+example : stripMemoryBaseUrl "http://127.0.0.1:8099" = "http://127.0.0.1:8099" := by decide +kernel

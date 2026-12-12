@@ -535,6 +535,8 @@ structure DocReadArgs where
   bank : String
   path : String
   version : Option Nat := none
+  offset  : Option Nat := none
+  limit   : Option Nat := none
   deriving DecidableEq, Repr
 
 /-- Decoded arguments for `doc_write`. -/
@@ -558,7 +560,9 @@ def docReadArgsOfJson (j : Json) : Option DocReadArgs := do
   let bank ← textArg j docBankKey
   let path ← textArg j docPathKey
   let version ← optNatArg j docVersionKey
-  pure ⟨bank, path, version⟩
+  let offset ← optNatArg j "offset"
+  let limit ← optNatArg j "limit"
+  pure ⟨bank, path, version, offset, limit⟩
 
 def docReadArgsOf (args : String) : Option DocReadArgs :=
   (Json.parse args).toOption.bind docReadArgsOfJson
@@ -739,7 +743,10 @@ def docReadCall {m : Type → Type} [Monad m] (post : String → m (Except Strin
       say' (sayToolFailure docReadName .scope)
       pure (docReadReply (.unavailable .scope))
     else do
-      let o ← match ← post req.toJson.compress with
+      let reqFields := req.fields ++
+        (match a.offset with | some n => [("offset", (n : Json))] | none => []) ++
+        (match a.limit with | some n => [("limit", (n : Json))] | none => [])
+      let o ← match ← post (Json.mkObj reqFields).compress with
         | .ok body =>
           match Json.parse body with
           | .ok j => pure (settleDocGet c.zdr c.banks (decodeDocGet j))
