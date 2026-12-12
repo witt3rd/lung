@@ -1,0 +1,102 @@
+{
+  "initiative_id": "8228f8a5-4ad1-4a02-8f2b-db54ec691e20",
+  "initiative_slug": "I-27",
+  "assessment": {
+    "current_state": "i27-stewardrun-split-sql, i27-nonvacuity-queuecli-provenance, and i27-nonvacuity-policy-chief have landed on main, leaving i27-stewardrun-wire-split deadlocked in lung.item_deps on blocked retry slugs (i27-stewardrun-split-deadlock-retry, i27-stewardrun-split-planwave-retry, i27-stewardrun-split-redmain-retry). StewardRun.lean is still 6125 lines; PlanState/StewardWakes/StewardPlan/StewardRedMain and 325/340 spec modules still lack line-1 `module` hygiene; CopilotLogin/MemoryBlock/MemoryBanks/StorePlan/System and Backlog/FlightRecord/Liveness/ProjectAdmission/SendTool still retain noncomputable / Classical.* annotations.",
+    "rationale": "To remediate the dependency deadlock and keep 5+ workers swarming disjoint files in parallel (chain depth <= 2): (1) replace the three blocked StewardRun split retries with fresh single-file extraction slices (StewardRun/PlanWave.lean, StewardRun/RedMain.lean, StewardRun/Deadlock.lean) and wire StewardRun.lean to import and re-export all 4 submodules (including already-landed Sql.lean) once they land; (2) run disjoint parallel waves for module hygiene on core steward specs, constructive/computable cleanup across the remaining noncomputable and Classical.* files, and non-vacuity witnesses + module hygiene on the highest-theorem-count unwitnessed specs (Permille, Session, Flow).",
+    "priorities": "P0: Unblock and complete the StewardRun split (PlanWave, RedMain, Deadlock -> wire StewardRun.lean); adopt line-1 module hygiene on PlanState, StewardWakes, StewardPlan, StewardRedMain; eliminate unnecessary noncomputable and Classical.* across CopilotLogin/MemoryBlock/MemoryBanks/StorePlan/System and Backlog/FlightRecord/Liveness/ProjectAdmission/SendTool. P1: Add concrete non-vacuity witnesses + module hygiene to Permille (71 thms), Session (70 thms), and Flow (63 thms).",
+    "risks": "StewardRun/{PlanWave,RedMain,Deadlock}.lean must only import existing LungSpec.* modules (never StewardRun) to avoid import cycles; i27-stewardrun-wire-v2 must re-export all moved declarations under namespace LungSpec.StewardRun and update spec/LungSpec.lean imports if needed so impl/Lung/{Steward,PoolQueue,FlagCheck}.lean and DeploymentManifest.lean compile cleanly; all changes must pass lake build with zero warnings and Tier 1."
+  },
+  "items": [
+    {
+      "slug": "i27-stewardrun-planwave-v2",
+      "title": "Extract StewardRun PlanWaveDoc, CommitMeta, WorkDeliverable, and wave decision helpers into spec/LungSpec/StewardRun/PlanWave.lean (module hygiene)",
+      "files": [
+        "spec/LungSpec/StewardRun/PlanWave.lean"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i27-stewardrun-redmain-v2",
+      "title": "Extract StewardRun Duty 4/9 red-main and kept-patch codecs and pool-body builders into spec/LungSpec/StewardRun/RedMain.lean (module hygiene)",
+      "files": [
+        "spec/LungSpec/StewardRun/RedMain.lean"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i27-stewardrun-deadlock-v2",
+      "title": "Extract StewardRun initiative selection, deadlock classification, setup-timeout breaker, and auto-decompose into spec/LungSpec/StewardRun/Deadlock.lean (module hygiene)",
+      "files": [
+        "spec/LungSpec/StewardRun/Deadlock.lean"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i27-stewardrun-wire-v2",
+      "title": "Wire spec/LungSpec/StewardRun.lean (and spec/LungSpec.lean) to import StewardRun/{Sql,PlanWave,RedMain,Deadlock}, delete duplicated definitions, and adopt module hygiene",
+      "files": [
+        "spec/LungSpec/StewardRun.lean",
+        "spec/LungSpec.lean"
+      ],
+      "deps": [
+        "i27-stewardrun-planwave-v2",
+        "i27-stewardrun-redmain-v2",
+        "i27-stewardrun-deadlock-v2"
+      ],
+      "priority": 0
+    },
+    {
+      "slug": "i27-module-hygiene-steward-specs-v2",
+      "title": "Adopt Lean 4.36.0 module system (@[expose] public section) and #min_imports cleanup on PlanState, StewardWakes, StewardPlan, and StewardRedMain",
+      "files": [
+        "spec/LungSpec/PlanState.lean",
+        "spec/LungSpec/StewardWakes.lean",
+        "spec/LungSpec/StewardPlan.lean",
+        "spec/LungSpec/StewardRedMain.lean"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i27-constructive-noncomputable-v2",
+      "title": "Remove unnecessary noncomputable annotations and adopt module hygiene in CopilotLogin, MemoryBlock, MemoryBanks, StorePlan, and System",
+      "files": [
+        "spec/LungSpec/CopilotLogin.lean",
+        "spec/LungSpec/MemoryBlock.lean",
+        "spec/LungSpec/MemoryBanks.lean",
+        "spec/LungSpec/StorePlan.lean",
+        "spec/LungSpec/System.lean"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i27-constructive-classical-v2",
+      "title": "Replace Classical.* on decidable predicates with constructive Decidable proofs in Backlog, FlightRecord, Liveness, ProjectAdmission, and SendTool",
+      "files": [
+        "spec/LungSpec/Backlog.lean",
+        "spec/LungSpec/FlightRecord.lean",
+        "spec/LungSpec/Liveness.lean",
+        "spec/LungSpec/ProjectAdmission.lean",
+        "spec/LungSpec/SendTool.lean"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i27-nonvacuity-permille-session-flow",
+      "title": "Add concrete non-vacuity witnesses and module hygiene to Permille.lean (71 theorems), Session.lean (70 theorems), and Flow.lean (63 theorems)",
+      "files": [
+        "spec/LungSpec/Permille.lean",
+        "spec/LungSpec/Session.lean",
+        "spec/LungSpec/Flow.lean"
+      ],
+      "deps": [],
+      "priority": 1
+    }
+  ]
+}
