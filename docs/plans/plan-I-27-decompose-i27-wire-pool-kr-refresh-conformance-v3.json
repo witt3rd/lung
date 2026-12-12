@@ -1,0 +1,32 @@
+{
+  "initiative_id": "8228f8a5-4ad1-4a02-8f2b-db54ec691e20",
+  "initiative_slug": "I-27",
+  "assessment": {
+    "current_state": "Item i27-wire-pool-kr-refresh-conformance-v3-retry (Goal P1, project 00000000-0000-7000-8000-000000000001, files=[pool/sql/lung.sql, pool/plan-conformance.sh]) blocked with runFailed after retry and was cancelled (triggering 0042 dep pruning). Currently pool/sql/lung.sql (1299 lines) queries lung.key_results and derives initiative next_step in lung.steward_status_view, while lung.refresh_key_results / lung.refresh_key_results_and_steps live only in pool/migrations/0008_key_results.json and 0020_kr_metrics_and_authoring.json, and pool/plan-conformance.sh does not yet assert lung.refresh_key_results and next_step parity.",
+    "rationale": "Per AGENTS.md (small focused diffs) and 0042 dep pruning, decompose i27-wire-pool-kr-refresh-conformance-v3-retry into two strictly single-file items executed sequentially: part-1 updates pool/sql/lung.sql to add/sync the lung.refresh_key_results (and next_step parity) SQL definitions alongside the fallback schema; part-2 updates pool/plan-conformance.sh (depending on part-1) to add lung.refresh_key_results and next_step parity assertions in the conformance suite.",
+    "priorities": "P0: i27-wire-pool-kr-refresh-conformance-v3-retry-part-1 (pool/sql/lung.sql) followed by i27-wire-pool-kr-refresh-conformance-v3-retry-part-2 (pool/plan-conformance.sh, depending on part-1).",
+    "risks": "pool/sql/lung.sql must stay idempotent and compatible with pool/migrations/0008_key_results.json and 0020_kr_metrics_and_authoring.json for non-superuser execution; pool/plan-conformance.sh must pass both pgroll and pool/sql/*.sql fallback modes without leaving leaked containers or temp dirs."
+  },
+  "items": [
+    {
+      "slug": "i27-wire-pool-kr-refresh-conformance-v3-retry-part-1",
+      "title": "Decompose KR refresh conformance (I-27, P1): add lung.refresh_key_results and next_step parity SQL to pool/sql/lung.sql",
+      "files": [
+        "pool/sql/lung.sql"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i27-wire-pool-kr-refresh-conformance-v3-retry-part-2",
+      "title": "Decompose KR refresh conformance (I-27, P1): add lung.refresh_key_results and next_step parity assertions to pool/plan-conformance.sh",
+      "files": [
+        "pool/plan-conformance.sh"
+      ],
+      "deps": [
+        "i27-wire-pool-kr-refresh-conformance-v3-retry-part-1"
+      ],
+      "priority": 0
+    }
+  ]
+}
