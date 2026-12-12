@@ -1,4 +1,7 @@
-import LungSpec.Topology
+module
+
+public import LungSpec.Topology
+
 /-! # The delegation ladder (docs/decisions/0005-fleet-model.md; rung-fleet props 3, 6)
 
 A delegated task moves along a typed ladder: spawned, assigned, active, done, retired; *held* and *stalled*
@@ -14,6 +17,8 @@ Three rules carry the design:
 
 A decision the principal must make is a **hold with a key**; only a resolution carrying that key closes it.
 -/
+@[expose] public section
+
 namespace LungSpec
 
 /-! ### The brief -/
@@ -32,6 +37,7 @@ structure Brief where
   doneWhen : Option Nat
   delivery : Option Delivery
   autonomy : Option Autonomy
+  deriving DecidableEq
 
 def Brief.complete (b : Brief) : Bool :=
   b.goal.isSome && b.doneWhen.isSome && b.delivery.isSome && b.autonomy.isSome
@@ -54,6 +60,7 @@ structure Task where
   key    : Option Nat := none       -- the key of an open hold
   author : Option ActorId := none   -- the crew member doing the work
   brief  : Option Brief := none
+  deriving DecidableEq
 
 inductive Ev where
   | assign (b : Brief)
@@ -189,6 +196,7 @@ structure Token where
   project : Nat
   request : Nat
   actions : List Act
+  deriving DecidableEq
 
 /-- Only the principal's channel mints a token. -/
 def mint (src : Role) (project request : Nat) (actions : List Act) : Option Token :=
@@ -226,4 +234,84 @@ theorem token_does_not_widen (t : Token) (project request : Nat) (a : Act) (hn :
   · simp [hn] at h
   · simp at ht'; subst ht'; exact hh
 
+/-! ### Non-vacuity witnesses -/
+
+private def wBrief : Brief := ⟨some 1, some 2, some .branch, some .editAndCommit⟩
+private def wSpawned : Task := ⟨.spawned, none, none, none⟩
+private def wAssigned : Task := ⟨.assigned, none, none, some wBrief⟩
+private def wActive : Task := ⟨.active, none, some 10, some wBrief⟩
+private def wHeld : Task := ⟨.held, some 42, some 10, some wBrief⟩
+private def wStalled : Task := ⟨.stalled, none, some 10, some wBrief⟩
+private def wDone : Task := ⟨.done, none, some 10, some wBrief⟩
+private def wRetired : Task := ⟨.retired, none, some 10, some wBrief⟩
+private def wTok : Token := ⟨1, 7, [.merge, .discard]⟩
+
+-- 1. `assign_needs_complete_brief`
+example : wSpawned.step (.assign wBrief) = some wAssigned ∧ wBrief.complete = true := by decide
+
+-- 2. `done_needs_disjoint_validator`
+example : wActive.step (.complete 20 .validator true) = some wDone ∧
+    wDone.stage = .done ∧ wActive.stage = .active ∧ (some 20 ≠ wActive.author) := by decide
+
+-- 3. `author_cannot_complete`
+example : wActive.stage = .active ∧ wActive.author = some 10 ∧
+    wActive.step (.complete 10 .validator true) = none := by decide
+
+-- 4. `coder_cannot_complete`
+example : wActive.step (.complete 20 .coder true) = none := by decide
+
+-- 5. `retire_needs_proof`
+example : wDone.step (.retire none) = none := by decide
+
+-- 6. `retire_only_from_finished`
+example : wDone.step (.retire (some .merged)) = some wRetired ∧
+    (wDone.stage = .done ∨ wDone.stage = .failed) := by decide
+
+-- 7. `retired_absorbing`
+example : wRetired.stage = .retired ∧ wRetired.step .fail = none := by decide
+
+-- 8. `active_from_assigned_or_back`
+example : wAssigned.step (.activate 10) = some wActive ∧ wActive.stage = .active ∧
+    wAssigned.stage = .assigned := by decide
+
+-- 9. `hold_then_resolve`
+example : wActive.stage = .active ∧
+    (wActive.step (.hold 42)).bind (fun s => s.step (.resolve 42)) = some { wActive with key := none } := by
+  decide
+
+-- 10. `wrong_key_keeps_hold`
+example : (42 : Nat) ≠ 99 ∧ wHeld.stage = .held ∧ wHeld.key = some 42 ∧
+    wHeld.step (.resolve 99) = none := by decide
+
+-- 11. `stall_then_recover`
+example : wActive.stage = .active ∧
+    (wActive.step .stall).bind (fun s => s.step .recover) = some wActive := by decide
+
+-- 12. `held_has_exit`
+example : wHeld.stage = .held ∧ wHeld.key = some 42 ∧
+    (wHeld.step (.resolve 42)).isSome = true := by decide
+
+-- 13. `stalled_has_exit`
+example : wStalled.stage = .stalled ∧ (wStalled.step .recover).isSome = true := by decide
+
+-- 14. `live_can_fail`
+example : wActive.stage = .active ∧ (wActive.step .fail).isSome = true := by decide
+
+-- 15. `only_principal_mints`
+example : mint .principal 1 7 [.merge, .discard] = some wTok := by decide
+
+-- 16. `permittedB_iff`
+example : permittedB [wTok] 1 7 .merge = true ∧ permitted [wTok] 1 7 .merge := by
+  refine ⟨by decide, (permittedB_iff [wTok] 1 7 .merge).mp (by decide)⟩
+
+-- 17. `no_token_only_ordinary`
+example : permitted [] 1 7 .ordinary := by simp [permitted, Act.needsAuthority]
+
+-- 18. `token_does_not_widen`
+example : Act.merge.needsAuthority = true ∧ permitted [wTok] 1 7 .merge ∧
+    wTok.project = 1 ∧ wTok.request = 7 ∧ Act.merge ∈ wTok.actions := by
+  refine ⟨by decide, (permittedB_iff [wTok] 1 7 .merge).mp (by decide), by decide, by decide, by decide⟩
+
 end LungSpec
+
+end

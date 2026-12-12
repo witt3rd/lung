@@ -1,4 +1,5 @@
-import LungSpec.Actor
+module
+
 /-! # Tool runtime, first cut (docs/plan.md S4)
 
 A tool call always gets exactly one result, whatever happens: unknown tool, bad arguments, denied by
@@ -6,6 +7,8 @@ policy, or a tool that failed. The pipeline is total (`dispatch`), capabilities 
 ruleset with deny as the default (so an unattended agent can do nothing it was not granted), and a
 call from a reply cut off by the length limit is never executed.
 -/
+@[expose] public section
+
 namespace LungSpec
 
 abbrev ToolName := Nat
@@ -28,6 +31,7 @@ inductive ToolOutcome where
 structure ToolResult where
   callId  : Nat
   outcome : ToolOutcome
+  deriving DecidableEq
 
 /-- What the registry knows: which tools exist, whether the arguments validate, and whether a tool is read-only (default `false`: state-changing). -/
 structure Registry where
@@ -277,4 +281,88 @@ theorem turn_settled (reg rules run truncated) (cs : List ToolCall) :
     simp only [turnEntries, h2, List.map_map, Function.comp_def]
   rw [e]; exact this
 
+/-! ### Non-vacuity witnesses -/
+
+private def wReg : Registry where
+  known := fun t => t == 1
+  valid := fun t a => t == 1 && a == 42
+  readOnly := fun _ => true
+
+private def wAllowRule : ToolName → Option Verdict := fun t => if t == 1 then some .allow else none
+private def wDenyRule  : ToolName → Option Verdict := fun t => if t == 1 then some .deny else none
+private def wRun       : ToolCall → Option Nat := fun c => if c.tool == 1 then some 99 else none
+private def wCall      : ToolCall := ⟨7, 1, 42⟩
+private def wCall2     : ToolCall := ⟨8, 1, 42⟩
+
+-- 1. `dispatch_id`
+example : (dispatch wReg [wAllowRule] wRun wCall).callId = 7 := by decide
+
+-- 2. `dispatchAll_paired`
+example : (dispatchAll wReg [wAllowRule] wRun false [wCall, wCall2]).map (·.callId) = [7, 8] := by
+  decide
+
+-- 3. `truncated_runs_nothing`
+example : dispatchAll wReg [wAllowRule] wRun true [wCall, wCall2] =
+    [⟨7, .badArgs⟩, ⟨8, .badArgs⟩] := by decide
+
+-- 4. `ok_requires_grant`
+example : (dispatch wReg [wAllowRule] wRun wCall).outcome = .ok 99 ∧
+    wReg.known wCall.tool = true ∧ wReg.valid wCall.tool wCall.args = true ∧
+    verdict [wAllowRule] wCall.tool = .allow := by decide
+
+-- 5. `no_rules_no_run`
+example : (dispatch wReg [] wRun wCall).outcome = .denied := by decide
+
+-- 6. `verdict_last`
+example : wAllowRule 1 = some .allow ∧ verdict [wDenyRule, wAllowRule] 1 = .allow := by decide
+
+-- 7. `attenuated_le_parent` & 8. `attenuated_le_child`
+example : attenuated [wAllowRule] [wAllowRule] 1 = .allow ∧
+    verdict [wAllowRule] 1 = .allow := by decide
+
+-- 9. `register_unique`
+example : ([1, 2] : List ToolName).Nodup ∧ register [1, 2] 3 = some [1, 2, 3] ∧
+    ([1, 2, 3] : List ToolName).Nodup := by decide
+
+-- 10. `register_collision`
+example : (2 : ToolName) ∈ ([1, 2] : List ToolName) ∧ register [1, 2] 2 = none := by decide
+
+-- 11. `guarded_id`
+example : (dispatchGuarded 2 [(1, 42)] wReg [wAllowRule] wRun wCall).callId = 7 := by decide
+
+-- 12. `guarded_no_run`
+example : 2 ≤ timesSeen [(1, 42), (1, 42)] wCall ∧
+    (dispatchGuarded 2 [(1, 42), (1, 42)] wReg [wAllowRule] wRun wCall).outcome = .repeated := by
+  decide
+
+-- 13. `guarded_ok_sound`
+example : (dispatchGuarded 2 [(1, 42)] wReg [wAllowRule] wRun wCall).outcome = .ok 99 ∧
+    (dispatch wReg [wAllowRule] wRun wCall).outcome = .ok 99 := by decide
+
+-- 14. `irreversible_once`
+example : mayRun (begin [] .irreversible 7) .irreversible 7 = false := by decide
+
+-- 15. `intent_persists`
+example : TLog.intent 5 ∈ ([TLog.intent 5] : List TLog) ∧
+    TLog.intent 5 ∈ begin [TLog.intent 5] .irreversible 7 := by decide
+
+-- 16. `settleTools_paired`
+example : (settleTools [TLog.intent 7, TLog.done 7, TLog.intent 8]).map (·.callId) = [8] := by
+  decide
+
+-- 17. `unresolved_never_rerun`
+example : 8 ∈ unresolved [TLog.intent 7, TLog.done 7, TLog.intent 8] ∧
+    mayRun [TLog.intent 7, TLog.done 7, TLog.intent 8] .irreversible 8 = false := by decide
+
+-- 18. `settled_of_paired`
+example : Settled (([7, 8] : List Nat).map TEntry.call ++ ([7, 8] : List Nat).map TEntry.result) := by
+  simp [Settled]
+
+-- 19. `turn_settled`
+example : Settled (turnEntries [wCall, wCall2]
+    (dispatchAll wReg [wAllowRule] wRun false [wCall, wCall2])) := by
+  simp [turnEntries, dispatchAll, dispatch, wReg, wAllowRule, wRun, wCall, wCall2, verdict, Settled]
+
 end LungSpec
+
+end

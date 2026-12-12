@@ -1,9 +1,13 @@
+module
+
 /-! # Topology and the channel rule (docs/decisions/0001-direction.md)
 
 Principal -> chief -> steward -> crew. Two actors may exchange messages iff one is the
 other's parent or they share a parent. Channels are derived from the tree, never created
 by an agent.
 -/
+@[expose] public section
+
 namespace LungSpec
 
 /-- Runtime-assigned actor identity (never read from agent text). -/
@@ -116,3 +120,5 @@ example : ¬ MayTalk skeleton 4 5 := by decide        -- crew across steward bra
 example : ¬ MayTalk skeleton 4 1 := by decide        -- crew <-> chief directly
 
 end LungSpec
+
+end
