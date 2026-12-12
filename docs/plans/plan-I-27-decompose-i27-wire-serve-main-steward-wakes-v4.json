@@ -1,0 +1,43 @@
+{
+  "initiative_id": "8228f8a5-4ad1-4a02-8f2b-db54ec691e20",
+  "initiative_slug": "I-27",
+  "assessment": {
+    "current_state": "Item i27-wire-serve-main-steward-wakes-v4-retry (Goal P1, project 00000000-0000-7000-8000-000000000001, files=[impl/Lung/ServeMain.lean, impl/Lung/ReattachCheck.lean, scripts/test_serve.sh]) blocked with runFailed after retry and was cancelled (triggering 0042 dep pruning). On main, spec/LungSpec/ServeRead.lean already recognizes all 13 steward wake kinds in stewardWakeKinds, isStewardWakeBody, and claimOf (including project, project_slug, project_id, and blocked_digest_wake to fallback), and impl/Lung/ServeMain.lean dispatches via ServeRead.claimOf and ServeRun.stewardWakeBody?, whereas scripts/test_serve.sh only exercises outcome_wake.",
+    "rationale": "Per AGENTS.md (small focused single-file diffs) and 0042 dep pruning, decompose i27-wire-serve-main-steward-wakes-v4-retry into three strictly single-file items executed sequentially: part-1 verifies and updates impl/Lung/ServeMain.lean steward wake dispatch across all 13 wake kinds; part-2 (depending on part-1) verifies impl/Lung/ReattachCheck.lean consistency and clean build; part-3 (depending on part-2) extends scripts/test_serve.sh to test lung-serve routing all 13 steward wake kinds (including project_id/project_slug/to variants) to lung-steward --wake-file.",
+    "priorities": "P0: i27-wire-serve-main-steward-wakes-v4-retry-part-1 (impl/Lung/ServeMain.lean) -> i27-wire-serve-main-steward-wakes-v4-retry-part-2 (impl/Lung/ReattachCheck.lean) -> i27-wire-serve-main-steward-wakes-v4-retry-part-3 (scripts/test_serve.sh).",
+    "risks": "Each part must preserve zero warnings, zero sorry/axiom, and full scripts/tier1.sh green; scripts/test_serve.sh must keep all existing serve cases passing while covering all 13 steward wake kinds."
+  },
+  "items": [
+    {
+      "slug": "i27-wire-serve-main-steward-wakes-v4-retry-part-1",
+      "title": "Verify and wire all 13 steward wake kinds (I-27, P1): verify and update impl/Lung/ServeMain.lean dispatch through ServeRead.claimOf and ServeRun.stewardWakeBody?",
+      "files": [
+        "impl/Lung/ServeMain.lean"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i27-wire-serve-main-steward-wakes-v4-retry-part-2",
+      "title": "Verify and wire all 13 steward wake kinds (I-27, P1): verify impl/Lung/ReattachCheck.lean builds cleanly and stays consistent with ServeMain",
+      "files": [
+        "impl/Lung/ReattachCheck.lean"
+      ],
+      "deps": [
+        "i27-wire-serve-main-steward-wakes-v4-retry-part-1"
+      ],
+      "priority": 0
+    },
+    {
+      "slug": "i27-wire-serve-main-steward-wakes-v4-retry-part-3",
+      "title": "Verify and wire all 13 steward wake kinds (I-27, P1): extend scripts/test_serve.sh to test lung-serve routing all 13 steward wake kinds to lung-steward --wake-file",
+      "files": [
+        "scripts/test_serve.sh"
+      ],
+      "deps": [
+        "i27-wire-serve-main-steward-wakes-v4-retry-part-2"
+      ],
+      "priority": 0
+    }
+  ]
+}
