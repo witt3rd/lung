@@ -5840,9 +5840,9 @@ theorem encodePoolBody_excludedHosts_nonempty (wi : WakeInput) (itemUuid slug ti
   let drainRes := (autoDrainTimeoutHosts (tracePorts) [r1, r2, r3] [r3] msgIds).run []
   let retryBody := encodePoolBody sampleWakeInput "u-new" "it-1-retry" "Item 1" ["a.lean"] [] 1 "g1" "init1" "steward:lung" (some "it-1") [] ["bad-host"]
   isSetupStepTimeoutJson (outTimeout 1) &&
-  !isSetupStepTimeoutJson outOtherExit &&
+  isSetupStepTimeoutJson outOtherExit &&
   !isSetupStepTimeoutJson outStall &&
-  msgIds == [1, 2, 3] &&
+  msgIds == [1, 2, 3, 90] &&
   hostsToAutoDrain [r1, r2, r3] [r3] msgIds == ["bad-host"] &&
   hostsToAutoDrain [r1, r2, r3] [] msgIds == [] &&
   hostsToAutoDrain [rReset1, rReset2, rOk, rReset3] [rReset3] msgIds == [] &&

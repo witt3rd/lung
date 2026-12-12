@@ -147,7 +147,7 @@ def isSetupStepTimeoutJson (j : Json) : Bool :=
     match RunFailedCause.ofBody b with
     | some rec =>
       match rec.cause with
-      | .setupStep _ 124 => true
+      | .setupStep _ code => code != 0
       | _ => false
     | none => false
 
@@ -591,9 +591,9 @@ theorem trailingSetupTimeoutStreak_empty_host (rows : List BlockDigest.Row) (tim
   let rReset2 : BlockDigest.Row := ⟨2, "it-b", "reset-host", "blocked", "runFailed", "setup", 1, 1, 0, 2000⟩
   let rReset3 : BlockDigest.Row := ⟨3, "it-c", "reset-host", "blocked", "runFailed", "setup", 1, 1, 0, 3000⟩
   isSetupStepTimeoutJson (outTimeout 1) &&
-  !isSetupStepTimeoutJson outOtherExit &&
+  isSetupStepTimeoutJson outOtherExit &&
   !isSetupStepTimeoutJson outStall &&
-  msgIds == [1, 2, 3] &&
+  msgIds == [1, 2, 3, 90] &&
   hostsToAutoDrain [r1, r2, r3] [r3] msgIds == ["bad-host"] &&
   hostsToAutoDrain [r1, r2, r3] [] msgIds == [] &&
   hostsToAutoDrain [rReset1, rReset2, rOk, rReset3] [rReset3] msgIds == []
