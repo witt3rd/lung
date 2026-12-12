@@ -1,12 +1,12 @@
 import LungSpec.Redact
-import VbmContext.Budget
 /-! # Policies that were code (decision 0007: the decisions leave the handlers)
 
 Small pure decisions the agent makes, with the properties it relies on:
 the machine-wide **call breaker** (a hard ceiling on model calls), the **cost weighting** of a model call, the **derived limits**
 (admission cap, excerpt size, final-call reserve) and the precedence of where a window comes from, **which model** a role runs
 (precedence of the settings, the provider prefix, the drift comparison), and **redaction** of credential-looking words.
-Each was a function with a theorem in `impl/`; here the function the agent runs is the one proved. -/
+Each was a function with a theorem in `impl/`; here the function the agent runs is the one proved.
+Every conditional theorem has a concrete non-vacuity witness at the bottom of the file. -/
 namespace LungSpec.Policy
 
 /-! ## The call breaker -/
@@ -331,5 +331,38 @@ theorem routeOf_copilot_prefix (k : Kind) (p q : Option String) (s : String) (f 
 theorem routeOf_openrouter_prefix (k : Kind) (p q : Option String) (s : String) (f : Option String) (h : s.startsWith "openrouter:" = true)
     (h2 : s.startsWith "copilot:" = false) : (routeOf k p q (some s) f).copilot = none := by
   simp [routeOf, modelChoice, splitSpec, h, h2]
+
+/-! ## Non-vacuity witnesses -/
+
+/-- Non-vacuity for `allow_bounded`: a log with 2 recent calls under cap 3 is allowed, and adding `now` stays ≤ 3. -/
+example : allow [10, 20] 25 20 3 = true ∧ recent (25 :: [10, 20]) 25 20 ≤ 3 := by decide
+
+/-- Non-vacuity for `cost_cached_mono`: `100 ≤ 1000`, `20 ≤ 50 ≤ 100`, and more cached tokens cost no more. -/
+example : 100 ≤ 1000 ∧ 20 ≤ 50 ∧ 50 ≤ 100 ∧
+    weightedCost 100 4000 100 50 10 ≤ weightedCost 100 4000 100 20 10 := by decide
+
+/-- Non-vacuity for `ctxLimitOf_window_free` and `admit_window_free`: windows `100000` and `200000` above `2 * 40000` yield identical limits, admission caps, and excerpt budgets. -/
+example : 2 * 40000 ≤ 100000 ∧ 2 * 40000 ≤ 200000 ∧
+    ctxLimitOf 40000 100000 = ctxLimitOf 40000 200000 ∧
+    admitCapOf (ctxLimitOf 40000 100000) = admitCapOf (ctxLimitOf 40000 200000) ∧
+    excerptBytesOf 8192 (ctxLimitOf 40000 100000) = excerptBytesOf 8192 (ctxLimitOf 40000 200000) := by decide
+
+/-- Non-vacuity for `excerpt_note_fits`: `400 ≤ 80000` and `8492 ≤ excerptBytesOf 8192 80000 + noteBytes`, and the estimated tokens fit `admitCapOf 80000`. -/
+example : 400 ≤ 80000 ∧ 8492 ≤ excerptBytesOf 8192 80000 + noteBytes ∧
+    estimateTokens 8492 ≤ admitCapOf 80000 := by decide
+
+/-- Non-vacuity for `kindOf_role`: a role other than `"chief"` and `"steward"` resolves to `.solo` regardless of `agentKind`. -/
+example : "worker" ≠ "chief" ∧ "worker" ≠ "steward" ∧
+    kindOf (some "worker") (some "steward") = .solo := by decide
+
+/- Non-vacuity for `routeOf_copilot_prefix` (`String.startsWith` is well-founded so `#guard` runs the compiled path):
+   a `copilot:` prefix selects the Copilot route with the given profile. -/
+#guard ("copilot:claude-x").startsWith "copilot:" == true
+#guard (routeOf .solo (some "work") (some "openrouter") (some "copilot:claude-x") none).copilot == some "work"
+
+/- Non-vacuity for `routeOf_openrouter_prefix`: an `openrouter:` prefix clears `copilot` even when `provider = some "github-copilot"`. -/
+#guard ("openrouter:deepseek/x").startsWith "openrouter:" == true
+#guard ("openrouter:deepseek/x").startsWith "copilot:" == false
+#guard (routeOf .solo none (some "github-copilot") (some "openrouter:deepseek/x") none).copilot == none
 
 end LungSpec.Policy

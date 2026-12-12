@@ -9,7 +9,8 @@ principal's answer changes. Every stage change goes through the proved ladder, s
 * an ask is taken only with an Intent and a Done when (never guessed), and only while the record has room;
 * an ask is closed (retired) only by consuming proof that its work **landed** (the handler's git check is an input);
 * a verified ask is `done` only on a validator's pass; a verb never marks anything done;
-* a steward is restarted at most twice; a decision's key is never reused, even after its hold is resolved (`hold_key_never_reused`); a hold is left only by the principal's resolution. -/
+* a steward is restarted at most twice; a decision's key is never reused, even after its hold is resolved (`hold_key_never_reused`); a hold is left only by the principal's resolution.
+Every conditional theorem has a concrete non-vacuity witness at the bottom of the file. -/
 namespace LungSpec.Chief
 open LungSpec
 
@@ -588,5 +589,74 @@ theorem memberDone_done (s : State) (ev : MemberEv) (it' : Item) (hs : it' ∈ (
     · have hp' : pass = false := by simpa using hp
       simp only [hp', Bool.false_eq_true, ite_false] at hs
       left; exact ⟨it', hs, rfl, hd⟩
+
+
+/-! ## Non-vacuity witnesses -/
+
+private def sampleBrief : Brief :=
+  { goal := some 1, doneWhen := some 1, delivery := some .pullRequest, autonomy := some .editAndCommit }
+
+private def sampleAssigned : Item :=
+  { issue := 1, task := { stage := .assigned, brief := some sampleBrief } }
+
+private def sampleActive : Item :=
+  { issue := 1, task := { stage := .active, author := some (stewardOf 1), brief := some sampleBrief }, restarts := 1 }
+
+private def sampleDone : Item :=
+  { issue := 2, task := { stage := .done, author := some (stewardOf 2), brief := some sampleBrief }, hasReport := true }
+
+private def sampleEmpty : State :=
+  { maxItems := 1, items := [], running := [], nextKey := 0 }
+
+private def sampleActiveState : State :=
+  { maxItems := 2, items := [sampleActive], running := [], nextKey := 0 }
+
+private def sampleDoneState : State :=
+  { maxItems := 2, items := [sampleDone], running := [], nextKey := 0 }
+
+/-- Non-vacuity for `flightCount_toNat` and `flightGo_toNat`: length < 2^64 and mixed in-flight / non-in-flight stages. -/
+example : ([sampleAssigned, sampleDone].length < 2 ^ 64) ∧
+    (flightCount [sampleAssigned, sampleDone]).toNat = 1 := by decide
+
+/-- Non-vacuity for `find_mem`, `eq_of_nodup_map`, and `modify_inFlight_le`: unique issues, found item, and non-increasing `inFlight`. -/
+example : (sampleActiveState.items.map (·.issue)).Nodup ∧
+    sampleActiveState.find 1 = some sampleActive ∧
+    (sampleActiveState.modify 1 (fun x => { x with hasReport := true })).inFlight ≤ sampleActiveState.inFlight := by
+  refine ⟨by decide, rfl, by decide⟩
+
+/-- Non-vacuity for `verb_cap` and `take_needs_complete_ask`: `take` with complete ask under cap succeeds and keeps `inFlight ≤ maxItems`. -/
+example : sampleEmpty.inFlight ≤ sampleEmpty.maxItems ∧
+    (verb sampleEmpty (.take 1 true true true)).reply = .taken 1 ∧
+    (verb sampleEmpty (.take 1 true true true)).state.inFlight ≤ sampleEmpty.maxItems := by
+  refine ⟨by decide, rfl, by decide⟩
+
+/-- Non-vacuity for `close_needs_landed` and `retire_from`: closing a `done` ask succeeds when `landed = true` and refuses when `landed = false`. -/
+example : (verb sampleDoneState (.close 2 true)).reply = .closed 2 ∧
+    (verb sampleDoneState (.close 2 false)).reply = .refusedNotLanded 2 := ⟨rfl, rfl⟩
+
+/-- Non-vacuity for `hold_key_fresh` and `step_key`: `askPrincipal` takes `nextKey = 0` and advances `nextKey` to `1`. -/
+example : (verb sampleActiveState (.askPrincipal 1 true)).reply = .held 1 0 ∧
+    (verb sampleActiveState (.askPrincipal 1 true)).state.nextKey = 1 := ⟨rfl, rfl⟩
+
+/-- Non-vacuity for `getD_step_key`: a non-hold step (`fail`) on a held task preserves `key = some 0`. -/
+example : (({ stage := .held, key := some 0 } : Task).step .fail |>.getD { stage := .held, key := some 0 }).key = some 0 := rfl
+
+/-- Non-vacuity for `hold_key_never_reused`, `verb_keys`, `resolve_keys`, and `Op.apply_keys`:
+    starting from `sampleEmpty.KeysBelow`, two holds separated by `resolve` emit distinct keys `[0, 1]`. -/
+example : sampleEmpty.KeysBelow ∧
+    (run sampleEmpty
+      [ .ofVerb (.take 1 true true true)
+      , .ofVerb (.startSteward 1)
+      , .ofVerb (.askPrincipal 1 true)
+      , .ofResolve 1
+      , .ofVerb (.askPrincipal 1 true) ]).2 = [0, 1] := by
+  refine ⟨fun _ h => by simp [sampleEmpty] at h, rfl⟩
+
+/-- Non-vacuity for `restart_guard`: an active item with `restarts = 1 < 2` and no running steward can be restarted. -/
+example : sampleActive.restarts < 2 ∧
+    (verb sampleActiveState (.startSteward 1)).reply = .started 1 (stewardOf 1) := ⟨by decide, rfl⟩
+
+/-- Non-vacuity for `memberDone_done`: a validator's pass transitions an active item to `.done`. -/
+example : (memberDone sampleActiveState (.validatorDone 1 true)).items.map (fun it => it.task.stage) = [.done] := rfl
 
 end LungSpec.Chief
