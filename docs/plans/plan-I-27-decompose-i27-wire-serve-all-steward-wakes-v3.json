@@ -1,0 +1,32 @@
+{
+  "initiative_id": "8228f8a5-4ad1-4a02-8f2b-db54ec691e20",
+  "initiative_slug": "I-27",
+  "assessment": {
+    "current_state": "Item i27-wire-serve-all-steward-wakes-v3-retry (Goal P1, project 00000000-0000-7000-8000-000000000001, files=[spec/LungSpec/ServeRead.lean, impl/Lung/ServeMain.lean]) blocked with runFailed after retry and was cancelled (triggering 0042 dep pruning). On main, spec/LungSpec/ServeRead.lean (104 lines) only recognizes 4 steward wake kinds (outcome_wake, timer_wake, ask_answered, wake_hint) in claimOf and isStewardWakeBody, whereas lung-steward handles 13 wake kinds (adding blocked_digest_wake, red_main_wake, kept_patch_wake, binary_landed_wake, host_roll_approved_wake, allowance_low_wake, provider_failure_wake, hygiene_wake, onboard_request). impl/Lung/ServeMain.lean already dispatches via ServeRead.claimOf and ServeRun.stewardWakeBody?.",
+    "rationale": "Per AGENTS.md (small focused diffs, spec-first) and 0042 dep pruning, decompose i27-wire-serve-all-steward-wakes-v3-retry into two strictly single-file items executed sequentially: part-1 updates spec/LungSpec/ServeRead.lean to recognize all 13 steward wake kinds in isStewardWakeBody and claimOf with proofs and non-vacuity witnesses; part-2 updates/verifies impl/Lung/ServeMain.lean (depending on part-1) so lung-serve routes all 13 steward wake kinds to lung-steward --wake-file with zero deciding glue.",
+    "priorities": "P0: i27-wire-serve-all-steward-wakes-v3-retry-part-1 (spec/LungSpec/ServeRead.lean) followed by i27-wire-serve-all-steward-wakes-v3-retry-part-2 (impl/Lung/ServeMain.lean, depending on part-1).",
+    "risks": "ServeRead.isStewardWakeBody and ServeRead.claimOf must keep existing rfl/decide+kernel witnesses passing in ServeRead.lean and ServeRun.lean; both parts must pass lake build and scripts/tier1.sh with zero warnings and zero sorry/axiom."
+  },
+  "items": [
+    {
+      "slug": "i27-wire-serve-all-steward-wakes-v3-retry-part-1",
+      "title": "Route all 13 steward wake kinds (I-27, P1): extend ServeRead.isStewardWakeBody and ServeRead.claimOf in spec/LungSpec/ServeRead.lean with proofs and witnesses",
+      "files": [
+        "spec/LungSpec/ServeRead.lean"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i27-wire-serve-all-steward-wakes-v3-retry-part-2",
+      "title": "Route all 13 steward wake kinds (I-27, P1): verify and update impl/Lung/ServeMain.lean routing through ServeRead/ServeRun for all 13 steward wakes",
+      "files": [
+        "impl/Lung/ServeMain.lean"
+      ],
+      "deps": [
+        "i27-wire-serve-all-steward-wakes-v3-retry-part-1"
+      ],
+      "priority": 0
+    }
+  ]
+}
