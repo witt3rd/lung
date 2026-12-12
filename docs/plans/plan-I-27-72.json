@@ -1,0 +1,91 @@
+{
+  "initiative_id": "8228f8a5-4ad1-4a02-8f2b-db54ec691e20",
+  "initiative_slug": "I-27",
+  "assessment": {
+    "current_state": "On main (7c7e1d4): constructive/computable cleanup is 100% complete (0 Classical.* or unnecessary noncomputable in spec/LungSpec/); StewardRun/{Sql,Deadlock,PlanWaveTypes,PlanWave,RedMainCodecs,RedMain,Allowance}.lean are extracted and wired into StewardRun.lean (now 5041 LOC, down from 6481); StewardRun/{HostRoll,Onboard,Hygiene}.lean (Duties 5, 8, 10) were just extracted in parallel and await wiring into StewardRun.lean; 23/351 spec/LungSpec modules have line-1 module hygiene; StewardWakes, StewardRedMain, Flow, and BlockDigest now have witnesses; and remaining unwitnessed/non-module high-theorem specs include Outcome (80), Provenance (50), SessionRound (87), Session (75), CacheMark (71), RouteRun (67), ReviewTool (66), JudgeWire (87), WorkEnv (60), Reattach (33), and 20 specs with >=10 theorems and 0 witnesses (led by Persist 17, Heartbeat 17, Codec 16, Actor 16, FinishCheck 16, Instances 16, Mesh 14).",
+    "rationale": "Advance Goal P1 and the remaining I-27 audit pillars via a wide 8-item parallelizable DAG (8 completely disjoint root items, max depth 1) across 3 disjoint-file deliverables: (1) wire already-extracted StewardRun/{HostRoll,Onboard,Hygiene}.lean into StewardRun.lean via toHostRollPorts/toOnboardPorts/toHygienePorts adapters and delete the duplicated Duty 5, Duty 8, and Duty 10 definitions/theorems (bringing StewardRun.lean down by ~920 lines); (2) adopt Lean 4.36.0 line-1 module hygiene (@[expose] public section + #min_imports) on leaf/foundation modules (SortCore, Reattach, Heartbeat, Instances, Mesh, Actor) plus concrete non-vacuity witnesses where missing (Heartbeat 17 thms, Instances 16 thms, Mesh 14 thms, Actor 16 thms, Reattach 33 thms); and (3) add concrete decide/simp non-vacuity witnesses and line-1 module hygiene (where imports allow) to the highest-theorem-count unwitnessed specs (Outcome 80, Provenance 50, SessionRound 87, Session 75, CacheMark 71, WorkEnv 60, Route 66, RouteRun 67).",
+    "priorities": "P0: (1) Wire StewardRun/{HostRoll,Onboard,Hygiene}.lean into StewardRun.lean and delete duplicated Duty 5/8/10 code and theorems. P1: (2) Adopt line-1 module hygiene + non-vacuity witnesses on leaf/core modules (SortCore, Reattach, Heartbeat, Instances, Mesh, Actor); (3) Add concrete non-vacuity witnesses (+ module hygiene where imports are modules) to top unwitnessed theorem-dense specs (Outcome, Provenance, SessionRound, Session, CacheMark, WorkEnv, Route, RouteRun).",
+    "risks": "Wiring HostRoll/Onboard/Hygiene into StewardRun.lean must preserve all public symbols in namespace LungSpec.StewardRun for Steward.lean, DeploymentManifest.lean, and FlagCheck.lean without changing behavior; line-1 module hygiene must wrap exported declarations in @[expose] public section so downstream decide/rfl/simp witnesses still reduce, and must only be enabled on modules whose transitive imports are already line-1 modules (or else add witnesses + #min_imports without breaking non-module importers); all 8 items touch strictly disjoint files and must pass lake build with zero warnings and Tier 1."
+  },
+  "items": [
+    {
+      "slug": "i27-stewardrun-wire-hostroll-onboard-hygiene",
+      "title": "Wire StewardRun/{HostRoll,Onboard,Hygiene}.lean into StewardRun.lean (via port adapters) and delete duplicated Duty 5, 8, and 10 definitions/theorems",
+      "files": [
+        "spec/LungSpec/StewardRun.lean"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i27-hygiene-witness-heartbeat-instances",
+      "title": "Adopt Lean 4.36.0 line-1 module hygiene (#min_imports, @[expose] public section) and add concrete non-vacuity witnesses to Heartbeat.lean (17 thms) and Instances.lean (16 thms)",
+      "files": [
+        "spec/LungSpec/Heartbeat.lean",
+        "spec/LungSpec/Instances.lean"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i27-hygiene-witness-mesh-actor",
+      "title": "Adopt line-1 module hygiene (#min_imports, @[expose] public section) and add concrete non-vacuity witnesses to Mesh.lean (14 thms) and Actor.lean (16 thms)",
+      "files": [
+        "spec/LungSpec/Mesh.lean",
+        "spec/LungSpec/Actor.lean"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i27-hygiene-witness-sortcore-reattach",
+      "title": "Adopt line-1 module hygiene (@[expose] public section) and add concrete non-vacuity witnesses to SortCore.lean (37 thms) and Reattach.lean (33 thms)",
+      "files": [
+        "spec/LungSpec/SortCore.lean",
+        "spec/LungSpec/Reattach.lean"
+      ],
+      "deps": [],
+      "priority": 1
+    },
+    {
+      "slug": "i27-nonvacuity-outcome-provenance-v2",
+      "title": "Add concrete non-vacuity witnesses and #min_imports hygiene to Outcome.lean (80 theorems) and Provenance.lean (50 theorems)",
+      "files": [
+        "spec/LungSpec/Outcome.lean",
+        "spec/LungSpec/Provenance.lean"
+      ],
+      "deps": [],
+      "priority": 1
+    },
+    {
+      "slug": "i27-nonvacuity-session-round-v2",
+      "title": "Add concrete non-vacuity witnesses and #min_imports hygiene to SessionRound.lean (87 theorems) and Session.lean (75 theorems)",
+      "files": [
+        "spec/LungSpec/SessionRound.lean",
+        "spec/LungSpec/Session.lean"
+      ],
+      "deps": [],
+      "priority": 1
+    },
+    {
+      "slug": "i27-nonvacuity-cachemark-workenv",
+      "title": "Add concrete non-vacuity witnesses and #min_imports hygiene to CacheMark.lean (71 theorems) and WorkEnv.lean (60 theorems)",
+      "files": [
+        "spec/LungSpec/CacheMark.lean",
+        "spec/LungSpec/WorkEnv.lean"
+      ],
+      "deps": [],
+      "priority": 1
+    },
+    {
+      "slug": "i27-nonvacuity-route-routerun",
+      "title": "Add concrete non-vacuity witnesses and #min_imports hygiene to Route.lean (66 theorems) and RouteRun.lean (67 theorems)",
+      "files": [
+        "spec/LungSpec/Route.lean",
+        "spec/LungSpec/RouteRun.lean"
+      ],
+      "deps": [],
+      "priority": 1
+    }
+  ]
+}
