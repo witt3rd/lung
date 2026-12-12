@@ -1,0 +1,111 @@
+{
+  "initiative_id": "8228f8a5-4ad1-4a02-8f2b-db54ec691e20",
+  "initiative_slug": "I-27",
+  "assessment": {
+    "current_state": "On main (6cc31940), `i27-stewardrun-wire-v7` has landed (`StewardRun/{PlanWaveTypes,PlanWave,RedMainCodecs,RedMain}.lean` are wired into `StewardRun.lean`), `ServeRead.lean` routes all 13 steward wake kinds, and 22/346 `spec/LungSpec` modules have line-1 `module` hygiene. However, two dependency deadlocks exist in `lung.item_deps`: (1) `i27-pool-conformance-kr-refresh-v4` is blocked on cancelled/failed `i27-pool-sql-kr-refresh-v4-retry` (`pool/sql/lung.sql` and `pool/plan-conformance.sh` still lack `lung.refresh_key_results` and `next_step` parity); (2) `i27-wire-serve-main-steward-wakes-v4-retry-part-2` is blocked on cancelled/failed `i27-wire-serve-main-steward-wakes-v4-retry-part-1` (`impl/Lung/ServeMain.lean` + `impl/Lung/ReattachCheck.lean` + `scripts/test_serve.sh` verification for all 13 steward wake kinds). Meanwhile, `StewardRun.lean` is still 5463 lines (Duty 5 `HostRoll` and Duty 11 `Allowance` wakes can be extracted next), `impl/Lung/PoolQueue.lean` still duplicates inline `send` instead of `ShadowGatePort.sendTrigger`, and core specs (`PlanState`, `StewardWakes`, `StewardRedMain`, `StewardPlan`, `Requeue`, `Outcome`, `CacheMark`) still lack line-1 `module` hygiene.",
+    "rationale": "Break both dependency deadlocks with fresh single-file slices and advance P1 runtime wiring, `StewardRun.lean` decomposition, and Lean 4.36.0 module hygiene across strictly disjoint files (max chain depth 2, 7 root items runnable immediately): (1) Break the KR refresh deadlock by adding `lung.refresh_key_results` + `next_step` parity SQL to `pool/sql/lung.sql` (`i27-pool-sql-kr-refresh-v5`) -> `pool/plan-conformance.sh` parity assertions (`i27-pool-conformance-kr-refresh-v5`); (2) Break the `ServeMain` steward-wake deadlock with single-file sequential verification/tests: `impl/Lung/ServeMain.lean` (`i27-wire-serve-main-steward-wakes-v5`) -> `scripts/test_serve.sh` (`i27-test-serve-steward-wakes-v5`); (3) Wire `ShadowGatePort.sendTrigger` into `impl/Lung/PoolQueue.lean` and clean unwired markers in `impl/Lung/ShadowGatePort.lean`; (4) Continue `StewardRun.lean` decomposition by extracting Duty 5 (`HostRoll`, `spec/LungSpec/StewardRun/HostRoll.lean`) and Duty 11 (`Allowance`, `spec/LungSpec/StewardRun/Allowance.lean`) in parallel; (5) Adopt Lean 4.36.0 line-1 `module` hygiene (`@[expose] public section` + `#min_imports`) across `PlanState`+`StewardWakes`+`StewardRedMain`, `StewardPlan`+`Requeue`, and `Outcome`+`CacheMark`.",
+    "priorities": "P0: (1) Break `i27-pool-conformance-kr-refresh-v4` deadlock via `i27-pool-sql-kr-refresh-v5` -> `i27-pool-conformance-kr-refresh-v5`; (2) Break `i27-wire-serve-main-steward-wakes-v4-retry-part-2` deadlock via `i27-wire-serve-main-steward-wakes-v5` -> `i27-test-serve-steward-wakes-v5`; (3) Wire `ShadowGatePort.sendTrigger` in `impl/Lung/PoolQueue.lean` + `impl/Lung/ShadowGatePort.lean`. P1: (4) Extract `StewardRun/HostRoll.lean` and `StewardRun/Allowance.lean` in parallel; (5) Adopt Lean 4.36.0 line-1 `module` hygiene and `#min_imports` on `PlanState`, `StewardWakes`, `StewardRedMain`, `StewardPlan`, `Requeue`, `Outcome`, and `CacheMark`.",
+    "risks": "`pool/sql/lung.sql` must remain idempotent for non-superuser execution and match `pool/migrations/0008_key_results.json` and `0020_kr_metrics_and_authoring.json`; `StewardRun/HostRoll.lean` and `StewardRun/Allowance.lean` must NOT import `StewardRun` (to avoid cycles before wiring); `scripts/test_serve.sh` must cover all 13 steward wake kinds without leaking temp dirs or processes; all items touch strictly disjoint files and must pass `lake build` (zero warnings) and Tier 1."
+  },
+  "items": [
+    {
+      "slug": "i27-pool-sql-kr-refresh-v5",
+      "title": "Add lung.refresh_key_results and next_step parity SQL definitions to pool/sql/lung.sql",
+      "files": [
+        "pool/sql/lung.sql"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i27-pool-conformance-kr-refresh-v5",
+      "title": "Add lung.refresh_key_results and next_step parity assertions to pool/plan-conformance.sh",
+      "files": [
+        "pool/plan-conformance.sh"
+      ],
+      "deps": [
+        "i27-pool-sql-kr-refresh-v5"
+      ],
+      "priority": 0
+    },
+    {
+      "slug": "i27-wire-serve-main-steward-wakes-v5",
+      "title": "Verify and update impl/Lung/ServeMain.lean steward wake dispatch across all 13 wake kinds through ServeRead.claimOf and ServeRun.stewardWakeBody?",
+      "files": [
+        "impl/Lung/ServeMain.lean"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i27-test-serve-steward-wakes-v5",
+      "title": "Extend scripts/test_serve.sh to verify lung-serve routing all 13 steward wake kinds (including project_id/project_slug/to variants) to lung-steward --wake-file",
+      "files": [
+        "scripts/test_serve.sh"
+      ],
+      "deps": [
+        "i27-wire-serve-main-steward-wakes-v5"
+      ],
+      "priority": 0
+    },
+    {
+      "slug": "i27-wire-poolqueue-shadowgate-v5",
+      "title": "Wire ShadowGatePort.sendTrigger into PoolQueue.runStewardReport and clean unwired markers in impl/Lung/ShadowGatePort.lean",
+      "files": [
+        "impl/Lung/PoolQueue.lean",
+        "impl/Lung/ShadowGatePort.lean"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i27-stewardrun-hostroll-v1",
+      "title": "Extract Duty 5 (hostRollRefusalMsg, encodeHostRollAction, HostRollStats, performHostRollActions, runHostRollWake, and Duty 5 witnesses) into spec/LungSpec/StewardRun/HostRoll.lean (line-1 module hygiene)",
+      "files": [
+        "spec/LungSpec/StewardRun/HostRoll.lean"
+      ],
+      "deps": [],
+      "priority": 1
+    },
+    {
+      "slug": "i27-stewardrun-allowance-v1",
+      "title": "Extract Duty 11 (allowance wake decoders, AllowanceWakeStats, performAllowanceActions, runAllowanceWake, and Duty 11 witnesses) into spec/LungSpec/StewardRun/Allowance.lean (line-1 module hygiene)",
+      "files": [
+        "spec/LungSpec/StewardRun/Allowance.lean"
+      ],
+      "deps": [],
+      "priority": 1
+    },
+    {
+      "slug": "i27-module-hygiene-steward-core-v8",
+      "title": "Adopt Lean 4.36.0 line-1 module hygiene (@[expose] public section) and #min_imports on PlanState.lean, StewardWakes.lean, and StewardRedMain.lean",
+      "files": [
+        "spec/LungSpec/PlanState.lean",
+        "spec/LungSpec/StewardWakes.lean",
+        "spec/LungSpec/StewardRedMain.lean"
+      ],
+      "deps": [],
+      "priority": 1
+    },
+    {
+      "slug": "i27-module-hygiene-stewardplan-requeue-v8",
+      "title": "Adopt Lean 4.36.0 line-1 module hygiene (@[expose] public section) and #min_imports on StewardPlan.lean and Requeue.lean",
+      "files": [
+        "spec/LungSpec/StewardPlan.lean",
+        "spec/LungSpec/Requeue.lean"
+      ],
+      "deps": [],
+      "priority": 1
+    },
+    {
+      "slug": "i27-module-hygiene-outcome-cachemark-v8",
+      "title": "Adopt Lean 4.36.0 line-1 module hygiene (@[expose] public section) and #min_imports on Outcome.lean and CacheMark.lean",
+      "files": [
+        "spec/LungSpec/Outcome.lean",
+        "spec/LungSpec/CacheMark.lean"
+      ],
+      "deps": [],
+      "priority": 1
+    }
+  ]
+}
