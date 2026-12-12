@@ -445,4 +445,35 @@ theorem witness_forecast_monotone_in_capacity :
 theorem witness_forecast_scales :
     forecast 7 3 ([5, 1, 9, 3].map (fun x => 10 * x)) 100 900 = .interval 30 270 := by simp [forecast, rounds, quantile_ex10]
 
+/-- Concrete non-vacuity: `visitArea_eq` on a visit that leaves by horizon 5. -/
+theorem witness_visitArea_eq :
+    (⟨0, 3, by decide⟩ : Visit).depart ≤ 5 ∧ visitArea ⟨0, 3, by decide⟩ 5 = 3 - 0 := by decide +kernel
+
+/-- Concrete non-vacuity: `avg_in_system_mul` with `totalTime vs = w * vs.length` (`4 = 2 * 2`). -/
+theorem witness_avg_in_system_mul_exact :
+    let vs : List Visit := [⟨0, 2, by decide⟩, ⟨1, 3, by decide⟩]
+    (∀ v ∈ vs, v.depart ≤ 5) ∧ totalTime vs = 2 * vs.length ∧ area vs 5 = 2 * vs.length := by decide +kernel
+
+/-- Concrete non-vacuity: `getD_lt` at index 1 of `[1, 3, 5, 9]`. -/
+theorem witness_getD_lt :
+    (1 : Nat) < [1, 3, 5, 9].length ∧ [1, 3, 5, 9].getD 1 0 = [1, 3, 5, 9][1] := ⟨by decide, rfl⟩
+
+/-- Concrete non-vacuity: `getD_mono` on sorted `[1, 3, 5, 9]` at indices 0 ≤ 2. -/
+theorem witness_getD_mono :
+    [1, 3, 5, 9].Pairwise (· ≤ ·) ∧ (0 : Nat) ≤ 2 ∧ 2 < [1, 3, 5, 9].length ∧
+      [1, 3, 5, 9].getD 0 0 ≤ [1, 3, 5, 9].getD 2 0 := ⟨by decide, by decide, by decide, by decide⟩
+
+/-- Concrete non-vacuity: `map_mul_sorted` scaling `[1, 3, 5, 9]` by 10. -/
+theorem witness_map_mul_sorted :
+    [1, 3, 5, 9].Pairwise (· ≤ ·) ∧ ([1, 3, 5, 9].map (fun x => 10 * x)).Pairwise (· ≤ ·) :=
+  ⟨by decide, by decide⟩
+
+/-- Concrete non-vacuity: `rounds_mono_remaining` for `4 ≤ 7` at capacity 3. -/
+theorem witness_rounds_mono_remaining : (4 : Nat) ≤ 7 ∧ rounds 4 3 ≤ rounds 7 3 :=
+  ⟨by decide, by decide⟩
+
+/-- Concrete non-vacuity: `rounds_anti_capacity` for `0 < 3 ≤ 4` with 7 remaining. -/
+theorem witness_rounds_anti_capacity : (0 : Nat) < 3 ∧ 3 ≤ 4 ∧ rounds 7 4 ≤ rounds 7 3 :=
+  ⟨by decide, by decide, by decide⟩
+
 end LungSpec.Flow

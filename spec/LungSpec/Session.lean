@@ -1,4 +1,3 @@
-
 import LungSpec.Host
 import LungSpec.Outcome
 import LeanJson.Compat
@@ -502,5 +501,34 @@ theorem witness_run (o : Outcome) (hok : o.ok = true) (hp : endReads o) :
   ⟨runSession_phase o hok hp,
    runEnded_not_acceptable _ witnessInput ((phase_runEnded_iff _).mp (runSession_phase o hok hp)),
    run_end_keeps _ _ (runSession_phase o hok hp)⟩
+
+/-- Concrete non-vacuity: `mark_record_ne` with `roundKind ≠ "outcome"`. -/
+theorem witness_mark_record_ne :
+    roundKind ≠ "outcome" ∧ mark (Entry.record roundKind "{}") = false :=
+  ⟨roundKind_ne_outcome, mark_record_ne roundKind_ne_outcome "{}"⟩
+
+/-- Concrete non-vacuity: `step_round_ev_quiet` on `witnessObserver`. -/
+theorem witness_step_round_ev_quiet :
+    isInput witnessObserver = false ∧ step .roundEnded (Entry.ev witnessObserver none) = .roundEnded :=
+  ⟨rfl, step_round_ev_quiet witnessObserver none rfl⟩
+
+/-- Concrete non-vacuity: `round_deliver` without a `Core` parameter. -/
+theorem witness_round_deliver :
+    phase roundSession.log = .roundEnded ∧ inputEvent witnessInput ∧
+      phase (deliver roundSession witnessInput).log = .running :=
+  ⟨roundSession_phase, witness_input, round_deliver roundSession witnessInput witness_input roundSession_phase⟩
+
+/-- Concrete non-vacuity: `wake_determined` on `roundSession`. -/
+theorem witness_wake_determined (C : Core) :
+    roundSession.profile = roundSession.profile ∧ roundSession.log = roundSession.log ∧
+      wake C roundSession = wake C roundSession :=
+  ⟨rfl, rfl, wake_determined C roundSession roundSession rfl rfl⟩
+
+/-- Concrete non-vacuity: `witness_run` instantiated at the concrete outcome `.done []` (needing only `endReads`). -/
+theorem witness_run_done (hp : endReads (.done [])) :
+    (Outcome.done []).ok = true ∧ phase (runSession (.done [])).log = .runEnded ∧
+      Not (acceptable (runSession (.done [])) witnessInput) ∧
+      phase (deliver (runSession (.done [])) witnessInput).log = .runEnded :=
+  ⟨rfl, witness_run (.done []) rfl hp⟩
 
 end LungSpec.Session

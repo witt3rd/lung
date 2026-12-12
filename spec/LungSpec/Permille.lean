@@ -1,4 +1,7 @@
-import LeanJson.Compat
+module
+
+public import LeanJson.Compat
+
 /-! # Permille: the NUMBER RULE of the Judge wire
 
 Decision 0026: a Judge is a model asked one typed question, and the code turns its answer into the decision. The
@@ -21,6 +24,8 @@ the tie rounds up (`(a)`).
 Every theorem with a hypothesis comes with a named witness that the hypothesis can hold.
 
 Pure: no I/O. -/
+@[expose] public section
+
 namespace LungSpec
 namespace Permille
 
@@ -552,5 +557,10 @@ theorem permilleOf_zero_point_zero : permilleOf (⟨0, 1⟩ : JsonNumber) = some
 /-- **(e)** Zero spelled 0.000000 is `some 0`, the widest spelling the rule reads exactly. -/
 theorem permilleOf_zero_six_zeros : permilleOf (⟨0, 6⟩ : JsonNumber) = some 0 := by decide
 
+/-- **(a)** An exponent above 6 (12345678 at exponent 9, i.e. 12345 millionths) rounds to 12 permille. -/
+theorem permilleOf_above_six_witness : permilleOf (⟨12345678, 9⟩ : JsonNumber) = some 12 := by decide
+
 end Permille
 end LungSpec
+
+end
