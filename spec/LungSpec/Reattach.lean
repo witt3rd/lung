@@ -1,3 +1,8 @@
+module
+
+import all Init.Data.String.Basic
+import all Init.Data.Nat.ToString
+
 /-! # Reattach: when a worker's run record means the worker is dead (decision 0043, slice 5)
 
 TODAY `pool/claim` re-attaches in shell (grep `re-attach` and `alive()`): for each run record directory of this host it is SKIPPED when it has no `pid` file and is younger than 30 seconds
@@ -18,6 +23,8 @@ recorded start is leave); `verdict_zombie_reap`; `verdict_start_mismatch_reap` (
 this host holds a later delivery). `step` is `verdict` plus that case: the fourth answer `stop`. Proved: `reattach_orphan_stops` (a live worker whose lease is not in the held set is stopped), `reattach_held_left_alone` (one whose lease is held is left alone, as `verdict`
 has it), `reattach_unreadable_never_stops` (a snapshot that could not be read, or a record that names no lease, never stops a worker: an unreachable queue is not evidence of an orphan), `reattach_stop_iff`, `reattach_stop_live` (only a live worker is ever stopped),
 `reattach_total` (the step is exactly one of four and agrees with `verdict` except that a live worker may be stopped) and `needsHeld_false_not_stop` (the snapshot need be read only when `needsHeld`). Not proved: that the kernel writes the stat format `statOf` reads (the suite reads the real `/proc`). -/
+@[expose] public section
+
 namespace LungSpec.Reattach
 
 /-- What the stat file says about a process: its state letter and its start time (field 22 of the file, in clock ticks since boot). -/
@@ -273,6 +280,12 @@ theorem reattach_stop_live (held : Option (List Lease)) (lease : Option Lease) (
     (h : step held lease r proc = Decision.stop) : verdict r proc = Verdict.leave :=
   ((reattach_stop_iff held lease r proc).1 h).1
 
+/-- `reattach_stop_live`'s hypothesis can hold: a stopped record is a live worker (`Verdict.leave`). -/
+theorem reattach_stop_live_witness :
+    step (some []) (some (9, 1)) ⟨some 7, some 99, 0⟩ (some ⟨'S', 99⟩) = Decision.stop ∧
+    verdict ⟨some 7, some 99, 0⟩ (some ⟨'S', 99⟩) = Verdict.leave :=
+  ⟨rfl, reattach_stop_live (some []) (some (9, 1)) ⟨some 7, some 99, 0⟩ (some ⟨'S', 99⟩) rfl⟩
+
 /-- **The decision is exactly one of four**, and agrees with `verdict` except that a live worker may be stopped. -/
 theorem reattach_total (held : Option (List Lease)) (lease : Option Lease) (r : Record) (proc : Option Proc) :
     (step held lease r proc = Decision.skip ∨ step held lease r proc = Decision.leave ∨ step held lease r proc = Decision.reap ∨ step held lease r proc = Decision.stop) ∧
@@ -318,4 +331,19 @@ theorem countAs_step_of_not_stop (held : Option (List Lease)) (lease : Option Le
   unfold step at h ⊢
   cases hv : verdict r proc <;> simp_all [countAs]
 
+/-- `countAs_step_of_not_stop`'s hypothesis can hold: for `skip`, `leave`, and `reap`, `countAs` matches `verdict`. -/
+theorem countAs_step_of_not_stop_witness :
+    (step (some []) (some (9, 1)) ⟨none, none, 1⟩ none ≠ Decision.stop ∧
+      countAs (step (some []) (some (9, 1)) ⟨none, none, 1⟩ none) = verdict ⟨none, none, 1⟩ none) ∧
+    (step (some [(9, 1)]) (some (9, 1)) ⟨some 1, some 2, 1⟩ (some ⟨'R', 2⟩) ≠ Decision.stop ∧
+      countAs (step (some [(9, 1)]) (some (9, 1)) ⟨some 1, some 2, 1⟩ (some ⟨'R', 2⟩)) =
+        verdict ⟨some 1, some 2, 1⟩ (some ⟨'R', 2⟩)) ∧
+    (step (some []) (some (9, 1)) ⟨some 1, some 2, 1⟩ none ≠ Decision.stop ∧
+      countAs (step (some []) (some (9, 1)) ⟨some 1, some 2, 1⟩ none) = verdict ⟨some 1, some 2, 1⟩ none) :=
+  ⟨⟨by decide, countAs_step_of_not_stop _ _ _ _ (by decide)⟩,
+   ⟨by decide, countAs_step_of_not_stop _ _ _ _ (by decide)⟩,
+   ⟨by decide, countAs_step_of_not_stop _ _ _ _ (by decide)⟩⟩
+
 end LungSpec.Reattach
+
+end

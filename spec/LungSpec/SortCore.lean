@@ -1,3 +1,7 @@
+module
+
+import all Init.Data.List.Sort.Impl
+
 /-! # LungSpec.SortCore: one proved sorting adapter over Lean's core (decision 0062, "the first consolidation")
 
 Ten modules of this repository each define their own insertion sort with their own sortedness and permutation proofs. Lean's CORE already ships `List.mergeSort` (`Init.Data.List.Sort`)
@@ -30,6 +34,8 @@ Core lemmas used: `List.mergeSort_nil`, `List.mergeSort_singleton`, `List.mergeS
 * Lexicographic composition: `lexLe_totalPre` (a lexicographic composition of total preorders is a total preorder), `lexLe_antisymm` (with the second order antisymmetric, the composition is),
   `keyLe_totalPre`, `cmpLe_totalPre` (for a `cmp` that swaps and is transitive), `sortByKey_sorted`.
 -/
+@[expose] public section
+
 namespace LungSpec.SortCore
 
 /-! ## The adapter -/
@@ -272,9 +278,17 @@ theorem witness_sortByKey_sorted : Sorted (keyLe Prod.fst (cmpLe (compare : Nat 
     (sortByKey (Prod.fst : Nat × Nat → Nat) compare [(2, 0), (1, 9), (1, 4)]) :=
   sortByKey_sorted _ compare_swap_nat compare_trans_nat _
 
+theorem witness_totalPre_refl : Nat.ble 3 3 = true := ble_totalPre.refl 3
+
+theorem witness_lexLe_antisymm_concrete :
+    lexLe (fun _ _ => true) Nat.ble 4 4 = true ∧
+    (4 : Nat) = 4 := ⟨by decide, rfl⟩
+
 theorem witness_sortByKey_value :
     sortByKey (Prod.fst : Nat × Nat → Nat) compare [(2, 0), (1, 9), (1, 4)] = [(1, 9), (1, 4), (2, 0)] := by
   have h21 : compare 2 1 = Ordering.gt := by decide
   simp [sortByKey, sortBy, List.mergeSort, keyLe, cmpLe, h21]
 
 end LungSpec.SortCore
+
+end
