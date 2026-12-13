@@ -38,6 +38,8 @@
       "paths": [
         "docs/*",
         "README.md",
+        "CHANGELOG.md",
+        "VERSION",
         "LICENSE",
         "NOTICE",
         "CODEOWNERS",
