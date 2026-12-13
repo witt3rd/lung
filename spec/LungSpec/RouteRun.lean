@@ -872,5 +872,76 @@ theorem route_refused_witness :
     route wHost ⟨none, none⟩ ⟨some [10, 20, 70], some [10, 20, 30, 940]⟩ =
       .refused "the host's classes object serves no high at or above frontier" := by decide
 
+/-- **`not_occurs_nil`'s hypothesis is met**: `marker.toList` is non-empty, and `[]` holds no occurrence of it. -/
+theorem witness_not_occurs_nil : marker.toList ≠ [] ∧ ¬ Occurs marker.toList [] :=
+  ⟨marker_ne_nil, not_occurs_nil marker_ne_nil⟩
+
+/-- **`startsWith_pre` and `startsWith_mono`'s hypotheses are met**: `"ab".toList` begins `"abc".toList`, which is a prefix of `"abcd".toList`, so `"ab".toList` begins `"abcd".toList`. -/
+theorem witness_startsWith_pre_mono :
+    startsWith "ab".toList "abc".toList = true ∧
+      Pre "ab".toList "abc".toList ∧
+      Pre "abc".toList "abcd".toList ∧
+      startsWith "ab".toList "abcd".toList = true := by
+  have hpre : Pre "abc".toList "abcd".toList := ⟨['d'], by decide⟩
+  exact ⟨by decide, startsWith_pre (by decide), hpre, startsWith_mono (x := "abc".toList) hpre (by decide)⟩
+
+/-- **`before_head`, `before_noOccurs`, and `before_none_eq`'s hypotheses are met**: a string starting with `marker` cuts to `[]`, cutting removes any occurrence of `marker`, and a string with no `marker` is unchanged. -/
+theorem witness_before_cut :
+    startsWith marker.toList (marker ++ " x").toList = true ∧
+      before marker.toList (marker ++ " x").toList = [] ∧
+      ¬ Occurs marker.toList (before marker.toList ("hi" ++ marker ++ " x").toList) ∧
+      ¬ Occurs marker.toList "plain".toList ∧
+      before marker.toList "plain".toList = "plain".toList := by
+  refine ⟨by decide, before_head (by decide), before_noOccurs marker_ne_nil _, ?_, ?_⟩
+  · intro h
+    rcases h with ⟨p, q, hpq⟩
+    have hl : ("plain".toList : List Char).length = (p ++ marker.toList ++ q).length := by rw [hpq]
+    have hm : marker.toList.length = 17 := by decide
+    have hp' : "plain".toList.length = 5 := by decide
+    simp only [List.length_append] at hl
+    omega
+  · exact before_none_eq "plain".toList (fun h => by
+      rcases h with ⟨p, q, hpq⟩
+      have hl : ("plain".toList : List Char).length = (p ++ marker.toList ++ q).length := by rw [hpq]
+      have hm : marker.toList.length = 17 := by decide
+      have hp' : "plain".toList.length = 5 := by decide
+      simp only [List.length_append] at hl
+      omega)
+
+/-- **`intentOf_plain` and `intentOf_head`'s hypotheses are met**: a plain intent has no marker and stays whole; an intent opening with `marker` becomes `""`. -/
+theorem witness_intentOf_hyp :
+    ¬ Occurs marker.toList "plain".toList ∧ intentOf "plain" = "plain" ∧
+      startsWith marker.toList (marker ++ " x").toList = true ∧ intentOf (marker ++ " x") = "" := by
+  refine ⟨witness_before_cut.2.2.2.1, intentOf_plain "plain" witness_before_cut.2.2.2.1,
+    by decide, intentOf_head (marker ++ " x") (by decide)⟩
+
+/-- **`classOf_some` and `levelOf_some`'s hypotheses are met**: `"fast"` decodes to `some .fast` and `"high"` decodes to `some .high`. -/
+theorem witness_classOf_levelOf_some :
+    classOf "fast" = some .fast ∧ "fast" ∈ ["fast", "everyday", "frontier"] ∧
+      levelOf "high" = some .high ∧ "high" ∈ ["none", "low", "normal", "high"] := by
+  decide
+
+/-- **`answersOf_none`'s hypothesis is met**: `Json.null` fails `JudgeWire.decode` with `.notObject`, so `answersOf Json.null` has `none` for both fields. -/
+theorem witness_answersOf_none :
+    JudgeWire.decode ⟨"", Json.mkObj [], questions⟩ Json.null = .error .notObject ∧
+      (answersOf Json.null).classP = none ∧ (answersOf Json.null).levelP = none := by
+  have h : JudgeWire.decode ⟨"", Json.mkObj [], questions⟩ Json.null = .error .notObject := rfl
+  exact ⟨h, (answersOf_none h).1, (answersOf_none h).2⟩
+
+/-- **`hostOf_no_classes`'s hypothesis is met**: an empty profile has no `classes` object, so `hostOf` is `none`. -/
+theorem witness_hostOf_no_classes :
+    objField (Json.mkObj []) "classes" = none ∧ hostOf (Json.mkObj []) = none :=
+  ⟨rfl, hostOf_no_classes (Json.mkObj []) rfl⟩
+
+/-- **`route_configured`'s hypothesis is met**: `route wHost ⟨some .fast, some .high⟩ wAnswersR` routes to `.everyday`, which is in `wHost.registry`, at or above `.fast`, and minimal. -/
+theorem witness_route_configured :
+    route wHost ⟨some .fast, some .high⟩ wAnswersR =
+      .routed .everyday ⟨.fast, .high, .item, .item⟩ ⟨"m-everyday", some "high"⟩ ∧
+      (.everyday, .high, ⟨"m-everyday", some "high"⟩) ∈ wHost.registry ∧
+      Route.Class.fast ≤ Route.Class.everyday ∧
+      ∀ c'', Route.Class.fast ≤ c'' → c'' < Route.Class.everyday → wHost.registry.lookup c'' .high = none := by
+  have hc := route_configured route_item_witness
+  exact ⟨route_item_witness, hc.1, hc.2.1, hc.2.2⟩
+
 end RouteRun
 end LungSpec

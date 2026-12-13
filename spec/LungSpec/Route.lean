@@ -1,5 +1,4 @@
 
-import LungSpec.Judge
 /-! # Route: how an item's model class and its reasoning level are chosen
 
 Decisions 0026 (code decides, a model judges) and 0030 section 4 (a model and a reasoning effort are configuration), and the
@@ -908,6 +907,82 @@ theorem witness_failed_notAbove :
 theorem witness_plan :
     (plan wRegistry ⟨.frontier, .none, .router, .router⟩).map (fun p => p.1) = some .frontier ∧
       (plan wRegistry ⟨.fast, .high, .router, .router⟩).map (fun p => p.1) = some .everyday := by
+  decide
+
+/-- **`lookup_isSome`'s hypothesis is met**: `(.everyday, .high, wRouteEverydayHigh)` is in `wRegistry`, so `lookup` is `some`. -/
+theorem witness_lookup_isSome :
+    (.everyday, .high, wRouteEverydayHigh) ∈ wRegistry ∧
+      ∃ rt', wRegistry.lookup .everyday .high = some rt' := by
+  refine ⟨by decide, wRouteEverydayHigh, by decide⟩
+
+/-- **`resolveFrom_finds`'s hypotheses are met**: `Class.fast.atOrAbove` is pairwise ascending, and `resolveFrom` finds `.everyday`. -/
+theorem witness_resolveFrom_finds :
+    Class.fast.atOrAbove.Pairwise (· < ·) ∧
+      resolveFrom wRegistry .high Class.fast.atOrAbove = some (.everyday, wRouteEverydayHigh) ∧
+      (.everyday : Class) ∈ Class.fast.atOrAbove ∧
+      wRegistry.lookup .everyday .high = some wRouteEverydayHigh ∧
+      (∀ c' ∈ Class.fast.atOrAbove, c' < .everyday → wRegistry.lookup c' .high = none) := by
+  have hf := resolveFrom_finds wRegistry .high Class.fast.atOrAbove (Class.atOrAbove_pairwise .fast) .everyday wRouteEverydayHigh (by decide)
+  exact ⟨Class.atOrAbove_pairwise .fast, by decide, hf.1, hf.2.1, hf.2.2⟩
+
+/-- **`resolve_configured`, `resolve_atOrAbove`, and `resolve_smallest`'s hypothesis is met**: `wRegistry.resolve .fast .high = some (.everyday, wRouteEverydayHigh)` satisfies membership, `.fast ≤ .everyday`, and minimality. -/
+theorem witness_resolve_properties :
+    wRegistry.resolve .fast .high = some (.everyday, wRouteEverydayHigh) ∧
+      (.everyday, .high, wRouteEverydayHigh) ∈ wRegistry ∧
+      Class.fast ≤ Class.everyday ∧
+      (∀ c'', Class.fast ≤ c'' → c'' < Class.everyday → wRegistry.lookup c'' .high = none) := by
+  refine ⟨witness_resolve_up,
+    resolve_configured wRegistry .fast .high .everyday wRouteEverydayHigh witness_resolve_up,
+    resolve_atOrAbove wRegistry .fast .high .everyday wRouteEverydayHigh witness_resolve_up,
+    resolve_smallest wRegistry .fast .high .everyday wRouteEverydayHigh witness_resolve_up⟩
+
+/-- **`resolve_self`'s hypothesis is met**: `wRegistry.lookup .everyday .high = some wRouteEverydayHigh` and `resolve` returns it unchanged. -/
+theorem witness_resolve_self_hyp :
+    wRegistry.lookup .everyday .high = some wRouteEverydayHigh ∧
+      wRegistry.resolve .everyday .high = some (.everyday, wRouteEverydayHigh) := by
+  decide
+
+/-- **`argmaxUp_cons_none` and `argmaxUp_cons_some`'s hypotheses are met**: `argmaxUp [] = none` gives index 0 for `[5]`, and `argmaxUp [5, 3] = some 0` gives index 0 for `[7, 5, 3]` and index 1 for `[2, 5, 3]`. -/
+theorem witness_argmaxUp_cons :
+    argmaxUp [] = none ∧ argmaxUp [5] = some 0 ∧
+      argmaxUp [5, 3] = some 0 ∧ argmaxUp [7, 5, 3] = some 0 ∧ argmaxUp [2, 5, 3] = some 1 := by
+  decide
+
+/-- **`getElem?_lt` and `getD_of_getElem?`'s hypothesis is met**: index 2 of `[2, 9, 9, 1]` is `some 9`, `2 < 4`, and `getD` returns 9. -/
+theorem witness_getElem?_lt :
+    ([2, 9, 9, 1] : List Nat)[2]? = some 9 ∧
+      2 < ([2, 9, 9, 1] : List Nat).length ∧
+      ([2, 9, 9, 1] : List Nat).getD 2 0 = 9 := by
+  decide
+
+/-- **`Answers.classIndex_eq` and `Answers.levelIndex_eq`'s hypotheses are met**: `wAnswers` carries well-formed probability lists, returning indices `2` and `3`. -/
+theorem witness_answers_index :
+    wAnswers.classP = some [10, 100, 900] ∧ wAnswers.classIndex = some 2 ∧
+      wAnswers.levelP = some [5, 10, 15, 970] ∧ wAnswers.levelIndex = some 3 := by
+  decide
+
+/-- **`decide_explicit_level_only`'s hypotheses are met**: an item naming only `high` level keeps `high` from the item and takes the class from the judge's answer (`frontier`, index 2), with source `router`. -/
+theorem witness_explicit_level_only :
+    (⟨none, some .high⟩ : Explicit).level = some .high ∧
+      (⟨none, some .high⟩ : Explicit).class = none ∧
+      wAnswers.classIndex = some 2 ∧
+      (decide wConfig ⟨none, some .high⟩ wAnswers).level = .high ∧
+      (decide wConfig ⟨none, some .high⟩ wAnswers).class = .frontier ∧
+      (decide wConfig ⟨none, some .high⟩ wAnswers).classSource = .router := by
+  decide
+
+/-- **`classIndex_lt` and `levelIndex_lt`'s hypotheses are met**: `wAnswers.classIndex = some 2` with `2 < Class.all.length` and `wAnswers.levelIndex = some 3` with `3 < Level.all.length`. -/
+theorem witness_index_lt :
+    wAnswers.classIndex = some 2 ∧ 2 < Class.all.length ∧
+      wAnswers.levelIndex = some 3 ∧ 3 < Level.all.length := by
+  decide
+
+/-- **`decide_class_mem` and `decide_level_mem`'s hypotheses are met**: with no explicit values and usable answers, the decided class and level belong to `Class.all` and `Level.all`. -/
+theorem witness_decide_mem :
+    wExplicitNone.class = none ∧ wAnswers.classIndex = some 2 ∧
+      (decide wConfig wExplicitNone wAnswers).class ∈ Class.all ∧
+      wExplicitNone.level = none ∧ wAnswers.levelIndex = some 3 ∧
+      (decide wConfig wExplicitNone wAnswers).level ∈ Level.all := by
   decide
 
 end Route
