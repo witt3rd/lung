@@ -1,3 +1,7 @@
+module
+
+@[expose] public section
+
 
 /-! # Route: how an item's model class and its reasoning level are chosen
 
@@ -987,3 +991,5 @@ theorem witness_decide_mem :
 
 end Route
 end LungSpec
+
+end

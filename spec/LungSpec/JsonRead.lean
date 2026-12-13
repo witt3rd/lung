@@ -1,4 +1,9 @@
-import LeanJson.Compat
+module
+
+public import LeanJson.Compat
+
+@[expose] public section
+
 /-! # Reading JSON objects field by field: generic readers for any record the agent persists
 
 Moved from `LungSpec.Records` unchanged (the names too), so that the core reads its own records without importing the fleet's. -/
@@ -84,3 +89,5 @@ theorem jreq_of {j : Json} {k : String} {n : Nat} (h : j.getObjVal? k = .ok (n :
 end Records
 
 end LungSpec
+
+end

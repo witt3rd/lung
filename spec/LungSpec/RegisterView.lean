@@ -1,6 +1,11 @@
-import LeanJson.Compat
-import LungSpec.SortCore
-import LungSpec.PlanState
+module
+
+public import LeanJson.Compat
+public import LungSpec.SortCore
+public import LungSpec.PlanState
+
+@[expose] public section
+
 /-! # LungSpec.RegisterView: the work register rendered deterministically from plan-layer rows (self-governance slice 0, part 3)
 
 Pure, total projection from plan rows (`GoalRow`, `InitiativeRow`, `AskRow` — typed projections of `lung.goals`, `lung.initiatives`, `lung.asks`) to the work register as text:
@@ -706,3 +711,5 @@ theorem witness_toJson_envelope :
   exact ⟨get (by simp), get (by simp), get (by simp)⟩
 
 end LungSpec.RegisterView
+
+end

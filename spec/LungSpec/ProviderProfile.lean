@@ -1,5 +1,10 @@
-import LeanJson.Compat
-import LungSpec.Route
+module
+
+public import LeanJson.Compat
+public import LungSpec.Route
+
+@[expose] public section
+
 /-! # LungSpec.ProviderProfile: per-project provider profiles, ordered routes and fallbacks (decision 0072, slice 1)
 
 `incubating: candidate vbm-allowance` (for the general `Allowance` types; the project-profile types are specific to this product).
@@ -277,20 +282,20 @@ instance {ε α : Type} [DecidableEq ε] [DecidableEq α] : DecidableEq (Except 
   | .error _, .ok _ => isFalse (by intro e; cases e)
   | .ok _, .error _ => isFalse (by intro e; cases e)
 
-private def reqStr (pre : String) (j : Json) (k : String) : Except Refusal String :=
+def reqStr (pre : String) (j : Json) (k : String) : Except Refusal String :=
   match j.getObjVal? k with
   | .error _ => .error (.missing (pre ++ k))
   | .ok (.str s) => if s.isEmpty then .error (.empty (pre ++ k)) else .ok s
   | .ok _ => .error (.wrongType (pre ++ k))
 
-private def optStr (j : Json) (k : String) : Except Refusal (Option String) :=
+def optStr (j : Json) (k : String) : Except Refusal (Option String) :=
   match j.getObjVal? k with
   | .error _ => .ok none
   | .ok .null => .ok none
   | .ok (.str s) => .ok (some s)
   | .ok _ => .error (.wrongType k)
 
-private def reqPosNat (pre : String) (j : Json) (k : String) : Except Refusal Nat :=
+def reqPosNat (pre : String) (j : Json) (k : String) : Except Refusal Nat :=
   match j.getObjVal? k with
   | .error _ => .error (.missing (pre ++ k))
   | .ok v => match v.getNat? with
@@ -326,7 +331,7 @@ def decodeCredential (j : Json) : Except Refusal CredentialSource := do
   | "broker" => .ok (.broker r)
   | _ => .error (.invalidCredential "credential.source")
 
-private def decodeUnit : Json → Except Refusal AllowanceUnit
+def decodeUnit : Json → Except Refusal AllowanceUnit
   | .str "credits" => .ok .credits
   | .str "requests" => .ok .requests
   | .str "tokens" => .ok .tokens
@@ -334,7 +339,7 @@ private def decodeUnit : Json → Except Refusal AllowanceUnit
   | .str s => if s.startsWith "money(" && s.endsWith ")" then .ok (.money s) else .error (.wrongType "allowance.unit")
   | _ => .error (.wrongType "allowance.unit")
 
-private def decodeGrant (j : Json) : Except Refusal Grant :=
+def decodeGrant (j : Json) : Except Refusal Grant :=
   match j.getObjVal? "entitlement" with
   | .ok v => match v.getNat? with
     | .ok n => .ok (.entitlement n)
@@ -348,21 +353,21 @@ private def decodeGrant (j : Json) : Except Refusal Grant :=
       | .ok (.bool true) => .ok .unlimited
       | _ => .error (.wrongType "allowance.grant")
 
-private def decodePeriod : Json → Except Refusal Period
+def decodePeriod : Json → Except Refusal Period
   | .str "resetAt" => .ok (.resetAt none)
   | .str "rolling" => .ok (.rolling 0)
   | .str "none" => .ok .none
   | .obj _ => .error (.wrongType "allowance.period")
   | _ => .error (.wrongType "allowance.period")
 
-private def decodeSource : Json → Except Refusal RemainingSource
+def decodeSource : Json → Except Refusal RemainingSource
   | .str "reported" => .ok .reported
   | .str "counted" => .ok .counted
   | .str "both(lower)" => .ok .bothLower
   | .str "both(fresh)" => .ok .bothFresh
   | _ => .error (.wrongType "allowance.source")
 
-private def decodeOverage : Json → Except Refusal Overage
+def decodeOverage : Json → Except Refusal Overage
   | .str "refused" => .ok .refused
   | .obj o =>
     match o.get? "billed" with
@@ -373,7 +378,7 @@ private def decodeOverage : Json → Except Refusal Overage
     | none => .error (.wrongType "allowance.overage")
   | _ => .error (.wrongType "allowance.overage")
 
-private def decodeCheckItem : Json → Except Refusal CheckPoint
+def decodeCheckItem : Json → Except Refusal CheckPoint
   | .str "claim" => .ok .claim
   | .str "call" => .ok .call
   | _ => .error (.wrongType "allowance.check")
@@ -410,7 +415,7 @@ def decodeAllowance (j : Json) : Except Refusal Allowance := do
   let a : Allowance := { id, unit, grant, period, source, overage, floor, check }
   if a.WellFormed then .ok a else .error (.invalidAllowance id)
 
-private def decodeAdapter (j : Json) : Except Refusal AdapterData :=
+def decodeAdapter (j : Json) : Except Refusal AdapterData :=
   match j.getObjVal? "adapter" with
   | .error _ | .ok .null => .ok []
   | .ok (.obj o) => o.toList.mapM fun kv =>
@@ -428,7 +433,7 @@ def decodeProvider (j : Json) : Except Refusal ProviderEntry := do
   let adapter ← decodeAdapter j
   .ok { ref, kind, credential, allowance, adapter }
 
-private def decodeReasoningMap (j : Json) : Except Refusal (Option (List (Route.Level × String))) :=
+def decodeReasoningMap (j : Json) : Except Refusal (Option (List (Route.Level × String))) :=
   match j.getObjVal? "reasoning" with
   | .error _ | .ok .null => .ok none
   | .ok (.obj o) => do
@@ -455,17 +460,17 @@ def decodeRoute (cls : String) (j : Json) : Except Refusal Route :=
     if entries.isEmpty then .error (.emptyRoute cls) else .ok entries
   | .ok _ => .error (.wrongType ("models." ++ cls))
 
-private def firstDupRef : List Ref → Option Ref
+def firstDupRef : List Ref → Option Ref
   | [] => none
   | r :: rs => if r ∈ rs then some r else firstDupRef rs
 
-private def checkRouteRefs (cls : String) (providers : List ProviderEntry) : Route → Except Refusal Unit
+def checkRouteRefs (cls : String) (providers : List ProviderEntry) : Route → Except Refusal Unit
   | [] => .ok ()
   | e :: es =>
     if hasProviderRef providers e.providerRef then checkRouteRefs cls providers es
     else .error (.unknownProviderRef cls e.providerRef.val)
 
-private def decodeClassRoutes (o : SMap Json) : Except Refusal (List ClassRoute) :=
+def decodeClassRoutes (o : SMap Json) : Except Refusal (List ClassRoute) :=
   o.toList.filterMapM fun kv =>
     if kv.1 == "routeDefault" then .ok none
     else do
@@ -618,7 +623,7 @@ theorem allowance_one_per_credential (profiles : List ProviderProfile) (hwf : Fl
 
 /-! ## Non-vacuity witnesses (with the owner's concrete route data for `lung` and `vbm`) -/
 
-private def copilotProviderJson (credRef allowanceId : String) : Json :=
+def copilotProviderJson (credRef allowanceId : String) : Json :=
   Json.mkObj
     [ ("ref", "copilot-primary")
     , ("kind", "copilot")
@@ -633,7 +638,7 @@ private def copilotProviderJson (credRef allowanceId : String) : Json :=
         , ("floor", (100000 : Nat))
         , ("check", Json.arr #["claim"]) ]) ]
 
-private def openrouterFallbackJson (allowanceId : String) : Json :=
+def openrouterFallbackJson (allowanceId : String) : Json :=
   Json.mkObj
     [ ("ref", "openrouter-fallback")
     , ("kind", "openrouter")
@@ -649,7 +654,7 @@ private def openrouterFallbackJson (allowanceId : String) : Json :=
         , ("check", Json.arr #["claim"]) ])
     , ("adapter", Json.mkObj [("credential_key", "OPENROUTER_API_KEY")]) ]
 
-private def ownerModelsJson (withFallback : Bool) : Json :=
+def ownerModelsJson (withFallback : Bool) : Json :=
   let hop (pRef model : String) : Json :=
     Json.mkObj [("providerRef", pRef), ("model", model)]
   let route (fbModel : String) : Json :=
@@ -763,3 +768,5 @@ example :
   refine ⟨⟨_, _, rfl, rfl, by decide⟩, ⟨_, rfl, by decide⟩⟩
 
 end LungSpec.ProviderProfile
+
+end
