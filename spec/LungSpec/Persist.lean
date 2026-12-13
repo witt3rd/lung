@@ -323,4 +323,314 @@ theorem settle_quiet (p : Profile) (t : Turn) (h n : Nat) (hI : Turn.Inv p t) :
           Agent.failWith, ProviderClass.retryable, SEffect.acts, liftEff]
     · simp [Turn.settleEvents, hph, settleFold, hnone]
 
+/-! ## Non-vacuity witnesses -/
+
+private def natPair (a b : Nat) : Nat := (2 ^ a) * (2 * b + 1)
+
+private theorem natPair_inj {a₁ b₁ a₂ b₂ : Nat} (h : natPair a₁ b₁ = natPair a₂ b₂) :
+    a₁ = a₂ ∧ b₁ = b₂ := by
+  induction a₁ generalizing a₂ with
+  | zero =>
+    cases a₂ with
+    | zero => simp [natPair] at h; omega
+    | succ m =>
+      simp only [natPair, Nat.pow_zero, Nat.one_mul, Nat.pow_succ] at h
+      have hev : (2 ^ m * 2 * (2 * b₂ + 1)) % 2 = 0 := by
+        rw [Nat.mul_assoc, Nat.mul_comm 2 (2 * b₂ + 1), ← Nat.mul_assoc]; omega
+      omega
+  | succ k ih =>
+    cases a₂ with
+    | zero =>
+      simp only [natPair, Nat.pow_zero, Nat.one_mul, Nat.pow_succ] at h
+      have hev : (2 ^ k * 2 * (2 * b₁ + 1)) % 2 = 0 := by
+        rw [Nat.mul_assoc, Nat.mul_comm 2 (2 * b₁ + 1), ← Nat.mul_assoc]; omega
+      omega
+    | succ m =>
+      simp only [natPair, Nat.pow_succ] at h
+      have h' : natPair k b₁ = natPair m b₂ := by
+        simp only [natPair]
+        have h1 : 2 ^ k * 2 * (2 * b₁ + 1) = 2 * (2 ^ k * (2 * b₁ + 1)) := by
+          rw [Nat.mul_comm (2 ^ k) 2, Nat.mul_assoc]
+        have h2 : 2 ^ m * 2 * (2 * b₂ + 1) = 2 * (2 ^ m * (2 * b₂ + 1)) := by
+          rw [Nat.mul_comm (2 ^ m) 2, Nat.mul_assoc]
+        omega
+      obtain ⟨rfl, rfl⟩ := ih h'
+      exact ⟨rfl, rfl⟩
+
+private def encList {α : Type} (f : α → Nat) : List α → Nat
+  | [] => 0
+  | x :: xs => natPair (f x) (encList f xs) + 1
+
+private theorem encList_inj {α : Type} {f : α → Nat} (hf : ∀ a b, f a = f b → a = b) :
+    ∀ l₁ l₂, encList f l₁ = encList f l₂ → l₁ = l₂
+  | [], [] => fun _ => rfl
+  | [], _ :: _ => fun h => by simp [encList] at h
+  | _ :: _, [] => fun h => by simp [encList] at h
+  | x :: xs, y :: ys => fun h => by
+    simp only [encList] at h
+    have h' : natPair (f x) (encList f xs) = natPair (f y) (encList f ys) := by omega
+    obtain ⟨hx, hxs⟩ := natPair_inj h'
+    rw [hf x y hx, encList_inj hf xs ys hxs]
+
+private def encBool : Bool → Nat | false => 0 | true => 1
+private def encOptNat : Option Nat → Nat | none => 0 | some n => n + 1
+private def encChannel : Channel → Nat | .owner => 0 | .peer => 1 | .observer => 2
+
+private def encFailureKind : FailureKind → Nat
+  | .contentPolicy => 0 | .refusal => 1 | .auth => 2 | .forbidden => 3
+  | .overflow => 4 | .quota => 5 | .config => 6 | .provider => 7
+  | .doomLoop => 8 | .interrupted => 9 | .budgetExhausted => 10
+  | .providerStall => 11 | .oversized => 12 | .notAccepting => 13
+  | .queueFull => 14 | .off => 15
+
+private def encPayload : Payload → Nat
+  | .ref h sz => natPair 0 (natPair h sz)
+  | .failure k => natPair 1 (encFailureKind k)
+
+private def encProviderClass : ProviderClass → Nat
+  | .rateLimit => 0 | .overloaded => 1 | .transport => 2 | .timeout => 3
+  | .auth => 4 | .quota => 5 | .config => 6 | .refused => 7
+  | .overflow => 8 | .invalid => 9 | .output => 10 | .interrupted => 11
+  | .off => 12
+
+private def encToolOutcome : ToolOutcome → Nat
+  | .ok n => n + 5 | .unknownTool => 0 | .badArgs => 1 | .denied => 2 | .failed => 3 | .repeated => 4
+
+private def encToolCall (c : ToolCall) : Nat := natPair c.id (natPair c.tool c.args)
+
+private def encSEvent : SEvent → Nat
+  | .deliver ch e => natPair 0 (natPair (encChannel ch) (natPair e.sender (encPayload e.payload)))
+  | .llmReply t u cs tr => natPair 1 (natPair (encPayload t) (natPair u (natPair (encList encToolCall cs) (encBool tr))))
+  | .llmFailed f => natPair 2 (natPair (encProviderClass f.cls) (encOptNat f.retryAfterMs))
+  | .toolDone r h n => natPair 3 (natPair r.callId (natPair (encToolOutcome r.outcome) (natPair h n)))
+  | .memoryReply k h n => natPair 4 (natPair k (natPair h n))
+  | .gateDone pass h n => natPair 5 (natPair (encBool pass) (natPair h n))
+  | .tick now => natPair 6 now
+  | .cancel => natPair 7 0
+
+private theorem encBool_inj {a b : Bool} (h : encBool a = encBool b) : a = b := by
+  cases a <;> cases b <;> first | rfl | cases h
+
+private theorem encOptNat_inj {a b : Option Nat} (h : encOptNat a = encOptNat b) : a = b := by
+  cases a <;> cases b <;> simp [encOptNat] at h ⊢; exact h
+
+private theorem encChannel_inj {a b : Channel} (h : encChannel a = encChannel b) : a = b := by
+  cases a <;> cases b <;> first | rfl | cases h
+
+private theorem encFailureKind_inj {a b : FailureKind} (h : encFailureKind a = encFailureKind b) : a = b := by
+  cases a <;> cases b <;> first | rfl | cases h
+
+private theorem encPayload_inj {a b : Payload} (h : encPayload a = encPayload b) : a = b := by
+  cases a with
+  | ref h₁ s₁ =>
+    cases b with
+    | ref h₂ s₂ =>
+      obtain ⟨_, h'⟩ := natPair_inj h
+      obtain ⟨rfl, rfl⟩ := natPair_inj h'
+      rfl
+    | failure _ => obtain ⟨hc, _⟩ := natPair_inj h; cases hc
+  | failure k₁ =>
+    cases b with
+    | ref _ _ => obtain ⟨hc, _⟩ := natPair_inj h; cases hc
+    | failure k₂ =>
+      obtain ⟨_, h'⟩ := natPair_inj h
+      rw [encFailureKind_inj h']
+
+private theorem encProviderClass_inj {a b : ProviderClass} (h : encProviderClass a = encProviderClass b) : a = b := by
+  cases a <;> cases b <;> first | rfl | cases h
+
+private theorem encToolOutcome_inj {a b : ToolOutcome} (h : encToolOutcome a = encToolOutcome b) : a = b := by
+  cases a <;> cases b <;> simp [encToolOutcome] at h ⊢; exact h
+
+private theorem encToolCall_inj (a b : ToolCall) (h : encToolCall a = encToolCall b) : a = b := by
+  cases a; cases b
+  obtain ⟨rfl, h'⟩ := natPair_inj h
+  obtain ⟨rfl, rfl⟩ := natPair_inj h'
+  rfl
+
+private theorem encSEvent_inj (a b : SEvent) (h : encSEvent a = encSEvent b) : a = b := by
+  cases a <;> cases b <;> obtain ⟨ht, h'⟩ := natPair_inj h <;> first | cases ht | skip
+  · obtain ⟨hc, h''⟩ := natPair_inj h'
+    obtain ⟨hs, hp⟩ := natPair_inj h''
+    rw [encChannel_inj hc]
+    congr 1; cases ‹Envelope›; cases ‹Envelope›
+    simp only at hs hp; rw [hs, encPayload_inj hp]
+  · obtain ⟨hp, h₁⟩ := natPair_inj h'
+    obtain ⟨rfl, h₂⟩ := natPair_inj h₁
+    obtain ⟨hcs, htr⟩ := natPair_inj h₂
+    rw [encPayload_inj hp, encList_inj encToolCall_inj _ _ hcs, encBool_inj htr]
+  · obtain ⟨hc, hr⟩ := natPair_inj h'
+    congr 1; cases ‹ProviderFailure›; cases ‹ProviderFailure›
+    simp only at hc hr; rw [encProviderClass_inj hc, encOptNat_inj hr]
+  · obtain ⟨hid, h₁⟩ := natPair_inj h'
+    obtain ⟨ho, h₂⟩ := natPair_inj h₁
+    obtain ⟨rfl, rfl⟩ := natPair_inj h₂
+    congr 1; cases ‹ToolResult›; cases ‹ToolResult›
+    simp only at hid ho; rw [hid, encToolOutcome_inj ho]
+  · obtain ⟨rfl, h₁⟩ := natPair_inj h'
+    obtain ⟨rfl, rfl⟩ := natPair_inj h₁
+    rfl
+  · obtain ⟨hp, h₁⟩ := natPair_inj h'
+    obtain ⟨rfl, rfl⟩ := natPair_inj h₁
+    rw [encBool_inj hp]
+  · subst h'; rfl
+  · rfl
+
+private def sampleLogPort : LogPort where
+  Log := List SEvent
+  empty := []
+  append l e := l ++ [e]
+  read l := l
+  crash l := l
+  head := encList encSEvent
+  read_empty := rfl
+  append_read _ _ := rfl
+  durable _ := rfl
+  head_binds := encList_inj encSEvent_inj
+
+private def wAgentAwait : Agent :=
+  { agentInit witnessProfile with phase := .awaitLlm }
+
+private def wAgentCancelled : Agent :=
+  { wAgentAwait with cancelled := true }
+
+private def wTurnIdle : Turn :=
+  { agent := agentInit witnessProfile }
+
+private def wTurnHeldTool : Turn :=
+  { agent := wAgentCancelled
+    batch := [⟨1, 1, 5⟩]
+    got := []
+    held := some (.ref 10 2, 3)
+    checking := false }
+
+private def wTurnHeldGate : Turn :=
+  { agent := wAgentCancelled
+    batch := []
+    got := []
+    held := some (.ref 10 2, 3)
+    checking := true }
+
+/-- Non-vacuity for `journaled_persists_first`, `journaled_step_state`, `journaled_step_effects`, `journaled_replay`,
+`journaled_inv_reach`, and `journaled_left_within_cap`: `witnessProfile.Wf` holds and `turnCore.init witnessProfile`
+is reachable in `journaled turnCore`. -/
+example :
+    witnessProfile.Wf ∧
+    Reach (journaled turnCore) witnessProfile (turnCore.init witnessProfile) ∧
+    ((journaled turnCore).step witnessProfile (turnCore.init witnessProfile) .cancel).2.head? =
+      some (SEffect.persist .cancel) ∧
+    ((journaled turnCore).step witnessProfile (turnCore.init witnessProfile) .cancel).1 =
+      (turnCore.step witnessProfile (turnCore.init witnessProfile) .cancel).1 ∧
+    replay (journaled turnCore) witnessProfile [.cancel] = replay turnCore witnessProfile [.cancel] ∧
+    Turn.Inv witnessProfile (turnCore.init witnessProfile) ∧
+    turnCore.left (turnCore.init witnessProfile) ≤ witnessProfile.limits.spendCap := by
+  refine ⟨witnessProfile_wf, Reach.start, rfl, rfl, rfl, ?_, ?_⟩
+  · exact journaled_inv_reach turnCore witnessProfile witnessProfile_wf Reach.start
+  · exact journaled_left_within_cap turnCore witnessProfile witnessProfile_wf Reach.start
+
+/-- Non-vacuity for `read_logAll`, `recover_eq`, and `head_pins_state`: `sampleLogPort` satisfies `LogPort`,
+`read (logAll _ [.cancel]) = [.cancel]`, crash+replay preserves `replay`, and equal heads pin the replayed state. -/
+example :
+    sampleLogPort.read (logAll sampleLogPort [.cancel]) = [.cancel] ∧
+    replay turnCore witnessProfile (sampleLogPort.read (sampleLogPort.crash (logAll sampleLogPort [.cancel]))) =
+      replay turnCore witnessProfile [.cancel] ∧
+    sampleLogPort.head (logAll sampleLogPort [.cancel]) = sampleLogPort.head (logAll sampleLogPort [.cancel]) ∧
+    replay turnCore witnessProfile (sampleLogPort.read (logAll sampleLogPort [.cancel])) =
+      replay turnCore witnessProfile (sampleLogPort.read (logAll sampleLogPort [.cancel])) :=
+  ⟨read_logAll sampleLogPort [.cancel],
+   recover_eq sampleLogPort turnCore witnessProfile [.cancel],
+   rfl,
+   head_pins_state sampleLogPort turnCore witnessProfile
+     (logAll sampleLogPort [.cancel]) (logAll sampleLogPort [.cancel]) rfl⟩
+
+/-- Non-vacuity for `settleFold_idle`: on `wTurnIdle` (`held = none`), tool-done events leave it unchanged. -/
+example :
+    wTurnIdle.held = none ∧
+    settleFold witnessProfile wTurnIdle [SEvent.toolDone ⟨1, .ok 0⟩ 1 1] = (wTurnIdle, []) := by
+  refine ⟨rfl, settleFold_idle witnessProfile [SEvent.toolDone ⟨1, .ok 0⟩ 1 1] wTurnIdle rfl ?_⟩
+  intro e he
+  simp only [List.mem_singleton] at he
+  subst he
+  exact ⟨⟨1, .ok 0⟩, 1, 1, rfl⟩
+
+/-- Non-vacuity for `stepH_deliver_keeps` and `injectAll_keeps`: delivering to `wAgentAwait` keeps `.awaitLlm` and `cancelled`. -/
+example :
+    wAgentAwait.phase = .awaitLlm ∧
+    (agentStepH (fun _ => false) wAgentAwait (.deliver ⟨0, .ref 1 2⟩)).1.phase = .awaitLlm ∧
+    (injectAll wAgentAwait [.ref 1 2]).phase = .awaitLlm ∧
+    (injectAll wAgentAwait [.ref 1 2]).cancelled = wAgentAwait.cancelled := by
+  exact ⟨rfl, (stepH_deliver_keeps wAgentAwait ⟨0, .ref 1 2⟩ rfl).1,
+    (injectAll_keeps [.ref 1 2] wAgentAwait rfl).1,
+    (injectAll_keeps [.ref 1 2] wAgentAwait rfl).2⟩
+
+/-- Non-vacuity for `settle_cancelled`, `settleGate_cancelled`, and `settleOr_cancelled`:
+a held, cancelled turn (`wTurnHeldTool` / `wTurnHeldGate`) settles to `held = none`, `phase = .failed`, and non-acting effects. -/
+example :
+    wTurnHeldTool.held = some (.ref 10 2, 3) ∧
+    wTurnHeldTool.agent.phase = .awaitLlm ∧
+    wTurnHeldTool.agent.cancelled = true ∧
+    (Turn.settle wTurnHeldTool).1.held = none ∧
+    (Turn.settle wTurnHeldTool).1.agent.phase = .failed ∧
+    (∀ y ∈ (Turn.settle wTurnHeldTool).2, y.acts = false) ∧
+    (Turn.settleGate wTurnHeldGate false (.failure .config)).1.held = none ∧
+    (Turn.settleGate wTurnHeldGate false (.failure .config)).1.agent.phase = .failed ∧
+    (Turn.settleOr witnessProfile wTurnHeldGate).1.held = none ∧
+    (Turn.settleOr witnessProfile wTurnHeldTool).1.held = none := by
+  have hs := settle_cancelled wTurnHeldTool (.ref 10 2) 3 rfl rfl rfl
+  have hg := settleGate_cancelled wTurnHeldGate false (.failure .config) (.ref 10 2) 3 rfl rfl rfl
+  have ho1 := settleOr_cancelled witnessProfile wTurnHeldGate (.ref 10 2) 3 rfl rfl rfl
+  have ho2 := settleOr_cancelled witnessProfile wTurnHeldTool (.ref 10 2) 3 rfl rfl rfl
+  exact ⟨rfl, rfl, rfl, hs.1, hs.2.1, hs.2.2, hg.1, hg.2.1, ho1.1, ho2.1⟩
+
+/-- Non-vacuity for `settleFold_held`: failing the unanswered call in `wTurnHeldTool` settles it. -/
+example :
+    wTurnHeldTool.held.isSome = true ∧
+    wTurnHeldTool.agent.phase = .awaitLlm ∧
+    wTurnHeldTool.agent.cancelled = true ∧
+    complete wTurnHeldTool = false ∧
+    (settleFold witnessProfile wTurnHeldTool [SEvent.toolDone ⟨1, .failed⟩ 0 0]).1.held = none ∧
+    (settleFold witnessProfile wTurnHeldTool [SEvent.toolDone ⟨1, .failed⟩ 0 0]).1.agent.phase = .failed := by
+  have h := settleFold_held witnessProfile 0 0 [⟨1, 1, 5⟩] wTurnHeldTool rfl rfl rfl (by decide)
+    (fun c hc => by simpa [wTurnHeldTool] using hc)
+    (fun c hc => by right; simpa [wTurnHeldTool] using hc)
+  exact ⟨rfl, rfl, rfl, by decide, h.1, h.2.1⟩
+
+/-- Non-vacuity for `settle_quiet` across idle, `awaitLlm`, held tool-waiting, and held gate-waiting states. -/
+example :
+    Turn.Inv witnessProfile wTurnIdle ∧
+    (settleFold witnessProfile wTurnIdle (wTurnIdle.settleEvents 0 0)).1.held = none ∧
+    (settleFold witnessProfile wTurnIdle (wTurnIdle.settleEvents 0 0)).1.agent.phase ≠ .awaitLlm := by
+  have hI : Turn.Inv witnessProfile wTurnIdle := by
+    refine ⟨?_, fun _ => ⟨rfl, rfl⟩, fun h => by simp [wTurnIdle] at h, fun h => by simp [wTurnIdle] at h⟩
+    exact (turnCore.inv_init witnessProfile witnessProfile_wf).1
+  have hq := settle_quiet witnessProfile wTurnIdle 0 0 hI
+  exact ⟨hI, hq.1, hq.2.1⟩
+
+example :
+    let tAwait := (turnStep witnessProfile (turnCore.init witnessProfile) (.deliver .owner ⟨0, .ref 1 2⟩)).1
+    let tTool := (turnStep witnessProfile tAwait (.llmReply (.ref 2 2) 1 [⟨1, 1, 5⟩] false)).1
+    let tGate := (turnStep witnessProfile tAwait (.llmReply (.ref 2 2) 1 [] false)).1
+    Turn.Inv witnessProfile tAwait ∧
+    Turn.Inv witnessProfile tTool ∧
+    Turn.Inv witnessProfile tGate ∧
+    (settleFold witnessProfile tAwait (tAwait.settleEvents 0 0)).1.held = none ∧
+    (settleFold witnessProfile tAwait (tAwait.settleEvents 0 0)).1.agent.phase ≠ .awaitLlm ∧
+    (settleFold witnessProfile tTool (tTool.settleEvents 0 0)).1.held = none ∧
+    (settleFold witnessProfile tTool (tTool.settleEvents 0 0)).1.agent.phase ≠ .awaitLlm ∧
+    (settleFold witnessProfile tGate (tGate.settleEvents 0 0)).1.held = none ∧
+    (settleFold witnessProfile tGate (tGate.settleEvents 0 0)).1.agent.phase ≠ .awaitLlm := by
+  intro tAwait tTool tGate
+  have hI0 : Turn.Inv witnessProfile (turnCore.init witnessProfile) :=
+    turnCore.inv_init witnessProfile witnessProfile_wf
+  have hIA : Turn.Inv witnessProfile tAwait :=
+    turnCore.inv_step witnessProfile (turnCore.init witnessProfile) (.deliver .owner ⟨0, .ref 1 2⟩) hI0
+  have hIT : Turn.Inv witnessProfile tTool :=
+    turnCore.inv_step witnessProfile tAwait (.llmReply (.ref 2 2) 1 [⟨1, 1, 5⟩] false) hIA
+  have hIG : Turn.Inv witnessProfile tGate :=
+    turnCore.inv_step witnessProfile tAwait (.llmReply (.ref 2 2) 1 [] false) hIA
+  have hqA := settle_quiet witnessProfile tAwait 0 0 hIA
+  have hqT := settle_quiet witnessProfile tTool 0 0 hIT
+  have hqG := settle_quiet witnessProfile tGate 0 0 hIG
+  exact ⟨hIA, hIT, hIG, hqA.1, hqA.2.1, hqT.1, hqT.2.1, hqG.1, hqG.2.1⟩
+
 end LungSpec.System

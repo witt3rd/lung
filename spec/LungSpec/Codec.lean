@@ -411,4 +411,71 @@ theorem sevent_unknown_kind_refused (j : Json) (k : String) (hk : j.getObjVal? "
   simp only [SEvent.ofJson, hk, Json.getStr?, bind, Except.bind, pure, Except.pure]
   rfl
 
+/-! ## Non-vacuity witnesses -/
+
+/-- Non-vacuity for `lookup_insertEntry_ne`, `mkObj_get_compat`, `mkObj_get_none`, and `getNat_fromNat`:
+distinct-key lookup skips unrelated inserts, `mkObj` retrieves present keys and misses absent keys, and `getNat?` decodes `fromNat`. -/
+example :
+    SMap.lookup "a" (SMap.insertEntry "b" (1 : Nat) [("a", 2)]) = SMap.lookup "a" [("a", 2)] ∧
+    (Json.mkObj [("k", Json.str "ev"), ("n", (7 : Json))]).getObjVal? "k" = .ok (Json.str "ev") ∧
+    (SMap.ofList [("k", Json.str "ev")]).get? "src" = none ∧
+    (Json.num (JsonNumber.fromNat 7)).getNat? = .ok 7 := by
+  refine ⟨lookup_insertEntry_ne (by decide) [("a", 2)],
+    mkObj_get_compat _ ["k", "n"] rfl (by decide) (by simp),
+    mkObj_get_none [("k", Json.str "ev")] "src" (by intro p hp; simp only [List.mem_singleton] at hp; subst hp; decide),
+    getNat_fromNat 7⟩
+
+/-- Non-vacuity for `failureKind_roundtrip`, `providerClass_roundtrip`, `channel_roundtrip`, `payload_roundtrip`,
+`completion_failed_roundtrip`, `outcome_roundtrip`, `call_roundtrip`, and `calls_roundtrip`. -/
+example :
+    ofName "failure kind" failureKinds (nameOf failureKinds .overflow) = .ok .overflow ∧
+    ofName "provider class" providerClasses (nameOf providerClasses .rateLimit) = .ok .rateLimit ∧
+    ofName "channel" channels (nameOf channels .owner) = .ok .owner ∧
+    Payload.ofJson (Payload.toJson (.ref 3 12)) = .ok (.ref 3 12) ∧
+    Payload.ofJson (Payload.toJson (.failure .config)) = .ok (.failure .config) ∧
+    Completion.ofJson (Completion.toJson (.failed ⟨.timeout, some 500⟩)) = .ok (.failed ⟨.timeout, some 500⟩) ∧
+    outcomeOfJson (outcomeJson (.ok 4)) = .ok (.ok 4) ∧
+    callOfJson (callJson ⟨1, 2, 3⟩) = .ok ⟨1, 2, 3⟩ ∧
+    (([⟨1, 2, 3⟩] : List ToolCall).toArray.map callJson).toList.mapM callOfJson = .ok [⟨1, 2, 3⟩] :=
+  ⟨failureKind_roundtrip .overflow, providerClass_roundtrip .rateLimit, channel_roundtrip .owner,
+    payload_roundtrip (.ref 3 12), payload_roundtrip (.failure .config),
+    completion_failed_roundtrip ⟨.timeout, some 500⟩, outcome_roundtrip (.ok 4),
+    call_roundtrip ⟨1, 2, 3⟩, calls_roundtrip [⟨1, 2, 3⟩]⟩
+
+/-- Non-vacuity for `sevent_roundtrip` and `entry_roundtrip` across representative constructors. -/
+example :
+    SEvent.ofJson (SEvent.toJson (.deliver .owner ⟨1, .ref 2 3⟩)) = .ok (.deliver .owner ⟨1, .ref 2 3⟩) ∧
+    SEvent.ofJson (SEvent.toJson (.llmReply (.ref 4 5) 10 [⟨1, 2, 3⟩] false)) =
+      .ok (.llmReply (.ref 4 5) 10 [⟨1, 2, 3⟩] false) ∧
+    SEvent.ofJson (SEvent.toJson .cancel) = .ok .cancel ∧
+    Entry.ofJson (Entry.toJson (.ev .cancel (some "inbox-1"))) = .ok (.ev .cancel (some "inbox-1")) ∧
+    Entry.ofJson (Entry.toJson (.put 9 "hello")) = .ok (.put 9 "hello") :=
+  ⟨sevent_roundtrip _, sevent_roundtrip _, sevent_roundtrip _, entry_roundtrip _, entry_roundtrip _⟩
+
+/-- Non-vacuity for `entry_unknown_kind_refused`: a JSON object with `"k": "future"` satisfies the hypotheses
+and `Entry.ofJson` returns `.error`. -/
+example :
+    (Json.mkObj [("k", Json.str "future")]).getObjVal? "k" = .ok (Json.str "future") ∧
+    ("future" ≠ "ev" ∧ "future" ≠ "put" ∧ "future" ≠ "meta" ∧ "future" ≠ "rec") ∧
+    ∃ m, Entry.ofJson (Json.mkObj [("k", Json.str "future")]) = .error m := by
+  have hk : (Json.mkObj [("k", Json.str "future")]).getObjVal? "k" = .ok (Json.str "future") :=
+    mkObj_get_compat _ ["k"] rfl (by decide) (by simp)
+  have hne : "future" ≠ "ev" ∧ "future" ≠ "put" ∧ "future" ≠ "meta" ∧ "future" ≠ "rec" := by decide
+  exact ⟨hk, hne, entry_unknown_kind_refused _ "future" hk hne⟩
+
+/-- Non-vacuity for `sevent_unknown_kind_refused`: a JSON object with `"k": "future"` satisfies the hypotheses
+and `SEvent.ofJson` returns `.error`. -/
+example :
+    (Json.mkObj [("k", Json.str "future")]).getObjVal? "k" = .ok (Json.str "future") ∧
+    ("future" ≠ "deliver" ∧ "future" ≠ "llm_reply" ∧ "future" ≠ "llm_failed" ∧
+     "future" ≠ "tool_done" ∧ "future" ≠ "memory_reply" ∧ "future" ≠ "tick" ∧
+     "future" ≠ "gate_done" ∧ "future" ≠ "cancel") ∧
+    ∃ m, SEvent.ofJson (Json.mkObj [("k", Json.str "future")]) = .error m := by
+  have hk : (Json.mkObj [("k", Json.str "future")]).getObjVal? "k" = .ok (Json.str "future") :=
+    mkObj_get_compat _ ["k"] rfl (by decide) (by simp)
+  have hne : "future" ≠ "deliver" ∧ "future" ≠ "llm_reply" ∧ "future" ≠ "llm_failed" ∧
+      "future" ≠ "tool_done" ∧ "future" ≠ "memory_reply" ∧ "future" ≠ "tick" ∧
+      "future" ≠ "gate_done" ∧ "future" ≠ "cancel" := by decide
+  exact ⟨hk, hne, sevent_unknown_kind_refused _ "future" hk hne⟩
+
 end LungSpec
