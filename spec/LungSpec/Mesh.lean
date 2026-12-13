@@ -1,3 +1,5 @@
+module
+
 /-! # The actor mesh: the generic core every agent shares
 
 Every agent is an INSTANCE of a PROFILE. A profile is a class (instructions, model, tools, permissions, class memory: configuration, not code) and may
@@ -6,6 +8,8 @@ overlay a base profile. An instance is EPHEMERAL (made for one commission, ends 
 ephemeral instance of it per commission: a coder) or NAMED (instances are made deliberately, by an actor holding the authority to create: a project's
 steward, a being). Any instance may message any instance; a commission to a POOL starts a fresh ephemeral instance of the pool's profile; no profile
 is messaged directly. Authority is grants of named actions (the names are configuration); the principal is an instance and holds every action. -/
+@[expose] public section
+
 namespace LungSpec.Mesh
 
 inductive Instancing where | spawnable | named deriving DecidableEq, Repr
@@ -274,4 +278,64 @@ theorem boot_pool {m : Mesh} {home p f : String} {b : Boot} (h : m.boot home (.p
         exact ⟨rfl, rfl, hc.2, pl, pr, rfl, hr, hc.1, rfl⟩
       · simp [hc] at h
 
+/-! ## Non-vacuity witnesses -/
+
+private def sampleBase : Profile :=
+  { id := "base", base := none, instancing := .spawnable, learnsToClass := false,
+    settings := { model := some "m-base", budget := some 100 } }
+
+private def sampleCoder : Profile :=
+  { id := "coder", base := some "base", instancing := .spawnable, learnsToClass := true,
+    settings := { tools := some ["read", "edit"] } }
+
+private def sampleSteward : Profile :=
+  { id := "steward", base := none, instancing := .named, learnsToClass := false,
+    settings := { tools := some ["plan"] } }
+
+private def sampleMesh : Mesh :=
+  { principal := "root"
+    profiles := [sampleCoder, sampleBase, sampleSteward]
+    instances := [⟨"root", "steward", .durable⟩, ⟨"w1", "coder", .ephemeral⟩]
+    pools := [⟨"coders", "coder"⟩, ⟨"stewards", "steward"⟩]
+    grants := [("w1", "read")] }
+
+/-- Non-vacuity: `deliver_any_to_any` and `deliver_inst` hypotheses hold on `sampleMesh`. -/
+example : sampleMesh.instance? "root" ≠ none ∧ sampleMesh.instance? "w1" ≠ none ∧
+    sampleMesh.deliver ⟨"root", .inst "w1", .ask, "hi"⟩ "w2" = some (sampleMesh, "w1") := by
+  simp [sampleMesh, Mesh.instance?, Mesh.deliver]
+
+/-- Non-vacuity: `deliver_pool` hypotheses hold for a spawnable pool and fresh id. -/
+example : (sampleMesh.deliver ⟨"root", .pool "coders", .commission, "go"⟩ "w2").isSome = true := by
+  decide
+
+/-- Non-vacuity: `named_never_spawned` hypotheses hold for a pool bound to a named profile. -/
+example : sampleMesh.pool? "stewards" = some ⟨"stewards", "steward"⟩ ∧
+    sampleMesh.profile? "steward" = some sampleSteward ∧
+    sampleSteward.instancing = .named ∧
+    sampleMesh.deliver ⟨"root", .pool "stewards", .commission, "go"⟩ "s2" = none := by
+  decide
+
+/-- Non-vacuity: `create_sound` hypotheses hold when the principal creates a named instance. -/
+example : (sampleMesh.create "root" "s2" "steward").isSome = true := by
+  decide
+
+/-- Non-vacuity: `learns_ephemeral` and `learns_durable_own` hypotheses hold. -/
+example : sampleMesh.learnsInto ⟨"w1", "coder", .ephemeral⟩ = [.profile "coder"] ∧
+    Scope.inst "root" ∈ sampleMesh.learnsInto ⟨"root", "steward", .durable⟩ := by
+  decide
+
+/-- Non-vacuity: `settings_own` hypotheses hold and overlay merges base fields. -/
+example : sampleMesh.profile? "coder" = some sampleCoder ∧
+    sampleCoder.settings.tools = some ["read", "edit"] ∧
+    (sampleMesh.settings "coder").tools = some ["read", "edit"] ∧
+    (sampleMesh.settings "coder").model = some "m-base" := by
+  decide
+
+/-- Non-vacuity: `boot_inst` and `boot_pool` hypotheses hold on `sampleMesh`. -/
+example : (sampleMesh.boot "/home" (.inst "root")).isOk = true ∧
+    (sampleMesh.boot "/home" (.pool "coders" "w2")).isOk = true := by
+  decide
+
 end LungSpec.Mesh
+
+end

@@ -1,10 +1,14 @@
-import LungSpec.Topology
+module
+
+public import LungSpec.Topology
 /-! # The actor core and runtime routing (docs/decisions/0001-direction.md)
 
 An actor is a pure `step : S → Event → S × List Effect`. It *requests* effects; the runtime
 performs them. A `send` effect names only the destination and payload: the sender is stamped
 by the runtime from the true origin, and delivery is gated by the channel rule.
 -/
+@[expose] public section
+
 namespace LungSpec
 
 /-- Why a turn stopped without an answer. Closed: every failure has exactly one kind
@@ -380,4 +384,70 @@ theorem llmComplete_bounded {S : Type} {cap : Nat} {w : World S} (hb : Bounded c
       · simp only [hba, ite_false]; exact hb.2 b
     · exact hb.2 b
 
+/-! ## Non-vacuity witnesses -/
+
+private def sampleWorld : World Unit where
+  state _ := ()
+  mail a := if a = 2 then [⟨3, .ref 1 10⟩] else []
+  sys _ := []
+  llm a := if a = 2 then some { context := [], final := false, delayMs := 0, epoch := 0 } else none
+  cancel _ := false
+
+private def fullWorld : World Unit where
+  state _ := ()
+  mail a := if a = 3 then [⟨2, .ref 1 10⟩] else []
+  sys _ := []
+  llm _ := none
+  cancel _ := false
+
+private def noopStep (_ : Unit) (_ : Event) : Unit × List Effect := ((), [])
+
+/-- Non-vacuity: `Sound skeleton sampleWorld` and `Bounded 2 sampleWorld` hold on a non-empty world. -/
+example : Sound skeleton sampleWorld ∧ Bounded 2 sampleWorld := by
+  refine ⟨fun a e he => ?_, fun a => ?_, fun a => ?_⟩
+  · simp only [sampleWorld] at he
+    split at he
+    · subst_vars; simp only [List.mem_singleton] at he; subst he; decide
+    · simp at he
+  · simp only [sampleWorld]; split <;> simp
+  · simp [sampleWorld]
+
+/-- Non-vacuity: `perform_refused` and `perform_refusal_notified` hypotheses hold (`4` cannot talk to `5` in `skeleton`). -/
+example : ¬ MayTalk skeleton 4 5 ∧ (sampleWorld.sys 4).length + 1 < 2 ∧
+    (perform skeleton 2 4 sampleWorld (.send 5 (.ref 2 5))).sys 4 =
+      [.refused 5 (.ref 2 5) .noChannel] := by
+  refine ⟨by decide, by simp [sampleWorld], ?_⟩
+  have h : ¬ MayTalk skeleton 4 5 := by decide
+  simp [perform, h, pushRefusal, sampleWorld, upd]
+
+/-- Non-vacuity: `perform_full` hypothesis holds (`fullWorld.mail 3` is at capacity `1`). -/
+example : ¬ (fullWorld.mail 3).length < 1 ∧
+    (perform skeleton 1 2 fullWorld (.send 3 (.ref 2 5))).mail = fullWorld.mail := by
+  refine ⟨by simp [fullWorld], ?_⟩
+  simp [perform, fullWorld, pushRefusal]
+
+/-- Non-vacuity: `perform_delivers` hypotheses hold (`2` and `3` are sibling stewards). -/
+example : MayTalk skeleton 2 3 ∧ (sampleWorld.mail 3).length < 2 ∧
+    (perform skeleton 2 2 sampleWorld (.send 3 (.ref 2 5))).mail 3 = [⟨2, .ref 2 5⟩] := by
+  refine ⟨by decide, by simp [sampleWorld], ?_⟩
+  have h : MayTalk skeleton 2 3 := by decide
+  simp [perform, h, sampleWorld, upd]
+
+/-- Non-vacuity: `runOne` and `llmComplete` preserve `Sound` and `Bounded` on `sampleWorld`. -/
+example : Sound skeleton (runOne noopStep skeleton 2 sampleWorld 2) ∧
+    Bounded 2 (llmComplete 2 sampleWorld 2 (.reply (.ref 9 4) 1)) := by
+  have hs : Sound skeleton sampleWorld := by
+    intro a e he
+    simp only [sampleWorld] at he
+    split at he
+    · subst_vars; simp only [List.mem_singleton] at he; subst he; decide
+    · simp at he
+  have hb : Bounded 2 sampleWorld := by
+    refine ⟨fun a => ?_, fun a => ?_⟩
+    · simp only [sampleWorld]; split <;> simp
+    · simp [sampleWorld]
+  exact ⟨runOne_sound noopStep hs 2, llmComplete_bounded hb 2 (.reply (.ref 9 4) 1)⟩
+
 end LungSpec
+
+end
