@@ -645,16 +645,19 @@ def stripLandedDeps (deps landed : List String) : List String :=
 /-- Encode a pool work-item body tagging `goal`, `initiative`, `item_id`, `title`, and `reply_to`. -/
 def encodePoolBody (wi : WakeInput) (itemUuid _slug : String) (title : String) (files deps : List String)
     (priority : Nat) (goalSlug initiativeSlug replyTo : String) (retryOf : Option String := none)
-    (landed : List String := []) (excludedHosts : List String := []) : Json :=
+    (landed : List String := []) (excludedHosts : List String := []) (priorFailure : Option String := none) : Json :=
   let projSlug := if wi.wake.steward.startsWith "steward:" then (wi.wake.steward.drop 8).toString else "lung"
   let filesJson : Json := if files.isEmpty then .str "discover" else .str (",".intercalate files)
   let activeDeps := stripLandedDeps deps landed
+  let intentText := match priorFailure with
+    | some pf => if pf.isEmpty then title else s!"{title} [PRIOR ATTEMPT FAILED ({pf}): diagnose and fix this exact failure; use memory_probe if available instead of repeating the same dead end]"
+    | none => title
   let base : List (String × Json) := [
     ("project", .str projSlug),
     ("project_id", .str wi.projectId),
     ("item_id", .str itemUuid),
     ("title", .str title),
-    ("intent", .str title),
+    ("intent", .str intentText),
     ("done_when", .str "implemented cleanly, zero warnings, Tier 1 green"),
     ("files", filesJson),
     ("keys", Json.arr (files.map fun f => Json.str s!"file:{f}").toArray),
@@ -669,7 +672,10 @@ def encodePoolBody (wi : WakeInput) (itemUuid _slug : String) (title : String) (
   let initF := if initiativeSlug == "" then [] else [("initiative", .str initiativeSlug)]
   let retryF := match retryOf with | some r => [("retry_of", .str r)] | none => []
   let excludedF := if excludedHosts.isEmpty then [] else [("excluded_hosts", Json.arr (excludedHosts.map Json.str).toArray)]
-  Json.mkObj (base ++ goalF ++ initF ++ retryF ++ excludedF)
+  let members := base ++ goalF ++ initF ++ retryF ++ excludedF
+  match priorFailure with
+  | some pf => if pf.isEmpty then Json.mkObj members else Json.mkObj (members ++ [("prior_failure", .str pf)])
+  | none => Json.mkObj members
 
 /-- Deterministic planning task queue id for an initiative (with generation suffix to avoid colliding with completed/archived planning tasks). -/
 def planTaskId (ini : InitiativeMeta) (existingCount : Nat) : String :=
@@ -909,7 +915,7 @@ def encodePlanPoolBody (wi : WakeInput) (ini : InitiativeMeta) (taskId replyTo :
     s!"FEATURE-FIRST PARALLEL DAG PLANNING for active initiative '{ini.slug}' (initiative_id={ini.initiativeId}, project_id={wi.projectId}, goal='{ini.goalSlug}': {ini.goalTitle}). " ++
     s!"Initiative title: {ini.title}. Summary: {ini.summary}. Next step: {ini.nextStep} ({ini.nextStepNote}). " ++
     s!"Act as a tech lead: select up to 2-3 DISJOINT-FILE unshipped end-to-end deliverables advancing the Goal and Key Results, and decompose them into a wide 6-10 item parallelizable vertical-slice DAG (keeping linear deps chains <= 2 deep so 5+ workers swarm disjoint modules in parallel and land features end-to-end). " ++
-    s!"Keep each individual worker slice focused (~150-300 lines), NEVER scatter waves across unrelated micro-polish or utility refactors while high-value deliverables remain open, and if all deliverables are landed or blocked externally write items=[] (idle is healthy). Write the typed JSON plan at '{planPath}' (DB-only plan wave: leave it in the worktree and call finish(done); do NOT run git commit or land-direct — the harness submits it directly to Postgres via public.lung_steward_submit_plan and attaches body.plan to the outcome) with schema " ++
+    s!"FIRST verify each open deliverable's exact done_when files against main and check external/vendor feasibility: emit items ONLY for unchecked done_when targets (never unrelated files), keep slices ~150-300 lines, and if satisfied or externally blocked write items=[] (idle is healthy). Write the typed JSON plan at '{planPath}' (DB-only plan wave: leave it in the worktree and call finish(done); do NOT run git commit or land-direct — the harness submits it directly to Postgres via public.lung_steward_submit_plan and attaches body.plan to the outcome) with schema " ++
     "{\"initiative_id\": \"<uuid>\", \"initiative_slug\": \"<slug>\", \"assessment\": {\"current_state\": \"<concise state>\", \"rationale\": \"<why this wave>\", \"priorities\": \"<what is prioritized>\", \"risks\": \"<key risks>\"}, \"items\": [{\"slug\": \"<slug>\", \"title\": \"<title>\", \"files\": [\"<path>\"], \"deps\": [\"<dep-slug>\"], \"priority\": 0, \"initiative_slug\": \"<optional-item-initiative-slug>\"}]} so lung-steward imports them into lung.items on wake."
   let doneWhen := s!"Typed JSON plan {planPath} written for DB-only submission for initiative {ini.slug} (no git commit or land-direct; harness submits to public.lung_steward_submit_plan), zero warnings, Tier 1 green"
   let base : List (String × Json) := [
@@ -1556,7 +1562,8 @@ def syncOutcomesAndHeal {m : Type → Type} [Monad m] (p : Ports m) (wi : WakeIn
                 let landedIds := (items.filterMap fun m => if m.status == "landed" then some m.entry.id else none) ++
                   (allLanded.map (·.id))
                 let excludedHosts := if r.host.isEmpty then [] else [r.host]
-                let body := encodePoolBody wi newItemId retrySlug itm.entry.title itm.entry.files itm.entry.deps itm.entry.priority itm.goalSlug itm.initiativeSlug wi.wake.steward (some r.id) landedIds excludedHosts
+                let priorFail := if r.what.isEmpty then r.kind else s!"{r.kind}: {r.what}"
+                let body := encodePoolBody wi newItemId retrySlug itm.entry.title itm.entry.files itm.entry.deps itm.entry.priority itm.goalSlug itm.initiativeSlug wi.wake.steward (some r.id) landedIds excludedHosts (some priorFail)
                 match ← p.sendPool wi.poolQueue retrySlug body.compress (mechanicalRetryDelaySec r.kind) with
                 | .error e => pure (.error (e.message, e.exit))
                 | .ok _ => syncOutcomesAndHeal p wi items allBlocked allLanded cursor rest (healed ++ [retrySlug])
@@ -3078,7 +3085,7 @@ theorem decode_encodePlanPoolBody (wi : WakeInput) (ini : InitiativeMeta) (taskI
               s!"FEATURE-FIRST PARALLEL DAG PLANNING for active initiative '{ini.slug}' (initiative_id={ini.initiativeId}, project_id={wi.projectId}, goal='{ini.goalSlug}': {ini.goalTitle}). " ++
               s!"Initiative title: {ini.title}. Summary: {ini.summary}. Next step: {ini.nextStep} ({ini.nextStepNote}). " ++
               s!"Act as a tech lead: select up to 2-3 DISJOINT-FILE unshipped end-to-end deliverables advancing the Goal and Key Results, and decompose them into a wide 6-10 item parallelizable vertical-slice DAG (keeping linear deps chains <= 2 deep so 5+ workers swarm disjoint modules in parallel and land features end-to-end). " ++
-              s!"Keep each individual worker slice focused (~150-300 lines), NEVER scatter waves across unrelated micro-polish or utility refactors while high-value deliverables remain open, and if all deliverables are landed or blocked externally write items=[] (idle is healthy). Write the typed JSON plan at '{planFilePath taskId}' (DB-only plan wave: leave it in the worktree and call finish(done); do NOT run git commit or land-direct — the harness submits it directly to Postgres via public.lung_steward_submit_plan and attaches body.plan to the outcome) with schema " ++
+              s!"FIRST verify each open deliverable's exact done_when files against main and check external/vendor feasibility: emit items ONLY for unchecked done_when targets (never unrelated files), keep slices ~150-300 lines, and if satisfied or externally blocked write items=[] (idle is healthy). Write the typed JSON plan at '{planFilePath taskId}' (DB-only plan wave: leave it in the worktree and call finish(done); do NOT run git commit or land-direct — the harness submits it directly to Postgres via public.lung_steward_submit_plan and attaches body.plan to the outcome) with schema " ++
               "{\"initiative_id\": \"<uuid>\", \"initiative_slug\": \"<slug>\", \"assessment\": {\"current_state\": \"<concise state>\", \"rationale\": \"<why this wave>\", \"priorities\": \"<what is prioritized>\", \"risks\": \"<key risks>\"}, \"items\": [{\"slug\": \"<slug>\", \"title\": \"<title>\", \"files\": [\"<path>\"], \"deps\": [\"<dep-slug>\"], \"priority\": 0, \"initiative_slug\": \"<optional-item-initiative-slug>\"}]} so lung-steward imports them into lung.items on wake."
           , doneWhen := s!"Typed JSON plan {planFilePath taskId} written for DB-only submission for initiative {ini.slug} (no git commit or land-direct; harness submits to public.lung_steward_submit_plan), zero warnings, Tier 1 green"
           , files := some (planFilePath taskId)
@@ -3095,7 +3102,7 @@ theorem decode_encodePlanPoolBody (wi : WakeInput) (ini : InitiativeMeta) (taskI
     s!"FEATURE-FIRST PARALLEL DAG PLANNING for active initiative '{ini.slug}' (initiative_id={ini.initiativeId}, project_id={wi.projectId}, goal='{ini.goalSlug}': {ini.goalTitle}). " ++
     s!"Initiative title: {ini.title}. Summary: {ini.summary}. Next step: {ini.nextStep} ({ini.nextStepNote}). " ++
     s!"Act as a tech lead: select up to 2-3 DISJOINT-FILE unshipped end-to-end deliverables advancing the Goal and Key Results, and decompose them into a wide 6-10 item parallelizable vertical-slice DAG (keeping linear deps chains <= 2 deep so 5+ workers swarm disjoint modules in parallel and land features end-to-end). " ++
-    s!"Keep each individual worker slice focused (~150-300 lines), NEVER scatter waves across unrelated micro-polish or utility refactors while high-value deliverables remain open, and if all deliverables are landed or blocked externally write items=[] (idle is healthy). Write the typed JSON plan at '{planPath}' (DB-only plan wave: leave it in the worktree and call finish(done); do NOT run git commit or land-direct — the harness submits it directly to Postgres via public.lung_steward_submit_plan and attaches body.plan to the outcome) with schema " ++
+    s!"FIRST verify each open deliverable's exact done_when files against main and check external/vendor feasibility: emit items ONLY for unchecked done_when targets (never unrelated files), keep slices ~150-300 lines, and if satisfied or externally blocked write items=[] (idle is healthy). Write the typed JSON plan at '{planPath}' (DB-only plan wave: leave it in the worktree and call finish(done); do NOT run git commit or land-direct — the harness submits it directly to Postgres via public.lung_steward_submit_plan and attaches body.plan to the outcome) with schema " ++
     "{\"initiative_id\": \"<uuid>\", \"initiative_slug\": \"<slug>\", \"assessment\": {\"current_state\": \"<concise state>\", \"rationale\": \"<why this wave>\", \"priorities\": \"<what is prioritized>\", \"risks\": \"<key risks>\"}, \"items\": [{\"slug\": \"<slug>\", \"title\": \"<title>\", \"files\": [\"<path>\"], \"deps\": [\"<dep-slug>\"], \"priority\": 0, \"initiative_slug\": \"<optional-item-initiative-slug>\"}]} so lung-steward imports them into lung.items on wake."
   let doneWhen := s!"Typed JSON plan {planPath} written for DB-only submission for initiative {ini.slug} (no git commit or land-direct; harness submits to public.lung_steward_submit_plan), zero warnings, Tier 1 green"
   let base : List (String × Json) := [

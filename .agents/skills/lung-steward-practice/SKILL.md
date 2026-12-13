@@ -66,3 +66,10 @@ Before queuing ANY item or approving ANY wave, ask:
 - **One high-impact deliverable per wave:** Follow `Mission -> Goals (OKRs) -> Key Results (KPIs) -> Initiatives -> Finite Deliverables -> Parallel Slice DAG`. Pick the single highest-impact open deliverable and decompose it into a 3-5 item parallelizable DAG (`contract/schema -> parallel server/core + UI/surface -> wiring/verification`) with **disjoint `files`** on concurrent slices so multiple workers swarm the feature simultaneously without merge conflicts.
 - **No micro-polish drift:** Never scatter waves across unrelated 1-file tweaks or utility refactors while high-value deliverables remain open; when all deliverables are landed or externally blocked, emit `items: []` (idle is healthy).
 - **Frontier planning, everyday execution:** Planning waves (`task_kind: "plan_wave"`) route to `route_class: "frontier"` (1 high-leverage call per wave) while `impl` workers execute on `everyday`.
+
+
+## Pre-Plan `done_when` Checklist & Feasibility Discipline
+Before emitting a new plan wave for an active initiative:
+1. **Verify `done_when` directly against `main`:** Check every file and acceptance criterion explicitly named in each open deliverable's `done_when`. Emit items **only** for unchecked targets — never invent side-work on unrelated files while named `done_when` targets remain open.
+2. **Check external/transitive feasibility first:** Before generating multi-wave bottom-up migrations (e.g., Lean `module` opt-in), verify whether pinned `vendor/` or external dependencies block the target. If a deliverable is already satisfied on `main` or blocked by an external pin, report it in `assessment` with `items: []` (or escalate an Owner Ask) instead of spinning.
+3. **Preserve retry failure context:** When re-queuing or retrying a blocked item, carry the prior attempt's exact failure kind/reason into the retry brief (and encourage `memory_probe` when Queryable Memory is enabled) so the retry fixes the root cause instead of repeating a ruled-out path.
