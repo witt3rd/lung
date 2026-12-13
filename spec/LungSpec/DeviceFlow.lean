@@ -1,4 +1,6 @@
-import VbmLlm.Wire
+module
+
+public import VbmLlm.Wire
 /-! # The GitHub device-flow replies, read from a parsed JSON value (lane E2: the second decoder on the pinned verified parser)
 
 `Lung.CopilotNet.login` asks GitHub for a device code, shows the user a code and a URL, then polls for the access token. It read both replies with `Lean.Json` and chose what to do with
@@ -12,6 +14,9 @@ string-keyed lookups and a match on the error text. Here the reading and the cho
 
 What is **not** proved: that the handler sends these two requests and sleeps the interval it is given; `impl/Lung/DeviceFlowCheck.lean` pins the functions against the `Lean.Json` code they replaced
 (error wording aside: a reply with a missing field now says "bad response" where `Lean.Json` named the property). -/
+
+@[expose] public section
+
 namespace LungSpec.DeviceFlow
 open LeanJson VbmLlm
 
@@ -74,4 +79,42 @@ theorem step_refused {v : Value} {e : String} (h : str? (get v "access_token") =
   simp only [step, h, he]
 theorem step_bad {v : Value} (h : str? (get v "access_token") = none) (he : str? (get v "error") = none) (i : Nat) : step v i = .error badReply := by simp [step, h, he]
 
+/-! ## Non-vacuity witnesses -/
+
+example : grant (.obj [("user_code", .str "ABCD"), ("verification_uri", .str "https://github.com")]) = .error badReply :=
+  grant_missing_device_code (by decide)
+
+example : grant (.obj [("device_code", .str "dc"), ("verification_uri", .str "https://github.com")]) = .error badReply :=
+  grant_missing_user_code (by decide)
+
+example : grant (.obj [("device_code", .str "dc"), ("user_code", .str "ABCD")]) = .error badReply :=
+  grant_missing_uri (by decide)
+
+example : grant (.obj [("device_code", .str "dc"), ("user_code", .str "ABCD"), ("verification_uri", .str "http://localhost")]) = .error untrustedUri :=
+  grant_untrusted_uri (d := "dc") (u := "ABCD") (r := "http://localhost") (by decide) (by decide) (by decide) (by simp)
+
+example : grant (.obj [("device_code", .str "dc"), ("user_code", .str "ABCD"), ("verification_uri", .str "https://github.com")]) =
+    .ok { deviceCode := "dc", userCode := "ABCD", uri := "https://github.com", interval := 5, expiresIn := 900 } :=
+  grant_defaults (d := "dc") (u := "ABCD") (r := "https://github.com") (by decide) (by decide) (by decide) (by simp) (by decide) (by decide)
+
+example : step (.obj [("access_token", .str "tok")]) 5 = .ok (.inl "tok") :=
+  step_token (by decide) 5
+
+example : step (.obj [("access_token", .str "tok"), ("error", .str "slow_down")]) 5 = .ok (.inl "tok") :=
+  step_token_first (e := "slow_down") (by decide) (by decide) 5
+
+example : step (.obj [("error", .str "authorization_pending")]) 5 = .ok (.inr 5) :=
+  step_pending (by decide) (by decide) 5
+
+example : step (.obj [("error", .str "slow_down")]) 5 = .ok (.inr 10) :=
+  step_slow_down (by decide) (by decide) 5
+
+example : step (.obj [("error", .str "expired_token")]) 5 = .error "device flow failed: expired_token" :=
+  step_refused (v := .obj [("error", .str "expired_token")]) (e := "expired_token") (by decide) (by decide) (by decide) (by decide) 5
+
+example : step (.obj []) 5 = .error badReply :=
+  step_bad (by decide) (by decide) 5
+
 end LungSpec.DeviceFlow
+
+end

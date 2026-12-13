@@ -1,9 +1,13 @@
-import Init
+module
+
 /-! # Judge: the model judges, the code decides
 Decision 0026: a Judge is a fast, cheap model asked one typed question, and a **truth table in `spec/`** turns its
 answer into the decision. `Thresholds` is the band in permille naturals (0 to 1000, never floats), `tri p` the band `p`
 falls in, `Judgment` what came back — `answer p`, or `failed`, an ERROR and never an answer — and `decide1`/`decide2`
 apply a total table and **fail closed**: a failed call gives `unjudged`, never a table row and never an accept. -/
+
+@[expose] public section
+
 namespace LungSpec
 namespace Judge
 /-- A verdict's band: `no` below, `yes` above, `unsettled` between. Ordered `no < unsettled < yes`. -/
@@ -95,5 +99,28 @@ theorem decide2_failed_left {a : Type} (t : Thresholds) (u : a) (table : Tri →
 /-- **FAIL CLOSED on the right**: a failed call on either side is `unjudged`, never a row. -/
 theorem decide2_failed_right {a : Type} (t : Thresholds) (u : a) (table : Tri → Tri → a) (j : Judgment) :
     decide2 t u table j .failed = u := by cases j <;> rfl
+
+/-! ## Non-vacuity witnesses -/
+
+example : Thresholds.default.WellFormed := Thresholds.default_wellFormed
+example : Thresholds.default.tri 700 = .yes := Thresholds.tri_yes Thresholds.default (by decide)
+example : Thresholds.default.tri 300 = .no := Thresholds.tri_no_of Thresholds.default (by decide) (by decide)
+example : Thresholds.default.tri 200 = .no := Thresholds.tri_no Thresholds.default Thresholds.default_wellFormed (by decide)
+example : Thresholds.default.tri 500 = .unsettled := Thresholds.tri_unsettled Thresholds.default (by decide) (by decide)
+example : (Thresholds.default.tri 500 = .yes ∧ Thresholds.default.tri 500 ≠ .unsettled ∧ Thresholds.default.tri 500 ≠ .no) ∨
+    (Thresholds.default.tri 500 = .unsettled ∧ Thresholds.default.tri 500 ≠ .yes ∧ Thresholds.default.tri 500 ≠ .no) ∨
+    (Thresholds.default.tri 500 = .no ∧ Thresholds.default.tri 500 ≠ .yes ∧ Thresholds.default.tri 500 ≠ .unsettled) :=
+  Thresholds.tri_exactly_one Thresholds.default 500
+example : (Thresholds.default.tri 200).rank ≤ (Thresholds.default.tri 800).rank :=
+  Thresholds.tri_mono Thresholds.default (by decide)
+example : decide1 Thresholds.default 0 Tri.rank .failed = 0 := decide1_failed Thresholds.default 0 Tri.rank
+example : decide1 Thresholds.default 0 Tri.rank (.answer 800) = 2 := by decide
+example : decide2 Thresholds.default 0 (fun a b => a.rank + b.rank) .failed (.answer 800) = 0 :=
+  decide2_failed_left Thresholds.default 0 (fun a b => a.rank + b.rank) (.answer 800)
+example : decide2 Thresholds.default 0 (fun a b => a.rank + b.rank) (.answer 800) .failed = 0 :=
+  decide2_failed_right Thresholds.default 0 (fun a b => a.rank + b.rank) (.answer 800)
+
 end Judge
 end LungSpec
+
+end
