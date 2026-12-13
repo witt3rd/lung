@@ -1,4 +1,3 @@
-import VbmLlm.OpenAI.Request
 import LungSpec.WireRequest
 /-! # The cache marker of a request: which history message carries it, and never a tail (`--cache` / `Route.cache`, decision 0002)
 
@@ -692,5 +691,42 @@ theorem route_witness :
     Route.ofValue (some "breakpoint") = some (Route.of .breakpoint) ∧ Route.members (Route.of .breakpoint) = [(var, "breakpoint")] ∧
     Route.ofValue none = some Route.none ∧ Route.members Route.none = [] ∧ Route.ofValue (some "on") = Option.none :=
   ⟨route_breakpoint, rfl, route_absent, rfl, route_other⟩
+
+
+/-- **Non-vacuity witnesses for `verdict_ok`, `verdict_iff`, and `word_inj`**: valid settings yield `none`, invalid values yield `some`, and `Setting.word` is injective. -/
+example : verdict none = none := verdict_ok none (Or.inl rfl)
+example : verdict (some "") = none := verdict_ok (some "") (Or.inr (Or.inl rfl))
+example : verdict (some "breakpoint") = none := verdict_ok (some "breakpoint") (Or.inr (Or.inr rfl))
+example : (verdict (some "on")).isSome = true := (verdict_iff (some "on")).2 (by decide)
+example : Setting.breakpoint.word = Setting.breakpoint.word → Setting.breakpoint = Setting.breakpoint := word_inj
+
+/-- **Non-vacuity witness for `route_exports`**. -/
+example : ofVar (some "breakpoint") = some (some .breakpoint) :=
+  route_exports .breakpoint "breakpoint" (by simp [Route.members, Setting.word])
+
+/-- **Non-vacuity witnesses for `lastMarkable_*`**: `lastMarkable` finds index `1` on `[message sys, message usr, message asst]`, `none` on `[message asst]`, and no later message is markable. -/
+example : ∃ m, [message sys, message usr, message asst][1]? = some m ∧ markable m = true :=
+  lastMarkable_some_markable [message sys, message usr, message asst] 1 rfl
+example : ∀ m, [message sys, message usr, message asst][2]? = some m → markable m = false :=
+  lastMarkable_no_later [message sys, message usr, message asst] 1 2 rfl (by decide)
+example : ∀ m ∈ [message asst], markable m = false :=
+  lastMarkable_none_spec [message asst] rfl
+
+/-- **Non-vacuity witnesses for `markIndex_lt_length` and `marked_is_history`**. -/
+example : 1 < ([sys, usr, asst] : List Stored.Msg).length :=
+  markIndex_lt_length [sys, usr, asst] 1 rfl
+example : usr ∈ ([sys, usr, asst] : List Stored.Msg) :=
+  marked_is_history [sys, usr, asst] 1 usr rfl rfl
+
+/-- **Non-vacuity witnesses for `messageAt_marked` and `messageAt_plain`**. -/
+example : encodeMessageAt (message usr) = encodeMessageMarked (message usr) :=
+  messageAt_marked (message usr) rfl
+example : encodeMessageAt (message asst) = encodeMessage (message asst) :=
+  messageAt_plain (message asst) rfl
+
+/-- **Non-vacuity witness for `marked_content`**. -/
+example : content (encodeMessageMarked (message usr)) = markedContent "hi" ∧
+    markedText? (content (encodeMessageMarked (message usr))) = some "hi" :=
+  marked_content (message usr) "hi" rfl
 
 end LungSpec.CacheMark

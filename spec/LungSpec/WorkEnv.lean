@@ -1,4 +1,3 @@
-import LungSpec.CacheMark
 /-! # WorkEnv: the environment a pool worker's agent is launched with (decision 0043, slice 2)
 
 TODAY `pool/claim` builds the agent's environment in shell: `aenv=(...)` right after the comment "TWO environments (S1 finding)", then the `LUNG_MODEL` after the worker branch, then the
@@ -788,5 +787,45 @@ theorem allowance_distinct_witness :
                        tid := "t", mesh := "m", scratch := "s", orchestrated := true }
     resolve (agentEnv i) "LUNG_ALLOWANCE_USD" = some "2" ∧ resolve (agentEnv i) "LUNG_FUSE_USD" = some "25" := by
   refine ⟨allowance_distinct_from_fuse _ (by decide) rfl, by decide⟩
+
+
+/-- **Non-vacuity witnesses for `keyPattern_of` and `keyPattern_chars`**. -/
+example : keyPattern (String.ofList (lungPrefix ++ ['M', 'O', 'D', 'E', 'L'])) = true :=
+  keyPattern_of ['M', 'O', 'D', 'E', 'L'] (by decide) (by decide)
+example : keyPattern "LUNG_MODEL" = true :=
+  keyPattern_chars "LUNG_MODEL" rfl (by decide) (by decide)
+
+/-- **Non-vacuity witnesses for `admitted_pattern`, `admitted_not_task`, and `mem_agentEnvOf`**. -/
+example : keyPattern "LUNG_REASONING" = true := admitted_pattern (k := "LUNG_REASONING") rfl
+example : startsWith taskPrefix "LUNG_REASONING" = false := admitted_not_task (k := "LUNG_REASONING") rfl
+example : admitted "LUNG_REASONING" = true :=
+  mem_agentEnvOf (p := { model := "m", callsPerHour := 1, verifyRounds := 1, agentEnv := [("LUNG_REASONING", "x")] })
+    (kv := ("LUNG_REASONING", "x")) (by decide)
+
+/-- **Non-vacuity witnesses for `lastOf_mem`, `lastOf_base_chain`, `lastOf_append_of_none`, and `lastOf_cons_of_none`**. -/
+example : ("LUNG_MODEL", "b") ∈ [("LUNG_MODEL", "a"), ("LUNG_MODEL", "b")] ∧ ("LUNG_MODEL", "b").1 = "LUNG_MODEL" :=
+  lastOf_mem [("LUNG_MODEL", "a"), ("LUNG_MODEL", "b")] "LUNG_MODEL" ("LUNG_MODEL", "b") rfl
+example : lastOf (base (witnessInput false none) ++ []) "LUNG_MODEL" = some ("LUNG_MODEL", "m") :=
+  lastOf_base_chain (witnessInput false none) [] rfl
+example : lastOf ([("LUNG_MODEL", "a")] ++ [("LUNG_POOL", "pool")]) "LUNG_MODEL" = lastOf [("LUNG_MODEL", "a")] "LUNG_MODEL" :=
+  lastOf_append_of_none [("LUNG_MODEL", "a")] [("LUNG_POOL", "pool")] "LUNG_MODEL" rfl
+example : lastOf (("LUNG_MODEL", "a") :: [("LUNG_POOL", "pool")]) "LUNG_MODEL" = some ("LUNG_MODEL", "a") :=
+  lastOf_cons_of_none ("LUNG_MODEL", "a") [("LUNG_POOL", "pool")] "LUNG_MODEL" rfl rfl
+
+/-- **Non-vacuity witnesses for `routeMembers_not_task`, `fuseMembers_not_task`, and `oauth_not_task`**. -/
+example : startsWith taskPrefix "LUNG_MODEL" = false :=
+  routeMembers_not_task ⟨"r", none, none⟩ ("LUNG_MODEL", "r") (by decide)
+example : startsWith taskPrefix "LUNG_FUSE_USD" = false :=
+  fuseMembers_not_task (witnessInput true none) ("LUNG_FUSE_USD", "") (by decide)
+example : startsWith taskPrefix oauthKey = false :=
+  oauth_not_task { model := "m", callsPerHour := 1, verifyRounds := 1, oauthDir := some "/o" } (oauthKey, "/o") (by decide)
+
+/-- **Non-vacuity witnesses for `oauth_present` and `agentEnv_no_oauth`**. -/
+example : (oauthKey, "/o") ∈ agentEnv (oauthInput (some "/o")) :=
+  oauth_present (oauthInput (some "/o")) "/o" rfl (by decide)
+example : agentEnv (oauthInput none) = agentEnvCore (oauthInput none) :=
+  agentEnv_no_oauth (oauthInput none) (Or.inl rfl)
+example : agentEnv (oauthInput (some "")) = agentEnvCore (oauthInput (some "")) :=
+  agentEnv_no_oauth (oauthInput (some "")) (Or.inr rfl)
 
 end LungSpec.WorkEnv
