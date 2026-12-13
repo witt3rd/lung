@@ -75,37 +75,42 @@ private def entryFieldStr (j : Json) (k : String) : Option String :=
   | .ok (.str s) => if s != "" then some s else none
   | _ => none
 
-/-- Classify a journal record `(kind, json)` as either a compaction boundary (`Sum.inl ()`),
-    a primary conversational turn (`Sum.inr (role, content)`), or non-turn metadata (`none`). -/
-def classifyRecord (kind : String) (j : Json) : Option (Unit ⊕ (String × String)) :=
+/-- Typed classification of a journal record for epoch splitting. -/
+inductive ClassifiedEntry where
+  | boundary
+  | turn (role content : String)
+  deriving DecidableEq, Repr
+
+/-- Classify a journal record `(kind, json)` as a compaction boundary, primary turn, or non-turn metadata. -/
+def classifyRecord (kind : String) (j : Json) : Option ClassifiedEntry :=
   let k := if kind != "" then kind
            else (entryFieldStr j "k").getD ((entryFieldStr j "kind").getD ((entryFieldStr j "type").getD ""))
   if k == "handoff" || k == "compact" || k == "compaction" then
-    some (.inl ())
+    some .boundary
   else if k == "user" || k == "deliver" || k == "commission" then
-    (entryFieldStr j "text").orElse (fun _ => entryFieldStr j "content") |>.map fun txt => .inr ("user", txt)
+    (entryFieldStr j "text").orElse (fun _ => entryFieldStr j "content") |>.map (.turn "user")
   else if k == "assistant" || k == "reply" || k == "say" then
-    (entryFieldStr j "text").orElse (fun _ => entryFieldStr j "content") |>.map fun txt => .inr ("assistant", txt)
+    (entryFieldStr j "text").orElse (fun _ => entryFieldStr j "content") |>.map (.turn "assistant")
   else if k == "tool" || k == "tool_result" then
-    (entryFieldStr j "text").orElse (fun _ => entryFieldStr j "content") |>.map fun txt => .inr ("tool", txt)
+    (entryFieldStr j "text").orElse (fun _ => entryFieldStr j "content") |>.map (.turn "tool")
   else
     none
 
 /-- Pure structural epoch splitter over classified items:
-    splits on `Sum.inl ()` compaction boundaries and numbers turns within each epoch starting at 0. -/
-def splitClassifiedEpochs (items : List (Unit ⊕ (String × String))) : List (Nat × List EpochTurn) :=
-  let rec go (rest : List (Unit ⊕ (String × String))) (seq : Nat) (curRev : List EpochTurn) (accRev : List (Nat × List EpochTurn)) :
+    splits on `.boundary` compaction entries and numbers turns within each epoch starting at 0. -/
+def splitClassifiedEpochs (items : List ClassifiedEntry) : List (Nat × List EpochTurn) :=
+  let rec go (rest : List ClassifiedEntry) (seq : Nat) (curRev : List EpochTurn) (accRev : List (Nat × List EpochTurn)) :
       List (Nat × List EpochTurn) :=
     match rest with
     | [] =>
       let finalAcc := if curRev.isEmpty then accRev else (seq, curRev.reverse) :: accRev
       finalAcc.reverse
-    | .inl () :: tl =>
+    | .boundary :: tl =>
       if curRev.isEmpty then
         go tl seq [] accRev
       else
         go tl (seq + 1) [] ((seq, curRev.reverse) :: accRev)
-    | .inr (role, content) :: tl =>
+    | .turn role content :: tl =>
       let t : EpochTurn := { role := role, content := content, turnIndex := curRev.length }
       go tl seq (t :: curRev) accRev
   go items 0 [] []
@@ -116,7 +121,7 @@ def epochsOfJournal (es : List LungSpec.Entry) : List (Nat × List EpochTurn) :=
     | .record k body =>
       match Json.parse body with
       | .ok j => classifyRecord k j
-      | .error _ => if k == "handoff" || k == "compact" || k == "compaction" then some (.inl ()) else none
+      | .error _ => if k == "handoff" || k == "compact" || k == "compaction" then some .boundary else none
     | _ => none
   splitClassifiedEpochs items
 
@@ -431,13 +436,13 @@ theorem ambientProbeBank_commission (w : Option Wiring) (msg : String) : ambient
 /-! ## Non-vacuity witnesses (`decide +kernel`) -/
 
 example :
-    splitClassifiedEpochs [.inr ("user", "hi"), .inr ("assistant", "hello")]
+    splitClassifiedEpochs [.turn "user" "hi", .turn "assistant" "hello"]
       = [(0, [{ role := "user", content := "hi", turnIndex := 0 },
               { role := "assistant", content := "hello", turnIndex := 1 }])] := by
   decide +kernel
 
 example :
-    splitClassifiedEpochs [.inr ("user", "a"), .inl (), .inr ("user", "b")]
+    splitClassifiedEpochs [.turn "user" "a", .boundary, .turn "user" "b"]
       = [(0, [{ role := "user", content := "a", turnIndex := 0 }]),
          (1, [{ role := "user", content := "b", turnIndex := 0 }])] := by
   decide +kernel
