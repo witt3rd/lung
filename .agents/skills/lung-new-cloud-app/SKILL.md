@@ -17,9 +17,9 @@ Lung is a **port-first application framework** (Decision `0007`, Decision `0083`
 
 ---
 
-## The 9 Cloud Ports (Vendor-Neutral Contract)
+## The 10 Cloud Ports (Vendor-Neutral Contract)
 
-Every Lung cloud app maps these 9 ports onto its chosen cloud stack:
+Every Lung cloud app maps these 10 ports onto its chosen cloud stack:
 
 | # | Port | Contract / Requirement | Preferred Stack (`references/stack-cloudflare-supabase.md`) | Azure Stack (`references/stack-azure.md`) |
 |---|---|---|---|---|
@@ -32,6 +32,7 @@ Every Lung cloud app maps these 9 ports onto its chosen cloud stack:
 | 7 | **Credential Broker** | Mints short-lived GitHub App installation tokens + per-task LLM keys + OLAP creds | Cloudflare Worker (`<app>-broker.<domain>`) | Azure Container Apps (`<app>-broker.<domain>`) |
 | 8 | **Autonomous Workers** | `linux/amd64` container running pinned `lung-*` binaries (`vX.Y.Z`), polling `pgmq` | Cloudflare Containers (`<app>-worker.<domain>`) | Azure Container Apps Jobs / Replica (`JailMode.container`) |
 | 9 | **Voice / Realtime** *(optional)* | LiveKit WebRTC/SIP media + voice agent (Decision `0087`) | **GCP** Compute Engine / GKE *(reuses the GCP account already needed for Google OAuth — eliminates a separate VPS vendor)* | Azure Container Apps / AKS |
+| 10 | **Shared Memory** *(Prospecta v2.0+)* | Shared agent memory & Queryable Memory (`/ghost-probe`, `/retain`, `/docs/*`) backed by the app's Postgres (`prospecta` schema, migrations `0001`–`0026`) | Cloudflare Container (`<app>-memory.<domain>`, `basic` instance, `ubuntu:24.04` + `prospecta-serve`) | Azure Container Apps (`prospecta-serve`) |
 
 ---
 
