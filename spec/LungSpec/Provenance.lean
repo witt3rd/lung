@@ -1,4 +1,3 @@
-import LungSpec.Rebuild
 import LungSpec.InterpPlan
 /-! # Provenance: who wrote an inbox item, through which channel, and what it is (decision 0016 section 2, D2; slice S1)
 
@@ -601,5 +600,23 @@ theorem witness_reading_and_legacy :
           admitsE_legacy [("a", "hello")] (by intro it hit; simp at hit; subst hit; exact hb) []⟩
   rw [bare_is_legacy "i-1" "hello" hb]
   rfl
+
+/-- Non-vacuity: `owner_only_from_stamp` (stamp branch), `owner_item_iff`, and `admitsE` intake properties (`admitIdsE_fresh`, `admitIdsE_listed`, `admitsE_idempotent`). -/
+example :
+    ((readE "i-1" (encode wStamped)).item.channel = .owner ∧
+      (∃ e, decode (encode wStamped) = some e ∧ e.prov.channel = .owner ∧ e.prov.kind.isLevel = false)) ∧
+    ((toItem "i-1" wOwnerSteer).channel = .owner ↔ wOwnerSteer.channel = .owner ∧ wOwnerSteer.kind.isLevel = false) ∧
+    admitIdsE ["seen-1"] [("seen-1", "a"), ("new-1", "b")] = ["new-1"] ∧
+    ("new-1" ∉ (["seen-1"] : List String) ∧ "new-1" ∈ ([("seen-1", "a"), ("new-1", "b")].map (·.1))) ∧
+    admitsE (admitIdsE ["seen-1"] [("seen-1", "a"), ("new-1", "b")] ++ ["seen-1"]) [("seen-1", "a"), ("new-1", "b")] = [] := by
+  have hwf : wStamped.Wf := by decide
+  have hch : (readE "i-1" (encode wStamped)).item.channel = .owner := by
+    rw [readE_encode "i-1" wStamped hwf]; rfl
+  refine ⟨⟨hch, ⟨wStamped, decode_encode wStamped hwf, rfl, rfl⟩⟩,
+          owner_item_iff "i-1" wOwnerSteer,
+          by decide,
+          ⟨admitIdsE_fresh ["seen-1"] [("seen-1", "a"), ("new-1", "b")] "new-1" (by decide),
+           admitIdsE_listed ["seen-1"] [("seen-1", "a"), ("new-1", "b")] "new-1" (by decide)⟩,
+          admitsE_idempotent ["seen-1"] [("seen-1", "a"), ("new-1", "b")]⟩
 
 end LungSpec.Provenance

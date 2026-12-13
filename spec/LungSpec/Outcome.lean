@@ -1,8 +1,6 @@
 import LungSpec.PathGuard
-import LeanJson.Compat
 import LungSpec.Stored
 import LungSpec.Codec
-import VbmWork
 import VbmWorkProofs.Outcome
 /-! # The typed outcome: how a run ends (docs/decisions/0020-typed-outcomes.md)
 
@@ -827,7 +825,91 @@ theorem witness_plain_reply : noCall [] = true ∧
 
 /-! ## Concrete non-vacuity witnesses (`I27-D4`) -/
 
+private def wDone : Outcome := .done [⟨"c1", "s1"⟩]
+private def wAssump : Outcome := .doneWithAssumptions ["a1"] [⟨"c1", "s1"⟩]
+private def wBlockedModel : Outcome := .blocked .missingInput "no input" []
+private def wBlockedHarness : Outcome := .blocked .budget "spent" []
+private def wClarify : Outcome := .needsClarification "q?" "d" []
+
 example : Evidence.ofJson (VbmWork.Citation.toJson ⟨"c1", "s1"⟩) = some ⟨"c1", "s1"⟩ := by decide +kernel
-example : (VbmWork.Outcome.done [⟨"c1", "s1"⟩]).evidence = [⟨"c1", "s1"⟩] := by decide +kernel
+example : wDone.evidence = [⟨"c1", "s1"⟩] := by decide +kernel
+
+/-- Non-vacuity for `decodeBody_tag`, `decodeRaw_tag`, `decodeBody_kind`, `decodeRaw_kind`,
+`decode_ok`, `parse_ok`, `parse_byModel`, `decode_toJson`, `toJson_get`, `evidenceOf_of`,
+`getS_of`, `getL_of`, and `decodeRaw_of`. -/
+example :
+    decodeBody wDone.toJson wDone.evidence .done = some wDone ∧
+    wDone.tag = .done ∧
+    decodeRaw wDone.toJson = some wDone ∧
+    getS wDone.toJson "outcome" = some wDone.tag.name ∧
+    decodeBody wBlockedModel.toJson [] .blocked = some wBlockedModel ∧
+    getS wBlockedModel.toJson "kind" = some Kind.missingInput.name ∧
+    decode wBlockedHarness.toJson = some wBlockedHarness ∧
+    wBlockedHarness.ok = true ∧
+    parse wBlockedModel.toJson = some wBlockedModel ∧
+    Kind.missingInput.byModel = true ∧
+    wBlockedModel.ok = true ∧
+    decode wDone.toJson = some wDone ∧
+    wAssump.toJson.getObjVal? "outcome" = .ok (Json.str "done_with_assumptions") ∧
+    evidenceOf wDone.toJson = some wDone.evidence ∧
+    getL wAssump.toJson "assumptions" = some [Json.str "a1"] ∧
+    decodeRaw wClarify.toJson = decodeBody wClarify.toJson [] .needsClarification := by
+  have hd : decodeRaw wDone.toJson = some wDone := decodeRaw_toJson wDone
+  have hbm : decodeRaw wBlockedModel.toJson = some wBlockedModel := decodeRaw_toJson wBlockedModel
+  have hbh : decode wBlockedHarness.toJson = some wBlockedHarness := decode_toJson (by decide)
+  have hpm : parse wBlockedModel.toJson = some wBlockedModel := by
+    simp [parse, hbm]; decide
+  have hdt : decode wDone.toJson = some wDone := decode_toJson (by decide)
+  have hbd : decodeBody wDone.toJson wDone.evidence .done = some wDone := by
+    have h1 := decodeRaw_of (t := .done) (evidenceOf_toJson wDone) (getS_of (toJson_get wDone (k := "outcome") (v := "done") (by simp [Outcome.fields, wDone])))
+    rw [← h1]; exact hd
+  have hbb : decodeBody wBlockedModel.toJson [] .blocked = some wBlockedModel := by
+    have h1 := decodeRaw_of (t := .blocked) (evidenceOf_toJson wBlockedModel) (getS_of (toJson_get wBlockedModel (k := "outcome") (v := "blocked") (by simp [Outcome.fields, wBlockedModel])))
+    simpa [wBlockedModel, Outcome.evidence, VbmWork.Outcome.citations] using h1.symm.trans hbm
+  exact ⟨hbd, decodeBody_tag hbd, hd, decodeRaw_tag hd, hbb, decodeRaw_kind hbm, hbh, decode_ok hbh,
+    hpm, parse_byModel hpm, parse_ok hpm, hdt,
+    toJson_get wAssump (k := "outcome") (v := "done_with_assumptions") (by simp [Outcome.fields, wAssump]),
+    evidenceOf_of (toJson_get wDone (k := "evidence") (v := evJson wDone.evidence) (by simp [Outcome.fields, wDone, Outcome.evidence, VbmWork.Outcome.citations])),
+    getL_of (toJson_get wAssump (k := "assumptions") (v := Json.arr #[Json.str "a1"]) (by simp [Outcome.fields, wAssump])),
+    decodeRaw_of (t := .needsClarification) (evidenceOf_toJson wClarify) (getS_of (toJson_get wClarify (k := "outcome") (v := "needs_clarification") (by simp [Outcome.fields, wClarify])))⟩
+
+/-- Non-vacuity for `finishOf_ok`, `finishOf_byModel`, `ofReport_finish`, `ofReport_nofinish`,
+`valid_finish_ends`, and `outcomeOf_record` (parameterized by the opaque `Json.parse` / `finishOf` boundary). -/
+example (hfDone : finishOf (#["fin"].getD 0 "") = some wDone)
+    (hfBlocked : finishOf "fin-blocked" = some wBlockedModel)
+    (hfNone : finishOf (#["plain"].getD 0 "") = none)
+    (hp : Json.parse wDone.toJson.compress = .ok wDone.toJson) :
+    wDone.ok = true ∧
+    Kind.missingInput.byModel = true ∧
+    ofReport #["fin"] false (.ref 0 1) = wDone ∧
+    ofReport #["plain"] false (.ref 0 1) = .blocked .noFinish (lastWords false "plain") [] ∧
+    (ofReport #["fin"] true (.ref 0 1) = .done [⟨"c1", "s1"⟩] ∧
+      ofReport #["fin"] false (.ref 0 1) = .done [⟨"c1", "s1"⟩] ∧
+      reminderDecision true .none { own := true, noCall := false } = none) ∧
+    outcomeOf [record wDone] = some wDone :=
+  ⟨finishOf_ok hfDone,
+   finishOf_byModel hfBlocked,
+   ofReport_finish hfDone,
+   ofReport_nofinish hfNone,
+   valid_finish_ends #["fin"] 0 1 [⟨"c1", "s1"⟩] hfDone true .none,
+   outcomeOf_record wDone (by decide) hp []⟩
+
+/-- Non-vacuity for `writeStopOutcome_some` and `writeStopOutcome_none`. -/
+example (err : String) (hs : writeStopOutcome ["ro/a.txt"] "" (some err) [] =
+      some (.blocked .readOnlyPath (Refusal.writeStopReason ++ " Paths: ro/a.txt") [])) :
+    Feasibility.writeBlock ["ro/a.txt"] "" (some err) [] ≠ [] ∧
+    (Outcome.blocked .readOnlyPath (Refusal.writeStopReason ++ " Paths: ro/a.txt") []).ok = true ∧
+    Feasibility.writeBlock ["ro/a.txt"] "" none [] = [] ∧
+    writeStopOutcome ["ro/a.txt"] "" none [] = none :=
+  ⟨(writeStopOutcome_some hs).1, (writeStopOutcome_some hs).2.1, rfl, writeStopOutcome_none rfl⟩
+
+/-- Non-vacuity for `remind_at_most_once`, `reminderDecision_some`, and `reminderDecision_none`. -/
+example :
+    (.none : Reminders) = .none ∧
+    ((.one : Reminders) = Reminders.none.give ∧ noFinishStep true .none = .remind) ∧
+    (EndFacts.plain { own := true, noCall := true } = false ∨ noFinishStep true .one = .endRun) :=
+  ⟨remind_at_most_once .none rfl,
+   reminderDecision_some (rfl : reminderDecision true .none { own := true, noCall := true } = some .one),
+   reminderDecision_none (rfl : reminderDecision true .one { own := true, noCall := true } = none)⟩
 
 end LungSpec.Outcome
