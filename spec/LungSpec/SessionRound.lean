@@ -827,4 +827,103 @@ theorem plain_roundOutcome (hp : Session.endReads (VbmWork.Outcome.done [])) (ho
     exact LungSpec.Outcome.decode_toJson hok
   exact roundOutcomeOf_snoc_round [] _ _ h
 
+/-- Concrete non-vacuity: `endReportR_round_entry` and `round_end_not_run_end` on concrete inputs. -/
+theorem witness_endReportR_round_entry :
+    (some (Session.roundRecord (Outcome.ofReport #[] false (.failure .provider))),
+      Outcome.render (Outcome.ofReport #[] false (.failure .provider))) ∈ endReportR true true #[] false (.failure .provider) none ∧
+    Session.runEnded ([] ++ [Session.roundRecord (.done [])]) = false ∧
+    Session.phase ([] ++ [Session.roundRecord (.done [])]) = Session.Phase.roundEnded :=
+  ⟨by simp [endReportR, Outcome.finalize], round_end_not_run_end [] (.done []) rfl⟩
+
+/-- Concrete non-vacuity: `endReportE_other` on a final call (`plainReply_final`). -/
+theorem witness_endReportE_other :
+    plainReply #[] true (.ref 0 0) = false ∧
+    endReportE true true true #[] true (.ref 0 0) none = endReportR true true #[] true (.ref 0 0) none :=
+  ⟨rfl, endReportE_other true true #[] true (.ref 0 0) none rfl⟩
+
+/-- Concrete non-vacuity: `resume_unchanged` on `witnessTurn` (phase `.idle` ≠ `.done`), and `resume_agent_wf` / `resume_inv` on `agentInit Session.witnessProfile`. -/
+theorem witness_resume_unchanged_and_wf :
+    resume witnessTurn = witnessTurn ∧
+    (resume { agent := { agentInit Session.witnessProfile with phase := .done } }).agent.Wf ∧
+    Turn.Inv Session.witnessProfile (resume { agent := { agentInit Session.witnessProfile with phase := .done } }) := by
+  let t : Turn := { agent := { agentInit Session.witnessProfile with phase := .done } }
+  have hwf : t.agent.Wf :=
+    ⟨by simp [t, agentInit, Agent.init, Agent.paceBounded, maxAttempts],
+     fun hp => by simp [t] at hp, fun hp => by simp [t] at hp,
+     fun hp => by simp [t] at hp, fun hp => by simp [t] at hp,
+     fun b hb => by simp [t, agentInit, Agent.init, Agent.later] at hb⟩
+  have hspent : t.agent.spent ≤ Session.witnessProfile.limits.spendCap := by
+    simp [t, agentInit, Agent.init, Agent.spent, Session.witnessProfile]
+  have hinv : Turn.Inv Session.witnessProfile t :=
+    ⟨⟨hwf, hspent⟩, fun _ => ⟨rfl, rfl⟩, fun hh => by simp [t] at hh, fun hh => by simp [t] at hh⟩
+  exact ⟨resume_unchanged (by simp [witnessTurn]; decide), resume_agent_wf hwf, resume_inv Session.witnessProfile hinv⟩
+
+/-- Concrete non-vacuity: `continueQueue_recorded`, `continueQueue_input`, `proceed_req`, and `deliver_request_extends`. -/
+theorem witness_continueQueue_and_proceed :
+    continueQueue [continueId 7 42] 250 (continueId 7 42) 0 3 = [] ∧
+    (∀ x ∈ continueQueue [] 250 (continueId 7 42) 0 3, Session.inputEvent x.1) ∧
+    witnessTurn.agent.proceed.1.req.context = witnessTurn.agent.fit.ctx ∧
+    (witnessTurn.agent.ctx <+: (agentStep (fun _ => false) witnessTurn.agent (.deliver ⟨1, .ref 4 3⟩)).1.req.context ∨
+      witnessTurn.agent.epoch < (agentStep (fun _ => false) witnessTurn.agent (.deliver ⟨1, .ref 4 3⟩)).1.req.epoch) :=
+  ⟨continueQueue_recorded [continueId 7 42] 250 (continueId 7 42) 0 3 (by simp),
+   continueQueue_input [] 250 (continueId 7 42) 0 3 (by simp),
+   (proceed_req witnessTurn.agent (by decide)).1,
+   deliver_request_extends witnessTurn ⟨1, .ref 4 3⟩ rfl (by decide) (by decide)⟩
+
+/-- Concrete non-vacuity: `closeVerdict_bad`, `closeRecord_none`, `closeExit_refused`, and `closeOut_exit_refused` (no hypotheses). -/
+theorem witness_close_refused :
+    closeVerdict roundLog none = .badOutcome ∧
+    closeRecord roundLog none = none ∧
+    closeExit .noRoundEnd = 1 ∧
+    (closeOut "j" roundLog none).exit = 1 :=
+  ⟨closeVerdict_bad roundLog none (by rfl) rfl,
+   by simp [closeRecord, closeVerdict_bad roundLog none (by rfl) rfl],
+   closeExit_refused .noRoundEnd (fun o h => by cases h),
+   closeOut_exit_refused "j" roundLog none .badOutcome (closeVerdict_bad roundLog none (by rfl) rfl) (fun o h => by cases h)⟩
+
+/-- Concrete non-vacuity: `closeVerdict_closed`, `closeVerdict_noRound`, `closeVerdict_ended`, `close_closes`, `closeRecord_eq`, and `closeOut_exit_closed` (under `Session.endReads`). -/
+theorem witness_close_valid (hp : Session.endReads (VbmWork.Outcome.done [])) :
+    closeVerdict roundLog (some (VbmWork.Outcome.done []).toJson.compress) = .closed (.done []) ∧
+    closeVerdict [] (some (VbmWork.Outcome.done []).toJson.compress) = .noRoundEnd ∧
+    closeVerdict [LungSpec.Outcome.record (.done [])] none = .alreadyEnded (.done []) ∧
+    Session.phase (roundLog ++ [LungSpec.Outcome.record (.done [])]) = Session.Phase.runEnded ∧
+    closeRecord roundLog (some (VbmWork.Outcome.done []).toJson.compress) = some (LungSpec.Outcome.record (.done [])) ∧
+    (closeOut "j" roundLog (some (VbmWork.Outcome.done []).toJson.compress)).exit = 0 := by
+  have hj : (some (VbmWork.Outcome.done []).toJson.compress).bind
+      (fun j => (LeanJson.Compat.Json.parse j).toOption.bind Outcome.decode) = some (.done []) := by
+    simp only [Option.bind_some, Session.endReads] at hp ⊢
+    rw [hp]
+    exact Outcome.decode_toJson rfl
+  have he : Outcome.outcomeOf [LungSpec.Outcome.record (.done [])] = some (.done []) :=
+    Outcome.outcomeOf_record (.done []) rfl hp []
+  have hcv := closeVerdict_closed roundLog (some (VbmWork.Outcome.done []).toJson.compress) (.done []) rfl hj rfl
+  exact ⟨hcv,
+   closeVerdict_noRound [] (some (VbmWork.Outcome.done []).toJson.compress) (.done []) rfl hj (by decide),
+   closeVerdict_ended [LungSpec.Outcome.record (.done [])] (.done []) none he,
+   close_closes roundLog (.done []) rfl hp rfl,
+   closeRecord_eq roundLog (some (VbmWork.Outcome.done []).toJson.compress) (.done []) hcv,
+   closeOut_exit_closed "j" roundLog (some (VbmWork.Outcome.done []).toJson.compress) (.done []) hcv⟩
+
+/-- Concrete non-vacuity: `contVerdict_off`, `contVerdict_inFlight`, `contVerdict_notStarted`, `contExit_refused`, `contRefusal_refused`, `continue_accepts`, and `roundOutcomeOf_snoc_other` (no hypotheses). -/
+theorem witness_cont_refusals :
+    contVerdict false roundLog = .offSwitch ∧
+    contVerdict true [.ev (.deliver .owner ⟨1, .ref 0 3⟩) none] = .inFlight ∧
+    contVerdict true [] = .notStarted ∧
+    contExit .notStarted = 1 ∧
+    contRefusal "j" true [] = some { err := [contSay "j" .notStarted], exit := 1 } ∧
+    Session.acceptable ⟨Session.witnessProfile, roundLog⟩ (.deliver .owner ⟨1, resultPayload 250 0 3⟩) ∧
+    roundOutcomeOf ([] ++ [Entry.record "other" "{}"]) = none :=
+  ⟨contVerdict_off roundLog rfl (by decide) rfl,
+   contVerdict_inFlight true [.ev (.deliver .owner ⟨1, .ref 0 3⟩) none] rfl (by decide) (by decide),
+   contVerdict_notStarted true [] rfl rfl,
+   contExit_refused .notStarted (by decide),
+   contRefusal_refused "j" true [] .notStarted (contVerdict_notStarted true [] rfl rfl) (by decide),
+   continue_accepts roundLog 250 (continueId 7 42) 0 3 [] (by simp) rfl,
+   roundOutcomeOf_snoc_other [] "other" "{}" (by decide)⟩
+
+/-- Concrete non-vacuity: `contVerdict_ended` (under `Session.endReads`). -/
+theorem witness_contVerdict_ended (hp : Session.endReads (VbmWork.Outcome.done [])) :
+    contVerdict true [LungSpec.Outcome.record (.done [])] = .ended (.done []) :=
+  contVerdict_ended true [LungSpec.Outcome.record (.done [])] (.done []) (Outcome.outcomeOf_record (.done []) rfl hp [])
+
 end LungSpec.SessionRound

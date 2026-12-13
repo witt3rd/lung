@@ -531,4 +531,33 @@ theorem witness_run_done (hp : endReads (.done [])) :
       phase (deliver (runSession (.done [])) witnessInput).log = .runEnded :=
   ⟨rfl, witness_run (.done []) rfl hp⟩
 
+/-- Concrete non-vacuity: `step_round_ev_input` on `witnessInput`. -/
+theorem witness_step_round_ev_input :
+    isInput witnessInput = true ∧ step .roundEnded (Entry.ev witnessInput none) = .running :=
+  ⟨rfl, step_round_ev_input witnessInput none rfl⟩
+
+/-- Concrete non-vacuity: `runEnded_false_iff` and `phase_runEnded_iff` on `roundSession.log`. -/
+theorem witness_runEnded_false_round :
+    runEnded roundSession.log = false ∧ phase roundSession.log ≠ .runEnded :=
+  ⟨by rw [runEnded_false_iff, roundSession_phase]; exact Phase.noConfusion,
+   by rw [roundSession_phase]; exact Phase.noConfusion⟩
+
+/-- Concrete non-vacuity: `acceptable_iff` on `roundSession` with `witnessInput` and `witnessObserver`. -/
+theorem witness_acceptable_round :
+    (inputEvent witnessInput ∧ phase roundSession.log ≠ .runEnded) ∧
+      Not (acceptable roundSession witnessObserver) := by
+  refine ⟨⟨witness_input, witness_runEnded_false_round.2⟩, fun ha => ?_⟩
+  exact witness_observer ha.1
+
+/-- Concrete non-vacuity: `scan_single_of_mark` at `Outcome.record (.done [])` (needing only `endReads`). -/
+theorem witness_scan_single_of_mark (hp : endReads (.done [])) :
+    mark (Outcome.record (.done [])) = true ∧ scan .running [Outcome.record (.done [])] = .runEnded :=
+  let hm := mark_outcome_record (o := .done []) rfl hp
+  ⟨hm, scan_single_of_mark _ hm⟩
+
+/-- Concrete non-vacuity: `sticky_true_iff` in both disjuncts. -/
+theorem witness_sticky_true :
+    sticky true false = true ∧ sticky false true = true ∧ sticky false false = false := by
+  decide
+
 end LungSpec.Session
