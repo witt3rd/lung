@@ -23,7 +23,7 @@ class Tree:
         self.dirs = {"/".join(f.split("/")[:i]) for f in self.files for i in range(1, f.count("/") + 1)}
         self.exes = dict(re.findall(r"lean_exe\s+«?([\w-]+)»?\s+where\s+root\s*:=\s*`([\w.]+)", self.read("lakefile.lean")))
         self.mod = {f[len(d) + 1:-5].replace("/", "."): f for f in sorted(self.files) for d in ("impl", "spec") if f.startswith(d + "/") and f.endswith(".lean")}
-        self.imports = {m: re.findall(r"^import\s+([\w.]+)", self.read(f), re.M) for m, f in self.mod.items()}
+        self.imports = {m: re.findall(r"^(?:public\s+)?(?:meta\s+)?import\s+(?:all\s+)?([\w.]+)", self.read(f), re.M) for m, f in self.mod.items()}
         # generated aggregates (scripts/gen-aggregates.sh) are gitignored in lung, so ls-files omits them; synthesize their import edges from the tree when absent
         if "LungSpec" not in self.mod and (os.path.isfile(os.path.join(root, "spec/LungSpec.lean")) or any(m.startswith("LungSpec.") for m in self.mod)):
             self.mod["LungSpec"] = "spec/LungSpec.lean"
