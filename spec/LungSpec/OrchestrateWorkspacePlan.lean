@@ -1,3 +1,7 @@
+module
+
+import all Init.Data.Nat.ToString
+
 /-! # The workspace port's decisions, as proved functions: names, command lines, refusals, what an exit code means
 
 `impl/Lung/OrchestrateWorkspace.lean` (the orchestrator's workspace port: a worktree to work in, `change.patch`, teardown) used to decide these itself; now it only runs `git` and the file system and
@@ -15,6 +19,8 @@ code, a Bool the file system answered, a list of words that is a command).
 * `change.patch` is written from the throwaway index's diff when every plumbing step answered, and otherwise from the plain diff of the checkout; a diff that failed writes nothing
   (`patchFrom_none`, `patchFrom_some`).
 What is **not** proved: that `git` does what its arguments say (the differential suite runs it); that the file system answers `pathExists` truthfully. -/
+@[expose] public section
+
 namespace LungSpec.OrchestrateWorkspacePlan
 
 /-- Trim ASCII white space off both ends (what a `git` stderr or a ref is read as). -/
@@ -603,3 +609,5 @@ example :
   ⟨rfl, rfl, rfl, rfl, rfl⟩
 
 end LungSpec.OrchestrateWorkspacePlan
+
+end
