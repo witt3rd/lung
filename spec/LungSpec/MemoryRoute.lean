@@ -1,5 +1,3 @@
-import Std.Time.Date.PlainDate
-import LungSpec.Judge
 import LungSpec.JudgeWire
 import LungSpec.MemoryNote
 
@@ -541,5 +539,77 @@ private def wAllPass : NoteJudgments :=
 
 -- Tie between domain and class goes to narrower (`domain`).
 #guard routeOf [.domain, .cls] 700 (.choice "class" [("domain", 800), ("class", 800)]) == some .domain
+
+/-- Non-vacuity for `RouteThresholds.default_wellFormed`, `verdict_write_iff`, `bank_is_judges_choice`, `write_target_attached`, `routeOf_mem_offered`, `verdict_ignores_proposed_bank`, and `verdict_ignores_confidence`. -/
+example :
+    RouteThresholds.default.WellFormed ∧
+    verdict RouteThresholds.default wToday [.domain, .cls] wNote wAllPass = .write .domain ∧
+    wAllPass.bank.bind (routeOf [.domain, .cls] RouteThresholds.default.routeHi) = some .domain ∧
+    Target.domain ∈ ([.domain, .cls] : List Target) ∧
+    verdict RouteThresholds.default wToday [.domain, .cls] { wNote with bank := .cls } wAllPass =
+      verdict RouteThresholds.default wToday [.domain, .cls] { wNote with bank := .identity } wAllPass ∧
+    verdict RouteThresholds.default wToday [.domain, .cls] { wNote with confidence := 100 } wAllPass =
+      verdict RouteThresholds.default wToday [.domain, .cls] { wNote with confidence := 999 } wAllPass := by
+  have hw : verdict RouteThresholds.default wToday [.domain, .cls] wNote wAllPass = .write .domain := by decide
+  exact ⟨RouteThresholds.default_wellFormed,
+    hw,
+    bank_is_judges_choice RouteThresholds.default wToday [.domain, .cls] wNote wAllPass .domain hw,
+    write_target_attached RouteThresholds.default wToday [.domain, .cls] wNote wAllPass .domain hw,
+    verdict_ignores_proposed_bank RouteThresholds.default wToday [.domain, .cls] wNote .cls .identity wAllPass,
+    verdict_ignores_confidence RouteThresholds.default wToday [.domain, .cls] wNote 100 999 wAllPass⟩
+
+/-- Non-vacuity for `state_never_writes` and all `drops_on_failed_*` / `drops_on_missing_route` theorems. -/
+example :
+    verdict RouteThresholds.default wToday [.domain, .cls] { wNote with decays := .state } wAllPass ≠ .write .domain ∧
+    verdict RouteThresholds.default wToday [.domain, .cls] wNote { wAllPass with durable := .failed } ≠ .write .domain ∧
+    verdict RouteThresholds.default wToday [.domain, .cls] wNote { wAllPass with supported := .failed } ≠ .write .domain ∧
+    verdict RouteThresholds.default wToday [.domain, .cls] wNote { wAllPass with isNew := .failed } ≠ .write .domain ∧
+    verdict RouteThresholds.default wToday [.domain, .cls] wNote { wAllPass with notIndexed := .failed } ≠ .write .domain ∧
+    verdict RouteThresholds.default wToday [.domain, .cls] wNote { wAllPass with secret := .failed } ≠ .write .domain ∧
+    verdict RouteThresholds.default wToday [.domain, .cls] wNote { wAllPass with priv := .failed } ≠ .write .cls ∧
+    verdict RouteThresholds.default wToday [.domain, .cls] wNote { wAllPass with bank := none } ≠ .write .domain :=
+  ⟨state_never_writes _ _ _ _ _ rfl _,
+   drops_on_failed_durable _ _ _ _ _ rfl _,
+   drops_on_failed_supported _ _ _ _ _ rfl _,
+   drops_on_failed_new _ _ _ _ _ rfl _,
+   drops_on_failed_notIndexed _ _ _ _ _ rfl _,
+   drops_on_failed_secret _ _ _ _ _ rfl _,
+   drops_on_failed_private_cls _ _ _ _ _ rfl,
+   drops_on_missing_route _ _ _ _ _ rfl _⟩
+
+/-- Non-vacuity for `unsettled_durable_drops`, `secret_yes_drops`, `private_never_class`, and `preference_only_identity`. -/
+example :
+    (RouteThresholds.default.noul.tri 500 = .unsettled ∧
+      verdict RouteThresholds.default wToday [.domain, .cls] wNote { wAllPass with durable := .answer 500 } ≠ .write .domain) ∧
+    (RouteThresholds.default.noul.tri 900 = .yes ∧
+      verdict RouteThresholds.default wToday [.domain, .cls] wNote { wAllPass with secret := .answer 900 } ≠ .write .domain) ∧
+    (RouteThresholds.default.noul.tri 900 ≠ .no ∧
+      verdict RouteThresholds.default wToday [.domain, .cls] wNote { wAllPass with priv := .answer 900 } ≠ .write .cls) ∧
+    (∃ b, verdict RouteThresholds.default wToday [.domain, .cls, .identity] { wNote with kind := .preference }
+        { wAllPass with bank := some (.choice "identity" [("domain", 50), ("class", 50), ("identity", 900)]) } = .write b ∧ b = .identity) := by
+  have hu : RouteThresholds.default.noul.tri 500 = .unsettled := by decide
+  have hy : RouteThresholds.default.noul.tri 900 = .yes := by decide
+  have hnot : RouteThresholds.default.noul.tri 900 ≠ .no := by decide
+  have hp : verdict RouteThresholds.default wToday [.domain, .cls, .identity] { wNote with kind := .preference }
+      { wAllPass with bank := some (.choice "identity" [("domain", 50), ("class", 50), ("identity", 900)]) } = .write .identity := by decide
+  exact ⟨⟨hu, unsettled_durable_drops _ _ _ _ _ 500 rfl hu _⟩,
+    ⟨hy, secret_yes_drops _ RouteThresholds.default_wellFormed.1 _ _ _ _ 900 rfl hy _⟩,
+    ⟨hnot, private_never_class _ _ _ _ _ 900 rfl hnot⟩,
+    ⟨.identity, hp, preference_only_identity _ _ _ _ _ rfl _ hp⟩⟩
+
+/-- Non-vacuity for `routeOf_none_of_noul`, `routeOf_none_of_score`, `routeOf_none_of_count_mismatch`, and `tie_goes_narrower`. -/
+example :
+    routeOf [.domain, .cls] 700 (.noul 900) = none ∧
+    routeOf [.domain, .cls] 700 (.score [900, 100]) = none ∧
+    ([("domain", 900)].length ≠ (offeredTargets [.domain, .cls]).length ∧
+      routeOf [.domain, .cls] 700 (.choice "domain" [("domain", 900)]) = none) ∧
+    ((700 : Nat) ≤ 800 ∧
+      routeOf [.domain, .cls] 700 (.choice "class" [("domain", 800), ("class", 800)]) = some .domain) := by
+  have hne : [("domain", 900)].length ≠ (offeredTargets [.domain, .cls]).length := by decide
+  have hle : (700 : Nat) ≤ 800 := by decide
+  exact ⟨routeOf_none_of_noul _ _ _,
+    routeOf_none_of_score _ _ _,
+    ⟨hne, routeOf_none_of_count_mismatch _ _ _ _ hne⟩,
+    ⟨hle, tie_goes_narrower 700 800 hle "class" (Or.inr rfl)⟩⟩
 
 end LungSpec.MemoryRoute

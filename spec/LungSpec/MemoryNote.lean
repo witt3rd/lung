@@ -569,4 +569,64 @@ private def sampleRawEmptyField : RawNote :=
 #guard (sampleRawUntil?.bind fun r => Note.ofRaw? sampleFacts r).isSome == true
 #guard Note.decode "legacy unstructured note text" == none
 
+private def sampleNote : Note :=
+  { statement := sampleRaw.statement
+    appliesWhen := sampleRaw.appliesWhen
+    targetRole := sampleRaw.targetRole
+    doDifferently := sampleRaw.doDifferently
+    evidenceHead := ⟨"run-42", .gate "tier1"⟩
+    evidenceTail := []
+    kind := sampleRaw.kind
+    bank := sampleRaw.bank
+    confidence := sampleRaw.confidence
+    decays := sampleRaw.decays }
+
+private def sampleNoteState : Note :=
+  { sampleNote with decays := .state }
+
+/-- Non-vacuity for `evidence_ne_nil`, `ofRaw_some_resolves`, `headerLine_isPrefix`, `kind_ofWord_word`, and `target_ofWord_word`. -/
+example :
+    Note.ofRaw? sampleFacts sampleRaw = some sampleNote ∧
+    (∀ e ∈ sampleNote.evidence, sampleFacts.has e = true) ∧
+    sampleNote.evidence ≠ [] ∧
+    "note of run ".toList.isPrefixOf sampleNote.headerLine.toList = true ∧
+    Kind.ofWord? Kind.fact.word = some .fact ∧
+    Target.ofWord? Target.cls.word = some .cls := by
+  have hraw : Note.ofRaw? sampleFacts sampleRaw = some sampleNote := by decide
+  exact ⟨hraw,
+    ofRaw_some_resolves sampleFacts sampleRaw sampleNote hraw,
+    evidence_ne_nil sampleNote,
+    headerLine_isPrefix sampleNote,
+    kind_ofWord_word .fact,
+    target_ofWord_word .cls⟩
+
+/-- Non-vacuity for `ofRaw_none_of_unresolved`: an unresolved evidence pointer makes `ofRaw?` return `none`. -/
+example :
+    ⟨"run-42", .gate "nonexistent"⟩ ∈ sampleRawBadEvidence.evidence ∧
+    sampleFacts.has ⟨"run-42", .gate "nonexistent"⟩ = false ∧
+    Note.ofRaw? sampleFacts sampleRawBadEvidence = none := by
+  have hmem : ⟨"run-42", .gate "nonexistent"⟩ ∈ sampleRawBadEvidence.evidence := by decide
+  have hbad : sampleFacts.has ⟨"run-42", .gate "nonexistent"⟩ = false := by decide
+  exact ⟨hmem, hbad, ofRaw_none_of_unresolved sampleFacts sampleRawBadEvidence _ hmem hbad⟩
+
+/-- Non-vacuity for `state_not_storable`: a note with `decays = .state` is not storable. -/
+example :
+    sampleNoteState.decays = .state ∧
+    sampleNoteState.storable = false :=
+  ⟨rfl, state_not_storable sampleNoteState rfl⟩
+
+/-- Non-vacuity for `unescapeChars_escapeChars` and `unescapeField_escapeField`: escaping special characters round-trips. -/
+example :
+    unescapeChars (escapeChars "a|b=c\\d\ne".toList) = some "a|b=c\\d\ne".toList ∧
+    unescapeField? (escapeField "a|b=c\\d\ne") = some "a|b=c\\d\ne" :=
+  ⟨unescapeChars_escapeChars _, unescapeField_escapeField _⟩
+
+/-- Non-vacuity for `decode_none_of_foreign`: unstructured text without the canonical header decodes to `none`. -/
+example :
+    ¬ (("note of run ".toList).isPrefixOf ((splitOnChar '\n' "legacy unstructured note text").headD "").toList) ∧
+    Note.decode "legacy unstructured note text" = none := by
+  have hfor : ¬ (("note of run ".toList).isPrefixOf ((splitOnChar '\n' "legacy unstructured note text").headD "").toList) := by
+    decide
+  exact ⟨hfor, decode_none_of_foreign "legacy unstructured note text" hfor⟩
+
 end LungSpec.MemoryNote
