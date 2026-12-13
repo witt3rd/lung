@@ -651,6 +651,12 @@ def clientOf : Option String → Array String
 def shortHost (hostname : String) : String := (hostname.splitOn ".").headD hostname
 
 end QueueCli
+/-! ## Concrete non-vacuity witnesses (`I27-D4`) -/
+
+example : QueueCli.exitOfBool true = QueueCli.exitOk := by decide +kernel
+example : QueueCli.exitOfBool false = QueueCli.exitNo := by decide +kernel
+example : QueueCli.exitOfOpt (none : Option Nat) = QueueCli.exitNo := by decide +kernel
+
 end LungSpec
 
 end

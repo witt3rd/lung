@@ -605,5 +605,11 @@ theorem witness_startCursor_missing_quiet :
     (digest (8000000, 8) sample).blocked = [] := by
   decide +kernel
 
+/-! ## Concrete non-vacuity witnesses (`I27-D4`) -/
+
+example : decodeRow .null = none := by decide +kernel
+example : textOf (Json.mkObj [("k", .str "v")]) "k" = some "v" := by decide +kernel
+example : natOf (Json.mkObj [("n", (42 : Json))]) "n" = some 42 := by decide +kernel
+
 end BlockDigest
 end LungSpec

@@ -825,4 +825,9 @@ theorem witness_plain_reply : noCall [] = true ∧
   decide
 
 
+/-! ## Concrete non-vacuity witnesses (`I27-D4`) -/
+
+example : Evidence.ofJson (VbmWork.Citation.toJson ⟨"c1", "s1"⟩) = some ⟨"c1", "s1"⟩ := by decide +kernel
+example : (VbmWork.Outcome.done [⟨"c1", "s1"⟩]).evidence = [⟨"c1", "s1"⟩] := by decide +kernel
+
 end LungSpec.Outcome

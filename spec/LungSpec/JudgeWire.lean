@@ -1228,5 +1228,11 @@ theorem judgmentOf_ne_failed_witness :
       judgmentOf (.ok [("is_bug", Answer.noul 960)]) "team" = Judge.Judgment.failed :=
   ⟨by decide, ⟨960, rfl⟩, judgmentOf_absent (by decide)⟩
 
+/-! ## Concrete non-vacuity witnesses (`I27-D4`) -/
+
+example : Question.typeName (.noul "Did the gate pass?" "yes" "no") = "noul" := by decide +kernel
+example : Question.instructions (.noul "Did the gate pass?" "yes" "no") = "Did the gate pass?" := by decide +kernel
+example : Request.names { model := "jev", state := "ok", questions := [("pass", .noul "ok?" "y" "n")] } = ["pass"] := by decide +kernel
+
 end JudgeWire
 end LungSpec

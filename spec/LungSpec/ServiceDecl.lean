@@ -2248,4 +2248,11 @@ theorem witness_onboard_orchestration (decl : ServiceDecl)
   · exact deactivateProjectM_dryRun execErr liveSlug hlive
   · exact deactivateProjectM_ok execOk liveSlug hlive rfl
 
+/-! ## Concrete non-vacuity witnesses (`I27-D4`) -/
+
+example : ProjectKind.ofName? (ProjectKind.toName .softwareForge) = some .softwareForge := by decide +kernel
+example : SilenceDefault.ofName? (SilenceDefault.toName .wait) = some .wait := by decide +kernel
+example : RuntimeStore.ofName? (RuntimeStore.toName .cloudflareSecretsStore) = some .cloudflareSecretsStore := by decide +kernel
+example : PoolKind.ofName? (PoolKind.toName .localFleet) = some .localFleet := by decide +kernel
+
 end LungSpec.ServiceDecl

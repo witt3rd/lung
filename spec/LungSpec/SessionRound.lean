@@ -926,4 +926,10 @@ theorem witness_contVerdict_ended (hp : Session.endReads (VbmWork.Outcome.done [
     contVerdict true [LungSpec.Outcome.record (.done [])] = .ended (.done []) :=
   contVerdict_ended true [LungSpec.Outcome.record (.done [])] (.done []) (Outcome.outcomeOf_record (.done []) rfl hp [])
 
+/-! ## Concrete non-vacuity witnesses (`I27-D4`) -/
+
+example : enabled true true = true := by decide +kernel
+example : on true false true = true := by decide +kernel
+example : on true true true = false := by decide +kernel
+
 end LungSpec.SessionRound
