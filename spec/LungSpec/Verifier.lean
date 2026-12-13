@@ -12,6 +12,7 @@ port), which answers with one verdict.
 * A **refusal** delivers the verifier's feedback to the agent as a steer, applies the reply as a continuing turn (the loop goes on) and
   counts the refusal.
 * The verifier can refuse at most `gateRounds` times; after that no gate is asked and the run finishes. -/
+
 namespace LungSpec.System
 open LungSpec
 
@@ -129,5 +130,70 @@ theorem turn_rounds_reach (p : Profile) {t : turnCore.State} (h : Reach turnCore
   induction h with
   | start => exact ⟨Nat.zero_le _, fun hc => by simp [turnCore] at hc⟩
   | input e _ ih => exact turnStep_roundsOk p _ ih e
+
+/-! ## Non-vacuity witnesses -/
+
+private def vProfile : Profile := { witnessProfile with gateRounds := 2 }
+private def vTurn0 : Turn := turnCore.init vProfile
+private def vTurnAwait : Turn := (turnStep vProfile vTurn0 (.deliver .owner ⟨0, .ref 1 2⟩)).1
+private def vTurnHeld : Turn := (turnStep vProfile vTurnAwait (.llmReply (.ref 2 2) 1 [] false)).1
+
+/-- Non-vacuity for `gate_holds_finish`, `RoundsOk`, `turnStep_roundsOk`, and `turn_rounds_reach`:
+a finishing reply on `vTurnAwait` is held with `checking = true` and `SEffect.gate`, and `RoundsOk` holds along the trace. -/
+example :
+    gateTurn vProfile vTurnAwait [] = true ∧
+    turnStep vProfile vTurnAwait (.llmReply (.ref 2 2) 1 [] false) =
+      ({ vTurnAwait with held := some (.ref 2 2, 1), checking := true }, [SEffect.gate (.ref 2 2)]) ∧
+    RoundsOk vProfile vTurnAwait ∧
+    RoundsOk vProfile vTurnHeld := by
+  have hg : gateTurn vProfile vTurnAwait [] = true := by decide
+  have h0 : RoundsOk vProfile vTurn0 := turn_rounds_reach vProfile Reach.start
+  have hA : RoundsOk vProfile vTurnAwait := turnStep_roundsOk vProfile vTurn0 h0 (.deliver .owner ⟨0, .ref 1 2⟩)
+  have hH : RoundsOk vProfile vTurnHeld := turnStep_roundsOk vProfile vTurnAwait hA (.llmReply (.ref 2 2) 1 [] false)
+  exact ⟨hg, gate_holds_finish vProfile vTurnAwait (.ref 2 2) 1 false hg, hA, hH⟩
+
+/-- Non-vacuity for `gate_pass_is_ungated`, `gate_refusal_counts`, and `settleGate_roundsOk`:
+settling `vTurnHeld` with `pass = true` matches the ungated step; `pass = false` increments `rounds` and preserves `RoundsOk`. -/
+example :
+    vTurnHeld.held = some (.ref 2 2, 1) ∧
+    vTurnHeld.checking = true ∧
+    (Turn.settleGate vTurnHeld true (.ref 3 1)).1.agent =
+      (agentStepH (fun _ => false) vTurnHeld.agent (.sys (.llmReply (.ref 2 2) 1))).1 ∧
+    (Turn.settleGate vTurnHeld false (.ref 3 1)).1.rounds = vTurnHeld.rounds + 1 ∧
+    RoundsOk vProfile (Turn.settleGate vTurnHeld false (.ref 3 1)).1 := by
+  have hh : vTurnHeld.held = some (.ref 2 2, 1) := by decide
+  have hc : vTurnHeld.checking = true := by decide
+  have hok : RoundsOk vProfile vTurnHeld :=
+    turn_rounds_reach vProfile (Reach.input _ (Reach.input _ Reach.start))
+  exact ⟨hh, hc,
+    gate_pass_is_ungated vTurnHeld (.ref 3 1) (.ref 2 2) 1 hh,
+    gate_refusal_counts vTurnHeld (.ref 3 1) (.ref 2 2) 1 hh,
+    settleGate_roundsOk vProfile vTurnHeld false (.ref 3 1) hok hc⟩
+
+/-- Non-vacuity for `gate_refusal_buffers`: feedback within `admitCap` is buffered at the back of `pending` as a user block. -/
+example :
+    vTurnAwait.agent.phase = .awaitLlm ∧
+    (.ref 3 1 : Payload).size ≤ vTurnAwait.agent.admitCap ∧
+    (injectAll vTurnAwait.agent [.ref 3 1]).pending =
+      vTurnAwait.agent.pending ++ [Block.user vTurnAwait.agent.parent (.ref 3 1)] := by
+  have hph : vTurnAwait.agent.phase = .awaitLlm := by decide
+  have hs : (.ref 3 1 : Payload).size ≤ vTurnAwait.agent.admitCap := by decide
+  exact ⟨hph, hs, gate_refusal_buffers vTurnAwait.agent hph (.ref 3 1) hs⟩
+
+/-- Non-vacuity for `gate_stops`: once `rounds ≥ gateRounds`, no `SEffect.gate` is emitted. -/
+example :
+    vProfile.gateRounds ≤ ({ vTurnAwait with rounds := 2 } : Turn).rounds ∧
+    ∀ r, SEffect.gate r ∉ (turnStep vProfile { vTurnAwait with rounds := 2 } (.llmReply (.ref 2 2) 1 [] false)).2 := by
+  have hr : vProfile.gateRounds ≤ ({ vTurnAwait with rounds := 2 } : Turn).rounds := by decide
+  exact ⟨hr, gate_stops vProfile { vTurnAwait with rounds := 2 } (.ref 2 2) 1 false hr⟩
+
+/-- Non-vacuity for `settle_roundsOk` and `settleOr_roundsOk`: `Turn.settle` and `Turn.settleOr` preserve `RoundsOk`. -/
+example :
+    RoundsOk vProfile vTurnHeld ∧
+    RoundsOk vProfile (Turn.settle vTurnHeld).1 ∧
+    RoundsOk vProfile (Turn.settleOr vProfile vTurnHeld).1 := by
+  have hok : RoundsOk vProfile vTurnHeld :=
+    turn_rounds_reach vProfile (Reach.input _ (Reach.input _ Reach.start))
+  exact ⟨hok, settle_roundsOk vProfile vTurnHeld hok, settleOr_roundsOk vProfile vTurnHeld hok⟩
 
 end LungSpec.System

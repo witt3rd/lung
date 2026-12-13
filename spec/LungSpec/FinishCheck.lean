@@ -1,4 +1,4 @@
-import LungSpec.Verifier
+module
 /-! # What may finish: the checks behind the gate, as a spec (decision 0007: the deciding leaves the handler)
 
 `LungSpec.Verifier` (the gate laws) says *when* the verifier is asked and what a pass or a refusal does to the loop. What it asks was
@@ -18,6 +18,9 @@ questions (wait for the members, ask whether the workspace changed, run the veri
 `not_run_refuses` pin the one reading that once went wrong: a bare `[exit 0]` is a success, a command that could not run is a failure.
 Not proved: that the answers are true (the jail ran the command, `git status` said what it said); that the feedback wording persuades. The
 golden test `impl/Lung/FinishCheck.lean` pins every string and the order of the questions byte for byte. -/
+
+@[expose] public section
+
 namespace LungSpec.FinishCheck
 
 /-- What a configuration asks for (the handler's `Cfg` less the means of answering). -/
@@ -106,9 +109,9 @@ def runM {m : Type → Type} [Monad m] (text : String) (observe : (c : Check) �
 theorem runM_id (text : String) (obs : (c : Check) → c.Ans) (ex : String → String) (cs : List Check) :
     Id.run (runM (m := Id) text (fun c => pure (obs c)) (fun s => pure (ex s)) cs) = run text obs ex cs := by
   induction cs with
-  | nil => rfl
+  | nil => simp [runM, run, List.findSomeM?_nil]
   | cons c t ih =>
-    simp only [runM, run, List.findSomeM?, List.findSome?] at *
+    simp only [runM, run, List.findSomeM?_cons, List.findSome?] at *
     by_cases h : c.failed text (obs c) = true
     · cases hs : c.shown (obs c) <;> simp [h, hs, Check.shownEx, Id.run, pure, bind]
     · have h' : c.failed text (obs c) = false := by simpa using h
@@ -225,4 +228,88 @@ theorem members_feedback_carry (fin : List String) (ex : String) (o : List Strin
   exact ⟨⟨"[" ++ "members finished; act on what they reported before you finish:\n", "]", by simp only [Check.feedback, Check.body, String.append_assoc]⟩,
          ⟨"[" ++ "you may not finish yet: ", ". Call a tool to settle it; do not just say what you will do." ++ "]", by simp only [Check.feedback, Check.body, String.append_assoc]⟩⟩
 
+/-! ## Non-vacuity witnesses -/
+
+private def wCfg : Cfg := { members := true, pattern := some "OK", verify := some "test", requireChange := true }
+
+private def wObsPass : (c : Check) → c.Ans
+  | .finished => []
+  | .open_ => []
+  | .pattern _ => ()
+  | .change => true
+  | .verify _ => (true, "[exit 0]")
+
+private def wObsFail : (c : Check) → c.Ans
+  | .finished => []
+  | .open_ => ["task-1"]
+  | .pattern _ => ()
+  | .change => false
+  | .verify _ => (false, "err")
+
+/-- Non-vacuity for `runM_id` and `mem_plan`: `runM` in `Id` matches `run`, and `Check.verify "test"` is in `plan wCfg`. -/
+example :
+    Id.run (runM (m := Id) "OK" (fun c => pure (wObsPass c)) (fun s => pure s) (plan wCfg)) =
+      run "OK" wObsPass (fun s => s) (plan wCfg) ∧
+    (Check.verify "test" ∈ plan wCfg ↔
+      (wCfg.members = true ∧ (Check.verify "test" = .finished ∨ Check.verify "test" = .open_)) ∨
+      (∃ p, wCfg.pattern = some p ∧ Check.verify "test" = .pattern p) ∨
+      (wCfg.requireChange = true ∧ Check.verify "test" = .change) ∨
+      (∃ v, wCfg.verify = some v ∧ Check.verify "test" = .verify v)) :=
+  ⟨runM_id "OK" wObsPass (fun s => s) (plan wCfg), mem_plan wCfg (.verify "test")⟩
+
+/-- Non-vacuity for `run_none_iff` and `run_pass`: all checks in `plan wCfg` pass under `wObsPass` and `run` returns `none`. -/
+example :
+    (∀ k ∈ plan wCfg, k.failed "OK" (wObsPass k) = false) ∧
+    run "OK" wObsPass (fun s => s) (plan wCfg) = none := by
+  have hall : ∀ k ∈ plan wCfg, k.failed "OK" (wObsPass k) = false := by
+    intro k hk
+    simp [wCfg, plan] at hk
+    rcases hk with rfl | rfl | rfl | rfl | rfl <;> simp [Check.failed, wObsPass, verifyFailed]
+  exact ⟨hall, run_pass "OK" wObsPass (fun s => s) (plan wCfg) hall⟩
+
+/-- Non-vacuity for `run_cons`, `run_some`, and `run_default`: `run` skips passing `finished`, stops at failing `open_`, and passes on empty `plan {}`. -/
+example :
+    run "OK" wObsFail (fun s => s) (Check.finished :: [Check.open_]) =
+      run "OK" wObsFail (fun s => s) [Check.open_] ∧
+    (∃ pre k post, plan wCfg = pre ++ k :: post ∧ (∀ j ∈ pre, j.failed "OK" (wObsFail j) = false) ∧
+      k.failed "OK" (wObsFail k) = true ∧
+      "[you may not finish yet: task-1. Call a tool to settle it; do not just say what you will do.]" =
+        k.feedback (wObsFail k) (k.shownEx (fun s => s) (wObsFail k))) ∧
+    run "OK" wObsFail (fun s => s) (plan {}) = none := by
+  have hr : run "OK" wObsFail (fun s => s) (plan wCfg) =
+      some "[you may not finish yet: task-1. Call a tool to settle it; do not just say what you will do.]" := by
+    simp [run, wCfg, plan, Check.failed, wObsFail, Check.feedback, Check.body, Check.shownEx, Check.shown]
+  exact ⟨run_cons "OK" wObsFail (fun s => s) Check.finished [Check.open_],
+    run_some "OK" wObsFail (fun s => s) (plan wCfg) _ hr,
+    run_default "OK" wObsFail (fun s => s)⟩
+
+/-- Non-vacuity for `silent_success_passes`, `not_run_refuses`, `verifyFailed_ran`, `shown_verify`, and `shown_other`. -/
+example :
+    verifyFailed "[exit 0]" true = false ∧
+    verifyFailed "anything" false = true ∧
+    verifyFailed "[exit 1] boom" true = true ∧
+    (Check.verify "t").shown (true, "out") = some "out" ∧
+    Check.open_.shown ["a"] = none :=
+  ⟨silent_success_passes, not_run_refuses "anything",
+   (verifyFailed_ran "[exit 1] boom").mpr ⟨by simp, by decide⟩,
+   shown_verify "t" (true, "out"),
+   shown_other Check.open_ ["a"] (fun _ h => by cases h)⟩
+
+/-- Non-vacuity for `feedback_bracketed`, `pattern_feedback_names`, `verify_feedback_names`, and `members_feedback_carry`. -/
+example :
+    Check.change.feedback true "" = "[" ++ Check.change.body true "" ++ "]" ∧
+    (∃ x y, (Check.pattern "OK").feedback () "" = x ++ "OK" ++ y) ∧
+    (∃ x y, (Check.verify "t").feedback (false, "err") "err" = x ++ "t" ++ y) ∧
+    (∃ x y, (Check.verify "t").feedback (false, "err") "err" = x ++ "err" ++ y) ∧
+    (∃ x y, Check.finished.feedback ["done"] "" = x ++ "\n".intercalate ["done"] ++ y) ∧
+    (∃ x y, Check.open_.feedback ["t1"] "" = x ++ ", ".intercalate ["t1"] ++ y) :=
+  ⟨feedback_bracketed Check.change true "",
+   pattern_feedback_names "OK" () "",
+   (verify_feedback_names "t" (false, "err") "err").1,
+   (verify_feedback_names "t" (false, "err") "err").2,
+   (members_feedback_carry ["done"] "" ["t1"]).1,
+   (members_feedback_carry ["done"] "" ["t1"]).2⟩
+
 end LungSpec.FinishCheck
+
+end
