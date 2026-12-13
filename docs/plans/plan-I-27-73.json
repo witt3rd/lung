@@ -1,0 +1,100 @@
+{
+  "initiative_id": "8228f8a5-4ad1-4a02-8f2b-db54ec691e20",
+  "initiative_slug": "I-27",
+  "assessment": {
+    "current_state": "On main (2e6ccd3): constructive/computable cleanup is 100% complete (0 Classical.* or unnecessary noncomputable in spec/LungSpec/); StewardRun/{Sql,Deadlock,PlanWaveTypes,PlanWave,RedMainCodecs,RedMain,Allowance}.lean are extracted and wired into StewardRun.lean (5041 LOC, down from 6481); StewardRun/{HostRoll,Onboard,Hygiene}.lean (Duties 5, 8, 10) are extracted and await wiring into StewardRun.lean; Duty 12 (BlockedDigest) remains inline in StewardRun.lean; 27/351 spec/LungSpec modules have line-1 module hygiene (including Mesh, Actor, SortCore, Reattach, MemoryNote); and 21 spec modules with >=10 theorems still have 0 non-vacuity witnesses (led by MemoryRoute 28, Persist 17, Heartbeat 17, Codec 16, FinishCheck 16, Instances 16, MemoryPromote 15, AgentCore 13).",
+    "rationale": "Advance Goal P1 and the remaining I-27 audit pillars via a wide 9-item parallelizable DAG (9 completely disjoint root items, max depth 1) across 3 disjoint-file deliverables: (1) complete StewardRun modularization by wiring already-extracted StewardRun/{HostRoll,Onboard,Hygiene}.lean into StewardRun.lean (deleting Duty 5/8/10 duplicates, ~920 LOC) and extracting Duty 12 (BlockedDigest) into StewardRun/BlockedDigest.lean in parallel; (2) adopt Lean 4.36.0 line-1 module hygiene (@[expose] public section + #min_imports) on leaf modules (Heartbeat, Instances, Judge, DeviceFlow, DispatchRunRead, OrchestrateWorkspacePlan) plus concrete non-vacuity witnesses where missing; and (3) add concrete decide/simp non-vacuity witnesses and #min_imports hygiene to the highest-theorem-count unwitnessed specs (MemoryRoute 28, MemoryNote 10, Persist 17, Codec 16, FinishCheck 16, Verifier 10, AgentCore 13, CallTotals 11).",
+    "priorities": "P0: (1) Wire StewardRun/{HostRoll,Onboard,Hygiene}.lean into StewardRun.lean and extract Duty 12 (BlockedDigest) into StewardRun/BlockedDigest.lean; (2) Adopt line-1 module hygiene + non-vacuity witnesses on leaf/foundation specs (Heartbeat, Instances, Judge, DeviceFlow). P1: (3) Adopt line-1 module hygiene on high-theorem leaf specs (DispatchRunRead, OrchestrateWorkspacePlan) and add concrete non-vacuity witnesses + #min_imports hygiene to top unwitnessed specs (MemoryRoute, MemoryNote, Persist, Codec, FinishCheck, Verifier, AgentCore, CallTotals).",
+    "risks": "Wiring HostRoll/Onboard/Hygiene into StewardRun.lean must preserve all public symbols in namespace LungSpec.StewardRun for Steward.lean, DeploymentManifest.lean, and FlagCheck.lean without changing behavior; StewardRun/BlockedDigest.lean must not import StewardRun.lean (use a minimal BlockedDigestPorts slice) to avoid import cycles before downstream wiring; line-1 module hygiene must wrap exported declarations in @[expose] public section so downstream decide/rfl/simp witnesses still reduce; all 9 items touch strictly disjoint files and must pass lake build with zero warnings and Tier 1."
+  },
+  "items": [
+    {
+      "slug": "i27-stewardrun-wire-hostroll-onboard-hygiene",
+      "title": "Wire StewardRun/{HostRoll,Onboard,Hygiene}.lean into StewardRun.lean (via toHostRollPorts/toOnboardPorts/toHygienePorts adapters) and delete duplicated Duty 5, 8, and 10 definitions/theorems",
+      "files": [
+        "spec/LungSpec/StewardRun.lean"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i27-stewardrun-split-blockeddigest",
+      "title": "Extract Duty 12 (BlockedDigestArgs, parseBlockedDigestArgs, blockedDigestWokenJson, runBlockedDigestCmdM, blockedDigestErrorMsg, performDigestEffects, runBlockedDigestWake, BlockedDigestPorts, and theorems + non-vacuity witness) into spec/LungSpec/StewardRun/BlockedDigest.lean",
+      "files": [
+        "spec/LungSpec/StewardRun/BlockedDigest.lean"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i27-hygiene-witness-heartbeat-instances",
+      "title": "Adopt Lean 4.36.0 line-1 module hygiene (#min_imports, @[expose] public section) and add concrete non-vacuity witnesses to Heartbeat.lean (17 thms) and Instances.lean (16 thms)",
+      "files": [
+        "spec/LungSpec/Heartbeat.lean",
+        "spec/LungSpec/Instances.lean"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i27-hygiene-witness-judge-deviceflow",
+      "title": "Adopt Lean 4.36.0 line-1 module hygiene (#min_imports, @[expose] public section) and add concrete non-vacuity witnesses to Judge.lean (11 thms) and DeviceFlow.lean (11 thms)",
+      "files": [
+        "spec/LungSpec/Judge.lean",
+        "spec/LungSpec/DeviceFlow.lean"
+      ],
+      "deps": [],
+      "priority": 0
+    },
+    {
+      "slug": "i27-hygiene-dispatch-orchestrate-leaf",
+      "title": "Adopt Lean 4.36.0 line-1 module hygiene (#min_imports, @[expose] public section) on high-theorem leaf specs DispatchRunRead.lean (64 thms) and OrchestrateWorkspacePlan.lean (64 thms)",
+      "files": [
+        "spec/LungSpec/DispatchRunRead.lean",
+        "spec/LungSpec/OrchestrateWorkspacePlan.lean"
+      ],
+      "deps": [],
+      "priority": 1
+    },
+    {
+      "slug": "i27-nonvacuity-memoryroute-memorynote",
+      "title": "Add concrete non-vacuity witnesses and #min_imports hygiene to MemoryRoute.lean (28 thms) and MemoryNote.lean (10 thms)",
+      "files": [
+        "spec/LungSpec/MemoryRoute.lean",
+        "spec/LungSpec/MemoryNote.lean"
+      ],
+      "deps": [],
+      "priority": 1
+    },
+    {
+      "slug": "i27-nonvacuity-persist-codec",
+      "title": "Add concrete non-vacuity witnesses and #min_imports hygiene to Persist.lean (17 thms) and Codec.lean (16 thms)",
+      "files": [
+        "spec/LungSpec/Persist.lean",
+        "spec/LungSpec/Codec.lean"
+      ],
+      "deps": [],
+      "priority": 1
+    },
+    {
+      "slug": "i27-nonvacuity-finishcheck-verifier",
+      "title": "Add concrete non-vacuity witnesses and #min_imports hygiene to FinishCheck.lean (16 thms) and Verifier.lean (10 thms)",
+      "files": [
+        "spec/LungSpec/FinishCheck.lean",
+        "spec/LungSpec/Verifier.lean"
+      ],
+      "deps": [],
+      "priority": 1
+    },
+    {
+      "slug": "i27-nonvacuity-agentcore-calltotals",
+      "title": "Add concrete non-vacuity witnesses and #min_imports hygiene to AgentCore.lean (13 thms) and CallTotals.lean (11 thms)",
+      "files": [
+        "spec/LungSpec/AgentCore.lean",
+        "spec/LungSpec/CallTotals.lean"
+      ],
+      "deps": [],
+      "priority": 1
+    }
+  ]
+}
