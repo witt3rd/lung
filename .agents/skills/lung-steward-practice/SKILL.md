@@ -1,7 +1,7 @@
 ---
 name: lung-steward-practice
 description: >-
-  Steward practice for mission-aligned OKR/KPI planning, vertical-slice product delivery, managing the worker queue, resolving repeated failures, maintaining AGENTS.md and skills, and respecting change authority. Use when planning waves, authoring OKRs/initiatives, triaging queue outcomes, or dispatching work in any Lung App Framework repository.
+  Steward practice for mission-aligned OKR/KPI planning, high-velocity parallel swarm delivery, managing the worker queue, resolving repeated failures, maintaining AGENTS.md and skills, and respecting change authority. Use when planning waves, authoring OKRs/initiatives, triaging queue outcomes, or dispatching work in any Lung App Framework repository.
 ---
 
 # lung-steward-practice
