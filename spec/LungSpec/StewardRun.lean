@@ -6,6 +6,9 @@ import LungSpec.StewardRun.PlanWave
 import LungSpec.StewardRun.RedMainCodecs
 import LungSpec.StewardRun.RedMain
 import LungSpec.StewardRun.Allowance
+import LungSpec.StewardRun.HostRoll
+import LungSpec.StewardRun.Onboard
+import LungSpec.StewardRun.Hygiene
 import LungSpec.StewardOnboardWake
 import LungSpec.StewardHygieneWake
 import LungSpec.PlanState
@@ -55,6 +58,9 @@ open LungSpec.StewardRun.Deadlock
 open LungSpec.StewardRun.PlanWave hiding strOr natOr planWaveToSubmitCall
 open LungSpec.StewardRun.RedMain hiding traceRedMainPorts RedMainSeen
 open LungSpec.StewardRun.Allowance hiding traceAllowancePorts AllowanceSeen
+open LungSpec.StewardRun.HostRoll hiding runHostRollWake
+open LungSpec.StewardRun.Onboard hiding runOnboardWake
+open LungSpec.StewardRun.Hygiene hiding runHygieneWake
 
 /-- How the wake payload is supplied on the command line. -/
 inductive WakeSource where
@@ -1936,554 +1942,50 @@ def runBlockedDigestWake {m : Type → Type} [Monad m] (p : Ports m) (j : Json)
   pure QueueCli.exitOk
 
 
-/-! ## Duty 8 (`onboard_request`) over `StewardOnboardWake` -/
+/-! ## Duty 8 (`onboard_request`) via `StewardRun.Onboard` -/
 
-/-- Encode a `StewardOnboardWake.OnboardEffect` as JSON (used for shadow proposals, reports, and stdout). -/
-def encodeOnboardEffect : StewardOnboardWake.OnboardEffect → Json
-  | .logDryRun sum =>
-    Json.mkObj [
-      ("effect", .str "log_dry_run"),
-      ("project_slug", .str sum.projectSlug),
-      ("action", .str sum.action.toName),
-      ("project_id", .str sum.projectId),
-      ("wake_key", .str sum.wakeKey),
-      ("additive_migration_count", toJson sum.additiveMigrationCount),
-      ("non_additive_migration_count", toJson sum.nonAdditiveMigrationCount)
-    ]
-  | .applyOnboardSql plan =>
-    Json.mkObj [
-      ("effect", .str "apply_onboard_sql"),
-      ("project_id", .str plan.keys.projectId),
-      ("wake_key", .str plan.keys.wakeKey),
-      ("migration_count", toJson plan.migrations.length)
-    ]
-  | .applyAdditiveMigration ver name checksum =>
-    Json.mkObj [
-      ("effect", .str "apply_additive_migration"),
-      ("version", toJson ver),
-      ("name", .str name),
-      ("checksum", .str checksum)
-    ]
-  | .applyDeactivateSql slug _ =>
-    Json.mkObj [
-      ("effect", .str "apply_deactivate_sql"),
-      ("project_slug", .str slug)
-    ]
-  | .askOwner row =>
-    Json.mkObj [
-      ("effect", .str "ask_owner"),
-      ("ask_id", .str row.askId),
-      ("reason_code", .str row.reasonCode),
-      ("thread_key", .str row.threadKey),
-      ("floored", toJson row.floored)
-    ]
-  | .refuse reason =>
-    Json.mkObj [
-      ("effect", .str "refuse"),
-      ("reason", .str reason)
-    ]
+/-- Project `Ports m` into `Onboard.OnboardPorts m`. -/
+def toOnboardPorts {m : Type → Type} (p : Ports m) : Onboard.OnboardPorts m where
+  querySeenWakes := p.querySeenWakes
+  queryAsks := p.queryAsks
+  writeProposal := p.writeProposal
+  writeAsk := p.writeAsk
+  writeReport := p.writeReport
+  loadOnboardInputs := p.loadOnboardInputs
+  execOnboardEffect := p.execOnboardEffect
+  nowMs := p.nowMs
+  out := p.out
+  errLine := p.errLine
+  decodeAskRow := fun line => (decodeAskRowWithThread line).map (·.2)
+  formatIso := isoNow
 
-/-- Accumulated execution counts for Duty 8 (`StewardOnboardWake`). -/
-structure OnboardWakeStats where
-  proposalsWritten     : Nat := 0
-  dryRuns              : Nat := 0
-  onboardSqlApplied    : Nat := 0
-  migrationsApplied    : Nat := 0
-  deactivationsApplied : Nat := 0
-  asksWritten          : Nat := 0
-  refusals             : Nat := 0
-  deriving DecidableEq, Repr
-
-/-- Execute `StewardOnboardWake.OnboardEffect`s sequentially via `Ports m`
-    (idempotent; shadow mode writes proposals only and never mutates DB or asks). -/
-def performOnboardEffects {m : Type → Type} [Monad m] (p : Ports m)
-    (askCtx : StewardAskPersist.AskContext) (nowIso : String) (mode : StewardWakes.Mode)
-    (existingAsks : List StewardAskPersist.ExistingAsk) (factsJson : Json) (idx : Nat)
-    (st : OnboardWakeStats) : List StewardOnboardWake.OnboardEffect → m (Except (String × Nat) OnboardWakeStats)
-  | [] => pure (.ok st)
-  | eff :: rest => do
-    match mode with
-    | .shadow =>
-      let prop : ShadowProposal := {
-        proposalId := uuidFromTag s!"proposal:{askCtx.projectId}:{askCtx.wakeId}:onboard:{idx}"
-        projectId := askCtx.projectId
-        stewardIdentityId := askCtx.stewardIdentityId
-        wakeId := askCtx.wakeId
-        wakeKind := .outcomeWake
-        actionKind := match eff with
-          | .askOwner _ => .askOwner
-          | _ => .alert
-        proposedAction := encodeOnboardEffect eff
-        planFacts := factsJson
-        queueFacts := Json.mkObj [("onboard_request", .bool true)]
-        proposedAt := nowIso
-      }
-      match ← p.writeProposal prop with
-      | .ok () =>
-        let dryInc := match eff with | .logDryRun _ => 1 | _ => 0
-        let refInc := match eff with | .refuse _ => 1 | _ => 0
-        performOnboardEffects p askCtx nowIso mode existingAsks factsJson (idx + 1)
-          { st with
-            proposalsWritten := st.proposalsWritten + 1
-            dryRuns := st.dryRuns + dryInc
-            refusals := st.refusals + refInc } rest
-      | .error msg => pure (.error (s!"lung-steward: writeProposal: {msg}", QueueCli.exitRefused))
-    | .live =>
-      match eff with
-      | .logDryRun _ =>
-        performOnboardEffects p askCtx nowIso mode existingAsks factsJson (idx + 1)
-          { st with dryRuns := st.dryRuns + 1 } rest
-      | .applyOnboardSql _ =>
-        match ← p.execOnboardEffect eff with
-        | .error msg => pure (.error (s!"lung-steward: execOnboardEffect: {msg}", QueueCli.exitRefused))
-        | .ok () =>
-          performOnboardEffects p askCtx nowIso mode existingAsks factsJson (idx + 1)
-            { st with onboardSqlApplied := st.onboardSqlApplied + 1 } rest
-      | .applyAdditiveMigration .. =>
-        match ← p.execOnboardEffect eff with
-        | .error msg => pure (.error (s!"lung-steward: execOnboardEffect: {msg}", QueueCli.exitRefused))
-        | .ok () =>
-          performOnboardEffects p askCtx nowIso mode existingAsks factsJson (idx + 1)
-            { st with migrationsApplied := st.migrationsApplied + 1 } rest
-      | .applyDeactivateSql .. =>
-        match ← p.execOnboardEffect eff with
-        | .error msg => pure (.error (s!"lung-steward: execOnboardEffect: {msg}", QueueCli.exitRefused))
-        | .ok () =>
-          performOnboardEffects p askCtx nowIso mode existingAsks factsJson (idx + 1)
-            { st with deactivationsApplied := st.deactivationsApplied + 1 } rest
-      | .askOwner row =>
-        if StewardAskPersist.hasOpenAsk existingAsks row.threadKey then
-          performOnboardEffects p askCtx nowIso mode existingAsks factsJson (idx + 1) st rest
-        else
-          match ← p.writeAsk row with
-          | .error e => pure (.error (e.message, e.exit))
-          | .ok () =>
-            let existing' := { askId := row.askId, threadKey := row.threadKey, status := .open } :: existingAsks
-            performOnboardEffects p askCtx nowIso mode existing' factsJson (idx + 1)
-              { st with asksWritten := st.asksWritten + 1 } rest
-      | .refuse _ =>
-        performOnboardEffects p askCtx nowIso mode existingAsks factsJson (idx + 1)
-          { st with refusals := st.refusals + 1 } rest
-
-/-- Handle a Duty 8 `onboard_request` wake via `StewardOnboardWake.stepOnboardWake`. -/
+/-- Handle a Duty 8 `onboard_request` wake via `Onboard.runOnboardWake`. -/
 def runOnboardWake {m : Type → Type} [Monad m] (p : Ports m) (j : Json)
-    (mode : StewardWakes.Mode := .live) : m Nat := do
-  let w ← match StewardOnboardWake.decodeWake? j with
-    | some w => pure w
-    | none => do p.errLine "lung-steward: invalid onboard_request"; return QueueCli.exitRefused
-  let wakeId := strOr j "wake_id" w.idempotencyKey
-  if wakeId.isEmpty then
-    p.errLine "lung-steward: wake_id must be non-empty"
-    return QueueCli.exitRefused
-  let seenWakes ← match ← p.querySeenWakes w.projectId with
-    | .ok ls => pure ls
-    | .error e => do p.errLine e.message; return e.exit
-  let duplicate := seenWakes.contains wakeId
-  let modeStr := match mode with | .shadow => "shadow" | .live => "live"
-  if duplicate then
-    let outJson := Json.mkObj [
-      ("mode", .str modeStr),
-      ("kind", .str StewardOnboardWake.onboardRequestKind),
-      ("wake_id", .str wakeId),
-      ("project_id", .str w.projectId),
-      ("project_slug", .str w.projectSlug),
-      ("duplicate", toJson true),
-      ("effects", Json.arr #[]),
-      ("proposals_written", toJson 0),
-      ("dry_runs", toJson 0),
-      ("onboard_sql_applied", toJson 0),
-      ("migrations_applied", toJson 0),
-      ("deactivations_applied", toJson 0),
-      ("asks_written", toJson 0),
-      ("refusals", toJson 0)
-    ]
-    p.out outJson.compress
-    return QueueCli.exitOk
-  let tenantId := strOr j "tenant_id" (uuidFromTag "tenant:default")
-  let stewardIdentityId := strOr j "steward_identity_id" (uuidFromTag s!"steward:{w.projectId}:{w.steward}")
-  let askCtx : StewardAskPersist.AskContext := {
-    tenantId := tenantId
-    projectId := w.projectId
-    stewardIdentityId := stewardIdentityId
-    wakeId := wakeId
-  }
-  let askLines ← match ← p.queryAsks w.projectId with
-    | .ok ls => pure ls
-    | .error e => do p.errLine e.message; return e.exit
-  let existingAsks := (askLines.filterMap decodeAskRowWithThread).map (·.2)
-  let requiresProvisioning := boolOr j "requires_provisioning" false
-  let isProd := boolOr j "is_prod" false
-  let impactCut := natOr j "impact_cut" 1
-  let assessedRank := natOr j "assessed_rank" 1
-  let delegateMayAnswer := boolOr j "delegate_may_answer" false
-  let inp ← match (j.getObjVal? "service_json").toOption with
-    | some sj =>
-      pure {
-        mode := mode
-        askCtx := askCtx
-        existingAsks := existingAsks
-        serviceJson := sj
-        localMigrations := []
-        appliedMigrations := []
-        preflightOk := boolOr j "preflight_ok" true
-        preflightError := (j.getObjValAs? String "preflight_error").toOption
-        requiresProvisioning := requiresProvisioning
-        isProd := isProd
-        impactCut := impactCut
-        assessedRank := assessedRank
-        delegateMayAnswer := delegateMayAnswer
-      }
-    | none =>
-      let servicePath := strOr j "service_path" "service.json"
-      let migrationsDir? := (j.getObjValAs? String "migrations_dir").toOption
-      let inp0 ← p.loadOnboardInputs mode askCtx existingAsks servicePath migrationsDir? requiresProvisioning isProd
-      pure { inp0 with impactCut := impactCut, assessedRank := assessedRank, delegateMayAnswer := delegateMayAnswer }
-  let nowSec := (← p.nowMs) / 1000
-  let nowIso := isoNow nowSec
-  let effs := StewardOnboardWake.stepOnboardWake w inp
-  let factsJson := Json.mkObj [
-    ("kind", .str StewardOnboardWake.onboardRequestKind),
-    ("project_slug", .str w.projectSlug),
-    ("action", .str w.action.toName),
-    ("requires_provisioning", toJson requiresProvisioning),
-    ("is_prod", toJson isProd)
-  ]
-  let st ← match ← performOnboardEffects p askCtx nowIso mode existingAsks factsJson 0 {} effs with
-    | .error (msg, code) => do p.errLine msg; return code
-    | .ok res => pure res
-  let reportBody := Json.mkObj [
-    ("kind", .str StewardOnboardWake.onboardRequestKind),
-    ("wake_id", .str wakeId),
-    ("project_id", .str w.projectId),
-    ("project_slug", .str w.projectSlug),
-    ("action", .str w.action.toName),
-    ("effects", Json.arr (effs.map encodeOnboardEffect).toArray)
-  ]
-  if mode == .live then
-    let rep : StewardReportRow := {
-      reportId := uuidFromTag s!"report:{w.projectId}:{wakeId}"
-      projectId := w.projectId
-      stewardIdentityId := stewardIdentityId
-      recipient := strOr j "recipient" (stewardProjectSlug w.steward)
-      reportBody := reportBody
-      summaryText := s!"{StewardOnboardWake.onboardRequestKind} {w.projectSlug} ({w.action.toName}): {effs.length} effect(s)"
-      narrativeMd := ""
-      cursorOutcomeAtUs := 0
-      cursorOutcomeMsgId := 0
-      reportedAt := nowIso
-    }
-    match ← p.writeReport rep with
-    | .ok () => pure ()
-    | .error msg => do p.errLine s!"lung-steward: writeReport: {msg}"; return QueueCli.exitRefused
-  let outJson := Json.mkObj [
-    ("mode", .str modeStr),
-    ("kind", .str StewardOnboardWake.onboardRequestKind),
-    ("wake_id", .str wakeId),
-    ("project_id", .str w.projectId),
-    ("project_slug", .str w.projectSlug),
-    ("duplicate", toJson false),
-    ("effects", Json.arr (effs.map encodeOnboardEffect).toArray),
-    ("proposals_written", toJson st.proposalsWritten),
-    ("dry_runs", toJson st.dryRuns),
-    ("onboard_sql_applied", toJson st.onboardSqlApplied),
-    ("migrations_applied", toJson st.migrationsApplied),
-    ("deactivations_applied", toJson st.deactivationsApplied),
-    ("asks_written", toJson st.asksWritten),
-    ("refusals", toJson st.refusals)
-  ]
-  p.out outJson.compress
-  pure (if st.refusals > 0 then QueueCli.exitRefused else QueueCli.exitOk)
+    (mode : StewardWakes.Mode := .live) : m Nat :=
+  Onboard.runOnboardWake (toOnboardPorts p) j mode
 
-/-! ## Duty 10 (`hygiene_wake`) over `StewardHygieneWake` -/
+/-! ## Duty 10 (`hygiene_wake`) via `StewardRun.Hygiene` -/
 
-private def decodeWorktreeCandidateOpt (j : Json) : Option StewardHygieneWake.WorktreeCandidate := do
-  let path ← (j.getObjValAs? String "path").toOption
-  let branch := strOr j "branch" ""
-  let mergedIntoMain := boolOr j "merged_into_main" false
-  let hasUncommittedChanges := boolOr j "has_uncommitted_changes" true
-  let hasActiveWorker := boolOr j "has_active_worker" false
-  let safePath := boolOr j "safe_path" false
-  pure { path, branch, mergedIntoMain, hasUncommittedChanges, hasActiveWorker, safePath }
+/-- Project `Ports m` into `Hygiene.HygienePorts m`. -/
+def toHygienePorts {m : Type → Type} (p : Ports m) : Hygiene.HygienePorts m where
+  querySeenWakes := p.querySeenWakes
+  queryAsks := p.queryAsks
+  writeProposal := p.writeProposal
+  writeAsk := p.writeAsk
+  writeReport := p.writeReport
+  listHygieneScopes := p.listHygieneScopes
+  listHygieneScratch := p.listHygieneScratch
+  execHygieneEffect := p.execHygieneEffect
+  nowMs := p.nowMs
+  out := p.out
+  errLine := p.errLine
+  decodeAskRow := fun line => (decodeAskRowWithThread line).map (·.2)
+  formatIso := isoNow
 
-private def decodeRepoCacheCandidateOpt (j : Json) : Option StewardHygieneWake.RepoCacheCandidate := do
-  let repoId ← (j.getObjValAs? String "repo_id").toOption
-  let path ← (j.getObjValAs? String "path").toOption
-  let archived := boolOr j "archived" false
-  let hasActiveWorker := boolOr j "has_active_worker" false
-  let lastUsedSec := (j.getObjValAs? Nat "last_used_sec").toOption
-  let safePath := boolOr j "safe_path" false
-  pure { repoId, path, archived, hasActiveWorker, lastUsedSec, safePath }
-
-/-- Encode a `StewardHygieneWake.HygieneEffect` as JSON (used for shadow proposals, reports, and stdout). -/
-def encodeHygieneEffect : StewardHygieneWake.HygieneEffect → Json
-  | .say line =>
-    Json.mkObj [("effect", .str "say"), ("line", .str line)]
-  | .logDryRun sum =>
-    Json.mkObj [
-      ("effect", .str "log_dry_run"),
-      ("host_id", .str sum.hostId),
-      ("would_stop_scopes", Json.arr (sum.wouldStopScopes.map Json.str).toArray),
-      ("would_remove_scratch", Json.arr (sum.wouldRemoveScratch.map Json.str).toArray),
-      ("would_prune_worktrees", Json.arr (sum.wouldPruneWorktrees.map Json.str).toArray),
-      ("would_prune_repo_caches", Json.arr (sum.wouldPruneRepoCaches.map Json.str).toArray)
-    ]
-  | .stopScope unit =>
-    Json.mkObj [("effect", .str "stop_scope"), ("unit", .str unit)]
-  | .removeScratch path =>
-    Json.mkObj [("effect", .str "remove_scratch"), ("path", .str path)]
-  | .pruneWorktree path =>
-    Json.mkObj [("effect", .str "prune_worktree"), ("path", .str path)]
-  | .pruneRepoCache path =>
-    Json.mkObj [("effect", .str "prune_repo_cache"), ("path", .str path)]
-  | .updateHostProfileTimestamp hostId atSec =>
-    Json.mkObj [("effect", .str "update_host_profile_timestamp"), ("host_id", .str hostId), ("at_sec", toJson atSec)]
-  | .askOwner row =>
-    Json.mkObj [
-      ("effect", .str "ask_owner"),
-      ("ask_id", .str row.askId),
-      ("reason_code", .str row.reasonCode),
-      ("thread_key", .str row.threadKey),
-      ("floored", toJson row.floored)
-    ]
-
-/-- Accumulated execution counts for Duty 10 (`StewardHygieneWake`). -/
-structure HygieneWakeStats where
-  proposalsWritten  : Nat := 0
-  says              : Nat := 0
-  dryRuns           : Nat := 0
-  scopesStopped     : Nat := 0
-  scratchRemoved    : Nat := 0
-  worktreesPruned   : Nat := 0
-  repoCachesPruned  : Nat := 0
-  timestampsUpdated : Nat := 0
-  asksWritten       : Nat := 0
-  deriving DecidableEq, Repr
-
-/-- Execute `StewardHygieneWake.HygieneEffect`s sequentially via `Ports m`
-    (idempotent; shadow mode writes proposals only and never mutates host/repo/asks). -/
-def performHygieneEffects {m : Type → Type} [Monad m] (p : Ports m)
-    (askCtx : StewardAskPersist.AskContext) (nowIso : String) (mode : StewardWakes.Mode)
-    (existingAsks : List StewardAskPersist.ExistingAsk) (factsJson : Json) (idx : Nat)
-    (st : HygieneWakeStats) : List StewardHygieneWake.HygieneEffect → m (Except (String × Nat) HygieneWakeStats)
-  | [] => pure (.ok st)
-  | eff :: rest => do
-    match mode with
-    | .shadow =>
-      let prop : ShadowProposal := {
-        proposalId := uuidFromTag s!"proposal:{askCtx.projectId}:{askCtx.wakeId}:hygiene:{idx}"
-        projectId := askCtx.projectId
-        stewardIdentityId := askCtx.stewardIdentityId
-        wakeId := askCtx.wakeId
-        wakeKind := .outcomeWake
-        actionKind := match eff with
-          | .askOwner _ => .askOwner
-          | .say _ | .logDryRun _ => .quiet
-          | _ => .alert
-        proposedAction := encodeHygieneEffect eff
-        planFacts := factsJson
-        queueFacts := Json.mkObj [("hygiene_wake", .bool true)]
-        proposedAt := nowIso
-      }
-      match ← p.writeProposal prop with
-      | .ok () =>
-        let dryInc := match eff with | .logDryRun _ => 1 | _ => 0
-        let sayInc := match eff with | .say _ => 1 | _ => 0
-        performHygieneEffects p askCtx nowIso mode existingAsks factsJson (idx + 1)
-          { st with
-            proposalsWritten := st.proposalsWritten + 1
-            dryRuns := st.dryRuns + dryInc
-            says := st.says + sayInc } rest
-      | .error msg => pure (.error (s!"lung-steward: writeProposal: {msg}", QueueCli.exitRefused))
-    | .live =>
-      match eff with
-      | .say _ =>
-        performHygieneEffects p askCtx nowIso mode existingAsks factsJson (idx + 1)
-          { st with says := st.says + 1 } rest
-      | .logDryRun _ =>
-        performHygieneEffects p askCtx nowIso mode existingAsks factsJson (idx + 1)
-          { st with dryRuns := st.dryRuns + 1 } rest
-      | .stopScope _ =>
-        match ← p.execHygieneEffect eff with
-        | .error msg => pure (.error (s!"lung-steward: execHygieneEffect: {msg}", QueueCli.exitRefused))
-        | .ok () =>
-          performHygieneEffects p askCtx nowIso mode existingAsks factsJson (idx + 1)
-            { st with scopesStopped := st.scopesStopped + 1 } rest
-      | .removeScratch _ =>
-        match ← p.execHygieneEffect eff with
-        | .error msg => pure (.error (s!"lung-steward: execHygieneEffect: {msg}", QueueCli.exitRefused))
-        | .ok () =>
-          performHygieneEffects p askCtx nowIso mode existingAsks factsJson (idx + 1)
-            { st with scratchRemoved := st.scratchRemoved + 1 } rest
-      | .pruneWorktree _ =>
-        match ← p.execHygieneEffect eff with
-        | .error msg => pure (.error (s!"lung-steward: execHygieneEffect: {msg}", QueueCli.exitRefused))
-        | .ok () =>
-          performHygieneEffects p askCtx nowIso mode existingAsks factsJson (idx + 1)
-            { st with worktreesPruned := st.worktreesPruned + 1 } rest
-      | .pruneRepoCache _ =>
-        match ← p.execHygieneEffect eff with
-        | .error msg => pure (.error (s!"lung-steward: execHygieneEffect: {msg}", QueueCli.exitRefused))
-        | .ok () =>
-          performHygieneEffects p askCtx nowIso mode existingAsks factsJson (idx + 1)
-            { st with repoCachesPruned := st.repoCachesPruned + 1 } rest
-      | .updateHostProfileTimestamp .. =>
-        match ← p.execHygieneEffect eff with
-        | .error msg => pure (.error (s!"lung-steward: execHygieneEffect: {msg}", QueueCli.exitRefused))
-        | .ok () =>
-          performHygieneEffects p askCtx nowIso mode existingAsks factsJson (idx + 1)
-            { st with timestampsUpdated := st.timestampsUpdated + 1 } rest
-      | .askOwner row =>
-        if StewardAskPersist.hasOpenAsk existingAsks row.threadKey then
-          performHygieneEffects p askCtx nowIso mode existingAsks factsJson (idx + 1) st rest
-        else
-          match ← p.writeAsk row with
-          | .error e => pure (.error (e.message, e.exit))
-          | .ok () =>
-            let existing' := { askId := row.askId, threadKey := row.threadKey, status := .open } :: existingAsks
-            performHygieneEffects p askCtx nowIso mode existing' factsJson (idx + 1)
-              { st with asksWritten := st.asksWritten + 1 } rest
-
-/-- Handle a Duty 10 `hygiene_wake` via `StewardHygieneWake.stepHygieneWake`. -/
+/-- Handle a Duty 10 `hygiene_wake` via `Hygiene.runHygieneWake`. -/
 def runHygieneWake {m : Type → Type} [Monad m] (p : Ports m) (j : Json)
-    (mode : StewardWakes.Mode := .live) : m Nat := do
-  let w ← match StewardHygieneWake.decodeWake? j with
-    | some w => pure w
-    | none => do p.errLine "lung-steward: invalid hygiene_wake"; return QueueCli.exitRefused
-  let wakeId := strOr j "wake_id" w.idempotencyKey
-  if wakeId.isEmpty then
-    p.errLine "lung-steward: wake_id must be non-empty"
-    return QueueCli.exitRefused
-  let seenWakes ← match ← p.querySeenWakes w.projectId with
-    | .ok ls => pure ls
-    | .error e => do p.errLine e.message; return e.exit
-  let duplicate := seenWakes.contains wakeId
-  let modeStr := match mode with | .shadow => "shadow" | .live => "live"
-  if duplicate then
-    let outJson := Json.mkObj [
-      ("mode", .str modeStr),
-      ("kind", .str StewardHygieneWake.hygieneWakeKind),
-      ("wake_id", .str wakeId),
-      ("project_id", .str w.projectId),
-      ("host_id", .str w.hostId),
-      ("duplicate", toJson true),
-      ("effects", Json.arr #[]),
-      ("proposals_written", toJson 0),
-      ("says", toJson 0),
-      ("dry_runs", toJson 0),
-      ("scopes_stopped", toJson 0),
-      ("scratch_removed", toJson 0),
-      ("worktrees_pruned", toJson 0),
-      ("repo_caches_pruned", toJson 0),
-      ("timestamps_updated", toJson 0),
-      ("asks_written", toJson 0)
-    ]
-    p.out outJson.compress
-    return QueueCli.exitOk
-  let tenantId := strOr j "tenant_id" (uuidFromTag "tenant:default")
-  let stewardIdentityId := strOr j "steward_identity_id" (uuidFromTag s!"steward:{w.projectId}:{w.steward}")
-  let askCtx : StewardAskPersist.AskContext := {
-    tenantId := tenantId
-    projectId := w.projectId
-    stewardIdentityId := stewardIdentityId
-    wakeId := wakeId
-  }
-  let askLines ← match ← p.queryAsks w.projectId with
-    | .ok ls => pure ls
-    | .error e => do p.errLine e.message; return e.exit
-  let existingAsks := (askLines.filterMap decodeAskRowWithThread).map (·.2)
-  let includesCredentialAction := boolOr j "includes_credential_action" false
-  let scopeSlice := (j.getObjValAs? String "scope_slice").toOption
-  let orphanScopeGraceS := (j.getObjValAs? Nat "orphan_scope_grace_s").toOption
-  let claimedScopes := decodeStringArr j "claimed_scopes"
-  let scratchRoot := (j.getObjValAs? String "scratch_root").toOption
-  let scratchGraceS := (j.getObjValAs? Nat "scratch_grace_s").toOption
-  let claimedScratch := decodeStringArr j "claimed_scratch"
-  let repoCacheGraceS := (j.getObjValAs? Nat "repo_cache_grace_s").toOption
-  let worktrees := decodeObjArray j "worktrees" decodeWorktreeCandidateOpt
-  let repoCaches := decodeObjArray j "repo_caches" decodeRepoCacheCandidateOpt
-  let listedScopes ←
-    if includesCredentialAction then pure none
-    else match scopeSlice with
-      | some _ => p.listHygieneScopes
-      | none => pure none
-  let scratchCandidates ←
-    if includesCredentialAction then pure none
-    else match scratchRoot with
-      | some root => p.listHygieneScratch root claimedScratch
-      | none => pure none
-  let inp : StewardHygieneWake.HygieneInputs := {
-    mode := mode
-    askCtx := askCtx
-    existingAsks := existingAsks
-    scopeSlice := scopeSlice
-    orphanScopeGraceS := orphanScopeGraceS
-    claimedScopes := claimedScopes
-    listedScopes := listedScopes
-    scratchRoot := scratchRoot
-    scratchGraceS := scratchGraceS
-    claimedScratch := claimedScratch
-    scratchCandidates := scratchCandidates
-    worktrees := worktrees
-    repoCaches := repoCaches
-    repoCacheGraceS := repoCacheGraceS
-    includesCredentialAction := includesCredentialAction
-  }
-  let nowSec := (← p.nowMs) / 1000
-  let nowIso := isoNow nowSec
-  let effs := StewardHygieneWake.stepHygieneWake w inp
-  let factsJson := Json.mkObj [
-    ("kind", .str StewardHygieneWake.hygieneWakeKind),
-    ("host_id", .str w.hostId),
-    ("includes_credential_action", toJson includesCredentialAction),
-    ("worktree_count", toJson worktrees.length),
-    ("repo_cache_count", toJson repoCaches.length)
-  ]
-  let st ← match ← performHygieneEffects p askCtx nowIso mode existingAsks factsJson 0 {} effs with
-    | .error (msg, code) => do p.errLine msg; return code
-    | .ok res => pure res
-  let reportBody := Json.mkObj [
-    ("kind", .str StewardHygieneWake.hygieneWakeKind),
-    ("wake_id", .str wakeId),
-    ("project_id", .str w.projectId),
-    ("host_id", .str w.hostId),
-    ("effects", Json.arr (effs.map encodeHygieneEffect).toArray)
-  ]
-  if mode == .live then
-    let rep : StewardReportRow := {
-      reportId := uuidFromTag s!"report:{w.projectId}:{wakeId}"
-      projectId := w.projectId
-      stewardIdentityId := stewardIdentityId
-      recipient := strOr j "recipient" (stewardProjectSlug w.steward)
-      reportBody := reportBody
-      summaryText := s!"{StewardHygieneWake.hygieneWakeKind} {w.hostId}: {effs.length} effect(s)"
-      narrativeMd := ""
-      cursorOutcomeAtUs := 0
-      cursorOutcomeMsgId := 0
-      reportedAt := nowIso
-    }
-    match ← p.writeReport rep with
-    | .ok () => pure ()
-    | .error msg => do p.errLine s!"lung-steward: writeReport: {msg}"; return QueueCli.exitRefused
-  let outJson := Json.mkObj [
-    ("mode", .str modeStr),
-    ("kind", .str StewardHygieneWake.hygieneWakeKind),
-    ("wake_id", .str wakeId),
-    ("project_id", .str w.projectId),
-    ("host_id", .str w.hostId),
-    ("duplicate", toJson false),
-    ("effects", Json.arr (effs.map encodeHygieneEffect).toArray),
-    ("proposals_written", toJson st.proposalsWritten),
-    ("says", toJson st.says),
-    ("dry_runs", toJson st.dryRuns),
-    ("scopes_stopped", toJson st.scopesStopped),
-    ("scratch_removed", toJson st.scratchRemoved),
-    ("worktrees_pruned", toJson st.worktreesPruned),
-    ("repo_caches_pruned", toJson st.repoCachesPruned),
-    ("timestamps_updated", toJson st.timestampsUpdated),
-    ("asks_written", toJson st.asksWritten)
-  ]
-  p.out outJson.compress
-  pure QueueCli.exitOk
+    (mode : StewardWakes.Mode := .live) : m Nat :=
+  Hygiene.runHygieneWake (toHygienePorts p) j mode
 
 /-- Run one steward wake (default `.live`; `.shadow` writes proposals only).
     Dispatches `blocked_digest_wake` messages through `BlockedDigestSteward.decodeBlockedDigestWake`
@@ -2857,205 +2359,28 @@ def runKeptPatchWake {m : Type → Type} [Monad m] (p : Ports m) (j : Json)
     (mode : StewardWakes.Mode := .live) : m Nat :=
   RedMain.runKeptPatchWake (toRedMainPorts p) j mode
 
-/-! ## Duty 5 (`binary_landed_wake` / `host_roll_approved_wake`) over `StewardHostRollWake` -/
+/-! ## Duty 5 (`binary_landed_wake` / `host_roll_approved_wake`) via `StewardRun.HostRoll` -/
 
-/-- Human-readable refusal message for `HostRoll.Refusal`. -/
-def hostRollRefusalMsg : HostRoll.Refusal → String
-  | .unknownHost hid => s!"unknown host: {hid}"
-  | .emptyTargetSha => "empty target_sha"
-  | .buildNotVerified => "pre-drain build not verified"
-  | .dryRunNotVerified => "roll-host --dry-run not verified"
-  | .activeWorkersRunning hid n => s!"host {hid} has {n} active lung-work processes"
-  | .canaryNotVerified => "canary host must pass post-roll health before fleet roll"
-  | .approvalRequired hid => s!"explicit approval required for host {hid}"
-  | .invalidStatus hid st => s!"invalid host roll status {st.toString} for {hid}"
-  | .outsideProjectFloored hid => s!"outside-project floor requires human approval for {hid}"
+/-- Project `Ports m` into `HostRoll.HostRollPorts m`. -/
+def toHostRollPorts {m : Type → Type} (p : Ports m) : HostRoll.HostRollPorts m where
+  querySeenWakes := p.querySeenWakes
+  queryAsks := p.queryAsks
+  writeProposal := p.writeProposal
+  writeAsk := p.writeAsk
+  writeReport := p.writeReport
+  readHostTargets := p.readHostTargets
+  dryRunHostRoll := p.dryRunHostRoll
+  execHostRoll := p.execHostRoll
+  nowMs := p.nowMs
+  out := p.out
+  errLine := p.errLine
+  decodeAskRow := fun line => (decodeAskRowWithThread line).map (·.2)
+  formatIso := isoNow
 
-/-- Encode a `StewardHostRollWake.Action` as JSON (used for shadow proposals, reports, and stdout). -/
-def encodeHostRollAction : StewardHostRollWake.Action → Json
-  | .persistRollCard card row =>
-    Json.mkObj [
-      ("action", .str "persist_roll_card"),
-      ("host_id", .str card.hostId),
-      ("target_sha", .str card.targetSha),
-      ("is_canary", toJson card.isCanary),
-      ("ask_id", .str row.askId),
-      ("thread_key", .str row.threadKey)
-    ]
-  | .executeHostRoll hostId targetSha =>
-    Json.mkObj [
-      ("action", .str "execute_host_roll"),
-      ("host_id", .str hostId),
-      ("target_sha", .str targetSha)
-    ]
-  | .recordRefusal hostId refusal =>
-    Json.mkObj [
-      ("action", .str "refusal"),
-      ("host_id", .str hostId),
-      ("reason", .str (hostRollRefusalMsg refusal))
-    ]
-  | .noop => Json.mkObj [("action", .str "noop")]
-
-/-- Accumulated execution counts for Duty 5 (`StewardHostRollWake`). -/
-structure HostRollStats where
-  proposalsWritten : Nat := 0
-  asksWritten      : Nat := 0
-  rollsExecuted    : Nat := 0
-  refusals         : Nat := 0
-  deriving DecidableEq, Repr
-
-/-- Execute `StewardHostRollWake.Action`s sequentially via `Ports m` (idempotent; shadow mode writes proposals only). -/
-def performHostRollActions {m : Type → Type} [Monad m] (p : Ports m)
-    (ctx : StewardHostRollWake.HostRollWakeContext) (nowIso : String) (mode : StewardWakes.Mode)
-    (existingAsks : List StewardAskPersist.ExistingAsk) (factsJson : Json) (idx : Nat)
-    (st : HostRollStats) : List StewardHostRollWake.Action → m (Except (String × Nat) HostRollStats)
-  | [] => pure (.ok st)
-  | act :: rest => do
-    match mode with
-    | .shadow =>
-      let prop : ShadowProposal := {
-        proposalId := uuidFromTag s!"proposal:{ctx.projectId}:{ctx.wakeId}:host-roll:{idx}"
-        projectId := ctx.projectId
-        stewardIdentityId := ctx.stewardIdentityId
-        wakeId := ctx.wakeId
-        wakeKind := .outcomeWake
-        actionKind := match act with
-          | .persistRollCard .. => .askOwner
-          | .executeHostRoll .. | .recordRefusal .. => .alert
-          | .noop => .quiet
-        proposedAction := encodeHostRollAction act
-        planFacts := factsJson
-        queueFacts := Json.mkObj [("host_roll", .bool true)]
-        proposedAt := nowIso
-      }
-      match ← p.writeProposal prop with
-      | .ok () =>
-        performHostRollActions p ctx nowIso mode existingAsks factsJson (idx + 1)
-          { st with proposalsWritten := st.proposalsWritten + 1 } rest
-      | .error msg => pure (.error (s!"lung-steward: writeProposal: {msg}", QueueCli.exitRefused))
-    | .live =>
-      match act with
-      | .noop =>
-        performHostRollActions p ctx nowIso mode existingAsks factsJson (idx + 1) st rest
-      | .persistRollCard _ row =>
-        if StewardAskPersist.hasOpenAsk existingAsks row.threadKey then
-          performHostRollActions p ctx nowIso mode existingAsks factsJson (idx + 1) st rest
-        else
-          match ← p.writeAsk row with
-          | .error e => pure (.error (e.message, e.exit))
-          | .ok () =>
-            let existing' := { askId := row.askId, threadKey := row.threadKey, status := .open } :: existingAsks
-            performHostRollActions p ctx nowIso mode existing' factsJson (idx + 1)
-              { st with asksWritten := st.asksWritten + 1 } rest
-      | .executeHostRoll hostId targetSha =>
-        let projSlug := stewardProjectSlug ctx.steward
-        match ← p.execHostRoll projSlug hostId targetSha ctx.wakeId with
-        | .error msg => pure (.error (s!"lung-steward: execHostRoll {hostId}: {msg}", QueueCli.exitRefused))
-        | .ok _ =>
-          performHostRollActions p ctx nowIso mode existingAsks factsJson (idx + 1)
-            { st with rollsExecuted := st.rollsExecuted + 1 } rest
-      | .recordRefusal _ _ =>
-        performHostRollActions p ctx nowIso mode existingAsks factsJson (idx + 1)
-          { st with refusals := st.refusals + 1 } rest
-
-/-- Handle a Duty 5 `binary_landed_wake` or `host_roll_approved_wake` via `StewardHostRollWake.planHostRollWake`. -/
+/-- Handle a Duty 5 `binary_landed_wake` or `host_roll_approved_wake` via `HostRoll.runHostRollWake`. -/
 def runHostRollWake {m : Type → Type} [Monad m] (p : Ports m) (j : Json)
-    (mode : StewardWakes.Mode := .live) : m Nat := do
-  let wake ← match StewardHostRollWake.decodeHostRollWake j with
-    | .ok w => pure w
-    | .error msg => do p.errLine s!"lung-steward: {msg}"; return QueueCli.exitRefused
-  let (ctx, wakeKindStr, targetSha, hosts0, dryRunOpt) := match wake with
-    | .binaryLanded w => (w.ctx, StewardHostRollWake.binaryLandedWakeKind, w.targetSha, w.hosts, w.dryRunVerified)
-    | .approved w => (w.ctx, StewardHostRollWake.hostRollApprovedWakeKind, w.targetSha, w.hosts, w.dryRunVerified)
-  let seenWakes ← match ← p.querySeenWakes ctx.projectId with
-    | .ok ls => pure ls
-    | .error e => do p.errLine e.message; return e.exit
-  let duplicate := seenWakes.contains ctx.wakeId
-  let modeStr := match mode with | .shadow => "shadow" | .live => "live"
-  if duplicate then
-    let outJson := Json.mkObj [
-      ("mode", .str modeStr),
-      ("kind", .str wakeKindStr),
-      ("wake_id", .str ctx.wakeId),
-      ("target_sha", .str targetSha),
-      ("duplicate", toJson true),
-      ("actions", Json.arr #[]),
-      ("proposals_written", toJson 0),
-      ("asks_written", toJson 0),
-      ("rolls_executed", toJson 0),
-      ("refusals", toJson 0)
-    ]
-    p.out outJson.compress
-    return QueueCli.exitOk
-  let hosts ← if hosts0.isEmpty then
-      match ← p.readHostTargets with
-      | .ok hs => pure hs
-      | .error msg => do p.errLine s!"lung-steward: readHostTargets: {msg}"; return QueueCli.exitRefused
-    else pure hosts0
-  let dryRunVerified ← match wake with
-    | .binaryLanded _ =>
-      if dryRunOpt then pure true
-      else
-        match ← p.dryRunHostRoll (stewardProjectSlug ctx.steward) targetSha with
-        | .ok b => pure b
-        | .error msg => do p.errLine s!"lung-steward: dryRunHostRoll: {msg}"; return QueueCli.exitRefused
-    | .approved _ => pure dryRunOpt
-  let wake' := match wake with
-    | .binaryLanded w => StewardHostRollWake.HostRollWake.binaryLanded { w with hosts := hosts, dryRunVerified := dryRunVerified }
-    | .approved w => StewardHostRollWake.HostRollWake.approved { w with hosts := hosts, dryRunVerified := dryRunVerified }
-  let askLines ← match ← p.queryAsks ctx.projectId with
-    | .ok ls => pure ls
-    | .error e => do p.errLine e.message; return e.exit
-  let existingAsks := (askLines.filterMap decodeAskRowWithThread).map (·.2)
-  let nowSec := (← p.nowMs) / 1000
-  let nowIso := isoNow nowSec
-  let plan := StewardHostRollWake.planHostRollWake wake' existingAsks
-  let factsJson := Json.mkObj [
-    ("kind", .str wakeKindStr),
-    ("target_sha", .str targetSha),
-    ("dry_run_verified", toJson dryRunVerified),
-    ("host_count", toJson hosts.length)
-  ]
-  let st ← match ← performHostRollActions p ctx nowIso mode existingAsks factsJson 0 {} plan.actions with
-    | .error (msg, code) => do p.errLine msg; return code
-    | .ok res => pure res
-  let reportBody := Json.mkObj [
-    ("kind", .str wakeKindStr),
-    ("wake_id", .str ctx.wakeId),
-    ("project_id", .str ctx.projectId),
-    ("target_sha", .str targetSha),
-    ("actions", Json.arr (plan.actions.map encodeHostRollAction).toArray)
-  ]
-  if mode == .live then
-    let rep : StewardReportRow := {
-      reportId := uuidFromTag s!"report:{ctx.projectId}:{ctx.wakeId}"
-      projectId := ctx.projectId
-      stewardIdentityId := ctx.stewardIdentityId
-      recipient := stewardProjectSlug ctx.steward
-      reportBody := reportBody
-      summaryText := s!"host_roll {targetSha}: {plan.actions.length} action(s)"
-      narrativeMd := ""
-      cursorOutcomeAtUs := 0
-      cursorOutcomeMsgId := 0
-      reportedAt := nowIso
-    }
-    match ← p.writeReport rep with
-    | .ok () => pure ()
-    | .error msg => do p.errLine s!"lung-steward: writeReport: {msg}"; return QueueCli.exitRefused
-  let outJson := Json.mkObj [
-    ("mode", .str modeStr),
-    ("kind", .str wakeKindStr),
-    ("wake_id", .str ctx.wakeId),
-    ("target_sha", .str targetSha),
-    ("duplicate", toJson false),
-    ("actions", Json.arr (plan.actions.map encodeHostRollAction).toArray),
-    ("proposals_written", toJson st.proposalsWritten),
-    ("asks_written", toJson st.asksWritten),
-    ("rolls_executed", toJson st.rollsExecuted),
-    ("refusals", toJson st.refusals)
-  ]
-  p.out outJson.compress
-  pure QueueCli.exitOk
+    (mode : StewardWakes.Mode := .live) : m Nat :=
+  HostRoll.runHostRollWake (toHostRollPorts p) j mode
 
 /-! ## Duty 11 (`allowance_low_wake` / `provider_failure_wake`) via `StewardRun.Allowance` -/
 
@@ -4282,10 +3607,10 @@ theorem runHostRollWake_duplicate_no_side_effects (j : Json) (w : StewardHostRol
     (∀ a b c d, Seen.execHostRoll a b c d ∉ res.2) := by
   cases w with
   | binaryLanded x =>
-    simp [runHostRollWake, hdec, tracePorts, StateT.run, bind, StateT.bind, pure, StateT.pure,
+    simp [runHostRollWake, HostRoll.runHostRollWake, toHostRollPorts, hdec, tracePorts, StateT.run, bind, StateT.bind, pure, StateT.pure,
       modify, modifyGet, MonadStateOf.modifyGet, StateT.modifyGet]
   | approved x =>
-    simp [runHostRollWake, hdec, tracePorts, StateT.run, bind, StateT.bind, pure, StateT.pure,
+    simp [runHostRollWake, HostRoll.runHostRollWake, toHostRollPorts, hdec, tracePorts, StateT.run, bind, StateT.bind, pure, StateT.pure,
       modify, modifyGet, MonadStateOf.modifyGet, StateT.modifyGet]
 
 /- Non-vacuity witness: `run` dispatches `binary_landed_wake` (canary-first, dry-run via port,
@@ -4937,7 +4262,9 @@ theorem runOnboardWake_duplicate_no_side_effects (j : Json) (w : StewardOnboardW
     (∀ sp rp ip, Seen.loadOnboardInputs sp rp ip ∉ res.2) ∧
     (∀ eff, Seen.execOnboardEffect eff ∉ res.2) ∧
     (∀ a b, Seen.writeAsk a b ∉ res.2) := by
-  simp [runOnboardWake, hdec, hnonempty, tracePorts, StateT.run, bind, StateT.bind, pure, StateT.pure,
+  have hne : (PlanWave.strOr j "wake_id" w.idempotencyKey).isEmpty = false := hnonempty
+  have hstr : strOr j "wake_id" w.idempotencyKey = PlanWave.strOr j "wake_id" w.idempotencyKey := rfl
+  simp [runOnboardWake, Onboard.runOnboardWake, toOnboardPorts, hstr, hdec, hne, tracePorts, StateT.run, bind, StateT.bind, pure, StateT.pure,
     modify, modifyGet, MonadStateOf.modifyGet, StateT.modifyGet]
 
 /-- `runHygieneWake` deduplicates on `wakeId ∈ seenWakes` without listing scopes/scratch,
@@ -4953,7 +4280,9 @@ theorem runHygieneWake_duplicate_no_side_effects (j : Json) (w : StewardHygieneW
     (∀ r, Seen.listHygieneScratch r ∉ res.2) ∧
     (∀ eff, Seen.execHygieneEffect eff ∉ res.2) ∧
     (∀ a b, Seen.writeAsk a b ∉ res.2) := by
-  simp [runHygieneWake, hdec, hnonempty, tracePorts, StateT.run, bind, StateT.bind, pure, StateT.pure,
+  have hne : (PlanWave.strOr j "wake_id" w.idempotencyKey).isEmpty = false := hnonempty
+  have hstr : strOr j "wake_id" w.idempotencyKey = PlanWave.strOr j "wake_id" w.idempotencyKey := rfl
+  simp [runHygieneWake, Hygiene.runHygieneWake, toHygienePorts, hstr, hdec, hne, tracePorts, StateT.run, bind, StateT.bind, pure, StateT.pure,
     modify, modifyGet, MonadStateOf.modifyGet, StateT.modifyGet]
 
 /- Non-vacuity witness: `run` dispatches `onboard_request` (shadow dry-run, duplicate idempotency,
