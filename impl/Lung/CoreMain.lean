@@ -278,7 +278,13 @@ private def runAcpSessionTurn (sess : LungSpec.AcpV1.AcpSessionState) (prompt : 
             if !txt.isEmpty then emittedMessageRef.set true
           emitUpdate upd
   let vars ← Lung.Vars.load
-  let route ← Lung.Models.resolve (← Lung.Models.thisKind) (Lung.Vars.get vars) none
+  let getVar (k : String) : IO (Option String) :=
+    if k == "LUNG_MCP_SERVERS" then
+      match sess.mcpServers with
+      | some s => pure (some s)
+      | none => Lung.Vars.get vars k
+    else Lung.Vars.get vars k
+  let route ← Lung.Models.resolve (← Lung.Models.thisKind) getVar none
   let key ← apiKey
   let jpath := sess.journalPath
   let rep ←
@@ -294,7 +300,7 @@ private def runAcpSessionTurn (sess : LungSpec.AcpV1.AcpSessionState) (prompt : 
         let setup ← setupFor lim vars docActive false false
         if let some store := setup.sandbox.map (·.cfg.store.toString) then
           try IO.FS.removeFile (LungSpec.RoleSetup.staleNamespace store) catch _ => pure ()
-        let (env, p) ← buildEnv lim route base key setup #[] jr jpath [] none prompt (Lung.Vars.get vars) mem 0 true false acpAppend
+        let (env, p) ← buildEnv lim route base key setup #[] jr jpath [] none prompt getVar mem 0 true false acpAppend
         let (env, p) := filterEnvToolPermissions sess.toolPermissions lim setup.reviewer env p
         let _ ← Lung.Interp.put env setup.sysText
         let t0 : Turn := LungSpec.CoreMainRead.startTurn p
@@ -324,7 +330,7 @@ private def runAcpSessionTurn (sess : LungSpec.AcpV1.AcpSessionState) (prompt : 
         let docActive ← docHydrationActiveFront mem (Lung.Vars.get vars)
         let setup ← setupFor lim vars docActive false false
         let (env, p) ← buildEnv lim route base key setup texts jr jpath srcs none
-          (LungSpec.SpendRead.intentOf texts evs) (Lung.Vars.get vars) mem (LungSpec.MemoryTools.noteCount entries.toList) true false acpAppend
+          (LungSpec.SpendRead.intentOf texts evs) getVar mem (LungSpec.MemoryTools.noteCount entries.toList) true false acpAppend
         let (env, p) := filterEnvToolPermissions sess.toolPermissions lim setup.reviewer env p
         env.reminders.set (LungSpec.Outcome.remindersOf entries.toList)
         let t : Turn := LungSpec.SessionRound.resume (replayHost p evs)

@@ -138,7 +138,7 @@ def handleLine (handlers : AcpHandlers) (stRef : IO.Ref ServerState)
       emitResponse out (errResponse req.id (.internalError e))
     | .ok sess =>
       let perms := p.toolPermissions.getD sess.toolPermissions
-      let sess' := { sess with toolPermissions := perms }
+      let sess' := { sess with toolPermissions := perms, mcpServers := p.mcpServers.or sess.mcpServers }
       stRef.modify (fun s => upsertSession s sess')
       emitResponse out (okResponse req.id (encodeSessionNewResult { sessionId := sess'.sessionId }))
   | .sessionPrompt p =>

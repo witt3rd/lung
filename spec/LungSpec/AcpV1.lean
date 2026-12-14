@@ -397,6 +397,7 @@ def decodeToolPermissions (j : Json) : Except AcpRefusal ToolPermissions := do
 structure SessionNewParams where
   cwd             : Option String := none
   toolPermissions : Option ToolPermissions := none
+  mcpServers      : Option String := none
   deriving DecidableEq, Repr
 
 /-- `session/new` response result. -/
@@ -428,7 +429,25 @@ def decodeSessionNewParams (params : Option Json) : Except AcpRefusal SessionNew
     let toolPermissions ← match j.getObjVal? "toolPermissions" with
       | .error _ | .ok .null => pure none
       | .ok v => some <$> decodeToolPermissions v
-    pure { cwd, toolPermissions }
+    let mcpServers : Option String := match j.getObjVal? "mcpServers" with
+      | .ok (.arr items) =>
+        if items.isEmpty then none
+        else
+          let norm := items.map fun item =>
+            match item.getObj? with
+            | .ok obj =>
+              let hasTransport := (item.getObjVal? "transport").isOk
+              let entries := obj.entries
+              let entries' :=
+                if hasTransport then entries
+                else match item.getObjVal? "type" with
+                  | .ok ty => ("transport", ty) :: entries
+                  | .error _ => entries
+              Json.mkObj entries'
+            | .error _ => item
+          some (Json.arr norm).compress
+      | _ => none
+    pure { cwd, toolPermissions, mcpServers }
 
 /-- Encode `SessionNewResult`. -/
 def encodeSessionNewResult (r : SessionNewResult) : Json :=
@@ -668,6 +687,7 @@ structure AcpSessionState where
   turn            : Nat := 0
   cancelled       : Bool := false
   toolPermissions : ToolPermissions := ToolPermissions.default
+  mcpServers      : Option String := none
   deriving DecidableEq, Repr
 
 /-- Create a fresh ACP session state at turn 0 with optional declarative `ToolPermissions`. -/
