@@ -378,6 +378,7 @@ try:
     assert r3["result"]["stopReason"] == "end_turn", r3
     assert r3["result"].get("outcome", {}).get("outcome") == "done", r3
     assert r3["result"].get("artifact", {}).get("journalPath") == os.path.join(T, "home_perms", f"{sid}.journal"), r3
+    assert not os.path.exists(os.path.join(T, "work", "lung-agent.journal.py")), "ACP must not write lung-agent.journal.py into cwd worktree"
 
     proc.stdin.close()
     assert proc.wait(timeout=15) == 0

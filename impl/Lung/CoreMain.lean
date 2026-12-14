@@ -244,6 +244,17 @@ private def filterEnvToolPermissions (perms : LungSpec.AcpV1.ToolPermissions)
 private def acpWorkArtifact (jpath : String) : LungSpec.AcpV1.WorkArtifact :=
   { journalPath := jpath }
 
+private def acpSetupVars (vars : Lung.Vars) (jpath : String) : IO Lung.Vars := do
+  match vars.plan with
+  | some _ => pure vars
+  | none =>
+    let cwd := (← IO.currentDir).toString
+    let env ← LungSpec.RoleSetup.vars.mapM fun k => do
+      let v ← IO.getEnv k
+      if k == "LUNG_JOURNAL" && v.isNone then pure (k, some jpath)
+      else pure (k, v)
+    pure { vars with plan := some (LungSpec.RoleSetup.plan env cwd) }
+
 private def acpContinueJournal (args : List String) : Option String :=
   let (_, a1) := LungSpec.Cli.stripCache args
   let (_, a2) := LungSpec.Cli.stripOutputFormat a1
@@ -287,6 +298,7 @@ private def runAcpSessionTurn (sess : LungSpec.AcpV1.AcpSessionState) (prompt : 
   let route ← Lung.Models.resolve (← Lung.Models.thisKind) getVar none
   let key ← apiKey
   let jpath := sess.journalPath
+  let setupVars ← acpSetupVars vars jpath
   let rep ←
     if sess.turn <= 1 then
       let lim ← match ← Lung.resolveLimits base key route.model route.copilot (Lung.Vars.get vars) route.cache with
@@ -297,7 +309,7 @@ private def runAcpSessionTurn (sess : LungSpec.AcpV1.AcpSessionState) (prompt : 
       try
         acpAppend jr (LungSpec.CoreMainRead.headerEntry lim.toJson.compress)
         let docActive ← docHydrationActiveFront mem (Lung.Vars.get vars)
-        let setup ← setupFor lim vars docActive false false
+        let setup ← setupFor lim setupVars docActive false false
         if let some store := setup.sandbox.map (·.cfg.store.toString) then
           try IO.FS.removeFile (LungSpec.RoleSetup.staleNamespace store) catch _ => pure ()
         let (env, p) ← buildEnv lim route base key setup #[] jr jpath [] none prompt getVar mem 0 true false acpAppend
@@ -328,7 +340,7 @@ private def runAcpSessionTurn (sess : LungSpec.AcpV1.AcpSessionState) (prompt : 
           | .ok r => pure r
           | .error err => return .error err
         let docActive ← docHydrationActiveFront mem (Lung.Vars.get vars)
-        let setup ← setupFor lim vars docActive false false
+        let setup ← setupFor lim setupVars docActive false false
         let (env, p) ← buildEnv lim route base key setup texts jr jpath srcs none
           (LungSpec.SpendRead.intentOf texts evs) getVar mem (LungSpec.MemoryTools.noteCount entries.toList) true false acpAppend
         let (env, p) := filterEnvToolPermissions sess.toolPermissions lim setup.reviewer env p
