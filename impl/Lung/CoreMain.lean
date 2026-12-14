@@ -360,7 +360,7 @@ private def runAcpSessionTurn (sess : LungSpec.AcpV1.AcpSessionState) (prompt : 
 private def runAcpServer (continueJournal : Option String := none) : IO UInt32 := do
   let nextIdRef ← IO.mkRef (0 : Nat)
   let handlers : Lung.AcpPort.AcpHandlers :=
-    { createSession := fun cwd => do
+    { createSession := fun _cwd => do
         let n ← nextIdRef.modifyGet fun k => (k + 1, k + 1)
         let rand ← IO.getRandomBytes 4
         let hex := String.intercalate "" (rand.toList.map fun b =>
@@ -376,7 +376,11 @@ private def runAcpServer (continueJournal : Option String := none) : IO UInt32 :
             return .error (String.intercalate "; " refusal.err)
           pure (.ok { LungSpec.AcpV1.AcpSessionState.new sid jpath with turn := 1 })
         | _, _ =>
-          let baseDir := (← IO.getEnv "LUNG_HOME").getD (cwd.getD ".")
+          let baseDir ← match (← IO.getEnv "LUNG_ACP_JOURNAL_DIR") with
+            | some d => if !d.isEmpty then pure d else pure "/tmp"
+            | none => match (← IO.getEnv "LUNG_HOME") with
+              | some h => if !h.isEmpty then pure h else pure "/tmp"
+              | none => pure "/tmp"
           IO.FS.createDirAll baseDir
           pure (.ok (LungSpec.AcpV1.AcpSessionState.new sid s!"{baseDir}/{sid}.journal"))
     , runPrompt := runAcpSessionTurn
