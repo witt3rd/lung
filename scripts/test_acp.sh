@@ -92,7 +92,7 @@ try:
     assert r4["result"].get("artifact", {}).get("journalPath") == expected_jpath, r4
     kinds4 = [m["params"]["update"]["sessionUpdate"] for m in n4]
     assert all(m["method"] == "session/update" and m["params"]["sessionId"] == sid for m in n4), n4
-    assert "tool_call" in kinds4 and "tool_call_update" in kinds4 and "usage_update" in kinds4 and "turn_end" in kinds4, kinds4
+    assert "tool_call" in kinds4 and "tool_call_update" in kinds4 and "usage_update" in kinds4 and "agent_message_chunk" in kinds4 and "turn_end" not in kinds4, kinds4
     usage_evts = [m["params"]["update"] for m in n4 if m["params"]["update"].get("sessionUpdate") == "usage_update"]
     assert usage_evts and isinstance(usage_evts[0].get("used"), int) and isinstance(usage_evts[0].get("size"), int) and usage_evts[0]["size"] >= usage_evts[0]["used"], usage_evts
 
@@ -103,7 +103,7 @@ try:
     assert r5["result"].get("outcome", {}).get("outcome") == "done", r5
     assert r5["result"].get("artifact", {}).get("journalPath") == expected_jpath, r5
     kinds5 = [m["params"]["update"]["sessionUpdate"] for m in n5]
-    assert "usage_update" in kinds5 and "turn_end" in kinds5, kinds5
+    assert "usage_update" in kinds5 and "agent_message_chunk" in kinds5 and "turn_end" not in kinds5, kinds5
 
     # 6. unknown sessionId -> -32602, unknown method -> -32601, malformed JSON -> -32700
     send({"jsonrpc": "2.0", "id": 6, "method": "session/prompt", "params": {"sessionId": "nope", "prompt": [{"type": "text", "text": "hi"}]}})
@@ -208,7 +208,7 @@ try:
     assert r3["result"].get("outcome", {}).get("outcome") == "done", r3
     assert r3["result"].get("artifact", {}).get("journalPath") == jpath, r3
     kinds3 = [m["params"]["update"]["sessionUpdate"] for m in n3]
-    assert "usage_update" in kinds3 and "turn_end" in kinds3, kinds3
+    assert "usage_update" in kinds3 and "agent_message_chunk" in kinds3 and "turn_end" not in kinds3, kinds3
 
     proc.stdin.close()
     rc = proc.wait(timeout=15)

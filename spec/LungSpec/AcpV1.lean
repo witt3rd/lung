@@ -786,8 +786,8 @@ def sessionUpdateOfChatEvent (e : ChatTrace.ChatEvent) : Option SessionUpdate :=
   | .toolCall id tool input => some (.toolCall id tool input)
   | .toolResult id ok out _ _ => some (.toolCallUpdate id (if ok then "completed" else "failed") out)
   | .usage p c o spent => some (.usageUpdate p c o spent)
-  | .turnEnd outcome reason => some (.turnEnd outcome reason)
-  | .refusal reason => some (.refusal reason)
+  | .turnEnd _ _ => none
+  | .refusal _ => none
   | .user _ => none
   | .notice _ => none
 
@@ -969,8 +969,11 @@ theorem sessionUpdateOfChatEvent_toolResult (seq turn : Nat) (id : String) (ok :
 theorem sessionUpdateOfChatEvent_usage (seq turn p c o : Nat) (sp : Option String) :
     sessionUpdateOfChatEvent ⟨seq, turn, .usage p c o sp⟩ = some (.usageUpdate p c o sp) := rfl
 
+theorem sessionUpdateOfChatEvent_turnEnd (seq turn : Nat) (o : ChatTrace.TurnOutcome) (r : Option String) :
+    sessionUpdateOfChatEvent ⟨seq, turn, .turnEnd o r⟩ = none := rfl
+
 theorem sessionUpdateOfChatEvent_refusal (seq turn : Nat) (r : String) :
-    sessionUpdateOfChatEvent ⟨seq, turn, .refusal r⟩ = some (.refusal r) := rfl
+    sessionUpdateOfChatEvent ⟨seq, turn, .refusal r⟩ = none := rfl
 
 /-- **`VbmWork.Outcome` -> `StopReason` & `SessionPromptResult` equations**. -/
 theorem stopReasonOfOutcome_done (ev : List VbmWork.Citation) :
@@ -1313,7 +1316,7 @@ example :
 -- Non-vacuity witnesses for `sessionUpdateLinesOfChatEvents` and `errResponse`
 example :
     (sessionUpdateLinesOfChatEvents "s1"
-      [⟨1, 1, .user "hi"⟩, ⟨2, 1, .assistant "ok"⟩, ⟨3, 1, .refusal "limit"⟩]).length = 2 := by
+      [⟨1, 1, .user "hi"⟩, ⟨2, 1, .assistant "ok"⟩, ⟨3, 1, .refusal "limit"⟩, ⟨4, 1, .turnEnd .answered none⟩]).length = 1 := by
   decide
 
 example : (errResponse (.num 7) (.invalidParams "bad")).error =

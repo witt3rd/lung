@@ -266,6 +266,7 @@ private def runAcpSessionTurn (sess : LungSpec.AcpV1.AcpSessionState) (prompt : 
     | .error line => return .error line
   let base := LungSpec.CoreMainRead.baseOf (← IO.getEnv "LUNG_BASE_URL")
   let streamRef ← IO.mkRef (LungSpec.CoreMainRead.ndjsonInit none [])
+  let emittedMessageRef ← IO.mkRef false
   let acpAppend : Lung.Jnl.Journal → LungSpec.Entry → IO Unit :=
     LungSpec.CoreMainRead.ioAppendStream Lung.Jnl.Journal.append fun e => do
       let evs ← streamRef.modifyGet fun s =>
@@ -273,6 +274,8 @@ private def runAcpSessionTurn (sess : LungSpec.AcpV1.AcpSessionState) (prompt : 
         (evs, { st := st', idx := s.idx + 1 })
       for (_, ev) in evs do
         if let some upd := LungSpec.AcpV1.sessionUpdateOfChatEvent ev then
+          if let .agentMessageChunk txt := upd then
+            if !txt.isEmpty then emittedMessageRef.set true
           emitUpdate upd
   let vars ← Lung.Vars.load
   let route ← Lung.Models.resolve (← Lung.Models.thisKind) (Lung.Vars.get vars) none
@@ -338,6 +341,10 @@ private def runAcpSessionTurn (sess : LungSpec.AcpV1.AcpSessionState) (prompt : 
       finally
         finish
         Lung.Jnl.Journal.release jr
+  if !(← emittedMessageRef.get) then
+    if let some txt := rep then
+      if !txt.isEmpty then
+        emitUpdate (.agentMessageChunk txt)
   let entries ← openReadOnly jpath true
   let outcome := (LungSpec.AgentEnd.selectOutcome true entries.toList).getD
     (.blocked .noFinish (rep.getD "no outcome") [])
