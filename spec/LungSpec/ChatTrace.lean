@@ -604,7 +604,7 @@ def witnessCall : CallNumbers.Call :=
 
 /-- **Witness, priced by hand**: `$2` in and `$10` out per million tokens. One dollar is `10^12` picodollars, so `$2` per million tokens is `2 * 10^12 / 10^6 = 2,000,000` picodollars per token in, and `$10` is `10,000,000` out
 (`SpendRun.settingsOf.priceOf`: `Money.ofDecimal` over a million). The call costs `1644 * 2,000,000 + 57 * 10,000,000 = 3,288,000,000 + 570,000,000 = 3,858,000,000` picodollars (`$0.003858`); no token is cached. -/
-example : usageBody (some ⟨2000000, 0, 10000000⟩) witnessCall = .usage 1644 0 57 (some "3858000000") := by decide
+example : usageBody (some ⟨2000000, 0, 10000000⟩) witnessCall = .usage 1644 0 57 (some "3858000000") := by decide +kernel
 
 /-- The same call, priced as the settings read the operator's decimal text (`2` and `10` dollars per million), is the same integer: the prices of `chat-events` are the worker's. -/
 example : (LungSpec.SpendRun.settingsOf.pricesOf (fun v => if v = "LUNG_PRICE_IN" then some "2" else if v = "LUNG_PRICE_OUT" then some "10" else none)).toOption
