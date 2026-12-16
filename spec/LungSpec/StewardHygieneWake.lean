@@ -351,7 +351,7 @@ theorem mkCredentialFloorAsk_wellFormed (ctx : AskContext) (w : HygieneWake) :
       (string_append_isEmpty_left (string_append_isEmpty_left (by decide)))))
   unfold mkCredentialFloorAsk AskPersistRow.wellFormed credentialThreadKey
   simp only [Bool.and_eq_true, Bool.not_eq_true', beq_iff_eq]
-  refine ⟨⟨⟨⟨⟨⟨⟨⟨⟨hq, by decide⟩, by decide⟩, by decide⟩, ?_⟩, ?_⟩, trivial⟩, trivial⟩, trivial⟩, htk⟩
+  refine ⟨⟨⟨⟨⟨⟨⟨⟨⟨hq, by simp⟩, by simp⟩, by simp⟩, ?_⟩, ?_⟩, trivial⟩, trivial⟩, trivial⟩, htk⟩
   · simp [List.filter]
   · simp [List.any]
 

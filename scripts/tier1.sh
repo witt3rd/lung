@@ -82,7 +82,7 @@ scripts/build-all.sh
 # 2d-rc. Independent Rust NbE kernel check (nano-lean nl-fast) on release candidates (LAND_RC=1): runs in parallel beside tests (~25s).
 nl_pid=""
 if [ "${LAND_RC:-0}" = "1" ] && command -v nl-fast >/dev/null 2>&1; then
-  (lake env nl-fast --olean LungSpec && lake env nl-fast --olean Lung) >"$run/nl-fast.out" 2>&1 & nl_pid=$!
+  ((lake env nl-fast --olean LungSpec || lake env leanexport LungSpec | nl-fast -) && (lake env nl-fast --olean Lung || lake env leanexport Lung | nl-fast -)) >"$run/nl-fast.out" 2>&1 & nl_pid=$!
 fi
 # 2e. The obligation ledger (vbm-land docs/lean-gates.md, `land-lean ledger`): docs/proof-ledger.md rendered, every theorem a claim names checked, and each claim classed by whether its theorems are about code `lung-agent` runs. Reported, never gated (decision 0022): .land/lean.conf names no baseline.
 .land/tool/bin/land-lean ledger --selftest

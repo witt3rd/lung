@@ -197,6 +197,9 @@ def askRouter (c : Ctx) (scratch : String) : IO (Option Json) := do
       say c (WorkSteps.routerMintFailedLine c.id detail)
       return none
   | none =>
+    if cmd.isEmpty then
+      say c (WorkSteps.routerRefusedLine c.id "no router command configured")
+      return none
     let (code, out, err) ← sh cmd argsList.toArray none (WorkSteps.routerDefaultEnv c.profPath).toArray
     if code != 0 then
       say c (WorkSteps.routerRefusedLine c.id err)
