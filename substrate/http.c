@@ -25,10 +25,10 @@
 #include <time.h>
 #include <unistd.h>
 
-// The OpenSSL headers are VENDORED (substrate/openssl-3.6/, put first on the include path by the lakefile): the Lean toolchain links OpenSSL 3.6 statically, and a build that
+// The OpenSSL headers are VENDORED (substrate/openssl-4.1/, put first on the include path by the lakefile): the Lean toolchain links OpenSSL 4.1 statically, and a build that
 // compiled against another major version's headers (a host whose system OpenSSL moved to 4.x did exactly that) would call one ABI and link another. The headers and the linked
 // library must agree: refused at compile time here, and again at the first handshake (tls_start) against the library actually linked.
-_Static_assert(OPENSSL_VERSION_MAJOR == 3 && OPENSSL_VERSION_MINOR == 6, "substrate/http.c is built against the vendored OpenSSL 3.6 headers");
+_Static_assert(OPENSSL_VERSION_MAJOR == 4 && OPENSSL_VERSION_MINOR == 1, "substrate/http.c is built against the vendored OpenSSL 4.1 headers");
 
 enum { MAX_RESPONSE = 64 * 1024 * 1024, MAX_ERR = 200 };
 
@@ -240,7 +240,7 @@ static int tls_start(conn_t *c, const url_t *u) {
   if (!c->ssl) return fail(c, "ssl new failed");
   SSL_set_fd(c->ssl, c->fd);
   SSL_set_tlsext_host_name(c->ssl, u->host);
-  if (SSL_set1_host(c->ssl, u->host) != 1) return fail(c, "ssl set host failed");
+  if (SSL_set1_ipaddr(c->ssl, u->host) != 1 && SSL_set1_dnsname(c->ssl, u->host) != 1) return fail(c, "ssl set host failed");
   for (;;) {
     int r = SSL_connect(c->ssl);
     if (r == 1) return 0;
