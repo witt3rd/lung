@@ -40,6 +40,18 @@ private def postWatchedOpenResponsesAware (url bearer body : String) (p : Lung.H
   let targetBody := if isResp then LungSpec.OpenResponses.fromChatCompletionBody body else body
   Lung.httpPostWatched targetUrl bearer targetBody p timeoutMs cancel
 
+private def requestOpenResponsesAware (method url bearer headers ctype body : String) (timeoutMs cancel : UInt32) : IO String := do
+  let style ← IO.getEnv "LUNG_API_STYLE"
+  let (isResp, targetUrl) := LungSpec.OpenResponses.rewriteEndpointUrl url style
+  let targetBody := if isResp && method == "POST" then LungSpec.OpenResponses.fromChatCompletionBody body else body
+  Lung.httpRequest method targetUrl bearer headers ctype targetBody timeoutMs cancel
+
+private def requestWatchedOpenResponsesAware (method url bearer headers ctype body : String) (p : Lung.HttpProgress) (timeoutMs cancel : UInt32) : IO String := do
+  let style ← IO.getEnv "LUNG_API_STYLE"
+  let (isResp, targetUrl) := LungSpec.OpenResponses.rewriteEndpointUrl url style
+  let targetBody := if isResp && method == "POST" then LungSpec.OpenResponses.fromChatCompletionBody body else body
+  Lung.httpRequestWatched method targetUrl bearer headers ctype targetBody p timeoutMs cancel
+
 private def decodeReplyOpenResponsesAware (raw : String) : Except String LungSpec.WireReply.Reply :=
   match LungSpec.OpenResponses.decodeIfOpenResponses raw with
   | some r => r
@@ -50,8 +62,8 @@ private abbrev hooks : LungSpec.LlmWatch.LlmHooks IO IO.Error Lung.HttpProgress 
     Lung.Breaker.check
     postOpenResponsesAware
     postWatchedOpenResponsesAware
-    @Lung.httpRequest
-    @Lung.httpRequestWatched
+    requestOpenResponsesAware
+    requestWatchedOpenResponsesAware
     @Lung.Copilot.bearer
     Lung.CopilotNet.mint
     decodeReplyOpenResponsesAware
