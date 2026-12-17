@@ -1,0 +1,106 @@
+#!/usr/bin/env bash
+set -euo pipefail
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+cd "$ROOT"
+. .land/tool/lib/ran.sh
+
+T=$(mktemp -d)
+trap 'kill "${srv:-}" 2>/dev/null || true; rm -rf "$T"' EXIT
+
+python3 - "$T" <<'PY' &
+import http.server, json, sys, os
+
+T = sys.argv[1]
+state = {"calls": 0}
+
+class H(http.server.BaseHTTPRequestHandler):
+    def log_message(self, *a): pass
+    def do_POST(self):
+        n = int(self.headers.get("Content-Length", 0))
+        raw = self.rfile.read(n).decode()
+        req = json.loads(raw)
+        open(os.path.join(T, "requests.jsonl"), "a").write(json.dumps({"path": self.path, "req": req}) + "\n")
+        assert self.path == "/v1/responses", f"expected /v1/responses, got {self.path}"
+        assert "input" in req and "messages" not in req, f"expected OpenResponses input, got {list(req.keys())}"
+        state["calls"] += 1
+
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.send_header("Connection", "close")
+        self.end_headers()
+        def send(ev, data):
+            self.wfile.write(f"event: {ev}\ndata: {json.dumps(data)}\n\n".encode())
+            self.wfile.flush()
+
+        send("acme:trace_event", {"type": "acme:trace_event", "sequence_number": 1, "phase": "route"})
+        if state["calls"] == 1:
+            send("response.output_item.added", {
+                "type": "response.output_item.added", "sequence_number": 2, "output_index": 0,
+                "item": {"id": "fc_1", "type": "function_call", "call_id": "call_fin_1", "name": "finish", "arguments": "", "status": "in_progress"}
+            })
+            send("response.function_call_arguments.delta", {
+                "type": "response.function_call_arguments.delta", "sequence_number": 3, "item_id": "fc_1", "delta": "{\"outcome\":\"done\""
+            })
+            send("response.function_call_arguments.done", {
+                "type": "response.function_call_arguments.done", "sequence_number": 4, "item_id": "fc_1", "arguments": "{\"outcome\":\"done\"}"
+            })
+            send("response.output_item.done", {
+                "type": "response.output_item.done", "sequence_number": 5, "output_index": 0,
+                "item": {"id": "fc_1", "type": "function_call", "call_id": "call_fin_1", "name": "finish", "arguments": "{\"outcome\":\"done\"}", "status": "completed"}
+            })
+            send("response.completed", {
+                "type": "response.completed", "sequence_number": 6,
+                "response": {"id": "resp_sse_1", "object": "response", "status": "completed", "model": "mock-or",
+                             "usage": {"input_tokens": 30, "output_tokens": 8, "input_tokens_details": {"cached_tokens": 12}}}
+            })
+        else:
+            send("response.output_text.delta", {"type": "response.output_text.delta", "sequence_number": 2, "delta": "All "})
+            send("response.output_text.delta", {"type": "response.output_text.delta", "sequence_number": 3, "delta": "done."})
+            send("response.completed", {
+                "type": "response.completed", "sequence_number": 4,
+                "response": {"id": "resp_sse_2", "object": "response", "status": "completed", "model": "mock-or",
+                             "usage": {"input_tokens": 40, "output_tokens": 4}}
+            })
+
+srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
+open(os.path.join(T, "port"), "w").write(str(srv.server_address[1]))
+srv.serve_forever()
+PY
+srv=$!
+
+for _ in $(seq 1 50); do [ -s "$T/port" ] && break; sleep 0.1; done
+port=$(cat "$T/port")
+
+# Case 1: Streaming SSE OpenResponses with LUNG_API_STYLE=responses + function_call + no [DONE] + extension event
+if ! env LUNG_HOME="$T/home" LUNG_BASE_URL="http://127.0.0.1:$port/v1" LUNG_API_STYLE=responses \
+  LUNG_WINDOW=100000 LUNG_MODEL=mock-or LUNG_API_KEY=x LUNG_CALLS_PER_HOUR=1000 LUNG_WORKDIR="$T" LUNG_PY_STATE="$T/state" \
+  LUNG_JOURNAL="$T/j1" timeout 30 .lake/build/bin/lung-agent "Say hi." > "$T/out1" 2>&1; then
+  echo "FAIL case 1 exit != 0:"
+  cat "$T/out1"
+  exit 1
+fi
+grep -q "report from agent: \[done\]" "$T/out1" && ran_case || { echo "FAIL case 1 output:"; cat "$T/out1"; exit 1; }
+
+# Case 2: URL ending directly in /v1/responses (no LUNG_API_STYLE needed)
+if ! env LUNG_HOME="$T/home" LUNG_BASE_URL="http://127.0.0.1:$port/v1/responses" \
+  LUNG_WINDOW=100000 LUNG_MODEL=mock-or LUNG_API_KEY=x LUNG_CALLS_PER_HOUR=1000 LUNG_WORKDIR="$T" LUNG_PY_STATE="$T/state" \
+  LUNG_JOURNAL="$T/j2" LUNG_REPLY_ENDS_ROUND=1 timeout 30 .lake/build/bin/lung-agent "Reply directly." > "$T/out2" 2>&1; then
+  echo "FAIL case 2 exit != 0:"
+  cat "$T/out2"
+  exit 1
+fi
+grep -q "All done\." "$T/out2" && ran_case || { echo "FAIL case 2 output:"; cat "$T/out2"; exit 1; }
+
+# Case 3: Verify requests hit /v1/responses with OpenResponses schema (`input` + flattened `tools`)
+python3 - "$T/requests.jsonl" <<'PY'
+import json, sys
+rows = [json.loads(l) for l in open(sys.argv[1])]
+assert len(rows) >= 2, rows
+for r in rows:
+    assert r["path"] == "/v1/responses", r["path"]
+    assert "input" in r["req"] and "messages" not in r["req"], r["req"].keys()
+    for t in r["req"].get("tools", []):
+        assert t["type"] == "function" and "name" in t and "function" not in t, t
+PY
+ran_case
+echo "openresponses: streaming SSE (no [DONE], extension event ignored, function_call), direct /v1/responses URL, and flattened tool schema: ok"

@@ -5,6 +5,7 @@ import Lung.CopilotNet
 import Lung.Native
 import Lung.Judge
 import LungSpec.LlmWatch
+import LungSpec.OpenResponses
 import LungSpec.ProviderConfig
 /-! The model-call plumbing shared by every driver: the chat-completions request body, the call (with the Copilot bearer
 and the machine-wide breaker), reply parsing, and the watch/retry hooks. All orchestration, `LlmHooks` assembly, and `IO`
@@ -27,16 +28,33 @@ abbrev chatBody (model : String) (maxTokens : Option Nat) (msgs : Array LungSpec
 /-- The latencies of the calls this process has completed under the watch (the history `CallProgress.moment` reads). -/
 initialize latencies : IO.Ref (List LungSpec.CallProgress.Sample) ← IO.mkRef []
 
+private def postOpenResponsesAware (url bearer body : String) (timeoutMs cancel : UInt32) : IO String := do
+  let style ← IO.getEnv "LUNG_API_STYLE"
+  let (isResp, targetUrl) := LungSpec.OpenResponses.rewriteEndpointUrl url style
+  let targetBody := if isResp then LungSpec.OpenResponses.fromChatCompletionBody body else body
+  Lung.httpPost targetUrl bearer targetBody timeoutMs cancel
+
+private def postWatchedOpenResponsesAware (url bearer body : String) (p : Lung.HttpProgress) (timeoutMs cancel : UInt32) : IO String := do
+  let style ← IO.getEnv "LUNG_API_STYLE"
+  let (isResp, targetUrl) := LungSpec.OpenResponses.rewriteEndpointUrl url style
+  let targetBody := if isResp then LungSpec.OpenResponses.fromChatCompletionBody body else body
+  Lung.httpPostWatched targetUrl bearer targetBody p timeoutMs cancel
+
+private def decodeReplyOpenResponsesAware (raw : String) : Except String LungSpec.WireReply.Reply :=
+  match LungSpec.OpenResponses.decodeIfOpenResponses raw with
+  | some r => r
+  | none => Lung.Native.decodeReply raw
+
 private abbrev hooks : LungSpec.LlmWatch.LlmHooks IO IO.Error Lung.HttpProgress UInt32 (Task (Except IO.Error String)) :=
   LungSpec.LlmWatch.ioLlmHooks
     Lung.Breaker.check
-    @Lung.httpPost
-    @Lung.httpPostWatched
+    postOpenResponsesAware
+    postWatchedOpenResponsesAware
     @Lung.httpRequest
     @Lung.httpRequestWatched
     @Lung.Copilot.bearer
     Lung.CopilotNet.mint
-    Lung.Native.decodeReply
+    decodeReplyOpenResponsesAware
     Lung.Judge.config
     latencies
     Lung.Judge.send
