@@ -389,5 +389,33 @@ tail4 = [m["content"] for m in m4[len(m3):] if m["role"] == "user"]
 assert any("STATUS_V2" in c and "STATUS_V1" not in c for c in tail4), tail4
 PY
 
+# Same tool intent, opposite recipient states: stop before dispatch or
+# after append but before tool_done. Recovery must settle without replaying either.
+docmock '{"replies":[{"tool_calls":[{"name":"python","arguments":{"code":"import time; open(\"effect\",\"a\").write(\"x\"); time.sleep(15)"}}]}]}'
+for phase in before after; do
+  j="$T/effect-$phase"
+  env_ LUNG_JOURNAL="$j" python3 - "$phase" "$T/effect" > "$T/out1" 2>&1 <<'PY' || fail "effect: crash fixture failed"
+import os, pathlib, signal, subprocess, sys, time
+phase, marker = sys.argv[1], pathlib.Path(sys.argv[2])
+args = ['--test-crash-after', '2'] if phase == 'before' else []
+p = subprocess.Popen(['.lake/build/bin/lung-agent', *args, 'Append once.'], start_new_session=True)
+try:
+    if phase == 'before':
+        assert p.wait(timeout=60) != 0 and not marker.exists()
+    else:
+        deadline = time.monotonic() + 60
+        while not marker.exists() or not marker.stat().st_size:
+            assert p.poll() is None and time.monotonic() < deadline
+            time.sleep(.02)
+        assert marker.read_text() == 'x'
+finally:
+    if p.poll() is None:
+        os.killpg(p.pid, signal.SIGKILL)
+        p.wait()
+PY
+  n=$(calls)
+  env_ timeout 60 .lake/build/bin/lung-agent --recover "$j" > "$T/out2" 2>&1 && grep -q 'settled as interrupted; none is run again. External effects are unknown' "$T/out2" && ran_case || fail "effect: $phase not settled"
+  if [ "$phase" = before ]; then [ ! -e "$T/effect" ]; else [ "$(cat "$T/effect")" = x ]; fi && [ "$(calls)" = "$n" ] && ran_case || fail "effect: recovery changed recipient or called provider"
+done
 ran_done test_core_recover
 echo "core recovery: a crash before the call, a crash with a tool turn held, and a finished run all recover by replay; in-flight work is settled as interrupted and never re-run; the memory recall is journaled before the call, never asked again by a recovery, one fixed line when the provider is down, the run's typed outcome is retained after it ends (intent journaled before the post, resent once by a recovery, never doubled, a failure never fails the run), and off is today: ok"

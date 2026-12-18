@@ -120,7 +120,7 @@ example (t : Turn) : (hostOf t []).queue = [] := rfl
 def modelSay (described : String) : String := s!"[model] {described}"
 
 /-- The note a recovery stores in place of a call that was in flight. -/
-def interruptedNote : String := "[interrupted: the process died while this call was in flight; it was not run again]"
+def interruptedNote : String := "[interrupted: the process died while this call was in flight; it was not run again. External effects are unknown; check the recipient before retrying.]"
 
 /-- **What the run prints when the machine returns**: a report goes to stdout (exit 0), and under the session switch the round-end note goes to stderr (`SessionRound.roundEndSay`: this process ended its
 ROUND, not the run); no report is one stderr line and exit 1. `path` is the journal named in the note. -/

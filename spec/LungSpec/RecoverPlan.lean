@@ -45,7 +45,7 @@ structure Plan where
 def plan (t : Turn) (h n : Nat) : Plan :=
   match t.settleEvents h n with
   | [] => { said := { err := ["[recover] nothing in flight"] } }
-  | es => { drive := some (es.map (·, none)), said := { err := [s!"[recover] {es.length} in-flight call(s) settled as interrupted; none is run again"] } }
+  | es => { drive := some (es.map (·, none)), said := { err := [s!"[recover] {es.length} in-flight call(s) settled as interrupted; none is run again. External effects are unknown; check the recipient before retrying."] } }
 
 /-- The words of the end of a settled recovery: the agent's report, or that there was none. -/
 def endSay : Option String → Output
@@ -80,7 +80,7 @@ theorem plan_drive_iff (t : Turn) (h n : Nat) : (plan t h n).drive.isSome ↔ t.
 
 /-- What it says before it drives, said once, counts the events settled. -/
 theorem plan_count (t : Turn) (h n : Nat) (q : List (SEvent × Option String)) (hq : (plan t h n).drive = some q) :
-    (plan t h n).said = { err := [s!"[recover] {q.length} in-flight call(s) settled as interrupted; none is run again"] } := by
+    (plan t h n).said = { err := [s!"[recover] {q.length} in-flight call(s) settled as interrupted; none is run again. External effects are unknown; check the recipient before retrying."] } := by
   unfold plan at hq ⊢
   split at hq
   · cases hq
