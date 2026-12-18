@@ -522,13 +522,13 @@ def decodeStreamEvent (j : Json) : StreamEvent :=
   | none => .extension ""
 
 def stateToReply (st : StreamState) : Except String DecodedReply :=
-  match st.failedMsg with
+  if !st.terminal then .error "openresponses: missing terminal event"
+  else if st.finish == some "length" then .error "openresponses: incomplete response"
+  else match st.failedMsg with
   | some err => .error s!"openresponses: {err}"
   | none =>
     let finalCalls : List (String × String × String) :=
-      if !st.calls.isEmpty then st.calls
-      else st.activeCalls.map fun (itemId, cid, name) =>
-        (if cid.isEmpty then itemId else cid, name, lookupStr st.callArgs itemId)
+      st.calls
     let wireCalls : List VbmLlm.OpenAI.ToolCall :=
       finalCalls.map fun (cid, name, args) => { id := cid, name := name, arguments := args }
     let reasOpt : Option String :=
@@ -596,7 +596,20 @@ def decodeResponseJson (j : Json) : Except String DecodedReply :=
       reasoning := if reas.isEmpty then none else some reas
     }
 
-def decodeSseReply (raw : String) : Except String DecodedReply :=
+/-- Once a terminal event has arrived, later frames cannot introduce tool calls. -/
+def advance (st : StreamState) (ev : StreamEvent) : StreamState :=
+  if st.terminal then st else foldEvent st ev
+
+theorem advance_terminal (st : StreamState) (ev : StreamEvent) (h : st.terminal = true) :
+    advance st ev = st := by simp [advance, h]
+
+theorem reject_unfinished (st : StreamState) (h : st.terminal = false) :
+    stateToReply st = .error "openresponses: missing terminal event" := by simp [stateToReply, h]
+
+example : (advance {} (.responseCompleted .null)).terminal = true := rfl
+example : (advance {} (.outputTextDelta "partial")).terminal = false := rfl
+
+def decodeSseReply (raw : String) : Except String DecodedReply := do
   let lines := raw.splitOn "\n"
   let dataPayloads : List String := lines.filterMap fun line =>
     let trimmed := line.trimAscii.toString
@@ -604,11 +617,10 @@ def decodeSseReply (raw : String) : Except String DecodedReply :=
       let body := (trimmed.drop 5).toString.trimAscii.toString
       if body.isEmpty || body == "[DONE]" then none else some body
     else none
-  let events := dataPayloads.filterMap fun s =>
-    match Json.parse s with
-    | .ok j => some (decodeStreamEvent j)
-    | .error _ => none
-  stateToReply (events.foldl foldEvent {})
+  let events ← dataPayloads.mapM fun s => do
+    let j ← Json.parse s
+    pure (decodeStreamEvent j)
+  stateToReply (events.foldl advance {})
 
 def isOpenResponsesPayload (raw : String) : Bool :=
   let t := raw.trimAscii.toString

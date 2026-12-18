@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.7
+
+- Propagate closure analyzer failures to the trust gate.
+
 ## 0.2.6
 
 - Align the signed dependency tree with SIMD 0.2.3. No JSON API changes.

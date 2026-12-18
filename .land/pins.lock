@@ -1,6 +1,6 @@
 vbm-simd https://github.com/witt3rd/vbm vbm-simd/v0.2.3 6d33d0d578072c68a14ab19c4b7b28eb0f482498 lib/vbm-simd fbadbdf33759f7a7da70e03be2aa135fd72b795ea370ad6e74a60e9694142a44 root
-vbm-json https://github.com/witt3rd/vbm vbm-json/v0.2.6 6d33d0d578072c68a14ab19c4b7b28eb0f482498 lib/vbm-json 81c524c1ea91c1a712b7fe3abf4d961fdb2320aa906e6a22c3fa92319e5d5f74 root
-vbm-llm https://github.com/witt3rd/vbm vbm-llm/v0.4.2 6d33d0d578072c68a14ab19c4b7b28eb0f482498 lib/vbm-llm c9c2b069c81a3f90cde830b2a86b0fae57ffef96a501bbc4701726fa9a0c8bae root
+vbm-json https://github.com/witt3rd/vbm vbm-json/v0.2.7 3d087063d58b092f63a2cf9220d3654288077560 lib/vbm-json 67f57c8d30e81aee4141ebb4ffde9790cee22fcf0a5c7b1564aa678947367955 root
+vbm-llm https://github.com/witt3rd/vbm vbm-llm/v0.4.3 3d087063d58b092f63a2cf9220d3654288077560 lib/vbm-llm 06af791137a7e39a41da89862c9e0c0e344cae31d68c502d279a834b8690eaaa root
 vbm-journal https://github.com/witt3rd/vbm vbm-journal/v0.1.0 55c40fae96a3a75018011b6fdcfa7ac65f3f94cc lib/vbm-journal f026fd0f96feadf3d03e775e17435a3ac2a8477fe3f2964ceac6a0006abbb03f root
 vbm-context https://github.com/witt3rd/vbm vbm-context/v0.1.0 4cfbb57f74f27682d75d767716f935e05d8094b1 lib/vbm-context b64d5fb08ec5730994a7afbe83733375069073a9df07067600ccdf041504f696 root
 vbm-work https://github.com/witt3rd/vbm vbm-work/v0.3.0 a28b52350a9369700608e653956f329413a57a8a lib/vbm-work 1051d9bab54bb754d736a6b22eb8eb03154ccc3eaa1d19a057951f68351f54b6 root

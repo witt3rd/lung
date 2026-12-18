@@ -33,6 +33,25 @@ class H(http.server.BaseHTTPRequestHandler):
             self.wfile.flush()
 
         send("acme:trace_event", {"type": "acme:trace_event", "sequence_number": 1, "phase": "route"})
+        if os.path.exists(os.path.join(T, 'mode')):
+            with open(os.path.join(T, 'mode')) as f: mode = f.read().strip()
+            item = dict(type='function_call', id='fc_probe', call_id='call_probe', name='python',
+                        arguments='', status='in_progress')
+            if any(i.get('type') == 'function_call_output' for i in req['input']):
+                item.update(id='fc_end', call_id='call_end', name='finish')
+            args = json.dumps({'code': 'open("marker", "a").write("x")'} if item['name'] == 'python' else {'outcome':'done'})
+            def emit(kind, seq, **fields):
+                send(kind, dict(type=kind, sequence_number=seq, **fields))
+            emit('response.output_item.added', 2, output_index=0, item=item)
+            emit('response.function_call_arguments.done', 3, item_id=item['id'], arguments=args)
+            if mode == 'partial': return
+            item.update(arguments=args, status='completed')
+            emit('response.output_item.done', 4, output_index=0, item=item)
+            if mode == 'disconnect': return
+            if mode == 'malformed': self.wfile.write(b'data: {invalid}\n\n')
+            status = 'incomplete' if mode == 'incomplete' else 'completed'
+            emit('response.' + status, 5, response=dict(status=status, output=[item], model='mock-or'))
+            return
         if state["calls"] == 1:
             send("response.output_item.added", {
                 "type": "response.output_item.added", "sequence_number": 2, "output_index": 0,
@@ -90,6 +109,22 @@ if ! env LUNG_HOME="$T/home" LUNG_BASE_URL="http://127.0.0.1:$port/v1/responses"
   exit 1
 fi
 grep -q "All done\." "$T/out2" && ran_case || { echo "FAIL case 2 output:"; cat "$T/out2"; exit 1; }
+
+# Observe the actual tool effect, including a successful control on the same fixture.
+for mode in partial disconnect incomplete malformed complete; do
+  echo "$mode" > "$T/mode"
+  rc=0
+  env LUNG_HOME="$T/home" LUNG_BASE_URL="http://127.0.0.1:$port/v1/responses" \
+    LUNG_WINDOW=100000 LUNG_MODEL=mock-or LUNG_API_KEY=x LUNG_CALLS_PER_HOUR=1000 \
+    LUNG_WORKDIR="$T" LUNG_PY_STATE="$T/state-$mode" LUNG_JOURNAL="$T/j-$mode" \
+    timeout 30 .lake/build/bin/lung-agent "Probe $mode" > "$T/out" 2>&1 || rc=$?
+  if [ "$mode" = complete ]; then
+    [ "$rc" = 0 ] && [ "$(cat "$T/marker")" = x ] || { cat "$T/out"; exit 1; }
+  else
+    [ "$rc" = 0 ] && grep -Fq '[blocked(runFailed)' "$T/out" && [ ! -e "$T/marker" ] || { echo "$mode: $rc"; tail "$T/out"; exit 1; }
+  fi
+  ran_case
+done
 
 # Case 3: Verify requests hit /v1/responses with OpenResponses schema (`input` + flattened `tools`)
 python3 - "$T/requests.jsonl" <<'PY'

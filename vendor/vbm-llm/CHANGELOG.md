@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.4.3
+
+- Reject unfinished SSE streams and malformed JSON frames. Ignore actions after termination.
+
 ## 0.4.2
 
 - Align the Open Responses release with JSON 0.2.6 and SIMD 0.2.3.
