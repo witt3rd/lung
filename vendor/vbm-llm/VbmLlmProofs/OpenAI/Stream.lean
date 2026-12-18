@@ -1,5 +1,8 @@
-import VbmLlm.OpenAI.Stream
-import VbmLlmProofs.OpenAI.Response
+module
+
+public import VbmLlm.OpenAI.Stream
+public import VbmLlmProofs.OpenAI.Response
+import LeanJsonProofs.Fast
 /-! # Proofs about the stream fold (`VbmLlm/OpenAI/Stream.lean`)
 
 * **The merge rules** (`mergeCall_*`, `applyChoice_*`, `applyChunk_*`): the first `id`, `model` and call `id`/`name` win, `usage` is the last non-null, text and arguments concatenate in order, a fragment with
@@ -14,6 +17,8 @@ import VbmLlmProofs.OpenAI.Response
   `usage.cost`. -/
 namespace VbmLlm.OpenAI
 open LeanJson
+
+@[expose] public section
 
 /-! ### Merge rules -/
 
@@ -456,5 +461,7 @@ theorem errorOf_string (v : Value) (s : String) (h : get v "error" = .str s) : e
 
 theorem errorOf_present (v : Value) (h : get v "error" ≠ .null) : (errorOf v).isSome = true := by
   unfold errorOf; cases hh : get v "error" <;> simp_all
+
+end
 
 end VbmLlm.OpenAI

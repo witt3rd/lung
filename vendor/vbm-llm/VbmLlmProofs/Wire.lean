@@ -1,10 +1,14 @@
-import VbmLlm.Wire
+module
+
+public import VbmLlm.Wire
 /-! # Proofs about reading a parsed value (`VbmLlm/Wire.lean`)
 
 * **A key finds its last binding, or null** (`lookup_snoc`, `lookup_absent`, `lookup_eq`): a duplicate key is not an error, the later one wins; an absent key reads as `null`.
 * **A count is a plain natural** (`natOf_neg`, `natOf_frac`, `natOf_exp`, `natOf_zero`, `natOf_nz`): a sign, a fraction or an exponent is not a count. -/
 namespace VbmLlm
 open LeanJson
+
+@[expose] public section
 
 theorem go_append : ∀ (a b : List (String × Value)) (k : String) (acc : Value), go (a ++ b) k acc = go b k (go a k acc)
   | [], b, k, acc => by simp [go]
@@ -68,5 +72,7 @@ theorem each_cons_iff {α β : Type} (R : α → β → Prop) (a : α) (as : Lis
   constructor
   · intro h; cases h with | cons h1 h2 => exact ⟨_, _, rfl, h1, h2⟩
   · rintro ⟨b, bs', rfl, h1, h2⟩; exact .cons h1 h2
+
+end
 
 end VbmLlm

@@ -1,6 +1,10 @@
-import VbmLlm.Finish
+module
+
+public import VbmLlm.Finish
 /-! # Proofs about the finish-reason classes (`VbmLlm/Finish.lean`) -/
 namespace VbmLlm.FinishClass
+
+@[expose] public section
 
 theorem ofOpenAI_stop : ofOpenAI "stop" = .complete := rfl
 theorem ofOpenAI_length : ofOpenAI "length" = .truncated := rfl
@@ -18,5 +22,7 @@ theorem ofOpenAI_truncated_iff (s : String) : ofOpenAI s = .truncated ↔ s = "l
   constructor
   · intro h; unfold ofOpenAI at h; split at h <;> simp_all
   · rintro rfl; rfl
+
+end
 
 end VbmLlm.FinishClass

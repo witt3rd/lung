@@ -1,5 +1,7 @@
-import VbmLlm.OpenRouter.ApiError
-import VbmLlm.Finish
+module
+
+public import VbmLlm.OpenRouter.ApiError
+public import VbmLlm.Finish
 import VbmLlmProofs.OpenAI.Response
 import VbmLlmProofs.Finish
 /-! # Proofs about OpenRouter's deviations (`VbmLlm/OpenRouter/ApiError.lean`, `FinishClass.ofOpenRouter`)
@@ -8,6 +10,8 @@ import VbmLlmProofs.Finish
 * **The code of an error** (`optCode_*`, `decodeApiError_*`): a word or a plain natural, each as itself; a fraction or any other type is refused, never coerced. -/
 namespace VbmLlm.OpenRouter
 open VbmLlm OpenAI LeanJson
+
+@[expose] public section
 
 theorem _root_.VbmLlm.FinishClass.ofOpenRouter_error : FinishClass.ofOpenRouter "error" = .failed := rfl
 
@@ -55,5 +59,7 @@ theorem decodeApiError_no_message (v : Value) (ems : List (String × Value)) (h 
   intro hc; rw [decodeApiError_ok_iff] at hc
   obtain ⟨_, ems', hems', hm', _⟩ := hc
   rw [h] at hems'; cases hems'; exact hm _ hm'
+
+end
 
 end VbmLlm.OpenRouter

@@ -1,4 +1,6 @@
-import VbmLlm.OpenAI.Turn
+module
+
+public import VbmLlm.OpenAI.Turn
 /-! # Proofs about the tool-call turn machine (`VbmLlm/Turn.lean`, `VbmLlm/OpenAI/Turn.lean`)
 
 * **What is decided** (`pair_orphan`, `pair_unanswered`, `pair_answered`, `pair_newest_wins`, `pair_orphan_after_assistant`): an unanswered call stays in its turn with no answer, a result directly after its call answers it
@@ -9,6 +11,8 @@ import VbmLlm.OpenAI.Turn
   id, and there is no other `tool` message. -/
 namespace VbmLlm
 open OpenAI
+
+@[expose] public section
 
 /-! ### What the machine decides -/
 
@@ -169,9 +173,13 @@ theorem pair_prefix_stable (xs : List Entry) (a : Entry) (ha : a.IsAssistant) (c
   rw [pairFrom_append_assistant a ha cs xs none]
   exact List.prefix_append _ _
 
+end
+
 end VbmLlm
 namespace VbmLlm.OpenAI
 open VbmLlm
+
+@[expose] public section
 
 /-! ### OpenAI's shape: every call answered exactly once -/
 
@@ -225,5 +233,7 @@ theorem render_unanswered (p : RenderPolicy) (c : Option String) (cs : List Tool
 theorem render_answered (p : RenderPolicy) (c : Option String) (k : ToolCall) (a : String) :
     render p [.turn c [k], .result k.id a] = [.assistant c [k], .tool k.id a] := by
   simp [render, pair_answered, Seg.render]
+
+end
 
 end VbmLlm.OpenAI

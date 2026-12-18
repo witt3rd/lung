@@ -9,6 +9,7 @@ import VbmLlmProofs.Turn
 import VbmLlmProofs.Context
 import VbmLlmProofs.Error
 import VbmLlmProofs.OpenRouter
+import VbmLlmProofs.OpenAI.Embeddings
 import VbmLlmProofs.Anthropic.Response
 import VbmLlmProofs.Anthropic.Request
 import VbmLlmProofs.Anthropic.RequestDecode
@@ -27,6 +28,11 @@ A report may not call anything verified that is not `proved`. -/
 open Land.Ledger
 
 def ledger : List Obligation := [
+  OC "embedding-request-fields-and-default-model" ["embeddings:request"]
+    (.proved [``VbmLlm.OpenAI.Embeddings.request_fields, ``VbmLlm.OpenAI.Embeddings.wireModel_default]),
+  OC "embedding-decoded-indices-and-width" ["embeddings:batch"]
+    (.proved [``VbmLlm.OpenAI.Embeddings.decode_ok_iff, ``VbmLlm.OpenAI.Embeddings.validate_ok_iff,
+      ``VbmLlm.OpenAI.Embeddings.wrong_indices, ``VbmLlm.OpenAI.Embeddings.wrong_width]),
   -- reading a parsed value
   OC "wire-duplicate-key-later-wins" [] (.proved [``VbmLlm.lookup_snoc, ``VbmLlm.lookup_absent, ``VbmLlm.lookup_eq, ``VbmLlm.get_nonobj]),
   OC "wire-a-count-is-a-plain-natural" [] (.proved [``VbmLlm.natOf_neg, ``VbmLlm.natOf_frac, ``VbmLlm.natOf_exp, ``VbmLlm.natOf_zero, ``VbmLlm.natOf_nz, ``VbmLlm.natOf_120, ``VbmLlm.nat?_nonnum]),

@@ -1,10 +1,15 @@
-import VbmLlm.Usage
+module
+
+public import VbmLlm.Usage
 /-! # Proofs about the usage arithmetic (`VbmLlm/Usage.lean`)
 
 * **OpenAI's prompt count includes the cache**: the three input parts of the normalized record add up to the reported `prompt_tokens` (`openai_input_eq_prompt`), the fresh part is `prompt - cached`
   (`openai_uncached`), and a report with more cached than prompt tokens is refused, not clamped (`openai_cached_exceeds_refused`).
 * **Totals add**: over a turn and over a run (`add_comm`, `add_assoc`, `zero_add`, `input_add`, `total_add`): a frame that reports nothing adds 0. -/
 namespace VbmLlm
+
+@[expose] public section
+
 namespace Tokens
 
 theorem add_comm (a b : Tokens) : add a b = add b a := by simp [add, Nat.add_comm]
@@ -60,4 +65,7 @@ theorem openai_reasoning_exceeds_refused (u : Usage) (t : Tokens) (h : u.complet
 theorem openai_empty : Usage.tokens ⟨none, none, none, none, none, none⟩ = .ok Tokens.zero := rfl
 
 end OpenAI
+
+end
+
 end VbmLlm

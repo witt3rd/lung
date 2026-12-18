@@ -1,5 +1,8 @@
-import VbmLlm.OpenAI.Response
-import VbmLlmProofs.Wire
+module
+
+public import LeanJson.Parse
+public import VbmLlm.OpenAI.Response
+public import VbmLlmProofs.Wire
 import LeanJsonProofs.Fast
 /-! # Proofs about the OpenAI chat-completions response decoder
 
@@ -7,6 +10,8 @@ Each theorem is a clause of the contract (`VbmLlm/OpenAI/Response.lean`, the hea
 the refusals name the fault (path and kind). -/
 namespace VbmLlm.OpenAI
 open LeanJson
+
+@[expose] public section
 
 /-! ### Field readers -/
 
@@ -502,5 +507,7 @@ theorem decode_id_wrong_type (v : Value) (h : ∀ s, get v "id" ≠ .str s) (h' 
 /-- A present `provider` that is not a string is refused. -/
 theorem decode_provider_wrong_type (v : Value) (h : ∀ s, get v "provider" ≠ .str s) (h' : get v "provider" ≠ .null) (r : Response) : decode v ≠ .ok r := by
   intro hc; rw [decode_ok_iff] at hc; rcases hc with ⟨_, _, _, _, _, hp⟩; rw [optStr_wrong v "provider" h h'] at hp; cases hp
+
+end
 
 end VbmLlm.OpenAI

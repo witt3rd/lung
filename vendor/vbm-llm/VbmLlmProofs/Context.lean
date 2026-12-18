@@ -1,5 +1,7 @@
-import VbmLlmProofs.Turn
-import VbmLlm.Context
+module
+
+public import VbmLlmProofs.Turn
+public import VbmLlm.Context
 /-! # Proofs about the one-action context (`VbmLlm/Context.lean`)
 
 * **Built from the parts, and only them** (`messages_eq`, `messages_inj`, `request_messages`): the prompt is exactly `[system, user, user]` of the three parts, then the tail as one more `user` message when there is
@@ -11,6 +13,8 @@ import VbmLlm.Context
 * **Bounded size** (`bytes_eq`, `bytes_le`): the bytes of the prompt are the sum of the four parts' bytes, so a bound on each part bounds the call, and a per-step cost is a function of four sizes. -/
 namespace VbmLlm
 open OpenAI
+
+@[expose] public section
 
 theorem messages_eq (p : RenderPolicy) (c : OneAction) :
     c.messages p = [.system c.sys, .user c.state, .user c.obs] ++ c.tail.toList.map RequestMessage.user := by
@@ -76,5 +80,7 @@ theorem bytes_eq (p : RenderPolicy) (c : OneAction) :
 theorem bytes_le (p : RenderPolicy) (c : OneAction) (a b o t : Nat) (ha : c.sys.utf8ByteSize ≤ a) (hb : c.state.utf8ByteSize ≤ b) (ho : c.obs.utf8ByteSize ≤ o)
     (ht : c.tailBytes ≤ t) : promptBytes (c.messages p) ≤ OneAction.cost4 a b o t := by
   rw [bytes_eq]; unfold OneAction.cost4 OneAction.cost; omega
+
+end
 
 end VbmLlm

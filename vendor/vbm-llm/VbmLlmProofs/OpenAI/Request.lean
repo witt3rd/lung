@@ -1,6 +1,8 @@
+module
+
 import LeanJsonProofs.PrintBytes
-import VbmLlm.OpenAI.Request
-import VbmLlmProofs.OpenAI.Response
+public import VbmLlm.OpenAI.Request
+public import VbmLlmProofs.OpenAI.Response
 /-! # Proofs about the OpenAI chat-completions request encoder (`VbmLlm/OpenAI/Request.lean`)
 
 * **A count is written as a plain natural** (`natOf_natNumber`): reading the lexeme back gives the count, for every natural.
@@ -10,6 +12,8 @@ import VbmLlmProofs.OpenAI.Response
 * **A tool call is written the way the response decoder reads it** (`decodeToolCall_encodeToolCall`): the id, the name and the arguments verbatim. -/
 namespace VbmLlm.OpenAI
 open LeanJson
+
+@[expose] public section
 
 /-! ### A count as a lexeme -/
 
@@ -1191,5 +1195,7 @@ theorem golden_multimodal_vector :
     encodeMessageAt (.userParts [.inputAudio "AAAA" "wav", .imageUrl "https://example.com/a.png" none]) =
       encodeMessage (.userParts [.inputAudio "AAAA" "wav", .imageUrl "https://example.com/a.png" none]) := by
   refine ⟨rfl, rfl, rfl, rfl⟩
+
+end
 
 end VbmLlm.OpenAI

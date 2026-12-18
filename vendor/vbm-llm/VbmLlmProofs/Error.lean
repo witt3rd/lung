@@ -1,5 +1,7 @@
-import VbmLlm.OpenAI.ApiError
-import VbmLlm.Error
+module
+
+public import VbmLlm.OpenAI.ApiError
+public import VbmLlm.Error
 import VbmLlmProofs.OpenAI.Response
 /-! # Proofs about the error taxonomy and the error body (`VbmLlm/Error.lean`, `VbmLlm/OpenAI/ApiError.lean`)
 
@@ -8,6 +10,8 @@ import VbmLlmProofs.OpenAI.Response
 * **The body of a failed call** (`decodeApiError_ok_iff`, and the refusals): read as the schema says, a wrong type refused, never coerced. -/
 namespace VbmLlm
 open OpenAI LeanJson
+
+@[expose] public section
 
 theorem ErrorClass.ofStatus_auth (w : Bool) : ErrorClass.ofStatus 401 w = .auth ∧ ErrorClass.ofStatus 403 w = .auth := by simp [ErrorClass.ofStatus]
 theorem ErrorClass.ofStatus_quota (w : Bool) : ErrorClass.ofStatus 402 w = .quota := by simp [ErrorClass.ofStatus]
@@ -75,5 +79,7 @@ theorem decodeApiError_code_wrong (v : Value) (ems : List (String × Value)) (h 
   intro hd; rw [decodeApiError_ok_iff] at hd
   obtain ⟨_, ems', hems', _, _, _, hcode⟩ := hd
   rw [h] at hems'; cases hems'; rw [optStr_wrong _ _ hc hn] at hcode; cases hcode
+
+end
 
 end VbmLlm

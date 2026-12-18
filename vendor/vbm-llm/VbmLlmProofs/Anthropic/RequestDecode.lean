@@ -1,5 +1,7 @@
-import VbmLlm.Anthropic.RequestDecode
-import VbmLlmProofs.Anthropic.Request
+module
+
+public import VbmLlm.Anthropic.RequestDecode
+public import VbmLlmProofs.Anthropic.Request
 /-! # Proofs about the Anthropic messages request decoder (`VbmLlm/Anthropic/RequestDecode.lean`)
 
 * **The round trip** (`decode_encode`): decoding an encoded request gives the request back, for every request that has a message (the schema requires one), block by block, tool by tool, choice by choice.
@@ -9,6 +11,8 @@ import VbmLlmProofs.Anthropic.Request
 namespace VbmLlm.Anthropic
 open LeanJson
 open VbmLlm.OpenAI (reqStr optStr optNat opt orNull decodeEach decodeEach_encode optBool optNum optBool_orNull optNum_orNull optNat_orNull natNumber natOf_natNumber optStr_ok_iff reqStr_ok_iff underStep_ok bind_ok_iff pure_ok_iff)
+
+@[expose] public section
 
 /-! ### Blocks, messages, tools -/
 
@@ -150,5 +154,7 @@ theorem decode_ok_stable (v : Value) (r : Request) (h : Request.decode v = .ok r
   simp only [Request.decodeBody, bind_ok_iff, pure_ok_iff] at h
   obtain ⟨_, _, _, _, ms, hms, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, rfl⟩ := h
   exact decodeMsgs_ne_nil _ _ hms
+
+end
 
 end VbmLlm.Anthropic

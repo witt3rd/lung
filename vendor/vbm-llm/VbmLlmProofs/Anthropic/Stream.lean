@@ -1,4 +1,6 @@
-import VbmLlm.Anthropic.Stream
+module
+
+public import VbmLlm.Anthropic.Stream
 import VbmLlmProofs.Anthropic.Event
 /-! # Proofs about the Anthropic stream fold (`VbmLlm/Anthropic/Stream.lean`)
 
@@ -9,6 +11,8 @@ import VbmLlmProofs.Anthropic.Event
 * **Merge** (`step_start_identity`, `step_msgDelta_stop_reason`, `mergeUsage_later`): the usage counts and the stop reason are the last non-null ones. -/
 namespace VbmLlm.Anthropic
 open LeanJson
+
+@[expose] public section
 
 /-! ### Chunk boundaries -/
 
@@ -242,5 +246,7 @@ theorem Acc.final_unparsed (parse : String → Option Value) (k : Nat) (id name 
 theorem Acc.final_no_pieces (parse : String → Option Value) (k : Nat) (id name : String) (inp : Value) :
     Acc.final parse ⟨k, .toolUse id name inp, ""⟩ = some (.toolUse id name inp) := by
   simp [Acc.final]
+
+end
 
 end VbmLlm.Anthropic

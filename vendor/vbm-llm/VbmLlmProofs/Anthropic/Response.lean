@@ -1,5 +1,7 @@
-import VbmLlm.Anthropic.Response
-import VbmLlmProofs.OpenAI.Response
+module
+
+public import VbmLlm.Anthropic.Response
+public import VbmLlmProofs.OpenAI.Response
 import VbmLlmProofs.Usage
 import VbmLlmProofs.Finish
 /-! # Proofs about the Anthropic messages reply decoder (`VbmLlm/Anthropic/Response.lean`)
@@ -10,6 +12,8 @@ import VbmLlmProofs.Finish
 * **The reply** (`decode_ok_iff`, the refusals). -/
 namespace VbmLlm.Anthropic
 open LeanJson VbmLlm.OpenAI VbmLlm
+
+@[expose] public section
 
 /-! ### Usage -/
 
@@ -143,5 +147,7 @@ theorem decode_no_content (v : Value) (h : get v "content" = .null) (r : Respons
 theorem decode_content_not_array (v : Value) (h : ∀ xs, get v "content" ≠ .arr xs) (r : Response) : decode v ≠ .ok r := by
   intro hc; rw [decode_ok_iff] at hc; obtain ⟨_, _, _, hc, _⟩ := hc
   rw [decodeContent_ok_iff] at hc; obtain ⟨xs, hx, _⟩ := hc; exact h xs hx
+
+end
 
 end VbmLlm.Anthropic

@@ -220,4 +220,6 @@ openrouter-chat:mid-stream-error policy a chunk with a top-level `error` and fin
 openrouter-chat:comment-lines policy comment lines (`: OPENROUTER PROCESSING`) are not events: the event splitter's
 openrouter-chat:Error.code policy a word or a plain natural (the HTTP status before the stream is committed), each read as itself, anything else refused
 openrouter-chat:Error.message read string; required
+embeddings:request policy preserve model by default; input order, dimensions and float encoding on wire
+embeddings:batch policy successful decoded rows have indices 0..n-1 in order and requested width
 

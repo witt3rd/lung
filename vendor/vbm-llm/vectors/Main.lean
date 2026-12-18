@@ -241,6 +241,17 @@ def routerErrorFile (p : FilePath) : IO String := do
         let code := match e.code with | none => "none" | some (.text t) => s!"text:{t.quote}" | some (.num k) => s!"num:{k}"
         return s!"class {cls}\nok message={e.message.quote} code={code}\n"
 
+open VbmLlm.OpenAI.Embeddings in
+def embeddingFile (p : FilePath) : IO String := do
+  let .ok v := LeanJson.parseFast (← IO.FS.readBinFile p) | return "bad JSON\n"
+  let .ok r := request "openrouter/vendor/model" ["a", "b"] 2 true | return "bad request\n"
+  let render := fun v => String.fromUTF8! (ByteArray.mk (LeanJson.print v).toArray)
+  match decode r v with
+  | .error f => return f.render ++ "\n"
+  | .ok xs =>
+    let vectors := xs.map fun x => LeanJson.Value.arr (x.2.map LeanJson.Value.num)
+    return render r.encode ++ "\n" ++ render (.arr vectors) ++ "\n"
+
 def foldFile (p : FilePath) : IO String := do
   let text ← IO.FS.readFile p
   return VbmLlm.OpenAI.renderOutcome (VbmLlm.OpenAI.foldEvents {} parseData (splitEvents text))
@@ -266,6 +277,8 @@ def twinOf (p : FilePath) : FilePath := (p.withExtension "single").withExtension
 
 def main (args : List String) : IO UInt32 := do
   let dir : FilePath := (args.filter (!·.startsWith "--")).headD "vectors"
+  let embeddings ← listDir (dir / "embeddings") "json"
+  if embeddings.isEmpty then return 1
   let js ← listDir (dir / "openai-chat") "json"
   let ss ← listDir (dir / "openai-chat-stream") "sse"
   let rs ← listDir (dir / "openai-chat-request") "json"
@@ -278,6 +291,7 @@ def main (args : List String) : IO UInt32 := do
   let asx ← listDir (dir / "anthropic-messages-stream") "sse"
   if js.isEmpty || ss.isEmpty || rs.isEmpty || ts.isEmpty || es.isEmpty || ans.isEmpty || ors.isEmpty || ars.isEmpty || ats.isEmpty || asx.isEmpty then IO.eprintln "vbm-llm-vectors: no vectors found"; return 1
   if args.contains "--write" then
+    for p in embeddings do IO.FS.writeFile (p.withExtension "expect") (← embeddingFile p)
     for p in js do IO.FS.writeFile (p.withExtension "expect") (← decodeFile p)
     for p in ss do IO.FS.writeFile (p.withExtension "expect") (← foldFile p)
     for p in rs do IO.FS.writeFile (p.withExtension "expect") (← decodeRequestFile p)
@@ -288,10 +302,10 @@ def main (args : List String) : IO UInt32 := do
     for p in ars do IO.FS.writeFile (p.withExtension "expect") (← decodeAnthropicRequestFile p)
     for p in ats do IO.FS.writeFile (p.withExtension "expect") (← renderAnthropicTurnFile p)
     for p in asx do IO.FS.writeFile (p.withExtension "expect") (← foldAnthropicFile p)
-    IO.println s!"vbm-llm-vectors: wrote {js.size + ss.size + rs.size + ts.size + es.size + ans.size + ors.size + ars.size + ats.size + asx.size} expectations"; return 0
+    IO.println s!"vbm-llm-vectors: wrote {js.size + ss.size + rs.size + ts.size + es.size + ans.size + ors.size + ars.size + ats.size + asx.size + embeddings.size} expectations"; return 0
   let mut bad := 0
-  for (p, kind) in (js.map (·, 0)) ++ (ss.map (·, 1)) ++ (rs.map (·, 2)) ++ (ts.map (·, 3)) ++ (es.map (·, 4)) ++ (ans.map (·, 5)) ++ (ors.map (·, 6)) ++ (ars.map (·, 7)) ++ (ats.map (·, 8)) ++ (asx.map (·, 9)) do
-    let got ← if kind == 0 then decodeFile p else if kind == 1 then foldFile p else if kind == 2 then decodeRequestFile p else if kind == 3 then renderTurnFile p else if kind == 4 then errorFile p else if kind == 5 then anthropicFile p else if kind == 6 then routerErrorFile p else if kind == 7 then decodeAnthropicRequestFile p else if kind == 8 then renderAnthropicTurnFile p else foldAnthropicFile p
+  for (p, kind) in (js.map (·, 0)) ++ (ss.map (·, 1)) ++ (rs.map (·, 2)) ++ (ts.map (·, 3)) ++ (es.map (·, 4)) ++ (ans.map (·, 5)) ++ (ors.map (·, 6)) ++ (ars.map (·, 7)) ++ (ats.map (·, 8)) ++ (asx.map (·, 9)) ++ (embeddings.map (·, 10)) do
+    let got ← if kind == 0 then decodeFile p else if kind == 1 then foldFile p else if kind == 2 then decodeRequestFile p else if kind == 3 then renderTurnFile p else if kind == 4 then errorFile p else if kind == 5 then anthropicFile p else if kind == 6 then routerErrorFile p else if kind == 7 then decodeAnthropicRequestFile p else if kind == 8 then renderAnthropicTurnFile p else if kind == 9 then foldAnthropicFile p else embeddingFile p
     let ep := p.withExtension "expect"
     if !(← ep.pathExists) then IO.eprintln s!"vbm-llm-vectors: {p}: no expectation"; bad := bad + 1; continue
     if got != (← IO.FS.readFile ep) then IO.eprintln s!"vbm-llm-vectors: {p}: the result differs from {ep}\n{got}"; bad := bad + 1
@@ -310,7 +324,7 @@ def main (args : List String) : IO UInt32 := do
         -- both render `ok`/`complete` then the same reply lines
         if single.dropWhile (· != '\n') != got.dropWhile (· != '\n') || !got.startsWith "complete\n" then
           IO.eprintln s!"vbm-llm-vectors: {p}: the stream does not fold to the reply of {twin}\n{got}\n{single}"; bad := bad + 1
-  IO.println s!"vbm-llm-vectors: {js.size} replies, {ss.size} streams, {rs.size} requests, {ts.size} turn records, {es.size} failed calls and {ans.size} messages replies and {ors.size} router failed calls and {ars.size} messages requests and {ats.size} messages turn records and {asx.size} messages streams, {bad} differ"
+  IO.println s!"vbm-llm-vectors: {js.size} replies, {ss.size} streams, {rs.size} requests, {ts.size} turn records, {es.size} failed calls and {ans.size} messages replies and {ors.size} router failed calls and {ars.size} messages requests and {ats.size} messages turn records and {asx.size} messages streams, {embeddings.size} embedding batches, {bad} differ"
   if args.contains "--selftest" then
     let p := js[0]!
     let want ← IO.FS.readFile (p.withExtension "expect")

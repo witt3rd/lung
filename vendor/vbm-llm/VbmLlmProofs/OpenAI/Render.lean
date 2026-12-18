@@ -1,11 +1,16 @@
-import VbmLlm.OpenAI.Render
-import VbmLlmProofs.OpenAI.Response
+module
+
+public import VbmLlm.OpenAI.Render
+public import VbmLlmProofs.OpenAI.Response
+import all Init.Data.Nat.ToString
 /-! # Proofs about the rendering (`VbmLlm/OpenAI/Render.lean`)
 
 The rendering is what the conformance vectors compare against (`vectors/`), so the one behaviour the reported cost could have disturbed is stated of it: **a usage report with no cost renders exactly
 as it did before `cost` was read**, and a report with one gets the field, in the same place, as the lexeme the provider wrote. -/
 namespace VbmLlm.OpenAI
 open LeanJson
+
+@[expose] public section
 
 /-- **A usage report that carries no cost renders without a `cost` field**, on one concrete report (the empty one, every count unreported): the line is the one the library printed before the cost was read, so
 no vector expectation of an uncosted reply moves. `render_cost_example` is the other case. This is one report, not every report: it is the case a reviewer compares with the expectations by hand, and
@@ -23,5 +28,6 @@ theorem render_cost_example :
   set_option maxRecDepth 1000000 in
   decide
 
+end
 
 end VbmLlm.OpenAI

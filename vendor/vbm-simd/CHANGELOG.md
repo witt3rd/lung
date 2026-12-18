@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.3
+
+- Publish the Lean 4.37.0 subtree alongside JSON 0.2.6 and LLM 0.4.2.
+
 ## 0.2.2
 
 - Upgrade to Lean 4.36.0.

@@ -1,5 +1,8 @@
-import VbmLlm.Anthropic.Request
-import VbmLlmProofs.OpenAI.Request
+module
+
+import LeanJsonProofs.PrintBytes
+public import VbmLlm.Anthropic.Request
+public import VbmLlmProofs.OpenAI.Request
 /-! # Proofs about the Anthropic messages request encoder (`VbmLlm/Anthropic/Request.lean`)
 
 * **What the encoding says, member by member** (`encode_get_*`): each member of the encoded request is the value of its field, and a member whose field is absent is absent (null); an encoded request is an
@@ -9,6 +12,8 @@ import VbmLlmProofs.OpenAI.Request
 namespace VbmLlm.Anthropic
 open LeanJson
 open VbmLlm.OpenAI (opt orNull Fresh fresh_nil fresh_opt fresh_cons lookup_cons_ne lookup_cons_self lookup_opt_ne lookup_opt_self natNumber natOf_natNumber opt_not_null cons_not_null)
+
+@[expose] public section
 
 theorem encode_get_model (r : Request) : get r.encode "model" = .str r.model := by
   unfold Request.encode
@@ -105,5 +110,7 @@ theorem encodeBlock_toolResult (i : String) (c : Option String) (e : Option Bool
 
 /-- **The request as bytes is the reference printer's**: `encodeBytes r` is exactly the bytes of `print (encode r)` (from `printBytes_eq`). -/
 theorem Request.encodeBytes_eq (r : Request) : r.encodeBytes = ⟨(LeanJson.print r.encode).toArray⟩ := LeanJson.printBytes_eq r.encode
+
+end
 
 end VbmLlm.Anthropic

@@ -26,6 +26,8 @@ The specification is the code that runs: `VbmLlm/` imports only Lean's `Init` an
 
 ## Using it
 
+For [text embeddings](docs/schemas/embeddings.md), `VbmLlm.OpenAI.Embeddings.request` builds a dimensioned batch. Send `r.encode` and pass the parsed response to `Embeddings.decode r` to recover numeric vectors in input order.
+
 ```lean
 import VbmLlm
 open VbmLlm.OpenAI

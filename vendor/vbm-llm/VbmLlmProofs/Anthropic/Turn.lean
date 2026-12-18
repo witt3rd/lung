@@ -1,5 +1,7 @@
-import VbmLlm.Anthropic.Turn
-import VbmLlmProofs.Turn
+module
+
+public import VbmLlm.Anthropic.Turn
+public import VbmLlmProofs.Turn
 /-! # Proofs about the turn machine in Anthropic's shape (`VbmLlm/Anthropic/Turn.lean`)
 
 * **Every call is answered exactly once, directly after it** (`render_paired`): an assistant message with calls is followed directly by a user message whose first blocks are the results of exactly those calls,
@@ -8,6 +10,8 @@ import VbmLlmProofs.Turn
 * The window's user text joins the results message, after them (`render_window_text_joins`); an orphan result is plain text (`render_orphan`); an unanswered call gets the placeholder (`render_unanswered`). -/
 namespace VbmLlm.Anthropic
 open LeanJson VbmLlm
+
+@[expose] public section
 
 def isResult : ReqBlock → Bool
   | .toolResult .. => true
@@ -230,5 +234,7 @@ theorem render_answered (p : RenderPolicy) (c : Option String) (k : OpenAI.ToolC
 theorem render_window_text_joins (p : RenderPolicy) (c : Option String) (k : OpenAI.ToolCall) (a u : String) :
     render p [.turn c [k], .result k.id a, .text .user u] = [asstOf p c [(k, some a)], ⟨.user, [.toolResult k.id (some a) none, .text u]⟩] := by
   simp [render, pair, pairFrom, feed, closeOpt, Open.close, renderSegs, joinUser, resultsOf, userText]
+
+end
 
 end VbmLlm.Anthropic

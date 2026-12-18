@@ -1,4 +1,6 @@
-import VbmLlm.Anthropic.Event
+module
+
+public import VbmLlm.Anthropic.Event
 import VbmLlmProofs.OpenAI.Response
 /-! # Proofs about reading one Anthropic stream event (`VbmLlm/Anthropic/Event.lean`)
 
@@ -9,6 +11,8 @@ import VbmLlmProofs.OpenAI.Response
 namespace VbmLlm.Anthropic
 open LeanJson
 open VbmLlm.OpenAI (reqStr optNat)
+
+@[expose] public section
 
 /-- An event whose data is not an object is refused. -/
 theorem decodeEventData_not_object (e : String) (v : Value) (h : ∀ ms, v ≠ .obj ms) (i : Item) : ∀ r, decodeEventData e v = r → r ≠ .ok i := by
@@ -58,5 +62,7 @@ theorem decodeDelta_other (v : Value) (hv : ∃ ms, v = .obj ms) (t : String) (h
 /-- A block event with no index is refused. -/
 theorem reqIndex_missing (v : Value) (h : get v "index" = .null) (n : Nat) : reqIndex v ≠ .ok n := by
   simp [reqIndex, optNat, h]
+
+end
 
 end VbmLlm.Anthropic
