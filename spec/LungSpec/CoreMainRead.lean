@@ -441,7 +441,7 @@ def recoverH {m : Type → Type} [Monad m] {Wiring Jr Vars Setup Env ReportRef :
   let (env, p) ← h.buildEnv lim route base (← h.apiKey) setup texts jr path srcs none
     (SpendRead.intentOf texts evs) vars mem (h.noteCount entries.toList) sessionFlag chatFlag
   h.setReminders env (Outcome.remindersOf entries.toList)
-  let t : Turn := SessionRound.replaySession p evs
+  let t : Turn := (SessionRound.replayEntries p entries.toList).turn
   h.eprintln (RecoverPlan.replayedSay evs.length path)
   let note ← h.putEnv env interruptedNote
   let (hd, n) := RecoverPlan.handleOf note
@@ -527,7 +527,8 @@ def continueSessionH {m : Type → Type} [Monad m] {Wiring Jr Vars Setup Env Rep
   let (env, p) ← h.buildEnv lim route base (← h.apiKey) setup texts jr path srcs none
     (SpendRead.intentOf texts evs) vars mem (h.noteCount entries.toList) sessionFlag chatFlag
   h.setReminders env (Outcome.remindersOf entries.toList)
-  let t : Turn := SessionRound.resume (SessionRound.replaySession p evs)
+  let (t, wake) := SessionRound.continuation p entries.toList
+  for record in wake do h.appendJournal jr record
   h.eprintln (RecoverPlan.replayedSay evs.length path)
   let payload ← h.putEnv env message
   let (hd, n) := RecoverPlan.handleOf payload
@@ -836,9 +837,9 @@ theorem recoverH_zero_disk_orient {m : Type → Type} [Monad m] [LawfulMonad m]
     (hrem : h.setReminders env (Outcome.remindersOf entries.toList) = pure ())
     (hrep : h.eprintln (RecoverPlan.replayedSay evs.length path) = pure ())
     (note : Payload) (hnote : h.putEnv env interruptedNote = pure note)
-    (hplan : (RecoverPlan.plan (SessionRound.replaySession p evs) (RecoverPlan.handleOf note).1 (RecoverPlan.handleOf note).2).drive = none) :
+    (hplan : (RecoverPlan.plan (SessionRound.replayEntries p entries.toList).turn (RecoverPlan.handleOf note).1 (RecoverPlan.handleOf note).2).drive = none) :
     recoverH h path requireSig sessionFlag chatFlag noOrient noSkills reviewerFlag =
-      (do (RecoverPlan.plan (SessionRound.replaySession p evs) (RecoverPlan.handleOf note).1 (RecoverPlan.handleOf note).2).said.err.forM h.eprintln
+      (do (RecoverPlan.plan (SessionRound.replayEntries p entries.toList).turn (RecoverPlan.handleOf note).1 (RecoverPlan.handleOf note).2).said.err.forM h.eprintln
           fin
           pure 0) := by
   simp [recoverH, hmem, hopen, ho, hfenced, hbeat, hreb, hvars, hres, hdoc, hroute, effectiveNoOrient_true,
