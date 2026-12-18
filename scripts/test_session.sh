@@ -219,6 +219,28 @@ rc=0; env LUNG_HOME="$T/home" LUNG_BASE_URL="http://127.0.0.1:$port/v1" LUNG_MOD
 rc=0; env LUNG_HOME="$T/home" LUNG_BASE_URL="http://127.0.0.1:$port/v1" LUNG_MODEL=mock LUNG_API_KEY=x LUNG_WORKDIR="$T/work-E" LUNG_PY_STATE="$T/state-E" \
   LUNG_JOURNAL="$T/j-E" timeout 60 .lake/build/bin/lung-agent --session --continue "$T/j-E" --message "go on" > "$T/out" 2>&1 || rc=$?
 [ "$rc" = 1 ] && grep -q "has a call in flight" "$T/out" && [ "$(calls E)" = 0 ] && ran_case || { cat "$T/out" >&2; fail "E: --continue of a journal with a call in flight was not refused"; }
+# E1: replay a real journal prefix ending immediately after round two's input.
+# Keep the original intact. The same pending call must be visible to both commands.
+python3 - "$T/j-A" > "$T/j-prefix" <<'PY'
+import json, sys
+turn = 0
+with open(sys.argv[1], 'rb') as src:
+    for line in src:
+        sys.stdout.buffer.write(line)
+        if json.loads(line).get('e', {}).get('k') == 'deliver':
+            turn += 1
+            if turn == 2: break
+    else: raise SystemExit('missing second delivery')
+PY
+prefix_session() {
+  env LUNG_HOME="$T/home" LUNG_BASE_URL="http://127.0.0.1:$port/v1" LUNG_MODEL=mock LUNG_API_KEY=x \
+    LUNG_WORKDIR="$T/work-E" LUNG_PY_STATE="$T/state-prefix" LUNG_JOURNAL="$T/j-prefix" \
+    timeout 60 .lake/build/bin/lung-agent --no-sig --session "$@" > "$T/out" 2>&1
+}
+rc=0; prefix_session --continue "$T/j-prefix" --message "resume" || rc=$?
+[ "$rc" = 1 ] && grep -q 'has a call in flight' "$T/out" && ran_case || fail 'E1: pending second round not refused'
+prefix_session --recover "$T/j-prefix" && grep -q 'settled as interrupted' "$T/out" && ran_case || fail 'E1: pending second round not settled'
+prefix_session --recover "$T/j-prefix" && grep -q 'nothing in flight' "$T/out" && [ "$(calls E)" = 0 ] && ran_case || fail 'E1: recovery repeated or called model'
 # E2: --continue of a journal that never ran (no input event delivered, or no journal at all) is refused: there is no round to continue
 rc=0; env LUNG_HOME="$T/home" LUNG_BASE_URL="http://127.0.0.1:$port/v1" LUNG_MODEL=mock LUNG_API_KEY=x LUNG_WORKDIR="$T/work-E" LUNG_PY_STATE="$T/state-E" \
   LUNG_JOURNAL="$T/j-nope" timeout 60 .lake/build/bin/lung-agent --session --continue "$T/j-nope" --message "go on" > "$T/out" 2>&1 || rc=$?
