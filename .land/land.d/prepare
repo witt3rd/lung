@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # prepare (a vbm-land hook: runs in the scratch worktree before the commit is validated): seed the build caches from this host's warm copy of the last landed build.
-# Lake rebuilds exactly what its content-hash traces say changed, so a stale or foreign warm cache can only cost time, never change a result (measured: copied into a fresh worktree at another
-# path, the 190 s cold build takes 2 s and rebuilds no module). It is an accelerator and never a verdict: every failure here is ignored, and every decision is logged to $base/hook.log.
+# Seed only traced build artifacts. Compiled lakefiles under .lake/config can embed
+# absolute include paths to the previous scratch tree, which no longer exists.
 # A release candidate (LAND_RC=1) gets a cold build.
 set -u
 base=${LUNG_WARM_DIR:-$HOME/.cache/lung-warm}
@@ -10,7 +10,7 @@ log() { mkdir -p "$base" 2>/dev/null; printf '%s prepare %s\n' "$(date -u +%FT%T
 src=$(readlink -f "$base/current" 2>/dev/null) || { log "no warm copy yet"; exit 0; }
 [ -d "$src" ] || { log "no warm copy yet ($base/current)"; exit 0; }
 n=0
-for p in .lake $(cd "$src" && ls -d vendor/*/.lake 2>/dev/null); do
+for p in .lake/build $(cd "$src" && ls -d vendor/*/.lake/build 2>/dev/null); do
   [ -d "$src/$p" ] && [ ! -e "$p" ] || continue
   if mkdir -p "$(dirname "$p")" && err=$(cp -a --reflink=auto "$src/$p" "$p" 2>&1); then n=$((n + 1)); else log "copy of $p failed: $err"; rm -rf "$p"; fi
 done
