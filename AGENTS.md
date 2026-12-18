@@ -63,7 +63,8 @@ There is no human reviewer: the gates are the reviewer. Tier 1 is fast and best-
 ## Defensive coding
 - Every commit builds with zero warnings and passes Tier 1. No feature flags; new behaviour lands via branch by abstraction and deletes what it replaces (see Landing and decision 0081).
 
-- **Formal work (VBM 5312c4e):** Read [ETHOS.md](ETHOS.md) and `.agents/skills/lean4-vbm/SKILL.md` first. Keep `lean4-vbm/local-practice.md` for supplementary build notes; the repository toolchain pin governs. Independent reviewers use `lean4-spec-auditor` for claims and `vbm-system-auditor` for execution.
+- **[Correspondence](https://github.com/witt3rd/vbm/blob/4194167/guidelines/correspondence.md):** Separate task status from recipient state. Reconcile lost acknowledgments before retries; report unknown effects honestly. Treat inherited memory as attributed testimony. Preserve qualifications and material failures. Define stopping conditions for campaigns. Report structural checks separately from substantive review.
+- **Formal work (VBM 4194167):** Read [ETHOS.md](ETHOS.md) and `.agents/skills/lean4-vbm/SKILL.md` first. Keep `lean4-vbm/local-practice.md` for supplementary build notes; the repository toolchain pin governs. Independent reviewers use `lean4-spec-auditor` for claims and `vbm-system-auditor` for execution.
 - For each claim and each objection, put the source passage and locator beside the Lean declaration. Identify changed assumptions and scope. Report reconstruction fidelity, argument validity and conclusion status separately. A failed reconstruction or argument does not refute the conclusion. Preserve corrections. A completed tool item does not establish that a response completed. Trace the decision to the actual tool effect, including retries and recovery.
 
 ## Verification gates (VBMA replaces tests with proofs)
