@@ -942,4 +942,50 @@ example : enabled true true = true := by decide +kernel
 example : on true false true = true := by decide +kernel
 example : on true true true = false := by decide +kernel
 
+/-- Persist.recoverEvents settles an outstanding call with `llmFailed interrupted`.
+Remember only a transition into failure, never a stray event after another failure. -/
+structure WakeState where
+  turn : Turn
+  interrupted : Bool := false
+
+def wakeRecord : Entry := .record "session.resumeInterrupted" "{}"
+
+def WakeState.canWake (s : WakeState) : Bool :=
+  s.interrupted && decide (s.turn.agent.phase = .failed) && s.turn.held.isNone && !s.turn.agent.cancelled
+
+def WakeState.wake (s : WakeState) : WakeState :=
+  if s.canWake then ⟨{ s.turn with agent := { s.turn.agent with phase := .idle } }, false⟩ else s
+
+/-- Only an explicit durable wake changes replay. Old rejected deliveries stay rejected. -/
+def wakeStep (p : Profile) (s : WakeState) : Entry → WakeState
+  | .record "session.resumeInterrupted" "{}" => s.wake
+  | .ev e _ =>
+    let t := resume s.turn
+    let u := (hostTurn p t e).1
+    if t.agent.phase = .failed then ⟨u, s.interrupted⟩ else
+      ⟨u, match e with
+        | .llmFailed ⟨.interrupted, _⟩ => decide (t.agent.phase = .awaitLlm ∧ u.agent.phase = .failed)
+        | _ => false⟩
+  | _ => s
+
+def replayEntries (p : Profile) (log : List Entry) : WakeState :=
+  log.foldl (wakeStep p) ⟨{ agent := agentInit p }, false⟩
+
+def continuation (p : Profile) (log : List Entry) : Turn × Option Entry :=
+  let s := replayEntries p log
+  (resume s.wake.turn, if s.canWake then some wakeRecord else none)
+
+/-- The new continuation and all subsequent replays agree at the durable boundary. -/
+theorem replay_wake (p : Profile) (log : List Entry) :
+    replayEntries p (log ++ [wakeRecord]) = (replayEntries p log).wake := by
+  rw [replayEntries, List.foldl_append]; rfl
+
+/-- No context, spend, epoch or other state is reset along with the phase. -/
+theorem wake_exact (s : WakeState) (h : s.canWake = true) :
+    s.wake = ⟨{ s.turn with agent := { s.turn.agent with phase := .idle } }, false⟩ := by
+  simp [WakeState.wake, h]
+
+example : (WakeState.mk { witnessTurn with agent := { witnessTurn.agent with phase := .failed } } true).canWake = true := rfl
+example : (WakeState.mk { witnessTurn with agent := { witnessTurn.agent with phase := .failed } } false).canWake = false := rfl
+
 end LungSpec.SessionRound
