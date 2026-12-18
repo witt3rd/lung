@@ -2798,19 +2798,34 @@ def nativeMemoryCall (url body : String) : String × String × String × String 
       (op, bank, base ++ "/ghost-probe", (Json.mkObj fs).compress)
     | _ => (op, bank, url, body)
 
-private def lookupItemToRecord (bank : String) (item : Json) : Option Json :=
-  let id := (str item "record_id").getD ((str item "document_id").getD "")
+private def lookupItemToRecord (bank : String) (idx : Nat) (item : Json) : Option Json :=
+  let recId := (str item "record_id").getD ""
+  let docId := (str item "document_id").getD ""
+  let id :=
+    if recId != "" then recId
+    else if docId != "" then s!"{docId}#{idx}"
+    else ""
+  let baseId := if docId != "" then docId else id
   let text := (str item "content").getD ((str item "exact_snippet").getD "")
-  let kind := (str item "kind").getD "note"
-  let atStr := (str item "created_on").getD ""
-  if id = "" || text = "" then none
+  let rawSrc := (str item "source").getD ""
+  let src := if rawSrc != "" then rawSrc else baseId
+  let rawDate := (str item "created_on").getD ""
+  let date := if rawDate != "" then rawDate else "unknown"
+  if id == "" || text == "" || bank == "" then none
   else some (Json.mkObj [
     ("id", .str id),
     ("bank", .str bank),
-    ("kind", .str kind),
+    ("source", .str src),
     ("text", .str text),
-    ("at", .str atStr)
+    ("date", .str date)
   ])
+
+private def indexedFilterMap {α β : Type} (f : Nat → α → Option β) : List α → Nat → List β
+  | [], _ => []
+  | a :: rest, i =>
+    match f i a with
+    | some b => b :: indexedFilterMap f rest (i + 1)
+    | none => indexedFilterMap f rest (i + 1)
 
 /-- Normalize a standalone REST response from `/lookup` or `/retain` into the `MemoryWire` envelope.
     Responses that already carry `"retention"` (including `/docs/*`) pass through unchanged. -/
@@ -2839,7 +2854,7 @@ def normalizeNativeResponse (op bank body : String) : String :=
             match j.getObjVal? "items" with
             | .ok (.arr rs) => rs.toList
             | _ => []
-        let recs := rawItems.filterMap (lookupItemToRecord bank)
+        let recs := indexedFilterMap (lookupItemToRecord bank) rawItems 0
         (Json.mkObj [
           ("status", "ok"),
           ("retention", "unattested"),
@@ -2851,3 +2866,11 @@ def normalizeNativeResponse (op bank body : String) : String :=
 example : stripMemoryBaseUrl "http://127.0.0.1:8099/lung-memory/1" = "http://127.0.0.1:8099" := by decide +kernel
 example : stripMemoryBaseUrl "http://127.0.0.1:8099/" = "http://127.0.0.1:8099" := by decide +kernel
 example : stripMemoryBaseUrl "http://127.0.0.1:8099" = "http://127.0.0.1:8099" := by decide +kernel
+
+example :
+    (lookupItemToRecord "b1" 0 (Json.mkObj [
+      ("record_id", .null), ("document_id", "doc1"), ("source", "self/origin.md"),
+      ("content", "gestalt match"), ("created_on", "")
+    ])).bind Record.ofJson
+      = some { bank := "b1", id := "doc1#0", text := "gestalt match", source := "self/origin.md", date := "unknown" } := by
+  decide +kernel
