@@ -345,7 +345,7 @@ private def runAcpSessionTurn (sess : LungSpec.AcpV1.AcpSessionState) (prompt : 
           (LungSpec.SpendRead.intentOf texts evs) getVar mem (LungSpec.MemoryTools.noteCount entries.toList) true false acpAppend
         let (env, p) := filterEnvToolPermissions sess.toolPermissions lim setup.reviewer env p
         env.reminders.set (LungSpec.Outcome.remindersOf entries.toList)
-        let t : Turn := LungSpec.SessionRound.resume (replayHost p evs)
+        let t : Turn := LungSpec.SessionRound.resume (LungSpec.SessionRound.replaySession p evs)
         let payload ← Lung.Interp.put env prompt
         let (hd, n) := LungSpec.RecoverPlan.handleOf payload
         let cnt ← Lung.Jnl.Journal.count jr

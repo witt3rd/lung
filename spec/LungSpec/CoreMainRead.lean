@@ -527,7 +527,7 @@ def continueSessionH {m : Type → Type} [Monad m] {Wiring Jr Vars Setup Env Rep
   let (env, p) ← h.buildEnv lim route base (← h.apiKey) setup texts jr path srcs none
     (SpendRead.intentOf texts evs) vars mem (h.noteCount entries.toList) sessionFlag chatFlag
   h.setReminders env (Outcome.remindersOf entries.toList)
-  let t : Turn := SessionRound.resume (replayHost p evs)
+  let t : Turn := SessionRound.resume (SessionRound.replaySession p evs)
   h.eprintln (RecoverPlan.replayedSay evs.length path)
   let payload ← h.putEnv env message
   let (hd, n) := RecoverPlan.handleOf payload

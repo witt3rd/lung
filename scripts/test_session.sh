@@ -185,6 +185,25 @@ rc=0; env LUNG_HOME="$T/home" .lake/build/bin/lung-agent close "$T/j-A" 'not jso
 [ "$rc" = 1 ] && grep -q "already ended" "$T/out" && ran_case || fail "C3: a bad outcome JSON on a closed journal was not refused"
 rc=0; env LUNG_HOME="$T/home" .lake/build/bin/lung-agent close "$T/j-A" '{"outcome":"blocked"}' > "$T/out" 2>&1 || rc=$?
 [ "$rc" = 1 ] && ran_case || fail "C3: an outcome JSON that does not decode was accepted"
+# The third provider request must include both earlier rounds, not just journal records.
+stopmock
+MOCK_BODIES="$T/history" mock_serve '{"replies":["reply-one","reply-two","reply-three"]}'
+chat_round() {
+  env LUNG_HOME="$T/home" LUNG_BASE_URL="http://127.0.0.1:$port/v1" LUNG_MODEL=mock LUNG_API_KEY=x LUNG_WINDOW=100000 \
+    LUNG_JOURNAL="$T/history.jnl" LUNG_WORKDIR="$T/work-N" LUNG_PY_STATE="$T/state-N" \
+    timeout 30 .lake/build/bin/lung-agent chat "$@" > "$T/chat-out" 2>&1 || { cat "$T/chat-out" >&2; fail 'chat round'; }
+}
+chat_round prompt-one
+chat_round --continue "$T/history.jnl" --message prompt-two
+chat_round --continue "$T/history.jnl" --message prompt-three
+python3 - "$T/history/3.json" <<'PY'
+import json, sys
+messages = json.load(open(sys.argv[1]))['messages']
+assert [m['content'] for m in messages if m['role'] in ('user', 'assistant')] == [
+    'prompt-one', 'reply-one', 'prompt-two', 'reply-two', 'prompt-three'], messages
+PY
+ran_case
+
 # D: --continue on a CLOSED journal is refused, names the reason, and calls no model
 stopmock
 MOCK_ARRIVE="$T/arrive-D" MOCK_LOG="$T/mock-D.log" mock_serve '{"replies":["a continued run would have asked me"]}'

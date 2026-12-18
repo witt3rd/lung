@@ -1,4 +1,5 @@
 import LungSpec.Session
+import LungSpec.Host
 import LungSpec.OutcomeEnd
 import LungSpec.CliPlan
 /-! # The session driver: a round's end, a wake, and the continuation (decision 0030, item 1)
@@ -261,6 +262,15 @@ absorbs every later event (`terminal_absorbing`): a continuation puts the replay
 epoch, the parent and the admission cap the journal gave back, and nothing held. A turn that is not at a round end is returned untouched. -/
 def resume (t : Turn) : Turn :=
   if t.held = none ∧ t.agent.phase = .done then { t with agent := { t.agent with phase := .idle } } else t
+
+/-- Reconstruct implicit wakes between recorded rounds. Leave the final wake to the caller. -/
+def replaySession (p : Profile) (es : List SEvent) : Turn :=
+  es.foldl (fun t e => (hostTurn p (resume t) e).1) { agent := agentInit p }
+
+/-- Extending a session replay is exactly the live continuation step. -/
+theorem replaySession_append_event (p : Profile) (es : List SEvent) (e : SEvent) :
+    replaySession p (es ++ [e]) = (hostTurn p (resume (replaySession p es)) e).1 := by
+  simp [replaySession]
 
 /-- **The resumed turn keeps the session and is ready for the next round.** -/
 theorem resume_idle {t : Turn} (hheld : t.held = none) (hph : t.agent.phase = .done) :
