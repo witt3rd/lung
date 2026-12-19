@@ -18,7 +18,7 @@ two ends it must not confuse:
 * **A wake reopens the round** (`resume`, `resume_idle`, `resume_unchanged`, `resume_inv`): a round end leaves the agent `done` and the
   machine absorbs every later event (`terminal_absorbing`), so the continuation puts the replayed agent back to `idle` with the context, the
   budget, the epoch and the commissioner the journal gave back. A turn that is not at a round end (something was in flight) is returned
-  untouched (`resume_unchanged`), so only the continuation's own path wakes a turn; `--recover` does not call `resume` at all.
+  untouched (`resume_unchanged`). Recovery replays previous wakes but never adds a new one.
 * **The message is one follow-up event, accepted exactly once** (`continueItem`, `continueQueue`, `continueQueue_fresh`,
   `continueQueue_recorded`, `continueQueue_input`): it is an inbox item of the owner channel with an id derived from the journal's record
   count and the message's hash, so the intake rule (`InboxIntake.intake`) admits it once and records its id in the same journal record as
@@ -987,5 +987,39 @@ theorem wake_exact (s : WakeState) (h : s.canWake = true) :
 
 example : (WakeState.mk { witnessTurn with agent := { witnessTurn.agent with phase := .failed } } true).canWake = true := rfl
 example : (WakeState.mk { witnessTurn with agent := { witnessTurn.agent with phase := .failed } } false).canWake = false := rfl
+
+/-- Persist exactly what continuation requested, including the no-record case. -/
+theorem replay_continuation (p : Profile) (log : List Entry) :
+    replayEntries p (log ++ (continuation p log).2.toList) = (replayEntries p log).wake := by
+  by_cases h : (replayEntries p log).canWake = true
+  · simpa [continuation, h] using replay_wake p log
+  · simp [continuation, h, WakeState.wake]
+
+/-- A crash between appending the wake and delivering the message cannot change
+    the resumed turn or cause a second wake request under the same profile. -/
+theorem restart_after_wake (p : Profile) (log : List Entry) :
+    continuation p (log ++ (continuation p log).2.toList) = ((continuation p log).1, none) := by
+  have once (s : WakeState) : s.wake.canWake = false := by
+    by_cases h : s.canWake = true
+    · rw [wake_exact s h]; rfl
+    · simp [WakeState.wake, h]
+  have stable (s : WakeState) : s.wake.wake = s.wake := by
+    have fixed (t : WakeState) (ht : t.canWake = false) : t.wake = t := by
+      simp [WakeState.wake, ht]
+    exact fixed _ (once s)
+  generalize hx : log ++ (continuation p log).2.toList = xs
+  have h := replay_continuation p log
+  rw [hx] at h
+  simp [continuation, h, once, stable]
+
+/-- The next journaled event produces exactly the turn of the live host step,
+    regardless of its optional inbox ID. This does not assert delivery occurred. -/
+theorem replay_next_turn (p : Profile) (log : List Entry) (e : SEvent) (id : Option String) :
+    (replayEntries p ((log ++ (continuation p log).2.toList) ++ [.ev e id])).turn =
+      (hostTurn p (continuation p log).1 e).1 := by
+  rw [show ∀ xs, replayEntries p (xs ++ [.ev e id]) = wakeStep p (replayEntries p xs) (.ev e id) from
+    fun xs => by rw [replayEntries, List.foldl_append]; rfl, replay_continuation]
+  simp only [wakeStep, continuation]
+  split <;> rfl
 
 end LungSpec.SessionRound
