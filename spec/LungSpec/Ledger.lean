@@ -10,6 +10,7 @@ import LungSpec.Feasibility
 import LungSpec.FinishCheck
 import LungSpec.Fleetwork
 import LungSpec.Host
+import LungSpec.SessionRound
 import LungSpec.InboxIntake
 import LungSpec.Instances
 import LungSpec.Instructions
@@ -117,6 +118,7 @@ def rawLedger : List Obligation := [
   O "system.effects-permitted" (.proved [``turnStep_effOk, ``turnCore_effects_permitted, ``journaled_turn_effects_permitted]),
   O "system.tool-turn-pairs-results-in-order" (.partly [``orderedResults_length, ``refused_all_complete, ``toolDone_once, ``injectAll_pending, ``turnStep_inv, ``LungSpec.Stored.render_paired, ``LungSpec.Stored.envelope_roundtrip, ``LungSpec.Reply.replyCalls_nodup, ``LungSpec.Reply.unfit_call_refused] "what the model is shown pairs every call with exactly one answer (the provider's JSON around it is a boundary); the handler's promise (one answer per call, within the admission cap) is a HandlerSpec obligation; effect typing (irreversible once) is not in the turn yet"),
   O "system.no-call-runs-unless-permitted" (.proved [``refusal_none, ``turnStep_effOk]),
+  O "session.replay-reproduces-state" (.partly [``LungSpec.SessionRound.replay_wake, ``LungSpec.SessionRound.wake_exact] "the durable wake is covered; full correspondence of entry replay with live multi-round execution remains open"),
   O "system.replay-reproduces-state" (.proved [``recover_eq, ``journaled_replay, ``head_pins_state, ``settle_quiet, ``sevent_roundtrip, ``entry_roundtrip, ``rebuild_of_write, ``rebuild_of_written_json]),
   O "system.journal-before-effect" (.partly [``journaled_persists_first, ``journaled_inv_reach, ``hostStep_record_first, ``hostStep_ack, ``hostStep_one_record, ``hostStep_fresh_first] "proved on the action list the host loop produces; the interpreter's one remaining promise is to perform the list in order (tested by the crash-after-persist cases)"),
   O "system.host-loop-consistent" (.proved [``hostStep_consistent, ``hostStep_queue]),

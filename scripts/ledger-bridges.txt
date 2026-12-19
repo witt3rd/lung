@@ -3,5 +3,6 @@
 # function. The gate refuses a bridge whose theorem is missing, does not mention both, or whose reached-def is not reached from main.
 LungSpec.System.turnCore LungSpec.System.hostTurn_eq LungSpec.System.hostTurn
 LungSpec.System.journaled LungSpec.System.hostTurn_eq LungSpec.System.hostTurn
-LungSpec.System.replay LungSpec.System.replayHost_eq LungSpec.System.replayHost
+# Recovery now uses SessionRound.replayEntries. Its durable wakes are not equivalent
+# to the event-only replayHost; do not credit the latter's proofs as production reach.
 LungSpec.System.intake LungSpec.Provenance.intakeE_items LungSpec.Provenance.intakeE
