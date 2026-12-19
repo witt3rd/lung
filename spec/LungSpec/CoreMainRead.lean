@@ -406,6 +406,19 @@ is set OR zero-disk doc hydration is active (`docHydrationActive = true`). -/
 def effectiveNoOrient (noOrient docActive : Bool) : Bool :=
   noOrient || docActive
 
+/-- Delivery triggers the first model request. Enqueue refreshed documents before
+    the entire recall/delivery queue, without editing any earlier journal records. -/
+def contextQueue (fixed current : Option (SEvent × Option String))
+    (base : List (SEvent × Option String)) := fixed.toList ++ current.toList ++ base
+
+theorem contextQueue_before_delivery (fixed : Option (SEvent × Option String))
+    (doc : SEvent × Option String) (base : List (SEvent × Option String)) :
+    contextQueue fixed (some doc) base = fixed.toList ++ (doc :: base) := by
+  simp [contextQueue]
+
+theorem contextQueue_off (base : List (SEvent × Option String)) :
+    contextQueue none none base = base := rfl
+
 /-- Wrap a queue with optional `static_docs` head (for KV prefix-cache coherence) and optional `dynamic_docs` tail.
 When both are `none`, returns `base` unchanged (off is today). -/
 def withDocBlocks (staticHead : Option (SEvent × Option String))
