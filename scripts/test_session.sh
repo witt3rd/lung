@@ -333,5 +333,36 @@ messages = json.loads((root/'budget-bodies/4.json').read_bytes())['messages']
 assert any(m.get('content') == 'first question' for m in messages)
 assert any(m.get('content') == 'back online' for m in messages)
 PY
+# A provider outage followed by a rejected task delivery must not wedge chat.
+# Use the actual binary for both recovery turns; a blocked round can also exit 0.
+stopmock; mkdir -p "$T/work-outage" "$T/recovered-bodies"
+MOCK_LOG="$T/refused.log" mock_serve '{"refuse":{"status":503,"message":"unavailable"}}'
+outage() { G_env outage timeout 60 .lake/build/bin/lung-agent "$@" > "$T/out" 2>&1; }
+outage chat 'original question' || fail 'outage: initial round'
+stopmock
+MOCK_LOG="$T/mock-outage.log" MOCK_BODIES="$T/recovered-bodies" mock_serve '{"replies":["first recovery answer","second recovery answer"]}'
+outage --session --continue "$T/j-outage" --message 'rejected task delivery' || fail 'outage: task control'
+[ "$(calls outage)" = 0 ] && ran_case || fail 'outage: ordinary task was reopened'
+cp "$T/j-outage" "$T/before-outage-wake"
+for n in 1 2; do
+  outage chat --continue "$T/j-outage" --message "new message $n" || fail 'outage: continuation'
+  [ "$(calls outage)" = "$n" ] && env LUNG_HOME="$T/home" .lake/build/bin/lung-agent round-end "$T/j-outage" | jq -e '.outcome == "done"' >/dev/null && ran_case || fail 'outage: continuation did not complete'
+done
+python3 - "$T" <<'PY' && ran_case || fail 'outage: replay or history mismatch'
+import json, pathlib, sys
+root = pathlib.Path(sys.argv[1]); before = (root/'before-outage-wake').read_bytes()
+journal = (root/'j-outage').read_bytes()
+assert journal.startswith(before)
+rows = [json.loads(line) for line in before.splitlines()]
+assert any(r.get('e', {}).get('k') == 'llm_failed' for r in rows)
+assert sum(r.get('kind') == 'roundEnd' for r in rows) == 2
+appended = [json.loads(line) for line in journal[len(before):].splitlines()]
+assert appended[0].get('kind') == 'session.resumeProvider'
+assert sum(r.get('kind') == 'session.resumeProvider' for r in appended) == 1
+messages = json.loads((root/'recovered-bodies/2.json').read_bytes())['messages']
+contents = [m.get('content') for m in messages]
+assert 'original question' in contents and 'first recovery answer' in contents
+assert 'rejected task delivery' not in contents
+PY
 ran_done test_session
 echo "session driver (--session): finish records a round end and ends the process's round; --continue wakes the journal and continues the SAME history (the earlier messages a byte prefix); close appends the run end and outcome JOURNAL reads it, while round-end JOURNAL reads the LAST round end's payload; a closed journal and one with a call in flight are refused with no model call; direct CLI without --session ends the run directly: ok"

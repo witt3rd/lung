@@ -942,19 +942,34 @@ example : enabled true true = true := by decide +kernel
 example : on true false true = true := by decide +kernel
 example : on true true true = false := by decide +kernel
 
-/-- Persist.recoverEvents settles an outstanding call with `llmFailed interrupted`.
-Remember only a transition into failure, never a stray event after another failure. -/
+/-- Remember the provider class only when `llmFailed` actually ends the call
+in failure. Interrupted recovery permits a task wake; transient provider errors
+permit a new chat message, never an automatic retry of a rejected delivery. -/
 structure WakeState where
   turn : Turn
-  interrupted : Bool := false
+  failure : Option ProviderClass := none
 
 def wakeRecord : Entry := .record "session.resumeInterrupted" "{}"
 
 def WakeState.canWake (s : WakeState) : Bool :=
-  s.interrupted && decide (s.turn.agent.phase = .failed) && s.turn.held.isNone && !s.turn.agent.cancelled
+  decide (s.failure = some .interrupted) && decide (s.turn.agent.phase = .failed) && s.turn.held.isNone && !s.turn.agent.cancelled
+
+def WakeState.reopen (s : WakeState) : WakeState :=
+  ⟨{ s.turn with agent := { s.turn.agent with phase := .idle } }, none⟩
 
 def WakeState.wake (s : WakeState) : WakeState :=
-  if s.canWake then ⟨{ s.turn with agent := { s.turn.agent with phase := .idle } }, false⟩ else s
+  if s.canWake then s.reopen else s
+
+/-- A fresh chat message may follow an exhausted transient failure. Use the same
+classification as ProviderClass.retryable; never retry the previous request or refill its budget. -/
+def providerRecord : Entry := .record "session.resumeProvider" "{}"
+
+def WakeState.canResumeProvider (s : WakeState) : Bool :=
+  s.failure.any ProviderClass.retryable && decide (s.turn.agent.phase = .failed) &&
+    s.turn.held.isNone && !s.turn.agent.cancelled && s.turn.agent.canCall
+
+def WakeState.resumeProvider (s : WakeState) : WakeState :=
+  if s.canResumeProvider then s.reopen else s
 
 /-- A new user chat turn, not a retry. Persist the boundary rather than retroactively
     changing which earlier events were accepted. The profile comes from the journal. -/
@@ -967,24 +982,26 @@ def WakeState.atChatBoundary (s : WakeState) : Bool :=
 
 def WakeState.newChatRound (s : WakeState) (p : Profile) : WakeState :=
   if s.atChatBoundary then
-    ⟨{ s.turn with agent := { s.turn.agent with phase := .idle, budget := p.limits.budget, grace := true } }, false⟩
+    ⟨{ s.turn with agent := { s.turn.agent with phase := .idle, budget := p.limits.budget, grace := true } }, none⟩
   else s
 
 /-- Only an explicit durable wake changes replay. Old rejected deliveries stay rejected. -/
 def wakeStep (p : Profile) (s : WakeState) : Entry → WakeState
   | .record "session.resumeInterrupted" "{}" => s.wake
   | .record "session.chatBudget" "{}" => s.newChatRound p
+  | .record "session.resumeProvider" "{}" => s.resumeProvider
   | .ev e _ =>
     let t := resume s.turn
     let u := (hostTurn p t e).1
-    if t.agent.phase = .failed then ⟨u, s.interrupted⟩ else
+    -- Later rejected deliveries must not obscure the original terminal transition.
+    if t.agent.phase = .failed then ⟨u, s.failure⟩ else
       ⟨u, match e with
-        | .llmFailed ⟨.interrupted, _⟩ => decide (t.agent.phase = .awaitLlm ∧ u.agent.phase = .failed)
-        | _ => false⟩
+        | .llmFailed f => if t.agent.phase = .awaitLlm ∧ u.agent.phase = .failed then some f.cls else none
+        | _ => none⟩
   | _ => s
 
 def replayEntries (p : Profile) (log : List Entry) : WakeState :=
-  log.foldl (wakeStep p) ⟨{ agent := agentInit p }, false⟩
+  log.foldl (wakeStep p) ⟨{ agent := agentInit p }, none⟩
 
 def continuation (p : Profile) (log : List Entry) : Turn × Option Entry :=
   let s := replayEntries p log
@@ -998,6 +1015,7 @@ def continueWithBudget (p : Profile) (log : List Entry) (chat money : Bool) : Tu
     (decide (s.turn.agent.phase = .done) ||
       match roundOutcomeOf log with | some (.blocked .budget _ _) => true | _ => false)
   if eligible then ((s.newChatRound p).turn, some chatBudgetRecord)
+  else if chat && !money && s.canResumeProvider then (s.resumeProvider.turn, some providerRecord)
   else (resume s.wake.turn, if s.canWake then some wakeRecord else none)
 
 theorem task_budget_unchanged (p : Profile) (log : List Entry) (money : Bool) :
@@ -1018,8 +1036,19 @@ theorem chat_context_preserved (s : WakeState) (p : Profile) :
   unfold WakeState.newChatRound
   split <;> exact ⟨rfl, rfl⟩
 
+/-- Replay includes the explicit boundary, not a retroactive retry of the failed round. -/
+theorem replay_provider (p : Profile) (log : List Entry) :
+    replayEntries p (log ++ [providerRecord]) = (replayEntries p log).resumeProvider := by
+  rw [replayEntries, List.foldl_append]; rfl
+
+/-- Only phase changes. The whole remaining agent and turn (including accounting) survive. -/
+theorem provider_exact (s : WakeState) (h : s.canResumeProvider = true) :
+    s.resumeProvider = ⟨{ s.turn with agent := { s.turn.agent with phase := .idle } }, none⟩ ∧
+    s.resumeProvider.canResumeProvider = false := by
+  simp only [WakeState.resumeProvider, h, ↓reduceIte]; exact ⟨rfl, rfl⟩
+
 private def exhaustedChat : WakeState :=
-  ⟨{ witnessTurn with agent := { witnessTurn.agent with phase := .failed, budget := 0, grace := false } }, false⟩
+  ⟨{ witnessTurn with agent := { witnessTurn.agent with phase := .failed, budget := 0, grace := false } }, none⟩
 example : (exhaustedChat.newChatRound Session.witnessProfile).turn.agent.budget = 1000 ∧
     (exhaustedChat.newChatRound Session.witnessProfile).turn.agent.phase = .idle := by decide +kernel
 
@@ -1030,11 +1059,21 @@ theorem replay_wake (p : Profile) (log : List Entry) :
 
 /-- No context, spend, epoch or other state is reset along with the phase. -/
 theorem wake_exact (s : WakeState) (h : s.canWake = true) :
-    s.wake = ⟨{ s.turn with agent := { s.turn.agent with phase := .idle } }, false⟩ := by
-  simp [WakeState.wake, h]
+    s.wake = ⟨{ s.turn with agent := { s.turn.agent with phase := .idle } }, none⟩ := by
+  simp [WakeState.wake, WakeState.reopen, h]
 
-example : (WakeState.mk { witnessTurn with agent := { witnessTurn.agent with phase := .failed } } true).canWake = true := rfl
-example : (WakeState.mk { witnessTurn with agent := { witnessTurn.agent with phase := .failed } } false).canWake = false := rfl
+private def failedWith (cls : ProviderClass) : WakeState :=
+  ⟨{ witnessTurn with agent := { witnessTurn.agent with phase := .failed } }, some cls⟩
+example : (failedWith .interrupted).canWake = true := rfl
+example : (failedWith .output).canWake = false := rfl
+example : (failedWith .output).canResumeProvider = true := rfl
+example : (failedWith .auth).canResumeProvider = false := rfl
+example : (failedWith .timeout).canResumeProvider = true := rfl
+example : (failedWith .rateLimit).canResumeProvider = true := rfl
+example : (failedWith .transport).canResumeProvider = true := rfl
+example : (failedWith .overloaded).canResumeProvider = true := rfl
+example : (failedWith .interrupted).canResumeProvider = false := rfl
+example : ({ exhaustedChat with failure := some .timeout } : WakeState).canResumeProvider = false := rfl
 
 /-- Persist exactly what continuation requested, including the no-record case. -/
 theorem replay_continuation (p : Profile) (log : List Entry) :
