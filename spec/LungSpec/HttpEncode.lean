@@ -15,7 +15,7 @@ def extra (headers : Headers) (line : String) : Option Headers := do
   headers.insert? name (line.drop (name.length + 1)).toString
 
 /-- Responses are read on one connection per exchange; framing belongs to Std.Http. -/
-def request (method bearer headers ctype body host path : String) : Option ByteArray := do
+def prepare (method bearer headers ctype body host path : String) : Option (ByteArray × Machine .sending) := do
   guard (clean bearer && clean ctype && clean host && clean path)
   guard (method == "POST" || method == "PUT" || method == "GET")
   let verb ← Method.ofString? method
@@ -32,12 +32,15 @@ def request (method bearer headers ctype body host path : String) : Option ByteA
     hs ← (if headers.endsWith "\n" then ls.dropLast else ls).foldlM extra hs
   let payload := if method == "GET" then ByteArray.empty else body.toUTF8
   let head : Request.Head := { method := verb, version := .v11, uri, headers := hs }
-  let m : Machine .sending := { config := { enableKeepAlive := false } }
+  let m : Machine .sending := { config := { enableKeepAlive := false, maxChunkSize := 64 * 1024 * 1024 } }
   let m := (m.setKnownSize (.fixed payload.size)).send head
   let m := if payload.isEmpty then m else m.sendData #[{data := payload}]
   let (m, out) := m.userClosedBody.step
   guard (!m.failed)
-  return out.output.toByteArray
+  return (out.output.toByteArray, m)
+
+def request (method bearer headers ctype body host path : String) : Option ByteArray :=
+  (prepare method bearer headers ctype body host path).map Prod.fst
 
 theorem reject_control (hs : Headers) (s : String) (bad : clean s = false) : extra hs s = none := by
   simp [extra, bad, guard]
