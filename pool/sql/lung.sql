@@ -85,6 +85,7 @@ end $$;
 create or replace function lung.claim(p_q text, p_id text, p_lease int) returns table(msg_id bigint, gen int, body jsonb)
 language plpgsql security definer set search_path = lung, pgmq, pg_temp as $$
 declare m pgmq.message_record; ex boolean; flt jsonb := case when p_id is null then '{}'::jsonb else jsonb_build_object('id', p_id) end;
+  fixed_limit int; claimant text := lung.host();
 begin
   perform lung.qcheck(p_q);
   if p_lease is null or p_lease < 1 then raise exception 'lung: lease is at least 1 second'; end if;
@@ -93,9 +94,32 @@ begin
     execute format('select exists (select 1 from pgmq.%I where message @> $1 and message ? ''retries'' and read_ct > (message->>''retries'')::int)', 'q_' || p_q) into ex using flt;
     if ex then return; end if;
   end if;
-  select * into m from pgmq.read(p_q, p_lease, 1, flt);
-  if m.msg_id is null then return; end if;
-  insert into lung.hold (q, msg_id, gen, host) values (p_q, m.msg_id, m.read_ct, lung.host());
+  -- The fixed host row serializes competing sessions using the same login.
+  -- Read occupancy in a separate statement AFTER the lock. Successful claims
+  -- also update the locked row below (stale repeatable reads must retry).
+  -- Inbox delivery is not worker admission. Unregistered and elastic logins
+  -- do not represent a fixed host and receive no fixed-pool guarantee here.
+  if p_q = 'pool' then
+    select case when enabled and not draining and
+      last_heartbeat_at >= clock_timestamp() - make_interval(secs => heartbeat_ttl_s)
+      then max_slots else 0 end into fixed_limit
+    from lung.capacity_pools where pool_id = claimant and kind = 'fixed' for update;
+    if found and fixed_limit = 0 then return; end if;
+  end if;
+  -- pgmq.read changes visibility and delivery count. Roll back that change
+  -- on refusal, including for head claims where the id isn't known in advance.
+  begin
+    select * into m from pgmq.read(p_q, p_lease, 1, flt);
+    if m.msg_id is null then return; end if;
+    -- Count distinct assigned messages, not deliveries. Expiry alone does not
+    -- free a different job's slot. A redelivery replaces its own generation.
+    if fixed_limit is not null and (select count(distinct h.msg_id) from lung.hold h
+        where h.q = p_q and h.host = claimant and h.msg_id <> m.msg_id) >= fixed_limit then
+      raise sqlstate 'LU001' using message = 'fixed host at capacity';
+    end if;
+    insert into lung.hold (q, msg_id, gen, host) values (p_q, m.msg_id, m.read_ct, claimant);
+  exception when sqlstate 'LU001' then return;
+  end;
   if to_regclass('lung.capacity_pools') is not null then
     update lung.capacity_pools set last_heartbeat_at = now(), updated_at = now() where pool_id = lung.host();
   end if;

@@ -95,6 +95,10 @@ L01–L13 identify capabilities, not execution order. For each gap, identify the
 - **Elastic:** [dispatchReadyItems](../../cloud/worker/src/index.ts) limits a batch and addresses one container object per message. With `LUNG_MAX_INSTANCES=1`, call it twice with different ready IDs, keep the first fake container running, and count fake `container.start` calls through the real `LungWorkerContainer.fetch` handler. Observed two starts while each response reported `running_containers=1`. Repeating the same ID instead produced one start. Both controls held for direct reads and a simulated HTTP 406 followed by `lung_ready_queue`. This does not measure provider-side enforcement or billing. Include `/wake` as well as `/run` in the admission audit.
 - **Allowance:** [StewardRun.Allowance](../../spec/LungSpec/StewardRun/Allowance.lean) distinguishes shadow logging from live compare-and-append. A successful ledger write for a steward wake is not yet evidence of a required, shared grant at every physical start. Next trace grant identity through retries, pending starts, active work and settlement. Refuse to count a dispatch response as measured utilization.
 
+### Step 3: fixed-host claim boundary (partial)
+
+[Fixed-host admission](../../pool/README.md#fixed-host-claim-admission-0059) covers competing database sessions mapped to the **same registered fixed host**. See L24 in [pool conformance](../../pool/conformance.sh) for the last-slot race and two-slot control. This does not close the two-login aggregate race above. The physical start, resource and financial reservations, unknown-outcome reconciliation and cross-host fairness tests remain open. Do not count two database clients as two authenticated Captain integrations.
+
 ### Acceptance exercise: competing Captains
 
 Use independent client processes, an isolated shared database and instrumented fake launch and billing recipients. Compare actual starts and charges with reservations, not just dashboard totals. These fixture quantities are not operating defaults.

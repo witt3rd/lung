@@ -457,16 +457,42 @@ def performTickM {m : Type → Type} [Monad m] (p : TickPortsM m) : TickAction �
   | .claim id => some <$> p.claim id
   | .endTick r => do p.endTick r; pure none
 
+/-- Composable engagements, Step 3: “A free-capacity read is advice, not a grant.”
+    `pool/sql/lung.sql`, `lung.claim` may decline work that remains visible.
+    Keep the dispatcher's reread on a loss, but yield this tick if it selects the
+    same message again. IDs are pgmq message numbers, not snapshot positions
+    (`PoolRowsRead.itemOf_id_keys`). A later tick takes fresh host readings. -/
+def afterClaimLoss (lost : Option Pool.ItemId) (next : TickPhase × List TickAction) :
+    TickPhase × List TickAction :=
+  match next.2 with
+  | [.claim id] => if lost == some id then (.ended .idle, [.endTick .idle]) else next
+  | _ => next
+
+theorem repeated_claim_yields (id : Pool.ItemId) (phase : TickPhase) :
+    afterClaimLoss (some id) (phase, [.claim id]) = (.ended .idle, [.endTick .idle]) := by
+  simp [afterClaimLoss]
+
+theorem fresh_claim_preserved (lost : Option Pool.ItemId) (id : Pool.ItemId) (phase : TickPhase)
+    (h : lost ≠ some id) : afterClaimLoss lost (phase, [.claim id]) = (phase, [.claim id]) := by
+  simp [afterClaimLoss, h]
+
+example : (some 1 : Option Pool.ItemId) ≠ some 2 := by decide
+
 /-- Drive one tick to its end in `m`. The machine asks for at most one action at a time; more than one invokes `refuse`. -/
 partial def driveTickM {m : Type → Type} [Monad m]
-    (refuse : m TickPhase) (cfg : TickConfig) (p : TickPortsM m) (s : TickPhase) : List TickAction → m TickPhase
+    (refuse : m TickPhase) (cfg : TickConfig) (p : TickPortsM m) (s : TickPhase) (acts : List TickAction)
+    (lost : Option Pool.ItemId := none) : m TickPhase :=
+  match acts with
   | [] => pure s
   | a :: rest =>
     if !rest.isEmpty then refuse
     else do
       match ← performTickM p a with
       | none => pure s
-      | some e => let r := Tick.step cfg s e; driveTickM refuse cfg p r.1 r.2
+      | some e =>
+        let r := afterClaimLoss lost (Tick.step cfg s e)
+        let denied := match a, e with | .claim id, .claimLost => some id | _, _ => none
+        driveTickM refuse cfg p r.1 r.2 denied
 
 /-- Run one tick from `Tick.start` in `m`. -/
 def runTickM {m : Type → Type} [Monad m]

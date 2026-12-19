@@ -108,6 +108,46 @@ need() { case " $CAPS " in *" $1 "*) return 0;; esac; echo "SKIP $2 (needs $1)";
 jq_() { jq -r "$@"; }
 say "implementation under test: $LUNG_Q$(echo "; server $(adm -c 'show server_version'), pgmq $([ -n "$PLAIN" ] && echo "as plain SQL, no extension (owner not a superuser: $(adm -c "select rolsuper from pg_roles where rolname='$OWN'"))" || adm -c "select extversion from pg_extension where extname='pgmq'"); database $DB")"
 
+# L24: two sessions with the same fixed-host login compete for different
+# assignments. Run before other laws so a head claim has a known candidate.
+if [ -z "$LIVE" ]; then
+  mkrole lan "$GH"
+  lan=$(rolename lan); lan=${lan#h_}
+  fixed() { adm -c "update lung.capacity_pools set $1 where pool_id='$lan'" >/dev/null || exit 2; }
+  adm -c "insert into lung.capacity_pools(pool_id,kind,max_slots,last_heartbeat_at) values ('$lan','fixed',1,now())" >/dev/null || exit 2
+  for id in slot1 slot2; do as door send pool "$id" '{"retries":1}' >/dev/null || exit 2; done
+  fixed 'draining=true'
+  chk 'L24 draining host cannot take the head' "$(rc as lan claim pool - 60)" 10
+  fixed 'draining=false,enabled=false'
+  chk 'L24 disabled host cannot take an item by name' "$(rc as lan claim pool slot1 60)" 10
+  fixed 'enabled=true,last_heartbeat_at=null'
+  chk 'L24 missing heartbeat cannot authorize a claim' "$(rc as lan claim pool slot2 60)" 10
+  fixed 'last_heartbeat_at=now()'
+  for id in slot1 slot2; do
+    (as lan claim pool "$id" 60 >"$T/$id.claim"; echo $? >"$T/$id.rc") &
+  done; wait
+  chk 'L24 last fixed slot: one winner, one capacity refusal' "$(sort -n "$T"/slot*.rc | paste -sd,)" '0,10'
+  first=$(jq -ser 'select(length==1) | .[0].msg_id' "$T"/slot*.claim) || exit 2
+  chk 'L24 head refused when full' "$(rc as lan claim pool - 60)" 10
+  chk 'L24 refusal consumes no delivery and leaves the losing item visible' \
+    "$(as lan snapshot pool | jq -sr 'map(select(.visible and .gen==0)) | length')" 1
+  as door send inbox_t mail '{}' >/dev/null || exit 2
+  mail=$(as lan claim inbox_t - 60 | jq -er .msg_id) || exit 2
+  chk 'L24 a full host can still receive and ack inbox mail' "$(rc as lan finish inbox_t "$mail" 1 '{}')" 0
+  as lan finish pool "$first" 1 '{}' || exit 2
+  last=$(as lan claim pool - 60 | jq -er 'select(.gen==1) | .msg_id') || exit 2
+  chk 'L24 finish releases the slot to the other message' "$([ "$last" != "$first" ] && echo yes)" yes
+  # Expiry alone cannot fund a different job, but redelivery of this same
+  # message is still fenced by generation. More slots permit independent work.
+  as adm release pool "$last" || exit 2
+  as door send pool slot3 '{}' >/dev/null || exit 2
+  chk 'L24 unsettled slot is not reusable for unrelated work' "$(rc as lan claim pool slot3 60)" 10
+  chk 'L24 redelivery replaces its previous generation' "$(as lan claim pool - 60 | jq -r '.msg_id,.gen' | paste -sd,)" "$last,2"
+  fixed 'max_slots=2'
+  other=$(as lan claim pool slot3 60 | jq -er .msg_id) || exit 2
+  chk 'L24 second slot admits distinct work; stale finish cannot release the first' "$(rc as lan finish pool "$last" 1 '{}'),$(rc as lan finish pool "$other" 1 '{}')" '10,0'
+  as lan finish pool "$last" 2 '{}' || exit 2
+fi
 # ---- L1-L2 send
 m1=$(as door send $QP i1 '{"retries":1}')
 chk "L1 send: the first send of an id returns a msg id" "$(grep -Ec '^[0-9]+$' <<<"$m1")" 1
@@ -203,7 +243,13 @@ r=$(LUNG_HOME=$T LUNG_POOL_HOST=$SH LUNG_POOL_PORT=1 LUNG_POOL_DB=$DB LUNG_POOL_
 chk "L16 an unreachable store: exit 3 and one line saying so (nothing started, no local spool)" "$(grep -c 'queue unreachable' <<<"$r"),$(sed -n 's/^rc=//p' <<<"$r")" "1,3"
 if need restart "L17 durability across a server restart"; then
   as door send $QP dur1 '{}' >/dev/null; as door send $QP dur2 '{}' >/dev/null; as a claim $QP dur2 600 >/dev/null
-  docker restart -t 5 "$ID" >/dev/null 2>&1; for _ in $(seq 120); do adm -c 'select 1' >/dev/null 2>&1 && break; sleep 0.5; done
+  docker restart -t 5 "$ID" >/dev/null || exit 2
+  # Docker can reassign the bridge address on restart. Rebind to the same
+  # disposable container before opening another connection, never the old IP.
+  SH=$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$ID") || exit 2
+  [ -n "$SH" ] || exit 2
+  echo "$SH:$SP:*:$AU:$AP" >> "$T/pgpass"
+  for _ in $(seq 120); do adm -c 'select 1' >/dev/null 2>&1 && break; sleep 0.5; done
   chk "L17 after a restart the pending item is claimable, the held one is still held (its lease survived), and the outcomes are intact" "$(rc as b claim $QP dur1 30),$(rc as b claim $QP dur2 30),$(as b outcomes $QP | wc -l | tr -d ' ')" "0,10,$(adm -c "select count(*) from lung.outcome where q='$QP'")"
 fi
 # ---- L21 lung.meta schema_version: every role can call lung.schema_version(), host/door cannot read lung.meta directly, and re-running lung.sql is idempotent and monotonic upward

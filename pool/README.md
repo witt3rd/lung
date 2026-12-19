@@ -1,5 +1,13 @@
 # pool/: the fleet work queue and agent inbox (Postgres + pgmq)
 
+## Fixed-host claim admission (0059)
+
+Two sessions can observe the same free slot. `lung.claim` now serializes `pool` claims on the existing `lung.capacity_pools` row for the login's fixed host (`lung.host()`), not the Captain, project or caller-supplied profile. A disabled, draining, zero-slot or stale host cannot take work. The ordinary snapshot/renew heartbeat still applies. A full host gets no claim: the message stays visible with its delivery count unchanged. Inbox queues remain independent.
+
+A slot here counts a distinct outstanding `(host, pool, msg_id)` in `lung.hold`, not a physical process. Lease expiry by itself does not release it to unrelated work. The same message can be redelivered with a new generation. Terminal finish, cancellation or reaping clears its holds. This does **not** establish that an old worker stopped. It does not constrain unregistered logins, elastic starts, other queues, scope totals or spend. Do not enable concurrent fleet fan-out on this evidence.
+
+Before rollout, verify login-to-host mapping, heartbeat and actual operator-approved `max_slots` (including historically seeded rows). Upgrade dispatchers before installing the new claim function: older drivers can busy-retry a visible but declined message. The new driver rereads after a loss, tries a different winner, and yields if the same message wins again. Rehearse both [queue SQL](sql/lung.sql) and [migration 0059](migrations/0059_fixed_host_claim.json), which restores this definition after migration 0032 in bootstrap order. Rollback of 0059 restores the previous unfenced claim behavior; do not assume it preserves admission.
+
 ## Independent task acceptance
 
 **Migration B: approve one existing project cohort, not a permanent default.** Drain the queue and reconcile outstanding publications. Apply migrations 0056–0058 before replacing workers. Keep legacy workers stopped during cutover. Register designated tasks with `required` bindings first. Inventory ordinary items, excluding replacements, handoffs and rescoped work that must inherit a requirement. A trusted owner approves the frozen list of existing item UUIDs as one versioned project policy. Never derive the list from worker prompts or silently enroll every unbound task at dispatch time.
