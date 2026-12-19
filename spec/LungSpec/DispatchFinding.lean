@@ -1,5 +1,6 @@
 import LungSpec.DispatchRunWorld
 import LungSpec.EngagementResult
+import LungSpec.ProviderConfig
 import LungSpec.ChatTrace
 import LungSpec.Spend
 import LungSpec.Money
@@ -31,6 +32,44 @@ example : funded 40 25 5 10 = true := by decide
 example : funded 40 35 5 10 = false := by decide
 example : funded 40 25 5 0 = false := by decide
 
+/-- Project execution contract, docs/composable-engagements/ROADMAP.md:
+    “Resolve from trusted state.” Reuse the provider registry's typed codecs.
+    The host may decline, but it supplies neither route nor account. -/
+structure Binding where
+  project : String
+  provider : ProviderConfig.DbProviderRow
+  route : ProviderConfig.DbRouteRow
+  endpoint : String
+
+def aligned (project providerProject routeProject provider hop : String) : Bool :=
+  providerProject == project && routeProject == project && provider == hop
+
+theorem one_project (project p r provider hop : String)
+    (h : aligned project p r provider hop = true) : p = project ∧ r = project ∧ provider = hop := by
+  simp [aligned] at h
+  exact ⟨h.1.1, h.1.2, h.2⟩
+
+example : aligned "p" "p" "p" "a" "a" = true := by decide
+example : aligned "p" "other" "p" "a" "a" = false := by decide
+
+def bindingOf (b : Json) : Option Binding := do
+  let project ← EngagementResult.field b "project"
+  let p ← (b.getObjVal? "provider").toOption
+  let r ← (b.getObjVal? "model").toOption
+  let .ok ([provider],[route]) := ProviderConfig.decodeDbRows [p.compress] [r.compress] | none
+  guard (aligned project provider.projectId route.projectId provider.ref.val route.providerRef.val)
+  guard (!project.isEmpty && route.hopOrder == 0 && route.version > 0 && provider.version > 0)
+  let endpoint ← ProviderConfig.adapterBaseUrl provider.adapter
+  guard (!endpoint.trimAscii.isEmpty)
+  return ⟨project,provider,route,endpoint⟩
+
+def exposureOf (j : Json) : Option Nat := do
+  let n := fun k => (j.getObjValAs? Nat k).toOption
+  let exposure ← n "max_pico"
+  guard (EngagementResult.field j "unit" == some "money(USD)" && (← n "ledger_version") > 0)
+  guard (funded (← n "remaining_pico") (← n "held_pico") (← n "floor_pico") exposure)
+  return exposure
+
 structure Ticket where
   msg : Nat
   gen : Nat
@@ -42,24 +81,25 @@ structure Ticket where
   grace : Nat
   deadline : Nat
   maxPico : Nat
+  binding : Binding
 
 def decode (raw : String) : Option Ticket := do
   let j ← (Json.parse raw).toOption
   let n := fun k => (j.getObjValAs? Nat k).toOption
   let s := fun k => EngagementResult.field j k
-  let exposure ← n "max_pico"
-  guard ((← s "unit") == "money(USD)" && (← n "ledger_version") > 0)
-  guard (funded (← n "remaining_pico") (← n "held_pico") (← n "floor_pico") exposure)
+  let binding ← bindingOf (← (j.getObjVal? "binding").toOption)
+  let exposure ← exposureOf j
+  let own ← exposureOf (← (j.getObjVal? "project_budget").toOption)
+  guard (own == exposure)
   guard (Money.ofDecimal (Money.toDecimal exposure) == some exposure)
   let t : Ticket := ⟨← n "msg", ← n "gen", ← s "revision", ← s "intent", ← n "lease",
-    ← n "beat", ← n "poll", ← n "grace", ← n "deadline", exposure⟩
+    ← n "beat", ← n "poll", ← n "grace", ← n "deadline", exposure, binding⟩
   guard (t.msg > 0 && t.gen == 1 && t.poll > 0 && t.poll ≤ t.beat && t.beat < 1000*t.lease &&
     !t.revision.trimAscii.isEmpty && !t.intent.trimAscii.isEmpty)
   return t
 
-/-- A new binary on a 0065 store must not consume an unfunded attempt and
-    discover the missing budget receipt only after committing it. -/
-def takeSql := "select case when to_regprocedure('lung_engagement.reserve_finding(uuid)') is not null then lung_engagement.take_finding(:'item'::uuid) end"
+/-- Do not consume a one-shot attempt on a pre-project-binding store. -/
+def takeSql := "select case when to_regprocedure('lung_engagement.project_route(uuid)') is not null then lung_engagement.take_finding(:'item'::uuid) end"
 
 /-- Keep report text off the process argument list. The inline byte encoding
     is hex only. Identity and delivery numbers remain bound psql parameters. -/
@@ -75,8 +115,15 @@ def prompt (t : Ticket) := (Json.mkObj [("revision",.str t.revision),("intent",.
 
 def command (runner dir : String) (ticket : Ticket) :=
   let fuse := Money.toDecimal ticket.maxPico
+  let b := ticket.binding
+  let source := match b.provider.credentialSource with
+    | .scope _ => "scope" | .broker _ => "broker" | .login _ => "login"
   #["/usr/bin/env", "-i", "HOME=" ++ dir, "LUNG_HOME=" ++ dir, "LUNG_WORKDIR=" ++ dir,
     "LUNG_ALLOWANCE_USD=" ++ fuse, "LUNG_FUSE_USD=" ++ fuse,
+    "LUNG_PROJECT_ID=" ++ b.project, "LUNG_MODEL_CLASS=" ++ b.route.modelClass.val,
+    "LUNG_PROVIDER_REF=" ++ b.provider.ref.val, "LUNG_PROVIDER_KIND=" ++ b.provider.kind,
+    "LUNG_CREDENTIAL_SOURCE=" ++ source, "LUNG_CREDENTIAL_REF=" ++ b.provider.credentialSource.ref.val,
+    "LUNG_MODEL=" ++ b.route.modelId, "LUNG_BASE_URL=" ++ b.endpoint,
     "LUNG_NO_PYTHON=1", "LUNG_JAIL_WORK_RO=1", "LUNG_JOURNAL=" ++ dir ++ "/review.j",
     "/bin/sh", "-c", "exec \"$@\" >/dev/null 2>&1", "sh", runner,
     "--no-orient", "--no-skills", "--reviewer", "--message-file", dir ++ "/request"]

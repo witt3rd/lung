@@ -599,13 +599,26 @@ RPC
   # L30: the chat has only the narrow delegate and finding grants. A different
   # login runs the compiled dispatch supervisor, using the existing pool lease.
   if [[ -n $own && ${LUNG_Q##*/} == lung-queue && -x $HERE/../.lake/build/bin/lung-agent && -x $HERE/../.lake/build/bin/lung-dispatch ]]; then
-    jq -er '.operations[].sql.up' "$HERE"/migrations/{0011_limits_allowances,0065_finding_launch,0066_finding_funding}.json | AU=${OWN:-$AU} adm -f - >/dev/null || exit 2
+    AU=${OWN:-$AU} adm -f "$HERE/sql/provider_config.sql" >/dev/null || exit 2
+    jq -er '.operations[].sql.up' "$HERE"/migrations/{0011_limits_allowances,0065_finding_launch,0066_finding_funding,0067_project_finding}.json | AU=${OWN:-$AU} adm -f - >/dev/null || exit 2
     meter_group=lg_meter_$TAG
     adm -c "create role $meter_group nologin; grant usage on schema lung_engagement to $meter_group; grant execute on function lung_engagement.settle_finding(uuid,text,numeric) to $meter_group" >/dev/null || exit 2
     roles+=("$meter_group"); mkrole meter "$meter_group"; mkrole othermeter "$meter_group"
     review_group=lg_review_$TAG
     adm -c "create role $review_group nologin; grant usage on schema lung_engagement to $review_group; grant execute on function lung_engagement.take_finding(uuid),lung_engagement.progress_finding(uuid,bigint,int,jsonb) to $review_group" >/dev/null || exit 2
     roles+=("$review_group"); mkrole specialist "$review_group"; mkrole alternate "$review_group"
+    bind_provider() {
+      adm -v project="$1" -v model="$2" -v endpoint="http://127.0.0.1:$3/v1" >/dev/null <<'SQL'
+        insert into lung.allowances(allowance_id,tenant_id,project_id,unit,grant_kind,grant_amount,period_kind,source_kind,overage_kind,cost_fn_spec)
+          values ('budget-'||:'project',md5('tenant')::uuid,md5(:'project')::uuid,'money(USD)','balance',50000000000000,'none','counted','refused','{}') on conflict do nothing;
+        insert into lung.project_providers(project_id,provider_ref,provider_kind,priority,credential_source,credential_ref,allowance_id,adapter)
+          values(md5(:'project')::uuid,'primary','local',0,'broker','fixture-'||:'project','budget-'||:'project',jsonb_build_object('base_url',:'endpoint'))
+          on conflict(project_id,provider_ref) do update set adapter=excluded.adapter,version=lung.project_providers.version+1;
+        insert into lung.project_model_routes(project_id,model_class,hop_order,provider_ref,model_id,is_default)
+          values(md5(:'project')::uuid,'review',0,'primary',:'model',true)
+          on conflict(project_id,model_class,hop_order) do update set model_id=excluded.model_id,version=lung.project_model_routes.version+1;
+SQL
+    }
     delegate_roundtrip() (
       set -eo pipefail
       local bin dir key code cfg msg pid
@@ -653,11 +666,13 @@ SQL
 set -eu
 [ -z "\${PGPASSFILE:-}\${LUNG_POOL_USER:-}\${LUNG_MCP_SERVERS:-}" ]
 [ "\$LUNG_ALLOWANCE_USD" = "\$LUNG_FUSE_USD" ]
+[ "\$LUNG_PROJECT_ID:\$LUNG_CREDENTIAL_REF:\$LUNG_MODEL" = '$rid:fixture-right:mock' ]
+[ "\$LUNG_BASE_URL" = 'http://127.0.0.1:$port/v1' ]
 echo "\$LUNG_FUSE_USD" >> '$dir/starts'
 [ ! -e '$dir/fail' ] || exit 19
 for i in \$(seq 300); do [ ! -e '$dir/go' ] || break; sleep .05; done
 [ -e '$dir/go' ] || exit 20
-export LUNG_BASE_URL='http://127.0.0.1:$port/v1' LUNG_MODEL=mock LUNG_API_KEY=x LUNG_CALLS_PER_HOUR=1000
+export LUNG_API_KEY=x LUNG_CALLS_PER_HOUR=1000
 exec '$PWD/.lake/build/bin/lung-agent' "\$@"
 SH
       chmod +x "$dir/runner"
@@ -670,7 +685,15 @@ SH
       settle() { raw "$1" -c "select lung_engagement.settle_finding('$key','fixture-receipt',$2)"; }
       [[ $(rc supervise specialist) == 10 && ! -e $dir/starts ]]
       [[ $(adm -c "select read_ct from pgmq.q_pool where msg_id=$msg") == 0 ]]
+      bind_provider right mock "$port"
       fund "$key" 10000000000000
+      adm -c "update lung.project_model_routes set model_id='substitute'" >/dev/null
+      [[ $(rc supervise specialist) == 10 && ! -e $dir/starts ]]
+      adm -c "update lung.project_model_routes set model_id='mock'; update lung.project_providers set credential_ref='different'" >/dev/null
+      [[ $(rc supervise specialist) == 10 && ! -e $dir/starts ]]
+      adm -c "update lung.project_providers set credential_ref='fixture-right'; update lung.allowances set grant_amount=1 where allowance_id='budget-right'" >/dev/null
+      [[ $(rc supervise specialist) == 10 && ! -e $dir/starts ]]
+      adm -c "update lung.allowances set grant_amount=50000000000000 where allowance_id='budget-right'" >/dev/null
       [[ $(rc supervise alternate) == 10 ]]
       # Exactly at the boundary. One more pico of protected floor must close
       # it. Missing or externally metered balances cannot use the counted path.
@@ -699,7 +722,10 @@ SH
       [[ $(settle othermeter 4000000000000) == f ]]
       [[ $(settle meter 4000000000000) == t && $(settle meter 4000000000000) == t ]]
       [[ $(settle meter 0) == f ]]
-      [[ $(adm -c "select string_agg(entry_kind||':'||amount,',' order by version) from lung.allowance_ledger where item_id='$key'") == 'reserve:10000000000000,settle:4000000000000,release:6000000000000' ]]
+      for account in shared budget-right; do
+        [[ $(adm -c "select string_agg(entry_kind||':'||amount,',' order by version) from lung.allowance_ledger where item_id='$key' and allowance_id='$account'") == 'reserve:10000000000000,settle:4000000000000,release:6000000000000' ]]
+      done
+      [[ $(adm -c "select count(*) from lung_engagement.charges where item_id='$key'") == 1 ]]
       # The first process disappears without a report. Even administrative
       # lease release must not turn a retry into a second launch.
       for scenario in uncertain withdrawn; do
@@ -722,7 +748,7 @@ SH
           [[ $exit_code == 3 ]] && grep -q '"event":"renewRefused"' "$dir/revoked" || exit 1
         fi
         [[ $(adm -c "select count(*) from lung.outcome where q='pool' and msg_id=$msg") == 0 ]]
-        [[ $(adm -c "select string_agg(entry_kind,',') from lung.allowance_ledger where item_id='$key'") == reserve ]]
+        [[ $(adm -c "select string_agg(entry_kind,',') from lung.allowance_ledger where item_id='$key'") == reserve,reserve ]]
       done
       [[ ! -e $dir/wire/8.json ]]
     )
@@ -747,6 +773,7 @@ SH
           where i.slug in ('right','sibling') and a.item_id=md5('bound')::uuid;
 SQL
       local id actor project supervisor engagement
+      bind_provider sibling mock-sibling 1
       for project in right sibling; do
         if [[ $project == right ]]; then actor=captain; supervisor=specialist; engagement=eng; else actor=peer; supervisor=alternate; engagement=second; fi
         id=$(adm -c "select md5('race-$project')::uuid")
@@ -776,10 +803,64 @@ SH
       [[ $(sort -n "$T/right.exit" "$T/sibling.exit" | paste -sd,) == 3,10 ]]
       [[ $(<"$T/metered-starts") == 4 ]]
       [[ $(adm -c "select count(*) from lung.allowance_ledger where allowance_id='shared' and entry_kind='reserve' and amount=4000000000000") == 1 ]]
+      [[ $(adm -c "select count(*) from lung.allowance_ledger where allowance_id in ('budget-right','budget-sibling') and entry_kind='reserve' and amount=4000000000000") == 1 ]]
       [[ $(adm -c "select count(*) from pgmq.q_pool where message->>'id' in (md5('race-right')::uuid::text,md5('race-sibling')::uuid::text) and read_ct=0") == 1 ]]
     )
     allowance_race
     chk 'L31 two projects race for the final shared allowance; one launcher starts' "$?" 0
+
+    # L32: two actual reviewer processes on one host, separate mock recipients.
+    # The inherited client model, endpoint and token must reach neither provider.
+    project_routes() (
+      set -eo pipefail
+      cd "$HERE/.."; source scripts/mock-serve.sh
+      local p actor supervisor id cfg pid spec
+      local -a servers=() jobs=()
+      trap 'for pid in "${servers[@]}"; do kill "$pid" 2>/dev/null || :; wait "$pid" || :; done' EXIT
+      adm -c "insert into lung.allowance_ledger(tenant_id,allowance_id,version,entry_kind,unit,amount)
+        select md5('tenant')::uuid,'shared',max(version)+1,'topup','money(USD)',2000000000000 from lung.allowance_ledger where allowance_id='shared'" >/dev/null
+      cat >"$T/project-runner" <<SH
+#!/bin/sh
+set -eu
+[ -z "\${LUNG_API_KEY:-}\${OPENROUTER_API_KEY:-}\${PGPASSFILE:-}" ]
+[ "\$LUNG_CREDENTIAL_SOURCE:\$LUNG_MODEL_CLASS:\$LUNG_PROVIDER_REF" = broker:review:primary ]
+case "\$LUNG_CREDENTIAL_REF" in
+  fixture-right) export LUNG_API_KEY=synthetic-right ;;
+  fixture-sibling) export LUNG_API_KEY=synthetic-sibling ;;
+  *) exit 1 ;;
+esac
+# The invented models have no catalog entries. Supply their fixture window.
+export LUNG_CALLS_PER_HOUR=1000 LUNG_WINDOW=32768
+exec '$PWD/.lake/build/bin/lung-agent' "\$@"
+SH
+      chmod +x "$T/project-runner"
+      for p in right sibling; do
+        spec='{"cost":0.001,"replies":[{"tool_calls":[{"name":"report_findings","arguments":{"findings":[{"declaration":"fixture@v1:R7","severity":"note","why":"Approved fixture"}]}}]}]}'
+        MOCK_BODIES="$T/$p-wire" MOCK_REQUIRE_KEY="synthetic-$p" mock_serve "$spec"
+        servers+=("$srv")
+        bind_provider "$p" "mock-$p" "$port"
+        if [[ $p == right ]]; then actor=captain; supervisor=specialist; cfg=eng; else actor=peer; supervisor=alternate; cfg=second; fi
+        id=$(adm -c "select md5('route-$p')::uuid")
+        adm -c "insert into lung.items(item_id,project_id,slug,title,status) values('$id',md5('$p')::uuid,'route-$p','fixture','ready');
+          insert into lung_engagement.assignments select '$id',md5('$cfg')::uuid,1,packet from lung_engagement.assignments where item_id=md5('bound')::uuid" >/dev/null
+        raw "$actor" -c "select lung_engagement.submit_finding(md5('$cfg')::uuid,'$id')" >/dev/null
+        adm -c "insert into lung_engagement.launches values('$id','$(rolename "$supervisor")'::regrole::oid,now()+interval '1 minute',10,250,25,500);
+          insert into lung_engagement.funding values('$id','shared',1000000000000,'$(rolename meter)'::regrole::oid)" >/dev/null
+        env -i PATH="$PATH" HOME="$T" LUNG_MODEL=wrong LUNG_API_KEY=wrong OPENROUTER_API_KEY=wrong LUNG_BASE_URL=http://127.0.0.1:1 \
+          LUNG_POOL_HOST="$SH" LUNG_POOL_PORT="$SP" LUNG_POOL_DB="$DB" LUNG_POOL_USER="$(rolename "$supervisor")" \
+          PGPASSFILE="$T/pgpass" LUNG_FINDING_RUNNER="$T/project-runner" timeout 60 .lake/build/bin/lung-dispatch finding "$id" 2>"$T/$p-log" & jobs+=("$!")
+      done
+      local failures=0
+      for pid in "${jobs[@]}"; do wait "$pid" || failures=$((failures+1)); done
+      [[ $failures == 0 ]] || exit 1
+      for p in right sibling; do
+        jq -e --arg m "mock-$p" '.model==$m and (tostring|contains("synthetic-")|not)' "$T/$p-wire/1.json" >/dev/null
+        [[ ! -e $T/$p-wire/2.json ]]
+        [[ $(adm -c "select string_agg(allowance_id,',' order by allowance_id) from lung.allowance_ledger where item_id=md5('route-$p')::uuid::text") == "budget-$p,shared" ]]
+      done
+    )
+    project_routes
+    chk 'L32 two projects use distinct provider endpoints, models, fixture credentials and project balances' "$?" 0
   else
     echo 'SKIP L30 (needs disposable container, native queue, agent and dispatcher)'; skip=$((skip+1))
   fi

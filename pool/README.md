@@ -116,6 +116,16 @@ Only the trusted independent meter gets `EXECUTE` on `lung_engagement.settle_fin
 
 Drain legacy finding supervisors before upgrading. Rehearse against the approved ledger and install the matching dispatcher before resuming. Rollback refuses existing funding bindings. L30 exercises a synthetic charge, replay and uncertainty. L31 races two projects and counts actual starts of disposable launcher fixtures. Neither test authorizes an operational cutover.
 
+### Project-bound finding routes (0067)
+
+The Captain's Pi/Agy account is outside this system. [Migration 0067](migrations/0067_project_finding.json) binds the **project's** approved primary provider to each new funding record. Provision the project's provider profile first. The assignment's `route_class` selects hop zero; if omitted the project must have one default primary. The route must reference a same-tenant USD allowance owned by the exact project. Use explicit bearer authentication and a public, credential-free HTTPS base URL (HTTP only for loopback fixtures). This initial path refuses reasoning/cache overrides and does not try another provider. Never put secrets in model IDs, endpoint paths or adapter metadata.
+
+The immutable pin records the selected reference, endpoint, model, versions and allowance, not a key. At claim, renewal and finish, a missing or changed binding refuses progress. The same transaction reserves against the provider account and the separately designated 0066 ceiling. A single account serving both purposes is reserved once. A different ceiling cannot be another provider's allowance. A refused project debit unwinds the entire claim, even with shared headroom. Settlement uses the **pinned** account, not the current route. One meter receipt updates the applicable ledger projections: sum charges, not overlapping projections, for the total bill.
+
+`lung-dispatch finding` passes the resolved `LUNG_PROJECT_ID`, `LUNG_MODEL_CLASS`, `LUNG_PROVIDER_REF`, `LUNG_PROVIDER_KIND`, `LUNG_MODEL`, `LUNG_BASE_URL`, `LUNG_CREDENTIAL_SOURCE` and `LUNG_CREDENTIAL_REF` through a cleared environment. The trusted launcher must resolve that exact credential for that project and endpoint, reject a mismatch or missing binding, and preserve the route. Do not inherit the Captain's keys or host defaults. This is a launcher contract, not a complete provider-side control. L32 uses two local fake recipients requiring different synthetic bearer values; no operational credentials are exercised.
+
+Drain old supervisors before migration. Inventory unconsumed 0066 grants: existing funding is deliberately not backfilled and cannot launch without a pin. Reconcile or explicitly reprovision under new item IDs before rollout. The matching dispatcher requires 0067. Rollback refuses existing pins. Rehearse before paid use; independent broker enforcement and aggregate ceilings across additional accounts remain open.
+
 ## Independent task acceptance
 
 **Upgrade from `v0.2.0`: enroll existing work before switching workers.** The inline gate replaces the unreleased coordinator prototype. It uses the existing validation and repair loop. Historical migrations and records remain intact.
