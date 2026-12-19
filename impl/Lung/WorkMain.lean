@@ -227,6 +227,11 @@ def run (c : Ctx) : IO UInt32 := do
   let mut prebuildMs := 0
   let mut made : Made := { project }
   let mut x := sp.setup
+  -- A report-only item delivered directly must not fall through to either
+  -- publication route, even if the project permits ordinary code work.
+  if WorkItem.findingOnly c.item then
+    say c "finding requires a report-only supervisor"
+    return ← endWith c made (WorkEnd.endNoAccess c.item)
   -- the project, the tool, the clone
   if let some r ← stopAt c made WorkEnd.stepProject (WorkSteps.okCode (WorkItem.validProject project)) then return r
   -- the route at launch (flag `identities`, absent = off = today's launch): a refused address or identity starts nothing, writes no report and leaves the lease to lapse

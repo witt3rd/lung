@@ -5,7 +5,7 @@ import LungSpec.FleetProject
 The report the owner computed by hand over the outcome table, as a specification. `report w rows` takes the pool's finished rows and a WINDOW (a start and a length in seconds: time is an input, never read here) and returns ONE typed record. Exact integer
 arithmetic: shares in integer MILLIONTHS (`share n d`), money in pico-dollars, time in whole seconds. A figure that needs a denominator that is zero is `none` (never a division by zero, never a made-up 0).
 
-* THE ROWS in the window (`inWin`: `start ≤ tick < start + len`, the half-open window) are partitioned by how they ended: `landed`, `blocked`, `cancelled` (`report_partition`; `FleetProject.Fate`). Nothing else is counted.
+* THE ROWS in the window (`inWin`: `start ≤ tick < start + len`, the half-open window) are partitioned by how they ended: `landed`, `blocked`, `cancelled`, `findings` (`report_partition`; `FleetProject.Fate`). Nothing else is counted.
 * LANDED PER DAY: one count per whole or partial day of the window (`buckets`), the day of a row being `(tick - start) / 86400`; the days add up to the landed count (`landedPerDay_sum`).
 * WALL TIME: the median and the p90 of the wall seconds of the LANDED rows that reported one, by `Flow.quantile` (an order statistic of the ascending sort at index `min (n-1) (⌊q·n/1000⌋)`: the nearest-rank rule in its upper form, 0-based). Proved: it is one of the values (`quantile_mem`, from `Flow`),
   and at least the stated share of the values is at or below it (`quantile_share`: `q·n ≤ 1000·#{x ≤ quantile}` for `q ≤ 1000`). No value, no quantile (`none`).
@@ -46,6 +46,7 @@ structure Window where
 def inWin (w : Window) (r : Row) : Bool := decide (w.start ≤ r.tick ∧ r.tick < w.start + w.len)
 def landed (r : Row) : Bool := match r.fate with | .landed _ => true | _ => false
 def blocked (r : Row) : Bool := match r.fate with | .blocked _ => true | _ => false
+def finding (r : Row) : Bool := match r.fate with | .finding => true | _ => false
 def cancelled (r : Row) : Bool := match r.fate with | .cancelled => true | _ => false
 /-- The kind of a blocked row (empty for any other: only used on blocked rows). -/
 def kindOf (r : Row) : String := match r.fate with | .blocked k => k | _ => ""
@@ -61,12 +62,12 @@ theorem share_zero (n : Nat) : share n 0 = none := by simp [share]
 theorem share_pos (n d : Nat) (h : d ≠ 0) : share n d = some (n * 1000000 / d) := by simp [share, h]
 example : share 1 4 = some 250000 ∧ share 3 0 = none := by decide
 
-theorem length_split (rs : List Row) : rs.length = rs.countP landed + rs.countP blocked + rs.countP cancelled := by
+theorem length_split (rs : List Row) : rs.length = rs.countP landed + rs.countP blocked + rs.countP cancelled + rs.countP finding := by
   induction rs with
   | nil => simp
   | cons r t ih =>
     simp only [List.length_cons, List.countP_cons, ih]
-    cases h : r.fate <;> simp [landed, blocked, cancelled, h] <;> omega
+    cases h : r.fate <;> simp [landed, blocked, cancelled, finding, h] <;> omega
 
 /-! ## The order statistic -/
 
@@ -122,13 +123,14 @@ structure Group where
   landed : Nat
   blocked : Nat
   cancelled : Nat
+  findings : Nat
   spentPico : Nat
   calls : Nat
   deriving DecidableEq, Repr
 
 def groupOf (key : Row → String) (rs : List Row) (k : String) : Group :=
   let g := rs.filter fun r => key r == k
-  { key := k, rows := g.length, landed := g.countP landed, blocked := g.countP blocked, cancelled := g.countP cancelled,
+  { key := k, rows := g.length, landed := g.countP landed, blocked := g.countP blocked, cancelled := g.countP cancelled, findings := g.countP finding,
     spentPico := sumOf (·.spentPico) g, calls := sumOf (·.calls) g }
 
 /-- The keys, each once, in key order. -/
@@ -152,7 +154,7 @@ theorem groups_cover (key : Row → String) (rs : List Row) (r : Row) (h : r ∈
 
 /-- A group's three counts add up to its rows. -/
 theorem groupOf_split (key : Row → String) (rs : List Row) (k : String) :
-    (groupOf key rs k).rows = (groupOf key rs k).landed + (groupOf key rs k).blocked + (groupOf key rs k).cancelled := length_split _
+    (groupOf key rs k).rows = (groupOf key rs k).landed + (groupOf key rs k).blocked + (groupOf key rs k).cancelled + (groupOf key rs k).findings := length_split _
 
 theorem groupOf_rows (key : Row → String) (rs : List Row) (k : String) : (groupOf key rs k).rows = rs.countP fun r => key r == k := by
   simp [groupOf, List.countP_eq_length_filter]
@@ -221,6 +223,7 @@ structure Report where
   landed : Nat
   blocked : Nat
   cancelled : Nat
+  findings : Nat
   landedPerDay : List Nat
   wallP50 : Option Nat
   wallP90 : Option Nat
@@ -243,19 +246,19 @@ def report (w : Window) (all : List Row) : Report :=
   let ls := rs.filter landed
   let tok := rs.filterMap fun r => match r.promptTokens, r.cachedTokens with | some p, some c => some (p, c) | _, _ => none
   let tried := ls.filterMap (·.rounds)
-  { window := w, rows := rs.length, landed := rs.countP landed, blocked := rs.countP blocked, cancelled := rs.countP cancelled,
+  { window := w, rows := rs.length, landed := rs.countP landed, blocked := rs.countP blocked, cancelled := rs.countP cancelled, findings := rs.countP finding,
     landedPerDay := perDay w rs, wallP50 := quantile? (walls rs) 500, wallP90 := quantile? (walls rs) 900,
     firstTry := share (tried.countP (· == 1)) tried.length, calls := sumOf (·.calls) rs, spentPico := sumOf (·.spentPico) rs,
     cacheShare := share (tok.map (·.2)).sum (tok.map (·.1)).sum, busyMicro := busyMicro w rs,
     failure := share (rs.countP blocked) (rs.countP landed + rs.countP blocked),
     hosts := groups Row.host rs, projects := groups Row.project rs, notLanded := groups kindOf (rs.filter blocked) }
 
-/-- **The counts partition the rows**: landed, blocked and cancelled add up to the rows of the window. -/
-theorem report_partition (w : Window) (rs : List Row) : let r := report w rs; r.rows = r.landed + r.blocked + r.cancelled := length_split _
+/-- **The counts partition the rows**: landed, blocked, cancelled and findings add up to the rows of the window. -/
+theorem report_partition (w : Window) (rs : List Row) : let r := report w rs; r.rows = r.landed + r.blocked + r.cancelled + r.findings := length_split _
 
 /-- The empty report of a window. -/
 def empty (w : Window) : Report :=
-  { window := w, rows := 0, landed := 0, blocked := 0, cancelled := 0, landedPerDay := (List.range (buckets w)).map fun _ => 0, wallP50 := none, wallP90 := none,
+  { window := w, rows := 0, landed := 0, blocked := 0, cancelled := 0, findings := 0, landedPerDay := (List.range (buckets w)).map fun _ => 0, wallP50 := none, wallP90 := none,
     firstTry := none, calls := 0, spentPico := 0, cacheShare := none, busyMicro := busyMicro w [], failure := none, hosts := [], projects := [], notLanded := [] }
 
 /-- **An empty window gives the stated empty report**: counts 0, every share and quantile `none`; no division by zero. -/

@@ -30,6 +30,12 @@ This boundary governs queue leases, not all worker starts. It does not reserve c
 
 The authoritative link is the private submission record for that pool message, not claims in JSON. Unrelated producers remain on their existing interface. This does not authenticate arbitrary legacy jobs. L26 in `conformance.sh` tests the enrollment boundary with disposable roles only.
 
+### Keep findings out of code delivery
+
+The native code dispatcher skips pending `deliverable: "finding"` assignments. They require a distinct, trusted report supervisor on the same pool. Their IDs stay in the dependency table; already held file keys still count. A direct delivery to `lung-work run` is refused before either the ordinary or supervised publication path. This is a refusal boundary, not automatic reviewer launch. Upgrade all participating readers and workers before submitting findings; older native readers reject the entire outcomes list on an unknown word.
+
+A terminal `outcome: "finding"` is a report, never a landed commit. It does not unlock code dependencies. Health counts it under `findings` and retains usage without increasing the code failure or landing totals. The legacy six-state code board projects this as `blocked` with kind `finding` (no publication), without raising a failure alert. Use the scoped result reader for the evidence itself, not the board.
+
 ### Recover a finding (0062)
 
 `lung-queue assignment-result ENGAGEMENT_UUID ITEM_UUID` reads one submitted assignment. Use canonical lowercase UUIDs. The [result function](migrations/0062_engagement_result.json) requires a separate `EXECUTE` grant on `lung_engagement.result(uuid,uuid)` for the dedicated submitting login. It does not require `lung.outcomes` or access to other assignments. Use one login per trust boundary; an engagement UUID is a selector, not authentication. A shared client login cannot isolate conversations.

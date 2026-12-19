@@ -112,6 +112,8 @@ Use independent client processes, an isolated shared database and instrumented f
 
 ## First acceptance scenario: Prospecta P01
 
+**Delivery boundary:** [report-only assignments and code delivery](../../pool/README.md#keep-findings-out-of-code-delivery) now have distinct native queue semantics. A finding cannot satisfy a landed dependency, poison subsequent dispatch or authorize a publishing worker. The report supervisor still needs a separately authorized launch and a durable return channel. Do not equate a refusal to run code with successful delegation.
+
 **First observation:** [L01 field test at `660a9a78`](first-contact.md) reached the chat boundary, not a specialist. Native chat did not expose the inbox pair in the tested configuration; steward research submission required a file. L13 remains open.
 
 **First process control:** [reviewer boundary cases H–I](../../scripts/test_review.sh) exercise an evidence-only reviewer without the built-in Python port. An offline parent calls a second `lung-agent` via a test-only stdio adapter, reads `report_findings` from the child's journal and sees the same finding after a normal `chat --continue` without a second invocation. The model replies are scripted. This does not establish judgment quality, independent authority checks, queue delivery, concurrent turns or recovery from an interrupted submission. `LUNG_NO_PYTHON=1` removes one built-in tool, not every capability of a profile. Next bind report-only work to an authorized sender, revision and reply destination through the real inbox and test lost acknowledgments before fan-out. Do not relax the commit requirement for code.

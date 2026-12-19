@@ -16,10 +16,10 @@ def count (s sub : String) : Nat := (s.splitOn sub).length - 1
 def profileJson : Json :=
   Json.mkObj [("id", "h1"), ("labels", Json.arr #["lean"]), ("quantum", 600), ("patience", 120), ("pressureCeil", 250), ("memCeil", 750), ("diskFloorGB", 0), ("memFloorGB", 0), ("sysCpuCeil", 300), ("sysMemCeil", 100), ("claim_reserve_gb", 0)]
 
-def row (msg : Nat) (id : String) (prio : Nat) (visible : Bool := true) (host : Option String := none) (extra : List (String × Json) := []) : String :=
+def row (msg : Nat) (id : String) (prio : Nat) (visible : Bool := true) (host : Option String := none) (extra : List (String × Json) := []) (deps : Array Json := #[]) : String :=
   (Json.mkObj [("msg_id", msg), ("gen", if visible then 0 else 1), ("visible", visible), ("exhausted", false), ("host", match host with | some h => Json.str h | none => Json.null),
     ("enq_at", 1000), ("vt_at", if visible then 1000 else 3000), ("db_now", 2000),
-    ("body", Json.mkObj (([("id", Json.str id), ("deps", Json.arr #[]), ("keys", Json.arr #[]), ("class", "impl"), ("needs", Json.arr #["lean"]), ("project", "lung"), ("retries", (1:Nat)), ("priority", prio)] : List (String × Json)) ++ extra))]).compress
+    ("body", Json.mkObj (([("id", Json.str id), ("deps", Json.arr deps), ("keys", Json.arr #[]), ("class", "impl"), ("needs", Json.arr #["lean"]), ("project", "lung"), ("retries", (1:Nat)), ("priority", prio)] : List (String × Json)) ++ extra))]).compress
 
 /-- A scratch directory with a fake psql: snapshot reads answer `snap.N` (the last one repeats), outcomes `outs`, claims `claim.out`; every call is logged. -/
 def withScratch {α : Type} (snaps : List (List String)) (outs : List String) (claimOut : String) (psqlExit : Nat) (act : String → IO α) : IO α := do
@@ -54,6 +54,18 @@ def failures (run : Env → IO Result) : IO (List String) := do
     let log ← (IO.FS.readFile s!"{dir}/log") <|> pure ""
     if count log "id=b" != 1 || has log "id=a" then note "(a) the claim was not for exactly the chosen item"
     unless has log "q=pool" do note "(a) the queue named was not asked"
+  -- Knowledge delivery must neither poison the next tick nor satisfy a code
+  -- dependency. A pending investigation is reserved for a report supervisor.
+  let investigation := row 3 "inspect" 10 (extra := [("deliverable", "finding")])
+  let dependent := row 1 "a" 9 (deps := #["report"])
+  let outcome := "{\"msg_id\":4,\"gen\":1,\"host\":\"x\",\"at\":1000,\"id\":\"report\",\"body\":{\"outcome\":\"finding\"}}"
+  let tasks := [investigation, dependent, row 2 "b" 1]
+  withScratch [tasks] [outcome] claimed 0 fun dir => do
+    let r ← run (envOf dir)
+    if r.claimed.map (·.1) != some "b" then note "(a2) investigation or its dependent displaced ordinary work"
+  withScratch [tasks] [outcome.replace "finding" "landed"] claimed 0 fun dir => do
+    let r ← run (envOf dir)
+    if r.claimed.map (·.1) != some "a" then note "(a3) actual landed dependency did not unlock work"
   -- (b) the host is off: no queue is read at all
   withScratch [[row 1 "a" 1]] [] claimed 0 fun dir => do
     IO.FS.writeFile s!"{dir}/off" ""

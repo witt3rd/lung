@@ -80,6 +80,15 @@ echo sentinel-private-output >&2
 exit 17
 COORD
 chmod +x "$T/coordinator"
+# A directly delivered report-only request may not invoke either publishing path.
+claim reportonly proj
+jq '.body.deliverable="finding"' "$T/claim.reportonly.json" > "$T/finding.json"
+mv "$T/finding.json" "$T/claim.reportonly.json"
+for rows in exempt:exempt required:required; do
+  work reportonly POLICY_ROWS="$rows" LUNG_ACCEPTANCE_COORDINATOR="$T/coordinator" COORD_SEEN="$T/finding-seen" &&
+    [ ! -e "$T/finding-seen" ] && grep -q 'finding requires a report-only supervisor' "$T/out.reportonly" &&
+    jq -e '.outcome.outcome=="blocked" and .landed==null' "$T/report.reportonly.json" >/dev/null && ran_case || fail 'finding entered code delivery'
+done
 claim routed proj
 rc=0; work routed POLICY_ROWS=exempt:required LUNG_ACCEPTANCE_COORDINATOR="$T/coordinator" COORD_SEEN="$T/seen" || rc=$?
 [ "$rc" = 17 ] && [ "$(cat "$T/seen")" = routed ] && [ ! -e "$T/report.routed.json" ] && ! grep -q sentinel-private-output "$T/out.routed" && ran_case || fail 'coordinator failure leaked output or fell back to ordinary execution'

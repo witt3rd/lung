@@ -104,6 +104,14 @@ Not proved: that `Lean.Json.parse` and jq read a text alike (the suite compares 
 namespace LungSpec.WorkItem
 open LeanJson.Compat
 
+/-- Composable engagements, step 1: a report-only request is not a code
+    assignment. This discriminator can withhold work, never authorize it. -/
+def findingOnly (body : Json) : Bool :=
+  (body.getObjVal? "deliverable").toOption == some (.str "finding")
+
+#guard findingOnly (Json.mkObj [("deliverable", .str "finding")])
+#guard !findingOnly (Json.mkObj [])
+
 /-- Why an item is refused. -/
 inductive Refusal where
   /-- The item is not a JSON object. -/

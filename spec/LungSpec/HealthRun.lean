@@ -92,13 +92,13 @@ def num (n : Nat) : Json := toJson n
 def opt (o : Option Nat) : Json := match o with | some n => toJson n | none => Json.null
 
 def groupJson (g : Group) : Json :=
-  Json.mkObj [("key", Json.str g.key), ("rows", num g.rows), ("landed", num g.landed), ("blocked", num g.blocked), ("cancelled", num g.cancelled),
+  Json.mkObj [("key", Json.str g.key), ("rows", num g.rows), ("landed", num g.landed), ("blocked", num g.blocked), ("cancelled", num g.cancelled), ("findings", num g.findings),
     ("spent_pico", num g.spentPico), ("calls", num g.calls)]
 
 /-- The canonical document of a report (and of the count of lines that could not be read). -/
 def document (r : Report) (unreadable : Nat) : Json :=
   Json.mkObj [("window", Json.mkObj [("start", num r.window.start), ("length_seconds", num r.window.len)]), ("unreadable", num unreadable),
-    ("rows", num r.rows), ("landed", num r.landed), ("blocked", num r.blocked), ("cancelled", num r.cancelled),
+    ("rows", num r.rows), ("landed", num r.landed), ("blocked", num r.blocked), ("cancelled", num r.cancelled), ("findings", num r.findings),
     ("landed_per_day", Json.arr (r.landedPerDay.map num).toArray), ("wall_p50_s", opt r.wallP50), ("wall_p90_s", opt r.wallP90),
     ("first_try_micro", opt r.firstTry), ("calls", num r.calls), ("spent_pico", num r.spentPico), ("cache_micro", opt r.cacheShare),
     ("busy_workers_micro", opt r.busyMicro), ("failure_micro", opt r.failure),
@@ -121,13 +121,13 @@ example : usd 1234000000000 = "$1.23" ∧ usd 0 = "$0.00" := by decide +kernel
 
 def secs (o : Option Nat) : String := match o with | some n => s!"{n}s" | none => "-"
 
-def groupLine (g : Group) : String := s!"  {g.key}: {g.rows} rows, {g.landed} landed, {g.blocked} blocked, {g.cancelled} cancelled, {g.calls} calls, {usd g.spentPico}"
+def groupLine (g : Group) : String := s!"  {g.key}: {g.rows} rows, {g.landed} landed, {g.blocked} blocked, {g.cancelled} cancelled, {g.findings} findings, {g.calls} calls, {usd g.spentPico}"
 
 /-- The human text: a function of the report alone. -/
 def human (r : Report) (unreadable : Nat) : String :=
   let busy := match r.busyMicro with | some m => s!"{m / 1000000}.{(m % 1000000) / 10000}" | none => "-"
   "\n".intercalate (
-    [s!"rows {r.rows}: landed {r.landed}, blocked {r.blocked}, cancelled {r.cancelled} ({unreadable} unreadable)",
+    [s!"rows {r.rows}: landed {r.landed}, blocked {r.blocked}, cancelled {r.cancelled} ({unreadable} unreadable), findings {r.findings}",
      s!"landed per day: {r.landedPerDay}", s!"wall p50 {secs r.wallP50}, p90 {secs r.wallP90}; first try {pct r.firstTry}; failure {pct r.failure}",
      s!"calls {r.calls}, cost {usd r.spentPico}, cache {pct r.cacheShare}, busy workers {busy}", "hosts:"] ++ r.hosts.map groupLine ++ ["projects:"] ++ r.projects.map groupLine
     ++ ["not landed, by kind:"] ++ r.notLanded.map groupLine)

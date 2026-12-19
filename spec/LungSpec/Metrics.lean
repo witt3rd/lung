@@ -446,6 +446,7 @@ def endingName : Ending → String
   | .landed => "landed"
   | .blocked => "blocked"
   | .done => "done"
+  | .finding => "finding"
   | .needsClarification => "needsClarification"
   | .cancelled => "cancelled"
 

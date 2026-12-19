@@ -1,4 +1,5 @@
 import VbmDispatcher.Pool
+import LungSpec.WorkItem
 import LeanJson.Compat
 /-! # Reading the pool's rows into the spec's types: the decoding and the choosing, as proved functions
 
@@ -9,8 +10,8 @@ it ran against the old adapter runs against this).
 * A row that cannot be read is REFUSED BY NAME (`Problem`: the list, the row of it, the field and why): nothing is skipped, defaulted or guessed at, and one bad row refuses the whole reading.
 * Of several finished rows of one id, the LAST says how it ended, as in `pool/pool-fold`.
 
-What is proved: a field is read exactly as the store writes it (`number_of`, `seconds_of`, `text_of`, `flag_of`), a whole number is the only number (`number_fractional`), a word outside the five endings is
-refused and each of the five is read (`endingOf_ok_iff`), a row whose every field reads is read, and as the record of those fields (`snapOf_of_fields`, `snapOf_msg`, `snapOf_gen`, `outOf_of_fields`), an item keeps its row's id and keys (`itemOf_id_keys`), a reading keeps every row (`readRowsFrom_length`), is total on rows that are well formed (`readRowsFrom_total`), and refuses with the list it read and a row
+What is proved: a field is read exactly as the store writes it (`number_of`, `seconds_of`, `text_of`, `flag_of`), a whole number is the only number (`number_fractional`), a word outside the six endings is
+refused and each of the six is read (`endingOf_ok_iff`), a row whose every field reads is read, and as the record of those fields (`snapOf_of_fields`, `snapOf_msg`, `snapOf_gen`, `outOf_of_fields`), an item keeps its row's id and keys (`itemOf_id_keys`), a reading keeps every row (`readRowsFrom_length`), is total on rows that are well formed (`readRowsFrom_total`), and refuses with the list it read and a row
 that exists (`readRowsFrom_error`); a table of names holds every live row's name (`nameTable_snap`); a snapshot row that disagrees with itself about being visible is refused and no other (`snapEntry_error_iff`); only `landed` is a landed state (`stateOf_landed_iff`); a
 dependency resolves to a row that says that name, or to no id (`resolve_mem`, `resolve_none`).
 What is **not** proved: that the handler passes the store's lines in the order it read them; that `Json.parse` reads the line as the store meant it. -/
@@ -129,12 +130,14 @@ structure Body where
   needs    : List String
   retries  : Nat
   priority : Nat
+  findingOnly : Bool := false
   deriving Repr, DecidableEq
 
 /-- An item's body. -/
 def bodyOf (j : Json) : Except String Body := do
   return { id := ← text j "id", deps := ← texts j "deps", keys := ← texts j "keys", cls := ← classOf (← text j "class"),
-           needs := ← texts j "needs", retries := ← number j "retries", priority := ← number j "priority" }
+           needs := ← texts j "needs", retries := ← number j "retries", priority := ← number j "priority",
+           findingOnly := WorkItem.findingOnly j }
 
 /-- A live message, as `pool/pool-fold` reads one snapshot line. Times are the database's clock in whole seconds. -/
 structure Snap where
@@ -149,12 +152,12 @@ structure Snap where
   body      : Body
   deriving Repr, DecidableEq
 
-/-- The ways a finished message ended: the five words `pool/pool-fold` names, and no other. -/
+/-- The existing code outcomes plus a report-only completion. -/
 inductive Ending where
-  | landed | blocked | done | needsClarification | cancelled
+  | landed | blocked | done | needsClarification | cancelled | finding
   deriving Repr, DecidableEq
 
-/-- The word a finished message's `body.outcome` is: one of five, never a default. -/
+/-- The word a finished message's `body.outcome` is: one of six, never a default. -/
 def endingOf (s : String) : Except String Ending :=
   match s with
   | "landed" => .ok .landed
@@ -162,7 +165,8 @@ def endingOf (s : String) : Except String Ending :=
   | "done" => .ok .done
   | "needsClarification" => .ok .needsClarification
   | "cancelled" => .ok .cancelled
-  | other => .error s!"{other} is not how a message ends (landed, blocked, done, needsClarification, cancelled)"
+  | "finding" => .ok .finding
+  | other => .error s!"{other} is not how a message ends (landed, blocked, done, needsClarification, cancelled, finding)"
 
 /-- A finished message. An inbox message carries no item id: it is `none`. -/
 structure Out where
@@ -188,13 +192,14 @@ def outOf (j : Json) : Except String Out := do
 
 theorem endingOf_ok_iff (s : String) (e : Ending) : endingOf s = .ok e ↔
     (s = "landed" ∧ e = .landed) ∨ (s = "blocked" ∧ e = .blocked) ∨ (s = "done" ∧ e = .done) ∨
-    (s = "needsClarification" ∧ e = .needsClarification) ∨ (s = "cancelled" ∧ e = .cancelled) := by
+    (s = "needsClarification" ∧ e = .needsClarification) ∨ (s = "cancelled" ∧ e = .cancelled) ∨
+    (s = "finding" ∧ e = .finding) := by
   unfold endingOf
   split <;> simp_all [eq_comm]
 
-theorem endingOf_refuses (s : String) (h : s ≠ "landed" ∧ s ≠ "blocked" ∧ s ≠ "done" ∧ s ≠ "needsClarification" ∧ s ≠ "cancelled") :
+theorem endingOf_refuses (s : String) (h : s ≠ "landed" ∧ s ≠ "blocked" ∧ s ≠ "done" ∧ s ≠ "needsClarification" ∧ s ≠ "cancelled" ∧ s ≠ "finding") :
     ∃ why, endingOf s = .error why := by
-  obtain ⟨h1, h2, h3, h4, h5⟩ := h
+  obtain ⟨h1, h2, h3, h4, h5, h6⟩ := h
   unfold endingOf
   split <;> simp_all
 
@@ -323,6 +328,19 @@ def itemOf (r : Snap) (names : List (Nat × String)) : VbmDispatcher.Pool.Item :
 /-- The item keeps the row's id and keys. -/
 theorem itemOf_id_keys (r : Snap) (names : List (Nat × String)) : (itemOf r names).id = r.msg ∧ (itemOf r names).keys = r.body.keys := ⟨rfl, rfl⟩
 
+/-- Composable engagements step 1: finding requests cannot be offered to the
+    code dispatcher. Keep leased rows (including their file keys) and keep the
+    original name table so dependencies still resolve. -/
+def forCode (finding : Bool) (entry : Entry) : Bool :=
+  !(finding && entry.state == .pending)
+
+theorem forCode_iff (finding : Bool) (entry : Entry) :
+    forCode finding entry = true ↔ (finding = true → entry.state ≠ .pending) := by
+  cases finding <;> simp [forCode]
+
+example : forCode true ⟨item 1, .pending, 1, [], 0⟩ = false := by decide
+example : forCode true ⟨item 1, .claimed ⟨1⟩, 1, [], 0⟩ = true := by decide
+
 /-- The live row as the snapshot shows it, by the spec's own `Row.entry?` with the row's `gen`, `vt_at` as `vt` and `db_now` as `now` (whole seconds): a visible row that is exhausted is `.blocked .lost`;
 visible and not exhausted is `.pending`; a row held under a live lease (NOT visible: its `vt_at` is ahead of the database's clock) is `.claimed`; a delayed row with no holder is not offered. The row's
 `visible` column is the store's own answer to the same comparison, and a `vt_at`/`db_now` pair that would say something else is a row that disagrees with itself: it is REFUSED, never resolved by preferring
@@ -330,7 +348,8 @@ one over the other. `lostOn` is the previous holder of a visible row whose `gen 
 def snapEntry (lb : Labels) (r : Snap) (names : List (Nat × String)) : Except String (Option Entry) :=
   if r.visible != decide (r.vt ≤ r.now) then
     .error s!"a snapshot row says visible: {r.visible}, while vt_at {r.vt} against db_now {r.now} says otherwise"
-  else .ok (Row.entry? (itemOf r names) ⟨r.gen, r.vt, r.host.bind lb.hostId, r.body.retries⟩ r.now)
+  else .ok ((Row.entry? (itemOf r names) ⟨r.gen, r.vt, r.host.bind lb.hostId, r.body.retries⟩ r.now).filter
+    (forCode r.body.findingOnly))
 
 /-- A row is refused exactly when its `visible` column disagrees with its own clocks. -/
 theorem snapEntry_error_iff (lb : Labels) (r : Snap) (names : List (Nat × String)) :
@@ -349,7 +368,7 @@ the store keeps no `BlockKind` and a finished item's state decides only whether 
 def stateOf : Ending → State
   | .landed => .landed ⟨[]⟩
   | .blocked => .blocked .lost
-  | .done => .needsClarification
+  | .done | .finding => .needsClarification
   | .needsClarification => .needsClarification
   | .cancelled => .cancelled
 
@@ -415,7 +434,9 @@ example : seconds (Json.mkObj [("at", Json.num ⟨17938, 1⟩)]) "at" = .ok 1793
 example : (number (Json.mkObj [("gen", Json.num ⟨17938, 1⟩)]) "gen").toOption = none := by rfl
 /-- A null host is nobody. -/
 example : text? (Json.mkObj [("host", Json.null)]) "host" = .ok none := by rfl
-/-- The five endings read and a sixth is refused. -/
+/-- A finding is terminal but cannot satisfy a code dependency. -/
+example : endingOf "finding" = .ok .finding ∧ (stateOf .finding).terminal = true ∧
+    (∀ g, stateOf .finding ≠ .landed g) := by simp [endingOf, stateOf, State.terminal]
 example : endingOf "done" = .ok .done := by rfl
 example : (endingOf "finished").toOption = none := by rfl
 /-- A dependency resolves through the table, and a name no row says resolves to nothing. -/

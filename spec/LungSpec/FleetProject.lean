@@ -102,8 +102,9 @@ structure Live where
   run : Option Run := none
   deriving DecidableEq, Repr
 
-/-- How a finished item ended, as the board needs it: landed (with the commit), blocked (with its kind word), or cancelled. -/
+/-- How an item ended: a finding (not a code delivery), landed, blocked, or cancelled. -/
 inductive Fate where
+  | finding
   | landed (sha : Option String)
   | blocked (kind : String)
   | cancelled
@@ -130,6 +131,7 @@ def fateOfEnding : Ending → Option String → Option String → Fate
   | .landed, _, sha => .landed sha
   | .blocked, kind, _ => .blocked (kind.getD "blocked")
   | .done, kind, _ => .blocked (kind.getD "done")
+  | .finding, _, _ => .finding
   | .needsClarification, kind, _ => .blocked (kind.getD "needsClarification")
   | .cancelled, _, _ => .cancelled
 
@@ -193,6 +195,7 @@ example : firstLine "" = "" := by decide +kernel
 
 /-- An item as the rows say it, before its dependencies are looked at. -/
 inductive PState where
+  | finding
   | pending (delayed : Bool)
   | claimed (host : String)
   | landed (sha : Option String)
@@ -224,6 +227,7 @@ def PState.delayed : PState → Bool
 
 /-- The pool state this stands for (a blocked row's kind is carried beside it: `stateOf` too keeps none). -/
 def PState.toPool : PState → VbmDispatcher.Pool.State
+  | .finding => .needsClarification
   | .pending _ => .pending
   | .claimed _ => .claimed ⟨0⟩
   | .landed _ => .landed ⟨[]⟩
@@ -231,6 +235,7 @@ def PState.toPool : PState → VbmDispatcher.Pool.State
   | .cancelled => .cancelled
 
 def Fate.toP : Fate → PState
+  | .finding => .finding
   | .landed s => .landed s
   | .blocked k => .blocked k
   | .cancelled => .cancelled
@@ -308,12 +313,16 @@ def stateKind (st : PState) (met failed : Bool) : QState × Option String :=
   | .pending delayed => if failed then (.blocked, some "depFailed") else if delayed || !met then (.held, none) else (.ready, none)
   | .claimed _ => (.claimed, none)
   | .landed _ => (.landed, none)
+  -- The six-state code board has no 'reported' state. This cannot unlock
+  -- publication; distinguish it from failed work and omit it from alerts.
+  | .finding => (.blocked, some "finding")
   | .blocked k => (.blocked, some k)
   | .cancelled => (.cancelled, none)
 
 /-- The board's mapping IS `ofPool` on the pool state the item stands for (a pending item none of whose dependencies failed). -/
 theorem stateKind_ofPool (st : PState) (met : Bool) : (stateKind st met false).1 = ofPool met st.delayed st.toPool := by
   cases st with
+  | finding => rfl
   | pending d => cases d <;> cases met <;> simp [stateKind, ofPool, PState.delayed, PState.toPool]
   | claimed h => simp [stateKind, ofPool, PState.toPool]
   | landed h => simp [stateKind, ofPool, PState.toPool]
@@ -586,7 +595,7 @@ def alertOf (ex : Extras) (now : Nat) (rs : List QueueRow) (p : Pre) (r : QueueR
 
 def alertRows (ex : Extras) (now : Nat) (lives : List Live) (fins : List Finished) : List AlertRow :=
   let ps := pres lives fins
-  ps.filterMap fun p => alertOf ex now (queueRows lives fins) p (finalRow ps p)
+  (ps.filter (·.st != .finding)).filterMap fun p => alertOf ex now (queueRows lives fins) p (finalRow ps p)
 
 /-- The worker of a claimed item: its host (the lease's holder), its instance (the run record's, else the item itself: the lease is the only identity then), its phase (the run record's, else `claimed`), its spend so far (the run record's, else NOT RECORDED: none, never 0),
 the seconds since the claim (`now` is a parameter; the claim time is the run record's, else the enqueue time) and the seconds since its last recorded activity (`now` minus the activity time the caller read; none when no record is readable: never invented). -/
@@ -867,7 +876,7 @@ theorem alertRows_subjects (now : Nat) (lives : List Live) (fins : List Finished
         obtain ⟨q, hq, hqa⟩ := List.mem_filterMap.1 hx
         have hs' : x.subject = q.id := alertOf_subject now rs q _ rfl x hqa
         exact hn.1 (List.mem_map.2 ⟨q, hq, by rw [← hs', e]⟩)
-  simpa [List.map_map, Function.comp_def] using key qs hnd
+  exact key _ (hnd.sublist (List.Sublist.map _ (List.filter_sublist)))
 
 /-! ### What an alert means: a blocked item that NEEDS A PERSON, and is not stale
 
@@ -1474,6 +1483,8 @@ example : (queueRows exLives exFins).any (fun r => r.state == .blocked && r.bloc
 /-- Non-vacuity of `fateOfEnding_landed` and `fateOfEnding_landed_iff`: a landed ending with no sha has no fate. -/
 example : fateOfEnding .landed none none = .landed none := by decide
 example : fateOfEnding .done none none = .blocked "done" := by decide
+example : fateOfEnding .finding (some "verified") (some "bad") = .finding := rfl
+example : (alertRows exNone 300 [] [mkFin 1 "r" "p" .finding 100 none none]).isEmpty := by decide +kernel
 example : fateOfEnding .landed (some "verified") (some "abc1234") = .landed (some "abc1234") := by decide
 
 /-- The board's six states, over the example pool, by project. -/
@@ -1605,7 +1616,7 @@ example : ∀ a ∈ alertRows exNone 300 [] [toastBlockedFin 200, toastLandedFin
   intro a ha
   unfold alertRows at ha
   obtain ⟨p, hp, hpa⟩ := List.mem_filterMap.1 ha
-  exact ⟨finalRow (pres [] [toastBlockedFin 200, toastLandedFin 100]) p, List.mem_map.2 ⟨p, hp, rfl⟩,
+  exact ⟨finalRow (pres [] [toastBlockedFin 200, toastLandedFin 100]) p, List.mem_map.2 ⟨p, (List.mem_filter.mp hp).1, rfl⟩,
     (alertOf_subject _ _ _ _ rfl a hpa).symm, alertOf_title _ _ _ _ _ hpa⟩
 /-- Non-vacuity of `alertOf_cancelled`/`alertOf_unblocked`: a cancelled row is no alert. -/
 example : alertOf exNone 300 [] ⟨"a", "p", "", 0, "", [], .cancelled, 100, none, none, none, 0, none, none⟩ { exRow with state := .cancelled, blockKind := none } = none :=
