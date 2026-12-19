@@ -24,6 +24,14 @@ Before upgrading a database-profile worker, grant the enrolled login `SELECT` on
 
 This snapshot is **not a reservation**. It does not serialize simultaneous launches, account for a final-call overshoot or establish settlement. Do not activate paid work on its strength. File-profile workers have not migrated. Keep admissions drained when no compatible restricted release is available; remove 0071 before dropping 0069 and only after retiring its callers.
 
+### Worker reservation and metering (0072, after 0071)
+
+Apply [0072](migrations/0072_worker_reservation.json) before upgrading database workers. Only the worker login needs `EXECUTE` on `lung_worker.reserve_job(bigint,int,text,text,text,text,text,text,text,numeric)`. Only a separate trusted metering service needs schema usage and `EXECUTE` on `lung_worker.settle_job(bigint,text,numeric)`. Provision its login OID and name in `lung_worker.meters` per allowance. No direct ledger writes, identity administration or cross-role memberships. Verify permissions explicitly. Never expose these credentials to the guest.
+
+The worker requires an exact receipt before broker mint or orchestration. The transaction locks the allowance, rechecks the routing, balance and active pool lease, and records one reservation per message. The meter supplies a unique evidence reference and the observed integer picodollar total after terminal outcome; repeat only the same receipt. Record overrun in full. An unknown charge is not zero: leave the hold in place. A lost reservation acknowledgment or a redelivered reserved message requires operator reconciliation, not automatic relaunch. Preserve the queue and message IDs, bindings and ledger across rollback. Drain before downgrade; never drop unresolved reservations.
+
+**Boundary:** This protects reserved headroom, not provider-side enforcement of the last call's cost. The DB trusts the meter's observation. No production metering service, controlled credential ceiling, full queue isolation or signed end-to-end run is demonstrated by the isolated race. Keep paid admissions drained pending those checks.
+
 ### Remaining worker operations
 
 Source baseline `8eeeb0c1`. This is a caller inventory for the first bounded job, **not grants to apply**. [WorkerPrincipal](../spec/LungSpec/WorkerPrincipal.lean) defines a conservative single-scope login contract. It is not yet a database enforcement mechanism. The existing queue derives `lung.host()` from `session_user` by removing `h_`; `HostProfileDb` resolves `LUNG_HOST` or hostname, and file profiles also exist. These can disagree. A name, matching prefix, successful connection or correctly shaped profile is not authorization.

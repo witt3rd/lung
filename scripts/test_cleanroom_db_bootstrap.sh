@@ -247,4 +247,39 @@ for attempt in first retry; do
   worker_queue finish pool "$msg" 1 '{"outcome":"blocked","kind":"runFailed"}' >/dev/null && ran_case || fail "finish $attempt failed"
 done
 worker_queue outcomes pool | jq -se '[.[] | select(.id=="item-ready-1")] | length==1 and .[0].host=="worker" and .[0].body.outcome=="blocked"' >/dev/null && ran_case || fail 'expected one matching blocked outcome'
+# Remaining 90, held 20, floor 5: only one of two concurrent 60-pico jobs fits.
+docker exec -i "$ID" psql -Xq -U postgres -d postgres -v ON_ERROR_STOP=1 <<'SQL'
+update lung.host_profiles set limits=limits||'{"fuse_pico":60}' where host_id='worker';
+grant execute on function lung_worker.reserve_job(bigint,int,text,text,text,text,text,text,text,numeric) to h_worker;
+create role fixture_meter login;
+grant usage on schema lung_worker to fixture_meter;
+grant execute on function lung_worker.settle_job(bigint,text,numeric) to fixture_meter;
+insert into lung_worker.meters select 'lung-allowance',oid,rolname from pg_roles where rolname='fixture_meter';
+SQL
+for id in fund1 fund2; do
+  worker_queue send pool "$id" '{"project":"lung"}' >/dev/null
+  worker_queue claim pool "$id" 120 > "$T/$id.claim"
+done
+reserve_job() {
+  local m; m=$(jq -er '.msg_id' "$T/$1.claim")
+  "$T/bin/psql-worker" -XAt -v ON_ERROR_STOP=1 -c "select lung_worker.reserve_job($m,$2,'$1','worker','lung','fixture','lung-model','everyday','lung-allowance',60)"
+}
+[ "$("$T/bin/psql-worker" -XAtc "select has_function_privilege('lung_worker.settle_job(bigint,text,numeric)','execute') or has_table_privilege('lung_worker.charges','insert')")" = f ] && ran_case || fail 'worker can certify its own charge'
+[ -z "$(reserve_job fund1 2)" ] && ran_case || fail 'wrong generation funded'
+reserve_job fund1 1 > "$T/f1" & p1=$!
+reserve_job fund2 1 > "$T/f2" & p2=$!
+wait "$p1"; wait "$p2"
+win=$(jq -ser 'select(length==1 and .[0].pico==60 and .[0].gen==1) | .[0].item' "$T/f1" "$T/f2") || fail 'expected exactly one funded lease'
+case "$win" in fund1|fund2) ran_case;; *) fail 'unknown funded job';; esac
+m=$(jq -er '.msg_id' "$T/$win.claim")
+# Supply enough extra headroom to isolate replay protection from the balance check.
+docker exec "$ID" psql -Xq -U postgres -d postgres -v ON_ERROR_STOP=1 -c "update lung.allowances set grant_amount=200 where allowance_id='lung-allowance'"
+[ -z "$(reserve_job "$win" 1)" ] && ran_case || fail 'lost acknowledgment allowed another launch'
+[ "$("$T/bin/psql-worker" -XAtc "$balance_sql")" = 'lung-allowance|190|80|5' ] && ran_case || fail 'hold not reflected in balance'
+settle_job() { docker exec "$ID" psql -XAt -v ON_ERROR_STOP=1 -U fixture_meter -d postgres -c "select lung_worker.settle_job($m,'fixture-receipt',$1)"; }
+[ "$(settle_job 12)" = f ] && ran_case || fail 'settled a live job'
+worker_queue finish pool "$m" 1 '{"outcome":"blocked","kind":"runFailed"}' >/dev/null
+[ "$(settle_job 12)" = t ] && [ "$(settle_job 12)" = t ] && [ "$(settle_job 13)" = f ] && ran_case || fail 'settlement replay conflict'
+[ "$("$T/bin/psql-worker" -XAtc "$balance_sql")" = 'lung-allowance|178|20|5' ] && ran_case || fail 'settlement did not reconcile'
+[ -z "$(reserve_job "$win" 1)" ] && ran_case || fail 'finished job funded again'
 ran_done test_cleanroom_db_bootstrap

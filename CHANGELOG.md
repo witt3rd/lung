@@ -4,6 +4,8 @@
 
 ## Unreleased
 
+- Database workers require [0072 reservation and meter enrollment](pool/README.md#worker-reservation-and-metering-0072-after-0071) after 0071. An unconfirmed hold blocks launch. Reconcile outstanding effects before retry or rollback.
+
 - Independent task acceptance now runs inside `lung-orchestrate` before publication. Rejection returns the candidate for repair; an unavailable evaluator stops the run. This replaces the unreleased `lung-work coordinate` prototype.
 - **Upgrade:** [enroll tasks before switching workers](pool/README.md#independent-task-acceptance). Missing or ambiguous policy blocks dispatch. Cloud publishers need a [separate broker credential](pool/README.md#cloud-credential-migration).
 

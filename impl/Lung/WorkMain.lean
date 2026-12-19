@@ -17,6 +17,7 @@ import LungSpec.PoolEvent
 import LungSpec.TelemetryLifecycle
 import LungSpec.Spend
 import LungSpec.WorkerFunding
+import LungSpec.WorkerReservation
 import LungSpec.RegisterView
 import LungSpec.ProviderConfig
 import Lung.OrchestrateWorkspace
@@ -356,6 +357,18 @@ def run (c : Ctx) : IO UInt32 := do
       say c s!"provider config failed for {c.id}: {err}"
       return ← endWith c made (WorkEnd.endNoPlan c.item)
     | .ok rr => pure rr
+  -- Only a committed receipt for this delivery permits a DB worker to mint or launch.
+  if c.profPath.isEmpty then
+    let some req := WorkerReservation.request c.claim c.prof c.id c.me project rr
+      | return ← endWith c made (WorkEnd.endNoPlan c.item)
+    let receipt ← match ← Lung.PoolQueue.connFromEnvOnly with
+      | .error _ => pure none
+      | .ok conn =>
+        let reply ← Lung.PoolQueue.run conn WorkerReservation.sql req.vars
+        pure (reply.toOption.bind WorkerReservation.decode)
+    unless WorkerReservation.authorized req receipt do
+      say c "worker funding reservation refused or unconfirmed"
+      return ← endWith c made (WorkEnd.endNoAccess c.item)
   let rte := rr.route
   let cls := some rr.cls
   say c (WorkSteps.routeLogLine c.id rr)
