@@ -1013,8 +1013,8 @@ private def sqlOptJson : Option Json → String
   | none => "null"
   | some j => s!"{sqlQuote j.compress}::jsonb"
 
-/-- SQL query selecting host profiles from `lung.host_profiles`, ordered by `host_id`. -/
-def selectHostsSql (hostIdOpt : Option String) : String :=
+/-- Common row codec. Only the administrative reader can select the base table. -/
+private def selectFrom (relation : String) (hostIdOpt : Option String) : String :=
   let filter := match hostIdOpt with
     | some hid => s!" where host_id = {sqlQuote hid}"
     | none => ""
@@ -1029,7 +1029,13 @@ def selectHostsSql (hostIdOpt : Option String) : String :=
     "'telemetry_sink', telemetry_sink, " ++
     "'judge', judge, " ++
     "'updated_at', to_char(updated_at at time zone 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"')" ++
-  s!") from lung.host_profiles{filter} order by host_id asc"
+  s!") from {relation}{filter} order by host_id asc"
+
+def selectHostsSql := selectFrom "lung.host_profiles"
+
+/-- No caller-selected filter. Check the claimed host against the single returned
+    row using `exactHostResult`, never narrow ambiguous replies before validation. -/
+def runtimeProfileSql : String := selectFrom "lung_worker.profile" none
 
 /-- Generate transactional, idempotent SQL to upsert `HostProfileRow`s into `lung.host_profiles`. -/
 def importSql (rows : List HostProfileRow) : String :=
