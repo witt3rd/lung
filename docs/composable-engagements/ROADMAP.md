@@ -40,9 +40,24 @@ Start with [one core](../decisions/0006-one-core.md), [ports](../decisions/0007-
 
 A Captain can start with parallel investigations, collect competing explanations, run a paired implementation or a pipeline, and finish with independent challenges. Other compositions include a dependency graph, a shared claim pool, a hierarchy of team leads and continuous stewardship. Changing the topology must not duplicate claims, reset allowances, invalidate reviewer independence or lose outstanding work. Demonstrate a non-code assignment too: a literature comparison needs citations, not a branch or a commit.
 
+## Implementation order
+
+**Next: step 1.** The [first field test](first-contact.md) and the offline reviewer control below are starting evidence, not a completed delegation path. Use the read-only Prospecta scenario to guide development from the start; run the full pilot at step 7. The capacity audit in step 2 can proceed alongside step 1. L10 applies throughout.
+
+| Step | Work | Evidence required to advance |
+|---|---|---|
+| 1 | Complete single-specialist, report-only delegation (L01–L06, L09) | Through Lung's real inbox in isolation, an authorized specialist returns a revision-bound finding to the originating conversation without a commit. A lost acknowledgment and restart do not duplicate the assignment. Code delivery still requires a candidate. |
+| 2 | Audit capacity and allowance enforcement (L01, L10–L11) | Trace each LAN and elastic launch path, including stewards, retries and nested work, from request to physical start, metering and release. Identify where launches can proceed on a capacity read without an enforceable reservation. |
+| 3 | Enforce shared admission and reservation (L02, L10–L11) | Each path requires a current grant covering applicable compute, provider and funding constraints before launch. Missing or stale authority prevents the effect. Reconcile partial reservations. |
+| 4 | Race two independent Captains (L10–L11) | Exercise the last-slot and last-allowance races below with Pi and Agy clients. Count actual starts and charges. Also demonstrate simultaneous progress when both requests fit. |
+| 5 | Demonstrate fair sharing and recovery (L07, L09–L11) | Complete the fairness, isolation and interruption exercises below. Verify that stewards still progress, new windows confer no entitlement and an uncertain remote effect cannot free a reservation prematurely. |
+| 6 | Expand to multi-specialist fan-out (L04–L09) | Only after steps 1–5 pass, dispatch independent specialists concurrently in isolation. Continue chatting, steer one worker, and collect results without crossing conversation or authority boundaries. |
+| 7 | Run the Prospecta reference engagement (L13) | Complete the four-investigator scenario below from one ordinary request. Retain the observations, disagreements and next permitted action. Stop at the read-only boundary. |
+| 8 | Expand to simultaneous real engagements (L08, L11–L12) | With separate owner authorization, run independent engagements alongside structured factory work. Reconcile aggregate usage against recipient records and verify private result routing and continued factory acceptance guarantees. |
+
 ## Capability milestones
 
-Start with **L01 and the read-only L13 scenario**. For each gap, identify the smallest missing behavior and show its effect through the user's actual surface. If an existing capability works, use it. If the problem is discoverability, improve the interaction rather than rebuilding the mechanism. L10 applies from the first slice, not after delegation ships.
+L01–L13 identify capabilities, not execution order. For each gap, identify the smallest missing behavior and show its effect through the user's actual surface. If an existing capability works, use it. If the problem is discoverability, improve the interaction rather than rebuilding the mechanism.
 
 | Ref | Outcome | Decisive observation |
 |---|---|---|
