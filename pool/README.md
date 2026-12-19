@@ -191,6 +191,25 @@ The roster is a list of candidates, not launch authorization. It selects project
 
 Insert the session ID into `lung_engagement.captain_withdrawals` to permanently withhold discovery for that binding. This does **not** cancel assignments or withdraw independent submission, result or launch grants. Bound chats cannot be deleted in place. Rehearse retention and withdrawal before enrollment; rollback refuses existing bindings. L33 exercises the native command against disposable roles and sessions.
 
+### Request a finding from an enrolled chat (0074)
+
+A trusted supervisor can create a private request without creating an executable task. Use a dedicated login with schema usage and only `EXECUTE` on `lung_engagement.request_finding(text,uuid,text,bigint,jsonb)` for this operation. Grant roster and result reads separately as needed. Never give the requesting role approval, pool, launch or funding privileges.
+
+```sh
+set -o pipefail
+printf '%s\n' 'Trace the selected launch path. Cite paths and lines.' |
+  lung-dispatch finding-source "$approved_commit" src/entry.lean src/launch.lean |
+  lung-queue request-finding "$session" "$request_uuid" "$profile" "$profile_version"
+```
+
+Use a stable request UUID per investigation and select a version from `specialists SESSION`. Only the `revision` and `intent` fields are accepted on stdin. A draft is **not** source attestation. Preapprove the material for the database, including statement logging and backups, before requesting review. The CLI keeps the source off psql's argument list and suppresses driver diagnostics on this operation. Do not send credentials or private material.
+
+- `awaiting_approval`: the response names the engagement and proposed item. The database has only an immutable `lung_engagement.finding_requests` draft, no item or queue entry. An independent owner must inspect the exact packet, session, engagement, profile and source before recording that item UUID and an explicit expiry in `lung_engagement.finding_approvals`. This permits disclosure to the pool, not execution. Never automate approval from the receipt.
+- Repeat the **same** request after approval. Under the session and request locks, the function rechecks the roster and creates the queued item, assignment and 0064 submission atomically. `submitted` includes one positive message ID, not a finding. Concurrent retries return the same receipt. Recover via `assignment-result ENGAGEMENT_UUID ITEM_UUID` with its separate grant. Reconcile uncertain responses using the original request, never a fresh UUID.
+- `approval_expired` means approval elapsed before submission. The expired record cannot be renewed in place. Exit 10 means unavailable or conflicting; check current access and reconcile before proposing new work. Session withdrawal blocks this request path, not independently granted result access or work already submitted.
+
+The chosen profile binds the read-only tool requirements and default route class, not an individual identity or a custom orientation. Queue `class=impl` is existing scheduling metadata; `deliverable=finding` keeps it out of code dispatch. Launch, funding and provider checks remain independent. [Migration 0074](migrations/0074_finding_requests.json) refuses rollback with retained requests. L34 exercises this path using disposable logins and synthetic evidence.
+
 ## Independent task acceptance
 
 **Upgrade from `v0.2.0`: enroll existing work before switching workers.** The inline gate replaces the unreleased coordinator prototype. It uses the existing validation and repair loop. Historical migrations and records remain intact.

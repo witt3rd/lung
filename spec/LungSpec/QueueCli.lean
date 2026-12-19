@@ -130,6 +130,7 @@ inductive Cmd where
   | findingPort (engagement item : String)
   | delegatePort (engagement item : String)
   | specialists (session : String)
+  | requestFinding (session request profile version : String)
   deriving Repr
 
 /-- The word that names the command. -/
@@ -141,11 +142,12 @@ def Cmd.word : Cmd → String
   | .findingPort .. => "finding-port"
   | .delegatePort .. => "delegate-port"
   | .specialists .. => "specialists"
+  | .requestFinding .. => "request-finding"
 
 /-- The verbs, in the usage text's order. -/
-def verbs : List String := ["send", "claim", "renew", "finish", "snapshot", "outcomes", "cancel", "release", "open", "close", "fleet-view", "fleet-publish", "today-summary", "items-page", "health", "register", "providers", "steward-report", "decisions", "hosts", "project-init", "doctor", "ping", "submit-assignment", "assignment-result", "finding-port", "delegate-port", "specialists"]
+def verbs : List String := ["send", "claim", "renew", "finish", "snapshot", "outcomes", "cancel", "release", "open", "close", "fleet-view", "fleet-publish", "today-summary", "items-page", "health", "register", "providers", "steward-report", "decisions", "hosts", "project-init", "doctor", "ping", "submit-assignment", "assignment-result", "finding-port", "delegate-port", "specialists", "request-finding"]
 
-def usageText : String := "usage: lung-queue send QUEUE ID [BODY_JSON] [DELAY_S] | claim QUEUE ID|- LEASE_S | renew QUEUE MSG GEN LEASE_S | finish QUEUE MSG GEN OUTCOME_JSON | snapshot QUEUE | outcomes QUEUE | cancel QUEUE ID | release QUEUE MSG | open QUEUE | close QUEUE | fleet-view TENANT | fleet-publish TENANT | health [--human] [DAYS] | register [--json | import [SEED_JSON]] | providers [PROJECT | import FILE] | steward-report [PROJECT] | decisions [--json] [PROJECT] | decisions import FILE_OR_DIR | hosts [--json] [HOST_ID] | hosts import FILE | project-init FILE | doctor [--json] | submit-assignment ITEM_UUID | assignment-result ENGAGEMENT_UUID ITEM_UUID | finding-port ENGAGEMENT_UUID ITEM_UUID | delegate-port ENGAGEMENT_UUID ITEM_UUID | specialists SESSION | ping (health: the fleet's health over the outcome rows of the last DAYS days (all of the record without DAYS) as one JSON document on standard output, or with --human as text: read-only; fleet-publish: the same view sent as one authenticated PUT to the host profile's fleet_ingest_url (the profile also names fleet_ingest_token_env, the NAME of the environment variable that holds the token, and fleet_publish_timeout_ms); an unchanged view is not sent again; exit 0 published or unchanged, 10 the edge refused it, 3 the edge is unreachable, 2 a refusal; fleet-view: the console's view of the live pool, one JSON document on standard output (the host profile must carry fleet_bucket_seconds, the trend bucket in seconds))"
+def usageText : String := "usage: lung-queue send QUEUE ID [BODY_JSON] [DELAY_S] | claim QUEUE ID|- LEASE_S | renew QUEUE MSG GEN LEASE_S | finish QUEUE MSG GEN OUTCOME_JSON | snapshot QUEUE | outcomes QUEUE | cancel QUEUE ID | release QUEUE MSG | open QUEUE | close QUEUE | fleet-view TENANT | fleet-publish TENANT | health [--human] [DAYS] | register [--json | import [SEED_JSON]] | providers [PROJECT | import FILE] | steward-report [PROJECT] | decisions [--json] [PROJECT] | decisions import FILE_OR_DIR | hosts [--json] [HOST_ID] | hosts import FILE | project-init FILE | doctor [--json] | submit-assignment ITEM_UUID | assignment-result ENGAGEMENT_UUID ITEM_UUID | finding-port ENGAGEMENT_UUID ITEM_UUID | delegate-port ENGAGEMENT_UUID ITEM_UUID | specialists SESSION | request-finding SESSION REQUEST_UUID PROFILE VERSION < SOURCE_JSON | ping (health: the fleet's health over the outcome rows of the last DAYS days (all of the record without DAYS) as one JSON document on standard output, or with --human as text: read-only; fleet-publish: the same view sent as one authenticated PUT to the host profile's fleet_ingest_url (the profile also names fleet_ingest_token_env, the NAME of the environment variable that holds the token, and fleet_publish_timeout_ms); an unchanged view is not sent again; exit 0 published or unchanged, 10 the edge refused it, 3 the edge is unreachable, 2 a refusal; fleet-view: the console's view of the live pool, one JSON document on standard output (the host profile must carry fleet_bucket_seconds, the trend bucket in seconds))"
 
 /-- A line the tool will not run. -/
 inductive Refusal where
@@ -276,6 +278,7 @@ def parse : List String → Except Refusal Cmd
   | ["finding-port", engagement, item] => pure (.findingPort engagement item)
   | ["delegate-port", engagement, item] => pure (.delegatePort engagement item)
   | ["specialists", session] => pure (.specialists session)
+  | ["request-finding", session, request, profile, version] => pure (.requestFinding session request profile version)
   | _ => .error .usage
 
 /-- `hosts`'s parse is a `hosts` command. -/
@@ -402,6 +405,7 @@ theorem parse_word (args : List String) (c : Cmd) (h : parse args = .ok c) : arg
     simp [parseDecisions_word rest c h]
   · rename_i rest
     simp [parseHosts_word rest c h]
+  · cases h; rfl
   · cases h; rfl
   · cases h; rfl
   · cases h; rfl
@@ -560,6 +564,7 @@ structure Handlers (α : Type) where
   findingPort : String → String → α
   delegatePort : String → String → α
   specialists : String → α
+  requestFinding : String → String → String → String → α
 
 def Cmd.dispatch {α : Type} (h : Handlers α) : Cmd → α
   | .send q id b d => h.send q id b d
@@ -594,9 +599,10 @@ def Cmd.dispatch {α : Type} (h : Handlers α) : Cmd → α
   | .findingPort engagement item => h.findingPort engagement item
   | .delegatePort engagement item => h.delegatePort engagement item
   | .specialists session => h.specialists session
+  | .requestFinding s r p v => h.requestFinding s r p v
 
 /-- The handlers that rebuild the command: a handler gets exactly the fields the line carried. -/
-def Handlers.id : Handlers Cmd := ⟨.send, .claim, .renew, .finish, .snapshot, .outcomes, .cancel, .release, .open_, .close, .fleetView, .fleetPublish, .todaySummary, .itemsPage, .health, .register, .registerImport, .providers, .providersImport, .stewardReport, .decisions, .decisionsImport, .hosts, .hostsImport, .projectInit, .doctor, .ping, .submitAssignment, .assignmentResult, .findingPort, .delegatePort, .specialists⟩
+def Handlers.id : Handlers Cmd := ⟨.send, .claim, .renew, .finish, .snapshot, .outcomes, .cancel, .release, .open_, .close, .fleetView, .fleetPublish, .todaySummary, .itemsPage, .health, .register, .registerImport, .providers, .providersImport, .stewardReport, .decisions, .decisionsImport, .hosts, .hostsImport, .projectInit, .doctor, .ping, .submitAssignment, .assignmentResult, .findingPort, .delegatePort, .specialists, .requestFinding⟩
 
 theorem dispatch_id (c : Cmd) : c.dispatch Handlers.id = c := by
   cases c <;> rfl

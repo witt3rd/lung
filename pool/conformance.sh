@@ -890,12 +890,53 @@ SQL
     project_routes
     chk 'L32 two projects use distinct provider endpoints, models, fixture credentials and project balances' "$?" 0
 
+    # L34: native source -> private draft -> owner decision -> one queue receipt.
+    finding_request() (
+      set -eo pipefail
+      local dispatch="$HERE/../.lake/build/bin/lung-dispatch" key draft source receipt id a b
+      key=$(adm -c "select md5('request')::uuid")
+      source=$(cd "$T/source"; "$dispatch" finding-source "$(git rev-parse HEAD)" 'src/a file' <<<'Investigate the fixture.')
+      request() { as "$1" request-finding chat "$key" audit "${2:-1}"; }
+      [[ $(rc request peer <<<"$source") == 10 && $(rc request captain 2 <<<"$source") == 10 ]]
+      [[ $(rc request captain <<<"$(jq '.+{project:"sibling"}' <<<"$source")") == 10 ]]
+      draft=$(request captain <<<"$source")
+      id=$(jq -er 'select(.status=="awaiting_approval" and (has("message")|not)) | .item' <<<"$draft")
+      [[ $(request captain <<<"$source") == "$draft" ]]
+      [[ $(adm -c "select count(*) from lung.items where item_id='$id'") == 0 ]]
+      [[ $(rc raw captain -v ON_ERROR_STOP=1 -c "insert into lung_engagement.finding_approvals(item_id,expires_at) values('$id',now()+interval '1 hour')") != 0 ]]
+      adm -c "insert into lung_engagement.finding_approvals(item_id,expires_at) values('$id',now()+interval '1 hour')" >/dev/null
+      [[ $(rc request captain <<<"$(jq '.intent="changed"' <<<"$source")") == 10 ]]
+      adm -c "update lung.agent_profiles set read_only=false where profile_name='audit'" >/dev/null
+      [[ $(rc request captain <<<"$source") == 10 ]]
+      adm -c "update lung.agent_profiles set read_only=true where profile_name='audit'" >/dev/null
+      request captain <<<"$source" >"$T/request1" & a=$!
+      request captain <<<"$source" >"$T/request2" & b=$!
+      wait "$a"; wait "$b"; cmp "$T/request1" "$T/request2"
+      receipt=$(jq -er --arg id "$id" 'select(.item==$id and .status=="submitted") | .message' "$T/request1")
+      [[ $(adm -c "select count(*) from pgmq.q_pool where msg_id=$receipt and message->>'id'='$id' and message->>'project'='right' and message->>'route_class'='review' and message->>'deliverable'='finding'") == 1 ]]
+      [[ $(adm -c "select count(*) from pgmq.q_pool where message->>'id'='$id'") == 1 ]]
+      [[ $(adm -c "select count(*) from lung_engagement.launches where item_id='$id'") == 0 ]]
+      [[ $(as captain assignment-result "$(jq -r .engagement <<<"$draft")" "$id" | jq -r .status) == pending ]]
+      key=$(adm -c "select md5('expired')::uuid")
+      id=$(request captain <<<"$source" | jq -er .item)
+      adm -c "insert into lung_engagement.finding_approvals(item_id,expires_at) values('$id',now()-interval '1 second')" >/dev/null
+      [[ $(request captain <<<"$source" | jq -r .status) == approval_expired ]]
+      [[ $(adm -c "select count(*) from lung.items where item_id='$id'") == 0 ]]
+      key=$(adm -c "select md5('withdrawn')::uuid")
+      id=$(request captain <<<"$source" | jq -er .item)
+      adm -c "insert into lung_engagement.finding_approvals(item_id,expires_at) values('$id',now()+interval '1 hour');
+        insert into lung_engagement.captain_withdrawals(session_id) values('chat')" >/dev/null
+      [[ $(rc request captain <<<"$source") == 10 ]]
+      [[ $(adm -c "select count(*) from lung.items where item_id='$id'") == 0 ]]
+    )
+
     # L33: a chat selector, even one with a matching actor, is not a grant.
     captain_roster() (
       set -eo pipefail
       jq -er '.operations[].sql.up' "$HERE"/migrations/{0012_identities_profiles,0027_chat_sessions,0068_captain_roster}.json |
         AU=${OWN:-$AU} adm -f - >/dev/null
-      adm -c "grant execute on function lung_engagement.specialists(text) to $group" >/dev/null
+      jq -er '.operations[].sql.up' "$HERE"/migrations/0074_finding_requests.json | AU=${OWN:-$AU} adm -f - >/dev/null
+      adm -c "grant execute on function lung_engagement.specialists(text), lung_engagement.request_finding(text,uuid,text,bigint,jsonb) to $group" >/dev/null
       adm >/dev/null <<'SQL'
         insert into lung.chat_sessions(session_id,tenant_id,principal_id,project)
           select k,md5('tenant')::uuid,md5('actor')::uuid,'right' from unnest(array['chat','copy']) k;
@@ -914,11 +955,12 @@ SQL
       [[ $(rc as captain specialists chat) == 10 ]]
       adm -c "update lung.chat_sessions set project='right'; update lung.agent_profiles set read_only=false where profile_name='audit'" >/dev/null
       as captain specialists chat | jq -e '.specialists==[]' >/dev/null
-      adm -c "insert into lung_engagement.captain_withdrawals(session_id) values('chat')" >/dev/null
+      adm -c "update lung.agent_profiles set read_only=true where profile_name='audit'" >/dev/null
+      finding_request
       [[ $(rc as captain specialists chat) == 10 ]]
     )
     captain_roster
-    chk 'L33 bound session discovers only project reviewer profiles; withdrawal withholds roster' "$?" 0
+    chk 'L33–34 bound roster, independent draft approval and concurrent submission replay' "$?" 0
   else
     echo 'SKIP L30 (needs disposable container, native queue, agent and dispatcher)'; skip=$((skip+1))
   fi
