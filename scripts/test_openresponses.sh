@@ -14,6 +14,7 @@ T = sys.argv[1]
 state = {"calls": 0}
 
 class H(http.server.BaseHTTPRequestHandler):
+    protocol_version = 'HTTP/1.1'
     def log_message(self, *a): pass
     def do_POST(self):
         n = int(self.headers.get("Content-Length", 0))
@@ -24,12 +25,23 @@ class H(http.server.BaseHTTPRequestHandler):
         assert "input" in req and "messages" not in req, f"expected OpenResponses input, got {list(req.keys())}"
         state["calls"] += 1
 
+        split = state['calls'] == 1
         self.send_response(200)
+        if split: self.send_header('Transfer-Encoding', 'chunked')
         self.send_header("Content-Type", "text/event-stream")
         self.send_header("Connection", "close")
         self.end_headers()
         def send(ev, data):
-            self.wfile.write(f"event: {ev}\ndata: {json.dumps(data)}\n\n".encode())
+            prefix = f"event: {ev}\nda".encode()
+            suffix = f"ta: {json.dumps(data)}\n\n".encode()
+            if split:
+                # No contiguous data: marker on the wire. Only decoded events can renew the deadline.
+                import time
+                for part in (prefix, suffix):
+                    self.wfile.write(f'{len(part):x}\r\n'.encode() + part + b'\r\n')
+                time.sleep(0.5)
+            else:
+                self.wfile.write(prefix + suffix)
             self.wfile.flush()
 
         send("acme:trace_event", {"type": "acme:trace_event", "sequence_number": 1, "phase": "route"})
@@ -72,6 +84,7 @@ class H(http.server.BaseHTTPRequestHandler):
                 "response": {"id": "resp_sse_1", "object": "response", "status": "completed", "model": "mock-or",
                              "usage": {"input_tokens": 30, "output_tokens": 8, "input_tokens_details": {"cached_tokens": 12}}}
             })
+            if split: self.wfile.write(b'0\r\n\r\n')
         else:
             send("response.output_text.delta", {"type": "response.output_text.delta", "sequence_number": 2, "delta": "All "})
             send("response.output_text.delta", {"type": "response.output_text.delta", "sequence_number": 3, "delta": "done."})
@@ -93,7 +106,7 @@ port=$(cat "$T/port")
 # Case 1: Streaming SSE OpenResponses with LUNG_API_STYLE=responses + function_call + no [DONE] + extension event
 if ! env LUNG_HOME="$T/home" LUNG_BASE_URL="http://127.0.0.1:$port/v1" LUNG_API_STYLE=responses \
   LUNG_WINDOW=100000 LUNG_MODEL=mock-or LUNG_API_KEY=x LUNG_CALLS_PER_HOUR=1000 LUNG_WORKDIR="$T" LUNG_PY_STATE="$T/state" \
-  LUNG_JOURNAL="$T/j1" timeout 30 .lake/build/bin/lung-agent "Say hi." > "$T/out1" 2>&1; then
+  LUNG_TIMEOUT_MS=2000 LUNG_JOURNAL="$T/j1" timeout 30 .lake/build/bin/lung-agent "Say hi." > "$T/out1" 2>&1; then
   echo "FAIL case 1 exit != 0:"
   cat "$T/out1"
   exit 1

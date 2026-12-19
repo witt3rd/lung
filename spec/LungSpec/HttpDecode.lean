@@ -6,31 +6,6 @@ namespace LungSpec.HttpDecode
 open Std.Http Std.Http.Protocol.H1 LungSpec.HttpTransport
 @[expose] public section
 
-/-- Drain the already bounded response. Each non-final pull consumes wire bytes;
-    the extra step admits an empty final chunk. No implicit success at EOF. -/
-def drain (m : Client) (wire : ByteArray) : Option (Response.Head × ByteArray) := Id.run do
-  let mut m := (m.feed wire).noMoreInput
-  let mut head : Option Response.Head := none
-  let mut body := ByteArray.empty
-  for _ in [:wire.size + 1] do
-    let (next, out) := m.step
-    if next.failed then return none
-    let mut closed := false
-    for ev in out.events do
-      match ev with
-      | .endHeaders h => head := some h
-      | .closeBody => closed := true
-      | .failed _ => return none
-      | _ => pure ()
-    if closed then return if next.reader.input.atEnd then head.map (·, body) else none
-    match pull next with
-    | .ok (after, some part) =>
-      body := body ++ part.chunk.data
-      if part.final then return if after.reader.input.atEnd then head.map (·, body) else none
-      m := after
-    | _ => return none
-  return none
-
 /-- Preserve the existing provider error protocol and retry delay ceiling. -/
 def result (h : Response.Head) (body : ByteArray) : Except String String :=
   let code := h.status.toCode.toNat

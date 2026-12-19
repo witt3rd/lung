@@ -42,8 +42,6 @@ typedef struct {
 
 typedef struct {
   int fd; SSL *ssl; SSL_CTX *ctx; long long deadline, idle_ms;
-  int sse;              // an event stream: a byte restarts the deadline only if it carries a `data:` event (see lung_http_request)
-  int headers_done;     // 1 once \r\n\r\n has been seen
   int cancel_fd;        // eventfd that aborts the call when it becomes readable (-1 = none)
   progress_t *prog;     // optional live progress counters (NULL = none)
   char err[512];        // message
@@ -121,11 +119,6 @@ static ssize_t conn_read(conn_t *c, char *out, size_t cap) {
       int r = SSL_read(c->ssl, out, (int)cap);
       if (r > 0) {
         if (c->prog) atomic_fetch_add_explicit(&c->prog->bytes_received, (uint64_t)r, memory_order_relaxed);
-        if (!c->sse) {
-          long long t = now_ms();
-          c->deadline = t + c->idle_ms;
-          if (c->prog) atomic_store_explicit(&c->prog->last_event_ms, (int64_t)t, memory_order_release);
-        }
         return r;
       }
       int e = SSL_get_error(c->ssl, r);
@@ -138,26 +131,12 @@ static ssize_t conn_read(conn_t *c, char *out, size_t cap) {
       ssize_t r = read(c->fd, out, cap);
       if (r > 0) {
         if (c->prog) atomic_fetch_add_explicit(&c->prog->bytes_received, (uint64_t)r, memory_order_relaxed);
-        if (!c->sse) {
-          long long t = now_ms();
-          c->deadline = t + c->idle_ms;
-          if (c->prog) atomic_store_explicit(&c->prog->last_event_ms, (int64_t)t, memory_order_release);
-        }
       }
       if (r >= 0) return r;
       if (errno == EAGAIN || errno == EWOULDBLOCK) { if (wait_fd(c, POLLIN)) return -1; }
       else if (errno != EINTR) return fail(c, "read failed");
     }
   }
-}
-
-// Own decimal parser: avoids glibc's C23 strtol redirect (__isoc23_*), which the toolchain's
-// bundled older glibc does not provide.
-static long long dec_ll(const char *s) {
-  while (*s == ' ' || *s == '\t') s++;
-  long long v = 0;
-  while (*s >= '0' && *s <= '9') { v = v * 10 + (*s - '0'); if (v > (1LL << 40)) return -1; s++; }
-  return v;
 }
 
 static int has_ctl(const char *s) {
@@ -270,7 +249,7 @@ static lean_obj_res http_request_impl(b_lean_obj_arg encode, b_lean_obj_arg url,
   conn_t c = { .fd = -1, .cancel_fd = cancel_fd == 0xFFFFFFFFu ? -1 : (int)cancel_fd, .prog = prog, .idle_ms = timeout_ms };
   c.deadline = now_ms() + c.idle_ms;
   buf_t raw = {0};
-  lean_object *client = NULL;
+  lean_object *client = NULL, *feed = NULL;
   lean_obj_res result = NULL, req = NULL;
   url_t u;
 
@@ -286,55 +265,47 @@ static lean_obj_res http_request_impl(b_lean_obj_arg encode, b_lean_obj_arg url,
 
   lean_object *prepared = lean_ctor_get(req, 0);
   lean_object *bytes = lean_ctor_get(prepared, 0);
-  client = lean_ctor_get(prepared, 1); lean_inc(client);
+  lean_object *decoder = lean_ctor_get(prepared, 1);
+  client = lean_ctor_get(decoder, 0); lean_inc(client);
+  feed = lean_ctor_get(decoder, 1); lean_inc(feed);
   if (conn_write(&c, (const char *)lean_sarray_cptr(bytes), lean_sarray_size(bytes))) goto out;
   lean_dec(req); req = NULL;
 
   char tmp[16384];
-  size_t scan = 0;                           // event stream: where the search for a new `data:` line resumes
+  size_t received = 0, header_len = 0;
   for (;;) {
     ssize_t r = conn_read(&c, tmp, sizeof tmp);
     if (r < 0) goto out;
     if (r == 0) break;
-    if (raw.n + (size_t)r > MAX_RESPONSE) { fail_t(&c, "output", "response too large"); goto out; }
-    if (buf_add(&raw, tmp, (size_t)r)) { fail(&c, "oom"); goto out; }
-    // Progress in an event stream is a `data:` event, not any byte: SSE comment lines (": OPENROUTER PROCESSING") keep a hung route's
-    // connection warm for ever. Everything up to the end of the headers restarts the deadline as before.
-    if (!c.headers_done) {
-      char *he = strstr(raw.p, "\r\n\r\n");
-      if (he) {
-        c.headers_done = 1;
-        if (strncmp(raw.p, "HTTP/1.", 7) == 0) {
-          int st = (int)dec_ll(raw.p + 9);
-          if (c.prog) atomic_store_explicit(&c.prog->status, st, memory_order_release);
-        }
-        for (const char *h = raw.p; h < he; h++) if (strncasecmp(h, "text/event-stream", 17) == 0) c.sse = 1;
-        scan = (size_t)(he - raw.p) + 2;     // the CRLF that ends the last header line may open a `\ndata:` line
-        long long t = now_ms();
-        c.deadline = t + c.idle_ms;
-        if (c.prog) atomic_store_explicit(&c.prog->last_event_ms, (int64_t)t, memory_order_release);
-      }
+    received += (size_t)r;
+    if (received > MAX_RESPONSE) { fail_t(&c, "output", "response too large"); goto out; }
+    if (with_headers && !header_len) {
+      if (buf_add(&raw, tmp, (size_t)r)) { fail(&c, "oom"); goto out; }
+      char *end = strstr(raw.p, "\r\n\r\n");
+      if (end) header_len = (size_t)(end - raw.p);
     }
-    if (c.sse) {
-      for (const char *d; scan < raw.n && (d = strstr(raw.p + scan, "\ndata:")); scan = (size_t)(d - raw.p) + 6) {
-        long long t = now_ms();
-        c.deadline = t + c.idle_ms;
-        if (c.prog) atomic_store_explicit(&c.prog->last_event_ms, (int64_t)t, memory_order_release);
-      }
-      if (raw.n > 6 && scan < raw.n - 6) scan = raw.n - 6;
+    lean_object *chunk = lean_alloc_sarray(1, r, r);
+    memcpy(lean_sarray_cptr(chunk), tmp, r);
+    lean_inc(feed);
+    lean_object *update = lean_apply_2(feed, client, chunk);
+    client = NULL;
+    if (lean_is_scalar(update)) { fail_t(&c, "output", "malformed HTTP response"); goto out; }
+    lean_object *pair = lean_ctor_get(update, 0);
+    client = lean_ctor_get(pair, 0); lean_inc(client);
+    lean_object *info = lean_ctor_get(pair, 1);
+    int status = (int)lean_unbox(lean_ctor_get(info, 0));
+    if (status && prog) atomic_store_explicit(&prog->status, status, memory_order_release);
+    if (lean_unbox(lean_ctor_get(info, 1))) {
+      long long t = now_ms();
+      c.deadline = t + c.idle_ms;
+      if (prog) atomic_store_explicit(&prog->last_event_ms, t, memory_order_release);
     }
+    lean_dec(update);
   }
 
-  // Preserve raw headers for MCP. Std.Http receives the entire bounded wire image.
-  char *hend = with_headers && raw.p ? strstr(raw.p, "\r\n\r\n") : NULL;
-  lean_object *wire = lean_alloc_sarray(1, raw.n, raw.n);
-  if (raw.n) memcpy(lean_sarray_cptr(wire), raw.p, raw.n);
-  lean_object *pair = lean_alloc_ctor(0, 2, 0);
-  lean_ctor_set(pair, 0, hend ? lean_mk_string_from_bytes(raw.p, hend-raw.p) : lean_mk_string(""));
-  lean_ctor_set(pair, 1, wire);
   lean_object *reply = lean_alloc_ctor(0, 2, 0);
   lean_ctor_set(reply, 0, client); client = NULL;
-  lean_ctor_set(reply, 1, pair);
+  lean_ctor_set(reply, 1, header_len ? lean_mk_string_from_bytes(raw.p, header_len) : lean_mk_string(""));
   result = lean_io_result_mk_ok(reply);
 
 out:
@@ -342,6 +313,7 @@ out:
   if (c.ssl) SSL_free(c.ssl);
   if (c.ctx) SSL_CTX_free(c.ctx);
   if (c.fd >= 0) close(c.fd);
+  if (feed) lean_dec(feed);
   free(raw.p); if (client) lean_dec(client); if (req) lean_dec(req);
   if (result) return result;
   char final[1100];

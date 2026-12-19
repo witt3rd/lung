@@ -1,5 +1,6 @@
 import LungSpec.HttpPlan
 import LungSpec.HttpDecode
+import LungSpec.HttpFlow
 /-! Trusted substrate binding: one HTTP/1.1 POST, TLS-verified (`substrate/http.c`,
 docs/trust-boundary.md). UNVERIFIED: part of the trust boundary. All snapshot/request/cancel
 wrappers live in `LungSpec.HttpPlan`; this module declares only the `@[extern]` substrate bindings
@@ -23,11 +24,19 @@ opaque HttpProgress.new : IO HttpProgress
 @[extern "lung_http_progress_read"]
 private opaque httpProgressReadC (progress : @& HttpProgress) : IO (Nat × Bool × Option Nat × Option Nat)
 
-private abbrev Encoder := String → String → Option (ByteArray × LungSpec.HttpTransport.Client)
-private abbrev RawReply := LungSpec.HttpTransport.Client × String × ByteArray
+private abbrev Flow := LungSpec.HttpFlow.Flow
+private abbrev OnBytes := Flow → ByteArray → Option (Flow × Nat × Bool)
+private abbrev Encoder := String → String → Option (ByteArray × Flow × OnBytes)
+private abbrev RawReply := Flow × String
+
+private def encodeRequest (m b h c d : String) : Encoder := fun host path => do
+  let (bytes, client) ← LungSpec.HttpEncode.prepare m b h c d host path
+  return (bytes, { client }, fun f chunk => do
+    let (next, progress) ← LungSpec.HttpFlow.advance f chunk
+    return (next, (next.head.map (·.status.toCode.toNat)).getD 0, progress))
 
 private def finishHttp (reply : RawReply) : IO String := do
-  let some (head, body) := LungSpec.HttpDecode.drain reply.1 reply.2.2
+  let some (head, body) := LungSpec.HttpFlow.finish reply.1
     | throw (IO.userError "lung:output:-1:malformed or incomplete HTTP response")
   match LungSpec.HttpDecode.result head body with
   | .ok text => pure text
@@ -55,8 +64,8 @@ abbrev Cancel.none : UInt32 := LungSpec.HttpPlan.cancelNone
 
 private abbrev hooks : LungSpec.HttpPlan.HttpHooks IO HttpProgress :=
   LungSpec.HttpPlan.mkHttpHooks httpProgressReadC
-    (fun m u b h c d t f => httpRequestC (LungSpec.HttpEncode.prepare m b h c d) u t f >>= finishHttp)
-    (fun m u b h c d t f p => httpRequestWatchedC (LungSpec.HttpEncode.prepare m b h c d) u t f p >>= finishHttp)
+    (fun m u b h c d t f => httpRequestC (encodeRequest m b h c d) u t f >>= finishHttp)
+    (fun m u b h c d t f p => httpRequestWatchedC (encodeRequest m b h c d) u t f p >>= finishHttp)
 
 /-- Read a consistent atomic snapshot of `progress`. -/
 abbrev HttpProgress.read (progress : HttpProgress) : IO HttpProgress.Snapshot :=
@@ -84,8 +93,8 @@ def httpRequestWithHeaders (method url bearer headers ctype body : String)
     (timeoutMs : UInt32 := LungSpec.HttpPlan.defaultTimeoutMs)
     (cancel : UInt32 := LungSpec.HttpPlan.cancelNone) : IO (String × String) :=
   do
-    let reply ← httpRequestWithHeadersC (LungSpec.HttpEncode.prepare method bearer headers ctype body) url timeoutMs cancel
-    return (reply.2.1, ← finishHttp reply)
+    let reply ← httpRequestWithHeadersC (encodeRequest method bearer headers ctype body) url timeoutMs cancel
+    return (reply.2, ← finishHttp reply)
 
 /-- Like `httpPost`, updating `progress` atomically during the call. -/
 abbrev httpPostWatched (url bearer body : String) (progress : HttpProgress)
