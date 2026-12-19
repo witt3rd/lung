@@ -199,7 +199,7 @@ if need privileges "L14-L15 only the admin withdraws a held item or manages queu
   chk "L15 the host role cannot call the admin functions or the helper that names the caller" "$(raw a -c "select lung.cancel('$QP','x')" | grep -c 'permission denied'),$(raw a -c 'select lung.host()' | grep -c 'permission denied')" "1,1"
 fi
 # ---- L16 the store goes away: fail-stop and loud (every implementation)
-r=$(LUNG_HOME=$T LUNG_POOL_HOST=$SH LUNG_POOL_PORT=1 LUNG_POOL_USER=$RA PGPASSFILE=$T/pgpass PGCONNECT_TIMEOUT=2 "$LUNG_Q" claim $QP x 5 2>&1 >/dev/null; echo "rc=$?")
+r=$(LUNG_HOME=$T LUNG_POOL_HOST=$SH LUNG_POOL_PORT=1 LUNG_POOL_DB=$DB LUNG_POOL_USER=$RA PGPASSFILE=$T/pgpass PGCONNECT_TIMEOUT=2 "$LUNG_Q" claim $QP x 5 2>&1 >/dev/null; echo "rc=$?")
 chk "L16 an unreachable store: exit 3 and one line saying so (nothing started, no local spool)" "$(grep -c 'queue unreachable' <<<"$r"),$(sed -n 's/^rc=//p' <<<"$r")" "1,3"
 if need restart "L17 durability across a server restart"; then
   as door send $QP dur1 '{}' >/dev/null; as door send $QP dur2 '{}' >/dev/null; as a claim $QP dur2 600 >/dev/null
@@ -224,9 +224,81 @@ if [ -z "$LIVE" ]; then
   chk "L21 re-applying lung.sql is idempotent and never lowers schema_version" "$sv_after,$(adm -c 'select count(*) from lung.meta')" "99,1"
   adm -c "update lung.meta set schema_version = $sv_adm where id = 1" >/dev/null
 fi
+# ---- L22 report-only transport (disposable DB only). A wake is a hint, not the
+# report: two finishes for one caller coalesce, but both receipts must survive.
+if [ -z "$LIVE" ]; then
+  for dest in alpha beta; do as adm open "inbox_$dest" || exit 2; done
+  for assignment in alpha:1 beta:1 alpha:2; do
+    dest=${assignment%:*}
+    item=$(jq -cn --arg to "$dest" '{reply_to:$to,revision:"fixture-v1",task_kind:"research"}')
+    # Lose both acknowledgments: only the original item and receipt count.
+    as door send pool "$assignment" "$item" >/dev/null || exit 2
+    chk "L22 $assignment submission replay" "$(rc as door send pool "$assignment" "$item")" 10
+    lease=$(as a claim pool "$assignment" 60) || exit 2
+    msg=$(jq -er .msg_id <<<"$lease"); gen=$(jq -er .gen <<<"$lease")
+    report=$(jq -c '{outcome:"finding",revision:.body.revision,locator:.body.id}' <<<"$lease")
+    as a finish pool "$msg" "$gen" "$report" >/dev/null || exit 2
+    chk "L22 $assignment finish replay" "$(rc as a finish pool "$msg" "$gen" "$report")" 0
+  done
+  for dest in alpha beta; do
+    wake=$(as b claim "inbox_$dest" - 60) || exit 2
+    chk "L22 $dest wake binds the first finished item, not the report" \
+      "$(jq -r '.body | [.kind,.to,.item_id,.outcome_kind,has("locator")]|join(",")' <<<"$wake")" \
+      "outcome_wake,$dest,$dest:1,finding,false"
+    chk "L22 $dest exactly one pending wake" "$(rc as b claim "inbox_$dest" - 60)" 10
+  done
+  receipts=$(as c outcomes pool | jq -sr --arg host "$HA" '
+    [.[] | select(.body.outcome=="finding" and .body.revision=="fixture-v1" and
+      .body.locator==.id and .host==$host and .gen==1)] | map(.id) | sort | join(",")')
+  chk 'L22 independent reader recovers every finding exactly once despite coalescing' "$receipts" 'alpha:1,alpha:2,beta:1'
+fi
+# L23: carry a compiled reviewer's signed-journal result through a real queue and
+# a dedicated reply inbox. Only in our own disposable container. No live models.
+# The harness stands in for a trusted supervisor, NOT a production grant.
+if [ -n "$own" ] && [ -x "$HERE/../.lake/build/bin/lung-agent" ]; then
+  finding_roundtrip() (
+    set -eo pipefail
+    cd "$HERE/.."
+    source scripts/mock-serve.sh
+    as adm open inbox_reader
+    local question='fixture@v1:R7: preview only. Can we publish?'
+    local task lease msg gen receipt wake
+    task=$(jq -cn --arg q "$question" '{reply_to:"reader",revision:"fixture-v1",intent:$q}')
+    as door send pool review1 "$task" >/dev/null
+    lease=$(as a claim pool review1 60)
+    msg=$(jq -er .msg_id <<<"$lease"); gen=$(jq -er .gen <<<"$lease")
+    mkdir "$T/work"
+    MOCK_BODIES="$T/requests" mock_serve '{"replies":[{"tool_calls":[{"name":"report_findings","arguments":{"findings":[{"declaration":"fixture@v1:R7","severity":"note","why":"Preview cannot authorize publication."}]}}]}]}'
+    trap 'kill "$srv" 2>/dev/null || :; wait "$srv" || :' EXIT
+    reviewer() { env -i PATH="$PATH" HOME="$T/work" LUNG_HOME="$T/reviewer" LUNG_WORKDIR="$T/work" \
+      LUNG_JOURNAL="$T/child.j" LUNG_NO_PYTHON=1 LUNG_JAIL_WORK_RO=1 LUNG_CALLS_PER_HOUR=1000 \
+      LUNG_BASE_URL="http://127.0.0.1:$port/v1" LUNG_API_KEY=x LUNG_MODEL=mock \
+      timeout 30 .lake/build/bin/lung-agent "$@"; }
+    reviewer --no-orient --no-skills --reviewer "$(jq -er .body.intent <<<"$lease")" >"$T/agent.log" 2>&1
+    jq -e --arg q "$question" 'any(.messages[]; .content==$q) and
+      [.tools[].function.name]==["recall","report_findings"]' "$T/requests/1.json" >/dev/null
+    receipt=$(reviewer review "$T/child.j" | jq -ce --argjson lease "$lease" '
+      select(.verdict=="notes" and .findings[0].declaration=="fixture@v1:R7") |
+      {outcome:"finding",review:.,revision:$lease.body.revision}')
+    as a finish pool "$msg" "$gen" "$receipt" >/dev/null
+    as a finish pool "$msg" "$gen" "$receipt" >/dev/null
+    wake=$(as b claim inbox_reader - 60)
+    jq -e '.body.to=="reader" and .body.item_id=="review1" and .body.outcome_kind=="finding"' <<<"$wake" >/dev/null
+    as b outcomes pool | jq -se --argjson wake "$wake" --argjson msg "$msg" --argjson r "$receipt" '
+      [ .[] | select(.id==$wake.body.item_id and .msg_id==$msg and .gen==$wake.body.gen) | .body ] == [$r]' >/dev/null
+    as b finish inbox_reader "$(jq -er .msg_id <<<"$wake")" "$(jq -er .gen <<<"$wake")" '{"outcome":"acked"}' >/dev/null
+    [[ ! -e $T/requests/2.json ]]
+  )
+  finding_roundtrip
+  chk 'L23 reviewer finding survives a lost finish acknowledgment and reaches the reply inbox without a commit' "$?" 0
+else
+  echo 'SKIP L23 reviewer round trip (needs disposable container and built lung-agent)'; skip=$((skip+1))
+fi
 # ---- L20 goals_overview: goal/initiative/unassigned rollup from queued/active/finished messages (disposable DB only)
 if [ -z "$LIVE" ]; then
   adm -f "$HERE/sql/plan.sql" >/dev/null || { echo "FAIL L20 plan.sql apply"; bad=$((bad+1)); }
+  # The goals_overview query references key_results even with zero metric rows.
+  jq -er '.operations[].sql.up' "$HERE/migrations/0008_key_results.json" | adm -f - >/dev/null || exit 2
   adm >/dev/null <<'SQL'
     insert into lung.goals (goal_id, project_id, slug, title, priority) values
       ('00000000-0000-7000-8000-000000009001', '00000000-0000-7000-8000-000000009000', 'g-rel', 'Reliability', 1),
@@ -234,14 +306,17 @@ if [ -z "$LIVE" ]; then
     insert into lung.initiatives (initiative_id, project_id, goal_id, slug, title) values
       ('00000000-0000-7000-8000-000000009011', '00000000-0000-7000-8000-000000009000', '00000000-0000-7000-8000-000000009001', 'i-dur', 'Durable Queue');
 SQL
-  as door send $QP go1 '{"goal":"g-rel"}' >/dev/null
-  as door send $QP go2 '{"initiative":"i-dur"}' >/dev/null
-  as door send $QP go3 '{}' >/dev/null
-  as a claim $QP go2 60 >/dev/null
-  mg1=$(as a claim $QP go1 60 | jq -r .msg_id)
-  as a finish $QP "$mg1" 1 '{"outcome":"landed","spentPico":"42000"}' >/dev/null
-  as door send $QP go4 '{"goal":"g-rel"}' >/dev/null
-  ov=$(as b snapshot $QP >/dev/null; adm -c "select lung.goals_overview('$QP')::text")
+  # Queue-local totals must not include pending work left by the earlier laws.
+  QG=inbox_goals
+  as adm open "$QG" || exit 2
+  as door send "$QG" go1 '{"goal":"g-rel"}' >/dev/null
+  as door send "$QG" go2 '{"initiative":"i-dur"}' >/dev/null
+  as door send "$QG" go3 '{}' >/dev/null
+  as a claim "$QG" go2 60 >/dev/null
+  mg1=$(as a claim "$QG" go1 60 | jq -r .msg_id)
+  as a finish "$QG" "$mg1" 1 '{"outcome":"landed","spentPico":"42000"}' >/dev/null
+  as door send "$QG" go4 '{"goal":"g-rel"}' >/dev/null
+  ov=$(adm -c "select lung.goals_overview('$QG')::text")
   got_ov=$(python3 -c 'import json,sys
 d = {g["slug"]: g["allocation"] for g in json.loads(sys.argv[1])["goals"]}
 gr, gu = d.get("g-rel", {}), d.get("unassigned", {})
