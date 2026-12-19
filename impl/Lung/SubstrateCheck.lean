@@ -48,6 +48,12 @@ private def pyServerScript : String :=
   "s.close()\n"
 
 def selfTest : IO UInt32 := do
+  -- Exercise the actual native SIMD dispatch, unavailable to the elaborator.
+  let observe := LungSpec.HttpProgress.observe
+  if (observe {} ": data: ping\r\n\r\n".toUTF8).2 then return 1
+  let (partialEvent, early) := observe {} "da".toUTF8
+  let (dispatched, completed) := observe partialEvent "ta: hi\r\r".toUTF8
+  if early || !completed || (observe dispatched ": ping\n\n".toUTF8).2 then return 1
   let good ← IO.mkRef true
   let check (what : String) (c : Bool) : IO Unit := do
     unless c do IO.eprintln s!"[substrate contract] FAILED: {what}"; good.set false

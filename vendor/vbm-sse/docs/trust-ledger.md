@@ -85,6 +85,8 @@ Entry format: **What** it is; **Enters** where it enters; **Assumes** what we as
 - **Covers:** `file:abi/vbm_sse.c`
 
 ### T10. The freestanding runtime (runtime/rt.c, runtime/include/)
+
+The local ABI adapter includes `../vbm-rt/scripts/rt/runtime/rt.c`. The shared implementation owns the optimized byte-copy paths. Both native and WASM mutation suites target the shared source.
 - **What:** the one runtime of the WebAssembly module and of the native library, about 340 lines of C: an allocator, `mem*`, and the pieces of `libleanrt` and `Init` the generated C calls (`lean_alloc_object`, `lean_dec_ref_cold`, `lean_uint8_once_cold` (a closed `Bool`, evaluated once: the CPU test of T13), `lean_byte_array_push`, `lean_byte_array_copy_slice`, `ByteArray.extract`, the equality of byte arrays, `List.reverse`, ...), with stub headers in place of libc's. No bignum code: a `Nat` above `LEAN_MAX_SMALL_NAT` traps (the reader's `Nat`s are lengths and offsets; the reconnection time is a `UInt64`, saturated in Lean). Single-threaded.
 - **Enters:** the native library and the WebAssembly module (never the hosted build, which uses the toolchain's own runtime).
 - **Assumes:** that these functions do what `lean.h` and `Init` document: no written contract beyond the Lean source of each (the same set the sibling library carries); that no `Nat` reaches a bignum; found by linking: a missing function is an undefined symbol, and `nm -u` is empty.

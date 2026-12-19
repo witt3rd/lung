@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.3.0
+
+- Build freestanding artifacts with sibling `vbm-rt`. Retain `LeanJson:static` for C consumers; separate Lean imports from that archive's extra SIMD objects so clients can also import `LeanSse.Fast`.
+
 ## 0.2.7
 
 - Propagate closure analyzer failures to the trust gate.

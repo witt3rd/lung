@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.5.1
+
+- Align the signed dependency closure with JSON and SSE 0.3.0 and their shared runtime.
+
 ## 0.5.0
 
 - Require sibling `vbm-sse`. OpenResponses and recorded stream vectors now use `LeanSse.step` via `VbmLlm.splitEvents`. Consecutive data fields join with LF; only blank-line-terminated events dispatch. A terminal JSON line cut before its dispatch no longer completes a response. The provider retains its own terminal-state policy.

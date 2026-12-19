@@ -34,7 +34,7 @@ done
 [ "$(nm -D --defined-only "$tmp/pub/libvbm_sse.so" | sed 's/^[0-9a-f]* . //' | sort | tr '\n' ' ')" = "vbm_sse_feed vbm_sse_free vbm_sse_new " ] || { echo "test_native: libvbm_sse.so exports more than the ABI" >&2; exit 1; }
 echo "test_native: nm -u is empty for the object and the shared library; the only exports are vbm_sse_new, vbm_sse_feed and vbm_sse_free"
 # negative: the nm check can fail (a libc function the library needs)
-sed 's/^void \*malloc(size_t n)/void *vbm_not_malloc(size_t n)/' runtime/rt.c > "$tmp/nomalloc.c"; changed runtime/rt.c "$tmp/nomalloc.c" "the malloc rename"
+sed 's/^void \*malloc(size_t n)/void *vbm_not_malloc(size_t n)/' ../vbm-rt/scripts/rt/runtime/rt.c > "$tmp/nomalloc.c"; changed ../vbm-rt/scripts/rt/runtime/rt.c "$tmp/nomalloc.c" "the malloc rename"
 bgj must_fail "a build that links malloc" env VBM_RT_C="$tmp/nomalloc.c" scripts/build_native.sh "$tmp/neg1" --no-so
 printf 'int printf(const char *, ...);\nint vbm_x(void) { return printf("x"); }\n' > "$tmp/pf.c"
 bgj must_fail "a file that calls printf" env VBM_EXTRA_C="$tmp/pf.c" VBM_KEEP=vbm_x scripts/build_native.sh "$tmp/neg2" --no-so
@@ -60,11 +60,12 @@ mkdir -p "$tmp/O/tests" "$tmp/O/abi"; cp tests/lean_layout.c "$tmp/O/tests/"; se
 bgj must_fail "a mutated lean_mini.h count increment" layout "$tmp/O"
 # mutants of the runtime and of the shim: the library built from each must fail the vector test
 mutant() {  # mutant NAME RT|ABI FROM TO: replace FROM by TO (it must occur) in runtime/rt.c or abi/vbm_sse.c; the test built on the mutated library has to fail
-  local n=$1 file=runtime/rt.c var=VBM_RT_C d="$tmp/mut_$1"; [ "$2" = ABI ] && { file=abi/vbm_sse.c; var=VBM_ABI_C; }
+  local n=$1 file=../vbm-rt/scripts/rt/runtime/rt.c var=VBM_RT_C d="$tmp/mut_$1"; [ "$2" = ABI ] && { file=abi/vbm_sse.c; var=VBM_ABI_C; }
+  local target="$d/${file#../vbm-rt/scripts/rt/}"
   mkdir -p "$d/abi" "$d/include" "$d/runtime"; cp abi/lean_mini.h "$d/abi/"; cp include/vbm_sse.h "$d/include/"   # the mutated shim finds its headers as the real one does
-  python3 -c 'import sys; s = open(sys.argv[1]).read(); assert sys.argv[2] in s, "mutant " + sys.argv[4] + ": the text to mutate is not in " + sys.argv[1]; open(sys.argv[5], "w").write(s.replace(sys.argv[2], sys.argv[3], 1))' "$file" "$3" "$4" "$n" "$d/$file"
-  changed "$file" "$d/$file" "mutant $n"
-  env "$var=$d/$file" VBM_KEEP="$keepsyms" scripts/build_native.sh "$tmp/m_$n" --no-so >/dev/null
+  python3 -c 'import sys; s = open(sys.argv[1]).read(); assert sys.argv[2] in s, "mutant " + sys.argv[4] + ": the text to mutate is not in " + sys.argv[1]; open(sys.argv[5], "w").write(s.replace(sys.argv[2], sys.argv[3], 1))' "$file" "$3" "$4" "$n" "$target"
+  changed "$file" "$target" "mutant $n"
+  env "$var=$target" VBM_KEEP="$keepsyms" scripts/build_native.sh "$tmp/m_$n" --no-so >/dev/null
   build_test "$tmp/m_$n" "$tmp/m_$n/t"
   must_fail "mutant $n" quiet "$tmp/m_$n/t" "$v"
 }

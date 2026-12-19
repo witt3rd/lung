@@ -38,8 +38,8 @@ printf 'void nowhere(void);\n__attribute__((export_name("vbm_sse_wasm_y"))) void
 bgj must_fail "an unresolved symbol" env VBM_LD_EXTRA=--export=vbm_sse_wasm_y scripts/build_wasm.sh "$tmp/unres.wasm" "$tmp/unres.c"
 # mutants of the runtime: each must fail the wasm test
 mutant() {  # mutant NAME FROM TO
-  python3 -c 'import sys; s = open("runtime/rt.c").read(); assert sys.argv[1] in s, "mutant " + sys.argv[3] + ": the text to mutate is not in the runtime"; open(sys.argv[4], "w").write(s.replace(sys.argv[1], sys.argv[2], 1))' "$2" "$3" "$1" "$tmp/$1.c"
-  changed runtime/rt.c "$tmp/$1.c" "mutant $1"
+  python3 -c 'import sys; s = open("../vbm-rt/scripts/rt/runtime/rt.c").read(); assert sys.argv[1] in s, "mutant " + sys.argv[3] + ": the text to mutate is not in the runtime"; open(sys.argv[4], "w").write(s.replace(sys.argv[1], sys.argv[2], 1))' "$2" "$3" "$1" "$tmp/$1.c"
+  changed ../vbm-rt/scripts/rt/runtime/rt.c "$tmp/$1.c" "mutant $1"
   VBM_RT_C="$tmp/$1.c" scripts/build_wasm.sh "$tmp/$1.wasm" >/dev/null
   must_fail "runtime mutant $1" run "$tmp/$1.wasm" "$v"
 }

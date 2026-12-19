@@ -1,5 +1,7 @@
 # vbm-json
 
+The freestanding native and WASM builds require `vbm-rt` alongside this library. The JSON adapter preserves its public ABI; both targets compile the shared runtime from source.
+
 A JSON parser (RFC 8259) whose correctness is a machine-checked theorem, written once in Lean 4 and compiled to freestanding C and WebAssembly, with generated Python and Rust bindings. It has no runtime, no libc and no allocator surprises, and the hand-written code around the verified core is small enough to read and is listed line by line in a ledger.
 
 > **Status: pre-release.** No packages are published to any registry (crates.io, npm, NuGet, PyPI); build from source. The API and the ABI may still change.

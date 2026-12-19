@@ -17,6 +17,13 @@ lean_lib LeanJson where
   moreLinkObjs := #[`+LeanJsonSimd.Stage1:o, `+LeanJsonSimd.ParseSimd:o, `+LeanJsonSimd.PrintSimd:o, `@«vbm-simd»/+VbmSimd.Spec:o, `@«vbm-simd»/+VbmSimd.Lanes:o, `@«vbm-simd»/+VbmSimd.Escape:o, `@«vbm-simd»/+VbmSimd.PrefixXor:o,
     `@«vbm-simd»/+VbmSimd.Shims:o, `@«vbm-simd»/+VbmSimd.Bytes:o, `@«vbm-simd»/+VbmSimd.Cursor:o, `@«vbm-simd»/+VbmSimd.Find:o, `@«vbm-simd»/+VbmSimd.Inset:o, `@«vbm-simd»/+VbmSimd.Append:o, `@«vbm-simd»/+VbmSimd.Classify:o]
 
+/-- Lake 4.37 resolves Lean imports in reverse declaration order (Package.findModule?).
+Keep the C archive above intact, but don't force its extra link objects on Lean importers:
+a sibling importing VbmSimd already links those via its module graph. -/
+lean_lib LeanJsonCore where
+  roots := #[`LeanJson]
+  globs := #[.andSubmodules `LeanJson]
+
 /-- The bit-parallel structural stage and the index-driven parser (docs/perf/simd-plan.md): `LeanJson` plus the pinned dependency `VbmSimd` (checked by scripts/test_simd_imports.sh). Compiled with the dependency's trusted shim
 header (static inline loads, stores and ctz) first in every generated C file. It holds the export `vbm_json_parse_tape` (`parseTapeSimd`). -/
 lean_lib LeanJsonSimd where

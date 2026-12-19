@@ -1,29 +1,17 @@
 module
 public import LungSpec.HttpTransport
-public import LeanSse.Stream
-meta import LeanSse.Stream
+public import LungSpec.HttpProgress
 namespace LungSpec.HttpFlow
 open Std.Http Std.Http.Protocol.H1 LungSpec.HttpTransport
 @[expose] public section
 
-/-- Count only dispatched events, never HTTP framing or comment-only lines. -/
-def observe (s : LeanSse.St) (bytes : ByteArray) : LeanSse.St × Bool := Id.run do
-  let mut st := s
-  let mut progress := false
-  for b in bytes do
-    let (next, event) := LeanSse.step st b
-    st := next
-    progress := progress || event.isSome
-  return (st, progress)
-
-#guard !(observe {} ": data: ping\r\n\r\n".toUTF8).2
-#guard (observe (observe {} "da".toUTF8).1 "ta: hi\r\r".toUTF8).2
+open LungSpec.HttpProgress (observe)
 
 structure Flow where
   client : Client
   head : Option Response.Head := none
   body : ByteArray := .empty
-  stream : Option LeanSse.St := none
+  stream : Option LeanSse.FSt := none
   done : Bool := false
 
 def isSse (h : Response.Head) : Bool :=

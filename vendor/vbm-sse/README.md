@@ -1,5 +1,7 @@
 # vbm-sse
 
+Freestanding builds require the sibling `vbm-rt` source alongside `vbm-simd`. Native and WASM use the same runtime with SSE-specific export names.
+
 A Server-Sent Events (SSE) stream reader whose correctness is a machine-checked theorem, written once in Lean 4. It implements the event-stream algorithm of the [HTML Standard](https://html.spec.whatwg.org/multipage/server-sent-events.html#parsing-an-event-stream) (sections 9.2.5 and 9.2.6): line splitting on CR, LF and CR LF, field parsing, the byte order mark, event dispatch, `id` and `retry`.
 
 > **Status: source distribution.** The specification, the reference reader, the incremental and array readers, their proofs, the C interface, the freestanding native library, the WebAssembly module and the generated Python and Rust bindings exist. Nothing is published to a package registry. Build from source.

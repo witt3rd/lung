@@ -1,4 +1,6 @@
 # NAME ROOT: the Lean module root of each library vendored in vendor/ and locked in .land/pins.lock (scripts/ClosureGate.lean and scripts/select-tests.py read it; the lock is language-neutral)
+# Reserved namespace for the C-only extraction runtime; no Lean modules at this pin.
+vbm-rt VbmRt
 vbm-simd VbmSimd
 vbm-json LeanJson
 vbm-sse LeanSse
