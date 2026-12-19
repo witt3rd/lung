@@ -2,6 +2,7 @@ import LeanJson.Compat
 import Lung.Http
 import Lung.Ports
 import LungSpec.McpClient
+import LungSpec.McpBody
 import Std.Async.TCP
 import Std.Net.Addr
 
@@ -62,22 +63,6 @@ def parseMcpSessionId (hdrStr : String) : Option String :=
       let v := ((line.drop 15).toString.trimAscii.toString)
       if v.isEmpty then acc else some v
     else acc) none
-
-/-- Unwrap an SSE `text/event-stream` response body (`data: {...}`) into its JSON-RPC payload.
-    Plain JSON bodies (`{...}` / `[...]`) pass through unchanged. -/
-def unwrapSseBody (raw : String) : String :=
-  let t := raw.trimAscii.toString
-  if t.startsWith "{" || t.startsWith "[" then t
-  else
-    let dataLines := (raw.splitOn "\n").filterMap fun rawLine =>
-      let line := rawLine.trimAscii.toString
-      if line.startsWith "data:" then
-        let payload := (line.drop 5).toString.trimAscii.toString
-        if payload.isEmpty then none else some payload
-      else none
-    match dataLines.reverse.head? with
-    | some j => j
-    | none => t
 
 /-- Default HTTP POST implementation backed by `Lung.httpRequestWithHeaders` (`substrate/http.c` C23/TLS),
     sending `Accept: application/json, text/event-stream`, forwarding `Mcp-Session-Id`, and capturing
@@ -495,7 +480,10 @@ private def serveMockHttpMcpOnce (sock : Socket.Server) (expectedTok : String) :
           else
             (Json.mkObj [("jsonrpc", Json.str "2.0"), ("id", idJ),
               ("error", Json.mkObj [("code", ((-32601 : Int) : Json)), ("message", Json.str "method not found")])]).compress
-    let wireBody := if isInit then s!"event: message\ndata: {respBody}\n\n" else respBody
+    -- Split the JSON after its opening brace and leave a later event undispatched.
+    let wireBody := if isInit then
+      "event: message\r\ndata: {\r\ndata: " ++ (respBody.drop 1).toString ++ "\r\n\r\ndata: cut\n"
+      else respBody
     let ctype := if isInit then "text/event-stream" else "application/json"
     let sessHdr := if isInit then "Mcp-Session-Id: sess-42\r\n" else ""
     let respBytes := wireBody.toUTF8
