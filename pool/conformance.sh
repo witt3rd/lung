@@ -599,7 +599,10 @@ RPC
   # L30: the chat has only the narrow delegate and finding grants. A different
   # login runs the compiled dispatch supervisor, using the existing pool lease.
   if [[ -n $own && ${LUNG_Q##*/} == lung-queue && -x $HERE/../.lake/build/bin/lung-agent && -x $HERE/../.lake/build/bin/lung-dispatch ]]; then
-    jq -er '.operations[].sql.up' "$HERE"/migrations/0065_finding_launch.json | AU=${OWN:-$AU} adm -f - >/dev/null || exit 2
+    jq -er '.operations[].sql.up' "$HERE"/migrations/{0011_limits_allowances,0065_finding_launch,0066_finding_funding}.json | AU=${OWN:-$AU} adm -f - >/dev/null || exit 2
+    meter_group=lg_meter_$TAG
+    adm -c "create role $meter_group nologin; grant usage on schema lung_engagement to $meter_group; grant execute on function lung_engagement.settle_finding(uuid,text,numeric) to $meter_group" >/dev/null || exit 2
+    roles+=("$meter_group"); mkrole meter "$meter_group"; mkrole othermeter "$meter_group"
     review_group=lg_review_$TAG
     adm -c "create role $review_group nologin; grant usage on schema lung_engagement to $review_group; grant execute on function lung_engagement.take_finding(uuid),lung_engagement.progress_finding(uuid,bigint,int,jsonb) to $review_group" >/dev/null || exit 2
     roles+=("$review_group"); mkrole specialist "$review_group"; mkrole alternate "$review_group"
@@ -610,6 +613,11 @@ RPC
       cd "$HERE/.."; source scripts/mock-serve.sh
       adm -c "revoke execute on function lung_engagement.submit(uuid) from $group; grant execute on function lung_engagement.submit_finding(uuid,uuid) to $group" >/dev/null
       adm >/dev/null <<'SQL'
+        insert into lung.allowances(allowance_id,tenant_id,project_id,unit,grant_kind,grant_amount,period_kind,source_kind,overage_kind,floor_amount,cost_fn_spec)
+          values ('shared',md5('tenant')::uuid,md5('top')::uuid,'money(USD)','balance',100000000000000,'none','counted','refused',5000000000000,'{}');
+        insert into lung.allowance_ledger(tenant_id,allowance_id,version,entry_kind,unit,amount,item_id,period_id)
+          values (md5('tenant')::uuid,'shared',1,'settle','money(USD)',60000000000000,'spent','balance'),
+                 (md5('tenant')::uuid,'shared',2,'reserve','money(USD)',25000000000000,'held','balance');
         insert into lung.items(item_id,project_id,slug,title,status)
           select md5(k)::uuid,md5('right')::uuid,k,k,'ready' from unnest(array['investigate','code','uncertain','withdrawn']) k;
         insert into lung_engagement.assignments
@@ -627,7 +635,7 @@ SQL
         --arg db "$DB" --arg u "$(rolename captain)" --arg pw "$T/chat-captain/pass" '
         ["delegate","finding"]|map({name:.,transport:"stdio",command:$bin,args:[(.+"-port"),$e,$i],allowedTools:[.],
           env:{LUNG_POOL_HOST:$h,LUNG_POOL_PORT:$port,LUNG_POOL_USER:$u,LUNG_POOL_DB:$db,PGPASSFILE:$pw}})')
-      MOCK_BODIES="$dir/wire" mock_serve '{"replies":[
+      MOCK_BODIES="$dir/wire" mock_serve '{"cost":0.001,"replies":[
         {"tool_calls":[{"name":"mcp__delegate__delegate","arguments":{}}]},"Submitted.",
         {"tool_calls":[{"name":"mcp__finding__finding","arguments":{}}]},"Pending.",
         {"tool_calls":[{"name":"report_findings","arguments":{"findings":[{"declaration":"fixture@v1:R7","severity":"note","why":"Preview only"}]}}]},
@@ -644,7 +652,8 @@ SQL
 #!/bin/sh
 set -eu
 [ -z "\${PGPASSFILE:-}\${LUNG_POOL_USER:-}\${LUNG_MCP_SERVERS:-}" ]
-echo started >> '$dir/starts'
+[ "\$LUNG_ALLOWANCE_USD" = "\$LUNG_FUSE_USD" ]
+echo "\$LUNG_FUSE_USD" >> '$dir/starts'
 [ ! -e '$dir/fail' ] || exit 19
 for i in \$(seq 300); do [ ! -e '$dir/go' ] || break; sleep .05; done
 [ -e '$dir/go' ] || exit 20
@@ -657,11 +666,25 @@ SH
         timeout 60 .lake/build/bin/lung-dispatch finding "$key"; }
       [[ $(rc supervise specialist) == 10 ]]
       adm -c "insert into lung_engagement.launches values('$key','$(rolename specialist)'::regrole::oid,now()+interval '45 seconds',10,250,25,500)" >/dev/null
+      fund() { adm -c "insert into lung_engagement.funding values('$1','shared',$2,'$(rolename meter)'::regrole::oid)" >/dev/null; }
+      settle() { raw "$1" -c "select lung_engagement.settle_finding('$key','fixture-receipt',$2)"; }
+      [[ $(rc supervise specialist) == 10 && ! -e $dir/starts ]]
+      [[ $(adm -c "select read_ct from pgmq.q_pool where msg_id=$msg") == 0 ]]
+      fund "$key" 10000000000000
       [[ $(rc supervise alternate) == 10 ]]
+      # Exactly at the boundary. One more pico of protected floor must close
+      # it. Missing or externally metered balances cannot use the counted path.
+      for invalid in 'floor_amount=5000000000001' 'grant_amount=null' "source_kind='reported'"; do
+        adm -c "update lung.allowances set $invalid where allowance_id='shared'" >/dev/null
+        [[ $(rc supervise specialist) == 10 && ! -e $dir/starts ]]
+        adm -c "update lung.allowances set floor_amount=5000000000000,grant_amount=100000000000000,source_kind='counted' where allowance_id='shared'" >/dev/null
+      done
+      [[ $(adm -c "select count(*) from lung.allowance_ledger where allowance_id='shared'") == 2 ]]
       supervise specialist 2>"$dir/events" & pid=$!
       for i in {1..150}; do grep -q '"event":"renewed"' "$dir/events" && break; sleep .05; done
       grep -q '"event":"renewed"' "$dir/events"
-      [[ -s $dir/starts && $(rc supervise specialist) == 10 ]]
+      [[ $(<"$dir/starts") == 10 && $(rc supervise specialist) == 10 ]]
+      [[ $(settle meter 4000000000000) == f ]]
       [[ $(adm -c "select count(*) from lung_engagement.attempts where msg_id=$msg and gen=1") == 1 ]]
       turn --continue "$dir/j" --message 'Any result yet?'
       latest 4 | jq -e '.status=="pending"' >/dev/null
@@ -671,12 +694,19 @@ SH
       turn --continue "$dir/j" --message 'What did the reviewer find?'
       latest 7 | jq -e --arg i "$key" '.status=="finding" and .item==$i and .findings[0].why=="Preview only"' >/dev/null
       [[ $(adm -c "select count(*) from lung_engagement.submissions where item_id in ('$key','$code')") == 1 ]]
+      # Completion is not billing. Only an independent final receipt releases
+      # unused exposure. A retry cannot duplicate either ledger append.
+      [[ $(settle othermeter 4000000000000) == f ]]
+      [[ $(settle meter 4000000000000) == t && $(settle meter 4000000000000) == t ]]
+      [[ $(settle meter 0) == f ]]
+      [[ $(adm -c "select string_agg(entry_kind||':'||amount,',' order by version) from lung.allowance_ledger where item_id='$key'") == 'reserve:10000000000000,settle:4000000000000,release:6000000000000' ]]
       # The first process disappears without a report. Even administrative
       # lease release must not turn a retry into a second launch.
       for scenario in uncertain withdrawn; do
         key=$(adm -c "select md5('$scenario')::uuid")
         msg=$(raw captain -c "select lung_engagement.submit_finding('$eng','$key')")
         adm -c "insert into lung_engagement.launches values('$key','$(rolename specialist)'::regrole::oid,now()+interval '45 seconds',10,250,25,500)" >/dev/null
+        fund "$key" 1000000000000
         if [[ $scenario == uncertain ]]; then
           touch "$dir/fail"
           [[ $(rc supervise specialist) == 3 ]]
@@ -692,11 +722,64 @@ SH
           [[ $exit_code == 3 ]] && grep -q '"event":"renewRefused"' "$dir/revoked" || exit 1
         fi
         [[ $(adm -c "select count(*) from lung.outcome where q='pool' and msg_id=$msg") == 0 ]]
+        [[ $(adm -c "select string_agg(entry_kind,',') from lung.allowance_ledger where item_id='$key'") == reserve ]]
       done
       [[ ! -e $dir/wire/8.json ]]
     )
     delegate_roundtrip
-    chk 'L30 chat delegates; one authorized supervisor starts, renews and finishes a reviewer; chat retrieves the finding' "$?" 0
+    chk 'L30 funded supervisor starts once; final charge settles once; uncertain attempts stay reserved' "$?" 0
+
+    # L31: two Captains, projects and launcher logins, one parent balance.
+    # 100 - 64 settled - 27 held - 5 floor = 4 left. Both request all four.
+    allowance_race() (
+      set -eo pipefail
+      adm -v peer="$(rolename peer)" >/dev/null <<'SQL'
+        update lung.principals set status='active' where principal_id=md5('actor')::uuid;
+        insert into lung.projects(project_id,slug,name,problem_statement) values(md5('sibling')::uuid,'sibling','test','fixture');
+        insert into lung.scopes(scope_id,project_id,slug,title,kind) values(md5('sibling')::uuid,md5('sibling')::uuid,'sibling','test','project');
+        insert into lung.scope_edges(parent_scope_id,child_scope_id) values(md5('top')::uuid,md5('sibling')::uuid);
+        insert into lung.principals(principal_id,tenant_id,kind,status,display_name) values(md5('other')::uuid,md5('tenant')::uuid,'agent','active','fixture');
+        insert into lung.scope_memberships(tenant_id,principal_id,scope_id,role) values(md5('tenant')::uuid,md5('other')::uuid,md5('sibling')::uuid,'operator');
+        insert into lung_engagement.engagements values(md5('second')::uuid,:'peer'::regrole::oid,md5('tenant')::uuid,md5('other')::uuid,md5('sibling')::uuid,'beta',now()+interval '1 hour');
+        insert into lung.items(item_id,project_id,slug,title,status) select md5('race-'||k)::uuid,md5(k)::uuid,k,k,'ready' from unnest(array['right','sibling']) k;
+        insert into lung_engagement.assignments select i.item_id,e.engagement_id,i.version,a.packet
+          from lung.items i join lung_engagement.engagements e using(project_id) cross join lung_engagement.assignments a
+          where i.slug in ('right','sibling') and a.item_id=md5('bound')::uuid;
+SQL
+      local id actor project supervisor engagement
+      for project in right sibling; do
+        if [[ $project == right ]]; then actor=captain; supervisor=specialist; engagement=eng; else actor=peer; supervisor=alternate; engagement=second; fi
+        id=$(adm -c "select md5('race-$project')::uuid")
+        raw "$actor" -c "select lung_engagement.submit_finding(md5('$engagement')::uuid,'$id')" >/dev/null
+        adm -c "insert into lung_engagement.launches values('$id','$(rolename "$supervisor")'::regrole::oid,now()+interval '1 minute',10,250,25,500); insert into lung_engagement.funding values('$id','shared',4000000000000,'$(rolename meter)'::regrole::oid)" >/dev/null
+      done
+      # Count actual process starts, not just issued tickets. Simulate a lost
+      # worker so the winner must stay reserved while the other host competes.
+      cat >"$T/metered-runner" <<SH
+#!/bin/sh
+set -eu
+echo "\$LUNG_FUSE_USD" >> '$T/metered-starts'
+exit 19
+SH
+      chmod +x "$T/metered-runner"
+      race() {
+        local code=0 uuid
+        uuid=$(adm -c "select md5('race-$1')::uuid")
+        env -i PATH="$PATH" HOME="$T" LUNG_POOL_HOST="$SH" LUNG_POOL_PORT="$SP" LUNG_POOL_DB="$DB" \
+          LUNG_POOL_USER="$(rolename "$2")" PGPASSFILE="$T/pgpass" LUNG_FINDING_RUNNER="$T/metered-runner" \
+          timeout 60 "$HERE/../.lake/build/bin/lung-dispatch" finding "$uuid" 2>"$T/$1.events" || code=$?
+        echo "$code" >"$T/$1.exit"
+      }
+      race right specialist & one=$!
+      race sibling alternate & two=$!
+      wait "$one"; wait "$two"
+      [[ $(sort -n "$T/right.exit" "$T/sibling.exit" | paste -sd,) == 3,10 ]]
+      [[ $(<"$T/metered-starts") == 4 ]]
+      [[ $(adm -c "select count(*) from lung.allowance_ledger where allowance_id='shared' and entry_kind='reserve' and amount=4000000000000") == 1 ]]
+      [[ $(adm -c "select count(*) from pgmq.q_pool where message->>'id' in (md5('race-right')::uuid::text,md5('race-sibling')::uuid::text) and read_ct=0") == 1 ]]
+    )
+    allowance_race
+    chk 'L31 two projects race for the final shared allowance; one launcher starts' "$?" 0
   else
     echo 'SKIP L30 (needs disposable container, native queue, agent and dispatcher)'; skip=$((skip+1))
   fi

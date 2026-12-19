@@ -1,6 +1,8 @@
 import LungSpec.DispatchRunWorld
 import LungSpec.EngagementResult
 import LungSpec.ChatTrace
+import LungSpec.Spend
+import LungSpec.Money
 import VbmJournal.Sha256
 
 /-! Composable engagements step 1. A supervisor consumes one database grant,
@@ -8,6 +10,26 @@ import VbmJournal.Sha256
     supplies renewal, stop and finish. The store owns the generation fence. -/
 namespace LungSpec.DispatchFinding
 open LeanJson.Compat VbmDispatcher
+
+/-- Composable engagements L10, “settled charges plus outstanding commitments
+    plus proposed exposure must fit ... after its reserve floor”. Apply the same
+    whole-fuse comparison as Spend to the locked receipt's *remaining* balance.
+    This assumes the store provided the pre-insert totals. It does not prove
+    a provider bounds the final call or attest an external charge. -/
+def funded (remaining held floor exposure : Nat) : Bool :=
+  exposure > 0 && Spend.admit remaining (held + floor) exposure -- tier1-allow: Spend.admit is the existing whole-fuse predicate
+
+theorem funded_bound (remaining held floor exposure : Nat)
+    (h : funded remaining held floor exposure = true) :
+    0 < exposure ∧ held + exposure + floor ≤ remaining := by
+  have both := Bool.and_eq_true_iff.mp h
+  refine ⟨of_decide_eq_true both.1, ?_⟩
+  rw [Nat.add_right_comm]
+  exact Spend.admit_bound remaining (held + floor) exposure both.2
+
+example : funded 40 25 5 10 = true := by decide
+example : funded 40 35 5 10 = false := by decide
+example : funded 40 25 5 0 = false := by decide
 
 structure Ticket where
   msg : Nat
@@ -19,18 +41,25 @@ structure Ticket where
   poll : Nat
   grace : Nat
   deadline : Nat
+  maxPico : Nat
 
 def decode (raw : String) : Option Ticket := do
   let j ← (Json.parse raw).toOption
   let n := fun k => (j.getObjValAs? Nat k).toOption
   let s := fun k => EngagementResult.field j k
+  let exposure ← n "max_pico"
+  guard ((← s "unit") == "money(USD)" && (← n "ledger_version") > 0)
+  guard (funded (← n "remaining_pico") (← n "held_pico") (← n "floor_pico") exposure)
+  guard (Money.ofDecimal (Money.toDecimal exposure) == some exposure)
   let t : Ticket := ⟨← n "msg", ← n "gen", ← s "revision", ← s "intent", ← n "lease",
-    ← n "beat", ← n "poll", ← n "grace", ← n "deadline"⟩
+    ← n "beat", ← n "poll", ← n "grace", ← n "deadline", exposure⟩
   guard (t.msg > 0 && t.gen == 1 && t.poll > 0 && t.poll ≤ t.beat && t.beat < 1000*t.lease &&
     !t.revision.trimAscii.isEmpty && !t.intent.trimAscii.isEmpty)
   return t
 
-def takeSql := "select lung_engagement.take_finding(:'item'::uuid)"
+/-- A new binary on a 0065 store must not consume an unfunded attempt and
+    discover the missing budget receipt only after committing it. -/
+def takeSql := "select case when to_regprocedure('lung_engagement.reserve_finding(uuid)') is not null then lung_engagement.take_finding(:'item'::uuid) end"
 
 /-- Keep report text off the process argument list. The inline byte encoding
     is hex only. Identity and delivery numbers remain bound psql parameters. -/
@@ -44,8 +73,10 @@ def progressSql (review : Option String) : String :=
 
 def prompt (t : Ticket) := (Json.mkObj [("revision",.str t.revision),("intent",.str t.intent)]).compress
 
-def command (runner dir : String) :=
+def command (runner dir : String) (ticket : Ticket) :=
+  let fuse := Money.toDecimal ticket.maxPico
   #["/usr/bin/env", "-i", "HOME=" ++ dir, "LUNG_HOME=" ++ dir, "LUNG_WORKDIR=" ++ dir,
+    "LUNG_ALLOWANCE_USD=" ++ fuse, "LUNG_FUSE_USD=" ++ fuse,
     "LUNG_NO_PYTHON=1", "LUNG_JAIL_WORK_RO=1", "LUNG_JOURNAL=" ++ dir ++ "/review.j",
     "/bin/sh", "-c", "exec \"$@\" >/dev/null 2>&1", "sh", runner,
     "--no-orient", "--no-skills", "--reviewer", "--message-file", dir ++ "/request"]

@@ -29,7 +29,7 @@ private def launch (db : PoolQueue.Conn) (item runner : String) (t : Ticket) : I
     let cfg := mkDispatchCfg (ε := PoolQueue.Err) (fun _ _ _ _ => do return .ok (← renew))
       (fun _ _ _ body => progress (some body))
       "pool" t.msg t.gen t.lease t.beat t.poll t.grace (some t.deadline)
-      (command runner dir.toString) dir.toString #[] (dir / "pid").toString journal
+      (command runner dir.toString t) dir.toString #[] (dir / "pid").toString journal
       (pure ()) finishBody (fun _ => pure ()) (fun event => do
         if let .finished := event then finished.set true)
     unless ← renew do return false
