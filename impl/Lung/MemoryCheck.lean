@@ -441,7 +441,7 @@ def docHydrationClauses : IO (List String) := do
   -- queue ordering: static head first, dynamic tail last
   let q := Lung.Memory.hydrateStartQueue sh none dt (.ref 9 5)
   bad := chk "hydrate-queue-order" (match q with
-    | [(.memoryReply 0 _ _, none), (.deliver .owner ⟨1, .ref 9 5⟩, none), (.memoryReply 1 _ _, none)] => true
+    | [(.memoryReply 0 _ _, none), (.memoryReply 1 _ _, none), (.deliver .owner ⟨1, .ref 9 5⟩, none)] => true
     | _ => false) bad
   -- off is today
   bad := chk "hydrate-off" ((← Lung.Memory.hydrateStaticDocs (trWith tok) none docs store append 4096 0).isNone &&

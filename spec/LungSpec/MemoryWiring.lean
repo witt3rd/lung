@@ -618,8 +618,7 @@ Profile-level `static_docs` (hydrated once at run start into the KV prefix-cache
   neither fires at `.call`, when `Wiring` is `none`, or when the doc list is absent/empty.
 * **Off is today** (`hydrateStartQueue_none`, `hydrateContQueue_none`): when no static/dynamic doc events exist,
   the queue is byte-for-byte identical to `startQueueOf` / `contQueueOf`.
-* **Head/tail ordering for KV prefix-cache coherence**: `staticDocs` head precedes `recall` / `brief` / `dynamicDocs`
-  tail (`hydrateStartQueue_order`, `hydrateContQueue_order`). Static docs stay fixed at the prefix of the context;
+* **Head/tail ordering for KV prefix-cache coherence**: `staticDocs` precedes `dynamicDocs`, then recall and delivery (`hydrateStartQueue_order`, `hydrateContQueue_order`). Static docs stay fixed at the prefix of the context;
   dynamic docs are appended at the tail per turn without mutating the cached head.
 * **Fail-closed scope & ZDR** (`docGetRequests_scoped`, `docGetSettle_safe`): every `DocRequest.docGet` targets
   attached banks only, and every settled `DocRecord` passes `MemoryWire.settleDocGet` (ZDR attestation + scope check). -/
@@ -807,38 +806,37 @@ theorem hydrateDocsBlock_off {m : Type → Type} [Monad m]
     hydrateDocsBlock connect store say' note phase cap none key = pure none := rfl
 
 /-- Commission queue with optional `static_docs` head (before recall and brief for KV prefix-cache coherence)
-    and optional `dynamic_docs` tail (after recall and brief). -/
+    and current documents before recall and brief. -/
 def hydrateStartQueue (staticHead : Option (SEvent × Option String)) (recallBlk : Option (SEvent × Option String))
     (dynamicTail : Option (SEvent × Option String)) (first : Payload) : List (SEvent × Option String) :=
-  staticHead.toList ++ startQueueOf recallBlk first ++ dynamicTail.toList
+  CoreMainRead.contextQueue staticHead dynamicTail (startQueueOf recallBlk first)
 
-/-- Round queue with optional `dynamic_docs` tail appended after recall and round delivery, preserving the
+/-- Round queue with refreshed documents before recall and round delivery, preserving the
     prefix-cached head unchanged across turns. -/
 def hydrateContQueue (recallBlk : Option (SEvent × Option String)) (dynamicTail : Option (SEvent × Option String))
     (q : List (SEvent × Option String)) : List (SEvent × Option String) :=
-  contQueueOf recallBlk q ++ dynamicTail.toList
+  CoreMainRead.contextQueue none dynamicTail (contQueueOf recallBlk q)
 
 /-- **Off is today for `hydrateStartQueue`**: with no static/dynamic docs, the queue equals `startQueueOf`. -/
 theorem hydrateStartQueue_none (recallBlk : Option (SEvent × Option String)) (first : Payload) :
     hydrateStartQueue none recallBlk none first = startQueueOf recallBlk first := by
-  simp [hydrateStartQueue]
+  exact CoreMainRead.contextQueue_off _
 
 /-- **Off is today for `hydrateContQueue`**: with no dynamic docs, the queue equals `contQueueOf`. -/
 theorem hydrateContQueue_none (recallBlk : Option (SEvent × Option String)) (q : List (SEvent × Option String)) :
     hydrateContQueue recallBlk none q = contQueueOf recallBlk q := by
-  simp [hydrateContQueue]
+  exact CoreMainRead.contextQueue_off _
 
 /-- **KV prefix-cache head/tail ordering**: when `staticHead` and `dynamicTail` are present at commission,
-    `staticHead` is strictly first (before recall and the commission's delivery) and `dynamicTail` is strictly last. -/
+    the fixed head and refreshed context precede recall and the commission's delivery. -/
 theorem hydrateStartQueue_order (sh rc dt : SEvent × Option String) (first : Payload) :
     hydrateStartQueue (some sh) (some rc) (some dt) first =
-      [sh, rc, (.deliver .owner ⟨1, first⟩, none), dt] := rfl
+      [sh, dt, rc, (.deliver .owner ⟨1, first⟩, none)] := rfl
 
-/-- **Per-turn tail ordering**: in a follow-up round, `dynamicTail` is appended after the round's recall and delivery,
+/-- **Per-turn tail ordering**: in a follow-up round, `dynamicTail` precedes the round's recall and delivery,
     leaving all earlier prefix events untouched. -/
 theorem hydrateContQueue_order (rc dt : SEvent × Option String) (q : List (SEvent × Option String)) :
-    hydrateContQueue (some rc) (some dt) q = [rc] ++ q ++ [dt] := by
-  simp [hydrateContQueue, contQueueOf]
+    hydrateContQueue (some rc) (some dt) q = dt :: rc :: q := rfl
 
 /-! ### I-23 Doc hydration witnesses -/
 

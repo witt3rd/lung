@@ -102,7 +102,7 @@ Every `doc_*` request is translated by `MemoryWire.nativeMemoryCall` to `<base>/
 - **Off is today:** when both `static_docs` and `dynamic_docs` are absent, `null`, or empty, no `doc_*` hydration runs, no `doc_*` tools are exposed, and the context queue is byte-for-byte identical to legacy behaviour (proved).
 - **KV prefix-cache coherence:**
   - `static_docs` is hydrated **once at `.commission`** (run start) across attached `memory_banks` in deterministic bank-major, path order, and placed at the **head** of the queue before `recall` and the brief (`hydrateStartQueue`), keeping the prefix-cached head immutable across turns.
-  - `dynamic_docs` is hydrated at `.commission` and on every `.round` (never on `.call`), and appended at the **tail** after `recall`, the brief, and round messages (`hydrateStartQueue`, `hydrateContQueue`).
+  - `dynamic_docs` is hydrated at `.commission` and on every `.round` (never on `.call`), and placed in the new round **before recall and delivery** (`hydrateStartQueue`, `hydrateContQueue`). Delivery starts the first provider call. Old messages remain historical evidence; a failed refresh does not establish that an earlier version is still current.
 - **Fail-open hydration:** `not_found` paths are skipped cleanly; provider, scope, or ZDR failures log `[memory] <phase>: not consulted: <reason>`, append a `memory.doc_unavailable` journal record, and never stop the run. Hydrated content is quotation-fenced (`renderDocs`) and bounded by `MemoryPlan.door`.
 
 ### `doc_read`, `doc_write`, `doc_list` tools & crash-safe journaling

@@ -419,12 +419,12 @@ theorem contextQueue_before_delivery (fixed : Option (SEvent × Option String))
 theorem contextQueue_off (base : List (SEvent × Option String)) :
     contextQueue none none base = base := rfl
 
-/-- Wrap a queue with optional `static_docs` head (for KV prefix-cache coherence) and optional `dynamic_docs` tail.
+/-- Wrap a queue with optional `static_docs` head (for KV prefix-cache coherence) and refreshed documents before delivery.
 When both are `none`, returns `base` unchanged (off is today). -/
 def withDocBlocks (staticHead : Option (SEvent × Option String))
     (base : List (SEvent × Option String))
     (dynamicTail : Option (SEvent × Option String)) : List (SEvent × Option String) :=
-  staticHead.toList ++ base ++ dynamicTail.toList
+  contextQueue staticHead dynamicTail base
 
 /-- Hook-bundled `lung-agent --recover JOURNAL`. -/
 def recoverH {m : Type → Type} [Monad m] {Wiring Jr Vars Setup Env ReportRef : Type}
@@ -820,11 +820,11 @@ theorem effectiveNoOrient_flag (docActive : Bool) : effectiveNoOrient true docAc
 
 theorem withDocBlocks_none (base : List (SEvent × Option String)) :
     withDocBlocks none base none = base := by
-  simp [withDocBlocks]
+  exact contextQueue_off base
 
 theorem withDocBlocks_order (sh : SEvent × Option String) (base : List (SEvent × Option String))
     (dt : SEvent × Option String) :
-    withDocBlocks (some sh) base (some dt) = [sh] ++ base ++ [dt] := rfl
+    withDocBlocks (some sh) base (some dt) = sh :: dt :: base := rfl
 
 theorem recoverH_zero_disk_orient {m : Type → Type} [Monad m] [LawfulMonad m]
     {Wiring Jr Vars Setup Env ReportRef : Type}
@@ -904,7 +904,7 @@ example :
     effectiveNoOrient false true = true ∧
     withDocBlocks none [(.deliver .owner ⟨1, .ref 1 1⟩, none)] none = [(.deliver .owner ⟨1, .ref 1 1⟩, none)] ∧
     withDocBlocks (some (.memoryReply 0 2 3, none)) [(.deliver .owner ⟨1, .ref 1 1⟩, none)] (some (.memoryReply 1 4 5, none)) =
-      [(.memoryReply 0 2 3, none), (.deliver .owner ⟨1, .ref 1 1⟩, none), (.memoryReply 1 4 5, none)] := by
+      [(.memoryReply 0 2 3, none), (.memoryReply 1 4 5, none), (.deliver .owner ⟨1, .ref 1 1⟩, none)] := by
   exact ⟨rfl, rfl, rfl, rfl⟩
 
 /-! ## Command & hook-bundle wrappers (`closeFileM`, `reviewJournalM`, `watchM`, `mkCoreMainHooks`) -/

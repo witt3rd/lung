@@ -364,20 +364,20 @@ docmock '{"replies":[{"tool_calls":[{"name":"finish","arguments":{"outcome":"don
 wenv run-z5-base "$(mem_profile "$port")" LUNG_WORKDIR="$T/docwork" LUNG_JOURNAL="$T/jz5b" timeout 60 .lake/build/bin/lung-agent "Compute." > "$T/out1" 2>&1 && ran_case || fail "Z5: baseline run failed"
 grep -q 'DISK_ORIENT_SECRET' "$T/bo/1.json" && ran_case || fail "Z5: baseline must load on-disk AGENTS.md when doc hydration is off"
 
-# With static_docs + dynamic_docs: on-disk AGENTS.md is skipped; static_docs is at head, dynamic_docs is at tail; --continue skips static_docs and refreshes dynamic_docs
+# With static_docs + dynamic_docs: on-disk AGENTS.md is skipped; static_docs and dynamic_docs precede delivery; --continue skips static_docs and refreshes dynamic_docs
 DOC_HYD='{"replies":[{"tool_calls":[{"name":"doc_write","arguments":{"bank":"b1","path":"STATUS.md","content":"STATUS_V2","author":"agent","reason":"r1"}}]},{"tool_calls":[{"name":"finish","arguments":{"outcome":"done"}}]},{"tool_calls":[{"name":"doc_list","arguments":{"bank":"b1"}}]},{"tool_calls":[{"name":"finish","arguments":{"outcome":"done"}}]}],"memory":{"token":"mt","records":[{"bank":"b1","id":"r1","text":"the key lesson","source":"s1","date":"2026-12-01"}],"docs":[{"bank":"b1","path":"AGENTS.md","version":1,"content":"STATIC_RULES","updated_at":"2026-12-01","author":"system"},{"bank":"b1","path":"STATUS.md","version":1,"content":"STATUS_V1","updated_at":"2026-12-01","author":"system"}]}}'
 docmock "$DOC_HYD"
 wenv run-z5 "$(dprofile "$port" false '["AGENTS.md"]' '["STATUS.md"]')" LUNG_WORKDIR="$T/docwork" LUNG_JOURNAL="$T/jz5" timeout 60 .lake/build/bin/lung-agent --session "Round 1." > "$T/out1" 2>&1 && ran_case || fail "Z5: round 1 failed"
 grep -q 'DISK_ORIENT_SECRET' "$T/bo/1.json" && fail "Z5: on-disk AGENTS.md leaked into system prompt when doc hydration is active"
 [ "$(count '^memory doc_get b1$')" = 2 ] && ran_case || fail "Z5: round 1 must fetch static_docs and dynamic_docs once each"
 users "$T/bo/1.json" > "$T/ctx"
-[ "$(wc -l < "$T/ctx")" = 3 ] && grep -q 'STATIC_RULES' <(sed -n 1p "$T/ctx") && grep -q 'the key lesson' <(sed -n 2p "$T/ctx") && [ "$(sed -n 3p "$T/ctx")" = '"Round 1."' ] && ran_case || fail "Z5: round 1 head order must be static_docs -> recall -> brief: $(cat "$T/ctx")"
+[ "$(wc -l < "$T/ctx")" = 4 ] && grep -q 'STATIC_RULES' <(sed -n 1p "$T/ctx") && grep -q 'STATUS_V1' <(sed -n 2p "$T/ctx") && grep -q 'the key lesson' <(sed -n 3p "$T/ctx") && [ "$(sed -n 4p "$T/ctx")" = '"Round 1."' ] && ran_case || fail "Z5: first decision must see static docs, current status, recall and brief: $(cat "$T/ctx")"
 grep -q 'STATUS_V1' "$T/bo/2.json" && ran_case || fail "Z5: dynamic_docs STATUS_V1 missing from round 1 tail (bo/2.json)"
 
 wenv run-z5 "$(dprofile "$port" false '["AGENTS.md"]' '["STATUS.md"]')" LUNG_WORKDIR="$T/docwork" LUNG_JOURNAL="$T/jz5" timeout 60 .lake/build/bin/lung-agent --session --continue "$T/jz5" --message "Round 2." > "$T/out2" 2>&1 && ran_case || fail "Z5: --continue round 2 failed"
 grep -q 'DISK_ORIENT_SECRET' "$T/bo/3.json" && fail "Z5: on-disk AGENTS.md leaked on --continue when doc hydration is active"
 [ "$(count '^memory doc_get b1$')" = 3 ] && ran_case || fail "Z5: --continue must refresh dynamic_docs only and not re-fetch static_docs"
-python3 - "$T/bo/1.json" "$T/bo/3.json" "$T/bo/4.json" <<'PY' && ran_case || fail "Z5: --continue must preserve prefix and append refreshed dynamic_docs at tail"
+python3 - "$T/bo/1.json" "$T/bo/3.json" "$T/bo/4.json" <<'PY' && ran_case || fail "Z5: --continue must preserve prefix and expose the correction on the first call"
 import json, sys
 m1 = json.load(open(sys.argv[1]))["messages"]
 m3 = json.load(open(sys.argv[2]))["messages"]
@@ -386,7 +386,9 @@ assert m3[:len(m1)] == m1, "round 1 head messages are not a prefix of round 2"
 tail3 = [m["content"] for m in m3[len(m1):] if m["role"] == "user"]
 assert any("the key lesson" in c for c in tail3) and "Round 2." in tail3, tail3
 tail4 = [m["content"] for m in m4[len(m3):] if m["role"] == "user"]
-assert any("STATUS_V2" in c and "STATUS_V1" not in c for c in tail4), tail4
+assert "path=STATUS.md bank=b1 version=2" in tail3[0] and "STATUS_V2" in tail3[0], tail3
+assert not any("STATUS_V1" in c for c in tail3), tail3
+assert m4[:len(m3)] == m3 and not any("STATUS_V2" in c for c in tail4), tail4
 PY
 
 # Same tool intent, opposite recipient states: stop before dispatch or
