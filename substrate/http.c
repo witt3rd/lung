@@ -32,7 +32,6 @@ _Static_assert(OPENSSL_VERSION_MAJOR == 4 && OPENSSL_VERSION_MINOR == 1, "substr
 
 enum { MAX_RESPONSE = 64 * 1024 * 1024 };
 
-typedef struct { char *p; size_t n, cap; } buf_t;
 typedef struct {
   _Atomic uint64_t bytes_received;
   _Atomic int      connected;     // 0 = disconnected, 1 = connected
@@ -62,20 +61,6 @@ static int fail_t(conn_t *c, const char *tag, const char *msg) {
   return -1;
 }
 static int fail(conn_t *c, const char *msg) { return fail_t(c, "transport", msg); }
-
-static int buf_add(buf_t *b, const char *s, size_t n) {
-  if (b->n + n + 1 > b->cap) {
-    size_t cap = b->cap ? b->cap : 4096;
-    while (cap < b->n + n + 1) cap *= 2;
-    char *q = realloc(b->p, cap);
-    if (!q) return -1;
-    b->p = q; b->cap = cap;
-  }
-  memcpy(b->p + b->n, s, n);
-  b->n += n;
-  b->p[b->n] = '\0';
-  return 0;
-}
 
 // Wait for `events` on fd until the deadline (which every byte read pushes out by `idle_ms`).
 static int wait_fd(conn_t *c, short events) {
@@ -139,43 +124,7 @@ static ssize_t conn_read(conn_t *c, char *out, size_t cap) {
   }
 }
 
-static int has_ctl(const char *s) {
-  for (; *s; s++) if ((unsigned char)*s < 0x20 || *s == 0x7f) return 1;
-  return 0;
-}
-
-typedef struct { int tls; char host[256]; char port[8]; char path[2048]; } url_t;
-
-/* Bounded copy: the caller has checked strlen(src) < cap (the symbol gate bans strcpy). */
-static void copy_into(char *dst, size_t cap, const char *src) {
-  size_t n = strlen(src);
-  if (n >= cap) n = cap - 1;
-  memcpy(dst, src, n);
-  dst[n] = '\0';
-}
-
-static int parse_url(const char *u, url_t *o) {
-  const char *p;
-  if (strncmp(u, "https://", 8) == 0) { o->tls = 1; p = u + 8; copy_into(o->port, sizeof o->port, "443"); }
-  else if (strncmp(u, "http://", 7) == 0) { o->tls = 0; p = u + 7; copy_into(o->port, sizeof o->port, "80"); }
-  else return -1;
-  const char *slash = strchr(p, '/');
-  size_t alen = slash ? (size_t)(slash - p) : strlen(p);
-  if (alen == 0 || alen >= 256) return -1;
-  char auth[256]; memcpy(auth, p, alen); auth[alen] = '\0';
-  char *colon = strrchr(auth, ':');
-  if (colon && auth[0] != '[') {
-    *colon = '\0';
-    if (strlen(colon + 1) == 0 || strlen(colon + 1) >= sizeof o->port) return -1;
-    copy_into(o->port, sizeof o->port, colon + 1);
-  }
-  if (strlen(auth) == 0) return -1;
-  copy_into(o->host, sizeof o->host, auth);
-  const char *path = slash ? slash : "/";
-  if (strlen(path) >= sizeof o->path) return -1;
-  copy_into(o->path, sizeof o->path, path);
-  return 0;
-}
+typedef struct { const char *host, *port; } url_t;
 
 static int tcp_connect(conn_t *c, const url_t *u) {
   struct addrinfo hints = { .ai_family = AF_UNSPEC, .ai_socktype = SOCK_STREAM }, *res = NULL;
@@ -237,9 +186,10 @@ static lean_obj_res io_err(const char *msg) {
   return lean_io_result_mk_error(lean_mk_io_user_error(lean_mk_string(msg)));
 }
 
-static lean_obj_res http_request_impl(b_lean_obj_arg encode, b_lean_obj_arg url,
-                                      uint32_t timeout_ms, uint32_t cancel_fd,
-                                      progress_t *prog, int with_headers) {
+LEAN_EXPORT lean_obj_res lung_http_request(b_lean_obj_arg host, b_lean_obj_arg port, uint8_t tls,
+    b_lean_obj_arg bytes, lean_obj_arg client, b_lean_obj_arg feed, uint32_t timeout_ms,
+    uint32_t cancel_fd, b_lean_obj_arg progress) {
+  progress_t *prog = lean_is_scalar(progress) ? NULL : lean_get_external_data(lean_ctor_get(progress, 0));
   if (prog) {
     atomic_store_explicit(&prog->bytes_received, 0, memory_order_relaxed);
     atomic_store_explicit(&prog->connected, 0, memory_order_relaxed);
@@ -248,42 +198,24 @@ static lean_obj_res http_request_impl(b_lean_obj_arg encode, b_lean_obj_arg url,
   }
   conn_t c = { .fd = -1, .cancel_fd = cancel_fd == 0xFFFFFFFFu ? -1 : (int)cancel_fd, .prog = prog, .idle_ms = timeout_ms };
   c.deadline = now_ms() + c.idle_ms;
-  buf_t raw = {0};
-  lean_object *client = NULL, *feed = NULL;
-  lean_obj_res result = NULL, req = NULL;
-  url_t u;
+  lean_obj_res result = NULL;
+  url_t u = { lean_string_cstr(host), lean_string_cstr(port) };
 
   if (timeout_ms == 0) { fail_t(&c, "http400", "timeout_ms must be positive"); goto out; }
-  const char *uri = lean_string_cstr(url);
-  if (strlen(uri) != lean_string_size(url)-1 || has_ctl(uri) || parse_url(uri, &u) != 0) { fail(&c, "unsupported or malformed url"); goto out; }
-  lean_inc(encode);
-  req = lean_apply_2(encode, lean_mk_string(u.host), lean_mk_string(u.path));
-  if (lean_is_scalar(req)) { fail(&c, "invalid HTTP request"); goto out; }
   if (tcp_connect(&c, &u) != 0) goto out;
-  if (u.tls && tls_start(&c, &u) != 0) goto out;
+  if (tls && tls_start(&c, &u) != 0) goto out;
   if (c.prog) atomic_store_explicit(&c.prog->connected, 1, memory_order_release);
 
-  lean_object *prepared = lean_ctor_get(req, 0);
-  lean_object *bytes = lean_ctor_get(prepared, 0);
-  lean_object *decoder = lean_ctor_get(prepared, 1);
-  client = lean_ctor_get(decoder, 0); lean_inc(client);
-  feed = lean_ctor_get(decoder, 1); lean_inc(feed);
   if (conn_write(&c, (const char *)lean_sarray_cptr(bytes), lean_sarray_size(bytes))) goto out;
-  lean_dec(req); req = NULL;
 
   char tmp[16384];
-  size_t received = 0, header_len = 0;
+  size_t received = 0;
   for (;;) {
     ssize_t r = conn_read(&c, tmp, sizeof tmp);
     if (r < 0) goto out;
     if (r == 0) break;
     received += (size_t)r;
     if (received > MAX_RESPONSE) { fail_t(&c, "output", "response too large"); goto out; }
-    if (with_headers && !header_len) {
-      if (buf_add(&raw, tmp, (size_t)r)) { fail(&c, "oom"); goto out; }
-      char *end = strstr(raw.p, "\r\n\r\n");
-      if (end) header_len = (size_t)(end - raw.p);
-    }
     lean_object *chunk = lean_alloc_sarray(1, r, r);
     memcpy(lean_sarray_cptr(chunk), tmp, r);
     lean_inc(feed);
@@ -303,18 +235,14 @@ static lean_obj_res http_request_impl(b_lean_obj_arg encode, b_lean_obj_arg url,
     lean_dec(update);
   }
 
-  lean_object *reply = lean_alloc_ctor(0, 2, 0);
-  lean_ctor_set(reply, 0, client); client = NULL;
-  lean_ctor_set(reply, 1, header_len ? lean_mk_string_from_bytes(raw.p, header_len) : lean_mk_string(""));
-  result = lean_io_result_mk_ok(reply);
+  result = lean_io_result_mk_ok(client); client = NULL;
 
 out:
   if (c.prog) atomic_store_explicit(&c.prog->connected, 0, memory_order_release);
   if (c.ssl) SSL_free(c.ssl);
   if (c.ctx) SSL_CTX_free(c.ctx);
   if (c.fd >= 0) close(c.fd);
-  if (feed) lean_dec(feed);
-  free(raw.p); if (client) lean_dec(client); if (req) lean_dec(req);
+  if (client) lean_dec(client);
   if (result) return result;
   char final[1100];
   snprintf(final, sizeof final, "lung:%s:-1:%s", c.tag[0] ? c.tag : "transport",
@@ -371,21 +299,6 @@ LEAN_EXPORT lean_obj_res lung_http_progress_read(b_lean_obj_arg prog) {
   lean_ctor_set(p1, 1, p2);
 
   return lean_io_result_mk_ok(p1);
-}
-
-LEAN_EXPORT lean_obj_res lung_http_request(b_lean_obj_arg encode, b_lean_obj_arg url, uint32_t timeout_ms, uint32_t cancel_fd) {
-  return http_request_impl(encode, url, timeout_ms, cancel_fd, NULL, 0);
-}
-
-LEAN_EXPORT lean_obj_res lung_http_request_watched(b_lean_obj_arg encode, b_lean_obj_arg url,
-                                                   uint32_t timeout_ms, uint32_t cancel_fd,
-                                                   b_lean_obj_arg progress) {
-  progress_t *p = (progress_t *)lean_get_external_data(progress);
-  return http_request_impl(encode, url, timeout_ms, cancel_fd, p, 0);
-}
-
-LEAN_EXPORT lean_obj_res lung_http_request_with_headers(b_lean_obj_arg encode, b_lean_obj_arg url, uint32_t timeout_ms, uint32_t cancel_fd) {
-  return http_request_impl(encode, url, timeout_ms, cancel_fd, NULL, 1);
 }
 
 // A cancel handle: an eventfd. Firing it makes a call in `lung_http_request` that polls it fail as

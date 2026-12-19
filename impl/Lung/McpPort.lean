@@ -54,16 +54,6 @@ abbrev HttpPostFn := String → Option String → Option String → String → I
 /-- Required `Accept` header for Streamable HTTP MCP servers (MCP 2025-03-26; omitting it triggers HTTP 406). -/
 def mcpAcceptHeader : String := "Accept: application/json, text/event-stream"
 
-/-- Extract `Mcp-Session-Id` (case-insensitive) from raw HTTP response header text. -/
-def parseMcpSessionId (hdrStr : String) : Option String :=
-  (hdrStr.splitOn "\n").foldl (fun acc rawLine =>
-    let line := rawLine.trimAscii.toString
-    let low := String.ofList (line.toList.map Char.toLower)
-    if low.startsWith "mcp-session-id:" then
-      let v := ((line.drop 15).toString.trimAscii.toString)
-      if v.isEmpty then acc else some v
-    else acc) none
-
 /-- Default HTTP POST implementation backed by `Lung.httpRequestWithHeaders` (`substrate/http.c` C23/TLS),
     sending `Accept: application/json, text/event-stream`, forwarding `Mcp-Session-Id`, and capturing
     `Mcp-Session-Id` from the response headers. -/
@@ -75,7 +65,7 @@ def defaultHttpPost : HttpPostFn := fun url bearerOpt sessionIdOpt body => do
         else s!"{mcpAcceptHeader}\nMcp-Session-Id: {sid}"
       | none => mcpAcceptHeader
     let (respHdrs, respBody) ← Lung.httpRequestWithHeaders "POST" url (bearerOpt.getD "") extraHdrs "application/json" body
-    pure (.ok { body := respBody, sessionId := parseMcpSessionId respHdrs })
+    pure (.ok { body := respBody, sessionId := LungSpec.HttpEndpoint.sessionId respHdrs })
   catch e =>
     pure (.error (toString e))
 
@@ -377,39 +367,6 @@ private def findHeaderEnd (bytes : ByteArray) : Option (Nat × Nat) := Id.run do
       return some (i, i + 4)
   return none
 
-private def tcpHttpPost (addr : SocketAddress) (bearerOpt : Option String) (sessionIdOpt : Option String) (body : String) :
-    IO (Except String HttpResponse) := do
-  try
-    let client ← Socket.Client.mk
-    (client.connect addr).block
-    let bodyBytes := body.toUTF8
-    let authLine := match bearerOpt with
-      | none => ""
-      | some tok => s!"Authorization: Bearer {tok}\r\n"
-    let sessLine := match sessionIdOpt with
-      | none => ""
-      | some sid => s!"Mcp-Session-Id: {sid}\r\n"
-    let head :=
-      s!"POST /mcp HTTP/1.1\r\nHost: {addr}\r\nContent-Type: application/json\r\nAccept: application/json, text/event-stream\r\n" ++
-      authLine ++ sessLine ++
-      s!"Content-Length: {bodyBytes.size}\r\nConnection: close\r\n\r\n"
-    (client.send (head.toUTF8 ++ bodyBytes)).block
-    (client.shutdown).block
-    let mut raw := ByteArray.empty
-    for _ in List.range 128 do
-      match ← (client.recv? 65536).block with
-      | none => break
-      | some chunk => raw := raw ++ chunk
-    let (hdrEnd, bodyStart) ← match findHeaderEnd raw with
-      | none => return .error "incomplete HTTP response"
-      | some p => pure p
-    let hdrStr := (String.fromUTF8? (raw.extract 0 hdrEnd)).getD ""
-    match String.fromUTF8? (raw.extract bodyStart raw.size) with
-    | none => pure (.error "non-UTF8 HTTP response body")
-    | some bodyStr => pure (.ok { body := bodyStr, sessionId := parseMcpSessionId hdrStr })
-  catch e =>
-    pure (.error (toString e))
-
 private def serveMockHttpMcpOnce (sock : Socket.Server) (expectedTok : String) : IO Unit := do
   let client ← (sock.accept).block
   try
@@ -525,8 +482,7 @@ def selfTest : IO UInt32 := do
     | .ok c => pure c
     | .error ref => note s!"parseServerConfigs failed: {ref.message}"; return 1
 
-  let httpSeam : HttpPostFn := fun _url bearer sid body => tcpHttpPost bound bearer sid body
-  let ports ← match ← discoverPortsWith httpSeam cfgs with
+  let ports ← match ← discoverPortsWith defaultHttpPost cfgs with
     | .ok ps => pure ps
     | .error e => note s!"discoverPortsWith failed: {e}"; return 1
 
