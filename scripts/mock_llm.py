@@ -146,7 +146,9 @@ class H(BaseHTTPRequestHandler):
             out = json.dumps({"status": "retained", "id": n["id"], "retention": att})
         elif op == "doc_get":
             b, p, ver = req.get("bank", ""), req.get("path", req.get("source", "")), req.get("version", req.get("rev"))
-            if mem.get("foreign"):
+            if "substitute_doc" in mem:
+                out = json.dumps({"status": "ok", "doc": mem["substitute_doc"], "retention": att})
+            elif mem.get("foreign"):
                 out = json.dumps({"status": "ok", "doc": {"bank": "b9", "path": p, "version": 1, "content": "foreign doc secret", "updated_at": "2026-12-01", "author": "foreign"}, "retention": att})
             else:
                 vs = docs_store.get((b, p), [])

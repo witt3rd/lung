@@ -133,7 +133,7 @@ private def postDoc {α : Type} (post : Post) (c : MemoryPlan.Config) (req : Mem
 def docGet (post : Post) (c : MemoryPlan.Config) (bank path : String) (version : Option Nat := none) :
     IO MemoryWire.DocGetOutcome :=
   postDoc post c (.docGet bank path version)
-    (fun j => MemoryWire.settleDocGet c.zdr c.banks (MemoryWire.decodeDocGet j))
+    (fun j => MemoryWire.settleDocGet c.zdr c.banks ((MemoryWire.decodeDocGet j).forRequest (.docGet bank path version)))
     MemoryWire.DocGetOutcome.unavailable
 
 /-- **`doc_put`**: write or update a document in an attached bank with optional optimistic-concurrency `expected_version`. -/

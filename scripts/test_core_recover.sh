@@ -356,6 +356,12 @@ grep -q '(doc_read unavailable: scope)' "$T/bo/2.json" && grep -q '(doc_list una
 grep -q 'foreign doc secret' "$T/bo/2.json" "$T/bo/3.json" && fail "Z4: foreign doc content leaked to model"
 ran_case
 
+# An attached bank can still return the wrong path at hydration or the wrong revision at doc_read.
+docmock '{"replies":[{"tool_calls":[{"name":"doc_read","arguments":{"bank":"b1","path":"OTHER.md","version":2}}]},{"tool_calls":[{"name":"finish","arguments":{"outcome":"done"}}]}],"memory":{"token":"mt","records":[],"substitute_doc":{"bank":"b1","path":"OTHER.md","version":1,"content":"STALE_FIXTURE","updated_at":"2026-12-01"}}}'
+wenv run-mismatch "$(dprofile "$port")" LUNG_JOURNAL="$T/mismatch" timeout 60 .lake/build/bin/lung-agent "Read revision 2." > "$T/out1" 2>&1 || fail 'wrong-document run failed'
+[ "$(count '^memory doc_get b1$')" = 2 ] && [ "$(recs "$T/mismatch" memory.doc_unavailable)" = 1 ] && ran_case || fail 'wrong path accepted during hydration'
+grep -Fq '(doc_read unavailable: malformed)' "$T/bo/2.json" && ! grep -Fq STALE_FIXTURE "$T/bo/1.json" "$T/bo/2.json" && ran_case || fail 'wrong revision reached model'
+
 # Z5: static_docs/dynamic_docs hydration ordering, orientation-skip (effectiveNoOrient), and --continue round
 mkdir -p "$T/docwork"
 printf 'DISK_ORIENT_SECRET\n' > "$T/docwork/AGENTS.md"

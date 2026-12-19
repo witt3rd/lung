@@ -749,7 +749,7 @@ def docReadCall {m : Type → Type} [Monad m] (post : String → m (Except Strin
       let o ← match ← post (Json.mkObj reqFields).compress with
         | .ok body =>
           match Json.parse body with
-          | .ok j => pure (settleDocGet c.zdr c.banks (decodeDocGet j))
+          | .ok j => pure (settleDocGet c.zdr c.banks ((decodeDocGet j).forRequest req))
           | .error _ => pure (.unavailable .malformed)
         | .error e => pure (.unavailable (reasonOfError e))
       match o with

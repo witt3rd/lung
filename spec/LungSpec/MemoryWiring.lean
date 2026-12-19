@@ -778,13 +778,13 @@ def hydrateDocsBlock {m : Type → Type} [Monad m]
   | some (x, paths) => do
     let post ← connect x.settings
     let reqs := docGetRequests x.config.banks paths
-    let rawReplies ← reqs.mapM fun q => post q.toJson.compress
-    let reps := rawReplies.map fun
+    let reps ← reqs.mapM fun q => do
+      match ← post q.toJson.compress with
       | .ok body =>
         match Json.parse body with
-        | .ok j => MemoryWire.decodeDocGet j
-        | .error _ => ⟨.unavailable .malformed, .unattested, none⟩
-      | .error e => ⟨.unavailable (MemoryRun.reasonOfError e), .unattested, none⟩
+        | .ok j => pure ((MemoryWire.decodeDocGet j).forRequest q)
+        | .error _ => pure ⟨.unavailable .malformed, .unattested, none⟩
+      | .error e => pure ⟨.unavailable (MemoryRun.reasonOfError e), .unattested, none⟩
     let res := settleDocGets x.config.zdr x.config.banks reps
     say' (docHydrationSay phase res)
     match res with
