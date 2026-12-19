@@ -10,6 +10,40 @@ its response carries identities only, never a publication command or verdict. -/
 namespace LungSpec.AcceptanceEntry
 open LeanJson.Compat LungSpec.TaskAcceptance LungSpec.WorkSteps
 
+/-- Request §2: the trusted service client receives delivery coordinates only.
+Never give it the supervisor environment, report file, or arbitrary claim body.
+The client must resolve its own service identity and authenticate the delivery. -/
+structure Delivery where
+  project : String
+  task : String
+  message : Nat
+  generation : Nat
+  queue : String
+  holder : String
+
+def delivery (claim : Json) (queue holder : String) : Option Delivery := do
+  let body ← WorkRun.member claim "body"
+  let project ← strKey body "project"
+  let task ← strKey claim "claimed"
+  let message ← natKey claim "msg"
+  let generation ← natKey claim "gen"
+  guard (![project, task, queue, holder].any String.isEmpty && message > 0 && generation > 0)
+  return ⟨project, task, message, generation, queue, holder⟩
+
+def Delivery.request (d : Delivery) : Json :=
+  Json.mkObj [("project", Json.str d.project), ("task", Json.str d.task),
+    ("message", toJson d.message), ("generation", toJson d.generation),
+    ("queue", Json.str d.queue), ("holder", Json.str d.holder)]
+
+def assessorProcess (client : String) (d : Delivery) : IO.Process.SpawnArgs :=
+  { cmd := "/usr/bin/env", cwd := some "/",
+    args := #["-i", "LUNG_ACCEPTANCE_REQUEST=" ++ d.request.compress, client] }
+
+/-- No inherited environment entries can be forwarded by the argument builder;
+`env -i` semantics and OS isolation are deployment premises. -/
+theorem assessor_args (client : String) (d : Delivery) :
+    (assessorProcess client d).args = #["-i", "LUNG_ACCEPTANCE_REQUEST=" ++ d.request.compress, client] := rfl
+
 structure Ticket where
   receipt : String
   candidate : String
