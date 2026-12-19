@@ -30,7 +30,7 @@
 // library must agree: refused at compile time here, and again at the first handshake (tls_start) against the library actually linked.
 _Static_assert(OPENSSL_VERSION_MAJOR == 4 && OPENSSL_VERSION_MINOR == 1, "substrate/http.c is built against the vendored OpenSSL 4.1 headers");
 
-enum { MAX_RESPONSE = 64 * 1024 * 1024, MAX_ERR = 200 };
+enum { MAX_RESPONSE = 64 * 1024 * 1024 };
 
 typedef struct { char *p; size_t n, cap; } buf_t;
 typedef struct {
@@ -48,7 +48,6 @@ typedef struct {
   progress_t *prog;     // optional live progress counters (NULL = none)
   char err[512];        // message
   char tag[24];         // classification tag: transport | timeout | output | http<status>
-  long long retry_ms;   // provider-requested wait (Retry-After), -1 if none
 } conn_t;
 
 static long long now_ms(void) {
@@ -255,35 +254,6 @@ static int tls_start(conn_t *c, const url_t *u) {
   }
 }
 
-static int ci_prefix(const char *s, const char *name) {
-  size_t n = strlen(name);
-  for (size_t i = 0; i < n; i++) if (tolower((unsigned char)s[i]) != name[i]) return 0;
-  return 1;
-}
-
-// Decode a chunked body in place into out; returns 0 on a complete, well-formed body.
-static int dechunk(const char *p, size_t n, buf_t *out) {
-  size_t i = 0;
-  for (;;) {
-    size_t sz = 0; int digits = 0;
-    while (i < n && isxdigit((unsigned char)p[i])) {
-      sz = sz * 16 + (size_t)(isdigit((unsigned char)p[i]) ? p[i] - '0' : tolower((unsigned char)p[i]) - 'a' + 10);
-      if (sz > MAX_RESPONSE) return -1;
-      i++; digits++;
-    }
-    if (!digits) return -1;
-    while (i < n && p[i] != '\n') i++;       // skip chunk extensions
-    if (i >= n) return -1;
-    i++;
-    if (sz == 0) return 0;                   // last chunk (trailers ignored)
-    if (i + sz + 2 > n) return -1;
-    if (buf_add(out, p + i, sz)) return -1;
-    i += sz;
-    if (p[i] != '\r' || p[i + 1] != '\n') return -1;
-    i += 2;
-  }
-}
-
 static lean_obj_res io_err(const char *msg) {
   return lean_io_result_mk_error(lean_mk_io_user_error(lean_mk_string(msg)));
 }
@@ -297,9 +267,10 @@ static lean_obj_res http_request_impl(b_lean_obj_arg encode, b_lean_obj_arg url,
     atomic_store_explicit(&prog->status, -1, memory_order_relaxed);
     atomic_store_explicit(&prog->last_event_ms, -1, memory_order_relaxed);
   }
-  conn_t c = { .fd = -1, .cancel_fd = cancel_fd == 0xFFFFFFFFu ? -1 : (int)cancel_fd, .prog = prog, .retry_ms = -1, .idle_ms = timeout_ms };
+  conn_t c = { .fd = -1, .cancel_fd = cancel_fd == 0xFFFFFFFFu ? -1 : (int)cancel_fd, .prog = prog, .idle_ms = timeout_ms };
   c.deadline = now_ms() + c.idle_ms;
-  buf_t raw = {0}, dec = {0};
+  buf_t raw = {0};
+  lean_object *client = NULL;
   lean_obj_res result = NULL, req = NULL;
   url_t u;
 
@@ -313,7 +284,9 @@ static lean_obj_res http_request_impl(b_lean_obj_arg encode, b_lean_obj_arg url,
   if (u.tls && tls_start(&c, &u) != 0) goto out;
   if (c.prog) atomic_store_explicit(&c.prog->connected, 1, memory_order_release);
 
-  lean_object *bytes = lean_ctor_get(req, 0);
+  lean_object *prepared = lean_ctor_get(req, 0);
+  lean_object *bytes = lean_ctor_get(prepared, 0);
+  client = lean_ctor_get(prepared, 1); lean_inc(client);
   if (conn_write(&c, (const char *)lean_sarray_cptr(bytes), lean_sarray_size(bytes))) goto out;
   lean_dec(req); req = NULL;
 
@@ -352,56 +325,27 @@ static lean_obj_res http_request_impl(b_lean_obj_arg encode, b_lean_obj_arg url,
     }
   }
 
-  // Parse status line + headers.
-  char *hend = raw.p ? strstr(raw.p, "\r\n\r\n") : NULL;
-  if (!hend || strncmp(raw.p, "HTTP/1.", 7) != 0) { fail_t(&c, "output", "malformed http response"); goto out; }
-  int status = (int)dec_ll(raw.p + 9);
-  *hend = '\0';
-  char *bodyp = hend + 4;
-  size_t bodyn = raw.n - (size_t)(bodyp - raw.p);
-  int chunked = 0; long long clen = -1;
-  for (char *l = strchr(raw.p, '\n'); l; l = strchr(l + 1, '\n')) {
-    const char *h = l + 1;
-    if (ci_prefix(h, "transfer-encoding:") && strstr(h, "chunked")) chunked = 1;
-    else if (ci_prefix(h, "content-length:")) clen = dec_ll(h + 15);
-    else if (ci_prefix(h, "retry-after:")) {
-      long long secs = dec_ll(h + 12);
-      if (secs >= 0) c.retry_ms = (secs > 120 ? 120 : secs) * 1000;  // honour, capped at 120 s
-    }
-  }
-  const char *outp = bodyp; size_t outn = bodyn;
-  if (chunked) {
-    if (dechunk(bodyp, bodyn, &dec) != 0) { fail_t(&c, "output", "malformed chunked body"); goto out; }
-    outp = dec.p ? dec.p : ""; outn = dec.n;
-  } else if (clen >= 0 && (size_t)clen != bodyn) {
-    fail_t(&c, "output", "truncated response body"); goto out;
-  }
-  if (status < 200 || status >= 300) {
-    char t[24]; snprintf(t, sizeof t, "http%d", status);
-    char m[MAX_ERR + 40];
-    snprintf(m, sizeof m, "http status %d: %.*s", status, (int)(outn < MAX_ERR ? outn : MAX_ERR), outp);
-    fail_t(&c, t, m);
-    goto out;
-  }
-  if (with_headers) {
-    size_t hdr_len = (size_t)(hend - raw.p);
-    lean_object *pair = lean_alloc_ctor(0, 2, 0);
-    lean_ctor_set(pair, 0, lean_mk_string_from_bytes(raw.p, hdr_len));
-    lean_ctor_set(pair, 1, lean_mk_string_from_bytes(outp, outn));
-    result = lean_io_result_mk_ok(pair);
-  } else {
-    result = lean_io_result_mk_ok(lean_mk_string_from_bytes(outp, outn));
-  }
+  // Preserve raw headers for MCP. Std.Http receives the entire bounded wire image.
+  char *hend = with_headers && raw.p ? strstr(raw.p, "\r\n\r\n") : NULL;
+  lean_object *wire = lean_alloc_sarray(1, raw.n, raw.n);
+  if (raw.n) memcpy(lean_sarray_cptr(wire), raw.p, raw.n);
+  lean_object *pair = lean_alloc_ctor(0, 2, 0);
+  lean_ctor_set(pair, 0, hend ? lean_mk_string_from_bytes(raw.p, hend-raw.p) : lean_mk_string(""));
+  lean_ctor_set(pair, 1, wire);
+  lean_object *reply = lean_alloc_ctor(0, 2, 0);
+  lean_ctor_set(reply, 0, client); client = NULL;
+  lean_ctor_set(reply, 1, pair);
+  result = lean_io_result_mk_ok(reply);
 
 out:
   if (c.prog) atomic_store_explicit(&c.prog->connected, 0, memory_order_release);
   if (c.ssl) SSL_free(c.ssl);
   if (c.ctx) SSL_CTX_free(c.ctx);
   if (c.fd >= 0) close(c.fd);
-  free(raw.p); free(dec.p); if (req) lean_dec(req);
+  free(raw.p); if (client) lean_dec(client); if (req) lean_dec(req);
   if (result) return result;
   char final[1100];
-  snprintf(final, sizeof final, "lung:%s:%lld:%s", c.tag[0] ? c.tag : "transport", c.retry_ms,
+  snprintf(final, sizeof final, "lung:%s:-1:%s", c.tag[0] ? c.tag : "transport",
            c.err[0] ? c.err : "http failed");
   return io_err(final);
 }

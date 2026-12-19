@@ -39,9 +39,6 @@ def prepare (method bearer headers ctype body host path : String) : Option (Byte
   guard (!m.failed)
   return (out.output.toByteArray, m)
 
-def request (method bearer headers ctype body host path : String) : Option ByteArray :=
-  (prepare method bearer headers ctype body host path).map Prod.fst
-
 theorem reject_control (hs : Headers) (s : String) (bad : clean s = false) : extra hs s = none := by
   simp [extra, bad, guard]
 #guard !clean "x:\r"
