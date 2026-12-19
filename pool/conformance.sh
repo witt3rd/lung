@@ -596,22 +596,26 @@ RPC
     fi
   done
 
-  # L30: the chat has only the narrow delegate and finding grants. The fixture
-  # supervisor (not the model) claims and launches the supplied-evidence reader.
-  if [[ -n $own && ${LUNG_Q##*/} == lung-queue && -x $HERE/../.lake/build/bin/lung-agent ]]; then
+  # L30: the chat has only the narrow delegate and finding grants. A different
+  # login runs the compiled dispatch supervisor, using the existing pool lease.
+  if [[ -n $own && ${LUNG_Q##*/} == lung-queue && -x $HERE/../.lake/build/bin/lung-agent && -x $HERE/../.lake/build/bin/lung-dispatch ]]; then
+    jq -er '.operations[].sql.up' "$HERE"/migrations/0065_finding_launch.json | AU=${OWN:-$AU} adm -f - >/dev/null || exit 2
+    review_group=lg_review_$TAG
+    adm -c "create role $review_group nologin; grant usage on schema lung_engagement to $review_group; grant execute on function lung_engagement.take_finding(uuid),lung_engagement.progress_finding(uuid,bigint,int,jsonb) to $review_group" >/dev/null || exit 2
+    roles+=("$review_group"); mkrole specialist "$review_group"; mkrole alternate "$review_group"
     delegate_roundtrip() (
       set -eo pipefail
-      local bin dir key code cfg lease msg answer
+      local bin dir key code cfg msg pid
       bin=$(realpath "$LUNG_Q"); dir="$T/delegate"
       cd "$HERE/.."; source scripts/mock-serve.sh
       adm -c "revoke execute on function lung_engagement.submit(uuid) from $group; grant execute on function lung_engagement.submit_finding(uuid,uuid) to $group" >/dev/null
       adm >/dev/null <<'SQL'
         insert into lung.items(item_id,project_id,slug,title,status)
-          select md5(k)::uuid,md5('right')::uuid,k,k,'ready' from unnest(array['investigate','code']) k;
+          select md5(k)::uuid,md5('right')::uuid,k,k,'ready' from unnest(array['investigate','code','uncertain','withdrawn']) k;
         insert into lung_engagement.assignments
           select i.item_id,a.engagement_id,i.version,case when i.slug='code' then a.packet-'deliverable' else a.packet end
           from lung.items i cross join lung_engagement.assignments a
-          where i.slug in ('investigate','code') and a.item_id=md5('bound')::uuid;
+          where i.slug in ('investigate','code','uncertain','withdrawn') and a.item_id=md5('bound')::uuid;
 SQL
       key=$(adm -c "select md5('investigate')::uuid"); code=$(adm -c "select md5('code')::uuid")
       [[ $(rc as captain submit-assignment "$key") == 2 ]]
@@ -626,6 +630,7 @@ SQL
       MOCK_BODIES="$dir/wire" mock_serve '{"replies":[
         {"tool_calls":[{"name":"mcp__delegate__delegate","arguments":{}}]},"Submitted.",
         {"tool_calls":[{"name":"mcp__finding__finding","arguments":{}}]},"Pending.",
+        {"tool_calls":[{"name":"report_findings","arguments":{"findings":[{"declaration":"fixture@v1:R7","severity":"note","why":"Preview only"}]}}]},
         {"tool_calls":[{"name":"mcp__finding__finding","arguments":{}}]},"Received."]}'
       trap 'kill "$srv" 2>/dev/null || :; wait "$srv" || :' EXIT
       turn() { env -i PATH="$PATH" HOME="$dir" LUNG_HOME="$dir/home" LUNG_WORKDIR="$dir/work" \
@@ -635,18 +640,65 @@ SQL
       latest() { jq -ce '[.messages[]|select(.role=="tool")|.content|fromjson]|last' "$dir/wire/$1.json"; }
       turn 'Delegate the approved investigation.'
       msg=$(latest 2 | jq -er 'select(.status=="submitted")|.message')
-      lease=$(as a claim pool "$key" 60)
-      [[ $(jq -er .msg_id <<<"$lease") == "$msg" ]]
+      cat >"$dir/runner" <<SH
+#!/bin/sh
+set -eu
+[ -z "\${PGPASSFILE:-}\${LUNG_POOL_USER:-}\${LUNG_MCP_SERVERS:-}" ]
+echo started >> '$dir/starts'
+[ ! -e '$dir/fail' ] || exit 19
+for i in \$(seq 300); do [ ! -e '$dir/go' ] || break; sleep .05; done
+[ -e '$dir/go' ] || exit 20
+export LUNG_BASE_URL='http://127.0.0.1:$port/v1' LUNG_MODEL=mock LUNG_API_KEY=x LUNG_CALLS_PER_HOUR=1000
+exec '$PWD/.lake/build/bin/lung-agent' "\$@"
+SH
+      chmod +x "$dir/runner"
+      supervise() { env -i PATH="$PATH" HOME="$dir" LUNG_POOL_HOST="$SH" LUNG_POOL_PORT="$SP" LUNG_POOL_DB="$DB" \
+        LUNG_POOL_USER="$(rolename "$1")" PGPASSFILE="$T/pgpass" LUNG_FINDING_RUNNER="$dir/runner" \
+        timeout 60 .lake/build/bin/lung-dispatch finding "$key"; }
+      [[ $(rc supervise specialist) == 10 ]]
+      adm -c "insert into lung_engagement.launches values('$key','$(rolename specialist)'::regrole::oid,now()+interval '45 seconds',10,250,25,500)" >/dev/null
+      [[ $(rc supervise alternate) == 10 ]]
+      supervise specialist 2>"$dir/events" & pid=$!
+      for i in {1..150}; do grep -q '"event":"renewed"' "$dir/events" && break; sleep .05; done
+      grep -q '"event":"renewed"' "$dir/events"
+      [[ -s $dir/starts && $(rc supervise specialist) == 10 ]]
+      [[ $(adm -c "select count(*) from lung_engagement.attempts where msg_id=$msg and gen=1") == 1 ]]
       turn --continue "$dir/j" --message 'Any result yet?'
       latest 4 | jq -e '.status=="pending"' >/dev/null
-      answer=$(review_lease "$lease" delegated)
-      as a finish pool "$msg" 1 "$answer" >/dev/null
+      touch "$dir/go"; wait "$pid"
+      [[ $(rc supervise specialist) == 10 && $(wc -l <"$dir/starts") == 1 ]]
+      jq -e '[.tools[].function.name]==["recall","report_findings"]' "$dir/wire/5.json" >/dev/null
       turn --continue "$dir/j" --message 'What did the reviewer find?'
-      latest 6 | jq -e --arg i "$key" --argjson a "$answer" '.status=="finding" and .item==$i and .findings==$a.review.findings' >/dev/null
+      latest 7 | jq -e --arg i "$key" '.status=="finding" and .item==$i and .findings[0].why=="Preview only"' >/dev/null
       [[ $(adm -c "select count(*) from lung_engagement.submissions where item_id in ('$key','$code')") == 1 ]]
+      # The first process disappears without a report. Even administrative
+      # lease release must not turn a retry into a second launch.
+      for scenario in uncertain withdrawn; do
+        key=$(adm -c "select md5('$scenario')::uuid")
+        msg=$(raw captain -c "select lung_engagement.submit_finding('$eng','$key')")
+        adm -c "insert into lung_engagement.launches values('$key','$(rolename specialist)'::regrole::oid,now()+interval '45 seconds',10,250,25,500)" >/dev/null
+        if [[ $scenario == uncertain ]]; then
+          touch "$dir/fail"
+          [[ $(rc supervise specialist) == 3 ]]
+          as adm release pool "$msg" >/dev/null
+          [[ $(rc supervise specialist) == 10 && $(wc -l <"$dir/starts") == 2 ]]
+        else
+          rm "$dir/go" "$dir/fail"
+          supervise specialist 2>"$dir/revoked" & pid=$!
+          for i in {1..150}; do [[ $(wc -l <"$dir/starts") == 3 ]] && break; sleep .05; done
+          [[ $(wc -l <"$dir/starts") == 3 ]]
+          adm -c "update lung.principals set status='suspended' where principal_id=md5('actor')::uuid" >/dev/null
+          local exit_code=0; wait "$pid" || exit_code=$?
+          [[ $exit_code == 3 ]] && grep -q '"event":"renewRefused"' "$dir/revoked" || exit 1
+        fi
+        [[ $(adm -c "select count(*) from lung.outcome where q='pool' and msg_id=$msg") == 0 ]]
+      done
+      [[ ! -e $dir/wire/8.json ]]
     )
     delegate_roundtrip
-    chk 'L30 chat submits one approved investigation, continues during lease, reads the typed finding' "$?" 0
+    chk 'L30 chat delegates; one authorized supervisor starts, renews and finishes a reviewer; chat retrieves the finding' "$?" 0
+  else
+    echo 'SKIP L30 (needs disposable container, native queue, agent and dispatcher)'; skip=$((skip+1))
   fi
 fi
 echo "conformance: $ok passed, $bad failed, $skip skipped ($(basename "$LUNG_Q"))"
