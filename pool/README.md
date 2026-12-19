@@ -18,6 +18,18 @@ Use `READ COMMITTED`. The function locks scope metadata against edits, takes bou
 
 This boundary governs queue leases, not all worker starts. It does not reserve cloud instances, provider calls, memory or money. L25 in `conformance.sh` exercises the database boundary; the Lean dispatcher checks preserve held file keys and landed dependencies when deferring a refused item.
 
+## Preauthorized engagement submissions (0061)
+
+`lung-queue submit-assignment ITEM_UUID` submits an already approved packet to the **existing** `pool`. The caller supplies only the item UUID. A positive message ID is an enqueue receipt, not a claim, model allowance, completed finding or publication grant. Exit 10 means no authorized receipt; 2 is usage/database refusal; 3 means unreachable. After an uncertain reply, retry the same identifier, never mint another. A lost authority or changed item can prevent even receipt recovery; reconcile under supervisor authority.
+
+[Migration 0061](migrations/0061_engagement_submission.json) creates an owner-managed registry, not a second queue. No producer is enrolled by default. Before any rollout:
+
+1. Rehearse on a disposable database with the 0060 queue definition, project and plan tables, canonical scopes and principals. Check for existing items using reserved `engagement_id` or `funding_scope` fields and reconcile outstanding work before binding item IDs. Do not roll back with enrolled engagements.
+2. Use a **dedicated** database login per trust boundary. Authorize only schema usage on `lung_engagement` and execution of `lung_engagement.submit(uuid)`. Never include ordinary send, host, admin or table privileges. A shared gateway login is not a user identity. A trusted supervisor, not a model, provisions the login-to-principal binding, tenant, project, pre-existing reply inbox, expiry, exact item version and reviewed work packet. The packet must satisfy normal pool and task-acceptance requirements. Never expose a pool login to a specialist.
+3. The project scope is the funding attribution, not permission to spend. Submission and claim require active records, direct operator-or-higher membership in that tenant and project, and matching `ready` or `queued` work. Keep the item version stable through claim. Authority loss leaves the message pending; reconcile rather than silently downgrading it. Suspension does not stop already-running processes.
+
+The authoritative link is the private submission record for that pool message, not claims in JSON. Unrelated producers remain on their existing interface. This does not authenticate arbitrary legacy jobs or deliver conversation-private results. L26 in `conformance.sh` tests the enrollment boundary with disposable roles only.
+
 ## Independent task acceptance
 
 **Migration B: approve one existing project cohort, not a permanent default.** Drain the queue and reconcile outstanding publications. Apply migrations 0056–0058 before replacing workers. Keep legacy workers stopped during cutover. Register designated tasks with `required` bindings first. Inventory ordinary items, excluding replacements, handoffs and rescoped work that must inherit a requirement. A trusted owner approves the frozen list of existing item UUIDs as one versioned project policy. Never derive the list from worker prompts or silently enroll every unbound task at dispatch time.

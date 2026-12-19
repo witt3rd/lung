@@ -407,6 +407,68 @@ SQL
   chk 'L25 conflicting project identity refused' "$(rc as c claim pool mismatch 60)" 10
   as door send pool unknown '{"project":"unregistered"}' >/dev/null || exit 2
   chk 'L25 unresolved project cannot claim against an empty chain' "$(rc as c claim pool unknown 60)" 10
+
+  # L26: dedicated producer logins can request an issued assignment only. The
+  # owner provisions the binding; neither producer has ordinary send rights.
+  AU=${OWN:-$AU} adm -f "$HERE/sql/projects.sql" >/dev/null || exit 2
+  jq -er '.operations[].sql.up' "$HERE"/migrations/{0015_auth_principals,0061_engagement_submission}.json |
+    AU=${OWN:-$AU} adm -f - >/dev/null || exit 2
+  group=lg_eng_$TAG
+  adm -c "create role $group nologin; grant usage on schema lung_engagement to $group; grant execute on function lung_engagement.submit(uuid) to $group" >/dev/null || exit 2
+  roles+=("$group"); mkrole captain "$group"; mkrole peer "$group"
+  adm -v captain="$(rolename captain)" >/dev/null <<'SQL' || exit 2
+    insert into lung.projects(project_id,slug,name,problem_statement) values(md5('right')::uuid,'right','test','fixture');
+    insert into lung.principals(principal_id,tenant_id,kind,status,display_name)
+      values(md5('actor')::uuid,md5('tenant')::uuid,'agent','active','fixture');
+    insert into lung.scope_memberships(tenant_id,principal_id,scope_id,role)
+      values(md5('tenant')::uuid,md5('actor')::uuid,md5('right')::uuid,'operator');
+    insert into lung_engagement.engagements values(md5('eng')::uuid,:'captain'::regrole::oid,md5('tenant')::uuid,
+      md5('actor')::uuid,md5('right')::uuid,'reader',now()+interval '1 hour');
+    insert into lung.items(item_id,project_id,slug,title,status)
+      select md5(k)::uuid,md5('right')::uuid,k,k,'ready' from unnest(array['bound','stale','collision']) k;
+    insert into lung_engagement.assignments select item_id,md5('eng')::uuid,version,
+      '{"intent":"check","done_when":"checked","deps":[],"keys":[],"class":"impl","needs":[],"retries":1,"priority":1}'::jsonb
+      from lung.items where project_id=md5('right')::uuid;
+SQL
+  submit() {
+    if [[ ${LUNG_Q##*/} == lung-queue ]]; then as "$1" submit-assignment "$2"; else
+      raw "$1" -v item="$2" -f - <<<"select lung_engagement.submit(:'item'::uuid);"
+    fi
+  }
+  item=$(adm -c "select md5('bound')::uuid")
+  if [[ ${LUNG_Q##*/} == lung-queue ]]; then
+    chk 'L26 native command refuses extra scope arguments' "$(rc as captain submit-assignment "$item" other)" 2
+    chk 'L26 unrelated producer gets a typed refusal' "$(rc as peer submit-assignment "$item")" 10
+  fi
+  chk 'L26 unrelated producer gets no receipt' "$(submit peer "$item")" ''
+  chk 'L26 restricted producer has no arbitrary pool send' "$(rc as captain send pool extra '{}')" 2
+  submit captain "$item" >"$T/sub1" & one=$!
+  submit captain "$item" >"$T/sub2" & two=$!
+  wait "$one" && wait "$two" || exit 2
+  sub=$(<"$T/sub1")
+  [[ $sub =~ ^[0-9]+$ ]] || exit 2
+  chk 'L26 concurrent submissions converge on one receipt' "$(<"$T/sub2")" "$sub"
+  chk 'L26 peer cannot recover another producer receipt' "$(submit peer "$item")" ''
+  chk 'L26 replay returns original receipt' "$(submit captain "$item")" "$sub"
+  chk 'L26 scope and sender are authoritative' "$(adm -c "select count(*) from lung_engagement.submissions where msg_id=$sub and sender='$(rolename captain)' and envelope->>'funding_scope'='$rid' and envelope->>'reply_to'='reader'")" 1
+  adm -c "update pgmq.q_pool set message=message || '{\"intent\":\"different\"}'::jsonb where msg_id=$sub" >/dev/null || exit 2
+  chk 'L26 substituted packet cannot be claimed' "$(rc as b claim pool "$item" 60)" 10
+  adm -c "update pgmq.q_pool set message=(select envelope from lung_engagement.submissions where msg_id=$sub) where msg_id=$sub" >/dev/null || exit 2
+  adm -c "update lung.scope_memberships set role='viewer' where principal_id=md5('actor')::uuid" >/dev/null || exit 2
+  chk 'L26 withdrawn authority prevents claim' "$(rc as b claim pool "$item" 60)" 10
+  adm -c "update lung.scope_memberships set role='operator' where principal_id=md5('actor')::uuid" >/dev/null || exit 2
+  chk 'L26 first authorized delivery retains its generation' "$(as b claim pool "$item" 60 | jq -r .gen)" 1
+  stale=$(adm -c "select md5('stale')::uuid")
+  adm -c "update lung.items set version=version+1 where item_id='$stale'" >/dev/null || exit 2
+  chk 'L26 changed work version gets no receipt' "$(submit captain "$stale")" ''
+  collision=$(adm -c "select md5('collision')::uuid")
+  as door send pool "$collision" '{}' >/dev/null || exit 2
+  chk 'L26 conflicting send cannot be mistaken for an engagement receipt' "$(submit captain "$collision")" ''
+  chk 'L26 reserved item cannot be claimed without receipt' "$(rc as c claim pool "$collision" 60)" 10
+  as door send pool unbound '{"engagement_id":"unissued"}' >/dev/null || exit 2
+  chk 'L26 unbound engagement not accepted as ordinary work' "$(rc as c claim pool unbound 60)" 10
+  as door send pool ordinary '{}' >/dev/null || exit 2
+  chk 'L26 unrelated ordinary work still claimable' "$(rc as c claim pool ordinary 60)" 0
 fi
 echo "conformance: $ok passed, $bad failed, $skip skipped ($(basename "$LUNG_Q"))" 
 [ "$bad" = 0 ] && [ "$ok" -gt 0 ]

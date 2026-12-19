@@ -435,6 +435,11 @@ def handlers (c : Conn) : LungSpec.QueueCli.Handlers (IO UInt32) where
   projectInit p := (LungSpec.ProjectInit.runProjectInit (projectInitPorts c) p).map Nat.toUInt32
   doctor asJson := (LungSpec.Doctor.runDoctor (doctorPorts c) asJson).map Nat.toUInt32
   ping := do report (← ping c) fun s => do IO.println s; pure 0
+  submitAssignment id := do
+    let (sql, vars) := LungSpec.QueueCli.assignmentQuery id
+    report (reading (← run c sql vars) LungSpec.QueueCli.readMsg) fun msg => do
+      if let some n := msg then IO.println n
+      pure (LungSpec.QueueCli.exitOfOpt msg).toUInt32
 
 def cli (c : Conn) (args : List String) : IO UInt32 :=
   match LungSpec.QueueCli.parse args with
