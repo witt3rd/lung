@@ -478,26 +478,26 @@ vanishes only if that text is deleted, and then its entry covers nothing and fai
 ### T56. SSE framing and dispatch progress
 - **What:** The pinned stream reader and its native export header. The agent uses the Lean API, not the standalone C ABI.
 - **Enters:** `VbmLlm.splitEvents` and `LungSpec.HttpProgress.observe` use the reference and array machines respectively. The array scanner uses T13-style native SIMD operations covered by the SIMD entry above.
-- **Assumes:** CPU dispatch and native byte search agree with their models; decoded HTTP chunks preserve the original body bytes. Parser proofs do not establish provider completion.
+- **Assumes:** `docs/trust-boundary.md`: CPU dispatch and native byte search agree with their models; decoded HTTP chunks preserve the original body bytes. Parser proofs do not establish provider completion.
 - **Test:** `scripts/test_openresponses.sh`, `scripts/test_provider_stall.sh`, `scripts/test_stream.sh` and `Lung.SubstrateCheck` exercise fragmentation, silent peers, and dispatch.
 - **Owner:** Lung transport maintainers.
-- **Plan:** Keep the signed dependency and exercise these boundaries on upgrades.
+- **Plan:** accept because the reader is pinned and both paths have executable conformance checks; repeat them on upgrades.
 - **Covers:** `pin:vbm-sse` `dep:vbm-sse/include/vbm_sse.h`
 
 ### T57. Shared freestanding runtime
 - **What:** The pinned single-threaded C23 runtime and native/WASM extraction tools, not the hosted agent allocator.
 - **Enters:** Freestanding builds of the JSON and SSE dependencies.
-- **Assumes:** The allocator, object layout and initialization match the pinned Lean toolchain; no unsupported operation is reached.
-- **Test:** The upstream runtime smoke, native and WASM suites exercise the exported closures. `land-pin verify` checks the source identity here, not runtime semantics.
+- **Assumes:** `vendor/vbm-rt/README.md`: The allocator, object layout and initialization match the pinned Lean toolchain; no unsupported operation is reached.
+- **Test:** `vendor/vbm-rt/tests/test_rt.sh` and the upstream runtime smoke, native and WASM suites exercise the exported closures. `land-pin verify` checks the source identity here, not runtime semantics.
 - **Owner:** VBM runtime maintainers.
-- **Plan:** Require closure and initialization checks for each new extraction root.
+- **Plan:** verify closure and initialization checks for each new extraction root.
 - **Covers:** `pin:vbm-rt`
 
 ### T58. URI parsing fixture
 - **What:** `example.org` is a reserved example domain used as input data only.
 - **Enters:** `LungSpec.HttpEndpoint` compile-time examples.
-- **Assumes:** No DNS, network service or third-party availability is required.
-- **Test:** The parser examples check default HTTPS port and refusal of user information without opening a socket.
+- **Assumes:** `spec/LungSpec/HttpEndpoint.lean`: No DNS, network service or third-party availability is required.
+- **Test:** `spec/LungSpec/HttpEndpoint.lean`: The parser examples check default HTTPS port and refusal of user information without opening a socket.
 - **Owner:** Lung transport maintainers.
-- **Plan:** Keep the fixture offline.
+- **Plan:** accept because the fixture is parsed locally and never resolved.
 - **Covers:** `host:example.org`
