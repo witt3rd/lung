@@ -834,6 +834,27 @@ export LUNG_CALLS_PER_HOUR=1000 LUNG_WINDOW=32768
 exec '$PWD/.lake/build/bin/lung-agent' "\$@"
 SH
       chmod +x "$T/project-runner"
+      # Build one approved source packet from a local, deliberately dirty
+      # repository. No fixture content is taken from this checkout.
+      local repo="$T/source" dispatch="$PWD/.lake/build/bin/lung-dispatch" rev fragment
+      git init -q "$repo"
+      mkdir "$repo/src"
+      printf 'line one\nline two: λ\n' >"$repo/src/a file"
+      printf 'not selected' >"$repo/src/other"
+      ln -s other "$repo/src/link"
+      printf '\377' >"$repo/binary"
+      git -C "$repo" add .
+      git -C "$repo" -c user.name=fixture -c user.email=fixture@example.invalid -c commit.gpgSign=false commit -qm fixture
+      rev=$(git -C "$repo" rev-parse HEAD)
+      printf 'uncommitted replacement' >"$repo/src/a file"
+      prepare() (cd "$repo"; "$dispatch" finding-source "$@" <<<'Investigate the fixture.')
+      for bad in src src/link 'src/*' ../outside missing binary; do
+        [[ $(rc prepare "$rev" 'src/a file' "$bad") == 2 ]]
+      done
+      [[ $(rc prepare HEAD 'src/a file') == 2 ]]
+      fragment=$(prepare "$rev" 'src/a file')
+      jq -e --arg rev "$rev" --arg blob "$(git -C "$repo" rev-parse "$rev:src/a file")" '
+        .revision==$rev and (.intent|fromjson|.sources)==[{path:"src/a file",blob:$blob,text:"line one\nline two: λ\n"}]' <<<"$fragment" >/dev/null
       for p in right sibling; do
         spec='{"cost":0.001,"replies":[{"tool_calls":[{"name":"report_findings","arguments":{"findings":[{"declaration":"fixture@v1:R7","severity":"note","why":"Approved fixture"}]}}]}]}'
         MOCK_BODIES="$T/$p-wire" MOCK_REQUIRE_KEY="synthetic-$p" mock_serve "$spec"
@@ -842,7 +863,12 @@ SH
         if [[ $p == right ]]; then actor=captain; supervisor=specialist; cfg=eng; else actor=peer; supervisor=alternate; cfg=second; fi
         id=$(adm -c "select md5('route-$p')::uuid")
         adm -c "insert into lung.items(item_id,project_id,slug,title,status) values('$id',md5('$p')::uuid,'route-$p','fixture','ready');
-          insert into lung_engagement.assignments select '$id',md5('$cfg')::uuid,1,packet from lung_engagement.assignments where item_id=md5('bound')::uuid" >/dev/null
+          " >/dev/null
+        adm -v fragment="$fragment" -v id="$id" -v cfg="$cfg" -v project="$p" >/dev/null <<'SQL'
+          insert into lung_engagement.assignments select :'id'::uuid,md5(:'cfg')::uuid,1,
+            packet || case when :'project'='right' then :'fragment'::jsonb else '{}'::jsonb end
+            from lung_engagement.assignments where item_id=md5('bound')::uuid;
+SQL
         raw "$actor" -c "select lung_engagement.submit_finding(md5('$cfg')::uuid,'$id')" >/dev/null
         adm -c "insert into lung_engagement.launches values('$id','$(rolename "$supervisor")'::regrole::oid,now()+interval '1 minute',10,250,25,500);
           insert into lung_engagement.funding values('$id','shared',1000000000000,'$(rolename meter)'::regrole::oid)" >/dev/null
@@ -853,6 +879,8 @@ SH
       local failures=0
       for pid in "${jobs[@]}"; do wait "$pid" || failures=$((failures+1)); done
       [[ $failures == 0 ]] || exit 1
+      jq -e --argjson expected "$fragment" 'any(.. | strings; (try fromjson catch null)==$expected)' "$T/right-wire/1.json" >/dev/null
+      jq -e --arg rev "$rev" 'tostring|contains($rev)|not' "$T/sibling-wire/1.json" >/dev/null
       for p in right sibling; do
         jq -e --arg m "mock-$p" '.model==$m and (tostring|contains("synthetic-")|not)' "$T/$p-wire/1.json" >/dev/null
         [[ ! -e $T/$p-wire/2.json ]]

@@ -116,6 +116,19 @@ For an isolated rehearsal, add this second entry beside the `finding-port` entry
 
 `mcp__reviewer__delegate` returns a submission receipt, not a completed investigation. Reconcile uncertain delivery with the same binding; never mint a replacement as a retry. `mcp__assignment__finding` can read `pending` while the work is leased and later read the reported evidence. Replaying a finding uses only the reader. L30 exercises this sequence with the native supervisor and scripted models. No worker is launched by this port. Do not enroll live sessions without a separately authorized report supervisor and resource controls; ordinary code workers are not that supervisor.
 
+### Prepare selected source for a finding
+
+From a trusted local repository, the supervisor can prepare a **draft**, without a database connection, checkout, grant, worker or model call:
+
+```sh
+printf '%s\n' 'Trace the selected launch path. Cite file and line numbers.' |
+  lung-dispatch finding-source "$approved_commit" src/entry.lean src/launch.lean
+```
+
+Use a full lowercase commit ID and literal, repository-relative paths. Git must support `--no-lazy-fetch`. The command reads regular UTF-8 text blobs from that commit, not the index or working tree. It rejects moving refs, directories, links, malformed UTF-8 and NUL-containing files. Exit 0 emits one JSON object with `revision` and `intent`; the latter is a JSON string containing the question, instructions and selected paths, blob IDs and complete texts. Exit 2 means no usable packet; 3 means an I/O failure. Check success before using output.
+
+The **trusted supervisor** chooses the repository, commit and disclosure scope. Only select public material approved for every queue, archive, journal and model recipient. Do not log this output or put it on a command line. Review the whole draft before incorporating both fields together into a 0061 assignment. The command does not inspect for secrets or attest later edits. It grants no workspace access or execution rights. A manually supplied packet can still misstate its origin. Check reported citations against the original blobs.
+
 ### Supervise one finding (0065)
 
 `lung-dispatch finding ITEM_UUID` is a one-shot supervisor for supplied evidence, not a queue poller, code worker or publication route. It consumes a separately issued [launch grant](migrations/0065_finding_launch.json) for a submitted item. Only assignments with empty `deps`, `keys` and `needs` are eligible. The owner binds a dedicated login OID, expiry, lease seconds, heartbeat, poll and termination grace in milliseconds. Grant the login schema usage and only `lung_engagement.take_finding(uuid)` and `lung_engagement.progress_finding(uuid,bigint,int,jsonb)`. Do not give these rights to the Captain or the model. Use the database environment pointer, not a project checkout.
