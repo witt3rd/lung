@@ -795,7 +795,7 @@ def docHydrationSay (phase : String) : Except MemoryWire.Reason (List MemoryWire
   | .error r => s!"[memory] {phase}: not consulted: {r.say}"
 
 /-- Hydrate a list of doc paths (`static_docs` or `dynamic_docs`) over effects, returning `some (.memoryReply key h n, none)`
-    when at least one document survives ZDR and scope checks, or `none` when nothing is due / no docs found / unavailable. -/
+    for admitted documents or a dynamic refresh notice. Nothing due performs no effects. -/
 def hydrateDocsBlock {m : Type → Type} [Monad m]
     (connect : Settings → m (String → m (Except String String)))
     (store : String → m Payload)
@@ -819,14 +819,10 @@ def hydrateDocsBlock {m : Type → Type} [Monad m]
       | .error e => pure ⟨.unavailable (MemoryRun.reasonOfError e), .unattested, none⟩
     let res := settleDocGets x.config.zdr x.config.banks reps
     say' (docHydrationSay phase res)
-    match res with
-    | .error r =>
-      note (docUnavailableRec phase r)
-      pure none
-    | .ok ds =>
-      match renderHydratedDocs cap ds with
-      | none => pure none
-      | some txt => pure (front key (← store txt))
+    if let .error r := res then note (docUnavailableRec phase r)
+    match hydrationContext phase cap reqs res with
+    | none => pure none
+    | some txt => pure (front key (← store txt))
 
 /-- **Nothing due, nothing performed** for `hydrateDocsBlock`: when `dueDocs = none`, no effect runs. -/
 theorem hydrateDocsBlock_off {m : Type → Type} [Monad m]

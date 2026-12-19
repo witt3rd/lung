@@ -397,6 +397,29 @@ assert not any("STATUS_V1" in c for c in tail3), tail3
 assert m4[:len(m3)] == m3 and not any("STATUS_V2" in c for c in tail4), tail4
 PY
 
+# Z6: keep the same journal, but refresh against changed provider snapshots.
+# Neither absence nor an outage is proof of retraction. Preserve the old prefix.
+for snapshot in missing outage; do
+  case $snapshot in
+    missing) state='"docs":[{"bank":"b1","path":"OTHER.md","content":"CURRENT_OTHER","version":1,"updated_at":"today"}]';;
+    outage) state='"mode":"garbage"';;
+  esac
+  docmock '{"replies":[{"tool_calls":[{"name":"finish","arguments":{"outcome":"done"}}]}],"memory":{"token":"mt",'"$state"'}}'
+  wenv run-z5 "$(dprofile "$port" false '["AGENTS.md"]' '["STATUS.md","OTHER.md"]')" LUNG_WORKDIR="$T/docwork" LUNG_JOURNAL="$T/jz5" timeout 60 .lake/build/bin/lung-agent --session --continue "$T/jz5" --message "Check $snapshot." > "$T/out2" 2>&1 || fail "Z6: $snapshot continuation failed"
+  python3 - "$T/bo/1.json" "$snapshot" <<'PY' && ran_case || fail "Z6: $snapshot refresh status not visible before decision"
+import json, sys
+users = [m['content'] for m in json.load(open(sys.argv[1]))['messages'] if m['role'] == 'user']
+missing = sys.argv[2] == 'missing'
+status = 'not found' if missing else 'unavailable'
+idx = next(i for i,c in enumerate(users) if 'Dynamic document refresh: ' + status in c)
+assert any('STATUS_V2' in c for c in users[:idx])
+assert 'STATUS.md' in users[idx] and 'historical, not current evidence' in users[idx]
+assert ('CURRENT_OTHER' in users[idx]) == missing
+assert not any('STATUS_V2' in c for c in users[idx:])
+assert users[-1] == 'Check ' + sys.argv[2] + '.'
+PY
+done
+
 # Same tool intent, opposite recipient states: stop before dispatch or
 # after append but before tool_done. Recovery must settle without replaying either.
 docmock '{"replies":[{"tool_calls":[{"name":"python","arguments":{"code":"import time; open(\"effect\",\"a\").write(\"x\"); time.sleep(15)"}}]}]}'
