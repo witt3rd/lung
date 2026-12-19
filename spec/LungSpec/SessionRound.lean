@@ -956,9 +956,24 @@ def WakeState.canWake (s : WakeState) : Bool :=
 def WakeState.wake (s : WakeState) : WakeState :=
   if s.canWake then ⟨{ s.turn with agent := { s.turn.agent with phase := .idle } }, false⟩ else s
 
+/-- A new user chat turn, not a retry. Persist the boundary rather than retroactively
+    changing which earlier events were accepted. The profile comes from the journal. -/
+def chatBudgetRecord : Entry := .record "session.chatBudget" "{}"
+
+def WakeState.atChatBoundary (s : WakeState) : Bool :=
+  let t := s.turn
+  t.held.isNone && !t.agent.cancelled &&
+    (decide (t.agent.phase = .done) || (decide (t.agent.phase = .failed) && !t.agent.canCall))
+
+def WakeState.newChatRound (s : WakeState) (p : Profile) : WakeState :=
+  if s.atChatBoundary then
+    ⟨{ s.turn with agent := { s.turn.agent with phase := .idle, budget := p.limits.budget, grace := true } }, false⟩
+  else s
+
 /-- Only an explicit durable wake changes replay. Old rejected deliveries stay rejected. -/
 def wakeStep (p : Profile) (s : WakeState) : Entry → WakeState
   | .record "session.resumeInterrupted" "{}" => s.wake
+  | .record "session.chatBudget" "{}" => s.newChatRound p
   | .ev e _ =>
     let t := resume s.turn
     let u := (hostTurn p t e).1
@@ -974,6 +989,39 @@ def replayEntries (p : Profile) (log : List Entry) : WakeState :=
 def continuation (p : Profile) (log : List Entry) : Turn × Option Entry :=
   let s := replayEntries p log
   (resume s.wake.turn, if s.canWake then some wakeRecord else none)
+
+/-- Never renew on recovery, ordinary task continuations, or dollar accounting.
+    A legacy failed turn must have a recorded budget outcome, not a different failure. -/
+def continueWithBudget (p : Profile) (log : List Entry) (chat money : Bool) : Turn × Option Entry :=
+  let s := replayEntries p log
+  let eligible := chat && !money && s.atChatBoundary &&
+    (decide (s.turn.agent.phase = .done) ||
+      match roundOutcomeOf log with | some (.blocked .budget _ _) => true | _ => false)
+  if eligible then ((s.newChatRound p).turn, some chatBudgetRecord)
+  else (resume s.wake.turn, if s.canWake then some wakeRecord else none)
+
+theorem task_budget_unchanged (p : Profile) (log : List Entry) (money : Bool) :
+    continueWithBudget p log false money = continuation p log := by
+  simp [continueWithBudget, continuation]
+
+theorem money_budget_unchanged (p : Profile) (log : List Entry) (chat : Bool) :
+    continueWithBudget p log chat true = continuation p log := by
+  simp [continueWithBudget, continuation]
+
+theorem replay_chat_budget (p : Profile) (log : List Entry) :
+    replayEntries p (log ++ [chatBudgetRecord]) = (replayEntries p log).newChatRound p := by
+  rw [replayEntries, List.foldl_append]; rfl
+
+theorem chat_context_preserved (s : WakeState) (p : Profile) :
+    (s.newChatRound p).turn.agent.ctx = s.turn.agent.ctx ∧
+    (s.newChatRound p).turn.agent.epoch = s.turn.agent.epoch := by
+  unfold WakeState.newChatRound
+  split <;> exact ⟨rfl, rfl⟩
+
+private def exhaustedChat : WakeState :=
+  ⟨{ witnessTurn with agent := { witnessTurn.agent with phase := .failed, budget := 0, grace := false } }, false⟩
+example : (exhaustedChat.newChatRound Session.witnessProfile).turn.agent.budget = 1000 ∧
+    (exhaustedChat.newChatRound Session.witnessProfile).turn.agent.phase = .idle := by decide +kernel
 
 /-- The new continuation and all subsequent replays agree at the durable boundary. -/
 theorem replay_wake (p : Profile) (log : List Entry) :
