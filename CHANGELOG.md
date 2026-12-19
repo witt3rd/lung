@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.2.0
+
+- Build with Lean 4.37.0 and the toolchain's OpenSSL 4.1. Generate the HTTP exchange loop from Lean and use `Std.Http` for endpoints, requests, framing and response headers. The full agent remains a hosted Linux executable, not a freestanding image.
+- Use the shared SSE reader for provider and MCP streams. OpenResponses requires a dispatched terminal event before exposing streamed tool calls. Select it with `LUNG_API_STYLE=responses` or a `/responses` endpoint. Ordinary chat completions remain available.
+- Replay multi-round journals during recovery and preserve interrupted-session wakes. Check external effects at the recipient before retrying interrupted work.
+- Compatibility: endpoints must round-trip through the URI parser, without userinfo or fragments. `httpRequestWithHeaders` now returns typed headers. SSE progress follows dispatched events, not arbitrary wire bytes.
+
 ## 0.1.0
 
 Initial lung framework release surface (`0.1.0`, pre-1.0 SemVer).
