@@ -7,6 +7,7 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <unistd.h>
 #include <lean/lean.h>
 extern void *__real_lean_alloc_small_object_core(unsigned);
 extern void *__real_mi_malloc(size_t);
@@ -54,4 +55,10 @@ __attribute__((destructor)) static void fgate_dump(void) {
   fprintf(f, "allocs=%llu bytes=%llu live=%llu\n", (unsigned long long)atomic_load(&n_alloc), (unsigned long long)atomic_load(&b_alloc),
           (unsigned long long)(atomic_load(&b_alloc) - atomic_load(&b_free)));
   fclose(f);
+}
+
+/* The instrumented agent bypasses exit handlers. Emit its counters explicitly. */
+void __wrap__Exit(int code) {
+  fgate_dump();
+  _exit(code);
 }

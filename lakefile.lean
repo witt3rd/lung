@@ -51,7 +51,8 @@ def substrateObj (name : String) : FetchM (Job FilePath) := do
   buildO (pkg.buildDir / "substrate" / s!"{name}.o") src #["-I", (← getLeanIncludeDir).toString, "-I", (pkg.dir / "substrate" / "openssl-4.1").toString]
     #["-std=c2x", "-O2", "-fPIC", "-Wall", "-Wextra", "-Werror"] "cc"
 
-target httpO pkg : FilePath := substrateObj "http"
+target httpO : FilePath := substrateObj "http"
+target agentExitO : FilePath := substrateObj "agent_exit"
 
 extern_lib liblungsubstrate pkg := do
   let a ← httpO.fetch
@@ -66,9 +67,10 @@ lean_exe skeleton where
 lean_exe «lung-agent» where
   root := `Lung.CoreMain
   srcDir := "impl"
+  moreLinkObjs := #[agentExitO]
   -- `-no-pie`: a PIE pays one copy-on-write page fault (and one private 4 kB page per agent) for every page of relocated pointers (.data.rel.ro: 2.6 MB, ~690 of the ~2,020
   -- startup faults, scripts/fgate.sh m5); a fixed-address image has none. Nothing here relies on the image's ASLR: tools run in the jail (docs/trust-boundary.md).
-  moreLinkArgs := #["-lssl", "-lcrypto", "-no-pie", "-s"]
+  moreLinkArgs := #["-lssl", "-lcrypto", "-no-pie", "-s", "-Wl,--wrap=main"]
 
 /-- The orchestrated worker: one claimed task driven by the orchestrator's machine (decision 0041, group 1). Not test code, not the agent. -/
 lean_exe «lung-orchestrate» where

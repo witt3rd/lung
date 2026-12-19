@@ -501,3 +501,12 @@ vanishes only if that text is deleted, and then its entry covers nothing and fai
 - **Owner:** Lung transport maintainers.
 - **Plan:** accept because the fixture is parsed locally and never resolved.
 - **Covers:** `host:example.org`
+
+### T59. Agent process shutdown
+- **What:** `substrate/agent_exit.c` wraps only the generated agent main at link time.
+- **Enters:** `lakefile.lean`, `lung-agent` target.
+- **Assumes:** `docs/trust-boundary.md`: the generated main finishes application cleanup and task finalization before returning. No required effect depends on an exit handler.
+- **Test:** `scripts/test_cli.sh` checks output and exit status; `scripts/test_session.sh` reopens the signed journal after exit.
+- **Owner:** Lung runtime maintainers.
+- **Plan:** replace when the hosted runtime joins libuv activity before process-global signal teardown.
+- **Covers:** `file:substrate/agent_exit.c`

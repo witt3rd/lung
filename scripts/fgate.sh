@@ -68,7 +68,7 @@ done
 
 # m4: the driver, with the counting shim relinked into a scratch copy of lung-agent (test-only; never shipped)
 wrap=-Wl,--wrap=lean_alloc_small_object_core,--wrap=mi_malloc,--wrap=mi_free
-leanc -o "$T/agent-cnt" @"$agent.rsp" .lake/build/scripts/fgate-shim.o "$wrap" || die "could not relink lung-agent with the counting shim"
+leanc -o "$T/agent-cnt" @"$agent.rsp" .lake/build/scripts/fgate-shim.o "$wrap" -Wl,--wrap=_Exit || die "could not relink lung-agent with the counting shim"
 source scripts/mock-serve.sh
 run_turns() {   # K -> allocation count of a run of K `recall` turns and a final reply (the mock model scripts it)
   local k=$1 rep='[' i

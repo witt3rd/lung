@@ -75,6 +75,10 @@ What is **not** covered: `journal.c` is not verified. Memory safety of its ~60 l
 replace them). RefinedC/VST were investigated for it and are not installed here (see the PR report); the useful proof (the write loop covers exactly `n` bytes, every
 error path closes the descriptor) is small, but the durability claim itself (A1, A10) rests on the kernel and cannot be proved from the C.
 
+### Agent shutdown
+
+Only `lung-agent` wraps the compiler-generated `main`. After it returns (including Lean task-manager finalization), flush stdout and stderr and terminate with the returned status via `_Exit`. This avoids racing libuv signal teardown in process-global destructors. It does not join libuv itself. Journal writes, heartbeat shutdown and any required cleanup must finish explicitly before return; no `atexit` handler is a durability mechanism. The footprint-only relink flushes its counters separately.
+
 ### `substrate/http.c` and OpenSSL
 
 **Generated, hosted, not freestanding.** At `d40a6fef`, Lean 4.37 generates the exchange loop in `LungSpec.HttpExchange`; the hosted executable still uses runtime allocation, closures, clocks and IO. A diagnostic link rooted at `lp_lung_LungSpec_HttpExchange_drive___redArg` used generated C23 with `-ffreestanding -nostdlibinc -ffunction-sections -fdata-sections` and the `vbm-rt` headers from VBM `01c4760`. Do not mix the prebuilt mimalloc-enabled `Std` archive with this allocator. Recompiling H1 and 47 additional Init/Std modules from source removed the `lean_alloc_small_object_core` dependency but left 43 unresolved symbols after section GC, including `lean_apply_*`, strings, big integers, IP conversion and `lean_io_mono_ms_now`. Overlapping Init definitions in the scratch shim were weak for diagnosis only. This was not an executable or an initialization-closure test.
