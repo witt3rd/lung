@@ -1,5 +1,6 @@
 module
 public import LungSpec.HttpFlow
+public import LungSpec.HttpControl
 public import LungSpec.HttpDecode
 public import LungSpec.HttpEndpoint
 namespace LungSpec.HttpExchange
@@ -28,9 +29,11 @@ theorem activity (previous now : Nat) : renew previous now true = now := rfl
   let mut event := none
   for _ in [:budget + 1] do
     let chunk ← io.read h (last + timeout).toUInt64
-    if chunk.isEmpty then return state
-    received := received + chunk.size
-    if received > budget then break
+    -- Remaining space is bounded by budget; a native ByteArray fits the host word.
+    match HttpControl.classify (budget - received).toUInt64 chunk.size.toUInt64 with
+    | .finish => return state
+    | .reject => break
+    | .feed => received := received + chunk.size
     let some (next, progress) := HttpFlow.advance state chunk
       | throw (IO.userError "lung:output:-1:malformed HTTP response")
     state := next
