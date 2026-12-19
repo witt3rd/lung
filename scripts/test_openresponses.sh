@@ -151,4 +151,5 @@ for r in rows:
         assert t["type"] == "function" and "name" in t and "function" not in t, t
 PY
 ran_case
+ran_done test_openresponses
 echo "openresponses: streaming SSE (no [DONE], extension event ignored, function_call), direct /v1/responses URL, and flattened tool schema: ok"
