@@ -749,6 +749,38 @@ def renderHydratedDocs (cap : Nat) (ds : List MemoryWire.DocRecord) : Option Str
 
 theorem renderHydratedDocs_empty (cap : Nat) : renderHydratedDocs cap [] = none := rfl
 
+/-- A missing read is not a retraction. Report only requested identifiers, never
+    content or error text supplied by an unavailable or out-of-scope provider. -/
+def refreshNotice (reqs : List MemoryWire.DocRequest) (status : String) : String :=
+  let ids := (Json.arr (reqs.map MemoryWire.DocRequest.toJson).toArray).compress
+  String.ofList (MemoryWire.joinLines (MemoryWire.openLine ::
+    (MemoryWire.quote s!"Dynamic document refresh: {status}. Earlier copies are historical, not current evidence. Requests: {ids}" ++ [MemoryWire.closeLine])))
+
+/-- Preserve static and complete hydration. A partial refresh names the missing
+    requests before the surviving documents. A failed batch refreshes nothing. -/
+def hydrationContext (phase : String) (cap : Nat) (reqs : List MemoryWire.DocRequest)
+    (res : Except MemoryWire.Reason (List MemoryWire.DocRecord)) : Option String :=
+  match res with
+  | .error _ => if phase = dynamicDocsKey then
+      some (MemoryPlan.door cap (refreshNotice reqs "unavailable")) else none
+  | .ok ds =>
+    let missing := reqs.filter fun
+      | .docGet b p _ => !ds.any fun d => d.bank == b && d.path == p
+      | _ => false
+    if phase = dynamicDocsKey ∧ !missing.isEmpty then
+      let found := if ds.isEmpty then "" else "\n" ++ MemoryWire.renderDocs ds
+      some (MemoryPlan.door cap (refreshNotice missing "not found" ++ found))
+    else renderHydratedDocs cap ds
+
+theorem failed_refresh_context (cap : Nat) (reqs : List MemoryWire.DocRequest) (r : MemoryWire.Reason) :
+    hydrationContext dynamicDocsKey cap reqs (.error r) =
+      some (MemoryPlan.door cap (refreshNotice reqs "unavailable")) := by simp [hydrationContext]
+
+theorem absent_refresh_context (cap : Nat) (b p : String) :
+    hydrationContext dynamicDocsKey cap [.docGet b p] (.ok []) =
+      some (MemoryPlan.door cap (refreshNotice [.docGet b p] "not found")) := by
+  simp [hydrationContext]
+
 /-- Journal record kind for doc hydration failure (`static_docs` or `dynamic_docs`). -/
 def docUnavailableKind : String := "memory.doc_unavailable"
 
