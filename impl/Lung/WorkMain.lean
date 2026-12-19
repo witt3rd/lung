@@ -517,7 +517,8 @@ def coordinate : IO UInt32 := do
   let some holder ← IO.getEnv "LUNG_ACCEPTANCE_HOLDER" | return 2
   let some claim := WorkSteps.parseJson (← IO.FS.readFile claimFile) | return 2
   let .ok db ← Lung.PoolQueue.connFromEnvOnly | return 2
-  let response ← IO.Process.output { cmd := assessor, cwd := some "/" }
+  let some delivery := AcceptanceEntry.delivery claim queue holder | return 2
+  let response ← IO.Process.output (AcceptanceEntry.assessorProcess assessor delivery)
   let some t := AcceptanceEntry.ticket response.exitCode response.stdout | return 2
   let some params := AcceptanceEntry.queryArgs claim t | return 2
   let .ok row ← Lung.PoolQueue.run db AcceptanceEntry.lookup params | return 2
