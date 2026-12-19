@@ -48,7 +48,7 @@ Lung owns generic runtime machinery, authorization mechanisms, verified applicat
 
 ### A. Independent task acceptance and publication
 
-**Evidence:** [TaskAcceptance](spec/LungSpec/TaskAcceptance.lean) specifies grants. [AcceptanceRelease](spec/LungSpec/AcceptanceRelease.lean) models publication and reconciliation. The [lander](.land/tool/bin/land-direct) supplies exact-base publication. A grant is not evidence that a push occurred.
+**Evidence:** [InlineAcceptance](spec/LungSpec/InlineAcceptance.lean) binds the validation result to one exact candidate and base. The [lander](.land/tool/bin/land-direct) supplies exact-base publication. A grant is not evidence that a push occurred.
 
 **In development:** `30542bc7` and `d9f3397d` route required work to a supervisor-supplied coordinator ([worker](impl/Lung/WorkMain.lean), [checks](scripts/test_work.sh)). A disposable-remote exercise rejected a positional join and published the corrected candidate once. This demonstrates the port, not deployment-wide enforcement.
 

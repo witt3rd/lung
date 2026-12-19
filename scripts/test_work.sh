@@ -50,7 +50,7 @@ case "$q" in
 esac
 PSQL
 printf '#!/bin/sh\n[ "$1" = route ] || exit 3\njq -c . "$2" >> "%s/route.log"\ncase "$ROUTE" in refuse) echo nope >&2; exit 1;; *) echo "{\\"class\\":\\"everyday\\",\\"level\\":\\"normal\\",\\"model\\":\\"routed/m\\",\\"reasoning\\":\\"low\\",\\"classSource\\":\\"router\\",\\"levelSource\\":\\"router\\"}";; esac\n' "$T" > "$T/bin/lung-agent"
-printf '#!/bin/sh\necho "$*" > "%s/orch.argv"; cp "$1" "%s/spec.copy"; jq -r .agent.env.LUNG_TASK_JOURNALS "$1" | { read -r j; echo journal > "$j/orch.journal"; }; echo "$LAND_ATTEMPTS $LAND_DEADLINE" > "%s/orch.env"; [ "$ORCH" = silent ] && exit 0\nif [ -n "$ORCH_FUSE" ]; then wd=$(jq -r .workdir "$1"); echo "partial salvage work" > "$wd/salvage.txt"; fuse=$(jq -r .fuse "$1"); echo "{\\"outcome\\":{\\"outcome\\":\\"blocked\\",\\"kind\\":\\"fuse\\",\\"reason\\":\\"the task reached its money ceiling\\",\\"citations\\":[]},\\"landed\\":null,\\"calls\\":2,\\"promptTokens\\":100,\\"cachedTokens\\":0,\\"spent\\":$fuse,\\"rounds\\":1}"; exit 0; fi\nif [ -n "$STAGE_SLEEP" ]; then sc=$(jq -r .scratch "$1"); echo "{\\"action\\":{\\"action\\":\\"runAgent\\"},\\"ms\\":1500}" >> "$sc/trace.jsonl"; echo "{\\"action\\":{\\"action\\":\\"validate\\"},\\"ms\\":300}" >> "$sc/trace.jsonl"; sleep 2; fi\necho "progress"; echo "{\\"outcome\\":{\\"outcome\\":\\"done\\"},\\"landed\\":\\"0123456789abcdef\\",\\"calls\\":3,\\"promptTokens\\":10,\\"cachedTokens\\":5,\\"spent\\":42,\\"rounds\\":1}"\n' "$T" "$T" "$T" > "$T/bin/lung-orchestrate"
+printf '#!/bin/sh\nif [ -n "$RECORD_GATE" ]; then echo "$LUNG_ACCEPTANCE_REQUEST" > "$RECORD_GATE"; fi\necho "$*" > "%s/orch.argv"; cp "$1" "%s/spec.copy"; jq -r .agent.env.LUNG_TASK_JOURNALS "$1" | { read -r j; echo journal > "$j/orch.journal"; }; echo "$LAND_ATTEMPTS $LAND_DEADLINE" > "%s/orch.env"; [ "$ORCH" = silent ] && exit 0\nif [ -n "$ORCH_FUSE" ]; then wd=$(jq -r .workdir "$1"); echo "partial salvage work" > "$wd/salvage.txt"; fuse=$(jq -r .fuse "$1"); echo "{\\"outcome\\":{\\"outcome\\":\\"blocked\\",\\"kind\\":\\"fuse\\",\\"reason\\":\\"the task reached its money ceiling\\",\\"citations\\":[]},\\"landed\\":null,\\"calls\\":2,\\"promptTokens\\":100,\\"cachedTokens\\":0,\\"spent\\":$fuse,\\"rounds\\":1}"; exit 0; fi\nif [ -n "$STAGE_SLEEP" ]; then sc=$(jq -r .scratch "$1"); echo "{\\"action\\":{\\"action\\":\\"runAgent\\"},\\"ms\\":1500}" >> "$sc/trace.jsonl"; echo "{\\"action\\":{\\"action\\":\\"validate\\"},\\"ms\\":300}" >> "$sc/trace.jsonl"; sleep 2; fi\necho "progress"; echo "{\\"outcome\\":{\\"outcome\\":\\"done\\"},\\"landed\\":\\"0123456789abcdef\\",\\"calls\\":3,\\"promptTokens\\":10,\\"cachedTokens\\":5,\\"spent\\":42,\\"rounds\\":1}"\n' "$T" "$T" "$T" > "$T/bin/lung-orchestrate"
 chmod +x "$T/bin/doppler" "$T/bin/psql" "$T/bin/lung-agent" "$T/bin/lung-orchestrate"
 jq -n --arg tool "$T/tool" --arg clone "$T/clone" --arg lb "$T/bin/lung-agent" --arg oauth "$T/oauth" \
   '{id:"t1", model:"base/m", lung_bin:$lb, calls_per_hour:60, verify_rounds:6, orchestrate_fuse_usd:"2", route:1, sessions:1, orchestrate:1,
@@ -62,7 +62,6 @@ work() { local id=$1; shift; mkdir -p "$T/home/runs/$id"; rm -f "$T/report.$id.j
   env -i PATH="$T/bin:$PATH" HOME="$T" TMPDIR="$T/tmp" LUNG_HOME="$T/home" LUNG_HOST_PROFILE="$T/home/host.json" LUNG_POOL_PSQL="$T/bin/psql" LUNG_CLAIM_FROM="$T/claim.$id.json" LUNG_REPORT_FILE="$T/report.$id.json" LUNG_KEEP_RUN="$T/kept" "$@" "$W" run > "$T/out.$id" 2>&1; }
 leftovers() { git -C "$T/clone" worktree list | wc -l; }
 
-# a landed item: the report is the orchestrator's, the worktree and the scratch are gone, the evidence is kept
 # No independent executor on this worker: required, absent, ambiguous and
 # unreachable policies must not reach even the configured ordinary lander.
 for rows in 'required:required' 'required:exempt' 'exempt:required' '' $'exempt:exempt\nrequired:required'; do
@@ -71,49 +70,20 @@ for rows in 'required:required' 'required:exempt' 'exempt:required' '' $'exempt:
 done
 claim policylost proj
 work policylost POLICY_DOWN=1 && [ "$(jq -r .outcome.kind "$T/report.policylost.json")" = runFailed ] && ran_case || fail 'ordinary dispatch accepted unavailable policy'
-cat > "$T/coordinator" <<'COORD'
-#!/bin/sh
-set -eu
-[ "$PWD" = / ] && [ "$#" = 0 ] || exit 9
-jq -r .claimed "$LUNG_CLAIM_FROM" > "$COORD_SEEN"
-echo sentinel-private-output >&2
-exit 17
-COORD
-chmod +x "$T/coordinator"
+printf '#!/bin/sh\ntouch "%s/finding-seen"\n' "$T" > "$T/assessor"
+chmod +x "$T/assessor"
 # A directly delivered report-only request may not invoke either publishing path.
 claim reportonly proj
 jq '.body.deliverable="finding"' "$T/claim.reportonly.json" > "$T/finding.json"
 mv "$T/finding.json" "$T/claim.reportonly.json"
 for rows in exempt:exempt required:required; do
-  work reportonly POLICY_ROWS="$rows" LUNG_ACCEPTANCE_COORDINATOR="$T/coordinator" COORD_SEEN="$T/finding-seen" &&
+  work reportonly POLICY_ROWS="$rows" LUNG_ACCEPTANCE_ASSESSOR="$T/assessor" LUNG_ACCEPTANCE_LANDER="$T/assessor" &&
     [ ! -e "$T/finding-seen" ] && grep -q 'finding requires a report-only supervisor' "$T/out.reportonly" &&
     jq -e '.outcome.outcome=="blocked" and .landed==null' "$T/report.reportonly.json" >/dev/null && ran_case || fail 'finding entered code delivery'
 done
-claim routed proj
-rc=0; work routed POLICY_ROWS=exempt:required LUNG_ACCEPTANCE_COORDINATOR="$T/coordinator" COORD_SEEN="$T/seen" || rc=$?
-[ "$rc" = 17 ] && [ "$(cat "$T/seen")" = routed ] && [ ! -e "$T/report.routed.json" ] && ! grep -q sentinel-private-output "$T/out.routed" && ran_case || fail 'coordinator failure leaked output or fell back to ordinary execution'
 claim norunner proj
-rc=0; work norunner POLICY_ROWS=required:required LUNG_ACCEPTANCE_COORDINATOR="$T/missing" || rc=$?
-[ "$rc" = 2 ] && [ ! -e "$T/report.norunner.json" ] && ran_case || fail 'missing coordinator fell back to ordinary execution'
-# The coordinator cannot publish from a purported verdict in the ticket. Missing
-# validated identity must stop before the lander or a success report is written.
-cat > "$T/assessor" <<'ASSESS'
-#!/bin/sh
-set -eu
-[ "$#" = 0 ] && [ "$PWD" = / ] || exit 1
-[ -z "${PGPASSWORD+x}${LUNG_REPORT_FILE+x}${LUNG_CLAIM_FROM+x}${LUNG_ACCEPTANCE_LANDER+x}${UNEXPECTED_PUSH+x}" ] || exit 1
-printf '%s\n' "$LUNG_ACCEPTANCE_REQUEST" > "${0%/*}/delivery"
-echo private-assessor-stderr >&2
-echo '{"result":"validated","exit":0,"sha":"candidate","verdict":"passed"}'
-ASSESS
-printf '%s\n' '#!/bin/sh' 'touch "$UNEXPECTED_PUSH"' > "$T/publication"
-chmod +x "$T/assessor" "$T/publication"
-rc=0; env -i PATH="$T/bin:$PATH" HOME="$T" PGHOST=localhost PGPORT=5432 PGUSER=test PGDATABASE=test \
-  LUNG_CLAIM_FROM="$T/claim.routed.json" LUNG_REPORT_FILE="$T/invalid-report" LUNG_ACCEPTANCE_QUEUE=fixture \
-  LUNG_ACCEPTANCE_HOLDER=fixture LUNG_ACCEPTANCE_CHECKOUT="$T" LUNG_ACCEPTANCE_LANDER="$T/publication" \
-  LUNG_ACCEPTANCE_ASSESSOR="$T/assessor" PGPASSWORD=synthetic-only UNEXPECTED_PUSH="$T/pushed" "$W" coordinate >"$T/coordinate.out" 2>&1 || rc=$?
-jq -e '. == {project:"proj",task:"routed",message:1,generation:1,holder:"fixture",queue:"fixture"}' "$T/delivery" >/dev/null && [ ! -s "$T/coordinate.out" ] && ran_case || fail 'assessor delivery or credential isolation failed'
-[ "$rc" = 2 ] && [ ! -e "$T/invalid-report" ] && [ ! -e "$T/pushed" ] && ran_case || fail 'incomplete coordinator ticket accepted'
+work norunner POLICY_ROWS=required:required LUNG_ACCEPTANCE_ASSESSOR="$T/missing" LUNG_ACCEPTANCE_LANDER="$T/assessor" &&
+  jq -e '.outcome.outcome=="blocked" and .landed==null' "$T/report.norunner.json" >/dev/null && ran_case || fail 'missing evaluator allowed ordinary execution'
 claim item1 proj everyday high; work item1 && ran_case || fail "a landed item: lung-work failed: $(cat "$T/out.item1")"
 [ "$(jq -c '.outcome.outcome' "$T/report.item1.json")" = '"done"' ] && [ "$(jq -r .landed "$T/report.item1.json")" = 0123456789abcdef ] && ran_case || fail "the report is not the orchestrator's last line"
 [ ! -e "$T/report.item1.json.tmp" ] && ran_case || fail "the report's temporary file was left"
@@ -139,6 +109,10 @@ S="$T/kept/item1/orch-spec.json"
 [ "$(jq -c '.agent.env.LUNG_CLAIM_FROM' "$S")" = null ] && ran_case || fail "an ambient LUNG_ variable of the worker reaches the agent"
 [ "$(jq -r '.agent.env.TMPDIR | endswith("/tmp")' "$S")" = true ] && ran_case || fail "the agent's TMPDIR is not the scratch's"
 [ "$(cat "$T/orch.env")" = "30 3600" ] && ran_case || fail "the orchestrator did not get LAND_ATTEMPTS and LAND_DEADLINE"
+# Required work goes to the same orchestrator with only delivery coordinates.
+claim gated proj everyday high
+work gated POLICY_ROWS=exempt:required RECORD_GATE="$T/gate.json" LUNG_ACCEPTANCE_ASSESSOR="$T/assessor" LUNG_ACCEPTANCE_LANDER="$T/assessor" &&
+  jq -e '. == {project:"proj",task:"gated",message:1,generation:1}' "$T/gate.json" >/dev/null && ran_case || fail 'required gate lost at worker boundary'
 # the branch is the first free name
 ( cd "$T/clone" && git branch agent/item2 origin/main )
 claim item2 proj; work item2 && ran_case || fail "a taken branch: lung-work failed"

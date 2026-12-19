@@ -6,6 +6,7 @@ import Lung.OrchestrateTaskAgent
 import Lung.OrchestrateJudge
 import Lung.Jnl
 import LungSpec.OrchestrateMainRead
+import LungSpec.InlineAcceptance
 import LungSpec.JudgeReport
 import LungSpec.OrchJudge
 /-! # `lung-orchestrate`: one claimed task, driven by the orchestrator's machine
@@ -45,15 +46,41 @@ abbrev portsOf (sp : RunSpec) (prev rounds : IO.Ref Nat) (commit : IO.Ref (Optio
 abbrev refuse : LungSpec.OrchestrateMainRead.Failure → IO UInt32 :=
   LungSpec.OrchestrateMainRead.ioRefuse
 
-/-- Entry point of `lung-orchestrate`, delegating to `LungSpec.OrchestrateMainRead.ioMain`. -/
-abbrev main : List String → IO UInt32 :=
+open LungSpec.InlineAcceptance
+
+/-- Only the supervisor's launcher and assessor may handle required validation.
+Neither subprocess inherits the supervisor environment. -/
+private def assess (g : Gate) (grant : IO.Ref (Option Candidate)) (dir sha : String) : IO Event := do
+  try
+    validate grant.set (IO.Process.output {
+      cmd := "/usr/bin/env", cwd := some dir, args := #["-i", g.lander, "--validate", sha] }) fun c => do
+        return answer (← IO.Process.output (assessArgs g c dir))
+  catch _ => return .validated (.unavailable "independent validation unavailable")
+
+/-- Both transports use the same validation and consume the same one-shot approval.
+An incomplete supervisor request refuses to start, never falls back. -/
+def main (args : List String) : IO UInt32 := do
+  let request ← IO.getEnv "LUNG_ACCEPTANCE_REQUEST"
+  let gate := gateOf request (← IO.getEnv "LUNG_ACCEPTANCE_ASSESSOR") (← IO.getEnv "LUNG_ACCEPTANCE_LANDER")
+  if request.isSome && gate.isNone then return 2
+  let grant ← IO.mkRef (none : Option Candidate)
+  let check := fun (dir sha : String) (ordinary : IO Event) =>
+    match gate with
+    | none => ordinary
+    | some g => assess g grant dir sha
+  let publish := fun (sha : String) (cmd : Array String) (send : Array String → IO Event) =>
+    match gate with
+    | none => send cmd
+    | some g => push g (grant.swap none) sha send
   LungSpec.OrchestrateMainRead.ioMain
     Lung.OrchestrateJudge.configFromEnv LungSpec.JudgeSteps.Config.trail Lung.OrchestrateJudge.ask
     Lung.OrchestrateTaskAgent.runPort
-    Lung.CloudLander.validatePort @Lung.OrchestrateLander.validatePort
-    Lung.CloudLander.pushPort @Lung.OrchestrateLander.pushPort
+    (fun cfg dir sha => check dir sha (Lung.CloudLander.validatePort cfg dir sha))
+    (fun dir sha cmd => check dir sha (Lung.OrchestrateLander.validatePort dir sha cmd))
+    (fun cfg dir sha => publish sha cfg.command fun cmd => Lung.CloudLander.pushPort {cfg with command := cmd} dir sha)
+    (fun dir sha cmd => publish sha cmd fun command => Lung.OrchestrateLander.pushPort dir sha command)
     Lung.appendDurable
     Lung.Jnl.fileLog @Lung.Jnl.Journal.open
-    Lung.Orchestrate.run
+    Lung.Orchestrate.run args
 
 end Lung.OrchestrateMain

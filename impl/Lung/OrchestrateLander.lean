@@ -2,8 +2,6 @@ import LeanJson.Compat
 import VbmOrchestrator
 import LungSpec.OrchestrateLanderRead
 import LungSpec.LanderSteps
-import LungSpec.AcceptanceStore
-import Lung.PoolQueue
 /-! # The orchestrator's lander port: `land-direct --validate` and `--push SHA`, as typed events
 
 The lander's last stdout line is a typed JSON summary (vbm-land `docs`, "Two steps, and a summary a program can read"): a `result` from a closed set, the `exit` code, and typed fields. This
@@ -30,25 +28,5 @@ abbrev validatePort (dir : String) (commit : String) (command : Array String := 
 /-- The push port: `land-direct --push SHA`, exactly the commit validate returned. -/
 abbrev pushPort (dir : String) (sha : String) (command : Array String := LungSpec.OrchestrateLanderRead.defaultCommandArgs) : IO Event :=
   LungSpec.LanderSteps.ioPushPort dir sha command
-
-open LungSpec.TaskAcceptance
-
-/-- Publication port for the trusted coordinator, not the worker's run-spec command.
-The caller owns the private clone, fixed executable, ledger connection and remote
-observer. A transport failure after reservation leaves an intent to reconcile;
-only observing the remote can establish landing, never the lander's report. -/
-def acceptedPublication (db : Lung.PoolQueue.Conn) (dir executable : String)
-    (observe : Subject → IO RemoteEvidence) (a : Assessment) (x : Subject) : IO (Option Observation) := do
-  let ports : Coordinator IO := {
-    query := fun sql params => do
-      try return (← Lung.PoolQueue.run db sql params).toOption
-      catch _ => return none
-    push := fun args => do
-      try discard <| runLander dir args.toArray #[executable]
-      catch _ => pure ()
-    observe := fun subject => do
-      try observe subject
-      catch _ => return .unavailable }
-  release (coordinatorPorts ports a) x
 
 end Lung.OrchestrateLander

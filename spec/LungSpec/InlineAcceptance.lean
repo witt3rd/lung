@@ -49,9 +49,9 @@ def candidate (out : IO.Process.Output) : Option Candidate := do
 
 /-- The deployment supplies the isolated evaluator outside the checkout. It
 receives only public coordinates; its private inputs never enter a repair prompt. -/
-def assessArgs (g : Gate) (c : Candidate) : IO.Process.SpawnArgs :=
+def assessArgs (g : Gate) (c : Candidate) (dir : String) : IO.Process.SpawnArgs :=
   { cmd := "/usr/bin/env", cwd := some "/",
-    args := #["-i", g.assessor, g.delivery, c.base, c.commit, c.tree] }
+    args := #["-i", g.assessor, g.delivery, c.base, c.commit, c.tree, dir] }
 
 inductive Answer | passed | rejected | unavailable deriving DecidableEq
 

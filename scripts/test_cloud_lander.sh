@@ -125,7 +125,7 @@ printf '%s\n' "$*" >> "$state/agent.log"
 cd "${LUNG_TEST_WORKDIR:?}"
 echo "change-$(date +%s%N)" >> work.txt
 git add work.txt
-git commit -qm "agent commit"
+git commit -qm "feat: agent commit"
 j="${LUNG_TEST_JOURNAL:?}"
 h="${LUNG_TEST_HOME:?}"
 mkdir -p "$(dirname "$j")" "$h"
@@ -321,4 +321,67 @@ rm -f "$T/state/push_leak_fail"
 ! grep -qE 'ephem-push-tok-leak-test|broker-bearer-secret' "$T/out" "$T/err" "$T/scratch/redact/trace.jsonl" && ran_case || fail "minted token leaked in output or trace"
 grep -q '<redacted>' "$T/scratch/redact/trace.jsonl" && ran_case || fail "trace.jsonl missing <redacted> marker"
 
+# Required acceptance is part of validation even with zero reviewers. The gate
+# must precede minting, use the rebased identity and never pass private output on.
+cat > "$T/bin/pinned" <<'PIN'
+#!/bin/sh
+set -eu
+case "$1" in
+  --validate)
+    test -z "${LUNG_BROKER_TOKEN+x}${GITHUB_TOKEN+x}${LUNG_LAND_TOKEN+x}" || exit 9
+    echo '{"result":"validated","exit":0,"sha":"rebased","validated_base":"base","validated_tree":"tree"}' ;;
+  --expected-base)
+    test "$2:$3:$4" = 'base:--push:rebased' || exit 9
+    echo pushed >> "${0%/*}/published"
+    echo '{"result":"landed","exit":0,"sha":"rebased"}' ;;
+  *) exit 9 ;;
+esac
+PIN
+cat > "$T/bin/assess" <<'EVALUATOR'
+#!/bin/sh
+set -eu
+test "$PWD" = / && test "$1:$2:$3:$4" = 'delivery:base:rebased:tree' || exit 9
+test -z "${LUNG_BROKER_TOKEN+x}${GITHUB_TOKEN+x}${LUNG_LAND_TOKEN+x}${PGPASSWORD+x}" || exit 9
+echo private-sentinel >&2
+cat "${0%/*}/answer"
+EVALUATOR
+chmod +x "$T/bin/pinned" "$T/bin/assess"
+for verdict in malformed passed; do
+  : > "$T/state/broker.log"; : > "$T/state/lander.log"
+  echo "$verdict" > "$T/bin/answer"
+  write_spec "$verdict"
+  run_orch "$verdict" LUNG_BROKER_TOKEN=broker-bearer-secret PGPASSWORD=synthetic LUNG_ACCEPTANCE_REQUEST=delivery \
+    LUNG_ACCEPTANCE_ASSESSOR="$T/bin/assess" LUNG_ACCEPTANCE_LANDER="$T/bin/pinned" || fail 'gate failed to report'
+  [ ! -s "$T/state/lander.log" ] && ! grep -q private-sentinel "$T/out" "$T/err" || fail 'untrusted launcher or private output reached worker'
+  if [ "$verdict" = passed ]; then
+    [ "$(wc -l < "$T/bin/published")" = 1 ] && jq -e '.landed=="rebased"' "$T/out" >/dev/null && ran_case || fail 'approved revision not published exactly once'
+  else
+    [ ! -s "$T/state/broker.log" ] && [ ! -e "$T/bin/published" ] && jq -e '.landed==null' "$T/out" >/dev/null && ran_case || fail 'invalid assessment reached publication'
+  fi
+done
+# LAN: actual two-step lander, first candidate rejected, repaired one accepted.
+mkdir -p "$T/work/.land"
+echo 'LAND_TEST_CMD=test -s work.txt' > "$T/work/.land/land.conf"
+git -C "$T/work" add .land/land.conf
+git -C "$T/work" commit -qm 'chore: install fixture checks'
+git clone -q --bare "$T/work" "$T/remote.git"
+git -C "$T/remote.git" config core.logAllRefUpdates true
+git -C "$T/work" remote add origin "$T/remote.git"
+cat > "$T/bin/check-object" <<'CHECK'
+#!/bin/bash
+set -eu
+log=${0%/*}/checked
+[ "$(git -C "$5" rev-parse "$3^{tree}")" = "$4" ]
+[ "$(git -C "$5" diff --no-renames --name-only "$2" "$3")" = work.txt ]
+[ "$(git -C "$5" ls-remote origin refs/heads/main | cut -f1)" = "$2" ]
+if [ ! -f "$log" ]; then echo "$3" > "$log"; echo rejected; exit 0; fi
+[ "$(head -1 "$log")" != "$3" ]
+echo "$3" >> "$log"; echo passed
+CHECK
+chmod +x "$T/bin/check-object"
+write_spec local-gate
+run_orch local-gate LUNG_LAND_REPO= LUNG_ACCEPTANCE_REQUEST=delivery LUNG_ACCEPTANCE_ASSESSOR="$T/bin/check-object" \
+  LUNG_ACCEPTANCE_LANDER="$PWD/.land/tool/bin/land-direct" || fail 'LAN acceptance run failed'
+[ "$(wc -l < "$T/bin/checked")" = 2 ] && [ "$(git -C "$T/remote.git" reflog show --format=%H main)" = "$(tail -1 "$T/bin/checked")" ] &&
+  jq -e --arg oid "$(tail -1 "$T/bin/checked")" '.landed==$oid' "$T/out" >/dev/null && ran_case || fail 'only the corrected candidate should reach the remote'
 ran_done test_cloud_lander
