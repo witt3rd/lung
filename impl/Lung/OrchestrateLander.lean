@@ -38,7 +38,7 @@ The caller owns the private clone, fixed executable, ledger connection and remot
 observer. A transport failure after reservation leaves an intent to reconcile;
 only observing the remote can establish landing, never the lander's report. -/
 def acceptedPublication (db : Lung.PoolQueue.Conn) (dir executable : String)
-    (observe : Subject → IO Observation) (a : Assessment) (x : Subject) : IO (Option Observation) := do
+    (observe : Subject → IO RemoteEvidence) (a : Assessment) (x : Subject) : IO (Option Observation) := do
   let ports : Coordinator IO := {
     query := fun sql params => do
       try return (← Lung.PoolQueue.run db sql params).toOption
@@ -48,7 +48,7 @@ def acceptedPublication (db : Lung.PoolQueue.Conn) (dir executable : String)
       catch _ => pure ()
     observe := fun subject => do
       try observe subject
-      catch _ => return .unknown }
+      catch _ => return .unavailable }
   release (coordinatorPorts ports a) x
 
 end Lung.OrchestrateLander
