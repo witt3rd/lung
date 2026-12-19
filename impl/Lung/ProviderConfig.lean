@@ -27,13 +27,6 @@ def readProjectProfile (c : Conn) (project : String) :
     IO (Except String (Option LungSpec.ProviderProfile.ProviderProfile)) :=
   LungSpec.ProviderConfig.readProjectProfileM (ports c) project
 
-/-- Worker-only database projection, distinct from the administrative reader. -/
-def readWorkerRouting (c : Conn) (host project : String) :
-    IO (Except String (Option LungSpec.ProviderProfile.ProviderProfile)) := do
-  match ← run c LungSpec.ProviderConfig.workerRoutingSql [] with
-  | .error e => pure (.error e.message)
-  | .ok raw => pure (LungSpec.ProviderConfig.workerRouting host project (LungSpec.QueueCli.rows raw))
-
 /-- Typed writer: validate JSON through `ProviderProfile.decode` + `Fleet.wellFormed` and upsert transactionally. -/
 def writeImportJson (c : Conn) (rawJson : String) (actor : String := "cli") : IO (Except String Unit) :=
   LungSpec.ProviderConfig.writeImportJsonM (ports c) rawJson actor

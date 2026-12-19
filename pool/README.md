@@ -18,6 +18,12 @@ Apply [0070](migrations/0070_worker_routing.json) before upgrading database-back
 
 The cleanroom control compares two database principals and different model and allowance IDs. A separate worker fixture refuses mixed-project rows before orchestration. An allowance **reference** is not a spend authorization or proof of a ledger charge. Reconcile running jobs before reverting a binary and drop 0070 before 0069 only once no callers rely on either.
 
+### Worker funding preflight (0071, after 0011 and 0070)
+
+Before upgrading a database-profile worker, grant the enrolled login `SELECT` on `lung_worker.funding`, never on the underlying allowances or ledger. Only counted USD balances for the bound tenant and exact project, with no overage and a claim checkpoint, are supported. No eligible balance means no launch. `lung-work` resolves the requested class or project default without a separate paid classifier. Routing and funding are read in one statement. Each eligible provider must cover its whole configured fuse plus commitments and floor; an unrelated release cannot cancel another item's hold.
+
+This snapshot is **not a reservation**. It does not serialize simultaneous launches, account for a final-call overshoot or establish settlement. Do not activate paid work on its strength. File-profile workers have not migrated. Keep admissions drained when no compatible restricted release is available; remove 0071 before dropping 0069 and only after retiring its callers.
+
 ### Remaining worker operations
 
 Source baseline `8eeeb0c1`. This is a caller inventory for the first bounded job, **not grants to apply**. [WorkerPrincipal](../spec/LungSpec/WorkerPrincipal.lean) defines a conservative single-scope login contract. It is not yet a database enforcement mechanism. The existing queue derives `lung.host()` from `session_user` by removing `h_`; `HostProfileDb` resolves `LUNG_HOST` or hostname, and file profiles also exist. These can disagree. A name, matching prefix, successful connection or correctly shaped profile is not authorization.

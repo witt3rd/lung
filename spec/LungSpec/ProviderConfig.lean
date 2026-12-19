@@ -416,10 +416,6 @@ def rowsToProfile (provs : List DbProviderRow) (routes : List DbRouteRow) :
   pure (some { providers, models := { routes := classRoutes, routeDefault := defRow.modelClass },
                defaults := {}, limits := { fusePico := 1, wallSeconds := 1 } })
 
-/-- A single statement snapshot for database-backed workers. The view, not the
-    requested slug, supplies the authorized scope. Never fall back to admin reads. -/
-def workerRoutingSql : String := "select row_to_json(r)::text from lung_worker.routing r"
-
 def routingMatches (host project actualHost actualProject pid : String)
     (ps : List DbProviderRow) (rs : List DbRouteRow) : Bool :=
   host == actualHost && project == actualProject && !pid.isEmpty &&

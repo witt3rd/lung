@@ -25,7 +25,7 @@ esac
 [ -z "${PG_DOWN:-}" ] || exit 2
 case "$q" in
   *lung_worker.routing*)
-    printf '{"host_id":"db-host-01","project":"proj","project_id":"p1","providers":[{"project_id":"p1","project":"proj","provider_ref":"or-primary","provider_kind":"openrouter","priority":0,"credential_source":"login","credential_ref":"proj-login","allowance_id":"proj-usd","adapter":{},"version":1}],"routes":[{"project_id":"%s","model_class":"everyday","hop_order":0,"provider_ref":"or-primary","model_id":"routed/m","is_default":true,"version":1}]}\n' "${ROUTE_PID:-p1}"
+    printf '{"host_id":"db-host-01","project":"proj","project_id":"p1","balances":[{"provider_ref":"or-primary","allowance_id":"proj-usd","remaining_pico":%s,"held_pico":1,"floor_pico":1}],"providers":[{"project_id":"p1","project":"proj","provider_ref":"or-primary","provider_kind":"openrouter","priority":0,"credential_source":"login","credential_ref":"proj-login","allowance_id":"proj-usd","adapter":{},"version":1}],"routes":[{"project_id":"%s","model_class":"everyday","hop_order":0,"provider_ref":"or-primary","model_id":"routed/m","is_default":true,"version":1}]}\n' "${REMAINING:-1500000000002}" "${ROUTE_PID:-p1}"
     ;;
   *lung.project_providers*)
     [ -z "${PG_EMPTY:-}" ] || exit 0
@@ -286,6 +286,10 @@ claim dbmixed proj; mkdir -p "$T/home/runs/dbmixed"; rm -f "$T/orch.argv"
 env -i PATH="$T/bin:$PATH" HOME="$T" TMPDIR="$T/tmp" LUNG_HOME="$T/home" LUNG_POOL_PSQL="$T/bin/psql" PGHOST=localhost PGPORT=5432 PGDATABASE=lung PGUSER=h_dbhost LUNG_HOST=db-host-01 ROUTE_PID=p2 HP_TOOL="$T/tool" HP_REPO="$T/clone" HP_OAUTH="$T/oauth" LUNG_CLAIM_FROM="$T/claim.dbmixed.json" LUNG_REPORT_FILE="$T/report.dbmixed.json" LUNG_KEEP_RUN="$T/kept" "$W" run > "$T/out.dbmixed" 2>&1 &&
   jq -e '.outcome.kind == "runFailed" and .landed == null' "$T/report.dbmixed.json" >/dev/null &&
   [ ! -e "$T/orch.argv" ] && grep -q 'worker routing scope mismatch' "$T/out.dbmixed" && ran_case || fail 'mixed-project route reached orchestration'
+claim dbshort proj; mkdir -p "$T/home/runs/dbshort"; rm -f "$T/orch.argv" "$T/route.log"
+env -i PATH="$T/bin:$PATH" HOME="$T" TMPDIR="$T/tmp" LUNG_HOME="$T/home" LUNG_POOL_PSQL="$T/bin/psql" PGHOST=localhost PGPORT=5432 PGDATABASE=lung PGUSER=h_dbhost LUNG_HOST=db-host-01 REMAINING=1500000000001 HP_TOOL="$T/tool" HP_REPO="$T/clone" HP_OAUTH="$T/oauth" LUNG_CLAIM_FROM="$T/claim.dbshort.json" LUNG_REPORT_FILE="$T/report.dbshort.json" LUNG_KEEP_RUN="$T/kept" "$W" run > "$T/out.dbshort" 2>&1 &&
+  jq -e '.outcome.kind == "runFailed" and .landed == null' "$T/report.dbshort.json" >/dev/null &&
+  [ ! -e "$T/orch.argv" ] && [ ! -e "$T/route.log" ] && ran_case || fail 'one-pico shortfall reached paid work'
 # broker-backed launch (decision 0070, zero Doppler in cloud): askRouter and run mint+revoke per-run keys, write 0600 LUNG_CREDENTIAL_FILE, and emit empty launch tail even if default_launcher is present or absent
 cat > "$T/mock_broker.py" <<'PY'
 import http.server, json, sys

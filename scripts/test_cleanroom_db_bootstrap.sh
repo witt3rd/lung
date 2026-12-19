@@ -130,7 +130,7 @@ insert into lung.projects(project_id,slug,name,problem_statement) values ('00000
 insert into lung.host_profiles(host_id,repos) values ('other',array['other']);
 update lung.host_profiles set repos=array['lung'] where host_id='worker';
 grant usage on schema lung_worker to h_worker,h_other;
-grant select on lung_worker.profile, lung_worker.routing to h_worker,h_other;
+grant select on lung_worker.profile, lung_worker.routing, lung_worker.funding to h_worker,h_other;
 insert into lung.project_providers(project_id,provider_ref,provider_kind,priority,credential_source,credential_ref,allowance_id)
 select project_id,'fixture','mock',0,'login',slug||'-login',slug||'-allowance' from lung.projects where slug in ('lung','other');
 insert into lung.project_model_routes(project_id,model_class,hop_order,provider_ref,model_id,is_default)
@@ -150,7 +150,19 @@ rc=0; serve_db other || rc=$?
 route_query="select project,providers->0->>'allowance_id',routes->0->>'model_id',jsonb_array_length(providers),jsonb_array_length(routes) from lung_worker.routing"
 [ "$("$T/bin/psql-worker" -XAtc "$route_query")" = 'lung|lung-allowance|lung-model|1|1' ] && ran_case || fail 'wrong worker route or allowance'
 [ "$(docker exec "$ID" psql -U h_other -d postgres -XAtc "$route_query")" = 'other|other-allowance|other-model|1|1' ] && ran_case || fail 'second login saw another route'
-for relation in lung.host_profiles lung_worker.bindings lung.project_providers lung.project_model_routes; do
+[ "$("$T/bin/psql-worker" -XAtc 'select count(*) from lung_worker.funding')" = 0 ] && ran_case || fail 'unfunded route acquired balance'
+docker exec -i "$ID" psql -X -q -U postgres -d postgres -v ON_ERROR_STOP=1 <<'SQL'
+insert into lung.allowances(allowance_id,tenant_id,project_id,unit,grant_kind,grant_amount,period_kind,source_kind,overage_kind,floor_amount,cost_fn_spec)
+select p.allowance_id,b.tenant_id,b.project_id,'money(USD)','balance',100,'none','counted','refused',5,'{}'
+from lung_worker.bindings b join lung.project_providers p using(project_id);
+insert into lung.allowance_ledger(tenant_id,allowance_id,version,entry_kind,unit,amount,item_id)
+select tenant_id,allowance_id,n,k,unit,v,i from lung.allowances cross join
+(values (1,'reserve',30,'one'),(2,'settle',10,'one'),(3,'release',20,'two')) ops(n,k,v,i) where allowance_id='lung-allowance';
+SQL
+balance_sql='select allowance_id,remaining_pico,held_pico,floor_pico from lung_worker.funding'
+[ "$("$T/bin/psql-worker" -XAtc "$balance_sql")" = 'lung-allowance|90|20|5' ] && ran_case || fail 'settlement or unrelated release miscounted'
+[ "$(docker exec "$ID" psql -U h_other -d postgres -XAtc "$balance_sql")" = 'other-allowance|100|0|5' ] && ran_case || fail 'funding crossed project boundary'
+for relation in lung.host_profiles lung_worker.bindings lung.project_providers lung.project_model_routes lung.allowances lung.allowance_ledger; do
   [ "$("$T/bin/psql-worker" -XAtc "select has_table_privilege('$relation','SELECT') or has_table_privilege('$relation','UPDATE')")" = f ] && ran_case || fail "worker has direct access: $relation"
 done
 # Project drift must withhold the whole profile, not leak unrelated settings.

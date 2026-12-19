@@ -1,6 +1,6 @@
 # Changelog
 
-**Unreleased worker compatibility:** Database-backed profile reads now require [migration 0069 and explicit login enrollment](pool/README.md#database-profile-cutover-0069-required-before-binary-upgrade). Database-backed workers also need [0070 for scoped routing](pool/README.md#database-backed-worker-routing-0070-after-0069). There is no fallback to unrestricted profile reads. Do not roll to unprepared or shared multi-project hosts.
+**Unreleased worker compatibility:** Database-backed profile reads now require [migration 0069 and explicit login enrollment](pool/README.md#database-profile-cutover-0069-required-before-binary-upgrade). Database-backed workers also need [0070 for scoped routing](pool/README.md#database-backed-worker-routing-0070-after-0069). Apply [0071 for counted USD funding preflight](pool/README.md#worker-funding-preflight-0071-after-0011-and-0070) too. Database workers use the requested class or configured default without a paid routing call. There is no fallback to unrestricted profile reads. Do not roll to unprepared or shared multi-project hosts.
 
 ## Unreleased
 

@@ -16,6 +16,7 @@ import LungSpec.RepoUrl
 import LungSpec.PoolEvent
 import LungSpec.TelemetryLifecycle
 import LungSpec.Spend
+import LungSpec.WorkerFunding
 import LungSpec.RegisterView
 import LungSpec.ProviderConfig
 import Lung.OrchestrateWorkspace
@@ -334,16 +335,23 @@ def run (c : Ctx) : IO UInt32 := do
       Lung.TelemetrySpool.emit c.spool (TelemetryLifecycle.mGate "prebuild" prebuildMs code.toNat)
       if let some r ← stopAt c made WorkEnd.stepBuild code.toNat then return r
   Lung.TelemetrySpool.emit c.spool (TelemetryLifecycle.mPrepared ((← nowMs) - tStart))
-  -- Resolve the authenticated routing snapshot before invoking the router.
-  let dbProfile ← match ← (if c.profPath.isEmpty then Lung.PoolQueue.connFromEnvOnly else Lung.PoolQueue.connFromProfile c.profPath) with
-    | .error e => pure (.error e)
-    | .ok conn => if c.profPath.isEmpty then Lung.ProviderConfig.readWorkerRouting conn c.me project
-                  else Lung.ProviderConfig.readProjectProfile conn project
-  let answer ← if dbProfile.isOk then askRouter c scratch else pure none
   let scopeNames ← match ProviderReaders.hostFactsOf c.prof with
     | .ok host => Lung.ScopePreflight.scopeNamesMapOf host
     | .error _ => pure (fun _ => none)
-  let rr ← match WorkSteps.resolveForWork project c.prof answer dbProfile WorkRun.defaultObs scopeNames with
+  let resolution ← if c.profPath.isEmpty then do
+    match ← Lung.PoolQueue.connFromEnvOnly with
+    | .error e => pure (.error e)
+    | .ok conn =>
+      match ← Lung.PoolQueue.run conn WorkerFunding.sql [] with
+      | .error e => pure (.error e.message)
+      | .ok raw => pure (WorkerFunding.resolve c.me project c.prof c.item (QueueCli.rows raw) scopeNames)
+  else do
+    let dbProfile ← match ← Lung.PoolQueue.connFromProfile c.profPath with
+      | .error e => pure (.error e)
+      | .ok conn => Lung.ProviderConfig.readProjectProfile conn project
+    let answer ← if dbProfile.isOk then askRouter c scratch else pure none
+    pure (WorkSteps.resolveForWork project c.prof answer dbProfile WorkRun.defaultObs scopeNames)
+  let rr ← match resolution with
     | .error err =>
       say c s!"provider config failed for {c.id}: {err}"
       return ← endWith c made (WorkEnd.endNoPlan c.item)
