@@ -8,3 +8,4 @@ vbm-orchestrator https://github.com/witt3rd/vbm vbm-orchestrator/v0.10.0 6cd7947
 vbm-dispatcher https://github.com/witt3rd/vbm vbm-dispatcher/v0.3.0 cbeaa6643579060befa9b167d7e00d243eef579d lib/vbm-dispatcher 350103d27528c6a11e4907394dca5bb7951c72420e061fa5903f02e84fc25eae root
 vbm-memory https://github.com/witt3rd/vbm vbm-memory/v0.1.0 070c4d51b5e7f82f0bb683e975972addc431eeaa lib/vbm-memory e7585404063c87d0600c0b2af5aea8cf2e3bdfd10e0de39d7bd63817d53a9235 root
 vbm-sse https://github.com/witt3rd/vbm vbm-sse/v0.2.0 2cda9139a4c5feefb5a749d89e0d2ab2b69c52dc lib/vbm-sse be430dd6cc11a01802ceaeb6859eeff0e39922dedeaf62ca7de72fbe53002280 root
+vbm-rt https://github.com/witt3rd/vbm vbm-rt/v0.2.0 dc460d1793334a3eb79c23c20ac7a58d04c5e646 lib/vbm-rt 83ccb6f2234e4e51831868a4b8a3f74d52731c54fdab88895847165188301241 root

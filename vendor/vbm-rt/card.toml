@@ -1,0 +1,17 @@
+name = "vbm-rt"
+scope = "The freestanding runtime shim (allocator, mem* replacements, WebAssembly and native) and the ABI description with the C header and binding generators; consumers vbm-json and vbm-sse."
+kind = "foundation"
+status = "live"
+license = "Apache-2.0"
+consumers = []
+
+[scores]
+spec_lines = 0
+proof_lines = 0
+code_lines = 0
+trusted_native_lines = 382
+unproved_escapes = 0
+
+[scores.provenance]
+commit = "93a1b01c9da7878e122df2d431bb784abbe59168"
+tool_version = "0.1.0"
