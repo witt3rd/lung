@@ -2,7 +2,7 @@
 
 **Goal:** An operator can delegate an outcome, verify what happened, and recover from interruption without losing evidence or repeating consequential work. The same core should serve independent applications without a private deployment stack.
 
-**Start here:** finish independent task acceptance (A). The signed `v0.2.0` release (`ae112f40`) predates both the `vbm-land` 0.30.0 pin (`5fc99701`) and the publication specification (`004e4ab4`). At that baseline the specification has no production caller. Do not advertise enforced acceptance or assign a second implementation until you check current `main` and the coordinator's active work.
+**Two parallel efforts are in flight:** independent acceptance (A) and composable agent teams (J). Check current `main` and active assignments before taking either on. The signed `v0.2.0` release (`ae112f40`) does not enforce independent acceptance. Passed, published and verified in production are separate outcomes.
 
 This is the canonical product direction and definition of done. [Postgres](docs/decisions/0080-state-lives-in-the-database.md) owns live goals, initiatives, assignments, evidence and decisions. The letters below are navigation aids, not queue IDs. Check live state before dispatching. A completed initiative does not establish a deployed outcome. Do not commit plan waves here.
 
@@ -12,7 +12,9 @@ This is the canonical product direction and definition of done. [Postgres](docs/
 
 **Evidence:** [TaskAcceptance](spec/LungSpec/TaskAcceptance.lean) specifies grants. [AcceptanceRelease](spec/LungSpec/AcceptanceRelease.lean) models publication and reconciliation. The [lander](.land/tool/bin/land-direct) supplies exact-base publication. A grant is not evidence that a push occurred.
 
-**Next:** Trace the actual worker submission through the coordinator, durable fence and remote ref. Identify who supplies authenticated reviewer identity, candidate, base, policy revision and current ownership. Wire the proved decision at the last point that can prevent publication. Remove any superseded route.
+**In development:** `30542bc7` and `d9f3397d` route required work to a supervisor-supplied coordinator ([worker](impl/Lung/WorkMain.lean), [checks](scripts/test_work.sh)). A disposable-remote exercise rejected a positional join and published the corrected candidate once. This demonstrates the port, not deployment-wide enforcement.
+
+**Next:** Follow the [operator migration](pool/README.md#independent-task-acceptance). Keep manual approval until the target environment demonstrates private runner isolation and exclusive publication authority. Missing policy must block dispatch. Batch approval covers only the named existing ordinary tasks, never designated checks or future work. Verify the durable pass binds the current task, attempt, policy, base, candidate and tree; reassess on base movement.
 
 **Done when:** A valid independently checked candidate lands. A stale grant, changed base, mismatched candidate, lost ownership or missing assessment cannot publish. Interrupt after the remote accepts but before acknowledgment: recovery checks the authoritative ref, records what happened and does not blindly republish. Demonstrate through real processes against an isolated remote and retain the tested revision.
 
@@ -23,6 +25,14 @@ This is the canonical product direction and definition of done. [Postgres](docs/
 **Next:** Reuse A's lost-acknowledgment scenario to follow a subsequent agent's retry decision. Compare intended, journaled and recipient-observed state.
 
 **Done when:** The publication path handles interruption before and after the effect, avoids duplicate effects and resumes legitimate work. Where a recipient cannot establish the result, preserve uncertainty and require reconciliation before consequential retry. Do not generalize one recipient's guarantee to every tool.
+
+### J. Composable agent teams (in parallel)
+
+**Evidence:** [Composable Engagements](docs/composable-engagements/ROADMAP.md) owns the detailed sequence and acceptance tests. `b371408c` documents an offline two-process exchange through a test adapter: a typed finding survived chat restart without a second invocation. Native fleet delegation is not established by that test.
+
+**Next:** Establish shared admission and fair capacity across concurrent Captains before specialist fan-out (`0b2fa6c6`). Coordinate with C and E. A conversation must not create a second owner budget or silently move local-only work to paid capacity.
+
+**Done when:** Concurrent conversations can delegate through the native scheduler, inspect and redirect work, reconcile conflicting findings and resume after restart without duplicate effects. Demonstrate shared spend and placement enforcement under contention. Required publication still goes through A.
 
 ## Next: demonstrate the factory end to end
 
