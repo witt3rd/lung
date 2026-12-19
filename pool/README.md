@@ -52,7 +52,11 @@ The trusted supervisor can expose **one existing result** to an authorized chat 
 
 Use a trusted launcher and dedicated result-only login; provide its database settings outside prompts and source control. The subprocess inherits its launch environment. Isolate the credential from other tools and never attach a shared pool administrator login. This port narrows **tool calls**, not process privileges. The supervisor must keep the correct binding, model disclosure policy and private journal together across turns. Approval to deliver a finding includes sending it to the conversation's model and retaining it in the journal. A later refusal prevents a new read; it cannot recall earlier disclosures. Never reuse that journal for another authority.
 
-On a build host, build `lung-agent` and `lung-queue`, then run `LUNG_Q="$PWD/.lake/build/bin/lung-queue" pool/conformance.sh --keep-image` with `LUNGQ_SERVER_HOST` unset. L28 uses a disposable database and scripted loopback replies. It is a pull operation, not background notification or automatic assignment creation.
+On a build host, build `lung-agent` and `lung-queue`, then run `LUNG_Q="$PWD/.lake/build/bin/lung-queue" pool/conformance.sh --keep-image` with `LUNGQ_SERVER_HOST` unset. L28–L29 use a disposable database and scripted loopback replies. This is a pull operation, not background notification or automatic assignment creation.
+
+**Replay contract.** Reserve `mcp__<server>__finding` for this port. Use an absolute executable path ending in `lung-queue`, the exact `finding-port` arguments above, and the same qualified name. Native model continuation and recovery check successful finding calls from the journal against a fresh scoped read using the supervisor's `LUNG_MCP_SERVERS`. A client-provided ACP override alone cannot authorize a replay. Keep signatures required. Unrelated sessions and failed reads require no finding lookup.
+
+If the binding is missing, ambiguous, denied, changed or unavailable, the wake refuses rather than sending the old finding to the model. A pending assignment can progress at the same engagement, item and revision; a previously delivered finding must match the current model-visible result exactly. A truncated result may therefore require a fresh, separately authorized session. Never repair this by stripping journal records. This check governs a wake, not later changes during the running turn, access to journal files, independent history readers or material already disclosed.
 
 ## Independent task acceptance
 

@@ -36,6 +36,8 @@ import LungSpec.Media
 import VbmJournal.Sha256
 import LungSpec.CallTotals
 import LungSpec.ChatTrace
+import LungSpec.FindingContinuity
+import Lung.McpPort
 import LungSpec.AgentEnd
 import LungSpec.SpendRead
 import LungSpec.AcpV1
@@ -167,8 +169,16 @@ def retainFront (env : Lung.Interp.Env) (w : Option LungSpec.MemoryWiring.Wiring
       Lung.Memory.archiveEpochs Lung.Memory.http w aid sid jpath es (journalNote env.journal))
     env.persisted env.crashAfter Lung.Interp.die jpath requireSig
 
+/-- Use only supervisor-supplied configuration to repeat a scoped read. Never
+    derive an executable or its arguments from journal or ACP request text. -/
+private def currentFindings (entries : Array Entry) (signed : Bool)
+    (client : Option String := none) : IO Bool :=
+  FindingContinuity.check entries signed (IO.getEnv "LUNG_MCP_SERVERS") client
+    (fun cfg => Lung.McpPort.rpcRunnerFor Lung.McpPort.defaultHttpPost cfg none)
+
 /-- **The resend of a recovery of a finished run**: guarded by `resendOwed`, under `unfailing`. -/
-abbrev resendEnded (path : String) (w : Option LungSpec.MemoryWiring.Wiring) (es : List Lung.Jnl.Entry) (requireSig : Bool := true) : IO Unit :=
+def resendEnded (path : String) (w : Option LungSpec.MemoryWiring.Wiring) (es : List Lung.Jnl.Entry) (requireSig : Bool := true) : IO Unit := do
+  unless ← currentFindings es.toArray requireSig do throw (IO.userError FindingContinuity.refusal)
   LungSpec.CoreMainRead.ioResendEnded Lung.Interp.onlyIf (LungSpec.MemoryRetain.resendOwed w es)
     (fun p req => do pure (← Lung.Jnl.Journal.open (← Lung.Jnl.fileLogFenced p) (some p) (requireSig := req)).1)
     (fun jr => retainWith w none es (fun _ => throw (IO.userError "no store: a recovery makes no fresh note")) jr.append (pure ()))
@@ -335,6 +345,7 @@ private def runAcpSessionTurn (sess : LungSpec.AcpV1.AcpSessionState) (prompt : 
       let (jr, entries) ← Lung.Jnl.Journal.open (← Lung.Jnl.fileLogFenced jpath) (some jpath) (requireSig := true)
       let finish ← Lung.Instances.startBeat jr jpath
       try
+        unless ← currentFindings entries true sess.mcpServers do return .error FindingContinuity.refusal
         streamRef.set (LungSpec.CoreMainRead.ndjsonInit none entries.toList)
         let (lim, texts, evs, srcs) ← match Lung.Interp.rebuild entries with
           | .ok r => pure r
@@ -411,7 +422,13 @@ private def mkHooksWithAcp (continueJournal : Option String)
         (LungSpec.CoreMainRead.ioNdjsonSink ref LungSpec.CoreMainRead.ioPrintlnFlush)
     | none => Lung.Jnl.Journal.append
   let openFencedRaw (path : String) (req : Bool) : IO (Lung.Jnl.Journal × Array Entry) := do
-    Lung.Jnl.Journal.open (← Lung.Jnl.fileLogFenced path) (some path) (requireSig := req)
+    let (jr, entries) ← Lung.Jnl.Journal.open (← Lung.Jnl.fileLogFenced path) (some path) (requireSig := req)
+    try
+      unless ← currentFindings entries req do throw (IO.userError FindingContinuity.refusal)
+      return (jr, entries)
+    catch e =>
+      Lung.Jnl.Journal.release jr
+      throw e
   let openFenced :=
     match sink with
     | some ref => LungSpec.CoreMainRead.ioOpenFencedSeed openFencedRaw ref none

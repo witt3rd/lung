@@ -520,6 +520,35 @@ SQL
         LUNG_BASE_URL="http://127.0.0.1:$port/v1" LUNG_API_KEY=x LUNG_MODEL=mock LUNG_CALLS_PER_HOUR=1000 \
         timeout 60 .lake/build/bin/lung-agent chat "$@" >"$dir/out" 2>&1; }
       chat 'Read the assigned finding.'
+      if [[ $user == captain ]]; then
+        # Same signed journal, fresh process each time. A refused replay must
+        # reach neither the model nor the journal, and a legitimate retry works.
+        local original=$cfg
+        cp "$dir/parent.j" "$dir/before"
+        refused_replay() {
+          if chat "$@"; then echo 'expected finding replay refusal' >&2; exit 1; fi
+          grep -q 'assignment finding unavailable for replay' "$dir/out" || exit 1
+          cmp "$dir/before" "$dir/parent.j" || exit 1
+          [[ ! -e $dir/wire/3.json ]] || exit 1
+        }
+        cfg='[]'
+        refused_replay --continue "$dir/parent.j" --message 'No binding'
+        refused_replay --recover "$dir/parent.j"
+        cfg=$(jq -c --arg other "$rid" '.[0].args[1]=$other' <<<"$original")
+        refused_replay --continue "$dir/parent.j" --message 'Different engagement'
+        cfg=$(jq -c --arg u "$(rolename peer)" --arg pass "$T/chat-peer/pass" \
+          '.[0].env.LUNG_POOL_USER=$u | .[0].env.PGPASSFILE=$pass' <<<"$original")
+        refused_replay --continue "$dir/parent.j" --message 'Different login'
+        cfg=$original
+        # Same valid status, identity and revision but different evidence. An
+        # identity-only check would let the stale text reach the next request.
+        adm -c "update lung.outcome set body=jsonb_set(body,'{review,findings,0,why}',to_jsonb('changed'::text)) where q='pool' and msg_id=$sub" >/dev/null
+        refused_replay --continue "$dir/parent.j" --message 'Evidence changed'
+        adm -v original="$report" -f - <<<"update lung.outcome set body=:'original'::jsonb where q='pool' and msg_id=$sub" >/dev/null
+        adm -c "update lung.principals set status='suspended' where principal_id=md5('actor')::uuid" >/dev/null
+        refused_replay --continue "$dir/parent.j" --message 'Access withdrawn'
+        adm -c "update lung.principals set status='active' where principal_id=md5('actor')::uuid" >/dev/null
+      fi
       chat --continue "$dir/parent.j" --message 'What did they find?'
       jq -e '[.tools[].function.name]|sort==["mcp__assignment__finding","recall"]' "$dir/wire/1.json" >/dev/null
       for n in 2 3; do
@@ -537,10 +566,10 @@ SQL
 RPC
     ) || exit 2
     chk 'L28 no early call, selector override or submission' "$(jq -sr 'map(select(.error and (has("result")|not)).id)|join(",")' <<<"$invalid")" '1,3,4'
-    chat_finding captain "$got"
-    chk 'L28 scoped finding reaches the conversation and survives continuation' "$?" 0
     chat_finding peer null
     chk 'L28 separate login receives no finding, including on continuation' "$?" 0
+    chat_finding captain "$got"
+    chk 'L29 bound finding survives authorized continuation only; refused wakes reach no model' "$?" 0
   else
     echo 'SKIP L28 chat finding (needs own container, native lung-queue and lung-agent)'; skip=$((skip+1))
   fi
