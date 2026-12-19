@@ -1,0 +1,6 @@
+{
+  "operations": [{"sql": {
+    "up": "-- Same session, binding and active single-project profile as 0069. No caller-selected project.\ncreate or replace view lung_worker.routing with (security_barrier=true) as\nselect h.host_id, b.project_id, p.slug as project,\n  (select coalesce(jsonb_agg(jsonb_build_object('project_id',v.project_id,'project',p.slug,'provider_ref',v.provider_ref,'provider_kind',v.provider_kind,'priority',v.priority,'credential_source',v.credential_source,'credential_ref',v.credential_ref,'allowance_id',v.allowance_id,'adapter',v.adapter,'version',v.version) order by v.priority),'[]'::jsonb) from lung.project_providers v where v.project_id=b.project_id) as providers,\n  (select coalesce(jsonb_agg(jsonb_build_object('project_id',r.project_id,'model_class',r.model_class,'hop_order',r.hop_order,'provider_ref',r.provider_ref,'model_id',r.model_id,'reasoning',r.reasoning,'cache_word',r.cache_word,'is_default',r.is_default,'version',r.version) order by r.model_class,r.hop_order),'[]'::jsonb) from lung.project_model_routes r where r.project_id=b.project_id) as routes\nfrom lung_worker.profile h join lung_worker.bindings b using(host_id) join lung.projects p using(project_id);\nrevoke all on lung_worker.routing from public;",
+    "down": "drop view lung_worker.routing;"
+  }}]
+}

@@ -416,6 +416,38 @@ def rowsToProfile (provs : List DbProviderRow) (routes : List DbRouteRow) :
   pure (some { providers, models := { routes := classRoutes, routeDefault := defRow.modelClass },
                defaults := {}, limits := { fusePico := 1, wallSeconds := 1 } })
 
+/-- A single statement snapshot for database-backed workers. The view, not the
+    requested slug, supplies the authorized scope. Never fall back to admin reads. -/
+def workerRoutingSql : String := "select row_to_json(r)::text from lung_worker.routing r"
+
+def routingMatches (host project actualHost actualProject pid : String)
+    (ps : List DbProviderRow) (rs : List DbRouteRow) : Bool :=
+  host == actualHost && project == actualProject && !pid.isEmpty &&
+    ps.all (fun p => p.projectId == pid && p.projectSlug == some project) &&
+    rs.all (fun r => r.projectId == pid)
+
+theorem routingMatches_iff (host project actualHost actualProject pid : String)
+    (ps : List DbProviderRow) (rs : List DbRouteRow) :
+    routingMatches host project actualHost actualProject pid ps rs = true ↔
+      host = actualHost ∧ project = actualProject ∧ pid.isEmpty = false ∧
+      (∀ p ∈ ps, p.projectId = pid ∧ p.projectSlug = some project) ∧
+      (∀ r ∈ rs, r.projectId = pid) := by
+  simp [routingMatches, and_assoc]
+
+def workerRouting (host project : String) (lines : List String) : Except String (Option ProviderProfile) := do
+  let [line] := lines | throw "expected exactly one worker routing projection"
+  let j ← Json.parse line
+  let actualHost ← j.getObjValAs? String "host_id"
+  let actualProject ← j.getObjValAs? String "project"
+  let pid ← j.getObjValAs? String "project_id"
+  let .arr providers ← j.getObjVal? "providers" | throw "invalid worker providers"
+  let .arr routes ← j.getObjVal? "routes" | throw "invalid worker routes"
+  let (ps, rs) ← decodeDbRows (providers.toList.map Json.compress) (routes.toList.map Json.compress)
+  unless routingMatches host project actualHost actualProject pid ps rs do
+    throw "worker routing scope mismatch"
+  if ps.isEmpty || rs.isEmpty then throw "missing worker routing configuration"
+  rowsToProfile ps rs
+
 /-! ## Pure program over ports -/
 
 /-- Ports for `lung-queue providers` and `lung-queue providers import`. -/
