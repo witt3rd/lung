@@ -47,8 +47,9 @@ o_t1=${LAND_TIER1_TIMEOUT:-}; o_st=${LAND_STEP_TIMEOUT:-}; o_gt=${LAND_GIT_TIMEO
 conf_defaults
 
 usage() { echo "usage: land-direct [--validate] [--check] [--group] [--conf PATH-IN-BASE] [<rev>] | --push SHA | --hold REASON | --release | --freeze REASON --owner NAME --for DURATION | --thaw | --status | --print-gate-diff-hash FILE-SET [<rev>] | --print-gate-diff FILE-SET [<rev>] | --version" >&2; exit 2; }
-dry=0; pushmode=0; pushrev=; checkonly=0; group=0; confpath=$LAND_CONF_FILE; [ -z "$o_conf" ] || confpath=$o_conf; args=(); op=; opreason=; owner=; dur=; pfile=
+dry=0; pushmode=0; expected=; pushrev=; checkonly=0; group=0; confpath=$LAND_CONF_FILE; [ -z "$o_conf" ] || confpath=$o_conf; args=(); op=; opreason=; owner=; dur=; pfile=
 while [ $# -gt 0 ]; do case $1 in
+  --expected-base) [ -z "$expected" ] || usage; expected=${2:?expected base required}; shift;;
   --validate) dry=1;; --check) checkonly=1;; --group) group=1;;
   --dry-run) echo "land-direct: --dry-run is now --validate: the same work, and the commit it validated is pinned, so that --push SHA can push exactly it without running a check again" >&2; exit 2;;
   --push) pushmode=1; pushrev=${2:?--push needs the sha --validate returned}; shift;;
@@ -60,6 +61,7 @@ while [ $# -gt 0 ]; do case $1 in
   -*) usage;; *) args+=("$1");; esac; shift; done
 [ ${#args[@]} -le 1 ] || usage
 rev=${args[0]:-HEAD}
+if [ -n "$expected" ]; then [[ $pushmode = 1 && $expected =~ ^[0-9a-f]{40}$ ]] || usage; fi
 if [ "$pushmode" = 1 ]; then [ ${#args[@]} = 0 ] && [ "$dry$checkonly$group" = 000 ] || usage; [[ "$pushrev" =~ ^[0-9a-f]{40}$ ]] || { echo "land-direct: --push takes the full 40-hex sha that --validate returned" >&2; exit 2; }; fi
 
 hooks=; wt=; sha=; ncommits=; t1=; result=error; t0=$(date +%s); common=; state=; run=; extra_json=; tip0=; attempt=0; already=0; inherited=0; stage=; newfail=; hookcwd=
@@ -270,10 +272,35 @@ if [ "$pushmode" = 1 ]; then
   fetch_base "$gt" "$top" || die "cannot fetch $remote $base (timed out or failed)"
   bsha=$(git -C "$top" rev-parse --verify "$remote/$base^{commit}")
   git -C "$top" merge-base --is-ancestor "$remote/$base" "$tip0" || stop 16 moved "$base moved since ${sha:0:12} was validated: validate again (nothing was pushed)"
-  if ! bounded "$gt" "git push" git -C "$top" push -q "$remote" "$sha:refs/heads/$base" 2>"$run/push.log"; then
+  opts=()
+  if [ -n "$expected" ]; then
+    [ "$bsha" = "$expected" ] || stop 16 moved 'expected base changed'
+    [ "$(git -C "$top" rev-parse -q --verify "refs/vbm-land/validated/$sha-$expected/$remote/$base")" = "$sha" ] || stop 2 unvalidated 'no validation for this candidate, base and target'
+    git -C "$top" merge-base --is-ancestor "$expected" "$sha" || stop 16 moved 'not a fast-forward'
+    # Compare the advertised old oid used by receive-pack, not a pre-push fetch.
+    # Keep the normal fast-forward push and chain any configured hook.
+    export LAND_OLD_OID=$expected LAND_NEW_OID=$sha LAND_DEST="refs/heads/$base"
+    LAND_PREVIOUS_HOOK=$(git -C "$top" rev-parse --path-format=absolute --git-path hooks/pre-push)
+    export LAND_PREVIOUS_HOOK
+    mkdir "$run/exact"
+    cat >"$run/exact/pre-push" <<'HOOK'
+#!/usr/bin/env bash
+set -eu
+read -r src new dst old
+[[ $dst = "$LAND_DEST" && $new = "$LAND_NEW_OID" && $old = "$LAND_OLD_OID" ]] || exit 1
+if read -r _; then exit 1; fi
+if [ -x "$LAND_PREVIOUS_HOOK" ]; then
+  printf '%s %s %s %s\n' "$src" "$new" "$dst" "$old" | "$LAND_PREVIOUS_HOOK" "$@"
+fi
+HOOK
+    chmod +x "$run/exact/pre-push"
+    opts=(-c "core.hooksPath=$run/exact")
+  fi
+  if ! bounded "$gt" "git push" git -C "$top" "${opts[@]}" push -q "$remote" "$sha:refs/heads/$base" 2>"$run/push.log"; then
     fetch_base "$gt" "$top" || die "cannot fetch $remote $base (timed out or failed)"
     if git -C "$top" merge-base --is-ancestor "$sha" "$remote/$base"; then echo "land-direct: the push reported a failure but ${sha:0:12} is in $base: landed"
     else
+      if [ -n "$expected" ] && [ "$(git -C "$top" rev-parse "$remote/$base")" != "$expected" ]; then stop 16 moved 'expected base changed during push'; fi
       sed 's/^/land-direct: push: /' "$run/push.log" >&2
       git -C "$top" merge-base --is-ancestor "$remote/$base" "$sha" || stop 16 moved "$base moved while ${sha:0:12} was being pushed: validate again (nothing was pushed)"
       die "the push of ${sha:0:12} to $base was refused and $base has not moved: not retrying (the remote's reason is above)"
@@ -417,6 +444,9 @@ if [ -n "$hooks" ] && [ -x "$hooks/json-fields" ] && heavy_gate soft; then   # a
 fi
 if [ "$already" = 1 ]; then result=landed; echo "land-direct: already landed: every commit of $rev is in $base (${sha:0:12}); nothing to do"; exit 0; fi
 if [ "$dry" = 1 ]; then   # the first step done: pin the commit it validated, so that --push can push exactly it
+  tree=$(git -C "$top" rev-parse --verify "$sha^{tree}")
+  extra_json="$extra_json,\"validated_base\":\"$bsha\",\"validated_tree\":\"$tree\""
+  git -C "$top" update-ref "refs/vbm-land/validated/$sha-$bsha/$remote/$base" "$sha"
   git -C "$top" update-ref "refs/vbm-land/validated/$sha" "$sha"; result=validated
   echo "land-direct: validated ${sha:0:12} (tier1 ${t1}s); nothing pushed; land-direct --push $sha pushes exactly it"; exit 0
 fi
