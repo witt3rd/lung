@@ -24,6 +24,20 @@ Licensed under **Apache License 2.0** (`LICENSE`, `NOTICE`). Built and maintaine
 
 ---
 
+## Composable agent teams (in development)
+
+> “Here’s the roadmap. Have two specialists investigate the first item independently and bring me their findings. Stay on the LAN. Don’t change any files.”
+
+We're building Lung so you can make that request in an ordinary conversation without first translating it into OKRs and work units. The agent coordinating the work — the **Captain** — will select specialist profiles, assign work, reconcile conflicting evidence and bring decisions back to you. You'll be able to keep chatting, inspect progress or redirect a specialist while the work proceeds.
+
+The software factory is one way to organize the team. The same agent core should also support a single second opinion, parallel investigations, a review pipeline or a sustained project. **What counts as success depends on what you asked for:** an investigation can return a finding with sources and uncertainties; a code change still needs a candidate and independent acceptance.
+
+Multiple Captains in Pi, Agy or Lung should share LAN compute and elastic cloud capacity. Opening another conversation must not multiply the owner's budget or turn a LAN-only request into paid cloud work.
+
+**Demonstrated so far:** in an offline test, a Lung chat received a typed finding from a second Lung process through a test adapter. The finding survived a chat restart without a second invocation. Native fleet delegation and shared admission across concurrent Captains are still in progress. See the [Composable Engagements roadmap](docs/composable-engagements/ROADMAP.md) for the implementation order and acceptance tests.
+
+---
+
 ## What ships in the box
 
 ### 1. Verified Bare-Metal Binaries (`spec/` + `impl/` + `substrate/`)
