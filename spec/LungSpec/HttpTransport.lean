@@ -38,15 +38,17 @@ theorem receive_error (client : Client) (e : Failure) :
     receive client (.error e) = .error e := rfl
 
 /-- Inspect errors both before and after pulling. Return the original chunk,
-including the final bit. No chunk is not evidence of successful completion. -/
-def pull (client : Client) : Except Failure (Client × Option PulledChunk) :=
+including the final bit. Std.Http.Protocol.H1.PulledChunk.incomplete means the
+wire chunk continues in another read. Only EOF or final makes that truncation. -/
+def pull (client : Client) (eof : Bool) : Except Failure (Client × Option PulledChunk) :=
   let (next, chunk) := client.pullBody
-  if client.failed || next.failed || chunk.any (·.incomplete) then .error .framing
+  if client.failed || next.failed || chunk.any (fun p => p.incomplete && (eof || p.final)) then .error .framing
   else .ok (next, chunk)
 
-theorem pull_ok_iff (client next : Client) (chunk : Option PulledChunk) :
-    pull client = .ok (next, chunk) ↔ client.pullBody = (next, chunk) ∧
-      client.failed = false ∧ next.failed = false ∧ chunk.any (·.incomplete) = false := by
+theorem pull_ok_iff (client next : Client) (chunk : Option PulledChunk) (eof : Bool) :
+    pull client eof = .ok (next, chunk) ↔ client.pullBody = (next, chunk) ∧
+      client.failed = false ∧ next.failed = false ∧
+      chunk.any (fun p => p.incomplete && (eof || p.final)) = false := by
   unfold pull
   cases client.pullBody with
   | mk m o =>

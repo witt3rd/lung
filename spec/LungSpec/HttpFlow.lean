@@ -45,7 +45,7 @@ def advance (f : Flow) (bytes : ByteArray) : Option (Flow × Bool) := do
     if closed then
       guard next.reader.input.atEnd
       return (⟨next, head, body, stream, true⟩, progress)
-    match pull next with
+    match pull next bytes.isEmpty with
     | .error _ => return ← none
     | .ok (after, none) =>
       guard (!bytes.isEmpty)

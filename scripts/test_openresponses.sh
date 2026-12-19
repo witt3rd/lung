@@ -25,7 +25,11 @@ class H(http.server.BaseHTTPRequestHandler):
         assert "input" in req and "messages" not in req, f"expected OpenResponses input, got {list(req.keys())}"
         state["calls"] += 1
 
-        split = state['calls'] == 1
+        mode_path = os.path.join(T, 'mode')
+        mode = None
+        if os.path.exists(mode_path):
+            with open(mode_path) as f: mode = f.read().strip()
+        split = state['calls'] == 1 or mode == 'truncated_chunk'
         self.send_response(200)
         if split: self.send_header('Transfer-Encoding', 'chunked')
         self.send_header("Content-Type", "text/event-stream")
@@ -37,16 +41,23 @@ class H(http.server.BaseHTTPRequestHandler):
             if split:
                 # No contiguous data: marker on the wire. Only decoded events can renew the deadline.
                 import time
-                for part in (prefix, suffix):
-                    self.wfile.write(f'{len(part):x}\r\n'.encode() + part + b'\r\n')
-                time.sleep(0.5)
+                self.wfile.write(f'{len(prefix):x}\r\n'.encode() + prefix + b'\r\n')
+                # One HTTP chunk across separate reads, including a split JSON payload.
+                if mode == 'truncated_chunk' and ev == 'response.completed':
+                    # Even a complete terminal SSE event cannot excuse missing HTTP bytes.
+                    self.wfile.write(f'{len(suffix)+1:x}\r\n'.encode() + suffix)
+                    return
+                mid = len(suffix) // 2
+                self.wfile.write(f'{len(suffix):x}\r\n'.encode() + suffix[:mid])
+                self.wfile.flush()
+                if mode is None: time.sleep(0.5)
+                self.wfile.write(suffix[mid:] + b'\r\n')
             else:
                 self.wfile.write(prefix + suffix)
             self.wfile.flush()
 
         send("acme:trace_event", {"type": "acme:trace_event", "sequence_number": 1, "phase": "route"})
-        if os.path.exists(os.path.join(T, 'mode')):
-            with open(os.path.join(T, 'mode')) as f: mode = f.read().strip()
+        if mode is not None:
             item = dict(type='function_call', id='fc_probe', call_id='call_probe', name='python',
                         arguments='', status='in_progress')
             if any(i.get('type') == 'function_call_output' for i in req['input']):
@@ -124,7 +135,7 @@ fi
 grep -q "All done\." "$T/out2" && ran_case || { echo "FAIL case 2 output:"; cat "$T/out2"; exit 1; }
 
 # Observe the actual tool effect, including a successful control on the same fixture.
-for mode in partial disconnect incomplete malformed complete; do
+for mode in partial disconnect incomplete malformed truncated_chunk complete; do
   echo "$mode" > "$T/mode"
   rc=0
   env LUNG_HOME="$T/home" LUNG_BASE_URL="http://127.0.0.1:$port/v1/responses" \
