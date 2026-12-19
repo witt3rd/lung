@@ -342,7 +342,8 @@ else
 fi
 # ---- L20 goals_overview: goal/initiative/unassigned rollup from queued/active/finished messages (disposable DB only)
 if [ -z "$LIVE" ]; then
-  adm -f "$HERE/sql/plan.sql" >/dev/null || { echo "FAIL L20 plan.sql apply"; bad=$((bad+1)); }
+  # Keep plan and scope tables under the queue function owner even in plain mode.
+  AU=${OWN:-$AU} adm -f "$HERE/sql/plan.sql" >/dev/null || { echo "FAIL L20 plan.sql apply"; bad=$((bad+1)); }
   # The goals_overview query references key_results even with zero metric rows.
   jq -er '.operations[].sql.up' "$HERE/migrations/0008_key_results.json" | adm -f - >/dev/null || exit 2
   adm >/dev/null <<'SQL'
@@ -368,6 +369,44 @@ d = {g["slug"]: g["allocation"] for g in json.loads(sys.argv[1])["goals"]}
 gr, gu = d.get("g-rel", {}), d.get("unassigned", {})
 print(f"{gr.get("active_workers")},{gr.get("queued_items")},{gr.get("spend_7d_pico")},{gu.get("queued_items")}")' "$ov")
   chk "L20 goals_overview rolls up goal/initiative tags and unassigned items" "$got_ov" "1,1,42000,1"
+
+  # L25: siblings on different logins contend on the shared ancestor. Left
+  # reaches root twice; depends_on must NOT make outside a root member.
+  jq -er '.operations[].sql.up' "$HERE/migrations/0006_fractal_scopes.json" | AU=${OWN:-$AU} adm -f - >/dev/null || exit 2
+  adm >/dev/null <<'SQL' || exit 2
+    insert into lung.scopes (scope_id,kind,slug,title,project_id,slot_cap)
+    select md5(k)::uuid, case when k in ('top','mid') then 'portfolio' else 'project' end,
+           k,k,case when k not in ('top','mid') then md5(k)::uuid end,case when k='top' then 1 end
+    from unnest(array['top','mid','left','right','outside']) k;
+    insert into lung.scope_edges(parent_scope_id,child_scope_id,edge_kind)
+    select md5(p)::uuid,md5(c)::uuid,t from (values ('top','mid','contains'),('mid','left','contains'),
+      ('top','left','contains'),('top','right','contains'),('top','outside','depends_on')) v(p,c,t);
+SQL
+  rid=$(adm -c "select md5('right')::uuid")
+  as door send pool left1 '{"project":"left"}' >/dev/null || exit 2
+  as door send pool right1 "{\"project_id\":\"$rid\"}" >/dev/null || exit 2
+  for pair in a:left1 b:right1; do
+    (as "${pair%:*}" claim pool "${pair#*:}" 60 >"$T/$pair.lease"; echo $? >"$T/$pair.status") &
+  done; wait
+  chk 'L25 two logins, one shared slot' "$(sort -n "$T"/*.status | paste -sd,)" '0,10'
+  losing=$(as c snapshot pool | jq -sr '[.[]|select(.body.id=="left1" or .body.id=="right1")|select(.visible and .gen==0)|.body.id] | .[]')
+  [[ $losing == left1 || $losing == right1 ]] || { echo 'FAIL L25 expected one untouched loser'; exit 1; }
+  chk 'L25 loser remains visible without consuming a delivery' "$(rc as c claim pool "$losing" 60)" 10
+  as door send pool outsider '{"project":"outside"}' >/dev/null || exit 2
+  chk 'L25 unrelated dependency can run despite saturation' "$(rc as c claim pool outsider 60)" 0
+  adm -c "update lung.scopes set slot_cap=2 where slug='top'" >/dev/null || exit 2
+  chk 'L25 second slot usable across a diamond' "$(rc as c claim pool "$losing" 60)" 0
+  as door send pool third '{"project":"right"}' >/dev/null || exit 2
+  chk 'L25 both siblings count towards parent occupancy' "$(rc as b claim pool third 60)" 10
+  adm -c "update lung.scopes set slot_cap=3 where slug='top'" >/dev/null || exit 2
+  chk 'L25 diamond counts left only once; third slot usable' "$(rc as b claim pool third 60)" 0
+  adm -c "update lung.scopes set slot_cap=null where slug='top'; update lung.scopes set status='archived' where slug='mid'" >/dev/null || exit 2
+  as door send pool fourth '{"project":"left"}' >/dev/null || exit 2
+  chk 'L25 an inactive ancestor blocks even with another active path' "$(rc as b claim pool fourth 60)" 10
+  as door send pool mismatch "{\"project\":\"outside\",\"project_id\":\"$rid\"}" >/dev/null || exit 2
+  chk 'L25 conflicting project identity refused' "$(rc as c claim pool mismatch 60)" 10
+  as door send pool unknown '{"project":"unregistered"}' >/dev/null || exit 2
+  chk 'L25 unresolved project cannot claim against an empty chain' "$(rc as c claim pool unknown 60)" 10
 fi
 echo "conformance: $ok passed, $bad failed, $skip skipped ($(basename "$LUNG_Q"))" 
 [ "$bad" = 0 ] && [ "$ok" -gt 0 ]

@@ -86,6 +86,7 @@ create or replace function lung.claim(p_q text, p_id text, p_lease int) returns 
 language plpgsql security definer set search_path = lung, pgmq, pg_temp as $$
 declare m pgmq.message_record; ex boolean; flt jsonb := case when p_id is null then '{}'::jsonb else jsonb_build_object('id', p_id) end;
   fixed_limit int; claimant text := lung.host();
+  project_key text; project_slug text; ancestors uuid[]; leaf uuid; over_limit boolean;
 begin
   perform lung.qcheck(p_q);
   if p_lease is null or p_lease < 1 then raise exception 'lung: lease is at least 1 second'; end if;
@@ -116,6 +117,53 @@ begin
     if fixed_limit is not null and (select count(distinct h.msg_id) from lung.hold h
         where h.q = p_q and h.host = claimant and h.msg_id <> m.msg_id) >= fixed_limit then
       raise sqlstate 'LU001' using message = 'fixed host at capacity';
+    end if;
+    -- A project and every containing scope share their configured slots across
+    -- hosts. Only the canonical pool carries project work, never reply inboxes.
+    project_key := nullif(lower(m.message->>'project_id'), '');
+    project_slug := nullif(m.message->>'project', '');
+    if p_q = 'pool' and (project_key is not null or project_slug is not null)
+       and to_regclass('lung.scopes') is not null then
+      -- Freeze policy edits, not other claims. A snapshot predating a competing
+      -- grant cannot be used for the occupancy read after waiting for its lock.
+      if current_setting('transaction_isolation') <> 'read committed' then
+        raise exception 'scoped pool claims require READ COMMITTED';
+      end if;
+      lock table lung.scopes, lung.scope_edges in share mode;
+      if exists (select from lung.scopes where kind = 'project') then
+        select s.scope_id into leaf from lung.scopes s where s.kind = 'project'
+          and (project_key is null or s.project_id::text = project_key)
+          and (project_slug is null or s.slug = project_slug);
+        if leaf is null then raise sqlstate 'LU001' using message = 'unresolved project scope'; end if;
+        with recursive chain(id) as (
+          select leaf union select e.parent_scope_id from chain c join lung.scope_edges e
+            on e.child_scope_id = c.id and e.edge_kind = 'contains'
+        ) select array_agg(id) into ancestors from chain;
+        -- Global lock order for overlapping DAGs. UNION (not path counts)
+        -- handles diamonds and has no depth cutoff. Hold locks through commit.
+        perform 1 from lung.scopes s where s.scope_id = any(ancestors) and s.slot_cap is not null
+          order by s.scope_id for no key update;
+        if exists (select from lung.scopes s where s.scope_id = any(ancestors) and s.status <> 'active') then
+          raise sqlstate 'LU001' using message = 'inactive scope';
+        end if;
+        with recursive members(root, id) as (
+          select s.scope_id, s.scope_id from lung.scopes s
+            where s.scope_id = any(ancestors) and s.slot_cap is not null
+          union select d.root, e.child_scope_id from members d join lung.scope_edges e
+            on e.parent_scope_id = d.id and e.edge_kind = 'contains'
+        ), occupied as (
+          select d.root, count(distinct h.msg_id) as used
+          from lung.hold h join pgmq.q_pool q on q.msg_id = h.msg_id
+          join lung.scopes s on s.kind = 'project' and
+            (s.project_id::text = lower(q.message->>'project_id') or s.slug = q.message->>'project')
+          join members d on d.id = s.scope_id
+          where h.q = p_q and h.msg_id <> m.msg_id group by d.root
+        ) select exists (select from lung.scopes s left join occupied o on s.scope_id = o.root
+            where s.scope_id = any(ancestors) and coalesce(o.used, 0) >= s.slot_cap) into over_limit;
+        if over_limit then raise sqlstate 'LU001' using message = 'scope at capacity'; end if;
+        -- Waiting on an ancestor must not hand out an already elapsed lease.
+        if m.vt <= clock_timestamp() then raise sqlstate 'LU001' using message = 'claim elapsed'; end if;
+      end if;
     end if;
     insert into lung.hold (q, msg_id, gen, host) values (p_q, m.msg_id, m.read_ct, claimant);
   exception when sqlstate 'LU001' then return;

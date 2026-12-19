@@ -457,31 +457,54 @@ def performTickM {m : Type → Type} [Monad m] (p : TickPortsM m) : TickAction �
   | .claim id => some <$> p.claim id
   | .endTick r => do p.endTick r; pure none
 
-/-- Composable engagements, Step 3: “A free-capacity read is advice, not a grant.”
-    `pool/sql/lung.sql`, `lung.claim` may decline work that remains visible.
-    Keep the dispatcher's reread on a loss, but yield this tick if it selects the
-    same message again. IDs are pgmq message numbers, not snapshot positions
-    (`PoolRowsRead.itemOf_id_keys`). A later tick takes fresh host readings. -/
-def afterClaimLoss (lost : Option Pool.ItemId) (next : TickPhase × List TickAction) :
-    TickPhase × List TickAction :=
-  match next.2 with
-  | [.claim id] => if lost == some id then (.ended .idle, [.endTick .idle]) else next
-  | _ => next
+/-- Composable engagements, Step 5: “give eligible peers a documented fair turn”.
+    A scope refusal can leave the highest priority item visible on every reread.
+    Suppress only pending items already refused this tick, never the held keys or
+    landed dependencies of a newer snapshot. This removes one source of blocking,
+    not a proof of scheduler fairness. IDs are pgmq message numbers (`itemOf_id_keys`). -/
+def remainingQueue (lost : List Pool.ItemId) (q : Pool.Queue) : Pool.Queue :=
+  if lost.isEmpty then q else
+    ⟨q.entries.filter fun e => !(e.state == .pending && lost.contains e.item.id)⟩
 
-theorem repeated_claim_yields (id : Pool.ItemId) (phase : TickPhase) :
-    afterClaimLoss (some id) (phase, [.claim id]) = (.ended .idle, [.endTick .idle]) := by
-  simp [afterClaimLoss]
+theorem remainingQueue_mem (lost : List Pool.ItemId) (q : Pool.Queue) (e : Pool.Entry) :
+    e ∈ (remainingQueue lost q).entries ↔
+      e ∈ q.entries ∧ (e.state = .pending → e.item.id ∉ lost) := by
+  by_cases hp : e.state = .pending <;> cases lost <;> simp [remainingQueue, hp]
 
-theorem fresh_claim_preserved (lost : Option Pool.ItemId) (id : Pool.ItemId) (phase : TickPhase)
-    (h : lost ≠ some id) : afterClaimLoss lost (phase, [.claim id]) = (phase, [.claim id]) := by
-  simp [afterClaimLoss, h]
+/-- `VbmDispatcher.Pool.Queue.canClaim` reads held keys and landed IDs from
+    the whole snapshot. A loss must not drop either kind of constraint. -/
+theorem remainingQueue_constraints (lost : List Pool.ItemId) (q : Pool.Queue) :
+    (remainingQueue lost q).heldKeys = q.heldKeys ∧
+    (remainingQueue lost q).landedIds = q.landedIds := by
+  cases lost with
+  | nil => exact ⟨rfl, rfl⟩
+  | cons id ids =>
+    rcases q with ⟨es⟩
+    simp only [remainingQueue, List.isEmpty_cons, Bool.false_eq_true, ↓reduceIte,
+      Pool.Queue.heldKeys, Pool.Queue.landedIds]
+    induction es with
+    | nil => exact ⟨rfl, rfl⟩
+    | cons e es ih =>
+      rw [List.filter_cons]
+      split
+      · simp only [List.filter_cons, List.filterMap_cons]
+        split <;> simp_all
+      · rename_i h
+        have hp : e.state = .pending := by simp at h; exact h.1
+        simpa only [List.filter_cons, List.filterMap_cons, hp, Pool.State.holder?,
+          Option.isSome_none, Bool.false_eq_true, ↓reduceIte] using ih
 
-example : (some 1 : Option Pool.ItemId) ≠ some 2 := by decide
+example : remainingQueue [1] (Pool.mk [Pool.item 1 5 [], Pool.item 2 1 []]) =
+    Pool.mk [Pool.item 2 1 []] := by decide
+
+def afterClaimLoss (lost : List Pool.ItemId) : TickEvent → TickEvent
+  | .queue q => .queue (remainingQueue lost q)
+  | other => other
 
 /-- Drive one tick to its end in `m`. The machine asks for at most one action at a time; more than one invokes `refuse`. -/
 partial def driveTickM {m : Type → Type} [Monad m]
     (refuse : m TickPhase) (cfg : TickConfig) (p : TickPortsM m) (s : TickPhase) (acts : List TickAction)
-    (lost : Option Pool.ItemId := none) : m TickPhase :=
+    (lost : List Pool.ItemId := []) : m TickPhase :=
   match acts with
   | [] => pure s
   | a :: rest =>
@@ -490,8 +513,8 @@ partial def driveTickM {m : Type → Type} [Monad m]
       match ← performTickM p a with
       | none => pure s
       | some e =>
-        let r := afterClaimLoss lost (Tick.step cfg s e)
-        let denied := match a, e with | .claim id, .claimLost => some id | _, _ => none
+        let r := Tick.step cfg s (afterClaimLoss lost e)
+        let denied := match a, e with | .claim id, .claimLost => id :: lost | _, _ => lost
         driveTickM refuse cfg p r.1 r.2 denied
 
 /-- Run one tick from `Tick.start` in `m`. -/

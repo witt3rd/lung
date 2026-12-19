@@ -95,9 +95,11 @@ L01–L13 identify capabilities, not execution order. For each gap, identify the
 - **Elastic:** [dispatchReadyItems](../../cloud/worker/src/index.ts) limits a batch and addresses one container object per message. With `LUNG_MAX_INSTANCES=1`, call it twice with different ready IDs, keep the first fake container running, and count fake `container.start` calls through the real `LungWorkerContainer.fetch` handler. Observed two starts while each response reported `running_containers=1`. Repeating the same ID instead produced one start. Both controls held for direct reads and a simulated HTTP 406 followed by `lung_ready_queue`. This does not measure provider-side enforcement or billing. Include `/wake` as well as `/run` in the admission audit.
 - **Allowance:** [StewardRun.Allowance](../../spec/LungSpec/StewardRun/Allowance.lean) distinguishes shadow logging from live compare-and-append. A successful ledger write for a steward wake is not yet evidence of a required, shared grant at every physical start. Next trace grant identity through retries, pending starts, active work and settlement. Refuse to count a dispatch response as measured utilization.
 
-### Step 3: fixed-host claim boundary (partial)
+### Step 3: pool claim boundaries (partial)
 
-[Fixed-host admission](../../pool/README.md#fixed-host-claim-admission-0059) covers competing database sessions mapped to the **same registered fixed host**. See L24 in [pool conformance](../../pool/conformance.sh) for the last-slot race and two-slot control. This does not close the two-login aggregate race above. The physical start, resource and financial reservations, unknown-outcome reconciliation and cross-host fairness tests remain open. Do not count two database clients as two authenticated Captain integrations.
+[Fixed-host admission](../../pool/README.md#fixed-host-claim-admission-0059) covers competing sessions mapped to the same registered fixed host. [Shared project slots](../../pool/README.md#shared-project-slots-0060) constrain distinct projects on different logins under a common capped ancestor. See L24–L25 in [pool conformance](../../pool/conformance.sh). The Lean dispatcher defers refused pending IDs during one tick without losing held keys or landed prerequisites.
+
+Neither guard closes the unscoped aggregate race above. Next establish authoritative scope attribution at submission and account for work outside tagged pool claims. Physical starts, resource and financial reservations, unknown-outcome reconciliation and sustained fairness remain open. Two database logins are not two authenticated Captain integrations. No rollout or fan-out authorization follows.
 
 ### Acceptance exercise: competing Captains
 

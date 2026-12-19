@@ -73,10 +73,12 @@ def failures (run : Env → IO Result) : IO (List String) := do
     let log ← IO.FS.readFile s!"{dir}/log"
     if r.ended != .idle || r.claimed.isSome || count log "id=a" != 1 || count log "lung.snapshot" != 2 then
       note "(c2) a refused but still visible item must yield after one reread"
-  withScratch [[row 1 "a" 1], [row 2 "b" 1], []] [] "" 0 fun dir => do
-    let _ ← run (envOf dir)
+  let both := [row 1 "a" 9, row 2 "b" 1]
+  withScratch [both, both, both, []] [] "" 0 fun dir => do
+    let r ← run (envOf dir)
     let log ← IO.FS.readFile s!"{dir}/log"
-    if count log "id=b" != 1 then note "(c3) a different choice after the lost claim must still be tried"
+    if r.ended != .idle || count log "id=a" != 1 || count log "id=b" != 1 || count log "lung.snapshot" != 3 then
+      note "(c3) a visible refusal must neither starve the other candidate nor loop back to the first"
   -- (d) an unreachable queue, and a row that cannot be read: nothing started
   withScratch [[row 1 "a" 1]] [] claimed 2 fun dir => do
     if (← run (envOf dir)).ended != .storeUnreachable then note "(d) an unreachable queue did not end storeUnreachable"
