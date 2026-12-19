@@ -1,5 +1,6 @@
 import LeanJson.Compat
 import LungSpec.QueueCli
+import LungSpec.EngagementResult
 import LungSpec.QueueConn
 import LungSpec.FleetViewRun
 import LungSpec.FleetPublish
@@ -440,6 +441,11 @@ def handlers (c : Conn) : LungSpec.QueueCli.Handlers (IO UInt32) where
     report (reading (← run c sql vars) LungSpec.QueueCli.readMsg) fun msg => do
       if let some n := msg then IO.println n
       pure (LungSpec.QueueCli.exitOfOpt msg).toUInt32
+  assignmentResult engagement item := do
+    let (sql, vars) := LungSpec.EngagementResult.query engagement item
+    report (reading (← run c sql vars) (LungSpec.EngagementResult.read engagement item)) fun result => do
+      if let some line := result then IO.println line
+      pure (LungSpec.QueueCli.exitOfOpt result).toUInt32
 
 def cli (c : Conn) (args : List String) : IO UInt32 :=
   match LungSpec.QueueCli.parse args with

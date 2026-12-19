@@ -411,10 +411,10 @@ SQL
   # L26: dedicated producer logins can request an issued assignment only. The
   # owner provisions the binding; neither producer has ordinary send rights.
   AU=${OWN:-$AU} adm -f "$HERE/sql/projects.sql" >/dev/null || exit 2
-  jq -er '.operations[].sql.up' "$HERE"/migrations/{0015_auth_principals,0061_engagement_submission}.json |
+  jq -er '.operations[].sql.up' "$HERE"/migrations/{0015_auth_principals,0061_engagement_submission,0062_engagement_result}.json |
     AU=${OWN:-$AU} adm -f - >/dev/null || exit 2
   group=lg_eng_$TAG
-  adm -c "create role $group nologin; grant usage on schema lung_engagement to $group; grant execute on function lung_engagement.submit(uuid) to $group" >/dev/null || exit 2
+  adm -c "create role $group nologin; grant usage on schema lung_engagement to $group; grant execute on function lung_engagement.submit(uuid),lung_engagement.result(uuid,uuid) to $group" >/dev/null || exit 2
   roles+=("$group"); mkrole captain "$group"; mkrole peer "$group"
   adm -v captain="$(rolename captain)" >/dev/null <<'SQL' || exit 2
     insert into lung.projects(project_id,slug,name,problem_statement) values(md5('right')::uuid,'right','test','fixture');
@@ -425,9 +425,9 @@ SQL
     insert into lung_engagement.engagements values(md5('eng')::uuid,:'captain'::regrole::oid,md5('tenant')::uuid,
       md5('actor')::uuid,md5('right')::uuid,'reader',now()+interval '1 hour');
     insert into lung.items(item_id,project_id,slug,title,status)
-      select md5(k)::uuid,md5('right')::uuid,k,k,'ready' from unnest(array['bound','stale','collision']) k;
+      select md5(k)::uuid,md5('right')::uuid,k,k,'ready' from unnest(array['bound','stale','collision','wrongrev','cancelled','malformed']) k;
     insert into lung_engagement.assignments select item_id,md5('eng')::uuid,version,
-      '{"intent":"check","done_when":"checked","deps":[],"keys":[],"class":"impl","needs":[],"retries":1,"priority":1}'::jsonb
+      '{"intent":"check","done_when":"checked","deps":[],"keys":[],"class":"impl","needs":[],"retries":1,"priority":1,"deliverable":"finding","revision":"fixture-v1"}'::jsonb
       from lung.items where project_id=md5('right')::uuid;
 SQL
   submit() {
@@ -469,6 +469,47 @@ SQL
   chk 'L26 unbound engagement not accepted as ordinary work' "$(rc as c claim pool unbound 60)" 10
   as door send pool ordinary '{}' >/dev/null || exit 2
   chk 'L26 unrelated ordinary work still claimable' "$(rc as c claim pool ordinary 60)" 0
+
+  # L27: reconcile by immutable coordinates, never by inbox notification count.
+  result() {
+    if [[ ${LUNG_Q##*/} == lung-queue ]]; then as "$1" assignment-result "$2" "$3"; else
+      raw "$1" -v engagement="$2" -v item="$3" -f - <<<"select lung_engagement.result(:'engagement'::uuid, :'item'::uuid);"
+    fi
+  }
+  eng=$(adm -c "select md5('eng')::uuid")
+  chk 'L27 restricted producer cannot enumerate outcomes' "$(rc as captain outcomes pool)" 2
+  chk 'L27 outstanding assignment is pending' "$(result captain "$eng" "$item" | jq -r .status)" pending
+  report='{"outcome":"finding","revision":"fixture-v1","private":"omitted","review":{"verdict":"notes","findings":[{"declaration":"fixture@v1:R7","severity":"note","why":"Preview only"}]}}'
+  as b finish pool "$sub" 1 "$report" >/dev/null || exit 2
+  got=$(result captain "$eng" "$item") || exit 2
+  chk 'L27 projected result has matching origin and no raw outcome' "$(jq -r --arg e "$eng" --arg i "$item" '
+    .engagement==$e and .item==$i and .status=="finding" and .revision=="fixture-v1" and
+    .verdict=="notes" and .findings[0].declaration=="fixture@v1:R7" and (has("private")|not)' <<<"$got")" true
+  chk 'L27 another process can read the same result' "$(result captain "$eng" "$item")" "$got"
+  chk 'L27 wrong login gets no result' "$(result peer "$eng" "$item")" ''
+  chk 'L27 wrong engagement gets no result' "$(result captain "$rid" "$item")" ''
+  adm -c "update lung.principals set status='suspended' where principal_id=md5('actor')::uuid" >/dev/null || exit 2
+  chk 'L27 suspension withholds an already completed result' "$(result captain "$eng" "$item")" ''
+  adm -c "update lung.principals set status='active' where principal_id=md5('actor')::uuid" >/dev/null || exit 2
+  for scenario in wrongrev cancelled malformed; do
+    key=$(adm -c "select md5('$scenario')::uuid")
+    msg=$(submit captain "$key") || exit 2
+    if [[ $scenario == cancelled ]]; then
+      as adm cancel pool "$key" >/dev/null || exit 2
+      chk 'L27 cancellation is terminal, not an empty review' "$(result captain "$eng" "$key" | jq -r .status)" no_finding
+      continue
+    fi
+    as b claim pool "$key" 60 >/dev/null || exit 2
+    if [[ $scenario == wrongrev ]]; then
+      as b finish pool "$msg" 1 "${report/fixture-v1/fixture-v2}" >/dev/null || exit 2
+      chk 'L27 changed revision is withheld even at SQL boundary' "$(result captain "$eng" "$key")" ''
+    else
+      as b finish pool "$msg" 1 "${report/notes/clean}" >/dev/null || exit 2
+      if [[ ${LUNG_Q##*/} == lung-queue ]]; then
+        chk 'L27 native reader rejects contradictory verdict' "$(rc result captain "$eng" "$key")" 2
+      fi
+    fi
+  done
 fi
 echo "conformance: $ok passed, $bad failed, $skip skipped ($(basename "$LUNG_Q"))" 
 [ "$bad" = 0 ] && [ "$ok" -gt 0 ]

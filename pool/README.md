@@ -28,7 +28,17 @@ This boundary governs queue leases, not all worker starts. It does not reserve c
 2. Use a **dedicated** database login per trust boundary. Authorize only schema usage on `lung_engagement` and execution of `lung_engagement.submit(uuid)`. Never include ordinary send, host, admin or table privileges. A shared gateway login is not a user identity. A trusted supervisor, not a model, provisions the login-to-principal binding, tenant, project, pre-existing reply inbox, expiry, exact item version and reviewed work packet. The packet must satisfy normal pool and task-acceptance requirements. Never expose a pool login to a specialist.
 3. The project scope is the funding attribution, not permission to spend. Submission and claim require active records, direct operator-or-higher membership in that tenant and project, and matching `ready` or `queued` work. Keep the item version stable through claim. Authority loss leaves the message pending; reconcile rather than silently downgrading it. Suspension does not stop already-running processes.
 
-The authoritative link is the private submission record for that pool message, not claims in JSON. Unrelated producers remain on their existing interface. This does not authenticate arbitrary legacy jobs or deliver conversation-private results. L26 in `conformance.sh` tests the enrollment boundary with disposable roles only.
+The authoritative link is the private submission record for that pool message, not claims in JSON. Unrelated producers remain on their existing interface. This does not authenticate arbitrary legacy jobs. L26 in `conformance.sh` tests the enrollment boundary with disposable roles only.
+
+### Recover a finding (0062)
+
+`lung-queue assignment-result ENGAGEMENT_UUID ITEM_UUID` reads one submitted assignment. Use canonical lowercase UUIDs. The [result function](migrations/0062_engagement_result.json) requires a separate `EXECUTE` grant on `lung_engagement.result(uuid,uuid)` for the dedicated submitting login. It does not require `lung.outcomes` or access to other assignments. Use one login per trust boundary; an engagement UUID is a selector, not authentication. A shared client login cannot isolate conversations.
+
+The supervisor's approved packet must specify `deliverable: "finding"` and a nonempty string `revision`. This names the expected result, **not** a sandbox policy or a new worker route. The reviewer still needs a separately enforced read-only launch. Reconcile every outstanding ID on wake or restart, not just the one named by a coalesced wake. Reading does not claim, acknowledge, requeue or publish anything.
+
+- Exit 0 returns `pending`, `no_finding` (blocked, cancelled or needs clarification), or `finding`. Only `finding` carries review evidence. Attribution comes from the current login, engagement, approved revision, active direct membership and matching submission. A finished result requires the archived envelope and delivery generation. The native reader checks the finding shape, rejects blank locators and explanations, and checks the verdict against the findings. The SQL projection alone is not that validation.
+- Exit 10 withholds a missing, inaccessible, changed or unbound result. Exit 2 includes invalid review data; 3 indicates unreachable storage. Never infer a clean review from missing evidence or resubmit solely because readback failed. A changed item version requires reconciliation with the supervisor.
+- Findings remain attributed testimony. A matching revision label does not prove which checkout was read, or that a claim is true. Neither the result nor its verdict grants acceptance or publication rights.
 
 ## Independent task acceptance
 
