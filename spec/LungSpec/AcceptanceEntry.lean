@@ -65,23 +65,15 @@ def ticket (code : UInt32) (raw : String) : Option Ticket := do
 /-- The claim is not authority for a verdict or a target. Bind the database read
 also to the supervisor's project, task, generation and validated object IDs. -/
 def lookup : String :=
-  "select (to_jsonb(b) || jsonb_build_object('run_id',r.run_id,'environment',r.environment_digest," ++
-  "'verdict',r.verdict,'issuer_actual',r.issued_by,'evidence',r.evidence_digest," ++
-  "'issued',floor(extract(epoch from r.issued_at))::bigint,'expires',floor(extract(epoch from r.expires_at))::bigint," ++
-  "'clock',floor(extract(epoch from clock_timestamp()))::bigint))::text " ++
-  "from lung_acceptance.receipts r join lung_acceptance.bindings b using(binding_id) " ++
-  "join lung.projects p on p.project_id=b.project_id join lung.items i on i.item_id=b.item_id and i.project_id=b.project_id " ++
-  "where r.receipt_id=:'receipt' and b.requirement='required' and p.slug=:'project' and b.item_id::text=:'task' " ++
-  "and r.commit_oid=:'candidate' and r.tree_oid=:'tree' and r.base_oid=:'base' and r.lease_generation=:'lease' " ++
-  "and not exists(select 1 from lung_acceptance.revocations v where v.receipt_id=r.receipt_id);"
+  "select assessment::text from lung_acceptance.publisher_inputs where receipt_id=:'receipt' " ++
+  "and project=:'project' and item_id::text=:'task' and commit_oid=:'candidate' and tree_oid=:'tree' " ++
+  "and base_oid=:'base' and lease_generation=:'lease' and message_id=:'message' " ++
+  "and holder=:'holder' and queue_name=:'queue';"
 
-def queryArgs (claim : Json) (t : Ticket) : Option (List (String × String)) := do
-  let body ← WorkRun.member claim "body"
-  let project ← strKey body "project"
-  let task ← strKey claim "claimed"
-  let lease ← natKey claim "gen"
-  return [("receipt",t.receipt),("candidate",t.candidate),("tree",t.tree),("base",t.base),
-    ("task",task),("project",project),("lease",toString lease)]
+def queryArgs (d : Delivery) (t : Ticket) : List (String × String) :=
+  [("receipt",t.receipt),("candidate",t.candidate),("tree",t.tree),("base",t.base),
+   ("task",d.task),("project",d.project),("lease",toString d.generation),
+   ("message",toString d.message),("holder",d.holder),("queue",d.queue)]
 
 /-- Only a typed negative from the designated issuer produces a repair report.
 No private fixture, raw runner output or per-field mismatch crosses this port. -/
@@ -104,7 +96,8 @@ def assessment (claim : Json) (t : Ticket) (holder queue raw : String) : Option 
     ← str "scope_digest", ← str "packet_digest", ← str "runner_digest", ← str "environment", ← str "limits_digest", ← str "issuer"⟩
   guard ((← str "verdict") == "passed")
   let r : Receipt := ⟨b, ← str "issuer_actual", ← num "issued", ← num "expires", ← str "evidence", .passed⟩
-  return ⟨⟨x,.required b,← num "clock",true,true,true,true,some r,false⟩, ← str "binding_id",t.receipt,queue,← natKey claim "msg",holder⟩
+  return ⟨⟨x,.required b,← num "clock",true,true,true,true,some r,false⟩, ← str "binding_id",t.receipt,queue,← natKey claim "msg",holder,
+    ← (WorkRun.member j "reserved").bind (·.getBool?.toOption)⟩
 
 /-- Exact `git ls-remote --refs` output. Any ambiguity is unknown, not moved. -/
 def observed (x : Subject) (code : UInt32) (raw : String) : RemoteEvidence :=

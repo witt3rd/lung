@@ -15,22 +15,15 @@ structure Assessment where
   queue : String
   message : Nat
   holder : String
+  reserved : Bool := false
 
 def reserveSql : String :=
-  "begin; lock table lung_acceptance.project_policies, lung_acceptance.bindings, " ++
-  "lung_acceptance.revocations, lung_acceptance.receipts in share mode; " ++
-  "select lung_acceptance.reserve(:'receipt',:'binding',:'tenant',:'project',:'item',:'generation'," ++
-  ":'run',:'queue',:'message',:'lease',:'holder',:'base',:'candidate',:'tree',:'environment') " ++
-  "from lung_acceptance.bindings b join lung_acceptance.receipts r using(binding_id) " ++
-  "where b.binding_id=:'binding' and r.receipt_id=:'receipt' and b.repository=:'repository' " ++
-  "and b.target_ref=:'target' and b.owner_id=:'owner' and b.policy_id=:'policy' " ++
-  "and b.revision=:'revision' and b.policy_digest=:'policy_digest' and b.scope_digest=:'scope' " ++
-  "and b.packet_digest=:'packet' and b.runner_digest=:'runner' and b.limits_digest=:'limits' " ++
-  "and b.issuer::text=:'issuer' and r.evidence_digest=:'evidence' " ++
-  "and r.issued_at >= (select p.recorded_at from lung_acceptance.project_policies p " ++
-  "where p.project_id=b.project_id and p.tenant_id=b.tenant_id order by p.revision desc limit 1) " ++
-  "and not exists (select 1 from lung_acceptance.project_policies p where p.project_id=b.project_id " ++
-  "and p.tenant_id<>b.tenant_id); commit;"
+  "begin; select lung_acceptance.reserve_checked(:'receipt',:'binding',:'run',:'queue',:'message'," ++
+  ":'lease',:'holder',:'base',:'candidate',:'tree',jsonb_build_object(" ++
+  "'tenant',:'tenant','project',:'project','item',:'item','generation',:'generation'::bigint," ++
+  "'repository',:'repository','target',:'target','owner',:'owner','policy',:'policy'," ++
+  "'revision',:'revision'::bigint,'policy_digest',:'policy_digest','scope',:'scope','packet',:'packet'," ++
+  "'runner',:'runner','limits',:'limits','issuer',:'issuer','environment',:'environment','evidence',:'evidence')); commit;"
 
 def parameters (a : Assessment) (x : Subject) (b : Binding) : List (String × String) :=
   [("receipt", a.receiptId), ("binding", a.bindingId), ("tenant", x.tenant), ("project", x.project),
@@ -68,10 +61,7 @@ def classify (x : Subject) : RemoteEvidence → Observation × String
   | .diverged oid => if oid = x.commit ∨ oid = x.base ∨ oid = "" then (.unknown, oid) else (.moved, oid)
 
 def observationSql : String :=
-  "insert into lung_acceptance.observations(receipt_id,outcome,observed_oid) " ++
-  "select i.receipt_id, :'outcome', nullif(:'oid','') from lung_acceptance.intents i " ++
-  "join lung_acceptance.receipts r using(receipt_id) where i.receipt_id=:'receipt' " ++
-  "and r.binding_id=:'binding' and r.commit_oid=:'candidate' returning 'recorded';"
+  "select lung_acceptance.observe_checked(:'receipt',:'binding',:'candidate',:'outcome',:'oid');"
 
 def recorded (o : Observation) (answer : Option String) : Observation :=
   if answer = some "recorded" then o else .unknown
@@ -85,6 +75,8 @@ structure Coordinator (m : Type → Type) where
 The transport has no path from a failed reservation to an ordinary push. -/
 def coordinatorPorts {m : Type → Type} [Monad m] (p : Coordinator m) (a : Assessment) : ReleasePorts m where
   reserve x := do
+    -- An existing intent only authorizes observation, even after expiry/revocation.
+    if a.reserved then return .existing
     let some args := reservationRequest x a | return .unavailable
     return reservationOf a (← p.query reserveSql args)
   push := p.push
@@ -93,6 +85,14 @@ def coordinatorPorts {m : Type → Type} [Monad m] (p : Coordinator m) (a : Asse
     let outcome := match o with | .landed => "landed" | .moved => "moved" | .unknown => "unknown"
     return recorded o (← p.query observationSql [("receipt", a.receiptId), ("binding", a.bindingId),
       ("candidate", x.commit), ("outcome", outcome), ("oid", oid)])
+
+/-- Review 2 §2, cases 12/13: recovery only observes, irrespective of receipt
+validity. It does not request a fresh grant or enter the push branch. -/
+theorem recovery_only_observes {m : Type → Type} [Monad m] [LawfulMonad m]
+    (p : Coordinator m) (a : Assessment) (x : Subject) :
+    release (coordinatorPorts p {a with reserved := true}) x =
+      (do return some (← (coordinatorPorts p {a with reserved := true}).observe x)) := by
+  simp [release, coordinatorPorts, action]
 
 theorem observation_loss (o : Observation) : recorded o none = .unknown := by cases o <;> rfl
 
@@ -114,8 +114,10 @@ theorem request_subject (x : Subject) (a : Assessment) (args : List (String × S
 private def x : Subject := ⟨"t", "p", "r", "ref", "task", 1, "a", 1, "B", "C", "T"⟩
 private def b : Binding := ⟨x, "owner", "policy", 1, "d", "scope", "packet", "runner", "env", "limits", "issuer"⟩
 private def a : Assessment := ⟨⟨x, .required b, 2, true, true, true, true,
-  some ⟨b, "issuer", 1, 3, "evidence", .passed⟩, false⟩, "binding", "receipt", "queue", 1, "holder"⟩
+  some ⟨b, "issuer", 1, 3, "evidence", .passed⟩, false⟩, "binding", "receipt", "queue", 1, "holder", false⟩
 example : reservationRequest x a = some (parameters a x b) := rfl
+example : (coordinatorPorts (m := Id) ⟨fun _ _ => some "fresh", fun _ => (), fun _ => .unavailable⟩
+    {a with reserved := true}).reserve x = .existing := rfl
 example : reservationRequest {x with commit := "other"} a = none := by decide
 example : action x (reservationOf a (some "passed")) = .block := rfl
 example : classify x (.tip "C") = (.landed, "C") := by decide

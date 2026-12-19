@@ -525,7 +525,7 @@ def coordinate : IO UInt32 := do
   let some delivery := AcceptanceEntry.delivery claim queue holder | return 2
   let response ← IO.Process.output (AcceptanceEntry.assessorProcess assessor delivery)
   let some t := AcceptanceEntry.ticket response.exitCode response.stdout | return 2
-  let some params := AcceptanceEntry.queryArgs claim t | return 2
+  let params := AcceptanceEntry.queryArgs delivery t
   let .ok row ← Lung.PoolQueue.run db AcceptanceEntry.lookup params | return 2
   if let some negative := AcceptanceEntry.negativeReport row then
     writeReportFile reportFile negative
