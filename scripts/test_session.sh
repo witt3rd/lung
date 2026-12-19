@@ -245,6 +245,42 @@ prefix_session --recover "$T/j-prefix" && grep -q 'nothing in flight' "$T/out" &
 rc=0; env LUNG_HOME="$T/home" LUNG_BASE_URL="http://127.0.0.1:$port/v1" LUNG_MODEL=mock LUNG_API_KEY=x LUNG_WORKDIR="$T/work-E" LUNG_PY_STATE="$T/state-E" \
   LUNG_JOURNAL="$T/j-nope" timeout 60 .lake/build/bin/lung-agent --session --continue "$T/j-nope" --message "go on" > "$T/out" 2>&1 || rc=$?
 [ "$rc" = 1 ] && grep -q "holds no round yet" "$T/out" && [ "$(calls E)" = 0 ] && ran_case || { cat "$T/out" >&2; fail "E2: --continue of a journal that never ran was not refused"; }
+# E3: recover E, then compare its signed continuation to a separate test-only
+# prefix ending exactly at the durable wake, before the next delivery.
+stopmock; mkdir -p "$T/wake-bodies"
+MOCK_LOG="$T/mock-wake.log" MOCK_BODIES="$T/wake-bodies" mock_serve "{\"replies\":[$(reply "$(fin '{"outcome":"done"}')"),$(reply "$(fin '{"outcome":"done"}')")] }"
+wake_session() {
+  local j=$1; shift
+  env LUNG_HOME="$T/home" LUNG_BASE_URL="http://127.0.0.1:$port/v1" LUNG_MODEL=mock LUNG_API_KEY=x \
+    LUNG_WORKDIR="$T/work-E" LUNG_PY_STATE="$T/state-E" LUNG_JOURNAL="$j" \
+    timeout 60 .lake/build/bin/lung-agent --session "$@" > "$T/out" 2>&1
+}
+wake_session "$T/j-E" --recover "$T/j-E" && [ "$(calls wake)" = 0 ] && ran_case || fail 'E3: recovery issued a call'
+wake_session "$T/j-E" --continue "$T/j-E" --message 'resume once' && [ "$(calls wake)" = 1 ] && ran_case || fail 'E3: signed continuation failed'
+python3 - "$T/j-E" > "$T/j-restart" <<'PY'
+import json, sys
+with open(sys.argv[1], 'rb') as src:
+    for line in src:
+        sys.stdout.buffer.write(line)
+        if json.loads(line).get('kind') == 'session.resumeInterrupted': break
+    else: raise SystemExit('missing durable wake')
+PY
+wake_session "$T/j-restart" --no-sig --continue "$T/j-restart" --message 'resume once' && [ "$(calls wake)" = 2 ] && ran_case || fail 'E3: restart failed'
+python3 - "$T" <<'PY'
+import json, pathlib, sys
+root = pathlib.Path(sys.argv[1])
+for name in ('j-E', 'j-restart'):
+    rows = [json.loads(line) for line in (root/name).read_bytes().splitlines()]
+    wakes = [i for i,r in enumerate(rows) if r.get('kind') == 'session.resumeInterrupted']
+    assert len(wakes) == 1, wakes
+    later = rows[wakes[0]+1:]
+    assert sum(r.get('e', {}).get('k') == 'deliver' for r in later) == 1
+    assert sum(r.get('kind') == 'roundEnd' for r in later) == 1
+messages = [json.loads(p.read_bytes())['messages'] for p in sorted((root/'wake-bodies').glob('*.json'))]
+assert len(messages) == 2 and messages[0] == messages[1]
+assert sum(m.get('content') == 'resume once' for m in messages[0]) == 1
+PY
+ran_case
 # F: Direct CLI (no `--session`): `finish` ends the RUN directly: one outcome record, no round end, no `[session]` line (scripts/test_outcome.sh pins the rest)
 rm -rf "$T/work-F"; mkdir -p "$T/work-F"; stopmock; MOCK_LOG="$T/mock-F.log" mock_serve "{\"replies\":[$(reply "$(fin '{"outcome":"done"}')"),\"never\"]}"
 rc=0; env LUNG_HOME="$T/home" LUNG_BASE_URL="http://127.0.0.1:$port/v1" LUNG_MODEL=mock LUNG_API_KEY=x LUNG_CALLS_PER_HOUR=1000 \
