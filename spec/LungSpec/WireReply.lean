@@ -7,9 +7,7 @@ A chat-completions reply arrives as one JSON text or as a stream of server-sent 
 words there are) is the pinned library `vbm-llm` (decision 0015): `OpenAI.decode` reads one reply, `OpenAI.foldEvents` folds a stream into the very same `Response`. What is left is lung's own and
 is here, as functions with theorems, so that the handler (`Lung.Native`, `Lung.ModelCall`) only moves bytes:
 
-* **The stream is split into events here** (`events`) until the library's event splitter (`vbm-sse`) is pinned: a line is ended by LF (a CR before it is dropped), a line that starts with a colon is
-  a comment, `data` lines of one event are joined with LF, a blank line dispatches an event that has data (`events_blank`, `events_comment`), and an event the buffer ends inside is dropped, as the
-  standard says. A lone CR is not a line end (a provider that ends lines with a bare CR is read as one long line, which the fold refuses; none does).
+* **Stream framing** (`events`) delegates to the pinned `vbm-llm` adapter over `vbm-sse`. CR, LF and CRLF terminate lines; EOF does not dispatch pending data.
 * **A reply is the first choice's text and calls, its cost and the three facts the handler reports** (`read`): the served model, the finish reason as the provider wrote it (`length` means cut off,
   `LungSpec.Reply.cutOff`) and the prompt and cached tokens (cache coherence). A reply with neither text nor calls is a failed call (`read_empty`); **a tool call with no arguments, or only
   white space, is called with `{}`** (`args_empty`: a tool with no parameters is called with `""` by some providers); everything else the model wrote is kept as it wrote it.
@@ -32,60 +30,7 @@ open VbmLlm VbmLlm.OpenAI LungSpec.Stored
 
 /-! ### The events of a stream -/
 
-/-- Dispatch what has been read when a line is blank: an event with data; type, data and id are reset either way. -/
-def dispatch (ty data : String) (has : Bool) (id : Option String) (acc : List VbmLlm.Event) : List VbmLlm.Event :=
-  if has then VbmLlm.Event.mk ty data id :: acc else acc
-
-/-- The value of a field line whose name is `nameLen` bytes long: the text after the colon, without one leading space. -/
-def value (l : String) (nameLen : Nat) : String :=
-  let k := if String.Pos.Raw.get l ⟨nameLen + 1⟩ == ' ' then nameLen + 2 else nameLen + 1
-  String.Pos.Raw.extract l ⟨k⟩ l.rawEndPos
-
-/-- One more `data` line joins the data read so far with LF. -/
-def joined (data : String) (has : Bool) (v : String) : String := if has then data ++ "\n" ++ v else v
-
-/-- Read the lines of a buffer, carrying the type, the data (`has`: there is some, even if empty) and the id of the event being read. The first character picks the field (no allocation for a line that is none). -/
-def lines : List String → String → String → Bool → Option String → List VbmLlm.Event → List VbmLlm.Event
-  | [], _, _, _, _, acc => acc.reverse
-  | l :: rest, ty, data, has, id, acc =>
-    let l := if l.endsWith "\r" then String.Pos.Raw.extract l ⟨0⟩ ⟨l.utf8ByteSize - 1⟩ else l
-    if l.isEmpty then lines rest "" "" false none (dispatch ty data has id acc)
-    else
-      let c := String.Pos.Raw.get l ⟨0⟩
-      if c == ':' then lines rest ty data has id acc
-      else if c == 'd' && l.startsWith "data:" then lines rest ty (joined data has (value l 4)) true id acc
-      else if c == 'e' && l.startsWith "event:" then lines rest (value l 5) data has id acc
-      else if c == 'i' && l.startsWith "id:" then lines rest ty data has (some (value l 2)) acc
-      else if l == "data" then lines rest ty (joined data has "") true id acc
-      else if l == "event" then lines rest "" data has id acc
-      else if l == "id" then lines rest ty data has (some "") acc
-      else lines rest ty data has id acc
-
-/-- The events of a whole buffer (the last element of the split is what follows the final line end: an event not ended by a blank line is dropped). -/
-def events (text : String) : List VbmLlm.Event := lines (text.splitOn "\n").dropLast "" "" false none []
-
-theorem events_nil (ty data : String) (has : Bool) (id : Option String) (acc : List VbmLlm.Event) : lines [] ty data has id acc = acc.reverse := rfl
-
-/-- A line that starts with a colon is a comment: it changes nothing. -/
-theorem events_comment (l : String) (rest : List String) (ty data : String) (has : Bool) (id : Option String) (acc : List VbmLlm.Event)
-    (hc : String.Pos.Raw.get l 0 = ':') (hn : l.endsWith "\r" = false) (he : l.isEmpty = false) :
-    lines (l :: rest) ty data has id acc = lines rest ty data has id acc := by
-  simp [lines, hn, he, hc]
-
-/-- A blank line dispatches the event being read when it has data, and starts a new one. -/
-theorem events_blank (rest : List String) (ty data : String) (has : Bool) (id : Option String) (acc : List VbmLlm.Event) :
-    lines ("" :: rest) ty data has id acc = lines rest "" "" false none (dispatch ty data has id acc) := by
-  have h1 : "".endsWith "\r" = false := by decide
-  simp [lines, h1]
-
-theorem dispatch_none (ty data : String) (id : Option String) (acc : List VbmLlm.Event) : dispatch ty data false id acc = acc := rfl
-
-theorem dispatch_some (ty data : String) (id : Option String) (acc : List VbmLlm.Event) : dispatch ty data true id acc = VbmLlm.Event.mk ty data id :: acc := rfl
-
-/-- Data lines join with LF, the first one stands alone. -/
-theorem joined_first (data v : String) : joined data false v = v := rfl
-
-theorem joined_next (data v : String) : joined data true v = data ++ "\n" ++ v := rfl
+abbrev events := VbmLlm.splitEvents
 
 /-! ### The reply -/
 
@@ -325,13 +270,7 @@ private def sampleResponseOk : Response :=
 private def sampleResponseEmpty : Response :=
   { id := "resp-2", model := some "deepseek-chat", choices := [sampleChoiceEmpty], usage := none, provider := none }
 
-/- Non-vacuity for `events_comment`, `args_empty`, `args_ne`, `decode_json`, and `decode_stream`
-   (`String.endsWith` and `String.trimAscii` do not reduce in the kernel, so `#guard` runs the compiled path):
-   a `:ping` comment line, whitespace vs non-empty args, and `{...}` vs SSE stream dispatch. -/
-#guard String.Pos.Raw.get ":ping" 0 == ':'
-#guard (":ping" : String).endsWith "
-" == false
-#guard (":ping" : String).isEmpty == false
+#guard (events ":ping\rdata: one\r\ndata: two\n\ndata: cut\n").map (·.data) == ["one\ntwo"]
 #guard args "   " == "{}"
 #guard args "{\"x\":1}" == "{\"x\":1}"
 #guard isJson " {\"id\":\"1\"}" == true

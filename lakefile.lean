@@ -4,13 +4,15 @@ open System Lake DSL
 package lung where
   leanOptions := #[⟨`warningAsError, true⟩, ⟨`autoImplicit, false⟩]
 
-/-- The pinned libraries (decision 0015; vbm-land docs/pin.md): each is VENDORED at vendor/NAME at a signed release and locked in .land/pins.lock (tag, commit, tree hash), required by path, never fetched. The closure gate counts a library's code as specified only while the vendored tree matches the lock. The closure is listed flat, so the gate sees every root: vbm-llm and vbm-json carry their own copies of what they need inside them, identical (`land-pin verify` refuses a difference). -/
+/-- The pinned libraries (decision 0015; vbm-land docs/pin.md): each is VENDORED at vendor/NAME at a signed release and locked in .land/pins.lock (tag, commit, tree hash), required by path, never fetched. The closure gate counts a library's code as specified only while the vendored tree matches the lock. The closure is listed flat, so the gate sees every root: vbm-json and vbm-sse share the same SIMD dependency (`land-pin verify` refuses a difference). -/
 require «vbm-simd» from "vendor/vbm-simd"
 
 /-- The verified JSON parser. -/
 require «vbm-json» from "vendor/vbm-json"
 
-/-- The wire contract of the LLM provider conventions (reply decode, stream fold, usage, finish class, error classes). Its one dependency is `vbm-json`, the same release as above. -/
+require «vbm-sse» from "vendor/vbm-sse"
+
+/-- Provider wire contracts over the pinned JSON codec and SSE reader. -/
 require «vbm-llm» from "vendor/vbm-llm"
 
 /-- The verified journal, a model and an implementation over six OS operations plus SHA-256, proved equal step for step (`impl_step_eq`). Its C shim table is `native/vbm_journal.c`. Imported by `Lung.JnlLib` (the adapter, unwired). -/

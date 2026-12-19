@@ -1,6 +1,7 @@
 module
 
 public import LeanJson.Compat
+public import VbmLlm.Sse
 public import VbmLlm.OpenAI.Response
 
 /-! # VbmLlm.OpenResponses: Multi-Provider Open Responses Wire Specification
@@ -610,13 +611,9 @@ example : (advance {} (.responseCompleted .null)).terminal = true := rfl
 example : (advance {} (.outputTextDelta "partial")).terminal = false := rfl
 
 def decodeSseReply (raw : String) : Except String DecodedReply := do
-  let lines := raw.splitOn "\n"
-  let dataPayloads : List String := lines.filterMap fun line =>
-    let trimmed := line.trimAscii.toString
-    if trimmed.startsWith "data:" then
-      let body := (trimmed.drop 5).toString.trimAscii.toString
-      if body.isEmpty || body == "[DONE]" then none else some body
-    else none
+  let dataPayloads := (VbmLlm.splitEvents raw).filterMap fun e =>
+    let body := e.data.trimAscii.toString
+    if body.isEmpty || body == "[DONE]" then none else some body
   let events ← dataPayloads.mapM fun s => do
     let j ← Json.parse s
     pure (decodeStreamEvent j)

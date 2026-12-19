@@ -4,10 +4,10 @@ open System Lake DSL
 package «vbm-llm» where
   leanOptions := #[⟨`warningAsError, true⟩, ⟨`autoImplicit, false⟩]
 
-/-- The one dependency: the verified JSON codec, vendored at ../vbm-json (its own dependency vbm-simd is inside it) and locked in .land/pins.lock; `land-pin verify` is the gate. -/
+require «vbm-sse» from "../vbm-sse"
 require «vbm-json» from "../vbm-json"
 
-/-- The library: specification and code, one Lean core. Imports `Init`, `LeanJson` (the pin) and itself only (checked by Tier 1). -/
+/-- The library: specification and code, one Lean core. Imports `Init`, `LeanJson`, `LeanSse.Stream` and itself only (checked by Tier 1). -/
 @[default_target]
 lean_lib VbmLlm where
   globs := #[.andSubmodules `VbmLlm]

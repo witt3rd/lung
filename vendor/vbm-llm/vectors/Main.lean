@@ -5,45 +5,9 @@ import LeanJson
 A stream `NAME.sse` that has a `NAME.single.json` beside it must fold to a complete reply that renders **exactly as the single-shot decode of that file**: the stream-equals-single-shot check, on recorded data.
 `--selftest` proves the check can fail: a tampered expectation, a missing vector and a stream that differs from its single-shot reply are each rejected, in the same run. Not part of any export.
 
-The server-sent-event splitter below is a **stub standing in for `vbm-sse`** (whole buffer, the WHATWG rules: lines end at LF, CR LF or CR; a line starting with a colon is a comment; one field per line, one leading
-space of the value dropped; consecutive `data` lines join with LF; a blank line dispatches an event that has data; an event cut off by the end of the buffer is discarded). It is trusted test code, listed in the trust ledger,
-and goes away when `vbm-sse` is pinned. -/
+Recorded streams use the same family reader as the provider adapter. -/
 open System
-
-def lineEnds (s : String) : List String :=
-  -- split on LF, CR LF and lone CR
-  let s := s.replace "\r\n" "\n"
-  (s.replace "\r" "\n").splitOn "\n"
-
-structure Pending where
-  type : String := ""
-  data : List String := []
-  id : Option String := none
-
-/-- The events of a whole buffer. -/
-def splitEvents (text : String) : List VbmLlm.Event :=
-  -- the last element of `lineEnds` is what follows the final line end: an event that was not terminated by a blank line is dropped
-  let ls := lineEnds text
-  let ls := ls.dropLast
-  let rec go : List String → Pending → List VbmLlm.Event → List VbmLlm.Event
-    | [], _, out => out.reverse
-    | l :: rest, a, out =>
-      if l.isEmpty then
-        if a.data.isEmpty then go rest {} out
-        else go rest {} (⟨a.type, "\n".intercalate a.data.reverse, a.id⟩ :: out)
-      else if l.startsWith ":" then go rest a out
-      else
-        let (f, v) := match l.splitOn ":" with
-          | [f] => (f, "")
-          | f :: vs => (f, ":".intercalate vs)
-          | [] => ("", "")
-        let v := if v.startsWith " " then (v.drop 1).toString else v
-        match f with
-        | "data" => go rest { a with data := v :: a.data } out
-        | "event" => go rest { a with type := v } out
-        | "id" => go rest { a with id := some v } out
-        | _ => go rest a out
-  go ls {} []
+open VbmLlm (splitEvents)
 
 def parseData (s : String) : Option LeanJson.Value := (LeanJson.parseFast s.toUTF8).toOption
 
