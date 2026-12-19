@@ -294,7 +294,7 @@ theorems), leaving only I/O. Moving mass without a theorem is relabeling, not ve
 - **Test:** `land-pin verify`, first in `scripts/tier1.sh` (an edited, added or deleted file, an unlocked library or a second copy of one fails it); the model-call suites of lung and `Lung.WireReplyCheck` run the parser on every recorded reply.
 - **Owner:** captain; upstream vbm-simd is ours (`witt3rd/vbm`, `lib/vbm-simd/`).
 - **Plan:** verify, as T26.
-- **Covers:** `pin:vbm-simd` `dep:vbm-simd/include/vbm_simd.h` `extern:vbm_simd_append` `extern:vbm_simd_classify64` `extern:vbm_simd_ctz` `extern:vbm_simd_find_avx2` `extern:vbm_simd_find_neon` `extern:vbm_simd_has_avx2` `extern:vbm_simd_has_neon` `extern:vbm_simd_inset64` `extern:vbm_simd_ld64` `extern:vbm_simd_st32` `extern:vbm_simd_st64`
+- **Covers:** `module:VbmSimd.Find` `module:VbmSimd.Shims` `pin:vbm-simd` `dep:vbm-simd/include/vbm_simd.h` `extern:vbm_simd_append` `extern:vbm_simd_classify64` `extern:vbm_simd_ctz` `extern:vbm_simd_find_avx2` `extern:vbm_simd_find_neon` `extern:vbm_simd_has_avx2` `extern:vbm_simd_has_neon` `extern:vbm_simd_inset64` `extern:vbm_simd_ld64` `extern:vbm_simd_st32` `extern:vbm_simd_st64`
 
 ## The wake path today (what starts an agent, outside the proofs; decision 0016 replaces it slice by slice)
 
@@ -474,3 +474,30 @@ vanishes only if that text is deleted, and then its entry covers nothing and fai
 - **Owner:** captain; the lung caretaker.
 - **Plan:** accept, because `Lung.AcpPort` is a thin I/O boundary over `LungSpec.AcpV1` and `LungSpec.ChatTrace`, with all JSON-RPC decoding, validation, session state transitions, and event/outcome mapping in the Lean specification.
 - **Covers:** `module:Lung.AcpPort`
+
+### T56. SSE framing and dispatch progress
+- **What:** The pinned stream reader and its native export header. The agent uses the Lean API, not the standalone C ABI.
+- **Enters:** `VbmLlm.splitEvents` and `LungSpec.HttpProgress.observe` use the reference and array machines respectively. The array scanner uses T13-style native SIMD operations covered by the SIMD entry above.
+- **Assumes:** CPU dispatch and native byte search agree with their models; decoded HTTP chunks preserve the original body bytes. Parser proofs do not establish provider completion.
+- **Test:** `scripts/test_openresponses.sh`, `scripts/test_provider_stall.sh`, `scripts/test_stream.sh` and `Lung.SubstrateCheck` exercise fragmentation, silent peers, and dispatch.
+- **Owner:** Lung transport maintainers.
+- **Plan:** Keep the signed dependency and exercise these boundaries on upgrades.
+- **Covers:** `pin:vbm-sse` `dep:vbm-sse/include/vbm_sse.h`
+
+### T57. Shared freestanding runtime
+- **What:** The pinned single-threaded C23 runtime and native/WASM extraction tools, not the hosted agent allocator.
+- **Enters:** Freestanding builds of the JSON and SSE dependencies.
+- **Assumes:** The allocator, object layout and initialization match the pinned Lean toolchain; no unsupported operation is reached.
+- **Test:** The upstream runtime smoke, native and WASM suites exercise the exported closures. `land-pin verify` checks the source identity here, not runtime semantics.
+- **Owner:** VBM runtime maintainers.
+- **Plan:** Require closure and initialization checks for each new extraction root.
+- **Covers:** `pin:vbm-rt`
+
+### T58. URI parsing fixture
+- **What:** `example.org` is a reserved example domain used as input data only.
+- **Enters:** `LungSpec.HttpEndpoint` compile-time examples.
+- **Assumes:** No DNS, network service or third-party availability is required.
+- **Test:** The parser examples check default HTTPS port and refusal of user information without opening a socket.
+- **Owner:** Lung transport maintainers.
+- **Plan:** Keep the fixture offline.
+- **Covers:** `host:example.org`
