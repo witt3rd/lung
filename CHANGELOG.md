@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Independent task acceptance now runs inside `lung-orchestrate` before publication. Rejection returns the candidate for repair; an unavailable evaluator stops the run. This replaces the unreleased `lung-work coordinate` prototype.
+- **Upgrade:** [enroll tasks before switching workers](pool/README.md#independent-task-acceptance). Missing or ambiguous policy blocks dispatch. Cloud publishers need a [separate broker credential](pool/README.md#cloud-credential-migration).
+
 ## 0.2.0
 
 - Build with Lean 4.37.0 and the toolchain's OpenSSL 4.1. Generate the HTTP exchange loop from Lean and use `Std.Http` for endpoints, requests, framing and response headers. The full agent remains a hosted Linux executable, not a freestanding image.

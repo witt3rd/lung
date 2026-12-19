@@ -38,15 +38,13 @@ Multiple Captains in Pi, Agy or Lung should share LAN compute and elastic cloud 
 
 ---
 
-## Independent task acceptance (in development)
+## Independent task acceptance
 
-A worker can propose a change, but it cannot certify its own success. For example, an importer can produce the right number of rows while associating values with the wrong IDs. A separate runner checks the exact candidate against an owner-approved contract, using private examples and expected answers that the candidate cannot read.
+**Implemented on `main`; not included in `v0.2.0`.** A worker can propose a change, but it cannot certify its own success. For example, an importer might produce the right number of rows but attach them to the wrong IDs. The owner’s evaluator can check those associations against private examples.
 
-For required work the existing orchestrator runs the evaluator after validation and before push. A rejection goes back for repair. An unavailable evaluator stops the run. A pass authorizes one push of that commit against that base; moving the branch requires fresh validation and assessment. **Passed**, **published** and **verified in production** are separate outcomes.
+For tasks that require acceptance, the existing orchestrator runs the evaluator after validation and before push. Rejection sends the work back for repair. A missing or invalid verdict stops the run. A pass authorizes one push of the checked commit against its validated base. If the base moves, validation and acceptance must run again.
 
-An owner can approve existing ordinary work as a project batch. This does not waive designated checks or authorize future tasks. Missing policy blocks dispatch. See the [operator migration and trust boundaries](pool/README.md#independent-task-acceptance).
-
-**Status:** the gate is part of the existing validation path, not a separate publication service. The operator supplies the trusted evaluator and candidate sandbox. Keep manual approval until the target environment has verified runner isolation and exclusive publication authority. Lung v0.2.0 does not enforce this gate.
+The operator supplies the evaluator and sandbox. No separate publication service is needed. See [setup and trust boundaries](pool/README.md#independent-task-acceptance) and [what the framework tests demonstrated](ROADMAP.md#a-independent-task-acceptance-and-publication).
 
 ## What ships in the box
 

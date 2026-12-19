@@ -4,7 +4,7 @@
 
 **First delivery milestone: one complete bounded job under a dedicated restricted database login (K).** A reproducible signed deployment (L) is also required before downstream adoption.
 
-**Parallel work:** independent acceptance (A) and composable agent teams (J) are in flight. The native living being engine (P) is a Phase 1 handoff, not an activated service. Check current `main` and active assignments before taking either on. The signed `v0.2.0` release (`ae112f40`) does not enforce independent acceptance. Passed, published and verified in production are separate outcomes.
+**Status:** independent task acceptance (A) is complete on `main`, pending release and downstream adoption. Composable agent teams (J) are in progress. The native living being engine (P) is a Phase 1 handoff, not an activated service.
 
 This is the canonical product direction and definition of done. [Postgres](docs/decisions/0080-state-lives-in-the-database.md) owns live goals, initiatives, assignments, evidence and decisions. The letters below are navigation aids, not queue IDs. Check live state before dispatching. A completed initiative does not establish a deployed outcome. Do not commit plan waves here.
 
@@ -14,13 +14,13 @@ Use Lean Core/Std, then shared VBM components, then product-specific Lean. Speci
 
 ## Engineering sequence: build once, verify at each use
 
-Start with K's restricted job. A and J continue in parallel; coordinate at the boundaries below rather than building alternative worker, queue or publication paths. The sequence describes dependencies, not a requirement to finish every initiative in a row before starting another.
+Start with K's restricted job. J continues in parallel; coordinate at the boundaries below rather than building alternative worker, queue or publication paths. The sequence describes dependencies, not a requirement to finish every initiative in a row before starting another.
 
 | Order | Shared capability and first proof of use | Reuse and independent acceptance |
 |---|---|---|
-| 1 | **Identity and scope (K, M).** Trace database login → authorized scope → worker profile. Pair a permitted job with a denied cross-scope request. | A separately authenticates the assessor and publisher. J binds submitter and recipient. P.D1 binds viewer and surface. Neither a worker login nor a conversation proves consent. |
+| 1 | **Identity and scope (K, M).** Trace database login → authorized scope → worker profile. Pair a permitted job with a denied cross-scope request. | A relies on the operator to isolate the evaluator and restrict publication authority. J binds submitter and recipient. P.D1 binds viewer and surface. Neither a worker login nor a conversation proves consent. |
 | 2 | **Admission and accounting (K, J, E).** Race claims against shared capacity, drain a worker, recover a lease and reconcile spend on K's job. | C uses the same admission path for plan waves; P.D3 uses it for scheduled work. Test fairness across Captains, idle skips and locality separately. No new scheduler per channel. |
-| 3 | **Receipts and recovery (A, B, N).** Lose a publication acknowledgment and reconcile against the recipient. Preserve original evidence, attempts and uncertainty. | J needs exactly one bound finding, P.D2 a durable archive cursor, P.D3 a reconciled delivery. Each recipient has its own idempotency contract; a Git result proves none of the others. |
+| 3 | **Receipts and recovery (B, N).** Lose a publication acknowledgment and reconcile against the recipient. Preserve original evidence, attempts and uncertainty. | J needs exactly one bound finding, P.D2 a durable archive cursor, P.D3 a reconciled delivery. Each recipient has its own idempotency contract; a Git result proves none of the others. |
 | 4 | **Context and channels (D, P).** Bind evidence to source revision and audience before delivery. Reuse session replay, channel routing and the existing stream adapters. | J must revalidate a finding on resume. P.D1–D4 must separately demonstrate confidentiality, archival, mail controls and conversational continuity. A refreshed prompt does not establish a corrected decision. |
 | 5 | **Release and adoption (I, L, F, O).** Start reproducible builds in parallel with K. Run K's canary against the signed image on each target and rehearse rollback. | C and E can use the same run to assess outcomes and charges. F requires independent installation. O requires the downstream authority's own business evidence. No rollout follows from a build alone. |
 
@@ -48,19 +48,17 @@ Lung owns generic runtime machinery, authorization mechanisms, verified applicat
 
 ### A. Independent task acceptance and publication
 
-**Evidence:** [InlineAcceptance](spec/LungSpec/InlineAcceptance.lean) binds the validation result to one exact candidate and base. The [lander](.land/tool/bin/land-direct) supplies exact-base publication. A grant is not evidence that a push occurred.
+**Framework complete on `main` (`2c649845`, `82aae7d1`).** [Dispatch](spec/LungSpec/AcceptanceDispatch.lean) requires explicit policy. [Inline acceptance](spec/LungSpec/InlineAcceptance.lean) runs in the [existing orchestrator](impl/Lung/OrchestrateMain.lean), even with no reviewers. A pass is consumed before one exact-base push. A restart carries no approval. The separate coordinator prototype is retired.
 
-**In development:** `30542bc7` and `d9f3397d` route required work to a supervisor-supplied coordinator ([worker](impl/Lung/WorkMain.lean), [checks](scripts/test_work.sh)). A disposable-remote exercise rejected a positional join and published the corrected candidate once. This demonstrates the port, not deployment-wide enforcement.
+**Evidence:** [Worker tests](scripts/test_work.sh) cover dispatch and missing policy. The [lander suite](scripts/test_cloud_lander.sh) rejected a first commit and observed only the repaired commit in a disposable Git remote’s reflog. The mock cloud path stopped a malformed verdict before credential minting. Neither test establishes live cloud isolation or production behavior.
 
-**Next:** Follow the [operator migration](pool/README.md#independent-task-acceptance). Keep manual approval until the target environment demonstrates private runner isolation and exclusive publication authority. Missing policy must block dispatch. Batch approval covers only the named existing ordinary tasks, never designated checks or future work. Verify the durable pass binds the current task, attempt, policy, base, candidate and tree; reassess on base movement.
-
-**Done when:** A valid independently checked candidate lands. A stale grant, changed base, mismatched candidate, lost ownership or missing assessment cannot publish. Interrupt after the remote accepts but before acknowledgment: recovery checks the authoritative ref, records what happened and does not blindly republish. Demonstrate through real processes against an isolated remote and retain the tested revision.
+**Handoff:** `v0.2.0` predates the gate. Downstream operators supply the evaluator and sandbox and [verify the target deployment](pool/README.md#independent-task-acceptance) before replacing manual approval. If publication is uncertain, stop and reconcile manually. Acceptance, publication and downstream business verification (O) remain separate claims.
 
 ### B. Recovery and external effects
 
 **Evidence:** [Session replay](spec/LungSpec/SessionRound.lean), [session regression](scripts/test_session.sh) and [recipient-side interruption cases](scripts/test_core_recover.sh) cover specific paths. Interrupted calls can leave opposite external states. Full multi-round replay correspondence remains partial in the [proof ledger](docs/proof-ledger.md).
 
-**Next:** Reuse A's lost-acknowledgment scenario to follow a subsequent agent's retry decision. Compare intended, journaled and recipient-observed state.
+**Next:** Use a lost publication acknowledgment to follow a subsequent agent's retry decision. Compare intended, journaled and recipient-observed state.
 
 **Done when:** The publication path handles interruption before and after the effect, avoids duplicate effects and resumes legitimate work. Where a recipient cannot establish the result, preserve uncertainty and require reconciliation before consequential retry. Do not generalize one recipient's guarantee to every tool.
 
