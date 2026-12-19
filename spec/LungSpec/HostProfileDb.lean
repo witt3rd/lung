@@ -1332,6 +1332,20 @@ def headHostResult : Except String (List HostProfileRow) → Except String (Opti
   | .error e => .error e
   | .ok rows => .ok rows.head?
 
+/-- Check the database reply, independently of the SQL filter. This cannot
+    establish login authority: the database must scope the visible rows. -/
+def exactHostResult (expected : String) : Except String (List HostProfileRow) → Except String (Option HostProfileRow)
+  | .error e => .error e
+  | .ok [] => .ok none
+  | .ok [r] => if r.hostId = expected then .ok (some r) else .error "host profile identity mismatch"
+  | .ok _ => .error "ambiguous host profile"
+
+theorem exactHostResult_iff (expected : String) (rs : List HostProfileRow) (r : HostProfileRow) :
+    exactHostResult expected (.ok rs) = .ok (some r) ↔ rs = [r] ∧ r.hostId = expected := by
+  cases rs with
+  | nil => simp [exactHostResult]
+  | cons a tail => cases tail <;> simp [exactHostResult] <;> grind
+
 /-- Pure validation + transactional SQL preparation for `upsertHosts`.
 Fails closed on empty input or any row failing `HostProfileRow.ofJson ∘ HostProfileRow.toJson`. -/
 def prepareUpsertSql (rows : List HostProfileRow) : Except String String :=
