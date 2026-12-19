@@ -1,4 +1,5 @@
 import LungSpec.HttpPlan
+import LungSpec.HttpEncode
 /-! Trusted substrate binding: one HTTP/1.1 POST, TLS-verified (`substrate/http.c`,
 docs/trust-boundary.md). UNVERIFIED: part of the trust boundary. All snapshot/request/cancel
 wrappers live in `LungSpec.HttpPlan`; this module declares only the `@[extern]` substrate bindings
@@ -22,19 +23,18 @@ opaque HttpProgress.new : IO HttpProgress
 @[extern "lung_http_progress_read"]
 private opaque httpProgressReadC (progress : @& HttpProgress) : IO (Nat × Bool × Option Nat × Option Nat)
 
+private abbrev Encoder := String → String → Option ByteArray
+
 @[extern "lung_http_request"]
-private opaque httpRequestC (method : @& String) (url : @& String) (bearer : @& String)
-    (headers : @& String) (ctype : @& String) (body : @& String)
+private opaque httpRequestC (encode : @& Encoder) (url : @& String)
     (timeoutMs : UInt32) (cancelFd : UInt32) : IO String
 
 @[extern "lung_http_request_with_headers"]
-private opaque httpRequestWithHeadersC (method : @& String) (url : @& String) (bearer : @& String)
-    (headers : @& String) (ctype : @& String) (body : @& String)
+private opaque httpRequestWithHeadersC (encode : @& Encoder) (url : @& String)
     (timeoutMs : UInt32) (cancelFd : UInt32) : IO (String × String)
 
 @[extern "lung_http_request_watched"]
-private opaque httpRequestWatchedC (method : @& String) (url : @& String) (bearer : @& String)
-    (headers : @& String) (ctype : @& String) (body : @& String)
+private opaque httpRequestWatchedC (encode : @& Encoder) (url : @& String)
     (timeoutMs : UInt32) (cancelFd : UInt32) (progress : @& HttpProgress) : IO String
 
 /-- A cancel handle (an eventfd). `Cancel.fire` makes a call using it fail promptly as `interrupted`. -/
@@ -46,7 +46,9 @@ private opaque httpRequestWatchedC (method : @& String) (url : @& String) (beare
 abbrev Cancel.none : UInt32 := LungSpec.HttpPlan.cancelNone
 
 private abbrev hooks : LungSpec.HttpPlan.HttpHooks IO HttpProgress :=
-  LungSpec.HttpPlan.mkHttpHooks httpProgressReadC httpRequestC httpRequestWatchedC
+  LungSpec.HttpPlan.mkHttpHooks httpProgressReadC
+    (fun m u b h c d => httpRequestC (LungSpec.HttpEncode.request m b h c d) u)
+    (fun m u b h c d => httpRequestWatchedC (LungSpec.HttpEncode.request m b h c d) u)
 
 /-- Read a consistent atomic snapshot of `progress`. -/
 abbrev HttpProgress.read (progress : HttpProgress) : IO HttpProgress.Snapshot :=
@@ -73,7 +75,7 @@ abbrev httpRequest (method url bearer headers ctype body : String)
 def httpRequestWithHeaders (method url bearer headers ctype body : String)
     (timeoutMs : UInt32 := LungSpec.HttpPlan.defaultTimeoutMs)
     (cancel : UInt32 := LungSpec.HttpPlan.cancelNone) : IO (String × String) :=
-  httpRequestWithHeadersC method url bearer headers ctype body timeoutMs cancel
+  httpRequestWithHeadersC (LungSpec.HttpEncode.request method bearer headers ctype body) url timeoutMs cancel
 
 /-- Like `httpPost`, updating `progress` atomically during the call. -/
 abbrev httpPostWatched (url bearer body : String) (progress : HttpProgress)

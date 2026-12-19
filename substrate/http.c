@@ -288,9 +288,8 @@ static lean_obj_res io_err(const char *msg) {
   return lean_io_result_mk_error(lean_mk_io_user_error(lean_mk_string(msg)));
 }
 
-static lean_obj_res http_request_impl(b_lean_obj_arg method, b_lean_obj_arg url, b_lean_obj_arg bearer,
-                                      b_lean_obj_arg headers, b_lean_obj_arg ctype,
-                                      b_lean_obj_arg body, uint32_t timeout_ms, uint32_t cancel_fd,
+static lean_obj_res http_request_impl(b_lean_obj_arg encode, b_lean_obj_arg url,
+                                      uint32_t timeout_ms, uint32_t cancel_fd,
                                       progress_t *prog, int with_headers) {
   if (prog) {
     atomic_store_explicit(&prog->bytes_received, 0, memory_order_relaxed);
@@ -301,64 +300,22 @@ static lean_obj_res http_request_impl(b_lean_obj_arg method, b_lean_obj_arg url,
   conn_t c = { .fd = -1, .cancel_fd = cancel_fd == 0xFFFFFFFFu ? -1 : (int)cancel_fd, .prog = prog, .retry_ms = -1, .idle_ms = timeout_ms };
   c.deadline = now_ms() + c.idle_ms;
   buf_t raw = {0}, dec = {0};
-  char *req = NULL;
-  lean_obj_res result = NULL;
-  const char *tok = lean_string_cstr(bearer);
-  const char *bd = lean_string_cstr(body);
-  size_t bl = lean_string_size(body) - 1;
+  lean_obj_res result = NULL, req = NULL;
   url_t u;
-  const char *meth = lean_string_cstr(method);
-  const char *ct = lean_string_cstr(ctype);
-  const char *xh = lean_string_cstr(headers);   // extra header lines, separated by '\n'
-  char *xhc = NULL;                              // the same with CRLF separators
 
   if (timeout_ms == 0) { fail_t(&c, "http400", "timeout_ms must be positive"); goto out; }
-  if (strcmp(meth, "GET") != 0 && strcmp(meth, "POST") != 0 && strcmp(meth, "PUT") != 0) { fail(&c, "unsupported method"); goto out; }
-  if (parse_url(lean_string_cstr(url), &u) != 0) { fail(&c, "unsupported or malformed url"); goto out; }
-  if (has_ctl(u.host) || has_ctl(u.path) || has_ctl(tok) || has_ctl(ct)) { fail(&c, "control character in url or credential"); goto out; }
-  {
-    // each extra header line is `Name: value` with no control byte (a '\n' only separates lines)
-    size_t xl = strlen(xh);
-    xhc = malloc(2 * xl + 3);
-    if (!xhc) { fail(&c, "oom"); goto out; }
-    size_t k = 0, linelen = 0;
-    for (size_t i = 0; i < xl; i++) {
-      unsigned char ch = (unsigned char)xh[i];
-      if (ch == '\n') {
-        if (linelen == 0 || !memchr(xhc + k - linelen, ':', linelen)) { fail(&c, "malformed header line"); goto out; }
-        xhc[k++] = '\r'; xhc[k++] = '\n'; linelen = 0;
-      } else if (ch < 0x20 || ch == 0x7f) { fail(&c, "control character in header"); goto out; }
-      else { xhc[k++] = (char)ch; linelen++; }
-    }
-    if (linelen > 0) {
-      if (!memchr(xhc + k - linelen, ':', linelen)) { fail(&c, "malformed header line"); goto out; }
-      xhc[k++] = '\r'; xhc[k++] = '\n';
-    }
-    xhc[k] = '\0';
-  }
+  const char *uri = lean_string_cstr(url);
+  if (strlen(uri) != lean_string_size(url)-1 || has_ctl(uri) || parse_url(uri, &u) != 0) { fail(&c, "unsupported or malformed url"); goto out; }
+  lean_inc(encode);
+  req = lean_apply_2(encode, lean_mk_string(u.host), lean_mk_string(u.path));
+  if (lean_is_scalar(req)) { fail(&c, "invalid HTTP request"); goto out; }
   if (tcp_connect(&c, &u) != 0) goto out;
   if (u.tls && tls_start(&c, &u) != 0) goto out;
   if (c.prog) atomic_store_explicit(&c.prog->connected, 1, memory_order_release);
 
-  size_t rl = strlen(u.path) + strlen(u.host) + strlen(tok) + strlen(ct) + strlen(xhc) + bl + 256;
-  req = malloc(rl);
-  if (!req) { fail(&c, "oom"); goto out; }
-  int is_get = strcmp(meth, "GET") == 0;
-  if (is_get) bl = 0;
-  char clen_hdr[48] = "";
-  if (!is_get) snprintf(clen_hdr, sizeof clen_hdr, "Content-Length: %zu\r\n", bl);
-  int hn = snprintf(req, rl,
-    "%s %s HTTP/1.1\r\nHost: %s\r\nUser-Agent: lung\r\nAccept: application/json\r\n"
-    "%s%s%s%s%s%sConnection: close\r\n\r\n",
-    meth, u.path, u.host,
-    is_get ? "" : "Content-Type: ", is_get ? "" : ct, is_get ? "" : "\r\n",
-    tok[0] ? "Authorization: Bearer " : "", tok, tok[0] ? "\r\n" : "");
-  if (hn > 0 && (size_t)hn < rl) {
-    int h2 = snprintf(req + hn - 2, rl - (size_t)hn + 2, "%s%s\r\n", xhc, clen_hdr);
-    if (h2 < 0 || (size_t)h2 >= rl - (size_t)hn + 2) hn = -1; else hn = hn - 2 + h2;
-  }
-  if (hn < 0 || (size_t)hn >= rl) { fail(&c, "request too large"); goto out; }
-  if (conn_write(&c, req, (size_t)hn) || conn_write(&c, bd, bl)) goto out;
+  lean_object *bytes = lean_ctor_get(req, 0);
+  if (conn_write(&c, (const char *)lean_sarray_cptr(bytes), lean_sarray_size(bytes))) goto out;
+  lean_dec(req); req = NULL;
 
   char tmp[16384];
   size_t scan = 0;                           // event stream: where the search for a new `data:` line resumes
@@ -441,7 +398,7 @@ out:
   if (c.ssl) SSL_free(c.ssl);
   if (c.ctx) SSL_CTX_free(c.ctx);
   if (c.fd >= 0) close(c.fd);
-  free(raw.p); free(dec.p); free(req); free(xhc);
+  free(raw.p); free(dec.p); if (req) lean_dec(req);
   if (result) return result;
   char final[1100];
   snprintf(final, sizeof final, "lung:%s:%lld:%s", c.tag[0] ? c.tag : "transport", c.retry_ms,
@@ -500,24 +457,19 @@ LEAN_EXPORT lean_obj_res lung_http_progress_read(b_lean_obj_arg prog) {
   return lean_io_result_mk_ok(p1);
 }
 
-LEAN_EXPORT lean_obj_res lung_http_request(b_lean_obj_arg method, b_lean_obj_arg url, b_lean_obj_arg bearer,
-                                           b_lean_obj_arg headers, b_lean_obj_arg ctype,
-                                           b_lean_obj_arg body, uint32_t timeout_ms, uint32_t cancel_fd) {
-  return http_request_impl(method, url, bearer, headers, ctype, body, timeout_ms, cancel_fd, NULL, 0);
+LEAN_EXPORT lean_obj_res lung_http_request(b_lean_obj_arg encode, b_lean_obj_arg url, uint32_t timeout_ms, uint32_t cancel_fd) {
+  return http_request_impl(encode, url, timeout_ms, cancel_fd, NULL, 0);
 }
 
-LEAN_EXPORT lean_obj_res lung_http_request_watched(b_lean_obj_arg method, b_lean_obj_arg url, b_lean_obj_arg bearer,
-                                                   b_lean_obj_arg headers, b_lean_obj_arg ctype,
-                                                   b_lean_obj_arg body, uint32_t timeout_ms, uint32_t cancel_fd,
+LEAN_EXPORT lean_obj_res lung_http_request_watched(b_lean_obj_arg encode, b_lean_obj_arg url,
+                                                   uint32_t timeout_ms, uint32_t cancel_fd,
                                                    b_lean_obj_arg progress) {
   progress_t *p = (progress_t *)lean_get_external_data(progress);
-  return http_request_impl(method, url, bearer, headers, ctype, body, timeout_ms, cancel_fd, p, 0);
+  return http_request_impl(encode, url, timeout_ms, cancel_fd, p, 0);
 }
 
-LEAN_EXPORT lean_obj_res lung_http_request_with_headers(b_lean_obj_arg method, b_lean_obj_arg url, b_lean_obj_arg bearer,
-                                                        b_lean_obj_arg headers, b_lean_obj_arg ctype,
-                                                        b_lean_obj_arg body, uint32_t timeout_ms, uint32_t cancel_fd) {
-  return http_request_impl(method, url, bearer, headers, ctype, body, timeout_ms, cancel_fd, NULL, 1);
+LEAN_EXPORT lean_obj_res lung_http_request_with_headers(b_lean_obj_arg encode, b_lean_obj_arg url, uint32_t timeout_ms, uint32_t cancel_fd) {
+  return http_request_impl(encode, url, timeout_ms, cancel_fd, NULL, 1);
 }
 
 // A cancel handle: an eventfd. Firing it makes a call in `lung_http_request` that polls it fail as
