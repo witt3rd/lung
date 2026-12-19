@@ -1,5 +1,7 @@
 # lung
 
+[Product roadmap: current priorities, evidence and completion criteria](ROADMAP.md)
+
 **A formally verified autonomous software factory — powered by a verified bare-metal (VBM) agent harness and application framework.**
 
 `lung` turns a repository into a self-building software factory: Scope DAGs → OKR Ladders → Initiatives → Work Units → Cases, planned by autonomous stewards, executed across elastic cloud or LAN worker fleets, self-healed on mechanical failures, and landed straight to `main` with zero human code review.

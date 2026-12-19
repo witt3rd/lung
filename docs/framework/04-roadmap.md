@@ -1,5 +1,7 @@
 # Application Framework Roadmap, Gaps, and Onboarding (Part 4 of 4)
 
+> Historical gap analysis. Use the [Lung roadmap](../../ROADMAP.md) for current priorities and completion criteria.
+
 Status: roadmap and gap analysis (documents only, 2026-11-24). No `spec/`, `impl/`, `pool/`, `scripts/`, or profile files are modified by this document.
 
 Depends on Part 1 (`docs/framework/01-inventory.md`), Part 2 (`docs/framework/02-contract.md`), and Part 3 (`docs/framework/03-architecture.md`), whose strict status vocabulary (**SPECIFIED**, **BUILT**, **WIRED**, **RUNNING**, **PLANNED**, **MISSING**) is used throughout. Every claim about code cites the file where it was observed; external or unbuilt items are marked with candour.

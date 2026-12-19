@@ -1,5 +1,7 @@
 # The road to full VBM compliance
 
+> Historical engineering study. Use the [Lung roadmap](../ROADMAP.md) for current priorities and completion criteria.
+
 Where lung stands against the Verified Bare-Metal (VBM) architecture, measured, and what stands between here and full compliance, in order. Measured 2026-11-15 on `main` at `45d0b5c`. Re-run the commands in §8; do not trust this page after a week.
 
 ## 1. Why this document exists
