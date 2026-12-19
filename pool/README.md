@@ -126,6 +126,20 @@ The immutable pin records the selected reference, endpoint, model, versions and 
 
 Drain old supervisors before migration. Inventory unconsumed 0066 grants: existing funding is deliberately not backfilled and cannot launch without a pin. Reconcile or explicitly reprovision under new item IDs before rollout. The matching dispatcher requires 0067. Rollback refuses existing pins. Rehearse before paid use; independent broker enforcement and aggregate ceilings across additional accounts remain open.
 
+### Discover project reviewers (0068)
+
+Run `lung-queue specialists SESSION` from a trusted supervisor with a dedicated PostgreSQL login. `SESSION` selects a durable Lung chat, not a credential. The command takes no project, actor, model or funding arguments. For example:
+
+```json
+{"project":"right","specialists":[{"name":"audit","class":"review","version":1}]}
+```
+
+The owner must explicitly link `lung.chat_sessions.session_id` to a preauthorized 0061 engagement in `lung_engagement.captain_sessions`. A chat upsert, email or matching project name alone grants nothing. Give a discovery-only login schema usage and `EXECUTE` on `lung_engagement.specialists(text)` only. The call checks the authenticated login against the unexpired engagement, active principal, project and direct membership, and requires the chat's principal, tenant and project slug to agree. Use a separate login for each isolation boundary. This does not authenticate Pi or Agy or distinguish two clients sharing a login.
+
+The roster is a list of candidates, not launch authorization. It selects project-local, read-only `lung.agent_profiles` with exactly the recall and report tools and a primary route referencing a project allowance. It does not assess capacity, balance, adapter compatibility or credentials. No prompts, environment, provider metadata or identity banks are returned. Empty list means authorized but no candidates; exit 10 means unavailable. Re-read before selection. Do not cache across sessions.
+
+Insert the session ID into `lung_engagement.captain_withdrawals` to permanently withhold discovery for that binding. This does **not** cancel assignments or withdraw independent submission, result or launch grants. Bound chats cannot be deleted in place. Rehearse retention and withdrawal before enrollment; rollback refuses existing bindings. L33 exercises the native command against disposable roles and sessions.
+
 ## Independent task acceptance
 
 **Upgrade from `v0.2.0`: enroll existing work before switching workers.** The inline gate replaces the unreleased coordinator prototype. It uses the existing validation and repair loop. Historical migrations and records remain intact.

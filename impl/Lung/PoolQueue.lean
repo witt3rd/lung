@@ -1,5 +1,6 @@
 import LeanJson.Compat
 import LungSpec.QueueCli
+import LungSpec.CaptainRoster
 import LungSpec.EngagementResult
 import LungSpec.QueueFindingPort
 import LungSpec.QueueConn
@@ -476,6 +477,11 @@ def handlers (c : Conn) : LungSpec.QueueCli.Handlers (IO UInt32) where
       pure (LungSpec.QueueCli.exitOfOpt result).toUInt32
   findingPort engagement item := assignmentPort .finding c engagement item
   delegatePort engagement item := assignmentPort .delegate c engagement item
+  specialists session := do
+    let (sql, vars) := LungSpec.CaptainRoster.query session
+    report (reading (← run c sql vars) LungSpec.CaptainRoster.read) fun result => do
+      if let some line := result then IO.println line
+      pure (LungSpec.QueueCli.exitOfOpt result).toUInt32
 
 def cli (c : Conn) (args : List String) : IO UInt32 :=
   match LungSpec.QueueCli.parse args with

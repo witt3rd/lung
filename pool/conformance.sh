@@ -861,6 +861,36 @@ SH
     )
     project_routes
     chk 'L32 two projects use distinct provider endpoints, models, fixture credentials and project balances' "$?" 0
+
+    # L33: a chat selector, even one with a matching actor, is not a grant.
+    captain_roster() (
+      set -eo pipefail
+      jq -er '.operations[].sql.up' "$HERE"/migrations/{0012_identities_profiles,0027_chat_sessions,0068_captain_roster}.json |
+        AU=${OWN:-$AU} adm -f - >/dev/null
+      adm -c "grant execute on function lung_engagement.specialists(text) to $group" >/dev/null
+      adm >/dev/null <<'SQL'
+        insert into lung.chat_sessions(session_id,tenant_id,principal_id,project)
+          select k,md5('tenant')::uuid,md5('actor')::uuid,'right' from unnest(array['chat','copy']) k;
+        insert into lung_engagement.captain_sessions values('chat',md5('eng')::uuid);
+        insert into lung.agent_profiles(profile_id,tenant_id,scope_type,scope_id,profile_name,default_class,read_only,tool_set,orientation_tpl)
+          select md5(k)::uuid,md5(case when k='foreign' then 'else' else 'tenant' end)::uuid,'project',
+            md5(case when k='other' then 'sibling' else 'right' end)::uuid,k,
+            case when k='missing' then 'unrouted' else 'review' end,k<>'writer',
+            case when k='extra' then array['recall','report_findings','shell'] else array['recall','report_findings'] end,'private fixture'
+          from unnest(array['audit','other','writer','missing','foreign','extra']) k;
+SQL
+      [[ $(rc as peer specialists chat) == 10 && $(rc as captain specialists copy) == 10 ]]
+      [[ $(rc as captain specialists chat sibling) == 2 ]]
+      as captain specialists chat | jq -e '.=={"project":"right","specialists":[{"name":"audit","class":"review","version":1}]}' >/dev/null
+      adm -c "update lung.chat_sessions set project='sibling' where session_id='chat'" >/dev/null
+      [[ $(rc as captain specialists chat) == 10 ]]
+      adm -c "update lung.chat_sessions set project='right'; update lung.agent_profiles set read_only=false where profile_name='audit'" >/dev/null
+      as captain specialists chat | jq -e '.specialists==[]' >/dev/null
+      adm -c "insert into lung_engagement.captain_withdrawals(session_id) values('chat')" >/dev/null
+      [[ $(rc as captain specialists chat) == 10 ]]
+    )
+    captain_roster
+    chk 'L33 bound session discovers only project reviewer profiles; withdrawal withholds roster' "$?" 0
   else
     echo 'SKIP L30 (needs disposable container, native queue, agent and dispatcher)'; skip=$((skip+1))
   fi
