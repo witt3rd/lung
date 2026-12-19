@@ -5,11 +5,11 @@ import LungSpec.QueueCli
 import LungSpec.RegisterView
 import LungSpec.RepoUrl
 import LungSpec.SortCore
-/-! # LungSpec.HostProfileDb: typed `lung.host_profiles` row and canonical JSON codec (decision 0080, **unwired**)
+/-! # LungSpec.HostProfileDb: typed `lung.host_profiles` row and canonical JSON codec (decision 0080)
 
 Slice 1 of 2 for zero-config host bootstrap: a worker host boots with only a database pointer
 and credential from the secret manager; all host configuration lives in `lung.host_profiles`.
-Unwired spec module: imported by nothing in `impl/`.
+The database reader is bound by `Lung.HostProfileDb`.
 
 1. **`HostProfileRow`**: typed representation of `lung.host_profiles`:
    - `hostId`: non-empty host identifier (`isSafeWord`)
@@ -1327,11 +1327,6 @@ def decodeHostsQueryResult : Except QueueCli.Err (List String) → Except String
   | .error e => .error e.message
   | .ok lines => decodeDbRows lines
 
-/-- Pure extraction of a single host row from a `readHosts` result. -/
-def headHostResult : Except String (List HostProfileRow) → Except String (Option HostProfileRow)
-  | .error e => .error e
-  | .ok rows => .ok rows.head?
-
 /-- Check the database reply, independently of the SQL filter. This cannot
     establish login authority: the database must scope the visible rows. -/
 def exactHostResult (expected : String) : Except String (List HostProfileRow) → Except String (Option HostProfileRow)
@@ -1421,11 +1416,11 @@ def readHostsM {m : Type → Type} [Functor m]
     m (Except String (List HostProfileRow)) :=
   decodeHostsQueryResult <$> p.queryHosts hostId
 
-/-- Monadic `readHost` orchestration: reads the single-host list via `readHostsM` and extracts `headHostResult`. -/
+/-- Monadic `readHost` orchestration: reads the single-host list via `readHostsM` and checks `exactHostResult`. -/
 def readHostM {m : Type → Type} [Functor m]
     (p : Ports m) (hostId : String) :
     m (Except String (Option HostProfileRow)) :=
-  headHostResult <$> readHostsM p (some hostId)
+  exactHostResult hostId <$> readHostsM p (some hostId)
 
 /-- Monadic `upsertHosts` with `runSql` binding: validates via `prepareUpsertSql` and executes via `execSqlM`. -/
 def upsertHostsWithM {m : Type → Type} [Monad m]
@@ -1474,9 +1469,8 @@ theorem prepareUpsertSql_empty :
 theorem decodeHostsQueryResult_error (e : QueueCli.Err) :
     decodeHostsQueryResult (.error e) = .error e.message := rfl
 
-/-- `headHostResult` returns `none` when no rows are present. -/
-theorem headHostResult_empty :
-    headHostResult (.ok []) = .ok none := rfl
+theorem exactHostResult_empty (host : String) :
+    exactHostResult host (.ok []) = .ok none := rfl
 
 /-- `runtimeJsonResult` fails closed when the host row is missing. -/
 theorem runtimeJsonResult_missing (hostId : String) :
@@ -1651,7 +1645,7 @@ example : ∀ (r : HostProfileRow) (line : String), decodeDbRows [line] = .ok [r
     (readHostM (tracePorts (.ok [line])) r.hostId).run [] =
       (.ok (some r), [.queryHosts (some r.hostId)]) := by
   intro r line h
-  simp [readHostM, readHostsM, tracePorts, decodeHostsQueryResult, h, headHostResult,
+  simp [readHostM, readHostsM, tracePorts, decodeHostsQueryResult, h, exactHostResult,
     Functor.map, StateT.map, StateT.run, bind, pure, StateT.bind, StateT.pure,
     modify, modifyGet, MonadStateOf.modifyGet, StateT.modifyGet]
 example : (upsertHostsWithM (m := StateM (List String))

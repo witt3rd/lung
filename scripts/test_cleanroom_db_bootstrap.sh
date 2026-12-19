@@ -113,6 +113,29 @@ values ('$IT1', '$PROJ', '$INIT', 'item-ready-1', 'Ready Item One', 'ready', arr
 SQL
 ran_case
 
+# Restricted bootstrap probe, not a production migration. Isolate the profile
+# boundary before the steward creates work. The worker cannot select a profile
+# by changing its logical name. The second row must exist for the denial to count.
+serve_db() {
+  env -i PATH="$PATH" HOME="$T" LUNG_HOME="$T/home" LUNG_HOST="$1" \
+    PGHOST=localhost PGPORT=5432 PGDATABASE=postgres PGUSER=h_worker LUNG_POOL_PSQL="$T/bin/psql-worker" \
+    timeout 35 .lake/build/bin/lung-serve @db pool 120 30 > "$T/profile.out" 2> "$T/err"
+}
+[ "$("$T/bin/psql-worker" -XAtc "select session_user=current_user and not (rolsuper or rolcreaterole or rolbypassrls) from pg_roles where rolname=session_user and rolname='h_worker'")" = t ] && ran_case || fail 'wrong worker identity'
+rc=0; serve_db worker || rc=$?
+[ "$rc" = 2 ] && ran_case || fail 'unenrolled login read a profile'
+docker exec -i "$ID" psql -X -q -U postgres -d postgres -v ON_ERROR_STOP=1 <<'SQL'
+insert into lung.host_profiles(host_id) values ('other');
+alter table lung.host_profiles enable row level security;
+create policy fixture_worker on lung.host_profiles for select to h_worker
+  using (session_user = 'h_worker' and host_id = 'worker');
+grant select (host_id,labels,repos,repo_urls,repo_url_template,credentials,limits,telemetry_sink,judge,updated_at) on lung.host_profiles to h_worker;
+SQL
+serve_db worker && ran_case || fail 'restricted profile read failed'
+rc=0; serve_db other || rc=$?
+[ "$rc" = 2 ] && ran_case || fail 'forged host selector succeeded'
+[ "$("$T/bin/psql-worker" -XAtc 'select host_id from lung.host_profiles')" = worker ] && ran_case || fail 'unexpected profile visibility'
+
 # 3. Fire lung-steward on a wake -> dispatches the 1 ready item to `pool`
 jq -n '{id:"worker", queue:{host:"localhost", port:5432, db:"postgres"}, labels:["lean"], quantum:600, patience:120, pressureCeil:1000000, memCeil:1000000, diskFloorGB:0, memFloorGB:0, sysCpuCeil:1000000, sysMemCeil:1000000, claim_reserve_gb:0}' > "$T/profile.json"
 cat > "$T/wake.json" <<EOF
