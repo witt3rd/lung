@@ -63,14 +63,18 @@ def trimWs (s : String) : String :=
 def validateEnv (cfg : Config) : Array (String × Option String) :=
   #[ (cfg.tokenEnvVar, none)
    , ("GITHUB_TOKEN", none)
-   , ("GH_TOKEN", none) ]
+   , ("GH_TOKEN", none)
+   , ("LUNG_BROKER_TOKEN", none)
+   , (trimWs cfg.bearerEnvVar, none) ]
 
 /-- Environment overrides for Phase 2 (`--push`): pass minted short-lived token and bot identity. -/
 def pushEnv (cfg : Config) (botIdentity token : String) : Array (String × Option String) :=
   let base : Array (String × Option String) :=
     #[ (cfg.tokenEnvVar, some token)
      , ("GIT_AUTHOR_NAME", some botIdentity)
-     , ("GIT_COMMITTER_NAME", some botIdentity) ]
+     , ("GIT_COMMITTER_NAME", some botIdentity)
+     , ("LUNG_BROKER_TOKEN", none)
+     , (trimWs cfg.bearerEnvVar, none) ]
   if blank cfg.botEmail then base
   else base ++ #[ ("GIT_AUTHOR_EMAIL", some cfg.botEmail)
                 , ("GIT_COMMITTER_EMAIL", some cfg.botEmail) ]
@@ -295,6 +299,14 @@ def pushSpawnArgsOk (sa : IO.Process.SpawnArgs) (sha tok botIdentity botEmail : 
 
 /-! ## Theorems -/
 
+/-- Only the supervisor talks to the credential issuer. Both phases explicitly
+remove its configured bearer, whether or not the host uses the default name. -/
+theorem strips_broker (cfg : Config) (bot token : String) :
+    (trimWs cfg.bearerEnvVar, none) ∈ (validateEnv cfg).toList ∧
+    (trimWs cfg.bearerEnvVar, none) ∈ (pushEnv cfg bot token).toList := by
+  unfold pushEnv
+  split <;> simp [validateEnv]
+
 theorem validateEnv_strips_tokenEnvVar (cfg : Config) :
     (cfg.tokenEnvVar, none) ∈ (validateEnv cfg).toList := by
   simp [validateEnv]
@@ -312,7 +324,7 @@ theorem validateEnv_no_some (cfg : Config) :
     ∀ kv ∈ (validateEnv cfg).toList, kv.2 = none := by
   intro kv hkv
   simp [validateEnv] at hkv
-  rcases hkv with rfl | rfl | rfl <;> rfl
+  rcases hkv with rfl | rfl | rfl | rfl | rfl <;> rfl
 
 theorem pushEnv_carries_token (cfg : Config) (botIdentity token : String) :
     (cfg.tokenEnvVar, some token) ∈ (pushEnv cfg botIdentity token).toList := by
@@ -327,7 +339,7 @@ theorem pushEnv_carries_botIdentity (cfg : Config) (botIdentity token : String) 
 
 theorem pushEnv_email_blank (cfg : Config) (botIdentity token : String)
     (h : blank cfg.botEmail = true) :
-    (pushEnv cfg botIdentity token).size = 3 := by
+    (pushEnv cfg botIdentity token).size = 5 := by
   simp [pushEnv, h]
 
 theorem pushEnv_email_present (cfg : Config) (botIdentity token : String)
@@ -679,7 +691,7 @@ private def sampleConfig : Config :=
   , repo      := "org/repo-a"
   , botEmail  := "lander@example.invalid" }
 
-example : (pushEnv { sampleConfig with botEmail := "  " } "bot" "tok").size = 3 := by decide +kernel
+example : (pushEnv { sampleConfig with botEmail := "  " } "bot" "tok").size = 5 := by decide +kernel
 example : ("GIT_AUTHOR_EMAIL", some "lander@example.invalid") ∈
     (pushEnv sampleConfig "bot" "tok").toList := by decide +kernel
 example : redactToken "" "auth failed" = "auth failed" := rfl

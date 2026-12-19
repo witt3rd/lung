@@ -29,6 +29,7 @@ const spkiPublicPem = rsaPublicKey.export({ type: "spki", format: "pem" }).toStr
 function baseEnv(overrides: Partial<BrokerEnv> = {}): BrokerEnv {
   return {
     BROKER_BEARER_TOKEN: makeSecret("test-bearer-secret"),
+    PUBLICATION_BEARER_TOKEN: makeSecret("test-publication-secret"),
     OPENROUTER_MGMT_KEY: makeSecret("or-mgmt-secret"),
     GITHUB_APP_PRIVATE_KEY_PEM: makeSecret(pkcs8Pem),
     R2_API_TOKEN: makeSecret("r2-api-token-secret"),
@@ -237,6 +238,24 @@ test("POST /v1/openrouter/mint validates inputs and rejects non-positive limits"
   assert.equal(badRunId.status, 400);
 });
 
+test("only a distinct publication principal can request repository writes", async () => {
+  for (const [env, status] of [
+    [baseEnv(), 401],
+    [baseEnv({ PUBLICATION_BEARER_TOKEN: undefined }), 503],
+    [baseEnv({ PUBLICATION_BEARER_TOKEN: makeSecret("test-bearer-secret") }), 503],
+    [baseEnv({ PUBLICATION_BEARER_TOKEN: failingSecret("private-detail") }), 503],
+    [baseEnv({ BROKER_BEARER_TOKEN: undefined }), 503],
+  ] as const) {
+    let contacted = false;
+    const response = await handleBrokerRequest(new Request("https://broker.example/v1/github/mint", {
+      method: "POST", headers: { authorization: "Bearer test-bearer-secret" }, body: "{}",
+    }), env, { fetch: async () => { contacted = true; throw new Error("unexpected upstream"); } });
+    assert.equal(response.status, status);
+    assert.equal(contacted, false);
+    assert.equal((await response.text()).includes("private-detail"), false);
+  }
+});
+
 test("POST /v1/github/mint signs RS256 JWT (both PKCS#8 and PKCS#1 PEM) and mints <=10min single-repo token", async () => {
   const fixedNow = Date.UTC(2026, 10, 23, 12, 0, 0);
 
@@ -267,7 +286,7 @@ test("POST /v1/github/mint signs RS256 JWT (both PKCS#8 and PKCS#1 PEM) and mint
       new Request("https://broker.example/v1/github/mint", {
         method: "POST",
         headers: {
-          "authorization": "Bearer test-bearer-secret",
+          "authorization": "Bearer test-publication-secret",
           "content-type": "application/json",
         },
         body: JSON.stringify({
@@ -315,7 +334,7 @@ test("POST /v1/github/mint enforces <=600s TTL, single repo name, and narrow per
     new Request("https://broker.example/v1/github/mint", {
       method: "POST",
       headers: {
-        "authorization": "Bearer test-bearer-secret",
+        "authorization": "Bearer test-publication-secret",
         "content-type": "application/json",
       },
       body: JSON.stringify({
@@ -333,7 +352,7 @@ test("POST /v1/github/mint enforces <=600s TTL, single repo name, and narrow per
     new Request("https://broker.example/v1/github/mint", {
       method: "POST",
       headers: {
-        "authorization": "Bearer test-bearer-secret",
+        "authorization": "Bearer test-publication-secret",
         "content-type": "application/json",
       },
       body: JSON.stringify({
@@ -350,7 +369,7 @@ test("POST /v1/github/mint enforces <=600s TTL, single repo name, and narrow per
     new Request("https://broker.example/v1/github/mint", {
       method: "POST",
       headers: {
-        "authorization": "Bearer test-bearer-secret",
+        "authorization": "Bearer test-publication-secret",
         "content-type": "application/json",
       },
       body: JSON.stringify({

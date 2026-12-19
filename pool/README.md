@@ -49,6 +49,10 @@ Exactly one `exempt:exempt` result permits ordinary work. A `required` item goes
 
 The trusted supervisor supplies `LUNG_ACCEPTANCE_COORDINATOR`, an absolute executable outside the checkout. It runs instead of ordinary work, from `/` with no arguments and the supervisor environment, including absolute `LUNG_CLAIM_FROM` and `LUNG_REPORT_FILE` paths. Its output streams are discarded. It must authenticate the claim, resolve the current binding and lease, isolate the candidate, reserve before publishing and reconcile the remote before reporting. Only the coordinator may hold publication credentials. A lost acknowledgement is not permission to retry. A worker `noAccess` result is not a durable queue pause.
 
+### Cloud credential migration
+
+Before updating the broker, provision a distinct `PUBLICATION_BEARER_TOKEN` in the broker's secret store and the trusted publication service only. The worker's `BROKER_BEARER_TOKEN` no longer authorizes repository writes. Missing or identical bindings disable publication. Move existing publishers to a separate identity before rollout, including ordinary work: a legacy publisher presenting the ordinary worker bearer will be refused. Do not put the publication bearer in a worker container, candidate environment, or task. A dedicated publisher using the cloud lander may select its private bearer variable with `LUNG_BROKER_TOKEN_ENV`. The broker separates principals; it does not verify receipts. Restrict repository write authority to the trusted publication service and require it to use the coordinator for protected tasks. Test refusal with the worker identity in staging before opening admission.
+
 ### Coordinator entry point
 
 The trusted supervisor can set `LUNG_ACCEPTANCE_COORDINATOR` to an operator-owned executable that directly execs the installed `lung-work coordinate`. The coordinator reads `LUNG_CLAIM_FROM` and writes `LUNG_REPORT_FILE` atomically. Supply its database connection through `LUNG_POOL_HOST`, `LUNG_POOL_PORT`, `LUNG_POOL_DB`, `LUNG_POOL_USER` and the normal Postgres credential port. Keep these values out of the candidate environment.

@@ -21,6 +21,11 @@
       "secret_name": "BROKER_BEARER_TOKEN"
     },
     {
+      "binding": "PUBLICATION_BEARER_TOKEN",
+      "store_id": "REPLACE_WITH_SECRETS_STORE_ID",
+      "secret_name": "PUBLICATION_BEARER_TOKEN"
+    },
+    {
       "binding": "OPENROUTER_MGMT_KEY",
       "store_id": "REPLACE_WITH_SECRETS_STORE_ID",
       "secret_name": "OPENROUTER_MGMT_KEY"

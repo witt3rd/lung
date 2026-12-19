@@ -12,7 +12,7 @@
  * 4. Scoped ClickHouse `INSERT`-only telemetry credentials (`POST /v1/clickhouse/mint`).
  *
  * All mint/revoke routes require constant-time bearer token authentication against
- * the `BROKER_BEARER_TOKEN` Secrets Store binding. Zero project/host/org/repo
+ * separate worker and publication Secrets Store bindings. Zero project/host/org/repo
  * hardcoding: every identifier is supplied as typed request data.
  */
 
@@ -22,6 +22,7 @@ export interface SecretsStoreSecret {
 
 export interface BrokerEnv {
   BROKER_BEARER_TOKEN?: SecretsStoreSecret;
+  PUBLICATION_BEARER_TOKEN?: SecretsStoreSecret;
   OPENROUTER_MGMT_KEY?: SecretsStoreSecret;
   GITHUB_APP_PRIVATE_KEY_PEM?: SecretsStoreSecret;
   R2_API_TOKEN?: SecretsStoreSecret;
@@ -127,7 +128,13 @@ async function readSecret(binding: SecretsStoreSecret | undefined, name: string)
 }
 
 async function authenticateBearer(req: Request, env: BrokerEnv): Promise<{ ok: true } | { ok: false; response: Response }> {
-  const secret = await readSecret(env.BROKER_BEARER_TOKEN, "BROKER_BEARER_TOKEN");
+  const worker = await readSecret(env.BROKER_BEARER_TOKEN, "BROKER_BEARER_TOKEN");
+  const publication = new URL(req.url).pathname === "/v1/github/mint";
+  const secret = publication ? await readSecret(env.PUBLICATION_BEARER_TOKEN, "PUBLICATION_BEARER_TOKEN") : worker;
+  // Never accept a shared principal, including during a partial rollout.
+  if (publication && (!worker.ok || !secret.ok || constantTimeEqual(worker.value, secret.value))) {
+    return { ok: false, response: jsonResponse(503, { error: "publication_authority_unavailable" }) };
+  }
   if (!secret.ok) {
     return {
       ok: false,

@@ -150,6 +150,7 @@ rec = {
     "arg": arg,
     "argv": sys.argv[2:],
     "LUNG_LAND_TOKEN": os.environ.get("LUNG_LAND_TOKEN"),
+    "broker_present": "LUNG_BROKER_TOKEN" in os.environ,
     "GITHUB_TOKEN": os.environ.get("GITHUB_TOKEN"),
     "GH_TOKEN": os.environ.get("GH_TOKEN"),
     "GIT_AUTHOR_NAME": os.environ.get("GIT_AUTHOR_NAME"),
@@ -269,6 +270,7 @@ assert 1 <= req["ttl_seconds"] <= 600, req
 
 # Phase 2: --push receives minted token in env + bot identity, never in argv
 assert push["mode"] == "--push" and push["arg"] == sha, push
+assert not val["broker_present"] and not push["broker_present"], "broker bearer reached a lander child"
 assert push["LUNG_LAND_TOKEN"] == "ephem-push-tok-happy", push
 assert push["GIT_AUTHOR_NAME"] == "forge-lander[bot]", push
 assert push["GIT_COMMITTER_NAME"] == "forge-lander[bot]", push

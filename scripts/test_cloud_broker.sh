@@ -24,6 +24,7 @@ assert cfg["name"] == "lung-credential-broker"
 
 expected_bindings = {
     "BROKER_BEARER_TOKEN",
+    "PUBLICATION_BEARER_TOKEN",
     "OPENROUTER_MGMT_KEY",
     "GITHUB_APP_PRIVATE_KEY_PEM",
     "R2_API_TOKEN",
