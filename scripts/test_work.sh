@@ -17,6 +17,11 @@ printf '#!/bin/sh\nwhile [ "$1" != -- ]; do shift; done; shift; exec "$@"\n' > "
 cat > "$T/bin/psql" <<'PSQL'
 #!/bin/sh
 q=$(cat)
+case "$q" in
+  *lung.acceptance_dispatch*)
+    [ -z "${POLICY_DOWN:-}" ] || exit 2
+    printf '%s\n' "${POLICY_ROWS-exempt:exempt}"; exit 0 ;;
+esac
 [ -z "${PG_DOWN:-}" ] || exit 2
 case "$q" in
   *lung.project_providers*)
@@ -58,6 +63,29 @@ work() { local id=$1; shift; mkdir -p "$T/home/runs/$id"; rm -f "$T/report.$id.j
 leftovers() { git -C "$T/clone" worktree list | wc -l; }
 
 # a landed item: the report is the orchestrator's, the worktree and the scratch are gone, the evidence is kept
+# No independent executor on this worker: required, absent, ambiguous and
+# unreachable policies must not reach even the configured ordinary lander.
+for rows in 'required:required' 'required:exempt' 'exempt:required' '' $'exempt:exempt\nrequired:required'; do
+  claim policyhold proj
+  work policyhold POLICY_ROWS="$rows" && [ "$(jq -r .outcome.kind "$T/report.policyhold.json")" = runFailed ] && ran_case || fail 'ordinary dispatch accepted invalid authority'
+done
+claim policylost proj
+work policylost POLICY_DOWN=1 && [ "$(jq -r .outcome.kind "$T/report.policylost.json")" = runFailed ] && ran_case || fail 'ordinary dispatch accepted unavailable policy'
+cat > "$T/coordinator" <<'COORD'
+#!/bin/sh
+set -eu
+[ "$PWD" = / ] && [ "$#" = 0 ] || exit 9
+jq -r .claimed "$LUNG_CLAIM_FROM" > "$COORD_SEEN"
+echo sentinel-private-output >&2
+exit 17
+COORD
+chmod +x "$T/coordinator"
+claim routed proj
+rc=0; work routed POLICY_ROWS=exempt:required LUNG_ACCEPTANCE_COORDINATOR="$T/coordinator" COORD_SEEN="$T/seen" || rc=$?
+[ "$rc" = 17 ] && [ "$(cat "$T/seen")" = routed ] && [ ! -e "$T/report.routed.json" ] && ! grep -q sentinel-private-output "$T/out.routed" && ran_case || fail 'coordinator failure leaked output or fell back to ordinary execution'
+claim norunner proj
+rc=0; work norunner POLICY_ROWS=required:required LUNG_ACCEPTANCE_COORDINATOR="$T/missing" || rc=$?
+[ "$rc" = 2 ] && [ ! -e "$T/report.norunner.json" ] && ran_case || fail 'missing coordinator fell back to ordinary execution'
 claim item1 proj everyday high; work item1 && ran_case || fail "a landed item: lung-work failed: $(cat "$T/out.item1")"
 [ "$(jq -c '.outcome.outcome' "$T/report.item1.json")" = '"done"' ] && [ "$(jq -r .landed "$T/report.item1.json")" = 0123456789abcdef ] && ran_case || fail "the report is not the orchestrator's last line"
 [ ! -e "$T/report.item1.json.tmp" ] && ran_case || fail "the report's temporary file was left"

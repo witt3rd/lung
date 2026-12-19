@@ -38,6 +38,16 @@ Multiple Captains in Pi, Agy or Lung should share LAN compute and elastic cloud 
 
 ---
 
+## Independent task acceptance (in development)
+
+A worker can propose a change, but it cannot certify its own success. For example, an importer can produce the right number of rows while associating values with the wrong IDs. A separate runner checks the exact candidate against an owner-approved contract, using private examples and expected answers that the candidate cannot read.
+
+For required work, a passing build is not enough. The publication coordinator needs a durable pass for the current task, attempt, policy, base commit, candidate and tree. If the target branch moves, the coordinator must validate and assess again. **Passed**, **published** and **verified in production** are separate outcomes.
+
+An owner can approve existing ordinary work as a project batch. This does not waive designated checks or authorize future tasks. Missing policy blocks dispatch. See the [operator migration and trust boundaries](pool/README.md#independent-task-acceptance).
+
+**Status:** a synthetic adapter with a positional join was rejected and the corrected candidate published once to a disposable remote. This demonstrated the acceptance port, not deployment-wide enforcement. Keep manual approval until the target environment has verified runner isolation and exclusive publication authority. Lung v0.2.0 does not enforce this gate.
+
 ## What ships in the box
 
 ### 1. Verified Bare-Metal Binaries (`spec/` + `impl/` + `substrate/`)

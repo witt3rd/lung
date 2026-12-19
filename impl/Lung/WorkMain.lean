@@ -25,6 +25,7 @@ import Lung.ProviderConfig
 import Lung.HostProfileDb
 import Lung.ScopePreflight
 import LungSpec.PlanWaveSubmit
+import LungSpec.AcceptanceDispatch
 
 /-! # `lung-work`: the pool's supervised worker, as a program (decision 0043, slices 4 and 5)
 
@@ -227,6 +228,29 @@ def run (c : Ctx) : IO UInt32 := do
   -- the route at launch (flag `identities`, absent = off = today's launch): a refused address or identity starts nothing, writes no report and leaves the lease to lapse
   let route ← launchRoute c.prof c.item (← meshPath)
   if let some r ← refuseAt c made (LaunchRoute.stopLine c.id route) then return r
+  -- Ordinary workers have no independent runner or publication authority.
+  -- Consult the control plane before cloning or executing any project hooks.
+  let policy ← match ← (if c.profPath.isEmpty then Lung.PoolQueue.connFromEnvOnly else Lung.PoolQueue.connFromProfile c.profPath) with
+    | .error _ => pure none
+    | .ok db => do
+      try
+        pure (← Lung.PoolQueue.run db AcceptanceDispatch.workerQuery [("project", project), ("item", c.id)]).toOption
+      catch _ => pure none
+  match AcceptanceDispatch.launch policy (← IO.getEnv "LUNG_ACCEPTANCE_COORDINATOR") with
+  | .hold =>
+    say c "acceptance: ordinary dispatch not authorized"
+    return ← endWith c made (WorkEnd.endNoAccess c.item)
+  | .coordinator path =>
+    -- A coordinator may have published even when its acknowledgement is lost.
+    -- Leave its report intact; never synthesize success or retry via the local lander.
+    try
+      let child ← IO.Process.spawn {
+        cmd := path, cwd := some "/", stdin := .null, stdout := .null, stderr := .null }
+      return ← child.wait
+    catch _ =>
+      say c "acceptance: coordinator unavailable; publication unconfirmed"
+      return 2
+  | .ordinary => pure ()
   if checkTool then
     if let some r ← stopAt c made WorkEnd.stepTool (← perform (WorkCalls.toolCall x)).1.toNat then return r
   let mut repo := sp.supplied

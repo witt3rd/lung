@@ -1,5 +1,38 @@
 # pool/: the fleet work queue and agent inbox (Postgres + pgmq)
 
+## Independent task acceptance
+
+**Migration B: approve one existing project cohort, not a permanent default.** Drain the queue and reconcile outstanding publications. Apply migrations 0056–0058 before replacing workers. Keep legacy workers stopped during cutover. Register designated tasks with `required` bindings first. Inventory ordinary items, excluding replacements, handoffs and rescoped work that must inherit a requirement. A trusted owner approves the frozen list of existing item UUIDs as one versioned project policy. Never derive the list from worker prompts or silently enroll every unbound task at dispatch time.
+
+For initial enrollment only, run the following transaction as the policy owner with `psql -v ON_ERROR_STOP=1`. Supply the named variables from the approved policy; `ordinary_ids` is a JSON array of UUIDs. The policy digest covers the approved inventory, repository and target. Do not put private fixtures in the database. Review the returned IDs against the inventory **before** committing. Roll back on discrepancies. The transaction refuses a second project enrollment and skips every previously bound task, regardless of generation. No existing requirement is overwritten.
+
+```sql
+begin;
+lock table lung_acceptance.project_policies, lung_acceptance.bindings in share row exclusive mode;
+insert into lung_acceptance.project_policies(project_id,tenant_id,revision,requirement,owner_id)
+values (:'project_id', :'tenant_id', 1, 'exempt', :'owner_id');
+insert into lung_acceptance.bindings(tenant_id,project_id,item_id,generation,owner_id,repository,target_ref,requirement,policy_id,revision,policy_digest)
+select :'tenant_id', i.project_id, i.item_id, 1, :'owner_id', :'repository', :'target_ref', 'exempt', :'policy_id', 1, :'policy_digest'
+from lung.items i join jsonb_array_elements_text(:'ordinary_ids'::jsonb) approved(id) on i.item_id=approved.id::uuid
+where i.project_id=:'project_id' and not exists (
+  select 1 from lung_acceptance.bindings b where b.project_id=i.project_id and b.item_id=i.item_id
+) returning item_id;
+-- After comparing the returned set with the approved set: COMMIT; otherwise ROLLBACK;
+```
+
+Grant `SELECT` on `lung.acceptance_dispatch` only to a trusted supervisor authorized across the projects it exposes. The view contains classifications, not private packets, and is not tenant-filtered. Verify each queued slug and claim ID as that supervisor:
+
+```sql
+select project_requirement,task_requirement from lung.acceptance_dispatch
+where project=:'project' and (item_id::text=:'item' or item_slug=:'item');
+```
+
+Exactly one `exempt:exempt` result permits ordinary work. A `required` item goes only to the independent coordinator. No row, ambiguity, unavailable storage, or a required project with an exempt item blocks ordinary execution. Unregistered ad hoc IDs are not covered. Bind new tasks before enqueue. To suspend, pause admission and reconcile in-flight intents; do not delete bindings or revert to a worker without enforcement.
+
+The trusted supervisor supplies `LUNG_ACCEPTANCE_COORDINATOR`, an absolute executable outside the checkout. It runs instead of ordinary work, from `/` with no arguments and the supervisor environment, including absolute `LUNG_CLAIM_FROM` and `LUNG_REPORT_FILE` paths. Its output streams are discarded. It must authenticate the claim, resolve the current binding and lease, isolate the candidate, reserve before publishing and reconcile the remote before reporting. Only the coordinator may hold publication credentials. A lost acknowledgement is not permission to retry. A worker `noAccess` result is not a durable queue pause.
+
+**Not a deployment authorization.** No production runner is bundled. Keep required work suspended until the chosen LAN or cloud implementation has demonstrated these guarantees, including that ordinary workers cannot publish directly.
+
 Design and measurements: the scout report `lung-pool-pgmq-design` (firstmate data). One database, one queue `pool` for every run of every agent, one queue `inbox_<instance>` per long-lived
 agent instance, one shared `steer`. The lease is pgmq's visibility timeout (no reaper, no timer, nothing deletes); policy (`choose`) stays in the claimant.
 
