@@ -40,6 +40,20 @@ The supervisor's approved packet must specify `deliverable: "finding"` and a non
 - Exit 10 withholds a missing, inaccessible, changed or unbound result. Exit 2 includes invalid review data; 3 indicates unreachable storage. Never infer a clean review from missing evidence or resubmit solely because readback failed. A changed item version requires reconciliation with the supervisor.
 - Findings remain attributed testimony. A matching revision label does not prove which checkout was read, or that a claim is true. Neither the result nor its verdict grants acceptance or publication rights.
 
+### Attach a finding to a Lung conversation
+
+The trusted supervisor can expose **one existing result** to an authorized chat via `lung-queue finding-port ENGAGEMENT_UUID ITEM_UUID`. It speaks Lung's `2024-11-05` stdio MCP dialect. Example `LUNG_MCP_SERVERS` entry (replace the absolute path and both canonical UUIDs):
+
+```json
+[{"name":"assignment","transport":"stdio","command":"/opt/lung/bin/lung-queue","args":["finding-port","00000000-0000-4000-8000-000000000001","00000000-0000-4000-8000-000000000002"],"allowedTools":["finding"]}]
+```
+
+`mcp__assignment__finding` accepts no arguments. Every call uses the same reader as `assignment-result`, not the wake payload or a cached answer. The port offers no submission, acknowledgment or queue-list operation. A read refusal or database failure returns a generic tool error, not driver text. A status of `pending` is a successful read, not permission to resubmit.
+
+Use a trusted launcher and dedicated result-only login; provide its database settings outside prompts and source control. The subprocess inherits its launch environment. Isolate the credential from other tools and never attach a shared pool administrator login. This port narrows **tool calls**, not process privileges. The supervisor must keep the correct binding, model disclosure policy and private journal together across turns. Approval to deliver a finding includes sending it to the conversation's model and retaining it in the journal. A later refusal prevents a new read; it cannot recall earlier disclosures. Never reuse that journal for another authority.
+
+On a build host, build `lung-agent` and `lung-queue`, then run `LUNG_Q="$PWD/.lake/build/bin/lung-queue" pool/conformance.sh --keep-image` with `LUNGQ_SERVER_HOST` unset. L28 uses a disposable database and scripted loopback replies. It is a pull operation, not background notification or automatic assignment creation.
+
 ## Independent task acceptance
 
 **Migration B: approve one existing project cohort, not a permanent default.** Drain the queue and reconcile outstanding publications. Apply migrations 0056–0058 before replacing workers. Keep legacy workers stopped during cutover. Register designated tasks with `required` bindings first. Inventory ordinary items, excluding replacements, handoffs and rescoped work that must inherit a requirement. A trusted owner approves the frozen list of existing item UUIDs as one versioned project policy. Never derive the list from worker prompts or silently enroll every unbound task at dispatch time.

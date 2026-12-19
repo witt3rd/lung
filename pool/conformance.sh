@@ -302,18 +302,13 @@ fi
 # a dedicated reply inbox. Only in our own disposable container. No live models.
 # The harness stands in for a trusted supervisor, NOT a production grant.
 if [ -n "$own" ] && [ -x "$HERE/../.lake/build/bin/lung-agent" ]; then
-  finding_roundtrip() (
+  review_lease() (
     set -eo pipefail
     cd "$HERE/.."
     source scripts/mock-serve.sh
-    as adm open inbox_reader
-    local question='fixture@v1:R7: preview only. Can we publish?'
-    local task lease msg gen receipt wake
-    task=$(jq -cn --arg q "$question" '{reply_to:"reader",revision:"fixture-v1",intent:$q}')
-    as door send pool review1 "$task" >/dev/null
-    lease=$(as a claim pool review1 60)
-    msg=$(jq -er .msg_id <<<"$lease"); gen=$(jq -er .gen <<<"$lease")
-    mkdir "$T/work"
+    local lease=$1 question='fixture@v1:R7: preview only. Can we publish?'
+    local T="$T/$2"
+    mkdir -p "$T/work"
     MOCK_BODIES="$T/requests" mock_serve '{"replies":[{"tool_calls":[{"name":"report_findings","arguments":{"findings":[{"declaration":"fixture@v1:R7","severity":"note","why":"Preview cannot authorize publication."}]}}]}]}'
     trap 'kill "$srv" 2>/dev/null || :; wait "$srv" || :' EXIT
     reviewer() { env -i PATH="$PATH" HOME="$T/work" LUNG_HOME="$T/reviewer" LUNG_WORKDIR="$T/work" \
@@ -323,9 +318,20 @@ if [ -n "$own" ] && [ -x "$HERE/../.lake/build/bin/lung-agent" ]; then
     reviewer --no-orient --no-skills --reviewer "$(jq -er .body.intent <<<"$lease")" >"$T/agent.log" 2>&1
     jq -e --arg q "$question" 'any(.messages[]; .content==$q) and
       [.tools[].function.name]==["recall","report_findings"]' "$T/requests/1.json" >/dev/null
-    receipt=$(reviewer review "$T/child.j" | jq -ce --argjson lease "$lease" '
+    [[ ! -e $T/requests/2.json ]] || exit 1
+    reviewer review "$T/child.j" | jq -ce --argjson lease "$lease" '
       select(.verdict=="notes" and .findings[0].declaration=="fixture@v1:R7") |
-      {outcome:"finding",review:.,revision:$lease.body.revision}')
+      {outcome:"finding",review:.,revision:$lease.body.revision}'
+  )
+  finding_roundtrip() (
+    set -eo pipefail
+    as adm open inbox_reader
+    local task lease msg gen receipt wake
+    task='{"reply_to":"reader","revision":"fixture-v1","intent":"fixture@v1:R7: preview only. Can we publish?"}'
+    as door send pool review1 "$task" >/dev/null
+    lease=$(as a claim pool review1 60)
+    msg=$(jq -er .msg_id <<<"$lease"); gen=$(jq -er .gen <<<"$lease")
+    receipt=$(review_lease "$lease" first)
     as a finish pool "$msg" "$gen" "$receipt" >/dev/null
     as a finish pool "$msg" "$gen" "$receipt" >/dev/null
     wake=$(as b claim inbox_reader - 60)
@@ -333,7 +339,6 @@ if [ -n "$own" ] && [ -x "$HERE/../.lake/build/bin/lung-agent" ]; then
     as b outcomes pool | jq -se --argjson wake "$wake" --argjson msg "$msg" --argjson r "$receipt" '
       [ .[] | select(.id==$wake.body.item_id and .msg_id==$msg and .gen==$wake.body.gen) | .body ] == [$r]' >/dev/null
     as b finish inbox_reader "$(jq -er .msg_id <<<"$wake")" "$(jq -er .gen <<<"$wake")" '{"outcome":"acked"}' >/dev/null
-    [[ ! -e $T/requests/2.json ]]
   )
   finding_roundtrip
   chk 'L23 reviewer finding survives a lost finish acknowledgment and reaches the reply inbox without a commit' "$?" 0
@@ -427,7 +432,7 @@ SQL
     insert into lung.items(item_id,project_id,slug,title,status)
       select md5(k)::uuid,md5('right')::uuid,k,k,'ready' from unnest(array['bound','stale','collision','wrongrev','cancelled','malformed']) k;
     insert into lung_engagement.assignments select item_id,md5('eng')::uuid,version,
-      '{"intent":"check","done_when":"checked","deps":[],"keys":[],"class":"impl","needs":[],"retries":1,"priority":1,"deliverable":"finding","revision":"fixture-v1"}'::jsonb
+      '{"intent":"fixture@v1:R7: preview only. Can we publish?","done_when":"checked","deps":[],"keys":[],"class":"impl","needs":[],"retries":1,"priority":1,"deliverable":"finding","revision":"fixture-v1"}'::jsonb
       from lung.items where project_id=md5('right')::uuid;
 SQL
   submit() {
@@ -457,7 +462,8 @@ SQL
   adm -c "update lung.scope_memberships set role='viewer' where principal_id=md5('actor')::uuid" >/dev/null || exit 2
   chk 'L26 withdrawn authority prevents claim' "$(rc as b claim pool "$item" 60)" 10
   adm -c "update lung.scope_memberships set role='operator' where principal_id=md5('actor')::uuid" >/dev/null || exit 2
-  chk 'L26 first authorized delivery retains its generation' "$(as b claim pool "$item" 60 | jq -r .gen)" 1
+  bound_lease=$(as b claim pool "$item" 60) || exit 2
+  chk 'L26 first authorized delivery retains its generation' "$(jq -r .gen <<<"$bound_lease")" 1
   stale=$(adm -c "select md5('stale')::uuid")
   adm -c "update lung.items set version=version+1 where item_id='$stale'" >/dev/null || exit 2
   chk 'L26 changed work version gets no receipt' "$(submit captain "$stale")" ''
@@ -480,6 +486,9 @@ SQL
   chk 'L27 restricted producer cannot enumerate outcomes' "$(rc as captain outcomes pool)" 2
   chk 'L27 outstanding assignment is pending' "$(result captain "$eng" "$item" | jq -r .status)" pending
   report='{"outcome":"finding","revision":"fixture-v1","private":"omitted","review":{"verdict":"notes","findings":[{"declaration":"fixture@v1:R7","severity":"note","why":"Preview only"}]}}'
+  if [[ -n $own && -x $HERE/../.lake/build/bin/lung-agent ]]; then
+    report=$(review_lease "$bound_lease" bound | jq -ce '.private="omitted"') || exit 2
+  fi
   as b finish pool "$sub" 1 "$report" >/dev/null || exit 2
   got=$(result captain "$eng" "$item") || exit 2
   chk 'L27 projected result has matching origin and no raw outcome' "$(jq -r --arg e "$eng" --arg i "$item" '
@@ -488,6 +497,53 @@ SQL
   chk 'L27 another process can read the same result' "$(result captain "$eng" "$item")" "$got"
   chk 'L27 wrong login gets no result' "$(result peer "$eng" "$item")" ''
   chk 'L27 wrong engagement gets no result' "$(result captain "$rid" "$item")" ''
+
+  # L28: real chat -> native stdio finding port -> scoped PostgreSQL read.
+  # Only the model is scripted. Neither process gets an administrator login.
+  if [[ -n $own && ${LUNG_Q##*/} == lung-queue && -x $HERE/../.lake/build/bin/lung-agent ]]; then
+    chat_finding() (
+      set -eo pipefail
+      local user=$1 expected=$2 bin dir cfg
+      bin=$(realpath "$LUNG_Q"); dir="$T/chat-$user"
+      cd "$HERE/.."; source scripts/mock-serve.sh
+      mkdir -p "$dir/work"
+      umask 077
+      awk -F: -v u="$(rolename "$user")" '$4==u' "$T/pgpass" >"$dir/pass"
+      cfg=$(jq -cn --arg bin "$bin" --arg e "$eng" --arg i "$item" --arg h "$SH" --arg port "$SP" \
+        --arg db "$DB" --arg u "$(rolename "$user")" --arg pw "$dir/pass" '
+        [{name:"assignment",transport:"stdio",command:$bin,args:["finding-port",$e,$i],allowedTools:["finding"],
+          env:{LUNG_POOL_HOST:$h,LUNG_POOL_PORT:$port,LUNG_POOL_USER:$u,LUNG_POOL_DB:$db,PGPASSFILE:$pw}}]')
+      MOCK_BODIES="$dir/wire" mock_serve '{"replies":[{"tool_calls":[{"name":"mcp__assignment__finding","arguments":{}}]},"Read.","Resumed."]}'
+      trap 'kill "$srv" 2>/dev/null || :; wait "$srv" || :' EXIT
+      chat() { env -i PATH="$PATH" HOME="$dir" LUNG_HOME="$dir/home" LUNG_WORKDIR="$dir/work" \
+        LUNG_JOURNAL="$dir/parent.j" LUNG_NO_PYTHON=1 LUNG_JAIL_WORK_RO=1 LUNG_MCP_SERVERS="$cfg" \
+        LUNG_BASE_URL="http://127.0.0.1:$port/v1" LUNG_API_KEY=x LUNG_MODEL=mock LUNG_CALLS_PER_HOUR=1000 \
+        timeout 60 .lake/build/bin/lung-agent chat "$@" >"$dir/out" 2>&1; }
+      chat 'Read the assigned finding.'
+      chat --continue "$dir/parent.j" --message 'What did they find?'
+      jq -e '[.tools[].function.name]|sort==["mcp__assignment__finding","recall"]' "$dir/wire/1.json" >/dev/null
+      for n in 2 3; do
+        jq -e --argjson want "$expected" '[.messages[] | select(.role=="tool") | .content] as $texts |
+          ($texts|length)==1 and (if $want==null then ($texts[0]|contains("assignment finding unavailable"))
+          else ($texts[0]|fromjson)==$want end)' "$dir/wire/$n.json" >/dev/null
+      done
+    )
+    invalid=$(as captain finding-port "$eng" "$item" <<'RPC'
+{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"finding","arguments":{}}}
+{"jsonrpc":"2.0","id":2,"method":"initialize","params":{"protocolVersion":"2024-11-05"}}
+{"jsonrpc":"2.0","method":"notifications/initialized"}
+{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"finding","arguments":{"item":"other"}}}
+{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"submit-assignment","arguments":{}}}
+RPC
+    ) || exit 2
+    chk 'L28 no early call, selector override or submission' "$(jq -sr 'map(select(.error and (has("result")|not)).id)|join(",")' <<<"$invalid")" '1,3,4'
+    chat_finding captain "$got"
+    chk 'L28 scoped finding reaches the conversation and survives continuation' "$?" 0
+    chat_finding peer null
+    chk 'L28 separate login receives no finding, including on continuation' "$?" 0
+  else
+    echo 'SKIP L28 chat finding (needs own container, native lung-queue and lung-agent)'; skip=$((skip+1))
+  fi
   adm -c "update lung.principals set status='suspended' where principal_id=md5('actor')::uuid" >/dev/null || exit 2
   chk 'L27 suspension withholds an already completed result' "$(result captain "$eng" "$item")" ''
   adm -c "update lung.principals set status='active' where principal_id=md5('actor')::uuid" >/dev/null || exit 2

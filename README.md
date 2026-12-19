@@ -34,7 +34,7 @@ The software factory is one way to organize the team. The same agent core should
 
 Multiple Captains in Pi, Agy or Lung should share LAN compute and elastic cloud capacity. Opening another conversation must not multiply the owner's budget or turn a LAN-only request into paid cloud work.
 
-**Demonstrated so far:** in an offline test, a Lung chat received a typed finding from a second Lung process through a test adapter. The finding survived a chat restart without a second invocation. Native fleet delegation and shared admission across concurrent Captains are still in progress. See the [Composable Engagements roadmap](docs/composable-engagements/ROADMAP.md) for the implementation order and acceptance tests.
+**Demonstrated so far:** a supervisor can [attach one assignment's finding](pool/README.md#attach-a-finding-to-a-lung-conversation) to native Lung chat. In an isolated test with scripted model replies, a reviewer recorded a finding, the existing PostgreSQL pool stored it, and an authorized chat retrieved it through a read-only tool. The finding survived a chat restart. Automatic delegation, background delivery and shared resource admission across concurrent Captains are still in progress. See the [Composable Engagements roadmap](docs/composable-engagements/ROADMAP.md) for the implementation order and acceptance tests.
 
 ---
 
