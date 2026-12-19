@@ -26,6 +26,8 @@ import Lung.HostProfileDb
 import Lung.ScopePreflight
 import LungSpec.PlanWaveSubmit
 import LungSpec.AcceptanceDispatch
+import LungSpec.AcceptanceEntry
+import Lung.OrchestrateLander
 
 /-! # `lung-work`: the pool's supervised worker, as a program (decision 0043, slices 4 and 5)
 
@@ -83,10 +85,12 @@ def keepRoot (c : Ctx) : IO String := do pure (WorkRun.keepRootOf (← IO.getEnv
 /-! ## Reporting: the one typed report of this delivery -/
 
 /-- Write a report where the supervisor named it, atomically (a missing file is the supervisor's `workerGone`). -/
-def writeReport (c : Ctx) (j : Json) : IO Unit := do
-  let tmp := c.reportFile ++ ".tmp"
+def writeReportFile (file : String) (j : Json) : IO Unit := do
+  let tmp := file ++ ".tmp"
   IO.FS.writeFile tmp (j.compress ++ "\n")
-  IO.FS.rename tmp c.reportFile
+  IO.FS.rename tmp file
+
+def writeReport (c : Ctx) (j : Json) : IO Unit := writeReportFile c.reportFile j
 
 /-- An end of the pool's own: its word and its report with the typed cause (`WorkEnd`, proved). -/
 abbrev PoolEnd := WorkEnd.PoolEnd
@@ -500,10 +504,46 @@ def reap (id : String) : IO UInt32 := do
   finish c (← loadMade home id)
   pure 0
 
-def main (args : List String) : IO UInt32 :=
+/-- Trusted supervisor entry, never run inside the candidate checkout. The assessor
+returns the validation identities and receipt ID, not a command or a success bit. -/
+def coordinate : IO UInt32 := do
+  let path := fun name => do pure (AcceptanceEntry.absolute (← IO.getEnv name))
+  let some claimFile ← path "LUNG_CLAIM_FROM" | return 2
+  let some reportFile ← path "LUNG_REPORT_FILE" | return 2
+  let some dir ← path "LUNG_ACCEPTANCE_CHECKOUT" | return 2
+  let some lander ← path "LUNG_ACCEPTANCE_LANDER" | return 2
+  let some assessor ← path "LUNG_ACCEPTANCE_ASSESSOR" | return 2
+  let some queue ← IO.getEnv "LUNG_ACCEPTANCE_QUEUE" | return 2
+  let some holder ← IO.getEnv "LUNG_ACCEPTANCE_HOLDER" | return 2
+  let some claim := WorkSteps.parseJson (← IO.FS.readFile claimFile) | return 2
+  let .ok db ← Lung.PoolQueue.connFromEnvOnly | return 2
+  let response ← IO.Process.output { cmd := assessor, cwd := some "/" }
+  let some t := AcceptanceEntry.ticket response.exitCode response.stdout | return 2
+  let some params := AcceptanceEntry.queryArgs claim t | return 2
+  let .ok row ← Lung.PoolQueue.run db AcceptanceEntry.lookup params | return 2
+  if let some negative := AcceptanceEntry.negativeReport row then
+    writeReportFile reportFile negative
+    return 0
+  let some a := AcceptanceEntry.assessment claim t holder queue row | return 2
+  let x := a.snapshot.subject
+  let git := fun args => IO.Process.output { cmd := "git", args, cwd := some dir }
+  let url ← git #["remote", "get-url", "--push", "--all", "origin"]
+  let tree ← git #["rev-parse", "--verify", "--end-of-options", x.commit ++ "^{tree}"]
+  unless AcceptanceEntry.checkoutMatches x url tree do return 2
+  let result ← Lung.OrchestrateLander.acceptedPublication db dir lander (fun subject => do
+    let out ← git #["ls-remote", "--refs", "--", subject.repo, "refs/heads/" ++ subject.target]
+    return AcceptanceEntry.observed subject out.exitCode out.stdout) a x
+  let some report := AcceptanceEntry.report x.commit result | return 2
+  writeReportFile reportFile report
+  return 0
+
+def main (args : List String) : IO UInt32 := do
+  if args == ["coordinate"] then
+    try return ← coordinate
+    catch _ => return 2
   match WorkSteps.parseArgs args with
   | some none => runFromEnv
   | some (some id) => reap id
-  | none => do IO.eprintln "usage: lung-work run | lung-work reap ID"; pure 2
+  | none => do IO.eprintln "usage: lung-work run | lung-work coordinate | lung-work reap ID"; pure 2
 
 end Lung.WorkMain

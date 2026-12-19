@@ -86,6 +86,16 @@ rc=0; work routed POLICY_ROWS=exempt:required LUNG_ACCEPTANCE_COORDINATOR="$T/co
 claim norunner proj
 rc=0; work norunner POLICY_ROWS=required:required LUNG_ACCEPTANCE_COORDINATOR="$T/missing" || rc=$?
 [ "$rc" = 2 ] && [ ! -e "$T/report.norunner.json" ] && ran_case || fail 'missing coordinator fell back to ordinary execution'
+# The coordinator cannot publish from a purported verdict in the ticket. Missing
+# validated identity must stop before the lander or a success report is written.
+printf '%s\n' '#!/bin/sh' 'echo '\''{"result":"validated","exit":0,"sha":"candidate","verdict":"passed"}'\''' > "$T/assessor"
+printf '%s\n' '#!/bin/sh' 'touch "$UNEXPECTED_PUSH"' > "$T/publication"
+chmod +x "$T/assessor" "$T/publication"
+rc=0; env -i PATH="$T/bin:$PATH" HOME="$T" PGHOST=localhost PGPORT=5432 PGUSER=test PGDATABASE=test \
+  LUNG_CLAIM_FROM="$T/claim.routed.json" LUNG_REPORT_FILE="$T/invalid-report" LUNG_ACCEPTANCE_QUEUE=fixture \
+  LUNG_ACCEPTANCE_HOLDER=fixture LUNG_ACCEPTANCE_CHECKOUT="$T" LUNG_ACCEPTANCE_LANDER="$T/publication" \
+  LUNG_ACCEPTANCE_ASSESSOR="$T/assessor" UNEXPECTED_PUSH="$T/pushed" "$W" coordinate || rc=$?
+[ "$rc" = 2 ] && [ ! -e "$T/invalid-report" ] && [ ! -e "$T/pushed" ] && ran_case || fail 'incomplete coordinator ticket accepted'
 claim item1 proj everyday high; work item1 && ran_case || fail "a landed item: lung-work failed: $(cat "$T/out.item1")"
 [ "$(jq -c '.outcome.outcome' "$T/report.item1.json")" = '"done"' ] && [ "$(jq -r .landed "$T/report.item1.json")" = 0123456789abcdef ] && ran_case || fail "the report is not the orchestrator's last line"
 [ ! -e "$T/report.item1.json.tmp" ] && ran_case || fail "the report's temporary file was left"

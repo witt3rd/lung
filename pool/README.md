@@ -39,6 +39,16 @@ Exactly one `exempt:exempt` result permits ordinary work. A `required` item goes
 
 The trusted supervisor supplies `LUNG_ACCEPTANCE_COORDINATOR`, an absolute executable outside the checkout. It runs instead of ordinary work, from `/` with no arguments and the supervisor environment, including absolute `LUNG_CLAIM_FROM` and `LUNG_REPORT_FILE` paths. Its output streams are discarded. It must authenticate the claim, resolve the current binding and lease, isolate the candidate, reserve before publishing and reconcile the remote before reporting. Only the coordinator may hold publication credentials. A lost acknowledgement is not permission to retry. A worker `noAccess` result is not a durable queue pause.
 
+### Coordinator entry point
+
+The trusted supervisor can set `LUNG_ACCEPTANCE_COORDINATOR` to an operator-owned executable that directly execs the installed `lung-work coordinate`. The coordinator reads `LUNG_CLAIM_FROM` and writes `LUNG_REPORT_FILE` atomically. Supply its database connection through `LUNG_POOL_HOST`, `LUNG_POOL_PORT`, `LUNG_POOL_DB`, `LUNG_POOL_USER` and the normal Postgres credential port. Keep these values out of the candidate environment.
+
+- `LUNG_ACCEPTANCE_QUEUE` and `LUNG_ACCEPTANCE_HOLDER` identify the delivery in the queue and hold ledger. This release path requires the canonical item UUID as the claimed ID.
+- `LUNG_ACCEPTANCE_CHECKOUT` is the absolute path of a private, single-attempt clone. `origin` must have exactly one push URL matching the binding. Bind `target_ref` as a branch name without `refs/heads/`. `LUNG_ACCEPTANCE_LANDER` is a trusted absolute launcher for vbm-land 0.30.0+ fixed to that remote and branch; never run a worker-selected executable. Pin and verify the installation outside the worktree.
+- `LUNG_ACCEPTANCE_ASSESSOR` is the absolute path of a trusted assessment service client. It runs without arguments. It must authenticate the claim, provision the isolated worker and runner, validate the candidate in the private clone, check scope and store the independent receipt. It returns the single `--validate` JSON summary extended with `receipt_id` and exits zero, including when the receipt records a rejection. On redelivery return the existing ticket; never create a new candidate while an earlier release is unresolved. This client is **not** the untrusted adapter: use separate credentials and never pass the supervisor environment to an adapter.
+
+The coordinator resolves the verdict from Postgres, checks the pinned tree and repository, reserves the release, calls the exact-base lander, and records an independent remote observation. A different tip is not proof of non-delivery. When no authoritative report is available, retain the existing attempt and reconcile before retrying. Only an observed matching tip and durable observation produce a landed report.
+
 **Not a deployment authorization.** No production runner is bundled. Keep required work suspended until the chosen LAN or cloud implementation has demonstrated these guarantees, including that ordinary workers cannot publish directly.
 
 Design and measurements: the scout report `lung-pool-pgmq-design` (firstmate data). One database, one queue `pool` for every run of every agent, one queue `inbox_<instance>` per long-lived

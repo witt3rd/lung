@@ -49,6 +49,17 @@ def queryArgs (claim : Json) (t : Ticket) : Option (List (String × String)) := 
   return [("receipt",t.receipt),("candidate",t.candidate),("tree",t.tree),("base",t.base),
     ("task",task),("project",project),("lease",toString lease)]
 
+/-- Only a typed negative from the designated issuer produces a repair report.
+No private fixture, raw runner output or per-field mismatch crosses this port. -/
+def negativeReport (row : String) : Option Json := do
+  let j ← parseJson row
+  guard ((← strKey j "issuer_actual") == (← strKey j "issuer"))
+  match ← strKey j "verdict" with
+  | "rejected" => some (WorkOutcome.poolEnd "acceptanceRejected")
+  | "unavailable" => some (WorkOutcome.poolEnd "acceptanceUnavailable")
+  | "stale" => some (WorkOutcome.poolEnd "acceptanceStale")
+  | _ => none
+
 def assessment (claim : Json) (t : Ticket) (holder queue raw : String) : Option Assessment := do
   let j ← parseJson raw
   let str := strKey j
@@ -79,8 +90,8 @@ def absolute (p : Option String) : Option String := do
 def report (candidate : String) : Option Observation → Option Json
   | some .landed => some (Json.mkObj [("outcome",Json.mkObj [("outcome","done"),("citations",Json.arr #[])]),
       ("landed",Json.str candidate)])
-  | some .unknown => none
-  | _ => some (WorkOutcome.poolEnd "acceptanceUnavailable")
+  | some .unknown | none => none
+  | some .moved => some (WorkOutcome.poolEnd "acceptanceStale")
 
 theorem unknown_no_report (c : String) : report c (some .unknown) = none := rfl
 example : ticket 1 "{}" = none := rfl
@@ -90,13 +101,13 @@ example : absolute (some "/runner") = some "/runner" := by decide
 /-- §5: success reports are impossible for unknown, moved or blocked attempts. -/
 theorem report_landed (c : String) (o : Option Observation)
     (h : report c o = report c (some .landed)) : o = some .landed := by
-  have hn : report c none ≠ report c (some .landed) := by
+  have hn : report c (some .moved) ≠ report c (some .landed) := by
     intro he
     have hx := congrArg (fun r => r.bind (fun j => strKey j "landed")) he
     change (none : Option String) = some c at hx
     contradiction
   cases o with
-  | none => exact (hn h).elim
+  | none => contradiction
   | some v => cases v <;> first | rfl | exact (hn h).elim | contradiction
 
 example : report "C" (some .landed) = report "C" (some .landed) := rfl
