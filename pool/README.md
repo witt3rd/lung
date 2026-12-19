@@ -12,6 +12,12 @@
 2. Require exactly the project slug in `repos`, no URL template, only that project's URL and credential references, and no unrelated settings in the profile. Multi-project hosts need separate projections before upgrade. Grant the login only `USAGE` on `lung_worker` and `SELECT` on `lung_worker.profile` for this operation. Do not grant base tables, provisioning rights or broad reader groups. Audit memberships, ownership, public grants and connection pooling separately. Queue and steward permissions are **not** supplied by this migration.
 3. Test valid and forged host hints, another authenticated login, loss of binding and profile drift using the actual target environment. Prevent credentials from reaching guests. Drain on failure; restore only a previously verified compatible restricted binary and bindings, or stay drained. Never fall back to administrator credentials. Do not drop the projection while callers or bindings depend on it.
 
+### Database-backed worker routing (0070, after 0069)
+
+Apply [0070](migrations/0070_worker_routing.json) before upgrading database-backed workers. Grant only `SELECT` on `lung_worker.routing` in addition to the profile access above. The view reads providers and model routes in one statement using the same authenticated profile binding; there are no project selectors. Revoking the binding removes access to both views. Keep secrets out of adapter metadata. `lung-work` checks the expected host and project and checks all row IDs before resolving the route. File-profile callers still use the legacy reader; do not grant that reader to restricted workers.
+
+The cleanroom control compares two database principals and different model and allowance IDs. A separate worker fixture refuses mixed-project rows before orchestration. An allowance **reference** is not a spend authorization or proof of a ledger charge. Reconcile running jobs before reverting a binary and drop 0070 before 0069 only once no callers rely on either.
+
 ### Remaining worker operations
 
 Source baseline `8eeeb0c1`. This is a caller inventory for the first bounded job, **not grants to apply**. [WorkerPrincipal](../spec/LungSpec/WorkerPrincipal.lean) defines a conservative single-scope login contract. It is not yet a database enforcement mechanism. The existing queue derives `lung.host()` from `session_user` by removing `h_`; `HostProfileDb` resolves `LUNG_HOST` or hostname, and file profiles also exist. These can disagree. A name, matching prefix, successful connection or correctly shaped profile is not authorization.

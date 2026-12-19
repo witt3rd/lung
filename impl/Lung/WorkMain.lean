@@ -334,11 +334,12 @@ def run (c : Ctx) : IO UInt32 := do
       Lung.TelemetrySpool.emit c.spool (TelemetryLifecycle.mGate "prebuild" prebuildMs code.toNat)
       if let some r ← stopAt c made WorkEnd.stepBuild code.toNat then return r
   Lung.TelemetrySpool.emit c.spool (TelemetryLifecycle.mPrepared ((← nowMs) - tStart))
-  -- THE ROUTER, then the plan (Postgres ProviderProfile only; host-file model/classes path deleted)
-  let answer ← askRouter c scratch
+  -- Resolve the authenticated routing snapshot before invoking the router.
   let dbProfile ← match ← (if c.profPath.isEmpty then Lung.PoolQueue.connFromEnvOnly else Lung.PoolQueue.connFromProfile c.profPath) with
     | .error e => pure (.error e)
-    | .ok conn => Lung.ProviderConfig.readProjectProfile conn project
+    | .ok conn => if c.profPath.isEmpty then Lung.ProviderConfig.readWorkerRouting conn c.me project
+                  else Lung.ProviderConfig.readProjectProfile conn project
+  let answer ← if dbProfile.isOk then askRouter c scratch else pure none
   let scopeNames ← match ProviderReaders.hostFactsOf c.prof with
     | .ok host => Lung.ScopePreflight.scopeNamesMapOf host
     | .error _ => pure (fun _ => none)

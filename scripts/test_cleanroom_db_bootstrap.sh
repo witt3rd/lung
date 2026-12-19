@@ -130,7 +130,11 @@ insert into lung.projects(project_id,slug,name,problem_statement) values ('00000
 insert into lung.host_profiles(host_id,repos) values ('other',array['other']);
 update lung.host_profiles set repos=array['lung'] where host_id='worker';
 grant usage on schema lung_worker to h_worker,h_other;
-grant select on lung_worker.profile to h_worker,h_other;
+grant select on lung_worker.profile, lung_worker.routing to h_worker,h_other;
+insert into lung.project_providers(project_id,provider_ref,provider_kind,priority,credential_source,credential_ref,allowance_id)
+select project_id,'fixture','mock',0,'login',slug||'-login',slug||'-allowance' from lung.projects where slug in ('lung','other');
+insert into lung.project_model_routes(project_id,model_class,hop_order,provider_ref,model_id,is_default)
+select project_id,'everyday',0,'fixture',slug||'-model',true from lung.projects where slug in ('lung','other');
 SQL
 [ "$("$T/bin/psql-worker" -XAtc 'select count(*) from lung_worker.profile')" = 0 ] && ran_case || fail 'unbound login saw a profile'
 docker exec -i "$ID" psql -X -q -U postgres -d postgres -v ON_ERROR_STOP=1 <<'SQL'
@@ -143,13 +147,17 @@ rc=0; serve_db other || rc=$?
 [ "$rc" = 2 ] && ran_case || fail 'forged host selector succeeded'
 [ "$("$T/bin/psql-worker" -XAtc 'select host_id from lung_worker.profile')" = worker ] && ran_case || fail 'unexpected profile visibility'
 [ "$(docker exec "$ID" psql -U h_other -d postgres -XAtc 'select host_id from lung_worker.profile')" = other ] && ran_case || fail 'second login did not get its own profile'
-for relation in lung.host_profiles lung_worker.bindings; do
+route_query="select project,providers->0->>'allowance_id',routes->0->>'model_id',jsonb_array_length(providers),jsonb_array_length(routes) from lung_worker.routing"
+[ "$("$T/bin/psql-worker" -XAtc "$route_query")" = 'lung|lung-allowance|lung-model|1|1' ] && ran_case || fail 'wrong worker route or allowance'
+[ "$(docker exec "$ID" psql -U h_other -d postgres -XAtc "$route_query")" = 'other|other-allowance|other-model|1|1' ] && ran_case || fail 'second login saw another route'
+for relation in lung.host_profiles lung_worker.bindings lung.project_providers lung.project_model_routes; do
   [ "$("$T/bin/psql-worker" -XAtc "select has_table_privilege('$relation','SELECT') or has_table_privilege('$relation','UPDATE')")" = f ] && ran_case || fail "worker has direct access: $relation"
 done
 # Project drift must withhold the whole profile, not leak unrelated settings.
 docker exec "$ID" psql -U postgres -Xqc "update lung.host_profiles set repos=array['lung','other'] where host_id='worker'"
 rc=0; serve_db worker || rc=$?
 [ "$rc" = 2 ] && ran_case || fail 'mixed profile accepted'
+[ "$("$T/bin/psql-worker" -XAtc 'select count(*) from lung_worker.routing')" = 0 ] && ran_case || fail 'invalid profile retained routing access'
 docker exec "$ID" psql -U postgres -Xqc "update lung.host_profiles set repos=array['lung'] where host_id='worker'"
 
 # 3. Run the compiled steward under a separate login, not the bootstrap user.
