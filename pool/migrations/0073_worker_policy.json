@@ -1,0 +1,10 @@
+{
+  "operations": [
+    {
+      "sql": {
+        "up": "-- A DB-profile worker may inspect only its live pool delivery, not the\n-- administrative cross-project policy view. q_pool is created after migrations.\ncreate or replace function lung_worker.delivery_policy(d jsonb) returns jsonb\nlanguage plpgsql security definer set search_path=pg_catalog,pg_temp as $$\ndeclare answer jsonb;\nbegin\n  select jsonb_build_object('delivery',d,'body',q.message,\n      'project_requirement',a.project_requirement,'task_requirement',a.task_requirement)\n    into strict answer\n    from lung_worker.profile h join lung_worker.bindings b using(host_id)\n    join lung.projects p on p.project_id=b.project_id\n    join lateral (select tenant_id from lung_acceptance.project_policies\n      where project_id=b.project_id order by revision desc limit 1) current_policy\n      on current_policy.tenant_id=b.tenant_id\n    join lung.hold l on l.host=h.host_id and l.q='pool'\n    join pgmq.q_pool q on q.msg_id=l.msg_id and q.read_ct=l.gen\n    join lung.acceptance_dispatch a on a.project=p.slug\n      and (a.item_id::text=q.message->>'id' or a.item_slug=q.message->>'id')\n    where d=jsonb_build_object('message',q.msg_id,'generation',q.read_ct,'project',p.slug,'task',q.message->>'id')\n      and q.vt>clock_timestamp() and q.message->>'project'=p.slug\n      and (not (q.message ? 'project_id') or q.message->>'project_id'=b.project_id::text)\n      and (not (q.message ? 'tenant_id') or q.message->>'tenant_id'=b.tenant_id::text)\n      and (not (q.message ? 'item_id') or q.message->>'item_id'=a.item_id::text);\n  return answer;\nexception when no_data_found or too_many_rows then return null;\nend $$;\nrevoke all on function lung_worker.delivery_policy(jsonb) from public;\n",
+        "down": "drop function lung_worker.delivery_policy(jsonb);"
+      }
+    }
+  ]
+}
