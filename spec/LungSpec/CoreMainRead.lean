@@ -540,7 +540,7 @@ def continueSessionH {m : Type → Type} [Monad m] {Wiring Jr Vars Setup Env Rep
   let (env, p) ← h.buildEnv lim route base (← h.apiKey) setup texts jr path srcs none
     (SpendRead.intentOf texts evs) vars mem (h.noteCount entries.toList) sessionFlag chatFlag
   h.setReminders env (Outcome.remindersOf entries.toList)
-  let (t, wake) := SessionRound.continuation p entries.toList
+  let (t, wake) := SessionRound.continueWithBudget p entries.toList chatFlag lim.spend.isSome
   for record in wake do h.appendJournal jr record
   h.eprintln (RecoverPlan.replayedSay evs.length path)
   let payload ← h.putEnv env message

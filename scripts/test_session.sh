@@ -310,5 +310,28 @@ rc=0; G_env H timeout 90 .lake/build/bin/lung-agent --session "Say hello." > "$T
 env LUNG_HOME="$T/home" .lake/build/bin/lung-agent round-end "$T/j-H" 2>/dev/null | grep -q '"kind":"noFinish"' && ran_case || fail "G-off: the old path no longer ends blocked(noFinish)"
 # the test can fail: the switch-on expectation (a done round end, no reminder) is false of the off run
 ! chk '{"evidence":[],"outcome":"done"}' "$(env LUNG_HOME="$T/home" .lake/build/bin/lung-agent round-end "$T/j-H" 2>/dev/null)" && ran_case || fail "G-off: a planted wrong expectation (done) was not reported"
+# Legacy exhausted journal: ordinary task continuations consume the single grace
+# call, then stop. An explicit chat message starts a fresh bounded turn.
+stopmock; mkdir -p "$T/work-budget" "$T/budget-bodies"
+MOCK_LOG="$T/mock-budget.log" MOCK_BODIES="$T/budget-bodies" mock_serve '{"replies":["first answer","last grace","back online","still online"]}'
+budget_run() { G_env budget LUNG_BUDGET=1 timeout 60 .lake/build/bin/lung-agent "$@" > "$T/out" 2>&1; }
+budget_run chat "first question" || fail 'budget: initial chat'
+budget_run --session --continue "$T/j-budget" --message 'use grace' || fail 'budget: grace'
+budget_run --session --continue "$T/j-budget" --message 'legacy exhausted' || fail 'budget: exhausted session'
+[ "$(calls budget)" = 2 ] && grep -q 'budgetExhausted' "$T/out" && ran_case || fail 'budget: task limit not enforced'
+cp "$T/j-budget" "$T/original"
+for n in 3 4; do
+  budget_run chat --continue "$T/j-budget" --message "new question $n" || fail 'budget: chat resume'
+  [ "$(calls budget)" = "$n" ] && grep -Fq 'report from agent: [done]' "$T/out" && ran_case || fail 'budget: chat did not renew'
+done
+python3 - "$T" <<'PY' && ran_case || fail 'budget: lost history or wrong renewal count'
+import json, pathlib, sys
+root = pathlib.Path(sys.argv[1]); journal = (root/'j-budget').read_bytes()
+assert journal.startswith((root/'original').read_bytes())
+assert sum(json.loads(l).get('kind') == 'session.chatBudget' for l in journal.splitlines()) == 2
+messages = json.loads((root/'budget-bodies/4.json').read_bytes())['messages']
+assert any(m.get('content') == 'first question' for m in messages)
+assert any(m.get('content') == 'back online' for m in messages)
+PY
 ran_done test_session
 echo "session driver (--session): finish records a round end and ends the process's round; --continue wakes the journal and continues the SAME history (the earlier messages a byte prefix); close appends the run end and outcome JOURNAL reads it, while round-end JOURNAL reads the LAST round end's payload; a closed journal and one with a call in flight are refused with no model call; direct CLI without --session ends the run directly: ok"

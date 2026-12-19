@@ -51,7 +51,7 @@ chose.
 | Python strike timeout | 600 s (`LUNG_PY_TIMEOUT_MS`) | a runaway process |
 | Retries | 3 attempts (ends the run after 3), backoff up to 10 s, `Retry-After` up to 120 s | a dead provider |
 | Call breaker | 300 model calls per hour, machine-wide (`LUNG_CALLS_PER_HOUR`) | runaway spend |
-| Cost budget | 5,000,000 cost units, a tenth reserved for the last call (`LUNG_BUDGET`) | runaway spend |
+| Cost budget | 5,000,000 cost units, a tenth reserved for the last call (`LUNG_BUDGET`). Per task across `--session` repairs; per user round for `chat` without dollar accounting. `session.chatBudget` records renewal before delivery using the journal's original amount. Recovery alone never renews. Dollar fuses and the host call breaker are unchanged | runaway spend |
 | **Money fuse** (`LUNG_FUSE_USD`, with `LUNG_SPEND=1`) | a dollar ceiling per run, nothing extends it (`LungSpec.Spend.resolve_fuse`) | runaway spend in real dollars. The **allowance** (`LUNG_ALLOWANCE_USD`) is not a limit: at each checkpoint the decision model is asked whether the run is making progress, and anything but a confidently low answer **extends** it by one more allowance, up to the fuse. **A call may overshoot the fuse by at most its own cost** (decision 0032, `LungSpec.Spend.runSpend_le`): the account is checked after each reply, and a reply's cost is not known before it is made. With `LUNG_SPEND=1` the cost-unit budget is **not** enforced (one limit, not two): the two are never both on. |
 | Follow-up ring | 16 at once (`LUNG_FOLLOW_CAP`, under review: slice 11) | an unbounded queue |
 | Fleet depth (`LUNG_MAX_TASKS`, `LUNG_DEPTH`) | `LUNG_MAX_TASKS` default 8 (pool sets 1), steward depth 0 or 1 | a fork bomb of agents |
