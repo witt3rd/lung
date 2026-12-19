@@ -64,6 +64,20 @@ On a build host, build `lung-agent` and `lung-queue`, then run `LUNG_Q="$PWD/.la
 
 If the binding is missing, ambiguous, denied, changed or unavailable, the wake refuses rather than sending the old finding to the model. A pending assignment can progress at the same engagement, item and revision; a previously delivered finding must match the current model-visible result exactly. A truncated result may therefore require a fresh, separately authorized session. Never repair this by stripping journal records. This check governs a wake, not later changes during the running turn, access to journal files, independent history readers or material already disclosed.
 
+### Delegate a preauthorized investigation (0064)
+
+Give a trusted supervisor the ability to attach **one** `lung-queue delegate-port ENGAGEMENT_UUID ITEM_UUID` to a conversation. This is a separate stdio MCP capability from `finding-port`. The only offered tool is `delegate` with no arguments. The supervisor selects the approved packet before launch; the model cannot supply a new brief, project, target, priority or recipient. The selection is a capability, not proof that the latest user message authorizes a particular action. Attach it only when submission of that packet is already authorized.
+
+[Migration 0064](migrations/0064_delegate_finding.json) adds `lung_engagement.submit_finding(uuid,uuid)`. It requires the exact engagement/item pair and a `finding` packet with a revision, then uses the existing submission transaction. Grant only schema usage and that function to a dedicated producer login; do **not** grant `submit(uuid)` or `lung.send`. Grant `result(uuid,uuid)` separately for reading. The login can invoke its database grants independently of the tool, so scope enrollment accordingly. Keep the supervisor, executable, database role and journal outside untrusted control.
+
+For an isolated rehearsal, add this second entry beside the `finding-port` entry above, with the same coordinates:
+
+```json
+{"name":"reviewer","transport":"stdio","command":"/opt/lung/bin/lung-queue","args":["delegate-port","00000000-0000-4000-8000-000000000001","00000000-0000-4000-8000-000000000002"],"allowedTools":["delegate"]}
+```
+
+`mcp__reviewer__delegate` returns a submission receipt, not a completed investigation. Reconcile uncertain delivery with the same binding; never mint a replacement as a retry. `mcp__assignment__finding` can read `pending` while the work is leased and later read the reported evidence. Replaying a finding uses only the reader. L30 exercises this sequence with a test supervisor and scripted models. No worker is launched by this port. Do not enroll live sessions without a separately authorized report supervisor and resource controls; ordinary code workers are not that supervisor.
+
 ## Independent task acceptance
 
 **Migration B: approve one existing project cohort, not a permanent default.** Drain the queue and reconcile outstanding publications. Apply migrations 0056–0058 before replacing workers. Keep legacy workers stopped during cutover. Register designated tasks with `required` bindings first. Inventory ordinary items, excluding replacements, handoffs and rescoped work that must inherit a requirement. A trusted owner approves the frozen list of existing item UUIDs as one versioned project policy. Never derive the list from worker prompts or silently enroll every unbound task at dispatch time.

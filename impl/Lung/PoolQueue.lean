@@ -408,19 +408,26 @@ private def readAssignment (c : Conn) (engagement item : String) : IO (Except Er
   let (sql, vars) := LungSpec.EngagementResult.query engagement item
   pure (reading (← run c sql vars) (LungSpec.EngagementResult.read engagement item))
 
-private def findingPort (c : Conn) (engagement item : String) : IO UInt32 := do
+private def assignmentPort (cap : LungSpec.QueueFindingPort.Capability) (c : Conn)
+    (engagement item : String) : IO UInt32 := do
   let input ← IO.getStdin
   let output ← IO.getStdout
-  let readBound := fun (_ : Unit) => do
-    try pure (← readAssignment c engagement item).toOption.join
+  let invokeBound := fun (op : LungSpec.QueueFindingPort.Capability) => do
+    try
+      match op with
+      | .finding => pure (← readAssignment c engagement item).toOption.join
+      | .delegate =>
+        let (sql, vars) := LungSpec.QueueFindingPort.submitQuery engagement item
+        let msg := reading (← run c sql vars) LungSpec.QueueCli.readMsg
+        pure (msg.toOption.join.map LungSpec.QueueFindingPort.submitted)
     catch _ => pure none
   let mut phase := LungSpec.QueueFindingPort.Phase.fresh
   repeat
     let line ← input.getLine
     if line.isEmpty then return 0
-    let some (next, action) := LungSpec.QueueFindingPort.step phase line | return 2
+    let some (next, action) := LungSpec.QueueFindingPort.step cap phase line | return 2
     phase := next
-    if let some reply ← LungSpec.QueueFindingPort.execute readBound action then
+    if let some reply ← LungSpec.QueueFindingPort.execute cap invokeBound action then
       output.putStrLn reply
       output.flush
   return 0
@@ -467,7 +474,8 @@ def handlers (c : Conn) : LungSpec.QueueCli.Handlers (IO UInt32) where
     report (← readAssignment c engagement item) fun result => do
       if let some line := result then IO.println line
       pure (LungSpec.QueueCli.exitOfOpt result).toUInt32
-  findingPort engagement item := findingPort c engagement item
+  findingPort engagement item := assignmentPort .finding c engagement item
+  delegatePort engagement item := assignmentPort .delegate c engagement item
 
 def cli (c : Conn) (args : List String) : IO UInt32 :=
   match LungSpec.QueueCli.parse args with

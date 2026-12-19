@@ -416,7 +416,7 @@ SQL
   # L26: dedicated producer logins can request an issued assignment only. The
   # owner provisions the binding; neither producer has ordinary send rights.
   AU=${OWN:-$AU} adm -f "$HERE/sql/projects.sql" >/dev/null || exit 2
-  jq -er '.operations[].sql.up' "$HERE"/migrations/{0015_auth_principals,0061_engagement_submission,0062_engagement_result}.json |
+  jq -er '.operations[].sql.up' "$HERE"/migrations/{0015_auth_principals,0061_engagement_submission,0062_engagement_result,0064_delegate_finding}.json |
     AU=${OWN:-$AU} adm -f - >/dev/null || exit 2
   group=lg_eng_$TAG
   adm -c "create role $group nologin; grant usage on schema lung_engagement to $group; grant execute on function lung_engagement.submit(uuid),lung_engagement.result(uuid,uuid) to $group" >/dev/null || exit 2
@@ -595,6 +595,59 @@ RPC
       fi
     fi
   done
+
+  # L30: the chat has only the narrow delegate and finding grants. The fixture
+  # supervisor (not the model) claims and launches the supplied-evidence reader.
+  if [[ -n $own && ${LUNG_Q##*/} == lung-queue && -x $HERE/../.lake/build/bin/lung-agent ]]; then
+    delegate_roundtrip() (
+      set -eo pipefail
+      local bin dir key code cfg lease msg answer
+      bin=$(realpath "$LUNG_Q"); dir="$T/delegate"
+      cd "$HERE/.."; source scripts/mock-serve.sh
+      adm -c "revoke execute on function lung_engagement.submit(uuid) from $group; grant execute on function lung_engagement.submit_finding(uuid,uuid) to $group" >/dev/null
+      adm >/dev/null <<'SQL'
+        insert into lung.items(item_id,project_id,slug,title,status)
+          select md5(k)::uuid,md5('right')::uuid,k,k,'ready' from unnest(array['investigate','code']) k;
+        insert into lung_engagement.assignments
+          select i.item_id,a.engagement_id,i.version,case when i.slug='code' then a.packet-'deliverable' else a.packet end
+          from lung.items i cross join lung_engagement.assignments a
+          where i.slug in ('investigate','code') and a.item_id=md5('bound')::uuid;
+SQL
+      key=$(adm -c "select md5('investigate')::uuid"); code=$(adm -c "select md5('code')::uuid")
+      [[ $(rc as captain submit-assignment "$key") == 2 ]]
+      for pair in "$eng:$code" "$rid:$key"; do
+        [[ -z $(raw captain -c "select lung_engagement.submit_finding('${pair%:*}','${pair#*:}')") ]]
+      done
+      mkdir -p "$dir/work"
+      cfg=$(jq -cn --arg bin "$bin" --arg e "$eng" --arg i "$key" --arg h "$SH" --arg port "$SP" \
+        --arg db "$DB" --arg u "$(rolename captain)" --arg pw "$T/chat-captain/pass" '
+        ["delegate","finding"]|map({name:.,transport:"stdio",command:$bin,args:[(.+"-port"),$e,$i],allowedTools:[.],
+          env:{LUNG_POOL_HOST:$h,LUNG_POOL_PORT:$port,LUNG_POOL_USER:$u,LUNG_POOL_DB:$db,PGPASSFILE:$pw}})')
+      MOCK_BODIES="$dir/wire" mock_serve '{"replies":[
+        {"tool_calls":[{"name":"mcp__delegate__delegate","arguments":{}}]},"Submitted.",
+        {"tool_calls":[{"name":"mcp__finding__finding","arguments":{}}]},"Pending.",
+        {"tool_calls":[{"name":"mcp__finding__finding","arguments":{}}]},"Received."]}'
+      trap 'kill "$srv" 2>/dev/null || :; wait "$srv" || :' EXIT
+      turn() { env -i PATH="$PATH" HOME="$dir" LUNG_HOME="$dir/home" LUNG_WORKDIR="$dir/work" \
+        LUNG_JOURNAL="$dir/j" LUNG_NO_PYTHON=1 LUNG_JAIL_WORK_RO=1 LUNG_MCP_SERVERS="$cfg" \
+        LUNG_BASE_URL="http://127.0.0.1:$port/v1" LUNG_API_KEY=x LUNG_MODEL=mock LUNG_CALLS_PER_HOUR=1000 \
+        timeout 60 .lake/build/bin/lung-agent chat "$@" >"$dir/out" 2>&1; }
+      latest() { jq -ce '[.messages[]|select(.role=="tool")|.content|fromjson]|last' "$dir/wire/$1.json"; }
+      turn 'Delegate the approved investigation.'
+      msg=$(latest 2 | jq -er 'select(.status=="submitted")|.message')
+      lease=$(as a claim pool "$key" 60)
+      [[ $(jq -er .msg_id <<<"$lease") == "$msg" ]]
+      turn --continue "$dir/j" --message 'Any result yet?'
+      latest 4 | jq -e '.status=="pending"' >/dev/null
+      answer=$(review_lease "$lease" delegated)
+      as a finish pool "$msg" 1 "$answer" >/dev/null
+      turn --continue "$dir/j" --message 'What did the reviewer find?'
+      latest 6 | jq -e --arg i "$key" --argjson a "$answer" '.status=="finding" and .item==$i and .findings==$a.review.findings' >/dev/null
+      [[ $(adm -c "select count(*) from lung_engagement.submissions where item_id in ('$key','$code')") == 1 ]]
+    )
+    delegate_roundtrip
+    chk 'L30 chat submits one approved investigation, continues during lease, reads the typed finding' "$?" 0
+  fi
 fi
-echo "conformance: $ok passed, $bad failed, $skip skipped ($(basename "$LUNG_Q"))" 
+echo "conformance: $ok passed, $bad failed, $skip skipped ($(basename "$LUNG_Q"))"
 [ "$bad" = 0 ] && [ "$ok" -gt 0 ]
