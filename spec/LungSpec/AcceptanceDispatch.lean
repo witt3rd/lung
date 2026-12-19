@@ -41,5 +41,29 @@ example : route .required (some .exempt) true = .hold := rfl
 example : route .unknown none true = .hold := rfl
 example : route .exempt none true = .hold := rfl
 example : route .exempt (some .exempt) true = .ordinary := rfl
+/-- The worker receives no packet or issuer data. Return *all* matches so an
+ambiguous slug/UUID cannot pick an exemption. Query variables are bound by psql. -/
+def workerQuery : String :=
+  "select project_requirement || ':' || task_requirement from lung.acceptance_dispatch " ++
+  "where project = :'project' and (item_id::text = :'item' or item_slug = :'item');"
+
+/-- The two enum columns are the complete result grammar. No row, multiple rows,
+unknown enum, failed connection and empty response all hold. -/
+def workerRoute (rows : Option String) (provisioned : Bool) : Route :=
+  match rows with
+  | some "exempt:exempt" => route .exempt (some .exempt) provisioned
+  | some "exempt:required" => route .exempt (some .required) provisioned
+  | some "required:exempt" => route .required (some .exempt) provisioned
+  | some "required:required" => route .required (some .required) provisioned
+  | _ => .hold
+
+theorem ordinary_explicit (rows : Option String) (ready : Bool) :
+    workerRoute rows ready = .ordinary ↔ rows = some "exempt:exempt" := by
+  unfold workerRoute
+  split <;> simp_all [route] <;> cases ready <;> simp_all
+
+example : workerRoute (some "exempt:exempt\nrequired:required") true = .hold := rfl
+example : workerRoute none true = .hold := rfl
+example : workerRoute (some "required:required") false = .hold := rfl
 end LungSpec.AcceptanceDispatch
 end
