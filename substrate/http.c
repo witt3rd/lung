@@ -30,19 +30,9 @@
 // library must agree: refused at compile time here, and again at the first handshake (tls_start) against the library actually linked.
 _Static_assert(OPENSSL_VERSION_MAJOR == 4 && OPENSSL_VERSION_MINOR == 1, "substrate/http.c is built against the vendored OpenSSL 4.1 headers");
 
-enum { MAX_RESPONSE = 64 * 1024 * 1024 };
-
 typedef struct {
-  _Atomic uint64_t bytes_received;
-  _Atomic int      connected;     // 0 = disconnected, 1 = connected
-  _Atomic int      status;        // -1 = unknown (headers not yet parsed), >= 0 = HTTP status
-  _Atomic int64_t  last_event_ms; // -1 = no event yet, >= 0 = CLOCK_MONOTONIC ms
-} progress_t;
-
-typedef struct {
-  int fd; SSL *ssl; SSL_CTX *ctx; long long deadline, idle_ms;
+  int fd; SSL *ssl; SSL_CTX *ctx; long long deadline;
   int cancel_fd;        // eventfd that aborts the call when it becomes readable (-1 = none)
-  progress_t *prog;     // optional live progress counters (NULL = none)
   char err[512];        // message
   char tag[24];         // classification tag: transport | timeout | output | http<status>
 } conn_t;
@@ -62,7 +52,7 @@ static int fail_t(conn_t *c, const char *tag, const char *msg) {
 }
 static int fail(conn_t *c, const char *msg) { return fail_t(c, "transport", msg); }
 
-// Wait for `events` on fd until the deadline (which every byte read pushes out by `idle_ms`).
+// Wait for events until the supplied monotonic deadline.
 static int wait_fd(conn_t *c, short events) {
   for (;;) {
     long long left = c->deadline - now_ms();
@@ -102,10 +92,7 @@ static ssize_t conn_read(conn_t *c, char *out, size_t cap) {
   for (;;) {
     if (c->ssl) {
       int r = SSL_read(c->ssl, out, (int)cap);
-      if (r > 0) {
-        if (c->prog) atomic_fetch_add_explicit(&c->prog->bytes_received, (uint64_t)r, memory_order_relaxed);
-        return r;
-      }
+      if (r > 0) return r;
       int e = SSL_get_error(c->ssl, r);
       if (e == SSL_ERROR_ZERO_RETURN) return 0;
       if (e == SSL_ERROR_WANT_READ) { if (wait_fd(c, POLLIN)) return -1; }
@@ -114,9 +101,6 @@ static ssize_t conn_read(conn_t *c, char *out, size_t cap) {
       else return fail(c, "tls read failed");
     } else {
       ssize_t r = read(c->fd, out, cap);
-      if (r > 0) {
-        if (c->prog) atomic_fetch_add_explicit(&c->prog->bytes_received, (uint64_t)r, memory_order_relaxed);
-      }
       if (r >= 0) return r;
       if (errno == EAGAIN || errno == EWOULDBLOCK) { if (wait_fd(c, POLLIN)) return -1; }
       else if (errno != EINTR) return fail(c, "read failed");
@@ -186,122 +170,57 @@ static lean_obj_res io_err(const char *msg) {
   return lean_io_result_mk_error(lean_mk_io_user_error(lean_mk_string(msg)));
 }
 
-LEAN_EXPORT lean_obj_res lung_http_request(b_lean_obj_arg host, b_lean_obj_arg port, uint8_t tls,
-    b_lean_obj_arg bytes, lean_obj_arg client, b_lean_obj_arg feed, uint32_t timeout_ms,
-    uint32_t cancel_fd, b_lean_obj_arg progress) {
-  progress_t *prog = lean_is_scalar(progress) ? NULL : lean_get_external_data(lean_ctor_get(progress, 0));
-  if (prog) {
-    atomic_store_explicit(&prog->bytes_received, 0, memory_order_relaxed);
-    atomic_store_explicit(&prog->connected, 0, memory_order_relaxed);
-    atomic_store_explicit(&prog->status, -1, memory_order_relaxed);
-    atomic_store_explicit(&prog->last_event_ms, -1, memory_order_relaxed);
-  }
-  conn_t c = { .fd = -1, .cancel_fd = cancel_fd == 0xFFFFFFFFu ? -1 : (int)cancel_fd, .prog = prog, .idle_ms = timeout_ms };
-  c.deadline = now_ms() + c.idle_ms;
-  lean_obj_res result = NULL;
+static void disconnect(conn_t *c) {
+  if (c->ssl) { SSL_free(c->ssl); c->ssl = NULL; }
+  if (c->ctx) { SSL_CTX_free(c->ctx); c->ctx = NULL; }
+  if (c->fd >= 0) { close(c->fd); c->fd = -1; }
+}
+static lean_obj_res failure(conn_t *c) {
+  char msg[600];
+  snprintf(msg, sizeof msg, "lung:%s:-1:%s", c->tag[0] ? c->tag : "transport", c->err);
+  return io_err(msg);
+}
+
+static lean_external_class *socket_class;
+static pthread_once_t once = PTHREAD_ONCE_INIT;
+static void finalize(void *p) { disconnect(p); free(p); }
+static void visit(void *p, b_lean_obj_arg f) { (void)p; (void)f; }
+static void init_class(void) { socket_class = lean_register_external_class(finalize, visit); }
+
+LEAN_EXPORT lean_obj_res lung_http_open(b_lean_obj_arg host, b_lean_obj_arg port, uint8_t tls,
+    uint32_t timeout_ms, uint32_t cancel_fd) {
+  pthread_once(&once, init_class);
+  conn_t *c = calloc(1, sizeof *c);
+  if (!c) return io_err("lung:transport:-1:oom");
+  c->fd = -1; c->cancel_fd = cancel_fd == UINT32_MAX ? -1 : (int)cancel_fd;
+  c->deadline = now_ms() + timeout_ms;
   url_t u = { lean_string_cstr(host), lean_string_cstr(port) };
-
-  if (timeout_ms == 0) { fail_t(&c, "http400", "timeout_ms must be positive"); goto out; }
-  if (tcp_connect(&c, &u) != 0) goto out;
-  if (tls && tls_start(&c, &u) != 0) goto out;
-  if (c.prog) atomic_store_explicit(&c.prog->connected, 1, memory_order_release);
-
-  if (conn_write(&c, (const char *)lean_sarray_cptr(bytes), lean_sarray_size(bytes))) goto out;
-
+  if (tcp_connect(c, &u) || (tls && tls_start(c, &u))) {
+    lean_obj_res err = failure(c); finalize(c); return err;
+  }
+  return lean_io_result_mk_ok(lean_alloc_external(socket_class, c));
+}
+LEAN_EXPORT lean_obj_res lung_http_write(b_lean_obj_arg socket, b_lean_obj_arg bytes) {
+  conn_t *c = lean_get_external_data(socket);
+  if (conn_write(c, (const char *)lean_sarray_cptr(bytes), lean_sarray_size(bytes))) return failure(c);
+  return lean_io_result_mk_ok(lean_box(0));
+}
+LEAN_EXPORT lean_obj_res lung_http_read(b_lean_obj_arg socket, uint64_t deadline) {
+  conn_t *c = lean_get_external_data(socket);
+  c->deadline = (long long)deadline;
   char tmp[16384];
-  size_t received = 0;
-  for (;;) {
-    ssize_t r = conn_read(&c, tmp, sizeof tmp);
-    if (r < 0) goto out;
-    if (r == 0) break;
-    received += (size_t)r;
-    if (received > MAX_RESPONSE) { fail_t(&c, "output", "response too large"); goto out; }
-    lean_object *chunk = lean_alloc_sarray(1, r, r);
-    memcpy(lean_sarray_cptr(chunk), tmp, r);
-    lean_inc(feed);
-    lean_object *update = lean_apply_2(feed, client, chunk);
-    client = NULL;
-    if (lean_is_scalar(update)) { fail_t(&c, "output", "malformed HTTP response"); goto out; }
-    lean_object *pair = lean_ctor_get(update, 0);
-    client = lean_ctor_get(pair, 0); lean_inc(client);
-    lean_object *info = lean_ctor_get(pair, 1);
-    int status = (int)lean_unbox(lean_ctor_get(info, 0));
-    if (status && prog) atomic_store_explicit(&prog->status, status, memory_order_release);
-    if (lean_unbox(lean_ctor_get(info, 1))) {
-      long long t = now_ms();
-      c.deadline = t + c.idle_ms;
-      if (prog) atomic_store_explicit(&prog->last_event_ms, t, memory_order_release);
-    }
-    lean_dec(update);
-  }
-
-  result = lean_io_result_mk_ok(client); client = NULL;
-
-out:
-  if (c.prog) atomic_store_explicit(&c.prog->connected, 0, memory_order_release);
-  if (c.ssl) SSL_free(c.ssl);
-  if (c.ctx) SSL_CTX_free(c.ctx);
-  if (c.fd >= 0) close(c.fd);
-  if (client) lean_dec(client);
-  if (result) return result;
-  char final[1100];
-  snprintf(final, sizeof final, "lung:%s:-1:%s", c.tag[0] ? c.tag : "transport",
-           c.err[0] ? c.err : "http failed");
-  return io_err(final);
+  ssize_t n = conn_read(c, tmp, sizeof tmp);
+  if (n < 0) return failure(c);
+  lean_object *chunk = lean_alloc_sarray(1, n, n);
+  if (n) memcpy(lean_sarray_cptr(chunk), tmp, n);
+  return lean_io_result_mk_ok(chunk);
+}
+LEAN_EXPORT lean_obj_res lung_http_close(b_lean_obj_arg socket) {
+  disconnect(lean_get_external_data(socket));
+  return lean_io_result_mk_ok(lean_box(0));
 }
 
-static lean_external_class *g_progress_class = NULL;
-static pthread_once_t g_progress_once = PTHREAD_ONCE_INIT;
-static void progress_finalize(void *p) { free(p); }
-static void progress_foreach(void *p, b_lean_obj_arg f) { (void)p; (void)f; }
-static void progress_init_class(void) {
-  g_progress_class = lean_register_external_class(progress_finalize, progress_foreach);
-}
-
-LEAN_EXPORT lean_obj_res lung_http_progress_new(void) {
-  pthread_once(&g_progress_once, progress_init_class);
-  progress_t *p = malloc(sizeof *p);
-  if (!p) return io_err("oom");
-  atomic_init(&p->bytes_received, 0);
-  atomic_init(&p->connected, 0);
-  atomic_init(&p->status, -1);
-  atomic_init(&p->last_event_ms, -1);
-  return lean_io_result_mk_ok(lean_alloc_external(g_progress_class, p));
-}
-
-LEAN_EXPORT lean_obj_res lung_http_progress_read(b_lean_obj_arg prog) {
-  progress_t *p = (progress_t *)lean_get_external_data(prog);
-  uint64_t bytes = atomic_load_explicit(&p->bytes_received, memory_order_acquire);
-  int conn = atomic_load_explicit(&p->connected, memory_order_acquire);
-  int st = atomic_load_explicit(&p->status, memory_order_acquire);
-  int64_t ev = atomic_load_explicit(&p->last_event_ms, memory_order_acquire);
-
-  lean_obj_res opt_ev = lean_box(0);
-  if (ev >= 0) {
-    opt_ev = lean_alloc_ctor(1, 1, 0);
-    lean_ctor_set(opt_ev, 0, lean_uint64_to_nat((uint64_t)ev));
-  }
-  lean_obj_res opt_st = lean_box(0);
-  if (st >= 0) {
-    opt_st = lean_alloc_ctor(1, 1, 0);
-    lean_ctor_set(opt_st, 0, lean_unsigned_to_nat((unsigned)st));
-  }
-  lean_obj_res p3 = lean_alloc_ctor(0, 2, 0);
-  lean_ctor_set(p3, 0, opt_st);
-  lean_ctor_set(p3, 1, opt_ev);
-
-  lean_obj_res p2 = lean_alloc_ctor(0, 2, 0);
-  lean_ctor_set(p2, 0, lean_box(conn ? 1 : 0));
-  lean_ctor_set(p2, 1, p3);
-
-  lean_obj_res p1 = lean_alloc_ctor(0, 2, 0);
-  lean_ctor_set(p1, 0, lean_uint64_to_nat(bytes));
-  lean_ctor_set(p1, 1, p2);
-
-  return lean_io_result_mk_ok(p1);
-}
-
-// A cancel handle: an eventfd. Firing it makes a call in `lung_http_request` that polls it fail as
+// A cancel handle: an eventfd. Firing it makes a call in `wait_fd` that polls it fail as
 // `interrupted` promptly (a blocking getaddrinfo is the one stage it cannot interrupt).
 #include <sys/eventfd.h>
 #include <stdint.h>

@@ -1,52 +1,40 @@
 import LungSpec.HttpPlan
-import LungSpec.HttpDecode
-import LungSpec.HttpFlow
-import LungSpec.HttpEndpoint
+import LungSpec.HttpExchange
+import Std.Sync.Mutex
 /-! Trusted substrate binding: one HTTP/1.1 POST, TLS-verified (`substrate/http.c`,
 docs/trust-boundary.md). UNVERIFIED: part of the trust boundary. All snapshot/request/cancel
 wrappers live in `LungSpec.HttpPlan`; this module declares only the `@[extern]` substrate bindings
 and thin `abbrev` exports. -/
 namespace Lung
 
-private opaque HttpProgressPointed : NonemptyType
-
-/-- Live atomic progress handle for an in-flight `httpPostWatched` / `httpRequestWatched` call (`substrate/http.c`). -/
-def HttpProgress : Type := HttpProgressPointed.type
-instance : Nonempty HttpProgress := HttpProgressPointed.property
+structure HttpProgress where
+  private state : Std.Mutex LungSpec.HttpExchange.Snapshot
+  deriving Nonempty
 
 /-- Snapshot of an in-flight HTTP call's live progress counters:
     `bytesReceived` (raw HTTP bytes read so far), `connected` (whether TCP/TLS is established),
     `status` (HTTP status code once headers are parsed), and `lastEventMs` (`CLOCK_MONOTONIC` ms of the last progress event). -/
 abbrev HttpProgress.Snapshot := LungSpec.HttpPlan.Snapshot
 
-@[extern "lung_http_progress_new"]
-opaque HttpProgress.new : IO HttpProgress
+def HttpProgress.new : IO HttpProgress := return ⟨← Std.Mutex.new LungSpec.HttpExchange.initial⟩
 
-@[extern "lung_http_progress_read"]
-private opaque httpProgressReadC (progress : @& HttpProgress) : IO (Nat × Bool × Option Nat × Option Nat)
-
-private abbrev Flow := LungSpec.HttpFlow.Flow
-private abbrev OnBytes := Flow → ByteArray → Option (Flow × Nat × Bool)
-@[extern "lung_http_request"]
-private opaque httpRequestC (host port : @& String) (tls : Bool) (bytes : @& ByteArray)
-    (client : Flow) (feed : @& OnBytes) (timeoutMs cancelFd : UInt32)
-    (progress : @& Option HttpProgress) : IO Flow
+private opaque SocketPointed : NonemptyType
+private abbrev Socket := SocketPointed.type
+@[extern "lung_http_open"] private opaque connectC (host port : @& String) (tls : Bool)
+    (timeoutMs cancelFd : UInt32) : IO Socket
+@[extern "lung_http_write"] private opaque writeC (socket : @& Socket) (bytes : @& ByteArray) : IO Unit
+@[extern "lung_http_read"] private opaque readC (socket : @& Socket) (deadline : UInt64) : IO ByteArray
+@[extern "lung_http_close"] private opaque closeC (socket : @& Socket) : IO Unit
 
 private def exchange (m url b h c d : String) (t f : UInt32) (p : Option HttpProgress) :
     IO (Std.Http.Headers × String) := do
-  let some ep := LungSpec.HttpEndpoint.parse url
-    | throw (IO.userError "lung:transport:-1:unsupported or malformed url")
-  let some (bytes, client) := LungSpec.HttpEncode.prepare m b h c d ep.authority ep.target
-    | throw (IO.userError "lung:transport:-1:invalid HTTP request")
-  let feed : OnBytes := fun state chunk => do
-    let (next, progress) ← LungSpec.HttpFlow.advance state chunk
-    return (next, (next.head.map (·.status.toCode.toNat)).getD 0, progress)
-  let reply ← httpRequestC ep.host (toString ep.port) ep.tls bytes {client} feed t f p
-  let some (head, body) := LungSpec.HttpFlow.finish reply
-    | throw (IO.userError "lung:output:-1:malformed or incomplete HTTP response")
-  match LungSpec.HttpDecode.result head body with
-  | .ok text => pure (head.headers, text)
-  | .error msg => throw (IO.userError msg)
+  let publish := fun snapshot => do
+    if let some progress := p then progress.state.atomically (set snapshot)
+  try
+    LungSpec.HttpExchange.run ⟨connectC, writeC, readC, closeC⟩ publish m url b h c d t f
+  finally
+    if let some progress := p then
+      progress.state.atomically (modify fun (n, _, code, time) => (n, false, code, time))
 
 /-- A cancel handle (an eventfd). `Cancel.fire` makes a call using it fail promptly as `interrupted`. -/
 @[extern "lung_cancel_new"] opaque Cancel.new : IO UInt32
@@ -57,7 +45,7 @@ private def exchange (m url b h c d : String) (t f : UInt32) (p : Option HttpPro
 abbrev Cancel.none : UInt32 := LungSpec.HttpPlan.cancelNone
 
 private abbrev hooks : LungSpec.HttpPlan.HttpHooks IO HttpProgress :=
-  LungSpec.HttpPlan.mkHttpHooks httpProgressReadC
+  LungSpec.HttpPlan.mkHttpHooks (fun p => p.state.atomically get)
     (fun m u b h c d t f => Prod.snd <$> exchange m u b h c d t f none)
     (fun m u b h c d t f p => Prod.snd <$> exchange m u b h c d t f (some p))
 
