@@ -10,7 +10,7 @@ open Std.Http Std.Http.Protocol.H1 LungSpec.HttpTransport
 def observe (s : LeanSse.St) (bytes : ByteArray) : LeanSse.St × Bool := Id.run do
   let mut st := s
   let mut progress := false
-  for b in bytes.data do
+  for b in bytes do
     let (next, event) := LeanSse.step st b
     st := next
     progress := progress || event.isSome
