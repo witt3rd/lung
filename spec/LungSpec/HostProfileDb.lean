@@ -1,5 +1,6 @@
 import LeanJson.Compat
 import LungSpec.HostCredentials
+import LungSpec.Money
 import LungSpec.JsonRead
 import LungSpec.QueueCli
 import LungSpec.RegisterView
@@ -1264,7 +1265,7 @@ def HostProfileRow.toRuntimeJson (r : HostProfileRow) : Json :=
     | some t => base ++ [("repo_url", Json.str t), ("repo_url_template", Json.str t)]
   let withFuse := match r.limits.fusePico with
     | none => withTmpl
-    | some f => withTmpl ++ [("fuse_pico", (f : Json)), ("orchestrate_fuse_usd", Json.str (toString (f / 1000000000000)))]
+    | some f => withTmpl ++ [("fuse_pico", (f : Json)), ("orchestrate_fuse_usd", Json.str (Money.toDecimal f))]
   let withSpill := match r.limits.spillBytes with
     | none => withFuse
     | some sb => withFuse ++ [("spill_bytes", (sb : Json))]
