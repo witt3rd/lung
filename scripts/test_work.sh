@@ -43,7 +43,7 @@ case "$q" in
     printf '%s\n' "$*" >> "${ASK_LOG:-/dev/null}"
     printf '%s\n' "$q" >> "${ASK_SQL:-/dev/null}"
     ;;
-  *"from lung.host_profiles"*)
+  *"from lung_worker.profile"*)
     [ -z "${HP_EMPTY:-}" ] || exit 0
     printf '{"host_id":"db-host-01","labels":["linux"],"repos":["lung","proj"],"repo_urls":{"lung":"%s","proj":"%s"},"repo_url_template":null,"credentials":{"proj-login":{"project":"proj","login":{"store":"%s"}}},"limits":{"calls_per_hour":60,"http_ms":90000,"py_ms":600000,"fuse_pico":1500000000000,"claim_reserve_gb":0},"telemetry_sink":null,"judge":null,"updated_at":"2026-11-26T00:00:00Z"}\n' "$HP_TOOL" "$HP_REPO" "$HP_OAUTH"
     ;;

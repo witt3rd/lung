@@ -1,5 +1,7 @@
 # Changelog
 
+**Unreleased worker compatibility:** Database-backed profile reads now require [migration 0069 and explicit login enrollment](pool/README.md#database-profile-cutover-0069-required-before-binary-upgrade). There is no fallback to unrestricted profile reads. Do not roll to unprepared or shared multi-project hosts.
+
 ## Unreleased
 
 - Independent task acceptance now runs inside `lung-orchestrate` before publication. Rejection returns the candidate for repair; an unavailable evaluator stops the run. This replaces the unreleased `lung-work coordinate` prototype.

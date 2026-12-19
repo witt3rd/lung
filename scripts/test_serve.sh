@@ -23,7 +23,7 @@ case "\$q" in
   *lung.claim*) cat "$T/claim.item";;
   *lung.renew*) echo t;;
   *lung.finish*) echo t;;
-  *"from lung.host_profiles"*) [ -z "\$DB_DOWN" ] || exit 2; [ -z "\$DB_EMPTY" ] || exit 0; printf '{"host_id":"db-h1","labels":["lean"],"repos":["lung"],"repo_urls":{},"repo_url_template":null,"credentials":{},"limits":{"calls_per_hour":300,"http_ms":90000,"py_ms":600000,"claim_reserve_gb":0},"telemetry_sink":null,"judge":null,"updated_at":"2026-11-26T00:00:00Z"}\n';;
+  *"from lung_worker.profile"*) [ -z "\$DB_DOWN" ] || exit 2; [ -z "\$DB_EMPTY" ] || exit 0; printf '{"host_id":"db-h1","labels":["lean"],"repos":["lung"],"repo_urls":{},"repo_url_template":null,"credentials":{},"limits":{"calls_per_hour":300,"http_ms":90000,"py_ms":600000,"claim_reserve_gb":0},"telemetry_sink":null,"judge":null,"updated_at":"2026-11-26T00:00:00Z"}\n';;
 esac
 PSQL
 cat > "$T/bin/lung-work" <<WORK

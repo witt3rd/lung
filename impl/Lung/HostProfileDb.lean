@@ -40,6 +40,8 @@ abbrev resolveHostId : IO (Except String String) :=
 
 /-- Load a host profile from Postgres `lung.host_profiles` via `LungSpec.HostProfileDb.ioLoadRuntimeProfileFromDb`. -/
 abbrev loadRuntimeProfileFromDb : IO (Except String LeanJson.Compat.Json) :=
-  LungSpec.HostProfileDb.ioLoadRuntimeProfileFromDb Lung.PoolQueue.connFromEnvOnly ports
+  LungSpec.HostProfileDb.ioLoadRuntimeProfileFromDb Lung.PoolQueue.connFromEnvOnly fun c =>
+    { ports c with queryHosts := fun _ => do
+        pure ((← run c LungSpec.HostProfileDb.runtimeProfileSql []).map LungSpec.QueueCli.rows) }
 
 end Lung.HostProfileDb

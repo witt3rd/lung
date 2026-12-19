@@ -2,6 +2,16 @@
 
 ## Restricted worker permission inventory (K, design only)
 
+### Database profile cutover: 0069 required before binary upgrade
+
+[0069](migrations/0069_worker_profile.json) adds a private binding table and a security-barrier view. It enrolls nobody. New `lung-serve @db` and database-backed `lung-work` query `lung_worker.profile` without selectors. `LUNG_HOST` or the hostname is only an equality check. There is no base-table fallback. Administrative `hosts` commands and file profiles are separate paths, **not** evidence of restricted execution.
+
+1. Apply through 0069 after **0002** profiles and **0005** projects. Keep old workers until a restricted canary succeeds. Enroll a dedicated `h_<host_id>` login using its actual database OID and name, one host, one trusted tenant ID and one active project UUID. Provisioning owns the mapping and must validate the tenant/project relationship. Rebind after role recreation or database restore; never infer identity from names alone.
+2. Require exactly the project slug in `repos`, no URL template, only that project's URL and credential references, and no unrelated settings in the profile. Multi-project hosts need separate projections before upgrade. Grant the login only `USAGE` on `lung_worker` and `SELECT` on `lung_worker.profile` for this operation. Do not grant base tables, provisioning rights or broad reader groups. Audit memberships, ownership, public grants and connection pooling separately. Queue and steward permissions are **not** supplied by this migration.
+3. Test valid and forged host hints, another authenticated login, loss of binding and profile drift using the actual target environment. Prevent credentials from reaching guests. Drain on failure; restore only a previously verified compatible restricted binary and bindings, or stay drained. Never fall back to administrator credentials. Do not drop the projection while callers or bindings depend on it.
+
+### Remaining worker operations
+
 Source baseline `8eeeb0c1`. This is a caller inventory for the first bounded job, **not grants to apply**. [WorkerPrincipal](../spec/LungSpec/WorkerPrincipal.lean) defines a conservative single-scope login contract. It is not yet a database enforcement mechanism. The existing queue derives `lung.host()` from `session_user` by removing `h_`; `HostProfileDb` resolves `LUNG_HOST` or hostname, and file profiles also exist. These can disagree. A name, matching prefix, successful connection or correctly shaped profile is not authorization.
 
 Authenticate a dedicated login per tenant/project/host binding for the pilot. Resolve all current bindings from the database session, never by filtering with a requested host. Reject zero, duplicate, inactive, mismatched or ambiguous bindings before returning a profile. A privileged routine's effective role is not its caller. A pool that collapses callers onto one backend login must establish equivalent authenticated isolation or refuse this mode. Do not infer scope from environment, file, queue body or guest input.

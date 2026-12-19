@@ -113,7 +113,7 @@ values ('$IT1', '$PROJ', '$INIT', 'item-ready-1', 'Ready Item One', 'ready', arr
 SQL
 ran_case
 
-# Restricted bootstrap probe, not a production migration. Isolate the profile
+# Exercise the 0069 projection, not a fixture policy. Isolate the profile
 # boundary before the steward creates work. The worker cannot select a profile
 # by changing its logical name. The second row must exist for the denial to count.
 serve_db() {
@@ -125,16 +125,32 @@ serve_db() {
 rc=0; serve_db worker || rc=$?
 [ "$rc" = 2 ] && ran_case || fail 'unenrolled login read a profile'
 docker exec -i "$ID" psql -X -q -U postgres -d postgres -v ON_ERROR_STOP=1 <<'SQL'
-insert into lung.host_profiles(host_id) values ('other');
-alter table lung.host_profiles enable row level security;
-create policy fixture_worker on lung.host_profiles for select to h_worker
-  using (session_user = 'h_worker' and host_id = 'worker');
-grant select (host_id,labels,repos,repo_urls,repo_url_template,credentials,limits,telemetry_sink,judge,updated_at) on lung.host_profiles to h_worker;
+create role h_other login;
+insert into lung.projects(project_id,slug,name,problem_statement) values ('00000000-0000-7000-8000-000000000002','other','Other','Isolation control');
+insert into lung.host_profiles(host_id,repos) values ('other',array['other']);
+update lung.host_profiles set repos=array['lung'] where host_id='worker';
+grant usage on schema lung_worker to h_worker,h_other;
+grant select on lung_worker.profile to h_worker,h_other;
+SQL
+[ "$("$T/bin/psql-worker" -XAtc 'select count(*) from lung_worker.profile')" = 0 ] && ran_case || fail 'unbound login saw a profile'
+docker exec -i "$ID" psql -X -q -U postgres -d postgres -v ON_ERROR_STOP=1 <<'SQL'
+insert into lung_worker.bindings(login_oid,login_name,host_id,tenant_id,project_id)
+select r.oid,r.rolname,h.host_id,gen_random_uuid(),p.project_id from pg_roles r
+join lung.host_profiles h on r.rolname::text='h_'||h.host_id join lung.projects p on h.repos=array[p.slug];
 SQL
 serve_db worker && ran_case || fail 'restricted profile read failed'
 rc=0; serve_db other || rc=$?
 [ "$rc" = 2 ] && ran_case || fail 'forged host selector succeeded'
-[ "$("$T/bin/psql-worker" -XAtc 'select host_id from lung.host_profiles')" = worker ] && ran_case || fail 'unexpected profile visibility'
+[ "$("$T/bin/psql-worker" -XAtc 'select host_id from lung_worker.profile')" = worker ] && ran_case || fail 'unexpected profile visibility'
+[ "$(docker exec "$ID" psql -U h_other -d postgres -XAtc 'select host_id from lung_worker.profile')" = other ] && ran_case || fail 'second login did not get its own profile'
+for relation in lung.host_profiles lung_worker.bindings; do
+  [ "$("$T/bin/psql-worker" -XAtc "select has_table_privilege('$relation','SELECT') or has_table_privilege('$relation','UPDATE')")" = f ] && ran_case || fail "worker has direct access: $relation"
+done
+# Project drift must withhold the whole profile, not leak unrelated settings.
+docker exec "$ID" psql -U postgres -Xqc "update lung.host_profiles set repos=array['lung','other'] where host_id='worker'"
+rc=0; serve_db worker || rc=$?
+[ "$rc" = 2 ] && ran_case || fail 'mixed profile accepted'
+docker exec "$ID" psql -U postgres -Xqc "update lung.host_profiles set repos=array['lung'] where host_id='worker'"
 
 # 3. Fire lung-steward on a wake -> dispatches the 1 ready item to `pool`
 jq -n '{id:"worker", queue:{host:"localhost", port:5432, db:"postgres"}, labels:["lean"], quantum:600, patience:120, pressureCeil:1000000, memCeil:1000000, diskFloorGB:0, memFloorGB:0, sysCpuCeil:1000000, sysMemCeil:1000000, claim_reserve_gb:0}' > "$T/profile.json"
