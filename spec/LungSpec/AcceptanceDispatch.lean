@@ -65,5 +65,36 @@ theorem ordinary_explicit (rows : Option String) (ready : Bool) :
 example : workerRoute (some "exempt:exempt\nrequired:required") true = .hold := rfl
 example : workerRoute none true = .hold := rfl
 example : workerRoute (some "required:required") false = .hold := rfl
+/-- §2: the supervisor supplies an absolute coordinator executable, not a command
+from a claim, a worktree, or a project hook. This port implements the supervised
+worker ABI. It must authenticate the claim and check the binding again before
+launching a sandbox, and is responsible for the final report. -/
+inductive Launch where
+  | hold
+  | ordinary
+  | coordinator (executable : String)
+  deriving DecidableEq
+
+def launch (rows : Option String) (coordinator : Option String) : Launch :=
+  match workerRoute rows coordinator.isSome with
+  | .hold => .hold
+  | .ordinary => .ordinary
+  | .independent => match coordinator with
+    | some path => if path.toList.head? = some '/' then .coordinator path else .hold
+    | none => .hold
+
+/-- Even a provisioned coordinator never makes a missing binding exempt. -/
+theorem launch_ordinary (rows coordinator : Option String) :
+    launch rows coordinator = .ordinary ↔ rows = some "exempt:exempt" := by
+  rw [← ordinary_explicit rows coordinator.isSome]
+  unfold launch
+  cases workerRoute rows coordinator.isSome <;> simp
+  cases coordinator <;> simp
+  split <;> simp
+
+example : launch (some "required:required") (some "/trusted/runner") = .coordinator "/trusted/runner" := by decide
+example : launch (some "exempt:required") (some "./candidate") = .hold := by decide
+example : launch (some "required:required") none = .hold := rfl
+example : launch none (some "/trusted/runner") = .hold := rfl
 end LungSpec.AcceptanceDispatch
 end
