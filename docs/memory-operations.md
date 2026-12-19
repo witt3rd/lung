@@ -97,6 +97,8 @@ Every `doc_*` request is translated by `MemoryWire.nativeMemoryCall` to `<base>/
 | `POST /docs/list` | `bank`, optional `prefix` | `docs`: `[{bank, path, version, updated_at[, author]}, ...]` | `(bank, path)` pairs must be unique (`Nodup`); empty list is valid. |
 | `POST /docs/history` | `bank`, `source` | `versions`: `[{version, updated_at[, author][, reason]}, ...]` | `version` numbers must be unique (`Nodup`); empty list is valid. |
 
+Document reads preserve optional `document_id`, `head_rev`, `content_hash`, `total_lines`, `line_offset`, `lines_returned` and `truncated` as quoted `revision_metadata`. The hash describes the revision, not necessarily the slice. These are provider assertions. Missing metadata is unknown. A latest read must match a supplied head; explicit historical reads may be older but never newer. An `unavailable` response with reason `scope` remains unavailable regardless of its prose detail.
+
 ### Profile hydration (`static_docs` and `dynamic_docs`)
 - **Configuration:** `static_docs` and `dynamic_docs` in `LUNG_MEMORY_PROFILE` (and `MemoryBanks.Rule`) are optional (`null`/absent = `none`). When present, each must be a JSON array of non-empty document paths (visible ASCII without spaces, quotes, or backslashes).
 - **Off is today:** when both `static_docs` and `dynamic_docs` are absent, `null`, or empty, no `doc_*` hydration runs, no `doc_*` tools are exposed, and the context queue is byte-for-byte identical to legacy behaviour (proved).

@@ -882,7 +882,7 @@ example : docWriteValid (Json.mkObj [("bank", "b1"), ("path", "AGENTS.md")]) = f
 example : docListValid (Json.mkObj [("bank", "b1"), ("prefix", "docs/")]) = true := by decide +kernel
 example : docListValid (Json.mkObj [("bank", "")]) = false := by decide +kernel
 example : docWriteReply (.unavailable ⟨.conflict, "expected 1, got 2"⟩) = (false, "(doc_write conflict: expected 1, got 2)") := by decide +kernel
-example : docReadReply (.found ⟨"b1", "AGENTS.md", 1, "hello", "2026-12-01", "agent"⟩) =
-    (true, renderDocs [⟨"b1", "AGENTS.md", 1, "hello", "2026-12-01", "agent"⟩]) := by decide +kernel
+example : docReadReply (.found ⟨"b1", "AGENTS.md", 1, "hello", "2026-12-01", "agent", {}⟩) =
+    (true, renderDocs [⟨"b1", "AGENTS.md", 1, "hello", "2026-12-01", "agent", {}⟩]) := by decide +kernel
 
 end LungSpec.MemoryTools

@@ -157,6 +157,8 @@ class H(BaseHTTPRequestHandler):
                     doc_obj = {"bank": hit["bank"], "path": hit["path"], "version": hit["version"], "content": hit["content"], "updated_at": hit["updated_at"]}
                     if hit.get("author"): doc_obj["author"] = hit["author"]
                     out = json.dumps({"status": "ok", "doc": doc_obj, "retention": att})
+                elif mem.get("missing_as_scope"):
+                    out = json.dumps({"status": "unavailable", "reason": "scope", "detail": "document not found", "retention": att})
                 else:
                     out = json.dumps({"status": "not_found", "retention": att})
         elif op == "doc_put":

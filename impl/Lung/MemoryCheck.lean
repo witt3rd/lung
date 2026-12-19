@@ -55,7 +55,7 @@ private def serveDoc (f : Fake) (m : Mutant) (dq : DocRequest) : IO String := do
   match dq with
   | .docGet b p ver =>
     if m == .foreign then
-      let d : DocRecord := ⟨"b2", p, 1, "foreign doc secret", "2026-12-01", "agent"⟩
+      let d : DocRecord := ⟨"b2", p, 1, "foreign doc secret", "2026-12-01", "agent", {}⟩
       pure (DocGetReply.toJson ⟨.found d, f.attest, none⟩).compress
     else
       let docs ← f.docStore.get
@@ -72,7 +72,7 @@ private def serveDoc (f : Fake) (m : Mutant) (dq : DocRequest) : IO String := do
         pure (DocPutReply.toJson ⟨.unavailable ⟨.conflict, s!"expected {exp}, got {curV}"⟩, f.attest, none⟩).compress
       else
         let newV := curV + 1
-        let d : DocRecord := ⟨b, p, newV, c, "2026-12-01", au⟩
+        let d : DocRecord := ⟨b, p, newV, c, "2026-12-01", au, {}⟩
         f.docStore.modify (· ++ [d])
         f.docHist.modify fun hs =>
           let prev := (hs.find? (fun e => e.1 == b && e.2.1 == p)).map (·.2.2) |>.getD []
@@ -80,7 +80,7 @@ private def serveDoc (f : Fake) (m : Mutant) (dq : DocRequest) : IO String := do
         pure (DocPutReply.toJson ⟨.written ⟨b, p, newV, "2026-12-01", au⟩, f.attest, none⟩).compress
     | none =>
       let newV := curV + 1
-      let d : DocRecord := ⟨b, p, newV, c, "2026-12-01", au⟩
+      let d : DocRecord := ⟨b, p, newV, c, "2026-12-01", au, {}⟩
       f.docStore.modify (· ++ [d])
       f.docHist.modify fun hs =>
         let prev := (hs.find? (fun e => e.1 == b && e.2.1 == p)).map (·.2.2) |>.getD []

@@ -918,8 +918,8 @@ example :
     dynamicDocsDue (some w) docs .call = none := by decide +kernel
 
 example :
-    let d1 : MemoryWire.DocRecord := ⟨"b1", "AGENTS.md", 1, "rules", "2026-12-01", "agent"⟩
-    let dForeign : MemoryWire.DocRecord := ⟨"other", "AGENTS.md", 1, "rules", "2026-12-01", "agent"⟩
+    let d1 : MemoryWire.DocRecord := ⟨"b1", "AGENTS.md", 1, "rules", "2026-12-01", "agent", {}⟩
+    let dForeign : MemoryWire.DocRecord := ⟨"other", "AGENTS.md", 1, "rules", "2026-12-01", "agent", {}⟩
     settleDocGets true ["b1"] [⟨.found d1, .attested, none⟩, ⟨.notFound, .attested, none⟩] = .ok [d1] ∧
     settleDocGets true ["b1"] [⟨.found d1, .unattested, none⟩] = .error .retention ∧
     settleDocGets true ["b1"] [⟨.found dForeign, .attested, none⟩] = .error .scope := by decide +kernel

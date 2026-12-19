@@ -362,6 +362,17 @@ wenv run-mismatch "$(dprofile "$port")" LUNG_JOURNAL="$T/mismatch" timeout 60 .l
 [ "$(count '^memory doc_get b1$')" = 2 ] && [ "$(recs "$T/mismatch" memory.doc_unavailable)" = 1 ] && ran_case || fail 'wrong path accepted during hydration'
 grep -Fq '(doc_read unavailable: malformed)' "$T/bo/2.json" && ! grep -Fq STALE_FIXTURE "$T/bo/1.json" "$T/bo/2.json" && ran_case || fail 'wrong revision reached model'
 
+# Same revision is invalid for latest hydration but valid for an explicit historical read.
+docmock '{"replies":[{"tool_calls":[{"name":"doc_read","arguments":{"bank":"b1","path":"AGENTS.md","version":1,"offset":2,"limit":1}}]},{"tool_calls":[{"name":"finish","arguments":{"outcome":"done"}}]}],"memory":{"token":"mt","records":[],"substitute_doc":{"bank":"b1","path":"AGENTS.md","version":1,"head_rev":2,"document_id":"doc-17","content_hash":"revision-digest","total_lines":3,"line_offset":2,"lines_returned":1,"truncated":true,"content":"HISTORICAL_SLICE","updated_at":"2026-12-01"}}}'
+wenv run-history "$(dprofile "$port")" LUNG_JOURNAL="$T/history-doc" timeout 60 .lake/build/bin/lung-agent "Read revision 1." > "$T/out1" 2>&1 || fail 'historical read failed'
+[ "$(recs "$T/history-doc" memory.doc_unavailable)" = 1 ] && ! grep -Fq HISTORICAL_SLICE "$T/bo/1.json" && ran_case || fail 'historical revision accepted as latest'
+python3 - "$T/bo/2.json" <<'PY' && ran_case || fail 'historical slice lost its provenance'
+import json, sys
+text, = [m['content'] for m in json.load(open(sys.argv[1]))['messages'] if m['role']=='tool' and 'HISTORICAL_SLICE' in m['content']]
+meta, _ = json.JSONDecoder().raw_decode(text.split(' revision_metadata=', 1)[1])
+assert meta == dict(document_id='doc-17', head_rev=2, content_hash='revision-digest', total_lines=3, line_offset=2, lines_returned=1, truncated=True), meta
+PY
+
 # Z5: static_docs/dynamic_docs hydration ordering, orientation-skip (effectiveNoOrient), and --continue round
 mkdir -p "$T/docwork"
 printf 'DISK_ORIENT_SECRET\n' > "$T/docwork/AGENTS.md"
@@ -399,9 +410,10 @@ PY
 
 # Z6: keep the same journal, but refresh against changed provider snapshots.
 # Neither absence nor an outage is proof of retraction. Preserve the old prefix.
-for snapshot in missing outage; do
+for snapshot in missing scope outage; do
   case $snapshot in
     missing) state='"docs":[{"bank":"b1","path":"OTHER.md","content":"CURRENT_OTHER","version":1,"updated_at":"today"}]';;
+    scope) state='"missing_as_scope":true';;
     outage) state='"mode":"garbage"';;
   esac
   docmock '{"replies":[{"tool_calls":[{"name":"finish","arguments":{"outcome":"done"}}]}],"memory":{"token":"mt",'"$state"'}}'
@@ -411,7 +423,8 @@ import json, sys
 users = [m['content'] for m in json.load(open(sys.argv[1]))['messages'] if m['role'] == 'user']
 missing = sys.argv[2] == 'missing'
 status = 'not found' if missing else 'unavailable'
-idx = next(i for i,c in enumerate(users) if 'Dynamic document refresh: ' + status in c)
+idx = max(i for i,c in enumerate(users) if 'Dynamic document refresh: ' + status in c)
+assert not any(c.startswith('Check ') for c in users[idx:-1])
 assert any('STATUS_V2' in c for c in users[:idx])
 assert 'STATUS.md' in users[idx] and 'historical, not current evidence' in users[idx]
 assert ('CURRENT_OTHER' in users[idx]) == missing
