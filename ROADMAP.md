@@ -2,6 +2,8 @@
 
 **Goal:** An operator can delegate an outcome, verify what happened, and recover from interruption without losing evidence or repeating consequential work. The same core should serve independent applications without a private deployment stack.
 
+**First delivery milestone: one complete bounded job under a dedicated restricted database login (K).** A reproducible signed deployment (L) is also required before downstream adoption.
+
 **Two parallel efforts are in flight:** independent acceptance (A) and composable agent teams (J). Check current `main` and active assignments before taking either on. The signed `v0.2.0` release (`ae112f40`) does not enforce independent acceptance. Passed, published and verified in production are separate outcomes.
 
 This is the canonical product direction and definition of done. [Postgres](docs/decisions/0080-state-lives-in-the-database.md) owns live goals, initiatives, assignments, evidence and decisions. The letters below are navigation aids, not queue IDs. Check live state before dispatching. A completed initiative does not establish a deployed outcome. Do not commit plan waves here.
@@ -9,6 +11,24 @@ This is the canonical product direction and definition of done. [Postgres](docs/
 ## First constraint on every track: VBM by construction
 
 Use Lean Core/Std, then shared VBM components, then product-specific Lean. Specify and prove consequential decisions; compile those definitions to native code via generated C. Generate bindings where possible. Handwrite only necessary foreign effects. A native executable, a matching Lean model or a smaller C file alone does not establish this. [Track G: source audit and retirement order](#g-handwritten-c-and-python) applies to every new feature, including A and J.
+
+## Upstream factory and SaaS framework
+
+Lung owns generic runtime machinery, authorization mechanisms, verified application infrastructure and delivery assurance. Consumers own domain meaning, business policy, application adapters and deployment configuration. Use invented fixtures and portable ports. Follow the [worker and framework acceptance contract](docs/roadmap-to-vbm.md#worker-and-framework-acceptance-contract). Land unwired Lean specifications and proofs first, then switch the caller and delete the old implementation together. No feature flags.
+
+| Priority | Initiative | Evidence required to close |
+|---|---|---|
+| P0 K | Secure Worker Runtime | Run the actual signed worker binaries with a dedicated non-admin database login. Derive profile scope from authenticated identity, not a supplied worker name. Prove intended scope and observe both allowed work and denied unrelated access. Exercise the complete job below. |
+| P0 L | Portable Cloud Runtime | Two clean builds from pinned public inputs reproduce the signed image digest. Provider-specific adapters deploy, upgrade, drain and roll back via the same contract. Repeat K on each target. No private image ancestry, temporary patches or elevated fallback. Blocks F and downstream adoption. |
+| P1 M | Verified Identity & Consent | Bind identity to scope, account generation and validity interval. Race competing approvals at commit; at most one exclusive mapping survives. Reject stale confirmations after account replacement or evidence change. Applications decide what consent means. |
+| P1 N | Evidence & Correspondence | For each consequential decision, state what the representation must distinguish and challenge it with opposite outcomes. Bind immutable evidence to its source, scope, revision and freshness. Trace premise changes to dependent judgments and review before reuse. Applies to A, B and D. |
+| P1 O | Verified Delivery & Acceptance | Extend A and I beyond publication. Independently demonstrate implementation, deployment, observed recipient behavior and business acceptance. A deployed but incorrectly joined result must remain unaccepted even if counts match. Downstream authority owns the business verdict. |
+
+**K starts with a permission inventory, not a grant script.** Trace profile lookup, queue, capacity, route, allowance, planning, reporting and recovery from the compiled entry points. For each operation name the caller, authenticated and effective database roles, minimum object/routine grants, permitted rows and a negative control. Include inherited and privileged-routine access. Reuse [capacity](spec/LungSpec/Capacity.lean), [worker checks](scripts/test_work.sh), [allowance checks](scripts/test_steward_allowance.sh) and [cloud checks](scripts/test_cloud_worker.sh); none alone establishes readiness.
+
+**K canary:** Under the same restricted identity, plan and run a bounded job, claim and renew its lease, resolve allowance and model route, execute, report, and match the terminal result to an independent recipient observation. Race claims, drain while work completes, recover expired leases through exhaustion and reject stale completion. Pair valid access with denial of forged or ambiguous profiles, identity administration and cross-application or cross-customer reads and writes. No routine worker receives administrator credentials. Health checks, an empty queue and queue-only tests cannot close K.
+
+**Downstream handoff: not ready.** No qualifying release pin, image digest or ordered migration set has been established for K/L. Return the signed tag and commit, binary checksums, signed image digest and provenance, migration IDs and prerequisites, compatibility matrix, scoped canary results, remaining assumptions and rollback rehearsal together. Expand bindings and grants first, verify the previous restricted release against the expanded schema, then deploy and run canaries. On failure drain and reconcile leases and effects. Restore the previous compatible signed image and restricted bindings, repeat canaries, then reopen admissions. Without a compatible restricted release stay drained. Contract only after rollback dependencies retire.
 
 ## Now: trustworthy execution
 

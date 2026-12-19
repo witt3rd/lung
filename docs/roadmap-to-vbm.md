@@ -93,6 +93,32 @@ The order is chosen so the instrument comes first, and so each step makes the ne
 
 Estimates: **the pipeline (steps 1–4) is three to four weeks of work from here; full compliance including the agent (step 6) is several weeks beyond.** These are estimates, not promises; the first thing step 1 does is replace guesses with numbers.
 
+### Worker and framework acceptance contract
+
+This section is current supporting material for the [canonical roadmap](../ROADMAP.md#upstream-factory-and-saas-framework). It does not inherit the historical estimates above. It specifies required evidence, not a release or deployment.
+
+Lung owns runtime, authorization mechanisms and delivery assurance. Applications supply domain meanings, policy, application adapters and deployment configuration. For each slice check core/Std and the family registry first; start with `vbm-work`, `vbm-dispatcher`, `vbm-orchestrator`, `vbm-llm` and `vbm-journal` for work, scheduling, routing and records. Land unwired Lean contracts, invariants and reachable witnesses first, then wire the port and remove the old path together, without flags. Check each implementation at the process boundary.
+
+**P0 Secure Worker Runtime — first milestone: one bounded job.** Specify an authenticated database login → authorized scope → host profile relation. A logical worker name is not authentication. Require a dedicated non-admin login, no inherited elevation, no identity administration and no unrelated application or customer data. Derive profile scope from the authenticated session even through privileged routines; reject missing or ambiguous bindings. Keep provisioning credentials outside workers. Inventory every operation of the complete job before granting narrowly scoped access.
+
+Run the actual signed binaries against isolated fixtures with that login. Record the effective principal, release digest, job and lease identifiers, typed outcomes and independently observed effects:
+
+- Submit one job under a spend breaker, resolve profile, allowance and model route, exercise steward planning, claim, renew, execute, report and verify the expected terminal result and recipient effect. Neither HTTP health, an empty queue nor queue-only probes count.
+- Race claims at capacity, drain without new admissions, finish existing work, expire a lease and demonstrate recovery through retry exhaustion. Reject stale completion and reconcile uncertain effects before retry.
+- Attempt cross-scope reads and writes, forged profile selection and identity changes; require denial or scoped invisibility and independently verify unchanged state. Pair each denial with a positive control so an outage cannot pass.
+
+**P0 Portable Cloud Runtime — required for adoption.** Build twice from signed source and pinned public inputs, compare image digests and verify signature and provenance before deployment. No private ancestor or temporary patch. Provider adapters implement the same deploy, drain, upgrade, observe and rollback contract. Repeat the worker canaries on each target.
+
+Publish signed tag, commit, binary and image digests, ordered migration IDs and prerequisites, old/new binary–schema compatibility results, canary records and residual trust assumptions together. Expand scope bindings and grants before rollout; verify the prior restricted binary on the expanded schema before contracting. On failure drain, reconcile leases and effects, restore the last compatible signed restricted image and bindings and rerun canaries. If none exists stay drained; never restore administrator access. Defer destructive contraction until rollback dependencies retire.
+
+**P1 Verified Identity & Consent.** Bind scoped mappings and confirmations to account generation, evidence version and validity interval. Enforce exclusivity atomically at commit; race otherwise valid overlapping approvals and reject stale generations.
+
+**P1 Evidence & Correspondence.** Apply [Correspondence](https://github.com/witt3rd/correspondence/blob/5bb45019868d681e9eb9f4d8e328d906aa2fcf73/DISCIPLINE.md): trace each actionable conclusion to immutable source versions, provenance, qualifications and freshness. Ask what omitted distinction could change this decision. Require renewed review on material premise changes; a proof of the encoded rule does not validate its translation.
+
+**P1 Verified Delivery & Acceptance.** Record implementation, deployment, observed behavior and business acceptance as distinct claims with independent evidence and explicit unknowns. Link the original requirement to the theorem, deployed digest, recipient observation and authorized downstream acceptance; no earlier stage implies a later one.
+
+**Assumptions to challenge:** database authentication and effective grants match the intended scope, deployment adapters preserve the identity boundary, signing and provenance bind the executed artifact, and downstream authorities faithfully express the business requirement. Name the independent observations for each, shared failure modes and any unresolved assumptions. Do not retain credentials or customer data as evidence.
+
 ## 7. Rules from here
 
 - No Lean module lands unclassified: a new binary appears on the scoreboard in the landing that creates it, at a floor equal to its first measurement.
