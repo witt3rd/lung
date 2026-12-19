@@ -4,7 +4,7 @@ public import Std.Http.Protocol.H1
 /-! Outbound byte boundary for Lung. The transport owns TCP/TLS, the caller owns
 cancellation. Only clean EOF reaches the H1 decoder as end-of-input. In particular,
 a cancelled close-delimited response must not become a successful shorter answer.
-This contract is not wired to the production substrate yet. -/
+IO failures throw; only a successful empty read indicates EOF. -/
 namespace LungSpec.HttpTransport
 open Std.Http.Protocol.H1
 @[expose] public section
@@ -21,19 +21,11 @@ inductive Input where
 A successful write transfers the entire buffer. Reads use the caller's absolute
 monotonic deadline; the transport must not reset it on SSE keepalives. Release
 is nonthrowing and must not close the caller's cancellation descriptor. -/
-structure Port (m : Type → Type) (Handle : Type) where
-  acquire : String → UInt16 → Bool → UInt32 → Nat → m (Except Failure Handle)
-  write : Handle → ByteArray → Nat → m (Except Failure Unit)
-  read : Handle → Nat → m (Except Failure Input)
-  release : Handle → m Unit
-
-/-- Scope the connection; release on normal return, typed failure or exception. -/
-def withConnection {m : Type → Type} [Monad m] [MonadFinally m] {Handle α : Type}
-    (port : Port m Handle) (host : String) (tcpPort : UInt16) (tls : Bool)
-    (cancel : UInt32) (deadline : Nat) (use : Handle → m (Except Failure α)) : m (Except Failure α) := do
-  match ← port.acquire host tcpPort tls cancel deadline with
-  | .error err => return .error err
-  | .ok h => try use h finally port.release h
+structure Port (H : Type) where
+  acquire : String → String → Bool → UInt32 → UInt32 → IO H
+  write : H → ByteArray → IO Unit
+  read : H → UInt64 → IO ByteArray
+  release : H → IO Unit
 
 abbrev Client := Machine .sending
 
