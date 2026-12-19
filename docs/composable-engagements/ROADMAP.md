@@ -62,7 +62,9 @@ Start with **L01 and the read-only L13 scenario**. For each gap, identify the sm
 
 ## First acceptance scenario: Prospecta P01
 
-**First observation:** [L01 field test at `660a9a78`](first-contact.md) reached the chat boundary, not a specialist. Native chat did not expose the inbox pair in the tested configuration; steward research submission required a file. Next demonstrate one authorized, report-only round trip before fan-out. L13 remains open.
+**First observation:** [L01 field test at `660a9a78`](first-contact.md) reached the chat boundary, not a specialist. Native chat did not expose the inbox pair in the tested configuration; steward research submission required a file. L13 remains open.
+
+**First process control:** [reviewer boundary cases H–I](../../scripts/test_review.sh) exercise an evidence-only reviewer without the built-in Python port. An offline parent calls a second `lung-agent` via a test-only stdio adapter, reads `report_findings` from the child's journal and sees the same finding after a normal `chat --continue` without a second invocation. The model replies are scripted. This does not establish judgment quality, independent authority checks, queue delivery, concurrent turns or recovery from an interrupted submission. `LUNG_NO_PYTHON=1` removes one built-in tool, not every capability of a profile. Next bind report-only work to an authorized sender, revision and reply destination through the real inbox and test lost acknowledgments before fan-out. Do not relax the commit requirement for code.
 
 Use the [Prospecta roadmap at `13d0471`](https://github.com/witt3rd/prospecta/blob/13d0471c9f251234ff1ef81a4fbbd2458db31699/docs/roadmap.md) as a reproducible input, not a second backlog. This scenario tests delegation, not the completion of P01. Use isolated fixtures, read-only repository access and authorized resources. No production credentials, live memories, service changes, code writes, landing or deployment. Workflow state belongs in the isolated Lung test environment.
 

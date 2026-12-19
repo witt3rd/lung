@@ -617,7 +617,7 @@ structure SetupKitEffects (m : Type → Type) (Sandbox StopRef SetupOut : Type) 
   newSandbox    : PyConfigPrep → m Sandbox
   newStop       : m StopRef
   orientation   : Option String → Bool → Bool → Bool → m String
-  buildSetup    : Sandbox → StopRef → String → Bool → SetupOut
+  buildSetup    : Sandbox → StopRef → String → Bool → Bool → SetupOut
 
 /-- Monadic orchestration of `Lung.Roles.setupKit`: resolves `RoleSetup.Plan`, refuses invalid roles,
 discovers skills/agents, builds `PyConfigPrep`, starts the sandbox and stop ref, and assembles `SetupOut`. -/
@@ -647,7 +647,7 @@ def setupKitM {m : Type → Type} [Monad m] {Sandbox StopRef SetupOut : Type}
       let replyEndsEnv ← fx.getEnv "LUNG_REPLY_ENDS_ROUND"
       let pyOn := pythonEnabled && (noPyEnv != some "1")
       let replyOn := replyEnds || (replyEndsEnv == some "1")
-      pure (fx.buildSetup sb stop (kitSysText reviewer orient pyOn replyOn) reviewer)
+      pure (fx.buildSetup sb stop (kitSysText reviewer orient pyOn replyOn) reviewer pyOn)
 
 theorem setupKitM_refusal {Sandbox StopRef SetupOut : Type}
     (fx : SetupKitEffects (Except String) Sandbox StopRef SetupOut)
@@ -690,7 +690,7 @@ example :
       { getEnv := fun _ => .ok none, currentDir := .ok ".", throwErr := fun why => .error why,
         foundSkills := fun _ _ => .ok #[], agentsFiles := fun _ => .ok #[],
         newSandbox := fun _ => .ok (), newStop := .ok (), orientation := fun _ _ _ _ => .ok "",
-        buildSetup := fun _ _ _ _ => () }
+        buildSetup := fun _ _ _ _ _ => () }
     setupKitM fx (some { refusal := some "bad role" }) 1000 false false false = .error "bad role" := by
   decide
 
@@ -708,6 +708,21 @@ structure SetupKitHooks (m : Type → Type) (Sandbox StopRef ToolPort SetupOut :
   pythonPort  : Sandbox → StopRef → ToolPort
   mkSetup     : Array ToolPort → String → Sandbox → StopRef → Bool → SetupOut
 
+/-- `docs/composable-engagements/first-contact.md`, “still advertised `python`”:
+    the same decision that omits the Python preamble must omit its executable port.
+    This concerns the built-in port only, not authority of independently attached tools. -/
+def pythonKit {Port : Type} (enabled : Bool) (mk : Unit → Port) : Array Port :=
+  if enabled then #[mk ()] else #[]
+
+theorem pythonKit_disabled {Port : Type} (mk : Unit → Port) :
+    pythonKit false mk = #[] := rfl
+
+theorem pythonKit_enabled {Port : Type} (mk : Unit → Port) :
+    pythonKit true mk = #[mk ()] := rfl
+
+example : pythonKit true (fun _ => "python") = #["python"] ∧
+    pythonKit false (fun _ => "python") = #[] := ⟨rfl, rfl⟩
+
 /-- Build `SetupKitEffects` from `SetupKitHooks` and run `setupKitM`. -/
 def setupKitFromHooksM {m : Type → Type} [Monad m] {Sandbox StopRef ToolPort SetupOut : Type}
     (h : SetupKitHooks m Sandbox StopRef ToolPort SetupOut)
@@ -722,8 +737,8 @@ def setupKitFromHooksM {m : Type → Type} [Monad m] {Sandbox StopRef ToolPort S
       newSandbox := h.newSandbox
       newStop := h.newStop
       orientation := h.orientation
-      buildSetup := fun sb stop sysText reviewer =>
-        h.mkSetup #[h.pythonPort sb stop] sysText sb stop reviewer }
+      buildSetup := fun sb stop sysText reviewer pyOn =>
+        h.mkSetup (pythonKit pyOn (fun _ => h.pythonPort sb stop)) sysText sb stop reviewer }
   setupKitM fx planOpt pyMs noOrient noSkills reviewerFlag pythonEnabled replyEnds
 
 theorem setupKitFromHooksM_eq {m : Type → Type} [Monad m] {Sandbox StopRef ToolPort SetupOut : Type}
@@ -735,8 +750,8 @@ theorem setupKitFromHooksM_eq {m : Type → Type} [Monad m] {Sandbox StopRef Too
         { getEnv := h.getEnv, currentDir := h.currentDir, throwErr := h.throwErr,
           foundSkills := h.foundSkills, agentsFiles := h.agentsFiles, newSandbox := h.newSandbox,
           newStop := h.newStop, orientation := h.orientation,
-          buildSetup := fun sb stop sysText reviewer =>
-            h.mkSetup #[h.pythonPort sb stop] sysText sb stop reviewer }
+          buildSetup := fun sb stop sysText reviewer pyOn =>
+            h.mkSetup (pythonKit pyOn (fun _ => h.pythonPort sb stop)) sysText sb stop reviewer }
         planOpt pyMs noOrient noSkills reviewerFlag := rfl
 
 example :
