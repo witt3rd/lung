@@ -152,18 +152,61 @@ rc=0; serve_db worker || rc=$?
 [ "$rc" = 2 ] && ran_case || fail 'mixed profile accepted'
 docker exec "$ID" psql -U postgres -Xqc "update lung.host_profiles set repos=array['lung'] where host_id='worker'"
 
-# 3. Fire lung-steward on a wake -> dispatches the 1 ready item to `pool`
+# 3. Run the compiled steward under a separate login, not the bootstrap user.
+# Fixture only: queue routines still operate on a single shared queue. These
+# grants are not a deployment recipe for a multi-project installation.
+docker exec -i "$ID" psql -X -q -U postgres -d postgres -v ON_ERROR_STOP=1 <<'SQL'
+create role fixture_steward login;
+grant usage on schema lung to fixture_steward;
+grant execute on function lung.deliverables_valid(jsonb), lung.schema_version(), lung.send(text,text,jsonb,int),
+  lung.snapshot(text), lung.outcomes(text), lung.capacity_projection(uuid,text,text[]) to fixture_steward;
+insert into lung.goals (goal_id,project_id,slug,title,metric,target,priority)
+values ('00000000-0000-7000-8000-000000000102','00000000-0000-7000-8000-000000000002','other-goal','Outside','other',1,1);
+insert into lung.items(item_id,project_id,slug,title,status)
+values ('00000000-0000-7000-8000-000000000302','00000000-0000-7000-8000-000000000002','outside','Outside','ready');
+do $$ declare rel text; begin
+  foreach rel in array array['goals','initiatives','items','item_deps','asks','steward_cursors',
+      'steward_shadow_proposals','steward_reports','project_providers','project_provider_history'] loop
+    execute format('alter table lung.%I enable row level security',rel);
+    execute format('create policy fixture_scope on lung.%I to fixture_steward using (project_id = %L::uuid)',rel,'00000000-0000-7000-8000-000000000001');
+  end loop;
+end $$;
+grant select on lung.goals, lung.initiatives, lung.items, lung.item_deps, lung.asks,
+  lung.steward_cursors, lung.steward_shadow_proposals, lung.steward_reports to fixture_steward;
+grant select (project_id,adapter,priority) on lung.project_providers to fixture_steward;
+grant select (project_id,payload,recorded_at,version) on lung.project_provider_history to fixture_steward;
+-- Current budget and capacity SQL references the legacy host fallback even
+-- when project budget and capacity_projection exist. No host rows are visible.
+alter table lung.host_profiles enable row level security;
+grant select (limits) on lung.host_profiles to fixture_steward;
+grant update (status,updated_at,version) on lung.items to fixture_steward;
+grant update (updated_at) on lung.initiatives to fixture_steward;
+grant insert on lung.asks, lung.steward_reports to fixture_steward;
+grant insert, update (last_seen_outcome_at,last_seen_outcome_msg_id,last_reported_at,last_reported_status,updated_at) on lung.steward_cursors to fixture_steward;
+SQL
+cat > "$T/bin/psql-steward" <<PSQL
+#!/bin/sh
+exec docker exec -i "$ID" psql -U fixture_steward -d postgres "\$@"
+PSQL
+chmod +x "$T/bin/psql-steward"
+[ "$("$T/bin/psql-steward" -XAtc "select session_user=current_user and not (rolsuper or rolcreaterole or rolbypassrls) from pg_roles where rolname=session_user and rolname='fixture_steward'")" = t ] && ran_case || fail 'wrong steward login'
+[ "$("$T/bin/psql-steward" -XAtc 'select slug from lung.goals')" = g-boot ] && ran_case || fail 'steward scope wrong'
+[ "$("$T/bin/psql-steward" -XAtc 'select count(limits) from lung.host_profiles')" = 0 ] && ran_case || fail 'steward saw host limits'
 jq -n '{id:"worker", queue:{host:"localhost", port:5432, db:"postgres"}, labels:["lean"], quantum:600, patience:120, pressureCeil:1000000, memCeil:1000000, diskFloorGB:0, memFloorGB:0, sysCpuCeil:1000000, sysMemCeil:1000000, claim_reserve_gb:0}' > "$T/profile.json"
 cat > "$T/wake.json" <<EOF
 {"kind":"timer_wake","steward":"steward:lung","project_id":"$PROJ","period":60,"slot":1,"deliberate_quiet":true}
 EOF
 
-rc=0; env -i PATH="$T/bin:$PATH" HOME="$T" LUNG_HOME="$T/home" LUNG_HOST_PROFILE="$T/profile.json" LUNG_POOL_PSQL="$T/bin/psql-admin" "$S" --wake-file "$T/wake.json" > "$T/out" 2> "$T/err" || rc=$?
+rc=0; env -i PATH="$T/bin:$PATH" HOME="$T" LUNG_HOME="$T/home" LUNG_HOST_PROFILE="$T/profile.json" LUNG_POOL_PSQL="$T/bin/psql-steward" "$S" --wake-file "$T/wake.json" > "$T/out" 2> "$T/err" || rc=$?
 [ "$rc" = 0 ] && jq -e '.mode == "live" and .dispatched == 1' "$T/out" >/dev/null && ran_case || fail "lung-steward failed to dispatch ready item (rc=$rc, out=$(cat "$T/out"))"
 
 st1=$(docker exec "$ID" psql -U postgres -d postgres -qtAc "select status from lung.items where item_id = '$IT1';")
 [ "$st1" = "queued" ] && ran_case || fail "expected item status 'queued', got '$st1'"
 
+[ "$(docker exec "$ID" psql -U postgres -d postgres -XAtc "select count(*) from lung.steward_reports where project_id='$PROJ'")" = 1 ] && ran_case || fail 'missing durable steward report'
+[ "$(docker exec "$ID" psql -U postgres -d postgres -XAtc "select count(*) from lung.steward_cursors where project_id='$PROJ'")" = 1 ] && ran_case || fail 'missing steward cursor'
+"$T/bin/psql-steward" -Xq -v ON_ERROR_STOP=1 -c "update lung.items set status='queued' where slug='outside'"
+[ "$(docker exec "$ID" psql -U postgres -d postgres -XAtc "select status from lung.items where slug='outside'")" = ready ] && ran_case || fail 'steward changed another project'
 # 4. Fire lung-dispatch tick as h_worker -> claims the item cleanly
 rc=0; env -i PATH="$T/bin:$PATH" HOME="$T" LUNG_HOME="$T/home" LUNG_HOST_PROFILE="$T/profile.json" LUNG_POOL_PSQL="$T/bin/psql-worker" "$D" tick "$T/profile.json" pool 120 > "$T/claim.out" 2> "$T/err" || rc=$?
 [ "$rc" = 0 ] && jq -e '.claimed == "item-ready-1" and .host == "worker" and .gen == 1 and .body.item_id == "'"$IT1"'" and .body.project == "lung"' "$T/claim.out" >/dev/null && ran_case || fail "lung-dispatch failed to claim item cleanly (rc=$rc, out=$(cat "$T/claim.out"))"
@@ -172,4 +215,16 @@ rc=0; env -i PATH="$T/bin:$PATH" HOME="$T" LUNG_HOME="$T/home" LUNG_HOST_PROFILE
 vis=$(env -i PATH="$T/bin:$PATH" HOME="$T" LUNG_HOME="$T/home" LUNG_HOST_PROFILE="$T/profile.json" LUNG_POOL_PSQL="$T/bin/psql-worker" "$Q" snapshot pool | jq -r 'select(.body.id == "item-ready-1") | (.host + "/" + (.visible|tostring))')
 [ "$vis" = "worker/false" ] && ran_case || fail "expected worker/false in snapshot, got '$vis'"
 
+# Exercise queue mechanics, not business success. No execution took place.
+worker_queue() {
+  env -i PATH="$T/bin:$PATH" HOME="$T" LUNG_HOME="$T/home" LUNG_HOST_PROFILE="$T/profile.json" LUNG_POOL_PSQL="$T/bin/psql-worker" "$Q" "$@"
+}
+msg=$(jq -er '.msg' "$T/claim.out")
+worker_queue renew pool "$msg" 1 120 >/dev/null && ran_case || fail 'lease renewal refused'
+rc=0; worker_queue finish pool "$msg" 2 '{"outcome":"done"}' >/dev/null || rc=$?
+[ "$rc" = 10 ] && ran_case || fail 'wrong generation not refused'
+for attempt in first retry; do
+  worker_queue finish pool "$msg" 1 '{"outcome":"blocked","kind":"runFailed"}' >/dev/null && ran_case || fail "finish $attempt failed"
+done
+worker_queue outcomes pool | jq -se '[.[] | select(.id=="item-ready-1")] | length==1 and .[0].host=="worker" and .[0].body.outcome=="blocked"' >/dev/null && ran_case || fail 'expected one matching blocked outcome'
 ran_done test_cleanroom_db_bootstrap

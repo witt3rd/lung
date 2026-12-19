@@ -2,6 +2,8 @@
 
 ## Restricted worker permission inventory (K, design only)
 
+**Canary progress, not deployment authorization:** The [cleanroom exercise](../scripts/test_cleanroom_db_bootstrap.sh) now runs the steward under a distinct non-admin login. Project row policies permit an existing ready item to dispatch and a report and cursor to persist, while a second project's goal is invisible and its item remains unchanged. The initiative update also needs `EXECUTE` on `lung.deliverables_valid(jsonb)` (CHECK constraint); the wake writes an ask. The worker renews, rejects a wrong generation and records one **blocked** outcome across two finish requests. This does not execute a model or create a plan. The fixture grants are not a production role: queue functions still require cross-project isolation, budget and capacity queries still reference host limits, and the worker launches from a file profile for this claim. Do not deploy these test grants.
+
 ### Database profile cutover: 0069 required before binary upgrade
 
 [0069](migrations/0069_worker_profile.json) adds a private binding table and a security-barrier view. It enrolls nobody. New `lung-serve @db` and database-backed `lung-work` query `lung_worker.profile` without selectors. `LUNG_HOST` or the hostname is only an equality check. There is no base-table fallback. Administrative `hosts` commands and file profiles are separate paths, **not** evidence of restricted execution.
