@@ -1764,6 +1764,27 @@ def settleDocGet (zdr : Bool) (banks : List String) (rep : DocGetReply) : DocGet
   | .unavailable r => .unavailable r
   | o => if rep.retention.admits zdr then checkDocGetScope banks o else .unavailable .retention
 
+/-- Membership in the attached bank set does not bind a reply to this read.
+    A latest read checks identity, not freshness (which the provider must establish). -/
+def DocGetReply.forRequest (rep : DocGetReply) (req : DocRequest) : DocGetReply :=
+  match rep.outcome, req with
+  | .found d, .docGet bank path rev =>
+    if d.bank ≠ bank ∨ d.path ≠ path then { rep with outcome := .unavailable .scope }
+    else if rev.isSome && rev != some d.version then { rep with outcome := .unavailable .malformed }
+    else rep
+  | .found _, _ => { rep with outcome := .unavailable .malformed }
+  | _, _ => rep
+
+theorem bound_doc_exact (rep : DocGetReply) (bank path : String) (rev : Option Nat) (d : DocRecord)
+    (h : (rep.forRequest (.docGet bank path rev)).outcome = .found d) :
+    rep.outcome = .found d ∧ d.bank = bank ∧ d.path = path ∧ (rev = none ∨ rev = some d.version) := by
+  cases rep with
+  | mk outcome retention cost =>
+    cases outcome <;> cases rev <;> simp [DocGetReply.forRequest] at h ⊢ <;> grind
+
+private def boundWitness : DocRecord := ⟨"b", "status", 2, "current", "today", ""⟩
+example : (DocGetReply.forRequest ⟨.found boundWitness, .attested, none⟩ (.docGet "b" "status" (some 2))).outcome = .found boundWitness := by decide +kernel
+
 def decodeDocGetOutcome (j : Json) : DocGetOutcome :=
   match str j "status" with
   | none => .unavailable .malformed
