@@ -12,6 +12,20 @@ This is the canonical product direction and definition of done. [Postgres](docs/
 
 Use Lean Core/Std, then shared VBM components, then product-specific Lean. Specify and prove consequential decisions; compile those definitions to native code via generated C. Generate bindings where possible. Handwrite only necessary foreign effects. A native executable, a matching Lean model or a smaller C file alone does not establish this. [Track G: source audit and retirement order](#g-handwritten-c-and-python) applies to every new feature, including A and J.
 
+## Engineering sequence: build once, verify at each use
+
+Start with K's restricted job. A and J continue in parallel; coordinate at the boundaries below rather than building alternative worker, queue or publication paths. The sequence describes dependencies, not a requirement to finish every initiative in a row before starting another.
+
+| Order | Shared capability and first proof of use | Reuse and independent acceptance |
+|---|---|---|
+| 1 | **Identity and scope (K, M).** Trace database login → authorized scope → worker profile. Pair a permitted job with a denied cross-scope request. | A separately authenticates the assessor and publisher. J binds submitter and recipient. P.D1 binds viewer and surface. Neither a worker login nor a conversation proves consent. |
+| 2 | **Admission and accounting (K, J, E).** Race claims against shared capacity, drain a worker, recover a lease and reconcile spend on K's job. | C uses the same admission path for plan waves; P.D3 uses it for scheduled work. Test fairness across Captains, idle skips and locality separately. No new scheduler per channel. |
+| 3 | **Receipts and recovery (A, B, N).** Lose a publication acknowledgment and reconcile against the recipient. Preserve original evidence, attempts and uncertainty. | J needs exactly one bound finding, P.D2 a durable archive cursor, P.D3 a reconciled delivery. Each recipient has its own idempotency contract; a Git result proves none of the others. |
+| 4 | **Context and channels (D, P).** Bind evidence to source revision and audience before delivery. Reuse session replay, channel routing and the existing stream adapters. | J must revalidate a finding on resume. P.D1–D4 must separately demonstrate confidentiality, archival, mail controls and conversational continuity. A refreshed prompt does not establish a corrected decision. |
+| 5 | **Release and adoption (I, L, F, O).** Start reproducible builds in parallel with K. Run K's canary against the signed image on each target and rehearse rollback. | C and E can use the same run to assess outcomes and charges. F requires independent installation. O requires the downstream authority's own business evidence. No rollout follows from a build alone. |
+
+**Reuse evidence only within its scope.** Share fixtures and observations when the candidate, inputs, authority and relevant premises match. Record which claim each observation supports. A shared run is not independent corroboration. Apply G throughout; reopen H only for a measured delivery bottleneck.
+
 ## Upstream factory and SaaS framework
 
 Lung owns generic runtime machinery, authorization mechanisms, verified application infrastructure and delivery assurance. Consumers own domain meaning, business policy, application adapters and deployment configuration. Use invented fixtures and portable ports. Follow the [worker and framework acceptance contract](docs/roadmap-to-vbm.md#worker-and-framework-acceptance-contract). Land unwired Lean specifications and proofs first, then switch the caller and delete the old implementation together. No feature flags.
