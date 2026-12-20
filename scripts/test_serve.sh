@@ -330,6 +330,20 @@ cp "$T/claim.item" "$T/claim.item.orig"
 reset; rm -f "$T/steward.args" "$T/steward.wake"; cp "$T/snap.wake" "$T/snapshot"; cp "$T/claim.wake" "$T/claim.item"
 serve && ran_case || fail "steward wake: serve failed"
 grep -q -- "--wake-file" "$T/steward.args" && [ "$(jq -r .steward "$T/steward.wake")" = "steward:lung" ] && [ "$(count lung.finish)" = 1 ] && ran_case || fail "serve did not invoke lung-steward and finish the wake"
+# A missing private inbox falls back to the pool. Its address is not a
+# project steward. Finish the notification alone, without running either child.
+for recipient in requester_1 steward:elsewhere; do
+  reset; rm -f "$T/steward.args" "$T/steward.wake"
+  for pair in snap:snapshot claim:claim.item; do
+    jq -c --arg who "$recipient" '.body |= (.project="demo" | .project_id="demo" |
+      .to=$who | .steward=$who | .outcome_kind="finding")' "$T/${pair%:*}.wake" > "$T/${pair#*:}"
+  done
+  serve || fail 'misdirected wake not handled'
+  [ ! -e "$T/steward.args" ] && [ ! -e "$T/worker.claim" ] && [ "$(count lung.finish)" = 1 ] &&
+    jq -Rse 'split("\n") | map(select(startswith("o=")) | .[2:] | fromjson) |
+      length==1 and .[0].outcome=="blocked" and .[0].kind=="misdirectedWake"' "$T/args" >/dev/null &&
+    ran_case || fail 'reply address invoked a child or lost the typed refusal'
+done
 cp "$T/claim.item.orig" "$T/claim.item"
 # an off host reads no queue at all
 reset; cp "$T/snap.item" "$T/snapshot"; touch "$T/home/pool.off"; serve && ran_case || fail "an off host: serve failed"

@@ -2,6 +2,7 @@ import LeanJson.Compat
 import Std.Time
 import LungSpec.Reattach
 import LungSpec.ServeReattach
+import LungSpec.StewardWakes
 import LungSpec.ScopeSweep
 import LungSpec.DispatchRunWorld
 import LungSpec.PoolRowsRead
@@ -211,6 +212,11 @@ def serve (conn : Lung.PoolQueue.Conn) (paths : Lung.DispatchHost.Paths) (profil
     let id := plan.id
     say me (LungSpec.ServeRun.claimedLine id plan.msg plan.gen lease)
     if let some bodyJson := LungSpec.ServeRun.stewardWakeBody? j then
+      if let some refusal := LungSpec.StewardWakes.wakeRefusal queue bodyJson then
+        match ← Lung.PoolQueue.finish conn queue plan.msg plan.gen refusal with
+        | .ok true => return 0
+        | .ok false => return 2
+        | .error e => IO.eprintln e.message; return e.exit.toUInt32
       let wakeFile := LungSpec.ServeRun.wakeFilePath home plan.msg plan.gen
       IO.FS.writeFile wakeFile (bodyJson.compress ++ "\n")
       let out ← IO.Process.output { cmd := "lung-steward", args := #["--wake-file", wakeFile], env := LungSpec.ServeRun.stewardWakeEnv profilePath }
