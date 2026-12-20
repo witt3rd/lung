@@ -220,6 +220,8 @@ def run (c : Ctx) : IO UInt32 := do
   let tStart ← nowMs
   let project := c.project
   let sp := WorkSteps.setupPrepOf c.prof project
+  let root ← IO.getEnv "LUNG_TOOL_ROOT"
+  let sp := if c.profPath.isEmpty then WorkSteps.installedSetup sp (root.getD "") else sp
   let checkTool := sp.checkTool
   let askCache := sp.askCache
   let own := sp.own
@@ -264,6 +266,9 @@ def run (c : Ctx) : IO UInt32 := do
       return ← endWith c made (WorkEnd.endNoAccess c.item)
     | .independent => pure request
     | .ordinary => pure none
+  if c.profPath.isEmpty && !(System.FilePath.mk sp.tool).isAbsolute then
+    say c "worker installation requires an absolute LUNG_TOOL_ROOT"
+    return ← endWith c made (WorkEnd.endNoPlan c.item)
   if checkTool then
     if let some r ← stopAt c made WorkEnd.stepTool (← perform (WorkCalls.toolCall x)).1.toNat then return r
   let mut repo := sp.supplied
@@ -385,7 +390,9 @@ def run (c : Ctx) : IO UInt32 := do
   let deadlineMs := WorkRun.deadlineMs (← nowMs) owall
   let journal := WorkRun.journalPath scratch tid
   let mesh ← meshPath
-  let lungBin := WorkSteps.lungBinOf c.prof
+  let lungBin ← if c.profPath.isEmpty then do
+    pure (WorkSteps.installedAgent (← IO.appDir).toString)
+  else pure (WorkSteps.lungBinOf c.prof)
   let wall := WorkSteps.wallStrOf c.prof
   let facts := WorkSteps.factsOf tid mesh scratch work journal lungBin landCmd toolDir wall taken rte deadlineMs
   -- the agent's own LUNG_ and MOCK_ variables are stripped from its environment (`WorkLaunch.strip`), the harness seams set (`WorkLaunch.seams`)

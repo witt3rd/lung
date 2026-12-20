@@ -4,6 +4,8 @@
 
 ## Unreleased
 
+- Database workers require an absolute `LUNG_TOOL_ROOT` pointing to a trusted installation with `scripts/task` and `pool/repo-cache`. Install `lung-agent` and `lung-protected` beside `lung-work`. Project `repo_urls` are clone sources, not local tool or checkout directories. File profiles are unchanged.
+
 - `lung-serve @db` requires [0075 scoped fixed-host queue access](pool/README.md#scoped-fixed-host-queue-0075). Verify project coordinates, capacity and admission before upgrading. Do not grant the legacy global queue role.
 
 - Database-backed workers need [0073 for lease-scoped acceptance lookup](pool/README.md#acceptance-lookup-for-restricted-workers-0073). Do not grant the global acceptance view to these workers.
