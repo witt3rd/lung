@@ -34,6 +34,43 @@ def decodeStringArr (j : Json) (k : String) : List String :=
   | .ok (.arr xs) => xs.toList.filterMap fun v => v.getStr?.toOption
   | _ => []
 
+/-- Story 2.2.1: recover the paths encoded by `StewardRun.encodePoolBody`.
+    `file:` is the queue key namespace, not a delimiter in the path itself. -/
+def fileOfKey (key : String) : Option String :=
+  (key.dropPrefix? "file:").map String.Slice.copy
+
+theorem fileOfKey_exact (k p : String) : fileOfKey k = some p ↔ k = "file:" ++ p := by
+  constructor
+  · intro h
+    obtain ⟨s, hs, rfl⟩ := Option.map_eq_some_iff.mp h
+    exact String.eq_append_of_dropPrefix?_string_eq_some hs
+  · rintro rfl
+    unfold fileOfKey
+    cases he : ("file:" ++ p).dropPrefix? "file:" with
+    | none =>
+      rw [String.dropPrefix?_eq_dropPrefix?_toSlice, String.Slice.dropPrefix?_eq_none_iff] at he
+      have h : ("file:" ++ p).startsWith "file:" := by simp [String.startsWith_string_iff]
+      simp [h] at he
+    | some s =>
+      have h := String.eq_append_of_dropPrefix?_string_eq_some he
+      simp at h
+      simp [h]
+
+/-- Keep legacy file arrays. Current envelopes use a display string for
+    `files` and a lossless array for `keys`; never split display text. -/
+def snapshotFiles (body : Json) : List String :=
+  (decodeStringArr body "keys").filterMap fileOfKey ++ decodeStringArr body "files"
+
+theorem snapshotFiles_exact (body : Json) (p : String) :
+    p ∈ snapshotFiles body ↔ "file:" ++ p ∈ decodeStringArr body "keys" ∨
+      p ∈ decodeStringArr body "files" := by
+  simp [snapshotFiles, List.mem_filterMap, fileOfKey_exact]
+
+example : "a,b.lean" ∈ snapshotFiles (Json.mkObj [("files", "a,b.lean"),
+    ("keys", Json.arr #["chain:x", "file:a,b.lean"])]) := by
+  rw [snapshotFiles_exact]; decide +kernel
+example : snapshotFiles (Json.mkObj [("files", Json.arr #["old.lean"])]) = ["old.lean"] := by decide +kernel
+
 def hasDupStrings : List String → Bool
   | [] => false
   | x :: xs => xs.contains x || hasDupStrings xs
