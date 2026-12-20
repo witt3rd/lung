@@ -115,19 +115,43 @@ example : windowOf none 100 [{ tick := 40, host := "h", project := "p", fate := 
 def num (n : Nat) : Json := toJson n
 def opt (o : Option Nat) : Json := match o with | some n => toJson n | none => Json.null
 
-def groupJson (g : Group) : Json :=
-  Json.mkObj [("key", Json.str g.key), ("rows", num g.rows), ("landed", num g.landed), ("blocked", num g.blocked), ("cancelled", num g.cancelled), ("findings", num g.findings),
-    ("spent_pico", num g.spentPico), ("calls", num g.calls)]
+/-- At least cents for the gateway, without losing sub-cent precision. -/
+def usd (p : Nat) : String :=
+  let cent := Money.picoPerDollar / 100
+  if p % cent == 0 then s!"${p / Money.picoPerDollar}.{Money.padLeft 2 (p / cent % 100)}"
+  else "$" ++ Money.toDecimal p
+
+/-- Preserve the numeric CLI and string gateway wire formats. Both expose
+    the same coverage and exact human-readable subtotal. -/
+def spendFields (encode : Nat → Json) (amount pricedRows rows : Nat) : List (String × Json) :=
+  [("spent_pico", encode amount), ("spent_usd", Json.str (usd amount)),
+   ("priced_rows", num pricedRows), ("unpriced_rows", num (rows - pricedRows)),
+   ("spend_summary", Json.str (spendSummary amount pricedRows rows))]
+
+def groupJson (encode : Nat → Json) (g : Group) : Json :=
+  Json.mkObj (spendFields encode g.spentPico g.pricedRows g.rows ++ [("key", Json.str g.key), ("rows", num g.rows), ("landed", num g.landed), ("blocked", num g.blocked), ("cancelled", num g.cancelled), ("findings", num g.findings),
+    ("calls", num g.calls)])
 
 /-- The canonical document of a report (and of the count of lines that could not be read). -/
-def document (r : Report) (unreadable : Nat) : Json :=
-  Json.mkObj [("window", Json.mkObj [("start", num r.window.start), ("length_seconds", num r.window.len)]), ("unreadable", num unreadable),
+def document (r : Report) (unreadable : Nat) (encode : Nat → Json := num) : Json :=
+  Json.mkObj (spendFields encode r.spentPico r.pricedRows r.rows ++ [("window", Json.mkObj [("start", num r.window.start), ("length_seconds", num r.window.len)]), ("unreadable", num unreadable),
     ("rows", num r.rows), ("landed", num r.landed), ("blocked", num r.blocked), ("cancelled", num r.cancelled), ("findings", num r.findings),
     ("landed_per_day", Json.arr (r.landedPerDay.map num).toArray), ("wall_p50_s", opt r.wallP50), ("wall_p90_s", opt r.wallP90),
-    ("first_try_micro", opt r.firstTry), ("calls", num r.calls), ("spent_pico", num r.spentPico), ("cache_micro", opt r.cacheShare),
+    ("first_try_micro", opt r.firstTry), ("calls", num r.calls), ("cache_micro", opt r.cacheShare),
     ("busy_workers_micro", opt r.busyMicro), ("failure_micro", opt r.failure),
-    ("hosts", Json.arr (r.hosts.map groupJson).toArray), ("projects", Json.arr (r.projects.map groupJson).toArray),
-    ("not_landed", Json.arr (r.notLanded.map groupJson).toArray)]
+    ("hosts", Json.arr (r.hosts.map (groupJson encode)).toArray), ("projects", Json.arr (r.projects.map (groupJson encode)).toArray),
+    ("not_landed", Json.arr (r.notLanded.map (groupJson encode)).toArray)])
+
+/-- Pure projection of the LAN gateway's already-authorized health query. -/
+def gatewayDocument (start len input : String) : Except String String := do
+  let some s := start.toNat? | throw "invalid window start"
+  let some n := len.toNat? | throw "invalid window length"
+  let raw ← (← Json.parse input).getArr?
+  -- A notification about an assignment is not another assignment. Its own
+  -- outcome stays in the queue; select by archived envelope, not item name.
+  let work := raw.toList.filter fun j => (text? j "message_kind").toOption.join != some "outcome_wake"
+  let rows := work.filterMap (fun j => (gatewayRow j).toOption)
+  return (document (report ⟨s, n⟩ rows) (work.length - rows.length) (Json.str ∘ toString)).compress
 
 def render (r : Report) (unreadable : Nat) : String := (document r unreadable).compress
 
@@ -137,15 +161,12 @@ def pct (o : Option Nat) : String :=
   | none => "-"
   | some m => s!"{m / 10000}.{if m % 10000 / 100 < 10 then "0" else ""}{m % 10000 / 100}%"
 
-/-- Pico-dollars as dollars with two decimals. -/
-def usd (p : Nat) : String := s!"${p / 10 ^ 12}.{if p % 10 ^ 12 / 10 ^ 10 < 10 then "0" else ""}{p % 10 ^ 12 / 10 ^ 10}"
-
 example : pct (some 333333) = "33.33%" ∧ pct (some 50000) = "5.00%" ∧ pct none = "-" := by decide +kernel
-example : usd 1234000000000 = "$1.23" ∧ usd 0 = "$0.00" := by decide +kernel
+example : usd 1234000000000 = "$1.234" ∧ usd 0 = "$0.00" ∧ usd 1500000000000 = "$1.50" := by decide +kernel
 
 def secs (o : Option Nat) : String := match o with | some n => s!"{n}s" | none => "-"
 
-def groupLine (g : Group) : String := s!"  {g.key}: {g.rows} rows, {g.landed} landed, {g.blocked} blocked, {g.cancelled} cancelled, {g.findings} findings, {g.calls} calls, {usd g.spentPico}"
+def groupLine (g : Group) : String := s!"  {g.key}: {g.rows} rows, {g.landed} landed, {g.blocked} blocked, {g.cancelled} cancelled, {g.findings} findings, {g.calls} calls, {spendSummary g.spentPico g.pricedRows g.rows}"
 
 /-- The human text: a function of the report alone. -/
 def human (r : Report) (unreadable : Nat) : String :=
@@ -153,7 +174,7 @@ def human (r : Report) (unreadable : Nat) : String :=
   "\n".intercalate (
     [s!"rows {r.rows}: landed {r.landed}, blocked {r.blocked}, cancelled {r.cancelled} ({unreadable} unreadable), findings {r.findings}",
      s!"landed per day: {r.landedPerDay}", s!"wall p50 {secs r.wallP50}, p90 {secs r.wallP90}; first try {pct r.firstTry}; failure {pct r.failure}",
-     s!"calls {r.calls}, cost {usd r.spentPico}, cache {pct r.cacheShare}, busy workers {busy}", "hosts:"] ++ r.hosts.map groupLine ++ ["projects:"] ++ r.projects.map groupLine
+     s!"calls {r.calls}, {spendSummary r.spentPico r.pricedRows r.rows}, cache {pct r.cacheShare}, busy workers {busy}", "hosts:"] ++ r.hosts.map groupLine ++ ["projects:"] ++ r.projects.map groupLine
     ++ ["not landed, by kind:"] ++ r.notLanded.map groupLine)
 
 /-! ## The program -/

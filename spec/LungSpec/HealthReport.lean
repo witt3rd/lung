@@ -146,13 +146,14 @@ structure Group where
   cancelled : Nat
   findings : Nat
   spentPico : Nat
+  pricedRows : Nat
   calls : Nat
   deriving DecidableEq, Repr
 
 def groupOf (key : Row → String) (rs : List Row) (k : String) : Group :=
   let g := rs.filter fun r => key r == k
   { key := k, rows := g.length, landed := g.countP landed, blocked := g.countP blocked, cancelled := g.countP cancelled, findings := g.countP finding,
-    spentPico := sumOf (·.spentPico) g, calls := sumOf (·.calls) g }
+    spentPico := sumOf (·.spentPico) g, pricedRows := priced g, calls := sumOf (·.calls) g }
 
 /-- The keys, each once, in key order. -/
 def keysOf (key : Row → String) (rs : List Row) : List String := ((uniq (rs.map key)).mergeSort fun a b => decide (a ≤ b))
@@ -251,6 +252,7 @@ structure Report where
   firstTry : Option Nat
   calls : Nat
   spentPico : Nat
+  pricedRows : Nat
   cacheShare : Option Nat
   busyMicro : Option Nat
   failure : Option Nat
@@ -269,10 +271,18 @@ def report (w : Window) (all : List Row) : Report :=
   let tried := ls.filterMap (·.rounds)
   { window := w, rows := rs.length, landed := rs.countP landed, blocked := rs.countP blocked, cancelled := rs.countP cancelled, findings := rs.countP finding,
     landedPerDay := perDay w rs, wallP50 := quantile? (walls rs) 500, wallP90 := quantile? (walls rs) 900,
-    firstTry := share (tried.countP (· == 1)) tried.length, calls := sumOf (·.calls) rs, spentPico := sumOf (·.spentPico) rs,
+    firstTry := share (tried.countP (· == 1)) tried.length, calls := sumOf (·.calls) rs, spentPico := sumOf (·.spentPico) rs, pricedRows := priced rs,
     cacheShare := share (tok.map (·.2)).sum (tok.map (·.1)).sum, busyMicro := busyMicro w rs,
     failure := share (rs.countP blocked) (rs.countP landed + rs.countP blocked),
     hosts := groups Row.host rs, projects := groups Row.project rs, notLanded := groups kindOf (rs.filter blocked) }
+
+/-- Coverage and amount use exactly the same window, including findings and blocked work. -/
+theorem report_spend (w : Window) (rs : List Row) :
+    let r := report w rs
+    let selected := rs.filter (inWin w)
+    r.spentPico = (selected.filterMap Row.spentPico).sum ∧
+      r.rows - r.pricedRows = selected.countP (fun row => row.spentPico.isNone) :=
+  ⟨rfl, unpriced_exact _⟩
 
 /-- **The counts partition the rows**: landed, blocked, cancelled and findings add up to the rows of the window. -/
 theorem report_partition (w : Window) (rs : List Row) : let r := report w rs; r.rows = r.landed + r.blocked + r.cancelled + r.findings := length_split _
@@ -280,11 +290,11 @@ theorem report_partition (w : Window) (rs : List Row) : let r := report w rs; r.
 /-- The empty report of a window. -/
 def empty (w : Window) : Report :=
   { window := w, rows := 0, landed := 0, blocked := 0, cancelled := 0, findings := 0, landedPerDay := (List.range (buckets w)).map fun _ => 0, wallP50 := none, wallP90 := none,
-    firstTry := none, calls := 0, spentPico := 0, cacheShare := none, busyMicro := busyMicro w [], failure := none, hosts := [], projects := [], notLanded := [] }
+    firstTry := none, calls := 0, spentPico := 0, pricedRows := 0, cacheShare := none, busyMicro := busyMicro w [], failure := none, hosts := [], projects := [], notLanded := [] }
 
 /-- **An empty window gives the stated empty report**: counts 0, every share and quantile `none`; no division by zero. -/
 theorem report_nil (w : Window) : report w [] = empty w := by
-  simp [report, empty, perDay, walls, quantile?, share, groups, keysOf, uniq, sumOf]
+  simp [report, empty, perDay, walls, quantile?, share, groups, keysOf, uniq, sumOf, priced]
 
 /-- The same for rows that all fall outside the window. -/
 theorem report_outside (w : Window) (rs : List Row) (h : ∀ r ∈ rs, inWin w r = false) : report w rs = empty w := by

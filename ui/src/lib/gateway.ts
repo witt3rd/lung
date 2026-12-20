@@ -771,6 +771,7 @@ export interface HealthWindow {
 }
 
 export interface HealthGroup {
+  spend_summary?: string;
   key: string;
   rows: number;
   landed: number;
@@ -782,6 +783,8 @@ export interface HealthGroup {
 }
 
 export interface HealthViewData {
+  spend_summary?: string;
+  findings?: number;
   window: HealthWindow;
   unreadable: number;
   rows: number;
@@ -2304,6 +2307,7 @@ function decodeHealthGroups(raw: unknown, label: string): HealthGroup[] {
     const spent_usd = entry.spent_usd === undefined ? formatPicoUsd(spent_pico) : asStr(entry.spent_usd, `${label}[${i}].spent_usd`);
     return {
       key: asStr(entry.key, `${label}[${i}].key`),
+      spend_summary: entry.spend_summary === undefined ? undefined : asStr(entry.spend_summary, "spend_summary"),
       rows: asNum(entry.rows, `${label}[${i}].rows`),
       landed: asNum(entry.landed, `${label}[${i}].landed`),
       blocked: asNum(entry.blocked, `${label}[${i}].blocked`),
@@ -2326,6 +2330,8 @@ export function decodeHealthViewData(raw: unknown): HealthViewData {
       length_seconds: asNum(raw.window.length_seconds, "window.length_seconds"),
     },
     unreadable: raw.unreadable === undefined ? 0 : asNum(raw.unreadable, "unreadable"),
+    spend_summary: raw.spend_summary === undefined ? undefined : asStr(raw.spend_summary, "spend_summary"),
+    findings: raw.findings === undefined ? undefined : asNum(raw.findings, "findings"),
     rows: asNum(raw.rows, "rows"),
     landed: asNum(raw.landed, "landed"),
     blocked: asNum(raw.blocked, "blocked"),

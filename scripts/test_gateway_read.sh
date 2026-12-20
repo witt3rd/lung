@@ -1653,6 +1653,18 @@ code=$(curl -sS -o "$T/body" -w '%{http_code}' "http://127.0.0.1:$PORT/v1/views/
 code=$(curl -sS -o "$T/body" -w '%{http_code}' -X POST "http://127.0.0.1:$PORT/v1/views/health.v1")
 [ "$code" = 405 ] && ran_case || fail "POST on health.v1 was not refused with 405 ($code)"
 
+# Six assignments, two missing measurements and an unrelated follow-up wake.
+cp "$T/health_outcomes" "$T/health_orig"
+jq -nc '[ ["blocked","123994875000"], ["blocked",null], ["finding","84049275000"],
+  ["finding","58824000000"], ["blocked",null], ["landed","81267900000"], ["blocked",null,"outcome_wake"] ] |
+  map({tick:2000,host:"fixture",project:"sample",outcome:.[0],spent_pico:.[1],message_kind:.[2]})' > "$T/health_outcomes"
+code=$(curl -sS -o "$T/body" -w '%{http_code}' "http://127.0.0.1:$PORT/v1/views/health.v1?project=sample&window_start_s=2000&window_len_s=1")
+[ "$code" = 200 ] && jq -e '.data | .rows==6 and .blocked==3 and .findings==2 and .landed==1 and .unreadable==0 and
+  .priced_rows==4 and .unpriced_rows==2 and .spent_pico=="348136050000" and
+  .spend_summary=="known $0.34813605 (4 priced, 2 unpriced)" and .projects[0].spend_summary==.spend_summary and
+  .not_landed[0].unpriced_rows==2' "$T/body" >/dev/null && ran_case || fail "health coverage: $(cat "$T/body")"
+mv "$T/health_orig" "$T/health_outcomes"
+
 # 6c2. /v1/views/steward-update.v1 (latest report + per-steward reports + empty state)
 code=$(curl -sS -o "$T/body" -w '%{http_code}' "http://127.0.0.1:$PORT/v1/views/steward-update.v1")
 [ "$code" = 200 ] && jq -e '.view == "steward-update.v1" and .data.report.report_id == "rep-1" and .data.report.steward == "steward:p" and (.data.reports | length) == 2 and (.data.report.mentioned_refs | length) == 3 and .data.report.mentioned_refs[0].kind == "initiative"' "$T/body" >/dev/null && ran_case || fail "steward-update.v1 failed ($code): $(cat "$T/body")"

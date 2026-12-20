@@ -443,6 +443,11 @@ def cli (c : Conn) (args : List String) : IO UInt32 :=
   | .error r => do IO.eprintln r.message; pure r.exit.toUInt32
 
 def main (args : List String) : IO UInt32 := do
+  -- The gateway supplies its own scoped rows; never open another connection.
+  if let ["health", "--rows", start, len] := args then
+    match LungSpec.HealthRun.gatewayDocument start len (← (← IO.getStdin).readToEnd) with
+    | .ok doc => IO.println doc; return 0
+    | .error err => IO.eprintln err; return 2
   match ← connFromHost with
   | .error why => IO.eprintln s!"lung-queue: {why}"; pure 2
   | .ok c => cli c args

@@ -47,8 +47,8 @@
     return `${whole}.${frac}%`;
   }
 
-  function groupSpend(g: HealthGroup): string {
-    return g.spent_usd ?? formatPicoUsd(g.spent_pico);
+  function groupSpend(g: HealthGroup | HealthViewData): string {
+    return g.spend_summary ?? `${g.spent_usd ?? formatPicoUsd(g.spent_pico)} (coverage unknown)`;
   }
 
   function spendSharePct(spentPico: string, totalPico: string): number {
@@ -81,7 +81,7 @@
       <div class="panel-head">
         <h3>Fleet health ({formatDuration(fleetHealth.window.length_seconds)} window)</h3>
         <span class="muted mono">
-          {fleetHealth.rows} outcomes · {fleetHealth.calls} calls · {fleetHealth.spent_usd ?? formatPicoUsd(fleetHealth.spent_pico)}
+          {fleetHealth.rows} outcomes · {fleetHealth.calls} calls · {groupSpend(fleetHealth)}
         </span>
       </div>
 
@@ -91,6 +91,9 @@
           <span class="kpi-val mono">
             {fleetHealth.landed} / {fleetHealth.blocked} / {fleetHealth.cancelled}
           </span>
+          {#if fleetHealth.findings !== undefined}
+            <span class="kpi-sub muted mono">{fleetHealth.findings} findings</span>
+          {/if}
           {#if fleetHealth.unreadable > 0}
             <span class="kpi-sub muted mono">{fleetHealth.unreadable} unreadable</span>
           {/if}
