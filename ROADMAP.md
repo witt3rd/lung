@@ -33,7 +33,7 @@ This is the canonical product direction and definition of done. [Postgres](docs/
 
 ## First constraint on every track: VBM by construction
 
-Use Lean Core/Std, then shared VBM components, then product-specific Lean. Specify and prove consequential decisions; compile those definitions to native code via generated C. Generate bindings where possible. Handwrite only necessary foreign effects. A native executable, a matching Lean model or a smaller C file alone does not establish this. [Track G: source audit and retirement order](#g-handwritten-c-and-python) applies to every new feature, including A and J.
+**Lean is the authority.** Start with Lean Core and `Std.*`. Reuse verified VBM components for shared behavior, including where they are a better fit than a standard facility (for example, `vbm-json`). Write and prove only the missing behavior in Lean. Put reusable work in the VBM family, not in each consumer. Generate C23 from those executable definitions and run that code. Generate bindings where possible. Handwrite only necessary foreign effects. A port can perform a decision, not reimplement it. Two implementations agreeing today is not a reason to maintain two authorities. A native executable, a matching Lean model or a smaller C file alone does not establish this. [Track G: source audit and retirement order](#g-handwritten-c-and-python) applies to every new feature, including A and J.
 
 ## Engineering sequence: build once, verify at each use
 
