@@ -19,7 +19,7 @@ function shellEnvSnippet(): string {
 }
 
 async function resolveProjectId(project: string): Promise<string> {
-  const cmd = `${shellEnvSnippet()}; \${LUNG_POOL_PSQL:-psql} -XAt -v slug="$1" -c "select project_id from lung.projects where slug = :'slug' limit 1"`;
+  const cmd = `${shellEnvSnippet()}; \${LUNG_POOL_PSQL:-psql} -XAt -v slug="$1" <<< "select project_id from lung.projects where slug = :'slug' limit 1"`;
   const { stdout } = await execFileAsync("bash", ["-c", cmd, "_", project], { timeout: 15_000 });
   const pid = stdout.trim();
   if (!pid) throw new Error(`Project '${project}' is not enrolled in lung.projects`);
