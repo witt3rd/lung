@@ -19,8 +19,10 @@ IMG=$(cat pool/PGIMAGE)
 IMG_PLAIN=$(cat pool/PGIMAGE.plain)
 ID="lung-cleanroom-db-$$"
 CID=
+model_pid=
 cleanup() {
   trap - EXIT INT TERM HUP
+  if [ -n "${model_pid:-}" ]; then kill "$model_pid" 2>/dev/null || true; fi
   if [ -n "$CID" ]; then
     docker rm -f -v "$ID" >/dev/null 2>&1 || true
     docker volume rm "$ID-data" >/dev/null 2>&1 || true
@@ -343,4 +345,65 @@ env -i PATH="$T/bin:$PATH" HOME="$T" LUNG_HOME="$T/home" LUNG_HOST=other LUNG_PO
 scoped "select body from lung_worker.outcomes('pool') where id='deferred'" | jq -e '
   .id=="deferred" and .host=="other" and .project=="other" and .kind=="runFailed" and
   .cause.cause=="badItem" and .landedSha==null and .spentPico==null' >/dev/null && ran_case || fail 'wrong worker refusal or invented settlement'
+# Positive control: real supervisor, worker, orchestrator and jailed agent.
+# Only the model, toolchain launcher and recipient are local fixtures.
+source scripts/mock-serve.sh
+mkdir -p "$T/tool/scripts" "$T/tool/pool" "$T/clone/scripts" "$T/.lung"
+git init -q -b main "$T/clone"
+cat > "$T/clone/scripts/land-direct" <<'LAND'
+#!/bin/bash
+set -eu
+sha=$(git rev-parse "$2")
+test "$(git show "$sha:result")" = confirmed
+case $1 in
+  --validate) result=validated;;
+  --push) git push -q origin "$sha:refs/heads/verified"; result=landed;;
+  *) exit 2;;
+esac
+printf '{"result":"%s","exit":0,"sha":"%s"}\n' "$result" "$sha"
+LAND
+chmod +x "$T/clone/scripts/land-direct"
+git -C "$T/clone" add scripts
+git -C "$T/clone" -c user.name=test -c user.email=t@t commit -qm fixture
+cp pool/repo-cache "$T/tool/pool/"
+MOCK_BODIES="$T/requests" mock_serve '{"replies":[{"tool_calls":[{"name":"python","arguments":{"code":"open(\"result\",\"w\").write(\"confirmed\")"}}]},{"tool_calls":[{"name":"finish","arguments":{"outcome":"done"}}]}]}'
+model_pid=$srv
+cat > "$T/tool/scripts/task" <<TASK
+#!/bin/bash
+set -eu
+export LUNG_TASK_LAUNCH="\$LUNG_TASK_LAUNCH LUNG_BASE_URL=http://127.0.0.1:$port/v1 LUNG_API_KEY=x LUNG_PRICE_IN=1 LUNG_PRICE_OUT=1 LUNG_PRICE_CACHED=1"
+exec "$PWD/scripts/task" "\$@"
+TASK
+printf '#!/bin/sh\nset -eu\ntest "$1" = exec; test "$2" = --; shift 2; exec "$@"\n' > "$T/bin/mise"
+chmod +x "$T/bin/mise" "$T/tool/scripts/task"
+echo '{"principal":"owner","profiles":[{"id":"principal","instancing":"named"},{"id":"coder","instancing":"spawnable","settings":{"tools":["code"]}}],"instances":[{"id":"owner","profile":"principal","lifetime":"durable"}],"pools":[{"id":"pool","profile":"coder"}]}' > "$T/.lung/mesh.json"
+docker exec -i "$ID" psql -Xq -U postgres -d postgres -v ON_ERROR_STOP=1 -v repo="$T/clone" -v oauth="$T/oauth" <<'SQL'
+update lung.host_profiles set repo_urls=jsonb_build_object('other',:'repo'::text),
+ credentials=jsonb_build_object('other-login',jsonb_build_object('project','other','login',jsonb_build_object('store',:'oauth'::text))),
+ limits='{"calls_per_hour":60,"http_ms":90000,"py_ms":600000,"fuse_pico":1500000000000,"claim_reserve_gb":0}' where host_id='other';
+update lung.project_model_routes set model_id='mock' where project_id='00000000-0000-7000-8000-000000000002';
+update lung.allowances set grant_amount=2000000000000 where allowance_id='other-allowance';
+grant execute on function lung_worker.reserve_job(bigint,int,text,text,text,text,text,text,text,numeric) to h_other;
+insert into lung_worker.meters select 'other-allowance',oid,rolname from pg_roles where rolname='fixture_meter';
+insert into lung_acceptance.bindings(tenant_id,project_id,item_id,generation,owner_id,repository,target_ref,requirement,policy_id,revision,policy_digest)
+select p.tenant_id,p.project_id,i.item_id,1,p.owner_id,'fixture','main','exempt',gen_random_uuid(),1,'fixture'
+from lung_acceptance.project_policies p join lung.items i using(project_id) where i.slug='outside';
+SQL
+worker_queue send pool outside '{"project":"other","project_id":"00000000-0000-7000-8000-000000000002","deps":[],"keys":[],"class":"impl","needs":[],"retries":1,"priority":5,"intent":"write confirmed to result","done_when":"reported"}' >/dev/null
+env -i PATH="$T/bin:$PWD/.lake/build/bin:$PATH" HOME="$T" GIT_AUTHOR_NAME=test GIT_COMMITTER_NAME=test GIT_AUTHOR_EMAIL=t@t GIT_COMMITTER_EMAIL=t@t \
+  LUNG_TOOL_ROOT="$T/tool" LUNG_HOME="$T/home" LUNG_HOST=other LUNG_POOL_PSQL="$T/bin/psql-scoped" \
+  PGHOST=localhost PGPORT=5432 PGDATABASE=postgres PGUSER=h_other LUNG_KEEP_RUN="$T/kept" \
+  timeout 45 .lake/build/bin/lung-serve @db pool 120 30 > "$T/serve.out" 2> "$T/err" || fail 'job failed'
+sha=$(git -C "$T/clone" rev-parse refs/heads/verified) || { head -c 900 "$T/kept/outside/agent.out" >&2; fail 'no recipient commit'; }
+[ "$(git -C "$T/clone" show "$sha:result")" = confirmed ] && jq -e --arg sha "$sha" '.landed==$sha and .commit==$sha' "$T/kept/outside/orch-report.json" >/dev/null && ran_case || fail 'recipient mismatch'
+# Provider fixture charges floor(request characters / 3) input tokens per
+# streamed tool call, no text output, at one dollar per million tokens.
+jq -se 'length==2 and all(.model=="mock")' "$T/requests"/*.json >/dev/null && ran_case || fail 'wrong provider requests'
+charge=$(python3 -c 'import sys; print(sum(len(open(f).read())//3 for f in sys.argv[1:])*1000000)' "$T/requests"/*.json)
+msg_id=$(scoped "select msg_id from lung_worker.outcomes('pool') where id='outside' and body->>'outcome'='landed' and body->>'landedSha'='${sha:0:7}' and body->>'spentPico'='$charge'")
+[ -n "$msg_id" ] && [ "$(scoped "$balance_sql")" = 'other-allowance|2000000000000|1500000000000|5' ] && ran_case || fail 'missing terminal outcome or hold'
+for attempt in first retry; do
+  [ "$(docker exec "$ID" psql -XAt -U fixture_meter -d postgres -v ON_ERROR_STOP=1 -c "select lung_worker.settle_job($msg_id,'local-provider',$charge)")" = t ] || fail 'meter settlement failed'
+done
+[ "$(scoped "$balance_sql")" = "other-allowance|$((2000000000000-charge))|0|5" ] && ran_case || fail 'charge or release mismatch'
 ran_done test_cleanroom_db_bootstrap
