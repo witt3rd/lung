@@ -240,34 +240,34 @@ def run (c : Ctx) : IO UInt32 := do
   -- the route at launch (flag `identities`, absent = off = today's launch): a refused address or identity starts nothing, writes no report and leaves the lease to lapse
   let route ← launchRoute c.prof c.item (← meshPath)
   if let some r ← refuseAt c made (LaunchRoute.stopLine c.id route) then return r
-  -- Ordinary workers have no independent runner or publication authority.
-  -- Consult the control plane before cloning or executing any project hooks.
-  let request := InlineAcceptance.delivery c.claim project c.id
-  let policy ← match ← (if c.profPath.isEmpty then Lung.PoolQueue.connFromEnvOnly else Lung.PoolQueue.connFromProfile c.profPath) with
-    | .error _ => pure none
-    | .ok db => do
-      try
-        if c.profPath.isEmpty then
-          match request with
-          | none => pure none
-          | some d =>
-            let r ← Lung.PoolQueue.run db WorkerPolicy.sql [("delivery", d)]
-            pure (r.toOption.bind (WorkerPolicy.policy d c.item))
-        else
-          pure (← Lung.PoolQueue.run db AcceptanceDispatch.workerQuery [("project", project), ("item", c.id)]).toOption
-      catch _ => pure none
-  let gate := InlineAcceptance.gateOf request (← IO.getEnv "LUNG_ACCEPTANCE_ASSESSOR") (← IO.getEnv "LUNG_ACCEPTANCE_LANDER")
-  let ready ← match gate with
-    | none => pure false
-    | some g => pure (!(PlanWaveSubmit.isPlanWaveTaskKind (WorkSteps.strKey c.item "task_kind")) &&
-        (← executable? g.assessor) && (← executable? g.lander))
-  let acceptance ← match AcceptanceDispatch.workerRoute policy ready with
+  -- Read-only report tasks never publish, so they do not require publication
+  -- acceptance policy. Code-publishing tasks consult the control plane first.
+  let acceptance ← if reportOnly then pure none else do
+    let request := InlineAcceptance.delivery c.claim project c.id
+    let policy ← match ← (if c.profPath.isEmpty then Lung.PoolQueue.connFromEnvOnly else Lung.PoolQueue.connFromProfile c.profPath) with
+      | .error _ => pure none
+      | .ok db => do
+        try
+          if c.profPath.isEmpty then
+            match request with
+            | none => pure none
+            | some d =>
+              let r ← Lung.PoolQueue.run db WorkerPolicy.sql [("delivery", d)]
+              pure (r.toOption.bind (WorkerPolicy.policy d c.item))
+          else
+            pure (← Lung.PoolQueue.run db AcceptanceDispatch.workerQuery [("project", project), ("item", c.id)]).toOption
+        catch _ => pure none
+    let gate := InlineAcceptance.gateOf request (← IO.getEnv "LUNG_ACCEPTANCE_ASSESSOR") (← IO.getEnv "LUNG_ACCEPTANCE_LANDER")
+    let ready ← match gate with
+      | none => pure false
+      | some g => pure (!(PlanWaveSubmit.isPlanWaveTaskKind (WorkSteps.strKey c.item "task_kind")) &&
+          (← executable? g.assessor) && (← executable? g.lander))
+    match AcceptanceDispatch.workerRoute policy ready with
     | .hold =>
       say c "acceptance: dispatch not authorized"
       return ← endWith c made (WorkEnd.endNoAccess c.item)
     | .independent => pure request
     | .ordinary => pure none
-  if reportOnly && acceptance.isSome then return ← endWith c made (WorkEnd.endNoAccess c.item)
   if c.profPath.isEmpty && !(System.FilePath.mk sp.tool).isAbsolute then
     say c "worker installation requires an absolute LUNG_TOOL_ROOT"
     return ← endWith c made (WorkEnd.endNoPlan c.item)
