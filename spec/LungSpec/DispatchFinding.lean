@@ -1,4 +1,5 @@
 import LungSpec.DispatchRunWorld
+import LungSpec.FindingSource
 import LungSpec.EngagementResult
 import LungSpec.ProviderConfig
 import LungSpec.ChatTrace
@@ -83,6 +84,8 @@ structure Ticket where
   maxPico : Nat
   binding : Binding
 
+def prompt (t : Ticket) := FindingSource.wire t.revision t.intent
+
 def decode (raw : String) : Option Ticket := do
   let j ← (Json.parse raw).toOption
   let n := fun k => (j.getObjValAs? Nat k).toOption
@@ -96,6 +99,7 @@ def decode (raw : String) : Option Ticket := do
     ← n "beat", ← n "poll", ← n "grace", ← n "deadline", exposure, binding⟩
   guard (t.msg > 0 && t.gen == 1 && t.poll > 0 && t.poll ≤ t.beat && t.beat < 1000*t.lease &&
     !t.revision.trimAscii.isEmpty && !t.intent.trimAscii.isEmpty)
+  guard (FindingSource.stable (prompt t)).isSome
   return t
 
 /-- Do not consume a one-shot attempt on a pre-project-binding store. -/
@@ -110,8 +114,6 @@ def progressSql (review : Option String) : String :=
       let hex := String.fromUTF8! (VbmJournal.hexOf text.toUTF8.toList).toByteArray
       "convert_from(decode('" ++ hex ++ "','hex'),'UTF8')::jsonb"
   "select lung_engagement.progress_finding(:'item'::uuid,:'msg'::bigint,:'gen'::int," ++ body ++ ")"
-
-def prompt (t : Ticket) := (Json.mkObj [("revision",.str t.revision),("intent",.str t.intent)]).compress
 
 def credentialPath (dir : String) := dir ++ "/credential.key"
 
