@@ -328,22 +328,19 @@ done
 worker_queue send pool deferred '{"project":"other","project_id":"00000000-0000-7000-8000-000000000002","deps":[],"keys":[],"class":"impl","needs":[],"retries":1,"priority":5,"intent":"probe","done_when":"reported"}' >/dev/null
 [ "$(scoped "select count(*) from lung_worker.claim('pool','deferred',120)")" = 0 ] && ran_case || fail 'draining host claimed new work'
 # The real database-profile supervisor must use those ports, not the legacy
-# queue role. The child is deliberately a fixture, never a paid model.
+# queue role. The compiled worker must refuse this unplanned delivery before checkout.
 cat > "$T/bin/psql-scoped" <<PSQL
 #!/bin/sh
 exec docker exec -i "$ID" psql -U h_other -d postgres "\$@"
 PSQL
-cat > "$T/bin/lung-work" <<'WORK'
-#!/bin/sh
-set -eu
-test "$1" = run
-jq -e '.claimed=="deferred" and .body.project=="other"' "$LUNG_CLAIM_FROM" >/dev/null
-printf '%s\n' '{"outcome":{"outcome":"blocked","kind":"runFailed","reason":"fixture","citations":[]},"landed":null,"calls":0,"spent":0}' > "$LUNG_REPORT_FILE"
-WORK
-chmod +x "$T/bin/psql-scoped" "$T/bin/lung-work"
+chmod +x "$T/bin/psql-scoped"
+ln -s "$PWD/.lake/build/bin/lung-work" "$T/bin/lung-work"
 docker exec "$ID" psql -Xq -U postgres -d postgres -v ON_ERROR_STOP=1 -c "update lung.capacity_pools set draining=false where pool_id='other'"
 env -i PATH="$T/bin:$PATH" HOME="$T" LUNG_HOME="$T/home" LUNG_HOST=other LUNG_POOL_PSQL="$T/bin/psql-scoped" \
   PGHOST=localhost PGPORT=5432 PGDATABASE=postgres PGUSER=h_other LUNG_KEEP_RUN="$T/kept" \
   timeout 45 .lake/build/bin/lung-serve @db pool 120 30 > "$T/serve.out" 2> "$T/err" || fail 'scoped supervisor failed'
 [ "$(scoped "select count(*) from lung_worker.outcomes('pool') where id='deferred' and body->>'outcome'='blocked'")" = 1 ] && ran_case || fail 'scoped supervisor failed to report the child outcome'
+scoped "select body from lung_worker.outcomes('pool') where id='deferred'" | jq -e '
+  .id=="deferred" and .host=="other" and .project=="other" and .kind=="runFailed" and
+  .cause.cause=="badItem" and .landedSha==null and .spentPico==null' >/dev/null && ran_case || fail 'wrong worker refusal or invented settlement'
 ran_done test_cleanroom_db_bootstrap

@@ -42,7 +42,7 @@ Apply [0075](migrations/0075_worker_queue.json) after the queue routines, 0058, 
 
 Require an enabled fixed capacity row and the enrolled host's active project and tenant policy. The canonical `pool` only is supported. Every admitted envelope needs matching project slug and UUID; a supplied tenant must also match. Missing or conflicting project coordinates stay invisible. Verify producer authentication and reconcile historical messages without tenant coordinates before any project reassignment. Archived outcomes depend on the original envelope remaining available. Cross-project dependencies require a separate authorized projection. Do not treat a filtered empty queue as proof of completion.
 
-Unknown drain status stops new admissions. Rehearse a real claim, drain, renewal, terminal write and retry with the restricted login. The cleanroom supervisor uses a fixture child, not a model. This is not complete job qualification. Drain before reverting; never compensate for missing grants with the global host role. Keep 0075 until no scoped caller remains.
+Unknown drain status stops new admissions. Rehearse a real claim, drain, renewal, terminal write and retry with the restricted login. The cleanroom supervisor runs the compiled worker on an unplanned delivery and checks the archived refusal. No model is called. This is not complete job qualification. Drain before reverting; never compensate for missing grants with the global host role. Keep 0075 until no scoped caller remains.
 
 ### Remaining worker operations
 
