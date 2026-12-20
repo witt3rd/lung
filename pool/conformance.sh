@@ -824,9 +824,12 @@ SH
 set -eu
 [ -z "\${LUNG_API_KEY:-}\${OPENROUTER_API_KEY:-}\${PGPASSFILE:-}" ]
 [ "\$LUNG_CREDENTIAL_SOURCE:\$LUNG_MODEL_CLASS:\$LUNG_PROVIDER_REF" = broker:review:primary ]
+# Local recipient fixture exercises the agent's file input, not production TLS.
+umask 077
+export LUNG_CREDENTIAL_FILE="\$LUNG_WORKDIR/credential.key"
 case "\$LUNG_CREDENTIAL_REF" in
-  fixture-right) export LUNG_API_KEY=synthetic-right ;;
-  fixture-sibling) export LUNG_API_KEY=synthetic-sibling ;;
+  fixture-right) printf '%s' synthetic-right >"\$LUNG_CREDENTIAL_FILE" ;;
+  fixture-sibling) printf '%s' synthetic-sibling >"\$LUNG_CREDENTIAL_FILE" ;;
   *) exit 1 ;;
 esac
 # The invented models have no catalog entries. Supply their fixture window.

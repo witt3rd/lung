@@ -1,6 +1,7 @@
 import Lung.PoolQueue
 import Lung.Jnl
-import LungSpec.DispatchFinding
+import LungSpec.FindingBroker
+import Lung.ScopePreflight
 
 namespace Lung.DispatchFinding
 open LungSpec.DispatchFinding LungSpec.DispatchRunWorld
@@ -33,8 +34,18 @@ private def launch (db : PoolQueue.Conn) (item runner : String) (t : Ticket) : I
       (pure ()) finishBody (fun _ => pure ()) (fun event => do
         if let .finished := event then finished.set true)
     unless ← renew do return false
-    let _ ← superviseWithHooksM hooks (fun msg => throw (IO.userError msg)) cfg
-    finished.get
+    let send := fun url header body => do
+      try
+        return some (← ScopePreflight.httpTransport "POST" url header "application/json" body 15000)
+      catch _ => return none
+    LungSpec.FindingBroker.deliver item t (fun k => do IO.getEnv k) ioNowMs send fun secret => do
+      try
+        if let some key := secret then
+          ScopePreflight.writeKeyFile (credentialPath dir.toString) key
+          unless ← renew do return false
+        let _ ← superviseWithHooksM hooks (fun msg => throw (IO.userError msg)) cfg
+        finished.get
+      catch _ => return false
 
 def main (args : List String) : IO UInt32 := do
   let .ok db ← PoolQueue.connFromEnvOnly | return 2

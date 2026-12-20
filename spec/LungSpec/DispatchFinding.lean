@@ -113,6 +113,8 @@ def progressSql (review : Option String) : String :=
 
 def prompt (t : Ticket) := (Json.mkObj [("revision",.str t.revision),("intent",.str t.intent)]).compress
 
+def credentialPath (dir : String) := dir ++ "/credential.key"
+
 def command (runner dir : String) (ticket : Ticket) :=
   let fuse := Money.toDecimal ticket.maxPico
   let b := ticket.binding
@@ -123,8 +125,9 @@ def command (runner dir : String) (ticket : Ticket) :=
     "LUNG_PROJECT_ID=" ++ b.project, "LUNG_MODEL_CLASS=" ++ b.route.modelClass.val,
     "LUNG_PROVIDER_REF=" ++ b.provider.ref.val, "LUNG_PROVIDER_KIND=" ++ b.provider.kind,
     "LUNG_CREDENTIAL_SOURCE=" ++ source, "LUNG_CREDENTIAL_REF=" ++ b.provider.credentialSource.ref.val,
-    "LUNG_MODEL=" ++ b.route.modelId, "LUNG_BASE_URL=" ++ b.endpoint,
-    "LUNG_NO_PYTHON=1", "LUNG_JAIL_WORK_RO=1", "LUNG_JOURNAL=" ++ dir ++ "/review.j",
+    "LUNG_MODEL=" ++ b.route.modelId, "LUNG_BASE_URL=" ++ b.endpoint] ++
+    (if b.provider.kind == "openrouter" then #["LUNG_CREDENTIAL_FILE=" ++ credentialPath dir] else #[]) ++
+    #["LUNG_NO_PYTHON=1", "LUNG_JAIL_WORK_RO=1", "LUNG_JOURNAL=" ++ dir ++ "/review.j",
     "/bin/sh", "-c", "exec \"$@\" >/dev/null 2>&1", "sh", runner,
     "--no-orient", "--no-skills", "--reviewer", "--message-file", dir ++ "/request"]
 
