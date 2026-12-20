@@ -61,11 +61,6 @@ done
 # 3. Additive JSON migrations (beyond 0001_plan_init which plan.sql covers)
 for m in "$HERE"/migrations/000[2-9]_*.json "$HERE"/migrations/00[1-9][0-9]_*.json; do
   [ -e "$m" ] || continue
-  # Do not reinstall retired capabilities or their claim trigger, even
-  # transiently. pgroll retains its original history; 0077 handles upgrades.
-  case ${m##*/} in
-    0061_engagement_submission.json|0062_engagement_result.json|0064_delegate_finding.json|0065_finding_launch.json|0066_finding_funding.json|0067_project_finding.json|0068_captain_roster.json|0074_finding_requests.json|0076_investigations.json) continue ;;
-  esac
   python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["operations"][0]["sql"]["up"])' "$m" | run_psql >/dev/null
 done
 
