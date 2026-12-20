@@ -2,7 +2,9 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { execFile } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { basename, join } from "node:path";
+import { realpathSync } from "node:fs";
+import { basename, dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 
 const execFileAsync = promisify(execFile);
@@ -115,7 +117,8 @@ export default function (pi: ExtensionAPI) {
     async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
       const project = (params.project?.trim() || basename(ctx.cwd)).replace(/[^A-Za-z0-9._-]/g, "");
       if (!project) throw new Error("Could not determine project slug.");
-      const lungRoot = process.env.LUNG_REPO || ctx.cwd;
+      const lungRoot =
+        process.env.LUNG_REPO || resolve(dirname(realpathSync(fileURLToPath(import.meta.url))), "..", "..");
       const poolTask = join(lungRoot, "pool", "task");
       const projectId = await resolveProjectId(project);
       const hex = randomBytes(3).toString("hex");
