@@ -71,7 +71,7 @@ For ongoing use, define the observation window and eligible population **before*
 
 - **2.2.1 Plan for a result.** As a steward I can choose an unmet deliverable, identify dependencies and avoid conflicting parallel work. **Done when** two independent slices can run together, a conflicting slice waits, and integration follows prerequisites on one actual plan. **Partial:** `StewardRun.lean:2161` → `StewardWakes.lean:177` → `StewardPlan.plan`; `plan_submits_disjoint` covers file keys. Disjoint dispatch is not feature decomposition, DAG validation or optimal scheduling. At the baseline `README.md:54` credited `FeatureDagPlan`;  its selection and cycle checks have no demonstrated executable import path. Compare actual submission, planner prompt and SQL validation before deciding whether to wire or consolidate.
 - **2.2.2 Stop at value.** As an owner I can leave one objective with the steward and return to a result, a specific blocker or a decision only I can make. **Done when** the accepted deliverable closes with evidence and a further wake queues nothing unnecessary. **Gap:** `StewardRun.lean:862–891` counts declared paths outside `spec/` and `docs/` as wiring. It checks aggregate counts and prior plan IDs, not whether a consumer ran or a KR moved. A root document can qualify; a single earlier wiring item can mask later drift. Do not treat `WaveProgressGate` as proof of mission progress.
-- **2.2.3 Recover without erasing history.** As a steward I can process a new outcome despite historical plan formats. **Done when** a replay of the observed stale plan and a new result advances the right work once without discarding a genuinely missing active plan. **Open incident:** four `stewardFailed` wakes referenced `plan-I-01-25-retry`; inspect `StewardRun.lean:1675`, the actual project association, cursor ordering and importer. The earlier query by slug alone did not establish ownership. Do not delete outcomes or advance cursors on that basis.
+- **2.2.3 Recover without erasing history.** As a steward I can process a new outcome despite historical plan formats. **Done when** a Captain's reply does not start a different project's plan import, a genuine steward wake advances the right work once, and a genuinely missing active plan is still reported. **Open incident:** the [wake trace](#why-four-replies-produced-four-steward-failures) identifies a routing error, not a stale Prospecta plan.
 - **2.2.4 Self-healing.** As an operator I can leave a recoverable failure to the factory. **Done when** one known mechanical fault is repaired once, prior failure evidence reaches the retry, and a repeated unresolved fault stops with an actionable explanation. **Partial:** existing blocked digest, red-main, retry and host controls. Identify overlap with `Incident`, `TriageWake` and investigation logic before extending them.
 
 ### Epic 2.3. Coordinate specialists on shared resources (J, E)
@@ -230,6 +230,56 @@ Three cases where a missing import would lead to three different cleanup decisio
 **1.3.2 Learning: retain the intent, do not claim an active feedback loop.** `ImpactLearn.LearnState.step` and `Store.step` describe how evidence can change state. The red-main recording path is a producer, not a consumer of that state. On the LAN database each of `impact_policy`, `impact_assessment`, `impact_decision`, `impact_answer`, `impact_outcome` and `impact_preference_event` contained zero rows at review. This is evidence against claiming learned delegation from this store, not proof that all escalation mechanisms are absent. Preserve mandatory decisions. No automatic expansion of authority. A paired decision replay, not another telemetry table, is the missing evidence.
 
 **4.2.1–2 Memory: keep the working path; judged selection and reflection are separate gaps.** `CoreMain.recallFront` calls `MemoryWiring.recallBlock:294–303`, which asks the provider and passes the result to `MemoryPlan.inject`. It does not invoke `MemoryWiring.judgedRecallBlock:529`. The two `recallJudged*` abbreviations in `CoreMain` do not call that effectful path. This finding concerns Lung's front end, not whether the provider ranks results. At run end, writing redacted notes is distinct from formulating a reusable lesson. Keep authorized recall and evidence retention; do not count them as completion of the judged-recall or learning stories. The next evidence needed is a relevant and irrelevant pair at the model boundary and a later task using a corrected lesson, not another memory backend.
+
+### Operational evidence: authority, money, recovery and deployment
+
+Read-only follow-up at `cbf47caf`, 2026-12-20. Evidence is scoped to one LAN control plane, four installed worker files and one local image. No new assignment, paid request, rollout, schema change or recovery write. These observations supersede earlier claims of fleet-wide rollout, financial settlement and a stale downstream plan.
+
+#### What the six interactive requests establish (1.1, 1.2, 2.1, 2.4)
+
+Joined `lung.outcome` for `q='pool'` to `pgmq.a_pool` on message ID. Assignment and subsequent wake are separate records. Wake IDs below were matched by their payloads, not inferred from adjacent numbers.
+
+| Assignment | Worker outcome | Reported USD | Separate wake | Wake result |
+|---|---|---:|---|---|
+| 7808 | blocked, noProgress | 0.123994875 | 7809 | stewardFailed |
+| 7810 | blocked, runFailed | unknown | 7811 | stewardFailed |
+| 7812 | finding | 0.084049275 | 7813 | stewardFailed |
+| 7814 | finding | 0.058824000 | 7815 | stewardFailed |
+| 7816 | blocked, runFailed | unknown | 7817 | done |
+| 7818 | landed, `25ae401` | 0.081267900 | 7819 | done |
+
+**Measured:** three successful assignments, three blocked assignments, four failed follow-up wakes. Four records marked `spentExact` sum to **$0.34813605**, including a blocked attempt. The other two have no spend measurement. This is a known subtotal, not a complete bill. The earlier dashboard's six blocks covered the first four requests and their wakes. It was not six failed user requests.
+
+**What this did not demonstrate:** the LAN database had no `lung_worker` schema, no rows in `lung.allowances` or `lung.allowance_ledger`, and no matching `lung.items` for these six project slugs. Project-attributed queue telemetry is real. A ledger debit, independent reconciliation, binding to an initiative or enforcement of a provider ceiling cannot be inferred. The restricted cleanroom results are a different setting. Do not combine their guarantees with these LAN outcomes.
+
+`WorkMain.lean:245–271,357–395` distinguishes file and database profiles. The latter requires scoped funding and a reservation receipt; the file path uses provider resolution without that reservation. Both LAN projects examined had explicit `exempt` policies; `lung_acceptance.bindings` and `receipts` were empty. Exemption concerns independent assessment, not ordinary validation. `AcceptanceDispatch.workerQuery` can use the project exemption for an unbound ad hoc edit. Migration 0073 still joins on task UUID or slug, so a project-only row with null item coordinates cannot satisfy that join. This is a real difference between paths; do not loosen a required decision to make them look alike.
+
+**Disposition:** keep the tested restricted controls. Reconcile the two admission contracts before claiming parity. Use the existing cost sources, not a second accounting implementation. `gateway/server.ts:493,594,2754,2992–2993` skips or sums missing amounts as zero in some aggregates while individual amounts can be null. An operator needs the known sum **and** missing count. No new dashboard is implied.
+
+#### Why four replies produced four steward failures
+
+1. `.pi/extensions/lung-delegate.ts:45–47,75,126–128` invents a `pi_…` address for `--report`, then retrieves results by item ID via `--result`. It never opens that inbox. None of the four corresponding `inbox_…` names was registered in `pgmq.meta` at review. The shell contract in [pool/README.md](../pool/README.md) requires an existing inbox.
+2. The installed `lung.enqueue_outcome_wake` and `pool/sql/lung.sql:52–80` use `reply_to` as the steward address. Without a registered inbox they send the wake to the pool. The four archived wakes have the downstream project UUID but a `pi_…` steward. `ServeMain.lean:213–218` runs `lung-steward` on that wake. Pi can therefore receive a valid answer even when this unrelated follow-up fails.
+3. `StewardRun.lean:358–391` accepts a nonempty steward and derives a cursor identity from project and steward if none is supplied. `StewardRun/PlanWaveTypes.lean:201` defaults a non-`steward:` name to the literal project `lung`. `StewardRun.lean:2060–2083` uses that derived slug to filter outcomes. The wake's project UUID and the selected project history disagree.
+4. `importLandedPlans` at `StewardRun.lean:1661–1678` reads a plan file if the selected landed outcome has no inline plan. Archived message **2154** (`plan-I-01-25-retry`) belongs to **Lung**, not Prospecta, by both project slug and UUID. For comparison, the two implementation tasks had no explicit reply address, received `steward:prospecta` wakes and both wakes completed, even when 7816 itself failed.
+
+**Disposition:** fix address handling, not historical data. A result client that reads by ID does not need a fabricated inbox. A non-steward address must never implicitly choose another project's history. Preserve real inbox delivery and legitimate missing-plan errors. Do not clear 2154, reset a cursor, hide the symptom in the UI or retry a successful assignment. `gateway/server.ts:2479–2482` filters standard steward envelopes, not `outcome:pi_…` failures. The source trace and archived records explain the observed failure; they do not demonstrate a repaired run or establish that other projects' data was changed.
+
+#### Recovery is not one operation (1.2.2 and 2.2.4)
+
+| Path | What exists | Boundary of the claim |
+|---|---|---|
+| Interrupted tool call | `RecoverPlan.lean:48` settles interrupted calls without rerunning them and reports unknown external effects. | Does not inspect the recipient or prove it is safe to retry. |
+| Mechanical project failure | `StewardRun.lean:1517–1559` matches the item, records repeated incidents and checks retry identity before creating a retry. | This branch depends on a matching planned item. None of the six ad hoc requests had one. A fresh Captain submission is not automatic healing. |
+| Lost lease or report | `pool/sql/lung.sql` reaps exhausted deliveries. The isolated `0077f835` exercise retained a hold despite a blocked queue result and a published commit. | The fixture operator checked the recipient and settled. No automatic effect reconciliation or live meter follows from that test. |
+
+**Disposition:** keep distinct protections for duplicate execution, duplicate scheduling and duplicate charges. Do not add an investigation lifecycle to paper over a misrouted wake. The missing outcome is a justified retry or stop after checking the recipient, not more retries.
+
+#### Installation and image evidence (2.4.2 and 3.1)
+
+- **Fleet:** four loop services were active, with the same checkout revision. Three installed `lung-work` files shared SHA-256 prefix `a917ed3bcd08` and contained the project-exemption fallback SQL from `f3d5094e`. The fourth (`bd5493fb9178`) contained only the earlier per-item query. A Git update failed in the previous rollout. This is concrete installed-file drift, not proof of the exact source revision or of which binary every process used. The successful edit proves one path, not uniform eligibility. Verify the installed artifact and the same admission case on the outlier before claiming convergence.
+- **Container:** inspected local image `5e2e8fb6da48` with networking disabled and no mounts. It has `lung-work`, `lung-serve` and the `lung-entrypoint` entrypoint. The image has no `LUNG_TOOL_ROOT` setting, `scripts/task`, `pool/repo-cache`, `mise` or `bwrap`. `WorkMain.lean:271` requires an absolute installation root for database profiles, `WorkCalls.lean:56–57` names the launcher and cache helper, and `WorkLaunch.lean:36` uses `mise exec`. A supplied environment variable alone cannot install the missing files. This explains why running `lung-agent` directly is insufficient. It does not establish which isolation backend a given deployment needs.
+- **Build:** `cloud/worker/Dockerfile` conditionally verifies Lean and pgroll only when hashes are supplied and requests `pnpm@latest`. A successful build is not evidence of a reproducible or signed image. Keep 3.1.1 partial until the actual image worker handles a bounded assignment without borrowing a checkout. Keep release reproducibility separate.
 
 ### What the import scan really tells us
 
