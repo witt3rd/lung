@@ -299,4 +299,51 @@ worker_queue finish pool "$m" 1 '{"outcome":"blocked","kind":"runFailed"}' >/dev
 [ "$(settle_job 12)" = t ] && [ "$(settle_job 12)" = t ] && [ "$(settle_job 13)" = f ] && ran_case || fail 'settlement replay conflict'
 [ "$("$T/bin/psql-worker" -XAtc "$balance_sql")" = 'lung-allowance|178|20|5' ] && ran_case || fail 'settlement did not reconcile'
 [ -z "$(reserve_job "$win" 1)" ] && ran_case || fail 'finished job funded again'
+# Enrolled queue boundary. h_other has no legacy host-group membership.
+docker exec -i "$ID" psql -Xq -U postgres -d postgres -v ON_ERROR_STOP=1 <<'SQL'
+insert into lung_acceptance.project_policies(project_id,tenant_id,revision,requirement,owner_id)
+select project_id,tenant_id,1,'exempt',gen_random_uuid() from lung_worker.bindings where host_id='other';
+insert into lung.capacity_pools(pool_id,kind,max_slots,last_heartbeat_at) values ('other','fixed',1,now());
+grant execute on function lung_worker.draining(),lung_worker.snapshot(text),lung_worker.outcomes(text),
+ lung_worker.claim(text,text,int),lung_worker.renew(text,bigint,int,int),lung_worker.finish(text,bigint,int,jsonb) to h_other;
+SQL
+scoped() { docker exec "$ID" psql -XAt -U h_other -d postgres -v ON_ERROR_STOP=1 -c "$1"; }
+[ "$(scoped "select has_schema_privilege('lung','usage')")" = f ] && ran_case || fail 'global queue visible to scoped worker'
+worker_queue send pool hidden '{"project":"lung","project_id":"00000000-0000-7000-8000-000000000001"}' >/dev/null
+worker_queue send pool own '{"project":"other","project_id":"00000000-0000-7000-8000-000000000002"}' >/dev/null
+worker_queue send pool conflict '{"project":"other","project_id":"00000000-0000-7000-8000-000000000001"}' >/dev/null
+[ "$(scoped "select body->>'id' from lung_worker.snapshot('pool')")" = own ] && ran_case || fail 'queue crossed project boundary'
+[ "$(scoped "select count(*) from lung_worker.outcomes('pool')")" = 0 ] && ran_case || fail 'foreign outcomes visible'
+[ "$(scoped "select count(*) from lung_worker.claim('pool','hidden',120)")" = 0 ] && ran_case || fail 'foreign claim allowed'
+[ "$(docker exec "$ID" psql -XAt -U postgres -d postgres -c "select read_ct from pgmq.q_pool where message->>'id'='hidden'")" = 0 ] && ran_case || fail 'foreign delivery consumed'
+own=$(scoped "select msg_id from lung_worker.claim('pool','own',120) where gen=1")
+[ -n "$own" ] && ran_case || fail 'scoped claim failed'
+docker exec "$ID" psql -Xq -U postgres -d postgres -c "update lung.capacity_pools set draining=true where pool_id='other'"
+[ "$(scoped 'select lung_worker.draining()')" = t ] && ran_case || fail 'scoped drain not visible'
+[ "$(scoped "select lung_worker.renew('pool',$own,1,120)")" = t ] && ran_case || fail 'drain stopped existing work'
+for attempt in first retry; do
+  [ "$(scoped "select lung_worker.finish('pool',$own,1,'{\"outcome\":\"done\"}')")" = t ] && ran_case || fail 'scoped finish failed'
+done
+[ "$(scoped "select id from lung_worker.outcomes('pool')")" = own ] && ran_case || fail 'wrong archived scope'
+worker_queue send pool deferred '{"project":"other","project_id":"00000000-0000-7000-8000-000000000002","deps":[],"keys":[],"class":"impl","needs":[],"retries":1,"priority":5,"intent":"probe","done_when":"reported"}' >/dev/null
+[ "$(scoped "select count(*) from lung_worker.claim('pool','deferred',120)")" = 0 ] && ran_case || fail 'draining host claimed new work'
+# The real database-profile supervisor must use those ports, not the legacy
+# queue role. The child is deliberately a fixture, never a paid model.
+cat > "$T/bin/psql-scoped" <<PSQL
+#!/bin/sh
+exec docker exec -i "$ID" psql -U h_other -d postgres "\$@"
+PSQL
+cat > "$T/bin/lung-work" <<'WORK'
+#!/bin/sh
+set -eu
+test "$1" = run
+jq -e '.claimed=="deferred" and .body.project=="other"' "$LUNG_CLAIM_FROM" >/dev/null
+printf '%s\n' '{"outcome":{"outcome":"blocked","kind":"runFailed","reason":"fixture","citations":[]},"landed":null,"calls":0,"spent":0}' > "$LUNG_REPORT_FILE"
+WORK
+chmod +x "$T/bin/psql-scoped" "$T/bin/lung-work"
+docker exec "$ID" psql -Xq -U postgres -d postgres -v ON_ERROR_STOP=1 -c "update lung.capacity_pools set draining=false where pool_id='other'"
+env -i PATH="$T/bin:$PATH" HOME="$T" LUNG_HOME="$T/home" LUNG_HOST=other LUNG_POOL_PSQL="$T/bin/psql-scoped" \
+  PGHOST=localhost PGPORT=5432 PGDATABASE=postgres PGUSER=h_other LUNG_KEEP_RUN="$T/kept" \
+  timeout 45 .lake/build/bin/lung-serve @db pool 120 30 > "$T/serve.out" 2> "$T/err" || fail 'scoped supervisor failed'
+[ "$(scoped "select count(*) from lung_worker.outcomes('pool') where id='deferred' and body->>'outcome'='blocked'")" = 1 ] && ran_case || fail 'scoped supervisor failed to report the child outcome'
 ran_done test_cleanroom_db_bootstrap

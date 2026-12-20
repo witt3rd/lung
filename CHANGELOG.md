@@ -4,6 +4,8 @@
 
 ## Unreleased
 
+- `lung-serve @db` requires [0075 scoped fixed-host queue access](pool/README.md#scoped-fixed-host-queue-0075). Verify project coordinates, capacity and admission before upgrading. Do not grant the legacy global queue role.
+
 - Database-backed workers need [0073 for lease-scoped acceptance lookup](pool/README.md#acceptance-lookup-for-restricted-workers-0073). Do not grant the global acceptance view to these workers.
 
 - Database workers require [0072 reservation and meter enrollment](pool/README.md#worker-reservation-and-metering-0072-after-0071) after 0071. An unconfirmed hold blocks launch. Reconcile outstanding effects before retry or rollback.

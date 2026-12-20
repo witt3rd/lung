@@ -245,7 +245,7 @@ def usage : IO UInt32 := do IO.eprintln LungSpec.ServeRun.usageText; pure 2
 /-- Open the queue connection for `lung-serve`: `LungSpec.ServeRun.profileFilePath?` selects database-env vs file profile. -/
 def openServeConn (profilePath : String) : IO (Except String Lung.PoolQueue.Conn) :=
   match LungSpec.ServeRun.profileFilePath? profilePath with
-  | none => Lung.PoolQueue.connFromEnvOnly
+  | none => return (← Lung.PoolQueue.connFromEnvOnly).map fun c => { c with authority := .enrolledWorker }
   | some path => Lung.PoolQueue.connFromProfile path
 
 def main (args : List String) : IO UInt32 := do

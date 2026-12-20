@@ -35,6 +35,7 @@ structure Conn where
   psql : Array String := #["psql"]
   env : Array (String × Option String) := #[]
   schemaVersion : Option String := none
+  authority : LungSpec.QueueConn.Authority := .operatorProfile
 
 /-- Why a verb gave no answer: `LungSpec.QueueCli.Err` (psql's exit code 2 is unreachable, every other failing code a refusal). -/
 abbrev Err := LungSpec.QueueCli.Err
@@ -98,7 +99,7 @@ abbrev Claimed := LungSpec.QueueCli.Claimed
 
 /-- `lung.claim`: the item by id (`none`: the head of the queue, an inbox). `none` when nothing can be claimed (leased, delayed, absent, exhausted). -/
 def claim (c : Conn) (q : String) (id : Option String) (lease : Nat) : IO (Except Err (Option Claimed)) := do
-  let sql := "select json_build_object('msg_id', msg_id, 'gen', gen, 'body', body) from lung.claim(:'q', nullif(:'id', ''), :'lease'::int)"
+  let sql := s!"select json_build_object('msg_id', msg_id, 'gen', gen, 'body', body) from {c.authority.schema}.claim(:'q', nullif(:'id', ''), :'lease'::int)"
   pure (reading (← run c sql [("q", q), ("id", id.getD ""), ("lease", toString lease)]) LungSpec.QueueCli.readClaim)
 
 /-- A query that answers one boolean: `t` true, `f` (or nothing) false, anything else is not an answer. -/
@@ -107,20 +108,20 @@ private def yes (c : Conn) (sql : String) (vars : List (String × String)) : IO 
 
 /-- `lung.renew`: renewed (true), or refused (false: a stale delivery number, or not the holder). -/
 def renew (c : Conn) (q : String) (msg gen lease : Nat) : IO (Except Err Bool) :=
-  yes c "select lung.renew(:'q', :'m'::bigint, :'g'::int, :'l'::int)" [("q", q), ("m", toString msg), ("g", toString gen), ("l", toString lease)]
+  yes c s!"select {c.authority.schema}.renew(:'q', :'m'::bigint, :'g'::int, :'l'::int)" [("q", q), ("m", toString msg), ("g", toString gen), ("l", toString lease)]
 
 /-- `lung.finish`: recorded (true; a retry after a lost reply is true again), or refused (false). -/
 def finish (c : Conn) (q : String) (msg gen : Nat) (outcome : String) : IO (Except Err Bool) :=
-  yes c "select lung.finish(:'q', :'m'::bigint, :'g'::int, :'o'::jsonb)" [("q", q), ("m", toString msg), ("g", toString gen), ("o", outcome)]
+  yes c s!"select {c.authority.schema}.finish(:'q', :'m'::bigint, :'g'::int, :'o'::jsonb)" [("q", q), ("m", toString msg), ("g", toString gen), ("o", outcome)]
 
 /-- Every live message, one JSON row each: what `choose` reads. -/
 def snapshot (c : Conn) (q : String) : IO (Except Err (List String)) := do
-  let sql := "select json_build_object('msg_id', msg_id, 'gen', gen, 'visible', visible, 'exhausted', exhausted, 'host', host, 'enq_at', enq_at, 'vt_at', vt_at, 'db_now', db_now, 'body', body) from lung.snapshot(:'q')"
+  let sql := s!"select json_build_object('msg_id', msg_id, 'gen', gen, 'visible', visible, 'exhausted', exhausted, 'host', host, 'enq_at', enq_at, 'vt_at', vt_at, 'db_now', db_now, 'body', body) from {c.authority.schema}.snapshot(:'q')"
   pure ((← run c sql [("q", q)]).map LungSpec.QueueCli.rows)
 
 /-- Every finished message, one JSON row each. -/
 def outcomes (c : Conn) (q : String) : IO (Except Err (List String)) := do
-  let sql := "select json_build_object('msg_id', msg_id, 'id', id, 'gen', gen, 'host', host, 'at', at, 'body', body) from lung.outcomes(:'q')"
+  let sql := s!"select json_build_object('msg_id', msg_id, 'id', id, 'gen', gen, 'host', host, 'at', at, 'body', body) from {c.authority.schema}.outcomes(:'q')"
   pure ((← run c sql [("q", q)]).map LungSpec.QueueCli.rows)
 
 /-- Recent finished messages, filtered by time window (seconds) and bounded by row limit in Postgres. -/
@@ -503,11 +504,11 @@ def main (args : List String) : IO UInt32 := do
   | .ok c => cli c args
 
 /-- Whether `hostId` is marked `draining` or disabled (`not enabled`) in `lung.capacity_pools`.
-    Returns `false` when the table or row does not exist (offline mocks / unmigrated stores). -/
+    Enrolled workers require explicit permission to start. -/
 def isHostDraining (c : Conn) (hostId : String) : IO Bool := do
-  let sql := "select case when exists (select 1 from lung.capacity_pools where pool_id = :'host_id' and (draining or not enabled)) then 't' else 'f' end"
-  match ← run c sql [("host_id", hostId)] with
-  | .ok out => pure (trimmed out == "t")
-  | .error _ => pure false
+  let sql := match c.authority with
+    | .enrolledWorker => "select lung_worker.draining()"
+    | .operatorProfile => "select case when exists (select 1 from lung.capacity_pools where pool_id = :'host_id' and (draining or not enabled)) then 't' else 'f' end"
+  pure (c.authority.stopAdmission (← run c sql [("host_id", hostId)]).toOption)
 
 end Lung.PoolQueue

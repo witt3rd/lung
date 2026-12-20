@@ -18,8 +18,9 @@ cat > "$T/bin/psql" <<PSQL
 #!/bin/sh
 q=\$(cat); printf '%s|%s\n' "\$PGUSER" "\${PGSSLMODE-unset}" > "$T/pgenv"; printf '%s\n' "\$q" >> "$T/log"; printf '%s\n' "\$@" >> "$T/args"
 case "\$q" in
-  *lung.snapshot*) [ -z "\$FAILQ" ] || exit 2; printf '%s %s %s %s\\n' "\$PGHOST" "\$PGPORT" "\$PGDATABASE" "\$PGUSER" > "$T/conn"; [ -z "\$HANG" ] || sleep 30; [ ! -f "$T/snapshot" ] || cat "$T/snapshot";;
-  *lung.outcomes*) :;;
+  *lung_worker.draining*) echo f;;
+  *lung_worker.snapshot*|*lung.snapshot*) [ -z "\$FAILQ" ] || exit 2; printf '%s %s %s %s\\n' "\$PGHOST" "\$PGPORT" "\$PGDATABASE" "\$PGUSER" > "$T/conn"; [ -z "\$HANG" ] || sleep 30; [ ! -f "$T/snapshot" ] || cat "$T/snapshot";;
+  *lung_worker.outcomes*|*lung.outcomes*) :;;
   *lung.claim*) cat "$T/claim.item";;
   *lung.renew*) echo t;;
   *lung.finish*) echo t;;
