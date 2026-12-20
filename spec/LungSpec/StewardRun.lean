@@ -449,7 +449,7 @@ def decodeSnapshotRow (line : String) : Option (String × List String) := do
   if isStewardWakeBody b then none
   else
     let id ← (b.getObjValAs? String "id").toOption
-    pure (id, decodeStringArr b "files")
+    pure (id, snapshotFiles b)
 
 /-- Decode one goal row from `lung.goals`. -/
 def decodeGoalRow (line : String) : Option Health.Goal := do
