@@ -362,4 +362,29 @@ example : clientEnv managedProfile none none none none none ⟨none, true, none,
 theorem addrOf_profile_alone : ∃ a, addrOf witnessProfile {} = .ok a ∧ a.host = "queue.example" ∧ a.port = 6000 ∧ a.db = "qdb" ∧ a.user = "h_h1" :=
   ⟨⟨"queue.example", 6000, "qdb", "h_h1"⟩, rfl, rfl, rfl, rfl, rfl⟩
 
+/-- The port is selected by the supervisor's connection contract, never queue data.
+    Database workers use only the scoped routines; grants enforce the same boundary. -/
+inductive Authority where
+  | operatorProfile | enrolledWorker
+  deriving DecidableEq, Repr
+
+def Authority.schema : Authority → String
+  | .operatorProfile => "lung"
+  | .enrolledWorker => "lung_worker"
+
+/-- Unknown admission status cannot open an enrolled worker. File-profile hosts
+    retain compatibility with stores predating the capacity table. -/
+def Authority.stopAdmission (a : Authority) (answer : Option String) : Bool :=
+  match a with
+  | .enrolledWorker => answer != some "f"
+  | .operatorProfile => answer == some "t"
+
+theorem enrolled_requires_clear (answer : Option String) :
+    Authority.enrolledWorker.stopAdmission answer = false ↔ answer = some "f" := by
+  simp [Authority.stopAdmission]
+
+example : Authority.enrolledWorker.stopAdmission none = true ∧
+    Authority.enrolledWorker.stopAdmission (some "f") = false ∧
+    Authority.enrolledWorker.schema ≠ Authority.operatorProfile.schema := by decide
+
 end LungSpec.QueueConn
