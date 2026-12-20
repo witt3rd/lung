@@ -38,7 +38,10 @@
       "paths": [
         "docs/*",
         "README.md",
+        "MISSION.md",
         "ROADMAP.md",
+        "AGENTS.md",
+        "ETHOS.md",
         "CHANGELOG.md",
         "VERSION",
         "LICENSE",

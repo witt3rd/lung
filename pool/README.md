@@ -46,7 +46,7 @@ Unknown drain status stops new admissions. Rehearse a real claim, drain, renewal
 
 ### Remaining worker operations
 
-Source baseline `8eeeb0c1`. This is a caller inventory for the first bounded job, **not grants to apply**. [WorkerPrincipal](../spec/LungSpec/WorkerPrincipal.lean) defines a conservative single-scope login contract. It is not yet a database enforcement mechanism. The existing queue derives `lung.host()` from `session_user` by removing `h_`; `HostProfileDb` resolves `LUNG_HOST` or hostname, and file profiles also exist. These can disagree. A name, matching prefix, successful connection or correctly shaped profile is not authorization.
+Source baseline `8eeeb0c1`. This is a caller inventory for the first bounded job, **not grants to apply**. The existing queue derives `lung.host()` from `session_user` by removing `h_`; `HostProfileDb` resolves `LUNG_HOST` or hostname, and file profiles also exist. These can disagree. A name, matching prefix, successful connection or correctly shaped profile is not authorization.
 
 Authenticate a dedicated login per tenant/project/host binding for the pilot. Resolve all current bindings from the database session, never by filtering with a requested host. Reject zero, duplicate, inactive, mismatched or ambiguous bindings before returning a profile. A privileged routine's effective role is not its caller. A pool that collapses callers onto one backend login must establish equivalent authenticated isolation or refuse this mode. Do not infer scope from environment, file, queue body or guest input.
 
