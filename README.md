@@ -2,13 +2,11 @@
 
 [Product roadmap: current priorities, evidence and completion criteria](ROADMAP.md)
 
-**A formally verified autonomous software factory — powered by a verified bare-metal (VBM) agent harness and application framework.**
+**Lung is an agent runtime, software factory and application framework built around executable Lean specifications.**
 
-`lung` turns a repository into a self-building software factory: Scope DAGs → OKR Ladders → Initiatives → Work Units → Cases, planned by autonomous stewards, executed across elastic cloud or LAN worker fleets, self-healed on mechanical failures, and landed straight to `main` with zero human code review.
+You can delegate a repository question or a code change to a shared worker pool. A question returns a finding without publication. A code change goes through the project's configured checks. Longer-running projects can use a steward to plan work and handle selected failures.
 
-Underneath the factory is a **Lean 4 → C23/WASM verified bare-metal (VBM) agent harness**: the agent loop, context economy, tool dispatch, hash-chained journals, capacity algebra, scheduling, and multi-agent coordination are all **machine-checked in Lean 4** and compiled to standalone native binaries.
-
-As an **opinionated application framework** (`docs/decisions/0083-lung-app-framework.md`), every application built on `lung` inherits the entire factory — elastic cloud workers, zero-secret credential brokerage, a shared Svelte 5 oversight & product UI (`@lung/ui`), unified interactive chat, Postgres + ClickHouse observability, and native Telegram gateways — out of the box.
+Applications can also [use Lung at runtime](docs/decisions/0083-lung-is-an-application-framework.md), for example by integrating the shared UI and gateway. See the [mission reconciliation](docs/mission-reconciliation.md) for the distinction between working integrations, isolated demonstrations and design goals.
 
 Licensed under **Apache License 2.0** (`LICENSE`, `NOTICE`). Built and maintained by autonomous agents under high-velocity trunk-based development.
 
@@ -16,11 +14,10 @@ Licensed under **Apache License 2.0** (`LICENSE`, `NOTICE`). Built and maintaine
 
 ## Why lung
 
-- **Verified by construction, not by hope.** Every executable decision is a pure Lean 4 function with machine-checked theorems (`spec/LungSpec/`), bound to thin I/O ports (`impl/Lung/`) and a minimal, audited C23 HTTP/TLS substrate (`substrate/http.c`). No `sorry`, no `admit`, no unproved axioms, zero heuristics on prose.
-- **Code decides; models judge.** Deterministic policy (budget gates, file-key disjointness, finish-first + breadth-first round-robin scheduling, circuit breakers, capacity caps, authz) lives in proved Lean code. Judgment (planning, coding, semantic review, natural-language answers) belongs to LLMs and decision models behind typed ports, failing closed.
-- **One agent core.** Every agent is an ephemeral instance with the full capability set (context economy, parallel tools, durable HMAC-signed journals, crash recovery, steering, quotas). Roles are data profiles, never special-cased code paths (`docs/decisions/0028-agent-identity-and-memory.md`).
-- **Context is golden.** Prompt-cache-coherent append-only requests, bounded tool-result admission with out-of-line pointer storage (`recall`), and zero arbitrary token/round/truncation caps (`docs/limits.md`).
-- **Self-building applications.** Applications built on `lung` share one verified control plane: Scope DAGs → OKR Ladders → Initiatives → Work Units → Cases, with autonomous stewards that plan waves, self-heal mechanical blocks, escalate only true owner decisions (7-part Asks), and land verified commits straight to `main`.
+- **Executable specifications.** `spec/LungSpec/` contains Lean functions and machine-checked theorems. For example, the interpreter uses `InterpStep` for tool calls and batches. See the [trust boundary](docs/trust-boundary.md) for what these proofs do not cover.
+- **Code decides; models judge.** The design separates deterministic policy from judgment. For example, a model can propose a plan while code selects file-disjoint submissions.
+- **One agent core is the design goal.** The native agent supports profiles, durable journals, steering and recovery. The [gateway chat loop](ui/src/lib/server/chat-runtime.ts) is currently a separate implementation.
+- **Context continuity.** The agent keeps large results out of line and supports retrieval through `recall`. See [limits](docs/limits.md) for the intended policy.
 
 ---
 
@@ -48,27 +45,27 @@ The operator supplies the evaluator and sandbox. No separate publication service
 
 ## What ships in the box
 
-### 1. Verified Bare-Metal Binaries (`spec/` + `impl/` + `substrate/`)
+### 1. Native binaries (`spec/` + `impl/` + `substrate/`)
 Built from Lean 4.37.0 + C23 static OpenSSL into standalone native executables:
-- **`lung-agent`** — the verified single-core agent runtime (OpenRouter & GitHub Copilot providers with `LUNG_PI_AUTH` import, streaming, parallel tool calling, **multimodal image input** via `--image <path>`, ACP `ContentBlock.image`, and mid-turn `guest.py` `read_image()` with out-of-line `<journal>.media/` sidecars and byte-identical text-only turns, safe `--message-file <path|->` prompt delivery, `LUNG_MODALITIES`, hash-chained journal + redacted reasoning log, crash recovery, steering, provider failover, Direct-ACP v1 stdio server `--acp [--continue JOURNAL]` with declarative `ToolPermissions` & `WorkArtifact`, MCP client `McpPort` over stdio/Streamable HTTP with `allowedTools` pinning & `Policy.redact`, NDJSON streaming `--output-format ndjson`, `bwrap | container` jail mode, `cmd_timeout <= remaining_round_ms` clamp, host-gw relay, zero-disk DB context hydration `static_docs`/`dynamic_docs` + `doc_read` (with `offset`/`limit` line-range reading)/`doc_write`/`doc_list` over standalone REST (`/docs/*`, `/lookup`, `/retain`), **Queryable Memory** (`LungSpec.QueryableMemory`: write-time Skeletal Epoch archival to `POST /epochs/put`, `memory_probe` tool for Approach A/C `POST /ghost-probe`, and ambient pre-turn `.round` ghost rehydration), continuous presence tools, judged memory recall via `vbm-memory`, and cache-coherent per-turn `[meter]`).
+- **`lung-agent`** — the native agent runtime (OpenRouter & GitHub Copilot providers with `LUNG_PI_AUTH` import, streaming, parallel tool calling, **multimodal image input** via `--image <path>`, ACP `ContentBlock.image`, and mid-turn `guest.py` `read_image()` with out-of-line `<journal>.media/` sidecars and byte-identical text-only turns, safe `--message-file <path|->` prompt delivery, `LUNG_MODALITIES`, hash-chained journal + redacted reasoning log, crash recovery, steering, provider failover, Direct-ACP v1 stdio server `--acp [--continue JOURNAL]` with declarative `ToolPermissions` & `WorkArtifact`, MCP client `McpPort` over stdio/Streamable HTTP with `allowedTools` pinning & `Policy.redact`, NDJSON streaming `--output-format ndjson`, `bwrap | container` jail mode, `cmd_timeout <= remaining_round_ms` clamp, host-gw relay, zero-disk DB context hydration `static_docs`/`dynamic_docs` + `doc_read` (with `offset`/`limit` line-range reading)/`doc_write`/`doc_list` over standalone REST (`/docs/*`, `/lookup`, `/retain`), **Queryable Memory** (`LungSpec.QueryableMemory`: write-time Skeletal Epoch archival to `POST /epochs/put`, `memory_probe` tool for Approach A/C `POST /ghost-probe`, and ambient pre-turn `.round` ghost rehydration), continuous presence tools, judged memory recall via `vbm-memory`, and cache-coherent per-turn `[meter]`).
 - **`lung-steward`** — autonomous project steward: ingests outcomes, records git deliverables and runtime-stamped deliverable marks (`0046`), auto-heals mechanical blocks (pair-scoped `dep_deadlock` 1-pass frontier rewire with automatic blocked-dep cancellation, multi-file `noProgress` & single-file lease-lapse auto-decompose, `planBadItem` 2-strike circuit breaker, and any-non-zero-exit host `setupStep` auto-drain breaker), dispatches finish-first + breadth-first work (`LungSpec.ScheduleScore`), and requests dependency plans from a planning worker. The worker submits through `lung_steward_submit_plan`. `StewardPlan` selects file-disjoint submissions; that is not the same as validating the entire proposed graph with `FeatureDagPlan`. See the [planning trace](docs/mission-reconciliation.md#planning-learning-and-memory).
 - **`lung-serve` / `lung-dispatch` / `lung-work` / `lung-orchestrate`** — claim-loop host daemon, sandboxed worktree launcher (`bwrap` / container isolation), and task-cycle orchestrator.
 - **`lung-queue`** — Postgres + `pgmq` durable queue, lease, hold, and projection CLI.
 - **`lung-telemetry` / `lung-protected` / `lung-judge-report` / `lung-onboard` / `lung-check` / `lung-sim`** — ClickHouse telemetry shipper, protected-path verifier, decision-model reporter, project onboarder, proof/boundary checker, and 20,000-agent simulator.
 
 ### 2. Elastic Cloud & LAN Fleets (`cloud/` + `pool/`)
-- **Unified Capacity Model (`docs/decisions/0084-capacity-model.md`, `LungSpec.Capacity`):** One proved algebra over **fixed LAN build hosts** (heartbeat + drain gated) and **elastic cloud containers** (Cloudflare Containers with `min`/`max`/`enabled` autoscaling, zero-interruption rolling updates, and R2 artifact/build caching), monotonically bounded by Scope DAG `slot_cap`.
-- **Zero-secret workers (`cloud/broker/`):** Ephemeral credential broker minting scoped GitHub App and LLM keys per run; private R2 object proxy for build caches, run evidence, and encrypted attachments; zero static secrets in worker containers (`docs/decisions/0070-the-cloud-factory-loamis-built-by-lung-in-the-cloud.md`).
-- **State vs. Output (`docs/decisions/0080-state-in-postgres-output-in-clickhouse.md`):** Operational state in Postgres (`pool/migrations/`, `pgroll`-managed, `FORCE ROW LEVEL SECURITY` fail-closed for non-owner roles); high-volume telemetry and worker traces in ClickHouse.
+- **Capacity:** [The capacity model](docs/decisions/0084-capacity-model.md) describes fixed and elastic resources. The queue has its own claim checks. The `LungSpec.Capacity` proofs alone do not establish combined LAN and cloud enforcement.
+- **Credential broker (`cloud/broker/`):** Supports scoped credentials and a private object proxy. Check actual credential lifetimes and worker configuration for each deployment.
+- **[State vs. output](docs/decisions/0080-state-lives-in-the-database.md):** Postgres holds shared factory state. ClickHouse is for telemetry and worker traces.
 
 ### 3. Shared Oversight & Product UI (`@lung/ui` + `@lung/ui/server` in `ui/`)
 - **Drop-in Svelte 5 + Tailwind component library (`@lung/ui`):** Unfolding Canvas (Goals & OKRs, Initiatives, Work Units, Live Worker Tail with hydrated reasoning folds, Decisions / 7-part Asks, Incidents, Files, Providers, Users & Roles, Spend & Health), scoped cleanly under `.lung-ui-host` so product apps keep their own typography and design system.
-- **Shared Edge Gateway (`@lung/ui/server`):** One `handleLungGateway` catch-all handler (`0086`) backed by PostgREST RPCs (`0018`–`0054`), unifying LAN and Cloudflare Workers deployments.
-- **Unified Interactive Chat (`LungSpec.ChatSession`):** One conversational engine powering both operator **Steward Chat** (with harness-mediated read-only `db_query`) and product-facing **User Ask** drawers, with fast-model live status lines and zero invented caps.
+- **Shared Edge Gateway (`@lung/ui/server`):** `handleLungGateway` binds application routes to database RPCs. The LAN gateway has its own server.
+- **Interactive chat:** LAN and edge steward chat share TypeScript `runChatTurn`. Depending on the supplied ports, tools include read-only queries, work submission and initiative status changes.
 - **Private Files & Write-Only Secret Deposit:** Operator/user uploads live in private R2 (`lung.attachments`, never Git); credentials go straight to Cloudflare Secrets Store / Supabase Vault write-only.
 
 ### 4. Multi-Channel Gateways (`cloud/channels/telegram/`, `cloud/channels/voice/`)
-- **Native Telegram Bot API 10.1+ adapters:** One bot per product or fleet, role-gated via `lung.channel_links` and `LungSpec.Authz`, with live SSE streaming via `/v1/commands/send_chat`, inline Ask resolution buttons, and multi-project steward switching (`/project`, `/steward`).
+- **Native Telegram Bot API 10.1+ adapters:** One bot per product or fleet, with principal resolution via `lung_channel_resolve_principal`, with live SSE streaming via `/v1/commands/send_chat`, inline Ask resolution buttons, and multi-project steward switching (`/project`, `/steward`).
 - **LiveKit Voice & SIP Channel (`0087`, `0050`):** Full-duplex voice agent (`cloud/channels/voice/`) with E.164 phone linking, SIP DTMF PIN step-up verification, and live transcripts synced into the shared Postgres chat session.
 
 ### 5. Zero-Human Trunk-Based Landing (`.land/` + `scripts/lung-upgrade`)
@@ -118,7 +115,7 @@ sha256sum -c SHA256SUMS.txt && tar -xzf lung-v0.1.6-linux-x86_64.tar.gz
 
 ### Build & Verify
 ```bash
-# Build all verified binaries (zero warnings)
+# Build the native binaries (zero warnings)
 mise exec -- scripts/build-all.sh
 
 # Run the verified offline checks & proof/boundary gate

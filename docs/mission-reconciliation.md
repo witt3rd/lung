@@ -307,6 +307,65 @@ Here are all 56 spec candidates with no path found, grouped by the question they
 
 The other eight specs (`CachePort`, `CharterDb`, `Deployment`, `DeploymentManifest`, `Gateway`, `HoldsRunsDb`, `SkeletonPlan`, `Tenant`) appeared only through comparison roots. The two implementation candidates were `Lung.Decisions` and `Lung.IdentityDb`. A suite that checks an adapter is not evidence that production selected it. Equally, a library or theorem need not have a runtime caller to be valuable.
 
+### Agent, identity, channels and verification: where decisions actually run
+
+Source review at `d376e7df`, plus read-only LAN counts on 2026-12-20. These are architectural findings, not fresh runtime tests. A dependency is not evidence of a particular invocation. Conversely, absence from the Lean executable graph does not imply that the user experience is absent.
+
+#### Two agent loops, not just two transports (1.1.4, 3.2.1, 5.2.1)
+
+| Question | Native agent | Gateway steward chat |
+|---|---|---|
+| Who runs the turn? | `CoreMain.lean:555` enters `CoreMainRead.ioMainNdjson`; ACP `runAcpSessionTurn` binds a session to the interpreter. `Interp.lean:79–103` uses `InterpStep` for tool calls, batches and the drive loop. | `gateway/server.ts:5933` and `ui/src/lib/server/edge-gateway.ts:1350` both call `ui/src/lib/server/chat-runtime.ts:389`. Its own loop builds messages, calls `/chat/completions`, interprets tool calls and emits a terminal event (`439–516`). It is not forwarding the turn to `lung-agent`. |
+| Who supplies tools? | `Roles.lean:111–154` assembles ports, including MCP discovery. ACP filters the exposed tool array and regenerates declarations in `CoreMain.lean:233–243,317,348`. `Ports.lean` binds the Python, finish, report and host gateway clients. | `chat-runtime.ts:414–428,543–671` uses profile and available callbacks. `db_query` is read-only; `submit_work`, `set_initiative_status` and blackboard writes are not. The comment describing the whole batch as read-only is inaccurate. |
+| What result is guaranteed? | A configured agent can run tools and record a journal. `scripts/test_acp.sh` and `test_mcp.sh` exercise declaration filtering and tool interaction. Check the actual effect, not just the visible tool list. | Chat can emit `answered` when there is no tool call, including a fallback for missing content. That is not an accepted task outcome. Native journal, money and interruption guarantees cannot be transferred to this path by analogy. |
+
+**Concrete divergence:** LAN `submitWork` (`gateway/server.ts:5944–5975`) requires concrete paths, treats research as a file deliverable and sends a queue body. Edge `submitWork` (`edge-gateway.ts:1417–1439`) constructs a different payload for `lung_gateway_command`. File separators, class and completion text differ. The Pi report route instead requests text without publication. Some differences are appropriate for different deliverables. Compare the **same** request at the receiving queue before calling the adapters equivalent or replacing one. Neither standard implementation string ('implemented cleanly, zero warnings, Tier 1 green') captures the user's specific acceptance criterion.
+
+**Disposition:** keep channel presentation, streaming and the working tool ports. Consolidate duplicated execution policy only where it changes the requested behavior. Do not delete the chat runtime on the assumption that the native client already handles all its ports. Do not extend a second planner, budget or retry policy inside it.
+
+Two smaller distinctions matter for cleanup. `Roles.lean:133` consumes the host gateway **client** via `Ports.lean:49`; `HostGwPort.lean` includes a host-side loopback conformance suite. An exercised client is not proof of a deployed host service. `impl/Lung/Decisions.lean:17–27` wraps `PoolQueue.decisionsPorts`; the CLI already calls `DecisionsRun` via `PoolQueue.lean:297,432–433`. The wrapper is a removal candidate, not the decision-record capability. Check standalone imports and public consumers before removal; retain the CLI and its boundary coverage.
+
+#### Identity and consent are different questions (1.1.3, 4.1.1)
+
+- **Who is asking?** The edge gateway resolves the authenticated actor and checks approval (`edge-gateway.ts:195–230,819`). Telegram calls `lung_channel_resolve_principal` (`cloud/channels/telegram/src/index.ts:480,567,584`). Voice has a distinct actor and profile path, including a verified SIP step-up (`cloud/channels/voice/agent.py:229,349`). An address or a chosen profile alone is not consent.
+- **Which agent acts, and with what scope?** The worker's addressed launch uses `WorkMain.lean:153–160,241`, mesh data and `Addressing.route`. `impl/Lung/IdentityDb.lean` describes a separate unwired reader for agent profiles, identities and scope assignments. `Instances.lean` indexes running processes and journals, not human authority. Do not treat these as interchangeable identity stores or delete the reader merely because a login works.
+- **Can the grant be withdrawn?** A principal check, a project membership check (`edge-gateway.ts:1041`), an agent tool filter and a publication authorization answer different questions. This review did not observe one withdrawal propagating to an already active client and the ultimate operation. Keep those checks. Before proposing more, trace one permitted action before and after withdrawal against the same resource, with a still-authorized control. No new identity subsystem follows from this gap.
+
+#### Presence, channels and continuing beings (4.1, 4.2, 5.3)
+
+The LAN snapshot contained **5 chat sessions, 206 chat events, 1 channel link and 0 voice calls**. None of `lung.agent_beats`, `lung.inter_agent_mail` or `lung.utterance_log` from 0055 resolved there. This is not a census of downstream or independent beings deployments. Do not infer end-to-end continuity from stored events, or conclude voice is unused elsewhere.
+
+- `cloud/channels/voice/agent.py:77` and `cloud/channels/telegram/src/index.ts:364–378` choose between steward chat and an application message endpoint. The application supplies the latter. Preserve working media and transport behavior; verify who handles a message before attributing it to the native agent.
+- `cloud/channels/presence/presence.py:42–49,102–119` interprets text markers to choose silence, speech or escalation. In the escalated branch it writes a situation document before speech. This is a decision and a memory effect, not audio transport. No production invocation was established. Do not claim reflective retention or enable automatic writes on this evidence.
+- `LungSpec.ChannelRouter.routeUtterance` and `ui/src/lib/server/channel-router.ts:50` describe parallel routing logic. No call to the TypeScript function was found outside its definition in the examined first-party gateway, UI, cloud or script sources. Nor did the executable scan establish a native caller. Treat these as unconfirmed designs until an actual delivery path or consumer requires them. The stop is one authorized turn, not wiring all of 0055.
+
+#### How far verification reaches (engineering objectives 3.3)
+
+| Evidence | What to keep | What not to infer |
+|---|---|---|
+| `impl/Lung/Http.lean:23–34` binds `HttpExchange.run` to C open, write, read and close operations. `lakefile.lean:67–73` links the agent with TLS and a main wrapper. | Executable Lean transport control and the explicit native boundary. | A verified controller is not verification of the socket, TLS library, compiler or process teardown. A hosted executable is not a freestanding WASM image. |
+| `impl/Lung/Python.lean:22` embeds `guest.py`; the executor runs a Python guest. | Separate the supported user tool language from decisions in guest and launcher glue. | Compiling the host does not eliminate interpreter dependencies. Removing all Python would remove an existing tool unless its contract is preserved. |
+| `scripts/cgate.py:32–36` starts at named System, Steward and Chief symbols. The tracked baseline lists 374 allocation sites and zero panic sites in its measured modules; the allocation target is 323. | Preserve the controls and compare a like-for-like closure. | Baseline counts are not fresh measurements, hot-path allocations per request, or coverage of every shipped binary. Reconcile historical roots with current callers before interpreting progress. |
+| `.land/areas.json`, `.land/land.conf:12`, `scripts/tier1.sh:80–85`, `scripts/scoreboard.sh:132–133` | Distinguish selected pre-push checks, full release-candidate checks, and advisory scores. | A floor notice alone does not fail the scorecard. Independent Rust replay is conditional on `LAND_RC=1` **and** `nl-fast` being installed. A green ordinary landing does not certify that replay. Require actual run evidence before claiming it. |
+
+The main overstatement was in our own public description. The README now distinguishes the intended single core from the two observed turn implementations, and the verified functions from their deployment assumptions. No check, proof, pin or threshold was removed.
+
+## Proposed corrections, in order of consequence
+
+This is the finite review list, **not live assignments**. Each row reuses an existing story. First reconcile the observed problem; do not commission every possible follow-up. Separate decisions requiring owner or deployment authority from reversible repository changes.
+
+| Order | Story and disposition | Smallest correction | Evidence that ends the correction |
+|---|---|---|---|
+| 1 | 2.2.3, 2.4.1 · simplify | Stop manufacturing a reply inbox for a client that reads by ID. Prevent an invalid steward address selecting a different project. Preserve real inboxes and missing-plan errors. | Replay the captured downstream case: one answer, no unrelated plan import, plus a genuine steward wake still processed. No historical deletion. |
+| 2 | 2.4.2, 1.2.1 · restore | Reconcile the installed worker outlier with the intended fleet version, subject to rollout authority. | Installed file and actual admission for the same ordinary case agree; required review still holds. Git HEAD alone is not a pass. |
+| 3 | 1.1.2, 2.4.1 · correct | Distinguish reported, unknown and settled spend using existing sources. Do not imply a ledger where none was deployed. | The six-request example shows four priced, two unknown and the correct subtotal; blocked wakes do not count as failed assignments. |
+| 4 | 3.1.1, 5.6.1 · correct claims | Separate the agent smoke from worker readiness and identify downstream changes before any vendor overwrite. | Completion evidence states exactly which process ran. Each differing consumer file has a preservation decision before an upgrade. Do not perform an upgrade for this review. |
+| 5 | 2.2.1–2, 1.3.2, 4.2 · reconcile historical commitments | Compare the three named examples with current callers. Keep working dispatch, learning evidence and memory ports. Identify any missing behavior explicitly rather than wiring every orphan. | Owner accepts the disposition for the conflict case, feedback pair and corrected lesson. No closed claim without a demonstrated result; deferred gaps retain their consequence. |
+| 6 | 1.1.3, 3.2, 4.1, 5.2 · consolidate or defer | Determine the authoritative execution path for the same user request and the required identity boundary. Retain adapters with distinct consumers. | One comparison identifies which decisions differ and which must be shared. Record any unproved equivalence or deferred behavior; do not launch a rewrite. |
+| 7 | 3.3 · subtract | Remove only confirmed redundant wrappers and stale claims. Keep proof-only obligations, supported tools and independent controls. | Named consumers still work, relevant checks pass and each removed artifact has a demonstrated replacement or no remaining obligation. No deletion quota. |
+
+Stop there. These seven decisions do not authorize new features. The import inventory is supporting evidence, not a queue of 56 tasks. The retrospective remains open until dispositions are agreed; this pass closes the initial evidence collection, not every correction.
+
 ## How the retrospective ends
 
 For each disputed capability, compare the intended user outcome with what an actual caller does. Cite the controlling source, actual implementation and decisive observation. Where they differ, choose **keep**, **wire** an existing specification, **complete** missing promised behavior, **consolidate**, **simplify**, **remove**, or **explicitly defer** with the consequence. Record **unresolved** where evidence is absent; do not silently count that as either complete or removable. A promised capability may need restoration even if its original implementation should be discarded.
