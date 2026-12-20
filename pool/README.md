@@ -32,6 +32,10 @@ The worker requires an exact receipt before broker mint or orchestration. The tr
 
 **Boundary:** This protects reserved headroom, not provider-side enforcement of the last call's cost. The DB trusts the meter's observation. No production metering service, controlled credential ceiling, full queue isolation or signed end-to-end run is demonstrated by the isolated race. Keep paid admissions drained pending those checks.
 
+### Acceptance lookup for restricted workers (0073)
+
+Apply 0073 after 0058 and 0069, before upgrading database-backed workers. Grant only `EXECUTE` on `lung_worker.delivery_policy(jsonb)` to the enrolled login, not `SELECT` on `lung.acceptance_dispatch`. The session must own a live `pool` delivery at the requested generation and the current project policy must match the binding's tenant. The worker compares the returned body to the claim before checkout. Missing or ambiguous policy, a different envelope or a completed delivery cannot supply an exemption. This check does not authorize publication or isolate other queue operations. Drain dependent workers before removing the function; never substitute an administrative login.
+
 ### Remaining worker operations
 
 Source baseline `8eeeb0c1`. This is a caller inventory for the first bounded job, **not grants to apply**. [WorkerPrincipal](../spec/LungSpec/WorkerPrincipal.lean) defines a conservative single-scope login contract. It is not yet a database enforcement mechanism. The existing queue derives `lung.host()` from `session_user` by removing `h_`; `HostProfileDb` resolves `LUNG_HOST` or hostname, and file profiles also exist. These can disagree. A name, matching prefix, successful connection or correctly shaped profile is not authorization.

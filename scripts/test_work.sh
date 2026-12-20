@@ -18,6 +18,8 @@ cat > "$T/bin/psql" <<'PSQL'
 #!/bin/sh
 q=$(cat)
 case "$q" in
+  *lung_worker.delivery_policy*)
+    jq -c '{delivery:{project:.body.project,task:.claimed,message:.msg,generation:.gen},body:.body,project_requirement:"exempt",task_requirement:"exempt"} | if env.SUBSTITUTE_BODY then .body.intent="substitute" else . end' "$LUNG_CLAIM_FROM"; exit $? ;;
   *lung.acceptance_dispatch*)
     [ -z "${POLICY_DOWN:-}" ] || exit 2
     printf '%s\n' "${POLICY_ROWS-exempt:exempt}"; exit 0 ;;
@@ -284,6 +286,9 @@ rc=0; env -i PATH="$T/bin:$PATH" HOME="$T" TMPDIR="$T/tmp" LUNG_HOME="$T/home" L
 rc=0; env -i PATH="$T/bin:$PATH" HOME="$T" TMPDIR="$T/tmp" LUNG_HOME="$T/home" LUNG_POOL_PSQL="$T/bin/psql" PGHOST=localhost PGPORT=5432 PGDATABASE=lung PGUSER=h_dbhost LUNG_HOST=db-host-01 HP_EMPTY=1 LUNG_CLAIM_FROM="$T/claim.dbhost1.json" LUNG_REPORT_FILE="$T/report.dbhost1.json" LUNG_KEEP_RUN="$T/kept" "$W" run > "$T/out.dbmiss" 2>&1 || rc=$?
 [ "$rc" = 2 ] && grep -q "host profile not found in lung.host_profiles" "$T/out.dbmiss" && ran_case || fail "zero-config missing host row did not fail closed (exit $rc): $(cat "$T/out.dbmiss")"
 jq -e '.fuse == 1500000000000 and (.agent.env.LUNG_TASK_LAUNCH | split(" ") | index("LUNG_FUSE_USD=1.5") != null)' "$T/spec.copy" >/dev/null && ran_case || fail 'database worker lost the fractional fuse before launch'
+claim dbswap proj; mkdir -p "$T/home/runs/dbswap"; rm -f "$T/orch.argv"
+env -i PATH="$T/bin:$PATH" HOME="$T" TMPDIR="$T/tmp" LUNG_HOME="$T/home" LUNG_POOL_PSQL="$T/bin/psql" PGHOST=localhost PGPORT=5432 PGDATABASE=lung PGUSER=h_dbhost LUNG_HOST=db-host-01 SUBSTITUTE_BODY=1 HP_TOOL="$T/tool" HP_REPO="$T/clone" HP_OAUTH="$T/oauth" LUNG_CLAIM_FROM="$T/claim.dbswap.json" LUNG_REPORT_FILE="$T/report.dbswap.json" LUNG_KEEP_RUN="$T/kept" "$W" run > "$T/out.dbswap" 2>&1 &&
+  [ ! -e "$T/orch.argv" ] && grep -q 'dispatch not authorized' "$T/out.dbswap" && ran_case || fail 'substituted delivery reached checkout'
 # A route from a second project cannot be paired with this provider, even with an identical provider_ref.
 claim dbmixed proj; mkdir -p "$T/home/runs/dbmixed"; rm -f "$T/orch.argv"
 env -i PATH="$T/bin:$PATH" HOME="$T" TMPDIR="$T/tmp" LUNG_HOME="$T/home" LUNG_POOL_PSQL="$T/bin/psql" PGHOST=localhost PGPORT=5432 PGDATABASE=lung PGUSER=h_dbhost LUNG_HOST=db-host-01 ROUTE_PID=p2 HP_TOOL="$T/tool" HP_REPO="$T/clone" HP_OAUTH="$T/oauth" LUNG_CLAIM_FROM="$T/claim.dbmixed.json" LUNG_REPORT_FILE="$T/report.dbmixed.json" LUNG_KEEP_RUN="$T/kept" "$W" run > "$T/out.dbmixed" 2>&1 &&

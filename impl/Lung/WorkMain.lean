@@ -18,6 +18,7 @@ import LungSpec.TelemetryLifecycle
 import LungSpec.Spend
 import LungSpec.WorkerFunding
 import LungSpec.WorkerReservation
+import LungSpec.WorkerPolicy
 import LungSpec.RegisterView
 import LungSpec.ProviderConfig
 import Lung.OrchestrateWorkspace
@@ -238,13 +239,20 @@ def run (c : Ctx) : IO UInt32 := do
   if let some r ← refuseAt c made (LaunchRoute.stopLine c.id route) then return r
   -- Ordinary workers have no independent runner or publication authority.
   -- Consult the control plane before cloning or executing any project hooks.
+  let request := InlineAcceptance.delivery c.claim project c.id
   let policy ← match ← (if c.profPath.isEmpty then Lung.PoolQueue.connFromEnvOnly else Lung.PoolQueue.connFromProfile c.profPath) with
     | .error _ => pure none
     | .ok db => do
       try
-        pure (← Lung.PoolQueue.run db AcceptanceDispatch.workerQuery [("project", project), ("item", c.id)]).toOption
+        if c.profPath.isEmpty then
+          match request with
+          | none => pure none
+          | some d =>
+            let r ← Lung.PoolQueue.run db WorkerPolicy.sql [("delivery", d)]
+            pure (r.toOption.bind (WorkerPolicy.policy d c.item))
+        else
+          pure (← Lung.PoolQueue.run db AcceptanceDispatch.workerQuery [("project", project), ("item", c.id)]).toOption
       catch _ => pure none
-  let request := InlineAcceptance.delivery c.claim project c.id
   let gate := InlineAcceptance.gateOf request (← IO.getEnv "LUNG_ACCEPTANCE_ASSESSOR") (← IO.getEnv "LUNG_ACCEPTANCE_LANDER")
   let ready ← match gate with
     | none => pure false

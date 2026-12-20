@@ -4,6 +4,8 @@
 
 ## Unreleased
 
+- Database-backed workers need [0073 for lease-scoped acceptance lookup](pool/README.md#acceptance-lookup-for-restricted-workers-0073). Do not grant the global acceptance view to these workers.
+
 - Database workers require [0072 reservation and meter enrollment](pool/README.md#worker-reservation-and-metering-0072-after-0071) after 0071. An unconfirmed hold blocks launch. Reconcile outstanding effects before retry or rollback.
 
 - Independent task acceptance now runs inside `lung-orchestrate` before publication. Rejection returns the candidate for repair; an unavailable evaluator stops the run. This replaces the unreleased `lung-work coordinate` prototype.

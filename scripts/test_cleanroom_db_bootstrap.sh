@@ -240,12 +240,29 @@ worker_queue() {
   env -i PATH="$T/bin:$PATH" HOME="$T" LUNG_HOME="$T/home" LUNG_HOST_PROFILE="$T/profile.json" LUNG_POOL_PSQL="$T/bin/psql-worker" "$Q" "$@"
 }
 msg=$(jq -er '.msg' "$T/claim.out")
+docker exec -i "$ID" psql -Xq -U postgres -d postgres -v ON_ERROR_STOP=1 <<'SQL'
+grant execute on function lung_worker.delivery_policy(jsonb) to h_worker,h_other;
+insert into lung_acceptance.project_policies(project_id,tenant_id,revision,requirement,owner_id)
+select project_id,tenant_id,1,'exempt',gen_random_uuid() from lung_worker.bindings where host_id='worker';
+SQL
+policy_row() {
+  docker exec "$ID" psql -XAt -U "$1" -d postgres -v ON_ERROR_STOP=1 -P null=withheld -c "select lung_worker.delivery_policy(jsonb_build_object('message',$msg,'generation',$2,'task','item-ready-1','project','lung'))"
+}
+[ "$(policy_row h_worker 1)" = withheld ] && ran_case || fail 'missing task policy was treated as exempt'
+docker exec -i "$ID" psql -Xq -U postgres -d postgres -v ON_ERROR_STOP=1 <<'SQL'
+insert into lung_acceptance.bindings(tenant_id,project_id,item_id,generation,owner_id,repository,target_ref,requirement,policy_id,revision,policy_digest)
+select p.tenant_id,p.project_id,i.item_id,1,p.owner_id,'fixture','main','exempt',gen_random_uuid(),1,'fixture'
+from lung_acceptance.project_policies p join lung.items i using(project_id) where i.slug='item-ready-1';
+SQL
+policy_row h_worker 1 | jq -e --slurpfile c "$T/claim.out" '.body==$c[0].body and .project_requirement=="exempt" and .task_requirement=="exempt"' >/dev/null && ran_case || fail 'worker did not receive exact live policy'
+[ "$(policy_row h_worker 2)" = withheld ] && [ "$(policy_row h_other 1)" = withheld ] && ran_case || fail 'stale or foreign policy disclosed'
 worker_queue renew pool "$msg" 1 120 >/dev/null && ran_case || fail 'lease renewal refused'
 rc=0; worker_queue finish pool "$msg" 2 '{"outcome":"done"}' >/dev/null || rc=$?
 [ "$rc" = 10 ] && ran_case || fail 'wrong generation not refused'
 for attempt in first retry; do
   worker_queue finish pool "$msg" 1 '{"outcome":"blocked","kind":"runFailed"}' >/dev/null && ran_case || fail "finish $attempt failed"
 done
+[ "$(policy_row h_worker 1)" = withheld ] && ran_case || fail 'policy survived completed delivery'
 worker_queue outcomes pool | jq -se '[.[] | select(.id=="item-ready-1")] | length==1 and .[0].host=="worker" and .[0].body.outcome=="blocked"' >/dev/null && ran_case || fail 'expected one matching blocked outcome'
 # Remaining 90, held 20, floor 5: only one of two concurrent 60-pico jobs fits.
 docker exec -i "$ID" psql -Xq -U postgres -d postgres -v ON_ERROR_STOP=1 <<'SQL'
