@@ -95,7 +95,7 @@ Estimates: **the pipeline (steps 1–4) is three to four weeks of work from here
 
 ### Worker and framework acceptance contract
 
-This section is current supporting material for the [canonical roadmap](../ROADMAP.md#upstream-factory-and-saas-framework). It does not inherit the historical estimates above. It specifies required evidence, not a release or deployment.
+This section is current supporting material for the [canonical roadmap](../ROADMAP.md#the-application-framework-and-the-factory). It does not inherit the historical estimates above. It specifies required evidence, not a release or deployment.
 
 Lung owns runtime, authorization mechanisms and delivery assurance. Applications supply domain meanings, policy, application adapters and deployment configuration. For each slice check core/Std and the family registry first; start with `vbm-work`, `vbm-dispatcher`, `vbm-orchestrator`, `vbm-llm` and `vbm-journal` for work, scheduling, routing and records. Land unwired Lean contracts, invariants and reachable witnesses first, then wire the port and remove the old path together, without flags. Check each implementation at the process boundary.
 
