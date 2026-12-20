@@ -660,22 +660,28 @@ theorem brokerEndpointOf_broker (ep id : String) : brokerEndpointOf (.broker ep 
 
 theorem brokerEndpointOf_login (s : String) : brokerEndpointOf (.login s) = none := rfl
 
-/-- Construct a `BrokerMint.MintRequest` with a positive USD integer limit (`max 1 limit`). -/
-def brokerMintReq (project runId allowanceId : String) (limit expiresBy : Nat) : BrokerMint.MintRequest :=
-  { project, runId, allowanceId, unit := .money "USD", limit := max 1 limit, expiresBy }
+/-- Decision 0072 I10: do not enlarge a worker's admitted exposure. Missing,
+    invalid and zero fuses cannot produce a mint request. -/
+def brokerMintReq (project runId allowanceId : String) (pico : Option Nat) (expiresBy : Nat) :
+    Option BrokerMint.MintRequest := do
+  let some (limit+1) := pico | none
+  return { project, runId, allowanceId, unit := .money "USD", limit := limit+1, expiresBy }
 
-theorem brokerMintReq_pos (project runId allowanceId : String) (limit expiresBy : Nat) :
-    0 < (brokerMintReq project runId allowanceId limit expiresBy).limit := by
-  simp [brokerMintReq]; omega
+theorem brokerMintReq_exact (p r a : String) (n : Option Nat) (d : Nat) (req : BrokerMint.MintRequest)
+    (ok : brokerMintReq p r a n d = some req) : n = some req.limit ∧ 0 < req.limit ∧ req.expiresBy = d := by
+  cases n with
+  | none => contradiction
+  | some k => cases k with
+    | zero => contradiction
+    | succ k => cases ok; exact ⟨rfl, Nat.succ_pos _, rfl⟩
 
-/-- Whole-dollar ceiling (`≥ 1`) from `WorkProfile.profileOfClass` `fuseUsd` for `MintRequest.limit`. -/
-def brokerLimitUsd (prof : Json) (cls : Option String) : Nat :=
-  match WorkProfile.profileOfClass prof cls with
-  | .error _ => 1
-  | .ok pr =>
-    match WorkPrompt.picoOfUsd pr.fuseUsd with
-    | none => 1
-    | some pico => max 1 ((pico + 999999999999) / 1000000000000)
+#guard ((brokerMintReq "p" "r" "a" (some 125000000000) 99).map (·.limit)) == some 125000000000
+#guard (brokerMintReq "p" "r" "a" none 99).isNone
+#guard (brokerMintReq "p" "r" "a" (some 0) 99).isNone
+
+def brokerLimitPico (prof : Json) (cls : Option String) : Option Nat := do
+  let pr ← (WorkProfile.profileOfClass prof cls).toOption
+  WorkPrompt.picoOfUsd pr.fuseUsd
 
 /-- Map run completion status to `BrokerMint.RunEndEvent` for `endRevokes`. -/
 def brokerRevokeReason (landed : Bool) (code : Nat) : BrokerMint.RunEndEvent :=
@@ -688,7 +694,8 @@ theorem brokerRevokeReason_landed (code : Nat) :
 
 /-- Broker mint request for the router (`1` USD ceiling, `120` s TTL). -/
 def routerMintReq (project id : String) (nowS : Nat) : BrokerMint.MintRequest :=
-  brokerMintReq project (id ++ "-route") "router" 1 (nowS + 120)
+  { project, runId := id ++ "-route", allowanceId := "router", unit := .money "USD",
+    limit := Money.picoPerDollar, expiresBy := nowS + 120 }
 
 /-- Revocation request for the router's minted key. -/
 def routerRevokeOf (mk : BrokerMint.MintedKey) : Option BrokerMint.RevokeRequest :=

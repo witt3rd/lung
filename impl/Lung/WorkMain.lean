@@ -396,7 +396,8 @@ def run (c : Ctx) : IO UInt32 := do
   let mut mintedBroker : Option (String × String × BrokerMint.MintedKey) := none
   if let some endpoint := WorkSteps.brokerEndpointOf rr.resolved.binding then
     let bearer := (← IO.getEnv "LUNG_BROKER_TOKEN").getD ""
-    let req := WorkSteps.brokerMintReq project tid rr.resolved.allowanceId (WorkSteps.brokerLimitUsd c.prof cls) (deadlineMs / 1000)
+    let some req := WorkSteps.brokerMintReq project tid rr.resolved.allowanceId (WorkSteps.brokerLimitPico c.prof cls) (deadlineMs / 1000)
+      | return ← endWith c made (WorkEnd.endNoAccess c.item)
     match ← Lung.ScopePreflight.mintKey endpoint bearer req (some owall) with
     | .ok (mk, secret) =>
       let credFile := WorkSteps.brokerCredFile scratch

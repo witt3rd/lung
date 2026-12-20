@@ -210,6 +210,31 @@ test("POST /v1/openrouter/mint mints ephemeral key with fuse limit and expiry, a
   assert.equal(missingJson.already_absent, true);
 });
 
+test("native run mint preserves exact exposure and the earlier deadline at the provider", async () => {
+  const now = 1800000000123;
+  const sent: Array<{ limit: number; expires_at: string }> = [];
+  const mint = (changes: Record<string, unknown>) => handleBrokerRequest(
+    new Request("https://broker.example/v1/openrouter/mint", {
+      method: "POST",
+      headers: { authorization: "Bearer test-bearer-secret", "content-type": "application/json" },
+      body: JSON.stringify({ project: "sample", run_id: "run", ttl_seconds: 60,
+        expires_by: 1800000030, limit_usd: 1.5, limit_pico: "1500000000000", ...changes }),
+    }), baseEnv(), { now: () => now, fetch: async (_, init) => {
+      sent.push(JSON.parse(String(init?.body)));
+      return Response.json({ key: "synthetic", data: { hash: "fixture" } });
+    } });
+  for (const changes of [
+    { expires_by: 1800000000 }, { expires_by: "1800000030" }, { expires_by: null },
+    { expires_by: undefined }, { expires_by: 1800000030.5 }, { expires_by: Number.MAX_SAFE_INTEGER },
+    { limit_usd: 2 }, { limit_pico: null }, { limit_reset: "daily" },
+    { limit_usd: 1000000, limit_pico: "1000000000000000001" },
+  ]) assert.equal((await mint(changes)).status, 400);
+  assert.equal(sent.length, 0);
+  assert.equal((await mint({})).status, 201);
+  assert.equal((await mint({ limit_usd: 1e-12, limit_pico: "1", expires_by: 1800000090 })).status, 201);
+  assert.deepEqual(sent.map(b => [b.limit, Date.parse(b.expires_at)]), [[1.5, 1800000030000], [1e-12, now + 60000]]);
+});
+
 test("POST /v1/openrouter/mint validates inputs and rejects non-positive limits", async () => {
   const badLimit = await handleBrokerRequest(
     new Request("https://broker.example/v1/openrouter/mint", {

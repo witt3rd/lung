@@ -284,6 +284,15 @@ async function safeJsonFromResponse(res: Response): Promise<Record<string, unkno
   }
 }
 
+/** Compare the actual decimal JSON will send upstream, not a rounded USD
+ * multiplication. The exponent comes only from a finite positive JS number. */
+function exactExposure(usd: number, pico: unknown): boolean {
+  const [mantissa, exponent = "0"] = String(usd).split("e");
+  const [whole, fraction = ""] = mantissa.split(".");
+  const shift = 12 + Number(exponent) - fraction.length;
+  return shift >= 0 && pico === whole.concat(fraction).replace(/^0+/, "") + "0".repeat(shift);
+}
+
 async function handleOpenRouterMint(req: Request, env: BrokerEnv, deps: BrokerDeps): Promise<Response> {
   const bodyRes = await readJsonBody(req);
   if (!bodyRes.ok) return bodyRes.response;
@@ -299,6 +308,11 @@ async function handleOpenRouterMint(req: Request, env: BrokerEnv, deps: BrokerDe
     return jsonResponse(400, { error: "bad_request", detail: "limit_usd must be a positive finite number" });
   }
 
+  // Older callers omit the exact field. A supplied witness must agree, and
+  // a single-run reservation cannot authorize a replenishing key.
+  if (b.limit_pico !== undefined && (!exactExposure(b.limit_usd, b.limit_pico) || b.limit_reset != null)) {
+    return jsonResponse(400, { error: "invalid_run_exposure" });
+  }
   let limitReset: string | undefined;
   if (b.limit_reset !== undefined && b.limit_reset !== null) {
     if (b.limit_reset !== "daily" && b.limit_reset !== "weekly" && b.limit_reset !== "monthly") {
@@ -316,13 +330,25 @@ async function handleOpenRouterMint(req: Request, env: BrokerEnv, deps: BrokerDe
     ttlSeconds = b.ttl_seconds;
   }
 
+  // Native expires_by is Unix seconds. Transport delay never extends it.
+  const deadline = b.expires_by;
+  if (deadline !== undefined && (typeof deadline !== "number" || !Number.isSafeInteger(deadline) ||
+      !Number.isFinite(new Date(deadline * 1000).getTime()))) {
+    return jsonResponse(400, { error: "invalid_run_deadline" });
+  }
+  if (b.limit_pico !== undefined && deadline === undefined) {
+    return jsonResponse(400, { error: "missing_run_deadline" });
+  }
   const mgmt = await readSecret(env.OPENROUTER_MGMT_KEY, "OPENROUTER_MGMT_KEY");
   if (!mgmt.ok) {
     return jsonResponse(503, { error: "broker_misconfigured", detail: mgmt.error });
   }
 
   const nowMs = (deps.now ?? Date.now)();
-  const expiresAtIso = new Date(nowMs + ttlSeconds * 1000).toISOString();
+  const ttlEnd = nowMs + ttlSeconds * 1000;
+  const expiry = new Date(deadline === undefined ? ttlEnd : Math.min(ttlEnd, deadline * 1000));
+  if (!(expiry.getTime() > nowMs)) return jsonResponse(400, { error: "invalid_run_expiry" });
+  const expiresAtIso = expiry.toISOString();
   const keyName = `${b.project}:${b.run_id}`;
   const payload: Record<string, unknown> = {
     name: keyName,

@@ -3,10 +3,12 @@ import LungSpec.ProviderProfile
 import LungSpec.AllowanceLedger
 import LungSpec.HostCredentials
 import LungSpec.ScopeMinimal
+import LungSpec.Money
 
 /-! # LungSpec.BrokerMint: per-run credential broker minting and end-of-run revocation (0072 §4 I10, §6, §7 slice 7)
 
-Unwired specification module: imported by nothing in `impl/` (branch by abstraction, decision 0081).
+The HTTP port runs in `ScopePreflight`. `mintRequestOf` models the ledger relation;
+`WorkMain` constructs its own request after worker admission, not via that theorem.
 
 Specifies the pure contract between the harness and a per-run credential broker:
 * `MintRequest` and `mintRequestOf`: builds a per-run mint request from a resolved `.broker` provider
@@ -166,14 +168,18 @@ def normalizeEndpoint (endpoint : String) : String :=
     | other => other
   String.ofList (strip endpoint.trimAscii.toString.toList.reverse).reverse
 
-/-- Mint payload matching `POST /v1/openrouter/mint` alongside `MintRequest` fields. -/
+/-- OpenRouter money is counted in picodollars internally. Preserve the decimal
+    USD fields for existing brokers and carry the exact integer as a string so
+    that a JS recipient can reject a lossy conversion before provider I/O. -/
 def mintRequestBody (req : MintRequest) (ttlSeconds : Option Nat := none) : Json :=
+  let usd := (Json.parse (Money.toDecimal req.limit)).toOption.getD .null
   let base :=
     [ ("project", Json.str req.project)
     , ("run_id", Json.str req.runId)
     , ("allowance_id", Json.str req.allowanceId)
-    , ("limit", (req.limit : Json))
-    , ("limit_usd", (req.limit : Json))
+    , ("limit", usd)
+    , ("limit_usd", usd)
+    , ("limit_pico", Json.str (toString req.limit))
     , ("expires_by", (req.expiresBy : Json)) ]
   let withTtl := match ttlSeconds with
     | some ttl => base ++ [("ttl_seconds", (ttl : Json))]
@@ -186,6 +192,7 @@ def prepareMint (endpoint bearer : String) (req : MintRequest) (ttlSeconds : Opt
   let base := normalizeEndpoint endpoint
   if base.isEmpty then .error (.blockedNoAccess "empty broker endpoint")
   else if bearer.trimAscii.toString.isEmpty then .error (.blockedNoAccess "empty broker bearer token")
+  else if req.unit != .money "USD" || req.limit == 0 then .error (.blockedNoAccess "expected positive USD exposure")
   else .ok (base ++ "/v1/openrouter/mint", (mintRequestBody req ttlSeconds).compress)
 
 /-- Decode a broker `/v1/openrouter/mint` JSON response into `(BrokerOutcome × String)` (key metadata + secret). -/

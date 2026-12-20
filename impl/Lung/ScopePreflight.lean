@@ -154,7 +154,7 @@ def selfTest : IO UInt32 := do
     unless h == "Authorization: Bearer bearer-tok" && ct == "application/json" do
       note s!"unexpected mint headers/ctype: {h} / {ct}"
     unless hasSub b "\"project\":\"proj-a\"" && hasSub b "\"run_id\":\"run-1\"" &&
-        hasSub b "\"allowance_id\":\"allow-1\"" && hasSub b "\"limit\":500" &&
+        hasSub b "\"allowance_id\":\"allow-1\"" && hasSub b "\"limit_pico\":\"500\"" &&
         hasSub b "\"ttl_seconds\":120" do
       note s!"unexpected mint JSON body: {b}"
   | .error e => note s!"valid mintKeyWith failed: {e}"

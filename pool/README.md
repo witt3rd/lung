@@ -177,6 +177,12 @@ The immutable pin records the selected reference, endpoint, model, versions and 
 
 Drain old supervisors before migration. Inventory unconsumed 0066 grants: existing funding is deliberately not backfilled and cannot launch without a pin. Reconcile or explicitly reprovision under new item IDs before rollout. The matching dispatcher requires 0067. Rollback refuses existing pins. Rehearse before paid use; independent broker enforcement and aggregate ceilings across additional accounts remain open.
 
+### Worker broker exposure and deadline
+
+`lung-work` uses the selected profile's exact positive fuse for the broker-backed run. Missing, invalid or zero exposure refuses minting instead of requesting a dollar. The separate legacy router request remains one dollar. [BrokerMint](../spec/LungSpec/BrokerMint.lean) carries USD as integer picodollars internally and sends decimal `limit_usd` and `limit`, a matching integer-string `limit_pico`, and `expires_by` in Unix seconds. The [broker](../cloud/broker/src/index.ts) refuses a decimal that would change on serialization, an elapsed deadline or a replenishing limit for an exact run. It requests the earlier of the deadline and the relative TTL from the provider.
+
+Upgrade the broker before relying on these checks. Older clients without `limit_pico` lack the exact comparison. This constrains the outgoing mint request, not the recipient's accounting. It does not authenticate an individual project's provider account. The finding supervisor still requires a trusted launcher: do not supply it with a fleet-wide bearer as a substitute for a project's credential binding.
+
 ### Discover project reviewers (0068)
 
 Run `lung-queue specialists SESSION` from a trusted supervisor with a dedicated PostgreSQL login. `SESSION` selects a durable Lung chat, not a credential. The command takes no project, actor, model or funding arguments. For example:
