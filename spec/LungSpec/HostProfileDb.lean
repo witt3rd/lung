@@ -1245,11 +1245,14 @@ theorem cache_entry_exact (names : List String) (name : String) (path : Json) :
 example : ("project", Json.str "") ∈ cacheEntries ["project"] := by simp [cacheEntries]
 
 /-- Convert a `HostProfileRow` into the legacy `Json` shape expected by `WorkSteps` / `ServeRun` / `DispatchTickPlan`,
-preserving `id`, `labels`, `repos` (object of `name -> ""` for cache resolution), `repo_urls`, `repo_url`,
+preserving `id`, `labels`, `repos` (object of `name -> ""` when no URL or `name -> url`), `repo_urls`, `repo_url`,
 `credentials`, `calls_per_hour`, `http_ms`, `py_ms`, `fuse_pico`, `claim_reserve_gb`, `quantum`, `patience`,
 `pressureCeil`, `memCeil`, `diskFloorGB`, `memFloorGB`, `sysCpuCeil`, `sysMemCeil`, `telemetry_sink`, `judge`, and `updated_at`. -/
 def HostProfileRow.toRuntimeJson (r : HostProfileRow) : Json :=
-  let reposObj := Json.mkObj (cacheEntries r.repos)
+  let urlMap := r.repoUrls
+  let reposObj := Json.mkObj (r.repos.map fun name =>
+    let u := (urlMap.find? (fun kv => kv.1 == name)).map Prod.snd |>.getD ""
+    (name, Json.str u))
   let base : List (String × Json) :=
     [ ("id", Json.str r.hostId)
     , ("host_id", Json.str r.hostId)
