@@ -20,7 +20,11 @@ export interface SecretsStoreSecret {
   get(): Promise<string>;
 }
 
+interface FindingAuthority { project: string; allowance_id: string; credential_ref: string }
+
 export interface BrokerEnv {
+  FINDING_AUTHORITY?: FindingAuthority;
+  FINDING_BEARER_TOKEN?: SecretsStoreSecret;
   BROKER_BEARER_TOKEN?: SecretsStoreSecret;
   PUBLICATION_BEARER_TOKEN?: SecretsStoreSecret;
   OPENROUTER_MGMT_KEY?: SecretsStoreSecret;
@@ -293,7 +297,7 @@ function exactExposure(usd: number, pico: unknown): boolean {
   return shift >= 0 && pico === whole.concat(fraction).replace(/^0+/, "") + "0".repeat(shift);
 }
 
-async function handleOpenRouterMint(req: Request, env: BrokerEnv, deps: BrokerDeps): Promise<Response> {
+async function handleOpenRouterMint(req: Request, env: BrokerEnv, deps: BrokerDeps, scope?: FindingAuthority): Promise<Response> {
   const bodyRes = await readJsonBody(req);
   if (!bodyRes.ok) return bodyRes.response;
   const b = bodyRes.value;
@@ -355,6 +359,7 @@ async function handleOpenRouterMint(req: Request, env: BrokerEnv, deps: BrokerDe
     limit: b.limit_usd,
     expires_at: expiresAtIso,
   };
+  if (scope) payload.include_byok_in_limit = true;
   if (limitReset) payload.limit_reset = limitReset;
   if (typeof b.include_byok_in_limit === "boolean") {
     payload.include_byok_in_limit = b.include_byok_in_limit;
@@ -365,7 +370,7 @@ async function handleOpenRouterMint(req: Request, env: BrokerEnv, deps: BrokerDe
   let upstream: Response;
   try {
     upstream = await fetcher(`${apiBase}/keys`, {
-      method: "POST",
+      method: "POST", redirect: "error",
       headers: {
         "authorization": `Bearer ${mgmt.value}`,
         "content-type": "application/json",
@@ -398,6 +403,21 @@ async function handleOpenRouterMint(req: Request, env: BrokerEnv, deps: BrokerDe
     });
   }
 
+  // Do not issue a receipt using only the caller's claims. Unconfirmed
+  // creation needs reconciliation, never automatic re-minting.
+  if (scope) {
+    if (inner.name !== keyName || inner.limit !== b.limit_usd || inner.limit_reset !== null ||
+        inner.include_byok_in_limit !== true || typeof inner.expires_at !== "string" ||
+        Date.parse(inner.expires_at) !== expiry.getTime() || expiry.getTime() <= (deps.now ?? Date.now)() ||
+        inner.hash !== hash || !isSafeIdent(hash) || !key.trim()) {
+      return jsonResponse(502, { error: "mint_unconfirmed" });
+    }
+    return jsonResponse(201, {
+      ok: true, provider: "openrouter", project: scope.project, allowance_id: scope.allowance_id,
+      credential_ref: scope.credential_ref, run_id: b.run_id, name: inner.name, key, hash,
+      limit_pico: b.limit_pico, expires_ms: Date.parse(inner.expires_at),
+    });
+  }
   return jsonResponse(201, {
     ok: true,
     provider: "openrouter",
@@ -431,7 +451,7 @@ async function handleOpenRouterRevoke(req: Request, env: BrokerEnv, deps: Broker
   let upstream: Response;
   try {
     upstream = await fetcher(`${apiBase}/keys/${encodeURIComponent(keyHash)}`, {
-      method: "DELETE",
+      method: "DELETE", redirect: "error",
       headers: {
         "authorization": `Bearer ${mgmt.value}`,
       },
@@ -454,6 +474,9 @@ async function handleOpenRouterRevoke(req: Request, env: BrokerEnv, deps: Broker
     });
   }
 
+  if (env.FINDING_AUTHORITY && data?.deleted !== true) {
+    return jsonResponse(502, { error: "revocation_unconfirmed" });
+  }
   return jsonResponse(200, {
     ok: true,
     provider: "openrouter",
@@ -794,6 +817,37 @@ async function handleClickHouseMint(req: Request, env: BrokerEnv, deps: BrokerDe
   });
 }
 
+// The entire management account must be exclusive to this project. A
+// supervisor bearer grants account-level mint/revoke, not a pool reservation.
+async function findingRequest(req: Request, env: BrokerEnv, deps: BrokerDeps): Promise<Response> {
+  const path = new URL(req.url).pathname;
+  const mint = path === "/v1/finding/openrouter/mint";
+  if (req.method !== "POST" || (!mint && path !== "/v1/finding/openrouter/revoke")) {
+    return jsonResponse(404, { error: "not_found" });
+  }
+  const scope = env.FINDING_AUTHORITY;
+  const token = await readSecret(env.FINDING_BEARER_TOKEN, "FINDING_BEARER_TOKEN");
+  if (!scope || !token.ok || env.BROKER_BEARER_TOKEN || env.PUBLICATION_BEARER_TOKEN ||
+      !isSafeIdent(scope.project) || !isSafeIdent(scope.credential_ref) || !isSafeIdent(scope.allowance_id)) {
+    return jsonResponse(503, { error: "finding_authority_unavailable" });
+  }
+  if (!constantTimeEqual(req.headers.get("authorization") ?? "", `Bearer ${token.value}`)) {
+    return jsonResponse(401, { error: "unauthorized" });
+  }
+  const body = await readJsonBody(req.clone());
+  if (!body.ok) return body.response;
+  const b = body.value;
+  if (b.project !== scope.project || b.credential_ref !== scope.credential_ref || b.allowance_id !== scope.allowance_id) {
+    return jsonResponse(403, { error: "binding_mismatch" });
+  }
+  if (mint && (b.limit_pico === undefined || b.include_byok_in_limit !== undefined || b.limit !== b.limit_usd)) {
+    return jsonResponse(400, { error: "invalid_finding_exposure" });
+  }
+  const response = mint ? await handleOpenRouterMint(req, env, deps, scope) : await handleOpenRouterRevoke(req, env, deps);
+  // Do not relay upstream diagnostics or secret-store exceptions to launchers.
+  return response.ok ? response : jsonResponse(response.status, { error: "finding_operation_unconfirmed" });
+}
+
 export async function handleBrokerRequest(req: Request, env: BrokerEnv, deps: BrokerDeps = {}): Promise<Response> {
   const url = new URL(req.url);
 
@@ -802,6 +856,10 @@ export async function handleBrokerRequest(req: Request, env: BrokerEnv, deps: Br
       return jsonResponse(405, { error: "method_not_allowed" });
     }
     return jsonResponse(200, { ok: true, service: "lung-credential-broker" });
+  }
+
+  if (env.FINDING_AUTHORITY !== undefined || env.FINDING_BEARER_TOKEN !== undefined) {
+    return findingRequest(req, env, deps);
   }
 
   if (req.method !== "POST") {

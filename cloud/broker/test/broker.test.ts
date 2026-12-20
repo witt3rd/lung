@@ -210,6 +210,50 @@ test("POST /v1/openrouter/mint mints ephemeral key with fuse limit and expiry, a
   assert.equal(missingJson.already_absent, true);
 });
 
+test("finding authorities isolate mint and revoke and require matching provider evidence", async () => {
+  const scope = (p: string) => ({project: p, allowance_id: `budget-${p}`, credential_ref: `ref-${p}`});
+  const authority = (p: string): BrokerEnv => ({ FINDING_AUTHORITY: scope(p),
+    FINDING_BEARER_TOKEN: makeSecret(`supervisor-${p}`), OPENROUTER_MGMT_KEY: makeSecret(`account-${p}`) });
+  const calls: string[] = [];
+  const invoke = (env: BrokerEnv, caller: string, project: string, change = {}, evidence = {},
+      path = "/v1/finding/openrouter/mint") => handleBrokerRequest(new Request(`https://broker.invalid${path}`, {
+    method: "POST", headers: {authorization: `Bearer supervisor-${caller}`},
+    body: JSON.stringify({...scope(project), run_id: "run", limit: 1.5, limit_usd: 1.5,
+      limit_pico: "1500000000000", expires_by: 1800000030, ...change}),
+  }), env, { now: () => 1800000000123, fetch: async (_, init) => {
+    calls.push(`${init?.method}:${new Headers(init?.headers).get("authorization")}`);
+    if (init?.method === "DELETE") return Response.json({deleted: true});
+    const sent = JSON.parse(String(init?.body));
+    return Response.json({key: "synthetic-only", data: {...sent, limit_reset: null, hash: "fixture", ...evidence}});
+  }});
+  for (const [p, other] of [["a", "b"], ["b", "a"]]) {
+    const env = authority(p);
+    const before = calls.length;
+    assert.equal((await invoke(env, other, p)).status, 401);
+    assert.equal((await invoke(env, p, other)).status, 403);
+    assert.equal((await invoke(env, p, p, {allowance_id: `budget-${other}`})).status, 403);
+    assert.equal((await invoke(env, p, p, {credential_ref: `ref-${other}`})).status, 403);
+    assert.equal((await invoke(env, p, p, {limit_pico: undefined})).status, 400);
+    assert.equal((await invoke({...env, ...baseEnv()}, p, p)).status, 503);
+    assert.equal((await invoke(env, p, p, {}, {}, "/v1/openrouter/mint")).status, 404);
+    const revoke = "/v1/finding/openrouter/revoke";
+    assert.equal((await invoke(env, p, other, {key_hash:"fixture"}, {}, revoke)).status, 403);
+    assert.equal(calls.length, before);
+    const reply = await invoke(env, p, p);
+    assert.equal(reply.status, 201);
+    assert.deepEqual(await reply.json(), {...scope(p), ok:true, provider:"openrouter", run_id:"run",
+      name:`${p}:run`, key:"synthetic-only", hash:"fixture", limit_pico:"1500000000000", expires_ms:1800000030000});
+    assert.equal((await invoke(env, p, p, {key_hash:"fixture"}, {}, revoke)).status, 200);
+    assert.deepEqual(calls.slice(before), [`POST:Bearer account-${p}`, `DELETE:Bearer account-${p}`]);
+  }
+  for (const changed of [{name:"b:run"}, {limit:2}, {limit_reset:"daily"}, {expires_at:null},
+    {include_byok_in_limit:false}, {expires_at:"2099-01-01T00:00:00Z"}]) {
+    const denied = await invoke(authority("a"), "a", "a", {}, changed);
+    assert.equal(denied.status, 502);
+    assert.deepEqual(await denied.json(), {error:"finding_operation_unconfirmed"});
+  }
+});
+
 test("native run mint preserves exact exposure and the earlier deadline at the provider", async () => {
   const now = 1800000000123;
   const sent: Array<{ limit: number; expires_at: string }> = [];
