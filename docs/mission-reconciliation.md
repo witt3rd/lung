@@ -1,0 +1,190 @@
+# Lung: what we want, what we have, and what earns its keep
+
+**Owner review draft. Baseline: `4dcdc41d` on main. No work authorized by this document.** This is the product definition and retrospective behind [the roadmap](../ROADMAP.md), not a second work queue. No new feature work during reconciliation. No database population, deletion, rollout or migration is implied. The previous cleanup closed a checklist, not this review.
+
+> **[Mission](../MISSION.md): To let people and organizations delegate real, consequential work to autonomous agents they can trust - and verify what happened.**
+
+The test is whether a person can entrust an outcome to Lung, get on with something else, and later tell what changed, why, at what cost and what remains uncertain. A developer asking a question, a steward pursuing an objective and a person returning to a continuing relationship should not need three different systems. Nor should asking a question require setting up a software factory.
+
+## How to read and challenge this draft
+
+Start with the user's alternative today. Could they do it directly, use an existing Lung path, or do nothing? Count coordination, waiting, maintenance, risk and owner attention as costs alongside inference. A mechanism earns its keep by improving a named outcome or preserving a necessary constraint. A cheap implementation that loses authority or evidence is not a saving. A proved implementation of a capability nobody needs is still a cost.
+
+**Objective** names the benefit. **Key result** sets a target in a named setting. **KPI** says how to measure it. **Epic** groups related outcomes. Each numbered **story** below has a beneficiary, a result, an observable stop and a comparison with current evidence. IDs are local cross-references, not database keys. Epic and story are Lung's project vocabulary, not a requirement on other projects. If approved, use existing goals, key results, initiatives and deliverables. Do not add tables for this vocabulary.
+
+Evidence labels: **Observed** means a named run or recipient was reported; **isolated** means fixtures or a controlled deployment; **source** means a path or proof was inspected, not that the path ran; **open** means evidence is missing, not necessarily code. A proposal in `docs/decisions` is evidence of intent, not a mandate to implement every mechanism. A reported finding is not an independently established conclusion. A passing retry does not erase a failure.
+
+**Stop rule:** fix the example and its success evidence before starting. Try the existing path. Change only what the example cannot do without. Stop at the first demonstrated success or documented blocker. Do not broaden the example, count a precursor as the result, or turn an interesting follow-up into an assignment. A failed attempt remains in the denominator. Record limitations separately from release prerequisites. The cases below are proposed acceptance examples, not a request for a new test suite.
+
+## The outcome scorecard
+
+Keep the four agreed objectives. Restore stewardship, learning and oversight explicitly under them. The four objectives answer different questions: can I trust the work, can I direct it, can I operate it, and will experience carry forward? The technical commitments below apply to all four.
+
+| Objective | Key result for the first useful demonstration | KPI and evidence source | Baseline and qualification |
+|---|---|---|---|
+| M1. Trust consequential work | KR1.1 One authorized job reaches the intended recipient within its grant; the paired out-of-scope job has no effect. | Jobs with matching recipient evidence, authority and reconciled charge / attempted jobs; count unauthorized effects separately. Compare queue, recipient and meter. | Restricted local case demonstrated. No production ceiling established. |
+| M1 | KR1.2 One lost acknowledgment resolves without a second effect; one required rejection prevents publication. | Duplicate effects, unresolved effects, rejected candidates published. Target zero for the named cases, not a fleet-wide guarantee. | Separate controls exist. Automatic resolution not established. |
+| M1 | KR1.3 Feedback removes one avoidable escalation without losing a mandatory one. | Compare decisions on the same labelled cases before and after feedback. Count avoidable asks and missed mandatory asks separately. | No paired result established. |
+| M2. Direct people and agents without managing infrastructure | KR2.1 One question and one edit return to the originating conversation through shared workers. | Completed journeys / requests, manual interventions, time to first useful result, attributable cost. Use session, queue and recipient, not dispatch count. | Downstream successes reported; earlier failures and steward errors remain. |
+| M2 | KR2.2 One bounded goal reaches acceptance and stops without manual queue management. | Accepted deliverables / agreed deliverables; unplanned owner interventions and extra tasks after completion, target zero in the example. | Planning and dispatch exist; no complete trace supplied. |
+| M2 | KR2.3 One operator can explain a busy worker, a blocked request and the project bill from the console. | Three answers reconciled with source records; count unmatched starts, outcomes and charges. | Partial visibility; direct execution and secondary failures need distinction. |
+| M3. Operate and adopt Lung independently | KR3.1 A new operator runs one job from public inputs without a host checkout. KR3.2 A separate consumer repeats it from a verified release without editing Lung. | Successful clean reproductions / attempts, undocumented manual steps, time to first result. Compare manifest, actual process and recipient. | Container agent smoke only; full worker and signed consumer run not established. |
+| M4. Preserve continuity and improve with experience | KR4.1 One resumed conversation uses the permitted corrected source, never another identity's private context. | Correct revisions cited / expected revisions, unauthorized disclosures, missing turns. Compare provider records, journal and next request. | Individual boundaries exercised; joined journey open. |
+| M4 | KR4.2 One later task benefits from a retained lesson; a revoked lesson does not guide it. | Compare matched later tasks with and without the lesson. Count repeated errors, irrelevant injections and revoked uses, not notes stored. | Recall and retention exist; improvement not established. |
+
+For ongoing use, define the observation window and eligible population **before** claiming a rate. Keep blocked, unknown and unpriced results visible. For time, separate queue, setup, inference, verification and notification. For cost, distinguish measured, estimated, held and settled. No invented percentage targets or blended success score. A single successful example establishes feasibility, not reliability.
+
+## M1. Trustworthy autonomous execution
+
+### Epic 1.1. Give a worker just enough authority (K, M, E)
+
+- **1.1.1 Restricted job.** As a project operator I can let a worker complete my task without administering the database or exposing another project. **Done when** the enrolled login claims, executes and reports one job, the recipient observes the result and an unrelated delivery stays untouched. **Isolated:** `b95dae01`, [cleanroom](../scripts/test_cleanroom_db_bootstrap.sh). The project and policy were seeded. Not proof of automatic enrollment, every client path or signed deployment.
+- **1.1.2 Money.** As the payer I can authorize a maximum exposure and distinguish a charge from a hold. **Done when** competing jobs cannot reserve the same funds, a completed job is charged once, and an interrupted job retains its hold until independently metered. **Isolated:** `665711f4`, `0077f835`. A ledger reservation is not a provider-enforced ceiling. Serial mock request order cannot attribute concurrent production use. Keep that distinction; do not build another ledger.
+- **1.1.3 Consent.** As an owner I can withdraw a previously granted action. **Done when** the same caller succeeds before withdrawal and is refused afterward, with another authorized caller unaffected. **Open:** distinguish authentication, project association, scope, credential delivery and consent. Trace the actual gateway or worker action before deciding whether `GrantNarrowing` or another policy is needed. No new identity provider for this case.
+- **1.1.4 Safe execution.** As a repository owner I can give a worker the tools it needs without giving the guest publication credentials or unrelated secrets. **Done when** an allowed tool reads the intended workspace and a paired guest cannot read a planted supervisor-only value. **Source:** task launcher, `lung-protected`, guest and jail controls. Check the actual deployment path, not just a host fixture. A read-only report must not need a commit or a publication assessor.
+
+### Epic 1.2. Accept results and recover truthfully (A, B, N, O)
+
+- **1.2.1 Publication.** As the owner I can require independent acceptance of the exact candidate or explicitly permit ordinary landing. **Done when** rejection blocks the candidate, approval permits only that candidate on the authorized base, and an ordinary exempt change still passes normal gates. **Source/observed:** inline gate `82aae7d1`; ordinary downstream edit `25ae401` after `f3d5094e`. The latter does not test independent approval. Compare file-profile and database delivery semantics; absence of policy is not permission. Remove residual coordinator machinery only after tracing its consumers.
+- **1.2.2 Interrupted action.** As a returning operator I can resume without repeating publication. **Done when** a before-effect interruption permits legitimate completion and an after-effect retry finds the existing recipient commit without reissuing it. **Partial:** `0077f835` withheld the report; the queue blocked while the commit existed. Reconciliation by a fixture is not the agent making the retry decision. Unknown is not failure or permission to repeat.
+- **1.2.3 Evidence and corrections.** As a reviewer I can see what justified a decision and which conclusion needs review after a correction. **Done when** changing one cited source reopens the dependent justification while an unrelated one stands. **Open:** source revision and journal evidence help; copying one report twice is not independent corroboration. No general provenance service presumed.
+- **1.2.4 Delivery.** As a customer I can distinguish a landed change from a working result. **Done when** I can observe the requested behavior at one target and distinguish it from an undeployed commit. **Partial:** the downstream Captain inspected the actual two-file documentation change. A software rollout needs its own recipient observation; no inference from a green lander.
+
+### Epic 1.3. Learn when to act and when to ask (I-09)
+
+- **1.3.1 Consequence.** As the accountable owner I can see why an action was delegated, taken or escalated. **Done when** one routine action proceeds and one materially consequential action waits for the right authority, with the reasons recoverable. Silence is not consent. **Partial:** decisions, asks and outcome recording exist; the proposed [impact design](decisions/0081-consequence-gated-autonomy.md) is not proof of universal enforcement.
+- **1.3.2 Learning.** As that owner I do not repeatedly answer equivalent low-risk questions. **Done when** replaying a labelled example after authorized feedback changes the next eligible decision, a harmful result reduces autonomy, and fixed prohibitions remain fixed. **Open:** `StewardRun/RedMain.lean:96` calls `recordImpactOutcome`; `impl/Lung/Steward.lean:117` binds it to SQL. That proves neither consumption by `ImpactLearn` nor a changed decision. Trace outcome → feedback → next choice before wiring anything. Start with an isolated comparison, not a live grant expansion.
+
+## M2. Conversational delegation and sustained stewardship
+
+### Epic 2.1. Ask one worker and keep talking (J)
+
+- **2.1.1 Background question.** As a Captain I can ask about an enrolled repository and continue the conversation. **Done when** an existing worker examines the repository, another exchange is possible while it runs, and a cited, revision-bound answer or explicit failure returns automatically to the originating session without manual provisioning, polling or a commit. Require a successful answer to claim usability. **Observed:** `ask-prospecta-f817cf` and downstream `ask-prospecta-c35aa1`, revision `0e3f48f`; `fa627f` and `92bc75` were earlier failures. The Captain reported success. No independent transcript timing check. The Pi extension polls `pool/task --result`; the operator did not. Pending state is in memory, so reconnect is not established. Do not rebuild the ordinary report path (`1eba8231`, `ac0b22d4`).
+- **2.1.2 Bounded edit.** As a Captain I can commission a change with a concrete acceptance condition and check what actually landed. **Done when** the intended files and no others change, the result returns and I independently compare it with the request. **Observed:** `prospecta-move-architecture-from-mission-md-to-a3c2ee` → `25ae401`. First attempt `4bceab` was refused. The client tool does not itself prove goal attribution or ledger settlement. Keep question and publication distinct, with one execution path.
+
+### Epic 2.2. Run a project without feeding its queue (C, I-06–08, I-24–25)
+
+- **2.2.1 Plan for a result.** As a steward I can choose an unmet deliverable, identify dependencies and avoid conflicting parallel work. **Done when** two independent slices can run together, a conflicting slice waits, and integration follows prerequisites on one actual plan. **Partial:** `StewardRun.lean:2161` → `StewardWakes.lean:177` → `StewardPlan.plan`; `plan_submits_disjoint` covers file keys. Disjoint dispatch is not feature decomposition, DAG validation or optimal scheduling. `README.md:54` credits `FeatureDagPlan`; its selection and cycle checks have no demonstrated executable import path. Compare actual submission, planner prompt and SQL validation before deciding whether to wire or consolidate.
+- **2.2.2 Stop at value.** As an owner I can leave one objective with the steward and return to a result, a specific blocker or a decision only I can make. **Done when** the accepted deliverable closes with evidence and a further wake queues nothing unnecessary. **Gap:** `StewardRun.lean:862–891` counts declared paths outside `spec/` and `docs/` as wiring. It checks aggregate counts and prior plan IDs, not whether a consumer ran or a KR moved. A root document can qualify; a single earlier wiring item can mask later drift. Do not treat `WaveProgressGate` as proof of mission progress.
+- **2.2.3 Recover without erasing history.** As a steward I can process a new outcome despite historical plan formats. **Done when** a replay of the observed stale plan and a new result advances the right work once without discarding a genuinely missing active plan. **Open incident:** four `stewardFailed` wakes referenced `plan-I-01-25-retry`; inspect `StewardRun.lean:1675`, the actual project association, cursor ordering and importer. The earlier query by slug alone did not establish ownership. Do not delete outcomes or advance cursors on that basis.
+- **2.2.4 Self-healing.** As an operator I can leave a recoverable failure to the factory. **Done when** one known mechanical fault is repaired once, prior failure evidence reaches the retry, and a repeated unresolved fault stops with an actionable explanation. **Partial:** existing blocked digest, red-main, retry and host controls. Identify overlap with `Incident`, `TriageWake` and investigation logic before extending them.
+
+### Epic 2.3. Coordinate specialists on shared resources (J, E)
+
+- **2.3.1 Team.** As a Captain I can request two independent perspectives, redirect one specialist and receive a synthesis that preserves disagreement. **Done when** one isolated undertaking shows separate assignments and sources, live steering and one synthesis. **Open:** an inbox answer is not team coordination. Profiles supply expertise; identities supply continuity. A team, pipeline or hierarchy is a composition, not a new runtime.
+- **2.3.2 Shared fleet.** As two Captains and a steward we can progress concurrently without multiplying slots or funds. **Done when** contention for the last slot admits one start, the waiting party progresses after release, results remain private and LAN-only work never spills into paid capacity. **Partial:** migrations 0059–0060 and pool claims. Not evidence of sustained fairness or elastic operation. Personal interactive inference sits outside delegated project spending.
+- **2.3.3 Continuity and clients.** As a Captain I can reconnect and recover my outstanding assignment. **Done when** one disconnect across delivery yields one answer in the right conversation and no second assignment. **Open:** compare durable pool outcome with `.pi/extensions/lung-delegate.ts` pending map and shutdown behavior. Agy and native chat require separate demonstrations. The [original eight outcomes and read-only reference engagement](composable-engagements/ROADMAP.md) remain acceptance context, not additional projects.
+
+### Epic 2.4. See and steer operations (E, I-01, I-05, I-14)
+
+- **2.4.1 Oversight.** As an operator I can see queued, running, blocked and landed work, causal history, owner decisions, model usage and cost. **Done when** one dashboard job matches its queue and recipient records and a failed follow-up wake is distinguishable from a failed assignment. **Partial:** dashboard showed blocked wakes even after successful answers. Verify successful job visibility and exact project reconciliation separately. A direct `scripts/task` run is not evidence of pool accounting.
+- **2.4.2 Intervention.** As an operator I can drain a host or stop a job without losing accountability. **Done when** no new job starts on the drained host, the held job finishes or records uncertainty, and service resumes on the intended binary. **Partial:** cleanroom drain controls exist. One rollout reported a Git failure amid three successes; checking checkout HEAD did not prove the installed binary on every host. No blanket fleet certification.
+
+## M3. Independent adoption and efficient verified execution
+
+### Epic 3.1. Package, install and upgrade (L, I, F, I-15)
+
+- **3.1.1 Portable worker.** As an operator I can run an isolated assignment from a clean public build without a host checkout. **Done when** the built image starts its worker path, runs one assignment and returns a typed outcome to an independent observer. **Partial, despite database closure:** `4dcdc41d` repaired the Dockerfile. The observed container ran `lung-agent` directly with a loopback mock and matched text. It did not exercise the worker entrypoint, queue, checkout or reporting. `--help` previously attempted a provider call and got 401. Check installed tools, including the task launcher, before claiming worker portability. No new cloud deployment necessary.
+- **3.1.2 Release and recovery.** As an adopter I can verify, install and back out a compatible release. **Done when** an independent clean installation verifies the signed pin, runs the agreed case and restores a compatible prior version without losing outstanding evidence. **Partial:** `v0.2.0` predates these changes. Image availability is not reproducibility. Check actual tool hashes, dependencies, migration order and schema compatibility before rollout. No moving tags.
+- **3.1.3 New consumer.** As an application team I can onboard without private infrastructure or a fork. **Done when** a clean consumer supplies its own configuration, identity, database, secrets, storage, telemetry and model ports and completes one request unchanged. **Partial:** framework skills and `lung-upgrade` exist. A global symlink on one operator's machine is not community installation evidence. Distinguish required ports from optional voice and memory.
+
+### Epic 3.2. Integrate applications and channels (I-20, I-22, I-26)
+
+- **3.2.1 Embedded agent.** As a client developer I can stream a turn, invoke an allowed tool and distinguish completion from interruption. **Done when** one external client observes consistent messages and effects across a normal and interrupted turn. **Partial:** ACP, NDJSON, MCP, gateway and jail surfaces exist. Check the actual client's chosen path, not just encoder fixtures. Preserve ordinary chat and provider compatibility.
+- **3.2.2 Shared surfaces.** As an application operator I can use the common gateway and oversight UI with my own project data. **Done when** a client request reaches the intended project and the UI reflects the same result and permissions. **Open across deployments:** compare `gateway/`, `ui/`, `cloud/` and downstream bindings. Keep business semantics downstream. Separate channel transport from duplicated authorization, routing or planning decisions.
+
+### Epic 3.3. Justify the machinery (G, H, I-02–04, I-10–11, I-19, I-27)
+
+- **3.3.1 Correspondence.** As an adopter I can tell which decisions are proved and actually run. **Done when** a claimed decision is traced from requirement through executable Lean, theorem, generated artifact, caller and observed effect, including a counterexample the implementation rejects. **Partial:** [verified map](verified-map.md), [trust boundary](trust-boundary.md) and proof ledger. Standalone proofs and generated files are not runtime evidence. Repeat only for claims in scope; do not create a target for proof counts.
+- **3.3.2 Native efficiency.** As a fleet operator I can run the same workload with less resident memory and avoidable runtime machinery. **Done when** a before/after measurement on the same target shows improvement without behavior or assurance loss. **Partial:** isolated HTTP/SSE extraction does not make the hosted agent freestanding. Reconcile `substrate/`, guest Python, TypeScript, shell and SQL decisions with their actual consumers. Lean Core/Std first, then the verified family, then product code. Keep irreducible I/O. Track footprint and speed separately from correctness.
+- **3.3.3 Proportionate validation.** As a contributor I can land a harmless edit quickly without skipping a check that depends on it. **Done when** replay of the edit selects only its real checks and a gate input still invalidates affected evidence. **Observed downstream:** 289 s validation versus 0.764 s selected checks after local mapping. Upstream `2bfdf4d` on main is not proof of a released or adopted default. No blanket exemption for gate-read Markdown. Full release checks remain.
+
+## M4. Memory, identity and continuing beings
+
+### Epic 4.1. Continue the right conversation (D, P, I-21, I-23)
+
+- **4.1.1 Identity and correction.** As a returning user I can resume with the right being, history and permitted current context. **Done when** a resumed turn cites the corrected revision, preserves the prior exchange as history and excludes a private source belonging to someone else. **Partial:** session replay and dynamic document checks (`cb6b1ab0`, `scripts/test_core_recover.sh`). Missing or inaccessible is not retracted. Test the joined experience before claiming it.
+- **4.1.2 Round continuity.** As a user I can resume after interruption without losing or duplicating a turn. **Done when** one completed round is archived once and a retried delivery does not repeat it. **Open:** distinguish run-end retention, session wake replay and per-round archival. No separate agent kind or independent journal per channel.
+- **4.1.3 Presence and channels.** As a user I can receive a permitted response or scheduled message while away. **Done when** one due event reaches the intended conversation once and is reflected when I return. **Partial:** 0055, beats, mail, presence, attachments, voice and chat adapters are ingredients. No evidence here of a complete native path. Voice, text and other modalities share identity and context but require their own transport evidence; do not activate services for this review.
+
+### Epic 4.2. Turn experience into useful memory (I-12, D)
+
+- **4.2.1 Recall.** As an agent I receive relevant authorized evidence before deciding. **Done when** a useful source is available to the next decision, an irrelevant or revoked one is absent, and source, qualifications and scope are recoverable. **Source:** `CoreMain.lean:105–115` calls `MemoryWiring.recallBlock` and an ambient probe. Judged recall helpers exist separately. Demonstrate the judge's actual participation; an alias or a passing helper example is insufficient.
+- **4.2.2 Reflection.** As a future agent I can benefit from a lesson without inheriting raw logs as truth. **Done when** a completed experience yields a useful, attributed lesson in the authorized bank and a later task applies it; a correction changes subsequent use. **Gap:** `CoreMain.lean:151–161` reaches `MemoryRetain.retainEnd`; `MemoryRetain.lean:102–108` constructs brief, outcome and report notes. That is not reflective distillation. Compare [0076](decisions/0076-memory-is-judged-and-reflective.md) with actual bank writes and recall. Prospecta preserves memory; Lung owns what it asks to remember and how it uses it.
+- **4.2.3 Failure and privacy.** As an operator I can distinguish no relevant memory from an unavailable bank or a refused write. **Done when** an unavailable source produces an honest status, no unauthorized fallback and a recoverable disposition. **Open:** assess staging, health, promotion and shadow logic against this need. Do not assume every proposed stage must ship.
+
+## Retrospective: reconcile what exists before adding anything
+
+### Scope and history
+
+The snapshot has **361 commits after `35e662ba`** (0054 direct DB plan submission), **119 after `ae112f40`** (`v0.2.0`), by `git rev-list --count BASE..4dcdc41d`. The latter is a subset, not an additional batch. The earlier 108-commit review was a narrower snapshot, not an exhaustive audit. These are source anchors, not deployment dates. Go earlier for intended behavior: Impact replay `451cb2d9`, memory staging `4d70ca11`, grant narrowing `f8db2afc`, feature planning `d8feff6b`. The product is the unit of review; a commit is evidence. Count removed experiments as historical cost, not current maintenance.
+
+The read-only control-plane snapshot found the following mismatches. Do not infer operational success from `completed`, nor rewrite historical outcomes to make the records agree.
+
+| Live record or prior goal | What it actually says | How to interpret it in review |
+|---|---|---|
+| M1–M4 | Goal metric text and target 1, zero `lung.key_results` rows for each. | The scorecard above is proposed, not populated. No measured progress follows from target 1. |
+| E1-cleanup | Completed; empty structured deliverables, `dispatch_ready`. | The checklist removed a file and retired migrations and changed guidance. It did not establish M1 or a complete audit. No structured Epic 1.1 or 1.2 was found under M1. |
+| E2-1-ask-one-worker | Completed; empty structured deliverables, `dispatch_ready`. | Preserve the observed downstream success. Do not silently claim reconnection, all clients or multi-team operation. |
+| E3-1-portable-worker | Completed; empty structured deliverables, `dispatch_ready`. | Separate successful agent smoke from missing worker evidence. Review the original completion claim before changing status. |
+| E4-1-being-conversation | Proposed; empty structured deliverables. | Do not activate it. Establish the existing memory and identity baseline first. |
+| P0: I-01, 04, 05, 22 | Fleet roll, area selection, telemetry, platform and voice. | 2.4, 3.2–3.3, 4.1. Fleet health and speed are supporting measures, not independent missions. |
+| G1/G2: I-02, 03 | Binary diet and verification scores. | 3.3. Compare shipped artifacts and actual guarantees, not raw scores. |
+| P1: I-06–13, 19–21, 23–27 | State, steward, healing, impact, flags, caps, memory, providers, upkeep, integrations, presence, context, plan submission and proof remediation. | 1.1–1.3, 2.2, 3.2–3.3, 4.1–4.2. I-09 summary says three studies landed; I-12 summary says paused. Both marked completed. I-27's narrowed completion does not establish original scope. |
+| P2/I-14, P3/I-15, unassigned | Oversight, cloud, standalone work. | 2.4 and 3.1–3.2. A standalone bucket is not an outcome. No I-16–18 records in the queried project; do not invent missing commitments. |
+
+### Where the organization overshot or undershot
+
+| Evidence | What mattered | Disposition and proof before change |
+|---|---|---|
+| `0055` presence | Continuing conversation, 4.1 | Trace readers and writers across native and channel clients. Table existence is not delivery. |
+| `0056`–`0058`, `0063`, `82aae7d1` | Independent acceptance, 1.2 | Keep explicit authority. Separate coordinator was replaced. Compare remaining objects to live calls. Read-only jobs hit a publication gate and ad hoc exempt edits needed a manual binding; `039c8521` and `f3d5094e` addressed observed friction. Verify equivalent handling across both profile modes, including stricter task overrides, before removing anything else. |
+| `0059`–`0060` | Shared capacity, 2.3 | Retained, not retired engagement migrations. Establish where slots are actually consumed before changing admission. |
+| `0061`–`0062`, `0064`–`0068`, `0074`, `0076`, retirement `0077` | Ordinary question, 2.1 | Parallel investigation lifecycle, funding and settlement duplicated ordinary work. Retired in `f8f0dc3a`; ten files removed in `8adf8bf2`. No second deletion. Earlier claims of zero deployments everywhere were unsupported: no complete downstream inventory was shown. Check installed schema and migration history per target before any compatibility decision. |
+| `0069`–`0073`, `0075` | Isolation, routing, money, delivery, 1.1–1.2 | Keep demonstrated effects. Compare profile, routing, preflight, reservation and delivery reads with actual grants and cost. Distinguish duplicate decisions from necessary transaction-time rechecks. No presumption that six migrations mean six redundant mechanisms. |
+| `WorkerPrincipal` removed in `93b229a5` | Intended authority model | No demonstrated consumer. Do not infer its earlier dependency `GrantNarrowing` is dead. Deleting a proof does not resolve an unimplemented requirement. |
+| Pi, `pool/task`, `pool/enqueue`, `scripts/task` | 2.1, 2.4 | Shared fleet and direct execution have different visibility. Trace project, goal, item, result and cost. Pi's helper is not proof of automatic goal linkage, inbox consumption or restart safety. Avoid a second scheduler or accounting path. |
+| Planning instructions and 0085 | 2.2 | README prescribes 6–10 items; steward skill suggests 3–5 DAG items and 3–7 deliverables. A single outcome may need one change or none. Remove incentives to manufacture work. An unwired first commit is allowed by 0081; absence of its eventual consumer is a different issue. |
+| `spec/`, `impl/`, `substrate/`, `vendor/`, `.land/`, `scripts/`, `review/` | 3.3 | Separate runtime decisions, proof-only dependencies, build inputs, generated registries, verification tooling and third-party pins. Compare against [the existing inventory](../ROADMAP.md#g-handwritten-c-and-python). Do not modify vendored sources or relax checks to lower a count. |
+| `gateway/`, `ui/`, `cloud/`, `pool/`, `.pi/`, `.agents/`, documentation | 2.1–2.4, 3.1–3.2, 4.1 | Trace the same request across front ends and SQL. Identify repeated policy, stale instructions and undocumented local prerequisites. Keep adapter-specific I/O; do not create a new common service merely because two clients exist. |
+
+### What the import scan really tells us
+
+The original 35-file list counted direct importers, omitted nested modules and mixed proofs, entry points and runtime code. A second, read-only **source import** walk at the baseline, after `scripts/gen-aggregates.sh`, followed conventional line-start Lean imports transitively from `lakefile.lean` roots. The operational group is `lung-agent`, `lung-orchestrate`, `lung-queue`, `lung-steward`, `lung-work`, `lung-serve`, `lung-dispatch`, `lung-protected`, `lung-judge-report`, `lung-telemetry`, `lung-onboard`. The comparison adds skeleton, simulation, checks and footprint. It found:
+
+| Namespace | Operational import path | Additional comparison roots only | No path found from these roots |
+|---|---:|---:|---:|
+| `LungSpec.*` | 306 | 8 | 56 |
+| `Lung.*` | 91 | 66 | 2 |
+
+These are **not** counts of used or dead functions. A text walk can miss import syntax and generated or external consumers. An import can serve only a proof. A check may be a required product boundary. SQL, shell, UI, standalone Lean commands, generators and downstream imports need separate inspection. `LungSpec.lean` as an umbrella library is not an executable. None of these counts authorizes deletion.
+
+Here are all 56 spec candidates with no path found, grouped by the question they should answer. Names omit `LungSpec.`. Their presence in a group is not a decision to implement them.
+
+| Story | Modules | Decisive comparison |
+|---|---|---|
+| 1.1 | `Authz`, `GrantNarrowing`, `IdentityDb`, `ScopeGraph`, `SecretDeposit`, `DispatchProviderGate` | Which checks actually bind the login, project, provider and child process? Compare to database and broker decisions. |
+| 1.2, 3.3 | `Delivery`, `Laws`, `Ledger`, `Liveness`, `OrchestrateResume`, `Verify` | Separate proof obligations and independent checker roots from missing recovery behavior. |
+| 1.3 | `AutonomyClass`, `ImpactJudge`, `ImpactLearn`, `ImpactReplay`, `ImpactShadow`, `ImpactShadowRun`, `ImpactTelemetry`, `ImpactWindow` | Can one recorded outcome alter a subsequent decision within authority? Compare shadow-only evidence with the acting path. |
+| 2.1–2.3 | `Capacity`, `ClaimPlan`, `FeatureDagPlan`, `GateProgress`, `KeyResults`, `Lanes`, `Orientation`, `PlanningOntology`, `SendId`, `SendTool`, `StatePort` | Compare compiled plan selection, inboxes, database constraints, skills and actual assignment delivery. |
+| 2.2, 2.4 | `Alerts`, `GoalsProjection`, `Incident`, `IncidentSignature`, `InvestigationBrief`, `Metrics`, `StewardRun.BlockedDigest`, `Triage`, `TriageWake`, `Ui.Oversight` | Does a failure reach exactly the right operator or automatic repair? Check generated views and UI consumers. |
+| 3.1, 3.3 | `ReleaseManifest`, `ScoreboardFormat` | Check standalone release and scoring commands before inferring absence. |
+| 4.1 | `Attachments`, `BeatPolicy`, `ChannelRouter`, `ChatSession`, `PresenceBlackboard`, `PresenceChannel`, `VoiceChannel` | Follow one real turn through channel, native process and durable state. Distinguish reference models from active adapters. |
+| 4.2 | `MemoryHealth`, `MemoryMeasure`, `MemoryPort`, `MemoryReflect`, `MemoryShadowGate`, `MemoryStage` | Compare intended recall and reflection with actual authorized reads and writes, including provider failure. |
+
+The other eight specs (`CachePort`, `CharterDb`, `Deployment`, `DeploymentManifest`, `Gateway`, `HoldsRunsDb`, `SkeletonPlan`, `Tenant`) appeared only through comparison roots. The two implementation candidates were `Lung.Decisions` and `Lung.IdentityDb`. A suite that checks an adapter is not evidence that production selected it. Equally, a library or theorem need not have a runtime caller to be valuable.
+
+## How the retrospective ends
+
+For each disputed capability, compare the intended user outcome with what an actual caller does. Cite the controlling source, actual implementation and decisive observation. Where they differ, choose **keep**, **wire** an existing specification, **complete** missing promised behavior, **consolidate**, **simplify**, **remove**, or **explicitly defer** with the consequence. Record **unresolved** where evidence is absent; do not silently count that as either complete or removable. A promised capability may need restoration even if its original implementation should be discarded.
+
+Use the historical mistakes as counterexamples to our own practice:
+
+- Would a question have required a separate lifecycle if we had first tried the existing worker with a text result? No. The later ordinary path is the positive control.
+- Would two funding designs have survived a comparison of concurrent work and the shared allowance ledger? They should have been compared before either became a new authority.
+- Would a directory touch or a completed initiative prove the planner or learning loop worked? No. Require the conflict or decision that changed, not the artifact.
+- Would an agent-only container smoke establish a deployable worker? No. Name the entry point and recipient in the story.
+- Would missing migration evidence justify pruning? No. Unknown deployment state remains unknown until observed.
+- Would a rare failure automatically justify more machinery? No. Preserve the failure, compare recurrence, consequence and alternatives, and stop at the original outcome.
+
+**Review boundary:** this draft inventories objectives, stories, known mismatches and open evidence. It is not a line-by-line verdict on 361 commits, a deployment census, or a claim that every module has been adjudicated. Before database entry, agree which outcomes are commitments, which are future ambitions and which historical claims need correction. Before cleanup closes, every disputed area above must have a supported disposition, approved removals must preserve the relevant user journeys, and completions must match evidence or be explicitly deferred. Do not turn the open questions into a backlog by default.

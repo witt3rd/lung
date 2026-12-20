@@ -2,7 +2,7 @@
 
 **Goal:** An operator can delegate an outcome, verify what happened, and recover from interruption without losing evidence or repeating consequential work. The same core should serve independent applications without a private deployment stack.
 
-**Status:** A is complete on `main`. K's isolated job works; park K until signed qualification. K and L still gate downstream adoption. J includes Composable Engagements, not a separate implementation program. P is a handoff, not an activated service.
+**Current priority: [mission and product reconciliation](docs/mission-reconciliation.md).** New features are paused. Review the proposed objectives, measurable outcomes, stories and evidence gaps before changing live plans. The entries below are intended capabilities and historical progress, not authorization to start work. In particular, distinguish a successful agent smoke from a portable worker job, and a planning specification from a working planner.
 
 ## Breadth first: what counts as one pass
 
