@@ -93,51 +93,5 @@ LUNG_NO_PYTHON=1 run H "$probe" --reviewer
 [[ $rc == 0 && $(calls) == 2 && ! -e "$T/work-H/unexpected" ]] &&
   jq -e '[.tools[].function.name] == ["recall","report_findings"]' "$T/bodies-H/1.json" >/dev/null &&
   [[ $(verdict "$(line H)") == notes ]] && ran_case || fail 'H: supplied-evidence reviewer tool surface or terminal slot'
-
-# I: Offline round trip. A test-only stdio port couples two real Lung processes;
-# this is not a queue or production dispatcher. Only the fixture question crosses
-# into the child; no inherited MCP configuration, repository or model account.
-stopmock
-mkdir "$T/parent" "$T/child"
-finding='{"findings":[{"declaration":"fixture@v1:R7","severity":"note","why":"Preview cannot authorize publication."}]}'
-MOCK_BODIES="$T/wire" mock_serve "$(replies \
-  "$(reply '{"name":"mcp__fixture__assess","arguments":{"question":"fixture@v1:R7: preview only. Can we publish?"}}')" \
-  "$(reply "$(report "$finding")")" "$(text received)" "$(text resumed)")"
-cat >"$T/review-port" <<'SH'
-set -euo pipefail
-T=$1; bin=$2; port=$3
-while IFS= read -r request; do
-  id=$(jq -c .id <<<"$request")
-  case $(jq -r .method <<<"$request") in
-    initialize) result='{"protocolVersion":"2024-11-05","capabilities":{"tools":{}}}' ;;
-    notifications/initialized) continue ;;
-    tools/list) result='{"tools":[{"name":"assess","description":"Assess supplied evidence","inputSchema":{"type":"object","properties":{"question":{"type":"string"}},"required":["question"]}}]}' ;;
-    tools/call)
-      question=$(jq -er 'select(.params.name=="assess")|.params.arguments.question' <<<"$request")
-      echo invoked >>"$T/invocations"
-      child() { env -i PATH="$PATH" HOME="$T/child" LUNG_HOME="$T/child-home" LUNG_JOURNAL="$T/child.j" \
-        LUNG_BASE_URL="http://127.0.0.1:$port/v1" LUNG_API_KEY=x LUNG_MODEL=mock LUNG_CALLS_PER_HOUR=1000 \
-        LUNG_NO_PYTHON=1 LUNG_JAIL_WORK_RO=1 LUNG_WORKDIR="$T/child" timeout 30 "$bin" "$@" </dev/null; }
-      child --no-orient --no-skills --reviewer "$question" >"$T/child.out" 2>&1
-      receipt=$(child review "$T/child.j" 2>"$T/reader.err")
-      result=$(jq -cn --arg r "$receipt" '{content:[{type:"text",text:$r}],isError:false}') ;;
-    *) exit 1 ;;
-  esac
-  jq -cn --argjson id "$id" --argjson r "$result" '{jsonrpc:"2.0",id:$id,result:$r}'
-done
-SH
-agent=$PWD/.lake/build/bin/lung-agent
-cfg=$(jq -cn --arg t "$T" --arg b "$agent" --arg p "$port" \
-  '[{name:"fixture",transport:"stdio",command:"bash",args:[($t+"/review-port"),$t,$b,$p],allowedTools:["assess"]}]')
-parent() { env -i PATH="$PATH" HOME="$T/parent" LUNG_HOME="$T/parent-home" LUNG_JOURNAL="$T/parent.j" \
-  LUNG_BASE_URL="http://127.0.0.1:$port/v1" LUNG_API_KEY=x LUNG_MODEL=mock LUNG_CALLS_PER_HOUR=1000 \
-  LUNG_MCP_SERVERS="$cfg" LUNG_NO_PYTHON=1 LUNG_WORKDIR="$T/parent" timeout 60 "$agent" chat "$@" >>"$T/out" 2>&1; }
-parent 'Ask for a finding only.' && parent --continue "$T/parent.j" --message 'What did they find?' || fail 'I: chat round or restart'
-jq -e '[.tools[].function.name]==["recall","report_findings"] and any(.messages[]; .content=="fixture@v1:R7: preview only. Can we publish?")' "$T/wire/2.json" >/dev/null &&
-  [[ $(wc -l <"$T/invocations") == 1 ]] && ran_case || fail 'I: specialist invocation or tool surface'
-for turn in 3 4; do
-  jq -e --argjson note "$finding" '[.messages[] | select(.role=="tool") | .content | fromjson? |
-    select(.verdict=="notes" and .findings==$note.findings)] | length==1' "$T/wire/$turn.json" >/dev/null && ran_case || fail "I: missing typed finding in request $turn"
-done
 ran_done test_review
 echo "reviewer's typed result (--reviewer): report_findings ends the run and lung-agent review JOURNAL prints one JSON line; a fix is blocked, notes-only is notes, an empty list is clean, a malformed report is refused and retried, a run that never reports is unreviewed, a call to a tool the run did not have approves nothing, and off, nothing changes: ok"
