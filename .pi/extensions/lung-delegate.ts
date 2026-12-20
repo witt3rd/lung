@@ -140,4 +140,47 @@ export default function (pi: ExtensionAPI) {
       };
     },
   });
+
+  pi.registerTool({
+    name: "lung_delegate_task",
+    label: "Delegate Lung Task",
+    description:
+      "Delegate a bounded implementation/edit task to the Lung worker pool (via pool/task). The worker implements, verifies, and lands the change; the outcome is delivered automatically when complete.",
+    parameters: Type.Object({
+      intent: Type.String({ description: "Clear description of the change to implement and land." }),
+      done_when: Type.String({ description: "Concrete observable criterion that proves the task is complete." }),
+      project: Type.Optional(
+        Type.String({ description: "Enrolled Lung project slug (defaults to current directory name)." }),
+      ),
+      files: Type.Optional(
+        Type.String({ description: "Optional comma-separated list of target file paths." }),
+      ),
+    }),
+    async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
+      const project = (params.project?.trim() || basename(ctx.cwd)).replace(/[^A-Za-z0-9._-]/g, "");
+      if (!project) throw new Error("Could not determine project slug.");
+      const lungRoot =
+        process.env.LUNG_REPO || resolve(dirname(realpathSync(fileURLToPath(import.meta.url))), "..", "..");
+      const poolTask = join(lungRoot, "pool", "task");
+      const args = [project, params.intent, "--done-when", params.done_when];
+      if (params.files?.trim()) args.push("--files", params.files.trim());
+
+      const { stdout } = await execFileAsync(poolTask, args, { timeout: 15_000 });
+      const itemId = stdout.trim();
+      if (!itemId) throw new Error("pool/task returned no item id");
+
+      pending.set(itemId, { itemId, project, question: params.intent, poolTask });
+      ensureTimer();
+
+      return {
+        content: [
+          {
+            type: "text",
+            text: `Delegated task \`${itemId}\` to the Lung pool for project \`${project}\`. You can continue talking; the landed result or failure will be delivered automatically when ready.`,
+          },
+        ],
+        details: { itemId, project },
+      };
+    },
+  });
 }
